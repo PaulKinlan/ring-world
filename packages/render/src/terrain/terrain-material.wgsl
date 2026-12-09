@@ -24,6 +24,12 @@ alias sm_v4 = vec4<f32>;
 override TER_HAS_STRATA: bool = true;
 override TER_HAS_CANOPY: bool = true;
 override TER_HAS_SNOW: bool = true;
+override TER_HAS_WET: bool = true;
+override TER_HAS_TRIPLANAR: bool = true;
+override TER_HAS_GEOLOGY: bool = true;
+override TER_HAS_FINE: bool = true;
+override TER_MAX_2_LAYERS: bool = false;
+override TER_HAS_NORMAL_ROUGHNESS: bool = true;
 
 struct SurfaceMaterialUniforms {
   // x: enabled mix (0 = off / M1 baseline, 1 = on), y: maxLayers (2 laptop, 4 hero),
@@ -153,7 +159,7 @@ fn surfaceLayerWeights(
   var cliff = smoothstep(0.22, 0.48, s) + highRock;
   var slopeW = smoothstep(0.06, 0.26, s) * (1.0 - clamp(cliff, 0.0, 1.0) * 0.68);
   var wet: f32 = 0.0;
-  if (wetRaw > 0.001) {
+  if (TER_HAS_WET && wetRaw > 0.001) {
     wet = wetRaw * (1.0 - smoothstep(0.10, 0.30, s));
   }
   var flatW = max(0.04, 1.0 - min(1.0, cliff * 0.92 + slopeW * 0.72 + wet * 0.85));
@@ -177,13 +183,13 @@ fn surfaceLayerWeights(
     wet *= 0.10;
   }
 
-  let dryAtten = select(1.0, 1.0 - clamp(wet, 0.0, 1.0) * 0.65, wet > 0.0);
+  let dryAtten = select(1.0, 1.0 - clamp(wet, 0.0, 1.0) * 0.65, TER_HAS_WET && wet > 0.0);
   let w0 = max(0.0, flatW * dryAtten);
   let w1 = max(0.0, slopeW * dryAtten);
   let w2 = max(0.0, cliff * dryAtten);
-  let w3 = max(0.0, wet);
+  let w3 = select(0.0, max(0.0, wet), TER_HAS_WET);
 
-  if (maxLayers <= 2.0) {
+  if (TER_MAX_2_LAYERS || maxLayers <= 2.0) {
     var i0 = 0u;
     var i1 = 1u;
     var v0 = w0;
@@ -283,10 +289,21 @@ fn surfaceStrataTint(
   let warp =
     sin(detailSU.x * 0.0065 + detailSU.y * 0.0042) * 0.24 +
     sin(detailSU.x * 0.019 - detailSU.y * 0.014) * 0.09;
-  let phase = (heightM * invStepM + warp) * SURFACE_TAU;
-  let macroB = sm_f(0.5 + 0.5 * sin(phase));
-  let fineB = sm_f(0.5 + 0.5 * sin(phase * 4.0 + 1.15));
-  let ledgeB = sm_f(0.5 + 0.5 * sin(phase * 9.0 + 2.3));
+  let phase = (fract(heightM * invStepM + warp + 0.5) - 0.5) * SURFACE_TAU;
+  let s1 = sin(phase);
+  let c1 = cos(phase);
+  let s2 = 2.0 * s1 * c1;
+  let c2 = c1 * c1 - s1 * s1;
+  let s4 = 2.0 * s2 * c2;
+  let c4 = c2 * c2 - s2 * s2;
+  let s8 = 2.0 * s4 * c4;
+  let c8 = c4 * c4 - s4 * s4;
+  let s9 = s8 * c1 + c8 * s1;
+  let c9 = c8 * c1 - s8 * s1;
+  let macroB = sm_f(0.5 + 0.5 * s1);
+  // cos(1.15), sin(1.15) and cos(2.3), sin(2.3) via Chebyshev angle-addition from sin(phase), cos(phase).
+  let fineB = sm_f(0.5 + 0.5 * (s4 * 0.4084874408841574 + c4 * 0.912763940260521));
+  let ledgeB = sm_f(0.5 + 0.5 * (s9 * -0.6662760212798241 + c9 * 0.7457052121767203));
   let bandT = clamp(macroB * sm_f(0.58) + fineB * sm_f(0.28) + ledgeB * sm_f(0.14), sm_f(0.0), sm_f(1.0));
   let col = mix(sm_v3(colorB), sm_v3(colorA), bandT);
   let mean = max(dot(col, sm_v3(0.2126, 0.7152, 0.0722)), sm_f(0.12));
@@ -330,7 +347,7 @@ fn surfaceSamplePlanar(
   let ff = sm_f(fineFade);
   let mh = sm_f(meanH);
   let mr = sm_f(meanR);
-  let useFine = fineFade > 0.005;
+  let useFine = TER_HAS_FINE && fineFade > 0.005;
   let useMacro = macroFade > 0.005 && macroBlend > 0.01;
 
   if (useFine) {
@@ -341,7 +358,7 @@ fn surfaceSamplePlanar(
     rDelta += (fHr.g - mr) * ff;
   }
   if (useMacro) {
-    let fineWeight = smoothstep(sm_f(0.005), sm_f(0.25), ff);
+    let fineWeight = select(sm_f(0.0), smoothstep(sm_f(0.005), sm_f(0.25), ff), TER_HAS_FINE);
     let macroW = sm_f(macroFade * macroBlend);
     let mUv = surfaceRotateUv(uv) + vec2<f32>(0.37, 0.71);
     let mDx = surfaceRotateUv(duvDx);
@@ -376,9 +393,9 @@ fn surfaceSamplePlanar(
 }
 
 fn surfaceHash4(i0: vec2<i32>, i1: vec2<i32>) -> vec4<f32> {
-  let x4 = vec4<u32>(u32(i0.x), u32(i1.x), u32(i0.x), u32(i1.x));
-  let y4 = vec4<u32>(u32(i0.y), u32(i0.y), u32(i1.y), u32(i1.y));
-  var n = x4 * 374761393u + y4 * 668265263u;
+  let hx = vec2<u32>(u32(i0.x), u32(i1.x)) * 374761393u;
+  let hy = vec2<u32>(u32(i0.y), u32(i1.y)) * 668265263u;
+  var n = hx.xyxy + hy.xxyy;
   n = (n ^ (n >> vec4<u32>(13u))) * 1274126177u;
   n = n ^ (n >> vec4<u32>(16u));
   return vec4<f32>(n & vec4<u32>(0x00ffffffu)) * (1.0 / 16777216.0);
@@ -568,26 +585,35 @@ fn applyCliffGeology(
   let weightH = sm_f(weight);
 
   // Gently warped horizontal sedimentary bedding bands (4096 m exact periodic warp).
-  let bedWarp = surfaceNoiseGradH(detailPosM.xy * 0.015625, 63); // 64 m geological fold
-  let zBed = detailPosM.z + (f32(bedWarp.x) - 0.5) * 9.5;
+  let bedWarpX = surfaceNoiseValH(detailPosM.xy * 0.015625, 63); // 64 m geological fold
+  let zBed = detailPosM.z + (f32(bedWarpX) - 0.5) * 9.5;
   let phaseA = zBed * 0.38;
-  let phaseB = zBed * 1.15 + f32(bedWarp.x) * 2.1;
-  let bandA = 0.5 + 0.5 * sin(phaseA * SURFACE_TAU);
-  let bandB = 0.5 + 0.5 * sin(phaseB * SURFACE_TAU);
-  let strataVal = clamp(sm_f(bandA * 0.64 + bandB * 0.36), sm_f(0.0), sm_f(1.0));
+  let phaseB = zBed * 1.15 + f32(bedWarpX) * 2.1;
+  let radA = (fract(phaseA + 0.5) - 0.5) * SURFACE_TAU;
+  let radB = (fract(phaseB + 0.5) - 0.5) * SURFACE_TAU;
+  let sinA = sin(radA);
+  let cosA = cos(radA);
+  let sinB = sin(radB);
+  let cosB = cos(radB);
+  let strataVal = clamp(sm_f(0.5 + 0.32 * sinA + 0.18 * sinB), sm_f(0.0), sm_f(1.0));
   // Subtle mineral bedding tint (warm iron-ochre ledge vs cool slate bedding seam).
   let bedTint = mix(sm_v3(0.82, 0.84, 0.88), sm_v3(1.14, 1.09, 1.01), strataVal);
-  let bedGradZ = sm_f((cos(phaseA * SURFACE_TAU) * 0.64 + cos(phaseB * SURFACE_TAU) * 0.36) * 0.18);
+  let bedGradZ = sm_f((cosA * 0.64 + cosB * 0.36) * 0.18);
 
   // Sharp vertical joint/fracture crevices via algebraic ridged noise (zero pow(), 4096 m exact wrap).
   let fCoarse = surfaceNoiseGradH(detailPosM.xy * 0.0625, 255); // 16 m joint spacing
-  let fFine = surfaceNoiseGradH(detailPosM.xy * 0.25, 1023); // 4 m crack network
   let rC = sm_f(1.0) - abs(fCoarse.x * sm_f(2.0) - sm_f(1.0));
   let rC2 = rC * rC;
-  let rF = sm_f(1.0) - abs(fFine.x * sm_f(2.0) - sm_f(1.0));
-  let rF2 = rF * rF;
   let nearCrev = sm_f(1.0 - smoothstep(320.0, 1400.0, d));
-  let crevice = clamp(rC2 * rC2 * sm_f(0.72) + rF2 * rF2 * (sm_f(0.58) * nearCrev), sm_f(0.0), sm_f(1.0));
+  var fFine = sm_v3(0.0, 0.0, 0.0);
+  var rF4 = sm_f(0.0);
+  if (d < 1400.0) {
+    fFine = surfaceNoiseGradH(detailPosM.xy * 0.25, 1023); // 4 m crack network
+    let rF = sm_f(1.0) - abs(fFine.x * sm_f(2.0) - sm_f(1.0));
+    let rF2 = rF * rF;
+    rF4 = rF2 * rF2;
+  }
+  let crevice = clamp(rC2 * rC2 * sm_f(0.72) + rF4 * (sm_f(0.58) * nearCrev), sm_f(0.0), sm_f(1.0));
   let crevMask = smoothstep(sm_f(0.32), sm_f(0.82), crevice) * weightH;
 
   let strataAlb = clamp(albedo * mix(sm_v3(1.0), bedTint, weightH * sm_f(0.78)), sm_v3(0.0), sm_v3(1.5));
@@ -889,7 +915,12 @@ fn surfaceSamplePlanarTap(
   let effMacro = select(macroFade, 0.0, minorLayer);
   let macroOn = effMacro > 0.005 && macroBlend > 0.01;
   let macroH = sm_v3(macroN);
-  if (activeWeight <= 0.025 || resident < 0.5 || (fineFade <= 0.005 && !macroOn)) {
+  if (
+    activeWeight <= 0.025 ||
+    resident < 0.5 ||
+    (!TER_HAS_FINE && minorLayer) ||
+    (fineFade <= 0.005 && !macroOn)
+  ) {
     var emptyTap: SurfaceTap;
     emptyTap.normal = macroH;
     emptyTap.height = sm_f(meanH);
@@ -941,7 +972,11 @@ fn evaluateTerrainSurfaceGrad(
     passOut.normal = worldN;
     passOut.localNormal = macroN;
     passOut.roughness = rClamp;
-    passOut.normalRoughness = vec4<f32>(surfaceOctEncode(worldN), rClamp, flagByte);
+    passOut.normalRoughness = select(
+      vec4<f32>(0.0),
+      vec4<f32>(surfaceOctEncode(worldN), rClamp, flagByte),
+      TER_HAS_NORMAL_ROUGHNESS,
+    );
     return passOut;
   }
 
@@ -949,14 +984,22 @@ fn evaluateTerrainSurfaceGrad(
   let maxLayers = surfaceMat.flags.y;
   let d = max(distM, 0.0);
   // Beyond ~220 m fine 3 m tiling falls into mip 6+ and macro/geological detail takes over (#1579).
-  let fineFade = 1.0 - surfaceSmooth(surfaceMat.distances.x, min(surfaceMat.distances.y, 220.0), d);
+  let fineFade = select(
+    0.0,
+    1.0 - surfaceSmooth(surfaceMat.distances.x, min(surfaceMat.distances.y, 220.0), d),
+    TER_HAS_FINE,
+  );
   // Macro rock grain beyond ~520 m transitions seamlessly to analytical `gMid`/`gFar` geological noise (#1579).
   let macroFade = 1.0 - surfaceSmooth(surfaceMat.distances.z, min(surfaceMat.distances.w, 520.0), d);
-  let macroBlend = smoothstep(8.0, 42.0, d);
+  let macroBlend = select(1.0, smoothstep(8.0, 42.0, d), TER_HAS_FINE);
   // Beyond the detail fade band settle strictly to base area weights and manifest means (no tiling).
   let detailVis = max(fineFade, macroFade * macroBlend * 0.85);
-  let triDistFade = 1.0 - smoothstep(100.0, 260.0, d);
-  let triFactor = surfaceTriplanarFactor(macroN.z, surfaceMat.flags.z, surfaceMat.flags.w) * triDistFade;
+  let triDistFade = select(0.0, 1.0 - smoothstep(100.0, 260.0, d), TER_HAS_FINE && TER_HAS_TRIPLANAR);
+  let triFactor = select(
+    0.0,
+    surfaceTriplanarFactor(macroN.z, surfaceMat.flags.z, surfaceMat.flags.w) * triDistFade,
+    TER_HAS_FINE && TER_HAS_TRIPLANAR,
+  );
   var triWeights = vec3<f32>(0.0, 0.0, 1.0);
   if (triFactor > 0.004 && detailVis > 0.001) {
     let u = abs(macroN);
@@ -986,12 +1029,12 @@ fn evaluateTerrainSurfaceGrad(
     let baseW = surfaceLayerWeights(slope, detailPosM.z, moisture, materialId, maxLayers);
     var sampleW = baseW * (1.0 - snowMask);
     if (TER_HAS_SNOW && snowMask > 0.005) {
-      let cap = select(4u, 2u, maxLayers <= 2.5);
+      let cap = select(4u, 2u, TER_MAX_2_LAYERS || maxLayers <= 2.5);
       let activeCount =
         select(0u, 1u, sampleW.x > 0.002) +
         select(0u, 1u, sampleW.y > 0.002) +
         select(0u, 1u, sampleW.z > 0.002) +
-        select(0u, 1u, sampleW.w > 0.002);
+        select(0u, 1u, TER_HAS_WET && sampleW.w > 0.002);
       if (activeCount < cap) {
         snowSampleW = snowMask;
       } else {
@@ -1009,7 +1052,7 @@ fn evaluateTerrainSurfaceGrad(
           minVal = sampleW.z;
           minIdx = 2u;
         }
-        if (sampleW.w > 0.002 && sampleW.w < minVal) {
+        if (TER_HAS_WET && sampleW.w > 0.002 && sampleW.w < minVal) {
           minIdx = 3u;
         }
         if (minIdx < 4u) {
@@ -1057,8 +1100,8 @@ fn evaluateTerrainSurfaceGrad(
     } else {
       // Prune minor 3rd/4th layers to top-2 past 75..135 m and restrict triplanar to the dominant layer (#1579).
       let maxTop = max(max(sampleW.x, sampleW.y), max(sampleW.z, sampleW.w));
-      if (maxLayers > 2.5 && d > 75.0) {
-        let midFade = 1.0 - smoothstep(75.0, 135.0, d);
+      if (!TER_MAX_2_LAYERS && maxLayers > 2.5 && (!TER_HAS_FINE || d > 75.0)) {
+        let midFade = select(0.0, 1.0 - smoothstep(75.0, 135.0, d), TER_HAS_FINE);
         let secondTop = max(
           max(select(sampleW.x, -1.0, sampleW.x == maxTop), select(sampleW.y, -1.0, sampleW.y == maxTop)),
           max(select(sampleW.z, -1.0, sampleW.z == maxTop), select(sampleW.w, -1.0, sampleW.w == maxTop)),
@@ -1077,7 +1120,7 @@ fn evaluateTerrainSurfaceGrad(
       // cushion-moss / soil stipple tiling in the 2..50 m walking field while keeping cliff strata crisp.
       let isOrganicMeadow = materialId == 2u && !sandOverride;
       let flatCoverMask = (1.0 - triFactor) * (1.0 - smoothstep(0.18, 0.42, slope));
-      let nearPatchVis = (1.0 - smoothstep(55.0, 145.0, d)) * flatCoverMask;
+      let nearPatchVis = select(0.0, (1.0 - smoothstep(55.0, 145.0, d)) * flatCoverMask, TER_HAS_FINE);
       var flatDetailPos = detailPosM;
       var nearPatchA = sm_v3(0.5, 0.0, 0.0);
       var nearPatchB = sm_v3(0.5, 0.0, 0.0);
@@ -1091,7 +1134,7 @@ fn evaluateTerrainSurfaceGrad(
 
       // Single unified dominant triplanar dispatch avoids 4x duplicated call-site VGPR bloat and Z-double-sampling.
       let domCutoff = maxTop - 1e-6;
-      let doTri = triFactor > 0.004 && maxTop >= 0.18;
+      let doTri = TER_HAS_FINE && TER_HAS_TRIPLANAR && triFactor > 0.004 && maxTop >= 0.18;
       var domSlot: u32 = 4u;
       var domId: u32 = flatLayerId;
       var domW: f32 = 0.0;
@@ -1108,7 +1151,7 @@ fn evaluateTerrainSurfaceGrad(
           domSlot = 2u;
           domId = surfaceMat.layerIds.z;
           domW = sampleW.z;
-        } else if (sampleW.w >= domCutoff) {
+        } else if (TER_HAS_WET && sampleW.w >= domCutoff) {
           domSlot = 3u;
           domId = surfaceMat.layerIds.w;
           domW = sampleW.w;
@@ -1127,8 +1170,12 @@ fn evaluateTerrainSurfaceGrad(
       if (domSlot != 2u) {
         s2 = surfaceSamplePlanarTap(surfaceMat.layerIds.z, detailPosM, posDx, posDy, macroN, fineFade, macroFade, macroBlend, sampleW.z);
       }
-      if (domSlot != 3u) {
+      if (TER_HAS_WET && domSlot != 3u) {
         s3 = surfaceSamplePlanarTap(surfaceMat.layerIds.w, detailPosM, posDx, posDy, macroN, fineFade, macroFade, macroBlend, sampleW.w);
+      } else if (!TER_HAS_WET) {
+        s3.normal = macroH;
+        s3.height = sm_f(0.5);
+        s3.roughness = sm_f(0.5);
       }
       if (domSlot < 4u) {
         let domTap = surfaceSampleLayer(domId, detailPosM, posDx, posDy, macroN, triWeights, triFactor, fineFade, macroFade, macroBlend, domW);
@@ -1260,7 +1307,7 @@ fn evaluateTerrainSurfaceGrad(
     }
 
     // Talus/scree foothill gravel transition (slope in [0.30, 0.50]) & steep cliff strata/crevices (slope > 0.42).
-    if (slope > 0.30 && d < 4800.0) {
+    if (TER_HAS_GEOLOGY && slope > 0.30 && d < 4800.0) {
       let talusRes = applyTalusScreeTransition(
         detailPosM,
         macroN,
@@ -1322,7 +1369,7 @@ fn evaluateTerrainSurfaceGrad(
       macroBlend,
       snowSampleW,
     );
-    if (triFactor * 0.5 > 0.004 && snowSampleW >= 0.18) {
+    if (TER_HAS_FINE && TER_HAS_TRIPLANAR && triFactor * 0.5 > 0.004 && snowSampleW >= 0.18) {
       sSnow = surfaceSampleLayer(
         snowId,
         detailPosM,
@@ -1380,7 +1427,11 @@ fn evaluateTerrainSurfaceGrad(
   out.normal = worldN;
   out.localNormal = finalLocalN;
   out.roughness = finalRough;
-  out.normalRoughness = vec4<f32>(surfaceOctEncode(worldN), finalRough, flagByte);
+  out.normalRoughness = select(
+    vec4<f32>(0.0),
+    vec4<f32>(surfaceOctEncode(worldN), finalRough, flagByte),
+    TER_HAS_NORMAL_ROUGHNESS,
+  );
   return out;
 }
 
@@ -1488,32 +1539,81 @@ fn evaluateTerrainSurfacePrepassGrad(
   if (!snowFull) {
     let baseW = surfaceLayerWeights(slope, detailPosM.z, moisture, materialId, prepassMaxLayers);
     let sampleW = baseW * (1.0 - snowMask);
-    let s0 = surfaceSampleFinePlanar(surfaceMat.layerIds.x, detailPosM.xy, posDx.xy, posDy.xy, macroN, fineFade, sampleW.x);
-    let s1 = surfaceSampleFinePlanar(surfaceMat.layerIds.y, detailPosM.xy, posDx.xy, posDy.xy, macroN, fineFade, sampleW.y);
-    let s2 = surfaceSampleFinePlanar(surfaceMat.layerIds.z, detailPosM.xy, posDx.xy, posDy.xy, macroN, fineFade, sampleW.z);
-    let s3 = surfaceSampleFinePlanar(surfaceMat.layerIds.w, detailPosM.xy, posDx.xy, posDy.xy, macroN, fineFade, sampleW.w);
-
-    let rawW = surfaceHeightBlend(
-      baseW,
-      vec4<f32>(f32(s0.height), f32(s1.height), f32(s2.height), f32(s3.height)),
-      surfaceMat.strata.z,
+    // prepassMaxLayers <= 2 guarantees at most two base slots are active; pick top-2 unrolled.
+    var iA = 0u;
+    var vA = sampleW.x;
+    var iB = 1u;
+    var vB = sampleW.y;
+    if (vB > vA) {
+      iA = 1u;
+      iB = 0u;
+      vA = sampleW.y;
+      vB = sampleW.x;
+    }
+    if (sampleW.z > vA) {
+      iB = iA;
+      vB = vA;
+      iA = 2u;
+      vA = sampleW.z;
+    } else if (sampleW.z > vB) {
+      iB = 2u;
+      vB = sampleW.z;
+    }
+    if (TER_HAS_WET) {
+      if (sampleW.w > vA) {
+        iB = iA;
+        vB = vA;
+        iA = 3u;
+        vA = sampleW.w;
+      } else if (sampleW.w > vB) {
+        iB = 3u;
+        vB = sampleW.w;
+      }
+    }
+    let idA = select(
+      select(select(surfaceMat.layerIds.x, surfaceMat.layerIds.y, iA == 1u), surfaceMat.layerIds.z, iA == 2u),
+      surfaceMat.layerIds.w,
+      iA == 3u,
     );
-    let w = sm_v4(mix(baseW, rawW, fineFade));
-    let st0 = surfaceMat.layerStats[min(surfaceMat.layerIds.x, 15u)];
-    let st1 = surfaceMat.layerStats[min(surfaceMat.layerIds.y, 15u)];
-    let st2 = surfaceMat.layerStats[min(surfaceMat.layerIds.z, 15u)];
-    let st3 = surfaceMat.layerStats[min(surfaceMat.layerIds.w, 15u)];
+    let idB = select(
+      select(select(surfaceMat.layerIds.x, surfaceMat.layerIds.y, iB == 1u), surfaceMat.layerIds.z, iB == 2u),
+      surfaceMat.layerIds.w,
+      iB == 3u,
+    );
+    let tapA = surfaceSampleFinePlanar(idA, detailPosM.xy, posDx.xy, posDy.xy, macroN, fineFade, vA);
+    let tapB = surfaceSampleFinePlanar(idB, detailPosM.xy, posDx.xy, posDy.xy, macroN, fineFade, vB);
+
+    let bA = select(select(select(baseW.x, baseW.y, iA == 1u), baseW.z, iA == 2u), baseW.w, iA == 3u);
+    let bB = select(select(select(baseW.x, baseW.y, iB == 1u), baseW.z, iB == 2u), baseW.w, iB == 3u);
+    let c = max(surfaceMat.strata.z, 0.02);
+    let scA = bA * (1.0 + clamp(f32(tapA.height), 0.0, 1.0));
+    let scB = bB * (1.0 + clamp(f32(tapB.height), 0.0, 1.0));
+    let top = max(select(-1.0, scA, bA > 0.0), select(-1.0, scB, bB > 0.0));
+    let flr = top - c;
+    let rAraw = select(0.0, max(scA - flr, 0.0), bA > 0.0);
+    let rBraw = select(0.0, max(scB - flr, 0.0), bB > 0.0);
+    let rSum = rAraw + rBraw;
+    let rawA = select(bA, rAraw / max(rSum, 1e-6), rSum > 1e-6);
+    let rawB = select(bB, rBraw / max(rSum, 1e-6), rSum > 1e-6);
+    let wA = sm_f(mix(bA, rawA, fineFade));
+    let wB = sm_f(mix(bB, rawB, fineFade));
     let ff = sm_f(fineFade);
-
-    let r0 = clamp(sm_f(surfaceMat.layerTint0.a) + (s0.roughness - sm_f(st0.z)) * ff, sm_f(0.06), sm_f(0.98));
-    let r1 = clamp(sm_f(surfaceMat.layerTint1.a) + (s1.roughness - sm_f(st1.z)) * ff, sm_f(0.06), sm_f(0.98));
-    let r2 = clamp(sm_f(surfaceMat.layerTint2.a) + (s2.roughness - sm_f(st2.z)) * ff, sm_f(0.06), sm_f(0.98));
-    let r3 = clamp(sm_f(surfaceMat.layerTint3.a) + (s3.roughness - sm_f(st3.z)) * ff, sm_f(0.06), sm_f(0.98));
-    roughness = r0 * w.x + r1 * w.y + r2 * w.z + r3 * w.w;
-    localN = surfaceSafeNormalizeH(
-      s0.normal * w.x + s1.normal * w.y + s2.normal * w.z + s3.normal * w.w,
-      macroH,
+    let stA = surfaceMat.layerStats[min(idA, 15u)];
+    let stB = surfaceMat.layerStats[min(idB, 15u)];
+    let tA = select(
+      select(select(surfaceMat.layerTint0.a, surfaceMat.layerTint1.a, iA == 1u), surfaceMat.layerTint2.a, iA == 2u),
+      surfaceMat.layerTint3.a,
+      iA == 3u,
     );
+    let tB = select(
+      select(select(surfaceMat.layerTint0.a, surfaceMat.layerTint1.a, iB == 1u), surfaceMat.layerTint2.a, iB == 2u),
+      surfaceMat.layerTint3.a,
+      iB == 3u,
+    );
+    let rA = clamp(sm_f(tA) + (tapA.roughness - sm_f(stA.z)) * ff, sm_f(0.06), sm_f(0.98));
+    let rB = clamp(sm_f(tB) + (tapB.roughness - sm_f(stB.z)) * ff, sm_f(0.06), sm_f(0.98));
+    roughness = rA * wA + rB * wB;
+    localN = surfaceSafeNormalizeH(tapA.normal * wA + tapB.normal * wB, macroH);
   }
 
   if (TER_HAS_SNOW && snowMask > 0.005) {
