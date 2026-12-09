@@ -203,4 +203,31 @@ describe('ui/panels/field-journal (Chromium #1109)', () => {
     // Real budget < 0.10 ms (10x CI guard per AGENTS.md rule 9).
     expect(perUpdateMs).toBeLessThan(1.0);
   });
+
+  it('releases pointer lock and held game input when opening the modal journal dialog (#1510)', () => {
+    let exits = 0;
+    let releases = 0;
+    const mounted = mountFake({
+      exitPointerLock: () => {
+        exits++;
+      },
+      releaseGameInput: () => {
+        releases++;
+      },
+    });
+    cleanups.push(() => mounted.ui.destroy());
+
+    document.dispatchEvent(
+      new CustomEvent<FieldJournalPanelDetail>(FIELD_JOURNAL_EVENT, {
+        detail: {
+          active: true,
+          openDialog: true,
+          summary: sampleSummary(),
+          entries: sampleEntries(),
+        },
+      }),
+    );
+    expect(exits).toBe(1);
+    expect(releases).toBe(1);
+  });
 });

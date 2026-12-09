@@ -217,4 +217,32 @@ describe('ui/panels/script-decoder Chromium (#1297)', () => {
     expect(dormantPerCallMs).toBeLessThan(0.1);
     expect(activePerCallMs).toBeLessThan(1.5);
   });
+
+  it('releases pointer lock and held game input when opening the script decoder dialog (#1510)', () => {
+    const host = document.createElement('section');
+    document.body.append(host);
+    cleanups.push(() => host.remove());
+    let exits = 0;
+    let releases = 0;
+    const handle = mountScriptDecoderPanel(host, {
+      exitPointerLock: () => {
+        exits++;
+      },
+      releaseGameInput: () => {
+        releases++;
+      },
+    });
+    cleanups.push(() => handle.destroy());
+
+    handle.applySnapshot({
+      active: true,
+      openDialog: true,
+      ringLabel: 'amber-reach',
+      styleFamily: 'lattice',
+      ageBillionsY: 1.85,
+      glyphs: makeSampleGlyphs(4),
+    });
+    expect(exits).toBe(1);
+    expect(releases).toBe(1);
+  });
 });
