@@ -8,6 +8,15 @@ import {
   shouldIgnoreAudioCompassHotkey,
 } from './boot.ts';
 import {
+  buildSpatialCueRadar,
+  EMPTY_AUDIO_COMPASS_WEATHER,
+  filterSpatialCueRadar,
+  formatRadarDistance,
+  formatSpatialRadarSummary,
+  parseAudioCompassWeatherDetail,
+  resolveAudioCompassHabitatStatus,
+} from './radar.ts';
+import {
   bearingToStereoPan,
   computeVariometerCue,
   createSpatialAudioCompassSynth,
@@ -576,5 +585,167 @@ describe('audio-compass — boot HUD, Alt+Shift+8 guards, captions & 120 Hz-safe
     expect(dom.win[AUDIO_COMPASS_GLOBAL_KEY]).toBeUndefined();
     expect(dom.winListenerCount('keydown')).toBe(0);
     expect(fake.closeSpy).not.toHaveBeenCalled();
+  });
+
+  it('resolves habitat acoustic mode (Atmospheric vs Airless Vacuum — Silent), O’Neill Option B strips (even 6 & odd 3), category filtering & live weather cues', () => {
+    const circM = 20_480;
+    const stripLen = circM / 6;
+    const oneillOdd = {
+      ends: 'caps' as const,
+      bands: 3,
+      circumferenceM: circM,
+      radiusM: 3_200,
+      widthM: 32_000,
+      oceanFraction: 0.4,
+      atmosphere: { density: 1, tintRGB: [0.6, 0.8, 1] as const, haze: 0.2 },
+    };
+    const oneillEven = { ...oneillOdd, bands: 6 };
+    const airlessSpec = {
+      ends: 'rim' as const,
+      bands: 0,
+      circumferenceM: circM,
+      radiusM: 3_259,
+      widthM: 32_000,
+      oceanFraction: 0,
+      atmosphere: { density: 0.01, tintRGB: [0.6, 0.8, 1] as const, haze: 0 },
+    };
+
+    // 1. Even (6) & odd (3) Option B bands both normalize to 3 Land + 3 Glass Window strips.
+    const oddLand = resolveAudioCompassHabitatStatus(oneillOdd, {
+      ts0: 0,
+      s: stripLen * 0.5,
+      u: 0,
+      h: 10,
+    });
+    const oddWin = resolveAudioCompassHabitatStatus(oneillOdd, {
+      ts0: 0,
+      s: stripLen * 1.5,
+      u: 0,
+      h: 10,
+    });
+    const evenWin = resolveAudioCompassHabitatStatus(oneillEven, {
+      ts0: 0,
+      s: stripLen * 3.5,
+      u: 0,
+      h: 10,
+    });
+    expect(oddLand.isAirless).toBe(false);
+    expect(oddLand.stripKind).toBe('land');
+    expect(oddLand.detailLabel).toBe('Land Strip 1/3');
+    expect(oddWin.stripKind).toBe('window');
+    expect(oddWin.detailLabel).toBe('Glass Window Strip 1/3');
+    expect(evenWin.stripKind).toBe('window');
+    expect(evenWin.detailLabel).toBe('Glass Window Strip 2/3');
+
+    // 2. Airless vacuum silences nature & weather cues while keeping navigation visual bearing.
+    const airlessHab = resolveAudioCompassHabitatStatus(airlessSpec, { ts0: 0, s: 0, u: 0, h: 5 });
+    expect(airlessHab.isAirless).toBe(true);
+    expect(airlessHab.modeLabel).toBe('Airless Vacuum — Silent');
+    const airlessCues = buildSpatialCueRadar({
+      spec: airlessSpec as unknown as App['spec'],
+      pos: { ts0: 0, s: 0, u: 0, h: 5 },
+      yawRad: 0,
+      mono: false,
+      habitat: airlessHab,
+      weather: EMPTY_AUDIO_COMPASS_WEATHER,
+      landmark: { label: 'Rim Spire', bearingRad: 0, distanceM: 420, s: 420, u: 0 },
+    });
+    expect(airlessCues).toHaveLength(1);
+    expect(airlessCues[0]?.category).toBe('navigation');
+    expect(filterSpatialCueRadar(airlessCues, 'nature')).toEqual([]);
+    expect(filterSpatialCueRadar(airlessCues, 'weather')).toEqual([]);
+
+    // 3. Pressurized Option B window strip + live storm weather cues + category filter + summary.
+    const stormWeather = parseAudioCompassWeatherDetail({
+      windSpeedMps: 26,
+      stormIntensity: 0.85,
+      severity: 'storm',
+      stormCellDistM: 1_850,
+      stormAzRad: Math.PI / 2,
+    });
+    const fullCues = buildSpatialCueRadar({
+      spec: oneillOdd as unknown as App['spec'],
+      pos: { ts0: 0, s: stripLen * 1.5, u: 0, h: 10 },
+      yawRad: 0,
+      mono: false,
+      habitat: oddWin,
+      weather: stormWeather,
+      landmark: { label: 'Ridge Beacon', bearingRad: 0, distanceM: 280, s: 280, u: 0 },
+    });
+    expect(fullCues.map((c) => c.category)).toEqual(['navigation', 'nature', 'weather']);
+    expect(fullCues[1]?.label).toBe('Glass Window Shimmer');
+    expect(fullCues[2]?.label).toContain('Storm Front');
+    expect(fullCues[2]?.panDirection).toBe('right');
+    expect(formatRadarDistance(1_850)).toBe('1.9 km');
+    expect(formatRadarDistance(280)).toBe('280 m');
+
+    const weatherOnly = filterSpatialCueRadar(fullCues, 'weather');
+    expect(weatherOnly).toHaveLength(1);
+    const summary = formatSpatialRadarSummary(weatherOnly, 'weather', oddWin);
+    expect(summary).toContain('Glass Window Strip 1/3');
+    expect(summary).toContain('Storm Front');
+
+    // 4. Live attachAudioCompass controller filter, weather event sync, ring swap & clean teardown.
+    const dom = createFakeDom();
+    const fake = createFakeAudioContext();
+    let currentSpec: Record<string, unknown> = { ...oneillOdd };
+    const ringHandlers: Array<
+      (next: { spawn: { ts0: number; s: number; u: number; h: number } }) => void
+    > = [];
+    const app = {
+      get spec() {
+        return currentSpec;
+      },
+      sim: { on: () => () => {} },
+      readLiveView: () => ({
+        tick: 1,
+        pos: { ts0: 0, s: stripLen * 1.5, u: 0, h: 10 },
+        look: [0, 0] as const,
+      }),
+      readCurrentView: () => ({
+        pos: { ts0: 0, s: stripLen * 1.5, u: 0, h: 10 },
+        look: [0, 0] as const,
+        timeS: 0,
+        mode: 'walk' as const,
+      }),
+      onRingChange: (
+        fn: (next: { spawn: { ts0: number; s: number; u: number; h: number } }) => void,
+      ) => {
+        ringHandlers.push(fn);
+        return () => {};
+      },
+    } as unknown as App;
+
+    const ctrl = attachAudioCompass(app, {
+      win: dom.win as unknown as Window & Record<string, unknown>,
+      doc: dom.doc as unknown as Document,
+      storage: null,
+      context: fake.ctx,
+    });
+    expect(ctrl.getCategoryFilter()).toBe('all');
+    expect(ctrl.getStatus().habitat.detailLabel).toBe('Glass Window Strip 1/3');
+    expect(ctrl.getVisibleCues()).toHaveLength(3);
+
+    dom.emitDoc('arcward:weather', {
+      windSpeedMps: 24,
+      stormIntensity: 0.8,
+      severity: 'storm',
+      stormCellDistM: 1_200,
+    });
+    ctrl.setCategoryFilter('weather');
+    expect(ctrl.getCategoryFilter()).toBe('weather');
+    expect(ctrl.getVisibleCues()).toHaveLength(1);
+    expect(ctrl.getVisibleCues()[0]?.label).toContain('Storm Front');
+    expect(ctrl.getStatus().lastAnnouncement).toContain('Weather:');
+
+    // Ring swap to airless vacuum clears weather & reports Airless Vacuum — Silent.
+    currentSpec = airlessSpec;
+    for (const fn of ringHandlers) fn({ spawn: { ts0: 0, s: 0, u: 0, h: 5 } });
+    expect(ctrl.getStatus().habitat.isAirless).toBe(true);
+    expect(ctrl.getVisibleCues()).toHaveLength(0);
+
+    ctrl.stop();
+    expect(dom.winListenerCount('arcward:weather')).toBe(0);
+    expect(dom.winListenerCount('arcward:weather-coupled')).toBe(0);
   });
 });
