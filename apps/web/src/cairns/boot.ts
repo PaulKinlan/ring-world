@@ -1,0 +1,435 @@
+import { deltaPosS, type RingPos, type RingSpec } from '@arcward/core';
+import { obs } from '@arcward/obs';
+import { ringKey } from '@arcward/ringspec';
+import {
+  CAIRN_AUTHOR_LOCAL,
+  CAIRN_AUTO_RECHARGE_MIN_AGE_S,
+  CAIRN_RECHARGE_RADIUS_M,
+  type CairnRejectReason,
+  formatCairnPhrase,
+  MAX_BEACONS_PER_RING,
+  MAX_TRAIL_CAIRNS_PER_RING,
+  RingCairnLog,
+  TICK_HZ,
+  validateCairnPlacement,
+} from '@arcward/sim';
+import {
+  MAX_VISIBLE_CAIRN_MARKERS,
+  SIGNAL_CAIRNS_ACTION_EVENT,
+  SIGNAL_CAIRNS_EVENT,
+  type SignalCairnsActionDetail,
+  type SignalCairnsPanelDetail,
+  type SignalCairnsStatusMessage,
+  type UiCairnItem,
+} from '@arcward/ui';
+import type { App } from '../app.ts';
+import { buildCairnPermalink, parseCairnPermalinkParam } from './permalink.ts';
+import { type CairnStore, type CairnStoreOptions, createCairnStore } from './store.ts';
+
+export interface SignalCairnsController {
+  readonly ready: Promise<void>;
+  readonly store: CairnStore;
+  /** Opens the phrase-wheel composer modal (same path as pressing `KeyB`). */
+  openComposer(): void;
+  /** Flushes any queued private persistence writes immediately. */
+  flush(): Promise<void>;
+  /** Stops listeners, hides the UI panel, flushes, and disposes the store. */
+  stop(): void;
+}
+
+export interface AttachSignalCairnsOptions extends CairnStoreOptions {
+  /** Override document for tests. Default `globalThis.document`. */
+  readonly doc?: Document;
+  /** Override window for `keydown` listener. Default `globalThis.window`. */
+  readonly win?: Window;
+  /** Override URL search string for `?cairn=` preview parsing. Default `location.search`. */
+  readonly search?: string;
+  /** Override origin for shared permalinks. Default `location.origin`. */
+  readonly origin?: string;
+  /** Inject a pre-built `CairnStore` (useful for reload round-trip tests). */
+  readonly store?: CairnStore;
+  /** Optional explicit initial spawn anchor (defaults to first observed view pose). */
+  readonly initialSpawnAnchor?: RingPos | null;
+}
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  const el = target as HTMLElement | null;
+  if (!el) return false;
+  if (el.isContentEditable) return true;
+  const tag = el.tagName;
+  if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  if (tag === 'INPUT') {
+    const type = (el as HTMLInputElement).type;
+    return type !== 'range' && type !== 'button' && type !== 'checkbox' && type !== 'radio';
+  }
+  return false;
+}
+
+/**
+ * Returns true when `KeyB` must be ignored because a modal dialog is open, an editable input
+ * has focus, modifier/repeat keys are held, or clean-view mode (`.aw-clean`) is active.
+ */
+export function shouldIgnoreCairnHotkey(e: KeyboardEvent, doc: Document): boolean {
+  if (e.defaultPrevented || e.repeat) return true;
+  if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return true;
+  if (isEditableTarget(e.target) || isEditableTarget(doc.activeElement)) return true;
+  if (doc.querySelector('dialog[open]') !== null) return true;
+  if (
+    doc.documentElement.classList.contains('aw-clean') ||
+    doc.querySelector('.aw-ui.aw-clean') !== null
+  ) {
+    return true;
+  }
+  return false;
+}
+
+const REJECT_MESSAGES: Readonly<Record<CairnRejectReason, string>> = {
+  disabled: 'Signal cairns are not enabled on this ring.',
+  'no-ring': 'Ring is still loading; try again in a moment.',
+  'invalid-kind': 'Choose either Trail Cairn or Signal Beacon.',
+  'invalid-phrase': 'Choose valid Tier 1 phrase options before placing.',
+  'invalid-pos': 'Current position is unavailable; wait for terrain to settle.',
+  'out-of-bounds': 'Cannot place a cairn past the ring rim walls.',
+  'out-of-reach': 'Move closer to place a cairn at this spot (within 12 m).',
+  'protected-zone': 'Cannot place within 35 m of a landmark or spawn overlook.',
+  'in-water': 'Ground is submerged too deeply (max 0.4 m water depth).',
+  cooldown: 'Placement cooling down — wait a few seconds before placing another.',
+  capacity: 'Maximum cairns of this kind reached on this ring; remove one first.',
+};
+
+function horizontalDistSq(spec: RingSpec, a: RingPos, b: RingPos): number {
+  const ds = deltaPosS(a, b, spec.circumferenceM);
+  const du = b.u - a.u;
+  return ds * ds + du * du;
+}
+
+/**
+ * Main-thread coordinator for `?flags=signal-cairns` (task `sim-signal-cairns`, #171):
+ * owns the ring's deterministic `RingCairnLog`, private OPFS/IDB `CairnStore`, `KeyB` hotkey,
+ * proximity auto-recharge, waypoint tracking via `setWaypoint`, and `SIGNAL_CAIRNS_EVENT`
+ * bridge to the dormant `@arcward/ui` cairns panel.
+ */
+export function attachSignalCairns(
+  app: Pick<
+    App,
+    | 'spec'
+    | 'sim'
+    | 'address'
+    | 'readLiveView'
+    | 'readCurrentView'
+    | 'onRingChange'
+    | 'exitPointerLock'
+  >,
+  opts: AttachSignalCairnsOptions = {},
+): SignalCairnsController {
+  const doc = opts.doc ?? globalThis.document;
+  const win = opts.win ?? globalThis.window;
+  const ownsStore = opts.store === undefined;
+  const store = opts.store ?? createCairnStore(opts);
+
+  const search =
+    opts.search ?? (typeof globalThis.location !== 'undefined' ? globalThis.location.search : '');
+  const origin =
+    opts.origin ?? (typeof globalThis.location !== 'undefined' ? globalThis.location.origin : '');
+  const arrivalPreview = parseCairnPermalinkParam(search);
+
+  let stopped = false;
+  let loadGen = 0;
+  let openComposerNonce = 0;
+  let statusNonce = 0;
+  let activeSpec: RingSpec | undefined = app.spec;
+  let activeRingKey = activeSpec ? ringKey(activeSpec) : '';
+  let log: RingCairnLog | null = activeSpec ? new RingCairnLog(activeRingKey) : null;
+  let spawnAnchor: RingPos | null = opts.initialSpawnAnchor ?? null;
+  let lastViewPos: RingPos | null = null;
+  let lastSimTimeS = 0;
+  let lastSimTick = 0;
+  let lastTrailTick = -100_000;
+  let lastBeaconTick = -100_000;
+  let lastStatus: SignalCairnsStatusMessage | null = null;
+
+  const currentPose = (): RingPos | null => {
+    const live = app.readLiveView();
+    if (live) return live.pos;
+    const snap = app.readCurrentView?.();
+    if (snap) return snap.pos;
+    return lastViewPos;
+  };
+
+  const publish = (extra?: { readonly openComposerNonce?: number }): void => {
+    if (stopped || !doc) return;
+    const spec = activeSpec;
+    const currentLog = log;
+    if (!spec || !currentLog) {
+      doc.dispatchEvent(
+        new CustomEvent<SignalCairnsPanelDetail>(SIGNAL_CAIRNS_EVENT, {
+          detail: { active: false },
+        }),
+      );
+      return;
+    }
+
+    const originPos = currentPose() ?? { ts0: 0, s: 0, u: 0, h: 0 };
+    const visible = currentLog.queryVisible(
+      spec,
+      originPos,
+      lastSimTimeS,
+      MAX_VISIBLE_CAIRN_MARKERS,
+    );
+    const items: UiCairnItem[] = visible.map((v) => ({
+      id: v.cairn.id,
+      kind: v.cairn.kind,
+      pos: v.cairn.pos,
+      phrase: v.cairn.phrase,
+      label: formatCairnPhrase(v.cairn.phrase),
+      patina: v.patina,
+      distanceM: v.distanceM,
+      permalink: buildCairnPermalink(spec, v.cairn, {
+        origin,
+        overrides: app.address.overrides,
+      }),
+      author: v.cairn.author,
+    }));
+
+    const detail: SignalCairnsPanelDetail = {
+      active: true,
+      cairns: items,
+      counts: {
+        trail: currentLog.trailCount,
+        maxTrail: MAX_TRAIL_CAIRNS_PER_RING,
+        beacon: currentLog.beaconCount,
+        maxBeacon: MAX_BEACONS_PER_RING,
+      },
+      statusMessage: lastStatus,
+      arrivalPreview: arrivalPreview
+        ? { kind: arrivalPreview.kind, label: arrivalPreview.label }
+        : null,
+      ...(extra?.openComposerNonce !== undefined
+        ? { openComposerNonce: extra.openComposerNonce }
+        : {}),
+    };
+    doc.dispatchEvent(new CustomEvent<SignalCairnsPanelDetail>(SIGNAL_CAIRNS_EVENT, { detail }));
+  };
+
+  const loadRing = async (spec: RingSpec): Promise<void> => {
+    const gen = ++loadGen;
+    activeSpec = spec;
+    activeRingKey = ringKey(spec);
+    log = new RingCairnLog(activeRingKey);
+    lastTrailTick = -100_000;
+    lastBeaconTick = -100_000;
+    lastStatus = null;
+    publish();
+
+    const snap = await store.load(activeRingKey, spec.circumferenceM);
+    if (stopped || gen !== loadGen || !log) return;
+    if (snap) {
+      log.importSnapshot(snap, spec.circumferenceM);
+    }
+    publish();
+  };
+
+  const rechargeNearby = (pos: RingPos, simTimeS: number): void => {
+    if (!activeSpec || !log || log.count === 0) return;
+    const r2 = CAIRN_RECHARGE_RADIUS_M * CAIRN_RECHARGE_RADIUS_M;
+    let recharged = false;
+    for (const cairn of log.valuesUnsafe()) {
+      if (simTimeS - cairn.lastVisitedSimS < CAIRN_AUTO_RECHARGE_MIN_AGE_S) continue;
+      if (horizontalDistSq(activeSpec, pos, cairn.pos) <= r2) {
+        if (log.applyRecharge(cairn.id, simTimeS, CAIRN_AUTHOR_LOCAL)) {
+          recharged = true;
+        }
+      }
+    }
+    if (recharged) {
+      store.save(log.exportSnapshot());
+      publish();
+    }
+  };
+
+  const offView = app.sim?.on('view', (m) => {
+    if (stopped) return;
+    if (
+      !Number.isFinite(m.pos.ts0) ||
+      !Number.isFinite(m.pos.s) ||
+      !Number.isFinite(m.pos.u) ||
+      !Number.isFinite(m.pos.h)
+    ) {
+      return;
+    }
+    lastViewPos = m.pos;
+    if (spawnAnchor === null) {
+      spawnAnchor = { ...m.pos };
+    }
+    if (Number.isFinite(m.timeS)) {
+      lastSimTimeS = m.timeS;
+      lastSimTick = Math.max(lastSimTick, Math.floor(m.timeS * TICK_HZ));
+    }
+    rechargeNearby(m.pos, lastSimTimeS);
+  });
+
+  const offRingChange = app.onRingChange?.((next) => {
+    if (stopped) return;
+    void store.flush();
+    spawnAnchor = { ...next.spawn };
+    lastViewPos = next.spawn;
+    lastSimTimeS = Number.isFinite(next.timeS) ? next.timeS : 0;
+    lastSimTick = Math.floor(lastSimTimeS * TICK_HZ);
+    void loadRing(next.spec);
+  });
+
+  const onAction = (evt: Event): void => {
+    if (stopped || !activeSpec || !log) return;
+    const detail = (evt as CustomEvent<SignalCairnsActionDetail | undefined>).detail;
+    if (!detail) return;
+
+    switch (detail.type) {
+      case 'place': {
+        const pos = currentPose();
+        const live = app.readLiveView();
+        const tick =
+          live && Number.isFinite(live.tick) ? Math.max(live.tick, lastSimTick) : lastSimTick;
+        if (!pos) {
+          lastStatus = {
+            kind: 'error',
+            text: REJECT_MESSAGES['invalid-pos'],
+            nonce: ++statusNonce,
+          };
+          publish();
+          return;
+        }
+        const reason = validateCairnPlacement(
+          log,
+          {
+            kind: detail.kind,
+            pos,
+            phrase: detail.phrase,
+          },
+          {
+            spec: activeSpec,
+            playerPos: pos,
+            tick,
+            lastTrailTick,
+            lastBeaconTick,
+            spawnAnchor,
+          },
+        );
+        if (reason !== null) {
+          obs.count('cairns.rejected', 1);
+          obs.event('cairns.rejected', { reason, kind: detail.kind });
+          lastStatus = {
+            kind: 'error',
+            text: REJECT_MESSAGES[reason],
+            nonce: ++statusNonce,
+          };
+          publish();
+          return;
+        }
+        const { cairn } = log.applyPlace(
+          pos,
+          detail.kind,
+          detail.phrase,
+          lastSimTimeS,
+          activeSpec.circumferenceM,
+          CAIRN_AUTHOR_LOCAL,
+        );
+        if (cairn.kind === 'beacon') lastBeaconTick = tick;
+        else lastTrailTick = tick;
+        store.save(log.exportSnapshot());
+        lastStatus = {
+          kind: 'info',
+          text: `${cairn.kind === 'beacon' ? 'Signal Beacon' : 'Trail Cairn'} placed`,
+          nonce: ++statusNonce,
+        };
+        publish();
+        return;
+      }
+      case 'remove': {
+        const removed = log.applyRemove(detail.id, lastSimTimeS, CAIRN_AUTHOR_LOCAL);
+        if (!removed) return;
+        store.save(log.exportSnapshot());
+        lastStatus = {
+          kind: 'info',
+          text: 'Cairn removed',
+          nonce: ++statusNonce,
+        };
+        publish();
+        return;
+      }
+      case 'track': {
+        app.sim?.send({
+          v: 1,
+          type: 'setWaypoint',
+          pos: detail.pos,
+          label: detail.label,
+        });
+        return;
+      }
+      case 'copyPermalink': {
+        return;
+      }
+    }
+  };
+
+  const openComposer = (): void => {
+    if (stopped) return;
+    app.exitPointerLock();
+    openComposerNonce++;
+    publish({ openComposerNonce });
+  };
+
+  const onKeyDown = (e: KeyboardEvent): void => {
+    if (stopped || e.code !== 'KeyB') return;
+    if (shouldIgnoreCairnHotkey(e, doc)) return;
+    e.preventDefault();
+    openComposer();
+  };
+
+  doc?.addEventListener(SIGNAL_CAIRNS_ACTION_EVENT, onAction);
+  win?.addEventListener('keydown', onKeyDown);
+
+  const initialView = app.readCurrentView?.();
+  if (initialView) {
+    lastViewPos = initialView.pos;
+    if (spawnAnchor === null) spawnAnchor = { ...initialView.pos };
+    if (Number.isFinite(initialView.timeS)) {
+      lastSimTimeS = initialView.timeS;
+      lastSimTick = Math.floor(initialView.timeS * TICK_HZ);
+    }
+  } else {
+    const live = app.readLiveView();
+    if (live) {
+      lastViewPos = live.pos;
+      if (spawnAnchor === null) spawnAnchor = { ...live.pos };
+      lastSimTick = live.tick;
+    }
+  }
+
+  const ready = activeSpec ? loadRing(activeSpec) : Promise.resolve();
+
+  return {
+    ready,
+    store,
+    openComposer,
+    flush: () => store.flush(),
+    stop() {
+      if (stopped) return;
+      stopped = true;
+      loadGen++;
+      offView?.();
+      offRingChange?.();
+      doc?.removeEventListener(SIGNAL_CAIRNS_ACTION_EVENT, onAction);
+      win?.removeEventListener('keydown', onKeyDown);
+      doc?.dispatchEvent(
+        new CustomEvent<SignalCairnsPanelDetail>(SIGNAL_CAIRNS_EVENT, {
+          detail: { active: false },
+        }),
+      );
+      if (ownsStore) {
+        void store.flush().finally(() => store.dispose());
+      } else {
+        void store.flush();
+      }
+    },
+  };
+}

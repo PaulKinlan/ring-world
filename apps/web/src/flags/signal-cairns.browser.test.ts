@@ -1,0 +1,247 @@
+import type { MainToSim, RingPos, SimToMain } from '@arcward/core';
+import { ringSpecFromName } from '@arcward/ringspec';
+import { discoverPanels, mountUi, type UiApi } from '@arcward/ui';
+import { afterEach, describe, expect, it } from 'vitest';
+import type { App } from '../app.ts';
+import { attachSignalCairns, type SignalCairnsController } from '../cairns/boot.ts';
+import { createCairnStore } from '../cairns/store.ts';
+
+let activeRoot: HTMLElement | null = null;
+let activeUi: { destroy(): void } | null = null;
+let activeCtrl: SignalCairnsController | null = null;
+
+afterEach(() => {
+  activeCtrl?.stop();
+  activeCtrl = null;
+  activeUi?.destroy();
+  activeUi = null;
+  activeRoot?.remove();
+  activeRoot = null;
+  document.documentElement.classList.remove('aw-clean');
+});
+
+function createFakeApp(initialPos: RingPos) {
+  const spec = ringSpecFromName('amber-reach', { ringClass: 'ringlet' }).spec;
+  const viewListeners = new Set<(m: Extract<SimToMain, { type: 'view' }>) => void>();
+  const sent: MainToSim[] = [];
+  let currentPos = { ...initialPos };
+  let currentTick = 600;
+  let currentTimeS = 10;
+  let exitLockCalls = 0;
+
+  const sim = {
+    on(type: string, cb: (m: never) => void) {
+      if (type === 'view') {
+        viewListeners.add(cb as (m: Extract<SimToMain, { type: 'view' }>) => void);
+        return () => viewListeners.delete(cb as (m: Extract<SimToMain, { type: 'view' }>) => void);
+      }
+      return () => {};
+    },
+    send(msg: MainToSim) {
+      sent.push(msg);
+    },
+  } as unknown as NonNullable<App['sim']>;
+
+  const app: Pick<
+    App,
+    | 'spec'
+    | 'sim'
+    | 'address'
+    | 'readLiveView'
+    | 'readCurrentView'
+    | 'onRingChange'
+    | 'exitPointerLock'
+  > = {
+    spec,
+    sim,
+    address: { ring: spec.name, overrides: { ringClass: 'ringlet' }, flags: ['signal-cairns'] },
+    readLiveView: () => ({ tick: currentTick, pos: currentPos, look: [0, 0] }),
+    readCurrentView: () => ({
+      pos: currentPos,
+      look: [0, 0],
+      timeS: currentTimeS,
+      mode: 'walk',
+    }),
+    onRingChange: () => () => {},
+    exitPointerLock: () => {
+      exitLockCalls++;
+    },
+  };
+
+  return {
+    app,
+    spec,
+    sent,
+    getExitLockCalls: () => exitLockCalls,
+    moveTo(pos: RingPos, timeS: number) {
+      currentPos = { ...pos };
+      currentTimeS = timeS;
+      currentTick = Math.floor(timeS * 60);
+      const msg: Extract<SimToMain, { type: 'view' }> = {
+        v: 1,
+        type: 'view',
+        pos: currentPos,
+        look: [0, 0],
+        timeS,
+        mode: 'walk',
+      };
+      for (const cb of viewListeners) cb(msg);
+    },
+  };
+}
+
+describe('flags/signal-cairns end-to-end (Chromium)', () => {
+  it('enforces KeyB guards, places and persists a beacon across simulated reload, and tracks it as a waypoint', async () => {
+    const spawnPos: RingPos = { ts0: 1, s: 10, u: 0, h: 2 };
+    const farPos: RingPos = { ts0: 3, s: 10, u: 25, h: 2 };
+    const harness = createFakeApp(spawnPos);
+
+    const root = document.createElement('div');
+    root.style.position = 'fixed';
+    root.style.inset = '0';
+    root.style.width = '1280px';
+    root.style.height = '720px';
+    document.body.append(root);
+    activeRoot = root;
+
+    const api: UiApi = {
+      presets: [{ id: 'ringlet', name: 'Ringlet' }],
+      initial: {
+        ring: {
+          name: harness.spec.name,
+          ringClass: 'ringlet',
+          radiusM: harness.spec.radiusM,
+          circumferenceM: harness.spec.circumferenceM,
+          widthM: harness.spec.widthM,
+          dayLengthS: 1440,
+          gravityG: harness.spec.gravityG,
+        },
+        address: harness.app.address,
+        dayFraction: 0.3,
+        timeScale: 1,
+        mode: 'walk',
+        survey: null,
+      },
+      dev: false,
+      setTimeScale() {},
+      setTimeOfDay() {},
+      setMode() {},
+      readViewSnapshot(out) {
+        const live = harness.app.readLiveView();
+        if (!live) return false;
+        out.ts0 = live.pos.ts0;
+        out.s = live.pos.s;
+        out.u = live.pos.u;
+        out.h = live.pos.h;
+        out.yaw = 0;
+        out.pitch = 0;
+        out.fovRad = 1.2;
+        out.tick = live.tick;
+        out.timeS = 100;
+        out.mode = 0;
+        return true;
+      },
+    };
+
+    const cairnsPanel = discoverPanels().find((p) => p.id === 'cairns');
+    expect(cairnsPanel).toBeDefined();
+    activeUi = mountUi(root, api, { panels: cairnsPanel ? [cairnsPanel] : [] });
+
+    const testDbName = `arcward-cairns-test-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
+    const store1 = createCairnStore({
+      dbName: testDbName,
+      debounceMs: 0,
+      getOpfsRoot: null,
+      eventTarget: null,
+    });
+
+    activeCtrl = attachSignalCairns(harness.app, {
+      store: store1,
+      initialSpawnAnchor: spawnPos,
+      origin: 'https://arcward.app',
+    });
+    await activeCtrl.ready;
+
+    document.documentElement.classList.add('aw-clean');
+    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyB', bubbles: true }));
+    expect(root.querySelector<HTMLDialogElement>('.aw-cairn-dialog')?.open).toBe(false);
+    document.documentElement.classList.remove('aw-clean');
+
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { code: 'KeyB', ctrlKey: true, bubbles: true }),
+    );
+    expect(root.querySelector<HTMLDialogElement>('.aw-cairn-dialog')?.open).toBe(false);
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyB', bubbles: true }));
+    const dialog = root.querySelector<HTMLDialogElement>('.aw-cairn-dialog');
+    expect(dialog).not.toBeNull();
+    if (!dialog) return;
+    expect(dialog.open).toBe(true);
+    expect(harness.getExitLockCalls()).toBe(1);
+
+    dialog.querySelector<HTMLButtonElement>('.aw-cairn-submit')?.click();
+    const status = dialog.querySelector<HTMLElement>('.aw-cairn-status');
+    expect(status?.dataset.kind).toBe('error');
+    expect(status?.textContent).toContain('35 m');
+    expect(dialog.open).toBe(true);
+
+    harness.moveTo(farPos, 30);
+    dialog.querySelectorAll<HTMLButtonElement>('.aw-cairn-kind-btn')[1]?.click();
+    const selects = dialog.querySelectorAll<HTMLSelectElement>('select');
+    const [s0, s1, s2, s3] = [selects[0], selects[1], selects[2], selects[3]];
+    if (s0 && s1 && s2 && s3) {
+      s0.value = 'spinward';
+      s0.dispatchEvent(new Event('change'));
+      s1.value = 'water';
+      s1.dispatchEvent(new Event('change'));
+      s2.value = '200m';
+      s2.dispatchEvent(new Event('change'));
+      s3.value = 'wave';
+      s3.dispatchEvent(new Event('change'));
+    }
+    dialog.querySelector<HTMLButtonElement>('.aw-cairn-submit')?.click();
+
+    expect(dialog.open).toBe(false);
+    await activeCtrl.flush();
+    activeCtrl.stop();
+    store1.dispose();
+
+    harness.moveTo({ ts0: 2, s: 20, u: 25, h: 2 }, 40);
+    const store2 = createCairnStore({
+      dbName: testDbName,
+      debounceMs: 0,
+      getOpfsRoot: null,
+      eventTarget: null,
+    });
+    activeCtrl = attachSignalCairns(harness.app, {
+      store: store2,
+      initialSpawnAnchor: spawnPos,
+      origin: 'https://arcward.app',
+    });
+    await activeCtrl.ready;
+
+    const marker = root.querySelector<HTMLButtonElement>('.aw-cairn-marker[data-kind="beacon"]');
+    expect(marker).not.toBeNull();
+    expect(marker?.hidden).toBe(false);
+    expect(marker?.textContent).toContain('Spinward · Fresh water · 200 m · [Wave]');
+
+    marker?.click();
+    const trackBtn = root.querySelector<HTMLButtonElement>(
+      '.aw-cairn-inspector button[data-action="track"]',
+    );
+    expect(trackBtn).not.toBeNull();
+    trackBtn?.click();
+
+    expect(harness.sent).toHaveLength(1);
+    expect(harness.sent[0]).toEqual({
+      v: 1,
+      type: 'setWaypoint',
+      pos: farPos,
+      label: 'Spinward · Fresh water · 200 m · [Wave]',
+    });
+
+    activeCtrl.stop();
+    activeCtrl = null;
+    store2.dispose();
+  });
+});

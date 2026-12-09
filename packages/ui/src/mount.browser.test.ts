@@ -21,6 +21,7 @@ describe('mountUi', () => {
       [
         'atlas',
         'audio-captions',
+        'cairns',
         'compass',
         'controls-hint',
         'craft',
