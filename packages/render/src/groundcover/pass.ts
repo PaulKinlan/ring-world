@@ -1075,8 +1075,10 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
     // `ctx.encoder` during `encode`), coalesce directly into `ctx.sharedColorPass` (#1202).
     const shared = hifiCtx.sharedColorPass;
     if (reused && useEqual && shared?.hasDepth) {
-      const fbW = Number.isFinite(ctx.width) ? Math.floor(ctx.width) : 0;
-      const fbH = Number.isFinite(ctx.height) ? Math.floor(ctx.height) : 0;
+      const rawW = ctx.targets?.internalWidth ?? ctx.width;
+      const rawH = ctx.targets?.internalHeight ?? ctx.height;
+      const fbW = Number.isFinite(rawW) && rawW >= 1 ? Math.floor(rawW) : 0;
+      const fbH = Number.isFinite(rawH) && rawH >= 1 ? Math.floor(rawH) : 0;
       if (fbW > 0 && fbH > 0) {
         if (typeof shared.encoder.setViewport === 'function') {
           shared.encoder.setViewport(0, 0, fbW, fbH, 0, 1);
