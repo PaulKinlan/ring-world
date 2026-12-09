@@ -149,4 +149,60 @@ describe('runRemote', () => {
       runRemote(args('slow', '--remote'), ENV, fake(200, { budget: 16.6 }).fn),
     ).rejects.toThrow(RemoteError);
   });
+
+  it('redacts Access secrets from errors, rejects CRLF tokens, and caps 32-bit setTimeout overflow', async () => {
+    const tokenEnv = {
+      ARCWARD_ACCESS_CLIENT_ID: 'agent-client-secret-id.access',
+      ARCWARD_ACCESS_CLIENT_SECRET: 'super-secret-cf-token-value-123456',
+    };
+    const echoErr = fake(500, {
+      error: `upstream rejected CF-Access-Client-Secret=${tokenEnv.ARCWARD_ACCESS_CLIENT_SECRET} id=${tokenEnv.ARCWARD_ACCESS_CLIENT_ID}`,
+    });
+    let thrown: unknown;
+    try {
+      await runRemote(args('errors', '--remote'), tokenEnv, echoErr.fn);
+    } catch (e) {
+      thrown = e;
+    }
+    expect(thrown).toBeInstanceOf(RemoteError);
+    const msg = (thrown as Error).message;
+    expect(msg).not.toContain(tokenEnv.ARCWARD_ACCESS_CLIENT_SECRET);
+    expect(msg).not.toContain(tokenEnv.ARCWARD_ACCESS_CLIENT_ID);
+    expect(msg).toContain('[REDACTED]');
+
+    // Network failure messages must also scrub secrets and omit raw cause headers.
+    const netThrowEnv = {
+      ARCWARD_ACCESS_CLIENT_ID: 'my-client-token-id',
+      ARCWARD_ACCESS_CLIENT_SECRET: 'my-secret-value-xyz',
+    };
+    let netErr: unknown;
+    try {
+      await runRemote(args('errors', '--remote'), netThrowEnv, async () => {
+        throw new Error(`connect failed with ${netThrowEnv.ARCWARD_ACCESS_CLIENT_SECRET}`);
+      });
+    } catch (e) {
+      netErr = e;
+    }
+    expect(netErr).toBeInstanceOf(RemoteError);
+    expect((netErr as Error).message).not.toContain(netThrowEnv.ARCWARD_ACCESS_CLIENT_SECRET);
+    expect((netErr as Error).cause).toBeUndefined();
+
+    // CR/LF/NUL in credentials rejected without sending headers.
+    await expect(
+      runRemote(
+        args('errors', '--remote'),
+        { ARCWARD_ACCESS_CLIENT_ID: 'ok-id', ARCWARD_ACCESS_CLIENT_SECRET: 'bad\nsecret' },
+        fake(200, { rows: [] }).fn,
+      ),
+    ).rejects.toThrow(ArgError);
+
+    // Timeout values > 2^31-1 ms do not wrap setTimeout to 1 ms and fire prematurely.
+    const okFast = await runRemote(
+      args('errors', '--remote'),
+      tokenEnv,
+      fake(200, { rows: [] }).fn,
+      1e12,
+    );
+    expect(okFast).toBe('No errors.');
+  });
 });

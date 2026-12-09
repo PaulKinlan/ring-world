@@ -14,6 +14,9 @@
 export const CPU_REF_BASELINE_MS = 4;
 /** The most a slow or busy machine may stretch a limit. */
 export const MAX_RUNNER_FACTOR = 6;
+const MAX_BUDGET_ROUNDS = 10_000;
+const MAX_BUDGET_WARMUPS = 1_000;
+const MAX_BUDGET_PAUSE_MS = 60_000;
 
 const CPU_REF_ITERS = 400_000;
 let cpuRefSink = 0;
@@ -60,13 +63,31 @@ export async function measureBudget(
   fn: () => unknown,
   options: MeasureBudgetOptions = {},
 ): Promise<BudgetMeasurement> {
-  const rounds = Math.max(1, options.rounds ?? 5);
-  const warmups = Math.max(0, options.warmups ?? 1);
-  const pauseMs = options.pauseMs ?? 50;
-  const now = options.now ?? (() => performance.now());
-  const cpuRef = options.cpuRef ?? runCpuRef;
+  if (typeof fn !== 'function') {
+    throw new TypeError('measureBudget: expected callback function');
+  }
+  const opts = options && typeof options === 'object' ? options : {};
+  const rawRounds = opts.rounds;
+  const rounds =
+    typeof rawRounds === 'number' && Number.isFinite(rawRounds)
+      ? Math.min(MAX_BUDGET_ROUNDS, Math.max(1, Math.floor(rawRounds)))
+      : 5;
+  const rawWarmups = opts.warmups;
+  const warmups =
+    typeof rawWarmups === 'number' && Number.isFinite(rawWarmups)
+      ? Math.min(MAX_BUDGET_WARMUPS, Math.max(0, Math.floor(rawWarmups)))
+      : 1;
+  const rawPauseMs = opts.pauseMs;
+  const pauseMs =
+    typeof rawPauseMs === 'number' && Number.isFinite(rawPauseMs) && rawPauseMs >= 0
+      ? Math.min(MAX_BUDGET_PAUSE_MS, rawPauseMs)
+      : 50;
+  const now = typeof opts.now === 'function' ? opts.now : () => performance.now();
+  const cpuRef = typeof opts.cpuRef === 'function' ? opts.cpuRef : runCpuRef;
   const pause =
-    options.pause ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+    typeof opts.pause === 'function'
+      ? opts.pause
+      : (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
   for (let i = 0; i < warmups; i++) {
     await fn();
@@ -87,7 +108,14 @@ export async function measureBudget(
     cpuRef();
     const t2 = now();
     const ms = t1 - t0;
-    const runnerFactor = Math.min(MAX_RUNNER_FACTOR, Math.max(1, (t2 - t1) / CPU_REF_BASELINE_MS));
+    if (!Number.isFinite(t0) || !Number.isFinite(t1) || !Number.isFinite(ms) || ms < 0) {
+      continue;
+    }
+    const rawRefMs = t2 - t1;
+    const runnerFactor =
+      Number.isFinite(t2) && Number.isFinite(rawRefMs) && rawRefMs >= 0
+        ? Math.min(MAX_RUNNER_FACTOR, Math.max(1, rawRefMs / CPU_REF_BASELINE_MS))
+        : 1;
     const normalisedMs = ms / runnerFactor;
     if (ms < bestMs) bestMs = ms;
     if (normalisedMs < best.normalisedMs) best = { ms, normalisedMs, runnerFactor };

@@ -82,4 +82,27 @@ describe('parseArgs', () => {
       'https://arcward.app',
     );
   });
+
+  it('rejects credentials/query/fragment/control-chars in --url and empty/control flag values', () => {
+    expect(() =>
+      parseArgs(['errors', '--remote', '--url', 'https://user:supersecret@arcward.app']),
+    ).toThrow(/credentials in URL are not allowed/);
+    try {
+      parseArgs(['errors', '--remote', '--url', 'https://user:supersecret@arcward.app']);
+    } catch (e) {
+      expect((e as Error).message).not.toContain('supersecret');
+    }
+    expect(() => parseArgs(['errors', '--remote', '--url', 'https://arcward.app?a=1'])).toThrow(
+      ArgError,
+    );
+    expect(() => parseArgs(['errors', '--remote', '--url', 'https://arcward.app#frag'])).toThrow(
+      ArgError,
+    );
+    expect(() =>
+      parseArgs(['errors', '--remote'], { ARCWARD_ADMIN_URL: 'https://id:pw@arcward.app' }),
+    ).toThrow(/credentials/);
+    expect(() => parseArgs(['errors', '--db', '   '])).toThrow(/needs a value/);
+    expect(() => parseArgs(['errors', '--session', 'bad\nline'])).toThrow(/control characters/);
+    expect(() => parseArgs(['phone-report', 'bad\0run'])).toThrow(/control characters/);
+  });
 });
