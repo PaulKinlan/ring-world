@@ -50,6 +50,7 @@ describe('AudioWorkletProcessor defensive guards across audio modules', () => {
       import('./transit/worklet.ts'),
       import('./traversal-audio/worklet.ts'),
       import('./unified-worklet/worklet.ts'),
+      import('./water-acoustics/worklet.ts'),
       import('./weather/worklet.ts'),
       import('./worklet/wind.ts'),
     ]);
@@ -64,8 +65,8 @@ describe('AudioWorkletProcessor defensive guards across audio modules', () => {
     else g.registerProcessor = origRegister;
   });
 
-  it('registers all 17 processors and survives nullish options, nullish messages, and closed-port stats', () => {
-    expect(registry.size).toBe(17);
+  it('registers all 18 processors and survives nullish options, nullish messages, and closed-port stats', () => {
+    expect(registry.size).toBe(18);
     for (const [name, Ctor] of registry) {
       const proc = new Ctor(undefined);
       expect(() => proc.port.onmessage?.(null as unknown as MessageEvent)).not.toThrow();
