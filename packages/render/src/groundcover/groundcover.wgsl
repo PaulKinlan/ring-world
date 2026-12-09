@@ -68,9 +68,9 @@ fn hashToUnit(h: u32) -> f32 {
 
 fn sincSafe(x: f32) -> f32 {
   let ax = abs(x);
-  if (ax < 1e-2) {
+  if (ax < 0.2) {
     let x2 = x * x;
-    return 1.0 - x2 * (1.0 / 6.0 - x2 / 120.0);
+    return 1.0 - x2 * (1.0 / 6.0 - x2 * (1.0 / 120.0));
   }
   return sin(x) / x;
 }
@@ -129,11 +129,15 @@ fn vs(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   let lv2 = lv * lv;
   if (lv > 0.0) {
     let windStr = params.worldParams.y;
-    let windArg = params.wind.xyz + bladeS * WIND_KS + bladeU * WIND_KU;
-    let gust = sin(windArg.x);
-    let wave = sin(windArg.y + gust * 1.35);
-    let flutter = cos(windArg.z) * 0.2;
-    windDisp = (0.24 + 0.22 * br0 + (wave * 0.22 + flutter * 0.08) * windStr) * lv2 * bladeHeight;
+    var swayOsc = 0.0;
+    if (windStr > 1e-5) {
+      let windArg = params.wind.xyz + bladeS * WIND_KS + bladeU * WIND_KU;
+      let gust = sin(windArg.x);
+      let wave = sin(windArg.y + gust * 1.35);
+      let flutter = cos(windArg.z) * 0.2;
+      swayOsc = (wave * 0.22 + flutter * 0.08) * windStr;
+    }
+    windDisp = (0.24 + 0.22 * br0 + swayOsc) * lv2 * bladeHeight;
   }
 
   let localS = across.x * side * w + facing.x * windDisp;
@@ -165,7 +169,7 @@ fn vs(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
     -facing.x * 0.35 + across.x * side * 0.25,
     -facing.y * 0.35 + across.y * side * 0.25,
     0.88,
-  ) * inverseSqrt(0.8969 + 0.0625 * side * side);
+  ) * select(1.0558643, 1.0209383, abs(side) > 0.5);
   let tLen2 = 1.0 + dot(slope, slope);
   let terrainLocalN = vec3<f32>(-slope.x, -slope.y, 1.0) * inverseSqrt(tLen2);
   let rawBlendedN = mix(bladeLocalN, terrainLocalN, 0.55);
@@ -198,14 +202,17 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   var N = select(vec3<f32>(0.0, 0.0, 1.0), in.nrm * inverseSqrt(max(nLen2, 1e-8)), nLen2 > 1e-8);
   // Two-sided foliage normal orientation without ever flipping N.z underground.
   let nDotV = dot(N, V);
+  var curNdotV = nDotV;
   if (nDotV < 0.0) {
     let flipped = N - 1.4 * nDotV * V;
     let fLen2 = dot(flipped, flipped);
     N = select(vec3<f32>(0.0, 0.0, 1.0), flipped * inverseSqrt(max(fLen2, 1e-8)), fLen2 > 1e-8);
+    curNdotV = dot(N, V);
   }
   if (N.z < 0.28) {
     N.z = 0.28;
     N = N * inverseSqrt(max(dot(N, N), 1e-8));
+    curNdotV = dot(N, V);
   }
 
   let sunLen2 = dot(frame.sunDir.xyz, frame.sunDir.xyz);
@@ -218,33 +225,6 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
 
   let rawNdotL = dot(N, L);
   let ndotl = max(rawNdotL, 0.0);
-  let wrapDiffuse = max(0.0, (rawNdotL + 0.65) * (1.0 / 1.65));
-
-  var spec = vec3<f32>(0.0);
-  var translucent = vec3<f32>(0.0);
-  if (sunVis > 1e-4 && lv > 1e-4) {
-    if (vLen2 < 1225.0) {
-      let hv = L + V;
-      let hvLen2 = dot(hv, hv);
-      if (hvLen2 > 1e-8) {
-        let H = hv * inverseSqrt(hvLen2);
-        let ndoth = max(dot(N, H), 0.0);
-        if (ndoth > 0.35) {
-          let h2 = ndoth * ndoth;
-          let h4 = h2 * h2;
-          let h8 = h4 * h4;
-          let h16 = h8 * h8;
-          spec = sunCol * (h16 * 0.06 * sunVis * lv);
-        }
-      }
-    }
-
-    let backDot = max(dot(-V, L), 0.0);
-    if (backDot > 1e-4) {
-      let backPow = backDot * backDot * backDot;
-      translucent = in.col * vec3<f32>(1.1, 1.25, 0.55) * sunCol * (backPow * sunVis * 0.55 * lv);
-    }
-  }
 
   let rawLuma = dot(in.col, vec3<f32>(0.2126, 0.7152, 0.0722));
   let brightTrim = mix(1.0, 0.85, smoothstep(0.28, 0.58, rawLuma)) * (1.0 + 0.05 * bloomAccent * lv);
@@ -255,7 +235,36 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let groundFill = vec3<f32>(0.05, 0.055, 0.04) * (0.15 + 0.85 * sunVis);
   let hemi = mix(groundFill, skyFill, 0.5 + 0.5 * N.z);
 
-  let diffuse = alb * sunCol * (wrapDiffuse * sunVis * 2.15);
+  // @gc-lit-begin
+  var spec = vec3<f32>(0.0);
+  var translucent = vec3<f32>(0.0);
+  var diffuse = vec3<f32>(0.0);
+  if (sunVis > 1e-4) {
+    let wrapDiffuse = max(0.0, (rawNdotL + 0.65) * (1.0 / 1.65));
+    diffuse = alb * sunCol * (wrapDiffuse * sunVis * 2.15);
+    if (lv > 1e-4) {
+      let vDotL = dot(V, L);
+      if (vLen2 < 1225.0) {
+        let hvLen2 = 2.0 + 2.0 * vDotL;
+        let nDotHVec = rawNdotL + curNdotV;
+        if (hvLen2 > 1e-8 && nDotHVec > 0.0) {
+          let ndoth = nDotHVec * inverseSqrt(hvLen2);
+          if (ndoth > 0.35) {
+            let h2 = ndoth * ndoth;
+            let h4 = h2 * h2;
+            let h8 = h4 * h4;
+            spec = sunCol * (h8 * h8 * 0.06 * sunVis * lv);
+          }
+        }
+      }
+      let backDot = max(-vDotL, 0.0);
+      if (backDot > 1e-4) {
+        let backPow = backDot * backDot * backDot;
+        translucent = in.col * vec3<f32>(1.1, 1.25, 0.55) * sunCol * (backPow * sunVis * 0.55 * lv);
+      }
+    }
+  }
   let color = (alb * hemi + diffuse + translucent + spec) * ao;
+  // @gc-lit-end
   return vec4<f32>(color, 1.0);
 }

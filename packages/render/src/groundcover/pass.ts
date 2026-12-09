@@ -111,19 +111,89 @@ const GC_WIND_HOOKED = [
   '  let duCam = bladeCamU + localU + sharedWind.y;',
   '  let wpH = groundH + slopeLift + localH + sharedWind.z;',
 ].join('\n');
-const GC_LIT_ANCHOR = '  let color = (alb * hemi + diffuse + translucent + spec) * ao;';
-const GC_LIT_HOOKED = [
+const GC_LIT_BEGIN_MARKER = '  // @gc-lit-begin';
+const GC_LIT_END_MARKER = '  // @gc-lit-end';
+const GC_FOLIAGE_BEGIN_MARKER = '// @gc-foliage-begin';
+const GC_FOLIAGE_END_MARKER = '// @gc-foliage-end';
+const GC_LIT_BLOCK_HOOKED = [
   '  let invScreen = select(frame.viewport.zw, frame.internalSize.zw, frame.internalSize.x > 0.5 && frame.internalSize.y > 0.5);',
   '  let screenUv = in.pos.xy * invScreen;',
   '  let occ = ambientAt(screenUv, 1.0, distM);',
-  '  var sh = 0.0;',
+  '  var color = alb * hemi * occ * ao;',
   '  if (sunVis > 1e-4) {',
-  '    sh = shadowAt(in.camRelPos, N);',
-  '  }',
-  '  let baseLit = (alb * hemi * occ + (diffuse + translucent + spec) * sh) * ao;',
-  '  var color = max(baseLit, vec3<f32>(0.0));',
-  '  if (sunVis > 1e-4) {',
-  '    color = shadeFoliage(baseLit, alb, N, V, L, sunCol * sunVis, 0.35, sh);',
+  '    let sh = shadowAt(in.camRelPos, N);',
+  '    if (sh > 0.0) {',
+  '      let wrapDiffuse = max(0.0, (rawNdotL + 0.65) * (1.0 / 1.65));',
+  '      let vDotL = dot(V, L);',
+  '      // |V + L|^2 for unit V and L, shared by the blade highlight and the foliage sheen.',
+  '      let hvLen2 = 2.0 + 2.0 * vDotL;',
+  '      let invHv = inverseSqrt(max(hvLen2, 1e-10));',
+  '      var spec = vec3<f32>(0.0);',
+  '      var translucent = vec3<f32>(0.0);',
+  '      if (lv > 1e-4) {',
+  '        if (vLen2 < 1225.0) {',
+  '          let nDotHVec = rawNdotL + curNdotV;',
+  '          if (hvLen2 > 1e-8 && nDotHVec > 0.0) {',
+  '            let ndoth = nDotHVec * invHv;',
+  '            if (ndoth > 0.35) {',
+  '              let h2 = ndoth * ndoth;',
+  '              let h4 = h2 * h2;',
+  '              let h8 = h4 * h4;',
+  '              spec = sunCol * (h8 * h8 * 0.06 * sunVis * lv);',
+  '            }',
+  '          }',
+  '        }',
+  '        let backDot = max(-vDotL, 0.0);',
+  '        if (backDot > 1e-4) {',
+  '          let backPow = backDot * backDot * backDot;',
+  '          translucent = in.col * vec3<f32>(1.1, 1.25, 0.55) * sunCol * (backPow * sunVis * 0.55 * lv);',
+  '        }',
+  '      }',
+  '      let diffuse = alb * sunCol * (wrapDiffuse * sunVis * 2.15);',
+  '      let baseLit = color + (diffuse + translucent + spec) * (sh * ao);',
+  `      ${GC_FOLIAGE_BEGIN_MARKER}`,
+  '      // shadeFoliage(baseLit, alb, N, V, L, sunCol * sunVis, 0.35, sh) specialised for blades:',
+  '      // N, V and L are already unit and dot(N, V), dot(N, L), dot(V, L) and |V + L| are known,',
+  '      // so the three re-normalisations and the half and back vectors reduce to scalars.',
+  '      color = max(baseLit, vec3<f32>(0.0));',
+  '      let fSun = max(sunCol * sunVis, vec3<f32>(0.0));',
+  '      if (dot(fSun, fSun) > 1e-12) {',
+  '        const F_TRANS: f32 = 1.0 - 0.35;',
+  '        var fN = N;',
+  '        var fNdotV = curNdotV;',
+  '        var fNdotL = rawNdotL;',
+  '        if (curNdotV < 0.0) {',
+  '          fN = foliageSafeNormalize(N - 1.4 * curNdotV * V, -N);',
+  '          fNdotV = dot(fN, V);',
+  '          fNdotL = dot(fN, L);',
+  '        }',
+  '        let fAlb = max(alb, vec3<f32>(0.0));',
+  '        let fWrap = max(fNdotL + 0.48, 0.0) / 1.48;',
+  '        let wrapLift = max(fWrap - max(fNdotL, 0.0), 0.0) * (0.58 * F_TRANS);',
+  '        // dot(V, -normalize(L + 0.35 N)); |L + 0.35 N|^2 = 1.1225 + 0.7 dot(N, L) >= 0.4225.',
+  '        let vDotBack = clamp(-(vDotL + 0.35 * fNdotV) * inverseSqrt(1.1225 + 0.7 * fNdotL), 0.0, 1.0);',
+  '        var backTerm = 0.0;',
+  '        if (vDotBack > 0.0) {',
+  '          backTerm = vDotBack * vDotBack * vDotBack * 1.45 + vDotBack * sqrt(vDotBack) * 0.22;',
+  '        }',
+  '        let revWrap = max(-fNdotL + 0.40, 0.0) * (1.0 / 1.40);',
+  '        let transAmount = F_TRANS * (0.45 + 0.55 * F_TRANS);',
+  '        let fScatter = foliageTransmissionTint(fAlb) * ((backTerm + revWrap * 0.34) * transAmount);',
+  '        var sheen = 0.0;',
+  '        if (fNdotL > -0.08) {',
+  '          let fNdoth = select(1.0, clamp((fNdotL + fNdotV) * invHv, 0.0, 1.0), hvLen2 > 1e-10);',
+  '          let fh2 = fNdoth * fNdoth;',
+  '          let fh4 = fh2 * fh2;',
+  '          let fh16 = fh4 * fh4 * fh4 * fh4;',
+  '          let omv = 1.0 - clamp(fNdotV, 0.0, 1.0);',
+  '          let sheenMask = smoothstep(-0.08, 0.28, fNdotL) * (0.35 + 0.65 * (omv * omv * omv));',
+  '          sheen = fh16 * 0.08 * F_TRANS * sheenMask;',
+  '        }',
+  '        let fVis = clamp(sh, 0.0, 1.0);',
+  '        color = color + (fAlb * wrapLift + fScatter + vec3<f32>(sheen)) * (fSun * fVis * (2.2 * FOLIAGE_INV_PI));',
+  '      }',
+  `      ${GC_FOLIAGE_END_MARKER}`,
+  '    }',
   '  }',
 ].join('\n');
 
@@ -193,19 +263,27 @@ fn vsPrepass(in: VIn, @builtin(instance_index) instIdx: u32) -> PrepassVOut {
   let evalPrevWind = abs(params.worldParams.w) > 1e-6 && windDist2 <= 784.0;
   if (lv > 0.0) {
     let windStr = params.worldParams.y;
-    let windArg = params.wind.xyz + bladeS * WIND_KS + bladeU * WIND_KU;
-    let gust = sin(windArg.x);
-    let wave = sin(windArg.y + gust * 1.35);
-    let flutter = cos(windArg.z) * 0.2;
-    windDisp = (0.24 + 0.22 * br0 + (wave * 0.22 + flutter * 0.08) * windStr) * lv2 * bladeHeight;
+    var swayOsc = 0.0;
+    if (windStr > 1e-5) {
+      let windArg = params.wind.xyz + bladeS * WIND_KS + bladeU * WIND_KU;
+      let gust = sin(windArg.x);
+      let wave = sin(windArg.y + gust * 1.35);
+      let flutter = cos(windArg.z) * 0.2;
+      swayOsc = (wave * 0.22 + flutter * 0.08) * windStr;
+    }
+    windDisp = (0.24 + 0.22 * br0 + swayOsc) * lv2 * bladeHeight;
 
     if (evalPrevWind) {
       let pWindStr = params.prevWind.w;
-      let pWindArg = params.prevWind.xyz + bladeS * WIND_KS + bladeU * WIND_KU;
-      let pGust = sin(pWindArg.x);
-      let pWave = sin(pWindArg.y + pGust * 1.35);
-      let pFlutter = cos(pWindArg.z) * 0.2;
-      pWindDisp = (0.24 + 0.22 * br0 + (pWave * 0.22 + pFlutter * 0.08) * pWindStr) * lv2 * bladeHeight;
+      var pSwayOsc = 0.0;
+      if (pWindStr > 1e-5) {
+        let pWindArg = params.prevWind.xyz + bladeS * WIND_KS + bladeU * WIND_KU;
+        let pGust = sin(pWindArg.x);
+        let pWave = sin(pWindArg.y + pGust * 1.35);
+        let pFlutter = cos(pWindArg.z) * 0.2;
+        pSwayOsc = (pWave * 0.22 + pFlutter * 0.08) * pWindStr;
+      }
+      pWindDisp = (0.24 + 0.22 * br0 + pSwayOsc) * lv2 * bladeHeight;
     }
 
     if (bladeHeight > 0.0 && windDist2 <= 2304.0) {
@@ -257,7 +335,7 @@ fn vsPrepass(in: VIn, @builtin(instance_index) instIdx: u32) -> PrepassVOut {
     -facing.x * 0.35 + across.x * side * 0.25,
     -facing.y * 0.35 + across.y * side * 0.25,
     0.88,
-  ) * inverseSqrt(0.8969 + 0.0625 * side * side);
+  ) * select(1.0558643, 1.0209383, abs(side) > 0.5);
   let tLen2 = 1.0 + dot(slope, slope);
   let terrainLocalN = vec3<f32>(-slope.x, -slope.y, 1.0) * inverseSqrt(tLen2);
   let rawBlendedN = mix(bladeLocalN, terrainLocalN, 0.55);
@@ -318,17 +396,26 @@ export function buildGroundCoverShaderWgsl(): string {
     ['params wind', GC_PARAMS_WIND_ANCHOR],
     ['position output', GC_POS_ANCHOR],
     ['wind hook', GC_WIND_ANCHOR],
-    ['lighting hook', GC_LIT_ANCHOR],
+    ['lighting hook start', GC_LIT_BEGIN_MARKER],
+    ['lighting hook end', GC_LIT_END_MARKER],
   ] as const) {
     if (!groundcoverWgsl.includes(anchor)) {
       throw new Error(`groundcover.wgsl ${label} anchor not found`);
     }
   }
-  const hooked = groundcoverWgsl
+  const litStart = groundcoverWgsl.indexOf(GC_LIT_BEGIN_MARKER);
+  const litEnd = groundcoverWgsl.indexOf(GC_LIT_END_MARKER);
+  if (litEnd < litStart) {
+    throw new Error('groundcover.wgsl lighting block markers inverted');
+  }
+  const withLit =
+    groundcoverWgsl.slice(0, litStart) +
+    GC_LIT_BLOCK_HOOKED +
+    groundcoverWgsl.slice(litEnd + GC_LIT_END_MARKER.length);
+  const hooked = withLit
     .replace(GC_PARAMS_WIND_ANCHOR, GC_PARAMS_WIND_HOOKED)
     .replace(GC_POS_ANCHOR, GC_POS_INVARIANT)
-    .replace(GC_WIND_ANCHOR, GC_WIND_HOOKED)
-    .replace(GC_LIT_ANCHOR, GC_LIT_HOOKED);
+    .replace(GC_WIND_ANCHOR, GC_WIND_HOOKED);
   return composeWgsl(
     FRAME_UNIFORMS_WGSL,
     OCTAHEDRAL_WGSL,

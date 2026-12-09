@@ -194,6 +194,38 @@ fn classifyMaterial(matSample: vec4<f32>) -> u32 {
   return bestId;
 }
 
+// True when a sphere of `radiusM` round a cell root lies wholly outside the view: behind the
+// camera or past a side, top or bottom plane of `frame.viewProj` (reversed-Z infinite far, so
+// there is no far plane). The azimuth cone in evalScatterCell ignores pitch; this also drops
+// cells under or over the view. `toRoot` is the camera-relative ds, du of the root, `groundH`
+// its height above the datum and `dh` that height less the camera's. Curvature uses the same
+// cylinder mapping as the draw shaders, to second order (|theta| <= 60 m / 1000 m).
+fn sphereOutsideView(toRoot: vec2<f32>, groundH: f32, dh: f32, radiusM: f32) -> bool {
+  let vp = frame.viewProj;
+  let row3 = vec3<f32>(vp[0].w, vp[1].w, vp[2].w);
+  if (dot(row3, row3) < 0.5) {
+    return false;
+  }
+  let theta = toRoot.x / max(1000.0, frame.ring.x);
+  let s1 = 1.0 - theta * theta * (1.0 / 6.0);
+  let halfTheta = 0.5 * theta;
+  let s2 = 1.0 - halfTheta * halfTheta * (1.0 / 6.0);
+  let sinHalf = halfTheta * s2;
+  let p = vec3<f32>(
+    toRoot.x * s1 - groundH * (theta * s1),
+    toRoot.y,
+    dh + toRoot.x * (s2 * sinHalf) - 2.0 * groundH * (sinHalf * sinHalf),
+  );
+  let clip = vp * vec4<f32>(p, 1.0);
+  let row0 = vec3<f32>(vp[0].x, vp[1].x, vp[2].x);
+  let row1 = vec3<f32>(vp[0].y, vp[1].y, vp[2].y);
+  return clip.w < -radiusM * length(row3) ||
+    clip.w + clip.x < -radiusM * length(row3 + row0) ||
+    clip.w - clip.x < -radiusM * length(row3 - row0) ||
+    clip.w + clip.y < -radiusM * length(row3 + row1) ||
+    clip.w - clip.y < -radiusM * length(row3 - row1);
+}
+
 fn evalScatterCell(gid: vec3<u32>, outClump: ptr<function, ClumpInstance>) -> bool {
   let cols = params.gridDims.x;
   let rows = params.gridDims.y;
@@ -356,7 +388,8 @@ fn evalScatterCell(gid: vec3<u32>, outClump: ptr<function, ClumpInstance>) -> bo
       let sizeFade = smoothstep(0.08, 0.34, baseRad - (1.0 - fade) * 0.22);
       let radiusM = baseRad * fade * sizeFade;
       let minRockRad = select(0.06, mix(0.06, 0.16, farT), farDistActive);
-      if (radiusM >= minRockRad) {
+      // Bound of the sculpted, stretched (<= 1.32) and flattened shell round its root.
+      if (radiusM >= minRockRad && !sphereOutsideView(toRoot, groundH, dh, radiusM * 1.6 + 0.25)) {
         let rIdx = atomicAdd(&rockIndirect.instanceCount, 1u);
         if (rIdx < MAX_ROCK_INSTANCES) {
           let toneU = hashToUnit(hashCell2D(cs, cu, 241u));
@@ -457,6 +490,11 @@ fn evalScatterCell(gid: vec3<u32>, outClump: ptr<function, ClumpInstance>) -> bo
   let shrubToneMul = select(1.0, 0.82, isShrubTuft);
   let cellHeightM = mix(sp.meta0.z, sp.meta0.w, heightU * heightU) * clumpScale * shrubHeightMul * fade * shoreThin;
   if (cellHeightM < 0.015) {
+    return false;
+  }
+  // Blades reach 1.16 x cellHeightM, lean with local and shared wind and fan 0.13 m round the
+  // root: 1.6 m + 2 x cellHeightM bounds the whole tuft.
+  if (sphereOutsideView(toRoot, groundH, dh, 1.6 + 2.0 * cellHeightM)) {
     return false;
   }
 
