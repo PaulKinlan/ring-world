@@ -130,9 +130,11 @@ describe('IceHaloPass (Node unit)', () => {
     const ring = debugRing();
     const coolRing: RingSpec = {
       ...ring,
-      star: { ...ring.star, luminositySun: 0.6 },
-      atmosphere: { ...ring.atmosphere, haze: 0.55 },
-      oceanFraction: 0.55,
+      star: { ...ring.star, luminositySun: 0.4 },
+    };
+    const hotRing: RingSpec = {
+      ...ring,
+      star: { ...ring.star, luminositySun: 2.0 },
     };
     const vacuumRing: RingSpec = {
       ...ring,
@@ -146,13 +148,19 @@ describe('IceHaloPass (Node unit)', () => {
         artificial: { kind: 'axis-line', dayLengthS: 86_400, phase: 0, condition: 1 },
       },
     };
+    const oneillBanded: RingSpec = {
+      ...ring,
+      ends: 'caps',
+      bands: 6,
+    };
 
-    // High-altitude (> 350 m AGL) & cool/moist rings strengthen halo gracefully.
+    // High-altitude (> 350 m AGL) & cooler stars (at equal haze/ocean) strengthen halo gracefully.
     const seaLevel = computeIceHaloStrength(ring, 20, 1.0, 0.35);
     const highFlight = computeIceHaloStrength(ring, 900, 1.0, 0.35);
     const coolHigh = computeIceHaloStrength(coolRing, 900, 1.0, 0.35);
+    const hotHigh = computeIceHaloStrength(hotRing, 900, 1.0, 0.35);
     expect(highFlight).toBeGreaterThan(seaLevel);
-    expect(coolHigh).toBeGreaterThanOrEqual(highFlight);
+    expect(coolHigh).toBeGreaterThan(hotHigh);
     expect(coolHigh).toBeLessThanOrEqual(1);
 
     // Sundogs peak at low-to-mid sun elevation and vanish near zenith.
@@ -246,7 +254,7 @@ describe('IceHaloPass (Node unit)', () => {
     expect(res.skip).toBe(true);
     expect(res.reason).toBe('below-horizon');
 
-    // 5. Enclosed O'Neill cylinder skip.
+    // 5. Enclosed O'Neill cylinder skips, while Option B banded cylinder (bands = 6, natural sun) packs cleanly!
     packIceHaloUniformsInto(
       uniforms,
       oneillEnclosed,
@@ -262,7 +270,23 @@ describe('IceHaloPass (Node unit)', () => {
     expect(res.skip).toBe(true);
     expect(res.reason).toBe('cylinder-enclosed');
 
-    // 6. Active daylight pack + exact 0-byte reducedMotion freeze across advancing timeS.
+    packIceHaloUniformsInto(
+      uniforms,
+      oneillBanded,
+      baseView,
+      1920,
+      1080,
+      10,
+      false,
+      scratch,
+      { sunDir: lowSunDir, sunVisible: 1 },
+      res,
+    );
+    expect(res.skip).toBe(false);
+    expect(res.reason).toBe('ok');
+
+    // 6. Active daylight pack: verify left-handed Arcward camRight = (0, 1, 0) at yaw = 0
+    //    and exact 0-byte reducedMotion freeze across advancing timeS.
     packIceHaloUniformsInto(
       uniforms,
       ring,
@@ -277,6 +301,9 @@ describe('IceHaloPass (Node unit)', () => {
     );
     expect(res.skip).toBe(false);
     expect(res.reason).toBe('ok');
+    expect(uniforms[4]).toBeCloseTo(0, 6);
+    expect(uniforms[5]).toBeCloseTo(1, 6);
+    expect(uniforms[6]).toBeCloseTo(0, 6);
     expect(uniforms[11]).toBe(0);
     expect(uniforms[23]).toBeLessThanOrEqual(ICE_HALO_MAX_HDR_CAP);
     const snap = new Uint8Array(uniforms.buffer.slice(0));

@@ -96,7 +96,7 @@ export function computeIceHaloStrength(
   const ocean = clamp(ring.oceanFraction ?? 0.3, 0, 1);
   const lum = clamp(ring.star?.luminositySun ?? 1.0, 0.1, 4.0);
   // Cooler / lower-luminosity stars & moist atmospheres carry richer high-altitude ice cirrus.
-  const coolBonus = smoothstep(1.35, 0.55, lum) * 0.25;
+  const coolBonus = (1 - smoothstep(0.55, 1.35, lum)) * 0.25;
   const moistureBonus = smoothstep(0.05, 0.55, ocean + haze * 0.5) * 0.22;
   const climateGain = clamp(0.76 + coolBonus + moistureBonus, 0.6, 1.35);
 
@@ -181,12 +181,13 @@ export function packIceHaloUniformsInto(
   const cp = Math.cos(pitch);
   const sp = Math.sin(pitch);
 
-  // Local camera basis matching Arcward camera convention (forward=(cp*cy, cp*sy, sp)).
+  // Left-handed Arcward camera basis (`packages/render/src/frame/camera.ts`):
+  // forward = (cp*cy, cp*sy, sp), right = (-sy, cy, 0) so +u is screen-right at yaw = 0.
   const fx = cp * cy;
   const fy = cp * sy;
   const fz = sp;
-  const rx = sy;
-  const ry = -cy;
+  const rx = -sy;
+  const ry = cy;
   const rz = 0;
   const ux = -sp * cy;
   const uy = -sp * sy;
@@ -195,7 +196,8 @@ export function packIceHaloUniformsInto(
   // Closed O'Neill cylinders: skip when enclosed (no sky window bands or artificial axial light)
   // or when looking into solid end-caps / downward into interior land.
   if (ring.ends === 'caps') {
-    const hasWindowBands = Array.isArray(ring.bands) && ring.bands.length > 0;
+    const hasWindowBands =
+      typeof ring.bands === 'number' && Number.isFinite(ring.bands) && ring.bands >= 2;
     if (!hasWindowBands || ring.light?.kind === 'artificial' || Math.abs(fy) > 0.72 || fz < -0.15) {
       resultOut.reason = 'cylinder-enclosed';
       return resultOut;

@@ -156,6 +156,20 @@ describe('IceHaloPass (WebGPU, ?flags=ice-halo)', () => {
     expect(innerEdge.r).toBeGreaterThan(innerEdge.b);
     expect(outerTail.b).toBeGreaterThan(outerTail.r);
 
+    // 1b. Horizontal alignment check: when sun is to the right of camera forward (+u at yaw = 0),
+    //     the halo must shift to the right half of the viewport (left-handed Arcward camera basis!).
+    const rightSunDir = [
+      Math.cos(sunElevRad) * Math.cos(0.42),
+      Math.cos(sunElevRad) * Math.sin(0.42),
+      Math.sin(sunElevRad),
+    ] as const;
+    pass.setDebugOverride({ sunDir: rightSunDir, sunVisible: 1 });
+    const rightFrame = await captureFrame(r);
+    const leftHalf = sampleRegionRgb(rightFrame.rgba, 256, 144, 0.0, 0.0, 0.45, 1.0);
+    const rightHalf = sampleRegionRgb(rightFrame.rgba, 256, 144, 0.55, 0.0, 1.0, 1.0);
+    expect(rightHalf.total).toBeGreaterThan(leftHalf.total);
+    pass.setDebugOverride({ sunDir, sunVisible: 1 });
+
     // 2. Reduced motion freezes cirrus shimmer to exact 0-byte diff across +60 s.
     pass.setReducedMotion(true);
     const redA = await captureFrame(r);
