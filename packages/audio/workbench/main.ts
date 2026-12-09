@@ -55,6 +55,7 @@ const chorus = $<HTMLInputElement>('chorus');
 const wfprox = $<HTMLInputElement>('wfprox');
 const wfpan = $<HTMLInputElement>('wfpan');
 const cliffecho = $<HTMLInputElement>('cliffecho');
+const hallres = $<HTMLInputElement>('hallres');
 const craftair = $<HTMLInputElement>('craftair');
 const biomegain = $<HTMLInputElement>('biomegain');
 const mono = $<HTMLInputElement>('mono');
@@ -118,6 +119,7 @@ function readSoundscapeSliders(): SoundscapeParams {
     waterfallProximity: Number(wfprox.value),
     waterfallPan: Number(wfpan.value),
     cliffEcho: Number(cliffecho.value),
+    hallResonance: Number(hallres.value),
     craftAirspeed: Number(craftair.value),
     biomeGain: Number(biomegain.value),
   };
@@ -168,6 +170,7 @@ function write(): void {
   $<HTMLOutputElement>('wfprox-out').value = params.waterfallProximity.toFixed(2);
   $<HTMLOutputElement>('wfpan-out').value = params.waterfallPan.toFixed(2);
   $<HTMLOutputElement>('cliffecho-out').value = params.cliffEcho.toFixed(2);
+  $<HTMLOutputElement>('hallres-out').value = params.hallResonance.toFixed(2);
   $<HTMLOutputElement>('craftair-out').value = params.craftAirspeed.toFixed(2);
   $<HTMLOutputElement>('biomegain-out').value = params.biomeGain.toFixed(2);
   $<HTMLOutputElement>('step-int-out').value = Number(stepInt.value).toFixed(2);
@@ -382,6 +385,7 @@ for (const el of [
   wfprox,
   wfpan,
   cliffecho,
+  hallres,
   craftair,
   biomegain,
   stepInt,
