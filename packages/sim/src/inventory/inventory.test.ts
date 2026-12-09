@@ -171,7 +171,7 @@ describe('sim/inventory (#1349)', () => {
           inventorySystem.tick(w, 1 / 60);
         }
       },
-      { rounds: 5, warmups: 1, pauseMs: 10 },
+      { rounds: 5, warmups: 1, pauseMs: 5 },
     );
     const perTickMs = res.normalisedMs / ITERS;
     // eslint-disable-next-line no-console
