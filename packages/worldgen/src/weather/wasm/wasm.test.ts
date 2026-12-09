@@ -7,7 +7,12 @@ import { describe, expect, it } from 'vitest';
 import { ringContext } from '../../context/ring-context.ts';
 import { sampleWeatherBand } from '../field.ts';
 import { WEATHER_BAND_KERNEL_WASM_B64 } from './bytes.ts';
-import { isWeatherBandWasmActive, setWeatherBandWasmDisabled } from './runtime.ts';
+import {
+  isWeatherBandWasmActive,
+  setWeatherBandWasmDisabled,
+  tryAcquireWeatherBandSynBuffer,
+  tryEvalWeatherBandWasm,
+} from './runtime.ts';
 
 const wasmDir = dirname(fileURLToPath(import.meta.url));
 
@@ -102,5 +107,38 @@ describe('weather-band WAT/WASM kernel (#1388)', () => {
     } finally {
       setWeatherBandWasmDisabled(false);
     }
+  });
+
+  it('rejects nullish, mismatched-dimension, non-finite scalar, and undersized WASM band calls cleanly', () => {
+    const rain = new Float32Array(16 * 4);
+    expect(tryAcquireWeatherBandSynBuffer(null as unknown as Float32Array, 16, 4, 8, 4)).toBeNull();
+    expect(tryAcquireWeatherBandSynBuffer(rain, 16, 1, 8, 4)).toBeNull();
+
+    const syn = tryAcquireWeatherBandSynBuffer(rain, 16, 4, 8, 4);
+    expect(syn).not.toBeNull();
+    const c = new Uint8Array(32);
+    const p = new Uint8Array(32);
+
+    // Mismatched nu or nullish buffers return false instead of trapping or reading OOB.
+    expect(tryEvalWeatherBandWasm(8, 4, 16, 999, 1000, 500, 1100, 350, 0, c, p)).toBe(false);
+    expect(tryEvalWeatherBandWasm(8, 4, 16, 4, 1000, 500, 1100, Number.NaN, 0, c, p)).toBe(false);
+    expect(
+      tryEvalWeatherBandWasm(
+        8,
+        4,
+        16,
+        4,
+        1000,
+        500,
+        1100,
+        350,
+        0,
+        null as unknown as Uint8Array,
+        p,
+      ),
+    ).toBe(false);
+    expect(tryEvalWeatherBandWasm(8, 4, 16, 4, 1000, 500, 1100, 350, 0, new Uint8Array(4), p)).toBe(
+      false,
+    );
   });
 });

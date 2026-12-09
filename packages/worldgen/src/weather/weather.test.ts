@@ -375,4 +375,75 @@ describe('weather fields', () => {
     expect(tryAcquireWeatherBandSynBuffer(rain, 16, 4, 1_000_000, 1_000_000)).toBeNull();
     expect(tryAcquireWeatherBandSynBuffer(rain, 16, 4, Number.NaN, 8)).toBeNull();
   });
+
+  it('guards nullish/array ctx, pos, light, out, buffer overflows, and degenerate specs', () => {
+    const ctx = ctxFor('weather-null-guards', presets.small);
+    const out = createWeatherSample();
+
+    // Nullish/array structural guards throw RangeError explicitly.
+    expect(() =>
+      weatherInto(null as unknown as typeof ctx, { ts0: 0, s: 0, u: 0, h: 0 }, 0, out),
+    ).toThrow(RangeError);
+    expect(() =>
+      weatherInto([] as unknown as typeof ctx, { ts0: 0, s: 0, u: 0, h: 0 }, 0, out),
+    ).toThrow(RangeError);
+    expect(() =>
+      weatherInto(ctx, { ts0: 0, s: 0, u: 0, h: 0 }, 0, null as unknown as WeatherSample),
+    ).toThrow(RangeError);
+    expect(() =>
+      weatherInto(ctx, { ts0: 0, s: 0, u: 0, h: 0 }, 0, [] as unknown as WeatherSample),
+    ).toThrow(RangeError);
+
+    expect(() =>
+      sampleWeatherBand(
+        null as unknown as typeof ctx,
+        8,
+        4,
+        0,
+        new Uint8Array(32),
+        new Uint8Array(32),
+      ),
+    ).toThrow(RangeError);
+    expect(() =>
+      sampleWeatherBand(ctx, 8, 4, 0, null as unknown as Uint8Array, new Uint8Array(32)),
+    ).toThrow(RangeError);
+    expect(() =>
+      sampleWeatherBand(ctx, 1e10, 1e10, 0, new Uint8Array(0), new Uint8Array(0)),
+    ).toThrow(RangeError);
+
+    // Nullish / array pos and light sanitize cleanly instead of throwing TypeError.
+    weatherInto(
+      ctx,
+      null as unknown as Parameters<typeof weatherInto>[1],
+      0,
+      out,
+      null as unknown as Parameters<typeof weatherInto>[4],
+    );
+    expectFiniteSample(out, false);
+
+    // -0 inputs normalize cleanly to +0 without altering valid finite behavior.
+    const posZero = weatherAt(ctx, { ts0: 0, s: 0, u: 0, h: 0 }, 0, { lit: 1, litGradS: 0 });
+    const negZero = weatherAt(ctx, { ts0: -0, s: -0, u: -0, h: -0 }, -0, { lit: 1, litGradS: -0 });
+    expect(negZero).toEqual(posZero);
+    expect(Object.is(negZero.windU_mps, -0)).toBe(false);
+
+    // Degenerate RingContext spec fields (NaN gravity/haze) stay finite.
+    const degCtx = {
+      ...ctx,
+      spec: {
+        ...ctx.spec,
+        gravityG: Number.NaN,
+        atmosphere: {
+          ...ctx.spec.atmosphere,
+          haze: Number.NaN,
+        },
+      },
+    };
+    const degSample = weatherAt(degCtx, { ts0: 10, s: 5, u: 200, h: 100 }, 3600);
+    expectFiniteSample(degSample, false);
+    const degCloud = new Uint8Array(8 * 4);
+    const degPrecip = new Uint8Array(8 * 4);
+    sampleWeatherBand(degCtx, 8, 4, 3600, degCloud, degPrecip);
+    expect(degCloud.length).toBe(32);
+  });
 });

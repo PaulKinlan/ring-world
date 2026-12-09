@@ -153,6 +153,7 @@ function getWeatherPointRuntime(): WeatherPointWasmRuntime | null {
 
 function isValidConfig(cfg: WeatherPointWasmRingConfig): boolean {
   return (
+    Number.isInteger(cfg.stateId) &&
     Number.isInteger(cfg.synPeriodS) &&
     cfg.synPeriodS >= 1 &&
     cfg.synPeriodS <= MAX_SAFE_CELLS &&
@@ -175,11 +176,20 @@ function isValidConfig(cfg: WeatherPointWasmRingConfig): boolean {
     Number.isFinite(cfg.circM) &&
     cfg.circM > 0 &&
     Number.isFinite(cfg.halfCircM) &&
+    Number.isFinite(cfg.hazeNorm) &&
+    Number.isFinite(cfg.seasonTempAmpC) &&
+    Number.isFinite(cfg.seasonWetAmp) &&
+    Number.isFinite(cfg.windSign) &&
     Number.isFinite(cfg.aspectU) &&
+    cfg.aspectU >= 0 &&
     Number.isFinite(cfg.stormCellSizeS) &&
+    cfg.stormCellSizeS > 0 &&
     Number.isFinite(cfg.stormCellSizeU) &&
+    cfg.stormCellSizeU > 0 &&
     Number.isFinite(cfg.stormRangeM) &&
-    Number.isFinite(cfg.stormCoreM)
+    cfg.stormRangeM >= 0 &&
+    Number.isFinite(cfg.stormCoreM) &&
+    cfg.stormCoreM >= 0
   );
 }
 
@@ -208,9 +218,28 @@ export function tryEvalWeatherPointWasm(
   rimProx: number,
   out: WeatherSample,
 ): boolean {
+  if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) return false;
+  if (!out || typeof out !== 'object' || Array.isArray(out)) return false;
   const rt = getWeatherPointRuntime();
   if (!rt) return false;
-  if (!Number.isFinite(sNorm) || !Number.isFinite(uNorm) || !Number.isFinite(h)) return false;
+  if (
+    !Number.isFinite(sNorm) ||
+    !Number.isFinite(uNorm) ||
+    !Number.isFinite(h) ||
+    !Number.isFinite(lit) ||
+    !Number.isFinite(litGradS) ||
+    !Number.isFinite(climateWetness) ||
+    !Number.isFinite(climateTempC) ||
+    !Number.isFinite(seasonPhase) ||
+    !Number.isFinite(seasonSin) ||
+    !Number.isFinite(synShiftNorm) ||
+    !Number.isFinite(gustShiftNorm) ||
+    !Number.isFinite(stormAdvectNorm) ||
+    !Number.isFinite(uDrift) ||
+    !Number.isFinite(rimProx)
+  ) {
+    return false;
+  }
 
   if (rt.activeStateId !== cfg.stateId) {
     if (!isValidConfig(cfg)) return false;

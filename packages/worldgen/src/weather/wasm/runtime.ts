@@ -65,7 +65,7 @@ function decodeBase64(b64: string): Uint8Array<ArrayBuffer> {
 const MAX_WASM_BYTES = 0x4000_0000;
 
 function align8(n: number): number {
-  return (n + 7) & ~7;
+  return Math.ceil(n / 8) * 8;
 }
 
 function getWeatherWasmState(): WeatherWasmState | null {
@@ -125,24 +125,30 @@ export function tryAcquireWeatherBandSynBuffer(
   width: number,
   height: number,
 ): Float64Array | null {
+  const rainLen = ns * nu;
+  const total = width * height;
   if (
+    !rainGrid ||
+    typeof rainGrid !== 'object' ||
+    typeof rainGrid.length !== 'number' ||
+    typeof rainGrid.subarray !== 'function' ||
     !Number.isSafeInteger(width) ||
     !Number.isSafeInteger(height) ||
     !Number.isSafeInteger(ns) ||
     !Number.isSafeInteger(nu) ||
+    !Number.isSafeInteger(rainLen) ||
+    !Number.isSafeInteger(total) ||
     width <= 0 ||
     height <= 0 ||
     ns < 1 ||
     nu < 2 ||
-    rainGrid.length < ns * nu
+    rainGrid.length < rainLen
   ) {
     return null;
   }
   const st = getWeatherWasmState();
   if (!st) return null;
 
-  const rainLen = ns * nu;
-  const total = width * height;
   const rawEstimate = rainLen * 8 + width * 16 + total * 10 + 64;
   if (!Number.isFinite(rawEstimate) || rawEstimate <= 0 || rawEstimate > MAX_WASM_BYTES) {
     return null;
@@ -154,7 +160,7 @@ export function tryAcquireWeatherBandSynBuffer(
   const cloudPtr = align8(synPtr + total * 8);
   const precipPtr = cloudPtr + total;
   const endBytes = align8(precipPtr + total);
-  if (endBytes <= 0 || endBytes > MAX_WASM_BYTES) return null;
+  if (!Number.isSafeInteger(endBytes) || endBytes <= 0 || endBytes > MAX_WASM_BYTES) return null;
 
   try {
     refreshViewsIfGrown(st, endBytes);
@@ -176,7 +182,11 @@ export function tryAcquireWeatherBandSynBuffer(
     st.colBPtr !== colBPtr ||
     st.colFxPtr !== colFxPtr
   ) {
-    st.exports.fillColLut(width, ns, 1 / width, colAPtr, colBPtr, colFxPtr);
+    try {
+      st.exports.fillColLut(width, ns, 1 / width, colAPtr, colBPtr, colFxPtr);
+    } catch {
+      return null;
+    }
     st.colWidth = width;
     st.colNs = ns;
     st.colAPtr = colAPtr;
@@ -205,11 +215,43 @@ export function tryEvalWeatherBandWasm(
   outPrecip: Uint8Array,
 ): boolean {
   const st = getWeatherWasmState();
-  if (!st || st.rainGridRef === null || st.colWidth !== width || st.colNs !== ns) return false;
+  if (
+    !st ||
+    st.rainGridRef === null ||
+    st.colWidth !== width ||
+    st.colNs !== ns ||
+    st.rainNs !== ns ||
+    st.rainNu !== nu
+  ) {
+    return false;
+  }
   const total = width * height;
   if (
+    !Number.isSafeInteger(width) ||
+    !Number.isSafeInteger(height) ||
+    !Number.isSafeInteger(ns) ||
+    !Number.isSafeInteger(nu) ||
     !Number.isSafeInteger(total) ||
+    width <= 0 ||
+    height <= 0 ||
+    ns < 1 ||
+    nu < 2 ||
     total <= 0 ||
+    !Number.isFinite(halfWidthM) ||
+    halfWidthM <= 0 ||
+    !Number.isFinite(rimEffectM) ||
+    !Number.isFinite(baseRainMm) ||
+    !Number.isFinite(demandBase) ||
+    demandBase <= 0 ||
+    !Number.isFinite(seasonWetDelta) ||
+    !outCloud ||
+    typeof outCloud !== 'object' ||
+    typeof outCloud.length !== 'number' ||
+    typeof outCloud.set !== 'function' ||
+    !outPrecip ||
+    typeof outPrecip !== 'object' ||
+    typeof outPrecip.length !== 'number' ||
+    typeof outPrecip.set !== 'function' ||
     outCloud.length < total ||
     outPrecip.length < total
   ) {
@@ -220,24 +262,35 @@ export function tryEvalWeatherBandWasm(
     st.f64View = new Float64Array(st.lastBuf);
     st.u8View = new Uint8Array(st.lastBuf);
   }
-  st.exports.evalWeatherBand(
-    width,
-    height,
-    ns,
-    nu,
-    halfWidthM,
-    rimEffectM,
-    baseRainMm,
-    demandBase,
-    seasonWetDelta,
-    0,
-    st.colAPtr,
-    st.colBPtr,
-    st.colFxPtr,
-    st.synPtr,
-    st.cloudPtr,
-    st.precipPtr,
-  );
+  if (
+    st.cloudPtr + total > st.u8View.byteLength ||
+    st.precipPtr + total > st.u8View.byteLength ||
+    st.synPtr + total * 8 > st.u8View.byteLength
+  ) {
+    return false;
+  }
+  try {
+    st.exports.evalWeatherBand(
+      width,
+      height,
+      ns,
+      nu,
+      halfWidthM,
+      rimEffectM,
+      baseRainMm,
+      demandBase,
+      seasonWetDelta,
+      0,
+      st.colAPtr,
+      st.colBPtr,
+      st.colFxPtr,
+      st.synPtr,
+      st.cloudPtr,
+      st.precipPtr,
+    );
+  } catch {
+    return false;
+  }
   outCloud.set(st.u8View.subarray(st.cloudPtr, st.cloudPtr + total));
   outPrecip.set(st.u8View.subarray(st.precipPtr, st.precipPtr + total));
   return true;

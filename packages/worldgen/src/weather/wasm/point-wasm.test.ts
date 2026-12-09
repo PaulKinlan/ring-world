@@ -187,6 +187,86 @@ describe('weather-point WAT/WASM kernel', () => {
         out,
       ),
     ).toBe(false);
+    expect(
+      tryEvalWeatherPointWasm(
+        null as unknown as WeatherPointWasmRingConfig,
+        0.5,
+        0,
+        0,
+        1,
+        0,
+        0.4,
+        15,
+        0.2,
+        0.5,
+        0,
+        0,
+        0,
+        0,
+        0,
+        out,
+      ),
+    ).toBe(false);
+    expect(
+      tryEvalWeatherPointWasm(
+        { ...validCfg, stormCellsS: 16 },
+        0.5,
+        0,
+        0,
+        1,
+        0,
+        0.4,
+        15,
+        0.2,
+        0.5,
+        0,
+        0,
+        0,
+        0,
+        0,
+        null as unknown as WeatherSample,
+      ),
+    ).toBe(false);
+    expect(
+      tryEvalWeatherPointWasm(
+        { ...validCfg, stormCellsS: 16, hazeNorm: Number.NaN },
+        0.5,
+        0,
+        0,
+        1,
+        0,
+        0.4,
+        15,
+        0.2,
+        0.5,
+        0,
+        0,
+        0,
+        0,
+        0,
+        out,
+      ),
+    ).toBe(false);
+    expect(
+      tryEvalWeatherPointWasm(
+        { ...validCfg, stormCellsS: 16 },
+        0.5,
+        0,
+        0,
+        1,
+        0,
+        Number.NaN,
+        15,
+        0.2,
+        0.5,
+        0,
+        0,
+        0,
+        0,
+        0,
+        out,
+      ),
+    ).toBe(false);
   });
 
   it('accelerates weatherInto cleanly under Rule-9 10x CI budget via measureBudget', async () => {

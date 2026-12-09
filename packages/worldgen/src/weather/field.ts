@@ -85,28 +85,47 @@ let nextWeatherStateId = 1;
 // Scalar scratch populated by `nearestStormCore` to avoid per-sample object allocations.
 let lastStormDistM = Number.POSITIVE_INFINITY;
 
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+
+function normZero(v: number): number {
+  return v === 0 ? 0 : v;
+}
+
 function getWeatherState(ctx: RingContext): WeatherRingState {
   const cached = weatherStates.get(ctx);
   if (cached !== undefined) return cached;
 
   const climate = ringClimate(ctx);
   const season = deriveSeasonCycle(ctx.spec);
-  const scaleHeightM = EARTH_SCALE_HEIGHT_M / Math.max(0.05, ctx.spec.gravityG);
+  const rawGravity = ctx.spec.gravityG;
+  const safeGravityG = Number.isFinite(rawGravity) ? Math.max(0.05, rawGravity) : 1;
+  const scaleHeightM = EARTH_SCALE_HEIGHT_M / safeGravityG;
   const invScaleHeightM = 1 / scaleHeightM;
   const thinAirHeightM = THIN_AIR_FACTOR * scaleHeightM;
   const rimFadeStartM = 3.5 * scaleHeightM;
   const rimEffectM = RIM_EFFECT_FACTOR * scaleHeightM;
-  const circM = ctx.spec.circumferenceM;
+  const rawCircM = ctx.spec.circumferenceM;
+  const circM = Number.isFinite(rawCircM) && rawCircM > 0 ? rawCircM : 1;
   const halfCircM = circM * 0.5;
-  const hazeNorm = clamp(ctx.spec.atmosphere.haze, 0, 1);
-  const seasonTempAmpC = season.tempAmplitudeC;
-  const seasonWetAmp = season.wetnessAmplitudeQ16 * Q16_INV;
-  const synopticPeriodS = clamp(Math.round(climate.ns * 0.25), 16, 256);
+  const rawWidthM = ctx.spec.widthM;
+  const safeWidthM = Number.isFinite(rawWidthM) && rawWidthM > 0 ? rawWidthM : 1;
+  const safeHalfWidthM =
+    Number.isFinite(ctx.halfWidthM) && ctx.halfWidthM > 0 ? ctx.halfWidthM : safeWidthM * 0.5;
+  const rawHaze = isPlainObject(ctx.spec.atmosphere) ? ctx.spec.atmosphere.haze : undefined;
+  const hazeNorm = Number.isFinite(rawHaze) ? clamp(rawHaze as number, 0, 1) : 0;
+  const seasonTempAmpC = Number.isFinite(season.tempAmplitudeC) ? season.tempAmplitudeC : 0;
+  const seasonWetAmp = Number.isFinite(season.wetnessAmplitudeQ16)
+    ? season.wetnessAmplitudeQ16 * Q16_INV
+    : 0;
+  const safeNs = Number.isFinite(climate.ns) && climate.ns > 0 ? climate.ns : 256;
+  const synopticPeriodS = clamp(Math.round(safeNs * 0.25), 16, 256);
   const cellWidthM = circM / synopticPeriodS;
-  const aspectU = clamp(ctx.spec.widthM / Math.max(1, cellWidthM), 2, 16);
+  const aspectU = clamp(safeWidthM / Math.max(1, cellWidthM), 2, 16);
 
   const stormCellsU = 3;
-  const stormCellSizeU = ctx.spec.widthM / stormCellsU;
+  const stormCellSizeU = safeWidthM / stormCellsU;
   const targetStormS = Math.max(stormCellSizeU, 64_000);
   const stormCellsS = Math.max(16, Math.round(circM / targetStormS));
   const stormCellSizeS = circM / stormCellsS;
@@ -114,10 +133,12 @@ function getWeatherState(ctx: RingContext): WeatherRingState {
   const stormRangeM = minCellSize * 0.85;
   const stormCoreM = minCellSize * 0.25;
 
-  const synopticSeed = seed32(deriveSeed(ctx.spec.seed, 'worldgen:weather:synoptic'));
-  const gustSeed = seed32(deriveSeed(ctx.spec.seed, 'worldgen:weather:gust'));
-  const stormSeed = seed32(deriveSeed(ctx.spec.seed, 'worldgen:weather:storm'));
+  const safeSeed = typeof ctx.spec.seed === 'bigint' ? ctx.spec.seed : 0n;
+  const synopticSeed = seed32(deriveSeed(safeSeed, 'worldgen:weather:synoptic'));
+  const gustSeed = seed32(deriveSeed(safeSeed, 'worldgen:weather:gust'));
+  const stormSeed = seed32(deriveSeed(safeSeed, 'worldgen:weather:storm'));
   const octStarts = computeWeatherPointOctaveStarts(synopticSeed, gustSeed);
+  const safeWindSign = climate.windSign === -1 ? -1 : 1;
 
   const state: WeatherRingState = {
     climate,
@@ -131,8 +152,8 @@ function getWeatherState(ctx: RingContext): WeatherRingState {
     halfCircM,
     invCircM: 1 / circM,
     hazeNorm,
-    seasonPeriodS: Math.max(1, season.periodGameS),
-    seasonOffset: season.phaseOffsetQ16 * Q16_INV,
+    seasonPeriodS: Number.isFinite(season.periodGameS) ? Math.max(1, season.periodGameS) : 1,
+    seasonOffset: Number.isFinite(season.phaseOffsetQ16) ? season.phaseOffsetQ16 * Q16_INV : 0,
     seasonTempAmpC,
     seasonWetAmp,
     synopticSeed,
@@ -161,7 +182,7 @@ function getWeatherState(ctx: RingContext): WeatherRingState {
     stormCoreM,
     wasmConfig: {
       stateId: nextWeatherStateId++,
-      halfWidthM: ctx.halfWidthM,
+      halfWidthM: safeHalfWidthM,
       invScaleHeightM,
       thinAirHeightM,
       rimFadeStartM,
@@ -171,7 +192,7 @@ function getWeatherState(ctx: RingContext): WeatherRingState {
       hazeNorm,
       seasonTempAmpC,
       seasonWetAmp,
-      windSign: climate.windSign,
+      windSign: safeWindSign,
       aspectU,
       stormCellSizeS,
       stormCellSizeU,
@@ -204,12 +225,16 @@ function wrapPosToSNorm(ctx: RingContext, ts0: number, s: number): number {
   const safeS = Number.isFinite(s) ? s : 0;
   const tiles = ctx.tilesAround0;
   if (!Number.isFinite(tiles) || !(tiles > 0)) return 0;
+  const invTiles =
+    Number.isFinite(ctx.invTilesAround0) && ctx.invTilesAround0 > 0
+      ? ctx.invTilesAround0
+      : 1 / tiles;
   const sum = safeTs0 + safeS * INV_TILE_BASE;
   const wrappedTiles = Number.isFinite(sum)
     ? floorMod(sum, tiles)
     : floorMod(floorMod(safeTs0, tiles) + floorMod(safeS * INV_TILE_BASE, tiles), tiles);
-  const sNorm = wrappedTiles * ctx.invTilesAround0;
-  return !Number.isFinite(sNorm) || sNorm >= 1 || sNorm < 0 ? 0 : sNorm;
+  const sNorm = wrappedTiles * invTiles;
+  return !Number.isFinite(sNorm) || sNorm >= 1 || sNorm <= 0 ? 0 : sNorm;
 }
 
 function advectPhaseNorm(
@@ -461,22 +486,48 @@ export function weatherInto(
   out: WeatherSample,
   light?: WeatherLightHint,
 ): WeatherSample {
+  if (!isPlainObject(ctx) || !isPlainObject(ctx.spec)) {
+    throw new RangeError('weatherInto: invalid RingContext');
+  }
+  if (!isPlainObject(out)) {
+    throw new RangeError('weatherInto: invalid output WeatherSample');
+  }
   const state = getWeatherState(ctx);
-  const safeTimeS = Number.isFinite(timeS) ? timeS : 0;
-  const safeU = Number.isFinite(pos.u) ? pos.u : 0;
-  const safeH = Number.isFinite(pos.h) ? pos.h : 0;
-  const sNorm = wrapPosToSNorm(ctx, pos.ts0, pos.s);
-  const uNorm = clamp(safeU * ctx.invHalfWidthM, -1, 1);
+  const halfWidthM = state.wasmConfig.halfWidthM;
+  const invHalfWidthM =
+    Number.isFinite(ctx.invHalfWidthM) && ctx.invHalfWidthM >= 0
+      ? ctx.invHalfWidthM
+      : 1 / halfWidthM;
+  const safePos = isPlainObject(pos) ? pos : undefined;
+  const safeTimeS = Number.isFinite(timeS) ? normZero(timeS) : 0;
+  const safeTs0 = safePos && Number.isFinite(safePos.ts0) ? normZero(safePos.ts0 as number) : 0;
+  const safeS = safePos && Number.isFinite(safePos.s) ? normZero(safePos.s as number) : 0;
+  const safeU = safePos && Number.isFinite(safePos.u) ? normZero(safePos.u as number) : 0;
+  const safeH = safePos && Number.isFinite(safePos.h) ? normZero(safePos.h as number) : 0;
+  const sNorm = wrapPosToSNorm(ctx, safeTs0, safeS);
+  const uNorm = normZero(clamp(safeU * invHalfWidthM, -1, 1));
 
-  const lit = light !== undefined && Number.isFinite(light.lit) ? clamp(light.lit, 0, 1) : 1;
+  const safeLight = isPlainObject(light) ? light : undefined;
+  const lit =
+    safeLight && Number.isFinite(safeLight.lit)
+      ? normZero(clamp(safeLight.lit as number, 0, 1))
+      : 1;
   const litGradS =
-    light !== undefined && Number.isFinite(light.litGradS) ? clamp(light.litGradS, -1, 1) : 0;
+    safeLight && Number.isFinite(safeLight.litGradS)
+      ? normZero(clamp(safeLight.litGradS as number, -1, 1))
+      : 0;
 
   climateInto(ctx, sNorm, uNorm, state.climateScratch, safeH);
+  const climateWetness = Number.isFinite(state.climateScratch.wetness)
+    ? state.climateScratch.wetness
+    : 0.4;
+  const climateTempC = Number.isFinite(state.climateScratch.tempC)
+    ? state.climateScratch.tempC
+    : 14;
 
   if (safeTimeS !== state.lastTimeS) {
     const seasonPhase = safePeriodPhase(state.seasonOffset, safeTimeS, state.seasonPeriodS);
-    const windSign = state.climate.windSign;
+    const windSign = state.wasmConfig.windSign;
     state.lastSeasonPhase = seasonPhase;
     state.lastSeasonSin = dsin(TWO_PI * seasonPhase);
     state.lastSynShiftNorm = advectPhaseNorm(
@@ -511,8 +562,8 @@ export function weatherInto(
   const stormAdvectNorm = state.lastStormAdvectNorm;
   const uDrift = state.lastUDrift;
 
-  const uAbsM = (uNorm < 0 ? -uNorm : uNorm) * ctx.halfWidthM;
-  const distToRimM = Math.max(0, ctx.halfWidthM - uAbsM);
+  const uAbsM = (uNorm < 0 ? -uNorm : uNorm) * halfWidthM;
+  const distToRimM = Math.max(0, halfWidthM - uAbsM);
   const rimProx = 1 - smoothstep(0, state.rimEffectM, distToRimM);
 
   if (
@@ -523,8 +574,8 @@ export function weatherInto(
       safeH,
       lit,
       litGradS,
-      state.climateScratch.wetness,
-      state.climateScratch.tempC,
+      climateWetness,
+      climateTempC,
       seasonPhase,
       seasonSin,
       synShiftNorm,
@@ -540,14 +591,14 @@ export function weatherInto(
 
   return evaluateCore(
     state,
-    ctx.halfWidthM,
+    halfWidthM,
     sNorm,
     uNorm,
     safeH,
     lit,
     litGradS,
-    state.climateScratch.wetness,
-    state.climateScratch.tempC,
+    climateWetness,
+    climateTempC,
     seasonPhase,
     seasonSin,
     synShiftNorm,
@@ -582,10 +633,31 @@ export function sampleWeatherBand(
   outCloud: Uint8Array,
   outPrecip: Uint8Array,
 ): void {
-  if (!Number.isInteger(width) || width < 0 || !Number.isInteger(height) || height < 0) {
-    throw new RangeError(`sampleWeatherBand: invalid dimensions (${width} x ${height})`);
+  if (!isPlainObject(ctx) || !isPlainObject(ctx.spec)) {
+    throw new RangeError('sampleWeatherBand: invalid RingContext');
+  }
+  if (
+    !outCloud ||
+    typeof outCloud !== 'object' ||
+    typeof outCloud.length !== 'number' ||
+    typeof outCloud.set !== 'function' ||
+    !outPrecip ||
+    typeof outPrecip !== 'object' ||
+    typeof outPrecip.length !== 'number' ||
+    typeof outPrecip.set !== 'function'
+  ) {
+    throw new RangeError('sampleWeatherBand: invalid output buffers');
   }
   const total = width * height;
+  if (
+    !Number.isSafeInteger(width) ||
+    width < 0 ||
+    !Number.isSafeInteger(height) ||
+    height < 0 ||
+    !Number.isSafeInteger(total)
+  ) {
+    throw new RangeError(`sampleWeatherBand: invalid dimensions (${width} x ${height})`);
+  }
   if (outCloud.length < total || outPrecip.length < total) {
     throw new RangeError(
       `sampleWeatherBand: output buffers (${outCloud.length}, ${outPrecip.length}) smaller than ${total}`,
@@ -594,12 +666,13 @@ export function sampleWeatherBand(
   if (total === 0) return;
 
   const state = getWeatherState(ctx);
-  const safeTimeS = Number.isFinite(timeS) ? timeS : 0;
+  const halfWidthM = state.wasmConfig.halfWidthM;
+  const safeTimeS = Number.isFinite(timeS) ? normZero(timeS) : 0;
   const climate = state.climate;
   const rainGrid = climate.rain;
   const ns = climate.ns;
   const nu = climate.nu;
-  const windSign = climate.windSign;
+  const windSign = state.wasmConfig.windSign;
 
   const seasonPhase = safePeriodPhase(state.seasonOffset, safeTimeS, state.seasonPeriodS);
   const seasonSin = dsin(TWO_PI * seasonPhase);
@@ -611,7 +684,7 @@ export function sampleWeatherBand(
     state.invCircM,
   );
   const uDrift = 0.25 * dsin(TWO_PI * safePeriodPhase(0, safeTimeS, 28_800));
-  const seaLevelTempC = climate.seaLevelTempC;
+  const seaLevelTempC = Number.isFinite(climate.seaLevelTempC) ? climate.seaLevelTempC : 14;
   const demandBase = 350 + 45 * Math.max(seaLevelTempC, 0);
   const invWidth = 1 / width;
   const synPeriod = state.synopticOctaves.firstPeriodX;
@@ -632,7 +705,7 @@ export function sampleWeatherBand(
         height,
         ns,
         nu,
-        ctx.halfWidthM,
+        halfWidthM,
         state.rimEffectM,
         BASE_RAIN_MM,
         demandBase,
@@ -646,8 +719,8 @@ export function sampleWeatherBand(
   }
 
   sampleWeatherBandTs(
-    ctx,
     state,
+    halfWidthM,
     rainGrid,
     ns,
     nu,
@@ -667,8 +740,8 @@ export function sampleWeatherBand(
 }
 
 function sampleWeatherBandTs(
-  ctx: RingContext,
   state: WeatherRingState,
+  halfWidthM: number,
   rainGrid: Float32Array,
   ns: number,
   nu: number,
@@ -685,6 +758,18 @@ function sampleWeatherBandTs(
   outCloud: Uint8Array,
   outPrecip: Uint8Array,
 ): void {
+  if (
+    !Number.isSafeInteger(ns) ||
+    ns < 1 ||
+    !Number.isSafeInteger(nu) ||
+    nu < 2 ||
+    !rainGrid ||
+    rainGrid.length < ns * nu
+  ) {
+    outCloud.fill(0, 0, total);
+    outPrecip.fill(0, 0, total);
+    return;
+  }
   if (state.bandSyn.length < total) {
     state.bandSyn = new Float64Array(total);
   }
@@ -693,8 +778,8 @@ function sampleWeatherBandTs(
 
   for (let y = 0; y < height; y++) {
     const uNorm = height === 1 ? 0 : -1 + (2 * y) / (height - 1);
-    const uAbsM = (uNorm < 0 ? -uNorm : uNorm) * ctx.halfWidthM;
-    const distToRimM = Math.max(0, ctx.halfWidthM - uAbsM);
+    const uAbsM = (uNorm < 0 ? -uNorm : uNorm) * halfWidthM;
+    const distToRimM = Math.max(0, halfWidthM - uAbsM);
     const rimProx = 1 - smoothstep(0, state.rimEffectM, distToRimM);
 
     const gy = (uNorm + 1) * 0.5 * (nu - 1);
@@ -713,14 +798,21 @@ function sampleWeatherBandTs(
       const ia = i0 >= ns ? i0 - ns : i0;
       const ib = ia + 1 === ns ? 0 : ia + 1;
 
-      const top = (rainGrid[r0 + ia] as number) * (1 - fx) + (rainGrid[r0 + ib] as number) * fx;
-      const bot = (rainGrid[r1 + ia] as number) * (1 - fx) + (rainGrid[r1 + ib] as number) * fx;
+      const r0a = rainGrid[r0 + ia] ?? 0;
+      const r0b = rainGrid[r0 + ib] ?? 0;
+      const r1a = rainGrid[r1 + ia] ?? 0;
+      const r1b = rainGrid[r1 + ib] ?? 0;
+      const top =
+        (Number.isFinite(r0a) ? r0a : 0) * (1 - fx) + (Number.isFinite(r0b) ? r0b : 0) * fx;
+      const bot =
+        (Number.isFinite(r1a) ? r1a : 0) * (1 - fx) + (Number.isFinite(r1b) ? r1b : 0) * fx;
       const rainMm = BASE_RAIN_MM * (top * oneMinusFy + bot * fy);
       const baseWetness = rainMm / (rainMm + demandBase);
       const wetness = clamp(baseWetness + seasonWetDelta, 0.01, 0.99);
 
       const idx = rowOff + x;
-      const syn01 = 0.5 + 0.5 * (bandSyn[idx] as number);
+      const rawSyn = bandSyn[idx] ?? 0;
+      const syn01 = 0.5 + 0.5 * (Number.isFinite(rawSyn) ? rawSyn : 0);
       const cloud = evalCloudCover(syn01, wetness, rimProx, 0, 0, 1);
       const precip = evalWetPrecipRate(evalWetDrive(syn01, wetness, rimProx, 0, 0), 1);
 
