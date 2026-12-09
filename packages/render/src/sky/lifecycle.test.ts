@@ -402,6 +402,43 @@ describe('sky, sky-delighters, and horizon-skirt lifecycle & NaN guards (#707)',
     expect(h.passes).toHaveLength(0);
     expect(sharedCalls).toEqual(['vp:0,0,1280,720', 'sc:0,0,1280,720', 'pipe', 'bg', 'draw:3']);
 
+    // 1b. Under 2x TAA dynres (1280x720 output / 640x360 internal) -> viewport/scissor use internal targets (#1354).
+    sharedCalls.length = 0;
+    const dynresCtx = {
+      ...makeFrameContext(h, ring),
+      targets: {
+        internalWidth: 640,
+        internalHeight: 360,
+        outputWidth: 1280,
+        outputHeight: 720,
+        views: {},
+      },
+      sharedColorPass: { encoder: sharedEncoder, hasDepth: true },
+    } as unknown as HifiFrameContext;
+    pass.encode(dynresCtx);
+    expect(h.passes).toHaveLength(0);
+    expect(sharedCalls).toEqual(['vp:0,0,640,360', 'sc:0,0,640,360', 'pipe', 'bg', 'draw:3']);
+
+    // 1c. Resizing overview defers previous overview texture destruction by 2 frames (#1354).
+    const initialTex0 = h.textures[0];
+    const initialTex1 = h.textures[1];
+    pass.uploadOverview({
+      ringKey: 'k-resize',
+      width: 64,
+      height: 16,
+      rows: [0, 16] as [number, number],
+      albedo: new Uint8Array(64 * 16 * 4),
+      heights: new Float32Array(64 * 16),
+    });
+    expect(initialTex0?.destroyed).toBe(false);
+    expect(initialTex1?.destroyed).toBe(false);
+    pass.encode(dynresCtx);
+    expect(initialTex0?.destroyed).toBe(false);
+    expect(initialTex1?.destroyed).toBe(false);
+    pass.encode(dynresCtx);
+    expect(initialTex0?.destroyed).toBe(true);
+    expect(initialTex1?.destroyed).toBe(true);
+
     // 2. With sharedColorPass.hasDepth === false -> falls back to standalone depthReadOnly pass.
     const depthlessCtx = {
       ...makeFrameContext(h, ring),
