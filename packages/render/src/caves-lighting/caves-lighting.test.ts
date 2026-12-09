@@ -503,4 +503,85 @@ describe('render-caves-lighting CPU packing and pass lifecycle', () => {
     expect(pass.lastActive).toBe(false);
     expect(syncDevice.queue.writeBuffer).toHaveBeenCalledTimes(writesBefore);
   });
+
+  it('checks bounceGain (#uniforms[2]) rather than skyRgb.g (#uniforms[5]) for mouth-bounce draw skip (#2135)', async () => {
+    const writeBuffer = vi.fn();
+    const draw = vi.fn();
+    const mockDevice = {
+      createShaderModule: vi.fn(() => ({})),
+      createBindGroupLayout: vi.fn(() => ({})),
+      createPipelineLayout: vi.fn(() => ({})),
+      createRenderPipeline: vi.fn(() => ({})),
+      createBindGroup: vi.fn(() => ({})),
+      createBuffer: vi.fn(() => ({ destroy: vi.fn() })),
+      queue: { writeBuffer },
+    };
+    const pass = new CavesLightingPass();
+    const baseRing = debugRing();
+    // Case 1: tiny star green channel (uniforms[5] <= 0.002) at cave mouth depthBelowM=2 (uniforms[2] > 0.002) must still draw.
+    const ringLowGreen = {
+      ...baseRing,
+      star: { ...baseRing.star, colorRGB: [1, 1e-4, 1] as [number, number, number] },
+    };
+    await pass.init(mockDevice as unknown as GPUDevice, ringLowGreen);
+    pass.setCaveContext(2, 0.8);
+    pass.encode({
+      frame: 1,
+      timeS: 400,
+      width: 1024,
+      height: 576,
+      quality: 'high',
+      ring: ringLowGreen,
+      view: { ts0: 0, s: 10, u: 0, h: -2, yaw: 0, pitch: 0, fovRad: 1 },
+      flags: new Set([flag]),
+      encoder: {
+        beginRenderPass: vi.fn(() => ({
+          setPipeline: vi.fn(),
+          setBindGroup: vi.fn(),
+          draw,
+          end: vi.fn(),
+        })),
+      } as unknown as GPUCommandEncoder,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+    } as unknown as HifiFrameContext);
+    expect(pass.lastActive).toBe(true);
+    expect(writeBuffer).toHaveBeenCalledTimes(1);
+    expect(draw).toHaveBeenCalledTimes(1);
+
+    // Case 2: surface enclosure (depthBelowM=0 -> bounceGain uniforms[2] === 0) with culled shaft & green star (uniforms[5] > 0.002) must skip.
+    const ringGreen = {
+      ...baseRing,
+      star: { ...baseRing.star, colorRGB: [0.1, 1, 0.1] as [number, number, number] },
+    };
+    pass.setRing(ringGreen);
+    pass.setCaveContext(0, 0.8);
+    pass.setShafts([{ kind: 'sinkhole', absS: -40, u: 0, surfaceH: 10, floorH: -20, radiusM: 10 }]);
+    pass.encode({
+      frame: 2,
+      timeS: 400,
+      width: 1024,
+      height: 576,
+      quality: 'high',
+      ring: ringGreen,
+      view: { ts0: 0, s: 10, u: 0, h: 0, yaw: 0, pitch: 0, fovRad: 1 },
+      flags: new Set([flag]),
+      encoder: {
+        beginRenderPass: vi.fn(() => ({
+          setPipeline: vi.fn(),
+          setBindGroup: vi.fn(),
+          draw,
+          end: vi.fn(),
+        })),
+      } as unknown as GPUCommandEncoder,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+    } as unknown as HifiFrameContext);
+    expect(pass.lastActive).toBe(false);
+    expect(writeBuffer).toHaveBeenCalledTimes(1);
+    expect(draw).toHaveBeenCalledTimes(1);
+    pass.destroy();
+  });
 });
