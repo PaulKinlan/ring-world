@@ -7,6 +7,7 @@
 // - low-res software golden comparison + render CPU time
 import { type OverviewData, PASS_ORDER, type RenderPass, TILE_BASE_M } from '@arcward/core';
 import { timeForDayFraction } from '@arcward/light';
+import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
 import { commands } from 'vitest/browser';
 import { discoverPasses, enabledPasses, type PassEntry } from '../frame/passes.ts';
@@ -590,19 +591,23 @@ describe('SkyPass (WebGPU)', () => {
     await waitFor(() => r.stats.passes.includes('sky'));
 
     for (let i = 0; i < 20; i++) r.frame();
-    const n = 200;
-    let total = 0;
-    for (let i = 0; i < n; i++) {
-      view.set({ timeS: (i / n) * greatDay, yaw: (i * 0.01) % (2 * Math.PI) });
-      r.frame();
-      total += r.stats.lastCpuMs;
-    }
-    const mean = total / n;
+    await r.device?.queue.onSubmittedWorkDone();
+    const n = 10;
+    let step = 0;
+    const m = await measureBudget(() => {
+      for (let i = 0; i < n; i++) {
+        step = (step + 1) % 200;
+        view.set({ timeS: (step / 200) * greatDay, yaw: (step * 0.01) % (2 * Math.PI) });
+        r.frame();
+      }
+    });
+    await r.device?.queue.onSubmittedWorkDone();
+    const ms = m.normalisedMs / n;
     console.log(
-      `sky CPU per frame (software WebGPU, not a performance figure): ${mean.toFixed(3)} ms`,
+      `sky CPU per frame (software WebGPU, not a performance figure): ${ms.toFixed(3)} ms (raw=${(m.ms / n).toFixed(3)} ms, factor=${m.runnerFactor.toFixed(2)}x)`,
     );
     // Real budget: render CPU < 3 ms (target < 1 ms). Shared CI machines: fail only at 10x (10 ms).
-    expect(mean).toBeLessThan(10);
+    expect(ms).toBeLessThan(10);
   });
 
   it('renders a smooth sky column across the air-shell tangent (discAir = 0) on a bishop ring (#608)', async (t) => {

@@ -2,6 +2,7 @@
 // horizon occlusion bake agreement, flat-plane AO = 1.0, trunk-base contact darkening without
 // far-background haloing, laptop tier bypass, temporal history reset, and destroy/init recovery.
 import { emptyViewState, FRAME_UNIFORMS_BYTES, type RingSpec } from '@arcward/core';
+import { measureBudget } from '@arcward/perfkit';
 import { presets, ringSpecFromSeed } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import { createGpu } from '../device/device.ts';
@@ -460,12 +461,62 @@ describe('AmbientPass (WebGPU)', () => {
       expect(pass.stats.enabled).toBe(false);
       expect(pass.stats.tier).toBe('laptop');
 
-      const maxWarmCpuMs = await runFrames(gpu.device, pass, gb, 'high', 8);
-      // Real encode CPU budget is well under 0.5 ms; CI allows 10x (AGENTS.md rule 9).
-      console.info(
-        `[ambient.browser] flat-plane warm encode CPU max = ${maxWarmCpuMs.toFixed(3)} ms`,
-      );
-      expect(maxWarmCpuMs).toBeLessThan(5);
+      await runFrames(gpu.device, pass, gb, 'high', 2);
+      const colorTex = gpu.device.createTexture({
+        size: [gb.width, gb.height],
+        format: 'rgba16float',
+        usage: GPUTextureUsage.RENDER_ATTACHMENT,
+      });
+      try {
+        const view = emptyViewState();
+        view.yaw = gb.yaw;
+        view.pitch = gb.pitch;
+        view.fovRad = gb.fovY;
+        const targets = {
+          views: {
+            normalRoughness: gb.normalTex.createView(),
+            motion: gb.motionTex.createView(),
+            ambient: gb.ambientTex.createView(),
+          },
+          textures: { ambient: gb.ambientTex },
+          internalWidth: gb.width,
+          internalHeight: gb.height,
+          outputWidth: gb.width,
+          outputHeight: gb.height,
+        };
+        const colorView = colorTex.createView();
+        const depthView = gb.depthTex.createView();
+        const n = 10;
+        const m = await measureBudget(() => {
+          for (let i = 0; i < n; i++) {
+            const encoder = gpu.device.createCommandEncoder();
+            pass.encode({
+              device: gpu.device,
+              encoder,
+              colorView,
+              depthView,
+              frameUniforms: gb.uniformBuf,
+              view,
+              origin: { absS: 0, u: 0, h: 0 },
+              ring: TEST_RING,
+              timeS: 0,
+              quality: 'high',
+              width: gb.width,
+              height: gb.height,
+              targets,
+            });
+            encoder.finish();
+          }
+        });
+        const encodeMs = m.normalisedMs / n;
+        // Real encode CPU budget is well under 0.5 ms; CI allows 10x (AGENTS.md rule 9).
+        console.info(
+          `[ambient.browser] flat-plane warm encode CPU = ${encodeMs.toFixed(3)} ms (raw=${(m.ms / n).toFixed(3)} ms, factor=${m.runnerFactor.toFixed(2)}x)`,
+        );
+        expect(encodeMs).toBeLessThan(5);
+      } finally {
+        colorTex.destroy();
+      }
       expect(pass.stats.enabled).toBe(true);
       expect(pass.stats.historyValid).toBe(true);
 

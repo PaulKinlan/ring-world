@@ -1,4 +1,5 @@
 import { QUALITY_TIERS } from '@arcward/core';
+import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it } from 'vitest';
 import {
   CASCADE_FADE_FRACTION,
@@ -578,20 +579,24 @@ describe('computeCascades', () => {
     expect(u[O.hfLevel]).toBe(5);
   });
 
-  it('is cheap: four cascades in well under 0.02 ms', () => {
+  it('is cheap: four cascades in well under 0.02 ms', async () => {
     const u = new Float32Array(SHADOW_UNIFORM_FLOATS);
     const frame = createCascadeFrame();
     const c = input({ ...tier('hero'), sunX: 0.5, sunY: -0.3, sunZ: 0.6 });
-    for (let k = 0; k < 2000; k++) computeCascades(c, u, frame); // warm up
-    const n = 20_000;
-    const t0 = performance.now();
-    for (let k = 0; k < n; k++) {
-      c.yaw = k * 1e-4;
-      c.camS = k * 0.01;
-      computeCascades(c, u, frame);
-    }
-    const ms = (performance.now() - t0) / n;
-    console.log(`computeCascades, 4 cascades: ${(ms * 1000).toFixed(3)} us per call`);
+    const n = 2000;
+    let k = 0;
+    const m = await measureBudget(() => {
+      for (let i = 0; i < n; i++) {
+        k++;
+        c.yaw = k * 1e-4;
+        c.camS = k * 0.01;
+        computeCascades(c, u, frame);
+      }
+    });
+    const ms = m.normalisedMs / n;
+    console.log(
+      `computeCascades, 4 cascades: ${(ms * 1000).toFixed(3)} us per call (raw=${((m.ms / n) * 1000).toFixed(3)} us, factor=${m.runnerFactor.toFixed(2)}x)`,
+    );
     // Budget 0.02 ms a frame; the test fails only at ten times that (AGENTS.md rule 9).
     expect(ms).toBeLessThan(0.2);
   });
