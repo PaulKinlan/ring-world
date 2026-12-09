@@ -2,6 +2,7 @@
 // (`?flags=craft-slipstream`, order 346, Refs #736). Zero GPU API dependencies.
 import { deltaPosS, PASS_ORDER, type RingPos, type RingSpec } from '@arcward/core';
 import { cylinderCamRelPos } from '../wgsl/cylinder.ts';
+import { packCraftSlipstreamIntoWasm } from './wasm/runtime.ts';
 
 export const CRAFT_SLIPSTREAM_FLAG = 'craft-slipstream';
 export const CRAFT_SLIPSTREAM_PASS_ORDER = PASS_ORDER.clouds + 36; // 346, < PASS_ORDER.resolve (800)
@@ -121,6 +122,27 @@ export function packCraftSlipstreamInto(
     !Number.isFinite(viewPos.h)
   ) {
     return { instances: 0, reason: 'invalid' };
+  }
+
+  const wasmCount = packCraftSlipstreamIntoWasm(
+    uniformOut,
+    storageOut,
+    nodes,
+    ring,
+    circM,
+    radiusM,
+    viewPos,
+    tierId,
+    speedMps,
+    Boolean(craft.boostActive),
+    timeS,
+    reducedMotion,
+  );
+  if (wasmCount >= 0) {
+    if (wasmCount === 0) {
+      return { instances: 0, reason: 'empty' };
+    }
+    return { instances: wasmCount * SLIPSTREAM_ELEMENTS_PER_NODE, reason: 'ok' };
   }
 
   const camH = cleanFinite(viewPos.h, 0);
