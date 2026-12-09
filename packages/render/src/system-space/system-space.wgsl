@@ -48,6 +48,11 @@ fn safeNormalize3(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
   return select(fallback, v * inverseSqrt(max(l2, 1e-12)), l2 > 1e-10);
 }
 
+fn safeAtan2(y: f32, x: f32) -> f32 {
+  let ok = x * x + y * y > 1e-12;
+  return select(0.0, atan2(y, select(1.0, x, ok)), ok);
+}
+
 fn hash21(p: vec2<f32>) -> f32 {
   var q = fract(p * vec2<f32>(127.1, 311.7) + sys.miscMeta.x * 19.3);
   q += dot(q, q + 34.23);
@@ -118,7 +123,7 @@ fn shadowOcclusion(theta: f32) -> f32 {
     return 1.0;
   }
   let f = fract((theta - sys.shadowRing.w) * (count / TAU));
-  let duty = sys.shadowRing.z;
+  let duty = clamp(sys.shadowRing.z, 0.04, 0.96);
   let edge = 0.035;
   let inShadow = smoothstep(0.0, edge, f) * (1.0 - smoothstep(duty - edge, duty, f));
   return mix(1.0, 0.075, inShadow);
@@ -132,7 +137,7 @@ fn shadeRingHit(ro: vec3<f32>, rd: vec3<f32>, tHit: f32, halfW: f32) -> vec4<f32
     return vec4<f32>(0.0);
   }
 
-  let theta = atan2(p.y, p.x);
+  let theta = safeAtan2(p.y, p.x);
   let zNorm = p.z / max(halfW, 1e-5);
   if (isBreached(theta, zNorm)) {
     return vec4<f32>(0.0);
@@ -167,9 +172,9 @@ fn shadeShadowPlateHit(ro: vec3<f32>, rd: vec3<f32>, tHit: f32, halfW: f32) -> v
   if (hMask <= 0.01) {
     return vec4<f32>(0.0);
   }
-  let theta = atan2(p.y, p.x);
+  let theta = safeAtan2(p.y, p.x);
   let f = fract((theta - sys.shadowRing.w) * (sys.shadowRing.y / TAU));
-  let duty = sys.shadowRing.z;
+  let duty = clamp(sys.shadowRing.z, 0.04, 0.96);
   let plateMask = smoothstep(0.0, 0.015, f) * (1.0 - smoothstep(duty - 0.015, duty, f));
   if (plateMask <= 0.01) {
     return vec4<f32>(0.0);
@@ -251,7 +256,7 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
       if (raw1 > 0.0 && raw1 < tStar && abs(ro.z + rd.z * raw1) <= maxZMain) { tM1 = raw1; }
     }
 
-    let rSh = sys.shadowRing.x;
+    let rSh = max(sys.shadowRing.x, 1e-4);
     if (sys.shadowRing.y >= 0.5) {
       let discSh = bCyl * bCyl - aCyl * (dot(ro.xy, ro.xy) - rSh * rSh);
       if (discSh >= 0.0) {
