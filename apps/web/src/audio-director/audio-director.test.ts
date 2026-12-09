@@ -8,12 +8,16 @@ import {
   type CylinderResonanceSample,
   computeBiomeAmbienceTargets,
   computeCylinderResonanceTargets,
+  computeDesertCanyonTargets,
   computeVolcanicGeothermalTargets,
   computeWaterAcousticsTargets,
   createAudioDirector,
+  type DesertCanyonHandle,
+  type DesertCanyonSampleInput,
   emptyBeaconChimeParams,
   emptyBiomeAmbienceSample,
   emptyCylinderResonanceSample,
+  emptyDesertCanyonSample,
   emptyTraversalAudioParams,
   emptyVolcanicGeothermalSample,
   emptyWaterAcousticsSample,
@@ -21,6 +25,7 @@ import {
   type HabitatAcousticsHandle,
   type HabitatAcousticsParams,
   habitatProfileFromRing,
+  mergeDesertCanyonSample,
   type StormFrontAudioHandle,
   type TraversalAudioHandle,
   type TraversalAudioParams,
@@ -41,6 +46,7 @@ import {
   AUDIO_DIRECTOR_BEACON_BASE_GAIN,
   AUDIO_DIRECTOR_BIOME_BASE_GAIN,
   AUDIO_DIRECTOR_CYLINDER_BASE_GAIN,
+  AUDIO_DIRECTOR_DESERT_CANYON_BASE_GAIN,
   AUDIO_DIRECTOR_GLOBAL_KEY,
   AUDIO_DIRECTOR_HABITAT_BASE_GAIN,
   AUDIO_DIRECTOR_MUSIC_BASE_GAIN,
@@ -57,6 +63,7 @@ import {
   buildBeaconChimeParams,
   buildBiomeAmbienceSample,
   buildCylinderResonanceSample,
+  buildDesertCanyonSample,
   buildVolcanicGeothermalSample,
   buildWaterAcousticsSample,
   classifyTraversalMode,
@@ -2742,6 +2749,516 @@ describe('apps/web/src/audio-director', () => {
     await new Promise((r) => setTimeout(r, 10));
     expect(fallbackCtrl.volcanic).toBeNull();
     expect(fallbackCtrl.getStatus().volcanic.active).toBe(false);
+    fallbackCtrl.stop();
+    director.dispose();
+  });
+
+  it('wires live desert-canyon into ambience bus on unlock, reacts to dune/canyon/salar/non-arid generators, wind, enclosure, solar heating, altitude, Option B windows, airless/wrecked/submerged silence, a11y/mute & graceful fallback', async () => {
+    const winTarget = new FakeEventTarget();
+    const docTarget = new FakeEventTarget();
+    const circM = 20_480;
+    const stripLen = circM / 6;
+
+    const dunesSpec = {
+      ...makeSpec({
+        name: 'singing-erg',
+        seed: 0x2233_4455_6677_8899n,
+        ends: 'rim',
+        oceanFraction: 0.01,
+        atmosphere: { density: 1, tintRGB: [0.95, 0.82, 0.62], haze: 0.2 },
+      }),
+      generator: 'desert-dunes-v1',
+    } as RingSpec;
+    const canyonSpec = {
+      ...dunesSpec,
+      name: 'red-slot-canyon',
+      generator: 'canyon-rift-v1',
+    } as RingSpec;
+    const mesaSpec = {
+      ...dunesSpec,
+      name: 'sun-mesa',
+      generator: 'mesa-buttes-v1',
+    } as RingSpec;
+    const badlandsSpec = {
+      ...dunesSpec,
+      name: 'hoodoo-spire',
+      generator: 'badlands-hoodoos-v1',
+    } as RingSpec;
+    const salarSpec = {
+      ...dunesSpec,
+      name: 'white-salar',
+      generator: 'salt-flats-v1',
+    } as RingSpec;
+    const glacialSpec = {
+      ...dunesSpec,
+      name: 'glacial-sheet',
+      generator: 'glacial-icecap-v1',
+    } as RingSpec;
+    const temperateSpec = {
+      ...dunesSpec,
+      name: 'temperate-ring',
+      generator: 'ring-v1',
+    } as RingSpec;
+    const oneillDesertOdd = {
+      ...makeSpec({
+        name: 'oneill-desert-banded',
+        ends: 'caps',
+        bands: 3,
+        circumferenceM: circM,
+        radiusM: 3_200,
+        widthM: 32_000,
+        oceanFraction: 0.01,
+        atmosphere: { density: 1, tintRGB: [0.92, 0.8, 0.62], haze: 0.2 },
+      }),
+      generator: 'desert-dunes-v1',
+    } as RingSpec;
+    const oneillDesertEven = { ...oneillDesertOdd, bands: 6 } as RingSpec;
+    const airlessSpec = {
+      ...dunesSpec,
+      name: 'airless-desert',
+      atmosphere: { density: 0.01, tintRGB: [0.6, 0.6, 0.6], haze: 0 },
+    } as RingSpec;
+    const wreckedSpec = {
+      ...dunesSpec,
+      name: 'wrecked-desert',
+      condition: 'wrecked' as const,
+    } as RingSpec;
+    const wetDunesSpec = {
+      ...dunesSpec,
+      name: 'flooded-erg',
+      oceanFraction: 0.4,
+    } as RingSpec;
+
+    // 1. Pure sample builder & target checks: dune-rich, canyon-rich (3 generators), salar-rich, and silent worlds.
+    const duneSample = buildDesertCanyonSample({
+      spec: dunesSpec,
+      pos: { ts0: 0, s: 0, u: 0, h: 12 },
+      altitudeM: 12,
+      groundH: 10,
+      windSpeedMps: 14,
+      daylight: 0.9,
+      eclipse: 0,
+      enclosure: 0.1,
+      gain: AUDIO_DIRECTOR_DESERT_CANYON_BASE_GAIN,
+      reducedMotion: false,
+      monoAudio: false,
+    });
+    expect(duneSample.seed).toBe(0x6677_8899);
+    const duneTargets = computeDesertCanyonTargets(duneSample);
+    expect(duneTargets.active).toBe(true);
+    expect(duneTargets.biomeMode).toBe('dune-rich');
+    expect(duneTargets.singingDune).toBeGreaterThan(0.5);
+    expect(duneTargets.sandSaltation).toBeGreaterThan(0.5);
+
+    for (const cg of [canyonSpec, mesaSpec, badlandsSpec]) {
+      const t = computeDesertCanyonTargets(
+        buildDesertCanyonSample({
+          spec: cg,
+          pos: { ts0: 0, s: 0, u: 0, h: 12 },
+          altitudeM: 12,
+          groundH: 10,
+          windSpeedMps: 14,
+          daylight: 0.85,
+          eclipse: 0,
+          enclosure: 0.5,
+          gain: AUDIO_DIRECTOR_DESERT_CANYON_BASE_GAIN,
+          reducedMotion: false,
+          monoAudio: false,
+        }),
+      );
+      expect(t.active).toBe(true);
+      expect(t.biomeMode).toBe('canyon-rich');
+      expect(t.canyonWhistle).toBeGreaterThan(0.5);
+    }
+
+    const salarSunlit = computeDesertCanyonTargets(
+      buildDesertCanyonSample({
+        spec: salarSpec,
+        pos: { ts0: 0, s: 0, u: 0, h: 12 },
+        altitudeM: 12,
+        groundH: 10,
+        windSpeedMps: 6,
+        daylight: 1,
+        eclipse: 0,
+        enclosure: 0,
+        gain: AUDIO_DIRECTOR_DESERT_CANYON_BASE_GAIN,
+        reducedMotion: false,
+        monoAudio: false,
+      }),
+    );
+    const salarEclipsed = computeDesertCanyonTargets(
+      buildDesertCanyonSample({
+        spec: salarSpec,
+        pos: { ts0: 0, s: 0, u: 0, h: 12 },
+        altitudeM: 12,
+        groundH: 10,
+        windSpeedMps: 6,
+        daylight: 1,
+        eclipse: 1,
+        enclosure: 0,
+        gain: AUDIO_DIRECTOR_DESERT_CANYON_BASE_GAIN,
+        reducedMotion: false,
+        monoAudio: false,
+      }),
+    );
+    expect(salarSunlit.active).toBe(true);
+    expect(salarSunlit.biomeMode).toBe('salar-rich');
+    expect(salarSunlit.saltCrackle).toBeGreaterThan(0.8);
+    expect(salarEclipsed.saltCrackle).toBeLessThan(salarSunlit.saltCrackle * 0.6);
+
+    for (const silentSpec of [glacialSpec, temperateSpec, airlessSpec, wreckedSpec]) {
+      const t = computeDesertCanyonTargets(
+        buildDesertCanyonSample({
+          spec: silentSpec,
+          pos: { ts0: 0, s: 0, u: 0, h: 12 },
+          altitudeM: 12,
+          groundH: 10,
+          windSpeedMps: 16,
+          daylight: 0.9,
+          eclipse: 0,
+          enclosure: 0.4,
+          gain: AUDIO_DIRECTOR_DESERT_CANYON_BASE_GAIN,
+          reducedMotion: false,
+          monoAudio: false,
+        }),
+      );
+      expect(t.active).toBe(false);
+      expect(t.singingDune).toBe(0);
+      expect(t.canyonWhistle).toBe(0);
+      expect(t.saltCrackle).toBe(0);
+      expect(t.sandSaltation).toBe(0);
+    }
+
+    // Submerged underwater silences arid layers cleanly.
+    const submergedTargets = computeDesertCanyonTargets(
+      buildDesertCanyonSample({
+        spec: wetDunesSpec,
+        pos: { ts0: 0, s: 0, u: 0, h: -4 },
+        altitudeM: -4,
+        groundH: -8,
+        windSpeedMps: 16,
+        daylight: 0.9,
+        eclipse: 0,
+        enclosure: 0.4,
+        gain: AUDIO_DIRECTOR_DESERT_CANYON_BASE_GAIN,
+        reducedMotion: false,
+        monoAudio: false,
+      }),
+    );
+    expect(submergedTargets.active).toBe(false);
+    expect(submergedTargets.singingDune).toBe(0);
+
+    // High altitude (> 1,400 m AGL) silences all arid layers; 100 m AGL silences saltation only.
+    const midAltTargets = computeDesertCanyonTargets(
+      buildDesertCanyonSample({
+        spec: canyonSpec,
+        pos: { ts0: 0, s: 0, u: 0, h: 110 },
+        altitudeM: 110,
+        groundH: 10,
+        windSpeedMps: 16,
+        daylight: 0.9,
+        eclipse: 0,
+        enclosure: 0.4,
+        gain: AUDIO_DIRECTOR_DESERT_CANYON_BASE_GAIN,
+        reducedMotion: false,
+        monoAudio: false,
+      }),
+    );
+    expect(midAltTargets.sandSaltation).toBe(0);
+    expect(midAltTargets.canyonWhistle).toBeGreaterThan(0.4);
+
+    const highTargets = computeDesertCanyonTargets(
+      buildDesertCanyonSample({
+        spec: dunesSpec,
+        pos: { ts0: 0, s: 0, u: 0, h: 1_500 },
+        altitudeM: 1_500,
+        groundH: 10,
+        windSpeedMps: 16,
+        daylight: 0.9,
+        eclipse: 0,
+        enclosure: 0.4,
+        gain: AUDIO_DIRECTOR_DESERT_CANYON_BASE_GAIN,
+        reducedMotion: false,
+        monoAudio: false,
+      }),
+    );
+    expect(highTargets.active).toBe(false);
+
+    // Even (6) & odd (3) Option B glass strips suppress desert-canyon layers identically.
+    const oddWin = computeDesertCanyonTargets(
+      buildDesertCanyonSample({
+        spec: oneillDesertOdd,
+        pos: { ts0: 0, s: stripLen * 1.5, u: 0, h: 12 },
+        altitudeM: 12,
+        groundH: 10,
+        windSpeedMps: 14,
+        daylight: 0.9,
+        eclipse: 0,
+        enclosure: 0.2,
+        gain: AUDIO_DIRECTOR_DESERT_CANYON_BASE_GAIN,
+        reducedMotion: false,
+        monoAudio: false,
+      }),
+    );
+    const evenWin = computeDesertCanyonTargets(
+      buildDesertCanyonSample({
+        spec: oneillDesertEven,
+        pos: { ts0: 0, s: stripLen * 1.5, u: 0, h: 12 },
+        altitudeM: 12,
+        groundH: 10,
+        windSpeedMps: 14,
+        daylight: 0.9,
+        eclipse: 0,
+        enclosure: 0.2,
+        gain: AUDIO_DIRECTOR_DESERT_CANYON_BASE_GAIN,
+        reducedMotion: false,
+        monoAudio: false,
+      }),
+    );
+    expect(oddWin.inOptionBWindow).toBe(true);
+    expect(oddWin.active).toBe(false);
+    expect(evenWin.inOptionBWindow).toBe(true);
+    expect(evenWin.active).toBe(false);
+
+    // 2. Live attachAudioDirector integration: ambience bus routing, weather wind, cave enclosure, daylight poll, Option B strip flips, a11y/mute, ring swap & fallback.
+    const harness = createFakeApp(dunesSpec);
+    let closedCount = 0;
+    const fakeCtx = {
+      state: 'running',
+      currentTime: 0,
+      destination: { label: 'dest' },
+      createGain: () => ({
+        gain: { value: 1 },
+        connect() {},
+        disconnect() {},
+      }),
+      resume: async () => {},
+      close: () => {
+        closedCount++;
+      },
+    } as unknown as BaseAudioContext;
+    const director = createAudioDirector({ context: fakeCtx });
+
+    let sunVisValue = 1;
+    let skyLitValue = 1;
+    const fakeLightMod: LightModuleLike = {
+      createLightSample: () =>
+        ({
+          sunVisible: 1,
+          skyLight: 1,
+          sunDir: [0, 1, 0],
+          sunColor: [1, 1, 1],
+          ambient: [0.3, 0.3, 0.3],
+          ringShine: 0,
+          eclipse: 0,
+        }) as unknown as LightSample,
+      lightAtInto: (_spec, _sM, _uM, _timeS, out) => {
+        (out as { sunVisible: number }).sunVisible = sunVisValue;
+        (out as { skyLight: number }).skyLight = skyLitValue;
+        return out;
+      },
+    };
+
+    let startedDest: AudioNode | null = null;
+    const sampleUpdates: Array<DesertCanyonSampleInput> = [];
+    let resetCalls = 0;
+    let stopCalls = 0;
+
+    const ctrl = attachAudioDirector(harness.app, {
+      director,
+      win: winTarget as unknown as Window & Record<string, unknown>,
+      doc: docTarget as unknown as Document,
+      storage: null,
+      pollMs: 0,
+      lightMod: fakeLightMod,
+      worldgenMod: null,
+      startHabitat: null,
+      startTraversal: null,
+      startStorm: null,
+      startBiome: null,
+      startBeacons: null,
+      startWater: null,
+      startCylinder: null,
+      startVolcanic: null,
+      startDesertCanyon: (_ctx, destination, options): DesertCanyonHandle => {
+        startedDest = destination;
+        const cur = mergeDesertCanyonSample(emptyDesertCanyonSample(), options.initialSample);
+        let curTargets = computeDesertCanyonTargets(cur);
+        if (options.initialSample) sampleUpdates.push({ ...options.initialSample });
+        return {
+          ready: Promise.resolve(),
+          sample: cur,
+          get targets() {
+            return curTargets;
+          },
+          setSample(patch) {
+            mergeDesertCanyonSample(cur, patch);
+            sampleUpdates.push({ ...patch });
+            curTargets = computeDesertCanyonTargets(cur);
+            return curTargets;
+          },
+          triggerCrackle() {},
+          reset() {
+            resetCalls++;
+          },
+          stats: async () => ({
+            blocks: 0,
+            activeCrackles: 0,
+            crackleCount: 0,
+            duneEnv: 0,
+            whistleEnv: 0,
+            saltationEnv: 0,
+            peakAbs: 0,
+          }),
+          stop() {
+            stopCalls++;
+          },
+        };
+      },
+    });
+
+    expect(ctrl.desertCanyon).toBeNull();
+    expect(ctrl.getStatus().desertCanyon.active).toBe(false);
+
+    ctrl.unlock();
+    expect(ctrl.desertCanyon).not.toBeNull();
+    expect(ctrl.getStatus().desertCanyon.active).toBe(true);
+    expect(startedDest).toBe(director.categoryInput('ambience'));
+    expect(ctrl.getStatus().desertCanyon.biomeMode).toBe('dune-rich');
+    expect(ctrl.getStatus().desertCanyon.singingDune).toBeGreaterThan(0.2);
+
+    // Live weather event pushes elevated windSpeedMps and sandSaltation to desertCanyonHandle.
+    const beforeSaltation = ctrl.getStatus().desertCanyon.sandSaltation;
+    winTarget.emit('arcward:weather', {
+      windSpeedMps: 22,
+      intensity: 0.4,
+      precipitation: 'none',
+    });
+    expect(sampleUpdates[sampleUpdates.length - 1]?.windSpeedMps).toBeCloseTo(22, 1);
+    expect(ctrl.getStatus().desertCanyon.sandSaltation).toBeGreaterThan(beforeSaltation);
+
+    // Swapping to canyon-rift-v1 and raising enclosure boosts slotEnclosure and canyonWhistle.
+    harness.swapRing(canyonSpec);
+    expect(resetCalls).toBe(1);
+    const beforeEnclosure = sampleUpdates[sampleUpdates.length - 1]?.slotEnclosure ?? 0;
+    docTarget.emit('arcward:underground-cave-acoustics', { enclosure: 0.9 });
+    expect(sampleUpdates[sampleUpdates.length - 1]?.slotEnclosure ?? 0).toBeGreaterThan(
+      beforeEnclosure,
+    );
+    expect(ctrl.getStatus().desertCanyon.biomeMode).toBe('canyon-rich');
+    expect(ctrl.getStatus().desertCanyon.canyonWhistle).toBeGreaterThan(0.4);
+
+    // Swapping to salt-flats-v1 and entering a shadow-square eclipse drops sunIntensity & saltCrackle via sampleNow().
+    harness.swapRing(salarSpec);
+    expect(resetCalls).toBe(2);
+    sunVisValue = 1;
+    skyLitValue = 1;
+    ctrl.sampleNow();
+    const sunlitCrackle = ctrl.getStatus().desertCanyon.saltCrackle;
+    expect(sunlitCrackle).toBeGreaterThan(0.7);
+    sunVisValue = 0.05;
+    skyLitValue = 0.5;
+    ctrl.sampleNow();
+    expect(ctrl.getStatus().desertCanyon.saltCrackle).toBeLessThan(sunlitCrackle * 0.6);
+
+    // Swapping to O'Neill Option B desert cylinder: Land Strip 0 active -> Window Strip 1 suppressed.
+    harness.swapRing(oneillDesertOdd);
+    expect(resetCalls).toBe(3);
+    harness.emitSim('view', {
+      type: 'view',
+      pos: { ts0: 0, s: stripLen * 0.5, u: 0, h: 12 },
+      look: [0, 0],
+      mode: 'walk',
+      timeS: 2,
+    });
+    expect(ctrl.getStatus().desertCanyon.inOptionBWindow).toBe(false);
+    expect(ctrl.getStatus().desertCanyon.singingDune).toBeGreaterThan(0.2);
+
+    harness.emitSim('view', {
+      type: 'view',
+      pos: { ts0: 0, s: stripLen * 1.5, u: 0, h: 12 },
+      look: [0, 0],
+      mode: 'walk',
+      timeS: 3,
+    });
+    expect(ctrl.getStatus().desertCanyon.inOptionBWindow).toBe(true);
+    expect(ctrl.getStatus().desertCanyon.singingDune).toBe(0);
+    expect(ctrl.getStatus().desertCanyon.sandSaltation).toBe(0);
+
+    // a11y-settings (monoAudio, ambienceGain, reducedMotion) + master mute sync.
+    docTarget.emit(AUDIO_A11Y_CHANGE_EVENT, {
+      monoAudio: true,
+      ambienceGain: 0.5,
+      reducedMotion: true,
+    });
+    const afterA11y = sampleUpdates[sampleUpdates.length - 1];
+    expect(afterA11y?.monoAudio).toBe(true);
+    expect(afterA11y?.reducedMotion).toBe(true);
+    expect(afterA11y?.gain).toBeCloseTo(AUDIO_DIRECTOR_DESERT_CANYON_BASE_GAIN * 0.5, 2);
+
+    ctrl.setMuted(true);
+    expect(sampleUpdates[sampleUpdates.length - 1]?.gain).toBe(0);
+    ctrl.setMuted(false);
+
+    // Ring swap to glacial-icecap-v1 & airless silences desert-canyon layers cleanly.
+    harness.swapRing(glacialSpec);
+    expect(resetCalls).toBe(4);
+    expect(ctrl.getStatus().desertCanyon.biomeMode).toBe('inactive');
+    expect(ctrl.getStatus().desertCanyon.singingDune).toBe(0);
+
+    harness.swapRing(airlessSpec);
+    expect(resetCalls).toBe(5);
+    expect(sampleUpdates[sampleUpdates.length - 1]?.airDensity).toBe(0);
+    expect(ctrl.getStatus().desertCanyon.singingDune).toBe(0);
+
+    // Idempotent stop() never closes caller AudioContext.
+    ctrl.stop();
+    ctrl.stop();
+    expect(stopCalls).toBe(1);
+    expect(closedCount).toBe(0);
+    expect(ctrl.desertCanyon).toBeNull();
+    expect(ctrl.getStatus().desertCanyon.active).toBe(false);
+
+    // Graceful fallback when AudioWorklet `ready` rejects.
+    const fallbackCtrl = attachAudioDirector(harness.app, {
+      director,
+      win: winTarget as unknown as Window & Record<string, unknown>,
+      doc: docTarget as unknown as Document,
+      storage: null,
+      pollMs: 0,
+      lightMod: null,
+      worldgenMod: null,
+      startHabitat: null,
+      startTraversal: null,
+      startStorm: null,
+      startBiome: null,
+      startBeacons: null,
+      startWater: null,
+      startCylinder: null,
+      startVolcanic: null,
+      startDesertCanyon: () => ({
+        ready: Promise.reject(new Error('AudioWorklet blocked')),
+        sample: emptyDesertCanyonSample(),
+        targets: computeDesertCanyonTargets(emptyDesertCanyonSample()),
+        setSample: () => computeDesertCanyonTargets(emptyDesertCanyonSample()),
+        triggerCrackle() {},
+        reset() {},
+        stats: async () => ({
+          blocks: 0,
+          activeCrackles: 0,
+          crackleCount: 0,
+          duneEnv: 0,
+          whistleEnv: 0,
+          saltationEnv: 0,
+          peakAbs: 0,
+        }),
+        stop() {},
+      }),
+    });
+    fallbackCtrl.unlock();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(fallbackCtrl.desertCanyon).toBeNull();
+    expect(fallbackCtrl.getStatus().desertCanyon.active).toBe(false);
     fallbackCtrl.stop();
     director.dispose();
   });
