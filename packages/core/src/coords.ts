@@ -40,10 +40,8 @@ function assertPositiveFinite(name: string, value: number): void {
   }
 }
 
-/** Floor modulo: result in [0, n). Exact for the magnitudes used here; non-finite `a` collapses to 0. */
+/** Floor modulo: result in [0, n). Exact for the magnitudes used here; non-finite inputs propagate NaN. */
 export function floorMod(a: number, n: number): number {
-  assertPositiveFinite('modulus', n);
-  if (!Number.isFinite(a)) return 0;
   const r = a % n;
   if (r === 0) return 0;
   if (r < 0) {
@@ -98,12 +96,7 @@ export function fromAbsS(absSM: number, circumferenceM: number, u = 0, h = 0): R
   assertPositiveFinite('circumference', circumferenceM);
   const x = floorMod(absSM, circumferenceM);
   const ts0 = Math.floor(x / TILE_BASE_M);
-  return {
-    ts0,
-    s: x - ts0 * TILE_BASE_M,
-    u: Number.isFinite(u) ? u + 0 : 0,
-    h: Number.isFinite(h) ? h + 0 : 0,
-  };
+  return { ts0, s: x - ts0 * TILE_BASE_M, u, h };
 }
 
 /** Re-normalises a position whose `s` has run outside [0, 64), wrapping round the ring. */
@@ -115,16 +108,9 @@ export function normalisePos(pos: RingPos, circumferenceM: number): RingPos {
     pos.s < TILE_BASE_M &&
     Number.isInteger(pos.ts0) &&
     pos.ts0 >= 0 &&
-    pos.ts0 < tiles &&
-    Number.isFinite(pos.u) &&
-    Number.isFinite(pos.h)
+    pos.ts0 < tiles
   ) {
     return pos;
-  }
-  const safeU = Number.isFinite(pos.u) ? pos.u + 0 : 0;
-  const safeH = Number.isFinite(pos.h) ? pos.h + 0 : 0;
-  if (!Number.isFinite(pos.ts0) || !Number.isFinite(pos.s)) {
-    return { ts0: 0, s: 0, u: safeU, h: safeH };
   }
   const ts0Floor = Math.floor(pos.ts0);
   const sTotal = pos.s + (pos.ts0 - ts0Floor) * TILE_BASE_M;
@@ -141,9 +127,16 @@ export function normalisePos(pos: RingPos, circumferenceM: number): RingPos {
   return {
     ts0: floorMod(ts0Floor + carry, tiles),
     s: s === 0 ? 0 : s,
-    u: safeU,
-    h: safeH,
+    u: pos.u,
+    h: pos.h,
   };
+}
+
+function deltaSRaw(a: number, b: number, circumferenceM: number): number {
+  let d = (b - a) % circumferenceM;
+  if (d > circumferenceM / 2) d -= circumferenceM;
+  else if (d <= -circumferenceM / 2) d += circumferenceM;
+  return d === 0 ? 0 : d;
 }
 
 /**
@@ -152,42 +145,27 @@ export function normalisePos(pos: RingPos, circumferenceM: number): RingPos {
  */
 export function deltaS(a: number, b: number, circumferenceM: number): number {
   assertPositiveFinite('circumference', circumferenceM);
-  if (!Number.isFinite(a) || !Number.isFinite(b)) return 0;
-  let d = (b - a) % circumferenceM;
-  if (d > circumferenceM / 2) d -= circumferenceM;
-  else if (d <= -circumferenceM / 2) d += circumferenceM;
-  return d === 0 ? 0 : d;
+  return deltaSRaw(a, b, circumferenceM);
 }
 
 /** deltaS between two RingPos, computed from tile indices first so it stays exact far from 0. */
 export function deltaPosS(a: RingPos, b: RingPos, circumferenceM: number): number {
   assertPositiveFinite('circumference', circumferenceM);
-  if (
-    !Number.isFinite(a.ts0) ||
-    !Number.isFinite(a.s) ||
-    !Number.isFinite(b.ts0) ||
-    !Number.isFinite(b.s)
-  ) {
-    return 0;
-  }
   const tiles = circumferenceM / TILE_BASE_M;
   let dt = (b.ts0 - a.ts0) % tiles;
   if (dt > tiles / 2) dt -= tiles;
   else if (dt < -tiles / 2) dt += tiles;
-  return deltaS(0, dt * TILE_BASE_M + (b.s - a.s), circumferenceM);
+  return deltaSRaw(0, dt * TILE_BASE_M + (b.s - a.s), circumferenceM);
 }
 
 /** The tile of a level containing a position. */
 export function tileKeyAt(pos: RingPos, level: number, circumferenceM: number): TileKey {
   const edge = tileEdgeM(level);
-  const safeTs0 = Number.isFinite(pos.ts0) ? pos.ts0 : 0;
-  const safeS = Number.isFinite(pos.s) ? pos.s : 0;
-  const safeU = Number.isFinite(pos.u) ? pos.u : 0;
   // From the tile index, not from absS: on a great ring ts0 * 64 + s needs more bits than a
   // float64 has, and a position just short of a tile edge would round into the next tile.
-  const carry = Math.floor(safeS / TILE_BASE_M);
-  const ts = Math.floor((safeTs0 + carry) / (edge / TILE_BASE_M));
-  return { level, ts: wrapTs(ts, level, circumferenceM), tu: Math.floor(safeU / edge) + 0 };
+  const carry = Math.floor(pos.s / TILE_BASE_M);
+  const ts = Math.floor((pos.ts0 + carry) / (edge / TILE_BASE_M));
+  return { level, ts: wrapTs(ts, level, circumferenceM), tu: Math.floor(pos.u / edge) + 0 };
 }
 
 /** The parent tile one level up. */
