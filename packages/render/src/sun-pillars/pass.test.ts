@@ -151,7 +151,7 @@ function makeMockGpu(options: { hasF16?: boolean; deferAsync?: boolean } = {}) {
 }
 
 describe('SunPillarsPass (?flags=sun-pillars)', () => {
-  it('auto-discovers behind ?flags=sun-pillars at order 349', () => {
+  it('auto-discovers behind ?flags=sun-pillars at order 363', () => {
     const all = discoverPasses();
     const off = enabledPasses(all, new Set());
     const on = enabledPasses(all, new Set([SUN_PILLARS_FLAG]));
@@ -161,7 +161,7 @@ describe('SunPillarsPass (?flags=sun-pillars)', () => {
     const inst = entry?.module.default();
     expect(inst?.name).toBe('sun-pillars');
     expect(inst?.order).toBe(SUN_PILLARS_PASS_ORDER);
-    expect(SUN_PILLARS_PASS_ORDER).toBe(349);
+    expect(SUN_PILLARS_PASS_ORDER).toBe(363);
     expect(flag).toBe(SUN_PILLARS_FLAG);
   });
 

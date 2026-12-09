@@ -6,10 +6,11 @@ export const SUN_PILLARS_FLAG = 'sun-pillars';
 
 /**
  * Pass order in `[PASS_ORDER.water .. PASS_ORDER.resolve)`:
- * strictly after `CraftSonicConePass` (347) and `SkyTrailsPass`/`ChordArcPass` (348),
- * coalescing cleanly into `ctx.sharedColorPass` (both depthless and read-only-depth).
+ * strictly after `CraftSonicConePass` (347), `SkyTrailsPass`/`ChordArcPass` (348),
+ * and `ExplorerAvatarsPass` (349), coalescing cleanly into `ctx.sharedColorPass`
+ * (both depthless and read-only-depth).
  */
-export const SUN_PILLARS_PASS_ORDER = PASS_ORDER.clouds + 39; // 349
+export const SUN_PILLARS_PASS_ORDER = PASS_ORDER.clouds + 53; // 363
 
 /** 7 × vec4<f32> = 28 floats = 112 bytes uniform buffer layout. */
 export const SUN_PILLARS_UNIFORM_FLOATS = 28;

@@ -1,4 +1,4 @@
-// Auto-discovered Ice-Crystal Vertical Sun Pillars, Circumzenithal Arc & Aviation Subsun (`?flags=sun-pillars`, order 349).
+// Auto-discovered Ice-Crystal Vertical Sun Pillars, Circumzenithal Arc & Aviation Subsun (`?flags=sun-pillars`, order 363).
 // Coalesces cleanly into depthless & `hasReadOnlyDepth` `ctx.sharedColorPass` via
 // `createSharedColorPipelines`/`resolveSharedColorPipeline`, with dynres-safe `internalWidth`/`internalHeight`,
 // automatic `shader-f16` + `f32` fallback, strict 0-draw fast-skips, zero per-frame allocations,
