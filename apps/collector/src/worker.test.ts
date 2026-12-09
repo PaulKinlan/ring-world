@@ -353,5 +353,21 @@ describe('Open Graph postcard routes (#175)', () => {
     expect(xssHtml).not.toContain('alert(1)');
     expect(xssHtml).not.toContain("'><");
     expect(xssHtml).not.toContain('"><meta><script');
+    expect(xssHtml).toContain('<link rel="canonical" href="http://arcward.app/">');
+    expect(xssHtml).toContain('<meta property="og:url" content="http://arcward.app/">');
+
+    // HEAD /r/* and /w/* must preserve an empty body without injecting raw tags (#932).
+    const headWorld = await w.fetch('/r/amber-hollow', { method: 'HEAD' });
+    expect(headWorld.status).toBe(200);
+    expect(headWorld.headers.get('content-type')).toContain('text/html');
+    expect(headWorld.headers.get('etag')).toBeNull();
+    expect((await headWorld.arrayBuffer()).byteLength).toBe(0);
+
+    // Dollar-sign replacement sequences in path suffixes must never corrupt HTML tags (#932).
+    const dollarRes = await w.fetch("/r/amber-hollow/deep/$'$$$&");
+    expect(dollarRes.status).toBe(200);
+    const dollarHtml = await dollarRes.text();
+    expect(dollarHtml.match(/<title>/g)).toHaveLength(1);
+    expect(dollarHtml).toContain('<link rel="canonical" href="');
   });
 });

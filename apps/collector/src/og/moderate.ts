@@ -235,14 +235,28 @@ function resolvePreviewRingSpec(name: string, overrides: RingOverrides): Preview
   const seed = fnv1a32Num(name || 'amber-hollow');
   const ringClass: RingClass = overrides.ringClass ?? 'tuned';
   const base = CLASS_PROFILES[ringClass as KnownRingClass] ?? CLASS_PROFILES.tuned;
-  const radiusM = overrides.radiusM && overrides.radiusM > 0 ? overrides.radiusM : base.radiusM;
-  const widthM = overrides.widthM && overrides.widthM > 0 ? overrides.widthM : base.widthM;
+  const radiusM =
+    typeof overrides.radiusM === 'number' &&
+    Number.isFinite(overrides.radiusM) &&
+    overrides.radiusM > 0
+      ? overrides.radiusM
+      : base.radiusM;
+  const widthM =
+    typeof overrides.widthM === 'number' &&
+    Number.isFinite(overrides.widthM) &&
+    overrides.widthM > 0
+      ? overrides.widthM
+      : base.widthM;
   const gravityG =
-    overrides.gravityG && overrides.gravityG > 0 ? overrides.gravityG : base.gravityG;
+    typeof overrides.gravityG === 'number' &&
+    Number.isFinite(overrides.gravityG) &&
+    overrides.gravityG > 0
+      ? overrides.gravityG
+      : base.gravityG;
   const starClass = (overrides.starClass as KnownStarClass | undefined) ?? base.starClass;
   const starColorRGB = STAR_COLORS[starClass] ?? STAR_COLORS[base.starClass];
   const oceanFraction =
-    overrides.oceanFraction !== undefined
+    typeof overrides.oceanFraction === 'number' && Number.isFinite(overrides.oceanFraction)
       ? Math.max(0, Math.min(1, overrides.oceanFraction))
       : 0.25 + ((seed & 0xff) / 255) * 0.4;
   return {
@@ -366,17 +380,11 @@ export function buildOgMeta(url: URL): OgCardMeta {
   const description = descParts.join(' · ');
 
   let canonicalPath = '/';
-  if (parsed.address && parsed.address.x !== undefined && parsed.address.y !== undefined) {
+  if (verifiedName && parsed.address) {
     canonicalPath = formatAddress(parsed.address);
-  } else if (parsed.address && parsed.address.sector !== undefined) {
-    canonicalPath = formatAddress(parsed.address);
-  } else if (parsed.address && !url.pathname.includes('/deep')) {
-    canonicalPath = formatAddress(parsed.address);
-  } else {
-    canonicalPath = url.pathname;
-  }
-  if (parsed.shared && canonicalPath.startsWith('/r/')) {
-    canonicalPath = canonicalPath.replace(/^\/r\//, '/w/');
+    if (parsed.shared && canonicalPath.startsWith('/r/')) {
+      canonicalPath = canonicalPath.replace(/^\/r\//, '/w/');
+    }
   }
   const canonicalUrl = new URL(canonicalPath, url.origin).href;
 

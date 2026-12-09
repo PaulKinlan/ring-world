@@ -304,9 +304,9 @@ function drawTextBitmap(
 async function zlibCompress(raw: Uint8Array): Promise<Uint8Array> {
   const cs = new CompressionStream('deflate');
   const writer = cs.writable.getWriter();
-  void writer.write(raw as Uint8Array<ArrayBuffer>);
-  void writer.close();
-  const ab = await new Response(cs.readable).arrayBuffer();
+  const readPromise = new Response(cs.readable).arrayBuffer();
+  const writePromise = writer.write(raw as Uint8Array<ArrayBuffer>).then(() => writer.close());
+  const [ab] = await Promise.all([readPromise, writePromise]);
   return new Uint8Array(ab);
 }
 
