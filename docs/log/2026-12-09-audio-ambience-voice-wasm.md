@@ -6,7 +6,7 @@
 - **Owned Scope (`7` files; `0` edits to `packages/audio/src/index.ts`, `packages/audio/src/ambience/public.ts`, or `packages/audio/src/soundscape/`):**
   - `packages/audio/src/ambience/wasm/ambience-kernel.wat`
   - `packages/audio/src/ambience/wasm/build.ts`
-  - `packages/audio/src/ambience/wasm/ambience-kernel.wasm` (`2,244 B`)
+  - `packages/audio/src/ambience/wasm/ambience-kernel.wasm` (`2,271 B`)
   - `packages/audio/src/ambience/wasm/bytes.ts`
   - `packages/audio/src/ambience/wasm/index.ts`
   - `packages/audio/src/ambience/voice.ts`
@@ -15,7 +15,7 @@
 
 ## Implementation
 
-- Authored a hand-written zero-import WAT/WASM DSP block-synthesis kernel (`ambience-kernel.wat` -> `2,244 B` `ambience-kernel.wasm <= 4,096 B`) compiling synchronously via `new WebAssembly.Module(bytes)` with zero imports.
+- Authored a hand-written zero-import WAT/WASM DSP block-synthesis kernel (`ambience-kernel.wat` -> `2,271 B` `ambience-kernel.wasm <= 4,096 B`) compiling synchronously via `new WebAssembly.Module(bytes)` with zero imports.
 - Implements the full per-sample synthesis inner loop inside scalar WebAssembly registers (`renderBlock(count, hasRight, mono)` up to `4,096` frames/call, chunked seamlessly for larger spans):
   - Exponential per-sample gain smoothing (`windBody`, `windWhistle`, `waterGainL`, `waterGainR`) and mono fallback energy scaling (`sqrt(waGL^2 + waGR^2) * SQRT1_2 * waterEnv`).
   - Bit-exact `xorshift32` PRNGs (`u32` unsigned shifts + exact `2^-31` power-of-two scaling) across all 4 independent wind/water noise channels.
@@ -30,7 +30,7 @@
 
 ## Verification
 
-- `node packages/audio/src/ambience/wasm/build.ts --check`: PASS (`ambience-kernel.wasm: 2244 bytes (<= 4096)`)
+- `node packages/audio/src/ambience/wasm/build.ts --check`: PASS (`ambience-kernel.wasm: 2271 bytes (<= 4096)`)
 - `pnpm exec biome check --write`: PASS (`0` fixes remaining)
 - `node tools/check/src/cli.ts`: PASS (`layers, imports, determinism, task files, wgsl, lockfile, decisions, models, perf-now, exports`)
 - `pnpm --filter @arcward/audio test` (Node + Chrome `AudioWorklet` browser suites): **`40/40` files (`198/198` tests) PASS in `7.14s`**, including `<= 1e-6` WASM-vs-TS parity across wind/water/surf/overdrive/mono/`right=null`/denormal/`>4096`-chunk sweeps, `atob=undefined` AudioWorklet decode, and `WebAssembly=undefined` TS fallback

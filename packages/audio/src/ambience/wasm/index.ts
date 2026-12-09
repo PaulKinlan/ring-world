@@ -1,7 +1,7 @@
 // Lazy synchronous WebAssembly runtime and TS fallback control for `@arcward/audio`
 // procedural ambience (`packages/audio/src/ambience/voice.ts`).
 //
-// `ambience-kernel.wasm` is 2,244 bytes (<= 4,096 B) with zero imports so
+// `ambience-kernel.wasm` is 2,271 bytes (<= 4,096 B) with zero imports so
 // `new WebAssembly.Module(bytes)` compiles synchronously in AudioWorklet, Worker, and Node.
 import { AMBIENCE_KERNEL_WASM_B64 } from './bytes.ts';
 

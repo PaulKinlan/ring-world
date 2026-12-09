@@ -1,3 +1,7 @@
+import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it, vi } from 'vitest';
 import { type AmbienceParams, emptyAmbienceParams, ringSeedToAudioSeed } from './params.ts';
@@ -10,8 +14,21 @@ import {
   setForceAmbienceTsFallback,
 } from './wasm/index.ts';
 
+const HERE = dirname(fileURLToPath(import.meta.url));
 const RATE = 48_000;
 const BLOCK = 128;
+
+function resolveWat2Wasm(): string | null {
+  for (const candidate of ['wat2wasm', '/opt/homebrew/bin/wat2wasm']) {
+    try {
+      execFileSync(candidate, ['--version'], { stdio: 'ignore' });
+      return candidate;
+    } catch {
+      // Binary unavailable in this environment.
+    }
+  }
+  return null;
+}
 
 function renderBlocks(
   voice: AmbienceVoice,
@@ -341,6 +358,13 @@ describe('AmbienceVoice', () => {
   it('uses <= 4,096 B zero-import synchronous WAT/WASM with <= 1e-6 parity against TS fallback across sweeps and realms', () => {
     const rawBytes = Uint8Array.from(atob(AMBIENCE_KERNEL_WASM_B64), (c) => c.charCodeAt(0));
     expect(rawBytes.byteLength).toBeLessThanOrEqual(4096);
+    const committedWasm = new Uint8Array(readFileSync(join(HERE, 'wasm', 'ambience-kernel.wasm')));
+    expect(Buffer.compare(rawBytes, committedWasm)).toBe(0);
+    if (resolveWat2Wasm() !== null) {
+      execFileSync(process.execPath, [join(HERE, 'wasm', 'build.ts'), '--check'], {
+        stdio: 'pipe',
+      });
+    }
     const mod = new WebAssembly.Module(rawBytes);
     expect(WebAssembly.Module.imports(mod)).toEqual([]);
     expect(isAmbienceWasmActive()).toBe(true);
@@ -407,6 +431,18 @@ describe('AmbienceVoice', () => {
         blockSize: BLOCK,
         hasRight: false,
         params: [{ ...emptyAmbienceParams(), waterProximity: 1, waterFlow: 0.8, waterPan: 1 }],
+      },
+      {
+        name: 'odd-chunk-4097',
+        sampleRate: RATE,
+        seed: 0xfeed_beefn,
+        blocks: 3,
+        blockSize: 4097,
+        hasRight: true,
+        params: [
+          { ...emptyAmbienceParams(), shelter: 0.25, waterProximity: 0.9, waterFlow: 0.7 },
+          { ...emptyAmbienceParams(), shelter: 0.65, waterProximity: 0.4, waterPan: -0.6 },
+        ],
       },
       {
         name: 'low-rate-and-denormal-decay',
@@ -476,6 +512,38 @@ describe('AmbienceVoice', () => {
         expect(Math.abs(wasmVoice.waterLevel - tsVoice.waterLevel)).toBeLessThanOrEqual(1e-6);
       }
       expect(globalWorst).toBeLessThanOrEqual(1e-6);
+
+      // Verify interleaved dual-voice isolation against independent TS fallback voices.
+      setForceAmbienceTsFallback(false);
+      const wasmA = new AmbienceVoice(RATE, 0x1111_2222, emptyAmbienceParams());
+      const wasmB = new AmbienceVoice(RATE, 0x3333_4444, emptyAmbienceParams());
+      setForceAmbienceTsFallback(true);
+      const tsA = new AmbienceVoice(RATE, 0x1111_2222, emptyAmbienceParams());
+      const tsB = new AmbienceVoice(RATE, 0x3333_4444, emptyAmbienceParams());
+      const dualWl = new Float32Array(BLOCK);
+      const dualWr = new Float32Array(BLOCK);
+      const dualTl = new Float32Array(BLOCK);
+      const dualTr = new Float32Array(BLOCK);
+      for (let b = 0; b < 8; b++) {
+        const pA = { ...emptyAmbienceParams(), shelter: 0.1 * b, waterProximity: 0.8 };
+        const pB = { ...emptyAmbienceParams(), shelter: 0.9 - 0.1 * b, waterProximity: 0.3 };
+        setForceAmbienceTsFallback(false);
+        wasmA.render(dualWl, dualWr, BLOCK, 50 * b, 15, pA);
+        setForceAmbienceTsFallback(true);
+        tsA.render(dualTl, dualTr, BLOCK, 50 * b, 15, pA);
+        for (let i = 0; i < BLOCK; i++) {
+          expect(Math.abs((dualWl[i] ?? 0) - (dualTl[i] ?? 0))).toBeLessThanOrEqual(1e-6);
+          expect(Math.abs((dualWr[i] ?? 0) - (dualTr[i] ?? 0))).toBeLessThanOrEqual(1e-6);
+        }
+        setForceAmbienceTsFallback(false);
+        wasmB.render(dualWl, dualWr, BLOCK, 300 + 20 * b, 25, pB);
+        setForceAmbienceTsFallback(true);
+        tsB.render(dualTl, dualTr, BLOCK, 300 + 20 * b, 25, pB);
+        for (let i = 0; i < BLOCK; i++) {
+          expect(Math.abs((dualWl[i] ?? 0) - (dualTl[i] ?? 0))).toBeLessThanOrEqual(1e-6);
+          expect(Math.abs((dualWr[i] ?? 0) - (dualTr[i] ?? 0))).toBeLessThanOrEqual(1e-6);
+        }
+      }
 
       // Verify pure-JS base64 decoding path when `atob` is absent (AudioWorkletGlobalScope).
       setForceAmbienceTsFallback(false);

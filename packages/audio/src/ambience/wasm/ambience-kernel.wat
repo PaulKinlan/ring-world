@@ -102,8 +102,8 @@
       )
     )
     (local.set $p
-      (f64.add (f64.const 2.755731922398589e-6)
-        (f64.mul (local.get $r) (f64.const 2.48015873015873e-5))
+      (f64.add (f64.const 2.48015873015873e-5)
+        (f64.mul (local.get $r) (f64.const 2.755731922398589e-6))
       )
     )
     (local.set $p
@@ -135,7 +135,7 @@
         (local.get $p)
         (f64.reinterpret_i64
           (i64.shl
-            (i64.add (i64.trunc_f64_s (local.get $nf)) (i64.const 1023))
+            (i64.add (i64.trunc_sat_f64_s (local.get $nf)) (i64.const 1023))
             (i64.const 52)
           )
         )
@@ -151,7 +151,7 @@
   )
 
   ;; Renders `count` samples (1..4096) in place using preloaded memory state.
-  ;; Returns rendered sample count, or 0 if `count` is out of range.
+  ;; Clamps `count` > 4096 to 4096, and returns 0 if `count` <= 0.
   (func (export "renderBlock")
     (param $count i32)
     (param $hasRight i32)
@@ -231,7 +231,9 @@
     (local $monoOut f32)
 
     (if (i32.le_s (local.get $count) (i32.const 0)) (then (return (i32.const 0))))
-    (if (i32.gt_s (local.get $count) (i32.const 4096)) (then (return (i32.const 0))))
+    (if (i32.gt_s (local.get $count) (i32.const 4096))
+      (then (local.set $count (i32.const 4096)))
+    )
 
     ;; Load RNG seeds
     (local.set $wnL (i32.load (i32.const 0)))
