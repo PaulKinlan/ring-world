@@ -1,0 +1,347 @@
+// Deterministic Node unit tests for `?flags=photo-studio` (Cinematic Photo Studio & Postcard Capture, #3305).
+import { ringSpecFromName } from '@arcward/ringspec';
+import { describe, expect, it } from 'vitest';
+import type { App } from '../app.ts';
+import photoStudioFlag, { PHOTO_STUDIO_FLAG } from '../flags/photo-studio.ts';
+import { allFlags } from '../skeleton/flags.ts';
+import { SKELETON_DEFAULT_FLAGS } from '../skeleton/wire.ts';
+import { attachPhotoStudio } from './boot.ts';
+import {
+  buildPostcardStamp,
+  computeLetterboxCrop,
+  describeHabitatPreset,
+  formatAltitudeLabel,
+  GOLDEN_SPIRAL_DIVIDERS,
+  GOLDEN_SPIRAL_PATH_D,
+  isSharedWorldPath,
+  PHOTO_STUDIO_ASPECTS,
+  PHOTO_STUDIO_GUIDES,
+  PHOTO_STUDIO_LIGHTING_PRESETS,
+  RULE_OF_THIRDS_LINES,
+  shouldIgnorePhotoStudioHotkey,
+} from './model.ts';
+
+function makeFakeApp(opts: { ends?: 'open' | 'caps'; bands?: number; h?: number } = {}) {
+  const { spec: baseSpec } = ringSpecFromName('amber-hollow', { ringClass: 'tuned' });
+  const spec = {
+    ...baseSpec,
+    ...(opts.ends ? { ends: opts.ends } : {}),
+    ...(opts.bands !== undefined ? { bands: opts.bands } : {}),
+  };
+  const sent: unknown[] = [];
+  const app = {
+    spec,
+    address: { ring: 'amber-hollow', overrides: {}, flags: [PHOTO_STUDIO_FLAG] },
+    flags: [PHOTO_STUDIO_FLAG],
+    sim: {
+      send(msg: unknown) {
+        sent.push(msg);
+      },
+    },
+    readLiveView: () => ({
+      tick: 1,
+      pos: { ts0: 0, s: 120, u: 0, h: opts.h ?? 42 },
+      look: [0, 0] as const,
+    }),
+    readCurrentView: () => ({
+      pos: { ts0: 0, s: 120, u: 0, h: opts.h ?? 42 },
+      look: [0, 0] as const,
+      timeS: 0,
+      mode: 'walk' as const,
+    }),
+  } as unknown as App;
+  return { app, sent };
+}
+
+function makeStubDom(pathname = '/r/amber-hollow') {
+  const winListeners = new Map<string, Map<(ev: unknown) => void, boolean>>();
+  const createdNodes: Array<{
+    tag: string;
+    id: string;
+    className: string;
+    textContent: string;
+    hidden: boolean;
+    disabled: boolean;
+    style: Record<string, string>;
+    dataset: Record<string, string>;
+    attrs: Record<string, string>;
+  }> = [];
+  let triggerFocused = false;
+  let hasOpenDialog = false;
+  let removedCount = 0;
+
+  const makeEl = (tag: string) => {
+    const node = {
+      tag,
+      id: '',
+      type: '',
+      className: '',
+      textContent: '',
+      hidden: false,
+      disabled: false,
+      title: '',
+      style: {} as Record<string, string>,
+      dataset: {} as Record<string, string>,
+      attrs: {} as Record<string, string>,
+      children: [] as unknown[],
+      setAttribute(k: string, v: string) {
+        this.attrs[k] = v;
+        if (k === 'hidden') this.hidden = true;
+      },
+      removeAttribute(k: string) {
+        delete this.attrs[k];
+        if (k === 'hidden') this.hidden = false;
+      },
+      appendChild(child: unknown) {
+        this.children.push(child);
+        return child;
+      },
+      focus() {
+        if (this.className === 'aw-ps-trigger') triggerFocused = true;
+      },
+      addEventListener() {},
+      removeEventListener() {},
+      remove() {
+        removedCount += 1;
+      },
+    };
+    createdNodes.push(node);
+    return node;
+  };
+
+  const doc = {
+    head: makeEl('head'),
+    body: makeEl('body'),
+    documentElement: { classList: { contains: () => false } },
+    activeElement: null as unknown,
+    querySelector: (sel: string) => {
+      if (hasOpenDialog && sel.includes('dialog[open]')) return { tagName: 'DIALOG' };
+      return null;
+    },
+    getElementById: (id: string) => createdNodes.find((n) => n.id === id) ?? null,
+    createElement: (tag: string) => makeEl(tag),
+    createElementNS: (_ns: string, tag: string) => makeEl(tag),
+    dispatchEvent: () => true,
+  };
+
+  const win = {
+    innerWidth: 1280,
+    innerHeight: 720,
+    location: { pathname, search: '?flags=photo-studio', hash: '' },
+    addEventListener(type: string, fn: (ev: unknown) => void, capture?: boolean) {
+      let map = winListeners.get(type);
+      if (!map) {
+        map = new Map();
+        winListeners.set(type, map);
+      }
+      map.set(fn, Boolean(capture));
+    },
+    removeEventListener(type: string, fn: (ev: unknown) => void, capture?: boolean) {
+      const map = winListeners.get(type);
+      if (map && map.get(fn) === Boolean(capture)) map.delete(fn);
+    },
+    dispatchKey(over: Partial<KeyboardEvent>) {
+      const ev = {
+        defaultPrevented: false,
+        repeat: false,
+        isComposing: false,
+        keyCode: 0,
+        ctrlKey: false,
+        metaKey: false,
+        altKey: false,
+        shiftKey: false,
+        code: '',
+        target: null,
+        preventDefault() {
+          this.defaultPrevented = true;
+        },
+        ...over,
+      };
+      for (const fn of winListeners.get('keydown')?.keys() ?? []) fn(ev);
+      return ev;
+    },
+  };
+
+  return {
+    doc,
+    win,
+    createdNodes,
+    winListeners,
+    setHasOpenDialog(v: boolean) {
+      hasOpenDialog = v;
+    },
+    get triggerFocused() {
+      return triggerFocused;
+    },
+    get removedCount() {
+      return removedCount;
+    },
+  };
+}
+
+describe('photo-studio (?flags=photo-studio, #3305)', () => {
+  it('stays strictly opt-in off bare `/` defaults and registers cleanly in allFlags()', () => {
+    expect(SKELETON_DEFAULT_FLAGS).not.toContain(PHOTO_STUDIO_FLAG);
+    expect(photoStudioFlag.name).toBe(PHOTO_STUDIO_FLAG);
+    expect(allFlags().some((f) => f.name === PHOTO_STUDIO_FLAG)).toBe(true);
+    expect(PHOTO_STUDIO_GUIDES.map((g) => g.id)).toEqual(['off', 'thirds', 'golden-spiral']);
+    expect(PHOTO_STUDIO_ASPECTS.map((a) => a.id)).toEqual(['full', '16:9', '21:9', '1:1']);
+    expect(PHOTO_STUDIO_LIGHTING_PRESETS.map((l) => l.id)).toEqual([
+      'golden-dawn',
+      'high-noon',
+      'amber-dusk',
+      'archlight-night',
+    ]);
+    expect(RULE_OF_THIRDS_LINES.length).toBe(4);
+    expect(GOLDEN_SPIRAL_DIVIDERS.length).toBe(5);
+    expect(GOLDEN_SPIRAL_PATH_D).toContain('A 1000 1000');
+  });
+
+  it('computes exact letterbox & pillarbox crop frames across Full, 16:9, 21:9 Cinema & 1:1 Square', () => {
+    expect(computeLetterboxCrop(1280, 720, 'full')).toMatchObject({
+      sx: 0,
+      sy: 0,
+      sw: 1280,
+      sh: 720,
+      barTopPx: 0,
+      barBottomPx: 0,
+      barLeftPx: 0,
+      barRightPx: 0,
+    });
+
+    // 21:9 inside 1280x720 -> letterboxed top/bottom
+    const cinema = computeLetterboxCrop(1280, 720, '21:9');
+    expect(cinema.sw).toBe(1280);
+    expect(cinema.sh).toBe(Math.round(1280 / (21 / 9)));
+    expect(cinema.barTopPx + cinema.barBottomPx + cinema.sh).toBe(720);
+    expect(cinema.barLeftPx).toBe(0);
+
+    // 1:1 inside 1280x720 -> pillarboxed left/right
+    const square = computeLetterboxCrop(1280, 720, '1:1');
+    expect(square.sw).toBe(720);
+    expect(square.sh).toBe(720);
+    expect(square.barLeftPx + square.barRightPx + square.sw).toBe(1280);
+    expect(square.barTopPx).toBe(0);
+
+    // 16:9 inside portrait 600x900 -> letterboxed top/bottom
+    const portrait = computeLetterboxCrop(600, 900, '16:9');
+    expect(portrait.sw).toBe(600);
+    expect(portrait.sh).toBe(Math.round(600 / (16 / 9)));
+    expect(portrait.barTopPx + portrait.barBottomPx + portrait.sh).toBe(900);
+  });
+
+  it('detects shared /w/ paths and formats Clean Postcard Stamp metadata for Ringworlds & O’Neill Cylinders', () => {
+    expect(isSharedWorldPath('/r/amber-hollow')).toBe(false);
+    expect(isSharedWorldPath('/w')).toBe(true);
+    expect(isSharedWorldPath('/w/amber-hollow')).toBe(true);
+    expect(formatAltitudeLabel(42.4)).toBe('42 m AGL');
+    expect(formatAltitudeLabel(1650)).toBe('1.65 km AGL');
+
+    const { app: ringApp } = makeFakeApp({ ends: 'open', h: 85 });
+    const ringStamp = buildPostcardStamp(ringApp, '21:9');
+    expect(ringStamp).toEqual({
+      worldName: 'Amber Hollow',
+      habitatPreset: 'Open Ringworld',
+      altitudeLabel: '85 m AGL',
+      filename: 'arcward-amber-hollow-21x9.png',
+    });
+
+    const { app: bandedApp } = makeFakeApp({ ends: 'caps', bands: 6, h: 1200 });
+    expect(describeHabitatPreset(bandedApp.spec)).toBe("O'Neill Cylinder · 3+3 Windows");
+    expect(buildPostcardStamp(bandedApp, '1:1').altitudeLabel).toBe('1.20 km AGL');
+
+    const { app: contApp } = makeFakeApp({ ends: 'caps', bands: 1 });
+    expect(describeHabitatPreset(contApp.spec)).toBe("O'Neill Cylinder · Continuous");
+  });
+
+  it('enforces collision-free Alt+Shift+9 hotkey guards, solo /r/ lighting vs /w/ lock, capture-phase Escape & #5106 CSS hygiene', () => {
+    const { app, sent } = makeFakeApp();
+    const dom = makeStubDom('/r/amber-hollow');
+    const ctrl = attachPhotoStudio(app, {
+      doc: dom.doc as unknown as Document,
+      win: dom.win as unknown as Window,
+    });
+
+    expect(ctrl.state.open).toBe(false);
+    expect(ctrl.state.sharedWorld).toBe(false);
+
+    // Keydown listener is registered in capture phase.
+    const keydownMap = dom.winListeners.get('keydown');
+    expect(Array.from(keydownMap?.values() ?? [])).toEqual([true]);
+
+    // Alt+Shift+9 toggles open cleanly; bare Digit9 and Shift+9 are ignored.
+    dom.win.dispatchKey({ code: 'Digit9' });
+    expect(ctrl.state.open).toBe(false);
+    dom.win.dispatchKey({ code: 'Digit9', shiftKey: true });
+    expect(ctrl.state.open).toBe(false);
+    dom.win.dispatchKey({ code: 'Digit9', altKey: true, shiftKey: true });
+    expect(ctrl.state.open).toBe(true);
+
+    // Escape does NOT close studio while a modal <dialog open> sits above it.
+    dom.setHasOpenDialog(true);
+    dom.win.dispatchKey({ code: 'Escape' });
+    expect(ctrl.state.open).toBe(true);
+
+    // Once modal closes, capture-phase Escape closes studio & restores trigger focus.
+    dom.setHasOpenDialog(false);
+    dom.win.dispatchKey({ code: 'Escape' });
+    expect(ctrl.state.open).toBe(false);
+    expect(dom.triggerFocused).toBe(true);
+
+    // Solo /r/ lighting sends setTime to sim cleanly.
+    expect(ctrl.setLighting('golden-dawn')).toBe(true);
+    expect(ctrl.state.lighting).toBe('golden-dawn');
+    expect(sent.length).toBe(1);
+    expect((sent[0] as { type: string }).type).toBe('setTime');
+
+    // Hotkey guard edge cases.
+    const mkKey = (over: Record<string, unknown> = {}): KeyboardEvent =>
+      ({
+        defaultPrevented: false,
+        repeat: false,
+        isComposing: false,
+        keyCode: 57,
+        ctrlKey: false,
+        metaKey: false,
+        altKey: true,
+        shiftKey: true,
+        code: 'Digit9',
+        target: null,
+        ...over,
+      }) as unknown as KeyboardEvent;
+    expect(shouldIgnorePhotoStudioHotkey(mkKey(), dom.doc as unknown as Document)).toBe(false);
+    expect(
+      shouldIgnorePhotoStudioHotkey(mkKey({ keyCode: 229 }), dom.doc as unknown as Document),
+    ).toBe(true);
+    expect(
+      shouldIgnorePhotoStudioHotkey(
+        mkKey({ composedPath: () => [{ tagName: 'TEXTAREA' }] }),
+        dom.doc as unknown as Document,
+      ),
+    ).toBe(true);
+
+    // `#5106` CSS hygiene check.
+    const styleNode = dom.createdNodes.find((n) => n.tag === 'style');
+    expect(styleNode?.textContent).not.toContain('!important');
+    expect(styleNode?.textContent).not.toContain('.aw-ui[hidden]');
+    expect(styleNode?.textContent).toContain('body:has(.aw-ui.aw-clean)');
+    expect(styleNode?.textContent).toContain('pointer-events: none');
+
+    ctrl.stop();
+    ctrl.stop();
+    expect(dom.winListeners.get('keydown')?.size).toBe(0);
+    expect(dom.removedCount).toBeGreaterThanOrEqual(2);
+
+    // Shared /w/ world locks solo lighting presets cleanly (zero sim.send calls).
+    const { app: sharedApp, sent: sharedSent } = makeFakeApp();
+    const sharedDom = makeStubDom('/w/amber-hollow');
+    const sharedCtrl = attachPhotoStudio(sharedApp, {
+      doc: sharedDom.doc as unknown as Document,
+      win: sharedDom.win as unknown as Window,
+    });
+    expect(sharedCtrl.state.sharedWorld).toBe(true);
+    expect(sharedCtrl.setLighting('amber-dusk')).toBe(false);
+    expect(sharedSent.length).toBe(0);
+    sharedCtrl.stop();
+  });
+});

@@ -1,0 +1,388 @@
+// Pure composition geometry, lighting presets, aspect-ratio letterbox math, postcard Canvas2D
+// composer, and collision-free `Alt+Shift+9` hotkey guards for `?flags=photo-studio` (#3305).
+import type { RingSpec } from '@arcward/core';
+import type { App } from '../app.ts';
+import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
+
+export const PHOTO_STUDIO_FLAG = 'photo-studio';
+export const PHOTO_STUDIO_HOTKEY = 'Alt+Shift+9';
+export const PHOTO_STUDIO_EVENT = 'arcward:photo-studio';
+
+export type PhotoStudioGuide = 'off' | 'thirds' | 'golden-spiral';
+export type PhotoStudioAspect = 'full' | '16:9' | '21:9' | '1:1';
+export type PhotoStudioLightingId = 'golden-dawn' | 'high-noon' | 'amber-dusk' | 'archlight-night';
+
+export interface PhotoStudioLightingPreset {
+  readonly id: PhotoStudioLightingId;
+  readonly label: string;
+  readonly summary: string;
+  /** Ring-day fraction in `[0, 1)` forwarded through `timeForT` on solo `/r/` worlds. */
+  readonly dayFraction: number;
+}
+
+export interface PhotoStudioAspectOption {
+  readonly id: PhotoStudioAspect;
+  readonly label: string;
+  /** Target `width / height` ratio, or `null` for full native viewport. */
+  readonly ratio: number | null;
+  readonly slug: string;
+}
+
+export interface PhotoStudioGuideOption {
+  readonly id: PhotoStudioGuide;
+  readonly label: string;
+}
+
+export interface PhotoStudioState {
+  readonly open: boolean;
+  readonly guide: PhotoStudioGuide;
+  readonly aspect: PhotoStudioAspect;
+  readonly lighting: PhotoStudioLightingId | null;
+  readonly stampEnabled: boolean;
+  readonly sharedWorld: boolean;
+  readonly status: string;
+}
+
+export const PHOTO_STUDIO_GUIDES: readonly PhotoStudioGuideOption[] = [
+  { id: 'off', label: 'Off' },
+  { id: 'thirds', label: 'Rule of Thirds' },
+  { id: 'golden-spiral', label: 'Golden Spiral' },
+];
+
+export const PHOTO_STUDIO_ASPECTS: readonly PhotoStudioAspectOption[] = [
+  { id: 'full', label: 'Full', ratio: null, slug: 'full' },
+  { id: '16:9', label: '16:9', ratio: 16 / 9, slug: '16x9' },
+  { id: '21:9', label: '21:9 Cinema', ratio: 21 / 9, slug: '21x9' },
+  { id: '1:1', label: '1:1 Square', ratio: 1, slug: '1x1' },
+];
+
+export const PHOTO_STUDIO_LIGHTING_PRESETS: readonly PhotoStudioLightingPreset[] = [
+  {
+    id: 'golden-dawn',
+    label: 'Golden Dawn',
+    summary: 'Low warm sunrise across valleys and rimwalls',
+    dayFraction: 0.255,
+  },
+  {
+    id: 'high-noon',
+    label: 'High Noon',
+    summary: 'Crisp zenith sun revealing coastal bathymetry',
+    dayFraction: 0.5,
+  },
+  {
+    id: 'amber-dusk',
+    label: 'Amber Dusk',
+    summary: 'Long twilight shadows and glowing horizon haze',
+    dayFraction: 0.745,
+  },
+  {
+    id: 'archlight-night',
+    label: 'Archlight Night',
+    summary: 'Starfield canopy illuminated by the overhead arch',
+    dayFraction: 0.02,
+  },
+];
+
+/** Rule-of-thirds grid coordinates inside a `0..1000` normalized SVG viewBox. */
+export const RULE_OF_THIRDS_LINES: readonly {
+  readonly x1: number;
+  readonly y1: number;
+  readonly x2: number;
+  readonly y2: number;
+}[] = [
+  { x1: 333.33, y1: 0, x2: 333.33, y2: 1000 },
+  { x1: 666.67, y1: 0, x2: 666.67, y2: 1000 },
+  { x1: 0, y1: 333.33, x2: 1000, y2: 333.33 },
+  { x1: 0, y1: 666.67, x2: 1000, y2: 666.67 },
+];
+
+/** Golden-ratio (`1.618:1`) SVG viewBox (`1618 × 1000`) Fibonacci subdivision & spiral geometry. */
+export const GOLDEN_SPIRAL_VIEWBOX = '0 0 1618 1000';
+
+export const GOLDEN_SPIRAL_DIVIDERS: readonly {
+  readonly x1: number;
+  readonly y1: number;
+  readonly x2: number;
+  readonly y2: number;
+}[] = [
+  { x1: 1000, y1: 0, x2: 1000, y2: 1000 },
+  { x1: 1000, y1: 618, x2: 1618, y2: 618 },
+  { x1: 1236, y1: 618, x2: 1236, y2: 1000 },
+  { x1: 1000, y1: 764, x2: 1236, y2: 764 },
+  { x1: 1146, y1: 618, x2: 1146, y2: 764 },
+];
+
+/** Continuous quarter-arc logarithmic-approximating Fibonacci spiral across `0 0 1618 1000`. */
+export const GOLDEN_SPIRAL_PATH_D =
+  'M 0 1000 A 1000 1000 0 0 1 1000 0 A 618 618 0 0 1 1618 618 A 382 382 0 0 1 1236 1000 A 236 236 0 0 1 1000 764 A 146 146 0 0 1 1146 618 A 90 90 0 0 1 1236 708';
+
+export interface LetterboxCrop {
+  readonly sx: number;
+  readonly sy: number;
+  readonly sw: number;
+  readonly sh: number;
+  readonly barTopPx: number;
+  readonly barBottomPx: number;
+  readonly barLeftPx: number;
+  readonly barRightPx: number;
+  readonly ratio: number;
+}
+
+/** True when `pathname` targets a shared multiplayer world (`/w` or `/w/...`). */
+export function isSharedWorldPath(pathname: string | null | undefined): boolean {
+  if (typeof pathname !== 'string') return false;
+  const trimmed = pathname.trim();
+  return trimmed === '/w' || trimmed.startsWith('/w/');
+}
+
+/**
+ * Computes exact source crop rectangle and viewport letterbox matte bars for a target aspect mode
+ * without distorting the underlying frame.
+ */
+export function computeLetterboxCrop(
+  width: number,
+  height: number,
+  aspect: PhotoStudioAspect,
+): LetterboxCrop {
+  const safeW = Number.isFinite(width) && width > 0 ? width : 1280;
+  const safeH = Number.isFinite(height) && height > 0 ? height : 720;
+  const opt = PHOTO_STUDIO_ASPECTS.find((a) => a.id === aspect);
+  const targetRatio = opt?.ratio ?? null;
+  if (targetRatio === null) {
+    return {
+      sx: 0,
+      sy: 0,
+      sw: safeW,
+      sh: safeH,
+      barTopPx: 0,
+      barBottomPx: 0,
+      barLeftPx: 0,
+      barRightPx: 0,
+      ratio: safeW / safeH,
+    };
+  }
+
+  const currentRatio = safeW / safeH;
+  if (Math.abs(currentRatio - targetRatio) < 1e-4) {
+    return {
+      sx: 0,
+      sy: 0,
+      sw: safeW,
+      sh: safeH,
+      barTopPx: 0,
+      barBottomPx: 0,
+      barLeftPx: 0,
+      barRightPx: 0,
+      ratio: targetRatio,
+    };
+  }
+
+  if (currentRatio > targetRatio) {
+    // Pillarboxed (bars left & right)
+    const sw = Math.max(1, Math.round(safeH * targetRatio));
+    const totalBars = Math.max(0, safeW - sw);
+    const left = Math.floor(totalBars / 2);
+    const right = totalBars - left;
+    return {
+      sx: left,
+      sy: 0,
+      sw,
+      sh: safeH,
+      barTopPx: 0,
+      barBottomPx: 0,
+      barLeftPx: left,
+      barRightPx: right,
+      ratio: targetRatio,
+    };
+  }
+
+  // Letterboxed (bars top & bottom)
+  const sh = Math.max(1, Math.round(safeW / targetRatio));
+  const totalBars = Math.max(0, safeH - sh);
+  const top = Math.floor(totalBars / 2);
+  const bottom = totalBars - top;
+  return {
+    sx: 0,
+    sy: top,
+    sw: safeW,
+    sh,
+    barTopPx: top,
+    barBottomPx: bottom,
+    barLeftPx: 0,
+    barRightPx: 0,
+    ratio: targetRatio,
+  };
+}
+
+export interface PostcardStampMeta {
+  readonly worldName: string;
+  readonly habitatPreset: string;
+  readonly altitudeLabel: string;
+  readonly filename: string;
+}
+
+function formatWorldName(raw: string | undefined): string {
+  const clean = (raw ?? '').trim();
+  if (!clean) return 'Arcward Ring';
+  return clean
+    .split(/[-_\s]+/)
+    .filter(Boolean)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(' ');
+}
+
+function slugify(raw: string): string {
+  const slug = raw
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return slug || 'arcward';
+}
+
+export function describeHabitatPreset(spec: RingSpec | undefined): string {
+  if (!spec) return 'Open Ringworld';
+  if (spec.ends === 'caps') {
+    const bands = typeof spec.bands === 'number' ? spec.bands : 1;
+    return bands >= 2 ? "O'Neill Cylinder · 3+3 Windows" : "O'Neill Cylinder · Continuous";
+  }
+  return 'Open Ringworld';
+}
+
+export function formatAltitudeLabel(altitudeM: number | undefined): string {
+  if (typeof altitudeM !== 'number' || !Number.isFinite(altitudeM)) {
+    return '0 m AGL';
+  }
+  const rounded = Math.round(altitudeM);
+  if (Math.abs(rounded) >= 1000) {
+    return `${(rounded / 1000).toFixed(2)} km AGL`;
+  }
+  return `${rounded} m AGL`;
+}
+
+/** Extracts clean postcard stamp metadata from the live `App` pose & active `RingSpec`. */
+export function buildPostcardStamp(
+  app: App | undefined,
+  aspect: PhotoStudioAspect,
+): PostcardStampMeta {
+  const worldName = formatWorldName(app?.address?.ring);
+  const habitatPreset = describeHabitatPreset(app?.spec);
+  let altitudeM = 0;
+  try {
+    const live = app?.readLiveView?.();
+    const cur = app?.readCurrentView?.();
+    const h = live?.pos?.h ?? cur?.pos?.h;
+    if (typeof h === 'number' && Number.isFinite(h)) {
+      altitudeM = h;
+    }
+  } catch {
+    // Fall back safely when view reader is unavailable.
+  }
+  const altitudeLabel = formatAltitudeLabel(altitudeM);
+  const aspectSlug = PHOTO_STUDIO_ASPECTS.find((a) => a.id === aspect)?.slug ?? 'full';
+  const filename = `arcward-${slugify(worldName)}-${aspectSlug}.png`;
+  return { worldName, habitatPreset, altitudeLabel, filename };
+}
+
+export interface ComposeStudioPostcardInput {
+  readonly doc: Document;
+  readonly source: CanvasImageSource;
+  readonly sourceWidth: number;
+  readonly sourceHeight: number;
+  readonly aspect: PhotoStudioAspect;
+  readonly stampEnabled: boolean;
+  readonly stamp: PostcardStampMeta;
+}
+
+/**
+ * Renders the aspect-cropped frame onto an offscreen Canvas2D surface and optionally burns a
+ * high-contrast Clean Postcard Stamp (World Name, Habitat/Ring Preset, Altitude) in the bottom-left.
+ * Composition guide overlays live strictly in DOM SVG and are NEVER composited into exported PNGs.
+ */
+export function composeStudioPostcardCanvas(input: ComposeStudioPostcardInput): HTMLCanvasElement {
+  const crop = computeLetterboxCrop(input.sourceWidth, input.sourceHeight, input.aspect);
+  const out = input.doc.createElement('canvas');
+  out.width = Math.max(1, Math.round(crop.sw));
+  out.height = Math.max(1, Math.round(crop.sh));
+  const ctx = out.getContext('2d');
+  if (!ctx) return out;
+
+  ctx.drawImage(input.source, crop.sx, crop.sy, crop.sw, crop.sh, 0, 0, out.width, out.height);
+
+  if (input.stampEnabled) {
+    const scale = Math.max(0.75, Math.min(2.2, Math.min(out.width, out.height) / 720));
+    const margin = Math.round(20 * scale);
+    const padX = Math.round(14 * scale);
+    const padY = Math.round(10 * scale);
+    const titlePx = Math.round(18 * scale);
+    const subPx = Math.round(12 * scale);
+    const gap = Math.round(4 * scale);
+
+    const titleText = input.stamp.worldName;
+    const subText = `${input.stamp.habitatPreset} · ${input.stamp.altitudeLabel}`;
+
+    ctx.save();
+    ctx.font = `600 ${titlePx}px system-ui, -apple-system, sans-serif`;
+    const titleW = ctx.measureText(titleText).width;
+    ctx.font = `500 ${subPx}px system-ui, -apple-system, sans-serif`;
+    const subW = ctx.measureText(subText).width;
+
+    const boxW = Math.min(out.width - margin * 2, Math.ceil(Math.max(titleW, subW) + padX * 2));
+    const boxH = Math.ceil(titlePx + subPx + gap + padY * 2);
+    const boxX = margin;
+    const boxY = Math.max(margin, out.height - margin - boxH);
+
+    ctx.fillStyle = 'rgba(10, 16, 24, 0.86)';
+    ctx.fillRect(boxX, boxY, boxW, boxH);
+
+    ctx.strokeStyle = 'rgba(180, 224, 255, 0.45)';
+    ctx.lineWidth = Math.max(1, Math.round(scale));
+    ctx.strokeRect(boxX + 0.5, boxY + 0.5, Math.max(1, boxW - 1), Math.max(1, boxH - 1));
+
+    ctx.textBaseline = 'top';
+    ctx.fillStyle = '#edf6ff';
+    ctx.font = `600 ${titlePx}px system-ui, -apple-system, sans-serif`;
+    ctx.fillText(titleText, boxX + padX, boxY + padY);
+
+    ctx.fillStyle = '#c4dcf2';
+    ctx.font = `500 ${subPx}px system-ui, -apple-system, sans-serif`;
+    ctx.fillText(subText, boxX + padX, boxY + padY + titlePx + gap);
+    ctx.restore();
+  }
+
+  return out;
+}
+
+/**
+ * Guards collision-free `Alt+Shift+9` (`Digit9`, avoiding all 26 occupied `Alt+Shift+A..Z` hotkeys
+ * and bare `Digit1..Digit6` class switches) against IME, repeat, wrong modifiers, editable/Shadow
+ * DOM targets, open modal dialogs, and Clean View `.aw-clean`.
+ */
+export function shouldIgnorePhotoStudioHotkey(e: KeyboardEvent, doc: Document): boolean {
+  if (!e || !doc) return true;
+  if (e.defaultPrevented || e.repeat || e.isComposing || e.keyCode === 229) return true;
+  if (!e.altKey || !e.shiftKey || e.ctrlKey || e.metaKey) return true;
+  if (e.code !== 'Digit9') return true;
+  const rawTarget =
+    typeof e.composedPath === 'function' ? (e.composedPath()[0] ?? e.target) : e.target;
+  if (
+    isEditableKeyTarget(rawTarget as EventTarget | null | undefined) ||
+    isEditableKeyTarget(doc.activeElement)
+  ) {
+    return true;
+  }
+  if (hasOpenModalDialog(doc)) return true;
+  if (doc.documentElement?.classList?.contains('aw-clean')) return true;
+  if (typeof doc.querySelector === 'function') {
+    try {
+      if (
+        doc.querySelector('[aria-modal="true"]:not([hidden])') != null ||
+        doc.querySelector('.aw-ui.aw-clean') != null
+      ) {
+        return true;
+      }
+    } catch {
+      // Ignore querySelector errors on minimal DOM stubs.
+    }
+  }
+  return false;
+}
