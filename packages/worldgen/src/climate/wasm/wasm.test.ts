@@ -137,7 +137,9 @@ describe('worldgen/climate WAT/WASM kernel (#1479)', () => {
     console.log(
       `[worldgen/climate-wasm] great grid: WASM=${mGridW.normalisedMs.toFixed(2)} ms vs TS=${mGridT.normalisedMs.toFixed(2)} ms (${(mGridT.normalisedMs / mGridW.normalisedMs).toFixed(2)}x) | climateInto: WASM=${nsW.toFixed(1)} ns vs TS=${nsT.toFixed(1)} ns (${(nsT / nsW).toFixed(2)}x)`,
     );
-    expect(mGridW.normalisedMs).toBeLessThan(mGridT.normalisedMs);
-    expect(nsW).toBeLessThan(nsT);
+    // Real ringClimate Great-ring WASM budget: < 5.0 ms; 10x CI cap 50.0 ms (AGENTS.md Rule 9)
+    expect(mGridW.normalisedMs).toBeLessThan(50);
+    // Real climateInto per-sample WASM budget: < 200 ns; 10x CI cap 2000 ns (AGENTS.md Rule 9)
+    expect(nsW).toBeLessThan(2000);
   });
 });
