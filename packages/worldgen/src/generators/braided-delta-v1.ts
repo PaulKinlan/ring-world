@@ -219,8 +219,7 @@ function deltaGenerateTile(ctx: RingContext, key: TileKey): TileData {
   const step = 1 << level;
   const octaves = octavesForLevel(level);
   const safeOct = Math.max(0, Math.min(TERRAIN_OCTAVES, Math.floor(octaves)));
-  const tilesAtLevel = Math.max(1, Math.floor(ctx.tilesAround0 / step));
-  const wrappedTs = floorMod(ts, tilesAtLevel);
+  const wrappedTs = ctx.tilesAround0 % step === 0 ? floorMod(ts, ctx.tilesAround0 / step) : ts;
   const baseSM = wrappedTs * step * TILE_BASE_M;
   const baseUM = tu * step * TILE_BASE_M;
 

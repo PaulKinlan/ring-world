@@ -125,6 +125,9 @@ function makeMockCtx(
   let viewportArgs: number[] | null = null;
 
   const standaloneEncoder = {
+    setViewport(x: number, y: number, w: number, h: number) {
+      viewportArgs = [x, y, w, h];
+    },
     setPipeline() {},
     setBindGroup() {},
     draw() {
@@ -319,6 +322,7 @@ describe('AnticrepuscularRaysPass (Node unit & contract tests)', () => {
       scratch,
       out,
     );
+    expect(res).toBe(scratch.result);
     expect(res.active).toBe(true);
     expect(res.reason).toBe('active');
     expect(res.strength).toBeGreaterThan(0.8);
@@ -361,9 +365,24 @@ describe('AnticrepuscularRaysPass (Node unit & contract tests)', () => {
       scratch,
       out,
     );
+    expect(frozen).toBe(scratch.result);
     expect(frozen.active).toBe(true);
     expect(out[19]).toBe(0);
     expect(out[26]).toBe(1);
+
+    const skipped = packAnticrepuscularRaysInto(
+      cylinderRing(),
+      baseView(),
+      42,
+      1920,
+      1080,
+      false,
+      null,
+      scratch,
+      out,
+    );
+    expect(skipped).toBe(scratch.result);
+    expect(skipped.active).toBe(false);
   });
 
   it('produces valid WGSL for both f32 and shader-f16 with open-sky depth gate and zero forbidden builtins', () => {
@@ -416,12 +435,17 @@ describe('AnticrepuscularRaysPass (Node unit & contract tests)', () => {
     expect(pass.lastCoalesced).toBe(true);
     expect(roDepth.stats().sharedDraws).toBe(1);
 
-    const rwDepth = makeMockCtx(ring, view, { sharedMode: 'writable-depth' });
+    const rwDepth = makeMockCtx(ring, view, {
+      sharedMode: 'writable-depth',
+      internalWidth: Number.NaN,
+      internalHeight: 0,
+    });
     pass.encode(rwDepth.ctx);
     expect(pass.lastDrawCalls).toBe(1);
     expect(pass.lastCoalesced).toBe(false);
     expect(rwDepth.stats().sharedDraws).toBe(0);
     expect(rwDepth.stats().standaloneDraws).toBe(1);
+    expect(rwDepth.stats().viewportArgs).toEqual([0, 0, 1920, 1080]);
 
     const cylCtx = makeMockCtx(cylinderRing(), view, { sharedMode: 'depthless' });
     pass.encode(cylCtx.ctx);

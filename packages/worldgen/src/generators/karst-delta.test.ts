@@ -262,4 +262,31 @@ describe('pluggable world generators: karst-towers-v1 & braided-delta-v1 (#2219)
     );
     expect(budget.normalisedMs).toBeLessThan(200);
   });
+
+  it('preserves non-PoT coarse-LOD tiles on islandThree L7 ts = 2 without premature wrapping (#2875, #2928)', () => {
+    for (const gen of [karstTowersV1Generator, braidedDeltaV1Generator]) {
+      const cylSpec = {
+        ...cylinderBase,
+        generator: gen.id as 'karst-towers-v1' | 'braided-delta-v1',
+      };
+      const cylCtx = ringContext(cylSpec);
+      expect(cylCtx.tilesAround0 % (1 << 7)).not.toBe(0);
+
+      const tileL7Ts2 = gen.generateTile(cylCtx, { level: 7, ts: 2, tu: 0 });
+      const tileL7Ts0 = gen.generateTile(cylCtx, { level: 7, ts: 0, tu: 0 });
+      const expectedTs0 = 2 * (1 << 7); // 256
+      const pointAt2 = gen.heightAt(cylCtx, expectedTs0, 0, 0, 1);
+      const tileOrigin = tileL7Ts2.heights[TILE_HEIGHT_SAMPLES + 1] as number;
+      expect(tileOrigin).toBeCloseTo(pointAt2, 2);
+
+      let maxDiff = 0;
+      for (let i = 0; i < tileL7Ts2.heights.length; i++) {
+        maxDiff = Math.max(
+          maxDiff,
+          Math.abs((tileL7Ts2.heights[i] ?? 0) - (tileL7Ts0.heights[i] ?? 0)),
+        );
+      }
+      expect(maxDiff).toBeGreaterThan(0.5);
+    }
+  });
 });
