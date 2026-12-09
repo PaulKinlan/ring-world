@@ -60,9 +60,23 @@ function getOrCreateRuntime(world: World): TerminatorWeatherRuntime {
   return rt;
 }
 
+function safeEmitPhaseEvent(phase: TerminatorWeatherPhase): void {
+  try {
+    obs.event('weather_terminator.phase', { phase });
+  } catch {
+    // Isolate telemetry faults from simulation ticks.
+  }
+}
+
 /** True when `?flags=terminator-weather` is enabled on `world`. */
-export function terminatorWeatherEnabled(world: { flags: ReadonlySet<string> }): boolean {
-  return world.flags.has(TERMINATOR_WEATHER_FLAG);
+export function terminatorWeatherEnabled(
+  world: { flags: ReadonlySet<string> } | null | undefined,
+): boolean {
+  return Boolean(
+    world?.flags &&
+      typeof world.flags.has === 'function' &&
+      world.flags.has(TERMINATOR_WEATHER_FLAG),
+  );
 }
 
 function clearRuntimeState(rt: TerminatorWeatherRuntime): void {
@@ -80,7 +94,7 @@ function clearRuntimeState(rt: TerminatorWeatherRuntime): void {
 export function getTerminatorWeatherState(
   world: World,
 ): Readonly<TerminatorMicroclimateSample> | null {
-  if (!world.flags.has(TERMINATOR_WEATHER_FLAG) || !world.ring) return null;
+  if (!terminatorWeatherEnabled(world) || !world.ring) return null;
   const rt = runtimes.get(world);
   if (!rt?.hasSample || rt.lastRing !== world.ring) return null;
   return rt.sample;
@@ -94,6 +108,7 @@ export function setTerminatorWeatherClimateProvider(
   world: World,
   provider: TerminatorClimateProvider | null,
 ): void {
+  if (!world || typeof world !== 'object') return;
   const rt = getOrCreateRuntime(world);
   rt.climateProvider = provider;
   rt.hasClimate = false;
@@ -104,7 +119,8 @@ export function setTerminatorWeatherClimateProvider(
  * O(1) zero-allocation no-op when `?flags=terminator-weather` is disabled.
  */
 export function stepTerminatorWeather(world: World): void {
-  if (!world.flags.has(TERMINATOR_WEATHER_FLAG)) {
+  if (!world || typeof world !== 'object') return;
+  if (!terminatorWeatherEnabled(world)) {
     const existing = runtimes.get(world);
     if (
       existing &&
@@ -141,7 +157,8 @@ export function stepTerminatorWeather(world: World): void {
   }
 
   const rt = getOrCreateRuntime(world);
-  const pos = world.view.pos;
+  const pos = world.view?.pos;
+  const clockTimeS = world.clock?.timeS ?? Number.NaN;
   const ringChanged = rt.lastRing !== ring;
   if (ringChanged) {
     rt.lastRing = ring;
@@ -151,27 +168,28 @@ export function stepTerminatorWeather(world: World): void {
     rt.surfaceH = 0;
   }
 
-  const rawAbsSM = pos.ts0 * TILE_BASE_M + pos.s;
-  if (!isFiniteRingPos(pos) || !Number.isFinite(rawAbsSM)) {
+  const rawAbsSM = pos ? pos.ts0 * TILE_BASE_M + pos.s : Number.NaN;
+  if (!pos || !isFiniteRingPos(pos) || !Number.isFinite(rawAbsSM)) {
     evaluateTerminatorMicroclimateInto(
       ring,
       Number.NaN,
       Number.NaN,
       Number.NaN,
       Number.NaN,
-      world.clock.timeS,
+      clockTimeS,
       undefined,
       rt.sample,
     );
     rt.hasSample = true;
     if (rt.lastPhase !== 'none') {
-      obs.event('weather_terminator.phase', { phase: 'none' });
+      safeEmitPhaseEvent('none');
       rt.lastPhase = 'none';
     }
     return;
   }
 
   const absSM = floorMod(rawAbsSM, C);
+
   const sNorm = absSM / C;
   const uNorm = Math.min(1, Math.max(-1, pos.u / (W * 0.5)));
 
@@ -180,32 +198,43 @@ export function stepTerminatorWeather(world: World): void {
     const ds = deltaPosS(rt.climateOrigin, pos, C);
     const du = pos.u - rt.climateOrigin.u;
     const distM = DEFAULT_TERMINATOR_WEATHER_TUNING.climateRefreshDistM;
-    const distSq = ds * ds + du * du;
-    if (!(distSq <= distM * distM)) {
+    const dist = Math.hypot(ds, du);
+    if (!(dist <= distM)) {
       needClimateRefresh = true;
     }
   }
 
   if (needClimateRefresh) {
-    if (rt.climateProvider) {
-      rt.climateProvider(ring, sNorm, uNorm, rt.climate);
-      rt.surfaceH = 0;
-    } else if (isFullRingSpec(ring)) {
-      const ctx = sharedRingContext(ring);
-      climateInto(ctx, sNorm, uNorm, rt.climate);
-      const groundH = defaultGroundForRing(ring).heightAt(pos.ts0, pos.s, pos.u);
-      rt.surfaceH = Number.isFinite(groundH) ? groundH : 0;
-    } else {
+    const setFallbackClimate = (): void => {
       rt.climate.rainMm = 900;
       rt.climate.tempC = 14;
       rt.climate.wetness = 0.45;
       rt.surfaceH = 0;
+    };
+    if (rt.climateProvider) {
+      try {
+        rt.climateProvider(ring, sNorm, uNorm, rt.climate);
+        rt.surfaceH = 0;
+      } catch {
+        setFallbackClimate();
+      }
+    } else if (isFullRingSpec(ring)) {
+      try {
+        const ctx = sharedRingContext(ring);
+        climateInto(ctx, sNorm, uNorm, rt.climate);
+        const groundH = defaultGroundForRing(ring).heightAt(pos.ts0, pos.s, pos.u);
+        rt.surfaceH = Number.isFinite(groundH) ? groundH : 0;
+      } catch {
+        setFallbackClimate();
+      }
+    } else {
+      setFallbackClimate();
     }
     copyPos(pos, rt.climateOrigin);
     rt.hasClimate = true;
   }
 
-  const sampleH = world.view.mode === 'walk' ? pos.h - EYE_HEIGHT_M : pos.h;
+  const sampleH = world.view?.mode === 'walk' ? pos.h - EYE_HEIGHT_M : pos.h;
   const rawAglM = sampleH - rt.surfaceH;
   const aglM = Number.isFinite(rawAglM) ? Math.max(0, rawAglM) : 0;
 
@@ -220,14 +249,14 @@ export function stepTerminatorWeather(world: World): void {
     pos.u,
     sampleH,
     aglM,
-    world.clock.timeS,
+    clockTimeS,
     rt.evalOpts,
     rt.sample,
   );
   rt.hasSample = true;
 
   if (rt.sample.phase !== rt.lastPhase) {
-    obs.event('weather_terminator.phase', { phase: rt.sample.phase });
+    safeEmitPhaseEvent(rt.sample.phase);
     rt.lastPhase = rt.sample.phase;
   }
 }

@@ -462,4 +462,53 @@ describe('terminator-microclimate PR 1/2 — system discovery, flag dormancy & m
     expect(providerCalls).toBe(callsAfterNegExtreme + 1);
     expect(Number.isFinite(getTerminatorWeatherState(w)?.gustMps ?? Number.NaN)).toBe(true);
   });
+
+  it('guards nullish specs/light/world and isolates throwing climateProvider without crashing ticks', () => {
+    const base = ringSpecFromName('amber-reach', { ringClass: 'great' }).spec;
+
+    // Nullish spec or missing spec.light returns clean zeroed sample.
+    const nullSample = evaluateTerminatorMicroclimateInto(
+      null as unknown as RingSpec,
+      0,
+      0,
+      10,
+      2,
+      100,
+    );
+    expect(nullSample.phase).toBe('none');
+    expect(nullSample.gustMps).toBe(0);
+
+    const noLightSample = evaluateTerminatorMicroclimateInto(
+      { ...base, light: null as unknown as RingSpec['light'] },
+      0,
+      0,
+      10,
+      2,
+      100,
+    );
+    expect(noLightSample.phase).toBe('none');
+
+    // Nullish world guards.
+    expect(
+      terminatorWeatherEnabled(null as unknown as Parameters<typeof terminatorWeatherEnabled>[0]),
+    ).toBe(false);
+    expect(() =>
+      stepTerminatorWeather(null as unknown as Parameters<typeof stepTerminatorWeather>[0]),
+    ).not.toThrow();
+
+    // Throwing climateProvider falls back cleanly and does not crash stepTerminatorWeather.
+    const w = createWorld([TERMINATOR_WEATHER_FLAG]);
+    const absS = 1000;
+    const dawnT = timeForDayFraction(base, absS, 0.25);
+    setRing(w, base, { ts0: 15, s: 40, u: 0, h: 12 }, [0, 0]);
+    w.clock.timeS = dawnT;
+    setTerminatorWeatherClimateProvider(w, () => {
+      throw new Error('transient climate provider error');
+    });
+    expect(() => stepTerminatorWeather(w)).not.toThrow();
+    const state = getTerminatorWeatherState(w);
+    expect(state).not.toBeNull();
+    expect(state?.phase).toBe('dawn');
+    expect(Number.isFinite(state?.gustMps ?? Number.NaN)).toBe(true);
+  });
 });
