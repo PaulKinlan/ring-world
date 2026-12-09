@@ -21,4 +21,5 @@
 ## Checks
 
 - `pnpm --filter @arcward/render test --project node src/shadows/` — `6/6` files, `59/59` tests passed (`2.45 s`).
+- `pnpm --filter @arcward/render exec vitest run --project chromium-isolated src/shadows/` (`apple · metal-3`) — `5/5` files, `20/20` tests passed (`2.13 s`).
 - `node tools/check/src/cli.ts && pnpm turbo run typecheck lint --affected` — `4/4` tasks passed (`1.216 s`).
