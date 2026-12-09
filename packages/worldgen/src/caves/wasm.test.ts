@@ -13,7 +13,7 @@ import {
   caveSampleIntoWithWasm,
   evalCaveColumnDensitiesInto,
 } from './sdf.ts';
-import { createCaveSample } from './types.ts';
+import { createCaveSample, normaliseCaveTS, wrapCellCoord } from './types.ts';
 import {
   getCavesKernelWasmBytes,
   getCavesKernelWasmModule,
@@ -267,5 +267,75 @@ describe('caves WAT/WASM kernel (Node)', () => {
     expect(Number.isFinite(sink)).toBe(true);
     expect(mWasmBatch.normalisedMs).toBeLessThan(mTs.normalisedMs);
     expect(mWasmBatch.normalisedMs).toBeLessThan(2.5);
+  });
+
+  it('guards normaliseCaveTS overflow, degenerate RingContext, WASM/batch output bounds & off-ring entrance scans (#1839)', () => {
+    const { spec } = ringSpecFromName('caves-guards-1839', presets.small);
+    const ctx = ringContext(spec);
+    const surfH = heightAt(ctx, 4, 0, 128);
+    const foundH = baseFoundationHeightAt(ctx, 4, 0, 128, surfH);
+
+    // 1. normaliseCaveTS handles extreme finite (1.79e308, 1.79e308) and (-1.79e308, -1.79e308) without Infinity -> NaN.
+    const tsOut: [number, number] = [-1, -1];
+    normaliseCaveTS(ctx.tilesAround0, 1.79e308, 1.79e308, tsOut);
+    expect(Number.isFinite(tsOut[0])).toBe(true);
+    expect(tsOut[0]).toBeGreaterThanOrEqual(0);
+    expect(tsOut[0]).toBeLessThan(ctx.tilesAround0);
+    expect(Number.isFinite(tsOut[1])).toBe(true);
+    expect(tsOut[1]).toBeGreaterThanOrEqual(0);
+    expect(tsOut[1]).toBeLessThan(64);
+
+    normaliseCaveTS(ctx.tilesAround0, -1.79e308, -1.79e308, tsOut);
+    expect(Number.isFinite(tsOut[0])).toBe(true);
+    expect(tsOut[0]).toBeGreaterThanOrEqual(0);
+    expect(tsOut[0]).toBeLessThan(ctx.tilesAround0);
+    expect(Number.isFinite(tsOut[1])).toBe(true);
+    expect(tsOut[1]).toBeGreaterThanOrEqual(0);
+    expect(tsOut[1]).toBeLessThan(64);
+
+    // Degenerate tilesAround0 / periodCells guard.
+    normaliseCaveTS(0, 10, 5, tsOut);
+    expect(tsOut).toEqual([0, 0]);
+    wrapCellCoord(0, 0, ctx.tilesAround0, 32, 0, tsOut);
+    expect(tsOut).toEqual([0, 0]);
+
+    // 2. evalCaveColumnDensitiesInto rejects NaN/fractional count, negative outOffset, and OOB buffer writes (> 64 and <= 64).
+    const sentinel = new Float64Array([7, 7, 7, 7]);
+    evalCaveColumnDensitiesInto(ctx, 4, 0, 128, foundH + 2, Number.NaN, surfH, foundH, sentinel, 0);
+    evalCaveColumnDensitiesInto(ctx, 4, 0, 128, foundH + 2, 1.5, surfH, foundH, sentinel, 0);
+    evalCaveColumnDensitiesInto(ctx, 4, 0, 128, foundH + 2, 2, surfH, foundH, sentinel, -1);
+    evalCaveColumnDensitiesInto(ctx, 4, 0, 128, foundH + 2, 10, surfH, foundH, sentinel, 0);
+    evalCaveColumnDensitiesInto(ctx, 4, 0, 128, foundH + 2, 100, surfH, foundH, sentinel, 0);
+    expect(sentinel).toEqual(new Float64Array([7, 7, 7, 7]));
+
+    // 3. Degenerate RingContext resets sample / zeros densities / returns [] without poisoning cache.
+    const badCtx = {
+      ...ctx,
+      tilesAround0: 0,
+      halfWidthM: 0,
+      invTilesAround0: Number.POSITIVE_INFINITY,
+      invHalfWidthM: Number.POSITIVE_INFINITY,
+    } as typeof ctx;
+    const sample = createCaveSample();
+    sample.carveM = 9;
+    sample.kind = 'tunnel';
+    caveSampleIntoTs(badCtx, 0, 0, 0, foundH + 10, surfH, foundH, sample);
+    expect(sample.carveM).toBe(0);
+    expect(sample.kind).toBe('none');
+
+    sample.carveM = 9;
+    sample.kind = 'tunnel';
+    caveSampleIntoWithWasm(badCtx, 0, 0, 0, foundH + 10, surfH, foundH, sample);
+    expect(sample.carveM).toBe(0);
+    expect(sample.kind).toBe('none');
+
+    const badBuf = new Float64Array([3, 3, 3, 3]);
+    evalCaveColumnDensitiesInto(badCtx, 0, 0, 0, foundH + 2, 4, surfH, foundH, badBuf, 0);
+    expect(badBuf).toEqual(new Float64Array([0, 0, 0, 0]));
+    expect(caveEntrancesNear(badCtx, { ts0: 0, s: 0, u: 0, h: 0 }, 1000)).toEqual([]);
+
+    // 4. Extreme off-ring u returns [] cleanly and extreme finite coords preserve TS/WASM parity.
+    expect(caveEntrancesNear(ctx, { ts0: 0, s: 0, u: 1e20, h: 0 }, 100_000)).toEqual([]);
+    assertSampleEqual(ctx, 1e308, 1e308, 1e308, foundH + 10, surfH, foundH, 'extreme-1e308');
   });
 });
