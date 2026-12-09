@@ -6,8 +6,9 @@
 // allocations, reducedMotion freeze-safe, and strict 0-draw fast-skip when underground/wrecked.
 import { floorMod, PASS_ORDER, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { deltaAlong } from '../frame/view.ts';
-import { isOneillWindowStrip } from '../sky/oneill.ts';
+import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightRaw } from '../terrain/synthetic.ts';
+import { packStarshipDocksWasm } from './wasm/runtime.ts';
 
 export const STARSHIP_DOCKS_FLAG = 'starship-docks';
 /** Runs after models (230), before hero-landmarks (234), sky-riders (236) & groundcover (240). */
@@ -220,6 +221,35 @@ export function packStarshipDocksInto(
 
   const out = scratch.instances;
   const maxDocks = Math.floor(out.length / STARSHIP_DOCK_INSTANCE_FLOATS);
+  const wasmCount = packStarshipDocksWasm(
+    ring,
+    cam,
+    camCellS,
+    camCellU,
+    cellsAround,
+    radiusS,
+    radiusU,
+    actualCellS,
+    halfSafeW,
+    seedU32,
+    windowBandPairCount(ring),
+    isCylinder,
+    maxDeckAltM,
+    maxDist,
+    fadeStart,
+    maxDistSq,
+    fwdS,
+    fwdU,
+    coneCos,
+    maxDocks,
+    scratch,
+    groundSampler,
+    outResult,
+  );
+  if (wasmCount !== null) {
+    return wasmCount;
+  }
+
   let count = 0;
   let approaching = 0;
 
