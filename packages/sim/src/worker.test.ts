@@ -102,10 +102,14 @@ describe('sim worker telemetry metrics', () => {
       obs: obsCh.port2,
     });
 
-    // Wait for a few 60 Hz ticks to run, then flush obs histograms.
-    await new Promise((r) => setTimeout(r, 60));
-    flushAll();
-    await new Promise((r) => setTimeout(r, 20));
+    // Wait for 60 Hz ticks and histogram flush over MessageChannel without fixed sleeps.
+    await vi.waitFor(
+      () => {
+        flushAll();
+        expect(records.some((r) => r.k === 'hist' && r.n === tickMetric('sim'))).toBe(true);
+      },
+      { timeout: 2_000, interval: 5 },
+    );
 
     const hists = records.filter((r) => r.k === 'hist');
     const simTickHist = hists.find((r) => r.n === tickMetric('sim'));
@@ -581,7 +585,18 @@ describe('sim worker telemetry metrics', () => {
       spawn: { ts0: 5, s: 12, u: -10, h: 150 },
       look: [0.1, -0.05],
     });
-    await new Promise((r) => setTimeout(r, 80));
+    await vi.waitFor(
+      () => {
+        onScope.posted.length = 0;
+        onScope.deliver({ v: 1, type: 'exportCrashReplay', id: 11 });
+        const exported = onScope.posted.find(
+          (m: unknown) => (m as { type?: string }).type === 'crashReplay',
+        ) as { encoded?: string } | undefined;
+        expect(exported).toBeDefined();
+        expect(decodeCrashReplay(exported?.encoded ?? '').ticks.length).toBeGreaterThan(0);
+      },
+      { timeout: 2_000, interval: 5 },
+    );
     onScope.posted.length = 0;
     onScope.deliver({ v: 1, type: 'exportCrashReplay', id: 11 });
     const msg = onScope.posted.find(
@@ -695,7 +710,7 @@ describe('sim worker telemetry metrics', () => {
 
     deliver({ v: 1, type: 'setCraftTier', tier: 'flycycle' } satisfies MainToSim);
     deliver({ v: 1, type: 'setCraftOptions', reducedMotion: true } satisfies MainToSim);
-    await new Promise((r) => setTimeout(r, 120));
+    await new Promise((r) => setTimeout(r, 35));
 
     expect(getCraftState(handle.world as NonNullable<typeof handle.world>)).toBeNull();
     expect(getCraftReducedMotion(handle.world as NonNullable<typeof handle.world>)).toBe(false);

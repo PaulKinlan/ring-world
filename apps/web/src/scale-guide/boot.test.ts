@@ -50,7 +50,13 @@ describe('apps/web/scale-guide/boot (#2022)', () => {
       querySelector: (sel: string) => (sel === '.aw-ui[hidden]' ? {} : null),
       documentElement: { classList: { contains: () => false } },
     } as unknown as Document;
-    expect(shouldIgnoreScaleGuideHotkey(makeKeyEvent(), hiddenUiDoc)).toBe(true);
+    expect(shouldIgnoreScaleGuideHotkey(makeKeyEvent(), hiddenUiDoc)).toBe(false);
+    const cleanUiDoc = {
+      activeElement: null,
+      querySelector: (sel: string) => (sel === '.aw-ui.aw-clean' ? {} : null),
+      documentElement: { classList: { contains: () => false } },
+    } as unknown as Document;
+    expect(shouldIgnoreScaleGuideHotkey(makeKeyEvent(), cleanUiDoc)).toBe(true);
 
     expect(isBenchShotSearch('?benchShot=1')).toBe(true);
     expect(isBenchShotSearch('?flags=scale-guide')).toBe(false);

@@ -29,6 +29,7 @@ import {
   CHORD_REENTRY_HANDOFF_AGL_M,
   type ChordDriveState,
 } from './types.ts';
+import { setChordWasmDisabledForTest } from './wasm/index.ts';
 
 function idleControls(): CraftControls {
   return {
@@ -558,5 +559,42 @@ describe('sim-suborbital-chord-drive — rotating-frame ballistic chord solver &
     );
     expect(Number.isFinite(next.pos.h)).toBe(true);
     expect(Number.isFinite(next.altAglM)).toBe(true);
+  });
+
+  it('matches chord-kernel.wat analyticalMinG & tauStar closely on finite inputs while guarding R=1e160 overflow', () => {
+    const { spec: great } = ringSpecFromName('chord-parity-great', presets.great);
+    const { spec: bishop } = ringSpecFromName('chord-parity-bishop', presets.bishop);
+    for (const ring of [great, bishop]) {
+      const start = fromAbsS(0, ring.circumferenceM, 0, craftAirThicknessM(ring) + 1_000);
+      const target = fromAbsS(ring.circumferenceM * 0.2, ring.circumferenceM, 15_000, 200);
+      try {
+        setChordWasmDisabledForTest(false);
+        const wPlan = planChordHop(ring, start, target);
+        setChordWasmDisabledForTest(true);
+        const tPlan = planChordHop(ring, start, target);
+        expect(wPlan.valid).toBe(true);
+        expect(tPlan.valid).toBe(true);
+        expect(Math.abs(wPlan.minEffectiveG - tPlan.minEffectiveG)).toBeLessThan(1e-13);
+        expect(Math.abs(wPlan.apexAltM - tPlan.apexAltM)).toBeLessThan(1e-6);
+      } finally {
+        setChordWasmDisabledForTest(false);
+      }
+    }
+
+    // Overflow fallback for huge R = 1e160 where d2 overflows float64.
+    const hugeOut: BallisticLaunchVel = {
+      velS: 0,
+      velU: 0,
+      velH: 0,
+      phi: 0,
+      dx: 0,
+      dy: 0,
+      rMin: 0,
+      apexAltM: 0,
+    };
+    solveBallisticChord(1e160, 0, 1e159, 0, 0, 0, 100, hugeOut);
+    expect(Number.isFinite(hugeOut.rMin)).toBe(true);
+    expect(Number.isFinite(hugeOut.apexAltM)).toBe(true);
+    expect(hugeOut.apexAltM).toBeGreaterThanOrEqual(0);
   });
 });
