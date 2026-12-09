@@ -299,6 +299,8 @@ export const UI_CSS = `
 }
 .aw-toast.aw-show { opacity: 1; transform: translate(-50%, 0); }
 :where(.aw-ui:has(.aw-p-audio-captions:not([hidden]):not(:empty))) .aw-toast { bottom: 64px; }
+:where(.aw-ui:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) .aw-toast { bottom: 116px; }
+:where(.aw-ui:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden]))) .aw-toast { bottom: 152px; }
 .aw-ui.aw-locked .aw-panel {
   pointer-events: none;
   opacity: 0.78;

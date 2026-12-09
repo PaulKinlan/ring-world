@@ -117,6 +117,32 @@ describe('HUD layout non-overlap invariants (#936)', () => {
     const toastRect = toast?.getBoundingClientRect();
     expect(toastRect).toBeTruthy();
     expect(toastRect?.bottom ?? 9999).toBeLessThanOrEqual(capRect.top + 1);
+
+    // Adding 1 and 2 live directional caption pills (.aw-cap-pill) must lift .aw-toast cleanly
+    // above the taller caption stack (#3053), and hiding pills drops it back.
+    const list = document.createElement('ul');
+    list.className = 'aw-cap-list';
+    const pill1 = document.createElement('li');
+    pill1.className = 'aw-cap-pill';
+    pill1.textContent = 'AHEAD · Shadow-edge stillness';
+    const pill2 = document.createElement('li');
+    pill2.className = 'aw-cap-pill';
+    pill2.textContent = 'LEFT · Canyon wind echo';
+    list.append(pill1);
+    captions.prepend(list);
+
+    const cap1Rect = captions.getBoundingClientRect();
+    const toast1Rect = toast?.getBoundingClientRect();
+    expect(toast1Rect?.bottom ?? 9999).toBeLessThanOrEqual(cap1Rect.top + 1);
+
+    list.append(pill2);
+    const cap2Rect = captions.getBoundingClientRect();
+    const toast2Rect = toast?.getBoundingClientRect();
+    expect(toast2Rect?.bottom ?? 9999).toBeLessThanOrEqual(cap2Rect.top + 1);
+
+    pill1.hidden = true;
+    pill2.hidden = true;
+    expect(getComputedStyle(toast as HTMLElement).bottom).toBe('64px');
   });
 
   it('keeps stacked M2 bottom-left action panels clear of top-left controls-hint at 1280x720 (#1259)', async () => {
