@@ -1,6 +1,6 @@
 // Structural contracts and closed Tier 1 vocabularies for `ui/panels/artifacts`
 // (`docs/tasks/physical-artifacts.md`, `#194`, zero `@arcward/sim` / `@arcward/audio` imports).
-import type { RingPos } from '@arcward/core';
+import type { RingPos, ViewState } from '@arcward/core';
 import {
   DEFAULT_UI_CAIRN_PHRASE,
   formatPatinaState,
@@ -144,6 +144,8 @@ export interface PhysicalArtifactsPanelDetail {
   readonly status?: PhysicalArtifactsStatus | null;
   readonly audibleChimeId?: string | null;
   readonly muted?: boolean;
+  /** Optional standalone lock-free view reader when `api.readViewSnapshot` is not mounted. */
+  readonly readView?: ((out: ViewState) => boolean) | null;
 }
 
 export type PhysicalArtifactsActionDetail =

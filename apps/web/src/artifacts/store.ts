@@ -328,7 +328,10 @@ export function createArtifactStore(opts: ArtifactStoreOptions = {}): ArtifactSt
             const file = await fh.getFile();
             text = await file.text();
           } catch (err) {
-            const name = err instanceof Error ? err.name : '';
+            const name =
+              typeof err === 'object' && err !== null && 'name' in err
+                ? String((err as { name: unknown }).name)
+                : '';
             if (name === 'NotFoundError') {
               return memoryFallback.get(ringKey) ?? null;
             }
