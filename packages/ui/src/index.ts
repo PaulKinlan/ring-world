@@ -38,6 +38,25 @@ export {
   type UiCairnPhrase,
 } from './panels/cairns/types.ts';
 export {
+  DEFAULT_UI_ECHO_CADENCE,
+  DEFAULT_UI_ECHO_TIMBRE,
+  ECHO_STONES_ACTION_EVENT,
+  ECHO_STONES_DATASET_KEY,
+  ECHO_STONES_EVENT,
+  ECHO_STONES_READY_EVENT,
+  type EchoStonesActionDetail,
+  type EchoStonesPanelDetail,
+  type EchoStonesPlaybackState,
+  type EchoStonesStatusMessage,
+  MAX_VISIBLE_ECHO_MARKERS,
+  UI_ECHO_CADENCES,
+  UI_ECHO_TIMBRES,
+  type UiEchoCadence,
+  type UiEchoPlaybackPolicy,
+  type UiEchoStoneItem,
+  type UiEchoTimbre,
+} from './panels/echo-stones/types.ts';
+export {
   MAX_PRESENCE_MARKERS,
   SKY_ARCH_BEACONS_ACTION_EVENT,
   SKY_ARCH_BEACONS_EVENT,
