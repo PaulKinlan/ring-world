@@ -8,6 +8,7 @@
 import { floorMod, PASS_ORDER, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightRaw } from '../terrain/synthetic.ts';
+import { type CliffSprayWasmKernel, getCliffSprayWasmKernel } from './wasm/index.ts';
 
 /** Feature flag gating wind-whipped coastal sea-cliff spray & surf spindrift plumes. */
 export const CLIFF_SPRAY_FLAG = 'cliff-spray';
@@ -175,6 +176,8 @@ export interface CliffSprayScratch {
   readonly packed: Float32Array;
   readonly anchors: CachedCliffSprayAnchor[];
   readonly result: { visibleCount: number; cacheHit: boolean };
+  readonly wasmTag: number;
+  wasmGen: number;
   anchorCount: number;
   cacheValid: boolean;
   cacheRingSeed: bigint;
@@ -187,6 +190,8 @@ export interface CliffSprayScratch {
   cacheSampler: CliffSprayHeightSampler | null;
   cacheMaxInstances: number;
 }
+
+let nextCliffSprayWasmTag = 1;
 
 export function createCliffSprayScratch(): CliffSprayScratch {
   const anchors: CachedCliffSprayAnchor[] = [];
@@ -208,6 +213,8 @@ export function createCliffSprayScratch(): CliffSprayScratch {
     packed: new Float32Array(CLIFF_SPRAY_MAX_INSTANCES * CLIFF_SPRAY_INSTANCE_FLOATS),
     anchors,
     result: { visibleCount: 0, cacheHit: false },
+    wasmTag: nextCliffSprayWasmTag++,
+    wasmGen: 0,
     anchorCount: 0,
     cacheValid: false,
     cacheRingSeed: 0n,
@@ -220,6 +227,148 @@ export function createCliffSprayScratch(): CliffSprayScratch {
     cacheSampler: null,
     cacheMaxInstances: 0,
   };
+}
+
+function syncAnchorsFromWasm(
+  kernel: CliffSprayWasmKernel,
+  scratch: CliffSprayScratch,
+  count: number,
+): void {
+  const {
+    anchAbsS,
+    anchU,
+    anchBaseH,
+    anchHeightM,
+    anchWidthM,
+    anchUpS,
+    anchUpU,
+    anchPhase,
+    anchStrength,
+    anchVariant,
+  } = kernel;
+  for (let i = 0; i < count; i++) {
+    const dst = scratch.anchors[i];
+    if (!dst) break;
+    dst.absS = anchAbsS[i] ?? 0;
+    dst.u = anchU[i] ?? 0;
+    dst.baseH = anchBaseH[i] ?? 0.4;
+    dst.heightM = anchHeightM[i] ?? 22;
+    dst.widthM = anchWidthM[i] ?? 18;
+    dst.upS = anchUpS[i] ?? 1;
+    dst.upU = anchUpU[i] ?? 0;
+    dst.phase = anchPhase[i] ?? 0;
+    dst.strength = anchStrength[i] ?? 0.8;
+    dst.variant = anchVariant[i] ?? 0.5;
+  }
+}
+
+function syncAnchorsToWasm(kernel: CliffSprayWasmKernel, scratch: CliffSprayScratch): void {
+  const {
+    anchAbsS,
+    anchU,
+    anchBaseH,
+    anchHeightM,
+    anchWidthM,
+    anchUpS,
+    anchUpU,
+    anchPhase,
+    anchStrength,
+    anchVariant,
+  } = kernel;
+  const count = Math.min(scratch.anchorCount, CLIFF_SPRAY_MAX_INSTANCES);
+  for (let i = 0; i < count; i++) {
+    const a = scratch.anchors[i];
+    if (!a) break;
+    anchAbsS[i] = a.absS;
+    anchU[i] = a.u;
+    anchBaseH[i] = a.baseH;
+    anchHeightM[i] = a.heightM;
+    anchWidthM[i] = a.widthM;
+    anchUpS[i] = a.upS;
+    anchUpU[i] = a.upU;
+    anchPhase[i] = a.phase;
+    anchStrength[i] = a.strength;
+    anchVariant[i] = a.variant;
+  }
+  kernel.activeTag = scratch.wasmTag;
+  kernel.activeGen = scratch.wasmGen;
+}
+
+function rebuildCliffSprayCacheWasm(
+  kernel: CliffSprayWasmKernel,
+  ring: RingSpec,
+  camCellS: number,
+  camCellU: number,
+  totalCellsS: number,
+  halfWidthM: number,
+  maxInstances: number,
+  heightSampler: CliffSprayHeightSampler,
+  scratch: CliffSprayScratch,
+): void {
+  const C = ring.circumferenceM;
+  const rawSeed = BigInt.asUintN(64, ring.seed);
+  const maxU = Math.max(0, halfWidthM - CLIFF_SPRAY_CELL_M * 0.75);
+  const probeStepM = 14.0;
+  const cylinderScale =
+    ring.ends === 'caps' ? Math.min(1.0, Math.max(0.55, ring.radiusM / 4000)) : 1.0;
+  const winPairs = windowBandPairCount(ring);
+  const { cfgF64, cfgI32, cellCenterS, cellCenterU } = kernel;
+  cfgF64[0] = C;
+  cfgF64[1] = maxU;
+  cfgF64[2] = cylinderScale;
+  cfgF64[3] = winPairs > 0 ? ONEILL_WINDOW_MARGIN_FRAC / winPairs : 0;
+  cfgF64[7] = probeStepM;
+  cfgI32[0] = camCellS;
+  cfgI32[1] = camCellU;
+  cfgI32[2] = totalCellsS;
+  cfgI32[3] = CLIFF_SPRAY_CELL_RADIUS;
+  cfgI32[4] = Number(rawSeed & 0xffff_ffffn) | 0;
+  cfgI32[5] = Number((rawSeed >> 32n) & 0xffff_ffffn) | 0;
+  cfgI32[6] = winPairs;
+
+  const cellCount = kernel.prepCliffSprayCells();
+  let count = 0;
+  for (let k = 0; k < cellCount && count < maxInstances; k++) {
+    const centerS = cellCenterS[k] ?? 0;
+    const centerU = cellCenterU[k] ?? 0;
+    const hCenter = heightSampler(ring, centerS, centerU);
+    if (
+      !Number.isFinite(hCenter) ||
+      hCenter < CLIFF_SPRAY_MIN_H_M ||
+      hCenter > CLIFF_SPRAY_MAX_H_M
+    ) {
+      continue;
+    }
+    const hSp = heightSampler(ring, floorMod(centerS + probeStepM, C), centerU);
+    const hSm = heightSampler(ring, floorMod(centerS - probeStepM, C), centerU);
+    const hUp = heightSampler(ring, centerS, centerU + probeStepM);
+    const hUm = heightSampler(ring, centerS, centerU - probeStepM);
+    if (
+      !Number.isFinite(hSp) ||
+      !Number.isFinite(hSm) ||
+      !Number.isFinite(hUp) ||
+      !Number.isFinite(hUm)
+    ) {
+      continue;
+    }
+    count = kernel.evalCliffSprayCell(k, count, maxInstances, hCenter, hSp, hSm, hUp, hUm);
+  }
+
+  syncAnchorsFromWasm(kernel, scratch, count);
+  scratch.anchorCount = count;
+  scratch.cacheValid = true;
+  scratch.cacheRingSeed = ring.seed;
+  scratch.cacheCircumferenceM = C;
+  scratch.cacheHalfWidthM = halfWidthM;
+  scratch.cacheEnds = ring.ends ?? '';
+  scratch.cacheBands = ring.bands ?? 0;
+  scratch.cacheCellS = camCellS;
+  scratch.cacheCellU = camCellU;
+  scratch.cacheSampler = heightSampler;
+  scratch.cacheMaxInstances = maxInstances;
+  scratch.wasmGen++;
+  kernel.activeTag = scratch.wasmTag;
+  kernel.activeGen = scratch.wasmGen;
 }
 
 function rebuildCliffSprayCache(
@@ -354,6 +503,7 @@ function rebuildCliffSprayCache(
   scratch.cacheCellU = camCellU;
   scratch.cacheSampler = heightSampler;
   scratch.cacheMaxInstances = maxInstances;
+  scratch.wasmGen++;
 }
 
 /**
@@ -401,21 +551,63 @@ export function packCliffSprayInto(
     scratch.cacheSampler === heightSampler &&
     scratch.cacheMaxInstances === cappedMax;
 
+  const wasmKernel = getCliffSprayWasmKernel();
+
   if (!cacheHit) {
-    rebuildCliffSprayCache(
-      ring,
-      camCellS,
-      camCellU,
-      totalCellsS,
-      halfWidthM,
-      cappedMax,
-      heightSampler,
-      scratch,
-    );
+    if (wasmKernel !== null) {
+      rebuildCliffSprayCacheWasm(
+        wasmKernel,
+        ring,
+        camCellS,
+        camCellU,
+        totalCellsS,
+        halfWidthM,
+        cappedMax,
+        heightSampler,
+        scratch,
+      );
+    } else {
+      rebuildCliffSprayCache(
+        ring,
+        camCellS,
+        camCellU,
+        totalCellsS,
+        halfWidthM,
+        cappedMax,
+        heightSampler,
+        scratch,
+      );
+    }
   }
 
   const out = scratch.packed;
   const maxR2 = CLIFF_SPRAY_MAX_RADIUS_M * CLIFF_SPRAY_MAX_RADIUS_M;
+
+  if (wasmKernel !== null) {
+    if (wasmKernel.activeTag !== scratch.wasmTag || wasmKernel.activeGen !== scratch.wasmGen) {
+      syncAnchorsToWasm(wasmKernel, scratch);
+    }
+    const { cfgF64, cfgI32, outPacked } = wasmKernel;
+    cfgF64[0] = C;
+    cfgF64[4] = wrappedCamS;
+    cfgF64[5] = camU;
+    cfgF64[6] = CLIFF_SPRAY_MAX_RADIUS_M;
+    cfgI32[8] = scratch.anchorCount;
+    cfgI32[9] = cappedMax;
+
+    const visible = wasmKernel.packCliffSprayAnchors();
+    const totalFloats = visible * CLIFF_SPRAY_INSTANCE_FLOATS;
+    if (totalFloats === outPacked.length) {
+      out.set(outPacked);
+    } else {
+      for (let i = 0; i < totalFloats; i++) {
+        out[i] = outPacked[i] ?? 0;
+      }
+    }
+    scratch.result.visibleCount = visible;
+    scratch.result.cacheHit = cacheHit;
+    return scratch.result;
+  }
 
   let visible = 0;
   for (let i = 0; i < scratch.anchorCount && visible < cappedMax; i++) {
