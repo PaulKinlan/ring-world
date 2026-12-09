@@ -32,7 +32,7 @@ fn vs(@builtin(vertex_index) vid: u32) -> @builtin(position) vec4<f32> {
 fn twHash21(cell: vec2<i32>, salt: u32) -> f32 {
   let ux = bitcast<u32>(cell.x);
   let uy = bitcast<u32>(cell.y);
-  var h = ux * 374761393u ^ uy * 668265263u ^ salt * 2246822519u;
+  var h = (ux * 374761393u) ^ (uy * 668265263u) ^ (salt * 2246822519u);
   h = (h ^ (h >> 13u)) * 1274126177u;
   h = h ^ (h >> 16u);
   return f32(h & 0x00ffffffu) / 16777216.0;

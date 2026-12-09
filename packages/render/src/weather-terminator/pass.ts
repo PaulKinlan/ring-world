@@ -55,6 +55,7 @@ export class TerminatorWeatherPass implements RenderPass {
   #boundDepthView: GPUTextureView | null = null;
   #ring: RingSpec | null = null;
   #seedUnit = 0.375;
+  #repairedMask = 0;
   #override: TerminatorWeatherVisualOverride | null = null;
 
   // Pre-allocated scratch buffers (zero per-frame heap allocations).
@@ -83,6 +84,11 @@ export class TerminatorWeatherPass implements RenderPass {
   /** Sets optional test/workbench visual overrides (`null` clears). */
   setDebugOverride(override: TerminatorWeatherVisualOverride | null): void {
     this.#override = override;
+  }
+
+  /** Updates the repaired artificial lighting segment bitmask (`0` default). */
+  setRepairedMask(mask: number): void {
+    this.#repairedMask = Number.isFinite(mask) ? mask >>> 0 : 0;
   }
 
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
@@ -165,7 +171,6 @@ export class TerminatorWeatherPass implements RenderPass {
     const camAbsS = Number.isFinite(rawAbsS) ? rawAbsS : 0;
     const camH = Number.isFinite(ctx.view.h) ? ctx.view.h : 0;
     const safeTimeS = Number.isFinite(ctx.timeS) ? ctx.timeS : 0;
-    const repairedMask = (ctx as HifiFrameContext).artificialRepairedMask ?? 0;
 
     evaluateTerminatorVisualInto(
       ring,
@@ -173,7 +178,7 @@ export class TerminatorWeatherPass implements RenderPass {
       clampedU,
       camH,
       safeTimeS,
-      repairedMask,
+      this.#repairedMask,
       this.#visual,
       this.#override,
     );
