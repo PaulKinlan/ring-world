@@ -1,0 +1,446 @@
+// Strict zero-free-text (MP2) payload and parameter validation for Phase-1 shared-world
+// async persistence (`/_/w/:ringKey/region/:rs/:ru` and `/_/w/:ringKey/ops`).
+// Mirrors closed vocabularies from `packages/sim/src/{cairns,echo-stones,markings}` and
+// `apps/web/src/craft-ghost` while keeping `@arcward/collector` free of sim/web dependencies.
+import type { Check } from '../lib/validate.ts';
+
+/** Exact Level-5 terrain tile edge (`tileEdgeM(5) = 2,048 m`), dividing `CIRC_QUANTUM_M` cleanly. */
+export const WORLD_REGION_EDGE_M = 2048;
+
+/** Maximum byte size of a single `POST /_/w/:ringKey/ops` request body (64 KiB). */
+export const WORLD_MAX_OP_BYTES = 65_536;
+
+/** Maximum number of ghost trajectory samples accepted per shared `craft-ghost` op. */
+export const WORLD_MAX_GHOST_SAMPLES = 300;
+
+/** Inclusive magnitude limit for integer region coordinates (`rs`, `ru`). */
+export const WORLD_MAX_REGION_COORD = 1_000_000_000;
+
+export const WORLD_OP_KINDS = ['cairn', 'echo-stone', 'marking', 'craft-ghost'] as const;
+export type WorldOpKind = (typeof WORLD_OP_KINDS)[number];
+
+export const WORLD_AUTHOR_KINDS = ['human', 'agent'] as const;
+export type WorldAuthorKind = (typeof WORLD_AUTHOR_KINDS)[number];
+
+const KIND_SET = new Set<string>(WORLD_OP_KINDS);
+const AUTHOR_KIND_SET = new Set<string>(WORLD_AUTHOR_KINDS);
+
+const CAIRN_KINDS = new Set<string>(['trail', 'beacon']);
+const CAIRN_DIRECTIONS = new Set<string>([
+  'here',
+  'spinward',
+  'antispinward',
+  'port',
+  'starboard',
+  'up',
+  'down',
+]);
+const CAIRN_SUBJECTS = new Set<string>([
+  'water',
+  'shelter',
+  'passage',
+  'overlook',
+  'hatch',
+  'ruin',
+  'hazard',
+  'camp',
+  'cascade',
+]);
+const CAIRN_DISTANCES = new Set<string>(['near', '40m', '200m', '1km', 'far']);
+const CAIRN_GLYPHS = new Set<string>([
+  'relay',
+  'compass',
+  'arch',
+  'wave',
+  'ridge',
+  'star',
+  'gate',
+  'eye',
+]);
+
+const ECHO_TIMBRES = new Set<string>(['crystal', 'brass', 'basalt', 'reed']);
+const ECHO_CADENCES = new Set<string>([
+  'beacon',
+  'welcome',
+  'warning',
+  'wonder',
+  'farewell',
+  'mystery',
+]);
+
+const MARKING_STAMPS = new Set<string>([
+  'handprint',
+  'arrow',
+  'water-tally',
+  'camp-tally',
+  'danger-tally',
+  'arch-motif',
+  'eclipse-motif',
+  'flora-silhouette',
+  'glyph-water',
+  'glyph-station',
+  'glyph-passage',
+  'glyph-plates',
+  'glyph-foundation',
+  'glyph-shelter',
+  'glyph-danger',
+  'glyph-star',
+]);
+const MARKING_PIGMENTS = new Set<string>([
+  'ochre',
+  'chalk',
+  'charcoal',
+  'copper-oxide',
+  'iron-red',
+  'spore-ink',
+]);
+
+const CRAFT_GHOST_TIERS = new Set<string>(['flycycle', 'ship']);
+
+const RING_KEY_RE = /^[a-z0-9][a-z0-9._:-]{0,95}$/;
+const ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,63}$/;
+const COURSE_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+
+export interface ValidatedRingPos {
+  readonly ts0: number;
+  readonly s: number;
+  readonly u: number;
+  readonly h: number;
+}
+
+export interface ValidatedCairnPhrase {
+  readonly direction: string;
+  readonly subject: string;
+  readonly distance: string;
+  readonly glyph: string;
+}
+
+export interface ValidatedGhostSample {
+  readonly tMs: number;
+  readonly sM: number;
+  readonly uM: number;
+  readonly hM: number;
+  readonly yaw: number;
+  readonly pitch: number;
+  readonly roll: number;
+  readonly speed: number;
+  readonly boostActive: boolean;
+}
+
+export interface ValidatedWorldOpInput {
+  readonly rs: number;
+  readonly ru: number;
+  readonly kind: WorldOpKind;
+  readonly action: string;
+  readonly entityId: string;
+  readonly clientOpId: string;
+  readonly authorId: string;
+  readonly authorKind: WorldAuthorKind;
+  readonly simTimeS: number;
+  readonly payload: Record<string, unknown>;
+  readonly isCreateAction: boolean;
+}
+
+function isPlainObj(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+
+function isFiniteNum(v: unknown): v is number {
+  return typeof v === 'number' && Number.isFinite(v);
+}
+
+/** Validates and normalizes a shared-world `ringKey` path segment. */
+export function parseRingKey(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(raw);
+  } catch {
+    return null;
+  }
+  const key = decoded.trim().toLowerCase();
+  if (!key || !RING_KEY_RE.test(key) || key.includes('..')) return null;
+  return key;
+}
+
+/** Validates an integer region coordinate (`rs` or `ru`) within safe ring bounds. */
+export function parseRegionCoord(raw: unknown): number | null {
+  let n: number;
+  if (typeof raw === 'number') {
+    n = raw;
+  } else if (typeof raw === 'string' && /^-?\d+$/.test(raw.trim())) {
+    n = Number(raw.trim());
+  } else {
+    return null;
+  }
+  if (!Number.isSafeInteger(n) || Math.abs(n) > WORLD_MAX_REGION_COORD) return null;
+  return n === 0 ? 0 : n;
+}
+
+export function isWorldOpKind(raw: unknown): raw is WorldOpKind {
+  return typeof raw === 'string' && KIND_SET.has(raw);
+}
+
+export function parseAuthorId(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  return ID_RE.test(trimmed) ? trimmed : null;
+}
+
+function validatePos(raw: unknown): ValidatedRingPos | null {
+  if (!isPlainObj(raw)) return null;
+  const { ts0, s, u, h } = raw;
+  if (!isFiniteNum(ts0) || !Number.isSafeInteger(ts0)) return null;
+  if (!isFiniteNum(s) || !isFiniteNum(u) || !isFiniteNum(h)) return null;
+  if (Math.abs(s) > 1e6 || Math.abs(u) > 1e10 || Math.abs(h) > 1e7) return null;
+  return { ts0: ts0 === 0 ? 0 : ts0, s, u, h };
+}
+
+function validatePhrase(raw: unknown): ValidatedCairnPhrase | null {
+  if (!isPlainObj(raw)) return null;
+  const { direction, subject, distance, glyph } = raw;
+  if (typeof direction !== 'string' || !CAIRN_DIRECTIONS.has(direction)) return null;
+  if (typeof subject !== 'string' || !CAIRN_SUBJECTS.has(subject)) return null;
+  if (typeof distance !== 'string' || !CAIRN_DISTANCES.has(distance)) return null;
+  if (typeof glyph !== 'string' || !CAIRN_GLYPHS.has(glyph)) return null;
+  return { direction, subject, distance, glyph };
+}
+
+function validateVec3(raw: unknown): readonly [number, number, number] | null {
+  if (!Array.isArray(raw) || raw.length !== 3) return null;
+  const [x, y, z] = raw;
+  if (!isFiniteNum(x) || !isFiniteNum(y) || !isFiniteNum(z)) return null;
+  const magSq = x * x + y * y + z * z;
+  if (!Number.isFinite(magSq) || magSq < 1e-6 || magSq > 4) return null;
+  return [x, y, z];
+}
+
+function validateGhostSample(raw: unknown): ValidatedGhostSample | null {
+  if (!isPlainObj(raw)) return null;
+  const { tMs, sM, uM, hM, yaw, pitch, roll, speed, boostActive } = raw;
+  if (
+    !isFiniteNum(tMs) ||
+    tMs < 0 ||
+    tMs > 600_000 ||
+    !isFiniteNum(sM) ||
+    !isFiniteNum(uM) ||
+    !isFiniteNum(hM) ||
+    Math.abs(sM) > 1e13 ||
+    Math.abs(uM) > 1e10 ||
+    Math.abs(hM) > 1e7 ||
+    !isFiniteNum(yaw) ||
+    !isFiniteNum(pitch) ||
+    !isFiniteNum(roll) ||
+    !isFiniteNum(speed) ||
+    speed < 0 ||
+    speed > 20_000 ||
+    typeof boostActive !== 'boolean'
+  ) {
+    return null;
+  }
+  return { tMs, sM, uM, hM, yaw, pitch, roll, speed, boostActive };
+}
+
+function validatePayload(
+  kind: WorldOpKind,
+  action: string,
+  rawPayload: unknown,
+): Check<{ payload: Record<string, unknown>; isCreateAction: boolean }> {
+  const payload = rawPayload === undefined ? {} : rawPayload;
+  if (!isPlainObj(payload)) return { ok: false, error: 'payload must be an object' };
+
+  switch (kind) {
+    case 'cairn': {
+      if (action === 'place') {
+        if (typeof payload.cairnKind !== 'string' || !CAIRN_KINDS.has(payload.cairnKind)) {
+          return { ok: false, error: 'payload.cairnKind invalid' };
+        }
+        const pos = validatePos(payload.pos);
+        if (!pos) return { ok: false, error: 'payload.pos invalid' };
+        const phrase = validatePhrase(payload.phrase);
+        if (!phrase) return { ok: false, error: 'payload.phrase invalid' };
+        return {
+          ok: true,
+          value: {
+            payload: { cairnKind: payload.cairnKind, pos, phrase },
+            isCreateAction: true,
+          },
+        };
+      }
+      if (action === 'remove' || action === 'recharge') {
+        return { ok: true, value: { payload: {}, isCreateAction: false } };
+      }
+      return { ok: false, error: 'invalid cairn action' };
+    }
+
+    case 'echo-stone': {
+      if (action === 'place') {
+        const pos = validatePos(payload.pos);
+        if (!pos) return { ok: false, error: 'payload.pos invalid' };
+        if (typeof payload.timbre !== 'string' || !ECHO_TIMBRES.has(payload.timbre)) {
+          return { ok: false, error: 'payload.timbre invalid' };
+        }
+        if (typeof payload.cadence !== 'string' || !ECHO_CADENCES.has(payload.cadence)) {
+          return { ok: false, error: 'payload.cadence invalid' };
+        }
+        const phrase = validatePhrase(payload.phrase);
+        if (!phrase) return { ok: false, error: 'payload.phrase invalid' };
+        return {
+          ok: true,
+          value: {
+            payload: { pos, timbre: payload.timbre, cadence: payload.cadence, phrase },
+            isCreateAction: true,
+          },
+        };
+      }
+      if (action === 'remove') {
+        return { ok: true, value: { payload: {}, isCreateAction: false } };
+      }
+      return { ok: false, error: 'invalid echo-stone action' };
+    }
+
+    case 'marking': {
+      if (action === 'stamp') {
+        const pos = validatePos(payload.pos);
+        if (!pos) return { ok: false, error: 'payload.pos invalid' };
+        const normal = validateVec3(payload.normal);
+        if (!normal) return { ok: false, error: 'payload.normal invalid' };
+        const tangent = validateVec3(payload.tangent);
+        if (!tangent) return { ok: false, error: 'payload.tangent invalid' };
+        const radiusM = payload.radiusM;
+        if (!isFiniteNum(radiusM) || radiusM < 0.2 || radiusM > 1.5) {
+          return { ok: false, error: 'payload.radiusM invalid' };
+        }
+        if (typeof payload.stampId !== 'string' || !MARKING_STAMPS.has(payload.stampId)) {
+          return { ok: false, error: 'payload.stampId invalid' };
+        }
+        if (typeof payload.pigment !== 'string' || !MARKING_PIGMENTS.has(payload.pigment)) {
+          return { ok: false, error: 'payload.pigment invalid' };
+        }
+        if (typeof payload.sheltered !== 'boolean') {
+          return { ok: false, error: 'payload.sheltered invalid' };
+        }
+        return {
+          ok: true,
+          value: {
+            payload: {
+              pos,
+              normal,
+              tangent,
+              radiusM,
+              stampId: payload.stampId,
+              pigment: payload.pigment,
+              sheltered: payload.sheltered,
+            },
+            isCreateAction: true,
+          },
+        };
+      }
+      if (action === 'erase') {
+        return { ok: true, value: { payload: {}, isCreateAction: false } };
+      }
+      return { ok: false, error: 'invalid marking action' };
+    }
+
+    case 'craft-ghost': {
+      if (action === 'publish') {
+        if (typeof payload.craftTier !== 'string' || !CRAFT_GHOST_TIERS.has(payload.craftTier)) {
+          return { ok: false, error: 'payload.craftTier invalid' };
+        }
+        const durationMs = payload.durationMs;
+        if (!isFiniteNum(durationMs) || durationMs <= 0 || durationMs > 600_000) {
+          return { ok: false, error: 'payload.durationMs invalid' };
+        }
+        let courseId: string | undefined;
+        if (payload.courseId !== undefined) {
+          if (typeof payload.courseId !== 'string' || !COURSE_ID_RE.test(payload.courseId)) {
+            return { ok: false, error: 'payload.courseId invalid' };
+          }
+          courseId = payload.courseId;
+        }
+        if (
+          !Array.isArray(payload.samples) ||
+          payload.samples.length < 2 ||
+          payload.samples.length > WORLD_MAX_GHOST_SAMPLES
+        ) {
+          return { ok: false, error: 'payload.samples invalid' };
+        }
+        const samples: ValidatedGhostSample[] = [];
+        for (let i = 0; i < payload.samples.length; i++) {
+          const s = validateGhostSample(payload.samples[i]);
+          if (!s) return { ok: false, error: `payload.samples[${i}] invalid` };
+          if (i > 0 && s.tMs < (samples[i - 1]?.tMs ?? 0)) {
+            return { ok: false, error: `payload.samples[${i}].tMs non-monotonic` };
+          }
+          samples.push(s);
+        }
+        return {
+          ok: true,
+          value: {
+            payload: {
+              craftTier: payload.craftTier,
+              durationMs,
+              ...(courseId !== undefined ? { courseId } : {}),
+              samples,
+            },
+            isCreateAction: true,
+          },
+        };
+      }
+      if (action === 'remove') {
+        return { ok: true, value: { payload: {}, isCreateAction: false } };
+      }
+      return { ok: false, error: 'invalid craft-ghost action' };
+    }
+  }
+}
+
+/** Validates and canonicalizes a `POST /_/w/:ringKey/ops` submission (strict MP2, zero free text). */
+export function checkWorldOpInput(data: unknown): Check<ValidatedWorldOpInput> {
+  if (!isPlainObj(data)) return { ok: false, error: 'op body must be an object' };
+  const rs = parseRegionCoord(data.rs);
+  const ru = parseRegionCoord(data.ru);
+  if (rs === null || ru === null) return { ok: false, error: 'rs or ru invalid' };
+  if (!isWorldOpKind(data.kind)) return { ok: false, error: 'kind invalid' };
+  if (typeof data.action !== 'string' || !ID_RE.test(data.action)) {
+    return { ok: false, error: 'action invalid' };
+  }
+  const entityId = parseAuthorId(data.entityId);
+  if (!entityId) return { ok: false, error: 'entityId invalid' };
+  const clientOpId = parseAuthorId(data.clientOpId);
+  if (!clientOpId) return { ok: false, error: 'clientOpId invalid' };
+  const authorId = parseAuthorId(data.authorId);
+  if (!authorId) return { ok: false, error: 'authorId invalid' };
+  if (typeof data.authorKind !== 'string' || !AUTHOR_KIND_SET.has(data.authorKind)) {
+    return { ok: false, error: 'authorKind invalid' };
+  }
+  const authorKind = data.authorKind as WorldAuthorKind;
+  if (authorKind === 'agent' && !authorId.startsWith('agent:')) {
+    return { ok: false, error: 'agent authorId must start with "agent:"' };
+  }
+  if (authorKind === 'human' && authorId.toLowerCase().startsWith('agent:')) {
+    return { ok: false, error: 'human authorId cannot use "agent:" prefix' };
+  }
+  if (!isFiniteNum(data.simTimeS) || data.simTimeS < 0 || data.simTimeS > 1e12) {
+    return { ok: false, error: 'simTimeS invalid' };
+  }
+  const checkedPayload = validatePayload(data.kind, data.action, data.payload);
+  if (!checkedPayload.ok) return checkedPayload;
+
+  return {
+    ok: true,
+    value: {
+      rs,
+      ru,
+      kind: data.kind,
+      action: data.action,
+      entityId,
+      clientOpId,
+      authorId,
+      authorKind,
+      simTimeS: data.simTimeS === 0 ? 0 : data.simTimeS,
+      payload: checkedPayload.value.payload,
+      isCreateAction: checkedPayload.value.isCreateAction,
+    },
+  };
+}

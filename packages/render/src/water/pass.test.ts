@@ -1454,12 +1454,12 @@ describe('WaterPass coalesced underwater overlay, dynres viewport, clamped depth
 
   it('attenuates dusk/night shoreline foam, breaks up calm pond shore strips, and smooths calm-water SSR reflections', () => {
     // 1. Sun-elevation + sunVis ambient attenuation prevents neon-white shoreline foam in dusk shadow.
-    expect(WATER_SHADER_WGSL).toContain('let sunElev = clamp(L.z * 2.5 + 0.12, 0.0, 1.0);');
-    expect(WATER_SHADER_WGSL).toContain('let dayLight = sunVis * sunElev;');
+    expect(WATER_SHADER_WGSL).toContain('let sunElev = clamp(f32(L.z) * 2.5 + 0.12, 0.0, 1.0);');
+    expect(WATER_SHADER_WGSL).toContain('let dayLight = sunVis * wf16(sunElev);');
     expect(WATER_SHADER_WGSL).toContain(
-      'let foamIrrad = sunCol * (ndotl * sunVis * 1.15) + skyAmbient * 1.15;',
+      'let foamIrrad = sunCol * (ndotl * sunVis * wf16(1.15)) + skyAmbient * wf16(1.15);',
     );
-    expect(WATER_SHADER_WGSL).not.toContain('0.15 + 0.85 * sunVis');
+    expect(WATER_SHADER_WGSL).not.toContain('wf16(0.15) + wf16(0.85) * sunVis');
 
     // 2. Kind-scaled multi-frequency shoreline breakup + bank horizon occlusion eliminate solid
     // 2-px shoreline stripes and 1-px sky-probe contact hairlines on calm inland ponds.
@@ -1468,7 +1468,7 @@ describe('WaterPass coalesced underwater overlay, dynres viewport, clamped depth
     expect(WATER_SHADER_WGSL).toContain('let shoreLace = textureSampleLevel(');
     expect(WATER_SHADER_WGSL).toContain('let innerFade = smoothstep(0.015, 0.12, depthM);');
     expect(WATER_SHADER_WGSL).toContain('let shoreHorizonOcc = smoothstep(0.02, 0.26, depthM);');
-    expect(WATER_SHADER_WGSL).not.toContain('foamNoise + shoreBand * 0.44');
+    expect(WATER_SHADER_WGSL).not.toContain('foamNoise + shoreBand * wf16(0.44)');
 
     // 3. Soft mip-biased capillary ripples, calm prepass normals, and 4-tap dry-rejecting SSR filter
     // eliminate rotated value-noise waffle & quarter-trace crosshatch dither on calm water.
@@ -1478,10 +1478,80 @@ describe('WaterPass coalesced underwater overlay, dynres viewport, clamped depth
     );
     expect(WATER_SHADER_WGSL).toContain('fn sampleSmoothWaterReflection(');
     expect(WATER_SHADER_WGSL).toContain(
-      'let reflUv = clamp(screenUv + N.xy * 0.006, vec2<f32>(0.0), vec2<f32>(1.0));',
+      'let reflUv = clamp(screenUv + vec2<f32>(N.xy) * 0.006, vec2<f32>(0.0), vec2<f32>(1.0));',
     );
     expect(WATER_SHADER_WGSL).toContain(
-      'reflCol = sampleSmoothWaterReflection(reflUv, R, baseRough, invInternal);',
+      'reflCol = wvec3(sampleSmoothWaterReflection(reflUv, vec3<f32>(R), baseRough, invInternal));',
     );
+  });
+
+  it('enables shader-f16 conditionally, declares VERTEX|FRAGMENT dependency fence visibility, and precomputes Gerstner wave constants', async () => {
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
+    vi.stubGlobal('GPUBufferUsage', {
+      VERTEX: 0x20,
+      INDEX: 0x10,
+      UNIFORM: 0x40,
+      STORAGE: 0x80,
+      COPY_DST: 0x08,
+    });
+    vi.stubGlobal('GPUTextureUsage', { TEXTURE_BINDING: 0x04, COPY_DST: 0x08 });
+    try {
+      const makeDevice = (hasF16: boolean) => {
+        const shaderCodes: string[] = [];
+        const bglLayouts: Array<{
+          label?: string;
+          entries: Array<{ binding: number; visibility: number }>;
+        }> = [];
+        const device = {
+          limits: { maxTextureArrayLayers: 16 },
+          features: new Set(hasF16 ? ['shader-f16'] : []),
+          createSampler: vi.fn(() => ({}) as GPUSampler),
+          createBindGroupLayout: vi.fn(
+            (desc: { label?: string; entries: Array<{ binding: number; visibility: number }> }) => {
+              bglLayouts.push(desc);
+              return {} as GPUBindGroupLayout;
+            },
+          ),
+          createPipelineLayout: vi.fn(() => ({}) as GPUPipelineLayout),
+          createShaderModule: vi.fn((desc: { label?: string; code: string }) => {
+            if (desc.label === 'water') shaderCodes.push(desc.code);
+            return {} as GPUShaderModule;
+          }),
+          createRenderPipelineAsync: vi.fn(async () => ({}) as GPURenderPipeline),
+          createBindGroup: vi.fn(() => ({}) as GPUBindGroup),
+          createTexture: vi.fn(() => ({
+            createView: () => ({}) as GPUTextureView,
+            destroy: vi.fn(),
+          })),
+          createBuffer: vi.fn(() => ({ destroy: vi.fn() }) as unknown as GPUBuffer),
+          queue: { writeBuffer: vi.fn(), writeTexture: vi.fn() },
+        } as unknown as GPUDevice;
+        return { device, shaderCodes, bglLayouts };
+      };
+
+      const noF16 = makeDevice(false);
+      const passNoF16 = createWaterPass({ cacheCapacity: 4 });
+      await passNoF16.init(noF16.device, ring);
+      expect(noF16.shaderCodes[0]?.startsWith('enable f16;\n')).toBe(false);
+      expect(noF16.shaderCodes[0]).toContain('alias wf16 = f32;');
+      expect(noF16.shaderCodes[0]).toContain('instIdx == 0u && vi == 0u');
+      expect(noF16.shaderCodes[0]).toContain('sqrtKSpeed');
+      const mainBgl = noF16.bglLayouts.find((l) => l.label === 'water');
+      const depthBgl = noF16.bglLayouts.find((l) => l.label === 'water.depth');
+      expect(mainBgl?.entries.find((e) => e.binding === 5)?.visibility).toBe(1 | 2);
+      expect(mainBgl?.entries.find((e) => e.binding === 6)?.visibility).toBe(1 | 2);
+      expect(depthBgl?.entries.find((e) => e.binding === 0)?.visibility).toBe(1 | 2);
+      passNoF16.destroy();
+
+      const withF16 = makeDevice(true);
+      const passWithF16 = createWaterPass({ cacheCapacity: 4 });
+      await passWithF16.init(withF16.device, ring);
+      expect(withF16.shaderCodes[0]?.startsWith('enable f16;\n')).toBe(true);
+      expect(withF16.shaderCodes[0]).toContain('alias wf16 = f16;');
+      expect(withF16.shaderCodes[0]).toContain('alias wvec3 = vec3<f16>;');
+      passWithF16.destroy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

@@ -368,9 +368,23 @@ describe('photo-mode state & #5106 keyboard guards', () => {
 
     const head = makeEl('head');
     const body = makeEl('body');
+    const rootClasses = new Set<string>();
     const doc = {
       head,
       body,
+      documentElement: {
+        classList: {
+          add: (c: string) => rootClasses.add(c),
+          remove: (c: string) => rootClasses.delete(c),
+          toggle: (c: string, force?: boolean) => {
+            const on = force ?? !rootClasses.has(c);
+            if (on) rootClasses.add(c);
+            else rootClasses.delete(c);
+            return on;
+          },
+          contains: (c: string) => rootClasses.has(c),
+        },
+      },
       createElement: (tag: string) => makeEl(tag),
     } as unknown as Document;
 
@@ -386,12 +400,29 @@ describe('photo-mode state & #5106 keyboard guards', () => {
     const css = head.children[0]?.textContent ?? '';
     expect(css).toContain('outline: 2px solid Highlight');
     expect(css).toContain('.aw-photo-bar-top');
+    expect(css).toContain('left: 50%');
+    expect(css).toContain('transform: translateX(-50%)');
+    expect(css).toContain('html.aw-photo-hide-hud .aw-ui .aw-area > :not(.aw-photo-drawer)');
 
     const overlay = body.children[0];
     const drawer = overlay?.children[1];
+    expect(drawer?.attrs['data-panel']).toBe('photo-mode');
     expect(drawer?.attrs['data-photo-mode'] ?? drawer?.attrs.role).toBe('region');
+    expect(drawer?.hidden).toBe(true);
     const handlers = [...(drawer?.listeners.get('keydown') ?? [])];
     expect(handlers.length).toBe(1);
+
+    // Sync toggles drawer.hidden and html.aw-photo-hide-hud accurately.
+    ui.sync({ active: true, dayFraction: 0.38, timeSpeed: 1, guide: 'thirds', hideHud: true });
+    expect(drawer?.hidden).toBe(false);
+    expect(rootClasses.has('aw-photo-hide-hud')).toBe(true);
+
+    ui.sync({ active: true, dayFraction: 0.38, timeSpeed: 1, guide: 'thirds', hideHud: false });
+    expect(drawer?.hidden).toBe(false);
+    expect(rootClasses.has('aw-photo-hide-hud')).toBe(false);
+
+    ui.sync({ active: true, dayFraction: 0.38, timeSpeed: 1, guide: 'thirds', hideHud: true });
+    expect(rootClasses.has('aw-photo-hide-hud')).toBe(true);
 
     let stopped = 0;
     for (const fn of handlers) {
@@ -433,6 +464,93 @@ describe('photo-mode state & #5106 keyboard guards', () => {
     expect(stopped).toBe(1);
 
     ui.dispose();
+    expect(rootClasses.has('aw-photo-hide-hud')).toBe(false);
     expect(drawer?.listeners.get('keydown')?.size ?? 0).toBe(0);
+  });
+
+  it('registers Escape handler in capture phase so boot-time bubble preventDefault does not block closing Photo Mode', () => {
+    const { spec } = ringSpecFromName('amber-reach', { ringClass: 'small' });
+    const pos = { ts0: 0, s: 100, u: 0, h: 20 };
+    const app = {
+      spec,
+      address: { ring: 'amber-reach', overrides: {}, flags: [PHOTO_MODE_FLAG], t: 0.38 },
+      flags: [PHOTO_MODE_FLAG],
+      sim: { send: () => {}, on: () => () => {} },
+      readLiveView: () => ({ tick: 1, pos, look: [0, 0] as const }),
+      readCurrentView: () => ({
+        pos,
+        look: [0, 0] as const,
+        timeS: timeForT(spec, pos, 0.38),
+        mode: 'fly' as const,
+      }),
+      onRingChange: () => () => {},
+    } as unknown as App;
+
+    const doc = new StubDoc();
+    const added: Array<{ type: string; capture: boolean; fn: EventListenerOrEventListenerObject }> =
+      [];
+    const removed: Array<{
+      type: string;
+      capture: boolean;
+      fn: EventListenerOrEventListenerObject;
+    }> = [];
+    const bubbleListeners: EventListener[] = [];
+    const captureListeners: EventListener[] = [];
+    const win = {
+      addEventListener(type: string, fn: EventListener, capture?: boolean) {
+        const cap = Boolean(capture);
+        added.push({ type, capture: cap, fn });
+        if (type === 'keydown') {
+          (cap ? captureListeners : bubbleListeners).push(fn);
+        }
+      },
+      removeEventListener(type: string, fn: EventListener, capture?: boolean) {
+        const cap = Boolean(capture);
+        removed.push({ type, capture: cap, fn });
+        if (type === 'keydown') {
+          const list = cap ? captureListeners : bubbleListeners;
+          const idx = list.indexOf(fn);
+          if (idx >= 0) list.splice(idx, 1);
+        }
+      },
+      dispatchKeyDown(ev: Event) {
+        for (const fn of [...captureListeners]) fn(ev);
+        for (const fn of [...bubbleListeners]) fn(ev);
+      },
+    };
+
+    // Simulate boot-time packages/input/src/capture.ts bubble listener calling preventDefault() on Escape.
+    win.addEventListener(
+      'keydown',
+      (ev) => {
+        if ((ev as KeyboardEvent).code === 'Escape') ev.preventDefault();
+      },
+      false,
+    );
+
+    const ctrl = attachPhotoMode(app, {
+      doc: doc as unknown as Document,
+      win: win as unknown as Window,
+      mountUi: false,
+    });
+    expect(added.some((entry) => entry.type === 'keydown' && entry.capture === true)).toBe(true);
+
+    ctrl.setActive(true);
+    expect(ctrl.state.active).toBe(true);
+
+    const esc = Object.assign(new Event('keydown', { cancelable: true }), {
+      code: 'Escape',
+      shiftKey: false,
+      ctrlKey: false,
+      metaKey: false,
+      altKey: false,
+      repeat: false,
+      isComposing: false,
+    });
+    win.dispatchKeyDown(esc);
+    expect(ctrl.state.active).toBe(false);
+
+    ctrl.stop();
+    expect(removed.some((entry) => entry.type === 'keydown' && entry.capture === true)).toBe(true);
   });
 });

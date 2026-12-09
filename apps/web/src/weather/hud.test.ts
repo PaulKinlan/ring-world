@@ -11,7 +11,7 @@ import {
 import { createWeatherSample } from '@arcward/worldgen';
 import { describe, expect, it } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
-import { attachSynopticWeatherHud, buildSynopticWeatherDetail } from './hud.ts';
+import { attachSynopticWeatherHud, buildSynopticWeatherDetail, hasWeatherFlag } from './hud.ts';
 
 function makeStubEnv(opts: { clean?: boolean; reducedMotion?: boolean } = {}) {
   let clean = opts.clean ?? false;
@@ -333,5 +333,42 @@ describe('weather/hud synoptic barometer bridge (#1660, #1827)', () => {
     expect(() => ctrl.stop()).not.toThrow();
     const last = dispatched.at(-1)?.detail as WeatherHudDetail | undefined;
     expect(last?.active).toBe(false);
+  });
+
+  it('suppresses the duplicate bottom-left ui-weather-hud panel when ?flags=weather is also active (#2835)', () => {
+    const env = makeStubEnv();
+    const { app } = makeFakeApp('amber-reach');
+    (app as { flags: readonly string[] }).flags = ['weather', 'weather-precip'];
+    expect(hasWeatherFlag(app)).toBe(true);
+
+    const ctrl = attachSynopticWeatherHud(app, {
+      doc: env.doc as unknown as Document,
+      win: env.win as unknown as Window,
+      intervalMs: 0,
+    });
+    expect(ctrl.visible).toBe(false);
+    const first = env.dispatched.find((e) => e.type === WEATHER_PRECIP_HUD_EVENT)
+      ?.detail as WeatherHudDetail;
+    expect(first.active).toBe(false);
+    expect(first.visible).toBe(false);
+
+    // Late UI shell mount READY replay must keep the duplicate panel hidden.
+    env.doc.dispatchEvent({ type: WEATHER_PRECIP_HUD_READY_EVENT });
+    const replayed = env.dispatched.at(-1)?.detail as WeatherHudDetail;
+    expect(replayed.active).toBe(false);
+    expect(replayed.visible).toBe(false);
+    ctrl.stop();
+
+    // Explicit opt-out restores standalone visibility.
+    const standalone = attachSynopticWeatherHud(app, {
+      doc: env.doc as unknown as Document,
+      win: env.win as unknown as Window,
+      intervalMs: 0,
+      dedupeWithWeatherFlag: false,
+    });
+    expect(standalone.visible).toBe(true);
+    const standaloneDetail = env.dispatched.at(-1)?.detail as WeatherHudDetail | undefined;
+    expect(standaloneDetail?.active).toBe(true);
+    standalone.stop();
   });
 });

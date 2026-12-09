@@ -40,6 +40,7 @@ export function encodeVolumeChunk(
   if (!Number.isSafeInteger(cs)) {
     throw new RangeError(`volume chunk: invalid chunk s index ${cs}`);
   }
+  const cleanCs = cs === 0 ? 0 : cs;
   if (!Number.isInteger(cu) || cu < INT32_MIN || cu > INT32_MAX) {
     throw new RangeError(`volume chunk: invalid chunk u index ${cu}`);
   }
@@ -66,7 +67,7 @@ export function encodeVolumeChunk(
   view.setUint8(1, hasMat ? VOLUME_CHUNK_FLAG_MATERIAL : 0);
   view.setUint16(2, 0, true);
   view.setUint32(4, 0, true);
-  view.setFloat64(8, cs, true);
+  view.setFloat64(8, cleanCs, true);
   view.setInt32(16, cu, true);
   view.setInt32(20, ch, true);
   new Int8Array(buf, VOLUME_CHUNK_HEADER_BYTES, VOLUME_CHUNK_CELL_COUNT).set(sdf);
@@ -103,10 +104,11 @@ export function decodeVolumeChunk(buf: ArrayBuffer): DecodedVolumeChunk {
   if (buf.byteLength !== expected) {
     throw new RangeError(`volume chunk: byte length ${buf.byteLength} !== ${expected}`);
   }
-  const cs = view.getFloat64(8, true);
-  if (!Number.isSafeInteger(cs)) {
-    throw new RangeError(`volume chunk: invalid chunk s index ${cs}`);
+  const rawCs = view.getFloat64(8, true);
+  if (!Number.isSafeInteger(rawCs)) {
+    throw new RangeError(`volume chunk: invalid chunk s index ${rawCs}`);
   }
+  const cs = rawCs === 0 ? 0 : rawCs;
   const cu = view.getInt32(16, true);
   const ch = view.getInt32(20, true);
   const sdf = new Int8Array(VOLUME_CHUNK_CELL_COUNT);

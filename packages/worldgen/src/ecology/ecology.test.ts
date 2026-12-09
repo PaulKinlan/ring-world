@@ -423,7 +423,7 @@ describe('Seasons, migration drift, impulses, sampling, and codec', () => {
       () => {
         stepEcologyGrid(grid);
       },
-      { rounds: 5, warmups: 1 },
+      { rounds: 5, warmups: 1, pauseMs: 5 },
     );
     const rawBufBytes = grid.current.byteLength;
     console.log(

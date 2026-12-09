@@ -816,4 +816,141 @@ describe('frame hooks', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('specializes steady-state csResolve pipelines asynchronously for motion/scale while keeping fallback safe', async () => {
+    expect(RESOLVE_COMPUTE_WGSL).toContain('override R_USE_SPEC: bool = false;');
+    expect(RESOLVE_COMPUTE_WGSL).toContain('override R_NEED_RESET: bool = false;');
+    expect(RESOLVE_COMPUTE_WGSL).toContain('override R_SCALE_ONE: bool = false;');
+    expect(RESOLVE_COMPUTE_WGSL).toContain('if (params.mode.y <= 0.5)');
+    const motionIdx = RESOLVE_COMPUTE_WGSL.indexOf('textureLoad(motionTex');
+    const workIdx = RESOLVE_COMPUTE_WGSL.indexOf('let centre = toWorkFast(');
+    expect(motionIdx).toBeGreaterThan(-1);
+    expect(workIdx).toBeGreaterThan(motionIdx);
+
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
+    vi.stubGlobal('GPUBufferUsage', { UNIFORM: 64, COPY_DST: 8 });
+    vi.stubGlobal('GPUTextureUsage', { TEXTURE_BINDING: 4, COPY_DST: 2, STORAGE_BINDING: 8 });
+    try {
+      const modules: Array<{ label: string; code: string }> = [];
+      const asyncDescs: Array<{
+        constants?: Record<string, number>;
+        moduleLabel: string;
+        resolve: (p: GPUComputePipeline) => void;
+      }> = [];
+      const dispatched: unknown[] = [];
+
+      const device = {
+        createBindGroupLayout: () => ({}),
+        createShaderModule: (d: GPUShaderModuleDescriptor) => {
+          const mod = { label: d.label ?? '', code: d.code };
+          modules.push(mod);
+          return mod;
+        },
+        createPipelineLayout: () => ({}),
+        createRenderPipelineAsync: (d: GPURenderPipelineDescriptor) =>
+          Promise.resolve({ kind: 'render', label: d.label }),
+        createComputePipelineAsync: (d: GPUComputePipelineDescriptor) => {
+          const mod = d.compute.module as unknown as { label: string };
+          if (!d.compute.constants) {
+            return Promise.resolve({ kind: 'base', entry: d.compute.entryPoint, label: d.label });
+          }
+          return new Promise<GPUComputePipeline>((resolve) => {
+            asyncDescs.push({
+              constants: d.compute.constants as Record<string, number>,
+              moduleLabel: mod.label,
+              resolve,
+            });
+          });
+        },
+        createSampler: () => ({}),
+        createBuffer: () => ({ destroy: vi.fn() }),
+        createTexture: () => ({ createView: () => ({}), destroy: vi.fn() }),
+        createBindGroup: () => ({}),
+        queue: { writeTexture: vi.fn(), writeBuffer: vi.fn() },
+      } as unknown as GPUDevice;
+
+      const pass = new ResolvePass();
+      await pass.init(device, {} as RingSpec);
+      expect(modules.filter((m) => m.label === 'resolve compute')).toHaveLength(1);
+
+      const histTex = { usage: 8 | 4, createView: () => ({}) } as unknown as GPUTexture;
+      const run = (inW: number, outW: number, hasMotion: boolean) => {
+        pass.encode({
+          device,
+          encoder: {
+            beginComputePass: () => ({
+              setPipeline: (p: unknown) => dispatched.push(p),
+              setBindGroup: vi.fn(),
+              dispatchWorkgroups: vi.fn(),
+              end: vi.fn(),
+            }),
+            beginRenderPass: vi.fn(),
+          },
+          colorView: {},
+          depthView: {},
+          frameUniforms: {},
+          quality: 'hero',
+          width: inW,
+          height: 360,
+          targets: {
+            historyWrite: {},
+            historyWriteTexture: histTex,
+            views: hasMotion ? { history: {}, motion: {} } : { history: {} },
+            internalWidth: inW,
+            internalHeight: 360,
+            outputWidth: outW,
+            outputHeight: 360,
+          },
+        } as unknown as FrameContext);
+      };
+
+      // Frame 0 resets: keeps fallback and does not specialize a one-shot reset pipeline.
+      run(640, 640, false);
+      expect(asyncDescs).toHaveLength(0);
+
+      // Frame 1 steady state (no motion, 1:1 scale): kicks off async specialization.
+      run(640, 640, false);
+      expect(asyncDescs).toHaveLength(1);
+      expect(asyncDescs[0]?.constants).toEqual({
+        R_USE_SPEC: 1,
+        R_NEED_RESET: 0,
+        R_SCALE_ONE: 1,
+      });
+      expect(asyncDescs[0]?.moduleLabel).toBe('resolve compute');
+
+      // Frame 2 while pending does not duplicate compiles; resolves & switches cleanly on frame 3.
+      run(640, 640, false);
+      expect(asyncDescs).toHaveLength(1);
+      const specNoMotion = {
+        kind: 'spec-no-motion',
+        label: 'resolve csResolve',
+      } as unknown as GPUComputePipeline;
+      asyncDescs[0]?.resolve(specNoMotion);
+      await Promise.resolve();
+      run(640, 640, false);
+      expect(dispatched.at(-1)).toBe(specNoMotion);
+
+      // With motion target + upscaling: compiles resolve-compute-motion module once with R_SCALE_ONE = 0.
+      run(480, 640, true);
+      expect(asyncDescs).toHaveLength(2);
+      expect(asyncDescs[1]?.moduleLabel).toBe('resolve compute motion');
+      expect(asyncDescs[1]?.constants).toEqual({
+        R_USE_SPEC: 1,
+        R_NEED_RESET: 0,
+        R_SCALE_ONE: 0,
+      });
+      const motionMod = modules.find((m) => m.label === 'resolve compute motion');
+      const csBody = motionMod?.code.slice(motionMod.code.indexOf('fn csResolve')) ?? '';
+      expect(csBody).toContain('if (true)');
+      expect(csBody).not.toContain('if (params.mode.y <= 0.5)');
+
+      // Destroying invalidates in-flight compiles so stale promises do not populate #csSpecs.
+      pass.destroy();
+      const staleMotion = { kind: 'stale' } as unknown as GPUComputePipeline;
+      asyncDescs[1]?.resolve(staleMotion);
+      await Promise.resolve();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

@@ -25,6 +25,12 @@ export interface WeatherRenderSample {
 
 export const WEATHER_PORT_FLAG = '__arcwardWeatherPort';
 
+/** WCAG 2.2 SC 2.3.1 bounded peak HDR flash matching `WeatherPass` (`LIGHTNING_MAX_INTENSITY`). */
+export const LIGHTNING_FLASH_MAX_INTENSITY = 0.18;
+
+/** Minimum interval between manual sky flashes (`<= 0.83 Hz << 3 Hz` WCAG flash threshold). */
+export const LIGHTNING_FLASH_MIN_GAP_MS = 1_200;
+
 const VALID_PRECIP_KINDS: Readonly<Record<PrecipKind, true>> = {
   none: true,
   rain: true,
@@ -44,16 +50,23 @@ export type WeatherPortPayload =
       readonly sample: WeatherRenderSample;
     }
   | {
+      readonly type: 'triggerFlash';
+      readonly ringKey: RingKey;
+      readonly intensity: number;
+    }
+  | {
       readonly type: 'clear';
       readonly ringKey?: RingKey;
     };
 
 export interface WeatherPassTaker {
   setWeatherSample(sample: WeatherRenderSample | null): void;
+  setDebugOverride?: (override: { readonly lightningFlash?: number } | null) => void;
 }
 
 export interface WeatherRenderSender {
   send(ringKey: RingKey, sample: WeatherRenderSample): void;
+  triggerFlash?(ringKey: RingKey, intensity?: number): void;
   clear(ringKey?: RingKey): void;
   close(): void;
 }
@@ -132,6 +145,11 @@ export function createWeatherRenderSender(port: MessagePort): WeatherRenderSende
       if (!clean) return;
       post({ type: 'setWeatherSample', ringKey: rk, sample: clean });
     },
+    triggerFlash(rk: RingKey, intensity = 0.85): void {
+      if (typeof rk !== 'string' || rk.length === 0) return;
+      const cleanIntensity = clampFinite(intensity, 0.2, 1, 0.85);
+      post({ type: 'triggerFlash', ringKey: rk, intensity: cleanIntensity });
+    },
     clear(rk?: RingKey): void {
       if (rk !== undefined && typeof rk !== 'string') return;
       post(rk !== undefined ? { type: 'clear', ringKey: rk } : { type: 'clear' });
@@ -164,6 +182,9 @@ export function attachWeatherRenderBridge(
     readonly sample: WeatherRenderSample;
   } | null = null;
   let takers: WeatherPassTaker[] = [];
+  let flashTimers: Array<ReturnType<typeof setTimeout>> = [];
+  let activeFlash = false;
+  let lastFlashWallMs = Number.NEGATIVE_INFINITY;
 
   const pushToTakers = (sample: WeatherRenderSample | null): void => {
     for (let i = 0; i < takers.length; i++) {
@@ -175,6 +196,60 @@ export function attachWeatherRenderBridge(
         obs.error(err, { kind: 'render.weather.set' });
       }
     }
+  };
+
+  const pushFlashToTakers = (flash: number | null): void => {
+    const override =
+      flash !== null && Number.isFinite(flash) && flash > 0
+        ? { lightningFlash: Math.min(LIGHTNING_FLASH_MAX_INTENSITY, flash) }
+        : null;
+    for (let i = 0; i < takers.length; i++) {
+      const taker = takers[i];
+      if (!taker || typeof taker.setDebugOverride !== 'function') continue;
+      try {
+        taker.setDebugOverride(override);
+      } catch (err) {
+        obs.error(err, { kind: 'render.weather.flash' });
+      }
+    }
+  };
+
+  const clearFlash = (): void => {
+    for (let i = 0; i < flashTimers.length; i++) {
+      clearTimeout(flashTimers[i]);
+    }
+    flashTimers = [];
+    if (activeFlash) {
+      activeFlash = false;
+      pushFlashToTakers(null);
+    }
+  };
+
+  const triggerFlashPulse = (intensity: number): void => {
+    const now = Date.now();
+    if (now - lastFlashWallMs < LIGHTNING_FLASH_MIN_GAP_MS) return;
+    lastFlashWallMs = now;
+
+    clearFlash();
+    const peak = LIGHTNING_FLASH_MAX_INTENSITY * clampFinite(intensity, 0.2, 1, 0.85);
+    activeFlash = true;
+    pushFlashToTakers(peak);
+
+    flashTimers.push(
+      setTimeout(() => {
+        if (activeFlash) pushFlashToTakers(peak * 0.55);
+      }, 90),
+      setTimeout(() => {
+        if (activeFlash) pushFlashToTakers(peak * 0.22);
+      }, 190),
+      setTimeout(() => {
+        flashTimers = [];
+        if (activeFlash) {
+          activeFlash = false;
+          pushFlashToTakers(null);
+        }
+      }, 320),
+    );
   };
 
   const replayActive = (): void => {
@@ -198,7 +273,18 @@ export function attachWeatherRenderBridge(
         latestSample = null;
       }
       if (data.ringKey === undefined || activeRingKey === null || data.ringKey === activeRingKey) {
+        clearFlash();
         pushToTakers(null);
+      }
+      return;
+    }
+    if (
+      data.type === 'triggerFlash' &&
+      typeof data.ringKey === 'string' &&
+      data.ringKey.length > 0
+    ) {
+      if (activeRingKey === null || data.ringKey === activeRingKey) {
+        triggerFlashPulse(clampFinite(data.intensity, 0.2, 1, 0.85));
       }
       return;
     }
@@ -254,6 +340,7 @@ export function attachWeatherRenderBridge(
       const changed = activeRingKey !== nextKey;
       activeRingKey = nextKey;
       if (changed) {
+        clearFlash();
         if (latestSample !== null && nextKey !== null && latestSample.ringKey !== nextKey) {
           latestSample = null;
         }
@@ -262,6 +349,7 @@ export function attachWeatherRenderBridge(
       baseHooks.onRing?.(spec);
     },
     onPasses(passes: readonly RenderPass[], ring: RingSpec) {
+      clearFlash();
       activeRingKey = safeRingKey(ring);
       takers = Array.isArray(passes) ? passes.filter(takesWeatherSample) : [];
       replayActive();

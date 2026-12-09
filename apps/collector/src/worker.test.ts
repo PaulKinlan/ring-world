@@ -437,3 +437,62 @@ describe('Open Graph postcard routes (#175)', () => {
     expect(dollarHtml).toContain('<link rel="canonical" href="');
   });
 });
+
+describe('Phase-1 shared-world async persistence (/_/w/ + /admin/api/world/rollback)', () => {
+  it('stores validated ops in D1, serves region queries, and supports 1-action admin rollback', async () => {
+    const post = await w.fetch('/_/w/amber-hollow/ops', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        rs: 2,
+        ru: -3,
+        kind: 'cairn',
+        action: 'place',
+        entityId: 'cairn-e2e-1',
+        clientOpId: 'op-e2e-1',
+        authorId: 'guest:tavu-mirel',
+        authorKind: 'human',
+        simTimeS: 15,
+        payload: {
+          cairnKind: 'trail',
+          pos: { ts0: 4, s: 12, u: -5, h: 100 },
+          phrase: { direction: 'here', subject: 'overlook', distance: 'near', glyph: 'arch' },
+        },
+      }),
+    });
+    expect(post.status).toBe(201);
+    const created = (await post.json()) as { ok: boolean; op: { seq: number; kind: string } };
+    expect(created.ok).toBe(true);
+    expect(created.op.kind).toBe('cairn');
+
+    const region = await w.fetch('/_/w/amber-hollow/region/2/-3?since=0');
+    expect(region.status).toBe(200);
+    const body = (await region.json()) as {
+      region: { rs: number; ru: number; edgeM: number };
+      ops: { entityId: string }[];
+    };
+    expect(body.region).toEqual({ rs: 2, ru: -3, edgeM: 2048 });
+    expect(body.ops.map((o) => o.entityId)).toEqual(['cairn-e2e-1']);
+
+    const rows = w.query<{ entity_id: string; hidden: number }>(
+      'SELECT entity_id, hidden FROM world_ops WHERE ring_key = ?',
+      'amber-hollow',
+    );
+    expect(rows).toEqual([{ entity_id: 'cairn-e2e-1', hidden: 0 }]);
+
+    const rb = await w.fetch('/admin/api/world/rollback', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ authorId: 'guest:tavu-mirel', ringKey: 'amber-hollow' }),
+    });
+    expect(rb.status).toBe(200);
+    const rbBody = (await rb.json()) as { ok: boolean; hiddenCount: number };
+    expect(rbBody.ok).toBe(true);
+    expect(rbBody.hiddenCount).toBe(1);
+
+    const after = await w.fetch('/_/w/amber-hollow/region/2/-3?since=0');
+    expect(after.status).toBe(200);
+    const afterBody = (await after.json()) as { ops: unknown[] };
+    expect(afterBody.ops).toHaveLength(0);
+  });
+});

@@ -257,7 +257,14 @@ export class StingVoice {
     frames: number,
     params: Readonly<Partial<StingParams>> = this.#params,
   ): void {
-    if (!Number.isFinite(frames) || frames <= 0) return;
+    if (
+      !(outL instanceof Float32Array) ||
+      !(outR instanceof Float32Array) ||
+      !Number.isFinite(frames) ||
+      frames <= 0
+    ) {
+      return;
+    }
     const count = Math.min(Math.floor(frames), outL.length, outR.length);
     if (count <= 0) return;
 

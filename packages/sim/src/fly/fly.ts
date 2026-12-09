@@ -106,3 +106,124 @@ export function flyStep(
   pos.h = nextH;
   wrapPos(pos, circumferenceM);
 }
+
+/** Mutable damped velocity state for smooth drone-like Free-Fly (`?flags=traversal-feel`). */
+export interface FlyDampedVelocity {
+  velS: number;
+  velU: number;
+  velH: number;
+}
+
+/** Zeroes a `FlyDampedVelocity` in place. */
+export function resetFlyDampedVelocity(vel: FlyDampedVelocity): void {
+  vel.velS = 0;
+  vel.velU = 0;
+  vel.velH = 0;
+}
+
+/**
+ * Smoothly damped variant of `flyStep` used when `?flags=traversal-feel` is active.
+ * Approaches the target velocity vector with exponential rate `dampingRatePerS` (tau ~= 118 ms)
+ * so Free-Fly glides cleanly to a stop instead of hard-braking on key release.
+ * Returns the live 3D speed in m/s (for dynamic FOV).
+ */
+export function flyStepSmooth(
+  view: View,
+  fly: FlyState,
+  input: TickInput,
+  circumferenceM: number,
+  dtS: number,
+  vel: FlyDampedVelocity,
+  dampingRatePerS: number,
+): number {
+  if (
+    !Number.isFinite(dtS) ||
+    !(dtS > 0) ||
+    !Number.isFinite(circumferenceM) ||
+    !(circumferenceM > 0) ||
+    !Number.isFinite(view.yaw) ||
+    !Number.isFinite(view.pitch)
+  ) {
+    return 0;
+  }
+  if (!Number.isFinite(vel.velS)) vel.velS = 0;
+  if (!Number.isFinite(vel.velU)) vel.velU = 0;
+  if (!Number.isFinite(vel.velH)) vel.velH = 0;
+
+  const cur = input.cur;
+  let fwd = Number.isFinite(cur.moveY) ? cur.moveY : 0;
+  let side = Number.isFinite(cur.moveX) ? cur.moveX : 0;
+  let up =
+    ((cur.buttons & INPUT_BUTTONS.jump) !== 0 ? 1 : 0) -
+    ((cur.buttons & INPUT_BUTTONS.crouch) !== 0 ? 1 : 0);
+
+  let targetS = 0;
+  let targetU = 0;
+  let targetH = 0;
+  const maxAxis = Math.max(Math.abs(fwd), Math.abs(side), Math.abs(up));
+  if (maxAxis > 0) {
+    if (maxAxis > 1e100) {
+      const invMax = 1 / maxAxis;
+      fwd *= invMax;
+      side *= invMax;
+      up *= invMax;
+    }
+    const run = (cur.buttons & INPUT_BUTTONS.run) !== 0 ? RUN_FACTOR : 1;
+    const cy = Math.cos(view.yaw);
+    const sy = Math.sin(view.yaw);
+    const cp = Math.cos(view.pitch);
+    const sp = Math.sin(view.pitch);
+    const vS = fwd * cp * cy - side * sy;
+    const vU = fwd * cp * sy + side * cy;
+    const vH = fwd * sp + up;
+    const len = Math.hypot(vS, vU, vH);
+    if (Number.isFinite(len) && len > 0) {
+      const speed = (flySpeed(fly) * run) / Math.max(1, len);
+      const tS = vS * speed;
+      const tU = vU * speed;
+      const tH = vH * speed;
+      if (Number.isFinite(tS) && Number.isFinite(tU) && Number.isFinite(tH)) {
+        targetS = tS;
+        targetU = tU;
+        targetH = tH;
+      }
+    }
+  }
+
+  const safeRate = Number.isFinite(dampingRatePerS) && dampingRatePerS > 0 ? dampingRatePerS : 8.5;
+  const alpha = 1 - Math.exp(-safeRate * dtS);
+  vel.velS += (targetS - vel.velS) * alpha;
+  vel.velU += (targetU - vel.velU) * alpha;
+  vel.velH += (targetH - vel.velH) * alpha;
+
+  const speedMps = Math.hypot(vel.velS, vel.velU, vel.velH);
+  const stopEps = Math.max(1e-3, flySpeed(fly) * 1e-4);
+  if (maxAxis === 0 && (!Number.isFinite(speedMps) || speedMps < stopEps)) {
+    vel.velS = 0;
+    vel.velU = 0;
+    vel.velH = 0;
+    return 0;
+  }
+  if (!Number.isFinite(speedMps) || speedMps === 0) {
+    vel.velS = 0;
+    vel.velU = 0;
+    vel.velH = 0;
+    return 0;
+  }
+
+  const dS = vel.velS * dtS;
+  const dU = vel.velU * dtS;
+  const dH = vel.velH * dtS;
+  if (!Number.isFinite(dS) || !Number.isFinite(dU) || !Number.isFinite(dH)) return 0;
+
+  const pos = view.pos;
+  const nextS = pos.s + dS;
+  const nextU = pos.u + dU;
+  const nextH = pos.h + dH;
+  if (!Number.isFinite(nextS) || !Number.isFinite(nextU) || !Number.isFinite(nextH)) return 0;
+  pos.s = nextS;
+  pos.u = nextU;
+  pos.h = nextH;
+  wrapPos(pos, circumferenceM);
+  return speedMps;
+}

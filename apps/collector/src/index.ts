@@ -4,5 +4,5 @@
 // src/worker.ts.
 export type { Env } from './env.ts';
 export { hasOptedOut, securityHeaders, TELEMETRY_COOKIE } from './headers.ts';
-export { DEV_RECENT_ENDPOINT, HEALTH_ENDPOINT, route } from './router.ts';
+export { DEV_RECENT_ENDPOINT, HEALTH_ENDPOINT, route, WORLD_ENDPOINT_PREFIX } from './router.ts';
 export { default as worker } from './worker.ts';
