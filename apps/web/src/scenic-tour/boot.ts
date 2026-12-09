@@ -3,7 +3,7 @@
 // smooth Catmull-Rom spline camera motion, instant player take-over on WASD/drag/tap,
 // discrete reduced-motion viewpoint stepping, strict `/w/` AG3 read-only guard,
 // collision-free `Alt+Shift+U` hotkey, and capture-phase `Escape` close.
-import type { RingPos, RingSpec } from '@arcward/core';
+import type { Ground, RingPos, RingSpec } from '@arcward/core';
 import type { App, AppRingUpdate } from '../app.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import {
@@ -16,7 +16,16 @@ import {
   type ScenicTourPose,
   type ScenicTourSnapshot,
 } from './director.ts';
-import { buildScenicTourRoute, SCENIC_TOUR_HOTKEY_CODE, type ScenicTourRoute } from './routes.ts';
+import {
+  buildScenicTourRoute,
+  buildScenicTourShareUrl,
+  formatScenicLegDistance,
+  SCENIC_ALTITUDE_PROFILE_LABELS,
+  SCENIC_ALTITUDE_PROFILES,
+  SCENIC_TOUR_HOTKEY_CODE,
+  type ScenicAltitudeProfile,
+  type ScenicTourRoute,
+} from './routes.ts';
 
 export const SCENIC_TOUR_STATUS_EVENT = 'arcward:scenic-tour-status';
 export const SCENIC_TOUR_TICK_MS = 60;
@@ -40,10 +49,14 @@ export interface ScenicTourController {
   readonly open: boolean;
   readonly playing: boolean;
   readonly pace: ScenicTourPace;
+  readonly altitudeProfile: ScenicAltitudeProfile;
   readonly isSharedWorld: boolean;
   readonly route: ScenicTourRoute | null;
   setOpen(next: boolean): void;
   setPace(pace: ScenicTourPace): void;
+  setAltitudeProfile(profile: ScenicAltitudeProfile): void;
+  getTourShareUrl(): string | null;
+  copyTourLink(): Promise<boolean>;
   play(): boolean;
   pause(reason?: ScenicTourPauseReason): void;
   togglePlay(): boolean;
@@ -59,12 +72,16 @@ export interface AttachScenicTourOptions {
   readonly doc?: Document;
   readonly win?: Window;
   readonly pathname?: string;
+  readonly baseHref?: string;
   readonly tickMs?: number;
   readonly autoStartLoop?: boolean;
   readonly initialOpen?: boolean;
   readonly reducedMotion?: boolean;
   readonly pace?: ScenicTourPace;
+  readonly altitudeProfile?: ScenicAltitudeProfile;
+  readonly ground?: Ground | null;
   readonly route?: ScenicTourRoute;
+  readonly copyText?: (text: string) => Promise<void> | void;
 }
 
 export function isSharedWorldPath(pathname: string | null | undefined): boolean {
@@ -113,13 +130,7 @@ function readReducedMotion(win: Window | undefined, override?: boolean): boolean
   }
 }
 
-function ensureStyles(doc: Document): void {
-  const count = styleRefCounts.get(doc) ?? 0;
-  styleRefCounts.set(doc, count + 1);
-  if (doc.getElementById(STYLE_ID)) return;
-  const style = doc.createElement('style');
-  style.id = STYLE_ID;
-  style.textContent = `
+export const SCENIC_TOUR_CSS = `
 .aw-st-root {
   position: fixed;
   left: 50%;
@@ -134,8 +145,23 @@ function ensureStyles(doc: Document): void {
   color: #f0f6fc;
   pointer-events: none;
 }
-body:has(.aw-ui .aw-p-audio-captions:not([hidden]):not(:empty)) .aw-st-root {
+body:where(:has(.aw-p-audio-captions:not([hidden]):not(:empty))) .aw-st-root {
   bottom: 106px;
+}
+body:where(:has(.aw-toast.aw-show)) .aw-st-root {
+  bottom: 112px;
+}
+body:where(:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) .aw-st-root {
+  bottom: 120px;
+}
+body:where(:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden]))) .aw-st-root {
+  bottom: 156px;
+}
+body:where(:has(.aw-toast.aw-show):has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) .aw-st-root {
+  bottom: 168px;
+}
+body:where(:has(.aw-toast.aw-show):has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden]))) .aw-st-root {
+  bottom: 204px;
 }
 body:has(.aw-ui.aw-clean) .aw-st-root {
   display: none;
@@ -152,13 +178,21 @@ body:has(.aw-ui.aw-clean) .aw-st-root {
 .aw-st-bar {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   padding: 6px 10px;
   max-width: calc(100vw - 24px);
 }
+@media (max-width: 980px) {
+  .aw-st-bar {
+    flex-wrap: wrap;
+    justify-content: center;
+    border-radius: 18px;
+  }
+}
 .aw-st-bar[hidden],
 .aw-st-pill[hidden],
-.aw-st-sub[hidden] {
+.aw-st-sub[hidden],
+.aw-st-copy-status[hidden] {
   display: none;
 }
 .aw-st-pill {
@@ -189,10 +223,19 @@ body:has(.aw-ui.aw-clean) .aw-st-root {
   border-color: #7ee7ff;
   color: #ffffff;
 }
+.aw-st-copy-btn {
+  background: #075985;
+  border-color: rgba(126, 231, 255, 0.65);
+  color: #f8fafc;
+}
 .aw-st-btn:hover,
 .aw-st-pill:hover {
   background: rgba(28, 46, 78, 0.96);
   border-color: rgba(126, 200, 255, 0.78);
+}
+.aw-st-copy-btn:hover {
+  background: #0369a1;
+  border-color: #7ee7ff;
 }
 .aw-st-btn:focus-visible,
 .aw-st-pill:focus-visible {
@@ -210,7 +253,7 @@ body:has(.aw-ui.aw-clean) .aw-st-root {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: 240px;
+  max-width: 220px;
   font-variant-numeric: tabular-nums;
 }
 .aw-st-sub {
@@ -223,20 +266,31 @@ body:has(.aw-ui.aw-clean) .aw-st-root {
   color: #cde0f5;
   font-size: 11px;
   text-align: center;
-  max-width: min(460px, calc(100vw - 28px));
+  max-width: min(560px, calc(100vw - 28px));
+  font-variant-numeric: tabular-nums;
 }
-.aw-st-pace {
+.aw-st-copy-status {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.aw-st-pace,
+.aw-st-alt {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
+  gap: 2px;
   padding: 2px;
   border-radius: 999px;
   border: 1px solid rgba(140, 185, 240, 0.28);
   background: rgba(8, 14, 24, 0.72);
 }
-.aw-st-pace-btn {
+.aw-st-pace-btn,
+.aw-st-alt-btn {
   min-height: 26px;
-  padding: 2px 8px;
+  padding: 2px 7px;
   border-radius: 999px;
   border: 1px solid transparent;
   background: transparent;
@@ -246,23 +300,27 @@ body:has(.aw-ui.aw-clean) .aw-st-root {
   cursor: pointer;
   white-space: nowrap;
 }
-.aw-st-pace-btn:hover {
+.aw-st-pace-btn:hover,
+.aw-st-alt-btn:hover {
   background: rgba(28, 46, 78, 0.9);
   color: #ffffff;
 }
-.aw-st-pace-btn[aria-pressed="true"] {
-  background: rgba(14, 116, 144, 0.88);
+.aw-st-pace-btn[aria-pressed="true"],
+.aw-st-alt-btn[aria-pressed="true"] {
+  background: #075985;
   border-color: #7ee7ff;
-  color: #ffffff;
+  color: #f8fafc;
 }
-.aw-st-pace-btn:focus-visible {
+.aw-st-pace-btn:focus-visible,
+.aw-st-alt-btn:focus-visible {
   outline: 2px solid #7ee7ff;
   outline-offset: 2px;
 }
 @media (prefers-reduced-motion: reduce) {
   .aw-st-btn,
   .aw-st-pill,
-  .aw-st-pace-btn {
+  .aw-st-pace-btn,
+  .aw-st-alt-btn {
     transition: none;
   }
 }
@@ -272,19 +330,30 @@ body:has(.aw-ui.aw-clean) .aw-st-root {
   .aw-st-btn,
   .aw-st-pace,
   .aw-st-pace-btn,
+  .aw-st-alt,
+  .aw-st-alt-btn,
   .aw-st-sub {
     border: 1px solid CanvasText;
     background: Canvas;
     color: CanvasText;
   }
   .aw-st-btn[aria-pressed="true"],
-  .aw-st-pace-btn[aria-pressed="true"] {
+  .aw-st-pace-btn[aria-pressed="true"],
+  .aw-st-alt-btn[aria-pressed="true"] {
     background: Highlight;
     color: HighlightText;
     border-color: Highlight;
   }
 }
 `;
+
+function ensureStyles(doc: Document): void {
+  const count = styleRefCounts.get(doc) ?? 0;
+  styleRefCounts.set(doc, count + 1);
+  if (doc.getElementById(STYLE_ID)) return;
+  const style = doc.createElement('style');
+  style.id = STYLE_ID;
+  style.textContent = SCENIC_TOUR_CSS;
   (doc.head ?? doc.documentElement ?? doc.body)?.appendChild(style);
 }
 
@@ -319,11 +388,21 @@ export function attachScenicTour(
     opts.pathname ?? (typeof win?.location?.pathname === 'string' ? win.location.pathname : '/r/');
   let sharedWorld = isSharedWorldPath(initialPathname);
   let activeSpec: RingSpec | undefined = app.spec;
+  let tourOrigin: RingPos = readPlayerPos(app);
+  let altitudeProfile: ScenicAltitudeProfile =
+    opts.altitudeProfile ?? opts.route?.altitudeProfile ?? 'vista-cruise';
   let route: ScenicTourRoute | null =
-    opts.route ?? (activeSpec ? buildScenicTourRoute(activeSpec, readPlayerPos(app)) : null);
+    opts.route ??
+    (activeSpec
+      ? buildScenicTourRoute(activeSpec, tourOrigin, {
+          ground: opts.ground,
+          altitudeProfile,
+        })
+      : null);
   let open = opts.initialOpen ?? true;
   let flyModeSent = false;
   let stopped = false;
+  let copyResetTimer: ReturnType<typeof setTimeout> | null = null;
 
   const director: ScenicTourDirector | null =
     route && activeSpec
@@ -362,9 +441,12 @@ export function attachScenicTour(
           open,
           playing: snap?.playing ?? false,
           pace: snap?.pace ?? 'scenic',
+          altitudeProfile,
           stopIndex: snap?.stopIndex ?? 0,
           stopCount: snap?.stopCount ?? 0,
           label: snap?.currentStop.label ?? '',
+          legDistanceM: snap?.legDistanceM ?? 0,
+          legEtaS: snap?.legEtaS ?? 0,
           title: route?.title ?? '',
           generatorId: route?.generatorId ?? '',
           sharedWorld,
@@ -379,10 +461,13 @@ export function attachScenicTour(
   let prevBtn: HTMLButtonElement | null = null;
   let playBtn: HTMLButtonElement | null = null;
   let nextBtn: HTMLButtonElement | null = null;
+  let copyBtn: HTMLButtonElement | null = null;
   let closeBtn: HTMLButtonElement | null = null;
   let labelEl: HTMLSpanElement | null = null;
   let subEl: HTMLParagraphElement | null = null;
+  let copyStatusEl: HTMLSpanElement | null = null;
   const paceButtons = new Map<ScenicTourPace, HTMLButtonElement>();
+  const altButtons = new Map<ScenicAltitudeProfile, HTMLButtonElement>();
 
   function isInsideTourUi(target: EventTarget | null): boolean {
     if (!root || !target || typeof target !== 'object') return false;
@@ -405,6 +490,7 @@ export function attachScenicTour(
 
     if (prevBtn) prevBtn.disabled = !snap;
     if (nextBtn) nextBtn.disabled = !snap;
+    if (copyBtn) copyBtn.disabled = !snap || !activeSpec;
     if (playBtn) {
       const canPlay = Boolean(snap && !sharedWorld && app.sim);
       playBtn.disabled = !canPlay;
@@ -425,18 +511,23 @@ export function attachScenicTour(
     for (const [paceId, btn] of paceButtons) {
       btn.setAttribute('aria-pressed', paceId === activePace ? 'true' : 'false');
     }
+    for (const [profileId, btn] of altButtons) {
+      btn.setAttribute('aria-pressed', profileId === altitudeProfile ? 'true' : 'false');
+    }
     if (subEl) {
       subEl.hidden = !open || !snap;
       if (snap) {
         const paceLabel = SCENIC_TOUR_PACE_LABELS[snap.pace];
+        const altLabel = SCENIC_ALTITUDE_PROFILE_LABELS[altitudeProfile];
+        const legText = `Next ${formatScenicLegDistance(snap.legDistanceM)} · ETA ${snap.legEtaS}s`;
         if (sharedWorld) {
-          subEl.textContent = `${snap.currentStop.subtitle} · Read-only preview on /w/ shared world (AG3)`;
+          subEl.textContent = `${snap.currentStop.subtitle} · ${legText} · Read-only preview on /w/ shared world (AG3)`;
         } else if (snap.pauseReason === 'player-takeover') {
-          subEl.textContent = `${snap.currentStop.subtitle} · Paused for manual control`;
+          subEl.textContent = `${snap.currentStop.subtitle} · ${legText} · Paused for manual control`;
         } else if (snap.reducedMotion && snap.playing) {
-          subEl.textContent = `${snap.currentStop.subtitle} · ${paceLabel} pace · Reduced-motion calm viewpoint mode`;
+          subEl.textContent = `${snap.currentStop.subtitle} · ${altLabel} · ${paceLabel} pace · ${legText} · Reduced-motion calm viewpoint mode`;
         } else {
-          subEl.textContent = `${snap.currentStop.subtitle} · ${paceLabel} pace`;
+          subEl.textContent = `${snap.currentStop.subtitle} · ${altLabel} · ${paceLabel} pace · ${legText}`;
         }
       }
     }
@@ -471,6 +562,19 @@ export function attachScenicTour(
     nextBtn.setAttribute('aria-label', 'Next scenic stop');
     nextBtn.addEventListener('click', () => controller.next());
 
+    const altGroup = doc.createElement('div');
+    altGroup.className = 'aw-st-alt';
+    altGroup.setAttribute('role', 'group');
+    altGroup.setAttribute('aria-label', 'Tour altitude profile');
+    for (const profileId of SCENIC_ALTITUDE_PROFILES) {
+      const aBtn = createButton(doc, SCENIC_ALTITUDE_PROFILE_LABELS[profileId], 'aw-st-alt-btn');
+      aBtn.dataset.altProfile = profileId;
+      aBtn.setAttribute('aria-pressed', profileId === altitudeProfile ? 'true' : 'false');
+      aBtn.addEventListener('click', () => controller.setAltitudeProfile(profileId));
+      altButtons.set(profileId, aBtn);
+      altGroup.appendChild(aBtn);
+    }
+
     const paceGroup = doc.createElement('div');
     paceGroup.className = 'aw-st-pace';
     paceGroup.setAttribute('role', 'group');
@@ -484,16 +588,29 @@ export function attachScenicTour(
       paceGroup.appendChild(pBtn);
     }
 
+    copyBtn = createButton(doc, 'Copy Link', 'aw-st-btn aw-st-copy-btn');
+    copyBtn.dataset.action = 'copy-tour-link';
+    copyBtn.setAttribute('aria-label', 'Copy shareable Scenic Tour link');
+    copyBtn.addEventListener('click', () => {
+      void controller.copyTourLink();
+    });
+
+    copyStatusEl = doc.createElement('span');
+    copyStatusEl.className = 'aw-st-copy-status';
+    copyStatusEl.dataset.stCopyStatus = 'true';
+    copyStatusEl.setAttribute('role', 'status');
+    copyStatusEl.setAttribute('aria-live', 'polite');
+
     closeBtn = createButton(doc, 'Hide', 'aw-st-btn');
     closeBtn.setAttribute('aria-label', 'Hide Scenic Tour bar');
     closeBtn.addEventListener('click', () => controller.setOpen(false));
 
-    bar.append(prevBtn, playBtn, labelEl, nextBtn, paceGroup, closeBtn);
+    bar.append(prevBtn, playBtn, labelEl, nextBtn, altGroup, paceGroup, copyBtn, closeBtn);
 
     pill = createButton(doc, 'Scenic Tour · Alt+Shift+U', 'aw-st-pill');
     pill.addEventListener('click', () => controller.setOpen(true));
 
-    root.append(subEl, bar, pill);
+    root.append(subEl, bar, pill, copyStatusEl);
     doc.body.appendChild(root);
   }
 
@@ -501,6 +618,7 @@ export function attachScenicTour(
   const onKeyDown = (e: KeyboardEvent): void => {
     if (stopped) return;
     if (e.key === 'Escape' && open) {
+      if (e.defaultPrevented || e.repeat || e.isComposing) return;
       if (isEditableKeyTarget(e.target) || (doc && hasOpenModalDialog(doc))) return;
       e.preventDefault();
       e.stopPropagation();
@@ -548,15 +666,56 @@ export function attachScenicTour(
   const unsubRing = app.onRingChange?.((next: AppRingUpdate) => {
     if (stopped) return;
     activeSpec = next.spec;
+    tourOrigin = next.spawn;
     flyModeSent = false;
     sharedWorld = isSharedWorldPath(
       typeof win?.location?.pathname === 'string' ? win.location.pathname : initialPathname,
     );
-    route = buildScenicTourRoute(next.spec, next.spawn);
+    route = buildScenicTourRoute(next.spec, next.spawn, {
+      ground: opts.ground,
+      altitudeProfile,
+    });
     director?.setRoute(route, next.spec);
     renderHud();
     dispatchStatus();
   });
+
+  async function writeClipboardText(text: string): Promise<boolean> {
+    if (typeof opts.copyText === 'function') {
+      try {
+        await opts.copyText(text);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    const nav = win?.navigator ?? (typeof navigator !== 'undefined' ? navigator : undefined);
+    if (nav?.clipboard && typeof nav.clipboard.writeText === 'function') {
+      try {
+        await nav.clipboard.writeText(text);
+        return true;
+      } catch {
+        // Fall through to execCommand fallback below.
+      }
+    }
+    if (doc?.body && typeof doc.execCommand === 'function') {
+      const ta = doc.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      doc.body.appendChild(ta);
+      try {
+        ta.select();
+        return Boolean(doc.execCommand('copy'));
+      } catch {
+        return false;
+      } finally {
+        ta.remove();
+      }
+    }
+    return false;
+  }
 
   const timerId =
     autoStartLoop && win
@@ -575,6 +734,9 @@ export function attachScenicTour(
     },
     get pace(): ScenicTourPace {
       return director?.snapshot().pace ?? 'scenic';
+    },
+    get altitudeProfile(): ScenicAltitudeProfile {
+      return altitudeProfile;
     },
     get isSharedWorld(): boolean {
       return sharedWorld;
@@ -600,6 +762,71 @@ export function attachScenicTour(
       director.setPace(nextPace);
       renderHud();
       dispatchStatus();
+    },
+
+    setAltitudeProfile(nextProfile: ScenicAltitudeProfile): void {
+      if (stopped) return;
+      if (
+        nextProfile !== 'ridge-skim' &&
+        nextProfile !== 'vista-cruise' &&
+        nextProfile !== 'high-panorama'
+      ) {
+        return;
+      }
+      altitudeProfile = nextProfile;
+      if (activeSpec) {
+        route = buildScenicTourRoute(activeSpec, tourOrigin, {
+          ground: opts.ground,
+          altitudeProfile,
+        });
+        director?.setRoute(route, activeSpec, { preserveProgress: true });
+        if (director?.snapshot().playing) {
+          applyPose(director.snapshot().pose);
+        }
+      }
+      renderHud();
+      dispatchStatus();
+    },
+
+    getTourShareUrl(): string | null {
+      const snap = director?.snapshot();
+      if (!snap || !activeSpec) return null;
+      return buildScenicTourShareUrl(activeSpec, snap.currentStop, {
+        baseHref:
+          opts.baseHref ??
+          (typeof win?.location?.href === 'string' && win.location.href.startsWith('http')
+            ? win.location.href
+            : undefined),
+        pathname:
+          typeof win?.location?.pathname === 'string' && win.location.pathname.startsWith('/')
+            ? win.location.pathname
+            : initialPathname,
+        stopIndex: snap.stopIndex,
+        pace: snap.pace,
+        altitudeProfile,
+      });
+    },
+
+    async copyTourLink(): Promise<boolean> {
+      if (stopped) return false;
+      const url = controller.getTourShareUrl();
+      if (!url) return false;
+      const ok = await writeClipboardText(url);
+      if (stopped) return false;
+      if (copyStatusEl) {
+        copyStatusEl.textContent = ok
+          ? `Copied Scenic Tour link for Stop ${(director?.snapshot().stopIndex ?? 0) + 1}`
+          : 'Could not copy Scenic Tour link';
+      }
+      if (copyBtn) {
+        copyBtn.textContent = ok ? 'Copied' : 'Copy Failed';
+        if (copyResetTimer !== null) clearTimeout(copyResetTimer);
+        copyResetTimer = setTimeout(() => {
+          copyResetTimer = null;
+          if (!stopped && copyBtn) copyBtn.textContent = 'Copy Link';
+        }, 1800);
+      }
+      return ok;
     },
 
     play(): boolean {
@@ -680,6 +907,10 @@ export function attachScenicTour(
       if (stopped) return;
       stopped = true;
       director?.pause('closed');
+      if (copyResetTimer !== null) {
+        clearTimeout(copyResetTimer);
+        copyResetTimer = null;
+      }
       if (timerId !== null && win) {
         win.clearInterval(timerId);
       }
@@ -690,6 +921,7 @@ export function attachScenicTour(
       mql?.removeEventListener?.('change', onMotionChange);
       unsubRing?.();
       paceButtons.clear();
+      altButtons.clear();
       root?.remove();
       root = null;
       if (doc) releaseStyles(doc);

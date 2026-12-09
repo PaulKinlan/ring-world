@@ -8,6 +8,7 @@ import {
   type WorldAddress,
 } from '@arcward/core';
 import { cylinderPresets, ringSpecFromSeed } from '@arcward/ringspec';
+import { listWorldGenerators } from '@arcward/worldgen';
 import { describe, expect, it, vi } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
 import scenicTourFlag, { SCENIC_TOUR_FLAG } from '../flags/scenic-tour.ts';
@@ -15,6 +16,7 @@ import {
   attachScenicTour,
   isPlayerTakeoverKey,
   isSharedWorldPath,
+  SCENIC_TOUR_CSS,
   shouldToggleScenicTourKey,
 } from './boot.ts';
 import {
@@ -25,8 +27,14 @@ import {
 } from './director.ts';
 import {
   buildScenicTourRoute,
+  buildScenicTourShareUrl,
+  CYLINDER_MAX_H_FRAC,
   classifyScenicWorldKind,
+  computeScenicLegMetrics,
+  formatScenicLegDistance,
   getScenicGeneratorProfile,
+  SCENIC_ALTITUDE_PROFILE_SCALES,
+  SCENIC_ALTITUDE_PROFILES,
   SCENIC_TOUR_CURATED_GENERATORS,
   SCENIC_TOUR_HOTKEY_CODE,
 } from './routes.ts';
@@ -426,6 +434,124 @@ describe('scenic-tour hotkey guards, AG3 /w/ lock, ring hot-swap & lazy flag', (
     ctrl.setPace('brisk');
     expect(ctrl.pace).toBe('brisk');
     expect(ctrl.snapshot()?.pace).toBe('brisk');
+    ctrl.stop();
+  });
+
+  it('Scenic Tour v4 covers all 18 live @arcward/worldgen generators, strict Option B land-strip stops & 0.85*R cap, 3 altitude profiles, leg ETA & Copy Tour Link', async () => {
+    // 1. Every live built-in generator in @arcward/worldgen (18+) has a curated Scenic Tour v4 itinerary.
+    const liveIds = listWorldGenerators().map((g) => g.id);
+    expect(liveIds.length).toBeGreaterThanOrEqual(18);
+    expect(SCENIC_TOUR_CURATED_GENERATORS.length).toBeGreaterThanOrEqual(18);
+    const baseOpen = makeOpenRing(4040);
+    for (const id of liveIds) {
+      expect(SCENIC_TOUR_CURATED_GENERATORS).toContain(id);
+      const profile = getScenicGeneratorProfile(id);
+      expect(profile.generatorId).toBe(id);
+      expect(profile.stops).toHaveLength(5);
+      const route = buildScenicTourRoute({ ...baseOpen, generator: id }, ORIGIN, {
+        ground: FLAT_GROUND,
+      });
+      expect(route.stops).toHaveLength(5);
+      expect(route.generatorId).toBe(id);
+    }
+
+    // Spot-check the 5 newly curated v4 generators.
+    expect(getScenicGeneratorProfile('fist-of-god-v1').title).toContain('Fist-of-God');
+    expect(getScenicGeneratorProfile('mesa-buttes-v1').title).toContain('Mesas');
+    expect(getScenicGeneratorProfile('basalt-columns-v1').title).toContain('Basalt Columns');
+    expect(getScenicGeneratorProfile('salt-flats-v1').title).toContain('Salt Flats');
+    expect(getScenicGeneratorProfile('cloud-forest-v1').title).toContain('Cloud Forest');
+
+    // 2. Every single O'Neill Option B stop (1..5) stays on a solid Land Strip (phase in (0, 0.5))
+    // and strictly <= 0.85 * R across both even (6) and odd (3) band counts & all 3 altitude profiles.
+    expect(CYLINDER_MAX_H_FRAC).toBe(0.85);
+    const cylBase = ringSpecFromSeed(303n, 'small', cylinderPresets.islandThreeBanded).spec;
+    for (const bands of [3, 6]) {
+      for (const altProfile of SCENIC_ALTITUDE_PROFILES) {
+        const cylSpec: RingSpec = { ...cylBase, bands };
+        const cylRoute = buildScenicTourRoute(cylSpec, ORIGIN, {
+          ground: FLAT_GROUND,
+          altitudeProfile: altProfile,
+        });
+        expect(cylRoute.altitudeProfile).toBe(altProfile);
+        for (const stop of cylRoute.stops) {
+          expect(stop.pos.h).toBeLessThanOrEqual(cylSpec.radiusM * 0.85 + 1e-6);
+          const absS = stop.pos.ts0 * 64 + stop.pos.s;
+          const bandPhase = ((((absS / cylSpec.circumferenceM) * 3) % 1) + 1) % 1;
+          expect(bandPhase).toBeGreaterThan(0.05);
+          expect(bandPhase).toBeLessThan(0.49);
+        }
+      }
+    }
+
+    // 3. Altitude profiles (Ridge Skim < Vista Cruise < High Panorama) scale open-ring stop AGL cleanly.
+    expect(SCENIC_ALTITUDE_PROFILES).toEqual(['ridge-skim', 'vista-cruise', 'high-panorama']);
+    expect(SCENIC_ALTITUDE_PROFILE_SCALES['ridge-skim']).toBeLessThan(
+      SCENIC_ALTITUDE_PROFILE_SCALES['vista-cruise'],
+    );
+    expect(SCENIC_ALTITUDE_PROFILE_SCALES['high-panorama']).toBeGreaterThan(
+      SCENIC_ALTITUDE_PROFILE_SCALES['vista-cruise'],
+    );
+    const lowRoute = buildScenicTourRoute(baseOpen, ORIGIN, {
+      ground: FLAT_GROUND,
+      altitudeProfile: 'ridge-skim',
+    });
+    const midRoute = buildScenicTourRoute(baseOpen, ORIGIN, {
+      ground: FLAT_GROUND,
+      altitudeProfile: 'vista-cruise',
+    });
+    const highRoute = buildScenicTourRoute(baseOpen, ORIGIN, {
+      ground: FLAT_GROUND,
+      altitudeProfile: 'high-panorama',
+    });
+    expect(lowRoute.stops[4]?.pos.h ?? 0).toBeLessThan(midRoute.stops[4]?.pos.h ?? 0);
+    expect(highRoute.stops[4]?.pos.h ?? 0).toBeGreaterThan(midRoute.stops[4]?.pos.h ?? 0);
+
+    // 4. Leg distance & ETA metrics + shareable Tour URL + controller setAltitudeProfile / copyTourLink.
+    const [firstStop, secondStop] = midRoute.stops;
+    if (!firstStop || !secondStop) throw new Error('expected at least 2 tour stops');
+    const metrics = computeScenicLegMetrics(firstStop, secondStop, baseOpen.circumferenceM, 1.0);
+    expect(metrics.distanceM).toBeGreaterThan(100);
+    expect(metrics.etaS).toBeGreaterThanOrEqual(1);
+    expect(formatScenicLegDistance(420)).toBe('420 m');
+    expect(formatScenicLegDistance(1_460)).toBe('1.5 km');
+
+    const copied: string[] = [];
+    const solo = makeFakeApp({ ...baseOpen, generator: 'cloud-forest-v1' });
+    const ctrl = attachScenicTour(solo.app, {
+      pathname: '/r/tepui-tour',
+      baseHref: 'https://arcward.app/r/tepui-tour?flags=scenic-tour',
+      autoStartLoop: false,
+      ground: FLAT_GROUND,
+      copyText: (text) => {
+        copied.push(text);
+      },
+    });
+    ctrl.goTo(2);
+    ctrl.setAltitudeProfile('high-panorama');
+    expect(ctrl.altitudeProfile).toBe('high-panorama');
+    expect(ctrl.snapshot()?.stopIndex).toBe(2);
+    expect(ctrl.snapshot()?.legDistanceM ?? 0).toBeGreaterThan(0);
+    expect(ctrl.snapshot()?.legEtaS ?? 0).toBeGreaterThanOrEqual(1);
+
+    const shareUrl = ctrl.getTourShareUrl();
+    expect(shareUrl).not.toBeNull();
+    expect(shareUrl).toContain('flags=scenic-tour');
+    expect(shareUrl).toContain('generator=cloud-forest-v1');
+    expect(shareUrl).toContain('tourStop=3');
+    expect(shareUrl).toContain('tourAlt=high-panorama');
+    expect(await ctrl.copyTourLink()).toBe(true);
+    expect(copied).toEqual([shareUrl]);
+
+    const directUrl = buildScenicTourShareUrl(baseOpen, firstStop, {
+      baseHref: 'https://arcward.app/r/demo?flags=craft',
+      pace: 'calm',
+    });
+    expect(directUrl).toContain('flags=craft%2Cscenic-tour');
+    expect(directUrl).toContain('tourPace=calm');
+
+    // #5106 CSS hygiene: zero !important declarations.
+    expect(SCENIC_TOUR_CSS).not.toContain('!important');
     ctrl.stop();
   });
 });
