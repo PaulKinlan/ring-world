@@ -32,10 +32,16 @@ import {
 
 const INV_CHUNK_VOXELS = 1 / VOLUME_CHUNK_VOXELS; // 2^-4, exact
 const CHUNK_COL_COUNT = VOLUME_CHUNK_VOXELS * VOLUME_CHUNK_VOXELS; // 256
+const MAX_BRUSH_RADIUS_M = 64;
+const MAX_BRUSH_COORD_M = 1_000_000_000;
+const INT32_MIN = -0x8000_0000;
+const INT32_MAX = 0x7fff_ffff;
 const EMPTY_EDIT: VolumeEditResult = { touched: [], hitFoundation: false, clampedVoxels: 0 };
 
 function isBrushValid(op: VolumeBrushOp): boolean {
+  if (!op || typeof op !== 'object') return false;
   const c = op.centre;
+  if (!c || typeof c !== 'object') return false;
   if (
     !Number.isFinite(c.ts0) ||
     !Number.isFinite(c.s) ||
@@ -44,13 +50,23 @@ function isBrushValid(op: VolumeBrushOp): boolean {
   ) {
     return false;
   }
-  if (!Number.isFinite(op.radiusM) || op.radiusM <= 0) return false;
+  if (
+    Math.abs(c.ts0) > Number.MAX_SAFE_INTEGER ||
+    Math.abs(c.s) > Number.MAX_SAFE_INTEGER ||
+    Math.abs(c.u) > MAX_BRUSH_COORD_M ||
+    Math.abs(c.h) > MAX_BRUSH_COORD_M
+  ) {
+    return false;
+  }
+  if (!Number.isFinite(op.radiusM) || op.radiusM <= 0 || op.radiusM > MAX_BRUSH_RADIUS_M) {
+    return false;
+  }
   if (op.strength !== undefined && (!Number.isFinite(op.strength) || op.strength <= 0)) {
     return false;
   }
-  if (op.kind === 'fill' && !Number.isFinite(op.material)) return false;
-  if (op.kind === 'flatten' && !Number.isFinite(op.targetHM)) return false;
-  return true;
+  if (op.kind === 'fill') return Number.isFinite(op.material);
+  if (op.kind === 'flatten') return Number.isFinite(op.targetHM);
+  return op.kind === 'dig' || op.kind === 'smooth';
 }
 
 /** Creates an empty sparse `VolumeStore` bound to `ctx`. */
@@ -184,13 +200,22 @@ export function createVolumeStore(ctx: RingContext): VolumeStore {
   }
 
   function normaliseKey(key: VolumeChunkKey): VolumeChunkKey | null {
+    if (!key || typeof key !== 'object') return null;
     if (!Number.isFinite(key.cs) || !Number.isFinite(key.cu) || !Number.isFinite(key.ch)) {
       return null;
     }
+    const csTrunc = Math.trunc(key.cs);
+    const cu = Math.trunc(key.cu);
+    const ch = Math.trunc(key.ch);
+    if (!Number.isSafeInteger(csTrunc)) return null;
+    if (cu < INT32_MIN || cu > INT32_MAX || ch < INT32_MIN || ch > INT32_MAX) {
+      return null;
+    }
+    if (totalChunks <= 0 || !Number.isSafeInteger(totalChunks)) return null;
     return {
-      cs: floorMod(Math.trunc(key.cs), totalChunks),
-      cu: Math.trunc(key.cu),
-      ch: Math.trunc(key.ch),
+      cs: floorMod(csTrunc, totalChunks),
+      cu,
+      ch,
     };
   }
 
@@ -217,12 +242,13 @@ export function createVolumeStore(ctx: RingContext): VolumeStore {
     },
 
     applyBrush(op: VolumeBrushOp): VolumeEditResult {
-      if (!isBrushValid(op)) return EMPTY_EDIT;
+      if (!isBrushValid(op) || totalVoxels <= 0) return EMPTY_EDIT;
       const strength = clamp(op.strength ?? 1, 0, 1);
       const norm = normaliseSU(ctx.tilesAround0, op.centre.ts0, op.centre.s);
+      if (!Number.isFinite(norm.ts0) || !Number.isFinite(norm.s)) return EMPTY_EDIT;
       const sBase = Math.floor(norm.s);
       const sFrac = norm.s - sBase;
-      const anchorVs = norm.ts0 * TILE_QUADS + sBase;
+      const anchorVs = Math.floor(norm.ts0 * TILE_QUADS + sBase);
       const reach =
         op.kind === 'dig' || op.kind === 'fill' ? op.radiusM + VOLUME_BAND_M : op.radiusM;
       const reachSq = reach * reach;
@@ -440,7 +466,7 @@ export function createVolumeStore(ctx: RingContext): VolumeStore {
     packChunk(key: VolumeChunkKey): ArrayBuffer {
       const k = normaliseKey(key);
       if (k === null) {
-        throw new RangeError('packChunk: non-finite chunk coordinate');
+        throw new RangeError('packChunk: invalid or out-of-range chunk coordinate');
       }
       const rec = chunks.get(chunkKeyId(k.cs, k.cu, k.ch));
       if (rec === undefined) {
