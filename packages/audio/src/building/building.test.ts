@@ -179,4 +179,84 @@ describe('BuildingVoice modular placement & shelter wind muffling (#1453)', () =
     );
     expect(perBlockNormMs).toBeLessThanOrEqual(BUDGET_BUILDING_AUDIO_BLOCK_MS * 10);
   });
+
+  it('preserves volume across setActive(false)->setActive(true), smooths enclosure on quantum timebase, clears stale triggers in vacuum, and guards frames/right bounds (#1580)', async () => {
+    // 1. Enclosure smoothing converges within ~250 ms (94 quanta at 48 kHz), not 10+ s.
+    const open = { ...emptyBuildingAudioParams(), windStrength: 1, shelterEnclosure: 0 };
+    const closed = { ...emptyBuildingAudioParams(), windStrength: 1, shelterEnclosure: 1 };
+    const voice = new BuildingVoice(RATE, 313, open);
+    const openAudio = renderBlocks(voice, 60, open);
+    // Transition from open (0) to enclosed (1) for 94 quanta (~250 ms = 3 time constants).
+    renderBlocks(voice, 94, closed);
+    const closedAudio = renderBlocks(voice, 60, closed);
+    expect(rms(openAudio.left)).toBeGreaterThan(rms(closedAudio.left) * 1.7);
+
+    // 2. Vacuum clears stale in-flight triggers so returning to atmosphere does not replay frozen hits.
+    const vacVoice = new BuildingVoice(RATE, 314, emptyBuildingAudioParams());
+    vacVoice.trigger('alloy-strut', 'place', 0, 1);
+    expect(vacVoice.activeTriggers).toBe(1);
+    renderBlocks(vacVoice, 2, { ...emptyBuildingAudioParams(), airDensity: 0 });
+    expect(vacVoice.activeTriggers).toBe(0);
+    const afterReturn = renderBlocks(vacVoice, 10, {
+      ...emptyBuildingAudioParams(),
+      airDensity: 1,
+      windStrength: 0,
+      beaconWarmth: 0,
+    });
+    expect(rms(afterReturn.left)).toBe(0);
+
+    // 3. Non-finite frames and shorter right buffer are clamped safely without throwing or writing NaN.
+    const l = new Float32Array(128).fill(0.25);
+    const shortR = new Float32Array(32).fill(0.25);
+    vacVoice.render(l, shortR, Number.NaN, open);
+    expect(l[0]).toBe(0.25);
+    vacVoice.trigger('timber-beam', 'place', 0, 1);
+    vacVoice.render(l, shortR, 128.9, open);
+    expect(Number.isFinite(shortR[31])).toBe(true);
+    expect(l[32]).toBe(0.25); // Untouched beyond min(left.length, right.length)
+
+    // 4. setActive(false) ramps to 0 without destroying targetVolume; setActive(true) restores it.
+    const original = globalThis.AudioWorkletNode;
+    class FakeNode {
+      port = { onmessage: null, postMessage: vi.fn(), close: vi.fn() };
+      onprocessorerror = null;
+      connect = vi.fn();
+      disconnect = vi.fn();
+    }
+    (globalThis as unknown as { AudioWorkletNode: unknown }).AudioWorkletNode = FakeNode;
+    try {
+      const setTargetAtTime = vi.fn();
+      const ctx = {
+        sampleRate: RATE,
+        currentTime: 1.25,
+        destination: {},
+        createGain: () => ({
+          gain: { value: 0.8, setTargetAtTime },
+          connect: vi.fn(),
+          disconnect: vi.fn(),
+        }),
+        audioWorklet: { addModule: vi.fn().mockResolvedValue(undefined) },
+      } as unknown as BaseAudioContext;
+
+      const handle = startBuildingAudio(ctx, { volume: 0.8, active: true });
+      await handle.ready;
+
+      handle.setActive(false);
+      expect(setTargetAtTime).toHaveBeenLastCalledWith(0, 1.25, 0.02);
+
+      // Volume change while inactive is remembered without unmuting the dormant output.
+      const callsWhileInactive = setTargetAtTime.mock.calls.length;
+      handle.setVolume(0.65);
+      expect(setTargetAtTime.mock.calls.length).toBe(callsWhileInactive);
+
+      // Re-activating restores the remembered volume smoothly.
+      handle.setActive(true);
+      expect(setTargetAtTime).toHaveBeenLastCalledWith(0.65, 1.25, 0.02);
+
+      handle.stop();
+      expect(handle.output).toBeNull();
+    } finally {
+      (globalThis as unknown as { AudioWorkletNode: unknown }).AudioWorkletNode = original;
+    }
+  });
 });

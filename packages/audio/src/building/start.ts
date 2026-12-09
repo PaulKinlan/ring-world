@@ -122,6 +122,16 @@ export function startBuildingAudio(
     underruns = total;
   };
 
+  const applyOutputGain = (gain: number, tauS = 0.05) => {
+    if (!output) return;
+    const t = Number.isFinite(ctx.currentTime) ? ctx.currentTime : 0;
+    try {
+      output.gain.setTargetAtTime(gain, t, tauS);
+    } catch {
+      output.gain.value = gain;
+    }
+  };
+
   const teardown = (sendStop: boolean) => {
     if (timer !== undefined) {
       clearInterval(timer);
@@ -131,6 +141,7 @@ export function startBuildingAudio(
     const current = node;
     node = null;
     const currentOut = output;
+    output = null;
     const wasConnected = outputConnected;
     outputConnected = false;
     if (currentOut) {
@@ -214,6 +225,7 @@ export function startBuildingAudio(
     if (!isActive) {
       isActive = true;
       void ensureBooted();
+      applyOutputGain(targetVolume, 0.02);
     }
     const clampedPan = clampFinite(pan, -1, 1, 0);
     const clampedGain = clampFinite(gain, 0.05, 1.25, 0.85);
@@ -239,21 +251,16 @@ export function startBuildingAudio(
       isActive = Boolean(active);
       if (isActive) {
         void ensureBooted();
+        applyOutputGain(targetVolume, 0.02);
       } else {
-        targetVolume = 0;
-        if (output) output.gain.value = 0;
+        applyOutputGain(0, 0.02);
       }
     },
     setVolume(v: number) {
       if (stopped || failed) return;
       targetVolume = clampFinite(v, 0, 2, 0);
-      if (!output) return;
-      const t = Number.isFinite(ctx.currentTime) ? ctx.currentTime : 0;
-      try {
-        output.gain.setTargetAtTime(targetVolume, t, 0.05);
-      } catch {
-        output.gain.value = targetVolume;
-      }
+      if (!isActive) return;
+      applyOutputGain(targetVolume, 0.05);
     },
     setParams(patch: Readonly<Partial<BuildingAudioParams>>) {
       if (stopped || failed) return;
