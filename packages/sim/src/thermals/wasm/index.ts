@@ -4,9 +4,34 @@
 // `thermals-kernel.wasm` is 1,740 bytes (<= 4,096 B) with zero external imports so
 // `new WebAssembly.Module` compiles synchronously on main threads, Web Workers, and Node.
 // Environments blocking runtime Wasm compilation (e.g. Cloudflare Workers) fall back transparently.
-import type { RingPos } from '@arcward/core';
+import { floorMod, type RingPos, TILE_BASE_M } from '@arcward/core';
 import type { ThermalColumn, ThermalTuning } from '../types.ts';
 import { THERMALS_KERNEL_WASM_B64 } from './bytes.ts';
+
+const scratchWasmPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+
+function wrapPosForWasm(pos: Readonly<RingPos>, circumferenceM: number, out: RingPos): RingPos {
+  const tilesPerRing = circumferenceM / TILE_BASE_M;
+  let ts0 = pos.ts0;
+  let s = pos.s;
+  if (Number.isFinite(tilesPerRing) && tilesPerRing > 0) {
+    if (ts0 < 0 || ts0 >= tilesPerRing) {
+      ts0 = floorMod(ts0, tilesPerRing);
+    }
+    if (s < 0 || s >= TILE_BASE_M) {
+      const carry = Math.floor(s / TILE_BASE_M);
+      s = floorMod(s, TILE_BASE_M);
+      if (Number.isFinite(carry)) {
+        ts0 = floorMod(ts0 + carry, tilesPerRing);
+      }
+    }
+  }
+  out.ts0 = Number.isFinite(ts0) ? ts0 : 0;
+  out.s = Number.isFinite(s) ? s : 0;
+  out.u = pos.u;
+  out.h = pos.h;
+  return out;
+}
 
 export const THERMALS_WASM_MAX_COLS = 512;
 
@@ -187,6 +212,7 @@ function packColumnsRange(
   columns: readonly ThermalColumn[],
   start: number,
   end: number,
+  circumferenceM: number,
 ): number {
   let valid = 0;
   for (let i = start; i < end; i++) {
@@ -208,8 +234,9 @@ function packColumnsRange(
     ) {
       continue;
     }
-    rt.colTs0[valid] = col.pos.ts0;
-    rt.colS[valid] = col.pos.s;
+    const wrappedCol = wrapPosForWasm(col.pos, circumferenceM, scratchWasmPos);
+    rt.colTs0[valid] = wrappedCol.ts0;
+    rt.colS[valid] = wrappedCol.s;
     rt.colU[valid] = col.pos.u;
     rt.colH[valid] = col.pos.h;
     rt.colRadius[valid] = col.radiusM;
@@ -260,13 +287,19 @@ export function evalThermalColumnsWasm(
     return true;
   }
 
+  const safePos = wrapPosForWasm(pos, circumferenceM, scratchWasmPos);
+  const posTs0 = safePos.ts0;
+  const posS = safePos.s;
+  const posU = safePos.u;
+  const posH = safePos.h;
+
   try {
     // Zero-repack fast path for stamped `collectThermalColumns` arrays within single batch size.
     const listGen = packedListGen.get(columns);
     if (total <= THERMALS_WASM_MAX_COLS && listGen !== undefined) {
       let count = residentListLen;
       if (residentListRef !== columns || residentListGen !== listGen) {
-        count = packColumnsRange(rt, columns, 0, total);
+        count = packColumnsRange(rt, columns, 0, total, circumferenceM);
         residentListRef = columns;
         residentListGen = listGen;
         residentListLen = count;
@@ -279,10 +312,10 @@ export function evalThermalColumnsWasm(
       }
       rt.exports.evalThermalColumnsBatch(
         count,
-        pos.ts0,
-        pos.s,
-        pos.u,
-        pos.h,
+        posTs0,
+        posS,
+        posU,
+        posH,
         circumferenceM,
         rhoFactor,
         spireEmAssistFloor,
@@ -301,14 +334,14 @@ export function evalThermalColumnsWasm(
     let waterfallTotal = 0;
     for (let start = 0; start < total; start += THERMALS_WASM_MAX_COLS) {
       const end = Math.min(total, start + THERMALS_WASM_MAX_COLS);
-      const count = packColumnsRange(rt, columns, start, end);
+      const count = packColumnsRange(rt, columns, start, end, circumferenceM);
       if (count === 0) continue;
       rt.exports.evalThermalColumnsBatch(
         count,
-        pos.ts0,
-        pos.s,
-        pos.u,
-        pos.h,
+        posTs0,
+        posS,
+        posU,
+        posH,
         circumferenceM,
         rhoFactor,
         spireEmAssistFloor,
@@ -397,11 +430,16 @@ export function appendRimCascadesWasm(
   const searchReachM = queryRadiusM + tuning.rimCascadeRadiusM * 1.2;
   if (!Number.isFinite(searchReachM)) return false;
 
+  const safePos = wrapPosForWasm(pos, circumferenceM, scratchWasmPos);
+  const posTs0 = safePos.ts0;
+  const posS = safePos.s;
+  const posU = safePos.u;
+
   const startLen = out.length;
   try {
     let count = 0;
 
-    if (pos.u + beltInnerU <= searchReachM) {
+    if (posU + beltInnerU <= searchReachM) {
       count = rt.exports.scanRimCascadeSide(
         count,
         -1,
@@ -413,9 +451,9 @@ export function appendRimCascadesWasm(
         circumferenceM,
         halfW,
         rimBandM,
-        pos.ts0,
-        pos.s,
-        pos.u,
+        posTs0,
+        posS,
+        posU,
         queryRadiusM,
         tuning.rimCascadeRadiusM,
         tuning.rimCascadeMaxHeightM,
@@ -423,7 +461,7 @@ export function appendRimCascadesWasm(
       );
     }
     if (!Number.isInteger(count) || count < 0 || count > THERMALS_WASM_MAX_COLS) return false;
-    if (beltInnerU - pos.u <= searchReachM) {
+    if (beltInnerU - posU <= searchReachM) {
       count = rt.exports.scanRimCascadeSide(
         count,
         1,
@@ -435,9 +473,9 @@ export function appendRimCascadesWasm(
         circumferenceM,
         halfW,
         rimBandM,
-        pos.ts0,
-        pos.s,
-        pos.u,
+        posTs0,
+        posS,
+        posU,
         queryRadiusM,
         tuning.rimCascadeRadiusM,
         tuning.rimCascadeMaxHeightM,

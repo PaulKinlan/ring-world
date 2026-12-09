@@ -279,5 +279,37 @@ describe('sim/thermals WAT/WASM kernel (#1475)', () => {
       ),
     ).toBe(false);
     expect(() => markThermalColumnsUpdated(null as unknown as ThermalColumn[])).not.toThrow();
+
+    // Direct WASM calls wrap huge ts0=1e307 modulo ring tiles so $delta_pos_s keeps exact f64 precision.
+    const ringSpec = presets.small ? ringSpecFromName('wrap-1e307', presets.small).spec : null;
+    if (!ringSpec) throw new Error('missing small preset');
+    const C = ringSpec.circumferenceM;
+    const baseCol: ThermalColumn = {
+      id: 'huge-ts0',
+      kind: 'spire',
+      pos: { ts0: 1e307, s: 12, u: 0, h: 10 },
+      radiusM: 250,
+      heightM: 1200,
+      peakLiftMps: 4.5,
+      conditionScale: 1,
+    };
+    const remTs0 = ((1e307 % (C / 64)) + C / 64) % (C / 64);
+    const outDirect = { spireLift: 0, cascadeOnlyLift: 0, waterfallLift: 0 };
+    const outRef = { spireLift: 0, cascadeOnlyLift: 0, waterfallLift: 0 };
+    expect(
+      evalThermalColumnsWasm([baseCol], { ts0: remTs0, s: 12, u: 0, h: 200 }, C, 1, 0.2, outDirect),
+    ).toBe(true);
+    expect(
+      evalThermalColumnsWasm(
+        [{ ...baseCol, pos: { ts0: remTs0, s: 12, u: 0, h: 10 } }],
+        { ts0: remTs0, s: 12, u: 0, h: 200 },
+        C,
+        1,
+        0.2,
+        outRef,
+      ),
+    ).toBe(true);
+    expect(outDirect.spireLift).toBe(outRef.spireLift);
+    expect(outDirect.spireLift).toBeGreaterThan(2);
   });
 });

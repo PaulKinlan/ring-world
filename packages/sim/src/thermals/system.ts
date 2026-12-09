@@ -22,7 +22,7 @@ import {
   sharedRingContext,
   waterEnabled,
 } from '../water/state.ts';
-import { collectThermalColumns, evaluateThermalField } from './field.ts';
+import { collectThermalColumns, evaluateThermalField, isWithinDist2D } from './field.ts';
 import { stepThermalGlide } from './glide.ts';
 import {
   getOrCreateThermalRuntime,
@@ -167,7 +167,7 @@ function maybeRefreshColumns(
     const ds = deltaPosS(rt.columnOrigin, pos, C);
     const du = pos.u - rt.columnOrigin.u;
     const threshold = DEFAULT_THERMAL_TUNING.spireRefreshDistM;
-    if (!(Math.hypot(ds, du) <= threshold)) {
+    if (!isWithinDist2D(ds, du, threshold)) {
       needRefresh = true;
     }
   }

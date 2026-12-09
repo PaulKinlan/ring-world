@@ -1367,5 +1367,75 @@ describe('sim-ring-thermals — auto-discovered system (order: 125), isolation, 
       expect(Number.isFinite(gState.pos.u)).toBe(true);
       expect(Number.isFinite(gState.pos.h)).toBe(true);
     }
+
+    // 5. Partial NaN tuning across terminator ceiling & spire/waterfall/cascade preserves finite results.
+    const nanFields = {
+      ...DEFAULT_THERMAL_TUNING,
+      terminatorCeilingScaleH: Number.NaN,
+      terminatorMinCeilingM: Number.NaN,
+      terminatorMaxCeilingM: Number.NaN,
+      terminatorMaxSurgeMps: Number.NaN,
+      spireMinScore: Number.NaN,
+      spireMinRadiusM: Number.NaN,
+      spireMaxRadiusM: Number.NaN,
+      spireMinHeightM: Number.NaN,
+      spireMaxHeightM: Number.NaN,
+      spireMinLiftMps: Number.NaN,
+      spireMaxLiftMps: Number.NaN,
+      waterfallRadiusScale: Number.NaN,
+      waterfallMinRadiusM: Number.NaN,
+      waterfallMaxRadiusM: Number.NaN,
+      waterfallHeightM: Number.NaN,
+      waterfallPeakLiftMps: Number.NaN,
+      rimCascadeMaxHeightM: Number.NaN,
+      rimCascadePeakLiftMps: Number.NaN,
+    };
+    const dawnTimeS = timeForDayFraction(oceanSpec, 0, 0.25);
+    const nanFeatures: Feature[] = [
+      {
+        id: 1,
+        kind: 'peak',
+        pos: { ts0: 2, s: 10, u: 0, h: 100 },
+        score: 0.95,
+        sizeM: 200,
+        nameSeed: 1,
+      },
+      {
+        id: 2,
+        kind: 'waterfall',
+        pos: { ts0: 2, s: 20, u: 50, h: 120 },
+        score: 0.9,
+        sizeM: 120,
+        nameSeed: 2,
+      },
+    ];
+    const nanCols = collectThermalColumns(
+      oceanSpec,
+      null,
+      { ts0: 2, s: 10, u: oceanSpec.widthM * 0.5 - 200, h: 150 },
+      8_000,
+      [],
+      nanFields,
+      nanFeatures,
+    );
+    expect(nanCols.length).toBeGreaterThanOrEqual(2);
+    for (const c of nanCols) {
+      expect(Number.isFinite(c.radiusM) && c.radiusM > 0).toBe(true);
+      expect(Number.isFinite(c.heightM) && c.heightM > 0).toBe(true);
+      expect(Number.isFinite(c.peakLiftMps) && c.peakLiftMps > 0).toBe(true);
+    }
+    const nanEval = evaluateThermalField(
+      oceanSpec,
+      { ts0: 2, s: 10, u: 0, h: 150 },
+      50,
+      dawnTimeS,
+      nanCols,
+      0,
+      createThermalSample(),
+      nanFields,
+    );
+    expect(nanEval.terminatorLiftMps).toBeGreaterThan(0);
+    expect(Number.isFinite(nanEval.liftMps)).toBe(true);
+    expect(Number.isFinite(nanEval.intensity)).toBe(true);
   });
 });

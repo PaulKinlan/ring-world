@@ -47,6 +47,31 @@ const rotScratch = { aS: 0, aU: 0, aH: 0 };
 const cascadeSeenCells = new Set<number>();
 const wasmColsScratch = { spireLift: 0, cascadeOnlyLift: 0, waterfallLift: 0 };
 const wrappedThermalPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+const cascadeTuningScratch = {
+  ...DEFAULT_THERMAL_TUNING,
+  rimCascadeRadiusM: DEFAULT_THERMAL_TUNING.rimCascadeRadiusM,
+  rimCascadeMaxHeightM: DEFAULT_THERMAL_TUNING.rimCascadeMaxHeightM,
+  rimCascadePeakLiftMps: DEFAULT_THERMAL_TUNING.rimCascadePeakLiftMps,
+};
+
+/** Exact `ds*ds + du*du <= limit*limit` check in normal float64 range with overflow-safe fallback (no `Math.hypot`). */
+export function isWithinDist2D(ds: number, du: number, limit: number): boolean {
+  if (!Number.isFinite(ds) || !Number.isFinite(du) || !Number.isFinite(limit) || limit < 0) {
+    return false;
+  }
+  const distSq = ds * ds + du * du;
+  const limSq = limit * limit;
+  if (Number.isFinite(distSq) && Number.isFinite(limSq) && (distSq > 0 || (ds === 0 && du === 0))) {
+    return distSq <= limSq;
+  }
+  const ax = Math.abs(ds);
+  const ay = Math.abs(du);
+  const m = Math.max(ax, ay);
+  if (m === 0) return true;
+  const rx = ax / m;
+  const ry = ay / m;
+  return m * Math.sqrt(rx * rx + ry * ry) <= limit;
+}
 
 function hasValidLightConfig(light: RingSpec['light'] | undefined): boolean {
   if (!light) return false;
@@ -311,14 +336,19 @@ export function evaluateTerminatorThermal(
   }
 
   const scaleH = EARTH_SCALE_HEIGHT_M / Math.max(0.1, safeGravityG(spec));
-  const ceilingM = Math.min(
-    topM,
-    clamp(
-      scaleH * cfg.terminatorCeilingScaleH,
-      cfg.terminatorMinCeilingM,
-      cfg.terminatorMaxCeilingM,
-    ),
+  const ceilingScale = finiteOr(
+    cfg.terminatorCeilingScaleH,
+    DEFAULT_THERMAL_TUNING.terminatorCeilingScaleH,
   );
+  const minCeiling = finiteOr(
+    cfg.terminatorMinCeilingM,
+    DEFAULT_THERMAL_TUNING.terminatorMinCeilingM,
+  );
+  const maxCeiling = Math.max(
+    minCeiling,
+    finiteOr(cfg.terminatorMaxCeilingM, DEFAULT_THERMAL_TUNING.terminatorMaxCeilingM),
+  );
+  const ceilingM = Math.min(topM, clamp(scaleH * ceilingScale, minCeiling, maxCeiling));
   if (safeH >= ceilingM) return target;
 
   const safeAgl = Number.isFinite(aglM) ? Math.max(0, aglM) : 0;
@@ -404,23 +434,62 @@ export function collectThermalColumns(
       features = null;
     }
   }
+  const spireMinScore = finiteOr(cfg.spireMinScore, DEFAULT_THERMAL_TUNING.spireMinScore);
+  const spireMinRadiusM = Math.max(
+    0,
+    finiteOr(cfg.spireMinRadiusM, DEFAULT_THERMAL_TUNING.spireMinRadiusM),
+  );
+  const spireMaxRadiusM = Math.max(
+    spireMinRadiusM,
+    finiteOr(cfg.spireMaxRadiusM, DEFAULT_THERMAL_TUNING.spireMaxRadiusM),
+  );
+  const spireMinHeightM = Math.max(
+    0,
+    finiteOr(cfg.spireMinHeightM, DEFAULT_THERMAL_TUNING.spireMinHeightM),
+  );
+  const spireMaxHeightM = Math.max(
+    spireMinHeightM,
+    finiteOr(cfg.spireMaxHeightM, DEFAULT_THERMAL_TUNING.spireMaxHeightM),
+  );
+  const spireMinLiftMps = finiteOr(cfg.spireMinLiftMps, DEFAULT_THERMAL_TUNING.spireMinLiftMps);
+  const spireMaxLiftMps = finiteOr(cfg.spireMaxLiftMps, DEFAULT_THERMAL_TUNING.spireMaxLiftMps);
+  const wfRadiusScale = Math.max(
+    0,
+    finiteOr(cfg.waterfallRadiusScale, DEFAULT_THERMAL_TUNING.waterfallRadiusScale),
+  );
+  const wfMinRadiusM = Math.max(
+    0,
+    finiteOr(cfg.waterfallMinRadiusM, DEFAULT_THERMAL_TUNING.waterfallMinRadiusM),
+  );
+  const wfMaxRadiusM = Math.max(
+    wfMinRadiusM,
+    finiteOr(cfg.waterfallMaxRadiusM, DEFAULT_THERMAL_TUNING.waterfallMaxRadiusM),
+  );
+  const wfHeightM = Math.max(
+    0,
+    finiteOr(cfg.waterfallHeightM, DEFAULT_THERMAL_TUNING.waterfallHeightM),
+  );
+  const wfPeakLiftMps = finiteOr(
+    cfg.waterfallPeakLiftMps,
+    DEFAULT_THERMAL_TUNING.waterfallPeakLiftMps,
+  );
   if (features) {
-    const scoreSpan = Math.max(1e-6, 1 - cfg.spireMinScore);
+    const scoreSpan = Math.max(1e-6, 1 - spireMinScore);
     for (let i = 0; i < features.length; i++) {
       const f = features[i];
       if (!f || !isFiniteRingPos(f.pos) || !Number.isFinite(f.score) || !Number.isFinite(f.sizeM)) {
         continue;
       }
-      if ((f.kind === 'peak' || f.kind === 'ridge') && f.score >= cfg.spireMinScore) {
-        const t = clamp01((f.score - cfg.spireMinScore) / scoreSpan);
+      if ((f.kind === 'peak' || f.kind === 'ridge') && f.score >= spireMinScore) {
+        const t = clamp01((f.score - spireMinScore) / scoreSpan);
         const radiusM = clamp(
-          cfg.spireMinRadiusM + t * (cfg.spireMaxRadiusM - cfg.spireMinRadiusM),
-          cfg.spireMinRadiusM,
-          cfg.spireMaxRadiusM,
+          spireMinRadiusM + t * (spireMaxRadiusM - spireMinRadiusM),
+          spireMinRadiusM,
+          spireMaxRadiusM,
         );
-        const rawHeight = cfg.spireMinHeightM + t * (cfg.spireMaxHeightM - cfg.spireMinHeightM);
+        const rawHeight = spireMinHeightM + t * (spireMaxHeightM - spireMinHeightM);
         const heightM = topM > 0 ? Math.min(topM, rawHeight) : rawHeight;
-        const peakLiftMps = cfg.spireMinLiftMps + t * (cfg.spireMaxLiftMps - cfg.spireMinLiftMps);
+        const peakLiftMps = spireMinLiftMps + t * (spireMaxLiftMps - spireMinLiftMps);
         target.push({
           id: `spire:${f.kind}:${f.id}`,
           kind: 'spire',
@@ -431,13 +500,9 @@ export function collectThermalColumns(
           conditionScale: condScale,
         });
       } else if (f.kind === 'waterfall') {
-        const radiusM = clamp(
-          Math.max(0, f.sizeM) * cfg.waterfallRadiusScale,
-          cfg.waterfallMinRadiusM,
-          cfg.waterfallMaxRadiusM,
-        );
-        const heightM = topM > 0 ? Math.min(topM, cfg.waterfallHeightM) : cfg.waterfallHeightM;
-        const peakLiftMps = cfg.waterfallPeakLiftMps * (0.7 + 0.3 * clamp01(f.score));
+        const radiusM = clamp(Math.max(0, f.sizeM) * wfRadiusScale, wfMinRadiusM, wfMaxRadiusM);
+        const heightM = topM > 0 ? Math.min(topM, wfHeightM) : wfHeightM;
+        const peakLiftMps = wfPeakLiftMps * (0.7 + 0.3 * clamp01(f.score));
         target.push({
           id: `waterfall:${f.id}`,
           kind: 'waterfall',
@@ -453,25 +518,48 @@ export function collectThermalColumns(
 
   // 2. Periodic deterministic Rim-Cascade Mist plumes along the +/-widthM/2 rim walls.
   const oceanFrac = Number.isFinite(spec.oceanFraction) ? spec.oceanFraction : 0;
-  const rimBandM = Math.min(cfg.rimCascadeBandM, W * cfg.rimCascadeMaxBandWidthFraction);
+  const cascBandM = finiteOr(cfg.rimCascadeBandM, DEFAULT_THERMAL_TUNING.rimCascadeBandM);
+  const cascMaxBandFrac = finiteOr(
+    cfg.rimCascadeMaxBandWidthFraction,
+    DEFAULT_THERMAL_TUNING.rimCascadeMaxBandWidthFraction,
+  );
+  const cascMinOcean = finiteOr(
+    cfg.rimCascadeMinOceanFraction,
+    DEFAULT_THERMAL_TUNING.rimCascadeMinOceanFraction,
+  );
+  const cascSpacingM = finiteOr(cfg.rimCascadeSpacingM, DEFAULT_THERMAL_TUNING.rimCascadeSpacingM);
+  const cascRadiusM = finiteOr(cfg.rimCascadeRadiusM, DEFAULT_THERMAL_TUNING.rimCascadeRadiusM);
+  const cascMaxHeightM = finiteOr(
+    cfg.rimCascadeMaxHeightM,
+    DEFAULT_THERMAL_TUNING.rimCascadeMaxHeightM,
+  );
+  const cascPeakLiftMps = finiteOr(
+    cfg.rimCascadePeakLiftMps,
+    DEFAULT_THERMAL_TUNING.rimCascadePeakLiftMps,
+  );
+  cascadeTuningScratch.rimCascadeRadiusM = cascRadiusM;
+  cascadeTuningScratch.rimCascadeMaxHeightM = cascMaxHeightM;
+  cascadeTuningScratch.rimCascadePeakLiftMps = cascPeakLiftMps;
+
+  const rimBandM = Math.min(cascBandM, W * cascMaxBandFrac);
   if (
-    oceanFrac >= cfg.rimCascadeMinOceanFraction &&
+    oceanFrac >= cascMinOcean &&
     Number.isFinite(rimBandM) &&
     rimBandM > 0 &&
-    Number.isFinite(cfg.rimCascadeSpacingM) &&
-    cfg.rimCascadeSpacingM > 0 &&
-    Number.isFinite(cfg.rimCascadeRadiusM) &&
-    cfg.rimCascadeRadiusM > 0
+    Number.isFinite(cascSpacingM) &&
+    cascSpacingM > 0 &&
+    Number.isFinite(cascRadiusM) &&
+    cascRadiusM > 0
   ) {
-    const oceanScale = 0.35 + 0.65 * clamp01((oceanFrac - cfg.rimCascadeMinOceanFraction) / 0.28);
-    const rawCells = C / cfg.rimCascadeSpacingM;
+    const oceanScale = 0.35 + 0.65 * clamp01((oceanFrac - cascMinOcean) / 0.28);
+    const rawCells = C / cascSpacingM;
     const cellCount = Number.isFinite(rawCells) ? Math.max(1, Math.round(rawCells)) : 1;
     const cellM = C / cellCount;
     const posAbsS = wrapTileAbsS(pos, C);
     const safePos = writeWrappedPos(pos, C, wrappedThermalPos);
     const centerCell =
       Number.isFinite(cellM) && cellM > 0 ? Math.floor(posAbsS / cellM) % cellCount : 0;
-    const maxRadius = cfg.rimCascadeRadiusM * 1.2;
+    const maxRadius = cascRadiusM * 1.2;
     const searchReachM = queryRadiusM + maxRadius;
     const rawSpan =
       Number.isFinite(cellM) && cellM > 0 && Number.isFinite(searchReachM)
@@ -502,7 +590,7 @@ export function collectThermalColumns(
         topM,
         oceanScale,
         condScale,
-        cfg,
+        cascadeTuningScratch,
       )
     ) {
       for (const side of [-1, 1] as const) {
@@ -537,13 +625,13 @@ export function collectThermalColumns(
             u: side * (halfW - inset),
             h: 0,
           };
-          const radiusM = cfg.rimCascadeRadiusM * (0.8 + 0.4 * r2);
+          const radiusM = cascRadiusM * (0.8 + 0.4 * r2);
           const ds = deltaPosS(safePos, colPos, C);
           const du = colPos.u - safePos.u;
           const limit = queryRadiusM + radiusM * 2;
-          if (!Number.isFinite(ds) || !Number.isFinite(du) || Math.hypot(ds, du) > limit) continue;
+          if (!isWithinDist2D(ds, du, limit)) continue;
 
-          const rawH = cfg.rimCascadeMaxHeightM * (0.7 + 0.3 * r3);
+          const rawH = cascMaxHeightM * (0.7 + 0.3 * r3);
           const heightM = topM > 0 ? Math.min(topM, rawH) : rawH;
           target.push({
             id: `cascade:${side > 0 ? 'p' : 'n'}:${cellIdx}`,
@@ -551,7 +639,7 @@ export function collectThermalColumns(
             pos: colPos,
             radiusM,
             heightM,
-            peakLiftMps: cfg.rimCascadePeakLiftMps * oceanScale,
+            peakLiftMps: cascPeakLiftMps * oceanScale,
             conditionScale: condScale,
           });
         }
@@ -659,9 +747,19 @@ export function evaluateThermalField(
         normDistSq = distSq / maxR2;
       } else {
         const maxR = 2 * col.radiusM;
-        const normDist = Math.hypot(ds / maxR, du / maxR);
-        if (!(normDist < 1)) continue;
-        normDistSq = normDist * normDist;
+        if (!Number.isFinite(maxR) || !(maxR > 0)) continue;
+        const ax = Math.abs(ds);
+        const ay = Math.abs(du);
+        const m = Math.max(ax, ay);
+        if (m === 0) {
+          normDistSq = 0;
+        } else {
+          const rx = ds / m;
+          const ry = du / m;
+          const scaled = (m / maxR) * Math.sqrt(rx * rx + ry * ry);
+          if (!(scaled < 1)) continue;
+          normDistSq = scaled * scaled;
+        }
       }
 
       const uR = 1 - normDistSq;
@@ -722,8 +820,11 @@ export function evaluateThermalField(
   target.dominantSource = dominant;
 
   const liftNorm = Math.abs(target.liftMps) / 12.0;
-  const surgeNorm =
-    cfg.terminatorMaxSurgeMps > 0 ? Math.abs(target.surgeS) / cfg.terminatorMaxSurgeMps : 0;
+  const maxSurgeDenom = finiteOr(
+    cfg.terminatorMaxSurgeMps,
+    DEFAULT_THERMAL_TUNING.terminatorMaxSurgeMps,
+  );
+  const surgeNorm = maxSurgeDenom > 0 ? Math.abs(target.surgeS) / maxSurgeDenom : 0;
   target.intensity = clamp01(Math.max(liftNorm, surgeNorm));
 
   return target;
