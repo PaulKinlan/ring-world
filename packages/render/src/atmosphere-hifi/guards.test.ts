@@ -7,6 +7,7 @@ import { debugRing } from '../debug/ring.ts';
 import applyWgsl from './apply.wgsl?raw';
 import { AtmosphereHifiApplyPass } from './apply-pass.ts';
 import commonWgsl from './common.wgsl?raw';
+import froxelWgsl from './froxel.wgsl?raw';
 import hifiSkyWgsl from './hifi-sky.wgsl?raw';
 import { HifiSkyPass } from './hifi-sky-pass.ts';
 import { HIFI_MS_SHADER_WGSL, HIFI_SKYVIEW_SHADER_WGSL } from './lut-shaders.ts';
@@ -262,5 +263,69 @@ describe('atmosphere-hifi WGSL and lifecycle guards (#1966)', () => {
     expect(HIFI_SKYVIEW_SHADER_WGSL).toContain('hifiSampleMsPreU(');
     expect(commonWgsl).toContain('fn hifiSampleTransPreU(');
     expect(commonWgsl).toContain('fn hifiSampleMsPreU(');
+  });
+
+  it('dispatches 4x4 froxel workgroups, hoists invariants, and keeps bit-exact hash/glare fast paths', async () => {
+    expect(froxelWgsl).toContain('@compute @workgroup_size(4, 4, 1)');
+    expect(froxelWgsl).toContain('let sliceScale = u.slab1.w * invDenom * invDenom;');
+    expect(froxelWgsl).toContain('let activeShafts = useShafts && shaftBlend > 0.0;');
+    expect(hifiSkyWgsl).toContain('const VNOISE_Z: u32 =');
+    expect(hifiSkyWgsl).toContain('let seedBias = seed *');
+    expect(hifiSkyWgsl).toContain('if (skyCover >= 0.85 || starWeight <= lo1)');
+    expect(hifiSkyWgsl).toContain('if (cosStar <= 0.985 && starAlpha <= 0.008)');
+
+    stubWebGpuGlobals();
+    const dispatches: Array<[number, number, number]> = [];
+    const device = {
+      createBuffer: ({ label }: { label?: string }) => ({ label, destroy() {} }),
+      createTexture: ({ label }: { label?: string }) => ({
+        label,
+        createView: () => ({}),
+        destroy() {},
+      }),
+      createSampler: () => ({}),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createBindGroup: () => ({}),
+      createShaderModule: () => ({}),
+      createComputePipelineAsync: async ({ label }: { label?: string }) => ({ label }),
+      queue: { writeBuffer() {}, onSubmittedWorkDone: async () => {} },
+    } as unknown as GPUDevice;
+
+    const ring = debugRing();
+    const pass = new AtmosphereHifiPass();
+    await pass.init(device, ring);
+    const ctx = {
+      device,
+      encoder: {
+        beginComputePass() {
+          return {
+            setPipeline() {},
+            setBindGroup() {},
+            dispatchWorkgroups(x: number, y = 1, z = 1) {
+              dispatches.push([x, y, z]);
+            },
+            end() {},
+          };
+        },
+        copyBufferToBuffer() {},
+      } as unknown as GPUCommandEncoder,
+      frameUniforms: {} as GPUBuffer,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      width: 1280,
+      height: 720,
+      quality: 'high' as const,
+      timeS: 1,
+      dtS: 1 / 60,
+      frameIndex: 1,
+      origin: { absS: 0, ts0: 0, s: 0, u: 0, h: 0 },
+      view: emptyViewState(),
+      ring,
+    } as unknown as FrameContext;
+    pass.encode(ctx);
+    // Hero high tier uses 32x16 froxels -> ceil(32/4)=8, ceil(16/4)=4 workgroups.
+    expect(dispatches.at(-1)).toEqual([8, 4, 1]);
+    pass.destroy();
   });
 });

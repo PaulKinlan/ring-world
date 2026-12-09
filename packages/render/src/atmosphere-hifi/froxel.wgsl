@@ -57,7 +57,7 @@ fn hifiHeroShaftShadow(camRelP: vec3<f32>, sunDir: vec3<f32>, timeFrac: f32) -> 
   return mix(1.0, 0.30 + 0.70 * streak, lowSunWeight * sunVis * 0.85);
 }
 
-@compute @workgroup_size(8, 8, 1)
+@compute @workgroup_size(4, 4, 1)
 fn buildFroxel(@builtin(global_invocation_id) id: vec3<u32>) {
   let dim = textureDimensions(froxelOut);
   if (id.x >= dim.x || id.y >= dim.y) {
@@ -99,43 +99,74 @@ fn buildFroxel(@builtin(global_invocation_id) id: vec3<u32>) {
   let msDim = vec2<f32>(textureDimensions(msTex, 0));
   let sunTransU = hifiTexelUv(hifiTransCosToU(sunDir.z), transDim.x);
   let sunMsU = hifiTexelUv(clamp(sunDir.z * 0.5 + 0.5, 0.0, 1.0), msDim.x);
+  let airM = u.slab0.x;
+  let invAirM = 1.0 / max(airM, 1e-12);
+  let invRayH = select(0.0, 1.0 / max(u.slab0.y, 1.0), u.slab0.y > 0.0);
+  let invMieH = select(0.0, 1.0 / max(u.slab0.z, 1.0), u.slab0.z > 0.0);
+  let invOzW = select(0.0, 1.0 / max(u.slab1.x, 1.0), u.slab1.x > 0.0);
+  let transVScale = (transDim.y - 1.0) / max(transDim.y, 1.0);
+  let transVOff = 0.5 / max(transDim.y, 1.0);
+  let msVScale = (msDim.y - 1.0) / max(msDim.y, 1.0);
+  let msVOff = 0.5 / max(msDim.y, 1.0);
+  let invSunZ = 1.0 / max(sunDir.z, 0.06);
+  let lowSunWeight = 1.0 - smoothstep(0.05, 0.55, abs(sunDir.z));
+  let shaftBlend = lowSunWeight * clamp(u.sun.w, 0.0, 1.0) * 0.85;
+  let activeShafts = useShafts && shaftBlend > 0.0;
+  let sBase = u.cam1.x * 1000.0 * 6.28318 + frame.time.y * 12.0;
+  let sStep = (dir.x - dir.z * sunDir.x * invSunZ) * (0.00018 * 6.28318);
+  let uBase = u.cam1.y * (0.00022 * 4.5);
+  let uStep = (dir.y - dir.z * sunDir.y * invSunZ) * (0.00022 * 4.5);
 
   var accT = vec3<f32>(1.0);
   var accL = vec3<f32>(0.0);
   var tPrev: f32 = 0.0;
-  let denom = f32(max(slices - 1, 1));
+  let invDenom = 1.0 / f32(max(slices - 1, 1));
+  let sliceScale = u.slab1.w * invDenom * invDenom;
 
   // Slice 0 represents exact camera origin (d = 0) so trilinear lookup at dNearM = 0 has zero haze.
   textureStore(froxelOut, vec3<i32>(i32(id.x), i32(id.y), 0), vec4<f32>(0.0, 0.0, 0.0, 1.0));
 
   for (var s = 1; s < slices; s++) {
-    let fCurr = f32(s) / denom;
-    let tSliceEnd = min(u.slab1.w * fCurr * fCurr, maxDist);
+    let fs = f32(s);
+    let tSliceEnd = min(sliceScale * (fs * fs), maxDist);
     let tSliceMid = 0.5 * (tPrev + tSliceEnd);
     let dt = max(0.0, tSliceEnd - tPrev);
     tPrev = tSliceEnd;
 
     if (dt > 0.0) {
-      let y = clamp(camH + dir.z * tSliceMid, 0.0, u.slab0.x);
-      let med = hifiSampleMedium(u, y);
-      let ms = hifiSampleMsPreU(msTex, lutSampler, u, y, sunMsU, msDim.y);
+      let y = clamp(camH + dir.z * tSliceMid, 0.0, airM);
+      let hNorm = y * invAirM;
+      let rayD = select(0.0, exp(-y * invRayH), invRayH > 0.0);
+      let mieD = select(0.0, exp(-y * invMieH), invMieH > 0.0);
+      let ozD = select(0.0, max(0.0, 1.0 - abs(y - u.slab0.w) * invOzW), invOzW > 0.0);
+      let rs = u.ray.xyz * rayD;
+      let msScat = u.ray.w * mieD;
+      let me = u.ext.w * mieD;
+      let medTotalScat = rs + vec3<f32>(msScat);
+      let medTotalExt = rs + vec3<f32>(me) + u.ext.xyz * ozD;
+      let ms = textureSampleLevel(msTex, lutSampler, vec2<f32>(sunMsU, msVOff + hNorm * msVScale), 0.0).rgb;
 
-      let stepT = exp(-med.totalExt * dt);
-      let safeExt = max(med.totalExt, vec3<f32>(1e-12));
-      let integ = select(vec3<f32>(dt), (vec3<f32>(1.0) - stepT) / safeExt, med.totalExt > vec3<f32>(1e-12));
+      let stepT = exp(-medTotalExt * dt);
+      let safeExt = max(medTotalExt, vec3<f32>(1e-12));
+      let integ = select(vec3<f32>(dt), (vec3<f32>(1.0) - stepT) / safeExt, medTotalExt > vec3<f32>(1e-12));
 
       var sunLit = vec3<f32>(0.0);
       if (sunHorizonVis > 0.0) {
-        let sunT = hifiSampleTransPreU(transTex, lutSampler, u, y, sunDir.z, sunTransU, transDim.y);
+        let sunT = select(
+          textureSampleLevel(transTex, lutSampler, vec2<f32>(sunTransU, transVOff + hNorm * transVScale), 0.0).rgb,
+          vec3<f32>(1.0),
+          y >= airM && sunDir.z >= 0.0,
+        );
         var shaftVis: f32 = 1.0;
-        if (useShafts) {
-          shaftVis = hifiHeroShaftShadow(dir * tSliceMid, sunDir, frame.time.y);
+        if (activeShafts) {
+          let streak = 0.5 + 0.5 * sin(sBase + tSliceMid * sStep) * cos(uBase + tSliceMid * uStep);
+          shaftVis = mix(1.0, 0.30 + 0.70 * streak, shaftBlend);
         }
         sunLit = u.star.xyz * sunT * (sunHorizonVis * shaftVis);
       }
 
-      let nightFill = u.cam0.xyz * vec3<f32>(0.004, 0.0055, 0.008) * med.totalExt;
-      let scat = (med.rayScat * pr + vec3<f32>(med.mieScat * pm)) * sunLit + med.totalScat * ms + nightFill;
+      let nightFill = u.cam0.xyz * vec3<f32>(0.004, 0.0055, 0.008) * medTotalExt;
+      let scat = (rs * pr + vec3<f32>(msScat * pm)) * sunLit + medTotalScat * ms + nightFill;
 
       accL += accT * scat * integ;
       accT *= stepT;
