@@ -7,6 +7,7 @@ import { floorMod, PASS_ORDER, type RingPos, type RingSpec, TILE_BASE_M } from '
 import { deltaAlong } from '../frame/view.ts';
 import { isOneillWindowStrip } from '../sky/oneill.ts';
 import { syntheticHeightAt } from '../terrain/synthetic.ts';
+import { tryPackSkyRidersWasm } from './wasm/runtime.ts';
 
 export const SKY_RIDERS_FLAG = 'sky-riders';
 /** Runs after hero-landmarks (234), before sky-flocks (238), groundcover (240) & sceneCopy (270). */
@@ -158,6 +159,49 @@ export function packSkyRidersInto(
   groundSampler: SkyRiderGroundSampler = syntheticHeightAt,
   outResult?: SkyRidersPackResult,
 ): number {
+  const seedU32 = riderRingSeedToU32(ring.seed);
+  const wasmCount = tryPackSkyRidersWasm(
+    ring,
+    seedU32,
+    cam,
+    camYaw,
+    fovRad,
+    drawDistanceM,
+    patrolTimeS,
+    scratch.instances,
+    groundSampler,
+    outResult,
+  );
+  if (wasmCount !== null) {
+    return wasmCount;
+  }
+  return packSkyRidersTsInto(
+    ring,
+    seedU32,
+    cam,
+    camYaw,
+    fovRad,
+    drawDistanceM,
+    patrolTimeS,
+    scratch,
+    groundSampler,
+    outResult,
+  );
+}
+
+/** Pure-TS reference implementation for `packSkyRidersInto` (also automatic runtime fallback). */
+export function packSkyRidersTsInto(
+  ring: RingSpec,
+  seedU32: number,
+  cam: RingPos,
+  camYaw: number,
+  fovRad: number,
+  drawDistanceM: number,
+  patrolTimeS: number,
+  scratch: SkyRidersPackScratch,
+  groundSampler: SkyRiderGroundSampler = syntheticHeightAt,
+  outResult?: SkyRidersPackResult,
+): number {
   if (outResult) {
     outResult.craftCount = 0;
     outResult.patrolCount = 0;
@@ -186,7 +230,6 @@ export function packSkyRidersInto(
 
   const cellsAround = Math.max(1, Math.round(C / SKY_RIDERS_CELL_M));
   const actualCellS = C / cellsAround;
-  const seedU32 = riderRingSeedToU32(ring.seed);
   const isCylinder = ring.ends === 'caps';
   const maxPatrolAltM = isCylinder ? Math.min(340, Math.max(75, ring.radiusM * 0.36)) : 340;
   const halfSafeW = W * 0.44;
