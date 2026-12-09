@@ -198,8 +198,8 @@ export function createEclipseWatchUi(opts: CreateEclipseWatchUiOptions): Eclipse
   const toggleBtn = doc.createElement('button');
   toggleBtn.type = 'button';
   toggleBtn.className = 'aw-eclipse-toggle';
-  toggleBtn.setAttribute('aria-label', 'Hide Eclipse Watch (Shift+E)');
-  toggleBtn.textContent = 'Shift+E';
+  toggleBtn.setAttribute('aria-label', 'Hide Eclipse Watch (Shift+O)');
+  toggleBtn.textContent = 'Shift+O';
   toggleBtn.addEventListener('click', onToggle);
   head.append(title, toggleBtn);
 
