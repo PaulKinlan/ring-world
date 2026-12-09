@@ -50,6 +50,13 @@ const SOUND_MIXER_CSS = `
   font: 500 12px/1.35 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   color: #f0f6ff;
 }
+body:has(.aw-toast.aw-show) .aw-sm-root {
+  bottom: 68px;
+}
+body:has(.aw-p-audio-captions:not([hidden]):not(:empty)) .aw-sm-root,
+body:has(.aw-p-audio-captions:not([hidden]):not(:empty)):has(.aw-toast.aw-show) .aw-sm-root {
+  bottom: 108px;
+}
 .aw-sm-pill {
   pointer-events: auto;
   appearance: none;

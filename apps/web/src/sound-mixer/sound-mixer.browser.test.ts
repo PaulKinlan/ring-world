@@ -148,11 +148,32 @@ describe('sound-mixer (Chromium)', () => {
       expect(ctrl.expanded).toBe(true);
       document.documentElement.classList.remove('aw-clean');
 
-      // Docked at bottom: 14px; right: 372px — clears .aw-lock-hint, PERFORMANCE, PRIVACY, and bottom-center toasts/captions
+      // Docked at bottom: 14px; right: 372px — clears .aw-lock-hint, PERFORMANCE, PRIVACY, and yields above visible .aw-toast.aw-show
       const rootStyle = getComputedStyle(root as HTMLElement);
       expect(rootStyle.bottom).toBe('14px');
       expect(rootStyle.right).toBe('372px');
       expect(rootStyle.flexDirection).toBe('column-reverse');
+
+      const toast = document.createElement('div');
+      toast.className = 'aw-toast aw-show';
+      document.body.appendChild(toast);
+      expect(getComputedStyle(root as HTMLElement).bottom).toBe('68px');
+
+      const captions = document.createElement('div');
+      captions.className = 'aw-p-audio-captions';
+      document.body.appendChild(captions);
+      // Empty captions container does not shift above the toast
+      expect(getComputedStyle(root as HTMLElement).bottom).toBe('68px');
+
+      captions.textContent = 'Wind gust';
+      expect(getComputedStyle(root as HTMLElement).bottom).toBe('108px');
+
+      toast.classList.remove('aw-show');
+      expect(getComputedStyle(root as HTMLElement).bottom).toBe('108px');
+      captions.hidden = true;
+      expect(getComputedStyle(root as HTMLElement).bottom).toBe('14px');
+      captions.remove();
+      toast.remove();
 
       // Capture-phase Escape yields to [aria-modal="true"], then closes cleanly when clear
       const modal = document.createElement('div');
