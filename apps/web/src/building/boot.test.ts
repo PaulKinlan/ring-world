@@ -581,26 +581,46 @@ describe('building/boot (#1382)', () => {
     expect(new Set(ids).size).toBe(ids.length);
     expect(Math.max(...ids)).toBe(7);
 
-    // sanitizeBuildingRecord deduplicates IDs and replaces MAX_SAFE_INTEGER IDs.
+    // sanitizeBuildingRecord deduplicates IDs and replaces MAX_SAFE_INTEGER IDs without hanging
+    // even when a saved part has id = MAX_SAFE_INTEGER - 1 followed by duplicates/invalid IDs.
+    const nearMax = Number.MAX_SAFE_INTEGER - 1;
     const sanitized = sanitizeBuildingRecord(
       {
         version: 1,
         parts: [
           null,
-          { id: 5, kind: 'stone-wall', pos: { ts0: 0, s: 0, u: 0, h: 0 } },
-          { id: 5, kind: 'roof-slate', pos: { ts0: 0, s: 2, u: 0, h: 3 } },
+          { id: nearMax, kind: 'stone-wall', pos: { ts0: 0, s: 0, u: 0, h: 0 } },
+          { id: nearMax, kind: 'roof-slate', pos: { ts0: 0, s: 2, u: 0, h: 3 } },
+          { id: 0, kind: 'alloy-strut', pos: { ts0: 0, s: 4, u: 0, h: 0 } },
           {
             id: Number.MAX_SAFE_INTEGER,
             kind: 'shelter-beacon',
-            pos: { ts0: 0, s: 4, u: 0, h: 0 },
+            pos: { ts0: 0, s: 6, u: 0, h: 0 },
           },
         ],
       },
       'ring-x',
     );
-    expect(sanitized.parts).toHaveLength(3);
-    expect(new Set(sanitized.parts.map((p) => p.id)).size).toBe(3);
+    expect(sanitized.parts).toHaveLength(4);
+    expect(new Set(sanitized.parts.map((p) => p.id)).size).toBe(4);
     expect(sanitized.parts.every((p) => p.id > 0 && p.id < Number.MAX_SAFE_INTEGER)).toBe(true);
+
+    // Loading a ring containing near-MAX_SAFE_INTEGER + ID 1 allocates collision-free ID 2.
+    const nearMaxStore = createMemoryBuildingStore();
+    nearMaxStore.save({ version: 1, ringKey: snap.ringKey, parts: sanitized.parts });
+    const env3 = makeStubEnv(false);
+    const { app: app3 } = makeFakeApp('verdant-halo');
+    const ctrl3 = attachBuildingBridge(app3, {
+      doc: env3.doc as unknown as Document,
+      win: env3.win as unknown as Window,
+      store: nearMaxStore,
+    });
+    expect(ctrl3.placePartAt('stone-wall', { ts0: 0, s: 8, u: 0, h: 0 })).toBe(true);
+    const saved3 = nearMaxStore.load(snap.ringKey);
+    const ids3 = saved3.parts.map((p) => p.id);
+    expect(new Set(ids3).size).toBe(ids3.length);
+    expect(ids3.every((id) => id > 0 && id < Number.MAX_SAFE_INTEGER)).toBe(true);
+    ctrl3.stop();
 
     ctrl.stop();
   });

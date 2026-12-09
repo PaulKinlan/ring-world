@@ -86,7 +86,6 @@ export function sanitizeBuildingRecord(raw: unknown, ringKey: string): BuildingR
       id = nextId++;
     }
     usedIds.add(id);
-    if (id >= nextId && id < Number.MAX_SAFE_INTEGER) nextId = id + 1;
     parts.push(id === clean.id ? clean : { ...clean, id });
   }
   return { version: 1, ringKey, parts };

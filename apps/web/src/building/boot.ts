@@ -360,13 +360,25 @@ export function attachBuildingBridge(
     recomputeAndPublish(true);
   }
 
+  function allocatePartId(): number {
+    if (nextPartId < Number.MAX_SAFE_INTEGER) {
+      return nextPartId++;
+    }
+    const used = new Set<number>();
+    for (const p of parts) used.add(p.id);
+    let id = 1;
+    while (used.has(id)) id++;
+    nextPartId = id + 1;
+    return id;
+  }
+
   function placePartAt(kind: BuildingPartKind, rawPos: RingPos, partYawDeg = yawDeg): boolean {
     if (stopped || !currentSpec || parts.length >= BUILDING_MAX_PARTS || !isFinitePos(rawPos)) {
       return false;
     }
     const snapped = snapBuildingPos(rawPos, currentSpec, snapEnabled);
     const normDeg = normalizeBuildingYawDeg(partYawDeg);
-    const seq = nextPartId < Number.MAX_SAFE_INTEGER ? nextPartId++ : parts.length + 1;
+    const seq = allocatePartId();
     const kindId = BUILDING_PART_KIND_ID[kind];
     const rec: BuildingPartRecord = {
       id: seq,
