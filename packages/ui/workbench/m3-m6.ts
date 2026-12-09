@@ -1,5 +1,5 @@
 // Interactive M3–M6 showcase workbench (`packages/ui/workbench/m3-m6.html`).
-// Switches across Flag Hub, Universe Chart, Transit, Script Decoder, Survival, Inventory,
+// Switches across Flag Hub, Universe Chart, Transit, Script Decoder, Survival, Inventory, Gear,
 // Building, and A11y Settings panels against real `mountUi` and responds to live events.
 import {
   A11Y_SETTINGS_CHANGE_EVENT,
@@ -16,10 +16,15 @@ import {
   FLAG_HUB_EVENT,
   type FlagHubApplyDetail,
   type FlagHubDetail,
+  GEAR_ACTION_EVENT,
+  GEAR_HUD_EVENT,
+  type GearActionDetail,
+  type GearHudDetail,
   INVENTORY_ACTION_EVENT,
   INVENTORY_HUD_EVENT,
   type InventoryActionDetail,
   type InventoryHudDetail,
+  MAX_DEPLOYED_BEACONS,
   mountUi,
   SCRIPT_DECODER_ACTION_EVENT,
   SCRIPT_DECODER_EVENT,
@@ -27,6 +32,8 @@ import {
   type ScriptDecoderPanelDetail,
   SURVIVAL_ACTION_EVENT,
   SURVIVAL_HUD_EVENT,
+  type SuitGearTier,
+  type SurveyLensId,
   type SurvivalActionDetail,
   type SurvivalHudDetail,
   TRANSIT_RIDE_ACTION_EVENT,
@@ -47,6 +54,7 @@ export type ShowcaseTabId =
   | 'script-decoder'
   | 'survival'
   | 'inventory'
+  | 'gear'
   | 'building'
   | 'a11y-settings';
 
@@ -62,6 +70,7 @@ export const SHOWCASE_TABS: readonly ShowcaseTabMeta[] = [
   { id: 'script-decoder', label: 'Script Decoder' },
   { id: 'survival', label: 'Survival' },
   { id: 'inventory', label: 'Inventory' },
+  { id: 'gear', label: 'Gear' },
   { id: 'building', label: 'Building' },
   { id: 'a11y-settings', label: 'A11y Settings' },
 ];
@@ -334,6 +343,34 @@ let inventoryState: InventoryHudDetail = {
   ],
 };
 
+let gearState: GearHudDetail = {
+  active: true,
+  visible: false,
+  activeLens: 'script-decoder',
+  unlockedLensIds: ['standard', 'script-decoder'],
+  equippedSuit: 'climbing-rig',
+  unlockedSuitTiers: ['none', 'climbing-rig'],
+  pressurized: false,
+  climbGripFactor: 1.35,
+  warmthProtection: 0.35,
+  surveyRangeFactor: 1.5,
+  scriptDecodeRangeM: 180,
+  thermalRevealRangeM: 0,
+  activeBeaconId: 'beacon-overlook',
+  beacons: [
+    {
+      id: 'beacon-overlook',
+      label: 'Overlook Shelter',
+      ringKey: 'R1',
+      radiusM: 28,
+      deployedAtTimeS: 120,
+    },
+  ],
+  repairedTransitCount: 1,
+  repairedLightMask: 0b0001,
+  repairedLightCount: 1,
+};
+
 let buildingState: BuildingHudDetail = {
   active: true,
   visible: true,
@@ -393,6 +430,11 @@ function broadcastTabState(openDialog: boolean): void {
     active: activeTab === 'inventory',
     visible: activeTab === 'inventory',
     openDialog: activeTab === 'inventory' && openDialog,
+  });
+  emit(GEAR_HUD_EVENT, {
+    ...gearState,
+    active: activeTab === 'gear',
+    visible: activeTab === 'gear' && openDialog,
   });
   emit(BUILDING_HUD_EVENT, {
     ...buildingState,
@@ -580,6 +622,90 @@ document.addEventListener(A11Y_SETTINGS_CHANGE_EVENT, (ev) => {
   if (!prefs) return;
   a11yState = { ...a11yState, preferences: prefs };
   updateStatus(`A11y scale ${Math.round(prefs.uiScale * 100)}%`);
+});
+
+const LENS_STATS: Record<
+  SurveyLensId,
+  { surveyRangeFactor: number; scriptDecodeRangeM: number; thermalRevealRangeM: number }
+> = {
+  standard: { surveyRangeFactor: 1.0, scriptDecodeRangeM: 0, thermalRevealRangeM: 0 },
+  'long-range': { surveyRangeFactor: 2.25, scriptDecodeRangeM: 25, thermalRevealRangeM: 0 },
+  'script-decoder': { surveyRangeFactor: 1.5, scriptDecodeRangeM: 180, thermalRevealRangeM: 0 },
+  'thermal-scanner': { surveyRangeFactor: 1.75, scriptDecodeRangeM: 0, thermalRevealRangeM: 1200 },
+};
+
+const SUIT_STATS: Record<
+  SuitGearTier,
+  { pressurized: boolean; warmthProtection: number; climbGripFactor: number }
+> = {
+  none: { pressurized: false, warmthProtection: 0, climbGripFactor: 1.0 },
+  'climbing-rig': { pressurized: false, warmthProtection: 0.35, climbGripFactor: 1.35 },
+  'pressurized-rim-suit': { pressurized: true, warmthProtection: 0.65, climbGripFactor: 1.5 },
+};
+
+document.addEventListener(GEAR_ACTION_EVENT, (ev) => {
+  const detail = (ev as CustomEvent<GearActionDetail>).detail;
+  if (!detail) return;
+  if ((detail.action === 'unlock-lens' || detail.action === 'select-lens') && detail.lensId) {
+    const unlocked = gearState.unlockedLensIds.includes(detail.lensId)
+      ? gearState.unlockedLensIds
+      : [...gearState.unlockedLensIds, detail.lensId];
+    gearState = {
+      ...gearState,
+      unlockedLensIds: unlocked,
+      activeLens: detail.lensId,
+      ...LENS_STATS[detail.lensId],
+    };
+  } else if (
+    (detail.action === 'unlock-suit' || detail.action === 'equip-suit') &&
+    detail.suitTier
+  ) {
+    const unlocked = gearState.unlockedSuitTiers.includes(detail.suitTier)
+      ? gearState.unlockedSuitTiers
+      : [...gearState.unlockedSuitTiers, detail.suitTier];
+    gearState = {
+      ...gearState,
+      unlockedSuitTiers: unlocked,
+      equippedSuit: detail.suitTier,
+      ...SUIT_STATS[detail.suitTier],
+    };
+  } else if (detail.action === 'deploy-beacon' && gearState.beacons.length < MAX_DEPLOYED_BEACONS) {
+    const idx = gearState.beacons.length + 1;
+    const id = `beacon-${idx}`;
+    gearState = {
+      ...gearState,
+      activeBeaconId: id,
+      beacons: [
+        ...gearState.beacons,
+        {
+          id,
+          label: detail.label ?? `Field Beacon #${idx}`,
+          ringKey: 'R1',
+          radiusM: 28,
+          deployedAtTimeS: 120 + idx * 15,
+        },
+      ],
+    };
+  } else if (detail.action === 'activate-beacon' && detail.beaconId) {
+    gearState = { ...gearState, activeBeaconId: detail.beaconId };
+  } else if (
+    detail.action === 'repair-light-relay' &&
+    typeof detail.lightRelayIndex === 'number' &&
+    detail.lightRelayIndex >= 0 &&
+    detail.lightRelayIndex < 32
+  ) {
+    const bit = 1 << detail.lightRelayIndex;
+    if ((gearState.repairedLightMask & bit) === 0) {
+      const nextMask = gearState.repairedLightMask | bit;
+      gearState = {
+        ...gearState,
+        repairedLightMask: nextMask,
+        repairedLightCount: gearState.repairedLightCount + 1,
+      };
+    }
+  }
+  broadcastTabState(modalPreferred);
+  updateStatus(`Gear ${detail.action}`);
 });
 
 declare global {

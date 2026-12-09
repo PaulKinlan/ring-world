@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" href="data:," />
+    <title>Arcward · render-system-space workbench</title>
+    <style>
+      #stats[hidden],
+      #controls[hidden] {
+        display: none;
+      }
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #02040a;
+        overflow: hidden;
+        color: #e8f0fb;
+        font: 12px/1.38 system-ui, sans-serif;
+      }
+      canvas {
+        display: block;
+        width: 100vw;
+        height: 100vh;
+        cursor: grab;
+      }
+      canvas:active {
+        cursor: grabbing;
+      }
+      #stats {
+        position: fixed;
+        top: 10px;
+        left: 10px;
+        margin: 0;
+        padding: 9px 12px;
+        border-radius: 8px;
+        background: rgb(6 10 18 / 0.8);
+        border: 1px solid rgb(150 185 235 / 0.22);
+        font: 11.5px/1.42 ui-monospace, Menlo, monospace;
+        pointer-events: none;
+        white-space: pre;
+        backdrop-filter: blur(8px);
+      }
+      #controls {
+        position: fixed;
+        top: 10px;
+        right: 10px;
+        display: grid;
+        grid-template-columns: auto 1fr auto;
+        gap: 6px 8px;
+        align-items: center;
+        width: 318px;
+        max-height: calc(100vh - 20px);
+        overflow-y: auto;
+        padding: 10px 12px;
+        border-radius: 8px;
+        background: rgb(6 10 18 / 0.86);
+        border: 1px solid rgb(150 185 235 / 0.22);
+        backdrop-filter: blur(8px);
+      }
+      #controls h1 {
+        grid-column: 1 / -1;
+        margin: 0 0 2px;
+        font-size: 13px;
+        font-weight: 600;
+        letter-spacing: 0.02em;
+      }
+      select,
+      button,
+      input[type='range'] {
+        width: 100%;
+        box-sizing: border-box;
+      }
+      select {
+        grid-column: 2 / -1;
+      }
+      select,
+      button {
+        padding: 4px 8px;
+        border-radius: 5px;
+        border: 1px solid rgb(255 255 255 / 0.22);
+        background: #141e2e;
+        color: #f0f5fc;
+        font: inherit;
+        cursor: pointer;
+      }
+      select:hover,
+      button:hover {
+        background: #1e2d44;
+      }
+      .val {
+        min-width: 44px;
+        text-align: right;
+        font: 11px ui-monospace, Menlo, monospace;
+        color: #9ec0f0;
+      }
+      .row-span {
+        grid-column: 1 / -1;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px 10px;
+        align-items: center;
+        padding-top: 2px;
+      }
+      .row-span label {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        white-space: nowrap;
+        cursor: pointer;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="c"></canvas>
+    <pre id="stats">starting…</pre>
+    <div id="controls">
+      <h1>System Space Workbench</h1>
+
+      <label for="sel-preset">View</label>
+      <select id="sel-preset">
+        <option value="whole-ring">Whole-Ring Escape (1.65 R)</option>
+        <option value="great-wrecked">Great Ring Breached (1 AU)</option>
+        <option value="rim-ascent">Rim Wall Ascent (Low)</option>
+        <option value="corona-close">Star &amp; Corona Close-up</option>
+        <option value="overhead">Top-Down Pole</option>
+      </select>
+
+      <label for="sel-class">Ring Class</label>
+      <select id="sel-class"></select>
+
+      <label for="sel-star">Star Class</label>
+      <select id="sel-star"></select>
+
+      <label for="sel-cond">Condition</label>
+      <select id="sel-cond">
+        <option value="pristine">Pristine (0% breach)</option>
+        <option value="weathered">Weathered (8% breach)</option>
+        <option value="failing">Failing (35% breach)</option>
+        <option value="wrecked">Wrecked (72% breach)</option>
+      </select>
+
+      <label for="rng-radius">Radius</label>
+      <input id="rng-radius" type="range" min="0.22" max="2.80" step="0.01" value="1.65" />
+      <span id="val-radius" class="val">1.65 R</span>
+
+      <label for="rng-alt">Altitude Z</label>
+      <input id="rng-alt" type="range" min="-1.30" max="1.30" step="0.01" value="0.55" />
+      <span id="val-alt" class="val">+0.55 R</span>
+
+      <label for="rng-orbit">Orbit Az</label>
+      <input id="rng-orbit" type="range" min="0" max="360" step="1" value="348" />
+      <span id="val-orbit" class="val">348°</span>
+
+      <label for="rng-corona">Corona ×</label>
+      <input id="rng-corona" type="range" min="0.25" max="4.00" step="0.05" value="1.00" />
+      <span id="val-corona" class="val">1.00×</span>
+
+      <label for="rng-shadow">Shadow φ</label>
+      <input id="rng-shadow" type="range" min="0" max="360" step="1" value="30" />
+      <span id="val-shadow" class="val">30°</span>
+
+      <label for="rng-arc">Launch Arc</label>
+      <input id="rng-arc" type="range" min="0" max="1" step="0.01" value="0.85" />
+      <span id="val-arc" class="val">0.85</span>
+
+      <label for="rng-alpha">Blend α</label>
+      <input id="rng-alpha" type="range" min="0" max="1" step="0.01" value="1.00" />
+      <span id="val-alpha" class="val">1.00</span>
+
+      <label for="rng-ocean">Ocean %</label>
+      <input id="rng-ocean" type="range" min="0.05" max="0.90" step="0.01" value="0.55" />
+      <span id="val-ocean" class="val">55%</span>
+
+      <div class="row-span">
+        <label><input id="chk-active" type="checkbox" checked />Active</label>
+        <label><input id="chk-orbit" type="checkbox" checked />Auto-orbit</label>
+        <label><input id="chk-coalesce" type="checkbox" checked />Coalesce</label>
+        <label><input id="chk-reduced" type="checkbox" />Reduced motion</label>
+      </div>
+
+      <div class="row-span">
+        <button id="btn-tier" type="button">Tier: high</button>
+        <button id="btn-reset" type="button">Reset (R)</button>
+      </div>
+    </div>
+    <script type="module" src="./system-space.ts"></script>
+  </body>
+</html>
