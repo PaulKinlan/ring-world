@@ -37,6 +37,7 @@ import { createWater } from '../water-at.ts';
 import {
   clearFineCarveCache,
   createFineCarveGrid,
+  fineBlockCacheKey,
   fineBlockEdgeM,
   fineCarveBlockAt,
   gatherFineCarves,
@@ -941,6 +942,35 @@ describe('end-to-end waterAt, generateTile & determinism on large rings', () => 
     expect(resolveCoarseCell(alignedCtx, 1000, Number.NaN)).toBeNull();
     expect(fineSubLatticeAt(alignedCtx, Number.NaN, 0, 0)).toBeNull();
     expect(fineCarveBlockAt(alignedCtx, 1000, Number.POSITIVE_INFINITY)).toBeNull();
+
+    // Fine-grid gully carving at exact +halfWidthM on a block-aligned ring resolves the interior rim block (#1195).
+    const rimSet = createCarveSet();
+    gatherFineCarves(
+      alignedCtx,
+      1000,
+      64,
+      alignedCtx.halfWidthM - 64,
+      alignedCtx.halfWidthM,
+      rimSet.provinces,
+      rimSet.fineGridBuf,
+    );
+    rimSet.ctx = alignedCtx;
+    rimSet.fineGrid = rimSet.fineGridBuf;
+    const hRimGully = carveInSet(rimSet, 1000, alignedCtx.halfWidthM, 500, true, null);
+    expect(Number.isFinite(hRimGully)).toBe(true);
+    expect(hRimGully).toBeLessThanOrEqual(500);
+  });
+
+  it('produces collision-free fineBlockCacheKey values on wide open rings beyond |bj| >= 65536 (#1195)', () => {
+    // Previously bi * 131072 + (bj + 65536) collided (bi, 65536) with (bi + 1, -65536).
+    expect(fineBlockCacheKey(10, 65_536)).not.toBe(fineBlockCacheKey(11, -65_536));
+    expect(fineBlockCacheKey(10, -65_537)).not.toBe(fineBlockCacheKey(9, 65_535));
+    expect(fineBlockCacheKey(100, 100_000)).not.toBe(fineBlockCacheKey(101, -31_072));
+    // Standard ring range stays numeric for fast Map lookup.
+    expect(typeof fineBlockCacheKey(12_345, -24_414)).toBe('number');
+    expect(typeof fineBlockCacheKey(12_345, 24_414)).toBe('number');
+    // Large bi exceeding MAX_SAFE_INTEGER / stride falls back cleanly without collision.
+    expect(fineBlockCacheKey(70_000_000_000, 0)).not.toBe(fineBlockCacheKey(70_000_000_001, 0));
   });
 });
 

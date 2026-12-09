@@ -70,6 +70,16 @@ describe('scrubFreeText and scrubAddress', () => {
     expect(await scrubFreeText('at f (https://h.test/assets/alice@example.com.js:1:2)', 1000)).toBe(
       'at f (https://h.test/assets/<email>:1:2)',
     );
+    // Literal NUL-delimited sentinel text must never collide with or spoof scrubbed URLs (#1167).
+    expect(
+      await scrubFreeText(
+        'marker \0URL0\0 and \0URL99\0 around https://h.test/r/amber-hollow?t=0.5&token=s',
+        1000,
+      ),
+    ).toBe('marker \0URL0\0 and \0URL99\0 around https://h.test/r/amber-hollow?t=0.5');
+    expect(await scrubFreeText('bare \0URL0\0 with me@example.com and /a?secret=1', 1000)).toBe(
+      'bare \0URL0\0 with <email> and /a?<query>',
+    );
   });
   it('re-encodes world query parameter values without breaking canonical commas', async () => {
     expect(
@@ -244,5 +254,15 @@ describe('RateLimiter', () => {
     expect(rl.take('other', 0)).toBe(true);
     expect(rl.take('s', 1000)).toBe(true);
     expect(rl.take('s', 1000)).toBe(false);
+  });
+
+  it('ignores backward clock skew and non-finite timestamps without poisoning the bucket (#1167)', () => {
+    const rl = new RateLimiter(3, 1);
+    expect(rl.take('s', 5000)).toBe(true); // 2 left
+    // Clock jumps backwards by 10 seconds: must NOT subtract tokens or reset high-water timestamp.
+    expect(rl.take('s', 0)).toBe(true); // 1 left
+    expect(rl.take('s', Number.NaN)).toBe(true); // 0 left
+    expect(rl.take('s', 5000)).toBe(false); // must NOT have gained free refill from 0 -> 5000
+    expect(rl.take('s', 6000)).toBe(true); // 1 s past high-water mark refills 1 token
   });
 });

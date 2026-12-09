@@ -183,9 +183,9 @@ function makePool(ringRef: { current: RingSpec }) {
 }
 
 async function waitFor(cond: () => boolean, timeoutMs = 20_000): Promise<void> {
-  const end = performance.now() + timeoutMs;
+  const end = Date.now() + timeoutMs;
   while (!cond()) {
-    if (performance.now() > end) throw new Error('timed out waiting for tree pass');
+    if (Date.now() > end) throw new Error('timed out waiting for tree pass');
     await new Promise((res) => setTimeout(res, 10));
   }
 }
@@ -795,6 +795,32 @@ fn main() {
     expect(cascades.stats.cascades).toBe(4);
     expect(vis[0] as number).toBeLessThan(0.25);
     expect(vis[1] as number).toBeGreaterThan(0.95);
+
+    // Live quality toggle high -> low -> high in the same GPUCommandEncoder as ShadowsPass
+    // must keep the replaced `trees plant pool` buffer alive through Queue.Submit (#1221).
+    device.pushErrorScope('validation');
+    for (const [idx, q] of (['low', 'high', 'low', 'high'] as const).entries()) {
+      const qEnc = device.createCommandEncoder();
+      const qCtx = {
+        device,
+        encoder: qEnc,
+        colorView: colorTex.createView(),
+        depthView: depthTex.createView(),
+        frameUniforms: fBuf,
+        view,
+        origin: { absS: 0, u: 0, h: 1.7 },
+        ring,
+        timeS: idx + 1,
+        quality: q,
+        width: W,
+        height: H,
+      };
+      shadowsPass.encode(qCtx);
+      treePass.encode(qCtx);
+      device.queue.submit([qEnc.finish()]);
+    }
+    const toggleErr = await device.popErrorScope();
+    expect(toggleErr).toBeNull();
 
     cleanups.push(() => {
       treePass.destroy();

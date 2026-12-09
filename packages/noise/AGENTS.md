@@ -40,7 +40,13 @@ prints every function; numbers in `docs/log/2026-12-08-noise.md`. See also `@arc
   `hash2` into steps (tested equal to it). Calls in that loop cost 4x; keep it written out.
 - Golden fingerprints: `golden/noise.json`, `pnpm golden:update noise`. A change there
   changes worlds and needs a reason in the PR.
-- Decision: `docs/decisions/2026-12-08-noise-octave-contract.md` (accepted by Paul).
+- Hand-written WAT/WASM kernels live in `wasm/noise-{fractal,tile}.wat` (`pnpm --filter @arcward/noise wasm:build`
+  and `wasm:check`). Every compiled `.wasm` binary stays strictly `<= 4,096 B` for synchronous
+  main-thread compilation and exposes opt-in `fbm2Tile`, `ridged2Tile`, `fbm2Batch`, `ridged2Batch`,
+  `fbm2Wasm`, and `ridged2Wasm` with bit-for-bit IEEE-754 parity and automatic TypeScript fallback
+  when dynamic `WebAssembly.Module` is forbidden (e.g. Cloudflare `workerd`).
+- Decision: `docs/decisions/2026-12-08-noise-octave-contract.md` (accepted by Paul) and
+  `docs/decisions/2026-12-09-wat-wasm-for-hot-algorithms.md` (accepted by Paul).
 
 ## Do not touch
 
