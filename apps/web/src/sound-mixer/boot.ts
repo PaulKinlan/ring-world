@@ -4,6 +4,7 @@
 // and `ring-minimap`), collision-free `Alt+Shift+4` (`Digit4`), capture-phase `Escape`,
 // localStorage persistence, live AudioDirector & a11y-settings sync, and full idempotent `stop()`.
 import type { App } from '../app.ts';
+import { isCleanViewActive } from '../keyboard-guards.ts';
 import {
   A11Y_SETTINGS_CHANGE_EVENT_NAME,
   A11Y_SETTINGS_EVENT_NAME,
@@ -362,26 +363,65 @@ body:has(.aw-ui.aw-clean) .aw-sm-root,
   }
 }
 @media (forced-colors: active) {
-  .aw-sm-pill,
   .aw-sm-panel,
-  .aw-sm-btn,
-  .aw-sm-preset-btn,
   .aw-sm-badge,
   .aw-sm-chip,
+  .aw-sm-chip[data-active="true"],
+  .aw-sm-chip[data-chip="mute"][data-active="true"],
   .aw-sm-atmo-pill,
+  .aw-sm-atmo-pill[data-atmosphere="vacuum"],
+  .aw-sm-atmo-pill[data-atmosphere="wrecked"],
   .aw-sm-strip-pill,
+  .aw-sm-strip-pill[data-strip="land-strip"],
+  .aw-sm-strip-pill[data-strip="window-strip"],
   .aw-sm-soundscape,
-  .aw-sm-layer-chip {
+  .aw-sm-layer-chip,
+  .aw-sm-layer-chip[data-muted="true"] {
     background: Canvas;
     color: CanvasText;
     border-color: CanvasText;
   }
+  .aw-sm-title,
+  .aw-sm-badge-title,
+  .aw-sm-badge[data-kind="oneill-hall"] .aw-sm-badge-title,
+  .aw-sm-badge[data-kind="vacuum"] .aw-sm-badge-title,
+  .aw-sm-badge[data-kind="wrecked"] .aw-sm-badge-title,
+  .aw-sm-badge-detail,
+  .aw-sm-soundscape-head,
+  .aw-sm-section-label,
+  .aw-sm-live,
+  .aw-sm-row-label,
+  .aw-sm-row-val {
+    color: CanvasText;
+  }
+  .aw-sm-pill,
+  .aw-sm-pill:hover,
+  .aw-sm-pill:focus-visible,
+  .aw-sm-btn,
+  .aw-sm-btn:hover,
+  .aw-sm-btn:focus-visible,
+  .aw-sm-preset-btn,
+  .aw-sm-preset-btn:hover,
+  .aw-sm-preset-btn:focus-visible {
+    background: ButtonFace;
+    color: ButtonText;
+    border-color: ButtonText;
+  }
   .aw-sm-btn[aria-pressed="true"],
+  .aw-sm-btn[aria-pressed="true"]:hover,
   .aw-sm-btn[aria-checked="true"],
-  .aw-sm-preset-btn[aria-pressed="true"] {
+  .aw-sm-btn[aria-checked="true"]:hover,
+  .aw-sm-preset-btn[aria-pressed="true"],
+  .aw-sm-preset-btn[aria-pressed="true"]:hover {
     background: Highlight;
     color: HighlightText;
     border-color: Highlight;
+  }
+  .aw-sm-pill:focus-visible,
+  .aw-sm-btn:focus-visible,
+  .aw-sm-preset-btn:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
   }
 }
 `;
@@ -766,7 +806,8 @@ export function attachSoundMixer(
     const keyEv = ev as KeyboardEvent;
     const isPlainCleanViewKey =
       keyEv.code === 'KeyH' && !keyEv.altKey && !keyEv.shiftKey && !keyEv.ctrlKey && !keyEv.metaKey;
-    if (keyEv.code !== 'Escape' && !isPlainCleanViewKey && !shouldToggleSoundMixer(keyEv, doc)) {
+    const isEscape = keyEv.code === 'Escape' || keyEv.key === 'Escape';
+    if (!isEscape && !isPlainCleanViewKey && !shouldToggleSoundMixer(keyEv, doc)) {
       ev.stopPropagation();
     }
   };
@@ -800,7 +841,7 @@ export function attachSoundMixer(
     closeBtn.textContent = 'Close';
     closeBtn.addEventListener('click', () => {
       setExpanded(false);
-      pillBtn?.focus?.();
+      if (!isCleanViewActive(doc)) pillBtn?.focus?.();
     });
     head.appendChild(title);
     head.appendChild(closeBtn);
@@ -970,8 +1011,9 @@ export function attachSoundMixer(
     const keyEv = ev as KeyboardEvent;
     if (expanded && shouldCloseSoundMixerOnEscape(keyEv, doc)) {
       keyEv.preventDefault?.();
+      keyEv.stopPropagation?.();
       setExpanded(false);
-      pillBtn?.focus?.();
+      if (!isCleanViewActive(doc)) pillBtn?.focus?.();
       return;
     }
     if (!shouldToggleSoundMixer(keyEv, doc)) return;

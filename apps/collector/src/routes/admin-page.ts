@@ -196,6 +196,32 @@ export function adminPage(who: string, env: string): string {
   .cli-bar code { font: 12px/1.4 ui-monospace, monospace; background: var(--bg); border: 1px solid var(--line);
     border-radius: 5px; padding: 3px 7px; word-break: break-all; }
   button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  @media (forced-colors: active) {
+    body, header, .tile, .card-form, .cli-bar, .cli-bar code, .role-badge, .habitat-badge {
+      background: Canvas; color: CanvasText; border-color: CanvasText;
+    }
+    a, a:hover, a:focus-visible { color: LinkText; }
+    button, button:hover, button:focus-visible,
+    nav a, nav a:hover, nav a:focus-visible,
+    .card-form button.danger, .card-form button.danger:hover, .card-form button.danger:focus-visible {
+      background: ButtonFace; color: ButtonText; border: 1px solid ButtonText;
+    }
+    nav a[aria-current], nav a[aria-current]:hover, nav a[aria-current]:focus-visible,
+    .filter-group button[aria-pressed="true"], .filter-group button[aria-pressed="true"]:hover, .filter-group button[aria-pressed="true"]:focus-visible {
+      background: Highlight; color: HighlightText; border-color: Highlight;
+    }
+    button:disabled, button:disabled:hover, button:disabled:focus-visible,
+    .card-form button.danger:disabled, .card-form button.danger:disabled:hover, .card-form button.danger:disabled:focus-visible {
+      background: ButtonFace; color: GrayText; border-color: GrayText; opacity: 1;
+    }
+    input, select, input:focus-visible, select:focus-visible {
+      background: Field; color: FieldText; border-color: FieldText;
+    }
+    input::placeholder { color: GrayText; opacity: 1; }
+    button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible {
+      outline: 2px solid Highlight; outline-offset: 2px;
+    }
+  }
 </style>
 <header>
   <h1><span>Arcward</span> admin</h1>
@@ -637,11 +663,13 @@ const views = {
     }, r.authorType === 'agent' ? 'AI Agent' : 'Human');
     const habitatBadge = (r) => el('span', {
       class: r.habitatType === 'open' ? 'habitat-badge habitat-open' : 'habitat-badge habitat-oneill',
-    }, r.habitatLabel || 'Open Ringworld');
+    }, r.habitatLabel || 'Open Ring');
     const activityVisitLink = (r) => {
       const k = String(r.ringKey || '');
       if (!/^[a-z0-9][a-z0-9._:-]{0,63}$/i.test(k)) return '';
-      const href = '/?r=' + encodeURIComponent(k) + '&flags=shared-edits';
+      const href = (typeof r.visitUrl === 'string' && r.visitUrl.startsWith('/w/'))
+        ? r.visitUrl
+        : '/w/' + encodeURIComponent(k) + '?flags=shared-edits';
       return el('a', { href, target: '_blank', rel: 'noopener noreferrer' }, 'Visit World');
     };
 

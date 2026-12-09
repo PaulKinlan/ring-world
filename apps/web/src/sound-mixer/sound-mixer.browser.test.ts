@@ -408,6 +408,24 @@ describe('sound-mixer (Chromium)', () => {
       expect(escEv.defaultPrevented).toBe(true);
       expect(ctrl.expanded).toBe(false);
       expect(panel?.hidden).toBe(true);
+
+      // Forced Colors Mode CSSOM covers (0,2,0) :hover/:focus-visible, ButtonFace/ButtonText, and Highlight outline.
+      const styleEl = document.getElementById('aw-sound-mixer-style') as HTMLStyleElement | null;
+      expect(styleEl?.sheet).not.toBeNull();
+      const fcRule = Array.from(styleEl?.sheet?.cssRules ?? []).find(
+        (r): r is CSSMediaRule =>
+          r instanceof CSSMediaRule && r.conditionText.includes('forced-colors: active'),
+      );
+      expect(fcRule).toBeDefined();
+      const fcCss = (fcRule?.cssText ?? '').toLowerCase();
+      expect(fcCss).toContain('.aw-sm-pill:hover');
+      expect(fcCss).toContain('.aw-sm-btn:hover');
+      expect(fcCss).toContain('.aw-sm-preset-btn:hover');
+      expect(fcCss).toContain(':focus-visible');
+      expect(fcCss).toContain('buttonface');
+      expect(fcCss).toContain('buttontext');
+      expect(fcCss).toContain('highlight');
+      expect(fcCss).toContain('highlighttext');
     } finally {
       document.removeEventListener(A11Y_SETTINGS_CHANGE_EVENT_NAME, onPatch);
       ctrl.stop();

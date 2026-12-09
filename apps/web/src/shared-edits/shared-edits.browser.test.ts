@@ -304,6 +304,25 @@ describe('shared-edits HUD (browser)', () => {
     });
     expect(copyText.mock.calls[0]?.[0]).toContain('1 Pins · 1 Notes · 1 Routes');
 
+    // Forced Colors Mode CSSOM covers (0,2,0) :hover/:focus-visible, ButtonFace/Highlight/GrayText.
+    const seStyle = document.querySelector<HTMLStyleElement>('style[data-aw-shared-edits-style]');
+    expect(seStyle?.sheet).not.toBeNull();
+    const fcRule = Array.from(seStyle?.sheet?.cssRules ?? []).find(
+      (r): r is CSSMediaRule =>
+        r instanceof CSSMediaRule && r.conditionText.includes('forced-colors: active'),
+    );
+    expect(fcRule).toBeDefined();
+    const fcCss = (fcRule?.cssText ?? '').toLowerCase();
+    expect(fcCss).toContain('.aw-se-pill:hover');
+    expect(fcCss).toContain('.aw-se-btn:hover');
+    expect(fcCss).toContain('.aw-se-copy-btn:hover');
+    expect(fcCss).toContain('.aw-se-filter-btn:hover');
+    expect(fcCss).toContain(':focus-visible');
+    expect(fcCss).toContain('buttonface');
+    expect(fcCss).toContain('buttontext');
+    expect(fcCss).toContain('highlight');
+    expect(fcCss).toContain('graytext');
+
     // Clean teardown removes root & ref-counted <style>
     ctrl.stop();
     expect(document.querySelector('[data-panel="shared-edits"]')).toBeNull();

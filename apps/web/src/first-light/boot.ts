@@ -94,10 +94,11 @@ export const FIRST_LIGHT_CSS = [
   '}',
   '@media (prefers-reduced-motion: reduce) { .aw-first-light { transition: none; } }',
   '@media (forced-colors: active) {',
-  '  .aw-first-light { background: Canvas; color: CanvasText; border-color: Highlight; }',
+  '  .aw-first-light { background: Canvas; color: CanvasText; border-color: CanvasText; }',
   '  .aw-fl-text { color: CanvasText; }',
   '  .aw-fl-dot[data-state="active"], .aw-fl-dot[data-state="done"] { background: Highlight; }',
-  '  .aw-fl-dismiss { color: ButtonText; border-color: ButtonText; }',
+  '  .aw-fl-dismiss, .aw-fl-dismiss:hover, .aw-fl-dismiss:focus-visible { background: ButtonFace; color: ButtonText; border-color: ButtonText; }',
+  '  .aw-fl-dismiss:focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }',
   '}',
 ].join('\n');
 
