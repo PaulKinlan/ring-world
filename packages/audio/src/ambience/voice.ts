@@ -52,8 +52,10 @@ class StereoSvf {
   a3 = 0;
   set(cutoffHz: number, q: number, sampleRate: number): void {
     const maxFc = sampleRate * 0.45;
-    const fc = cutoffHz < 20 ? 20 : Math.min(cutoffHz, maxFc);
-    const safeQ = Math.max(q, 0.5);
+    const minFc = Math.min(20, maxFc);
+    const safeFc = Number.isFinite(cutoffHz) ? cutoffHz : minFc;
+    const fc = safeFc < minFc ? minFc : Math.min(safeFc, maxFc);
+    const safeQ = Number.isFinite(q) && q > 0.5 ? q : 0.5;
     const g = Math.tan((Math.PI * fc) / sampleRate);
     const kq = 1 / safeQ;
     const a1 = 1 / (1 + g * (g + kq));
