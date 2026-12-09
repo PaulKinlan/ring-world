@@ -4,6 +4,11 @@ import { formatAddress } from '@arcward/address';
 import type { RingPos, RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import type { App } from '../app.ts';
+import {
+  isCleanViewActive,
+  type KeyboardGuardDocumentLike,
+  shouldHandlePanelEscape,
+} from '../keyboard-guards.ts';
 import { addressFromView } from '../world.ts';
 import {
   createEmptyExpeditionRecord,
@@ -31,7 +36,7 @@ const SAVE_DEBOUNCE_MS = 1500;
 
 const styleRefCounts = new WeakMap<Document, number>();
 
-const EXPEDITION_JOURNAL_CSS = `
+export const EXPEDITION_JOURNAL_CSS = `
 .aw-ej-host {
   position: fixed;
   left: 14px;
@@ -241,6 +246,7 @@ dialog.aw-ej-dialog::backdrop {
   color: #c4dcf2;
 }
 body:has(.aw-ui.aw-clean) .aw-ej-host,
+html.aw-clean .aw-ej-host,
 .aw-clean .aw-ej-host {
   display: none;
 }
@@ -250,6 +256,49 @@ body:has(.aw-ui.aw-clean) .aw-ej-host,
   .aw-ej-primary,
   .aw-ej-secondary {
     transition: none;
+  }
+}
+@media (forced-colors: active) {
+  .aw-ej-host,
+  dialog.aw-ej-dialog,
+  .aw-ej-stat,
+  .aw-ej-milestone {
+    forced-color-adjust: auto;
+    background: Canvas;
+    color: CanvasText;
+    border-color: CanvasText;
+    box-shadow: none;
+  }
+  .aw-ej-title,
+  .aw-ej-stat-k,
+  .aw-ej-stat-v,
+  .aw-ej-section-title,
+  .aw-ej-ms-name,
+  .aw-ej-ms-desc,
+  .aw-ej-status {
+    color: CanvasText;
+  }
+  .aw-ej-trigger,
+  .aw-ej-close,
+  .aw-ej-secondary,
+  .aw-ej-badge {
+    background: ButtonFace;
+    color: ButtonText;
+    border: 1px solid ButtonText;
+    box-shadow: none;
+  }
+  .aw-ej-primary,
+  .aw-ej-badge--on {
+    background: Highlight;
+    color: HighlightText;
+    border: 1px solid Highlight;
+  }
+  .aw-ej-trigger:focus-visible,
+  .aw-ej-close:focus-visible,
+  .aw-ej-primary:focus-visible,
+  .aw-ej-secondary:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
   }
 }
 `;
@@ -329,6 +378,70 @@ function hasHigherOpenDialog(doc: Document, ownDialog: HTMLDialogElement | null)
   }
 }
 
+/**
+ * Adapts `doc` for shared `shouldHandlePanelEscape` so the journal's own `<dialog open>` does not
+ * block itself while still yielding to any higher `<dialog open>` or visible `[aria-modal="true"]`.
+ */
+function createDialogEscapeGuardDoc(
+  doc: Document,
+  ownDialog: HTMLDialogElement | null,
+): KeyboardGuardDocumentLike {
+  return {
+    get activeElement() {
+      try {
+        return doc.activeElement;
+      } catch {
+        return null;
+      }
+    },
+    get documentElement() {
+      try {
+        return doc.documentElement;
+      } catch {
+        return null;
+      }
+    },
+    querySelector(selectors: string) {
+      try {
+        if (selectors === 'dialog[open]') {
+          return hasHigherOpenDialog(doc, ownDialog) ? ownDialog : null;
+        }
+        if (selectors === '[aria-modal="true"]:not([hidden])') {
+          if (typeof doc.querySelectorAll === 'function') {
+            const modals = Array.from(doc.querySelectorAll(selectors));
+            return modals.find((el) => el !== ownDialog) ?? null;
+          }
+          const match =
+            typeof doc.querySelector === 'function' ? doc.querySelector(selectors) : null;
+          return match && match !== ownDialog ? match : null;
+        }
+        return typeof doc.querySelector === 'function' ? doc.querySelector(selectors) : null;
+      } catch {
+        return null;
+      }
+    },
+  };
+}
+
+function focusTriggerIfVisible(
+  doc: Document | undefined,
+  win: Window | undefined,
+  dom: JournalDom | null,
+): void {
+  if (!dom || !doc) return;
+  if (isCleanViewActive(doc)) return;
+  try {
+    if (dom.host.hidden || dom.trigger.hidden || dom.trigger.isConnected === false) return;
+    if (typeof win?.getComputedStyle === 'function') {
+      const hostStyle = win.getComputedStyle(dom.host);
+      if (hostStyle?.display === 'none' || hostStyle?.visibility === 'hidden') return;
+    }
+    dom.trigger.focus?.();
+  } catch {
+    // Isolate focus errors on restricted or synthetic stubs.
+  }
+}
+
 function readPoseSample(app: App): {
   pos: RingPos;
   mode: string;
@@ -371,6 +484,7 @@ function mountJournalDom(
   handlers: {
     onToggleOpen: () => void;
     onClose: () => void;
+    onNativeClose: () => void;
     onCopy: () => void;
     onReset: () => void;
   },
@@ -516,6 +630,12 @@ function mountJournalDom(
     };
     dialog.addEventListener('cancel', onCancel);
     removers.push(() => dialog.removeEventListener('cancel', onCancel));
+
+    const onDialogClose = () => {
+      handlers.onNativeClose();
+    };
+    dialog.addEventListener('close', onDialogClose);
+    removers.push(() => dialog.removeEventListener('close', onDialogClose));
 
     host.appendChild(trigger);
     host.appendChild(dialog);
@@ -666,9 +786,19 @@ export function attachExpeditionJournal(
           if (typeof dom.dialog.close === 'function') dom.dialog.close();
           else dom.dialog.removeAttribute('open');
         }
-        safeCall(() => dom?.trigger.focus?.());
+        focusTriggerIfVisible(doc, win, dom);
       }
       dom.trigger.setAttribute('aria-expanded', open ? 'true' : 'false');
+    }
+    emitEvent();
+  };
+
+  const onNativeClose = (): void => {
+    if (stopped || !open) return;
+    open = false;
+    if (dom) {
+      dom.trigger.setAttribute('aria-expanded', 'false');
+      focusTriggerIfVisible(doc, win, dom);
     }
     emitEvent();
   };
@@ -767,6 +897,7 @@ export function attachExpeditionJournal(
     dom = mountJournalDom(doc, {
       onToggleOpen: () => setOpen(!open),
       onClose: () => setOpen(false),
+      onNativeClose,
       onCopy: () => {
         void copyTravelogue();
       },
@@ -811,8 +942,7 @@ export function attachExpeditionJournal(
 
   const onKeyDown = (ev: KeyboardEvent): void => {
     if (stopped || !doc) return;
-    if (open && ev.code === 'Escape' && !ev.defaultPrevented) {
-      if (hasHigherOpenDialog(doc, dom?.dialog ?? null)) return;
+    if (open && shouldHandlePanelEscape(ev, createDialogEscapeGuardDoc(doc, dom?.dialog ?? null))) {
       ev.preventDefault();
       setOpen(false);
       return;
