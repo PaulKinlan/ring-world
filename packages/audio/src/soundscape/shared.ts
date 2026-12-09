@@ -8,9 +8,9 @@ import {
 } from './params.ts';
 
 const FLOAT_BASE = 2;
-const FLOAT_COUNT = 26;
+const FLOAT_COUNT = 27;
 
-/** Cache-line aligned byte size (>= 96) holding seqlock + 26 `SoundscapeParams` float32 slots. */
+/** Cache-line aligned byte size (>= 116) holding seqlock + 27 `SoundscapeParams` float32 slots. */
 export const SOUNDSCAPE_SNAPSHOT_BYTES = 128;
 
 /** Typed views over a `SoundscapeParams` shared snapshot buffer. */
@@ -102,6 +102,7 @@ export function writeSoundscapeParams(
   f32[FLOAT_BASE + 23] = writeScratch.cliffEcho;
   f32[FLOAT_BASE + 24] = writeScratch.craftAirspeed;
   f32[FLOAT_BASE + 25] = writeScratch.biomeGain;
+  f32[FLOAT_BASE + 26] = writeScratch.hallResonance;
 
   if (shared) {
     const prevOdd = Atomics.add(i32, SEQ_INDEX, 1);
@@ -155,6 +156,7 @@ export function readSoundscapeParams(
     const cliffEcho = f32[FLOAT_BASE + 23] ?? 0;
     const craftAirspeed = f32[FLOAT_BASE + 24] ?? 0;
     const biomeGain = f32[FLOAT_BASE + 25] ?? 1;
+    const hallResonance = f32[FLOAT_BASE + 26] ?? 0;
 
     // Release-acquire RMW prevents preceding f32 loads from reordering past the closing check.
     const after = shared ? Atomics.or(i32, SEQ_INDEX, 0) : (i32[SEQ_INDEX] ?? 0);
@@ -186,6 +188,7 @@ export function readSoundscapeParams(
     out.cliffEcho = cliffEcho;
     out.craftAirspeed = craftAirspeed;
     out.biomeGain = biomeGain;
+    out.hallResonance = hallResonance;
     sanitizeSoundscapeParams(out, out);
     return true;
   }

@@ -108,6 +108,7 @@ export class SoundscapeVoice {
   #caveWet: number;
   #caveDepth: number;
   #cliffSlapback: number;
+  #hallMetallic: number;
   #dripTrim: number;
   #foliageGain: number;
   #foliageHz: number;
@@ -188,6 +189,7 @@ export class SoundscapeVoice {
     this.#caveWet = t.caveWetGain;
     this.#caveDepth = t.caveDepth;
     this.#cliffSlapback = t.cliffSlapback;
+    this.#hallMetallic = t.hallMetallic;
     this.#dripTrim = t.dripTrim;
     this.#foliageGain = t.foliageGain;
     this.#foliageHz = t.foliageCutoffHz;
@@ -406,6 +408,7 @@ export class SoundscapeVoice {
     this.#hissHz += (t.highAltitudeCutoffHz - this.#hissHz) * blockAlpha;
     this.#caveDepth += (t.caveDepth - this.#caveDepth) * blockAlpha;
     this.#cliffSlapback += (t.cliffSlapback - this.#cliffSlapback) * blockAlpha;
+    this.#hallMetallic += (t.hallMetallic - this.#hallMetallic) * blockAlpha;
     this.#foliageHz += (t.foliageCutoffHz - this.#foliageHz) * blockAlpha;
     this.#craftHz += (t.craftSlipstreamCutoffHz - this.#craftHz) * blockAlpha;
     this.#dayCutoffHz += (t.daylightCutoffHz - this.#dayCutoffHz) * blockAlpha;
@@ -527,7 +530,7 @@ export class SoundscapeVoice {
     const dripNeedsLoop = dripRate > 0 || this.#activeDrips > 0;
     const reverbActive = caveW > 1e-6 || tCaveW > 1e-6 || this.#reverb.isActive;
     if (reverbActive) {
-      this.#reverb.prepareBlock(this.#caveDepth, this.#cliffSlapback);
+      this.#reverb.prepareBlock(this.#caveDepth, this.#cliffSlapback, this.#hallMetallic);
     }
 
     const decorrAmt = mono ? 0 : 0.14 * (1 - Math.abs(p.rimPan));
@@ -722,9 +725,17 @@ export class SoundscapeVoice {
         }
       }
 
-      // 8. Cave Hadamard FDN reverb & canyon slapback.
+      // 8. Cave Hadamard FDN reverb, canyon slapback, and Builders' Hall metallic resonance.
       if (reverbActive) {
-        this.#reverb.processSample(dryL, dryR, caveW, this.#caveDepth, mono, this.#cliffSlapback);
+        this.#reverb.processSample(
+          dryL,
+          dryR,
+          caveW,
+          this.#caveDepth,
+          mono,
+          this.#cliffSlapback,
+          this.#hallMetallic,
+        );
         left[i] = this.#reverb.outL;
         if (right) right[i] = this.#reverb.outR;
       } else if (mono) {
