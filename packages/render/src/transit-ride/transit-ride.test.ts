@@ -1,0 +1,207 @@
+// Unit tests for render-transit-ride uniform packing, WCAG clamp, dynres viewport, and lifecycle.
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { debugRing } from '../debug/ring.ts';
+import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
+import { flag, TRANSIT_RIDE_PASS_ORDER, TransitRidePass } from './pass.ts';
+import {
+  computeTransitRideUniformsInto,
+  createTransitRidePackResult,
+  TRANSIT_REDUCED_MOTION_HZ,
+  TRANSIT_RIDE_FLAG,
+  TRANSIT_RIDE_UNIFORM_FLOATS,
+  TRANSIT_WCAG_MAX_FLICKER_HZ,
+  type TransitRideInput,
+} from './types.ts';
+
+function stubWebGpuGlobals(): void {
+  vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
+  vi.stubGlobal('GPUBufferUsage', {
+    UNIFORM: 64,
+    COPY_DST: 8,
+  });
+}
+
+function makeMockDevice(options: { failBuffer?: boolean; delayPipeline?: Promise<void> } = {}) {
+  const device = {
+    createShaderModule: vi.fn(() => ({})),
+    createBindGroupLayout: vi.fn(() => ({})),
+    createPipelineLayout: vi.fn(() => ({})),
+    createRenderPipelineAsync: vi.fn(async () => {
+      await options.delayPipeline;
+      return {};
+    }),
+    createBindGroup: vi.fn(() => ({})),
+    createBuffer: vi.fn(() => {
+      if (options.failBuffer) throw new Error('OOM');
+      return { destroy: vi.fn() };
+    }),
+    queue: { writeBuffer: vi.fn() },
+  };
+  return { device: device as unknown as GPUDevice, raw: device };
+}
+
+function sampleRide(overrides: Partial<TransitRideInput> = {}): TransitRideInput {
+  return {
+    phase: 'riding',
+    direction: 'anti-spinward',
+    isRimExpress: false,
+    progress: 0.45,
+    visualSpeedMps: 650_000,
+    effectiveG: 0.9,
+    weightless: false,
+    altitudeM: -120,
+    flicker: {
+      sunVisible: 0.85,
+      flickerHz: 18,
+      bandPhase: 0.25,
+      safePulseGain: 1.0,
+      epilepsySafeClamped: true,
+    },
+    ...overrides,
+  };
+}
+
+describe('render-transit-ride CPU packing and pass lifecycle', () => {
+  beforeEach(() => stubWebGpuGlobals());
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('skips idle/null rides at zero GPU cost', () => {
+    const out = new Float32Array(TRANSIT_RIDE_UNIFORM_FLOATS);
+    const res = createTransitRidePackResult();
+
+    computeTransitRideUniformsInto(out, null, 10, false, res);
+    expect(res.shouldDraw).toBe(false);
+
+    computeTransitRideUniformsInto(out, sampleRide({ phase: 'idle' }), 10, false, res);
+    expect(res.shouldDraw).toBe(false);
+  });
+
+  it('clamps shadow-square flicker below WCAG 3 Hz limit and supports weightless rim-express', () => {
+    const out = new Float32Array(TRANSIT_RIDE_UNIFORM_FLOATS);
+    const res = createTransitRidePackResult();
+
+    // High raw flicker rate clamps to <= 2.5 Hz and <= 0.22 alpha.
+    computeTransitRideUniformsInto(out, sampleRide(), 12, false, res);
+    expect(res.shouldDraw).toBe(true);
+    expect(res.clampedFlickerHz).toBe(TRANSIT_WCAG_MAX_FLICKER_HZ);
+    expect(res.clampedPulseAlpha).toBeLessThanOrEqual(0.2201);
+    expect(out[4]).toBe(-1); // anti-spinward sign
+
+    // Weightless rim-express activates rim halo and respects reduced-motion <= 1.5 Hz / <= 0.08 alpha.
+    computeTransitRideUniformsInto(
+      out,
+      sampleRide({
+        isRimExpress: true,
+        effectiveG: 0.01,
+        weightless: true,
+        altitudeM: 120_000,
+      }),
+      12,
+      true,
+      res,
+    );
+    expect(res.clampedFlickerHz).toBe(TRANSIT_REDUCED_MOTION_HZ);
+    expect(res.clampedPulseAlpha).toBeLessThanOrEqual(0.0801);
+    expect(res.weightlessFactor).toBeGreaterThan(0.5);
+    expect(out[1]).toBe(1); // isRimExpress
+    expect(out[9]).toBe(1); // reducedMotion
+  });
+
+  it('sizes coalesced sharedColorPass from internal targets, clears attachment view, and guards async init', async () => {
+    expect(flag).toBe(TRANSIT_RIDE_FLAG);
+    expect(TRANSIT_RIDE_PASS_ORDER).toBe(328);
+
+    const { device, raw } = makeMockDevice();
+    const pass = new TransitRidePass();
+    await pass.init(device, debugRing());
+    pass.setRideTelemetry(sampleRide({ isRimExpress: true, weightless: true, effectiveG: 0 }));
+
+    const setViewport = vi.fn();
+    const setScissorRect = vi.fn();
+    const sharedEnc = {
+      setViewport,
+      setScissorRect,
+      setPipeline: vi.fn(),
+      setBindGroup: vi.fn(),
+      draw: vi.fn(),
+    } as unknown as GPURenderPassEncoder;
+
+    const baseCtx = {
+      frame: 1,
+      timeS: 20,
+      width: 1920,
+      height: 1080,
+      quality: 'high',
+      ring: debugRing(),
+      view: { ts0: 0, s: 0, u: 0, h: 10, yaw: 0, pitch: 0, fovRad: 1 },
+      flags: new Set([flag]),
+      encoder: { beginRenderPass: vi.fn() } as unknown as GPUCommandEncoder,
+      colorView: { label: 'swap' } as unknown as GPUTextureView,
+      depthView: { label: 'depth' } as unknown as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      sharedColorPass: { encoder: sharedEnc, hasDepth: false },
+      targets: { internalWidth: 960, internalHeight: 540 },
+    } as unknown as HifiFrameContext;
+
+    pass.encode(baseCtx);
+    expect(pass.lastActive).toBe(true);
+    expect(pass.lastCoalesced).toBe(true);
+    expect(setViewport).toHaveBeenCalledWith(0, 0, 960, 540, 0, 1);
+    expect(setScissorRect).toHaveBeenCalledWith(0, 0, 960, 540);
+    expect(sharedEnc.draw).toHaveBeenCalledWith(3);
+
+    // Standalone failure still calls rp.end() and clears #colorAttachment.view.
+    let capturedDesc: GPURenderPassDescriptor | undefined;
+    const throwingRp = {
+      setPipeline: vi.fn(),
+      setBindGroup: vi.fn(),
+      draw: vi.fn(() => {
+        throw new Error('encode boom');
+      }),
+      end: vi.fn(),
+    };
+    const standaloneEncoder = {
+      beginRenderPass: vi.fn((desc: GPURenderPassDescriptor) => {
+        capturedDesc = desc;
+        return throwingRp;
+      }),
+    } as unknown as GPUCommandEncoder;
+
+    expect(() =>
+      pass.encode({
+        ...baseCtx,
+        sharedColorPass: undefined,
+        targets: undefined,
+        encoder: standaloneEncoder,
+      } as unknown as HifiFrameContext),
+    ).toThrow('encode boom');
+    expect(throwingRp.end).toHaveBeenCalledTimes(1);
+    const firstAtt = capturedDesc?.colorAttachments
+      ? Array.from(capturedDesc.colorAttachments)[0]
+      : undefined;
+    expect(firstAtt?.view).toBeUndefined();
+
+    // Idle ride skips GPU work cleanly.
+    pass.setRideTelemetry(null);
+    pass.encode({ ...baseCtx, sharedColorPass: undefined } as unknown as HifiFrameContext);
+    expect(pass.lastActive).toBe(false);
+    expect(raw.queue.writeBuffer).toHaveBeenCalledTimes(2);
+    pass.destroy();
+
+    // Async destroy cancellation + buffer error cleanup.
+    let resolvePipe!: () => void;
+    const delayPipeline = new Promise<void>((r) => {
+      resolvePipe = r;
+    });
+    const slow = makeMockDevice({ delayPipeline });
+    const pass2 = new TransitRidePass();
+    const p = pass2.init(slow.device, debugRing());
+    pass2.destroy();
+    resolvePipe();
+    await p;
+    expect(slow.raw.createBuffer).not.toHaveBeenCalled();
+
+    const fail = makeMockDevice({ failBuffer: true });
+    await expect(pass2.init(fail.device, debugRing())).rejects.toThrow('OOM');
+  });
+});
