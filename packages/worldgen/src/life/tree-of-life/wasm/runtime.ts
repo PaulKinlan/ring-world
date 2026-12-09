@@ -139,42 +139,45 @@ function makeViews(mem: WebAssembly.Memory): MemViews {
   };
 }
 
-function writeUtf8(u8: Uint8Array, ptr: number, s: string): number {
+function writeUtf8(u8: Uint8Array, ptr: number, maxBytes: number, s: string): number {
   const n = s.length;
   for (let i = 0; i < n; i++) {
     const c = s.charCodeAt(i);
     if (c >= 0x80) {
       const encoded = utf8.encode(s);
+      if (encoded.length > maxBytes || ptr + encoded.length > u8.length) return -1;
       u8.set(encoded, ptr);
       return encoded.length;
     }
+    if (i >= maxBytes || ptr + i >= u8.length) return -1;
     u8[ptr + i] = c;
   }
   return n;
 }
 
-function hashKeyUncached(rt: RuntimeState, s: string): readonly [number, number] {
+function hashKeyUncached(rt: RuntimeState, s: string): readonly [number, number] | null {
+  if (typeof s !== 'string') return null;
+  let len: number;
   if (s.length * 3 <= MAX_SCRATCH_STR_BYTES) {
-    const len = writeUtf8(rt.asmV.u8, 0x0100, s);
-    rt.asm.elemKeyStr(0x0100, len, 0x0018);
-    return [rt.asmV.u32[6] ?? 0, rt.asmV.u32[7] ?? 0];
+    len = writeUtf8(rt.asmV.u8, 0x0100, MAX_SCRATCH_STR_BYTES, s);
+  } else {
+    const encoded = utf8.encode(s);
+    if (encoded.length > MAX_SCRATCH_STR_BYTES || 0x0100 + encoded.length > rt.asmV.u8.length) {
+      return null;
+    }
+    rt.asmV.u8.set(encoded, 0x0100);
+    len = encoded.length;
   }
-  const encoded = utf8.encode(s);
-  const needed = 0x0100 + encoded.length;
-  if (needed > rt.asmV.u8.length) {
-    const pages = Math.ceil((needed - rt.asmV.u8.length) / 65536);
-    rt.asm.mem.grow(pages);
-    rt.asmV = makeViews(rt.asm.mem);
-  }
-  rt.asmV.u8.set(encoded, 0x0100);
-  rt.asm.elemKeyStr(0x0100, encoded.length, 0x0018);
+  if (len < 0) return null;
+  rt.asm.elemKeyStr(0x0100, len, 0x0018);
   return [rt.asmV.u32[6] ?? 0, rt.asmV.u32[7] ?? 0];
 }
 
-function elemKeyCached(rt: RuntimeState, s: string): readonly [number, number] {
+function elemKeyCached(rt: RuntimeState, s: string): readonly [number, number] | null {
   const hit = rt.strKeys.get(s);
   if (hit) return hit;
   const pair = hashKeyUncached(rt, s);
+  if (!pair) return null;
   if (rt.strKeys.size >= MAX_STR_CACHE) rt.strKeys.clear();
   rt.strKeys.set(s, pair);
   return pair;
@@ -236,6 +239,10 @@ export function getTreeOfLifeRuntime(): RuntimeState | null {
     const kSp = hashKeyUncached(rt, 'species');
     const kBase = hashKeyUncached(rt, 'base');
     const kAsm = hashKeyUncached(rt, 'assemblage');
+    if (!kLin || !kSp || !kBase || !kAsm) {
+      state = null;
+      return null;
+    }
     rt.keyLinLo = kLin[0];
     rt.keyLinHi = kLin[1];
     rt.keySpLo = kSp[0];
@@ -274,15 +281,29 @@ function writeSeed(u32: Uint32Array, idx32: number, seed: Seed): void {
   u32[idx32 + 1] = Number(BigInt.asUintN(32, seed >> 32n));
 }
 
+function hasValidBiosphereHeader(bio: Biosphere): boolean {
+  return (
+    bio !== null &&
+    typeof bio === 'object' &&
+    typeof bio.seed === 'bigint' &&
+    Array.isArray(bio.primaryLeafRgb) &&
+    Array.isArray(bio.secondaryLeafRgb) &&
+    Array.isArray(bio.barkBaseRgb) &&
+    Array.isArray(bio.kingdoms)
+  );
+}
+
 function canRunBiosphereInWasm(bio: Biosphere): boolean {
   if (
+    !hasValidBiosphereHeader(bio) ||
     !Number.isInteger(bio.lineageCount) ||
     bio.lineageCount < 1 ||
     bio.lineageCount > MAX_WASM_LINEAGES ||
     !Number.isFinite(bio.strangeness) ||
     !Number.isFinite(bio.heightScale) ||
     !Number.isFinite(bio.aquaticFraction) ||
-    !Number.isFinite(bio.treeDepth)
+    !Number.isInteger(bio.treeDepth) ||
+    bio.treeDepth < 0
   ) {
     return false;
   }
@@ -377,28 +398,34 @@ function readLineageSlot(v: MemViews, i: number): Lineage {
 export function tryDeriveLineagesWasm(biosphere: Biosphere, evalCount: number): Lineage[] | null {
   const rt = getTreeOfLifeRuntime();
   if (!rt || !canRunBiosphereInWasm(biosphere)) return null;
-  if (evalCount < 1 || evalCount > biosphere.lineageCount) return null;
-
-  writeBiosphereHeader(rt.linV, rt, biosphere);
-  rt.lin.evalLineagesPass1(evalCount);
-
-  const trigLen = evalCount * 2;
-  const angBase = 0x2400 >> 3;
-  const cosBase = 0x2600 >> 3;
-  const sinBase = 0x2800 >> 3;
-  const angSlice = rt.linV.f64.subarray(angBase, angBase + trigLen);
-  const cosSlice = rt.linV.f64.subarray(cosBase, cosBase + trigLen);
-  const sinSlice = rt.linV.f64.subarray(sinBase, sinBase + trigLen);
-  dcosBatch(angSlice, cosSlice);
-  dsinBatch(angSlice, sinSlice);
-
-  rt.lin.evalLineagesPass2(evalCount);
-
-  const out: Lineage[] = new Array(evalCount);
-  for (let i = 0; i < evalCount; i++) {
-    out[i] = readLineageSlot(rt.linV, i);
+  if (!Number.isInteger(evalCount) || evalCount < 1 || evalCount > biosphere.lineageCount) {
+    return null;
   }
-  return out;
+
+  try {
+    writeBiosphereHeader(rt.linV, rt, biosphere);
+    rt.lin.evalLineagesPass1(evalCount);
+
+    const trigLen = evalCount * 2;
+    const angBase = 0x2400 >> 3;
+    const cosBase = 0x2600 >> 3;
+    const sinBase = 0x2800 >> 3;
+    const angSlice = rt.linV.f64.subarray(angBase, angBase + trigLen);
+    const cosSlice = rt.linV.f64.subarray(cosBase, cosBase + trigLen);
+    const sinSlice = rt.linV.f64.subarray(sinBase, sinBase + trigLen);
+    dcosBatch(angSlice, cosSlice);
+    dsinBatch(angSlice, sinSlice);
+
+    rt.lin.evalLineagesPass2(evalCount);
+
+    const out: Lineage[] = new Array(evalCount);
+    for (let i = 0; i < evalCount; i++) {
+      out[i] = readLineageSlot(rt.linV, i);
+    }
+    return out;
+  } catch {
+    return null;
+  }
 }
 
 function writeLineageToSpeciesSlot(v: MemViews, slot: number, l: Lineage): boolean {
@@ -443,7 +470,7 @@ function writeStyleSlot(
   rt: RuntimeState,
   slot: number,
   style: ProvinceStyleData | undefined,
-): void {
+): boolean {
   const b32 = (0x3000 + (slot << 6)) >> 2;
   const b64 = (0x3000 + (slot << 6)) >> 3;
   if (!style) {
@@ -455,18 +482,19 @@ function writeStyleSlot(
     v.f64[b64 + 4] = 0;
     v.f64[b64 + 5] = 0;
     v.f64[b64 + 6] = 0;
-    return;
+    return true;
   }
-  const [kLo, kHi] = elemKeyCached(rt, style.id);
-  v.u32[b32] = kLo;
-  v.u32[b32 + 1] = kHi;
+  const keyPair = elemKeyCached(rt, style.id);
+  if (!keyPair) return false;
+  v.u32[b32] = keyPair[0];
+  v.u32[b32 + 1] = keyPair[1];
   v.i32[b32 + 2] = 1;
   const rw = finiteOr(style.ridgeWeight, 0);
   const ampRaw = finiteOr(style.heightAmplitudeM, 0);
   v.f64[b64 + 2] = clamp(rw * 0.7 + clamp(ampRaw / 800, 0, 1) * 0.3, 0, 1);
   v.f64[b64 + 3] = clamp(finiteOr(style.heightAmplitudeM ?? 320, 320), 40, 1200);
   const offset =
-    style.paletteOffsets.grass ?? style.paletteOffsets.sand ?? style.paletteOffsets.rock;
+    style.paletteOffsets?.grass ?? style.paletteOffsets?.sand ?? style.paletteOffsets?.rock;
   if (!offset) {
     v.f64[b64 + 4] = 0;
     v.f64[b64 + 5] = 0;
@@ -476,6 +504,7 @@ function writeStyleSlot(
     v.f64[b64 + 5] = clamp(finiteOr(offset[1], 0), -0.25, 0.25);
     v.f64[b64 + 6] = clamp(finiteOr(offset[2], 0), -0.25, 0.25);
   }
+  return true;
 }
 
 function readSpeciesOutput(
@@ -616,61 +645,76 @@ export function tryDeriveSpeciesBatchWasm(
   lineagesAlreadyInWasmMem: boolean,
 ): Species[] | null {
   const rt = getTreeOfLifeRuntime();
-  if (!rt || lineages.length > MAX_WASM_LINEAGES || styles.length + 1 > MAX_WASM_STYLES) {
+  if (
+    !rt ||
+    !hasValidBiosphereHeader(biosphere) ||
+    lineages.length > MAX_WASM_LINEAGES ||
+    styles.length + 1 > MAX_WASM_STYLES
+  ) {
     return null;
   }
 
-  writeBiosphereHeader(rt.spV, rt, biosphere);
-  if (lineagesAlreadyInWasmMem) {
-    const byteEnd = 0x0400 + (lineages.length << 8);
-    rt.spV.u8.set(rt.linV.u8.subarray(0x0400, byteEnd), 0x0400);
-  } else {
-    for (let i = 0; i < lineages.length; i++) {
-      const lin = lineages[i];
-      if (!lin || !writeLineageToSpeciesSlot(rt.spV, i, lin)) return null;
-    }
-  }
-
-  writeStyleSlot(rt.spV, rt, 0, undefined);
-  for (let s = 0; s < styles.length; s++) {
-    writeStyleSlot(rt.spV, rt, s + 1, styles[s]);
-  }
-
-  const out: Species[] = new Array(requests.length);
-  for (let offset = 0; offset < requests.length; offset += MAX_WASM_SPECIES_BATCH) {
-    const n = Math.min(MAX_WASM_SPECIES_BATCH, requests.length - offset);
-    for (let j = 0; j < n; j++) {
-      const req = requests[offset + j];
-      if (
-        !req ||
-        !Number.isInteger(req.variantIndex) ||
-        req.variantIndex < 0 ||
-        req.variantIndex > 0x7fff_ffff
-      ) {
-        return null;
+  try {
+    writeBiosphereHeader(rt.spV, rt, biosphere);
+    if (lineagesAlreadyInWasmMem) {
+      const byteEnd = 0x0400 + (lineages.length << 8);
+      rt.spV.u8.set(rt.linV.u8.subarray(0x0400, byteEnd), 0x0400);
+    } else {
+      for (let i = 0; i < lineages.length; i++) {
+        const lin = lineages[i];
+        if (!lin || !writeLineageToSpeciesSlot(rt.spV, i, lin)) return null;
       }
-      const q32 = (0x4000 + (j << 4)) >> 2;
-      rt.spV.i32[q32] = req.lineageSlot;
-      rt.spV.i32[q32 + 1] = req.variantIndex;
-      rt.spV.i32[q32 + 2] = req.styleSlot;
-      rt.spV.i32[q32 + 3] = req.lineage.index;
     }
-    rt.sp.evalSpeciesBatch(n);
-    for (let j = 0; j < n; j++) {
-      const req = requests[offset + j];
-      if (!req) return null;
-      out[offset + j] = readSpeciesOutput(
-        rt.spV,
-        rt,
-        j,
-        req.lineage,
-        req.variantIndex,
-        req.style,
-        defaultStyleIds,
-      );
+
+    if (!writeStyleSlot(rt.spV, rt, 0, undefined)) return null;
+    for (let s = 0; s < styles.length; s++) {
+      if (!writeStyleSlot(rt.spV, rt, s + 1, styles[s])) return null;
     }
+
+    const out: Species[] = new Array(requests.length);
+    for (let offset = 0; offset < requests.length; offset += MAX_WASM_SPECIES_BATCH) {
+      const n = Math.min(MAX_WASM_SPECIES_BATCH, requests.length - offset);
+      for (let j = 0; j < n; j++) {
+        const req = requests[offset + j];
+        if (
+          !req?.lineage ||
+          !Number.isInteger(req.lineageSlot) ||
+          req.lineageSlot < 0 ||
+          req.lineageSlot >= lineages.length ||
+          !Number.isInteger(req.styleSlot) ||
+          req.styleSlot < 0 ||
+          req.styleSlot > styles.length ||
+          !Number.isInteger(req.variantIndex) ||
+          req.variantIndex < 0 ||
+          req.variantIndex > 0x7fff_ffff
+        ) {
+          return null;
+        }
+        const q32 = (0x4000 + (j << 4)) >> 2;
+        rt.spV.i32[q32] = req.lineageSlot;
+        rt.spV.i32[q32 + 1] = req.variantIndex;
+        rt.spV.i32[q32 + 2] = req.styleSlot;
+        rt.spV.i32[q32 + 3] = req.lineage.index;
+      }
+      rt.sp.evalSpeciesBatch(n);
+      for (let j = 0; j < n; j++) {
+        const req = requests[offset + j];
+        if (!req) return null;
+        out[offset + j] = readSpeciesOutput(
+          rt.spV,
+          rt,
+          j,
+          req.lineage,
+          req.variantIndex,
+          req.style,
+          defaultStyleIds,
+        );
+      }
+    }
+    return out;
+  } catch {
+    return null;
   }
-  return out;
 }
 
 /** Single-species WASM evaluation helper for standalone `deriveSpecies` calls. */
@@ -682,19 +726,30 @@ export function tryDeriveSingleSpeciesWasm(
   defaultStyleIds: readonly string[],
 ): Species | null {
   const rt = getTreeOfLifeRuntime();
-  if (!rt || !Number.isInteger(variantIndex) || variantIndex < 0 || variantIndex > 0x7fff_ffff) {
+  if (
+    !rt ||
+    !hasValidBiosphereHeader(biosphere) ||
+    !lineage ||
+    !Number.isInteger(variantIndex) ||
+    variantIndex < 0 ||
+    variantIndex > 0x7fff_ffff
+  ) {
     return null;
   }
-  writeBiosphereHeader(rt.spV, rt, biosphere);
-  if (!writeLineageToSpeciesSlot(rt.spV, 0, lineage)) return null;
-  writeStyleSlot(rt.spV, rt, 0, style);
-  const q32 = 0x4000 >> 2;
-  rt.spV.i32[q32] = 0;
-  rt.spV.i32[q32 + 1] = variantIndex;
-  rt.spV.i32[q32 + 2] = 0;
-  rt.spV.i32[q32 + 3] = lineage.index;
-  rt.sp.evalSpeciesBatch(1);
-  return readSpeciesOutput(rt.spV, rt, 0, lineage, variantIndex, style, defaultStyleIds);
+  try {
+    writeBiosphereHeader(rt.spV, rt, biosphere);
+    if (!writeLineageToSpeciesSlot(rt.spV, 0, lineage)) return null;
+    if (!writeStyleSlot(rt.spV, rt, 0, style)) return null;
+    const q32 = 0x4000 >> 2;
+    rt.spV.i32[q32] = 0;
+    rt.spV.i32[q32 + 1] = variantIndex;
+    rt.spV.i32[q32 + 2] = 0;
+    rt.spV.i32[q32 + 3] = lineage.index;
+    rt.sp.evalSpeciesBatch(1);
+    return readSpeciesOutput(rt.spV, rt, 0, lineage, variantIndex, style, defaultStyleIds);
+  } catch {
+    return null;
+  }
 }
 
 export interface AssemblageScoreResult {
@@ -715,43 +770,66 @@ export function tryScoreAssemblageWasm(
   targetRugged: number,
 ): AssemblageScoreResult | null {
   const rt = getTreeOfLifeRuntime();
-  if (!rt || eligible.length > MAX_WASM_ASSEMBLAGE) return null;
-
-  writeSeed(rt.asmV.u32, 2, bioSeed); // 0x0008
-  rt.asmV.u32[4] = rt.keyAsmLo; // 0x0010
-  rt.asmV.u32[5] = rt.keyAsmHi;
-
-  const styleLen =
-    styleId.length * 3 <= MAX_SCRATCH_STR_BYTES ? writeUtf8(rt.asmV.u8, 0x0100, styleId) : -1;
-  if (styleLen < 0) return null;
-  rt.asm.deriveAssemblageSeed(seedHi >>> 0, seedLo >>> 0, 0x0100, styleLen);
-  const seed = u32ToSeed(rt.asmV.u32[0] ?? 0, rt.asmV.u32[1] ?? 0);
-
-  const keyLoArr = rt.asmV.u32;
-  const keyHiArr = rt.asmV.u32;
-  const baseFitArr = rt.asmV.f64;
-  const baseKeyLoIdx = 0x2000 >> 2;
-  const baseKeyHiIdx = 0x2800 >> 2;
-  const baseFitIdx = 0x3000 >> 3;
-
-  for (let i = 0; i < eligible.length; i++) {
-    const sp = eligible[i];
-    if (!sp) return null;
-    const [kLo, kHi] = elemKeyCached(rt, sp.id);
-    keyLoArr[baseKeyLoIdx + i] = kLo;
-    keyHiArr[baseKeyHiIdx + i] = kHi;
-    const ruggedFit = 1 - Math.abs(sp.climateAffinity.ruggedness - targetRugged);
-    const styleMatch = sp.styleId === styleId ? 0.45 : sp.styleId === null ? 0.2 : 0.25;
-    const roleBonus = sp.role === 'producer' ? 0.18 : 0.08;
-    baseFitArr[baseFitIdx + i] = ruggedFit * 0.55 + styleMatch + roleBonus;
+  if (
+    !rt ||
+    typeof bioSeed !== 'bigint' ||
+    typeof styleId !== 'string' ||
+    !Number.isFinite(targetRugged) ||
+    !Array.isArray(eligible) ||
+    eligible.length > MAX_WASM_ASSEMBLAGE
+  ) {
+    return null;
   }
 
-  rt.asm.evalAssemblageFits(eligible.length);
-  const outIdx = 0x4000 >> 3;
-  return {
-    seed,
-    fits: rt.asmV.f64.subarray(outIdx, outIdx + eligible.length),
-  };
+  try {
+    writeSeed(rt.asmV.u32, 2, bioSeed); // 0x0008
+    rt.asmV.u32[4] = rt.keyAsmLo; // 0x0010
+    rt.asmV.u32[5] = rt.keyAsmHi;
+
+    let styleLen: number;
+    if (styleId.length * 3 <= MAX_SCRATCH_STR_BYTES) {
+      styleLen = writeUtf8(rt.asmV.u8, 0x0100, MAX_SCRATCH_STR_BYTES, styleId);
+    } else {
+      const encoded = utf8.encode(styleId);
+      if (encoded.length > MAX_SCRATCH_STR_BYTES || 0x0100 + encoded.length > rt.asmV.u8.length) {
+        return null;
+      }
+      rt.asmV.u8.set(encoded, 0x0100);
+      styleLen = encoded.length;
+    }
+    if (styleLen < 0) return null;
+    rt.asm.deriveAssemblageSeed(seedHi >>> 0, seedLo >>> 0, 0x0100, styleLen);
+    const seed = u32ToSeed(rt.asmV.u32[0] ?? 0, rt.asmV.u32[1] ?? 0);
+
+    const keyLoArr = rt.asmV.u32;
+    const keyHiArr = rt.asmV.u32;
+    const baseFitArr = rt.asmV.f64;
+    const baseKeyLoIdx = 0x2000 >> 2;
+    const baseKeyHiIdx = 0x2800 >> 2;
+    const baseFitIdx = 0x3000 >> 3;
+
+    for (let i = 0; i < eligible.length; i++) {
+      const sp = eligible[i];
+      if (!sp || typeof sp.id !== 'string' || !sp.climateAffinity) return null;
+      const keyPair = elemKeyCached(rt, sp.id);
+      if (!keyPair) return null;
+      keyLoArr[baseKeyLoIdx + i] = keyPair[0];
+      keyHiArr[baseKeyHiIdx + i] = keyPair[1];
+      const ruggedFit = 1 - Math.abs(sp.climateAffinity.ruggedness - targetRugged);
+      const styleMatch = sp.styleId === styleId ? 0.45 : sp.styleId === null ? 0.2 : 0.25;
+      const roleBonus = sp.role === 'producer' ? 0.18 : 0.08;
+      baseFitArr[baseFitIdx + i] = ruggedFit * 0.55 + styleMatch + roleBonus;
+    }
+
+    rt.asm.evalAssemblageFits(eligible.length);
+    const outIdx = 0x4000 >> 3;
+    return {
+      seed,
+      fits: rt.asmV.f64.subarray(outIdx, outIdx + eligible.length),
+    };
+  } catch {
+    return null;
+  }
 }
 
 /** Computes `dpow(fit, fitExp) * dpow(rank + 1, rankExp)` via batched `@arcward/detmath`. */
