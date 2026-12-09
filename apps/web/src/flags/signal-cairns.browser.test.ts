@@ -90,6 +90,47 @@ function createFakeApp(initialPos: RingPos) {
   };
 }
 
+function createFakeUiApi(harness: ReturnType<typeof createFakeApp>): UiApi {
+  return {
+    presets: [{ id: 'ringlet', name: 'Ringlet' }],
+    initial: {
+      ring: {
+        name: harness.spec.name,
+        ringClass: 'ringlet',
+        radiusM: harness.spec.radiusM,
+        circumferenceM: harness.spec.circumferenceM,
+        widthM: harness.spec.widthM,
+        dayLengthS: 1440,
+        gravityG: harness.spec.gravityG,
+      },
+      address: harness.app.address,
+      dayFraction: 0.3,
+      timeScale: 1,
+      mode: 'walk',
+      survey: null,
+    },
+    dev: false,
+    setTimeScale() {},
+    setTimeOfDay() {},
+    setMode() {},
+    readViewSnapshot(out) {
+      const live = harness.app.readLiveView();
+      if (!live) return false;
+      out.ts0 = live.pos.ts0;
+      out.s = live.pos.s;
+      out.u = live.pos.u;
+      out.h = live.pos.h;
+      out.yaw = 0;
+      out.pitch = 0;
+      out.fovRad = 1.2;
+      out.tick = live.tick;
+      out.timeS = 100;
+      out.mode = 0;
+      return true;
+    },
+  };
+}
+
 describe('flags/signal-cairns end-to-end (Chromium)', () => {
   it('enforces KeyB guards, places and persists a beacon across simulated reload, and tracks it as a waypoint', async () => {
     const spawnPos: RingPos = { ts0: 1, s: 10, u: 0, h: 2 };
@@ -104,44 +145,7 @@ describe('flags/signal-cairns end-to-end (Chromium)', () => {
     document.body.append(root);
     activeRoot = root;
 
-    const api: UiApi = {
-      presets: [{ id: 'ringlet', name: 'Ringlet' }],
-      initial: {
-        ring: {
-          name: harness.spec.name,
-          ringClass: 'ringlet',
-          radiusM: harness.spec.radiusM,
-          circumferenceM: harness.spec.circumferenceM,
-          widthM: harness.spec.widthM,
-          dayLengthS: 1440,
-          gravityG: harness.spec.gravityG,
-        },
-        address: harness.app.address,
-        dayFraction: 0.3,
-        timeScale: 1,
-        mode: 'walk',
-        survey: null,
-      },
-      dev: false,
-      setTimeScale() {},
-      setTimeOfDay() {},
-      setMode() {},
-      readViewSnapshot(out) {
-        const live = harness.app.readLiveView();
-        if (!live) return false;
-        out.ts0 = live.pos.ts0;
-        out.s = live.pos.s;
-        out.u = live.pos.u;
-        out.h = live.pos.h;
-        out.yaw = 0;
-        out.pitch = 0;
-        out.fovRad = 1.2;
-        out.tick = live.tick;
-        out.timeS = 100;
-        out.mode = 0;
-        return true;
-      },
-    };
+    const api = createFakeUiApi(harness);
 
     const cairnsPanel = discoverPanels().find((p) => p.id === 'cairns');
     expect(cairnsPanel).toBeDefined();
@@ -243,5 +247,78 @@ describe('flags/signal-cairns end-to-end (Chromium)', () => {
     activeCtrl.stop();
     activeCtrl = null;
     store2.dispose();
+  });
+
+  it('hydrates Place Cairn, persisted cairns, and ?cairn= arrival preview even when attachSignalCairns finishes loadRing() before mountUi() (#959)', async () => {
+    const spawnPos: RingPos = { ts0: 1, s: 10, u: 0, h: 2 };
+    const harness = createFakeApp(spawnPos);
+    const testDbName = `arcward-cairns-race-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
+
+    // Seed a saved cairn first, then mount a fresh boot controller BEFORE mountUi() exists.
+    const seedStore = createCairnStore({
+      dbName: testDbName,
+      debounceMs: 0,
+      getOpfsRoot: null,
+      eventTarget: null,
+    });
+    const seedCtrl = attachSignalCairns(harness.app, {
+      store: seedStore,
+      initialSpawnAnchor: { ts0: 9, s: 0, u: 0, h: 0 },
+      origin: 'https://arcward.app',
+    });
+    await seedCtrl.ready;
+    document.dispatchEvent(
+      new CustomEvent('arcward:signal-cairns-action', {
+        detail: {
+          type: 'place',
+          kind: 'trail',
+          phrase: { direction: 'here', subject: 'shelter', distance: '40m', glyph: 'relay' },
+        },
+      }),
+    );
+    await seedCtrl.flush();
+    seedCtrl.stop();
+    seedStore.dispose();
+
+    const store = createCairnStore({
+      dbName: testDbName,
+      debounceMs: 0,
+      getOpfsRoot: null,
+      eventTarget: null,
+    });
+    activeCtrl = attachSignalCairns(harness.app, {
+      store,
+      initialSpawnAnchor: spawnPos,
+      origin: 'https://arcward.app',
+      search: '?flags=signal-cairns&cairn=beacon.0000',
+    });
+    // Wait until loadRing() and both initial publish() calls complete BEFORE mountUi() runs.
+    await activeCtrl.ready;
+
+    const root = document.createElement('div');
+    root.style.position = 'fixed';
+    root.style.inset = '0';
+    root.style.width = '1280px';
+    root.style.height = '720px';
+    document.body.append(root);
+    activeRoot = root;
+
+    const api = createFakeUiApi(harness);
+    const cairnsPanel = discoverPanels().find((p) => p.id === 'cairns');
+    expect(cairnsPanel).toBeDefined();
+    activeUi = mountUi(root, api, { panels: cairnsPanel ? [cairnsPanel] : [] });
+
+    const section = root.querySelector<HTMLElement>('[data-panel="cairns"]');
+    expect(section?.hidden).toBe(false);
+    expect(root.querySelector<HTMLButtonElement>('.aw-cairn-open-btn')?.hidden).toBe(false);
+    expect(root.querySelector<HTMLElement>('.aw-cairn-arrival')?.hidden).toBe(false);
+    const marker = root.querySelector<HTMLButtonElement>('.aw-cairn-marker[data-kind="trail"]');
+    expect(marker).not.toBeNull();
+    expect(marker?.hidden).toBe(false);
+    expect(marker?.textContent).toContain('Here · Shelter · 40 m · [Relay]');
+
+    activeCtrl.stop();
+    activeCtrl = null;
+    store.dispose();
   });
 });
