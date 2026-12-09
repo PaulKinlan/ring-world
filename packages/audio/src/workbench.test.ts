@@ -15,6 +15,7 @@ const NON_ENGINE_DIRS = new Set([
   'bus',
   'core',
   'habitat-acoustics',
+  'unified-worklet',
   'worklet',
   '__tests__',
   'testing',

@@ -7,12 +7,18 @@ import { obs } from '@arcward/obs';
 import { discretePressCount } from '../core/input.ts';
 import { wrapPos } from '../core/pos.ts';
 import type { System, World } from '../core/types.ts';
-import { copyPos } from '../core/world.ts';
+import { copyPos, DEFAULT_FOV_RAD } from '../core/world.ts';
 import { EYE_HEIGHT_M, STANDARD_GRAVITY_MPS2 } from '../player/capsule.ts';
 import { getPlayerState } from '../player/system.ts';
+import {
+  isTraversalFeelEnabled,
+  isTraversalFeelReducedMotion,
+  stepDynamicFov,
+} from '../player/traversal-feel.ts';
+import { RING_THERMALS_FLAG } from '../thermals/types.ts';
 import { SWIM_DEPTH_M } from '../water/controller.ts';
 import { dryWaterState, getWaterState, isSurfaceWater, waterEnabled } from '../water/state.ts';
-import { setCraftControllingView } from './control.ts';
+import { clearSuitGlideHandoff, setCraftControllingView, setSuitGlideHandoff } from './control.ts';
 import { airDensityAt, ringOmegaRadS, rotatingFrameAccel } from './physics.ts';
 import {
   type CraftRuntime,
@@ -94,6 +100,10 @@ function posChangedExternally(
 }
 
 const DEEP_WATER_HANDOFF_DEPTH_M = 0.5;
+/** Minimum AGL (metres) to hand off a Suit boost-hop directly into MV2 Glider under `?flags=traversal-feel`. */
+const SUIT_GLIDE_HANDOFF_MIN_AGL_M = 1.1;
+/** Vertical velocity ceiling (m/s) at which holding Space smoothly opens the glider near Suit boost-hop apex. */
+const SUIT_GLIDE_APEX_VEL_H_MPS = 1.0;
 
 function plungedIntoDeepWater(pos: Readonly<RingPos>, velH: number, water: Water | null): boolean {
   if (!water || typeof water.waterAt !== 'function' || velH > 0 || !isFinitePos(pos)) return false;
@@ -129,6 +139,7 @@ function resetOnPause(rt: CraftRuntime, world: World): void {
   rt.wasAirborne = false;
   rt.suitDashActive = false;
   rt.prevBoostActive = false;
+  clearSuitGlideHandoff(world);
   setCraftControllingView(world, rt.state.mounted);
 }
 
@@ -141,6 +152,7 @@ function resetOnDisabledOrCleared(rt: CraftRuntime, world: World): void {
   rt.suitDashActive = false;
   rt.prevBoostActive = false;
   rt.lastRing = null;
+  clearSuitGlideHandoff(world);
   setCraftControllingView(world, false);
 }
 
@@ -198,6 +210,11 @@ export const system: System = {
     const ground = resolveCraftGround(rt, world, ring);
     const water = resolveCraftWater(world, ring);
     const cur = input.cur;
+    const feelEnabled = isTraversalFeelEnabled(world);
+    const feelReducedMotion = feelEnabled
+      ? rt.reducedMotion || isTraversalFeelReducedMotion(world)
+      : false;
+    clearSuitGlideHandoff(world);
 
     // --- Tier 1: Suit mid-air jet dash ---
     if (state.tier === 'suit') {
@@ -218,6 +235,7 @@ export const system: System = {
           state.velU = 0;
           state.velH = 0;
           state.discontinuity = true;
+          if (feelEnabled) view.fovRad = DEFAULT_FOV_RAD;
           return;
         }
 
@@ -252,7 +270,30 @@ export const system: System = {
         rt.hasLastEye = true;
         rt.lastRing = ring;
 
-        if (state.grounded || plungedIntoDeepWater(state.pos, state.velH, water)) {
+        if (feelEnabled) {
+          const speedMps = Math.hypot(state.velS, state.velU, state.velH);
+          stepDynamicFov(view, speedMps, dtS, feelReducedMotion);
+        }
+
+        const landedOrPlunged =
+          state.grounded || plungedIntoDeepWater(state.pos, state.velH, water);
+        if (landedOrPlunged) {
+          endSuitDash(rt, world);
+          return;
+        }
+
+        // Under `?flags=traversal-feel` + `?flags=ring-thermals`, seamlessly hand off an airborne
+        // Suit boost-hop into MV2 Glider soaring when holding Space near/past apex or tapping
+        // Space once capacitor is below chain-dash threshold (preserving full horizontal speed).
+        const wantsGlideHandoff =
+          feelEnabled &&
+          world.flags.has(RING_THERMALS_FLAG) &&
+          state.airDensity > 0 &&
+          state.altAglM >= SUIT_GLIDE_HANDOFF_MIN_AGL_M &&
+          ((scratchControls.ascend && state.velH <= SUIT_GLIDE_APEX_VEL_H_MPS) ||
+            (jumpPressed && !chainDash));
+        if (wantsGlideHandoff) {
+          setSuitGlideHandoff(world, state.velS, state.velU, state.velH, state.altAglM);
           endSuitDash(rt, world);
         }
         return;
@@ -339,6 +380,14 @@ export const system: System = {
         setCraftControllingView(world, keepDash);
 
         if (!keepDash) endSuitDash(rt, world);
+        if (feelEnabled) {
+          stepDynamicFov(
+            view,
+            Math.hypot(state.velS, state.velU, state.velH),
+            dtS,
+            feelReducedMotion,
+          );
+        }
         safeObsEvent('craft.boost.start', { tier: 'suit', energy: state.energy });
         return;
       }
@@ -405,6 +454,9 @@ export const system: System = {
       rt.prevBoostActive = false;
       resetCraftAux(state, params.hoverTargetM);
       forcedDiscontinuity = true;
+      if (feelEnabled && ringChanged) {
+        view.fovRad = DEFAULT_FOV_RAD;
+      }
     }
 
     const boostHeld = (cur.buttons & INPUT_BUTTONS.run) !== 0;
@@ -435,6 +487,9 @@ export const system: System = {
     view.pos.s = state.pos.s;
     view.pos.u = state.pos.u;
     view.pos.h = state.pos.h + params.eyeOffsetM;
+    if (feelEnabled) {
+      stepDynamicFov(view, Math.hypot(state.velS, state.velU, state.velH), dtS, feelReducedMotion);
+    }
     copyPos(view.pos, rt.lastEyePos);
     rt.hasLastEye = true;
     rt.lastRing = ring;

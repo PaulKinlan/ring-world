@@ -19,6 +19,7 @@ import { SKY_ARTIFICIAL_WGSL } from './artificial/index.ts';
 import { SKY_ATMOS_WGSL, skyVerticalTau } from './atmosphere.ts';
 import { clampSkyBasinHeightM, writeSkyCameraUniforms } from './geometry.ts';
 import { packSkyLightBlock, SKY_LIGHT_WGSL } from './light-compat.ts';
+import { isCappedCylinder, SKY_ENDCAP_WGSL } from './oneill.ts';
 import {
   buildAlbedoMipLevels,
   generateStandInOverview,
@@ -43,7 +44,7 @@ export const supersededBy: readonly string[] = ['atmo-hifi'];
 export const SKY_PASS_ORDER = 260;
 
 /** Full composed WGSL source for the sky pass. */
-export const SKY_SHADER_WGSL = `${FRAME_UNIFORMS_WGSL}\n${SKY_LIGHT_WGSL}\n${SKY_ATMOS_WGSL}\n${SKY_ARTIFICIAL_WGSL}\n${skyBodyWgsl}`;
+export const SKY_SHADER_WGSL = `${FRAME_UNIFORMS_WGSL}\n${SKY_LIGHT_WGSL}\n${SKY_ATMOS_WGSL}\n${SKY_ARTIFICIAL_WGSL}\n${SKY_ENDCAP_WGSL}\n${skyBodyWgsl}`;
 
 const SKY_UNIFORM_FLOATS = 76; // 11 vec4s + 4 vec4s fallbackLight + 4 vec4s atmosPre = 304 bytes
 const SKY_UNIFORM_BYTES = SKY_UNIFORM_FLOATS * 4;
@@ -361,7 +362,7 @@ export class SkyPass implements RenderPass {
       // Compile ONLY the active ring's lighting scheme on the boot critical path, then pre-warm
       // the remaining two schemes asynchronously in the background (#182).
       const primaryKind = skyLightKindForRing(ring);
-      this.#initHasWall = finiteNonNeg(ring.rimWallHeightM, 0) > 0;
+      this.#initHasWall = finiteNonNeg(ring.rimWallHeightM, 0) > 0 || isCappedCylinder(ring);
       this.#initHasAtmos = skyVerticalTau(ring) > 0;
       this.#initHasPlates =
         ring.light.kind !== 'squares' ||
@@ -737,7 +738,8 @@ export class SkyPass implements RenderPass {
     const horG = 0.82 * 0.75 + tintG * 0.25;
     const horB = 0.96 * 0.75 + tintB * 0.25;
     const airOverR = finiteNonNeg(d[9], 0);
-    const tauPerR = airOverR > 0 && verticalTau > 0 ? verticalTau / airOverR : 0;
+    const effVerticalTau = finiteNonNeg(d[11], 0);
+    const tauPerR = airOverR > 0 && effVerticalTau > 0 ? effVerticalTau / airOverR : 0;
     const clampedWarmth = clamp(warmth, 0, 1);
     const skyLightScale = skyLight * 1.45;
     const cosConeEdge = Math.cos(Math.min(Math.PI, coneEdge + 0.06));
@@ -768,8 +770,8 @@ export class SkyPass implements RenderPass {
     const eh = finiteOr(d[1], 0);
     const cCyl = finiteOr(d[3], 0);
     const u0Norm = finiteOr(d[6], 0);
-    const wallOverR = finiteNonNeg(d[8], 0);
-    const hasWall = wallOverR > 0;
+    const wallOverR = finiteOr(d[8], 0);
+    const hasWall = wallOverR > 0 || wallOverR < -0.5;
     const hasAtmos = finiteNonNeg(d[63], 0) > 0;
     const hasPlates = kindIdx === 0 && finiteNonNeg(d[48], 0) > 0 && finiteNonNeg(d[49], 0) > 0;
     const camInside =

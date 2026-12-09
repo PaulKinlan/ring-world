@@ -1,0 +1,60 @@
+// Minimal Cloudflare Worker binding interfaces for `apps/collector`.
+// Kept explicit here instead of pulling `@cloudflare/workers-types` globally into
+// `compilerOptions.types` because `@cloudflare/workers-types` marks `WebAssembly.Module`
+// as an `abstract class`, which conflicts with synchronous WASM helpers compiled from
+// source in `@arcward/worldgen` and `@arcward/sim` (whose `workerd` runtime falls back
+// cleanly to pure TypeScript when `new WebAssembly.Module` is unavailable).
+
+interface D1Meta {
+  readonly duration?: number;
+  readonly size_after?: number;
+  readonly rows_read?: number;
+  readonly rows_written?: number;
+  readonly last_row_id?: number;
+  readonly changed_db?: boolean;
+  readonly changes?: number;
+}
+
+interface D1Result<T = Record<string, unknown>> {
+  readonly results: T[];
+  readonly success: boolean;
+  readonly error?: string;
+  readonly meta: D1Meta;
+}
+
+interface D1PreparedStatement {
+  bind(...values: unknown[]): D1PreparedStatement;
+  first<T = unknown>(colName?: string): Promise<T | null>;
+  run<T = Record<string, unknown>>(): Promise<D1Result<T>>;
+  all<T = Record<string, unknown>>(): Promise<D1Result<T>>;
+  raw<T = unknown[]>(options?: { columnNames?: boolean }): Promise<T[]>;
+}
+
+interface D1Database {
+  prepare(query: string): D1PreparedStatement;
+  batch<T = unknown>(statements: D1PreparedStatement[]): Promise<D1Result<T>[]>;
+  exec(query: string): Promise<{ count: number; duration: number }>;
+}
+
+interface Fetcher {
+  fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response>;
+}
+
+interface AnalyticsEngineDataPoint {
+  readonly indexes?: (ArrayBuffer | string)[];
+  readonly doubles?: number[];
+  readonly blobs?: (ArrayBuffer | string | null)[];
+}
+
+interface AnalyticsEngineDataset {
+  writeDataPoint(event?: AnalyticsEngineDataPoint): void;
+}
+
+interface ExecutionContext {
+  waitUntil(promise: Promise<unknown>): void;
+  passThroughOnException(): void;
+}
+
+interface ExportedHandler<E = unknown> {
+  fetch?(request: Request, env: E, ctx: ExecutionContext): Response | Promise<Response>;
+}

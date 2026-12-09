@@ -441,4 +441,94 @@ describe('ModelPass coalescing, TAA dynres viewport, deferred retirement & lifec
     pass.destroy();
     expect(pass.meshBytes).toBe(0);
   });
+
+  it('specializes MM_HAS_* pipeline overrides per material mask and deduplicates shared VB/IB binds across LODs (#736)', async () => {
+    const gpu = makeMockGpu();
+    const specCalls: Array<{ label: string; constants?: Record<string, number> }> = [];
+    const origCreate = gpu.device.createRenderPipelineAsync.bind(gpu.device);
+    (gpu.device as { createRenderPipelineAsync: typeof origCreate }).createRenderPipelineAsync = (
+      desc: GPURenderPipelineDescriptor,
+    ) => {
+      if (desc.fragment?.constants) {
+        specCalls.push({
+          label: desc.label ?? '',
+          constants: desc.fragment.constants as Record<string, number>,
+        });
+      }
+      return origCreate(desc);
+    };
+
+    const tri = makeUnitTriangleModel();
+    const pass = new ModelPass({
+      getModel: () => tri,
+      material: { condition: 'pristine', province: 'amber-hollow' },
+    });
+    await pass.init(gpu.device, RING);
+    // Allow microtasks for background prewarm of mask != 31 to settle.
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(specCalls.length).toBe(5);
+    expect(specCalls[0]?.constants).toEqual({
+      MM_HAS_STAIN: 0,
+      MM_HAS_RUST: 0,
+      MM_HAS_HEAVY: 0,
+      MM_HAS_DUST: 1,
+      MM_HAS_COVER: 1,
+    });
+
+    // Switch to pristine + bare custom province (all 5 specialization flags = 0 -> mask 0).
+    specCalls.length = 0;
+    pass.setMaterial({
+      condition: 'pristine',
+      province: {
+        id: 'bare',
+        dustRgb: [0.2, 0.2, 0.2],
+        dustAmount: 0,
+        cover: 'none',
+        coverRgb: [0, 0, 0],
+        coverRoughness: 1,
+      },
+    });
+    await Promise.resolve();
+    expect(specCalls.length).toBe(5);
+    expect(specCalls[0]?.constants).toEqual({
+      MM_HAS_STAIN: 0,
+      MM_HAS_RUST: 0,
+      MM_HAS_HEAVY: 0,
+      MM_HAS_DUST: 0,
+      MM_HAS_COVER: 0,
+    });
+
+    // Switch to weathered + redwold (moss cover=1, heavy=0).
+    specCalls.length = 0;
+    pass.setMaterial({ condition: 'weathered', province: 'redwold' });
+    await Promise.resolve();
+    expect(specCalls.length).toBe(5);
+    expect(specCalls[0]?.constants).toEqual({
+      MM_HAS_STAIN: 1,
+      MM_HAS_RUST: 1,
+      MM_HAS_HEAVY: 0,
+      MM_HAS_DUST: 1,
+      MM_HAS_COVER: 1,
+    });
+
+    // Place 2 instances at distances spanning 2 LODs of the same model/buffers and confirm VB/IB bound once.
+    const two = packInstances(2);
+    two[MODEL_INSTANCE_STRIDE + F.x] = 200;
+    pass.setInstances(two, 2);
+    const ctx = gpu.makeCtx({ frameSeq: 1, prepassRan: true, sharedHasDepth: true });
+    if (!ctx.sharedColorPass) throw new Error('missing sharedColorPass');
+    const sharedPass = ctx.sharedColorPass.encoder;
+    const vbSpy = vi.spyOn(sharedPass, 'setVertexBuffer');
+    const ibSpy = vi.spyOn(sharedPass, 'setIndexBuffer');
+    const drawSpy = vi.spyOn(sharedPass, 'drawIndexed');
+    pass.encode(ctx);
+    expect(pass.stats.drawsLit).toBe(2);
+    expect(vbSpy).toHaveBeenCalledTimes(1);
+    expect(ibSpy).toHaveBeenCalledTimes(1);
+    expect(drawSpy).toHaveBeenCalledTimes(2);
+
+    pass.destroy();
+  });
 });

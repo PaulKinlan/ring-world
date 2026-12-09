@@ -11,12 +11,13 @@ import {
   type RingSpec,
   type ViewState,
 } from '@arcward/core';
-import { DEFAULT_FOV_RAD } from '@arcward/sim';
 import type { UiApi, UiHandle, UiRing, UiState } from '@arcward/ui';
 import type { App } from '../app.ts';
 import { sectorCounts } from '../world.ts';
 
 export const EXPLORE_FLAG = 'ui-atlas-and-waypoints';
+/** Matches `DEFAULT_FOV_RAD` in `@arcward/sim` (`packages/sim/src/core/world.ts`), inlined to keep `@arcward/sim` off the cold-boot main thread. */
+export const EXPLORE_DEFAULT_FOV_RAD = 2 * Math.atan(Math.tan((80 * Math.PI) / 360) * (9 / 16));
 
 type ExploreApp = Pick<App, 'flags' | 'sim' | 'readLiveView'>;
 type ExploreApi = Pick<UiApi, 'explore' | 'setWaypoint' | 'clearWaypoint' | 'readViewSnapshot'>;
@@ -94,7 +95,7 @@ function writePose(
   out.h = pos.h;
   out.yaw = yaw;
   out.pitch = pitch;
-  out.fovRad = DEFAULT_FOV_RAD;
+  out.fovRad = EXPLORE_DEFAULT_FOV_RAD;
   return true;
 }
 

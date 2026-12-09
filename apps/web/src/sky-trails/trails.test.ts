@@ -275,6 +275,8 @@ describe('Sky Trails (?flags=sky-trails)', () => {
     expect(styleEl).not.toBeNull();
     expect(styleEl?.textContent).toContain('.aw-st-hud[hidden]');
     expect(styleEl?.textContent).toContain('html.aw-clean .aw-st-hud');
+    expect(styleEl?.textContent).toContain('bottom: 14px;');
+    expect(styleEl?.textContent).not.toContain('top: 312px;');
     expect(styleEl?.textContent).not.toContain('html.aw-clean .aw-ui');
 
     // Plain KeyL must NOT toggle

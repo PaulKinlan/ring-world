@@ -12,7 +12,7 @@ import {
   type RenderPassFactory,
   type RingSpec,
 } from '@arcward/core';
-import { createLightSample, lightAtInto } from '@arcward/light';
+import { createLightSample, dayFractionAt, lightAtInto } from '@arcward/light';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { writeSkyCameraUniforms } from '../sky/geometry.ts';
@@ -28,6 +28,7 @@ import {
   createArchStormPool,
   createCoronaParams,
   createMeteorPool,
+  eclipseEdgeSignFromDayFraction,
   evaluateArchStormsInto,
   evaluateCoronaInto,
   evaluateMeteorsInto,
@@ -64,6 +65,8 @@ export interface SkyDelightersDebugOverride {
   readonly nightGain?: number;
   /** Override partial-eclipse `sunVisible` in `[0, 1]` for deterministic corona tests. */
   readonly sunVisible?: number;
+  /** Override shadow-square contact limb (`+1` dusk ingress, `-1` dawn egress) for tests. */
+  readonly eclipseEdgeSign?: number;
 }
 
 function writeNormalizedCrossFallback(
@@ -296,10 +299,11 @@ export class SkyDelightersPass implements RenderPass {
     const fbH = Math.floor(rawH);
     if (fbW <= 0 || fbH <= 0) return;
 
+    const camAbsS = absS(ctx.view);
     const halfW = 0.5 * ring.widthM;
     const camUClamped = Math.min(halfW, Math.max(-halfW, ctx.view.u));
     const sample = this.#lightSample;
-    lightAtInto(ring, absS(ctx.view), camUClamped, timeS, sample);
+    lightAtInto(ring, camAbsS, camUClamped, timeS, sample);
     const ov = this.#override;
     if (typeof ov?.sunVisible === 'number' && Number.isFinite(ov.sunVisible)) {
       sample.sunVisible = ov.sunVisible;
@@ -308,7 +312,15 @@ export class SkyDelightersPass implements RenderPass {
     const rawNightGain =
       ov?.nightGain !== undefined ? ov.nightGain : computeNightGain(sample.skyLight);
     const nightGain = Number.isFinite(rawNightGain) ? Math.min(1, Math.max(0, rawNightGain)) : 0;
-    const coronaStrength = evaluateCoronaInto(ring, sample, this.#corona);
+    const eclipseEdgeSign =
+      typeof ov?.eclipseEdgeSign === 'number' &&
+      Number.isFinite(ov.eclipseEdgeSign) &&
+      ov.eclipseEdgeSign !== 0
+        ? ov.eclipseEdgeSign < 0
+          ? -1
+          : 1
+        : eclipseEdgeSignFromDayFraction(dayFractionAt(ring, camAbsS, timeS));
+    const coronaStrength = evaluateCoronaInto(ring, sample, this.#corona, eclipseEdgeSign);
     if (nightGain <= 0.001 && coronaStrength <= 0.001) return;
 
     writeSkyCameraUniforms(
@@ -565,7 +577,7 @@ export class SkyDelightersPass implements RenderPass {
         d[qOff + 12] = c.diamondX;
         d[qOff + 13] = c.diamondY;
         d[qOff + 14] = c.diamondZ;
-        d[qOff + 15] = 0;
+        d[qOff + 15] = c.diamondFlare;
         d[qOff + 16] = QUAD_KIND_CORONA;
         writeNormalizedCrossFallback(
           c.starX,

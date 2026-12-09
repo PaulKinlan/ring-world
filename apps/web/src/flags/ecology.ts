@@ -4,11 +4,12 @@
 // Readout HUD (Shift+E) so default pages pay zero bundle bytes, zero worker overhead, and zero GPU draws.
 import { defaultWorkers } from '../app.ts';
 import type { EcologyHudController } from '../ecology/boot.ts';
-import { ECOLOGY_PORT_FLAG } from '../ecology/render-bridge.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
 
 /** Canonical flag name matching `ECOLOGY_FLAG` in `@arcward/worldgen`. */
 export const ECOLOGY_FLAG = 'ecology';
+/** Matches `ECOLOGY_PORT_FLAG` in `../ecology/render-bridge.ts` (inlined to keep the render bridge lazy). */
+const ECOLOGY_PORT_FLAG = '__arcwardEcologyPort';
 
 interface PendingRenderPort {
   readonly port1: MessagePort;

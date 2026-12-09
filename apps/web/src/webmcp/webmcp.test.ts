@@ -284,6 +284,10 @@ describe('webmcp (?flags=webmcp, Lens 4 Phase 1B)', () => {
     expect(ctrl.registeredWithBrowser).toBe(true);
     expect(ctrl.tools.length).toBe(7);
     expect(registered.size).toBe(7);
+    const webmcpStyle = dom.createdNodes.find((n) => n.tag === 'style');
+    expect(webmcpStyle?.textContent).toContain('top: 60px;');
+    expect(webmcpStyle?.textContent).toContain('left: 50%;');
+    expect(webmcpStyle?.textContent).not.toContain('right: 12px;');
 
     // 1. observe_surroundings
     const obsRes = await ctrl.invoke('arcward_observe_surroundings', {
