@@ -1,9 +1,11 @@
 // Pure layout, radial-range, and uniform packing helpers for the curved overview horizon skirt
 // (issue #266 PR 2 of 2). Draws behind resident CDLOD terrain (reversed-Z depthCompare: 'greater')
 // using already-streamed OverviewData so teleporting or switching rings avoids raw sky gaps beneath
-// distant terrain edges.
-import type { RingPos, RingSpec } from '@arcward/core';
+// distant terrain edges. Hot calculations run in the zero-import WebAssembly kernel
+// (`./wasm/skirt-kernel.wat`) with transparent pure-TS fallback.
+import { type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { ringFraction } from '../frame/view.ts';
+import { getSkirtKernel, MAX_SKIRT_BATCH, SKIRT_BATCH_ARG_STRIDE } from './wasm/runtime.ts';
 
 /** Feature flag gating OverviewSkirtPass during rollout (`?flags=overview-skirt`). */
 export const SKIRT_FLAG = 'overview-skirt';
@@ -43,8 +45,12 @@ function finiteOr(v: number | undefined, fallback: number): number {
   return typeof v === 'number' && Number.isFinite(v) ? v : fallback;
 }
 
-/** Computes safe inner/outer radial bounds (metres) scaled to `ring.circumferenceM`. */
-export function computeSkirtRange(ring: RingSpec): SkirtRange {
+function numOrNaN(v: number | undefined): number {
+  return typeof v === 'number' ? v : Number.NaN;
+}
+
+/** Pure-TS implementation of {@link computeSkirtRange} used as fallback and differential reference. */
+export function computeSkirtRangeTs(ring: RingSpec): SkirtRange {
   const rawCirc =
     typeof ring?.circumferenceM === 'number' &&
     Number.isFinite(ring.circumferenceM) &&
@@ -58,11 +64,19 @@ export function computeSkirtRange(ring: RingSpec): SkirtRange {
   return { innerM, outerM, logRatio };
 }
 
-/**
- * Packs float64-reduced camera coordinates, rim bounds, exponential radial spacing, overview
- * inverse texel sizes, and atmosphere tint into `out` (`length >= SKIRT_UNIFORM_FLOATS`).
- */
-export function packSkirtUniforms(
+/** Computes safe inner/outer radial bounds (metres) scaled to `ring.circumferenceM`. */
+export function computeSkirtRange(ring: RingSpec): SkirtRange {
+  const kernel = getSkirtKernel();
+  if (kernel !== null) {
+    kernel.exports.compute_skirt_range(numOrNaN(ring?.circumferenceM));
+    const r = kernel.scalarRangeF64;
+    return { innerM: r[0] ?? 0, outerM: r[1] ?? 0, logRatio: r[2] ?? 0 };
+  }
+  return computeSkirtRangeTs(ring);
+}
+
+/** Pure-TS implementation of {@link packSkirtUniforms} used as fallback and differential reference. */
+export function packSkirtUniformsTs(
   ring: RingSpec,
   camPos: RingPos,
   overviewWidth: number,
@@ -91,7 +105,7 @@ export function packSkirtUniforms(
   const camSNorm = Number.isFinite(rawSNorm) && rawSNorm >= 0 && rawSNorm < 1 ? rawSNorm : 0;
   const camU = finiteOr(camPos?.u, 0);
   const camH = finiteOr(camPos?.h, 0);
-  const range = computeSkirtRange(ring);
+  const range = computeSkirtRangeTs(ring);
   const biasBaseM = finiteOr(options?.biasBaseM, SKIRT_BIAS_BASE_M);
   const biasSlope = finiteOr(options?.biasSlope, SKIRT_BIAS_SLOPE);
   const tint = ring?.atmosphere?.tintRGB;
@@ -131,15 +145,55 @@ export function packSkirtUniforms(
   out[19] = 1 / range.outerM;
 }
 
+/**
+ * Packs float64-reduced camera coordinates, rim bounds, exponential radial spacing, overview
+ * inverse texel sizes, and atmosphere tint into `out` (`length >= SKIRT_UNIFORM_FLOATS`).
+ */
+export function packSkirtUniforms(
+  ring: RingSpec,
+  camPos: RingPos,
+  overviewWidth: number,
+  overviewHeight: number,
+  maxMip: number,
+  out: Float32Array,
+  options?: { readonly biasBaseM?: number; readonly biasSlope?: number },
+): void {
+  const kernel = getSkirtKernel();
+  if (kernel !== null) {
+    const tint = ring?.atmosphere?.tintRGB;
+    kernel.exports.pack_skirt_uniforms(
+      numOrNaN(ring?.circumferenceM),
+      numOrNaN(ring?.widthM),
+      numOrNaN(camPos?.ts0),
+      numOrNaN(camPos?.s),
+      numOrNaN(camPos?.u),
+      numOrNaN(camPos?.h),
+      numOrNaN(overviewWidth),
+      numOrNaN(overviewHeight),
+      numOrNaN(maxMip),
+      numOrNaN(options?.biasBaseM),
+      numOrNaN(options?.biasSlope),
+      numOrNaN(ring?.atmosphere?.density),
+      numOrNaN(tint?.[0]),
+      numOrNaN(tint?.[1]),
+      numOrNaN(tint?.[2]),
+      TILE_BASE_M,
+    );
+    const src = kernel.scalarUniformsF32;
+    if (out.length === SKIRT_UNIFORM_FLOATS) {
+      out.set(src);
+    } else {
+      for (let i = 0; i < SKIRT_UNIFORM_FLOATS; i++) out[i] = src[i] ?? 0;
+    }
+    return;
+  }
+  packSkirtUniformsTs(ring, camPos, overviewWidth, overviewHeight, maxMip, out, options);
+}
+
 const SKIRT_INDEX_TILE_COLS = 16;
 
-/**
- * Builds the static `uint16` triangle index buffer sharing polar-grid corner vertices across
- * adjacent quads (`30,720` indices referencing `5,313` unique vertices instead of `30,720` VS runs),
- * ordered in 16-segment radial strips so adjacent ring vertices stay hot in the post-T&L cache.
- */
-export function buildSkirtIndices(): Uint16Array {
-  const indices = new Uint16Array(SKIRT_INDEX_COUNT);
+/** Pure-TS implementation of {@link buildSkirtIndicesInto} used as fallback and differential reference. */
+export function buildSkirtIndicesIntoTs(out: Uint16Array): Uint16Array {
   const stride = SKIRT_ANGULAR_SEGS + 1;
   let ptr = 0;
   for (let aBase = 0; aBase < SKIRT_ANGULAR_SEGS; aBase += SKIRT_INDEX_TILE_COLS) {
@@ -150,14 +204,140 @@ export function buildSkirtIndices(): Uint16Array {
         const v10 = (ri + 1) * stride + ai;
         const v11 = (ri + 1) * stride + (ai + 1);
         const v01 = ri * stride + (ai + 1);
-        indices[ptr++] = v00;
-        indices[ptr++] = v10;
-        indices[ptr++] = v11;
-        indices[ptr++] = v00;
-        indices[ptr++] = v11;
-        indices[ptr++] = v01;
+        out[ptr++] = v00;
+        out[ptr++] = v10;
+        out[ptr++] = v11;
+        out[ptr++] = v00;
+        out[ptr++] = v11;
+        out[ptr++] = v01;
       }
     }
   }
-  return indices;
+  return out;
+}
+
+/** Pure-TS implementation of {@link buildSkirtIndices}. */
+export function buildSkirtIndicesTs(): Uint16Array {
+  return buildSkirtIndicesIntoTs(new Uint16Array(SKIRT_INDEX_COUNT));
+}
+
+/** Writes the tiled uint16 skirt index buffer into caller-owned `out` (`length >= SKIRT_INDEX_COUNT`). */
+export function buildSkirtIndicesInto(out: Uint16Array): Uint16Array {
+  const kernel = getSkirtKernel();
+  if (kernel !== null) {
+    const written = kernel.exports.build_skirt_indices(
+      SKIRT_ANGULAR_SEGS,
+      SKIRT_RADIAL_RINGS,
+      SKIRT_INDEX_TILE_COLS,
+    );
+    if (written === SKIRT_INDEX_COUNT) {
+      out.set(kernel.indicesU16.subarray(0, SKIRT_INDEX_COUNT));
+      return out;
+    }
+  }
+  return buildSkirtIndicesIntoTs(out);
+}
+
+/**
+ * Builds the static `uint16` triangle index buffer sharing polar-grid corner vertices across
+ * adjacent quads (`30,720` indices referencing `5,313` unique vertices instead of `30,720` VS runs),
+ * ordered in 16-segment radial strips so adjacent ring vertices stay hot in the post-T&L cache.
+ */
+export function buildSkirtIndices(): Uint16Array {
+  return buildSkirtIndicesInto(new Uint16Array(SKIRT_INDEX_COUNT));
+}
+
+/**
+ * Batch {@link computeSkirtRange}: computes `count` `[innerM, outerM, logRatio]` triples from
+ * `circMs` into packed `outRanges` (`3 * count` f64s), chunked in WASM with transparent TS fallback.
+ */
+export function computeSkirtRangeBatch(
+  circMs: Float64Array,
+  outRanges: Float64Array,
+  count = Math.min(circMs.length, (outRanges.length / 3) | 0),
+): Float64Array {
+  const n = Math.max(0, count | 0);
+  const kernel = getSkirtKernel();
+  if (kernel !== null && n > 0) {
+    const args = kernel.batchArgsF64;
+    const dst = kernel.batchRangeF64;
+    for (let base = 0; base < n; base += MAX_SKIRT_BATCH) {
+      const chunk = Math.min(MAX_SKIRT_BATCH, n - base);
+      args.set(circMs.subarray(base, base + chunk));
+      kernel.exports.compute_skirt_range_batch(chunk);
+      outRanges.set(dst.subarray(0, chunk * 3), base * 3);
+    }
+    return outRanges;
+  }
+  for (let i = 0; i < n; i++) {
+    const r = computeSkirtRangeTs({ circumferenceM: circMs[i] ?? Number.NaN } as RingSpec);
+    const o = i * 3;
+    outRanges[o] = r.innerM;
+    outRanges[o + 1] = r.outerM;
+    outRanges[o + 2] = r.logRatio;
+  }
+  return outRanges;
+}
+
+/**
+ * Batch {@link packSkirtUniforms}: packs `count` uniform blocks (`20 * count` f32s) from
+ * `16`-float64-stride `argsF64` (`[circM, widthM, ts0, s, u, h, ow, oh, maxMip, biasBase, biasSlope, density, tintR, tintG, tintB, pad]`).
+ */
+export function packSkirtUniformsBatch(
+  argsF64: Float64Array,
+  outUniforms: Float32Array,
+  count = Math.min(
+    (argsF64.length / SKIRT_BATCH_ARG_STRIDE) | 0,
+    (outUniforms.length / SKIRT_UNIFORM_FLOATS) | 0,
+  ),
+): Float32Array {
+  const n = Math.max(0, count | 0);
+  const kernel = getSkirtKernel();
+  if (kernel !== null && n > 0) {
+    const args = kernel.batchArgsF64;
+    const dst = kernel.batchUniformsF32;
+    for (let base = 0; base < n; base += MAX_SKIRT_BATCH) {
+      const chunk = Math.min(MAX_SKIRT_BATCH, n - base);
+      const argFloats = chunk * SKIRT_BATCH_ARG_STRIDE;
+      args.set(
+        argsF64.subarray(base * SKIRT_BATCH_ARG_STRIDE, base * SKIRT_BATCH_ARG_STRIDE + argFloats),
+      );
+      kernel.exports.pack_skirt_uniforms_batch(chunk, TILE_BASE_M);
+      outUniforms.set(dst.subarray(0, chunk * SKIRT_UNIFORM_FLOATS), base * SKIRT_UNIFORM_FLOATS);
+    }
+    return outUniforms;
+  }
+  const tmpTint: [number, number, number] = [0, 0, 0];
+  const tmpRing = {
+    circumferenceM: 0,
+    widthM: 0,
+    atmosphere: { density: 0, tintRGB: tmpTint },
+  };
+  const tmpPos = { ts0: 0, s: 0, u: 0, h: 0 };
+  const tmpOpts = { biasBaseM: 0, biasSlope: 0 };
+  for (let i = 0; i < n; i++) {
+    const a = i * SKIRT_BATCH_ARG_STRIDE;
+    tmpRing.circumferenceM = argsF64[a] ?? Number.NaN;
+    tmpRing.widthM = argsF64[a + 1] ?? Number.NaN;
+    tmpPos.ts0 = argsF64[a + 2] ?? Number.NaN;
+    tmpPos.s = argsF64[a + 3] ?? Number.NaN;
+    tmpPos.u = argsF64[a + 4] ?? Number.NaN;
+    tmpPos.h = argsF64[a + 5] ?? Number.NaN;
+    tmpOpts.biasBaseM = argsF64[a + 9] ?? Number.NaN;
+    tmpOpts.biasSlope = argsF64[a + 10] ?? Number.NaN;
+    tmpRing.atmosphere.density = argsF64[a + 11] ?? Number.NaN;
+    tmpTint[0] = argsF64[a + 12] ?? Number.NaN;
+    tmpTint[1] = argsF64[a + 13] ?? Number.NaN;
+    tmpTint[2] = argsF64[a + 14] ?? Number.NaN;
+    packSkirtUniformsTs(
+      tmpRing as unknown as RingSpec,
+      tmpPos as unknown as RingPos,
+      argsF64[a + 6] ?? Number.NaN,
+      argsF64[a + 7] ?? Number.NaN,
+      argsF64[a + 8] ?? Number.NaN,
+      outUniforms.subarray(i * SKIRT_UNIFORM_FLOATS, (i + 1) * SKIRT_UNIFORM_FLOATS),
+      tmpOpts,
+    );
+  }
+  return outUniforms;
 }
