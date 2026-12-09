@@ -21,7 +21,6 @@ import {
   VOLUME_CHUNK_SPAN_M,
   VOLUME_CHUNK_VOXELS,
   type VolumeStore,
-  voxelsAround0,
 } from './types.ts';
 
 const GRAD_EPS_M = 0.2;
@@ -202,6 +201,51 @@ function gradAndNormalInto(
   return len / (2 * GRAD_EPS_M);
 }
 
+const CARDINAL_DIRS: readonly (readonly [number, number, number])[] = [
+  [0, 0, -1],
+  [0, 0, 1],
+  [-1, 0, 0],
+  [1, 0, 0],
+  [0, -1, 0],
+  [0, 1, 0],
+];
+
+function bisectBoundaryContact(
+  ctx: RingContext,
+  store: VolumeStore,
+  ts0: number,
+  s: number,
+  u: number,
+  h: number,
+  radiusM: number,
+  dx: number,
+  dy: number,
+  dz: number,
+  knownGroundH: number | undefined,
+): number {
+  let lo = 0;
+  let hi = radiusM;
+  for (let i = 0; i < PROBE_BISECT_ITERS; i++) {
+    const mid = (lo + hi) * 0.5;
+    if (
+      sampleDensityAt(
+        ctx,
+        store,
+        ts0,
+        s + dx * mid,
+        u + dy * mid,
+        h + dz * mid,
+        dx === 0 && dy === 0 ? knownGroundH : undefined,
+      ) > 0
+    ) {
+      hi = mid;
+    } else {
+      lo = mid;
+    }
+  }
+  return radiusM - hi;
+}
+
 function spherePenetrationInto(
   ctx: RingContext,
   store: VolumeStore,
@@ -217,7 +261,7 @@ function spherePenetrationInto(
   const d = noEditsAtH
     ? (knownGroundH ?? heightAt(ctx, ts0, s, u)) - h
     : sampleDensityAt(ctx, store, ts0, s, u, h, knownGroundH);
-  if (d < -(radiusM * MAX_OPEN_AIR_GRAD + CONTACT_EPS_M)) {
+  if (noEditsAtH && d < -(radiusM * MAX_OPEN_AIR_GRAD + CONTACT_EPS_M)) {
     return 0;
   }
   const gradLen = gradAndNormalInto(ctx, store, ts0, s, u, h, outNormal, knownGroundH);
@@ -225,48 +269,115 @@ function spherePenetrationInto(
   if (d >= 0) {
     return d / scale + radiusM;
   }
-  if (d + radiusM * scale <= CONTACT_EPS_M) {
+  if (d + radiusM * scale > CONTACT_EPS_M) {
+    const nx = outNormal[0];
+    const ny = outNormal[1];
+    const nz = outNormal[2];
+    const verticalNormal = nx === 0 && ny === 0;
+    // Confirm the sphere boundary facing straight down the gradient intersects solid so steep
+    // non-Euclidean heightfield slopes resolve geometrically without triggering on steep air ramps.
+    const dSurf = sampleDensityAt(
+      ctx,
+      store,
+      ts0,
+      s - nx * radiusM,
+      u - ny * radiusM,
+      h - nz * radiusM,
+      verticalNormal ? knownGroundH : undefined,
+    );
+    if (dSurf > 0) {
+      return bisectBoundaryContact(ctx, store, ts0, s, u, h, radiusM, -nx, -ny, -nz, knownGroundH);
+    }
+  }
+  if (noEditsAtH) {
     return 0;
   }
-  const nx = outNormal[0];
-  const ny = outNormal[1];
-  const nz = outNormal[2];
-  const verticalNormal = nx === 0 && ny === 0;
-  // Confirm the sphere boundary facing straight down the gradient intersects solid so steep
-  // non-Euclidean heightfield slopes resolve geometrically without triggering on steep air ramps.
-  const dSurf = sampleDensityAt(
-    ctx,
-    store,
-    ts0,
-    s - nx * radiusM,
-    u - ny * radiusM,
-    h - nz * radiusM,
-    verticalNormal ? knownGroundH : undefined,
-  );
-  if (dSurf <= 0) {
-    return 0;
-  }
-  let lo = 0;
-  let hi = radiusM;
-  for (let i = 0; i < PROBE_BISECT_ITERS; i++) {
-    const mid = (lo + hi) * 0.5;
-    if (
-      sampleDensityAt(
+  // Across an edited-to-untouched chunk border (e.g. floating fill or flatten slab well above
+  // natural terrain), the centre sample can fall back to deep base heightfield air while the
+  // sphere boundary still overlaps solid voxels inside the neighbouring edited chunk.
+  let bestPen = 0;
+  let bestDx = 0;
+  let bestDy = 0;
+  let bestDz = -1;
+  for (let i = 0; i < CARDINAL_DIRS.length; i++) {
+    const dir = CARDINAL_DIRS[i] as readonly [number, number, number];
+    const dx = dir[0];
+    const dy = dir[1];
+    const dz = dir[2];
+    const dAxis = sampleDensityAt(
+      ctx,
+      store,
+      ts0,
+      s + dx * radiusM,
+      u + dy * radiusM,
+      h + dz * radiusM,
+      dx === 0 && dy === 0 ? knownGroundH : undefined,
+    );
+    if (dAxis > 0) {
+      const pen = bisectBoundaryContact(
         ctx,
         store,
         ts0,
-        s - nx * mid,
-        u - ny * mid,
-        h - nz * mid,
-        verticalNormal ? knownGroundH : undefined,
-      ) > 0
-    ) {
-      hi = mid;
-    } else {
-      lo = mid;
+        s,
+        u,
+        h,
+        radiusM,
+        dx,
+        dy,
+        dz,
+        knownGroundH,
+      );
+      if (pen > bestPen) {
+        bestPen = pen;
+        bestDx = dx;
+        bestDy = dy;
+        bestDz = dz;
+      }
     }
   }
-  return radiusM - hi;
+  if (bestPen > 0) {
+    const hitDist = radiusM - bestPen;
+    const hitGrad = gradAndNormalInto(
+      ctx,
+      store,
+      ts0,
+      s + bestDx * hitDist,
+      u + bestDy * hitDist,
+      h + bestDz * hitDist,
+      outNormal,
+      bestDx === 0 && bestDy === 0 ? knownGroundH : undefined,
+    );
+    if (hitGrad <= 1e-9) {
+      outNormal[0] = -bestDx;
+      outNormal[1] = -bestDy;
+      outNormal[2] = -bestDz;
+    }
+  }
+  return bestPen;
+}
+
+function bisectSurface(
+  ctx: RingContext,
+  store: VolumeStore,
+  ts0: number,
+  s: number,
+  u: number,
+  airHStart: number,
+  solidHStart: number,
+  baseH: number,
+  foundH: number,
+): number {
+  let airH = airHStart;
+  let solidH = solidHStart;
+  for (let i = 0; i < SURFACE_BISECT_ITERS; i++) {
+    const mid = (airH + solidH) * 0.5;
+    if (sampleDensityAt(ctx, store, ts0, s, u, mid, baseH, foundH) >= 0) {
+      solidH = mid;
+    } else {
+      airH = mid;
+    }
+  }
+  return solidH;
 }
 
 /**
@@ -300,20 +411,17 @@ export function groundWithVolume(ctx: RingContext, store: VolumeStore, base?: Gr
       for (let h = topH - SURFACE_SCAN_STEP_M; h >= botH; h -= SURFACE_SCAN_STEP_M) {
         const d = sampleDensityAt(ctx, store, nTs0, nS, u, h, baseH, foundH);
         if (d >= 0) {
-          let airH = prevH;
-          let solidH = h;
-          for (let i = 0; i < SURFACE_BISECT_ITERS; i++) {
-            const mid = (airH + solidH) * 0.5;
-            if (sampleDensityAt(ctx, store, nTs0, nS, u, mid, baseH, foundH) >= 0) {
-              solidH = mid;
-            } else {
-              airH = mid;
-            }
-          }
-          return solidH;
+          return bisectSurface(ctx, store, nTs0, nS, u, prevH, h, baseH, foundH);
         }
         prevH = h;
         prevD = d;
+      }
+      if (prevH > botH) {
+        const dBot = sampleDensityAt(ctx, store, nTs0, nS, u, botH, baseH, foundH);
+        if (dBot >= 0) {
+          return bisectSurface(ctx, store, nTs0, nS, u, prevH, botH, baseH, foundH);
+        }
+        prevD = dBot;
       }
       if (prevD < 0 && botH > foundH && baseH < botH) return baseH;
       return foundH;
@@ -421,7 +529,8 @@ export function groundWithVolume(ctx: RingContext, store: VolumeStore, base?: Gr
       let hitNy = 0;
       let hitNz = 1;
 
-      const totalVoxels = voxelsAround0(ctx);
+      const totalChunks = chunksAround0(ctx);
+      const probeMargin = r + GRAD_EPS_M;
       let cachedTs0 = -1;
       let cachedS = Number.NaN;
       let cachedU = Number.NaN;
@@ -447,40 +556,31 @@ export function groundWithVolume(ctx: RingContext, store: VolumeStore, base?: Gr
             cachedS = curS;
             cachedU = curU;
             cachedGroundH = heightAt(ctx, curTs0, curS, curU);
-            const sFloor = Math.floor(curS);
-            const vs0 = curTs0 * TILE_QUADS + sFloor;
-            const vs1 = vs0 + 1 >= totalVoxels ? 0 : vs0 + 1;
-            const vu0 = Math.floor(curU);
-            const vu1 = vu0 + 1;
-            const cs0 = Math.floor(vs0 * INV_CHUNK_VOXELS);
-            const cs1 = Math.floor(vs1 * INV_CHUNK_VOXELS);
-            const cu0 = Math.floor(vu0 * INV_CHUNK_VOXELS);
-            const cu1 = Math.floor(vu1 * INV_CHUNK_VOXELS);
+            const sAbs = curTs0 * TILE_QUADS + curS;
+            const csMin = Math.floor(Math.floor(sAbs - probeMargin) * INV_CHUNK_VOXELS);
+            const csMax = Math.floor((Math.floor(sAbs + probeMargin) + 1) * INV_CHUNK_VOXELS);
+            const cuMin = Math.floor(Math.floor(curU - probeMargin) * INV_CHUNK_VOXELS);
+            const cuMax = Math.floor((Math.floor(curU + probeMargin) + 1) * INV_CHUNK_VOXELS);
             let minCh = Number.POSITIVE_INFINITY;
             let maxCh = Number.NEGATIVE_INFINITY;
-            const s00 = store.getColumnSpan(cs0, cu0);
-            if (s00 !== undefined) {
-              if (s00.minCh < minCh) minCh = s00.minCh;
-              if (s00.maxCh > maxCh) maxCh = s00.maxCh;
-            }
-            if (cs1 !== cs0) {
-              const s10 = store.getColumnSpan(cs1, cu0);
-              if (s10 !== undefined) {
-                if (s10.minCh < minCh) minCh = s10.minCh;
-                if (s10.maxCh > maxCh) maxCh = s10.maxCh;
-              }
-            }
-            if (cu1 !== cu0) {
-              const s01 = store.getColumnSpan(cs0, cu1);
-              if (s01 !== undefined) {
-                if (s01.minCh < minCh) minCh = s01.minCh;
-                if (s01.maxCh > maxCh) maxCh = s01.maxCh;
-              }
-              if (cs1 !== cs0) {
-                const s11 = store.getColumnSpan(cs1, cu1);
-                if (s11 !== undefined) {
-                  if (s11.minCh < minCh) minCh = s11.minCh;
-                  if (s11.maxCh > maxCh) maxCh = s11.maxCh;
+            const safePadBounds =
+              Number.isSafeInteger(csMin) &&
+              Number.isSafeInteger(csMax + 1) &&
+              Number.isSafeInteger(cuMin) &&
+              Number.isSafeInteger(cuMax + 1) &&
+              (csMax - csMin + 1) * (cuMax - cuMin + 1) <= 64;
+            if (!safePadBounds) {
+              // Huge radius fallback: stay conservative without scanning unbounded columns.
+              minCh = Number.NEGATIVE_INFINITY;
+              maxCh = Number.POSITIVE_INFINITY;
+            } else {
+              for (let cu = cuMin; cu <= cuMax; cu++) {
+                for (let csRaw = csMin; csRaw <= csMax; csRaw++) {
+                  const span = store.getColumnSpan(floorMod(csRaw, totalChunks), cu);
+                  if (span !== undefined) {
+                    if (span.minCh < minCh) minCh = span.minCh;
+                    if (span.maxCh > maxCh) maxCh = span.maxCh;
+                  }
                 }
               }
             }
@@ -491,7 +591,10 @@ export function groundWithVolume(ctx: RingContext, store: VolumeStore, base?: Gr
           const colHasEdits = cachedMinCh <= cachedMaxCh;
           const lowestPh = curH + r;
           if (cachedGroundH - lowestPh < openAirSkipD) {
-            if (!colHasEdits || Math.floor(Math.floor(lowestPh) * INV_CHUNK_VOXELS) > cachedMaxCh) {
+            if (
+              !colHasEdits ||
+              Math.floor(Math.floor(lowestPh - probeMargin) * INV_CHUNK_VOXELS) > cachedMaxCh
+            ) {
               break;
             }
           }
@@ -505,10 +608,9 @@ export function groundWithVolume(ctx: RingContext, store: VolumeStore, base?: Gr
             const ph = lowestPh + frac * axisSpan;
             let noEditsAtPh = !colHasEdits;
             if (!noEditsAtPh) {
-              const vh0 = Math.floor(ph);
-              const ch0 = Math.floor(vh0 * INV_CHUNK_VOXELS);
-              const ch1 = Math.floor((vh0 + 1) * INV_CHUNK_VOXELS);
-              noEditsAtPh = ch1 < cachedMinCh || ch0 > cachedMaxCh;
+              const chLo = Math.floor(Math.floor(ph - probeMargin) * INV_CHUNK_VOXELS);
+              const chHi = Math.floor((Math.floor(ph + probeMargin) + 1) * INV_CHUNK_VOXELS);
+              noEditsAtPh = chHi < cachedMinCh || chLo > cachedMaxCh;
             }
             if (noEditsAtPh && cachedGroundH - ph < openAirSkipD) {
               continue;
