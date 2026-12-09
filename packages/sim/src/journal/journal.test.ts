@@ -2,7 +2,7 @@ import type { RingKey, RingPos, RingSpec } from '@arcward/core';
 import { TILE_BASE_M } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it } from 'vitest';
-import { createWorld } from '../core/world.ts';
+import { createWorld, teleport } from '../core/world.ts';
 import {
   glyphDecodeProgress,
   isValidJournalBuilderGlyph,
@@ -328,5 +328,72 @@ describe('packages/sim/src/journal (#1109)', () => {
     // Real budgets: idle < 0.005 ms, active < 0.05 ms (10x CI guard per AGENTS.md rule 9).
     expect(idlePerTickMs).toBeLessThan(0.05);
     expect(activePerTickMs).toBeLessThan(0.5);
+  });
+
+  it('excludes short-range teleports from odometer, recovers from non-finite pos, resets across flag-disable/ring-clear & hardens importSnapshot (#1641)', () => {
+    const ring = makeRing(11);
+    const w = makeWorld(ring, [FIELD_JOURNAL_FLAG]);
+    teleport(w, pos(0, 0, 0, 10), [0, 0]);
+    stepFieldJournal(w);
+
+    // 1. Short-range explicit teleport (200 m <= 500 m) must NOT inflate odometer.
+    teleport(w, pos(3, 8, 0, 10), [0, 0]); // 200 m away
+    stepFieldJournal(w);
+    expect(getWorldJournalSummary(w)?.distanceTraveledM).toBe(0);
+
+    // Normal walking after teleport still counts cleanly.
+    w.view.prev = { ...w.view.pos };
+    w.view.pos = pos(3, 18, 0, 10); // +10 m walk
+    stepFieldJournal(w);
+    expect(getWorldJournalSummary(w)?.distanceTraveledM).toBeCloseTo(10, 6);
+
+    // 2. Transient non-finite view.pos must not poison rt.lastPos or corrupt odometer.
+    w.view.pos = pos(0, Number.NaN, 0, 10);
+    stepFieldJournal(w);
+    w.view.prev = pos(3, 18, 0, 10);
+    w.view.pos = pos(3, 28, 0, 10); // re-anchors cleanly without dropping subsequent steps
+    stepFieldJournal(w);
+    w.view.prev = { ...w.view.pos };
+    w.view.pos = pos(3, 38, 0, 10); // +10 m walk
+    stepFieldJournal(w);
+    expect(getWorldJournalSummary(w)?.distanceTraveledM).toBeCloseTo(20, 6);
+
+    // 3. Disabling flag -> moving 150 m -> re-enabling flag must NOT add a phantom jump.
+    (w.flags as Set<string>).delete(FIELD_JOURNAL_FLAG);
+    stepFieldJournal(w);
+    w.view.prev = { ...w.view.pos };
+    w.view.pos = pos(5, 60, 0, 10);
+    (w.flags as Set<string>).add(FIELD_JOURNAL_FLAG);
+    stepFieldJournal(w);
+    expect(getWorldJournalSummary(w)?.distanceTraveledM).toBeCloseTo(20, 6);
+
+    // Clearing world.ring = null and re-attaching the same RingSpec resets stale log cleanly.
+    recordWorldJournalEntry(w, { kind: 'survey', pos: pos(0, 5, 0, 10) });
+    expect(getWorldJournalSummary(w)?.totalEntries).toBe(1);
+    w.ring = null;
+    stepFieldJournal(w);
+    w.ring = ring;
+    expect(getWorldJournalSummary(w)?.totalEntries).toBe(0);
+    expect(getWorldJournalSummary(w)?.distanceTraveledM).toBe(0);
+
+    // 4. importSnapshot rejects MAX_SAFE_INTEGER seq/nextSeq overflow and non-boolean pinned.
+    const log = new FieldJournalLog(TEST_RING_KEY, CIRC_M);
+    log.recordEntry({ kind: 'survey', pos: pos(0, 1, 0, 10), simTimeS: 5 });
+    const baseSnap = log.exportSnapshot();
+    const copy = new FieldJournalLog(TEST_RING_KEY, CIRC_M);
+    expect(copy.importSnapshot({ ...baseSnap, nextSeq: Number.MAX_SAFE_INTEGER })).toBe(false);
+    expect(
+      copy.importSnapshot({
+        ...baseSnap,
+        entries: [{ ...baseSnap.entries[0], seq: Number.MAX_SAFE_INTEGER }],
+      }),
+    ).toBe(false);
+    expect(
+      copy.importSnapshot({
+        ...baseSnap,
+        entries: [{ ...baseSnap.entries[0], pinned: 'false' as unknown as boolean }],
+      }),
+    ).toBe(false);
+    expect(copy.size).toBe(0);
   });
 });
