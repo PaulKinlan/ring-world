@@ -550,6 +550,74 @@ describe('WeatherPass lifecycle & encode safety (Node mock GPU)', () => {
     }
   });
 
+  it('packs world-coupled 3D wind/pitch/azimuth uniforms, draws approaching storm fronts, and keeps coupled=0 clean', () => {
+    const spec = makeSpec();
+    const state = createWeatherVisualState();
+    const az = Math.PI / 3;
+    evaluateWeatherVisualInto(
+      spec,
+      12_000,
+      0,
+      15,
+      1_000,
+      Math.PI / 6,
+      makeSample({
+        precipKind: 'none',
+        precipRate: 0,
+        stormCellDistM: 3_000,
+        stormAzRad: az,
+        coupledStrength: 1,
+      }),
+      null,
+      state,
+      0.35,
+      0,
+    );
+    expect(state.coupledStrength).toBe(1);
+    expect(state.stormIntensity).toBeGreaterThan(0.8);
+    expect(state.stormAzRad).toBeCloseTo(az, 6);
+    expect(state.camFwdS).toBeCloseTo(Math.cos(Math.PI / 6), 6);
+    expect(state.camFwdU).toBeCloseTo(Math.sin(Math.PI / 6), 6);
+    expect(state.camPitchRad).toBeCloseTo(0.35, 6);
+
+    const buf = new Float32Array(WEATHER_UNIFORM_FLOATS);
+    packWeatherUniforms(buf, state, 15, 1_000, 0.4, spec.star.colorRGB);
+    expect(buf[17]).toBeCloseTo(Math.cos(az), 5);
+    expect(buf[18]).toBeCloseTo(Math.sin(az), 5);
+    expect(buf[20]).toBe(1);
+    expect(buf[21]).toBeCloseTo(Math.cos(Math.PI / 6), 5);
+    expect(buf[22]).toBeCloseTo(Math.sin(Math.PI / 6), 5);
+    expect(buf[23]).toBeCloseTo(0.35, 5);
+
+    // Non-finite coupled/azimuth/pitch inputs sanitize cleanly.
+    evaluateWeatherVisualInto(
+      spec,
+      12_000,
+      0,
+      15,
+      1_000,
+      0,
+      makeSample({
+        stormAzRad: Number.NaN,
+        coupledStrength: Number.POSITIVE_INFINITY,
+      }),
+      null,
+      state,
+      Number.NaN,
+      0,
+    );
+    expect(state.coupledStrength).toBe(0);
+    expect(state.stormAzRad).toBeNull();
+    expect(state.camPitchRad).toBe(0);
+
+    const pass = createWeatherPass() as WeatherPass;
+    expect(pass.coupledStorms).toBe(false);
+    pass.setCoupledStorms(true);
+    expect(pass.coupledStorms).toBe(true);
+    pass.setCoupledStorms(false);
+    expect(pass.coupledStorms).toBe(false);
+  });
+
   it('specializes render pipelines asynchronously by precip kind/wet/flash while preserving fallback and destroy safety', async () => {
     expect(WEATHER_SHADER_WGSL).toContain('override W_USE_SPEC: bool = false;');
     expect(WEATHER_SHADER_WGSL).toContain('override W_KIND: u32 = 0u;');

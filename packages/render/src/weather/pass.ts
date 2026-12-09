@@ -65,6 +65,7 @@ export class WeatherPass implements RenderPass {
   #seedUnit = 0.5;
   #sampleOverride: WeatherRenderSample | null = null;
   #debugOverride: WeatherDebugOverride | null = null;
+  #coupledStorms = false;
 
   readonly #uniforms = new Float32Array(WEATHER_UNIFORM_FLOATS);
   readonly #visual = createWeatherVisualState();
@@ -95,6 +96,16 @@ export class WeatherPass implements RenderPass {
   /** Sets deterministic test/workbench visual overrides (`null` clears). */
   setDebugOverride(override: WeatherDebugOverride | null): void {
     this.#debugOverride = override;
+  }
+
+  /** Enables or disables World-Coupled Living Storms mode (`?flags=weather-coupled`). */
+  setCoupledStorms(enabled: boolean): void {
+    this.#coupledStorms = Boolean(enabled);
+  }
+
+  /** True when World-Coupled Living Storms mode is active on this pass. */
+  get coupledStorms(): boolean {
+    return this.#coupledStorms;
   }
 
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
@@ -180,6 +191,7 @@ export class WeatherPass implements RenderPass {
     const camH = Number.isFinite(ctx.view.h) ? ctx.view.h : 0;
     const safeTimeS = Number.isFinite(ctx.timeS) ? ctx.timeS : 0;
     const yawRad = Number.isFinite(ctx.view.yaw) ? ctx.view.yaw : 0;
+    const pitchRad = Number.isFinite(ctx.view.pitch) ? ctx.view.pitch : 0;
 
     evaluateWeatherVisualInto(
       ring,
@@ -191,12 +203,17 @@ export class WeatherPass implements RenderPass {
       this.#sampleOverride,
       this.#debugOverride,
       this.#visual,
+      pitchRad,
+      this.#coupledStorms ? 1 : 0,
     );
 
+    const hasCoupledFront =
+      this.#visual.coupledStrength > 1e-4 && this.#visual.stormIntensity > 1e-4;
     if (
       this.#visual.precipRate <= 1e-4 &&
       this.#visual.wetSurface <= 1e-4 &&
-      this.#visual.lightningFlash <= 1e-4
+      this.#visual.lightningFlash <= 1e-4 &&
+      !hasCoupledFront
     ) {
       return;
     }

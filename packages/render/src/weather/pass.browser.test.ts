@@ -140,4 +140,98 @@ describe('WeatherPass (WebGPU, #1298)', () => {
     await captureFrame(renderer);
     expect(pass.lastDrawn).toBe(false);
   });
+
+  it('renders World-Coupled Living Storms: directional sheet lightning, horizon front darkening, and 3D wind-slanted sheets', async () => {
+    const ring: RingSpec = {
+      ...debugRing(),
+      atmosphere: { density: 1, tintRGB: [0.6, 0.75, 1], haze: 0.12 },
+    };
+
+    const view = new FakeView();
+    view.set({ ts0: 0, s: 0, u: 0, h: 25, yaw: 0, pitch: 0.14, fovRad: 1.1, timeS: 200 }, true);
+
+    const backdrop = opaqueBackdropPass(0.32, 0.0);
+    const pass = createWeatherPass() as WeatherPass;
+    const renderer = new Renderer({
+      size: { width: 256, height: 144 },
+      view,
+      flags: new Set([flag]),
+      passes: [
+        { id: 'backdrop', module: { default: () => backdrop } },
+        { id: 'weather', module: { default: () => pass, flag } },
+      ],
+      quality: 'high',
+    });
+    renderers.push(renderer);
+    renderer.setRing(ring);
+    await renderer.start();
+
+    const meanLuma = (rgba: Uint8Array): number => {
+      let sum = 0;
+      for (let i = 0; i < rgba.length; i += 4) {
+        sum += 0.2126 * (rgba[i] ?? 0) + 0.7152 * (rgba[i + 1] ?? 0) + 0.0722 * (rgba[i + 2] ?? 0);
+      }
+      return sum / Math.max(1, rgba.length / 4);
+    };
+
+    // 1. Clear baseline with coupled storms OFF -> fast skip, 0 draws.
+    pass.setCoupledStorms(false);
+    pass.setDebugOverride({
+      precipKind: 'none',
+      precipRate: 0,
+      wetSurface: 0,
+      lightningFlash: 0,
+      stormCellDistM: Number.POSITIVE_INFINITY,
+    });
+    const clearFrame = await captureFrame(renderer);
+    expect(pass.lastDrawn).toBe(false);
+
+    // 2. Approaching storm front with coupled storms ON (precipRate=0, stormCellDistM=2500 m, stormAzRad=0):
+    // draws atmospheric storm-front horizon darkening facing +s (yaw=0).
+    pass.setCoupledStorms(true);
+    view.set({ yaw: 0, pitch: 0.1, timeS: 201 }, false);
+    pass.setDebugOverride({
+      precipKind: 'none',
+      precipRate: 0,
+      wetSurface: 0,
+      lightningFlash: 0,
+      stormCellDistM: 2_500,
+      stormAzRad: 0,
+    });
+    const frontFrame = await captureFrame(renderer);
+    expect(pass.lastDrawn).toBe(true);
+    expect(meanLuma(frontFrame.rgba)).toBeLessThan(meanLuma(clearFrame.rgba) - 1.5);
+
+    // 3. Directional cloud-to-cloud sheet lightning: facing the storm azimuth (yaw=0 vs stormAzRad=0)
+    // is significantly brighter than facing away (yaw=Math.PI) at identical WCAG-bounded flash amplitude.
+    pass.setDebugOverride({
+      precipKind: 'rain',
+      precipRate: 0.85,
+      windS_mps: 22,
+      windU_mps: -12,
+      wetSurface: 0.8,
+      lightningFlash: 0.15,
+      stormCellDistM: 3_000,
+      stormAzRad: 0,
+    });
+    view.set({ yaw: 0, pitch: 0.16, timeS: 202 }, false);
+    const towardFlash = await captureFrame(renderer);
+    expect(pass.lastDrawn).toBe(true);
+
+    view.set({ yaw: Math.PI, pitch: 0.16, timeS: 202 }, false);
+    const awayFlash = await captureFrame(renderer);
+    expect(pass.lastDrawn).toBe(true);
+    expect(meanLuma(towardFlash.rgba)).toBeGreaterThan(meanLuma(awayFlash.rgba) + 2.5);
+
+    // 4. Clearing stormCellDistM with no precip/wet/flash returns cleanly to 0 draws.
+    pass.setDebugOverride({
+      precipKind: 'none',
+      precipRate: 0,
+      wetSurface: 0,
+      lightningFlash: 0,
+      stormCellDistM: Number.POSITIVE_INFINITY,
+    });
+    await captureFrame(renderer);
+    expect(pass.lastDrawn).toBe(false);
+  });
 });

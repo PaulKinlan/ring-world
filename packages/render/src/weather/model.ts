@@ -70,6 +70,11 @@ export function createWeatherVisualState(): WeatherVisualState {
     hazeStrength: 0,
     camRightS: 0,
     camRightU: 1,
+    camFwdS: 1,
+    camFwdU: 0,
+    camPitchRad: 0,
+    coupledStrength: 0,
+    stormAzRad: null,
   };
 }
 
@@ -127,20 +132,41 @@ export function evaluateWeatherVisualInto(
   sample: WeatherRenderSample | null,
   override: WeatherDebugOverride | null,
   out: WeatherVisualState,
+  pitchRad = 0,
+  coupledDefault = 0,
 ): WeatherVisualState {
   const safeS = Number.isFinite(camAbsS) ? camAbsS : 0;
   const safeU = Number.isFinite(camU) ? camU : 0;
   const safeH = Number.isFinite(camH) ? camH : 0;
   const safeTime = Number.isFinite(timeS) ? timeS : 0;
   const safeYaw = Number.isFinite(yawRad) ? yawRad : 0;
+  const safePitch = Number.isFinite(pitchRad)
+    ? clamp(pitchRad, -Math.PI * 0.49, Math.PI * 0.49)
+    : 0;
   const atmoDensity = clamp01(ring.atmosphere.density);
   const scaleH = EARTH_SCALE_HEIGHT_M / Math.max(0.05, ring.gravityG);
   const expDensity = Math.exp(-Math.max(0, safeH) / scaleH);
   const rawAirDensity = atmoDensity <= 0 ? 0 : expDensity * Math.min(1, atmoDensity);
 
-  // Camera right vector in `(s, u)` plane matches `camera.ts` convention (`(-sin yaw, cos yaw)`).
+  // Camera horizontal basis in `(s, u)` plane matches `camera.ts` convention (`fwd=(cos, sin)`, `right=(-sin, cos)`).
   out.camRightS = -Math.sin(safeYaw);
   out.camRightU = Math.cos(safeYaw);
+  out.camFwdS = Math.cos(safeYaw);
+  out.camFwdU = Math.sin(safeYaw);
+  out.camPitchRad = safePitch;
+
+  const coupledStrength =
+    override?.coupledStrength !== undefined && Number.isFinite(override.coupledStrength)
+      ? clamp01(override.coupledStrength)
+      : sample?.coupledStrength !== undefined && Number.isFinite(sample.coupledStrength)
+        ? clamp01(sample.coupledStrength)
+        : clamp01(coupledDefault);
+  const stormAzRad =
+    override?.stormAzRad !== undefined && Number.isFinite(override.stormAzRad)
+      ? override.stormAzRad
+      : sample?.stormAzRad !== undefined && Number.isFinite(sample.stormAzRad)
+        ? sample.stormAzRad
+        : null;
 
   const effectiveAir =
     override?.airDensity !== undefined && Number.isFinite(override.airDensity)
@@ -160,6 +186,8 @@ export function evaluateWeatherVisualInto(
     out.airDensity = effectiveAir;
     out.stormIntensity = 0;
     out.hazeStrength = 0;
+    out.coupledStrength = 0;
+    out.stormAzRad = null;
     return out;
   }
 
@@ -245,10 +273,12 @@ export function evaluateWeatherVisualInto(
   out.airDensity = effectiveAir;
   out.stormIntensity = Number.isFinite(stormDistM) ? 1 - smoothstep(2_000, 32_000, stormDistM) : 0;
   out.hazeStrength = clamp01(ring.atmosphere.haze * 0.5 + rate * 0.35);
+  out.coupledStrength = coupledStrength;
+  out.stormAzRad = stormAzRad;
   return out;
 }
 
-/** Packs `WeatherVisualState` cleanly into 20 strictly finite `float32` scalars for the GPU uniform buffer. */
+/** Packs `WeatherVisualState` cleanly into 24 strictly finite `float32` scalars for the GPU uniform buffer. */
 export function packWeatherUniforms(
   out: Float32Array,
   visual: Readonly<WeatherVisualState>,
@@ -303,9 +333,17 @@ export function packWeatherUniforms(
 
   // storm: (stormIntensity, cosAzimuth, sinAzimuth, rainSheen)
   const flashAz =
-    TWO_PI * floorMod(safeSeed * 13.37 + Math.floor(safeT / LIGHTNING_SLOT_S) * 0.37, 1);
+    visual.stormAzRad !== null && Number.isFinite(visual.stormAzRad)
+      ? visual.stormAzRad
+      : TWO_PI * floorMod(safeSeed * 13.37 + Math.floor(safeT / LIGHTNING_SLOT_S) * 0.37, 1);
   out[16] = visual.stormIntensity;
   out[17] = Math.cos(flashAz);
   out[18] = Math.sin(flashAz);
   out[19] = visual.wetSurface * 0.45;
+
+  // coupled: (coupledStrength [0..1], camFwdS, camFwdU, camPitchRad)
+  out[20] = clamp01(visual.coupledStrength);
+  out[21] = Number.isFinite(visual.camFwdS) ? visual.camFwdS : 1;
+  out[22] = Number.isFinite(visual.camFwdU) ? visual.camFwdU : 0;
+  out[23] = Number.isFinite(visual.camPitchRad) ? visual.camPitchRad : 0;
 }
