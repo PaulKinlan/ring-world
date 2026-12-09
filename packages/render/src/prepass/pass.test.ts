@@ -184,4 +184,103 @@ describe('PrepassPass scheduling and dry-water guard (#794)', () => {
     expect(f2.begunPasses).toEqual(['prepass.opaque']);
     expect(f2.ctx.prepassRan).toBe(true);
   });
+
+  it('clears all 6 reusable attachment view references on exit and throw (#1418)', async () => {
+    const prepass = new PrepassPass();
+    await prepass.init({} as GPUDevice, {} as never);
+
+    const descs = new Map<string, GPURenderPassDescriptor>();
+    let ends = 0;
+    const makeTrackedCtx = (passes: FrameHookPass[]): HifiFrameContext => {
+      const view = { tag: 'live-view' } as unknown as GPUTextureView;
+      return {
+        encoder: {
+          beginRenderPass(desc: GPURenderPassDescriptor) {
+            descs.set(desc.label ?? 'unnamed', desc);
+            return {
+              end() {
+                ends++;
+              },
+            } as unknown as GPURenderPassEncoder;
+          },
+        } as unknown as GPUCommandEncoder,
+        depthView: view,
+        passes,
+        targets: {
+          views: {
+            normalRoughness: view,
+            motion: view,
+            waterDepth: view,
+            waterSurface: view,
+          },
+        },
+      } as unknown as HifiFrameContext;
+    };
+
+    const events: string[] = [];
+    const terrain = makePass({ name: 'terrain', order: PASS_ORDER.terrain, events });
+    const water = makePass({
+      name: 'water',
+      order: PASS_ORDER.water,
+      prepassKind: 'waterSurface',
+      events,
+    });
+
+    // 1. Normal encode clears all 6 attachment views (opaque + waterSurface) on exit.
+    prepass.encode(makeTrackedCtx([prepass, terrain, water]));
+    expect(ends).toBe(2);
+    const opaqueDesc = descs.get('prepass.opaque');
+    const waterDesc = descs.get('prepass.waterSurface');
+    for (const att of Array.from(opaqueDesc?.colorAttachments ?? [])) {
+      expect(att?.view).toBeUndefined();
+    }
+    expect(opaqueDesc?.depthStencilAttachment?.view).toBeUndefined();
+    for (const att of Array.from(waterDesc?.colorAttachments ?? [])) {
+      expect(att?.view).toBeUndefined();
+    }
+    expect(waterDesc?.depthStencilAttachment?.view).toBeUndefined();
+
+    // 2. Throwing inside a waterSurface participant still ends pass and clears waterSurface views.
+    const throwingWater: FrameHookPass = {
+      name: 'throwing-water',
+      order: PASS_ORDER.water,
+      prepassKind: 'waterSurface',
+      init: async () => {},
+      setRing: () => {},
+      encode: () => {},
+      prepass: () => {
+        throw new Error('simulated water prepass error');
+      },
+      destroy: () => {},
+    };
+    expect(() => prepass.encode(makeTrackedCtx([prepass, terrain, throwingWater]))).toThrow(
+      /simulated water prepass error/,
+    );
+    expect(ends).toBe(4);
+    for (const att of Array.from(waterDesc?.colorAttachments ?? [])) {
+      expect(att?.view).toBeUndefined();
+    }
+    expect(waterDesc?.depthStencilAttachment?.view).toBeUndefined();
+
+    // 3. Throwing inside an opaque participant still ends pass and clears opaque views.
+    const throwingOpaque: FrameHookPass = {
+      name: 'throwing-opaque',
+      order: PASS_ORDER.terrain,
+      init: async () => {},
+      setRing: () => {},
+      encode: () => {},
+      prepass: () => {
+        throw new Error('simulated opaque prepass error');
+      },
+      destroy: () => {},
+    };
+    expect(() => prepass.encode(makeTrackedCtx([prepass, throwingOpaque]))).toThrow(
+      /simulated opaque prepass error/,
+    );
+    expect(ends).toBe(5);
+    for (const att of Array.from(opaqueDesc?.colorAttachments ?? [])) {
+      expect(att?.view).toBeUndefined();
+    }
+    expect(opaqueDesc?.depthStencilAttachment?.view).toBeUndefined();
+  });
 });
