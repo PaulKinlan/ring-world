@@ -9,7 +9,13 @@ import {
 } from '../sky/geometry.ts';
 import { type SkyPresetId, skyPresetById } from '../sky/presets.ts';
 import {
+  ATMOS_LUT_HEIGHT,
   ATMOS_LUT_MAX_M,
+  ATMOS_LUT_U_BIAS,
+  ATMOS_LUT_U_SCALE,
+  ATMOS_LUT_V_BIAS,
+  ATMOS_LUT_V_SCALE,
+  ATMOS_LUT_WIDTH,
   airmassToLutU,
   buildAtmosLutsCpu,
   computeAtmosSunCos,
@@ -576,6 +582,20 @@ describe('render-atmosphere LUT transmittance & sky-pass match (< 1%)', () => {
     expect(texelCenterUv(Number.NaN, 256)).toBeCloseTo(0.5 / 256, 8);
     expect(texelCenterUv(0.5, 0)).toBe(0.5);
     expect(texelCenterUv(0.5, Number.NaN)).toBe(0.5);
+
+    for (const m of [0, 0.25, 1, 4, ATMOS_LUT_MAX_M]) {
+      const u = airmassToLutU(m);
+      expect(u * ATMOS_LUT_U_SCALE + ATMOS_LUT_U_BIAS).toBeCloseTo(
+        texelCenterUv(u, ATMOS_LUT_WIDTH),
+        6,
+      );
+    }
+    for (const sunCos of [-1, -0.5, 0, 0.5, 1]) {
+      expect(sunCos * ATMOS_LUT_V_SCALE + ATMOS_LUT_V_BIAS).toBeCloseTo(
+        texelCenterUv(sunCosToLutV(sunCos), ATMOS_LUT_HEIGHT),
+        6,
+      );
+    }
   });
 
   it('guards non-finite inputs and huge vector overflow in warmth, sunCos, LUT sampling, and airmass paths (#995)', () => {

@@ -325,7 +325,11 @@ export class AtmospherePass implements RenderPass {
             visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
             buffer: { type: 'uniform' },
           },
-          { binding: 1, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+          {
+            binding: 1,
+            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            buffer: { type: 'uniform' },
+          },
           {
             binding: 2,
             visibility: GPUShaderStage.FRAGMENT,
@@ -802,7 +806,7 @@ export class AtmospherePass implements RenderPass {
     d[2] = rc;
     d[3] = cAir;
     d[4] = u0Norm;
-    d[5] = u0OverR;
+    d[5] = 1 / airThicknessM;
     d[6] = airOverR;
     d[7] = verticalTau;
     d[8] = airThicknessM;

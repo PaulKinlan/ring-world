@@ -2,6 +2,7 @@
 import { emptyViewState, type FrameContext, type RingSpec } from '@arcward/core';
 import { presets, ringSpecFromSeed } from '@arcward/ringspec';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ringAirThicknessM } from '../sky/geometry.ts';
 import { ATMOS_SHADER_WGSL, AtmospherePass, PRECOMPILED_ATMOS_KEYS } from './pass.ts';
 
 describe('AtmospherePass non-finite guards and render-pass cleanup (#995)', () => {
@@ -132,6 +133,8 @@ describe('AtmospherePass non-finite guards and render-pass cleanup (#995)', () =
         expect(Number.isFinite(buf[i] ?? Number.NaN), `uniform[${i}]`).toBe(true);
       }
     }
+    const atmosUniforms = writtenBuffers.find((buf) => buf.length === 48);
+    expect(atmosUniforms?.[5]).toBeCloseTo(1 / ringAirThicknessM(baseRing), 6);
 
     // Degenerate ring dimensions (radiusM <= 0 / widthM <= 0) must bail cleanly without writing Infinity/NaN.
     writtenBuffers.length = 0;
@@ -335,6 +338,8 @@ describe('AtmospherePass non-finite guards and render-pass cleanup (#995)', () =
     expect(ATMOS_SHADER_WGSL).toContain('1.0 / max(airThicknessM, 1e-6)');
     expect(ATMOS_SHADER_WGSL).toContain('wallDist / max(absDy, 1e-12)');
     expect(ATMOS_SHADER_WGSL).toContain('atan2(phiY, select(1.0, phiX, phiValid))');
+    expect(ATMOS_SHADER_WGSL).toContain('atmosFastLutUv(');
+    expect(ATMOS_SHADER_WGSL).toContain('@location(0) raySun: vec4<f32>');
 
     pass.destroy();
   });

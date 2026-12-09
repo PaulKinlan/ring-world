@@ -43,15 +43,31 @@ fn fs(@builtin(position) pos: vec4<f32>) -> LutOut {
   let verticalTau = max(lutParams.atmos.x, 0.0);
   let tintRGB = lutParams.atmos.yzw;
   let starCol = lutParams.star.xyz;
-  let tau = m * verticalTau;
+  let tau = max(m * verticalTau, 0.0);
+  var T: f32 = 1.0;
+  var dayLit = vec3<f32>(0.0);
+  var warmShift = vec3<f32>(0.0);
+  if (tau > 0.0) {
+    // Shared evaluation across day/warm/night reduces exp() calls per LUT texel from 9 -> 4.
+    T = exp(-tau);
+    let scatter = 1.0 - T;
+    let zen = tintRGB * vec3<f32>(0.78, 0.86, 0.94);
+    let hor = mix(vec3<f32>(0.72, 0.82, 0.96), tintRGB, 0.25);
+    let dayCol = mix(zen, hor, 1.0 - exp(-tau * 1.15));
 
-  let dayRes = skyNearAtmosphere(tau, tintRGB, starCol, 1.0, 0.0, sunCos);
-  let warmRes = skyNearAtmosphere(tau, tintRGB, starCol, 1.0, 1.0, sunCos);
-  let nightRes = skyNearAtmosphere(tau, tintRGB, starCol, 0.0, 0.0, sunCos);
+    let rayleigh = 0.78 + 0.22 * sunCos * sunCos;
+    var mie: f32 = 0.0;
+    if (sunCos > 0.0) {
+      let sc2 = sunCos * sunCos;
+      mie = 0.16 * (sc2 * sc2 * sc2) * (1.0 - exp(-tau * 1.4));
+    }
+    let scale = 1.45 * (rayleigh + mie) * scatter;
+    dayLit = dayCol * starCol * scale;
 
-  let T = dayRes.transmittance;
-  let dayLit = dayRes.inScatter - nightRes.inScatter;
-  let warmShift = warmRes.inScatter - dayRes.inScatter;
+    let sunForward = 0.55 + 0.45 * max(sunCos, 0.0);
+    let wAmt = (1.0 - exp(-tau * 0.75)) * 0.82 * sunForward;
+    warmShift = (vec3<f32>(1.05, 0.46, 0.20) - dayCol) * wAmt * starCol * scale;
+  }
 
   var out: LutOut;
   out.transmittance = vec4<f32>(T, T, T, 1.0);
