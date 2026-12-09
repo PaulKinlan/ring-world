@@ -2,6 +2,7 @@
 // Delegates untouched segments directly to `raycastGround` and sphere-traces across edited
 // 16^3 chunk intervals with bisection refinement.
 import { deltaPosS, floorMod, normalisePos, type RingPos, TILE_BASE_M } from '@arcward/core';
+import { dhypot } from '@arcward/detmath';
 import type { RingContext } from '../context/ring-context.ts';
 import type { RaycastHit } from '../terrain/raycast.ts';
 import { sampleDensityAt, sampleVolumeInto } from './field.ts';
@@ -118,6 +119,7 @@ function raycastGroundSegmentFast(
   const horiz = Math.sqrt(ds * ds + du * du);
 
   const c0 = groundClearanceAtT(ctx, start, ds, du, dh, 0);
+  if (!Number.isFinite(c0)) return makeGroundMiss(ctx, start);
   if (c0 <= 0) {
     return {
       hit: true,
@@ -131,7 +133,7 @@ function raycastGroundSegmentFast(
   if (start.h > ctx.maxPossibleHeightM) {
     if (dh >= 0) return makeGroundMiss(ctx, start);
     t = (ctx.maxPossibleHeightM - start.h) / dh;
-    if (t > maxDistM) return makeGroundMiss(ctx, start);
+    if (!Number.isFinite(t) || t > maxDistM) return makeGroundMiss(ctx, start);
   }
 
   if (dh > GROUND_LIPSCHITZ_SLOPE * horiz) return makeGroundMiss(ctx, start);
@@ -141,6 +143,7 @@ function raycastGroundSegmentFast(
 
   let tPrev = t;
   let cPrev = t === 0 ? c0 : groundClearanceAtT(ctx, start, ds, du, dh, t);
+  if (!Number.isFinite(cPrev)) return makeGroundMiss(ctx, start);
   let directHitT: number | null = null;
   if (cPrev <= 0) {
     tPrev = 0;
@@ -224,6 +227,7 @@ function slabRange(
   const inv = 1 / dir;
   let t0 = (minB - origin) * inv;
   let t1 = (maxB - origin) * inv;
+  if (!Number.isFinite(t0) || !Number.isFinite(t1)) return null;
   if (t0 > t1) {
     const tmp = t0;
     t0 = t1;
@@ -293,6 +297,14 @@ export function raycastVolume(
   maxDistM: number,
 ): RaycastHit {
   if (
+    !ctx?.spec ||
+    !store ||
+    !start ||
+    !dir ||
+    !Number.isFinite(ctx.spec.circumferenceM) ||
+    ctx.spec.circumferenceM <= 0 ||
+    !Number.isFinite(ctx.tilesAround0) ||
+    ctx.tilesAround0 <= 0 ||
     !Number.isFinite(start.ts0) ||
     !Number.isFinite(start.s) ||
     !Number.isFinite(start.u) ||
@@ -301,12 +313,28 @@ export function raycastVolume(
     return makeMiss({ ts0: 0, s: 0, u: 0, h: 0 });
   }
   const nStart = normalisePos(start, ctx.spec.circumferenceM);
+  if (
+    !Number.isFinite(nStart.ts0) ||
+    !Number.isFinite(nStart.s) ||
+    !Number.isFinite(nStart.u) ||
+    !Number.isFinite(nStart.h)
+  ) {
+    return makeMiss({ ts0: 0, s: 0, u: 0, h: 0 });
+  }
   if (!Number.isFinite(maxDistM) || maxDistM <= 0) return makeMiss(nStart);
-  const len = Math.sqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
+  const dx = dir[0];
+  const dy = dir[1];
+  const dz = dir[2];
+  if (!Number.isFinite(dx) || !Number.isFinite(dy) || !Number.isFinite(dz)) {
+    return makeMiss(nStart);
+  }
+  const maxAbsDir = Math.max(Math.abs(dx), Math.abs(dy), Math.abs(dz));
+  const len =
+    maxAbsDir > 1e100 ? dhypot(dx, dhypot(dy, dz)) : Math.sqrt(dx * dx + dy * dy + dz * dz);
   if (!Number.isFinite(len) || len <= 1e-12) return makeMiss(nStart);
-  const ds = dir[0] / len;
-  const du = dir[1] / len;
-  const dh = dir[2] / len;
+  const ds = dx / len;
+  const du = dy / len;
+  const dh = dz / len;
 
   if (store.editedChunkCount === 0) {
     return raycastGroundSegmentFast(ctx, nStart, ds, du, dh, maxDistM);
@@ -346,6 +374,10 @@ export function raycastVolume(
       posScratch.u,
       posScratch.h,
     );
+    if (!Number.isFinite(dPrev)) {
+      cursor = ivEnd;
+      continue;
+    }
     if (dPrev >= 0) {
       const hitPos: RingPos = {
         ts0: posScratch.ts0,
@@ -364,6 +396,7 @@ export function raycastVolume(
       const airDist = -dPrev;
       const dt = Math.max(MIN_MARCH_STEP_M, Math.min(MAX_EDIT_MARCH_STEP_M, airDist * 0.45));
       const tNext = Math.min(ivEnd, t + dt);
+      if (tNext <= t) break;
       posAtInto(nStart, ds, du, dh, tNext, tilesAround, posScratch);
       const dNext = sampleDensityAt(
         ctx,
@@ -373,6 +406,7 @@ export function raycastVolume(
         posScratch.u,
         posScratch.h,
       );
+      if (!Number.isFinite(dNext)) break;
       if (dNext >= -HIT_EPS_M) {
         tPrev = t;
         t = tNext;

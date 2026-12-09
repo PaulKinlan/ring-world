@@ -465,4 +465,35 @@ describe('volume WASM kernels (#1513)', () => {
     expect(colWasm.normalisedMs).toBeLessThan(40);
     expect(untWasm.normalisedMs).toBeLessThan(150);
   });
+
+  it('guards negative/fractional dims, NaN octaveEnd, nullish ctx/out, and ringKey aliasing in WASM bridges', () => {
+    const ctx = ringContext(ringSpecFromName('wasm-guard', presets.bishop).spec);
+    const out = new Float64Array(64);
+
+    // Negative ns*nu > 0 and fractional/non-finite args must return false before touching WASM.
+    expect(fillBaseGridRectWasm(ctx, 0, 0, 0, -2, -2, 1, out)).toBe(false);
+    expect(fillBaseGridRectWasm(ctx, 0, 0, 0, 1.5, 2, 1, out)).toBe(false);
+    expect(fillBaseGridRectWasm(ctx, Number.NaN, 0, 0, 2, 2, 1, out)).toBe(false);
+    expect(fillBaseGridRectWasm(ctx, 0, 0, 0, 2, 2, Number.POSITIVE_INFINITY, out)).toBe(false);
+    expect(fillBaseGridRectWasm(ctx, 0, 0, 0, 2, 2, 1, null as unknown as Float64Array)).toBe(
+      false,
+    );
+    expect(fillBaseGridRectWasm(null as never, 0, 0, 0, 2, 2, 1, out)).toBe(false);
+
+    // Non-integer or NaN octaveEnd and nullish ctx return null cleanly.
+    expect(evalBaseHeightWasm(ctx, 0, 8, 0, Number.NaN)).toBeNull();
+    expect(evalBaseHeightWasm(ctx, 0, 8, 0, 1.5)).toBeNull();
+    expect(evalBaseHeightWasm(null as never, 0, 8, 0)).toBeNull();
+    expect(evalBaseFoundationWasm(null as never, 0, 8, 0, 10)).toBeNull();
+
+    // Two distinct RingContext instances aliasing the same ringKey must not share stale WASM tables.
+    const other = ringContext(ringSpecFromName('wasm-guard-other', presets.small).spec);
+    const aliased = { ...other, ringKey: ctx.ringKey };
+    const hA = evalBaseHeightWasm(ctx, 0, 8, 0, TERRAIN_OCTAVES);
+    const hAliased = evalBaseHeightWasm(aliased, 0, 8, 0, TERRAIN_OCTAVES);
+    const hAliasedTs = evalBaseHeightNormalised(aliased, 0, 8, 0, TERRAIN_OCTAVES);
+    expect(hA).not.toBeNull();
+    expect(hAliased).not.toBeNull();
+    expect(Object.is(hAliased, hAliasedTs)).toBe(true);
+  });
 });
