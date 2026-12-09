@@ -94,8 +94,47 @@ function assertPositiveFinite(caller: string, label: string, value: number): voi
   }
 }
 
+function assertValidInlandWater(caller: string, w: OverviewInlandWater): void {
+  if (!w || typeof w !== 'object') {
+    throw new RangeError(`${caller}: inland-water accumulator must be an object`);
+  }
+  assertPositiveFinite(caller, 'texelS', w.texelS);
+  assertPositiveFinite(caller, 'texelU', w.texelU);
+  if (
+    !Number.isSafeInteger(w.width) ||
+    w.width < 1 ||
+    !Number.isSafeInteger(w.height) ||
+    w.height < 1
+  ) {
+    throw new RangeError(`${caller}: invalid overview dimensions (${w.width}x${w.height})`);
+  }
+  const n = w.width * w.height;
+  if (
+    !Number.isSafeInteger(n) ||
+    !(w.coverM2 instanceof Float32Array) ||
+    !(w.levelM instanceof Float32Array) ||
+    !(w.stamped instanceof Uint8Array) ||
+    w.coverM2.length < n ||
+    w.levelM.length < n ||
+    w.stamped.length < n ||
+    !(w.added instanceof Set)
+  ) {
+    throw new RangeError(`${caller}: inland-water buffers do not match ${w.width}x${w.height}`);
+  }
+}
+
+function startColumnForSM(sM: number, circumferenceM: number, periodS: number): number {
+  const frac = floorMod(sM / circumferenceM, 1);
+  const col = Math.floor(frac * periodS);
+  if (!Number.isFinite(col) || col < 0) return 0;
+  return col >= periodS ? periodS - 1 : col;
+}
+
 /** Total province count around `spec` without building a `RingContext` or ID array. */
 export function overviewProvinceCount(spec: Pick<RingSpec, 'circumferenceM' | 'widthM'>): number {
+  if (!spec || typeof spec !== 'object') {
+    throw new RangeError('overviewProvinceCount: spec must be an object');
+  }
   assertPositiveFinite('overviewProvinceCount', 'circumferenceM', spec.circumferenceM);
   assertPositiveFinite('overviewProvinceCount', 'widthM', spec.widthM);
   return provincePeriodSOf(spec) * PROVINCE_ROW_COUNT;
@@ -106,13 +145,16 @@ export function overviewStartColumn(
   spec: Pick<RingSpec, 'circumferenceM' | 'widthM'>,
   sM: number,
 ): number {
+  if (!spec || typeof spec !== 'object') {
+    throw new RangeError('overviewStartColumn: spec must be an object');
+  }
   assertPositiveFinite('overviewStartColumn', 'circumferenceM', spec.circumferenceM);
   assertPositiveFinite('overviewStartColumn', 'widthM', spec.widthM);
   if (!Number.isFinite(sM)) {
     throw new RangeError(`overviewStartColumn: sM (${sM}) must be finite`);
   }
   const periodS = provincePeriodSOf(spec);
-  return Math.floor(floorMod(sM / spec.circumferenceM, 1) * periodS);
+  return startColumnForSM(sM, spec.circumferenceM, periodS);
 }
 
 /**
@@ -124,6 +166,11 @@ export function overviewProvinceAt(
   startCol: number,
   index: number,
 ): number {
+  if (!spec || typeof spec !== 'object') {
+    throw new RangeError('overviewProvinceAt: spec must be an object');
+  }
+  assertPositiveFinite('overviewProvinceAt', 'circumferenceM', spec.circumferenceM);
+  assertPositiveFinite('overviewProvinceAt', 'widthM', spec.widthM);
   const periodS = provincePeriodSOf(spec);
   const total = periodS * PROVINCE_ROW_COUNT;
   if (!Number.isSafeInteger(startCol)) {
@@ -140,11 +187,20 @@ export function overviewProvinceAt(
  * arch fills in from where the player stands.
  */
 export function overviewProvinceOrder(ctx: RingContext, sM: number): number[] {
+  if (!ctx?.spec || typeof ctx.spec !== 'object') {
+    throw new RangeError('overviewProvinceOrder: ctx must be a valid RingContext');
+  }
+  assertPositiveFinite('overviewProvinceOrder', 'circumferenceM', ctx.spec.circumferenceM);
+  if (!Number.isSafeInteger(ctx.provincePeriodS) || ctx.provincePeriodS < 1) {
+    throw new RangeError(
+      `overviewProvinceOrder: provincePeriodS (${ctx.provincePeriodS}) must be a positive safe integer`,
+    );
+  }
   if (!Number.isFinite(sM)) {
     throw new RangeError(`overviewProvinceOrder: sM (${sM}) must be finite`);
   }
   const periodS = ctx.provincePeriodS;
-  const startCol = Math.floor(floorMod(sM / ctx.spec.circumferenceM, 1) * periodS);
+  const startCol = startColumnForSM(sM, ctx.spec.circumferenceM, periodS);
   const total = periodS * PROVINCE_ROW_COUNT;
   const out = new Array<number>(total);
   for (let i = 0; i < total; i++) {
@@ -309,9 +365,14 @@ export function addNetworkToOverview(
   w: OverviewInlandWater,
   net: WaterNetwork,
 ): [number, number] | null {
+  if (!ctx?.spec || typeof ctx.spec !== 'object') {
+    throw new RangeError('addNetworkToOverview: ctx must be a valid RingContext');
+  }
+  if (!net || typeof net !== 'object') {
+    throw new RangeError('addNetworkToOverview: net must be an object');
+  }
   assertPositiveFinite('addNetworkToOverview', 'widthM', ctx.spec.widthM);
-  assertPositiveFinite('addNetworkToOverview', 'texelS', w.texelS);
-  assertPositiveFinite('addNetworkToOverview', 'texelU', w.texelU);
+  assertValidInlandWater('addNetworkToOverview', w);
   const maxCellM = w.texelS * w.width;
   const cellM = net.cellM;
   const cellA = cellM * cellM;
@@ -333,6 +394,10 @@ export function addNetworkToOverview(
   const cellCount = net.nx * net.ny;
   if (
     !Number.isSafeInteger(cellCount) ||
+    !net.flags ||
+    !net.levelM ||
+    !net.widthM ||
+    !net.lakeIndex ||
     net.flags.length < cellCount ||
     net.levelM.length < cellCount ||
     net.widthM.length < cellCount ||
@@ -364,7 +429,7 @@ export function addNetworkToOverview(
       if ((f & CELL_IN) === 0 || (f & CELL_SEA) !== 0) continue;
       let areaM2 = 0;
       if ((f & CELL_LAKE) !== 0) {
-        const lake = net.lakes[net.lakeIndex[idx] as number];
+        const lake = net.lakes?.[net.lakeIndex[idx] as number];
         if (!lake || (lake.flags & LAKE_EPHEMERAL) !== 0) continue;
         areaM2 = cellA;
       } else if ((f & CELL_RIVER) !== 0 && (f & CELL_EPHEMERAL) === 0) {
@@ -413,9 +478,11 @@ export function addPackedNetworkToOverview(
   w: OverviewInlandWater,
   buf: ArrayBuffer,
 ): [number, number] | null {
+  if (!spec || typeof spec !== 'object') {
+    throw new RangeError('addPackedNetworkToOverview: spec must be an object');
+  }
   assertPositiveFinite('addPackedNetworkToOverview', 'widthM', spec.widthM);
-  assertPositiveFinite('addPackedNetworkToOverview', 'texelS', w.texelS);
-  assertPositiveFinite('addPackedNetworkToOverview', 'texelU', w.texelU);
+  assertValidInlandWater('addPackedNetworkToOverview', w);
   if (!(buf instanceof ArrayBuffer) || buf.byteLength < PACKED_NETWORK_HEADER_BYTES) {
     throw new RangeError('water network: buffer too short');
   }
@@ -438,7 +505,8 @@ export function addPackedNetworkToOverview(
   const L = packedNetworkLayout(n);
   const lakeAt = L.end + nc * PACKED_CROSSING_BYTES;
   const featAt = lakeAt + nl * PACKED_LAKE_BYTES + polyFloats * 4;
-  if (buf.byteLength !== featAt + nf * PACKED_FEATURE_BYTES) {
+  const expectedBytes = featAt + nf * PACKED_FEATURE_BYTES;
+  if (!Number.isSafeInteger(expectedBytes) || buf.byteLength !== expectedBytes) {
     throw new RangeError('water network: byte length does not match its header');
   }
   const originS = v.getFloat64(8, true);
@@ -554,6 +622,36 @@ export function applyInlandWater(
   band: OverviewData,
   dirtyRows?: readonly [number, number],
 ): boolean {
+  if (
+    !w ||
+    !band ||
+    typeof w !== 'object' ||
+    typeof band !== 'object' ||
+    !Array.isArray(band.rows) ||
+    band.rows.length < 2 ||
+    !(band.albedo instanceof Uint8Array) ||
+    !(band.heights instanceof Float32Array) ||
+    !(w.coverM2 instanceof Float32Array) ||
+    !(w.levelM instanceof Float32Array) ||
+    !(w.stamped instanceof Uint8Array) ||
+    !Array.isArray(w.rgb) ||
+    w.rgb.length < 3 ||
+    !Number.isSafeInteger(w.width) ||
+    w.width < 1 ||
+    !Number.isSafeInteger(w.height) ||
+    w.height < 1
+  ) {
+    return false;
+  }
+  const totalTexels = w.width * w.height;
+  if (
+    !Number.isSafeInteger(totalTexels) ||
+    w.coverM2.length < totalTexels ||
+    w.levelM.length < totalTexels ||
+    w.stamped.length < totalTexels
+  ) {
+    return false;
+  }
   if (band.ringKey !== w.ringKey || band.width !== w.width || band.height !== w.height) {
     return false;
   }
@@ -568,12 +666,17 @@ export function applyInlandWater(
     return false;
   }
   const bandTexels = (r1 - r0) * w.width;
-  if (band.albedo.length < bandTexels * 4 || band.heights.length < bandTexels) {
+  if (
+    !Number.isSafeInteger(bandTexels * 4) ||
+    band.albedo.length < bandTexels * 4 ||
+    band.heights.length < bandTexels
+  ) {
     return false;
   }
   let yStart = r0;
   let yEnd = r1;
-  if (dirtyRows) {
+  if (dirtyRows !== undefined) {
+    if (!Array.isArray(dirtyRows) || dirtyRows.length < 2) return false;
     const [d0, d1] = dirtyRows;
     if (!Number.isFinite(d0) || !Number.isFinite(d1)) return false;
     yStart = Math.max(r0, Math.floor(d0));
@@ -581,6 +684,7 @@ export function applyInlandWater(
   }
   if (yEnd <= yStart) return false;
   const need = OVERVIEW_WATER_COVER * w.texelS * w.texelU;
+  if (!Number.isFinite(need) || need <= 0) return false;
   const wasmChanged = applyInlandWaterBandWasm(w, band, r0, yStart, yEnd, need);
   if (wasmChanged !== undefined) {
     return wasmChanged;
@@ -589,14 +693,15 @@ export function applyInlandWater(
   for (let y = yStart; y < yEnd; y++) {
     for (let x = 0; x < w.width; x++) {
       const t = y * w.width + x;
-      if ((w.coverM2[t] as number) < need) continue;
+      const cover = w.coverM2[t] as number;
+      if (!(cover >= need)) continue;
       const o = ((y - r0) * w.width + x) * 4;
       // Sea from the coarse map stays as it is; texels stamped before may still be lowered.
       if (band.albedo[o + 3] === 255 && w.stamped[t] === 0) continue;
       if (band.albedo[o + 3] !== 255) {
-        band.albedo[o] = w.rgb[0];
-        band.albedo[o + 1] = w.rgb[1];
-        band.albedo[o + 2] = w.rgb[2];
+        band.albedo[o] = w.rgb[0] as number;
+        band.albedo[o + 1] = w.rgb[1] as number;
+        band.albedo[o + 2] = w.rgb[2] as number;
         band.albedo[o + 3] = 255;
         w.stamped[t] = 1;
         changed = true;

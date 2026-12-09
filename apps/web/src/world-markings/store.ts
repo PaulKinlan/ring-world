@@ -67,10 +67,11 @@ export interface WorldMarkingStoreOptions {
 
 /** Deterministic, filesystem-safe hex filename hash for any `RingKey` (zero path traversal). */
 export function markingFileNameForRingKey(ringKey: RingKey): string {
+  const key = typeof ringKey === 'string' ? ringKey : '';
   let h1 = 0x811c9dc5;
   let h2 = 0x9e3779b9;
-  for (let i = 0; i < ringKey.length; i++) {
-    const ch = ringKey.charCodeAt(i);
+  for (let i = 0; i < key.length; i++) {
+    const ch = key.charCodeAt(i);
     h1 = Math.imul(h1 ^ ch, 0x01000193) >>> 0;
     h2 = Math.imul(h2 ^ (ch + i), 0x85ebca6b) >>> 0;
   }
@@ -376,6 +377,7 @@ export function createWorldMarkingStore(opts: WorldMarkingStoreOptions = {}): Wo
     ): Promise<WorldMarkingSnapshot | null> {
       if (
         disposed ||
+        typeof ringKey !== 'string' ||
         ringKey.length === 0 ||
         !Number.isFinite(circumferenceM) ||
         circumferenceM <= 0
@@ -460,7 +462,14 @@ export function createWorldMarkingStore(opts: WorldMarkingStoreOptions = {}): Wo
     },
 
     save(snapshot: WorldMarkingSnapshot): void {
-      if (disposed || typeof snapshot.ringKey !== 'string' || snapshot.ringKey.length === 0) {
+      if (
+        disposed ||
+        !snapshot ||
+        typeof snapshot !== 'object' ||
+        Array.isArray(snapshot) ||
+        typeof snapshot.ringKey !== 'string' ||
+        snapshot.ringKey.length === 0
+      ) {
         return;
       }
       pending.set(snapshot.ringKey, snapshot);

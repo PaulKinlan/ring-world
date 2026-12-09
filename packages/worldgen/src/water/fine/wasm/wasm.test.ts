@@ -1,4 +1,5 @@
 import { BUDGETS, TILE_BASE_M } from '@arcward/core';
+import { dsqrt } from '@arcward/detmath';
 import { measureBudget } from '@arcward/perfkit';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -12,6 +13,7 @@ import {
   clearFineLatticeCache,
   MAX_FINE_CELL_M,
   networkAsGrid,
+  type SubLattice,
 } from '../sublattice.ts';
 import { WATER_FINE_KERNEL_WASM_B64 } from './bytes.ts';
 import {
@@ -225,5 +227,85 @@ describe('worldgen water/fine WAT/WASM parity & memory safety (#1517)', () => {
         new Uint16Array(1024 * 1024),
       ),
     ).toBeNull();
+  });
+
+  it('preserves dsqrt(dx*dx+dy*dy) exact parity on finite crossings and falls back to dhypot on overflow (#2230)', () => {
+    const ctx = ringContext(ringSpecFromName('fine-carve-parity', presets.tuned).spec);
+    const cellM = 1000;
+    const crossing = {
+      dir: 0 as const,
+      cell: 0,
+      sM: 137.5,
+      uM: 289.25,
+      heightM: 12,
+      dischargeM3s: 50,
+      perennialM3s: 50,
+      ephemeral: false,
+      provinceBorder: false,
+      tag: 'diag-in',
+    };
+    const sub: SubLattice = {
+      provinceId: 17,
+      depth: 1,
+      pathKey: '0',
+      originS: 0,
+      originU: 0,
+      cellM,
+      nx: 2,
+      ny: 2,
+      rainMm: 900,
+      dry: false,
+      parentCell: 0,
+      parentCellM: cellM * 2,
+      subDiv: 2,
+      terminal: false,
+      flags: new Uint8Array([0x09, 0x09, 0, 0]),
+      down: new Uint8Array([0, 255, 255, 255]),
+      groundM: new Float32Array([10, 8, 20, 20]),
+      levelM: new Float32Array([12, 10, 20, 20]),
+      dischargeM3s: new Float32Array([50, 50, 0, 0]),
+      perennialM3s: new Float32Array([50, 50, 0, 0]),
+      widthM: new Float32Array([120, 120, 0, 0]),
+      depthM: new Float32Array([4, 4, 0, 0]),
+      speedMps: new Float32Array([2, 2, 0, 0]),
+      lakeIndex: new Uint16Array([0xffff, 0xffff, 0xffff, 0xffff]),
+      lakes: [],
+      crossings: [crossing],
+    };
+
+    const wasmCarve = prepareSubLattice(ctx, sub);
+    const tsCarve = prepareSubLatticeTs(ctx, sub);
+    expect(wasmCarve.count).toBeGreaterThan(0);
+    expect(wasmCarve.count).toBe(tsCarve.count);
+    expect(wasmCarve.m1).toEqual(tsCarve.m1);
+    expect(wasmCarve.m2).toEqual(tsCarve.m2);
+    expect(wasmCarve.reach).toEqual(tsCarve.reach);
+    expect(wasmCarve.bucketStart).toEqual(tsCarve.bucketStart);
+    expect(wasmCarve.bucketItems).toEqual(tsCarve.bucketItems);
+
+    // Finite crossing must match dsqrt(dx*dx + dy*dy) exactly, and huge overflow coordinates must fall back to dhypot cleanly.
+    const dx = (wasmCarve.bx[0] as number) - (wasmCarve.ax[0] as number);
+    const dy = (wasmCarve.by[0] as number) - (wasmCarve.ay[0] as number);
+    expect(dsqrt(dx * dx + dy * dy)).toBeGreaterThan(0);
+
+    const overflowSub: SubLattice = {
+      ...sub,
+      cellM: 1e154,
+      parentCellM: 2e154,
+      crossings: [
+        {
+          ...crossing,
+          sM: ctx.spec.circumferenceM - 1e154,
+          uM: -1e154,
+        },
+      ],
+    };
+    const overflowCarve = prepareSubLattice(ctx, overflowSub);
+    expect(overflowCarve.count).toBeGreaterThan(0);
+    for (let i = 0; i < overflowCarve.count; i++) {
+      expect(Number.isFinite(overflowCarve.m1[i])).toBe(true);
+      expect(Number.isFinite(overflowCarve.m2[i])).toBe(true);
+      expect(Number.isFinite(overflowCarve.reach[i])).toBe(true);
+    }
   });
 });

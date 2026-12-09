@@ -1,6 +1,13 @@
 import { type AtlasEntry, featureRefKey } from '@arcward/core';
 import { describe, expect, it, vi } from 'vitest';
-import { formatFeatureKind, safeFeatureRefKey, watchGamepadButton } from './helpers.ts';
+import {
+  atlasEventTarget,
+  formatFeatureKind,
+  isEditableTarget,
+  isExploreEnabled,
+  safeFeatureRefKey,
+  watchGamepadButton,
+} from './helpers.ts';
 import {
   filterByKind,
   formatCount,
@@ -123,5 +130,31 @@ describe('atlas virtual list helpers', () => {
     );
     expect(() => watcher.sync()).not.toThrow();
     watcher.destroy();
+  });
+
+  it('guards null/non-array/Shadow DOM/ARIA inputs across atlas helpers and virtual list', () => {
+    expect(formatFeatureKind(null as unknown as string)).toBe('Feature');
+    expect(formatFeatureKind('   ')).toBe('Feature');
+    expect(safeFeatureRefKey(null as unknown as AtlasEntry['ref'])).toBe('0/0/0');
+    expect(isExploreEnabled(undefined, null as unknown as string[])).toBe(false);
+    expect(sortNewestFirst(null as unknown as AtlasEntry[])).toEqual([]);
+    expect(filterByKind(null as unknown as AtlasEntry[], 'peak')).toEqual([]);
+
+    const shadowInput = { tagName: 'INPUT', type: 'text', isContentEditable: false };
+    const shadowEv = {
+      target: { tagName: 'AW-PANEL' },
+      composedPath: () => [shadowInput],
+    } as unknown as Event;
+    expect(isEditableTarget(atlasEventTarget(shadowEv))).toBe(true);
+    expect(
+      isEditableTarget({
+        tagName: 'DIV',
+        getAttribute: (name: string) => (name === 'role' ? 'textbox' : null),
+      } as unknown as EventTarget),
+    ).toBe(true);
+
+    const noopPad = watchGamepadButton(null as unknown as Window, -1, () => true, vi.fn());
+    expect(() => noopPad.sync()).not.toThrow();
+    expect(() => noopPad.destroy()).not.toThrow();
   });
 });

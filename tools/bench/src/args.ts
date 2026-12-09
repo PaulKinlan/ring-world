@@ -86,16 +86,18 @@ export function parseBenchArgs(
     help: false,
   };
 
+  const list = Array.isArray(argv) ? argv : [];
   let i = 0;
   // pnpm forwards a leading `--` when invoked as `pnpm bench -- --flag`.
-  if (argv[0] === '--') i = 1;
+  if (list[0] === '--') i = 1;
 
   // When `--visual` is present (and not a value to `--chrome-arg`), forward all remaining flags
   // directly to `tools/bench/visual/cli.ts` so visual options like `--hardware`, `--update`,
   // `--shots`, `--threshold`, `--max-diff`, `--settle-ms`, and `--help` work through `pnpm bench`.
   let visualIndex = -1;
-  for (let j = i; j < argv.length; j++) {
-    const tok = argv[j];
+  for (let j = i; j < list.length; j++) {
+    const tok = list[j];
+    if (typeof tok !== 'string') continue;
     if (tok === '--chrome-arg') {
       j++;
       continue;
@@ -107,9 +109,9 @@ export function parseBenchArgs(
   }
   if (visualIndex >= 0) {
     args.visual = true;
-    for (let j = i; j < argv.length; j++) {
-      const tok = argv[j] as string;
-      if (tok === '--' || tok === '--visual') continue;
+    for (let j = i; j < list.length; j++) {
+      const tok = list[j];
+      if (typeof tok !== 'string' || tok === '--' || tok === '--visual') continue;
       if (tok === '--gpu-check') {
         throw new Error('--visual cannot be combined with --gpu-check');
       }
@@ -122,16 +124,16 @@ export function parseBenchArgs(
   }
 
   const takeValue = (flag: string, allowDash = false): string => {
-    const v = argv[++i];
-    if (v === undefined || (!allowDash && v.startsWith('-'))) {
+    const v = list[++i];
+    if (typeof v !== 'string' || (!allowDash && v.startsWith('-'))) {
       throw new Error(`${flag} requires a value`);
     }
     return v;
   };
 
-  for (; i < argv.length; i++) {
-    const tok = argv[i] as string;
-    if (tok === '--') continue;
+  for (; i < list.length; i++) {
+    const tok = list[i];
+    if (typeof tok !== 'string' || tok === '--') continue;
     switch (tok) {
       case '-h':
       case '--help':

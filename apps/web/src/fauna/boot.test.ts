@@ -1,9 +1,11 @@
+import type { FaunaCueEvent } from '@arcward/audio';
 import type { RenderPass, WorkerScope } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { ringSpecFromName } from '@arcward/ringspec';
 import { FAUNA_GUIDE_ACTION_EVENT, FAUNA_GUIDE_EVENT, type FaunaGuideDetail } from '@arcward/ui';
 import { describe, expect, it } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
+import { AUDIO_A11Y_CHANGE_EVENT, AUDIO_CAPTIONS_CUE_EVENT } from '../audio/a11y-bridge.ts';
 import { attachFaunaExperience, FAUNA_STATE_EVENT } from './boot.ts';
 import { shouldIgnoreFaunaGuideHotkey } from './guide.ts';
 import {
@@ -163,6 +165,92 @@ describe('fauna/boot & render-bridge (#1356)', () => {
     ctrl.stop();
   });
 
+  it('syncs ?flags=a11y-settings ambienceGain/monoAudio and forwards fauna cues onto WCAG Audio Captions HUD (#1824)', () => {
+    const { app } = makeFakeApp('amber-arc');
+    const docListeners = new Map<string, Set<(ev: Event) => void>>();
+    const docEvents: CustomEvent[] = [];
+    const doc = {
+      addEventListener(type: string, fn: (ev: Event) => void) {
+        let set = docListeners.get(type);
+        if (!set) {
+          set = new Set();
+          docListeners.set(type, set);
+        }
+        set.add(fn);
+      },
+      removeEventListener(type: string, fn: (ev: Event) => void) {
+        docListeners.get(type)?.delete(fn);
+      },
+      dispatchEvent(ev: CustomEvent) {
+        docEvents.push(ev);
+        for (const fn of [...(docListeners.get(ev.type) ?? [])]) fn(ev);
+        return true;
+      },
+    } as unknown as Document;
+
+    const updates: Record<string, unknown>[] = [];
+    let emitFaunaCue: ((cue: FaunaCueEvent) => void) | undefined;
+
+    const ctrl = attachFaunaExperience(app, {
+      doc,
+      intervalMs: 60_000,
+      createAudioController: (opts) => {
+        emitFaunaCue = opts.onCue;
+        const zeroFrame = {
+          activeVoices: 0,
+          birdMix: 0,
+          insectMix: 0,
+          gliderMix: 0,
+          herdMix: 0,
+          envScale: 1,
+        };
+        return {
+          ready: Promise.resolve(),
+          disposed: false,
+          unlocked: false,
+          underruns: null,
+          unlock: () => {},
+          update: (patch) => {
+            updates.push({ ...patch });
+            return zeroFrame;
+          },
+          updateWorldState: (input) => {
+            updates.push({ faunaGain: input.faunaGain, mono: input.mono });
+            return zeroFrame;
+          },
+          triggerCall: () => {},
+          setVolume: () => {},
+          stats: async () => null,
+          dispose: () => {},
+        };
+      },
+    });
+
+    doc.dispatchEvent(
+      new CustomEvent(AUDIO_A11Y_CHANGE_EVENT, {
+        detail: { monoAudio: true, ambienceGain: 0.45, effectsGain: 1, uiGain: 1 },
+      }),
+    );
+    expect(updates.at(-1)).toMatchObject({ faunaGain: 0.45, mono: true });
+
+    emitFaunaCue?.({
+      kind: 'glider-cry',
+      label: 'Soaring glider call',
+      direction: 'right',
+      pan: 0.6,
+      intensity: 0.8,
+      tsMs: 1234,
+    });
+    expect(docEvents.find((e) => e.type === AUDIO_CAPTIONS_CUE_EVENT)?.detail).toMatchObject({
+      kind: 'fauna-glider-cry',
+      label: 'Soaring glider call',
+      direction: 'right',
+    });
+
+    ctrl.stop();
+    expect(docListeners.get(AUDIO_A11Y_CHANGE_EVENT)?.size ?? 0).toBe(0);
+  });
+
   it('wires Creature Field Guide events and Quiet Observe state cleanly through attachFaunaExperience', () => {
     const { app } = makeFakeApp('verdant-halo');
     const docListeners = new Map<string, Set<EventListener>>();
@@ -217,7 +305,7 @@ describe('fauna/boot & render-bridge (#1356)', () => {
   });
 
   it('clears departing ringKey on swap, fixes stub-doc hotkey, sanitizes intervalMs/packer/radius, and deduplicates bindPort (#2097)', async () => {
-    // 1. Stub Document lacking querySelector must NOT falsely disable Shift+K; .aw-ui[hidden] must suppress it.
+    // 1. Stub Document lacking querySelector must NOT falsely disable Shift+K; .aw-ui.aw-clean suppresses it while .aw-ui[hidden] alone does not.
     const fakeKey = {
       code: 'KeyK',
       shiftKey: true,
@@ -238,6 +326,12 @@ describe('fauna/boot & render-bridge (#1356)', () => {
       shouldIgnoreFaunaGuideHotkey(fakeKey, {
         activeElement: null,
         querySelector: (s: string) => (s === '.aw-ui[hidden]' ? {} : null),
+      } as unknown as Document),
+    ).toBe(false);
+    expect(
+      shouldIgnoreFaunaGuideHotkey(fakeKey, {
+        activeElement: null,
+        querySelector: (s: string) => (s === '.aw-ui.aw-clean' ? {} : null),
       } as unknown as Document),
     ).toBe(true);
 

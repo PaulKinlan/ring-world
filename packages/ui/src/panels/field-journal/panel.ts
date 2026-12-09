@@ -10,6 +10,7 @@ import {
   type FieldJournalPanelDetail,
   type FieldJournalStatus,
   formatJournalDistance,
+  normalizeFieldJournalDetail,
   UI_JOURNAL_GLYPH_LABELS,
   UI_JOURNAL_GLYPHS,
   UI_JOURNAL_KIND_LABELS,
@@ -304,10 +305,15 @@ dialog.aw-journal-dialog::backdrop {
 }
 @media (forced-colors: active) {
   dialog.aw-journal-dialog,
-  .aw-journal-card {
+  .aw-journal-card,
+  .aw-journal-glyph-bar {
     background: Canvas;
     color: CanvasText;
     border: 1px solid ButtonText;
+  }
+  .aw-journal-glyph-fill {
+    background: Highlight;
+    forced-color-adjust: none;
   }
   .aw-ui button.aw-journal-open-btn,
   .aw-ui button.aw-journal-btn,
@@ -322,15 +328,32 @@ dialog.aw-journal-dialog::backdrop {
     color: HighlightText;
     border-color: Highlight;
   }
+  .aw-ui button.aw-journal-open-btn:focus-visible,
+  .aw-ui button.aw-journal-btn:focus-visible,
+  .aw-ui button.aw-journal-chip:focus-visible,
+  .aw-ui button.aw-journal-primary:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
 }
 `;
 
 function ensureStyles(doc: Document): void {
-  if (doc.getElementById(STYLE_ID)) return;
+  if (!doc || typeof doc.getElementById !== 'function' || doc.getElementById(STYLE_ID)) return;
+  const parent = doc.head ?? doc.documentElement;
+  if (!parent) return;
   const style = doc.createElement('style');
   style.id = STYLE_ID;
   style.textContent = CSS;
-  doc.head.append(style);
+  parent.append(style);
+}
+
+function isFocusableElement(value: unknown): value is HTMLElement {
+  return (
+    value !== null &&
+    typeof value === 'object' &&
+    typeof (value as HTMLElement).focus === 'function'
+  );
 }
 
 type FilterMode = 'all' | 'pinned' | UiJournalEntryKind;
@@ -342,7 +365,7 @@ export const panel: Panel = {
 
   mount(ctx: PanelContext): PanelInstance {
     const el = ctx.el;
-    const doc = el.ownerDocument;
+    const doc = el.ownerDocument ?? document;
     el.hidden = true;
     el.setAttribute('aria-label', 'Expedition Field Journal');
 
@@ -386,16 +409,20 @@ export const panel: Panel = {
     }
 
     function openDialog(): void {
-      if (!dialog || dialog.open) return;
+      if (destroyed || !dialog || dialog.open) return;
       const ae = doc.activeElement;
-      returnFocusEl = ae instanceof HTMLElement ? ae : openBtn;
+      returnFocusEl = isFocusableElement(ae) ? ae : openBtn;
       if (ctx.api.exitPointerLock) ctx.api.exitPointerLock();
       else if (doc.pointerLockElement && typeof doc.exitPointerLock === 'function') {
         doc.exitPointerLock();
       }
       ctx.api.releaseGameInput?.();
       if (typeof dialog.showModal === 'function') {
-        dialog.showModal();
+        try {
+          dialog.showModal();
+        } catch {
+          dialog.setAttribute('open', '');
+        }
       } else {
         dialog.setAttribute('open', '');
       }
@@ -403,16 +430,25 @@ export const panel: Panel = {
     }
 
     function closeDialog(): void {
-      if (!dialog?.open) return;
-      if (typeof dialog.close === 'function') {
-        dialog.close();
+      if (!dialog || (!dialog.open && !dialog.hasAttribute?.('open'))) {
+        returnFocusEl = null;
+        return;
+      }
+      if (dialog.open && typeof dialog.close === 'function') {
+        try {
+          dialog.close();
+        } catch {
+          dialog.removeAttribute('open');
+        }
       } else {
         dialog.removeAttribute('open');
       }
-      if (returnFocusEl && doc.contains(returnFocusEl)) {
-        returnFocusEl.focus();
-      } else {
-        openBtn?.focus();
+      if (!destroyed) {
+        if (isFocusableElement(returnFocusEl) && doc.contains(returnFocusEl)) {
+          returnFocusEl.focus();
+        } else if (typeof openBtn?.focus === 'function') {
+          openBtn.focus();
+        }
       }
       returnFocusEl = null;
     }
@@ -521,7 +557,9 @@ export const panel: Panel = {
         const meta = doc.createElement('span');
         meta.className = 'aw-journal-meta';
         const distPart = entry.distanceM > 0 ? ` · ${formatJournalDistance(entry.distanceM)}` : '';
-        meta.textContent = `${entry.addressLabel} · ${Math.round(entry.elevationM)} m${distPart}`;
+        const roundedElev = Number.isFinite(entry.elevationM) ? Math.round(entry.elevationM) : 0;
+        const elevM = roundedElev === 0 ? 0 : roundedElev;
+        meta.textContent = `${entry.addressLabel} · ${elevM} m${distPart}`;
         head.append(badge, meta);
         li.append(head);
 
@@ -598,6 +636,7 @@ export const panel: Panel = {
       kbd.textContent = 'J';
       openBtn.append(lbl, countSpan, kbd);
       openBtn.addEventListener('click', () => {
+        if (destroyed) return;
         if (dialog?.open) closeDialog();
         else openDialog();
       });
@@ -607,7 +646,7 @@ export const panel: Panel = {
       dialog.setAttribute('aria-labelledby', 'aw-journal-heading');
       dialog.addEventListener('cancel', (e) => {
         e.preventDefault();
-        closeDialog();
+        if (!destroyed) closeDialog();
       });
 
       const head = doc.createElement('div');
@@ -678,6 +717,7 @@ export const panel: Panel = {
         b.textContent = UI_JOURNAL_KIND_LABELS[k];
         b.setAttribute('aria-pressed', String(k === selectedLogKind));
         b.addEventListener('click', () => {
+          if (destroyed) return;
           selectedLogKind = k;
           syncComposerControls();
         });
@@ -698,6 +738,7 @@ export const panel: Panel = {
         b.textContent = UI_JOURNAL_TAG_LABELS[t];
         b.setAttribute('aria-pressed', 'false');
         b.addEventListener('click', () => {
+          if (destroyed) return;
           const idx = selectedTags.indexOf(t);
           if (idx >= 0) {
             selectedTags.splice(idx, 1);
@@ -723,6 +764,7 @@ export const panel: Panel = {
         b.textContent = text;
         b.setAttribute('aria-pressed', String(id === 'none'));
         b.addEventListener('click', () => {
+          if (destroyed) return;
           selectedGlyph = id === 'none' ? null : id;
           syncComposerControls();
         });
@@ -743,6 +785,7 @@ export const panel: Panel = {
       pinToggleBtn.textContent = 'Pin Entry';
       pinToggleBtn.setAttribute('aria-pressed', 'false');
       pinToggleBtn.addEventListener('click', () => {
+        if (destroyed) return;
         pinNewEntry = !pinNewEntry;
         syncComposerControls();
       });
@@ -752,6 +795,7 @@ export const panel: Panel = {
       logSubmitBtn.className = 'aw-journal-primary';
       logSubmitBtn.textContent = 'Log Observation';
       logSubmitBtn.addEventListener('click', () => {
+        if (destroyed) return;
         dispatchAction({
           action: 'log-entry',
           kind: selectedLogKind,
@@ -806,6 +850,7 @@ export const panel: Panel = {
         b.textContent = label;
         b.setAttribute('aria-pressed', String(mode === filterMode));
         b.addEventListener('click', () => {
+          if (destroyed) return;
           filterMode = mode;
           renderDialogBody();
         });
@@ -853,9 +898,10 @@ export const panel: Panel = {
     }
 
     const onEvent = (ev: Event): void => {
-      const ce = ev as CustomEvent<FieldJournalPanelDetail>;
-      if (!ce.detail || typeof ce.detail !== 'object') return;
-      applyDetail(ce.detail);
+      if (destroyed || !ev || typeof ev !== 'object') return;
+      const clean = normalizeFieldJournalDetail((ev as CustomEvent<unknown>).detail);
+      if (!clean) return;
+      applyDetail(clean);
     };
 
     doc.addEventListener(FIELD_JOURNAL_EVENT, onEvent);
@@ -866,7 +912,12 @@ export const panel: Panel = {
         // Strictly dormant: zero DOM touches per frame (updates are event-driven only).
       },
       destroy() {
+        if (destroyed) return;
         destroyed = true;
+        built = false;
+        entries = [];
+        summary = null;
+        status = null;
         doc.removeEventListener(FIELD_JOURNAL_EVENT, onEvent);
         closeDialog();
         el.replaceChildren();

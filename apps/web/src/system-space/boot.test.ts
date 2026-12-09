@@ -81,9 +81,16 @@ describe('web-system-space-flag boot controller (Wave M6-A/B)', () => {
       shouldIgnoreSystemSpaceHotkey(keyEv(), {
         activeElement: null,
         documentElement: { classList: { contains: () => false } },
-        querySelector: () => ({}) as Element,
+        querySelector: (s: string) => (s === '.aw-ui.aw-clean' ? ({} as Element) : null),
       } as unknown as Document),
     ).toBe(true);
+    expect(
+      shouldIgnoreSystemSpaceHotkey(keyEv(), {
+        activeElement: null,
+        documentElement: { classList: { contains: () => false } },
+        querySelector: (s: string) => (s === '.aw-ui[hidden]' ? ({} as Element) : null),
+      } as unknown as Document),
+    ).toBe(false);
   });
 
   it('bridges rim-port spin launch, whole-ring reveal, render snapshots, return dock, jump, and budget', async () => {
@@ -560,5 +567,114 @@ describe('web-system-space-flag boot controller (Wave M6-A/B)', () => {
       'fly',
       'walk',
     ]);
+  });
+
+  it('guards stub-doc hotkeys, extreme ts0/timeS overflow, pollMs=0, duplicate bindPort, store arrays & throwing teardown', async () => {
+    const { DiscoveredUniverseStore } = await import('./store.ts');
+    const { spec } = ringSpecFromName('pale-span', { ringClass: 'great' });
+
+    // Stub doc lacking querySelector must NOT ignore Shift+U (previously undefined !== null -> true).
+    expect(
+      shouldIgnoreSystemSpaceHotkey(
+        keyEv(),
+        {} as unknown as Parameters<typeof shouldIgnoreSystemSpaceHotkey>[1],
+      ),
+    ).toBe(false);
+    expect(
+      shouldIgnoreSystemSpaceHotkey(
+        null as unknown as Parameters<typeof shouldIgnoreSystemSpaceHotkey>[0],
+        {} as unknown as Parameters<typeof shouldIgnoreSystemSpaceHotkey>[1],
+      ),
+    ).toBe(true);
+    expect(
+      shouldIgnoreSystemSpaceHotkey(keyEv(), {
+        activeElement: null,
+        documentElement: { classList: { contains: () => false } },
+        querySelector: (sel: string) => (sel.includes('[hidden]') ? ({} as Element) : null),
+      } as unknown as Document),
+    ).toBe(true);
+
+    // Store rejects array entries, guards non-string find, and guards malformed registerRing.
+    const store = new DiscoveredUniverseStore({
+      getItem: () => JSON.stringify([['array-entry'], { id: 'ok-ring', name: 'Ok Ring' }]),
+      setItem: () => {},
+    });
+    expect(store.find(null as unknown as string)).toBeNull();
+    expect(store.find('ok-ring')?.name).toBe('Ok Ring');
+    const fallbackEntry = store.registerRing({ name: '   ' } as unknown as typeof spec);
+    expect(fallbackEntry.id).toBe('unknown-ring');
+
+    // Duplicate bindPort on same MessagePort registers listener only once and guards throwing ringKey.
+    const portListeners: EventListener[] = [];
+    const mockPort = {
+      addEventListener: (_t: string, fn: EventListener) => portListeners.push(fn),
+      removeEventListener: () => {},
+      close: () => {},
+      start: () => {},
+    } as unknown as MessagePort;
+    const scopeListeners: Array<(ev: MessageEvent) => void> = [];
+    const baseOnRing = vi.fn();
+    const hooks = attachSystemSpaceRenderBridge(
+      {
+        addEventListener: (_t: string, fn: (ev: MessageEvent) => void) => scopeListeners.push(fn),
+      } as unknown as Parameters<typeof attachSystemSpaceRenderBridge>[0],
+      { onRing: baseOnRing },
+    );
+    for (const fn of scopeListeners) {
+      fn({ data: { __arcwardSystemSpacePort: true, port: mockPort } } as MessageEvent);
+      fn({ data: { __arcwardSystemSpacePort: true, port: mockPort } } as MessageEvent);
+    }
+    expect(portListeners).toHaveLength(1);
+    expect(() => hooks.onRing?.({} as unknown as typeof spec)).not.toThrow();
+    expect(baseOnRing).toHaveBeenCalledTimes(1);
+
+    // Extreme ts0 + extreme timeS stay finite, pollMs=0 disables interval cleanly, and throwing stop() seams stay isolated.
+    const { doc } = fakeDoc();
+    const renderSnaps: SystemSpaceRenderSnapshot[] = [];
+    let ringListener: ((next: unknown) => void) | null = null;
+    const ctrl = attachSystemSpace(
+      {
+        spec,
+        address: { ring: spec.name, overrides: {}, flags: [SYSTEM_SPACE_FLAG] },
+        flags: [SYSTEM_SPACE_FLAG],
+        readLiveView: () => ({
+          tick: 1,
+          pos: { ts0: 1e308, s: 10, u: 5, h: 10 },
+          look: [0, 0],
+        }),
+        readCurrentView: () => ({
+          pos: { ts0: 1e308, s: 10, u: 5, h: 10 },
+          look: [0, 0],
+          timeS: 1e308,
+          mode: 'walk',
+        }),
+        onRingChange: (cb) => {
+          ringListener = cb as (next: unknown) => void;
+          return () => {
+            throw new Error('offRing threw');
+          };
+        },
+      },
+      {
+        doc,
+        win: {
+          addEventListener: () => {},
+          removeEventListener: () => {
+            throw new Error('win.removeEventListener threw');
+          },
+        } as unknown as Window,
+        pollMs: 0,
+        nowMs: () => {
+          throw new Error('clock threw');
+        },
+        storage: null,
+        onRenderSnapshot: (s) => renderSnaps.push(s),
+      },
+    );
+    const snap = renderSnaps[renderSnaps.length - 1];
+    expect(snap?.camStarPosM?.every(Number.isFinite)).toBe(true);
+    expect(Number.isFinite(snap?.shadowPhaseRad)).toBe(true);
+    expect(() => ringListener?.(null)).not.toThrow();
+    expect(() => ctrl.stop()).not.toThrow();
   });
 });

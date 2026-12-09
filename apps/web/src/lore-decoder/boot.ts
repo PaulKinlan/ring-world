@@ -153,17 +153,24 @@ function sanitizeRingPos(pos: RingPos | null | undefined): RingPos {
  */
 export function shouldIgnoreLoreHotkey(e: KeyboardEvent, doc: Document): boolean {
   if (!e || !doc) return true;
-  if (e.defaultPrevented || e.repeat) return true;
+  if (e.isComposing || e.defaultPrevented || e.repeat) return true;
   if (!e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return true;
   if (e.code !== 'KeyL') return true;
-  if (isEditableKeyTarget(e.target) || isEditableKeyTarget(doc.activeElement)) return true;
+  const composedFirst = typeof e.composedPath === 'function' ? e.composedPath()[0] : null;
+  if (
+    isEditableKeyTarget(e.target) ||
+    isEditableKeyTarget(composedFirst) ||
+    isEditableKeyTarget(doc.activeElement)
+  ) {
+    return true;
+  }
   if (hasOpenModalDialog(doc)) return true;
   if (doc.documentElement?.classList?.contains('aw-clean')) return true;
   if (typeof doc.querySelector === 'function') {
     try {
       if (
         doc.querySelector('.aw-ui.aw-clean') != null ||
-        doc.querySelector('.aw-ui[hidden]') != null
+        doc.querySelector('[aria-modal="true"]:not([hidden])') != null
       ) {
         return true;
       }
@@ -547,7 +554,7 @@ export function attachLoreDecoder(
   const onAction = (ev: Event): void => {
     if (stopped || !ev) return;
     const detail = (ev as CustomEvent<ScriptDecoderActionDetail>).detail;
-    if (!detail || typeof detail !== 'object') return;
+    if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
     if (detail.action === 'study-inscription' && typeof detail.siteId === 'string') {
       studyInscription(detail.siteId);
     } else if (detail.action === 'select-concept' && typeof detail.concept === 'string') {
@@ -631,6 +638,11 @@ export function attachLoreDecoder(
         safeCall(() => sender.clear(currentKey || undefined));
         if (ownsSender) safeCall(() => sender.close());
       }
+      localInscriptions = [];
+      localRenderItems = [];
+      lastPayload = null;
+      ctx = null;
+      history = null;
       if (doc) {
         emitEvent(doc, SCRIPT_DECODER_EVENT, { active: false });
         emitEvent(doc, LORE_INSCRIPTIONS_EVENT, {

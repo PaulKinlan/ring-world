@@ -89,17 +89,30 @@ export interface AttachEcologyHudOptions {
  */
 export function shouldIgnoreEcologyHotkey(e: KeyboardEvent, doc: Document): boolean {
   if (!e || !doc) return true;
-  if (e.defaultPrevented || e.repeat) return true;
+  if (e.isComposing || e.defaultPrevented || e.repeat) return true;
   if (!e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return true;
   if (e.code !== 'KeyE') return true;
-  if (isEditableKeyTarget(e.target) || isEditableKeyTarget(doc.activeElement)) return true;
-  if (hasOpenModalDialog(doc)) return true;
+  const composedFirst = typeof e.composedPath === 'function' ? e.composedPath()[0] : null;
   if (
-    doc.documentElement?.classList?.contains('aw-clean') ||
-    doc.querySelector?.('.aw-ui.aw-clean') !== null ||
-    doc.querySelector?.('.aw-ui[hidden]') !== null
+    isEditableKeyTarget(e.target) ||
+    isEditableKeyTarget(composedFirst) ||
+    isEditableKeyTarget(doc.activeElement)
   ) {
     return true;
+  }
+  if (hasOpenModalDialog(doc)) return true;
+  if (doc.documentElement?.classList?.contains('aw-clean')) return true;
+  if (typeof doc.querySelector === 'function') {
+    try {
+      if (
+        doc.querySelector('.aw-ui.aw-clean') !== null ||
+        doc.querySelector('[aria-modal="true"]:not([hidden])') !== null
+      ) {
+        return true;
+      }
+    } catch {
+      // Ignore querySelector failures on minimal stub documents.
+    }
   }
   return false;
 }
@@ -125,16 +138,20 @@ function posToNorm(
       }
     }
   }
-  const sNorm = circ > 0 && Number.isFinite(sAbs) ? Math.max(0, Math.min(1, sAbs / circ)) : 0;
+  const rawSNorm = circ > 0 && Number.isFinite(sAbs) ? Math.max(0, Math.min(1, sAbs / circ)) : 0;
   const halfW = Number.isFinite(spec.widthM) && spec.widthM > 0 ? spec.widthM * 0.5 : 0;
-  const uNorm = halfW > 0 && Number.isFinite(pos.u) ? Math.max(-1, Math.min(1, pos.u / halfW)) : 0;
-  return { sNorm, uNorm };
+  const rawUNorm =
+    halfW > 0 && Number.isFinite(pos.u) ? Math.max(-1, Math.min(1, pos.u / halfW)) : 0;
+  return {
+    sNorm: rawSNorm === 0 ? 0 : rawSNorm,
+    uNorm: rawUNorm === 0 ? 0 : rawUNorm,
+  };
 }
 
 function ensureStyle(doc: Document): HTMLStyleElement | null {
-  if (!doc.head) return null;
+  if (!doc || typeof doc.getElementById !== 'function' || !doc.head) return null;
   const existing = doc.getElementById('aw-ecology-hud-style');
-  if (existing instanceof HTMLStyleElement) return existing;
+  if (existing) return existing as HTMLStyleElement;
   const style = doc.createElement('style');
   style.id = 'aw-ecology-hud-style';
   style.textContent = [
@@ -203,10 +220,14 @@ export function attachEcologyHud(
   const renderSender: EcologyRenderSender | null = opts.renderPort
     ? createEcologyRenderSender(opts.renderPort)
     : null;
-  const motionQuery =
-    opts.reducedMotion === undefined && typeof win?.matchMedia === 'function'
-      ? win.matchMedia('(prefers-reduced-motion: reduce)')
-      : null;
+  let motionQuery: MediaQueryList | null = null;
+  if (opts.reducedMotion === undefined && typeof win?.matchMedia === 'function') {
+    try {
+      motionQuery = win.matchMedia('(prefers-reduced-motion: reduce)');
+    } catch {
+      motionQuery = null;
+    }
+  }
   let reducedMotion =
     opts.reducedMotion !== undefined ? Boolean(opts.reducedMotion) : Boolean(motionQuery?.matches);
 
@@ -264,21 +285,29 @@ export function attachEcologyHud(
     rootEl.hidden = !visible;
     if (metaEl) metaEl.textContent = `step ${snap.stepIndex} · Shift+E`;
     if (seasonValEl) {
-      const sign = snap.tempDeltaC >= 0 ? '+' : '';
+      const tempVal = Number.isFinite(snap.tempDeltaC) ? snap.tempDeltaC : 0;
+      const safeTemp = Math.abs(tempVal) < 0.05 ? 0 : tempVal;
+      const safePhase = Number.isFinite(snap.seasonPhaseDeg) ? snap.seasonPhaseDeg : 0;
+      const safeGrowth = Number.isFinite(snap.growthScale) ? snap.growthScale : 0;
+      const sign = safeTemp >= 0 ? '+' : '';
       seasonValEl.textContent =
-        `${snap.seasonKind} ${snap.seasonPhaseDeg.toFixed(0)}° ` +
-        `(${sign}${snap.tempDeltaC.toFixed(1)}°C, ${snap.growthScale.toFixed(2)}×)`;
+        `${snap.seasonKind} ${safePhase.toFixed(0)}° ` +
+        `(${sign}${safeTemp.toFixed(1)}°C, ${safeGrowth.toFixed(2)}×)`;
     }
     if (domValEl) {
+      const domDens = Number.isFinite(snap.dominantDensity) ? snap.dominantDensity : 0;
       domValEl.textContent = snap.dominantSpeciesId
-        ? `${snap.dominantSpeciesId} (${snap.dominantRole}, ${(snap.dominantDensity * 100).toFixed(0)}%)`
+        ? `${snap.dominantSpeciesId} (${snap.dominantRole}, ${(domDens * 100).toFixed(0)}%)`
         : 'barren / open sea';
     }
     if (bioValEl) {
-      bioValEl.textContent = `P ${snap.totalProducer.toFixed(2)} · C ${snap.totalConsumer.toFixed(2)}`;
+      const prod = Number.isFinite(snap.totalProducer) ? snap.totalProducer : 0;
+      const cons = Number.isFinite(snap.totalConsumer) ? snap.totalConsumer : 0;
+      bioValEl.textContent = `P ${prod.toFixed(2)} · C ${cons.toFixed(2)}`;
     }
     if (dmgValEl) {
-      dmgValEl.textContent = `${(snap.damage * 100).toFixed(0)}% (cell ${snap.cellCol},${snap.cellRow})`;
+      const dmg = Number.isFinite(snap.damage) ? snap.damage : 0;
+      dmgValEl.textContent = `${(dmg * 100).toFixed(0)}% (cell ${snap.cellCol},${snap.cellRow})`;
     }
   }
 
@@ -289,8 +318,15 @@ export function attachEcologyHud(
     }
     if (!grid || !activeSpec) return null;
 
-    const curView = app.readCurrentView?.() ?? null;
-    const liveView = curView ? null : (app.readLiveView?.() ?? null);
+    let curView = null;
+    let liveView = null;
+    try {
+      curView = app.readCurrentView?.() ?? null;
+      liveView = curView ? null : (app.readLiveView?.() ?? null);
+    } catch {
+      curView = null;
+      liveView = null;
+    }
     const pos = curView?.pos ?? liveView?.pos ?? null;
     const nowS = curView && Number.isFinite(curView.timeS) ? curView.timeS : lastClockS;
 
@@ -392,7 +428,11 @@ export function attachEcologyHud(
       );
     }
     if (win && typeof CustomEvent !== 'undefined') {
-      win.dispatchEvent(new CustomEvent<EcologyHudSnapshot>(ECOLOGY_HUD_EVENT, { detail: snap }));
+      try {
+        win.dispatchEvent(new CustomEvent<EcologyHudSnapshot>(ECOLOGY_HUD_EVENT, { detail: snap }));
+      } catch {
+        // Isolate DOM listener throws from controller state transitions.
+      }
     }
     return snap;
   }
@@ -462,14 +502,14 @@ export function attachEcologyHud(
     disturbBtn.className = 'aw-eco-btn';
     disturbBtn.textContent = 'Disturb Cell';
     disturbBtn.addEventListener('click', () => {
-      applyLocalDamage(ECOLOGY_Q_MAX);
+      if (!stopped) applyLocalDamage(ECOLOGY_Q_MAX);
     });
     const healBtn = doc.createElement('button');
     healBtn.type = 'button';
     healBtn.className = 'aw-eco-btn';
     healBtn.textContent = 'Restore Cell';
     healBtn.addEventListener('click', () => {
-      applyLocalDamage(0);
+      if (!stopped) applyLocalDamage(0);
     });
     actions.append(disturbBtn, healBtn);
     pill.append(actions);
@@ -521,14 +561,15 @@ export function attachEcologyHud(
   initGridFor(app.spec);
 
   const onKeyDown = (e: KeyboardEvent): void => {
-    if (!doc || shouldIgnoreEcologyHotkey(e, doc)) return;
+    if (stopped || !doc || shouldIgnoreEcologyHotkey(e, doc)) return;
     e.preventDefault();
     toggleVisible();
   };
   win?.addEventListener('keydown', onKeyDown);
 
   const onMotionChange = (ev: MediaQueryListEvent): void => {
-    reducedMotion = Boolean(ev.matches);
+    if (stopped) return;
+    reducedMotion = Boolean(ev?.matches);
     sampleNow();
   };
   if (motionQuery && typeof motionQuery.addEventListener === 'function') {
@@ -605,6 +646,11 @@ export function attachEcologyHud(
         // Ignore teardown errors.
       }
       rootEl = null;
+      metaEl = null;
+      seasonValEl = null;
+      domValEl = null;
+      bioValEl = null;
+      dmgValEl = null;
       grid = null;
       pendingDamage = null;
       if (renderSender) {

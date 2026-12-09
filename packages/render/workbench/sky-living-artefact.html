@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" href="data:," />
+    <title>Arcward · sky-living-artefact workbench</title>
+    <style>
+      #stats[hidden],
+      #hud[hidden] {
+        display: none;
+      }
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #000;
+        overflow: hidden;
+        color: #eef3fb;
+        font: 12px/1.35 ui-monospace, Menlo, monospace;
+      }
+      canvas {
+        display: block;
+        width: 100vw;
+        height: 100vh;
+      }
+      #stats {
+        position: fixed;
+        top: 10px;
+        left: 10px;
+        margin: 0;
+        padding: 9px 12px;
+        background: rgb(8 12 18 / 0.78);
+        border: 1px solid rgb(160 190 230 / 0.22);
+        border-radius: 8px;
+        pointer-events: none;
+        white-space: pre;
+      }
+      #hud {
+        position: fixed;
+        top: 10px;
+        right: 10px;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        max-width: 680px;
+        justify-content: flex-end;
+      }
+      #hud button,
+      #hud select {
+        padding: 6px 9px;
+        border: 1px solid rgb(255 255 255 / 0.25);
+        border-radius: 6px;
+        background: rgb(10 14 22 / 0.82);
+        color: #eef3fb;
+        font: inherit;
+        cursor: pointer;
+      }
+      #hud button:hover,
+      #hud select:hover {
+        background: rgb(32 45 64 / 0.9);
+      }
+    </style>
+  </head>
+  <body>
+    <canvas></canvas>
+    <pre id="stats">starting…</pre>
+    <div id="hud">
+      <select id="sel-preset" title="Ring artefact preset">
+        <option value="wrecked-squares" selected>Wrecked Squares</option>
+        <option value="failing-vents">Failing Vents</option>
+        <option value="fault-discharge">Fault Discharge</option>
+        <option value="weathered-quiet">Weathered Quiet</option>
+        <option value="pristine-skip">Pristine Skip (0 Draws)</option>
+      </select>
+      <select id="sel-condition" title="Ring structural condition override">
+        <option value="none" selected>Cond: Ring Default</option>
+        <option value="pristine">Cond: Pristine</option>
+        <option value="weathered">Cond: Weathered</option>
+        <option value="failing">Cond: Failing</option>
+        <option value="wrecked">Cond: Wrecked</option>
+      </select>
+      <select id="sel-focus" title="Signal aim target">
+        <option value="auto" selected>Focus: Auto</option>
+        <option value="thruster">Focus: Thruster</option>
+        <option value="vent">Focus: Vent</option>
+        <option value="beacon">Focus: Beacon</option>
+        <option value="fault">Focus: Fault</option>
+      </select>
+      <button id="btn-aim" type="button">Aim Signal</button>
+      <button id="btn-quality" type="button">Quality: low</button>
+      <button id="btn-play" type="button">Animating</button>
+    </div>
+    <script type="module">
+      import {
+        mountSkyLivingArtefactWorkbench,
+        parseSkyLivingArtefactWorkbenchQuery,
+      } from '../src/sky-living-artefact/workbench.ts';
+
+      const canvas = document.querySelector('canvas');
+      const statsEl = document.getElementById('stats');
+      const hudEl = document.getElementById('hud');
+      const params = new URLSearchParams(location.search);
+      const showHud = params.get('hud') !== '0';
+      statsEl.hidden = !showHud;
+      hudEl.hidden = !showHud;
+
+      const syncCanvas = (renderer) => {
+        const w = Math.max(1, Math.round(window.innerWidth || 1280));
+        const h = Math.max(1, Math.round(window.innerHeight || 720));
+        if (canvas.width !== w || canvas.height !== h) {
+          canvas.width = w;
+          canvas.height = h;
+          renderer?.resize(w, h, 1);
+        }
+      };
+      syncCanvas(null);
+
+      let pageClosed = false;
+      let handle = null;
+      let onResize = null;
+      const cleanup = () => {
+        pageClosed = true;
+        if (onResize) {
+          window.removeEventListener('resize', onResize);
+          onResize = null;
+        }
+        handle?.destroy();
+        handle = null;
+      };
+      window.addEventListener('pagehide', cleanup, { once: true });
+      window.addEventListener('pageshow', (e) => {
+        if (e.persisted) location.reload();
+      });
+      const showFatal = (err) => {
+        statsEl.textContent = err instanceof Error ? err.message : String(err);
+      };
+
+      try {
+        const qOpts = parseSkyLivingArtefactWorkbenchQuery(location.search);
+        handle = mountSkyLivingArtefactWorkbench({
+          ...qOpts,
+          canvas,
+          bindings: {
+            pointerTarget: canvas,
+            keyboardTarget: window,
+            presetSelect: document.getElementById('sel-preset'),
+            conditionSelect: document.getElementById('sel-condition'),
+            focusSelect: document.getElementById('sel-focus'),
+            aimButton: document.getElementById('btn-aim'),
+            qualityButton: document.getElementById('btn-quality'),
+            playButton: document.getElementById('btn-play'),
+            statsEl,
+          },
+        });
+        handle.ready?.catch(showFatal);
+      } catch (err) {
+        showFatal(err);
+      }
+
+      if (pageClosed) {
+        cleanup();
+      } else if (handle) {
+        syncCanvas(handle.renderer);
+        onResize = () => syncCanvas(handle.renderer);
+        window.addEventListener('resize', onResize);
+      }
+    </script>
+  </body>
+</html>

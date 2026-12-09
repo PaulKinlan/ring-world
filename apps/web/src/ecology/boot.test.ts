@@ -315,8 +315,74 @@ describe('ecology/boot (#1261)', () => {
     expect(() => ringCb?.(null as unknown as AppRingUpdate)).not.toThrow();
     expect(() => ctrl2.stop()).not.toThrow();
 
-    // Nullish event/doc and hidden .aw-ui Clean View must ignore Shift+E cleanly.
+    // Nullish event/doc and .aw-ui.aw-clean suppress Shift+E cleanly while .aw-ui[hidden] alone does not.
     expect(shouldIgnoreEcologyHotkey(null as unknown as KeyboardEvent, {} as Document)).toBe(true);
+    const ecoKeyEv = {
+      code: 'KeyE',
+      shiftKey: true,
+      ctrlKey: false,
+      metaKey: false,
+      altKey: false,
+      repeat: false,
+      defaultPrevented: false,
+      target: null,
+    } as KeyboardEvent;
+    expect(
+      shouldIgnoreEcologyHotkey(ecoKeyEv, {
+        activeElement: null,
+        documentElement: { classList: { contains: () => false } },
+        querySelector: (sel: string) => (sel === '.aw-ui[hidden]' ? {} : null),
+      } as unknown as Document),
+    ).toBe(false);
+    expect(
+      shouldIgnoreEcologyHotkey(ecoKeyEv, {
+        activeElement: null,
+        documentElement: { classList: { contains: () => false } },
+        querySelector: (sel: string) => (sel === '.aw-ui.aw-clean' ? {} : null),
+      } as unknown as Document),
+    ).toBe(true);
+
+    // IME composition, Shadow DOM editable composedPath, and visible aria-modal guard Shift+E; hidden modal allows it.
+    const makeDoc = (visibleModal: boolean) =>
+      ({
+        activeElement: null,
+        documentElement: { classList: { contains: () => false } },
+        querySelector: (sel: string) =>
+          sel === '[aria-modal="true"]:not([hidden])' && visibleModal ? {} : null,
+      }) as unknown as Document;
+
+    expect(
+      shouldIgnoreEcologyHotkey(
+        {
+          code: 'KeyE',
+          shiftKey: true,
+          ctrlKey: false,
+          metaKey: false,
+          altKey: false,
+          repeat: false,
+          defaultPrevented: false,
+          isComposing: true,
+          target: null,
+        } as KeyboardEvent,
+        makeDoc(false),
+      ),
+    ).toBe(true);
+    expect(
+      shouldIgnoreEcologyHotkey(
+        {
+          code: 'KeyE',
+          shiftKey: true,
+          ctrlKey: false,
+          metaKey: false,
+          altKey: false,
+          repeat: false,
+          defaultPrevented: false,
+          composedPath: () => [{ tagName: 'INPUT', type: 'text' } as unknown as EventTarget],
+          target: { tagName: 'MY-SHADOW-HOST' } as unknown as EventTarget,
+        } as unknown as KeyboardEvent,
+        makeDoc(false),
+      ),
+    ).toBe(true);
     expect(
       shouldIgnoreEcologyHotkey(
         {
@@ -329,12 +395,23 @@ describe('ecology/boot (#1261)', () => {
           defaultPrevented: false,
           target: null,
         } as KeyboardEvent,
-        {
-          activeElement: null,
-          documentElement: { classList: { contains: () => false } },
-          querySelector: (sel: string) => (sel === '.aw-ui[hidden]' ? {} : null),
-        } as unknown as Document,
+        makeDoc(true),
       ),
     ).toBe(true);
+    expect(
+      shouldIgnoreEcologyHotkey(
+        {
+          code: 'KeyE',
+          shiftKey: true,
+          ctrlKey: false,
+          metaKey: false,
+          altKey: false,
+          repeat: false,
+          defaultPrevented: false,
+          target: null,
+        } as KeyboardEvent,
+        makeDoc(false),
+      ),
+    ).toBe(false);
   });
 });

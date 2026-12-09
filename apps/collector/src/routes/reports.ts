@@ -1,7 +1,7 @@
 import type { Env } from '../env.ts';
 import { hasOptedOut } from '../headers.ts';
-import { json, noContent, readLimited, TooLarge } from '../lib/body.ts';
-import { scrubJsonValue, scrubPageUrl, userAgentClass } from '../lib/privacy.ts';
+import { json, methodNotAllowed, noContent, readLimited, TooLarge } from '../lib/body.ts';
+import { scrubJsonValue, scrubPageUrl, stripControlChars, userAgentClass } from '../lib/privacy.ts';
 import { RateLimiter } from '../lib/rate-limit.ts';
 import { type BrowserReport, checkReports } from '../lib/validate.ts';
 
@@ -26,7 +26,7 @@ export async function handleReports(
   rateLimiter: RateLimiter = limiter,
 ): Promise<Response> {
   if (request.method === 'OPTIONS') return new Response(null, { status: 204 });
-  if (request.method !== 'POST') return json({ error: 'method not allowed' }, 405);
+  if (request.method !== 'POST') return methodNotAllowed('POST, OPTIONS');
   if (hasOptedOut(request)) return noContent();
   const type = (request.headers.get('Content-Type') ?? '').split(';')[0]?.trim().toLowerCase();
   if (!type || !ACCEPTED.includes(type)) return json({ error: 'unsupported content type' }, 415);
@@ -48,7 +48,8 @@ export async function handleReports(
   if (check.value.length === 0) return noContent();
 
   const now = Date.now();
-  const clientKey = request.headers.get('CF-Connecting-IP')?.trim() || 'default';
+  const rawIp = stripControlChars(request.headers.get('CF-Connecting-IP') ?? '').trim();
+  const clientKey = rawIp.slice(0, 64) || 'default';
   if (!rateLimiter.take(clientKey, now)) return json({ error: 'rate limited' }, 429);
   const headerUa = request.headers.get('User-Agent');
   const rows = await Promise.all(check.value.map((r) => reportRow(r, now, headerUa)));
@@ -84,6 +85,12 @@ async function reportRow(r: BrowserReport, now: number, headerUa: string | null)
  */
 async function scrubBody(body: BrowserReport['body']): Promise<string> {
   if (!body) return '{}';
-  const text = JSON.stringify(await scrubJsonValue(body));
+  let text: string | undefined;
+  try {
+    text = JSON.stringify(await scrubJsonValue(body));
+  } catch {
+    return JSON.stringify({ truncated: true });
+  }
+  if (text === undefined) return '{}';
   return text.length > MAX_BODY_JSON ? JSON.stringify({ truncated: true }) : text;
 }

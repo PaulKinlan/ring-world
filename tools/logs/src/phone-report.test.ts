@@ -136,4 +136,12 @@ describe('pnpm logs phone-report', () => {
     );
     expect(out).toMatch(/\| fps\s+\| 59\.9 at the median/);
   });
+
+  it('escapes pipes and newlines in markdown table cells', () => {
+    const out = formatPhoneReport(
+      row('inj', T, { ...REPORT, errors: ['err|pipe\n| injected | row |'] }),
+    );
+    expect(out).not.toContain('\n| injected | row |');
+    expect(out).toContain('err\\|pipe \\| injected \\| row \\|');
+  });
 });

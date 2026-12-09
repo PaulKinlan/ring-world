@@ -212,4 +212,88 @@ describe('verifyAccessJwt', () => {
       globalThis.fetch = origFetch;
     }
   });
+
+  it('rejects oversized tokens, crit headers, non-numeric nbf, invalid clocks, and mismatched alg JWKs', async () => {
+    await expect(verify('a'.repeat(9000))).rejects.toThrow('malformed token');
+    expect(fetches).toBe(0);
+
+    const badClock = verifyAccessJwt(
+      await sign(good()),
+      { teamDomain: TEAM, aud: AUD },
+      { now: Number.NaN, fetchKeys: async () => jwks },
+    );
+    await expect(badClock).rejects.toThrow('invalid clock');
+
+    const critHeader = enc({ alg: 'RS256', kid: 'k1', crit: ['exp'] });
+    const [, p, s] = (await sign(good())).split('.');
+    await expect(verify(`${critHeader}.${p}.${s}`)).rejects.toThrow('unsupported token');
+
+    await expect(verify(await sign({ ...good(), nbf: '9999999999' }))).rejects.toThrow(
+      'malformed token',
+    );
+
+    const mismatchKey: Jwk = { ...(jwks[0] as Jwk), kid: 'k1', alg: 'PS256' };
+    clearAccessKeyCache();
+    await expect(
+      verifyAccessJwt(
+        await sign(good()),
+        { teamDomain: TEAM, aud: AUD },
+        { now: NOW, fetchKeys: async () => [mismatchKey] },
+      ),
+    ).rejects.toThrow('unknown signing key');
+  });
+
+  it('fails closed with AccessDenied on non-finite clock, invalid nbf, empty kid, nullish config/token, and malformed JWKS', async () => {
+    const expired = await sign({ ...good(), exp: NOW / 1000 - 3600 });
+    await expect(
+      verifyAccessJwt(
+        expired,
+        { teamDomain: TEAM, aud: AUD },
+        { now: Number.NaN, fetchKeys: async () => jwks },
+      ),
+    ).rejects.toThrow(AccessDenied);
+    await expect(
+      verifyAccessJwt(
+        expired,
+        { teamDomain: TEAM, aud: AUD },
+        { now: Number.POSITIVE_INFINITY, fetchKeys: async () => jwks },
+      ),
+    ).rejects.toThrow(AccessDenied);
+
+    const badNbf = await sign({ ...good(), nbf: '2099-01-01' });
+    await expect(verify(badNbf)).rejects.toBeInstanceOf(AccessDenied);
+
+    const emptyKid = await sign(good(), priv, '');
+    await expect(verify(emptyKid)).rejects.toBeInstanceOf(AccessDenied);
+
+    await expect(
+      verifyAccessJwt(null as unknown as string, { teamDomain: TEAM, aud: AUD }, { now: NOW }),
+    ).rejects.toBeInstanceOf(AccessDenied);
+    await expect(
+      verifyAccessJwt(await sign(good()), null as unknown as { teamDomain: string; aud: string }),
+    ).rejects.toBeInstanceOf(AccessDenied);
+    await expect(
+      verifyAccessJwt(await sign(good()), { teamDomain: 'bad/host', aud: AUD }, { now: NOW }),
+    ).rejects.toBeInstanceOf(AccessDenied);
+    await expect(
+      verifyAccessJwt(await sign(good()), { teamDomain: TEAM, aud: '  ' }, { now: NOW }),
+    ).rejects.toBeInstanceOf(AccessDenied);
+
+    // Nullish entries or non-array custom fetchKeys never crash with TypeError.
+    const idWithNullJwk = await verifyAccessJwt(
+      await sign(good()),
+      { teamDomain: TEAM, aud: AUD },
+      { now: NOW, fetchKeys: async () => [null as unknown as Jwk, ...jwks] },
+    );
+    expect(idWithNullJwk.email).toBe('paul@example.com');
+
+    clearAccessKeyCache();
+    await expect(
+      verifyAccessJwt(
+        await sign(good()),
+        { teamDomain: TEAM, aud: AUD },
+        { now: NOW, fetchKeys: async () => null as unknown as Jwk[] },
+      ),
+    ).rejects.toBeInstanceOf(AccessDenied);
+  });
 });

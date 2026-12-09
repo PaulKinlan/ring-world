@@ -465,4 +465,57 @@ describe('survey pointer — arch geometry & worldgen raycast', () => {
     ).not.toThrow();
     expect(stubWorld.outbox).toEqual([]);
   });
+
+  it('guards non-finite viewDirection, extreme R=1e200 & ts0=1e308 arch/survey overflow, and nullish inputs', () => {
+    const { spec } = ringSpecFromName('survey-extreme-guards', presets.small);
+    const ctx = ringContext(spec);
+
+    expect(viewDirection(Number.NaN, 0)).toEqual([1, 0, 0]);
+    expect(viewDirection(0, Number.POSITIVE_INFINITY)).toEqual([1, 0, 0]);
+
+    // Nullish spec/pos/dir and extreme R=1e200 discriminant overflow return null cleanly.
+    expect(
+      intersectRingArch(null as unknown as typeof spec, { ts0: 0, s: 0, u: 0, h: 0 }, [1, 0, 0]),
+    ).toBeNull();
+    expect(intersectRingArch(spec, null as unknown as RingPos, [1, 0, 0])).toBeNull();
+    expect(
+      intersectRingArch(
+        { ...spec, radiusM: 1e200 },
+        { ts0: 0, s: 0, u: 0, h: 1e199 },
+        viewDirection(0, Math.PI / 4),
+      ),
+    ).toBeNull();
+
+    // Extreme ts0 = 1e308 wraps cleanly in intersectRingArch and surveyViewWithHit.
+    const extremeHit = intersectRingArch(
+      spec,
+      { ts0: 1e308, s: 12, u: 0, h: 0 },
+      viewDirection(0, Math.PI / 6),
+    );
+    expect(extremeHit).not.toBeNull();
+    expect(Number.isFinite(extremeHit?.sNorm)).toBe(true);
+    expect(Number.isFinite(extremeHit?.absSM)).toBe(true);
+
+    expect(sectorCoordsAt(null as unknown as typeof spec, 0, 0)).toEqual({ i: 0, j: 0 });
+    expect(groundSurveyRangeM(null as unknown as typeof spec)).toBeGreaterThan(0);
+
+    // Nullish ctx/view or nullish waterAt return degrade cleanly to sky without crashing.
+    expect(
+      surveyViewWithHit(null as unknown as typeof ctx, {
+        pos: { ts0: 0, s: 0, u: 0, h: 10 },
+        yaw: 0,
+        pitch: 0,
+      }).result,
+    ).toEqual({ kind: 'sky' });
+    const nullWater = {
+      waterAt: () =>
+        null as unknown as ReturnType<NonNullable<Parameters<typeof surveyView>[2]>['waterAt']>,
+    };
+    const res = surveyView(
+      ctx,
+      { pos: { ts0: 1e308, s: 10, u: 0, h: 200 }, yaw: 0, pitch: -0.5 },
+      nullWater,
+    );
+    expect(['ground', 'arch', 'sky']).toContain(res.kind);
+  });
 });

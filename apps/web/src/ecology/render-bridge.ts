@@ -57,14 +57,16 @@ const takesEcology = (pass: RenderPass): pass is RenderPass & EcologyPassTaker =
 
 function finiteNonNeg(value: unknown, max = 1_000_000): number | undefined {
   if (typeof value !== 'number' || !Number.isFinite(value)) return undefined;
-  return Math.max(0, Math.min(max, value));
+  const clamped = Math.max(0, Math.min(max, value));
+  return clamped === 0 ? 0 : clamped;
 }
 
 function finiteAngleDeg(value: unknown): number | undefined {
   if (typeof value !== 'number' || !Number.isFinite(value)) return undefined;
-  if (Math.abs(value) <= 1_000_000) return value;
+  if (Math.abs(value) <= 1_000_000) return value === 0 ? 0 : value;
   const wrapped = ((value % 360) + 360) % 360;
-  return Number.isFinite(wrapped) ? wrapped : 0;
+  if (!Number.isFinite(wrapped)) return 0;
+  return wrapped === 0 ? 0 : wrapped;
 }
 
 /**
@@ -72,7 +74,7 @@ function finiteAngleDeg(value: unknown): number | undefined {
  * Returns `null` when no valid finite numeric fields exist.
  */
 export function sanitizeEcologyFieldState(raw: unknown): EcologyFieldRenderState | null {
-  if (typeof raw !== 'object' || raw === null) return null;
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
   const rec = raw as Record<string, unknown>;
   const totalProducer = finiteNonNeg(rec.totalProducer);
   const totalConsumer = finiteNonNeg(rec.totalConsumer);
@@ -104,7 +106,7 @@ export function sanitizeEcologyFieldState(raw: unknown): EcologyFieldRenderState
 
 /** Type guard for the private pre/post-init ecology MessagePort handoff message. */
 export function isEcologyPortMessage(value: unknown): value is EcologyPortMessage {
-  if (typeof value !== 'object' || value === null) return false;
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
   const rec = value as Record<string, unknown>;
   if (rec[ECOLOGY_PORT_FLAG] !== true) return false;
   const port = rec.port;
@@ -213,8 +215,8 @@ export function attachEcologyRenderBridge(
   };
 
   const onPortMessage = (ev: MessageEvent): void => {
-    const data = ev.data as Partial<EcologyPortPayload> | null | undefined;
-    if (!data || typeof data !== 'object') return;
+    const data = ev?.data as Partial<EcologyPortPayload> | null | undefined;
+    if (!data || typeof data !== 'object' || Array.isArray(data)) return;
     if (data.type === 'clear') {
       if (data.ringKey !== undefined && typeof data.ringKey !== 'string') return;
       const matchesLatest = data.ringKey === undefined || latestState?.ringKey === data.ringKey;
@@ -247,8 +249,13 @@ export function attachEcologyRenderBridge(
   };
 
   const bindPort = (port: MessagePort): void => {
-    if (activePort && activePort !== port) {
-      activePort.removeEventListener('message', onPortMessage);
+    if (activePort === port) return;
+    if (activePort) {
+      try {
+        activePort.removeEventListener('message', onPortMessage);
+      } catch {
+        // Ignore removeEventListener failures on detached ports.
+      }
       try {
         activePort.close();
       } catch {
@@ -257,11 +264,24 @@ export function attachEcologyRenderBridge(
     }
     activePort = port;
     port.addEventListener('message', onPortMessage);
-    port.start?.();
+    try {
+      port.start?.();
+    } catch {
+      // Ignore start() errors on custom/stub MessagePorts.
+    }
+  };
+
+  const safeRingKey = (spec: RingSpec | null | undefined): RingKey | null => {
+    if (!spec || typeof spec !== 'object') return null;
+    try {
+      return ringKey(spec);
+    } catch {
+      return null;
+    }
   };
 
   scope.addEventListener('message', (ev: MessageEvent) => {
-    if (!isEcologyPortMessage(ev.data)) return;
+    if (!ev || !isEcologyPortMessage(ev.data)) return;
     bindPort(ev.data.port);
   });
 
@@ -270,7 +290,7 @@ export function attachEcologyRenderBridge(
       baseHooks.onInit?.(init);
     },
     onRing(spec: RingSpec) {
-      const nextKey = ringKey(spec);
+      const nextKey = safeRingKey(spec);
       const changed = activeRingKey !== nextKey;
       activeRingKey = nextKey;
       if (changed) {
@@ -279,8 +299,8 @@ export function attachEcologyRenderBridge(
       baseHooks.onRing?.(spec);
     },
     onPasses(passes: readonly RenderPass[], ring: RingSpec) {
-      activeRingKey = ringKey(ring);
-      takers = passes.filter(takesEcology);
+      activeRingKey = safeRingKey(ring);
+      takers = Array.isArray(passes) ? passes.filter(takesEcology) : [];
       replayActive();
       baseHooks.onPasses?.(passes, ring);
     },

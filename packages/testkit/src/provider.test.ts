@@ -327,4 +327,82 @@ describe('resilientPlaywright provider', () => {
     leaseB.release();
     expect(existsSync(leaseA.lockPath)).toBe(false);
   });
+
+  it('guards NaN maxAttempts, throwing gate.release/onRetry/onCloseStart, and null-prototype launch errors', async () => {
+    // Null-prototype and throwing-toString errors must not crash isRetryableLaunchError().
+    expect(isRetryableLaunchError(Object.create(null))).toBe(true);
+    expect(
+      isRetryableLaunchError({
+        toString() {
+          throw new Error('no string');
+        },
+      }),
+    ).toBe(true);
+
+    // maxAttempts: NaN must fall back to default positive attempts instead of skipping the loop.
+    const healthy = fakeBrowser(true);
+    let attempts = 0;
+    const b = await launchChromiumWithRetry({
+      launch: async () => {
+        attempts++;
+        if (attempts === 1) throw new Error('transient');
+        return healthy;
+      },
+      launchOptions: { headless: true },
+      maxAttempts: Number.NaN,
+      retryBackoffMs: 0,
+      onRetry: () => {
+        throw new Error('callback exploded');
+      },
+      acquireLaunchGate: async () => ({
+        slot: 0,
+        lockPath: '/tmp/fake',
+        token: 'tok',
+        release() {
+          throw new Error('gate release exploded');
+        },
+      }),
+    });
+    expect(b).toBe(healthy);
+    expect(attempts).toBe(2);
+
+    // Throwing onCloseStart in ResilientPlaywrightProvider.close() must still release the host slot.
+    let slotReleased = false;
+    let offCancelCalled = false;
+    const slot: SlotLease = {
+      slot: 0,
+      lockPath: '/tmp/fake-close',
+      token: 'tok',
+      release() {
+        slotReleased = true;
+      },
+    };
+    const superCloseSpy = vi
+      .spyOn(PlaywrightBrowserProvider.prototype, 'close')
+      .mockResolvedValue(undefined);
+    try {
+      const project = {
+        config: { browser: { name: 'chromium', headless: true } },
+        browser: { registerCommand: vi.fn() },
+      } as unknown as TestProject;
+      const provider = new ResilientPlaywrightProvider(
+        project,
+        {},
+        slot,
+        1_000,
+        null,
+        () => {
+          throw new Error('onCloseStart boom');
+        },
+        () => {
+          offCancelCalled = true;
+        },
+      );
+      await expect(provider.close()).rejects.toThrow('onCloseStart boom');
+      expect(slotReleased).toBe(true);
+      expect(offCancelCalled).toBe(true);
+    } finally {
+      superCloseSpy.mockRestore();
+    }
+  });
 });

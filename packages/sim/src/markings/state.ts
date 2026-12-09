@@ -1,6 +1,6 @@
 // Per-world surface-marking runtime, imperative placement/erase/query APIs, and O(1) tick step
 // (docs/tasks/world-markings.md). Strictly zero allocations on idle ticks when flag is off or empty.
-import type { RingPos, RingSpec } from '@arcward/core';
+import { normalisePos, type RingPos, type RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { featuresNear } from '@arcward/worldgen';
 import { type FeatureSource, ringKeyForSpec } from '../atlas/state.ts';
@@ -74,18 +74,42 @@ export function setWorldMarkingsFeatureSource(world: World, source: FeatureSourc
   getOrCreateRuntime(world).featureSource = source;
 }
 
+const MAX_SAFE_RING_COORD = 1e15;
+
+function isValidAnchorPos(pos: RingPos | null): pos is RingPos {
+  return (
+    pos != null &&
+    typeof pos === 'object' &&
+    typeof pos.ts0 === 'number' &&
+    Number.isFinite(pos.ts0) &&
+    Math.abs(pos.ts0) <= MAX_SAFE_RING_COORD &&
+    typeof pos.s === 'number' &&
+    Number.isFinite(pos.s) &&
+    Math.abs(pos.s) <= MAX_SAFE_RING_COORD &&
+    typeof pos.u === 'number' &&
+    Number.isFinite(pos.u) &&
+    Math.abs(pos.u) <= MAX_SAFE_RING_COORD &&
+    typeof pos.h === 'number' &&
+    Number.isFinite(pos.h) &&
+    Math.abs(pos.h) <= MAX_SAFE_RING_COORD
+  );
+}
+
 /** Records the spawn / arrival protected-zone anchor for the active ring (`null` clears). */
 export function setWorldMarkingSpawnAnchor(world: World, pos: RingPos | null): void {
   const rt = getOrCreateRuntime(world);
   if (world.ring) activeLog(rt, world.ring);
-  rt.spawnAnchor =
-    pos &&
-    Number.isFinite(pos.ts0) &&
-    Number.isFinite(pos.s) &&
-    Number.isFinite(pos.u) &&
-    Number.isFinite(pos.h)
-      ? { ts0: pos.ts0, s: pos.s, u: pos.u, h: pos.h }
-      : null;
+  if (!isValidAnchorPos(pos)) {
+    rt.spawnAnchor = null;
+    return;
+  }
+  const circM = world.ring?.circumferenceM;
+  if (circM !== undefined && Number.isFinite(circM) && circM > 0) {
+    const norm = normalisePos({ ts0: pos.ts0, s: pos.s, u: pos.u, h: pos.h }, circM);
+    rt.spawnAnchor = isValidAnchorPos(norm) ? norm : null;
+  } else {
+    rt.spawnAnchor = { ts0: pos.ts0, s: pos.s, u: pos.u, h: pos.h };
+  }
 }
 
 function clearMarkingsRuntime(rt: MarkingsRuntime): void {
@@ -113,6 +137,9 @@ export function stampWorldMarking(world: World, req: StampMarkingRequest): Stamp
   }
   if (!world.ring) {
     return { ok: false, reason: 'no-ring', marking: null, op: null };
+  }
+  if (!req || typeof req !== 'object') {
+    return { ok: false, reason: 'invalid-stamp', marking: null, op: null };
   }
   const rt = getOrCreateRuntime(world);
   const log = activeLog(rt, world.ring);
@@ -159,12 +186,14 @@ export function eraseWorldMarking(
   id: string,
   author?: string,
 ): WorldMarkingOp | null {
+  if (typeof id !== 'string' || id.trim().length === 0) return null;
   const log = getWorldMarkingLog(world);
   if (!log) return null;
-  const op = log.applyErase(id, world.clock.timeS, author);
+  const trimmedId = id.trim();
+  const op = log.applyErase(trimmedId, world.clock.timeS, author);
   if (op) {
     obs.count('markings.remove', 1);
-    obs.event('markings.remove', { id });
+    obs.event('markings.remove', { id: trimmedId });
   }
   return op;
 }
@@ -195,10 +224,21 @@ export function exportWorldMarkingSnapshot(world: World): WorldMarkingSnapshot |
 
 /** Validates and atomically imports a marking snapshot into `world`'s active ring. */
 export function importWorldMarkingSnapshot(world: World, snapshot: unknown): boolean {
-  if (!world.ring) return false;
+  const ring = world.ring;
+  if (
+    !ring ||
+    !Number.isFinite(ring.circumferenceM) ||
+    !(ring.circumferenceM > 0) ||
+    !Number.isFinite(ring.widthM) ||
+    !(ring.widthM > 0) ||
+    !Number.isFinite(ring.radiusM) ||
+    !(ring.radiusM > 0)
+  ) {
+    return false;
+  }
   const log = getWorldMarkingLog(world);
   if (!log) return false;
-  const ok = log.importSnapshot(snapshot, world.ring.circumferenceM, world.ring.widthM * 0.5);
+  const ok = log.importSnapshot(snapshot, ring.circumferenceM, ring.widthM * 0.5);
   if (!ok) {
     obs.count('markings.store.rejected', 1);
     obs.event('markings.store.rejected', { ringKey: log.ringKey });

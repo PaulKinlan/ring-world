@@ -263,4 +263,72 @@ describe('survey-callouts/boot (#166 Part 2)', () => {
     expect(dataset[SURVEY_CALLOUTS_DATASET_KEY]).toBeUndefined();
     expect(received[received.length - 1]?.enabled).toBe(false);
   });
+
+  it('guards isComposing, composedPath, aria-modal, and throwing doc/readLiveView callers', () => {
+    const { doc, win } = createFakeDom();
+    expect(
+      shouldIgnoreSurveyCalloutsHotkey({ isComposing: true } as unknown as KeyboardEvent, doc),
+    ).toBe(true);
+    expect(
+      shouldIgnoreSurveyCalloutsHotkey(
+        {
+          composedPath: () => [{ tagName: 'INPUT', type: 'text', isContentEditable: false }],
+        } as unknown as KeyboardEvent,
+        doc,
+      ),
+    ).toBe(true);
+    expect(
+      shouldIgnoreSurveyCalloutsHotkey(
+        {} as unknown as KeyboardEvent,
+        {
+          activeElement: null,
+          querySelector: (sel: string) =>
+            sel.includes('[aria-modal="true"]:not([hidden])') ? ({} as Element) : null,
+          documentElement: { classList: { contains: () => false } },
+        } as unknown as Document,
+      ),
+    ).toBe(true);
+    expect(
+      shouldIgnoreSurveyCalloutsHotkey(
+        {} as unknown as KeyboardEvent,
+        {
+          activeElement: null,
+          querySelector: () => {
+            throw new Error('querySelector boom');
+          },
+          documentElement: { classList: { contains: () => false } },
+        } as unknown as Document,
+      ),
+    ).toBe(false);
+
+    const spec = ringSpecFromName('amber-hollow', { ringClass: 'small' }).spec;
+    let surveyCb: ((msg: Extract<SimToMain, { type: 'survey' }>) => void) | undefined;
+    const throwingApp = {
+      spec,
+      sim: {
+        on: (ev: string, cb: (msg: never) => void) => {
+          if (ev === 'survey') surveyCb = cb as typeof surveyCb;
+          return () => {};
+        },
+      } as unknown as NonNullable<App['sim']>,
+      readLiveView: () => {
+        throw new Error('live view boom');
+      },
+      readCurrentView: () => {
+        throw new Error('current view boom');
+      },
+    };
+    const ctrl = attachSurveyCallouts(throwingApp, { doc, win });
+    expect(() =>
+      surveyCb?.({
+        v: 1,
+        type: 'survey',
+        kind: 'ground',
+        sector: 's',
+        distanceM: 50,
+        material: 1,
+      }),
+    ).not.toThrow();
+    ctrl.stop();
+  });
 });

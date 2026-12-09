@@ -70,16 +70,17 @@ const SHAFT_LABELS: Record<CaveShaftKind, string> = {
 };
 
 function clamp(v: number, lo: number, hi: number): number {
-  return Math.max(lo, Math.min(hi, v));
+  const clamped = Math.max(lo, Math.min(hi, v));
+  return clamped === 0 ? 0 : clamped;
 }
 
 function finiteOr(v: unknown, fallback: number): number {
-  return typeof v === 'number' && Number.isFinite(v) ? v : fallback;
+  return typeof v === 'number' && Number.isFinite(v) ? (v === 0 ? 0 : v) : fallback;
 }
 
 /** Validates and clamps an untrusted `CAVES_HUD_EVENT` payload safely. */
 export function normalizeCavesHudDetail(raw: unknown): NormalizedCavesHudDetail | null {
-  if (!raw || typeof raw !== 'object') return null;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const r = raw as Record<string, unknown>;
   const active = Boolean(r.active);
   const visible = r.visible === undefined ? true : Boolean(r.visible);
@@ -93,7 +94,8 @@ export function normalizeCavesHudDetail(raw: unknown): NormalizedCavesHudDetail 
       : 'none';
   const nearestShaftDistM = clamp(finiteOr(r.nearestShaftDistM, 50_000), 0, 50_000);
   const rawDeg = finiteOr(r.shaftBearingDeg, 0) % 360;
-  const shaftBearingDeg = rawDeg < 0 ? rawDeg + 360 : rawDeg;
+  const normalizedDeg = rawDeg < 0 ? rawDeg + 360 : rawDeg;
+  const shaftBearingDeg = normalizedDeg === 0 ? 0 : normalizedDeg;
   const skylightLux = clamp(finiteOr(r.skylightLux, 0.5), 0, 1);
   const headlampOn = Boolean(r.headlampOn);
   const headlampCharge = clamp(finiteOr(r.headlampCharge, 1), 0, 1);
@@ -116,40 +118,53 @@ export function normalizeCavesHudDetail(raw: unknown): NormalizedCavesHudDetail 
 
 /** Derives categorical subterranean hazard level for styling & throttled speech cues. */
 export function deriveCaveHazard(d: NormalizedCavesHudDetail): CaveHazardLevel {
+  if (!d || typeof d !== 'object') return 'safe';
   if (d.flooded) return 'flooded';
-  if (d.enclosure >= 0.65 && d.skylightLux < 0.08 && (!d.headlampOn || d.headlampCharge < 0.15)) {
+  const enclosure = clamp(finiteOr(d.enclosure, 0), 0, 1);
+  const skylightLux = clamp(finiteOr(d.skylightLux, 0.5), 0, 1);
+  const charge = clamp(finiteOr(d.headlampCharge, 1), 0, 1);
+  const depth = clamp(finiteOr(d.depthBelowM, 0), 0, 10_000);
+  if (enclosure >= 0.65 && skylightLux < 0.08 && (!d.headlampOn || charge < 0.15)) {
     return 'low-lamp';
   }
-  if (d.depthBelowM >= 45 || d.enclosure >= 0.75) return 'deep';
+  if (depth >= 45 || enclosure >= 0.75) return 'deep';
   return 'safe';
 }
 
 /** Formats underground depth readout (`-28 m ↓` or `Surface`). */
 export function formatCaveDepthReadout(d: NormalizedCavesHudDetail): string {
-  if (d.depthBelowM < 0.5 && d.enclosure < 0.05) return 'Surface · 0 m';
-  return `-${Math.round(d.depthBelowM)} m ↓`;
+  const depth = clamp(finiteOr(d?.depthBelowM, 0), 0, 10_000);
+  const enclosure = clamp(finiteOr(d?.enclosure, 0), 0, 1);
+  if (depth < 0.5 && enclosure < 0.05) return 'Surface · 0 m';
+  return `-${Math.round(depth) || 0} m ↓`;
 }
 
 /** Formats nearest skylight/starwell shaft distance & cardinal bearing. */
 export function formatShaftDistance(d: NormalizedCavesHudDetail): string {
-  if (d.shaftKind === 'none' || d.nearestShaftDistM >= 49_000) {
-    return `${SHAFT_LABELS.none} · ${Math.round(d.enclosure * 100)}% enclosed`;
+  const enclosure = clamp(finiteOr(d?.enclosure, 0), 0, 1);
+  const distM = clamp(finiteOr(d?.nearestShaftDistM, 50_000), 0, 50_000);
+  const shaftKind =
+    d && typeof d.shaftKind === 'string' && VALID_SHAFTS.has(d.shaftKind) ? d.shaftKind : 'none';
+  if (shaftKind === 'none' || distM >= 49_000) {
+    return `${SHAFT_LABELS.none} · ${Math.round(enclosure * 100)}% enclosed`;
   }
-  const idx = Math.round(d.shaftBearingDeg / 45) % 8;
+  const rawDeg = finiteOr(d?.shaftBearingDeg, 0) % 360;
+  const deg = rawDeg < 0 ? rawDeg + 360 : rawDeg;
+  const idx = Math.round(deg / 45) % 8;
   const dir = CARDINALS[idx] ?? 'N';
-  const distStr =
-    d.nearestShaftDistM < 1000
-      ? `${Math.round(d.nearestShaftDistM)} m`
-      : `${(d.nearestShaftDistM / 1000).toFixed(1)} km`;
-  return `${SHAFT_LABELS[d.shaftKind]} ${distStr} ${dir}`;
+  const distStr = distM < 1000 ? `${Math.round(distM)} m` : `${(distM / 1000).toFixed(1)} km`;
+  return `${SHAFT_LABELS[shaftKind]} ${distStr} ${dir}`;
 }
 
 /** Formats chamber moisture/skylight/lamp status subline. */
 export function formatChamberSummary(d: NormalizedCavesHudDetail): string {
-  const lamp = d.headlampOn ? `Lamp ${Math.round(d.headlampCharge * 100)}%` : 'Lamp Off';
-  if (d.flooded) {
-    const wd = d.waterDepthM > 0 ? ` ${d.waterDepthM.toFixed(1)} m` : '';
+  const charge = clamp(finiteOr(d?.headlampCharge, 1), 0, 1);
+  const waterDepthM = clamp(finiteOr(d?.waterDepthM, 0), 0, 500);
+  const skylightLux = clamp(finiteOr(d?.skylightLux, 0.5), 0, 1);
+  const lamp = d?.headlampOn ? `Lamp ${Math.round(charge * 100)}%` : 'Lamp Off';
+  if (d?.flooded || waterDepthM >= FLOODED_CHAMBER_THRESHOLD_M) {
+    const wd = waterDepthM > 0 ? ` ${waterDepthM.toFixed(1)} m` : '';
     return `Flooded${wd} · ${lamp}`;
   }
-  return `Sky ${Math.round(d.skylightLux * 100)}% · ${lamp}`;
+  return `Sky ${Math.round(skylightLux * 100)}% · ${lamp}`;
 }

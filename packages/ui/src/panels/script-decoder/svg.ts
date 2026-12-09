@@ -62,15 +62,20 @@ export function renderGlyphSvg(
   const svg = doc.createElementNS(SVG_NS, 'svg');
   svg.setAttribute('viewBox', `0 0 ${VIEWBOX_SIZE} ${VIEWBOX_SIZE}`);
   svg.setAttribute('aria-hidden', 'true');
-  if (opts.className) svg.setAttribute('class', opts.className);
-  if (opts.sizePx !== undefined) {
+  if (typeof opts?.className === 'string' && opts.className) {
+    svg.setAttribute('class', opts.className);
+  }
+  if (typeof opts?.sizePx === 'number' && Number.isFinite(opts.sizePx) && opts.sizePx > 0) {
     svg.setAttribute('width', String(opts.sizePx));
     svg.setAttribute('height', String(opts.sizePx));
   }
 
   let drawn = 0;
-  for (const stroke of strokes) {
+  const list = Array.isArray(strokes) ? strokes : [];
+  for (const stroke of list) {
+    if (!stroke || typeof stroke !== 'object') continue;
     if (stroke.kind === 'line') {
+      if (!Number.isFinite(stroke.x1 + stroke.y1 + stroke.x2 + stroke.y2)) continue;
       const x1 = toViewCoord(stroke.x1);
       const y1 = toViewCoord(stroke.y1);
       const x2 = toViewCoord(stroke.x2);
@@ -98,6 +103,7 @@ export function renderGlyphSvg(
       svg.append(path);
       drawn++;
     } else if (stroke.kind === 'dot') {
+      if (!Number.isFinite(stroke.cx + stroke.cy + stroke.r) || stroke.r <= 0) continue;
       const cx = toViewCoord(stroke.cx);
       const cy = toViewCoord(stroke.cy);
       const r = Math.max(1.8, Math.min(12, stroke.r * SPAN));

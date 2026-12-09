@@ -1,3 +1,4 @@
+import { floorMod, TILE_BASE_M } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { ringSpecFromName } from '@arcward/ringspec';
 import {
@@ -28,6 +29,13 @@ import {
   stepEcologySim,
 } from './state.ts';
 import { createEcologyLocalSample, ECOLOGY_SIM_FLAG } from './types.ts';
+import {
+  createBatchSampleSummaryOutput,
+  sampleAndSummarizeBatch,
+  sampleAndSummarizeBatchTs,
+  stepDispersalAndMetrics,
+  stepDispersalAndMetricsTs,
+} from './wasm/index.ts';
 
 const ORIGIN_POS = { ts0: 0, s: 12, u: 0, h: 10 };
 
@@ -356,5 +364,122 @@ describe('sim/ecology frame-sliced driver (#1222)', () => {
     world.ring = { ...ring, widthM: Number.NaN };
     expect(() => stepEcologySim(world)).not.toThrow();
     expect(getEcologyGrid(world)).toBeNull();
+  });
+
+  it('preserves sub-tile precision at massive ts0, sanitizes WASM bounds/negative slices, and passes 64-trial fuzz', () => {
+    function makePrng(seed: number): () => number {
+      let state = seed >>> 0;
+      return () => {
+        state = (state + 0x6d2b79f5) >>> 0;
+        let t = Math.imul(state ^ (state >>> 15), 1 | state);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4_294_967_296;
+      };
+    }
+
+    // 1. Massive ts0=1e307 must wrap modulo tilesPerRing without overflowing to NaN or wrong bin.
+    const { world: greatW, ring: greatRing } = makeEnabledWorld('amber-arc');
+    stepEcologySim(greatW);
+    const tiles = greatRing.circumferenceM / TILE_BASE_M;
+    const hugeTs0 = 1e307;
+    const wrappedTs0 = floorMod(hugeTs0, tiles);
+    const sampleHuge = sampleLocalEcologyAt(greatW, { ts0: hugeTs0, s: 12.5, u: 0, h: 0 });
+    const sampleWrap = sampleLocalEcologyAt(greatW, { ts0: wrappedTs0, s: 12.5, u: 0, h: 0 });
+    expect(sampleHuge).not.toBeNull();
+    expect(sampleWrap).not.toBeNull();
+    expect(Number.isFinite(sampleHuge?.totalProducer ?? Number.NaN)).toBe(true);
+    expect(sampleHuge?.totalProducer).toBeCloseTo(sampleWrap?.totalProducer ?? -1, 5);
+    expect(sampleHuge?.totalConsumer).toBeCloseTo(sampleWrap?.totalConsumer ?? -1, 5);
+
+    // Non-finite query coordinate fields stay finite (never NaN).
+    const nanSample = sampleLocalEcologyAt(greatW, {
+      ts0: Number.NaN,
+      s: Number.POSITIVE_INFINITY,
+      u: Number.NEGATIVE_INFINITY,
+      h: Number.NaN,
+    });
+    expect(nanSample).not.toBeNull();
+    expect(Number.isFinite(nanSample?.totalProducer ?? Number.NaN)).toBe(true);
+    expect(Number.isFinite(nanSample?.damage ?? Number.NaN)).toBe(true);
+
+    // 2. Degenerate createBatchSampleSummaryOutput dimensions do not throw RangeError.
+    const badOut = createBatchSampleSummaryOutput(Number.NaN, -5);
+    expect(badOut.totalProducer.length).toBeGreaterThan(0);
+
+    // 3. sampleAndSummarizeBatch handles NaN/Inf coords + oversized nQueries with strict TS parity.
+    const gridWasm = getEcologyGrid(greatW);
+    if (!gridWasm) throw new Error('expected ecology grid');
+    const coords = new Float32Array([Number.NaN, 2.5, Number.POSITIVE_INFINITY, -3.0]);
+    const wasmOut = createBatchSampleSummaryOutput(2, gridWasm.layout.speciesCount);
+    const tsOut = createBatchSampleSummaryOutput(2, gridWasm.layout.speciesCount);
+    sampleAndSummarizeBatch(gridWasm, coords, 999, wasmOut);
+    sampleAndSummarizeBatchTs(gridWasm, coords, 999, tsOut);
+    for (let i = 0; i < 2; i++) {
+      expect(Number.isFinite(wasmOut.totalProducer[i])).toBe(true);
+      expect(Number.isFinite(wasmOut.damage[i])).toBe(true);
+      expect(wasmOut.totalProducer[i]).toBeCloseTo(tsOut.totalProducer[i] ?? -1, 5);
+      expect(wasmOut.totalConsumer[i]).toBeCloseTo(tsOut.totalConsumer[i] ?? -1, 5);
+      expect(wasmOut.damage[i]).toBeCloseTo(tsOut.damage[i] ?? -1, 5);
+    }
+
+    // 4. stepDispersalAndMetrics wraps negative startCol and clamps sliceCols > cols with TS parity.
+    const ctx = ringContext(greatRing);
+    const tol = generateTreeOfLife(greatRing);
+    const gA = createEcologyGrid(ctx, tol);
+    const gB = createEcologyGrid(ctx, tol);
+    const stepParams = {
+      startCol: -3,
+      sliceCols: gA.layout.cols + 50,
+      prodBoostQ16: 4000,
+      mortDecayQ16: 2000,
+      dispersalQ16: 1500,
+      recoveryQ16: 1000,
+    };
+    const mWasm = stepDispersalAndMetrics(gA, stepParams);
+    const mTs = stepDispersalAndMetricsTs(gB, stepParams);
+    expect(mWasm.sumProducerQ16).toBe(mTs.sumProducerQ16);
+    expect(mWasm.sumConsumerQ16).toBe(mTs.sumConsumerQ16);
+    expect(mWasm.sumDamageQ16).toBe(mTs.sumDamageQ16);
+    expect(gA.next).toEqual(gB.next);
+    expect(gA.damageQ16).toEqual(gB.damageQ16);
+
+    // 5. Strict validation on invalid queue inputs + 64-trial deterministic fuzz with malformed positions & huge dtS.
+    expect(() => queueEcologyDelta(greatW, Number.NaN, 0, 0, 1)).toThrow(RangeError);
+    expect(() => queueEcologyDamage(greatW, Number.NaN, 0, 1)).toThrow(RangeError);
+    expect(() => queueEcologyDelta(greatW, 0, 0, 9999, 1)).toThrow(RangeError);
+    const nextRand = makePrng(0xec001234);
+    for (let trial = 0; trial < 64; trial++) {
+      const r0 = nextRand();
+      const pos = {
+        ts0: r0 < 0.25 ? 1e307 : r0 < 0.35 ? Number.NaN : (nextRand() - 0.5) * 1e6,
+        s: r0 < 0.2 ? Number.POSITIVE_INFINITY : (nextRand() - 0.5) * 200,
+        u: r0 < 0.2 ? -1e308 : (nextRand() - 0.5) * greatRing.widthM * 2,
+        h: nextRand() * 100,
+      };
+      greatW.view.pos.ts0 = pos.ts0;
+      greatW.view.pos.s = pos.s;
+      greatW.view.pos.u = pos.u;
+      greatW.view.pos.h = pos.h;
+      const dtS = trial % 7 === 0 ? 1e308 : trial % 5 === 0 ? Number.NaN : nextRand() * 10;
+      const col = Math.floor(nextRand() * 100_000) - 50_000;
+      const row = Math.floor(nextRand() * 100) - 50;
+      const slot = Math.floor(nextRand() * gridWasm.layout.speciesCount);
+      queueEcologyDelta(greatW, col, row, slot, Math.round((nextRand() - 0.5) * 5000));
+      queueEcologyDamage(greatW, col, row, Math.round(nextRand() * 5000));
+      greatW.clock.timeS += Number.isFinite(dtS) ? Math.min(dtS, 60) : 1;
+      stepEcologySim(greatW);
+      const queried = sampleLocalEcologyAt(greatW, pos);
+      expect(queried).not.toBeNull();
+      expect(Number.isFinite(queried?.totalProducer ?? Number.NaN)).toBe(true);
+      const local = getLocalEcologySample(greatW);
+      if (local) {
+        expect(Number.isFinite(local.totalProducer)).toBe(true);
+        expect(Number.isFinite(local.totalConsumer)).toBe(true);
+        expect(Number.isFinite(local.damage)).toBe(true);
+      }
+      const status = getEcologyDriverStatus(greatW);
+      expect(status).not.toBeNull();
+      expect(Number.isFinite(status?.stepIndex ?? Number.NaN)).toBe(true);
+    }
   });
 });
