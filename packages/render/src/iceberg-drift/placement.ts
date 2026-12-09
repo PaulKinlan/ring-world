@@ -11,8 +11,14 @@ import {
   TILE_BASE_M,
   type ViewState,
 } from '@arcward/core';
-import { isCappedCylinder, isOneillWindowStrip } from '../sky/oneill.ts';
+import { isCappedCylinder, isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightRaw } from '../terrain/synthetic.ts';
+import {
+  getIcebergDriftWasmKernel,
+  ICEBERG_WASM_CAND_F64_STRIDE,
+  ICEBERG_WASM_SLOT_F64_STRIDE,
+  type IcebergDriftWasmKernel,
+} from './wasm/index.ts';
 
 /** Feature flag gating floating tabular icebergs & sea-ice floes (`?flags=iceberg-drift`). */
 export const ICEBERG_DRIFT_FLAG = 'iceberg-drift';
@@ -112,8 +118,49 @@ function seedLow32(ring: RingSpec): number {
   return 0x6a09e667;
 }
 
+function roundPos(x: number): number {
+  const f = Math.floor(x);
+  return x - f >= 0.5 ? f + 1 : f;
+}
+
+function detRem(a: number, n: number): number {
+  return a - Math.trunc(a / n) * n;
+}
+
+function detFloorMod(a: number, n: number): number {
+  if (a >= 0 && a < n) return a;
+  let r = detRem(a, n);
+  if (r === 0) return 0;
+  if (r < 0) {
+    r += n;
+    return r >= n ? 0 : r;
+  }
+  return r >= n ? 0 : r;
+}
+
+function detIsOneillWindowStrip(pairs: number, sNorm: number): boolean {
+  if (pairs <= 0 || !Number.isFinite(sNorm)) return false;
+  const f = detFloorMod(sNorm, 1);
+  const p = detFloorMod(f * pairs, 1);
+  return p >= 0.5;
+}
+
+function detIsIcebergInWindow(
+  pairs: number,
+  circM: number,
+  absSCoord: number,
+  radiusM: number,
+): boolean {
+  if (pairs <= 0) return false;
+  const sNorm = detFloorMod(absSCoord, circM) / circM;
+  const marginNorm = 0.015 + (Math.max(0, radiusM) * 1.4) / circM;
+  if (detIsOneillWindowStrip(pairs, sNorm)) return true;
+  if (detIsOneillWindowStrip(pairs, sNorm - marginNorm)) return true;
+  return detIsOneillWindowStrip(pairs, sNorm + marginNorm);
+}
+
 function wrapDeltaS(targetS: number, originS: number, circM: number): number {
-  let d = floorMod(targetS - originS, circM);
+  let d = detFloorMod(targetS - originS, circM);
   if (d > circM * 0.5) d -= circM;
   return d;
 }
@@ -214,12 +261,56 @@ export interface PackIcebergDriftResult {
   probes: number;
 }
 
+const cacheWasmRev = new WeakMap<IcebergDriftCellCache, number>();
+let activeWasmCache: IcebergDriftCellCache | null = null;
+let activeWasmRev = 0;
+
+function syncCacheFromWasm(
+  kernel: IcebergDriftWasmKernel,
+  cache: IcebergDriftCellCache,
+  count: number,
+): void {
+  const { slotF64 } = kernel;
+  for (let i = 0; i < count; i++) {
+    const slot = cache.slots[i];
+    if (!slot) break;
+    const b = i * ICEBERG_WASM_SLOT_F64_STRIDE;
+    slot.worldAbsS = slotF64[b] ?? 0;
+    slot.worldU = slotF64[b + 1] ?? 0;
+    slot.radiusM = slotF64[b + 2] ?? 0;
+    slot.freeboardM = slotF64[b + 3] ?? 0;
+    slot.yawRad = slotF64[b + 4] ?? 0;
+    slot.shelfDepthM = slotF64[b + 5] ?? 0;
+    slot.phase01 = slotF64[b + 6] ?? 0;
+    slot.ridgeSeed = slotF64[b + 7] ?? 0;
+    slot.isTabular = slotF64[b + 8] ?? 0;
+  }
+}
+
+function uploadCacheToWasm(kernel: IcebergDriftWasmKernel, cache: IcebergDriftCellCache): void {
+  const { slotF64 } = kernel;
+  const count = Math.min(cache.count, cache.slots.length);
+  for (let i = 0; i < count; i++) {
+    const slot = cache.slots[i];
+    if (!slot) break;
+    const b = i * ICEBERG_WASM_SLOT_F64_STRIDE;
+    slotF64[b] = slot.worldAbsS;
+    slotF64[b + 1] = slot.worldU;
+    slotF64[b + 2] = slot.radiusM;
+    slotF64[b + 3] = slot.freeboardM;
+    slotF64[b + 4] = slot.yawRad;
+    slotF64[b + 5] = slot.shelfDepthM;
+    slotF64[b + 6] = slot.phase01;
+    slotF64[b + 7] = slot.ridgeSeed;
+    slotF64[b + 8] = slot.isTabular;
+  }
+}
+
 /**
- * Deterministically packs up to `ICEBERG_DRIFT_MAX_COUNT` floating tabular icebergs & sea-ice
- * floes around `view` into `out` (zero per-frame heap allocations; `0` height probes on warm
- * cache hits).
+ * Pure TypeScript reference and fallback implementation of `packIcebergDriftInto` used when
+ * WebAssembly is unavailable and for direct 0-ULP parity testing against the WAT kernel.
  */
-export function packIcebergDriftInto(
+export function packIcebergDriftIntoTs(
   ring: RingSpec,
   view: Readonly<ViewState>,
   sampler: IcebergHeightSampler,
@@ -244,11 +335,11 @@ export function packIcebergDriftInto(
     return 0;
   }
 
-  const cellsAround = Math.max(8, Math.round(circM / ICEBERG_DRIFT_CELL_M));
+  const cellsAround = Math.max(8, roundPos(circM / ICEBERG_DRIFT_CELL_M));
   const cellS = circM / cellsAround;
   const cellU = ICEBERG_DRIFT_CELL_M;
 
-  const camAbsS = floorMod(absS(view), circM);
+  const camAbsS = detFloorMod(absS(view), circM);
   const camU = Number.isFinite(view.u) ? view.u : 0;
   const camCellS = Math.floor(camAbsS / cellS);
   const camCellU = Math.floor(camU / cellU);
@@ -269,6 +360,7 @@ export function packIcebergDriftInto(
     const seed = seedLow32(ring);
     const halfW = widthM * 0.5;
     const uLimit = isCappedCylinder(ring) ? halfW * 0.84 : halfW * 0.94;
+    const bandPairs = windowBandPairCount(ring);
     const radiusCells = Math.min(ICEBERG_DRIFT_GRID_RADIUS, Math.floor(cellsAround * 0.5));
     let count = 0;
 
@@ -279,7 +371,7 @@ export function packIcebergDriftInto(
             continue;
           }
 
-          const cS = floorMod(camCellS + dsCell, cellsAround);
+          const cS = detFloorMod(camCellS + dsCell, cellsAround);
           const cU = camCellU + duCell;
           const h0 = hashU32(seed ^ 0x3c6ef372, cS, cU);
           if (hashUnit(h0) > spawnChance) continue;
@@ -289,7 +381,7 @@ export function packIcebergDriftInto(
 
           const jitterS = (0.14 + 0.72 * hashUnit(mixHashU32(h0, 101))) * cellS;
           const jitterU = (0.14 + 0.72 * hashUnit(mixHashU32(h0, 211))) * cellU;
-          const worldAbsS = floorMod(cS * cellS + jitterS, circM);
+          const worldAbsS = detFloorMod(cS * cellS + jitterS, circM);
           const worldU = cU * cellU + jitterU;
 
           if (Math.abs(worldU) > uLimit) continue;
@@ -307,14 +399,14 @@ export function packIcebergDriftInto(
             : 2.0 + freeboardU * 1.8; // 2..3.8 m sea-ice floe
 
           // Strictly exclude O'Neill Option B glass window strips before touching heightfield.
-          if (isIcebergInOneillWindow(ring, worldAbsS, radiusM)) continue;
+          if (detIsIcebergInWindow(bandPairs, circM, worldAbsS, radiusM)) continue;
 
           // Center + 2 perimeter signed bathymetry probes: require bedH <= -4.0 m clear of land/beaches.
           const bedCenter = sampler(ring, worldAbsS, worldU);
           probes++;
           if (!Number.isFinite(bedCenter) || bedCenter > ICEBERG_DRIFT_MAX_BED_H_M) continue;
 
-          const bedS = sampler(ring, floorMod(worldAbsS + radiusM * 1.2, circM), worldU);
+          const bedS = sampler(ring, detFloorMod(worldAbsS + radiusM * 1.2, circM), worldU);
           const bedU = sampler(ring, worldAbsS, worldU + radiusM * 1.2);
           probes += 2;
           if (
@@ -349,6 +441,10 @@ export function packIcebergDriftInto(
     cache.camCellU = camCellU;
     cache.spawnChance = spawnChance;
     cache.count = count;
+    cacheWasmRev.delete(cache);
+    if (activeWasmCache === cache) {
+      activeWasmCache = null;
+    }
   }
 
   const count = Math.min(cache.count, maxOut);
@@ -371,6 +467,144 @@ export function packIcebergDriftInto(
     out[o + 9] = 0;
     out[o + 10] = 0;
     out[o + 11] = 0;
+  }
+
+  resultOut.count = count;
+  resultOut.cacheHit = hit;
+  resultOut.probes = probes;
+  return count;
+}
+
+/**
+ * Deterministically packs up to `ICEBERG_DRIFT_MAX_COUNT` floating tabular icebergs & sea-ice
+ * floes around `view` into `out` (zero per-frame heap allocations; `0` height probes on warm
+ * cache hits). Uses the zero-import static-memory WASM kernel when available and falls back to
+ * the exact TS reference implementation otherwise.
+ */
+export function packIcebergDriftInto(
+  ring: RingSpec,
+  view: Readonly<ViewState>,
+  sampler: IcebergHeightSampler,
+  cache: IcebergDriftCellCache,
+  out: Float32Array,
+  resultOut: PackIcebergDriftResult,
+  opts: PackIcebergDriftOptions = {},
+): number {
+  const kernel = getIcebergDriftWasmKernel();
+  if (!kernel) {
+    return packIcebergDriftIntoTs(ring, view, sampler, cache, out, resultOut, opts);
+  }
+
+  resultOut.count = 0;
+  resultOut.cacheHit = false;
+  resultOut.probes = 0;
+
+  const maxOut = Math.min(
+    ICEBERG_DRIFT_MAX_COUNT,
+    Math.floor(out.length / ICEBERG_DRIFT_INSTANCE_FLOATS),
+  );
+  if (maxOut <= 0 || icebergDriftSkipReason(ring, true) !== 'ok') return 0;
+
+  const circM = ring.circumferenceM;
+  const widthM = ring.widthM;
+  if (!Number.isFinite(circM) || circM <= 0 || !Number.isFinite(widthM) || widthM <= 0) {
+    return 0;
+  }
+
+  const cellsAround = Math.max(8, roundPos(circM / ICEBERG_DRIFT_CELL_M));
+  const cellS = circM / cellsAround;
+  const cellU = ICEBERG_DRIFT_CELL_M;
+
+  const camAbsS = detFloorMod(absS(view), circM);
+  const camU = Number.isFinite(view.u) ? view.u : 0;
+  const camCellS = Math.floor(camAbsS / cellS);
+  const camCellU = Math.floor(camU / cellU);
+
+  const lum = ring.star?.luminositySun ?? 1;
+  const coldBoost = clamp(1.25 - 0.35 * lum, 0.25, 0.85);
+  const spawnChance = clamp(opts.spawnChance ?? 0.32 + 0.28 * coldBoost, 0.05, 0.98);
+
+  const hit =
+    cache.ring === ring &&
+    cache.sampler === sampler &&
+    cache.camCellS === camCellS &&
+    cache.camCellU === camCellU &&
+    cache.spawnChance === spawnChance;
+
+  let probes = 0;
+  if (!hit) {
+    const seed = seedLow32(ring);
+    const isCyl = isCappedCylinder(ring) ? 1 : 0;
+    const bandPairs = windowBandPairCount(ring);
+    const candCount = kernel.collectIcebergCells(
+      circM,
+      widthM,
+      camCellS,
+      camCellU,
+      seed,
+      spawnChance,
+      isCyl,
+      bandPairs,
+    );
+
+    const { candF64, acceptF64 } = kernel;
+    let accepted = 0;
+    let usedCells = candCount;
+    for (let i = 0; i < candCount; i++) {
+      const b = i * ICEBERG_WASM_CAND_F64_STRIDE;
+      const worldAbsS = candF64[b] ?? 0;
+      const worldU = candF64[b + 1] ?? 0;
+      const bedCenter = sampler(ring, worldAbsS, worldU);
+      probes++;
+      if (!Number.isFinite(bedCenter) || bedCenter > ICEBERG_DRIFT_MAX_BED_H_M) {
+        acceptF64[i] = 0;
+        continue;
+      }
+      const bedS = sampler(ring, candF64[b + 2] ?? 0, worldU);
+      const bedU = sampler(ring, worldAbsS, candF64[b + 3] ?? 0);
+      probes += 2;
+      if (
+        !Number.isFinite(bedS) ||
+        bedS > ICEBERG_DRIFT_MAX_BED_H_M ||
+        !Number.isFinite(bedU) ||
+        bedU > ICEBERG_DRIFT_MAX_BED_H_M
+      ) {
+        acceptF64[i] = 0;
+        continue;
+      }
+      acceptF64[i] = 1;
+      accepted++;
+      if (accepted >= maxOut) {
+        usedCells = i + 1;
+        break;
+      }
+    }
+
+    const count = kernel.buildIcebergCache(usedCells, maxOut);
+    syncCacheFromWasm(kernel, cache, count);
+    cache.ring = ring;
+    cache.sampler = sampler;
+    cache.camCellS = camCellS;
+    cache.camCellU = camCellU;
+    cache.spawnChance = spawnChance;
+    cache.count = count;
+    const rev = kernel.nextRevision();
+    cacheWasmRev.set(cache, rev);
+    activeWasmCache = cache;
+    activeWasmRev = rev;
+  } else if (activeWasmCache !== cache || cacheWasmRev.get(cache) !== activeWasmRev) {
+    uploadCacheToWasm(kernel, cache);
+    const rev = kernel.nextRevision();
+    cacheWasmRev.set(cache, rev);
+    activeWasmCache = cache;
+    activeWasmRev = rev;
+  }
+
+  const count = kernel.packIcebergFrame(cache.count, circM, camAbsS, camU, maxOut);
+  const nFloats = count * ICEBERG_DRIFT_INSTANCE_FLOATS;
+  const { outF32 } = kernel;
+  for (let i = 0; i < nFloats; i++) {
+    out[i] = outF32[i] ?? 0;
   }
 
   resultOut.count = count;
