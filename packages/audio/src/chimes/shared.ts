@@ -5,7 +5,6 @@ import { type ChimeParams, emptyChimeParams, sanitizeChimeParams } from './param
 
 const SEED_INDEX = 1;
 const FLOAT_BASE = 2;
-const FLOAT_COUNT = 7;
 
 /** Cache-line aligned byte size (>= 36) holding seqlock, uint32 seed, and 7 float32 chime slots. */
 export const CHIME_SNAPSHOT_BYTES = 64;
@@ -33,8 +32,10 @@ export function createChimeBuffer(): {
 
 /** Creates reusable typed-array views over `buffer` once during setup. */
 export function chimeViews(buffer: ArrayBufferLike): ChimeViews {
-  if (buffer.byteLength < FLOAT_BASE * 4 + FLOAT_COUNT * 4) {
-    throw new RangeError(`Chime buffer too small: ${buffer.byteLength} < ${CHIME_SNAPSHOT_BYTES}`);
+  if (buffer.byteLength < CHIME_SNAPSHOT_BYTES || (buffer.byteLength & 3) !== 0) {
+    throw new RangeError(
+      `Chime buffer invalid size: ${buffer.byteLength} (requires >= ${CHIME_SNAPSHOT_BYTES} and 4-byte aligned)`,
+    );
   }
   return {
     buffer,
@@ -61,10 +62,12 @@ export function writeChimeParams(views: ChimeViews, params: Readonly<ChimeParams
   const i32 = views.i32;
   const f32 = views.f32;
 
+  let prevEven = 0;
   if (shared) {
-    Atomics.add(i32, SEQ_INDEX, 1);
+    prevEven = Atomics.add(i32, SEQ_INDEX, 1);
   } else {
-    i32[SEQ_INDEX] = ((i32[SEQ_INDEX] ?? 0) + 1) | 0;
+    prevEven = i32[SEQ_INDEX] ?? 0;
+    i32[SEQ_INDEX] = (prevEven + 1) | 0;
   }
 
   i32[SEED_INDEX] = writeScratch.seed | 0;
@@ -76,12 +79,13 @@ export function writeChimeParams(views: ChimeViews, params: Readonly<ChimeParams
   f32[FLOAT_BASE + 5] = writeScratch.gustStrength;
   f32[FLOAT_BASE + 6] = writeScratch.mono ? 1 : 0;
 
+  // Single atomic release: when `prevEven === -2` (seq currently `-1`), add `3` to land on `2`
+  // directly without ever exposing `seq === 0` to concurrent readers.
+  const finishDelta = prevEven === -2 ? 3 : 1;
   if (shared) {
-    const prevOdd = Atomics.add(i32, SEQ_INDEX, 1);
-    if (prevOdd === -1) Atomics.add(i32, SEQ_INDEX, 2);
+    Atomics.add(i32, SEQ_INDEX, finishDelta);
   } else {
-    const nextEven = ((i32[SEQ_INDEX] ?? 0) + 1) | 0;
-    i32[SEQ_INDEX] = nextEven === 0 ? 2 : nextEven;
+    i32[SEQ_INDEX] = ((i32[SEQ_INDEX] ?? 0) + finishDelta) | 0;
   }
 }
 
