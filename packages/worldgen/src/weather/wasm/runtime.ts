@@ -62,6 +62,8 @@ function decodeBase64(b64: string): Uint8Array<ArrayBuffer> {
   return out;
 }
 
+const MAX_WASM_BYTES = 0x4000_0000;
+
 function align8(n: number): number {
   return (n + 7) & ~7;
 }
@@ -123,7 +125,17 @@ export function tryAcquireWeatherBandSynBuffer(
   width: number,
   height: number,
 ): Float64Array | null {
-  if (width <= 0 || height <= 0 || ns < 1 || nu < 2 || rainGrid.length < ns * nu) {
+  if (
+    !Number.isSafeInteger(width) ||
+    !Number.isSafeInteger(height) ||
+    !Number.isSafeInteger(ns) ||
+    !Number.isSafeInteger(nu) ||
+    width <= 0 ||
+    height <= 0 ||
+    ns < 1 ||
+    nu < 2 ||
+    rainGrid.length < ns * nu
+  ) {
     return null;
   }
   const st = getWeatherWasmState();
@@ -131,6 +143,10 @@ export function tryAcquireWeatherBandSynBuffer(
 
   const rainLen = ns * nu;
   const total = width * height;
+  const rawEstimate = rainLen * 8 + width * 16 + total * 10 + 64;
+  if (!Number.isFinite(rawEstimate) || rawEstimate <= 0 || rawEstimate > MAX_WASM_BYTES) {
+    return null;
+  }
   const colAPtr = align8(rainLen * 8);
   const colBPtr = align8(colAPtr + width * 4);
   const colFxPtr = align8(colBPtr + width * 4);
@@ -138,8 +154,13 @@ export function tryAcquireWeatherBandSynBuffer(
   const cloudPtr = align8(synPtr + total * 8);
   const precipPtr = cloudPtr + total;
   const endBytes = align8(precipPtr + total);
+  if (endBytes <= 0 || endBytes > MAX_WASM_BYTES) return null;
 
-  refreshViewsIfGrown(st, endBytes);
+  try {
+    refreshViewsIfGrown(st, endBytes);
+  } catch {
+    return null;
+  }
 
   if (st.rainGridRef !== rainGrid || st.rainNs !== ns || st.rainNu !== nu) {
     st.f64View.set(rainGrid.subarray(0, rainLen), 0);
@@ -184,8 +205,16 @@ export function tryEvalWeatherBandWasm(
   outPrecip: Uint8Array,
 ): boolean {
   const st = getWeatherWasmState();
-  if (!st) return false;
+  if (!st || st.rainGridRef === null || st.colWidth !== width || st.colNs !== ns) return false;
   const total = width * height;
+  if (
+    !Number.isSafeInteger(total) ||
+    total <= 0 ||
+    outCloud.length < total ||
+    outPrecip.length < total
+  ) {
+    return false;
+  }
   if (st.lastBuf !== st.exports.mem.buffer) {
     st.lastBuf = st.exports.mem.buffer;
     st.f64View = new Float64Array(st.lastBuf);

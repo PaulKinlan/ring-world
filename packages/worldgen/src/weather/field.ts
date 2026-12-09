@@ -138,9 +138,36 @@ function getWeatherState(ctx: RingContext): WeatherRingState {
 function wrapPosToSNorm(ctx: RingContext, ts0: number, s: number): number {
   const safeTs0 = Number.isFinite(ts0) ? ts0 : 0;
   const safeS = Number.isFinite(s) ? s : 0;
-  const wrappedTiles = floorMod(safeTs0 + safeS * INV_TILE_BASE, ctx.tilesAround0);
+  const tiles = ctx.tilesAround0;
+  if (!Number.isFinite(tiles) || !(tiles > 0)) return 0;
+  const sum = safeTs0 + safeS * INV_TILE_BASE;
+  const wrappedTiles = Number.isFinite(sum)
+    ? floorMod(sum, tiles)
+    : floorMod(floorMod(safeTs0, tiles) + floorMod(safeS * INV_TILE_BASE, tiles), tiles);
   const sNorm = wrappedTiles * ctx.invTilesAround0;
-  return sNorm >= 1 ? 0 : sNorm;
+  return !Number.isFinite(sNorm) || sNorm >= 1 || sNorm < 0 ? 0 : sNorm;
+}
+
+function advectPhaseNorm(
+  windSign: number,
+  speedMps: number,
+  timeS: number,
+  circM: number,
+  invCircM: number,
+): number {
+  const raw = windSign * speedMps * timeS * invCircM;
+  if (Number.isFinite(raw)) return floorMod(raw, 1);
+  const periodS = circM / speedMps;
+  if (!Number.isFinite(periodS) || !(periodS > 0)) return 0;
+  const norm = windSign * (floorMod(timeS, periodS) / periodS);
+  return Number.isFinite(norm) ? floorMod(norm, 1) : 0;
+}
+
+function safePeriodPhase(offset: number, timeS: number, periodS: number): number {
+  const raw = offset + timeS / periodS;
+  if (Number.isFinite(raw)) return floorMod(raw, 1);
+  const sum = offset + floorMod(timeS, periodS) / periodS;
+  return Number.isFinite(sum) ? floorMod(sum, 1) : 0;
 }
 
 function nearestStormCore(
@@ -152,8 +179,13 @@ function nearestStormCore(
   rimProx: number,
 ): number {
   const windSign = state.climate.windSign;
-  const advectM = windSign * STORM_ADVECT_MPS * timeS;
-  const advectNorm = floorMod(advectM * state.invCircM, 1);
+  const advectNorm = advectPhaseNorm(
+    windSign,
+    STORM_ADVECT_MPS,
+    timeS,
+    state.circM,
+    state.invCircM,
+  );
   const sShifted = floorMod(sNorm - advectNorm, 1);
   const sampleSM = sShifted * state.circM;
   const halfW = state.stormCellsU * state.stormCellSizeU * 0.5;
@@ -386,12 +418,24 @@ export function weatherInto(
 
   climateInto(ctx, sNorm, uNorm, state.climateScratch, safeH);
 
-  const seasonPhase = floorMod(state.seasonOffset + safeTimeS / state.seasonPeriodS, 1);
+  const seasonPhase = safePeriodPhase(state.seasonOffset, safeTimeS, state.seasonPeriodS);
   const seasonSin = dsin(TWO_PI * seasonPhase);
   const windSign = state.climate.windSign;
-  const synShiftNorm = floorMod(windSign * SYNOPTIC_ADVECT_MPS * safeTimeS * state.invCircM, 1);
-  const gustShiftNorm = floorMod(windSign * GUST_ADVECT_MPS * safeTimeS * state.invCircM, 1);
-  const uDrift = 0.25 * dsin(TWO_PI * floorMod(safeTimeS / 28_800, 1));
+  const synShiftNorm = advectPhaseNorm(
+    windSign,
+    SYNOPTIC_ADVECT_MPS,
+    safeTimeS,
+    state.circM,
+    state.invCircM,
+  );
+  const gustShiftNorm = advectPhaseNorm(
+    windSign,
+    GUST_ADVECT_MPS,
+    safeTimeS,
+    state.circM,
+    state.invCircM,
+  );
+  const uDrift = 0.25 * dsin(TWO_PI * safePeriodPhase(0, safeTimeS, 28_800));
 
   const uAbsM = (uNorm < 0 ? -uNorm : uNorm) * ctx.halfWidthM;
   const distToRimM = Math.max(0, ctx.halfWidthM - uAbsM);
@@ -460,10 +504,16 @@ export function sampleWeatherBand(
   const nu = climate.nu;
   const windSign = climate.windSign;
 
-  const seasonPhase = floorMod(state.seasonOffset + safeTimeS / state.seasonPeriodS, 1);
+  const seasonPhase = safePeriodPhase(state.seasonOffset, safeTimeS, state.seasonPeriodS);
   const seasonSin = dsin(TWO_PI * seasonPhase);
-  const synShiftNorm = floorMod(windSign * SYNOPTIC_ADVECT_MPS * safeTimeS * state.invCircM, 1);
-  const uDrift = 0.25 * dsin(TWO_PI * floorMod(safeTimeS / 28_800, 1));
+  const synShiftNorm = advectPhaseNorm(
+    windSign,
+    SYNOPTIC_ADVECT_MPS,
+    safeTimeS,
+    state.circM,
+    state.invCircM,
+  );
+  const uDrift = 0.25 * dsin(TWO_PI * safePeriodPhase(0, safeTimeS, 28_800));
   const seaLevelTempC = climate.seaLevelTempC;
   const demandBase = 350 + 45 * Math.max(seaLevelTempC, 0);
   const invWidth = 1 / width;
@@ -551,7 +601,7 @@ function sampleWeatherBandTs(
     const rimProx = 1 - smoothstep(0, state.rimEffectM, distToRimM);
 
     const gy = (uNorm + 1) * 0.5 * (nu - 1);
-    const j0 = Math.min(nu - 2, Math.floor(gy));
+    const j0 = Math.max(0, Math.min(nu - 2, Math.floor(gy)));
     const fy = gy - j0;
     const r0 = j0 * ns;
     const r1 = r0 + ns;
