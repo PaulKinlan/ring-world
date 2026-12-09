@@ -4,7 +4,7 @@ import { deltaPosS, type Feature } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import type { RingContext } from '@arcward/worldgen';
 import type { App } from '../app.ts';
-import { clampFeatureLabelPos, computeBadgeRect, OVERLAY_Z_INDEX } from './layout.ts';
+import { clampFeatureLabelPos, computeBadgeRect } from './layout.ts';
 
 const SEARCH_RADIUS_M = 320;
 const POST_HEIGHT_M = 14;
@@ -21,34 +21,30 @@ const KIND_COLORS: Readonly<Record<string, string>> = {
   waterfall: '#22d3ee',
 };
 
+export interface NotableFeaturesPose {
+  readonly pos: { ts0: number; s: number; u: number; h: number };
+  readonly look: readonly [number, number];
+}
+
+export interface NotableFeaturesOverlayHandle {
+  onViewPose(pose: NotableFeaturesPose): void;
+  dispose(): void;
+}
+
 export function attachNotableFeaturesOverlay(
   app: App,
   preferredCanvas: HTMLCanvasElement | undefined,
-): (() => void) | undefined {
+  overlay: HTMLCanvasElement,
+  initialPose?: NotableFeaturesPose,
+): NotableFeaturesOverlayHandle | undefined {
   const spec = app.spec;
   if (!spec) return undefined;
 
   let stopped = false;
   let rafId = 0;
 
-  const overlay = document.createElement('canvas');
-  overlay.style.cssText = `position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-index:${OVERLAY_Z_INDEX};`;
-  overlay.dataset.flag = 'worldgen-notable-features';
-
-  const parent = preferredCanvas?.parentElement ?? document.body;
-  parent.append(overlay);
   const ctx2d = overlay.getContext('2d');
-
-  let latestMsgPose:
-    | {
-        pos: { ts0: number; s: number; u: number; h: number };
-        look: readonly [number, number];
-      }
-    | undefined;
-  const unsubSim = app.sim?.on('view', (m) => {
-    if (stopped) return;
-    latestMsgPose = { pos: m.pos, look: m.look };
-  });
+  let latestMsgPose: NotableFeaturesPose | undefined = initialPose;
 
   // Dynamic import keeps @arcward/worldgen out of the default page bundle when the flag is off.
   let activeSpec = spec;
@@ -253,11 +249,15 @@ export function attachNotableFeaturesOverlay(
 
   rafId = requestAnimationFrame(draw);
 
-  return () => {
-    stopped = true;
-    cancelAnimationFrame(rafId);
-    offRing?.();
-    unsubSim?.();
-    overlay.remove();
+  return {
+    onViewPose(pose: NotableFeaturesPose) {
+      if (stopped) return;
+      latestMsgPose = pose;
+    },
+    dispose() {
+      stopped = true;
+      cancelAnimationFrame(rafId);
+      offRing?.();
+    },
   };
 }
