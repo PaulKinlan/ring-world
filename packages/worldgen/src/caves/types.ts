@@ -253,23 +253,42 @@ export function normaliseCaveTS(
   s: number,
   out: [number, number],
 ): void {
+  if (
+    !Number.isFinite(tilesAround0) ||
+    tilesAround0 <= 0 ||
+    !Number.isFinite(ts0) ||
+    !Number.isFinite(s)
+  ) {
+    out[0] = 0;
+    out[1] = 0;
+    return;
+  }
   let nTs0 = ts0;
   let nS = s;
   if (!Number.isInteger(nTs0)) {
     const whole = Math.floor(nTs0);
-    nS += (nTs0 - whole) * TILE_BASE_M;
+    const fracS = (nTs0 - whole) * TILE_BASE_M;
+    if (Number.isFinite(nS + fracS)) nS += fracS;
     nTs0 = whole;
   }
+  let carry = 0;
   if (nS < 0 || nS >= TILE_BASE_M) {
-    let carry = Math.floor(nS * INV_TILE_BASE);
+    carry = Math.floor(nS * INV_TILE_BASE);
     nS -= carry * TILE_BASE_M;
-    if (nS >= TILE_BASE_M) {
+    if (!Number.isFinite(nS) || nS < 0) {
+      nS = 0;
+    } else if (nS >= TILE_BASE_M) {
       nS = 0;
       carry += 1;
-    } else if (nS < 0) {
-      nS = 0;
     }
-    nTs0 += carry;
+  }
+  if (carry !== 0) {
+    const sum = nTs0 + carry;
+    if (Number.isFinite(sum)) {
+      nTs0 = sum;
+    } else {
+      nTs0 = floorMod(nTs0, tilesAround0) + floorMod(carry, tilesAround0);
+    }
   }
   if (nTs0 < 0 || nTs0 >= tilesAround0) {
     nTs0 = floorMod(nTs0, tilesAround0);
@@ -287,6 +306,18 @@ export function wrapCellCoord(
   periodCells: number,
   out: [number, number],
 ): void {
+  if (
+    !Number.isFinite(nTs0) ||
+    !Number.isFinite(nS) ||
+    !Number.isFinite(cellM) ||
+    cellM <= 0 ||
+    !Number.isFinite(periodCells) ||
+    periodCells <= 0
+  ) {
+    out[0] = 0;
+    out[1] = 0;
+    return;
+  }
   let ix: number;
   let fx: number;
   if (cellM <= TILE_BASE_M) {

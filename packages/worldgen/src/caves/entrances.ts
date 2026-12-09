@@ -249,6 +249,8 @@ export function sampleEntranceCylinderAt(
   nS: number,
   u: number,
 ): EntranceHit | null {
+  if (Math.abs(u) > ctx.halfWidthM + STARWELL_CELL_M) return null;
+
   // 1. Check 16,384 m starwell cell (99.999% reject via 1 hash + radius^2 check).
   wrapCellCoord(nTs0, nS, ctx.tilesAround0, STARWELL_CELL_M, cctx.starwellPeriodS, scratchCell);
   const six = scratchCell[0];
@@ -315,8 +317,18 @@ function collectGridEntrances(
   const centerIx = scratchCell[0];
   const reachCells = Math.ceil((effectiveR + MAX_ENTRANCE_RADIUS_M) * invCellM);
   const fullWrap = reachCells * 2 + 1 >= periodS;
-  const minIu = Math.floor((centre.u - effectiveR - MAX_ENTRANCE_RADIUS_M) * invCellM);
-  const maxIu = Math.floor((centre.u + effectiveR + MAX_ENTRANCE_RADIUS_M) * invCellM);
+  const uLimit = ctx.halfWidthM + cellM + MAX_ENTRANCE_RADIUS_M;
+  const bandMinIu = Math.floor(-uLimit * invCellM);
+  const bandMaxIu = Math.floor(uLimit * invCellM);
+  const minIu = Math.max(
+    bandMinIu,
+    Math.floor((centre.u - effectiveR - MAX_ENTRANCE_RADIUS_M) * invCellM),
+  );
+  const maxIu = Math.min(
+    bandMaxIu,
+    Math.floor((centre.u + effectiveR + MAX_ENTRANCE_RADIUS_M) * invCellM),
+  );
+  if (minIu > maxIu) return;
   const circM = ctx.spec.circumferenceM;
 
   const startOffset = fullWrap ? 0 : -reachCells;
@@ -348,7 +360,13 @@ export function caveEntrancesNear(
   radiusM: number,
 ): CaveEntrance[] {
   if (
-    !ctx ||
+    !ctx?.spec ||
+    !Number.isFinite(ctx.tilesAround0) ||
+    ctx.tilesAround0 <= 0 ||
+    !Number.isFinite(ctx.spec.circumferenceM) ||
+    ctx.spec.circumferenceM <= 0 ||
+    !Number.isFinite(ctx.halfWidthM) ||
+    ctx.halfWidthM <= 0 ||
     !centre ||
     !Number.isFinite(centre.ts0) ||
     !Number.isFinite(centre.s) ||

@@ -10,6 +10,7 @@ import type { CaveContext, CaveKind, CaveSample, CaveTheme } from '../types.ts';
 import { CAVES_KERNEL_WASM_B64 } from './bytes.ts';
 
 const MEM_BASE_OUTPUT = 4096;
+const MAX_WASM_OUTPUT_BYTES = 16 * 1024 * 1024;
 
 const KIND_BY_ID: readonly CaveKind[] = [
   'none',
@@ -86,12 +87,17 @@ function bindRuntime(exports: CavesKernelExports): CavesKernelRuntime {
   };
 }
 
-function refreshViewsIfGrown(rt: CavesKernelRuntime): void {
-  const { buffer } = rt.exports.mem;
-  if (rt.buffer === buffer) return;
-  rt.buffer = buffer;
-  rt.i32 = new Int32Array(buffer);
-  rt.f64 = new Float64Array(buffer);
+function refreshViewsIfGrown(rt: CavesKernelRuntime): boolean {
+  try {
+    const { buffer } = rt.exports.mem;
+    if (rt.buffer === buffer) return true;
+    rt.buffer = buffer;
+    rt.i32 = new Int32Array(buffer);
+    rt.f64 = new Float64Array(buffer);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 let cachedBytes: Uint8Array<ArrayBuffer> | null = null;
@@ -264,18 +270,23 @@ export function caveSampleIntoWasm(
   out: CaveSample,
 ): boolean {
   const rt = getRuntime();
-  if (rt === null) return false;
+  if (rt === null || !refreshViewsIfGrown(rt)) return false;
 
   syncColumnIfNeeded(rt, col);
   if (!rt.hasProvince && col.hasProvince) {
     syncProvince(rt, col);
   }
 
-  let carveM = rt.exports.evalCaveSample(h, surfaceH, foundationH);
-  if (carveM < 0) {
-    ensureProvince();
-    syncProvince(rt, col);
+  let carveM: number;
+  try {
     carveM = rt.exports.evalCaveSample(h, surfaceH, foundationH);
+    if (carveM < 0) {
+      ensureProvince();
+      syncProvince(rt, col);
+      carveM = rt.exports.evalCaveSample(h, surfaceH, foundationH);
+    }
+  } catch {
+    return false;
   }
 
   if (carveM > 0) {
@@ -309,11 +320,23 @@ export function evalCaveColumnDensitiesWasm(
   outDensity: Float64Array,
   outOffset: number,
 ): boolean {
-  if (count <= 0) return true;
+  if (
+    !outDensity ||
+    !Number.isSafeInteger(count) ||
+    count <= 0 ||
+    !Number.isSafeInteger(outOffset) ||
+    outOffset < 0 ||
+    outOffset + count > outDensity.length
+  ) {
+    return false;
+  }
   const rt = getRuntime();
-  if (rt === null) return false;
+  if (rt === null || !refreshViewsIfGrown(rt)) return false;
 
   const neededBytes = MEM_BASE_OUTPUT + count * 8;
+  if (!Number.isSafeInteger(neededBytes) || neededBytes > MAX_WASM_OUTPUT_BYTES) {
+    return false;
+  }
   if (neededBytes > rt.buffer.byteLength) {
     const pagesNeeded = Math.ceil((neededBytes - rt.buffer.byteLength) / 65_536);
     try {
@@ -321,7 +344,7 @@ export function evalCaveColumnDensitiesWasm(
     } catch {
       return false;
     }
-    refreshViewsIfGrown(rt);
+    if (!refreshViewsIfGrown(rt)) return false;
   }
 
   syncColumnIfNeeded(rt, col);
@@ -330,7 +353,11 @@ export function evalCaveColumnDensitiesWasm(
     syncProvince(rt, col);
   }
 
-  rt.exports.evalCaveColumnDensities(hStart, count, surfaceH, foundationH, MEM_BASE_OUTPUT);
+  try {
+    rt.exports.evalCaveColumnDensities(hStart, count, surfaceH, foundationH, MEM_BASE_OUTPUT);
+  } catch {
+    return false;
+  }
   const startWord = MEM_BASE_OUTPUT >>> 3;
   const f64 = rt.f64;
   if (count <= 64) {

@@ -115,6 +115,20 @@ function ensureWasmColumnProvince(): void {
   ensureColumnProvince(lastColCtx, lastColCctx, lastColTs0, lastColS, lastColU);
 }
 
+function isValidCaveRingContext(ctx: RingContext | undefined | null): ctx is RingContext {
+  return (
+    !!ctx &&
+    Number.isFinite(ctx.tilesAround0) &&
+    ctx.tilesAround0 > 0 &&
+    Number.isFinite(ctx.halfWidthM) &&
+    ctx.halfWidthM > 0 &&
+    Number.isFinite(ctx.invTilesAround0) &&
+    ctx.invTilesAround0 > 0 &&
+    Number.isFinite(ctx.invHalfWidthM) &&
+    ctx.invHalfWidthM > 0
+  );
+}
+
 function resetCaveSample(out: CaveSample): void {
   out.carveM = 0;
   out.kind = 'none';
@@ -314,12 +328,13 @@ function resolveColumnState(ctx: RingContext, ts0: number, s: number, u: number)
   const nS = scratchTS[1];
 
   if (lastColCtx !== ctx || lastColTs0 !== nTs0 || lastColS !== nS || lastColU !== u) {
+    const ent = sampleEntranceCylinderAt(ctx, cctx, nTs0, nS, u);
     lastColCtx = ctx;
     lastColCctx = cctx;
     lastColTs0 = nTs0;
     lastColS = nS;
     lastColU = u;
-    lastColEnt = sampleEntranceCylinderAt(ctx, cctx, nTs0, nS, u);
+    lastColEnt = ent;
     lastColHasProvince = false;
 
     const sOff = (nTs0 & 7) * TILE_BASE_M + nS;
@@ -405,7 +420,7 @@ export function caveSampleIntoWithWasm(
   out: CaveSample,
 ): void {
   if (
-    !ctx ||
+    !isValidCaveRingContext(ctx) ||
     !out ||
     !Number.isFinite(ts0) ||
     !Number.isFinite(s) ||
@@ -440,7 +455,7 @@ export function caveSampleIntoTs(
   out: CaveSample,
 ): void {
   if (
-    !ctx ||
+    !isValidCaveRingContext(ctx) ||
     !out ||
     !Number.isFinite(ts0) ||
     !Number.isFinite(s) ||
@@ -659,9 +674,18 @@ export function evalCaveColumnDensitiesInto(
   outDensity: Float64Array,
   outOffset = 0,
 ): void {
-  if (count <= 0) return;
   if (
-    !ctx ||
+    !outDensity ||
+    !Number.isSafeInteger(count) ||
+    count <= 0 ||
+    !Number.isSafeInteger(outOffset) ||
+    outOffset < 0 ||
+    outOffset + count > outDensity.length
+  ) {
+    return;
+  }
+  if (
+    !isValidCaveRingContext(ctx) ||
     !Number.isFinite(ts0) ||
     !Number.isFinite(s) ||
     !Number.isFinite(u) ||
