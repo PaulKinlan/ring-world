@@ -40,12 +40,11 @@ const SOUND_MIXER_CSS = `
 .aw-sm-root {
   position: fixed;
   bottom: 14px;
-  left: 50%;
-  transform: translateX(-50%);
+  right: 372px;
   z-index: 37;
   display: flex;
   flex-direction: column-reverse;
-  align-items: center;
+  align-items: flex-end;
   gap: 6px;
   pointer-events: none;
   font: 500 12px/1.35 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;

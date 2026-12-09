@@ -148,9 +148,10 @@ describe('sound-mixer (Chromium)', () => {
       expect(ctrl.expanded).toBe(true);
       document.documentElement.classList.remove('aw-clean');
 
-      // Bottom-center dock clears both top-center .aw-lock-hint (`top: 64px`) and top-right PERFORMANCE HUD
+      // Docked at bottom: 14px; right: 372px — clears .aw-lock-hint, PERFORMANCE, PRIVACY, and bottom-center toasts/captions
       const rootStyle = getComputedStyle(root as HTMLElement);
       expect(rootStyle.bottom).toBe('14px');
+      expect(rootStyle.right).toBe('372px');
       expect(rootStyle.flexDirection).toBe('column-reverse');
 
       // Capture-phase Escape yields to [aria-modal="true"], then closes cleanly when clear

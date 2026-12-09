@@ -449,12 +449,14 @@ describe('sound-mixer (?flags=sound-mixer)', () => {
     const ctrl = attachSoundMixer({ spec } as unknown as App, { doc, win, storage });
     ctrl.setExpanded(true);
 
-    // Style clears both top-center .aw-lock-hint (`top: 64px`) and top-right PERFORMANCE (`right: 14px; top: 51..468px`).
+    // Style clears .aw-lock-hint (`top: 64px`), PERFORMANCE (`right: 14px`), and bottom-center toasts/captions (`left: 50%`).
     const styleEl = created.find((n) => n.tag === 'style');
     expect(styleEl?.textContent).toContain('bottom: 14px;');
+    expect(styleEl?.textContent).toContain('right: 372px;');
     expect(styleEl?.textContent).toContain('flex-direction: column-reverse;');
     expect(styleEl?.textContent).not.toContain('top: 60px;');
     expect(styleEl?.textContent).not.toContain('top: 112px;');
+    expect(styleEl?.textContent).not.toContain('left: 50%;');
 
     const rootEl = created.find((n) => n.className === 'aw-sm-root');
     expect(rootEl?.dataset.panel).toBe('sound-mixer');
