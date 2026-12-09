@@ -6,6 +6,7 @@ import { emptyViewState, FRAME_UNIFORMS_BYTES, PASS_ORDER, type RenderPass } fro
 import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
+import { ColorPassCoalescer } from '../frame/coalesce.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { discoverPasses, enabledPasses } from '../frame/passes.ts';
 import { Renderer } from '../frame/renderer.ts';
@@ -370,6 +371,136 @@ describe('BuildingPass (WebGPU, #1366, ?flags=building)', () => {
       querySet?.destroy();
       resolveBuf?.destroy();
       readBuf?.destroy();
+      device.destroy();
+    }
+  });
+
+  it('avoids depthReadOnly sharedColorPass under M1.5 prepassRan=true with zero WebGPU validation errors (#1463)', async (t) => {
+    if (!navigator.gpu) return t.skip();
+    const adapter = await navigator.gpu.requestAdapter();
+    if (!adapter) return t.skip();
+    const device = await adapter.requestDevice();
+    const ring = debugRing();
+    const pass = createBuildingPass() as BuildingPass;
+    const frameUniforms = device.createBuffer({
+      size: FRAME_UNIFORMS_BYTES,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    const colorTex = device.createTexture({
+      size: [64, 64],
+      format: SCENE_COLOR_FORMAT,
+      usage: GPUTextureUsage.RENDER_ATTACHMENT,
+    });
+    const depthTex = device.createTexture({
+      size: [64, 64],
+      format: SCENE_DEPTH_FORMAT,
+      usage: GPUTextureUsage.RENDER_ATTACHMENT,
+    });
+    const colorView = colorTex.createView();
+    const depthView = depthTex.createView();
+    const coalescer = new ColorPassCoalescer();
+
+    try {
+      device.pushErrorScope('validation');
+      await pass.init(device, ring);
+      pass.setRing(ring);
+      pass.setBuildingBatch(
+        buildBuildingBatchFromItems('debug-ring', [
+          { kind: 'stone-wall', ts0: 0, s: 112, u: 0, h: 1.5, yawRad: 0.4, sheltered: true },
+          { kind: 'shelter-beacon', ts0: 0, s: 111, u: 2.0, h: 1.5, yawRad: 0.0, sheltered: true },
+        ]),
+      );
+
+      const viewState = emptyViewState();
+      viewState.s = 100;
+      viewState.h = 3.0;
+      viewState.pitch = -0.05;
+      viewState.fovRad = 1.1;
+      const data = new FrameUniformWriter().write({
+        view: viewState,
+        ring,
+        toCamera: new Float64Array([0, 0, 3.0]),
+        width: 64,
+        height: 64,
+        frameIndex: 1,
+        exposure: 1,
+      });
+      device.queue.writeBuffer(
+        frameUniforms,
+        0,
+        data.buffer,
+        data.byteOffset,
+        FRAME_UNIFORMS_BYTES,
+      );
+
+      const rawEncoder = device.createCommandEncoder();
+      // Clear depth to 0 (reversed-Z far).
+      rawEncoder
+        .beginRenderPass({
+          colorAttachments: [
+            {
+              view: colorView,
+              clearValue: { r: 0.05, g: 0.08, b: 0.12, a: 1 },
+              loadOp: 'clear',
+              storeOp: 'store',
+            },
+          ],
+          depthStencilAttachment: {
+            view: depthView,
+            depthClearValue: 0,
+            depthLoadOp: 'clear',
+            depthStoreOp: 'store',
+          },
+        })
+        .end();
+
+      // Simulate TerrainPass under prepassRan=true opening a depthReadOnly sharedColorPass.
+      const wrappedEncoder = coalescer.begin(rawEncoder, colorView, depthView);
+      coalescer.setEligible(true);
+      const terrainReadOnlyPass = wrappedEncoder.beginRenderPass({
+        label: 'terrain.equal',
+        colorAttachments: [{ view: colorView, loadOp: 'load', storeOp: 'store' }],
+        depthStencilAttachment: { view: depthView, depthReadOnly: true },
+      });
+      terrainReadOnlyPass.end(); // Deferred open inside coalescer!
+      const sharedColorPass = coalescer.currentSharedPass();
+      expect(sharedColorPass?.hasDepth).toBe(true);
+
+      const ctx: HifiFrameContext = {
+        device,
+        encoder: wrappedEncoder,
+        colorView,
+        depthView,
+        frameUniforms,
+        view: viewState,
+        origin: { absS: 100, u: 0, h: 0 },
+        ring,
+        timeS: 0,
+        dtS: 1 / 60,
+        quality: 'high',
+        width: 64,
+        height: 64,
+        prepassRan: true,
+        sharedColorPass,
+      };
+      pass.encode(ctx);
+      coalescer.flush();
+
+      device.queue.submit([rawEncoder.finish()]);
+      await device.queue.onSubmittedWorkDone();
+
+      expect(pass.stats.lastCoalesced).toBe(false);
+      expect(pass.stats.lastVisibleCount).toBe(2);
+      expect(pass.stats.lastDrawCalls).toBe(2);
+
+      const err = await device.popErrorScope();
+      expect(err).toBeNull();
+    } finally {
+      coalescer.abandon();
+      pass.destroy();
+      colorTex.destroy();
+      depthTex.destroy();
+      frameUniforms.destroy();
       device.destroy();
     }
   });
