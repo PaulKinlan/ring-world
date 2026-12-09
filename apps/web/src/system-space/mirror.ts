@@ -1,8 +1,7 @@
 // Isolated temporary contract mirrors matching open PRs:
 // - PR #1406 (`sim-system-space`)
 // - PR #1405 (`render-system-space`)
-// - PR #1400 (`ui-universe-chart`)
-// Deleted and swapped to direct `@arcward/{sim,ui}` imports once those PRs land on `main`.
+// (`ui-universe-chart` PR #1400 landed on main -> imported directly from `@arcward/ui`.)
 import { floorMod, fromAbsS, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 
 export const SYSTEM_SPACE_FLAG = 'system-space';
@@ -11,50 +10,7 @@ export const SYSTEM_SPACE_PORT_ABOVE_RIM_M = 2_000;
 export const SYSTEM_SPACE_LAUNCH_DURATION_S = 6;
 export const SYSTEM_SPACE_RETURN_DURATION_S = 5;
 
-export const UNIVERSE_CHART_EVENT = 'arcward:universe-chart';
-export const UNIVERSE_CHART_READY_EVENT = 'arcward:universe-chart-ready';
-export const UNIVERSE_CHART_ACTION_EVENT = 'arcward:universe-chart-action';
 export const SYSTEM_SPACE_RENDER_EVENT = 'arcward:system-space-render';
-
-export type UniverseFlightMode = 'on-ring' | 'rim-launch' | 'system-space' | 'whole-ring-reveal';
-
-export interface UniverseSystemEntry {
-  readonly id: string;
-  readonly name: string;
-  readonly starClass: string;
-  readonly ringClass: string;
-  readonly xNorm: number;
-  readonly yNorm: number;
-  readonly distanceLy: number;
-  readonly gateLinked: boolean;
-  readonly discovered: boolean;
-  readonly address: string;
-}
-
-export interface UniverseChartPanelDetail {
-  readonly active: boolean;
-  readonly openDialog?: boolean;
-  readonly mode: UniverseFlightMode;
-  readonly speedKms: number;
-  readonly starRangeAu: number;
-  readonly rimSpinKms: number;
-  readonly currentSystemId: string;
-  readonly currentSystemName: string;
-  readonly hasJumpDrive: boolean;
-  readonly gateNearby: boolean;
-  readonly systems: readonly UniverseSystemEntry[];
-  readonly statusMessage?: string;
-}
-
-export type UniverseChartActionDetail =
-  | { readonly action: 'launch-rim-port' }
-  | { readonly action: 'return-rim-port' }
-  | { readonly action: 'select-system'; readonly systemId: string }
-  | {
-      readonly action: 'jump-system';
-      readonly systemId: string;
-      readonly method: 'gate' | 'jump-drive';
-    };
 
 export interface SystemSpaceRenderSnapshot {
   readonly active: boolean;

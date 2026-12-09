@@ -16,8 +16,9 @@
 
 ## Verification
 
-- `pnpm biome check --write ...`: `Checked 6 files in 10ms. No fixes applied.` (`0/0`)
+- `pnpm biome check --write ...`: PASS (`0/0`)
 - `pnpm --filter @arcward/web typecheck`: PASS
-- `pnpm --filter @arcward/web exec vitest run --project node src/flags/system-space.test.ts src/system-space/boot.test.ts`: `2/2` files (`4/4` tests PASS, `measureBudget` `sampleNow = 0.89 us/call` `factor=1.00` vs `100 us` budget)
+- `pnpm --filter @arcward/web exec vitest run --project node src/flags/system-space.test.ts src/system-space/boot.test.ts`: `2/2` files (`4/4` tests PASS, `measureBudget` `sampleNow = 0.93 us/call` `factor=1.00` vs `100 us` budget)
+- `pnpm --filter @arcward/web exec vitest run --project chromium-isolated src/flags/system-space.browser.test.ts`: `1/1` PASS (`22 ms`, `1.27 s` total) against live `@arcward/ui` `mountUniverseChartPanel` (`ui-universe-chart` `#1400` merged on `main`)
 - `node tools/check/src/cli.ts`: PASS
-- `pnpm --filter @arcward/web build`: `585 modules` (`built in 572ms`)
+- `pnpm --filter @arcward/web build`: `621 modules` (`built in 497ms`)

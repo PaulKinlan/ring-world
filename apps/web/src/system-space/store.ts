@@ -1,7 +1,7 @@
 // Private localStorage catalog tracking discovered rings and star systems for
 // `?flags=system-space` (`UNIVERSE_CHART_EVENT`, docs/design/29-leaving-the-ring.md).
 import type { RingSpec } from '@arcward/core';
-import type { UniverseSystemEntry } from './mirror.ts';
+import type { UniverseSystemEntry } from '@arcward/ui';
 
 export const UNIVERSE_STORE_KEY = 'arcward.universe.v1';
 export const MAX_DISCOVERED_SYSTEMS = 32;

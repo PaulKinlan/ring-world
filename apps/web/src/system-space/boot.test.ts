@@ -1,5 +1,11 @@
 import { measureBudget } from '@arcward/perfkit';
 import { ringSpecFromName } from '@arcward/ringspec';
+import {
+  UNIVERSE_CHART_ACTION_EVENT,
+  UNIVERSE_CHART_EVENT,
+  UNIVERSE_CHART_READY_EVENT,
+  type UniverseChartPanelDetail,
+} from '@arcward/ui';
 import { describe, expect, it, vi } from 'vitest';
 import { attachSystemSpace, shouldIgnoreSystemSpaceHotkey } from './boot.ts';
 import {
@@ -7,10 +13,6 @@ import {
   SYSTEM_SPACE_LAUNCH_DURATION_S,
   SYSTEM_SPACE_RETURN_DURATION_S,
   type SystemSpaceRenderSnapshot,
-  UNIVERSE_CHART_ACTION_EVENT,
-  UNIVERSE_CHART_EVENT,
-  UNIVERSE_CHART_READY_EVENT,
-  type UniverseChartPanelDetail,
 } from './mirror.ts';
 
 function fakeDoc(): {

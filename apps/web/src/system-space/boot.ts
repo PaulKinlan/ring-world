@@ -11,6 +11,14 @@ import {
 } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { ringSpecFromName } from '@arcward/ringspec';
+import {
+  UNIVERSE_CHART_ACTION_EVENT,
+  UNIVERSE_CHART_EVENT,
+  UNIVERSE_CHART_READY_EVENT,
+  type UniverseChartActionDetail,
+  type UniverseChartPanelDetail,
+  type UniverseFlightMode,
+} from '@arcward/ui';
 import type { App, AppRingUpdate } from '../app.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import {
@@ -25,12 +33,6 @@ import {
   smootherstep01,
   starOrbitDistanceForRing,
   starPosForRingCoordInto,
-  UNIVERSE_CHART_ACTION_EVENT,
-  UNIVERSE_CHART_EVENT,
-  UNIVERSE_CHART_READY_EVENT,
-  type UniverseChartActionDetail,
-  type UniverseChartPanelDetail,
-  type UniverseFlightMode,
 } from './mirror.ts';
 import { DiscoveredUniverseStore, type UniverseStorage } from './store.ts';
 
