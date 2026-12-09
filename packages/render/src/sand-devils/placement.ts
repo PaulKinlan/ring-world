@@ -5,6 +5,7 @@
 import { floorMod, PASS_ORDER, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightAt } from '../terrain/synthetic.ts';
+import { tryPackSandDevilsInstancesWasm } from './wasm/index.ts';
 
 /** Feature flag gating sunbaked desert dust devils & windblown sand-crest veils. */
 export const SAND_DEVILS_FLAG = 'sand-devils';
@@ -179,6 +180,7 @@ export interface SandDevilsScratch {
   readonly anchorHueSeed: Float32Array;
   readonly anchorSpinSign: Float32Array;
   readonly anchorTiltFrac: Float32Array;
+  wasmCacheGen: number;
   anchorCount: number;
 
   cachedRing: RingSpec | null;
@@ -196,6 +198,8 @@ export interface SandDevilsScratch {
   readonly capacity: number;
 }
 
+let nextSandDevilsCacheGen = 1;
+
 export function createSandDevilsScratch(capacity = SAND_DEVILS_MAX_INSTANCES): SandDevilsScratch {
   const cap = Math.max(1, Math.floor(capacity));
   return {
@@ -211,6 +215,7 @@ export function createSandDevilsScratch(capacity = SAND_DEVILS_MAX_INSTANCES): S
     anchorHueSeed: new Float32Array(cap),
     anchorSpinSign: new Float32Array(cap),
     anchorTiltFrac: new Float32Array(cap),
+    wasmCacheGen: 0,
     anchorCount: 0,
     cachedRing: null,
     cachedSeed: 0n,
@@ -227,16 +232,52 @@ export function createSandDevilsScratch(capacity = SAND_DEVILS_MAX_INSTANCES): S
   };
 }
 
-/**
- * Populates `scratch.instances` for the current camera position with zero heap allocations.
- * Warm frames staying within the same `180 m` cell perform `0` height probes.
- */
-export function packSandDevilsInto(
+function packSandDevilsInstancesTs(
+  scratch: SandDevilsScratch,
+  wrappedCamS: number,
+  camU: number,
+  C: number,
+  maxR2: number,
+  anchorCount: number,
+): number {
+  const out = scratch.instances;
+  let visible = 0;
+
+  for (let i = 0; i < anchorCount; i++) {
+    const aS = scratch.anchorAbsS[i] ?? 0;
+    const aU = scratch.anchorU[i] ?? 0;
+    const relS = wrapDeltaS(wrappedCamS, aS, C);
+    const relU = aU - camU;
+    if (!(relS * relS + relU * relU <= maxR2)) continue;
+
+    const base = visible * SAND_DEVILS_INSTANCE_FLOATS;
+    out[base] = relS;
+    out[base + 1] = relU;
+    out[base + 2] = scratch.anchorGroundH[i] ?? 40;
+    out[base + 3] = scratch.anchorHeightM[i] ?? 32;
+
+    out[base + 4] = scratch.anchorBaseWidthM[i] ?? 4;
+    out[base + 5] = scratch.anchorTopWidthM[i] ?? 10;
+    out[base + 6] = scratch.anchorDriftSpeed[i] ?? 2.5;
+    out[base + 7] = scratch.anchorPhaseRad[i] ?? 0;
+
+    out[base + 8] = scratch.anchorKind[i] ?? 0;
+    out[base + 9] = scratch.anchorHueSeed[i] ?? 0.5;
+    out[base + 10] = scratch.anchorSpinSign[i] ?? 1;
+    out[base + 11] = scratch.anchorTiltFrac[i] ?? 0.14;
+    visible++;
+  }
+
+  return visible;
+}
+
+function packSandDevilsIntoImpl(
   ring: RingSpec,
   camAbsS: number,
   camU: number,
   sampler: SandHeightSampler,
   scratch: SandDevilsScratch,
+  allowWasm: boolean,
 ): number {
   const C =
     Number.isFinite(ring.circumferenceM) && ring.circumferenceM > 0 ? ring.circumferenceM : 0;
@@ -359,6 +400,7 @@ export function packSandDevilsInto(
       }
     }
 
+    scratch.wasmCacheGen = nextSandDevilsCacheGen++;
     scratch.anchorCount = count;
     scratch.lastProbeCount = probes;
   } else {
@@ -366,33 +408,44 @@ export function packSandDevilsInto(
   }
 
   const maxR2 = SAND_DEVILS_MAX_RADIUS_M * SAND_DEVILS_MAX_RADIUS_M;
-  const out = scratch.instances;
-  let visible = 0;
-
-  for (let i = 0; i < scratch.anchorCount; i++) {
-    const aS = scratch.anchorAbsS[i] ?? 0;
-    const aU = scratch.anchorU[i] ?? 0;
-    const relS = wrapDeltaS(wrappedCamS, aS, C);
-    const relU = aU - camU;
-    if (relS * relS + relU * relU > maxR2) continue;
-
-    const base = visible * SAND_DEVILS_INSTANCE_FLOATS;
-    out[base] = relS;
-    out[base + 1] = relU;
-    out[base + 2] = scratch.anchorGroundH[i] ?? 40;
-    out[base + 3] = scratch.anchorHeightM[i] ?? 32;
-
-    out[base + 4] = scratch.anchorBaseWidthM[i] ?? 4;
-    out[base + 5] = scratch.anchorTopWidthM[i] ?? 10;
-    out[base + 6] = scratch.anchorDriftSpeed[i] ?? 2.5;
-    out[base + 7] = scratch.anchorPhaseRad[i] ?? 0;
-
-    out[base + 8] = scratch.anchorKind[i] ?? 0;
-    out[base + 9] = scratch.anchorHueSeed[i] ?? 0.5;
-    out[base + 10] = scratch.anchorSpinSign[i] ?? 1;
-    out[base + 11] = scratch.anchorTiltFrac[i] ?? 0.14;
-    visible++;
+  const anchorCount = scratch.anchorCount;
+  if (allowWasm) {
+    const wasmVisible = tryPackSandDevilsInstancesWasm(
+      scratch,
+      wrappedCamS,
+      camU,
+      C,
+      maxR2,
+      anchorCount,
+    );
+    if (wasmVisible >= 0) return wasmVisible;
   }
+  return packSandDevilsInstancesTs(scratch, wrappedCamS, camU, C, maxR2, anchorCount);
+}
 
-  return visible;
+/**
+ * Pure TypeScript reference implementation of `packSandDevilsInto` for fallback & 0-ULP parity.
+ */
+export function packSandDevilsIntoTs(
+  ring: RingSpec,
+  camAbsS: number,
+  camU: number,
+  sampler: SandHeightSampler,
+  scratch: SandDevilsScratch,
+): number {
+  return packSandDevilsIntoImpl(ring, camAbsS, camU, sampler, scratch, false);
+}
+
+/**
+ * Populates `scratch.instances` for the current camera position via the synchronous WASM kernel
+ * with automatic pure-TS fallback and zero heap allocations. Warm frames perform `0` height probes.
+ */
+export function packSandDevilsInto(
+  ring: RingSpec,
+  camAbsS: number,
+  camU: number,
+  sampler: SandHeightSampler,
+  scratch: SandDevilsScratch,
+): number {
+  return packSandDevilsIntoImpl(ring, camAbsS, camU, sampler, scratch, true);
 }
