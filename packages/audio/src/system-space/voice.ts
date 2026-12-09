@@ -48,9 +48,12 @@ export class SystemSpaceVoice {
   readonly #rng: XorShift32;
   readonly #cabinAirFilter = new TptSvf();
   readonly #plasmaShockFilter = new TptSvf();
+  readonly #eventPlasmaFilter = new TptSvf();
   readonly #plasmaRumbleFilter = new TptSvf();
   readonly #panScratch = new Float32Array(2);
   readonly #eventPanScratch = new Float32Array(2);
+  readonly #evPanL = new Float32Array(MAX_EVENT_SLOTS);
+  readonly #evPanR = new Float32Array(MAX_EVENT_SLOTS);
   readonly #mixTargets = emptySystemSpaceMixTargets();
   readonly #params = emptySystemSpaceAudioParams();
 
@@ -94,6 +97,7 @@ export class SystemSpaceVoice {
 
     this.#cabinAirFilter.set(320, 1.4, this.#sr);
     this.#plasmaShockFilter.set(840, 2.2, this.#sr);
+    this.#eventPlasmaFilter.set(840, 2.2, this.#sr);
     this.#plasmaRumbleFilter.set(220, 0.9, this.#sr);
   }
 
@@ -116,6 +120,7 @@ export class SystemSpaceVoice {
   triggerEvent(kind: SystemSpaceAudioEventKind, pan = 0, intensity = 0.85): void {
     const code = eventCode(kind);
     const safeIntensity = clamp01(clampFinite(intensity, 0, 1, 0.85));
+    if (safeIntensity <= 0) return;
     const safePan = clampFinite(pan, -1, 1, 0);
 
     // Pick free slot, or steal oldest slot with shortest remaining time.
@@ -193,12 +198,19 @@ export class SystemSpaceVoice {
     frames: number,
     patch?: Readonly<Partial<SystemSpaceAudioParams>>,
   ): void {
-    const n = Math.min(frames, left.length, right ? right.length : frames);
+    if (!Number.isFinite(frames) || frames <= 0) return;
+    const n = Math.min(Math.floor(frames), left.length, right ? right.length : left.length);
     if (n <= 0) return;
 
     if (patch) mergeSystemSpaceAudioParams(this.#params, patch);
     const p = this.#params;
     const mix = computeSystemSpaceMixTargets(p, this.#mixTargets);
+
+    const masterTarget = p.active ? clampFinite(p.masterGain, 0, 2, 0.75) : 0;
+    // Drain stale one-shot triggers once the dormant voice has fully faded to silence.
+    if (!p.active && this.#masterSmooth < 1e-6) {
+      this.#evCode.fill(EVENT_CODE_NONE);
+    }
 
     // Count active polyphonic event slots before clearing inactive state.
     let activeEvents = 0;
@@ -206,7 +218,6 @@ export class SystemSpaceVoice {
       if ((this.#evCode[k] ?? 0) !== EVENT_CODE_NONE) activeEvents++;
     }
 
-    const masterTarget = p.active ? clampFinite(p.masterGain, 0, 2, 0.75) : 0;
     const silentNow =
       mix.cabinMix <= 0 &&
       mix.launchMix <= 0 &&
@@ -223,6 +234,10 @@ export class SystemSpaceVoice {
       this.#plasmaMixSmooth = 0;
       this.#masterSmooth = 0;
       this.#activeVoices = 0;
+      this.#cabinAirFilter.reset();
+      this.#plasmaShockFilter.reset();
+      this.#eventPlasmaFilter.reset();
+      this.#plasmaRumbleFilter.reset();
       for (let i = 0; i < n; i++) {
         left[i] = 0;
         if (right) right[i] = 0;
@@ -232,13 +247,20 @@ export class SystemSpaceVoice {
 
     const sr = this.#sr;
     const dt = this.#dt;
-    const smoothK = Math.min(1, 1 - Math.exp(-n / (sr * 0.018)));
     const perSampleK = Math.min(1, 1 - Math.exp(-1 / (sr * 0.025)));
 
     // Precompute panning & plasma filter tuning once per block.
     writeConstantPowerPan(p.dockPan, p.mono, this.#panScratch, 0);
     const dockL = this.#panScratch[0] ?? Math.SQRT1_2;
     const dockR = this.#panScratch[1] ?? Math.SQRT1_2;
+    if (activeEvents > 0) {
+      for (let k = 0; k < MAX_EVENT_SLOTS; k++) {
+        if ((this.#evCode[k] ?? 0) === EVENT_CODE_NONE) continue;
+        writeConstantPowerPan(this.#evPan[k] ?? 0, p.mono, this.#eventPanScratch, 0);
+        this.#evPanL[k] = this.#eventPanScratch[0] ?? Math.SQRT1_2;
+        this.#evPanR[k] = this.#eventPanScratch[1] ?? Math.SQRT1_2;
+      }
+    }
 
     if (mix.plasmaMix > 0.001) {
       const shockFc = 620 + mix.plasmaMix * 980;
@@ -326,9 +348,8 @@ export class SystemSpaceVoice {
           this.#evElapsedS[k] = elapsed;
           const u = elapsed / dur;
           const ampScale = this.#evIntensity[k] ?? 0.85;
-          writeConstantPowerPan(this.#evPan[k] ?? 0, p.mono, this.#eventPanScratch, 0);
-          const evL = this.#eventPanScratch[0] ?? Math.SQRT1_2;
-          const evR = this.#eventPanScratch[1] ?? Math.SQRT1_2;
+          const evL = this.#evPanL[k] ?? Math.SQRT1_2;
+          const evR = this.#evPanR[k] ?? Math.SQRT1_2;
           const base = k * PARTIALS_PER_EVENT;
 
           let evSample = 0;
@@ -358,7 +379,7 @@ export class SystemSpaceVoice {
             const f0 = this.#evPartialFreq[base] ?? 180;
             const ph0 = ((this.#evPartialPhase[base] ?? 0) + f0 * dt) % 1;
             this.#evPartialPhase[base] = ph0;
-            const burst = this.#plasmaShockFilter.stepBand(this.#rng.next()) * 0.32;
+            const burst = this.#eventPlasmaFilter.stepBand(this.#rng.next()) * 0.32;
             evSample = (burst + 0.08 * Math.sin(TWO_PI * ph0)) * env * ampScale;
           } else {
             // dock-seal: crisp airlock thud + two-note confirmation chime
@@ -384,12 +405,11 @@ export class SystemSpaceVoice {
       if (right) right[i] = finalR;
     }
 
-    // Flush filters periodically so denormals never accumulate during silence.
-    if (smoothK > 0) {
-      this.#cabinAirFilter.flush();
-      this.#plasmaShockFilter.flush();
-      this.#plasmaRumbleFilter.flush();
-    }
+    // Flush filters each rendered block so denormals never accumulate during decays.
+    this.#cabinAirFilter.flush();
+    this.#plasmaShockFilter.flush();
+    this.#eventPlasmaFilter.flush();
+    this.#plasmaRumbleFilter.flush();
 
     let voiceCount = 0;
     if (this.#cabinMixSmooth > 0.002) voiceCount++;
