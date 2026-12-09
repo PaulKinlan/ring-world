@@ -31,6 +31,7 @@ import {
 } from '@arcward/ui';
 import type { App, AppRingUpdate } from '../app.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
+import { type CreateSystemSpaceAudioBridgeOptions, createSystemSpaceAudioBridge } from './audio.ts';
 import {
   createSystemSpaceSender,
   type SystemSpaceRenderSnapshot,
@@ -56,6 +57,8 @@ export interface AttachSystemSpaceOptions {
   readonly pollMs?: number;
   readonly nowMs?: () => number;
   readonly onRenderSnapshot?: (snapshot: SystemSpaceRenderSnapshot) => void;
+  readonly enableAudio?: boolean;
+  readonly createAudioController?: CreateSystemSpaceAudioBridgeOptions['createAudioController'];
 }
 
 export interface SystemSpaceController {
@@ -189,6 +192,13 @@ export function attachSystemSpace(
   if (activeSpec) {
     store.registerRing(activeSpec);
   }
+  const audioBridge = createSystemSpaceAudioBridge({
+    spec: activeSpec,
+    doc: doc ?? null,
+    win: win ?? null,
+    enableAudio: opts.enableAudio,
+    createAudioController: opts.createAudioController,
+  });
 
   const camStarPosM: [number, number, number] = [0, 0, 0];
   const nearestOut: NearestRimPortOut = { port: null, distM: Number.POSITIVE_INFINITY };
@@ -331,11 +341,26 @@ export function attachSystemSpace(
           pos: { ...port.dockPos },
           look: [0, 0],
         });
+        audioBridge.triggerDockSeal();
         statusMessage = `Docked safely at ${port.name}`;
         obs.event('web.system-space.dock', { portId: port.id });
         stopLoop();
       }
     }
+
+    const phaseProgress =
+      mode === 'rim-launch'
+        ? Math.min(1, phaseElapsedS / SYSTEM_SPACE_LAUNCH_DURATION_S)
+        : mode === 'system-space'
+          ? Math.min(1, phaseElapsedS / SYSTEM_SPACE_RETURN_DURATION_S)
+          : mode === 'whole-ring-reveal'
+            ? 1
+            : 0;
+    audioBridge.sync({
+      mode,
+      phaseProgress,
+      spec: activeSpec,
+    });
 
     return emitUi();
   }
@@ -378,6 +403,8 @@ export function attachSystemSpace(
       look: [0, 0.1],
     });
     obs.event('web.system-space.launch', { portId: activePort.id });
+    audioBridge.triggerLaunch();
+    audioBridge.sync({ mode, phaseProgress: 0, spec: activeSpec });
     startLoop();
     emitUi();
     return true;
@@ -391,6 +418,7 @@ export function attachSystemSpace(
     phaseElapsedS = 0;
     statusMessage = `Matching rim velocity for return to ${activePort.name}`;
     obs.event('web.system-space.return', { portId: activePort.id });
+    audioBridge.sync({ mode, phaseProgress: 0, spec: activeSpec });
     startLoop();
     emitUi();
     return true;
@@ -414,6 +442,7 @@ export function attachSystemSpace(
         ? `Builders' Gate transit -> ${entry.name}`
         : `Jump drive spin-entry -> ${entry.name}`;
     obs.event('web.system-space.jump', { target: entry.id, method });
+    audioBridge.triggerGateJump(method);
 
     if (app.updateRing) {
       const nextUpdate: AppRingUpdate = {
@@ -485,6 +514,7 @@ export function attachSystemSpace(
     blendAlpha = 0;
     launchArcProgress = 0;
     renderSender?.clear(activeRingKey);
+    audioBridge.onRingSwap(activeSpec);
     statusMessage = `Arrived at ${activeSpec.name}`;
     emitUi();
   });
@@ -532,6 +562,7 @@ export function attachSystemSpace(
       doc?.removeEventListener(UNIVERSE_CHART_ACTION_EVENT, onAction);
       renderSender?.clear(activeRingKey);
       renderSender?.close();
+      audioBridge.stop();
       doc?.dispatchEvent(
         new CustomEvent(UNIVERSE_CHART_EVENT, {
           detail: { active: false },

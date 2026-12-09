@@ -250,4 +250,144 @@ describe('web-system-space-flag boot controller (Wave M6-A/B)', () => {
     expect(applied[applied.length - 1]).toBeNull();
     sender.close();
   });
+
+  it('wires rim-launch, dock-seal, gate-jump, and stop through attachSystemSpace audio bridge lazily', () => {
+    const { spec } = ringSpecFromName('salt-reef', {
+      ringClass: 'small',
+      gravityG: 1,
+      radiusM: 5_000_000,
+    });
+    const { doc } = fakeDoc();
+    const winListeners = new Map<string, Set<EventListener>>();
+    const win = {
+      addEventListener(type: string, fn: EventListener) {
+        let set = winListeners.get(type);
+        if (!set) {
+          set = new Set();
+          winListeners.set(type, set);
+        }
+        set.add(fn);
+      },
+      removeEventListener(type: string, fn: EventListener) {
+        winListeners.get(type)?.delete(fn);
+      },
+    } as unknown as Window;
+
+    const audioCalls = {
+      unlocks: 0,
+      disposes: 0,
+      dockSeals: 0,
+      gateJumps: 0,
+      rimLaunches: 0,
+      plasmaEntries: 0,
+      updates: 0,
+    };
+    const createAudioController = vi.fn(() => ({
+      ready: Promise.resolve(),
+      disposed: false,
+      unlocked: true,
+      underruns: null,
+      unlock: vi.fn(() => {
+        audioCalls.unlocks += 1;
+      }),
+      setSeed: vi.fn(),
+      update: vi.fn(() => ({
+        activeVoices: 1,
+        cabinMix: 0,
+        launchMix: 1,
+        plasmaMix: 0,
+        launchHz: 60,
+      })),
+      updateSnapshot: vi.fn((snap: { active: boolean }) => {
+        audioCalls.updates += 1;
+        return {
+          activeVoices: snap.active ? 1 : 0,
+          cabinMix: 0,
+          launchMix: snap.active ? 1 : 0,
+          plasmaMix: 0,
+          launchHz: 60,
+        };
+      }),
+      triggerEvent: vi.fn((kind: string) => {
+        if (kind === 'rim-launch') audioCalls.rimLaunches += 1;
+        else if (kind === 'dock-seal') audioCalls.dockSeals += 1;
+        else if (kind === 'gate-jump') audioCalls.gateJumps += 1;
+        else if (kind === 'plasma-entry') audioCalls.plasmaEntries += 1;
+      }),
+      setVolume: vi.fn(),
+      stats: vi.fn(async () => null),
+      dispose: vi.fn(() => {
+        audioCalls.disposes += 1;
+      }),
+    }));
+
+    const ctrl = attachSystemSpace(
+      {
+        spec,
+        address: {
+          ring: spec.name,
+          overrides: { ringClass: spec.ringClass },
+          flags: [SYSTEM_SPACE_FLAG],
+        },
+        flags: [SYSTEM_SPACE_FLAG],
+        readLiveView: () => ({ tick: 1, pos: { ts0: 0, s: 10, u: 0, h: 10 }, look: [0, 0] }),
+        readCurrentView: () => ({
+          pos: { ts0: 0, s: 10, u: 0, h: 10 },
+          look: [0, 0],
+          timeS: 12,
+          mode: 'walk',
+        }),
+        onRingChange: () => () => {},
+        updateRing: () => {},
+      },
+      {
+        doc,
+        win,
+        pollMs: 60_000,
+        storage: null,
+        enableAudio: true,
+        createAudioController: createAudioController as unknown as NonNullable<
+          Parameters<typeof attachSystemSpace>[1]
+        >['createAudioController'],
+      },
+    );
+
+    // Zero audio controller allocation while idle on-ring before gesture or flight!
+    expect(createAudioController).not.toHaveBeenCalled();
+
+    doc.dispatchEvent(
+      new CustomEvent(UNIVERSE_CHART_ACTION_EVENT, { detail: { action: 'launch-rim-port' } }),
+    );
+    expect(createAudioController).toHaveBeenCalledTimes(1);
+    expect(audioCalls.rimLaunches).toBe(1);
+    expect(audioCalls.updates).toBeGreaterThan(0);
+
+    // First user gesture unlocks the controller.
+    for (const fn of winListeners.get('pointerdown') ?? []) fn(new Event('pointerdown'));
+    expect(audioCalls.unlocks).toBe(1);
+
+    for (let i = 0; i < Math.ceil(SYSTEM_SPACE_LAUNCH_DURATION_S / 0.25) + 1; i++) {
+      ctrl.stepFlight(0.25);
+    }
+    expect(ctrl.mode).toBe('whole-ring-reveal');
+    doc.dispatchEvent(
+      new CustomEvent(UNIVERSE_CHART_ACTION_EVENT, { detail: { action: 'return-rim-port' } }),
+    );
+    for (let i = 0; i < Math.ceil(SYSTEM_SPACE_RETURN_DURATION_S / 0.25) + 1; i++) {
+      ctrl.stepFlight(0.25);
+    }
+    expect(ctrl.mode).toBe('on-ring');
+    expect(audioCalls.plasmaEntries).toBe(1);
+    expect(audioCalls.dockSeals).toBe(1);
+
+    doc.dispatchEvent(
+      new CustomEvent(UNIVERSE_CHART_ACTION_EVENT, {
+        detail: { action: 'jump-system', systemId: 'pale-span', method: 'gate' },
+      }),
+    );
+    expect(audioCalls.gateJumps).toBe(1);
+
+    ctrl.stop();
+    expect(audioCalls.disposes).toBe(1);
+  });
 });
