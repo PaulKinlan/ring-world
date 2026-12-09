@@ -68,5 +68,14 @@ describe('apps/web/presence/store', () => {
       filter: 'regional',
       overlayVisible: true,
     });
+
+    // Array JSON payload & nullish opts/prefs fall back cleanly to defaults
+    mem.data.set(PRESENCE_PREFS_STORAGE_KEY, '[]');
+    expect(store1.load()).toEqual(DEFAULT_PRESENCE_PREFS);
+    const nullOptsStore = createPresencePrefStore(null as unknown as Record<string, never>);
+    expect(() =>
+      nullOptsStore.save(null as unknown as typeof DEFAULT_PRESENCE_PREFS),
+    ).not.toThrow();
+    expect(nullOptsStore.load()).toEqual(DEFAULT_PRESENCE_PREFS);
   });
 });

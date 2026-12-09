@@ -45,8 +45,12 @@ function defaultStorage(): Pick<Storage, 'getItem' | 'setItem'> | null {
  * `QuotaExceededError`, or contains corrupt/tampered JSON.
  */
 export function createPresencePrefStore(opts: PresencePrefStoreOptions = {}): PresencePrefStore {
-  const storage = opts.storage === undefined ? defaultStorage() : opts.storage;
-  const key = opts.key ?? PRESENCE_PREFS_STORAGE_KEY;
+  const safeOpts = opts && typeof opts === 'object' ? opts : {};
+  const storage = safeOpts.storage === undefined ? defaultStorage() : safeOpts.storage;
+  const key =
+    typeof safeOpts.key === 'string' && safeOpts.key.length > 0
+      ? safeOpts.key
+      : PRESENCE_PREFS_STORAGE_KEY;
   let memory: PresencePrefs = { ...DEFAULT_PRESENCE_PREFS };
 
   return {
@@ -61,7 +65,9 @@ export function createPresencePrefStore(opts: PresencePrefStoreOptions = {}): Pr
       if (!raw) return { ...memory };
       try {
         const parsed = JSON.parse(raw) as Record<string, unknown> | null;
-        if (typeof parsed !== 'object' || parsed === null) return { ...DEFAULT_PRESENCE_PREFS };
+        if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+          return { ...DEFAULT_PRESENCE_PREFS };
+        }
         const visibility = isValidPresenceVisibility(parsed.visibility)
           ? parsed.visibility
           : DEFAULT_PRESENCE_VISIBILITY;
@@ -76,12 +82,14 @@ export function createPresencePrefStore(opts: PresencePrefStoreOptions = {}): Pr
     },
 
     save(prefs: PresencePrefs): void {
+      const safePrefs = prefs && typeof prefs === 'object' ? prefs : DEFAULT_PRESENCE_PREFS;
       const sanitized: PresencePrefs = {
-        visibility: isValidPresenceVisibility(prefs.visibility)
-          ? prefs.visibility
+        visibility: isValidPresenceVisibility(safePrefs.visibility)
+          ? safePrefs.visibility
           : DEFAULT_PRESENCE_VISIBILITY,
-        filter: isValidPresenceDistanceFilter(prefs.filter) ? prefs.filter : 'all',
-        overlayVisible: Boolean(prefs.overlayVisible),
+        filter: isValidPresenceDistanceFilter(safePrefs.filter) ? safePrefs.filter : 'all',
+        overlayVisible:
+          typeof safePrefs.overlayVisible === 'boolean' ? safePrefs.overlayVisible : true,
       };
       memory = sanitized;
       if (!storage) return;
