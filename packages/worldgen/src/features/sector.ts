@@ -77,9 +77,30 @@ const sectorFeatureCache = new WeakMap<RingContext, Map<string, SectorFeatures>>
 
 /** Compute deterministic bounds of sector `(i, j)` matching `docs/decisions/2026-12-08-sector-grid-geometry.md`. */
 export function sectorBoundsFor(spec: RingSpec, i: number, j: number): SectorBounds {
+  if (!spec || typeof spec !== 'object') {
+    throw new RangeError('sectorBoundsFor: spec must be an object');
+  }
+  if (!Number.isFinite(spec.circumferenceM) || spec.circumferenceM <= 0) {
+    throw new RangeError(
+      `sectorBoundsFor: circumferenceM (${spec.circumferenceM}) must be finite and positive`,
+    );
+  }
+  if (!Number.isFinite(spec.widthM) || spec.widthM <= 0) {
+    throw new RangeError(`sectorBoundsFor: widthM (${spec.widthM}) must be finite and positive`);
+  }
   const S = sectorSizeM(spec);
+  if (!Number.isFinite(S) || S <= 0) {
+    throw new RangeError(`sectorBoundsFor: sectorSizeM (${S}) must be finite and positive`);
+  }
   const countS = Math.ceil(spec.circumferenceM / S);
-  if (!Number.isSafeInteger(i) || !Number.isSafeInteger(j) || i < 0 || i >= countS) {
+  if (
+    !Number.isSafeInteger(countS) ||
+    countS < 1 ||
+    !Number.isSafeInteger(i) ||
+    !Number.isSafeInteger(j) ||
+    i < 0 ||
+    i >= countS
+  ) {
     throw new RangeError(`sectorFeatures: sector (${i}, ${j}) out of range [0..${countS - 1}]`);
   }
   const normI = i === 0 ? 0 : i;
@@ -119,6 +140,7 @@ function insertDiverse(
   minSepSq: number,
   circumferenceM: number,
 ): void {
+  if (!Number.isFinite(cand.metric)) return;
   const list = buckets.get(cand.targetKind);
   if (!list) return;
 
@@ -158,6 +180,15 @@ function getCache(ctx: RingContext): Map<string, SectorFeatures> {
  * Completely deterministic and independent of any neighbouring sector evaluation.
  */
 export function sectorFeatures(ctx: RingContext, i: number, j: number): SectorFeatures {
+  if (
+    !ctx?.spec ||
+    !Number.isFinite(ctx.halfWidthM) ||
+    ctx.halfWidthM <= 0 ||
+    !Number.isFinite(ctx.tilesAround0) ||
+    ctx.tilesAround0 <= 0
+  ) {
+    throw new RangeError('sectorFeatures: ctx must have valid finite positive ring bounds');
+  }
   const bounds = sectorBoundsFor(ctx.spec, i, j);
   const cache = getCache(ctx);
   const cacheKey = `${bounds.i}/${bounds.j}`;
