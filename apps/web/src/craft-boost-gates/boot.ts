@@ -65,7 +65,9 @@ function ensureStyles(doc: Document): void {
   outline: 2px solid #6ee0ff;
   outline-offset: 2px;
 }
-html.aw-clean .aw-cbg-toast {
+html.aw-clean .aw-cbg-toast,
+.aw-clean .aw-cbg-toast,
+body:has(.aw-ui.aw-clean) .aw-cbg-toast {
   display: none;
 }
 @media (prefers-reduced-motion: reduce) {
@@ -96,7 +98,7 @@ function formatSplit(seconds: number): string {
   return `${seconds.toFixed(1)}s`;
 }
 
-function shouldIgnoreBoostGateKeyEvent(
+export function shouldIgnoreBoostGateKeyEvent(
   e: KeyboardEvent,
   doc: Document,
   host: HTMLElement,
@@ -155,7 +157,7 @@ export function attachCraftBoostGates(
   const resetBtn = doc.createElement('button');
   resetBtn.type = 'button';
   resetBtn.className = 'aw-cbg-btn';
-  resetBtn.textContent = 'New Course (Shift+G)';
+  resetBtn.textContent = 'New Course (Shift+R)';
   host.appendChild(statusSpan);
   host.appendChild(resetBtn);
   doc.body?.appendChild(host);
@@ -212,8 +214,13 @@ export function attachCraftBoostGates(
 
   const onKeyDown = (e: KeyboardEvent): void => {
     if (stopped || e.defaultPrevented || e.repeat) return;
-    if (e.code !== 'KeyG' || !e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return;
-    if (doc.documentElement?.classList.contains('aw-clean')) return;
+    if (e.code !== 'KeyR' || !e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (
+      doc.documentElement?.classList?.contains('aw-clean') ||
+      doc.querySelector?.('.aw-ui.aw-clean') != null
+    ) {
+      return;
+    }
     if (shouldIgnoreBoostGateKeyEvent(e, doc, host)) return;
     e.preventDefault();
     respawnCourse();

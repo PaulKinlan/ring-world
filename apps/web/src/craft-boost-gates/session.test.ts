@@ -73,7 +73,7 @@ describe('craft-boost-gates session & render-bridge', () => {
     }
   });
 
-  it('isolates localStorage errors and sanitizes MessagePort payloads in render-bridge', () => {
+  it('isolates localStorage errors and verifies async MessagePort delivery, ring isolation, and clear in render-bridge', async () => {
     const throwingStorage = {
       getItem: () => {
         throw new Error('SecurityError');
@@ -107,8 +107,9 @@ describe('craft-boost-gates session & render-bridge', () => {
       ).length,
     ).toBe(CRAFT_BOOST_GATES_MAX_BRIDGE_ITEMS);
 
-    // End-to-end MessageChannel replay + sender teardown test.
+    // End-to-end async MessageChannel delivery + ring-switch isolation + clear test.
     const ch = new MessageChannel();
+    const waitPortTick = () => new Promise((r) => setTimeout(r, 25));
     try {
       const listeners = new Map<string, Set<(ev: MessageEvent) => void>>();
       const scope = {
@@ -122,8 +123,10 @@ describe('craft-boost-gates session & render-bridge', () => {
         },
       };
       const setBoostGates = vi.fn();
+      const setActive = vi.fn();
       const setReducedMotion = vi.fn();
       const { spec } = ringSpecFromName('amber-hollow', {});
+      const { spec: otherSpec } = ringSpecFromName('lapis-reef', {});
       const hooks = attachCraftBoostGatesRenderBridge(
         scope as unknown as Pick<WorkerScope, 'addEventListener'>,
       );
@@ -137,6 +140,7 @@ describe('craft-boost-gates session & render-bridge', () => {
             encode: () => {},
             destroy: () => {},
             setBoostGates,
+            setActive,
             setReducedMotion,
           } as never,
         ],
@@ -144,12 +148,55 @@ describe('craft-boost-gates session & render-bridge', () => {
       );
 
       for (const fn of listeners.get('message') ?? []) {
+        // Malformed port message without addEventListener is safely ignored.
+        fn({ data: { __arcwardCraftBoostGatesPort: true, port: {} } } as MessageEvent);
         fn({ data: { __arcwardCraftBoostGatesPort: true, port: ch.port2 } } as MessageEvent);
       }
+
+      setBoostGates.mockClear();
+      setActive.mockClear();
+      setReducedMotion.mockClear();
+
       const sender = createCraftBoostGatesSender(ch.port1);
       sender.setReducedMotion(true);
-      sender.close();
+      await waitPortTick();
+      expect(setReducedMotion).toHaveBeenCalledWith(true);
+
+      const { ringKey } = await import('@arcward/ringspec');
+      const keyA = ringKey(spec);
+      sender.send(keyA, [{ id: 1, pos: { ts0: 0, s: 10, u: 0, h: 30 }, state: 'next' }], {
+        active: true,
+        reducedMotion: true,
+      });
+      await waitPortTick();
+      expect(setActive).toHaveBeenLastCalledWith(true);
+      expect(setBoostGates).toHaveBeenLastCalledWith([
+        {
+          id: 1,
+          pos: { ts0: 0, s: 10, u: 0, h: 30 },
+          radiusM: 18,
+          fwdS: 1,
+          fwdU: 0,
+          state: 'next',
+        },
+      ]);
+
+      // Switching ring hides stale gates from keyA.
+      hooks.onRing?.(otherSpec);
+      expect(setActive).toHaveBeenLastCalledWith(false);
+      expect(setBoostGates).toHaveBeenLastCalledWith([]);
+
+      // Switching back restores keyA gates, then clear(keyA) sets active=false.
+      hooks.onRing?.(spec);
+      expect(setActive).toHaveBeenLastCalledWith(true);
       expect(setBoostGates).toHaveBeenCalled();
+
+      sender.clear(keyA);
+      await waitPortTick();
+      expect(setActive).toHaveBeenLastCalledWith(false);
+      expect(setBoostGates).toHaveBeenLastCalledWith([]);
+
+      sender.close();
     } finally {
       ch.port1.close();
       ch.port2.close();

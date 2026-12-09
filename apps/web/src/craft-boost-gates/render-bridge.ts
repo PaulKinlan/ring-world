@@ -66,6 +66,15 @@ function clampFinite(value: unknown, lo: number, hi: number, fallback: number): 
   return Math.max(lo, Math.min(hi, value));
 }
 
+function safeRingKey(spec: RingSpec | null | undefined): RingKey | null {
+  if (!spec || typeof spec !== 'object') return null;
+  try {
+    return ringKey(spec);
+  } catch {
+    return null;
+  }
+}
+
 /** Sanitizes an incoming `BoostGateRenderInput` from a transferred MessagePort payload. */
 export function sanitizeBoostGateItem(raw: unknown): BoostGateRenderInput | null {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
@@ -153,7 +162,7 @@ export function attachCraftBoostGatesRenderBridge(
     if (latestBatch !== null && (activeRingKey === null || latestBatch.ringKey === activeRingKey)) {
       pushToTakers(latestBatch.gates, latestBatch.active, latestReducedMotion);
     } else {
-      pushToTakers([], true, latestReducedMotion);
+      pushToTakers([], false, latestReducedMotion);
     }
   };
 
@@ -161,15 +170,13 @@ export function attachCraftBoostGatesRenderBridge(
     const data = ev?.data as Partial<CraftBoostGatesPortPayload> | null | undefined;
     if (!data || typeof data !== 'object' || Array.isArray(data)) return;
     if (data.type === 'clear') {
-      if (typeof data.ringKey !== 'string' || latestBatch?.ringKey === data.ringKey) {
+      const targetKey = data.ringKey;
+      if (targetKey !== undefined && typeof targetKey !== 'string') return;
+      if (targetKey === undefined || latestBatch?.ringKey === targetKey) {
         latestBatch = null;
       }
-      if (
-        typeof data.ringKey !== 'string' ||
-        activeRingKey === null ||
-        data.ringKey === activeRingKey
-      ) {
-        pushToTakers([], true, latestReducedMotion);
+      if (targetKey === undefined || activeRingKey === null || targetKey === activeRingKey) {
+        pushToTakers([], false, latestReducedMotion);
       }
       return;
     }
@@ -228,7 +235,14 @@ export function attachCraftBoostGatesRenderBridge(
 
   scope.addEventListener('message', (ev: MessageEvent) => {
     const msg = ev?.data as Partial<CraftBoostGatesPortMessage> | null | undefined;
-    if (msg && typeof msg === 'object' && msg.__arcwardCraftBoostGatesPort === true && msg.port) {
+    if (
+      msg &&
+      typeof msg === 'object' &&
+      !Array.isArray(msg) &&
+      msg.__arcwardCraftBoostGatesPort === true &&
+      msg.port &&
+      typeof (msg.port as Partial<MessagePort>).addEventListener === 'function'
+    ) {
       bindPort(msg.port);
     }
   });
@@ -241,13 +255,13 @@ export function attachCraftBoostGatesRenderBridge(
     ...baseHooks,
     ...(baseOnInit ? { onInit: (init) => baseOnInit(init) } : {}),
     onRing(spec: RingSpec) {
-      activeRingKey = ringKey(spec);
+      activeRingKey = safeRingKey(spec);
       replayActive();
       baseOnRing?.(spec);
     },
     onPasses(passes: readonly RenderPass[], spec: RingSpec) {
-      activeRingKey = ringKey(spec);
-      takers = passes.filter(takesCraftBoostGates);
+      activeRingKey = safeRingKey(spec);
+      takers = Array.isArray(passes) ? passes.filter(takesCraftBoostGates) : [];
       replayActive();
       baseOnPasses?.(passes, spec);
     },

@@ -76,18 +76,17 @@ const flag: FeatureFlag = {
     let stopped = false;
     let controller: CraftBoostGatesController | undefined;
 
-    void import('../craft-boost-gates/boot.ts').then(
-      ({ attachCraftBoostGates }) => {
+    void import('../craft-boost-gates/boot.ts')
+      .then(({ attachCraftBoostGates }) => {
         if (stopped) {
           closePortQuietly(renderPort);
           return;
         }
         controller = attachCraftBoostGates(app, ...(renderPort ? [{ renderPort }] : []));
-      },
-      () => {
+      })
+      .catch(() => {
         closePortQuietly(renderPort);
-      },
-    );
+      });
 
     return () => {
       stopped = true;
