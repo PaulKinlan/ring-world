@@ -205,7 +205,7 @@ export function buildControlGroups(
         ? 'U / O Turn · H / N Pitch'
         : 'Drag Trackpad · L Lock';
     const sprintKey = isRight ? 'Right Shift' : 'Shift';
-    surveyKey = isLeft ? `${holdVerb} G` : isRight ? `${holdVerb} O / Click` : `${holdVerb} Click`;
+    surveyKey = isLeft ? `${holdVerb} G` : isRight ? `${holdVerb} P / Click` : `${holdVerb} Click`;
 
     traversalRows = [
       {

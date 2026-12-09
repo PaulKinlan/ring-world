@@ -79,6 +79,7 @@ describe('controls-guide pure bindings & A11y adaptation', () => {
       'I J K L',
     );
     expect(kbRight[0]?.rows.find((r) => r.action.includes('Look'))?.keys).toContain('U / O Turn');
+    expect(kbRight[1]?.rows.find((r) => r.action.includes('Survey'))?.keys).toBe('Hold P / Click');
 
     const touch = buildControlGroups('touch', DEFAULT_CONTROLS_A11Y);
     expect(touch[0]?.rows.some((r) => r.keys.includes('Left Thumb Stick'))).toBe(true);
@@ -187,6 +188,8 @@ describe('controls-guide ? (Shift+/) hotkey guard & #5106 CSS compliance', () =>
 
   it('keeps CSS strictly #5106 compliant and registers valid lazy FeatureFlag metadata', () => {
     expect(CONTROLS_GUIDE_CSS).not.toMatch(/\.aw-ui\s*\[hidden\]/);
+    expect(CONTROLS_GUIDE_CSS).toContain('bottom: 14px;');
+    expect(CONTROLS_GUIDE_CSS).toContain('left: 50%;');
     expect(CONTROLS_GUIDE_CSS).toContain('body:has(.aw-ui.aw-clean)');
     expect(CONTROLS_GUIDE_CSS).toContain('prefers-reduced-motion: reduce');
     expect(CONTROLS_GUIDE_CSS).toContain('forced-colors: active');

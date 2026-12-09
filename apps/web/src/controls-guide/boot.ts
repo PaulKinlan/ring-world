@@ -25,8 +25,9 @@ export const CONTROLS_GUIDE_DIALOG_CLASS = 'aw-cg-dialog';
 export const CONTROLS_GUIDE_CSS = `
 button.aw-cg-trigger {
   position: fixed;
-  top: 58px;
-  right: 12px;
+  bottom: 14px;
+  left: 50%;
+  transform: translateX(-50%);
   z-index: 16;
   display: inline-flex;
   align-items: center;
