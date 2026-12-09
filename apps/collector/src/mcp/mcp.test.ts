@@ -1,0 +1,633 @@
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath } from 'node:url';
+import { measureBudget } from '@arcward/perfkit';
+import { describe, expect, it } from 'vitest';
+import type { Env } from '../env.ts';
+import { RateLimiter } from '../lib/rate-limit.ts';
+import { handleMcp } from './handler.ts';
+import { MCP_TOOLS } from './tools.ts';
+import { MCP_PROTOCOL_VERSION, parseMcpAgentIdentity } from './types.ts';
+
+const here = dirname(fileURLToPath(import.meta.url));
+const migrationSql = readFileSync(
+  join(here, '..', '..', 'migrations', '2026-12-09-shared-world.sql'),
+  'utf8',
+);
+
+function createSqliteD1(): { db: D1Database; close: () => void } {
+  const sqlite = new DatabaseSync(':memory:');
+  sqlite.exec(migrationSql);
+
+  const wrap = (sql: string, params: unknown[]): D1PreparedStatement =>
+    ({
+      bind(...next: unknown[]) {
+        return wrap(sql, next);
+      },
+      async first<T = unknown>() {
+        const row = sqlite.prepare(sql).get(...(params as never[])) as T | undefined;
+        return row ?? null;
+      },
+      async all<T = unknown>() {
+        const results = sqlite.prepare(sql).all(...(params as never[])) as T[];
+        return {
+          results,
+          success: true,
+          meta: {
+            changed_db: false,
+            changes: 0,
+            duration: 0,
+            last_row_id: 0,
+            rows_read: results.length,
+            rows_written: 0,
+            size_after: 0,
+          },
+        };
+      },
+      async run() {
+        const info = sqlite.prepare(sql).run(...(params as never[]));
+        return {
+          results: [],
+          success: true,
+          meta: {
+            changed_db: Number(info.changes) > 0,
+            changes: Number(info.changes),
+            duration: 0,
+            last_row_id: Number(info.lastInsertRowid),
+            rows_read: 0,
+            rows_written: Number(info.changes),
+            size_after: 0,
+          },
+        };
+      },
+    }) as unknown as D1PreparedStatement;
+
+  const db = {
+    prepare(sql: string) {
+      return wrap(sql, []);
+    },
+  } as unknown as D1Database;
+
+  return { db, close: () => sqlite.close() };
+}
+
+function makeEnv(db: D1Database, extra: Partial<Env> = {}): Env {
+  return {
+    ASSETS: { fetch: async () => new Response('ok') } as unknown as Fetcher,
+    OBS_DB: db,
+    ISOLATION_MODE: 'enforce',
+    ENV: 'dev',
+    ...extra,
+  };
+}
+
+function postMcp(body: unknown, headers: Record<string, string> = {}): Request {
+  return new Request('https://arcward.app/mcp', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...headers,
+    },
+    body: typeof body === 'string' ? body : JSON.stringify(body),
+  });
+}
+
+describe('Remote Headless MCP Server (POST /mcp Streamable HTTP JSON-RPC 2.0)', () => {
+  it('enforces mandatory agent:<provider>:<slug> identity and rejects human/spoofed IDs', () => {
+    expect(parseMcpAgentIdentity('agent:claude:scout-1')).toEqual({
+      authorId: 'agent:claude:scout-1',
+      provider: 'claude',
+      agentSlug: 'scout-1',
+    });
+    expect(parseMcpAgentIdentity('guest:tavu-mirel')).toBeNull();
+    expect(parseMcpAgentIdentity('agent:')).toBeNull();
+    expect(parseMcpAgentIdentity('agent:bad space:1')).toBeNull();
+    expect(parseMcpAgentIdentity('agent:mcp:bad\nid')).toBeNull();
+    expect(parseMcpAgentIdentity(null)).toBeNull();
+  });
+
+  it('serves GET /mcp discovery, initialize, ping, notifications/initialized, and tools/list', async () => {
+    const { db, close } = createSqliteD1();
+    try {
+      const env = makeEnv(db);
+
+      const getRes = await handleMcp(new Request('https://arcward.app/mcp'), env);
+      expect(getRes.status).toBe(200);
+      expect(getRes.headers.get('cache-control')).toBe('no-store');
+      expect(getRes.headers.get('mcp-protocol-version')).toBe(MCP_PROTOCOL_VERSION);
+      const discovery = (await getRes.json()) as { tools: string[]; endpoint: string };
+      expect(discovery.endpoint).toBe('/mcp');
+      expect(discovery.tools).toHaveLength(MCP_TOOLS.length);
+
+      const initRes = await handleMcp(
+        postMcp({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }),
+        env,
+      );
+      expect(initRes.status).toBe(200);
+      const initBody = (await initRes.json()) as {
+        result: { protocolVersion: string; serverInfo: { name: string } };
+      };
+      expect(initBody.result.protocolVersion).toBe(MCP_PROTOCOL_VERSION);
+      expect(initBody.result.serverInfo.name).toBe('arcward-remote-mcp');
+
+      const notifRes = await handleMcp(
+        postMcp({ jsonrpc: '2.0', method: 'notifications/initialized' }),
+        env,
+      );
+      expect(notifRes.status).toBe(202);
+
+      const listRes = await handleMcp(
+        postMcp({ jsonrpc: '2.0', id: 2, method: 'tools/list' }),
+        env,
+      );
+      expect(listRes.status).toBe(200);
+      const listBody = (await listRes.json()) as { result: { tools: { name: string }[] } };
+      expect(listBody.result.tools.map((t) => t.name)).toEqual([
+        'observe_surroundings',
+        'sample_local_grid',
+        'move_to',
+        'scout_for',
+        'place_cairn',
+        'place_echo_stone',
+        'render_topo_card',
+      ]);
+
+      const badMethod = await handleMcp(
+        new Request('https://arcward.app/mcp', { method: 'DELETE' }),
+        env,
+      );
+      expect(badMethod.status).toBe(405);
+    } finally {
+      close();
+    }
+  });
+
+  it('enforces MCP_API_TOKENS bearer auth and agent header, rejecting unauthorized or spoofed calls', async () => {
+    const { db, close } = createSqliteD1();
+    try {
+      const env = makeEnv(db, { MCP_API_TOKENS: 'secret-tok-1,secret-tok-2' });
+
+      // Missing bearer token -> 401
+      const noToken = await handleMcp(
+        postMcp(
+          {
+            jsonrpc: '2.0',
+            id: 1,
+            method: 'tools/call',
+            params: { name: 'observe_surroundings', arguments: { ringKey: 'amber-hollow' } },
+          },
+          { 'X-Arcward-Agent-Id': 'agent:mcp:scout-1' },
+        ),
+        env,
+      );
+      expect(noToken.status).toBe(401);
+
+      // Valid bearer but human author ID -> 401
+      const spoofed = await handleMcp(
+        postMcp(
+          {
+            jsonrpc: '2.0',
+            id: 2,
+            method: 'tools/call',
+            params: { name: 'observe_surroundings', arguments: { ringKey: 'amber-hollow' } },
+          },
+          {
+            Authorization: 'Bearer secret-tok-2',
+            'X-Arcward-Agent-Id': 'guest:human-spoof',
+          },
+        ),
+        env,
+      );
+      expect(spoofed.status).toBe(401);
+
+      // Valid bearer + valid agent:* ID -> 200
+      const ok = await handleMcp(
+        postMcp(
+          {
+            jsonrpc: '2.0',
+            id: 3,
+            method: 'tools/call',
+            params: { name: 'observe_surroundings', arguments: { ringKey: 'amber-hollow' } },
+          },
+          {
+            Authorization: 'Bearer secret-tok-2',
+            'X-Arcward-Agent-Id': 'agent:mcp:scout-1',
+          },
+        ),
+        env,
+        { readLimiter: new RateLimiter(10, 10) },
+      );
+      expect(ok.status).toBe(200);
+    } finally {
+      close();
+    }
+  });
+
+  it('runs observe_surroundings, sample_local_grid, scout_for, move_to, and persists MP2 cairns & echo-stones into D1', async () => {
+    const { db, close } = createSqliteD1();
+    try {
+      const env = makeEnv(db);
+      const opts = {
+        readLimiter: new RateLimiter(20, 10),
+        writeLimiter: new RateLimiter(10, 10),
+        now: () => 1_700_000_000_000,
+      };
+      const agentHeaders = { 'X-Arcward-Agent-Id': 'agent:gemini:scout-42' };
+
+      // 1. Place Signal Cairn + Resonance Echo-Stone in D1 (idempotent + strict MP2 zero-free-text).
+      const cairnRes = await handleMcp(
+        postMcp(
+          {
+            jsonrpc: '2.0',
+            id: 10,
+            method: 'tools/call',
+            params: {
+              name: 'place_cairn',
+              arguments: {
+                ringKey: 'amber-hollow',
+                pos: { ts0: 0, s: 12, u: 4, h: 100 },
+                cairnKind: 'beacon',
+                phrase: {
+                  direction: 'spinward',
+                  subject: 'overlook',
+                  distance: '200m',
+                  glyph: 'arch',
+                },
+                entityId: 'mcp-cairn-1',
+                clientOpId: 'mcp-op-c1',
+                simTimeS: 100,
+              },
+            },
+          },
+          agentHeaders,
+        ),
+        env,
+        opts,
+      );
+      expect(cairnRes.status).toBe(200);
+      const cairnBody = (await cairnRes.json()) as {
+        result: { structuredContent: { ok: boolean; duplicate: boolean; authorKind: string } };
+      };
+      expect(cairnBody.result.structuredContent.ok).toBe(true);
+      expect(cairnBody.result.structuredContent.duplicate).toBe(false);
+      expect(cairnBody.result.structuredContent.authorKind).toBe('agent');
+
+      // Duplicate clientOpId returns duplicate: true cleanly.
+      const cairnDup = await handleMcp(
+        postMcp(
+          {
+            jsonrpc: '2.0',
+            id: 11,
+            method: 'tools/call',
+            params: {
+              name: 'place_cairn',
+              arguments: {
+                ringKey: 'amber-hollow',
+                pos: { ts0: 0, s: 12, u: 4, h: 100 },
+                cairnKind: 'beacon',
+                phrase: {
+                  direction: 'spinward',
+                  subject: 'overlook',
+                  distance: '200m',
+                  glyph: 'arch',
+                },
+                entityId: 'mcp-cairn-1',
+                clientOpId: 'mcp-op-c1',
+                simTimeS: 100,
+              },
+            },
+          },
+          agentHeaders,
+        ),
+        env,
+        opts,
+      );
+      const cairnDupBody = (await cairnDup.json()) as {
+        result: { structuredContent: { duplicate: boolean } };
+      };
+      expect(cairnDupBody.result.structuredContent.duplicate).toBe(true);
+
+      // Free-text phrase injection must be rejected with 400.
+      const badPhrase = await handleMcp(
+        postMcp(
+          {
+            jsonrpc: '2.0',
+            id: 12,
+            method: 'tools/call',
+            params: {
+              name: 'place_cairn',
+              arguments: {
+                ringKey: 'amber-hollow',
+                pos: { ts0: 0, s: 12, u: 4, h: 100 },
+                cairnKind: 'trail',
+                phrase: {
+                  direction: 'free-text-injection',
+                  subject: 'overlook',
+                  distance: 'near',
+                  glyph: 'arch',
+                },
+              },
+            },
+          },
+          agentHeaders,
+        ),
+        env,
+        opts,
+      );
+      expect(badPhrase.status).toBe(400);
+
+      // Place Echo-Stone in the same region.
+      const echoRes = await handleMcp(
+        postMcp(
+          {
+            jsonrpc: '2.0',
+            id: 13,
+            method: 'tools/call',
+            params: {
+              name: 'place_echo_stone',
+              arguments: {
+                ringKey: 'amber-hollow',
+                pos: { ts0: 0, s: 18, u: -6, h: 100 },
+                timbre: 'crystal',
+                cadence: 'welcome',
+                phrase: {
+                  direction: 'here',
+                  subject: 'water',
+                  distance: 'near',
+                  glyph: 'wave',
+                },
+                entityId: 'mcp-echo-1',
+                clientOpId: 'mcp-op-e1',
+                simTimeS: 105,
+              },
+            },
+          },
+          agentHeaders,
+        ),
+        env,
+        opts,
+      );
+      expect(echoRes.status).toBe(200);
+
+      // 2. observe_surroundings hydrates D1 world_ops and sees BOTH the cairn and echo-stone!
+      const obsRes = await handleMcp(
+        postMcp(
+          {
+            jsonrpc: '2.0',
+            id: 14,
+            method: 'tools/call',
+            params: {
+              name: 'observe_surroundings',
+              arguments: {
+                ringKey: 'amber-hollow',
+                pos: { ts0: 0, s: 10, u: 0, h: 100 },
+                yawDeg: 0,
+                radiusM: 2_000,
+              },
+            },
+          },
+          agentHeaders,
+        ),
+        env,
+        opts,
+      );
+      expect(obsRes.status).toBe(200);
+      const obsBody = (await obsRes.json()) as {
+        result: {
+          structuredContent: {
+            surroundings: { radar: { id: string; kind: string }[] };
+          };
+        };
+      };
+      const radarIds = obsBody.result.structuredContent.surroundings.radar.map((r) => r.id);
+      expect(radarIds).toContain('cairn:mcp-cairn-1');
+      expect(radarIds).toContain('echo:mcp-echo-1');
+
+      // 3. sample_local_grid returns exact 17x17 elevation + surface + walkability matrices.
+      const gridRes = await handleMcp(
+        postMcp(
+          {
+            jsonrpc: '2.0',
+            id: 15,
+            method: 'tools/call',
+            params: {
+              name: 'sample_local_grid',
+              arguments: { ringKey: 'amber-hollow', size: 17, stepM: 8 },
+            },
+          },
+          agentHeaders,
+        ),
+        env,
+        opts,
+      );
+      expect(gridRes.status).toBe(200);
+      const gridBody = (await gridRes.json()) as {
+        result: {
+          structuredContent: {
+            grid: { size: number; surface: string; walkable: string; elevDeltaDm: number[] };
+          };
+        };
+      };
+      expect(gridBody.result.structuredContent.grid.size).toBe(17);
+      expect(gridBody.result.structuredContent.grid.surface).toHaveLength(289);
+      expect(gridBody.result.structuredContent.grid.walkable).toHaveLength(289);
+      expect(gridBody.result.structuredContent.grid.elevDeltaDm).toHaveLength(289);
+
+      // 4. scout_for returns ranked deterministic candidates.
+      const scoutRes = await handleMcp(
+        postMcp(
+          {
+            jsonrpc: '2.0',
+            id: 16,
+            method: 'tools/call',
+            params: {
+              name: 'scout_for',
+              arguments: { ringKey: 'amber-hollow', goal: 'overlook', radiusM: 12_000 },
+            },
+          },
+          agentHeaders,
+        ),
+        env,
+        opts,
+      );
+      expect(scoutRes.status).toBe(200);
+      const scoutBody = (await scoutRes.json()) as {
+        result: { structuredContent: { goal: string; candidates: unknown[] } };
+      };
+      expect(scoutBody.result.structuredContent.goal).toBe('overlook');
+      expect(Array.isArray(scoutBody.result.structuredContent.candidates)).toBe(true);
+
+      // 5. move_to drives headless autopilot physics toward a nearby bearing target.
+      const moveRes = await handleMcp(
+        postMcp(
+          {
+            jsonrpc: '2.0',
+            id: 17,
+            method: 'tools/call',
+            params: {
+              name: 'move_to',
+              arguments: {
+                ringKey: 'amber-hollow',
+                target: { kind: 'bearing', bearingDeg: 0, distM: 12 },
+                maxDurationS: 6,
+              },
+            },
+          },
+          agentHeaders,
+        ),
+        env,
+        opts,
+      );
+      expect(moveRes.status).toBe(200);
+      const moveBody = (await moveRes.json()) as {
+        result: {
+          structuredContent: {
+            move: { status: string; ticksRun: number; distanceRemainingM: number };
+          };
+        };
+      };
+      expect(['arrived', 'timeout', 'stuck']).toContain(
+        moveBody.result.structuredContent.move.status,
+      );
+      expect(moveBody.result.structuredContent.move.ticksRun).toBeGreaterThan(0);
+    } finally {
+      close();
+    }
+  });
+
+  it('renders deterministic topdown and horizon SVG topo cards well under the 5 ms real CPU budget', async () => {
+    const { db, close } = createSqliteD1();
+    try {
+      const env = makeEnv(db);
+      const opts = { readLimiter: new RateLimiter(100, 100) };
+      const headers = { 'X-Arcward-Agent-Id': 'agent:mcp:topo-1' };
+
+      const topRes = await handleMcp(
+        postMcp(
+          {
+            jsonrpc: '2.0',
+            id: 20,
+            method: 'tools/call',
+            params: {
+              name: 'render_topo_card',
+              arguments: { ringKey: 'amber-hollow', view: 'topdown', radiusM: 160 },
+            },
+          },
+          headers,
+        ),
+        env,
+        opts,
+      );
+      expect(topRes.status).toBe(200);
+      const topBody = (await topRes.json()) as {
+        result: { structuredContent: { view: string; mimeType: string; svg: string } };
+      };
+      expect(topBody.result.structuredContent.view).toBe('topdown');
+      expect(topBody.result.structuredContent.mimeType).toBe('image/svg+xml');
+      expect(topBody.result.structuredContent.svg).toContain('<svg ');
+      expect(topBody.result.structuredContent.svg).toContain('TOPDOWN');
+
+      const horRes = await handleMcp(
+        postMcp(
+          {
+            jsonrpc: '2.0',
+            id: 21,
+            method: 'tools/call',
+            params: {
+              name: 'render_topo_card',
+              arguments: { ringKey: 'amber-hollow', view: 'horizon', radiusM: 1200 },
+            },
+          },
+          headers,
+        ),
+        env,
+        opts,
+      );
+      expect(horRes.status).toBe(200);
+      const horBody = (await horRes.json()) as {
+        result: { structuredContent: { view: string; svg: string } };
+      };
+      expect(horBody.result.structuredContent.view).toBe('horizon');
+      expect(horBody.result.structuredContent.svg).toContain('HORIZON');
+
+      // Real budget: < 5 ms per card; test enforces AGENTS.md Rule-9 10x CI cap (50 ms).
+      const { createHeadlessMcpSession } = await import('./world-session.ts');
+      const { renderTopoCard } = await import('./topo-card.ts');
+      const { observeSurroundings } = await import('@arcward/sim');
+      const session = await createHeadlessMcpSession(
+        { ringKey: 'amber-hollow', hydrateD1: false },
+        env,
+      );
+      expect(session).not.toBeNull();
+      if (session) {
+        const obs = observeSurroundings(session.world, {
+          ctx: session.runtime.ctx,
+          ground: session.runtime.ground,
+          water: null,
+        });
+        const timing = await measureBudget(
+          () => {
+            renderTopoCard(session.world, {
+              view: 'horizon',
+              ctx: session.runtime.ctx,
+              ground: session.runtime.ground,
+              pose: obs.pose,
+              radar: obs.radar,
+            });
+          },
+          { warmups: 2, rounds: 5, pauseMs: 10 },
+        );
+        console.log(
+          `[collector-mcp] renderTopoCard(horizon): ${timing.normalisedMs.toFixed(3)} ms (raw=${timing.ms.toFixed(3)} ms, factor=${timing.runnerFactor.toFixed(2)})`,
+        );
+        expect(timing.normalisedMs).toBeLessThan(50);
+      }
+    } finally {
+      close();
+    }
+  });
+
+  it('enforces per-agent rate limits with JSON-RPC -32029 and HTTP 429', async () => {
+    const { db, close } = createSqliteD1();
+    try {
+      const env = makeEnv(db);
+      const readLimiter = new RateLimiter(1, 0);
+      const headers = { 'X-Arcward-Agent-Id': 'agent:mcp:burst-test' };
+
+      const r1 = await handleMcp(
+        postMcp(
+          {
+            jsonrpc: '2.0',
+            id: 1,
+            method: 'tools/call',
+            params: { name: 'observe_surroundings', arguments: { ringKey: 'amber-hollow' } },
+          },
+          headers,
+        ),
+        env,
+        { readLimiter, now: () => 10_000 },
+      );
+      expect(r1.status).toBe(200);
+
+      const r2 = await handleMcp(
+        postMcp(
+          {
+            jsonrpc: '2.0',
+            id: 2,
+            method: 'tools/call',
+            params: { name: 'observe_surroundings', arguments: { ringKey: 'amber-hollow' } },
+          },
+          headers,
+        ),
+        env,
+        { readLimiter, now: () => 10_000 },
+      );
+      expect(r2.status).toBe(429);
+      const errBody = (await r2.json()) as { error: { code: number } };
+      expect(errBody.error.code).toBe(-32029);
+    } finally {
+      close();
+    }
+  });
+});

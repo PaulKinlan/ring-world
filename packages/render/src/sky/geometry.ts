@@ -5,8 +5,9 @@
 // radius R and camera angle, so the GPU shader never touches large metre coordinates.
 // Local camera frame (matches packages/render/src/frame/camera.ts):
 //   +x = +s (spinward tangent), +y = +u (across, parallel to axis), +z = +h (up toward axis).
-import { floorMod, type RingSpec } from '@arcward/core';
+import { floorMod, type RingEnds, type RingSpec } from '@arcward/core';
 import { ringFraction } from '../frame/view.ts';
+import { isCappedCylinder, ringEndsOf, SKY_ENDCAP_SENTINEL } from './oneill.ts';
 
 const TWO_PI = 2 * Math.PI;
 const INV_TWO_PI = 1 / TWO_PI;
@@ -84,6 +85,8 @@ export interface SkyCameraSetup {
   readonly cAir: number;
   /** Ring spin rotation angle in [0, 2pi), pre-reduced in float64 from timeS / rotationS. */
   readonly spinPhaseRad: number;
+  /** End treatment: `'rim'` for open rings, `'caps'` for closed O'Neill cylinders (#2219). */
+  readonly ends: RingEnds;
   /** Inertial frame angle (camAngleRad + spinPhaseRad) mod 2pi, for the fixed starfield. */
   readonly inertialAngleRad: number;
 }
@@ -142,10 +145,14 @@ function finiteOr(v: number, fallback: number): number {
   return Number.isFinite(v) ? v : fallback;
 }
 
-/** Air shell thickness for a ring (m): scales as 1/g, capped so air stays inside the rim walls. */
+/** Air shell thickness for a ring (m): scales as 1/g, capped so air stays inside the rim walls (or full radius on closed cylinders). */
 export function ringAirThicknessM(ring: RingSpec): number {
   const g = Math.max(0.1, finiteOr(ring.gravityG, 1));
   const ideal = AIR_THICKNESS_1G_M / g;
+  if (isCappedCylinder(ring)) {
+    const r = Number.isFinite(ring.radiusM) && ring.radiusM > 0 ? ring.radiusM : 0;
+    return Math.min(ideal, Math.max(100, r));
+  }
   const rimWallH =
     Number.isFinite(ring.rimWallHeightM) && ring.rimWallHeightM > 0 ? ring.rimWallHeightM : 0;
   return Math.min(ideal, Math.max(100, rimWallH * 0.95));
@@ -195,8 +202,13 @@ export function makeSkyCameraSetup(
   const rOverHalfW = R / halfW;
   const u0Norm = safeU / halfW;
   const u0OverR = safeU / R;
+  const ends = ringEndsOf(ring);
   const wallH =
-    Number.isFinite(ring.rimWallHeightM) && ring.rimWallHeightM > 0 ? ring.rimWallHeightM : 0;
+    ends === 'caps'
+      ? 0
+      : Number.isFinite(ring.rimWallHeightM) && ring.rimWallHeightM > 0
+        ? ring.rimWallHeightM
+        : 0;
   const wallOverR = wallH / R;
   const airOverR = ringAirThicknessM(ring) / R;
   const cAir = (airOverR - eh) * (2 - airOverR - eh);
@@ -222,6 +234,7 @@ export function makeSkyCameraSetup(
     airOverR,
     cAir,
     spinPhaseRad,
+    ends,
     inertialAngleRad,
   };
 }
@@ -261,11 +274,24 @@ export function writeSkyCameraUniforms(
   const rOverHalfW = R / halfW;
   const u0Norm = safeU / halfW;
   const u0OverR = safeU / R;
-  const wallH =
-    Number.isFinite(ring.rimWallHeightM) && ring.rimWallHeightM > 0 ? ring.rimWallHeightM : 0;
-  const wallOverR = wallH / R;
-  const airOverR = ringAirThicknessM(ring) / R;
+  const capped = isCappedCylinder(ring);
+  const wallH = capped
+    ? 0
+    : Number.isFinite(ring.rimWallHeightM) && ring.rimWallHeightM > 0
+      ? ring.rimWallHeightM
+      : 0;
+  const wallOverR = capped ? SKY_ENDCAP_SENTINEL : wallH / R;
+  const airM = ringAirThicknessM(ring);
+  const airOverR = airM / R;
   const cAir = (airOverR - eh) * (2 - airOverR - eh);
+  let effectiveVerticalTau = Number.isFinite(verticalTau) && verticalTau >= 0 ? verticalTau : 0;
+  if (capped && effectiveVerticalTau > 0) {
+    const g = Math.max(0.1, finiteOr(ring.gravityG, 1));
+    const idealAirM = AIR_THICKNESS_1G_M / g;
+    if (idealAirM > 0 && airM < idealAirM) {
+      effectiveVerticalTau *= airM / idealAirM;
+    }
+  }
   const spinFrac =
     Number.isFinite(ring.rotationS) && ring.rotationS > 0
       ? floorMod(safeTimeS / ring.rotationS, 1)
@@ -287,7 +313,7 @@ export function writeSkyCameraUniforms(
   out[offset + 8] = finiteOr(wallOverR, 0);
   out[offset + 9] = finiteOr(airOverR, 0);
   out[offset + 10] = finiteOr(cAir, 0);
-  out[offset + 11] = Number.isFinite(verticalTau) && verticalTau >= 0 ? verticalTau : 0;
+  out[offset + 11] = effectiveVerticalTau;
   out[offset + 12] = tintR;
   out[offset + 13] = tintG;
   out[offset + 14] = tintB;
@@ -489,6 +515,7 @@ export function intersectRimWalls(
     !Number.isFinite(setup.camSNorm) ||
     !Number.isFinite(setup.radiusM) ||
     Math.abs(dy) <= 1e-12 ||
+    setup.ends === 'caps' ||
     setup.wallOverR <= 0
   ) {
     return null;

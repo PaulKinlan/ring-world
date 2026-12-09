@@ -172,7 +172,7 @@ describe('weather/boot (#1369)', () => {
   });
 
   it('guards Shift+W hotkey against wrong modifiers, repeats, inputs, modals, and Clean View', () => {
-    const cleanDoc = (clean: boolean, modal = false) =>
+    const cleanDoc = (clean: boolean, modal = false, ariaModal = false) =>
       ({
         activeElement: null,
         documentElement: {
@@ -180,6 +180,7 @@ describe('weather/boot (#1369)', () => {
         },
         querySelector: (sel: string) => {
           if (modal && sel.includes('dialog')) return {};
+          if (ariaModal && sel.includes('aria-modal')) return {};
           if (clean && sel.includes('aw-clean')) return {};
           return null;
         },
@@ -205,6 +206,19 @@ describe('weather/boot (#1369)', () => {
     expect(shouldIgnoreWeatherHotkey(mkKey({ code: 'KeyE' }), cleanDoc(false))).toBe(true);
     expect(shouldIgnoreWeatherHotkey(mkKey(), cleanDoc(true))).toBe(true);
     expect(shouldIgnoreWeatherHotkey(mkKey(), cleanDoc(false, true))).toBe(true);
+    expect(shouldIgnoreWeatherHotkey(mkKey(), cleanDoc(false, false, true))).toBe(true);
+    expect(shouldIgnoreWeatherHotkey(mkKey({ isComposing: true }), cleanDoc(false))).toBe(true);
+    expect(shouldIgnoreWeatherHotkey(mkKey({ keyCode: 229 }), cleanDoc(false))).toBe(true);
+    expect(
+      shouldIgnoreWeatherHotkey(
+        mkKey({
+          composedPath: () => {
+            throw new Error('synthetic throwing composedPath');
+          },
+        }),
+        cleanDoc(false),
+      ),
+    ).toBe(false);
     expect(WEATHER_HUD_EVENT).toBe('arcward:weather');
   });
 
@@ -426,14 +440,20 @@ describe('weather/boot (#1369)', () => {
       return el;
     };
 
+    const headChildren: ReturnType<typeof makeFakeEl>[] = [];
     const bodyChildren: ReturnType<typeof makeFakeEl>[] = [];
+    const head = {
+      ...makeFakeEl('head'),
+      append: (...nodes: ReturnType<typeof makeFakeEl>[]) => headChildren.push(...nodes),
+    };
     const doc = {
-      head: makeFakeEl('head'),
+      head,
       body: {
         append: (...nodes: ReturnType<typeof makeFakeEl>[]) => bodyChildren.push(...nodes),
       },
       createElement: (tag: string) => makeFakeEl(tag),
-      getElementById: () => null,
+      getElementById: (id: string) =>
+        headChildren.find((el) => el.id === id && !el.removed) ?? null,
       querySelector: () => null,
       addEventListener: () => {},
       removeEventListener: () => {},
@@ -476,6 +496,16 @@ describe('weather/boot (#1369)', () => {
     expect(snap?.pressureReadout).toMatch(/hPa/);
     expect(snap?.forecastSummary.length).toBeGreaterThan(0);
 
+    const styleEl = headChildren.find((el) => el.id === 'aw-weather-hud-style');
+    expect(styleEl).toBeDefined();
+    expect(styleEl?.textContent).not.toContain('!important');
+    expect(styleEl?.textContent).toContain('.aw-weather-pill[hidden]');
+    expect(styleEl?.textContent).toContain('html.aw-clean .aw-weather-pill');
+    expect(styleEl?.textContent).toContain('html.aw-clean .aw-weather-flash');
+
+    const pillEl = bodyChildren.find((el) => el.className === 'aw-weather-pill');
+    expect(pillEl).toBeDefined();
+
     // Distant strike works even with audio disabled and in clear sky: sends GPU flash + activates overlay.
     expect(ctrl.triggerThunder(1_400, 0.25, 0.85)).toBe(true);
     expect(flashesSent).toHaveLength(1);
@@ -487,20 +517,31 @@ describe('weather/boot (#1369)', () => {
     const flashEl = bodyChildren.find((el) => el.className === 'aw-weather-flash');
     expect(flashEl).toBeDefined();
     expect(flashEl?.classList.contains('aw-weather-flash-on')).toBe(true);
+    expect(pillEl?.classList.contains('aw-weather-strike-pulse')).toBe(true);
 
-    // Immediate second strike inside WCAG 1200 ms window suppresses repeat flash.
+    // Immediate second strike inside WCAG 1200 ms window suppresses repeat visual & GPU flash.
     expect(ctrl.triggerThunder(1_400, -0.3, 0.9)).toBe(true);
     expect(flashEvents.at(-1)?.visualSuppressed).toBe(true);
+    expect(flashesSent).toHaveLength(1);
 
-    // Under prefers-reduced-motion, visual overlay flash is suppressed while event records suppression.
+    // Under prefers-reduced-motion, GPU flash, visual overlay flash, AND pill border pulse are suppressed.
+    pillEl?.classList.remove('aw-weather-strike-pulse');
+    flashEl?.classList.remove('aw-weather-flash-on');
     reducedMotion = true;
-    expect(ctrl.triggerThunder(1_400, -0.3, 0.9)).toBe(true);
+    expect(ctrl.triggerThunder(-0, -0, 0.9)).toBe(true);
     expect(flashEvents.at(-1)?.visualSuppressed).toBe(true);
+    expect(Object.is(flashEvents.at(-1)?.distanceM, -0)).toBe(false);
+    expect(Object.is(flashEvents.at(-1)?.pan, -0)).toBe(false);
+    expect(flashesSent).toHaveLength(1);
+    expect(flashEl?.classList.contains('aw-weather-flash-on')).toBe(false);
+    expect(pillEl?.classList.contains('aw-weather-strike-pulse')).toBe(false);
 
     ctrl.stop();
     expect(flashEl?.removed).toBe(true);
+    expect(pillEl?.removed).toBe(true);
+    expect(styleEl?.removed).toBe(true);
 
-    // Vacuum ring rejects atmospheric lightning cleanly.
+    // Vacuum ring (and NaN atmosphere density) rejects atmospheric lightning cleanly.
     const { app: vacApp } = makeFakeApp('verdant-halo');
     const baseSpec = vacApp.spec;
     if (!baseSpec) throw new Error('expected spec');
@@ -512,5 +553,14 @@ describe('weather/boot (#1369)', () => {
     const vacCtrl = attachWeatherHud(vacApp, { intervalMs: 0, enableAudio: false });
     expect(vacCtrl.triggerThunder(1_400, 0.25, 0.85)).toBe(false);
     vacCtrl.stop();
+
+    const nanSpec = {
+      ...baseSpec,
+      atmosphere: { ...baseSpec.atmosphere, density: Number.NaN },
+    };
+    Object.defineProperty(vacApp, 'spec', { get: () => nanSpec });
+    const nanCtrl = attachWeatherHud(vacApp, { intervalMs: 0, enableAudio: false });
+    expect(nanCtrl.triggerThunder(1_400, 0.25, 0.85)).toBe(false);
+    nanCtrl.stop();
   });
 });

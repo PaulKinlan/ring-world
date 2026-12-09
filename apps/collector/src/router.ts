@@ -2,6 +2,7 @@
 import { OBS_ENDPOINT, REPORTS_ENDPOINT } from '@arcward/core';
 import type { Env } from './env.ts';
 import { json, methodNotAllowed } from './lib/body.ts';
+import { handleMcp, MCP_ENDPOINT } from './mcp/handler.ts';
 import { injectOgMeta } from './og/html.ts';
 import { buildOgMeta } from './og/moderate.ts';
 import { handleOgCard, OG_CARD_ENDPOINT } from './og/route.ts';
@@ -15,7 +16,7 @@ import { isBlockedSourceMapPath } from './sourcemaps/index.ts';
 
 export const HEALTH_ENDPOINT = '/_/health';
 export const DEV_RECENT_ENDPOINT = '/_/dev/recent';
-export { WORLD_ENDPOINT_PREFIX };
+export { MCP_ENDPOINT, WORLD_ENDPOINT_PREFIX };
 
 const SURFACES_PREFIX = '/assets/surfaces/';
 const MODELS_PREFIX = '/assets/models/';
@@ -136,6 +137,10 @@ export async function route(request: Request, env: Env): Promise<Response> {
   // Source maps and the private /__sourcemaps__ asset prefix are never served publicly (#37).
   if (isBlockedSourceMapPath(pathname)) {
     return json({ error: 'not found' }, 404);
+  }
+  // Streamable HTTP Remote Headless MCP endpoint (`POST /mcp` JSON-RPC 2.0, `GET /mcp` discovery).
+  if (pathname === MCP_ENDPOINT) {
+    return handleMcp(request, env);
   }
   if (pathname.startsWith('/_/')) {
     if (pathname.startsWith(WORLD_ENDPOINT_PREFIX)) {

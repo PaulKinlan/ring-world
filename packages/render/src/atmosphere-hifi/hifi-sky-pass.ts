@@ -22,6 +22,7 @@ import {
   writeSkyCameraUniforms,
 } from '../sky/geometry.ts';
 import { packSkyLightBlock, SKY_LIGHT_WGSL } from '../sky/light-compat.ts';
+import { SKY_ENDCAP_WGSL } from '../sky/oneill.ts';
 import {
   buildAlbedoMipLevels,
   generateStandInOverview,
@@ -34,7 +35,7 @@ import hifiSkyBodyWgsl from './hifi-sky.wgsl?raw';
 import { type HifiAtmosphereSource, HifiPrepareResolver } from './prepare-lookup.ts';
 import { DeferredTextureRetirer } from './retire.ts';
 
-export const HIFI_SKY_SHADER_WGSL = `${FRAME_UNIFORMS_WGSL}\n${SKY_LIGHT_WGSL}\n${SKY_ATMOS_WGSL}\n${SKY_ARTIFICIAL_WGSL}\n${commonWgsl}\n${hifiSkyBodyWgsl}`;
+export const HIFI_SKY_SHADER_WGSL = `${FRAME_UNIFORMS_WGSL}\n${SKY_LIGHT_WGSL}\n${SKY_ATMOS_WGSL}\n${SKY_ARTIFICIAL_WGSL}\n${SKY_ENDCAP_WGSL}\n${commonWgsl}\n${hifiSkyBodyWgsl}`;
 
 // The same order as the M1 sky pass this one stands in for: after every opaque pass, so
 // early-Z skips the pixels they cover, and not equal to any of their orders (#338).

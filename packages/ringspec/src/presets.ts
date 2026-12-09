@@ -3,8 +3,8 @@
 // preset with no code change.
 
 import { type LightOption, type RingClassData, ringClasses } from '@arcward/content';
-import type { RingOverrides } from '@arcward/core';
-import { TWO_PI } from './constants.ts';
+import { CYLINDER_CIRC_QUANTUM_M, type RingOverrides } from '@arcward/core';
+import { CYLINDER_RADIUS_RANGE_M, TWO_PI } from './constants.ts';
 import { quantiseCircumference } from './generate.ts';
 
 function likeliest(rc: RingClassData): LightOption | undefined {
@@ -32,3 +32,36 @@ function presetFor(rc: RingClassData): RingOverrides {
 export const presets: Readonly<Record<string, RingOverrides>> = Object.freeze(
   Object.fromEntries(ringClasses.map((rc) => [rc.id, presetFor(rc)])),
 );
+
+/**
+ * Closed O'Neill cylinder presets (design 36, #2219):
+ * - `islandThree`: classic O'Neill Island Three (~6.52 km diameter × 32 km length, C = 20,480 m = 5 × 4,096 m, 1 g).
+ * - `rama`: Arthur C. Clarke Rama scale (~15.65 km diameter × 50 km length, C = 49,152 m = 12 × 4,096 m, 0.7 g).
+ */
+export const cylinderPresets: Readonly<Record<'islandThree' | 'rama', RingOverrides>> =
+  Object.freeze({
+    islandThree: Object.freeze<RingOverrides>({
+      ringClass: 'bishop',
+      ends: 'caps',
+      bands: 1,
+      generator: 'oneill-habitat-v1',
+      radiusM:
+        quantiseCircumference(3_259.5, CYLINDER_RADIUS_RANGE_M, CYLINDER_CIRC_QUANTUM_M) / TWO_PI,
+      widthM: 32_000,
+      gravityG: 1,
+      light: 'artificial',
+      oceanFraction: 0.25,
+    }),
+    rama: Object.freeze<RingOverrides>({
+      ringClass: 'bishop',
+      ends: 'caps',
+      bands: 1,
+      generator: 'oneill-habitat-v1',
+      radiusM:
+        quantiseCircumference(7_822.8, CYLINDER_RADIUS_RANGE_M, CYLINDER_CIRC_QUANTUM_M) / TWO_PI,
+      widthM: 50_000,
+      gravityG: 0.7,
+      light: 'artificial',
+      oceanFraction: 0.35,
+    }),
+  });

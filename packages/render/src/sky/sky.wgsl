@@ -376,13 +376,16 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
 
   let hitRing = bandCov > 0.0;
 
-  // --- 2. Analytic rim walls at u = +/- W/2 up to rimWallHeightM (with sub-pixel top AA) ---
+  // --- 2. Analytic rim walls (ends === 'rim') or closed end-cap discs (ends === 'caps', #2219) ---
+  let isCapped = wallOverR < -0.5;
   var tWall: f32 = 1e20;
   var hitWall = false;
   var wallCov: f32 = 0.0;
   var wallHOverR: f32 = 0.0;
   var wallHNorm: f32 = 0.0;
   var wallSideSign: f32 = 1.0;
+  var capOuter = false;
+  var capRq: f32 = 1.0;
   var tWallPlane: f32 = 1e20;
 
   if (abs(dir.y) > 1e-9) {
@@ -392,8 +395,63 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
       tWallPlane = tp;
     }
 
-    if (SKY_HAS_WALL && wallOverR > 0.0) {
-      if (SKY_CAM_INSIDE || abs(u0Norm) <= 1.0) {
+    if (SKY_HAS_WALL) {
+      if (isCapped) {
+        if (SKY_CAM_INSIDE || abs(u0Norm) <= 1.0) {
+          if (tp > 0.0 && tp < tRing) {
+            let capAA = max(tp * pixAng * 0.75, 1e-4);
+            let oneMinusRq2 = cCyl + tp * (2.0 * b - a * tp);
+            if (oneMinusRq2 >= -2.0 * capAA) {
+              let wqx = tp * dir.x;
+              let wqz = tp * dir.z - rc;
+              let rq = sqrt(max(wqx * wqx + wqz * wqz, 0.0));
+              if (rq <= 1.0 + capAA) {
+                let cov = 1.0 - smoothstep(1.0 - capAA, 1.0 + capAA, rq);
+                if (cov > 0.0) {
+                  let tCap = tp;
+                  tWall = tCap;
+                  hitWall = true;
+                  wallCov = cov;
+                  wallHOverR = clamp(1.0 - rq, 0.0, 1.0);
+                  wallHNorm = wallHOverR;
+                  wallSideSign = outSign;
+                  capOuter = false;
+                  capRq = clamp(rq, 0.0, 1.0);
+                }
+              }
+            }
+          }
+        } else {
+          for (var si: i32 = 0; si < 2; si = si + 1) {
+            let sideSign = select(1.0, -1.0, si == 0);
+            let tw = ((sideSign - u0Norm) * halfWOverR) / dir.y;
+            if (tw > 0.0 && tw < tWall && tw < tRing) {
+              let capAA = max(tw * pixAng * 0.75, 1e-4);
+              let oneMinusRq2 = cCyl + tw * (2.0 * b - a * tw);
+              if (oneMinusRq2 >= -2.0 * capAA) {
+                let wqx = tw * dir.x;
+                let wqz = tw * dir.z - rc;
+                let rq = sqrt(max(wqx * wqx + wqz * wqz, 0.0));
+                if (rq <= 1.0 + capAA) {
+                  let cov = 1.0 - smoothstep(1.0 - capAA, 1.0 + capAA, rq);
+                  if (cov > 0.0) {
+                    let tCap = tw;
+                    tWall = tCap;
+                    hitWall = true;
+                    wallCov = cov;
+                    wallHOverR = clamp(1.0 - rq, 0.0, 1.0);
+                    wallHNorm = wallHOverR;
+                    wallSideSign = sideSign;
+                    capOuter = true;
+                    capRq = clamp(rq, 0.0, 1.0);
+                  }
+                }
+              }
+            }
+          }
+        }
+      } else if (wallOverR > 0.0) {
+        if (SKY_CAM_INSIDE || abs(u0Norm) <= 1.0) {
         // Inside rim walls: only the wall toward sign(dir.y) has tw > 0 (equal to tp).
         // Exact pre-check: wallH = oneMinusRq2 / (1 + rq) with 1 <= 1 + rq <= 2 when oneMinusRq2 >= 0,
         // so pixels outside [0, 2*(wallOverR + wallAA)] skip sqrt + division completely.
@@ -444,12 +502,14 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
             }
           }
         }
+        }
       }
     }
   }
 
   let tEnd = select(select(1e20, tRing, hitRing), tWall, hitWall && wallCov > 0.5);
-  let hitInnerOrWall = (SKY_HAS_WALL && hitWall && wallCov > 0.5) || (hitRing && (SKY_CAM_INSIDE || !hitOuter));
+  let hitInnerOrWall =
+    (SKY_HAS_WALL && hitWall && wallCov > 0.5 && !capOuter) || (hitRing && (SKY_CAM_INSIDE || !hitOuter));
 
   // --- 3. Air path optical depths through near slab (tau1) and far arch air shell (tau2) ---
   var tau1: f32 = 0.0;
@@ -516,26 +576,45 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     let wallPhi = skySafeAtan2(tWall * dir.x, -wallQz);
     let wallSNorm = fract(camSNorm + wallPhi * SKY_INV_TWO_PI);
     let wallLight = evalSkySurfaceLight(wallSNorm, wallSideSign);
-    surfaceLit = wallLight.sunVisible;
-    let sTex = wallSNorm * max(sky.overview.x * 0.25, 32.0);
-    let strata = 0.5 + 0.5 * vnoise2(vec2<f32>(sTex, wallHNorm * 16.0));
-    let buttress = 0.5 + 0.5 * vnoise2(vec2<f32>(sTex * 3.5, wallHNorm * 6.0));
-    var inAirFrac: f32 = 0.0;
-    if (airOverR > 1e-12) {
-      inAirFrac = 1.0 - smoothstep(airOverR * 0.65, airOverR * 1.45, wallHOverR);
+    if (isCapped) {
+      surfaceLit = select(wallLight.sunVisible, 0.0, capOuter);
+      surfaceCol = shadeOneillEndCap(
+        capRq,
+        wallPhi,
+        wallSideSign,
+        capOuter,
+        tWall,
+        pixAng,
+        wallLight.sunVisible,
+        wallLight.skyLight,
+        wallLight.sunDirLocal,
+        localSunDir,
+        starCol,
+        tintRGB,
+      );
+      surfaceCov = wallCov;
+    } else {
+      surfaceLit = wallLight.sunVisible;
+      let sTex = wallSNorm * max(sky.overview.x * 0.25, 32.0);
+      let strata = 0.5 + 0.5 * vnoise2(vec2<f32>(sTex, wallHNorm * 16.0));
+      let buttress = 0.5 + 0.5 * vnoise2(vec2<f32>(sTex * 3.5, wallHNorm * 6.0));
+      var inAirFrac: f32 = 0.0;
+      if (airOverR > 1e-12) {
+        inAirFrac = 1.0 - smoothstep(airOverR * 0.65, airOverR * 1.45, wallHOverR);
+      }
+      let baseRock = mix(vec3<f32>(0.15, 0.14, 0.14), vec3<f32>(0.27, 0.25, 0.23), strata);
+      let vacuumWall = mix(vec3<f32>(0.08, 0.09, 0.115), vec3<f32>(0.16, 0.175, 0.21), strata * 0.55 + buttress * 0.45);
+      var rock = mix(vacuumWall, baseRock, inAirFrac);
+      let frostD = (wallHOverR - airOverR * 0.72) / max(airOverR * 0.28, 1e-6);
+      let frostBand = exp(-(frostD * frostD));
+      rock = mix(rock, vec3<f32>(0.68, 0.74, 0.82), frostBand * 0.35);
+      let lipGlint = smoothstep(0.985, 1.0, wallHNorm) * 0.18;
+      let wallNdotL = max(0.18, 0.45 + 0.55 * (-wallSideSign * wallLight.sunDirLocal.y + 0.35 * wallLight.sunDirLocal.z));
+      let wallDiffuse = starCol * (wallLight.sunVisible * wallNdotL * 0.85 + wallLight.skyLight * 0.12 * inAirFrac);
+      let ambient = tintRGB * vec3<f32>(0.012, 0.016, 0.026) * inAirFrac + vec3<f32>(0.004, 0.005, 0.008);
+      surfaceCol = rock * (wallDiffuse + ambient) + starCol * (lipGlint * wallLight.sunVisible);
+      surfaceCov = wallCov;
     }
-    let baseRock = mix(vec3<f32>(0.15, 0.14, 0.14), vec3<f32>(0.27, 0.25, 0.23), strata);
-    let vacuumWall = mix(vec3<f32>(0.08, 0.09, 0.115), vec3<f32>(0.16, 0.175, 0.21), strata * 0.55 + buttress * 0.45);
-    var rock = mix(vacuumWall, baseRock, inAirFrac);
-    let frostD = (wallHOverR - airOverR * 0.72) / max(airOverR * 0.28, 1e-6);
-    let frostBand = exp(-(frostD * frostD));
-    rock = mix(rock, vec3<f32>(0.68, 0.74, 0.82), frostBand * 0.35);
-    let lipGlint = smoothstep(0.985, 1.0, wallHNorm) * 0.18;
-    let wallNdotL = max(0.18, 0.45 + 0.55 * (-wallSideSign * wallLight.sunDirLocal.y + 0.35 * wallLight.sunDirLocal.z));
-    let wallDiffuse = starCol * (wallLight.sunVisible * wallNdotL * 0.85 + wallLight.skyLight * 0.12 * inAirFrac);
-    let ambient = tintRGB * vec3<f32>(0.012, 0.016, 0.026) * inAirFrac + vec3<f32>(0.004, 0.005, 0.008);
-    surfaceCol = rock * (wallDiffuse + ambient) + starCol * (lipGlint * wallLight.sunVisible);
-    surfaceCov = wallCov;
   } else if (hitRing) {
     let qx = tRing * dir.x;
     let qz = tRing * dir.z - rc;
@@ -632,7 +711,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   var col = spaceCol;
   if (surfaceCov > 0.0) {
     var shaded = surfaceCol;
-    if (SKY_HAS_ATMOS && tau2 > 0.0 && (SKY_CAM_INSIDE || !hitOuter)) {
+    if (SKY_HAS_ATMOS && tau2 > 0.0 && (SKY_CAM_INSIDE || (!hitOuter && !capOuter))) {
       let farAtmos = skyFarAtmosphere(tau2, tintRGB, starCol, surfaceLit);
       shaded = shaded * farAtmos.transmittance + farAtmos.inScatter;
     }
