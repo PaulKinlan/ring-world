@@ -101,7 +101,39 @@ describe('flight-autopilot browser DOM, 0-overlap dock, Alt+Shift+=, yield & Esc
     const dialog = document.querySelector<HTMLDialogElement>('dialog.aw-fa-dialog');
     expect(dialog?.open).toBe(true);
 
-    // Option B Stay on Land Strip switch is visible and toggleable on ends='caps', bands=6
+    // Option B Stay on Land Strip switch & live Corridor Readout are visible on ends='caps', bands=6
+    const corridorBox = dialog?.querySelector<HTMLElement>('[data-fa-corridor="readout"]');
+    expect(corridorBox?.hidden).toBe(false);
+    const stripBadge = dialog?.querySelector<HTMLElement>('[data-fa-strip-badge="true"]');
+    expect(stripBadge?.textContent).toBe('Land Strip 1/3');
+    expect(stripBadge?.dataset.stripKind).toBe('land');
+    const corridorLayout = dialog?.querySelector<HTMLElement>('[data-fa-corridor-layout="true"]');
+    expect(corridorLayout?.textContent).toBe('Option B · 3L+3W');
+    const guardStatus = dialog?.querySelector<HTMLElement>('[data-fa-guard-status="true"]');
+    expect(guardStatus?.dataset.guardState).toBe('armed');
+
+    // 1-Click Altitude Presets include cylinder-only Axis 0.72 R on closed O'Neill cylinder
+    const axisBtn = dialog?.querySelector<HTMLButtonElement>(
+      'button[data-altitude-preset="axis-072r"]',
+    );
+    expect(axisBtn?.hidden).toBe(false);
+    expect(axisBtn?.textContent).toContain('Axis 0.72 R');
+    axisBtn?.click();
+    expect(activeCtrl.active).toBe(true);
+    expect(activeCtrl.altitudePreset).toBe('axis-072r');
+    expect(axisBtn?.getAttribute('aria-pressed')).toBe('true');
+
+    // Cardinal Heading Snaps update aria-pressed & live aria-live status
+    const antiSpinBtn = dialog?.querySelector<HTMLButtonElement>(
+      'button[data-heading-snap="anti-spin"]',
+    );
+    antiSpinBtn?.click();
+    expect(activeCtrl.headingSnap).toBe('anti-spin');
+    expect(antiSpinBtn?.getAttribute('aria-pressed')).toBe('true');
+    const statusEl = dialog?.querySelector<HTMLElement>('.aw-fa-status');
+    expect(statusEl?.getAttribute('aria-live')).toBe('polite');
+    expect(statusEl?.textContent).toContain('Anti-Spin 180°');
+
     const stripRow = dialog?.querySelector<HTMLElement>('.aw-fa-strip-row');
     expect(stripRow?.hidden).toBe(false);
     const stripSwitch = dialog?.querySelector<HTMLButtonElement>('.aw-fa-switch');
@@ -109,6 +141,7 @@ describe('flight-autopilot browser DOM, 0-overlap dock, Alt+Shift+=, yield & Esc
     stripSwitch?.click();
     expect(activeCtrl.stayOnLandStrip).toBe(false);
     expect(stripSwitch?.getAttribute('aria-checked')).toBe('false');
+    expect(guardStatus?.dataset.guardState).toBe('off');
 
     // Click Scenic Cruise (240 m) -> engages fly mode & updates quick-off visibility
     const scenicBtn = dialog?.querySelector<HTMLButtonElement>('button[data-preset="scenic"]');
@@ -139,5 +172,72 @@ describe('flight-autopilot browser DOM, 0-overlap dock, Alt+Shift+=, yield & Esc
     expect(document.querySelector('.aw-fa-host')).toBeNull();
     expect(document.querySelector('dialog.aw-fa-dialog')).toBeNull();
     expect(document.getElementById('aw-flight-autopilot-styles')).toBeNull();
+  });
+
+  it('hides Axis 0.72 R and O’Neill Corridor Readout on open rings and shows Glass Window Strip on odd bands=3 cylinders', () => {
+    const oddBandOneill: RingSpec = {
+      ...makeOneillSpec(),
+      bands: 3,
+    };
+    // Position inside Glass Window Strip 2/3 (p = 0.75 of pair 2 -> f = 1.75 / 3)
+    const winS = oddBandOneill.circumferenceM * (1.75 / 3);
+    let currentSpec: RingSpec = oddBandOneill;
+    const ringListeners = new Set<(u: { spec: RingSpec }) => void>();
+    const app = {
+      get spec() {
+        return currentSpec;
+      },
+      address: { ring: currentSpec.name, overrides: {}, flags: [FLIGHT_AUTOPILOT_FLAG] },
+      flags: [FLIGHT_AUTOPILOT_FLAG],
+      sim: { send: () => {}, on: () => () => {} },
+      readLiveView: () => ({
+        tick: 1,
+        pos: { ts0: Math.floor(winS / 64), s: winS % 64, u: 0, h: 180 },
+        look: [0, 0] as const,
+      }),
+      readCurrentView: () => ({
+        pos: { ts0: Math.floor(winS / 64), s: winS % 64, u: 0, h: 180 },
+        look: [0, 0] as const,
+        timeS: 0,
+        mode: 'fly' as const,
+      }),
+      onRingChange: (fn: (u: { spec: RingSpec }) => void) => {
+        ringListeners.add(fn);
+        return () => ringListeners.delete(fn);
+      },
+    } as unknown as App;
+
+    activeCtrl = attachFlightAutopilot(app, {
+      autoStartLoop: false,
+      reducedMotion: true,
+      sampleHeightM: () => 20,
+    });
+    activeCtrl.setOpen(true);
+
+    const dialog = document.querySelector<HTMLDialogElement>('dialog.aw-fa-dialog');
+    const stripBadge = dialog?.querySelector<HTMLElement>('[data-fa-strip-badge="true"]');
+    expect(stripBadge?.textContent).toBe('Glass Window Strip 2/3');
+    expect(stripBadge?.dataset.stripKind).toBe('window');
+    expect(
+      dialog?.querySelector<HTMLElement>('[data-fa-corridor-layout="true"]')?.textContent,
+    ).toBe('Option B · 3L+3W');
+
+    // Switch to open ring -> hides Axis 0.72 R and O'Neill corridor readout
+    currentSpec = {
+      ...oddBandOneill,
+      name: 'open-ring',
+      ringClass: 'bishop',
+      ends: 'rim',
+      bands: undefined,
+    };
+    for (const fn of ringListeners) fn({ spec: currentSpec });
+
+    expect(dialog?.querySelector<HTMLElement>('[data-fa-corridor="readout"]')?.hidden).toBe(true);
+    expect(
+      dialog?.querySelector<HTMLButtonElement>('button[data-altitude-preset="axis-072r"]')?.hidden,
+    ).toBe(true);
+    expect(
+      dialog?.querySelector<HTMLButtonElement>('button[data-altitude-preset="high-1600"]')?.hidden,
+    ).toBe(false);
   });
 });

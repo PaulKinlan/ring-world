@@ -5,13 +5,23 @@ import type { App, AppRingUpdate } from '../app.ts';
 import flightAutopilotFlag, { FLIGHT_AUTOPILOT_FLAG } from '../flags/flight-autopilot.ts';
 import { attachFlightAutopilot } from './boot.ts';
 import {
+  applyAutopilotAltitudePreset,
+  applyAutopilotHeadingSnap,
   buildAutopilotTelemetry,
+  clampAutopilotAltitudeM,
   createFlightAutopilotSession,
   engageAutopilotPreset,
+  FLIGHT_AUTOPILOT_ALTITUDE_PRESETS,
+  FLIGHT_AUTOPILOT_CYLINDER_ALT_CAP_FRAC,
+  FLIGHT_AUTOPILOT_HEADING_SNAPS,
   FLIGHT_AUTOPILOT_HOTKEY_CODE,
   FLIGHT_AUTOPILOT_PRESETS,
+  getVisibleAltitudePresets,
   isAutopilotManualOverrideKey,
   isPointerDragOverThreshold,
+  resolveAutopilotAltitudePresetM,
+  resolveOneillBandPairs,
+  resolveOneillStripCorridor,
   shouldToggleFlightAutopilotKey,
   stepAutopilotSession,
   supportsLandStripGuard,
@@ -361,5 +371,157 @@ describe('flight-autopilot model & guards (#331, #2219)', () => {
     for (const set of listeners.values()) {
       expect(set.size).toBe(0);
     }
+  });
+
+  it('resolves 1-click Altitude Presets with strict <= 0.85 * R O’Neill cylinder clamping', () => {
+    const openSpec = makeOpenRingSpec();
+    const islandThree = makeOneillBandedSpec();
+    const compactCylinder: RingSpec = {
+      ...islandThree,
+      name: 'compact-drum',
+      radiusM: 1_200,
+    };
+
+    expect(FLIGHT_AUTOPILOT_ALTITUDE_PRESETS.map((p) => p.id)).toEqual([
+      'low-180',
+      'vista-650',
+      'high-1600',
+      'axis-072r',
+    ]);
+    // Open rings show 3 presets (hide cylinder-only Axis 0.72 R); closed cylinders show all 4.
+    expect(getVisibleAltitudePresets(openSpec).map((p) => p.id)).toEqual([
+      'low-180',
+      'vista-650',
+      'high-1600',
+    ]);
+    expect(getVisibleAltitudePresets(islandThree).map((p) => p.id)).toEqual([
+      'low-180',
+      'vista-650',
+      'high-1600',
+      'axis-072r',
+    ]);
+
+    // Standard open-ring presets
+    expect(resolveAutopilotAltitudePresetM('low-180', openSpec)).toBe(180);
+    expect(resolveAutopilotAltitudePresetM('vista-650', openSpec)).toBe(650);
+    expect(resolveAutopilotAltitudePresetM('high-1600', openSpec)).toBe(1600);
+
+    // Island Three (R = 3,259 m -> 0.72 R = 2,346 m, cap 0.85 R = 2,770 m)
+    const axisIslandThree = resolveAutopilotAltitudePresetM('axis-072r', islandThree);
+    expect(axisIslandThree).toBe(Math.round(islandThree.radiusM * 0.72));
+    expect(axisIslandThree).toBeLessThanOrEqual(
+      islandThree.radiusM * FLIGHT_AUTOPILOT_CYLINDER_ALT_CAP_FRAC,
+    );
+
+    // Compact cylinder (R = 1,200 m -> 0.85 R = 1,020 m): High 1,600 m MUST clamp strictly <= 0.85 R
+    const highCompact = resolveAutopilotAltitudePresetM('high-1600', compactCylinder);
+    expect(highCompact).toBe(1020);
+    expect(clampAutopilotAltitudeM(5000, compactCylinder)).toBe(1020);
+
+    // Stepping with Axis 0.72 R climbs cleanly and never exceeds 0.85 * R
+    const session = createFlightAutopilotSession();
+    engageAutopilotPreset(session, 'scenic', compactCylinder, {
+      pos: { ts0: 16, s: 0, u: 0, h: 120 },
+      look: [0, 0],
+    });
+    const applied = applyAutopilotAltitudePreset(session, 'axis-072r', compactCylinder);
+    expect(applied).toBe(Math.round(compactCylinder.radiusM * 0.72));
+    for (let i = 0; i < 300; i++) {
+      stepAutopilotSession(session, compactCylinder, 0.1, () => 0, false);
+    }
+    expect(session.pos.h).toBeGreaterThan(780);
+    expect(session.pos.h).toBeLessThanOrEqual(
+      compactCylinder.radiusM * FLIGHT_AUTOPILOT_CYLINDER_ALT_CAP_FRAC,
+    );
+  });
+
+  it('snaps cruise heading cleanly onto all 4 cardinal directions (0° / 90° / 180° / 270°)', () => {
+    const openSpec = makeOpenRingSpec();
+    expect(FLIGHT_AUTOPILOT_HEADING_SNAPS.map((s) => s.headingDeg)).toEqual([0, 90, 180, 270]);
+
+    const session = createFlightAutopilotSession();
+    engageAutopilotPreset(session, 'scenic', openSpec, {
+      pos: { ts0: 20, s: 0, u: 0, h: 260 },
+      look: [0.4, 0],
+    });
+
+    for (const snap of FLIGHT_AUTOPILOT_HEADING_SNAPS) {
+      applyAutopilotHeadingSnap(session, snap.id);
+      for (let i = 0; i < 80; i++) {
+        stepAutopilotSession(session, openSpec, 0.05, () => 0, false);
+      }
+      const telem = buildAutopilotTelemetry(session, openSpec);
+      expect(telem.headingSnapId).toBe(snap.id);
+      const diff = Math.abs(((telem.headingDeg - snap.headingDeg + 540) % 360) - 180);
+      expect(diff).toBeLessThanOrEqual(2);
+    }
+  });
+
+  it('normalizes even (bands: 6) and odd (bands: 3) O’Neill Option B strips identically to 3L+3W', () => {
+    const even6 = makeOneillBandedSpec();
+    const odd3: RingSpec = { ...even6, bands: 3 };
+    const openSpec = makeOpenRingSpec();
+
+    expect(resolveOneillBandPairs(openSpec)).toBe(0);
+    expect(resolveOneillBandPairs(even6)).toBe(3);
+    expect(resolveOneillBandPairs(odd3)).toBe(3);
+
+    // Strip 1 Land (p = 0.25 of pair 1 -> f = 0.25 / 3)
+    const landS = even6.circumferenceM * (0.25 / 3);
+    const landPos = { ts0: Math.floor(landS / 64), s: landS % 64, u: 0, h: 180 };
+    const landEven = resolveOneillStripCorridor(even6, landPos, true, false);
+    const landOdd = resolveOneillStripCorridor(odd3, landPos, true, false);
+    expect(landEven).toEqual(landOdd);
+    expect(landEven.supported).toBe(true);
+    expect(landEven.stripKind).toBe('land');
+    expect(landEven.stripIndex).toBe(1);
+    expect(landEven.stripLabel).toBe('Land Strip 1/3');
+    expect(landEven.layoutLabel).toBe('3L+3W');
+    expect(landEven.guardStatus).toBe('armed');
+
+    // Strip 2 Glass Window (p = 0.75 of pair 2 -> f = 1.75 / 3)
+    const winS = even6.circumferenceM * (1.75 / 3);
+    const winPos = { ts0: Math.floor(winS / 64), s: winS % 64, u: 0, h: 180 };
+    const winEven = resolveOneillStripCorridor(even6, winPos, true, true);
+    const winOdd = resolveOneillStripCorridor(odd3, winPos, true, true);
+    expect(winEven).toEqual(winOdd);
+    expect(winEven.stripKind).toBe('window');
+    expect(winEven.stripIndex).toBe(2);
+    expect(winEven.stripLabel).toBe('Glass Window Strip 2/3');
+    expect(winEven.guardStatus).toBe('steering');
+
+    // Guard off -> free window flight
+    const freeFlight = resolveOneillStripCorridor(even6, winPos, false, false);
+    expect(freeFlight.guardStatus).toBe('off');
+    expect(freeFlight.guardLabel).toContain('free window flight');
+
+    // Open ring -> unsupported
+    const openCorridor = resolveOneillStripCorridor(openSpec, landPos, true, false);
+    expect(openCorridor.supported).toBe(false);
+    expect(openCorridor.stripKind).toBe('open');
+  });
+
+  it('auto-engages fly cruise when clicking an altitude preset or cardinal heading snap from standby', () => {
+    const oneill = makeOneillBandedSpec();
+    const { app, sent } = makeFakeApp(oneill);
+    const ctrl = attachFlightAutopilot(app, {
+      doc: undefined,
+      win: undefined,
+      autoStartLoop: false,
+      sampleHeightM: () => 15,
+    });
+
+    expect(ctrl.active).toBe(false);
+    const targetM = ctrl.setAltitudePreset('vista-650');
+    expect(targetM).toBe(650);
+    expect(ctrl.active).toBe(true);
+    expect(ctrl.altitudePreset).toBe('vista-650');
+    expect(sent.some((m) => m.type === 'setMode' && m.mode === 'fly')).toBe(true);
+
+    ctrl.snapHeading('anti-spin');
+    expect(ctrl.headingSnap).toBe('anti-spin');
+    expect(ctrl.telemetry().targetAglM).toBe(650);
+
+    ctrl.stop();
   });
 });
