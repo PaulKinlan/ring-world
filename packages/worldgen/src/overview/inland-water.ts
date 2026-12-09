@@ -35,6 +35,11 @@ import {
   CELL_SEA,
   type WaterNetwork,
 } from '../water/network/tree.ts';
+import {
+  accumulatePackedNetworkWasm,
+  applyInlandWaterBandWasm,
+  markInlandWaterDirtyFromJs,
+} from './preview/wasm/index.ts';
 
 /** Share of a texel that lakes and rivers must cover for it to show as water. */
 export const OVERVIEW_WATER_COVER = 0.5;
@@ -391,7 +396,11 @@ export function addNetworkToOverview(
       }
     }
   }
-  return r1 > r0 ? [r0, r1] : null;
+  if (r1 > r0) {
+    markInlandWaterDirtyFromJs(w);
+    return [r0, r1];
+  }
+  return null;
 }
 
 /**
@@ -451,6 +460,22 @@ export function addPackedNetworkToOverview(
   }
   if (w.added.has(provinceId)) return null;
   w.added.add(provinceId);
+
+  const wasmTouched = accumulatePackedNetworkWasm(
+    w,
+    spec.widthM,
+    buf,
+    nx,
+    ny,
+    nl,
+    lakeAt,
+    originS,
+    originU,
+    cellM,
+  );
+  if (wasmTouched !== undefined) {
+    return wasmTouched;
+  }
 
   const W = spec.widthM;
   const half = W * 0.5;
@@ -512,7 +537,11 @@ export function addPackedNetworkToOverview(
       }
     }
   }
-  return r1 > r0 ? [r0, r1] : null;
+  if (r1 > r0) {
+    markInlandWaterDirtyFromJs(w);
+    return [r0, r1];
+  }
+  return null;
 }
 
 /**
@@ -552,6 +581,10 @@ export function applyInlandWater(
   }
   if (yEnd <= yStart) return false;
   const need = OVERVIEW_WATER_COVER * w.texelS * w.texelU;
+  const wasmChanged = applyInlandWaterBandWasm(w, band, r0, yStart, yEnd, need);
+  if (wasmChanged !== undefined) {
+    return wasmChanged;
+  }
   let changed = false;
   for (let y = yStart; y < yEnd; y++) {
     for (let x = 0; x < w.width; x++) {
