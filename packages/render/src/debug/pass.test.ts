@@ -1,6 +1,6 @@
 import { type FrameContext, PASS_ORDER, type RingSpec } from '@arcward/core';
 import { describe, expect, it } from 'vitest';
-import debugGridFactory, { DEBUG_GRID_ORDER, flag } from './pass.ts';
+import debugGridFactory, { DEBUG_GRID_ORDER, DEBUG_GRID_WGSL, flag } from './pass.ts';
 import { debugRing } from './ring.ts';
 
 describe('DebugGridPass ordering (#455)', () => {
@@ -176,6 +176,48 @@ describe('DebugGridPass ordering (#455)', () => {
       const colorAtt = Array.from(capturedDesc?.colorAttachments ?? [])[0];
       expect(colorAtt?.view).toBeUndefined();
       expect(capturedDesc?.depthStencilAttachment?.view).toBeUndefined();
+
+      // 7. Throwing from beginRenderPass() still clears color/depth attachment views, sync pipeline fallback works, and WGSL avoids eager div-by-zero/normalize UB (#1639).
+      let beginThrowDesc: GPURenderPassDescriptor | undefined;
+      expect(() =>
+        pass.encode({
+          ring: { circumferenceM: 1000 } as RingSpec,
+          origin: { absS: 10, u: 0, h: 5 },
+          frameUniforms: {} as GPUBuffer,
+          colorView: { tag: 'color-begin' } as unknown as GPUTextureView,
+          depthView: { tag: 'depth-begin' } as unknown as GPUTextureView,
+          encoder: {
+            beginRenderPass(desc: GPURenderPassDescriptor) {
+              beginThrowDesc = desc;
+              throw new Error('simulated debug grid beginRenderPass error');
+            },
+          } as unknown as GPUCommandEncoder,
+        } as unknown as FrameContext),
+      ).toThrow(/simulated debug grid beginRenderPass error/);
+      const beginColorAtt = Array.from(beginThrowDesc?.colorAttachments ?? [])[0];
+      expect(beginColorAtt?.view).toBeUndefined();
+      expect(beginThrowDesc?.depthStencilAttachment?.view).toBeUndefined();
+
+      let syncCreates = 0;
+      const syncDevice = {
+        ...makeDevice(false),
+        createRenderPipelineAsync: undefined,
+        createRenderPipeline: () => {
+          syncCreates++;
+          return {} as GPURenderPipeline;
+        },
+      } as unknown as GPUDevice;
+      const syncPass = debugGridFactory();
+      await syncPass.init(syncDevice, {} as RingSpec);
+      expect(syncCreates).toBe(1);
+      syncPass.destroy();
+
+      expect(DEBUG_GRID_WGSL).toContain('let safeNegZ = max(-dir.z, 1e-4);');
+      expect(DEBUG_GRID_WGSL).toContain('let t = select(camH / safeNegZ, 1.0, miss);');
+      expect(DEBUG_GRID_WGSL).toContain('inverseSqrt(max(dirLen2, 1e-8))');
+      expect(DEBUG_GRID_WGSL).toContain('let clipValidW = abs(clip.w) > 1e-6;');
+      expect(DEBUG_GRID_WGSL).not.toContain('camH / -dir.z');
+      expect(DEBUG_GRID_WGSL).not.toContain('normalize(near.xyz / near.w)');
 
       pass.destroy();
       expect(createdBuffers.every((b) => b.destroyed)).toBe(true);
