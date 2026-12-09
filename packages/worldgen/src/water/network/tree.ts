@@ -29,6 +29,12 @@ import {
   unitU,
   WET_RAIN_MM,
 } from './province.ts';
+import {
+  accumulateDischargeWasm,
+  applyRouteNoiseWasm,
+  fillProvinceMaskWasm,
+  solvePriorityFloodWasm,
+} from './wasm/flood.ts';
 
 /** Smallest lattice cell, metres (design 35: cells about 1 to 4 km). */
 export const MIN_CELL_M = 1024;
@@ -428,29 +434,36 @@ function buildTreeImpl(
       if (dx === 0 && dy === 0) self = k;
     }
   }
-  for (let j = 0; j < ny; j++) {
-    const u0 = originU + j * cellM;
-    if (u0 + cellM <= -half || u0 >= half) continue;
-    const uC = u0 + 0.5 * cellM;
-    // Clamp rim-straddling cell centres onto the ring floor so border queries stay valid.
-    const uSample = uC < -half ? -half : Math.min(uC, half);
-    const y = uSample / Lu;
-    const rowOff = j * nx;
-    for (let i = 0; i < nx; i++) {
-      const sC = originS + (i + 0.5) * cellM;
-      const x = sC / Ls;
-      let best = 0;
-      let bestD = Number.POSITIVE_INFINITY;
-      for (let k = 0; k < 25; k++) {
-        const ddx = x - (sx[k] as number);
-        const ddy = y - (sy[k] as number);
-        const d2 = ddx * ddx + ddy * ddy;
-        if (d2 < bestD) {
-          bestD = d2;
-          best = k;
+  if (
+    !(
+      useWasm &&
+      fillProvinceMaskWasm(nx, ny, originS, originU, cellM, half, Ls, Lu, self, sx, sy, b.flags)
+    )
+  ) {
+    for (let j = 0; j < ny; j++) {
+      const u0 = originU + j * cellM;
+      if (u0 + cellM <= -half || u0 >= half) continue;
+      const uC = u0 + 0.5 * cellM;
+      // Clamp rim-straddling cell centres onto the ring floor so border queries stay valid.
+      const uSample = uC < -half ? -half : Math.min(uC, half);
+      const y = uSample / Lu;
+      const rowOff = j * nx;
+      for (let i = 0; i < nx; i++) {
+        const sC = originS + (i + 0.5) * cellM;
+        const x = sC / Ls;
+        let best = 0;
+        let bestD = Number.POSITIVE_INFINITY;
+        for (let k = 0; k < 25; k++) {
+          const ddx = x - (sx[k] as number);
+          const ddy = y - (sy[k] as number);
+          const d2 = ddx * ddx + ddy * ddy;
+          if (d2 < bestD) {
+            bestD = d2;
+            best = k;
+          }
         }
+        if (best === self) b.flags[rowOff + i] = CELL_IN;
       }
-      if (best === self) b.flags[rowOff + i] = CELL_IN;
     }
   }
 
@@ -461,28 +474,55 @@ function buildTreeImpl(
     const c = ctx.spec.circumferenceM;
     const routeSeed = g.netSeed ^ 0x5a5a;
     const colSw = new Float64Array(nx);
-    const colGi = new Float64Array(nx);
+    const colGiI32 = c < 1e12 ? new Int32Array(nx) : null;
+    const colGi = colGiI32 ? null : new Float64Array(nx);
     for (let i = 0; i < nx; i++) {
       const sw = floorMod(originS + (i + 0.5) * cellM, c);
       colSw[i] = sw;
-      colGi[i] = Math.floor(sw / 512);
+      const gi = Math.floor(sw / 512);
+      if (colGiI32) colGiI32[i] = gi;
+      else if (colGi) colGi[i] = gi;
     }
-    for (let j = 0; j < ny; j++) {
-      const u0 = originU + j * cellM;
-      if (u0 + cellM <= -half || u0 >= half) continue;
-      const uC = u0 + 0.5 * cellM;
-      const uSample = uC < -half ? -half : Math.min(uC, half);
-      const gj = Math.floor(uSample / 512);
-      const rowOff = j * nx;
-      for (let i = 0; i < nx; i++) {
-        const idx = rowOff + i;
-        if (b.flags[idx] === 0) continue;
-        const h =
-          (b.ground[idx] as number) +
-          (toUnit(hash2(g.netSeed, colGi[i] as number, gj)) - 0.5) * 0.5 +
-          routeNoise(ctx, colSw[i] as number, uSample, cellM, routeSeed);
-        b.ground[idx] = h;
-        if (h <= SEA_LEVEL_M) b.flags[idx] = CELL_IN | CELL_SEA;
+    const period = Math.max(1, Math.round(c / (ROUTE_NOISE_CELLS * cellM)));
+    const step = c / period;
+    const amp = Math.min(300, 0.003 * cellM);
+    if (
+      !colGiI32 ||
+      !applyRouteNoiseWasm(
+        nx,
+        ny,
+        originU,
+        cellM,
+        half,
+        g.netSeed,
+        routeSeed,
+        period,
+        step,
+        amp,
+        colSw,
+        colGiI32,
+        b.flags,
+        b.ground,
+      )
+    ) {
+      for (let j = 0; j < ny; j++) {
+        const u0 = originU + j * cellM;
+        if (u0 + cellM <= -half || u0 >= half) continue;
+        const uC = u0 + 0.5 * cellM;
+        const uSample = uC < -half ? -half : Math.min(uC, half);
+        const gj = Math.floor(uSample / 512);
+        const rowOff = j * nx;
+        for (let i = 0; i < nx; i++) {
+          const idx = rowOff + i;
+          if (b.flags[idx] === 0) continue;
+          const gi = colGiI32 ? (colGiI32[i] as number) : ((colGi as Float64Array)[i] as number);
+          const h =
+            (b.ground[idx] as number) +
+            (toUnit(hash2(g.netSeed, gi, gj)) - 0.5) * 0.5 +
+            routeNoise(ctx, colSw[i] as number, uSample, cellM, routeSeed);
+          b.ground[idx] = h;
+          if (h <= SEA_LEVEL_M) b.flags[idx] = CELL_IN | CELL_SEA;
+        }
       }
     }
   } else {
@@ -520,78 +560,105 @@ function buildTreeImpl(
   }
 
   // Priority flood from the outlets: the outflow crossing's cell, then the sea.
-  const tie = new Uint32Array(n);
-  for (let idx = 0; idx < n; idx++) tie[idx] = hash2(g.netSeed ^ 0x7469_6521, idx, provinceId);
-  const heap = new Heap(n, tie);
-  const visited = new Uint8Array(n);
   const outCell = outflow ? (crossings[crossings.length - 1] as NetworkCrossing).cell : -1;
-  if (outflow && outCell >= 0) {
-    // The outflow cell is land even if the coarse ground dips below the sea there.
-    b.flags[outCell] = CELL_IN | CELL_OUTLET;
-    b.level[outCell] = outflow.heightM;
-    b.down[outCell] = DOWN_OUTFLOW;
-    visited[outCell] = 1;
-    heap.push(outflow.heightM, outCell);
-  }
-  let hasSea = false;
-  for (let idx = 0; idx < n; idx++) {
-    if (idx === outCell || ((b.flags[idx] as number) & CELL_SEA) === 0) continue;
-    hasSea = true;
-    b.level[idx] = SEA_LEVEL_M;
-    b.flags[idx] = (b.flags[idx] as number) | CELL_OUTLET;
-    visited[idx] = 1;
-    heap.push(SEA_LEVEL_M, idx);
-  }
+  const outHeightM = outflow ? outflow.heightM : 0;
+  let terminal = false;
+  const floodSummary =
+    useWasm && (!outflow || outCell < 0 || Number.isFinite(outHeightM))
+      ? solvePriorityFloodWasm(
+          nx,
+          ny,
+          g.netSeed,
+          provinceId,
+          outCell,
+          outHeightM,
+          b.flags,
+          b.down,
+          b.ground,
+          b.level,
+          b.lakeRaw,
+          b.order,
+          b.lakeOutlet,
+          b.basins,
+        )
+      : null;
 
-  const flood = (): void => {
-    while (heap.size > 0) {
-      const p = heap.pop();
-      b.order[b.orderLength++] = p;
-      const pi = p % nx;
-      const pj = Math.floor(p / nx);
-      const lp = b.level[p] as number;
-      for (let d = 0; d < 8; d++) {
-        const i = pi + (DOWN_DI[d] as number);
-        const j = pj + (DOWN_DJ[d] as number);
-        if (i < 0 || j < 0 || i >= nx || j >= ny) continue;
-        const k = j * nx + i;
-        if (visited[k] || ((b.flags[k] as number) & CELL_IN) === 0) continue;
-        visited[k] = 1;
-        b.down[k] = (d + 4) & 7; // points back at p
-        const gk = b.ground[k] as number;
-        if (gk < lp) {
-          b.level[k] = lp;
-          let lake = b.lakeRaw[p] as number;
-          if (lake < 0) {
-            lake = b.lakeOutlet.length;
-            b.lakeOutlet.push(p);
-          }
-          b.lakeRaw[k] = lake;
-        } else {
-          b.level[k] = gk;
-        }
-        heap.push(b.level[k] as number, k);
-      }
+  if (floodSummary !== null) {
+    b.orderLength = floodSummary.orderLength;
+    terminal = floodSummary.terminal;
+  } else {
+    const tie = new Uint32Array(n);
+    for (let idx = 0; idx < n; idx++) tie[idx] = hash2(g.netSeed ^ 0x7469_6521, idx, provinceId);
+    const heap = new Heap(n, tie);
+    const visited = new Uint8Array(n);
+    if (outflow && outCell >= 0) {
+      // The outflow cell is land even if the coarse ground dips below the sea there.
+      b.flags[outCell] = CELL_IN | CELL_OUTLET;
+      b.level[outCell] = outflow.heightM;
+      b.down[outCell] = DOWN_OUTFLOW;
+      visited[outCell] = 1;
+      heap.push(outflow.heightM, outCell);
     }
-  };
-  flood();
-
-  // Closed basins: whatever the flood did not reach drains to its own lowest cell.
-  const terminal = !hasSea && outCell < 0;
-  for (;;) {
-    let seed = -1;
+    let hasSea = false;
     for (let idx = 0; idx < n; idx++) {
-      if (visited[idx] || ((b.flags[idx] as number) & CELL_IN) === 0) continue;
-      if (seed < 0 || (b.ground[idx] as number) < (b.ground[seed] as number)) seed = idx;
+      if (idx === outCell || ((b.flags[idx] as number) & CELL_SEA) === 0) continue;
+      hasSea = true;
+      b.level[idx] = SEA_LEVEL_M;
+      b.flags[idx] = (b.flags[idx] as number) | CELL_OUTLET;
+      visited[idx] = 1;
+      heap.push(SEA_LEVEL_M, idx);
     }
-    if (seed < 0) break;
-    visited[seed] = 1;
-    b.level[seed] = b.ground[seed] as number;
-    b.flags[seed] = (b.flags[seed] as number) | CELL_OUTLET;
-    const start = b.orderLength;
-    heap.push(b.level[seed] as number, seed);
+
+    const flood = (): void => {
+      while (heap.size > 0) {
+        const p = heap.pop();
+        b.order[b.orderLength++] = p;
+        const pi = p % nx;
+        const pj = Math.floor(p / nx);
+        const lp = b.level[p] as number;
+        for (let d = 0; d < 8; d++) {
+          const i = pi + (DOWN_DI[d] as number);
+          const j = pj + (DOWN_DJ[d] as number);
+          if (i < 0 || j < 0 || i >= nx || j >= ny) continue;
+          const k = j * nx + i;
+          if (visited[k] || ((b.flags[k] as number) & CELL_IN) === 0) continue;
+          visited[k] = 1;
+          b.down[k] = (d + 4) & 7; // points back at p
+          const gk = b.ground[k] as number;
+          if (gk < lp) {
+            b.level[k] = lp;
+            let lake = b.lakeRaw[p] as number;
+            if (lake < 0) {
+              lake = b.lakeOutlet.length;
+              b.lakeOutlet.push(p);
+            }
+            b.lakeRaw[k] = lake;
+          } else {
+            b.level[k] = gk;
+          }
+          heap.push(b.level[k] as number, k);
+        }
+      }
+    };
     flood();
-    b.basins.push({ start, end: b.orderLength, seed });
+
+    // Closed basins: whatever the flood did not reach drains to its own lowest cell.
+    terminal = !hasSea && outCell < 0;
+    for (;;) {
+      let seed = -1;
+      for (let idx = 0; idx < n; idx++) {
+        if (visited[idx] || ((b.flags[idx] as number) & CELL_IN) === 0) continue;
+        if (seed < 0 || (b.ground[idx] as number) < (b.ground[seed] as number)) seed = idx;
+      }
+      if (seed < 0) break;
+      visited[seed] = 1;
+      b.level[seed] = b.ground[seed] as number;
+      b.flags[seed] = (b.flags[seed] as number) | CELL_OUTLET;
+      const start = b.orderLength;
+      heap.push(b.level[seed] as number, seed);
+      flood();
+      b.basins.push({ start, end: b.orderLength, seed });
+    }
   }
 
   // Inflows are fixed sources: nothing downstream of one may stand above its crossing.
@@ -643,14 +710,31 @@ function buildTreeImpl(
     b.qExt[cascadeCell] = (b.qExt[cascadeCell] as number) + node.cascadeQ;
     b.qPerennial[cascadeCell] = (b.qPerennial[cascadeCell] as number) + node.cascadeQ;
   }
-  for (let k = b.orderLength - 1; k >= 0; k--) {
-    const c = b.order[k] as number;
-    const d = downIndex(b, c);
-    if (d < 0) continue;
-    b.q[d] = (b.q[d] as number) + (b.q[c] as number);
-    b.qExt[d] = (b.qExt[d] as number) + (b.qExt[c] as number);
-    b.qPerennial[d] = (b.qPerennial[d] as number) + (b.qPerennial[c] as number);
-    b.area[d] = (b.area[d] as number) + (b.area[c] as number);
+  if (
+    !(
+      useWasm &&
+      accumulateDischargeWasm(
+        b.orderLength,
+        nx,
+        n,
+        b.order,
+        b.down,
+        b.q,
+        b.qExt,
+        b.qPerennial,
+        b.area,
+      )
+    )
+  ) {
+    for (let k = b.orderLength - 1; k >= 0; k--) {
+      const c = b.order[k] as number;
+      const d = downIndex(b, c);
+      if (d < 0) continue;
+      b.q[d] = (b.q[d] as number) + (b.q[c] as number);
+      b.qExt[d] = (b.qExt[d] as number) + (b.qExt[c] as number);
+      b.qPerennial[d] = (b.qPerennial[d] as number) + (b.qPerennial[c] as number);
+      b.area[d] = (b.area[d] as number) + (b.area[c] as number);
+    }
   }
   for (let idx = 0; idx < n; idx++) {
     const raw = b.q[idx] as number;
