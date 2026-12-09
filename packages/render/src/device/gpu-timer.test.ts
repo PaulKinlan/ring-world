@@ -1,7 +1,7 @@
 import type { ObsPortMessage, ObsRecord } from '@arcward/core';
 import { flushAll, initObs, stopObs } from '@arcward/obs';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { GpuTimer, MAX_PASS_WRITES, TIME_EVERY } from './gpu-timer.ts';
+import { GpuTimer, MAX_PASS_WRITES, MAX_SEGMENTS, TIME_EVERY } from './gpu-timer.ts';
 
 // Minimal WebGPU constants so the unit suite runs in Node without a browser.
 const g = globalThis as unknown as {
@@ -571,5 +571,57 @@ describe('GpuTimer', () => {
     timer.destroy();
     expect(qsDestroyCalls3).toBe(1);
     expect(bufDestroyCounts.map((fn) => fn())).toEqual([1, 1, 1, 1]);
+  });
+
+  it('preserves > 32 segments and > 64 pass writes so tail gpu.resolve/gpu.post reach histograms and onFrameTotal (#1577)', async () => {
+    expect(MAX_SEGMENTS).toBeGreaterThanOrEqual(64);
+    expect(MAX_PASS_WRITES).toBeGreaterThanOrEqual(128);
+
+    const gpu = createFakeGpu();
+    const totals: number[] = [];
+    const timer = new GpuTimer(gpu.device, true, (ms) => totals.push(ms));
+    const prefix = Array.from({ length: 38 }, (_, i) => `seg-${i}`);
+    const segments = [...prefix, 'resolve', 'post'];
+    expect(segments.length).toBe(40);
+    timer.setSegments(segments);
+
+    // 38 prefix segments x 2 passes each = 76 passes (> old 64 cap), plus resolve (1) and post (1) = 78 writes.
+    const words: number[] = [];
+    for (let i = 0; i < 76; i++) {
+      const start = BigInt(i * 100_000);
+      words.push(...nsPair(start, start + 50_000n)); // 0.05 ms per pass = 0.10 ms per prefix segment
+    }
+    words.push(...nsPair(10_000_000n, 10_400_000n)); // resolve = 0.40 ms
+    words.push(...nsPair(11_000_000n, 11_300_000n)); // post = 0.30 ms
+    gpu.setNextWords(words);
+
+    for (let f = 1; f < TIME_EVERY; f++) timer.begin(gpu.makeEncoder());
+    const raw = gpu.makeEncoder();
+    const enc = timer.begin(raw);
+    for (let s = 0; s < prefix.length; s++) {
+      timer.beginSegment(s);
+      enc.beginRenderPass({ colorAttachments: [] }).end();
+      enc.beginComputePass().end();
+    }
+    timer.beginSegment(38);
+    enc.beginRenderPass({ colorAttachments: [] }).end();
+    timer.beginSegment(39);
+    enc.beginRenderPass({ colorAttachments: [] }).end();
+    timer.endSegment();
+    timer.resolve(raw);
+    timer.afterSubmit();
+    await Promise.resolve();
+
+    expect(gpu.resolves).toEqual([{ firstQuery: 0, queryCount: 78 * 2 }]);
+    await drain();
+
+    const byName = new Map(records.filter((r) => r.k === 'hist').map((r) => [r.n, r]));
+    expect(byName.get('gpu.seg-0')).toMatchObject({ count: 1 });
+    expect(byName.get('gpu.seg-37')).toMatchObject({ count: 1 });
+    expect(byName.get('gpu.resolve')).toMatchObject({ count: 1, max: 0.4 });
+    expect(byName.get('gpu.post')).toMatchObject({ count: 1, max: 0.3 });
+    expect(totals).toHaveLength(1);
+    expect(totals[0]).toBeCloseTo(38 * 0.1 + 0.4 + 0.3, 6);
+    timer.destroy();
   });
 });
