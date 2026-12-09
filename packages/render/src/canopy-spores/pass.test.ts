@@ -281,10 +281,16 @@ describe('canopy-spores pass & placement', () => {
     expect(pass.lastSkipReason).toBe('wrecked');
     expect(pass.lastDrawCalls).toBe(0);
 
-    // 6. High altitude (> 120 m AGL)
+    // 6. High altitude (> 120 m AGL) — first frame probes once; second steady frame in same cell takes 0 probes!
     pass.encode(gpu.makeCtx(lushRing, makeView({ h: 300 })));
     expect(pass.lastSkipReason).toBe('high-altitude');
     expect(pass.lastDrawCalls).toBe(0);
+    expect(pass.lastProbes).toBe(1);
+    pass.encode(gpu.makeCtx(lushRing, makeView({ h: 305 })));
+    expect(pass.lastSkipReason).toBe('high-altitude');
+    expect(pass.lastDrawCalls).toBe(0);
+    expect(pass.lastCacheHit).toBe(true);
+    expect(pass.lastProbes).toBe(0);
 
     // 7. No woodland (deep ocean only)
     pass.setHeightSampler(oceanOnlySampler);

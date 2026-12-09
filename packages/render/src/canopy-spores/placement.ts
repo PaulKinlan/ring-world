@@ -115,6 +115,13 @@ export interface CanopySporesScratch {
   readonly result: CanopySporesPackResult;
   sporeCount: number;
   cachedGroundH: number;
+  cachedAglRingSeed: bigint;
+  cachedAglCirc: number;
+  cachedAglGenerator: string;
+  cachedAglSampler: CanopySporesHeightSampler | null;
+  cachedAglCellS: number;
+  cachedAglCellU: number;
+  hasAglCache: boolean;
   cachedRingSeed: bigint;
   cachedRingCirc: number;
   cachedRingWidth: number;
@@ -193,6 +200,13 @@ export function createCanopySporesScratch(): CanopySporesScratch {
     },
     sporeCount: 0,
     cachedGroundH: 0,
+    cachedAglRingSeed: 0n,
+    cachedAglCirc: 0,
+    cachedAglGenerator: '',
+    cachedAglSampler: null,
+    cachedAglCellS: Number.NaN,
+    cachedAglCellU: Number.NaN,
+    hasAglCache: false,
     cachedRingSeed: 0n,
     cachedRingCirc: 0,
     cachedRingWidth: 0,
@@ -410,9 +424,19 @@ export function packCanopySporesInto(
         ? Math.floor(ring.seed) >>> 0
         : 0x62a19d47;
 
+  const ringSeed = ring.seed ?? 0n;
+  const canReuseAglCache =
+    scratch.hasAglCache &&
+    scratch.cachedAglRingSeed === ringSeed &&
+    scratch.cachedAglCirc === circ &&
+    scratch.cachedAglGenerator === genId &&
+    scratch.cachedAglSampler === sampler &&
+    scratch.cachedAglCellS === cellS &&
+    scratch.cachedAglCellU === cellU;
+
   const canReuseCache =
     scratch.hasCache &&
-    scratch.cachedRingSeed === (ring.seed ?? 0n) &&
+    scratch.cachedRingSeed === ringSeed &&
     scratch.cachedRingCirc === circ &&
     scratch.cachedRingWidth === ring.widthM &&
     scratch.cachedRingBands === bands &&
@@ -425,16 +449,24 @@ export function packCanopySporesInto(
 
   let probes = 0;
   let groundH = scratch.cachedGroundH;
-  if (!canReuseCache) {
+  if (!canReuseAglCache) {
     groundH = probeHeight(sampler, ring as RingSpec, camS, view.u);
     probes++;
     if (!Number.isFinite(groundH)) groundH = 0;
     scratch.cachedGroundH = groundH;
+    scratch.cachedAglRingSeed = ringSeed;
+    scratch.cachedAglCirc = circ;
+    scratch.cachedAglGenerator = genId;
+    scratch.cachedAglSampler = sampler;
+    scratch.cachedAglCellS = cellS;
+    scratch.cachedAglCellU = cellU;
+    scratch.hasAglCache = true;
   }
 
   const camAglM = view.h - Math.max(0, groundH);
   res.camAglM = camAglM;
   if (camAglM > CANOPY_SPORES_MAX_AGL_M) {
+    res.cacheHit = canReuseAglCache;
     res.probes = probes;
     res.reason = 'high-altitude';
     return res;
