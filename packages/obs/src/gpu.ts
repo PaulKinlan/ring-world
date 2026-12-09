@@ -9,10 +9,13 @@ import { obs } from './recorder.ts';
 export function gpuErrorScope<T>(device: GPUDevice, label: string, fn: () => T): T {
   const popSafe = (scope: string) => {
     try {
-      device.popErrorScope().then(
-        (e) => report(e, label, scope),
-        (e) => obs.error(e, { label, kind: 'gpu.scope' }),
-      );
+      const p = device.popErrorScope();
+      if (p && typeof p.then === 'function') {
+        p.then(
+          (e) => report(e, label, scope),
+          (e) => obs.error(e, { label, kind: 'gpu.scope' }),
+        );
+      }
     } catch (e) {
       obs.error(e, { label, kind: 'gpu.scope' });
     }
@@ -40,18 +43,27 @@ function report(e: GPUError | null, label: string, scope: string): void {
 
 /** Reports every uncaptured error and the device's loss. Call once per device. */
 export function watchDevice(device: GPUDevice): void {
-  device.addEventListener('uncapturederror', (ev) => {
-    const e = (ev as GPUUncapturedErrorEvent).error;
-    const message = e?.message ?? 'unknown error';
-    const type = e?.constructor?.name ?? 'GPUError';
-    obs.error(`GPU uncaptured: ${message}`, { kind: 'gpu.uncaptured', type });
-  });
-  device.lost.then(
-    (info) => {
-      // `destroyed` is our own doing; anything else is a crash worth knowing about.
-      if (info.reason === 'destroyed') obs.event('gpu.destroyed');
-      else obs.error(`GPU device lost: ${info.message}`, { kind: 'gpu.lost', reason: info.reason });
-    },
-    () => {},
-  );
+  if (typeof device.addEventListener === 'function') {
+    device.addEventListener('uncapturederror', (ev) => {
+      const e = (ev as GPUUncapturedErrorEvent)?.error;
+      const message = e?.message ?? 'unknown error';
+      const type = e?.constructor?.name ?? 'GPUError';
+      obs.error(`GPU uncaptured: ${message}`, { kind: 'gpu.uncaptured', type });
+    });
+  }
+  if (device.lost && typeof device.lost.then === 'function') {
+    device.lost.then(
+      (info) => {
+        // `destroyed` is our own doing; anything else is a crash worth knowing about.
+        if (info?.reason === 'destroyed') obs.event('gpu.destroyed');
+        else {
+          obs.error(`GPU device lost: ${info?.message ?? 'unknown'}`, {
+            kind: 'gpu.lost',
+            reason: info?.reason ?? 'unknown',
+          });
+        }
+      },
+      () => {},
+    );
+  }
 }
