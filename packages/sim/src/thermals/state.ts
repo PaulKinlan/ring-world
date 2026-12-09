@@ -68,23 +68,23 @@ export function resolveThermalsGround(rt: ThermalRuntime, world: World, ring: Ri
 }
 
 /**
- * Latest evaluated `ThermalSample` for `world`, or `null` when `?flags=ring-thermals` is inactive
- * or no tick has run yet.
+ * Latest evaluated `ThermalSample` for `world`, or `null` when `?flags=ring-thermals` is inactive,
+ * `world.ring` is unset, the ring changed since the last tick, or no tick has run yet.
  */
 export function getThermalState(world: World): Readonly<ThermalSample> | null {
-  if (!world.flags.has(RING_THERMALS_FLAG)) return null;
+  if (!world.flags.has(RING_THERMALS_FLAG) || !world.ring) return null;
   const rt = runtimes.get(world);
-  return rt?.hasSample ? rt.sample : null;
+  return rt?.hasSample && rt.lastRing === world.ring ? rt.sample : null;
 }
 
 /**
- * Latest `GliderState` for `world`, or `null` when `?flags=ring-thermals` is inactive
- * or no tick has run yet.
+ * Latest `GliderState` for `world`, or `null` when `?flags=ring-thermals` is inactive,
+ * `world.ring` is unset, the ring changed since the last tick, or no tick has run yet.
  */
 export function getGliderState(world: World): Readonly<GliderState> | null {
-  if (!world.flags.has(RING_THERMALS_FLAG)) return null;
+  if (!world.flags.has(RING_THERMALS_FLAG) || !world.ring) return null;
   const rt = runtimes.get(world);
-  return rt?.hasSample ? rt.glider : null;
+  return rt?.hasSample && rt.lastRing === world.ring ? rt.glider : null;
 }
 
 /** Attaches a custom `Ground` stand-in for thermal gliding tests/tooling (null restores default). */

@@ -21,6 +21,7 @@ import {
   MODEL_INSTANCE_STRIDE,
   MODEL_LOD_COUNT,
   MODEL_VERTEX_LAYOUT,
+  type ModelManifest,
   PASS_ORDER,
   RENDER_TARGETS,
   type RenderPass,
@@ -46,12 +47,26 @@ import {
   projectedSizePx,
 } from './lod.ts';
 import {
+  createModelMaterialBindGroupLayout,
+  MODEL_MATERIAL_UNIFORM_BYTES,
+  MODEL_MATERIAL_UNIFORM_FLOATS,
+  type ModelMaterialParams,
+  writeModelMaterialUniforms,
+} from './material/index.ts';
+import {
   MODEL_AMBIENT_GROUP,
   MODEL_CASTER_WGSL,
   MODEL_GROUP,
+  MODEL_MATERIAL_GROUP,
   MODEL_SHADER_WGSL,
   MODEL_SHADOW_GROUP,
 } from './model.wgsl.ts';
+import {
+  createModelStore,
+  type FetchModelBytes,
+  type GpuModelBuffers,
+  type ModelStore,
+} from './store.ts';
 
 export const flag = 'models';
 
@@ -74,6 +89,17 @@ export interface ModelPassOptions {
   /** Sizes in px at which each finer level takes over (lod.ts). */
   lodThresholdsPx?: readonly number[];
   lodBandOctaves?: number;
+  /** Optional colour-free material overrides (culture seed, condition, province). */
+  material?: Partial<ModelMaterialParams>;
+}
+
+export interface ModelManifestOptions {
+  /** Base URL prepended to manifest `file` paths (default `/assets/models/`). */
+  readonly baseUrl?: string;
+  /** Custom byte fetcher (overrides `fetch(baseUrl + file)`). */
+  readonly fetchBytes?: FetchModelBytes;
+  /** Optional VRAM ceiling override passed to `createModelStore`. */
+  readonly maxBytes?: number;
 }
 
 export interface ModelPassStats {
@@ -148,12 +174,22 @@ export class ModelPass implements FrameHookPass {
 
   #device: GPUDevice | null = null;
   #initGen = 0;
+  #ring: RingSpec | null = null;
+  #materialOverride: Partial<ModelMaterialParams> | null;
+  #manifest: ModelManifest | null = null;
+  #manifestOpts: ModelManifestOptions | null = null;
+  #store: ModelStore | null = null;
+  #lastEvictions = 0;
+  readonly #requested = new Uint8Array(MAX_MODELS);
   #shadows: ShadowResources | null = null;
   #ambient: AmbientResources | null = null;
   #unregisterCaster: (() => void) | null = null;
   #groupLayout: GPUBindGroupLayout | null = null;
   #bindGroup: GPUBindGroup | null = null;
   #bindGroupUniforms: GPUBuffer | null = null;
+  #materialBuffer: GPUBuffer | null = null;
+  #materialBindGroup: GPUBindGroup | null = null;
+  readonly #materialData = new Float32Array(MODEL_MATERIAL_UNIFORM_FLOATS);
   #instanceBuffer: GPUBuffer | null = null;
   #entryCapacity = 0;
 
@@ -242,6 +278,28 @@ export class ModelPass implements FrameHookPass {
     this.#getModel = opts.getModel ?? null;
     this.#thresholds = opts.lodThresholdsPx ?? MODEL_LOD_THRESHOLDS_PX;
     this.#band = opts.lodBandOctaves ?? MODEL_LOD_BAND_OCTAVES;
+    this.#materialOverride = opts.material ?? null;
+  }
+
+  /**
+   * Overrides colour-free material parameters (culture seed/palette, condition, province).
+   * Pass `null` to revert to the active ring's seed and condition. Writes the uniform block
+   * once on change, never per frame.
+   */
+  setMaterial(params: Partial<ModelMaterialParams> | null): void {
+    this.#materialOverride = params;
+    this.#uploadMaterial();
+  }
+
+  /**
+   * Binds a published `ModelManifest` backed by a VRAM-capped `ModelStore` (`store.ts`).
+   * Instances whose `modelIndex` addresses `manifest.models[modelIndex]` trigger lazy fetches
+   * on first sight and draw directly from the store's GPU buffers with zero double-upload.
+   */
+  setManifest(manifest: ModelManifest | null, opts?: ModelManifestOptions): void {
+    this.#manifest = manifest;
+    this.#manifestOpts = opts ?? null;
+    this.#rebuildStore();
   }
 
   /** Where models come from. Clears the cached model sizes; uploaded meshes stay. */
@@ -284,15 +342,17 @@ export class ModelPass implements FrameHookPass {
 
   /** Bytes of vertex and index buffers uploaded for models. */
   get meshBytes(): number {
-    return this.#meshBytes;
+    return this.#meshBytes + (this.#store?.stats.residentBytes ?? 0);
   }
 
-  async init(device: GPUDevice, _ring: RingSpec): Promise<void> {
+  async init(device: GPUDevice, ring: RingSpec): Promise<void> {
     this.destroy();
     const gen = ++this.#initGen;
     this.#device = device;
+    this.#ring = ring;
     let shadows: ShadowResources | null = null;
     let ambient: AmbientResources | null = null;
+    let materialBuffer: GPUBuffer | null = null;
     try {
       shadows = ShadowResources.acquire(device);
       ambient = AmbientResources.acquire(device);
@@ -312,6 +372,7 @@ export class ModelPass implements FrameHookPass {
           },
         ],
       });
+      const materialLayout = createModelMaterialBindGroupLayout(device, 0);
 
       const module = device.createShaderModule({ label: 'models', code: MODEL_SHADER_WGSL });
       const casterModule = device.createShaderModule({
@@ -320,7 +381,12 @@ export class ModelPass implements FrameHookPass {
       });
       const layout = device.createPipelineLayout({
         label: 'models',
-        bindGroupLayouts: orderedLayouts(groupLayout, shadows.layout, ambient.layout),
+        bindGroupLayouts: orderedLayouts(
+          groupLayout,
+          shadows.layout,
+          ambient.layout,
+          materialLayout,
+        ),
       });
       const casterLayout = device.createPipelineLayout({
         label: 'models.shadow',
@@ -414,9 +480,21 @@ export class ModelPass implements FrameHookPass {
         ambient.release();
         return;
       }
+      materialBuffer = device.createBuffer({
+        label: 'models.material',
+        size: MODEL_MATERIAL_UNIFORM_BYTES,
+        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+      });
+      const materialBindGroup = device.createBindGroup({
+        label: 'models.material',
+        layout: materialLayout,
+        entries: [{ binding: 0, resource: { buffer: materialBuffer } }],
+      });
       this.#shadows = shadows;
       this.#ambient = ambient;
       this.#groupLayout = groupLayout;
+      this.#materialBuffer = materialBuffer;
+      this.#materialBindGroup = materialBindGroup;
       this.#pPrepass = pPrepass;
       this.#pPrepassFade = pPrepassFade;
       this.#pLit = pLit;
@@ -424,8 +502,11 @@ export class ModelPass implements FrameHookPass {
       this.#pLitEqual = pLitEqual;
       this.#pShadow = pShadow;
       this.#pShadowFade = pShadowFade;
+      this.#uploadMaterial();
+      this.#rebuildStore();
       this.#unregisterCaster = registerShadowCaster(device, this.#caster);
     } catch (err) {
+      if (this.#materialBuffer !== materialBuffer) materialBuffer?.destroy();
       if (this.#shadows !== shadows) shadows?.release();
       if (this.#ambient !== ambient) ambient?.release();
       if (this.#initGen === gen) this.destroy();
@@ -433,8 +514,52 @@ export class ModelPass implements FrameHookPass {
     }
   }
 
-  setRing(_ring: RingSpec): void {
-    // Instances are camera-relative and the curvature comes from the frame uniforms.
+  setRing(ring: RingSpec): void {
+    this.#ring = ring;
+    this.#uploadMaterial();
+  }
+
+  #uploadMaterial(): void {
+    const device = this.#device;
+    const buffer = this.#materialBuffer;
+    if (!device || !buffer) return;
+    const ov = this.#materialOverride;
+    const ring = this.#ring;
+    writeModelMaterialUniforms(this.#materialData, {
+      cultureSeed: ov?.cultureSeed ?? ring?.seed ?? 0,
+      palette: ov?.palette,
+      condition: ov?.condition ?? ring?.condition ?? 'pristine',
+      province: ov?.province,
+    });
+    device.queue.writeBuffer(
+      buffer,
+      0,
+      this.#materialData.buffer,
+      this.#materialData.byteOffset,
+      this.#materialData.byteLength,
+    );
+  }
+
+  #rebuildStore(): void {
+    this.#store?.destroy();
+    this.#store = null;
+    this.#lastEvictions = 0;
+    this.#requested.fill(0);
+    this.#radiusKnown.fill(0);
+    const device = this.#device;
+    const manifest = this.#manifest;
+    if (!device || !manifest) return;
+    const baseUrl = this.#manifestOpts?.baseUrl ?? '/assets/models/';
+    const fetchBytes: FetchModelBytes =
+      this.#manifestOpts?.fetchBytes ??
+      (async (file) => {
+        const res = await fetch(`${baseUrl}${file}`);
+        if (!res.ok) throw new Error(`model fetch ${res.status}: ${baseUrl}${file}`);
+        return res.arrayBuffer();
+      });
+    this.#store = createModelStore(device, manifest, fetchBytes, {
+      maxBytes: this.#manifestOpts?.maxBytes,
+    });
   }
 
   get hasPrepassWork(): boolean {
@@ -450,12 +575,14 @@ export class ModelPass implements FrameHookPass {
     if (this.#visibleEntries === 0 || !this.#pPrepass || !this.#pPrepassFade) return;
     const shadows = this.#shadows;
     const ambient = this.#ambient;
-    if (!shadows || !ambient || !this.#bindGroup) return;
+    const materialBindGroup = this.#materialBindGroup;
+    if (!shadows || !ambient || !this.#bindGroup || !materialBindGroup) return;
     shadows.flush();
     pass.setBindGroup(MODEL_GROUP, this.#bindGroup);
     pass.setBindGroup(MODEL_SHADOW_GROUP, shadows.bindGroup);
     // The prepass runs before the ambient pass: bind the permanent fallback (as terrain).
     pass.setBindGroup(MODEL_AMBIENT_GROUP, ambient.fallbackBindGroup);
+    pass.setBindGroup(MODEL_MATERIAL_GROUP, materialBindGroup);
     this.#drawScreen(pass, this.#pPrepass, this.#pPrepassFade);
   }
 
@@ -466,7 +593,8 @@ export class ModelPass implements FrameHookPass {
     const shadows = this.#shadows;
     const ambient = this.#ambient;
     const bindGroup = this.#bindGroup;
-    if (!shadows || !ambient || !bindGroup) return;
+    const materialBindGroup = this.#materialBindGroup;
+    if (!shadows || !ambient || !bindGroup || !materialBindGroup) return;
     const useEqual = ctx.prepassRan === true;
     const solid = useEqual ? this.#pLitEqual : this.#pLit;
     // After the prepass dithered the depth, 'equal' keeps exactly its pixels: no discard.
@@ -491,25 +619,27 @@ export class ModelPass implements FrameHookPass {
       shared.encoder.setBindGroup(MODEL_GROUP, bindGroup);
       shared.encoder.setBindGroup(MODEL_SHADOW_GROUP, shadows.bindGroup);
       shared.encoder.setBindGroup(MODEL_AMBIENT_GROUP, ambient.bindGroup);
+      shared.encoder.setBindGroup(MODEL_MATERIAL_GROUP, materialBindGroup);
       this.#stats.drawsLit = this.#drawScreen(shared.encoder, solid, fade);
       return;
     }
 
-    this.#color.view = ctx.colorView;
-    let desc: GPURenderPassDescriptor;
-    if (useEqual) {
-      this.#depthReadOnly.view = ctx.depthView;
-      desc = this.#passDescEqual;
-    } else {
-      this.#depth.view = ctx.depthView;
-      desc = this.#passDesc;
-    }
     let pass: GPURenderPassEncoder | null = null;
     try {
+      this.#color.view = ctx.colorView;
+      let desc: GPURenderPassDescriptor;
+      if (useEqual) {
+        this.#depthReadOnly.view = ctx.depthView;
+        desc = this.#passDescEqual;
+      } else {
+        this.#depth.view = ctx.depthView;
+        desc = this.#passDesc;
+      }
       pass = ctx.encoder.beginRenderPass(desc);
       pass.setBindGroup(MODEL_GROUP, bindGroup);
       pass.setBindGroup(MODEL_SHADOW_GROUP, shadows.bindGroup);
       pass.setBindGroup(MODEL_AMBIENT_GROUP, ambient.bindGroup);
+      pass.setBindGroup(MODEL_MATERIAL_GROUP, materialBindGroup);
       this.#stats.drawsLit = this.#drawScreen(pass, solid, fade);
     } finally {
       pass?.end();
@@ -549,6 +679,10 @@ export class ModelPass implements FrameHookPass {
     }
     this.#meshes.clear();
     this.#meshBytes = 0;
+    this.#store?.destroy();
+    this.#store = null;
+    this.#lastEvictions = 0;
+    this.#requested.fill(0);
     this.#instanceBuffer?.destroy();
     this.#instanceBuffer = null;
     this.#drainRetired();
@@ -556,6 +690,9 @@ export class ModelPass implements FrameHookPass {
     this.#bindGroup = null;
     this.#bindGroupUniforms = null;
     this.#groupLayout = null;
+    this.#materialBuffer?.destroy();
+    this.#materialBuffer = null;
+    this.#materialBindGroup = null;
     this.#shadows?.release();
     this.#shadows = null;
     this.#ambient?.release();
@@ -568,6 +705,7 @@ export class ModelPass implements FrameHookPass {
     this.#pShadow = null;
     this.#pShadowFade = null;
     this.#device = null;
+    this.#ring = null;
     this.#preparedFor = null;
     this.#entries = 0;
     this.#visibleEntries = 0;
@@ -594,10 +732,18 @@ export class ModelPass implements FrameHookPass {
     const n = this.#count;
     const device = this.#device;
     const getModel = this.#getModel;
+    const store = this.#store;
     this.#stats.instances = n;
-    if (n === 0 || !device || !getModel || !this.#groupLayout) {
+    if (n === 0 || !device || (!getModel && !store) || !this.#groupLayout) {
       this.#publish(0);
       return;
+    }
+    if (store) {
+      const ev = store.stats.evictions;
+      if (ev !== this.#lastEvictions) {
+        this.#lastEvictions = ev;
+        this.#requested.fill(0);
+      }
     }
     const t0 = performance.now();
 
@@ -639,7 +785,7 @@ export class ModelPass implements FrameHookPass {
       this.#instLod[i] = -1;
       if (!(m >= 0 && m < MAX_MODELS) || !(fade > 0)) continue;
       const mi = m | 0;
-      const radius = this.#modelRadius(mi, getModel);
+      const radius = this.#modelRadius(mi, getModel, store);
       if (radius <= 0) continue;
       const x = inst[o + F.x] as number;
       const y = inst[o + F.y] as number;
@@ -742,7 +888,7 @@ export class ModelPass implements FrameHookPass {
     const s = this.#stats;
     s.entries = this.#entries;
     s.visible = this.#visibleEntries;
-    s.meshes = this.#meshes.size;
+    s.meshes = this.#meshes.size + (this.#store?.stats.residentModels ?? 0);
     s.prepareCpuMs = t0 > 0 ? performance.now() - t0 : 0;
     if (this.#entries === 0) {
       s.drawsLit = 0;
@@ -797,14 +943,33 @@ export class ModelPass implements FrameHookPass {
   }
 
   /** Bounding radius of model `m` in metres, from whichever level is loaded; 0 if none. */
-  #modelRadius(m: number, getModel: ModelSource): number {
+  #modelRadius(m: number, getModel: ModelSource | null, store: ModelStore | null): number {
     if (this.#radiusKnown[m] === 1) return this.#radius[m] as number;
-    for (let lod = MODEL_LOD_COUNT - 1; lod >= 0; lod--) {
-      const model = getModel(m, lod);
-      if (model) {
-        this.#radius[m] = model.boundsM.radius;
-        this.#radiusKnown[m] = 1;
-        return model.boundsM.radius;
+    if (getModel) {
+      for (let lod = MODEL_LOD_COUNT - 1; lod >= 0; lod--) {
+        const model = getModel(m, lod);
+        if (model) {
+          this.#radius[m] = model.boundsM.radius;
+          this.#radiusKnown[m] = 1;
+          return model.boundsM.radius;
+        }
+      }
+      return 0;
+    }
+    if (store) {
+      const entry = this.#manifest?.models[m];
+      if (!entry) return 0;
+      for (let lod = MODEL_LOD_COUNT - 1; lod >= 0; lod--) {
+        const buf = store.get(entry.id, lod);
+        if (buf) {
+          this.#radius[m] = buf.boundsM.radius;
+          this.#radiusKnown[m] = 1;
+          return buf.boundsM.radius;
+        }
+      }
+      if (this.#requested[m] === 0) {
+        this.#requested[m] = 1;
+        void store.request(entry.id, 0);
       }
     }
     return 0;
@@ -866,14 +1031,44 @@ export class ModelPass implements FrameHookPass {
     const first = this.#bucketStart[b + fromClass] as number;
     const end = this.#bucketStart[b + toClass + 1] as number;
     if (end <= first) return 0;
-    const mesh = this.#meshFor(m, lod);
-    if (!mesh) return 0;
-    const range = resolveLodRange(mesh.model, lod);
-    if (!range) return 0;
-    pass.setVertexBuffer(0, mesh.vertexBuffer);
-    pass.setIndexBuffer(mesh.indexBuffer, mesh.indexFormat);
-    pass.drawIndexed(range.indexCount, end - first, range.firstIndex, 0, first);
+    if (this.#getModel) {
+      const mesh = this.#meshFor(m, lod);
+      if (!mesh) return 0;
+      const range = resolveLodRange(mesh.model, lod);
+      if (!range) return 0;
+      pass.setVertexBuffer(0, mesh.vertexBuffer);
+      pass.setIndexBuffer(mesh.indexBuffer, mesh.indexFormat);
+      pass.drawIndexed(range.indexCount, end - first, range.firstIndex, 0, first);
+      return 1;
+    }
+    const buf = this.#storeBuffersFor(m, lod);
+    if (!buf || buf.indexCount <= 0) return 0;
+    pass.setVertexBuffer(0, buf.vertexBuffer);
+    pass.setIndexBuffer(buf.indexBuffer, buf.indexFormat);
+    pass.drawIndexed(buf.indexCount, end - first, buf.firstIndex, 0, first);
     return 1;
+  }
+
+  /** Resident store GPU buffers for `(m, lod)`, else nearest loaded level (coarser first). */
+  #storeBuffersFor(m: number, lod: number): GpuModelBuffers | null {
+    const store = this.#store;
+    const entry = this.#manifest?.models[m];
+    if (!store || !entry) return null;
+    let buf = store.get(entry.id, lod);
+    if (!buf) {
+      for (let k = 1; k < MODEL_LOD_COUNT && !buf; k++) {
+        if (lod + k < MODEL_LOD_COUNT) buf = store.get(entry.id, lod + k);
+        if (!buf && lod - k >= 0) buf = store.get(entry.id, lod - k);
+      }
+    }
+    if (!buf) {
+      if (this.#requested[m] === 0) {
+        this.#requested[m] = 1;
+        void store.request(entry.id, lod);
+      }
+      return null;
+    }
+    return buf;
   }
 
   /** The GPU mesh for (m, lod): the requested level, else the nearest loaded (coarser first). */
@@ -958,11 +1153,13 @@ function orderedLayouts(
   model: GPUBindGroupLayout,
   shadows: GPUBindGroupLayout,
   ambient: GPUBindGroupLayout,
+  material: GPUBindGroupLayout,
 ): GPUBindGroupLayout[] {
   const out: GPUBindGroupLayout[] = [];
   out[MODEL_GROUP] = model;
   out[MODEL_SHADOW_GROUP] = shadows;
   out[MODEL_AMBIENT_GROUP] = ambient;
+  out[MODEL_MATERIAL_GROUP] = material;
   return out;
 }
 

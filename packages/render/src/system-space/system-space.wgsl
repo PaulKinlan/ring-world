@@ -38,6 +38,16 @@ fn vs(@builtin(vertex_index) idx: u32) -> VsOut {
 
 const TAU: f32 = 6.28318530718;
 
+fn safeNormalize2(v: vec2<f32>, fallback: vec2<f32>) -> vec2<f32> {
+  let l2 = dot(v, v);
+  return select(fallback, v * inverseSqrt(max(l2, 1e-12)), l2 > 1e-10);
+}
+
+fn safeNormalize3(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
+  let l2 = dot(v, v);
+  return select(fallback, v * inverseSqrt(max(l2, 1e-12)), l2 > 1e-10);
+}
+
 fn hash21(p: vec2<f32>) -> f32 {
   var q = fract(p * vec2<f32>(127.1, 311.7) + sys.miscMeta.x * 19.3);
   q += dot(q, q + 34.23);
@@ -128,7 +138,7 @@ fn shadeRingHit(ro: vec3<f32>, rd: vec3<f32>, tHit: f32, halfW: f32) -> vec4<f32
     return vec4<f32>(0.0);
   }
 
-  let isInner = dot(rd.xy, normalize(p.xy)) > 0.0;
+  let isInner = dot(rd.xy, safeNormalize2(p.xy, vec2<f32>(1.0, 0.0))) > 0.0;
   let starCol = sys.starColorRadius.rgb * clamp(sys.miscMeta.z, 0.35, 3.0);
 
   if (!isInner) {
@@ -188,10 +198,11 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
   }
 
   let ro = sys.camPosAlpha.xyz;
-  let rd = normalize(
+  let rd = safeNormalize3(
     sys.camFwdTime.xyz +
     sys.camRightFov.xyz * (in.ndc.x * sys.camRightFov.w * sys.camUpAspect.w) +
-    sys.camUpAspect.xyz * (in.ndc.y * sys.camRightFov.w)
+    sys.camUpAspect.xyz * (in.ndc.y * sys.camRightFov.w),
+    vec3<f32>(1.0, 0.0, 0.0),
   );
 
   let effectiveHalfW = max(sys.ringGeom.x, 0.0045);
@@ -213,39 +224,43 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
     let t = -bStar - sqrt(dStar);
     if (t > 0.0) {
       tStar = t;
-      let hitN = normalize(ro + rd * t);
+      let hitN = safeNormalize3(ro + rd * t, -rd);
       let mu = clamp(dot(hitN, -rd), 0.0, 1.0);
-      color = starCol * (2.6 + 1.8 * pow(mu, 0.55));
+      let limb = select(0.0, pow(max(mu, 1e-6), 0.55), mu > 1e-6);
+      color = starCol * (2.6 + 1.8 * limb);
       bgOpaque = true;
     }
   }
 
   // 2. Cylinder intersections (up to 4 positive t hits). Early Z gate avoids trig/noise on ~90% of pixels!
-  let aCyl = max(dot(rd.xy, rd.xy), 1e-8);
-  let bCyl = dot(ro.xy, rd.xy);
+  let aCylRaw = dot(rd.xy, rd.xy);
   var tM0 = -1.0;
   var tM1 = -1.0;
   var tS0 = -1.0;
   var tS1 = -1.0;
 
-  let discMain = bCyl * bCyl - aCyl * (dot(ro.xy, ro.xy) - 1.0);
-  if (discMain >= 0.0) {
-    let sD = sqrt(discMain);
-    let raw0 = (-bCyl - sD) / aCyl;
-    let raw1 = (-bCyl + sD) / aCyl;
-    if (raw0 > 0.0 && raw0 < tStar && abs(ro.z + rd.z * raw0) <= maxZMain) { tM0 = raw0; }
-    if (raw1 > 0.0 && raw1 < tStar && abs(ro.z + rd.z * raw1) <= maxZMain) { tM1 = raw1; }
-  }
-
-  let rSh = sys.shadowRing.x;
-  if (sys.shadowRing.y >= 0.5) {
-    let discSh = bCyl * bCyl - aCyl * (dot(ro.xy, ro.xy) - rSh * rSh);
-    if (discSh >= 0.0) {
-      let sD = sqrt(discSh);
+  if (aCylRaw > 1e-8) {
+    let aCyl = aCylRaw;
+    let bCyl = dot(ro.xy, rd.xy);
+    let discMain = bCyl * bCyl - aCyl * (dot(ro.xy, ro.xy) - 1.0);
+    if (discMain >= 0.0) {
+      let sD = sqrt(discMain);
       let raw0 = (-bCyl - sD) / aCyl;
       let raw1 = (-bCyl + sD) / aCyl;
-      if (raw0 > 0.0 && raw0 < tStar && abs(ro.z + rd.z * raw0) <= maxZSh) { tS0 = raw0; }
-      if (raw1 > 0.0 && raw1 < tStar && abs(ro.z + rd.z * raw1) <= maxZSh) { tS1 = raw1; }
+      if (raw0 > 0.0 && raw0 < tStar && abs(ro.z + rd.z * raw0) <= maxZMain) { tM0 = raw0; }
+      if (raw1 > 0.0 && raw1 < tStar && abs(ro.z + rd.z * raw1) <= maxZMain) { tM1 = raw1; }
+    }
+
+    let rSh = sys.shadowRing.x;
+    if (sys.shadowRing.y >= 0.5) {
+      let discSh = bCyl * bCyl - aCyl * (dot(ro.xy, ro.xy) - rSh * rSh);
+      if (discSh >= 0.0) {
+        let sD = sqrt(discSh);
+        let raw0 = (-bCyl - sD) / aCyl;
+        let raw1 = (-bCyl + sD) / aCyl;
+        if (raw0 > 0.0 && raw0 < tStar && abs(ro.z + rd.z * raw0) <= maxZSh) { tS0 = raw0; }
+        if (raw1 > 0.0 && raw1 < tStar && abs(ro.z + rd.z * raw1) <= maxZSh) { tS1 = raw1; }
+      }
     }
   }
 

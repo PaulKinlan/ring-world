@@ -35,6 +35,14 @@ export interface FlagHubPreset {
   readonly flags: readonly string[];
 }
 
+export interface FlagHubWorkbench {
+  readonly id: string;
+  readonly label: string;
+  readonly pkg: string;
+  readonly summary: string;
+  readonly href: string;
+}
+
 export interface FlagHubItem {
   readonly name: string;
   readonly task: string;
@@ -53,6 +61,7 @@ export interface FlagHubDetail {
   readonly urlPreview?: string;
   readonly entries?: readonly FlagHubEntry[];
   readonly presets?: readonly FlagHubPreset[];
+  readonly workbenches?: readonly FlagHubWorkbench[];
   readonly note?: string;
   readonly keepHubFlag?: boolean;
 }
@@ -67,6 +76,7 @@ export interface NormalizedFlagHubDetail {
   readonly urlPreview: string;
   readonly entries: readonly FlagHubEntry[];
   readonly presets: readonly FlagHubPreset[];
+  readonly workbenches: readonly FlagHubWorkbench[];
   readonly note: string;
   readonly keepHubFlag: boolean;
 }
@@ -83,28 +93,30 @@ export const FLAG_HUB_MILESTONES: readonly FlagHubMilestoneMeta[] = [
   {
     id: 'm2-craft-audio',
     label: 'M2 Craft & Audio',
-    summary: 'Flight drive, ground acoustics, procedural wind & UI soundscape.',
+    summary: 'Flight drive, ground acoustics, earned audio stings, wind & scale guides.',
   },
   {
     id: 'm3-living-ring',
     label: 'M3 Living Ring',
-    summary: 'Wildlife herds, ecology flora, storms, thermals, and sky beacons.',
+    summary: 'Wildlife herds, ecology flora, storms, thermals, stellar light & sky beacons.',
   },
   {
     id: 'm4-transit-lore-building',
     label: 'M4 Transit / Lore / Building',
     summary:
-      'Rim transit tubes, cave lighting, ring lore decoder, artifacts, and modular shelters.',
+      'Rim transit tubes, cave lighting, ring lore decoder, artifacts, cairns, markings & shelters.',
   },
   {
     id: 'm5-survival-inventory',
-    label: 'M5 Survival & Inventory',
-    summary: 'Survival vitals & pack, overlook navigation, and accessibility comfort settings.',
+    label: 'M5 Survival, Gear & Comfort',
+    summary:
+      'Survival vitals, opt-in gear kit, quick jumps, a11y settings, HUD callouts & mobile layout.',
   },
   {
     id: 'm6-beyond-ring',
-    label: 'M6 Beyond the Ring',
-    summary: 'Star-centered whole-ring flight, universe chart, and high-detail rendering.',
+    label: 'M6 Beyond the Ring & Dev',
+    summary:
+      'Whole-ring space flight, high-detail rendering, shader/crash debug tools & atlas storage.',
   },
   {
     id: 'other',
@@ -125,26 +137,44 @@ export const FLAG_HUB_CATALOG: readonly FlagHubEntry[] = [
     id: 'chord-drive',
     label: 'Chord Drive',
     milestone: 'm2-craft-audio',
-    description: 'Harmonic chord-drive arc and thrust resonance HUD.',
+    description: 'Harmonic chord-drive arc and thrust resonance HUD (KeyG/KeyH).',
     implies: ['craft'],
   },
   {
     id: 'audio-soundscape',
     label: 'Audio Soundscape',
     milestone: 'm2-craft-audio',
-    description: 'Slipstream wind, altitude hush, footsteps, and discovery stings.',
+    description: 'Slipstream wind, altitude hush, footsteps, hall reverb & directional captions.',
+  },
+  {
+    id: 'audio-stings',
+    label: 'Audio Stings',
+    milestone: 'm2-craft-audio',
+    description: 'Ring-seeded earned-moment stings for discovery, dawn & arch views.',
+  },
+  {
+    id: 'audio-ambience',
+    label: 'Audio Ambience',
+    milestone: 'm2-craft-audio',
+    description: 'Procedural AudioWorklet wind, thin-air fade & shoreline water ambience.',
   },
   {
     id: 'digging',
     label: 'Digging',
     milestone: 'm2-craft-audio',
-    description: 'Terrain excavation & surface core sampling.',
+    description: 'Smooth Surface Nets terrain excavation & surface core sampling.',
   },
   {
     id: 'scale-guide',
     label: 'Scale Guide',
     milestone: 'm2-craft-audio',
-    description: 'Interactive distance & ring-curvature scale overlays.',
+    description: 'Interactive distance & ring-curvature scale overlays (Earth & Moon).',
+  },
+  {
+    id: 'arch-sightlines',
+    label: 'Arch Sightlines',
+    milestone: 'm2-craft-audio',
+    description: 'Overhead ring-arch landmark callouts, gaze readout & shadow sightlines (KeyO).',
   },
 
   // M3 Living Ring
@@ -158,37 +188,68 @@ export const FLAG_HUB_CATALOG: readonly FlagHubEntry[] = [
     id: 'ecology',
     label: 'Ecology',
     milestone: 'm3-living-ring',
-    description: 'Live biome productivity and water-soil vegetation balance.',
+    description: 'Whole-ring seasonal ecology balance and Field Readout HUD (Shift+E).',
+  },
+  {
+    id: 'overview-plants',
+    label: 'Overview Plants',
+    milestone: 'm3-living-ring',
+    description: 'Living-world forest and biosphere colour cover along the sky arch.',
   },
   {
     id: 'micro-life',
     label: 'Micro Life',
     milestone: 'm3-living-ring',
-    description: 'Ground-cover swarms, spore drifts, and close-range ambient life.',
+    description: 'GPU-driven sunlit pollen, twilight fireflies, and wind-carried debris.',
   },
   {
     id: 'weather',
     label: 'Weather',
     milestone: 'm3-living-ring',
-    description: 'Synoptic storm fronts, precipitation, thunder, and weather HUD.',
+    description: 'Synoptic storm fronts, telemetry HUD (Shift+W), and delayed thunder audio.',
+  },
+  {
+    id: 'weather-precip',
+    label: 'Weather Precip',
+    milestone: 'm3-living-ring',
+    description: 'GPU rain streaks, snow crystals, dust sheets & WCAG lightning flashes.',
+    implies: ['weather'],
+  },
+  {
+    id: 'terminator-weather',
+    label: 'Terminator Weather',
+    milestone: 'm3-living-ring',
+    description: 'Shadow-square dawn mist, dew glint & dusk cooling gusts.',
   },
   {
     id: 'ring-thermals',
     label: 'Ring Thermals',
     milestone: 'm3-living-ring',
-    description: 'Spin-driven thermal updraft ribbons and climb hints.',
+    description: 'Spin-driven thermal updrafts, spire uplifts & variometer HUD (KeyL).',
   },
   {
     id: 'sky-delighters',
     label: 'Sky Delighters',
     milestone: 'm3-living-ring',
-    description: 'High-arch iridescence, meteors, and upper-band sky spectacle.',
+    description: 'Sister rings, seeded meteors, eclipse corona & upper-band spectacle.',
   },
   {
     id: 'sky-arch-beacons',
     label: 'Arch Beacons',
     milestone: 'm3-living-ring',
-    description: 'Long-range ring-arch horizon landmarks and presence sightlines.',
+    description: 'Long-range ring-arch constellations & privacy presence sightlines (KeyU).',
+  },
+  {
+    id: 'sky-living-artefact-signals',
+    label: 'Living-Artefact Signals',
+    milestone: 'm3-living-ring',
+    description: 'Thrusters, rim vents & fault arcs on weathered, failing & wrecked rings.',
+  },
+  {
+    id: 'class-atmosphere',
+    label: 'Class Atmosphere',
+    milestone: 'm3-living-ring',
+    description: 'Per-class stellar colour temperature & atmospheric scatter profiles.',
   },
 
   // M4 Transit / Lore / Building
@@ -196,13 +257,19 @@ export const FLAG_HUB_CATALOG: readonly FlagHubEntry[] = [
     id: 'transit',
     label: 'Transit',
     milestone: 'm4-transit-lore-building',
-    description: 'Under-floor tubes, rim express stations, and shadow-flicker rides.',
+    description: 'Under-floor tubes, rim express stations & shadow-flicker HUD (KeyZ).',
+  },
+  {
+    id: 'underground-caves',
+    label: 'Underground Caves',
+    milestone: 'm4-transit-lore-building',
+    description: 'Bioluminescent mineral/fungal caverns & dynamic CaveReverb acoustics.',
   },
   {
     id: 'caves-lighting',
     label: 'Caves Lighting',
     milestone: 'm4-transit-lore-building',
-    description: 'Subterranean starwell shafts, cavern bounce light, and suit lamp.',
+    description: 'Starwell skylight shafts, SDF enclosure bounce light & suit lamp (Shift+C).',
     implies: ['underground-caves'],
   },
   {
@@ -215,65 +282,185 @@ export const FLAG_HUB_CATALOG: readonly FlagHubEntry[] = [
     id: 'field-journal',
     label: 'Field Journal',
     milestone: 'm4-transit-lore-building',
-    description: 'Collected rubbings, survey bookmarks, and expedition notes.',
+    description: 'Private expedition journal, photo-survey notes & OPFS/IDB storage (KeyJ).',
   },
   {
     id: 'physical-artifacts',
     label: 'Artifacts',
     milestone: 'm4-transit-lore-building',
-    description: 'In-world relics, cairn markers, and scan readouts.',
+    description: 'Deterministic river bottles & wind chimes with spatial audio (KeyY).',
+  },
+  {
+    id: 'echo-stones',
+    label: 'Echo Stones',
+    milestone: 'm4-transit-lore-building',
+    description: 'Procedural resonance Echo-Stones with harmonic motifs & captions (KeyN).',
+  },
+  {
+    id: 'signal-cairns',
+    label: 'Signal Cairns',
+    milestone: 'm4-transit-lore-building',
+    description: 'Player-placed Trail Cairns & beacons with phrase wheel & tracking (KeyB).',
+  },
+  {
+    id: 'world-markings',
+    label: 'World Markings',
+    milestone: 'm4-transit-lore-building',
+    description: 'Discoverable markings, Stamp & Stencil Kit (KeyX) & projected WebGPU decals.',
   },
   {
     id: 'building',
     label: 'Building',
     milestone: 'm4-transit-lore-building',
-    description: '5-part modular snap-grid shelter construction & weather enclosure.',
+    description: '5-part modular snap-grid shelter construction & weather enclosure (Shift+B).',
   },
 
-  // M5 Survival & Inventory
+  // M5 Survival, Gear & Comfort
   {
     id: 'survival',
     label: 'Survival & Inventory',
     milestone: 'm5-survival-inventory',
-    description: 'Hydration, shelter warmth, pack slots, and craft pouch.',
+    description: 'Hydration, thermal/hypoxia hazards, shelter warmth & pack HUD.',
+  },
+  {
+    id: 'gear',
+    label: 'Field Gear',
+    milestone: 'm5-survival-inventory',
+    description: 'Equipment loadout presets, Signal Beacon (G) & Light Relay (H) kit (Shift+G).',
   },
   {
     id: 'a11y-settings',
     label: 'A11y Settings',
     milestone: 'm5-survival-inventory',
-    description: 'UI/caption scaling, high-contrast outlines, reduced motion, mono audio.',
+    description: '75-200% UI scale, high-contrast scrim, reduced motion, captions & channel gains.',
   },
   {
     id: 'quick-jump',
     label: 'Quick Jump',
     milestone: 'm5-survival-inventory',
-    description: 'Instant biome landmark hops along the ring coordinate loop.',
+    description: 'Point-and-click instant teleport to ground terrain or overhead arch (KeyT).',
   },
   {
     id: 'next-overlook',
     label: 'Next Overlook',
     milestone: 'm5-survival-inventory',
-    description: 'Guided jump control to curated geological vistas.',
+    description: 'Cycle between curated scenic overlooks along the ring via KeyG.',
+  },
+  {
+    id: 'instant-class-switch',
+    label: 'Instant Class Switch',
+    milestone: 'm5-survival-inventory',
+    description: 'Hot-swap ring classes (1-9) or Keep view preserving elevation & look.',
+  },
+  {
+    id: 'postcard',
+    label: 'Postcard Capture',
+    milestone: 'm5-survival-inventory',
+    description: 'Clean PNG postcard export with optional ring address caption & share URL.',
+  },
+  {
+    id: 'ui-survey-callouts',
+    label: 'Survey Callouts',
+    milestone: 'm5-survival-inventory',
+    description: 'Projected world-space survey callout pins on terrain & sky arch (KeyI).',
+  },
+  {
+    id: 'ui-atlas-and-waypoints',
+    label: 'Atlas & Waypoints',
+    milestone: 'm5-survival-inventory',
+    description: 'Named survey readout + Mark, waypoint markers, discovery toast & atlas.',
+  },
+  {
+    id: 'ui-adaptive-scrim',
+    label: 'Adaptive Scrim',
+    milestone: 'm5-survival-inventory',
+    description: 'HUD panel scrim opacity dynamically tuned to local sky & sun contrast.',
+  },
+  {
+    id: 'ui-onboarding-and-privacy',
+    label: 'Onboarding & Privacy',
+    milestone: 'm5-survival-inventory',
+    description: 'Calm Arcward overlay with arrival hints, reticle & telemetry notice.',
+  },
+  {
+    id: 'ui-mobile-layout',
+    label: 'Mobile UI Layout',
+    milestone: 'm5-survival-inventory',
+    description: 'Phone overlay with single Menu button, top readout & clear thumb zones.',
+  },
+  {
+    id: 'input-touch-and-drag-look',
+    label: 'Touch & Drag Look',
+    milestone: 'm5-survival-inventory',
+    description: 'Dual-thumb touch sticks/buttons, mouse drag-to-look & keyboard look.',
+  },
+  {
+    id: 'mobile-shell',
+    label: 'Mobile Shell',
+    milestone: 'm5-survival-inventory',
+    description: 'Fullscreen phone shell, landscape orientation, wake lock & pinch guard.',
+  },
+  {
+    id: 'mobile-quality-tier',
+    label: 'Mobile Quality Tier',
+    milestone: 'm5-survival-inventory',
+    description: 'Adaptive mobile resolution scaling & missing-WebGPU guidance screen.',
   },
 
-  // M6 Beyond the Ring
+  // M6 Beyond the Ring & Dev
   {
     id: 'system-space',
     label: 'System Space',
     milestone: 'm6-beyond-ring',
-    description: 'Rim-wall launch ports, star-centered whole-ring reveal, and jump chart.',
+    description: 'Rim-wall launch ports, star-centered whole-ring reveal & jump chart.',
   },
   {
     id: 'render-hifi',
     label: 'Render HiFi',
     milestone: 'm6-beyond-ring',
-    description: 'TAA, atmospheric scattering, shadows, and crisp material reflections.',
+    description: 'Full M1.5/M6 visual stack (Hillaire sky, PBR, shadows, water, TAA & post).',
   },
   {
     id: 'atmo-hifi',
     label: 'Atmo HiFi',
     milestone: 'm6-beyond-ring',
-    description: 'High-order volumetric haze and limb scatter LUT pass.',
+    description: 'Hillaire multi-scattering atmosphere, froxel haze & volumetric shafts.',
+  },
+  {
+    id: 'shader-debug',
+    label: 'Shader Debug',
+    milestone: 'm6-beyond-ring',
+    description: 'Interactive render debug pass pill (1-4), pixel probe & GPU budget strip.',
+  },
+  {
+    id: 'crash-replay',
+    label: 'Crash Replay',
+    milestone: 'm6-beyond-ring',
+    description: 'Deterministic 30s quantized input-ring crash capture (Shift+Alt+R).',
+  },
+  {
+    id: 'worldgen-notable-features',
+    label: 'Notable Features Debug',
+    milestone: 'm6-beyond-ring',
+    description: 'Debug posts and score markers on nearby notable terrain features.',
+  },
+  {
+    id: 'app-atlas-store',
+    label: 'Atlas IDB Store',
+    milestone: 'm6-beyond-ring',
+    description: 'Persist each visited ring atlas locally in IndexedDB between sessions.',
+  },
+  {
+    id: 'app-sector-link-landing',
+    label: 'Sector Link Landing',
+    milestone: 'm6-beyond-ring',
+    description: 'Land bare ring & sector links 50-300 m facing the best notable feature.',
+  },
+  {
+    id: 'copy-snapshots',
+    label: 'Copy Snapshots',
+    milestone: 'm6-beyond-ring',
+    description: 'Debug transport mode copying sim snapshots over MessagePort instead of SAB.',
   },
 ];
 
@@ -293,8 +480,24 @@ export const FLAG_HUB_PRESETS: readonly FlagHubPreset[] = [
   {
     id: 'survival-building',
     label: 'Survival + Building',
-    summary: 'M5 survival vitals & inventory paired with M4 modular shelter building.',
-    flags: ['survival', 'building', 'digging', 'weather', 'caves-lighting'],
+    summary: 'M5 survival vitals & field gear paired with M4 shelter building & cave light.',
+    flags: ['survival', 'gear', 'building', 'digging', 'weather', 'caves-lighting'],
+  },
+  {
+    id: 'tonight-showcase',
+    label: 'Full Field Showcase',
+    summary: 'Shipped M2-M6 highlights: gear, stings, caves lighting, transit, fauna & weather.',
+    flags: [
+      'gear',
+      'survival',
+      'audio-stings',
+      'audio-soundscape',
+      'caves-lighting',
+      'transit',
+      'building',
+      'fauna',
+      'weather',
+    ],
   },
   {
     id: 'system-space',
@@ -303,6 +506,87 @@ export const FLAG_HUB_PRESETS: readonly FlagHubPreset[] = [
     flags: ['system-space', 'render-hifi', 'atmo-hifi', 'audio-soundscape'],
   },
 ];
+
+export const FLAG_HUB_WORKBENCHES: readonly FlagHubWorkbench[] = [
+  {
+    id: 'all-workbenches',
+    label: 'All Workbenches Index',
+    pkg: 'all',
+    summary: 'Auto-discovered directory of every packages/*/workbench harness.',
+    href: '/wb/',
+  },
+  {
+    id: 'ui-m3-m6',
+    label: 'UI M3-M6 Showcase',
+    pkg: 'ui',
+    summary: 'Interactive HUD & modals for survival, gear, transit, lore, journal & chart.',
+    href: '/wb/ui/m3-m6.html',
+  },
+  {
+    id: 'ui-overlay',
+    label: 'UI M1 Overlay',
+    pkg: 'ui',
+    summary: 'Core HUD overlay, ring switcher, compass, reticle, survey & a11y controls.',
+    href: '/wb/ui/index.html',
+  },
+  {
+    id: 'worldgen-suite',
+    label: 'Worldgen Workbench',
+    pkg: 'worldgen',
+    summary: 'Terrain, caves, transit, ecology, fauna, weather, lore & Tree of Life labs.',
+    href: '/wb/worldgen/',
+  },
+  {
+    id: 'render-hifi',
+    label: 'Render HiFi Pass',
+    pkg: 'render',
+    summary: 'Full WebGPU M1.5/M6 visual stack (sky, PBR, water, reflections, TAA & post).',
+    href: '/wb/render/hifi.html',
+  },
+  {
+    id: 'render-models',
+    label: 'Render Models & Fauna',
+    pkg: 'render',
+    summary: '3D craft, cairn, wind-chime, wildlife & shelter piece inspection turntable.',
+    href: '/wb/render/models.html',
+  },
+  {
+    id: 'render-all',
+    label: 'Render Pass Index',
+    pkg: 'render',
+    summary: 'All WebGPU pass harnesses (clouds, waterfalls, shadows & system space).',
+    href: '/wb/render/',
+  },
+  {
+    id: 'audio-soundscape',
+    label: 'Audio Soundscape Lab',
+    pkg: 'audio',
+    summary: 'Procedural AudioWorklet wind, hall reverb, stings, echo stones & captions.',
+    href: '/wb/audio/index.html',
+  },
+  {
+    id: 'light-optics',
+    label: 'Light & Optics Lab',
+    pkg: 'light',
+    summary: 'Star spectral temperature, limb darkening, terminator & shadow-square optics.',
+    href: '/wb/light/index.html',
+  },
+  {
+    id: 'noise-fields',
+    label: 'Noise Field Lab',
+    pkg: 'noise',
+    summary: 'Interactive procedural fBm, ridged, Voronoi & domain-warp field visualizer.',
+    href: '/wb/noise/index.html',
+  },
+];
+
+const WORKBENCH_HREF_RE = /^\/wb(?:\/(?:[a-z0-9][a-z0-9._-]*(?:\/[a-z0-9][a-z0-9._-]*)*\/?)?)?$/;
+
+export function sanitizeWorkbenchHref(raw: string): string {
+  const clean = raw.trim();
+  if (!clean || clean.includes('..') || clean.includes('//') || clean.includes('\\')) return '';
+  return WORKBENCH_HREF_RE.test(clean) ? clean : '';
+}
 
 const FLAG_TOKEN_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 
@@ -516,6 +800,28 @@ function normalizePresets(presets: readonly FlagHubPreset[] | undefined): readon
   return out.length > 0 ? out : FLAG_HUB_PRESETS;
 }
 
+function normalizeWorkbenches(
+  items: readonly FlagHubWorkbench[] | undefined,
+): readonly FlagHubWorkbench[] {
+  if (!items || items.length === 0) return FLAG_HUB_WORKBENCHES;
+  const out: FlagHubWorkbench[] = [];
+  const seen = new Set<string>();
+  for (const raw of items) {
+    const id = normalizeFlagToken(raw.id);
+    const href = sanitizeWorkbenchHref(typeof raw.href === 'string' ? raw.href : '');
+    if (!id || !href || seen.has(id)) continue;
+    seen.add(id);
+    out.push({
+      id,
+      label: raw.label.trim() || id,
+      pkg: raw.pkg.trim() || 'pkg',
+      summary: raw.summary.trim(),
+      href,
+    });
+  }
+  return out.length > 0 ? out : FLAG_HUB_WORKBENCHES;
+}
+
 export function normalizeFlagHubDetail(raw: unknown): NormalizedFlagHubDetail {
   const src = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
   const hasActive = typeof src.active === 'boolean';
@@ -544,6 +850,9 @@ export function normalizeFlagHubDetail(raw: unknown): NormalizedFlagHubDetail {
   const presets = normalizePresets(
     Array.isArray(src.presets) ? (src.presets as FlagHubPreset[]) : undefined,
   );
+  const workbenches = normalizeWorkbenches(
+    Array.isArray(src.workbenches) ? (src.workbenches as FlagHubWorkbench[]) : undefined,
+  );
   const note = typeof src.note === 'string' ? src.note.trim() : '';
   const urlPreview = typeof src.urlPreview === 'string' ? src.urlPreview.trim() : '';
   return {
@@ -554,6 +863,7 @@ export function normalizeFlagHubDetail(raw: unknown): NormalizedFlagHubDetail {
     urlPreview,
     entries,
     presets,
+    workbenches,
     note,
     keepHubFlag,
   };

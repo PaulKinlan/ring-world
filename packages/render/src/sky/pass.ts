@@ -681,8 +681,16 @@ export class SkyPass implements RenderPass {
     // Coalesce into the open depth-attached TBDR pass (e.g. TerrainPass / opaque stack, #1219).
     const shared = (ctx as HifiFrameContext).sharedColorPass;
     if (shared?.hasDepth) {
-      const rawW = ctx.targets?.internalWidth ?? ctx.width;
-      const rawH = ctx.targets?.internalHeight ?? ctx.height;
+      const targetW = ctx.targets?.internalWidth;
+      const targetH = ctx.targets?.internalHeight;
+      const rawW =
+        typeof targetW === 'number' && Number.isFinite(targetW) && targetW >= 1
+          ? targetW
+          : ctx.width;
+      const rawH =
+        typeof targetH === 'number' && Number.isFinite(targetH) && targetH >= 1
+          ? targetH
+          : ctx.height;
       const fbW = Number.isFinite(rawW) && rawW >= 1 ? Math.floor(rawW) : 0;
       const fbH = Number.isFinite(rawH) && rawH >= 1 ? Math.floor(rawH) : 0;
       if (fbW > 0 && fbH > 0) {
@@ -697,15 +705,16 @@ export class SkyPass implements RenderPass {
       shared.encoder.setBindGroup(0, this.#bindGroup);
       shared.encoder.draw(3);
     } else {
-      this.#color.view = ctx.colorView;
-      this.#depth.view = ctx.depthView;
-      const pass = ctx.encoder.beginRenderPass(this.#passDesc);
+      let pass: GPURenderPassEncoder | null = null;
       try {
+        this.#color.view = ctx.colorView;
+        this.#depth.view = ctx.depthView;
+        pass = ctx.encoder.beginRenderPass(this.#passDesc);
         pass.setPipeline(pipeline);
         pass.setBindGroup(0, this.#bindGroup);
         pass.draw(3);
       } finally {
-        pass.end();
+        pass?.end();
         const none = undefined as unknown as GPUTextureView;
         this.#color.view = none;
         this.#depth.view = none;
