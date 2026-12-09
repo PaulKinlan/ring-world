@@ -24,13 +24,13 @@ import {
 } from './placement.ts';
 
 describe('TractorBeamsPass (Node unit, ?flags=tractor-beams)', () => {
-  it('auto-discovers behind ?flags=tractor-beams at unused order 381 (PASS_ORDER.clouds + 71)', () => {
+  it('auto-discovers behind ?flags=tractor-beams at unused order 411 (PASS_ORDER.clouds + 101)', () => {
     const all = discoverPasses();
     const entry = all.find((p) => p.id === 'tractor-beams');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe(flag);
-    expect(TRACTOR_BEAMS_PASS_ORDER).toBe(PASS_ORDER.clouds + 71);
-    expect(TRACTOR_BEAMS_PASS_ORDER).toBe(381);
+    expect(TRACTOR_BEAMS_PASS_ORDER).toBe(PASS_ORDER.clouds + 101);
+    expect(TRACTOR_BEAMS_PASS_ORDER).toBe(411);
     expect(TRACTOR_BEAMS_PASS_ORDER).toBeGreaterThan(PASS_ORDER.clouds);
     expect(TRACTOR_BEAMS_PASS_ORDER).toBeLessThan(PASS_ORDER.resolve);
     expect(enabledPasses(all, new Set()).some((p) => p.id === 'tractor-beams')).toBe(false);

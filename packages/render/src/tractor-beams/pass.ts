@@ -1,5 +1,5 @@
 // Auto-discovered No Man's Sky Starship Landing-Pad Holographic Tractor-Beams & Docking
-// Guidance Rings pass (`?flags=tractor-beams`, order 381 = PASS_ORDER.clouds + 71).
+// Guidance Rings pass (`?flags=tractor-beams`, order 411 = PASS_ORDER.clouds + 101).
 // Uses conditional `shader-f16` with pure-`f32` fallback, keeps all phase/trig in `f32` VS with
 // bounded varyings, allocates 0 heap objects / calls 0 `performance.now()` in `encode()`,
 // coalesces into depth-attached `ctx.sharedColorPass` via `applySharedColorViewport`, and wraps
@@ -453,6 +453,13 @@ export class TractorBeamsPass implements RenderPass {
         this.#colorAttachment.view = ctx.colorView;
         this.#depthAttachment.view = ctx.depthView;
         rp = ctx.encoder.beginRenderPass(this.#passDesc);
+        applySharedColorViewport(
+          rp,
+          targets?.internalWidth,
+          targets?.internalHeight,
+          ctx.width,
+          ctx.height,
+        );
       }
 
       rp.setPipeline(pipeline);
