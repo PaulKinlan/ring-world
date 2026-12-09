@@ -57,6 +57,13 @@ import {
   type McpAgentPresenceEvent,
 } from './presence-hook.ts';
 import { buildHabitatProfile, previewWorldGenerator } from './profile.ts';
+import {
+  MAX_CIRCUIT_STOPS,
+  MIN_CIRCUIT_STOPS,
+  planScenicCircuit,
+  type ScenicCircuitEndsInput,
+  type ScenicCircuitMode,
+} from './scenic-circuit.ts';
 import { renderTopoCard, type TopoCardView } from './topo-card.ts';
 import {
   MCP_MAX_MOVE_DURATION_S,
@@ -467,6 +474,25 @@ export const MCP_TOOLS: readonly McpToolDefinition[] = [
         },
         ringKey: { type: 'string' },
         ends: { type: 'string', enum: ['rim', 'caps'] },
+        bands: { type: 'integer', minimum: 1, maximum: 12 },
+      },
+    },
+  },
+  {
+    name: 'plan_scenic_circuit',
+    description:
+      "Deterministically computes a wrap-safe multi-waypoint scenic expedition circuit (3..6 stops) across any Ringworld or O'Neill cylinder (all 18+ registered @arcward/worldgen generators), guaranteeing Option B land-strip targeting (normalizing even 6 & odd 3 bands so waypoints never land on glass windows), cylinder ceiling clamping, total distance, estimated duration, and a shareable Arcward URL.",
+    annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        ringKey: { type: 'string' },
+        generatorId: { type: 'string' },
+        stops: { type: 'integer', minimum: MIN_CIRCUIT_STOPS, maximum: MAX_CIRCUIT_STOPS },
+        mode: { type: 'string', enum: ['fly', 'soar', 'walk'] },
+        loop: { type: 'boolean' },
+        ends: { type: 'string', enum: ['open', 'rim', 'caps'] },
         bands: { type: 'integer', minimum: 1, maximum: 12 },
       },
     },
@@ -1046,6 +1072,113 @@ export async function executeMcpTool(
       return { ok: false, error: { kind: 'invalid_params', message: outcome.message } };
     }
     return okResult({ ...outcome.result });
+  }
+
+  if (toolName === 'plan_scenic_circuit') {
+    let optionalRingKey: string | undefined;
+    if (args.ringKey !== undefined && args.ringKey !== null && args.ringKey !== '') {
+      const parsed = parseRingKey(typeof args.ringKey === 'string' ? args.ringKey : '');
+      if (!parsed) {
+        return {
+          ok: false,
+          error: { kind: 'invalid_params', message: 'ringKey must be a valid canonical ring key' },
+        };
+      }
+      optionalRingKey = parsed;
+    }
+
+    let generatorId: string | undefined;
+    if (args.generatorId !== undefined && args.generatorId !== null && args.generatorId !== '') {
+      if (typeof args.generatorId !== 'string' || args.generatorId.trim().length === 0) {
+        return {
+          ok: false,
+          error: { kind: 'invalid_params', message: 'generatorId must be a non-empty string' },
+        };
+      }
+      generatorId = args.generatorId.trim();
+    }
+
+    let stops: number | undefined;
+    if (args.stops !== undefined) {
+      if (
+        typeof args.stops !== 'number' ||
+        !Number.isSafeInteger(args.stops) ||
+        args.stops < MIN_CIRCUIT_STOPS ||
+        args.stops > MAX_CIRCUIT_STOPS
+      ) {
+        return {
+          ok: false,
+          error: {
+            kind: 'invalid_params',
+            message: `stops must be an integer between ${MIN_CIRCUIT_STOPS} and ${MAX_CIRCUIT_STOPS}`,
+          },
+        };
+      }
+      stops = args.stops;
+    }
+
+    let mode: ScenicCircuitMode | undefined;
+    if (args.mode !== undefined) {
+      if (args.mode !== 'fly' && args.mode !== 'soar' && args.mode !== 'walk') {
+        return {
+          ok: false,
+          error: { kind: 'invalid_params', message: 'mode must be "fly", "soar", or "walk"' },
+        };
+      }
+      mode = args.mode;
+    }
+
+    let loop: boolean | undefined;
+    if (args.loop !== undefined) {
+      if (typeof args.loop !== 'boolean') {
+        return {
+          ok: false,
+          error: { kind: 'invalid_params', message: 'loop must be a boolean' },
+        };
+      }
+      loop = args.loop;
+    }
+
+    let ends: ScenicCircuitEndsInput | undefined;
+    if (args.ends !== undefined) {
+      if (args.ends !== 'open' && args.ends !== 'rim' && args.ends !== 'caps') {
+        return {
+          ok: false,
+          error: { kind: 'invalid_params', message: 'ends must be "open", "rim", or "caps"' },
+        };
+      }
+      ends = args.ends;
+    }
+
+    let bands: number | undefined;
+    if (args.bands !== undefined) {
+      if (
+        typeof args.bands !== 'number' ||
+        !Number.isSafeInteger(args.bands) ||
+        args.bands < 1 ||
+        args.bands > 12
+      ) {
+        return {
+          ok: false,
+          error: { kind: 'invalid_params', message: 'bands must be an integer between 1 and 12' },
+        };
+      }
+      bands = args.bands;
+    }
+
+    const outcome = planScenicCircuit({
+      ...(optionalRingKey ? { ringKey: optionalRingKey } : {}),
+      ...(generatorId ? { generatorId } : {}),
+      ...(stops !== undefined ? { stops } : {}),
+      ...(mode ? { mode } : {}),
+      ...(loop !== undefined ? { loop } : {}),
+      ...(ends ? { ends } : {}),
+      ...(bands !== undefined ? { bands } : {}),
+    });
+    if (!outcome.ok) {
+      return { ok: false, error: { kind: 'invalid_params', message: outcome.message } };
+    }
+    return okResult({ ...outcome.circuit });
   }
 
   const worldAccess = classifyWorldAccess(args);

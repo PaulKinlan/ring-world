@@ -160,6 +160,7 @@ describe('Remote Headless MCP Server (POST /mcp Streamable HTTP JSON-RPC 2.0)', 
         'get_habitat_profile',
         'list_world_activity',
         'compare_world_generators',
+        'plan_scenic_circuit',
       ]);
 
       const badMethod = await handleMcp(
