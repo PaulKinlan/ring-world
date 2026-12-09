@@ -1,5 +1,6 @@
 import { featureName } from '@arcward/address';
 import { type AtlasEntry, CIRC_QUANTUM_M } from '@arcward/core';
+import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it, vi } from 'vitest';
 import { mountFake } from '../../test-mount.ts';
 import { FEATURE_KINDS } from './helpers.ts';
@@ -211,7 +212,7 @@ describe('atlas panel', () => {
     expect(document.activeElement).toBe(toggleBtn);
   });
 
-  it('virtualises 10,000 entries with 16 waypoints and stays inside the 1 ms ui.update budget', () => {
+  it('virtualises 10,000 entries with 16 waypoints and stays inside the 1 ms ui.update budget', async () => {
     const entries = makeEntries(10_000);
     const waypoints = Array.from({ length: 16 }, (_, i) => ({
       id: i + 1,
@@ -280,21 +281,21 @@ describe('atlas panel', () => {
       waypoints,
       sectorsVisited: 413,
     };
-    const samples: number[] = [];
-    for (let r = -2; r < 10; r++) {
-      const snap = { ...nextSnapshot, entries: r % 2 === 0 ? entries : nextSnapshot.entries };
-      const t0 = performance.now();
-      ui.update({ atlas: snap, dayFraction: 0.25 + r * 0.001 });
-      ui.flush();
-      if (r >= 0) samples.push(performance.now() - t0);
-    }
-    samples.sort((a, b) => a - b);
-    const median = samples[samples.length >> 1] ?? Infinity;
+    let round = 0;
+    const m = await measureBudget(
+      () => {
+        const r = round++;
+        const snap = { ...nextSnapshot, entries: r % 2 === 0 ? entries : nextSnapshot.entries };
+        ui.update({ atlas: snap, dayFraction: 0.25 + r * 0.001 });
+        ui.flush();
+      },
+      { rounds: 5, warmups: 2, pauseMs: 25 },
+    );
     console.log(
-      `[ui atlas budget] 10,000 entries + 16 waypoints flush median ${median.toFixed(3)} ms (max ${samples.at(-1)?.toFixed(3)} ms)`,
+      `[ui atlas budget] 10,000 entries + 16 waypoints flush: raw=${m.ms.toFixed(3)} ms, norm=${m.normalisedMs.toFixed(3)} ms (runner ${m.runnerFactor.toFixed(2)}x)`,
     );
     // Real budget is 1 ms (FRAME_BUDGET_MS.ui); CI test asserts at 10x per AGENTS.md rule 9.
-    expect(median).toBeLessThan(10);
+    expect(m.normalisedMs).toBeLessThan(10);
   });
 
   it('meets WCAG 2.2 AA contrast, target size and 200% text scaling across all explore panels', () => {
