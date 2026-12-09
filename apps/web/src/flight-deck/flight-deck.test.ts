@@ -441,12 +441,17 @@ describe('flight-deck UI, SVG ADI & #5106 accessibility (#736, #1844)', () => {
     const css = style?.textContent ?? '';
     expect(css).not.toContain('.aw-ui[hidden]');
     expect(css).not.toContain('!important');
-    expect(css).toContain('html.aw-clean .aw-ui');
-    expect(css).toContain('body:has(.aw-ui.aw-clean) .aw-ui');
+    expect(css).toContain('html.aw-clean .aw-flight-deck');
+    expect(css).toContain('body:has(.aw-ui.aw-clean) .aw-flight-deck');
+    expect(css).toContain('left: 50%');
+    expect(css).toContain('bottom: 12px');
+    expect(css).toContain('transform: translateX(-50%)');
     expect(css).toContain(':focus-visible');
     expect(css).toContain('@media (forced-colors: active)');
     expect(css).toContain('Highlight');
     expect(css).toContain('@media (prefers-reduced-motion: reduce)');
+    expect(ui.root.className).toBe('aw-flight-deck');
+    expect(ui.root.getAttribute('data-panel')).toBe('flight-deck');
 
     const svgs = (ui.root as unknown as FakeEl).querySelectorAll('svg');
     expect(svgs).toHaveLength(1);
@@ -468,6 +473,50 @@ describe('flight-deck UI, SVG ADI & #5106 accessibility (#736, #1844)', () => {
     });
     ui.update(sample);
     expect(ui.root.textContent).toContain('100.5 m/s');
+
+    // Unmounted zeroed craft telemetry (tier: 'none', airDensity: 0) falls back to atmospheric spec density,
+    // and leaving vacuum status clears the stale vacuum status line cleanly.
+    const unmountedOnFoot = computeFlightDeckTelemetry({
+      spec: makeSpec(),
+      pos: { ts0: 0, s: 0, u: 0, h: 300 },
+      look: [0, 0],
+      dtS: 0,
+      profile: 'walk',
+      craft: {
+        tier: 'none',
+        mounted: false,
+        speedMps: 0,
+        velS: 0,
+        velU: 0,
+        velH: 0,
+        altAglM: 1,
+        energy: 1,
+        boostActive: false,
+        overWater: false,
+        grounded: true,
+        airDensity: 0,
+        effectiveG: 1,
+        rollRad: 0,
+        reducedMotion: false,
+      } as unknown as CraftTelemetry,
+    });
+    expect(unmountedOnFoot.status).toBe('nominal');
+    expect(unmountedOnFoot.airDensity).toBeGreaterThan(0.9);
+
+    ui.update(
+      computeFlightDeckTelemetry({
+        spec: makeSpec({ atmosphere: { density: 0, tintRGB: [0, 0, 0], haze: 0 } }),
+        pos: { ts0: 0, s: 0, u: 0, h: 300 },
+        look: [0, 0],
+        dtS: 0,
+        profile: 'ship',
+      }),
+    );
+    expect(statuses[0]?.textContent).toContain('Vacuum regime');
+    ui.update({ ...sample, status: 'boost', statusLabel: 'BOOST ACTIVE', boostActive: true });
+    expect(statuses[0]?.textContent).toContain('Boost active');
+    ui.update(sample);
+    expect(statuses[0]?.textContent).toContain('Flight telemetry deck open');
 
     // keydown isolation: WASD stopped, Escape / Alt+Shift+F / plain H propagate
     let propCount = 0;

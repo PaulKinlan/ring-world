@@ -390,6 +390,9 @@ describe('craft-slipstream wake, render-bridge, and HUD (#5106)', () => {
       winKeydown?.(ev);
     };
     expect(injectedStyleText).toContain('body:has(.aw-ui.aw-clean) .aw-cs-hud');
+    expect(injectedStyleText).toContain('top: 60px;');
+    expect(injectedStyleText).not.toContain('top: 276px;');
+    expect(createdEls[0]?.getAttribute('data-panel')).toBe('craft-slipstream');
     expect(ctrl.visible).toBe(true);
 
     let prevented = false;

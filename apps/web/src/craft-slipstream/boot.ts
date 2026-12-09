@@ -35,7 +35,7 @@ function ensureStyles(doc: Document): void {
   style.textContent = `
 .aw-cs-hud {
   position: fixed;
-  top: 276px;
+  top: 60px;
   left: 50%;
   transform: translateX(-50%);
   z-index: 9;
@@ -157,6 +157,7 @@ export function attachCraftSlipstream(
   ensureStyles(doc);
   const host = doc.createElement('div');
   host.className = 'aw-cs-hud';
+  host.setAttribute('data-panel', 'craft-slipstream');
 
   const statusSpan = doc.createElement('span');
   statusSpan.setAttribute('role', 'status');
