@@ -150,6 +150,10 @@ function createFakeGpu() {
       frameUniforms: {} as GPUBuffer,
       encoder: {
         beginRenderPass: () => ({
+          setViewport: (_x: number, _y: number, w: number, h: number) => {
+            viewports.push({ w, h });
+          },
+          setScissorRect: () => {},
           setPipeline: () => {},
           setBindGroup: () => {},
           draw: (vertices: number, instances = 1) => {
@@ -342,12 +346,14 @@ describe('caldera-glow pass & placement', () => {
     expect(u0.data[3]).toBe(0); // motionScale === 0
     expect(u0.data[5]).toBeCloseTo(CALDERA_GLOW_MAX_HDR_CAP, 5);
 
-    // Low quality cap <= 32 and standalone fallback when shared pass is depthless.
+    // Low quality cap <= 32 and standalone fallback with HiFi-TAA dynres viewport when shared pass is depthless.
     pass.setReducedMotion(false);
     pass.encode(
       gpu.makeCtx(ring, view, {
         width: 1280,
         height: 720,
+        internalWidth: 640,
+        internalHeight: 360,
         quality: 'low',
         shared: 'depthless',
         timeS: 25,
@@ -356,6 +362,7 @@ describe('caldera-glow pass & placement', () => {
     expect(pass.lastSkipReason).toBe('active');
     expect(pass.lastCoalesced).toBe(false);
     expect(pass.lastVentCount).toBeLessThanOrEqual(CALDERA_GLOW_MAX_VENTS_LOW);
+    expect(gpu.viewports[2]).toEqual({ w: 640, h: 360 });
 
     pass.destroy();
   });

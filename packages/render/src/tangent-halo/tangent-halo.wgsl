@@ -1,6 +1,6 @@
 // Solar Upper Tangent Arc & Circumscribed Ice Halo
 // (`?flags=tangent-halo`, unused order 394 = PASS_ORDER.clouds + 84).
-// Dual habitat support: Open Ringworld sky dome AND O'Neill Option B 60-deg glass window strips
+// Dual habitat support: Open rings sky dome AND O'Neill Option B 60-deg glass window strips
 // (analytic O(1) cylinder-barrel mask emitting exact 0 on end-caps & land strips BEFORE reading depthTex).
 // Fast solar-cone (`cosTheta < 0.72 || cosTheta > 0.96`) & horizon early-outs BEFORE reading depthTex.
 // Strictly open-sky reversed-Z depth gate (`sceneDepth > 1e-6 -> 0` zero foreground bleed).

@@ -133,6 +133,20 @@ export class OceanAlbatrossPass implements RenderPass {
   readonly #scratch = createOceanAlbatrossScratch();
   readonly #paramsData = new Float32Array(OA_PARAMS_FLOATS);
   readonly #lightSample = createLightSample();
+  readonly #colorAttachment: GPURenderPassColorAttachment = {
+    view: undefined as unknown as GPUTextureView,
+    loadOp: 'load',
+    storeOp: 'store',
+  };
+  readonly #depthAttachment: GPURenderPassDepthStencilAttachment = {
+    view: undefined as unknown as GPUTextureView,
+    depthReadOnly: true,
+  };
+  readonly #passDesc: GPURenderPassDescriptor = {
+    label: 'ocean-albatross-standalone',
+    colorAttachments: [this.#colorAttachment],
+    depthStencilAttachment: this.#depthAttachment,
+  };
 
   setEnabled(enabled: boolean): void {
     this.#enabled = Boolean(enabled);
@@ -275,7 +289,12 @@ export class OceanAlbatrossPass implements RenderPass {
       !this.#pipeline ||
       !this.#layout ||
       !this.#instanceBuffer ||
-      !this.#paramsBuffer
+      !this.#paramsBuffer ||
+      !ctx?.view ||
+      !ctx.colorView ||
+      !ctx.depthView ||
+      !ctx.frameUniforms ||
+      !ctx.encoder
     ) {
       this.stats.lastSkippedReason = 'inactive';
       return;
@@ -404,7 +423,7 @@ export class OceanAlbatrossPass implements RenderPass {
     const hifiCtx = ctx as HifiFrameContext;
     const shared = hifiCtx.sharedColorPass;
 
-    if (shared?.hasDepth) {
+    if (shared?.encoder && shared.hasDepth) {
       applySharedColorViewport(
         shared.encoder,
         hifiCtx.targets?.internalWidth,
@@ -417,26 +436,28 @@ export class OceanAlbatrossPass implements RenderPass {
       shared.encoder.draw(6, packed.visibleCount, 0, 0);
       this.stats.lastCoalesced = true;
     } else {
-      const pass = ctx.encoder.beginRenderPass({
-        label: 'ocean-albatross-standalone',
-        colorAttachments: [
-          {
-            view: ctx.colorView,
-            loadOp: 'load',
-            storeOp: 'store',
-          },
-        ],
-        depthStencilAttachment: {
-          view: ctx.depthView,
-          depthReadOnly: true,
-        },
-      });
+      let pass: GPURenderPassEncoder | null = null;
       try {
+        this.#colorAttachment.view = ctx.colorView;
+        this.#depthAttachment.view = ctx.depthView;
+        pass = ctx.encoder.beginRenderPass(this.#passDesc);
+        applySharedColorViewport(
+          pass,
+          hifiCtx.targets?.internalWidth,
+          hifiCtx.targets?.internalHeight,
+          ctx.width,
+          ctx.height,
+        );
         pass.setPipeline(this.#pipeline);
         pass.setBindGroup(0, this.#bindGroup);
         pass.draw(6, packed.visibleCount, 0, 0);
       } finally {
-        pass.end();
+        try {
+          pass?.end();
+        } finally {
+          this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+          this.#depthAttachment.view = undefined as unknown as GPUTextureView;
+        }
       }
       this.stats.lastCoalesced = false;
     }
@@ -455,8 +476,11 @@ export class OceanAlbatrossPass implements RenderPass {
     this.#paramsBuffer = null;
     this.#bindGroup = null;
     this.#boundFrameUniforms = null;
+    this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+    this.#depthAttachment.view = undefined as unknown as GPUTextureView;
     this.#pipeline = null;
     this.#layout = null;
+    this.#ring = null;
     this.#device = null;
   }
 }

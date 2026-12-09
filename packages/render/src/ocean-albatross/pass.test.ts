@@ -138,6 +138,10 @@ function makeFrameCtx(
     beginRenderPass() {
       capture.standalonePasses++;
       return {
+        setViewport(x: number, y: number, w: number, h: number) {
+          capture.viewports.push([x, y, w, h]);
+        },
+        setScissorRect() {},
         setPipeline() {},
         setBindGroup() {},
         draw(v: number, i = 1) {
@@ -247,19 +251,20 @@ describe('OceanAlbatrossPass (?flags=ocean-albatross, order 393)', () => {
     );
     expect(first.skipReason).toBe('none');
     expect(first.cacheHit).toBe(false);
-    expect(first.visibleCount).toBeGreaterThan(20);
-    expect(first.visibleCount).toBeLessThanOrEqual(OCEAN_ALBATROSS_CAPS.high);
+    const firstVisibleCount = first.visibleCount;
+    expect(firstVisibleCount).toBeGreaterThan(20);
+    expect(firstVisibleCount).toBeLessThanOrEqual(OCEAN_ALBATROSS_CAPS.high);
     expect(probes).toBeGreaterThan(0);
 
     // Verify dynamic-soaring altitude envelope stays strictly within 4..42 m above ocean swells.
-    for (let i = 0; i < first.visibleCount; i++) {
+    for (let i = 0; i < firstVisibleCount; i++) {
       const meanAlt = scratchA.packed[i * OCEAN_ALBATROSS_INSTANCE_FLOATS + 2] ?? 0;
       const diveAmp = scratchA.packed[i * OCEAN_ALBATROSS_INSTANCE_FLOATS + 4] ?? 0;
       expect(meanAlt - diveAmp).toBeGreaterThanOrEqual(3.99);
       expect(meanAlt + diveAmp).toBeLessThanOrEqual(42.01);
     }
 
-    // Warm frame performs 0 height probes and preserves bit-identical output.
+    // Warm frame performs 0 height probes, reuses preallocated result, and preserves bit-identical output.
     const probesBeforeWarm = probes;
     const warm = packOceanAlbatrossInto(
       oceanRing,
@@ -271,8 +276,9 @@ describe('OceanAlbatrossPass (?flags=ocean-albatross, order 393)', () => {
       scratchA,
       countingOcean,
     );
+    expect(warm).toBe(first);
     expect(warm.cacheHit).toBe(true);
-    expect(warm.visibleCount).toBe(first.visibleCount);
+    expect(warm.visibleCount).toBe(firstVisibleCount);
     expect(probes).toBe(probesBeforeWarm);
 
     // Determinism across fresh scratch buffers.
@@ -286,13 +292,12 @@ describe('OceanAlbatrossPass (?flags=ocean-albatross, order 393)', () => {
       scratchB,
       OPEN_OCEAN_SAMPLER,
     );
-    expect(second.visibleCount).toBe(first.visibleCount);
+    const secondVisibleCount = second.visibleCount;
+    expect(secondVisibleCount).toBe(firstVisibleCount);
     expect(
-      Array.from(scratchA.packed.subarray(0, first.visibleCount * OCEAN_ALBATROSS_INSTANCE_FLOATS)),
+      Array.from(scratchA.packed.subarray(0, firstVisibleCount * OCEAN_ALBATROSS_INSTANCE_FLOATS)),
     ).toEqual(
-      Array.from(
-        scratchB.packed.subarray(0, second.visibleCount * OCEAN_ALBATROSS_INSTANCE_FLOATS),
-      ),
+      Array.from(scratchB.packed.subarray(0, secondVisibleCount * OCEAN_ALBATROSS_INSTANCE_FLOATS)),
     );
 
     // Low quality tier strictly caps visible instances at OCEAN_ALBATROSS_CAPS.low.
@@ -477,15 +482,20 @@ describe('OceanAlbatrossPass (?flags=ocean-albatross, order 393)', () => {
     expect(capture.drawCalls[0]).toEqual({ v: 6, i: pass.stats.lastVisibleCount, coalesced: true });
     expect(capture.standalonePasses).toBe(0);
 
-    // Standalone fallback when sharedColorPass is absent
+    // Standalone fallback with HiFi-TAA dynres viewport when sharedColorPass is absent
     pass.encode(
       makeFrameCtx(capture, ring, {
+        width: 1280,
+        height: 720,
+        internalWidth: 640,
+        internalHeight: 360,
         sharedColorPass: false,
         timeS: 44.2,
       }),
     );
     expect(pass.stats.lastCoalesced).toBe(false);
     expect(capture.standalonePasses).toBe(1);
+    expect(capture.viewports[1]).toEqual([0, 0, 640, 360]);
 
     // Exact reducedMotion freeze writes OCEAN_ALBATROSS_FROZEN_TIME_S regardless of ctx.timeS
     pass.setReducedMotion(true);

@@ -1,7 +1,7 @@
 // Deterministic dynamic-soaring pelagic albatross placement
 // (`?flags=ocean-albatross`, order 393 = PASS_ORDER.clouds + 83).
 // High-aspect-ratio white-and-slate pelagic seabirds dynamic-soaring smoothly `4-42 m` above
-// open Ringworld ocean swells, fjords, lagoons & coastal archipelagos. Concentric outward
+// open-ring ocean swells, fjords, lagoons & coastal archipelagos. Concentric outward
 // wrap-safe `96 m` open-ocean grid (`h <= -2.0 m`, `~660 m` radius) with warm-frame `0`-probe
 // cell & AGL caches, zero per-frame heap allocations, strict O'Neill Option B glass window-strip
 // exclusion (`windowBandPairCount` + `isOneillWindowStrip`, normalizing even `6` & odd `3` bands,
@@ -77,7 +77,6 @@ const PELAGIC_RICH_GENERATORS = new Set<string>([
   'alpine-fjord-v1',
   'glacial-lagoons-v1',
   'braided-delta-v1',
-  'rama-sea-v1',
 ]);
 
 export type OceanAlbatrossSkipReason =
@@ -213,12 +212,25 @@ export interface OceanAlbatrossScratch {
   readonly records: OceanAlbatrossRecord[];
   /** Number of valid cached seabird records. */
   recordCount: number;
-  /** Last ring/world fingerprint for cache invalidation. */
-  cacheKey: string;
+  /** Scalar ring fingerprint for warm-frame 0-probe cell cache validation. */
+  cacheSeed: bigint;
+  cacheCircM: number;
+  cacheWidthM: number;
+  cacheEnds: string;
+  cacheBands: number;
+  cacheGen: string;
+  cacheCond: string;
   /** Last cached camera cell indices. */
   cacheCellS: number;
   cacheCellU: number;
-  /** Last cached camera surface height (m) for warm-frame 0-probe AGL checks. */
+  /** Scalar ring fingerprint & camera surface height (m) for warm-frame 0-probe AGL checks. */
+  cacheGroundSeed: bigint;
+  cacheGroundCircM: number;
+  cacheGroundWidthM: number;
+  cacheGroundEnds: string;
+  cacheGroundBands: number;
+  cacheGroundGen: string;
+  cacheGroundCond: string;
   cacheCamGroundS: number;
   cacheCamGroundU: number;
   cacheCamGroundH: number;
@@ -228,6 +240,8 @@ export interface OceanAlbatrossScratch {
   /** Preallocated index arrays for zero-alloc distance selection. */
   readonly sortIdx: Int32Array;
   readonly sortDistSq: Float32Array;
+  /** Preallocated return object reused across frames (zero per-frame heap allocs). */
+  readonly result: PackOceanAlbatrossResult;
 }
 
 export function createOceanAlbatrossScratch(): OceanAlbatrossScratch {
@@ -251,9 +265,22 @@ export function createOceanAlbatrossScratch(): OceanAlbatrossScratch {
     packed: new Float32Array(OCEAN_ALBATROSS_MAX_INSTANCES * OCEAN_ALBATROSS_INSTANCE_FLOATS),
     records,
     recordCount: 0,
-    cacheKey: '',
+    cacheSeed: 0n,
+    cacheCircM: Number.NaN,
+    cacheWidthM: Number.NaN,
+    cacheEnds: '',
+    cacheBands: 0,
+    cacheGen: '',
+    cacheCond: '',
     cacheCellS: Number.NaN,
     cacheCellU: Number.NaN,
+    cacheGroundSeed: 0n,
+    cacheGroundCircM: Number.NaN,
+    cacheGroundWidthM: Number.NaN,
+    cacheGroundEnds: '',
+    cacheGroundBands: 0,
+    cacheGroundGen: '',
+    cacheGroundCond: '',
     cacheCamGroundS: Number.NaN,
     cacheCamGroundU: Number.NaN,
     cacheCamGroundH: 0,
@@ -261,6 +288,7 @@ export function createOceanAlbatrossScratch(): OceanAlbatrossScratch {
     cacheValid: false,
     sortIdx: new Int32Array(MAX_CACHED_ALBATROSS),
     sortDistSq: new Float32Array(MAX_CACHED_ALBATROSS),
+    result: { visibleCount: 0, cacheHit: false, skipReason: 'no-ocean' },
   };
 }
 
@@ -270,16 +298,40 @@ export interface PackOceanAlbatrossResult {
   skipReason: OceanAlbatrossSkipReason;
 }
 
-function ringCacheKey(ring: RingSpec): string {
-  return [
-    ring.seed.toString(),
-    ring.circumferenceM,
-    ring.widthM,
-    ring.ends ?? '',
-    ring.bands ?? 0,
-    ring.generator ?? '',
-    ring.condition ?? '',
-  ].join('|');
+function writeOceanAlbatrossResult(
+  out: PackOceanAlbatrossResult,
+  visibleCount: number,
+  cacheHit: boolean,
+  skipReason: OceanAlbatrossSkipReason,
+): PackOceanAlbatrossResult {
+  out.visibleCount = visibleCount;
+  out.cacheHit = cacheHit;
+  out.skipReason = skipReason;
+  return out;
+}
+
+function matchesCellCacheRing(scratch: OceanAlbatrossScratch, ring: RingSpec): boolean {
+  return (
+    scratch.cacheSeed === ring.seed &&
+    scratch.cacheCircM === ring.circumferenceM &&
+    scratch.cacheWidthM === ring.widthM &&
+    scratch.cacheEnds === (ring.ends ?? '') &&
+    scratch.cacheBands === (ring.bands ?? 0) &&
+    scratch.cacheGen === (ring.generator ?? '') &&
+    scratch.cacheCond === (ring.condition ?? '')
+  );
+}
+
+function matchesGroundCacheRing(scratch: OceanAlbatrossScratch, ring: RingSpec): boolean {
+  return (
+    scratch.cacheGroundSeed === ring.seed &&
+    scratch.cacheGroundCircM === ring.circumferenceM &&
+    scratch.cacheGroundWidthM === ring.widthM &&
+    scratch.cacheGroundEnds === (ring.ends ?? '') &&
+    scratch.cacheGroundBands === (ring.bands ?? 0) &&
+    scratch.cacheGroundGen === (ring.generator ?? '') &&
+    scratch.cacheGroundCond === (ring.condition ?? '')
+  );
 }
 
 /**
@@ -294,9 +346,8 @@ export function resolveOceanAlbatrossAglM(
   scratch: OceanAlbatrossScratch,
   heightSampler: OceanAlbatrossHeightSampler = defaultOceanAlbatrossHeightSampler,
 ): number {
-  const key = ringCacheKey(ring);
   const circumferenceM = ring.circumferenceM;
-  let needsGroundProbe = !scratch.cacheCamGroundValid || scratch.cacheKey !== key;
+  let needsGroundProbe = !scratch.cacheCamGroundValid || !matchesGroundCacheRing(scratch, ring);
   if (!needsGroundProbe && Number.isFinite(circumferenceM) && circumferenceM > 0) {
     const ds = wrapDeltaS(scratch.cacheCamGroundS, camAbsS, circumferenceM);
     const du = camU - scratch.cacheCamGroundU;
@@ -309,6 +360,13 @@ export function resolveOceanAlbatrossAglM(
     scratch.cacheCamGroundH = Number.isFinite(rawH) ? Math.max(0, rawH) : 0;
     scratch.cacheCamGroundS = camAbsS;
     scratch.cacheCamGroundU = camU;
+    scratch.cacheGroundSeed = ring.seed;
+    scratch.cacheGroundCircM = ring.circumferenceM;
+    scratch.cacheGroundWidthM = ring.widthM;
+    scratch.cacheGroundEnds = ring.ends ?? '';
+    scratch.cacheGroundBands = ring.bands ?? 0;
+    scratch.cacheGroundGen = ring.generator ?? '';
+    scratch.cacheGroundCond = ring.condition ?? '';
     scratch.cacheCamGroundValid = true;
   }
   return camHM - scratch.cacheCamGroundH;
@@ -331,17 +389,17 @@ export function packOceanAlbatrossInto(
 ): PackOceanAlbatrossResult {
   const staticSkip = oceanAlbatrossStaticSkipReason(ring, enabled);
   if (staticSkip !== 'none') {
-    return { visibleCount: 0, cacheHit: false, skipReason: staticSkip };
+    return writeOceanAlbatrossResult(scratch.result, 0, false, staticSkip);
   }
 
   const aglM = resolveOceanAlbatrossAglM(ring, camAbsS, camU, camHM, scratch, heightSampler);
   if (!Number.isFinite(aglM) || aglM > OCEAN_ALBATROSS_MAX_AGL_M) {
-    return { visibleCount: 0, cacheHit: true, skipReason: 'high-altitude' };
+    return writeOceanAlbatrossResult(scratch.result, 0, true, 'high-altitude');
   }
 
   const circumferenceM = ring.circumferenceM;
   if (!Number.isFinite(circumferenceM) || circumferenceM <= 0) {
-    return { visibleCount: 0, cacheHit: false, skipReason: 'no-ocean' };
+    return writeOceanAlbatrossResult(scratch.result, 0, false, 'no-ocean');
   }
 
   const cellsAround = Math.max(1, Math.round(circumferenceM / OCEAN_ALBATROSS_CELL_M));
@@ -349,16 +407,21 @@ export function packOceanAlbatrossInto(
   const wrappedCamS = floorMod(camAbsS, circumferenceM);
   const camCellS = Math.floor(wrappedCamS / actualCellS);
   const camCellU = Math.floor(camU / OCEAN_ALBATROSS_CELL_M);
-  const key = ringCacheKey(ring);
 
   const cacheHit =
     scratch.cacheValid &&
-    scratch.cacheKey === key &&
+    matchesCellCacheRing(scratch, ring) &&
     scratch.cacheCellS === camCellS &&
     scratch.cacheCellU === camCellU;
 
   if (!cacheHit) {
-    scratch.cacheKey = key;
+    scratch.cacheSeed = ring.seed;
+    scratch.cacheCircM = ring.circumferenceM;
+    scratch.cacheWidthM = ring.widthM;
+    scratch.cacheEnds = ring.ends ?? '';
+    scratch.cacheBands = ring.bands ?? 0;
+    scratch.cacheGen = ring.generator ?? '';
+    scratch.cacheCond = ring.condition ?? '';
     scratch.cacheCellS = camCellS;
     scratch.cacheCellU = camCellU;
     scratch.cacheValid = true;
@@ -495,7 +558,7 @@ export function packOceanAlbatrossInto(
   }
 
   if (scratch.recordCount === 0) {
-    return { visibleCount: 0, cacheHit, skipReason: 'no-ocean' };
+    return writeOceanAlbatrossResult(scratch.result, 0, cacheHit, 'no-ocean');
   }
 
   const maxR = OCEAN_ALBATROSS_MAX_RADIUS_M;
@@ -515,7 +578,7 @@ export function packOceanAlbatrossInto(
   }
 
   if (candidateCount === 0) {
-    return { visibleCount: 0, cacheHit, skipReason: 'no-ocean' };
+    return writeOceanAlbatrossResult(scratch.result, 0, cacheHit, 'no-ocean');
   }
 
   const cap = OCEAN_ALBATROSS_CAPS[quality];
@@ -573,5 +636,5 @@ export function packOceanAlbatrossInto(
     packed[base + 11] = distFade;
   }
 
-  return { visibleCount, cacheHit, skipReason: 'none' };
+  return writeOceanAlbatrossResult(scratch.result, visibleCount, cacheHit, 'none');
 }

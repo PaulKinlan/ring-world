@@ -153,6 +153,10 @@ function createFakeGpu() {
       frameUniforms: {} as GPUBuffer,
       encoder: {
         beginRenderPass: () => ({
+          setViewport: (_x: number, _y: number, w: number, h: number) => {
+            viewports.push({ w, h });
+          },
+          setScissorRect: () => {},
           setPipeline: () => {},
           setBindGroup: () => {},
           draw: (vertices: number, instances = 1) => {
@@ -349,13 +353,15 @@ describe('snow-squalls pass & placement', () => {
     expect(u0.data[3]).toBe(0); // motionScale === 0
     expect(u0.data[5]).toBeCloseTo(SNOW_SQUALLS_MAX_HDR_CAP, 5);
 
-    // Alpine-selective activates on high peaks >= 220 m, low quality caps <= 32, standalone fallback on depthless.
+    // Alpine-selective activates on high peaks >= 220 m, low quality caps <= 32, standalone fallback on depthless with dynres viewport.
     pass.setReducedMotion(false);
     pass.setHeightSampler(highAlpineSampler);
     pass.encode(
       gpu.makeCtx(makeRing('ring-v1'), view, {
         width: 1280,
         height: 720,
+        internalWidth: 640,
+        internalHeight: 360,
         quality: 'low',
         shared: 'depthless',
         timeS: 30,
@@ -365,6 +371,7 @@ describe('snow-squalls pass & placement', () => {
     expect(pass.lastBiomeMode).toBe('alpine-selective');
     expect(pass.lastCoalesced).toBe(false);
     expect(pass.lastSquallCount).toBeLessThanOrEqual(SNOW_SQUALLS_MAX_LOW);
+    expect(gpu.viewports[2]).toEqual({ w: 640, h: 360 });
 
     pass.destroy();
   });

@@ -36,6 +36,7 @@ struct VOut {
   @builtin(position) pos: vec4<f32>,
   @location(0) uv: cgvec2,
   @location(1) ventData: cgvec4,
+  @location(2) @interpolate(flat) shimmerPhase: cgf16,
 };
 
 const CG_TWO_PI: f32 = 6.28318530718;
@@ -81,7 +82,10 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
   let up = vec3<f32>(0.0, 0.0, 1.0);
   // Subtle height breathing (frozen when motionScale == 0 under reducedMotion).
   let drift = cg.camAndTime.z * cg.camAndTime.w;
-  let breath = 0.90 + 0.10 * sin(phase + drift * pulseHz * CG_TWO_PI);
+  // Wrap unbounded time cycles in f32 before truncating to cgf16 so sin/cos never stall or lose precision.
+  let breathCycle = fract(drift * pulseHz) * CG_TWO_PI;
+  let breath = 0.90 + 0.10 * sin(phase + breathCycle);
+  let driftPhase = fract((drift * pulseHz * 1.4) / CG_TWO_PI) * CG_TWO_PI;
 
   let worldPos =
     basePos +
@@ -95,8 +99,9 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
     cgf16(heatCore * visFade),
     cgf16(breath),
     cgf16(phase),
-    cgf16(drift * pulseHz),
+    cgf16(driftPhase),
   );
+  out.shimmerPhase = cgf16(fract(drift * pulseHz * 0.65) * CG_TWO_PI);
   return out;
 }
 
@@ -111,12 +116,12 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
 
   let breath = f32(in.ventData.y);
   let phase = f32(in.ventData.z);
-  let driftCycle = f32(in.ventData.w);
+  let driftPhase = f32(in.ventData.w);
 
   // Organic meandering magma crack centerline along the fissure width.
   let crackWobble =
     0.09 * sin(sx * 4.5 + phase) +
-    0.05 * cos(sx * 8.0 - phase * 1.3 + driftCycle * 1.4);
+    0.05 * cos(sx * 8.0 - phase * 1.3 + driftPhase);
   let yRel = sy - (0.18 + crackWobble * 0.25);
 
   // 1. Incandescent lower magma-fissure core hugging the crater floor (narrow vertical band).
@@ -130,10 +135,11 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let r2Halo = dxHalo * dxHalo + dyHalo * dyHalo;
   let haloEnv = exp(-r2Halo * 3.1) * (1.0 - smoothstep(0.68, 1.0, sy)) * smoothstep(0.0, 0.10, sy);
 
-  // Gentle heat-shimmer convection ripples (strictly frozen when driftCycle == 0).
+  // Gentle heat-shimmer convection ripples (strictly frozen when shimmerPhase == 0).
+  let shimmerPhase = f32(in.shimmerPhase);
   let plumeRipple =
     0.86 +
-    0.14 * sin(sx * 6.0 - sy * 9.0 + phase + driftCycle * CG_TWO_PI * 0.65);
+    0.14 * sin(sx * 6.0 - sy * 9.0 + phase + shimmerPhase);
 
   let moltenGold = cgvec3(cgf16(1.00), cgf16(0.68), cgf16(0.22));
   let magmaCrimson = cgvec3(cgf16(0.96), cgf16(0.26), cgf16(0.06));
