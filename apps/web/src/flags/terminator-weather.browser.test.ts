@@ -1,12 +1,7 @@
 import type { RingPos, SimToMain } from '@arcward/core';
 import { timeForDayFraction } from '@arcward/light';
 import { ringSpecFromName } from '@arcward/ringspec';
-import {
-  AUDIO_SOUNDSCAPE_CUE_EVENT,
-  type AudioCaptionCue,
-  discoverPanels,
-  mountUi,
-} from '@arcward/ui';
+import { AUDIO_SOUNDSCAPE_CUE_EVENT, type AudioCaptionCue } from '@arcward/ui';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { App } from '../app.ts';
 import {
@@ -15,17 +10,14 @@ import {
 } from '../weather-terminator/boot.ts';
 import flag, { TERMINATOR_WEATHER_FLAG } from './terminator-weather.ts';
 
-let activeRoot: HTMLElement | null = null;
-let activeUi: { destroy(): void } | null = null;
 let activeCtrl: TerminatorWeatherController | null = null;
+let activeCleanup: (() => void) | undefined;
 
 afterEach(() => {
   activeCtrl?.stop();
   activeCtrl = null;
-  activeUi?.destroy();
-  activeUi = null;
-  activeRoot?.remove();
-  activeRoot = null;
+  activeCleanup?.();
+  activeCleanup = undefined;
 });
 
 function makeBrowserApp(initialPos: RingPos, initialTimeS: number) {
@@ -74,26 +66,19 @@ function makeBrowserApp(initialPos: RingPos, initialTimeS: number) {
     }
   };
 
-  return { app, spec, update };
+  return { app, spec, update, viewListeners };
 }
 
-describe('?flags=terminator-weather browser DOM & caption integration (#1106 PR 2/2)', () => {
-  it('stays dormant on default flags and emits real DOM directional captions for dawn mist & dusk gusts when enabled', () => {
+describe('?flags=terminator-weather browser DOM & lazy dynamic import (#1106 PR 2/2)', () => {
+  it('emits real DOM directional captions for dawn mist & dusk gusts and dynamically loads via flag.apply()', async () => {
     expect(flag.name).toBe(TERMINATOR_WEATHER_FLAG);
-
-    activeRoot = document.createElement('div');
-    document.body.appendChild(activeRoot);
-    activeUi = mountUi(activeRoot, {
-      panels: discoverPanels(),
-      flags: new Set([TERMINATOR_WEATHER_FLAG]),
-    });
 
     const basePos: RingPos = { ts0: 15, s: 40, u: 0, h: 6 };
     const probeSpec = ringSpecFromName('amber-reach', { ringClass: 'small' }).spec;
     const dawnT = timeForDayFraction(probeSpec, 1_000, 0.25);
     const duskT = timeForDayFraction(probeSpec, 1_000, 0.75);
 
-    const { app, spec, update } = makeBrowserApp(basePos, dawnT);
+    const { app, spec, update, viewListeners } = makeBrowserApp(basePos, dawnT);
     const received: AudioCaptionCue[] = [];
     const onCue = (ev: Event) => {
       received.push((ev as CustomEvent<AudioCaptionCue>).detail);
@@ -124,6 +109,22 @@ describe('?flags=terminator-weather browser DOM & caption integration (#1106 PR 
       expect(received).toHaveLength(2);
       expect(received[1]?.label).toBe('Dusk cooling gusts');
       expect(received[1]?.direction).toBe('right');
+
+      activeCtrl.stop();
+      activeCtrl = null;
+      expect(viewListeners.size).toBe(0);
+
+      // Verify lazy dynamic import lifecycle through `flag.apply(app)`.
+      activeCleanup = flag.apply?.(app) as (() => void) | undefined;
+      expect(typeof activeCleanup).toBe('function');
+      const deadline = Date.now() + 3_000;
+      while (viewListeners.size === 0 && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 10));
+      }
+      expect(viewListeners.size).toBe(1);
+      activeCleanup?.();
+      activeCleanup = undefined;
+      expect(viewListeners.size).toBe(0);
     } finally {
       document.removeEventListener(AUDIO_SOUNDSCAPE_CUE_EVENT, onCue);
     }
