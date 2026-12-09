@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { createCascadeFrame } from '../shadows/cascades.ts';
-import { tileCascadeOverlapMask } from './shadow-caster.ts';
+import {
+  MAX_TREE_SHADOW_CASCADES,
+  SHADOW_CASCADE_MAX_INSTANCES,
+  SHADOW_CASCADE_MAX_RANK,
+  tileCascadeOverlapMask,
+  treeShadowReachM,
+} from './shadow-caster.ts';
 
 describe('TreeShadowCaster tileCascadeOverlapMask (#1067)', () => {
   function makeCascades() {
@@ -52,5 +58,25 @@ describe('TreeShadowCaster tileCascadeOverlapMask (#1067)', () => {
     cascades.sun[2] = 1;
     cascades.count = 0;
     expect(tileCascadeOverlapMask(30, 0, 0, 20, cascades)).toBe(0);
+  });
+
+  it('bounds tree shadow upstream reach and per-cascade budgets for grazing dawn sun (#1198)', () => {
+    // At night / non-finite sun elevation, reach is 0.
+    expect(treeShadowReachM(0)).toBe(0);
+    expect(treeShadowReachM(-0.2)).toBe(0);
+    expect(treeShadowReachM(Number.NaN)).toBe(0);
+    // High sun stays compact (64 m); low dawn sun expands up to 240 m (not 1000 m mountain reach).
+    expect(treeShadowReachM(1.0)).toBe(64);
+    expect(treeShadowReachM(Math.SQRT1_2)).toBe(64);
+    expect(treeShadowReachM(0.2)).toBeCloseTo(180, 6);
+    expect(treeShadowReachM(0.05)).toBe(240);
+
+    // Cascade 3 tree shadows are disabled; Cascades 0..2 tighten rank & instance caps monotonically.
+    expect(MAX_TREE_SHADOW_CASCADES).toBe(3);
+    expect(SHADOW_CASCADE_MAX_RANK[0]).toBe(1.0);
+    expect(SHADOW_CASCADE_MAX_RANK[1]).toBeLessThan(SHADOW_CASCADE_MAX_RANK[0]);
+    expect(SHADOW_CASCADE_MAX_RANK[2]).toBeLessThan(SHADOW_CASCADE_MAX_RANK[1]);
+    expect(SHADOW_CASCADE_MAX_RANK[3]).toBe(0);
+    expect(SHADOW_CASCADE_MAX_INSTANCES[3]).toBe(0);
   });
 });

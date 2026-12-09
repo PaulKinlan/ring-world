@@ -36,14 +36,37 @@ const SHADOW_BUCKET_COUNT = MAX_CASCADES * MAX_TREE_VARIANTS; // 256
 const SHADOW_COUNTERS_U32S = SHADOW_BUCKET_COUNT * 3; // counts, cursors, bases
 const SHADOW_ARG_STRIDE_BYTES = 20; // 5 x u32 DrawIndexedIndirectArgs
 const SHADOW_INDIRECT_BYTES = SHADOW_BUCKET_COUNT * SHADOW_ARG_STRIDE_BYTES; // 5120
-const SHADOW_CONFIG_BYTES = 112; // 7 x vec4 (sunAndReach + 4 spheres + countsAndCaps + limits)
+const SHADOW_CONFIG_BYTES = 128; // 8 x vec4 (sunAndReach + 4 spheres + countsAndCaps + limits + cascadeCaps)
 const SHADOW_DRAW_BUCKET_BYTES = 32; // ids: vec4<u32>, dims: vec4<f32>
 const VISIBLE_SHADOW_TREE_BYTES = 32; // 2 x vec4<f32>
-const MAX_VISIBLE_SHADOW = 49_152; // ~1.5 MB shared across active cascades (nearest cascades first)
-/** Fraction of rank-sorted trees kept on the furthest hero cascade (cascade 3, ~1.2 km). */
-export const SHADOW_FAR_CASCADE_MAX_RANK = 0.6;
+/** Maximum cascades receiving tree depth draws (Cascades 0..2; Cascade 3 relies on HeightfieldPart). */
+export const MAX_TREE_SHADOW_CASCADES = 3;
+/** Per-cascade rank-sorted tree retention fractions (Cascades 0..3). */
+export const SHADOW_CASCADE_MAX_RANK: readonly [number, number, number, number] = [
+  1.0, 0.65, 0.25, 0.0,
+];
+/** Per-cascade instance ceilings preventing dense dawn forests from saturating rasterization (#1198). */
+export const SHADOW_CASCADE_MAX_INSTANCES: readonly [number, number, number, number] = [
+  1536, 2048, 2048, 0,
+];
+const MAX_VISIBLE_SHADOW =
+  SHADOW_CASCADE_MAX_INSTANCES[0] +
+  SHADOW_CASCADE_MAX_INSTANCES[1] +
+  SHADOW_CASCADE_MAX_INSTANCES[2]; // 5632 (~180 KB)
+/** Kept exported for callers referencing far cascade thinning; Cascade 3 tree shadows are now disabled (0). */
+export const SHADOW_FAR_CASCADE_MAX_RANK = SHADOW_CASCADE_MAX_RANK[3];
 /** Conservative vertical + crown radius pad (metres) for coarse tile-to-cascade overlap tests. */
-const TILE_CROWN_PAD_M = 56;
+const TILE_CROWN_PAD_M = 48;
+
+/**
+ * Physical upstream star-ray reach (m) for tree shadow casters as a function of star elevation
+ * `sunZ = sin(elev)`. A 36 m tree casts a shadow of `36 / tan(elev)` (~64–240 m) rather than
+ * `CASTER_REACH_M` (1000 m, sized for kilometre-tall ridges), keeping grazing dawn frustums lean (#1198).
+ */
+export function treeShadowReachM(sunZ: number): number {
+  if (!Number.isFinite(sunZ) || !(sunZ > 0)) return 0;
+  return Math.min(240, Math.max(64, 36 / Math.max(sunZ, 0.15)));
+}
 
 export const TREE_SHADOW_CULL_SHADER_WGSL = composeWgsl(
   FRAME_UNIFORMS_WGSL,
@@ -388,8 +411,12 @@ export class TreeShadowCaster implements ShadowCaster {
     ) {
       return;
     }
-    const cCount = Math.min(MAX_CASCADES, Math.max(0, cascades.count | 0));
+    const cCount = Math.min(MAX_TREE_SHADOW_CASCADES, Math.max(0, cascades.count | 0));
     if (cCount === 0) return;
+
+    const sunZ = cascades.sun[2] ?? 0;
+    const reachM = treeShadowReachM(sunZ);
+    if (!(reachM > 0)) return;
 
     const src = this.#callbacks.syncForShadow(ctx);
     if (!src || src.variantCount <= 0 || src.meshes.loadedCount <= 0) return;
@@ -427,7 +454,9 @@ export class TreeShadowCaster implements ShadowCaster {
       const cz = midH - camH + sagitta;
       const tileRadius = Math.hypot(HALF_TILE_M, HALF_TILE_M, halfSpanH) + sagitta;
 
-      const cMask = tileCascadeOverlapMask(dsCenter, duCenter, cz, tileRadius, cascades);
+      const cMask =
+        tileCascadeOverlapMask(dsCenter, duCenter, cz, tileRadius, cascades, reachM) &
+        ((1 << cCount) - 1);
       if (cMask === 0) continue;
 
       const tileChunks = Math.ceil(slot.count / WORKGROUP_SIZE);
@@ -469,8 +498,8 @@ export class TreeShadowCaster implements ShadowCaster {
     const u32 = this.#configU32;
     f32[0] = cascades.sun[0] ?? 0;
     f32[1] = cascades.sun[1] ?? 0;
-    f32[2] = cascades.sun[2] ?? 1;
-    f32[3] = CASTER_REACH_M;
+    f32[2] = sunZ;
+    f32[3] = reachM;
     for (let c = 0; c < MAX_CASCADES; c++) {
       const dst = 4 + c * 4;
       if (c < cCount) {
@@ -490,10 +519,14 @@ export class TreeShadowCaster implements ShadowCaster {
     u32[21] = chunkCount >>> 0;
     u32[22] = MAX_VISIBLE_SHADOW >>> 0;
     u32[23] = cCount >>> 0;
-    f32[24] = SHADOW_FAR_CASCADE_MAX_RANK;
-    f32[25] = 0;
-    f32[26] = 0;
-    f32[27] = 0;
+    f32[24] = SHADOW_CASCADE_MAX_RANK[0];
+    f32[25] = SHADOW_CASCADE_MAX_RANK[1];
+    f32[26] = SHADOW_CASCADE_MAX_RANK[2];
+    f32[27] = SHADOW_CASCADE_MAX_RANK[3];
+    u32[28] = SHADOW_CASCADE_MAX_INSTANCES[0] >>> 0;
+    u32[29] = SHADOW_CASCADE_MAX_INSTANCES[1] >>> 0;
+    u32[30] = SHADOW_CASCADE_MAX_INSTANCES[2] >>> 0;
+    u32[31] = SHADOW_CASCADE_MAX_INSTANCES[3] >>> 0;
 
     this.#drawParamsF32[0] = src.windTimeS;
     this.#drawParamsF32[1] = src.windStrength;
