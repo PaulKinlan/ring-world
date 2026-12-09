@@ -1,0 +1,465 @@
+// Auto-discovered wind-whipped coastal sea-cliff spray & surf spindrift plumes pass
+// (`?flags=cliff-spray`, order 365 = PASS_ORDER.clouds + 55).
+// Coalesces directly into depth-attached `ctx.sharedColorPass` with HiFi-TAA-safe
+// `applySharedColorViewport`, reversed-Z `depthCompare: 'greater-equal'` (`depthWriteEnabled: false`,
+// never sampling writable depth), `shader-f16` + `f32`, strict `0`-draw fast-skips on inactive,
+// airless (`<= 0.02`), wrecked, high-altitude (`> 1400 m`), non-cliff terrain, or O'Neill Option B
+// glass window strips, zero per-frame heap allocations, and exact `0`-px `prefers-reduced-motion` freeze.
+import {
+  absS,
+  FRAME_UNIFORMS_WGSL,
+  type FrameContext,
+  type RenderPass,
+  type RenderPassFactory,
+  type RingSpec,
+  TILE_BASE_M,
+} from '@arcward/core';
+import { createLightSample, lightAtInto } from '@arcward/light';
+import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
+import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
+import { CYLINDER_MATH_WGSL } from '../wgsl/cylinder.ts';
+import { composeWgsl } from '../wgsl/index.ts';
+import cliffSprayBodyWgsl from './cliff-spray.wgsl?raw';
+import {
+  CLIFF_SPRAY_CAPS,
+  CLIFF_SPRAY_FLAG,
+  CLIFF_SPRAY_FROZEN_TIME_S,
+  CLIFF_SPRAY_INSTANCE_BYTES,
+  CLIFF_SPRAY_INSTANCE_FLOATS,
+  CLIFF_SPRAY_MAX_INSTANCES,
+  CLIFF_SPRAY_PASS_ORDER,
+  type CliffSprayHeightSampler,
+  type CliffSprayPassStats,
+  cliffSpraySkipReason,
+  createCliffSprayScratch,
+  defaultCliffSprayHeightSampler,
+  packCliffSprayInto,
+} from './placement.ts';
+
+/** Feature flag gating wind-whipped coastal sea-cliff spray & surf spindrift plumes. */
+export const flag = CLIFF_SPRAY_FLAG;
+
+const CS_F32_ALIASES = [
+  'alias csf16 = f32;',
+  'alias csvec2 = vec2<f32>;',
+  'alias csvec3 = vec3<f32>;',
+  'alias csvec4 = vec4<f32>;',
+].join('\n');
+
+const CS_F16_ALIASES = [
+  'enable f16;',
+  'alias csf16 = f16;',
+  'alias csvec2 = vec2<f16>;',
+  'alias csvec3 = vec3<f16>;',
+  'alias csvec4 = vec4<f16>;',
+].join('\n');
+
+/**
+ * Composes WGSL for `CliffSprayPass`, enabling `shader-f16` packed varyings when supported by
+ * the adapter (`f32` fallback for SwiftShader / non-f16).
+ */
+export function buildCliffSprayShaderWgsl(useF16 = false): string {
+  return composeWgsl(
+    useF16 ? CS_F16_ALIASES : CS_F32_ALIASES,
+    FRAME_UNIFORMS_WGSL,
+    CYLINDER_MATH_WGSL,
+    cliffSprayBodyWgsl,
+  );
+}
+
+/** Full composed WGSL shader source (`f32` fallback exported for unit/browser inspection). */
+export const CLIFF_SPRAY_SHADER_WGSL = buildCliffSprayShaderWgsl(false);
+
+const CS_PARAMS_FLOATS = 12;
+const CS_PARAMS_BYTES = CS_PARAMS_FLOATS * 4;
+/** WCAG-calm HDR per-channel ceiling (`<= 0.36`). */
+export const CLIFF_SPRAY_HDR_CAP = 0.36;
+
+// Numeric WebGPU bitflag constants so Node mock-device tests need no WebGPU globals.
+const SHADER_STAGE_VERTEX = 0x1;
+const SHADER_STAGE_FRAGMENT = 0x2;
+const BUFFER_USAGE_COPY_DST = 0x0008;
+const BUFFER_USAGE_UNIFORM = 0x0040;
+const BUFFER_USAGE_STORAGE = 0x0080;
+
+export interface CliffSprayDebugOverride {
+  readonly sunVisible?: number;
+  readonly sunDirLocal?: readonly [number, number, number];
+}
+
+function clamp01(v: number): number {
+  return Math.min(1, Math.max(0, v));
+}
+
+function smoothstep(edge0: number, edge1: number, x: number): number {
+  const t = clamp01((x - edge0) / (edge1 - edge0));
+  return t * t * (3 - 2 * t);
+}
+
+export class CliffSprayPass implements RenderPass {
+  readonly name = 'cliff-spray';
+  readonly order = CLIFF_SPRAY_PASS_ORDER;
+
+  readonly stats: CliffSprayPassStats = {
+    lastVisibleCount: 0,
+    lastDrawCalls: 0,
+    lastCoalesced: false,
+    lastCacheHit: false,
+    lastSkippedReason: 'no-sea-cliffs',
+    lastBindGroupRebuilds: 0,
+  };
+
+  #initToken = 0;
+  #destroyed = false;
+  #device: GPUDevice | null = null;
+  #ring: RingSpec | null = null;
+  #pipeline: GPURenderPipeline | null = null;
+  #layout: GPUBindGroupLayout | null = null;
+  #instanceBuffer: GPUBuffer | null = null;
+  #paramsBuffer: GPUBuffer | null = null;
+  #bindGroup: GPUBindGroup | null = null;
+  #boundFrameUniforms: GPUBuffer | null = null;
+
+  #enabled = true;
+  #reducedMotion = false;
+  #heightSampler: CliffSprayHeightSampler = defaultCliffSprayHeightSampler;
+  #debugOverride: CliffSprayDebugOverride | null = null;
+
+  readonly #scratch = createCliffSprayScratch();
+  readonly #paramsData = new Float32Array(CS_PARAMS_FLOATS);
+  readonly #lightSample = createLightSample();
+
+  setEnabled(enabled: boolean): void {
+    this.#enabled = Boolean(enabled);
+  }
+
+  setReducedMotion(reduced: boolean): void {
+    this.#reducedMotion = Boolean(reduced);
+  }
+
+  setHeightSampler(sampler: CliffSprayHeightSampler | null): void {
+    this.#heightSampler = sampler ?? defaultCliffSprayHeightSampler;
+    this.#scratch.cacheValid = false;
+  }
+
+  setDebugOverride(override: CliffSprayDebugOverride | null): void {
+    this.#debugOverride = override;
+  }
+
+  async init(device: GPUDevice, ring: RingSpec): Promise<void> {
+    this.#destroyed = false;
+    const token = ++this.#initToken;
+    this.#device = device;
+    this.#ring = ring;
+    this.#scratch.cacheValid = false;
+
+    const useF16 = device.features?.has('shader-f16') ?? false;
+    const module = device.createShaderModule({
+      label: 'cliff-spray-wgsl',
+      code: buildCliffSprayShaderWgsl(useF16),
+    });
+
+    const layout = device.createBindGroupLayout({
+      label: 'cliff-spray-bgl',
+      entries: [
+        {
+          binding: 0,
+          visibility: SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT,
+          buffer: { type: 'uniform' },
+        },
+        {
+          binding: 1,
+          visibility: SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT,
+          buffer: { type: 'uniform' },
+        },
+        {
+          binding: 2,
+          visibility: SHADER_STAGE_VERTEX,
+          buffer: { type: 'read-only-storage' },
+        },
+      ],
+    });
+
+    const pipelineLayout = device.createPipelineLayout({
+      label: 'cliff-spray-pl',
+      bindGroupLayouts: [layout],
+    });
+
+    const pipeline = await device.createRenderPipelineAsync({
+      label: 'cliff-spray-pipeline',
+      layout: pipelineLayout,
+      vertex: { module, entryPoint: 'vsMain' },
+      fragment: {
+        module,
+        entryPoint: 'fsMain',
+        targets: [
+          {
+            format: SCENE_COLOR_FORMAT,
+            blend: {
+              color: {
+                srcFactor: 'one',
+                dstFactor: 'one-minus-src-alpha',
+                operation: 'add',
+              },
+              alpha: {
+                srcFactor: 'one',
+                dstFactor: 'one-minus-src-alpha',
+                operation: 'add',
+              },
+            },
+          },
+        ],
+      },
+      primitive: { topology: 'triangle-list', cullMode: 'none' },
+      depthStencil: {
+        format: SCENE_DEPTH_FORMAT,
+        depthWriteEnabled: false,
+        depthCompare: 'greater-equal',
+      },
+    });
+
+    if (this.#destroyed || token !== this.#initToken) {
+      return;
+    }
+
+    const paramsBuffer = device.createBuffer({
+      label: 'cliff-spray-params',
+      size: CS_PARAMS_BYTES,
+      usage: BUFFER_USAGE_UNIFORM | BUFFER_USAGE_COPY_DST,
+    });
+
+    const instanceBuffer = device.createBuffer({
+      label: 'cliff-spray-instances',
+      size: CLIFF_SPRAY_MAX_INSTANCES * CLIFF_SPRAY_INSTANCE_BYTES,
+      usage: BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST,
+    });
+
+    this.#paramsBuffer?.destroy();
+    this.#instanceBuffer?.destroy();
+
+    this.#layout = layout;
+    this.#pipeline = pipeline;
+    this.#paramsBuffer = paramsBuffer;
+    this.#instanceBuffer = instanceBuffer;
+    this.#bindGroup = null;
+    this.#boundFrameUniforms = null;
+  }
+
+  setRing(ring: RingSpec): void {
+    this.#ring = ring;
+    this.#scratch.cacheValid = false;
+  }
+
+  encode(ctx: FrameContext): void {
+    this.stats.lastVisibleCount = 0;
+    this.stats.lastDrawCalls = 0;
+    this.stats.lastCoalesced = false;
+    this.stats.lastCacheHit = false;
+
+    if (
+      this.#destroyed ||
+      !this.#pipeline ||
+      !this.#device ||
+      !this.#layout ||
+      !this.#paramsBuffer ||
+      !this.#instanceBuffer
+    ) {
+      this.stats.lastSkippedReason = 'inactive';
+      return;
+    }
+
+    if (ctx.width <= 0 || ctx.height <= 0) {
+      this.stats.lastSkippedReason = 'inactive';
+      return;
+    }
+
+    const ring = ctx.ring ?? this.#ring;
+    if (!ring) {
+      this.stats.lastSkippedReason = 'inactive';
+      return;
+    }
+
+    const rawAbsS = absS(ctx.view);
+    const camAbsS = Number.isFinite(rawAbsS)
+      ? rawAbsS
+      : (Number.isFinite(ctx.view.ts0) ? ctx.view.ts0 : 0) * TILE_BASE_M +
+        (Number.isFinite(ctx.view.s) ? ctx.view.s : 0);
+    const camU = Number.isFinite(ctx.view.u) ? ctx.view.u : 0;
+    const camH = Number.isFinite(ctx.view.h) ? ctx.view.h : 0;
+    const safeTimeS = Number.isFinite(ctx.timeS) ? ctx.timeS : 0;
+
+    const skip = cliffSpraySkipReason(ring, camH, this.#enabled);
+    if (skip !== 'none') {
+      this.stats.lastSkippedReason = skip;
+      return;
+    }
+
+    const maxInstances = ctx.quality === 'low' ? CLIFF_SPRAY_CAPS.low : CLIFF_SPRAY_CAPS.high;
+    const packed = packCliffSprayInto(
+      ring,
+      camAbsS,
+      camU,
+      maxInstances,
+      this.#heightSampler,
+      this.#scratch,
+    );
+    this.stats.lastCacheHit = packed.cacheHit;
+
+    if (packed.visibleCount <= 0) {
+      this.stats.lastSkippedReason = 'no-sea-cliffs';
+      return;
+    }
+
+    let sunVis: number;
+    let sx: number;
+    let sy: number;
+    let sz: number;
+
+    if (
+      this.#debugOverride?.sunVisible !== undefined &&
+      this.#debugOverride?.sunDirLocal !== undefined
+    ) {
+      sunVis = clamp01(this.#debugOverride.sunVisible);
+      sx = this.#debugOverride.sunDirLocal[0];
+      sy = this.#debugOverride.sunDirLocal[1];
+      sz = this.#debugOverride.sunDirLocal[2];
+    } else {
+      lightAtInto(ring, camAbsS, camU, safeTimeS, this.#lightSample);
+      sunVis = clamp01(this.#debugOverride?.sunVisible ?? this.#lightSample.sunVisible);
+      const sd = this.#debugOverride?.sunDirLocal ?? this.#lightSample.sunDirLocal;
+      sx = sd[0];
+      sy = sd[1];
+      sz = sd[2];
+    }
+    const slen = Math.hypot(sx, sy, sz);
+    if (slen > 1e-5) {
+      sx /= slen;
+      sy /= slen;
+      sz /= slen;
+    } else {
+      sx = 0.7;
+      sy = 0.2;
+      sz = 0.68;
+    }
+
+    const daylight = clamp01(sunVis * smoothstep(-0.08, 0.26, sz));
+    // Golden-hour factor peaks cleanly when the sun is low above the horizon (`sz in [0.02, 0.34]`).
+    const goldenHour = sunVis * smoothstep(-0.04, 0.1, sz) * (1.0 - smoothstep(0.18, 0.48, sz));
+
+    const starRgb = ring.star?.colorRGB;
+    const sr = Number.isFinite(starRgb?.[0]) ? (starRgb?.[0] ?? 1.0) : 1.0;
+    const sg = Number.isFinite(starRgb?.[1]) ? (starRgb?.[1] ?? 0.96) : 0.96;
+    const sb = Number.isFinite(starRgb?.[2]) ? (starRgb?.[2] ?? 0.9) : 0.9;
+
+    const simT = this.#reducedMotion ? CLIFF_SPRAY_FROZEN_TIME_S : safeTimeS;
+
+    this.#paramsData[0] = simT;
+    this.#paramsData[1] = sunVis;
+    this.#paramsData[2] = CLIFF_SPRAY_HDR_CAP;
+    this.#paramsData[3] = daylight;
+
+    this.#paramsData[4] = sx;
+    this.#paramsData[5] = sy;
+    this.#paramsData[6] = sz;
+    this.#paramsData[7] = goldenHour;
+
+    this.#paramsData[8] = sr;
+    this.#paramsData[9] = sg;
+    this.#paramsData[10] = sb;
+    this.#paramsData[11] = 0;
+
+    this.stats.lastSkippedReason = 'none';
+    this.stats.lastVisibleCount = packed.visibleCount;
+
+    this.#device.queue.writeBuffer(
+      this.#paramsBuffer,
+      0,
+      this.#paramsData.buffer,
+      this.#paramsData.byteOffset,
+      CS_PARAMS_BYTES,
+    );
+
+    const instanceFloats = packed.visibleCount * CLIFF_SPRAY_INSTANCE_FLOATS;
+    this.#device.queue.writeBuffer(
+      this.#instanceBuffer,
+      0,
+      this.#scratch.packed.buffer,
+      this.#scratch.packed.byteOffset,
+      instanceFloats * 4,
+    );
+
+    if (!this.#bindGroup || this.#boundFrameUniforms !== ctx.frameUniforms) {
+      this.#bindGroup = this.#device.createBindGroup({
+        label: 'cliff-spray-bg',
+        layout: this.#layout,
+        entries: [
+          { binding: 0, resource: { buffer: ctx.frameUniforms } },
+          { binding: 1, resource: { buffer: this.#paramsBuffer } },
+          { binding: 2, resource: { buffer: this.#instanceBuffer } },
+        ],
+      });
+      this.#boundFrameUniforms = ctx.frameUniforms;
+      this.stats.lastBindGroupRebuilds++;
+    }
+
+    const hifiCtx = ctx as HifiFrameContext;
+    const shared = hifiCtx.sharedColorPass;
+    const canCoalesce = Boolean(shared?.hasDepth);
+
+    if (canCoalesce && shared) {
+      applySharedColorViewport(
+        shared.encoder,
+        hifiCtx.targets?.internalWidth,
+        hifiCtx.targets?.internalHeight,
+        ctx.width,
+        ctx.height,
+      );
+      shared.encoder.setPipeline(this.#pipeline);
+      shared.encoder.setBindGroup(0, this.#bindGroup);
+      shared.encoder.draw(6, packed.visibleCount, 0, 0);
+      this.stats.lastCoalesced = true;
+      this.stats.lastDrawCalls = 1;
+      return;
+    }
+
+    const pass = ctx.encoder.beginRenderPass({
+      label: 'cliff-spray-pass',
+      colorAttachments: [
+        {
+          view: ctx.colorView,
+          loadOp: 'load',
+          storeOp: 'store',
+        },
+      ],
+      depthStencilAttachment: {
+        view: ctx.depthView,
+        depthReadOnly: true,
+      },
+    });
+    pass.setPipeline(this.#pipeline);
+    pass.setBindGroup(0, this.#bindGroup);
+    pass.draw(6, packed.visibleCount, 0, 0);
+    pass.end();
+    this.stats.lastCoalesced = false;
+    this.stats.lastDrawCalls = 1;
+  }
+
+  destroy(): void {
+    this.#destroyed = true;
+    this.#initToken++;
+    this.#paramsBuffer?.destroy();
+    this.#instanceBuffer?.destroy();
+    this.#paramsBuffer = null;
+    this.#instanceBuffer = null;
+    this.#bindGroup = null;
+    this.#boundFrameUniforms = null;
+    this.#pipeline = null;
+    this.#layout = null;
+    this.#device = null;
+    this.#ring = null;
+  }
+}
+
+export const createCliffSprayPass: RenderPassFactory = () => new CliffSprayPass();
+
+export default createCliffSprayPass;
