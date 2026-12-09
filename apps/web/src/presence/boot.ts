@@ -32,6 +32,7 @@ import {
   type UiPresenceBeacon,
 } from '@arcward/ui';
 import type { App } from '../app.ts';
+import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import { sectorOf } from '../world.ts';
 import {
   createPresencePrefStore,
@@ -117,60 +118,38 @@ function safeSNorm(pos: RingPos, circumferenceM: number): number {
   return Number.isFinite(ratio) ? floorMod(ratio, 1) : 0;
 }
 
-function isEditableTarget(target: EventTarget | null): boolean {
-  if (!target || typeof target !== 'object') return false;
-  const el = target as { tagName?: string; isContentEditable?: boolean; type?: string };
-  if (el.isContentEditable) return true;
-  const tag = el.tagName?.toUpperCase();
-  if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
-  if (tag === 'INPUT') {
-    const type = el.type?.toLowerCase();
-    return (
-      type !== 'range' &&
-      type !== 'button' &&
-      type !== 'checkbox' &&
-      type !== 'radio' &&
-      type !== 'submit' &&
-      type !== 'reset' &&
-      type !== 'file' &&
-      type !== 'image' &&
-      type !== 'color' &&
-      type !== 'hidden'
-    );
-  }
-  return false;
-}
-
-/**
- * Guards `KeyU` against open modal dialogs, typing inputs, modifier/repeat keys, and clean-view
- * mode (`.aw-clean`), matching `docs/tasks/sky-arch-beacons.md`.
- */
 export function shouldIgnorePresenceHotkey(
   e: KeyboardEvent,
   doc: Document | null | undefined,
 ): boolean {
   if (!e) return true;
-  if (e.defaultPrevented || e.repeat || e.isComposing) return true;
+  if (e.defaultPrevented || e.repeat || e.isComposing || e.keyCode === 229) return true;
   if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return true;
-  const pathTarget =
-    typeof e.composedPath === 'function' ? (e.composedPath()[0] as EventTarget | undefined) : null;
+  let pathTarget: EventTarget | null = null;
+  if (typeof e.composedPath === 'function') {
+    try {
+      pathTarget = (e.composedPath()[0] as EventTarget | undefined) ?? null;
+    } catch {
+      pathTarget = null;
+    }
+  }
   if (
-    isEditableTarget(pathTarget ?? null) ||
-    isEditableTarget(e.target) ||
-    isEditableTarget(doc?.activeElement ?? null)
+    isEditableKeyTarget(pathTarget) ||
+    isEditableKeyTarget(e.target) ||
+    isEditableKeyTarget(doc?.activeElement ?? null)
   ) {
     return true;
   }
+  if (hasOpenModalDialog(doc)) return true;
+  if (doc?.documentElement?.classList?.contains('aw-clean')) return true;
   if (typeof doc?.querySelector === 'function') {
     try {
-      if (doc.querySelector('dialog[open]') != null) return true;
       if (doc.querySelector('[aria-modal="true"]:not([hidden])') != null) return true;
       if (doc.querySelector('.aw-ui.aw-clean') != null) return true;
     } catch {
       // Ignore querySelector errors on stub documents.
     }
   }
-  if (doc?.documentElement?.classList?.contains('aw-clean')) return true;
   return false;
 }
 

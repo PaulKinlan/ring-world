@@ -99,15 +99,32 @@ function monotonicNowMs(): number {
  * has focus, modifier/repeat keys are held, or clean-view mode (`.aw-clean`) is active.
  */
 export function shouldIgnoreEchoStoneHotkey(e: KeyboardEvent, doc: Document): boolean {
-  if (e.defaultPrevented || e.repeat) return true;
+  if (e.defaultPrevented || e.repeat || e.isComposing || e.keyCode === 229) return true;
   if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return true;
-  if (isEditableKeyTarget(e.target) || isEditableKeyTarget(doc.activeElement)) return true;
-  if (hasOpenModalDialog(doc)) return true;
-  if (
-    doc.documentElement?.classList?.contains('aw-clean') ||
-    (typeof doc.querySelector === 'function' && doc.querySelector('.aw-ui.aw-clean') !== null)
-  ) {
+  let pathTarget: EventTarget | undefined;
+  if (typeof e.composedPath === 'function') {
+    try {
+      pathTarget = e.composedPath()[0] ?? undefined;
+    } catch {
+      pathTarget = undefined;
+    }
+  }
+  if (isEditableKeyTarget(pathTarget ?? e.target) || isEditableKeyTarget(doc?.activeElement)) {
     return true;
+  }
+  if (hasOpenModalDialog(doc)) return true;
+  if (doc?.documentElement?.classList?.contains('aw-clean')) return true;
+  if (typeof doc?.querySelector === 'function') {
+    try {
+      if (
+        doc.querySelector('[aria-modal="true"]:not([hidden])') !== null ||
+        doc.querySelector('.aw-ui.aw-clean') !== null
+      ) {
+        return true;
+      }
+    } catch {
+      return false;
+    }
   }
   return false;
 }
@@ -560,7 +577,7 @@ export function attachEchoStones(
 
   const offRingChange = app.onRingChange?.((next) => {
     if (stopped) return;
-    void store.flush();
+    void store.flush().catch(() => {});
     if (isFinitePos(next.spawn)) {
       spawnAnchor = { ...next.spawn };
       lastViewPos = { ...next.spawn };
@@ -770,9 +787,18 @@ export function attachEchoStones(
         player.dispose();
       }
       if (ownsStore) {
-        void store.flush().finally(() => store.dispose());
+        void store
+          .flush()
+          .catch(() => {})
+          .finally(() => {
+            try {
+              store.dispose();
+            } catch {
+              // Isolate dispose errors during teardown.
+            }
+          });
       } else {
-        void store.flush();
+        void store.flush().catch(() => {});
       }
     },
   };
