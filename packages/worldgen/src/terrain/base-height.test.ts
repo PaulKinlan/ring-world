@@ -1,8 +1,21 @@
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
-import { ringContext, TERRAIN_OCTAVES } from '../context/ring-context.ts';
-import { baseHeightAt, evalBaseHeightNormalised, octavesForLevel } from './layers.ts';
-import { generateTile } from './tile.ts';
+import { type RingContext, ringContext, TERRAIN_OCTAVES } from '../context/ring-context.ts';
+import { emptyWaterInfo } from '../water/carve/valley.ts';
+import {
+  baseHeightAt,
+  evalBaseHeightNormalised,
+  evalRimHeight,
+  evalRimScale,
+  groundAndWaterAt,
+  heightAt,
+  materialAt,
+  octavesForLevel,
+  omittedOctaveBound,
+  sampleCoarse,
+  snowLineForUAbs,
+} from './layers.ts';
+import { generateTile, generateTileTs } from './tile.ts';
 
 describe('baseHeightAt', () => {
   const ctx = ringContext(ringSpecFromName('amber-hollow', presets.small).spec);
@@ -35,5 +48,56 @@ describe('baseHeightAt', () => {
     expect(() => generateTile(ctx, { level: 0, ts: 0, tu: Number.POSITIVE_INFINITY })).toThrow(
       RangeError,
     );
+  });
+
+  it('guards carry overflow, non-finite inputs, rim/coarse NaN, and degenerate contexts (#2016)', () => {
+    // Huge ts0 + carry (1.79e308 + 1.56e306 > MAX_VALUE) must not overflow to Infinity -> NaN.
+    expect(Number.isFinite(baseHeightAt(ctx, 1.79e308, 1e308, 0))).toBe(true);
+    expect(Number.isFinite(heightAt(ctx, 1.79e308, 1e308, 0))).toBe(true);
+    const info = emptyWaterInfo();
+    expect(Number.isFinite(groundAndWaterAt(ctx, 1.79e308, 1e308, 0, info))).toBe(true);
+
+    // materialAt normalises large s before ±1 m central differences so s + 1 === s does not lose slope.
+    const bigS = 2 ** 53;
+    const wrappedTs0 = (bigS / 64) % ctx.tilesAround0;
+    expect(materialAt(ctx, 0, bigS, 420)).toBe(materialAt(ctx, wrappedTs0, 0, 420));
+
+    // Non-finite coordinates must not return NaN.
+    expect(
+      Number.isFinite(baseHeightAt(ctx, Number.NaN, Number.POSITIVE_INFINITY, Number.NaN)),
+    ).toBe(true);
+    expect(Number.isFinite(heightAt(ctx, Number.NEGATIVE_INFINITY, Number.NaN, Number.NaN))).toBe(
+      true,
+    );
+    expect(Number.isFinite(materialAt(ctx, Number.NaN, Number.POSITIVE_INFINITY, Number.NaN))).toBe(
+      true,
+    );
+
+    // Rim & snowline helpers must guard NaN and Infinity.
+    expect(evalRimScale(Number.NaN)).toBe(0);
+    expect(evalRimScale(Number.POSITIVE_INFINITY)).toBe(1);
+    expect(Number.isFinite(evalRimHeight(0.9, Number.NaN))).toBe(true);
+    expect(snowLineForUAbs(Number.NaN)).toBe(1100);
+    expect(snowLineForUAbs(Number.POSITIVE_INFINITY)).toBe(650);
+
+    // sampleCoarse must guard non-finite sNorm/uNorm.
+    const coarse = sampleCoarse(ctx, Number.POSITIVE_INFINITY, Number.NaN);
+    expect(Number.isFinite(coarse.heightM)).toBe(true);
+    expect(coarse.albedo.every((c) => Number.isFinite(c) && c >= 0 && c <= 1)).toBe(true);
+
+    // Null or degenerate RingContext / TileKey must throw RangeError, not TypeError or emit NaN.
+    const badCtx = { ...ctx, tilesAround0: 0 } as RingContext;
+    const nanCtx = { ...ctx, invHalfWidthM: Number.NaN } as RingContext;
+    expect(() => baseHeightAt(badCtx, 0, 0, 0)).toThrow(RangeError);
+    expect(() => omittedOctaveBound(null as unknown as RingContext, 4)).toThrow(RangeError);
+    expect(() => sampleCoarse(null as unknown as RingContext, 0, 0)).toThrow(RangeError);
+    expect(() => generateTile(null as unknown as RingContext, { level: 0, ts: 0, tu: 0 })).toThrow(
+      RangeError,
+    );
+    expect(() => generateTile(ctx, null as unknown as Parameters<typeof generateTile>[1])).toThrow(
+      RangeError,
+    );
+    expect(() => generateTile(badCtx, { level: 0, ts: 0, tu: 0 })).toThrow(RangeError);
+    expect(() => generateTileTs(nanCtx, { level: 0, ts: 0, tu: 0 })).toThrow(RangeError);
   });
 });

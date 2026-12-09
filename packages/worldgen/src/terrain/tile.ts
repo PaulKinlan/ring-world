@@ -11,6 +11,7 @@ import {
   type TileKey,
   WATER_KIND_IDS,
 } from '@arcward/core';
+import { dhypot } from '@arcward/detmath';
 import { evalBuilderRowTerms, type RingContext } from '../context/ring-context.ts';
 import { carveInSet, createCarveSet, emptyWaterInfo, gatherRegion } from '../water/carve/valley.ts';
 import {
@@ -51,6 +52,12 @@ export function generateTileTs(ctx: RingContext, key: TileKey): TileData {
 }
 
 function generateTileImpl(ctx: RingContext, key: TileKey, useWasm: boolean): TileData {
+  if (!ctx || typeof ctx !== 'object') {
+    throw new RangeError('generateTile: invalid RingContext');
+  }
+  if (!key || typeof key !== 'object') {
+    throw new RangeError('generateTile: invalid TileKey');
+  }
   const { level, ts, tu } = key;
   assertTileLevel(level);
   if (!Number.isSafeInteger(ts) || !Number.isSafeInteger(tu)) {
@@ -61,6 +68,14 @@ function generateTileImpl(ctx: RingContext, key: TileKey, useWasm: boolean): Til
   const octaveEnd = octavesForLevel(level);
   const coarseOnly = octaveEnd <= 0;
   const tilesAround0 = ctx.tilesAround0;
+  if (
+    !Number.isFinite(tilesAround0) ||
+    tilesAround0 < step ||
+    !Number.isFinite(ctx.invTilesAround0) ||
+    !Number.isFinite(ctx.invHalfWidthM)
+  ) {
+    throw new RangeError('generateTile: degenerate RingContext dimensions');
+  }
   // Wrap `ts` modulo the level tile count before multiplying by `step` so large safe-integer
   // indices never overflow MAX_SAFE_INTEGER on `ts * step` or `baseTs0 + carry` (#899).
   const wrappedTs = floorMod(ts, tilesAround0 / step);
@@ -202,7 +217,8 @@ function generateTileImpl(ctx: RingContext, key: TileKey, useWasm: boolean): Til
           ((heights[hRow + col + 1] as number) - (heights[hRow + col - 1] as number)) * invTwoStep;
         const dhdu =
           ((heights[hNext + col] as number) - (heights[hPrev + col] as number)) * invTwoStep;
-        const slope = Math.sqrt(dhds * dhds + dhdu * dhdu);
+        const sq = dhds * dhds + dhdu * dhdu;
+        const slope = Number.isFinite(sq) ? Math.sqrt(sq) : dhypot(dhds, dhdu);
         material[mRow + vx] = classifyMaterialAtSnowLine(
           ctx,
           hCenter,
@@ -214,13 +230,15 @@ function generateTileImpl(ctx: RingContext, key: TileKey, useWasm: boolean): Til
     }
   }
 
+  const safeMinH = Number.isFinite(minH) ? minH : 0;
+  const safeMaxH = Number.isFinite(maxH) ? maxH : 0;
   return {
     key: { level, ts, tu },
     ringKey: ctx.ringKey,
     heights,
     material,
-    minH,
-    maxH,
+    minH: safeMinH,
+    maxH: safeMaxH,
     // Dry tiles leave the optional water arrays out.
     ...(anyWater ? { waterSurface, waterFlow, waterKind } : {}),
   };
