@@ -14,6 +14,8 @@ const TRANSIT_CSS = `
   position: fixed;
   left: 16px;
   bottom: 186px;
+  top: auto;
+  right: auto;
   z-index: 19;
   width: min(376px, calc(100vw - 32px));
   box-sizing: border-box;
@@ -28,11 +30,13 @@ const TRANSIT_CSS = `
   font-variant-numeric: tabular-nums;
   pointer-events: auto;
 }
+.aw-orbital-transit[hidden],
 .aw-orbital-transit[data-open='false'] {
   display: none;
 }
-html.aw-clean .aw-ui,
-body:has(.aw-ui.aw-clean) .aw-ui {
+html.aw-clean .aw-orbital-transit,
+.aw-clean .aw-orbital-transit,
+body:has(.aw-ui.aw-clean) .aw-orbital-transit {
   display: none;
 }
 .aw-ot-head {
@@ -219,7 +223,8 @@ export function createOrbitalTransitUi(opts: OrbitalTransitUiOptions = {}): Orbi
     createdStyle = true;
   }
 
-  const root = el(doc, 'aside', 'aw-ui aw-orbital-transit');
+  const root = el(doc, 'aside', 'aw-orbital-transit');
+  root.dataset.panel = 'orbital-transit';
   root.setAttribute('aria-label', 'Builder Transit & Orbital Station Map HUD');
   root.dataset.open = 'false';
   root.hidden = true;
