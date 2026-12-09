@@ -47,7 +47,10 @@ export function generateTile(ctx: RingContext, key: TileKey): TileData {
   const octaveEnd = octavesForLevel(level);
   const coarseOnly = octaveEnd <= 0;
   const tilesAround0 = ctx.tilesAround0;
-  const baseTs0 = ts * step; // Exact integer since tileEdgeM(L) / TILE_BASE_M = 2^L = step.
+  // Wrap `ts` modulo the level tile count before multiplying by `step` so large safe-integer
+  // indices never overflow MAX_SAFE_INTEGER on `ts * step` or `baseTs0 + carry` (#899).
+  const wrappedTs = floorMod(ts, tilesAround0 / step);
+  const baseTs0 = wrappedTs * step; // Exact integer in [0, tilesAround0) since tilesAround0 is a multiple of 2^12.
 
   const invTilesAround0 = ctx.invTilesAround0;
   const builderPeriodS = ctx.builderPeriodS;

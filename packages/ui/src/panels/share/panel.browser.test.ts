@@ -53,7 +53,7 @@ describe('share', () => {
       getItem: (k: string) => storeMap.get(k) ?? null,
       setItem: (k: string, v: string) => void storeMap.set(k, v),
     };
-    const { panel, api, root } = mountFake({ storage });
+    const { panel, api, root, ui } = mountFake({ storage });
     const shareEl = panel('share');
     const toggle = shareEl.querySelector<HTMLButtonElement>('.aw-bm-toggle');
     expect(toggle?.textContent).toBe('Saved');
@@ -63,31 +63,54 @@ describe('share', () => {
     expect(toggle?.textContent).toBe('Saved (1)');
     expect(root.querySelector('.aw-toast')?.textContent).toContain('Saved brightwater');
 
-    // Opening drawer reveals saved list, custom label save, and Markdown export.
+    // Opening drawer reveals saved list, preserves focus/aria-controls, and exports Markdown.
+    toggle?.focus();
     toggle?.click();
     const drawer = shareEl.querySelector<HTMLElement>('.aw-bm-drawer');
+    expect(drawer?.id).toBeTruthy();
+    expect(toggle?.getAttribute('aria-controls')).toBe(drawer?.id);
     expect(drawer?.hidden).toBe(false);
     expect(toggle?.getAttribute('aria-expanded')).toBe('true');
+    expect(document.activeElement).toBe(toggle);
+
+    // Save a second vista at a different time so deleting the first keeps keyboard focus inside the drawer.
+    ui.update({ address: { ...api.initial.address, t: 0.6 }, dayFraction: 0.6 });
+    ui.flush();
+    const noteInput = shareEl.querySelector<HTMLInputElement>('.aw-bm-note');
+    if (noteInput) noteInput.value = 'Second';
+    shareEl.querySelector<HTMLButtonElement>('.aw-bm-save')?.click();
+    expect(toggle?.textContent).toBe('Saved (2)');
 
     const jumpBtn = shareEl.querySelector<HTMLButtonElement>('.aw-bm-jump');
-    expect(jumpBtn?.textContent).toBe('brightwater · kalo');
+    expect(jumpBtn?.textContent).toBe('Second');
     jumpBtn?.click();
     expect(api.callsOf('navigate')).toEqual([
-      ['/r/brightwater/kalo/1.5,-2?t=0.25&look=90,5&flags=hud'],
+      ['/r/brightwater/kalo/1.5,-2?t=0.6&look=90,5&flags=hud'],
     ]);
 
     shareEl.querySelector<HTMLButtonElement>('.aw-bm-md')?.click();
     await tick();
     expect(api.callsOf('copyText')).toEqual([
       [
-        '- [brightwater · kalo](https://arcward.test/r/brightwater/kalo/1.5,-2?t=0.25&look=90,5&flags=hud)',
+        '- [Second](https://arcward.test/r/brightwater/kalo/1.5,-2?t=0.6&look=90,5&flags=hud)\n- [brightwater · kalo](https://arcward.test/r/brightwater/kalo/1.5,-2?t=0.25&look=90,5&flags=hud)',
       ],
     ]);
 
-    // Deleting removes the bookmark and resets toggle text.
-    shareEl.querySelector<HTMLButtonElement>('.aw-bm-del')?.click();
+    // Deleting the first bookmark moves focus to the remaining delete button rather than dropping to body.
+    const firstDel = shareEl.querySelector<HTMLButtonElement>('.aw-bm-del');
+    firstDel?.focus();
+    firstDel?.click();
+    expect(toggle?.textContent).toBe('Saved (1)');
+    expect(document.activeElement).toBe(shareEl.querySelector('.aw-bm-del'));
+
+    // Deleting the last bookmark returns focus cleanly inside the drawer (not document.body).
+    const lastDel = shareEl.querySelector<HTMLButtonElement>('.aw-bm-del');
+    lastDel?.focus();
+    lastDel?.click();
     expect(toggle?.textContent).toBe('Saved');
     expect(shareEl.querySelector('.aw-bm-jump')).toBeNull();
+    expect(document.activeElement).not.toBe(document.body);
+    expect(shareEl.contains(document.activeElement)).toBe(true);
   });
 
   it('skips KeyB inside open dialogs and ignores clipboard continuation after destroy (#717)', async () => {

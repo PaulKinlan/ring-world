@@ -56,8 +56,8 @@ interface Readback {
 
 export class GpuTimer {
   readonly enabled: boolean;
-  readonly #querySet: GPUQuerySet | null = null;
-  readonly #resolve: GPUBuffer | null = null;
+  #querySet: GPUQuerySet | null = null;
+  #resolve: GPUBuffer | null = null;
   readonly #ring: Readback[] = [];
   readonly #writes: GPURenderPassTimestampWrites[] = [];
   readonly #proxy: GPUCommandEncoder;
@@ -136,38 +136,47 @@ export class GpuTimer {
       },
     });
     if (!timestamps) return;
-    this.#querySet = device.createQuerySet({ type: 'timestamp', count: SLOTS, label: 'gpu-timer' });
-    this.#resolve = device.createBuffer({
-      size: SLOTS * 8,
-      usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC,
-      label: 'gpu-timer resolve',
-    });
-    for (let i = 0; i < MAX_PASS_WRITES; i++) {
-      this.#writes.push({
-        querySet: this.#querySet,
-        beginningOfPassWriteIndex: i * 2,
-        endOfPassWriteIndex: i * 2 + 1,
+    try {
+      this.#querySet = device.createQuerySet({
+        type: 'timestamp',
+        count: SLOTS,
+        label: 'gpu-timer',
       });
-    }
-    for (let i = 0; i < RING; i++) {
-      const rb: Readback = {
-        buffer: device.createBuffer({
-          size: SLOTS * 8,
-          usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
-          label: `gpu-timer readback ${i}`,
-        }),
-        state: 0,
-        writeCount: 0,
-        segmentCount: 0,
-        segmentIds: new Uint8Array(MAX_PASS_WRITES),
-        totals: new Float64Array(MAX_SEGMENTS),
-        hists: [],
-        onMapped: () => this.#read(rb),
-        onFailed: () => {
-          rb.state = 0;
-        },
-      };
-      this.#ring.push(rb);
+      this.#resolve = device.createBuffer({
+        size: SLOTS * 8,
+        usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC,
+        label: 'gpu-timer resolve',
+      });
+      for (let i = 0; i < MAX_PASS_WRITES; i++) {
+        this.#writes.push({
+          querySet: this.#querySet,
+          beginningOfPassWriteIndex: i * 2,
+          endOfPassWriteIndex: i * 2 + 1,
+        });
+      }
+      for (let i = 0; i < RING; i++) {
+        const rb: Readback = {
+          buffer: device.createBuffer({
+            size: SLOTS * 8,
+            usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST,
+            label: `gpu-timer readback ${i}`,
+          }),
+          state: 0,
+          writeCount: 0,
+          segmentCount: 0,
+          segmentIds: new Uint8Array(MAX_PASS_WRITES),
+          totals: new Float64Array(MAX_SEGMENTS),
+          hists: [],
+          onMapped: () => this.#read(rb),
+          onFailed: () => {
+            rb.state = 0;
+          },
+        };
+        this.#ring.push(rb);
+      }
+    } catch (err) {
+      this.destroy();
+      throw err;
     }
   }
 
@@ -296,6 +305,7 @@ export class GpuTimer {
   }
 
   destroy(): void {
+    if (this.#destroyed) return;
     this.#destroyed = true;
     this.#onFrameTotal = null;
     this.#current = null;
@@ -303,8 +313,11 @@ export class GpuTimer {
     this.#activeSegment = -1;
     this.#writeCount = 0;
     this.#querySet?.destroy();
+    this.#querySet = null;
     this.#resolve?.destroy();
+    this.#resolve = null;
     for (const rb of this.#ring) rb.buffer.destroy();
     this.#ring.length = 0;
+    this.#writes.length = 0;
   }
 }

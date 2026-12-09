@@ -894,4 +894,75 @@ describe('sim worker telemetry metrics', () => {
       vi.useRealTimers();
     }
   });
+
+  it('halts remaining catch-up ticks and does not re-arm timer if stop() runs inside tickOnce (#900)', async () => {
+    vi.useFakeTimers();
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+    try {
+      let ticksAtStop = -1;
+      const listeners = new Set<(ev: MessageEvent) => void>();
+      const scope = {
+        crossOriginIsolated: true,
+        postMessage(data: unknown) {
+          if ((data as { type?: string })?.type === 'view' && handle && ticksAtStop < 0) {
+            ticksAtStop = handle.world?.tick ?? -1;
+            handle.stop();
+            setTimeoutSpy.mockClear();
+          }
+        },
+        addEventListener(type: string, fn: (ev: MessageEvent) => void) {
+          if (type === 'message') listeners.add(fn);
+        },
+        removeEventListener(type: string, fn: (ev: MessageEvent) => void) {
+          if (type === 'message') listeners.delete(fn);
+        },
+      } as unknown as WorkerScope;
+
+      const obsCh = new MessageChannel();
+      const snapCh = new MessageChannel();
+      ports.push(obsCh.port1, obsCh.port2, snapCh.port1, snapCh.port2);
+
+      handle = startSimWorker(scope);
+      for (const fn of listeners) {
+        fn({
+          data: {
+            v: 1,
+            type: 'init',
+            flags: ['fly'],
+            snapshots: {
+              input: new SharedArrayBuffer(INPUT_SNAPSHOT_BYTES),
+              view: new SharedArrayBuffer(VIEW_SNAPSHOT_BYTES),
+            },
+            snapshotPort: snapCh.port2,
+            obs: obsCh.port2,
+          },
+        } as MessageEvent);
+      }
+
+      const spec = ringSpecFromName('worker-stop-in-tick', presets.small).spec;
+      for (const fn of listeners) {
+        fn({
+          data: {
+            v: 1,
+            type: 'setRing',
+            spec,
+            spawn: { ts0: 0, s: 0, u: 0, h: 10 },
+            look: [0, 0],
+          },
+        } as MessageEvent);
+      }
+
+      // Advance cleanly up to tick 29, then jump 50ms (~3 catch-up ticks) so stop() triggers on tick 30.
+      await vi.advanceTimersByTimeAsync(484);
+      expect(ticksAtStop).toBe(-1);
+      await vi.advanceTimersByTimeAsync(50);
+
+      expect(ticksAtStop).toBe(30);
+      expect(handle.world?.tick).toBe(30);
+      expect(setTimeoutSpy).not.toHaveBeenCalled();
+    } finally {
+      setTimeoutSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
 });

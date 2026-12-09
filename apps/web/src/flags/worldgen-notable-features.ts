@@ -101,6 +101,8 @@ const flag: FeatureFlag = {
     });
 
     // Dynamic import keeps @arcward/worldgen out of the default page bundle when the flag is off.
+    let activeSpec = spec;
+    let wgMod: typeof import('@arcward/worldgen') | undefined;
     let worldCtx: RingContext | undefined;
     let queryNear:
       | ((
@@ -110,18 +112,30 @@ const flag: FeatureFlag = {
         ) => Feature[])
       | undefined;
 
+    let lastQueryPos: { ts0: number; s: number; u: number; h: number } | undefined;
+    let cachedFeatures: Feature[] = [];
+
+    const offRing = app.onRingChange?.((next) => {
+      if (stopped) return;
+      activeSpec = next.spec;
+      lastQueryPos = undefined;
+      cachedFeatures = [];
+      if (wgMod) {
+        worldCtx = wgMod.ringContext(activeSpec);
+      }
+    });
+
     void import('@arcward/worldgen')
       .then((wg) => {
         if (stopped) return;
-        worldCtx = wg.ringContext(spec);
+        wgMod = wg;
+        activeSpec = app.spec ?? activeSpec;
+        worldCtx = wg.ringContext(activeSpec);
         queryNear = wg.featuresNear;
       })
       .catch((err: unknown) => {
         obs.error(err, { kind: 'flag.apply', flag: 'worldgen-notable-features' });
       });
-
-    let lastQueryPos: { ts0: number; s: number; u: number; h: number } | undefined;
-    let cachedFeatures: Feature[] = [];
 
     const project = (
       vx: number,
@@ -173,14 +187,15 @@ const flag: FeatureFlag = {
     const draw = () => {
       if (stopped) return;
       rafId = requestAnimationFrame(draw);
+      const currentSpec = app.spec ?? activeSpec;
       if (
         !ctx2d ||
         !worldCtx ||
         !queryNear ||
-        !(spec.radiusM > 0) ||
-        !Number.isFinite(spec.radiusM) ||
-        !(spec.circumferenceM > 0) ||
-        !Number.isFinite(spec.circumferenceM)
+        !(currentSpec.radiusM > 0) ||
+        !Number.isFinite(currentSpec.radiusM) ||
+        !(currentSpec.circumferenceM > 0) ||
+        !Number.isFinite(currentSpec.circumferenceM)
       ) {
         return;
       }
@@ -219,7 +234,7 @@ const flag: FeatureFlag = {
       const movedEnough =
         lastQueryPos === undefined ||
         Math.hypot(
-          deltaPosS(pose.pos, lastQueryPos, spec.circumferenceM),
+          deltaPosS(pose.pos, lastQueryPos, currentSpec.circumferenceM),
           pose.pos.u - lastQueryPos.u,
         ) >= REFRESH_MOVE_M;
       if (movedEnough) {
@@ -228,14 +243,14 @@ const flag: FeatureFlag = {
       }
 
       const [yaw, pitch] = pose.look;
-      const inv2R = 0.5 / spec.radiusM;
+      const inv2R = 0.5 / currentSpec.radiusM;
       let within250 = 0;
 
       ctx2d.font = '600 11px ui-monospace, SFMono-Regular, Menlo, monospace';
       ctx2d.textBaseline = 'middle';
 
       for (const feat of cachedFeatures) {
-        const dx = deltaPosS(pose.pos, feat.pos, spec.circumferenceM);
+        const dx = deltaPosS(pose.pos, feat.pos, currentSpec.circumferenceM);
         const dy = feat.pos.u - pose.pos.u;
         const horizDist = Math.hypot(dx, dy);
         if (horizDist <= 250) within250++;
@@ -300,6 +315,7 @@ const flag: FeatureFlag = {
     return () => {
       stopped = true;
       cancelAnimationFrame(rafId);
+      offRing?.();
       unsubSim?.();
       overlay.remove();
     };

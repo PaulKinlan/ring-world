@@ -51,13 +51,14 @@ All public preview titles and cards strictly enforce the moderation rule in
 
 - From `@arcward/core` (`packages/core/src/`): `RingClass`, `RingSpec`, `WorldAddress`.
 - From `@arcward/address` (`packages/address/src/`): `parseAddress`, `formatAddress`,
-  `normaliseRingName`, `decodeSector` (note: adding existing workspace packages
-  `@arcward/address` and `@arcward/ringspec` to `apps/collector/package.json` — valid
-  downward `Layer 7 -> Layer 2/3` — touches `pnpm-lock.yaml` and lands in its own small
-  `dependencies` PR first per `AGENTS.md` Rule 5).
-- From `@arcward/ringspec` (`packages/ringspec/src/`): `ringSpecFromName`, `presets`
-  (deriving exact star colour, ring class/radius/circumference, atmosphere presence, and
-  lighting scheme deterministically from the link's ring name and `?class=` parameter).
+  `normaliseRingName`, `decodeSector` (note: adding existing workspace package
+  `@arcward/address` to `apps/collector/package.json` — valid downward `Layer 7 -> Layer 2` —
+  touches `pnpm-lock.yaml` and lands in its own small `dependencies` PR first per `AGENTS.md`
+  Rule 5; `@arcward/ringspec` cannot run directly inside `wrangler`/`workerd` due to
+  Vite-only `import.meta.glob` in `@arcward/content` and `WebAssembly.Module` in
+  `@arcward/detmath`, filed in `#878`, so `apps/collector/src/og/` resolves preview geometry
+  and star/atmosphere baselines directly from `docs/design/01-physics-and-scale.md` and
+  `@arcward/core`).
 - From `apps/collector/src/`: `route` (`router.ts`), `withHeaders` / `securityHeaders`
   (`headers.ts`), `Env` (`env.ts` — existing `ASSETS` binding only; no new secrets or
   buckets required).
@@ -150,9 +151,9 @@ All public preview titles and cards strictly enforce the moderation rule in
 ## Steps
 
 1. **Prerequisite tiny `dependencies` PR (`AGENTS.md` Rule 5):**
-   - Add `"@arcward/address": "workspace:*"` and `"@arcward/ringspec": "workspace:*"` to
-     `apps/collector/package.json`, run `pnpm install`, verify `node tools/check/src/cli.ts`
-     (layer check `Layer 7 -> Layer 2/3` PASS) and `pnpm --filter @arcward/collector test`.
+   - Add `"@arcward/address": "workspace:*"` to `apps/collector/package.json`, update
+     `pnpm-lock.yaml`, verify `node tools/check/src/cli.ts` (layer check `Layer 7 -> Layer 2`
+     PASS) and `pnpm --filter @arcward/collector test`.
 2. **PR 1/2 — Photo Mode PNG `tEXt` metadata (`apps/web/src/postcard/`):**
    - Write unit tests first in `apps/web/src/postcard/png-meta.test.ts` (round-trip
      `embedPostcardPngMetadata` -> `readPostcardPngMetadata`, CRC-32 verification, valid

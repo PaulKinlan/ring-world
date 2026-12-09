@@ -513,4 +513,63 @@ describe('GpuTimer', () => {
     expect(totals).toEqual([0.75]);
     timer.destroy();
   });
+
+  it('destroys partial GPU resources on constructor OOM and makes destroy() idempotent (#896)', () => {
+    // 1. OOM on resolve buffer destroys the already-created querySet.
+    const gpu1 = createFakeGpu();
+    let qsDestroyCalls1 = 0;
+    const origQsDestroy1 = gpu1.querySet.destroy.bind(gpu1.querySet);
+    gpu1.querySet.destroy = () => {
+      qsDestroyCalls1++;
+      origQsDestroy1();
+    };
+    const dev1 = {
+      createQuerySet: gpu1.device.createQuerySet.bind(gpu1.device),
+      createBuffer() {
+        throw new Error('OOM on resolve buffer');
+      },
+    } as unknown as GPUDevice;
+    expect(() => new GpuTimer(dev1, true)).toThrow('OOM on resolve buffer');
+    expect(qsDestroyCalls1).toBe(1);
+
+    // 2. OOM on the 2nd readback buffer destroys querySet, resolve buffer, and 1st readback buffer.
+    const gpu2 = createFakeGpu();
+    let bufCalls = 0;
+    const origCreateBuffer = gpu2.device.createBuffer.bind(gpu2.device);
+    const dev2 = {
+      createQuerySet: gpu2.device.createQuerySet.bind(gpu2.device),
+      createBuffer(desc: GPUBufferDescriptor) {
+        bufCalls++;
+        if (bufCalls === 3) throw new Error('OOM on readback 1');
+        return origCreateBuffer(desc);
+      },
+    } as unknown as GPUDevice;
+    expect(() => new GpuTimer(dev2, true)).toThrow('OOM on readback 1');
+    expect(gpu2.isQuerySetDestroyed()).toBe(true);
+    expect(gpu2.buffers).toHaveLength(2);
+    expect(gpu2.buffers.every((b) => b.destroyed)).toBe(true);
+
+    // 3. Double destroy() invokes destroy() on querySet and buffers strictly once.
+    const gpu3 = createFakeGpu();
+    let qsDestroyCalls3 = 0;
+    const origQsDestroy3 = gpu3.querySet.destroy.bind(gpu3.querySet);
+    gpu3.querySet.destroy = () => {
+      qsDestroyCalls3++;
+      origQsDestroy3();
+    };
+    const timer = new GpuTimer(gpu3.device, true);
+    const bufDestroyCounts = gpu3.buffers.map((b) => {
+      let count = 0;
+      const orig = b.destroy.bind(b);
+      b.destroy = () => {
+        count++;
+        orig();
+      };
+      return () => count;
+    });
+    timer.destroy();
+    timer.destroy();
+    expect(qsDestroyCalls3).toBe(1);
+    expect(bufDestroyCounts.map((fn) => fn())).toEqual([1, 1, 1, 1]);
+  });
 });

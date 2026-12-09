@@ -459,14 +459,27 @@ const panel: Panel = {
       }
     };
 
+    const focusAtlasChrome = () => {
+      if (!closeBtn.hidden) closeBtn.focus();
+      else toggleBtn.focus();
+    };
+
     const renderWaypoints = () => {
       const wps = state.atlas?.waypoints ?? [];
       if (wps === lastWaypointsRef) return;
       lastWaypointsRef = wps;
+      const activeEl = doc.activeElement;
+      const activeIdx =
+        activeEl && wpList.contains(activeEl as Node)
+          ? [...wpList.querySelectorAll<HTMLButtonElement>('.aw-atlas-wp-rm')].indexOf(
+              activeEl as HTMLButtonElement,
+            )
+          : -1;
       const shown = wps.slice(0, MAX_WAYPOINTS);
       wpSection.hidden = shown.length === 0;
       if (shown.length === 0) {
         wpList.replaceChildren();
+        if (activeIdx >= 0 && open) focusAtlasChrome();
         return;
       }
       setText(wpHeading, `Waypoints (${shown.length} / ${MAX_WAYPOINTS})`);
@@ -490,11 +503,20 @@ const panel: Panel = {
         frag.append(h('li', { class: 'aw-atlas-wp-row' }, ...rowChildren));
       }
       wpList.replaceChildren(frag);
+      if (activeIdx >= 0 && open) {
+        const nextRms = [...wpList.querySelectorAll<HTMLButtonElement>('.aw-atlas-wp-rm')];
+        const nextFocus = nextRms[Math.min(activeIdx, nextRms.length - 1)];
+        if (nextFocus) nextFocus.focus();
+        else focusAtlasChrome();
+      }
     };
 
     const renderWindow = (force: boolean) => {
       if (!open) return;
       ensureFiltered();
+      const focusedSlot = rowPool.find((s) => !s.item.hidden && s.btn === doc.activeElement);
+      const focusedKey = focusedSlot ? (focusedSlot.btn.dataset.featureKey ?? null) : null;
+      const focusedIndex = focusedSlot?.entryIndex ?? -1;
       const total = filteredEntries.length;
       if (total === 0) {
         viewport.hidden = true;
@@ -508,6 +530,7 @@ const panel: Panel = {
         for (const slot of rowPool) slot.item.hidden = true;
         lastStart = 0;
         lastEnd = 0;
+        if (focusedKey !== null) focusAtlasChrome();
         return;
       }
       viewport.hidden = false;
@@ -567,6 +590,19 @@ const panel: Panel = {
         slot.entry = null;
         slot.entryIndex = -1;
       }
+      if (focusedKey !== null) {
+        const sameRow = rowPool.find(
+          (s) => !s.item.hidden && s.btn.dataset.featureKey === focusedKey,
+        );
+        if (sameRow) {
+          if (doc.activeElement !== sameRow.btn) sameRow.btn.focus();
+        } else {
+          const fallbackIdx = Math.min(Math.max(0, focusedIndex), total - 1);
+          const fallbackRow = rowPool.find((s) => !s.item.hidden && s.entryIndex === fallbackIdx);
+          if (fallbackRow) fallbackRow.btn.focus();
+          else focusAtlasChrome();
+        }
+      }
     };
 
     const focusEntryIndex = (index: number) => {
@@ -606,7 +642,7 @@ const panel: Panel = {
     closeBtn.addEventListener('click', () => setOpen(false, true));
 
     const onElKeyDown = (e: KeyboardEvent) => {
-      if (e.code === 'Escape' && open) {
+      if (e.code === 'Escape' && open && !doc.querySelector('dialog[open]')) {
         e.preventDefault();
         setOpen(false, true);
       }
@@ -641,7 +677,7 @@ const panel: Panel = {
         if (host && e.target instanceof Node && host.contains(e.target)) return;
         e.preventDefault();
         setOpen(!open, true);
-      } else if (e.code === 'Escape' && open) {
+      } else if (e.code === 'Escape' && open && !doc.querySelector('dialog[open]')) {
         e.preventDefault();
         setOpen(false, true);
       }

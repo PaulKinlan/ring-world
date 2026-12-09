@@ -522,11 +522,14 @@ export function shouldIgnoreToggleEvent(ev: {
   readonly ctrlKey: boolean;
   readonly metaKey: boolean;
   readonly altKey: boolean;
+  readonly shiftKey?: boolean;
   readonly repeat: boolean;
   readonly target: EventTarget | null;
 }): boolean {
   if (ev.code !== 'KeyO') return true;
-  if (ev.defaultPrevented || ev.ctrlKey || ev.metaKey || ev.altKey || ev.repeat) return true;
+  if (ev.defaultPrevented || ev.ctrlKey || ev.metaKey || ev.altKey || ev.shiftKey || ev.repeat) {
+    return true;
+  }
   const el = ev.target as { tagName?: string; isContentEditable?: boolean } | null;
   if (!el) return false;
   if (el.isContentEditable) return true;

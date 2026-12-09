@@ -233,4 +233,77 @@ describe('hub context', () => {
       ch.port2.close();
     }
   });
+
+  it('isolates throwing stop hooks and ignores mutators after stop() (#916)', () => {
+    initObs({ thread: 'main', dev: false });
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const ch1 = new MessageChannel();
+    const ch2 = new MessageChannel();
+    const g = globalThis as Record<string, unknown>;
+    const saved = {
+      PerformanceObserver: g.PerformanceObserver,
+      addEventListener: g.addEventListener,
+      removeEventListener: g.removeEventListener,
+      document: g.document,
+    };
+    class ThrowingPO {
+      static supportedEntryTypes = ['longtask'];
+      observe() {}
+      disconnect() {
+        throw new Error('disconnect boom');
+      }
+    }
+    g.PerformanceObserver = ThrowingPO;
+    g.addEventListener = () => {};
+    g.removeEventListener = () => {};
+    g.document = {
+      addEventListener() {},
+      removeEventListener() {},
+      visibilityState: 'visible',
+    };
+    let closed = false;
+    let writes = 0;
+    try {
+      hub = startHub({
+        endpoint: '/_/obs',
+        ctx,
+        ports: [ch1.port1],
+        flushMs: 60000,
+        dev: false,
+        telemetry: false,
+        observePage: true,
+      });
+      hub.addSink({
+        name: 'after-throw',
+        write() {
+          writes++;
+        },
+        close() {
+          closed = true;
+        },
+      });
+      writes = 0;
+
+      expect(() => hub?.stop()).not.toThrow();
+      expect(writes).toBe(1);
+      expect(closed).toBe(true);
+      expect(ch1.port1.onmessage).toBeNull();
+
+      // Mutators after stop() must no-op without attaching listeners or flushing.
+      writes = 0;
+      hub.addPort(ch2.port1);
+      expect(ch2.port1.onmessage).toBeNull();
+      hub.setContext({ address: 'seed:post-stop' });
+      expect(hub.ctx.address).toBe('seed:a');
+      hub.flush();
+      expect(writes).toBe(0);
+    } finally {
+      errSpy.mockRestore();
+      Object.assign(g, saved);
+      ch1.port1.close();
+      ch1.port2.close();
+      ch2.port1.close();
+      ch2.port2.close();
+    }
+  });
 });

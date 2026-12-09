@@ -47,8 +47,8 @@ export const RESOLVE_COMPUTE_WGSL = `${RESOLVE_WGSL}\n${resolveComputeBodyWgsl}`
 
 /** Floats in the ResolveParams uniform block of resolve.wgsl: three vec4. */
 const PARAM_FLOATS = 12;
-const WG_SIZE_X = 16;
-const WG_SIZE_Y = 8;
+const WG_SIZE_X = 8;
+const WG_SIZE_Y = 4;
 const TEX_STORAGE_BINDING = 0x08;
 
 export interface ResolveOptions {

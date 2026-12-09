@@ -153,6 +153,7 @@ export class JobPool<Job, Result> {
 
   /** Sends one message to every worker (for example `setRing`). Nothing is transferred. */
   broadcast(msg: { v: 1; type: string }): void {
+    if (this.#closed) return;
     for (const p of this.#ports) p.postMessage(msg);
   }
 

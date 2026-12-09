@@ -9,6 +9,7 @@ import {
   LAPSE_C_PER_M,
   MAX_RAIN_MM,
   MIN_RAIN_MM,
+  marchAcross,
   marchRow,
   RAINOUT_LENGTH_M,
   RECHARGE_LENGTH_M,
@@ -247,5 +248,30 @@ describe('climate fields', () => {
     // Real budget 1 µs a sample.
     console.log(`climateInto: ${ns.toFixed(0)} ns a sample`);
     expect(ns).toBeLessThan(10_000);
+  });
+
+  it('guards empty marchAcross, non-positive/non-finite step lengths, and non-finite climateInto args (#911)', () => {
+    const out = new Float64Array([1, 2, 3]);
+    marchAcross(new Float32Array(0), 0.5, 0, 20_000, RAINOUT_LENGTH_M, RECHARGE_LENGTH_M, out);
+    expect(Array.from(out)).toEqual([1, 2, 3]);
+    expect('-1' in out).toBe(false);
+
+    const h = new Float32Array([10, 20, 30]);
+    for (const bad of [0, -100, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(() => marchRow(h, 1, 0, bad, RAINOUT_LENGTH_M, RECHARGE_LENGTH_M, out)).toThrow(
+        RangeError,
+      );
+      expect(() => marchRow(h, 1, 0, 20_000, bad, RECHARGE_LENGTH_M, out)).toThrow(RangeError);
+      expect(() => marchRow(h, 1, 0, 20_000, RAINOUT_LENGTH_M, bad, out)).toThrow(RangeError);
+      expect(() => marchAcross(h, 0.5, 0, bad, RAINOUT_LENGTH_M, RECHARGE_LENGTH_M, out)).toThrow(
+        RangeError,
+      );
+    }
+
+    const ctx = ctxFor('climate-guards');
+    const sample = createClimateSample();
+    expect(() => climateInto(ctx, Number.NaN, 0, sample)).toThrow(RangeError);
+    expect(() => climateInto(ctx, 0.5, Number.POSITIVE_INFINITY, sample)).toThrow(RangeError);
+    expect(() => climateInto(ctx, 0.5, 0, sample, Number.NaN)).toThrow(RangeError);
   });
 });

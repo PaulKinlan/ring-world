@@ -8,10 +8,13 @@ import {
   createFlatGround,
   createHeightFieldGround,
   getFootPos,
+  isWalkableNormal,
   JUMP_HEIGHT_AT_1G_M,
+  localToRingPos,
   MAX_WALKABLE_SLOPE_RAD,
   REBASE_DISTANCE_M,
   RUN_SPEED_MPS,
+  ringPosToLocal,
   stepCapsule,
   WALK_SPEED_MPS,
 } from './capsule.ts';
@@ -352,5 +355,63 @@ describe('kinematic capsule controller', () => {
     expect(CAPSULE_RADIUS_M).toBeLessThan(0.6);
     expect(CAPSULE_HEIGHT_M).toBeGreaterThan(1.5);
     expect(CAPSULE_HEIGHT_M).toBeLessThan(2.2);
+  });
+
+  it('guards non-positive/non-finite circumferenceM, normals, and ground returns without NaN corruption (#900)', () => {
+    expect(isWalkableNormal([Number.NaN, 0, 1])).toBe(false);
+    expect(isWalkableNormal([0, Number.POSITIVE_INFINITY, 1])).toBe(false);
+
+    const local: [number, number, number] = [0, 0, 0];
+    for (const badC of [0, -128, Number.NaN, Number.POSITIVE_INFINITY]) {
+      ringPosToLocal({ ts0: 0, s: 10, u: 2, h: 1 }, { ts0: 0, s: 14, u: 5, h: 3 }, badC, local);
+      expect(local.every(Number.isFinite)).toBe(true);
+
+      const flat = createFlatGround(badC, 0);
+      const flatHit = flat.sweepCapsule(
+        { ts0: 0, s: 1, u: 0, h: 1 },
+        { ts0: 0, s: 2, u: 0, h: -1 },
+        CAPSULE_RADIUS_M,
+        CAPSULE_HEIGHT_M,
+      );
+      expect(Number.isFinite(flatHit.pos.ts0)).toBe(true);
+      expect(Number.isFinite(flatHit.pos.s)).toBe(true);
+
+      const hf = createHeightFieldGround(() => 0, badC);
+      expect(Number.isFinite(hf.heightAt(0, -10, 0))).toBe(true);
+      const hfHit = hf.sweepCapsule(
+        { ts0: 0, s: 1, u: 0, h: 1 },
+        { ts0: 0, s: 2, u: 0, h: -1 },
+        CAPSULE_RADIUS_M,
+        CAPSULE_HEIGHT_M,
+      );
+      expect(Number.isFinite(hfHit.pos.s)).toBe(true);
+    }
+
+    // stepCapsule ignores bad circumference or corrupted Ground.sweepCapsule NaN positions/normals.
+    const state = createCapsuleState({ ts0: 0, s: 10, u: 0, h: 0 }, SMALL_C, true);
+    const badPosGround: Ground = {
+      heightAt: () => Number.NaN,
+      sweepCapsule: () => ({
+        pos: { ts0: 0, s: Number.NaN, u: Number.POSITIVE_INFINITY, h: Number.NaN },
+        hitNormal: [Number.NaN, 0, 1],
+      }),
+    };
+    stepCapsule(state, badPosGround, 0, 1, WALK_SPEED_MPS, 0, false, DT);
+    stepCapsule(state, badPosGround, SMALL_C, Number.NaN, Number.NaN, 0, false, DT);
+    expect(Number.isFinite(state.localS)).toBe(true);
+    expect(Number.isFinite(state.localU)).toBe(true);
+    expect(Number.isFinite(state.localH)).toBe(true);
+    expect(state.groundNormal.every(Number.isFinite)).toBe(true);
+
+    // localToRingPos never produces NaN even on non-finite inputs.
+    const posOut = localToRingPos(
+      { ts0: 0, s: 10, u: 0, h: 0 },
+      Number.NaN,
+      0,
+      Number.POSITIVE_INFINITY,
+      0,
+    );
+    expect(Number.isFinite(posOut.s)).toBe(true);
+    expect(Number.isFinite(posOut.h)).toBe(true);
   });
 });
