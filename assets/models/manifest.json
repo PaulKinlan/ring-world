@@ -92,6 +92,51 @@
       ]
     },
     {
+      "id": "craft/hydro-skiff",
+      "kind": "craft",
+      "file": "craft/hydro-skiff/hydro-skiff.ab35cb4b.glb",
+      "bytes": 134240,
+      "vertexCount": 3277,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 12696,
+          "maxDistanceM": 60
+        },
+        {
+          "firstIndex": 12696,
+          "indexCount": 12000,
+          "maxDistanceM": 220
+        },
+        {
+          "firstIndex": 24696,
+          "indexCount": 2400,
+          "maxDistanceM": 700
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -1.7380000352859497,
+          0,
+          -3.5999999046325684
+        ],
+        "max": [
+          1.7380000352859497,
+          1.7999999523162842,
+          3.5999999046325684
+        ],
+        "radius": 3.992359161376953
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "glass"
+      ]
+    },
+    {
       "id": "craft/personal-ship",
       "kind": "craft",
       "file": "craft/personal-ship/personal-ship.2e637171.glb",
@@ -553,6 +598,144 @@
         "trim",
         "stone",
         "marking",
+        "glass"
+      ]
+    },
+    {
+      "id": "station/axial-dock",
+      "kind": "station",
+      "file": "station/axial-dock/axial-dock.f36cb0aa.glb",
+      "bytes": 225444,
+      "vertexCount": 6448,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 16656,
+          "maxDistanceM": 150
+        },
+        {
+          "firstIndex": 16656,
+          "indexCount": 15000,
+          "maxDistanceM": 500
+        },
+        {
+          "firstIndex": 31656,
+          "indexCount": 3000,
+          "maxDistanceM": 1600
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -7.860000133514404,
+          0,
+          -7.860000133514404
+        ],
+        "max": [
+          7.860000133514404,
+          13,
+          8.039999961853027
+        ],
+        "radius": 13.00007438659668
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
+      "id": "station/lighthouse-spire",
+      "kind": "station",
+      "file": "station/lighthouse-spire/lighthouse-spire.6da28f86.glb",
+      "bytes": 211780,
+      "vertexCount": 5891,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 16506,
+          "maxDistanceM": 150
+        },
+        {
+          "firstIndex": 16506,
+          "indexCount": 15000,
+          "maxDistanceM": 500
+        },
+        {
+          "firstIndex": 31506,
+          "indexCount": 3000,
+          "maxDistanceM": 1600
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -2.9600000381469727,
+          0,
+          -2.9600000381469727
+        ],
+        "max": [
+          2.9600000381469727,
+          15,
+          3.140000104904175
+        ],
+        "radius": 15.000056266784668
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
+        "glass"
+      ]
+    },
+    {
+      "id": "station/terrarium-dome",
+      "kind": "station",
+      "file": "station/terrarium-dome/terrarium-dome.65a5fb69.glb",
+      "bytes": 258996,
+      "vertexCount": 7558,
+      "lods": [
+        {
+          "firstIndex": 0,
+          "indexCount": 20112,
+          "maxDistanceM": 150
+        },
+        {
+          "firstIndex": 20112,
+          "indexCount": 15000,
+          "maxDistanceM": 500
+        },
+        {
+          "firstIndex": 35112,
+          "indexCount": 3000,
+          "maxDistanceM": 1600
+        }
+      ],
+      "boundsM": {
+        "min": [
+          -6.761480808258057,
+          0,
+          -6.761480808258057
+        ],
+        "max": [
+          6.761480808258057,
+          9.5,
+          7.014999866485596
+        ],
+        "radius": 9.500199317932129
+      },
+      "materials": [
+        "primary",
+        "secondary",
+        "accent",
+        "metal",
+        "trim",
+        "stone",
         "glass"
       ]
     },
