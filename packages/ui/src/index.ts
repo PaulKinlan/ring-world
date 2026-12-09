@@ -2,6 +2,22 @@
 // Public entry point. Other packages may import only from here.
 export { discoverPanels, type MountOptions, mountUi, UI_UPDATE_MS } from './mount.ts';
 export {
+  MAX_VISIBLE_ARTIFACT_MARKERS,
+  PHYSICAL_ARTIFACTS_ACTION_EVENT,
+  PHYSICAL_ARTIFACTS_EVENT,
+  PHYSICAL_ARTIFACTS_READY_EVENT,
+  type PhysicalArtifactsActionDetail,
+  type PhysicalArtifactsArrivalPreview,
+  type PhysicalArtifactsCounts,
+  type PhysicalArtifactsPanelDetail,
+  type PhysicalArtifactsStatus,
+  type UiArtifactItem,
+  type UiArtifactKind,
+  type UiBottleState,
+  type UiChimeMaterial,
+  type UiChimeScale,
+} from './panels/artifacts/types.ts';
+export {
   AUDIO_CAPTIONS_STORAGE_KEY,
   AUDIO_SOUNDSCAPE_CUE_EVENT,
   type AudioCaptionCue,
