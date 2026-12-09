@@ -264,6 +264,7 @@ export class FaunaPass implements RenderPass {
       this.#ambient = ambient;
       this.#bindGroup = null;
       this.#boundFrameUniforms = null;
+      this.#paramsData.fill(Number.NaN);
     } catch (err) {
       try {
         vertexBuffer?.destroy();
@@ -340,11 +341,21 @@ export class FaunaPass implements RenderPass {
     if (visible <= 0) return;
 
     const timeS = Number.isFinite(ctx.timeS) ? ctx.timeS : 0;
-    this.#paramsData[0] = timeS % 1024;
-    this.#paramsData[1] = this.#reducedMotion ? 0 : 1;
-    this.#paramsData[2] = this.#drawDistanceM;
-    this.#paramsData[3] = 0;
-    this.#device.queue.writeBuffer(this.#paramsBuffer, 0, this.#paramsData);
+    const animTime = timeS % 1024;
+    const motionScale = this.#reducedMotion ? 0 : 1;
+    const drawDist = this.#drawDistanceM;
+    if (
+      this.#paramsData[0] !== animTime ||
+      this.#paramsData[1] !== motionScale ||
+      this.#paramsData[2] !== drawDist ||
+      this.#paramsData[3] !== 0
+    ) {
+      this.#paramsData[0] = animTime;
+      this.#paramsData[1] = motionScale;
+      this.#paramsData[2] = drawDist;
+      this.#paramsData[3] = 0;
+      this.#device.queue.writeBuffer(this.#paramsBuffer, 0, this.#paramsData);
+    }
 
     const floatCount = visible * FAUNA_INSTANCE_FLOATS;
     this.#device.queue.writeBuffer(
