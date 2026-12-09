@@ -3,6 +3,7 @@
 import { clampFinite, safeSampleRate } from '../soundscape/dsp.ts';
 import {
   emptyStingParams,
+  isStingKind,
   ringPaletteFromSeed,
   STING_DURATIONS_S,
   type StingKind,
@@ -111,6 +112,7 @@ export class StingVoice {
    */
   trigger(kind: StingKind, opts: StingTriggerOptions = {}): number {
     this.reset();
+    if (!isStingKind(kind)) return 0;
     this.#activeCategory = stingCategory(kind);
     const seed = opts.seed !== undefined ? opts.seed : this.#seed;
     const palette = ringPaletteFromSeed(seed);
@@ -234,7 +236,13 @@ export class StingVoice {
 
     const p = sanitizeStingParams(params, this.#params);
     const catGain = this.#activeCategory === 'ui' ? p.uiGain : p.musicGain;
-    if (!(catGain > 0) || this.activePartials === 0) {
+    if (!(catGain > 0)) {
+      this.reset();
+      outL.fill(0, 0, count);
+      outR.fill(0, 0, count);
+      return;
+    }
+    if (this.activePartials === 0) {
       outL.fill(0, 0, count);
       outR.fill(0, 0, count);
       return;
@@ -310,6 +318,9 @@ export function renderStingToBuffers(
   const sr = safeSampleRate(sampleRate);
   const voice = new StingVoice(sr, opts.seed);
   const durationS = voice.trigger(kind, opts);
+  if (!Number.isFinite(durationS) || durationS <= 0) {
+    return { left: new Float32Array(0), right: new Float32Array(0), sampleRate: sr };
+  }
   const totalFrames = Math.max(1, Math.round(durationS * sr));
   const left = new Float32Array(totalFrames);
   const right = new Float32Array(totalFrames);

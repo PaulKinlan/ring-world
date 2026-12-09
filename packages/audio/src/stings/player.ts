@@ -62,6 +62,7 @@ export function createStingPlayer(
   const createCtxFn = opts.createContext ?? defaultCreateContext;
   let audioCtx: BaseAudioContext | null = ctx ?? null;
   let ownsContext = false;
+  let contextAttempted = audioCtx !== null;
   let output: GainNode | null = null;
   let outputConnected = false;
   let disposed = false;
@@ -111,11 +112,16 @@ export function createStingPlayer(
 
   const ensureContext = (): BaseAudioContext | null => {
     if (disposed) return null;
-    if (!audioCtx) {
-      const created = createCtxFn();
-      if (created) {
-        audioCtx = created;
-        ownsContext = true;
+    if (!audioCtx && !contextAttempted) {
+      contextAttempted = true;
+      try {
+        const created = createCtxFn();
+        if (created) {
+          audioCtx = created;
+          ownsContext = true;
+        }
+      } catch {
+        return null;
       }
     }
     if (!audioCtx || audioCtx.state === 'closed') return null;
@@ -198,32 +204,32 @@ export function createStingPlayer(
         const src = c.createBufferSource();
         src.buffer = audioBuf;
         let shotGain: GainNode | null = null;
-        if (canReuseClick) {
-          shotGain = c.createGain();
-          shotGain.gain.value = catGain;
-          src.connect(shotGain);
-          shotGain.connect(out);
-        } else {
-          src.connect(out);
-        }
-
-        activeSources.set(src, shotGain);
-        src.onended = () => {
-          activeSources.delete(src);
-          try {
-            src.disconnect();
-          } catch {
-            // Ignore already disconnected source.
-          }
-          if (shotGain) {
-            try {
-              shotGain.disconnect();
-            } catch {
-              // Ignore already disconnected gain.
-            }
-          }
-        };
         try {
+          if (canReuseClick) {
+            shotGain = c.createGain();
+            shotGain.gain.value = catGain;
+            src.connect(shotGain);
+            shotGain.connect(out);
+          } else {
+            src.connect(out);
+          }
+
+          activeSources.set(src, shotGain);
+          src.onended = () => {
+            activeSources.delete(src);
+            try {
+              src.disconnect();
+            } catch {
+              // Ignore already disconnected source.
+            }
+            if (shotGain) {
+              try {
+                shotGain.disconnect();
+              } catch {
+                // Ignore already disconnected gain.
+              }
+            }
+          };
           src.start();
         } catch (startErr: unknown) {
           stopSource(src, shotGain);
@@ -245,8 +251,9 @@ export function createStingPlayer(
     },
 
     setMono(mono: boolean): void {
-      if (params.mono !== mono) {
-        params.mono = Boolean(mono);
+      const next = Boolean(mono);
+      if (params.mono !== next) {
+        params.mono = next;
         cachedClick = null;
       }
     },
