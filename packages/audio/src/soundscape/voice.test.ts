@@ -1,3 +1,4 @@
+import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_AIR_THICKNESS_M, emptySoundscapeParams, type SoundscapeParams } from './params.ts';
 import { SoundscapeVoice } from './voice.ts';
@@ -183,7 +184,7 @@ describe('SoundscapeVoice', () => {
     }
   });
 
-  it('guards non-finite or out-of-range sampleRate and frame counts and meets < 0.25 ms quantum CPU budget', () => {
+  it('guards non-finite or out-of-range sampleRate and frame counts and meets < 0.25 ms quantum CPU budget', async () => {
     for (const badRate of [Number.NaN, Number.POSITIVE_INFINITY, 0, -48_000]) {
       const v = new SoundscapeVoice(badRate, 1);
       expect(v.sampleRate).toBe(48_000);
@@ -210,21 +211,21 @@ describe('SoundscapeVoice', () => {
     const left = new Float32Array(BLOCK);
     const right = new Float32Array(BLOCK);
 
-    // Warm up JIT before timing 128-frame quanta.
-    for (let i = 0; i < 400; i++) voice.render(left, right, BLOCK, 1200, 22, active);
-
-    const samples: number[] = [];
-    for (let i = 0; i < 200; i++) {
-      const t0 = performance.now();
-      voice.render(left, right, BLOCK, 1200, 22, active);
-      samples.push(performance.now() - t0);
-    }
-    samples.sort((a, b) => a - b);
-    const medianMs = samples[Math.floor(samples.length / 2)] ?? 0;
+    const N = 200;
+    const m = await measureBudget(
+      () => {
+        for (let i = 0; i < N; i++) {
+          voice.render(left, right, BLOCK, 1200, 22, active);
+        }
+      },
+      { rounds: 5, warmups: 1, pauseMs: 25 },
+    );
+    const rawMs = m.ms / N;
+    const normMs = m.normalisedMs / N;
     console.info(
-      `[soundscape bench] 128-frame stereo render median=${medianMs.toFixed(4)} ms (budget < 0.25 ms)`,
+      `[soundscape bench] 128-frame stereo render: raw=${rawMs.toFixed(4)} ms, norm=${normMs.toFixed(4)} ms (runner ${m.runnerFactor.toFixed(2)}x, budget < 0.25 ms)`,
     );
     // Real budget: < 0.25 ms/quantum; CI test guard is 10x = 2.5 ms per AGENTS.md rule 9.
-    expect(medianMs).toBeLessThan(2.5);
+    expect(normMs).toBeLessThan(2.5);
   });
 });

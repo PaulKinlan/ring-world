@@ -2,6 +2,7 @@
 import type { FrameContext } from '@arcward/core';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { cullWaterfallsInto, evaluateWaterfallVisibility, type VisibleWaterfall } from './cull.ts';
 import { buildWaterfallPreset, WATERFALL_RAPIDS_TUNING } from './features.ts';
 import {
@@ -307,6 +308,114 @@ describe('WaterfallsPass lifecycle & guards (#746)', () => {
     expect(pass.stats.drawnRibbons).toBe(0);
     expect(pass.stats.drawnVolumes).toBe(0);
     expect(pass.stats.drawnBillboards).toBe(0);
+
+    pass.destroy();
+  });
+
+  it('coalesces into depthless sharedColorPass with zero beginRenderPass calls and cleans up standalone passes via try/finally (#1147)', async () => {
+    const preset = buildWaterfallPreset('cataract-300m', ring);
+    const feat = preset.features[0];
+    if (!feat) throw new Error('missing preset feature');
+
+    const fake = makeFakeDevice();
+    const pass = createWaterfallsPass({ initialFeatures: [feat] });
+    await pass.init(fake.device, ring);
+
+    const sharedCalls: string[] = [];
+    const sharedEncoder = {
+      setViewport(x: number, y: number, w: number, h: number) {
+        sharedCalls.push(`vp:${x},${y},${w},${h}`);
+      },
+      setScissorRect(x: number, y: number, w: number, h: number) {
+        sharedCalls.push(`sc:${x},${y},${w},${h}`);
+      },
+      setBindGroup() {
+        sharedCalls.push('bg');
+      },
+      setPipeline() {
+        sharedCalls.push('pipe');
+      },
+      setVertexBuffer() {},
+      setIndexBuffer() {},
+      drawIndexed() {
+        sharedCalls.push('draw');
+      },
+      end() {
+        sharedCalls.push('end');
+      },
+    } as unknown as GPURenderPassEncoder;
+
+    const openedDescs: GPURenderPassDescriptor[] = [];
+    let standaloneEnds = 0;
+    let shouldThrow = false;
+    const beginRenderPass = vi.fn((desc: GPURenderPassDescriptor) => {
+      openedDescs.push(desc);
+      return {
+        setBindGroup: vi.fn(),
+        setPipeline: vi.fn(),
+        setVertexBuffer: vi.fn(),
+        setIndexBuffer: vi.fn(),
+        drawIndexed: vi.fn(() => {
+          if (shouldThrow) throw new Error('simulated draw throw');
+        }),
+        end: vi.fn(() => {
+          standaloneEnds++;
+        }),
+      };
+    });
+
+    const baseCtx: HifiFrameContext = {
+      device: fake.device,
+      encoder: { beginRenderPass } as unknown as GPUCommandEncoder,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      ring,
+      quality: 'high',
+      width: 1440,
+      height: 900,
+      timeS: 1,
+      view: {
+        ts0: feat.ts0,
+        s: feat.s - 300,
+        u: feat.u,
+        h: feat.lipH - feat.dropM * 0.5,
+        yaw: 0,
+        pitch: 0,
+        fovRad: 1.0,
+        timeS: 1,
+        mode: 0,
+      },
+      origin: { absS: feat.ts0 * 64 + feat.s - 300, u: feat.u, h: 0 },
+    } as unknown as HifiFrameContext;
+
+    // 1. Depthless sharedColorPass coalesces with 0 beginRenderPass calls and never calls end().
+    const depthlessCtx: HifiFrameContext = {
+      ...baseCtx,
+      sharedColorPass: { encoder: sharedEncoder, hasDepth: false },
+    };
+    pass.encode(depthlessCtx);
+    expect(beginRenderPass).toHaveBeenCalledTimes(0);
+    expect(pass.stats.drawnRibbons).toBe(1);
+    expect(sharedCalls[0]).toBe('vp:0,0,1440,900');
+    expect(sharedCalls[1]).toBe('sc:0,0,1440,900');
+    expect(sharedCalls).toContain('draw');
+    expect(sharedCalls).not.toContain('end');
+
+    // 2. Depth-attached sharedColorPass falls back to a standalone depthless pass.
+    const withDepthCtx: HifiFrameContext = {
+      ...baseCtx,
+      sharedColorPass: { encoder: sharedEncoder, hasDepth: true },
+    };
+    pass.encode(withDepthCtx);
+    expect(beginRenderPass).toHaveBeenCalledTimes(1);
+    expect(openedDescs[0]?.depthStencilAttachment).toBeUndefined();
+    expect(standaloneEnds).toBe(1);
+
+    // 3. Throwing during standalone draw still closes the pass via try/finally.
+    shouldThrow = true;
+    expect(() => pass.encode(baseCtx)).toThrow(/simulated draw throw/);
+    expect(standaloneEnds).toBe(2);
 
     pass.destroy();
   });

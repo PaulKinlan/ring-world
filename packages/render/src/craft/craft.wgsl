@@ -15,8 +15,10 @@ struct CraftParams {
   skimTint: vec4<f32>,
   // xyz: tierAccentRGB, w: boostGlowGain
   accent: vec4<f32>,
-  reserved0: vec4<f32>,
-  reserved1: vec4<f32>,
+  // x: groundWashIntensity, y: slipstreamIntensity, z: orbitalWakeIntensity, w: altNorm
+  washAndSlip: vec4<f32>,
+  // xyz: groundWashTintRGB, w: washAlphaScale (attenuated under reducedMotion)
+  washTint: vec4<f32>,
 };
 
 struct CraftTrailInstance {
@@ -80,6 +82,10 @@ fn fsFrame(in: FrameVOut) -> @location(0) vec4<f32> {
   let energy = craft.state.y;
   let reducedMotion = craft.state.z > 0.5;
   let aspect = max(0.35, craft.viewMeta.x);
+  let groundWash = craft.washAndSlip.x;
+  let slipstream = craft.washAndSlip.y;
+  let orbitalWake = craft.washAndSlip.z;
+  let washScale = craft.washTint.w;
 
   // Subtle sun-driven metallic rim tint shared from FrameUniforms (rule 11).
   let sunVis = clamp(frame.sunDir.w, 0.0, 1.0);
@@ -135,11 +141,13 @@ fn fsFrame(in: FrameVOut) -> @location(0) vec4<f32> {
       alpha = clamp(bodyMask * 0.96, 0.0, 0.96);
     }
 
-    // Soft peripheral skim mist & boost underglow along the lower rim corners.
+    // Soft peripheral skim mist, ground-wash dust veil, & boost underglow along the lower rim corners.
     let underGlow = (1.0 - smoothstep(0.0, 0.13, cy)) * smoothstep(0.16, 0.48, abs(cx));
-    let mistAlpha = underGlow * clamp(skim * 0.24 + boost * 0.22, 0.0, 0.36);
+    let washMix = max(skim, groundWash) * washScale;
+    let mistAlpha = underGlow * clamp(washMix * 0.26 + slipstream * 0.22, 0.0, 0.38);
     if (mistAlpha > 0.002) {
-      let mistCol = mix(craft.accent.rgb, craft.skimTint.rgb, clamp(skim, 0.0, 1.0));
+      let sunlitWash = craft.washTint.rgb * (0.45 + 0.55 * sunKey);
+      let mistCol = mix(craft.accent.rgb, sunlitWash, clamp(washMix, 0.0, 1.0));
       col = mix(col, mistCol, mistAlpha / max(0.001, alpha + mistAlpha));
       alpha = clamp(alpha + mistAlpha * (1.0 - alpha), 0.0, 0.96);
     }
@@ -188,6 +196,39 @@ fn fsFrame(in: FrameVOut) -> @location(0) vec4<f32> {
       col = mix(col, machCol, machAlpha / max(0.001, alpha + machAlpha));
       alpha = clamp(alpha + machAlpha * (1.0 - alpha), 0.0, 0.96);
     }
+
+    // 4. Orbital wake shimmer (#1104): delicate ionized cyan-violet outer-rim sheen at orbital
+    //    altitude / thin-air boost (independent of atmospheric Mach glow, calm under reducedMotion).
+    if (orbitalWake > 0.002) {
+      let rimX = smoothstep(0.43, 0.50, abs(cx));
+      let rimY = max(1.0 - smoothstep(0.0, 0.115, cy), smoothstep(0.94, 1.0, in.uv.y));
+      let wakeWave = select(
+        0.86 + 0.14 * sin((in.uv.y * 10.0 + in.uv.x * aspect * 6.0) - craft.state.w * 1.8),
+        1.0,
+        reducedMotion,
+      );
+      let wakeCol = mix(
+        vec3<f32>(0.42, 0.86, 1.32),
+        vec3<f32>(0.78, 0.58, 1.38),
+        0.5 + 0.5 * sin(in.uv.y * 6.28318),
+      );
+      let wakeAlpha = clamp(max(rimX, rimY) * orbitalWake * wakeWave * 0.24, 0.0, 0.30);
+      if (wakeAlpha > 0.002) {
+        col = mix(col, wakeCol, wakeAlpha / max(0.001, alpha + wakeAlpha));
+        alpha = clamp(alpha + wakeAlpha * (1.0 - alpha), 0.0, 0.96);
+      }
+    }
+
+    // 5. Low-altitude ship ground-wash dust / spray veil (exact 0 in vacuum or > 45 m AGL).
+    if (groundWash > 0.002) {
+      let lowBand = (1.0 - smoothstep(0.0, 0.125, cy)) * smoothstep(0.14, 0.48, abs(cx));
+      let washAlpha = clamp(lowBand * groundWash * washScale * 0.28, 0.0, 0.34);
+      if (washAlpha > 0.002) {
+        let washCol = craft.washTint.rgb * (0.45 + 0.55 * sunKey);
+        col = mix(col, washCol, washAlpha / max(0.001, alpha + washAlpha));
+        alpha = clamp(alpha + washAlpha * (1.0 - alpha), 0.0, 0.96);
+      }
+    }
   }
 
   if (alpha <= 0.002) {
@@ -220,13 +261,43 @@ fn vsTrail(
 
 @fragment
 fn fsTrail(in: TrailVOut) -> @location(0) vec4<f32> {
-  // Smooth Gaussian-like elongated ribbon falloff with zero harsh edges.
+  let rawAlpha = in.colorAlpha.a;
+  let reducedMotion = craft.state.z > 0.5;
+
+  // Negative alpha selects volumetric boost slipstream ribbon (crisp core filament + tapered wake);
+  // positive alpha selects billowy ground-wash dust / skim spray puff.
+  if (rawAlpha < 0.0) {
+    let peak = -rawAlpha;
+    let u = in.localUv.x;
+    let v = in.localUv.y;
+    let longTaper = smoothstep(-1.0, -0.32, u) * (1.0 - smoothstep(0.12, 1.0, u));
+    let v2 = v * v;
+    if (v2 >= 1.0 || longTaper <= 0.002) {
+      discard;
+    }
+    let sheath = (1.0 - v2) * (1.0 - v2);
+    let core = exp(-v2 * 11.0);
+    let density = (sheath * 0.52 + core * 0.48) * longTaper;
+    let a = clamp(peak * density, 0.0, 0.85);
+    if (a <= 0.002) {
+      discard;
+    }
+    let ribbonCol = mix(in.colorAlpha.rgb, in.colorAlpha.rgb * 1.4 + vec3<f32>(0.12), core * 0.55);
+    return vec4<f32>(ribbonCol, a);
+  }
+
+  // Smooth volumetric dust/spray puff falloff with gentle non-strobing curl (frozen in reducedMotion).
   let d2 = dot(in.localUv, in.localUv);
   if (d2 >= 1.0) {
     discard;
   }
-  let falloff = (1.0 - d2) * (1.0 - d2);
-  let a = clamp(in.colorAlpha.a * falloff, 0.0, 0.85);
+  let curl = select(
+    0.86 + 0.14 * sin(in.localUv.x * 3.14159 + in.localUv.y * 2.0 + craft.state.w * 1.4),
+    1.0,
+    reducedMotion,
+  );
+  let falloff = (1.0 - d2) * (1.0 - d2) * curl;
+  let a = clamp(rawAlpha * falloff, 0.0, 0.85);
   if (a <= 0.002) {
     discard;
   }

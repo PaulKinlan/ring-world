@@ -201,6 +201,9 @@ importers:
         specifier: workspace:*
         version: link:../rng
     devDependencies:
+      '@arcward/perfkit':
+        specifier: workspace:*
+        version: link:../perfkit
       '@arcward/testkit':
         specifier: workspace:*
         version: link:../testkit
