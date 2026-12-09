@@ -1,0 +1,455 @@
+// Lazy-loaded `?flags=ecology` Ecological Field Readout & frame-sliced seasonal sampler
+// (docs/tasks/worldgen-ecology-grid.md, Refs #537, #1261).
+//
+// Zero default-bundle impact (dynamically imported only when `?flags=ecology` is active).
+// Steps bounded column slices of `@arcward/worldgen`'s coarse fixed-point ecology grid
+// synchronised to `app.spec`, `app.onRingChange`, and `app.readCurrentView()`, emits
+// `arcward:ecology` events, and renders a compact Clean-View-aware HUD pill toggled with
+// Shift+E (DOM-safe: zero `innerHTML`).
+import { floorMod, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
+import {
+  commitEcologyStep,
+  createEcologyGrid,
+  createSeasonForcing,
+  ECOLOGY_Q_MAX,
+  type EcologicalRole,
+  type EcologyGrid,
+  evalSeasonForcing,
+  generateTreeOfLife,
+  ringContext,
+  type SeasonCycle,
+  sampleEcologyInto,
+  setCellDamage,
+  stepEcologyCols,
+} from '@arcward/worldgen';
+import type { App, AppRingUpdate } from '../app.ts';
+import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
+
+/** CustomEvent name dispatched whenever the local ecology readout updates. */
+export const ECOLOGY_HUD_EVENT = 'arcward:ecology';
+
+/** Default HUD poll cadence (2 Hz — smooth seasonal/migration readout, < 0.1 ms/poll). */
+export const ECOLOGY_POLL_MS = 500;
+
+/** Default coarse grid cell cap for the lightweight web HUD sampler. */
+export const ECOLOGY_HUD_MAX_CELLS = 1024;
+
+/** Columns stepped per poll slice so main-thread work stays well under 0.5 ms. */
+export const ECOLOGY_HUD_COLS_PER_POLL = 8;
+
+const Q16_INV = 1 / 65_536;
+const DAMAGE_INV = 1 / ECOLOGY_Q_MAX;
+
+export interface EcologyHudSnapshot {
+  readonly ringKey: string;
+  readonly stepIndex: number;
+  readonly seasonKind: SeasonCycle['kind'];
+  readonly seasonPhaseDeg: number;
+  readonly tempDeltaC: number;
+  readonly wetnessScale: number;
+  readonly growthScale: number;
+  readonly totalProducer: number;
+  readonly totalConsumer: number;
+  readonly damage: number;
+  readonly dominantSpeciesId: string | null;
+  readonly dominantRole: EcologicalRole | null;
+  readonly dominantDensity: number;
+  readonly cellCol: number;
+  readonly cellRow: number;
+  readonly visible: boolean;
+}
+
+export interface EcologyHudController {
+  readonly visible: boolean;
+  setVisible(visible: boolean): void;
+  toggleVisible(): void;
+  sampleNow(): EcologyHudSnapshot | null;
+  applyLocalDamage(damageQ16: number): boolean;
+  stop(): void;
+}
+
+export interface AttachEcologyHudOptions {
+  readonly doc?: Document;
+  readonly win?: Window;
+  readonly intervalMs?: number;
+  readonly maxCells?: number;
+  readonly warmupSteps?: number;
+  readonly colsPerPoll?: number;
+  readonly initialVisible?: boolean;
+}
+
+/**
+ * Guards `Shift+E` against open modal dialogs, editable typing controls, conflicting
+ * modifiers, key repeats, and Clean View (`.aw-clean`).
+ */
+export function shouldIgnoreEcologyHotkey(e: KeyboardEvent, doc: Document): boolean {
+  if (e.defaultPrevented || e.repeat) return true;
+  if (!e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return true;
+  if (e.code !== 'KeyE') return true;
+  if (isEditableKeyTarget(e.target) || isEditableKeyTarget(doc.activeElement)) return true;
+  if (hasOpenModalDialog(doc)) return true;
+  if (
+    doc.documentElement?.classList?.contains('aw-clean') ||
+    doc.querySelector?.('.aw-ui.aw-clean') !== null
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function posToNorm(
+  spec: RingSpec,
+  pos: RingPos | null | undefined,
+): { sNorm: number; uNorm: number } {
+  if (!pos) return { sNorm: 0, uNorm: 0 };
+  const rawS = pos.ts0 * TILE_BASE_M + pos.s;
+  const sAbs =
+    Number.isFinite(rawS) && spec.circumferenceM > 0 ? floorMod(rawS, spec.circumferenceM) : 0;
+  const sNorm = spec.circumferenceM > 0 ? sAbs / spec.circumferenceM : 0;
+  const halfW = spec.widthM * 0.5;
+  const uNorm = halfW > 0 && Number.isFinite(pos.u) ? Math.max(-1, Math.min(1, pos.u / halfW)) : 0;
+  return { sNorm, uNorm };
+}
+
+function ensureStyle(doc: Document): HTMLStyleElement | null {
+  if (!doc.head) return null;
+  const existing = doc.getElementById('aw-ecology-hud-style');
+  if (existing instanceof HTMLStyleElement) return existing;
+  const style = doc.createElement('style');
+  style.id = 'aw-ecology-hud-style';
+  style.textContent = [
+    '.aw-eco-pill {',
+    '  position: fixed; left: 16px; bottom: 64px; z-index: 25;',
+    '  min-width: 224px; max-width: 280px; padding: 10px 12px;',
+    '  border-radius: 10px; border: 1px solid rgba(148,163,184,0.28);',
+    '  background: rgba(11,15,22,0.82); color: #e2e8f0;',
+    '  backdrop-filter: blur(8px); font: 12px/1.4 system-ui, -apple-system, sans-serif;',
+    '  pointer-events: auto; user-select: none;',
+    '}',
+    '.aw-eco-pill[hidden], .aw-clean .aw-eco-pill, body:has(.aw-ui.aw-clean) .aw-eco-pill { display: none !important; }',
+    '.aw-eco-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 6px; }',
+    '.aw-eco-title { font-weight: 600; font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: #34d399; }',
+    '.aw-eco-meta { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; color: #94a3b8; }',
+    '.aw-eco-line { display: flex; justify-content: space-between; gap: 8px; font-size: 11px; margin: 2px 0; }',
+    '.aw-eco-val { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; color: #f8fafc; }',
+    '.aw-eco-actions { display: flex; gap: 6px; margin-top: 8px; }',
+    '.aw-eco-btn {',
+    '  flex: 1; background: rgba(30,41,59,0.85); color: #e2e8f0;',
+    '  border: 1px solid rgba(148,163,184,0.3); border-radius: 5px;',
+    '  padding: 3px 6px; font: 11px system-ui, sans-serif; cursor: pointer;',
+    '}',
+    '.aw-eco-btn:hover { border-color: #34d399; }',
+    '.aw-eco-btn:focus-visible { outline: 2px solid #34d399; outline-offset: 2px; }',
+  ].join('\n');
+  doc.head.append(style);
+  return style;
+}
+
+/**
+ * Attaches the lightweight frame-sliced `?flags=ecology` readout pill and `arcward:ecology`
+ * event bridge to `app`.
+ */
+export function attachEcologyHud(
+  app: App,
+  opts: AttachEcologyHudOptions = {},
+): EcologyHudController {
+  const doc = opts.doc ?? (typeof document !== 'undefined' ? document : undefined);
+  const win = opts.win ?? (typeof window !== 'undefined' ? window : undefined);
+  const intervalMs = opts.intervalMs ?? ECOLOGY_POLL_MS;
+  const maxCells = opts.maxCells ?? ECOLOGY_HUD_MAX_CELLS;
+  const warmupSteps = opts.warmupSteps ?? 4;
+  const colsPerPoll = Math.max(1, Math.floor(opts.colsPerPoll ?? ECOLOGY_HUD_COLS_PER_POLL));
+
+  let stopped = false;
+  let visible = opts.initialVisible ?? true;
+  let activeSpec: RingSpec | undefined = app.spec;
+  let grid: EcologyGrid | null = null;
+  let cursorCol = 0;
+  let pendingSteps = 0;
+  let lastClockS = 0;
+  let hasClock = false;
+  let pendingDamage: { col: number; row: number; damageQ16: number } | null = null;
+  let lastCellCol = 0;
+  let lastCellRow = 0;
+  let densityScratch = new Float32Array(32);
+  const seasonScratch = createSeasonForcing();
+
+  let rootEl: HTMLElement | null = null;
+  let metaEl: HTMLElement | null = null;
+  let seasonValEl: HTMLElement | null = null;
+  let domValEl: HTMLElement | null = null;
+  let bioValEl: HTMLElement | null = null;
+  let dmgValEl: HTMLElement | null = null;
+
+  function initGridFor(spec: RingSpec | undefined): void {
+    activeSpec = spec;
+    grid = null;
+    cursorCol = 0;
+    pendingSteps = 0;
+    hasClock = false;
+    pendingDamage = null;
+    if (!spec) return;
+    const ctx = ringContext(spec);
+    const tree = generateTreeOfLife(spec);
+    grid = createEcologyGrid(ctx, tree, { maxCells, warmupSteps });
+    if (densityScratch.length < grid.layout.speciesCount) {
+      densityScratch = new Float32Array(grid.layout.speciesCount);
+    }
+    evalSeasonForcing(grid.season, grid.stepIndex, grid.stepGameS, seasonScratch);
+  }
+
+  function flushPendingDamage(): void {
+    if (!grid || grid.inStep || !pendingDamage) return;
+    setCellDamage(grid, pendingDamage.col, pendingDamage.row, pendingDamage.damageQ16);
+    pendingDamage = null;
+  }
+
+  function updateDom(snap: EcologyHudSnapshot): void {
+    if (!rootEl) return;
+    rootEl.hidden = !visible;
+    if (metaEl) metaEl.textContent = `step ${snap.stepIndex} · Shift+E`;
+    if (seasonValEl) {
+      const sign = snap.tempDeltaC >= 0 ? '+' : '';
+      seasonValEl.textContent =
+        `${snap.seasonKind} ${snap.seasonPhaseDeg.toFixed(0)}° ` +
+        `(${sign}${snap.tempDeltaC.toFixed(1)}°C, ${snap.growthScale.toFixed(2)}×)`;
+    }
+    if (domValEl) {
+      domValEl.textContent = snap.dominantSpeciesId
+        ? `${snap.dominantSpeciesId} (${snap.dominantRole}, ${(snap.dominantDensity * 100).toFixed(0)}%)`
+        : 'barren / open sea';
+    }
+    if (bioValEl) {
+      bioValEl.textContent = `P ${snap.totalProducer.toFixed(2)} · C ${snap.totalConsumer.toFixed(2)}`;
+    }
+    if (dmgValEl) {
+      dmgValEl.textContent = `${(snap.damage * 100).toFixed(0)}% (cell ${snap.cellCol},${snap.cellRow})`;
+    }
+  }
+
+  function sampleNow(): EcologyHudSnapshot | null {
+    if (stopped) return null;
+    if (activeSpec !== app.spec) {
+      initGridFor(app.spec);
+    }
+    if (!grid || !activeSpec) return null;
+
+    const curView = app.readCurrentView?.() ?? null;
+    const liveView = curView ? null : app.readLiveView();
+    const pos = curView?.pos ?? liveView?.pos ?? null;
+    const nowS = curView && Number.isFinite(curView.timeS) ? curView.timeS : lastClockS;
+
+    if (!hasClock) {
+      lastClockS = nowS;
+      hasClock = true;
+    } else if (nowS >= lastClockS) {
+      const elapsedS = nowS - lastClockS;
+      if (elapsedS >= grid.stepGameS) {
+        const rawSteps = Math.floor(elapsedS / grid.stepGameS);
+        pendingSteps = Math.min(8, pendingSteps + Math.min(4, rawSteps));
+        lastClockS += rawSteps * grid.stepGameS;
+      }
+    } else {
+      lastClockS = nowS;
+    }
+
+    if (grid.inStep || pendingSteps > 0) {
+      if (!grid.inStep) {
+        flushPendingDamage();
+        cursorCol = 0;
+      }
+      const cols = grid.layout.cols;
+      const slice = Math.min(colsPerPoll, cols - cursorCol);
+      if (slice > 0) {
+        stepEcologyCols(grid, cursorCol, slice);
+        cursorCol += slice;
+      }
+      if (cursorCol >= cols) {
+        commitEcologyStep(grid);
+        cursorCol = 0;
+        if (pendingSteps > 0) pendingSteps--;
+        flushPendingDamage();
+        evalSeasonForcing(grid.season, grid.stepIndex, grid.stepGameS, seasonScratch);
+      }
+    }
+
+    const { sNorm, uNorm } = posToNorm(activeSpec, pos);
+    sampleEcologyInto(grid, sNorm, uNorm, densityScratch);
+
+    const { cols, rows, speciesCount } = grid.layout;
+    const cellCol = Math.min(cols - 1, Math.floor(sNorm * cols));
+    const cellRow = Math.min(rows - 1, Math.floor((uNorm + 1) * 0.5 * rows));
+    lastCellCol = cellCol;
+    lastCellRow = cellRow;
+    const cell = cellCol * rows + cellRow;
+
+    let totalProducer = 0;
+    let totalConsumer = 0;
+    let domId: string | null = null;
+    let domRole: EcologicalRole | null = null;
+    let domDensity = 0;
+    const species = grid.foodWeb.species;
+    for (let i = 0; i < speciesCount; i++) {
+      const d = densityScratch[i] ?? 0;
+      const sp = species[i];
+      if (!sp) continue;
+      if (sp.role === 'producer') totalProducer += d;
+      else totalConsumer += d;
+      if (d > domDensity) {
+        domDensity = d;
+        domId = sp.id;
+        domRole = sp.role;
+      }
+    }
+
+    const snap: EcologyHudSnapshot = {
+      ringKey: grid.ringKey,
+      stepIndex: grid.stepIndex,
+      seasonKind: grid.season.kind,
+      seasonPhaseDeg: seasonScratch.phaseQ16 * Q16_INV * 360,
+      tempDeltaC: seasonScratch.tempDeltaC * 0.1,
+      wetnessScale: seasonScratch.wetnessScaleQ16 * Q16_INV,
+      growthScale: seasonScratch.growthScaleQ16 * Q16_INV,
+      totalProducer,
+      totalConsumer,
+      damage: (grid.damageQ16[cell] ?? 0) * DAMAGE_INV,
+      dominantSpeciesId: domId,
+      dominantRole: domRole,
+      dominantDensity: domDensity,
+      cellCol,
+      cellRow,
+      visible,
+    };
+
+    updateDom(snap);
+    if (win && typeof CustomEvent !== 'undefined') {
+      win.dispatchEvent(new CustomEvent<EcologyHudSnapshot>(ECOLOGY_HUD_EVENT, { detail: snap }));
+    }
+    return snap;
+  }
+
+  function applyLocalDamage(damageQ16: number): boolean {
+    if (stopped || !grid || !Number.isFinite(damageQ16)) return false;
+    if (!grid.inStep) {
+      setCellDamage(grid, lastCellCol, lastCellRow, damageQ16);
+    } else {
+      pendingDamage = { col: lastCellCol, row: lastCellRow, damageQ16 };
+    }
+    sampleNow();
+    return true;
+  }
+
+  function setVisible(next: boolean): void {
+    visible = Boolean(next);
+    if (rootEl) rootEl.hidden = !visible;
+  }
+
+  function toggleVisible(): void {
+    setVisible(!visible);
+  }
+
+  // Mount compact DOM-safe HUD pill when a browser document is available.
+  if (doc?.body) {
+    ensureStyle(doc);
+    const pill = doc.createElement('aside');
+    pill.className = 'aw-eco-pill';
+    pill.setAttribute('aria-label', 'Ecology field readout');
+    pill.hidden = !visible;
+
+    const head = doc.createElement('div');
+    head.className = 'aw-eco-head';
+    const title = doc.createElement('span');
+    title.className = 'aw-eco-title';
+    title.textContent = 'Ecology';
+    metaEl = doc.createElement('span');
+    metaEl.className = 'aw-eco-meta';
+    metaEl.textContent = 'step 0 · Shift+E';
+    head.append(title, metaEl);
+
+    const addRow = (label: string): HTMLElement => {
+      const row = doc.createElement('div');
+      row.className = 'aw-eco-line';
+      const k = doc.createElement('span');
+      k.textContent = label;
+      const v = doc.createElement('span');
+      v.className = 'aw-eco-val';
+      v.textContent = '—';
+      row.append(k, v);
+      pill.append(row);
+      return v;
+    };
+
+    pill.append(head);
+    seasonValEl = addRow('Season');
+    domValEl = addRow('Dominant');
+    bioValEl = addRow('Biomass');
+    dmgValEl = addRow('Disturbance');
+
+    const actions = doc.createElement('div');
+    actions.className = 'aw-eco-actions';
+    const disturbBtn = doc.createElement('button');
+    disturbBtn.type = 'button';
+    disturbBtn.className = 'aw-eco-btn';
+    disturbBtn.textContent = 'Disturb Cell';
+    disturbBtn.addEventListener('click', () => {
+      applyLocalDamage(ECOLOGY_Q_MAX);
+    });
+    const healBtn = doc.createElement('button');
+    healBtn.type = 'button';
+    healBtn.className = 'aw-eco-btn';
+    healBtn.textContent = 'Restore Cell';
+    healBtn.addEventListener('click', () => {
+      applyLocalDamage(0);
+    });
+    actions.append(disturbBtn, healBtn);
+    pill.append(actions);
+
+    doc.body.append(pill);
+    rootEl = pill;
+  }
+
+  initGridFor(app.spec);
+
+  const onKeyDown = (e: KeyboardEvent): void => {
+    if (!doc || shouldIgnoreEcologyHotkey(e, doc)) return;
+    e.preventDefault();
+    toggleVisible();
+  };
+  win?.addEventListener('keydown', onKeyDown);
+
+  const unsubRing = app.onRingChange?.((next: AppRingUpdate) => {
+    if (stopped) return;
+    initGridFor(next.spec);
+    sampleNow();
+  });
+
+  const timer =
+    intervalMs > 0
+      ? setInterval(() => {
+          sampleNow();
+        }, intervalMs)
+      : null;
+
+  sampleNow();
+
+  return {
+    get visible() {
+      return visible;
+    },
+    setVisible,
+    toggleVisible,
+    sampleNow,
+    applyLocalDamage,
+    stop() {
+      if (stopped) return;
+      stopped = true;
+      if (timer !== null) clearInterval(timer);
+      win?.removeEventListener('keydown', onKeyDown);
+      unsubRing?.();
+      rootEl?.remove();
+      rootEl = null;
+      grid = null;
+      pendingDamage = null;
+    },
+  };
+}
