@@ -239,4 +239,63 @@ describe('WCAG 2.2 SC 2.3.1 3 Hz flash-rate gate (#184)', () => {
     expect(emptyLeadRes.maxRegionalGeneralFlashesPerS).toBeGreaterThan(3);
     expect(emptyLeadRes.passed).toBe(false);
   });
+
+  it('guards nullish frames/data/options/reports, huge grid dimensions, and extreme atMs span overflow', () => {
+    const nullSample = summarizeRgbaFrameGrid(null as never, 1e9, 1e9);
+    expect(nullSample.cellLuminance).toHaveLength(48);
+    expect(nullSample.frameLuminance).toBe(0);
+
+    const missingDataSample = summarizeRgbaFrameGrid({
+      atMs: 100,
+      width: 4,
+      height: 4,
+      data: null as never,
+    });
+    expect(missingDataSample.atMs).toBe(100);
+    expect(missingDataSample.frameLuminance).toBe(0);
+
+    expect(analyzeFlashSequence(null as never, null as never).passed).toBe(true);
+    expect(analyzeRgbaFlashFrames(null as never, null as never).passed).toBe(true);
+
+    // Nullish elements, missing cellLuminance, and extreme atMs span (-1e308..1e308) stay finite.
+    const extremeRes = analyzeFlashSequence(
+      [
+        null as never,
+        { atMs: -1e308, frameLuminance: 0.1, cellLuminance: null as never },
+        { atMs: 1e308, frameLuminance: 0.9, cellLuminance: [0.9] },
+      ],
+      null as never,
+    );
+    expect(extremeRes.frameCount).toBe(2);
+    expect(Number.isFinite(extremeRes.durationMs)).toBe(true);
+    expect(extremeRes.passed).toBe(true);
+
+    const nullTable = formatFlashCheckTable(null as never);
+    expect(nullTable).toContain('FAIL');
+    const messyTable = formatFlashCheckTable({
+      v: 1,
+      timestamp: '',
+      passed: true,
+      scenes: [
+        null as never,
+        {
+          scene: null as never,
+          address: '',
+          frameCount: Number.NaN,
+          durationMs: Number.POSITIVE_INFINITY,
+          maxFrameGeneralFlashesPerS: Number.NaN,
+          maxRegionalGeneralFlashesPerS: Number.NaN,
+          peakGeneralRegionFraction: Number.NaN,
+          maxFrameRedFlashesPerS: 0,
+          maxRegionalRedFlashesPerS: 0,
+          peakRedRegionFraction: 0,
+          maxDeltaL: Number.NaN,
+          passed: true,
+        },
+      ],
+    });
+    expect(messyTable).toContain('unknown');
+    expect(messyTable).not.toContain('NaN');
+    expect(messyTable).not.toContain('Infinity');
+  });
 });

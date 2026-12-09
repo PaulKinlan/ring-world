@@ -9,7 +9,7 @@ export const SCENES_DIR = join(BENCH_ROOT, 'scenes');
 export const GPU_CHECKS_DIR = join(BENCH_ROOT, 'gpu-checks');
 
 function listTsFiles(dir: string): string[] {
-  if (!existsSync(dir)) return [];
+  if (typeof dir !== 'string' || !dir || !existsSync(dir)) return [];
   return readdirSync(dir)
     .filter((f) => f.endsWith('.ts') && !f.endsWith('.test.ts') && !f.endsWith('.d.ts'))
     .sort()
@@ -60,6 +60,9 @@ export async function loadGpuCheckSpec(
   taskId: string,
   checksDir = GPU_CHECKS_DIR,
 ): Promise<LoadedGpuCheck> {
+  if (typeof taskId !== 'string' || !taskId) {
+    throw new Error(`invalid task id: "${String(taskId)}"`);
+  }
   const map = discoverGpuCheckFiles(checksDir);
   const file = map.get(taskId);
   if (!file) {
@@ -88,8 +91,11 @@ export async function loadGpuCheckSpec(
  * Throws if the task file or section does not exist.
  */
 export function readNeedsRealGpuSection(taskId: string, repoRoot = REPO_ROOT): string {
-  if (!/^[a-z0-9][a-z0-9-]*$/.test(taskId)) {
-    throw new Error(`invalid task id: "${taskId}"`);
+  if (typeof taskId !== 'string' || !/^[a-z0-9][a-z0-9-]*$/.test(taskId)) {
+    throw new Error(`invalid task id: "${String(taskId)}"`);
+  }
+  if (typeof repoRoot !== 'string' || !repoRoot) {
+    throw new Error(`invalid repo root: "${String(repoRoot)}"`);
   }
   const taskFile = join(repoRoot, 'docs', 'tasks', `${taskId}.md`);
   if (!existsSync(taskFile)) {

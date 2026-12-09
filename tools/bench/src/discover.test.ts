@@ -96,4 +96,12 @@ describe('scene and gpu-check discovery', () => {
     const digShot = shots.find((s) => s.name === 'ref-into-the-ground');
     expect(digShot?.flags).toContain('digging');
   });
+
+  it('guards non-string directories and task ids without coercing null', async () => {
+    expect([...discoverGpuCheckFiles(null as never).keys()]).toEqual([]);
+    expect(await discoverScenes(null as never)).toEqual([]);
+    expect(() => readNeedsRealGpuSection(null as never)).toThrow(/invalid task id/);
+    expect(() => readNeedsRealGpuSection('render-sky', null as never)).toThrow(/invalid repo root/);
+    await expect(loadGpuCheckSpec(null as never)).rejects.toThrow(/invalid task id/);
+  });
 });

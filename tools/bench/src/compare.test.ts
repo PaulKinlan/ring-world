@@ -205,4 +205,84 @@ describe('compareReports and formatting', () => {
     expect(spoofedCmp.deltas.find((d) => d.metric === 'gpu.sky')?.skippedSoftwareGpu).toBe(true);
     expect(spoofedCmp.regressions).toEqual([]);
   });
+
+  it('guards nullish adapters/reports, prototype-key metric/budget collisions, and non-finite formatting', () => {
+    // Nullish or malformed adapters must classify as software (never spoof hardware).
+    expect(isSoftwareAdapter(null as never)).toBe(true);
+    expect(isSoftwareAdapter({} as never)).toBe(true);
+    expect(
+      isSoftwareAdapter({ vendor: undefined as never, architecture: '', description: '' }),
+    ).toBe(true);
+
+    // Prototype keys ('toString', 'constructor') in baseMap must fall back to altBaseMap and not crash.
+    const protoBase = makeReport(
+      makeScene({
+        threads: {},
+        passes: {
+          toString: { count: 100, p50: 1.0, p95: 1.2, p99: 1.5, max: 2.0 },
+        },
+      }),
+    );
+    const protoCur = makeReport(
+      makeScene({
+        threads: {
+          toString: { count: 100, p50: 2.0, p95: 2.4, p99: 2.6, max: 3.0 },
+        },
+        passes: {},
+      }),
+    );
+    const protoCmp = compareReports(protoCur, protoBase, 'proto-base', 10);
+    expect(protoCmp.deltas.map((d) => d.metric)).toEqual(['toString']);
+    expect(protoCmp.regressions.map((r) => r.metric)).toEqual(['toString']);
+
+    // Nullish reports and scenes return empty results cleanly.
+    expect(compareReports(null as never, null as never, null as never).deltas).toEqual([]);
+
+    // Non-finite numbers and nullish nested fields format cleanly without throwing or printing NaN.
+    const messyReport = makeReport(
+      makeScene({
+        firstFrameMs: Number.NaN,
+        adapter: null as never,
+        threads: {
+          toString: { count: 10, p50: Number.NaN, p95: Number.POSITIVE_INFINITY, p99: 1, max: 2 },
+        },
+        passes: null as never,
+        errors: null as never,
+      }),
+    );
+    const table = formatTable(messyReport);
+    expect(table).toContain('no first-frame');
+    expect(table).toContain('adapter: unknown');
+    expect(table).toContain('n/a');
+    expect(table).not.toContain('NaN');
+    expect(formatTable(null as never)).toContain('Arcward Bench');
+
+    const md = formatMarkdownSummary(messyReport);
+    expect(md).toContain('n/a');
+    expect(md).not.toContain('NaN');
+    expect(formatMarkdownSummary(null as never)).toContain('Benchmark summary');
+
+    // formatGpuCheckMarkdown ignores Object.prototype keys on budgetsMs and handles nullish opts.
+    const gpuMd = formatGpuCheckMarkdown({
+      taskId: 'proto-check',
+      date: '2026-12-09',
+      gitSha: 'abc',
+      platform: 'darwin',
+      chromeVersion: '136',
+      adapter: null as never,
+      timestamps: false,
+      needsGpuChecklist: 'Check',
+      scenes: [
+        makeScene({
+          threads: { toString: { count: 10, p50: 1, p95: 2, p99: 3, max: 4 } },
+          passes: {},
+        }),
+      ],
+      artifacts: [null as never],
+      budgetsMs: {},
+    });
+    expect(gpuMd).not.toContain('function toString');
+    expect(gpuMd).toContain('| `toString` | 10 | 1.00 | 2.00 | 3.00 | 4.00 | — |');
+    expect(formatGpuCheckMarkdown(null as never)).toContain('real GPU check');
+  });
 });

@@ -13,18 +13,46 @@ const SOFTWARE_ADAPTER_RE =
 /** Minimum absolute regression (ms) before flagging, to avoid sub-millisecond jitter noise. */
 export const MIN_REGRESSION_ABS_MS = 0.2;
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function ownHist(map: unknown, key: string): HistSummary | undefined {
+  if (!isRecord(map) || !Object.hasOwn(map, key)) return undefined;
+  const val = map[key];
+  return isRecord(val) ? (val as unknown as HistSummary) : undefined;
+}
+
+function histEntries(map: unknown): Array<[string, HistSummary]> {
+  if (!isRecord(map)) return [];
+  const out: Array<[string, HistSummary]> = [];
+  for (const [k, v] of Object.entries(map)) {
+    if (isRecord(v)) out.push([k, v as unknown as HistSummary]);
+  }
+  return out;
+}
+
 /** True when the reported GPU adapter is a software/CPU rasteriser or unknown. */
 export function isSoftwareAdapter(adapter: AdapterInfo): boolean {
-  const text =
-    `${adapter.vendor} ${adapter.architecture} ${adapter.description} ${adapter.device ?? ''}`.trim();
+  if (!adapter || typeof adapter !== 'object') return true;
+  const vendor = typeof adapter.vendor === 'string' ? adapter.vendor : '';
+  const arch = typeof adapter.architecture === 'string' ? adapter.architecture : '';
+  const desc = typeof adapter.description === 'string' ? adapter.description : '';
+  const device = typeof adapter.device === 'string' ? adapter.device : '';
+  const text = `${vendor} ${arch} ${desc} ${device}`.trim();
   if (!text || text === 'unknown') return true;
   return SOFTWARE_ADAPTER_RE.test(text);
 }
 
 /** Human-readable single-line adapter label. */
 export function formatAdapter(adapter: AdapterInfo): string {
-  const parts = [adapter.description || adapter.device, adapter.vendor, adapter.architecture]
-    .map((s) => s?.trim() ?? '')
+  if (!adapter || typeof adapter !== 'object') return 'unknown';
+  const primary =
+    (typeof adapter.description === 'string' && adapter.description.trim()) ||
+    (typeof adapter.device === 'string' && adapter.device.trim()) ||
+    '';
+  const parts = [primary, adapter.vendor, adapter.architecture]
+    .map((s) => (typeof s === 'string' ? s.trim() : ''))
     .filter(Boolean);
   const unique = [...new Set(parts)];
   return unique.length > 0 ? unique.join(' · ') : 'unknown';
@@ -57,17 +85,21 @@ export function compareReports(
   thresholdPct = 10,
 ): CompareResult {
   const safeThresholdPct = Number.isFinite(thresholdPct) && thresholdPct >= 0 ? thresholdPct : 10;
+  const safeBaselineLabel = typeof baselineLabel === 'string' ? baselineLabel : '';
+  const baseScenes = Array.isArray(baseline?.scenes) ? baseline.scenes : [];
+  const curScenes = Array.isArray(current?.scenes) ? current.scenes : [];
   const baseByScene = new Map<string, SceneReport>();
-  for (const s of baseline.scenes) baseByScene.set(s.scene, s);
+  for (const s of baseScenes) {
+    if (s && typeof s.scene === 'string') baseByScene.set(s.scene, s);
+  }
 
   const deltas: MetricDelta[] = [];
-  for (const cur of current.scenes) {
+  for (const cur of curScenes) {
+    if (!cur || typeof cur.scene !== 'string') continue;
     const base = baseByScene.get(cur.scene);
     if (!base) continue;
 
-    const groups: Array<
-      ['thread' | 'pass', Record<string, HistSummary>, Record<string, HistSummary>]
-    > = [
+    const groups: Array<['thread' | 'pass', unknown, unknown]> = [
       ['thread', cur.threads, base.threads],
       ['pass', cur.passes, base.passes],
     ];
@@ -77,11 +109,12 @@ export function compareReports(
     const baseIsSw =
       base.isSoftwareAdapter || (base.adapter ? isSoftwareAdapter(base.adapter) : false);
     for (const [group, curMap, baseMap] of groups) {
+      if (!isRecord(curMap)) continue;
       const altBaseMap = group === 'thread' ? base.passes : base.threads;
       for (const metric of Object.keys(curMap).sort()) {
         if (seenMetrics.has(metric)) continue;
-        const c = curMap[metric];
-        const b = baseMap[metric] ?? altBaseMap[metric];
+        const c = ownHist(curMap, metric);
+        const b = ownHist(baseMap, metric) ?? ownHist(altBaseMap, metric);
         if (
           !c ||
           !b ||
@@ -126,7 +159,7 @@ export function compareReports(
   }
 
   return {
-    baselineLabel,
+    baselineLabel: safeBaselineLabel,
     thresholdPct: safeThresholdPct,
     deltas,
     regressions: deltas.filter((d) => d.regressed),
@@ -134,10 +167,11 @@ export function compareReports(
 }
 
 function fmtMs(n: number): string {
-  return n.toFixed(2);
+  return Number.isFinite(n) ? n.toFixed(2) : 'n/a';
 }
 
 function fmtDelta(pct: number): string {
+  if (!Number.isFinite(pct)) return 'n/a';
   const sign = pct > 0 ? '+' : '';
   return `${sign}${pct.toFixed(1)}%`;
 }
@@ -145,26 +179,35 @@ function fmtDelta(pct: number): string {
 /** Formats a benchmark run (and optional comparison) as a readable terminal report. */
 export function formatTable(report: BenchRunReport, compare?: CompareResult): string {
   const lines: string[] = [];
-  lines.push(
-    `Arcward Bench (${report.gitSha} · ${report.branch} · ${report.gpuMode} · Chrome ${report.chromeVersion})`,
-  );
+  const gitSha = report?.gitSha ?? 'unknown';
+  const branch = report?.branch ?? 'unknown';
+  const gpuMode = report?.gpuMode ?? 'unknown';
+  const chromeVersion = report?.chromeVersion ?? 'unknown';
+  lines.push(`Arcward Bench (${gitSha} · ${branch} · ${gpuMode} · Chrome ${chromeVersion})`);
   const deltaByKey = new Map<string, MetricDelta>();
+  const compareDeltas = Array.isArray(compare?.deltas) ? compare.deltas : [];
   if (compare) {
-    for (const d of compare.deltas) deltaByKey.set(`${d.scene}:${d.metric}`, d);
+    for (const d of compareDeltas) {
+      if (d) deltaByKey.set(`${d.scene}:${d.metric}`, d);
+    }
   }
 
-  for (const s of report.scenes) {
+  const reportScenes = Array.isArray(report?.scenes) ? report.scenes : [];
+  for (const s of reportScenes) {
+    if (!s || typeof s !== 'object') continue;
     lines.push('');
     const swNote = s.isSoftwareAdapter ? ' [software GPU — GPU timings omitted]' : '';
     const ff =
-      s.firstFrameMs !== null ? `first-frame ${s.firstFrameMs.toFixed(0)} ms` : 'no first-frame';
+      typeof s.firstFrameMs === 'number' && Number.isFinite(s.firstFrameMs)
+        ? `first-frame ${s.firstFrameMs.toFixed(0)} ms`
+        : 'no first-frame';
     lines.push(
-      `Scene: ${s.scene} (${s.quality}, ${s.durationS}s, ${ff}, adapter: ${formatAdapter(s.adapter)}${swNote})`,
+      `Scene: ${s.scene ?? 'unknown'} (${s.quality ?? 'unknown'}, ${Number.isFinite(s.durationS) ? s.durationS : 0}s, ${ff}, adapter: ${formatAdapter(s.adapter)}${swNote})`,
     );
 
     const rows: Array<[string, string, HistSummary]> = [];
-    for (const [m, h] of Object.entries(s.threads)) rows.push(['thread', m, h]);
-    for (const [m, h] of Object.entries(s.passes)) {
+    for (const [m, h] of histEntries(s.threads)) rows.push(['thread', m, h]);
+    for (const [m, h] of histEntries(s.passes)) {
       if (m.startsWith('gpu.') && s.isSoftwareAdapter) continue;
       rows.push(['pass', m, h]);
     }
@@ -177,7 +220,8 @@ export function formatTable(report: BenchRunReport, compare?: CompareResult): st
         : '  group   metric              n      p50     p95     p99     max';
       lines.push(header);
       for (const [group, metric, h] of rows) {
-        const baseRow = `  ${group.padEnd(7)} ${metric.padEnd(18)} ${String(h.count).padStart(5)}  ${fmtMs(h.p50).padStart(6)}  ${fmtMs(h.p95).padStart(6)}  ${fmtMs(h.p99).padStart(6)}  ${fmtMs(h.max).padStart(6)}`;
+        const countStr = Number.isFinite(h.count) ? String(h.count) : '0';
+        const baseRow = `  ${group.padEnd(7)} ${metric.padEnd(18)} ${countStr.padStart(5)}  ${fmtMs(h.p50).padStart(6)}  ${fmtMs(h.p95).padStart(6)}  ${fmtMs(h.p99).padStart(6)}  ${fmtMs(h.max).padStart(6)}`;
         const d = deltaByKey.get(`${s.scene}:${metric}`);
         if (compare && d) {
           const mark = d.regressed ? ' REGRESSION' : '';
@@ -190,25 +234,28 @@ export function formatTable(report: BenchRunReport, compare?: CompareResult): st
       }
     }
 
-    if (s.errors.length > 0) {
-      lines.push(`  errors (${s.errors.length}): ${s.errors.slice(0, 3).join(' | ')}`);
+    const errors = Array.isArray(s.errors) ? s.errors : [];
+    if (errors.length > 0) {
+      lines.push(`  errors (${errors.length}): ${errors.slice(0, 3).join(' | ')}`);
     }
   }
 
   if (compare) {
+    const regressions = Array.isArray(compare.regressions) ? compare.regressions : [];
     lines.push('');
-    if (compare.regressions.length > 0) {
+    if (regressions.length > 0) {
       lines.push(
-        `REGRESSIONS > ${compare.thresholdPct}% vs ${compare.baselineLabel}: ${compare.regressions.length}`,
+        `REGRESSIONS > ${compare.thresholdPct}% vs ${compare.baselineLabel}: ${regressions.length}`,
       );
-      for (const r of compare.regressions) {
+      for (const r of regressions) {
+        if (!r) continue;
         lines.push(
           `  - ${r.scene} ${r.metric}: p50 ${fmtMs(r.baselineP50)} -> ${fmtMs(r.currentP50)} ms (${fmtDelta(r.deltaP50Pct)}), p95 ${fmtMs(r.baselineP95)} -> ${fmtMs(r.currentP95)} ms (${fmtDelta(r.deltaP95Pct)})`,
         );
       }
     } else {
       lines.push(
-        `No regressions > ${compare.thresholdPct}% vs ${compare.baselineLabel} (${compare.deltas.length} metrics compared).`,
+        `No regressions > ${compare.thresholdPct}% vs ${compare.baselineLabel} (${compareDeltas.length} metrics compared).`,
       );
     }
   }
@@ -219,14 +266,17 @@ export function formatTable(report: BenchRunReport, compare?: CompareResult): st
 /** Formats a GitHub-flavored markdown summary (used by nightly regression issues). */
 export function formatMarkdownSummary(report: BenchRunReport, compare?: CompareResult): string {
   const lines: string[] = [];
-  lines.push(`## Benchmark summary (\`${report.gitSha}\`, ${report.timestamp})`);
+  lines.push(
+    `## Benchmark summary (\`${report?.gitSha ?? 'unknown'}\`, ${report?.timestamp ?? ''})`,
+  );
   lines.push('');
   lines.push(
-    `- **Platform:** \`${report.platform}\` · **Chrome:** \`${report.chromeVersion}\` · **Mode:** \`${report.gpuMode}\``,
+    `- **Platform:** \`${report?.platform ?? 'unknown'}\` · **Chrome:** \`${report?.chromeVersion ?? 'unknown'}\` · **Mode:** \`${report?.gpuMode ?? 'unknown'}\``,
   );
+  const compareRegressions = Array.isArray(compare?.regressions) ? compare.regressions : [];
   if (compare) {
     lines.push(
-      `- **Baseline:** \`${compare.baselineLabel}\` · **Threshold:** >${compare.thresholdPct}% · **Regressions:** ${compare.regressions.length}`,
+      `- **Baseline:** \`${compare.baselineLabel}\` · **Threshold:** >${compare.thresholdPct}% · **Regressions:** ${compareRegressions.length}`,
     );
   }
   lines.push('');
@@ -234,14 +284,18 @@ export function formatMarkdownSummary(report: BenchRunReport, compare?: CompareR
   lines.push('| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | --- |');
 
   const deltaByKey = new Map<string, MetricDelta>();
-  if (compare) {
-    for (const d of compare.deltas) deltaByKey.set(`${d.scene}:${d.metric}`, d);
+  if (compare && Array.isArray(compare.deltas)) {
+    for (const d of compare.deltas) {
+      if (d) deltaByKey.set(`${d.scene}:${d.metric}`, d);
+    }
   }
 
-  for (const s of report.scenes) {
+  const reportScenes = Array.isArray(report?.scenes) ? report.scenes : [];
+  for (const s of reportScenes) {
+    if (!s || typeof s !== 'object') continue;
     const entries: Array<[string, string, HistSummary]> = [
-      ...Object.entries(s.threads).map(([m, h]): [string, string, HistSummary] => ['thread', m, h]),
-      ...Object.entries(s.passes)
+      ...histEntries(s.threads).map(([m, h]): [string, string, HistSummary] => ['thread', m, h]),
+      ...histEntries(s.passes)
         .filter(([m]) => !(m.startsWith('gpu.') && s.isSoftwareAdapter))
         .map(([m, h]): [string, string, HistSummary] => ['pass', m, h]),
     ];
@@ -250,8 +304,9 @@ export function formatMarkdownSummary(report: BenchRunReport, compare?: CompareR
       const deltaText = d
         ? `${fmtDelta(d.deltaP50Pct)} / ${fmtDelta(d.deltaP95Pct)}${d.regressed ? ' **REGRESSION**' : ''}`
         : '—';
+      const countVal = Number.isFinite(h.count) ? h.count : 0;
       lines.push(
-        `| \`${s.scene}\` | ${group} | \`${metric}\` | ${h.count} | ${fmtMs(h.p50)} | ${fmtMs(h.p95)} | ${fmtMs(h.p99)} | ${fmtMs(h.max)} | ${deltaText} |`,
+        `| \`${s.scene}\` | ${group} | \`${metric}\` | ${countVal} | ${fmtMs(h.p50)} | ${fmtMs(h.p95)} | ${fmtMs(h.p99)} | ${fmtMs(h.max)} | ${deltaText} |`,
       );
     }
   }
@@ -283,60 +338,74 @@ export function formatGpuCheckMarkdown(opts: {
   comparison?: CompareResult;
 }): string {
   const lines: string[] = [];
-  lines.push(`# ${opts.date}: real GPU check — \`${opts.taskId}\``);
+  const safeOpts = opts && typeof opts === 'object' ? opts : ({} as typeof opts);
+  const compRegressions = Array.isArray(safeOpts.comparison?.regressions)
+    ? safeOpts.comparison.regressions
+    : [];
+  const compDeltas = Array.isArray(safeOpts.comparison?.deltas) ? safeOpts.comparison.deltas : [];
+  const scenes = Array.isArray(safeOpts.scenes) ? safeOpts.scenes : [];
+  const artifacts = Array.isArray(safeOpts.artifacts) ? safeOpts.artifacts : [];
+  lines.push(`# ${safeOpts.date ?? ''}: real GPU check — \`${safeOpts.taskId ?? 'unknown'}\``);
   lines.push('');
-  lines.push(`- **Commit:** \`${opts.gitSha}\``);
-  lines.push(`- **Adapter:** ${formatAdapter(opts.adapter)}`);
-  lines.push(`- **GPU timestamp queries:** ${opts.timestamps ? 'supported' : 'not supported'}`);
-  lines.push(`- **Platform:** \`${opts.platform}\` · **Chrome:** \`${opts.chromeVersion}\``);
-  if (opts.summaryFile) {
-    lines.push(`- **JSON summary:** \`${opts.summaryFile}\``);
+  lines.push(`- **Commit:** \`${safeOpts.gitSha ?? 'unknown'}\``);
+  lines.push(`- **Adapter:** ${formatAdapter(safeOpts.adapter)}`);
+  lines.push(`- **GPU timestamp queries:** ${safeOpts.timestamps ? 'supported' : 'not supported'}`);
+  lines.push(
+    `- **Platform:** \`${safeOpts.platform ?? 'unknown'}\` · **Chrome:** \`${safeOpts.chromeVersion ?? 'unknown'}\``,
+  );
+  if (safeOpts.summaryFile) {
+    lines.push(`- **JSON summary:** \`${safeOpts.summaryFile}\``);
   }
-  if (opts.comparison) {
+  if (safeOpts.comparison) {
     lines.push(
-      `- **Baseline:** \`${opts.comparison.baselineLabel}\` · **Threshold:** >${opts.comparison.thresholdPct}% · **Regressions:** ${opts.comparison.regressions.length}`,
+      `- **Baseline:** \`${safeOpts.comparison.baselineLabel}\` · **Threshold:** >${safeOpts.comparison.thresholdPct}% · **Regressions:** ${compRegressions.length}`,
     );
   }
   lines.push('');
   lines.push('## Task checklist ("Needs a real GPU")');
   lines.push('');
-  lines.push(opts.needsGpuChecklist);
+  lines.push(safeOpts.needsGpuChecklist ?? '');
   lines.push('');
 
   const deltaByKey = new Map<string, MetricDelta>();
-  if (opts.comparison) {
-    for (const d of opts.comparison.deltas) deltaByKey.set(`${d.scene}:${d.metric}`, d);
+  if (safeOpts.comparison) {
+    for (const d of compDeltas) {
+      if (d) deltaByKey.set(`${d.scene}:${d.metric}`, d);
+    }
   }
 
-  if (opts.scenes.length > 0) {
+  if (scenes.length > 0) {
     lines.push('## Frame-time and per-pass GPU histograms');
     lines.push('');
     lines.push(
-      opts.comparison
+      safeOpts.comparison
         ? '| Scene | Group | Metric | n | p50 (ms) | p95 (ms) | p99 (ms) | max (ms) | Budget | Delta (p50 / p95) |'
         : '| Scene | Group | Metric | n | p50 (ms) | p95 (ms) | p99 (ms) | max (ms) | Budget |',
     );
     lines.push(
-      opts.comparison
+      safeOpts.comparison
         ? '| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | --- | --- |'
         : '| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | --- |',
     );
-    for (const s of opts.scenes) {
+    for (const s of scenes) {
+      if (!s || typeof s !== 'object') continue;
       const entries: Array<[string, string, HistSummary]> = [
-        ...Object.entries(s.threads).map(([m, h]): [string, string, HistSummary] => [
-          'thread',
-          m,
-          h,
-        ]),
-        ...Object.entries(s.passes).map(([m, h]): [string, string, HistSummary] => ['pass', m, h]),
+        ...histEntries(s.threads).map(([m, h]): [string, string, HistSummary] => ['thread', m, h]),
+        ...histEntries(s.passes).map(([m, h]): [string, string, HistSummary] => ['pass', m, h]),
       ];
       for (const [group, metric, h] of entries) {
-        const budget = opts.budgetsMs?.[metric];
-        const overBudget = budget !== undefined && h.p95 > budget;
+        const rawBudget =
+          isRecord(safeOpts.budgetsMs) && Object.hasOwn(safeOpts.budgetsMs, metric)
+            ? safeOpts.budgetsMs[metric]
+            : undefined;
+        const budget =
+          typeof rawBudget === 'number' && Number.isFinite(rawBudget) ? rawBudget : undefined;
+        const overBudget = budget !== undefined && Number.isFinite(h.p95) && h.p95 > budget;
         const budgetStr =
           budget !== undefined ? `${budget} ms (${overBudget ? 'OVER' : 'PASS'})` : '—';
-        const baseCols = `| \`${s.scene}\` | ${group} | \`${metric}\` | ${h.count} | ${fmtMs(h.p50)} | ${fmtMs(h.p95)} | ${fmtMs(h.p99)} | ${fmtMs(h.max)} | ${budgetStr} |`;
-        if (opts.comparison) {
+        const countVal = Number.isFinite(h.count) ? h.count : 0;
+        const baseCols = `| \`${s.scene}\` | ${group} | \`${metric}\` | ${countVal} | ${fmtMs(h.p50)} | ${fmtMs(h.p95)} | ${fmtMs(h.p99)} | ${fmtMs(h.max)} | ${budgetStr} |`;
+        if (safeOpts.comparison) {
           const d = deltaByKey.get(`${s.scene}:${metric}`);
           let deltaStr = '—';
           if (d) {
@@ -356,16 +425,19 @@ export function formatGpuCheckMarkdown(opts: {
         }
       }
     }
-    if (opts.comparison && opts.comparison.regressions.length > 0) {
+    if (safeOpts.comparison && compRegressions.length > 0) {
       lines.push('');
       lines.push(
-        `> Regressions > ${opts.comparison.thresholdPct}% vs \`${opts.comparison.baselineLabel}\` (flagged even when under budget): ${opts.comparison.regressions.map((r) => `\`${r.scene}:${r.metric}\` (${fmtDelta(r.deltaP95Pct)} p95)`).join(', ')}.`,
+        `> Regressions > ${safeOpts.comparison.thresholdPct}% vs \`${safeOpts.comparison.baselineLabel}\` (flagged even when under budget): ${compRegressions
+          .filter(Boolean)
+          .map((r) => `\`${r.scene}:${r.metric}\` (${fmtDelta(r.deltaP95Pct)} p95)`)
+          .join(', ')}.`,
       );
     }
     lines.push('');
   }
 
-  const shots = opts.artifacts.filter((a) => a.kind === 'screenshot');
+  const shots = artifacts.filter((a) => a && a.kind === 'screenshot');
   if (shots.length > 0) {
     lines.push('## Full-resolution screenshots');
     lines.push('');
@@ -378,7 +450,7 @@ export function formatGpuCheckMarkdown(opts: {
     }
   }
 
-  const captures = opts.artifacts.filter((a) => a.kind === 'capture');
+  const captures = artifacts.filter((a) => a && a.kind === 'capture');
   if (captures.length > 0) {
     lines.push('## Captures');
     lines.push('');

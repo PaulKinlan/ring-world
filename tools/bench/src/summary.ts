@@ -31,8 +31,23 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function isFiniteHist(h: HistSummary): boolean {
+function defineOwnProp<T>(obj: Record<string, T>, key: string, value: T): void {
+  Object.defineProperty(obj, key, {
+    value,
+    enumerable: true,
+    configurable: true,
+    writable: true,
+  });
+}
+
+function isFiniteHist(h: unknown): h is HistSummary {
+  if (!isPlainRecord(h)) return false;
   return (
+    typeof h.count === 'number' &&
+    typeof h.p50 === 'number' &&
+    typeof h.p95 === 'number' &&
+    typeof h.p99 === 'number' &&
+    typeof h.max === 'number' &&
     h.count > 0 &&
     Number.isFinite(h.count) &&
     Number.isFinite(h.p50) &&
@@ -69,25 +84,33 @@ export function buildBenchSummary(opts: {
   taskId?: string;
   budgetsMs?: Readonly<Record<string, number>>;
 }): BenchJsonSummary {
+  const safeOpts = opts && typeof opts === 'object' ? opts : ({} as typeof opts);
   const scenes: Record<string, Record<string, CompactMetricSummary>> = {};
-  let anySoftware = isSoftwareAdapter(opts.adapter);
+  let anySoftware = isSoftwareAdapter(safeOpts.adapter);
+  const inputScenes = Array.isArray(safeOpts.scenes) ? safeOpts.scenes : [];
+  const budgetsRecord = isPlainRecord(safeOpts.budgetsMs) ? safeOpts.budgetsMs : undefined;
 
-  for (const s of opts.scenes) {
-    if (s.isSoftwareAdapter) anySoftware = true;
+  for (const s of inputScenes) {
+    if (!s || typeof s !== 'object' || typeof s.scene !== 'string') continue;
+    const sceneSw = s.isSoftwareAdapter || (s.adapter ? isSoftwareAdapter(s.adapter) : false);
+    if (sceneSw) anySoftware = true;
     const metrics: Record<string, CompactMetricSummary> = {};
-    const groups: Array<['thread' | 'pass', Record<string, HistSummary>]> = [
+    const groups: Array<['thread' | 'pass', unknown]> = [
       ['thread', s.threads],
       ['pass', s.passes],
     ];
     for (const [group, map] of groups) {
+      if (!isPlainRecord(map)) continue;
       for (const metric of Object.keys(map).sort()) {
-        if (group === 'pass' && metric.startsWith('gpu.') && s.isSoftwareAdapter) continue;
-        const h = map[metric];
-        if (!h || !isFiniteHist(h)) continue;
-        if (metrics[metric]) continue;
-        const rawBudget = opts.budgetsMs?.[metric];
-        const budget = rawBudget !== undefined && Number.isFinite(rawBudget) ? rawBudget : null;
-        metrics[metric] = {
+        if (group === 'pass' && metric.startsWith('gpu.') && sceneSw) continue;
+        const h = Object.hasOwn(map, metric) ? map[metric] : undefined;
+        if (!isFiniteHist(h)) continue;
+        if (Object.hasOwn(metrics, metric)) continue;
+        const rawBudget =
+          budgetsRecord && Object.hasOwn(budgetsRecord, metric) ? budgetsRecord[metric] : undefined;
+        const budget =
+          typeof rawBudget === 'number' && Number.isFinite(rawBudget) ? rawBudget : null;
+        defineOwnProp(metrics, metric, {
           group,
           count: h.count,
           p50: h.p50,
@@ -95,21 +118,21 @@ export function buildBenchSummary(opts: {
           p99: h.p99,
           max: h.max,
           budget,
-        };
+        });
       }
     }
-    scenes[s.scene] = metrics;
+    defineOwnProp(scenes, s.scene, metrics);
   }
 
   return {
     v: 1,
-    commit: opts.commit,
-    adapter: formatAdapter(opts.adapter),
+    commit: typeof safeOpts.commit === 'string' ? safeOpts.commit : '',
+    adapter: formatAdapter(safeOpts.adapter),
     isSoftwareAdapter: anySoftware,
-    resolution: opts.resolution ?? DEFAULT_BENCH_RESOLUTION,
-    timestamp: opts.timestamp,
-    ...(opts.taskId ? { taskId: opts.taskId } : {}),
-    timestamps: opts.timestamps,
+    resolution: safeOpts.resolution ?? DEFAULT_BENCH_RESOLUTION,
+    timestamp: typeof safeOpts.timestamp === 'string' ? safeOpts.timestamp : '',
+    ...(safeOpts.taskId ? { taskId: safeOpts.taskId } : {}),
+    timestamps: Boolean(safeOpts.timestamps),
     scenes,
   };
 }
@@ -185,8 +208,8 @@ export function normalizeBaselineReport(raw: unknown, sourceLabel: string): Benc
           : isThreadMetricName(metric)
             ? 'thread'
             : 'pass';
-      if (group === 'thread') threads[metric] = hist;
-      else passes[metric] = hist;
+      if (group === 'thread') defineOwnProp(threads, metric, hist);
+      else defineOwnProp(passes, metric, hist);
     }
     scenes.push({
       scene: sceneName,
@@ -220,7 +243,8 @@ export function normalizeBaselineReport(raw: unknown, sourceLabel: string): Benc
 
 /** Compact one-line summary of p95 percentage deltas (regressions first, then largest shift). */
 export function formatDeltaHighlights(compare: CompareResult, multiScene = false): string {
-  const active = compare.deltas.filter((d) => !d.skippedSoftwareGpu);
+  const deltas = Array.isArray(compare?.deltas) ? compare.deltas : [];
+  const active = deltas.filter((d) => d && !d.skippedSoftwareGpu && Number.isFinite(d.deltaP95Pct));
   if (active.length === 0) return '';
   const sorted = [...active].sort(
     (a, b) =>

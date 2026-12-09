@@ -227,4 +227,83 @@ describe('bench compact JSON summary and --compare interop (#286)', () => {
     expect(parsed.summaryJson).toBe('out.json');
     expect(() => parseBenchArgs(['--summary-json'])).toThrow(/--summary-json requires a value/);
   });
+
+  it('guards prototype-key metrics/budgets, __proto__ normalization, nullish opts, and non-finite delta highlights', () => {
+    const protoScene = makeScene({
+      scene: 'proto-scene',
+      threads: {
+        toString: { count: 10, p50: 1.0, p95: 1.5, p99: 2.0, max: 2.5 },
+        constructor: { count: 10, p50: 0.5, p95: 0.8, p99: 1.0, max: 1.2 },
+      },
+      passes: {},
+    });
+    const summary = buildBenchSummary({
+      commit: 'abc',
+      adapter: protoScene.adapter,
+      timestamps: true,
+      timestamp: '2026-12-09T00:00:00.000Z',
+      scenes: [protoScene, null as never],
+      budgetsMs: {},
+    });
+    const protoMetrics = summary.scenes['proto-scene'] ?? {};
+    const toStringKey = 'toString';
+    const constructorKey = 'constructor';
+    expect(Object.hasOwn(protoMetrics, toStringKey)).toBe(true);
+    expect(protoMetrics[toStringKey]?.budget).toBeNull();
+    expect(Object.hasOwn(protoMetrics, constructorKey)).toBe(true);
+    expect(protoMetrics[constructorKey]?.budget).toBeNull();
+
+    // Nullish opts returns a safe empty software summary without throwing.
+    const emptySummary = buildBenchSummary(null as never);
+    expect(emptySummary.isSoftwareAdapter).toBe(true);
+    expect(emptySummary.scenes).toEqual({});
+
+    // normalizeBaselineReport defines __proto__ as an own property without prototype pollution.
+    const rawProto = JSON.parse(
+      '{"commit":"abc","adapter":"Apple M3","scenes":{"s":{"__proto__":{"p50":1,"p95":2,"p99":3,"max":4,"group":"pass"}}}}',
+    );
+    const normalized = normalizeBaselineReport(rawProto, 'proto.json');
+    const passes = normalized.scenes[0]?.passes ?? {};
+    expect(Object.hasOwn(passes, '__proto__')).toBe(true);
+    expect(Object.getPrototypeOf(passes)).toBe(Object.prototype);
+
+    // formatDeltaHighlights guards nullish inputs and skips non-finite deltaP95Pct.
+    expect(formatDeltaHighlights(null as never)).toBe('');
+    expect(
+      formatDeltaHighlights({
+        baselineLabel: 'b',
+        thresholdPct: 10,
+        deltas: [
+          null as never,
+          {
+            scene: 's',
+            group: 'pass',
+            metric: 'bad',
+            baselineP50: 1,
+            currentP50: 1,
+            baselineP95: 1,
+            currentP95: 1,
+            deltaP50Pct: 0,
+            deltaP95Pct: Number.NaN,
+            regressed: false,
+            skippedSoftwareGpu: false,
+          },
+          {
+            scene: 's',
+            group: 'pass',
+            metric: 'ok',
+            baselineP50: 1,
+            currentP50: 2,
+            baselineP95: 1,
+            currentP95: 1.5,
+            deltaP50Pct: 100,
+            deltaP95Pct: 50,
+            regressed: true,
+            skippedSoftwareGpu: false,
+          },
+        ],
+        regressions: [],
+      }),
+    ).toBe('+50.0% ok REGRESSION');
+  });
 });
