@@ -7,13 +7,14 @@ import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { FrameUniformWriter } from '../frame/uniforms.ts';
 import { tierForAdapter } from '../testing/software-adapter.ts';
 import { generateProceduralInscriptions } from './batch.ts';
+import * as localPassModule from './pass.ts';
 import createInscriptionPass, { flag, type InscriptionPass } from './pass.ts';
 import { INSCRIPTIONS_FLAG } from './types.ts';
 
@@ -146,7 +147,7 @@ describe('InscriptionPass (WebGPU, #1347, ?flags=lore-decoder)', () => {
   it('excludes without ?flags=lore-decoder, skips empty batches, projects carved glyph OBBs, and differentiates decoded inlay', async (t) => {
     if (!navigator.gpu) return t.skip();
 
-    const all = discoverPasses();
+    const all = [{ id: 'inscriptions', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((e) => e.id === 'inscriptions')).toBe(false);
     expect(
       enabledPasses(all, new Set([INSCRIPTIONS_FLAG])).some((e) => e.id === 'inscriptions'),

@@ -99,7 +99,7 @@ body:has(.aw-ui.aw-clean) dialog.aw-cg-dialog {
 dialog.aw-cg-dialog {
   box-sizing: border-box;
   overscroll-behavior: contain;
-  width: min(44rem, calc(100vw - 2rem));
+  width: min(44rem, calc(100dvw - 2rem));
   max-height: calc(100dvh - 2.5rem);
   margin: auto;
   padding: 1rem 1.2rem;
@@ -522,13 +522,48 @@ export interface ControlsGuideHandle {
   stop(): void;
 }
 
+const controlsGuideStyleRefs = new WeakMap<Document, number>();
+
+function acquireControlsGuideStyle(doc: Document): boolean {
+  const prev = controlsGuideStyleRefs.get(doc) ?? 0;
+  controlsGuideStyleRefs.set(doc, prev + 1);
+  if (typeof doc.getElementById === 'function' && doc.getElementById(CONTROLS_GUIDE_STYLE_ID)) {
+    return true;
+  }
+  if (doc.head && typeof doc.head.appendChild === 'function') {
+    const nextStyle = doc.createElement('style');
+    nextStyle.id = CONTROLS_GUIDE_STYLE_ID;
+    nextStyle.textContent = CONTROLS_GUIDE_CSS;
+    doc.head.appendChild(nextStyle);
+    return true;
+  }
+  return true;
+}
+
+function releaseControlsGuideStyle(doc: Document | undefined): void {
+  if (!doc) return;
+  const prev = controlsGuideStyleRefs.get(doc) ?? 0;
+  if (prev <= 1) {
+    controlsGuideStyleRefs.delete(doc);
+    try {
+      doc.getElementById?.(CONTROLS_GUIDE_STYLE_ID)?.remove?.();
+    } catch {
+      // Ignore teardown errors on minimal DOM stubs.
+    }
+  } else {
+    controlsGuideStyleRefs.set(doc, prev - 1);
+  }
+}
+
 export function attachControlsGuide(
   app: App,
   opts: AttachControlsGuideOptions = {},
 ): ControlsGuideHandle {
-  const doc = opts.doc ?? (typeof document !== 'undefined' ? document : undefined);
-  const win = opts.win ?? (typeof window !== 'undefined' ? window : undefined);
-  let storage = opts.storage;
+  const safeOpts: AttachControlsGuideOptions =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
+  const doc = safeOpts.doc ?? (typeof document !== 'undefined' ? document : undefined);
+  const win = safeOpts.win ?? (typeof window !== 'undefined' ? window : undefined);
+  let storage = safeOpts.storage;
   if (storage === undefined) {
     try {
       storage = win?.localStorage ?? null;
@@ -541,15 +576,14 @@ export function attachControlsGuide(
   let openState = false;
   let manualModeLock = false;
   let hasLiveA11yEvent = false;
-  let inputMode: ControlsInputMode = opts.initialMode ?? detectInitialInputMode(win);
+  let inputMode: ControlsInputMode = safeOpts.initialMode ?? detectInitialInputMode(win);
   let deviceFilter: ControlsDeviceFilter = 'all';
   let a11y: ControlsA11ySnapshot = readControlsA11ySnapshot(storage);
   let filterQuery = '';
   let returnFocusEl: HTMLElement | null = null;
   let copyResetTimer: ReturnType<Window['setTimeout']> | null = null;
 
-  let styleEl: HTMLStyleElement | null = null;
-  let ownsStyleEl = false;
+  let styleAcquired = false;
   let triggerBtn: HTMLButtonElement | null = null;
   let dialog: HTMLDialogElement | null = null;
   let a11yStatusEl: HTMLParagraphElement | null = null;
@@ -662,20 +696,7 @@ export function attachControlsGuide(
   function buildUi(): void {
     if (!doc || typeof doc.createElement !== 'function') return;
 
-    const existingStyle =
-      typeof doc.getElementById === 'function'
-        ? (doc.getElementById(CONTROLS_GUIDE_STYLE_ID) as HTMLStyleElement | null)
-        : null;
-    if (existingStyle) {
-      styleEl = existingStyle;
-    } else if (doc.head && typeof doc.head.appendChild === 'function') {
-      const nextStyle = doc.createElement('style');
-      nextStyle.id = CONTROLS_GUIDE_STYLE_ID;
-      nextStyle.textContent = CONTROLS_GUIDE_CSS;
-      doc.head.appendChild(nextStyle);
-      styleEl = nextStyle;
-      ownsStyleEl = true;
-    }
+    styleAcquired = acquireControlsGuideStyle(doc);
 
     if (!doc.body || typeof doc.body.appendChild !== 'function') return;
 
@@ -920,7 +941,11 @@ export function attachControlsGuide(
       }
     }
     triggerBtn?.setAttribute('aria-expanded', 'true');
-    obs.event('controls_guide.toggle', { open: true, mode: inputMode });
+    try {
+      obs.event('controls_guide.toggle', { open: true, mode: inputMode });
+    } catch {
+      // Ignore telemetry sink throws.
+    }
   }
 
   function close(): void {
@@ -939,7 +964,11 @@ export function attachControlsGuide(
       }
     }
     if (!stopped) {
-      obs.event('controls_guide.toggle', { open: false, mode: inputMode });
+      try {
+        obs.event('controls_guide.toggle', { open: false, mode: inputMode });
+      } catch {
+        // Ignore telemetry sink throws.
+      }
     }
   }
 
@@ -984,9 +1013,9 @@ export function attachControlsGuide(
   }
 
   async function writeClipboardText(text: string): Promise<boolean> {
-    if (opts.copyText) {
+    if (typeof safeOpts.copyText === 'function') {
       try {
-        await opts.copyText(text);
+        await safeOpts.copyText(text);
         return true;
       } catch {
         return false;
@@ -1036,6 +1065,7 @@ export function attachControlsGuide(
         copyResetTimer = null;
         if (!stopped && copyStatusEl) copyStatusEl.textContent = '';
       }, 2500);
+      (copyResetTimer as unknown as { unref?: () => void }).unref?.();
     }
   }
 
@@ -1183,19 +1213,29 @@ export function attachControlsGuide(
         copyResetTimer = null;
       }
       close();
-      win?.removeEventListener('keydown', onKeyDown, true);
-      win?.removeEventListener('pointerdown', onPointerDown);
-      win?.removeEventListener('gamepadconnected', onGamepadConnected);
-      win?.removeEventListener('storage', onStorage);
-      doc?.removeEventListener(CONTROLS_A11Y_CHANGE_EVENT, onA11yChange);
-      triggerBtn?.remove();
-      dialog?.remove();
-      if (ownsStyleEl && styleEl) {
-        styleEl.remove();
+      for (const cleanup of [
+        () => win?.removeEventListener('keydown', onKeyDown, true),
+        () => win?.removeEventListener('pointerdown', onPointerDown),
+        () => win?.removeEventListener('gamepadconnected', onGamepadConnected),
+        () => win?.removeEventListener('storage', onStorage),
+        () => doc?.removeEventListener(CONTROLS_A11Y_CHANGE_EVENT, onA11yChange),
+        () => triggerBtn?.remove(),
+        () => dialog?.remove(),
+        () => {
+          if (styleAcquired) {
+            styleAcquired = false;
+            releaseControlsGuideStyle(doc);
+          }
+        },
+      ]) {
+        try {
+          cleanup();
+        } catch {
+          // Ensure full teardown even if a listener or DOM stub throws.
+        }
       }
       triggerBtn = null;
       dialog = null;
-      styleEl = null;
       a11yStatusEl = null;
       searchInputEl = null;
       searchCountEl = null;

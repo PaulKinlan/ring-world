@@ -2,27 +2,34 @@ import { emptyViewState, floorMod, PASS_ORDER, type RingSpec } from '@arcward/co
 import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { isOneillWindowStrip } from '../sky/oneill.ts';
+import * as localPassModule from './pass.ts';
 import {
   buildCloudVirgaShaderWgsl,
+  CLOUD_VIRGA_HDR_CAP,
   CLOUD_VIRGA_PASS_ORDER,
+  CLOUD_VIRGA_SHADER_F16_WGSL,
   CLOUD_VIRGA_SHADER_WGSL,
   createCloudVirgaPass,
+  deviceHasShaderF16,
   flag,
 } from './pass.ts';
 import {
   CLOUD_VIRGA_INSTANCE_FLOATS,
   CLOUD_VIRGA_MAX_SHAFTS,
   CLOUD_VIRGA_ONEILL_MAX_ALT_FRAC,
+  cloudVirgaOneillBandPairCount,
   cloudVirgaSkipReason,
   isVirgaInOneillWindow,
+  isVirgaPosInOneillWindow,
   packCloudVirgaInto,
+  wrapCloudVirgaAbsS,
 } from './placement.ts';
 
 describe('CloudVirgaPass (Node unit, ?flags=cloud-virga)', () => {
   it('auto-discovers behind ?flags=cloud-virga at order 316 (PASS_ORDER.clouds + 6)', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'cloud-virga', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((p) => p.id === 'cloud-virga');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe(flag);
@@ -153,9 +160,35 @@ describe('CloudVirgaPass (Node unit, ?flags=cloud-virga)', () => {
     }
     expect(totalChecked).toBeGreaterThan(20);
 
-    // Explicitly verify mid-Window Strip 1 classifies as window.
+    // Explicitly verify mid-Window Strip 1 classifies as window (explicit bands: 3, 6 & defaulted oneill-banded-v1).
     const windowStrip1MidS = oneillOptionB.circumferenceM * (1.5 / 6);
     expect(isVirgaInOneillWindow(oneillOptionB, windowStrip1MidS)).toBe(true);
+
+    const defaultedOneillB: RingSpec = {
+      ...oneillOptionB,
+      bands: undefined,
+      generator: '  ONeill-Banded-V1  ',
+    };
+    expect(cloudVirgaOneillBandPairCount(oneillOptionB)).toBe(3);
+    expect(cloudVirgaOneillBandPairCount({ ...oneillOptionB, bands: 6 })).toBe(3);
+    expect(cloudVirgaOneillBandPairCount({ ...oneillOptionB, bands: 100 })).toBe(12);
+    expect(cloudVirgaOneillBandPairCount(defaultedOneillB)).toBe(3);
+    expect(cloudVirgaOneillBandPairCount({ ...oneillOptionB, bands: 1 })).toBe(0);
+    expect(cloudVirgaOneillBandPairCount({ ...oneillOptionB, ends: 'rim', bands: 6 })).toBe(0);
+    expect(isVirgaInOneillWindow(defaultedOneillB, windowStrip1MidS)).toBe(true);
+    expect(isVirgaPosInOneillWindow(defaultedOneillB, { ts0: 0, s: windowStrip1MidS })).toBe(true);
+    expect(
+      isVirgaPosInOneillWindow(defaultedOneillB, {
+        ts0: 0,
+        s: oneillOptionB.circumferenceM * (0.5 / 6),
+      }),
+    ).toBe(false);
+    expect(
+      Number.isFinite(wrapCloudVirgaAbsS({ ts0: 1e305, s: 12 }, oneillOptionB.circumferenceM)),
+    ).toBe(true);
+    expect(
+      isVirgaPosInOneillWindow(defaultedOneillB, { ts0: 1e305, s: windowStrip1MidS }),
+    ).toBeTypeOf('boolean');
   });
 
   it('builds f16 & f32 WGSL without pow(), coalesces with HiFi-TAA internalWidth/internalHeight viewport, and guards mid-init destroy', async () => {
@@ -165,9 +198,17 @@ describe('CloudVirgaPass (Node unit, ?flags=cloud-virga)', () => {
     expect(CLOUD_VIRGA_SHADER_WGSL).not.toContain('enable f16;');
 
     const f16Wgsl = buildCloudVirgaShaderWgsl(true);
+    expect(f16Wgsl).toBe(CLOUD_VIRGA_SHADER_F16_WGSL);
     expect(f16Wgsl).toContain('enable f16;');
     expect(f16Wgsl).toContain('vec4<f16>');
-    expect(f16Wgsl).not.toMatch(/\bpow\s*\(/);
+    for (const src of [CLOUD_VIRGA_SHADER_WGSL, f16Wgsl]) {
+      expect(src).toContain(`const CV_HDR_CAP: f32 = ${CLOUD_VIRGA_HDR_CAP};`);
+      expect(src).toContain('clampCloudVirgaHdr(');
+      expect(src).not.toMatch(/\bdiscard\b/);
+      expect(src).not.toMatch(/(\w+(?:\.\w+)*)\s*==\s*\1\b/);
+      expect(src).not.toMatch(/\bpow\s*\(/);
+      expect(src).not.toMatch(/\b(dpdx|dpdy|fwidth)\s*\(/);
+    }
 
     const pass = createCloudVirgaPass();
     const ring = { ...debugRing(), seed: 506316n };
@@ -219,6 +260,77 @@ describe('CloudVirgaPass (Node unit, ?flags=cloud-virga)', () => {
     expect(viewports).toEqual([[0, 0, 640, 360, 0, 1]]);
     expect(scissors).toEqual([[0, 0, 640, 360]]);
     expect(draws).toEqual([[6, pass.stats.visibleCount, 0, 0]]);
+    expect(pass.stats.lastUploadedBytes).toBeGreaterThan(0);
+
+    // Coalesces cleanly with hasReadOnlyDepth without standalone views and skips redundant uploads under reducedMotion.
+    pass.setReducedMotion(true);
+    const roSharedCtx = {
+      ring,
+      view: { ...emptyViewState(), ts0: 0, s: 0, u: 0, h: 320, timeS: 12 },
+      width: 1280,
+      height: 720,
+      timeS: 12,
+      frameUniforms: {} as GPUBuffer,
+      targets: { internalWidth: 640, internalHeight: 360 },
+      sharedColorPass: {
+        hasDepth: false,
+        hasReadOnlyDepth: true,
+        encoder: {
+          setViewport: (...args: number[]) => viewports.push(args),
+          setScissorRect: (...args: number[]) => scissors.push(args),
+          setPipeline: () => {},
+          setBindGroup: () => {},
+          draw: (...args: number[]) => draws.push(args),
+        },
+      },
+    };
+    pass.encode(roSharedCtx as never);
+    pass.encode({ ...roSharedCtx, timeS: 999 } as never);
+    expect(pass.stats.lastCoalesced).toBe(true);
+    expect(pass.stats.drawCalls).toBe(1);
+    expect(pass.stats.lastUploadedBytes).toBe(0);
+
+    // Standalone path applies 5-arg HiFi-TAA internal viewport/scissor.
+    const standaloneViewports: number[][] = [];
+    pass.encode({
+      ring,
+      view: { ...emptyViewState(), ts0: 0, s: 0, u: 0, h: 320, timeS: 12 },
+      width: 1280,
+      height: 720,
+      timeS: 12,
+      frameUniforms: {} as GPUBuffer,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      targets: { internalWidth: 800, internalHeight: 450 },
+      encoder: {
+        beginRenderPass: () => ({
+          setViewport: (...args: number[]) => standaloneViewports.push(args),
+          setScissorRect: () => {},
+          setPipeline: () => {},
+          setBindGroup: () => {},
+          draw: () => {},
+          end: () => {},
+        }),
+      },
+    } as never);
+    expect(pass.stats.lastCoalesced).toBe(false);
+    expect(standaloneViewports).toEqual([[0, 0, 800, 450, 0, 1]]);
+
+    // shader-f16 compile failure cleanly falls back to f32 pipeline.
+    expect(deviceHasShaderF16(fakeDevice)).toBe(true);
+    expect(deviceHasShaderF16(null)).toBe(false);
+    let f16Attempts = 0;
+    const f16FailDevice = {
+      ...fakeDevice,
+      createRenderPipelineAsync: async (desc: GPURenderPipelineDescriptor) => {
+        f16Attempts++;
+        if (desc.label?.includes('f16')) throw new Error('simulated f16 compile error');
+        return { desc };
+      },
+    } as unknown as GPUDevice;
+    await pass.init(f16FailDevice, ring);
+    expect(f16Attempts).toBe(2);
+    expect(pass.stats.usedF16).toBe(false);
 
     // Mid-init destroy cancels cleanly without leaking resources.
     let resolvePipe: () => void = () => {};

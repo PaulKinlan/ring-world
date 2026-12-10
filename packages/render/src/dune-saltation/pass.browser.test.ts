@@ -2,10 +2,11 @@ import { PASS_ORDER, type RenderPass, type RingSpec, TILE_BASE_M } from '@arcwar
 import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
+import * as localPassModule from './pass.ts';
 import createDuneSaltationPass, { type DuneSaltationPass, flag } from './pass.ts';
 import { DUNE_SALTATION_PASS_ORDER, type DuneHeightSampler } from './placement.ts';
 
@@ -107,7 +108,7 @@ describe('DuneSaltationPass (WebGPU browser, ?flags=dune-saltation)', () => {
   });
 
   it('renders backlit golden-ochre streamers, drifts vs 0-px reducedMotion freeze, and skips non-arid/night/high-altitude/vacuum/wrecked', async () => {
-    const all = discoverPasses();
+    const all = [{ id: 'dune-saltation', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((p) => p.id === 'dune-saltation')).toBe(false);
     expect(enabledPasses(all, new Set([flag])).some((p) => p.id === 'dune-saltation')).toBe(true);
     expect(DUNE_SALTATION_PASS_ORDER).toBe(PASS_ORDER.clouds + 60);
@@ -370,6 +371,11 @@ describe('DuneSaltationPass (WebGPU browser, ?flags=dune-saltation)', () => {
       expect(pass.lastStreamerCount).toBeGreaterThan(0);
       expect(pass.lastCacheHit).toBe(true);
       expect(pass.lastProbes).toBe(0);
+      // Steady-state frame with identical view + reducedMotion uploads exact 0 bytes.
+      pass.setReducedMotion(true);
+      r1080.frame();
+      r1080.frame();
+      expect(pass.lastUploadedBytes).toBe(0);
       expect(budget.normalisedMs).toBeLessThan(capMs);
     } finally {
       const err = await device?.popErrorScope();

@@ -242,12 +242,15 @@ export function hasCuratedSoaringBiomeGenerator(slug: unknown): boolean {
 export function resolveSoaringBiomeThermalContext(
   spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
 ): SoaringBiomeThermalContext {
-  const explicit = typeof spec?.generator === 'string' ? spec.generator.trim() : '';
+  const safeSpec = spec && typeof spec === 'object' && !Array.isArray(spec) ? spec : undefined;
+  const explicit = typeof safeSpec?.generator === 'string' ? safeSpec.generator.trim() : '';
   const raw =
     explicit.length > 0
       ? explicit.toLowerCase()
-      : spec?.ends === 'caps'
-        ? typeof spec.bands === 'number' && Number.isFinite(spec.bands) && spec.bands >= 2
+      : safeSpec?.ends === 'caps'
+        ? typeof safeSpec.bands === 'number' &&
+          Number.isFinite(safeSpec.bands) &&
+          safeSpec.bands >= 2
           ? 'oneill-banded-v1'
           : 'oneill-habitat-v1'
         : 'ring-v1';

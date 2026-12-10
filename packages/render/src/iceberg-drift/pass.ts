@@ -5,9 +5,9 @@
 // `depthWriteEnabled: false`, reversed-Z `depthCompare: 'greater-equal'`, `shader-f16` + `f32` fallback,
 // warm-frame 0-probe per-cell cache, zero per-frame allocations, and strict 0-draw fast-skips.
 import {
-  absS,
   FRAME_UNIFORMS_WGSL,
   type FrameContext,
+  floorMod,
   type RenderPass,
   type RenderPassFactory,
   type RingSpec,
@@ -36,6 +36,7 @@ import {
   type PackIcebergDriftOptions,
   type PackIcebergDriftResult,
   packIcebergDriftInto,
+  wrapIcebergDriftAbsS,
 } from './placement.ts';
 
 /** Feature flag gating floating tabular icebergs & sea-ice floes (`?flags=iceberg-drift`). */
@@ -63,6 +64,8 @@ export function buildIcebergDriftShaderWgsl(useF16 = false): string {
 
 /** Full composed WGSL source (`f32` fallback exported for unit/static checks). */
 export const ICEBERG_DRIFT_SHADER_WGSL = buildIcebergDriftShaderWgsl(false);
+/** Full composed `shader-f16` WGSL source exported for unit/static checks. */
+export const ICEBERG_DRIFT_SHADER_F16_WGSL = buildIcebergDriftShaderWgsl(true);
 
 function safeDestroy(resource: { destroy(): void } | null | undefined): void {
   try {
@@ -116,7 +119,15 @@ export class IcebergDriftPass implements RenderPass {
   readonly #packResult: PackIcebergDriftResult = { count: 0, cacheHit: false, probes: 0 };
   readonly #lightSample = createLightSample();
   readonly #uniforms = new Float32Array(ICEBERG_DRIFT_UNIFORM_FLOATS);
+  readonly #uniformWords = new Uint32Array(this.#uniforms.buffer);
+  readonly #lastUploadedUniformWords = new Uint32Array(ICEBERG_DRIFT_UNIFORM_FLOATS);
+  #hasUploadedUniforms = false;
   readonly #storage = new Float32Array(ICEBERG_DRIFT_MAX_COUNT * ICEBERG_DRIFT_INSTANCE_FLOATS);
+  readonly #storageWords = new Uint32Array(this.#storage.buffer);
+  readonly #lastUploadedStorageWords = new Uint32Array(
+    ICEBERG_DRIFT_MAX_COUNT * ICEBERG_DRIFT_INSTANCE_FLOATS,
+  );
+  #lastUploadedInstanceCount = -1;
   readonly #stats: IcebergDriftPassStats = {
     visibleCount: 0,
     drawCalls: 0,
@@ -125,6 +136,7 @@ export class IcebergDriftPass implements RenderPass {
     usedF16: false,
     cacheHit: false,
     probesThisFrame: 0,
+    lastUploadedBytes: 0,
   };
 
   readonly #colorAttachment: GPURenderPassColorAttachment = {
@@ -210,11 +222,13 @@ export class IcebergDriftPass implements RenderPass {
     this.#cache.invalidate();
     this.#destroyResources();
     this.#device = device;
+    this.#hasUploadedUniforms = false;
+    this.#lastUploadedInstanceCount = -1;
 
     let uniformBuffer: GPUBuffer | null = null;
     let storageBuffer: GPUBuffer | null = null;
     try {
-      const useF16 = device.features?.has('shader-f16') === true;
+      const wantsF16 = device.features?.has('shader-f16') === true;
       const layout = device.createBindGroupLayout({
         label: 'iceberg-drift.bgl',
         entries: [
@@ -239,42 +253,66 @@ export class IcebergDriftPass implements RenderPass {
         label: 'iceberg-drift.layout',
         bindGroupLayouts: [layout],
       });
-      const module = device.createShaderModule({
-        label: 'iceberg-drift.shader',
-        code: buildIcebergDriftShaderWgsl(useF16),
-      });
-      const pipeline = await device.createRenderPipelineAsync({
-        label: 'iceberg-drift.pipeline',
-        layout: pipelineLayout,
-        vertex: { module, entryPoint: 'vs' },
-        fragment: {
-          module,
-          entryPoint: 'fs',
-          targets: [
-            {
-              format: SCENE_COLOR_FORMAT,
-              blend: {
-                color: {
-                  operation: 'add',
-                  srcFactor: 'one',
-                  dstFactor: 'one-minus-src-alpha',
-                },
-                alpha: {
-                  operation: 'add',
-                  srcFactor: 'zero',
-                  dstFactor: 'one',
+      const compilePipeline = async (f16: boolean): Promise<GPURenderPipeline> => {
+        const module = device.createShaderModule({
+          label: 'iceberg-drift.shader',
+          code: buildIcebergDriftShaderWgsl(f16),
+        });
+        const desc: GPURenderPipelineDescriptor = {
+          label: 'iceberg-drift.pipeline',
+          layout: pipelineLayout,
+          vertex: { module, entryPoint: 'vs' },
+          fragment: {
+            module,
+            entryPoint: 'fs',
+            targets: [
+              {
+                format: SCENE_COLOR_FORMAT,
+                blend: {
+                  color: {
+                    operation: 'add',
+                    srcFactor: 'one',
+                    dstFactor: 'one-minus-src-alpha',
+                  },
+                  alpha: {
+                    operation: 'add',
+                    srcFactor: 'zero',
+                    dstFactor: 'one',
+                  },
                 },
               },
-            },
-          ],
-        },
-        primitive: { topology: 'triangle-list', cullMode: 'none' },
-        depthStencil: {
-          format: SCENE_DEPTH_FORMAT,
-          depthWriteEnabled: false,
-          depthCompare: 'greater-equal',
-        },
-      });
+            ],
+          },
+          primitive: { topology: 'triangle-list', cullMode: 'none' },
+          depthStencil: {
+            format: SCENE_DEPTH_FORMAT,
+            depthWriteEnabled: false,
+            depthCompare: 'greater-equal',
+          },
+        };
+        if (typeof device.createRenderPipelineAsync === 'function') {
+          try {
+            return await device.createRenderPipelineAsync(desc);
+          } catch (asyncErr) {
+            if (typeof device.createRenderPipeline === 'function') {
+              return device.createRenderPipeline(desc);
+            }
+            throw asyncErr;
+          }
+        }
+        return device.createRenderPipeline(desc);
+      };
+
+      let usedF16 = wantsF16;
+      let pipeline: GPURenderPipeline;
+      try {
+        pipeline = await compilePipeline(wantsF16);
+      } catch (err) {
+        if (!wantsF16 || token !== this.#initToken) throw err;
+        usedF16 = false;
+        pipeline = await compilePipeline(false);
+      }
+      if (token !== this.#initToken) return;
 
       uniformBuffer = device.createBuffer({
         label: 'iceberg-drift.uniforms',
@@ -297,17 +335,27 @@ export class IcebergDriftPass implements RenderPass {
       this.#pipeline = pipeline;
       this.#uniformBuffer = uniformBuffer;
       this.#storageBuffer = storageBuffer;
-      this.#usedF16 = useF16;
-      this.#stats.usedF16 = useF16;
+      this.#usedF16 = usedF16;
+      this.#stats.usedF16 = usedF16;
       this.#stats.lastSkipReason = 'ok';
+      this.#stats.lastUploadedBytes = 0;
     } catch (err) {
       safeDestroy(uniformBuffer);
       safeDestroy(storageBuffer);
+      if (token === this.#initToken) {
+        this.#destroyResources();
+        this.#device = null;
+        this.#usedF16 = false;
+        this.#stats.usedF16 = false;
+        this.#stats.lastSkipReason = 'uninitialized';
+        this.#stats.lastUploadedBytes = 0;
+      }
       throw err;
     }
   }
 
   setRing(ring: RingSpec): void {
+    if (!ring || typeof ring !== 'object') return;
     if (this.#ring !== ring) {
       this.#ring = ring;
       this.#cache.invalidate();
@@ -316,6 +364,14 @@ export class IcebergDriftPass implements RenderPass {
 
   encode(baseCtx: FrameContext): void {
     const ctx = baseCtx as HifiFrameContext;
+    const shared = ctx?.sharedColorPass;
+    const canCoalesce = Boolean(shared?.encoder && (shared.hasDepth || shared.hasReadOnlyDepth));
+    const hasStandalone = Boolean(
+      ctx?.colorView &&
+        ctx.depthView &&
+        ctx.encoder &&
+        typeof ctx.encoder.beginRenderPass === 'function',
+    );
     const device = this.#device;
     const pipeline = this.#pipeline;
     const uniformBuf = this.#uniformBuffer;
@@ -327,7 +383,8 @@ export class IcebergDriftPass implements RenderPass {
       !storageBuf ||
       !this.#layout ||
       !ctx?.view ||
-      !ctx.frameUniforms
+      !ctx.frameUniforms ||
+      (!canCoalesce && !hasStandalone)
     ) {
       this.#recordSkip('uninitialized');
       return;
@@ -391,15 +448,23 @@ export class IcebergDriftPass implements RenderPass {
       skyLight = this.#skyLightOverride;
     } else {
       const safeViewTime = Number.isFinite(ctx.view.timeS) ? ctx.view.timeS : 0;
-      lightAtInto(ring, absS(ctx.view), ctx.view.u, safeViewTime, this.#lightSample);
+      const safeAbsS = wrapIcebergDriftAbsS(ctx.view, ring.circumferenceM);
+      const safeU = Number.isFinite(ctx.view.u) ? ctx.view.u : 0;
+      lightAtInto(ring, safeAbsS, safeU, safeViewTime, this.#lightSample);
       if (this.#sunDirOverride !== null) {
         sunX = this.#sunDirOverride[0];
         sunY = this.#sunDirOverride[1];
         sunZ = this.#sunDirOverride[2];
       } else {
-        const sx = this.#lightSample.sunDirLocal[0] ?? 0.6;
-        const sy = this.#lightSample.sunDirLocal[1] ?? 0.25;
-        const sz = this.#lightSample.sunDirLocal[2] ?? 0.76;
+        const sx = Number.isFinite(this.#lightSample.sunDirLocal?.[0])
+          ? (this.#lightSample.sunDirLocal[0] ?? 0.6)
+          : 0.6;
+        const sy = Number.isFinite(this.#lightSample.sunDirLocal?.[1])
+          ? (this.#lightSample.sunDirLocal[1] ?? 0.25)
+          : 0.25;
+        const sz = Number.isFinite(this.#lightSample.sunDirLocal?.[2])
+          ? (this.#lightSample.sunDirLocal[2] ?? 0.76)
+          : 0.76;
         const len = Math.hypot(sx, sy, sz);
         if (len > 1e-5) {
           sunX = sx / len;
@@ -407,14 +472,12 @@ export class IcebergDriftPass implements RenderPass {
           sunZ = sz / len;
         }
       }
-      sunVis =
-        this.#sunVisOverride !== null
-          ? this.#sunVisOverride
-          : clamp(this.#lightSample.sunVisible, 0, 1);
-      skyLight =
-        this.#skyLightOverride !== null
-          ? this.#skyLightOverride
-          : clamp(this.#lightSample.skyLight, 0, 1);
+      const rawSunVis =
+        this.#sunVisOverride !== null ? this.#sunVisOverride : this.#lightSample.sunVisible;
+      sunVis = Number.isFinite(rawSunVis) ? clamp(rawSunVis, 0, 1) : 0;
+      const rawSkyLight =
+        this.#skyLightOverride !== null ? this.#skyLightOverride : this.#lightSample.skyLight;
+      skyLight = Number.isFinite(rawSkyLight) ? clamp(rawSkyLight, 0, 1) : 0.65;
     }
 
     const starRgb = ring.star?.colorRGB;
@@ -423,16 +486,18 @@ export class IcebergDriftPass implements RenderPass {
     const starB = Number.isFinite(starRgb?.[2]) ? clamp(starRgb?.[2] ?? 1, 0.6, 1.4) : 1;
 
     const rawTimeS = Number.isFinite(ctx.timeS) ? ctx.timeS : 0;
-    const animTimeS = this.#reducedMotion ? 0 : rawTimeS;
+    const wrappedTimeS = this.#reducedMotion ? 0 : floorMod(rawTimeS, 3600);
+    const animTimeS = wrappedTimeS === 0 ? 0 : wrappedTimeS;
+    const motionScale = this.#reducedMotion ? 0 : 1;
     const sunGain = clamp(sunVis * clamp(0.15 + 0.85 * Math.max(sunZ, 0), 0, 1), 0, 1);
     const ambGain = clamp(0.22 + 0.78 * skyLight, 0.18, 1);
 
     const u = this.#uniforms;
-    // params: animTimeS, sunIntensity, ambientIntensity, reserved
+    // params: animTimeS, sunIntensity, ambientIntensity, motionScale
     u[0] = animTimeS;
     u[1] = sunGain;
     u[2] = ambGain;
-    u[3] = 0;
+    u[3] = motionScale;
     // sunDir: (sx, sy, sz, 0)
     u[4] = sunX;
     u[5] = sunY;
@@ -454,14 +519,48 @@ export class IcebergDriftPass implements RenderPass {
     u[18] = 0.78;
     u[19] = 0;
 
-    device.queue.writeBuffer(uniformBuf, 0, u);
-    device.queue.writeBuffer(
-      storageBuf,
-      0,
-      this.#storage.buffer,
-      this.#storage.byteOffset,
-      visible * ICEBERG_DRIFT_INSTANCE_BYTES,
-    );
+    let uploadedBytes = 0;
+    let uniformChanged = !this.#hasUploadedUniforms;
+    if (!uniformChanged) {
+      for (let i = 0; i < ICEBERG_DRIFT_UNIFORM_FLOATS; i++) {
+        if (this.#uniformWords[i] !== this.#lastUploadedUniformWords[i]) {
+          uniformChanged = true;
+          break;
+        }
+      }
+    }
+    if (uniformChanged) {
+      device.queue.writeBuffer(uniformBuf, 0, u);
+      this.#lastUploadedUniformWords.set(this.#uniformWords);
+      this.#hasUploadedUniforms = true;
+      uploadedBytes += ICEBERG_DRIFT_UNIFORM_BYTES;
+    }
+
+    const activeWords = visible * ICEBERG_DRIFT_INSTANCE_FLOATS;
+    let storageChanged = this.#lastUploadedInstanceCount !== visible;
+    if (!storageChanged) {
+      for (let i = 0; i < activeWords; i++) {
+        if (this.#storageWords[i] !== this.#lastUploadedStorageWords[i]) {
+          storageChanged = true;
+          break;
+        }
+      }
+    }
+    if (storageChanged) {
+      const byteLen = visible * ICEBERG_DRIFT_INSTANCE_BYTES;
+      device.queue.writeBuffer(
+        storageBuf,
+        0,
+        this.#storage.buffer,
+        this.#storage.byteOffset,
+        byteLen,
+      );
+      for (let i = 0; i < activeWords; i++) {
+        this.#lastUploadedStorageWords[i] = this.#storageWords[i] ?? 0;
+      }
+      this.#lastUploadedInstanceCount = visible;
+      uploadedBytes += byteLen;
+    }
 
     if (!this.#bindGroup || this.#boundFrameUniforms !== ctx.frameUniforms) {
       this.#bindGroup = device.createBindGroup({
@@ -476,9 +575,8 @@ export class IcebergDriftPass implements RenderPass {
       this.#boundFrameUniforms = ctx.frameUniforms;
     }
 
-    const shared = ctx.sharedColorPass;
     let coalesced = false;
-    if (shared?.hasDepth) {
+    if (canCoalesce && shared) {
       applySharedColorViewport(
         shared.encoder,
         ctx.targets?.internalWidth,
@@ -491,15 +589,6 @@ export class IcebergDriftPass implements RenderPass {
       shared.encoder.draw(ICEBERG_DRIFT_VERTS_PER_INSTANCE, visible, 0, 0);
       coalesced = true;
     } else {
-      if (
-        !ctx.colorView ||
-        !ctx.depthView ||
-        !ctx.encoder ||
-        typeof ctx.encoder.beginRenderPass !== 'function'
-      ) {
-        this.#recordSkip('uninitialized');
-        return;
-      }
       let pass: GPURenderPassEncoder | null = null;
       try {
         this.#colorAttachment.view = ctx.colorView;
@@ -532,6 +621,7 @@ export class IcebergDriftPass implements RenderPass {
     this.#stats.usedF16 = this.#usedF16;
     this.#stats.cacheHit = this.#packResult.cacheHit;
     this.#stats.probesThisFrame = this.#packResult.probes;
+    this.#stats.lastUploadedBytes = uploadedBytes;
   }
 
   destroy(): void {
@@ -541,6 +631,8 @@ export class IcebergDriftPass implements RenderPass {
     this.#device = null;
     this.#ring = null;
     this.#usedF16 = false;
+    this.#hasUploadedUniforms = false;
+    this.#lastUploadedInstanceCount = -1;
     this.#stats.visibleCount = 0;
     this.#stats.drawCalls = 0;
     this.#stats.lastCoalesced = false;
@@ -548,6 +640,7 @@ export class IcebergDriftPass implements RenderPass {
     this.#stats.usedF16 = false;
     this.#stats.cacheHit = false;
     this.#stats.probesThisFrame = 0;
+    this.#stats.lastUploadedBytes = 0;
   }
 
   #recordSkip(reason: IcebergDriftSkipReason): void {
@@ -557,6 +650,7 @@ export class IcebergDriftPass implements RenderPass {
     this.#stats.lastSkipReason = reason;
     this.#stats.cacheHit = false;
     this.#stats.probesThisFrame = 0;
+    this.#stats.lastUploadedBytes = 0;
   }
 
   #destroyResources(): void {

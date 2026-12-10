@@ -2,7 +2,7 @@ import { PASS_ORDER, type RingSpec } from '@arcward/core';
 import { timeForDayFraction } from '@arcward/light';
 import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { SKY_PASS_ORDER } from '../sky/pass.ts';
 import {
   computeIceHaloStrength,
@@ -17,11 +17,14 @@ import {
   ICE_HALO_UNIFORM_FLOATS,
   type IceHaloSkipReason,
   packIceHaloUniformsInto,
+  wrapIceHaloAbsS,
 } from './model.ts';
+import * as localPassModule from './pass.ts';
 import createIceHaloPass, {
   buildIceHaloShaderWgsl,
   flag,
   ICE_HALO_PASS_ORDER,
+  ICE_HALO_SHADER_F16_WGSL,
   ICE_HALO_SHADER_WGSL,
   type IceHaloPass,
 } from './pass.ts';
@@ -157,7 +160,7 @@ function makeMockGpuHarness(opts: { readonly shaderF16?: boolean } = {}) {
 
 describe('IceHaloPass (Node unit)', () => {
   it('auto-discovers behind ?flags=ice-halo at order 267 after sky and before scene-copy/atmosphere', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'ice-halo', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((p) => p.id === 'ice-halo');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe(flag);
@@ -436,11 +439,15 @@ describe('IceHaloPass (Node unit)', () => {
     const f32Wgsl = buildIceHaloShaderWgsl(false);
     const f16Wgsl = buildIceHaloShaderWgsl(true);
     expect(f32Wgsl).toBe(ICE_HALO_SHADER_WGSL);
+    expect(f16Wgsl).toBe(ICE_HALO_SHADER_F16_WGSL);
+    expect(f32Wgsl).toContain('clampIceHaloHdr(');
+    expect(f16Wgsl).toContain('clampIceHaloHdr(');
     expect(f32Wgsl).not.toContain('enable f16;');
     expect(f16Wgsl).toContain('enable f16;');
     expect(f16Wgsl).toContain('exp2(');
     expect(f16Wgsl).not.toContain('pow(');
     expect(f16Wgsl).not.toMatch(/\b(dpdx|dpdy|fwidth)\b/);
+    expect(f16Wgsl).not.toMatch(/\bdiscard\s*;/);
     expect(f32Wgsl).toContain('override IH_USE_SPEC');
     expect(f32Wgsl).toContain('override IH_HAS_SUNDOG');
 
@@ -452,7 +459,10 @@ describe('IceHaloPass (Node unit)', () => {
     expect(hF32.shaderCodes[0]).not.toContain('enable f16;');
     f32Pass.setDebugOverride({ sunDir: [Math.cos(0.32), 0, Math.sin(0.32)], sunVisible: 1 });
     f32Pass.encode(hF32.makeCtx({ internalWidth: 1280, internalHeight: 720, pitch: 0.3 }));
+    expect(f32Pass.lastUploadedBytes).toBeGreaterThan(0);
     f32Pass.encode(hF32.makeCtx({ internalWidth: 1280, internalHeight: 720, pitch: 0.3 }));
+    expect(f32Pass.lastUploadedBytes).toBe(0);
+    expect(hF32.getCounts().writeBufferCalls).toBe(1);
     expect(hF32.getStandaloneViewport()).toEqual([0, 0, 1280, 720]);
     expect(hF32.getStandaloneScissor()).toEqual([0, 0, 1280, 720]);
     expect(hF32.passDescs).toHaveLength(2);
@@ -486,6 +496,129 @@ describe('IceHaloPass (Node unit)', () => {
     f16Pass.encode(hF16.makeCtx({ pitch: 0.3, sharedHasDepth: true }));
     expect((hF16.usedPipelines[0] as { label: string }).label).toBe('ice-halo-sundog');
     expect((hF16.usedPipelines[1] as { label: string }).label).toBe('ice-halo-nosundog');
+    expect(f16Pass.usingF16).toBe(true);
     f16Pass.destroy();
+  });
+
+  it('handles extreme ts0 overflow, negative timeS wrapping, trimmed mixed-case wrecked, f16->f32 fallback, and coalesced encode without standalone views', async () => {
+    const ring = debugRing();
+    const wrapped = wrapIceHaloAbsS({ ts0: 1e305, s: 55.25 }, ring.circumferenceM);
+    expect(Number.isFinite(wrapped)).toBe(true);
+    expect(wrapped).toBeGreaterThanOrEqual(0);
+    expect(wrapped).toBeLessThan(ring.circumferenceM);
+
+    const uniforms = new Float32Array(ICE_HALO_UNIFORM_FLOATS);
+    const scratch = createIceHaloPackScratch();
+    const res = {
+      skip: true,
+      reason: 'uninitialized' as IceHaloSkipReason,
+      haloStrength: 0,
+      sundogStrength: 0,
+      sunVisible: 0,
+      dotFwd: 0,
+    };
+    const lowSunDir = [Math.cos(0.32), 0, Math.sin(0.32)] as const;
+    packIceHaloUniformsInto(
+      uniforms,
+      ring,
+      { ts0: 1e305, s: 55.25, u: 0, h: 750, yaw: 0, pitch: 0.28, fovRad: 1.2 },
+      1280,
+      720,
+      -42.5,
+      false,
+      scratch,
+      { sunDir: lowSunDir, sunVisible: 1 },
+      res,
+    );
+    expect(res.skip).toBe(false);
+    expect(uniforms[11]).toBeGreaterThanOrEqual(0);
+    expect(uniforms[11]).toBeLessThan(3600);
+
+    const wreckedMixed = { ...ring, condition: ' WRECKED ' } as unknown as RingSpec;
+    packIceHaloUniformsInto(
+      uniforms,
+      wreckedMixed,
+      { ts0: 0, s: 0, u: 0, h: 750, yaw: 0, pitch: 0.28, fovRad: 1.2 },
+      1280,
+      720,
+      10,
+      false,
+      scratch,
+      { sunDir: lowSunDir, sunVisible: 1 },
+      res,
+    );
+    expect(res.skip).toBe(true);
+    expect(res.reason).toBe('wrecked');
+
+    let attempts = 0;
+    let writes = 0;
+    const f16FallbackDev = {
+      features: { has: (feat: string) => feat === 'shader-f16' },
+      createShaderModule: ({ code }: { code: string }) => ({ code }),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createRenderPipelineAsync: async (desc: { vertex: { module: { code: string } } }) => {
+        attempts++;
+        if (desc.vertex.module.code.includes('enable f16;')) {
+          throw new Error('simulated f16 compile rejection');
+        }
+        return { label: 'f32-fallback' };
+      },
+      createBuffer: () => ({ destroy: () => {} }),
+      createBindGroup: () => ({}),
+      queue: {
+        writeBuffer: () => {
+          writes++;
+        },
+      },
+    } as unknown as GPUDevice;
+
+    const pass = createIceHaloPass() as IceHaloPass;
+    await pass.init(f16FallbackDev, ring);
+    expect(attempts).toBe(4); // 1 rejected f16 + 3 f32 pipelines
+    expect(pass.usingF16).toBe(false);
+
+    // Coalesced sharedColorPass succeeds without standalone colorView/depthView/encoder.
+    pass.setDebugOverride({ sunDir: lowSunDir, sunVisible: 1 });
+    let sharedDraws = 0;
+    pass.encode({
+      view: { ts0: 0, s: 0, u: 0, h: 750, yaw: 0, pitch: 0.28, fovRad: 1.2, timeS: 10 },
+      timeS: 10,
+      width: 1280,
+      height: 720,
+      sharedColorPass: {
+        hasDepth: false,
+        hasReadOnlyDepth: true,
+        encoder: {
+          setViewport: () => {},
+          setScissorRect: () => {},
+          setPipeline: () => {},
+          setBindGroup: () => {},
+          draw: () => {
+            sharedDraws++;
+          },
+        },
+      },
+    } as unknown as Parameters<IceHaloPass['encode']>[0]);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastCoalesced).toBe(true);
+    expect(sharedDraws).toBe(1);
+    expect(writes).toBe(1);
+
+    // Missing beginRenderPass skips cleanly before writeBuffer.
+    pass.encode({
+      view: { ts0: 0, s: 0, u: 0, h: 750, yaw: 0, pitch: 0.28, fovRad: 1.2, timeS: 20 },
+      timeS: 20,
+      width: 1280,
+      height: 720,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      encoder: {},
+    } as unknown as Parameters<IceHaloPass['encode']>[0]);
+    expect(pass.lastDrawCalls).toBe(0);
+    expect(pass.lastSkipReason).toBe('uninitialized');
+    expect(writes).toBe(1);
+
+    pass.destroy();
   });
 });

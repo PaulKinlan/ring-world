@@ -260,4 +260,52 @@ describe('gear/render-bridge (#1808, #1617)', () => {
 
     sender.close();
   });
+
+  it('rejects null passes, non-array passes, prototype-inherited messages, malformed specs, and throwing baseHooks', () => {
+    const scope = makeMockScope();
+    const throwingHooks = {
+      onInit() {
+        throw new Error('init boom');
+      },
+      onRing() {
+        throw new Error('ring boom');
+      },
+      onPasses() {
+        throw new Error('passes boom');
+      },
+    };
+    const hooks = attachGearRenderBridge(scope, throwingHooks);
+    const { port1, port2 } = makeMockPortPair();
+
+    // Prototype-inherited or array port handoff messages are rejected.
+    expect(isGearPortMessage(Object.create({ __arcwardGearPort: true, port: port2 }))).toBe(false);
+    expect(isGearPortMessage([])).toBe(false);
+    expect(sanitizeSurveyLensRenderState(Object.create({ active: true }))).toBeNull();
+    expect(sanitizeSurveyLensRenderState([])).toBeNull();
+
+    // Null/malformed passes, non-array passes, null spec, and throwing hooks never crash.
+    const specA = ringSpecFromName('amber-reach').spec;
+    const taker = makeTakerPass();
+    expect(() => hooks.onInit?.({} as never)).not.toThrow();
+    expect(() => hooks.onRing?.(null as unknown as typeof specA)).not.toThrow();
+    expect(() =>
+      hooks.onPasses?.([null as unknown as RenderPass, taker], null as unknown as typeof specA),
+    ).not.toThrow();
+    expect(() => hooks.onPasses?.('not-an-array' as unknown as RenderPass[], specA)).not.toThrow();
+
+    // Nullish port sender degrades to a safe no-op without throwing.
+    const noopSender = createGearRenderSender(null as unknown as MessagePort);
+    expect(() => noopSender.send(ringKey(specA), { active: true })).not.toThrow();
+    expect(() => noopSender.clear()).not.toThrow();
+    expect(() => noopSender.close()).not.toThrow();
+
+    // Prototype-inherited port payloads are ignored cleanly.
+    hooks.onPasses?.([taker], specA);
+    scope.dispatch({ __arcwardGearPort: true, port: port2 });
+    const prevLen = taker.calls.length;
+    port1.postMessage(
+      Object.create({ type: 'setLens', ringKey: ringKey(specA), state: { active: true } }),
+    );
+    expect(taker.calls.length).toBe(prevLen);
+  });
 });

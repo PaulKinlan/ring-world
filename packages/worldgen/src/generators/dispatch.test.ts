@@ -1,4 +1,9 @@
-import { TILE_HEIGHT_SAMPLES, TILE_LEVELS, TILE_MATERIAL_SAMPLES } from '@arcward/core';
+import {
+  type RingSpec,
+  TILE_HEIGHT_SAMPLES,
+  TILE_LEVELS,
+  TILE_MATERIAL_SAMPLES,
+} from '@arcward/core';
 import { cylinderPresets, presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import { ringContext } from '../context/ring-context.ts';
@@ -8,7 +13,13 @@ import { heightAt, materialAt, sampleCoarse } from '../terrain/layers.ts';
 import { generateTile } from '../terrain/tile.ts';
 import { resolveNonDefaultGenerator } from './dispatch.ts';
 import { oneillHabitatV1Generator } from './oneill-habitat-v1.ts';
-import { registerWorldGenerator, unregisterWorldGenerator } from './registry.ts';
+import {
+  generatorForSpec,
+  getWorldGenerator,
+  hasWorldGenerator,
+  registerWorldGenerator,
+  unregisterWorldGenerator,
+} from './registry.ts';
 import { ringV1Generator } from './ring-v1.ts';
 
 describe('live WorldGenerator entrypoint dispatch (#2219, #3198)', () => {
@@ -146,5 +157,24 @@ describe('live WorldGenerator entrypoint dispatch (#2219, #3198)', () => {
     } finally {
       expect(unregisterWorldGenerator(customId)).toBe(true);
     }
+  });
+
+  it('rejects array specs/generators and control-char ids while resolving trimmed mixed-case built-ins', () => {
+    expect(resolveNonDefaultGenerator([] as unknown as RingSpec)).toBeNull();
+    expect(resolveNonDefaultGenerator({ ends: 'rim', generator: '  RING-V1  ' })).toBeNull();
+    expect(resolveNonDefaultGenerator({ ends: 'rim', generator: '  CORAL-ATOLL-V1  ' })?.id).toBe(
+      'coral-atoll-v1',
+    );
+    expect(hasWorldGenerator('  ONEILL-BANDED-V1  ')).toBe(true);
+    expect(getWorldGenerator('  ONEILL-BANDED-V1  ').id).toBe('oneill-banded-v1');
+    expect(generatorForSpec([] as unknown as RingSpec).id).toBe('ring-v1');
+    expect(unregisterWorldGenerator('  RING-V1  ')).toBe(false);
+    expect(() => registerWorldGenerator([] as unknown as typeof ringV1Generator)).toThrow(
+      RangeError,
+    );
+    expect(() => registerWorldGenerator({ ...ringV1Generator, id: 'bad\nid' })).toThrow(RangeError);
+    expect(() => registerWorldGenerator({ ...ringV1Generator, id: 'a'.repeat(129) })).toThrow(
+      RangeError,
+    );
   });
 });

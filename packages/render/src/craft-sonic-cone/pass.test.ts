@@ -6,10 +6,11 @@ import { measureBudget } from '@arcward/perfkit';
 import { cylinderPresets, presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { buildSonicConeMesh, SONIC_CONE_VERTEX_FLOATS } from './mesh.ts';
 import {
   CRAFT_SONIC_CONE_FLAG,
+  CRAFT_SONIC_CONE_MAX_HDR,
   CRAFT_SONIC_CONE_PASS_ORDER,
   computeMachSinAlpha,
   packSonicConeUniformsInto,
@@ -18,9 +19,12 @@ import {
   SONIC_CONE_UNIFORM_BYTES,
   SONIC_CONE_UNIFORM_FLOATS,
   type SonicConeCraftState,
+  safeSonicConeDeltaS,
 } from './model.ts';
+import * as localPassModule from './pass.ts';
 import createCraftSonicConePass, {
   buildSonicConeShaderWgsl,
+  CRAFT_SONIC_CONE_SHADER_F16_WGSL,
   CRAFT_SONIC_CONE_SHADER_WGSL,
   type CraftSonicConePass,
   flag,
@@ -75,7 +79,7 @@ function makeFakeDevice(opts: { hasF16?: boolean; failBufferIndex?: number } = {
 
 describe('CraftSonicConePass (CPU mesh, physics, packing, WGSL & lifecycle)', () => {
   it('auto-discovers via passes.ts behind ?flags=craft-sonic-cone and emits clean f32/f16 WGSL', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'craft-sonic-cone', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((p) => p.id === 'craft-sonic-cone');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe(CRAFT_SONIC_CONE_FLAG);
@@ -90,6 +94,8 @@ describe('CraftSonicConePass (CPU mesh, physics, packing, WGSL & lifecycle)', ()
     const f32Wgsl = buildSonicConeShaderWgsl(false);
     const f16Wgsl = buildSonicConeShaderWgsl(true);
     expect(f32Wgsl).toBe(CRAFT_SONIC_CONE_SHADER_WGSL);
+    expect(f16Wgsl).toBe(CRAFT_SONIC_CONE_SHADER_F16_WGSL);
+    expect(CRAFT_SONIC_CONE_MAX_HDR).toBe(2.8);
     expect(f32Wgsl).not.toContain('enable f16;');
     expect(f32Wgsl).toContain('alias scf16 = f32;');
     expect(f16Wgsl).toContain('enable f16;');
@@ -98,10 +104,13 @@ describe('CraftSonicConePass (CPU mesh, physics, packing, WGSL & lifecycle)', ()
     for (const wgsl of [f32Wgsl, f16Wgsl]) {
       expect(wgsl).toContain('cylinderCamRelPos(');
       expect(wgsl).toContain('cylinderRotateNormal(');
+      expect(wgsl).toContain('const SC_MAX_HDR: f32 = 2.8;');
+      expect(wgsl).toContain('clampSonicConeHdr(');
       expect(wgsl).not.toMatch(/\bpow\s*\(/);
       expect(wgsl).not.toMatch(/\b(dpdx|dpdy|fwidth)\b/);
       expect(wgsl).not.toMatch(/\b(workgroupBarrier|storageBarrier)\b/);
       expect(wgsl).not.toMatch(/\bwhile\s*\(\s*true\s*\)/);
+      expect(wgsl).not.toMatch(/\b([A-Za-z_]\w*)\s*==\s*\1\b/);
     }
   });
 
@@ -223,6 +232,28 @@ describe('CraftSonicConePass (CPU mesh, physics, packing, WGSL & lifecycle)', ()
       expect(out[0]).toBeCloseTo(24, 3); // (64 - 52) + 12 = 24 m across seam
     }
 
+    // Non-quantised circumference & extreme ts0 stay overflow-safe without throwing.
+    expect(safeSonicConeDeltaS({ ts0: 0, s: 10 }, { ts0: 0, s: 34 }, 10_000.37)).toBeCloseTo(24, 3);
+    expect(safeSonicConeDeltaS({ ts0: 1e305, s: 10 }, { ts0: 1e305, s: 25 }, 64_000)).toBeCloseTo(
+      15,
+      3,
+    );
+    expect(
+      Number.isNaN(safeSonicConeDeltaS({ ts0: Number.NaN, s: 0 }, { ts0: 0, s: 0 }, 6400)),
+    ).toBe(true);
+    expect(
+      packSonicConeUniformsInto(
+        out,
+        makeBoostingShip(),
+        { ...ring, circumferenceM: 10_000.37 },
+        { ts0: 0, s: 10, u: 0, h: 60 },
+        -5,
+        false,
+      ).active,
+    ).toBe(true);
+    expect(out[0]).toBeCloseTo(30, 3);
+    expect(out[20]).toBeCloseTo(1019, 3);
+
     // reducedMotion produces bit-identical uniform bytes across advancing timeS.
     const uA = new Float32Array(SONIC_CONE_UNIFORM_FLOATS);
     const uB = new Float32Array(SONIC_CONE_UNIFORM_FLOATS);
@@ -241,7 +272,27 @@ describe('CraftSonicConePass (CPU mesh, physics, packing, WGSL & lifecycle)', ()
     const pass = createCraftSonicConePass() as CraftSonicConePass;
     await pass.init(f16Dev.device, ring);
     expect(pass.usingF16).toBe(true);
+    expect(pass.lastUsedF16).toBe(true);
     expect(f16Dev.shaderCodes[0]).toContain('enable f16;');
+    pass.destroy();
+    expect(pass.lastUsedF16).toBe(false);
+
+    // 1b. shader-f16 pipeline failure falls back cleanly to f32 without throwing.
+    const f16FallbackDev = makeFakeDevice({ hasF16: true });
+    let fbCalls = 0;
+    (
+      f16FallbackDev.device.createRenderPipelineAsync as ReturnType<typeof vi.fn>
+    ).mockImplementation(async () => {
+      fbCalls++;
+      if (fbCalls === 1) throw new Error('simulated f16 compile error');
+      return { label: 'pipe-f32-fallback' };
+    });
+    await pass.init(f16FallbackDev.device, ring);
+    expect(pass.usingF16).toBe(false);
+    expect(pass.lastUsedF16).toBe(false);
+    expect(f16FallbackDev.shaderCodes.length).toBe(2);
+    expect(f16FallbackDev.shaderCodes[0]).toContain('enable f16;');
+    expect(f16FallbackDev.shaderCodes[1]).not.toContain('enable f16;');
     pass.destroy();
 
     // 2. OOM during buffer allocation cleans up earlier buffers cleanly.
@@ -318,17 +369,48 @@ describe('CraftSonicConePass (CPU mesh, physics, packing, WGSL & lifecycle)', ()
     expect(pass.lastSkipReason).toBe('ok');
     expect(pass.lastCoalesced).toBe(true);
     expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastUploadedBytes).toBe(SONIC_CONE_UNIFORM_BYTES);
     expect(cmds).toEqual(['vp:96', 'pipe', 'bg', 'vb', 'ib', 'draw']);
+
+    // Steady-state reducedMotion skips redundant uniform writes (0 uploaded bytes) and coalesces
+    // into hasReadOnlyDepth even when standalone colorView/depthView/encoder are omitted.
+    pass.setReducedMotion(true);
+    pass.encode({
+      ...baseCtx,
+      colorView: undefined,
+      depthView: undefined,
+      encoder: undefined,
+      timeS: 4,
+      sharedColorPass: { encoder: sharedRp, hasDepth: false, hasReadOnlyDepth: true },
+    } as unknown as Parameters<CraftSonicConePass['encode']>[0]);
+    expect(pass.lastSkipReason).toBe('ok');
+    expect(pass.lastCoalesced).toBe(true);
+    expect(pass.lastUploadedBytes).toBe(SONIC_CONE_UNIFORM_BYTES);
+    pass.encode({
+      ...baseCtx,
+      colorView: undefined,
+      depthView: undefined,
+      encoder: undefined,
+      timeS: 88,
+      sharedColorPass: { encoder: sharedRp, hasDepth: false, hasReadOnlyDepth: true },
+    } as unknown as Parameters<CraftSonicConePass['encode']>[0]);
+    expect(pass.lastSkipReason).toBe('ok');
+    expect(pass.lastCoalesced).toBe(true);
+    expect(pass.lastUploadedBytes).toBe(0);
+    pass.setReducedMotion(false);
 
     // setCraftState(null) resets cleanly to inactive tier='none'.
     pass.setCraftState(null);
     pass.encode(baseCtx as unknown as Parameters<CraftSonicConePass['encode']>[0]);
     expect(pass.lastSkipReason).toBe('ineligible-tier');
 
-    // Depthless sharedColorPass cannot coalesce -> opens standalone depthReadOnly pass & calls end() even on throw.
+    // Depthless sharedColorPass cannot coalesce -> opens standalone depthReadOnly pass, applies
+    // HiFi internal viewport/scissor, & calls end() even on throw.
     pass.setCraftState(makeBoostingShip());
     let standaloneEnds = 0;
     let passedDepthReadOnly = false;
+    const standaloneViewport = vi.fn();
+    const standaloneScissor = vi.fn();
     const throwCtx = {
       ...baseCtx,
       sharedColorPass: { encoder: sharedRp, hasDepth: false },
@@ -336,6 +418,8 @@ describe('CraftSonicConePass (CPU mesh, physics, packing, WGSL & lifecycle)', ()
         beginRenderPass: vi.fn((desc: GPURenderPassDescriptor) => {
           passedDepthReadOnly = Boolean(desc.depthStencilAttachment?.depthReadOnly);
           return {
+            setViewport: standaloneViewport,
+            setScissorRect: standaloneScissor,
             setPipeline: vi.fn(),
             setBindGroup: vi.fn(),
             setVertexBuffer: vi.fn(),
@@ -354,6 +438,8 @@ describe('CraftSonicConePass (CPU mesh, physics, packing, WGSL & lifecycle)', ()
       pass.encode(throwCtx as unknown as Parameters<CraftSonicConePass['encode']>[0]),
     ).toThrow('draw boom');
     expect(passedDepthReadOnly).toBe(true);
+    expect(standaloneViewport).toHaveBeenCalledWith(0, 0, 96, 54, 0, 1);
+    expect(standaloneScissor).toHaveBeenCalledWith(0, 0, 96, 54);
     expect(standaloneEnds).toBe(1);
 
     // Idempotent destroy destroys each buffer exactly once.

@@ -2,10 +2,11 @@ import { PASS_ORDER, type RenderPass, type RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
+import * as localPassModule from './pass.ts';
 import { CLOUD_VIRGA_PASS_ORDER, createCloudVirgaPass, flag } from './pass.ts';
 
 function rgbTotals(rgba: Uint8Array): {
@@ -72,7 +73,7 @@ describe('CloudVirgaPass (WebGPU, ?flags=cloud-virga)', () => {
   });
 
   it('renders backlit silver-gold vs shaded slate-blue virga curtains on Metal 3, freezes under reducedMotion, excludes O’Neill Option B windows, and honors reversed-Z occlusion with 0 GPU errors', async () => {
-    const all = discoverPasses();
+    const all = [{ id: 'cloud-virga', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((p) => p.id === 'cloud-virga')).toBe(false);
     expect(enabledPasses(all, new Set([flag])).some((p) => p.id === 'cloud-virga')).toBe(true);
     expect(CLOUD_VIRGA_PASS_ORDER).toBe(PASS_ORDER.clouds + 6);
@@ -161,6 +162,7 @@ describe('CloudVirgaPass (WebGPU, ?flags=cloud-virga)', () => {
     const frozenB = await captureFrame(r);
     expect(rgbTotals(frozenA.rgba).lit).toBeGreaterThan(200);
     expect(diffRgbPixels(frozenA.rgba, frozenB.rgba)).toBe(0);
+    expect(pass.stats.lastUploadedBytes).toBe(0);
     pass.setReducedMotion(false);
 
     // 5. O'Neill Option B cylinder (ends === 'caps', bands === 3): active over Land Strip 0,
@@ -214,6 +216,20 @@ describe('CloudVirgaPass (WebGPU, ?flags=cloud-virga)', () => {
     expect(pass.stats.visibleCount).toBeGreaterThan(0);
     expect(pass.stats.drawCalls).toBe(1);
     expect(rgbTotals(landStripFrame.rgba).total).toBeGreaterThan(0);
+
+    // 5b. Defaulted O'Neill Option B (`ends === 'caps', bands === undefined, generator === 'oneill-banded-v1'`)
+    //     normalizes to 3 pairs and excludes Window Strip 1 with exact 0 draws & 0 RGB!
+    const defaultedOneillB: RingSpec = {
+      ...oneillOptionB,
+      bands: undefined,
+      generator: 'oneill-banded-v1',
+    };
+    r.setRing(defaultedOneillB);
+    view.set({ ts0: 0, s: oneillOptionB.circumferenceM * (1.5 / 6) }, true);
+    const defWinFrame = await captureFrame(r);
+    expect(pass.stats.visibleCount).toBe(0);
+    expect(pass.stats.drawCalls).toBe(0);
+    expect(rgbTotals(defWinFrame.rgba).total).toBe(0);
 
     const validationErr = await device?.popErrorScope();
     expect(validationErr).toBeNull();

@@ -94,7 +94,9 @@ export function readStoredAudioA11yPreferences(
   if (!target || typeof target.getItem !== 'function') return DEFAULT_AUDIO_A11Y_PREFERENCES;
   try {
     const raw = target.getItem(AUDIO_A11Y_STORAGE_KEY);
-    if (!raw || raw.length > MAX_AUDIO_A11Y_PREFS_BYTES) return DEFAULT_AUDIO_A11Y_PREFERENCES;
+    if (typeof raw !== 'string' || !raw || raw.length > MAX_AUDIO_A11Y_PREFS_BYTES) {
+      return DEFAULT_AUDIO_A11Y_PREFERENCES;
+    }
     return normalizeAudioA11yPreferences(JSON.parse(raw));
   } catch {
     return DEFAULT_AUDIO_A11Y_PREFERENCES;
@@ -126,13 +128,19 @@ export interface AudioA11ySubscription {
  */
 export function subscribeAudioA11yPreferences(
   onChange: (prefs: AudioA11yPreferences) => void,
-  opts: SubscribeAudioA11yOptions = {},
+  opts: SubscribeAudioA11yOptions | null = {},
 ): AudioA11ySubscription {
-  const safeOpts = opts && typeof opts === 'object' ? opts : {};
-  const doc: AudioA11yEventTarget | null =
-    safeOpts.doc !== undefined ? safeOpts.doc : typeof document !== 'undefined' ? document : null;
+  const safeOpts: SubscribeAudioA11yOptions =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
+  const hasDoc = Object.hasOwn(safeOpts, 'doc') && safeOpts.doc !== undefined;
+  const doc: AudioA11yEventTarget | null = hasDoc
+    ? (safeOpts.doc ?? null)
+    : typeof document !== 'undefined'
+      ? document
+      : null;
+  const storageOpt = Object.hasOwn(safeOpts, 'storage') ? safeOpts.storage : undefined;
 
-  let current = readStoredAudioA11yPreferences(safeOpts.storage);
+  let current = readStoredAudioA11yPreferences(storageOpt);
   let stopped = false;
 
   const applyRaw = (raw: unknown) => {
@@ -170,8 +178,16 @@ export function subscribeAudioA11yPreferences(
     applyRaw(detail.preferences);
   };
 
-  doc?.addEventListener?.(AUDIO_A11Y_CHANGE_EVENT, onSettingsChange);
-  doc?.addEventListener?.(AUDIO_A11Y_SETTINGS_EVENT, onSettingsHydrate);
+  try {
+    doc?.addEventListener?.(AUDIO_A11Y_CHANGE_EVENT, onSettingsChange);
+  } catch {
+    // Isolate listener registration errors so hydration listener still attaches.
+  }
+  try {
+    doc?.addEventListener?.(AUDIO_A11Y_SETTINGS_EVENT, onSettingsHydrate);
+  } catch {
+    // Isolate listener registration errors.
+  }
 
   return {
     get: () => current,
@@ -243,13 +259,19 @@ export interface AudioMuteSubscription {
  */
 export function subscribeAudioMutePreference(
   onChange: (muted: boolean) => void,
-  opts: SubscribeAudioA11yOptions = {},
+  opts: SubscribeAudioA11yOptions | null = {},
 ): AudioMuteSubscription {
-  const safeOpts = opts && typeof opts === 'object' ? opts : {};
-  const doc: AudioA11yEventTarget | null =
-    safeOpts.doc !== undefined ? safeOpts.doc : typeof document !== 'undefined' ? document : null;
+  const safeOpts: SubscribeAudioA11yOptions =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
+  const hasDoc = Object.hasOwn(safeOpts, 'doc') && safeOpts.doc !== undefined;
+  const doc: AudioA11yEventTarget | null = hasDoc
+    ? (safeOpts.doc ?? null)
+    : typeof document !== 'undefined'
+      ? document
+      : null;
+  const storageOpt = Object.hasOwn(safeOpts, 'storage') ? safeOpts.storage : undefined;
 
-  let muted = readStoredAudioMuted(safeOpts.storage);
+  let muted = readStoredAudioMuted(storageOpt);
   let stopped = false;
 
   const onMuteEvent = (ev: Event) => {
@@ -266,7 +288,11 @@ export function subscribeAudioMutePreference(
     }
   };
 
-  doc?.addEventListener?.(AUDIO_MUTE_CHANGE_EVENT, onMuteEvent);
+  try {
+    doc?.addEventListener?.(AUDIO_MUTE_CHANGE_EVENT, onMuteEvent);
+  } catch {
+    // Isolate listener registration errors.
+  }
 
   return {
     get: () => muted,

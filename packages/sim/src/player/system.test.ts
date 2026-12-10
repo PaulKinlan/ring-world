@@ -22,18 +22,25 @@ import {
   createFlatGround,
   createHeightFieldGround,
   EYE_HEIGHT_M,
+  isFiniteRingPos,
   localToRingPos,
   RUN_SPEED_MPS,
   ringPosToLocal,
   WALK_SPEED_MPS,
+  wrapPlayerAbsS,
+  wrapPlayerDeltaS,
 } from './capsule.ts';
+import { resolvePlacement } from './place.ts';
 import {
   defaultGroundForRing,
+  getPlayerGround,
   getPlayerState,
+  getTraversalFeelState,
   isFullRingSpec,
   placePlayer,
   system as playerSystem,
   setPlayerGround,
+  setTraversalFeelWalkPace,
 } from './system.ts';
 
 function ringWithGravity(gravityG: number, circumferenceM = 16 * CIRC_QUANTUM_M): RingSpec {
@@ -541,5 +548,59 @@ describe('player system', () => {
     expect(Number.isFinite(outLocal[0])).toBe(true);
     expect(Number.isFinite(outLocal[1])).toBe(true);
     expect(Number.isFinite(outLocal[2])).toBe(true);
+  });
+
+  it('wraps extreme ts0=1e308 deltas finitely and guards nullish/array worlds, positions, and options', () => {
+    const { spec } = ringSpecFromName('player-overflow-guards', presets.small);
+    const C = spec.circumferenceM;
+
+    const a = { ts0: 1e308, s: 10, u: 0, h: 2 };
+    const b = { ts0: 1e308, s: 34, u: 3, h: 5 };
+    expect(Number.isFinite(wrapPlayerAbsS(a, C))).toBe(true);
+    expect(wrapPlayerDeltaS(a, b, C)).toBeCloseTo(24, 6);
+
+    const local: [number, number, number] = [0, 0, 0];
+    ringPosToLocal(a, b, C, local);
+    expect(local[0]).toBeCloseTo(24, 6);
+    expect(local[1]).toBe(3);
+    expect(local[2]).toBe(3);
+
+    const flat = createFlatGround(C, 5);
+    const hit = flat.sweepCapsule(
+      { ts0: 1e308, s: 10, u: 0, h: 7 },
+      { ts0: 1e308, s: 15, u: 0, h: 4 },
+      0.35,
+      1.8,
+    );
+    expect(hit.hitNormal).toEqual([0, 0, 1]);
+    expect(Number.isFinite(hit.pos.ts0)).toBe(true);
+    expect(Number.isFinite(hit.pos.s)).toBe(true);
+
+    const placed = resolvePlacement(flat, a, { circumferenceM: C, widthM: spec.widthM });
+    expect(placed.mode).toBe('walk');
+    expect(Number.isFinite(placed.pos.ts0)).toBe(true);
+    expect(Number.isFinite(placed.pos.s)).toBe(true);
+
+    // Array & nullish guards never throw.
+    expect(isFiniteRingPos([] as never)).toBe(false);
+    expect(Number.isNaN(wrapPlayerAbsS([] as never, C))).toBe(true);
+    expect(Number.isNaN(wrapPlayerDeltaS(null, b, C))).toBe(true);
+    expect(localToRingPos(null as never, 1, 2, 3, C, null as never)).toEqual({
+      ts0: 0,
+      s: 1,
+      u: 2,
+      h: 3,
+    });
+    expect(ringPosToLocal(a, b, C, null as never)[0]).toBeCloseTo(24, 6);
+    expect(resolvePlacement(flat, [] as never, [] as never).mode).toBe('walk');
+
+    expect(getPlayerState(null as never)).toBeNull();
+    expect(getPlayerGround(null as never, spec)).toBeDefined();
+    expect(getTraversalFeelState(null as never).enabled).toBe(false);
+    expect(() => setPlayerGround(null as never, flat)).not.toThrow();
+    expect(() => setTraversalFeelWalkPace(null as never, 3)).not.toThrow();
+    expect(() => playerSystem.tick(null as never, 1 / 60)).not.toThrow();
+    expect(() => playerSystem.tick({ ring: spec } as never, 1 / 60)).not.toThrow();
+    expect(placePlayer(null as never, flat, a, [0, 0], [] as never).mode).toBe('walk');
   });
 });

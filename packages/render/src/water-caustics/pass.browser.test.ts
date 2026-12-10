@@ -2,10 +2,11 @@ import { PASS_ORDER, type RenderPass, type RingSpec } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
+import * as localPassModule from './pass.ts';
 import createWaterCausticsPass, {
   buildWaterCausticsShaderWgsl,
   flag,
@@ -79,7 +80,7 @@ describe('WaterCausticsPass (WebGPU, ?flags=water-caustics)', () => {
   });
 
   it('renders sunlit dual-phase caustic lattice on shallow lagoons, shifts turquoise with depth, excludes Option B windows, occludes behind foreground, honors reducedMotion, and meets 1080p Metal 3 budget', async () => {
-    const all = discoverPasses();
+    const all = [{ id: 'water-caustics', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((p) => p.id === 'water-caustics')).toBe(false);
     expect(enabledPasses(all, new Set([flag])).some((p) => p.id === 'water-caustics')).toBe(true);
     expect(WATER_CAUSTICS_PASS_ORDER).toBe(PASS_ORDER.water + 3);

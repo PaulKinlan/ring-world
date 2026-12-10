@@ -22,13 +22,21 @@ function cleanZero(n: number): number {
   return n === 0 ? 0 : n;
 }
 
-function safeAbsS(pos: RingPos, circM: number): number {
-  const tilesPerRing = circM / TILE_BASE_M;
-  if (!Number.isFinite(tilesPerRing) || tilesPerRing <= 0) return 0;
-  const rawTs0 = Number.isFinite(pos.ts0) ? floorMod(pos.ts0, tilesPerRing) : 0;
+/** Overflow-safe modular `absS` in `[0, circM)` (finite at `ts0 = 1e305`, `s = 1e308`, `-0 -> 0`). */
+export function wrapSlipstreamAbsS(pos: RingPos | null | undefined, circM: number): number {
+  if (!pos || typeof pos !== 'object' || Array.isArray(pos)) return 0;
+  if (!Number.isFinite(circM) || circM <= 0) return 0;
+  const rawTs0 = Number.isFinite(pos.ts0) ? Math.trunc(pos.ts0) : 0;
   const rawS = Number.isFinite(pos.s) ? pos.s : 0;
-  const total = rawTs0 * TILE_BASE_M + rawS;
-  return Number.isFinite(total) ? floorMod(total, circM) : 0;
+  const tilesPerRing = circM / TILE_BASE_M;
+  const tilePart = Number.isInteger(tilesPerRing)
+    ? floorMod(rawTs0, tilesPerRing) * TILE_BASE_M
+    : floorMod(rawTs0, circM) * TILE_BASE_M;
+  const tileWrapped = Number.isFinite(tilePart) ? floorMod(tilePart, circM) : 0;
+  const sWrapped = Number.isFinite(rawS) ? floorMod(rawS, circM) : 0;
+  const sum = tileWrapped + sWrapped;
+  const wrapped = Number.isFinite(sum) ? floorMod(sum, circM) : floorMod(tileWrapped, circM);
+  return cleanZero(wrapped);
 }
 
 /**
@@ -42,8 +50,15 @@ export function buildCraftSlipstreamSample(
 ): CraftSlipstreamWakeSample {
   if (
     !spec ||
+    typeof spec !== 'object' ||
+    Array.isArray(spec) ||
     !viewPos ||
-    !craft?.mounted ||
+    typeof viewPos !== 'object' ||
+    Array.isArray(viewPos) ||
+    !craft ||
+    typeof craft !== 'object' ||
+    Array.isArray(craft) ||
+    !craft.mounted ||
     !Number.isFinite(spec.circumferenceM) ||
     spec.circumferenceM <= 0 ||
     !Number.isFinite(spec.widthM) ||
@@ -95,7 +110,7 @@ export function buildCraftSlipstreamSample(
 
   const C = spec.circumferenceM;
   const halfW = spec.widthM * 0.5;
-  const absS = safeAbsS(viewPos, C);
+  const absS = wrapSlipstreamAbsS(viewPos, C);
   const clampedU = clamp(viewPos.u, -halfW, halfW);
 
   const vecLen = dhypot(velS, dhypot(velU, velH));
@@ -104,7 +119,7 @@ export function buildCraftSlipstreamSample(
   const dirU = vecLen > 0.1 ? velU * invLen : 0;
   const dirH = vecLen > 0.1 ? velH * invLen : 0;
 
-  const rollRad = cleanZero(clamp(craft.rollRad, -1.3, 1.3));
+  const rollRad = cleanZero(clamp(Number.isFinite(craft.rollRad) ? craft.rollRad : 0, -1.3, 1.3));
   const widthM = tier === 'ship' ? 9.5 : tier === 'flycycle' ? 4.2 : 1.4;
   const segLenM = clamp(18 + speedMps * 0.16, 18, 120);
   const baseIntensity = cleanZero(

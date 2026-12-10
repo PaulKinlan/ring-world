@@ -10,21 +10,31 @@ import { emptyMotion, FIXED_STRENGTH, readMotion, windStrength } from '../wind-p
 import { WIND_PROCESSOR, type WindIn, type WindOptions, type WindOut } from './protocol.ts';
 import { WindVoice } from './wind-voice.ts';
 
+interface WorkletPortLike {
+  onmessage: ((ev: { readonly data?: unknown }) => void) | null;
+  postMessage(data: unknown): void;
+}
+
 // The AudioWorkletGlobalScope is not in TypeScript's DOM lib.
 declare const sampleRate: number;
 declare function registerProcessor(
   name: string,
-  ctor: new (options: AudioWorkletNodeOptions) => unknown,
+  ctor: new (options?: AudioWorkletNodeOptions) => unknown,
 ): void;
 declare class AudioWorkletProcessor {
-  readonly port: MessagePort;
+  readonly port: WorkletPortLike;
   constructor(options?: AudioWorkletNodeOptions);
 }
+
+const BaseProcessor: typeof AudioWorkletProcessor =
+  typeof AudioWorkletProcessor !== 'undefined'
+    ? AudioWorkletProcessor
+    : (class {} as unknown as typeof AudioWorkletProcessor);
 
 /** Read the snapshot every this many blocks (128 frames each): about 12 ms at 44.1 kHz. */
 const READ_EVERY_BLOCKS = 4;
 
-class WindProcessor extends AudioWorkletProcessor {
+export class WindProcessor extends BaseProcessor {
   readonly #voice: WindVoice;
   readonly #reader: SnapshotReader | null;
   readonly #motion = emptyMotion();
@@ -36,14 +46,22 @@ class WindProcessor extends AudioWorkletProcessor {
   #reads = 0;
   #failedReads = 0;
 
-  constructor(options: AudioWorkletNodeOptions) {
+  constructor(options?: AudioWorkletNodeOptions) {
     super(options);
     const rawOpts = options?.processorOptions;
     const opts = (
-      rawOpts !== null && rawOpts !== undefined && typeof rawOpts === 'object' ? rawOpts : {}
+      rawOpts !== null &&
+      rawOpts !== undefined &&
+      typeof rawOpts === 'object' &&
+      !Array.isArray(rawOpts)
+        ? rawOpts
+        : {}
     ) as Partial<WindOptions>;
     const rawFixed = opts.fixedStrength ?? FIXED_STRENGTH;
-    this.#fixed = Number.isFinite(rawFixed) ? Math.min(1, Math.max(0, rawFixed)) : FIXED_STRENGTH;
+    this.#fixed =
+      typeof rawFixed === 'number' && Number.isFinite(rawFixed)
+        ? Math.min(1, Math.max(0, rawFixed))
+        : FIXED_STRENGTH;
     this.#target = this.#fixed;
     let reader: SnapshotReader | null = null;
     if (opts.view) {
@@ -54,16 +72,23 @@ class WindProcessor extends AudioWorkletProcessor {
       }
     }
     this.#reader = reader;
-    this.#voice = new WindVoice(sampleRate, this.#target);
-    this.port.onmessage = (ev: MessageEvent<WindIn>) => this.#onMessage(ev?.data);
+    const sr =
+      typeof sampleRate === 'number' && Number.isFinite(sampleRate) && sampleRate >= 8_000
+        ? sampleRate
+        : 48_000;
+    this.#voice = new WindVoice(sr, this.#target);
+    if (this.port) {
+      this.port.onmessage = (ev: { readonly data?: unknown }) =>
+        this.#onMessage(ev?.data as WindIn | null | undefined);
+    }
   }
 
   #onMessage(m: WindIn | null | undefined): void {
-    if (!m || typeof m !== 'object') return;
+    if (!m || typeof m !== 'object' || Array.isArray(m)) return;
     switch (m.type) {
       case 'override':
         this.#override =
-          m.strength === null || !Number.isFinite(m.strength)
+          m.strength === null || typeof m.strength !== 'number' || !Number.isFinite(m.strength)
             ? -1
             : Math.min(1, Math.max(0, m.strength));
         // Back to the fixed strength until the next snapshot read (none without shared memory).
@@ -92,12 +117,20 @@ class WindProcessor extends AudioWorkletProcessor {
     }
   }
 
-  process(_inputs: Float32Array[][], outputs: Float32Array[][]): boolean {
+  process(
+    _inputs: readonly (readonly Float32Array[])[],
+    outputs: readonly (readonly Float32Array[])[],
+  ): boolean {
     if (this.#stopped) return false;
+    if (!Array.isArray(outputs) || outputs.length === 0) return true;
     const out = outputs[0];
-    const left = out?.[0];
-    if (!left) return true;
-    const right = out[1] ?? null;
+    if (!Array.isArray(out) || out.length === 0) return true;
+    const left = out[0];
+    if (!(left instanceof Float32Array) || left.length === 0) return true;
+    const right =
+      out.length > 1 && out[1] instanceof Float32Array && out[1].length >= left.length
+        ? out[1]
+        : null;
     if (this.#override >= 0) {
       this.#target = this.#override;
     } else if (this.#reader && this.#blocks % READ_EVERY_BLOCKS === 0) {
@@ -115,11 +148,24 @@ class WindProcessor extends AudioWorkletProcessor {
       }
     }
     this.#voice.render(left, right, left.length, this.#target);
-    // Any further output channels copy the left one.
-    for (let c = 2; c < out.length; c++) (out[c] as Float32Array).set(left);
+    // Any further output channels copy the left one (length-clamped, zero allocations).
+    for (let c = 2; c < out.length; c++) {
+      const extra = out[c];
+      if (!(extra instanceof Float32Array)) continue;
+      const len = Math.min(extra.length, left.length);
+      for (let i = 0; i < len; i++) {
+        extra[i] = left[i] ?? 0;
+      }
+    }
     this.#blocks++;
     return true;
   }
 }
 
-registerProcessor(WIND_PROCESSOR, WindProcessor);
+if (typeof registerProcessor === 'function') {
+  try {
+    registerProcessor(WIND_PROCESSOR, WindProcessor);
+  } catch {
+    // Processor may already be registered in hot-reload or test harnesses.
+  }
+}

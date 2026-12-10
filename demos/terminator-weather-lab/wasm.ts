@@ -7,7 +7,12 @@ export const TERMINATOR_WASM_B64 =
 
 const B64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 
+const MAX_WASM_MEMORY_BYTES = 64 * 1024 * 1024;
+
 export function decodeBase64Bytes(b64: string): Uint8Array<ArrayBuffer> {
+  if (typeof b64 !== 'string' || b64.length === 0) {
+    return new Uint8Array(new ArrayBuffer(0));
+  }
   if (typeof globalThis.atob === 'function') {
     try {
       const bin = globalThis.atob(b64);
@@ -20,15 +25,15 @@ export function decodeBase64Bytes(b64: string): Uint8Array<ArrayBuffer> {
       // Fall through to pure-JS decoder.
     }
   }
-  const clean = b64.replace(/=+$/u, '');
+  const clean = b64.replace(/\s+/gu, '').replace(/=+$/u, '');
   const out = new Uint8Array(new ArrayBuffer(Math.floor((clean.length * 3) / 4)));
   let idx = 0;
   for (let i = 0; i < clean.length; i += 4) {
-    const a = B64_ALPHABET.indexOf(clean[i] ?? 'A');
-    const b = B64_ALPHABET.indexOf(clean[i + 1] ?? 'A');
-    const c = B64_ALPHABET.indexOf(clean[i + 2] ?? 'A');
-    const d = B64_ALPHABET.indexOf(clean[i + 3] ?? 'A');
-    const triple = (a << 18) | (b << 12) | ((c < 0 ? 0 : c) << 6) | (d < 0 ? 0 : d);
+    const a = Math.max(0, B64_ALPHABET.indexOf(clean[i] ?? 'A'));
+    const b = Math.max(0, B64_ALPHABET.indexOf(clean[i + 1] ?? 'A'));
+    const c = Math.max(0, B64_ALPHABET.indexOf(clean[i + 2] ?? 'A'));
+    const d = Math.max(0, B64_ALPHABET.indexOf(clean[i + 3] ?? 'A'));
+    const triple = (a << 18) | (b << 12) | (c << 6) | d;
     if (idx < out.length) {
       out[idx] = (triple >> 16) & 0xff;
       idx += 1;
@@ -118,6 +123,10 @@ function evalTempC(uRaw: number, duty: number, penumbra: number, inertia: number
   return 14.0 + swing * (illum - 0.5);
 }
 
+function finiteParam(v: number, fallback: number): number {
+  return typeof v === 'number' && Number.isFinite(v) ? v : fallback;
+}
+
 /**
  * Pure TypeScript reference kernel bit-aligned with `terminator.wat`.
  */
@@ -131,17 +140,30 @@ export function stepTerminatorFieldTs(
   tempOut: Float64Array,
   shearOut: Float64Array,
 ): void {
-  if (n <= 0) return;
-  const count = Math.min(n, tempOut.length, shearOut.length);
-  const invN = 1.0 / n;
+  if (
+    !Number.isFinite(n) ||
+    n <= 0 ||
+    !(tempOut instanceof Float64Array) ||
+    !(shearOut instanceof Float64Array)
+  ) {
+    return;
+  }
+  const count = Math.min(Math.floor(n), tempOut.length, shearOut.length);
+  if (count <= 0) return;
+  const safeDay = finiteParam(dayFrac, 0);
+  const safeSq = finiteParam(squareCount, 1);
+  const safeDuty = finiteParam(duty, 0.5);
+  const safeInertia = finiteParam(inertia, 0.35);
+  const safeWind = finiteParam(windScaleMps, 0);
+  const invN = 1.0 / count;
   const penumbra = 0.045;
   const eps = 0.0025;
   for (let i = 0; i < count; i += 1) {
-    const u = fract(i * invN * squareCount + dayFrac);
-    const tC = evalTempC(u, duty, penumbra, inertia);
-    const tPlus = evalTempC(u + eps, duty, penumbra, inertia);
-    const tMinus = evalTempC(u - eps, duty, penumbra, inertia);
-    const shear = (Math.abs(tPlus - tMinus) / (2.0 * eps * 28.0)) * windScaleMps;
+    const u = fract(i * invN * safeSq + safeDay);
+    const tC = evalTempC(u, safeDuty, penumbra, safeInertia);
+    const tPlus = evalTempC(u + eps, safeDuty, penumbra, safeInertia);
+    const tMinus = evalTempC(u - eps, safeDuty, penumbra, safeInertia);
+    const shear = (Math.abs(tPlus - tMinus) / (2.0 * eps * 28.0)) * safeWind;
     tempOut[i] = tC;
     shearOut[i] = shear;
   }
@@ -161,14 +183,31 @@ export function stepTerminatorFieldWasm(
   tempOut: Float64Array,
   shearOut: Float64Array,
 ): 'wasm' | 'ts' {
-  if (n <= 0) return 'ts';
-  const count = Math.min(n, tempOut.length, shearOut.length);
+  if (
+    !Number.isFinite(n) ||
+    n <= 0 ||
+    !(tempOut instanceof Float64Array) ||
+    !(shearOut instanceof Float64Array)
+  ) {
+    return 'ts';
+  }
+  const count = Math.min(Math.floor(n), tempOut.length, shearOut.length);
+  if (count <= 0) return 'ts';
+  const safeDay = finiteParam(dayFrac, 0);
+  const safeSq = finiteParam(squareCount, 1);
+  const safeDuty = finiteParam(duty, 0.5);
+  const safeInertia = finiteParam(inertia, 0.35);
+  const safeWind = finiteParam(windScaleMps, 0);
   const rt = getRuntime();
   if (!rt) {
-    stepTerminatorFieldTs(count, dayFrac, squareCount, duty, inertia, windScaleMps, tempOut, shearOut);
+    stepTerminatorFieldTs(count, safeDay, safeSq, safeDuty, safeInertia, safeWind, tempOut, shearOut);
     return 'ts';
   }
   const neededBytes = count * 16;
+  if (!Number.isSafeInteger(neededBytes) || neededBytes > MAX_WASM_MEMORY_BYTES) {
+    stepTerminatorFieldTs(count, safeDay, safeSq, safeDuty, safeInertia, safeWind, tempOut, shearOut);
+    return 'ts';
+  }
   const tempPtr = 0;
   const shearPtr = count * 8;
   try {
@@ -179,11 +218,11 @@ export function stepTerminatorFieldWasm(
     }
     rt.stepTerminatorField(
       count,
-      dayFrac,
-      squareCount,
-      duty,
-      inertia,
-      windScaleMps,
+      safeDay,
+      safeSq,
+      safeDuty,
+      safeInertia,
+      safeWind,
       tempPtr,
       shearPtr,
     );
@@ -194,7 +233,7 @@ export function stepTerminatorFieldWasm(
     }
     return 'wasm';
   } catch {
-    stepTerminatorFieldTs(count, dayFrac, squareCount, duty, inertia, windScaleMps, tempOut, shearOut);
+    stepTerminatorFieldTs(count, safeDay, safeSq, safeDuty, safeInertia, safeWind, tempOut, shearOut);
     return 'ts';
   }
 }

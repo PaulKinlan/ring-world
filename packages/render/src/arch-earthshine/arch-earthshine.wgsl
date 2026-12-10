@@ -46,8 +46,7 @@ fn vs(@builtin(vertex_index) vid: u32) -> VOut {
   // Non-DCE depthTex retention in VS unlocks Metal 3 HW Early-Z (depthCompare: greater-equal at 1e-6).
   let dDims = textureDimensions(depthTex, 0);
   let hasDepthTex = dDims.x > 0u && dDims.y > 0u;
-  let hwZ = select(2.0, 1e-6, hasDepthTex);
-  let zClip = select(0.0, hwZ, AE_HW_DEPTH);
+  let zClip = select(0.0, select(0.0, 1e-6, AE_HW_DEPTH), hasDepthTex);
 
   let animT = ae.params0.y;
   let phase = ae.params0.z;
@@ -58,7 +57,12 @@ fn vs(@builtin(vertex_index) vid: u32) -> VOut {
   let pyWrap = py - floor(py * (1.0 / 6.283185307179586) + 0.5) * 6.283185307179586;
 
   var out: VOut;
-  out.pos = vec4<f32>(ndc, zClip, 1.0);
+  out.pos = vec4<f32>(
+    select(2.0, ndc.x, hasDepthTex),
+    select(2.0, ndc.y, hasDepthTex),
+    zClip,
+    1.0,
+  );
   // Left-handed Arcward camera ray reconstruction matching frame/camera.ts verbatim (linear in ndc).
   out.rawDir =
     ae.camFwd.xyz +
@@ -69,15 +73,27 @@ fn vs(@builtin(vertex_index) vid: u32) -> VOut {
   return out;
 }
 
+fn clampArchEarthshineHdr(raw: vec3<f32>, maxHdr: f32) -> vec3<f32> {
+  if (!(maxHdr > 0.0) || !(maxHdr <= 1e20)) {
+    return vec3<f32>(0.0);
+  }
+  let safeR = select(0.0, raw.r, raw.r > 0.0 && raw.r <= 1e20);
+  let safeG = select(0.0, raw.g, raw.g > 0.0 && raw.g <= 1e20);
+  let safeB = select(0.0, raw.b, raw.b > 0.0 && raw.b <= 1e20);
+  let safe = vec3<f32>(safeR, safeG, safeB);
+  let peak = max(safe.r, max(safe.g, safe.b));
+  return select(safe, safe * (maxHdr / max(peak, 1e-6)), peak > maxHdr);
+}
+
 @fragment
 fn fs(in: VOut) -> @location(0) vec4<f32> {
   let strength = ae.params0.x;
-  if (strength <= 1e-4) {
+  if (!(strength > 1e-4) || !(strength <= 1e20)) {
     return vec4<f32>(0.0);
   }
 
   let dirLen2 = dot(in.rawDir, in.rawDir);
-  if (dirLen2 <= 1e-12) {
+  if (!(dirLen2 > 1e-12) || !(dirLen2 <= 1e20)) {
     return vec4<f32>(0.0);
   }
   let dir = in.rawDir * inverseSqrt(dirLen2);
@@ -139,15 +155,16 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let cloudVeil =
     ae_f(0.86) + ae_f(0.14) * sin9 * cos(absYH * ae_f(6.5) + ae_f(in.trig9Y.z));
 
+  let safeCerulean = ae_vec3(clamp(ae.ceruleanCol.rgb, vec3<f32>(0.0), vec3<f32>(2.0)));
+  let safeEmerald = ae_vec3(clamp(ae.emeraldCol.rgb, vec3<f32>(0.0), vec3<f32>(2.0)));
   let emeraldMix = smoothstep(ae_f(0.28), ae_f(0.78), continentWave);
   let bounceCol = mix(
-    ae_vec3(ae.ceruleanCol.rgb),
-    ae_vec3(ae.emeraldCol.rgb),
+    safeCerulean,
+    safeEmerald,
     emeraldMix * ae_f(0.75),
   );
 
-  let maxHdr = ae.camUp.w;
-  let scale = ae_f(strength * 0.21) * meridianEnvelope * horizonFade * zenithBoost * cloudVeil;
-  let finalRgb = min(vec3<f32>(bounceCol * scale), vec3<f32>(maxHdr));
+  let scale = clamp(strength, 0.0, 2.0) * 0.21 * f32(meridianEnvelope) * f32(horizonFade) * f32(zenithBoost) * f32(cloudVeil);
+  let finalRgb = clampArchEarthshineHdr(vec3<f32>(bounceCol) * scale, ae.camUp.w);
   return vec4<f32>(finalRgb, 0.0);
 }

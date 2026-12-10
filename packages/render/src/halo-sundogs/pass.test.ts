@@ -2,21 +2,26 @@ import { emptyViewState, PASS_ORDER, type RingSpec, type ViewState } from '@arcw
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import {
   HALO_22_DEG_RAD,
   HALO_SUNDOGS_FLAG,
   HALO_SUNDOGS_MAX_HDR,
   HALO_SUNDOGS_PASS_ORDER,
+  HALO_SUNDOGS_UNIFORM_BYTES,
   HALO_SUNDOGS_UNIFORM_FLOATS,
   HALO_SUNDOGS_VERTEX_COUNT,
+  haloSundogsOneillBandPairCount,
   haloSundogsSkipReason,
   packHaloSundogsInto,
+  wrapHaloSundogsAbsS,
 } from './model.ts';
+import * as localPassModule from './pass.ts';
 import {
   buildHaloSundogsShaderWgsl,
   createHaloSundogsPass,
   flag,
+  HALO_SUNDOGS_SHADER_F16_WGSL,
   HALO_SUNDOGS_SHADER_WGSL,
 } from './pass.ts';
 
@@ -86,7 +91,7 @@ describe('HaloSundogsPass (?flags=halo-sundogs, order 360)', () => {
     expect(HALO_SUNDOGS_PASS_ORDER).toBe(PASS_ORDER.clouds + 50);
     expect(HALO_SUNDOGS_PASS_ORDER).toBe(360);
 
-    const all = discoverPasses();
+    const all = [{ id: 'halo-sundogs', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((p) => p.id === 'halo-sundogs')).toBe(false);
     const active = enabledPasses(all, new Set([HALO_SUNDOGS_FLAG]));
     expect(active.some((p) => p.id === 'halo-sundogs')).toBe(true);
@@ -408,5 +413,103 @@ describe('HaloSundogsPass (?flags=halo-sundogs, order 360)', () => {
     await initPromise;
     expect(pass2.stats.lastSkipReason).toBe('uninitialized');
     expect(slowDevice.buffers.length).toBe(0);
+  });
+
+  it('enforces zero-discard hue-preserving WGSL, Option B defaulted-bands parity, overflow-safe wrap, f16->f32 fallback & 0-byte uniform dedup', async () => {
+    for (const src of [HALO_SUNDOGS_SHADER_WGSL, HALO_SUNDOGS_SHADER_F16_WGSL]) {
+      expect(src).not.toMatch(/\bdiscard\b/i);
+      expect(src).toContain('clampHaloSundogsHdr');
+      expect(src).toContain('inverseSqrt(rayLenSq)');
+      expect(src).not.toContain('normalize(in.rayDir)');
+    }
+
+    const ring = debugRing();
+    expect(haloSundogsOneillBandPairCount(ring)).toBe(0);
+    expect(haloSundogsOneillBandPairCount({ ...ring, ends: 'caps', bands: 1 })).toBe(0);
+    expect(haloSundogsOneillBandPairCount({ ...ring, ends: 'caps', bands: 6 })).toBe(3);
+    expect(haloSundogsOneillBandPairCount({ ...ring, ends: 'caps', bands: 30 })).toBe(12);
+    expect(
+      haloSundogsOneillBandPairCount({
+        ...ring,
+        ends: 'caps',
+        bands: undefined,
+        generator: ' ONeill-Banded-V1 ',
+      }),
+    ).toBe(3);
+    expect(
+      haloSundogsSkipReason(
+        { ...ring, ends: 'caps', bands: undefined, generator: 'oneill-banded-v1' },
+        0.25,
+        1,
+        0,
+        true,
+      ),
+    ).toBe('ok');
+
+    const wrapped = wrapHaloSundogsAbsS({ ts0: 1e305, s: 42 }, ring.circumferenceM);
+    expect(Number.isFinite(wrapped)).toBe(true);
+    expect(wrapped).toBeGreaterThanOrEqual(0);
+    expect(wrapped).toBeLessThan(ring.circumferenceM);
+
+    const out = new Float32Array(HALO_SUNDOGS_UNIFORM_FLOATS);
+    const negRes = packHaloSundogsInto(
+      {
+        ring,
+        view: baseView({ yaw: 0, pitch: 0.2 }),
+        width: 1280,
+        height: 720,
+        sunDir: [0.95, 0, 0.3],
+        sunVisible: 1,
+        overcast: 0,
+        timeS: -10,
+        active: true,
+        reducedMotion: false,
+      },
+      out,
+    );
+    expect(negRes.skipReason).toBe('ok');
+    expect(out[17]).toBeCloseTo(3590, 4);
+
+    // f16 -> f32 compile fallback + coalesced draw without standalone colorView/encoder + 0-byte uniform dedup.
+    const dev = makeMockDevice(true);
+    let failFirst = true;
+    dev.createRenderPipelineAsync.mockImplementation(async (desc: GPURenderPipelineDescriptor) => {
+      if (failFirst) {
+        failFirst = false;
+        throw new Error('f16 compile failure');
+      }
+      return { label: desc.label ?? 'pipe' };
+    });
+    const pass = createHaloSundogsPass({ reducedMotion: true });
+    pass.setDebugOverride({ sunDir: [0.96, 0, 0.28], sunVisible: 1, overcast: 0 });
+    await pass.init(dev.device, ring);
+    expect(pass.stats.usedF16).toBe(false);
+
+    const sharedEnc = makeMockPassEncoder();
+    const coalescedOnlyCtx = {
+      depthView: { label: 'depth' } as unknown as GPUTextureView,
+      width: 1280,
+      height: 720,
+      timeS: 10,
+      ring,
+      view: baseView({ timeS: 10 }),
+      sharedColorPass: {
+        encoder: sharedEnc as unknown as GPURenderPassEncoder,
+        hasDepth: false,
+        hasReadOnlyDepth: false,
+      },
+    } as unknown as HifiFrameContext;
+
+    pass.encode(coalescedOnlyCtx);
+    expect(pass.stats.drawCalls).toBe(1);
+    expect(pass.stats.lastCoalesced).toBe(true);
+    expect(pass.stats.lastUploadedBytes).toBe(HALO_SUNDOGS_UNIFORM_BYTES);
+    expect(dev.writeBuffer).toHaveBeenCalledTimes(1);
+
+    pass.encode({ ...coalescedOnlyCtx, timeS: 99, view: baseView({ timeS: 99 }) } as never);
+    expect(pass.stats.drawCalls).toBe(1);
+    expect(pass.stats.lastUploadedBytes).toBe(0);
+    expect(dev.writeBuffer).toHaveBeenCalledTimes(1);
+    pass.destroy();
   });
 });

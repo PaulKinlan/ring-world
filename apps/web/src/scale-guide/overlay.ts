@@ -92,25 +92,49 @@ export const SCALE_GUIDE_CSS = `
   font-variant-numeric: tabular-nums;
   box-shadow: 0 6px 20px rgb(0 0 0 / 0.42);
 }
-body:has(.aw-oneill-pill:not([hidden])) .aw-scale-guide-bar,
-body:has(.aw-first-light:not([hidden])) .aw-scale-guide-bar,
-body:has(.aw-live-presence:not([hidden])) .aw-scale-guide-bar,
-body:has(.aw-mcpc-trigger:not([hidden])) .aw-scale-guide-bar {
+:where(body:has(.aw-oneill-pill:not([hidden]))) .aw-scale-guide-bar {
   top: 108px;
 }
-body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])) .aw-scale-guide-bar,
-body:has(.aw-oneill-pill:not([hidden])):has(.aw-live-presence:not([hidden])) .aw-scale-guide-bar,
-body:has(.aw-oneill-pill:not([hidden])):has(.aw-mcpc-trigger:not([hidden])) .aw-scale-guide-bar,
-body:has(.aw-first-light:not([hidden])):has(.aw-live-presence:not([hidden])) .aw-scale-guide-bar,
-body:has(.aw-first-light:not([hidden])):has(.aw-mcpc-trigger:not([hidden])) .aw-scale-guide-bar,
-body:has(.aw-live-presence:not([hidden])):has(.aw-mcpc-trigger:not([hidden])) .aw-scale-guide-bar {
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden]))) .aw-scale-guide-bar {
   top: 152px;
 }
-body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-live-presence:not([hidden])) .aw-scale-guide-bar,
-body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-mcpc-trigger:not([hidden])) .aw-scale-guide-bar,
-body:has(.aw-oneill-pill:not([hidden])):has(.aw-live-presence:not([hidden])):has(.aw-mcpc-trigger:not([hidden])) .aw-scale-guide-bar,
-body:has(.aw-first-light:not([hidden])):has(.aw-live-presence:not([hidden])):has(.aw-mcpc-trigger:not([hidden])) .aw-scale-guide-bar {
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-live-presence:not([hidden]))) .aw-scale-guide-bar {
   top: 196px;
+}
+body:has(.aw-oneill-pill:not([hidden])) .aw-scale-guide-bar {
+  --aw-sg-oneill: 44px;
+}
+body:has(.aw-first-light:not([hidden])) .aw-scale-guide-bar {
+  --aw-sg-first-light: 44px;
+}
+body:has(.aw-live-presence:not([hidden])) .aw-scale-guide-bar {
+  --aw-sg-live-presence: 44px;
+}
+body:has(.aw-mcpc-trigger:not([hidden])) .aw-scale-guide-bar {
+  --aw-sg-mcpc: 44px;
+}
+body:has(.aw-ht-pill:not([hidden])) .aw-scale-guide-bar {
+  --aw-sg-ht: 44px;
+}
+body:has(.aw-ra-pill:not([hidden])) .aw-scale-guide-bar {
+  --aw-sg-ra: 44px;
+}
+body:has(
+    .aw-oneill-pill:not([hidden]),
+    .aw-first-light:not([hidden]),
+    .aw-live-presence:not([hidden]),
+    .aw-mcpc-trigger:not([hidden]),
+    .aw-ht-pill:not([hidden]),
+    .aw-ra-pill:not([hidden])
+  ) .aw-scale-guide-bar {
+  top: min(
+    calc(
+      64px + var(--aw-sg-oneill, 0px) + var(--aw-sg-first-light, 0px) +
+        var(--aw-sg-live-presence, 0px) + var(--aw-sg-mcpc, 0px) +
+        var(--aw-sg-ht, 0px) + var(--aw-sg-ra, 0px)
+    ),
+    calc(100dvh - 56px)
+  );
 }
 html.aw-clean .aw-scale-guide-svg,
 body.aw-clean .aw-scale-guide-svg,

@@ -3,8 +3,9 @@
 // Exact left-handed Arcward camera basis matching `frame/camera.ts` (`camRight = (-sin(yaw), cos(yaw), 0)`,
 // `camUp = cross(camFwd, camRight) = (-sp * cy, -sp * sy, cp)`), strict 0-draw fast-skips outside
 // `sunElevRad in [-0.28, -0.08]`, closed O'Neill cylinder exclusion, and zero per-frame allocations.
-import { PASS_ORDER, type RingSpec, type ViewState } from '@arcward/core';
+import { floorMod, PASS_ORDER, type RingSpec, TILE_BASE_M, type ViewState } from '@arcward/core';
 import { isCappedCylinder } from '../sky/oneill.ts';
+import { getNoctilucentCloudsWasmKernel, NOCTILUCENT_WASM_UNIFORM_FLOATS } from './wasm/index.ts';
 
 /** Feature flag gating deep-twilight mesospheric noctilucent wave clouds (`?flags=noctilucent-clouds`). */
 export const NOCTILUCENT_CLOUDS_FLAG = 'noctilucent-clouds';
@@ -55,6 +56,7 @@ export interface NoctilucentPassStats {
   lastSkipReason: NoctilucentSkipReason;
   lastStrength: number;
   usedF16: boolean;
+  lastUploadedBytes: number;
 }
 
 export interface NoctilucentPackInput {
@@ -96,6 +98,25 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
   return t * t * (3 - 2 * t);
 }
 
+/**
+ * Overflow-safe wrapped circumferential camera coordinate `s` on `[0, circumferenceM)`.
+ * Avoids `ts0 * TILE_BASE_M` float overflow even at extreme `ts0 = 1e305`.
+ */
+export function wrapNoctilucentCloudsAbsS(
+  pos: { readonly ts0: number; readonly s: number },
+  circumferenceM: number,
+): number {
+  if (!Number.isFinite(circumferenceM) || circumferenceM <= 0) return 0;
+  const ts0 = Number.isFinite(pos.ts0) ? pos.ts0 : 0;
+  const s = Number.isFinite(pos.s) ? pos.s : 0;
+  const tsMod = floorMod(ts0, circumferenceM);
+  const tileMod = floorMod(TILE_BASE_M, circumferenceM);
+  const base = floorMod(tsMod * tileMod, circumferenceM);
+  const sMod = floorMod(s, circumferenceM);
+  const wrapped = floorMod(base + sMod, circumferenceM);
+  return wrapped === 0 ? 0 : wrapped;
+}
+
 /** Deterministic seed phase in `[0, 2*pi)` safe for `bigint` or numeric `RingSpec.seed`. */
 export function noctilucentSeedPhase(seed: bigint | number | undefined): number {
   let lo = 0;
@@ -119,7 +140,9 @@ export function noctilucentSkipReason(
   active = true,
 ): NoctilucentSkipReason {
   if (!active || !ring) return 'inactive';
-  if (ring.condition === 'wrecked') return 'wrecked';
+  if (typeof ring.condition === 'string' && ring.condition.trim().toLowerCase() === 'wrecked') {
+    return 'wrecked';
+  }
   const density = ring.atmosphere?.density ?? 0;
   if (!Number.isFinite(density) || density <= NOCTILUCENT_MIN_DENSITY) return 'vacuum';
   if (isCappedCylinder(ring)) return 'cylinder';
@@ -129,11 +152,182 @@ export function noctilucentSkipReason(
   return 'ok';
 }
 
+const SKIP_BY_CODE: readonly NoctilucentSkipReason[] = [
+  'ok',
+  'uninitialized',
+  'inactive',
+  'vacuum',
+  'wrecked',
+  'cylinder',
+  'daylight',
+  'deep-night',
+  'away-from-solar-horizon',
+  'zero-viewport',
+];
+
+function sinPoly(r: number): number {
+  const r2 = r * r;
+  return (
+    r *
+    (1.0 +
+      r2 *
+        (-0.16666666666666666 +
+          r2 *
+            (0.008333333333333333 +
+              r2 *
+                (-0.0001984126984126984 +
+                  r2 * (0.0000027557319223985893 + r2 * -2.505210838544172e-8)))))
+  );
+}
+
+function cosPoly(r: number): number {
+  const r2 = r * r;
+  return (
+    1.0 +
+    r2 *
+      (-0.5 +
+        r2 *
+          (0.041666666666666664 +
+            r2 *
+              (-0.001388888888888889 +
+                r2 *
+                  (0.0000248015873015873 +
+                    r2 * (-0.00000027557319223985894 + r2 * 2.08767569878681e-9)))))
+  );
+}
+
+function trigPoly(x: number, isCos: number): number {
+  if (!Number.isFinite(x) || Math.abs(x) >= 1e9) return 0;
+  const kf = Math.round(x * 0.6366197723675814);
+  const r = x - kf * 1.570796012878418 - kf * 3.139164164167596e-7 - kf * 6.223372171896613e-14;
+  const adjQ = ((kf | 0) + isCos) & 3;
+  const val = (adjQ & 1) !== 0 ? cosPoly(r) : sinPoly(r);
+  return adjQ >= 2 ? -val : val;
+}
+
+function atanPoly(z: number): number {
+  const z2 = z * z;
+  return (
+    z *
+    (1.0 +
+      z2 *
+        (-0.3333333333333333 +
+          z2 *
+            (0.2 +
+              z2 *
+                (-0.14285714285714285 +
+                  z2 *
+                    (0.1111111111111111 +
+                      z2 *
+                        (-0.09090909090909091 +
+                          z2 *
+                            (0.07692307692307693 +
+                              z2 *
+                                (-0.06666666666666667 +
+                                  z2 * (0.058823529411764705 + z2 * -0.05263157894736842)))))))))
+  );
+}
+
+function atanPosPoly(x: number): number {
+  if (x <= 0) return 0;
+  if (x > 1.0) return 1.5707963267948966 - atanPosPoly(1.0 / x);
+  if (x > 0.41421356237309503) return 0.7853981633974483 + atanPoly((x - 1.0) / (x + 1.0));
+  return atanPoly(x);
+}
+
+function asinHalfPoly(x: number): number {
+  const x2 = x * x;
+  return (
+    x *
+    (1.0 +
+      x2 *
+        (0.16666666666666666 +
+          x2 *
+            (0.075 +
+              x2 *
+                (0.044642857142857144 +
+                  x2 *
+                    (0.030381944444444444 +
+                      x2 *
+                        (0.022372159090909092 +
+                          x2 * (0.017352764423076924 + x2 * 0.01396484375)))))))
+  );
+}
+
+function asinPoly(x: number): number {
+  const ax = Math.abs(x);
+  const res =
+    ax > 0.5
+      ? 1.5707963267948966 - 2.0 * asinHalfPoly(Math.sqrt(Math.max(0.0, 0.5 * (1.0 - ax))))
+      : asinHalfPoly(ax);
+  return x < 0 ? -res : res;
+}
+
 /**
  * Packs 112-byte uniform block for `NoctilucentCloudsPass` using the exact left-handed Arcward
  * camera basis matching `frame/camera.ts`. Mutates `resultOut` in-place when supplied (0 allocs).
  */
 export function packNoctilucentCloudsInto(
+  input: NoctilucentPackInput,
+  out: Float32Array,
+  resultOut?: NoctilucentPackResult,
+): NoctilucentPackResult {
+  if (out.length < NOCTILUCENT_UNIFORM_FLOATS) {
+    return writeNoctilucentResult(resultOut, 'uninitialized', 0);
+  }
+  const k = getNoctilucentCloudsWasmKernel();
+  if (k && out.length >= NOCTILUCENT_WASM_UNIFORM_FLOATS) {
+    const ring = input.ring;
+    const isWrecked =
+      typeof ring?.condition === 'string' && ring.condition.trim().toLowerCase() === 'wrecked';
+    const isCyl = ring ? isCappedCylinder(ring) : false;
+    const starRgb = ring?.star?.colorRGB;
+    const starR = Number.isFinite(starRgb?.[0]) ? clamp(starRgb?.[0] ?? 1, 0.7, 1.3) : 1;
+    const starG = Number.isFinite(starRgb?.[1]) ? clamp(starRgb?.[1] ?? 1, 0.7, 1.3) : 1;
+    const starB = Number.isFinite(starRgb?.[2]) ? clamp(starRgb?.[2] ?? 1, 0.7, 1.3) : 1;
+
+    const pf = k.paramsF64;
+    pf[0] = input.width;
+    pf[1] = input.height;
+    pf[2] = input.sunDir[0] ?? 1;
+    pf[3] = input.sunDir[1] ?? 0;
+    pf[4] = input.sunDir[2] ?? -0.17;
+    pf[5] = input.view.yaw;
+    pf[6] = input.view.pitch;
+    pf[7] = input.view.fovRad;
+    pf[8] = input.timeS;
+    pf[9] = ring?.atmosphere?.density ?? 0;
+    pf[10] = ring ? noctilucentSeedPhase(ring.seed) : 0;
+    pf[11] = starR;
+    pf[12] = starG;
+    pf[13] = starB;
+    pf[14] = NOCTILUCENT_MIN_ELEV_RAD;
+    pf[15] = NOCTILUCENT_MAX_ELEV_RAD;
+    pf[16] = NOCTILUCENT_MIN_SUN_ELEV_RAD;
+    pf[17] = NOCTILUCENT_MAX_SUN_ELEV_RAD;
+    pf[18] = NOCTILUCENT_HALF_AZ_RAD;
+    pf[19] = NOCTILUCENT_MAX_HDR;
+    pf[20] = NOCTILUCENT_MIN_DENSITY;
+    pf[21] = input.active && ring ? 1 : 0;
+    pf[22] = isWrecked ? 4 : isCyl ? 5 : 0;
+    pf[23] = input.reducedMotion ? 1 : 0;
+
+    const code = k.exports.packNoctilucent();
+    const reason = SKIP_BY_CODE[code] ?? 'inactive';
+    if (reason !== 'ok') {
+      return writeNoctilucentResult(resultOut, reason, 0);
+    }
+    out.set(k.outF32, 0);
+    return writeNoctilucentResult(resultOut, 'ok', k.outStrengthF64[0] ?? 0);
+  }
+  return packNoctilucentCloudsIntoTs(input, out, resultOut);
+}
+
+/**
+ * Pure TypeScript reference implementation of `packNoctilucentCloudsInto` for parity tests
+ * and automatic runtime fallback when WebAssembly is unavailable.
+ */
+export function packNoctilucentCloudsIntoTs(
   input: NoctilucentPackInput,
   out: Float32Array,
   resultOut?: NoctilucentPackResult,
@@ -155,7 +349,7 @@ export function packNoctilucentCloudsInto(
   const sx = rawSx / sLen;
   const sy = rawSy / sLen;
   const sz = clamp(rawSz / sLen, -1, 1);
-  const sunElevRad = Math.asin(sz);
+  const sunElevRad = asinPoly(sz);
 
   const skip = noctilucentSkipReason(input.ring, sunElevRad, input.active);
   if (skip !== 'ok' || !input.ring) {
@@ -176,10 +370,10 @@ export function packNoctilucentCloudsInto(
   const pitch = Number.isFinite(input.view.pitch) ? clamp(input.view.pitch, -1.55, 1.55) : 0;
   const fovRad = Number.isFinite(input.view.fovRad) ? clamp(input.view.fovRad, 0.25, 2.4) : 1.1;
 
-  const cy = Math.cos(yaw);
-  const syaw = Math.sin(yaw);
-  const cp = Math.cos(pitch);
-  const sp = Math.sin(pitch);
+  const cy = trigPoly(yaw, 1);
+  const syaw = trigPoly(yaw, 0);
+  const cp = trigPoly(pitch, 1);
+  const sp = trigPoly(pitch, 0);
 
   // Exact left-handed Arcward camera basis matching `packages/render/src/frame/camera.ts`.
   const fx = cp * cy;
@@ -194,16 +388,16 @@ export function packNoctilucentCloudsInto(
   const uz = cp;
 
   const aspect = input.width / input.height;
-  const tanHalfFov = Math.tan(fovRad * 0.5);
-  const halfDiagFov = Math.atan(tanHalfFov * Math.hypot(aspect, 1));
+  const tanHalfFov = trigPoly(fovRad * 0.5, 0) / trigPoly(fovRad * 0.5, 1);
+  const halfDiagFov = atanPosPoly(tanHalfFov * Math.hypot(aspect, 1));
 
   // Conservative frustum cull: skip with 0 draws if the entire solar-horizon ribbon lies outside view.
   const ribbonMidElev = 0.5 * (NOCTILUCENT_MIN_ELEV_RAD + NOCTILUCENT_MAX_ELEV_RAD);
-  const midCos = Math.cos(ribbonMidElev);
-  const midSin = Math.sin(ribbonMidElev);
+  const midCos = trigPoly(ribbonMidElev, 1);
+  const midSin = trigPoly(ribbonMidElev, 0);
   const midDot = fx * (sunHorizX * midCos) + fy * (sunHorizY * midCos) + fz * midSin;
   // Angular bounding radius of the ribbon around its midpoint (~1.22 rad).
-  const minDot = Math.cos(Math.min(Math.PI, 1.24 + halfDiagFov));
+  const minDot = trigPoly(Math.min(Math.PI, 1.24 + halfDiagFov), 1);
   if (
     midDot < minDot ||
     pitch < NOCTILUCENT_MIN_ELEV_RAD - halfDiagFov - 0.04 ||
@@ -233,7 +427,8 @@ export function packNoctilucentCloudsInto(
     1,
   );
   const seedPhase = noctilucentSeedPhase(input.ring.seed);
-  const animTimeS = input.reducedMotion || !Number.isFinite(input.timeS) ? 0 : input.timeS % 3600;
+  const animTimeS =
+    input.reducedMotion || !Number.isFinite(input.timeS) ? 0 : floorMod(input.timeS, 3600);
 
   const starRgb = input.ring.star?.colorRGB;
   const starR = Number.isFinite(starRgb?.[0]) ? clamp(starRgb?.[0] ?? 1, 0.7, 1.3) : 1;

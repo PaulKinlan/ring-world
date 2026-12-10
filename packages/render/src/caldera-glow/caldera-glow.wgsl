@@ -47,6 +47,16 @@ fn cgWrap(v: f32) -> f32 {
 
 @vertex
 fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOut {
+  var out: VOut;
+  out.pos = vec4<f32>(2.0, 2.0, 0.0, 1.0);
+  out.uv = cgvec2(cgf16(0.0));
+  out.ventData = cgvec4(cgf16(0.0));
+
+  let glowGain = cg.glowParams.x;
+  if (!(glowGain > 0.0 && glowGain < 1e6)) {
+    return out;
+  }
+
   let inst = vents[iid];
   let dsM = inst.posAndWidth.x;
   let duM = inst.posAndWidth.y;
@@ -57,16 +67,16 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
   let phase = inst.fissureInfo.z;
   let pulseHz = inst.fissureInfo.w;
 
-  let distHoriz = sqrt(dsM * dsM + duM * duM);
+  let dist2 = dsM * dsM + duM * duM;
+  if (!(dist2 >= 0.0 && dist2 < 1e20)) {
+    return out;
+  }
+  let distHoriz = sqrt(dist2);
   let rangeFade = 1.0 - smoothstep(cg.glowParams.z * 0.58, cg.glowParams.z, distHoriz);
   let nearFade = smoothstep(3.0, 14.0, distHoriz);
   let heatVis = heatCore * rangeFade * nearFade;
 
-  var out: VOut;
-  if (heatVis <= 0.002) {
-    out.pos = vec4<f32>(0.0, 0.0, 2.0, 1.0);
-    out.uv = cgvec2(cgf16(0.0));
-    out.ventData = cgvec4(cgf16(0.0));
+  if (!(heatVis > 0.002 && heatVis < 1e6)) {
     return out;
   }
 
@@ -106,12 +116,23 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
   out.pos = frame.viewProj * vec4<f32>(worldPos, 1.0);
   out.uv = cgvec2(cgf16(sx), cgf16(sy));
   out.ventData = cgvec4(
-    cgf16(cg.glowParams.x * heatVis * breath),
-    cgf16(phase),
+    cgf16(clamp(glowGain * heatVis * breath, 0.0, 16.0)),
+    cgf16(cgWrap(phase)),
     cgf16(driftPhase),
     cgf16(ripplePhase),
   );
   return out;
+}
+
+fn clampCalderaGlowHdr(rgb: vec3<f32>, maxHdr: f32) -> vec3<f32> {
+  let safeCap = select(0.48, clamp(maxHdr, 0.05, 4.0), maxHdr > 0.0 && maxHdr < 1e6);
+  let safe = vec3<f32>(
+    select(0.0, rgb.x, rgb.x > 0.0 && rgb.x < 1e6),
+    select(0.0, rgb.y, rgb.y > 0.0 && rgb.y < 1e6),
+    select(0.0, rgb.z, rgb.z > 0.0 && rgb.z < 1e6),
+  );
+  let peak = max(safe.x, max(safe.y, safe.z));
+  return select(safe, safe * (safeCap / max(peak, 1e-6)), peak > safeCap);
 }
 
 @fragment
@@ -153,6 +174,6 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     coreCol * (fissureCore * cgf16(0.52)) +
     craterRimSmoke * (haloEnv * plumeRipple * cgf16(0.28));
 
-  let capped = min(rawRgb * in.ventData.x, cgvec3(cgf16(cg.glowParams.y)));
-  return vec4<f32>(vec3<f32>(capped), 0.0);
+  let combined = vec3<f32>(rawRgb) * f32(in.ventData.x);
+  return vec4<f32>(clampCalderaGlowHdr(combined, cg.glowParams.y), 0.0);
 }

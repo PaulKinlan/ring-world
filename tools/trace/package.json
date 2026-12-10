@@ -14,6 +14,8 @@
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "lint": "biome check .",
     "test": "vitest run --passWithNoTests",
+    "test:node": "vitest run --passWithNoTests --exclude src/record.test.ts",
+    "test:browser": "vitest run src/record.test.ts",
     "trace": "node src/cli.ts"
   },
   "devDependencies": {

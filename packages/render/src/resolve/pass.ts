@@ -30,8 +30,9 @@ import {
   type RenderPassFactory,
   type RingSpec,
 } from '@arcward/core';
+import { obs } from '@arcward/obs';
 import { applySharedColorViewport } from '../frame/hifi-hooks.ts';
-import { DynamicResolution } from './dynres.ts';
+import { DynamicResolution, type DynResFloorInfo, type DynResStepInfo } from './dynres.ts';
 import { jitterNdc } from './jitter.ts';
 import { MOTION_UNWRITTEN } from './reproject.ts';
 import resolveBodyWgsl from './resolve.wgsl?raw';
@@ -42,6 +43,27 @@ import resolveComputeBodyWgsl from './resolve-compute.wgsl?raw';
  * page (decision 2026-12-08-temporal-resolve-choices).
  */
 export const flag = 'taa';
+
+/** Obs event emitted whenever dynamic resolution changes internal scale (#4573). */
+export const RENDER_DYNRES_EVENT = 'render.dynres';
+/** Obs event emitted when dynamic resolution stays over budget at its floor (`min`, #4573). */
+export const RENDER_TIER_HEAVY_EVENT = 'render.tier-heavy';
+
+function roundScale(v: number): number {
+  return Math.round(v * 1000) / 1000;
+}
+
+function roundMs(v: number): number {
+  return Math.round(v * 100) / 100;
+}
+
+function safeObsEvent(name: string, data: Record<string, string | number | boolean>): void {
+  try {
+    obs.event(name, data);
+  } catch {
+    // Telemetry errors must never disrupt the render pass.
+  }
+}
 
 /** Largest linear HDR radiance preserved by `sane()` (matches `MAX_RADIANCE` in `resolve.wgsl`). */
 export const RESOLVE_MAX_RADIANCE = 60_000;
@@ -200,6 +222,7 @@ export class ResolvePass implements RenderPass {
 
   #device: GPUDevice | null = null;
   #useShaderF16 = false;
+  #lastUploadedBytes = 0;
   #layout: GPUBindGroupLayout | null = null;
   #resolve: GPURenderPipeline | null = null;
   #upscale: GPURenderPipeline | null = null;
@@ -279,6 +302,7 @@ export class ResolvePass implements RenderPass {
   /** Dynamic resolution for the tier in use; made on the first `internalScale` call. */
   #dynres: DynamicResolution | null = null;
   #dynresLevel: QualityLevel | null = null;
+  #onTierHeavy: ((info: DynResFloorInfo) => void) | null = null;
 
   readonly frameHooks: ResolveFrameHooks = {
     jitter: (frameIndex, width, height, quality, out) => {
@@ -309,6 +333,16 @@ export class ResolvePass implements RenderPass {
   /** True when the active device enabled `shader-f16` bounded blend math. */
   get usingF16(): boolean {
     return this.#useShaderF16;
+  }
+
+  /** Mirror of `usingF16` matching other core render passes' diagnostic interface. */
+  get lastUsedF16(): boolean {
+    return this.#useShaderF16;
+  }
+
+  /** Byte count uploaded to the resolve params uniform buffer on the most recent encode (`0` when deduplicated). */
+  get lastUploadedBytes(): number {
+    return this.#lastUploadedBytes;
   }
 
   /** True when WCAG `prefers-reduced-motion` suppresses sub-pixel jitter and extra sharpening. */
@@ -387,6 +421,11 @@ export class ResolvePass implements RenderPass {
     return this.#dynres;
   }
 
+  /** Registers an optional hook invoked when dynamic resolution sits over budget at its floor (#4573). */
+  setOnTierHeavy(cb: ((info: DynResFloorInfo) => void) | null): void {
+    this.#onTierHeavy = cb;
+  }
+
   /**
    * Drops the history for the next frame: call on a camera cut (a teleport), where last
    * frame's image has nothing to do with this one.
@@ -430,35 +469,14 @@ export class ResolvePass implements RenderPass {
         { binding: 6, visibility: stageFragment, sampler: { type: 'filtering' } },
       ],
     });
-    const module = device.createShaderModule({
-      label: 'resolve',
-      code: useShaderF16 ? RESOLVE_F16_WGSL : RESOLVE_WGSL,
-    });
     const pipelineLayout = device.createPipelineLayout({
       label: 'resolve',
       bindGroupLayouts: [layout],
     });
-    const make = (entryPoint: string): Promise<GPURenderPipeline> => {
-      const desc: GPURenderPipelineDescriptor = {
-        label: `resolve ${entryPoint}`,
-        layout: pipelineLayout,
-        vertex: { module, entryPoint: 'vs' },
-        fragment: { module, entryPoint, targets: [{ format: RENDER_TARGETS.history.format }] },
-        primitive: { topology: 'triangle-list' },
-      };
-      return typeof device.createRenderPipelineAsync === 'function'
-        ? device.createRenderPipelineAsync(desc)
-        : Promise.resolve(device.createRenderPipeline(desc));
-    };
-    const [resolve, upscale] = await Promise.all([make('fsResolve'), make('fsUpscale')]);
-    if (gen !== this.#initGen) return;
-    let csLayout: GPUBindGroupLayout | null = null;
-    let csPipelineLayout: GPUPipelineLayout | null = null;
-    let csModule: GPUShaderModule | null = null;
-    let csResolve: GPUComputePipeline | null = null;
-    let csUpscale: GPUComputePipeline | null = null;
     const hasComputeAsync = typeof device.createComputePipelineAsync === 'function';
     const hasComputeSync = typeof device.createComputePipeline === 'function';
+    let csLayout: GPUBindGroupLayout | null = null;
+    let csPipelineLayout: GPUPipelineLayout | null = null;
     if (hasComputeAsync || hasComputeSync) {
       csLayout = device.createBindGroupLayout({
         label: 'resolve compute',
@@ -477,30 +495,74 @@ export class ResolvePass implements RenderPass {
           },
         ],
       });
-      csModule = device.createShaderModule({
-        label: 'resolve compute',
-        code: useShaderF16 ? RESOLVE_COMPUTE_F16_WGSL : RESOLVE_COMPUTE_WGSL,
-      });
       csPipelineLayout = device.createPipelineLayout({
         label: 'resolve compute',
         bindGroupLayouts: [csLayout],
       });
-      const makeCs = (entryPoint: string): Promise<GPUComputePipeline> => {
-        const desc: GPUComputePipelineDescriptor = {
-          label: `resolve ${entryPoint}`,
-          layout: csPipelineLayout as GPUPipelineLayout,
-          compute: { module: csModule as GPUShaderModule, entryPoint },
-        };
-        return hasComputeAsync
-          ? device.createComputePipelineAsync(desc)
-          : Promise.resolve(device.createComputePipeline(desc));
-      };
-      [csResolve, csUpscale] = await Promise.all([makeCs('csResolve'), makeCs('csUpscale')]);
     }
-    if (gen !== this.#initGen) return;
+
+    const compilePipelines = async (useF16: boolean) => {
+      const module = device.createShaderModule({
+        label: 'resolve',
+        code: useF16 ? RESOLVE_F16_WGSL : RESOLVE_WGSL,
+      });
+      const make = (entryPoint: string): Promise<GPURenderPipeline> => {
+        const desc: GPURenderPipelineDescriptor = {
+          label: `resolve ${entryPoint}`,
+          layout: pipelineLayout,
+          vertex: { module, entryPoint: 'vs' },
+          fragment: { module, entryPoint, targets: [{ format: RENDER_TARGETS.history.format }] },
+          primitive: { topology: 'triangle-list' },
+        };
+        return typeof device.createRenderPipelineAsync === 'function'
+          ? device.createRenderPipelineAsync(desc)
+          : Promise.resolve(device.createRenderPipeline(desc));
+      };
+      const [resolve, upscale] = await Promise.all([make('fsResolve'), make('fsUpscale')]);
+      if (gen !== this.#initGen) return null;
+      let csModule: GPUShaderModule | null = null;
+      let csResolve: GPUComputePipeline | null = null;
+      let csUpscale: GPUComputePipeline | null = null;
+      if (csPipelineLayout) {
+        csModule = device.createShaderModule({
+          label: 'resolve compute',
+          code: useF16 ? RESOLVE_COMPUTE_F16_WGSL : RESOLVE_COMPUTE_WGSL,
+        });
+        const makeCs = (entryPoint: string): Promise<GPUComputePipeline> => {
+          const desc: GPUComputePipelineDescriptor = {
+            label: `resolve ${entryPoint}`,
+            layout: csPipelineLayout,
+            compute: { module: csModule as GPUShaderModule, entryPoint },
+          };
+          return hasComputeAsync
+            ? device.createComputePipelineAsync(desc)
+            : Promise.resolve(device.createComputePipeline(desc));
+        };
+        [csResolve, csUpscale] = await Promise.all([makeCs('csResolve'), makeCs('csUpscale')]);
+      }
+      if (gen !== this.#initGen) return null;
+      return { resolve, upscale, csModule, csResolve, csUpscale };
+    };
+
+    let actualUseF16 = useShaderF16;
+    let compiled: Awaited<ReturnType<typeof compilePipelines>>;
+    if (!useShaderF16) {
+      compiled = await compilePipelines(false);
+    } else {
+      try {
+        compiled = await compilePipelines(true);
+      } catch (err) {
+        if (gen !== this.#initGen) throw err;
+        actualUseF16 = false;
+        compiled = await compilePipelines(false);
+      }
+    }
+    if (gen !== this.#initGen || !compiled) return;
+    const { resolve, upscale, csModule, csResolve, csUpscale } = compiled;
     try {
       this.#device = device;
-      this.#useShaderF16 = useShaderF16;
+      this.#useShaderF16 = actualUseF16;
+      this.#lastUploadedBytes = 0;
       this.#layout = layout;
       this.#resolve = resolve;
       this.#upscale = upscale;
@@ -591,6 +653,9 @@ export class ResolvePass implements RenderPass {
     if (dirty) {
       device.queue.writeBuffer(paramsBuffer, 0, p.buffer, p.byteOffset, p.byteLength);
       for (let i = 0; i < PARAM_FLOATS; i++) w[i] = p[i] as number;
+      this.#lastUploadedBytes = p.byteLength;
+    } else {
+      this.#lastUploadedBytes = 0;
     }
 
     const writeTex = (t as { historyWriteTexture?: GPUTexture }).historyWriteTexture;
@@ -695,6 +760,7 @@ export class ResolvePass implements RenderPass {
     this.#sampler = null;
     this.#device = null;
     this.#useShaderF16 = false;
+    this.#lastUploadedBytes = 0;
     this.#reset = true;
     this.#wasTaa = false;
     this.#written.fill(Number.NaN);
@@ -719,6 +785,30 @@ export class ResolvePass implements RenderPass {
         min: tier.internalScaleMin,
         max: tier.internalScaleMax,
         budgetMs: level === 'hero' ? FRAME_BUDGET_MS.gpuHero : FRAME_BUDGET_MS.gpu,
+        tier: level,
+        onStep: (step: DynResStepInfo) => {
+          safeObsEvent(RENDER_DYNRES_EVENT, {
+            tier: step.tier,
+            from: roundScale(step.from),
+            to: roundScale(step.to),
+            gpuMs: roundMs(step.gpuMs),
+            statMs: roundMs(step.statMs),
+            budgetMs: roundMs(step.budgetMs),
+            usesGpuTime: step.usesGpuTime,
+          });
+        },
+        onFloorOverBudget: (info: DynResFloorInfo) => {
+          safeObsEvent(RENDER_TIER_HEAVY_EVENT, {
+            tier: info.tier,
+            scale: roundScale(info.scale),
+            gpuMs: roundMs(info.gpuMs),
+            statMs: roundMs(info.statMs),
+            budgetMs: roundMs(info.budgetMs),
+            usesGpuTime: info.usesGpuTime,
+            streak: info.streak,
+          });
+          this.#onTierHeavy?.(info);
+        },
       });
       this.#dynres = d;
       this.#dynresLevel = level;

@@ -6,6 +6,29 @@ import type { RenderWorkerHooks } from '@arcward/render';
 import { ringKey } from '@arcward/ringspec';
 
 export const RIM_AURORA_MAX_BRIDGE_ITEMS = 16;
+export const MAX_RIM_AURORA_RING_KEY_CHARS = 256;
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function ownProp(rec: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(rec, key) ? rec[key] : undefined;
+}
+
+function sanitizeRingKey(value: unknown): RingKey | null {
+  if (typeof value !== 'string') return null;
+  if (value.length === 0 || value.length > MAX_RIM_AURORA_RING_KEY_CHARS) return null;
+  return value;
+}
+
+function safeObsError(err: unknown, context: Record<string, unknown>): void {
+  try {
+    obs.error(err, context);
+  } catch {
+    // Never let telemetry failures disrupt worker hooks.
+  }
+}
 
 export type AuroraPaletteId = 'emerald-teal' | 'violet-magenta' | 'solar-storm';
 
@@ -36,12 +59,30 @@ export interface RimAuroraPortMessage {
   readonly port: MessagePort;
 }
 
+export const RIM_AURORA_ACTIVITY_STRIDE = 3;
+export const RIM_AURORA_CURTAIN_PACKED_STRIDE = 11;
+
+const PALETTE_ORDER: readonly AuroraPaletteId[] = ['emerald-teal', 'violet-magenta', 'solar-storm'];
+const PALETTE_TO_INDEX: Readonly<Record<AuroraPaletteId, number>> = {
+  'emerald-teal': 0,
+  'violet-magenta': 1,
+  'solar-storm': 2,
+};
+
 export type RimAuroraPortPayload =
   | {
       readonly type: 'setAurora';
       readonly ringKey: RingKey;
       readonly curtains: readonly AuroraCurtainRenderInput[];
       readonly activity: AuroraActivityInput;
+      readonly active?: boolean;
+      readonly reducedMotion?: boolean;
+    }
+  | {
+      readonly type: 'setAuroraPacked';
+      readonly ringKey: RingKey;
+      readonly count: number;
+      readonly data: Float64Array | Float32Array;
       readonly active?: boolean;
       readonly reducedMotion?: boolean;
     }
@@ -86,7 +127,8 @@ function clampFinite(value: unknown, lo: number, hi: number, fallback: number): 
   return clamped === 0 ? 0 : clamped;
 }
 
-function safeRingKey(spec: RingSpec): RingKey | null {
+function safeRingKey(spec: RingSpec | null | undefined): RingKey | null {
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return null;
   try {
     return ringKey(spec);
   } catch {
@@ -94,45 +136,58 @@ function safeRingKey(spec: RingSpec): RingKey | null {
   }
 }
 
+export function isRimAuroraPortMessage(raw: unknown): raw is RimAuroraPortMessage {
+  if (!isPlainRecord(raw)) return false;
+  if (ownProp(raw, '__arcwardRimAuroraPort') !== true) return false;
+  const port = ownProp(raw, 'port');
+  return (
+    typeof port === 'object' &&
+    port !== null &&
+    !Array.isArray(port) &&
+    typeof (port as MessagePort).addEventListener === 'function'
+  );
+}
+
 export function sanitizeAuroraCurtainItem(raw: unknown): AuroraCurtainRenderInput | null {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const item = raw as Partial<AuroraCurtainRenderInput>;
-  const p = item.pos;
+  if (!isPlainRecord(raw)) return null;
+  const p = ownProp(raw, 'pos');
+  if (!isPlainRecord(p)) return null;
+  const ts0 = ownProp(p, 'ts0');
+  const s = ownProp(p, 's');
+  const u = ownProp(p, 'u');
+  const h = ownProp(p, 'h');
   if (
-    !p ||
-    typeof p !== 'object' ||
-    Array.isArray(p) ||
-    typeof p.ts0 !== 'number' ||
-    typeof p.s !== 'number' ||
-    typeof p.u !== 'number' ||
-    typeof p.h !== 'number' ||
-    !Number.isFinite(p.ts0) ||
-    !Number.isFinite(p.s) ||
-    !Number.isFinite(p.u) ||
-    !Number.isFinite(p.h)
+    typeof ts0 !== 'number' ||
+    typeof s !== 'number' ||
+    typeof u !== 'number' ||
+    typeof h !== 'number' ||
+    !Number.isFinite(ts0) ||
+    !Number.isFinite(s) ||
+    !Number.isFinite(u) ||
+    !Number.isFinite(h)
   ) {
     return null;
   }
+  const rawPalette = ownProp(raw, 'palette');
   const palette: AuroraPaletteId =
-    typeof item.palette === 'string' && Object.hasOwn(VALID_PALETTES, item.palette)
-      ? (item.palette as AuroraPaletteId)
+    typeof rawPalette === 'string' && Object.hasOwn(VALID_PALETTES, rawPalette)
+      ? (rawPalette as AuroraPaletteId)
       : 'emerald-teal';
+  const rawPhase = ownProp(raw, 'phaseOffset');
 
   return {
     pos: {
-      ts0: p.ts0 === 0 ? 0 : p.ts0,
-      s: p.s === 0 ? 0 : p.s,
-      u: p.u === 0 ? 0 : p.u,
-      h: p.h === 0 ? 0 : p.h,
+      ts0: ts0 === 0 ? 0 : ts0,
+      s: s === 0 ? 0 : s,
+      u: u === 0 ? 0 : u,
+      h: h === 0 ? 0 : h,
     },
-    spanS: clampFinite(item.spanS, 120, 90_000, 3200),
-    ribbonHeightM: clampFinite(item.ribbonHeightM, 80, 80_000, 1600),
-    baseAltitudeM: clampFinite(item.baseAltitudeM, 200, 120_000, 1400),
-    intensity: clampFinite(item.intensity, 0, 1.5, 0.7),
+    spanS: clampFinite(ownProp(raw, 'spanS'), 120, 90_000, 3200),
+    ribbonHeightM: clampFinite(ownProp(raw, 'ribbonHeightM'), 80, 80_000, 1600),
+    baseAltitudeM: clampFinite(ownProp(raw, 'baseAltitudeM'), 200, 120_000, 1400),
+    intensity: clampFinite(ownProp(raw, 'intensity'), 0, 1.5, 0.7),
     palette,
-    ...(item.phaseOffset !== undefined
-      ? { phaseOffset: clampFinite(item.phaseOffset, 0, 1, 0) }
-      : {}),
+    ...(rawPhase !== undefined ? { phaseOffset: clampFinite(rawPhase, 0, 1, 0) } : {}),
   };
 }
 
@@ -147,15 +202,112 @@ export function sanitizeAuroraCurtainItems(raw: unknown): readonly AuroraCurtain
 }
 
 export function sanitizeAuroraActivity(raw: unknown): AuroraActivityInput {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+  if (!isPlainRecord(raw)) {
     return { skyLight: 0.4, eclipseBoost: 0, activityLevel: 0 };
   }
-  const r = raw as Partial<AuroraActivityInput>;
   return {
-    skyLight: clampFinite(r.skyLight, 0, 1, 0.4),
-    eclipseBoost: clampFinite(r.eclipseBoost, 0, 1, 0),
-    activityLevel: clampFinite(r.activityLevel, 0, 1.5, 0),
+    skyLight: clampFinite(ownProp(raw, 'skyLight'), 0, 1, 0.4),
+    eclipseBoost: clampFinite(ownProp(raw, 'eclipseBoost'), 0, 1, 0),
+    activityLevel: clampFinite(ownProp(raw, 'activityLevel'), 0, 1.5, 0),
   };
+}
+
+/** Packs aurora activity + curtains into one contiguous transferable typed array. */
+export function packRimAurora(
+  curtains: readonly AuroraCurtainRenderInput[],
+  activity: AuroraActivityInput,
+): Float64Array {
+  const n = Math.min(RIM_AURORA_MAX_BRIDGE_ITEMS, curtains.length);
+  const out = new Float64Array(RIM_AURORA_ACTIVITY_STRIDE + n * RIM_AURORA_CURTAIN_PACKED_STRIDE);
+  out[0] = activity.skyLight;
+  out[1] = activity.eclipseBoost;
+  out[2] = activity.activityLevel;
+  for (let i = 0; i < n; i++) {
+    const item = curtains[i];
+    if (!item) continue;
+    const base = RIM_AURORA_ACTIVITY_STRIDE + i * RIM_AURORA_CURTAIN_PACKED_STRIDE;
+    out[base] = item.pos.ts0;
+    out[base + 1] = item.pos.s;
+    out[base + 2] = item.pos.u;
+    out[base + 3] = item.pos.h;
+    out[base + 4] = item.spanS;
+    out[base + 5] = item.ribbonHeightM;
+    out[base + 6] = item.baseAltitudeM;
+    out[base + 7] = item.intensity;
+    out[base + 8] = Object.hasOwn(PALETTE_TO_INDEX, item.palette)
+      ? PALETTE_TO_INDEX[item.palette]
+      : 0;
+    out[base + 9] = item.phaseOffset !== undefined ? 1 : 0;
+    out[base + 10] = item.phaseOffset ?? 0;
+  }
+  return out;
+}
+
+/** Unpacks and validates a transferred `Float64Array`/`Float32Array` rim-aurora payload. */
+export function unpackRimAurora(
+  raw: unknown,
+  countRaw?: unknown,
+): {
+  readonly curtains: AuroraCurtainRenderInput[];
+  readonly activity: AuroraActivityInput;
+} | null {
+  if (
+    !(raw instanceof Float64Array || raw instanceof Float32Array) ||
+    raw.length < RIM_AURORA_ACTIVITY_STRIDE
+  ) {
+    return null;
+  }
+  const activity: AuroraActivityInput = {
+    skyLight: clampFinite(raw[0], 0, 1, 0.4),
+    eclipseBoost: clampFinite(raw[1], 0, 1, 0),
+    activityLevel: clampFinite(raw[2], 0, 1.5, 0),
+  };
+  const maxByLen = Math.floor(
+    (raw.length - RIM_AURORA_ACTIVITY_STRIDE) / RIM_AURORA_CURTAIN_PACKED_STRIDE,
+  );
+  const requested =
+    typeof countRaw === 'number' && Number.isInteger(countRaw) && countRaw >= 0
+      ? Math.min(countRaw, maxByLen)
+      : maxByLen;
+  const n = Math.min(RIM_AURORA_MAX_BRIDGE_ITEMS, requested);
+  const curtains: AuroraCurtainRenderInput[] = [];
+  for (let i = 0; i < n; i++) {
+    const base = RIM_AURORA_ACTIVITY_STRIDE + i * RIM_AURORA_CURTAIN_PACKED_STRIDE;
+    const ts0 = raw[base];
+    const s = raw[base + 1];
+    const u = raw[base + 2];
+    const h = raw[base + 3];
+    if (
+      ts0 === undefined ||
+      s === undefined ||
+      u === undefined ||
+      h === undefined ||
+      !Number.isFinite(ts0) ||
+      !Number.isFinite(s) ||
+      !Number.isFinite(u) ||
+      !Number.isFinite(h)
+    ) {
+      continue;
+    }
+    const paletteIdx = Math.trunc(raw[base + 8] ?? 0);
+    const palette: AuroraPaletteId = PALETTE_ORDER[paletteIdx] ?? 'emerald-teal';
+    const hasPhase = (raw[base + 9] ?? 0) >= 0.5;
+    curtains.push({
+      pos: {
+        ts0: ts0 === 0 ? 0 : ts0,
+        s: s === 0 ? 0 : s,
+        u: u === 0 ? 0 : u,
+        h: h === 0 ? 0 : h,
+      },
+      spanS: clampFinite(raw[base + 4], 120, 90_000, 3200),
+      ribbonHeightM: clampFinite(raw[base + 5], 80, 80_000, 1600),
+      baseAltitudeM: clampFinite(raw[base + 6], 200, 120_000, 1400),
+      intensity: clampFinite(raw[base + 7], 0, 1.5, 0.7),
+      palette,
+      ...(hasPhase ? { phaseOffset: clampFinite(raw[base + 10], 0, 1, 0) } : {}),
+    });
+  }
+  return { curtains, activity };
 }
 
 /** Auto-discovered by `apps/web/src/workers/render-bridges.ts`. */
@@ -163,6 +315,9 @@ export function attachRimAuroraRenderBridge(
   scope: Pick<WorkerScope, 'addEventListener'>,
   baseHooks: RenderWorkerHooks = {},
 ): RenderWorkerHooks {
+  const safeBaseHooks: RenderWorkerHooks = isPlainRecord(baseHooks)
+    ? (baseHooks as RenderWorkerHooks)
+    : {};
   let activePort: MessagePort | null = null;
   let activeRingKey: RingKey | null = null;
   let latestReducedMotion = false;
@@ -189,7 +344,7 @@ export function attachRimAuroraRenderBridge(
         taker.setActive?.(active);
         taker.setCurtains(curtains);
       } catch (err) {
-        obs.error(err, { kind: 'render.rim-aurora.set' });
+        safeObsError(err, { kind: 'render.rim-aurora.set' });
       }
     }
   };
@@ -214,17 +369,16 @@ export function attachRimAuroraRenderBridge(
   };
 
   const onPortMessage = (ev: MessageEvent): void => {
-    const data = ev?.data as Partial<RimAuroraPortPayload> | null | undefined;
-    if (!data || typeof data !== 'object' || Array.isArray(data)) return;
-    if (data.type === 'clear') {
-      if (typeof data.ringKey !== 'string' || latestBatch?.ringKey === data.ringKey) {
+    const data = ev?.data;
+    if (!isPlainRecord(data)) return;
+    const type = ownProp(data, 'type');
+    if (type === 'clear') {
+      const rawKey = ownProp(data, 'ringKey');
+      if (rawKey !== undefined && typeof rawKey !== 'string') return;
+      if (typeof rawKey !== 'string' || latestBatch?.ringKey === rawKey) {
         latestBatch = null;
       }
-      if (
-        typeof data.ringKey !== 'string' ||
-        activeRingKey === null ||
-        data.ringKey === activeRingKey
-      ) {
+      if (typeof rawKey !== 'string' || activeRingKey === null || rawKey === activeRingKey) {
         pushToTakers(
           [],
           { skyLight: 0.4, eclipseBoost: 0, activityLevel: 0 },
@@ -234,9 +388,10 @@ export function attachRimAuroraRenderBridge(
       }
       return;
     }
-    if (data.type === 'setReducedMotion') {
-      if (typeof data.reducedMotion === 'boolean') {
-        latestReducedMotion = data.reducedMotion;
+    if (type === 'setReducedMotion') {
+      const rawReduced = ownProp(data, 'reducedMotion');
+      if (typeof rawReduced === 'boolean') {
+        latestReducedMotion = rawReduced;
         for (const taker of takers) {
           try {
             taker.setReducedMotion?.(latestReducedMotion);
@@ -247,25 +402,45 @@ export function attachRimAuroraRenderBridge(
       }
       return;
     }
-    if (
-      data.type === 'setAurora' &&
-      typeof data.ringKey === 'string' &&
-      data.ringKey.length > 0 &&
-      Array.isArray(data.curtains)
-    ) {
-      const cleanCurtains = sanitizeAuroraCurtainItems(data.curtains);
-      const cleanActivity = sanitizeAuroraActivity(data.activity);
-      const cleanActive = data.active !== false;
-      if (typeof data.reducedMotion === 'boolean') {
-        latestReducedMotion = data.reducedMotion;
+    if (type === 'setAuroraPacked') {
+      const cleanKey = sanitizeRingKey(ownProp(data, 'ringKey'));
+      if (!cleanKey) return;
+      const unpacked = unpackRimAurora(ownProp(data, 'data'), ownProp(data, 'count'));
+      if (!unpacked) return;
+      const cleanActive = ownProp(data, 'active') !== false;
+      const rawReduced = ownProp(data, 'reducedMotion');
+      if (typeof rawReduced === 'boolean') {
+        latestReducedMotion = rawReduced;
       }
       latestBatch = {
-        ringKey: data.ringKey,
+        ringKey: cleanKey,
+        curtains: unpacked.curtains,
+        activity: unpacked.activity,
+        active: cleanActive,
+      };
+      if (activeRingKey === null || cleanKey === activeRingKey) {
+        pushToTakers(unpacked.curtains, unpacked.activity, cleanActive, latestReducedMotion);
+      }
+      return;
+    }
+    if (type === 'setAurora') {
+      const cleanKey = sanitizeRingKey(ownProp(data, 'ringKey'));
+      const rawCurtains = ownProp(data, 'curtains');
+      if (!cleanKey || !Array.isArray(rawCurtains)) return;
+      const cleanCurtains = sanitizeAuroraCurtainItems(rawCurtains);
+      const cleanActivity = sanitizeAuroraActivity(ownProp(data, 'activity'));
+      const cleanActive = ownProp(data, 'active') !== false;
+      const rawReduced = ownProp(data, 'reducedMotion');
+      if (typeof rawReduced === 'boolean') {
+        latestReducedMotion = rawReduced;
+      }
+      latestBatch = {
+        ringKey: cleanKey,
         curtains: cleanCurtains,
         activity: cleanActivity,
         active: cleanActive,
       };
-      if (activeRingKey === null || data.ringKey === activeRingKey) {
+      if (activeRingKey === null || cleanKey === activeRingKey) {
         pushToTakers(cleanCurtains, cleanActivity, cleanActive, latestReducedMotion);
       }
     }
@@ -290,68 +465,95 @@ export function attachRimAuroraRenderBridge(
     }
   };
 
-  scope.addEventListener('message', (ev: MessageEvent) => {
-    const msg = ev?.data as Partial<RimAuroraPortMessage> | null | undefined;
-    if (
-      msg &&
-      typeof msg === 'object' &&
-      !Array.isArray(msg) &&
-      Object.hasOwn(msg, '__arcwardRimAuroraPort') &&
-      msg.__arcwardRimAuroraPort === true &&
-      msg.port &&
-      typeof (msg.port as MessagePort).addEventListener === 'function'
-    ) {
-      bindPort(msg.port);
-    }
-  });
+  if (scope && typeof scope.addEventListener === 'function') {
+    scope.addEventListener('message', (ev: MessageEvent) => {
+      if (isRimAuroraPortMessage(ev?.data)) {
+        bindPort(ev.data.port);
+      }
+    });
+  }
 
-  const baseOnInit = baseHooks.onInit;
-  const baseOnRing = baseHooks.onRing;
-  const baseOnPasses = baseHooks.onPasses;
+  const baseOnInit = safeBaseHooks.onInit;
+  const baseOnRing = safeBaseHooks.onRing;
+  const baseOnPasses = safeBaseHooks.onPasses;
 
   return {
-    ...baseHooks,
-    ...(baseOnInit ? { onInit: (init) => baseOnInit(init) } : {}),
+    ...safeBaseHooks,
+    ...(baseOnInit
+      ? {
+          onInit: (init) => {
+            try {
+              baseOnInit(init);
+            } catch (err) {
+              safeObsError(err, { kind: 'render.rim-aurora.base-init' });
+            }
+          },
+        }
+      : {}),
     onRing(spec: RingSpec) {
       activeRingKey = safeRingKey(spec);
       replayActive();
-      baseOnRing?.(spec);
+      try {
+        baseOnRing?.(spec);
+      } catch (err) {
+        safeObsError(err, { kind: 'render.rim-aurora.base-ring' });
+      }
     },
     onPasses(passes: readonly RenderPass[], spec: RingSpec) {
       activeRingKey = safeRingKey(spec);
       takers = Array.isArray(passes) ? passes.filter(takesRimAurora) : [];
       replayActive();
-      baseOnPasses?.(passes, spec);
+      try {
+        baseOnPasses?.(passes, spec);
+      } catch (err) {
+        safeObsError(err, { kind: 'render.rim-aurora.base-passes' });
+      }
     },
   };
 }
 
 export function createRimAuroraSender(port: MessagePort | null | undefined): RimAuroraSender {
   let closed = false;
-  const post = (payload: RimAuroraPortPayload): void => {
+  const post = (payload: RimAuroraPortPayload, transfer?: Transferable[]): void => {
     if (closed || !port) return;
     try {
-      port.postMessage(payload);
+      if (transfer && transfer.length > 0) {
+        port.postMessage(payload, transfer);
+      } else {
+        port.postMessage(payload);
+      }
     } catch {
       closed = true;
     }
   };
   return {
     send(key, curtains, activity, opts) {
-      post({
-        type: 'setAurora',
-        ringKey: key,
-        curtains,
-        activity,
-        active: opts?.active ?? true,
-        ...(opts?.reducedMotion !== undefined ? { reducedMotion: opts.reducedMotion } : {}),
-      });
+      const cleanKey = sanitizeRingKey(key);
+      if (!cleanKey) return;
+      const safeOpts = isPlainRecord(opts) ? opts : null;
+      const rawActive = safeOpts ? ownProp(safeOpts, 'active') : undefined;
+      const rawReduced = safeOpts ? ownProp(safeOpts, 'reducedMotion') : undefined;
+      const cleanCurtains = sanitizeAuroraCurtainItems(curtains);
+      const cleanActivity = sanitizeAuroraActivity(activity);
+      const data = packRimAurora(cleanCurtains, cleanActivity);
+      post(
+        {
+          type: 'setAuroraPacked',
+          ringKey: cleanKey,
+          count: cleanCurtains.length,
+          data,
+          active: typeof rawActive === 'boolean' ? rawActive : true,
+          ...(typeof rawReduced === 'boolean' ? { reducedMotion: rawReduced } : {}),
+        },
+        [data.buffer],
+      );
     },
     setReducedMotion(reduced) {
-      post({ type: 'setReducedMotion', reducedMotion: reduced });
+      post({ type: 'setReducedMotion', reducedMotion: Boolean(reduced) });
     },
     clear(key) {
-      post({ type: 'clear', ...(key ? { ringKey: key } : {}) });
+      const cleanKey = sanitizeRingKey(key);
+      post({ type: 'clear', ...(cleanKey ? { ringKey: cleanKey } : {}) });
     },
     close() {
       if (closed) return;

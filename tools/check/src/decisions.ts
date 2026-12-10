@@ -11,26 +11,31 @@ interface DecisionHeader {
   decidedBy: string | null;
 }
 
+function ownString(rec: Record<string, unknown>, ...keys: readonly string[]): string | null {
+  for (const key of keys) {
+    if (Object.hasOwn(rec, key) && typeof rec[key] === 'string') {
+      return (rec[key] as string).trim();
+    }
+  }
+  return null;
+}
+
 function parseDecisionHeader(text: string): DecisionHeader {
   let status: string | null = null;
   let decidedBy: string | null = null;
 
-  // Support optional YAML front matter if a record uses it.
-  if (text.startsWith('---\n') || text.startsWith('---\r\n')) {
-    const end = text.indexOf('\n---', 3);
-    if (end > 0) {
-      try {
-        const fm = parse(text.slice(4, end));
-        if (typeof fm === 'object' && fm !== null && !Array.isArray(fm)) {
-          const rec = fm as Record<string, unknown>;
-          const rawStatus = rec.status ?? rec.Status;
-          const rawDecided = rec.decided_by ?? rec['decided-by'] ?? rec['Decided by'];
-          if (typeof rawStatus === 'string') status = rawStatus.trim();
-          if (typeof rawDecided === 'string') decidedBy = rawDecided.trim();
-        }
-      } catch {
-        // Fall through to bullet-header scanning below.
+  // Support optional YAML front matter if a record uses it (both LF and CRLF).
+  const fmMatch = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(text);
+  if (fmMatch) {
+    try {
+      const fm = parse(fmMatch[1] ?? '');
+      if (typeof fm === 'object' && fm !== null && !Array.isArray(fm)) {
+        const rec = fm as Record<string, unknown>;
+        status = ownString(rec, 'status', 'Status');
+        decidedBy = ownString(rec, 'decided_by', 'decided-by', 'Decided by');
       }
+    } catch {
+      // Fall through to bullet-header scanning below.
     }
   }
 

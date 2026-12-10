@@ -3,7 +3,7 @@ import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import {
   computeSubsunGlintStrength,
   createSubsunGlintPackScratch,
@@ -15,10 +15,13 @@ import {
   SUBSUN_GLINT_UNIFORM_FLOATS,
   type SubsunGlintPackResult,
   type SubsunGlintViewInput,
+  wrapSubsunGlintAbsS,
 } from './model.ts';
+import * as localPassModule from './pass.ts';
 import createSubsunGlintPass, {
   buildSubsunGlintShaderWgsl,
   flag,
+  SUBSUN_GLINT_SHADER_F16_WGSL,
   SUBSUN_GLINT_SHADER_WGSL,
   SUBSUN_GLINT_VERTEX_COUNT,
   SubsunGlintPass,
@@ -92,9 +95,22 @@ function makeFakeDevice(opts: { f16?: boolean; delayMs?: number } = {}) {
     }),
     createBindGroup: vi.fn(() => ({ id: 'bg' })),
     queue: {
-      writeBuffer: vi.fn((buffer: unknown, _offset: number, data: ArrayBufferView) => {
-        writes.push({ buffer, byteLength: data.byteLength });
-      }),
+      writeBuffer: vi.fn(
+        (
+          buffer: unknown,
+          _offset: number,
+          data: ArrayBufferLike | ArrayBufferView,
+          _dataOffset?: number,
+          size?: number,
+        ) => {
+          writes.push({
+            buffer,
+            byteLength:
+              size ??
+              (ArrayBuffer.isView(data) ? data.byteLength : (data as ArrayBuffer).byteLength),
+          });
+        },
+      ),
     },
   } as unknown as GPUDevice;
 
@@ -207,7 +223,7 @@ describe('SubsunGlintPass', () => {
     expect(SUBSUN_GLINT_PASS_ORDER).toBeGreaterThan(PASS_ORDER.clouds + 66);
     expect(SUBSUN_GLINT_PASS_ORDER).toBeLessThan(PASS_ORDER.resolve);
 
-    const all = discoverPasses();
+    const all = [{ id: 'subsun-glint', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((p) => p.id === 'subsun-glint')).toBe(false);
     expect(
       enabledPasses(all, new Set([SUBSUN_GLINT_FLAG])).some((p) => p.id === 'subsun-glint'),
@@ -223,13 +239,16 @@ describe('SubsunGlintPass', () => {
     const f16 = buildSubsunGlintShaderWgsl(true);
 
     expect(f32).toBe(SUBSUN_GLINT_SHADER_WGSL);
+    expect(f16).toBe(SUBSUN_GLINT_SHADER_F16_WGSL);
     expect(f32).not.toContain('enable f16;');
     expect(f16).toContain('enable f16;');
 
     for (const src of [f32, f16]) {
+      expect(src).toContain('clampSubsunGlintHdr(');
       expect(src).not.toMatch(/\bpow\s*\(/);
       expect(src).not.toMatch(/\batan2\s*\(|\basin\s*\(/);
       expect(src).not.toMatch(/\bdFdx|\bdFdy|\bdpdx|\bdpdy|\bfwidth/);
+      expect(src).not.toMatch(/\bdiscard\s*;/);
 
       const fsBody = src.slice(src.indexOf('fn fs('));
       const hemiIdx = fsBody.indexOf('rd.z >= 0.02');
@@ -449,6 +468,9 @@ describe('SubsunGlintPass', () => {
     pass.encode(roDepth.ctx);
     expect(pass.lastCoalesced).toBe(true);
     expect(pass.lastDrawCalls).toBe(1);
+    // Bit-exact unchanged uniforms deduplicate to 0 B uploaded!
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(writes.length).toBe(1);
 
     const writable = makeFakeContext({
       width: 1280,
@@ -469,5 +491,124 @@ describe('SubsunGlintPass', () => {
     await pending;
     expect(pass.lastSkipReason).toBe('uninitialized');
     expect(destroyedBuffers.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('handles extreme ts0 overflow, bounded animTimeS, trimmed mixed-case wrecked, f16->f32 fallback, and coalesced encode without standalone views', async () => {
+    const ring = makeOpenRing();
+    const wrapped = wrapSubsunGlintAbsS({ ts0: 1e305, s: 44.5 }, ring.circumferenceM);
+    expect(Number.isFinite(wrapped)).toBe(true);
+    expect(wrapped).toBeGreaterThanOrEqual(0);
+    expect(wrapped).toBeLessThan(ring.circumferenceM);
+
+    const scratch = createSubsunGlintPackScratch();
+    const out = makePackOut();
+    const u = new Float32Array(SUBSUN_GLINT_UNIFORM_FLOATS);
+    const sunElev = 0.36;
+    const sunDir: readonly [number, number, number] = [Math.cos(sunElev), 0, Math.sin(sunElev)];
+    const noStarRing = { ...ring, star: undefined } as unknown as RingSpec;
+    packSubsunGlintUniformsInto(
+      u,
+      noStarRing,
+      makeHighView({ ts0: 1e305, s: 44.5, pitch: -sunElev }),
+      1280,
+      720,
+      -55.25,
+      true,
+      false,
+      scratch,
+      { sunDir, sunVisible: 1.0 },
+      out,
+    );
+    expect(out.skip).toBe(false);
+    expect(u[11]).toBeGreaterThanOrEqual(0);
+    expect(u[11]).toBeLessThan(3600);
+
+    const wreckedMixed = { ...ring, condition: ' WRECKED ' } as unknown as RingSpec;
+    packSubsunGlintUniformsInto(
+      u,
+      wreckedMixed,
+      makeHighView({ pitch: -sunElev }),
+      1280,
+      720,
+      10,
+      true,
+      false,
+      scratch,
+      { sunDir, sunVisible: 1.0 },
+      out,
+    );
+    expect(out.reason).toBe('wrecked');
+
+    let attempts = 0;
+    let writeCount = 0;
+    const f16FallbackDev = {
+      features: { has: (feat: string) => feat === 'shader-f16' },
+      createShaderModule: ({ code }: { code: string }) => ({ code }),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createRenderPipelineAsync: async (desc: { vertex: { module: { code: string } } }) => {
+        attempts++;
+        if (desc.vertex.module.code.includes('enable f16;')) {
+          throw new Error('simulated f16 compile rejection');
+        }
+        return { label: 'f32-fallback' };
+      },
+      createBuffer: () => ({ destroy: () => {} }),
+      createBindGroup: () => ({}),
+      queue: {
+        writeBuffer: () => {
+          writeCount++;
+        },
+      },
+    } as unknown as GPUDevice;
+
+    const pass = new SubsunGlintPass({ reducedMotion: true });
+    await pass.init(f16FallbackDev, ring);
+    expect(attempts).toBe(3); // 1 rejected f16 + 2 f32 pipelines
+    expect(pass.usedF16).toBe(false);
+
+    // Coalesced sharedColorPass succeeds without standalone colorView/encoder.
+    pass.setDebugOverride({ sunDir, sunVisible: 1.0 });
+    let sharedDraws = 0;
+    pass.encode({
+      width: 1280,
+      height: 720,
+      timeS: 10,
+      view: makeHighView({ pitch: -sunElev }),
+      depthView: {} as GPUTextureView,
+      sharedColorPass: {
+        hasDepth: false,
+        hasReadOnlyDepth: true,
+        encoder: {
+          setViewport: () => {},
+          setScissorRect: () => {},
+          setPipeline: () => {},
+          setBindGroup: () => {},
+          draw: () => {
+            sharedDraws++;
+          },
+        },
+      },
+    } as unknown as FrameContext);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastCoalesced).toBe(true);
+    expect(sharedDraws).toBe(1);
+    expect(writeCount).toBe(1);
+
+    // Missing beginRenderPass skips cleanly BEFORE writeBuffer.
+    pass.encode({
+      width: 1280,
+      height: 720,
+      timeS: 20,
+      view: makeHighView({ pitch: -sunElev }),
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      encoder: {},
+    } as unknown as FrameContext);
+    expect(pass.lastDrawCalls).toBe(0);
+    expect(pass.lastSkipReason).toBe('uninitialized');
+    expect(writeCount).toBe(1);
+
+    pass.destroy();
   });
 });

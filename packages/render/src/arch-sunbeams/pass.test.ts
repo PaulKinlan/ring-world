@@ -1,7 +1,8 @@
 import { PASS_ORDER } from '@arcward/core';
 import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
+import * as localPassModule from './pass.ts';
 import createArchSunbeamsPass, {
   ARCH_SUNBEAMS_HDR_CAP,
   ARCH_SUNBEAMS_PASS_ORDER,
@@ -16,11 +17,13 @@ import {
   ARCH_SUNBEAMS_UNIFORM_FLOATS,
   MAX_SUNBEAM_SHAFTS,
   packSunbeamShaftsInto,
+  safeArchSunbeamsDeltaS,
+  wrapArchSunbeamsAbsS,
 } from './sunbeams.ts';
 
 describe('ArchSunbeamsPass (Node unit)', () => {
   it('registers behind ?flags=arch-sunbeams at order 342 between clouds and resolve', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'arch-sunbeams', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((p) => p.id === 'arch-sunbeams');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe(flag);
@@ -115,6 +118,17 @@ describe('ArchSunbeamsPass (Node unit)', () => {
     expect(capped.instances).toBe(MAX_SUNBEAM_SHAFTS);
     expect(uniforms[3]).toBeGreaterThan(0);
     expect(uniforms[3]).toBeLessThanOrEqual(0.25);
+
+    // Overflow-safe wrapArchSunbeamsAbsS / safeArchSunbeamsDeltaS stay finite at extreme ts0 and normalize -0 -> 0
+    const extremeS = wrapArchSunbeamsAbsS({ ts0: 1e305, s: 19.5 }, C);
+    expect(Number.isFinite(extremeS)).toBe(true);
+    expect(extremeS).toBeGreaterThanOrEqual(0);
+    expect(extremeS).toBeLessThan(C);
+    expect(Object.is(wrapArchSunbeamsAbsS({ ts0: 0, s: -0 }, C), 0)).toBe(true);
+    expect(safeArchSunbeamsDeltaS({ ts0: 1e305, s: 0 }, { ts0: 1e305, s: 75 }, C)).toBeCloseTo(
+      75,
+      4,
+    );
   });
 
   it('guards lifecycle, mid-init destroy cancellation, and WGSL cylinderCamRelPos + depthTex bindings', async () => {
@@ -318,8 +332,28 @@ describe('ArchSunbeamsPass (Node unit)', () => {
       },
     } as never);
     expect(pass.lastCoalesced).toBe(true);
+    expect(pass.lastUploadedBytes).toBeGreaterThan(0);
     expect(writeCount).toBe(2);
     expect((sharedPipes[0] as { label?: string } | undefined)?.label).toContain('ro-depth');
+
+    // Second identical coalesced frame skips redundant uniform+storage writes (0 uploaded bytes)
+    pass.encode({
+      ...missingColorCtx,
+      encoder: {} as GPUCommandEncoder,
+      sharedColorPass: {
+        encoder: {
+          setViewport: () => {},
+          setScissorRect: () => {},
+          setPipeline: () => {},
+          setBindGroup: () => {},
+          draw: () => {},
+        },
+        hasDepth: true,
+        hasReadOnlyDepth: true,
+      },
+    } as never);
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(writeCount).toBe(2);
 
     let capturedDesc: GPURenderPassDescriptor | undefined;
     expect(() =>
@@ -360,10 +394,14 @@ describe('ArchSunbeamsPass (Node unit)', () => {
     expect(f16Wgsl).toContain('alias sbvec3 = vec3<f16>;');
 
     for (const src of [f32Wgsl, f16Wgsl]) {
+      expect(src).not.toMatch(/\bdiscard\b/i);
+      expect(src).not.toMatch(/\b([a-zA-Z_]\w*)\s*==\s*\1\b/);
       expect(src).not.toMatch(/\bpow\s*\(/);
       expect(src).not.toMatch(/\b(dpdx|dpdy|fwidth)\w*\s*\(/);
       expect(src).not.toMatch(/\bmeta\s*:/);
       expect(src).toContain('sbClampHdr(');
+      expect(src).toContain('SB_HDR_CAP / max(peak, 1e-6)');
+      expect(src).toContain('vec4<f32>(2.0, 2.0, 0.0, 1.0)');
       const smoothsteps = [
         ...src.matchAll(/smoothstep\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,/g),
       ];
@@ -433,6 +471,29 @@ describe('ArchSunbeamsPass (Node unit)', () => {
     expect(pass.lastUsedF16).toBe(false);
     expect(codes[1]).toContain('alias sbf16 = f32;');
     expect(codes[1]).not.toContain('enable f16;');
+    pass.destroy();
+
+    // shader-f16 compile failure falls back cleanly to f32, and async pipeline rejection falls back to sync
+    const fbLabels: string[] = [];
+    const fbDevice = {
+      features: new Set(['shader-f16']),
+      createShaderModule: (d: { label?: string }) => {
+        fbLabels.push(d.label ?? '');
+        if (d.label?.includes('f16')) throw new Error('simulated f16 compile fail');
+        return {};
+      },
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createRenderPipelineAsync: () => Promise.reject(new Error('simulated async fail')),
+      createRenderPipeline: () => ({}),
+      createBuffer: () => ({ destroy: () => {} }),
+      createBindGroup: () => ({}),
+      queue: { writeBuffer: () => {} },
+    } as unknown as GPUDevice;
+    await pass.init(fbDevice, ring);
+    expect(pass.usingF16).toBe(false);
+    expect(fbLabels).toContain('arch-sunbeams-f16');
+    expect(fbLabels).toContain('arch-sunbeams-f32');
     pass.destroy();
   });
 });

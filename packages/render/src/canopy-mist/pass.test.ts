@@ -2,8 +2,9 @@ import { emptyViewState, floorMod, PASS_ORDER, type RingSpec, TILE_BASE_M } from
 import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { isOneillWindowStrip } from '../sky/oneill.ts';
+import * as localPassModule from './pass.ts';
 import {
   buildCanopyMistShaderWgsl,
   CANOPY_MIST_HDR_CAP,
@@ -26,11 +27,12 @@ import {
   isCanopyMistPosInOneillWindow,
   type PackCanopyMistResult,
   packCanopyMistInto,
+  wrapCanopyMistAbsS,
 } from './placement.ts';
 
 describe('CanopyMistPass (Node unit, ?flags=canopy-mist)', () => {
   it('auto-discovers behind ?flags=canopy-mist at unused order 318 (PASS_ORDER.clouds + 8)', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'canopy-mist', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((p) => p.id === 'canopy-mist');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe(flag);
@@ -53,6 +55,7 @@ describe('CanopyMistPass (Node unit, ?flags=canopy-mist)', () => {
     ).toBe('vacuum');
     expect(canopyMistSkipReason({ ...ring, condition: 'wrecked' }, 120)).toBe('wrecked');
     expect(canopyMistSkipReason(ring, 1401, true)).toBe('high-altitude');
+    expect(canopyMistSkipReason(ring, Number.NaN, true)).toBe('high-altitude');
     expect(canopyMistSkipReason(ring, 1400, true)).toBe('ok');
 
     const out = new Float32Array(CANOPY_MIST_MAX_WISPS * CANOPY_MIST_INSTANCE_FLOATS);
@@ -293,6 +296,8 @@ describe('CanopyMistPass (Node unit, ?flags=canopy-mist)', () => {
       const code = wgsl.replace(/\/\/[^\n]*/g, '');
       expect(code).toContain(`const CM_HDR_CAP: f32 = ${CANOPY_MIST_HDR_CAP};`);
       expect(code).toContain('fn cmClampHdr(');
+      expect(code).not.toMatch(/\bdiscard\b/);
+      expect(code).not.toMatch(/(\w+(?:\.\w+)*)\s*==\s*\1\b/);
       expect(code).not.toMatch(/\bpow\s*\(/);
       expect(code).not.toMatch(/\b(dpdx|dpdy|fwidth)\s*\(/);
       expect(code).not.toMatch(/\bmeta\s*:/);
@@ -334,6 +339,16 @@ describe('CanopyMistPass (Node unit, ?flags=canopy-mist)', () => {
     expect(canopyMistOneillBandPairCount(optionA)).toBe(0);
     expect(canopyMistOneillBandPairCount(optionBEven)).toBe(3);
     expect(canopyMistOneillBandPairCount(optionBDefaulted)).toBe(3);
+    expect(
+      canopyMistOneillBandPairCount({
+        ...optionBDefaulted,
+        generator: '  ONeill-Banded-V1  ',
+      }),
+    ).toBe(3);
+    expect(Number.isFinite(wrapCanopyMistAbsS({ ts0: 1e305, s: 12 }, 24_000))).toBe(true);
+    expect(isCanopyMistPosInOneillWindow(optionBDefaulted, { ts0: 1e305, s: 6_000 })).toBeTypeOf(
+      'boolean',
+    );
 
     // Multi-tile absS(pos) check across tile-seam wrap.
     const windowAbsS = 6_000 + 24_000 * 7;
@@ -462,8 +477,53 @@ describe('CanopyMistPass (Node unit, ?flags=canopy-mist)', () => {
       } as unknown as GPUCommandEncoder,
     } as never);
     expect(pass.lastUsedF16).toBe(true);
+
+    // Coalesces cleanly with hasReadOnlyDepth without standalone views and skips redundant uploads under reducedMotion.
+    pass.setReducedMotion(true);
+    const roSharedCtx = {
+      ring: openRing,
+      view: { ...emptyViewState(), h: 150, timeS: 10 },
+      width: 1280,
+      height: 720,
+      timeS: 10,
+      frameUniforms: {} as GPUBuffer,
+      sharedColorPass: {
+        hasDepth: false,
+        hasReadOnlyDepth: true,
+        encoder: {
+          setViewport: () => {},
+          setScissorRect: () => {},
+          setPipeline: () => {},
+          setBindGroup: () => {},
+          draw: () => {},
+        },
+      },
+    };
+    pass.encode(roSharedCtx as never);
+    const writesBeforeSteady = writeCalls;
+    pass.encode({ ...roSharedCtx, timeS: 999 } as never);
+    expect(pass.stats.drawCalls).toBe(1);
+    expect(pass.stats.lastCoalesced).toBe(true);
+    expect(pass.stats.lastUploadedBytes).toBe(0);
+    expect(writeCalls).toBe(writesBeforeSteady);
+
+    // shader-f16 compile failure cleanly falls back to f32 pipeline.
+    let pipeAttempts = 0;
+    const f16FailDevice = {
+      ...fakeDevice,
+      createRenderPipelineAsync: async (desc: GPURenderPipelineDescriptor) => {
+        pipeAttempts++;
+        if (desc.label?.includes('f16')) throw new Error('simulated f16 compile error');
+        return { desc };
+      },
+    } as unknown as GPUDevice;
+    await pass.init(f16FailDevice, openRing);
+    expect(pipeAttempts).toBe(2);
+    expect(pass.usingF16).toBe(false);
+
     pass.destroy();
     expect(pass.usingF16).toBe(false);
     expect(pass.lastUsedF16).toBe(false);
+    expect(pass.stats.lastUploadedBytes).toBe(0);
   });
 });

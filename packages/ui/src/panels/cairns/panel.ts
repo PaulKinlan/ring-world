@@ -93,14 +93,17 @@ export const CAIRNS_CSS = `
   z-index: 2;
 }
 .aw-cairn-markers-layer[hidden],
+.aw-panel.aw-p-cairns[hidden],
 .aw-ui.aw-clean .aw-cairn-markers-layer,
 html.aw-clean .aw-cairn-markers-layer,
 body.aw-clean .aw-cairn-markers-layer,
 body:has(.aw-ui.aw-clean) .aw-cairn-markers-layer,
+.aw-clean .aw-cairn-markers-layer,
 html.aw-clean .aw-panel.aw-p-cairns,
 body.aw-clean .aw-panel.aw-p-cairns,
 body:has(.aw-ui.aw-clean) .aw-panel.aw-p-cairns,
-.aw-ui.aw-clean .aw-panel.aw-p-cairns { display: none; }
+.aw-ui.aw-clean .aw-panel.aw-p-cairns,
+.aw-clean .aw-panel.aw-p-cairns { display: none; }
 .aw-ui button.aw-cairn-marker,
 .aw-cairn-marker {
   position: absolute;
@@ -575,16 +578,30 @@ const panel: Panel = {
 
     const dispatchAction = (detail: SignalCairnsActionDetail): void => {
       if (destroyed) return;
-      doc.dispatchEvent(
-        new CustomEvent<SignalCairnsActionDetail>(SIGNAL_CAIRNS_ACTION_EVENT, { detail }),
-      );
+      try {
+        if (typeof CustomEvent === 'function') {
+          doc.dispatchEvent(
+            new CustomEvent<SignalCairnsActionDetail>(SIGNAL_CAIRNS_ACTION_EVENT, { detail }),
+          );
+        }
+      } catch {
+        // Isolate throwing host listeners so cairn controls remain responsive.
+      }
     };
 
     const hasViewReader = (): boolean => Boolean(api.readViewSnapshot || eventReadView);
 
     const readActiveView = (out: ViewState): boolean => {
-      if (api.readViewSnapshot?.(out)) return true;
-      if (eventReadView?.(out)) return true;
+      try {
+        if (api.readViewSnapshot?.(out)) return true;
+      } catch {
+        // Fall through to bridge view reader if api snapshot throws.
+      }
+      try {
+        if (eventReadView?.(out)) return true;
+      } catch {
+        // Isolate throwing bridge view reader.
+      }
       return false;
     };
 
@@ -838,7 +855,11 @@ const panel: Panel = {
       if (destroyed || !active || cairns.length === 0) return;
       projectMarkers();
       if (!destroyed && active && win && cairns.length > 0 && hasViewReader()) {
-        rafId = win.requestAnimationFrame(frame);
+        try {
+          rafId = win.requestAnimationFrame(frame);
+        } catch {
+          rafId = 0;
+        }
       }
     };
 
@@ -848,7 +869,11 @@ const panel: Panel = {
         return;
       }
       if (rafId === 0 && win) {
-        rafId = win.requestAnimationFrame(frame);
+        try {
+          rafId = win.requestAnimationFrame(frame);
+        } catch {
+          rafId = 0;
+        }
       }
     };
 
@@ -1285,8 +1310,18 @@ const panel: Panel = {
       applyEventDetail(detail);
     };
 
-    doc.addEventListener(SIGNAL_CAIRNS_EVENT, onCairnsEvent);
-    doc.dispatchEvent(new CustomEvent(SIGNAL_CAIRNS_READY_EVENT));
+    try {
+      doc.addEventListener(SIGNAL_CAIRNS_EVENT, onCairnsEvent);
+    } catch {
+      // Isolate minimal host documents without event listener support.
+    }
+    try {
+      if (typeof CustomEvent === 'function') {
+        doc.dispatchEvent(new CustomEvent(SIGNAL_CAIRNS_READY_EVENT));
+      }
+    } catch {
+      // Isolate throwing replay listeners on mount.
+    }
 
     return {
       render(changed) {
@@ -1300,10 +1335,16 @@ const panel: Panel = {
         active = false;
         eventReadView = null;
         stopLoop();
-        doc.removeEventListener(SIGNAL_CAIRNS_EVENT, onCairnsEvent);
+        try {
+          doc.removeEventListener(SIGNAL_CAIRNS_EVENT, onCairnsEvent);
+        } catch {
+          // Ignore teardown errors on minimal host documents.
+        }
         closeComposer();
         markersLayer?.remove();
         markersLayer = null;
+        el.replaceChildren();
+        el.hidden = true;
         cairns = [];
         selectedCairnId = null;
         returnFocusTo = null;

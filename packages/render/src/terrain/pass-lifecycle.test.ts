@@ -1412,4 +1412,237 @@ describe('TerrainPass GPU lifecycle and init fencing (#710)', () => {
       g.GPUShaderStage = savedStage;
     }
   });
+
+  it('emits single-branch snow sampling and vertex-stage TER_HAS_WATER gating in f32 and f16 WGSL', () => {
+    for (const f16 of [false, true]) {
+      const wgsl = buildTerrainShaderWgsl(f16);
+      expect(wgsl).toContain('override TER_HAS_WATER: bool = true;');
+      expect(wgsl).toContain('if (!TER_HAS_WATER || r >= waterLevel)');
+      expect(wgsl).toContain('if (TER_HAS_WATER && TER_HAS_SUPPRESS)');
+      expect(wgsl).toContain(
+        'select(0.0, frame.cameraRing.w * terrain.detail.z + ds * terrain.detail.w, TER_HAS_WINDOW_CUTOUT)',
+      );
+      const snowIdx = wgsl.indexOf('var sSnow: SurfaceTap;');
+      expect(snowIdx).toBeGreaterThan(-1);
+      const snowEnd = wgsl.indexOf('let snowCav =', snowIdx);
+      expect(snowEnd).toBeGreaterThan(snowIdx);
+      const snowBlock = wgsl.slice(snowIdx, snowEnd);
+      expect(snowBlock).toContain('sSnow = surfaceSampleLayer(');
+      expect(snowBlock).toContain('} else {\n      sSnow = surfaceSamplePlanarTap(');
+    }
+  });
+
+  it('specializes vertex water/suppress/window constants, keeps slopeTex fragment-only, and guards null inputs', async () => {
+    const g = globalThis as Record<string, unknown>;
+    g.GPUShaderStage ??= { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 };
+    let writeBufferCount = 0;
+    const terrainBglEntries: Array<{ binding: number; visibility: number }> = [];
+    const specCalls: Array<{
+      label?: string;
+      vertexEntry?: string;
+      vertexConstants?: Record<string, number>;
+      fragmentEntry?: string;
+    }> = [];
+
+    const device = {
+      features: new Set(['shader-f16']),
+      limits: { maxTextureArrayLayers: 256 },
+      createShaderModule: () => ({}),
+      createPipelineLayout: () => ({}),
+      createBindGroupLayout: (desc: {
+        label?: string;
+        entries?: Array<{ binding: number; visibility: number }>;
+      }) => {
+        if (desc.label === 'terrain' && desc.entries) {
+          terrainBglEntries.push(...desc.entries);
+        }
+        return {};
+      },
+      createBindGroup: () => ({}),
+      createSampler: () => ({}),
+      createBuffer: () => ({ destroy() {} }),
+      createTexture: () => ({ createView: () => ({}), destroy() {} }),
+      queue: {
+        writeBuffer() {
+          writeBufferCount++;
+        },
+        writeTexture() {},
+      },
+      createRenderPipelineAsync: (desc: {
+        label?: string;
+        vertex?: { entryPoint?: string; constants?: Record<string, number> };
+        fragment?: { entryPoint?: string; constants?: Record<string, number> };
+      }) => {
+        if (desc.vertex?.constants || desc.fragment?.constants) {
+          specCalls.push({
+            label: desc.label,
+            vertexEntry: desc.vertex?.entryPoint,
+            vertexConstants: desc.vertex?.constants,
+            fragmentEntry: desc.fragment?.entryPoint,
+          });
+        }
+        return Promise.resolve({ label: desc.label ?? 'unknown' } as unknown as GPURenderPipeline);
+      },
+    } as unknown as GPUDevice;
+
+    const openRing = debugRing();
+    const pass = new TerrainPass({
+      ringKey: 'dry-open',
+      initialQuality: 'high',
+      detail: false,
+      surfaces: true,
+      suppressFlatWaterBeforeM: 180,
+      frustumCull: true,
+      surfaceAutoStream: false,
+    });
+    await pass.init(device, openRing);
+
+    const b4 = terrainBglEntries.find((e) => e.binding === 4);
+    const b6 = terrainBglEntries.find((e) => e.binding === 6);
+    expect(b4?.visibility).toBe(2);
+    expect(b6?.visibility).toBe(2);
+
+    const passEnc = {
+      setPipeline() {},
+      setBindGroup() {},
+      setVertexBuffer() {},
+      setIndexBuffer() {},
+      drawIndexed() {},
+      end() {},
+    } as unknown as GPURenderPassEncoder;
+    const makeTile = (level: number, ts: number, tu: number, h: number) => ({
+      key: { level, ts, tu },
+      ringKey: 'dry-open',
+      heights: new Float32Array(TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES).fill(h),
+      material: new Uint8Array(TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES).fill(2),
+      minH: h,
+      maxH: h,
+    });
+
+    const cam = { ts0: 0, s: 16, u: 16, h: 45 };
+    const selected = selectTiles({
+      ring: openRing,
+      cam,
+      yaw: 0,
+      pitch: -0.1,
+      fovRad: 1.2,
+      aspect: 16 / 9,
+      viewportHeight: 1080,
+      quality: 'high',
+      refH: 25,
+      frustumCull: true,
+      maxTiles: 256,
+    });
+    for (const s of selected) {
+      pass.preloadTile(makeTile(s.key.level, s.key.ts, s.key.tu, 25));
+    }
+
+    const baseCtx = {
+      encoder: { beginRenderPass: () => passEnc, copyTextureToTexture() {} },
+      colorView: {},
+      depthView: {},
+      frameUniforms: {},
+      view: { ...emptyViewState(), ...cam, yaw: 0, pitch: -0.1, fovRad: 1.2 },
+      origin: { absS: 16, u: 16, h: 45 },
+      ring: openRing,
+      timeS: 1,
+      quality: 'high',
+      width: 1920,
+      height: 1080,
+      frameSeq: 1,
+      prepassRan: true,
+    } as unknown as FrameContext;
+
+    // Missing render pass or missing render views short-circuit before queue.writeBuffer.
+    const writesBeforeGuard = writeBufferCount;
+    pass.prepass(baseCtx, null as unknown as GPURenderPassEncoder);
+    pass.encode({ ...baseCtx, colorView: undefined } as unknown as FrameContext);
+    expect(writeBufferCount).toBe(writesBeforeGuard);
+
+    // Dry open ring tiles specialize all prepass & color vertex stages with WATER=0, SUPPRESS=0, WINDOW=0.
+    pass.prepass(baseCtx, passEnc);
+    pass.encode(baseCtx);
+    const vsPre = specCalls.find((c) => c.vertexEntry === 'vsPrepass');
+    const vsPreFar = specCalls.find((c) => c.vertexEntry === 'vsPrepassFar');
+    const vsColor = specCalls.find((c) => c.vertexEntry === 'vs' && c.fragmentEntry === 'fs');
+    const vsFar = specCalls.find(
+      (c) => c.vertexEntry === 'vs' && c.fragmentEntry === 'fsSurfacesFar',
+    );
+    expect(vsPre?.vertexConstants).toEqual({
+      TER_HAS_WATER: 0,
+      TER_HAS_SUPPRESS: 0,
+      TER_HAS_WINDOW_CUTOUT: 0,
+    });
+    expect(vsPreFar?.vertexConstants).toEqual({
+      TER_HAS_WATER: 0,
+      TER_HAS_SUPPRESS: 0,
+      TER_HAS_WINDOW_CUTOUT: 0,
+    });
+    expect(vsColor?.vertexConstants).toEqual({
+      TER_HAS_WATER: 0,
+      TER_HAS_SUPPRESS: 0,
+      TER_HAS_WINDOW_CUTOUT: 0,
+    });
+    expect(vsFar?.vertexConstants).toEqual({
+      TER_HAS_WATER: 0,
+      TER_HAS_SUPPRESS: 0,
+      TER_HAS_WINDOW_CUTOUT: 0,
+    });
+
+    // M1 dry open ring also specializes vs with WATER=0, SUPPRESS=0, WINDOW=0.
+    pass.setSurfacesEnabled(false);
+    pass.encode({ ...baseCtx, frameSeq: 2 } as unknown as FrameContext);
+    const vsM1 = specCalls.find((c) => c.vertexEntry === 'vs' && c.fragmentEntry === 'fsM1');
+    expect(vsM1?.vertexConstants).toEqual({
+      TER_HAS_WATER: 0,
+      TER_HAS_SUPPRESS: 0,
+      TER_HAS_WINDOW_CUTOUT: 0,
+    });
+
+    // Switching to an Option B ring and coastal/submerged tiles turns on WATER=1, SUPPRESS=1, WINDOW=1.
+    specCalls.length = 0;
+    const optionBRing = { ...openRing, ends: 'caps' as const, bands: 6 };
+    pass.setSurfacesEnabled(true);
+    pass.setRing(optionBRing, 'wet-caps');
+    const selB = selectTiles({
+      ring: optionBRing,
+      cam,
+      yaw: 0,
+      pitch: -0.1,
+      fovRad: 1.2,
+      aspect: 16 / 9,
+      viewportHeight: 1080,
+      quality: 'high',
+      refH: -5,
+      frustumCull: true,
+      maxTiles: 256,
+    });
+    for (const s of selB) {
+      pass.preloadTile({
+        ...makeTile(s.key.level, s.key.ts, s.key.tu, -5),
+        ringKey: 'wet-caps',
+      });
+    }
+    const capsCtx = {
+      ...baseCtx,
+      ring: optionBRing,
+      frameSeq: 3,
+    } as unknown as FrameContext;
+    pass.prepass(capsCtx, passEnc);
+    pass.encode(capsCtx);
+    const vsCaps = specCalls.find((c) => c.vertexEntry === 'vs' && c.fragmentEntry === 'fs');
+    const vsPreCaps = specCalls.find((c) => c.vertexEntry === 'vsPrepass');
+    expect(vsCaps?.vertexConstants).toEqual({
+      TER_HAS_WATER: 1,
+      TER_HAS_SUPPRESS: 1,
+      TER_HAS_WINDOW_CUTOUT: 1,
+    });
+    expect(vsPreCaps?.vertexConstants).toEqual({
+      TER_HAS_WATER: 1,
+      TER_HAS_SUPPRESS: 1,
+      TER_HAS_WINDOW_CUTOUT: 1,
+    });
+
+    pass.destroy();
+  });
 });

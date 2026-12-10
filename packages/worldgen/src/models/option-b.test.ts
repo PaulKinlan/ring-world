@@ -1,6 +1,6 @@
 // Unit, O'Neill Option B 3L+3W glass/mullion exclusion, 24+ generator settlement profile,
 // TS/WASM parity, and @arcward/perfkit measureBudget tests for `packages/worldgen/src/models/`.
-import { TILE_BASE_M, tilesAround } from '@arcward/core';
+import { type RingSpec, TILE_BASE_M, tilesAround } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { cylinderPresets, presets, ringSpecFromName } from '@arcward/ringspec';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -10,10 +10,12 @@ import { materialAt } from '../terrain/layers.ts';
 import {
   isModelSitePosInOneillWindow,
   isOneillOptionBModelWindow,
+  MAX_MODEL_SITE_OPTION_B_PAIRS,
   ONEILL_MODEL_SITE_WINDOW_MARGIN_FRAC,
   oneillModelSiteBandPairCount,
   resolveGeneratorModelSiteProfile,
   resolveModelSiteProfileForSpec,
+  wrapModelSiteAbsS,
 } from './option-b.ts';
 import { clusterChanceAt, modelSitesFor } from './sites.ts';
 import { setForceSitesTsFallback } from './wasm/runtime.ts';
@@ -199,5 +201,48 @@ describe('M3/M4/M5 3D Model Sites O’Neill Option B 3L+3W exclusion & 24+ gener
     );
     // Real budget: 0.5 ms / 4096 checks -> Rule-9 10x cap 5.0 ms.
     expect(m.normalisedMs).toBeLessThan(5.0);
+  });
+
+  it('blocks prototype-key leaks, caps Option B pairs, wraps extreme ts0 = 1e305 safely, and rejects array inputs', () => {
+    for (const bad of ['toString', 'constructor', '__proto__', 'valueOf', 'hasOwnProperty']) {
+      const prof = resolveGeneratorModelSiteProfile(bad);
+      expect(typeof prof).toBe('object');
+      expect(prof.generatorId).toBe(bad);
+      expect(prof.densityScale).toBe(1);
+      expect(prof.stationBias).toBe(1);
+    }
+
+    expect(resolveGeneratorModelSiteProfile('  TERRACED-GARDEN-V1  ').generatorId).toBe(
+      'terraced-garden-v1',
+    );
+    expect(resolveModelSiteProfileForSpec([] as unknown as RingSpec).generatorId).toBe('ring-v1');
+
+    expect(MAX_MODEL_SITE_OPTION_B_PAIRS).toBe(12);
+    expect(oneillModelSiteBandPairCount({ ends: 'caps', bands: 1e12 })).toBe(
+      MAX_MODEL_SITE_OPTION_B_PAIRS,
+    );
+    expect(
+      oneillModelSiteBandPairCount({ ends: 'caps', bands: 0, generator: 'oneill-banded-v1' }),
+    ).toBe(0);
+    expect(oneillModelSiteBandPairCount({ ends: 'caps', generator: '  ONEILL-BANDED-V1  ' })).toBe(
+      3,
+    );
+    expect(oneillModelSiteBandPairCount([] as unknown as RingSpec)).toBe(0);
+
+    const spec = {
+      ...ringSpecFromName('models-extreme-ts0', cylinderPresets.islandThree).spec,
+      ends: 'caps' as const,
+      bands: 6,
+      generator: 'oneill-banded-v1' as const,
+    };
+    const C = spec.circumferenceM;
+    const wrapped = wrapModelSiteAbsS(1e305, 10, C);
+    expect(Number.isFinite(wrapped)).toBe(true);
+    expect(wrapped).toBeGreaterThanOrEqual(0);
+    expect(wrapped).toBeLessThan(C);
+    expect(Object.is(wrapModelSiteAbsS(0, -0, C), 0)).toBe(true);
+    expect(isModelSitePosInOneillWindow(spec, 1e305, C / 12 - wrapped + 10)).toBe(false);
+    expect(isModelSitePosInOneillWindow(spec, 1e305, (3 * C) / 12 - wrapped + 10)).toBe(true);
+    expect(isModelSitePosInOneillWindow([] as unknown as RingSpec, 0, 0)).toBe(false);
   });
 });

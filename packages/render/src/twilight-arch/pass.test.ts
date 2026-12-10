@@ -3,8 +3,9 @@ import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
-import { createTwilightArchScratch, packTwilightArchInto } from './model.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
+import { createTwilightArchScratch, packTwilightArchInto, wrapTwilightArchAbsS } from './model.ts';
+import * as localPassModule from './pass.ts';
 import {
   createTwilightArchPass,
   flag,
@@ -152,7 +153,7 @@ function makeMockGpu(options: { hasF16?: boolean; deferAsync?: boolean } = {}) {
 
 describe('TwilightArchPass (?flags=twilight-arch)', () => {
   it('auto-discovers behind ?flags=twilight-arch at unused order 341', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'twilight-arch', module: localPassModule }] satisfies PassEntry[];
     const off = enabledPasses(all, new Set());
     const on = enabledPasses(all, new Set([TWILIGHT_ARCH_FLAG]));
     expect(off.some((p) => p.id === 'twilight-arch')).toBe(false);
@@ -310,7 +311,12 @@ describe('TwilightArchPass (?flags=twilight-arch)', () => {
       expect(src).not.toContain('dpdx(');
       expect(src).not.toContain('dpdy(');
       expect(src).not.toContain('fwidth(');
+      expect(src).not.toMatch(/\bdiscard\b/);
+      expect(src).not.toMatch(/\b([a-zA-Z_]\w*)\s*==\s*\1\b/);
       expect(src).toContain('sceneDepth > 1e-6');
+      expect(src).toContain('clampTwilightArchHdr');
+      expect(src).toContain('select(ndc.x, 2.0, depthMissing)');
+      expect(src).not.toContain('select(select(0.0, 1e-6, TA_HW_DEPTH), 2.0, depthMissing)');
     }
     expect(TWILIGHT_ARCH_SHADER_F16_WGSL).toContain('enable f16;');
     expect(TWILIGHT_ARCH_SHADER_WGSL).not.toContain('enable f16;');
@@ -478,5 +484,44 @@ describe('TwilightArchPass (?flags=twilight-arch)', () => {
     expect(() => pass.encode(mkSaCtx({ iw: 640, ih: 360 }))).toThrow('boom');
     expect(Array.from(readPassDesc()?.colorAttachments ?? [])[0]?.view).toBeUndefined();
     expect(readPassDesc()?.depthStencilAttachment?.view).toBeUndefined();
+  });
+
+  it('handles overflow-safe ts0 wrapping, 0-byte steady-state uniform dedup, and async-to-sync + shader-f16 fallback', async () => {
+    const ring = orbitalRing();
+    const wrapped = wrapTwilightArchAbsS({ ts0: 1e305, s: 55.25 }, ring.circumferenceM);
+    expect(Number.isFinite(wrapped)).toBe(true);
+    expect(wrapped).toBeGreaterThanOrEqual(0);
+    expect(wrapped).toBeLessThan(ring.circumferenceM);
+    expect(Object.is(wrapTwilightArchAbsS({ ts0: 0, s: -0 }, ring.circumferenceM), 0)).toBe(true);
+
+    // Async-to-sync and shader-f16 -> f32 fallback in init().
+    const gpu = makeMockGpu({ hasF16: true });
+    gpu.device.createRenderPipelineAsync = vi.fn(async () => {
+      throw new Error('async pipeline failed');
+    }) as unknown as GPUDevice['createRenderPipelineAsync'];
+    let syncAttempts = 0;
+    gpu.device.createRenderPipeline = vi.fn(() => {
+      syncAttempts += 1;
+      if (syncAttempts === 1) throw new Error('f16 pipeline rejected');
+      return {} as GPURenderPipeline;
+    }) as unknown as GPUDevice['createRenderPipeline'];
+
+    const pass = createTwilightArchPass({ reducedMotion: true });
+    await pass.init(gpu.device, ring);
+    expect(pass.usingF16).toBe(false);
+    expect(gpu.shaderCodes[0]).toContain('enable f16;');
+    expect(gpu.shaderCodes[1]).not.toContain('enable f16;');
+
+    pass.setDebugOverride({ sunElevRad: -0.01 });
+    pass.encode(gpu.makeCtx(ring, { sharedMode: 'depthless', timeS: 10 }));
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastUploadedBytes).toBe(TWILIGHT_ARCH_UNIFORM_BYTES);
+    expect(gpu.device.queue.writeBuffer).toHaveBeenCalledTimes(1);
+
+    pass.encode(gpu.makeCtx(ring, { sharedMode: 'depthless', timeS: 600 }));
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(gpu.device.queue.writeBuffer).toHaveBeenCalledTimes(1);
+    pass.destroy();
   });
 });

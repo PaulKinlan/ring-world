@@ -115,11 +115,60 @@ const IDLE_CONTROLS: CraftControls = {
 function isFinitePos(pos: RingPos | null | undefined): pos is RingPos {
   return (
     !!pos &&
+    typeof pos === 'object' &&
+    !Array.isArray(pos) &&
     Number.isFinite(pos.ts0) &&
     Number.isFinite(pos.s) &&
     Number.isFinite(pos.u) &&
     Number.isFinite(pos.h)
   );
+}
+
+function normZero(n: number): number {
+  return !Number.isFinite(n) || n === 0 ? 0 : n;
+}
+
+/** Overflow-safe modular `absS` in `[0, circM)` (finite at `ts0 = 1e305`, `s = 1e308`, `-0 -> 0`). */
+export function wrapChordAbsS(pos: Readonly<RingPos> | null | undefined, circM: number): number {
+  if (!pos || typeof pos !== 'object' || Array.isArray(pos)) return 0;
+  if (!Number.isFinite(circM) || circM <= 0) return 0;
+  const rawTs0 = Number.isFinite(pos.ts0) ? Math.trunc(pos.ts0) : 0;
+  const rawS = Number.isFinite(pos.s) ? pos.s : 0;
+  const tilesPerRing = circM / TILE_BASE_M;
+  const tilePart = Number.isInteger(tilesPerRing)
+    ? floorMod(rawTs0, tilesPerRing) * TILE_BASE_M
+    : floorMod(rawTs0, circM) * TILE_BASE_M;
+  const tileWrapped = Number.isFinite(tilePart) ? floorMod(tilePart, circM) : 0;
+  const sWrapped = Number.isFinite(rawS) ? floorMod(rawS, circM) : 0;
+  const sum = tileWrapped + sWrapped;
+  const wrapped = Number.isFinite(sum) ? floorMod(sum, circM) : floorMod(tileWrapped, circM);
+  return normZero(wrapped);
+}
+
+/** Overflow-safe shortest signed `s` delta across a ring (finite at `ts0 = 1e305`, `s = 1e308`). */
+export function safeChordDeltaS(
+  from: Readonly<RingPos> | null | undefined,
+  to: Readonly<RingPos> | null | undefined,
+  circM: number,
+): number {
+  if (!isFinitePos(from as RingPos) || !isFinitePos(to as RingPos)) return 0;
+  if (!Number.isFinite(circM) || circM <= 0) return 0;
+  const f = from as RingPos;
+  const t = to as RingPos;
+  if (
+    Math.abs(f.ts0) <= 1e11 &&
+    Math.abs(t.ts0) <= 1e11 &&
+    Math.abs(f.s) <= circM * 4 &&
+    Math.abs(t.s) <= circM * 4
+  ) {
+    const fast = deltaPosS(f, t, circM);
+    if (Number.isFinite(fast)) return normZero(fast);
+  }
+  const a = wrapChordAbsS(f, circM);
+  const b = wrapChordAbsS(t, circM);
+  let d = floorMod(b - a, circM);
+  if (d > circM * 0.5) d -= circM;
+  return normZero(d);
 }
 
 function safeCall(fn: (() => void) | undefined | null): void {
@@ -136,21 +185,46 @@ export function shouldIgnoreChordHotkey(
   e: KeyboardEvent | null | undefined,
   doc: Document | null | undefined,
 ): boolean {
-  if (!e || e.isComposing || e.defaultPrevented || e.repeat) return true;
+  if (!e || e.isComposing || e.keyCode === 229 || e.defaultPrevented || e.repeat) return true;
   if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return true;
-  const composedFirst = typeof e.composedPath === 'function' ? e.composedPath()[0] : null;
-  if (
-    isEditableKeyTarget(e.target) ||
-    isEditableKeyTarget(composedFirst) ||
-    isEditableKeyTarget(doc?.activeElement)
-  ) {
+  if (isEditableKeyTarget(e.target) || isEditableKeyTarget(doc?.activeElement)) {
     return true;
   }
-  if (doc && hasOpenModalDialog(doc)) return true;
-  if (doc?.documentElement?.classList?.contains?.('aw-clean')) return true;
+  if (typeof e.composedPath === 'function') {
+    try {
+      const path = e.composedPath();
+      if (Array.isArray(path)) {
+        for (let i = 0; i < path.length; i++) {
+          if (isEditableKeyTarget(path[i])) return true;
+        }
+      }
+    } catch {
+      // Ignore throwing composedPath on non-standard event mocks.
+    }
+  }
+  if (doc) {
+    try {
+      if (hasOpenModalDialog(doc)) return true;
+    } catch {
+      // Ignore selector errors on stub documents.
+    }
+  }
+  try {
+    if (doc?.documentElement?.classList?.contains?.('aw-clean')) return true;
+  } catch {
+    // Ignore non-standard documentElement mocks.
+  }
+  try {
+    if (doc?.body?.classList?.contains?.('aw-clean')) return true;
+  } catch {
+    // Ignore non-standard body mocks.
+  }
   if (typeof doc?.querySelector === 'function') {
     try {
-      if (doc.querySelector('.aw-ui.aw-clean, [aria-modal="true"]:not([hidden])') != null) {
+      if (
+        doc.querySelector('.aw-ui.aw-clean, [aria-modal="true"]:not([hidden])') != null ||
+        doc.querySelector('.aw-clean') != null
+      ) {
         return true;
       }
     } catch {
@@ -169,7 +243,7 @@ function clampU(spec: RingSpec, u: number): number {
 function computeBearingDeg(deltaSM: number, deltaUM: number): number {
   if (!Number.isFinite(deltaSM) || !Number.isFinite(deltaUM)) return 0;
   const deg = (Math.atan2(deltaUM, deltaSM) * 180) / Math.PI;
-  return ((deg % 360) + 360) % 360;
+  return normZero(((deg % 360) + 360) % 360);
 }
 
 function sampleTargetGround(
@@ -218,9 +292,19 @@ export function resolveChordAimTarget(
     'getGroundHeightM' | 'getSectorName' | 'maxTargetRangeM'
   > = {},
 ): ResolvedChordTarget {
-  const safeOpts = opts ?? {};
-  const C = spec?.circumferenceM;
-  if (!spec || !Number.isFinite(C) || C <= 0 || !isFinitePos(pos)) {
+  const safeOpts: Pick<
+    AttachChordDriveOptions,
+    'getGroundHeightM' | 'getSectorName' | 'maxTargetRangeM'
+  > = opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
+  const C = spec && typeof spec === 'object' && !Array.isArray(spec) ? spec.circumferenceM : 0;
+  if (
+    !spec ||
+    typeof spec !== 'object' ||
+    Array.isArray(spec) ||
+    !Number.isFinite(C) ||
+    C <= 0 ||
+    !isFinitePos(pos)
+  ) {
     return {
       pos: { ts0: 0, s: 0, u: 0, h: 0 },
       sector: '',
@@ -241,7 +325,7 @@ export function resolveChordAimTarget(
   let targetPos: RingPos;
 
   if (archHit) {
-    const rawDs = deltaPosS(pos, archHit.pos, C);
+    const rawDs = safeChordDeltaS(pos, archHit.pos, C);
     const rawDu = clampU(spec, archHit.pos.u) - pos.u;
     const rawHoriz = Math.hypot(rawDs, rawDu);
     if (rawHoriz >= MIN_AIM_TARGET_DIST_M) {
@@ -278,7 +362,7 @@ export function resolveChordAimTarget(
 
   const groundH = sampleTargetGround(spec, targetPos, ctx, safeOpts.getGroundHeightM);
   targetPos.h = groundH;
-  const deltaSM = deltaPosS(pos, targetPos, C);
+  const deltaSM = safeChordDeltaS(pos, targetPos, C);
   const deltaUM = targetPos.u - pos.u;
   const distanceM = Math.hypot(deltaSM, deltaUM);
   let sector = '';
@@ -353,8 +437,10 @@ export function attachChordDrive(
   app: Pick<App, 'spec' | 'sim' | 'render' | 'readLiveView' | 'readCurrentView' | 'onRingChange'>,
   opts: AttachChordDriveOptions = {},
 ): ChordDriveController {
-  const safeOpts: AttachChordDriveOptions = opts ?? {};
-  let activeSpec: RingSpec | undefined = app?.spec;
+  const safeOpts: AttachChordDriveOptions =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
+  let activeSpec: RingSpec | undefined =
+    app?.spec && typeof app.spec === 'object' && !Array.isArray(app.spec) ? app.spec : undefined;
   if (!activeSpec) {
     return {
       get phase(): ChordDrivePhase {
@@ -457,6 +543,23 @@ export function attachChordDrive(
     return { pos, look };
   };
 
+  const readCurrentMode = (): 'walk' | 'fly' => {
+    try {
+      const m = app.readCurrentView?.()?.mode;
+      return m === 'fly' || m === 'walk' ? m : currentSimMode;
+    } catch {
+      return currentSimMode;
+    }
+  };
+
+  const isDocHidden = (): boolean => {
+    try {
+      return Boolean(doc?.hidden);
+    } catch {
+      return false;
+    }
+  };
+
   const isInActiveFlight = (): boolean =>
     chordState.phase === 'pulse-climb' ||
     chordState.phase === 'ballistic-coast' ||
@@ -547,7 +650,7 @@ export function attachChordDrive(
     const inFlight = isInActiveFlight();
 
     if (inFlight && armedTarget) {
-      const remainingDs = deltaPosS(chordState.pos, armedTarget.pos, spec.circumferenceM);
+      const remainingDs = safeChordDeltaS(chordState.pos, armedTarget.pos, spec.circumferenceM);
       const remainingDu = armedTarget.pos.u - chordState.pos.u;
       const progress =
         totalPlannedDurationS > 0
@@ -575,7 +678,7 @@ export function attachChordDrive(
     }
 
     const pose = readPose();
-    const curMode = app.readCurrentView?.()?.mode ?? currentSimMode;
+    const curMode = readCurrentMode();
     const shipOffsetM =
       craftBridgeSeen && latestCraftTier === 'ship' && curMode === 'walk'
         ? DEFAULT_CRAFT_TUNING.ship.eyeOffsetM
@@ -808,13 +911,13 @@ export function attachChordDrive(
   };
 
   const scheduleNextFrame = (): void => {
-    if (stopped || !isInActiveFlight()) return;
+    if (stopped || !isInActiveFlight() || isDocHidden() || rafId) return;
     if (win && typeof win.requestAnimationFrame === 'function') {
       rafId = win.requestAnimationFrame(() => {
         rafId = 0;
-        if (stopped || !isInActiveFlight()) return;
+        if (stopped || !isInActiveFlight() || isDocHidden()) return;
         stepFrame(computeStepDt());
-        if (isInActiveFlight()) scheduleNextFrame();
+        if (isInActiveFlight() && !isDocHidden()) scheduleNextFrame();
       });
     }
   };
@@ -825,6 +928,19 @@ export function attachChordDrive(
     }
     rafId = 0;
     lastFrameMs = 0;
+  };
+
+  const onVisibilityChange = (): void => {
+    if (stopped) return;
+    if (isDocHidden()) {
+      stopFlightLoop();
+    } else if (isInActiveFlight()) {
+      const tResume = nowMs();
+      lastFrameMs = Number.isFinite(tResume) ? tResume : 0;
+      scheduleNextFrame();
+    } else {
+      sampleNow();
+    }
   };
 
   const engage = (): boolean => {
@@ -931,7 +1047,9 @@ export function attachChordDrive(
 
   const onAction = (ev: Event): void => {
     if (stopped) return;
-    const action = (ev as CustomEvent<Partial<ChordDriveActionDetail>>).detail?.action;
+    const detail = (ev as CustomEvent<Partial<ChordDriveActionDetail>>)?.detail;
+    if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
+    const action = Object.hasOwn(detail, 'action') ? detail.action : undefined;
     if (action === 'target') {
       if (armedTarget) clearTarget();
       else lockTarget();
@@ -999,12 +1117,14 @@ export function attachChordDrive(
     sampleNow();
   });
 
-  doc?.addEventListener('keydown', onKeyDown, true);
-  doc?.addEventListener(CHORD_DRIVE_READY_EVENT, onReady);
-  doc?.addEventListener(CHORD_DRIVE_ACTION_EVENT, onAction);
+  safeCall(() => doc?.addEventListener('keydown', onKeyDown, true));
+  safeCall(() => doc?.addEventListener(CHORD_DRIVE_READY_EVENT, onReady));
+  safeCall(() => doc?.addEventListener(CHORD_DRIVE_ACTION_EVENT, onAction));
+  safeCall(() => doc?.addEventListener('visibilitychange', onVisibilityChange));
 
   sampleNow();
   const pollTimer = setInterval(() => {
+    if (stopped || isDocHidden()) return;
     if (isInActiveFlight()) {
       // Fallback step tick if RAF is throttled or running inside a headless JS timer environment.
       if (!rafId) {
@@ -1037,6 +1157,7 @@ export function attachChordDrive(
       safeCall(() => doc?.removeEventListener('keydown', onKeyDown, true));
       safeCall(() => doc?.removeEventListener(CHORD_DRIVE_READY_EVENT, onReady));
       safeCall(() => doc?.removeEventListener(CHORD_DRIVE_ACTION_EVENT, onAction));
+      safeCall(() => doc?.removeEventListener('visibilitychange', onVisibilityChange));
       if (wasInFlight) {
         abortChordDrive(chordState, chordState);
         const restoreShip = craftBridgeSeen && latestCraftTier === 'ship';

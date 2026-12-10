@@ -2,8 +2,9 @@ import type { FrameContext, RingSpec, ViewState } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
-import { createZodiacalBandScratch, packZodiacalBandInto } from './model.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
+import { createZodiacalBandScratch, packZodiacalBandInto, wrapZodiacalBandAbsS } from './model.ts';
+import * as localPassModule from './pass.ts';
 import {
   createZodiacalBandPass,
   flag,
@@ -209,7 +210,7 @@ describe('ZodiacalBandPass (Node unit & contract tests)', () => {
     expect(flag).toBe('zodiacal-band');
     expect(ZODIACAL_BAND_PASS_ORDER).toBe(362);
 
-    const discovered = discoverPasses();
+    const discovered = [{ id: 'zodiacal-band', module: localPassModule }] satisfies PassEntry[];
     const withoutFlag = enabledPasses(discovered, new Set());
     expect(withoutFlag.some((p) => p.id === 'zodiacal-band')).toBe(false);
 
@@ -607,5 +608,94 @@ describe('ZodiacalBandPass (Node unit & contract tests)', () => {
     expect(() => pass.encode(mkSaCtx({ iw: 640, ih: 360 }))).toThrow('boom');
     expect(Array.from(readPassDesc()?.colorAttachments ?? [])[0]?.view).toBeUndefined();
     expect(readPassDesc()?.depthStencilAttachment?.view).toBeUndefined();
+  });
+
+  it('hardens wrapZodiacalBandAbsS, trimmed wrecked & numeric seed, hue-preserving HDR WGSL, f16->f32 fallback, and steady-frame upload dedup', async () => {
+    const ring = openNightRing();
+    const wrappedHuge = wrapZodiacalBandAbsS({ ts0: 1e305, s: -120 }, ring.circumferenceM);
+    expect(Number.isFinite(wrappedHuge)).toBe(true);
+    expect(wrappedHuge).toBeGreaterThanOrEqual(0);
+    expect(wrappedHuge).toBeLessThan(ring.circumferenceM);
+    expect(Object.is(wrapZodiacalBandAbsS({ ts0: 0, s: -0 }, ring.circumferenceM), 0)).toBe(true);
+
+    const scratch = createZodiacalBandScratch();
+    const out = new Float32Array(ZODIACAL_BAND_UNIFORM_FLOATS);
+    expect(
+      packZodiacalBandInto(
+        { ...ring, condition: '  WRECKED  ' } as unknown as RingSpec,
+        baseView(),
+        0,
+        1920,
+        1080,
+        false,
+        { sunElevRad: -0.25, sunAzRad: 0 },
+        scratch,
+        out,
+      ),
+    ).toMatchObject({ active: false, reason: 'wrecked' });
+
+    const numSeedRes = packZodiacalBandInto(
+      { ...ring, seed: 424242 as unknown as bigint },
+      baseView(),
+      -15,
+      1920,
+      1080,
+      false,
+      { sunElevRad: -0.25, sunAzRad: 0 },
+      scratch,
+      out,
+    );
+    expect(numSeedRes.active).toBe(true);
+    expect(out[19]).toBeGreaterThanOrEqual(0);
+    expect(out[19]).toBeLessThan(3600);
+
+    for (const wgsl of [ZODIACAL_BAND_SHADER_WGSL, ZODIACAL_BAND_SHADER_F16_WGSL]) {
+      expect(wgsl).toContain('clampZodiacalBandHdr(');
+      expect(wgsl).toContain('vec4<f32>(2.0, 2.0, 0.0, 1.0)');
+      expect(wgsl).not.toMatch(/\bnormalize\s*\(/);
+      expect(wgsl).not.toMatch(/\bdiscard\b/);
+    }
+
+    let writeCalls = 0;
+    let shaderAttempts = 0;
+    const fallbackDevice = {
+      features: new Set(['shader-f16']),
+      createShaderModule(desc: { code: string }) {
+        shaderAttempts++;
+        if (desc.code.includes('enable f16;')) {
+          throw new Error('synthetic f16 compile error');
+        }
+        return {} as GPUShaderModule;
+      },
+      createBindGroupLayout: () => ({}) as GPUBindGroupLayout,
+      createPipelineLayout: () => ({}) as GPUPipelineLayout,
+      createRenderPipelineAsync: async () => ({}) as GPURenderPipeline,
+      createBuffer: () => ({ destroy() {} }) as unknown as GPUBuffer,
+      createBindGroup: () => ({}) as GPUBindGroup,
+      queue: {
+        writeBuffer() {
+          writeCalls++;
+        },
+      },
+    } as unknown as GPUDevice;
+
+    const pass = createZodiacalBandPass();
+    await pass.init(fallbackDevice, ring);
+    expect(shaderAttempts).toBe(2);
+    expect(pass.usingF16).toBe(false);
+    pass.setDebugOverride({ sunElevRad: -0.25, sunAzRad: 0, timeS: 10 });
+
+    const steady = makeMockCtx(ring, baseView(), { sharedMode: 'readonly-depth' });
+    pass.encode(steady.ctx);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastUploadedBytes).toBeGreaterThan(0);
+    const writesAfterFirst = writeCalls;
+
+    pass.encode(steady.ctx);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(writeCalls).toBe(writesAfterFirst);
+
+    pass.destroy();
   });
 });

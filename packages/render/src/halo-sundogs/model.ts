@@ -2,8 +2,8 @@
 // optics model (`?flags=halo-sundogs`, unused order 360 = PASS_ORDER.clouds + 50).
 // Exact left-handed Arcward camera basis matching `frame/camera.ts` (`camRight = (-sin(yaw), cos(yaw), 0)`),
 // strict 0-draw fast-skips, O'Neill cylinder Option A/B awareness, and zero per-frame allocations.
-import { PASS_ORDER, type RingSpec, type ViewState } from '@arcward/core';
-import { isCappedCylinder, windowBandPairCount } from '../sky/oneill.ts';
+import { floorMod, PASS_ORDER, type RingSpec, TILE_BASE_M, type ViewState } from '@arcward/core';
+import { isCappedCylinder } from '../sky/oneill.ts';
 
 /** Feature flag gating 22-degree solar ice halo & twin parhelia sun dogs (`?flags=halo-sundogs`). */
 export const HALO_SUNDOGS_FLAG = 'halo-sundogs';
@@ -51,6 +51,7 @@ export interface HaloSundogsPassStats {
   lastSkipReason: HaloSundogsSkipReason;
   lastStrength: number;
   usedF16: boolean;
+  lastUploadedBytes: number;
 }
 
 export interface HaloSundogsPackInput {
@@ -95,6 +96,46 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
 }
 
 /**
+ * Returns the Option B O'Neill window-band pair count for a capped cylinder, matching
+ * `windowBandPairCount` for finite `bands >= 2` (capped at 12) while also honoring a
+ * defaulted/non-finite `bands` on `'oneill-banded-v1'` (`3` pairs).
+ */
+export function haloSundogsOneillBandPairCount(ring: RingSpec | null | undefined): number {
+  if (!ring || !isCappedCylinder(ring)) return 0;
+  const bands = ring.bands;
+  if (typeof bands === 'number' && Number.isFinite(bands)) {
+    const n = Math.floor(bands);
+    if (n < 2) return 0;
+    return Math.min(12, n % 2 === 0 ? n / 2 : n);
+  }
+  const gen = typeof ring.generator === 'string' ? ring.generator.trim().toLowerCase() : '';
+  return gen === 'oneill-banded-v1' ? 3 : 0;
+}
+
+/**
+ * Overflow-safe circumferential `s` wrap (stays finite even when `ts0 = 1e305` would overflow
+ * `ts0 * TILE_BASE_M`).
+ */
+export function wrapHaloSundogsAbsS(
+  pos: Readonly<{ ts0?: number; s?: number }>,
+  circM: number,
+): number {
+  if (!Number.isFinite(circM) || !(circM > 0)) return 0;
+  const ts0 = typeof pos.ts0 === 'number' && Number.isFinite(pos.ts0) ? pos.ts0 : 0;
+  const s = typeof pos.s === 'number' && Number.isFinite(pos.s) ? pos.s : 0;
+  const direct = ts0 * TILE_BASE_M + s;
+  if (Number.isFinite(direct)) {
+    const w = floorMod(direct, circM);
+    return Number.isFinite(w) ? w || 0 : 0;
+  }
+  const tileStep = floorMod(TILE_BASE_M, circM);
+  const tsMod = floorMod(ts0, circM);
+  const sMod = floorMod(s, circM);
+  const w = floorMod(tsMod * tileStep + sMod, circM);
+  return Number.isFinite(w) ? w || 0 : 0;
+}
+
+/**
  * Evaluates fast-skip gates guaranteeing `0` GPU work when inactive, airless, wrecked,
  * enclosed inside a solid-hull O'Neill Option A cylinder (`ends === 'caps' && bands <= 1`),
  * night, heavy storm overcast, or zero viewport.
@@ -111,7 +152,7 @@ export function haloSundogsSkipReason(
   const density = ring.atmosphere?.density ?? 0;
   if (!Number.isFinite(density) || density <= HALO_SUNDOGS_MIN_DENSITY) return 'vacuum';
   // Solid-hull Option A O'Neill cylinders have no open cirrus sky; Option B (bands >= 2) has open glass strips.
-  if (isCappedCylinder(ring) && windowBandPairCount(ring) <= 0) {
+  if (isCappedCylinder(ring) && haloSundogsOneillBandPairCount(ring) <= 0) {
     return 'cylinder-enclosed';
   }
   const safeOvercast = Number.isFinite(overcast) ? clamp(overcast, 0, 1) : 0;
@@ -237,7 +278,8 @@ export function packHaloSundogsInto(
   const sunRightX = horizSunLen > 1e-4 ? -sy / horizSunLen : rx;
   const sunRightY = horizSunLen > 1e-4 ? sx / horizSunLen : ry;
 
-  const animTimeS = input.reducedMotion || !Number.isFinite(input.timeS) ? 0 : input.timeS % 3600;
+  const animTimeS =
+    input.reducedMotion || !Number.isFinite(input.timeS) ? 0 : floorMod(input.timeS, 3600);
 
   const invTanHalfFov = 1 / tanHalfFov;
   const invTanHalfFovAspect = invTanHalfFov / aspect;

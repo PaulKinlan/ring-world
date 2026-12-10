@@ -9,6 +9,7 @@ import defaultFactory, {
   createLagoonShaftsPass,
   flag,
   LAGOON_SHAFTS_PASS_ORDER,
+  LAGOON_SHAFTS_SHADER_F16_WGSL,
   LAGOON_SHAFTS_SHADER_WGSL,
   LagoonShaftsPass,
 } from './pass.ts';
@@ -25,9 +26,11 @@ import {
   LagoonShaftsCellCache,
   type LagoonShaftsHeightSampler,
   lagoonShaftsBiomeMode,
+  lagoonShaftsOneillBandPairCount,
   lagoonShaftsSkipReason,
   packLagoonShaftsInto,
   wrapDeltaS,
+  wrapLagoonShaftsAbsS,
 } from './placement.ts';
 
 function makeAtollRing(overrides: Partial<RingSpec> = {}): RingSpec {
@@ -589,6 +592,92 @@ describe('LagoonShaftsPass (?flags=lagoon-shafts)', () => {
     expect(pass.getStats().lastSkipReason).toBe('uninitialized');
     expect(gpu.counts.writeBufferCount).toBe(0);
     expect(gpu.counts.drawCount).toBe(0);
+
+    pass.destroy();
+  });
+
+  it('hardens Metal 3 WGSL, overflow-safe wrapLagoonShaftsAbsS, O’Neill band guards, f16 fallback, coalesced missing-targets, negative timeS & upload dedup', async () => {
+    expect(LAGOON_SHAFTS_SHADER_F16_WGSL).toBe(buildLagoonShaftsShaderWgsl(true));
+    for (const src of [LAGOON_SHAFTS_SHADER_WGSL, LAGOON_SHAFTS_SHADER_F16_WGSL]) {
+      expect(src).toContain('clampLagoonShaftsHdr');
+      expect(src).toContain('vec4<f32>(2.0, 2.0, 0.0, 1.0)');
+      expect(src).not.toContain('vec4<f32>(0.0, 0.0, 2.0, 1.0)');
+      expect(src).not.toMatch(/\bnormalize\s*\(/);
+    }
+
+    const C = 20_480;
+    const hugeTs0 = 5 * 2 ** 1018;
+    const wrappedHuge = wrapLagoonShaftsAbsS(hugeTs0, 321.25, C);
+    expect(Number.isFinite(wrappedHuge)).toBe(true);
+    expect(wrappedHuge).toBeGreaterThanOrEqual(0);
+    expect(wrappedHuge).toBeLessThan(C);
+    expect(Object.is(wrapLagoonShaftsAbsS(0, -0, C), 0)).toBe(true);
+
+    const base = makeAtollRing();
+    const cylDefault: RingSpec = {
+      ...base,
+      ends: 'caps',
+      generator: 'oneill-banded-v1',
+      bands: undefined,
+    };
+    expect(lagoonShaftsOneillBandPairCount(cylDefault)).toBe(3);
+    expect(lagoonShaftsOneillBandPairCount({ ...cylDefault, bands: 0 })).toBe(0);
+    expect(lagoonShaftsOneillBandPairCount({ ...cylDefault, ends: 'rim' })).toBe(0);
+
+    expect(lagoonShaftsBiomeMode({ ...base, generator: '  DESERT-DUNES-V1  ' })).toBe(
+      'excluded-biome',
+    );
+    expect(
+      lagoonShaftsSkipReason(
+        { ...base, condition: '  WRECKED  ' as unknown as RingSpec['condition'] },
+        0.6,
+        0.95,
+        14,
+        true,
+      ),
+    ).toBe('wrecked');
+
+    const gpu = makeMockGpu(true);
+    let attempts = 0;
+    const fallbackDevice = {
+      ...gpu.device,
+      createRenderPipelineAsync: async () => {
+        attempts += 1;
+        if (attempts === 1) throw new Error('simulated f16 compile error');
+        return {};
+      },
+    } as unknown as GPUDevice;
+
+    const pass = createLagoonShaftsPass({ heightSampler: () => -9.0 });
+    pass.setDebugOverride({ sunDir: [0.55, 0.22, 0.78], sunVisible: 0.95, skyLight: 0.9 });
+    await pass.init(fallbackDevice, base);
+    expect(attempts).toBe(2);
+    expect(pass.usingF16).toBe(false);
+    expect(pass.getStats().usedF16).toBe(false);
+
+    const sharedEnc = gpu.makePassEncoder();
+    const roCtx = makeFrameCtx(gpu.encoder, base, {
+      timeS: -12.5,
+      viewOverrides: { ts0: hugeTs0, s: 1200 },
+      shared: { encoder: sharedEnc, hasDepth: false, hasReadOnlyDepth: true },
+    });
+    roCtx.colorView = undefined as unknown as GPUTextureView;
+    roCtx.depthView = undefined as unknown as GPUTextureView;
+    roCtx.encoder = undefined as unknown as GPUCommandEncoder;
+    pass.encode(roCtx);
+    expect(pass.getStats().lastSkipReason).toBe('ok');
+    expect(pass.getStats().lastCoalesced).toBe(true);
+    expect(pass.getStats().drawCalls).toBe(1);
+    expect(pass.getLastUniforms()[2]).toBeGreaterThanOrEqual(0);
+    expect(pass.getLastUniforms()[2]).toBeLessThan(3600);
+    expect(pass.getStats().lastUploadedBytes).toBeGreaterThan(64);
+
+    // Steady frame -> 0 uploaded bytes & 0 queue.writeBuffer calls
+    gpu.resetCounts();
+    pass.encode(roCtx);
+    expect(pass.getStats().drawCalls).toBe(1);
+    expect(pass.getStats().lastUploadedBytes).toBe(0);
+    expect(gpu.counts.writeBufferCount).toBe(0);
 
     pass.destroy();
   });

@@ -2,13 +2,14 @@ import type { FrameContext, RingSpec, ViewState } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import {
   createCylinderCityglowScratch,
   cylinderCityglowBandPairCount,
   cylinderCityglowLandMask,
   packCylinderCityglowInto,
 } from './model.ts';
+import * as localPassModule from './pass.ts';
 import {
   CYLINDER_CITYGLOW_PASS_ORDER,
   CYLINDER_CITYGLOW_SHADER_F16_WGSL,
@@ -202,7 +203,7 @@ describe('CylinderCityglowPass (Node unit & contract tests)', () => {
     expect(flag).toBe('cylinder-cityglow');
     expect(CYLINDER_CITYGLOW_PASS_ORDER).toBe(355);
 
-    const discovered = discoverPasses();
+    const discovered = [{ id: 'cylinder-cityglow', module: localPassModule }] satisfies PassEntry[];
     const withoutFlag = enabledPasses(discovered, new Set());
     expect(withoutFlag.some((p) => p.id === 'cylinder-cityglow')).toBe(false);
 

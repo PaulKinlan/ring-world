@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Arcward · Flight &amp; Boost Telemetry Lab</title>
+<style>
+  :root {
+    color-scheme: dark;
+    font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  html, body {
+    margin: 0;
+    min-height: 100%;
+    background: #0a0f18;
+    color: #eef3f8;
+  }
+  .lab-shell {
+    max-width: 68rem;
+    margin: 0 auto;
+    padding: 1.5rem 1.25rem 3rem;
+    display: grid;
+    gap: 1rem;
+  }
+  .lab-panel {
+    border: 1px solid rgba(148, 163, 184, 0.22);
+    border-radius: 12px;
+    background: rgba(16, 24, 38, 0.92);
+    padding: 1rem 1.2rem;
+    display: grid;
+    gap: 0.75rem;
+  }
+  .lab-title {
+    margin: 0;
+    font-size: 1.35rem;
+    color: #7dd3fc;
+  }
+  .lab-subtitle {
+    margin: 0;
+    font-size: 1rem;
+    color: #bae6fd;
+  }
+  .lab-sub {
+    margin: 0.3rem 0 0;
+    color: #b7c5d4;
+    font-size: 0.9rem;
+  }
+  .lab-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+  }
+  .lab-btn {
+    appearance: none;
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    border-radius: 7px;
+    background: rgba(255, 255, 255, 0.08);
+    color: inherit;
+    font: inherit;
+    padding: 0.35rem 0.75rem;
+    cursor: pointer;
+  }
+  .lab-btn[aria-pressed='true'] {
+    background: #38bdf8;
+    color: #08101c;
+    border-color: #38bdf8;
+    font-weight: 700;
+  }
+  .lab-btn:focus-visible,
+  .lab-slider:focus-visible {
+    outline: 2px solid #7dd3fc;
+    outline-offset: 2px;
+  }
+  .lab-slider {
+    accent-color: #38bdf8;
+  }
+  .lab-svg {
+    display: block;
+    width: 100%;
+    height: auto;
+    background: rgba(6, 10, 18, 0.8);
+    border: 1px solid rgba(148, 163, 184, 0.22);
+    border-radius: 8px;
+  }
+  .lab-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr));
+    gap: 0.65rem;
+  }
+  .lab-card {
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 8px;
+    background: rgba(255, 255, 255, 0.04);
+    padding: 0.6rem 0.75rem;
+    display: grid;
+    gap: 0.2rem;
+    font-variant-numeric: tabular-nums;
+  }
+  .lab-k {
+    font-size: 0.78rem;
+    color: #94a3b8;
+  }
+  .lab-v {
+    font-size: 0.95rem;
+    color: #f8fafc;
+  }
+  .lab-status {
+    margin: 0;
+    font-size: 0.85rem;
+    color: #cbd5e1;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .lab-btn,
+    .lab-panel {
+      transition: none;
+      animation: none;
+    }
+  }
+  @media (forced-colors: active) {
+    .lab-panel,
+    .lab-card,
+    .lab-btn,
+    .lab-svg {
+      border-color: CanvasText;
+    }
+    .lab-btn[aria-pressed='true'] {
+      background: Highlight;
+      color: HighlightText;
+      border-color: Highlight;
+    }
+  }
+</style>
+</head>
+<body>
+<main id="app" class="lab-shell"></main>
+<script type="module" src="./main.ts"></script>
+</body>
+</html>

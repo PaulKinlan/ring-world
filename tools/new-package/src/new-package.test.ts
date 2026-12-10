@@ -54,5 +54,17 @@ describe('newPackage', () => {
     expect(() => parseNewPackageArgs(['weather', 'extra', '--layer', '1'])).toThrow(
       /unexpected argument/,
     );
+    expect(() => parseNewPackageArgs(null as never)).toThrow(/usage:/);
+
+    // Control characters (NUL / ESC) are stripped from purpose cleanly.
+    const cleanRoot = mkdtempSync(join(tmpdir(), 'arcward-clean-'));
+    writeFileSync(join(cleanRoot, 'tsconfig.base.json'), '{}');
+    const cleanDir = newPackage({
+      root: cleanRoot,
+      name: 'clean-pkg',
+      layer: 2,
+      purpose: 'Hello\x00\x1bworld',
+    });
+    expect(readFileSync(join(cleanDir, 'src', 'index.ts'), 'utf8')).toContain('Helloworld');
   });
 });

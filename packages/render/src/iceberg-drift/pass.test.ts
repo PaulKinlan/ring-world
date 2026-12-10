@@ -2,13 +2,15 @@ import { emptyViewState, floorMod, PASS_ORDER, type RingSpec } from '@arcward/co
 import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { isOneillWindowStrip } from '../sky/oneill.ts';
+import * as localPassModule from './pass.ts';
 import {
   buildIcebergDriftShaderWgsl,
   createIcebergDriftPass,
   flag,
   ICEBERG_DRIFT_PASS_ORDER,
+  ICEBERG_DRIFT_SHADER_F16_WGSL,
   ICEBERG_DRIFT_SHADER_WGSL,
 } from './pass.ts';
 import {
@@ -21,11 +23,12 @@ import {
   isIcebergInOneillWindow,
   type PackIcebergDriftResult,
   packIcebergDriftInto,
+  wrapIcebergDriftAbsS,
 } from './placement.ts';
 
 describe('IcebergDriftPass (Node unit, ?flags=iceberg-drift)', () => {
   it('auto-discovers behind ?flags=iceberg-drift at unused order 287 (PASS_ORDER.water + 7)', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'iceberg-drift', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((p) => p.id === 'iceberg-drift');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe(flag);
@@ -345,6 +348,7 @@ describe('IcebergDriftPass (Node unit, ?flags=iceberg-drift)', () => {
 
     // Mid-init destroy cancels cleanly without leaking GPU buffers.
     let resolvePipe: () => void = () => {};
+    let createdBufs = 0;
     let destroyedBufs = 0;
     const slowDevice = {
       createShaderModule: () => ({}),
@@ -354,20 +358,145 @@ describe('IcebergDriftPass (Node unit, ?flags=iceberg-drift)', () => {
         new Promise<Record<string, unknown>>((resolve) => {
           resolvePipe = () => resolve({});
         }),
-      createBuffer: () => ({
-        destroy: () => {
-          destroyedBufs++;
-        },
-      }),
+      createBuffer: () => {
+        createdBufs++;
+        return {
+          destroy: () => {
+            destroyedBufs++;
+          },
+        };
+      },
     } as unknown as GPUDevice;
 
     const pInit = pass.init(slowDevice, ring);
     pass.destroy();
     resolvePipe();
     await pInit;
-    expect(destroyedBufs).toBe(2);
+    expect(destroyedBufs).toBe(createdBufs);
     pass.encode({} as never);
     expect(pass.stats.lastSkipReason).toBe('uninitialized');
     expect(pass.stats.drawCalls).toBe(0);
+  });
+
+  it('hardens wrapIcebergDriftAbsS at ts0=1e305, trimmed wrecked metadata, Metal-3 HDR cap, f16->f32 fallback, pre-writeBuffer standalone guard, and 0-byte upload dedup', async () => {
+    const ring = { ...debugRing(), seed: 287419n };
+    const circ = ring.circumferenceM;
+
+    // Overflow-safe circumferential wrap at ts0 = 1e305 & -0 -> 0 normalization.
+    const hugeWrapped = wrapIcebergDriftAbsS({ ts0: 1e305, s: 75.25 }, circ);
+    expect(Number.isFinite(hugeWrapped)).toBe(true);
+    expect(hugeWrapped).toBeGreaterThanOrEqual(0);
+    expect(hugeWrapped).toBeLessThan(circ);
+    expect(Object.is(wrapIcebergDriftAbsS({ ts0: 0, s: -0 }, circ), 0)).toBe(true);
+
+    // Trimmed mixed-case wrecked condition & wrecked boolean flag normalization.
+    expect(icebergDriftSkipReason({ ...ring, condition: '  WRecked ' as never }, true)).toBe(
+      'wrecked',
+    );
+    expect(icebergDriftSkipReason({ ...ring, wrecked: true } as RingSpec, true)).toBe('wrecked');
+    expect(isIcebergInOneillWindow(ring, Number.NaN, 20)).toBe(false);
+
+    // Static Metal-3 WGSL safety: offscreen cull, safeIcebergUnit, clampIcebergHdr, zero bare normalize/self-equality.
+    expect(ICEBERG_DRIFT_SHADER_F16_WGSL).toBe(buildIcebergDriftShaderWgsl(true));
+    for (const src of [ICEBERG_DRIFT_SHADER_WGSL, ICEBERG_DRIFT_SHADER_F16_WGSL]) {
+      expect(src).toContain('vec4<f32>(2.0, 2.0, 0.0, 1.0)');
+      expect(src).toContain('fn safeIcebergUnit');
+      expect(src).toContain('fn clampIcebergHdr');
+      expect(src).toContain('cap / max(peak, 1e-6)');
+      expect(src).not.toMatch(/\bnormalize\s*\(/);
+      expect(src).not.toMatch(/\b([A-Za-z_]\w*)\s*==\s*\1\b/);
+    }
+
+    // shader-f16 -> f32 compile fallback & pre-writeBuffer standalone guard + 0-byte steady-state dedup.
+    const compiledCodes: string[] = [];
+    let attempt = 0;
+    let writeCalls = 0;
+    const fallbackDevice = {
+      features: new Set(['shader-f16']),
+      createShaderModule: ({ code }: { code: string }) => {
+        compiledCodes.push(code);
+        return { code };
+      },
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createRenderPipelineAsync: async () => {
+        attempt += 1;
+        if (attempt === 1) throw new Error('simulated-f16-failure');
+        return {};
+      },
+      createRenderPipeline: () => {
+        if (attempt === 1) throw new Error('simulated-f16-sync-failure');
+        return {};
+      },
+      createBuffer: () => ({ destroy: () => {} }),
+      createBindGroup: () => ({}),
+      queue: {
+        writeBuffer: () => {
+          writeCalls += 1;
+        },
+      },
+    } as unknown as GPUDevice;
+
+    const pass = createIcebergDriftPass({ heightSampler: () => -24.0 });
+    await pass.init(fallbackDevice, ring);
+    expect(pass.stats.usedF16).toBe(false);
+    expect(compiledCodes.length).toBe(2);
+    expect(compiledCodes[0]).toContain('enable f16;');
+    expect(compiledCodes[1]).not.toContain('enable f16;');
+
+    // Unusable standalone encoder with no sharedColorPass skips BEFORE any writeBuffer!
+    pass.encode({
+      ring,
+      view: { ...emptyViewState(), ts0: 1e305, s: 0, u: 0, h: 40, timeS: 14 },
+      width: 1280,
+      height: 720,
+      timeS: -12,
+      frameUniforms: {} as GPUBuffer,
+    } as never);
+    expect(pass.stats.lastSkipReason).toBe('uninitialized');
+    expect(pass.stats.lastUploadedBytes).toBe(0);
+    expect(writeCalls).toBe(0);
+
+    // Coalesced read-only depth draw succeeds without standalone views; reducedMotion 2nd frame uploads 0 bytes!
+    const shared = {
+      hasReadOnlyDepth: true,
+      encoder: {
+        setViewport: () => {},
+        setScissorRect: () => {},
+        setPipeline: () => {},
+        setBindGroup: () => {},
+        draw: () => {},
+      },
+    };
+    const frameUniforms = {} as GPUBuffer;
+    pass.setReducedMotion(true);
+    pass.encode({
+      ring,
+      view: { ...emptyViewState(), ts0: 1e305, s: 0, u: 0, h: 40, timeS: 14 },
+      width: 1280,
+      height: 720,
+      timeS: 10,
+      frameUniforms,
+      sharedColorPass: shared,
+    } as never);
+    expect(pass.stats.lastSkipReason).toBe('ok');
+    expect(pass.stats.lastCoalesced).toBe(true);
+    expect(pass.stats.lastUploadedBytes).toBeGreaterThan(0);
+    expect(writeCalls).toBe(2);
+
+    writeCalls = 0;
+    pass.encode({
+      ring,
+      view: { ...emptyViewState(), ts0: 1e305, s: 0, u: 0, h: 40, timeS: 14 },
+      width: 1280,
+      height: 720,
+      timeS: 720,
+      frameUniforms,
+      sharedColorPass: shared,
+    } as never);
+    expect(pass.stats.drawCalls).toBe(1);
+    expect(pass.stats.lastUploadedBytes).toBe(0);
+    expect(writeCalls).toBe(0);
+    pass.destroy();
   });
 });

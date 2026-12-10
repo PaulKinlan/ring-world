@@ -45,6 +45,14 @@ export const EXPEDITION_LOOP_EVENT = 'arcward:expedition';
 export const EXPEDITION_ACTION_EVENT = 'arcward:expedition-action';
 
 const STORAGE_PREFIX = 'arcward.expedition.v1:';
+const MAX_EXPEDITION_STORAGE_CHARS = 65_536;
+const STYLE_ID = 'aw-expedition-style';
+const styleRefCount = new WeakMap<Document, number>();
+
+function ownProp<T = unknown>(obj: unknown, key: string): T | undefined {
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return undefined;
+  return Object.hasOwn(obj, key) ? ((obj as Record<string, unknown>)[key] as T) : undefined;
+}
 
 export interface ExpeditionDetail {
   readonly state: ExpeditionState;
@@ -73,24 +81,45 @@ export interface AttachExpeditionLoopOptions {
  * open modal dialogs, and Clean View (`.aw-clean`).
  */
 export function shouldIgnoreExpeditionHotkey(e: KeyboardEvent, doc: Document): boolean {
-  if (e.defaultPrevented || e.repeat) return true;
+  if (!e || typeof e !== 'object' || !doc) return true;
+  if (e.defaultPrevented || e.repeat || e.isComposing || e.keyCode === 229) return true;
   if (!e.altKey || !e.shiftKey || e.ctrlKey || e.metaKey) return true;
   if (e.code !== 'KeyE') return true;
+  if (typeof e.composedPath === 'function') {
+    try {
+      const path = e.composedPath();
+      if (Array.isArray(path)) {
+        for (let i = 0; i < path.length; i++) {
+          if (isEditableKeyTarget(path[i])) return true;
+        }
+      }
+    } catch {
+      // Ignore restricted composedPath() throws.
+    }
+  }
   if (isEditableKeyTarget(e.target) || isEditableKeyTarget(doc.activeElement)) return true;
-  if (hasOpenModalDialog(doc)) return true;
-  if (
-    doc.documentElement?.classList?.contains('aw-clean') ||
-    doc.querySelector?.('.aw-ui.aw-clean')
-  ) {
-    return true;
+  try {
+    if (hasOpenModalDialog(doc)) return true;
+    if (doc.querySelector?.('[aria-modal="true"]:not([hidden])') != null) return true;
+    if (
+      doc.documentElement?.classList?.contains('aw-clean') ||
+      doc.body?.classList?.contains('aw-clean') ||
+      doc.querySelector?.('.aw-ui.aw-clean') != null ||
+      doc.querySelector?.('.aw-clean') != null
+    ) {
+      return true;
+    }
+  } catch {
+    // Ignore partial stub document errors.
   }
   return false;
 }
 
 function safeRingKey(spec: RingSpec | undefined): string {
-  if (!spec) return 'default';
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return 'default';
   try {
-    return ringKey(spec);
+    const rk = ringKey(spec);
+    return typeof rk === 'string' && rk.length > 0 ? rk : 'default';
   } catch {
     return 'default';
   }
@@ -101,19 +130,20 @@ function loadPersistedState(
   rk: string,
   opts: { readonly initialCollapsed?: boolean; readonly initialSandbox?: boolean },
 ): ExpeditionState {
+  const safeOpts = opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
   let state = createExpeditionState(rk, {
-    collapsed: opts.initialCollapsed,
-    sandboxUnlocked: opts.initialSandbox,
+    collapsed: safeOpts.initialCollapsed,
+    sandboxUnlocked: safeOpts.initialSandbox,
   });
-  if (!storage) return state;
+  if (!storage || typeof storage.getItem !== 'function') return state;
   try {
     const raw = storage.getItem(`${STORAGE_PREFIX}${rk}`);
-    if (raw) {
+    if (typeof raw === 'string' && raw.length > 0 && raw.length <= MAX_EXPEDITION_STORAGE_CHARS) {
       const parsed = parseExpeditionState(rk, JSON.parse(raw));
       state = {
         ...parsed,
-        collapsed: opts.initialCollapsed ?? false,
-        sandboxUnlocked: opts.initialSandbox ?? parsed.sandboxUnlocked,
+        collapsed: safeOpts.initialCollapsed ?? false,
+        sandboxUnlocked: safeOpts.initialSandbox ?? parsed.sandboxUnlocked,
       };
     }
   } catch {
@@ -126,71 +156,93 @@ function savePersistedState(
   storage: Pick<Storage, 'setItem'> | null | undefined,
   state: ExpeditionState,
 ): void {
-  if (!storage || !state.ringKey) return;
+  if (!storage || typeof storage.setItem !== 'function' || !state.ringKey) return;
   try {
-    storage.setItem(
-      `${STORAGE_PREFIX}${state.ringKey}`,
-      JSON.stringify(serializeExpeditionState(state)),
-    );
+    const serialized = JSON.stringify(serializeExpeditionState(state));
+    if (serialized.length <= MAX_EXPEDITION_STORAGE_CHARS) {
+      storage.setItem(`${STORAGE_PREFIX}${state.ringKey}`, serialized);
+    }
   } catch {
     // Quota or private browsing storage failures never disrupt gameplay.
   }
 }
 
-function ensureStyle(doc: Document): HTMLStyleElement | null {
-  if (!doc.head) return null;
-  const existing = doc.getElementById('aw-expedition-style');
-  if (existing) return existing as HTMLStyleElement;
-  const style = doc.createElement('style');
-  style.id = 'aw-expedition-style';
-  style.textContent = [
-    '.aw-expedition-panel {',
-    '  position: fixed; left: 50%; bottom: 12px; transform: translateX(-50%); z-index: 23;',
-    '  width: min(304px, calc(100vw - 2rem)); box-sizing: border-box; padding: 10px 12px;',
-    '  border-radius: 10px; border: 1px solid rgba(148,163,184,0.3);',
-    '  background: rgba(11,15,24,0.88); color: #e2e8f0;',
-    '  backdrop-filter: blur(8px); font: 12px/1.4 system-ui, -apple-system, sans-serif;',
-    '  pointer-events: auto; user-select: none;',
-    '}',
-    '.aw-expedition-panel[hidden], .aw-clean .aw-expedition-panel, body:has(.aw-ui.aw-clean) .aw-expedition-panel { display: none !important; }',
-    '.aw-exp-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }',
-    '.aw-exp-title { font-weight: 700; font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: #38bdf8; }',
-    '.aw-exp-head-actions { display: inline-flex; align-items: center; gap: 6px; }',
-    '.aw-exp-summary { margin-top: 4px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; color: #cbd5e1; }',
-    '.aw-exp-bar { height: 5px; margin-top: 6px; border-radius: 999px; background: rgba(51,65,85,0.85); overflow: hidden; }',
-    '.aw-exp-fill { height: 100%; width: 100%; transform-origin: left center; background: linear-gradient(90deg, #38bdf8, #7ef2a6); transition: transform 180ms ease-out; }',
-    '.aw-exp-body { margin-top: 8px; }',
-    '.aw-exp-body[hidden] { display: none; }',
-    '.aw-exp-hint { font-size: 11px; color: #e2e8f0; margin-bottom: 8px; }',
-    '.aw-exp-stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-bottom: 8px; }',
-    '.aw-exp-stat { padding: 4px 6px; border-radius: 6px; background: rgba(30,41,59,0.72); text-align: center; }',
-    '.aw-exp-stat-k { display: block; font-size: 10px; color: #94a3b8; text-transform: uppercase; letter-spacing: 0.04em; }',
-    '.aw-exp-stat-v { display: block; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; font-weight: 600; color: #f8fafc; }',
-    '.aw-exp-tiers { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; }',
-    '.aw-ui button.aw-exp-btn, .aw-exp-btn {',
-    '  background: rgba(30,41,59,0.88); color: #e2e8f0; border: 1px solid rgba(148,163,184,0.32);',
-    '  border-radius: 6px; padding: 4px 7px; font: 600 11px/1.25 system-ui, sans-serif; cursor: pointer;',
-    '  text-align: left;',
-    '}',
-    '.aw-ui button.aw-exp-btn:hover:not(:disabled), .aw-exp-btn:hover:not(:disabled) { border-color: #38bdf8; }',
-    '.aw-ui button.aw-exp-btn:focus-visible, .aw-exp-btn:focus-visible { outline: 2px solid #38bdf8; outline-offset: 2px; }',
-    '.aw-ui button.aw-exp-btn[aria-pressed="true"], .aw-exp-btn[aria-pressed="true"] { border-color: #7ef2a6; color: #d1fae5; background: rgba(20,83,45,0.55); }',
-    '.aw-ui button.aw-exp-btn:disabled, .aw-exp-btn:disabled { opacity: 0.52; cursor: not-allowed; }',
-    '.aw-exp-btn-sub { display: block; font-weight: 400; font-size: 10px; color: #94a3b8; margin-top: 1px; }',
-    '.aw-ui button.aw-exp-mini, .aw-exp-mini {',
-    '  background: rgba(30,41,59,0.85); color: #cbd5e1; border: 1px solid rgba(148,163,184,0.3);',
-    '  border-radius: 5px; padding: 2px 6px; font: 600 10.5px/1.2 system-ui, sans-serif; cursor: pointer;',
-    '}',
-    '.aw-ui button.aw-exp-mini[aria-pressed="true"], .aw-exp-mini[aria-pressed="true"] { border-color: #fbbf24; color: #fef3c7; background: rgba(120,53,15,0.55); }',
-    '@media (prefers-reduced-motion: reduce) { .aw-exp-fill { transition: none; } }',
-    '@media (forced-colors: active) {',
-    '  .aw-expedition-panel { background: Canvas; color: CanvasText; border-color: Highlight; }',
-    '  .aw-exp-fill { background: Highlight; }',
-    '  .aw-ui button.aw-exp-btn, .aw-exp-btn, .aw-ui button.aw-exp-mini, .aw-exp-mini { background: ButtonFace; color: ButtonText; border-color: ButtonText; }',
-    '}',
-  ].join('\n');
-  doc.head.append(style);
-  return style;
+export const EXPEDITION_LOOP_CSS = [
+  '.aw-expedition-panel {',
+  '  position: fixed; left: 50%; bottom: 12px; transform: translateX(-50%); z-index: 23;',
+  '  width: min(304px, calc(100dvw - 2rem)); box-sizing: border-box; padding: 10px 12px;',
+  '  border-radius: 10px; border: 1px solid rgba(148,163,184,0.3);',
+  '  background: rgba(11,15,24,0.88); color: #e2e8f0;',
+  '  backdrop-filter: blur(8px); font: 12px/1.4 system-ui, -apple-system, sans-serif;',
+  '  pointer-events: auto; user-select: none;',
+  '}',
+  '.aw-expedition-panel[hidden], html.aw-clean .aw-expedition-panel, body.aw-clean .aw-expedition-panel, .aw-clean .aw-expedition-panel, .aw-ui.aw-clean .aw-expedition-panel, body:has(.aw-ui.aw-clean) .aw-expedition-panel { display: none; }',
+  '.aw-exp-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }',
+  '.aw-exp-title { font-weight: 700; font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: #38bdf8; }',
+  '.aw-exp-head-actions { display: inline-flex; align-items: center; gap: 6px; }',
+  '.aw-exp-summary { margin-top: 4px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; color: #cbd5e1; }',
+  '.aw-exp-bar { height: 5px; margin-top: 6px; border-radius: 999px; background: rgba(51,65,85,0.85); overflow: hidden; }',
+  '.aw-exp-fill { height: 100%; width: 100%; transform-origin: left center; background: linear-gradient(90deg, #38bdf8, #7ef2a6); transition: transform 180ms ease-out; }',
+  '.aw-exp-body { margin-top: 8px; }',
+  '.aw-exp-body[hidden] { display: none; }',
+  '.aw-exp-hint { font-size: 11px; color: #e2e8f0; margin-bottom: 8px; }',
+  '.aw-exp-stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-bottom: 8px; }',
+  '.aw-exp-stat { padding: 4px 6px; border-radius: 6px; background: rgba(30,41,59,0.72); text-align: center; }',
+  '.aw-exp-stat-k { display: block; font-size: 10px; color: #94a3b8; text-transform: uppercase; letter-spacing: 0.04em; }',
+  '.aw-exp-stat-v { display: block; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; font-weight: 600; color: #f8fafc; }',
+  '.aw-exp-tiers { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; }',
+  '.aw-ui button.aw-exp-btn, .aw-exp-btn {',
+  '  background: rgba(30,41,59,0.88); color: #e2e8f0; border: 1px solid rgba(148,163,184,0.32);',
+  '  border-radius: 6px; padding: 4px 7px; font: 600 11px/1.25 system-ui, sans-serif; cursor: pointer;',
+  '  text-align: left;',
+  '}',
+  '.aw-ui button.aw-exp-btn:hover:not(:disabled), .aw-exp-btn:hover:not(:disabled) { border-color: #38bdf8; }',
+  '.aw-ui button.aw-exp-btn:focus-visible, .aw-exp-btn:focus-visible { outline: 2px solid #38bdf8; outline-offset: 2px; }',
+  '.aw-ui button.aw-exp-btn[aria-pressed="true"], .aw-exp-btn[aria-pressed="true"] { border-color: #7ef2a6; color: #d1fae5; background: rgba(20,83,45,0.55); }',
+  '.aw-ui button.aw-exp-btn:disabled, .aw-exp-btn:disabled { opacity: 0.52; cursor: not-allowed; }',
+  '.aw-exp-btn-sub { display: block; font-weight: 400; font-size: 10px; color: #94a3b8; margin-top: 1px; }',
+  '.aw-ui button.aw-exp-mini, .aw-exp-mini {',
+  '  background: rgba(30,41,59,0.85); color: #cbd5e1; border: 1px solid rgba(148,163,184,0.3);',
+  '  border-radius: 5px; padding: 2px 6px; font: 600 10.5px/1.2 system-ui, sans-serif; cursor: pointer;',
+  '}',
+  '.aw-ui button.aw-exp-mini[aria-pressed="true"], .aw-exp-mini[aria-pressed="true"] { border-color: #fbbf24; color: #fef3c7; background: rgba(120,53,15,0.55); }',
+  '@media (max-width: 680px) { .aw-exp-btn, .aw-exp-mini { min-height: 36px; } }',
+  '@media (prefers-reduced-motion: reduce) { .aw-exp-fill { transition: none; } }',
+  '@media (forced-colors: active) {',
+  '  .aw-expedition-panel { forced-color-adjust: auto; background: Canvas; color: CanvasText; border-color: CanvasText; }',
+  '  .aw-exp-fill { background: Highlight; forced-color-adjust: none; }',
+  '  .aw-ui button.aw-exp-btn, .aw-exp-btn, .aw-ui button.aw-exp-btn:hover:not(:disabled), .aw-exp-btn:hover:not(:disabled), .aw-ui button.aw-exp-mini, .aw-exp-mini { forced-color-adjust: auto; background: ButtonFace; color: ButtonText; border-color: ButtonText; }',
+  '  .aw-ui button.aw-exp-btn[aria-pressed="true"], .aw-exp-btn[aria-pressed="true"], .aw-ui button.aw-exp-mini[aria-pressed="true"], .aw-exp-mini[aria-pressed="true"] { background: Highlight; color: HighlightText; border-color: Highlight; }',
+  '  .aw-ui button.aw-exp-btn:focus-visible, .aw-exp-btn:focus-visible, .aw-ui button.aw-exp-mini:focus-visible, .aw-exp-mini:focus-visible { outline: 2px solid Highlight; }',
+  '}',
+].join('\n');
+
+function acquireStyle(doc: Document): () => void {
+  if (!doc.head) return () => {};
+  const prev = styleRefCount.get(doc) ?? 0;
+  styleRefCount.set(doc, prev + 1);
+  if (!doc.getElementById?.(STYLE_ID)) {
+    const style = doc.createElement('style');
+    style.id = STYLE_ID;
+    style.textContent = EXPEDITION_LOOP_CSS;
+    doc.head.append(style);
+  }
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    const next = Math.max(0, (styleRefCount.get(doc) ?? 1) - 1);
+    if (next === 0) {
+      styleRefCount.delete(doc);
+      try {
+        doc.getElementById?.(STYLE_ID)?.remove();
+      } catch {
+        // Ignore detached DOM errors.
+      }
+    } else {
+      styleRefCount.set(doc, next);
+    }
+  };
 }
 
 /** Attaches the lazy-loaded `?flags=expedition-loop` unified progression controller to `app`. */
@@ -198,11 +250,13 @@ export function attachExpeditionLoop(
   app: App,
   opts: AttachExpeditionLoopOptions = {},
 ): ExpeditionController {
-  const doc = opts.doc ?? (typeof document !== 'undefined' ? document : undefined);
-  const win = opts.win ?? (typeof window !== 'undefined' ? window : undefined);
+  const safeOpts: AttachExpeditionLoopOptions =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
+  const doc = safeOpts.doc ?? (typeof document !== 'undefined' ? document : undefined);
+  const win = safeOpts.win ?? (typeof window !== 'undefined' ? window : undefined);
   let storage: Pick<Storage, 'getItem' | 'setItem'> | null = null;
-  if (opts.storage !== undefined) {
-    storage = opts.storage;
+  if (safeOpts.storage !== undefined) {
+    storage = safeOpts.storage;
   } else if (win) {
     try {
       storage = win.localStorage ?? null;
@@ -212,9 +266,10 @@ export function attachExpeditionLoop(
   }
 
   let stopped = false;
-  let activeSpec: RingSpec | undefined = app.spec;
-  let state: ExpeditionState = loadPersistedState(storage, safeRingKey(activeSpec), opts);
+  let activeSpec: RingSpec | undefined = app?.spec;
+  let state: ExpeditionState = loadPersistedState(storage, safeRingKey(activeSpec), safeOpts);
   let summary: ExpeditionSummary = computeExpeditionSummary(state);
+  let releaseStyle: (() => void) | null = null;
 
   let rootEl: HTMLElement | null = null;
   let bodyEl: HTMLElement | null = null;
@@ -352,7 +407,7 @@ export function attachExpeditionLoop(
 
   // Mount compact collapsible Expedition Loop card inside `.aw-area.aw-bottom-right` (zero innerHTML).
   if (doc?.body) {
-    ensureStyle(doc);
+    releaseStyle = acquireStyle(doc);
     const panel = doc.createElement('aside');
     panel.className = 'aw-expedition-panel';
     panel.setAttribute('data-panel', 'expedition-loop');
@@ -497,16 +552,26 @@ export function attachExpeditionLoop(
   const onLoreEvent = (ev: Event): void => {
     if (stopped || !ev) return;
     const detail = (ev as CustomEvent<Partial<ScriptDecoderPanelDetail> | undefined>).detail;
-    if (!detail || typeof detail !== 'object' || detail.active === false) return;
-    if (!Array.isArray(detail.glyphs)) return;
+    if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
+    if (ownProp(detail, 'active') === false) return;
+    const glyphs = ownProp(detail, 'glyphs');
+    if (!Array.isArray(glyphs)) return;
     let sighted = 0;
-    for (let i = 0; i < detail.glyphs.length; i++) {
-      const g = detail.glyphs[i];
-      if (g?.decoded === true || (typeof g?.sightings === 'number' && g.sightings > 0)) {
+    for (let i = 0; i < glyphs.length; i++) {
+      const g = glyphs[i];
+      if (!g || typeof g !== 'object' || Array.isArray(g)) continue;
+      const gDecoded = ownProp(g, 'decoded');
+      const gSightings = ownProp(g, 'sightings');
+      if (gDecoded === true || (typeof gSightings === 'number' && gSightings > 0)) {
         sighted += 1;
       }
     }
-    const title = detail.events?.[0]?.headline ?? detail.inscriptions?.[0]?.text ?? null;
+    const events = ownProp<Array<{ headline?: string }>>(detail, 'events');
+    const inscriptions = ownProp<Array<{ text?: string }>>(detail, 'inscriptions');
+    const title =
+      (Array.isArray(events) ? ownProp<string>(events[0], 'headline') : undefined) ??
+      (Array.isArray(inscriptions) ? ownProp<string>(inscriptions[0], 'text') : undefined) ??
+      null;
     if (sighted > 0) {
       commit(recordExpeditionLore(state, sighted, title));
     }
@@ -515,18 +580,27 @@ export function attachExpeditionLoop(
   const onArtifactsEvent = (ev: Event): void => {
     if (stopped || !ev) return;
     const detail = (ev as CustomEvent<Partial<PhysicalArtifactsPanelDetail> | undefined>).detail;
-    if (!detail || typeof detail !== 'object' || detail.active === false) return;
+    if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
+    if (ownProp(detail, 'active') === false) return;
+    const counts = ownProp(detail, 'counts');
+    const rawBottle = ownProp(counts, 'bottle');
+    const rawChime = ownProp(counts, 'chime');
     const bottleCount =
-      typeof detail.counts?.bottle === 'number' && Number.isFinite(detail.counts.bottle)
-        ? Math.max(0, Math.floor(detail.counts.bottle))
+      typeof rawBottle === 'number' && Number.isFinite(rawBottle)
+        ? Math.max(0, Math.floor(rawBottle))
         : 0;
     const chimeCount =
-      typeof detail.counts?.chime === 'number' && Number.isFinite(detail.counts.chime)
-        ? Math.max(0, Math.floor(detail.counts.chime))
+      typeof rawChime === 'number' && Number.isFinite(rawChime)
+        ? Math.max(0, Math.floor(rawChime))
         : 0;
-    const itemsCount = Array.isArray(detail.artifacts) ? detail.artifacts.length : 0;
+    const artifacts = ownProp(detail, 'artifacts');
+    const itemsCount = Array.isArray(artifacts) ? artifacts.length : 0;
     const total = Math.max(bottleCount + chimeCount, itemsCount);
-    const title = detail.arrivalPreview?.label ?? detail.artifacts?.[0]?.label ?? null;
+    const preview = ownProp(detail, 'arrivalPreview');
+    const title =
+      ownProp<string>(preview, 'label') ??
+      (Array.isArray(artifacts) ? ownProp<string>(artifacts[0], 'label') : undefined) ??
+      null;
     if (total > 0) {
       commit(recordExpeditionArtifacts(state, total, title));
     }
@@ -535,36 +609,54 @@ export function attachExpeditionLoop(
   const onThermalsEvent = (ev: Event): void => {
     if (stopped || !ev) return;
     const detail = (ev as CustomEvent<Partial<RingThermalsHudDetail> | undefined>).detail;
-    if (detail?.active !== false && detail?.gliding === true && state.activeTier !== 'glider') {
+    if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
+    if (
+      ownProp(detail, 'active') !== false &&
+      ownProp(detail, 'gliding') === true &&
+      state.activeTier !== 'glider'
+    ) {
       commit(recordExpeditionGliderFlight(state));
     }
   };
 
-  doc?.addEventListener(SCRIPT_DECODER_EVENT, onLoreEvent);
-  doc?.addEventListener(PHYSICAL_ARTIFACTS_EVENT, onArtifactsEvent);
-  doc?.addEventListener(RING_THERMALS_EVENT, onThermalsEvent);
+  try {
+    doc?.addEventListener(SCRIPT_DECODER_EVENT, onLoreEvent);
+    doc?.addEventListener(PHYSICAL_ARTIFACTS_EVENT, onArtifactsEvent);
+    doc?.addEventListener(RING_THERMALS_EVENT, onThermalsEvent);
+  } catch {
+    // Isolate partial document mocks.
+  }
 
   const onKeyDown = (e: KeyboardEvent): void => {
     if (stopped || !doc || shouldIgnoreExpeditionHotkey(e, doc)) return;
     e.preventDefault();
     commit(setExpeditionCollapsed(state, !state.collapsed), false);
   };
-  win?.addEventListener('keydown', onKeyDown);
+  try {
+    win?.addEventListener('keydown', onKeyDown);
+  } catch {
+    // Isolate partial window mocks.
+  }
 
-  const offRing = app.onRingChange?.((next: AppRingUpdate) => {
-    if (stopped || !next) return;
-    activeSpec = next.spec;
-    state = loadPersistedState(storage, safeRingKey(activeSpec), {
-      initialCollapsed: state.collapsed,
+  let offRing: (() => void) | undefined;
+  try {
+    offRing = app?.onRingChange?.((next: AppRingUpdate) => {
+      if (stopped || !next) return;
+      activeSpec = next.spec;
+      state = loadPersistedState(storage, safeRingKey(activeSpec), {
+        initialCollapsed: state.collapsed,
+      });
+      summary = computeExpeditionSummary(state);
+      renderDom();
     });
-    summary = computeExpeditionSummary(state);
-    renderDom();
-  });
+  } catch {
+    offRing = undefined;
+  }
 
-  if (app.sim || !app.started) {
+  if (app?.sim || !app?.started) {
     attachSimListeners();
   } else {
-    void app.started.then(
+    void Promise.resolve(app.started).then(
       (ok) => {
         if (!ok || stopped) return;
         attachSimListeners();
@@ -586,18 +678,27 @@ export function attachExpeditionLoop(
     stop() {
       if (stopped) return;
       stopped = true;
-      for (const fn of [offView, offSurvey, offDiscovery, offAtlas, offCraft, offRing]) {
+      for (const fn of [
+        offView,
+        offSurvey,
+        offDiscovery,
+        offAtlas,
+        offCraft,
+        offRing,
+        () => doc?.removeEventListener(SCRIPT_DECODER_EVENT, onLoreEvent),
+        () => doc?.removeEventListener(PHYSICAL_ARTIFACTS_EVENT, onArtifactsEvent),
+        () => doc?.removeEventListener(RING_THERMALS_EVENT, onThermalsEvent),
+        () => win?.removeEventListener('keydown', onKeyDown),
+        () => rootEl?.remove(),
+        () => releaseStyle?.(),
+      ]) {
         try {
           fn?.();
         } catch {
           // Isolate listener teardown errors.
         }
       }
-      doc?.removeEventListener(SCRIPT_DECODER_EVENT, onLoreEvent);
-      doc?.removeEventListener(PHYSICAL_ARTIFACTS_EVENT, onArtifactsEvent);
-      doc?.removeEventListener(RING_THERMALS_EVENT, onThermalsEvent);
-      win?.removeEventListener('keydown', onKeyDown);
-      rootEl?.remove();
+      releaseStyle = null;
       rootEl = null;
       bodyEl = null;
       tierBtns.clear();

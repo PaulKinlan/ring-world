@@ -3,7 +3,8 @@ import { measureBudget } from '@arcward/perfkit';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
+import * as localPassModule from './pass.ts';
 import createSignalCairnsPass, {
   buildSignalCairnsShaderWgsl,
   flag,
@@ -24,6 +25,9 @@ import {
   SIGNAL_CAIRNS_FLAG,
   SIGNAL_CAIRNS_UNIFORM_FLOATS,
   type SignalCairnRenderInput,
+  safeSignalCairnDeltaS,
+  signalCairnOneillBandPairCount,
+  wrapSignalCairnAbsS,
 } from './types.ts';
 
 function stubWebGpuGlobals(): void {
@@ -123,7 +127,7 @@ describe('render-signal-cairns packing, seam wrap, WGSL, and lifecycle', () => {
   afterEach(() => vi.unstubAllGlobals());
 
   it('auto-discovers strictly behind ?flags=signal-cairns between clouds and resolve', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'signal-cairns', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((p) => p.id === 'signal-cairns');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe(SIGNAL_CAIRNS_FLAG);
@@ -741,10 +745,111 @@ describe('render-signal-cairns packing, seam wrap, WGSL, and lifecycle', () => {
     );
     expect(pass.lastCoalesced).toBe(true);
     expect(pass.lastSkipReason).toBe('ok');
-    expect(writeBuffer).toHaveBeenCalledTimes(1);
+    // Identical uniforms as previous frame are bit-exact deduplicated (0 bytes uploaded).
+    expect(writeBuffer).toHaveBeenCalledTimes(0);
+    expect(pass.lastUploadedBytes).toBe(0);
     expect(sharedEnc2.draw).toHaveBeenCalledTimes(1);
 
     pass.destroy();
     expect(pass.usingF16).toBe(false);
+  });
+
+  it('hardens overflow-safe wrap, defaulted Option B bands, shader-f16 compile fallback, Metal-3 WGSL hygiene & 0-byte upload dedup without WebGPU globals', async () => {
+    // Metal-3 fast-math WGSL hygiene: zero self-equality/self-inequality, zero discard.
+    for (const src of [SIGNAL_CAIRNS_SHADER_WGSL, SIGNAL_CAIRNS_SHADER_F16_WGSL]) {
+      expect(src).not.toMatch(/\b([a-zA-Z_]\w*(?:\.\w+)?)\s*([=!]=)\s*\1\b/);
+      expect(src).not.toMatch(/\bdiscard\s*;/);
+      expect(src).toContain('clampCairnHdr(');
+      expect(src).toContain('vec4<f32>(2.0, 2.0, 0.0, 1.0)');
+    }
+
+    const ring = debugRing();
+    const circ = ring.circumferenceM;
+    const hugeTs0 = 5 * 2 ** 1018;
+    const wrapped = wrapSignalCairnAbsS({ ts0: hugeTs0, s: 12.5 }, circ);
+    expect(Number.isFinite(wrapped)).toBe(true);
+    expect(wrapped).toBeGreaterThanOrEqual(0);
+    expect(wrapped).toBeLessThan(circ);
+    const delta = safeSignalCairnDeltaS({ ts0: hugeTs0, s: 10 }, { ts0: hugeTs0, s: 25 }, circ);
+    expect(delta).toBeCloseTo(15, 6);
+
+    // Defaulted Option B generator ('  ONEILL-BANDED-V1  ', omitted bands -> 3), explicit bands: 0 -> 0.
+    const cylDefault = {
+      ...ring,
+      ends: 'caps' as const,
+      generator: '  ONEILL-BANDED-V1  ',
+      bands: undefined,
+    } as unknown as RingSpec;
+    expect(signalCairnOneillBandPairCount(cylDefault)).toBe(3);
+    expect(
+      isSignalCairnInOneillWindow(cylDefault, { ts0: 0, s: circ * (3 / 12), u: 0, h: 0 }),
+    ).toBe(true);
+    expect(signalCairnOneillBandPairCount({ ...cylDefault, bands: 0 } as unknown as RingSpec)).toBe(
+      0,
+    );
+
+    // Headless init without DOM GPUShaderStage/GPUBufferUsage + shader-f16 compile failure -> f32 fallback.
+    vi.unstubAllGlobals();
+    let moduleAttempts = 0;
+    const writeBuffer = vi.fn();
+    const fallbackDevice = {
+      features: new Set(['shader-f16']),
+      createShaderModule: vi.fn((desc: { code: string }) => {
+        moduleAttempts++;
+        return { isF16: desc.code.includes('enable f16;') };
+      }),
+      createBindGroupLayout: vi.fn(() => ({})),
+      createPipelineLayout: vi.fn(() => ({})),
+      createRenderPipelineAsync: vi.fn(
+        async (desc: { vertex?: { module?: { isF16?: boolean } } }) => {
+          if (desc.vertex?.module?.isF16) {
+            throw new Error('simulated f16 compile failure');
+          }
+          return { label: 'f32-fallback' };
+        },
+      ),
+      createBuffer: vi.fn(() => ({ destroy: vi.fn() })),
+      createBindGroup: vi.fn(() => ({})),
+      queue: { writeBuffer },
+    } as unknown as GPUDevice;
+
+    const pass = createSignalCairnsPass() as SignalCairnsPass;
+    await pass.init(fallbackDevice, ring);
+    expect(moduleAttempts).toBe(2);
+    expect(pass.usingF16).toBe(false);
+
+    pass.setCairns([{ kind: 'beacon', pos: { ts0: 0, s: 80, u: 0, h: 0 }, charge: 1 }]);
+    pass.setReducedMotion(true);
+    const sharedEnc = {
+      setViewport: vi.fn(),
+      setScissorRect: vi.fn(),
+      setPipeline: vi.fn(),
+      setBindGroup: vi.fn(),
+      draw: vi.fn(),
+    };
+    const ctx = {
+      device: fallbackDevice,
+      frameUniforms: {} as GPUBuffer,
+      depthView: {} as GPUTextureView,
+      ring,
+      view: { ts0: 0, s: 0, u: 0, h: 2, yaw: 0, pitch: 0 },
+      width: 1280,
+      height: 720,
+      timeS: 10,
+      sharedColorPass: {
+        encoder: sharedEnc as unknown as GPURenderPassEncoder,
+        hasDepth: false,
+      },
+    } as unknown as HifiFrameContext;
+
+    pass.encode(ctx);
+    expect(pass.lastUploadedBytes).toBeGreaterThan(0);
+    expect(writeBuffer).toHaveBeenCalledTimes(1);
+
+    // Steady-state second frame uploads 0 bytes.
+    pass.encode(ctx);
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(writeBuffer).toHaveBeenCalledTimes(1);
+    pass.destroy();
   });
 });

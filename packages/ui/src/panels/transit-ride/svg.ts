@@ -1,7 +1,11 @@
 // Zero-`innerHTML` procedural SVG route schematic renderer for `ui-transit-overlay`
 // (#1322). Encodes segment health (`intact`, `degraded`, `broken`) through dash pattern
 // and geometry rather than colour alone (`docs/design/30-accessibility.md`).
-import type { UiTransitDirection, UiTransitSegmentState } from './types.ts';
+import {
+  MAX_TRANSIT_SEGMENT_STATES,
+  type UiTransitDirection,
+  type UiTransitSegmentState,
+} from './types.ts';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -27,13 +31,17 @@ export function renderTransitRouteSvg(
   direction: UiTransitDirection,
   rimTerminal: boolean,
 ): void {
+  if (!doc || !svg || typeof doc.createElementNS !== 'function') return;
   svg.replaceChildren();
-  const valid = Array.isArray(segmentStates)
-    ? segmentStates.filter(
-        (st): st is UiTransitSegmentState =>
-          st === 'intact' || st === 'degraded' || st === 'broken',
-      )
-    : [];
+  const valid: UiTransitSegmentState[] = [];
+  if (Array.isArray(segmentStates)) {
+    for (let i = 0; i < segmentStates.length && valid.length < MAX_TRANSIT_SEGMENT_STATES; i++) {
+      const st = segmentStates[i];
+      if (st === 'intact' || st === 'degraded' || st === 'broken') {
+        valid.push(st);
+      }
+    }
+  }
   const states: readonly UiTransitSegmentState[] = valid.length > 0 ? valid : ['intact'];
   const n = states.length;
   const padX = 14;

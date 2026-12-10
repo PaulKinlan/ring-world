@@ -2,11 +2,12 @@ import { PASS_ORDER, type RenderPass, type RingSpec } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
 import { SUBSUN_GLINT_PASS_ORDER } from './model.ts';
+import * as localPassModule from './pass.ts';
 import createSubsunGlintPass, { flag, type SubsunGlintPass } from './pass.ts';
 
 function makeOpenRing(overrides: Partial<RingSpec> = {}): RingSpec {
@@ -98,7 +99,7 @@ describe('SubsunGlintPass (WebGPU browser, ?flags=subsun-glint)', () => {
   });
 
   it('renders pearly-gold subsun column & side wings aloft, honors reducedMotion freeze, occludes close foreground, and skips low-altitude/night/vacuum/cylinder', async () => {
-    const all = discoverPasses();
+    const all = [{ id: 'subsun-glint', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((p) => p.id === 'subsun-glint')).toBe(false);
     expect(enabledPasses(all, new Set([flag])).some((p) => p.id === 'subsun-glint')).toBe(true);
     expect(SUBSUN_GLINT_PASS_ORDER).toBe(PASS_ORDER.clouds + 67);
@@ -157,6 +158,7 @@ describe('SubsunGlintPass (WebGPU browser, ?flags=subsun-glint)', () => {
       const rmA = await captureFrame(renderer);
       view.set({ timeS: 38.0 }, true);
       const rmB = await captureFrame(renderer);
+      expect(pass.lastUploadedBytes).toBe(0);
       expect(sumRgb(rmA.rgba).sum).toBeGreaterThan(6000);
       expect(diffPixels(rmA.rgba, rmB.rgba)).toBe(0);
       pass.setReducedMotion(false);

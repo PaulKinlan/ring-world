@@ -22,9 +22,12 @@ import {
   createDiamondDustScratch,
   DIAMOND_DUST_FLAG,
   DIAMOND_DUST_INSTANCE_BYTES,
+  DIAMOND_DUST_INSTANCE_FLOATS,
   DIAMOND_DUST_PASS_ORDER,
   DIAMOND_DUST_STORAGE_BYTES,
+  DIAMOND_DUST_STORAGE_FLOATS,
   DIAMOND_DUST_UNIFORM_BYTES,
+  DIAMOND_DUST_UNIFORM_FLOATS,
   type DiamondDustDebugOverride,
   type DiamondDustHeightSampler,
   type DiamondDustSkipReason,
@@ -74,6 +77,7 @@ export function buildDiamondDustShaderWgsl(useF16 = false): string {
 export const flag = DIAMOND_DUST_FLAG;
 export { DIAMOND_DUST_PASS_ORDER };
 export const DIAMOND_DUST_SHADER_WGSL = buildDiamondDustShaderWgsl(false);
+export const DIAMOND_DUST_SHADER_F16_WGSL = buildDiamondDustShaderWgsl(true);
 
 export interface DiamondDustPassOptions {
   readonly reducedMotion?: boolean;
@@ -101,6 +105,12 @@ export class DiamondDustPass implements RenderPass {
   #override: DiamondDustDebugOverride | null = null;
 
   readonly #scratch = createDiamondDustScratch();
+  readonly #uniformU32: Uint32Array;
+  readonly #instanceU32: Uint32Array;
+  readonly #lastUniformU32 = new Uint32Array(DIAMOND_DUST_UNIFORM_FLOATS);
+  readonly #lastInstanceU32 = new Uint32Array(DIAMOND_DUST_STORAGE_FLOATS);
+  #hasUploadedUniforms = false;
+  #lastUploadedInstanceCount = -1;
   readonly #packResult = {
     skip: true,
     reason: 'uninitialized' as DiamondDustSkipReason,
@@ -128,10 +138,22 @@ export class DiamondDustPass implements RenderPass {
   lastProbes = 0;
   lastStrength = 0;
   lastSkipReason: DiamondDustSkipReason = 'uninitialized';
+  /** Bytes uploaded via `queue.writeBuffer` on the last frame (`0` when steady-state deduplicated). */
+  lastUploadedBytes = 0;
 
   constructor(opts: DiamondDustPassOptions = {}) {
     this.#reducedMotion = Boolean(opts.reducedMotion);
     this.#heightSampler = opts.heightSampler ?? syntheticHeightAt;
+    this.#uniformU32 = new Uint32Array(
+      this.#scratch.uniforms.buffer,
+      this.#scratch.uniforms.byteOffset,
+      DIAMOND_DUST_UNIFORM_FLOATS,
+    );
+    this.#instanceU32 = new Uint32Array(
+      this.#scratch.instances.buffer,
+      this.#scratch.instances.byteOffset,
+      DIAMOND_DUST_STORAGE_FLOATS,
+    );
     this.#passDesc = {
       label: 'diamond-dust',
       colorAttachments: [this.#color],
@@ -171,70 +193,90 @@ export class DiamondDustPass implements RenderPass {
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
     this.destroy();
     const token = ++this.#initToken;
-    this.#ring = ring;
+    this.#ring = ring && typeof ring === 'object' ? ring : null;
     this.#scratch.hasCache = false;
-
-    const useF16 = Boolean(device.features?.has?.('shader-f16'));
-    const module = device.createShaderModule({
-      label: useF16 ? 'diamond-dust-f16' : 'diamond-dust-f32',
-      code: buildDiamondDustShaderWgsl(useF16),
-    });
-
-    const layout = device.createBindGroupLayout({
-      label: 'diamond-dust',
-      entries: [
-        {
-          binding: 0,
-          visibility: GPU_STAGE_VERTEX,
-          buffer: { type: 'uniform' },
-        },
-        {
-          binding: 1,
-          visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
-          buffer: { type: 'uniform' },
-        },
-        {
-          binding: 2,
-          visibility: GPU_STAGE_VERTEX,
-          buffer: { type: 'read-only-storage' },
-        },
-      ],
-    });
-
-    const pipelineDesc: GPURenderPipelineDescriptor = {
-      label: 'diamond-dust',
-      layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
-      vertex: { module, entryPoint: 'vs' },
-      fragment: {
-        module,
-        entryPoint: 'fs',
-        targets: [
-          {
-            format: SCENE_COLOR_FORMAT,
-            blend: {
-              color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
-              alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
-            },
-          },
-        ],
-      },
-      depthStencil: {
-        format: SCENE_DEPTH_FORMAT,
-        depthWriteEnabled: false,
-        depthCompare: 'greater-equal',
-      },
-      primitive: { topology: 'triangle-list', cullMode: 'none' },
-    };
-    const pipeline =
-      typeof device.createRenderPipelineAsync === 'function'
-        ? await device.createRenderPipelineAsync(pipelineDesc)
-        : device.createRenderPipeline(pipelineDesc);
-
-    if (this.#initToken !== token) return;
+    if (!this.#ring) return;
 
     let uniformBuffer: GPUBuffer | null = null;
     let storageBuffer: GPUBuffer | null = null;
     try {
+      const wantsF16 = Boolean(device.features?.has?.('shader-f16'));
+      const layout = device.createBindGroupLayout({
+        label: 'diamond-dust',
+        entries: [
+          {
+            binding: 0,
+            visibility: GPU_STAGE_VERTEX,
+            buffer: { type: 'uniform' },
+          },
+          {
+            binding: 1,
+            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
+            buffer: { type: 'uniform' },
+          },
+          {
+            binding: 2,
+            visibility: GPU_STAGE_VERTEX,
+            buffer: { type: 'read-only-storage' },
+          },
+        ],
+      });
+      const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
+
+      const compilePipeline = async (useF16: boolean): Promise<GPURenderPipeline> => {
+        const module = device.createShaderModule({
+          label: useF16 ? 'diamond-dust-f16' : 'diamond-dust-f32',
+          code: useF16 ? DIAMOND_DUST_SHADER_F16_WGSL : DIAMOND_DUST_SHADER_WGSL,
+        });
+        const pipelineDesc: GPURenderPipelineDescriptor = {
+          label: 'diamond-dust',
+          layout: pipelineLayout,
+          vertex: { module, entryPoint: 'vs' },
+          fragment: {
+            module,
+            entryPoint: 'fs',
+            targets: [
+              {
+                format: SCENE_COLOR_FORMAT,
+                blend: {
+                  color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+                  alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+                },
+              },
+            ],
+          },
+          depthStencil: {
+            format: SCENE_DEPTH_FORMAT,
+            depthWriteEnabled: false,
+            depthCompare: 'greater-equal',
+          },
+          primitive: { topology: 'triangle-list', cullMode: 'none' },
+        };
+        if (typeof device.createRenderPipelineAsync === 'function') {
+          try {
+            return await device.createRenderPipelineAsync(pipelineDesc);
+          } catch (asyncErr) {
+            if (typeof device.createRenderPipeline === 'function') {
+              return device.createRenderPipeline(pipelineDesc);
+            }
+            throw asyncErr;
+          }
+        }
+        return device.createRenderPipeline(pipelineDesc);
+      };
+
+      let usedF16 = wantsF16;
+      let pipeline: GPURenderPipeline;
+      try {
+        pipeline = await compilePipeline(wantsF16);
+      } catch (err) {
+        if (!wantsF16) throw err;
+        usedF16 = false;
+        pipeline = await compilePipeline(false);
+      }
+
+      if (this.#initToken !== token) return;
+
       uniformBuffer = device.createBuffer({
         label: 'diamond-dust-uniforms',
         size: DIAMOND_DUST_UNIFORM_BYTES,
@@ -245,23 +287,32 @@ export class DiamondDustPass implements RenderPass {
         size: DIAMOND_DUST_STORAGE_BYTES,
         usage: GPU_USAGE_STORAGE | GPU_USAGE_COPY_DST,
       });
+      if (this.#initToken !== token) {
+        safeDestroy(uniformBuffer);
+        safeDestroy(storageBuffer);
+        return;
+      }
+
+      this.#device = device;
+      this.#layout = layout;
+      this.#pipeline = pipeline;
+      this.#uniformBuffer = uniformBuffer;
+      this.#storageBuffer = storageBuffer;
+      this.#usedF16 = usedF16;
+      this.#hasUploadedUniforms = false;
+      this.#lastUploadedInstanceCount = -1;
     } catch (err) {
       safeDestroy(uniformBuffer);
       safeDestroy(storageBuffer);
-      this.destroy();
+      if (this.#initToken === token) {
+        this.destroy();
+      }
       throw err;
     }
-
-    this.#device = device;
-    this.#layout = layout;
-    this.#pipeline = pipeline;
-    this.#uniformBuffer = uniformBuffer;
-    this.#storageBuffer = storageBuffer;
-    this.#usedF16 = useF16;
   }
 
   setRing(ring: RingSpec): void {
-    this.#ring = ring;
+    this.#ring = ring && typeof ring === 'object' ? ring : null;
     this.#scratch.hasCache = false;
   }
 
@@ -272,12 +323,14 @@ export class DiamondDustPass implements RenderPass {
     this.lastCacheHit = false;
     this.lastProbes = 0;
     this.lastStrength = 0;
+    this.lastUploadedBytes = 0;
 
     const device = this.#device;
     const pipeline = this.#pipeline;
+    const layout = this.#layout;
     const uniformBuffer = this.#uniformBuffer;
     const storageBuffer = this.#storageBuffer;
-    const ring = this.#ring;
+    const ring = ctx?.ring ?? this.#ring;
     const hifiCtx = ctx as HifiFrameContext | undefined;
     const shared = hifiCtx?.sharedColorPass;
     const canCoalesce = Boolean(shared?.encoder && (shared.hasDepth || shared.hasReadOnlyDepth));
@@ -290,9 +343,9 @@ export class DiamondDustPass implements RenderPass {
     if (
       !device ||
       !pipeline ||
+      !layout ||
       !uniformBuffer ||
       !storageBuffer ||
-      !this.#layout ||
       !ring ||
       !ctx?.view ||
       !ctx.frameUniforms ||
@@ -321,11 +374,12 @@ export class DiamondDustPass implements RenderPass {
       return;
     }
 
+    const timeS = ctx.timeS ?? ctx.view.timeS;
     const packed = packDiamondDustInto(
       this.#scratch,
       ring,
       ctx.view,
-      ctx.timeS,
+      timeS,
       this.#reducedMotion,
       this.#heightSampler,
       this.#override,
@@ -339,13 +393,55 @@ export class DiamondDustPass implements RenderPass {
       return;
     }
 
-    device.queue.writeBuffer(uniformBuffer, 0, this.#scratch.uniforms);
-    const instBytes = packed.crystalCount * DIAMOND_DUST_INSTANCE_BYTES;
-    device.queue.writeBuffer(storageBuffer, 0, this.#scratch.instances.buffer, 0, instBytes);
+    let uniformsChanged = !this.#hasUploadedUniforms;
+    if (!uniformsChanged) {
+      for (let i = 0; i < DIAMOND_DUST_UNIFORM_FLOATS; i++) {
+        if (this.#uniformU32[i] !== this.#lastUniformU32[i]) {
+          uniformsChanged = true;
+          break;
+        }
+      }
+    }
+    if (uniformsChanged) {
+      device.queue.writeBuffer(
+        uniformBuffer,
+        0,
+        this.#scratch.uniforms.buffer,
+        this.#scratch.uniforms.byteOffset,
+        DIAMOND_DUST_UNIFORM_BYTES,
+      );
+      this.#lastUniformU32.set(this.#uniformU32);
+      this.#hasUploadedUniforms = true;
+      this.lastUploadedBytes += DIAMOND_DUST_UNIFORM_BYTES;
+    }
+
+    const instFloatCount = packed.crystalCount * DIAMOND_DUST_INSTANCE_FLOATS;
+    let instancesChanged = this.#lastUploadedInstanceCount !== packed.crystalCount;
+    if (!instancesChanged) {
+      for (let i = 0; i < instFloatCount; i++) {
+        if (this.#instanceU32[i] !== this.#lastInstanceU32[i]) {
+          instancesChanged = true;
+          break;
+        }
+      }
+    }
+    if (instancesChanged) {
+      const instBytes = packed.crystalCount * DIAMOND_DUST_INSTANCE_BYTES;
+      device.queue.writeBuffer(
+        storageBuffer,
+        0,
+        this.#scratch.instances.buffer,
+        this.#scratch.instances.byteOffset,
+        instBytes,
+      );
+      for (let i = 0; i < instFloatCount; i++) {
+        this.#lastInstanceU32[i] = this.#instanceU32[i] as number;
+      }
+      this.#lastUploadedInstanceCount = packed.crystalCount;
+      this.lastUploadedBytes += instBytes;
+    }
 
     if (!this.#bindGroup || this.#boundFrameUniforms !== ctx.frameUniforms) {
-      const layout = this.#layout;
-      if (!layout) return;
       this.#bindGroup = device.createBindGroup({
         label: 'diamond-dust',
         layout,
@@ -405,6 +501,8 @@ export class DiamondDustPass implements RenderPass {
     this.#layout = null;
     this.#bindGroup = null;
     this.#boundFrameUniforms = null;
+    this.#hasUploadedUniforms = false;
+    this.#lastUploadedInstanceCount = -1;
     this.#color.view = undefined as unknown as GPUTextureView;
     this.#depth.view = undefined as unknown as GPUTextureView;
     this.#device = null;
@@ -417,6 +515,7 @@ export class DiamondDustPass implements RenderPass {
     this.lastProbes = 0;
     this.lastStrength = 0;
     this.lastSkipReason = 'uninitialized';
+    this.lastUploadedBytes = 0;
     safeDestroy(uniformBuffer);
     safeDestroy(storageBuffer);
   }

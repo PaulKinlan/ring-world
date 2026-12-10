@@ -67,19 +67,19 @@ export function checkLockfile(root: string): string[] {
     const optDeps =
       isRecord(entry) && isRecord(entry.optionalDependencies) ? entry.optionalDependencies : {};
     for (const linuxBin of ['@cloudflare/workerd-linux-64', '@cloudflare/workerd-linux-arm64']) {
-      if (!(linuxBin in optDeps)) {
+      if (!Object.hasOwn(optDeps, linuxBin)) {
         errors.push(
           `pnpm-lock.yaml: snapshot '${key}' is missing optionalDependency '${linuxBin}' required for Linux CI`,
         );
       }
     }
     const linux64Key = `@cloudflare/workerd-linux-64@${version}`;
-    if (!(linux64Key in packages)) {
+    if (!Object.hasOwn(packages, linux64Key)) {
       errors.push(
         `pnpm-lock.yaml: missing package '${linux64Key}' (macOS pnpm install dropped Linux workerd binary)`,
       );
     }
-    if (!(linux64Key in snapshots)) {
+    if (!Object.hasOwn(snapshots, linux64Key)) {
       errors.push(
         `pnpm-lock.yaml: missing snapshot '${linux64Key}' (macOS pnpm install dropped Linux workerd binary)`,
       );
@@ -96,7 +96,7 @@ export function checkLockfile(root: string): string[] {
         const parsed = splitLockKey(key);
         if (parsed?.[0] !== darwinPkg) continue;
         const expectedLinuxKey = `${linuxPkg}@${parsed[1]}`;
-        if (!(expectedLinuxKey in section)) {
+        if (!Object.hasOwn(section, expectedLinuxKey)) {
           const msg = `pnpm-lock.yaml: ${sectionName} has '${key}' but is missing Linux CI twin '${expectedLinuxKey}'`;
           if (!errors.includes(msg)) errors.push(msg);
         }

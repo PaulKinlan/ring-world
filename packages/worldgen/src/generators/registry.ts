@@ -59,12 +59,27 @@ worldGeneratorStore.set(redwoodCalderasV1Generator.id, redwoodCalderasV1Generato
 
 const registry = worldGeneratorStore;
 
-/** Registers a pluggable `WorldGenerator` (rejects empty ids or missing required methods). */
+const MAX_WORLD_GENERATOR_ID_LEN = 128;
+
+function hasControlChar(s: string): boolean {
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c <= 0x1f || (c >= 0x7f && c <= 0x9f)) return true;
+  }
+  return false;
+}
+
+/** Registers a pluggable `WorldGenerator` (rejects empty/control-char ids, arrays, or missing methods). */
 export function registerWorldGenerator(gen: WorldGenerator): void {
-  if (!gen || typeof gen !== 'object') {
+  if (!gen || typeof gen !== 'object' || Array.isArray(gen)) {
     throw new RangeError('registerWorldGenerator: generator must be an object');
   }
-  if (typeof gen.id !== 'string' || gen.id.trim().length === 0) {
+  const trimmed = typeof gen.id === 'string' ? gen.id.trim() : '';
+  if (
+    trimmed.length === 0 ||
+    trimmed.length > MAX_WORLD_GENERATOR_ID_LEN ||
+    hasControlChar(trimmed)
+  ) {
     throw new RangeError('registerWorldGenerator: generator id must be a non-empty string');
   }
   if (
@@ -76,30 +91,36 @@ export function registerWorldGenerator(gen: WorldGenerator): void {
     typeof gen.groundFor !== 'function'
   ) {
     throw new RangeError(
-      `registerWorldGenerator: generator "${gen.id}" is missing required methods`,
+      `registerWorldGenerator: generator "${trimmed}" is missing required methods`,
     );
   }
-  registry.set(gen.id.trim(), gen);
+  registry.set(trimmed, gen);
 }
 
 /** Unregisters a custom generator id (the built-in default `'ring-v1'` cannot be removed). */
 export function unregisterWorldGenerator(id: string): boolean {
   if (typeof id !== 'string') return false;
   const key = id.trim();
-  if (key === DEFAULT_WORLD_GENERATOR) return false;
+  if (key.length === 0 || key.toLowerCase() === DEFAULT_WORLD_GENERATOR) return false;
   return registry.delete(key);
 }
 
-/** True when a world generator is registered under `id`. */
+/** True when a world generator is registered under `id` (exact or lowercase built-in match). */
 export function hasWorldGenerator(id: string): boolean {
-  return typeof id === 'string' && registry.has(id.trim());
+  if (typeof id !== 'string') return false;
+  const key = id.trim();
+  if (key.length === 0) return false;
+  return registry.has(key) || registry.has(key.toLowerCase());
 }
 
 /** Returns the registered `WorldGenerator` for `id`, falling back cleanly to `'ring-v1'`. */
 export function getWorldGenerator(id?: WorldGeneratorId | null): WorldGenerator {
   if (typeof id === 'string') {
-    const found = registry.get(id.trim());
-    if (found) return found;
+    const key = id.trim();
+    if (key.length > 0) {
+      const found = registry.get(key) ?? registry.get(key.toLowerCase());
+      if (found) return found;
+    }
   }
   return ringV1Generator;
 }
@@ -108,7 +129,8 @@ export function getWorldGenerator(id?: WorldGeneratorId | null): WorldGenerator 
 export function generatorForSpec(
   spec: Pick<RingSpec, 'generator'> | null | undefined,
 ): WorldGenerator {
-  return getWorldGenerator(spec?.generator);
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return ringV1Generator;
+  return getWorldGenerator(spec.generator);
 }
 
 /** Lists all registered world generators in deterministic sorted id order. */

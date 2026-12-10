@@ -4,13 +4,12 @@
 // `createSharedColorPipelines`/`resolveSharedColorPipeline` with HiFi-TAA-safe
 // `applySharedColorViewport(shared.encoder, targets?.internalWidth, targets?.internalHeight, ctx.width, ctx.height)`,
 // `depthWriteEnabled: false`, `shader-f16` + `f32` fallback, zero per-frame allocations, and strict 0-draw skips.
-import {
-  absS,
-  type FrameContext,
-  type RenderPass,
-  type RenderPassFactory,
-  type RingSpec,
-  type ViewState,
+import type {
+  FrameContext,
+  RenderPass,
+  RenderPassFactory,
+  RingSpec,
+  ViewState,
 } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
 import {
@@ -30,6 +29,7 @@ import {
   type NoctilucentPassStats,
   type NoctilucentSkipReason,
   packNoctilucentCloudsInto,
+  wrapNoctilucentCloudsAbsS,
 } from './model.ts';
 import noctilucentBodyWgsl from './noctilucent-clouds.wgsl?raw';
 
@@ -52,6 +52,9 @@ export function buildNoctilucentCloudsShaderWgsl(useF16 = false): string {
 
 /** Full composed WGSL source (`f32` fallback exported for unit/static checks). */
 export const NOCTILUCENT_CLOUDS_SHADER_WGSL = buildNoctilucentCloudsShaderWgsl(false);
+
+/** Full composed `shader-f16` WGSL source exported for unit/static checks. */
+export const NOCTILUCENT_CLOUDS_SHADER_F16_WGSL = buildNoctilucentCloudsShaderWgsl(true);
 
 function safeDestroy(resource: { destroy(): void } | null | undefined): void {
   try {
@@ -112,12 +115,20 @@ export class NoctilucentCloudsPass implements RenderPass {
   };
   readonly #packResult: NoctilucentPackResult = { skipReason: 'uninitialized', strength: 0 };
   readonly #uniforms = new Float32Array(NOCTILUCENT_UNIFORM_FLOATS);
+  readonly #uniformU32 = new Uint32Array(
+    this.#uniforms.buffer,
+    this.#uniforms.byteOffset,
+    NOCTILUCENT_UNIFORM_FLOATS,
+  );
+  readonly #lastUniformU32 = new Uint32Array(NOCTILUCENT_UNIFORM_FLOATS);
+  #hasUploadedUniforms = false;
   readonly #stats: NoctilucentPassStats = {
     drawCalls: 0,
     lastCoalesced: false,
     lastSkipReason: 'uninitialized',
     lastStrength: 0,
     usedF16: false,
+    lastUploadedBytes: 0,
   };
 
   readonly #colorAttachment: GPURenderPassColorAttachment = {
@@ -176,7 +187,7 @@ export class NoctilucentCloudsPass implements RenderPass {
 
     let uniformBuffer: GPUBuffer | null = null;
     try {
-      const useF16 = device.features?.has('shader-f16') === true;
+      const wantsF16 = device.features?.has('shader-f16') === true;
       const layout = device.createBindGroupLayout({
         label: 'noctilucent-clouds.bgl',
         entries: [
@@ -196,10 +207,6 @@ export class NoctilucentCloudsPass implements RenderPass {
         label: 'noctilucent-clouds.layout',
         bindGroupLayouts: [layout],
       });
-      const module = device.createShaderModule({
-        label: 'noctilucent-clouds.shader',
-        code: buildNoctilucentCloudsShaderWgsl(useF16),
-      });
       const targets: GPUColorTargetState[] = [
         {
           format: SCENE_COLOR_FORMAT,
@@ -217,46 +224,81 @@ export class NoctilucentCloudsPass implements RenderPass {
           },
         },
       ];
-      const depthlessDesc: GPURenderPipelineDescriptor = {
-        label: 'noctilucent-clouds.pipeline',
-        layout: pipelineLayout,
-        vertex: { module, entryPoint: 'vs', constants: { NC_HW_DEPTH: 0 } },
-        fragment: {
-          module,
-          entryPoint: 'fs',
-          constants: { NC_HW_DEPTH: 0 },
-          targets,
-        },
-        primitive: { topology: 'triangle-list', cullMode: 'none' },
-      };
-      const roDepthDesc: GPURenderPipelineDescriptor = {
-        label: 'noctilucent-clouds.pipeline (ro-depth)',
-        layout: pipelineLayout,
-        vertex: { module, entryPoint: 'vs', constants: { NC_HW_DEPTH: 1 } },
-        fragment: {
-          module,
-          entryPoint: 'fs',
-          constants: { NC_HW_DEPTH: 1 },
-          targets,
-        },
-        primitive: { topology: 'triangle-list', cullMode: 'none' },
-        depthStencil: {
-          format: SCENE_DEPTH_FORMAT,
-          depthWriteEnabled: false,
-          depthCompare: 'greater-equal',
-        },
+
+      const compilePipe = async (desc: GPURenderPipelineDescriptor): Promise<GPURenderPipeline> => {
+        if (typeof device.createRenderPipelineAsync === 'function') {
+          try {
+            return await device.createRenderPipelineAsync(desc);
+          } catch (asyncErr) {
+            if (token !== this.#initToken) throw asyncErr;
+            if (typeof device.createRenderPipeline === 'function') {
+              return device.createRenderPipeline(desc);
+            }
+            throw asyncErr;
+          }
+        }
+        return device.createRenderPipeline(desc);
       };
 
-      const depthlessPipe =
-        typeof device.createRenderPipelineAsync === 'function'
-          ? await device.createRenderPipelineAsync(depthlessDesc)
-          : device.createRenderPipeline(depthlessDesc);
-      if (token !== this.#initToken) return;
-      const readOnlyDepthPipe =
-        typeof device.createRenderPipelineAsync === 'function'
-          ? await device.createRenderPipelineAsync(roDepthDesc)
-          : device.createRenderPipeline(roDepthDesc);
-      if (token !== this.#initToken) return;
+      const buildPipelines = async (
+        enableF16: boolean,
+      ): Promise<{
+        depthlessPipe: GPURenderPipeline;
+        readOnlyDepthPipe: GPURenderPipeline;
+      } | null> => {
+        const module = device.createShaderModule({
+          label: enableF16 ? 'noctilucent-clouds.shader.f16' : 'noctilucent-clouds.shader',
+          code: buildNoctilucentCloudsShaderWgsl(enableF16),
+        });
+        const depthlessDesc: GPURenderPipelineDescriptor = {
+          label: 'noctilucent-clouds.pipeline',
+          layout: pipelineLayout,
+          vertex: { module, entryPoint: 'vs', constants: { NC_HW_DEPTH: 0 } },
+          fragment: {
+            module,
+            entryPoint: 'fs',
+            constants: { NC_HW_DEPTH: 0 },
+            targets,
+          },
+          primitive: { topology: 'triangle-list', cullMode: 'none' },
+        };
+        const roDepthDesc: GPURenderPipelineDescriptor = {
+          label: 'noctilucent-clouds.pipeline (ro-depth)',
+          layout: pipelineLayout,
+          vertex: { module, entryPoint: 'vs', constants: { NC_HW_DEPTH: 1 } },
+          fragment: {
+            module,
+            entryPoint: 'fs',
+            constants: { NC_HW_DEPTH: 1 },
+            targets,
+          },
+          primitive: { topology: 'triangle-list', cullMode: 'none' },
+          depthStencil: {
+            format: SCENE_DEPTH_FORMAT,
+            depthWriteEnabled: false,
+            depthCompare: 'greater-equal',
+          },
+        };
+        const depthlessPipe = await compilePipe(depthlessDesc);
+        if (token !== this.#initToken) return null;
+        const readOnlyDepthPipe = await compilePipe(roDepthDesc);
+        if (token !== this.#initToken) return null;
+        return { depthlessPipe, readOnlyDepthPipe };
+      };
+
+      let useF16 = wantsF16;
+      let built: {
+        depthlessPipe: GPURenderPipeline;
+        readOnlyDepthPipe: GPURenderPipeline;
+      } | null;
+      try {
+        built = await buildPipelines(useF16);
+      } catch (err) {
+        if (!useF16 || token !== this.#initToken) throw err;
+        useF16 = false;
+        built = await buildPipelines(false);
+      }
+      if (!built || token !== this.#initToken) return;
 
       uniformBuffer = device.createBuffer({
         label: 'noctilucent-clouds.uniforms',
@@ -270,12 +312,14 @@ export class NoctilucentCloudsPass implements RenderPass {
       }
 
       this.#layout = layout;
-      this.#depthlessPipeline = depthlessPipe;
-      this.#readOnlyDepthPipeline = readOnlyDepthPipe;
+      this.#depthlessPipeline = built.depthlessPipe;
+      this.#readOnlyDepthPipeline = built.readOnlyDepthPipe;
       this.#uniformBuffer = uniformBuffer;
+      this.#hasUploadedUniforms = false;
       this.#usedF16 = useF16;
       this.#stats.usedF16 = useF16;
       this.#stats.lastSkipReason = 'ok';
+      this.#stats.lastUploadedBytes = 0;
     } catch (err) {
       safeDestroy(uniformBuffer);
       throw err;
@@ -291,15 +335,19 @@ export class NoctilucentCloudsPass implements RenderPass {
     const device = this.#device;
     const depthless = this.#depthlessPipeline;
     const uniformBuf = this.#uniformBuffer;
+    const layout = this.#layout;
+    const shared = ctx?.sharedColorPass;
+    const sharedPipe =
+      depthless && resolveSharedColorPipeline(shared, depthless, this.#readOnlyDepthPipeline);
     if (
       !device ||
       !depthless ||
       !uniformBuf ||
-      !this.#layout ||
+      !layout ||
       !ctx?.view ||
-      !ctx.colorView ||
       !ctx.depthView ||
-      !ctx.encoder
+      (!sharedPipe &&
+        (!ctx.colorView || !ctx.encoder || typeof ctx.encoder.beginRenderPass !== 'function'))
     ) {
       this.#recordSkip('uninitialized');
       return;
@@ -335,7 +383,10 @@ export class NoctilucentCloudsPass implements RenderPass {
       this.#sunDirScratch[2] = this.#sunDirOverride[2];
     } else {
       const safeViewTime = Number.isFinite(ctx.view.timeS) ? ctx.view.timeS : 0;
-      lightAtInto(ring, absS(ctx.view), ctx.view.u, safeViewTime, this.#lightSample);
+      const lightTimeS = this.#reducedMotion ? 0 : safeViewTime;
+      const camS = wrapNoctilucentCloudsAbsS(ctx.view, ring.circumferenceM);
+      const camU = Number.isFinite(ctx.view.u) ? ctx.view.u : 0;
+      lightAtInto(ring, camS, camU, lightTimeS, this.#lightSample);
       this.#sunDirScratch[0] = this.#lightSample.sunDirLocal[0] ?? 1;
       this.#sunDirScratch[1] = this.#lightSample.sunDirLocal[1] ?? 0;
       this.#sunDirScratch[2] = this.#lightSample.sunDirLocal[2] ?? -0.17;
@@ -357,12 +408,33 @@ export class NoctilucentCloudsPass implements RenderPass {
       return;
     }
 
-    device.queue.writeBuffer(uniformBuf, 0, this.#uniforms);
+    let uploadedBytes = 0;
+    let uniformsDirty = !this.#hasUploadedUniforms;
+    if (!uniformsDirty) {
+      for (let i = 0; i < NOCTILUCENT_UNIFORM_FLOATS; i++) {
+        if (this.#uniformU32[i] !== this.#lastUniformU32[i]) {
+          uniformsDirty = true;
+          break;
+        }
+      }
+    }
+    if (uniformsDirty) {
+      device.queue.writeBuffer(
+        uniformBuf,
+        0,
+        this.#uniforms.buffer,
+        this.#uniforms.byteOffset,
+        NOCTILUCENT_UNIFORM_BYTES,
+      );
+      this.#lastUniformU32.set(this.#uniformU32);
+      this.#hasUploadedUniforms = true;
+      uploadedBytes = NOCTILUCENT_UNIFORM_BYTES;
+    }
 
     if (!this.#bindGroup || this.#boundDepthView !== ctx.depthView) {
       this.#bindGroup = device.createBindGroup({
         label: 'noctilucent-clouds.bg',
-        layout: this.#layout,
+        layout,
         entries: [
           { binding: 0, resource: { buffer: uniformBuf } },
           { binding: 1, resource: ctx.depthView },
@@ -371,8 +443,6 @@ export class NoctilucentCloudsPass implements RenderPass {
       this.#boundDepthView = ctx.depthView;
     }
 
-    const shared = ctx.sharedColorPass;
-    const sharedPipe = resolveSharedColorPipeline(shared, depthless, this.#readOnlyDepthPipeline);
     if (shared && sharedPipe) {
       applySharedColorViewport(
         shared.encoder,
@@ -389,11 +459,7 @@ export class NoctilucentCloudsPass implements RenderPass {
       this.#stats.lastSkipReason = 'ok';
       this.#stats.lastStrength = packed.strength;
       this.#stats.usedF16 = this.#usedF16;
-      return;
-    }
-
-    if (typeof ctx.encoder.beginRenderPass !== 'function') {
-      this.#recordSkip('uninitialized');
+      this.#stats.lastUploadedBytes = uploadedBytes;
       return;
     }
 
@@ -424,6 +490,7 @@ export class NoctilucentCloudsPass implements RenderPass {
     this.#stats.lastSkipReason = 'ok';
     this.#stats.lastStrength = packed.strength;
     this.#stats.usedF16 = this.#usedF16;
+    this.#stats.lastUploadedBytes = uploadedBytes;
   }
 
   destroy(): void {
@@ -437,6 +504,7 @@ export class NoctilucentCloudsPass implements RenderPass {
     this.#stats.lastSkipReason = 'uninitialized';
     this.#stats.lastStrength = 0;
     this.#stats.usedF16 = false;
+    this.#stats.lastUploadedBytes = 0;
   }
 
   #recordSkip(reason: NoctilucentSkipReason): void {
@@ -444,6 +512,7 @@ export class NoctilucentCloudsPass implements RenderPass {
     this.#stats.lastCoalesced = false;
     this.#stats.lastSkipReason = reason;
     this.#stats.lastStrength = 0;
+    this.#stats.lastUploadedBytes = 0;
   }
 
   #destroyResources(): void {
@@ -454,6 +523,7 @@ export class NoctilucentCloudsPass implements RenderPass {
     this.#depthlessPipeline = null;
     this.#readOnlyDepthPipeline = null;
     this.#layout = null;
+    this.#hasUploadedUniforms = false;
   }
 }
 

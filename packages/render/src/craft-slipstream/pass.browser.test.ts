@@ -2,9 +2,10 @@ import { PASS_ORDER, type RenderPass } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
+import * as localPassModule from './pass.ts';
 import createCraftSlipstreamPass, {
   CRAFT_SLIPSTREAM_PASS_ORDER,
   type CraftSlipstreamPass,
@@ -50,7 +51,7 @@ describe('CraftSlipstreamPass (WebGPU, ?flags=craft-slipstream)', () => {
   });
 
   it('renders wingtip slipstream ribbons & Mach shock rings on Metal 3, honors dormant/stationary/reducedMotion/occlusion, and coalesces cleanly', async () => {
-    const all = discoverPasses();
+    const all = [{ id: 'craft-slipstream', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((p) => p.id === 'craft-slipstream')).toBe(false);
     expect(enabledPasses(all, new Set([flag])).some((p) => p.id === 'craft-slipstream')).toBe(true);
     expect(CRAFT_SLIPSTREAM_PASS_ORDER).toBe(PASS_ORDER.clouds + 36);
@@ -132,11 +133,17 @@ describe('CraftSlipstreamPass (WebGPU, ?flags=craft-slipstream)', () => {
     expect(pass.lastSkipReason).toBe('ok');
     expect(sumRgb(activeFrame.rgba)).toBeGreaterThan(80);
 
-    // 4. Reduced motion freezes shimmer cleanly while keeping steady trails.
+    // 4. Reduced motion freezes shimmer cleanly while keeping steady trails & 0-byte upload dedup.
     pass.setReducedMotion(true);
     const reducedFrame = await captureFrame(r);
     expect(pass.lastInstanceCount).toBe(2 * SLIPSTREAM_ELEMENTS_PER_NODE);
     expect(sumRgb(reducedFrame.rgba)).toBeGreaterThan(80);
+    view.set({ timeS: 120.5 }, true);
+    const reducedFrame2 = await captureFrame(r);
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(pass.lastUsedF16).toBe(pass.usingF16);
+    expect(sumRgb(reducedFrame2.rgba)).toBe(sumRgb(reducedFrame.rgba));
+    view.set({ timeS: 6.2 }, true);
 
     // 5. Reversed-Z near occluder (depth = 0.99) occludes every slipstream ribbon cleanly.
     const occPass = createCraftSlipstreamPass() as CraftSlipstreamPass;

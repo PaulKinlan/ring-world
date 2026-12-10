@@ -283,5 +283,15 @@ describe('instant-class-switch controller & flag (#179)', () => {
     const ctrlViewBoom = createSwapController(h4.app);
     await expect(ctrlViewBoom.swap('small', { preserveView: true })).resolves.toBeUndefined();
     expect(h4.updates).toHaveLength(0);
+
+    // Array opts/swapOpts and array app in bridge must be ignored cleanly.
+    expect(instantClassSwitchUiApi([] as never)).toEqual({});
+    const noopDispose = registerInstantClassSwitch([] as never, () => {});
+    expect(() => noopDispose()).not.toThrow();
+    const h5 = fakeAppHarness('great');
+    const ctrlArr = createSwapController(h5.app, [] as never);
+    await ctrlArr.swap('small', [] as never);
+    expect(h5.updates).toHaveLength(1);
+    expect(h5.updates[0]?.keepView).toBe(false);
   });
 });

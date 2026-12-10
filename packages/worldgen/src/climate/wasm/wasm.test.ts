@@ -1,3 +1,4 @@
+import { dexp } from '@arcward/detmath';
 import { measureBudget } from '@arcward/perfkit';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
@@ -18,6 +19,9 @@ describe('worldgen/climate WAT/WASM kernel (#1479)', () => {
     expect(WebAssembly.validate(bytes)).toBe(true);
     expect(getClimateKernelWasmModule()).not.toBeNull();
     expect(isClimateWasmAvailable()).toBe(true);
+    // Initializing climate-kernel.wasm must prime detmath's lazy `dexp` binding so `env.dexp`
+    // links directly to the raw WebAssembly export (native code, zero JS trampoline).
+    expect(Function.prototype.toString.call(dexp)).toContain('[native code]');
   });
 
   it('matches pure-TypeScript heightM, rain grids, and climateInto samples bit-for-bit across presets and rim/seam edges', () => {

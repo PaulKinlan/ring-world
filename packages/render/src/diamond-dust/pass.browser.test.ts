@@ -2,10 +2,11 @@ import { PASS_ORDER, type RenderPass, type RingSpec } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
+import * as localPassModule from './pass.ts';
 import createDiamondDustPass, {
   DIAMOND_DUST_PASS_ORDER,
   type DiamondDustPass,
@@ -65,7 +66,7 @@ describe('DiamondDustPass (WebGPU, ?flags=diamond-dust)', () => {
   });
 
   it('renders prismatic sunlit alpine diamond-dust sparkles above snowline, excludes warm lowlands & Option B windows, occludes behind foreground, honors reducedMotion, and meets 1080p Metal 3 budget', async () => {
-    const all = discoverPasses();
+    const all = [{ id: 'diamond-dust', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((p) => p.id === 'diamond-dust')).toBe(false);
     expect(enabledPasses(all, new Set([flag])).some((p) => p.id === 'diamond-dust')).toBe(true);
     expect(DIAMOND_DUST_PASS_ORDER).toBe(PASS_ORDER.clouds + 91);
@@ -138,6 +139,7 @@ describe('DiamondDustPass (WebGPU, ?flags=diamond-dust)', () => {
     const rmA = await captureFrame(r);
     view.set({ timeS: 70.0 }, true);
     const rmB = await captureFrame(r);
+    expect(pass.lastUploadedBytes).toBe(0);
     expect(sumRgb(rmA.rgba).total).toBeGreaterThan(15_000);
     expect(maxByteDiff(rmA.rgba, rmB.rgba)).toBe(0);
     pass.setReducedMotion(false);

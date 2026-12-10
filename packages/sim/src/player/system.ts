@@ -2,7 +2,7 @@
 // cooperating with `fly/system.ts` (order 100) for walk <-> fly mode switching.
 //
 // Auto-discovered by `packages/sim/src/core/systems.ts` (`import.meta.glob('../*/system.ts')`).
-import { deltaPosS, type Ground, INPUT_BUTTONS, type RingPos, type RingSpec } from '@arcward/core';
+import { type Ground, INPUT_BUTTONS, type RingPos, type RingSpec } from '@arcward/core';
 import { groundFor } from '@arcward/worldgen';
 import { discretePressCount } from '../core/input.ts';
 import type { System, ViewMode, World } from '../core/types.ts';
@@ -29,6 +29,7 @@ import {
   resetCapsule,
   stepCapsule,
   WALK_SPEED_MPS,
+  wrapPlayerDeltaS,
 } from './capsule.ts';
 import { type PlacementResult, resolvePlacement, type SafePlacementOptions } from './place.ts';
 import {
@@ -84,22 +85,23 @@ export function isFullRingSpec(ring: RingSpec | null | undefined): boolean {
  * `RingSpec`s (cached per spec), or a flat `h = 0` stand-in for partial/degenerate fixtures.
  */
 export function defaultGroundForRing(ring: RingSpec): Ground {
-  if (!isFullRingSpec(ring)) {
-    return createFlatGround(
-      ring && isValidCircumference(ring.circumferenceM) ? ring.circumferenceM : 64,
-      0,
-    );
+  if (!ring || typeof ring !== 'object') {
+    return createFlatGround(64, 0);
   }
   let g = worldgenGroundCache.get(ring);
-  if (!g) {
-    try {
-      g = groundFor(sharedRingContext(ring));
-      worldgenGroundCache.set(ring, g);
-    } catch {
-      return createFlatGround(ring.circumferenceM, 0);
-    }
+  if (g) return g;
+  if (!isFullRingSpec(ring)) {
+    g = createFlatGround(isValidCircumference(ring.circumferenceM) ? ring.circumferenceM : 64, 0);
+    worldgenGroundCache.set(ring, g);
+    return g;
   }
-  return g;
+  try {
+    g = groundFor(sharedRingContext(ring));
+    worldgenGroundCache.set(ring, g);
+    return g;
+  } catch {
+    return createFlatGround(ring.circumferenceM, 0);
+  }
 }
 
 function getOrCreateRuntime(world: World, ring: RingSpec): PlayerRuntime {
@@ -135,10 +137,16 @@ function activeGround(rt: PlayerRuntime, ring: RingSpec): Ground {
   return rt.defaultGround;
 }
 
+function isWorldObject(world: World | null | undefined): world is World {
+  return world != null && typeof world === 'object' && !Array.isArray(world);
+}
+
 function posChangedExternally(a: RingPos, b: RingPos, circumferenceM: number): boolean {
   if (!isFiniteRingPos(a) || !isFiniteRingPos(b)) return true;
+  const ds = wrapPlayerDeltaS(a, b, circumferenceM);
   return (
-    Math.abs(deltaPosS(a, b, circumferenceM)) > 1e-6 ||
+    !Number.isFinite(ds) ||
+    Math.abs(ds) > 1e-6 ||
     Math.abs(a.u - b.u) > 1e-6 ||
     Math.abs(a.h - b.h) > 1e-6
   );
@@ -146,15 +154,17 @@ function posChangedExternally(a: RingPos, b: RingPos, circumferenceM: number): b
 
 /** Returns the attached custom `Ground` for `world`, or the ring's cached default ground. */
 export function getPlayerGround(world: World, ring: RingSpec): Ground {
+  if (!isWorldObject(world)) return defaultGroundForRing(ring);
   const rt = runtimes.get(world);
   return rt ? activeGround(rt, ring) : defaultGroundForRing(ring);
 }
 
 /** Attaches a `Ground` implementation (such as worldgen's `groundFor(ctx)`) to `world`. */
 export function setPlayerGround(world: World, ground: Ground | null): void {
+  if (!isWorldObject(world)) return;
   const existing = runtimes.get(world);
   if (existing) {
-    existing.customGround = ground;
+    existing.customGround = ground ?? null;
     return;
   }
   if (!world.ring) {
@@ -173,10 +183,10 @@ export function setPlayerGround(world: World, ground: Ground | null): void {
         groundNormal: [0, 0, 1],
         rebaseCount: 0,
       },
-      customGround: ground,
+      customGround: ground ?? null,
       defaultGround: null,
       lastRing: null,
-      lastMode: world.view.mode,
+      lastMode: world.view?.mode ?? 'walk',
       lastEyePos: { ts0: 0, s: 0, u: 0, h: 0 },
       hasLastEye: false,
       feel: createTraversalFeelRuntime(),
@@ -185,17 +195,18 @@ export function setPlayerGround(world: World, ground: Ground | null): void {
     return;
   }
   const rt = getOrCreateRuntime(world, world.ring);
-  rt.customGround = ground;
+  rt.customGround = ground ?? null;
 }
 
 /** Returns the live capsule state for `world` (useful for tests and HUD/debug). */
 export function getPlayerState(world: World): Readonly<CapsuleState> | null {
+  if (!isWorldObject(world)) return null;
   return runtimes.get(world)?.capsule ?? null;
 }
 
 /** Returns a read-only snapshot of live traversal-feel state (`?flags=traversal-feel`). */
 export function getTraversalFeelState(world: World): TraversalFeelState {
-  const rt = runtimes.get(world);
+  const rt = isWorldObject(world) ? runtimes.get(world) : undefined;
   const feel = rt?.feel;
   const cap = rt?.capsule;
   const horiz = cap ? Math.hypot(cap.velS, cap.velU) : 0;
@@ -220,7 +231,7 @@ export function getTraversalFeelState(world: World): TraversalFeelState {
 
 /** Sets the ground exploration walk pace in m/s (clamped to `[walkPaceMinMps, walkPaceMaxMps]`). */
 export function setTraversalFeelWalkPace(world: World, speedMps: number): void {
-  if (!world || !Number.isFinite(speedMps)) return;
+  if (!isWorldObject(world) || !Number.isFinite(speedMps)) return;
   const clamped = Math.min(
     TRAVERSAL_FEEL.walkPaceMaxMps,
     Math.max(TRAVERSAL_FEEL.walkPaceMinMps, speedMps),
@@ -252,12 +263,13 @@ export function placePlayer(
   look: readonly [number, number],
   opts: SafePlacementOptions = {},
 ): PlacementResult {
-  const ring = world.ring;
+  const ring = isWorldObject(world) ? world.ring : null;
   const placed = resolvePlacement(ground, target, {
     circumferenceM: ring?.circumferenceM,
     widthM: ring?.widthM,
-    ...opts,
+    ...(opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {}),
   });
+  if (!isWorldObject(world)) return placed;
   setMode(world, placed.mode);
 
   const eyePos: RingPos =
@@ -305,6 +317,7 @@ const scratchFeelStep: TraversalFeelStepOut = {
 };
 
 function resetRuntimeOnRingDetach(world: World): void {
+  if (!isWorldObject(world)) return;
   const rt = runtimes.get(world);
   if (!rt) return;
   rt.lastRing = null;
@@ -329,6 +342,7 @@ export const system: System = {
   name: 'player',
   order: 110,
   tick(world, dtS) {
+    if (!isWorldObject(world) || !world.view?.pos || !world.input?.cur) return;
     const { ring, view, input } = world;
     if (!ring || !isValidCircumference(ring.circumferenceM)) {
       resetRuntimeOnRingDetach(world);

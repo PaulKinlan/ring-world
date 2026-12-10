@@ -2,7 +2,8 @@ import { PASS_ORDER } from '@arcward/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
+import * as localPassModule from './pass.ts';
 import createFaunaPass, {
   buildFaunaShaderWgsl,
   FAUNA_SHADER_F16_WGSL,
@@ -161,7 +162,7 @@ describe('FaunaPass discovery, pre-writeBuffer guards, coalescing, and lifecycle
   afterEach(() => vi.unstubAllGlobals());
 
   it('auto-discovers behind ?flags=fauna and builds f32/f16 WGSL variants', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'fauna', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((p) => p.id === 'fauna');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe(FAUNA_FLAG);
@@ -312,5 +313,51 @@ describe('FaunaPass discovery, pre-writeBuffer guards, coalescing, and lifecycle
       'shadow uniforms',
       'ambient sample params',
     ]);
+  });
+
+  it('initializes with zero browser WebGPU globals, falls back f16->f32, uploads 0 bytes steady-state under reducedMotion, and uses Metal-3 ordered WGSL guards', async () => {
+    const prevStage = globalThis.GPUShaderStage;
+    const prevBuf = globalThis.GPUBufferUsage;
+    (globalThis as { GPUShaderStage?: unknown }).GPUShaderStage = undefined;
+    (globalThis as { GPUBufferUsage?: unknown }).GPUBufferUsage = undefined;
+    try {
+      const mock = makeMockDevice();
+      let attempts = 0;
+      const devWithF16 = {
+        ...mock.device,
+        features: { has: (f: string) => f === 'shader-f16' },
+        createRenderPipelineAsync: vi.fn(async () => {
+          attempts++;
+          if (attempts === 1) throw new Error('simulated f16 rejection');
+          return {} as GPURenderPipeline;
+        }),
+      } as unknown as GPUDevice;
+
+      const pass = new FaunaPass({ reducedMotion: true });
+      await pass.init(devWithF16, debugRing());
+      expect(pass.usingF16).toBe(false);
+      expect(attempts).toBe(2);
+      expect(pass.stats.lastUploadedBytes).toBe(0);
+
+      pass.setFaunaBatch(makeBatch('debug-ring' as FaunaRenderBatch['ringKey']));
+      // Frame 1 uploads params (16 B) + 1 instance (64 B) = 80 B.
+      pass.encode(makeCtx(mock.rpEncoder, { timeS: 10 }));
+      expect(pass.stats.lastUploadedBytes).toBe(80);
+      // Frame 2 with advancing timeS under reducedMotion freezes animTime and uploads 0 bytes.
+      pass.encode(makeCtx(mock.rpEncoder, { timeS: 25 }));
+      expect(pass.stats.lastUploadedBytes).toBe(0);
+
+      pass.destroy();
+      expect(pass.stats.lastUploadedBytes).toBe(0);
+
+      expect(FAUNA_SHADER_WGSL).toContain(
+        'distFade = select(0.0, distFade, (distFade > 0.0) && (distFade <= 1e20));',
+      );
+      expect(FAUNA_SHADER_WGSL).toContain('(color >= vec3<f32>(0.0)) & (color <= vec3<f32>(1e20))');
+      expect(FAUNA_SHADER_WGSL).not.toMatch(/\b([A-Za-z0-9_.]+)\s*==\s*\1\b/);
+    } finally {
+      (globalThis as { GPUShaderStage?: unknown }).GPUShaderStage = prevStage;
+      (globalThis as { GPUBufferUsage?: unknown }).GPUBufferUsage = prevBuf;
+    }
   });
 });

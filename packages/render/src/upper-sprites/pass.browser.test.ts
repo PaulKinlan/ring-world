@@ -132,7 +132,7 @@ describe('UpperSpritesPass (WebGPU, ?flags=upper-sprites)', () => {
     expect(stats.crimsonPx).toBeGreaterThan(80);
     expect(stats.sapphirePx).toBeGreaterThan(15);
 
-    // 2. Exact 0-byte reducedMotion freeze across +420 s while keeping calm visible silhouette
+    // 2. Exact 0-byte reducedMotion freeze across +420 s and 0-byte steady-state uniform dedup
     pass.setDebugOverride({
       sunElevRad: -0.3,
       stormAzimuthRad: 0,
@@ -141,6 +141,7 @@ describe('UpperSpritesPass (WebGPU, ?flags=upper-sprites)', () => {
     });
     const rm2 = await captureFrame(renderer);
     expect(maxByteDiff(openFrame.rgba, rm2.rgba)).toBe(0);
+    expect(pass.lastUploadedBytes).toBe(0);
 
     // 3. Daylight (`sunElevRad = +0.10`) -> strict 0-draw & exact 0 px
     pass.setDebugOverride({ sunElevRad: 0.1, stormAzimuthRad: 0, timeS: 100 });

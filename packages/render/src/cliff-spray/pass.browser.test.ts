@@ -10,12 +10,13 @@ import {
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { FrameUniformWriter } from '../frame/uniforms.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
+import * as localPassModule from './pass.ts';
 import createCliffSprayPass, { buildCliffSprayShaderWgsl, CliffSprayPass, flag } from './pass.ts';
 import { CLIFF_SPRAY_FLAG, CLIFF_SPRAY_FROZEN_TIME_S } from './placement.ts';
 
@@ -149,7 +150,7 @@ describe('CliffSprayPass (WebGPU, ?flags=cliff-spray)', () => {
   it('coalesces 1 draw over steep sea-cliffs with golden-hour forward scatter (R > B), live rising motion, and exact 0-px reducedMotion freeze', async (t) => {
     if (!navigator.gpu) return t.skip();
 
-    const all = discoverPasses();
+    const all = [{ id: 'cliff-spray', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((e) => e.id === 'cliff-spray')).toBe(false);
     expect(
       enabledPasses(all, new Set([CLIFF_SPRAY_FLAG])).some((e) => e.id === 'cliff-spray'),
@@ -509,6 +510,42 @@ describe('CliffSprayPass (WebGPU, ?flags=cliff-spray)', () => {
 
         await device.queue.onSubmittedWorkDone();
         expect(pass.stats.lastVisibleCount).toBeGreaterThan(15);
+        expect(pass.usingF16).toBe(hasF16);
+        // Steady-state reducedMotion frame uploads exact 0 bytes.
+        pass.setReducedMotion(true);
+        const dedupEnc1 = device.createCommandEncoder();
+        pass.encode({
+          device,
+          encoder: dedupEnc1,
+          colorView,
+          depthView,
+          frameUniforms,
+          view: viewState,
+          origin: { absS: 1200, u: 24, h: 0 },
+          ring,
+          timeS: viewState.timeS,
+          quality: 'high',
+          width,
+          height,
+        } as HifiFrameContext);
+        const dedupEnc2 = device.createCommandEncoder();
+        pass.encode({
+          device,
+          encoder: dedupEnc2,
+          colorView,
+          depthView,
+          frameUniforms,
+          view: viewState,
+          origin: { absS: 1200, u: 24, h: 0 },
+          ring,
+          timeS: viewState.timeS + 10,
+          quality: 'high',
+          width,
+          height,
+        } as HifiFrameContext);
+        device.queue.submit([dedupEnc1.finish(), dedupEnc2.finish()]);
+        await device.queue.onSubmittedWorkDone();
+        expect(pass.stats.lastUploadedBytes).toBe(0);
         if (samplesMs.length > 0) {
           samplesMs.sort((a, b) => a - b);
           const p50 = samplesMs[Math.floor(samplesMs.length * 0.5)] ?? 0;

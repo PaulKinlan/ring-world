@@ -258,6 +258,31 @@ describe('Scale Comparator overlay (?flags=scale-guide, #167)', () => {
       oneill.remove();
       mcpc.remove();
 
+      // Habitat Telemetry (.aw-ht-pill) and Ring Atlas (.aw-ra-pill) yield cleanly (64 -> 108 -> 152px)
+      const htPill = mountFixed('aw-ht-pill', {
+        top: '64px',
+        left: '50%',
+        transform: 'translateX(-50%)',
+        width: '350px',
+        height: '30px',
+      });
+      expect(getComputedStyle(handle.summaryBar).top).toBe('108px');
+      assertNoOverlap(handle.summaryBar.getBoundingClientRect(), htPill.getBoundingClientRect());
+
+      const raPill = mountFixed('aw-ra-pill', {
+        top: '108px',
+        left: '50%',
+        transform: 'translateX(-50%)',
+        width: '210px',
+        height: '30px',
+      });
+      expect(getComputedStyle(handle.summaryBar).top).toBe('152px');
+      assertNoOverlap(handle.summaryBar.getBoundingClientRect(), raPill.getBoundingClientRect());
+
+      htPill.remove();
+      raPill.remove();
+      expect(getComputedStyle(handle.summaryBar).top).toBe('64px');
+
       // 390x844 mobile viewport: 0 px overflow & >= 36px touch target height
       await page.viewport(390, 844);
       handle.update({ yawRad: 0, pitchRad: Math.PI / 4, uM: 0 }, 390, 844);

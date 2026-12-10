@@ -44,13 +44,51 @@ fn rjWrapAngle(angleRad: f32) -> f32 {
   return fract(angleRad / RJ_TWO_PI) * RJ_TWO_PI;
 }
 
+fn rjSafeNorm3(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
+  let lenSq = dot(v, v);
+  let ok = lenSq > 1e-12 && lenSq <= 1e20;
+  return select(fallback, v * inverseSqrt(max(lenSq, 1e-12)), ok);
+}
+
+fn rjSafeF16(v: f32) -> rjf16 {
+  let ok = v >= -65504.0 && v <= 65504.0;
+  return rjf16(select(0.0, clamp(v, -65504.0, 65504.0), ok));
+}
+
+fn rjSafeF16Vec3(v: vec3<f32>) -> rjvec3 {
+  let okX = v.x >= -65504.0 && v.x <= 65504.0;
+  let okY = v.y >= -65504.0 && v.y <= 65504.0;
+  let okZ = v.z >= -65504.0 && v.z <= 65504.0;
+  let safe = vec3<f32>(
+    select(0.0, clamp(v.x, -65504.0, 65504.0), okX),
+    select(0.0, clamp(v.y, -65504.0, 65504.0), okY),
+    select(0.0, clamp(v.z, -65504.0, 65504.0), okZ),
+  );
+  return rjvec3(safe);
+}
+
+fn clampReefJellyfishHdr(rgb: vec3<f32>, cap: f32) -> vec3<f32> {
+  let safeCap = select(0.44, cap, cap > 0.0 && cap <= 1e20);
+  let okR = rgb.r >= 0.0 && rgb.r <= 1e20;
+  let okG = rgb.g >= 0.0 && rgb.g <= 1e20;
+  let okB = rgb.b >= 0.0 && rgb.b <= 1e20;
+  let safeRgb = vec3<f32>(
+    select(0.0, rgb.r, okR),
+    select(0.0, rgb.g, okG),
+    select(0.0, rgb.b, okB),
+  );
+  let peak = max(safeRgb.r, max(safeRgb.g, safeRgb.b));
+  let scale = select(1.0, safeCap / max(peak, 1e-6), peak > safeCap);
+  return safeRgb * scale;
+}
+
 @vertex
 fn vsMain(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VsOut {
   var out: VsOut;
   let inst = instances[iid];
   let distFade = inst.style.y;
-  if (distFade <= 0.005) {
-    out.clipPos = vec4<f32>(0.0, 0.0, 2.0, 1.0);
+  if (!(distFade > 0.005 && distFade <= 1e20)) {
+    out.clipPos = vec4<f32>(2.0, 2.0, 0.0, 1.0);
     out.uvHdrAlpha = rjvec4(rjf16(0.0));
     out.phases = rjvec4(rjf16(0.0));
     out.litBell = rjvec3(rjf16(0.0));
@@ -100,12 +138,11 @@ fn vsMain(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) ->
   );
 
   // Camera-facing billboard with gentle roll/tilt matching lazy swim drift.
-  let distCam = max(1.0, length(jellyCamRel));
-  let toCam = -jellyCamRel / distCam;
-  let rawRight = cross(vec3<f32>(0.0, 0.0, 1.0), toCam);
-  let safeRight = select(vec3<f32>(1.0, 0.0, 0.0), rawRight, dot(rawRight, rawRight) >= 1e-6);
-  let camRight = normalize(safeRight);
-  let camUp = normalize(cross(toCam, camRight));
+  let camDistSq = dot(jellyCamRel, jellyCamRel);
+  let distCam = select(1.0, max(1.0, sqrt(camDistSq)), camDistSq > 0.0 && camDistSq <= 1e20);
+  let toCam = rjSafeNorm3(-jellyCamRel, vec3<f32>(0.0, 1.0, 0.0));
+  let camRight = rjSafeNorm3(cross(vec3<f32>(0.0, 0.0, 1.0), toCam), vec3<f32>(1.0, 0.0, 0.0));
+  let camUp = rjSafeNorm3(cross(toCam, camRight), vec3<f32>(0.0, 0.0, 1.0));
 
   let tilt = 0.16 * sin(driftTheta * 1.2 + pRad);
   let cosR = cos(tilt);
@@ -118,6 +155,22 @@ fn vsMain(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) ->
   let halfW = bellR * 0.56 * distScale * (1.0 - 0.13 * pulseWave);
   let halfH = bellR * 0.76 * distScale * (1.0 + 0.08 * pulseWave);
   let localPos = jellyCamRel + tiltRight * (corner.x * halfW) + tiltUp * (corner.y * halfH);
+
+  let clipPos = frame.viewProj * vec4<f32>(localPos, 1.0);
+  let clipFinite =
+    abs(clipPos.x) <= 1e20 &&
+    abs(clipPos.y) <= 1e20 &&
+    abs(clipPos.z) <= 1e20 &&
+    abs(clipPos.w) <= 1e20;
+  if (!clipFinite) {
+    out.clipPos = vec4<f32>(2.0, 2.0, 0.0, 1.0);
+    out.uvHdrAlpha = rjvec4(rjf16(0.0));
+    out.phases = rjvec4(rjf16(0.0));
+    out.litBell = rjvec3(rjf16(0.0));
+    out.litClover = rjvec3(rjf16(0.0));
+    out.litFil = rjvec3(rjf16(0.0));
+    return out;
+  }
 
   let daylight = params.anim.w;
   let biolum = params.sunDir.w;
@@ -142,17 +195,22 @@ fn vsMain(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) ->
   ) * finalGain;
 
   let alphaScale = distFade * (0.58 + 0.24 * biolum + 0.12 * daylight);
-  out.clipPos = frame.viewProj * vec4<f32>(localPos, 1.0);
-  out.uvHdrAlpha = rjvec4(rjf16(corner.x), rjf16(corner.y), rjf16(params.anim.z), rjf16(alphaScale));
+  out.clipPos = clipPos;
+  out.uvHdrAlpha = rjvec4(
+    rjSafeF16(corner.x),
+    rjSafeF16(corner.y),
+    rjSafeF16(params.anim.z),
+    rjSafeF16(alphaScale),
+  );
   out.phases = rjvec4(
-    rjf16(rjWrapAngle(pRad)),
-    rjf16(rjWrapAngle(simT * 2.1 + pRad)),
+    rjSafeF16(rjWrapAngle(pRad)),
+    rjSafeF16(rjWrapAngle(simT * 2.1 + pRad)),
     rjf16(0.0),
     rjf16(0.0),
   );
-  out.litBell = rjvec3(bellCol);
-  out.litClover = rjvec3(cloverCol);
-  out.litFil = rjvec3(filCol);
+  out.litBell = rjSafeF16Vec3(bellCol);
+  out.litClover = rjSafeF16Vec3(cloverCol);
+  out.litFil = rjSafeF16Vec3(filCol);
   return out;
 }
 
@@ -202,16 +260,14 @@ fn fsMain(in: VsOut) -> @location(0) vec4<f32> {
 
   let density = clamp(bellBody + cloverGlow * 0.55 + filaments * 0.48, 0.0, 1.0);
   let alpha = clamp(density * f32(in.uvHdrAlpha.w), 0.0, 0.84);
-  if (alpha <= 0.012) {
+  if (!(alpha > 0.012 && alpha <= 1.0)) {
     return vec4<f32>(0.0);
   }
 
   let baseCol = mix(in.litFil, in.litBell, rjf16(smoothstep(0.05, 0.35, bellMask)));
   let rawRgb = mix(baseCol, in.litClover, rjf16(cloverGlow * 0.72));
 
-  // Clamp peak luminance to REEF_JELLYFISH_HDR_CAP without breaking hue.
-  let hdrCap = in.uvHdrAlpha.z;
-  let peak = max(rawRgb.r, max(rawRgb.g, rawRgb.b));
-  let clampedRgb = select(rawRgb, rawRgb * (hdrCap / max(peak, rjf16(0.0001))), peak > hdrCap);
-  return vec4<f32>(vec3<f32>(clampedRgb * rjf16(alpha)), alpha);
+  // Hue-preserving finite HDR clamp to REEF_JELLYFISH_HDR_CAP in f32.
+  let clampedRgb = clampReefJellyfishHdr(vec3<f32>(rawRgb), f32(in.uvHdrAlpha.z));
+  return vec4<f32>(clampedRgb * alpha, alpha);
 }

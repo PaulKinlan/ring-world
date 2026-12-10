@@ -94,7 +94,8 @@ export function compassTapeOffsetPx(
   const vw = Number.isFinite(viewWidthPx) && viewWidthPx > 0 ? viewWidthPx : COMPASS_VIEW_WIDTH_PX;
   const offset = vw * 0.5 - (h + 180) * px;
   if (!Number.isFinite(offset)) {
-    return COMPASS_VIEW_WIDTH_PX * 0.5 - (h + 180) * COMPASS_PX_PER_DEG;
+    const fallback = COMPASS_VIEW_WIDTH_PX * 0.5 - (h + 180) * COMPASS_PX_PER_DEG;
+    return fallback === 0 ? 0 : fallback;
   }
-  return offset;
+  return offset === 0 ? 0 : offset;
 }

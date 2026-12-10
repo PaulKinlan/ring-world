@@ -37,7 +37,8 @@ export const TRANSIT_RIDE_CSS = `
 html.aw-clean .aw-panel.aw-p-transit-ride,
 body.aw-clean .aw-panel.aw-p-transit-ride,
 body:has(.aw-ui.aw-clean) .aw-panel.aw-p-transit-ride,
-.aw-ui.aw-clean .aw-panel.aw-p-transit-ride {
+.aw-ui.aw-clean .aw-panel.aw-p-transit-ride,
+.aw-clean .aw-panel.aw-p-transit-ride {
   display: none;
 }
 .aw-ui button.aw-transit-open,
@@ -68,7 +69,8 @@ button.aw-transit-open:hover:not(:disabled) {
 }
 .aw-transit-ride-card {
   min-width: 17.5em;
-  max-width: 22.5em;
+  max-width: min(22.5em, calc(100vw - 24px));
+  max-width: min(22.5em, calc(100dvw - 24px));
   padding: 0.65em 0.82em;
   border-radius: var(--aw-radius, 0.8em);
   background: #101624;
@@ -183,6 +185,7 @@ button.aw-transit-tab[aria-pressed="true"] {
 }
 dialog.aw-transit-dialog {
   width: min(42rem, calc(100vw - 2rem));
+  width: min(42rem, calc(100dvw - 2rem));
   max-height: calc(100dvh - 2.5rem);
   margin: auto;
   padding: 1rem 1.1rem;
@@ -515,14 +518,44 @@ button.aw-transit-repair:focus-visible {
 `;
 const CSS = TRANSIT_RIDE_CSS;
 
-function injectStyle(doc: Document): void {
-  if (!doc || typeof doc.getElementById !== 'function' || doc.getElementById(STYLE_ID)) return;
+const styleRefs = new WeakMap<Document, { style: HTMLStyleElement; refs: number }>();
+
+function acquireHeadStyle(doc: Document): boolean {
+  if (!doc || typeof doc.createElement !== 'function') return false;
   const parent = doc.head ?? doc.documentElement;
-  if (!parent) return;
+  if (!parent) return false;
+  const existing = styleRefs.get(doc);
+  if (existing) {
+    existing.refs += 1;
+    if (!existing.style.isConnected) {
+      parent.appendChild(existing.style);
+    }
+    return true;
+  }
+  const byId =
+    typeof doc.getElementById === 'function'
+      ? (doc.getElementById(STYLE_ID) as HTMLStyleElement | null)
+      : null;
+  if (byId) {
+    styleRefs.set(doc, { style: byId, refs: 1 });
+    return true;
+  }
   const style = doc.createElement('style');
   style.id = STYLE_ID;
   style.textContent = CSS;
   parent.appendChild(style);
+  styleRefs.set(doc, { style, refs: 1 });
+  return true;
+}
+
+function releaseHeadStyle(doc: Document): void {
+  const existing = styleRefs.get(doc);
+  if (!existing) return;
+  existing.refs -= 1;
+  if (existing.refs <= 0) {
+    existing.style.remove();
+    styleRefs.delete(doc);
+  }
 }
 
 export interface TransitRidePanelHandle extends PanelInstance {
@@ -547,6 +580,7 @@ export function mountTransitRidePanel(
   host.replaceChildren();
 
   let built = false;
+  let headStyleOwned = false;
   let destroyed = false;
   let filter: StationFilter = 'all';
   let selectedStationId: string | null = null;
@@ -576,7 +610,13 @@ export function mountTransitRidePanel(
 
   function emitAction(detail: TransitRideActionDetail): void {
     if (destroyed) return;
-    doc.dispatchEvent(new CustomEvent(TRANSIT_RIDE_ACTION_EVENT, { detail }));
+    try {
+      if (typeof CustomEvent === 'function') {
+        doc.dispatchEvent(new CustomEvent(TRANSIT_RIDE_ACTION_EVENT, { detail }));
+      }
+    } catch {
+      // Isolate throwing host action listeners so dialog/ride UI stays responsive.
+    }
   }
 
   function closeDialog(): void {
@@ -610,11 +650,19 @@ export function mountTransitRidePanel(
       const ae = doc.activeElement;
       returnFocusEl =
         ae && typeof (ae as HTMLElement).focus === 'function' ? (ae as HTMLElement) : openBtn;
-      if (opts?.exitPointerLock) opts.exitPointerLock();
-      else if (doc.pointerLockElement && typeof doc.exitPointerLock === 'function') {
-        doc.exitPointerLock();
+      try {
+        if (opts?.exitPointerLock) opts.exitPointerLock();
+        else if (doc.pointerLockElement && typeof doc.exitPointerLock === 'function') {
+          doc.exitPointerLock();
+        }
+      } catch {
+        // Ignore pointer-lock exit failures so dialog still opens cleanly.
       }
-      opts?.releaseGameInput?.();
+      try {
+        opts?.releaseGameInput?.();
+      } catch {
+        // Ignore input-release failures so dialog still opens cleanly.
+      }
       if (dialog.isConnected && typeof dialog.showModal === 'function') {
         try {
           dialog.showModal();
@@ -660,7 +708,7 @@ export function mountTransitRidePanel(
   function buildDom(): void {
     if (built) return;
     built = true;
-    injectStyle(doc);
+    headStyleOwned = acquireHeadStyle(doc);
 
     openSpan = h('span', undefined, 'Transit · 0/0') as HTMLSpanElement;
     openBtn = h(
@@ -1041,8 +1089,18 @@ export function mountTransitRidePanel(
     applySnapshot(clean);
   }
 
-  doc.addEventListener(TRANSIT_RIDE_EVENT, onTransitEvent);
-  doc.dispatchEvent(new CustomEvent(TRANSIT_RIDE_READY_EVENT));
+  try {
+    doc.addEventListener(TRANSIT_RIDE_EVENT, onTransitEvent);
+  } catch {
+    // Isolate minimal host documents without event listener support.
+  }
+  try {
+    if (typeof CustomEvent === 'function') {
+      doc.dispatchEvent(new CustomEvent(TRANSIT_RIDE_READY_EVENT));
+    }
+  } catch {
+    // Isolate throwing replay listeners on mount.
+  }
 
   return {
     applySnapshot,
@@ -1057,15 +1115,29 @@ export function mountTransitRidePanel(
       lastDetail = null;
       lastAnnouncedKey = '';
       selectedStationId = null;
-      doc.removeEventListener(TRANSIT_RIDE_EVENT, onTransitEvent);
+      try {
+        doc.removeEventListener(TRANSIT_RIDE_EVENT, onTransitEvent);
+      } catch {
+        // Ignore teardown errors on minimal host documents.
+      }
       closeDialog();
       // Still tell the runtime the selector closed (emitAction is muted once destroyed).
       if (wasOpen) {
-        doc.dispatchEvent(
-          new CustomEvent<TransitRideActionDetail>(TRANSIT_RIDE_ACTION_EVENT, {
-            detail: { action: 'close-selector' },
-          }),
-        );
+        try {
+          if (typeof CustomEvent === 'function') {
+            doc.dispatchEvent(
+              new CustomEvent<TransitRideActionDetail>(TRANSIT_RIDE_ACTION_EVENT, {
+                detail: { action: 'close-selector' },
+              }),
+            );
+          }
+        } catch {
+          // Ignore throwing listeners during teardown.
+        }
+      }
+      if (headStyleOwned) {
+        headStyleOwned = false;
+        releaseHeadStyle(doc);
       }
       host.replaceChildren();
       host.hidden = true;

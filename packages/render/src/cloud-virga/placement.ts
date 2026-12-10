@@ -3,8 +3,16 @@
 // Wrap-safe 2,560 m mesoscale cell grid (2–14 km horizon band, scaled neatly inside closed
 // O'Neill cylinders with h <= 0.42 * R and strict Option B window-strip exclusion).
 // Zero GPU API dependencies and zero per-frame heap allocations.
-import { absS, floorMod, PASS_ORDER, type RingSpec, type ViewState } from '@arcward/core';
-import { isCappedCylinder, isOneillWindowStrip } from '../sky/oneill.ts';
+import {
+  floorMod,
+  PASS_ORDER,
+  type RingPos,
+  type RingSpec,
+  TILE_BASE_M,
+  type ViewState,
+} from '@arcward/core';
+import { isCappedCylinder, windowBandPairCount } from '../sky/oneill.ts';
+import { CLOUD_VIRGA_WASM_MAX_SHAFTS, getCloudVirgaWasmKernel } from './wasm/index.ts';
 
 /** Feature flag gating distant rain-curtain virga & cloudburst shafts (`?flags=cloud-virga`). */
 export const CLOUD_VIRGA_FLAG = 'cloud-virga';
@@ -35,6 +43,8 @@ export const CLOUD_VIRGA_MIN_DENSITY = 0.02;
 export const CLOUD_VIRGA_MAX_ALPHA = 0.34;
 /** Maximum cloud-deck top altitude fraction of cylinder radius `R` on closed O'Neill cylinders. */
 export const CLOUD_VIRGA_ONEILL_MAX_ALT_FRAC = 0.42;
+/** Hue-preserving finite HDR luminance ceiling matching `CV_HDR_CAP` in WGSL. */
+export const CLOUD_VIRGA_HDR_CAP = 2.4;
 
 export type CloudVirgaSkipReason =
   | 'ok'
@@ -51,6 +61,7 @@ export interface CloudVirgaPassStats {
   lastCoalesced: boolean;
   lastSkipReason: CloudVirgaSkipReason;
   usedF16: boolean;
+  lastUploadedBytes: number;
 }
 
 function clamp(v: number, lo: number, hi: number): number {
@@ -91,23 +102,87 @@ function wrapDeltaS(targetS: number, originS: number, circM: number): number {
 }
 
 /**
+ * Returns the O'Neill Option B `(land + window)` band pair count for `ring` (`0` for open rings
+ * and Option A continuous land). Matches `windowBandPairCount` for explicit even (`6` -> `3`) and
+ * odd (`3` -> `3`) `bands >= 2` (capped `<= 12`), and normalizes omitted/non-finite `bands` on
+ * capped trimmed lowercase `'oneill-banded-v1'` to `3` pairs (`3L+3W`).
+ */
+export function cloudVirgaOneillBandPairCount(
+  ring:
+    | Pick<RingSpec, 'ends' | 'bands' | 'generator'>
+    | { readonly ends?: unknown; readonly bands?: unknown; readonly generator?: unknown }
+    | null
+    | undefined,
+): number {
+  if (ring?.ends !== 'caps') return 0;
+  const pairs = windowBandPairCount(ring);
+  if (pairs > 0) return pairs;
+  const rawBands = 'bands' in ring ? ring.bands : undefined;
+  const gen = typeof ring.generator === 'string' ? ring.generator.trim().toLowerCase() : '';
+  if (
+    gen === 'oneill-banded-v1' &&
+    (rawBands === undefined || typeof rawBands !== 'number' || !Number.isFinite(rawBands))
+  ) {
+    return 3;
+  }
+  return 0;
+}
+
+function isWindowStripPhase(sNorm: number, pairs: number): boolean {
+  if (pairs <= 0 || !Number.isFinite(sNorm)) return false;
+  return floorMod(floorMod(sNorm, 1) * pairs, 1) >= 0.5;
+}
+
+/**
+ * Overflow-safe modular circumferential coordinate for any `RingPos` (`ts0`, `s`) in `[0, circM)`,
+ * remaining finite even at extreme `ts0 = 1e305`.
+ */
+export function wrapCloudVirgaAbsS(
+  pos: Pick<RingPos, 'ts0' | 's'> | null | undefined,
+  circM: number,
+): number {
+  if (
+    !pos ||
+    !Number.isFinite(pos.ts0) ||
+    !Number.isFinite(pos.s) ||
+    !Number.isFinite(circM) ||
+    circM <= 0
+  ) {
+    return Number.NaN;
+  }
+  const tiles = circM / TILE_BASE_M;
+  const tileS = floorMod(pos.ts0, tiles) * TILE_BASE_M;
+  return floorMod(tileS + floorMod(pos.s, circM), circM);
+}
+
+/**
  * Returns `true` when `absSCoord` lies inside (or within a 1.5% angular safety margin of)
  * a transparent glass window strip on a banded O'Neill Option B cylinder (`ends === 'caps'`,
- * `bands >= 2`). Always `false` on open rings and Option A continuous cylinders.
+ * explicit `bands >= 2` or defaulted `oneill-banded-v1`). Always `false` on open rings and Option A.
  */
 export function isVirgaInOneillWindow(ring: RingSpec, absSCoord: number): boolean {
-  if (!isCappedCylinder(ring)) return false;
-  const bands = ring.bands;
-  if (typeof bands !== 'number' || !Number.isFinite(bands) || bands < 2) return false;
+  const pairs = cloudVirgaOneillBandPairCount(ring);
+  if (pairs <= 0 || !Number.isFinite(absSCoord)) return false;
   const circM = ring.circumferenceM;
   if (!Number.isFinite(circM) || circM <= 0) return false;
 
   const sNorm = floorMod(absSCoord, circM) / circM;
   const margin = 0.015;
-  if (isOneillWindowStrip(ring, sNorm)) return true;
-  if (isOneillWindowStrip(ring, sNorm - margin)) return true;
-  if (isOneillWindowStrip(ring, sNorm + margin)) return true;
+  if (isWindowStripPhase(sNorm, pairs)) return true;
+  if (isWindowStripPhase(sNorm - margin, pairs)) return true;
+  if (isWindowStripPhase(sNorm + margin, pairs)) return true;
   return false;
+}
+
+/** Multi-tile overflow-safe O'Neill Option B glass-bay exclusion helper for any `RingPos`. */
+export function isVirgaPosInOneillWindow(
+  ring: RingSpec | null | undefined,
+  pos: Pick<RingPos, 'ts0' | 's'> | null | undefined,
+): boolean {
+  if (!ring || !pos) return false;
+  const absSM = wrapCloudVirgaAbsS(pos, ring.circumferenceM);
+  if (!Number.isFinite(absSM)) return false;
+  return isVirgaInOneillWindow(ring, absSM);
 }
 
 /**
@@ -148,6 +223,29 @@ export function packCloudVirgaInto(
   out: Float32Array,
   opts: PackCloudVirgaOptions = {},
 ): number {
+  return packCloudVirgaImpl(ring, view, out, opts, true);
+}
+
+/**
+ * Pure TypeScript reference implementation of `packCloudVirgaInto` for parity tests
+ * and automatic runtime fallback when WebAssembly is unavailable.
+ */
+export function packCloudVirgaIntoTs(
+  ring: RingSpec,
+  view: Readonly<ViewState>,
+  out: Float32Array,
+  opts: PackCloudVirgaOptions = {},
+): number {
+  return packCloudVirgaImpl(ring, view, out, opts, false);
+}
+
+function packCloudVirgaImpl(
+  ring: RingSpec,
+  view: Readonly<ViewState>,
+  out: Float32Array,
+  opts: PackCloudVirgaOptions,
+  allowWasm: boolean,
+): number {
   const maxOut = Math.min(
     CLOUD_VIRGA_MAX_SHAFTS,
     Math.floor(out.length / CLOUD_VIRGA_INSTANCE_FLOATS),
@@ -172,7 +270,8 @@ export function packCloudVirgaInto(
   const capped = isCappedCylinder(ring);
   const halfW = widthM * 0.5;
   const uLimit = capped ? halfW * 0.84 : halfW * 0.94;
-  const camAbsS = floorMod(absS(view), circM);
+  const camAbsS = wrapCloudVirgaAbsS(view, circM);
+  if (!Number.isFinite(camAbsS)) return 0;
   const camU = Number.isFinite(view.u) ? view.u : 0;
 
   // Scale mesoscale cell spacing & horizon range cleanly for closed O'Neill cylinders vs open rings.
@@ -207,8 +306,87 @@ export function packCloudVirgaInto(
   const radiusCellsS = Math.min(Math.floor(cellsAround * 0.5), Math.ceil(maxDistM / cellS) + 1);
   const radiusCellsU = Math.ceil(maxDistM / cellU) + 1;
 
-  // Keep a fixed small sorted selection (closest/strongest shafts within maxOut) with zero allocations:
-  // we iterate outward in concentric square rings so nearby horizon shafts fill `out` deterministically.
+  const k = allowWasm && maxOut <= CLOUD_VIRGA_WASM_MAX_SHAFTS ? getCloudVirgaWasmKernel() : null;
+  if (k) {
+    const pf64 = k.paramsF64;
+    const pi32 = k.paramsI32;
+    pf64[0] = camAbsS;
+    pf64[1] = camU;
+    pf64[2] = circM;
+    pf64[3] = radiusM;
+    pf64[4] = uLimit;
+    pf64[5] = cellS;
+    pf64[6] = cellU;
+    pf64[7] = minDistSq;
+    pf64[8] = maxDistSq;
+    pf64[9] = baseSpawnChance;
+    pf64[10] = airDensity;
+
+    pi32[0] = seed | 0;
+    pi32[1] = cellsAround;
+    pi32[2] = camCellS;
+    pi32[3] = camCellU;
+    pi32[4] = radiusCellsS;
+    pi32[5] = radiusCellsU;
+    pi32[6] = cloudVirgaOneillBandPairCount(ring);
+    pi32[7] = capped ? 1 : 0;
+
+    const count = k.exports.packCloudVirga(maxOut);
+    if (count > 0) {
+      const slice = k.outSlices[count];
+      if (slice) out.set(slice, 0);
+    }
+    return count;
+  }
+
+  return packCloudVirgaPreparedTs(
+    ring,
+    camAbsS,
+    camU,
+    circM,
+    radiusM,
+    uLimit,
+    cellS,
+    cellU,
+    cellsAround,
+    minDistSq,
+    maxDistSq,
+    airDensity,
+    baseSpawnChance,
+    seed,
+    camCellS,
+    camCellU,
+    radiusCellsS,
+    radiusCellsU,
+    capped,
+    maxOut,
+    out,
+  );
+}
+
+function packCloudVirgaPreparedTs(
+  ring: RingSpec,
+  camAbsS: number,
+  camU: number,
+  circM: number,
+  radiusM: number,
+  uLimit: number,
+  cellS: number,
+  cellU: number,
+  cellsAround: number,
+  minDistSq: number,
+  maxDistSq: number,
+  airDensity: number,
+  baseSpawnChance: number,
+  seed: number,
+  camCellS: number,
+  camCellU: number,
+  radiusCellsS: number,
+  radiusCellsU: number,
+  capped: boolean,
+  maxOut: number,
+  out: Float32Array,
+): number {
   const maxRing = Math.max(radiusCellsS, radiusCellsU);
   let count = 0;
 

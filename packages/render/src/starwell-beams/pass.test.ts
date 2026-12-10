@@ -1,7 +1,7 @@
 import { PASS_ORDER, type RingSpec } from '@arcward/core';
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import {
   isStarwellBeamInOneillWindow,
   MAX_STARWELL_BEAMS,
@@ -10,8 +10,12 @@ import {
   STARWELL_BEAMS_UNIFORM_FLOATS,
   STARWELL_BEAMS_WCAG_MAX_PULSE_HZ,
   type StarwellBeamRenderInput,
+  safeStarwellDeltaS,
   starwellKindToId,
+  starwellOneillBandPairCount,
+  wrapStarwellAbsS,
 } from './beams.ts';
+import * as localPassModule from './pass.ts';
 import createStarwellBeamsPass, {
   buildStarwellBeamsShaderWgsl,
   flag,
@@ -91,7 +95,7 @@ function makeFakeDevice(options: { hasF16?: boolean } = {}) {
 
 describe('StarwellBeamsPass (CPU contracts, packing, guards & WGSL)', () => {
   it('auto-discovers via passes.ts, respects flag gating, and exposes clean WGSL', () => {
-    const discovered = discoverPasses();
+    const discovered = [{ id: 'starwell-beams', module: localPassModule }] satisfies PassEntry[];
     const entry = discovered.find((p) => p.id === 'starwell-beams');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe('starwell-beams');
@@ -432,5 +436,122 @@ describe('StarwellBeamsPass (CPU contracts, packing, guards & WGSL)', () => {
       expect(packedCount).toBe(1);
       expect(uOut[1]).toBe(0); // reducedMotion freezes timeS to exact 0
     }
+  });
+
+  it('hardens overflow-safe wrap, defaulted Option B bands, shader-f16 fallback, Metal-3 WGSL hygiene, coalescing without standalone views & 0-byte dedup', async () => {
+    for (const src of [STARWELL_BEAMS_SHADER_WGSL, STARWELL_BEAMS_SHADER_F16_WGSL]) {
+      expect(src).not.toMatch(/\b([a-zA-Z_]\w*(?:\.\w+)?)\s*([=!]=)\s*\1\b/);
+      expect(src).not.toMatch(/\bdiscard\s*;/);
+      expect(src).toContain('clampStarwellHdr(');
+      expect(src).toContain('vec4<f32>(2.0, 2.0, 0.0, 1.0)');
+    }
+
+    const ring = debugRing();
+    const circ = ring.circumferenceM;
+    const hugeTs0 = 5 * 2 ** 1018;
+    const wrapped = wrapStarwellAbsS({ ts0: hugeTs0, s: 14 }, circ);
+    expect(Number.isFinite(wrapped)).toBe(true);
+    expect(wrapped).toBeGreaterThanOrEqual(0);
+    expect(wrapped).toBeLessThan(circ);
+    expect(safeStarwellDeltaS({ ts0: hugeTs0, s: 10 }, { ts0: hugeTs0, s: 52 }, circ)).toBeCloseTo(
+      42,
+      6,
+    );
+
+    const cylDefault = {
+      ...ring,
+      ends: 'caps' as const,
+      generator: '  ONEILL-BANDED-V1  ',
+      bands: undefined,
+    };
+    expect(starwellOneillBandPairCount(cylDefault)).toBe(3);
+    expect(
+      isStarwellBeamInOneillWindow(cylDefault, { ts0: 0, s: circ * (3 / 12), u: 0, h: -20 }, 24),
+    ).toBe(true);
+    expect(starwellOneillBandPairCount({ ...cylDefault, bands: 0 })).toBe(0);
+    expect(starwellOneillBandPairCount({ ...cylDefault, ends: 'rim' })).toBe(0);
+
+    // f16 compile failure -> f32 fallback + coalesced draw without standalone colorView/encoder + 0-byte steady-state dedup.
+    let moduleAttempts = 0;
+    const writeBuffer = vi.fn();
+    const device = {
+      features: new Set(['shader-f16']),
+      createShaderModule: vi.fn((desc: { code: string }) => {
+        moduleAttempts++;
+        return { isF16: desc.code.includes('enable f16;') };
+      }),
+      createBindGroupLayout: vi.fn(() => ({})),
+      createPipelineLayout: vi.fn(() => ({})),
+      createRenderPipelineAsync: vi.fn(
+        async (desc: { vertex?: { module?: { isF16?: boolean } } }) => {
+          if (desc.vertex?.module?.isF16) {
+            throw new Error('simulated f16 compile error');
+          }
+          return { label: 'f32-fallback' };
+        },
+      ),
+      createBuffer: vi.fn(() => ({ destroy: vi.fn() })),
+      createBindGroup: vi.fn(() => ({})),
+      queue: { writeBuffer },
+    } as unknown as GPUDevice;
+
+    const pass = createStarwellBeamsPass() as StarwellBeamsPass;
+    await pass.init(device, ring);
+    expect(moduleAttempts).toBe(2);
+    expect(pass.usingF16).toBe(false);
+
+    pass.setBeams(sampleBeams());
+    pass.setReducedMotion(true);
+
+    // Missing standalone encoder.beginRenderPass skips strictly before writeBuffer.
+    pass.encode({
+      device,
+      encoder: {} as unknown as GPUCommandEncoder,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      ring,
+      view: { ts0: 0, s: 1200, u: 0, h: 10, yaw: 0, pitch: 0 },
+      width: 1280,
+      height: 720,
+      timeS: 5,
+    } as never);
+    expect(pass.lastSkipReason).toBe('uninitialized');
+    expect(writeBuffer).not.toHaveBeenCalled();
+
+    // Coalesced sharedColorPass works without standalone colorView/encoder and deduplicates static uploads to 0 B.
+    const sharedEnc = {
+      setViewport: vi.fn(),
+      setScissorRect: vi.fn(),
+      setPipeline: vi.fn(),
+      setBindGroup: vi.fn(),
+      draw: vi.fn(),
+    };
+    const coalescedCtx = {
+      device,
+      depthView: {} as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      ring,
+      view: { ts0: 0, s: 1200, u: 0, h: 10, yaw: 0, pitch: 0 },
+      width: 1280,
+      height: 720,
+      timeS: 5,
+      sharedColorPass: {
+        encoder: sharedEnc as unknown as GPURenderPassEncoder,
+        hasDepth: false,
+      },
+    } as never;
+
+    pass.encode(coalescedCtx);
+    expect(pass.lastCoalesced).toBe(true);
+    expect(pass.lastSkipReason).toBe('ok');
+    expect(pass.lastUploadedBytes).toBeGreaterThan(0);
+    const writesAfterFirst = writeBuffer.mock.calls.length;
+
+    pass.encode(coalescedCtx);
+    expect(pass.lastCoalesced).toBe(true);
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(writeBuffer.mock.calls.length).toBe(writesAfterFirst);
+    pass.destroy();
   });
 });

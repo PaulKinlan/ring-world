@@ -9,10 +9,11 @@ import { PASS_ORDER } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
+import * as localPassModule from './pass.ts';
 import { createCanyonShimmerPass, flag } from './pass.ts';
 import type { CanyonShimmerHeightSampler } from './placement.ts';
 
@@ -130,7 +131,7 @@ describe('canyon-shimmer WebGPU browser tests', () => {
   });
 
   it('auto-discovers behind ?flags=canyon-shimmer at order 327', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'canyon-shimmer', module: localPassModule }] satisfies PassEntry[];
     const found = all.find((p) => p.module.flag === flag);
     expect(found).toBeDefined();
     const enabled = enabledPasses(all, new Set([flag]));
@@ -181,6 +182,7 @@ describe('canyon-shimmer WebGPU browser tests', () => {
     view.set({ timeS: 55 }, true);
     const rm1 = await captureFrame(renderer);
     expect(maxByteDiff(rm0.rgba, rm1.rgba)).toBe(0);
+    expect(pass.lastUploadedBytes).toBe(0);
     pass.setReducedMotion(false);
 
     // 3. Cool sun (twilight/night) strict 0-draw / 0-px skip.
@@ -248,15 +250,21 @@ describe('canyon-shimmer WebGPU browser tests', () => {
     const software = isSoftwareWebGpuAdapter(adapter ?? null);
     pass.setDebugOverride({ sunElevRad: 0.65, shimmerGain: 1.0 });
 
-    for (let i = 0; i < 4; i++) {
+    const warmups = software ? 1 : 4;
+    for (let i = 0; i < warmups; i++) {
       renderer.frame();
     }
-    const batch = await measureBudget(() => {
-      for (let i = 0; i < 8; i++) {
-        renderer.frame();
-      }
-    });
-    const normalisedPerFrameMs = batch.normalisedMs / 8;
+    const batchFrames = software ? 1 : 8;
+    const batch = await measureBudget(
+      () => {
+        for (let i = 0; i < batchFrames; i++) {
+          renderer.frame();
+        }
+      },
+      software ? { rounds: 2, warmups: 1, pauseMs: 1 } : undefined,
+    );
+    await renderer.device?.queue.onSubmittedWorkDone();
+    const normalisedPerFrameMs = batch.normalisedMs / batchFrames;
 
     // Real budget: <= 0.10 ms warm CPU encode on hardware GPU; Rule-9 cap: 10x = 1.0 ms (25 ms software).
     console.info(

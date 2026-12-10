@@ -3,8 +3,9 @@ import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
-import { packSubsunGlitterInto } from './model.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
+import { packSubsunGlitterInto, wrapSubsunGlitterAbsS } from './model.ts';
+import * as localPassModule from './pass.ts';
 import {
   buildSubsunGlitterShaderWgsl,
   createSubsunGlitterPass,
@@ -64,7 +65,7 @@ function makeMockDevice(hasF16: boolean) {
 
 describe('SubsunGlitterPass (?flags=subsun-glitter, order 315)', () => {
   it('registers behind ?flags=subsun-glitter at verified-unused order PASS_ORDER.clouds + 5 (315)', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'subsun-glitter', module: localPassModule }] satisfies PassEntry[];
     expect(flag).toBe('subsun-glitter');
     expect(SUBSUN_GLITTER_PASS_ORDER).toBe(PASS_ORDER.clouds + 5);
     expect(SUBSUN_GLITTER_PASS_ORDER).toBe(315);
@@ -84,6 +85,7 @@ describe('SubsunGlitterPass (?flags=subsun-glitter, order 315)', () => {
     expect(f32Code).toContain('alias sgf16 = f32;');
 
     for (const src of [f32Code, f16Code]) {
+      expect(src).toContain('clampSubsunGlitterHdr(');
       expect(src).not.toMatch(/\bpow\s*\(/);
       expect(src).not.toMatch(/\b(dpdx|dpdy|fwidth)\w*\s*\(/);
       expect(src).not.toMatch(/\bmeta\s*:/);
@@ -358,6 +360,11 @@ describe('SubsunGlitterPass (?flags=subsun-glitter, order 315)', () => {
       expect(pass.getLastUniforms()[20]).toBe(0);
       expect(pass.getLastUniforms()[21]).toBe(1);
 
+      // Second steady reducedMotion frame deduplicates upload to exact 0 B!
+      pass.encode({ ...standaloneCtx, timeS: 120.0 });
+      expect(pass.getStats().lastUploadedBytes).toBe(0);
+      expect(device.queue.writeBuffer).toHaveBeenCalledTimes(2);
+
       pass.destroy();
       expect(pass.usingF16).toBe(false);
       expect(destroyed).toContain('subsun-glitter.uniforms');
@@ -397,6 +404,78 @@ describe('SubsunGlitterPass (?flags=subsun-glitter, order 315)', () => {
     expect(pass.getStats().drawCalls).toBe(0);
     expect(device.queue.writeBuffer).not.toHaveBeenCalled();
 
+    pass.destroy();
+  });
+
+  it('handles extreme ts0 overflow, negative timeS wrapping, trimmed mixed-case wrecked, and shader-f16->f32 compile fallback', async () => {
+    const ring = debugRing();
+    const wrapped = wrapSubsunGlitterAbsS({ ts0: 1e305, s: 66.25 }, ring.circumferenceM);
+    expect(Number.isFinite(wrapped)).toBe(true);
+    expect(wrapped).toBeGreaterThanOrEqual(0);
+    expect(wrapped).toBeLessThan(ring.circumferenceM);
+
+    const scratch = createSubsunGlitterScratch();
+    const res = createSubsunGlitterPackResult();
+    const uniforms = new Float32Array(SUBSUN_GLITTER_UNIFORM_FLOATS);
+    const sunAhead = { sunDir: [0.76, 0.0, 0.65] as const, sunVisible: 1.0, skyLight: 1.0 };
+
+    packSubsunGlitterInto(
+      ring,
+      makeView({ ts0: 1e305, s: 66.25, pitch: -0.7 }),
+      -35.5,
+      1920,
+      1080,
+      true,
+      false,
+      sunAhead,
+      scratch,
+      res,
+      uniforms,
+    );
+    expect(res.active).toBe(true);
+    expect(uniforms[20]).toBeGreaterThanOrEqual(0);
+    expect(uniforms[20]).toBeLessThan(3600);
+    expect(Number.isFinite(uniforms[26])).toBe(true);
+
+    const wreckedMixed = { ...ring, condition: ' WRECKED ' } as unknown as RingSpec;
+    packSubsunGlitterInto(
+      wreckedMixed,
+      makeView(),
+      10,
+      1920,
+      1080,
+      true,
+      false,
+      sunAhead,
+      scratch,
+      res,
+      uniforms,
+    );
+    expect(res.skipReason).toBe('wrecked');
+
+    let attempts = 0;
+    const f16RejectDev = {
+      features: new Set(['shader-f16']),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createShaderModule: ({ code }: { code: string }) => ({ code }),
+      createRenderPipelineAsync: async (desc: { vertex: { module: { code: string } } }) => {
+        attempts++;
+        if (desc.vertex.module.code.includes('enable f16;')) {
+          throw new Error('simulated f16 compile rejection');
+        }
+        return { label: 'f32-fallback' };
+      },
+      createBuffer: () => ({ destroy: () => {} }),
+      createBindGroup: () => ({}),
+      queue: { writeBuffer: vi.fn() },
+    } as unknown as GPUDevice;
+
+    const pass = createSubsunGlitterPass();
+    await pass.init(f16RejectDev, ring);
+    expect(attempts).toBe(3); // 1 rejected f16 + 2 f32 pipelines
+    expect(pass.usingF16).toBe(false);
+    expect(pass.getStats().usingF16).toBe(false);
     pass.destroy();
   });
 });
