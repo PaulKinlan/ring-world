@@ -5,6 +5,25 @@ export {
   isValidBuildingPartKind,
 } from './catalog.ts';
 export {
+  advanceBuildingWeathering,
+  BUILDING_MAX_GRAVITY_G,
+  BUILDING_MIN_GRAVITY_G,
+  BUILDING_PART_WEAR_FACTOR,
+  BUILDING_WEATHER_WEAR_PER_HOUR,
+  type BuildingRepairResult,
+  type BuildingSiteSafety,
+  type BuildingWeatherExposure,
+  type BuildingWeatheringResult,
+  createShelterEnclosureSample,
+  evaluateBuildingSiteSafety,
+  evaluateShelterEnclosureInto,
+  isBuildingSiteOnOptionBWindow,
+  repairBuildingWeathering,
+  resolveBuildingOptionBBandPairs,
+  type ShelterEnclosureOptions,
+  type ShelterEnclosureSample,
+} from './enclosure.ts';
+export {
   createBuildingInstanceBuffer,
   evaluateEnclosedShelterInto,
   RingBuildingLog,
