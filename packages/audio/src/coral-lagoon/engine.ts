@@ -21,6 +21,11 @@ import {
   emptyCoralLagoonSample,
   mergeCoralLagoonSample,
 } from './types.ts';
+import {
+  CORAL_LAGOON_WASM_MAX_FRAMES,
+  type CoralLagoonWasmKernel,
+  getCoralLagoonWasmKernel,
+} from './wasm/index.ts';
 
 function softClip(x: number): number {
   const a = x < 0 ? -x : x;
@@ -31,6 +36,11 @@ function softClip(x: number): number {
 export class CoralLagoonEngine {
   readonly #sr: number;
   readonly #invSr: number;
+  readonly #smooth: number;
+  readonly #shrimpSweep: number;
+  readonly #shrimpDecay: number;
+  readonly #bubbleSweep: number;
+  readonly #bubbleDecay: number;
   readonly #sample: CoralLagoonSample;
   #targets: CoralLagoonTargets;
   #rng: XorShift32;
@@ -72,6 +82,11 @@ export class CoralLagoonEngine {
   constructor(sampleRate = 48_000, initialSample?: Readonly<CoralLagoonSampleInput>) {
     this.#sr = Number.isFinite(sampleRate) && sampleRate >= 8_000 ? sampleRate : 48_000;
     this.#invSr = 1 / this.#sr;
+    this.#smooth = 1 - Math.exp(-1 / (0.05 * this.#sr));
+    this.#shrimpSweep = Math.exp(Math.log(0.72) / (0.016 * this.#sr));
+    this.#shrimpDecay = Math.exp(-1 / (0.014 * this.#sr));
+    this.#bubbleSweep = Math.exp(Math.log(1.38) / (0.055 * this.#sr));
+    this.#bubbleDecay = Math.exp(-1 / (0.058 * this.#sr));
     this.#sample = mergeCoralLagoonSample(emptyCoralLagoonSample(), initialSample);
     this.#targets = computeCoralLagoonTargets(this.#sample);
     this.#rng = new XorShift32(this.#sample.seed || 0x71a4_3d95);
@@ -178,8 +193,9 @@ export class CoralLagoonEngine {
   }
 
   process(outL: Float32Array, outR: Float32Array): void {
-    const frames = outL.length;
+    const frames = outR === outL ? outL.length : Math.min(outL.length, outR.length);
     this.#blocks += 1;
+    if (frames <= 0) return;
     const t = this.#targets;
 
     if (t.vacuumSilent || t.optionBSilent) {
@@ -217,7 +233,13 @@ export class CoralLagoonEngine {
     }
 
     const mono = this.#sample.monoAudio || outR === outL;
-    const smooth = 1 - Math.exp(-1 / (0.05 * this.#sr));
+    const kernel = getCoralLagoonWasmKernel();
+    if (kernel) {
+      this.#processWasm(kernel, outL, outR, frames, mono);
+      return;
+    }
+
+    const smooth = this.#smooth;
     const lfoInc = TWO_PI * 0.14 * this.#invSr;
     const lfoDepth = t.waveLfoDepth;
     let peak = this.#peakAbs;
@@ -318,6 +340,130 @@ export class CoralLagoonEngine {
     this.#swellEnv = flushDenormal(this.#swellEnv);
     this.#masterGain = flushDenormal(this.#masterGain);
     this.#peakAbs = peak;
+  }
+
+  #processWasm(
+    kernel: CoralLagoonWasmKernel,
+    outL: Float32Array,
+    outR: Float32Array,
+    frames: number,
+    mono: boolean,
+  ): void {
+    const t = this.#targets;
+    const profile = CORAL_LAGOON_MODE_PROFILES[this.#sample.mode];
+    const sf = kernel.stateF64;
+    const si = kernel.stateI32;
+
+    sf[0] = this.#sr;
+    sf[1] = this.#invSr;
+    sf[2] = this.#smooth;
+    sf[3] = TWO_PI * 0.14 * this.#invSr;
+    sf[4] = t.waveLfoDepth;
+    sf[5] = t.surfLevel;
+    sf[6] = t.swellLevel;
+    sf[7] = t.masterGain;
+    sf[8] = t.shrimpRateHz;
+    sf[9] = t.bubbleRateHz;
+    sf[10] = profile.shrimpBaseHz;
+    sf[11] = profile.bubbleBaseHz;
+    sf[12] = this.#shrimpSweep;
+    sf[13] = this.#shrimpDecay;
+    sf[14] = this.#bubbleSweep;
+    sf[15] = this.#bubbleDecay;
+    sf[16] = this.#surfEnv;
+    sf[17] = this.#swellEnv;
+    sf[18] = this.#masterGain;
+    sf[19] = this.#waveLfoPhase;
+    sf[20] = this.#peakAbs;
+
+    sf[21] = this.#surfSvfL.ic1;
+    sf[22] = this.#surfSvfL.ic2;
+    sf[23] = this.#surfSvfL.a1;
+    sf[24] = this.#surfSvfL.a2;
+    sf[25] = this.#surfSvfL.a3;
+
+    sf[26] = this.#surfSvfR.ic1;
+    sf[27] = this.#surfSvfR.ic2;
+    sf[28] = this.#surfSvfR.a1;
+    sf[29] = this.#surfSvfR.a2;
+    sf[30] = this.#surfSvfR.a3;
+
+    sf[31] = this.#swellSvfL.ic1;
+    sf[32] = this.#swellSvfL.ic2;
+    sf[33] = this.#swellSvfL.a1;
+    sf[34] = this.#swellSvfL.a2;
+    sf[35] = this.#swellSvfL.a3;
+
+    sf[36] = this.#swellSvfR.ic1;
+    sf[37] = this.#swellSvfR.ic2;
+    sf[38] = this.#swellSvfR.a1;
+    sf[39] = this.#swellSvfR.a2;
+    sf[40] = this.#swellSvfR.a3;
+
+    si[0] = this.#rng.rng | 0;
+    si[1] = this.#samplesUntilShrimp | 0;
+    si[2] = this.#samplesUntilBubble | 0;
+    si[3] = this.#nextVoice | 0;
+    si[4] = this.#shrimpCount | 0;
+    si[5] = this.#bubbleCount | 0;
+    si[6] = t.active ? 1 : 0;
+    si[7] = mono ? 1 : 0;
+    si[8] = this.#sample.monoAudio ? 1 : 0;
+    si[9] = !t.vacuumSilent && !t.optionBSilent && this.#sample.gain > 1e-4 ? 1 : 0;
+
+    for (let v = 0; v < CORAL_LAGOON_MAX_VOICES; v++) {
+      kernel.vActive[v] = this.#vActive[v] ?? 0;
+      kernel.vKind[v] = this.#vKind[v] ?? 0;
+      kernel.vPhase[v] = this.#vPhase[v] ?? 0;
+      kernel.vFreq[v] = this.#vFreq[v] ?? 500;
+      kernel.vSweep[v] = this.#vSweep[v] ?? 1;
+      kernel.vEnv[v] = this.#vEnv[v] ?? 0;
+      kernel.vDecay[v] = this.#vDecay[v] ?? 0.999;
+      kernel.vGainL[v] = this.#vGainL[v] ?? Math.SQRT1_2;
+      kernel.vGainR[v] = this.#vGainR[v] ?? Math.SQRT1_2;
+      kernel.vOvertoneRatio[v] = this.#vOvertoneRatio[v] ?? 2.0;
+    }
+
+    for (let offset = 0; offset < frames; offset += CORAL_LAGOON_WASM_MAX_FRAMES) {
+      const chunk = Math.min(CORAL_LAGOON_WASM_MAX_FRAMES, frames - offset);
+      const isLast = offset + chunk >= frames ? 1 : 0;
+      kernel.renderBlock(chunk, isLast);
+      kernel.copyOutputs(outL, outR, offset, chunk);
+    }
+
+    this.#surfEnv = sf[16] ?? 0;
+    this.#swellEnv = sf[17] ?? 0;
+    this.#masterGain = sf[18] ?? 0;
+    this.#waveLfoPhase = sf[19] ?? 0;
+    this.#peakAbs = sf[20] ?? 0;
+    this.#surfSvfL.ic1 = sf[21] ?? 0;
+    this.#surfSvfL.ic2 = sf[22] ?? 0;
+    this.#surfSvfR.ic1 = sf[26] ?? 0;
+    this.#surfSvfR.ic2 = sf[27] ?? 0;
+    this.#swellSvfL.ic1 = sf[31] ?? 0;
+    this.#swellSvfL.ic2 = sf[32] ?? 0;
+    this.#swellSvfR.ic1 = sf[36] ?? 0;
+    this.#swellSvfR.ic2 = sf[37] ?? 0;
+
+    this.#rng.rng = (si[0] ?? 1) >>> 0;
+    this.#samplesUntilShrimp = si[1] ?? 0;
+    this.#samplesUntilBubble = si[2] ?? 0;
+    this.#nextVoice = si[3] ?? 0;
+    this.#shrimpCount = si[4] ?? 0;
+    this.#bubbleCount = si[5] ?? 0;
+
+    for (let v = 0; v < CORAL_LAGOON_MAX_VOICES; v++) {
+      this.#vActive[v] = kernel.vActive[v] ?? 0;
+      this.#vKind[v] = kernel.vKind[v] ?? 0;
+      this.#vPhase[v] = kernel.vPhase[v] ?? 0;
+      this.#vFreq[v] = kernel.vFreq[v] ?? 0;
+      this.#vSweep[v] = kernel.vSweep[v] ?? 1;
+      this.#vEnv[v] = kernel.vEnv[v] ?? 0;
+      this.#vDecay[v] = kernel.vDecay[v] ?? 0.999;
+      this.#vGainL[v] = kernel.vGainL[v] ?? Math.SQRT1_2;
+      this.#vGainR[v] = kernel.vGainR[v] ?? Math.SQRT1_2;
+      this.#vOvertoneRatio[v] = kernel.vOvertoneRatio[v] ?? 2.0;
+    }
   }
 
   #updateFilters(): void {
