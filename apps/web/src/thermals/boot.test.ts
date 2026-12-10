@@ -9,7 +9,13 @@ import {
 } from '@arcward/ui';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
-import { attachRingThermals, shouldIgnoreThermalsHotkey, THERMALS_HUD_TOGGLE_KEY } from './boot.ts';
+import {
+  attachRingThermals,
+  safeThermalsDeltaS,
+  shouldIgnoreThermalsHotkey,
+  THERMALS_HUD_TOGGLE_KEY,
+  wrapThermalsAbsS,
+} from './boot.ts';
 
 class FakeEventBus extends EventTarget {
   activeElement: Element | null = null;
@@ -503,5 +509,69 @@ describe('thermals/boot (Node)', () => {
     // Throwing offRingChange disposer in stop() must not prevent final inactive dispatch.
     expect(() => ctrl.stop()).not.toThrow();
     expect(dispatched.at(-1)?.active).toBe(false);
+  });
+
+  it('wraps extreme ts0 without overflow, walks full composedPath, checks body.aw-clean, and skips hidden-tab polling', () => {
+    vi.useFakeTimers();
+    const spec = ringSpecFromName('amber-reach', { ringClass: 'small' }).spec;
+    const C = spec.circumferenceM;
+
+    const extreme = { ts0: 1e305, s: 1e308, u: 0, h: 40 };
+    const wrapped = wrapThermalsAbsS(extreme, C);
+    expect(Number.isFinite(wrapped)).toBe(true);
+    expect(wrapped).toBeGreaterThanOrEqual(0);
+    expect(wrapped).toBeLessThan(C);
+    expect(safeThermalsDeltaS(extreme, extreme, C)).toBe(0);
+    expect(safeThermalsDeltaS([] as never, extreme, C)).toBe(0);
+
+    // Full composedPath walk + body.aw-clean.
+    const doc = new FakeEventBus();
+    expect(
+      shouldIgnoreThermalsHotkey(
+        fakeKeyEvent({
+          composedPath: () =>
+            [{ tagName: 'DIV' }, { tagName: 'INPUT' }] as unknown as EventTarget[],
+        }),
+        doc as unknown as Document,
+      ),
+    ).toBe(true);
+    expect(
+      shouldIgnoreThermalsHotkey(fakeKeyEvent(), {
+        documentElement: { classList: { contains: () => false } },
+        body: { classList: { contains: (c: string) => c === 'aw-clean' } },
+      } as unknown as Document),
+    ).toBe(true);
+
+    // Hidden tab pauses 10 Hz setInterval sampling; visibilitychange resumes.
+    let hidden = true;
+    Object.defineProperty(doc, 'hidden', { get: () => hidden, configurable: true });
+    let sampleCount = 0;
+    doc.addEventListener(RING_THERMALS_EVENT, () => {
+      sampleCount += 1;
+    });
+    const app: Pick<App, 'spec' | 'readLiveView' | 'readCurrentView' | 'onRingChange'> = {
+      spec,
+      readLiveView: () => ({ tick: 1, pos: extreme, look: [0, 0] }),
+      readCurrentView: () => ({ pos: extreme, look: [0, 0], timeS: 0, mode: 'walk' }),
+      onRingChange: () => () => {},
+    };
+    const arrCtrl = attachRingThermals(app, [] as never);
+    arrCtrl.stop();
+
+    const ctrl = attachRingThermals(app, {
+      doc: doc as unknown as Document,
+      win: new EventTarget() as unknown as Window,
+      intervalMs: 100,
+      featuresOverride: [],
+      getGroundHeightM: () => 0,
+    });
+    const initialCount = sampleCount;
+    vi.advanceTimersByTime(500);
+    expect(sampleCount).toBe(initialCount);
+
+    hidden = false;
+    doc.dispatchEvent(new Event('visibilitychange'));
+    expect(sampleCount).toBe(initialCount + 1);
+    ctrl.stop();
   });
 });

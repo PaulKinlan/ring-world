@@ -40,7 +40,8 @@ export interface AttachChordArcOptions {
   readonly pollMs?: number;
 }
 
-function safeRingKey(spec: RingSpec): RingKey | null {
+function safeRingKey(spec: RingSpec | null | undefined): RingKey | null {
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return null;
   try {
     return ringKey(spec);
   } catch {
@@ -48,29 +49,48 @@ function safeRingKey(spec: RingSpec): RingKey | null {
   }
 }
 
+function ownProp<T>(obj: Record<string, unknown>, key: string): T | undefined {
+  return Object.hasOwn(obj, key) ? (obj[key] as T) : undefined;
+}
+
 /** Converts a validated `planChordHop()` trajectory into a renderable 3D `ChordArcRenderPayload`. */
 export function planToChordArcPayload(
-  spec: RingSpec,
-  plan: ChordHopPlan,
+  spec: RingSpec | null | undefined,
+  plan: ChordHopPlan | null | undefined,
   opts: {
     readonly phase?: ChordArcPhase;
     readonly progressNorm?: number;
     readonly launchGroundPos?: RingPos | null;
   } = {},
 ): ChordArcRenderPayload | null {
-  if (!plan.valid || plan.samples.length < 2) return null;
+  if (
+    !spec ||
+    typeof spec !== 'object' ||
+    Array.isArray(spec) ||
+    !plan ||
+    typeof plan !== 'object' ||
+    Array.isArray(plan) ||
+    !plan.valid ||
+    !Array.isArray(plan.samples) ||
+    plan.samples.length < 2
+  ) {
+    return null;
+  }
+  const safeOpts = opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
 
   const airTopM = craftAirThicknessM(spec);
   const points: { pos: RingPos; tNorm: number; effectiveG: number }[] = [];
 
   // Optional ground/craft launch lead-in so the luminous ribbon rises directly from the player.
   if (
-    opts.launchGroundPos &&
-    Number.isFinite(opts.launchGroundPos.h) &&
-    opts.launchGroundPos.h + 25 < plan.launchPos.h
+    safeOpts.launchGroundPos &&
+    typeof safeOpts.launchGroundPos === 'object' &&
+    !Array.isArray(safeOpts.launchGroundPos) &&
+    Number.isFinite(safeOpts.launchGroundPos.h) &&
+    safeOpts.launchGroundPos.h + 25 < plan.launchPos.h
   ) {
     points.push({
-      pos: opts.launchGroundPos,
+      pos: safeOpts.launchGroundPos,
       tNorm: 0,
       effectiveG: 1.0,
     });
@@ -98,9 +118,12 @@ export function planToChordArcPayload(
     targetPos: plan.targetPos,
     airTopM,
     apexAltM: plan.apexAltM,
-    progressNorm: opts.progressNorm ?? 0,
-    phase: opts.phase ?? 'preview',
-    intensity: opts.phase && opts.phase !== 'preview' ? 1.18 : 1.0,
+    progressNorm:
+      typeof safeOpts.progressNorm === 'number' && Number.isFinite(safeOpts.progressNorm)
+        ? Math.max(0, Math.min(1, safeOpts.progressNorm))
+        : 0,
+    phase: safeOpts.phase ?? 'preview',
+    intensity: safeOpts.phase && safeOpts.phase !== 'preview' ? 1.18 : 1.0,
   };
 }
 
@@ -109,11 +132,26 @@ export function planToChordArcPayload(
  * `?flags=chord-arc` immediately showcases a 3D trajectory even when launched standalone.
  */
 export function buildScenicChordArc(
-  spec: RingSpec,
-  origin: RingPos,
+  spec: RingSpec | null | undefined,
+  origin: RingPos | null | undefined,
   yawRad = 0,
 ): ChordArcRenderPayload | null {
-  if (!spec || !Number.isFinite(spec.circumferenceM) || spec.circumferenceM <= 0) return null;
+  if (
+    !spec ||
+    typeof spec !== 'object' ||
+    Array.isArray(spec) ||
+    !origin ||
+    typeof origin !== 'object' ||
+    Array.isArray(origin) ||
+    !Number.isFinite(spec.circumferenceM) ||
+    spec.circumferenceM <= 0 ||
+    !Number.isFinite(origin.ts0) ||
+    !Number.isFinite(origin.s) ||
+    !Number.isFinite(origin.u) ||
+    !Number.isFinite(origin.h)
+  ) {
+    return null;
+  }
   const maxHopS = Math.min(spec.circumferenceM * 0.14, Math.max(45_000, spec.radiusM * 0.18));
   const hopS = Math.max(12_000, Math.min(maxHopS, 240_000));
   const dirS = Math.cos(Number.isFinite(yawRad) ? yawRad : 0) >= 0 ? 1 : -1;
@@ -142,43 +180,117 @@ function readReducedMotion(win: Window | undefined): boolean {
   }
 }
 
-export function shouldIgnoreChordArcKeyEvent(e: KeyboardEvent, doc: Document): boolean {
-  if (e.repeat || e.isComposing) return true;
-  if (isEditableKeyTarget(e.target)) return true;
-  if (hasOpenModalDialog(doc)) return true;
+export function shouldIgnoreChordArcKeyEvent(
+  e: KeyboardEvent | null | undefined,
+  doc: Document | null | undefined,
+): boolean {
+  if (!e || !doc) return true;
+  if (e.repeat || e.isComposing || e.keyCode === 229 || e.defaultPrevented) return true;
+  if (isEditableKeyTarget(e.target) || isEditableKeyTarget(doc.activeElement)) return true;
+  if (typeof e.composedPath === 'function') {
+    try {
+      const path = e.composedPath();
+      if (Array.isArray(path)) {
+        for (let i = 0; i < path.length; i++) {
+          if (isEditableKeyTarget(path[i])) return true;
+        }
+      }
+    } catch {
+      // Ignore throwing composedPath on non-standard mocks.
+    }
+  }
+  try {
+    if (hasOpenModalDialog(doc)) return true;
+  } catch {
+    // Ignore selector errors on stub documents.
+  }
+  try {
+    if (doc.documentElement?.classList?.contains?.('aw-clean')) return true;
+  } catch {
+    // Ignore non-standard mocks.
+  }
+  try {
+    if (doc.body?.classList?.contains?.('aw-clean')) return true;
+  } catch {
+    // Ignore non-standard mocks.
+  }
+  if (typeof doc.querySelector === 'function') {
+    try {
+      if (
+        doc.querySelector('.aw-ui.aw-clean') != null ||
+        doc.querySelector('.aw-clean') != null ||
+        doc.querySelector('[aria-modal="true"]:not([hidden])') != null
+      ) {
+        return true;
+      }
+    } catch {
+      // Ignore selector errors on stub documents.
+    }
+  }
   return false;
 }
 
 function readPoseFromApp(app: App): { pos: RingPos; yaw: number } | null {
-  const cur = app.readCurrentView?.() ?? app.readLiveView?.();
+  let cur:
+    | ReturnType<NonNullable<App['readCurrentView']>>
+    | ReturnType<App['readLiveView']>
+    | null
+    | undefined;
+  try {
+    cur = app?.readCurrentView?.();
+  } catch {
+    cur = undefined;
+  }
+  if (!cur) {
+    try {
+      cur = app?.readLiveView?.();
+    } catch {
+      cur = undefined;
+    }
+  }
   if (cur?.pos) {
-    return { pos: cur.pos, yaw: cur.look?.[0] ?? 0 };
+    return { pos: cur.pos, yaw: Number.isFinite(cur.look?.[0]) ? cur.look[0] : 0 };
   }
   return null;
 }
 
 export function attachChordArc(app: App, opts: AttachChordArcOptions = {}): ChordArcController {
-  const doc = opts.doc ?? (typeof document !== 'undefined' ? document : undefined);
-  const win = opts.win ?? (typeof window !== 'undefined' ? window : undefined);
+  const safeOpts: AttachChordArcOptions =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
+  const doc = safeOpts.doc ?? (typeof document !== 'undefined' ? document : undefined);
+  const win = safeOpts.win ?? (typeof window !== 'undefined' ? window : undefined);
   const sender: ChordArcSender | null =
-    opts.renderSender ?? (opts.renderPort ? createChordArcSender(opts.renderPort) : null);
+    safeOpts.renderSender ??
+    (safeOpts.renderPort ? createChordArcSender(safeOpts.renderPort) : null);
 
   let stopped = false;
   let visible = true;
-  let activeSpec: RingSpec | null = app.spec ?? null;
+  let activeSpec: RingSpec | null = app?.spec ?? null;
   let activeKey: RingKey | null = activeSpec ? safeRingKey(activeSpec) : null;
   let reducedMotion = readReducedMotion(win);
   let chordDriveControlled = false;
   let lastOriginS = Number.NaN;
   let lastOriginU = Number.NaN;
 
+  const isDocHidden = (): boolean => {
+    try {
+      return Boolean(doc?.hidden);
+    } catch {
+      return false;
+    }
+  };
+
   const sendPayload = (payload: ChordArcRenderPayload | null): void => {
     if (stopped || !sender || !activeKey) return;
-    if (!payload) {
-      sender.clear(activeKey);
-      return;
+    try {
+      if (!payload) {
+        sender.clear(activeKey);
+        return;
+      }
+      sender.send(activeKey, payload, { active: visible, reducedMotion });
+    } catch {
+      // Isolate sender failures.
     }
-    sender.send(activeKey, payload, { active: visible, reducedMotion });
   };
 
   const refreshScenic = (): void => {
@@ -206,10 +318,14 @@ export function attachChordArc(app: App, opts: AttachChordArcOptions = {}): Chor
     if (stopped || !activeSpec) return;
     const pose = readPoseFromApp(app);
     const launchGroundPos = pose ? pose.pos : null;
+    const safePlanOpts =
+      planOpts && typeof planOpts === 'object' && !Array.isArray(planOpts) ? planOpts : {};
     sendPayload(
       planToChordArcPayload(activeSpec, plan, {
-        ...(planOpts?.phase ? { phase: planOpts.phase } : {}),
-        ...(planOpts?.progressNorm !== undefined ? { progressNorm: planOpts.progressNorm } : {}),
+        ...(safePlanOpts.phase ? { phase: safePlanOpts.phase } : {}),
+        ...(safePlanOpts.progressNorm !== undefined
+          ? { progressNorm: safePlanOpts.progressNorm }
+          : {}),
         launchGroundPos,
       }),
     );
@@ -218,14 +334,18 @@ export function attachChordArc(app: App, opts: AttachChordArcOptions = {}): Chor
   // Sync live with `?flags=chord-drive` target locks / flight phases when both flags are enabled.
   const onChordDriveEvent = (ev: Event): void => {
     if (stopped || !activeSpec) return;
-    const detail = (ev as CustomEvent<Partial<ChordDriveHudDetail>>).detail;
-    if (!detail || typeof detail !== 'object') return;
+    const detail = (ev as CustomEvent<Partial<ChordDriveHudDetail>>)?.detail;
+    if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
+    const rec = detail as Record<string, unknown>;
+    const active = ownProp<unknown>(rec, 'active');
+    const detailVisible = ownProp<unknown>(rec, 'visible');
+    const detailPhase = ownProp<unknown>(rec, 'phase');
     if (
-      !detail.active ||
-      detail.visible === false ||
-      detail.phase === 'locked' ||
-      detail.phase === 'standby' ||
-      detail.phase === 'abort'
+      !active ||
+      detailVisible === false ||
+      detailPhase === 'locked' ||
+      detailPhase === 'standby' ||
+      detailPhase === 'abort'
     ) {
       if (chordDriveControlled) {
         chordDriveControlled = false;
@@ -238,10 +358,14 @@ export function attachChordArc(app: App, opts: AttachChordArcOptions = {}): Chor
     const pose = readPoseFromApp(app);
     if (!pose) return;
     const origin = pose.pos;
-    const distM = Number.isFinite(detail.distanceM) ? (detail.distanceM ?? 0) : 0;
-    const bearingRad = Number.isFinite(detail.bearingDeg)
-      ? ((detail.bearingDeg ?? 0) * Math.PI) / 180
-      : pose.yaw;
+    const rawDistM = ownProp<unknown>(rec, 'distanceM');
+    const rawBearingDeg = ownProp<unknown>(rec, 'bearingDeg');
+    const rawEtaS = ownProp<unknown>(rec, 'etaS');
+    const distM = typeof rawDistM === 'number' && Number.isFinite(rawDistM) ? rawDistM : 0;
+    const bearingRad =
+      typeof rawBearingDeg === 'number' && Number.isFinite(rawBearingDeg)
+        ? (rawBearingDeg * Math.PI) / 180
+        : pose.yaw;
     if (distM < 1000) return;
 
     const maxAbsU = Math.max(0, activeSpec.widthM * 0.5 - RIM_MARGIN_M - 100);
@@ -262,16 +386,19 @@ export function attachChordArc(app: App, opts: AttachChordArcOptions = {}): Chor
 
     chordDriveControlled = true;
     const phase: ChordArcPhase =
-      detail.phase === 'climb'
+      detailPhase === 'climb'
         ? 'pulse-climb'
-        : detail.phase === 'coast'
+        : detailPhase === 'coast'
           ? 'ballistic-coast'
-          : detail.phase === 'reentry'
+          : detailPhase === 'reentry'
             ? 'reentry-flare'
             : 'preview';
     const progressNorm =
-      phase === 'ballistic-coast' && Number.isFinite(detail.etaS) && plan.flightTimeS > 0
-        ? Math.max(0, Math.min(1, 1 - (detail.etaS ?? 0) / plan.flightTimeS))
+      phase === 'ballistic-coast' &&
+      typeof rawEtaS === 'number' &&
+      Number.isFinite(rawEtaS) &&
+      plan.flightTimeS > 0
+        ? Math.max(0, Math.min(1, 1 - rawEtaS / plan.flightTimeS))
         : 0;
     syncFromPlan(plan, { phase, progressNorm });
   };
@@ -284,32 +411,74 @@ export function attachChordArc(app: App, opts: AttachChordArcOptions = {}): Chor
     if (shouldIgnoreChordArcKeyEvent(e, doc)) return;
     e.preventDefault();
     visible = !visible;
-    sender?.setActive(visible);
+    try {
+      sender?.setActive(visible);
+    } catch {
+      // Isolate sender failures.
+    }
   };
 
-  const unsubRing = app.onRingChange?.((update: AppRingUpdate) => {
-    if (stopped) return;
-    activeSpec = update.spec;
-    activeKey = safeRingKey(activeSpec);
-    chordDriveControlled = false;
-    lastOriginS = Number.NaN;
-    lastOriginU = Number.NaN;
-    sender?.clear();
-    refreshScenic();
-  });
+  const onVisibilityChange = (): void => {
+    if (!stopped && !isDocHidden()) {
+      refreshScenic();
+    }
+  };
 
-  const mediaQuery = win?.matchMedia?.('(prefers-reduced-motion: reduce)');
+  let unsubRing: (() => void) | undefined;
+  try {
+    unsubRing = app?.onRingChange?.((update: AppRingUpdate) => {
+      if (stopped || !update?.spec) return;
+      activeSpec = update.spec;
+      activeKey = safeRingKey(activeSpec);
+      chordDriveControlled = false;
+      lastOriginS = Number.NaN;
+      lastOriginU = Number.NaN;
+      try {
+        sender?.clear();
+      } catch {
+        // Isolate sender failures.
+      }
+      refreshScenic();
+    });
+  } catch {
+    unsubRing = undefined;
+  }
+
+  let mediaQuery: MediaQueryList | undefined;
+  try {
+    mediaQuery = win?.matchMedia?.('(prefers-reduced-motion: reduce)');
+  } catch {
+    mediaQuery = undefined;
+  }
   const onMotionChange = (ev: MediaQueryListEvent): void => {
-    reducedMotion = Boolean(ev.matches);
-    sender?.setReducedMotion(reducedMotion);
+    if (stopped) return;
+    reducedMotion = Boolean(ev?.matches);
+    try {
+      sender?.setReducedMotion(reducedMotion);
+    } catch {
+      // Isolate sender failures.
+    }
   };
-  mediaQuery?.addEventListener?.('change', onMotionChange);
-  doc?.addEventListener(CHORD_DRIVE_EVENT, onChordDriveEvent);
-  win?.addEventListener('keydown', onKeyDown);
+  try {
+    mediaQuery?.addEventListener?.('change', onMotionChange);
+    doc?.addEventListener?.(CHORD_DRIVE_EVENT, onChordDriveEvent);
+    doc?.addEventListener?.('visibilitychange', onVisibilityChange);
+    win?.addEventListener?.('keydown', onKeyDown);
+  } catch {
+    // Isolate non-standard mocks.
+  }
 
-  const pollMs = Math.max(100, opts.pollMs ?? CHORD_ARC_POLL_MS);
+  const rawPollMs = safeOpts.pollMs;
+  const pollMs =
+    typeof rawPollMs === 'number' && Number.isFinite(rawPollMs)
+      ? Math.max(100, Math.min(60_000, Math.floor(rawPollMs)))
+      : CHORD_ARC_POLL_MS;
   const timer =
-    typeof setInterval === 'function' ? setInterval(() => refreshScenic(), pollMs) : null;
+    typeof setInterval === 'function'
+      ? setInterval(() => {
+          if (!stopped && !isDocHidden()) refreshScenic();
+        }, pollMs)
+      : null;
 
   // Initial scenic projection once app boot settles.
   refreshScenic();
@@ -319,11 +488,17 @@ export function attachChordArc(app: App, opts: AttachChordArcOptions = {}): Chor
       return visible;
     },
     setVisible(next: boolean) {
+      if (stopped) return;
       visible = Boolean(next);
-      sender?.setActive(visible);
+      try {
+        sender?.setActive(visible);
+      } catch {
+        // Isolate sender failures.
+      }
     },
     syncFromPlan,
     refresh() {
+      if (stopped) return;
       lastOriginS = Number.NaN;
       lastOriginU = Number.NaN;
       refreshScenic();
@@ -332,12 +507,22 @@ export function attachChordArc(app: App, opts: AttachChordArcOptions = {}): Chor
       if (stopped) return;
       stopped = true;
       if (timer !== null) clearInterval(timer);
-      unsubRing?.();
-      mediaQuery?.removeEventListener?.('change', onMotionChange);
-      doc?.removeEventListener(CHORD_DRIVE_EVENT, onChordDriveEvent);
-      win?.removeEventListener('keydown', onKeyDown);
-      sender?.clear(activeKey ?? undefined);
-      sender?.close();
+      for (const cleanup of [
+        () => unsubRing?.(),
+        () => mediaQuery?.removeEventListener?.('change', onMotionChange),
+        () => doc?.removeEventListener?.(CHORD_DRIVE_EVENT, onChordDriveEvent),
+        () => doc?.removeEventListener?.('visibilitychange', onVisibilityChange),
+        () => win?.removeEventListener?.('keydown', onKeyDown),
+        () => sender?.clear(activeKey ?? undefined),
+        () => sender?.close(),
+      ]) {
+        try {
+          cleanup();
+        } catch {
+          // Isolate teardown failures.
+        }
+      }
+      unsubRing = undefined;
     },
   };
 }
