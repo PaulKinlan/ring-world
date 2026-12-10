@@ -39,16 +39,17 @@ import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { registerShadowCaster } from '../shadows/casters.ts';
 import { ShadowResources } from '../shadows/resources.ts';
 import { shadowAtWgsl } from '../shadows/shadow-at.ts';
-import { windowBandPairCount } from '../sky/oneill.ts';
 import type { TileJobClient } from '../terrain/stream.ts';
 import foliageWgsl from '../vegetation-look/foliage.wgsl?raw';
 import { type Vec2Tuple, WIND_PERIOD_M, wrapWindOriginSU } from '../vegetation-look/wind.ts';
 import windWgsl from '../vegetation-look/wind.wgsl?raw';
 import { CYLINDER_MATH_WGSL, composeWgsl, OCTAHEDRAL_WGSL } from '../wgsl/index.ts';
 import {
+  advanceSmoothedAglM,
   BAND_BIT_FULL,
   BAND_BIT_IMPOSTOR,
   BAND_BIT_SIMPLE,
+  FLY_ALTITUDE_START_M,
   type MutableTreeBandDistances,
   selectTileBands,
   type TreeBandDistances,
@@ -70,7 +71,7 @@ import {
   TREE_LIGHTING_WGSL,
 } from './lighting.ts';
 
-export { TREE_HDR_CAP };
+export { advanceSmoothedAglM, isTreePosInOneillWindow, TREE_HDR_CAP, treeOneillBandPairCount };
 
 import {
   MAX_TREE_VARIANTS,
@@ -87,6 +88,7 @@ import {
 } from './palette.ts';
 import {
   createPlantSelectScratch,
+  isTreePosInOneillWindow,
   MAX_INSTANCES_PER_TILE,
   PACKED_TREE_INSTANCE_BYTES,
   PACKED_TREE_INSTANCE_U32S,
@@ -100,11 +102,21 @@ import {
   type SelectedPlantTile,
   selectPlantTilesInto,
   type TreeResidencyConfig,
+  treeOneillBandPairCount,
 } from './residency.ts';
 import { TreeShadowCaster, type TreeShadowSources } from './shadow-caster.ts';
 import treesWgsl from './trees.wgsl?raw';
 
 export const flag = 'render-trees';
+
+const GPU_STAGE_VERTEX = typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.VERTEX : 1;
+const GPU_STAGE_FRAGMENT = typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.FRAGMENT : 2;
+const GPU_STAGE_COMPUTE = typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.COMPUTE : 4;
+const GPU_BUF_COPY_DST = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.COPY_DST : 0x0008;
+const GPU_BUF_INDEX = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.INDEX : 0x0010;
+const GPU_BUF_UNIFORM = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.UNIFORM : 0x0040;
+const GPU_BUF_STORAGE = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.STORAGE : 0x0080;
+const GPU_BUF_INDIRECT = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.INDIRECT : 0x0100;
 
 const BUCKET_GROUPS = 5; // 0: full opaque, 1: simple opaque, 2: full fade, 3: simple fade, 4: impostor
 const MESH_BUCKET_COUNT = MAX_TREE_VARIANTS * 4;
@@ -230,7 +242,7 @@ const TREE_MESH_WIND_ANCHOR = [
 ].join('\n');
 const TREE_MESH_WIND_HOOKED = [
   '  var sharedWind = vec3<f32>(0.0);',
-  '  if (sway > 0.0) {',
+  '  if (sway > 0.0 && treeParams.windOrigin.z > 0.5) {',
   '    let hw = aux1.xy;',
   '    sharedWind = vec3<f32>(hw * sway, -min(dot(hw, hw) * (sway * sway) * 0.28, 0.35 * sway));',
   '  }',
@@ -261,7 +273,7 @@ const TREE_IMP_VOUT_HOOKED = [
 const TREE_IMP_WIND_ANCHOR =
   '  let camRelPos = centerCamRel + worldRight * (qFit.x * halfExtent + swayOffset) + worldUp * (qFit.y * halfExtent) + worldSharedWind;';
 const TREE_IMP_WIND_HOOKED = [
-  '  if (topMask > 0.0 && distM < 600.0) {',
+  '  if (topMask > 0.0 && distM < 600.0 && treeParams.windOrigin.z > 0.5) {',
   '    let windFade = 1.0 - smoothstep(420.0, 600.0, distM);',
   '    let windPos = vec3<f32>(treeParams.windOrigin.x + ds, treeParams.windOrigin.y + du, baseH);',
   '    let sharedWind = windOffset(windPos, 1.0 - topMask * topMask, phase, frame.wind) * windFade;',
@@ -742,6 +754,8 @@ export class TreePass implements RenderPass {
   #windStrength: number;
   #reducedMotion: boolean;
   #usingF16 = false;
+  #pendingPipelines = 0;
+  #initPromise: Promise<void> | null = null;
   #bakeViewsPerFrame: number;
   #flushImpostors = false;
   #poolCapacity = 0;
@@ -939,6 +953,19 @@ export class TreePass implements RenderPass {
     return this.#usingF16;
   }
 
+  /** Number of asynchronous GPU pipeline compilations currently in flight for this pass. */
+  get pendingSpecializedPipelineCount(): number {
+    return this.#pendingPipelines;
+  }
+
+  /** Resolves once any in-flight asynchronous pipeline compilation settles. */
+  async waitForPendingPipelines(): Promise<void> {
+    const p = this.#initPromise;
+    if (p) {
+      await p.catch(() => undefined);
+    }
+  }
+
   /** True when `prefers-reduced-motion` freezes canopy wind sway and leaf flutter cleanly. */
   get reducedMotion(): boolean {
     return this.#reducedMotion;
@@ -1015,9 +1042,22 @@ export class TreePass implements RenderPass {
   }
 
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
+    const run = this.#initInternal(device, ring);
+    this.#initPromise = run;
+    try {
+      await run;
+    } finally {
+      if (this.#initPromise === run) {
+        this.#initPromise = null;
+      }
+    }
+  }
+
+  async #initInternal(device: GPUDevice, ring: RingSpec): Promise<void> {
     // Support clean re-initialization after device loss on the same instance.
     if (this.#device) this.destroy();
     const gen = ++this.#initGen;
+    this.#pendingPipelines = 1;
     try {
       this.#device = device;
       this.#ring = ring;
@@ -1039,7 +1079,7 @@ export class TreePass implements RenderPass {
       this.#speciesPaletteBuffer = device.createBuffer({
         label: 'trees species palette',
         size: SPECIES_PALETTE_BYTES,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        usage: GPU_BUF_UNIFORM | GPU_BUF_COPY_DST,
       });
       device.queue.writeBuffer(this.#speciesPaletteBuffer, 0, this.#speciesPaletteData);
       this.#paletteDirty = false;
@@ -1050,58 +1090,58 @@ export class TreePass implements RenderPass {
       this.#cullConfigBuffer = device.createBuffer({
         label: 'trees cull config',
         size: CULL_CONFIG_BYTES,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        usage: GPU_BUF_UNIFORM | GPU_BUF_COPY_DST,
       });
       this.#variantTableBuffer = device.createBuffer({
         label: 'trees variant table',
         size: VARIANT_TABLE_BYTES,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        usage: GPU_BUF_UNIFORM | GPU_BUF_COPY_DST,
       });
       this.#cullTilesBuffer = device.createBuffer({
         label: 'trees cull tiles',
         size: MAX_CULL_TILES * CULL_TILE_STRIDE_BYTES,
-        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+        usage: GPU_BUF_STORAGE | GPU_BUF_COPY_DST,
       });
       this.#chunksBuffer = device.createBuffer({
         label: 'trees cull chunks',
         size: MAX_CHUNKS * 4,
-        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+        usage: GPU_BUF_STORAGE | GPU_BUF_COPY_DST,
       });
       this.#countersBuffer = device.createBuffer({
         label: 'trees counters',
         size: (COUNTERS_U32S + CHUNK_MASK_U32S) * 4,
-        usage: GPUBufferUsage.STORAGE,
+        usage: GPU_BUF_STORAGE,
       });
       this.#indirectArgsBuffer = device.createBuffer({
         label: 'trees indirect args',
         size: INDIRECT_ARGS_BYTES,
-        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT,
+        usage: GPU_BUF_STORAGE | GPU_BUF_INDIRECT,
       });
       this.#impostorIndexBuffer = device.createBuffer({
         label: 'trees impostor quad indices',
         size: IMPOSTOR_QUAD_INDICES.byteLength,
-        usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
+        usage: GPU_BUF_INDEX | GPU_BUF_COPY_DST,
       });
       device.queue.writeBuffer(this.#impostorIndexBuffer, 0, IMPOSTOR_QUAD_INDICES);
       this.#visibleInstancesBuffer = device.createBuffer({
         label: 'trees visible instances',
         size: (MAX_VISIBLE_MESH + MAX_VISIBLE_IMPOSTOR) * VISIBLE_TREE_BYTES,
-        usage: GPUBufferUsage.STORAGE,
+        usage: GPU_BUF_STORAGE,
       });
       this.#visibleAuxBuffer = device.createBuffer({
         label: 'trees visible aux',
         size: VISIBLE_AUX_BYTES,
-        usage: GPUBufferUsage.STORAGE,
+        usage: GPU_BUF_STORAGE,
       });
       this.#treeParamsBuffer = device.createBuffer({
         label: 'trees params',
         size: TREE_PARAMS_BYTES,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        usage: GPU_BUF_UNIFORM | GPU_BUF_COPY_DST,
       });
       this.#bucketUniformBuffer = device.createBuffer({
         label: 'trees draw buckets',
         size: BUCKET_COUNT * this.#bucketStrideBytes,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        usage: GPU_BUF_UNIFORM | GPU_BUF_COPY_DST,
       });
       this.#sampler = device.createSampler({
         label: 'trees impostor linear',
@@ -1114,17 +1154,17 @@ export class TreePass implements RenderPass {
       this.#cullBgl = device.createBindGroupLayout({
         label: 'trees cull',
         entries: [
-          { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-          { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-          { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-          { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-          { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-          { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-          { binding: 6, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-          { binding: 7, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-          { binding: 8, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-          { binding: 9, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-          { binding: 10, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+          { binding: 0, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'uniform' } },
+          { binding: 1, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'uniform' } },
+          { binding: 2, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'uniform' } },
+          { binding: 3, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'read-only-storage' } },
+          { binding: 4, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'read-only-storage' } },
+          { binding: 5, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'read-only-storage' } },
+          { binding: 6, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'storage' } },
+          { binding: 7, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'storage' } },
+          { binding: 8, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'storage' } },
+          { binding: 9, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'uniform' } },
+          { binding: 10, visibility: GPU_STAGE_COMPUTE, buffer: { type: 'storage' } },
         ],
       });
       this.#bucketBgl = device.createBindGroupLayout({
@@ -1132,7 +1172,7 @@ export class TreePass implements RenderPass {
         entries: [
           {
             binding: 0,
-            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
             buffer: { type: 'uniform', hasDynamicOffset: true, minBindingSize: DRAW_BUCKET_BYTES },
           },
         ],
@@ -1152,14 +1192,14 @@ export class TreePass implements RenderPass {
         entries: [
           {
             binding: 0,
-            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
             buffer: { type: 'uniform' },
           },
-          { binding: 1, visibility: GPUShaderStage.VERTEX, buffer: { type: 'uniform' } },
-          { binding: 2, visibility: GPUShaderStage.VERTEX, buffer: { type: 'uniform' } },
-          { binding: 3, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
-          { binding: 4, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
-          { binding: 5, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
+          { binding: 1, visibility: GPU_STAGE_VERTEX, buffer: { type: 'uniform' } },
+          { binding: 2, visibility: GPU_STAGE_VERTEX, buffer: { type: 'uniform' } },
+          { binding: 3, visibility: GPU_STAGE_VERTEX, buffer: { type: 'read-only-storage' } },
+          { binding: 4, visibility: GPU_STAGE_VERTEX, buffer: { type: 'read-only-storage' } },
+          { binding: 5, visibility: GPU_STAGE_VERTEX, buffer: { type: 'read-only-storage' } },
         ],
       });
       this.#impostorBgl = device.createBindGroupLayout({
@@ -1167,24 +1207,24 @@ export class TreePass implements RenderPass {
         entries: [
           {
             binding: 0,
-            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
             buffer: { type: 'uniform' },
           },
-          { binding: 1, visibility: GPUShaderStage.VERTEX, buffer: { type: 'uniform' } },
-          { binding: 2, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
-          { binding: 3, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
+          { binding: 1, visibility: GPU_STAGE_VERTEX, buffer: { type: 'uniform' } },
+          { binding: 2, visibility: GPU_STAGE_VERTEX, buffer: { type: 'read-only-storage' } },
+          { binding: 3, visibility: GPU_STAGE_VERTEX, buffer: { type: 'read-only-storage' } },
           {
             binding: 4,
-            visibility: GPUShaderStage.FRAGMENT,
+            visibility: GPU_STAGE_FRAGMENT,
             texture: { sampleType: 'float', viewDimension: '2d-array' },
           },
           {
             binding: 5,
-            visibility: GPUShaderStage.FRAGMENT,
+            visibility: GPU_STAGE_FRAGMENT,
             texture: { sampleType: 'float', viewDimension: '2d-array' },
           },
-          { binding: 6, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
-          { binding: 7, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
+          { binding: 6, visibility: GPU_STAGE_FRAGMENT, sampler: { type: 'filtering' } },
+          { binding: 7, visibility: GPU_STAGE_VERTEX, buffer: { type: 'read-only-storage' } },
         ],
       });
 
@@ -1462,6 +1502,10 @@ export class TreePass implements RenderPass {
     } catch (err) {
       if (gen === this.#initGen) this.destroy();
       throw err;
+    } finally {
+      if (gen === this.#initGen) {
+        this.#pendingPipelines = 0;
+      }
     }
   }
 
@@ -1709,21 +1753,17 @@ export class TreePass implements RenderPass {
     cam.h = ctx.view.h;
 
     const safeCamH = Number.isFinite(cam.h) ? cam.h : 0;
-    const rawAglM =
-      this.#hasNearbyGround && Number.isFinite(this.#lastLocalGroundH)
-        ? Math.max(0, safeCamH - this.#lastLocalGroundH)
-        : ctx.view.mode === VIEW_MODE.fly
-          ? Math.max(
-              0,
-              safeCamH - (Number.isFinite(this.#lastLocalGroundH) ? this.#lastLocalGroundH : 0),
-            )
-          : 0;
-    if (!this.#hasSmoothedAgl || Math.abs(rawAglM - this.#smoothedAglM) > 150) {
-      this.#smoothedAglM = rawAglM;
-      this.#hasSmoothedAgl = true;
-    } else {
-      this.#smoothedAglM += (rawAglM - this.#smoothedAglM) * 0.15;
-    }
+    const localGroundH = Number.isFinite(this.#lastLocalGroundH) ? this.#lastLocalGroundH : 0;
+    const keepAerialFallback =
+      ctx.view.mode !== VIEW_MODE.walk ||
+      (this.#hasSmoothedAgl && this.#smoothedAglM > FLY_ALTITUDE_START_M);
+    const rawAglM = this.#hasNearbyGround
+      ? Math.max(0, safeCamH - localGroundH)
+      : keepAerialFallback
+        ? Math.max(0, safeCamH - localGroundH)
+        : 0;
+    this.#smoothedAglM = advanceSmoothedAglM(this.#smoothedAglM, this.#hasSmoothedAgl, rawAglM);
+    this.#hasSmoothedAgl = true;
     const bands = treeBandDistancesInto(ctx.quality, this.#smoothedAglM, this.#bandsScratch);
     this.#lastMaxDistM = bands.impostorEndM;
 
@@ -2074,6 +2114,8 @@ export class TreePass implements RenderPass {
   destroy(): void {
     this.#initGen++;
     this.#usingF16 = false;
+    this.#pendingPipelines = 0;
+    this.#initPromise = null;
     this.#unregisterShadowCaster?.();
     this.#unregisterShadowCaster = null;
     this.#shadowCaster?.destroy();
@@ -2188,7 +2230,7 @@ export class TreePass implements RenderPass {
     const next = device.createBuffer({
       label: `trees plant pool (${capacity})`,
       size: capacity * MAX_INSTANCES_PER_TILE * PACKED_TREE_INSTANCE_BYTES,
-      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+      usage: GPU_BUF_STORAGE | GPU_BUF_COPY_DST,
     });
     const prev = this.#packedPoolBuffer;
     if (prev) {
@@ -2203,7 +2245,7 @@ export class TreePass implements RenderPass {
   }
 
   #syncOneillWindowFilter(ring: RingSpec): void {
-    const pairs = windowBandPairCount(ring);
+    const pairs = treeOneillBandPairCount(ring);
     this.#oneillWindowFilter.bandPairs = pairs;
     this.#oneillWindowFilter.circumferenceM =
       pairs > 0 && Number.isFinite(ring.circumferenceM) && ring.circumferenceM > 0
@@ -2293,7 +2335,7 @@ export class TreePass implements RenderPass {
     this.#treeParamsData[3] = this.#hasPrevWind ? this.#prevWindStrength : curWindStrength;
     this.#treeParamsData[4] = windOrigin[0];
     this.#treeParamsData[5] = windOrigin[1];
-    this.#treeParamsData[6] = 0;
+    this.#treeParamsData[6] = this.#reducedMotion ? 0 : 1;
     this.#treeParamsData[7] = 0;
     this.#prevWindTime = curWindTime;
     this.#prevWindStrength = curWindStrength;

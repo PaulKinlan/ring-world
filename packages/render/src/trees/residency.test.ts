@@ -25,12 +25,14 @@ import {
   createPlantSelectScratch,
   isPlantSpanStrictlyInOneillLand,
   isPlantSpanStrictlyInOneillWindow,
+  isTreePosInOneillWindow,
   PACKED_TREE_INSTANCE_BYTES,
   PACKED_TREE_INSTANCE_U32S,
   PlantResidency,
   PlantTilePool,
   packPlantTile,
   selectPlantTilesInto,
+  treeOneillBandPairCount,
   unpackPlantInstance,
 } from './residency.ts';
 
@@ -553,5 +555,43 @@ describe('PlantResidency streaming order and upload budget', () => {
     expect(packPlantTile(windowTile, out, slotOf, { circumferenceM: C, bandPairs: 3 }).count).toBe(
       0,
     );
+
+    // Defaulted oneill-banded-v1 (ends: 'caps', omitted bands) resolves to 3 pairs (3L+3W),
+    // excludes glass-bay tiles in selectPlantTilesInto, and wraps multi-tile RingPos cleanly.
+    const defaultedBandedRing: RingSpec = {
+      ...debugRing(),
+      radiusM: 3_200,
+      widthM: 32_000,
+      circumferenceM: 20_480,
+      ends: 'caps',
+      generator: 'oneill-banded-v1',
+    };
+    expect(treeOneillBandPairCount(debugRing())).toBe(0);
+    expect(treeOneillBandPairCount(optionARing)).toBe(0);
+    expect(treeOneillBandPairCount(bandedRing)).toBe(3);
+    expect(treeOneillBandPairCount({ ...bandedRing, bands: 3 })).toBe(3);
+    expect(treeOneillBandPairCount(defaultedBandedRing)).toBe(3);
+
+    // Multi-tile wrap-safe predicate: s = 1024 m (Land -> false), s = 4096 m (Window -> true),
+    // wrapped across +1 full circumference (ts0 = 20480/64 + 64 = 384 -> Window -> true).
+    expect(isTreePosInOneillWindow(defaultedBandedRing, { ts0: 16, s: 0 })).toBe(false);
+    expect(isTreePosInOneillWindow(defaultedBandedRing, { ts0: 64, s: 0 })).toBe(true);
+    expect(isTreePosInOneillWindow(defaultedBandedRing, { ts0: 384, s: 0 })).toBe(true);
+    expect(isTreePosInOneillWindow(optionARing, { ts0: 64, s: 0 })).toBe(false);
+
+    const defaultedCount = selectPlantTilesInto(
+      {
+        ring: defaultedBandedRing,
+        cam: { ts0: 53, s: 21.3333, u: 0, h: 12 },
+        maxDistM: 1_500,
+        yaw: 0,
+        pitch: 0,
+        fovRad: 1.2,
+        aspect: 1.6,
+        frustumCull: false,
+      },
+      scratch,
+    );
+    expect(defaultedCount).toBe(bandedCount);
   });
 });
