@@ -1,0 +1,233 @@
+// Pure M5 Modular Shelter Enclosure, Hearth Warmth & O'Neill Option B Glass Placement Guard
+// (`?flags=building`, Wave M5 — pairs with `?flags=survival` and `@arcward/audio` `shelter-hearth`).
+import { absS, deltaPosS, floorMod, type RingPos, type RingSpec } from '@arcward/core';
+import type { BuildingPartRecord, EnclosedShelterStatus } from './types.ts';
+
+/** CustomEvent carrying live modular shelter enclosure (`0..1`), dominant material & hearth warmth. */
+export const BUILDING_ENCLOSURE_EVENT = 'arcward:building-enclosure';
+
+export const BUILDING_ENCLOSURE_RADIUS_M = 14;
+const OPTION_B_GLASS_MARGIN_FRAC = 0.015;
+
+export type BuildingEnclosureMaterial = 'stone' | 'timber' | 'composite';
+
+export interface BuildingPlacementValidation {
+  readonly valid: boolean;
+  readonly onOptionBWindow: boolean;
+  readonly reason: string;
+}
+
+export interface BuildingEnclosureDetail {
+  readonly active: boolean;
+  readonly ringKey: string;
+  readonly sheltered: boolean;
+  readonly enclosure: number;
+  readonly hearthWarmth: number;
+  readonly hasBeacon: boolean;
+  readonly material: BuildingEnclosureMaterial;
+  readonly wallCount: number;
+  readonly roofCount: number;
+  readonly nearbyParts: number;
+  readonly distanceToShelterM: number;
+  readonly onOptionBWindow: boolean;
+}
+
+/** Normalizes O'Neill Option B alternating strip count (even `bands: 6` & odd `bands: 3` -> `6` strips = 3L+3W). */
+export function resolveBuildingOptionBStripCount(spec: RingSpec | null | undefined): number {
+  if (spec?.ends !== 'caps') return 0;
+  const raw =
+    typeof spec.bands === 'number' && Number.isFinite(spec.bands) ? Math.floor(spec.bands) : 1;
+  if (raw < 2) return 0;
+  return raw % 2 === 0 ? raw : raw * 2;
+}
+
+/**
+ * True when `pos` falls inside (or within a 1.5% edge margin of) an O'Neill Option B
+ * transparent glass window strip. Always `false` for open Ringworlds and solid Option A cylinders.
+ */
+export function isBuildingPosOnOptionBWindow(
+  spec: RingSpec | null | undefined,
+  pos: RingPos | null | undefined,
+): boolean {
+  const stripCount = resolveBuildingOptionBStripCount(spec);
+  if (stripCount < 2 || !pos) return false;
+  const circ =
+    typeof spec?.circumferenceM === 'number' &&
+    Number.isFinite(spec.circumferenceM) &&
+    spec.circumferenceM > 0
+      ? spec.circumferenceM
+      : 0;
+  if (circ <= 0) return false;
+  const sAbs = absS(pos);
+  if (!Number.isFinite(sAbs)) return false;
+  const phase = (floorMod(sAbs, circ) / circ) * stripCount;
+  const idx = Math.floor(phase) % stripCount;
+  if (idx % 2 === 1) return true;
+  // Guard strip seams so foundations don't overhang into recessed -8 m glass strips.
+  const localFrac = phase - Math.floor(phase);
+  return localFrac < OPTION_B_GLASS_MARGIN_FRAC || localFrac > 1 - OPTION_B_GLASS_MARGIN_FRAC;
+}
+
+/** Validates whether a modular shelter part may be placed at `pos` under current ring capacity & habitat rules. */
+export function validateBuildingPlacement(
+  spec: RingSpec | null | undefined,
+  pos: RingPos | null | undefined,
+  currentCount: number,
+  maxParts: number,
+): BuildingPlacementValidation {
+  if (!spec || !Number.isFinite(spec.circumferenceM) || spec.circumferenceM <= 0) {
+    return { valid: false, onOptionBWindow: false, reason: 'No ring loaded' };
+  }
+  if (currentCount >= maxParts) {
+    return { valid: false, onOptionBWindow: false, reason: 'Ring structure limit reached' };
+  }
+  if (pos && isBuildingPosOnOptionBWindow(spec, pos)) {
+    return {
+      valid: false,
+      onOptionBWindow: true,
+      reason: "O'Neill glass window strip — move onto a solid Land Strip to build",
+    };
+  }
+  return { valid: true, onOptionBWindow: false, reason: 'Ready to place' };
+}
+
+function clamp01(v: number): number {
+  if (!Number.isFinite(v) || v <= 0) return 0;
+  return Math.min(v, 1);
+}
+
+/**
+ * Evaluates local modular shelter enclosure (`0..1`), dominant structural material (`stone | timber | composite`),
+ * and hearth warmth (`0..1`) around `playerPos` (or shelter center fallback) for M5 survival & `shelter-hearth` audio.
+ */
+export function evaluateBuildingEnclosure(
+  parts: readonly BuildingPartRecord[],
+  shelter: EnclosedShelterStatus,
+  spec: RingSpec | null | undefined,
+  ringKey: string,
+  playerPos?: RingPos | null,
+  active = true,
+): BuildingEnclosureDetail {
+  const onOptionBWindow = Boolean(playerPos && isBuildingPosOnOptionBWindow(spec, playerPos));
+  if (
+    !active ||
+    !spec ||
+    !Number.isFinite(spec.circumferenceM) ||
+    spec.circumferenceM <= 0 ||
+    parts.length === 0
+  ) {
+    return {
+      active: Boolean(active && spec),
+      ringKey,
+      sheltered: false,
+      enclosure: 0,
+      hearthWarmth: 0,
+      hasBeacon: false,
+      material: 'stone',
+      wallCount: 0,
+      roofCount: 0,
+      nearbyParts: 0,
+      distanceToShelterM: 0,
+      onOptionBWindow,
+    };
+  }
+
+  const C = spec.circumferenceM;
+  const refPos = playerPos ?? shelter.shelterCenter ?? parts[0]?.pos;
+  if (!refPos) {
+    return {
+      active: true,
+      ringKey,
+      sheltered: false,
+      enclosure: 0,
+      hearthWarmth: 0,
+      hasBeacon: false,
+      material: 'stone',
+      wallCount: 0,
+      roofCount: 0,
+      nearbyParts: 0,
+      distanceToShelterM: 0,
+      onOptionBWindow,
+    };
+  }
+
+  let wallCount = 0;
+  let roofCount = 0;
+  let timberCount = 0;
+  let stoneCount = 0;
+  let compositeCount = 0;
+  let hasBeacon = false;
+  let nearbyParts = 0;
+
+  for (let i = 0; i < parts.length; i++) {
+    const p = parts[i];
+    if (!p) continue;
+    const ds = deltaPosS(refPos, p.pos, C);
+    const du = p.pos.u - refPos.u;
+    const d = Math.hypot(ds, du);
+    if (d > BUILDING_ENCLOSURE_RADIUS_M) continue;
+    nearbyParts += 1;
+    if (p.kind === 'stone-wall') {
+      wallCount += 1;
+      stoneCount += 1;
+    } else if (p.kind === 'roof-slate') {
+      roofCount += 1;
+      stoneCount += 1;
+    } else if (p.kind === 'timber-beam') {
+      timberCount += 1;
+    } else if (p.kind === 'shelter-beacon') {
+      hasBeacon = true;
+      compositeCount += 1;
+    } else {
+      compositeCount += 1;
+    }
+  }
+
+  const wallTerm = Math.min(1, wallCount / 4);
+  const roofTerm = Math.min(1, roofCount / 1);
+  const beaconTerm = hasBeacon ? 1 : 0;
+  const rawEnclosure = onOptionBWindow
+    ? 0
+    : clamp01(wallTerm * 0.55 + roofTerm * 0.35 + beaconTerm * 0.1);
+  const sheltered =
+    !onOptionBWindow && wallCount >= 3 && roofCount >= 1 && (hasBeacon || wallCount >= 4);
+  const enclosure = sheltered
+    ? Math.max(0.85, Math.round(rawEnclosure * 1000) / 1000)
+    : Math.round(rawEnclosure * 1000) / 1000;
+
+  let material: BuildingEnclosureMaterial = 'stone';
+  if (timberCount > stoneCount && timberCount >= compositeCount) {
+    material = 'timber';
+  } else if (compositeCount > stoneCount && compositeCount > timberCount) {
+    material = 'composite';
+  }
+
+  const hearthWarmth = onOptionBWindow
+    ? 0
+    : clamp01(
+        Math.round(((hasBeacon ? 0.65 : 0) + (sheltered ? 0.35 : enclosure * 0.25)) * 1000) / 1000,
+      );
+
+  let distanceToShelterM = 0;
+  if (playerPos && shelter.shelterCenter) {
+    const ds = deltaPosS(playerPos, shelter.shelterCenter, C);
+    const du = playerPos.u - shelter.shelterCenter.u;
+    const d = Math.hypot(ds, du);
+    distanceToShelterM = Number.isFinite(d) ? Math.round(d * 10) / 10 : 0;
+  }
+
+  return {
+    active: true,
+    ringKey,
+    sheltered,
+    enclosure,
+    hearthWarmth,
+    hasBeacon,
+    material,
+    wallCount,
+    roofCount,
+    nearbyParts,
+    distanceToShelterM,
+    onOptionBWindow,
+  };
+}

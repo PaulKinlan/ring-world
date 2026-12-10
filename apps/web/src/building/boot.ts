@@ -6,6 +6,13 @@ import { ringKey } from '@arcward/ringspec';
 import type { App, AppRingUpdate } from '../app.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import { type BuildingAudioCreator, createBuildingAudioBridge } from './audio.ts';
+import {
+  BUILDING_ENCLOSURE_EVENT,
+  type BuildingEnclosureDetail,
+  evaluateBuildingEnclosure,
+  isBuildingPosOnOptionBWindow,
+  validateBuildingPlacement,
+} from './enclosure.ts';
 import { type BuildingRenderSender, createBuildingRenderSender } from './render-bridge.ts';
 import { type BuildingStore, createBrowserBuildingStore } from './store.ts';
 import {
@@ -34,6 +41,7 @@ const DEG_TO_RAD = Math.PI / 180;
 export interface BuildingBridgeController {
   readonly panelOpen: boolean;
   getState(): BuildingStateSnapshot;
+  getEnclosure(): BuildingEnclosureDetail;
   placePartAt(kind: BuildingPartKind, rawPos: RingPos, yawDeg?: number): boolean;
   packNow(): BuildingPartInstanceBuffer;
   setPanelOpen(open: boolean): void;
@@ -90,6 +98,28 @@ export function shouldIgnoreBuildingHotkey(e: KeyboardEvent, doc: Document): boo
     }
   }
   return false;
+}
+
+/** Guards capture-phase `Escape` close against IME, modifiers, repeat, foreign modals & Clean View. */
+export function shouldCloseBuildingOnEscape(e: KeyboardEvent, doc: Document): boolean {
+  if (!e || e.defaultPrevented || e.repeat || e.isComposing || e.keyCode === 229) return false;
+  if (e.code !== 'Escape' && e.key !== 'Escape') return false;
+  if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return false;
+  if (hasOpenModalDialog(doc)) return false;
+  if (doc?.documentElement?.classList?.contains?.('aw-clean')) return false;
+  if (typeof doc?.querySelector === 'function') {
+    try {
+      if (
+        doc.querySelector('[aria-modal="true"]:not([hidden])') !== null ||
+        doc.querySelector('.aw-ui.aw-clean') !== null
+      ) {
+        return false;
+      }
+    } catch {
+      return false;
+    }
+  }
+  return true;
 }
 
 function isValidBuildingPartKind(kind: unknown): kind is BuildingPartKind {
@@ -289,6 +319,14 @@ export function attachBuildingBridge(
   let statusMessage = '';
   const buffer = createBuildingInstanceBuffer(BUILDING_MAX_PARTS);
   let lastHud: BuildingHudDetail | null = null;
+  let lastEnclosure: BuildingEnclosureDetail = evaluateBuildingEnclosure(
+    parts,
+    shelter,
+    currentSpec,
+    currentKey,
+    undefined,
+    false,
+  );
 
   function packNow(): BuildingPartInstanceBuffer {
     const count = Math.min(BUILDING_MAX_PARTS, parts.length);
@@ -323,8 +361,13 @@ export function attachBuildingBridge(
     };
   }
 
-  function buildHudDetail(): BuildingHudDetail {
-    const hasCap = parts.length < BUILDING_MAX_PARTS;
+  function buildHudDetail(livePos?: RingPos): BuildingHudDetail {
+    const validation = validateBuildingPlacement(
+      currentSpec,
+      livePos,
+      parts.length,
+      BUILDING_MAX_PARTS,
+    );
     return {
       active: Boolean(currentSpec),
       visible: panelOpen,
@@ -333,12 +376,8 @@ export function attachBuildingBridge(
       snapEnabled,
       count: parts.length,
       maxParts: BUILDING_MAX_PARTS,
-      validPlacement: Boolean(currentSpec) && hasCap,
-      placementReason: !currentSpec
-        ? 'No ring loaded'
-        : hasCap
-          ? 'Ready to place'
-          : 'Ring structure limit reached',
+      validPlacement: validation.valid,
+      placementReason: validation.reason,
       enclosedShelter: {
         sheltered: shelter.sheltered,
         wallCount: shelter.wallCount,
@@ -380,13 +419,21 @@ export function attachBuildingBridge(
     packNow();
 
     const { pos } = readLivePosAndYaw();
+    lastEnclosure = evaluateBuildingEnclosure(
+      parts,
+      shelter,
+      currentSpec,
+      currentKey,
+      pos,
+      !stopped,
+    );
     try {
       audioBridge.sync(parts, shelter, currentSpec, pos);
     } catch {
       // Ignore isolated audio sync errors.
     }
 
-    const hud = buildHudDetail();
+    const hud = buildHudDetail(pos);
     lastHud = hud;
     if (emitRender) {
       const renderSnapshot = currentSpec ? buildState() : null;
@@ -402,6 +449,7 @@ export function attachBuildingBridge(
     }
     if (doc) {
       emitEvent(doc, BUILDING_HUD_EVENT, hud);
+      emitEvent(doc, BUILDING_ENCLOSURE_EVENT, lastEnclosure);
     }
   }
 
@@ -464,6 +512,11 @@ export function attachBuildingBridge(
       return false;
     }
     const snapped = snapBuildingPos(rawPos, currentSpec, snapEnabled);
+    if (isBuildingPosOnOptionBWindow(currentSpec, snapped)) {
+      statusMessage = "Cannot build on O'Neill glass window strip — step onto a solid Land Strip.";
+      recomputeAndPublish(false);
+      return false;
+    }
     const normDeg = normalizeBuildingYawDeg(partYawDeg);
     const seq = allocatePartId();
     const kindId = BUILDING_PART_KIND_ID[kind];
@@ -611,14 +664,21 @@ export function attachBuildingBridge(
   };
 
   const onKeyDown = (ev: KeyboardEvent): void => {
-    if (stopped || !doc || shouldIgnoreBuildingHotkey(ev, doc)) return;
+    if (stopped || !doc) return;
+    if (panelOpen && shouldCloseBuildingOnEscape(ev, doc)) {
+      ev.preventDefault();
+      ev.stopPropagation?.();
+      setPanelOpen(false);
+      return;
+    }
+    if (shouldIgnoreBuildingHotkey(ev, doc)) return;
     ev.preventDefault();
     setPanelOpen(!panelOpen);
   };
 
   doc?.addEventListener(BUILDING_READY_EVENT, onReady as EventListener);
   doc?.addEventListener(BUILDING_ACTION_EVENT, onAction as EventListener);
-  win?.addEventListener('keydown', onKeyDown as EventListener);
+  win?.addEventListener('keydown', onKeyDown as EventListener, true);
 
   const offRing = app.onRingChange?.((next: AppRingUpdate) => {
     if (stopped || !next) return;
@@ -632,6 +692,7 @@ export function attachBuildingBridge(
       return panelOpen;
     },
     getState: buildState,
+    getEnclosure: () => lastEnclosure,
     placePartAt,
     packNow,
     setPanelOpen,
@@ -653,8 +714,16 @@ export function attachBuildingBridge(
       renderSender?.close();
       doc?.removeEventListener(BUILDING_READY_EVENT, onReady as EventListener);
       doc?.removeEventListener(BUILDING_ACTION_EVENT, onAction as EventListener);
-      win?.removeEventListener('keydown', onKeyDown as EventListener);
+      win?.removeEventListener('keydown', onKeyDown as EventListener, true);
       lastHud = null;
+      lastEnclosure = evaluateBuildingEnclosure(
+        parts,
+        shelter,
+        currentSpec,
+        currentKey,
+        undefined,
+        false,
+      );
       if (doc) {
         emitEvent(doc, BUILDING_HUD_EVENT, {
           active: false,
@@ -673,6 +742,7 @@ export function attachBuildingBridge(
             radiusM: 0,
           },
         });
+        emitEvent(doc, BUILDING_ENCLOSURE_EVENT, lastEnclosure);
         emitEvent(doc, BUILDING_RENDER_EVENT, {
           active: false,
           ringKey: currentKey,
