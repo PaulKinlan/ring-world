@@ -83,6 +83,7 @@ describe('Remote MCP Server native resources/* and prompts/* protocol support', 
       'arcward://world/{ringKey}/activity',
       'arcward://world/{ringKey}/expedition-brief',
       'arcward://world/{ringKey}/terrain-profile',
+      'arcward://world/{ringKey}/transit-and-caves',
     ]);
 
     // 1. Read arcward://generators

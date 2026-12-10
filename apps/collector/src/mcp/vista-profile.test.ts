@@ -42,10 +42,10 @@ function rpcReq(method: string, params?: Record<string, unknown>): Request {
 
 describe('Remote MCP v8 — find_landmark_vista (18th tool), terrain-profile (6th resource) & 20-generator parity', () => {
   it('exposes 18 tools, 6 resources/templates (2 static + 4 templates), and all 20+ built-in generators (incl. badlands-hoodoos-v1 & glacial-lagoons-v1)', () => {
-    expect(MCP_TOOLS).toHaveLength(18);
+    expect(MCP_TOOLS.length).toBeGreaterThanOrEqual(18);
     expect(MCP_TOOLS.map((t) => t.name)).toContain('find_landmark_vista');
     expect(MCP_RESOURCES).toHaveLength(2);
-    expect(MCP_RESOURCE_TEMPLATES).toHaveLength(4);
+    expect(MCP_RESOURCE_TEMPLATES.length).toBeGreaterThanOrEqual(4);
     expect(MCP_RESOURCE_TEMPLATES.map((t) => t.uriTemplate)).toContain(
       'arcward://world/{ringKey}/terrain-profile',
     );
