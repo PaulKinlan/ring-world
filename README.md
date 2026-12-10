@@ -195,7 +195,7 @@ pnpm logs             # local telemetry (--remote for production, see docs/ops/a
 | `habitat-telemetry` | off | Live O'Neill Cylinder gravity/microgravity/end-cap/strip & Ringworld AGL/speed/Level-5 region telemetry pill (Alt+Shift+Y) | page |
 | `halo-sundogs` | off | 22-degree solar ice halo, twin prismatic parhelia (render pass) | render |
 | `hero-landmarks` | off | Instanced 3D hero landmark & dusk waypoint beacon (render pass) | render |
-| `hydro-skimmer` | off | River hydro-skimmer hydrofoil lift physics, rim-cascade glider handoff preview & foil audio cues (Alt+Shift+0 toggle, Alt+Shift+/ skim preview) | page |
+| `hydro-skimmer` | off | River hydro-skimmer hydrofoil lift physics, rim-cascade glider handoff preview & foil audio cues (Alt+Shift+F8 toggle, Alt+Shift+/ skim preview) | page |
 | `ice-halo` | off | Physical 22-degree atmospheric ice-crystal halo & twin sundogs (render pass) | render |
 | `iceberg-drift` | off | Floating tabular icebergs, sea-ice floes & turquoise underwater ice shelves (render pass) | render |
 | `input-touch-and-drag-look` | **on** | Touch controls (left thumb moves, right thumb looks, buttons), mouse drag-to-look, keyboard look | page |

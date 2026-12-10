@@ -9,7 +9,7 @@ import {
 } from './boot.ts';
 
 describe('?flags=hydro-skimmer browser bridge -> @arcward/ui panel integration (#173)', () => {
-  it('activates the dormant UI panel, toggles via Alt+Shift+0, previews river-skim + cascade launch via Alt+Shift+/, resets >500m teleports, meets Rule-9 budget, and returns to dormant on stop()', async () => {
+  it('activates the dormant UI panel, toggles via Alt+Shift+F8, previews river-skim + cascade launch via Alt+Shift+/, resets >500m teleports, meets Rule-9 budget, and returns to dormant on stop()', async () => {
     const host = document.createElement('div');
     document.body.append(host);
     const panelHandle = mountHydroSkimmerPanel(host);
@@ -35,7 +35,14 @@ describe('?flags=hydro-skimmer browser bridge -> @arcward/ui panel integration (
       expect(host.querySelector('.aw-hs-regime')?.textContent).toContain('Displacement');
       expect(host.querySelector('.aw-hs-wave')?.getAttribute('d')?.startsWith('M ')).toBe(true);
 
-      // Alt+Shift+0 hides the live panel cleanly.
+      // > 500 m teleport jump resets live velocity cleanly to 0 without spiking regime/speed.
+      tMs += 100;
+      s += 900;
+      const teleportDetail = ctrl.sampleNow(tMs);
+      expect(teleportDetail?.groundSpeedMps).toBe(0);
+      expect(host.querySelector('.aw-hs-regime')?.textContent).toContain('Displacement');
+
+      // Alt+Shift+F8 hides the live panel cleanly.
       window.dispatchEvent(
         new KeyboardEvent('keydown', {
           code: HYDRO_SKIMMER_TOGGLE_CODE,
