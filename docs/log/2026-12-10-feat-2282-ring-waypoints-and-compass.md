@@ -21,4 +21,11 @@ Implemented opt-in `?flags=waypoints` (`apps/web/src/flags/waypoints.ts` + `apps
 - `pnpm --filter @arcward/web exec vitest run --project node src/skeleton/flags-doc.test.ts`: **PASS** (`1/1` file, `4/4` tests in `1.20 s`)
 - `node --experimental-strip-types tools/check/src/cli.ts`: **all `17` repo checks PASS**
 - `pnpm --filter @arcward/web build`: **PASS** (`2214` modules transformed, built in `1.27 s`)
-- Final `pnpm check` after `#4627` `main-red` lands: pending `[gpu-lock]` turn.
+- Final `[gpu-lock]` `pnpm check` after merging `origin/main` (`df7aad0dc`):
+  - `repo checks`: **`17/17` PASS**
+  - `@arcward/web:lint` (`887` files): **PASS** (`0` fixes)
+  - `@arcward/web:typecheck`: **PASS**
+  - `@arcward/web:build` (`2229` modules): **PASS**
+  - `@arcward/web:test:node`: **`247/247` files, `1433/1433` tests PASS**
+  - `@arcward/web:test:browser`: `chromium-isolated` **`90/90` files, `238/238` tests PASS**, `chromium` (`vitest.copy.config.ts`) **`22 passed | 1 skipped (23)` files, `71 passed | 2 skipped (73)` tests PASS** (`38.0 s`)
+  - **`pnpm check passed on 64d4562d9 in 8 s`** (and re-verified via `pnpm check` on final log commit HEAD)
