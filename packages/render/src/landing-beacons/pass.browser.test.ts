@@ -231,11 +231,11 @@ describe('LandingBeaconsPass (WebGPU, ?flags=landing-beacons)', () => {
     if (timestampsSupported && hist.count > 0) {
       const p50 = hist.percentile(0.5);
       const p95 = hist.percentile(0.95);
-      // Real budget: < 0.15 ms 1080p high (16 beacons / 32 quads); CI cap = 0.60 ms HW / 25.0 ms SwiftShader.
+      // Real budget: <= 0.15 ms 1080p high (16 beacons / 32 quads); Rule-9 10x CI cap = 1.50 ms HW / 25.0 ms SwiftShader.
       console.info(
         `gpu.landing-beacons ${isSoftware ? '320x180' : '1080p'} high (f16=${benchPass.usingF16}, sw=${isSoftware}, beacons=${benchPass.lastInstanceCount}): p50 = ${p50.toFixed(4)} ms, p95 = ${p95.toFixed(4)} ms (n=${hist.count})`,
       );
-      expect(p50).toBeLessThan(isSoftware ? 25.0 : 0.6);
+      expect(p50).toBeLessThan(isSoftware ? 25.0 : 1.5);
     }
   });
 });

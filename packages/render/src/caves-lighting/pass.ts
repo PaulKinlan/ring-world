@@ -93,8 +93,17 @@ export function wrapCavesLightingAbsS(
   return Number.isFinite(wrapped) ? (wrapped === 0 ? 0 : wrapped) : 0;
 }
 
-const CL_F32_ALIASES = ['alias clf = f32;', 'alias clv3 = vec3<f32>;'].join('\n');
-const CL_F16_ALIASES = ['enable f16;', 'alias clf = f16;', 'alias clv3 = vec3<f16>;'].join('\n');
+const CL_F32_ALIASES = [
+  'alias clf = f32;',
+  'alias clv3 = vec3<f32>;',
+  'alias clv4 = vec4<f32>;',
+].join('\n');
+const CL_F16_ALIASES = [
+  'enable f16;',
+  'alias clf = f16;',
+  'alias clv3 = vec3<f16>;',
+  'alias clv4 = vec4<f16>;',
+].join('\n');
 
 /** Feature flag gating this pass (`?flags=caves-lighting`, OFF by default). */
 export const flag = CAVES_LIGHTING_FLAG;

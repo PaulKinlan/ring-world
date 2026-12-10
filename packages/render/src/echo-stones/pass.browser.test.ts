@@ -82,16 +82,22 @@ describe('EchoStonesPass (WebGPU, Refs #193)', () => {
     );
 
     const pass = createEchoStones() as EchoStonesPass;
+    let gpuDevice: GPUDevice | null = null;
     const r = new Renderer({
       size: { width: 160, height: 90 },
       view,
       flags: new Set([flag]),
       passes: [{ id: 'echo-stones', module: { default: () => pass, flag } }],
       quality: 'high',
+      onDevice: (gpu) => {
+        gpuDevice = gpu.device;
+      },
     });
     renderers.push(r);
     r.setRing(ring);
     await r.start();
+    if (!gpuDevice) throw new Error('WebGPU device unavailable');
+    expect(pass.usingF16).toBe((gpuDevice as GPUDevice).features.has('shader-f16'));
 
     // 1. Dormant empty list -> zero draws & dark baseline.
     pass.setEchoStones([]);
