@@ -4,6 +4,17 @@ import type { RenderPass, RingKey, RingPos, RingSpec, WorkerScope } from '@arcwa
 import { obs } from '@arcward/obs';
 import type { RenderWorkerHooks } from '@arcward/render';
 import { ringKey } from '@arcward/ringspec';
+import {
+  AVATAR_PACKED_MAX_COUNT,
+  AVATAR_PACKED_STRIDE_FLOATS,
+  canUseAvatarSab,
+  clearAvatarsSab,
+  createAvatarSab,
+  packAvatarsToFloat32,
+  readAvatarsFromSab,
+  unpackAvatarsFromFloat32,
+  writeAvatarsToSab,
+} from './packed.ts';
 
 export const EXPLORER_AVATARS_MAX_BRIDGE_COUNT = 64;
 
@@ -38,6 +49,26 @@ export type ExplorerAvatarsPortPayload =
       readonly reducedMotion?: boolean;
     }
   | {
+      readonly type: 'setAvatarsPacked';
+      readonly ringKey: RingKey;
+      readonly count: number;
+      readonly data: Float32Array;
+      readonly ids?: readonly string[] | null;
+      readonly active?: boolean;
+      readonly hideAgents?: boolean;
+      readonly reducedMotion?: boolean;
+    }
+  | {
+      readonly type: 'attachAvatarsSab';
+      readonly ringKey: RingKey;
+      readonly buffer: SharedArrayBuffer;
+    }
+  | {
+      readonly type: 'sabUpdate';
+      readonly ringKey: RingKey;
+      readonly ids?: readonly string[] | null;
+    }
+  | {
       readonly type: 'setActive';
       readonly active: boolean;
     }
@@ -62,7 +93,16 @@ export interface ExplorerAvatarsPassTaker extends RenderPass {
   setReducedMotion?(reduced: boolean): void;
 }
 
+export interface ExplorerAvatarsSenderOptions {
+  /**
+   * Prefer a lock-free `SharedArrayBuffer` seqlock when `crossOriginIsolated` is true.
+   * Defaults to `true` when `canUseAvatarSab()`, falling back to zero-copy `Float32Array` Transferables.
+   */
+  readonly useSab?: boolean;
+}
+
 export interface ExplorerAvatarsSender {
+  readonly transportMode?: 'sab' | 'transferable';
   send(
     key: RingKey,
     avatars: readonly AvatarBridgeItem[],
@@ -187,6 +227,9 @@ export function attachExplorerAvatarsRenderBridge(
     ? (baseHooks as RenderWorkerHooks)
     : {};
   let activePort: MessagePort | null = null;
+  let activeSab: SharedArrayBuffer | null = null;
+  let activeSabIds: readonly string[] | null = null;
+  const sabScratch = new Float32Array(AVATAR_PACKED_MAX_COUNT * AVATAR_PACKED_STRIDE_FLOATS);
   let currentRingKey: RingKey | null = null;
   let takers: ExplorerAvatarsPassTaker[] = [];
   let latestAvatars: AvatarBridgeItem[] = [];
@@ -194,6 +237,17 @@ export function attachExplorerAvatarsRenderBridge(
   let latestActive = true;
   let latestHideAgents = false;
   let latestReducedMotion = false;
+
+  const syncFromSab = (): boolean => {
+    if (!activeSab || !latestRingKey) return false;
+    const snap = readAvatarsFromSab(activeSab, latestRingKey, activeSabIds, sabScratch);
+    if (!snap) return false;
+    latestAvatars = snap.avatars;
+    latestActive = snap.active;
+    latestHideAgents = snap.hideAgents;
+    latestReducedMotion = snap.reducedMotion;
+    return true;
+  };
 
   const pushToTakers = (): void => {
     const matching =
@@ -277,6 +331,59 @@ export function attachExplorerAvatarsRenderBridge(
       if (typeof rawHide === 'boolean') latestHideAgents = rawHide;
       if (typeof rawReduced === 'boolean') latestReducedMotion = rawReduced;
       pushToTakers();
+      return;
+    }
+
+    if (msgType === 'setAvatarsPacked') {
+      const rawRingKey = own(data, 'ringKey');
+      if (typeof rawRingKey !== 'string' || rawRingKey.length === 0 || rawRingKey.length > 256) {
+        return;
+      }
+      const rawData = own(data, 'data');
+      const rawCount = own(data, 'count');
+      const rawIds = own(data, 'ids');
+      latestRingKey = rawRingKey;
+      if (rawData instanceof Float32Array && typeof rawCount === 'number') {
+        const ids = Array.isArray(rawIds) ? (rawIds as readonly string[]) : null;
+        latestAvatars = unpackAvatarsFromFloat32(rawData, rawCount, ids);
+      } else {
+        latestAvatars = [];
+      }
+      const rawActive = own(data, 'active');
+      const rawHide = own(data, 'hideAgents');
+      const rawReduced = own(data, 'reducedMotion');
+      if (typeof rawActive === 'boolean') latestActive = rawActive;
+      if (typeof rawHide === 'boolean') latestHideAgents = rawHide;
+      if (typeof rawReduced === 'boolean') latestReducedMotion = rawReduced;
+      pushToTakers();
+      return;
+    }
+
+    if (msgType === 'attachAvatarsSab') {
+      const rawRingKey = own(data, 'ringKey');
+      const rawBuf = own(data, 'buffer');
+      if (typeof SharedArrayBuffer === 'function' && rawBuf instanceof SharedArrayBuffer) {
+        activeSab = rawBuf;
+        activeSabIds = null;
+        if (typeof rawRingKey === 'string' && rawRingKey.length > 0 && rawRingKey.length <= 256) {
+          latestRingKey = rawRingKey;
+          if (syncFromSab()) pushToTakers();
+        }
+      }
+      return;
+    }
+
+    if (msgType === 'sabUpdate') {
+      const rawRingKey = own(data, 'ringKey');
+      if (typeof rawRingKey !== 'string' || rawRingKey.length === 0 || rawRingKey.length > 256) {
+        return;
+      }
+      const rawIds = own(data, 'ids');
+      activeSabIds = Array.isArray(rawIds) ? (rawIds as readonly string[]) : null;
+      latestRingKey = rawRingKey;
+      if (syncFromSab()) {
+        pushToTakers();
+      }
     }
   };
 
@@ -346,42 +453,101 @@ export function attachExplorerAvatarsRenderBridge(
 
 export function createExplorerAvatarsSender(
   port: Pick<MessagePort, 'postMessage' | 'close'>,
+  senderOpts: ExplorerAvatarsSenderOptions = {},
 ): ExplorerAvatarsSender {
+  const safeSenderOpts = isPlainObject(senderOpts)
+    ? (senderOpts as ExplorerAvatarsSenderOptions)
+    : {};
   let closed = false;
-  const post = (payload: ExplorerAvatarsPortPayload): void => {
+  const wantSab = safeSenderOpts.useSab !== false && canUseAvatarSab();
+  const sab: SharedArrayBuffer | null = wantSab ? createAvatarSab() : null;
+  let sabAttached = false;
+  let lastActive = true;
+  let lastHideAgents = false;
+  let lastReducedMotion = false;
+
+  const post = (payload: ExplorerAvatarsPortPayload, transfer?: Transferable[]): void => {
     if (closed || !port || typeof port.postMessage !== 'function') return;
     try {
-      port.postMessage(payload);
+      if (transfer && transfer.length > 0) {
+        port.postMessage(payload, transfer);
+      } else {
+        port.postMessage(payload);
+      }
     } catch {
-      // Ignore torn-down ports during teardown.
+      // Fallback without transfer list if a minimal mock port rejects transfer arguments.
+      if (transfer && transfer.length > 0) {
+        try {
+          port.postMessage(payload);
+        } catch {
+          // Ignore torn-down ports during teardown.
+        }
+      }
     }
   };
+
   return {
+    transportMode: sab ? 'sab' : 'transferable',
     send(key, avatars, opts) {
       if (typeof key !== 'string' || key.length === 0) return;
       const safeOpts = isPlainObject(opts) ? opts : undefined;
       const active = safeOpts ? own(safeOpts, 'active') : undefined;
       const hideAgents = safeOpts ? own(safeOpts, 'hideAgents') : undefined;
       const reducedMotion = safeOpts ? own(safeOpts, 'reducedMotion') : undefined;
-      post({
-        type: 'setAvatars',
-        ringKey: key,
-        avatars: Array.isArray(avatars) ? avatars : [],
-        ...(typeof active === 'boolean' ? { active } : {}),
-        ...(typeof hideAgents === 'boolean' ? { hideAgents } : {}),
-        ...(typeof reducedMotion === 'boolean' ? { reducedMotion } : {}),
-      });
+      if (typeof active === 'boolean') lastActive = active;
+      if (typeof hideAgents === 'boolean') lastHideAgents = hideAgents;
+      if (typeof reducedMotion === 'boolean') lastReducedMotion = reducedMotion;
+
+      const list = Array.isArray(avatars) ? avatars : [];
+
+      if (sab) {
+        if (!sabAttached) {
+          sabAttached = true;
+          post({ type: 'attachAvatarsSab', ringKey: key, buffer: sab });
+        }
+        const res = writeAvatarsToSab(sab, key, list, {
+          active: lastActive,
+          hideAgents: lastHideAgents,
+          reducedMotion: lastReducedMotion,
+        });
+        post({
+          type: 'sabUpdate',
+          ringKey: key,
+          ...(res.ids ? { ids: res.ids } : {}),
+        });
+        return;
+      }
+
+      const packed = packAvatarsToFloat32(list);
+      const transfer: Transferable[] = packed.data.buffer ? [packed.data.buffer] : [];
+      post(
+        {
+          type: 'setAvatarsPacked',
+          ringKey: key,
+          count: packed.count,
+          data: packed.data,
+          ...(packed.ids ? { ids: packed.ids } : {}),
+          ...(typeof active === 'boolean' ? { active } : {}),
+          ...(typeof hideAgents === 'boolean' ? { hideAgents } : {}),
+          ...(typeof reducedMotion === 'boolean' ? { reducedMotion } : {}),
+        },
+        transfer,
+      );
     },
     setActive(active) {
-      post({ type: 'setActive', active: Boolean(active) });
+      lastActive = Boolean(active);
+      post({ type: 'setActive', active: lastActive });
     },
     setHideAgents(hide) {
-      post({ type: 'setHideAgents', hideAgents: Boolean(hide) });
+      lastHideAgents = Boolean(hide);
+      post({ type: 'setHideAgents', hideAgents: lastHideAgents });
     },
     setReducedMotion(reduced) {
-      post({ type: 'setReducedMotion', reducedMotion: Boolean(reduced) });
+      lastReducedMotion = Boolean(reduced);
+      post({ type: 'setReducedMotion', reducedMotion: lastReducedMotion });
     },
     clear(key) {
+      if (sab) clearAvatarsSab(sab, typeof key === 'string' ? key : '');
       post(
         typeof key === 'string' && key.length > 0
           ? { type: 'clear', ringKey: key }

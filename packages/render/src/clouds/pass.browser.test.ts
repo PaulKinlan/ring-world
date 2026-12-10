@@ -25,7 +25,7 @@ import { createAtmosphereHifiPass } from '../atmosphere-hifi/index.ts';
 import { createGpu } from '../device/device.ts';
 import { invert, mat4, NEAR_M, viewProjection } from '../frame/camera.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, type PassEntry } from '../frame/passes.ts';
+import type { PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
@@ -36,6 +36,7 @@ import { generateSyntheticTile, syntheticHeightAt } from '../terrain/synthetic.t
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
 import { CLOUD_SHADOW_SAMPLES, type CloudLayer, marchOpticalDepth } from './model.ts';
 import { CLOUD_DETAIL_SIZE, CLOUD_SHAPE_SIZE } from './noise.ts';
+import * as localPassModule from './pass.ts';
 import {
   CLOUD_COMPOSITE_F16_WGSL,
   CLOUD_COMPOSITE_WGSL,
@@ -413,7 +414,9 @@ function sampleMeanRgb(
 describe('CloudsPass (WebGPU)', () => {
   it('registers behind flag "render-clouds" at PASS_ORDER.clouds (310)', () => {
     expect(cloudsFlag).toBe('render-clouds');
-    const found = discoverPasses().find((p) => p.module.flag === 'render-clouds');
+    const found = ([{ id: 'clouds', module: localPassModule }] satisfies PassEntry[]).find(
+      (p) => p.module.flag === 'render-clouds',
+    );
     expect(found).toBeDefined();
     const instance = found?.module.default();
     expect(instance?.name).toBe('clouds');

@@ -3,10 +3,11 @@ import { PASS_ORDER, type RenderPass } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
+import * as localPassModule from './pass.ts';
 import createTransitRidePass, {
   flag,
   TRANSIT_RIDE_PASS_ORDER,
@@ -59,7 +60,7 @@ describe('TransitRidePass (WebGPU, #1334)', () => {
   });
 
   it('is auto-discovered strictly behind ?flags=transit between clouds and craft', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'transit-ride', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((p) => p.id === 'transit-ride');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe(flag);

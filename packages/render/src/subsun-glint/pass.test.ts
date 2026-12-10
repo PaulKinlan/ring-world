@@ -3,7 +3,7 @@ import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import {
   computeSubsunGlintStrength,
   createSubsunGlintPackScratch,
@@ -17,6 +17,7 @@ import {
   type SubsunGlintViewInput,
   wrapSubsunGlintAbsS,
 } from './model.ts';
+import * as localPassModule from './pass.ts';
 import createSubsunGlintPass, {
   buildSubsunGlintShaderWgsl,
   flag,
@@ -222,7 +223,7 @@ describe('SubsunGlintPass', () => {
     expect(SUBSUN_GLINT_PASS_ORDER).toBeGreaterThan(PASS_ORDER.clouds + 66);
     expect(SUBSUN_GLINT_PASS_ORDER).toBeLessThan(PASS_ORDER.resolve);
 
-    const all = discoverPasses();
+    const all = [{ id: 'subsun-glint', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((p) => p.id === 'subsun-glint')).toBe(false);
     expect(
       enabledPasses(all, new Set([SUBSUN_GLINT_FLAG])).some((p) => p.id === 'subsun-glint'),

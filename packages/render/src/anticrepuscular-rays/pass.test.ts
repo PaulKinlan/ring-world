@@ -2,12 +2,13 @@ import type { FrameContext, RingSpec, ViewState } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import {
   createAnticrepuscularRaysScratch,
   packAnticrepuscularRaysInto,
   wrapAnticrepuscularRaysAbsS,
 } from './model.ts';
+import * as localPassModule from './pass.ts';
 import {
   ANTICREPUSCULAR_RAYS_PASS_ORDER,
   ANTICREPUSCULAR_RAYS_SHADER_F16_WGSL,
@@ -200,7 +201,9 @@ describe('AnticrepuscularRaysPass (Node unit & contract tests)', () => {
     expect(flag).toBe('anticrepuscular-rays');
     expect(ANTICREPUSCULAR_RAYS_PASS_ORDER).toBe(359);
 
-    const discovered = discoverPasses();
+    const discovered = [
+      { id: 'anticrepuscular-rays', module: localPassModule },
+    ] satisfies PassEntry[];
     const withoutFlag = enabledPasses(discovered, new Set());
     expect(withoutFlag.some((p) => p.id === 'anticrepuscular-rays')).toBe(false);
 

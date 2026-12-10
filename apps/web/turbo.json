@@ -6,6 +6,8 @@
       "inputs": [
         "src/**",
         "dev/**",
+        "bench/**",
+        "public/**",
         "*.config.ts",
         "tsconfig.json",
         "tsconfig.node.json",
@@ -14,18 +16,72 @@
       ]
     },
     "lint": {
-      "inputs": ["src/**", "dev/**", "index.html", "*.json", "*.ts", "$TURBO_ROOT$/biome.json"]
+      "inputs": [
+        "src/**",
+        "dev/**",
+        "bench/**",
+        "public/**",
+        "index.html",
+        "*.json",
+        "*.ts",
+        "$TURBO_ROOT$/biome.json"
+      ]
     },
     "test": {
       "inputs": [
         "src/**",
         "dev/**",
+        "bench/**",
+        "public/**",
         "index.html",
         "*.config.ts",
         "package.json",
         "$TURBO_ROOT$/apps/collector/src/**",
         "$TURBO_ROOT$/apps/collector/wrangler.jsonc"
       ]
+    },
+    "test:node": {
+      "inputs": [
+        "src/**",
+        "dev/**",
+        "bench/**",
+        "public/**",
+        "index.html",
+        "*.config.ts",
+        "package.json",
+        "$TURBO_ROOT$/apps/collector/src/**",
+        "$TURBO_ROOT$/apps/collector/wrangler.jsonc"
+      ]
+    },
+    "test:browser": {
+      "inputs": [
+        "src/**",
+        "dev/**",
+        "bench/**",
+        "public/**",
+        "index.html",
+        "*.config.ts",
+        "package.json",
+        "$TURBO_ROOT$/apps/collector/src/**",
+        "$TURBO_ROOT$/apps/collector/wrangler.jsonc"
+      ]
+    },
+    "build": {
+      "inputs": [
+        "src/**",
+        "dev/**",
+        "bench/**",
+        "public/**",
+        "index.html",
+        "*.config.ts",
+        "tsconfig.json",
+        "tsconfig.node.json",
+        "package.json",
+        "$TURBO_ROOT$/tsconfig.base.json",
+        "$TURBO_ROOT$/apps/collector/src/**",
+        "$TURBO_ROOT$/apps/collector/wrangler.jsonc"
+      ],
+      "outputs": ["dist/**"]
     }
   }
 }

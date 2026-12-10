@@ -12,6 +12,7 @@ import { checkNoAwUiHidden } from './no-aw-ui-hidden.ts';
 import { checkNoInnerHtml } from './no-innerhtml.ts';
 import { checkTestPerfNow } from './perf-now.ts';
 import { checkPrQualityGuards } from './pr-quality-guards.ts';
+import { withRepoSnapshot } from './snapshot.ts';
 import { readTasks } from './tasks.ts';
 import { checkTestHygiene } from './test-hygiene.ts';
 import { checkUiHygiene } from './ui-hygiene.ts';
@@ -20,26 +21,28 @@ import { checkWgsl } from './wgsl.ts';
 import { readWorkspace } from './workspace.ts';
 
 export function runAll(root: string): string[] {
-  const pkgs = readWorkspace(root);
-  return [
-    ...checkLayers(pkgs),
-    ...checkImports(root, pkgs),
-    ...checkDeterminism(root),
-    ...readTasks(root).errors,
-    ...checkWgsl(root),
-    ...checkLockfile(root),
-    ...checkDecisions(root),
-    ...checkModels(root),
-    ...checkTestPerfNow(root),
-    ...checkExports(root),
-    ...checkWasmBudget(root),
-    ...checkNoInnerHtml(root),
-    ...checkNoAwUiHidden(root),
-    ...checkUiHygiene(root),
-    ...checkContentManifest(root),
-    ...checkTestHygiene(root),
-    ...checkPrQualityGuards(root),
-  ];
+  return withRepoSnapshot(root, () => {
+    const pkgs = readWorkspace(root);
+    return [
+      ...checkLayers(pkgs),
+      ...checkImports(root, pkgs),
+      ...checkDeterminism(root),
+      ...readTasks(root).errors,
+      ...checkWgsl(root),
+      ...checkLockfile(root),
+      ...checkDecisions(root),
+      ...checkModels(root),
+      ...checkTestPerfNow(root),
+      ...checkExports(root),
+      ...checkWasmBudget(root),
+      ...checkNoInnerHtml(root),
+      ...checkNoAwUiHidden(root),
+      ...checkUiHygiene(root),
+      ...checkContentManifest(root),
+      ...checkTestHygiene(root),
+      ...checkPrQualityGuards(root),
+    ];
+  });
 }
 
 if (import.meta.main) {

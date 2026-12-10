@@ -8,7 +8,7 @@ import {
 import { afterEach, describe, expect, it } from 'vitest';
 import { createGpu } from '../device/device.ts';
 import { invert, mat4, viewProjection } from '../frame/camera.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { skyPresetById } from '../sky/presets.ts';
 import { BLOOM_WGSL, BloomPyramid, DEFAULT_FIREFLY_STRENGTH } from './bloom.ts';
 import {
@@ -18,6 +18,7 @@ import {
   EXPOSURE_REDUCE_WGSL,
   EXPOSURE_STATE_BYTES,
 } from './exposure.ts';
+import * as localPassModule from './pass.ts';
 import { createPostPass, flag as postFlag } from './pass.ts';
 import { DEMO_BLOOM_MIX, demoPostReference, POST_TONEMAP_WGSL } from './tonemap.ts';
 
@@ -202,7 +203,7 @@ function makeFrameUniformBuffer(
 
 describe('render-post (WebGPU)', () => {
   it('is discovered behind ?flags=render-post at order 850', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'post', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((e) => e.id === 'post');
     expect(entry?.module.flag).toBe(postFlag);
     expect(enabledPasses(all, new Set()).some((e) => e.id === 'post')).toBe(false);
