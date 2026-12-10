@@ -12,7 +12,9 @@ import {
   deployShelterBeacon,
   evaluateSurvivalMilestones,
   formatSurvivalHabitatLabel,
+  hasCuratedSurvivalBiomeProfile,
   isSurvivalOnOptionBWindow,
+  listSurvivalBiomeGeneratorIds,
   loadSurvivalProgressState,
   parseSurvivalBuildingEnclosure,
   parseSurvivalCraftEnvelope,
@@ -63,10 +65,12 @@ function makeSpec(overrides: Partial<RingSpec> = {}): RingSpec {
 }
 
 describe('apps/web/src/survival/progression (M5 Playable Survival Loop)', () => {
-  it('resolves climate & harvest profiles for all 24+ live world generators and future-proof fallbacks', () => {
+  it('resolves curated climate & harvest profiles for all 26/26 live world generators (prototype-safe) and 27+ fallbacks', () => {
     const live = listWorldGenerators();
-    expect(live.length).toBeGreaterThanOrEqual(24);
+    expect(live.length).toBeGreaterThanOrEqual(26);
+    expect(listSurvivalBiomeGeneratorIds().length).toBeGreaterThanOrEqual(26);
     for (const g of live) {
+      expect(hasCuratedSurvivalBiomeProfile(g.id)).toBe(true);
       const profile = resolveSurvivalBiomeProfile(makeSpec({ generator: g.id }));
       expect(profile.label.length).toBeGreaterThan(2);
       expect(profile.floraPool.length).toBeGreaterThan(0);
@@ -80,15 +84,29 @@ describe('apps/web/src/survival/progression (M5 Playable Survival Loop)', () => 
     const cenotes = resolveSurvivalBiomeProfile(makeSpec({ generator: 'limestone-cenotes-v1' }));
     const mangroves = resolveSurvivalBiomeProfile(makeSpec({ generator: 'mangrove-deltas-v1' }));
     const obsidian = resolveSurvivalBiomeProfile(makeSpec({ generator: 'obsidian-steppes-v1' }));
+    const fjords = resolveSurvivalBiomeProfile(makeSpec({ generator: 'bioluminescent-fjords-v1' }));
+    const redwoods = resolveSurvivalBiomeProfile(makeSpec({ generator: 'redwood-calderas-v1' }));
     expect(glacial.biomeHeatC).toBeLessThan(0);
     expect(badlands.biomeHeatC).toBeGreaterThan(5);
     expect(seaStacks.label).toBe('Sea-Stack Headland Coast');
     expect(cenotes.label).toBe('Turquoise Cenote Karst');
     expect(mangroves.label).toBe('Tidal Mangrove Deltas');
     expect(obsidian.label).toBe('Obsidian Basalt Steppes');
+    expect(fjords.label).toBe('Bioluminescent Glacial Fjords');
+    expect(fjords.biomeHeatC).toBeLessThan(0);
+    expect(redwoods.label).toBe('Redwood Mist Calderas');
+    expect(redwoods.biomeHeatC).toBeGreaterThan(0);
 
-    const future = resolveSurvivalBiomeProfile(makeSpec({ generator: 'bioluminescent-fjords-v1' }));
-    expect(future.label).toBe('Bioluminescent Fjords');
+    // Prototype-key safety + deterministic 27+ fallback
+    expect(hasCuratedSurvivalBiomeProfile('constructor')).toBe(false);
+    expect(hasCuratedSurvivalBiomeProfile('toString')).toBe(false);
+    expect(hasCuratedSurvivalBiomeProfile('__proto__')).toBe(false);
+    expect(resolveSurvivalBiomeProfile(makeSpec({ generator: 'constructor' })).label).toBe(
+      'Constructor',
+    );
+    const future = resolveSurvivalBiomeProfile(makeSpec({ generator: 'aurora-glaciers-v1' }));
+    expect(hasCuratedSurvivalBiomeProfile('aurora-glaciers-v1')).toBe(false);
+    expect(future.label).toBe('Aurora Glaciers');
   });
 
   it('normalizes O’Neill Option B even (6), odd (3), and defaulted oneill-banded-v1 strips and blocks harvesting/beacons on glass', () => {
@@ -228,7 +246,10 @@ describe('apps/web/src/survival/progression (M5 Playable Survival Loop)', () => 
     expect(SURVIVAL_FIELD_HUD_CSS).toContain('html.aw-clean dialog.aw-sf-dialog');
     expect(SURVIVAL_FIELD_HUD_CSS).toContain('body.aw-clean dialog.aw-sf-dialog');
     expect(SURVIVAL_FIELD_HUD_CSS).toContain('.aw-clean dialog.aw-sf-dialog');
+    expect(SURVIVAL_FIELD_HUD_CSS).toContain('.aw-ui.aw-clean dialog.aw-sf-dialog');
     expect(SURVIVAL_FIELD_HUD_CSS).toContain('body:has(.aw-ui.aw-clean) dialog.aw-sf-dialog');
+    expect(SURVIVAL_FIELD_HUD_CSS).toContain('box-sizing: border-box');
+    expect(SURVIVAL_FIELD_HUD_CSS).toContain('@media (max-width: 600px)');
     expect(SURVIVAL_FIELD_HUD_CSS).toContain('overscroll-behavior: contain;');
     expect(SURVIVAL_FIELD_HUD_CSS).toContain('background: ButtonFace;');
     expect(SURVIVAL_FIELD_HUD_CSS).toContain('outline: 2px solid Highlight;');

@@ -391,9 +391,39 @@ const BIOME_PROFILES: Readonly<Record<string, SurvivalBiomeProfile>> = {
     salvagePool: ['conduit-cell', 'builder-alloy', 'resonator-shard'],
     climateHint: 'Windswept volcanic tablelands & cold tectonic rift lakes',
   },
+  'bioluminescent-fjords-v1': {
+    id: 'bioluminescent-fjords-v1',
+    label: 'Bioluminescent Glacial Fjords',
+    biomeHeatC: -4,
+    floraPool: ['moss-kelp', 'resin-wood', 'reed-fibre'],
+    terrainPool: ['basalt', 'stone', 'clay'],
+    salvagePool: ['resonator-shard', 'conduit-cell', 'builder-alloy'],
+    climateHint: 'Phosphorescent tidal fjords — watch cold spray along cliff ledges',
+  },
+  'redwood-calderas-v1': {
+    id: 'redwood-calderas-v1',
+    label: 'Redwood Mist Calderas',
+    biomeHeatC: 4,
+    floraPool: ['resin-wood', 'native-fruit', 'moss-kelp', 'reed-fibre'],
+    terrainPool: ['soil', 'stone', 'basalt'],
+    salvagePool: ['builder-alloy', 'resonator-shard', 'conduit-cell'],
+    climateHint: 'Towering coastal redwoods & warm caldera springs — rich timber & forage',
+  },
 };
 
-/** Resolves human-readable fallback title for future 22+ world generators cleanly. */
+/** Returns all curated generator IDs mapped in survival biome profiles (`26/26` live parity). */
+export function listSurvivalBiomeGeneratorIds(): readonly string[] {
+  return Object.keys(BIOME_PROFILES);
+}
+
+/** Prototype-key-safe check for whether a world generator ID has a curated survival biome profile. */
+export function hasCuratedSurvivalBiomeProfile(id: string | null | undefined): boolean {
+  if (typeof id !== 'string') return false;
+  const clean = id.trim().toLowerCase();
+  return clean.length > 0 && Object.hasOwn(BIOME_PROFILES, clean);
+}
+
+/** Resolves human-readable fallback title for future 27+ world generators cleanly. */
 function titleCaseGeneratorId(id: string): string {
   const clean = id
     .replace(/-v\d+$/i, '')
@@ -409,8 +439,9 @@ export function resolveSurvivalBiomeProfile(
 ): SurvivalBiomeProfile {
   const raw = typeof spec?.generator === 'string' ? spec.generator.trim().toLowerCase() : '';
   const id = raw || 'ring-v1';
-  const known = BIOME_PROFILES[id];
-  if (known) return known;
+  if (Object.hasOwn(BIOME_PROFILES, id)) {
+    return BIOME_PROFILES[id] as SurvivalBiomeProfile;
+  }
   return {
     ...DEFAULT_BIOME,
     id,
