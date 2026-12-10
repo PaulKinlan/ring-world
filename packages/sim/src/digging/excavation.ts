@@ -1,7 +1,7 @@
 // M3/M5 Digging & Excavation Sim v2: O'Neill Option B Glass-Hull & Bedrock Guard,
 // Deterministic Stratum/Salvage Yield Tables, and Zero-Alloc Overhang & Cave-Breach
 // Stability Solver (#4793, Refs #1329, #331, #2219). Pure deterministic arithmetic.
-import { floorMod, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
+import { deltaPosS, floorMod, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 
 /** Ring hull bedrock ceiling below datum where excavation is physically blocked, metres. */
 export const DIG_BEDROCK_FLOOR_H_M = -32;
@@ -120,9 +120,75 @@ export interface DigStabilitySample {
 }
 
 const OPTION_B_WINDOW_MARGIN = 0.04;
+const DIRECT_DELTA_MAX_TS0 = 1e11;
+const DIRECT_DELTA_MAX_S = 1e12;
 
 function clamp(v: number, lo: number, hi: number): number {
   return Math.max(lo, Math.min(hi, v));
+}
+
+function isFiniteDigPos(pos: Readonly<RingPos> | null | undefined): pos is RingPos {
+  if (!pos || typeof pos !== 'object' || Array.isArray(pos)) return false;
+  return (
+    Object.hasOwn(pos, 'ts0') &&
+    Object.hasOwn(pos, 's') &&
+    Object.hasOwn(pos, 'u') &&
+    Object.hasOwn(pos, 'h') &&
+    Number.isFinite(pos.ts0) &&
+    Number.isFinite(pos.s) &&
+    Number.isFinite(pos.u) &&
+    Number.isFinite(pos.h)
+  );
+}
+
+/**
+ * Overflow-safe wrapped circumferential position in `[0, circumferenceM)`.
+ * Wraps `pos.ts0` and `pos.s / TILE_BASE_M` modulo `tiles = circumferenceM / TILE_BASE_M`
+ * independently so extreme tile indices (e.g. `1e308`) never overflow `ts0 * TILE_BASE_M` to `NaN`.
+ */
+export function wrapDigAbsS(pos: Readonly<RingPos>, circumferenceM: number): number {
+  if (!Number.isFinite(circumferenceM) || circumferenceM <= 0) return 0;
+  const tiles = circumferenceM / TILE_BASE_M;
+  if (!(tiles > 0) || !Number.isFinite(tiles)) return 0;
+  const modTs0 = floorMod(pos.ts0, tiles);
+  const modS = floorMod(pos.s / TILE_BASE_M, tiles);
+  const wrappedTiles = floorMod(modTs0 + modS, tiles);
+  const abs = wrappedTiles * TILE_BASE_M;
+  if (!Number.isFinite(abs) || abs < 0 || abs >= circumferenceM) return 0;
+  return abs === 0 ? 0 : abs;
+}
+
+/**
+ * Overflow-safe shortest signed circumferential delta from `a` to `b` in `(-C/2, C/2]`.
+ * Uses `@arcward/core`'s `deltaPosS` directly on normal-range coordinates for exact parity,
+ * falling back to `wrapDigAbsS` on extreme `ts0`/`s` magnitudes or non-quantized circumferences.
+ */
+export function wrapDigDeltaS(
+  a: Readonly<RingPos>,
+  b: Readonly<RingPos>,
+  circumferenceM: number,
+): number {
+  if (!Number.isFinite(circumferenceM) || circumferenceM <= 0) return Number.NaN;
+  if (
+    Math.abs(a.ts0) <= DIRECT_DELTA_MAX_TS0 &&
+    Math.abs(b.ts0) <= DIRECT_DELTA_MAX_TS0 &&
+    Math.abs(a.s) <= DIRECT_DELTA_MAX_S &&
+    Math.abs(b.s) <= DIRECT_DELTA_MAX_S
+  ) {
+    try {
+      const ds = deltaPosS(a, b, circumferenceM);
+      if (Number.isFinite(ds)) return ds;
+    } catch {
+      // Fall through to overflow-safe modular wrap if circumferenceM is non-quantized.
+    }
+  }
+  const sa = wrapDigAbsS(a, circumferenceM);
+  const sb = wrapDigAbsS(b, circumferenceM);
+  const halfC = circumferenceM * 0.5;
+  let d = floorMod(sb - sa + halfC, circumferenceM) - halfC;
+  if (d <= -halfC) d += circumferenceM;
+  if (d > halfC) d -= circumferenceM;
+  return d === 0 ? 0 : d;
 }
 
 function safeGravityG(ring: Pick<RingSpec, 'gravityG'> | null | undefined): number {
@@ -132,17 +198,25 @@ function safeGravityG(ring: Pick<RingSpec, 'gravityG'> | null | undefined): numb
 }
 
 /**
- * Normalizes O'Neill Option B land/window pair count (`3` for both even `bands: 6` and odd
- * `bands: 3`), returning `0` on open Ringworlds and unbanded Option A cylinders.
+ * Normalizes O'Neill Option B land/window pair count (`3` for even `bands: 6`, odd `bands: 3`,
+ * and defaulted/non-finite `bands` on `ends === 'caps'` + `oneill-banded-v1`), returning `0`
+ * on open Ringworlds and explicit Option A cylinders (`bands < 2`).
  */
 export function resolveDigOptionBBandPairs(
-  ring: Pick<RingSpec, 'ends' | 'bands'> | null | undefined,
+  ring:
+    | (Pick<RingSpec, 'ends' | 'bands'> & Partial<Pick<RingSpec, 'generator'>>)
+    | null
+    | undefined,
 ): number {
-  if (ring?.ends !== 'caps') return 0;
+  if (!ring || typeof ring !== 'object' || ring.ends !== 'caps') return 0;
   const raw = ring.bands;
-  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 2) return 0;
-  const n = Math.floor(raw);
-  return n % 2 === 0 ? Math.min(12, Math.floor(n / 2)) : Math.min(12, n);
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    if (raw < 2) return 0;
+    const n = Math.floor(raw);
+    return n % 2 === 0 ? Math.min(12, Math.floor(n / 2)) : Math.min(12, n);
+  }
+  const gen = typeof ring.generator === 'string' ? ring.generator.trim().toLowerCase() : '';
+  return gen === 'oneill-banded-v1' ? 3 : 0;
 }
 
 /**
@@ -151,20 +225,24 @@ export function resolveDigOptionBBandPairs(
  * Strictly `false` on open Ringworlds and unbanded Option A cylinders.
  */
 export function isDigPosOnOptionBWindow(
-  ring: Pick<RingSpec, 'circumferenceM' | 'ends' | 'bands'> | null | undefined,
+  ring:
+    | (Pick<RingSpec, 'circumferenceM' | 'ends' | 'bands'> & Partial<Pick<RingSpec, 'generator'>>)
+    | null
+    | undefined,
   pos: Readonly<RingPos>,
   brushRadiusM = 0,
   margin = OPTION_B_WINDOW_MARGIN,
 ): boolean {
-  if (!ring) return false;
+  if (!ring || !isFiniteDigPos(pos)) return false;
   const pairs = resolveDigOptionBBandPairs(ring);
   const C = ring.circumferenceM;
   if (pairs <= 0 || !Number.isFinite(C) || C <= 0) return false;
   const safeRadius = Number.isFinite(brushRadiusM) && brushRadiusM > 0 ? brushRadiusM : 0;
+  const safeMargin =
+    Number.isFinite(margin) && margin >= 0 ? Math.min(margin, 0.25) : OPTION_B_WINDOW_MARGIN;
   const padPhase = clamp((safeRadius / C) * pairs, 0, 0.2);
-  const effMargin = margin + padPhase;
-  const rawAbsS = pos.ts0 * TILE_BASE_M + pos.s;
-  const f = floorMod(rawAbsS, C) / C;
+  const effMargin = safeMargin + padPhase;
+  const f = wrapDigAbsS(pos, C) / C;
   const p = floorMod(f * pairs, 1);
   return p >= 0.5 - effMargin || p < effMargin;
 }
@@ -174,11 +252,20 @@ export function isDigPosOnOptionBWindow(
  * Option B glass-hull bays, ring foundation bedrock floor (`-32 m`), and rim-wall boundaries.
  */
 export function evaluateDigSiteSafety(
-  ring: Pick<RingSpec, 'circumferenceM' | 'widthM' | 'ends' | 'bands'> | null | undefined,
+  ring:
+    | (Pick<RingSpec, 'circumferenceM' | 'widthM' | 'ends' | 'bands'> &
+        Partial<Pick<RingSpec, 'generator'>>)
+    | null
+    | undefined,
   pos: Readonly<RingPos>,
   brushRadiusM = 2.0,
 ): DigSiteSafetyResult {
-  if (!ring || !Number.isFinite(ring.circumferenceM) || ring.circumferenceM <= 0) {
+  if (
+    !ring ||
+    !Number.isFinite(ring.circumferenceM) ||
+    ring.circumferenceM <= 0 ||
+    !isFiniteDigPos(pos)
+  ) {
     return {
       allowed: false,
       reason: 'invalid-ring',
@@ -229,7 +316,7 @@ export function classifyDigStratum(
 ): DigStratumKind {
   const depth = Number.isFinite(depthBelowSurfaceM) ? Math.max(0, depthBelowSurfaceM) : 0;
   if (depth >= 18) return 'builder-undercroft';
-  const gen = ring?.generator ?? 'ring-v1';
+  const gen = typeof ring?.generator === 'string' ? ring.generator.trim().toLowerCase() : 'ring-v1';
   const isKarst =
     gen === 'limestone-cenotes-v1' ||
     gen === 'karst-towers-v1' ||
@@ -262,7 +349,8 @@ export function evaluateDigExcavationYield(
   excavatedVolumeM3: number,
   brushRadiusM = 2.0,
 ): DigExcavationYieldResult {
-  const depthM = Math.max(0, (Number.isFinite(surfaceHeightM) ? surfaceHeightM : pos.h) - pos.h);
+  const posH = isFiniteDigPos(pos) ? pos.h : 0;
+  const depthM = Math.max(0, (Number.isFinite(surfaceHeightM) ? surfaceHeightM : posH) - posH);
   const stratum = classifyDigStratum(ring, depthM);
   const base = DIG_STRATUM_YIELD_TABLE[stratum];
   const safety = evaluateDigSiteSafety(ring, pos, brushRadiusM);
@@ -325,6 +413,7 @@ export function evaluateDigStabilityInto(
   caveProximityM: number,
   out: DigStabilitySample,
 ): void {
+  if (!out || typeof out !== 'object') return;
   const gravityG = safeGravityG(ring);
   const safeDepth = Number.isFinite(depthBelowSurfaceM) ? Math.max(0, depthBelowSurfaceM) : 0;
   const safeRoof = Number.isFinite(roofThicknessM) ? Math.max(0.25, roofThicknessM) : 0.25;

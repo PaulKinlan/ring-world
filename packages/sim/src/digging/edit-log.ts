@@ -15,6 +15,8 @@ import {
   type VolumeStore,
 } from '@arcward/worldgen';
 
+/** Maximum number of packed volume chunks accepted in a single untrusted `DigSnapshot` import. */
+export const MAX_DIG_SNAPSHOT_CHUNKS = 4_096;
 /** Version tag stored in exported digging snapshots. */
 export const DIG_SNAPSHOT_VERSION = 1;
 /** Default bounded undo history depth. */
@@ -474,17 +476,24 @@ export function stageDigSnapshot(ctx: RingContext, snapshot: unknown): VolumeSto
     throw new RangeError('invalid dig snapshot: expected object');
   }
   const snap = snapshot as Partial<DigSnapshot>;
-  if (snap.version !== DIG_SNAPSHOT_VERSION) {
-    throw new RangeError(`unsupported dig snapshot version: ${String(snap.version)}`);
+  const version = Object.hasOwn(snap, 'version') ? snap.version : undefined;
+  const chunks = Object.hasOwn(snap, 'chunks') ? snap.chunks : undefined;
+  if (version !== DIG_SNAPSHOT_VERSION) {
+    throw new RangeError(`unsupported dig snapshot version: ${String(version)}`);
   }
-  if (!Array.isArray(snap.chunks)) {
+  if (!Array.isArray(chunks)) {
     throw new RangeError('invalid dig snapshot: chunks must be an array');
+  }
+  if (chunks.length > MAX_DIG_SNAPSHOT_CHUNKS) {
+    throw new RangeError(
+      `invalid dig snapshot: chunk count ${chunks.length} exceeds limit ${MAX_DIG_SNAPSHOT_CHUNKS}`,
+    );
   }
 
   // Stage into a fresh VolumeStore first so malformed buffers never corrupt live state.
   const staging = createVolumeStore(ctx);
-  for (let i = 0; i < snap.chunks.length; i++) {
-    const buf = snap.chunks[i];
+  for (let i = 0; i < chunks.length; i++) {
+    const buf = chunks[i];
     if (!(buf instanceof ArrayBuffer)) {
       throw new RangeError(`invalid dig snapshot chunk at index ${i}: expected ArrayBuffer`);
     }

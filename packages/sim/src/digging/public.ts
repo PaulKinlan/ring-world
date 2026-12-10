@@ -13,6 +13,7 @@ export {
   type DigUndoResult,
   exportDigSnapshot,
   importDigSnapshot,
+  MAX_DIG_SNAPSHOT_CHUNKS,
   type ReplayDigOptions,
   replayEdits,
   sanitizeDigAuthor,
@@ -38,6 +39,8 @@ export {
   evaluateDigStabilityInto,
   isDigPosOnOptionBWindow,
   resolveDigOptionBBandPairs,
+  wrapDigAbsS,
+  wrapDigDeltaS,
 } from './excavation.ts';
 export {
   DIG_ANCHOR_OFFSET_M,
