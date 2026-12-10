@@ -9,6 +9,7 @@ export * from './panels/building/public.ts';
 export * from './panels/cairns/public.ts';
 export * from './panels/caves-hud/public.ts';
 export * from './panels/chord-arc/public.ts';
+export * from './panels/coriolis-hops/public.ts';
 export * from './panels/echo-stones/public.ts';
 export * from './panels/fauna-guide/public.ts';
 export * from './panels/field-journal/public.ts';
