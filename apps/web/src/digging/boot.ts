@@ -45,11 +45,13 @@ import type { App, AppRingUpdate } from '../app.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import { sharedMainRingContext } from '../shared-ring-context.ts';
 import {
+  DIG_HOW_TO_HINT,
   DIG_SALVAGE_YIELD_EVENT,
   DIG_STRATA_GENERATORS,
   type DigGeneratorStrataProfile,
   type DigSalvageYieldDetail,
   evaluateWebDigSalvageYield,
+  hasCuratedWebDigStrataProfile,
   isWebDigPosOnOptionBWindow,
   resolveWebDigOptionBBandPairs,
   resolveWebDigStrataProfile,
@@ -63,10 +65,12 @@ import {
 } from './render-bridge.ts';
 
 export {
+  DIG_HOW_TO_HINT,
   DIG_SALVAGE_YIELD_EVENT,
   DIG_STRATA_GENERATORS,
   type DigGeneratorStrataProfile,
   type DigSalvageYieldDetail,
+  hasCuratedWebDigStrataProfile,
   isWebDigPosOnOptionBWindow,
   resolveWebDigOptionBBandPairs,
   resolveWebDigStrataProfile,
@@ -92,7 +96,8 @@ export const DIGGING_HUD_STYLE_ID = 'aw-digging-hud-styles';
 export const DIGGING_HUD_CSS = `
 html.aw-clean .aw-digging-hud,
 body.aw-clean .aw-digging-hud,
-body:has(.aw-ui.aw-clean) .aw-digging-hud {
+body:has(.aw-ui.aw-clean) .aw-digging-hud,
+.aw-ui.aw-clean .aw-digging-hud {
   display: none;
 }
 .aw-digging-live {
@@ -108,8 +113,9 @@ body:has(.aw-ui.aw-clean) .aw-digging-hud {
   left: 14px;
   bottom: 64px;
   z-index: 12;
+  box-sizing: border-box;
   min-width: 230px;
-  max-width: 300px;
+  max-width: min(300px, calc(100vw - 28px));
   padding: 9px 11px;
   border-radius: 10px;
   background: rgba(12, 18, 28, 0.94);
@@ -118,6 +124,29 @@ body:has(.aw-ui.aw-clean) .aw-digging-hud {
   border: 1px solid rgba(147, 197, 253, 0.36);
   box-shadow: 0 12px 28px rgba(0, 0, 0, 0.48);
   backdrop-filter: blur(6px);
+}
+@media (max-width: 600px) {
+  .aw-digging-hud {
+    left: 10px;
+    right: 10px;
+    min-width: 0;
+    max-width: calc(100vw - 20px);
+    bottom: 64px;
+  }
+}
+.aw-area .aw-digging-hud {
+  position: static;
+  left: auto;
+  right: auto;
+  bottom: auto;
+  pointer-events: auto;
+  width: 100%;
+  max-width: min(300px, calc(100vw - 24px));
+}
+.aw-digging-hint {
+  margin: 0 0 6px;
+  font: 500 11px/1.35 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  color: #cbd5e1;
 }
 .aw-digging-hud[hidden] {
   display: none;
@@ -198,11 +227,13 @@ body:has(.aw-ui.aw-clean) .aw-digging-hud {
 @media (forced-colors: active) {
   .aw-digging-hud,
   .aw-digging-strata {
+    forced-color-adjust: auto;
     background: Canvas;
     color: CanvasText;
     border-color: CanvasText;
   }
   .aw-digging-shortcut,
+  .aw-digging-hint,
   .aw-digging-radius,
   .aw-digging-counts,
   .aw-digging-status {
@@ -210,6 +241,7 @@ body:has(.aw-ui.aw-clean) .aw-digging-hud {
   }
   .aw-digging-btn,
   .aw-digging-btn:hover:not(:disabled) {
+    forced-color-adjust: auto;
     background: ButtonFace;
     color: ButtonText;
     border-color: ButtonText;
@@ -948,6 +980,12 @@ export function attachDiggingBridge(
     shortcut.textContent = 'Q carve · Shift+Q panel';
     header.append(title, shortcut);
     pill.append(header);
+
+    const hintEl = doc.createElement('p');
+    hintEl.className = 'aw-digging-hint';
+    hintEl.setAttribute('data-dig-hint', 'true');
+    hintEl.textContent = DIG_HOW_TO_HINT;
+    pill.append(hintEl);
 
     const row = doc.createElement('div');
     row.className = 'aw-digging-row';

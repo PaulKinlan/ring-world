@@ -8,10 +8,12 @@ import { describe, expect, it } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
 import {
   attachDiggingBridge,
+  DIG_HOW_TO_HINT,
   DIG_SALVAGE_YIELD_EVENT,
   DIG_STRATA_GENERATORS,
   DIGGING_HUD_CSS,
   type DigSalvageYieldDetail,
+  hasCuratedWebDigStrataProfile,
   isWebDigPosOnOptionBWindow,
   resolveWebDigOptionBBandPairs,
   resolveWebDigStrataProfile,
@@ -249,26 +251,34 @@ describe('web-digging M3/M5 Option B Glass Guard, Salvage-Yield Bridge & Escape 
     ctrl.stop();
   });
 
-  it('supports v3 24/24 generator-honest strata, defaulted oneill-banded-v1 multi-tile glass hull refusal & forced-colors/Clean View CSS', () => {
+  it('supports v4 26/26 curated generator-honest strata (+ 27+ fallback), defaulted Option B multi-tile glass hull refusal, onboarding hint & forced-colors/Clean View CSS', () => {
     const liveIds = listWorldGenerators().map((g) => g.id);
-    expect(liveIds.length).toBeGreaterThanOrEqual(24);
-    expect(DIG_STRATA_GENERATORS.length).toBeGreaterThanOrEqual(24);
+    expect(liveIds.length).toBeGreaterThanOrEqual(26);
+    expect(DIG_STRATA_GENERATORS.length).toBe(26);
 
-    // Every live built-in generator + future unknown slug resolves a valid strata profile
-    for (const id of new Set([...liveIds, 'future-crater-v9'])) {
+    // Every live built-in generator resolves a curated non-fallback strata profile; future 27+ falls back cleanly
+    for (const id of liveIds) {
+      expect(hasCuratedWebDigStrataProfile(id)).toBe(true);
       const profile = resolveWebDigStrataProfile({ generator: id });
       expect(profile.generatorId).toBe(id);
       expect(profile.flavorLabel.length).toBeGreaterThan(4);
       expect(profile.soilDepthM).toBeGreaterThan(0);
     }
+    expect(hasCuratedWebDigStrataProfile('future-crater-v9')).toBe(false);
+    expect(resolveWebDigStrataProfile({ generator: 'future-crater-v9' }).flavorLabel).toBe(
+      'Loam & Ring Basalt',
+    );
 
-    // Generator-honest mid-depth strata across the 4 newest generators
+    // Generator-honest mid-depth strata across the newest generators incl. bioluminescent-fjords-v1 & redwood-calderas-v1
     expect(classifyWebDigStratum({ generator: 'sea-stacks-v1' }, 4.0)).toBe('calcite');
     expect(classifyWebDigStratum({ generator: 'limestone-cenotes-v1' }, 4.0)).toBe('calcite');
     expect(classifyWebDigStratum({ generator: 'mangrove-deltas-v1' }, 3.5)).toBe('soil');
     expect(classifyWebDigStratum({ generator: 'obsidian-steppes-v1' }, 3.5)).toBe('basalt');
+    expect(classifyWebDigStratum({ generator: 'bioluminescent-fjords-v1' }, 3.5)).toBe('basalt');
+    expect(classifyWebDigStratum({ generator: 'redwood-calderas-v1' }, 3.5)).toBe('soil');
+    expect(DIG_HOW_TO_HINT).toMatch(/Q.*Undo.*Esc/i);
 
-    // Defaulted oneill-banded-v1 (omitted bands) normalizes -> 3 pairs (3L+3W) & refuses multi-tile window bay
+    // Defaulted oneill-banded-v1 (omitted bands) normalizes -> 3 pairs (3L+3W); explicit bands=1 -> 0 (Option A)
     const base = ringSpecFromName('island-three', { ringClass: 'bishop' }).spec;
     const oneillOmitted: RingSpec = {
       ...base,
@@ -280,6 +290,7 @@ describe('web-digging M3/M5 Option B Glass Guard, Salvage-Yield Bridge & Escape 
       generator: 'oneill-banded-v1',
     };
     expect(resolveWebDigOptionBBandPairs(oneillOmitted)).toBe(3);
+    expect(resolveWebDigOptionBBandPairs({ ...oneillOmitted, bands: 1 })).toBe(0);
 
     // Multi-tile ts0 > 0 position wrapping cleanly onto Glass Window Strip 2/3
     const wrapGlassAbsS = oneillOmitted.circumferenceM * (1 + 1.72 / 3);
@@ -307,9 +318,11 @@ describe('web-digging M3/M5 Option B Glass Guard, Salvage-Yield Bridge & Escape 
     );
     ctrl.stop();
 
-    // CSS hygiene: zero !important, html/body.aw-clean, forced-colors button/container/disabled separation
+    // CSS hygiene: zero !important, 4-selector Clean View, forced-colors button/container/disabled separation
     expect(DIGGING_HUD_CSS).not.toContain('!important');
     expect(DIGGING_HUD_CSS).toContain('body.aw-clean .aw-digging-hud');
+    expect(DIGGING_HUD_CSS).toContain('.aw-ui.aw-clean .aw-digging-hud');
+    expect(DIGGING_HUD_CSS).toContain('forced-color-adjust: auto');
     expect(DIGGING_HUD_CSS).toContain('ButtonFace');
     expect(DIGGING_HUD_CSS).toContain('GrayText');
     expect(DIGGING_HUD_CSS).toContain('.aw-digging-btn[aria-pressed="true"]:hover:not(:disabled)');

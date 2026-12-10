@@ -7,6 +7,7 @@ import { page } from 'vitest/browser';
 import type { App, AppRingUpdate } from '../app.ts';
 import {
   attachDiggingBridge,
+  DIG_HOW_TO_HINT,
   DIG_SALVAGE_YIELD_EVENT,
   DIGGING_HUD_STYLE_ID,
   type DiggingController,
@@ -100,6 +101,8 @@ describe('M5 digging HUD 24-generator strata, Option B glass-bay guard, 0-overla
       expect(activeCtrl.panelOpen).toBe(true);
       expect(hud?.hidden).toBe(false);
 
+      const hintEl = hud?.querySelector<HTMLElement>('[data-dig-hint="true"]');
+      expect(hintEl?.textContent).toBe(DIG_HOW_TO_HINT);
       const strataEl = hud?.querySelector<HTMLElement>('[data-dig-strata="true"]');
       expect(strataEl?.textContent).toContain('Obsidian Glass & Basalt');
 
@@ -204,6 +207,15 @@ describe('M5 digging HUD 24-generator strata, Option B glass-bay guard, 0-overla
         'Hull Glass Protected — Cannot Excavate Window Bay',
       );
 
+      // Mobile viewport (390×844) keeps digging HUD fully on-screen
+      await page.viewport(390, 844);
+      const mobileRect = (hud as HTMLElement).getBoundingClientRect();
+      expect(mobileRect.left).toBeGreaterThanOrEqual(0);
+      expect(mobileRect.right).toBeLessThanOrEqual(390);
+      expect(mobileRect.top).toBeGreaterThanOrEqual(0);
+      expect(mobileRect.bottom).toBeLessThanOrEqual(844);
+      await page.viewport(1440, 900);
+
       // Stacked modal <dialog open> prevents Escape close; plain Escape closes panel cleanly
       const modal = document.createElement('dialog');
       modal.setAttribute('open', '');
@@ -223,6 +235,57 @@ describe('M5 digging HUD 24-generator strata, Option B glass-bay guard, 0-overla
       expect(document.querySelector('.aw-digging-live')).toBeNull();
       expect(document.getElementById(DIGGING_HUD_STYLE_ID)).toBeNull();
       expect(ringListeners.size).toBe(0);
+      activeCtrl = null;
+
+      // Live bare-/ .aw-area.aw-bottom-left stacking check: .aw-digging-hud uses position: static
+      // inside .aw-area and stacks cleanly with 0 px overlap against [data-panel="time"] & [data-panel="mode"]
+      // at both 1440×900 desktop and 390×844 mobile (#5503).
+      const uiHost = document.createElement('div');
+      uiHost.className = 'aw-ui';
+      uiHost.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:10';
+      const bottomLeft = document.createElement('div');
+      bottomLeft.className = 'aw-area aw-bottom-left';
+      bottomLeft.style.cssText =
+        'position:absolute;bottom:12px;left:12px;display:flex;flex-direction:column;gap:8px;max-width:min(27.5em,calc(100vw - 24px))';
+      const timePanel = document.createElement('section');
+      timePanel.className = 'aw-panel aw-p-time';
+      timePanel.dataset.panel = 'time';
+      timePanel.style.cssText = 'pointer-events:auto;width:260px;height:76px;box-sizing:border-box';
+      timePanel.textContent = 'TIME';
+      const modePanel = document.createElement('section');
+      modePanel.className = 'aw-panel aw-p-mode';
+      modePanel.dataset.panel = 'mode';
+      modePanel.style.cssText = 'pointer-events:auto;width:280px;height:44px;box-sizing:border-box';
+      modePanel.textContent = 'Walk | Fly | Craft';
+      bottomLeft.append(timePanel, modePanel);
+      uiHost.append(bottomLeft);
+      document.body.append(uiHost);
+
+      activeCtrl = attachDiggingBridge(app, { mountHud: true });
+      activeCtrl.setPanelOpen(true);
+      const dockedHud = bottomLeft.querySelector<HTMLElement>('.aw-digging-hud');
+      expect(dockedHud).not.toBeNull();
+      expect(getComputedStyle(dockedHud as HTMLElement).position).toBe('static');
+      expect(getComputedStyle(dockedHud as HTMLElement).pointerEvents).toBe('auto');
+
+      for (const [w, h] of [
+        [1440, 900],
+        [390, 844],
+      ] as const) {
+        await page.viewport(w, h);
+        const digRect = (dockedHud as HTMLElement).getBoundingClientRect();
+        const timeRect = timePanel.getBoundingClientRect();
+        const modeRect = modePanel.getBoundingClientRect();
+        expect(rectsOverlap(digRect, timeRect)).toBe(false);
+        expect(rectsOverlap(digRect, modeRect)).toBe(false);
+        expect(digRect.left).toBeGreaterThanOrEqual(0);
+        expect(digRect.right).toBeLessThanOrEqual(w);
+        expect(digRect.top).toBeGreaterThanOrEqual(0);
+        expect(digRect.bottom).toBeLessThanOrEqual(h);
+      }
+
+      activeCtrl.stop();
+      uiHost.remove();
     } finally {
       document.removeEventListener(DIG_SALVAGE_YIELD_EVENT, onSalvage);
     }
