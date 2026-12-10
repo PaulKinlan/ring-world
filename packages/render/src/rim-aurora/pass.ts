@@ -179,7 +179,7 @@ export class RimAuroraPass implements RenderPass {
         { binding: 2, visibility: GPU_STAGE_VERTEX, buffer: { type: 'read-only-storage' } },
         {
           binding: 3,
-          visibility: GPU_STAGE_FRAGMENT,
+          visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
           texture: { sampleType: 'depth' },
         },
       ],
@@ -285,9 +285,7 @@ export class RimAuroraPass implements RenderPass {
       !ring ||
       !ctx?.view ||
       !ctx.frameUniforms ||
-      !ctx.depthView ||
-      !ctx.colorView ||
-      !ctx.encoder
+      !ctx.depthView
     ) {
       this.lastSkipReason = 'uninitialized';
       return;
@@ -295,6 +293,23 @@ export class RimAuroraPass implements RenderPass {
 
     if (!this.#active) {
       this.lastSkipReason = 'inactive';
+      return;
+    }
+
+    const shared = (ctx as HifiFrameContext).sharedColorPass;
+    const sharedPipe = !shared?.encoder
+      ? null
+      : !shared.hasDepth
+        ? depthlessPipeline
+        : shared.hasReadOnlyDepth
+          ? earlyZPipeline
+          : null;
+    const isCoalesced = Boolean(shared && sharedPipe);
+    if (
+      !isCoalesced &&
+      (!ctx.colorView || !ctx.encoder || typeof ctx.encoder.beginRenderPass !== 'function')
+    ) {
+      this.lastSkipReason = 'uninitialized';
       return;
     }
 
@@ -352,14 +367,6 @@ export class RimAuroraPass implements RenderPass {
       this.#boundDepthView = ctx.depthView;
     }
 
-    const shared = (ctx as HifiFrameContext).sharedColorPass;
-    const sharedPipe = !shared?.encoder
-      ? null
-      : !shared.hasDepth
-        ? depthlessPipeline
-        : shared.hasReadOnlyDepth
-          ? earlyZPipeline
-          : null;
     if (shared && sharedPipe) {
       applySharedColorViewport(
         shared.encoder,
