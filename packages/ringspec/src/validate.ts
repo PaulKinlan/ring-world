@@ -46,15 +46,48 @@ function allFinite(v: unknown, path: string, out: string[], seen = new WeakSet<o
   }
 }
 
+const MAX_GENERATOR_ID_LENGTH = 64;
+
+function hasControlChars(s: string): boolean {
+  for (let i = 0; i < s.length; i++) {
+    const code = s.charCodeAt(i);
+    if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) return true;
+  }
+  return false;
+}
+
+function isPlainRecord(v: unknown): v is Record<string, unknown> {
+  return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+}
+
+function isValidRgb(v: unknown): v is readonly [number, number, number] {
+  return (
+    Array.isArray(v) &&
+    v.length === 3 &&
+    typeof v[0] === 'number' &&
+    Number.isFinite(v[0]) &&
+    v[0] >= 0 &&
+    typeof v[1] === 'number' &&
+    Number.isFinite(v[1]) &&
+    v[1] >= 0 &&
+    typeof v[2] === 'number' &&
+    Number.isFinite(v[2]) &&
+    v[2] >= 0
+  );
+}
+
 /** Every rule a spec must keep. Empty when valid. */
 export function specProblems(s: RingSpec): string[] {
-  if (!s || typeof s !== 'object' || Array.isArray(s)) return ['spec must be an object'];
+  if (!isPlainRecord(s)) return ['spec must be an object'];
   const p: string[] = [];
   allFinite(s, 'spec', p);
-  if (!s.star || typeof s.star !== 'object') p.push('missing star');
-  if (!s.light || typeof s.light !== 'object') p.push('missing light');
-  if (!s.atmosphere || typeof s.atmosphere !== 'object') p.push('missing atmosphere');
-  if (!s.star || !s.light || !s.atmosphere) return p;
+  const hasStar = isPlainRecord(s.star);
+  const hasLight = isPlainRecord(s.light);
+  const hasAtmosphere = isPlainRecord(s.atmosphere);
+  if (!hasStar) p.push('missing star');
+  if (!hasLight) p.push('missing light');
+  if (!hasAtmosphere) p.push('missing atmosphere');
+  if (!hasStar || !hasLight || !hasAtmosphere) return p;
   const rc = ringClasses.find((c) => c.id === s.ringClass);
   const sc = starClasses.find((c) => c.id === s.star.starClass);
   if (!rc) return [...p, `no ring class ${s.ringClass}`];
@@ -72,7 +105,13 @@ export function specProblems(s: RingSpec): string[] {
       p.push(`invalid bands ${s.bands}`);
     }
   }
-  if (s.generator !== undefined && (typeof s.generator !== 'string' || s.generator.trim() === '')) {
+  if (
+    s.generator !== undefined &&
+    (typeof s.generator !== 'string' ||
+      s.generator.trim() === '' ||
+      s.generator.length > MAX_GENERATOR_ID_LENGTH ||
+      hasControlChars(s.generator))
+  ) {
     p.push('invalid generator');
   }
 
@@ -155,11 +194,11 @@ export function specProblems(s: RingSpec): string[] {
   if (!CONDITIONS.has(s.condition)) p.push('condition');
   if (s.atmosphere.density <= 0) p.push('atmosphere density');
   const starRgb: unknown = s.star.colorRGB;
-  if (!Array.isArray(starRgb) || starRgb.length !== 3) {
+  if (!isValidRgb(starRgb)) {
     p.push('missing star colorRGB');
   }
   const tint: unknown = s.atmosphere.tintRGB;
-  if (!Array.isArray(tint) || tint.length !== 3) {
+  if (!isValidRgb(tint)) {
     p.push('missing atmosphere tintRGB');
   } else if (Math.max(...tint) !== 1) {
     p.push('tint not normalised');

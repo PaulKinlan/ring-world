@@ -9,7 +9,7 @@
 // badlands-hoodoos-v1 / volcanic-caldera-v1 / cloud-forest-v1 and warm non-glacial rings),
 // strict pre-probe O'Neill Option B `-8 m` glass exclusion (even 6 & odd 3 bands, 1.5% + half-span
 // margin), and strict 0-draw skips.
-import { floorMod, PASS_ORDER, type RingSpec, TILE_BASE_M } from '@arcward/core';
+import { floorMod, PASS_ORDER, type RingSpec, TILE_BASE_M, type ViewState } from '@arcward/core';
 import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightRaw } from '../terrain/synthetic.ts';
 
@@ -85,6 +85,7 @@ export interface BrashIcePassStats {
   lastCoalesced: boolean;
   lastSkipReason: BrashIceSkipReason;
   usedF16: boolean;
+  lastUploadedBytes: number;
 }
 
 export type BrashIceHeightSampler = (ring: RingSpec, sM: number, uM: number) => number;
@@ -151,18 +152,42 @@ function seedLowBits(seed: bigint | number | undefined): number {
   return 0x7a4d2c95;
 }
 
+/** Overflow-safe wrapped circumferential position in `[0, circumferenceM)` (`-0 -> 0`). */
+export function wrapBrashIceAbsS(
+  view: Readonly<Pick<ViewState, 'ts0' | 's'>> | null | undefined,
+  circumferenceM: number,
+): number {
+  if (!view || !Number.isFinite(circumferenceM) || circumferenceM <= 0) return 0;
+  const ts0 = Number.isFinite(view.ts0) ? view.ts0 : 0;
+  const s = Number.isFinite(view.s) ? view.s : 0;
+  const tileMod = floorMod(TILE_BASE_M, circumferenceM);
+  const ts0Mod = floorMod(ts0, circumferenceM);
+  const sMod = floorMod(s, circumferenceM);
+  const wrapped = floorMod(ts0Mod * tileMod + sMod, circumferenceM);
+  return wrapped === 0 ? 0 : wrapped;
+}
+
 /** Shortest signed wrap-safe circumferential delta `s - camS` on `[-C/2, +C/2)`. */
 export function wrapDeltaS(absS: number, camS: number, circumferenceM: number): number {
-  if (!(circumferenceM > 0)) return absS - camS;
+  if (!Number.isFinite(absS) || !Number.isFinite(camS)) return 0;
+  if (!Number.isFinite(circumferenceM) || circumferenceM <= 0) return absS - camS;
   const half = circumferenceM * 0.5;
-  return floorMod(absS - camS + half, circumferenceM) - half;
+  const d = floorMod(absS - camS + half, circumferenceM) - half;
+  return d === 0 ? 0 : d;
+}
+
+function isBrashIceWrecked(ring: RingSpec | null | undefined): boolean {
+  if (!ring || typeof ring !== 'object') return false;
+  if ((ring as { wrecked?: unknown }).wrecked === true) return true;
+  return typeof ring.condition === 'string' && ring.condition.trim().toLowerCase() === 'wrecked';
 }
 
 /** True when the ring's star is cool (`red` / `orange` / `luminositySun <= 0.65`). */
 export function isBrashIceCoolStar(ring: RingSpec | null | undefined): boolean {
   const star = ring?.star;
   if (!star) return false;
-  if (star.starClass === 'red' || star.starClass === 'orange') return true;
+  const starClass = typeof star.starClass === 'string' ? star.starClass.trim().toLowerCase() : '';
+  if (starClass === 'red' || starClass === 'orange') return true;
   return (
     typeof star.luminositySun === 'number' &&
     Number.isFinite(star.luminositySun) &&
@@ -179,7 +204,7 @@ export function isBrashIceCoolStar(ring: RingSpec | null | undefined): boolean {
  * - `'cool-selective'`: other generators orbiting a cool star (`luminositySun <= 0.65` or `red`/`orange`)
  */
 export function brashIceBiomeMode(ring: RingSpec | null | undefined): BrashIceBiomeMode {
-  const gen = ring?.generator ?? '';
+  const gen = typeof ring?.generator === 'string' ? ring.generator.trim().toLowerCase() : '';
   if (WARM_SKIP_GENERATORS.has(gen)) return 'warm-skip';
   if (GLACIAL_RICH_GENERATORS.has(gen)) return 'glacial-rich';
   return isBrashIceCoolStar(ring) ? 'cool-selective' : 'warm-skip';
@@ -196,10 +221,11 @@ export function isBrashIceInOneillWindow(
   absSM: number,
   halfSpanM = 0,
 ): boolean {
-  if (!ring || windowBandPairCount(ring) <= 0) return false;
+  if (!ring || !Number.isFinite(absSM) || windowBandPairCount(ring) <= 0) return false;
   const circ = ring.circumferenceM;
   if (!Number.isFinite(circ) || circ <= 0) return false;
-  const spanNorm = Math.max(0, halfSpanM) / circ;
+  const safeSpan = Number.isFinite(halfSpanM) ? Math.max(0, halfSpanM) : 0;
+  const spanNorm = safeSpan / circ;
   const margin = WINDOW_STRIP_MARGIN + spanNorm;
   const sNorm = floorMod(absSM, circ) / circ;
   if (isOneillWindowStrip(ring, sNorm)) return true;
@@ -218,7 +244,7 @@ export function brashIceSkipReason(
   active = true,
 ): BrashIceSkipReason {
   if (!active || !ring) return 'disabled';
-  if (ring.condition === 'wrecked') return 'wrecked';
+  if (isBrashIceWrecked(ring)) return 'wrecked';
   if (brashIceBiomeMode(ring) === 'warm-skip') return 'warm-skip';
   if (!Number.isFinite(camAglM) || camAglM > BRASH_ICE_MAX_AGL_M) return 'high-altitude';
   return 'ok';
@@ -430,11 +456,25 @@ export function packBrashIceInto(
   if (!active || !ring) {
     return { skipReason: 'disabled', visibleCount: 0, cacheHit: false, probesThisFrame: 0 };
   }
-  if (ring.condition === 'wrecked') {
+  if (isBrashIceWrecked(ring)) {
     return { skipReason: 'wrecked', visibleCount: 0, cacheHit: false, probesThisFrame: 0 };
   }
   if (brashIceBiomeMode(ring) === 'warm-skip') {
     return { skipReason: 'warm-skip', visibleCount: 0, cacheHit: false, probesThisFrame: 0 };
+  }
+
+  const circ = ring.circumferenceM;
+  const widthM = ring.widthM;
+  if (
+    !Number.isFinite(circ) ||
+    circ <= 0 ||
+    !Number.isFinite(widthM) ||
+    widthM <= 0 ||
+    !Number.isFinite(camS) ||
+    !Number.isFinite(camU) ||
+    !Number.isFinite(camH)
+  ) {
+    return { skipReason: 'no-frigid-water', visibleCount: 0, cacheHit: false, probesThisFrame: 0 };
   }
 
   // Dedicated independent AGL cache: steady high-altitude frames execute exact 0 probes!
@@ -450,18 +490,39 @@ export function packBrashIceInto(
     };
   }
 
-  const cellSizeM = Math.max(16, options?.cellSizeM ?? BRASH_ICE_CELL_SIZE_M);
-  const gridRadius = Math.max(1, Math.min(16, options?.gridRadius ?? BRASH_ICE_GRID_RADIUS));
-  const maxInstances = Math.max(
-    1,
-    Math.min(
-      Math.floor(out.length / BRASH_ICE_INSTANCE_FLOATS),
-      options?.maxInstances ?? BRASH_ICE_MAX_INSTANCES,
-    ),
-  );
-  const spawnChance = clamp(options?.spawnChance ?? 0.76, 0.05, 1);
+  const outCapacity = Math.floor(out.length / BRASH_ICE_INSTANCE_FLOATS);
+  if (outCapacity <= 0) {
+    return {
+      skipReason: 'no-frigid-water',
+      visibleCount: 0,
+      cacheHit: aglSample.cacheHit,
+      probesThisFrame: aglSample.probes,
+    };
+  }
 
-  const circ = ring.circumferenceM;
+  const rawCell = options?.cellSizeM;
+  const cellSizeM =
+    typeof rawCell === 'number' && Number.isFinite(rawCell)
+      ? Math.max(16, rawCell)
+      : BRASH_ICE_CELL_SIZE_M;
+  const rawRadius = options?.gridRadius;
+  const gridRadius =
+    typeof rawRadius === 'number' && Number.isFinite(rawRadius)
+      ? Math.max(1, Math.min(16, Math.floor(rawRadius)))
+      : BRASH_ICE_GRID_RADIUS;
+  const rawMax = options?.maxInstances;
+  const reqMax =
+    typeof rawMax === 'number' && Number.isFinite(rawMax)
+      ? Math.floor(rawMax)
+      : BRASH_ICE_MAX_INSTANCES;
+  const maxInstances = Math.max(1, Math.min(outCapacity, reqMax));
+  const rawSpawn = options?.spawnChance;
+  const spawnChance = clamp(
+    typeof rawSpawn === 'number' && Number.isFinite(rawSpawn) ? rawSpawn : 0.76,
+    0.05,
+    1,
+  );
+
   const totalCellsS = Math.max(1, Math.round(circ / cellSizeM));
   const centerCellS = floorMod(Math.floor(floorMod(camS, circ) / cellSizeM), totalCellsS);
   const centerCellU = Math.floor(camU / cellSizeM);

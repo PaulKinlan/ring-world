@@ -16,10 +16,12 @@ import {
   hasCuratedSubsurfaceProfile,
   isVolumePhaseInOptionBWindow,
   isVolumePosInOneillOptionBWindow,
+  MAX_VOLUME_OPTION_B_PAIRS,
   resolveSubsurfaceProfile,
   resolveSubsurfaceProfileForSpec,
   resolveVolumeOptionBBandPairs,
   VOLUME_PROFILE_GENERATORS,
+  wrapVolumeAbsS,
 } from './profiles.ts';
 import { raycastVolume } from './raycast.ts';
 import { createVolumeStore } from './store.ts';
@@ -301,5 +303,50 @@ describe('volume 26-generator subsurface profiles & Option B hull honesty', () =
     );
     // Real budget: <= 2.0 ms for 4,000 profile + Option B checks; Rule-9 CI guard 10x (20 ms).
     expect(budget.normalisedMs).toBeLessThan(20);
+  });
+
+  it('normalizes mixed-case ids, wraps extreme ts0 = 1e305 safely, and rejects array inputs', () => {
+    expect(MAX_VOLUME_OPTION_B_PAIRS).toBe(12);
+    expect(hasCuratedSubsurfaceProfile('  OBSIDIAN-STEPPES-V1  ')).toBe(true);
+    expect(resolveSubsurfaceProfile('  OBSIDIAN-STEPPES-V1  ').generatorId).toBe(
+      'obsidian-steppes-v1',
+    );
+    expect(resolveVolumeOptionBBandPairs({ ends: 'caps', generator: '  ONEILL-BANDED-V1  ' })).toBe(
+      3,
+    );
+    expect(resolveVolumeOptionBBandPairs({ ends: 'caps', bands: 1e12 })).toBe(
+      MAX_VOLUME_OPTION_B_PAIRS,
+    );
+    expect(resolveVolumeOptionBBandPairs([] as unknown as RingSpec)).toBe(0);
+    expect(resolveSubsurfaceProfileForSpec([] as unknown as RingSpec).generatorId).toBe(
+      DEFAULT_WORLD_GENERATOR,
+    );
+
+    const bandedSpec = makeSpec('vol-extreme-ts0', presets.oneill, {
+      ends: 'caps',
+      bands: 6,
+      generator: 'oneill-banded-v1',
+    });
+    const c = bandedSpec.circumferenceM;
+    const wrapped = wrapVolumeAbsS(1e305, 6, c);
+    expect(Number.isFinite(wrapped)).toBe(true);
+    expect(wrapped).toBeGreaterThanOrEqual(0);
+    expect(wrapped).toBeLessThan(c);
+    expect(Object.is(wrapVolumeAbsS(0, -0, c), 0)).toBe(true);
+    expect(
+      isVolumePosInOneillOptionBWindow(bandedSpec, { ts0: 1e305, s: c / 12 - wrapped + 6 }),
+    ).toBe(false);
+    expect(
+      isVolumePosInOneillOptionBWindow(bandedSpec, { ts0: 1e305, s: (3 * c) / 12 - wrapped + 6 }),
+    ).toBe(true);
+    expect(isVolumePosInOneillOptionBWindow([] as unknown as RingSpec, { ts0: 0, s: 0 })).toBe(
+      false,
+    );
+    expect(
+      isVolumePosInOneillOptionBWindow(
+        bandedSpec,
+        [] as unknown as { readonly ts0: number; readonly s: number },
+      ),
+    ).toBe(false);
   });
 });

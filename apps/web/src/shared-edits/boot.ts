@@ -82,8 +82,10 @@ export const SHARED_EDITS_HUD_CSS = `
 ) .aw-se-root {
   top: 196px;
 }
-.aw-clean .aw-se-root,
+html.aw-clean .aw-se-root,
 body.aw-clean .aw-se-root,
+.aw-ui.aw-clean .aw-se-root,
+.aw-clean .aw-se-root,
 body:has(.aw-ui.aw-clean) .aw-se-root {
   display: none;
 }
@@ -113,9 +115,10 @@ body:has(.aw-ui.aw-clean) .aw-se-root {
   outline-offset: 2px;
 }
 .aw-se-drawer {
+  box-sizing: border-box;
   width: 316px;
-  max-width: calc(100vw - 28px);
-  max-height: calc(100vh - 200px);
+  max-width: calc(100dvw - 28px);
+  max-height: calc(100dvh - 200px);
   overflow-y: auto;
   border-radius: 12px;
   border: 1px solid rgba(148, 163, 184, 0.4);
@@ -511,11 +514,15 @@ export function attachSharedEdits(
   app: App,
   opts: AttachSharedEditsOptions = {},
 ): SharedEditsController {
-  const doc = opts.doc !== undefined ? opts.doc : typeof document !== 'undefined' ? document : null;
-  const win = opts.win !== undefined ? opts.win : typeof window !== 'undefined' ? window : null;
+  const safeOpts: AttachSharedEditsOptions =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
+  const doc =
+    safeOpts.doc !== undefined ? safeOpts.doc : typeof document !== 'undefined' ? document : null;
+  const win =
+    safeOpts.win !== undefined ? safeOpts.win : typeof window !== 'undefined' ? window : null;
   const pathname =
-    typeof opts.pathname === 'string'
-      ? opts.pathname
+    typeof safeOpts.pathname === 'string'
+      ? safeOpts.pathname
       : typeof win?.location?.pathname === 'string'
         ? win.location.pathname
         : '/r/';
@@ -682,19 +689,27 @@ export function attachSharedEdits(
     renderActivityFeed();
   };
 
+  const readLivePos = () => {
+    try {
+      return app?.readLiveView?.()?.pos;
+    } catch {
+      return undefined;
+    }
+  };
+
   const client = createSharedEditsClient({
-    origin: opts.origin,
-    ringKey: app.spec?.name ?? '',
-    circumferenceM: app.spec?.circumferenceM ?? 262_144,
-    ends: app.spec?.ends,
-    bands: app.spec?.bands,
-    generator: app.spec?.generator,
-    authorId: opts.authorId,
+    origin: safeOpts.origin,
+    ringKey: app?.spec?.name ?? '',
+    circumferenceM: app?.spec?.circumferenceM ?? 262_144,
+    ends: app?.spec?.ends,
+    bands: app?.spec?.bands,
+    generator: app?.spec?.generator,
+    authorId: safeOpts.authorId,
     sharedMode,
-    fetchFn: opts.fetchFn,
-    now: opts.now,
-    pollIntervalMs: opts.pollIntervalMs,
-    readPos: () => app.readLiveView?.()?.pos,
+    fetchFn: safeOpts.fetchFn,
+    now: safeOpts.now,
+    pollIntervalMs: safeOpts.pollIntervalMs,
+    readPos: readLivePos,
     doc,
     win,
     onStatusChange: (st) => {
@@ -707,7 +722,7 @@ export function attachSharedEdits(
     },
   });
 
-  const initialPos = app.readLiveView?.()?.pos;
+  const initialPos = readLivePos();
   if (initialPos) client.setPosition(initialPos);
 
   const setOpen = (next: boolean): void => {
@@ -753,9 +768,9 @@ export function attachSharedEdits(
     const setStatus = (msg: string) => {
       if (!stopped && copyStatusEl) copyStatusEl.textContent = msg;
     };
-    if (typeof opts.copyText === 'function') {
+    if (typeof safeOpts.copyText === 'function') {
       try {
-        await opts.copyText(text);
+        await safeOpts.copyText(text);
         setStatus('Copied shared edits summary.');
         return true;
       } catch {
@@ -825,7 +840,7 @@ export function attachSharedEdits(
   };
 
   const shouldMountHud =
-    opts.mountHud !== false && doc !== null && typeof doc.createElement === 'function';
+    safeOpts.mountHud !== false && doc !== null && typeof doc.createElement === 'function';
   if (shouldMountHud && doc) {
     releaseStyle = acquireHudStyle(doc);
 
@@ -1058,7 +1073,7 @@ export function attachSharedEdits(
   };
   // Use capture phase so Escape closes the drawer before input capture calls preventDefault(),
   // while respecting modals (native & ARIA), IME, editable targets, modifiers, and Clean View.
-  win?.addEventListener?.('keydown', onWindowKeyDown, true);
+  safeCall(() => win?.addEventListener?.('keydown', onWindowKeyDown, true));
 
   const onOpEvent = (ev: Event): void => {
     if (stopped) return;
@@ -1069,7 +1084,7 @@ export function attachSharedEdits(
       void client.flushQueue();
     }
   };
-  doc?.addEventListener?.(SHARED_EDITS_OP_EVENT, onOpEvent);
+  safeCall(() => doc?.addEventListener?.(SHARED_EDITS_OP_EVENT, onOpEvent));
 
   const onSharedWorldSync = (ev: Event): void => {
     if (stopped || !ev || seenSyncEvents.has(ev)) return;
@@ -1103,33 +1118,42 @@ export function attachSharedEdits(
     }
   };
   // Passive doc -> win listener deduplicated by WeakSet<Event> so bubbled events never double-apply.
-  doc?.addEventListener?.(SHARED_WORLD_SYNC_EVENT_NAME, onSharedWorldSync, { passive: true });
-  win?.addEventListener?.(SHARED_WORLD_SYNC_EVENT_NAME, onSharedWorldSync, { passive: true });
+  safeCall(() =>
+    doc?.addEventListener?.(SHARED_WORLD_SYNC_EVENT_NAME, onSharedWorldSync, { passive: true }),
+  );
+  safeCall(() =>
+    win?.addEventListener?.(SHARED_WORLD_SYNC_EVENT_NAME, onSharedWorldSync, { passive: true }),
+  );
 
-  const offRing = app.onRingChange?.((next) => {
-    if (stopped) return;
-    const nextPath =
-      typeof opts.pathname === 'string'
-        ? opts.pathname
-        : typeof win?.location?.pathname === 'string'
-          ? win.location.pathname
-          : '/r/';
-    syncFeedback = null;
-    syncNoticeText = null;
-    lastHandoffCount = 0;
-    lastSyncRollbackCount = 0;
-    client.setRing(
-      next.spec?.name ?? '',
-      next.spec?.circumferenceM ?? 262_144,
-      isSharedWorldPathname(nextPath),
-      { ends: next.spec?.ends, bands: next.spec?.bands, generator: next.spec?.generator },
-    );
-    renderSyncFeedback();
-    if (noticeEl && !client.status().lastNotice) {
-      noticeEl.textContent = '';
-    }
-    if (next.spawn) client.setPosition(next.spawn);
-  });
+  let offRing: (() => void) | undefined;
+  try {
+    offRing = app?.onRingChange?.((next) => {
+      if (stopped || !next || typeof next !== 'object') return;
+      const nextPath =
+        typeof safeOpts.pathname === 'string'
+          ? safeOpts.pathname
+          : typeof win?.location?.pathname === 'string'
+            ? win.location.pathname
+            : '/r/';
+      syncFeedback = null;
+      syncNoticeText = null;
+      lastHandoffCount = 0;
+      lastSyncRollbackCount = 0;
+      client.setRing(
+        next.spec?.name ?? '',
+        next.spec?.circumferenceM ?? 262_144,
+        isSharedWorldPathname(nextPath),
+        { ends: next.spec?.ends, bands: next.spec?.bands, generator: next.spec?.generator },
+      );
+      renderSyncFeedback();
+      if (noticeEl && !client.status().lastNotice) {
+        noticeEl.textContent = '';
+      }
+      if (next.spawn) client.setPosition(next.spawn);
+    });
+  } catch {
+    offRing = undefined;
+  }
 
   client.start();
 

@@ -312,4 +312,53 @@ describe('apps/web/weather/render-bridge', () => {
       vi.useRealTimers();
     }
   });
+
+  it('rejects prototype-inherited samples/messages, oversized ringKeys, nullish ports, and throwing baseHooks', () => {
+    const scope = new EventTarget();
+    const hooks = attachWeatherRenderBridge(scope as unknown as WorkerScope, {
+      onInit() {
+        throw new Error('init boom');
+      },
+      onRing() {
+        throw new Error('ring boom');
+      },
+      onPasses() {
+        throw new Error('passes boom');
+      },
+    });
+    const spec = ringSpecFromName('amber-reach', { ringClass: 'ringlet' }).spec;
+
+    expect(
+      sanitizeWeatherSample(Object.create({ precipKind: 'rain', precipRate: 0.7 })),
+    ).toBeNull();
+    expect(
+      isWeatherPortMessage(
+        Object.create({ [WEATHER_PORT_FLAG]: true, port: { addEventListener() {} } }),
+      ),
+    ).toBe(false);
+    expect(isWeatherPortMessage({ [WEATHER_PORT_FLAG]: true })).toBe(false);
+
+    expect(() => hooks.onInit?.({} as never)).not.toThrow();
+    expect(() => hooks.onRing?.(spec)).not.toThrow();
+    expect(() => hooks.onPasses?.([null as unknown as RenderPass], spec)).not.toThrow();
+
+    const noopSender = createWeatherRenderSender(null as unknown as MessagePort);
+    expect(() =>
+      noopSender.send(ringKey(spec), {
+        precipKind: 'rain',
+        precipRate: 0.4,
+        windS_mps: 3,
+        windU_mps: 1,
+        cloudCover: 0.5,
+        visibilityM: 1000,
+        stormCellDistM: 500,
+        seasonPhase: 0.25,
+        tempC: 12,
+        airDensity: 1,
+      }),
+    ).not.toThrow();
+    expect(() => noopSender.triggerFlash?.(ringKey(spec), 0.5)).not.toThrow();
+    expect(() => noopSender.clear()).not.toThrow();
+    expect(() => noopSender.close()).not.toThrow();
+  });
 });

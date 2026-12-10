@@ -4,11 +4,10 @@
 // supports shader-f16 + f32 fallback, excludes O'Neill Option B window strips, and allocates
 // zero heap objects per frame in `encode()`.
 import {
-  absS,
   FRAME_UNIFORMS_WGSL,
   type FrameContext,
+  floorMod,
   type RenderPass,
-  type RenderPassFactory,
   type RingPos,
   type RingSpec,
 } from '@arcward/core';
@@ -33,6 +32,7 @@ import {
   type WindRibbonsPassStats,
   type WindRibbonsSkipReason,
   windRibbonsSkipReason,
+  wrapWindRibbonsAbsS,
 } from './placement.ts';
 import windRibbonsBodyWgsl from './wind-ribbons.wgsl?raw';
 
@@ -61,6 +61,20 @@ export function buildWindRibbonsShaderWgsl(useF16 = false): string {
 
 /** Full composed WGSL shader source (`f32` fallback exported for unit/static inspection). */
 export const WIND_RIBBONS_SHADER_WGSL = buildWindRibbonsShaderWgsl(false);
+export const WIND_RIBBONS_SHADER_F16_WGSL = buildWindRibbonsShaderWgsl(true);
+
+function hasBitChanges(src: Uint32Array, cached: Uint32Array, len: number): boolean {
+  for (let i = 0; i < len; i++) {
+    if (src[i] !== cached[i]) return true;
+  }
+  return false;
+}
+
+function copyBits(src: Uint32Array, dst: Uint32Array, len: number): void {
+  for (let i = 0; i < len; i++) {
+    dst[i] = src[i] ?? 0;
+  }
+}
 
 function safeDestroy(resource: { destroy(): void } | null | undefined): void {
   try {
@@ -111,7 +125,16 @@ export class WindRibbonsPass implements RenderPass {
   readonly #scratch = createWindRibbonsPackScratch();
   readonly #lightSample = createLightSample();
   readonly #uniforms = new Float32Array(WIND_RIBBON_UNIFORM_FLOATS);
+  readonly #uniformBits: Uint32Array;
+  readonly #uploadedUniforms = new Uint32Array(WIND_RIBBON_UNIFORM_FLOATS);
   readonly #storage = new Float32Array(WIND_RIBBONS_MAX_VISIBLE * WIND_RIBBON_INSTANCE_FLOATS);
+  readonly #storageBits: Uint32Array;
+  readonly #uploadedStorage = new Uint32Array(
+    WIND_RIBBONS_MAX_VISIBLE * WIND_RIBBON_INSTANCE_FLOATS,
+  );
+  #hasUploadedUniforms = false;
+  #hasUploadedStorage = false;
+  #lastUploadedStorageFloats = 0;
   readonly #camPos: { ts0: number; s: number; u: number; h: number } = {
     ts0: 0,
     s: 0,
@@ -128,9 +151,11 @@ export class WindRibbonsPass implements RenderPass {
   readonly #stats: WindRibbonsPassStats = {
     visibleCount: 0,
     drawCalls: 0,
+    lastCoalesced: false,
     lastSkipReason: 'uninitialized',
     lastPackMs: 0,
     usedF16: false,
+    lastUploadedBytes: 0,
   };
 
   readonly #colorAttachment: GPURenderPassColorAttachment = {
@@ -147,6 +172,16 @@ export class WindRibbonsPass implements RenderPass {
   constructor(opts: WindRibbonsPassOptions = {}) {
     this.#active = opts.active ?? true;
     this.#reducedMotion = opts.reducedMotion ?? false;
+    this.#uniformBits = new Uint32Array(
+      this.#uniforms.buffer,
+      this.#uniforms.byteOffset,
+      WIND_RIBBON_UNIFORM_FLOATS,
+    );
+    this.#storageBits = new Uint32Array(
+      this.#storage.buffer,
+      this.#storage.byteOffset,
+      WIND_RIBBONS_MAX_VISIBLE * WIND_RIBBON_INSTANCE_FLOATS,
+    );
     this.#maxDistM =
       opts.maxDistM !== undefined && Number.isFinite(opts.maxDistM)
         ? clamp(opts.maxDistM, 160, 3_200)
@@ -206,7 +241,6 @@ export class WindRibbonsPass implements RenderPass {
     let uniformBuffer: GPUBuffer | null = null;
     let storageBuffer: GPUBuffer | null = null;
     try {
-      const useF16 = device.features?.has('shader-f16') === true;
       const layout = device.createBindGroupLayout({
         label: 'wind-ribbons.bgl',
         entries: [
@@ -231,42 +265,67 @@ export class WindRibbonsPass implements RenderPass {
         label: 'wind-ribbons.layout',
         bindGroupLayouts: [layout],
       });
-      const module = device.createShaderModule({
-        label: 'wind-ribbons.shader',
-        code: buildWindRibbonsShaderWgsl(useF16),
-      });
-      const pipeline = await device.createRenderPipelineAsync({
-        label: 'wind-ribbons.pipeline',
-        layout: pipelineLayout,
-        vertex: { module, entryPoint: 'vs' },
-        fragment: {
-          module,
-          entryPoint: 'fs',
-          targets: [
-            {
-              format: SCENE_COLOR_FORMAT,
-              blend: {
-                color: {
-                  operation: 'add',
-                  srcFactor: 'src-alpha',
-                  dstFactor: 'one-minus-src-alpha',
-                },
-                alpha: {
-                  operation: 'add',
-                  srcFactor: 'zero',
-                  dstFactor: 'one',
+      const compilePipeline = async (f16: boolean): Promise<GPURenderPipeline> => {
+        const module = device.createShaderModule({
+          label: f16 ? 'wind-ribbons.shader.f16' : 'wind-ribbons.shader.f32',
+          code: f16 ? WIND_RIBBONS_SHADER_F16_WGSL : WIND_RIBBONS_SHADER_WGSL,
+        });
+        const desc: GPURenderPipelineDescriptor = {
+          label: 'wind-ribbons.pipeline',
+          layout: pipelineLayout,
+          vertex: { module, entryPoint: 'vs' },
+          fragment: {
+            module,
+            entryPoint: 'fs',
+            targets: [
+              {
+                format: SCENE_COLOR_FORMAT,
+                blend: {
+                  color: {
+                    operation: 'add',
+                    srcFactor: 'src-alpha',
+                    dstFactor: 'one-minus-src-alpha',
+                  },
+                  alpha: {
+                    operation: 'add',
+                    srcFactor: 'zero',
+                    dstFactor: 'one',
+                  },
                 },
               },
-            },
-          ],
-        },
-        primitive: { topology: 'triangle-list', cullMode: 'none' },
-        depthStencil: {
-          format: SCENE_DEPTH_FORMAT,
-          depthWriteEnabled: false,
-          depthCompare: 'greater-equal',
-        },
-      });
+            ],
+          },
+          primitive: { topology: 'triangle-list', cullMode: 'none' },
+          depthStencil: {
+            format: SCENE_DEPTH_FORMAT,
+            depthWriteEnabled: false,
+            depthCompare: 'greater-equal',
+          },
+        };
+        if (typeof device.createRenderPipelineAsync === 'function') {
+          try {
+            return await device.createRenderPipelineAsync(desc);
+          } catch (err) {
+            if (typeof device.createRenderPipeline === 'function') {
+              return device.createRenderPipeline(desc);
+            }
+            throw err;
+          }
+        }
+        return device.createRenderPipeline(desc);
+      };
+
+      let useF16 = Boolean(device.features?.has?.('shader-f16'));
+      let pipeline: GPURenderPipeline;
+      try {
+        pipeline = await compilePipeline(useF16);
+      } catch (err) {
+        if (!useF16) throw err;
+        if (token !== this.#initToken) return;
+        useF16 = false;
+        pipeline = await compilePipeline(false);
+      }
+      if (token !== this.#initToken) return;
 
       uniformBuffer = device.createBuffer({
         label: 'wind-ribbons.uniforms',
@@ -290,7 +349,11 @@ export class WindRibbonsPass implements RenderPass {
       this.#uniformBuffer = uniformBuffer;
       this.#storageBuffer = storageBuffer;
       this.#usedF16 = useF16;
+      this.#hasUploadedUniforms = false;
+      this.#hasUploadedStorage = false;
+      this.#lastUploadedStorageFloats = 0;
       this.#stats.usedF16 = useF16;
+      this.#stats.lastUploadedBytes = 0;
       this.#stats.lastSkipReason = 'ok';
     } catch (err) {
       safeDestroy(uniformBuffer);
@@ -305,6 +368,8 @@ export class WindRibbonsPass implements RenderPass {
 
   encode(baseCtx: FrameContext): void {
     const ctx = baseCtx as WindRibbonsFrameContext;
+    const shared = ctx?.sharedColorPass;
+    const canCoalesce = Boolean(shared?.encoder && (shared.hasDepth || shared.hasReadOnlyDepth));
     const device = this.#device;
     const pipeline = this.#pipeline;
     const uniformBuf = this.#uniformBuffer;
@@ -316,10 +381,12 @@ export class WindRibbonsPass implements RenderPass {
       !storageBuf ||
       !this.#layout ||
       !ctx?.view ||
-      !ctx.colorView ||
-      !ctx.depthView ||
       !ctx.frameUniforms ||
-      !ctx.encoder
+      (!canCoalesce &&
+        (!ctx.colorView ||
+          !ctx.depthView ||
+          !ctx.encoder ||
+          typeof ctx.encoder.beginRenderPass !== 'function'))
     ) {
       this.#recordSkip('uninitialized');
       return;
@@ -358,16 +425,23 @@ export class WindRibbonsPass implements RenderPass {
     }
 
     const rawTimeS = ctx.windRibbonsTimeS ?? ctx.timeS;
-    const animTimeS = this.#reducedMotion || !Number.isFinite(rawTimeS) ? 0 : rawTimeS;
+    const animTimeS =
+      this.#reducedMotion || !Number.isFinite(rawTimeS) ? 0 : floorMod(rawTimeS, 3600);
     let sunVis: number;
     if (this.#sunVisibleOverride !== null) {
       sunVis = this.#sunVisibleOverride;
     } else {
+      const camAbsS = wrapWindRibbonsAbsS(this.#camPos as RingPos, ring.circumferenceM);
+      const lightTimeS = this.#reducedMotion
+        ? 0
+        : Number.isFinite(ctx.view.timeS)
+          ? floorMod(ctx.view.timeS, 86_400)
+          : 0;
       lightAtInto(
         ring,
-        absS(this.#camPos as RingPos),
+        Number.isFinite(camAbsS) ? camAbsS : 0,
         this.#camPos.u,
-        Number.isFinite(ctx.view.timeS) ? ctx.view.timeS : 0,
+        lightTimeS,
         this.#lightSample,
       );
       sunVis = clamp(this.#lightSample.sunVisible, 0, 1);
@@ -400,14 +474,37 @@ export class WindRibbonsPass implements RenderPass {
     u[18] = 0;
     u[19] = 0;
 
-    device.queue.writeBuffer(uniformBuf, 0, u);
-    device.queue.writeBuffer(
-      storageBuf,
-      0,
-      this.#storage.buffer,
-      this.#storage.byteOffset,
-      visible * WIND_RIBBON_INSTANCE_BYTES,
-    );
+    let uploadedBytes = 0;
+    if (
+      !this.#hasUploadedUniforms ||
+      hasBitChanges(this.#uniformBits, this.#uploadedUniforms, WIND_RIBBON_UNIFORM_FLOATS)
+    ) {
+      device.queue.writeBuffer(uniformBuf, 0, u);
+      copyBits(this.#uniformBits, this.#uploadedUniforms, WIND_RIBBON_UNIFORM_FLOATS);
+      this.#hasUploadedUniforms = true;
+      uploadedBytes += WIND_RIBBON_UNIFORM_BYTES;
+    }
+
+    const storageFloats = visible * WIND_RIBBON_INSTANCE_FLOATS;
+    if (
+      !this.#hasUploadedStorage ||
+      this.#lastUploadedStorageFloats !== storageFloats ||
+      hasBitChanges(this.#storageBits, this.#uploadedStorage, storageFloats)
+    ) {
+      const storageBytes = visible * WIND_RIBBON_INSTANCE_BYTES;
+      device.queue.writeBuffer(
+        storageBuf,
+        0,
+        this.#storage.buffer,
+        this.#storage.byteOffset,
+        storageBytes,
+      );
+      copyBits(this.#storageBits, this.#uploadedStorage, storageFloats);
+      this.#hasUploadedStorage = true;
+      this.#lastUploadedStorageFloats = storageFloats;
+      uploadedBytes += storageBytes;
+    }
+    this.#stats.lastUploadedBytes = uploadedBytes;
 
     if (!this.#bindGroup || this.#boundFrameUniforms !== ctx.frameUniforms) {
       this.#bindGroup = device.createBindGroup({
@@ -422,8 +519,7 @@ export class WindRibbonsPass implements RenderPass {
       this.#boundFrameUniforms = ctx.frameUniforms;
     }
 
-    const shared = ctx.sharedColorPass;
-    if (shared?.encoder && shared.hasDepth) {
+    if (canCoalesce && shared) {
       applySharedColorViewport(
         shared.encoder,
         ctx.targets?.internalWidth,
@@ -434,11 +530,8 @@ export class WindRibbonsPass implements RenderPass {
       shared.encoder.setPipeline(pipeline);
       shared.encoder.setBindGroup(0, this.#bindGroup);
       shared.encoder.draw(WIND_RIBBON_VERTS_PER_INSTANCE, visible, 0, 0);
+      this.#stats.lastCoalesced = true;
     } else {
-      if (typeof ctx.encoder.beginRenderPass !== 'function') {
-        this.#recordSkip('uninitialized');
-        return;
-      }
       let pass: GPURenderPassEncoder | null = null;
       try {
         this.#colorAttachment.view = ctx.colorView;
@@ -462,6 +555,7 @@ export class WindRibbonsPass implements RenderPass {
           this.#depthAttachment.view = undefined as unknown as GPUTextureView;
         }
       }
+      this.#stats.lastCoalesced = false;
     }
 
     this.#stats.visibleCount = visible;
@@ -478,6 +572,9 @@ export class WindRibbonsPass implements RenderPass {
     this.#device = null;
     this.#ring = null;
     this.#usedF16 = false;
+    this.#hasUploadedUniforms = false;
+    this.#hasUploadedStorage = false;
+    this.#lastUploadedStorageFloats = 0;
     this.#stats.usedF16 = false;
     this.#recordSkip('uninitialized');
   }
@@ -485,7 +582,9 @@ export class WindRibbonsPass implements RenderPass {
   #recordSkip(reason: WindRibbonsSkipReason): void {
     this.#stats.visibleCount = 0;
     this.#stats.drawCalls = 0;
+    this.#stats.lastCoalesced = false;
     this.#stats.lastSkipReason = reason;
+    this.#stats.lastUploadedBytes = 0;
   }
 
   #destroyResources(): void {
@@ -504,5 +603,4 @@ export function createWindRibbonsPass(opts: WindRibbonsPassOptions = {}): WindRi
   return new WindRibbonsPass(opts);
 }
 
-const factory: RenderPassFactory = () => createWindRibbonsPass();
-export default factory;
+export default createWindRibbonsPass;

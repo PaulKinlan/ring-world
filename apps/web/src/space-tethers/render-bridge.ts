@@ -7,6 +7,7 @@ import { ringKey } from '@arcward/ringspec';
 
 export const SPACE_TETHERS_PORT_KEY = '__arcwardSpaceTethersPort';
 export const SPACE_TETHER_DEFAULT_DRAW_DIST_M = 16_000;
+export const MAX_SPACE_TETHERS_RING_KEY_CHARS = 256;
 
 export interface SpaceTethersConfigInput {
   readonly enabled?: boolean;
@@ -63,6 +64,16 @@ function takesSpaceTethers(pass: RenderPass): pass is SpaceTethersPassTaker {
   );
 }
 
+function own<T extends object>(obj: T, key: string): unknown {
+  return Object.hasOwn(obj, key) ? (obj as Record<string, unknown>)[key] : undefined;
+}
+
+function normalizeRingKey(raw: unknown): RingKey | null {
+  if (typeof raw !== 'string') return null;
+  if (raw.length === 0 || raw.length > MAX_SPACE_TETHERS_RING_KEY_CHARS) return null;
+  return raw;
+}
+
 function clampFinite(value: unknown, lo: number, hi: number, fallback: number): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
   const clamped = Math.min(Math.max(value, lo), hi);
@@ -70,9 +81,9 @@ function clampFinite(value: unknown, lo: number, hi: number, fallback: number): 
 }
 
 function safeRingKey(spec: RingSpec | null | undefined): RingKey | null {
-  if (!spec || typeof spec !== 'object') return null;
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return null;
   try {
-    return ringKey(spec);
+    return normalizeRingKey(ringKey(spec));
   } catch {
     return null;
   }
@@ -91,25 +102,28 @@ export function sanitizeSpaceTethersConfig(raw: unknown): Required<SpaceTethersC
       enclosure: 0,
     };
   }
-  const c = raw as Partial<SpaceTethersConfigInput>;
+  const surfaceRaw = own(raw, 'surfaceHeightM');
+  const surfaceHeightM =
+    typeof surfaceRaw === 'number' && Number.isFinite(surfaceRaw)
+      ? surfaceRaw === 0
+        ? 0
+        : surfaceRaw
+      : null;
   return {
-    enabled: c.enabled !== false,
-    reducedMotion: Boolean(c.reducedMotion),
-    drawDistM: clampFinite(c.drawDistM, 800, 48_000, SPACE_TETHER_DEFAULT_DRAW_DIST_M),
-    intensity: clampFinite(c.intensity, 0, 2, 1),
-    underground: Boolean(c.underground),
-    surfaceHeightM:
-      typeof c.surfaceHeightM === 'number' && Number.isFinite(c.surfaceHeightM)
-        ? c.surfaceHeightM
-        : null,
-    enclosure: clampFinite(c.enclosure, 0, 1, 0),
+    enabled: own(raw, 'enabled') !== false,
+    reducedMotion: Boolean(own(raw, 'reducedMotion')),
+    drawDistM: clampFinite(own(raw, 'drawDistM'), 800, 48_000, SPACE_TETHER_DEFAULT_DRAW_DIST_M),
+    intensity: clampFinite(own(raw, 'intensity'), 0, 2, 1),
+    underground: Boolean(own(raw, 'underground')),
+    surfaceHeightM,
+    enclosure: clampFinite(own(raw, 'enclosure'), 0, 1, 0),
   };
 }
 
-export function createSpaceTethersSender(port: MessagePort): SpaceTethersSender {
+export function createSpaceTethersSender(port: MessagePort | null | undefined): SpaceTethersSender {
   let closed = false;
   const post = (payload: SpaceTethersPortPayload): void => {
-    if (closed) return;
+    if (closed || !port || typeof port.postMessage !== 'function') return;
     try {
       port.postMessage(payload);
     } catch {
@@ -118,10 +132,11 @@ export function createSpaceTethersSender(port: MessagePort): SpaceTethersSender 
   };
   return {
     send(key, config) {
-      if (typeof key !== 'string' || key.length === 0) return;
+      const cleanKey = normalizeRingKey(key);
+      if (!cleanKey) return;
       post({
         type: 'setSpaceTethers',
-        ringKey: key,
+        ringKey: cleanKey,
         config: sanitizeSpaceTethersConfig(config),
       });
     },
@@ -129,13 +144,14 @@ export function createSpaceTethersSender(port: MessagePort): SpaceTethersSender 
       post({ type: 'setReducedMotion', reducedMotion: Boolean(reducedMotion) });
     },
     clear(key) {
-      post({ type: 'clear', ...(key ? { ringKey: key } : {}) });
+      const cleanKey = normalizeRingKey(key);
+      post({ type: 'clear', ...(cleanKey ? { ringKey: cleanKey } : {}) });
     },
     close() {
       if (closed) return;
       closed = true;
       try {
-        port.close();
+        port?.close?.();
       } catch {
         // Ignore already-closed ports.
       }
@@ -143,14 +159,13 @@ export function createSpaceTethersSender(port: MessagePort): SpaceTethersSender 
   };
 }
 
-function isSpaceTethersPortMessage(raw: unknown): raw is SpaceTethersPortMessage {
+export function isSpaceTethersPortMessage(raw: unknown): raw is SpaceTethersPortMessage {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
-  const candidate = raw as Partial<SpaceTethersPortMessage>;
+  const port = own(raw, 'port');
   return (
-    Object.hasOwn(candidate, SPACE_TETHERS_PORT_KEY) &&
-    candidate.__arcwardSpaceTethersPort === true &&
-    Boolean(candidate.port) &&
-    typeof (candidate.port as MessagePort).addEventListener === 'function'
+    own(raw, SPACE_TETHERS_PORT_KEY) === true &&
+    Boolean(port) &&
+    typeof (port as MessagePort).addEventListener === 'function'
   );
 }
 
@@ -162,6 +177,8 @@ export function attachSpaceTethersRenderBridge(
   scope: Pick<WorkerScope, 'addEventListener'>,
   baseHooks: RenderWorkerHooks = {},
 ): RenderWorkerHooks {
+  const safeBase: RenderWorkerHooks =
+    baseHooks && typeof baseHooks === 'object' && !Array.isArray(baseHooks) ? baseHooks : {};
   let takers: SpaceTethersPassTaker[] = [];
   let activeRingKey: RingKey | null = null;
   let lastRingKey: RingKey | null = null;
@@ -184,24 +201,34 @@ export function attachSpaceTethersRenderBridge(
           taker.setEnabled(lastConfig.enabled);
         }
       } catch (err) {
-        obs.error(err, { kind: 'render.space_tethers.set' });
+        try {
+          obs.error(err, { kind: 'render.space_tethers.set' });
+        } catch {
+          // Isolate telemetry failures inside bridge callbacks.
+        }
       }
     }
   };
 
   const onPortMessage = (ev: MessageEvent): void => {
-    const raw = ev?.data as Partial<SpaceTethersPortPayload> | null | undefined;
+    const raw = ev?.data;
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
-    if (raw.type === 'clear') {
-      if (typeof raw.ringKey === 'string' && lastRingKey && raw.ringKey !== lastRingKey) return;
+    const msgType = own(raw, 'type');
+    if (msgType === 'clear') {
+      const rawKey = own(raw, 'ringKey');
+      if (rawKey !== undefined) {
+        const cleanKey = normalizeRingKey(rawKey);
+        if (!cleanKey || (lastRingKey && cleanKey !== lastRingKey)) return;
+      }
       lastRingKey = null;
       lastConfig = { ...lastConfig, enabled: false };
       pushToPass();
       return;
     }
-    if (raw.type === 'setReducedMotion') {
-      if (typeof raw.reducedMotion === 'boolean') {
-        lastConfig = { ...lastConfig, reducedMotion: raw.reducedMotion };
+    if (msgType === 'setReducedMotion') {
+      const rm = own(raw, 'reducedMotion');
+      if (typeof rm === 'boolean') {
+        lastConfig = { ...lastConfig, reducedMotion: rm };
         for (const taker of takers) {
           try {
             taker.setReducedMotion?.(lastConfig.reducedMotion);
@@ -212,11 +239,12 @@ export function attachSpaceTethersRenderBridge(
       }
       return;
     }
-    if (raw.type !== 'setSpaceTethers') return;
-    if (typeof raw.ringKey !== 'string' || raw.ringKey.length === 0) return;
-    if (activeRingKey !== null && raw.ringKey !== activeRingKey) return;
-    lastRingKey = raw.ringKey;
-    lastConfig = sanitizeSpaceTethersConfig(raw.config);
+    if (msgType !== 'setSpaceTethers') return;
+    const cleanKey = normalizeRingKey(own(raw, 'ringKey'));
+    if (!cleanKey) return;
+    if (activeRingKey !== null && cleanKey !== activeRingKey) return;
+    lastRingKey = cleanKey;
+    lastConfig = sanitizeSpaceTethersConfig(own(raw, 'config'));
     pushToPass();
   };
 
@@ -239,19 +267,33 @@ export function attachSpaceTethersRenderBridge(
     }
   };
 
-  scope.addEventListener('message', (ev: MessageEvent) => {
-    if (isSpaceTethersPortMessage(ev?.data)) {
-      bindPort(ev.data.port);
-    }
-  });
+  try {
+    scope?.addEventListener?.('message', (ev: MessageEvent) => {
+      if (isSpaceTethersPortMessage(ev?.data)) {
+        bindPort(ev.data.port);
+      }
+    });
+  } catch {
+    // Ignore malformed or read-only worker scopes.
+  }
 
-  const baseOnInit = baseHooks.onInit;
-  const baseOnRing = baseHooks.onRing;
-  const baseOnPasses = baseHooks.onPasses;
+  const baseOnInit = safeBase.onInit;
+  const baseOnRing = safeBase.onRing;
+  const baseOnPasses = safeBase.onPasses;
 
   return {
-    ...baseHooks,
-    ...(baseOnInit ? { onInit: (init) => baseOnInit(init) } : {}),
+    ...safeBase,
+    ...(baseOnInit
+      ? {
+          onInit: (init) => {
+            try {
+              baseOnInit(init);
+            } catch {
+              // Isolate downstream hook errors.
+            }
+          },
+        }
+      : {}),
     onRing(spec: RingSpec) {
       activeRingKey = safeRingKey(spec);
       for (const taker of takers) {
@@ -262,7 +304,11 @@ export function attachSpaceTethersRenderBridge(
         }
       }
       pushToPass();
-      baseOnRing?.(spec);
+      try {
+        baseOnRing?.(spec);
+      } catch {
+        // Isolate downstream hook errors.
+      }
     },
     onPasses(passes: readonly RenderPass[], spec: RingSpec) {
       activeRingKey = safeRingKey(spec);
@@ -275,7 +321,11 @@ export function attachSpaceTethersRenderBridge(
         }
       }
       pushToPass();
-      baseOnPasses?.(passes, spec);
+      try {
+        baseOnPasses?.(passes, spec);
+      } catch {
+        // Isolate downstream hook errors.
+      }
     },
   };
 }

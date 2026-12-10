@@ -5,6 +5,8 @@ export {
   EYE_HEIGHT_M,
   RUN_SPEED_MPS,
   WALK_SPEED_MPS,
+  wrapPlayerAbsS,
+  wrapPlayerDeltaS,
 } from './capsule.ts';
 export {
   type PlacementResult,

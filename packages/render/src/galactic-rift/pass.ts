@@ -98,6 +98,13 @@ export class GalacticRiftPass implements RenderPass {
   #usingF16 = false;
 
   readonly #uniforms = new Float32Array(GALACTIC_RIFT_UNIFORM_FLOATS);
+  readonly #uniformU32 = new Uint32Array(
+    this.#uniforms.buffer,
+    this.#uniforms.byteOffset,
+    GALACTIC_RIFT_UNIFORM_FLOATS,
+  );
+  readonly #lastUniformU32 = new Uint32Array(GALACTIC_RIFT_UNIFORM_FLOATS);
+  #hasUploadedUniforms = false;
   readonly #scratch = createGalacticRiftScratch();
 
   readonly #colorAttachment: GPURenderPassColorAttachment = {
@@ -128,6 +135,8 @@ export class GalacticRiftPass implements RenderPass {
   lastMode: GalacticRiftMode | null = null;
   lastBandPairs = 0;
   lastAtmoClarity = 0;
+  /** Uniform bytes uploaded via `writeBuffer` on the last frame (`0` on skip or steady-state dedup). */
+  lastUploadedBytes = 0;
 
   constructor(opts: GalacticRiftOptions = {}) {
     this.#reducedMotion = opts.reducedMotion === true;
@@ -160,11 +169,7 @@ export class GalacticRiftPass implements RenderPass {
 
     let paramsBuffer: GPUBuffer | null = null;
     try {
-      const hasF16 = device.features?.has('shader-f16') === true;
-      const module = device.createShaderModule({
-        label: hasF16 ? 'galactic-rift-f16' : 'galactic-rift-f32',
-        code: hasF16 ? GALACTIC_RIFT_SHADER_F16_WGSL : GALACTIC_RIFT_SHADER_WGSL,
-      });
+      const wantsF16 = device.features?.has('shader-f16') === true;
       const layout = device.createBindGroupLayout({
         label: 'galactic-rift',
         entries: [
@@ -196,31 +201,66 @@ export class GalacticRiftPass implements RenderPass {
       ];
       const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
       const primitive: GPUPrimitiveState = { topology: 'triangle-list', cullMode: 'none' };
+      const createPipe = async (desc: GPURenderPipelineDescriptor): Promise<GPURenderPipeline> => {
+        if (typeof device.createRenderPipelineAsync === 'function') {
+          try {
+            return await createPipeline(device, desc);
+          } catch (asyncErr) {
+            if (this.#initToken !== token || this.#destroyed) throw asyncErr;
+            if (typeof device.createRenderPipeline === 'function') {
+              return device.createRenderPipeline(desc);
+            }
+            throw asyncErr;
+          }
+        }
+        return device.createRenderPipeline(desc);
+      };
+      const buildPipelines = async (
+        enableF16: boolean,
+      ): Promise<{ depthless: GPURenderPipeline; readOnlyDepth: GPURenderPipeline } | null> => {
+        const module = device.createShaderModule({
+          label: enableF16 ? 'galactic-rift-f16' : 'galactic-rift-f32',
+          code: enableF16 ? GALACTIC_RIFT_SHADER_F16_WGSL : GALACTIC_RIFT_SHADER_WGSL,
+        });
+        const depthless = await createPipe({
+          label: 'galactic-rift',
+          layout: pipelineLayout,
+          vertex: { module, entryPoint: 'vs_main' },
+          fragment: { module, entryPoint: 'fs_main', targets },
+          primitive,
+        });
+        if (this.#initToken !== token || this.#destroyed) {
+          return null;
+        }
 
-      const depthless = await createPipeline(device, {
-        label: 'galactic-rift',
-        layout: pipelineLayout,
-        vertex: { module, entryPoint: 'vs_main' },
-        fragment: { module, entryPoint: 'fs_main', targets },
-        primitive,
-      });
-      if (this.#initToken !== token || this.#destroyed) {
-        return;
+        const readOnlyDepth = await createPipe({
+          label: 'galactic-rift (ro-depth)',
+          layout: pipelineLayout,
+          vertex: { module, entryPoint: 'vs_main', constants: { GR_HW_DEPTH: 1 } },
+          fragment: { module, entryPoint: 'fs_main', targets },
+          primitive,
+          depthStencil: {
+            format: SCENE_DEPTH_FORMAT,
+            depthWriteEnabled: false,
+            depthCompare: 'greater-equal',
+          },
+        });
+        if (this.#initToken !== token || this.#destroyed) {
+          return null;
+        }
+        return { depthless, readOnlyDepth };
+      };
+
+      let hasF16 = wantsF16;
+      let built: { depthless: GPURenderPipeline; readOnlyDepth: GPURenderPipeline } | null;
+      try {
+        built = await buildPipelines(hasF16);
+      } catch (err) {
+        if (!hasF16 || this.#initToken !== token || this.#destroyed) throw err;
+        hasF16 = false;
+        built = await buildPipelines(false);
       }
-
-      const readOnlyDepth = await createPipeline(device, {
-        label: 'galactic-rift (ro-depth)',
-        layout: pipelineLayout,
-        vertex: { module, entryPoint: 'vs_main', constants: { GR_HW_DEPTH: 1 } },
-        fragment: { module, entryPoint: 'fs_main', targets },
-        primitive,
-        depthStencil: {
-          format: SCENE_DEPTH_FORMAT,
-          depthWriteEnabled: false,
-          depthCompare: 'greater-equal',
-        },
-      });
-      if (this.#initToken !== token || this.#destroyed) {
+      if (!built || this.#initToken !== token || this.#destroyed) {
         return;
       }
 
@@ -229,12 +269,18 @@ export class GalacticRiftPass implements RenderPass {
         size: GALACTIC_RIFT_UNIFORM_BYTES,
         usage: BUFFER_USAGE_UNIFORM | BUFFER_USAGE_COPY_DST,
       });
+      if (this.#initToken !== token || this.#destroyed) {
+        safeDestroy(paramsBuffer);
+        return;
+      }
 
       this.#device = device;
       this.#layout = layout;
-      this.#pipeline = depthless;
-      this.#readOnlyDepthPipeline = readOnlyDepth;
+      this.#pipeline = built.depthless;
+      this.#readOnlyDepthPipeline = built.readOnlyDepth;
       this.#paramsBuffer = paramsBuffer;
+      this.#hasUploadedUniforms = false;
+      this.lastUploadedBytes = 0;
       this.#usingF16 = hasF16;
     } catch (err) {
       safeDestroy(paramsBuffer);
@@ -255,32 +301,34 @@ export class GalacticRiftPass implements RenderPass {
     this.lastMode = null;
     this.lastBandPairs = 0;
     this.lastAtmoClarity = 0;
+    this.lastUploadedBytes = 0;
 
     const device = this.#device;
     const pipeline = this.#pipeline;
     const paramsBuffer = this.#paramsBuffer;
+    const layout = this.#layout;
     const ring = ctx?.ring ?? this.#ring;
+    const hifiCtx = ctx as HifiFrameContext;
+    const shared = hifiCtx?.sharedColorPass;
+    const sharedPipe = pipeline
+      ? resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline)
+      : null;
+    const hasShared = Boolean(shared?.encoder && sharedPipe);
+    const hasStandalone = Boolean(
+      ctx?.colorView && typeof ctx?.encoder?.beginRenderPass === 'function',
+    );
     if (
       this.#destroyed ||
       !device ||
       !pipeline ||
       !paramsBuffer ||
+      !layout ||
       !ring ||
       !ctx?.view ||
       !ctx.frameUniforms ||
-      !ctx.colorView ||
       !ctx.depthView ||
-      !ctx.encoder
+      (!hasShared && !hasStandalone)
     ) {
-      this.lastSkipReason = 'uninitialized';
-      return;
-    }
-
-    const hifiCtx = ctx as HifiFrameContext;
-    const shared = hifiCtx.sharedColorPass;
-    const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
-    const hasShared = Boolean(shared?.encoder && sharedPipe);
-    if (!hasShared && typeof ctx.encoder.beginRenderPass !== 'function') {
       this.lastSkipReason = 'uninitialized';
       return;
     }
@@ -316,25 +364,36 @@ export class GalacticRiftPass implements RenderPass {
     this.lastMode = packed.mode;
     this.lastBandPairs = packed.bandPairs;
 
-    device.queue.writeBuffer(
-      paramsBuffer,
-      0,
-      this.#uniforms.buffer,
-      this.#uniforms.byteOffset,
-      GALACTIC_RIFT_UNIFORM_BYTES,
-    );
+    let dirty = !this.#hasUploadedUniforms;
+    if (!dirty) {
+      for (let i = 0; i < GALACTIC_RIFT_UNIFORM_FLOATS; i++) {
+        if (this.#uniformU32[i] !== this.#lastUniformU32[i]) {
+          dirty = true;
+          break;
+        }
+      }
+    }
+    if (dirty) {
+      device.queue.writeBuffer(
+        paramsBuffer,
+        0,
+        this.#uniforms.buffer,
+        this.#uniforms.byteOffset,
+        GALACTIC_RIFT_UNIFORM_BYTES,
+      );
+      this.#lastUniformU32.set(this.#uniformU32);
+      this.#hasUploadedUniforms = true;
+      this.lastUploadedBytes = GALACTIC_RIFT_UNIFORM_BYTES;
+    }
 
     if (
       !this.#bindGroup ||
       this.#boundFrameUniforms !== ctx.frameUniforms ||
       this.#boundDepthView !== ctx.depthView
     ) {
-      if (!this.#layout) {
-        return;
-      }
       this.#bindGroup = device.createBindGroup({
         label: 'galactic-rift',
-        layout: this.#layout,
+        layout,
         entries: [
           { binding: 0, resource: { buffer: ctx.frameUniforms } },
           { binding: 1, resource: { buffer: paramsBuffer } },
@@ -393,6 +452,8 @@ export class GalacticRiftPass implements RenderPass {
     this.#depthAttachment.view = undefined as unknown as GPUTextureView;
     this.#device = null;
     this.#usingF16 = false;
+    this.#hasUploadedUniforms = false;
+    this.lastUploadedBytes = 0;
   }
 }
 

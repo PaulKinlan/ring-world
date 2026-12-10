@@ -128,5 +128,12 @@ describe('default M1.5 visual stack & render-hifi umbrella', () => {
         65536,
       ),
     ).toBe(0);
+
+    // Non-quantised circumference must not throw RangeError from deltaPosS inside viewSpeedMps.
+    expect(viewSpeedMps({ pos: p0, t: 1000 }, { pos: p1, t: 1500 }, 1000)).toBeCloseTo(100, 6);
+    expect(isFlagDisabled(null as unknown as ReadonlySet<string>, 'render-clouds')).toBe(false);
+    expect(
+      resolveSkeletonDefaultFlags(null as unknown as ReadonlySet<string>).length,
+    ).toBeGreaterThan(0);
   });
 });

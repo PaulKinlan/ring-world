@@ -52,6 +52,7 @@ function sunFromAngles() {
 }
 
 function applyPreset(name) {
+  if (typeof name !== 'string' || !Object.hasOwn(PRESETS, name)) return;
   const p = PRESETS[name];
   if (!p) return;
   state.pos = [...p.cam];
@@ -84,10 +85,13 @@ async function main() {
     return;
   }
   window.__renderer = r;
-  const fixedW = +params.get('w'), fixedH = +params.get('h');
+  const rawW = Number(params.get('w')), rawH = Number(params.get('h'));
+  const fixedW = Number.isFinite(rawW) && rawW > 0 ? Math.round(rawW) : 0;
+  const fixedH = Number.isFinite(rawH) && rawH > 0 ? Math.round(rawH) : 0;
   const size = () => {
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const w = fixedW || Math.round(canvas.clientWidth * dpr), h = fixedH || Math.round(canvas.clientHeight * dpr);
+    const w = fixedW || Math.max(1, Math.round(canvas.clientWidth * dpr));
+    const h = fixedH || Math.max(1, Math.round(canvas.clientHeight * dpr));
     r.resize(w, h);
   };
   size();
@@ -95,19 +99,27 @@ async function main() {
 
   const presetSel = $('preset');
   for (const [k, p] of Object.entries(PRESETS)) presetSel.add(new Option(p.label, k));
-  presetSel.value = params.get('preset') || 'first-light';
+  const rawPreset = params.get('preset');
+  presetSel.value = rawPreset && Object.hasOwn(PRESETS, rawPreset) ? rawPreset : 'first-light';
   presetSel.onchange = () => applyPreset(presetSel.value);
   const qSel = $('quality');
   for (const [k, q] of Object.entries(QUALITY)) qSel.add(new Option(q.label, k));
-  qSel.value = qName;
+  qSel.value = r.qualityName;
   qSel.onchange = () => { params.set('q', qSel.value); params.set('preset', presetSel.value); location.search = params.toString(); };
   applyPreset(presetSel.value);
   if (params.get('cam')) {
     const c = params.get('cam').split(',').map(Number);
-    state.pos = [c[0], c[1], c[2]]; state.yaw = c[3] * deg; state.pitch = c[4] * deg;
-    state.walk = false;
+    if (c.length >= 5 && c.slice(0, 5).every(Number.isFinite)) {
+      state.pos = [c[0], c[1], c[2]]; state.yaw = c[3] * deg; state.pitch = c[4] * deg;
+      state.walk = false;
+    }
   }
-  if (params.get('sun')) { const s = params.get('sun').split(',').map(Number); state.sunEl = s[0]; state.sunAz = s[1]; sunFromAngles(); }
+  if (params.get('sun')) {
+    const s = params.get('sun').split(',').map(Number);
+    if (s.length >= 2 && s.slice(0, 2).every(Number.isFinite)) {
+      state.sunEl = s[0]; state.sunAz = s[1]; sunFromAngles();
+    }
+  }
   for (const id of ['sunEl', 'sunAz']) $(id).oninput = () => { state[id] = +$(id).value; sunFromAngles(); };
   $('clouds').oninput = () => { state.cloudCoverage = +$('clouds').value; };
   $('haze').oninput = () => { state.haze = +$('haze').value; };
@@ -123,7 +135,7 @@ async function main() {
   // ---------- controls: drag to look, WASD to move, wheel for speed ----------
   const keys = new Set();
   let speed = 6, dragging = false, lx = 0, ly = 0;
-  addEventListener('keydown', e => { if (e.target.tagName !== 'INPUT') keys.add(e.code); if (e.code === 'KeyH') document.body.classList.toggle('clean'); });
+  addEventListener('keydown', e => { if (e.target?.tagName !== 'INPUT') keys.add(e.code); if (e.code === 'KeyH') document.body.classList.toggle('clean'); });
   addEventListener('keyup', e => keys.delete(e.code));
   canvas.addEventListener('pointerdown', e => { dragging = true; lx = e.clientX; ly = e.clientY; canvas.setPointerCapture(e.pointerId); });
   canvas.addEventListener('pointerup', () => { dragging = false; });
@@ -172,6 +184,8 @@ async function main() {
         const key = lum(0) + lum(12) * Math.max(state.sunDir[1], 0.0);
         const target = 4.0 / Math.max(key, 1e-3);
         if (!state.autoExp || Math.abs(target / state.autoExp - 1) > 0.05) state.autoExp = target;
+      }).catch(() => {
+        r.ambPending = false;
       });
     }
     state.exposureUsed = state.exposure * (state.autoExp || 0);
@@ -192,7 +206,8 @@ async function main() {
       } else done();
     }
     const gt = Object.entries(r.gpuTimes).map(([k, v]) => `${k} ${v.toFixed(2)}`).join(' · ');
-    $('hud').textContent = `${fps.toFixed(0)} fps · ${r.rw}×${r.rh} internal · ${QUALITY[qName]?.label || qName}` +
+    const qLabel = Object.hasOwn(QUALITY, r.qualityName) ? QUALITY[r.qualityName].label : r.qualityName;
+    $('hud').textContent = `${fps.toFixed(0)} fps · ${r.rw}×${r.rh} internal · ${qLabel}` +
       (gt ? `\nGPU ms: ${gt}` : '') + `\npos ${state.pos.map(v => v.toFixed(0)).join(', ')} · yaw ${(state.yaw / deg).toFixed(0)}° pitch ${(state.pitch / deg).toFixed(0)}°` +
       (r.accumN > 0 ? ` · still, ${r.accumN} frames accumulated` : '') + (r.lastError ? `\nerror: ${r.lastError}` : '');
     if (r.offscreen) r.device.queue.onSubmittedWorkDone().then(() => setTimeout(loop, 0)); else requestAnimationFrame(loop);

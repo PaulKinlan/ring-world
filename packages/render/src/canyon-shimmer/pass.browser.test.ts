@@ -181,6 +181,7 @@ describe('canyon-shimmer WebGPU browser tests', () => {
     view.set({ timeS: 55 }, true);
     const rm1 = await captureFrame(renderer);
     expect(maxByteDiff(rm0.rgba, rm1.rgba)).toBe(0);
+    expect(pass.lastUploadedBytes).toBe(0);
     pass.setReducedMotion(false);
 
     // 3. Cool sun (twilight/night) strict 0-draw / 0-px skip.

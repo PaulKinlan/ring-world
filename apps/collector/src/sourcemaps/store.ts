@@ -81,14 +81,22 @@ export function isBlockedSourceMapPath(pathname: string): boolean {
  * and URL-encoding every validated segment so double-encoded dots or `#`/`?` cannot escape
  * the private prefix or alter URL parsing.
  */
+function hasControlChar(s: string): boolean {
+  for (let i = 0; i < s.length; i++) {
+    const code = s.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
 export function privateMapPath(scriptPathname: string): string | null {
-  if (typeof scriptPathname !== 'string') return null;
+  if (typeof scriptPathname !== 'string' || hasControlChar(scriptPathname)) return null;
   const decoded = safeDecodePath(scriptPathname).replace(/\\/g, '/');
-  if (!decoded.startsWith('/')) return null;
+  if (!decoded.startsWith('/') || hasControlChar(decoded)) return null;
   const segments = decoded.split('/').filter(Boolean);
   if (segments.length === 0) return null;
   for (const seg of segments) {
-    if (seg === '.' || seg === '..' || seg.includes('\0')) return null;
+    if (seg === '.' || seg === '..' || hasControlChar(seg)) return null;
   }
   const last = segments[segments.length - 1] ?? '';
   if (!/\.(?:m?js|cjs)$/i.test(last)) return null;
@@ -192,7 +200,10 @@ export function createAssetsMapStore(
       let parsed: ParsedSourceMap | null = null;
       try {
         const url = new URL(mapPath, origin);
-        if (url.pathname.startsWith(`${SOURCEMAP_PREFIX}/`)) {
+        if (
+          (url.protocol === 'http:' || url.protocol === 'https:') &&
+          url.pathname.startsWith(`${SOURCEMAP_PREFIX}/`)
+        ) {
           const res = await assets.fetch(new Request(url));
           if (res.ok) {
             const text = await readResponseUtf8Bounded(res, maxMapBytes);

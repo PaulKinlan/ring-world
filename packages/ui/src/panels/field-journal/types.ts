@@ -166,11 +166,41 @@ export const UI_JOURNAL_GLYPHS: readonly UiJournalBuilderGlyph[] = [
   'star',
 ];
 
+/** Hard upper bound on journal entries accepted per snapshot payload. */
+export const MAX_JOURNAL_ENTRIES = 256;
+
+/** Hard upper bound on sanitized single-line text fields in journal payloads. */
+export const MAX_JOURNAL_TEXT_LEN = 160;
+
+const MAX_JOURNAL_DISTANCE_M = 1_000_000_000;
+
+function own(obj: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
+
+function stripControlChars(raw: string): string {
+  let out = '';
+  for (let i = 0; i < raw.length; i++) {
+    const code = raw.charCodeAt(i);
+    if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) continue;
+    out += raw[i];
+  }
+  return out;
+}
+
+function cleanText(raw: unknown, fallback: string, maxLen = MAX_JOURNAL_TEXT_LEN): string {
+  if (typeof raw !== 'string') return fallback;
+  const cleaned = stripControlChars(raw).trim();
+  if (cleaned.length === 0) return fallback;
+  return cleaned.length > maxLen ? cleaned.slice(0, maxLen) : cleaned;
+}
+
 export function formatJournalDistance(meters: number): string {
   if (typeof meters !== 'number' || !Number.isFinite(meters) || meters <= 0) return '0 m';
-  if (meters >= 10_000) return `${Math.round(meters / 1000)} km`;
-  if (meters >= 1000) return `${(Math.round(meters / 100) / 10).toFixed(1)} km`;
-  return `${Math.round(meters)} m`;
+  const clamped = Math.min(meters, MAX_JOURNAL_DISTANCE_M);
+  if (clamped >= 9_950) return `${Math.round(clamped / 1000)} km`;
+  if (clamped >= 999.5) return `${(Math.round(clamped / 100) / 10).toFixed(1)} km`;
+  return `${Math.round(clamped)} m`;
 }
 
 function finiteNonNeg(raw: unknown, fallback = 0): number {
@@ -197,9 +227,12 @@ function normalizeGlyphSightings(raw: unknown): Record<UiJournalBuilderGlyph, nu
 function sanitizeJournalEntry(raw: unknown): UiJournalEntry | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const e = raw as Record<string, unknown>;
-  if (typeof e.id !== 'string' || e.id.length === 0) return null;
-  if (typeof e.kind !== 'string' || !Object.hasOwn(UI_JOURNAL_KIND_LABELS, e.kind)) return null;
-  const tagsRaw = Array.isArray(e.tags) ? e.tags : [];
+  const id = cleanText(own(e, 'id'), '');
+  if (id.length === 0) return null;
+  const rawKind = own(e, 'kind');
+  if (typeof rawKind !== 'string' || !Object.hasOwn(UI_JOURNAL_KIND_LABELS, rawKind)) return null;
+  const rawTags = own(e, 'tags');
+  const tagsRaw = Array.isArray(rawTags) ? rawTags : [];
   const tags: UiJournalFieldTag[] = [];
   for (const tag of tagsRaw) {
     if (
@@ -210,28 +243,26 @@ function sanitizeJournalEntry(raw: unknown): UiJournalEntry | null {
       tags.push(tag as UiJournalFieldTag);
     }
   }
+  const rawGlyph = own(e, 'glyph');
   const glyph =
-    typeof e.glyph === 'string' && Object.hasOwn(UI_JOURNAL_GLYPH_LABELS, e.glyph)
-      ? (e.glyph as UiJournalBuilderGlyph)
+    typeof rawGlyph === 'string' && Object.hasOwn(UI_JOURNAL_GLYPH_LABELS, rawGlyph)
+      ? (rawGlyph as UiJournalBuilderGlyph)
       : null;
-  const elevRaw =
-    typeof e.elevationM === 'number' && Number.isFinite(e.elevationM) ? e.elevationM : 0;
+  const rawElev = own(e, 'elevationM');
+  const elevRaw = typeof rawElev === 'number' && Number.isFinite(rawElev) ? rawElev : 0;
   return {
-    id: e.id,
-    seq: finiteIntNonNeg(e.seq, 0),
-    kind: e.kind as UiJournalEntryKind,
-    addressLabel:
-      typeof e.addressLabel === 'string' && e.addressLabel.trim().length > 0
-        ? e.addressLabel.trim()
-        : 'Survey Site',
-    provinceId: finiteIntNonNeg(e.provinceId, 0),
-    sectorCode: typeof e.sectorCode === 'string' ? e.sectorCode : '',
+    id,
+    seq: finiteIntNonNeg(own(e, 'seq'), 0),
+    kind: rawKind as UiJournalEntryKind,
+    addressLabel: cleanText(own(e, 'addressLabel'), 'Survey Site'),
+    provinceId: finiteIntNonNeg(own(e, 'provinceId'), 0),
+    sectorCode: cleanText(own(e, 'sectorCode'), ''),
     elevationM: elevRaw === 0 ? 0 : elevRaw,
-    distanceM: finiteNonNeg(e.distanceM, 0),
+    distanceM: finiteNonNeg(own(e, 'distanceM'), 0),
     tags,
     glyph,
-    simTimeS: finiteNonNeg(e.simTimeS, 0),
-    pinned: Boolean(e.pinned),
+    simTimeS: finiteNonNeg(own(e, 'simTimeS'), 0),
+    pinned: Boolean(own(e, 'pinned')),
   };
 }
 
@@ -240,29 +271,35 @@ export function normalizeFieldJournalDetail(raw: unknown): FieldJournalPanelDeta
   const d = raw as Record<string, unknown>;
 
   let entries: UiJournalEntry[] | undefined;
-  if ('entries' in d && d.entries !== undefined) {
-    entries = Array.isArray(d.entries)
-      ? d.entries.map(sanitizeJournalEntry).filter((x): x is UiJournalEntry => x !== null)
-      : [];
+  const rawEntries = own(d, 'entries');
+  if (rawEntries !== undefined) {
+    if (Array.isArray(rawEntries)) {
+      entries = [];
+      for (const item of rawEntries) {
+        if (entries.length >= MAX_JOURNAL_ENTRIES) break;
+        const clean = sanitizeJournalEntry(item);
+        if (clean) entries.push(clean);
+      }
+    } else {
+      entries = [];
+    }
   }
 
   let summary: UiJournalSummary | null | undefined;
-  if ('summary' in d && d.summary !== undefined) {
-    if (d.summary === null) {
+  const rawSummary = own(d, 'summary');
+  if (rawSummary !== undefined) {
+    if (rawSummary === null) {
       summary = null;
-    } else if (typeof d.summary === 'object' && !Array.isArray(d.summary)) {
-      const s = d.summary as Record<string, unknown>;
+    } else if (typeof rawSummary === 'object' && !Array.isArray(rawSummary)) {
+      const s = rawSummary as Record<string, unknown>;
       summary = {
-        ringLabel:
-          typeof s.ringLabel === 'string' && s.ringLabel.trim().length > 0
-            ? s.ringLabel.trim()
-            : 'Current Ring',
-        totalEntries: finiteIntNonNeg(s.totalEntries, entries?.length ?? 0),
-        pinnedCount: finiteIntNonNeg(s.pinnedCount, 0),
-        visitedProvinceCount: finiteIntNonNeg(s.visitedProvinceCount, 0),
-        decodedGlyphCount: finiteIntNonNeg(s.decodedGlyphCount, 0),
-        distanceTraveledM: finiteNonNeg(s.distanceTraveledM, 0),
-        glyphSightings: normalizeGlyphSightings(s.glyphSightings),
+        ringLabel: cleanText(own(s, 'ringLabel'), 'Current Ring'),
+        totalEntries: finiteIntNonNeg(own(s, 'totalEntries'), entries?.length ?? 0),
+        pinnedCount: finiteIntNonNeg(own(s, 'pinnedCount'), 0),
+        visitedProvinceCount: finiteIntNonNeg(own(s, 'visitedProvinceCount'), 0),
+        decodedGlyphCount: finiteIntNonNeg(own(s, 'decodedGlyphCount'), 0),
+        distanceTraveledM: finiteNonNeg(own(s, 'distanceTraveledM'), 0),
+        glyphSightings: normalizeGlyphSightings(own(s, 'glyphSightings')),
       };
     } else {
       summary = null;
@@ -270,15 +307,18 @@ export function normalizeFieldJournalDetail(raw: unknown): FieldJournalPanelDeta
   }
 
   let status: FieldJournalStatus | null | undefined;
-  if ('status' in d && d.status !== undefined) {
-    if (d.status === null) {
+  const rawStatus = own(d, 'status');
+  if (rawStatus !== undefined) {
+    if (rawStatus === null) {
       status = null;
-    } else if (typeof d.status === 'object' && !Array.isArray(d.status)) {
-      const st = d.status as Record<string, unknown>;
-      if (typeof st.text === 'string') {
+    } else if (typeof rawStatus === 'object' && !Array.isArray(rawStatus)) {
+      const st = rawStatus as Record<string, unknown>;
+      const rawText = own(st, 'text');
+      if (typeof rawText === 'string') {
+        const rawKind = own(st, 'kind');
         const kind =
-          st.kind === 'ok' || st.kind === 'error' || st.kind === 'info' ? st.kind : 'info';
-        status = { kind, text: st.text };
+          rawKind === 'ok' || rawKind === 'error' || rawKind === 'info' ? rawKind : 'info';
+        status = { kind, text: cleanText(rawText, '') };
       } else {
         status = null;
       }
@@ -287,9 +327,10 @@ export function normalizeFieldJournalDetail(raw: unknown): FieldJournalPanelDeta
     }
   }
 
+  const rawOpen = own(d, 'openDialog');
   return {
-    active: Boolean(d.active),
-    openDialog: typeof d.openDialog === 'boolean' ? d.openDialog : undefined,
+    active: Boolean(own(d, 'active')),
+    openDialog: typeof rawOpen === 'boolean' ? rawOpen : undefined,
     entries,
     summary,
     status,

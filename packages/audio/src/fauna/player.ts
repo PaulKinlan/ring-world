@@ -110,9 +110,53 @@ interface PlaybackStats {
   underrunEvents: number;
 }
 
+function isContextClosed(ctx: BaseAudioContext): boolean {
+  try {
+    return ctx?.state === 'closed';
+  } catch {
+    return true;
+  }
+}
+
+function ownOpt<K extends keyof CreateFaunaAudioControllerOptions>(
+  opts: CreateFaunaAudioControllerOptions,
+  key: K,
+): CreateFaunaAudioControllerOptions[K] {
+  return Object.hasOwn(opts, key) ? opts[key] : undefined;
+}
+
 function playbackStats(ctx: BaseAudioContext): PlaybackStats | null {
-  const s = (ctx as { playbackStats?: PlaybackStats }).playbackStats;
-  return s && typeof s.underrunEvents === 'number' ? s : null;
+  try {
+    const s = (ctx as { playbackStats?: PlaybackStats }).playbackStats;
+    return s && typeof s.underrunEvents === 'number' ? s : null;
+  } catch {
+    return null;
+  }
+}
+
+function rampGain(ctx: BaseAudioContext, output: GainNode, target: number, tauS: number): void {
+  const t = Number.isFinite(ctx.currentTime) ? Math.max(0, ctx.currentTime) : 0;
+  const param = output.gain as AudioParam & {
+    cancelAndHoldAtTime?: (cancelTime: number) => AudioParam;
+  };
+  try {
+    if (typeof param.cancelAndHoldAtTime === 'function') {
+      param.cancelAndHoldAtTime(t);
+    } else if (typeof param.cancelScheduledValues === 'function') {
+      param.cancelScheduledValues(t);
+    }
+  } catch {
+    // Ignore non-standard AudioParam cancellation errors.
+  }
+  try {
+    param.setTargetAtTime(target, t, tauS);
+  } catch {
+    try {
+      param.value = target;
+    } catch {
+      // Ignore read-only/closed AudioParam fallback errors.
+    }
+  }
 }
 
 function isFaunaCallKind(kind: unknown): kind is FaunaCallKind {
@@ -124,17 +168,23 @@ function isFaunaCallKind(kind: unknown): kind is FaunaCallKind {
  */
 export function createFaunaAudioController(
   ctx?: BaseAudioContext | null,
-  opts: CreateFaunaAudioControllerOptions = {},
+  opts?: CreateFaunaAudioControllerOptions | null,
 ): FaunaAudioController {
-  const safeOpts = opts && typeof opts === 'object' ? opts : {};
-  const createCtxFn = safeOpts.createContext ?? defaultCreateContext;
-  const seed = ringSeedToAudioSeed(safeOpts.seed ?? 0x9e37_79b9);
+  const safeOpts: CreateFaunaAudioControllerOptions =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
+  const optCreateContext = ownOpt(safeOpts, 'createContext');
+  const optSeed = ownOpt(safeOpts, 'seed');
+  const optVolume = ownOpt(safeOpts, 'volume');
+  const optOnCue = ownOpt(safeOpts, 'onCue');
+  const createCtxFn =
+    typeof optCreateContext === 'function' ? optCreateContext : defaultCreateContext;
+  const seed = ringSeedToAudioSeed(optSeed ?? 0x9e37_79b9);
 
   let audioCtx: BaseAudioContext | null = ctx ?? null;
   let ownsContext = false;
   let contextAttempted = Boolean(ctx);
   let unlocked = false;
-  let masterVolume = safeOpts.volume === undefined ? 0.65 : clampFinite(safeOpts.volume, 0, 2, 0);
+  let masterVolume = optVolume === undefined ? 0.65 : clampFinite(optVolume, 0, 2, 0);
 
   let output: GainNode | null = null;
   let outputConnected = false;
@@ -168,7 +218,7 @@ export function createFaunaAudioController(
   let hasSent = false;
 
   const canAudioRun = (): boolean => {
-    if (!audioCtx || audioCtx.state === 'closed') return false;
+    if (!audioCtx || isContextClosed(audioCtx)) return false;
     return unlocked || audioCtx.state === 'running' || isOfflineAudioContext(audioCtx);
   };
 
@@ -229,26 +279,13 @@ export function createFaunaAudioController(
     const wasConnected = outputConnected;
     outputConnected = false;
     if (out) {
+      if (audioCtx && !isContextClosed(audioCtx)) {
+        rampGain(audioCtx, out, 0, 0.005);
+      }
       safeTeardownWorklet(cur, out, wasConnected, sendStop);
       output = null;
     } else if (cur) {
-      try {
-        if (sendStop) cur.port.postMessage({ type: 'stop' });
-      } catch {
-        // Ignore closed port.
-      }
-      cur.port.onmessage = null;
-      cur.onprocessorerror = null;
-      try {
-        cur.port.close();
-      } catch {
-        // Ignore closed port.
-      }
-      try {
-        cur.disconnect();
-      } catch {
-        // Ignore disconnected node.
-      }
+      safeTeardownWorklet(cur, null, false, sendStop);
     }
     rejectWaiting('fauna audio stopped');
   };
@@ -281,7 +318,7 @@ export function createFaunaAudioController(
   };
 
   const canUseWorklet = (c: BaseAudioContext): boolean => {
-    if (workletFailed || c.state === 'closed') return false;
+    if (workletFailed || isContextClosed(c)) return false;
     const aw = (c as { audioWorklet?: { addModule?: unknown } }).audioWorklet;
     return (
       Boolean(aw && typeof aw.addModule === 'function') &&
@@ -307,7 +344,13 @@ export function createFaunaAudioController(
 
     const startup = (async () => {
       await c.audioWorklet.addModule(workletUrl);
-      if (disposed || workletFailed || gen !== startGen) return;
+      if (disposed || workletFailed || gen !== startGen || isContextClosed(c)) {
+        if (!disposed && !workletFailed && gen === startGen) {
+          workletFailed = true;
+          teardownWorklet(false);
+        }
+        return;
+      }
       const processorOptions: FaunaWorkletOptions = {
         seed,
         initialParams: { ...current },
@@ -318,8 +361,12 @@ export function createFaunaAudioController(
         outputChannelCount: [2],
         processorOptions,
       });
-      if (disposed || workletFailed || gen !== startGen) {
+      if (disposed || workletFailed || gen !== startGen || isContextClosed(c)) {
         safeTeardownWorklet(workletNode, out, false, true);
+        if (!disposed && !workletFailed && gen === startGen) {
+          workletFailed = true;
+          teardownWorklet(false);
+        }
         return;
       }
       node = workletNode;
@@ -328,7 +375,8 @@ export function createFaunaAudioController(
       hasSent = true;
 
       workletNode.port.onmessage = (ev: MessageEvent<FaunaWorkletOut>) => {
-        const m = ev.data;
+        const m = ev?.data;
+        if (!m || typeof m !== 'object') return;
         const w = waiting.get(m.id);
         if (!w) return;
         waiting.delete(m.id);
@@ -339,7 +387,11 @@ export function createFaunaAudioController(
         if (workletFailed || disposed || gen !== startGen) return;
         workletFailed = true;
         teardownWorklet(true);
-        obs.error(new Error('fauna audio processor error'));
+        try {
+          obs.error(new Error('fauna audio processor error'));
+        } catch {
+          // Isolate telemetry failures.
+        }
       };
 
       const queued = pending.splice(0, pending.length);
@@ -361,24 +413,37 @@ export function createFaunaAudioController(
             underruns ?? 0,
           );
           if (delta > 0) {
-            obs.count('audio.underruns', delta);
-            obs.event('audio.underrun', { events: delta, total, source: 'fauna' });
+            try {
+              obs.count('audio.underruns', delta);
+              obs.event('audio.underrun', { events: delta, total, source: 'fauna' });
+            } catch {
+              // Isolate telemetry failures.
+            }
           }
           underruns = total;
         }, UNDERRUN_POLL_MS);
+        (timer as unknown as { unref?: () => void }).unref?.();
       }
 
-      obs.event('audio.fauna.start', {
-        sampleRate: c.sampleRate,
-        underrunsMeasured: pStats !== null,
-      });
+      try {
+        obs.event('audio.fauna.start', {
+          sampleRate: c.sampleRate,
+          underrunsMeasured: pStats !== null,
+        });
+      } catch {
+        // Isolate telemetry failures.
+      }
     })();
 
     readyPromise = startup.catch((err: unknown) => {
       if (!workletFailed && !disposed && gen === startGen) {
         workletFailed = true;
         teardownWorklet(node !== null);
-        obs.error(err, { where: 'audio.fauna.start' });
+        try {
+          obs.error(err, { where: 'audio.fauna.start' });
+        } catch {
+          // Isolate telemetry failures.
+        }
       }
     });
   };
@@ -423,14 +488,14 @@ export function createFaunaAudioController(
   };
 
   const emitCues = (nowMs?: number): void => {
-    if (!safeOpts.onCue) return;
+    if (typeof optOnCue !== 'function') return;
     const ts = nowMs ?? (typeof performance !== 'undefined' ? performance.now() : 0);
     evaluateFaunaCues(cueTracker, current, ts, cueBuffer);
     for (let i = 0; i < cueBuffer.length; i++) {
       const ev = cueBuffer[i];
       if (!ev) continue;
       try {
-        safeOpts.onCue(ev);
+        optOnCue(ev);
       } catch {
         // Isolate UI caption listener throws from audio updates.
       }
@@ -498,17 +563,8 @@ export function createFaunaAudioController(
     setVolume(v: number): void {
       if (disposed) return;
       masterVolume = clampFinite(v, 0, 2, 0);
-      if (output && audioCtx && audioCtx.state !== 'closed') {
-        const t = Number.isFinite(audioCtx.currentTime) ? audioCtx.currentTime : 0;
-        try {
-          output.gain.setTargetAtTime(masterVolume, t, 0.04);
-        } catch {
-          try {
-            output.gain.value = masterVolume;
-          } catch {
-            // Ignore read-only/closed AudioParam fallback errors.
-          }
-        }
+      if (output && audioCtx && !isContextClosed(audioCtx)) {
+        rampGain(audioCtx, output, masterVolume, 0.04);
       }
     },
 
@@ -551,7 +607,11 @@ export function createFaunaAudioController(
       ownsContext = false;
 
       if (startedAudio) {
-        obs.event('audio.fauna.stop', {});
+        try {
+          obs.event('audio.fauna.stop', {});
+        } catch {
+          // Isolate telemetry failures during teardown.
+        }
       }
     },
   };

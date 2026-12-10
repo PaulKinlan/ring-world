@@ -28,6 +28,7 @@ export function applyLookTs(
   dyPx: number,
   out: { yaw: number; pitch: number },
 ): void {
+  if (!out || typeof out !== 'object') return;
   if (Number.isFinite(dxPx)) {
     out.yaw = wrapAngleTs((Number.isFinite(yaw) ? yaw : 0) + dxPx * LOOK_RAD_PER_PX);
   }
@@ -60,6 +61,7 @@ export function applyLook(
   dyPx: number,
   out: { yaw: number; pitch: number },
 ): void {
+  if (!out || typeof out !== 'object') return;
   if (Number.isFinite(dxPx)) {
     out.yaw = wrapAngle((Number.isFinite(yaw) ? yaw : 0) + dxPx * LOOK_RAD_PER_PX);
   }
@@ -76,7 +78,9 @@ export function wrapAngleBatch(
   count: number,
   outAngles: Float64Array,
 ): number {
-  const n = Math.min(Math.max(0, count | 0), angles.length);
+  if (!angles || !outAngles) return 0;
+  const safeCount = Number.isFinite(count) && count > 0 ? Math.floor(count) : 0;
+  const n = Math.min(safeCount, angles.length, outAngles.length);
   if (n <= 0) return 0;
   const rt = getCoreMathWasmRuntime();
   if (rt) {
@@ -110,7 +114,9 @@ export function integrateLookBatch(
   outYaw: Float64Array,
   outPitch: Float64Array,
 ): number {
-  const n = Math.min(Math.max(0, count | 0), dxPx.length, dyPx.length);
+  if (!dxPx || !dyPx || !outYaw || !outPitch) return 0;
+  const safeCount = Number.isFinite(count) && count > 0 ? Math.floor(count) : 0;
+  const n = Math.min(safeCount, dxPx.length, dyPx.length, outYaw.length, outPitch.length);
   if (n <= 0) return 0;
   const rt = getCoreMathWasmRuntime();
   if (rt) {

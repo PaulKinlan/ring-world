@@ -34,6 +34,8 @@ export const PHYSICAL_ARTIFACTS_READY_EVENT = 'arcward:physical-artifacts-ready'
 
 /** Maximum projected artifact markers rendered on screen simultaneously (`physical-artifacts.md`). */
 export const MAX_VISIBLE_ARTIFACT_MARKERS = 12;
+export const MAX_ARTIFACT_ITEMS = 256;
+export const MAX_ARTIFACT_TEXT_LEN = 160;
 
 export type UiArtifactKind = 'bottle' | 'chime';
 export type UiBottleState = 'drifting' | 'beached';
@@ -95,8 +97,9 @@ export function formatBottleTravel(traveledM: number): string {
   if (typeof traveledM !== 'number' || !Number.isFinite(traveledM) || traveledM <= 0) {
     return '0 m drifted';
   }
-  if (traveledM >= 1_000) return `${(traveledM / 1_000).toFixed(2)} km drifted`;
-  return `${Math.round(traveledM)} m drifted`;
+  const clamped = Math.min(traveledM, 1e9);
+  if (Math.round(clamped) >= 1_000) return `${(clamped / 1_000).toFixed(2)} km drifted`;
+  return `${Math.round(clamped)} m drifted`;
 }
 
 /** Weathered marker opacity clamped safely above WCAG legibility floors. */
@@ -179,6 +182,17 @@ function noNegZero(value: number): number {
   return value === 0 ? 0 : value;
 }
 
+function sanitizeArtifactText(raw: unknown, maxLen = MAX_ARTIFACT_TEXT_LEN): string {
+  if (typeof raw !== 'string') return '';
+  let out = '';
+  for (let i = 0; i < raw.length && out.length < maxLen; i++) {
+    const code = raw.charCodeAt(i);
+    if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) continue;
+    out += raw[i];
+  }
+  return out;
+}
+
 function finiteNonNeg(raw: unknown): number | undefined {
   if (typeof raw !== 'number' || !Number.isFinite(raw)) return undefined;
   return noNegZero(Math.max(0, raw));
@@ -205,28 +219,34 @@ function normalizeRingPos(raw: unknown): RingPos | null {
  */
 export function normalizeUiArtifactItem(raw: unknown): UiArtifactItem | null {
   if (!isPlainRecord(raw)) return null;
-  const id = own(raw, 'id');
-  if (typeof id !== 'string' || !id) return null;
+  const id = sanitizeArtifactText(own(raw, 'id'), 64).trim();
+  if (!id) return null;
   const kind = own(raw, 'kind');
   if (!isArtifactKind(kind)) return null;
   const pos = normalizeRingPos(own(raw, 'pos'));
   if (!pos) return null;
-  const label = own(raw, 'label');
-  const author = own(raw, 'author');
+  const rawLabel = own(raw, 'label');
+  const label =
+    typeof rawLabel === 'string'
+      ? sanitizeArtifactText(rawLabel)
+      : kind === 'bottle'
+        ? 'River Bottle'
+        : 'Wind Chime';
+  const author = sanitizeArtifactText(own(raw, 'author'), 64);
   const patina = finiteNonNeg(own(raw, 'patina'));
   const item: { -readonly [K in keyof UiArtifactItem]: UiArtifactItem[K] } = {
     id,
     kind,
     pos,
-    label: typeof label === 'string' ? label : kind === 'bottle' ? 'River Bottle' : 'Wind Chime',
+    label,
     distanceM: finiteNonNeg(own(raw, 'distanceM')) ?? Number.NaN,
     patina: patina === undefined ? 0 : Math.min(1, patina),
-    author: typeof author === 'string' ? author : '',
+    author,
   };
   const stateLabel = own(raw, 'stateLabel');
-  if (typeof stateLabel === 'string') item.stateLabel = stateLabel;
+  if (typeof stateLabel === 'string') item.stateLabel = sanitizeArtifactText(stateLabel);
   const originLabel = own(raw, 'originLabel');
-  if (typeof originLabel === 'string') item.originLabel = originLabel;
+  if (typeof originLabel === 'string') item.originLabel = sanitizeArtifactText(originLabel);
   const traveledM = finiteNonNeg(own(raw, 'traveledM'));
   if (traveledM !== undefined) item.traveledM = traveledM;
   const bottleState = own(raw, 'bottleState');
@@ -258,9 +278,9 @@ function normalizeCounts(raw: unknown): PhysicalArtifactsCounts | undefined {
 function normalizeArrival(raw: unknown): PhysicalArtifactsArrivalPreview | null {
   if (!isPlainRecord(raw)) return null;
   const kind = own(raw, 'kind');
-  const label = own(raw, 'label');
-  if (!isArtifactKind(kind) || typeof label !== 'string') return null;
-  return { kind, label };
+  const rawLabel = own(raw, 'label');
+  if (!isArtifactKind(kind) || typeof rawLabel !== 'string') return null;
+  return { kind, label: sanitizeArtifactText(rawLabel) };
 }
 
 function normalizeStatus(raw: unknown): PhysicalArtifactsStatus | null | undefined {
@@ -268,10 +288,10 @@ function normalizeStatus(raw: unknown): PhysicalArtifactsStatus | null | undefin
   if (!isPlainRecord(raw)) return undefined;
   const nonce = own(raw, 'nonce');
   const kind = own(raw, 'kind');
-  const text = own(raw, 'text');
+  const rawText = own(raw, 'text');
   if (typeof nonce !== 'number' || !Number.isFinite(nonce)) return undefined;
-  if ((kind !== 'info' && kind !== 'error') || typeof text !== 'string') return undefined;
-  return { nonce: noNegZero(nonce), kind, text };
+  if ((kind !== 'info' && kind !== 'error') || typeof rawText !== 'string') return undefined;
+  return { nonce: noNegZero(nonce), kind, text: sanitizeArtifactText(rawText) };
 }
 
 /**
@@ -290,8 +310,8 @@ export function normalizePhysicalArtifactsPanelDetail(
   const artifactsRaw = own(raw, 'artifacts');
   if (Array.isArray(artifactsRaw)) {
     const items: UiArtifactItem[] = [];
-    for (const entry of artifactsRaw) {
-      const clean = normalizeUiArtifactItem(entry);
+    for (let i = 0; i < artifactsRaw.length && items.length < MAX_ARTIFACT_ITEMS; i++) {
+      const clean = normalizeUiArtifactItem(artifactsRaw[i]);
       if (clean) items.push(clean);
     }
     out.artifacts = items;
@@ -312,8 +332,10 @@ export function normalizePhysicalArtifactsPanelDetail(
   if (status !== undefined) out.status = status;
 
   const audibleChimeId = own(raw, 'audibleChimeId');
-  if (audibleChimeId === null || typeof audibleChimeId === 'string') {
-    out.audibleChimeId = audibleChimeId;
+  if (audibleChimeId === null) {
+    out.audibleChimeId = null;
+  } else if (typeof audibleChimeId === 'string') {
+    out.audibleChimeId = sanitizeArtifactText(audibleChimeId, 64);
   }
 
   const muted = own(raw, 'muted');

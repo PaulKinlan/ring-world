@@ -67,35 +67,52 @@ export const BUILTIN_BENCH_SCENES: Readonly<Record<string, BenchSceneConfig>> = 
 };
 
 const QUALITIES = new Set<Quality>(['low', 'high']);
+export const MAX_BENCH_DURATION_S = 3_600;
+
+function normZero(n: number): number {
+  return !Number.isFinite(n) || n === 0 ? 0 : n;
+}
 
 /** Proportionally scales keyframe timestamps to fit `targetDurationS`. */
 export function scaleKeyframes(
   keyframes: readonly PathKeyframe[],
   targetDurationS: number,
 ): PathKeyframe[] {
-  if (keyframes.length === 0) return [];
+  if (!Array.isArray(keyframes) || keyframes.length === 0) return [];
   const lastAt = keyframes[keyframes.length - 1]?.atS ?? 0;
   const scale =
     Number.isFinite(lastAt) && lastAt > 0 && Number.isFinite(targetDurationS) && targetDurationS > 0
       ? targetDurationS / lastAt
       : 1;
-  return keyframes.map((k) => ({
-    atS: Math.round(k.atS * scale * 1000) / 1000,
-    pos: { ...k.pos },
-    look: [k.look[0], k.look[1]],
-  }));
+  return keyframes
+    .filter((k): k is PathKeyframe => Boolean(k && typeof k === 'object' && k.pos && k.look))
+    .map((k) => {
+      const safeAt = Number.isFinite(k.atS) ? k.atS : 0;
+      return {
+        atS: normZero(Math.round(safeAt * scale * 1000) / 1000),
+        pos: { ...k.pos },
+        look: [k.look[0], k.look[1]],
+      };
+    });
 }
 
 /** Resolves a scene from injected Playwright config or built-in M1 scenes, applying query overrides. */
 export function resolveBenchScene(name: string, search = ''): BenchSceneConfig | null {
+  if (typeof name !== 'string' || name.length === 0) return null;
   const injected = (globalThis as { __arcwardBenchConfig?: BenchSceneConfig }).__arcwardBenchConfig;
-  const base = injected && injected.id === name ? injected : BUILTIN_BENCH_SCENES[name];
-  if (!base) return null;
+  const base =
+    injected && typeof injected === 'object' && !Array.isArray(injected) && injected.id === name
+      ? injected
+      : Object.hasOwn(BUILTIN_BENCH_SCENES, name)
+        ? BUILTIN_BENCH_SCENES[name]
+        : undefined;
+  if (!base || !Array.isArray(base.keyframes)) return null;
 
-  const params = new URLSearchParams(search);
+  const params = new URLSearchParams(typeof search === 'string' ? search : '');
   const durRaw = params.get('benchDuration');
   const durNum = durRaw !== null ? Number(durRaw) : Number.NaN;
-  const durationS = Number.isFinite(durNum) && durNum > 0 ? durNum : base.durationS;
+  const durationS =
+    Number.isFinite(durNum) && durNum > 0 ? Math.min(MAX_BENCH_DURATION_S, durNum) : base.durationS;
   const qRaw = params.get('quality');
   const quality = qRaw && QUALITIES.has(qRaw as Quality) ? (qRaw as Quality) : base.quality;
   const keyframes =

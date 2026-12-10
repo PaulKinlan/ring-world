@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { emptyViewState, PASS_ORDER, type RingSpec, type ViewState } from '@arcward/core';
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
@@ -8,11 +9,13 @@ import {
   createSaltMiragePass,
   flag,
   SALT_MIRAGE_PASS_ORDER,
+  SALT_MIRAGE_SHADER_F16_WGSL,
   SALT_MIRAGE_SHADER_WGSL,
 } from './pass.ts';
 import {
   createPackSaltMirageResult,
   isSaltMirageInOneillWindow,
+  isSaltMiragePosInOneillWindow,
   packSaltMirageInto,
   SALT_MIRAGE_FLAG,
   SALT_MIRAGE_INSTANCE_FLOATS,
@@ -21,8 +24,10 @@ import {
   SaltMirageCellCache,
   type SaltMirageHeightSampler,
   saltMirageBiomeMode,
+  saltMirageOneillBandPairCount,
   saltMirageSkipReason,
   wrapDeltaS,
+  wrapSaltMirageAbsS,
 } from './placement.ts';
 
 /** Flat dry Salar salt pan (h = +1.2 m everywhere, slope = 0). */
@@ -289,6 +294,11 @@ describe('SaltMiragePass (?flags=salt-mirage, order 381)', () => {
     const f16Wgsl = buildSaltMirageShaderWgsl(true);
 
     expect(SALT_MIRAGE_SHADER_WGSL).toBe(f32Wgsl);
+    expect(SALT_MIRAGE_SHADER_F16_WGSL).toBe(f16Wgsl);
+    const rawWgsl = readFileSync(new URL('./salt-mirage.wgsl', import.meta.url), 'utf8');
+    expect(rawWgsl).not.toMatch(/\bdiscard\b/);
+    expect(rawWgsl).toContain('fn clampSaltMirageHdr(');
+    expect(rawWgsl).not.toMatch(/\b([a-zA-Z_]\w*)\s*==\s*\1\b/);
     expect(f32Wgsl).not.toContain('enable f16;');
     expect(f32Wgsl).toContain('alias smf16 = f32;');
     expect(f16Wgsl).toContain('enable f16;');
@@ -442,5 +452,96 @@ describe('SaltMiragePass (?flags=salt-mirage, order 381)', () => {
     await initPromise;
     expect(pass2.stats.lastSkipReason).toBe('uninitialized');
     expect(slowDevice.buffers.length).toBe(0);
+  });
+
+  it('normalizes Option B pairs, wraps extreme ts0 = 1e305, falls back f16 -> f32, supports viewless read-only-depth coalescing, and deduplicates steady-state GPU uploads to 0 bytes', async () => {
+    expect(saltMirageOneillBandPairCount({ ends: 'rim', bands: 6 })).toBe(0);
+    expect(saltMirageOneillBandPairCount({ ends: 'caps', bands: 1 })).toBe(0);
+    expect(saltMirageOneillBandPairCount({ ends: 'caps', bands: 3 })).toBe(3);
+    expect(saltMirageOneillBandPairCount({ ends: 'caps', bands: 6 })).toBe(3);
+    expect(saltMirageOneillBandPairCount({ ends: 'caps', bands: 100 })).toBe(12);
+    expect(saltMirageOneillBandPairCount({ ends: 'caps', generator: '  Oneill-Banded-V1 ' })).toBe(
+      3,
+    );
+    expect(
+      saltMirageOneillBandPairCount({ ends: 'caps', bands: 1, generator: 'oneill-banded-v1' }),
+    ).toBe(0);
+
+    const defaultedCyl: RingSpec = {
+      ...debugRing(),
+      ends: 'caps',
+      bands: undefined,
+      generator: '  oneill-banded-v1 ',
+      radiusM: 3200,
+      circumferenceM: 2 * Math.PI * 3200,
+      widthM: 24000,
+    };
+    expect(
+      isSaltMirageInOneillWindow(defaultedCyl, defaultedCyl.circumferenceM * (3 / 12), 70),
+    ).toBe(true);
+    expect(
+      isSaltMirageInOneillWindow(defaultedCyl, defaultedCyl.circumferenceM * (1 / 12), 70),
+    ).toBe(false);
+
+    const wrappedExtreme = wrapSaltMirageAbsS({ ts0: 1e305, s: 12.5 }, 20_480);
+    expect(Number.isFinite(wrappedExtreme)).toBe(true);
+    expect(wrappedExtreme).toBeGreaterThanOrEqual(0);
+    expect(wrappedExtreme).toBeLessThan(20_480);
+    expect(typeof isSaltMiragePosInOneillWindow(defaultedCyl, { ts0: 1e305, s: 12.5 }, 70)).toBe(
+      'boolean',
+    );
+
+    // shader-f16 -> f32 compile fallback when f16 pipeline compilation rejects.
+    const mock = makeMockDevice(true);
+    let attempts = 0;
+    const fallbackDevice = {
+      ...mock.device,
+      createRenderPipeline: undefined,
+      createRenderPipelineAsync: vi.fn(async (desc: GPURenderPipelineDescriptor) => {
+        attempts++;
+        if (attempts === 1) throw new Error('f16 unsupported');
+        return { label: desc.label ?? 'f32-pipe' };
+      }),
+    } as unknown as GPUDevice;
+
+    const ring: RingSpec = { ...debugRing(), generator: 'salt-flats-v1' };
+    const pass = createSaltMiragePass({
+      reducedMotion: true,
+      heightSampler: flatSalarSampler,
+      packOptions: { spawnChance: 1 },
+    });
+    pass.setDebugOverride({ sunDir: [0.75, 0, 0.66], sunVisible: 1, skyLight: 0.95 });
+    await pass.init(fallbackDevice, ring);
+    expect(pass.stats.usedF16).toBe(false);
+    expect(attempts).toBe(2);
+
+    // Coalescing with hasReadOnlyDepth: true succeeds even without colorView, depthView, or ctx.encoder.
+    const sharedEnc = makeMockPassEncoder();
+    const roCtx = {
+      frameUniforms: { label: 'frameUniforms' } as unknown as GPUBuffer,
+      width: 1280,
+      height: 720,
+      timeS: 10,
+      ring,
+      view: baseView({ timeS: 10 }),
+      sharedColorPass: {
+        encoder: sharedEnc as unknown as GPURenderPassEncoder,
+        hasDepth: false,
+        hasReadOnlyDepth: true,
+      },
+    } as unknown as HifiFrameContext;
+
+    pass.encode(roCtx);
+    expect(pass.stats.drawCalls).toBe(1);
+    expect(pass.stats.lastCoalesced).toBe(true);
+    expect(pass.stats.lastUploadedBytes).toBeGreaterThan(0);
+    const writesAfterFirst = mock.writeBuffer.mock.calls.length;
+
+    // Repeated steady-state reducedMotion frame uploads 0 bytes even across large timeS jump.
+    pass.encode({ ...roCtx, timeS: 999, view: baseView({ timeS: 999 }) });
+    expect(pass.stats.drawCalls).toBe(1);
+    expect(pass.stats.lastUploadedBytes).toBe(0);
+    expect(mock.writeBuffer.mock.calls.length).toBe(writesAfterFirst);
+    pass.destroy();
   });
 });

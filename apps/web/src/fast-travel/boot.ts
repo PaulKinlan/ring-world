@@ -160,9 +160,10 @@ body:has(.aw-ui.aw-clean) dialog.aw-ft-dialog {
 }
 .aw-ft-dialog {
   box-sizing: border-box;
+  overscroll-behavior: contain;
   width: min(560px, calc(100vw - 28px));
   max-width: calc(100vw - 20px);
-  max-height: min(620px, calc(100vh - 110px));
+  max-height: min(620px, calc(100dvh - 110px));
   margin: auto;
   padding: 0;
   border-radius: 14px;
@@ -177,7 +178,7 @@ body:has(.aw-ui.aw-clean) dialog.aw-ft-dialog {
 :where(body:has(.aw-first-light:not([hidden]))) .aw-ft-dialog,
 :where(body:has(.aw-live-presence:not([hidden]))) .aw-ft-dialog,
 :where(body:has(.aw-mcpc-trigger:not([hidden]))) .aw-ft-dialog {
-  max-height: min(540px, calc(100vh - 240px));
+  max-height: min(540px, calc(100dvh - 240px));
 }
 :where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden]))) .aw-ft-dialog,
 :where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-live-presence:not([hidden]))) .aw-ft-dialog,
@@ -187,13 +188,13 @@ body:has(.aw-ui.aw-clean) dialog.aw-ft-dialog {
 :where(body:has(.aw-live-presence:not([hidden])):has(.aw-mcpc-trigger:not([hidden]))) .aw-ft-dialog,
 :where(body:has(.aw-p-audio-captions:not([hidden]):not(:empty))) .aw-ft-dialog,
 :where(body:has(.aw-toast.aw-show)) .aw-ft-dialog {
-  max-height: min(500px, calc(100vh - 340px));
+  max-height: min(500px, calc(100dvh - 340px));
 }
 :where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) .aw-ft-dialog {
-  max-height: min(470px, calc(100vh - 380px));
+  max-height: min(470px, calc(100dvh - 380px));
 }
 :where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) .aw-ft-dialog {
-  max-height: min(430px, calc(100vh - 430px));
+  max-height: min(430px, calc(100dvh - 430px));
 }
 .aw-ft-surface {
   box-sizing: border-box;
@@ -248,10 +249,12 @@ body:has(.aw-ui.aw-clean) dialog.aw-ft-dialog {
   font-size: 13px;
   font-weight: 700;
   color: #f8fafc;
+  overflow-wrap: anywhere;
 }
 .aw-ft-card-meta {
   font-size: 12px;
   color: #cbd5e1;
+  overflow-wrap: anywhere;
 }
 .aw-ft-row {
   display: flex;
@@ -334,6 +337,7 @@ body:has(.aw-ui.aw-clean) dialog.aw-ft-dialog {
   min-height: 18px;
   font-size: 12px;
   color: #bae6fd;
+  overflow-wrap: anywhere;
 }
 .aw-ft-progress {
   display: flex;
@@ -445,8 +449,9 @@ body:has(.aw-ui.aw-clean) dialog.aw-ft-dialog {
     flex-wrap: wrap;
   }
   .aw-ft-btn,
-  .aw-ft-chip {
-    min-height: 32px;
+  .aw-ft-chip,
+  .aw-ft-crumb {
+    min-height: 36px;
   }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -461,13 +466,20 @@ body:has(.aw-ui.aw-clean) dialog.aw-ft-dialog {
   .aw-ft-dialog,
   .aw-ft-card,
   .aw-ft-bm,
-  .aw-ft-input,
   .aw-ft-progress,
   .aw-ft-breadcrumb,
   .aw-ft-kbd {
+    forced-color-adjust: auto;
     background: Canvas;
     color: CanvasText;
     border-color: CanvasText;
+  }
+  .aw-ft-input,
+  .aw-ft-input:focus-visible {
+    forced-color-adjust: auto;
+    background: Field;
+    color: FieldText;
+    border-color: FieldText;
   }
   .aw-ft-pill,
   .aw-ft-pill:hover,

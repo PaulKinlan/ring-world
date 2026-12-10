@@ -154,6 +154,7 @@ describe('EclipseCoronaPass (WebGPU, ?flags=eclipse-corona)', () => {
       reducedMotion: true,
     });
     const rm2 = await captureFrame(renderer);
+    expect(pass.lastUploadedBytes).toBe(0);
     expect(maxByteDiff(airlessFrame.rgba, rm2.rgba)).toBe(0);
 
     // 4. Full-sun (`sunVisible = 0.90`) -> strict 0-draw `'full-sun'` & exact 0 px
@@ -216,7 +217,22 @@ describe('EclipseCoronaPass (WebGPU, ?flags=eclipse-corona)', () => {
     expect(pass.lastDrawCalls).toBe(1);
     expect(pass.lastHabitatMode).toBe('oneill-option-b');
     expect(pass.lastBandPairs).toBe(3);
+    expect(pass.lastUsedF16).toBe(pass.usingF16);
     expect(analyzeFrame(optBWin.rgba, 192, 128).lit).toBeGreaterThan(80);
+
+    // 8b. Defaulted Option B (`generator: 'oneill-banded-v1'` with omitted `bands`) matches bands=6 byte-identically!
+    const optBDefaulted: RingSpec = {
+      ...optionBRingSpec(1),
+      bands: undefined,
+      generator: 'oneill-banded-v1',
+    };
+    renderer.setRing(optBDefaulted);
+    const optBDef = await captureFrame(renderer);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastHabitatMode).toBe('oneill-option-b');
+    expect(pass.lastBandPairs).toBe(3);
+    expect(maxByteDiff(optBWin.rgba, optBDef.rgba)).toBe(0);
+    renderer.setRing(optB);
 
     // Aim tightly at the far opaque End-Cap disc (`u = 8_000`, `yaw = pi/2`, `fovRad = 0.22`) -> exact 0 px!
     view.set(

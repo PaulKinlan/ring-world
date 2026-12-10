@@ -16,6 +16,10 @@ export interface Pkg {
 
 export const GROUPS = ['apps', 'packages', 'tools'] as const;
 
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+
 export function readWorkspace(root: string): Pkg[] {
   const pkgs: Pkg[] = [];
   for (const group of GROUPS) {
@@ -25,36 +29,54 @@ export function readWorkspace(root: string): Pkg[] {
       if (!entry.isDirectory()) continue;
       const file = join(groupDir, entry.name, 'package.json');
       if (!existsSync(file)) continue;
-      const json = JSON.parse(readFileSync(file, 'utf8')) as {
-        name: string;
-        arcward?: { layer?: number };
-        dependencies?: Record<string, string>;
-        devDependencies?: Record<string, string>;
-        exports?: Record<string, unknown> | string;
-      };
-      const all = { ...json.dependencies, ...json.devDependencies };
-      const exp = json.exports;
-      const dot = typeof exp === 'string' ? exp : exp?.['.'];
-      const exportConditions =
-        dot !== null && typeof dot === 'object' && !Array.isArray(dot)
-          ? (dot as Record<string, unknown>)
-          : undefined;
+      const relPkg = `${group}/${entry.name}`;
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(readFileSync(file, 'utf8'));
+      } catch (err) {
+        throw new Error(
+          `${relPkg}/package.json: invalid JSON: ${err instanceof Error ? err.message : String(err)}`,
+        );
+      }
+      if (!isRecord(parsed)) {
+        throw new Error(`${relPkg}/package.json: top-level JSON value must be an object`);
+      }
+      const depsObj = isRecord(parsed.dependencies) ? parsed.dependencies : {};
+      const devDepsObj = isRecord(parsed.devDependencies) ? parsed.devDependencies : {};
+      const all = { ...depsObj, ...devDepsObj };
+      const exp = parsed.exports;
+      const dot =
+        typeof exp === 'string'
+          ? exp
+          : isRecord(exp) && Object.hasOwn(exp, '.')
+            ? exp['.']
+            : undefined;
+      const exportConditions = isRecord(dot) ? dot : undefined;
       const exportsEntry =
         typeof dot === 'string'
           ? dot
-          : exportConditions && typeof exportConditions.default === 'string'
+          : exportConditions &&
+              Object.hasOwn(exportConditions, 'default') &&
+              typeof exportConditions.default === 'string'
             ? exportConditions.default
             : undefined;
+      const arcward = isRecord(parsed.arcward) ? parsed.arcward : undefined;
+      const rawLayer =
+        arcward && Object.hasOwn(arcward, 'layer') && typeof arcward.layer === 'number'
+          ? arcward.layer
+          : undefined;
+      const name =
+        Object.hasOwn(parsed, 'name') && typeof parsed.name === 'string' ? parsed.name : '';
       pkgs.push({
-        name: json.name,
-        dir: `${group}/${entry.name}`,
-        layer: json.arcward?.layer,
+        name,
+        dir: relPkg,
+        layer: rawLayer,
         deps: Object.keys(all)
           .filter((d) => d.startsWith('@arcward/'))
           .sort(),
         exportsEntry,
         exportConditions,
-        exportKeys: typeof exp === 'string' ? ['.'] : Object.keys(exp ?? {}),
+        exportKeys: typeof exp === 'string' ? ['.'] : isRecord(exp) ? Object.keys(exp) : [],
       });
     }
   }

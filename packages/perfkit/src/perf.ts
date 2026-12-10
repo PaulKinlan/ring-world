@@ -66,27 +66,30 @@ export async function measureBudget(
   if (typeof fn !== 'function') {
     throw new TypeError('measureBudget: expected callback function');
   }
-  const opts = options && typeof options === 'object' ? options : {};
-  const rawRounds = opts.rounds;
+  const opts = options && typeof options === 'object' && !Array.isArray(options) ? options : {};
+  const rawRounds = Object.hasOwn(opts, 'rounds') ? opts.rounds : undefined;
   const rounds =
     typeof rawRounds === 'number' && Number.isFinite(rawRounds)
       ? Math.min(MAX_BUDGET_ROUNDS, Math.max(1, Math.floor(rawRounds)))
       : 5;
-  const rawWarmups = opts.warmups;
+  const rawWarmups = Object.hasOwn(opts, 'warmups') ? opts.warmups : undefined;
   const warmups =
     typeof rawWarmups === 'number' && Number.isFinite(rawWarmups)
       ? Math.min(MAX_BUDGET_WARMUPS, Math.max(0, Math.floor(rawWarmups)))
       : 1;
-  const rawPauseMs = opts.pauseMs;
+  const rawPauseMs = Object.hasOwn(opts, 'pauseMs') ? opts.pauseMs : undefined;
   const pauseMs =
     typeof rawPauseMs === 'number' && Number.isFinite(rawPauseMs) && rawPauseMs >= 0
       ? Math.min(MAX_BUDGET_PAUSE_MS, rawPauseMs)
       : 50;
-  const now = typeof opts.now === 'function' ? opts.now : () => performance.now();
-  const cpuRef = typeof opts.cpuRef === 'function' ? opts.cpuRef : runCpuRef;
+  const rawNow = Object.hasOwn(opts, 'now') ? opts.now : undefined;
+  const rawCpuRef = Object.hasOwn(opts, 'cpuRef') ? opts.cpuRef : undefined;
+  const rawPause = Object.hasOwn(opts, 'pause') ? opts.pause : undefined;
+  const now = typeof rawNow === 'function' ? rawNow : () => performance.now();
+  const cpuRef = typeof rawCpuRef === 'function' ? rawCpuRef : runCpuRef;
   const pause =
-    typeof opts.pause === 'function'
-      ? opts.pause
+    typeof rawPause === 'function'
+      ? rawPause
       : (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
   for (let i = 0; i < warmups; i++) {

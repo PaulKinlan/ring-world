@@ -146,5 +146,27 @@ describe('crash-replay/boot hardening', () => {
     expect(
       (globalThis as { __arcwardExportCrashReplay?: unknown }).__arcwardExportCrashReplay,
     ).toBeUndefined();
+
+    // Full composedPath editable walk, aria-modal guard, array opts, and huge refreshMs clamp.
+    const target2 = new EventTarget();
+    const stub2 = makeStubApp({ dev: true, telemetry: true });
+    const ctrl2 = attachCrashReplay(stub2.app, {
+      target: target2,
+      doc: {
+        querySelector: (sel: string) =>
+          sel === '[aria-modal="true"]:not([hidden])' ? ({} as Element) : null,
+      } as unknown as Document,
+      refreshMs: 1e12,
+    });
+    target2.dispatchEvent(
+      Object.assign(new Event('keydown'), {
+        shiftKey: true,
+        altKey: true,
+        code: 'KeyR',
+        composedPath: () => [{ tagName: 'SPAN' }, { tagName: 'INPUT', type: 'text' }],
+      }),
+    );
+    expect(stub2.sent).toEqual([]);
+    ctrl2.stop();
   });
 });

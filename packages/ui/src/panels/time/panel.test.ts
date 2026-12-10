@@ -141,6 +141,7 @@ describe('time/panel (#1955)', () => {
     expect(TIME_CSS).toContain('body.aw-clean .aw-panel.aw-p-time');
     expect(TIME_CSS).toContain('body:has(.aw-ui.aw-clean) .aw-panel.aw-p-time');
     expect(TIME_CSS).toContain('.aw-ui.aw-clean .aw-panel.aw-p-time');
+    expect(TIME_CSS).toContain('.aw-clean .aw-panel.aw-p-time');
     expect(TIME_CSS).toContain('@media (forced-colors: active)');
     const fcBlock = TIME_CSS.slice(TIME_CSS.indexOf('@media (forced-colors: active)'));
     expect(fcBlock).toContain('forced-color-adjust: auto');
@@ -284,5 +285,88 @@ describe('time/panel (#1955)', () => {
     inst.destroy?.();
     expect(speedInput?.releasedPointers).toEqual([7]);
     expect(speedInput?.hasPointerCapture(7)).toBe(false);
+  });
+
+  it('rejects array/prototype-inherited/non-finite spectacles, strips C0/DEL/C1 control chars, and isolates throwing host hooks', () => {
+    const doc = new FakeDocument();
+    vi.stubGlobal('document', doc as unknown as Document);
+
+    const inheritedSpectacle = Object.create({
+      kind: 'dawn',
+      label: 'Inherited',
+      dayFraction: 0.2,
+    }) as NonNullable<UiState['ring']['spectacles']>[number];
+    const arraySpectacle = Object.assign([], {
+      kind: 'dusk',
+      label: 'ArrayItem',
+      dayFraction: 0.7,
+    }) as unknown as NonNullable<UiState['ring']['spectacles']>[number];
+    const state: UiState = {
+      ...BASE_STATE,
+      ring: {
+        ...BASE_STATE.ring,
+        spectacles: [
+          inheritedSpectacle,
+          arraySpectacle,
+          { kind: 'eclipse', label: 'NaN', dayFraction: Number.NaN },
+          {
+            kind: 'dawn\u0007\u0085' as NonNullable<UiState['ring']['spectacles']>[number]['kind'],
+            label: `  \u0000Rim\u001b\u007f\u009bDawn  `,
+            dayFraction: 0.35,
+          },
+        ],
+      },
+    };
+
+    const setCalls: unknown[] = [];
+    const api: UiApi = {
+      presets: [],
+      initial: state,
+      dev: false,
+      setTimeScale() {
+        throw new Error('host scale boom');
+      },
+      setTimeOfDay() {
+        throw new Error('host tod boom');
+      },
+      setMode() {},
+    };
+
+    const el = doc.createElement('section');
+    doc.body.append(el);
+    const inst = panel.mount({
+      api,
+      state,
+      el: el as unknown as HTMLElement,
+      set(patch: unknown) {
+        setCalls.push(patch);
+      },
+      toast() {},
+      invalidate() {
+        throw new Error('host invalidate boom');
+      },
+    } as unknown as PanelContext);
+
+    inst.render?.(new Set());
+    const specBtns = el.findAll(
+      (n) => n.tagName === 'BUTTON' && Boolean(n.dataset.spectacle) && !n.hidden,
+    );
+    expect(specBtns).toHaveLength(1);
+    expect(specBtns[0]?.dataset.spectacle).toBe('dawn');
+    expect(specBtns[0]?.textContent).toBe('Rim Dawn');
+
+    // Throwing host callbacks must not abort state updates or break slider drag teardown.
+    expect(() => specBtns[0]?.dispatch('click')).not.toThrow();
+    expect(setCalls).toContainEqual({ dayFraction: 0.35 });
+
+    const pauseBtn = el.findAll((n) => n.attrs.get('data-action') === 'pause')[0];
+    expect(() => pauseBtn?.dispatch('click')).not.toThrow();
+    expect(setCalls).toContainEqual({ timeScale: 0 });
+
+    const speedInput = el.findAll((n) => n.tagName === 'INPUT')[0];
+    speedInput?.dispatch('pointerdown', { pointerId: 9 });
+    expect(() => speedInput?.dispatch('pointerup', { pointerId: 9 })).not.toThrow();
+
+    inst.destroy?.();
   });
 });

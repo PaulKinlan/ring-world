@@ -107,6 +107,38 @@ fn srGauss(thetaDeg: f32, centerDeg: f32, invSigmaDeg: f32) -> f32 {
   return exp2(SR_NEG_HALF_LOG2E * d * d);
 }
 
+fn srSafeF16(v: f32) -> srf16 {
+  let ok = v >= -65504.0 && v <= 65504.0;
+  return srf16(select(0.0, clamp(v, -65504.0, 65504.0), ok));
+}
+
+fn srSafeF16Vec3(v: vec3<f32>) -> srvec3 {
+  let okX = v.x >= -65504.0 && v.x <= 65504.0;
+  let okY = v.y >= -65504.0 && v.y <= 65504.0;
+  let okZ = v.z >= -65504.0 && v.z <= 65504.0;
+  let safe = vec3<f32>(
+    select(0.0, clamp(v.x, -65504.0, 65504.0), okX),
+    select(0.0, clamp(v.y, -65504.0, 65504.0), okY),
+    select(0.0, clamp(v.z, -65504.0, 65504.0), okZ),
+  );
+  return srvec3(safe);
+}
+
+fn clampSkyRainbowHdr(rgb: vec3<f32>, cap: f32) -> vec3<f32> {
+  let safeCap = select(0.28, cap, cap > 0.0 && cap <= 1e20);
+  let okR = rgb.r >= 0.0 && rgb.r <= 1e20;
+  let okG = rgb.g >= 0.0 && rgb.g <= 1e20;
+  let okB = rgb.b >= 0.0 && rgb.b <= 1e20;
+  let safeRgb = vec3<f32>(
+    select(0.0, rgb.r, okR),
+    select(0.0, rgb.g, okG),
+    select(0.0, rgb.b, okB),
+  );
+  let peak = max(safeRgb.r, max(safeRgb.g, safeRgb.b));
+  let scale = select(1.0, safeCap / max(peak, 1e-6), peak > safeCap);
+  return safeRgb * scale;
+}
+
 @fragment
 fn fs(in: VOut) -> @location(0) vec4<f32> {
   if (in.dimsMax.x < 0 || in.dimsMax.y < 0) {
@@ -129,7 +161,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
 
   let rawDir = in.rawDir;
   let len2 = dot(rawDir, rawDir);
-  if (len2 <= 1e-8) {
+  if (!(len2 > 1e-8 && len2 <= 1e20)) {
     return vec4<f32>(0.0);
   }
   let rd = rawDir * inverseSqrt(len2);
@@ -201,10 +233,10 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     + 0.06 * sin(rd.x * 17.0 - rd.y * 11.0 + drift * 0.4)
     + 0.04 * cos(rd.y * 23.0 + rd.x * 13.0 - drift * 0.28);
 
-  let scale = srf16(sr.antiSunAndStrength.w * depthVis * horizonVis * curtain);
-  let tint = srvec3(srf16(sr.sunTint.r), srf16(sr.sunTint.g), srf16(sr.sunTint.b));
-  let rawRgb = (primaryRgb + superRgb + veilRgb + secondaryRgb) * tint * scale;
-  let capped = min(rawRgb, srvec3(srf16(sr.sunTint.w)));
+  let scale = srSafeF16(sr.antiSunAndStrength.w * depthVis * horizonVis * curtain);
+  let tint = srSafeF16Vec3(sr.sunTint.xyz);
+  let rawRgb = vec3<f32>((primaryRgb + superRgb + veilRgb + secondaryRgb) * tint * scale);
+  let capped = clampSkyRainbowHdr(rawRgb, sr.sunTint.w);
 
-  return vec4<f32>(vec3<f32>(capped), 0.0);
+  return vec4<f32>(capped, 0.0);
 }

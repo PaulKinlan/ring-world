@@ -770,4 +770,150 @@ describe('transit/boot end-to-end controller (#1355)', () => {
     sender.close();
     ch.port2.close();
   });
+
+  it('enforces v4 overflow-safe wrap/delta, prototype-safe bridge/actions, closed-context audio & .aw-clean guards', async () => {
+    const { MAX_TRANSIT_STATION_ID_CHARS, safeTransitDeltaS, TRANSIT_V3_CSS, wrapTransitPosAbsS } =
+      await import('./boot.ts');
+    const { TRANSIT_RIDE_MAX_RING_KEY_CHARS } = await import('./render-bridge.ts');
+    const { createTransitAudioBridge } = await import('./audio.ts');
+
+    // Overflow-safe ts0 = 1e305 wrap and non-quantized circumference delta stay finite without throwing.
+    const nonQuantCirc = 12_345;
+    const wrappedHuge = wrapTransitPosAbsS({ ts0: 1e305, s: 15, u: 0, h: 0 }, nonQuantCirc);
+    expect(Number.isFinite(wrappedHuge)).toBe(true);
+    expect(wrappedHuge).toBeGreaterThanOrEqual(0);
+    expect(wrappedHuge).toBeLessThan(nonQuantCirc);
+    expect(
+      safeTransitDeltaS(
+        { ts0: 0, s: 12_300, u: 0, h: 0 },
+        { ts0: 0, s: 55, u: 0, h: 0 },
+        nonQuantCirc,
+      ),
+    ).toBeCloseTo(100, 6);
+
+    // Bridge rejects prototype-inherited port handoff, non-finite telemetry, and oversized ringKeys.
+    const scopeListeners = new Map<string, Set<(ev: MessageEvent) => void>>();
+    const portListeners = new Set<(ev: MessageEvent) => void>();
+    const fakePort = {
+      addEventListener: (_t: string, fn: (ev: MessageEvent) => void) => portListeners.add(fn),
+      removeEventListener: (_t: string, fn: (ev: MessageEvent) => void) => portListeners.delete(fn),
+      start: () => {},
+      close: () => {},
+    } as unknown as MessagePort;
+    let setCalls = 0;
+    const hooks = attachTransitRideRenderBridge({
+      addEventListener(type: string, fn: (ev: MessageEvent) => void) {
+        let s = scopeListeners.get(type);
+        if (!s) {
+          s = new Set();
+          scopeListeners.set(type, s);
+        }
+        s.add(fn);
+      },
+    } as unknown as Pick<WorkerScope, 'addEventListener'>);
+    const { spec } = ringSpecFromName('amber-reach');
+    hooks.onPasses?.(
+      [
+        {
+          name: 'transit-ride',
+          order: 330,
+          init: async () => {},
+          setRing: () => {},
+          encode: () => {},
+          destroy: () => {},
+          setRideTelemetry: () => {
+            setCalls += 1;
+          },
+        } as unknown as RenderPass,
+      ],
+      spec,
+    );
+    setCalls = 0;
+    for (const fn of scopeListeners.get('message') ?? []) {
+      fn({
+        data: Object.create({ __arcwardTransitRidePort: true, port: fakePort }),
+      } as MessageEvent);
+    }
+    expect(portListeners.size).toBe(0);
+    for (const fn of scopeListeners.get('message') ?? []) {
+      fn({ data: { __arcwardTransitRidePort: true, port: fakePort } } as MessageEvent);
+    }
+    for (const fn of portListeners) {
+      fn({
+        data: {
+          type: 'setRide',
+          ringKey: 'k'.repeat(TRANSIT_RIDE_MAX_RING_KEY_CHARS + 1),
+          telemetry: {
+            phase: 'riding',
+            direction: 'spinward',
+            progress: 0.5,
+            visualSpeedMps: 100,
+            effectiveG: 1,
+            altitudeM: 10,
+            flicker: { sunVisible: 1 },
+          },
+        },
+      } as MessageEvent);
+      fn({
+        data: {
+          type: 'setRide',
+          ringKey: ringKey(spec),
+          telemetry: {
+            phase: 'riding',
+            direction: 'spinward',
+            progress: Number.NaN,
+            visualSpeedMps: 100,
+            effectiveG: 1,
+            altitudeM: 10,
+            flicker: { sunVisible: 1 },
+          },
+        },
+      } as MessageEvent);
+    }
+    expect(setCalls).toBe(0);
+
+    // Closed AudioContext never constructs a worklet handle; throwing worklet methods are isolated.
+    let createdCount = 0;
+    const closedAudio = createTransitAudioBridge({
+      spec,
+      doc: null,
+      win: null,
+      enableAudio: true,
+      createAudioContext: () => ({ state: 'closed' }) as unknown as BaseAudioContext,
+      createAudioHandle: () => {
+        createdCount += 1;
+        return null;
+      },
+    });
+    closedAudio.unlock();
+    closedAudio.syncIdle({ ts0: 0, s: 0, u: 0, h: 0 });
+    expect(createdCount).toBe(0);
+    closedAudio.stop();
+
+    // Bare .aw-clean selector suppresses KeyZ hotkey, and mobile/forced-colors CSS contracts hold.
+    const bareCleanDoc = {
+      activeElement: null,
+      querySelector: (s: string) => (s === '.aw-clean' ? {} : null),
+    } as unknown as Document;
+    expect(
+      shouldIgnoreTransitHotkey(
+        {
+          code: 'KeyZ',
+          ctrlKey: false,
+          metaKey: false,
+          altKey: false,
+          shiftKey: false,
+          repeat: false,
+          defaultPrevented: false,
+          isComposing: false,
+          keyCode: 90,
+          target: null,
+        } as unknown as KeyboardEvent,
+        bareCleanDoc,
+      ),
+    ).toBe(true);
+    expect(MAX_TRANSIT_STATION_ID_CHARS).toBe(128);
+    expect(TRANSIT_V3_CSS).toContain('overscroll-behavior: contain;');
+    expect(TRANSIT_V3_CSS).toContain('max-height: max(220px, calc(100dvh - 32px));');
+  });
 });

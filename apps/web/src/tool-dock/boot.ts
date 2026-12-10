@@ -169,12 +169,38 @@ export const DEFAULT_TOOL_DOCK_CATALOG: readonly ToolDockCatalogEntry[] = [
   },
 ];
 
+const MAX_TOOL_DOCK_FLAG_CHARS = 64;
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function hasControlChars(raw: string): boolean {
+  for (let i = 0; i < raw.length; i++) {
+    const code = raw.charCodeAt(i);
+    if ((code >= 0 && code <= 0x1f) || (code >= 0x7f && code <= 0x9f)) return true;
+  }
+  return false;
+}
+
 /** Pure helper: appends `flag` into a URL's `?flags=` query parameter without duplicates. */
 export function buildFlagEnableUrl(href: string, flag: string): string {
-  const trimmed = flag.trim();
-  if (!trimmed) return href;
+  const safeHref = typeof href === 'string' && !hasControlChars(href) ? href : '/';
+  const trimmed =
+    typeof flag === 'string' &&
+    !hasControlChars(flag) &&
+    flag.trim().length <= MAX_TOOL_DOCK_FLAG_CHARS
+      ? flag.trim()
+      : '';
+  if (!trimmed) return safeHref.startsWith('/') && !safeHref.startsWith('//') ? safeHref : '/';
   try {
-    const url = new URL(href, 'https://arcward.app');
+    const url = new URL(safeHref, 'https://arcward.app');
+    const safePath =
+      url.pathname.startsWith('/') &&
+      !url.pathname.startsWith('//') &&
+      !url.pathname.startsWith('/\\')
+        ? url.pathname
+        : '/';
     const current = url.searchParams
       .getAll('flags')
       .flatMap((v) => v.split(','))
@@ -183,9 +209,10 @@ export function buildFlagEnableUrl(href: string, flag: string): string {
     if (!current.includes(trimmed)) current.push(trimmed);
     url.searchParams.delete('flags');
     url.searchParams.set('flags', current.join(','));
-    return `${url.pathname}${url.search}${url.hash}`;
+    const safeHash = !hasControlChars(url.hash) ? url.hash : '';
+    return `${safePath}${url.search}${safeHash}`;
   } catch {
-    return href;
+    return '/';
   }
 }
 
@@ -196,8 +223,9 @@ export function buildToolDockItems(
   lazyIds?: ReadonlySet<string>,
   loadedIds?: ReadonlySet<string>,
 ): ToolDockItem[] {
-  const flagSet = new Set(activeFlags);
-  return catalog.map((entry) => {
+  const flagSet = new Set(Array.isArray(activeFlags) ? activeFlags : []);
+  const safeCatalog = Array.isArray(catalog) ? catalog : DEFAULT_TOOL_DOCK_CATALOG;
+  return safeCatalog.map((entry) => {
     const flagOn = entry.flag ? flagSet.has(entry.flag) : false;
     const isLazy = Boolean(lazyIds?.has(entry.id));
     const isLoaded = Boolean(loadedIds?.has(entry.id));
@@ -227,17 +255,24 @@ export interface AttachToolDockOptions {
 
 /** Attaches the `?flags=ui-tool-dock` bridge once `app.started` resolves. */
 export function attachToolDock(app: App, opts: AttachToolDockOptions = {}): () => void {
-  const catalog = opts.catalog ?? DEFAULT_TOOL_DOCK_CATALOG;
+  const safeOpts: AttachToolDockOptions = isPlainRecord(opts) ? opts : {};
+  const catalog = Array.isArray(safeOpts.catalog) ? safeOpts.catalog : DEFAULT_TOOL_DOCK_CATALOG;
   const byId = new Map(catalog.map((c) => [c.id, c]));
-  const lazyLaunchers = opts.lazyLaunchers;
+  const lazyLaunchers = isPlainRecord(safeOpts.lazyLaunchers)
+    ? (safeOpts.lazyLaunchers as Readonly<Record<string, () => Promise<boolean> | boolean>>)
+    : undefined;
   const lazyIds = lazyLaunchers ? new Set(Object.keys(lazyLaunchers)) : undefined;
   let disposed = false;
 
   const collectLoadedIds = (): ReadonlySet<string> | undefined => {
-    if (!lazyIds || !opts.isLazyLoaded) return undefined;
+    if (!lazyIds || typeof safeOpts.isLazyLoaded !== 'function') return undefined;
     const set = new Set<string>();
     for (const id of lazyIds) {
-      if (opts.isLazyLoaded(id)) set.add(id);
+      try {
+        if (safeOpts.isLazyLoaded(id)) set.add(id);
+      } catch {
+        // Isolate caller-supplied isLazyLoaded errors.
+      }
     }
     return set;
   };
@@ -247,9 +282,18 @@ export function attachToolDock(app: App, opts: AttachToolDockOptions = {}): () =
     const detail: ToolDockDetail = {
       active: true,
       ...(open !== undefined ? { open } : {}),
-      items: buildToolDockItems(app.flags, catalog, lazyIds, collectLoadedIds()),
+      items: buildToolDockItems(
+        Array.isArray(app?.flags) ? app.flags : [],
+        catalog,
+        lazyIds,
+        collectLoadedIds(),
+      ),
     };
-    document.dispatchEvent(new CustomEvent<ToolDockDetail>(TOOL_DOCK_EVENT, { detail }));
+    try {
+      document.dispatchEvent(new CustomEvent<ToolDockDetail>(TOOL_DOCK_EVENT, { detail }));
+    } catch {
+      // Isolate synthetic dispatch failures.
+    }
   };
 
   const onReady = () => {
@@ -258,58 +302,105 @@ export function attachToolDock(app: App, opts: AttachToolDockOptions = {}): () =
 
   const onAction = (ev: Event) => {
     if (disposed || typeof document === 'undefined') return;
-    const detail = (ev as CustomEvent<ToolDockActionDetail | undefined>).detail;
-    if (!detail || typeof detail.id !== 'string') return;
-    const entry = byId.get(detail.id);
+    const rawDetail = (ev as CustomEvent<ToolDockActionDetail | undefined>).detail;
+    if (!isPlainRecord(rawDetail)) return;
+    const rawId = Object.hasOwn(rawDetail, 'id') ? rawDetail.id : undefined;
+    if (typeof rawId !== 'string') return;
+    const entry = byId.get(rawId);
     if (!entry) return;
-    obs.event('tool_dock.invoke', { id: entry.id, active: detail.active });
+    const active = Object.hasOwn(rawDetail, 'active') ? Boolean(rawDetail.active) : false;
+    try {
+      obs.event('tool_dock.invoke', { id: entry.id, active });
+    } catch {
+      // Isolate telemetry failures.
+    }
 
-    const lazyFn = lazyLaunchers?.[entry.id];
-    if (lazyFn) {
-      void Promise.resolve(lazyFn())
-        .then(() => {
-          if (!disposed) publish();
-        })
-        .catch((err: unknown) => {
+    const lazyFn =
+      lazyLaunchers && Object.hasOwn(lazyLaunchers, entry.id) ? lazyLaunchers[entry.id] : undefined;
+    if (typeof lazyFn === 'function') {
+      const reportLazyErr = (err: unknown) => {
+        try {
           obs.error(err, { kind: 'tool_dock.lazy_launch', id: entry.id });
-        });
+        } catch {
+          // Isolate error reporting failures.
+        }
+      };
+      try {
+        void Promise.resolve(lazyFn())
+          .then(() => {
+            if (!disposed) publish();
+          })
+          .catch(reportLazyErr);
+      } catch (err: unknown) {
+        reportLazyErr(err);
+      }
       return;
     }
 
-    if (detail.active) {
+    if (active) {
       if (entry.selector && typeof document.querySelector === 'function') {
-        const btn = document.querySelector<HTMLElement>(entry.selector);
-        if (btn && typeof btn.click === 'function') {
-          btn.click();
-          return;
+        try {
+          const btn = document.querySelector<HTMLElement>(entry.selector);
+          if (btn && typeof btn.click === 'function') {
+            btn.click();
+            return;
+          }
+        } catch {
+          // Fall through to keyboard shortcut fallback.
         }
       }
       if (entry.triggerKey && typeof KeyboardEvent !== 'undefined') {
-        const target = document.body ?? document;
-        target.dispatchEvent(
-          new KeyboardEvent('keydown', {
-            code: entry.triggerKey.code,
-            key: entry.triggerKey.key,
-            bubbles: true,
-            cancelable: true,
-          }),
-        );
+        try {
+          const target = document.body ?? document;
+          target.dispatchEvent(
+            new KeyboardEvent('keydown', {
+              code: entry.triggerKey.code,
+              key: entry.triggerKey.key,
+              bubbles: true,
+              cancelable: true,
+            }),
+          );
+        } catch {
+          // Isolate synthetic keyboard dispatch failures.
+        }
       }
       return;
     }
 
     if (entry.flag && typeof window !== 'undefined') {
-      const nextUrl = buildFlagEnableUrl(window.location.href, entry.flag);
-      if (opts.navigate) opts.navigate(nextUrl);
-      else window.location.assign(nextUrl);
+      let currentHref = '/';
+      try {
+        if (typeof window.location?.href === 'string') currentHref = window.location.href;
+      } catch {
+        currentHref = '/';
+      }
+      const nextUrl = buildFlagEnableUrl(currentHref, entry.flag);
+      if (!nextUrl.startsWith('/') || nextUrl.startsWith('//') || nextUrl.startsWith('/\\')) return;
+      if (typeof safeOpts.navigate === 'function') {
+        try {
+          safeOpts.navigate(nextUrl);
+        } catch {
+          // Isolate caller-supplied navigate hook throws.
+        }
+      } else {
+        try {
+          window.location.assign(nextUrl);
+        } catch {
+          // Ignore synthetic navigation throws.
+        }
+      }
     }
   };
 
   void app.started.then(
     (ok) => {
       if (!ok || disposed || typeof document === 'undefined') return;
-      document.addEventListener(TOOL_DOCK_READY_EVENT, onReady);
-      document.addEventListener(TOOL_DOCK_ACTION_EVENT, onAction);
+      try {
+        document.addEventListener(TOOL_DOCK_READY_EVENT, onReady);
+        document.addEventListener(TOOL_DOCK_ACTION_EVENT, onAction);
+      } catch {
+        // Ignore synthetic listener registration throws.
+      }
       publish();
     },
     () => {

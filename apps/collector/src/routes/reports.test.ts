@@ -126,5 +126,23 @@ describe('handleReports rate limiting (#1167)', () => {
     );
     expect(res.status).toBe(204);
     expect(boundBodyJson).toBe('{"truncated":true}');
+
+    // Broken body stream returns 400 JSON instead of unhandled 500.
+    const brokenStream = new ReadableStream({
+      start(c) {
+        c.error(new Error('stream aborted'));
+      },
+    });
+    const brokenRes = await handleReports(
+      new Request('https://arcward.test/_/reports', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/reports+json' },
+        body: brokenStream,
+        duplex: 'half',
+      } as RequestInit),
+      env,
+      new RateLimiter(10, 1),
+    );
+    expect(brokenRes.status).toBe(400);
   });
 });

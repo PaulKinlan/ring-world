@@ -1,10 +1,14 @@
 import { describe, expect, it } from 'vitest';
+import { INVENTORY_HUD_CSS } from './panel.ts';
 import {
   formatLoadBadge,
   formatWeightKg,
   INVENTORY_ACTION_EVENT,
   INVENTORY_HUD_EVENT,
   INVENTORY_READY_EVENT,
+  MAX_INVENTORY_RECIPE_INPUTS,
+  MAX_INVENTORY_RECIPES,
+  MAX_INVENTORY_SLOTS,
   normalizeInventoryHudDetail,
 } from './types.ts';
 
@@ -99,5 +103,47 @@ describe('ui/panels/inventory pure helpers', () => {
     expect(weird?.recipes).toHaveLength(1);
     expect(weird?.recipes[0]?.inputs).toEqual([{ itemId: 'a', count: 1 }]);
     expect(weird?.recipes[0]?.outputCount).toBe(1);
+
+    // Reject prototype-inherited properties and cap oversized arrays / strip control chars.
+    const protoNorm = normalizeInventoryHudDetail(
+      Object.create({ active: true, overloaded: true, slots: [{ itemId: 'x', kind: 'gear' }] }),
+    );
+    expect(protoNorm?.active).toBe(false);
+    expect(protoNorm?.overloaded).toBe(false);
+    expect(protoNorm?.slots).toEqual([]);
+
+    const big = normalizeInventoryHudDetail({
+      active: true,
+      statusMessage: `${String.fromCharCode(0x00)}Pack${String.fromCharCode(0x7f, 0x85)}Full\n`,
+      slots: Array.from({ length: MAX_INVENTORY_SLOTS + 10 }, (_, i) => ({
+        itemId: `item-${i}`,
+        label: `Item ${String.fromCharCode(0x07)}${i}`,
+        kind: 'terrain',
+        count: 1,
+      })),
+      recipes: Array.from({ length: MAX_INVENTORY_RECIPES + 10 }, (_, i) => ({
+        id: `rec-${i}`,
+        inputs: Array.from({ length: MAX_INVENTORY_RECIPE_INPUTS + 5 }, (__, j) => ({
+          itemId: `in-${j}`,
+          count: 1,
+        })),
+      })),
+    });
+    expect(big?.statusMessage).toBe('PackFull');
+    expect(big?.slots).toHaveLength(MAX_INVENTORY_SLOTS);
+    expect(big?.slots[0]?.label).toBe('Item 0');
+    expect(big?.recipes).toHaveLength(MAX_INVENTORY_RECIPES);
+    expect(big?.recipes[0]?.inputs).toHaveLength(MAX_INVENTORY_RECIPE_INPUTS);
+    expect(formatWeightKg(1e308)).toBe('1000000000.0 kg');
+  });
+
+  it('ships complete 5-selector Clean View, 100dvw clamp & forced-colors CSS without !important', () => {
+    expect(INVENTORY_HUD_CSS).not.toContain('!important');
+    expect(INVENTORY_HUD_CSS).toContain('html.aw-clean .aw-panel.aw-p-inventory');
+    expect(INVENTORY_HUD_CSS).toContain('body.aw-clean .aw-panel.aw-p-inventory');
+    expect(INVENTORY_HUD_CSS).toContain('body:has(.aw-ui.aw-clean) .aw-panel.aw-p-inventory');
+    expect(INVENTORY_HUD_CSS).toContain('.aw-ui.aw-clean .aw-panel.aw-p-inventory');
+    expect(INVENTORY_HUD_CSS).toContain('.aw-clean .aw-panel.aw-p-inventory');
+    expect(INVENTORY_HUD_CSS).toContain('100dvw');
   });
 });

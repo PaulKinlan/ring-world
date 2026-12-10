@@ -900,12 +900,14 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
       outColor = mix(color - specContribution, skyRefl, reflWeight) + specContribution;
     }
   }
-  let outRgb = max(vec3<f32>(outColor), vec3<f32>(0.0));
-  let outPeak = max(outRgb.r, max(outRgb.g, outRgb.b));
-  let safeOut = select(
-    vec3<f32>(0.0),
-    outRgb * (min(outPeak, TERRAIN_HDR_CAP) / max(outPeak, 1e-6)),
-    outPeak >= 0.0 && outPeak <= 1e30,
+  let rawRgb = vec3<f32>(outColor);
+  let okRgb = (rawRgb >= vec3<f32>(0.0)) & (rawRgb <= vec3<f32>(1e20));
+  let outRgb = select(
+    select(vec3<f32>(0.0), vec3<f32>(TERRAIN_HDR_CAP), rawRgb > vec3<f32>(1e20)),
+    rawRgb,
+    okRgb,
   );
+  let outPeak = max(outRgb.r, max(outRgb.g, outRgb.b));
+  let safeOut = outRgb * (min(outPeak, TERRAIN_HDR_CAP) / max(outPeak, 1e-6));
   return vec4<f32>(safeOut, 1.0);
 }

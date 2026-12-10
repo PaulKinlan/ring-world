@@ -42,12 +42,20 @@ struct VOut {
 const CM_TAU: f32 = 6.28318530718;
 const CM_HDR_CAP: f32 = 2.4;
 
-fn cmClampHdr(rgb: vec3<f32>) -> cmvec3 {
-  // Pre-cast clamp to [0, 64] guarantees finite f16 arithmetic even under extreme radiance.
-  let finite = clamp(max(rgb, vec3<f32>(0.0)), vec3<f32>(0.0), vec3<f32>(64.0));
-  let peak = max(finite.x, max(finite.y, finite.z));
-  let scaled = select(finite, finite * (CM_HDR_CAP / max(peak, 1e-5)), peak > CM_HDR_CAP);
-  return cmvec3(cmf16(scaled.x), cmf16(scaled.y), cmf16(scaled.z));
+fn cmClampHdr(rgb: vec3<f32>) -> vec3<f32> {
+  // Metal-3-fast-math-safe ordered-comparison guard: maps NaN/negative -> 0, +Inf -> CM_HDR_CAP,
+  // and scales high luminance uniformly to preserve mist hue.
+  let ok = (rgb >= vec3<f32>(0.0)) & (rgb <= vec3<f32>(1e20));
+  let safeRgb = select(
+    select(vec3<f32>(0.0), vec3<f32>(CM_HDR_CAP), rgb > vec3<f32>(1e20)),
+    rgb,
+    ok,
+  );
+  let peak = max(safeRgb.x, max(safeRgb.y, safeRgb.z));
+  if (peak <= CM_HDR_CAP) {
+    return safeRgb;
+  }
+  return safeRgb * (CM_HDR_CAP / max(peak, 1e-5));
 }
 
 // Algebraic Henyey-Greenstein forward scatter phase normalized to [0, 1] (zero power calls).
@@ -118,15 +126,23 @@ fn vs(
   let farFade = 1.0 - smoothstep(680.0, 1040.0, horizLen);
   let distFade = nearFade * farFade;
 
+  let densVis = density * distFade;
+  var out: VOut;
+  if (!(densVis > 0.005) || !(densVis <= 1e20)) {
+    out.pos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+    out.uvDensMie = cmvec4(cmf16(0.0), cmf16(0.0), cmf16(0.0), cmf16(0.0));
+    out.curlInfo = cmvec4(cmf16(0.0), cmf16(0.0), cmf16(0.0), cmf16(0.0));
+    return out;
+  }
+
   let cosTheta = clamp(dot(viewDir, cm.sunDir.xyz), -1.0, 1.0);
   let mie = hgCanopyScatter(cosTheta, cm.sunDir.w);
 
-  var out: VOut;
   out.pos = frame.viewProj * vec4<f32>(camRel, 1.0);
   out.uvDensMie = cmvec4(
     cmf16(u),
     cmf16(v),
-    cmf16(clamp(density * distFade, 0.0, 64.0)),
+    cmf16(clamp(densVis, 0.0, 64.0)),
     cmf16(clamp(mie, 0.0, 1.0)),
   );
   out.curlInfo = cmvec4(
@@ -148,7 +164,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let curlFreq = f32(in.curlInfo.y);
 
   if (density <= 0.005) {
-    discard;
+    return vec4<f32>(0.0);
   }
 
   // Soft billowing radial + vertical wisp envelope.
@@ -156,7 +172,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let vEnv = smoothstep(0.0, 0.22, v) * (1.0 - smoothstep(0.32, 1.0, v));
   let env = hEnv * vEnv * (0.42 + 0.58 * (1.0 - v));
   if (env <= 0.004) {
-    discard;
+    return vec4<f32>(0.0);
   }
 
   // Slowly rising dual-harmonic transpiration vapor tendrils (strictly 0 motion under reducedMotion).
@@ -168,18 +184,29 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let rawAlpha = density * env * wispMod * 0.56;
   let alpha = min(rawAlpha, cm.params.y);
   if (alpha <= 0.004) {
-    discard;
+    return vec4<f32>(0.0);
   }
 
   // Warm backlit golden-hour rim-glow vs cool misty pearl-blue shaded woodland vapor.
   let sunGain = clamp(cm.params.z, 0.0, 4.0);
   let ambGain = clamp(cm.params.w, 0.0, 4.0);
   let forwardW = clamp(smoothstep(0.18, 0.72, mie) * sunGain, 0.0, 1.0);
-  let baseTint = mix(cm.shadeColor.rgb, cm.litColor.rgb, forwardW);
+  let shadeOk = (cm.shadeColor.rgb >= vec3<f32>(0.0)) & (cm.shadeColor.rgb <= vec3<f32>(1e20));
+  let litOk = (cm.litColor.rgb >= vec3<f32>(0.0)) & (cm.litColor.rgb <= vec3<f32>(1e20));
+  let safeShade = select(
+    vec3<f32>(0.56, 0.68, 0.86),
+    clamp(cm.shadeColor.rgb, vec3<f32>(0.0), vec3<f32>(16.0)),
+    shadeOk,
+  );
+  let safeLit = select(
+    vec3<f32>(1.06, 0.88, 0.56),
+    clamp(cm.litColor.rgb, vec3<f32>(0.0), vec3<f32>(16.0)),
+    litOk,
+  );
+  let baseTint = mix(safeShade, safeLit, forwardW);
   let brightness = mix(0.32, 0.94, clamp(ambGain, 0.0, 1.0)) + 0.52 * forwardW;
   let cappedRgb = cmClampHdr(baseTint * brightness);
-  let safeAlpha = cmf16(clamp(alpha, 0.0, 1.0));
-  let premul = cappedRgb * safeAlpha;
+  let safeAlpha = clamp(alpha, 0.0, 1.0);
 
-  return vec4<f32>(f32(premul.x), f32(premul.y), f32(premul.z), f32(safeAlpha));
+  return vec4<f32>(cappedRgb * safeAlpha, safeAlpha);
 }

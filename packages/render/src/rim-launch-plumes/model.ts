@@ -1,7 +1,7 @@
 // Pure zero-allocation CPU fast-skip gates, dual-habitat placement (open-ring spinward rim ports
 // & O'Neill Cylinder axial end-cap hubs), analytic O(1) Option B barrel window mask, and 128 B
 // uniform packer for `?flags=rim-launch-plumes` (M6 Rim-Port Spinward Launch Plumes).
-import { absS, floorMod, type RingSpec, type ViewState } from '@arcward/core';
+import { floorMod, type RingSpec, TILE_BASE_M, type ViewState } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
 import { clampSkyBasinHeightM } from '../sky/geometry.ts';
 import { isCappedCylinder, windowBandPairCount } from '../sky/oneill.ts';
@@ -64,17 +64,34 @@ function smoothstepRL(lo: number, hi: number, x: number): number {
 
 function isWreckedRing(ring: RingSpec): boolean {
   const cond = (ring as RingSpec & { condition?: unknown }).condition;
-  return cond === 'wrecked';
+  return typeof cond === 'string' && cond.trim().toLowerCase() === 'wrecked';
 }
 
-function hashSeedUnit(seed: bigint, salt: bigint): number {
-  const mixed = BigInt.asUintN(64, (seed ^ salt) * 0xbf58476d1ce4e5b9n);
+function hashSeedUnit(seed: unknown, salt: bigint): number {
+  const safeSeed = typeof seed === 'bigint' ? seed : 0n;
+  const mixed = BigInt.asUintN(64, (safeSeed ^ salt) * 0xbf58476d1ce4e5b9n);
   return Number(mixed & 0xffffffn) / 0x1000000;
 }
 
 /**
- * Classifies habitat mode for `RimLaunchPlumesPass`, normalizing O'Neill Option B even `6` & odd `3`
- * bands via `windowBandPairCount(ring)`.
+ * Overflow-safe modular `absS` wrap in `[0, circumferenceM)` that reduces `ts0` modulo tiles-per-ring
+ * before multiplying by `TILE_BASE_M`, avoiding float64 precision loss / `Infinity` at huge `ts0`.
+ */
+export function wrapRimLaunchAbsS(ts0: number, s: number, circumferenceM: number): number {
+  if (!(circumferenceM > 0) || !Number.isFinite(circumferenceM)) return 0;
+  const safeS = Number.isFinite(s) ? floorMod(s, circumferenceM) : 0;
+  const tilesPerWrap = circumferenceM / TILE_BASE_M;
+  if (!Number.isFinite(ts0) || !(tilesPerWrap > 0) || !Number.isFinite(tilesPerWrap)) {
+    return safeS;
+  }
+  const wrappedTiles = floorMod(ts0, tilesPerWrap);
+  return floorMod(wrappedTiles * TILE_BASE_M + safeS, circumferenceM);
+}
+
+/**
+ * Classifies habitat mode for `RimLaunchPlumesPass`, normalizing O'Neill Option B even `6`, odd `3`,
+ * and defaulted `oneill-banded-v1` (omitted/non-finite `bands` -> `3` pairs) while keeping explicit
+ * Option A (`bands <= 1`) at `0`.
  */
 export function resolveRimLaunchHabitatMode(ring: RingSpec | null | undefined): {
   readonly mode: RimLaunchHabitatMode;
@@ -83,7 +100,20 @@ export function resolveRimLaunchHabitatMode(ring: RingSpec | null | undefined): 
   if (!ring || !isCappedCylinder(ring)) {
     return { mode: 'open-ring', bandPairs: 0 };
   }
-  const bandPairs = windowBandPairCount(ring);
+  let bandPairs = windowBandPairCount(ring);
+  if (bandPairs === 0) {
+    const rawBands = (ring as RingSpec & { bands?: unknown }).bands;
+    const bandsMissingOrNonFinite =
+      rawBands === undefined ||
+      rawBands === null ||
+      (typeof rawBands === 'number' && !Number.isFinite(rawBands));
+    const genRaw = (ring as RingSpec & { generator?: unknown }).generator;
+    const isBandedGen =
+      typeof genRaw === 'string' && genRaw.trim().toLowerCase() === 'oneill-banded-v1';
+    if (bandsMissingOrNonFinite && isBandedGen) {
+      bandPairs = 3;
+    }
+  }
   return bandPairs > 0
     ? { mode: 'oneill-option-b', bandPairs }
     : { mode: 'oneill-option-a', bandPairs: 0 };
@@ -237,9 +267,10 @@ export function packRimLaunchPlumesInto(
   const tanHalfY = Math.tan(safeFov * 0.5);
   const tanHalfX = tanHalfY * aspect;
 
-  const rawAbsS = absS(view);
-  const camAbsS = Number.isFinite(rawAbsS) ? floorMod(rawAbsS, ring.circumferenceM) : 0;
-  lightAtInto(ring, camAbsS, view.u, lightTimeS, scratch.light);
+  const effectiveReducedMotion = override?.reducedMotion ?? reducedMotion;
+  const safeLightTimeS = finiteOr(lightTimeS, 0);
+  const camAbsS = wrapRimLaunchAbsS(view.ts0, view.s, ring.circumferenceM);
+  lightAtInto(ring, camAbsS, view.u, effectiveReducedMotion ? 0 : safeLightTimeS, scratch.light);
   const sunZ = clamp(finiteOr(scratch.light.sunDirLocal[2], 0.3), -1, 1);
   // Contrail illumination stays vibrant at twilight/day and becomes dramatic ion-glow at night.
   const sunlitFactor = smoothstepRL(-0.18, 0.22, sunZ);
@@ -266,9 +297,10 @@ export function packRimLaunchPlumesInto(
   }
   const az1 = az0 + Math.PI; // Opposite rim port / far end-cap hub corridor.
 
-  const effectiveReducedMotion = override?.reducedMotion ?? reducedMotion;
   const rawAnimTimeS =
-    override?.timeS !== undefined && Number.isFinite(override.timeS) ? override.timeS : lightTimeS;
+    override?.timeS !== undefined && Number.isFinite(override.timeS)
+      ? override.timeS
+      : safeLightTimeS;
   // Exact 0-byte freeze under reducedMotion: phase locks to 0.0 and reducedFlag = 1.0.
   const animTimeS = effectiveReducedMotion ? 0 : floorMod(rawAnimTimeS, 3_600);
   const reducedFlag = effectiveReducedMotion ? 1 : 0;

@@ -32,8 +32,14 @@ struct BloomStepParams {
 
 @group(0) @binding(4) var baseTex: texture_2d<f32>;
 
+fn sanitizeHdrF32(c: vec3<f32>) -> vec3<f32> {
+  // IEEE-754: `NaN >= 0.0` is strictly false, so `select` strips both NaN and negative values
+  // before clamping `+Inf` to `MAX_FP16`, preventing a single NaN pixel from spreading across bloom mips.
+  return min(select(vec3<f32>(0.0), c, c >= vec3<f32>(0.0)), MAX_FP16);
+}
+
 fn sanitizeHdr(c: vec3<f32>) -> bvec3 {
-  return bvec3(min(max(c, vec3<f32>(0.0)), MAX_FP16));
+  return bvec3(sanitizeHdrF32(c));
 }
 
 fn karisWeightScaled(c: bvec3, baseWeight: f32, lumaScaled: vec3<f32>) -> f32 {
@@ -148,22 +154,10 @@ fn csDownFused(
     let t = params.texelAndInvDst.xy;
     let k = params.dimsAndWeights.z;
     let hasFirefly = select(k > 0.0, BL_HAS_FIREFLY, BL_USE_SPEC);
-    let s1 = min(
-      max(textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(-t.x, -t.y), 0.0).rgb, vec3<f32>(0.0)),
-      MAX_FP16,
-    );
-    let s2 = min(
-      max(textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(t.x, -t.y), 0.0).rgb, vec3<f32>(0.0)),
-      MAX_FP16,
-    );
-    let s3 = min(
-      max(textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(-t.x, t.y), 0.0).rgb, vec3<f32>(0.0)),
-      MAX_FP16,
-    );
-    let s4 = min(
-      max(textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(t.x, t.y), 0.0).rgb, vec3<f32>(0.0)),
-      MAX_FP16,
-    );
+    let s1 = sanitizeHdrF32(textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(-t.x, -t.y), 0.0).rgb);
+    let s2 = sanitizeHdrF32(textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(t.x, -t.y), 0.0).rgb);
+    let s3 = sanitizeHdrF32(textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(-t.x, t.y), 0.0).rgb);
+    let s4 = sanitizeHdrF32(textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(t.x, t.y), 0.0).rgb);
     if (hasFirefly) {
       let lk = LUMA_WEIGHTS * k;
       let w1 = 1.0 / (1.0 + dot(s1, lk));
@@ -199,7 +193,7 @@ fn csDown(@builtin(global_invocation_id) gid: vec3<u32>) {
   // On 2x mips, sampling at dst texel center hits the exact midpoint between 4 src texels,
   // matching the 4-tap box average in a single hardware bilinear fetch.
   let uv = (vec2<f32>(gid.xy) + vec2<f32>(0.5)) * params.texelAndInvDst.zw;
-  let outCol = textureSampleLevel(srcTex, linSampler, uv, 0.0).rgb;
+  let outCol = sanitizeHdrF32(textureSampleLevel(srcTex, linSampler, uv, 0.0).rgb);
   textureStore(dstTex, vec2<i32>(gid.xy), vec4<f32>(outCol, 1.0));
 }
 
@@ -214,15 +208,15 @@ fn csUp(@builtin(global_invocation_id) gid: vec3<u32>) {
   let uv = (vec2<f32>(gid.xy) + vec2<f32>(0.5)) * params.texelAndInvDst.zw;
   let t = params.texelAndInvDst.xy;
   // Energy-conserving 4-tap bilinear tent filter pre-scaled by 0.25 so f16 registers never saturate > 65504.
-  var blurred = bvec3(textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(-t.x, -t.y), 0.0).rgb) * bf16(0.25);
-  blurred += bvec3(textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(t.x, -t.y), 0.0).rgb) * bf16(0.25);
-  blurred += bvec3(textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(-t.x, t.y), 0.0).rgb) * bf16(0.25);
-  blurred += bvec3(textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(t.x, t.y), 0.0).rgb) * bf16(0.25);
+  var blurred = sanitizeHdr(textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(-t.x, -t.y), 0.0).rgb) * bf16(0.25);
+  blurred += sanitizeHdr(textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(t.x, -t.y), 0.0).rgb) * bf16(0.25);
+  blurred += sanitizeHdr(textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(-t.x, t.y), 0.0).rgb) * bf16(0.25);
+  blurred += sanitizeHdr(textureSampleLevel(srcTex, linSampler, uv + vec2<f32>(t.x, t.y), 0.0).rgb) * bf16(0.25);
   let baseDims = vec2<i32>(textureDimensions(baseTex, 0));
   var base = bvec3(0.0);
   if (baseDims.x > 0 && baseDims.y > 0) {
     let baseCoord = clamp(vec2<i32>(gid.xy), vec2<i32>(0), baseDims - vec2<i32>(1));
-    base = bvec3(textureLoad(baseTex, baseCoord, 0).rgb);
+    base = sanitizeHdr(textureLoad(baseTex, baseCoord, 0).rgb);
   }
   let outCol = mix(base, blurred, bf16(params.dimsAndWeights.w));
   textureStore(dstTex, vec2<i32>(gid.xy), vec4<f32>(vec3<f32>(outCol), 1.0));

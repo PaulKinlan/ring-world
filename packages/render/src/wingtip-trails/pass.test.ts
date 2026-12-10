@@ -9,6 +9,7 @@ import {
   createWingtipTrailsPass,
   flag,
   WINGTIP_TRAILS_PASS_ORDER,
+  WINGTIP_TRAILS_SHADER_F16_WGSL,
   WINGTIP_TRAILS_SHADER_WGSL,
 } from './pass.ts';
 import {
@@ -21,7 +22,9 @@ import {
   WINGTIP_TRAILS_OPEN_MAX_ALT_M,
   WINGTIP_TRAILS_OPEN_MIN_ALT_M,
   WINGTIP_TRAILS_VERTS_PER_INSTANCE,
+  wingtipTrailsOneillBandPairCount,
   wingtipTrailsSkipReason,
+  wrapWingtipTrailsAbsS,
 } from './placement.ts';
 
 describe('WingtipTrailsPass (Node unit, ?flags=wingtip-trails)', () => {
@@ -320,5 +323,128 @@ describe('WingtipTrailsPass (Node unit, ?flags=wingtip-trails)', () => {
     pass.encode({} as never);
     expect(pass.stats.lastSkipReason).toBe('uninitialized');
     expect(pass.stats.drawCalls).toBe(0);
+  });
+
+  it('hardens wrapWingtipTrailsAbsS, Option B band pairs, trimmed wrecked skip, WGSL safety, f16->f32 fallback, and steady-frame upload dedup', async () => {
+    const ring = { ...debugRing(), seed: 535311n };
+
+    // Overflow-safe wrap at ts0 = 1e305 and -0 -> 0 normalization.
+    const wrappedHuge = wrapWingtipTrailsAbsS({ ts0: 1e305, s: -250 }, ring.circumferenceM);
+    expect(Number.isFinite(wrappedHuge)).toBe(true);
+    expect(wrappedHuge).toBeGreaterThanOrEqual(0);
+    expect(wrappedHuge).toBeLessThan(ring.circumferenceM);
+    expect(Object.is(wrapWingtipTrailsAbsS({ ts0: 0, s: -0 }, ring.circumferenceM), 0)).toBe(true);
+
+    // isCappedCylinder-guarded Option B band pairs: open ring is always 0 even with generator='oneill-banded-v1'.
+    expect(
+      wingtipTrailsOneillBandPairCount({
+        ...ring,
+        ends: 'rim',
+        generator: 'oneill-banded-v1',
+        bands: undefined,
+      }),
+    ).toBe(0);
+    expect(
+      wingtipTrailsOneillBandPairCount({
+        ...ring,
+        ends: 'caps',
+        generator: 'oneill-banded-v1',
+        bands: undefined,
+      }),
+    ).toBe(3);
+    expect(wingtipTrailsOneillBandPairCount({ ...ring, ends: 'caps', bands: 0 })).toBe(0);
+    expect(wingtipTrailsOneillBandPairCount({ ...ring, ends: 'caps', bands: 6 })).toBe(3);
+    expect(wingtipTrailsOneillBandPairCount({ ...ring, ends: 'caps', bands: 3 })).toBe(3);
+    expect(wingtipTrailsOneillBandPairCount({ ...ring, ends: 'caps', bands: 100 })).toBe(12);
+
+    // Trimmed lowercase 'wrecked' fast-skip.
+    expect(
+      wingtipTrailsSkipReason({
+        ...ring,
+        condition: '  WRECKED  ' as unknown as RingSpec['condition'],
+      }),
+    ).toBe('wrecked');
+
+    // Static WGSL invariants on both f32 and f16 variants.
+    for (const wgsl of [WINGTIP_TRAILS_SHADER_WGSL, WINGTIP_TRAILS_SHADER_F16_WGSL]) {
+      expect(wgsl).toContain('clampWingtipTrailHdr(');
+      expect(wgsl).toContain('wtCulledVOut(');
+      expect(wgsl).not.toMatch(/\bnormalize\s*\(/);
+      expect(wgsl).not.toMatch(/\bdiscard\b/);
+    }
+
+    // shader-f16 compile failure cleanly falls back to f32, and steady frames deduplicate GPU uploads.
+    let writeCalls = 0;
+    let shaderCompileAttempts = 0;
+    const fallbackDevice = {
+      features: new Set(['shader-f16']),
+      createShaderModule: (desc: { code: string }) => {
+        shaderCompileAttempts++;
+        if (desc.code.includes('enable f16;')) {
+          throw new Error('synthetic f16 compile failure');
+        }
+        return {};
+      },
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createRenderPipelineAsync: async () => ({}),
+      createBuffer: () => ({ destroy: () => {} }),
+      createBindGroup: () => ({}),
+      queue: {
+        writeBuffer: () => {
+          writeCalls++;
+        },
+      },
+    } as unknown as GPUDevice;
+
+    const pass = createWingtipTrailsPass();
+    await pass.init(fallbackDevice, ring);
+    expect(shaderCompileAttempts).toBe(2);
+    expect(pass.usingF16).toBe(false);
+    expect(pass.stats.usedF16).toBe(false);
+
+    // Missing standalone encoder/views skips cleanly BEFORE writeBuffer.
+    pass.encode({
+      ring,
+      view: { ...emptyViewState(), ts0: 0, s: 0, u: 0, h: 1200, timeS: 20 },
+      width: 1280,
+      height: 720,
+      timeS: 20,
+      frameUniforms: {} as GPUBuffer,
+    } as never);
+    expect(pass.stats.lastSkipReason).toBe('uninitialized');
+    expect(writeCalls).toBe(0);
+
+    // Steady-state frames on hasReadOnlyDepth sharedColorPass deduplicate uploads to 0 bytes.
+    const roCtx = {
+      ring,
+      view: { ...emptyViewState(), ts0: 0, s: 0, u: 0, h: 1200, timeS: 20 },
+      width: 1280,
+      height: 720,
+      timeS: 20,
+      frameUniforms: {} as GPUBuffer,
+      sharedColorPass: {
+        hasDepth: false,
+        hasReadOnlyDepth: true,
+        encoder: {
+          setViewport: () => {},
+          setScissorRect: () => {},
+          setPipeline: () => {},
+          setBindGroup: () => {},
+          draw: () => {},
+        },
+      },
+    } as never;
+    pass.encode(roCtx);
+    expect(pass.stats.lastCoalesced).toBe(true);
+    expect(pass.stats.lastUploadedBytes).toBeGreaterThan(0);
+    const writesAfterFirst = writeCalls;
+
+    pass.encode(roCtx);
+    expect(pass.stats.drawCalls).toBe(1);
+    expect(pass.stats.lastUploadedBytes).toBe(0);
+    expect(writeCalls).toBe(writesAfterFirst);
+
+    pass.destroy();
   });
 });

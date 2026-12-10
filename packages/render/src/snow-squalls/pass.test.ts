@@ -27,6 +27,7 @@ import {
   SNOW_SQUALLS_UNIFORM_BYTES,
   type SnowSquallsHeightSampler,
   type SnowSquallsViewInput,
+  wrapSnowSquallsAbsS,
 } from './placement.ts';
 
 function makeRing(generator: string, overrides: Partial<RingSpec> = {}): RingSpec {
@@ -343,12 +344,11 @@ describe('snow-squalls pass & placement', () => {
     );
     expect(pass.lastCacheHit).toBe(true);
     expect(pass.lastProbes).toBe(0);
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(gpu.writes.length).toBe(2);
     const u0 = gpu.writes[0];
-    const u1 = gpu.writes[2];
     expect(u0).toBeDefined();
-    expect(u1).toBeDefined();
-    if (!u0 || !u1) return;
-    expect(new Uint8Array(u0.data.buffer)).toEqual(new Uint8Array(u1.data.buffer));
+    if (!u0) return;
     expect(u0.data[2]).toBe(0); // animTimeS === 0
     expect(u0.data[3]).toBe(0); // motionScale === 0
     expect(u0.data[5]).toBeCloseTo(SNOW_SQUALLS_MAX_HDR_CAP, 5);
@@ -449,5 +449,88 @@ describe('snow-squalls pass & placement', () => {
     pass.destroy();
     pass.encode(gpu.makeCtx(ring, view));
     expect(pass.lastSkipReason).toBe('uninitialized');
+  });
+
+  it('hardens wrapSnowSquallsAbsS at ts0=1e305, trimmed mixed-case generator & wrecked, Metal-3 HDR cap, f16->f32 fallback, and 0-byte upload dedup', async () => {
+    const ring = makeRing('glacial-icecap-v1');
+    const circ = ring.circumferenceM;
+
+    const hugeWrapped = wrapSnowSquallsAbsS({ ts0: 1e305, s: 64.5 }, circ);
+    expect(Number.isFinite(hugeWrapped)).toBe(true);
+    expect(hugeWrapped).toBeGreaterThanOrEqual(0);
+    expect(hugeWrapped).toBeLessThan(circ);
+    expect(Object.is(wrapSnowSquallsAbsS({ ts0: 0, s: -0 }, circ), 0)).toBe(true);
+
+    expect(classifySnowSquallsBiome(makeRing('  Glacial-Icecap-V1  '))).toBe('polar-rich');
+    expect(classifySnowSquallsBiome(makeRing('  DESERT-DUNES-V1 '))).toBe('warm-arid');
+    expect(isSnowSquallsInOneillWindow(ring, Number.NaN, 30)).toBe(false);
+
+    const scratch = createSnowSquallsScratch();
+    const wreckedRes = packSnowSquallsInto(
+      { ...ring, condition: '  WRecked ' } as unknown as RingSpec,
+      makeView(),
+      10,
+      1280,
+      720,
+      true,
+      false,
+      true,
+      glacialRidgeSampler,
+      null,
+      scratch,
+    );
+    expect(wreckedRes.reason).toBe('wrecked');
+
+    // Static Metal-3 WGSL safety: offscreen cull, clampSnowSquallsHdr, zero self-equality/discard.
+    for (const src of [SNOW_SQUALLS_SHADER_WGSL, SNOW_SQUALLS_SHADER_F16_WGSL]) {
+      expect(src).toContain('vec4<f32>(2.0, 2.0, 0.0, 1.0)');
+      expect(src).toContain('fn clampSnowSquallsHdr');
+      expect(src).toContain('cap / max(peak, 1e-6)');
+      expect(src).not.toContain('discard;');
+      expect(src).not.toMatch(/\b([A-Za-z_]\w*)\s*==\s*\1\b/);
+    }
+
+    // shader-f16 -> f32 compile fallback & 0-byte steady-state reducedMotion upload dedup without debug override!
+    const gpu = createFakeGpu();
+    const compiledCodes: string[] = [];
+    let attempt = 0;
+    const fallbackDevice = {
+      ...gpu.device,
+      createShaderModule: ({ code }: { code: string }) => {
+        compiledCodes.push(code);
+        return {};
+      },
+      createRenderPipelineAsync: async () => {
+        attempt += 1;
+        if (attempt === 1) throw new Error('simulated-f16-compile-failure');
+        return {};
+      },
+      createRenderPipeline: () => {
+        if (attempt === 1) throw new Error('simulated-f16-sync-failure');
+        return {};
+      },
+    } as unknown as GPUDevice;
+
+    const pass = createSnowSquallsPass({
+      reducedMotion: true,
+      heightSampler: glacialRidgeSampler,
+    });
+    await pass.init(fallbackDevice, ring);
+    expect(pass.usingF16).toBe(false);
+    expect(compiledCodes.length).toBe(2);
+    expect(compiledCodes[0]).toContain('enable f16;');
+    expect(compiledCodes[1]).not.toContain('enable f16;');
+
+    const hugeView = makeView({ ts0: 1e305 });
+    pass.encode(gpu.makeCtx(ring, hugeView, { shared: 'readonly-depth', timeS: 10 }));
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastUploadedBytes).toBeGreaterThan(0);
+
+    gpu.writes.length = 0;
+    pass.encode(gpu.makeCtx(ring, hugeView, { shared: 'readonly-depth', timeS: 999 }));
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(gpu.writes.length).toBe(0);
+    pass.destroy();
   });
 });

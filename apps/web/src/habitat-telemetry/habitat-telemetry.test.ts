@@ -1,6 +1,6 @@
 import type { RingSpec } from '@arcward/core';
 import { listWorldGenerators } from '@arcward/worldgen';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { App, AppRingUpdate, LiveViewPose } from '../app.ts';
 import flag, { HABITAT_TELEMETRY_FLAG } from '../flags/habitat-telemetry.ts';
 import { attachHabitatTelemetry, HABITAT_TELEMETRY_CSS } from './boot.ts';
@@ -26,6 +26,7 @@ import {
   resolveHabitatModeLabel,
   resolveStripBadge,
   shouldToggleHabitatTelemetry,
+  wrapHabitatAbsS,
 } from './model.ts';
 
 function makeOpenRingSpec(): RingSpec {
@@ -578,5 +579,127 @@ describe('apps/web/src/habitat-telemetry', () => {
     expect(HABITAT_TELEMETRY_CSS).toContain('top: 152px;');
     expect(HABITAT_TELEMETRY_CSS).toContain('top: 196px;');
     expect(HABITAT_TELEMETRY_CSS).toContain('@media (max-width: 600px)');
+  });
+
+  it('v5: overflow-safe ts0=1e305 wrap, prototype-safe weather detail, sanitized labels, isolated copyText/readLiveView & 100dvh/36px mobile CSS', async () => {
+    const cyl = makeCylinderSpec(6);
+    // Extreme ts0 = 1e305 must stay finite and match Option B strip classification cleanly.
+    const hugePos = { ts0: 1e305, s: 4_500, u: 0, h: 10 };
+    const wrappedS = wrapHabitatAbsS(hugePos, cyl.circumferenceM);
+    expect(Number.isFinite(wrappedS)).toBe(true);
+    expect(wrappedS).toBeGreaterThanOrEqual(0);
+    expect(wrappedS).toBeLessThan(cyl.circumferenceM);
+    const snapHuge = computeHabitatTelemetry(
+      { ...cyl, name: 'Test\u0000\u001fRing\u007f' },
+      hugePos,
+      { vs: 0, vu: 0, vh: 0 },
+    );
+    expect(snapHuge.ringName).toBe('TestRing');
+    expect(Number.isFinite(snapHuge.absSM)).toBe(true);
+    expect(snapHuge.stripSeamProximityM).not.toBeNull();
+
+    // Prototype-inherited weather detail and arrays are ignored; control chars are stripped.
+    const inherited = Object.create({ windSpeedMps: 25, severity: 'storm' });
+    expect(extractHabitatWeather(inherited)).toBeNull();
+    expect(extractHabitatWeather(['bad'])).toBeNull();
+    const cleanWeather = extractHabitatWeather({
+      windSpeedMps: 12.3,
+      precipKind: 'rain\u0007',
+      precipRate: 0.4,
+      severity: 'advisory\u001b',
+    });
+    expect(cleanWeather?.precipKind).toBe('rain');
+    expect(cleanWeather?.stormSeverity).toBe('advisory');
+
+    // Throwing readLiveView / copyText are isolated without unhandled rejections.
+    const throwingApp = {
+      spec: cyl,
+      readLiveView: () => {
+        throw new Error('view unavailable');
+      },
+    } as unknown as App;
+    const ctrl = attachHabitatTelemetry(throwingApp, {
+      doc: null,
+      win: null,
+      sampleMs: 0,
+      mountHud: false,
+      copyText: () => Promise.reject(new Error('clipboard denied')),
+    });
+    expect(() => ctrl.sampleNow()).not.toThrow();
+    await expect(ctrl.copyTelemetrySnapshot()).resolves.toBe(false);
+    ctrl.stop();
+
+    expect(HABITAT_TELEMETRY_CSS).toContain('calc(100dvh - 132px)');
+    expect(HABITAT_TELEMETRY_CSS).toContain('min-height: 36px;');
+    expect(HABITAT_TELEMETRY_CSS).toContain('overflow-wrap: anywhere;');
+  });
+
+  it('v6: exact modular wrap at huge circumferenceM, array spec/pos guards, 100dvw mobile CSS & hidden-tab skip', () => {
+    // 1. Exact modular mulModFinite stays finite when ts0 * TILE_BASE_M AND circumferenceM are huge.
+    const hugeCircumferenceM = 1e307;
+    const hugeWrapped = wrapHabitatAbsS({ ts0: 1e305, s: 123.5, u: 0, h: 0 }, hugeCircumferenceM);
+    expect(Number.isFinite(hugeWrapped)).toBe(true);
+    expect(hugeWrapped).toBeGreaterThanOrEqual(0);
+    expect(hugeWrapped).toBeLessThan(hugeCircumferenceM);
+    expect(Object.is(wrapHabitatAbsS({ ts0: 0, s: -0, u: 0, h: 0 }, 1000), -0)).toBe(false);
+    expect(
+      wrapHabitatAbsS([] as unknown as { ts0: number; s: number; u: number; h: number }, 1000),
+    ).toBe(0);
+
+    // 2. Array inputs are rejected by spec classifiers and band-pair resolvers.
+    const arrSpec = [] as unknown as RingSpec;
+    expect(resolveGeneratorId(arrSpec)).toBe('ring-v1');
+    expect(classifyAtmosphereState(arrSpec)).toEqual({ density: 1, state: 'Breathable' });
+    expect(cylinderBandPairs(arrSpec)).toBe(0);
+
+    // 3. Responsive CSS uses dynamic viewport width (100dvw, zero 100vw).
+    expect(HABITAT_TELEMETRY_CSS).toContain('calc(100dvw - 28px)');
+    expect(HABITAT_TELEMETRY_CSS).toContain('calc(100dvw - 16px)');
+    expect(HABITAT_TELEMETRY_CSS).not.toContain('100vw');
+
+    // 4. Hidden-tab guard skips background interval ticks until tab becomes visible.
+    let reads = 0;
+    const cyl = makeCylinderSpec(3);
+    const fakeDoc = {
+      hidden: true,
+      visibilityState: 'hidden',
+      getElementById: () => null,
+      createElement: () => ({}),
+      head: null,
+      body: null,
+    } as unknown as Document;
+    const app = {
+      spec: cyl,
+      readLiveView: () => {
+        reads += 1;
+        return {
+          pos: { ts0: 0, s: 100, u: 0, h: 10 },
+          vel: { vs: 0, vu: 0, vh: 0 },
+          yaw: 0,
+          pitch: 0,
+          speedMps: 0,
+        };
+      },
+    } as unknown as App;
+    vi.useFakeTimers();
+    try {
+      const ctrl = attachHabitatTelemetry(app, {
+        doc: fakeDoc,
+        win: null,
+        sampleMs: 500,
+        mountHud: false,
+      });
+      const readsAfterBoot = reads;
+      vi.advanceTimersByTime(1500);
+      expect(reads).toBe(readsAfterBoot);
+      (fakeDoc as unknown as { hidden: boolean; visibilityState: string }).hidden = false;
+      (fakeDoc as unknown as { hidden: boolean; visibilityState: string }).visibilityState =
+        'visible';
+      vi.advanceTimersByTime(500);
+      expect(reads).toBe(readsAfterBoot + 1);
+      ctrl.stop();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

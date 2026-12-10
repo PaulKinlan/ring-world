@@ -8,6 +8,8 @@ import {
   type BoostCraftClass,
   type BoostProfileId,
   evaluateBoostRouter,
+  isValidBoostCraftClass,
+  isValidBoostProfileId,
   loadBoostRouterPrefs,
   type PipAllocation,
   type PipChannel,
@@ -24,9 +26,14 @@ function hasCleanModeActive(doc: Document | null | undefined): boolean {
   } catch {
     // Ignore non-standard document mocks.
   }
+  try {
+    if (doc.body?.classList?.contains('aw-clean')) return true;
+  } catch {
+    // Ignore non-standard document mocks.
+  }
   if (typeof doc.querySelector === 'function') {
     try {
-      if (doc.querySelector('.aw-ui.aw-clean') != null) return true;
+      if (doc.querySelector('.aw-ui.aw-clean, .aw-clean') != null) return true;
     } catch {
       // Fall through cleanly if querySelector throws.
     }
@@ -72,15 +79,19 @@ export function shouldIgnoreBoostRouterHotkey(
   if (!e.altKey || !e.shiftKey || e.ctrlKey || e.metaKey || e.code !== 'KeyJ') return true;
   if (hasCleanModeActive(doc) || isModalBlocked(doc)) return true;
 
-  let pathTarget: EventTarget | null | undefined;
   if (typeof e.composedPath === 'function') {
     try {
-      pathTarget = e.composedPath()[0];
+      const path = e.composedPath();
+      if (Array.isArray(path)) {
+        for (const node of path) {
+          if (isEditableKeyTarget(node)) return true;
+        }
+      }
     } catch {
-      pathTarget = undefined;
+      // Ignore synthetic composedPath errors.
     }
   }
-  if (isEditableKeyTarget(pathTarget ?? e.target)) return true;
+  if (isEditableKeyTarget(e.target)) return true;
   if (doc && isEditableKeyTarget((doc as { activeElement?: EventTarget | null }).activeElement)) {
     return true;
   }
@@ -118,25 +129,35 @@ export function attachBoostRouter(
   app: App,
   opts: AttachBoostRouterOptions = {},
 ): BoostRouterHandle {
-  const doc = opts.doc ?? globalThis.document;
-  const win = opts.win ?? globalThis.window;
+  const safeOpts: AttachBoostRouterOptions =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
+  const doc = safeOpts.doc ?? globalThis.document;
+  const win = safeOpts.win ?? globalThis.window;
   const rafFn =
-    opts.raf ??
+    safeOpts.raf ??
     (typeof win?.requestAnimationFrame === 'function'
       ? win.requestAnimationFrame.bind(win)
       : undefined);
   const cancelRafFn =
-    opts.cancelRaf ??
+    safeOpts.cancelRaf ??
     (typeof win?.cancelAnimationFrame === 'function'
       ? win.cancelAnimationFrame.bind(win)
       : undefined);
 
   let stopped = false;
   let latestCraft: CraftTelemetry | null = null;
-  const initialPrefs = loadBoostRouterPrefs(opts.storage);
+  const initialPrefs = loadBoostRouterPrefs(safeOpts.storage);
   let craftClass: BoostCraftClass = initialPrefs.craftClass;
   let pips: PipAllocation = initialPrefs.pips;
   let rafId: number | undefined;
+
+  const isDocHidden = (): boolean => {
+    try {
+      return Boolean(doc?.hidden);
+    } catch {
+      return false;
+    }
+  };
 
   const ui = createBoostRouterUi({
     doc,
@@ -165,39 +186,56 @@ export function attachBoostRouter(
   }
 
   function scheduleLoop(): void {
-    if (stopped || !ui.isVisible() || !rafFn || rafId !== undefined) return;
+    if (stopped || !ui.isVisible() || isDocHidden() || !rafFn || rafId !== undefined) return;
     const step = () => {
       rafId = undefined;
-      if (stopped || !ui.isVisible()) return;
+      if (stopped || !ui.isVisible() || isDocHidden()) return;
       refresh();
       scheduleLoop();
     };
-    rafId = rafFn(step);
+    try {
+      rafId = rafFn(step);
+    } catch {
+      rafId = undefined;
+    }
   }
 
   function cancelLoop(): void {
-    if (rafId !== undefined && cancelRafFn) {
-      cancelRafFn(rafId);
-    }
+    const active = rafId;
     rafId = undefined;
+    if (active !== undefined && cancelRafFn) {
+      try {
+        cancelRafFn(active);
+      } catch {
+        // Isolate cancelAnimationFrame failures.
+      }
+    }
   }
 
   function persistAndRefresh(): void {
-    saveBoostRouterPrefs({ craftClass, pips }, opts.storage);
+    saveBoostRouterPrefs({ craftClass, pips }, safeOpts.storage);
     refresh();
   }
 
   function setCraftClass(next: BoostCraftClass): void {
-    if (stopped) return;
+    if (stopped || !isValidBoostCraftClass(next)) return;
     craftClass = next;
-    obs.event('boost_router.craft', { craftClass });
+    try {
+      obs.event('boost_router.craft', { craftClass });
+    } catch {
+      // Isolate telemetry failures.
+    }
     persistAndRefresh();
   }
 
   function setProfile(profileId: Exclude<BoostProfileId, 'custom'>): void {
-    if (stopped) return;
+    if (stopped || !isValidBoostProfileId(profileId)) return;
     pips = { ...BOOST_PROFILES[profileId] };
-    obs.event('boost_router.profile', { profileId });
+    try {
+      obs.event('boost_router.profile', { profileId });
+    } catch {
+      // Isolate telemetry failures.
+    }
     persistAndRefresh();
   }
 
@@ -211,7 +249,11 @@ export function attachBoostRouter(
     if (stopped) return;
     const next = visible ?? !ui.isVisible();
     ui.setVisible(next);
-    obs.event('boost_router.toggle', { visible: next });
+    try {
+      obs.event('boost_router.toggle', { visible: next });
+    } catch {
+      // Isolate telemetry failures.
+    }
     if (next) {
       refresh();
       scheduleLoop();
@@ -221,23 +263,62 @@ export function attachBoostRouter(
   }
 
   const unsubs: Array<() => void> = [];
-  if (app.sim) {
-    unsubs.push(
-      app.sim.on('craft', (msg) => {
-        if (stopped) return;
-        latestCraft = msg;
-        if (msg.tier === 'ship' && craftClass === 'flycycle') {
-          craftClass = 'shuttle';
+  if (app?.sim && typeof app.sim.on === 'function') {
+    try {
+      unsubs.push(
+        app.sim.on('craft', (msg) => {
+          if (stopped || !msg || typeof msg !== 'object' || Array.isArray(msg)) return;
+          latestCraft = msg;
+          if (msg.tier === 'ship' && craftClass === 'flycycle') {
+            craftClass = 'shuttle';
+          }
+          if (ui.isVisible() && !isDocHidden() && rafId === undefined) refresh();
+        }),
+      );
+    } catch {
+      // Isolate sim subscription failures.
+    }
+  }
+
+  const onVisibilityChange = () => {
+    if (stopped) return;
+    if (isDocHidden()) {
+      cancelLoop();
+    } else if (ui.isVisible()) {
+      refresh();
+      scheduleLoop();
+    }
+  };
+
+  if (doc && typeof doc.addEventListener === 'function') {
+    try {
+      doc.addEventListener('visibilitychange', onVisibilityChange);
+      unsubs.push(() => {
+        try {
+          doc.removeEventListener('visibilitychange', onVisibilityChange);
+        } catch {
+          // Isolate teardown errors.
         }
-        if (ui.isVisible() && rafId === undefined) refresh();
-      }),
-    );
+      });
+    } catch {
+      // Isolate non-standard document mocks.
+    }
   }
 
   const onWindowKeyDown = (e: KeyboardEvent) => {
     if (stopped) return;
     if (e.code === 'Escape' && ui.isVisible()) {
-      if (hasCleanModeActive(doc) || isModalBlocked(doc)) return;
+      if (
+        e.defaultPrevented ||
+        e.isComposing ||
+        e.keyCode === 229 ||
+        hasCleanModeActive(doc) ||
+        isModalBlocked(doc) ||
+        isEditableKeyTarget(e.target) ||
+        (doc && isEditableKeyTarget((doc as { activeElement?: EventTarget | null }).activeElement))
+      ) {
+        return;
+      }
       toggle(false);
       return;
     }
@@ -247,11 +328,21 @@ export function attachBoostRouter(
   };
 
   if (win && typeof win.addEventListener === 'function') {
-    win.addEventListener('keydown', onWindowKeyDown);
-    unsubs.push(() => win.removeEventListener('keydown', onWindowKeyDown));
+    try {
+      win.addEventListener('keydown', onWindowKeyDown);
+      unsubs.push(() => {
+        try {
+          win.removeEventListener('keydown', onWindowKeyDown);
+        } catch {
+          // Isolate teardown errors.
+        }
+      });
+    } catch {
+      // Isolate listener errors.
+    }
   }
 
-  const startOpen = opts.initialVisible ?? !isBenchShotSearch(win);
+  const startOpen = safeOpts.initialVisible ?? !isBenchShotSearch(win);
   if (startOpen) {
     ui.setVisible(true);
     refresh();
@@ -263,9 +354,17 @@ export function attachBoostRouter(
     stopped = true;
     cancelLoop();
     while (unsubs.length > 0) {
-      unsubs.pop()?.();
+      try {
+        unsubs.pop()?.();
+      } catch {
+        // Isolate unsubscribe errors.
+      }
     }
-    ui.destroy();
+    try {
+      ui.destroy();
+    } catch {
+      // Isolate DOM teardown errors.
+    }
   }
 
   return {

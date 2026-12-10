@@ -371,5 +371,39 @@ describe('arch-sightlines pure geometry and eclipse math (#297)', () => {
         },
       }),
     ).toBe(false);
+
+    // v2 hardening: IME keyCode 229, deep composedPath editable target, 5-selector Clean View,
+    // and prototype-safe / extreme ts0 = 1e305 ringFractionOfPos.
+    expect(shouldIgnoreToggleEvent({ ...baseEv, keyCode: 229 } as unknown as typeof baseEv)).toBe(
+      true,
+    );
+    expect(
+      shouldIgnoreToggleEvent({
+        ...baseEv,
+        composedPath: () => [
+          { tagName: 'SPAN', isContentEditable: false },
+          { tagName: 'TEXTAREA', isContentEditable: false },
+        ],
+      }),
+    ).toBe(true);
+    expect(
+      shouldIgnoreToggleEvent(baseEv, {
+        body: { hasAttribute: (name: string) => name === 'data-aw-photo-mode' },
+      }),
+    ).toBe(true);
+
+    const fracHuge = ringFractionOfPos({ ts0: 1e305, s: 12.5, u: 0, h: 0 }, great.circumferenceM);
+    expect(Number.isFinite(fracHuge)).toBe(true);
+    expect(fracHuge).toBeGreaterThanOrEqual(0);
+    expect(fracHuge).toBeLessThan(1);
+    expect(
+      ringFractionOfPos(Object.create({ ts0: 5, s: 100, u: 0, h: 0 }), great.circumferenceM),
+    ).toBe(0);
+    expect(
+      ringFractionOfPos(
+        [] as unknown as { ts0: number; s: number; u: number; h: number },
+        great.circumferenceM,
+      ),
+    ).toBe(0);
   });
 });

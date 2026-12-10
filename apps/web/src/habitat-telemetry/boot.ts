@@ -24,6 +24,7 @@ import {
   type HabitatTelemetrySnapshot,
   type HabitatWeatherSummary,
   shouldToggleHabitatTelemetry,
+  wrapHabitatAbsS,
 } from './model.ts';
 
 const STYLE_ATTR = 'data-aw-habitat-telemetry-style';
@@ -37,7 +38,7 @@ export const HABITAT_TELEMETRY_CSS = `
   transform: translateX(-50%);
   z-index: 14;
   box-sizing: border-box;
-  max-width: calc(100vw - 16px);
+  max-width: calc(100dvw - 16px);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -100,8 +101,8 @@ body:has(.aw-ui.aw-clean) .aw-ht-root {
 }
 .aw-ht-strip {
   box-sizing: border-box;
-  width: min(392px, calc(100vw - 28px));
-  max-width: calc(100vw - 16px);
+  width: min(392px, calc(100dvw - 28px));
+  max-width: calc(100dvw - 16px);
   border-radius: 12px;
   border: 1px solid rgba(148, 163, 184, 0.42);
   background: rgba(12, 18, 26, 0.94);
@@ -123,6 +124,8 @@ body:has(.aw-ui.aw-clean) .aw-ht-root {
 }
 .aw-ht-title {
   margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
   font-size: 13px;
   font-weight: 700;
   color: #f8fafc;
@@ -210,6 +213,7 @@ body:has(.aw-ui.aw-clean) .aw-ht-root {
   font-size: 13px;
   font-weight: 700;
   color: #f8fafc;
+  overflow-wrap: anywhere;
   font-variant-numeric: tabular-nums;
 }
 .aw-ht-meter-wrap {
@@ -271,31 +275,32 @@ body:has(.aw-ui.aw-clean) .aw-ht-root {
   font-size: 11px;
   color: #bae6fd;
   min-height: 15px;
+  overflow-wrap: anywhere;
   text-align: right;
   flex: 1 1 auto;
 }
 @media (max-width: 600px) {
   .aw-ht-root {
-    max-width: calc(100vw - 16px);
+    max-width: calc(100dvw - 16px);
   }
   .aw-ht-pill {
-    max-width: calc(100vw - 16px);
+    max-width: calc(100dvw - 16px);
     white-space: normal;
     text-align: center;
     line-height: 1.25;
-    min-height: 32px;
+    min-height: 36px;
     padding: 6px 10px;
   }
   .aw-ht-strip {
-    width: calc(100vw - 20px);
-    max-width: calc(100vw - 20px);
-    max-height: calc(100vh - 132px);
+    width: calc(100dvw - 20px);
+    max-width: calc(100dvw - 20px);
+    max-height: calc(100dvh - 132px);
     overflow-y: auto;
     padding: 10px;
   }
   .aw-ht-close,
   .aw-ht-copy {
-    min-height: 32px;
+    min-height: 36px;
   }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -445,6 +450,7 @@ function isHtCleanViewActive(doc: Document | null | undefined): boolean {
   if (typeof doc.querySelector === 'function') {
     try {
       if (doc.querySelector('.aw-ui.aw-clean') !== null) return true;
+      if (doc.querySelector('.aw-clean') !== null) return true;
     } catch {
       // Ignore minimal stub errors.
     }
@@ -494,16 +500,55 @@ export function attachHabitatTelemetry(
   app: App,
   opts: AttachHabitatTelemetryOptions = {},
 ): HabitatTelemetryController {
-  const doc = opts.doc !== undefined ? opts.doc : typeof document !== 'undefined' ? document : null;
-  const win = opts.win !== undefined ? opts.win : typeof window !== 'undefined' ? window : null;
+  const safeOpts = opts && typeof opts === 'object' ? opts : {};
+  const doc =
+    safeOpts.doc !== undefined ? safeOpts.doc : typeof document !== 'undefined' ? document : null;
+  const win =
+    safeOpts.win !== undefined ? safeOpts.win : typeof window !== 'undefined' ? window : null;
   const nowMs =
-    typeof opts.nowMs === 'function'
-      ? opts.nowMs
+    typeof safeOpts.nowMs === 'function'
+      ? safeOpts.nowMs
       : () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
   const sampleMs =
-    typeof opts.sampleMs === 'number' && Number.isFinite(opts.sampleMs) && opts.sampleMs >= 0
-      ? Math.floor(opts.sampleMs)
+    typeof safeOpts.sampleMs === 'number' &&
+    Number.isFinite(safeOpts.sampleMs) &&
+    safeOpts.sampleMs >= 0
+      ? Math.floor(safeOpts.sampleMs)
       : DEFAULT_SAMPLE_MS;
+
+  const safeReadLivePos = (): RingPos => {
+    try {
+      const p = app?.readLiveView?.()?.pos;
+      if (p && typeof p === 'object') {
+        return {
+          ts0: Number.isFinite(p.ts0) ? p.ts0 : 0,
+          s: Number.isFinite(p.s) ? p.s : 0,
+          u: Number.isFinite(p.u) ? p.u : 0,
+          h: Number.isFinite(p.h) ? p.h : 0,
+        };
+      }
+    } catch {
+      // Fall back to origin pose when app view reader throws.
+    }
+    return { ts0: 0, s: 0, u: 0, h: 0 };
+  };
+
+  const safeDeltaS = (a: Readonly<RingPos>, b: Readonly<RingPos>, circ: number): number => {
+    if (!Number.isFinite(circ) || circ <= 0) return b.s - a.s;
+    try {
+      const d = deltaPosS(a, b, circ);
+      if (Number.isFinite(d)) return d;
+    } catch {
+      // Fall through to wrapped circumferential delta.
+    }
+    const sa = wrapHabitatAbsS(a, circ);
+    const sb = wrapHabitatAbsS(b, circ);
+    let diff = sb - sa;
+    const half = circ * 0.5;
+    if (diff > half) diff -= circ;
+    else if (diff < -half) diff += circ;
+    return Number.isFinite(diff) ? diff : 0;
+  };
 
   let stopped = false;
   let expanded = false;
@@ -535,15 +580,15 @@ export function attachHabitatTelemetry(
   let releaseStyle: (() => void) | null = null;
 
   const readCurrentDayFraction = (pos: Readonly<RingPos>): number | undefined => {
-    if (typeof opts.readDayFraction === 'function') {
+    if (typeof safeOpts.readDayFraction === 'function') {
       try {
-        const v = opts.readDayFraction();
+        const v = safeOpts.readDayFraction();
         if (typeof v === 'number' && Number.isFinite(v)) return v;
       } catch {
         // Fall through to app.readCurrentView.
       }
     }
-    if (app.spec) {
+    if (app?.spec) {
       try {
         const timeS = app.readCurrentView?.()?.timeS;
         if (typeof timeS === 'number' && Number.isFinite(timeS)) {
@@ -556,11 +601,11 @@ export function attachHabitatTelemetry(
     return undefined;
   };
 
-  let latest: HabitatTelemetrySnapshot = computeHabitatTelemetry(
-    app.spec,
-    app.readLiveView?.()?.pos ?? { ts0: 0, s: 0, u: 0, h: 0 },
-    { vs: 0, vu: 0, vh: 0 },
-  );
+  let latest: HabitatTelemetrySnapshot = computeHabitatTelemetry(app?.spec, safeReadLivePos(), {
+    vs: 0,
+    vu: 0,
+    vh: 0,
+  });
 
   const renderSnapshot = (snap: HabitatTelemetrySnapshot): void => {
     if (stopped || !pillBtn || !titleEl || cellLabels.length < 4 || cellVals.length < 4) return;
@@ -644,8 +689,7 @@ export function attachHabitatTelemetry(
 
   const sampleNow = (): HabitatTelemetrySnapshot => {
     if (stopped) return latest;
-    const live = app.readLiveView?.();
-    const pos: RingPos = live?.pos ?? { ts0: 0, s: 0, u: 0, h: 0 };
+    const pos: RingPos = safeReadLivePos();
     const t = nowMs();
     if (!prevPos || !Number.isFinite(prevTimeMs)) {
       prevPos = { ts0: pos.ts0, s: pos.s, u: pos.u, h: pos.h };
@@ -654,8 +698,8 @@ export function attachHabitatTelemetry(
     } else {
       const dtS = (t - prevTimeMs) / 1_000;
       if (dtS >= 0.01 && dtS <= 5) {
-        const C = app.spec?.circumferenceM ?? 262_144;
-        const ds = C > 0 ? deltaPosS(prevPos, pos, C) : pos.s - prevPos.s;
+        const C = app?.spec?.circumferenceM ?? 262_144;
+        const ds = safeDeltaS(prevPos, pos, C);
         lastVel = {
           vs: ds / dtS,
           vu: (pos.u - prevPos.u) / dtS,
@@ -673,16 +717,16 @@ export function attachHabitatTelemetry(
     }
 
     let groundH: number | undefined;
-    if (typeof opts.readGroundH === 'function') {
+    if (typeof safeOpts.readGroundH === 'function') {
       try {
-        groundH = opts.readGroundH(pos);
+        groundH = safeOpts.readGroundH(pos);
       } catch {
         groundH = undefined;
       }
     }
 
     const dayFraction = readCurrentDayFraction(pos);
-    latest = computeHabitatTelemetry(app.spec, pos, lastVel, groundH, {
+    latest = computeHabitatTelemetry(app?.spec, pos, lastVel, groundH, {
       dayFraction,
       weather: latestWeather,
     });
@@ -711,10 +755,15 @@ export function attachHabitatTelemetry(
   const handleCopyCard = async (): Promise<void> => {
     if (stopped) return;
     const text = getPhysicsCardMarkdown();
-    const ok =
-      typeof opts.copyText === 'function'
-        ? await Promise.resolve(opts.copyText(text))
-        : await defaultCopyText(text, win, doc);
+    let ok = false;
+    try {
+      ok =
+        typeof safeOpts.copyText === 'function'
+          ? Boolean(await Promise.resolve(safeOpts.copyText(text)))
+          : await defaultCopyText(text, win, doc);
+    } catch {
+      ok = false;
+    }
     if (stopped || !statusEl) return;
     statusEl.textContent = ok
       ? `Copied physics card for ${latest.ringName}.`
@@ -724,20 +773,26 @@ export function attachHabitatTelemetry(
   const copyTelemetrySnapshot = async (): Promise<boolean> => {
     if (stopped) return false;
     const text = getTelemetrySnapshotText();
-    const ok =
-      typeof opts.copyText === 'function'
-        ? await Promise.resolve(opts.copyText(text))
-        : await defaultCopyText(text, win, doc);
+    let ok = false;
+    try {
+      ok =
+        typeof safeOpts.copyText === 'function'
+          ? Boolean(await Promise.resolve(safeOpts.copyText(text)))
+          : await defaultCopyText(text, win, doc);
+    } catch {
+      ok = false;
+    }
     if (!stopped && statusEl) {
       statusEl.textContent = ok
         ? `Copied telemetry snapshot for ${latest.ringName}.`
         : 'Clipboard unavailable — select and copy manually.';
     }
-    return Boolean(ok);
+    return ok;
   };
 
   const onRootKeyDown = (ev: Event): void => {
     const keyEv = ev as KeyboardEvent;
+    if (keyEv.isComposing || keyEv.keyCode === 229 || keyEv.defaultPrevented) return;
     if (keyEv.code === 'Escape') {
       if (expanded) {
         setExpanded(false);
@@ -768,7 +823,7 @@ export function attachHabitatTelemetry(
   };
 
   const shouldMountHud =
-    opts.mountHud !== false && doc !== null && typeof doc.createElement === 'function';
+    safeOpts.mountHud !== false && doc !== null && typeof doc.createElement === 'function';
   if (shouldMountHud && doc) {
     releaseStyle = acquireStyle(doc);
 
@@ -994,24 +1049,44 @@ export function attachHabitatTelemetry(
   win?.addEventListener?.(HABITAT_WEATHER_EVENT, onWeatherEvent);
   doc?.addEventListener?.(HABITAT_WEATHER_EVENT, onWeatherEvent);
 
-  const offView = app.sim?.on('view', () => {
-    if (!stopped) sampleNow();
-  });
+  let offView: (() => void) | undefined;
+  try {
+    offView = app?.sim?.on?.('view', () => {
+      if (!stopped) sampleNow();
+    });
+  } catch {
+    offView = undefined;
+  }
 
-  const offRing = app.onRingChange?.(() => {
-    if (stopped) return;
-    prevPos = null;
-    prevTimeMs = Number.NaN;
-    lastVel = { vs: 0, vu: 0, vh: 0 };
-    latestWeather = null;
-    sampleNow();
-  });
+  let offRing: (() => void) | undefined;
+  try {
+    offRing = app?.onRingChange?.(() => {
+      if (stopped) return;
+      prevPos = null;
+      prevTimeMs = Number.NaN;
+      lastVel = { vs: 0, vu: 0, vh: 0 };
+      latestWeather = null;
+      sampleNow();
+    });
+  } catch {
+    offRing = undefined;
+  }
+
+  const isDocHidden = (): boolean => {
+    if (!doc) return false;
+    try {
+      return doc.hidden === true || doc.visibilityState === 'hidden';
+    } catch {
+      return false;
+    }
+  };
 
   sampleNow();
   if (sampleMs > 0) {
     timer = setInterval(() => {
-      if (!stopped) sampleNow();
+      if (!stopped && !isDocHidden()) sampleNow();
     }, sampleMs);
+    (timer as { unref?: () => void }).unref?.();
   }
 
   return {

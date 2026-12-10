@@ -988,4 +988,89 @@ describe('audio/echo-stones — createEchoStonePlayer lazy lifecycle & ducking (
       ),
     ).not.toThrow();
   });
+
+  it('guards nullish opts, negative currentTime with cancelAndHoldAtTime, mid-boot closed context, and throwing obs', async () => {
+    const { obs } = await import('@arcward/obs');
+    const original = globalThis.AudioWorkletNode;
+    let nodesCreated = 0;
+    class FakeNode {
+      port = { onmessage: null, postMessage: vi.fn(), close: vi.fn() };
+      onprocessorerror = null;
+      connect = vi.fn();
+      disconnect = vi.fn();
+      constructor() {
+        nodesCreated++;
+      }
+    }
+    (globalThis as unknown as { AudioWorkletNode: unknown }).AudioWorkletNode = FakeNode;
+    restoreWorklet = () => {
+      (globalThis as unknown as { AudioWorkletNode: unknown }).AudioWorkletNode = original;
+    };
+
+    try {
+      const cancelAndHoldAtTime = vi.fn();
+      const setTargetAtTime = vi.fn();
+      const ctx = {
+        state: 'running',
+        sampleRate: SR,
+        currentTime: -2,
+        destination: {},
+        createGain: () => ({
+          gain: { value: 0.85, cancelAndHoldAtTime, setTargetAtTime },
+          connect: vi.fn(),
+          disconnect: vi.fn(),
+        }),
+        audioWorklet: { addModule: vi.fn(async () => {}) },
+      } as unknown as BaseAudioContext;
+
+      vi.spyOn(obs, 'event').mockImplementation(() => {
+        throw new Error('obs event down');
+      });
+      vi.spyOn(obs, 'error').mockImplementation(() => {
+        throw new Error('obs error down');
+      });
+
+      const player = createEchoStonePlayer(ctx, null);
+      player.play('crystal', 'beacon', 9, 0.2);
+      await player.ready;
+      expect(nodesCreated).toBe(1);
+
+      player.setVolume(0.6);
+      expect(cancelAndHoldAtTime).toHaveBeenCalledWith(0);
+      expect(setTargetAtTime).toHaveBeenCalledWith(0.6, 0, 0.05);
+      expect(() => player.dispose()).not.toThrow();
+
+      // Mid-boot closed context tears down cleanly without constructing AudioWorkletNode.
+      let resolveAdd!: () => void;
+      const disconnectOut = vi.fn();
+      const closingCtx = {
+        state: 'running',
+        sampleRate: SR,
+        currentTime: 0,
+        destination: {},
+        createGain: () => ({
+          gain: { value: 0.85, setTargetAtTime: vi.fn() },
+          connect: vi.fn(),
+          disconnect: disconnectOut,
+        }),
+        audioWorklet: {
+          addModule: () =>
+            new Promise<void>((r) => {
+              resolveAdd = r;
+            }),
+        },
+      } as unknown as { state: string } & BaseAudioContext;
+
+      const closingPlayer = createEchoStonePlayer(closingCtx, null);
+      closingPlayer.play('basalt', 'wonder', 5, 0.1);
+      closingCtx.state = 'closed';
+      resolveAdd();
+      await closingPlayer.ready;
+      expect(nodesCreated).toBe(1);
+      expect(disconnectOut).toHaveBeenCalledTimes(1);
+      closingPlayer.dispose();
+    } finally {
+      vi.restoreAllMocks();
+    }
+  });
 });

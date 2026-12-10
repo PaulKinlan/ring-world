@@ -263,5 +263,38 @@ describe('backingCanvasSize and nextQualityUrlParam (#300)', () => {
     expect(
       nextQualityUrlParam('low', 'bogus' as unknown as 'low', 'ultra' as unknown as 'high'),
     ).toBe('low');
+
+    // Array/primitive deviceBox and safeW*raw overflow fall back to CSS size cleanly.
+    expect(
+      scaledCanvasSize(
+        800,
+        600,
+        2,
+        'high',
+        [] as unknown as {
+          inlineSize: number;
+          blockSize: number;
+        },
+      ),
+    ).toEqual({ width: 800, height: 600, dpr: 2 });
+    expect(scaledCanvasSize(1e308, 600, 2, 'high', { inlineSize: 1e308, blockSize: 1200 })).toEqual(
+      { width: 1e308, height: 600, dpr: 2 },
+    );
+
+    // Inherited coarsePointer on prototype or array env must not trigger coarse-pointer low tier.
+    const protoEnv = Object.create({ coarsePointer: true }) as { coarsePointer: boolean };
+    expect(startQuality('', protoEnv)).toEqual({ quality: 'high', reason: 'default' });
+    expect(startQuality('', [] as unknown as { coarsePointer: boolean })).toEqual({
+      quality: 'high',
+      reason: 'default',
+    });
+
+    // Non-number dimensions in backingCanvasSize return safe 0x0.
+    expect(backingCanvasSize('800' as unknown as number, 600, 2, 'high')).toEqual({
+      quality: 'high',
+      width: 0,
+      height: 0,
+      dpr: 2,
+    });
   });
 });

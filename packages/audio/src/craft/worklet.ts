@@ -29,12 +29,19 @@ class CraftAudioProcessor extends AudioWorkletProcessor {
   readonly #frame = emptyCraftAudioFrame();
   #stopped = false;
 
-  constructor(options: AudioWorkletNodeOptions) {
+  constructor(options?: AudioWorkletNodeOptions) {
     super(options);
-    const opts = (options?.processorOptions ?? {}) as Partial<CraftWorkletOptions>;
+    const rawOpts = options?.processorOptions;
+    const opts: Partial<CraftWorkletOptions> =
+      rawOpts && typeof rawOpts === 'object' && !Array.isArray(rawOpts)
+        ? (rawOpts as Partial<CraftWorkletOptions>)
+        : {};
     if (opts.initialParams) sanitizeCraftAudioParams(opts.initialParams, this.#params);
-    this.#voice = new CraftAudioVoice(sampleRate, this.#params);
-    this.port.onmessage = (ev: MessageEvent<CraftWorkletIn>) => this.#onMessage(ev?.data);
+    const sr = typeof sampleRate === 'number' && Number.isFinite(sampleRate) ? sampleRate : 48_000;
+    this.#voice = new CraftAudioVoice(sr, this.#params);
+    if (this.port) {
+      this.port.onmessage = (ev: MessageEvent<CraftWorkletIn>) => this.#onMessage(ev?.data);
+    }
   }
 
   #onMessage(m: CraftWorkletIn | null | undefined): void {
@@ -51,8 +58,9 @@ class CraftAudioProcessor extends AudioWorkletProcessor {
 
   process(_inputs: Float32Array[][], outputs: Float32Array[][]): boolean {
     if (this.#stopped) return false;
-    const out = outputs[0];
-    const left = out?.[0];
+    const out = Array.isArray(outputs) ? outputs[0] : undefined;
+    if (!Array.isArray(out)) return true;
+    const left = out[0];
     if (!left) return true;
     const right = out[1] ?? null;
 
@@ -70,4 +78,6 @@ class CraftAudioProcessor extends AudioWorkletProcessor {
   }
 }
 
-registerProcessor(CRAFT_AUDIO_PROCESSOR, CraftAudioProcessor);
+if (typeof registerProcessor === 'function') {
+  registerProcessor(CRAFT_AUDIO_PROCESSOR, CraftAudioProcessor);
+}

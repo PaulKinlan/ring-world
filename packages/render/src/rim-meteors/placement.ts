@@ -3,7 +3,7 @@
 // on closed O'Neill cylinders (`ends === 'caps'` — hull shields interior), airless worlds
 // (`atmosphere.density <= 0.02`), `wrecked` worlds, and bright midday (`sunElev > 0.08 rad`
 // with `sunVis > 0.25`). Active during twilight, night, shadow-square eclipses, and archlight.
-import { PASS_ORDER, type RingSpec } from '@arcward/core';
+import { floorMod, PASS_ORDER, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 
 export const RIM_METEORS_FLAG = 'rim-meteors';
 /** Runs inside the [260..270) sky pass right before SceneCopyPass (270) so bolides reflect in water. */
@@ -16,6 +16,30 @@ export const RIM_METEOR_FROZEN_TIME_S = 4.2;
 /** 12 floats = 48 bytes per packed active meteor/bolide streak (3 x vec4<f32>). */
 export const RIM_METEOR_INSTANCE_FLOATS = 12;
 export const RIM_METEOR_INSTANCE_BYTES = RIM_METEOR_INSTANCE_FLOATS * 4;
+
+/**
+ * Overflow-safe wrapped along-ring coordinate in `[0, circM)` for `RimMeteorsPass`.
+ * Uses the exact `ts0 * TILE_BASE_M + s` fast path when finite and falls back to modular
+ * `TILE_BASE_M` reduction so extreme tile indices (e.g. `ts0 = 1e305`) stay finite without
+ * overflowing.
+ */
+export function wrapRimMeteorsAbsS(pos: Pick<RingPos, 'ts0' | 's'>, circM: number): number {
+  if (!Number.isFinite(circM) || circM <= 0) return 0;
+  const ts0 = Number.isFinite(pos.ts0) ? pos.ts0 : 0;
+  const s = Number.isFinite(pos.s) ? pos.s : 0;
+  const raw = ts0 * TILE_BASE_M + s;
+  if (Number.isFinite(raw)) {
+    const wrapped = floorMod(raw, circM);
+    return wrapped === 0 ? 0 : wrapped;
+  }
+  const tilesPerCirc = circM / TILE_BASE_M;
+  const tilePart =
+    Number.isFinite(tilesPerCirc) && tilesPerCirc > 0
+      ? floorMod(ts0, tilesPerCirc) * TILE_BASE_M
+      : floorMod(ts0, circM) * floorMod(TILE_BASE_M, circM);
+  const wrapped = floorMod(tilePart + floorMod(s, circM), circM);
+  return wrapped === 0 ? 0 : wrapped;
+}
 
 export interface RimMeteorsPackScratch {
   readonly instances: Float32Array;
@@ -33,6 +57,8 @@ export interface RimMeteorsPassStats {
     | 'daylight'
     | 'empty';
   lastBindGroupRebuilds: number;
+  lastUploadedBytes: number;
+  lastUsedF16: boolean;
 }
 
 export function createRimMeteorsPackScratch(
@@ -94,7 +120,7 @@ export function rimMeteorsSkipReason(
   if (!Number.isFinite(density) || density <= 0.02) {
     return 'uninhabitable';
   }
-  if (ring.condition === 'wrecked') {
+  if (typeof ring.condition === 'string' && ring.condition.trim().toLowerCase() === 'wrecked') {
     return 'uninhabitable';
   }
   const clampedZ = Number.isFinite(sunDirZ) ? Math.max(-1, Math.min(1, sunDirZ)) : 1;
@@ -138,7 +164,12 @@ export function packRimMeteorsInto(
   if (!Number.isFinite(skyGain) || skyGain <= 0.01) return 0;
 
   const seedU32 = ringSeedToU32(ring.seed);
-  const safeT = Number.isFinite(timeS) ? Math.max(0, timeS) : 0;
+  // Keep extreme timestamps (e.g. 1e305) bounded so `cycleIdx * periodS` never overflows to NaN.
+  const safeT = Number.isFinite(timeS)
+    ? timeS > 1e9
+      ? floorMod(timeS, 86_400)
+      : Math.max(0, timeS)
+    : 0;
   const out = scratch.instances;
   const maxActive = Math.floor(out.length / RIM_METEOR_INSTANCE_FLOATS);
   let count = 0;

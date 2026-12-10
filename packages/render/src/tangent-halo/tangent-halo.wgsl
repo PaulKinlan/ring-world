@@ -33,6 +33,18 @@ struct VsOut {
   @location(0) ndc: vec2<f32>,
 }
 
+// Metal-3 fast-math safe ordered-comparison f32 hue-preserving HDR clamp (zero self-equality).
+fn clampTangentHaloHdr(rgb: vec3<f32>, maxHdr: f32) -> vec3<f32> {
+  let safeCap = select(0.28, maxHdr, maxHdr > 0.0 && maxHdr <= 1e20);
+  let ok = (rgb >= vec3<f32>(0.0)) & (rgb <= vec3<f32>(1e20));
+  let nonNeg = select(vec3<f32>(0.0), rgb, rgb > vec3<f32>(0.0));
+  let bounded = select(vec3<f32>(safeCap), nonNeg, nonNeg <= vec3<f32>(1e20));
+  let clean = select(bounded, rgb, ok);
+  let peak = max(clean.x, max(clean.y, clean.z));
+  let scale = min(1.0, safeCap / max(peak, 1e-5));
+  return clean * scale;
+}
+
 @vertex
 fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
   var p = vec2<f32>(-1.0, -1.0);
@@ -44,7 +56,12 @@ fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
   let depthDims = textureDimensions(depthTex, 0);
   let depthTexMissing = (depthDims.x | depthDims.y) == 0u;
   var out: VsOut;
-  out.pos = vec4<f32>(p, select(0.0, 2.0, depthTexMissing), 1.0);
+  out.pos = vec4<f32>(
+    select(p.x, 2.0, depthTexMissing),
+    select(p.y, 2.0, depthTexMissing),
+    0.0,
+    1.0,
+  );
   out.ndc = p;
   return out;
 }
@@ -87,11 +104,15 @@ fn thOptionBWindowFactor(dir: vec3<f32>) -> f32 {
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
   // Reconstruct unit view ray in Arcward left-handed camera-local frame.
-  let ray = normalize(
+  let rawRay =
     th.camFwd.xyz
       + th.camRight.xyz * (in.ndc.x * th.camRight.w)
-      + th.camUp.xyz * (in.ndc.y * th.camFwd.w)
-  );
+      + th.camUp.xyz * (in.ndc.y * th.camFwd.w);
+  let rayLenSq = dot(rawRay, rawRay);
+  if (!(rayLenSq > 1e-10) || !(rayLenSq <= 1e20)) {
+    return vec4<f32>(0.0);
+  }
+  let ray = rawRay * inverseSqrt(rayLenSq);
 
   // 1. Fast solar-cone early-out BEFORE reading `depthTex` (`16.3 deg .. 43.9 deg`).
   let cosTheta = dot(ray, th.sunDir.xyz);
@@ -191,6 +212,6 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     iceCyanCol * th_f(0.095 * cyanBand);
 
   let combined = vec3<f32>(combined16) * (strength * azEnv * coneFade * skyMask * shimmer);
-  let capped = min(max(combined, vec3<f32>(0.0)), vec3<f32>(maxHdr));
+  let capped = clampTangentHaloHdr(combined, maxHdr);
   return vec4<f32>(capped, 0.0);
 }

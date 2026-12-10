@@ -880,21 +880,24 @@ describe('PostPass contract and hook ordering', () => {
     expect(POST_TONEMAP_F16_WGSL.startsWith('enable f16;\n')).toBe(true);
     expect(POST_TONEMAP_F16_WGSL).toContain('alias tf16 = f16;');
     expect(POST_TONEMAP_WGSL.startsWith('enable f16;\n')).toBe(false);
+    for (const wgsl of [BLOOM_WGSL, BLOOM_F16_WGSL]) {
+      expect(wgsl).toContain('fn sanitizeHdrF32(c: vec3<f32>) -> vec3<f32>');
+      expect(wgsl).toContain('min(select(vec3<f32>(0.0), c, c >= vec3<f32>(0.0)), MAX_FP16)');
+      expect(wgsl).not.toMatch(/\bpow\s*\(/);
+      expect(wgsl).not.toMatch(/\b(?:dpdx|dpdy|fwidth)\s*\(/);
+    }
     for (const wgsl of [POST_TONEMAP_WGSL, POST_TONEMAP_F16_WGSL]) {
       expect(wgsl).not.toMatch(/\bpow\s*\(/);
       expect(wgsl).not.toMatch(/\b(?:dpdx|dpdy|fwidth)\s*\(/);
       expect(wgsl).toContain('vec3<f32>(65504.0)');
+      expect(wgsl).toContain(
+        'let sunVis = select(0.0, min(frame.sunDir.w, 1.0), frame.sunDir.w >= 0.0);',
+      );
+      expect(wgsl).toContain('frame.exposure.z >= -1e20 && frame.exposure.z <= 1e20');
     }
 
-    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
-    vi.stubGlobal('GPUBufferUsage', {
-      UNIFORM: 64,
-      COPY_DST: 8,
-      COPY_SRC: 4,
-      STORAGE: 128,
-      INDIRECT: 256,
-    });
-    vi.stubGlobal('GPUTextureUsage', { TEXTURE_BINDING: 4, STORAGE_BINDING: 8 });
+    // Runs cleanly with ZERO global WebGPU enum stubs (safe numeric bitflag fallbacks).
+    vi.unstubAllGlobals();
     try {
       const tonemapParamWrites: Float32Array[] = [];
       const rpCalls: string[] = [];
@@ -991,11 +994,16 @@ describe('PostPass contract and hook ordering', () => {
       };
 
       // 1. Reduced motion freezes grainSeed (params[23] === 0) across advancing frameIndex,
-      //    applies explicit viewport/scissor, and tracks both bloom + tonemap async compiles.
+      //    deduplicates steady-state tonemap uniform uploads (0 bytes on frame 2), applies explicit
+      //    viewport/scissor, and tracks both bloom + tonemap async compiles.
+      expect(pass.usingF16).toBe(true);
+      expect(pass.lastUsedF16).toBe(true);
       expect(pass.encodePost({ ...baseOpts, frameIndex: 13 })).toBe(true);
+      expect(pass.lastUploadedBytes).toBe(128);
       expect(pass.encodePost({ ...baseOpts, frameIndex: 47 })).toBe(true);
+      expect(pass.lastUploadedBytes).toBe(0);
+      expect(tonemapParamWrites).toHaveLength(1);
       expect(tonemapParamWrites[0]?.[23]).toBe(0);
-      expect(tonemapParamWrites[1]?.[23]).toBe(0);
       expect(rpCalls[0]).toBe('vp:0,0,1280,720');
       expect(rpCalls[1]).toBe('sc:0,0,1280,720');
       expect(pass.pendingSpecializedPipelineCount).toBeGreaterThanOrEqual(2);
@@ -1010,10 +1018,13 @@ describe('PostPass contract and hook ordering', () => {
       pass.setReducedMotion(false);
       expect(pass.reducedMotion).toBe(false);
       expect(pass.encodePost({ ...baseOpts, frameIndex: 47 })).toBe(true);
+      expect(pass.lastUploadedBytes).toBe(128);
       expect(tonemapParamWrites.at(-1)?.[23]).toBe(47);
 
       pass.destroy();
       expect(pass.usingF16).toBe(false);
+      expect(pass.lastUsedF16).toBe(false);
+      expect(pass.lastUploadedBytes).toBe(0);
       expect(pass.pendingSpecializedPipelineCount).toBe(0);
     } finally {
       vi.unstubAllGlobals();

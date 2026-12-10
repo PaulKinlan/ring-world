@@ -162,6 +162,16 @@ describe('O-Neill native C=20,480 m TerrainPass & OverviewSkirtPass (WebGPU, #22
     const winLit = countNonBlackPixels(winRgba);
     expect(terrain.stats.drawnTiles).toBeGreaterThan(0);
     expect(winLit).toBe(0);
+    expect(terrain.lastUsedF16).toBe(terrain.usingF16);
+
+    // 2b. Defaulted Option B (omitted `bands` on `oneill-banded-v1`) matches explicit bands=6 (0 lit pixels).
+    const defaultedBanded = { ...banded, bands: undefined, generator: 'oneill-banded-v1' };
+    r.setRing(defaultedBanded);
+    const defWinRgba = await pumpUntilResident(r, terrain);
+    expect(countNonBlackPixels(defWinRgba)).toBe(0);
+    // Repeated stationary frame skips redundant #paramsBuffer upload (0 bytes).
+    await captureFrame(r);
+    expect(terrain.lastParamsUploadedBytes).toBe(0);
 
     // 3. Switch to Option A continuous-land cylinder (bands = 1) at the exact same sNorm = 0.25 -> solid!
     const optA = islandThreeRing(1);

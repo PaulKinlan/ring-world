@@ -1,6 +1,6 @@
 // Pure CPU fast-skip gates, dual-habitat Option B cylinder window mask, left-handed Arcward
 // camera basis, and uniform packing for `?flags=cirrus-wisps`.
-import { absS, floorMod, type RingSpec, type ViewState } from '@arcward/core';
+import { floorMod, type RingSpec, TILE_BASE_M, type ViewState } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
 import { clampSkyBasinHeightM } from '../sky/geometry.ts';
 import { isCappedCylinder, windowBandPairCount } from '../sky/oneill.ts';
@@ -80,7 +80,48 @@ function smoothstepCW(lo: number, hi: number, x: number): number {
 
 function isWreckedRing(ring: RingSpec): boolean {
   const cond = (ring as RingSpec & { condition?: unknown }).condition;
-  return cond === 'wrecked';
+  return typeof cond === 'string' && cond.trim().toLowerCase() === 'wrecked';
+}
+
+/**
+ * Overflow-safe wrapped circumferential camera coordinate `s` on `[0, circumferenceM)`.
+ * Avoids `ts0 * TILE_BASE_M` float overflow even at extreme `ts0 = 1e305`.
+ */
+export function wrapCirrusWispsAbsS(
+  pos: { readonly ts0: number; readonly s: number },
+  circumferenceM: number,
+): number {
+  if (!Number.isFinite(circumferenceM) || circumferenceM <= 0) return 0;
+  const ts0 = Number.isFinite(pos.ts0) ? pos.ts0 : 0;
+  const s = Number.isFinite(pos.s) ? pos.s : 0;
+  const tsMod = floorMod(ts0, circumferenceM);
+  const tileMod = floorMod(TILE_BASE_M, circumferenceM);
+  const base = floorMod(tsMod * tileMod, circumferenceM);
+  const sMod = floorMod(s, circumferenceM);
+  const wrapped = floorMod(base + sMod, circumferenceM);
+  return wrapped === 0 ? 0 : wrapped;
+}
+
+/**
+ * Normalizes O'Neill Option B land/window strip pair count across explicit `bands`
+ * (even `6 -> 3`, odd `3 -> 3`, capped `<= 12`) and defaulted `generator: 'oneill-banded-v1'` (`-> 3`).
+ */
+export function cirrusWispsOneillBandPairCount(ring: Readonly<RingSpec>): number {
+  if (!isCappedCylinder(ring)) return 0;
+  const base = windowBandPairCount(ring);
+  if (Number.isFinite(base) && base > 0) {
+    return Math.min(12, Math.floor(base));
+  }
+  const bands = ring.bands;
+  if (typeof bands === 'number' && Number.isFinite(bands) && bands >= 2) {
+    const pairs = bands >= 4 && bands % 2 === 0 ? bands / 2 : bands;
+    return Math.min(12, Math.max(1, Math.floor(pairs)));
+  }
+  const gen = typeof ring.generator === 'string' ? ring.generator.trim().toLowerCase() : '';
+  if (bands === undefined && gen === 'oneill-banded-v1') {
+    return 3;
+  }
+  return 0;
 }
 
 function mixSeedPhase(seed: bigint): number {
@@ -125,7 +166,7 @@ export function packCirrusWispsInto(
   }
 
   const capped = isCappedCylinder(ring);
-  const bandPairs = capped ? windowBandPairCount(ring) : 0;
+  const bandPairs = capped ? cirrusWispsOneillBandPairCount(ring) : 0;
   if (capped && bandPairs < 1) {
     return writeCirrusWispsResult(scratch.result, false, 'option-a', null, 0, 0, 0, 0);
   }
@@ -157,9 +198,10 @@ export function packCirrusWispsInto(
     return writeCirrusWispsResult(scratch.result, false, 'invalid-view', mode, bandPairs, 0, 0, 0);
   }
 
-  const rawAbsS = absS(view);
-  const camAbsS = Number.isFinite(rawAbsS) ? floorMod(rawAbsS, ring.circumferenceM) : 0;
-  lightAtInto(ring, camAbsS, view.u, lightTimeS, scratch.light);
+  const effectiveReducedMotion = override?.reducedMotion ?? reducedMotion;
+  const camAbsS = wrapCirrusWispsAbsS(view, ring.circumferenceM);
+  const sampleTimeS = effectiveReducedMotion ? 0 : finiteOr(lightTimeS, 0);
+  lightAtInto(ring, camAbsS, view.u, sampleTimeS, scratch.light);
 
   const rawSunX = finiteOr(scratch.light.sunDirLocal[0], 1);
   const rawSunY = finiteOr(scratch.light.sunDirLocal[1], 0);
@@ -235,10 +277,10 @@ export function packCirrusWispsInto(
   const tanHalfY = Math.tan(safeFov * 0.5);
   const tanHalfX = tanHalfY * (widthPx / heightPx);
 
-  const effectiveReducedMotion = override?.reducedMotion ?? reducedMotion;
   const rawAnimTimeS =
     override?.timeS !== undefined && Number.isFinite(override.timeS) ? override.timeS : lightTimeS;
-  const animPhase = effectiveReducedMotion ? 0 : floorMod(rawAnimTimeS, 3_600) * 0.045;
+  const rawAnim = effectiveReducedMotion ? 0 : floorMod(rawAnimTimeS, 3_600) * 0.045;
+  const animPhase = rawAnim === 0 ? 0 : rawAnim;
   const seedPhase = mixSeedPhase(ring.seed);
 
   const jetAz =

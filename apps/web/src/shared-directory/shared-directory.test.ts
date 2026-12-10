@@ -22,6 +22,7 @@ import {
   resolveDirectoryOptionBBandPairs,
   SHARED_DIRECTORY_FILTERS,
   SHARED_DIRECTORY_HOTKEY_CODE,
+  type SharedDirectoryEntry,
   sanitizeRingSlug,
   shouldHandleSharedDirectoryEscape,
   shouldToggleSharedDirectoryKey,
@@ -690,5 +691,34 @@ describe('shared-directory privacy discipline, Alt+Shift+7 guards & lazy flag', 
       querySelector: () => null,
     } as unknown as Document;
     expect(isCleanViewActive(bodyCleanDoc)).toBe(true);
+  });
+
+  it('hardens directory prototype safety, C0/C1 URL controls, NaN limit/nowMs, and error body cancel', async () => {
+    const inheritedEntry = Object.create({ ringKey: 'proto-ring', worldOpCount: 5 });
+    expect(parseDirectoryResponse({ worlds: [inheritedEntry, ['array-entry']] })).toEqual([]);
+    expect(isSafeRelativeUrl('/w/dawn\u0007arc')).toBe(false);
+    expect(isSafeRelativeUrl('/w/dawn\u0085arc')).toBe(false);
+    expect(formatRelativeActivity(10_000, Number.NaN)).toBe('recently');
+    expect(
+      filterSharedDirectoryEntries(null as unknown as readonly SharedDirectoryEntry[]),
+    ).toEqual([]);
+
+    const cancelSpy = vi.fn(async () => {});
+    let fetchedUrl = '';
+    const res = await fetchSharedDirectory({
+      endpoint: 'javascript:alert(1)',
+      limit: Number.NaN,
+      fetchFn: (async (url: RequestInfo | URL) => {
+        fetchedUrl = String(url);
+        return {
+          ok: false,
+          status: 503,
+          body: { cancel: cancelSpy },
+        } as unknown as Response;
+      }) as unknown as typeof fetch,
+    });
+    expect(res.ok).toBe(false);
+    expect(fetchedUrl).toBe('/_/w/directory?limit=20');
+    expect(cancelSpy).toHaveBeenCalledTimes(1);
   });
 });

@@ -286,7 +286,19 @@ describe('apps/web/src/weather/profiles (M3/M5 Weather HUD Bridge v3)', () => {
     expect(WEATHER_HUD_CSS).toContain('.aw-p-options:not([hidden])');
     expect(WEATHER_HUD_CSS).toContain('.aw-p-tool-dock:not([hidden])');
     expect(WEATHER_HUD_CSS).toContain('@media (max-width: 600px)');
-    expect(WEATHER_HUD_CSS).toContain('width: calc(100vw - 24px)');
+    expect(WEATHER_HUD_CSS).toContain('width: calc(100dvw - 24px)');
     expect(WEATHER_HUD_CSS).not.toContain('!important');
+
+    // Control-char stripping, extreme bands cap <= 12 pairs, and NaN pos safety.
+    expect(hasCuratedWeatherGenerator(' \x07Bioluminescent-Fjords-V1\x1b ')).toBe(true);
+    const hugeBands = resolveWeatherHabitatContext(
+      makeSpec({ ends: 'caps', bands: 1e6, generator: 'oneill-banded-v1', circumferenceM: 12_000 }),
+      { ts0: Number.NaN, s: 0, u: 0, h: 2 },
+    );
+    expect(hugeBands.oneillPairCount).toBeLessThanOrEqual(12);
+    expect(hugeBands.onOneillWindow).toBe(false);
+    expect(resolveWeatherHabitatContext([] as unknown as RingSpec, glassPos).oneillPairCount).toBe(
+      0,
+    );
   });
 });

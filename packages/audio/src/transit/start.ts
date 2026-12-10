@@ -68,6 +68,30 @@ interface PlaybackStats {
   underrunEvents: number;
 }
 
+function safeObsEvent(name: string, payload?: Record<string, unknown>): void {
+  try {
+    obs.event(name, payload);
+  } catch {
+    // Isolate telemetry errors from audio lifecycle.
+  }
+}
+
+function safeObsCount(name: string, delta: number): void {
+  try {
+    obs.count(name, delta);
+  } catch {
+    // Isolate telemetry errors from audio lifecycle.
+  }
+}
+
+function safeObsError(err: unknown, context?: Record<string, unknown>): void {
+  try {
+    obs.error(err, context);
+  } catch {
+    // Isolate telemetry errors from audio lifecycle.
+  }
+}
+
 function playbackStats(ctx: BaseAudioContext): PlaybackStats | null {
   const s = (ctx as { playbackStats?: PlaybackStats }).playbackStats;
   return s && typeof s.underrunEvents === 'number' ? s : null;
@@ -75,15 +99,18 @@ function playbackStats(ctx: BaseAudioContext): PlaybackStats | null {
 
 export function startTransitAudio(
   ctx: BaseAudioContext,
-  opts: StartTransitAudioOptions = {},
+  opts: StartTransitAudioOptions | null = {},
 ): TransitAudioHandle {
-  const initialActive = opts.active ?? opts.initialParams?.active ?? true;
+  const safeOpts: StartTransitAudioOptions = opts && typeof opts === 'object' ? opts : {};
+  const onCue = typeof safeOpts.onCue === 'function' ? safeOpts.onCue : undefined;
+  const initialActive = safeOpts.active ?? safeOpts.initialParams?.active ?? true;
   const currentParams = sanitizeTransitAudioParams(
-    { ...(opts.initialParams ?? {}), active: initialActive },
+    { ...(safeOpts.initialParams ?? {}), active: initialActive },
     emptyTransitAudioParams(),
   );
-  const seed = ringSeedToAudioSeed(opts.seed ?? 0x71a2_5170);
-  let targetVolume = opts.volume === undefined ? 0.55 : clampFinite(opts.volume, 0, 2, 0.55);
+  const seed = ringSeedToAudioSeed(safeOpts.seed ?? 0x71a2_5170);
+  let targetVolume =
+    safeOpts.volume === undefined ? 0.55 : clampFinite(safeOpts.volume, 0, 2, 0.55);
 
   let output: GainNode | null = null;
   let node: AudioWorkletNode | null = null;
@@ -128,19 +155,35 @@ export function startTransitAudio(
     return true;
   };
 
+  const isClosed = (): boolean => ctx.state === 'closed';
+
   const applyOutputGain = (smooth: boolean) => {
-    if (!output) return;
+    if (!output || isClosed()) return;
     const g = isActive && !stopped && !failed ? targetVolume : 0;
-    const t = Number.isFinite(ctx.currentTime) ? ctx.currentTime : 0;
+    const rawTime = ctx.currentTime;
+    const t = Number.isFinite(rawTime) && rawTime >= 0 ? rawTime : 0;
+    const param = output.gain as AudioParam & {
+      cancelAndHoldAtTime?: (cancelTime: number) => AudioParam;
+      cancelScheduledValues?: (cancelTime: number) => AudioParam;
+    };
     if (smooth) {
       try {
-        output.gain.setTargetAtTime(g, t, 0.04);
+        if (typeof param.cancelAndHoldAtTime === 'function') {
+          param.cancelAndHoldAtTime(t);
+        } else if (typeof param.cancelScheduledValues === 'function') {
+          param.cancelScheduledValues(t);
+        }
+        param.setTargetAtTime(g, t, 0.04);
         return;
       } catch {
         // Fallback below for FakeGainNode without setTargetAtTime.
       }
     }
-    output.gain.value = g;
+    try {
+      param.value = g;
+    } catch {
+      // Ignore readonly/detached AudioParam errors.
+    }
   };
 
   const pStats = playbackStats(ctx);
@@ -156,8 +199,8 @@ export function startTransitAudio(
       underruns ?? 0,
     );
     if (delta > 0) {
-      obs.count('audio.underruns', delta);
-      obs.event('audio.underrun', { events: delta, total, source: 'transit' });
+      safeObsCount('audio.underruns', delta);
+      safeObsEvent('audio.underrun', { events: delta, total, source: 'transit' });
     }
     underruns = total;
   };
@@ -182,6 +225,12 @@ export function startTransitAudio(
   const ensureBooted = (): Promise<void> => {
     if (bootPromise) return bootPromise;
     if (stopped || failed || !isActive) return Promise.resolve();
+    if (isClosed()) {
+      failed = true;
+      isActive = false;
+      rejectWaiting('transit audio context closed');
+      return Promise.resolve();
+    }
 
     output = ctx.createGain();
     output.gain.value = isActive ? targetVolume : 0;
@@ -192,6 +241,13 @@ export function startTransitAudio(
     bootPromise = (async () => {
       await ctx.audioWorklet.addModule(transitWorkletUrl);
       if (stopped || failed) return;
+      if (isClosed()) {
+        failed = true;
+        isActive = false;
+        teardown(false);
+        rejectWaiting('transit audio context closed');
+        return;
+      }
       const processorOptions: TransitWorkletOptions = {
         initialParams: { ...currentParams },
         seed,
@@ -208,7 +264,8 @@ export function startTransitAudio(
       }
       node = workletNode;
       workletNode.port.onmessage = (ev: MessageEvent<TransitAudioOut>) => {
-        const m = ev.data;
+        const m = ev?.data;
+        if (!m || typeof m !== 'object' || typeof m.id !== 'number') return;
         const w = waiting.get(m.id);
         if (!w) return;
         waiting.delete(m.id);
@@ -218,7 +275,7 @@ export function startTransitAudio(
         if (failed || stopped) return;
         failed = true;
         teardown(true);
-        obs.error(new Error('transit audio processor error'));
+        safeObsError(new Error('transit audio processor error'));
         rejectWaiting('audio processor error');
       };
       const queued = pending.splice(0, pending.length);
@@ -241,15 +298,16 @@ export function startTransitAudio(
       if (pStats) {
         baseUnderruns = Number.isFinite(pStats.underrunEvents) ? pStats.underrunEvents : 0;
         timer = setInterval(pollUnderruns, UNDERRUN_POLL_MS);
+        (timer as { unref?: () => void }).unref?.();
       }
-      obs.event('audio.transit.start', { sampleRate: ctx.sampleRate });
+      safeObsEvent('audio.transit.start', { sampleRate: ctx.sampleRate });
     })();
 
     bootPromise.catch((err: unknown) => {
       if (!failed && !stopped) {
         failed = true;
         teardown(node !== null);
-        obs.error(err, { where: 'audio.transit.start' });
+        safeObsError(err, { where: 'audio.transit.start' });
         rejectWaiting('transit audio failed to start');
       }
     });
@@ -348,7 +406,7 @@ export function startTransitAudio(
         ...(safeStation ? { stationKind: safeStation } : {}),
       });
       try {
-        opts.onCue?.(formatTransitCue(kind, clampedPan, clampedGain, safeStation));
+        onCue?.(formatTransitCue(kind, clampedPan, clampedGain, safeStation));
       } catch {
         // Ignore caption listener errors so audio playback stays intact.
       }
@@ -380,7 +438,7 @@ export function startTransitAudio(
       pollUnderruns();
       rejectWaiting('audio stopped');
       teardown(true);
-      obs.event('audio.transit.stop', { underruns });
+      safeObsEvent('audio.transit.stop', { underruns });
     },
   };
 }

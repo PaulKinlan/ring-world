@@ -14,6 +14,7 @@ import {
   formatExplorerCount,
   formatVisibilityLabel,
   MAX_PRESENCE_MARKERS,
+  MAX_PRESENCE_TEXT_LEN,
   SKY_ARCH_BEACONS_ACTION_EVENT,
   SKY_ARCH_BEACONS_EVENT,
   type SkyArchBeaconsActionDetail,
@@ -46,7 +47,9 @@ html.aw-clean .aw-presence-layer,
 body.aw-clean .aw-panel.aw-p-presence,
 body.aw-clean .aw-presence-layer,
 body:has(.aw-ui.aw-clean) .aw-panel.aw-p-presence,
-body:has(.aw-ui.aw-clean) .aw-presence-layer {
+body:has(.aw-ui.aw-clean) .aw-presence-layer,
+.aw-clean .aw-panel.aw-p-presence,
+.aw-clean .aw-presence-layer {
   display: none;
 }
 .aw-presence-flyout {
@@ -386,6 +389,50 @@ function releaseControlsForOverlay(api: UiApi, doc: Document): void {
   }
 }
 
+function sanitizePresenceText(value: unknown, maxLen = MAX_PRESENCE_TEXT_LEN): string {
+  if (typeof value !== 'string' || value.length === 0) return '';
+  let out = '';
+  let prevSpace = true;
+  for (let i = 0; i < value.length && out.length < maxLen; i++) {
+    const code = value.charCodeAt(i);
+    if (code === 0x09 || code === 0x0a || code === 0x0d || code === 0x20) {
+      if (!prevSpace) {
+        out += ' ';
+        prevSpace = true;
+      }
+      continue;
+    }
+    if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) continue;
+    out += value.charAt(i);
+    prevSpace = false;
+  }
+  return out.trim();
+}
+
+function isImeComposing(e: KeyboardEvent): boolean {
+  return Boolean(e.isComposing || e.keyCode === 229);
+}
+
+function hasOpenModalDialog(doc: Document): boolean {
+  if (typeof doc.querySelector !== 'function') return false;
+  try {
+    return (
+      doc.querySelector('dialog[open]') !== null ||
+      doc.querySelector('[role="dialog"][aria-modal="true"]:not([hidden])') !== null
+    );
+  } catch {
+    return false;
+  }
+}
+
+function isValidVisibility(v: unknown): v is UiPresenceVisibility {
+  return v === 'public' || v === 'friends' || v === 'stealth';
+}
+
+function isValidDistanceFilter(v: unknown): v is UiPresenceDistanceFilter {
+  return v === 'all' || v === 'arch' || v === 'regional';
+}
+
 interface BeaconSlot {
   button: HTMLButtonElement;
   glint: HTMLSpanElement;
@@ -455,8 +502,20 @@ const panel: Panel = {
     };
 
     const readActiveView = (): boolean => {
-      if (api.readViewSnapshot?.(viewScratch)) return true;
-      if (bridgeReadView?.(viewScratch)) return true;
+      if (api.readViewSnapshot) {
+        try {
+          if (api.readViewSnapshot(viewScratch)) return true;
+        } catch {
+          // ignore host readViewSnapshot failures
+        }
+      }
+      if (bridgeReadView) {
+        try {
+          if (bridgeReadView(viewScratch)) return true;
+        } catch {
+          // ignore bridge readView failures
+        }
+      }
       return false;
     };
 
@@ -478,9 +537,13 @@ const panel: Panel = {
 
     const dispatchAction = (detail: SkyArchBeaconsActionDetail): void => {
       if (destroyed) return;
-      doc.dispatchEvent(
-        new CustomEvent<SkyArchBeaconsActionDetail>(SKY_ARCH_BEACONS_ACTION_EVENT, { detail }),
-      );
+      try {
+        doc.dispatchEvent(
+          new CustomEvent<SkyArchBeaconsActionDetail>(SKY_ARCH_BEACONS_ACTION_EVENT, { detail }),
+        );
+      } catch {
+        // ignore host dispatch failures
+      }
     };
 
     const syncFlyoutVisibility = (): void => {
@@ -494,7 +557,7 @@ const panel: Panel = {
       if (!selectedId) return null;
       for (let i = 0; i < beacons.length; i++) {
         const b = beacons[i];
-        if (b && b.id === selectedId) return b;
+        if (b && typeof b === 'object' && !Array.isArray(b) && b.id === selectedId) return b;
       }
       return null;
     };
@@ -534,7 +597,8 @@ const panel: Panel = {
         return;
       }
       cardEl.hidden = false;
-      setText(cardTitleEl, `${formatExplorerCount(item.count)} · ${item.sector}`);
+      const cleanSector = sanitizePresenceText(item.sector) || 'Unknown sector';
+      setText(cardTitleEl, `${formatExplorerCount(item.count)} · ${cleanSector}`);
       setText(
         cardMetaEl,
         `${formatAngularOffsetDeg(item.phiRad)} · ${formatChordDistance(item.chordDistanceM)} · ${formatActivityLabel(item.primaryActivity)}`,
@@ -545,8 +609,13 @@ const panel: Panel = {
 
     const stopLoop = (): void => {
       if (rafId !== 0 && win) {
-        win.cancelAnimationFrame(rafId);
+        const id = rafId;
         rafId = 0;
+        try {
+          win.cancelAnimationFrame(id);
+        } catch {
+          // ignore host cancelAnimationFrame failures
+        }
       }
     };
 
@@ -579,7 +648,12 @@ const panel: Panel = {
       for (let i = 0; i < count; i++) {
         const b = beacons[i];
         const slot = slots[i];
-        if (!b || !slot) continue;
+        if (!slot) continue;
+        if (!b || typeof b !== 'object' || Array.isArray(b)) {
+          slot.button.hidden = true;
+          slot.beaconId = '';
+          continue;
+        }
         projectRingPosInto(
           poseScratch,
           b.repPos,
@@ -601,21 +675,23 @@ const panel: Panel = {
           continue;
         }
         slot.button.hidden = false;
-        if (b.id !== slot.beaconId) {
-          slot.beaconId = b.id;
-          setAttr(slot.button, 'data-beacon-id', b.id);
+        const cleanId = sanitizePresenceText(b.id);
+        if (cleanId !== slot.beaconId) {
+          slot.beaconId = cleanId;
+          setAttr(slot.button, 'data-beacon-id', cleanId);
         }
-        const archStr = String(b.isOverheadArch);
+        const archStr = String(Boolean(b.isOverheadArch));
         if (archStr !== slot.lastArch) {
           slot.lastArch = archStr;
           setAttr(slot.button, 'data-arch', archStr);
         }
-        const rallyStr = String(b.hasRally);
+        const rallyStr = String(Boolean(b.hasRally));
         if (rallyStr !== slot.lastRally) {
           slot.lastRally = rallyStr;
           setAttr(slot.button, 'data-rally', rallyStr);
         }
-        const aria = `${formatExplorerCount(b.count)} at ${b.sector}, ${formatChordDistance(b.chordDistanceM)}`;
+        const cleanSector = sanitizePresenceText(b.sector) || 'Unknown sector';
+        const aria = `${formatExplorerCount(b.count)} at ${cleanSector}, ${formatChordDistance(b.chordDistanceM)}`;
         if (aria !== slot.lastAria) {
           slot.lastAria = aria;
           setAttr(slot.button, 'aria-label', aria);
@@ -641,12 +717,21 @@ const panel: Panel = {
       }
     };
 
+    const scheduleFrame = (): void => {
+      if (!win || typeof win.requestAnimationFrame !== 'function') return;
+      try {
+        rafId = win.requestAnimationFrame(frame);
+      } catch {
+        rafId = 0;
+      }
+    };
+
     const frame = (): void => {
       rafId = 0;
       if (destroyed || !active || !overlayVisible || beacons.length === 0) return;
       projectAll();
       if (!destroyed && active && overlayVisible && win && beacons.length > 0 && hasViewReader()) {
-        rafId = win.requestAnimationFrame(frame);
+        scheduleFrame();
       }
     };
 
@@ -656,7 +741,7 @@ const panel: Panel = {
         return;
       }
       if (rafId === 0 && win) {
-        rafId = win.requestAnimationFrame(frame);
+        scheduleFrame();
       }
     };
 
@@ -848,13 +933,14 @@ const panel: Panel = {
         if (destroyed) return;
         const item = findSelected();
         if (!item?.canJump) return;
+        const cleanSector = sanitizePresenceText(item.sector) || 'sector';
         dispatchAction({
           type: 'jump',
-          sector: item.sector,
+          sector: cleanSector,
           repPos: item.repPos,
           isOverheadArch: item.isOverheadArch,
         });
-        toast(`Jumping to ${item.sector}`);
+        toast(`Jumping to ${cleanSector}`);
       });
 
       cardEl = h(
@@ -872,8 +958,10 @@ const panel: Panel = {
     };
 
     const onKeyDown = (e: KeyboardEvent): void => {
-      if (destroyed || !active || e.code !== 'Escape' || e.defaultPrevented) return;
-      if (doc.querySelector('dialog[open]') !== null) return;
+      if (destroyed || !active || isImeComposing(e) || e.code !== 'Escape' || e.defaultPrevented) {
+        return;
+      }
+      if (hasOpenModalDialog(doc)) return;
       if (popoverOpen) {
         const focusWasInside = popoverEl?.contains(doc.activeElement) ?? false;
         popoverOpen = false;
@@ -897,8 +985,12 @@ const panel: Panel = {
 
     const onPresenceEvent = (evt: Event): void => {
       if (destroyed) return;
-      const detail = (evt as CustomEvent<SkyArchBeaconsPanelDetail | undefined>).detail;
-      if (!detail?.active) {
+      const rawDetail = (evt as CustomEvent<SkyArchBeaconsPanelDetail | undefined>).detail;
+      const detail =
+        rawDetail && typeof rawDetail === 'object' && !Array.isArray(rawDetail)
+          ? (rawDetail as unknown as Record<string, unknown>)
+          : null;
+      if (!detail || !Object.hasOwn(detail, 'active') || detail.active !== true) {
         active = false;
         beacons = [];
         selectedId = null;
@@ -918,12 +1010,33 @@ const panel: Panel = {
       el.hidden = false;
       ensureDom();
 
-      if (detail.overlayVisible !== undefined) overlayVisible = detail.overlayVisible;
-      if (detail.visibility !== undefined) visibility = detail.visibility;
-      if (detail.filter !== undefined) filter = detail.filter;
-      if (detail.beacons !== undefined) beacons = detail.beacons;
-      if (detail.totalExplorers !== undefined) totalExplorers = detail.totalExplorers;
-      if (detail.readView !== undefined) bridgeReadView = detail.readView;
+      if (Object.hasOwn(detail, 'overlayVisible') && typeof detail.overlayVisible === 'boolean') {
+        overlayVisible = detail.overlayVisible;
+      }
+      if (Object.hasOwn(detail, 'visibility') && isValidVisibility(detail.visibility)) {
+        visibility = detail.visibility;
+      }
+      if (Object.hasOwn(detail, 'filter') && isValidDistanceFilter(detail.filter)) {
+        filter = detail.filter;
+      }
+      if (Object.hasOwn(detail, 'beacons')) {
+        beacons = Array.isArray(detail.beacons)
+          ? (detail.beacons as readonly UiPresenceBeacon[])
+          : [];
+      }
+      if (
+        Object.hasOwn(detail, 'totalExplorers') &&
+        typeof detail.totalExplorers === 'number' &&
+        Number.isFinite(detail.totalExplorers)
+      ) {
+        totalExplorers = Math.max(0, Math.floor(detail.totalExplorers));
+      }
+      if (Object.hasOwn(detail, 'readView')) {
+        bridgeReadView =
+          typeof detail.readView === 'function'
+            ? (detail.readView as (out: ReturnType<typeof emptyViewState>) => boolean)
+            : undefined;
+      }
 
       syncControls();
       renderCard();
