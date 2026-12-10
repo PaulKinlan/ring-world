@@ -1051,7 +1051,10 @@ const optionsPanel: Panel = {
     const onCloseClick = (): void => closeModal(true);
     const onResetClick = (): void => {
       commitSettings(
-        { ...DEFAULT_OPTIONS_SETTINGS, qualityPreset: undefined },
+        {
+          ...DEFAULT_OPTIONS_SETTINGS,
+          qualityPreset: fourTierEnabled ? 'high' : undefined,
+        },
         'Defaults restored',
       );
       toast('Options reset to defaults');
