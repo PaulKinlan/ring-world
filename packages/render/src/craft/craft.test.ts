@@ -15,7 +15,13 @@ import {
   REDUCED_MOTION_MAX_ROLL_RAD,
   TRAIL_INSTANCE_FLOATS,
 } from './particles.ts';
-import createCraftPass, { CRAFT_SHADER_WGSL, CraftPass, flag } from './pass.ts';
+import createCraftPass, {
+  CRAFT_HDR_CAP,
+  CRAFT_SHADER_F16_WGSL,
+  CRAFT_SHADER_WGSL,
+  CraftPass,
+  flag,
+} from './pass.ts';
 
 const ring = {
   radiusM: 1e6,
@@ -740,7 +746,8 @@ describe('CraftPass lifecycle, OOM safety, and sharedColorPass coalescing (#331)
 
       expect(CRAFT_SHADER_WGSL).toContain('fn safeNormalizeCraft');
       expect(CRAFT_SHADER_WGSL).toContain('inverseSqrt(max(len2, 1e-8))');
-      expect(CRAFT_SHADER_WGSL).toContain('select(0.0, pow(max(omv, 1e-6), 2.6), omv > 1e-6)');
+      expect(CRAFT_SHADER_WGSL).not.toMatch(/\bpow\s*\(/);
+      expect(CRAFT_SHADER_WGSL).not.toMatch(/\b(dpdx|dpdy|fwidth)\w*\s*\(/);
       expect(CRAFT_SHADER_WGSL).toContain('if (ndoth > 1e-6)');
       expect(CRAFT_SHADER_WGSL).not.toContain('pow(1.0 - ndotv, 4.0)');
       expect(CRAFT_SHADER_WGSL).not.toContain('pow(1.0 - min(yNorm / 0.24, 1.0), 2.0)');
@@ -1234,6 +1241,133 @@ describe('CraftPass lifecycle, OOM safety, and sharedColorPass coalescing (#331)
       pass.encode(mkCtx(2.0));
       expect(usedPipes.every((p) => p.tag !== 'stale-spec')).toBe(true);
       pass.destroy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('supports shader-f16 power-free metallic catchlights & hue-safe HDR cap, freezes reducedMotion uniforms 0-byte, and awaits pending async pipelines cleanly', async () => {
+    // 1. WGSL f16/f32 polish invariants (zero pow(), zero derivatives, star-tinted canopy rim, hue-safe HDR cap).
+    expect(CRAFT_HDR_CAP).toBe(2.6);
+    expect(CRAFT_SHADER_F16_WGSL).toContain('enable f16;');
+    expect(CRAFT_SHADER_F16_WGSL).toContain('alias cf16 = f16;');
+    expect(CRAFT_SHADER_F16_WGSL).toContain('fn hdrClampCraft(');
+    expect(CRAFT_SHADER_F16_WGSL).toContain('let starCanopyGlint =');
+    expect(CRAFT_SHADER_F16_WGSL).not.toMatch(/\bpow\s*\(/);
+    expect(CRAFT_SHADER_F16_WGSL).not.toMatch(/\b(dpdx|dpdy|fwidth)\w*\s*\(/);
+    expect(CRAFT_SHADER_WGSL).not.toContain('enable f16;');
+
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
+    vi.stubGlobal('GPUBufferUsage', { UNIFORM: 64, STORAGE: 128, COPY_DST: 8 });
+    try {
+      const writes: Float32Array[] = [];
+      const shaderCodes: string[] = [];
+      const pendingResolvers: Array<(p: GPURenderPipeline) => void> = [];
+      let callIdx = 0;
+
+      const makeDevice = (hasF16: boolean) =>
+        ({
+          features: new Set(hasF16 ? ['shader-f16'] : []),
+          createBindGroupLayout: () => ({}),
+          createPipelineLayout: () => ({}),
+          createShaderModule: (desc: { code: string }) => {
+            shaderCodes.push(desc.code);
+            return {};
+          },
+          createRenderPipelineAsync: () => {
+            const idx = callIdx++;
+            if (idx < 2) return Promise.resolve({} as GPURenderPipeline);
+            return new Promise<GPURenderPipeline>((resolve) => {
+              pendingResolvers.push(resolve);
+            });
+          },
+          createBuffer: () => ({ destroy: () => {} }),
+          createBindGroup: () => ({}),
+          queue: {
+            writeBuffer: (_buf: unknown, _off: number, data: ArrayBufferView) => {
+              if (data instanceof Float32Array && data.length === CRAFT_UNIFORM_FLOATS) {
+                writes.push(new Float32Array(data));
+              }
+            },
+          },
+        }) as unknown as GPUDevice;
+
+      const devF16 = makeDevice(true);
+      const pass = new CraftPass({ reducedMotion: true });
+      expect(pass.reducedMotion).toBe(true);
+      expect(pass.usingF16).toBe(false);
+      await pass.init(devF16, ring);
+      expect(pass.usingF16).toBe(true);
+      expect(shaderCodes[0]).toContain('enable f16;');
+
+      const rpEnc = {
+        setViewport: () => {},
+        setScissorRect: () => {},
+        setPipeline: () => {},
+        setBindGroup: () => {},
+        draw: () => {},
+        end: () => {},
+      } as unknown as GPURenderPassEncoder;
+      const mkCtx = (timeS: number) =>
+        ({
+          device: devF16,
+          encoder: { beginRenderPass: () => rpEnc } as unknown as GPUCommandEncoder,
+          colorView: {} as GPUTextureView,
+          depthView: {} as GPUTextureView,
+          frameUniforms: {} as GPUBuffer,
+          width: 1280,
+          height: 720,
+          view: { ts0: 0, s: 0, u: 0, h: 1200, yaw: 0, pitch: 0.1, fovRad: 1.1 },
+          origin: { absS: 0, u: 0, h: 0 },
+          ring,
+          quality: 'high',
+          timeS,
+        }) as unknown as HifiFrameContext;
+
+      pass.setCraftState(
+        makeTelemetry({
+          tier: 'ship',
+          mounted: true,
+          speedMps: 880,
+          altAglM: 1200,
+          airDensity: 1.0,
+          boostActive: true,
+          reducedMotion: false,
+        }),
+      );
+      // Warm up ramps to steady state.
+      for (let i = 0; i < 240; i++) pass.encode(mkCtx(1 + i / 60));
+      writes.length = 0;
+      pass.encode(mkCtx(10));
+      pass.encode(mkCtx(610));
+      expect(writes).toHaveLength(2);
+      expect(writes[0]?.[10]).toBe(1);
+      expect(writes[0]?.[11]).toBe(0);
+      expect(Array.from(writes[0] ?? [])).toEqual(Array.from(writes[1] ?? []));
+
+      // Pending specialized pipeline tracking & waitForPendingPipelines() across resolve & destroy().
+      expect(pass.pendingSpecializedPipelineCount).toBe(1);
+      let resolved = false;
+      const waitP = pass.waitForPendingPipelines().then(() => {
+        resolved = true;
+      });
+      await Promise.resolve();
+      expect(resolved).toBe(false);
+      pendingResolvers[0]?.({} as GPURenderPipeline);
+      await waitP;
+      expect(resolved).toBe(true);
+      expect(pass.pendingSpecializedPipelineCount).toBe(0);
+
+      // Disable reducedMotion -> triggers a new specialized compile; destroy() wakes waiter without hanging.
+      pass.setReducedMotion(false);
+      expect(pass.reducedMotion).toBe(false);
+      pass.encode(mkCtx(610.016));
+      expect(pass.pendingSpecializedPipelineCount).toBeGreaterThanOrEqual(1);
+      const destroyWait = pass.waitForPendingPipelines();
+      pass.destroy();
+      await destroyWait;
+      expect(pass.usingF16).toBe(false);
+      expect(pass.pendingSpecializedPipelineCount).toBe(0);
     } finally {
       vi.unstubAllGlobals();
     }

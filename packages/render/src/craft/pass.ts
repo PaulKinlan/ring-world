@@ -35,7 +35,29 @@ export const flag = CRAFT_FLAG;
 
 export { CRAFT_PASS_ORDER };
 
-export const CRAFT_SHADER_WGSL = composeWgsl(FRAME_UNIFORMS_WGSL, craftBodyWgsl);
+/** Hue-preserving HDR radiance cap enforced on craft metal, canopy rim, and boost trails. */
+export const CRAFT_HDR_CAP = 2.6;
+
+const CRAFT_F32_ALIASES = ['alias cf16 = f32;', 'alias cvec3 = vec3<f32>;'].join('\n');
+const CRAFT_F16_ALIASES = ['enable f16;', 'alias cf16 = f16;', 'alias cvec3 = vec3<f16>;'].join(
+  '\n',
+);
+
+/** Builds composed `CraftPass` WGSL with optional hardware `shader-f16` metallic shading ALU. */
+export function buildCraftShaderWgsl(useF16 = false): string {
+  return composeWgsl(
+    useF16 ? CRAFT_F16_ALIASES : CRAFT_F32_ALIASES,
+    FRAME_UNIFORMS_WGSL,
+    craftBodyWgsl,
+  );
+}
+
+export const CRAFT_SHADER_WGSL = buildCraftShaderWgsl(false);
+export const CRAFT_SHADER_F16_WGSL = buildCraftShaderWgsl(true);
+
+export interface CraftPassOptions {
+  readonly reducedMotion?: boolean;
+}
 
 const CRAFT_BLEND: GPUBlendState = {
   color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha', operation: 'add' },
@@ -166,6 +188,8 @@ export class CraftPass implements RenderPass {
   #bindGroup: GPUBindGroup | null = null;
   #boundFrameUniforms: GPUBuffer | null = null;
   #initGen = 0;
+  #usingF16 = false;
+  #reducedMotionOverride = false;
   readonly #frameSpecPipes: Array<GPURenderPipeline | null> = new Array(FRAME_SPEC_SLOTS).fill(
     null,
   );
@@ -174,8 +198,11 @@ export class CraftPass implements RenderPass {
     null,
   );
   readonly #trailSpecPending: boolean[] = new Array(TRAIL_SPEC_SLOTS).fill(false);
+  readonly #pendingSpecPromises = new Set<Promise<void>>();
+  readonly #pendingSpecWaiters: Array<() => void> = [];
 
   readonly #telemetry: MutableCraftTelemetry = defaultCraftTelemetry();
+  readonly #effectiveTelemetry: MutableCraftTelemetry = defaultCraftTelemetry();
   readonly #state = createCraftVisualState();
   readonly #uniforms = new Float32Array(CRAFT_UNIFORM_FLOATS);
   readonly #instances = new Float32Array(MAX_TRAIL_INSTANCES * TRAIL_INSTANCE_FLOATS);
@@ -200,6 +227,51 @@ export class CraftPass implements RenderPass {
   #lastCoalesced = false;
   #lastExternalModelReplaced = false;
   #externalModelMask = 0;
+
+  constructor(opts: CraftPassOptions = {}) {
+    this.#reducedMotionOverride = Boolean(opts.reducedMotion);
+  }
+
+  /** True when the active GPU pipeline was compiled with hardware `shader-f16`. */
+  get usingF16(): boolean {
+    return this.#usingF16;
+  }
+
+  /** True when `prefers-reduced-motion` is active via pass option or craft telemetry. */
+  get reducedMotion(): boolean {
+    return this.#reducedMotionOverride || this.#telemetry.reducedMotion;
+  }
+
+  /** Enables or disables pass-level `prefers-reduced-motion` override (freezes shader phaseS to 0). */
+  setReducedMotion(reduced: boolean): void {
+    this.#reducedMotionOverride = Boolean(reduced);
+  }
+
+  /** Number of in-flight asynchronous specialized frame/trail pipeline compilations. */
+  get pendingSpecializedPipelineCount(): number {
+    return this.#pendingSpecPromises.size;
+  }
+
+  /** Resolves once all currently queued specialized pipeline compilations have settled (or on destroy/re-init). */
+  async waitForPendingPipelines(): Promise<void> {
+    while (this.#pendingSpecPromises.size > 0) {
+      const gen = this.#initGen;
+      let wake: (() => void) | null = null;
+      const wakePromise = new Promise<void>((resolve) => {
+        wake = resolve;
+        this.#pendingSpecWaiters.push(resolve);
+      });
+      try {
+        await Promise.race([Promise.allSettled(this.#pendingSpecPromises), wakePromise]);
+      } finally {
+        if (wake) {
+          const idx = this.#pendingSpecWaiters.indexOf(wake);
+          if (idx !== -1) this.#pendingSpecWaiters.splice(idx, 1);
+        }
+      }
+      if (this.#initGen !== gen) return;
+    }
+  }
 
   get stats(): CraftPassStats {
     return {
@@ -302,7 +374,11 @@ export class CraftPass implements RenderPass {
       ],
     });
     const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
-    const shader = device.createShaderModule({ label: 'craft', code: CRAFT_SHADER_WGSL });
+    const hasF16 = typeof device.features?.has === 'function' && device.features.has('shader-f16');
+    const shader = device.createShaderModule({
+      label: hasF16 ? 'craft.f16' : 'craft',
+      code: hasF16 ? CRAFT_SHADER_F16_WGSL : CRAFT_SHADER_WGSL,
+    });
 
     const frameDesc: GPURenderPipelineDescriptor = {
       label: 'craft.frame',
@@ -338,6 +414,7 @@ export class CraftPass implements RenderPass {
     if (gen !== this.#initGen) return;
 
     this.#device = device;
+    this.#usingF16 = hasF16;
     this.#layout = layout;
     this.#pipelineLayout = pipelineLayout;
     this.#shaderModule = shader;
@@ -398,9 +475,17 @@ export class CraftPass implements RenderPass {
         ? ctx.width / ctx.height
         : 16 / 9;
 
+    const effectiveReducedMotion = this.#reducedMotionOverride || this.#telemetry.reducedMotion;
+    let telemetryInput: CraftTelemetry = this.#telemetry;
+    if (this.#reducedMotionOverride && !this.#telemetry.reducedMotion) {
+      copyCraftTelemetry(this.#effectiveTelemetry, this.#telemetry);
+      this.#effectiveTelemetry.reducedMotion = true;
+      telemetryInput = this.#effectiveTelemetry;
+    }
+
     const res = computeCraftVisualUniformsInto(
       this.#state,
-      this.#telemetry,
+      telemetryInput,
       dtS,
       aspect,
       ctx.quality,
@@ -408,6 +493,11 @@ export class CraftPass implements RenderPass {
       this.#instances,
       this.#stepResult,
     );
+    if (effectiveReducedMotion) {
+      // Freeze animated shader phase cleanly to exact 0 under reducedMotion (zero Mach/wake/curl drift).
+      this.#uniforms[10] = 1;
+      this.#uniforms[11] = 0;
+    }
 
     const externalModelReplaced =
       res.frameVertCount > 0 && this.hasExternalModelTier(this.#state.tier);
@@ -560,7 +650,7 @@ export class CraftPass implements RenderPass {
       const k = hasWake ? 1 : 0;
       const w = hasWash ? 1 : 0;
       const red = rm ? 1 : 0;
-      device
+      const compilePromise: Promise<void> = device
         .createRenderPipelineAsync({
           label: 'craft.frame',
           layout: pipelineLayout,
@@ -593,12 +683,16 @@ export class CraftPass implements RenderPass {
         })
         .then(
           (pipe) => {
+            this.#pendingSpecPromises.delete(compilePromise);
             if (token === this.#initGen && this.#device === device) {
               this.#frameSpecPipes[key] = pipe;
             }
           },
-          () => {},
+          () => {
+            this.#pendingSpecPromises.delete(compilePromise);
+          },
         );
+      this.#pendingSpecPromises.add(compilePromise);
     }
     return fallback;
   }
@@ -632,7 +726,7 @@ export class CraftPass implements RenderPass {
     if (!this.#trailSpecPending[key]) {
       this.#trailSpecPending[key] = true;
       const token = this.#initGen;
-      device
+      const compilePromise: Promise<void> = device
         .createRenderPipelineAsync({
           label: 'craft.trails',
           layout: pipelineLayout,
@@ -659,12 +753,16 @@ export class CraftPass implements RenderPass {
         })
         .then(
           (pipe) => {
+            this.#pendingSpecPromises.delete(compilePromise);
             if (token === this.#initGen && this.#device === device) {
               this.#trailSpecPipes[key] = pipe;
             }
           },
-          () => {},
+          () => {
+            this.#pendingSpecPromises.delete(compilePromise);
+          },
         );
+      this.#pendingSpecPromises.add(compilePromise);
     }
     return fallback;
   }
@@ -691,6 +789,11 @@ export class CraftPass implements RenderPass {
 
   destroy(): void {
     this.#initGen++;
+    this.#usingF16 = false;
+    this.#pendingSpecPromises.clear();
+    while (this.#pendingSpecWaiters.length > 0) {
+      this.#pendingSpecWaiters.pop()?.();
+    }
     const paramsBuffer = this.#paramsBuffer;
     const trailBuffer = this.#trailBuffer;
     this.#paramsBuffer = null;
