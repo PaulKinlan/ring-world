@@ -12,7 +12,7 @@ import {
   type WorkerScope,
 } from '@arcward/core';
 import { stopObs } from '@arcward/obs';
-import { ringSpecFromName } from '@arcward/ringspec';
+import { cylinderPresets, ringSpecFromName } from '@arcward/ringspec';
 import { afterEach, describe, expect, it } from 'vitest';
 import { stepWorld } from '../core/sim.ts';
 import { discoverSystems } from '../core/systems.ts';
@@ -37,7 +37,7 @@ const DT = 1 / 60;
 
 function makeOrbitalRing(radiusM = 500_000): RingSpec {
   const base = ringSpecFromName('spin-test-orbital', {
-    ringClass: 'oneill',
+    ...cylinderPresets.islandThree,
     light: 'orbital',
   }).spec;
   const spinMps = spinSpeedForGravity(radiusM, 1);
@@ -90,7 +90,7 @@ describe('rotating-frame spin gravity simulation', () => {
   });
 
   it('follows quadratic g = omega^2 R / g_0 and 1/g jump apex scaling under live setSpin', () => {
-    const base = ringSpecFromName('spin-quad-test', { ringClass: 'oneill' }).spec;
+    const base = ringSpecFromName('spin-quad-test', cylinderPresets.islandThree).spec;
     const systems = discoverSystems();
     const consumed = { x: 0, y: 0 };
 
@@ -131,7 +131,7 @@ describe('rotating-frame spin gravity simulation', () => {
   });
 
   it('supports zero spin weightless coast, axis clearance cap, and spin-up recovery', () => {
-    const base = ringSpecFromName('spin-zero-test', { ringClass: 'oneill' }).spec;
+    const base = ringSpecFromName('spin-zero-test', cylinderPresets.islandThree).spec;
     const smallSpec: RingSpec = {
       ...base,
       radiusM: 25,
@@ -175,7 +175,7 @@ describe('rotating-frame spin gravity simulation', () => {
   });
 
   it('deflects jumps spinward and elevated drops anti-spinward via Coriolis on an ONeill cylinder', () => {
-    const oneill = ringSpecFromName('spin-coriolis', { ringClass: 'oneill' }).spec;
+    const oneill = ringSpecFromName('spin-coriolis', cylinderPresets.islandThree).spec;
     const R = oneill.radiusM;
     const C = oneill.circumferenceM;
     const ground = createFlatGround(C, 0);
@@ -255,7 +255,7 @@ describe('rotating-frame spin gravity simulation', () => {
   });
 
   it('drops local effectiveG linearly with altitude in both walk and fly modes', () => {
-    const base = ringSpecFromName('spin-altitude', { ringClass: 'oneill' }).spec;
+    const base = ringSpecFromName('spin-altitude', cylinderPresets.islandThree).spec;
     const systems = discoverSystems();
     const consumed = { x: 0, y: 0 };
 
@@ -314,7 +314,7 @@ describe('rotating-frame spin gravity simulation', () => {
   });
 
   it('handles worker setSpin messages and propagates spin telemetry across craft and system-space', () => {
-    const spec = ringSpecFromName('spin-worker-e2e', { ringClass: 'oneill' }).spec;
+    const spec = ringSpecFromName('spin-worker-e2e', cylinderPresets.islandThree).spec;
     const { scope, posted, deliver } = fakeScope();
     const obsCh = new MessageChannel();
     const snapCh = new MessageChannel();
