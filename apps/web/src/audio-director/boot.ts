@@ -9,6 +9,9 @@ import {
   type AlpineGlacierTargets,
   type AmbientMusicController,
   type AudioDirector,
+  type AuroraChoirHandle,
+  type AuroraChoirSample,
+  type AuroraChoirTargets,
   type BeaconChimeParams,
   type BeaconChimesHandle,
   type BiomeAmbienceHandle,
@@ -48,6 +51,7 @@ import {
   type SoaringWindSample,
   type SoaringWindTargets,
   type StartAlpineGlacierOptions,
+  type StartAuroraChoirOptions,
   type StartBeaconChimesOptions,
   type StartBiomeAmbienceOptions,
   type StartBuildersGateOptions,
@@ -65,6 +69,7 @@ import {
   type StartWaterAcousticsOptions,
   type StormFrontAudioHandle,
   startAlpineGlacier,
+  startAuroraChoir,
   startBeaconChimes,
   startBiomeAmbience,
   startBuildersGate,
@@ -114,6 +119,8 @@ import {
   evaluateEarnedMoment,
 } from '../audio/moments.ts';
 import {
+  AUDIO_DIRECTOR_AURORA_CHOIR_BASE_GAIN,
+  AUDIO_DIRECTOR_AURORA_GLINT_COOLDOWN_MS,
   AUDIO_DIRECTOR_BEACON_BASE_GAIN,
   AUDIO_DIRECTOR_BIOME_BASE_GAIN,
   AUDIO_DIRECTOR_BUILDERS_GATE_BASE_GAIN,
@@ -140,6 +147,7 @@ import {
   acousticCueToCaptionDetail,
   type BeaconLandmarkCandidate,
   buildAlpineGlacierSample,
+  buildAuroraChoirSample,
   buildBeaconChimeParams,
   buildBiomeAmbienceSample,
   buildBuildersGateSample,
@@ -161,6 +169,7 @@ import {
   extractStormWeatherSample,
   isPoseInOptionBWindow,
   normalizeDigStratum,
+  resolveAudioDirectorAuroraChoirStatus,
   resolveAudioDirectorBeaconStatus,
   resolveAudioDirectorBiomeStatus,
   resolveAudioDirectorBuildersGateStatus,
@@ -395,6 +404,14 @@ export interface AttachAudioDirectorOptions {
         options: StartCaveDripOptions,
       ) => CaveDripHandle)
     | null;
+  /** Optional injected `startAuroraChoir` factory (defaults to `@arcward/audio` `startAuroraChoir`). */
+  readonly startAuroraChoir?:
+    | ((
+        ctx: BaseAudioContext,
+        destination: AudioNode | null,
+        options: StartAuroraChoirOptions,
+      ) => AuroraChoirHandle)
+    | null;
   /** If true, also calls `director.dispose()` on `stop()` (default `false` for shared singleton). */
   readonly disposeDirectorOnStop?: boolean;
   /** Trigger `unlock()` immediately if a user gesture already happened while lazy-loading. */
@@ -607,6 +624,12 @@ export function attachAudioDirector(
   let caveDripHandle: CaveDripHandle | null = null;
   let caveDripActive = false;
   let lastCaveDripTargets: CaveDripTargets | null = null;
+  let auroraChoirHandle: AuroraChoirHandle | null = null;
+  let auroraChoirActive = false;
+  let lastAuroraChoirTargets: AuroraChoirTargets | null = null;
+  let auroraGateApproach01 = 0;
+  let prevAuroraStrength = 0;
+  let lastAuroraGlintMs = Number.NEGATIVE_INFINITY;
   let listenerVelS = 0;
   let listenerVelU = 0;
   let listenerVelH = 0;
@@ -2054,6 +2077,112 @@ export function attachAudioDirector(
     }
   };
 
+  const computeCurrentAuroraChoirSample = (
+    prefs: AudioA11yPreferences = a11ySub.get(),
+  ): AuroraChoirSample => {
+    const mix = director.getMixState();
+    const effectiveGain = mix.muted
+      ? 0
+      : AUDIO_DIRECTOR_AURORA_CHOIR_BASE_GAIN * prefs.ambienceGain * mix.duckFactors.ambience;
+    return buildAuroraChoirSample({
+      spec: app.spec,
+      pos: lastPos,
+      daylight,
+      eclipse,
+      altitudeM: lastHeightM,
+      caveEnclosure,
+      buildersGateProximity: Math.max(buildersGateProximity, auroraGateApproach01),
+      buildersGatePhase,
+      gain: effectiveGain,
+      reducedMotion,
+      monoAudio: mix.mono,
+    });
+  };
+
+  const syncAuroraChoirParams = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
+    if (disposed || !auroraChoirHandle) return;
+    const sample = computeCurrentAuroraChoirSample(prefs);
+    const strength = Math.max(sample.auroraIntensity, sample.eclipseDepth);
+    const prev = prevAuroraStrength;
+    prevAuroraStrength = strength;
+    try {
+      lastAuroraChoirTargets = auroraChoirHandle.setSample(sample);
+    } catch {
+      // Isolate worklet param port errors.
+    }
+    if (
+      prev < 0.45 &&
+      strength >= 0.55 &&
+      !director.getMixState().muted &&
+      !sample.wrecked &&
+      sample.airDensity > 0
+    ) {
+      const now = nowMs();
+      if (Number.isFinite(lastAuroraGlintMs) && now < lastAuroraGlintMs) {
+        lastAuroraGlintMs = now - AUDIO_DIRECTOR_AURORA_GLINT_COOLDOWN_MS;
+      }
+      if (now - lastAuroraGlintMs >= AUDIO_DIRECTOR_AURORA_GLINT_COOLDOWN_MS) {
+        lastAuroraGlintMs = now;
+        try {
+          auroraChoirHandle.triggerCoronaGlint(reducedMotion ? 0.45 : 0.78, 0, 1);
+        } catch {
+          // Isolate glint port errors.
+        }
+      }
+    }
+  };
+
+  const ensureAuroraChoirStarted = (): void => {
+    if (disposed || auroraChoirHandle || opts.startAuroraChoir === null) return;
+    const ctx = director.context;
+    if (!ctx) return;
+    const hasCustomFactory = typeof opts.startAuroraChoir === 'function';
+    if (
+      !hasCustomFactory &&
+      (!ctx.audioWorklet ||
+        typeof ctx.audioWorklet.addModule !== 'function' ||
+        typeof (globalThis as { AudioWorkletNode?: unknown }).AudioWorkletNode !== 'function')
+    ) {
+      return;
+    }
+    const factory = opts.startAuroraChoir ?? startAuroraChoir;
+    const dest = director.categoryInput('ambience') ?? director.masterOutput ?? null;
+    const initialSample = computeCurrentAuroraChoirSample();
+    try {
+      const created = factory(ctx, dest, { initialSample });
+      auroraChoirHandle = created;
+      auroraChoirActive = true;
+      lastAuroraChoirTargets = created.targets;
+      prevAuroraStrength = Math.max(initialSample.auroraIntensity, initialSample.eclipseDepth);
+      void Promise.resolve(created.ready)
+        .then(() => {
+          if (disposed) {
+            safeCall(() => created.stop());
+            return;
+          }
+          if (auroraChoirHandle === created) {
+            auroraChoirActive = true;
+            syncAuroraChoirParams();
+            emitStatus();
+          }
+        })
+        .catch(() => {
+          // Graceful fallback when AudioWorklet fails to load.
+          if (auroraChoirHandle === created) {
+            auroraChoirHandle = null;
+            auroraChoirActive = false;
+            lastAuroraChoirTargets = null;
+            emitStatus();
+          }
+          safeCall(() => created.stop());
+        });
+    } catch {
+      auroraChoirHandle = null;
+      auroraChoirActive = false;
+      lastAuroraChoirTargets = null;
+    }
+  };
+
   const syncMusicMix = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
     if (disposed) return;
     const mix = director.getMixState();
@@ -2085,6 +2214,7 @@ export function attachAudioDirector(
     syncSoaringWindParams(prefs);
     syncExcavationParams(prefs);
     syncCaveDripParams(prefs);
+    syncAuroraChoirParams(prefs);
   };
 
   const getStatus = (): AudioDirectorStatus => {
@@ -2189,6 +2319,11 @@ export function attachAudioDirector(
         computeCurrentCaveDripSample(),
         lastCaveDripTargets,
       ),
+      auroraChoir: resolveAudioDirectorAuroraChoirStatus(
+        auroraChoirActive && !disposed,
+        computeCurrentAuroraChoirSample(),
+        lastAuroraChoirTargets,
+      ),
     };
   };
 
@@ -2213,6 +2348,16 @@ export function attachAudioDirector(
     const fired = music.triggerBloom(kind);
     if (fired) {
       lastBloom = kind;
+      if (kind === 'eclipse' && auroraChoirHandle && !director.getMixState().muted) {
+        const curAurora = computeCurrentAuroraChoirSample();
+        if (!curAurora.wrecked && curAurora.airDensity > 0) {
+          try {
+            auroraChoirHandle.triggerEclipseChime(reducedMotion ? 0.45 : 0.82, 0);
+          } catch {
+            // Isolate eclipse chime port errors.
+          }
+        }
+      }
       emitStatus();
     }
     return fired;
@@ -2240,6 +2385,7 @@ export function attachAudioDirector(
     ensureSoaringWindStarted();
     ensureExcavationStarted();
     ensureCaveDripStarted();
+    ensureAuroraChoirStarted();
     syncMusicMix();
     emitStatus();
   };
@@ -2506,6 +2652,7 @@ export function attachAudioDirector(
       caveFlooded = detail.flooded;
     }
     syncCaveDripParams();
+    syncAuroraChoirParams();
     if (!prevFlooded && caveFlooded && caveDripHandle && !director.getMixState().muted) {
       try {
         caveDripHandle.triggerCaveDrip(reducedMotion ? 0.5 : 0.85, 0, 0.9);
@@ -2533,6 +2680,7 @@ export function attachAudioDirector(
           syncStormParams();
         }
         syncCaveDripParams();
+        syncAuroraChoirParams();
         emitStatus();
       }
       return;
@@ -2561,6 +2709,7 @@ export function attachAudioDirector(
       caveWetness = clamp01(0.35 + detail.waterDepthM * 0.25);
     }
     syncCaveDripParams();
+    syncAuroraChoirParams();
     if (!prevFlooded && caveFlooded && caveDripHandle && !director.getMixState().muted) {
       try {
         caveDripHandle.triggerCaveDrip(reducedMotion ? 0.5 : 0.85, 0, 0.9);
@@ -2736,7 +2885,16 @@ export function attachAudioDirector(
     if (typeof detail.orbitalHush === 'number' && Number.isFinite(detail.orbitalHush)) {
       buildersGateOrbitalHush = clamp01(detail.orbitalHush);
     }
+    if (detail.active === false) {
+      auroraGateApproach01 = 0;
+    } else if (
+      typeof detail.gateApproach01 === 'number' &&
+      Number.isFinite(detail.gateApproach01)
+    ) {
+      auroraGateApproach01 = clamp01(detail.gateApproach01);
+    }
     syncBuildersGateParams();
+    syncAuroraChoirParams();
     if (
       prevProx < 0.65 &&
       buildersGateProximity >= 0.65 &&
@@ -3409,6 +3567,18 @@ export function attachAudioDirector(
       }
       syncCaveDripParams();
     }
+    auroraGateApproach01 = 0;
+    prevAuroraStrength = 0;
+    lastAuroraGlintMs = Number.NEGATIVE_INFINITY;
+    if (auroraChoirHandle) {
+      lastAuroraChoirTargets = null;
+      try {
+        auroraChoirHandle.reset();
+      } catch {
+        // Isolate reset port errors.
+      }
+      syncAuroraChoirParams();
+    }
     emitStatus();
   });
 
@@ -3487,6 +3657,7 @@ export function attachAudioDirector(
     syncSoaringWindParams();
     syncExcavationParams();
     syncCaveDripParams();
+    syncAuroraChoirParams();
 
     const now = nowMs();
     if (detectEclipseTransition(eclipseTracker, sunVis, skyLit, now)) {
@@ -3588,6 +3759,9 @@ export function attachAudioDirector(
     },
     get caveDrip(): CaveDripHandle | null {
       return disposed ? null : caveDripHandle;
+    },
+    get auroraChoir(): AuroraChoirHandle | null {
+      return disposed ? null : auroraChoirHandle;
     },
     get muted(): boolean {
       return director.getMixState().muted;
@@ -3733,6 +3907,13 @@ export function attachAudioDirector(
         caveDripHandle = null;
         caveDripActive = false;
         lastCaveDripTargets = null;
+        safeCall(() => toStop.stop());
+      }
+      if (auroraChoirHandle) {
+        const toStop = auroraChoirHandle;
+        auroraChoirHandle = null;
+        auroraChoirActive = false;
+        lastAuroraChoirTargets = null;
         safeCall(() => toStop.stop());
       }
       cachedSpec = undefined;
