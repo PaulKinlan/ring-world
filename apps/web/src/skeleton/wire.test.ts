@@ -135,5 +135,22 @@ describe('default M1.5 visual stack & render-hifi umbrella', () => {
     expect(
       resolveSkeletonDefaultFlags(null as unknown as ReadonlySet<string>).length,
     ).toBeGreaterThan(0);
+
+    // Extreme near-MAX_VALUE circumference + ts0/s wrap stays finite (no Float64 sum overflow).
+    const nearMaxSpeed = viewSpeedMps(
+      { pos: { ts0: 1e306, s: 9e307, u: 0, h: 0 }, t: 0 },
+      { pos: { ts0: 1e306, s: 9e307, u: 0, h: 50 }, t: 500 },
+      1e308,
+    );
+    expect(Number.isFinite(nearMaxSpeed)).toBe(true);
+    expect(nearMaxSpeed).toBeCloseTo(100, 6);
+
+    // Negative zero height normalizes cleanly to 0.0 m and array pos degrades cleanly to 0.
+    expect(statusText('fly', 0, -0, 'kalo')).toBe(
+      'Flying 0 m/s · height 0.0 m · kalo · scroll changes speed, F walks',
+    );
+    expect(
+      viewSpeedMps({ pos: [] as unknown as typeof p0, t: 0 }, { pos: p1, t: 1000 }, 65536),
+    ).toBe(0);
   });
 });

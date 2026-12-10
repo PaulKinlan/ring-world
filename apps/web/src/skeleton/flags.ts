@@ -70,14 +70,26 @@ export function allFlags(modules: Record<string, FeatureFlag | undefined> = foun
  * check flags themselves (render passes, `fly` in sim), and those need no file.
  */
 export function flagsOn(names: Iterable<string>, all: readonly FeatureFlag[]): FeatureFlag[] {
-  if (!names || !Array.isArray(all)) return [];
-  const want = new Set(names);
-  return all.filter(
-    (f) =>
-      (want.has(f.name) || f.defaultEnabled === true) &&
-      !want.has(`no-${f.name}`) &&
-      !want.has(`-${f.name}`),
-  );
+  if (
+    !names ||
+    typeof (names as Iterable<string>)[Symbol.iterator] !== 'function' ||
+    !Array.isArray(all)
+  ) {
+    return [];
+  }
+  const want = new Set<string>();
+  for (const name of names) {
+    if (typeof name === 'string') want.add(name);
+  }
+  return all.filter((f) => {
+    if (!f || typeof f !== 'object' || Array.isArray(f) || !Object.hasOwn(f, 'name')) {
+      return false;
+    }
+    const name = f.name;
+    if (typeof name !== 'string') return false;
+    const defaultOn = Object.hasOwn(f, 'defaultEnabled') && f.defaultEnabled === true;
+    return (want.has(name) || defaultOn) && !want.has(`no-${name}`) && !want.has(`-${name}`);
+  });
 }
 
 export interface ApplyFlagsOptions {
@@ -97,12 +109,19 @@ export interface ApplyFlagsOptions {
   readonly yieldFrame?: () => Promise<void>;
 }
 
+function ownOpt<K extends keyof ApplyFlagsOptions>(
+  opts: ApplyFlagsOptions,
+  key: K,
+): ApplyFlagsOptions[K] | undefined {
+  return Object.hasOwn(opts, key) ? opts[key] : undefined;
+}
+
 function reportFlagError(
   onError: ApplyFlagsOptions['onError'],
   err: unknown,
   flag: FeatureFlag,
 ): void {
-  if (!onError) throw err;
+  if (typeof onError !== 'function') throw err;
   try {
     onError(err, flag);
   } catch {
@@ -110,35 +129,53 @@ function reportFlagError(
   }
 }
 
-function safeIsStopped(opts: ApplyFlagsOptions): boolean {
-  if (typeof opts.isStopped !== 'function') return false;
+function safeIsStopped(isStopped: ApplyFlagsOptions['isStopped']): boolean {
+  if (typeof isStopped !== 'function') return false;
   try {
-    return Boolean(opts.isStopped());
+    return Boolean(isStopped());
   } catch {
     return false;
   }
 }
 
-function runFlagApply(flag: FeatureFlag, app: App, opts: ApplyFlagsOptions): void {
+function safeImmediateHas(
+  immediateNames: ApplyFlagsOptions['immediateNames'],
+  name: string,
+): boolean {
+  if (!immediateNames || typeof immediateNames.has !== 'function') return false;
+  try {
+    return Boolean(immediateNames.has(name));
+  } catch {
+    return false;
+  }
+}
+
+function runFlagApply(
+  flag: FeatureFlag,
+  app: App,
+  isStopped: ApplyFlagsOptions['isStopped'],
+  onStop: ApplyFlagsOptions['onStop'],
+  onError: ApplyFlagsOptions['onError'],
+): void {
   try {
     const off = flag.apply?.(app);
     if (typeof off === 'function') {
-      if (safeIsStopped(opts)) {
+      if (safeIsStopped(isStopped)) {
         try {
           off();
         } catch (e) {
-          if (opts.onError) reportFlagError(opts.onError, e, flag);
+          if (typeof onError === 'function') reportFlagError(onError, e, flag);
         }
-      } else {
+      } else if (typeof onStop === 'function') {
         try {
-          opts.onStop?.(off);
+          onStop(off);
         } catch (e) {
-          reportFlagError(opts.onError, e, flag);
+          reportFlagError(onError, e, flag);
         }
       }
     }
   } catch (e) {
-    reportFlagError(opts.onError, e, flag);
+    reportFlagError(onError, e, flag);
   }
 }
 
@@ -152,46 +189,49 @@ export function applyFlagsStaggered(
   app: App,
   opts: ApplyFlagsOptions = {},
 ): boolean | Promise<boolean> {
-  const safeOpts: ApplyFlagsOptions = opts && typeof opts === 'object' ? opts : {};
+  const safeOpts: ApplyFlagsOptions =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
   const safeFlags = Array.isArray(flags) ? flags : [];
-  const immediateNames = safeOpts.immediateNames;
+  const immediateNames = ownOpt(safeOpts, 'immediateNames');
+  const rawMaxSyncOptIn = ownOpt(safeOpts, 'maxSyncOptIn');
   const maxSyncOptIn =
-    typeof safeOpts.maxSyncOptIn === 'number' &&
-    Number.isFinite(safeOpts.maxSyncOptIn) &&
-    safeOpts.maxSyncOptIn >= 0
-      ? Math.floor(safeOpts.maxSyncOptIn)
+    typeof rawMaxSyncOptIn === 'number' && Number.isFinite(rawMaxSyncOptIn) && rawMaxSyncOptIn >= 0
+      ? Math.floor(rawMaxSyncOptIn)
       : 2;
+  const rawSliceSize = ownOpt(safeOpts, 'sliceSize');
   const sliceSize =
-    typeof safeOpts.sliceSize === 'number' &&
-    Number.isFinite(safeOpts.sliceSize) &&
-    safeOpts.sliceSize >= 1
-      ? Math.floor(safeOpts.sliceSize)
+    typeof rawSliceSize === 'number' && Number.isFinite(rawSliceSize) && rawSliceSize >= 1
+      ? Math.floor(rawSliceSize)
       : 1;
+  const isStopped = ownOpt(safeOpts, 'isStopped');
+  const onStop = ownOpt(safeOpts, 'onStop');
+  const onError = ownOpt(safeOpts, 'onError');
+  const rawYieldFrame = ownOpt(safeOpts, 'yieldFrame');
   const immediate: FeatureFlag[] = [];
   const deferred: FeatureFlag[] = [];
   let syncOptInCount = 0;
 
   for (const f of safeFlags) {
-    if (!f || typeof f.apply !== 'function') continue;
-    if (immediateNames?.has(f.name) || syncOptInCount < maxSyncOptIn) {
+    if (!f || typeof f !== 'object' || Array.isArray(f) || typeof f.apply !== 'function') continue;
+    const isImmediate = typeof f.name === 'string' && safeImmediateHas(immediateNames, f.name);
+    if (isImmediate || syncOptInCount < maxSyncOptIn) {
       immediate.push(f);
-      if (!immediateNames?.has(f.name)) syncOptInCount++;
+      if (!isImmediate) syncOptInCount++;
     } else {
       deferred.push(f);
     }
   }
 
   for (const f of immediate) {
-    if (safeIsStopped(safeOpts)) return false;
-    runFlagApply(f, app, safeOpts);
+    if (safeIsStopped(isStopped)) return false;
+    runFlagApply(f, app, isStopped, onStop, onError);
   }
 
   if (deferred.length === 0) {
-    return !safeIsStopped(safeOpts);
+    return !safeIsStopped(isStopped);
   }
 
-  const yieldFn =
-    typeof safeOpts.yieldFrame === 'function' ? safeOpts.yieldFrame : yieldAnimationFrame;
+  const yieldFn = typeof rawYieldFrame === 'function' ? rawYieldFrame : yieldAnimationFrame;
   return (async () => {
     for (let i = 0; i < deferred.length; i += sliceSize) {
       try {
@@ -199,13 +239,13 @@ export function applyFlagsStaggered(
       } catch {
         // Degrade cleanly if a custom yield hook rejects rather than dropping remaining flags.
       }
-      if (safeIsStopped(safeOpts)) return false;
+      if (safeIsStopped(isStopped)) return false;
       const end = Math.min(deferred.length, i + sliceSize);
       for (let j = i; j < end; j++) {
-        if (safeIsStopped(safeOpts)) return false;
-        runFlagApply(deferred[j] as FeatureFlag, app, safeOpts);
+        if (safeIsStopped(isStopped)) return false;
+        runFlagApply(deferred[j] as FeatureFlag, app, isStopped, onStop, onError);
       }
     }
-    return !safeIsStopped(safeOpts);
+    return !safeIsStopped(isStopped);
   })();
 }

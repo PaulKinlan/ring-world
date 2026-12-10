@@ -159,6 +159,9 @@ export function startSkeleton(
   opts: SkeletonOptions,
   flags: readonly FeatureFlag[] = allFlags(),
 ): Skeleton {
+  if (!opts || typeof opts !== 'object' || Array.isArray(opts)) {
+    throw new TypeError('startSkeleton requires an options object');
+  }
   const loc = opts.location ?? globalThis.location;
   const requested = parseFlags(typeof loc?.search === 'string' ? loc.search : '');
   const defaults = resolveSkeletonDefaultFlags(requested);
@@ -166,7 +169,9 @@ export function startSkeleton(
   const on = flagsOn([...requested, ...defaults], flags);
   const combinedWorkerFlags: string[] = [];
   const seenWorkerFlags = new Set<string>();
-  const extraWorkerFlags = Array.isArray(opts.workerFlags) ? opts.workerFlags : [];
+  const extraWorkerFlags = Array.isArray(opts.workerFlags)
+    ? opts.workerFlags.filter((f): f is string => typeof f === 'string' && f.length > 0)
+    : [];
   for (const f of [...extraWorkerFlags, ...defaults, ...lazyWorkerFlags]) {
     if (!seenWorkerFlags.has(f)) {
       seenWorkerFlags.add(f);
@@ -241,39 +246,45 @@ export function startSkeleton(
       if (!ok || stopped) return false;
       stops.push(statusMessages(app, opts.message, !hideSkeletonHud));
       if (!hideSkeletonHud) {
-        stops.push(
-          statusLine(app, opts.statusParent ?? opts.canvas.parentElement ?? document.body),
-        );
+        const statusParent =
+          opts.statusParent ?? opts.canvas?.parentElement ?? globalThis.document?.body ?? null;
+        if (statusParent) {
+          stops.push(statusLine(app, statusParent));
+        }
       }
       if (enableBareLaunchers) {
-        const launchers = attachBareRootLaunchers(app, {
-          openRenderPort,
-          activeFlagNames,
-        });
-        stops.push(() => launchers.stop());
-        if (!isFlagDisabled(requested, 'ui-tool-dock') && !activeFlagNames.has('ui-tool-dock')) {
-          const lazyIds: readonly BareLauncherId[] = [
-            'flight-autopilot',
-            'craft',
-            'digging',
-            'world-markings',
-            'building',
-          ];
-          const lazyLaunchers = Object.fromEntries(
-            lazyIds.map((id) => [id, () => launchers.launch(id)]),
-          );
-          void import('../tool-dock/boot.ts')
-            .then(({ attachToolDock }) => {
-              if (stopped) return;
-              const detachDock = attachToolDock(app, {
-                lazyLaunchers,
-                isLazyLoaded: (id) => launchers.isLoaded(id as BareLauncherId),
+        try {
+          const launchers = attachBareRootLaunchers(app, {
+            openRenderPort,
+            activeFlagNames,
+          });
+          stops.push(() => launchers.stop());
+          if (!isFlagDisabled(requested, 'ui-tool-dock') && !activeFlagNames.has('ui-tool-dock')) {
+            const lazyIds: readonly BareLauncherId[] = [
+              'flight-autopilot',
+              'craft',
+              'digging',
+              'world-markings',
+              'building',
+            ];
+            const lazyLaunchers = Object.fromEntries(
+              lazyIds.map((id) => [id, () => launchers.launch(id)]),
+            );
+            void import('../tool-dock/boot.ts')
+              .then(({ attachToolDock }) => {
+                if (stopped) return;
+                const detachDock = attachToolDock(app, {
+                  lazyLaunchers,
+                  isLazyLoaded: (id) => launchers.isLoaded(id as BareLauncherId),
+                });
+                stops.push(detachDock);
+              })
+              .catch((err: unknown) => {
+                obs.error(err, { kind: 'bare-launcher.tool-dock' });
               });
-              stops.push(detachDock);
-            })
-            .catch((err: unknown) => {
-              obs.error(err, { kind: 'bare-launcher.tool-dock' });
-            });
+          }
+        } catch (err) {
+          obs.error(err, { kind: 'bare-launcher.attach' });
         }
       }
       return applyFlagsStaggered(on, app, {
@@ -321,16 +332,16 @@ export function startSkeleton(
  * drawn in NO_FRAME_MS. Boot errors that startApp already shows are left alone.
  */
 function statusMessages(app: App, el: HTMLElement, showHint = true): () => void {
-  if (!el) return () => {};
-  const showing = () => !el.hidden && el.dataset.kind !== undefined && el.dataset.kind !== 'info';
+  if (!el || typeof el !== 'object') return () => {};
+  const showing = () => !el.hidden && el.dataset?.kind !== undefined && el.dataset.kind !== 'info';
   const show = (text: string, kind: 'info' | 'warning') => {
     if (showing()) return;
     el.textContent = text;
-    el.dataset.kind = kind;
+    if (el.dataset) el.dataset.kind = kind;
     el.hidden = false;
   };
   const hideHint = () => {
-    if (el.dataset.kind === 'info') el.hidden = true;
+    if (el.dataset?.kind === 'info') el.hidden = true;
   };
   let drawn = false;
   let stopped = false;
@@ -340,25 +351,37 @@ function statusMessages(app: App, el: HTMLElement, showHint = true): () => void 
     obs.event('skeleton.no-frame', { ms: NO_FRAME_MS });
   }, NO_FRAME_MS);
   (timer as { unref?: () => void }).unref?.();
-  void app.firstFrame
-    .then(() => {
-      if (stopped) return;
-      drawn = true;
-      clearTimeout(timer);
-      if (el.dataset.kind === 'warning' && el.textContent === NO_FRAME_MESSAGE) el.hidden = true;
-      if (showHint) show(SKELETON_HINT, 'info');
-    })
-    .catch(() => {
-      // Never leak an unhandled rejection if boot aborts before the first frame.
-    });
+  if (app.firstFrame && typeof app.firstFrame.then === 'function') {
+    void app.firstFrame
+      .then(() => {
+        if (stopped) return;
+        drawn = true;
+        clearTimeout(timer);
+        if (el.dataset?.kind === 'warning' && el.textContent === NO_FRAME_MESSAGE) {
+          el.hidden = true;
+        }
+        if (showHint) show(SKELETON_HINT, 'info');
+      })
+      .catch(() => {
+        // Never leak an unhandled rejection if boot aborts before the first frame.
+      });
+  }
   if (showHint && typeof addEventListener === 'function') {
-    addEventListener('keydown', hideHint, { once: true });
+    try {
+      addEventListener('keydown', hideHint, { once: true });
+    } catch {
+      // Ignore host keydown registration errors.
+    }
   }
   return () => {
     stopped = true;
     clearTimeout(timer);
     if (showHint && typeof removeEventListener === 'function') {
-      removeEventListener('keydown', hideHint);
+      try {
+        removeEventListener('keydown', hideHint);
+      } catch {
+        // Ignore host keydown teardown errors.
+      }
     }
   };
 }
@@ -371,9 +394,10 @@ export function statusText(
   place: string,
 ): string {
   const safePlace = typeof place === 'string' ? place : '';
-  if (mode === 'walk') return `Walking · ${safePlace} · F flies`;
+  if (mode !== 'fly') return `Walking · ${safePlace} · F flies`;
   const safeSpeed = Number.isFinite(speedMps) ? Math.max(0, speedMps) : 0;
-  const safeHeight = Number.isFinite(heightM) ? heightM : 0;
+  const rawHeight = Number.isFinite(heightM) ? heightM : 0;
+  const safeHeight = rawHeight === 0 ? 0 : rawHeight;
   const speed =
     safeSpeed >= 1000
       ? `${(safeSpeed / 1000).toFixed(safeSpeed >= 1e4 ? 0 : 1)} km/s`
@@ -381,28 +405,65 @@ export function statusText(
   return `Flying ${speed} · height ${safeHeight.toFixed(1)} m · ${safePlace} · scroll changes speed, F walks`;
 }
 
+function addModFinite(a: number, b: number, mod: number): number {
+  const x = floorMod(a, mod);
+  const y = floorMod(b, mod);
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return 0;
+  const res = x >= mod - y ? x - (mod - y) : x + y;
+  return res === 0 ? 0 : res;
+}
+
+/** Overflow-safe `(value * factor) mod circumferenceM` for finite Float64 inputs (including `1e308`). */
+function mulModFinite(value: number, factor: number, mod: number): number {
+  if (!Number.isFinite(value) || !Number.isFinite(factor) || !Number.isFinite(mod) || mod <= 0) {
+    return 0;
+  }
+  const prod = value * factor;
+  if (Number.isFinite(prod)) {
+    const r = floorMod(prod, mod);
+    return r === 0 ? 0 : r;
+  }
+  const base0 = floorMod(value, mod);
+  let acc = 0;
+  let base = base0;
+  let k = Math.floor(Math.abs(factor));
+  const frac = Math.abs(factor) - k;
+  while (k > 0) {
+    if ((k & 1) !== 0) acc = addModFinite(acc, base, mod);
+    base = addModFinite(base, base, mod);
+    k = Math.floor(k / 2);
+  }
+  if (frac > 0) {
+    const fracPart = floorMod(base0 * frac, mod);
+    if (Number.isFinite(fracPart)) acc = addModFinite(acc, fracPart, mod);
+  }
+  const signed = factor < 0 && acc > 0 ? mod - acc : acc;
+  return signed === 0 ? 0 : signed;
+}
+
 function safeWrappedDeltaS(prev: RingPos, next: RingPos, circumferenceM: number): number {
   try {
     const direct = deltaPosS(prev, next, circumferenceM);
-    if (Number.isFinite(direct)) return direct;
+    if (Number.isFinite(direct)) return direct === 0 ? 0 : direct;
   } catch {
     // Non-quantised circumferences throw RangeError in deltaPosS; fall through to modular wrap.
   }
-  const tiles = circumferenceM / TILE_BASE_M;
-  if (!Number.isFinite(tiles) || tiles <= 0) return 0;
-  const prevS = floorMod(
-    floorMod(prev.ts0, tiles) * TILE_BASE_M + floorMod(prev.s, circumferenceM),
+  if (!Number.isFinite(circumferenceM) || circumferenceM <= 0) return 0;
+  const prevS = addModFinite(
+    mulModFinite(prev.ts0, TILE_BASE_M, circumferenceM),
+    prev.s,
     circumferenceM,
   );
-  const nextS = floorMod(
-    floorMod(next.ts0, tiles) * TILE_BASE_M + floorMod(next.s, circumferenceM),
+  const nextS = addModFinite(
+    mulModFinite(next.ts0, TILE_BASE_M, circumferenceM),
+    next.s,
     circumferenceM,
   );
   const half = circumferenceM * 0.5;
   let d = nextS - prevS;
   if (d > half) d -= circumferenceM;
   else if (d < -half) d += circumferenceM;
-  return Number.isFinite(d) ? d : 0;
+  return Number.isFinite(d) ? (d === 0 ? 0 : d) : 0;
 }
 
 /** Speed (m/s) between two `view` samples, wrapping shortest distance across the `s = 0` seam. */
@@ -411,7 +472,18 @@ export function viewSpeedMps(
   next: { readonly pos: RingPos; readonly t: number },
   circumferenceM?: number,
 ): number {
-  if (!prev?.pos || !next?.pos || !Number.isFinite(prev.t) || !Number.isFinite(next.t)) return 0;
+  if (
+    !prev?.pos ||
+    typeof prev.pos !== 'object' ||
+    Array.isArray(prev.pos) ||
+    !next?.pos ||
+    typeof next.pos !== 'object' ||
+    Array.isArray(next.pos) ||
+    !Number.isFinite(prev.t) ||
+    !Number.isFinite(next.t)
+  ) {
+    return 0;
+  }
   const dtMs = next.t - prev.t;
   if (!(dtMs > 0) || !Number.isFinite(dtMs)) return 0;
   if (
@@ -433,7 +505,7 @@ export function viewSpeedMps(
   const d = Math.hypot(ds, next.pos.u - prev.pos.u, next.pos.h - prev.pos.h);
   if (!Number.isFinite(d)) return 0;
   const speed = (d / dtMs) * 1000;
-  return Number.isFinite(speed) ? speed : 0;
+  return Number.isFinite(speed) ? (speed === 0 ? 0 : speed) : 0;
 }
 
 /**
@@ -442,6 +514,9 @@ export function viewSpeedMps(
  * an endless grid that looks the same everywhere.
  */
 function statusLine(app: App, parent: HTMLElement): () => void {
+  if (!parent || typeof parent.append !== 'function' || typeof document === 'undefined') {
+    return () => {};
+  }
   const el = document.createElement('div');
   el.id = 'skeleton-status';
   el.setAttribute('role', 'status');
@@ -451,8 +526,15 @@ function statusLine(app: App, parent: HTMLElement): () => void {
   parent.append(el);
   let last: { pos: RingPos; t: number } | undefined;
   let speed = 0;
+  const offRing = app.onRingChange?.(() => {
+    last = undefined;
+    speed = 0;
+  });
   const off = app.sim?.on('view', (m) => {
-    if (!m?.pos) return;
+    if (!m || typeof m !== 'object' || Array.isArray(m) || !m.pos || typeof m.pos !== 'object') {
+      return;
+    }
+    if (Array.isArray(m.pos)) return;
     const t = performance.now();
     const finitePos =
       Number.isFinite(m.pos.ts0) &&
@@ -474,17 +556,26 @@ function statusLine(app: App, parent: HTMLElement): () => void {
         a = app.address;
       }
     }
-    const place = a.sector
-      ? `${a.sector} ${(a.x ?? 0).toFixed(3)}, ${(a.y ?? 0).toFixed(3)} km`
-      : '';
-    el.textContent = statusText(m.mode, speed, m.pos.h, place);
-    el.dataset.mode = m.mode;
+    const safeX = a && Number.isFinite(a.x) ? (a.x as number) : 0;
+    const safeY = a && Number.isFinite(a.y) ? (a.y as number) : 0;
+    const place =
+      a && typeof a.sector === 'string' && a.sector.length > 0
+        ? `${a.sector} ${safeX.toFixed(3)}, ${safeY.toFixed(3)} km`
+        : '';
+    const mode: 'walk' | 'fly' = m.mode === 'fly' ? 'fly' : 'walk';
+    el.textContent = statusText(mode, speed, m.pos.h, place);
+    if (el.dataset) el.dataset.mode = mode;
   });
   return () => {
     try {
       off?.();
     } catch {
       // Ignore sim listener teardown errors so status DOM still cleans up.
+    }
+    try {
+      offRing?.();
+    } catch {
+      // Ignore ring listener teardown errors.
     }
     try {
       el.remove();

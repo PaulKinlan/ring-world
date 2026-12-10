@@ -255,4 +255,62 @@ describe('skeleton/flags staggered multi-flag apply (#1578)', () => {
       (globalThis as { requestAnimationFrame?: unknown }).requestAnimationFrame = savedRaf;
     }
   });
+
+  it('guards non-iterable names, nullish/inherited flag entries, array/inherited opts, and malformed immediateNames/onStop', () => {
+    // Non-iterable names and malformed entries in `all` degrade cleanly without throwing.
+    const inheritedFlag = Object.create({
+      name: 'proto-flag',
+      defaultEnabled: true,
+    }) as FeatureFlag;
+    const validFlag: FeatureFlag = { name: 'real-flag', task: 't', turnsOn: 'real' };
+    expect(flagsOn({} as unknown as Iterable<string>, [validFlag])).toEqual([]);
+    expect(
+      flagsOn(
+        ['real-flag', 'proto-flag', 42 as unknown as string],
+        [null as unknown as FeatureFlag, [] as unknown as FeatureFlag, inheritedFlag, validFlag],
+      ).map((f) => f.name),
+    ).toEqual(['real-flag']);
+
+    // Array opts, inherited opts, non-Set immediateNames, and non-function onStop never throw.
+    const applied: string[] = [];
+    const inheritedOpts = Object.create({
+      maxSyncOptIn: 0,
+      onStop: 'not-a-fn',
+      immediateNames: { has: 'not-a-fn' },
+    }) as Parameters<typeof applyFlagsStaggered>[2];
+    const twoFlags: FeatureFlag[] = ['a', 'b'].map((name) => ({
+      name,
+      task: 't',
+      turnsOn: name,
+      apply: () => {
+        applied.push(name);
+        return () => {};
+      },
+    }));
+    expect(applyFlagsStaggered(twoFlags, fakeApp(), inheritedOpts)).toBe(true);
+    expect(applied).toEqual(['a', 'b']);
+
+    applied.length = 0;
+    expect(
+      applyFlagsStaggered(
+        [null as unknown as FeatureFlag, [] as unknown as FeatureFlag, ...twoFlags],
+        fakeApp(),
+        [] as unknown as Parameters<typeof applyFlagsStaggered>[2],
+      ),
+    ).toBe(true);
+    expect(applied).toEqual(['a', 'b']);
+
+    applied.length = 0;
+    expect(
+      applyFlagsStaggered(twoFlags, fakeApp(), {
+        immediateNames: {
+          has: () => {
+            throw new Error('bad set');
+          },
+        } as unknown as ReadonlySet<string>,
+        onStop: 'not-a-fn' as unknown as (fn: () => void) => void,
+      }),
+    ).toBe(true);
+    expect(applied).toEqual(['a', 'b']);
+  });
 });
