@@ -420,6 +420,13 @@ export class ReefJellyfishPass implements RenderPass {
         },
       });
       try {
+        applySharedColorViewport(
+          pass,
+          hifiCtx.targets?.internalWidth,
+          hifiCtx.targets?.internalHeight,
+          ctx.width,
+          ctx.height,
+        );
         pass.setPipeline(this.#pipeline);
         pass.setBindGroup(0, this.#bindGroup);
         pass.draw(6, packed.visibleCount, 0, 0);

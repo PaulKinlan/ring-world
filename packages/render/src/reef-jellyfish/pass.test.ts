@@ -140,6 +140,9 @@ function makeFrameCtx(
     beginRenderPass() {
       capture.standalonePasses++;
       return {
+        setViewport(x: number, y: number, w: number, h: number) {
+          capture.viewports.push([x, y, w, h]);
+        },
         setPipeline() {},
         setBindGroup() {},
         draw(v: number, i = 1) {
