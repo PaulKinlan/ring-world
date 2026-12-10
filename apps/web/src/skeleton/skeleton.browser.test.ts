@@ -7,6 +7,7 @@ import type { SimToMain } from '@arcward/core';
 import { setTelemetry } from '@arcward/obs';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
+import { defaultWorkers } from '../app.ts';
 import { allFlags } from './flags.ts';
 import {
   M15_HIFI_VISUAL_FLAGS,
@@ -25,12 +26,13 @@ const RING = 'tessaly-dawn';
 let sk: Skeleton | undefined;
 let restorePads: (() => void) | undefined;
 beforeEach(() => setTelemetry(false));
-afterEach(() => {
+afterEach(async () => {
   try {
     if (document.pointerLockElement) document.exitPointerLock?.();
   } catch {
     // Ignore if browser already exited pointer lock.
   }
+  await sk?.stopAsync?.();
   sk?.stop();
   sk = undefined;
   restorePads?.();
@@ -61,8 +63,9 @@ function canPresent(): Promise<boolean> {
     const adapter = await navigator.gpu?.requestAdapter();
     if (!adapter) return false;
     const device = await adapter.requestDevice();
+    let ctx: GPUCanvasContext | null = null;
     try {
-      const ctx = new OffscreenCanvas(4, 4).getContext('webgpu') as GPUCanvasContext;
+      ctx = new OffscreenCanvas(4, 4).getContext('webgpu') as GPUCanvasContext;
       ctx.configure({ device, format: navigator.gpu.getPreferredCanvasFormat() });
       const enc = device.createCommandEncoder();
       enc
@@ -78,6 +81,11 @@ function canPresent(): Promise<boolean> {
     } catch {
       return false;
     } finally {
+      try {
+        ctx?.unconfigure();
+      } catch {
+        // Ignore unconfigure errors if context creation or configure failed.
+      }
       device.destroy();
     }
   })();
@@ -183,8 +191,8 @@ const PLUMBING = [
 
 describe.each(modes)('walking skeleton ($label)', ({ flags, shared }) => {
   it('starts both workers, moves under keyboard and mouse, and presents a frame', async () => {
+    const present = await canPresent();
     const p = boot([...flags, ...PLUMBING]);
-    const presentPromise = canPresent();
     expect(await p.sk.app.started).toBe(true);
     expect(await p.sk.applied).toBe(true);
     expect(p.sk.app.shared).toBe(shared);
@@ -224,7 +232,6 @@ describe.each(modes)('walking skeleton ($label)', ({ flags, shared }) => {
 
     // Where this browser can present (not GitHub's runners), wait for the first frame and
     // keep a picture of it: render must draw sim's moved and turned view, not a still.
-    const present = await presentPromise;
     const shot = () => page.screenshot({ element: p.canvas, save: false });
     let before = '';
     if (present) {
@@ -633,6 +640,8 @@ describe('defaults', () => {
       message,
       quality: 'low',
       genWorkers: 1,
+      workers: (kind, index) =>
+        kind === 'render' ? makeNoopWorker() : defaultWorkers(kind, index),
       location: { pathname: `/r/${RING}`, search: `?flags=${PLUMBING.join(',')}`, hash: '' },
       history: { state: null, replaceState: () => {} },
       telemetry: false,
