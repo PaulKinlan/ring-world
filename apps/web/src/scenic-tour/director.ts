@@ -1,12 +1,13 @@
 // Smooth Catmull-Rom / cubic-Hermite wrap-safe camera flyover director for `?flags=scenic-tour`.
 // Supports instant player takeover, discrete reduced-motion viewpoint stepping, and wrap-safe ring arcs.
-import { deltaPosS, normalisePos, type RingPos, type RingSpec } from '@arcward/core';
+import { deltaPosS, floorMod, normalisePos, type RingPos, type RingSpec } from '@arcward/core';
 import {
   CYLINDER_MAX_H_FRAC,
   computeScenicLegMetrics,
   type ScenicAltitudeProfile,
   type ScenicTourRoute,
   type ScenicTourStop,
+  wrapScenicAbsS,
 } from './routes.ts';
 
 export type ScenicTourPhase = 'dwell' | 'transit';
@@ -115,6 +116,25 @@ export interface TourInterpolationBounds {
  * Uses `deltaPosS` around `p1` so ring circumference wraps across `s = 0` stay C1 continuous,
  * and clamps Catmull-Rom overshoot cleanly within optional cylinder interior bounds (`maxAbsU`, `maxH`).
  */
+function safeScenicDeltaS(a: RingPos, b: RingPos, circ: number): number {
+  try {
+    const ds = deltaPosS(a, b, circ);
+    if (Number.isFinite(ds)) return ds;
+  } catch {
+    // Fall back to overflow-safe modular difference.
+  }
+  if (!Number.isFinite(circ) || circ <= 0) return 0;
+  const sa = wrapScenicAbsS(a, circ);
+  const sb = wrapScenicAbsS(b, circ);
+  let d = floorMod(sb - sa, circ);
+  if (d > circ * 0.5) d -= circ;
+  return d === 0 ? 0 : d;
+}
+
+function normalizeScenicPace(raw: unknown): ScenicTourPace {
+  return raw === 'calm' || raw === 'scenic' || raw === 'brisk' ? raw : 'scenic';
+}
+
 export function interpolateTourPose(
   stops: readonly ScenicTourStop[],
   index: number,
@@ -122,8 +142,13 @@ export function interpolateTourPose(
   circumferenceM: number,
   bounds?: TourInterpolationBounds,
 ): ScenicTourPose {
-  const n = stops.length;
-  const i1 = ((index % n) + n) % n;
+  const n = Array.isArray(stops) ? stops.length : 0;
+  if (n === 0) {
+    return { pos: { ts0: 0, s: 0, u: 0, h: 0 }, look: [0, 0] };
+  }
+  const safeIndex = Number.isFinite(index) ? Math.floor(index) : 0;
+  const safeC = Number.isFinite(circumferenceM) && circumferenceM > 0 ? circumferenceM : 1_000_000;
+  const i1 = ((safeIndex % n) + n) % n;
   const i0 = (i1 - 1 + n) % n;
   const i2 = (i1 + 1) % n;
   const i3 = (i1 + 2) % n;
@@ -133,13 +158,13 @@ export function interpolateTourPose(
   const s2 = stops[i2] as ScenicTourStop;
   const s3 = stops[i3] as ScenicTourStop;
 
-  const t = smoothEase(rawT);
+  const t = smoothEase(Number.isFinite(rawT) ? rawT : 0);
 
   // Express all 4 control positions relative to `s1` along the shortest signed circumference arc.
-  const ds0 = deltaPosS(s1.pos, s0.pos, circumferenceM);
+  const ds0 = safeScenicDeltaS(s1.pos, s0.pos, safeC);
   const ds1 = 0;
-  const ds2 = deltaPosS(s1.pos, s2.pos, circumferenceM);
-  const ds3 = ds2 + deltaPosS(s2.pos, s3.pos, circumferenceM);
+  const ds2 = safeScenicDeltaS(s1.pos, s2.pos, safeC);
+  const ds3 = ds2 + safeScenicDeltaS(s2.pos, s3.pos, safeC);
 
   const ds = catmullRom(ds0, ds1, ds2, ds3, t);
   let u = catmullRom(s0.pos.u, s1.pos.u, s2.pos.u, s3.pos.u, t);
@@ -156,12 +181,12 @@ export function interpolateTourPose(
 
   const pos = normalisePos(
     {
-      ts0: s1.pos.ts0,
-      s: s1.pos.s + ds,
-      u,
-      h,
+      ts0: Number.isFinite(s1.pos.ts0) ? s1.pos.ts0 : 0,
+      s: (Number.isFinite(s1.pos.s) ? s1.pos.s : 0) + (Number.isFinite(ds) ? ds : 0),
+      u: Number.isFinite(u) ? u : 0,
+      h: Number.isFinite(h) ? h : 0,
     },
-    circumferenceM,
+    safeC,
   );
 
   const yaw = lerpAngleRad(s1.look[0], s2.look[0], t);
@@ -169,7 +194,10 @@ export function interpolateTourPose(
 
   return {
     pos,
-    look: [yaw, Math.max(-1.45, Math.min(1.45, pitch))],
+    look: [
+      Number.isFinite(yaw) ? yaw : 0,
+      Math.max(-1.45, Math.min(1.45, Number.isFinite(pitch) ? pitch : 0)),
+    ],
   };
 }
 
@@ -178,19 +206,22 @@ export function createScenicTourDirector(
   initialSpec: RingSpec,
   opts: { readonly reducedMotion?: boolean; readonly pace?: ScenicTourPace } = {},
 ): ScenicTourDirector {
+  const safeOpts: { readonly reducedMotion?: boolean; readonly pace?: ScenicTourPace } =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
   let route = initialRoute;
   let spec = initialSpec;
   let playing = false;
   let pauseReason: ScenicTourPauseReason | null = 'manual';
-  let pace: ScenicTourPace = opts.pace ?? 'scenic';
+  let pace: ScenicTourPace = normalizeScenicPace(safeOpts.pace);
   let stopIndex = 0;
   let phase: ScenicTourPhase = 'dwell';
   let phaseElapsedS = 0;
-  let reducedMotion = Boolean(opts.reducedMotion);
+  let reducedMotion = Boolean(safeOpts.reducedMotion);
 
   function stopAt(idx: number): ScenicTourStop {
     const n = Math.max(1, route.stops.length);
-    return route.stops[((idx % n) + n) % n] as ScenicTourStop;
+    const safeIdx = Number.isFinite(idx) ? Math.floor(idx) : 0;
+    return route.stops[((safeIdx % n) + n) % n] as ScenicTourStop;
   }
 
   let currentPose: ScenicTourPose = {
@@ -200,7 +231,8 @@ export function createScenicTourDirector(
 
   function snapToStop(idx: number): ScenicTourPose {
     const n = Math.max(1, route.stops.length);
-    stopIndex = ((idx % n) + n) % n;
+    const safeIdx = Number.isFinite(idx) ? Math.floor(idx) : 0;
+    stopIndex = ((safeIdx % n) + n) % n;
     phase = 'dwell';
     phaseElapsedS = 0;
     const st = stopAt(stopIndex);

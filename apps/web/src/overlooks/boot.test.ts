@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App } from '../app.ts';
 import type { StartView } from '../integration/start-view-search.ts';
 import {
+  type AttachNextOverlookOptions,
   attachNextOverlook,
   isOverlookPosInOptionBWindow,
   OVERLOOK_HUD_CSS,
@@ -11,6 +12,7 @@ import {
   resolveOverlookOptionBPairs,
   shouldIgnoreOverlookHotkey,
   snapOverlookPosToLandStrip,
+  wrapOverlookAbsS,
 } from './boot.ts';
 
 function vista(s: number, over: Partial<StartView> = {}): StartView {
@@ -425,5 +427,60 @@ describe('attachNextOverlook lifecycle & race guards (#1974)', () => {
     await Promise.resolve();
     expect(collect).not.toHaveBeenCalled();
     detach();
+  });
+
+  it('guards 100dvw CSS, extreme ts0 wrap overflow, array/nullish specs & opts, and deep composedPath editable targets', () => {
+    expect(OVERLOOK_HUD_CSS).toContain('calc(100dvw - 24px)');
+    expect(OVERLOOK_HUD_CSS).not.toContain('100vw');
+
+    // Exact modular wrap stays finite at ts0 = 1e305 even with huge circumferenceM, and normalizes -0 -> 0.
+    const hugeCirc = 1e307;
+    const wrappedHuge = wrapOverlookAbsS({ ts0: 1e305, s: 1e306 }, hugeCirc);
+    expect(Number.isFinite(wrappedHuge)).toBe(true);
+    expect(wrappedHuge).toBeGreaterThanOrEqual(0);
+    expect(wrappedHuge).toBeLessThan(hugeCirc);
+    expect(Object.is(wrapOverlookAbsS({ ts0: -0, s: -0 }, 10_000), 0)).toBe(true);
+    expect(wrapOverlookAbsS([] as unknown as RingPos, 10_000)).toBe(0);
+
+    // Array spec/pos/overlooks guards.
+    expect(resolveOverlookOptionBPairs([] as unknown as RingSpec)).toBe(0);
+    expect(isOverlookPosInOptionBWindow([] as unknown as RingSpec, { ts0: 0, s: 0 })).toBe(false);
+    expect(
+      snapOverlookPosToLandStrip([] as unknown as RingSpec, { ts0: 0, s: 0, u: 0, h: 0 }),
+    ).toEqual({
+      ts0: 0,
+      s: 0,
+      u: 0,
+      h: 0,
+    });
+    expect(pickNextOverlookIndex(null as unknown as readonly StartView[], null, 0, 1000)).toBe(-1);
+
+    // Deep composedPath editable target & nullish event guard.
+    expect(shouldIgnoreOverlookHotkey(null as unknown as KeyboardEvent, undefined)).toBe(true);
+    const deepEditableEv = {
+      key: 'g',
+      defaultPrevented: false,
+      repeat: false,
+      ctrlKey: false,
+      metaKey: false,
+      altKey: false,
+      shiftKey: false,
+      target: { tagName: 'DIV' },
+      composedPath: () =>
+        [{ tagName: 'SPAN' }, { tagName: 'TEXTAREA' }] as unknown as EventTarget[],
+    };
+    expect(shouldIgnoreOverlookHotkey(deepEditableEv as unknown as KeyboardEvent, undefined)).toBe(
+      true,
+    );
+
+    // Nullish opts does not crash attachNextOverlook.
+    const app = {
+      spec: ringSpecFromName('safe-opts', { ringClass: 'ringlet' }).spec,
+      started: Promise.resolve(false),
+      sim: { send: vi.fn(), on: () => () => {} },
+      readLiveView: () => null,
+    } as unknown as App;
+    const detach = attachNextOverlook(app, null as unknown as AttachNextOverlookOptions);
+    expect(() => detach()).not.toThrow();
   });
 });

@@ -11,6 +11,7 @@ import {
 import { describe, expect, it, vi } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
 import {
+  type AttachSurveyCalloutsOptions,
   attachSurveyCallouts,
   MAX_SURVEY_ATLAS_ENTRIES,
   shouldIgnoreSurveyCalloutsHotkey,
@@ -432,5 +433,35 @@ describe('survey-callouts/boot (#166 Part 2)', () => {
     } finally {
       obsSpy.mockRestore();
     }
+  });
+
+  it('guards nullish attachSurveyCallouts opts, extreme ts0 wrap overflow, and deep composedPath editable nodes', () => {
+    const hugeCirc = 1e307;
+    const wrappedHuge = wrapSurveyCalloutAbsS({ ts0: 1e305, s: 1e306 }, hugeCirc);
+    expect(Number.isFinite(wrappedHuge)).toBe(true);
+    expect(wrappedHuge).toBeGreaterThanOrEqual(0);
+    expect(wrappedHuge).toBeLessThan(hugeCirc);
+    expect(wrapSurveyCalloutAbsS(null as unknown as RingPos, 10_000)).toBe(0);
+    expect(wrapSurveyCalloutAbsS([] as unknown as RingPos, 10_000)).toBe(0);
+
+    const deepEv = {
+      code: 'KeyI',
+      defaultPrevented: false,
+      repeat: false,
+      isComposing: false,
+      keyCode: 73,
+      ctrlKey: false,
+      metaKey: false,
+      altKey: false,
+      shiftKey: false,
+      target: { tagName: 'DIV' },
+      composedPath: () => [{ tagName: 'SPAN' }, { tagName: 'INPUT', type: 'text' }],
+    } as unknown as KeyboardEvent;
+    expect(shouldIgnoreSurveyCalloutsHotkey(deepEv, {} as Document)).toBe(true);
+
+    const harness = createFakeApp({ ts0: 0, s: 0, u: 0, h: 10 });
+    const ctrl = attachSurveyCallouts(harness.app, null as unknown as AttachSurveyCalloutsOptions);
+    expect(ctrl.isVisible()).toBe(true);
+    ctrl.stop();
   });
 });
