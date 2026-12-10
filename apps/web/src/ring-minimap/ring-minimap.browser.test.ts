@@ -88,6 +88,7 @@ describe('ring-minimap browser UI', () => {
 
     const copiedUrls: string[] = [];
     activeCtrl = attachRingMinimap(app, {
+      startOpen: true,
       doc: document,
       win: window,
       refreshMs: 10000,

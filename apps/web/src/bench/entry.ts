@@ -15,6 +15,7 @@ import {
   SHOT_SETTLE_BASE_MS,
   SHOT_SETTLE_FULL_MS,
 } from './settle.ts';
+import { applyBenchShotCleanView } from './shot-clean-view.ts';
 import type { BenchAdapterInfo } from './types.ts';
 
 const benchWorkers: WorkerFactory = (kind, index) => {
@@ -88,6 +89,9 @@ const noopHistory: Pick<History, 'replaceState' | 'state'> = {
 const params = new URLSearchParams(runnerSearch);
 const shotOnly = params.get('benchShot') === '1';
 const shotQuality = shotOnly ? ((params.get('quality') as Quality | null) ?? 'high') : undefined;
+// Reference views show the world only (#4739): Clean View (`aw-clean`) hides every HUD pill and
+// panel, including default-on UI flags graduated later (e.g. `ring-minimap`, #4637).
+if (shotOnly) applyBenchShotCleanView(document);
 const app = startSkeleton({
   canvas,
   message,
