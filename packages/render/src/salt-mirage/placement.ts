@@ -58,9 +58,11 @@ const MIRAGE_RICH_GENERATORS = new Set<string>([
   'salt-flats-v1',
   'desert-dunes-v1',
   'mesa-buttes-v1',
+  'badlands-hoodoos-v1',
 ]);
 const NON_ARID_GENERATORS = new Set<string>([
   'glacial-icecap-v1',
+  'glacial-lagoons-v1',
   'alpine-fjord-v1',
   'coral-atoll-v1',
   'braided-delta-v1',
@@ -116,6 +118,34 @@ export interface PackSaltMirageResult {
   readonly probesThisFrame: number;
 }
 
+export interface MutablePackSaltMirageResult {
+  skipReason: SaltMirageSkipReason;
+  visibleCount: number;
+  cacheHit: boolean;
+  probesThisFrame: number;
+}
+
+export function createPackSaltMirageResult(): MutablePackSaltMirageResult {
+  return { skipReason: 'uninitialized', visibleCount: 0, cacheHit: false, probesThisFrame: 0 };
+}
+
+function writePackResult(
+  target: MutablePackSaltMirageResult | undefined,
+  skipReason: SaltMirageSkipReason,
+  visibleCount: number,
+  cacheHit: boolean,
+  probesThisFrame: number,
+): PackSaltMirageResult {
+  if (target) {
+    target.skipReason = skipReason;
+    target.visibleCount = visibleCount;
+    target.cacheHit = cacheHit;
+    target.probesThisFrame = probesThisFrame;
+    return target;
+  }
+  return { skipReason, visibleCount, cacheHit, probesThisFrame };
+}
+
 interface CachedMirageAnchor {
   readonly absS: number;
   readonly absU: number;
@@ -157,7 +187,7 @@ export function wrapDeltaS(absS: number, camS: number, circumferenceM: number): 
 
 /** Classifies generator aridity/mirage suitability. */
 export function saltMirageBiomeMode(ring: RingSpec | null | undefined): SaltMirageBiomeMode {
-  const gen = ring?.gen ?? '';
+  const gen = ring?.generator ?? '';
   if (NON_ARID_GENERATORS.has(gen)) return 'non-arid';
   if (MIRAGE_RICH_GENERATORS.has(gen)) return 'mirage-rich';
   return 'selective';
@@ -229,6 +259,8 @@ export class SaltMirageCellCache {
   #aglCellS = Number.NaN;
   #aglCellU = Number.NaN;
   #aglGroundH = 0;
+  readonly #groundOut = { groundH: 0, probes: 0 };
+  readonly #syncOut = { cacheHit: false, probes: 0 };
   readonly anchors: CachedMirageAnchor[] = [];
 
   clear(): void {
@@ -244,13 +276,13 @@ export class SaltMirageCellCache {
     this.anchors.length = 0;
   }
 
-  /** Returns cached ground height at camera `(camS, camU)` (`0` probes on warm frames). */
+  /** Returns cached ground height at camera `(camS, camU)` (`0` probes & `0` allocs on warm frames). */
   sampleGroundH(
     ring: RingSpec,
     sampler: SaltMirageHeightSampler,
     camS: number,
     camU: number,
-  ): { groundH: number; probes: number } {
+  ): { readonly groundH: number; readonly probes: number } {
     const circ = ring.circumferenceM;
     const step = 16;
     const totalS = Math.max(1, Math.round(circ / step));
@@ -262,7 +294,9 @@ export class SaltMirageCellCache {
       this.#aglCellS === cs &&
       this.#aglCellU === cu
     ) {
-      return { groundH: this.#aglGroundH, probes: 0 };
+      this.#groundOut.groundH = this.#aglGroundH;
+      this.#groundOut.probes = 0;
+      return this.#groundOut;
     }
     const raw = sampler(ring, camS, camU);
     const groundH = Number.isFinite(raw) ? raw : 0;
@@ -271,7 +305,9 @@ export class SaltMirageCellCache {
     this.#aglCellS = cs;
     this.#aglCellU = cu;
     this.#aglGroundH = groundH;
-    return { groundH, probes: 1 };
+    this.#groundOut.groundH = groundH;
+    this.#groundOut.probes = 1;
+    return this.#groundOut;
   }
 
   sync(
@@ -283,7 +319,7 @@ export class SaltMirageCellCache {
     gridRadius: number,
     probeStepM: number,
     spawnChance: number,
-  ): { cacheHit: boolean; probes: number } {
+  ): { readonly cacheHit: boolean; readonly probes: number } {
     if (
       this.#ringRef === ring &&
       this.#samplerRef === sampler &&
@@ -294,7 +330,9 @@ export class SaltMirageCellCache {
       this.#probeStepM === probeStepM &&
       this.#spawnChance === spawnChance
     ) {
-      return { cacheHit: true, probes: 0 };
+      this.#syncOut.cacheHit = true;
+      this.#syncOut.probes = 0;
+      return this.#syncOut;
     }
 
     this.#ringRef = ring;
@@ -398,7 +436,9 @@ export class SaltMirageCellCache {
       }
     }
 
-    return { cacheHit: false, probes };
+    this.#syncOut.cacheHit = false;
+    this.#syncOut.probes = probes;
+    return this.#syncOut;
   }
 }
 
@@ -418,23 +458,19 @@ export function packSaltMirageInto(
   cache: SaltMirageCellCache,
   out: Float32Array,
   opts: PackSaltMirageOptions = {},
+  resultOut?: MutablePackSaltMirageResult,
 ): PackSaltMirageResult {
   // Fast pre-check before touching AGL terrain sampler.
   const preSkip = saltMirageSkipReason(ring, sunElevRad, sunVisible, 0, active);
   if (preSkip !== 'ok' || !ring) {
-    return { skipReason: preSkip, visibleCount: 0, cacheHit: false, probesThisFrame: 0 };
+    return writePackResult(resultOut, preSkip, 0, false, 0);
   }
 
   const aglSample = cache.sampleGroundH(ring, sampler, camS, camU);
   const camAglM = camH - Math.max(0, aglSample.groundH);
   const skip = saltMirageSkipReason(ring, sunElevRad, sunVisible, camAglM, active);
   if (skip !== 'ok') {
-    return {
-      skipReason: skip,
-      visibleCount: 0,
-      cacheHit: aglSample.probes === 0,
-      probesThisFrame: aglSample.probes,
-    };
+    return writePackResult(resultOut, skip, 0, aglSample.probes === 0, aglSample.probes);
   }
 
   const cellSizeM = opts.cellSizeM ?? SALT_MIRAGE_CELL_SIZE_M;
@@ -448,12 +484,7 @@ export function packSaltMirageInto(
     SALT_MIRAGE_MAX_INSTANCES,
   );
   if (maxInstances <= 0) {
-    return {
-      skipReason: 'uninitialized',
-      visibleCount: 0,
-      cacheHit: false,
-      probesThisFrame: aglSample.probes,
-    };
+    return writePackResult(resultOut, 'uninitialized', 0, false, aglSample.probes);
   }
 
   const circ = ring.circumferenceM;
@@ -506,18 +537,20 @@ export function packSaltMirageInto(
   }
 
   if (visible === 0) {
-    return {
-      skipReason: 'no-flats',
-      visibleCount: 0,
-      cacheHit: synced.cacheHit && aglSample.probes === 0,
-      probesThisFrame: totalProbes,
-    };
+    return writePackResult(
+      resultOut,
+      'no-flats',
+      0,
+      synced.cacheHit && aglSample.probes === 0,
+      totalProbes,
+    );
   }
 
-  return {
-    skipReason: 'ok',
-    visibleCount: visible,
-    cacheHit: synced.cacheHit && aglSample.probes === 0,
-    probesThisFrame: totalProbes,
-  };
+  return writePackResult(
+    resultOut,
+    'ok',
+    visible,
+    synced.cacheHit && aglSample.probes === 0,
+    totalProbes,
+  );
 }

@@ -84,6 +84,25 @@ dialog.aw-worldlab-dialog {
   overscroll-behavior: contain;
   font-size: calc(0.86rem * clamp(0.75, var(--aw-scale, 1), 2));
 }
+/* #3053 / #3088 HUD-yield clearance so open dialog respects active top pills & bottom captions/toast. */
+:where(body:has(.aw-oneill-pill:not([hidden])), body:has(.aw-first-light:not([hidden]))) dialog.aw-worldlab-dialog {
+  max-height: calc(100dvh - 140px);
+}
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden]))) dialog.aw-worldlab-dialog {
+  max-height: calc(100dvh - 184px);
+}
+:where(body:has(.aw-toast.aw-show), body:has(.aw-p-audio-captions:not([hidden]):not(:empty))) dialog.aw-worldlab-dialog {
+  max-height: calc(100dvh - 180px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) dialog.aw-worldlab-dialog {
+  max-height: calc(100dvh - 240px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden]))) dialog.aw-worldlab-dialog {
+  max-height: calc(100dvh - 280px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) dialog.aw-worldlab-dialog {
+  max-height: calc(100dvh - 328px);
+}
 dialog.aw-worldlab-dialog::backdrop {
   background: rgb(6 9 14 / 0.68);
 }
@@ -1057,12 +1076,17 @@ const panel: Panel = {
         'aria-label': '1-click showcase worlds',
       });
       for (const card of WORLD_LAB_SHOWCASE_CARDS) {
+        const pairingsList = card.pairingFlags?.join(', ') ?? '';
         const btn = h(
           'button',
           {
             type: 'button',
             class: 'aw-worldlab-showcase',
             'data-showcase': card.id,
+            ...(pairingsList ? { 'data-showcase-pairings': pairingsList } : {}),
+            ...(pairingsList
+              ? { title: `${card.label} (${card.generator}) · Pairs with: ${pairingsList}` }
+              : { title: `${card.label} (${card.generator})` }),
             'aria-pressed': 'false',
           },
           h('span', {}, card.label),

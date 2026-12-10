@@ -557,8 +557,12 @@ describe('scenic-tour hotkey guards, AG3 /w/ lock, ring hot-swap & lazy flag', (
     expect(directUrl).toContain('flags=craft%2Cscenic-tour');
     expect(directUrl).toContain('tourPace=calm');
 
-    // #5106 CSS hygiene: zero !important declarations.
+    // #5106 CSS hygiene & #3160 forced-colors button/hover/focus-visible parity.
     expect(SCENIC_TOUR_CSS).not.toContain('!important');
+    expect(SCENIC_TOUR_CSS).toContain('background: ButtonFace;');
+    expect(SCENIC_TOUR_CSS).toContain('color: ButtonText;');
+    expect(SCENIC_TOUR_CSS).toContain('.aw-st-copy-btn:hover');
+    expect(SCENIC_TOUR_CSS).toContain('outline: 2px solid Highlight;');
     ctrl.stop();
   });
 });

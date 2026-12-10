@@ -2,11 +2,19 @@
 // Transfers a private `MessagePort` into the render worker so active creature SoA batches can be
 // sent directly to `FaunaPass.setFaunaBatch(...)`, replayed on `onPasses`, and cleared cleanly
 // across ring swaps (`onRing`).
-import type { RenderPass, Rgb, RingKey, RingSpec, WorkerScope } from '@arcward/core';
+import type { RenderPass, Rgb, RingKey, RingPos, RingSpec, WorkerScope } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import type { RenderWorkerHooks } from '@arcward/render';
 import { ringKey } from '@arcward/ringspec';
 import type { FaunaBodyPlan } from '@arcward/worldgen';
+import {
+  clampSNormToOptionBLand,
+  isLandBoundBodyPlan,
+  isOneillOptionBFaunaWindow,
+  normalizeRingPosSNorm,
+  optionBFaunaWindowPairCount,
+  sNormToTileCoords,
+} from './calls.ts';
 
 export interface FaunaSpeciesRenderSpec {
   readonly id: number;
@@ -129,6 +137,7 @@ export interface FaunaBatchPacker {
       readonly speciesId: Uint16Array;
     },
     species: readonly FaunaSpeciesRenderSpec[],
+    spec?: RingSpec | null,
   ): FaunaRenderBatch;
 }
 
@@ -146,9 +155,10 @@ export function createFaunaBatchPacker(maxCapacity: number): FaunaBatchPacker {
   const velU = new Float32Array(cap);
   const gaitPhase = new Float32Array(cap);
   const speciesId = new Uint16Array(cap);
+  const tmpPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
 
   return {
-    pack(rk, count, src, species): FaunaRenderBatch {
+    pack(rk, count, src, species, spec): FaunaRenderBatch {
       const requested =
         typeof count === 'number' && Number.isFinite(count) && count > 0 ? Math.floor(count) : 0;
       const n = Math.min(
@@ -174,6 +184,19 @@ export function createFaunaBatchPacker(maxCapacity: number): FaunaBatchPacker {
         velU.set(src.velU.subarray(0, n));
         gaitPhase.set(src.gaitPhase.subarray(0, n));
         speciesId.set(src.speciesId.subarray(0, n));
+        if (spec && optionBFaunaWindowPairCount(spec) > 0) {
+          for (let i = 0; i < n; i++) {
+            const sp = species[speciesId[i] as number];
+            if (!sp || !isLandBoundBodyPlan(sp.bodyPlan)) continue;
+            tmpPos.ts0 = ts0[i] as number;
+            tmpPos.s = s[i] as number;
+            const sNorm = normalizeRingPosSNorm(spec, tmpPos);
+            if (isOneillOptionBFaunaWindow(spec, sNorm)) {
+              const landSNorm = clampSNormToOptionBLand(spec, sNorm);
+              sNormToTileCoords(spec, landSNorm, ts0, s, i);
+            }
+          }
+        }
       }
       return {
         ringKey: rk,

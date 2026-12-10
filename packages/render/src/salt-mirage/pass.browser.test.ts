@@ -81,8 +81,8 @@ describe('SaltMiragePass (WebGPU, ?flags=salt-mirage)', () => {
     expect(enabledPasses(all, new Set([flag])).some((p) => p.id === 'salt-mirage')).toBe(true);
     expect(SALT_MIRAGE_PASS_ORDER).toBe(PASS_ORDER.clouds + 71);
 
-    const ring: RingSpec = { ...debugRing(), gen: 'salt-flats-v1', seed: 506381n };
-    const glacialRing: RingSpec = { ...ring, gen: 'glacial-icecap-v1' };
+    const ring: RingSpec = { ...debugRing(), generator: 'salt-flats-v1', seed: 506381n };
+    const glacialRing: RingSpec = { ...ring, generator: 'glacial-icecap-v1' };
     const vacuumRing: RingSpec = { ...ring, atmosphere: { ...ring.atmosphere, density: 0 } };
     const wreckedRing: RingSpec = { ...ring, condition: 'wrecked' };
     const oneillRing: RingSpec = {
@@ -233,7 +233,7 @@ describe('SaltMiragePass (WebGPU, ?flags=salt-mirage)', () => {
   });
 
   it('meets GPU timestamp budget at 1080p high on hardware GPUs (with SwiftShader CI guard)', async () => {
-    const ring: RingSpec = { ...debugRing(), gen: 'salt-flats-v1', seed: 506381n };
+    const ring: RingSpec = { ...debugRing(), generator: 'salt-flats-v1', seed: 506381n };
     const hotSun: [number, number, number] = [Math.cos(0.65), 0, Math.sin(0.65)];
     const view = new FakeView();
     view.set(

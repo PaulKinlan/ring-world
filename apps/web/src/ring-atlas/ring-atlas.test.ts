@@ -2,7 +2,7 @@ import type { RingSpec } from '@arcward/core';
 import { describe, expect, it } from 'vitest';
 import type { App, LiveViewPose } from '../app.ts';
 import flag, { RING_ATLAS_FLAG } from '../flags/ring-atlas.ts';
-import { attachRingAtlas } from './boot.ts';
+import { ATLAS_CSS, attachRingAtlas } from './boot.ts';
 import {
   ATLAS_LANDMARK_FILTERS,
   buildAtlasLandmarks,
@@ -15,6 +15,7 @@ import {
   exportBookmarksJson,
   filterAtlasLandmarks,
   importBookmarksJson,
+  isAtlasCleanView,
   isAtlasCoordinateOnWindowStrip,
   isSafeRelativeAtlasUrl,
   RING_ATLAS_MAX_BOOKMARKS,
@@ -26,6 +27,7 @@ import {
   resolveSafeAtlasTeleport,
   sanitizeBookmark,
   sanitizeRingSlug,
+  shouldCloseRingAtlasOnEscape,
   shouldToggleRingAtlas,
   writeStoredBookmarks,
 } from './types.ts';
@@ -573,5 +575,96 @@ describe('apps/web/src/ring-atlas', () => {
     expect(copied.at(-1)).toContain('ends=caps');
     expect(copied.at(-1)).toContain('bands=6');
     ctrl.stop();
+  });
+
+  it('enforces #3103 WCAG AA hover contrast, forced-colors specificity/controls, and Escape/Clean-View guards', () => {
+    // 1. Primary button & pressed chip hover backgrounds maintain >= 4.5:1 against #f8fafc (no #0284c7).
+    expect(ATLAS_CSS).not.toContain('#0284c7');
+    expect(ATLAS_CSS).toContain('.aw-atlas-btn-primary:hover {\n  background: #0369a1;');
+    expect(ATLAS_CSS).toContain(
+      '.aw-atlas-chip[aria-pressed="true"]:hover {\n  background: #0369a1;',
+    );
+
+    // 2. @media (forced-colors: active) covers hover specificity, ButtonFace/ButtonText, Field/FieldText/GrayText & Highlight focus.
+    const fcIdx = ATLAS_CSS.indexOf('@media (forced-colors: active)');
+    expect(fcIdx).toBeGreaterThan(-1);
+    const fcBlock = ATLAS_CSS.slice(fcIdx);
+    for (const token of [
+      '.aw-atlas-trigger:hover',
+      '.aw-atlas-btn:hover',
+      '.aw-atlas-chip:hover',
+      '.aw-atlas-btn-primary:hover',
+      '.aw-atlas-chip[aria-pressed="true"]:hover',
+      'background: ButtonFace;',
+      'color: ButtonText;',
+      'background: Highlight;',
+      'color: HighlightText;',
+      '.aw-atlas-search-input,',
+      '.aw-atlas-input,',
+      '.aw-atlas-textarea',
+      '.aw-atlas-sector-summary',
+      'background: Field;',
+      'color: FieldText;',
+      'color: GrayText;',
+      'outline: 2px solid Highlight;',
+    ]) {
+      expect(fcBlock).toContain(token);
+    }
+    expect(ATLAS_CSS).not.toContain('!important');
+
+    // 3. Escape & Clean View guards
+    const ownDialog = { tagName: 'DIALOG' } as unknown as Element;
+    const higherDialog = { tagName: 'DIALOG' } as unknown as Element;
+    const baseDoc = {
+      querySelectorAll: () => [ownDialog],
+      querySelector: () => null,
+      documentElement: { classList: { contains: () => false } },
+      body: { classList: { contains: () => false } },
+    };
+
+    expect(shouldCloseRingAtlasOnEscape({ code: 'Escape' }, baseDoc, ownDialog)).toBe(true);
+    expect(
+      shouldCloseRingAtlasOnEscape({ code: 'Escape', isComposing: true }, baseDoc, ownDialog),
+    ).toBe(false);
+    expect(shouldCloseRingAtlasOnEscape({ code: 'Escape', keyCode: 229 }, baseDoc, ownDialog)).toBe(
+      false,
+    );
+    expect(shouldCloseRingAtlasOnEscape({ code: 'Escape', repeat: true }, baseDoc, ownDialog)).toBe(
+      false,
+    );
+    expect(
+      shouldCloseRingAtlasOnEscape({ code: 'Escape', ctrlKey: true }, baseDoc, ownDialog),
+    ).toBe(false);
+    expect(shouldCloseRingAtlasOnEscape({ code: 'Escape', altKey: true }, baseDoc, ownDialog)).toBe(
+      false,
+    );
+    expect(
+      shouldCloseRingAtlasOnEscape({ code: 'Escape', metaKey: true }, baseDoc, ownDialog),
+    ).toBe(false);
+    expect(
+      shouldCloseRingAtlasOnEscape({ code: 'Escape', shiftKey: true }, baseDoc, ownDialog),
+    ).toBe(false);
+
+    // Higher stacked modal blocks Atlas Escape
+    const stackedDoc = {
+      ...baseDoc,
+      querySelectorAll: () => [ownDialog, higherDialog],
+    };
+    expect(shouldCloseRingAtlasOnEscape({ code: 'Escape' }, stackedDoc, ownDialog)).toBe(false);
+
+    // Clean View blocks both Escape and focus restoration helper
+    const cleanHtmlDoc = {
+      ...baseDoc,
+      documentElement: { classList: { contains: (c: string) => c === 'aw-clean' } },
+    };
+    expect(isAtlasCleanView(cleanHtmlDoc)).toBe(true);
+    expect(shouldCloseRingAtlasOnEscape({ code: 'Escape' }, cleanHtmlDoc, ownDialog)).toBe(false);
+
+    const cleanUiDoc = {
+      ...baseDoc,
+      querySelector: (sel: string) => (sel === '.aw-ui.aw-clean' ? ownDialog : null),
+    };
+    expect(isAtlasCleanView(cleanUiDoc)).toBe(true);
+    expect(shouldCloseRingAtlasOnEscape({ code: 'Escape' }, cleanUiDoc, ownDialog)).toBe(false);
   });
 });

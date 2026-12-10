@@ -42,8 +42,27 @@ const WEBMCP_CSS = `
   pointer-events: auto;
 }
 body:has(.aw-oneill-pill:not([hidden])) .${PILL_CLASS},
-body:has(.aw-first-light:not([hidden])) .${PILL_CLASS} {
+body:has(.aw-first-light:not([hidden])) .${PILL_CLASS},
+body:has(.aw-sd-host:not([hidden])) .${PILL_CLASS},
+body:has(.aw-se-root:not([hidden])) .${PILL_CLASS} {
   top: 108px;
+}
+body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])) .${PILL_CLASS},
+body:has(.aw-oneill-pill:not([hidden])):has(.aw-sd-host:not([hidden])) .${PILL_CLASS},
+body:has(.aw-oneill-pill:not([hidden])):has(.aw-se-root:not([hidden])) .${PILL_CLASS},
+body:has(.aw-first-light:not([hidden])):has(.aw-sd-host:not([hidden])) .${PILL_CLASS},
+body:has(.aw-first-light:not([hidden])):has(.aw-se-root:not([hidden])) .${PILL_CLASS},
+body:has(.aw-sd-host:not([hidden])):has(.aw-se-root:not([hidden])) .${PILL_CLASS} {
+  top: 152px;
+}
+body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-sd-host:not([hidden])) .${PILL_CLASS},
+body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-se-root:not([hidden])) .${PILL_CLASS},
+body:has(.aw-oneill-pill:not([hidden])):has(.aw-sd-host:not([hidden])):has(.aw-se-root:not([hidden])) .${PILL_CLASS},
+body:has(.aw-first-light:not([hidden])):has(.aw-sd-host:not([hidden])):has(.aw-se-root:not([hidden])) .${PILL_CLASS} {
+  top: 196px;
+}
+body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-sd-host:not([hidden])):has(.aw-se-root:not([hidden])) .${PILL_CLASS} {
+  top: 240px;
 }
 .${PILL_CLASS}[data-state="busy"] {
   border-color: rgba(116, 226, 178, 0.65);
@@ -80,6 +99,38 @@ body:has(.aw-first-light:not([hidden])) .${PILL_CLASS} {
 body:has(.aw-ui.aw-clean) .${PILL_CLASS},
 .aw-clean .${PILL_CLASS} {
   display: none;
+}
+@media (forced-colors: active) {
+  .${PILL_CLASS} {
+    background: Canvas;
+    color: CanvasText;
+    border-color: CanvasText;
+    box-shadow: none;
+  }
+  .${PILL_CLASS}__dot {
+    background: Highlight;
+    border: 1px solid CanvasText;
+  }
+  .${PILL_CLASS}[data-state="paused"] .${PILL_CLASS}__dot {
+    background: CanvasText;
+  }
+  .${PILL_CLASS}__btn {
+    background: ButtonFace;
+    color: ButtonText;
+    border-color: ButtonText;
+  }
+  .${PILL_CLASS}__btn:hover {
+    background: ButtonFace;
+    color: ButtonText;
+    border-color: Highlight;
+  }
+  .${PILL_CLASS}__btn:focus-visible {
+    background: ButtonFace;
+    color: ButtonText;
+    border-color: Highlight;
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
 }
 `;
 

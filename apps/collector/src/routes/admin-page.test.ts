@@ -74,6 +74,8 @@ describe('adminPage Shared Worlds & AI Agents dashboard section', () => {
     );
     expect(buildVisitWorldUrl('javascript:alert(1)')).toBeNull();
     expect(buildVisitWorldUrl('../etc/passwd')).toBeNull();
+    expect(buildVisitWorldUrl('ring..escape')).toBeNull();
+    expect(buildVisitWorldUrl('ring:colon')).toBeNull();
     expect(buildVisitWorldUrl('')).toBeNull();
   });
 
@@ -84,7 +86,11 @@ describe('adminPage Shared Worlds & AI Agents dashboard section', () => {
     );
     expect(buildActivityVisitUrl('javascript:alert(1)')).toBeNull();
     expect(buildActivityVisitUrl('../etc/passwd')).toBeNull();
+    expect(buildActivityVisitUrl('ring..escape')).toBeNull();
+    expect(buildActivityVisitUrl('ring:colon')).toBeNull();
     expect(buildActivityVisitUrl('')).toBeNull();
+    expect(buildLogsActivityCommand({ ring: 'ring..escape' })).toBe('pnpm logs activity --remote');
+    expect(buildLogsActivityCommand({ ring: 'ring:colon' })).toBe('pnpm logs activity --remote');
   });
 
   it('filters active shared worlds and AI agents case-insensitively by ringKey, generator, or agentId', () => {

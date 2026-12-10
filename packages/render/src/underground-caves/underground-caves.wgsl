@@ -221,12 +221,17 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     return vec4<f32>(0.0);
   }
 
-  let w = 1.0 - r2;
+  let w = uc_f(1.0 - r2);
   let w2 = w * w;
   let w4 = w2 * w2;
   let w8 = w4 * w4;
   let isCrystal = in.shape > 0.5;
-  let falloff = select(w4 * w, w4, isCrystal);
-  let core = (w8 * w4 * w2) * select(0.55, 0.85, isCrystal);
-  return vec4<f32>(in.color * (falloff + core), 0.0);
+  // Crisp diamond-faceted cross-sheen along mineral crystal veins vs soft glowing fungal halos.
+  let absUv = abs(in.uv);
+  let diamond = clamp(1.0 - (absUv.x * 0.85 + absUv.y * 1.15), 0.0, 1.0);
+  let facet = uc_f(diamond * diamond * diamond) * uc_f(0.45);
+  let falloff = select(w4 * w, w4 + facet, isCrystal);
+  let core = (w8 * w4 * w2) * select(uc_f(0.55), uc_f(0.85), isCrystal);
+  let hdr = min(uc_v3(in.color) * (falloff + core), uc_v3(uc_f(2.4)));
+  return vec4<f32>(vec3<f32>(hdr), 0.0);
 }
