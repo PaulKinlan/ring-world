@@ -643,4 +643,124 @@ describe('WaterfallsPass WebGPU integration', () => {
     expect(maxChromaDelta).toBeGreaterThan(8);
     expect(fatals).toEqual([]);
   }, 90_000);
+
+  it('reports usingF16 parity, settles waitForPendingPipelines, skips Option B glass bays, and clamps extreme HDR with zero GPU errors', async () => {
+    const adapter = await navigator.gpu?.requestAdapter();
+    if (!adapter) return;
+    const expectedF16 = adapter.features.has('shader-f16');
+    const baseSmall = skyPresetById('small').spec;
+    const optionB: RingSpec = {
+      ...baseSmall,
+      ends: 'caps',
+      bands: 6,
+      star: { ...baseSmall.star, colorRGB: [1e6, 2e5, 5e3] },
+    };
+    const C = optionB.circumferenceM;
+    const landAbsS = C * (0.5 / 6);
+    const winAbsS = C * (1.5 / 6);
+    const landTs0 = Math.floor(landAbsS / 64);
+    const winTs0 = Math.floor(winAbsS / 64);
+    const baseFeat = buildWaterfallPreset('cataract-300m', optionB).features[0];
+    if (!baseFeat) throw new Error('missing cataract-300m preset feature');
+    const landFeat = {
+      ...baseFeat,
+      id: 'wf-optb-land',
+      ts0: landTs0,
+      s: landAbsS - landTs0 * 64,
+      u: 0,
+      lipH: 180,
+      dropM: 90,
+      widthM: 32,
+      flowDirS: -1,
+      flowDirU: 0,
+    };
+    const winFeat = {
+      ...landFeat,
+      id: 'wf-optb-win',
+      ts0: winTs0,
+      s: winAbsS - winTs0 * 64,
+    };
+
+    const wfPass = createWaterfallsPass({ initialFeatures: [winFeat] });
+    const view = new FakeView();
+    const fatals: string[] = [];
+    const r = new Renderer({
+      size: { width: W, height: H },
+      flags: new Set([waterfallsFlag]),
+      quality: 'high',
+      view,
+      readable: true,
+      passes: [
+        { id: 'sky', module: { default: () => createSkyPass() } },
+        { id: 'waterfalls', module: { default: () => wfPass } },
+      ],
+      onFatal: (m) => fatals.push(m),
+    });
+    created.push(r);
+    await r.start();
+    r.setRing(optionB);
+    await waitFor(() => r.stats.passes.length === 2);
+
+    expect(wfPass.usingF16).toBe(expectedF16);
+    const dev = r.device;
+    expect(dev).not.toBeNull();
+    dev?.pushErrorScope('validation');
+
+    // 1. Waterfall on Option B glass window strip is excluded (0 ribbons drawn).
+    view.set(
+      {
+        ts0: winTs0,
+        s: winAbsS - winTs0 * 64 - 220,
+        u: 0,
+        h: 135,
+        yaw: 0,
+        pitch: 0,
+        fovRad: 1.05,
+        timeS: timeForDayFraction(optionB, 0, 0.5),
+        mode: VIEW_MODE.fly,
+      },
+      true,
+    );
+    await captureFrame(r);
+    expect(wfPass.stats.drawnRibbons).toBe(0);
+    expect(wfPass.stats.excludedOptionB).toBe(1);
+
+    // 2. Waterfall on Option B land strip draws cleanly under 1e6 star radiance (wfClampHdr keeps output finite).
+    wfPass.setFeatures([landFeat]);
+    view.set(
+      {
+        ts0: landTs0,
+        s: landAbsS - landTs0 * 64 - 220,
+        u: 0,
+        h: 135,
+        yaw: 0,
+        pitch: 0,
+        fovRad: 1.05,
+        timeS: timeForDayFraction(optionB, 0, 0.5),
+        mode: VIEW_MODE.fly,
+      },
+      true,
+    );
+    const frame = (await captureFrame(r)).rgba;
+    await wfPass.waitForPendingPipelines();
+    expect(wfPass.pendingSpecializedPipelineCount).toBe(0);
+    expect(wfPass.stats.drawnRibbons).toBe(1);
+    expect(wfPass.stats.excludedOptionB).toBe(0);
+    let anyBright = false;
+    for (let i = 0; i < frame.length; i += 4) {
+      if ((frame[i] ?? 0) > 40) {
+        anyBright = true;
+        break;
+      }
+    }
+    expect(anyBright).toBe(true);
+
+    const gpuErr = await dev?.popErrorScope();
+    expect(gpuErr).toBeNull();
+    expect(fatals).toEqual([]);
+
+    wfPass.destroy();
+    expect(wfPass.usingF16).toBe(false);
+    expect(wfPass.pendingSpecializedPipelineCount).toBe(0);
+  }, 60_000);
 });
