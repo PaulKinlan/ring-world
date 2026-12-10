@@ -810,6 +810,7 @@ describe('WorldMarkingsPass WebGPU projection (#172)', () => {
     // Warm up Apple Metal GPU DVFS clock to steady-state active frequency before timing.
     if (!software) {
       await benchRes(highW, highH, true, decals64);
+      await pass.waitForPendingPipelines();
       await benchRes(highW, highH, true, decals64);
     }
 
@@ -818,9 +819,11 @@ describe('WorldMarkingsPass WebGPU projection (#172)', () => {
     const fhdHifi = await benchRes(highW, highH, true, decals64);
     const hdM1 = await benchRes(lowW, lowH, false, decals64);
     const fhdM1 = await benchRes(highW, highH, false, decals64);
+    await pass.waitForPendingPipelines();
+    expect(pass.pendingSpecializedPipelineCount).toBe(0);
 
     console.log(
-      `[world-markings gpu] adapter=${software ? 'software' : 'hardware'} ts=${hdHifi.hasTimestamp} atlas=${atlasMs.toFixed(2)}ms | empty(${highW}x${highH})=${emptyFhd.p50.toFixed(3)}ms | ${lowW}x${lowH}(hifi,64): p50=${hdHifi.p50.toFixed(3)}ms p95=${hdHifi.p95.toFixed(3)}ms | ${highW}x${highH}(hifi,64): p50=${fhdHifi.p50.toFixed(3)}ms p95=${fhdHifi.p95.toFixed(3)}ms | ${lowW}x${lowH}(m1,64): p50=${hdM1.p50.toFixed(3)}ms p95=${hdM1.p95.toFixed(3)}ms | ${highW}x${highH}(m1,64): p50=${fhdM1.p50.toFixed(3)}ms p95=${fhdM1.p95.toFixed(3)}ms`,
+      `[world-markings gpu] adapter=${software ? 'software' : 'hardware'} f16=${pass.usingF16} ts=${hdHifi.hasTimestamp} atlas=${atlasMs.toFixed(2)}ms | empty(${highW}x${highH})=${emptyFhd.p50.toFixed(3)}ms | ${lowW}x${lowH}(hifi,64): p50=${hdHifi.p50.toFixed(3)}ms p95=${hdHifi.p95.toFixed(3)}ms | ${highW}x${highH}(hifi,64): p50=${fhdHifi.p50.toFixed(3)}ms p95=${fhdHifi.p95.toFixed(3)}ms | ${lowW}x${lowH}(m1,64): p50=${hdM1.p50.toFixed(3)}ms p95=${hdM1.p95.toFixed(3)}ms | ${highW}x${highH}(m1,64): p50=${fhdM1.p50.toFixed(3)}ms p95=${fhdM1.p95.toFixed(3)}ms`,
     );
 
     querySet?.destroy();

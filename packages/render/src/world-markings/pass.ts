@@ -4,9 +4,11 @@
 // groundcover and strictly before sky/scene-copy/reflections/water/atmosphere/clouds/resolve/post
 // so markings appear in water reflections, refraction, aerial perspective, TAA, and HDR bloom.
 import {
+  absS,
   deltaPosS,
   FRAME_UNIFORMS_WGSL,
   type FrameContext,
+  floorMod,
   type RenderPass,
   type RenderPassFactory,
   type RingPos,
@@ -18,6 +20,7 @@ import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { ShadowResources } from '../shadows/resources.ts';
 import { shadowAtWgsl } from '../shadows/shadow-at.ts';
 import { SKY_LIGHT_WGSL } from '../sky/light-compat.ts';
+import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import { composeWgsl, DEPTH_RECONSTRUCT_WGSL, OCTAHEDRAL_WGSL } from '../wgsl/index.ts';
 import { buildStampAtlasTexture } from './atlas.ts';
 import decalBodyWgsl from './decal.wgsl?raw';
@@ -130,10 +133,39 @@ function clamp01(x: number): number {
   return Math.min(x, 1);
 }
 
+const ONEILL_WINDOW_EDGE_PAD_M = 2;
+
+/**
+ * Returns true when a world marking falls inside (or overlaps the edge pad of) an O'Neill
+ * Option B glass window strip, normalizing both even (`bands: 6`) and odd (`bands: 3`) band
+ * counts via `windowBandPairCount(ring)`. Always returns false on open rings and Option A cylinders.
+ */
+export function isWorldMarkingInOneillWindow(
+  ring: RingSpec | null | undefined,
+  pos: Readonly<RingPos>,
+  radiusM = 0,
+): boolean {
+  if (!ring || !Number.isFinite(ring.circumferenceM) || ring.circumferenceM <= 0) return false;
+  const pairs = windowBandPairCount(ring);
+  if (pairs <= 0) return false;
+  const sM = absS(pos);
+  if (!Number.isFinite(sM)) return false;
+  const circ = ring.circumferenceM;
+  const sCenter = floorMod(sM / circ, 1);
+  const safeRadius = Number.isFinite(radiusM) && radiusM > 0 ? radiusM : 0;
+  const margin = Math.min(0.25 / pairs, (safeRadius + ONEILL_WINDOW_EDGE_PAD_M) / circ);
+  return (
+    isOneillWindowStrip(ring, sCenter) ||
+    isOneillWindowStrip(ring, floorMod(sCenter - margin, 1)) ||
+    isOneillWindowStrip(ring, floorMod(sCenter + margin, 1))
+  );
+}
+
 /**
  * Selects up to `MAX_VISIBLE_DECALS` markings nearest the camera within `maxDistM`, wrapping
- * along the ring circumference in float64 via `deltaPosS`, and packs camera-relative OBB data
- * into `outFloats` with zero heap allocations.
+ * along the ring circumference in float64 via `deltaPosS`, excluding O'Neill Option B glass
+ * window strips when `ring` is supplied, and packs camera-relative OBB data into `outFloats`
+ * with zero heap allocations.
  */
 export function packVisibleMarkingsInto(
   items: readonly WorldMarkingRenderItem[],
@@ -144,6 +176,7 @@ export function packVisibleMarkingsInto(
   selDistSq: Float64Array,
   maxDistM = MARKING_DRAW_DISTANCE_M,
   maxVisible = MAX_VISIBLE_DECALS,
+  ring?: RingSpec | null,
 ): number {
   if (
     items.length === 0 ||
@@ -166,6 +199,7 @@ export function packVisibleMarkingsInto(
 
   const cap = Math.min(maxVisible, selIdx.length, selDistSq.length);
   const maxDistSq = maxDistM * maxDistM;
+  const checkOneillWindows = ring !== null && ring !== undefined && windowBandPairCount(ring) > 0;
   let count = 0;
 
   for (let i = 0; i < items.length; i++) {
@@ -182,6 +216,9 @@ export function packVisibleMarkingsInto(
       !isFiniteVec3(item.normal) ||
       !isFiniteVec3(item.tangent)
     ) {
+      continue;
+    }
+    if (checkOneillWindows && isWorldMarkingInOneillWindow(ring, pos, item.radiusM)) {
       continue;
     }
 
@@ -320,6 +357,8 @@ export class WorldMarkingsPass implements RenderPass {
   ).fill(null);
   #specPendingMask = 0;
   #specFailedMask = 0;
+  readonly #pendingSpecPromises = new Set<Promise<void>>();
+  readonly #pendingSpecWaiters: Array<() => void> = [];
   #layout: GPUBindGroupLayout | null = null;
   #decalBuffer: GPUBuffer | null = null;
   #paramsBuffer: GPUBuffer | null = null;
@@ -374,6 +413,36 @@ export class WorldMarkingsPass implements RenderPass {
   /** True when the active device enabled `shader-f16` for half-precision lighting math. */
   get usingF16(): boolean {
     return this.#usingF16;
+  }
+
+  /** Number of in-flight asynchronous specialized pipeline compilations. */
+  get pendingSpecializedPipelineCount(): number {
+    return this.#pendingSpecPromises.size;
+  }
+
+  /**
+   * Resolves once all currently queued specialized `createRenderPipelineAsync` compilations have
+   * settled (or immediately when destroyed / re-initialized). Useful for deterministic test/bench
+   * priming without racing async pipeline swaps.
+   */
+  async waitForPendingPipelines(): Promise<void> {
+    while (this.#pendingSpecPromises.size > 0 && !this.#destroyed) {
+      const generation = this.#initToken;
+      let wake: (() => void) | null = null;
+      const wakePromise = new Promise<void>((resolve) => {
+        wake = resolve;
+        this.#pendingSpecWaiters.push(resolve);
+      });
+      try {
+        await Promise.race([Promise.allSettled(this.#pendingSpecPromises), wakePromise]);
+      } finally {
+        if (wake) {
+          const idx = this.#pendingSpecWaiters.indexOf(wake);
+          if (idx !== -1) this.#pendingSpecWaiters.splice(idx, 1);
+        }
+      }
+      if (this.#initToken !== generation || this.#destroyed) return;
+    }
   }
 
   /** Replaces the active marking set for the current ring (replayed across device recovery). */
@@ -595,6 +664,7 @@ export class WorldMarkingsPass implements RenderPass {
     this.lastVisibleCount = 0;
     this.lastDrawCalls = 0;
 
+    const ring = this.#ring ?? ctx.ring;
     if (
       this.#destroyed ||
       !this.#device ||
@@ -607,7 +677,11 @@ export class WorldMarkingsPass implements RenderPass {
       !this.#fallbackNrView ||
       !this.#shadows ||
       !this.#ambient ||
-      !this.#ring ||
+      !ring ||
+      !ctx.frameUniforms ||
+      !ctx.encoder ||
+      !ctx.colorView ||
+      !ctx.depthView ||
       this.#items.length === 0
     ) {
       return;
@@ -630,12 +704,13 @@ export class WorldMarkingsPass implements RenderPass {
     const visible = packVisibleMarkingsInto(
       this.#items,
       this.#camPos,
-      this.#ring.circumferenceM,
+      ring.circumferenceM,
       this.#instanceData,
       this.#selIdx,
       this.#selDistSq,
       MARKING_DRAW_DISTANCE_M,
       MAX_VISIBLE_DECALS,
+      ring,
     );
 
     if (visible === 0) return;
@@ -795,8 +870,9 @@ export class WorldMarkingsPass implements RenderPass {
     const desc = this.#buildPipelineDescriptor(this.#module, this.#pipelineLayout, key);
     if (typeof device.createRenderPipelineAsync === 'function') {
       this.#specPendingMask |= bit;
-      void device.createRenderPipelineAsync(desc).then(
+      const compilePromise: Promise<void> = device.createRenderPipelineAsync(desc).then(
         (compiled) => {
+          this.#pendingSpecPromises.delete(compilePromise);
           this.#specPendingMask &= ~bit;
           if (this.#initToken !== token || this.#destroyed || this.#device !== device) {
             return;
@@ -804,12 +880,14 @@ export class WorldMarkingsPass implements RenderPass {
           this.#specPipelines[key] = compiled;
         },
         () => {
+          this.#pendingSpecPromises.delete(compilePromise);
           this.#specPendingMask &= ~bit;
           if (this.#initToken === token && !this.#destroyed) {
             this.#specFailedMask |= bit;
           }
         },
       );
+      this.#pendingSpecPromises.add(compilePromise);
       return;
     }
     try {
@@ -860,6 +938,10 @@ export class WorldMarkingsPass implements RenderPass {
     this.#specPipelines.fill(null);
     this.#specPendingMask = 0;
     this.#specFailedMask = 0;
+    this.#pendingSpecPromises.clear();
+    while (this.#pendingSpecWaiters.length > 0) {
+      this.#pendingSpecWaiters.pop()?.();
+    }
     this.#layout = null;
     this.#device = null;
     this.#lastHasNr = -1;

@@ -333,17 +333,47 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
 
   let sheltered = clamp(d.emissiveShelter.w, 0.0, 1.0);
   let sunVis = in.lightInvExtent.x * (1.0 - sheltered * 0.92);
+  let sunColH = wmvec3(frame.sunColor.rgb);
   let ndotl = max(dot(surfN, frame.sunDir.xyz), 0.0);
   var directLight = wmvec3(wmf16(0.0));
+  var mineralSheen = wmvec3(wmf16(0.0));
   if (ndotl > 0.0 && sunVis > 0.001) {
     let castShadow = shadowAt(posCam, surfN);
-    directLight = wmvec3(frame.sunColor.rgb) * wmf16(ndotl * sunVis * castShadow);
+    if (castShadow > 0.0) {
+      let sunEnergy = wmf16(ndotl * sunVis * castShadow);
+      directLight = sunColH * sunEnergy;
+      // Power-free directional mineral pigment sheen (fresh ochre/chalk/cinnabar catches crisp starlight;
+      // weathered markings flatten toward matte stone).
+      let camDistSq = max(dot(posCam, posCam), 1e-8);
+      let viewDir = -posCam * inverseSqrt(camDistSq);
+      let halfRaw = frame.sunDir.xyz + viewDir;
+      let halfLenSq = dot(halfRaw, halfRaw);
+      if (halfLenSq > 1e-8) {
+        let halfDir = halfRaw * inverseSqrt(halfLenSq);
+        let ndoth = clamp(wmf16(dot(surfN, halfDir)), wmf16(0.0), wmf16(1.0));
+        let s2 = ndoth * ndoth;
+        let s4 = s2 * s2;
+        let s8 = s4 * s4;
+        let rough = clamp(wmf16(d.albedoRough.w), wmf16(0.05), wmf16(1.0));
+        let sheenMask =
+          (wmf16(1.0) - rough) *
+          (wmf16(1.0) - wmf16(weather) * wmf16(0.65)) *
+          wmf16(sunVis * castShadow);
+        mineralSheen = sunColH * (s8 * sheenMask * wmf16(0.22));
+      }
+    }
   }
 
   let skyFactor = wmf16(in.lightInvExtent.y) * mix(wmf16(1.0), wmf16(0.14), wmf16(sheltered));
   let hemi = wmf16(0.55) + wmf16(0.45) * clamp(wmf16(surfN.z), wmf16(-1.0), wmf16(1.0));
+  let sunTint = clamp(sunColH, wmvec3(wmf16(0.45)), wmvec3(wmf16(1.6)));
+  let skyTint = mix(
+    wmvec3(wmf16(0.24), wmf16(0.28), wmf16(0.36)),
+    wmvec3(wmf16(0.24), wmf16(0.27), wmf16(0.33)) * sunTint,
+    wmf16(0.35),
+  );
   let rawAmbient =
-    wmvec3(wmf16(0.24), wmf16(0.28), wmf16(0.36)) * (skyFactor * hemi) +
+    skyTint * (skyFactor * hemi) +
     wmvec3(wmf16(0.012), wmf16(0.014), wmf16(0.018));
   var ao = wmf16(1.0);
   if (WM_HAS_AMBIENT && ambientSampleParams.x > 0.0) {
@@ -352,8 +382,9 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
   }
   let ambientLight = rawAmbient * ao;
 
+  let pigmentRelief = mix(wmf16(0.90), wmf16(1.10), wmf16(grain));
   let lit = directLight + ambientLight;
-  var litColor = wmvec3(d.albedoRough.rgb) * lit;
+  var litColor = wmvec3(d.albedoRough.rgb) * lit * pigmentRelief + mineralSheen;
   if (WM_HAS_EMISSIVE) {
     if (dot(d.emissiveShelter.rgb, d.emissiveShelter.rgb) > 0.0) {
       // Spore-ink bioluminescence: subtle at noon, clearly luminous in dark caves (feeds HDR bloom).
@@ -370,5 +401,8 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
       litColor += wmvec3(d.emissiveShelter.rgb) * emScale;
     }
   }
-  return vec4<f32>(vec3<f32>(litColor), alpha);
+  let rawColor = max(vec3<f32>(litColor), vec3<f32>(0.0));
+  let peak = max(rawColor.r, max(rawColor.g, rawColor.b));
+  let hdrScale = select(1.0, 3.0 / peak, peak > 3.0);
+  return vec4<f32>(rawColor * hdrScale, alpha);
 }
