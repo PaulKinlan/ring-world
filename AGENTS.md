@@ -94,9 +94,15 @@ that opens a pull request runs `pnpm check` itself and records the result, and G
 only enforces squash merges and resolved review threads.
 
 **Running the check.** On the commit you are about to merge, with the latest `main`
-merged in: run `pnpm install --frozen-lockfile`, then `pnpm check`. If it passes, comment
-on the pull request: `pnpm check passed on <short sha>` and the last lines of its output
-(the turbo summary). If you push again, run it again and comment again. Render work that
+merged in: run `pnpm install --frozen-lockfile`, then `pnpm check`. It runs only what
+your change needs: repo checks; typecheck and lint of affected packages; browser
+(Chromium/WebGPU) tests only in packages whose own files you changed; Node tests in the
+packages that depend on them. "Affected" is measured from the merge base with
+`origin/main`, so fetch it first. Turbo's cache makes a re-run on unchanged code take
+seconds. `pnpm check --all` runs everything. If it passes, comment on the pull request:
+`pnpm check passed on <short sha>` and its last line (which prints the time). It also
+lists the slowest test files: if you touch one, make it faster. Browser tests need Playwright's
+Chromium; if only another build is installed, set `ARCWARD_CHROMIUM` to its binary. If you push again, run it again and comment again. Render work that
 needs a GPU your machine lacks keeps the `needs-gpu-check` label as before. Never merge
 on a check you did not run, a check on an older commit, or a check that skipped
 failures.

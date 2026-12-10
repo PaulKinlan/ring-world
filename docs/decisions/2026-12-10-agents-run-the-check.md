@@ -28,6 +28,11 @@ build minute past 6,000 a month); turn Actions back on.
   summary, then merges (squash). `AGENTS.md` says exactly how.
 - The `Check` ruleset drops its required status check. It keeps squash only, no
   deletion or force push, and required review-thread resolution.
+- `pnpm check` stays lean (Paul's ask, and card 10:29 UTC "Only packages you changed"):
+  it measures "affected" from the merge base with `origin/main`; browser tests run only
+  in packages whose own files changed, packages that depend on them run Node tests only
+  (`ARCWARD_NODE_ONLY=1`); test packages run on half the cores; it prints the slowest
+  test files but never fails on wall-clock time. `pnpm check --all` runs everything.
 - `main-red` issues are opened by hand when Cloudflare's production build of `main`
   fails or anyone finds `pnpm check` failing on a fresh `main`.
 
