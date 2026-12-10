@@ -9,6 +9,7 @@ import defaultFactory, {
   createGorgeSpraybowsPass,
   flag,
   GORGE_SPRAYBOWS_PASS_ORDER,
+  GORGE_SPRAYBOWS_SHADER_F16_WGSL,
   GORGE_SPRAYBOWS_SHADER_WGSL,
   GorgeSpraybowsPass,
 } from './pass.ts';
@@ -24,10 +25,12 @@ import {
   GorgeSpraybowsCellCache,
   type GorgeSpraybowsHeightSampler,
   gorgeSpraybowsBiomeMode,
+  gorgeSpraybowsOneillBandPairCount,
   gorgeSpraybowsSkipReason,
   isGorgeSpraybowInOneillWindow,
   packGorgeSpraybowsInto,
   wrapDeltaS,
+  wrapGorgeSpraybowsAbsS,
 } from './placement.ts';
 
 function makeKarstRing(overrides: Partial<RingSpec> = {}): RingSpec {
@@ -180,14 +183,19 @@ describe('GorgeSpraybowsPass (?flags=gorge-spraybows)', () => {
     const f16Wgsl = buildGorgeSpraybowsShaderWgsl(true);
 
     expect(f32Wgsl).toBe(GORGE_SPRAYBOWS_SHADER_WGSL);
+    expect(f16Wgsl).toBe(GORGE_SPRAYBOWS_SHADER_F16_WGSL);
     expect(f32Wgsl).not.toContain('enable f16;');
     expect(f16Wgsl).toContain('enable f16;');
 
     for (const src of [f32Wgsl, f16Wgsl]) {
       expect(src).toContain('cylinderCamRelPos');
+      expect(src).toContain('clampGorgeSpraybowsHdr');
+      expect(src).toContain('out.pos = vec4<f32>(2.0, 2.0, 0.0, 1.0);');
+      expect(src).not.toContain('out.pos = vec4<f32>(0.0, 0.0, 2.0, 1.0);');
       expect(src).not.toMatch(/\bpow\s*\(/);
       expect(src).not.toMatch(/\b(dpdx|dpdy|fwidth)\b/);
       expect(src).not.toMatch(/\bdiscard\b/);
+      expect(src).not.toMatch(/\b([a-zA-Z_]\w*)\s*==\s*\1\b/);
       for (const m of src.matchAll(
         /smoothstep\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,/g,
       )) {
@@ -431,15 +439,21 @@ describe('GorgeSpraybowsPass (?flags=gorge-spraybows)', () => {
     expect(gpu.counts.beginRenderPassCount).toBe(1);
     expect(gpu.counts.lastRenderPassDesc?.depthStencilAttachment?.depthReadOnly).toBe(true);
 
-    // 4. Exact reducedMotion freeze: animTimeS === 0 across varying timeS.
+    // 4. Exact reducedMotion freeze & 0-byte steady-state uniform/instance dedup across varying timeS.
     pass.setReducedMotion(true);
+    gpu.resetCounts();
     pass.encode(makeFrameCtx(gpu.encoder, ring, { shared, timeS: 10 }));
     const uA = new Float32Array(pass.getLastUniforms());
+    const writesAfterFirst = gpu.counts.writeBufferCount;
+    expect(writesAfterFirst).toBeGreaterThanOrEqual(1);
+    expect(pass.getStats().lastUploadedBytes).toBeGreaterThan(0);
     pass.encode(makeFrameCtx(gpu.encoder, ring, { shared, timeS: 87.5 }));
     const uB = new Float32Array(pass.getLastUniforms());
     expect(uA[2]).toBe(0);
     expect(uB[2]).toBe(0);
     expect(Array.from(uA)).toEqual(Array.from(uB));
+    expect(gpu.counts.writeBufferCount).toBe(writesAfterFirst);
+    expect(pass.getStats().lastUploadedBytes).toBe(0);
     pass.setReducedMotion(false);
 
     // 5. All strict 0-draw & 0-writeBuffer skips.
@@ -602,5 +616,63 @@ describe('GorgeSpraybowsPass (?flags=gorge-spraybows)', () => {
       `[gorge-spraybows] warm CPU packGorgeSpraybowsInto = ${timing.normalisedMs.toFixed(4)} ms/frame (budget 0.20 ms)`,
     );
     expect(timing.normalisedMs).toBeLessThan(2.0);
+  });
+
+  it('handles overflow-safe ts0 wrapping, defaulted oneill-banded-v1 & mixed-case generators, and async-to-sync + shader-f16 fallback', async () => {
+    const base = makeKarstRing();
+    const wrappedExtreme = wrapGorgeSpraybowsAbsS({ ts0: 1e305, s: 125.5 }, base.circumferenceM);
+    expect(Number.isFinite(wrappedExtreme)).toBe(true);
+    expect(wrappedExtreme).toBeGreaterThanOrEqual(0);
+    expect(wrappedExtreme).toBeLessThan(base.circumferenceM);
+    expect(Object.is(wrapGorgeSpraybowsAbsS({ ts0: 0, s: -0 }, base.circumferenceM), 0)).toBe(true);
+
+    expect(gorgeSpraybowsBiomeMode({ ...base, generator: '  Desert-Dunes-V1  ' })).toBe(
+      'dry-excluded',
+    );
+    expect(gorgeSpraybowsBiomeMode({ ...base, generator: '  KARST-TOWERS-V1 ' })).toBe(
+      'gorge-rich',
+    );
+
+    const defaultedOneill: RingSpec = {
+      ...base,
+      ends: 'caps',
+      bands: undefined,
+      generator: '  ONeill-Banded-V1 ',
+      circumferenceM: 20_480,
+      radiusM: 20_480 / (2 * Math.PI),
+      widthM: 20_000,
+    };
+    expect(gorgeSpraybowsOneillBandPairCount(defaultedOneill)).toBe(3);
+    expect(
+      gorgeSpraybowsOneillBandPairCount({ ...defaultedOneill, bands: 40 }),
+    ).toBeLessThanOrEqual(12);
+    expect(gorgeSpraybowsOneillBandPairCount({ ...defaultedOneill, bands: 1 })).toBe(0);
+    expect(
+      isGorgeSpraybowInOneillWindow(defaultedOneill, defaultedOneill.circumferenceM * 0.25, 0),
+    ).toBe(true);
+
+    // Async-to-sync and shader-f16 -> f32 fallback in init().
+    const shaderCodes: string[] = [];
+    const fallbackGpu = makeMockGpu(true);
+    fallbackGpu.device.createShaderModule = ((desc: { code: string }) => {
+      shaderCodes.push(desc.code);
+      return {};
+    }) as unknown as GPUDevice['createShaderModule'];
+    fallbackGpu.device.createRenderPipelineAsync = (async () => {
+      throw new Error('async pipeline failed');
+    }) as unknown as GPUDevice['createRenderPipelineAsync'];
+    let syncAttempts = 0;
+    fallbackGpu.device.createRenderPipeline = (() => {
+      syncAttempts += 1;
+      if (syncAttempts === 1) throw new Error('f16 pipeline rejected');
+      return {};
+    }) as unknown as GPUDevice['createRenderPipeline'];
+
+    const fbPass = createGorgeSpraybowsPass({ heightSampler: steepGorgeSampler });
+    await fbPass.init(fallbackGpu.device, base);
+    expect(fbPass.getStats().usedF16).toBe(false);
+    expect(shaderCodes[0]).toContain('enable f16;');
+    expect(shaderCodes[1]).not.toContain('enable f16;');
+    fbPass.destroy();
   });
 });

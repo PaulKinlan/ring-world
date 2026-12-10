@@ -5,9 +5,9 @@
 // `depthWriteEnabled: false`, reversed-Z `depthCompare: 'greater-equal'`, `shader-f16` + `f32` fallback,
 // zero-alpha early return, warm-frame 0-probe concentric gorge cell cache, zero per-frame allocations, and strict 0-draw skips.
 import {
-  absS,
   FRAME_UNIFORMS_WGSL,
   type FrameContext,
+  floorMod,
   type RenderPass,
   type RenderPassFactory,
   type RingSpec,
@@ -40,6 +40,7 @@ import {
   type GorgeSpraybowsSkipReason,
   type PackGorgeSpraybowsOptions,
   packGorgeSpraybowsInto,
+  wrapGorgeSpraybowsAbsS,
 } from './placement.ts';
 
 /** Feature flag gating sunlit gorge & cascade mist spray-bows (`?flags=gorge-spraybows`). */
@@ -68,6 +69,9 @@ export function buildGorgeSpraybowsShaderWgsl(useF16 = false): string {
 
 /** Full composed WGSL source (`f32` fallback exported for unit/static checks). */
 export const GORGE_SPRAYBOWS_SHADER_WGSL = buildGorgeSpraybowsShaderWgsl(false);
+
+/** Full composed `shader-f16` WGSL source exported for unit/static checks. */
+export const GORGE_SPRAYBOWS_SHADER_F16_WGSL = buildGorgeSpraybowsShaderWgsl(true);
 
 function safeDestroy(resource: { destroy(): void } | null | undefined): void {
   try {
@@ -126,9 +130,25 @@ export class GorgeSpraybowsPass implements RenderPass {
   readonly #cache = new GorgeSpraybowsCellCache();
   readonly #lightSample = createLightSample();
   readonly #uniforms = new Float32Array(GORGE_SPRAYBOWS_UNIFORM_FLOATS);
+  readonly #uniformU32 = new Uint32Array(
+    this.#uniforms.buffer,
+    this.#uniforms.byteOffset,
+    GORGE_SPRAYBOWS_UNIFORM_FLOATS,
+  );
+  readonly #lastUniformU32 = new Uint32Array(GORGE_SPRAYBOWS_UNIFORM_FLOATS);
+  #hasUploadedUniforms = false;
   readonly #instances = new Float32Array(
     GORGE_SPRAYBOWS_MAX_INSTANCES * GORGE_SPRAYBOWS_INSTANCE_FLOATS,
   );
+  readonly #instanceU32 = new Uint32Array(
+    this.#instances.buffer,
+    this.#instances.byteOffset,
+    GORGE_SPRAYBOWS_MAX_INSTANCES * GORGE_SPRAYBOWS_INSTANCE_FLOATS,
+  );
+  readonly #lastInstanceU32 = new Uint32Array(
+    GORGE_SPRAYBOWS_MAX_INSTANCES * GORGE_SPRAYBOWS_INSTANCE_FLOATS,
+  );
+  #lastUploadedInstanceCount = -1;
 
   readonly #colorAttachment: GPURenderPassColorAttachment = {
     view: undefined as unknown as GPUTextureView,
@@ -149,6 +169,7 @@ export class GorgeSpraybowsPass implements RenderPass {
     lastCoalesced: false,
     lastSkipReason: 'uninitialized',
     usedF16: false,
+    lastUploadedBytes: 0,
   };
 
   constructor(options: GorgeSpraybowsPassOptions = {}) {
@@ -237,7 +258,7 @@ export class GorgeSpraybowsPass implements RenderPass {
     let uniformBuffer: GPUBuffer | null = null;
     let instanceBuffer: GPUBuffer | null = null;
     try {
-      const useF16 = device.features?.has('shader-f16') === true;
+      const wantsF16 = device.features?.has('shader-f16') === true;
       const layout = device.createBindGroupLayout({
         label: 'gorge-spraybows.bgl',
         entries: [
@@ -262,47 +283,73 @@ export class GorgeSpraybowsPass implements RenderPass {
         label: 'gorge-spraybows.layout',
         bindGroupLayouts: [layout],
       });
-      const module = device.createShaderModule({
-        label: 'gorge-spraybows.shader',
-        code: buildGorgeSpraybowsShaderWgsl(useF16),
-      });
-      const desc: GPURenderPipelineDescriptor = {
-        label: 'gorge-spraybows.pipeline',
-        layout: pipelineLayout,
-        vertex: { module, entryPoint: 'vsMain' },
-        fragment: {
-          module,
-          entryPoint: 'fsMain',
-          targets: [
-            {
-              format: SCENE_COLOR_FORMAT,
-              blend: {
-                color: {
-                  operation: 'add',
-                  srcFactor: 'one',
-                  dstFactor: 'one-minus-src-alpha',
-                },
-                alpha: {
-                  operation: 'add',
-                  srcFactor: 'one',
-                  dstFactor: 'one-minus-src-alpha',
-                },
-              },
-            },
-          ],
-        },
-        primitive: { topology: 'triangle-list', cullMode: 'none' },
-        depthStencil: {
-          format: SCENE_DEPTH_FORMAT,
-          depthWriteEnabled: false,
-          depthCompare: 'greater-equal',
-        },
+
+      const createPipeline = async (
+        desc: GPURenderPipelineDescriptor,
+      ): Promise<GPURenderPipeline> => {
+        if (typeof device.createRenderPipelineAsync === 'function') {
+          try {
+            return await device.createRenderPipelineAsync(desc);
+          } catch (asyncErr) {
+            if (token !== this.#initToken) throw asyncErr;
+            if (typeof device.createRenderPipeline === 'function') {
+              return device.createRenderPipeline(desc);
+            }
+            throw asyncErr;
+          }
+        }
+        return device.createRenderPipeline(desc);
       };
 
-      const pipeline =
-        typeof device.createRenderPipelineAsync === 'function'
-          ? await device.createRenderPipelineAsync(desc)
-          : device.createRenderPipeline(desc);
+      const buildPipeline = async (enableF16: boolean): Promise<GPURenderPipeline> => {
+        const module = device.createShaderModule({
+          label: enableF16 ? 'gorge-spraybows.shader.f16' : 'gorge-spraybows.shader',
+          code: buildGorgeSpraybowsShaderWgsl(enableF16),
+        });
+        const desc: GPURenderPipelineDescriptor = {
+          label: 'gorge-spraybows.pipeline',
+          layout: pipelineLayout,
+          vertex: { module, entryPoint: 'vsMain' },
+          fragment: {
+            module,
+            entryPoint: 'fsMain',
+            targets: [
+              {
+                format: SCENE_COLOR_FORMAT,
+                blend: {
+                  color: {
+                    operation: 'add',
+                    srcFactor: 'one',
+                    dstFactor: 'one-minus-src-alpha',
+                  },
+                  alpha: {
+                    operation: 'add',
+                    srcFactor: 'one',
+                    dstFactor: 'one-minus-src-alpha',
+                  },
+                },
+              },
+            ],
+          },
+          primitive: { topology: 'triangle-list', cullMode: 'none' },
+          depthStencil: {
+            format: SCENE_DEPTH_FORMAT,
+            depthWriteEnabled: false,
+            depthCompare: 'greater-equal',
+          },
+        };
+        return createPipeline(desc);
+      };
+
+      let useF16 = wantsF16;
+      let pipeline: GPURenderPipeline;
+      try {
+        pipeline = await buildPipeline(useF16);
+      } catch (err) {
+        if (!useF16 || token !== this.#initToken) throw err;
+        useF16 = false;
+        pipeline = await buildPipeline(false);
+      }
       if (token !== this.#initToken) return;
 
       uniformBuffer = device.createBuffer({
@@ -326,9 +373,12 @@ export class GorgeSpraybowsPass implements RenderPass {
       this.#pipeline = pipeline;
       this.#uniformBuffer = uniformBuffer;
       this.#instanceBuffer = instanceBuffer;
+      this.#hasUploadedUniforms = false;
+      this.#lastUploadedInstanceCount = -1;
       this.#usedF16 = useF16;
       this.#stats.usedF16 = useF16;
       this.#stats.lastSkipReason = 'ok';
+      this.#stats.lastUploadedBytes = 0;
     } catch (err) {
       safeDestroy(uniformBuffer);
       safeDestroy(instanceBuffer);
@@ -390,12 +440,13 @@ export class GorgeSpraybowsPass implements RenderPass {
       return;
     }
 
-    const camS = absS(ctx.view);
+    const camS = wrapGorgeSpraybowsAbsS(ctx.view, ring.circumferenceM);
     const camU = Number.isFinite(ctx.view.u) ? ctx.view.u : 0;
     const camH = Number.isFinite(ctx.view.h) ? ctx.view.h : 0;
 
     const safeViewTime = Number.isFinite(ctx.view.timeS) ? ctx.view.timeS : 0;
-    lightAtInto(ring, camS, camU, safeViewTime, this.#lightSample);
+    const lightTimeS = this.#reducedMotion ? 0 : safeViewTime;
+    lightAtInto(ring, camS, camU, lightTimeS, this.#lightSample);
     const sunDir = this.#sunDirOverride ?? this.#lightSample.sunDirLocal;
     const sunVis =
       this.#sunVisOverride !== null
@@ -444,7 +495,8 @@ export class GorgeSpraybowsPass implements RenderPass {
     const starG = Number.isFinite(starRgb?.[1]) ? clamp(starRgb?.[1] ?? 1, 0.72, 1.25) : 1;
     const starB = Number.isFinite(starRgb?.[2]) ? clamp(starRgb?.[2] ?? 1, 0.72, 1.25) : 1;
 
-    const animTimeS = this.#reducedMotion || !Number.isFinite(ctx.timeS) ? 0 : ctx.timeS % 3600;
+    const animTimeS =
+      this.#reducedMotion || !Number.isFinite(ctx.timeS) ? 0 : floorMod(ctx.timeS, 3600);
     const altFade =
       1 - smoothstep(GORGE_SPRAYBOWS_MAX_ALT_M * 0.72, GORGE_SPRAYBOWS_MAX_ALT_M, camH);
     const cellSizeM = packOpts.cellSizeM ?? GORGE_SPRAYBOWS_CELL_SIZE_M;
@@ -469,14 +521,54 @@ export class GorgeSpraybowsPass implements RenderPass {
     u[14] = farFadeM;
     u[15] = altFade;
 
-    device.queue.writeBuffer(uniformBuf, 0, u.buffer, u.byteOffset, GORGE_SPRAYBOWS_UNIFORM_BYTES);
-    device.queue.writeBuffer(
-      instanceBuf,
-      0,
-      this.#instances.buffer,
-      this.#instances.byteOffset,
-      packed.visibleCount * GORGE_SPRAYBOWS_INSTANCE_BYTES,
-    );
+    let uploadedBytes = 0;
+    let uniformsDirty = !this.#hasUploadedUniforms;
+    if (!uniformsDirty) {
+      for (let i = 0; i < GORGE_SPRAYBOWS_UNIFORM_FLOATS; i++) {
+        if (this.#uniformU32[i] !== this.#lastUniformU32[i]) {
+          uniformsDirty = true;
+          break;
+        }
+      }
+    }
+    if (uniformsDirty) {
+      device.queue.writeBuffer(
+        uniformBuf,
+        0,
+        u.buffer,
+        u.byteOffset,
+        GORGE_SPRAYBOWS_UNIFORM_BYTES,
+      );
+      this.#lastUniformU32.set(this.#uniformU32);
+      this.#hasUploadedUniforms = true;
+      uploadedBytes += GORGE_SPRAYBOWS_UNIFORM_BYTES;
+    }
+
+    const activeFloats = packed.visibleCount * GORGE_SPRAYBOWS_INSTANCE_FLOATS;
+    let instancesDirty = this.#lastUploadedInstanceCount !== packed.visibleCount;
+    if (!instancesDirty) {
+      for (let i = 0; i < activeFloats; i++) {
+        if (this.#instanceU32[i] !== this.#lastInstanceU32[i]) {
+          instancesDirty = true;
+          break;
+        }
+      }
+    }
+    if (instancesDirty) {
+      const instanceBytes = packed.visibleCount * GORGE_SPRAYBOWS_INSTANCE_BYTES;
+      device.queue.writeBuffer(
+        instanceBuf,
+        0,
+        this.#instances.buffer,
+        this.#instances.byteOffset,
+        instanceBytes,
+      );
+      for (let i = 0; i < activeFloats; i++) {
+        this.#lastInstanceU32[i] = this.#instanceU32[i] ?? 0;
+      }
+      this.#lastUploadedInstanceCount = packed.visibleCount;
+      uploadedBytes += instanceBytes;
+    }
 
     if (!this.#bindGroup || this.#boundFrameBuffer !== ctx.frameUniforms) {
       this.#bindGroup = device.createBindGroup({
@@ -509,6 +601,7 @@ export class GorgeSpraybowsPass implements RenderPass {
       this.#stats.lastCoalesced = true;
       this.#stats.lastSkipReason = 'ok';
       this.#stats.usedF16 = this.#usedF16;
+      this.#stats.lastUploadedBytes = uploadedBytes;
       return;
     }
 
@@ -543,6 +636,7 @@ export class GorgeSpraybowsPass implements RenderPass {
     this.#stats.lastCoalesced = false;
     this.#stats.lastSkipReason = 'ok';
     this.#stats.usedF16 = this.#usedF16;
+    this.#stats.lastUploadedBytes = uploadedBytes;
   }
 
   destroy(): void {
@@ -559,6 +653,7 @@ export class GorgeSpraybowsPass implements RenderPass {
     this.#stats.lastCoalesced = false;
     this.#stats.lastSkipReason = 'uninitialized';
     this.#stats.usedF16 = false;
+    this.#stats.lastUploadedBytes = 0;
   }
 
   #recordSkip(reason: GorgeSpraybowsSkipReason, cacheHit: boolean, probes: number): void {
@@ -568,6 +663,7 @@ export class GorgeSpraybowsPass implements RenderPass {
     this.#stats.probesThisFrame = probes;
     this.#stats.lastCoalesced = false;
     this.#stats.lastSkipReason = reason;
+    this.#stats.lastUploadedBytes = 0;
   }
 
   #destroyResources(): void {
@@ -579,6 +675,8 @@ export class GorgeSpraybowsPass implements RenderPass {
     this.#boundFrameBuffer = null;
     this.#pipeline = null;
     this.#layout = null;
+    this.#hasUploadedUniforms = false;
+    this.#lastUploadedInstanceCount = -1;
   }
 }
 

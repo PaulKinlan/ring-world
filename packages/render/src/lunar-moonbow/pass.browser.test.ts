@@ -160,13 +160,14 @@ describe('lunar-moonbow WebGPU browser tests', () => {
     // Silvery-pearlescent cool tint: balanced R/G/B with cool blue-silver edge.
     expect(statsA.avgB).toBeGreaterThanOrEqual(statsA.avgR * 0.9);
 
-    // 2. Exact 0-px reducedMotion freeze across +45 s.
+    // 2. Exact 0-px reducedMotion freeze across +45 s with 0-byte steady-state upload dedup.
     pass.setReducedMotion(true);
     view.set({ timeS: 12 }, true);
     const frozen0 = await captureFrame(renderer);
     view.set({ timeS: 57 }, true);
     const frozen1 = await captureFrame(renderer);
     expect(maxByteDiff(frozen0.rgba, frozen1.rgba)).toBe(0);
+    expect(pass.lastUploadedBytes).toBe(0);
     pass.setReducedMotion(false);
 
     // 3. Daylight strict 0-draw / 0-px skip.

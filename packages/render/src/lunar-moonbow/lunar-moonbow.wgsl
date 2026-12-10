@@ -135,10 +135,22 @@ fn lmOptionBSkyMask(dir: vec3<f32>) -> f32 {
   return clamp(max(windowMask, interiorAirPath), 0.0, 1.0);
 }
 
+fn clampLunarMoonbowHdr(raw: vec3<f32>, maxHdr: f32) -> vec3<f32> {
+  if (!(maxHdr > 0.0) || !(maxHdr <= 1e20)) {
+    return vec3<f32>(0.0);
+  }
+  let safeR = select(0.0, raw.r, raw.r > 0.0 && raw.r <= 1e20);
+  let safeG = select(0.0, raw.g, raw.g > 0.0 && raw.g <= 1e20);
+  let safeB = select(0.0, raw.b, raw.b > 0.0 && raw.b <= 1e20);
+  let safe = vec3<f32>(safeR, safeG, safeB);
+  let peak = max(safe.r, max(safe.g, safe.b));
+  return select(safe, safe * (maxHdr / peak), peak > maxHdr);
+}
+
 @fragment
 fn fs(in: VOut) -> @location(0) vec4<f32> {
   let strength = lm.antiLight.w;
-  if (strength <= 1e-4) {
+  if (!(strength > 1e-4) || !(strength <= 1e20)) {
     return vec4<f32>(0.0);
   }
 
@@ -148,7 +160,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     lm.camRight.xyz * (in.ndc.x * lm.camRight.w) +
     lm.camUp.xyz * (in.ndc.y * lm.camFwd.w);
   let len2 = dot(rawDir, rawDir);
-  if (len2 <= 1e-12) {
+  if (!(len2 > 1e-12) || !(len2 <= 1e20)) {
     return vec4<f32>(0.0);
   }
   let rd = rawDir * inverseSqrt(len2);
@@ -241,10 +253,13 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     0.07 * sin(az * 5.0 + seedPhase + drift * 0.18) +
     0.05 * cos(rd.z * 11.0 - az * 3.0 - drift * 0.11);
 
-  let scale = lmf16(strength * depthVis * horizonVis * mistVeil);
-  let tint = lmvec3(lmf16(lm.archTint.r), lmf16(lm.archTint.g), lmf16(lm.archTint.b));
+  let scale = lmf16(clamp(strength * depthVis * horizonVis * mistVeil, 0.0, 2.0));
+  let safeTintR = select(0.88, clamp(lm.archTint.r, 0.0, 2.0), lm.archTint.r >= 0.0 && lm.archTint.r <= 1e6);
+  let safeTintG = select(0.92, clamp(lm.archTint.g, 0.0, 2.0), lm.archTint.g >= 0.0 && lm.archTint.g <= 1e6);
+  let safeTintB = select(1.0, clamp(lm.archTint.b, 0.0, 2.0), lm.archTint.b >= 0.0 && lm.archTint.b <= 1e6);
+  let tint = lmvec3(lmf16(safeTintR), lmf16(safeTintG), lmf16(safeTintB));
   let rawRgb = (primaryRgb + veilRgb + secondaryRgb) * tint * scale;
-  let capped = min(rawRgb, lmvec3(lmf16(lm.archTint.w)));
+  let capped = clampLunarMoonbowHdr(vec3<f32>(rawRgb), lm.archTint.w);
 
-  return vec4<f32>(vec3<f32>(capped), 0.0);
+  return vec4<f32>(capped, 0.0);
 }

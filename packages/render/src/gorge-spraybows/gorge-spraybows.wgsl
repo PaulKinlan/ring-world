@@ -65,8 +65,8 @@ fn vsMain(
   let effAlphaScale = inst.attrib.x * distFade * (0.45 + 0.55 * sunGain) * 0.54;
 
   var out: VsOut;
-  if (effAlphaScale <= 0.002) {
-    out.pos = vec4<f32>(0.0, 0.0, 2.0, 1.0);
+  if (!(effAlphaScale > 0.002) || !(effAlphaScale <= 1e20)) {
+    out.pos = vec4<f32>(2.0, 2.0, 0.0, 1.0);
     out.uvFade = gsvec4(gsf16(0.0));
     out.attrib = vec4<f32>(0.0);
     out.mistStar = gsvec3(gsf16(0.0));
@@ -104,17 +104,35 @@ fn vsMain(
   let brightScale = 0.36 + 0.28 * sunGain;
   let skyLight = clamp(u.skyStar.x, 0.12, 1.35);
 
+  let safeHdrCap = select(0.34, clamp(u.camBasis.w, 0.0, 2.0), u.camBasis.w >= 0.0 && u.camBasis.w <= 1e6);
+  let safeStarR = select(1.0, clamp(u.skyStar.y, 0.0, 2.0), u.skyStar.y >= 0.0 && u.skyStar.y <= 1e6);
+  let safeStarG = select(1.0, clamp(u.skyStar.z, 0.0, 2.0), u.skyStar.z >= 0.0 && u.skyStar.z <= 1e6);
+  let safeStarB = select(1.0, clamp(u.skyStar.w, 0.0, 2.0), u.skyStar.w >= 0.0 && u.skyStar.w <= 1e6);
+  let safeStar = vec3<f32>(safeStarR, safeStarG, safeStarB);
+
   out.pos = frame.viewProj * vec4<f32>(camRel, 1.0);
   out.uvFade = gsvec4(
     gsf16(qx),
     gsf16(qv),
-    gsf16(inst.shape.w),
-    gsf16(u.camBasis.w),
+    gsf16(clamp(inst.shape.w, -1.0, 1.0)),
+    gsf16(safeHdrCap),
   );
   out.attrib = vec4<f32>(effAlphaScale, inst.attrib.z, phase1, phase2);
   out.mistStar = gsvec3(vec3<f32>(0.68, 0.80, 0.88) * clamp(skyLight, 0.25, 1.1) * brightScale);
-  out.starBright = gsvec3(u.skyStar.yzw * brightScale);
+  out.starBright = gsvec3(safeStar * brightScale);
   return out;
+}
+
+fn clampGorgeSpraybowsHdr(raw: vec3<f32>, maxHdr: f32) -> vec3<f32> {
+  if (!(maxHdr > 0.0) || !(maxHdr <= 1e20)) {
+    return vec3<f32>(0.0);
+  }
+  let safeR = select(0.0, raw.r, raw.r > 0.0 && raw.r <= 1e20);
+  let safeG = select(0.0, raw.g, raw.g > 0.0 && raw.g <= 1e20);
+  let safeB = select(0.0, raw.b, raw.b > 0.0 && raw.b <= 1e20);
+  let safe = vec3<f32>(safeR, safeG, safeB);
+  let peak = max(safe.r, max(safe.g, safe.b));
+  return select(safe, safe * (maxHdr / peak), peak > maxHdr);
 }
 
 // Algebraic 6-band pastel spectral curve (`band in [0, 1]`: violet -> cyan -> mint -> gold -> amber -> rose).
@@ -146,7 +164,7 @@ fn fsMain(in: VsOut) -> @location(0) vec4<f32> {
   let topFade = 1.0 - smoothstep(0.78, 1.0, vCoord);
   let edgeFade = 1.0 - smoothstep(0.68, 1.0, abs(uCoord));
   let envScale = baseFade * topFade * edgeFade * effAlphaScale;
-  if (envScale <= 0.002) {
+  if (!(envScale > 0.002) || !(envScale <= 1e20)) {
     return vec4<f32>(0.0);
   }
 
@@ -155,7 +173,7 @@ fn fsMain(in: VsOut) -> @location(0) vec4<f32> {
   let vArc = vCoord * 1.08 - 0.04;
   let ux = uTilted * 0.96;
   let r2 = ux * ux + vArc * vArc;
-  if (r2 >= 0.7744) {
+  if (!(r2 >= 0.0) || !(r2 < 0.7744)) {
     return vec4<f32>(0.0);
   }
 
@@ -165,7 +183,7 @@ fn fsMain(in: VsOut) -> @location(0) vec4<f32> {
   let bowProfile = bowInner * bowOuter;
   let innerVeil = (1.0 - smoothstep(0.24, 0.58, r)) * smoothstep(0.06, 0.34, vCoord);
   let shapeMax = max(bowProfile, innerVeil * 0.36);
-  if (shapeMax * envScale <= 0.002) {
+  if (!(shapeMax * envScale > 0.002) || !(shapeMax * envScale <= 1e20)) {
     return vec4<f32>(0.0);
   }
 
@@ -176,7 +194,7 @@ fn fsMain(in: VsOut) -> @location(0) vec4<f32> {
   let shimmer = 0.56 + 0.44 * (0.6 * mist1 + 0.4 * mist2);
 
   let alpha = min(shapeMax * shimmer * envScale, 0.52);
-  if (alpha <= 0.002) {
+  if (!(alpha > 0.002) || !(alpha <= 1e20)) {
     return vec4<f32>(0.0);
   }
 
@@ -186,8 +204,8 @@ fn fsMain(in: VsOut) -> @location(0) vec4<f32> {
     let spectralRgb = pastelSpectrum6(gsf16(band)) * in.starBright;
     rawRgb = mix(rawRgb, spectralRgb, gsf16(clamp(bowProfile * 0.88, 0.0, 1.0)));
   }
-  let rgb = min(rawRgb, gsvec3(in.uvFade.w));
+  let rgb = clampGorgeSpraybowsHdr(vec3<f32>(rawRgb), f32(in.uvFade.w));
 
   // Premultiplied alpha output for `one` / `one-minus-src-alpha` compositing.
-  return vec4<f32>(vec3<f32>(rgb * gsf16(alpha)), alpha);
+  return vec4<f32>(rgb * alpha, alpha);
 }

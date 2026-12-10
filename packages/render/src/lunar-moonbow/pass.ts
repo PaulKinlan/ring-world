@@ -80,6 +80,13 @@ export class LunarMoonbowPass implements RenderPass {
 
   // Pre-allocated CPU scratch (zero per-frame heap allocations).
   readonly #uniforms = new Float32Array(LUNAR_MOONBOW_UNIFORM_FLOATS);
+  readonly #uniformU32 = new Uint32Array(
+    this.#uniforms.buffer,
+    this.#uniforms.byteOffset,
+    LUNAR_MOONBOW_UNIFORM_FLOATS,
+  );
+  readonly #lastUniformU32 = new Uint32Array(LUNAR_MOONBOW_UNIFORM_FLOATS);
+  #hasUploadedUniforms = false;
   readonly #scratch = createLunarMoonbowScratch();
   readonly #colorAttachment: GPURenderPassColorAttachment = {
     view: undefined as unknown as GPUTextureView,
@@ -102,6 +109,8 @@ export class LunarMoonbowPass implements RenderPass {
   lastStrength = 0;
   /** Last estimated nocturnal humidity `[0, 1]`. */
   lastHumidity = 0;
+  /** Uniform bytes uploaded via `writeBuffer` on the last frame (`0` on skip or steady-state dedup). */
+  lastUploadedBytes = 0;
 
   constructor(opts: LunarMoonbowPassOptions = {}) {
     this.#reducedMotion = Boolean(opts.reducedMotion);
@@ -149,13 +158,8 @@ export class LunarMoonbowPass implements RenderPass {
 
     let paramsBuffer: GPUBuffer | null = null;
     try {
-      const hasF16 =
+      const wantsF16 =
         typeof device.features?.has === 'function' && device.features.has('shader-f16');
-      const code = hasF16 ? LUNAR_MOONBOW_SHADER_F16_WGSL : LUNAR_MOONBOW_SHADER_WGSL;
-      const module = device.createShaderModule({
-        label: hasF16 ? 'lunar-moonbow.f16' : 'lunar-moonbow',
-        code,
-      });
       const layout = device.createBindGroupLayout({
         label: 'lunar-moonbow',
         entries: [
@@ -171,49 +175,83 @@ export class LunarMoonbowPass implements RenderPass {
           },
         ],
       });
-      const fragmentState: GPUFragmentState = {
-        module,
-        entryPoint: 'fs',
-        targets: [
-          {
-            format: SCENE_COLOR_FORMAT,
-            blend: {
-              color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
-              alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+      const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
+
+      const createPipeline = async (
+        desc: GPURenderPipelineDescriptor,
+      ): Promise<GPURenderPipeline> => {
+        if (typeof device.createRenderPipelineAsync === 'function') {
+          try {
+            return await device.createRenderPipelineAsync(desc);
+          } catch (asyncErr) {
+            if (this.#initToken !== token || this.#destroyed) throw asyncErr;
+            if (typeof device.createRenderPipeline === 'function') {
+              return device.createRenderPipeline(desc);
+            }
+            throw asyncErr;
+          }
+        }
+        return device.createRenderPipeline(desc);
+      };
+
+      const buildPipelines = async (
+        enableF16: boolean,
+      ): Promise<{ depthless: GPURenderPipeline; readOnlyDepth: GPURenderPipeline } | null> => {
+        const code = enableF16 ? LUNAR_MOONBOW_SHADER_F16_WGSL : LUNAR_MOONBOW_SHADER_WGSL;
+        const module = device.createShaderModule({
+          label: enableF16 ? 'lunar-moonbow.f16' : 'lunar-moonbow',
+          code,
+        });
+        const fragmentState: GPUFragmentState = {
+          module,
+          entryPoint: 'fs',
+          targets: [
+            {
+              format: SCENE_COLOR_FORMAT,
+              blend: {
+                color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+                alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+              },
             },
+          ],
+        };
+        const baseDesc: GPURenderPipelineDescriptor = {
+          label: 'lunar-moonbow',
+          layout: pipelineLayout,
+          vertex: { module, entryPoint: 'vs' },
+          fragment: fragmentState,
+          primitive: { topology: 'triangle-list', cullMode: 'none' },
+        };
+        const depthless = await createPipeline(baseDesc);
+        if (this.#initToken !== token || this.#destroyed) {
+          return null;
+        }
+        const roDesc: GPURenderPipelineDescriptor = {
+          ...baseDesc,
+          label: 'lunar-moonbow (ro-depth)',
+          depthStencil: {
+            format: SCENE_DEPTH_FORMAT,
+            depthWriteEnabled: false,
+            depthCompare: 'greater-equal',
           },
-        ],
-      };
-      const baseDesc: GPURenderPipelineDescriptor = {
-        label: 'lunar-moonbow',
-        layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
-        vertex: { module, entryPoint: 'vs' },
-        fragment: fragmentState,
-        primitive: { topology: 'triangle-list', cullMode: 'none' },
+        };
+        const readOnlyDepth = await createPipeline(roDesc);
+        if (this.#initToken !== token || this.#destroyed) {
+          return null;
+        }
+        return { depthless, readOnlyDepth };
       };
 
-      const depthless =
-        typeof device.createRenderPipelineAsync === 'function'
-          ? await device.createRenderPipelineAsync(baseDesc)
-          : device.createRenderPipeline(baseDesc);
-      if (this.#initToken !== token || this.#destroyed) {
-        return;
+      let hasF16 = wantsF16;
+      let built: { depthless: GPURenderPipeline; readOnlyDepth: GPURenderPipeline } | null;
+      try {
+        built = await buildPipelines(hasF16);
+      } catch (err) {
+        if (!hasF16 || this.#initToken !== token || this.#destroyed) throw err;
+        hasF16 = false;
+        built = await buildPipelines(false);
       }
-
-      const roDesc: GPURenderPipelineDescriptor = {
-        ...baseDesc,
-        label: 'lunar-moonbow (ro-depth)',
-        depthStencil: {
-          format: SCENE_DEPTH_FORMAT,
-          depthWriteEnabled: false,
-          depthCompare: 'greater-equal',
-        },
-      };
-      const readOnlyDepth =
-        typeof device.createRenderPipelineAsync === 'function'
-          ? await device.createRenderPipelineAsync(roDesc)
-          : device.createRenderPipeline(roDesc);
-      if (this.#initToken !== token || this.#destroyed) {
+      if (!built || this.#initToken !== token || this.#destroyed) {
         return;
       }
 
@@ -229,10 +267,12 @@ export class LunarMoonbowPass implements RenderPass {
 
       this.#device = device;
       this.#layout = layout;
-      this.#pipeline = depthless;
-      this.#readOnlyDepthPipeline = readOnlyDepth;
+      this.#pipeline = built.depthless;
+      this.#readOnlyDepthPipeline = built.readOnlyDepth;
       this.#paramsBuffer = paramsBuffer;
+      this.#hasUploadedUniforms = false;
       this.#usingF16 = hasF16;
+      this.lastUploadedBytes = 0;
     } catch (err) {
       safeDestroy(paramsBuffer);
       if (this.#initToken === token) {
@@ -247,27 +287,33 @@ export class LunarMoonbowPass implements RenderPass {
     this.lastCoalesced = false;
     this.lastStrength = 0;
     this.lastHumidity = 0;
+    this.lastUploadedBytes = 0;
 
     const device = this.#device;
     const pipeline = this.#pipeline;
     const paramsBuffer = this.#paramsBuffer;
+    const layout = this.#layout;
     const ring = ctx?.ring ?? this.#ring;
+    const hifiCtx = ctx as HifiFrameContext;
+    const shared = hifiCtx?.sharedColorPass;
+    const sharedPipe =
+      pipeline && resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
     if (
       this.#destroyed ||
       !device ||
       !pipeline ||
       !paramsBuffer ||
+      !layout ||
       !ring ||
       !ctx?.view ||
-      !ctx.colorView ||
       !ctx.depthView ||
-      !ctx.encoder
+      (!sharedPipe &&
+        (!ctx.colorView || !ctx.encoder || typeof ctx.encoder.beginRenderPass !== 'function'))
     ) {
       this.lastSkipReason = 'uninitialized';
       return;
     }
 
-    const hifiCtx = ctx as HifiFrameContext;
     const targetW = hifiCtx.targets?.internalWidth;
     const targetH = hifiCtx.targets?.internalHeight;
     const rawW =
@@ -301,21 +347,32 @@ export class LunarMoonbowPass implements RenderPass {
     }
 
     this.lastSkipReason = 'active';
-    device.queue.writeBuffer(
-      paramsBuffer,
-      0,
-      this.#uniforms.buffer,
-      this.#uniforms.byteOffset,
-      LUNAR_MOONBOW_UNIFORM_BYTES,
-    );
+    let uniformsDirty = !this.#hasUploadedUniforms;
+    if (!uniformsDirty) {
+      for (let i = 0; i < LUNAR_MOONBOW_UNIFORM_FLOATS; i++) {
+        if (this.#uniformU32[i] !== this.#lastUniformU32[i]) {
+          uniformsDirty = true;
+          break;
+        }
+      }
+    }
+    if (uniformsDirty) {
+      device.queue.writeBuffer(
+        paramsBuffer,
+        0,
+        this.#uniforms.buffer,
+        this.#uniforms.byteOffset,
+        LUNAR_MOONBOW_UNIFORM_BYTES,
+      );
+      this.#lastUniformU32.set(this.#uniformU32);
+      this.#hasUploadedUniforms = true;
+      this.lastUploadedBytes = LUNAR_MOONBOW_UNIFORM_BYTES;
+    }
 
     if (!this.#bindGroup || this.#boundDepthView !== ctx.depthView) {
-      if (!this.#layout) {
-        return;
-      }
       this.#bindGroup = device.createBindGroup({
         label: 'lunar-moonbow',
-        layout: this.#layout,
+        layout,
         entries: [
           { binding: 0, resource: { buffer: paramsBuffer } },
           { binding: 1, resource: ctx.depthView },
@@ -324,8 +381,6 @@ export class LunarMoonbowPass implements RenderPass {
       this.#boundDepthView = ctx.depthView;
     }
 
-    const shared = hifiCtx.sharedColorPass;
-    const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
     if (shared && sharedPipe) {
       applySharedColorViewport(
         shared.encoder,
@@ -339,11 +394,6 @@ export class LunarMoonbowPass implements RenderPass {
       shared.encoder.draw(3, 1);
       this.lastDrawCalls = 1;
       this.lastCoalesced = true;
-      return;
-    }
-
-    if (typeof ctx.encoder.beginRenderPass !== 'function') {
-      this.lastSkipReason = 'uninitialized';
       return;
     }
 
@@ -384,6 +434,8 @@ export class LunarMoonbowPass implements RenderPass {
     this.#colorAttachment.view = undefined as unknown as GPUTextureView;
     this.#device = null;
     this.#usingF16 = false;
+    this.#hasUploadedUniforms = false;
+    this.lastUploadedBytes = 0;
   }
 }
 
