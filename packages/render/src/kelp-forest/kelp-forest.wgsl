@@ -42,6 +42,15 @@ const KF_TAU: f32 = 6.28318530718;
 const KF_SEGMENTS: u32 = 6u;
 const KF_RIBBON_VERTS: u32 = 36u;
 const KF_INV_SEGMENTS: f32 = 1.0 / 6.0;
+const KF_HDR_CAP: f32 = 2.4;
+
+fn kfClampHdr(rgb: vec3<f32>) -> kfvec3 {
+  // Pre-cast clamp to [0, 64] guarantees finite f16 arithmetic even under extreme radiance.
+  let finite = clamp(max(rgb, vec3<f32>(0.0)), vec3<f32>(0.0), vec3<f32>(64.0));
+  let peak = max(finite.x, max(finite.y, finite.z));
+  let scaled = select(finite, finite * (KF_HDR_CAP / max(peak, 1e-5)), peak > KF_HDR_CAP);
+  return kfvec3(kff16(scaled.x), kff16(scaled.y), kff16(scaled.z));
+}
 
 @vertex
 fn vs(
@@ -155,8 +164,18 @@ fn vs(
 
   var out: VOut;
   out.pos = frame.viewProj * vec4<f32>(camRel, 1.0);
-  out.uvPartFade = kfvec4(kff16(uvX), kff16(uvY), kff16(partId), kff16(farFade));
-  out.depthTint = kfvec4(kff16(max(-worldZ, 0.0)), kff16(amberTint), kff16(phase01), kff16(0.0));
+  out.uvPartFade = kfvec4(
+    kff16(clamp(uvX, -2.0, 2.0)),
+    kff16(clamp(uvY, -2.0, 2.0)),
+    kff16(partId),
+    kff16(clamp(farFade, 0.0, 1.0)),
+  );
+  out.depthTint = kfvec4(
+    kff16(clamp(max(-worldZ, 0.0), 0.0, 64.0)),
+    kff16(clamp(amberTint, 0.0, 1.0)),
+    kff16(clamp(phase01, 0.0, 1.0)),
+    kff16(0.0),
+  );
   return out;
 }
 
@@ -174,10 +193,13 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let amberTint = f32(in.depthTint.y);
   let phase01 = f32(in.depthTint.z);
 
-  let sunGain = kf.params.y;
-  let ambGain = kf.params.z;
+  let sunGain = clamp(kf.params.y, 0.0, 4.0);
+  let ambGain = clamp(kf.params.z, 0.0, 4.0);
   let lightFactor = 0.34 * ambGain + 0.66 * sunGain;
   let depthAtten = 1.0 - smoothstep(0.4, 13.5, subDepth);
+
+  var rawRgb = vec3<f32>(0.0);
+  var alpha = 0.0;
 
   if (partId > 0.5) {
     // Subsurface sunlit kelp canopy mat: tangled golden-olive floating fronds.
@@ -190,30 +212,33 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     let wispDetail = 0.62 + 0.38 * cos(u * 9.0 - v * 7.5 + phase01 * KF_TAU);
     let radialFade = 1.0 - smoothstep(0.28, 1.0, r);
     let mask = radialFade * frondLobes * wispDetail;
-    let alpha = clamp(mask * distFade * 0.72, 0.0, 0.72);
+    alpha = clamp(mask * distFade * 0.72, 0.0, 0.72);
     if (alpha <= 0.008) {
       discard;
     }
     let canopyCol = mix(kf.deepColor.rgb, kf.amberColor.rgb, clamp(0.45 + 0.45 * amberTint + 0.15 * frondLobes, 0.0, 1.0));
-    let rgb = mix(kf.waterTint.rgb, canopyCol * lightFactor, 0.82);
-    return vec4<f32>(rgb * alpha, alpha);
+    rawRgb = mix(kf.waterTint.rgb, canopyCol * lightFactor, 0.82);
+  } else {
+    // Swaying vertical giant kelp frond ribbons: central stipe + undulating serrated leaf blades.
+    let absU = abs(u);
+    let bladeWave = 0.5 + 0.5 * sin(v * 18.0 + phase01 * KF_TAU + absU * 2.5);
+    let bladeWidth = mix(0.28, 0.96, bladeWave) * (1.0 - 0.35 * smoothstep(0.75, 1.0, v));
+    let stipeMask = 1.0 - smoothstep(0.08, 0.22, absU);
+    let leafMask = 1.0 - smoothstep(bladeWidth * 0.62, bladeWidth, absU);
+    let frondMask = max(stipeMask, leafMask * 0.92);
+    let endTaper = smoothstep(0.0, 0.08, v) * (1.0 - smoothstep(0.92, 1.0, v));
+    alpha = clamp(frondMask * endTaper * distFade * (0.48 + 0.38 * depthAtten), 0.0, 0.84);
+    if (alpha <= 0.008) {
+      discard;
+    }
+
+    let heightBlend = clamp(v * 0.75 + amberTint * 0.25, 0.0, 1.0);
+    let kelpCol = mix(kf.deepColor.rgb, kf.amberColor.rgb, heightBlend) * lightFactor;
+    rawRgb = mix(kf.waterTint.rgb * lightFactor, kelpCol, 0.32 + 0.68 * depthAtten);
   }
 
-  // Swaying vertical giant kelp frond ribbons: central stipe + undulating serrated leaf blades.
-  let absU = abs(u);
-  let bladeWave = 0.5 + 0.5 * sin(v * 18.0 + phase01 * KF_TAU + absU * 2.5);
-  let bladeWidth = mix(0.28, 0.96, bladeWave) * (1.0 - 0.35 * smoothstep(0.75, 1.0, v));
-  let stipeMask = 1.0 - smoothstep(0.08, 0.22, absU);
-  let leafMask = 1.0 - smoothstep(bladeWidth * 0.62, bladeWidth, absU);
-  let frondMask = max(stipeMask, leafMask * 0.92);
-  let endTaper = smoothstep(0.0, 0.08, v) * (1.0 - smoothstep(0.92, 1.0, v));
-  let alpha = clamp(frondMask * endTaper * distFade * (0.48 + 0.38 * depthAtten), 0.0, 0.84);
-  if (alpha <= 0.008) {
-    discard;
-  }
-
-  let heightBlend = clamp(v * 0.75 + amberTint * 0.25, 0.0, 1.0);
-  let kelpCol = mix(kf.deepColor.rgb, kf.amberColor.rgb, heightBlend) * lightFactor;
-  let rgb = mix(kf.waterTint.rgb * lightFactor, kelpCol, 0.32 + 0.68 * depthAtten);
-  return vec4<f32>(rgb * alpha, alpha);
+  let cappedRgb = kfClampHdr(rawRgb);
+  let safeAlpha = kff16(clamp(alpha, 0.0, 1.0));
+  let premul = cappedRgb * safeAlpha;
+  return vec4<f32>(f32(premul.x), f32(premul.y), f32(premul.z), f32(safeAlpha));
 }

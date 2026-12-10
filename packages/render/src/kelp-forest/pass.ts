@@ -21,6 +21,7 @@ import kelpForestBodyWgsl from './kelp-forest.wgsl?raw';
 import {
   defaultKelpHeightSampler,
   KELP_FOREST_FLAG,
+  KELP_FOREST_HDR_CAP,
   KELP_FOREST_INSTANCE_BYTES,
   KELP_FOREST_INSTANCE_FLOATS,
   KELP_FOREST_MAX_CLUSTERS,
@@ -40,7 +41,7 @@ import {
 
 /** Feature flag gating shallow-coast swaying giant kelp forests (`?flags=kelp-forest`). */
 export const flag = KELP_FOREST_FLAG;
-export { KELP_FOREST_PASS_ORDER };
+export { KELP_FOREST_HDR_CAP, KELP_FOREST_PASS_ORDER };
 
 const GPU_STAGE_VERTEX = 0x1;
 const GPU_STAGE_FRAGMENT = 0x2;
@@ -48,8 +49,14 @@ const GPU_USAGE_COPY_DST = 0x08;
 const GPU_USAGE_UNIFORM = 0x40;
 const GPU_USAGE_STORAGE = 0x80;
 
-const KF_F32_ALIASES = 'alias kff16 = f32;\nalias kfvec4 = vec4<f32>;';
-const KF_F16_ALIASES = 'enable f16;\nalias kff16 = f16;\nalias kfvec4 = vec4<f16>;';
+const KF_F32_ALIASES = 'alias kff16 = f32;\nalias kfvec3 = vec3<f32>;\nalias kfvec4 = vec4<f32>;';
+const KF_F16_ALIASES =
+  'enable f16;\nalias kff16 = f16;\nalias kfvec3 = vec3<f16>;\nalias kfvec4 = vec4<f16>;';
+
+export function deviceHasShaderF16(device: GPUDevice | null | undefined): boolean {
+  const features = device?.features;
+  return Boolean(features && typeof features.has === 'function' && features.has('shader-f16'));
+}
 
 /** Composes WGSL for `KelpForestPass` (`shader-f16` packed varyings or `f32` fallback). */
 export function buildKelpForestShaderWgsl(useF16 = false): string {
@@ -61,8 +68,9 @@ export function buildKelpForestShaderWgsl(useF16 = false): string {
   );
 }
 
-/** Full composed WGSL source (`f32` fallback exported for unit/static checks). */
+/** Full composed WGSL sources (`f32` fallback and `shader-f16` variant exported for unit/static checks). */
 export const KELP_FOREST_SHADER_WGSL = buildKelpForestShaderWgsl(false);
+export const KELP_FOREST_SHADER_F16_WGSL = buildKelpForestShaderWgsl(true);
 
 function safeDestroy(resource: { destroy(): void } | null | undefined): void {
   try {
@@ -136,6 +144,8 @@ export class KelpForestPass implements RenderPass {
   };
   readonly #passDesc: GPURenderPassDescriptor;
 
+  lastUsedF16 = false;
+
   constructor(opts: KelpForestPassOptions = {}) {
     this.#active = opts.active ?? true;
     this.#reducedMotion = opts.reducedMotion ?? false;
@@ -150,6 +160,10 @@ export class KelpForestPass implements RenderPass {
 
   get stats(): Readonly<KelpForestPassStats> {
     return this.#stats;
+  }
+
+  get usingF16(): boolean {
+    return this.#usedF16;
   }
 
   get active(): boolean {
@@ -198,12 +212,15 @@ export class KelpForestPass implements RenderPass {
     this.#ring = ring;
     this.#cache.invalidate();
     this.#destroyResources();
-    this.#device = device;
+    this.#device = null;
+    this.#usedF16 = false;
+    this.lastUsedF16 = false;
+    this.#stats.usedF16 = false;
 
     let uniformBuffer: GPUBuffer | null = null;
     let storageBuffer: GPUBuffer | null = null;
     try {
-      const useF16 = device.features?.has('shader-f16') === true;
+      const useF16 = deviceHasShaderF16(device);
       const layout = device.createBindGroupLayout({
         label: 'kelp-forest.bgl',
         entries: [
@@ -229,7 +246,7 @@ export class KelpForestPass implements RenderPass {
         bindGroupLayouts: [layout],
       });
       const module = device.createShaderModule({
-        label: 'kelp-forest.shader',
+        label: useF16 ? 'kelp-forest.shader-f16' : 'kelp-forest.shader',
         code: buildKelpForestShaderWgsl(useF16),
       });
       const pipelineDesc: GPURenderPipelineDescriptor = {
@@ -286,6 +303,7 @@ export class KelpForestPass implements RenderPass {
         return;
       }
 
+      this.#device = device;
       this.#layout = layout;
       this.#pipeline = pipeline;
       this.#uniformBuffer = uniformBuffer;
@@ -310,6 +328,7 @@ export class KelpForestPass implements RenderPass {
   }
 
   encode(baseCtx: FrameContext): void {
+    this.lastUsedF16 = false;
     const ctx = baseCtx as HifiFrameContext;
     const device = this.#device;
     const pipeline = this.#pipeline;
@@ -492,6 +511,7 @@ export class KelpForestPass implements RenderPass {
     this.#stats.lastCoalesced = coalesced;
     this.#stats.lastSkipReason = 'ok';
     this.#stats.usedF16 = this.#usedF16;
+    this.lastUsedF16 = this.#usedF16;
     this.#stats.cacheHit = this.#packResult.cacheHit;
     this.#stats.probesThisFrame = this.#packResult.probes;
   }
@@ -503,6 +523,7 @@ export class KelpForestPass implements RenderPass {
     this.#device = null;
     this.#ring = null;
     this.#usedF16 = false;
+    this.lastUsedF16 = false;
     this.#stats.visibleCount = 0;
     this.#stats.drawCalls = 0;
     this.#stats.lastCoalesced = false;

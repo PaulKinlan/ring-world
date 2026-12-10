@@ -7,11 +7,12 @@ import {
   absS,
   floorMod,
   PASS_ORDER,
+  type RingPos,
   type RingSpec,
   TILE_BASE_M,
   type ViewState,
 } from '@arcward/core';
-import { isCappedCylinder, isOneillWindowStrip } from '../sky/oneill.ts';
+import { isCappedCylinder, windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightRaw } from '../terrain/synthetic.ts';
 
 /** Feature flag gating shallow-coast swaying giant kelp forests (`?flags=kelp-forest`). */
@@ -49,6 +50,8 @@ export const KELP_FOREST_MIN_BED_H_M = -14.0;
 export const KELP_FOREST_MAX_BED_H_M = -2.0;
 /** Subsurface canopy crown elevation beneath the water surface (metres). */
 export const KELP_FOREST_CANOPY_Z_M = -0.25;
+/** Hue-preserving finite HDR luminance ceiling matching `KF_HDR_CAP` in WGSL. */
+export const KELP_FOREST_HDR_CAP = 2.4;
 
 export type KelpForestSkipReason =
   | 'ok'
@@ -127,27 +130,70 @@ function wrapDeltaS(targetS: number, originS: number, circM: number): number {
 }
 
 /**
+ * Returns the O'Neill Option B `(land + window)` band pair count for `ring` (`0` for open rings
+ * and Option A continuous land). Normalizes even (`bands: 6` -> 3), odd (`bands: 3` -> 3), and
+ * omitted/defaulted `bands` on `ends: 'caps'` + `generator: 'oneill-banded-v1'` (-> 3 pairs).
+ */
+export function kelpForestOneillBandPairCount(
+  ring:
+    | Pick<RingSpec, 'ends' | 'bands' | 'generator'>
+    | { readonly ends?: unknown; readonly bands?: unknown; readonly generator?: unknown }
+    | null
+    | undefined,
+): number {
+  if (ring?.ends !== 'caps') return 0;
+  const pairs = windowBandPairCount(ring);
+  if (pairs > 0) return pairs;
+  const rawBands = 'bands' in ring ? ring.bands : undefined;
+  if (
+    ring.generator === 'oneill-banded-v1' &&
+    (rawBands === undefined || typeof rawBands !== 'number' || !Number.isFinite(rawBands))
+  ) {
+    return 3;
+  }
+  return 0;
+}
+
+function isSNormOnOneillWindowPair(sNorm: number, pairs: number): boolean {
+  if (pairs <= 0 || !Number.isFinite(sNorm)) return false;
+  const f = floorMod(sNorm, 1);
+  const p = floorMod(f * pairs, 1);
+  return p >= 0.5;
+}
+
+/**
  * Returns `true` when `absSCoord` (including canopy radius plus a `1.5%` angular safety margin)
- * overlaps a transparent glass window strip on a banded O'Neill Option B cylinder (`ends === 'caps'`,
- * `bands >= 2`). Always `false` on open rings and Option A continuous cylinders.
+ * overlaps a transparent glass window strip on a banded O'Neill Option B cylinder (`3L+3W`,
+ * including omitted `bands` on `oneill-banded-v1`). Always `false` on open rings and Option A.
  */
 export function isKelpInOneillWindow(
   ring: RingSpec,
   absSCoord: number,
   canopyRadiusM = 6,
 ): boolean {
-  if (!isCappedCylinder(ring)) return false;
-  const bands = ring.bands;
-  if (typeof bands !== 'number' || !Number.isFinite(bands) || bands < 2) return false;
+  const pairs = kelpForestOneillBandPairCount(ring);
+  if (pairs <= 0 || !Number.isFinite(absSCoord)) return false;
   const circM = ring.circumferenceM;
   if (!Number.isFinite(circM) || circM <= 0) return false;
 
   const sNorm = floorMod(absSCoord, circM) / circM;
   const marginNorm = 0.015 + Math.max(0, canopyRadiusM * 1.5) / circM;
-  if (isOneillWindowStrip(ring, sNorm)) return true;
-  if (isOneillWindowStrip(ring, sNorm - marginNorm)) return true;
-  if (isOneillWindowStrip(ring, sNorm + marginNorm)) return true;
+  if (isSNormOnOneillWindowPair(sNorm, pairs)) return true;
+  if (isSNormOnOneillWindowPair(sNorm - marginNorm, pairs)) return true;
+  if (isSNormOnOneillWindowPair(sNorm + marginNorm, pairs)) return true;
   return false;
+}
+
+/** Multi-tile `absS(pos)` O'Neill Option B glass-bay exclusion helper for any `RingPos`. */
+export function isKelpPosInOneillWindow(
+  ring: RingSpec | null | undefined,
+  pos: RingPos | null | undefined,
+  canopyRadiusM = 6,
+): boolean {
+  if (!ring || !pos) return false;
+  const sAbs = absS(pos);
+  if (!Number.isFinite(sAbs)) return false;
+  return isKelpInOneillWindow(ring, sAbs, canopyRadiusM);
 }
 
 /**
@@ -190,6 +236,7 @@ interface CachedKelpSlot {
 export class KelpForestCellCache {
   ring: RingSpec | null = null;
   sampler: KelpHeightSampler | null = null;
+  bandPairs = -1;
   camCellS = Number.NaN;
   camCellU = Number.NaN;
   spawnChance = -1;
@@ -214,6 +261,7 @@ export class KelpForestCellCache {
   invalidate(): void {
     this.ring = null;
     this.sampler = null;
+    this.bandPairs = -1;
     this.camCellS = Number.NaN;
     this.camCellU = Number.NaN;
     this.spawnChance = -1;
@@ -272,9 +320,11 @@ export function packKelpForestInto(
   const camCellU = Math.floor(camU / cellU);
   const spawnChance = clamp(opts.spawnChance ?? 0.68, 0.05, 0.98);
 
+  const bandPairs = kelpForestOneillBandPairCount(ring);
   const hit =
     cache.ring === ring &&
     cache.sampler === sampler &&
+    cache.bandPairs === bandPairs &&
     cache.camCellS === camCellS &&
     cache.camCellU === camCellU &&
     cache.spawnChance === spawnChance;
@@ -345,6 +395,7 @@ export function packKelpForestInto(
 
     cache.ring = ring;
     cache.sampler = sampler;
+    cache.bandPairs = bandPairs;
     cache.camCellS = camCellS;
     cache.camCellU = camCellU;
     cache.spawnChance = spawnChance;
