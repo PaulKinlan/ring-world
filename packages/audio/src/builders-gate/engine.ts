@@ -21,6 +21,11 @@ import {
   resolveBuildersGateChoirFreqs,
   sanitizeBuildersGateSample,
 } from './types.ts';
+import {
+  BUILDERS_GATE_WASM_MAX_FRAMES,
+  type BuildersGateWasmKernel,
+  getBuildersGateWasmKernel,
+} from './wasm/index.ts';
 
 const SILENT_ENV_EPS = 1e-6;
 const SMOOTH_TAU_S = 0.045;
@@ -217,6 +222,33 @@ export class BuildersGateEngine {
     const targetRail = t.active ? t.railResonance : 0;
     const targetGain = t.active ? t.masterGain : 0;
 
+    const wasmKernel = getBuildersGateWasmKernel();
+    if (wasmKernel !== null) {
+      this.#renderBlockWasm(
+        wasmKernel,
+        outL,
+        outR,
+        n,
+        t,
+        activeSurges,
+        dt,
+        alpha,
+        mono,
+        lfoRate,
+        gatePanL,
+        gatePanR,
+        f0,
+        f1,
+        f2,
+        f3,
+        targetChoir,
+        targetHush,
+        targetRail,
+        targetGain,
+      );
+      return;
+    }
+
     let peak = this.#peakAbs;
 
     for (let i = 0; i < n; i++) {
@@ -318,5 +350,122 @@ export class BuildersGateEngine {
       if (this.#railEnv <= SILENT_ENV_EPS) this.#railEnv = 0;
     }
     this.#hushBp.flush();
+  }
+
+  #renderBlockWasm(
+    kernel: BuildersGateWasmKernel,
+    outL: Float32Array,
+    outR: Float32Array | null | undefined,
+    n: number,
+    t: BuildersGateTargets,
+    activeSurges: number,
+    dt: number,
+    alpha: number,
+    mono: boolean,
+    lfoRate: number,
+    gatePanL: number,
+    gatePanR: number,
+    f0: number,
+    f1: number,
+    f2: number,
+    f3: number,
+    targetChoir: number,
+    targetHush: number,
+    targetRail: number,
+    targetGain: number,
+  ): void {
+    const s = kernel.stateF64;
+    const iv = kernel.stateI32;
+
+    s[0] = dt;
+    s[1] = alpha;
+    s[2] = lfoRate;
+    s[3] = gatePanL;
+    s[4] = gatePanR;
+    s[5] = targetChoir;
+    s[6] = targetHush;
+    s[7] = targetRail;
+    s[8] = targetGain;
+    s[9] = t.railHz;
+    s[10] = activeSurges > 0 ? t.masterGain : 0;
+    s[11] = this.#hushBp.a1;
+    s[12] = this.#hushBp.a2;
+    s[13] = this.#hushBp.a3;
+    s[14] = f0;
+    s[15] = f1;
+    s[16] = f2;
+    s[17] = f3;
+
+    s[26] = this.#choirEnv;
+    s[27] = this.#hushEnv;
+    s[28] = this.#railEnv;
+    s[29] = this.#railHzEnv;
+    s[30] = this.#gainEnv;
+    s[31] = this.#choirLfoPhase;
+    s[32] = this.#railPhase;
+    s[33] = this.#gyroPhase;
+    s[34] = this.#choirPhases[0] ?? 0;
+    s[35] = this.#choirPhases[1] ?? 0;
+    s[36] = this.#choirPhases[2] ?? 0;
+    s[37] = this.#choirPhases[3] ?? 0;
+    s[38] = this.#hushBp.ic1;
+    s[39] = this.#hushBp.ic2;
+    s[40] = this.#peakAbs;
+
+    if (activeSurges > 0) {
+      for (let k = 0; k < BUILDERS_GATE_MAX_SURGES; k++) {
+        s[18 + k] = this.#surgeFreqA[k] ?? 330;
+        s[22 + k] = this.#surgeFreqB[k] ?? 495;
+        s[41 + k] = this.#surgePhaseA[k] ?? 0;
+        s[45 + k] = this.#surgePhaseB[k] ?? 0;
+        s[49 + k] = this.#surgeAmp[k] ?? 0;
+        s[53 + k] = this.#surgeDecay[k] ?? 0.999;
+        s[57 + k] = this.#surgePanL[k] ?? Math.SQRT1_2;
+        s[61 + k] = this.#surgePanR[k] ?? Math.SQRT1_2;
+      }
+    } else {
+      s[49] = 0;
+      s[50] = 0;
+      s[51] = 0;
+      s[52] = 0;
+    }
+
+    iv[0] = this.#rng.rng | 0;
+    iv[1] = mono ? 1 : 0;
+    iv[2] = t.active ? 1 : 0;
+
+    let offset = 0;
+    while (offset < n) {
+      const chunk = Math.min(BUILDERS_GATE_WASM_MAX_FRAMES, n - offset);
+      const flushEnd = offset + chunk >= n ? 1 : 0;
+      kernel.renderBlock(chunk, flushEnd);
+      kernel.copyOutputs(outL, outR, offset, chunk);
+      offset += chunk;
+    }
+
+    this.#choirEnv = s[26] ?? 0;
+    this.#hushEnv = s[27] ?? 0;
+    this.#railEnv = s[28] ?? 0;
+    this.#railHzEnv = s[29] ?? 55;
+    this.#gainEnv = s[30] ?? 0;
+    this.#choirLfoPhase = s[31] ?? 0;
+    this.#railPhase = s[32] ?? 0;
+    this.#gyroPhase = s[33] ?? 0;
+    this.#choirPhases[0] = s[34] ?? 0;
+    this.#choirPhases[1] = s[35] ?? 0;
+    this.#choirPhases[2] = s[36] ?? 0;
+    this.#choirPhases[3] = s[37] ?? 0;
+    this.#hushBp.ic1 = s[38] ?? 0;
+    this.#hushBp.ic2 = s[39] ?? 0;
+    this.#peakAbs = s[40] ?? 0;
+    this.#rng.rng = (iv[0] ?? 1) >>> 0 || 1;
+
+    if (activeSurges > 0) {
+      for (let k = 0; k < BUILDERS_GATE_MAX_SURGES; k++) {
+        this.#surgePhaseA[k] = s[41 + k] ?? 0;
+        this.#surgePhaseB[k] = s[45 + k] ?? 0;
+        this.#surgeAmp[k] = s[49 + k] ?? 0;
+      }
+    }
   }
 }
