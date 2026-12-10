@@ -68,8 +68,8 @@ export const MICRO_LIFE_PASS_ORDER = PASS_ORDER.clouds + 10;
 /** Builds the composed WGSL source for `MicroLifePass` with optional hardware `shader-f16`. */
 export function buildMicroLifeShaderWgsl(useF16: boolean): string {
   const header = useF16
-    ? 'enable f16;\nalias mlf16 = f16;\nalias mlvec3 = vec3<f16>;'
-    : 'alias mlf16 = f32;\nalias mlvec3 = vec3<f32>;';
+    ? 'enable f16;\nalias mlf16 = f16;\nalias mlvec2 = vec2<f16>;\nalias mlvec3 = vec3<f16>;\nalias mlvec4 = vec4<f16>;'
+    : 'alias mlf16 = f32;\nalias mlvec2 = vec2<f32>;\nalias mlvec3 = vec3<f32>;\nalias mlvec4 = vec4<f32>;';
   return composeWgsl(header, FRAME_UNIFORMS_WGSL, microLifeBodyWgsl);
 }
 
@@ -169,11 +169,6 @@ export class MicroLifePass implements RenderPass {
     this.#ring = ring;
     this.#seedU32 = seedToU32(ring?.seed ?? 1);
 
-    const useF16 = deviceHasShaderF16(device);
-    const module = device.createShaderModule({
-      label: useF16 ? 'micro-life-f16' : 'micro-life',
-      code: useF16 ? MICRO_LIFE_SHADER_F16_WGSL : MICRO_LIFE_SHADER_WGSL,
-    });
     const layout = device.createBindGroupLayout({
       label: 'micro-life',
       entries: [
@@ -186,38 +181,65 @@ export class MicroLifePass implements RenderPass {
         },
       ],
     });
-    const pipelineDesc: GPURenderPipelineDescriptor = {
-      label: useF16 ? 'micro-life-f16' : 'micro-life',
-      layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
-      vertex: { module, entryPoint: 'vs' },
-      fragment: {
-        module,
-        entryPoint: 'fs',
-        targets: [
-          {
-            format: SCENE_COLOR_FORMAT,
-            blend: {
-              color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
-              alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+    const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
+
+    const compileSharedPipelines = async (tryF16: boolean) => {
+      const module = device.createShaderModule({
+        label: tryF16 ? 'micro-life-f16' : 'micro-life',
+        code: tryF16 ? MICRO_LIFE_SHADER_F16_WGSL : MICRO_LIFE_SHADER_WGSL,
+      });
+      const pipelineDesc: GPURenderPipelineDescriptor = {
+        label: tryF16 ? 'micro-life-f16' : 'micro-life',
+        layout: pipelineLayout,
+        vertex: { module, entryPoint: 'vs' },
+        fragment: {
+          module,
+          entryPoint: 'fs',
+          targets: [
+            {
+              format: SCENE_COLOR_FORMAT,
+              blend: {
+                color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+                alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+              },
             },
-          },
-        ],
-      },
-      primitive: { topology: 'triangle-strip', cullMode: 'none' },
+          ],
+        },
+        primitive: { topology: 'triangle-strip', cullMode: 'none' },
+      };
+      return await createSharedColorPipelines(
+        device,
+        pipelineDesc,
+        () => this.#initToken !== token,
+      );
     };
-    const pipes = await createSharedColorPipelines(
-      device,
-      pipelineDesc,
-      () => this.#initToken !== token,
-    );
-    if (!pipes) {
+
+    let useF16 = deviceHasShaderF16(device);
+    let pipes: Awaited<ReturnType<typeof createSharedColorPipelines>>;
+    try {
+      pipes = await compileSharedPipelines(useF16);
+    } catch (err) {
+      if (!useF16 || this.#initToken !== token) throw err;
+      useF16 = false;
+      pipes = await compileSharedPipelines(false);
+    }
+    if (!pipes || this.#initToken !== token) {
       return;
     }
-    const paramsBuffer = device.createBuffer({
-      label: 'micro-life-uniforms',
-      size: MICRO_LIFE_UNIFORM_BYTES,
-      usage: GPU_BUF_UNIFORM | GPU_BUF_COPY_DST,
-    });
+
+    let paramsBuffer: GPUBuffer | null = null;
+    try {
+      paramsBuffer = device.createBuffer({
+        label: 'micro-life-uniforms',
+        size: MICRO_LIFE_UNIFORM_BYTES,
+        usage: GPU_BUF_UNIFORM | GPU_BUF_COPY_DST,
+      });
+    } catch (err) {
+      safeDestroy(paramsBuffer);
+      this.destroy();
+      throw err;
+    }
+
     this.#device = device;
     this.#layout = layout;
     this.#paramsBuffer = paramsBuffer;

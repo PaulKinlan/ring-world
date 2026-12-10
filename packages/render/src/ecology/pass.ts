@@ -71,8 +71,8 @@ export { ECOLOGY_PASS_ORDER };
 /** Builds the composed WGSL source for `EcologyPass` with optional hardware `shader-f16`. */
 export function buildEcologyShaderWgsl(useF16: boolean): string {
   const header = useF16
-    ? 'enable f16;\nalias ecof16 = f16;\nalias ecovec3 = vec3<f16>;'
-    : 'alias ecof16 = f32;\nalias ecovec3 = vec3<f32>;';
+    ? 'enable f16;\nalias ecof16 = f16;\nalias ecovec2 = vec2<f16>;\nalias ecovec3 = vec3<f16>;\nalias ecovec4 = vec4<f16>;'
+    : 'alias ecof16 = f32;\nalias ecovec2 = vec2<f32>;\nalias ecovec3 = vec3<f32>;\nalias ecovec4 = vec4<f32>;';
   return composeWgsl(header, FRAME_UNIFORMS_WGSL, ecologyBodyWgsl);
 }
 

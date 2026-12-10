@@ -840,4 +840,80 @@ describe('render-ecology CPU math, WGSL source, discovery, and pass lifecycle', 
     expect(ECOLOGY_SHADER_WGSL).toContain('(c32 >= vec3<f32>(0.0)) & (c32 <= vec3<f32>(1e20))');
     expect(ECOLOGY_SHADER_WGSL).not.toMatch(/\b([A-Za-z0-9_.]+)\s*==\s*\1\b/);
   });
+
+  it('packs VOut varyings & vertex/fragment color ALU into shader-f16 with binary16/FTZ parity and hue-preserving star clamps (#736)', () => {
+    expect(ECOLOGY_SHADER_WGSL).toContain('alias ecovec2 = vec2<f32>;');
+    expect(ECOLOGY_SHADER_WGSL).toContain('alias ecovec4 = vec4<f32>;');
+    expect(ECOLOGY_SHADER_F16_WGSL).toContain('alias ecovec2 = vec2<f16>;');
+    expect(ECOLOGY_SHADER_F16_WGSL).toContain('alias ecovec4 = vec4<f16>;');
+
+    for (const wgsl of [ECOLOGY_SHADER_WGSL, ECOLOGY_SHADER_F16_WGSL]) {
+      const noComments = wgsl.replace(/\/\/[^\n]*/g, '');
+      expect(noComments).toContain('@location(0) uv: ecovec2,');
+      expect(noComments).toContain('@location(1) @interpolate(flat) color: ecovec3,');
+      expect(noComments).toContain('@location(2) @interpolate(flat) shape: ecof16,');
+      expect(noComments).toContain('fn ecoSafeF16Vec3(');
+      expect(noComments).toContain('inverseSqrt(max(dist2, 1e-8))');
+      expect(noComments).not.toMatch(/\b\d+(?:\.\d+)?h\b/);
+    }
+
+    const f32View = new Float32Array(1);
+    const u32View = new Uint32Array(f32View.buffer);
+    const hFtz = (x: number): number => {
+      if (!Number.isFinite(x)) return x;
+      if (Math.abs(x) < 6.103515625e-5) return 0;
+      if (Math.abs(x) > 65504) return Math.sign(x) * Number.POSITIVE_INFINITY;
+      f32View[0] = x;
+      const bits = u32View[0] ?? 0;
+      const sign = (bits >>> 31) & 1;
+      const exp = ((bits >>> 23) & 0xff) - 127 + 15;
+      const mant = bits & 0x7fffff;
+      if (exp <= 0) return 0;
+      if (exp >= 31) return (sign ? -1 : 1) * Number.POSITIVE_INFINITY;
+      const hMant = (mant + 0x1000) >>> 13;
+      const hBits = (sign << 15) | ((exp + (hMant >>> 10)) << 10) | (hMant & 0x3ff);
+      const outExp = ((hBits >>> 10) & 0x1f) - 15 + 127;
+      const outMant = (hBits & 0x3ff) << 13;
+      u32View[0] = ((hBits >>> 15) << 31) | (outExp << 23) | outMant;
+      return f32View[0] ?? 0;
+    };
+
+    let maxErr = 0;
+    for (let i = 0; i <= 50; i++) {
+      const r2 = (i / 50) * 0.99;
+      for (const isSeed of [false, true]) {
+        const w32 = 1 - r2;
+        const w2_32 = w32 * w32;
+        const w4_32 = w2_32 * w2_32;
+        const w8_32 = w4_32 * w4_32;
+        const ref = Math.min(
+          2,
+          (isSeed ? w4_32 : w4_32 * w32) + w8_32 * w4_32 * w2_32 * (isSeed ? 0.36 : 0.7),
+        );
+
+        const r2H = hFtz(r2);
+        const wH = hFtz(1 - r2H);
+        const w2H = hFtz(wH * wH);
+        const w4H = hFtz(w2H * w2H);
+        const w8H = hFtz(w4H * w4H);
+        const fallH = isSeed ? w4H : hFtz(w4H * wH);
+        const coreH = hFtz(hFtz(hFtz(w8H * w4H) * w2H) * hFtz(isSeed ? 0.36 : 0.7));
+        const got = Math.min(2, hFtz(fallH + coreH));
+        maxErr = Math.max(maxErr, Math.abs(got - ref));
+      }
+    }
+    expect(maxErr).toBeLessThan(0.003);
+
+    // Worst-case extreme red star [50000, 10000, 5000] at gain=16 stays < 65504 and preserves hue.
+    const rawStar = [50000, 10000, 5000];
+    const peak = Math.max(...rawStar);
+    const scale = peak > 64 ? 64 / peak : 1;
+    const starH = rawStar.map((c) => hFtz(c * scale));
+    const maxRawRgb = starH.map((c) => hFtz(hFtz(c * hFtz(16 * 1.67 * 0.95)) * hFtz(2.0)));
+    for (const ch of maxRawRgb) {
+      expect(Number.isFinite(ch)).toBe(true);
+      expect(ch).toBeLessThan(65504);
+    }
+    expect(maxRawRgb[0]).toBeGreaterThan((maxRawRgb[2] ?? 0) * 4);
+  });
 });
