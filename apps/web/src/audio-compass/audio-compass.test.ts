@@ -1211,15 +1211,52 @@ describe('audio-compass — boot HUD, Alt+Shift+8 guards, captions & 120 Hz-safe
       ),
     ).toBe(false);
 
-    // Scoped CSS invariants: zero !important, 4-selector Clean View, mobile 600px clamp, forced-colors.
+    // Scoped CSS invariants: zero !important, 4-selector Clean View, live 4-panel .aw-top-right
+    // monotonic clearance (60 -> 108 -> 152 -> 156 -> 204px), post-base mobile 600px clamp, forced-colors.
     expect(AUDIO_COMPASS_HUD_CSS).not.toContain('!important');
     expect(AUDIO_COMPASS_HUD_CSS).toContain('html.aw-clean .aw-ac-host');
     expect(AUDIO_COMPASS_HUD_CSS).toContain('body.aw-clean .aw-ac-host');
     expect(AUDIO_COMPASS_HUD_CSS).toContain('.aw-clean .aw-ac-host');
     expect(AUDIO_COMPASS_HUD_CSS).toContain('.aw-ui.aw-clean .aw-ac-host');
     expect(AUDIO_COMPASS_HUD_CSS).toContain('body:has(.aw-ui.aw-clean) .aw-ac-host');
+    expect(AUDIO_COMPASS_HUD_CSS).toContain('.aw-ac-host{position:fixed;top:60px;right:12px;');
+    expect(AUDIO_COMPASS_HUD_CSS).toContain(
+      ':where(body:has(.aw-p-help:not([hidden]))) .aw-ac-host{top:108px;}',
+    );
+    expect(AUDIO_COMPASS_HUD_CSS).toContain(
+      ':where(body:has(.aw-p-options:not([hidden]))) .aw-ac-host{top:156px;}',
+    );
+    expect(AUDIO_COMPASS_HUD_CSS).toContain(
+      ':where(body:has(.aw-p-tool-dock:not([hidden]))) .aw-ac-host{top:204px;}',
+    );
     expect(AUDIO_COMPASS_HUD_CSS).toContain('@media (max-width: 600px)');
+    expect(AUDIO_COMPASS_HUD_CSS.indexOf('@media (max-width: 600px)')).toBeGreaterThan(
+      AUDIO_COMPASS_HUD_CSS.indexOf('.aw-ac-drawer{'),
+    );
+    expect(AUDIO_COMPASS_HUD_CSS.indexOf('@media (max-width: 600px)')).toBeGreaterThan(
+      AUDIO_COMPASS_HUD_CSS.indexOf('.aw-p-tool-dock'),
+    );
+    expect(AUDIO_COMPASS_HUD_CSS.indexOf('.aw-p-audio-captions')).toBeGreaterThan(
+      AUDIO_COMPASS_HUD_CSS.indexOf('@media (max-width: 600px)'),
+    );
     expect(AUDIO_COMPASS_HUD_CSS).toContain('@media (forced-colors: active)');
     expect(AUDIO_COMPASS_HUD_CSS).toContain('forced-color-adjust:auto');
+
+    // Case-insensitive & whitespace-tolerant Option B / curated generator lookups.
+    expect(
+      resolveAudioCompassOptionBBandPairs({
+        ends: 'caps',
+        bands: undefined,
+        generator: '  ONeill-Banded-V1  ',
+      }),
+    ).toBe(3);
+    expect(hasCuratedAudioCompassGenerator('  Redwood-Calderas-V1 ')).toBe(true);
+    expect(
+      resolveAudioCompassSoundscapeClass({
+        ends: 'rim',
+        bands: undefined,
+        generator: '  Redwood-Calderas-V1 ',
+      }),
+    ).toBe('Redwood Mist Caldera · Canopy Wind & Thermal Springs');
   });
 });
