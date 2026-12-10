@@ -6,6 +6,7 @@ import type { App } from '../app.ts';
 import craftSlipstreamFlag from '../flags/craft-slipstream.ts';
 import {
   attachCraftSlipstream,
+  CRAFT_SLIPSTREAM_CSS,
   CRAFT_SLIPSTREAM_HOTKEY_CODE,
   shouldIgnoreCraftSlipstreamKeyEvent,
 } from './boot.ts';
@@ -14,11 +15,13 @@ import {
   CRAFT_SLIPSTREAM_MAX_BRIDGE_ITEMS,
   type CraftSlipstreamSender,
   createCraftSlipstreamSender,
+  isCraftSlipstreamPortMessage,
+  MAX_CRAFT_SLIPSTREAM_RING_KEY_CHARS,
   sanitizeSlipstreamCraft,
   sanitizeSlipstreamNodeItem,
   sanitizeSlipstreamNodeItems,
 } from './render-bridge.ts';
-import { buildCraftSlipstreamSample } from './wake.ts';
+import { buildCraftSlipstreamSample, wrapSlipstreamAbsS } from './wake.ts';
 
 describe('craft-slipstream wake, render-bridge, and HUD (#5106)', () => {
   it('builds deterministic Flycycle/Ship wake nodes across s = 0 & extreme ts0 and skips stationary craft', () => {
@@ -518,5 +521,164 @@ describe('craft-slipstream wake, render-bridge, and HUD (#5106)', () => {
     for (const p of transferredPorts) {
       p.close();
     }
+  });
+
+  it('hardens wrapSlipstreamAbsS, NaN rollRad, own-prop bridge guards, 5 Clean View + mobile CSS, ref-counted style, and visibilitychange rAF pause', async () => {
+    const { spec } = ringSpecFromName('amber-hollow', {});
+    const C = spec.circumferenceM;
+
+    // Overflow-safe wrapSlipstreamAbsS and non-finite rollRad guard.
+    const wrapped = wrapSlipstreamAbsS({ ts0: 1e305, s: 1e308, u: 0, h: 50 }, C);
+    expect(Number.isFinite(wrapped)).toBe(true);
+    expect(wrapped).toBeGreaterThanOrEqual(0);
+    expect(wrapped).toBeLessThan(C);
+    expect(wrapSlipstreamAbsS([] as never, C)).toBe(0);
+
+    const nanRollSample = buildCraftSlipstreamSample(
+      spec,
+      { ts0: 1e305, s: 10, u: 0, h: 60 },
+      {
+        tier: 'ship',
+        mounted: true,
+        speedMps: 300,
+        velS: 300,
+        velU: 0,
+        velH: 0,
+        altAglM: 40,
+        energy: 1,
+        boostActive: true,
+        overWater: false,
+        grounded: false,
+        airDensity: 1,
+        effectiveG: 1,
+        rollRad: Number.NaN,
+        reducedMotion: false,
+      },
+    );
+    expect(nanRollSample.nodes.length).toBeGreaterThan(0);
+    for (const n of nanRollSample.nodes) {
+      expect(Number.isFinite(n.rollRad)).toBe(true);
+      expect(n.rollRad).toBe(0);
+    }
+    expect(
+      buildCraftSlipstreamSample([] as never, { ts0: 0, s: 0, u: 0, h: 0 }, null).nodes.length,
+    ).toBe(0);
+
+    // Prototype-inherited fields rejected by sanitize + port guard.
+    expect(
+      sanitizeSlipstreamNodeItem(Object.create({ pos: { ts0: 0, s: 0, u: 0, h: 10 }, widthM: 5 })),
+    ).toBeNull();
+    expect(sanitizeSlipstreamCraft(Object.create({ tier: 'ship', speedMps: 100 })).tier).toBe(
+      'none',
+    );
+    expect(
+      isCraftSlipstreamPortMessage(
+        Object.create({ __arcwardCraftSlipstreamPort: true, port: { addEventListener: () => {} } }),
+      ),
+    ).toBe(false);
+    expect(MAX_CRAFT_SLIPSTREAM_RING_KEY_CHARS).toBe(256);
+
+    // CSS exports all 5 Clean View selectors + mobile 36px touch targets before forced-colors, zero !important.
+    expect(CRAFT_SLIPSTREAM_CSS).toContain('html.aw-clean .aw-cs-hud');
+    expect(CRAFT_SLIPSTREAM_CSS).toContain('body.aw-clean .aw-cs-hud');
+    expect(CRAFT_SLIPSTREAM_CSS).toContain('.aw-clean .aw-cs-hud');
+    expect(CRAFT_SLIPSTREAM_CSS).toContain('.aw-ui.aw-clean .aw-cs-hud');
+    expect(CRAFT_SLIPSTREAM_CSS).toContain('body:has(.aw-ui.aw-clean) .aw-cs-hud');
+    expect(CRAFT_SLIPSTREAM_CSS).toContain('100dvw');
+    expect(CRAFT_SLIPSTREAM_CSS).toContain('min-height: 36px');
+    expect(CRAFT_SLIPSTREAM_CSS).not.toContain('!important');
+    expect(CRAFT_SLIPSTREAM_CSS.indexOf('max-width: 680px')).toBeLessThan(
+      CRAFT_SLIPSTREAM_CSS.indexOf('forced-colors: active'),
+    );
+
+    // Visibility-aware rAF pause/resume + WeakMap ref-counted style removal.
+    let docHidden = false;
+    let styleRemoveCount = 0;
+    let rafCount = 0;
+    let cancelCount = 0;
+    const visListeners = new Set<() => void>();
+    const styleEl = {
+      id: '',
+      textContent: '',
+      remove() {
+        styleRemoveCount += 1;
+      },
+    };
+    let styleMounted = false;
+    const makeSimpleEl = () => {
+      const attrs = new Map<string, string>();
+      return {
+        className: '',
+        textContent: '',
+        type: '',
+        dataset: {} as Record<string, string>,
+        setAttribute: (k: string, v: string) => {
+          attrs.set(k, v);
+        },
+        getAttribute: (k: string) => attrs.get(k) ?? null,
+        appendChild: (c: unknown) => c,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        remove: () => {},
+      };
+    };
+    const docVis = {
+      head: {
+        appendChild: (el: unknown) => {
+          if (el === styleEl) styleMounted = true;
+          return el;
+        },
+      },
+      body: { classList: { contains: () => false }, appendChild: (el: unknown) => el },
+      documentElement: { classList: { contains: () => false }, appendChild: (el: unknown) => el },
+      getElementById: (id: string) =>
+        id === 'aw-craft-slipstream-styles' && styleMounted && styleRemoveCount === 0
+          ? styleEl
+          : null,
+      createElement: (tag: string) => (tag === 'style' ? styleEl : makeSimpleEl()),
+      addEventListener: (type: string, fn: () => void) => {
+        if (type === 'visibilitychange') visListeners.add(fn);
+      },
+      removeEventListener: (type: string, fn: () => void) => {
+        if (type === 'visibilitychange') visListeners.delete(fn);
+      },
+    };
+    Object.defineProperty(docVis, 'hidden', { get: () => docHidden, configurable: true });
+    const winVis = {
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      requestAnimationFrame: () => {
+        rafCount += 1;
+        return rafCount;
+      },
+      cancelAnimationFrame: () => {
+        cancelCount += 1;
+      },
+    } as unknown as Window;
+    const fakeApp = {
+      spec,
+      readCurrentView: () => ({ pos: { ts0: 0, s: 0, u: 0, h: 45 }, look: [0, 0], timeS: 0 }),
+      onRingChange: () => () => {},
+    } as unknown as App;
+
+    const c1 = attachCraftSlipstream(fakeApp, { doc: docVis as unknown as Document, win: winVis });
+    const c2 = attachCraftSlipstream(fakeApp, { doc: docVis as unknown as Document, win: winVis });
+    expect(rafCount).toBe(2);
+
+    // Hiding tab cancels active rAFs; showing resumes them.
+    docHidden = true;
+    for (const fn of visListeners) fn();
+    expect(cancelCount).toBe(2);
+
+    docHidden = false;
+    for (const fn of visListeners) fn();
+    expect(rafCount).toBe(4);
+
+    // Stopping first controller keeps shared <style> alive; stopping second removes it.
+    c1.stop();
+    expect(styleRemoveCount).toBe(0);
+    c2.stop();
+    expect(styleRemoveCount).toBe(1);
+    expect(visListeners.size).toBe(0);
   });
 });
