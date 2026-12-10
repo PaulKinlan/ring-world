@@ -21,9 +21,12 @@ import {
   createLenticularCapsScratch,
   LENTICULAR_CAPS_FLAG,
   LENTICULAR_CAPS_INSTANCE_BYTES,
+  LENTICULAR_CAPS_INSTANCE_FLOATS,
   LENTICULAR_CAPS_PASS_ORDER,
   LENTICULAR_CAPS_STORAGE_BYTES,
+  LENTICULAR_CAPS_STORAGE_FLOATS,
   LENTICULAR_CAPS_UNIFORM_BYTES,
+  LENTICULAR_CAPS_UNIFORM_FLOATS,
   type LenticularCapsDebugOverride,
   type LenticularCapsSkipReason,
   type LenticularHeightSampler,
@@ -76,6 +79,7 @@ export function buildLenticularCapsShaderWgsl(useF16 = false): string {
 export const flag = LENTICULAR_CAPS_FLAG;
 export { LENTICULAR_CAPS_PASS_ORDER };
 export const LENTICULAR_CAPS_SHADER_WGSL = buildLenticularCapsShaderWgsl(false);
+export const LENTICULAR_CAPS_SHADER_F16_WGSL = buildLenticularCapsShaderWgsl(true);
 
 export interface LenticularCapsPassOptions {
   readonly reducedMotion?: boolean;
@@ -103,6 +107,12 @@ export class LenticularCapsPass implements RenderPass {
   #override: LenticularCapsDebugOverride | null = null;
 
   readonly #scratch = createLenticularCapsScratch();
+  readonly #uniformWords = new Uint32Array(this.#scratch.uniforms.buffer);
+  readonly #lastUploadedUniformWords = new Uint32Array(LENTICULAR_CAPS_UNIFORM_FLOATS);
+  #hasUploadedUniforms = false;
+  readonly #storageWords = new Uint32Array(this.#scratch.instances.buffer);
+  readonly #lastUploadedStorageWords = new Uint32Array(LENTICULAR_CAPS_STORAGE_FLOATS);
+  #lastUploadedTierCount = -1;
   readonly #packResult = {
     skip: true,
     reason: 'uninitialized' as LenticularCapsSkipReason,
@@ -128,6 +138,7 @@ export class LenticularCapsPass implements RenderPass {
   lastCoalesced = false;
   lastCacheHit = false;
   lastProbes = 0;
+  lastUploadedBytes = 0;
   lastSkipReason: LenticularCapsSkipReason = 'uninitialized';
 
   constructor(opts: LenticularCapsPassOptions = {}) {
@@ -174,72 +185,98 @@ export class LenticularCapsPass implements RenderPass {
     const token = ++this.#initToken;
     this.#ring = ring;
     this.#scratch.hasCache = false;
-
-    const useF16 = Boolean(device.features?.has?.('shader-f16'));
-    const module = device.createShaderModule({
-      label: useF16 ? 'lenticular-caps-f16' : 'lenticular-caps-f32',
-      code: buildLenticularCapsShaderWgsl(useF16),
-    });
-
-    const layout = device.createBindGroupLayout({
-      label: 'lenticular-caps',
-      entries: [
-        {
-          binding: 0,
-          visibility: GPU_STAGE_VERTEX,
-          buffer: { type: 'uniform' },
-        },
-        {
-          binding: 1,
-          visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
-          buffer: { type: 'uniform' },
-        },
-        {
-          binding: 2,
-          visibility: GPU_STAGE_VERTEX,
-          buffer: { type: 'read-only-storage' },
-        },
-      ],
-    });
-
-    const pipeline = await device.createRenderPipelineAsync({
-      label: 'lenticular-caps',
-      layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
-      vertex: { module, entryPoint: 'vs' },
-      fragment: {
-        module,
-        entryPoint: 'fs',
-        targets: [
-          {
-            format: SCENE_COLOR_FORMAT,
-            blend: {
-              color: {
-                srcFactor: 'one',
-                dstFactor: 'one-minus-src-alpha',
-                operation: 'add',
-              },
-              alpha: {
-                srcFactor: 'one',
-                dstFactor: 'one-minus-src-alpha',
-                operation: 'add',
-              },
-            },
-          },
-        ],
-      },
-      depthStencil: {
-        format: SCENE_DEPTH_FORMAT,
-        depthWriteEnabled: false,
-        depthCompare: 'greater-equal',
-      },
-      primitive: { topology: 'triangle-list', cullMode: 'none' },
-    });
-
-    if (this.#initToken !== token) return;
+    this.#hasUploadedUniforms = false;
+    this.#lastUploadedTierCount = -1;
 
     let uniformBuffer: GPUBuffer | null = null;
     let storageBuffer: GPUBuffer | null = null;
     try {
+      const wantsF16 = Boolean(device.features?.has?.('shader-f16'));
+
+      const layout = device.createBindGroupLayout({
+        label: 'lenticular-caps',
+        entries: [
+          {
+            binding: 0,
+            visibility: GPU_STAGE_VERTEX,
+            buffer: { type: 'uniform' },
+          },
+          {
+            binding: 1,
+            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
+            buffer: { type: 'uniform' },
+          },
+          {
+            binding: 2,
+            visibility: GPU_STAGE_VERTEX,
+            buffer: { type: 'read-only-storage' },
+          },
+        ],
+      });
+      const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
+
+      const compilePipeline = async (f16: boolean): Promise<GPURenderPipeline> => {
+        const module = device.createShaderModule({
+          label: f16 ? 'lenticular-caps-f16' : 'lenticular-caps-f32',
+          code: buildLenticularCapsShaderWgsl(f16),
+        });
+        const desc: GPURenderPipelineDescriptor = {
+          label: 'lenticular-caps',
+          layout: pipelineLayout,
+          vertex: { module, entryPoint: 'vs' },
+          fragment: {
+            module,
+            entryPoint: 'fs',
+            targets: [
+              {
+                format: SCENE_COLOR_FORMAT,
+                blend: {
+                  color: {
+                    srcFactor: 'one',
+                    dstFactor: 'one-minus-src-alpha',
+                    operation: 'add',
+                  },
+                  alpha: {
+                    srcFactor: 'one',
+                    dstFactor: 'one-minus-src-alpha',
+                    operation: 'add',
+                  },
+                },
+              },
+            ],
+          },
+          depthStencil: {
+            format: SCENE_DEPTH_FORMAT,
+            depthWriteEnabled: false,
+            depthCompare: 'greater-equal',
+          },
+          primitive: { topology: 'triangle-list', cullMode: 'none' },
+        };
+        if (typeof device.createRenderPipelineAsync === 'function') {
+          try {
+            return await device.createRenderPipelineAsync(desc);
+          } catch (asyncErr) {
+            if (typeof device.createRenderPipeline === 'function') {
+              return device.createRenderPipeline(desc);
+            }
+            throw asyncErr;
+          }
+        }
+        return device.createRenderPipeline(desc);
+      };
+
+      let usedF16 = wantsF16;
+      let pipeline: GPURenderPipeline;
+      try {
+        pipeline = await compilePipeline(wantsF16);
+      } catch (err) {
+        if (!wantsF16 || this.#initToken !== token) throw err;
+        usedF16 = false;
+        pipeline = await compilePipeline(false);
+      }
+
+      if (this.#initToken !== token) return;
+
       uniformBuffer = device.createBuffer({
         label: 'lenticular-caps-uniforms',
         size: LENTICULAR_CAPS_UNIFORM_BYTES,
@@ -250,22 +287,31 @@ export class LenticularCapsPass implements RenderPass {
         size: LENTICULAR_CAPS_STORAGE_BYTES,
         usage: GPU_USAGE_STORAGE | GPU_USAGE_COPY_DST,
       });
+
+      if (this.#initToken !== token) {
+        safeDestroy(uniformBuffer);
+        safeDestroy(storageBuffer);
+        return;
+      }
+
+      this.#device = device;
+      this.#layout = layout;
+      this.#pipeline = pipeline;
+      this.#uniformBuffer = uniformBuffer;
+      this.#storageBuffer = storageBuffer;
+      this.#usedF16 = usedF16;
     } catch (err) {
       safeDestroy(uniformBuffer);
       safeDestroy(storageBuffer);
-      this.destroy();
+      if (this.#initToken === token) {
+        this.destroy();
+      }
       throw err;
     }
-
-    this.#device = device;
-    this.#layout = layout;
-    this.#pipeline = pipeline;
-    this.#uniformBuffer = uniformBuffer;
-    this.#storageBuffer = storageBuffer;
-    this.#usedF16 = useF16;
   }
 
   setRing(ring: RingSpec): void {
+    if (!ring || typeof ring !== 'object') return;
     this.#ring = ring;
     this.#scratch.hasCache = false;
   }
@@ -277,23 +323,33 @@ export class LenticularCapsPass implements RenderPass {
     this.lastCoalesced = false;
     this.lastCacheHit = false;
     this.lastProbes = 0;
+    this.lastUploadedBytes = 0;
 
+    const hifiCtx = ctx as HifiFrameContext;
+    const shared = hifiCtx?.sharedColorPass;
+    const canCoalesce = Boolean(shared?.encoder && (shared.hasDepth || shared.hasReadOnlyDepth));
+    const hasStandalone = Boolean(
+      ctx?.colorView &&
+        ctx.depthView &&
+        ctx.encoder &&
+        typeof ctx.encoder.beginRenderPass === 'function',
+    );
     const device = this.#device;
     const pipeline = this.#pipeline;
     const uniformBuffer = this.#uniformBuffer;
     const storageBuffer = this.#storageBuffer;
-    const ring = this.#ring;
+    const layout = this.#layout;
+    const ring = ctx?.ring ?? this.#ring;
     if (
       !device ||
       !pipeline ||
       !uniformBuffer ||
       !storageBuffer ||
+      !layout ||
       !ring ||
       !ctx?.view ||
-      !ctx.colorView ||
-      !ctx.depthView ||
-      !ctx.encoder ||
-      !ctx.frameUniforms
+      !ctx.frameUniforms ||
+      (!canCoalesce && !hasStandalone)
     ) {
       this.lastSkipReason = 'uninitialized';
       return;
@@ -304,7 +360,7 @@ export class LenticularCapsPass implements RenderPass {
       return;
     }
 
-    const targets = (ctx as HifiFrameContext).targets;
+    const targets = hifiCtx.targets;
     const targetW = targets?.internalWidth;
     const targetH = targets?.internalHeight;
     const rawW =
@@ -336,13 +392,50 @@ export class LenticularCapsPass implements RenderPass {
       return;
     }
 
-    device.queue.writeBuffer(uniformBuffer, 0, this.#scratch.uniforms);
-    const instBytes = packed.tierCount * LENTICULAR_CAPS_INSTANCE_BYTES;
-    device.queue.writeBuffer(storageBuffer, 0, this.#scratch.instances.buffer, 0, instBytes);
+    let uploadedBytes = 0;
+    let uniformChanged = !this.#hasUploadedUniforms;
+    if (!uniformChanged) {
+      for (let i = 0; i < LENTICULAR_CAPS_UNIFORM_FLOATS; i++) {
+        if (this.#uniformWords[i] !== this.#lastUploadedUniformWords[i]) {
+          uniformChanged = true;
+          break;
+        }
+      }
+    }
+    if (uniformChanged) {
+      device.queue.writeBuffer(uniformBuffer, 0, this.#scratch.uniforms);
+      this.#lastUploadedUniformWords.set(this.#uniformWords);
+      this.#hasUploadedUniforms = true;
+      uploadedBytes += LENTICULAR_CAPS_UNIFORM_BYTES;
+    }
+
+    const activeWords = packed.tierCount * LENTICULAR_CAPS_INSTANCE_FLOATS;
+    let storageChanged = this.#lastUploadedTierCount !== packed.tierCount;
+    if (!storageChanged) {
+      for (let i = 0; i < activeWords; i++) {
+        if (this.#storageWords[i] !== this.#lastUploadedStorageWords[i]) {
+          storageChanged = true;
+          break;
+        }
+      }
+    }
+    if (storageChanged) {
+      const instBytes = packed.tierCount * LENTICULAR_CAPS_INSTANCE_BYTES;
+      device.queue.writeBuffer(
+        storageBuffer,
+        0,
+        this.#scratch.instances.buffer,
+        this.#scratch.instances.byteOffset,
+        instBytes,
+      );
+      for (let i = 0; i < activeWords; i++) {
+        this.#lastUploadedStorageWords[i] = this.#storageWords[i] ?? 0;
+      }
+      this.#lastUploadedTierCount = packed.tierCount;
+      uploadedBytes += instBytes;
+    }
 
     if (!this.#bindGroup || this.#boundFrameUniforms !== ctx.frameUniforms) {
-      const layout = this.#layout;
-      if (!layout) return;
       this.#bindGroup = device.createBindGroup({
         label: 'lenticular-caps',
         layout,
@@ -355,8 +448,7 @@ export class LenticularCapsPass implements RenderPass {
       this.#boundFrameUniforms = ctx.frameUniforms;
     }
 
-    const shared = (ctx as HifiFrameContext).sharedColorPass;
-    if (shared?.encoder && (shared.hasDepth || shared.hasReadOnlyDepth)) {
+    if (canCoalesce && shared) {
       applySharedColorViewport(shared.encoder, targetW, targetH, ctx.width, ctx.height);
       shared.encoder.setPipeline(pipeline);
       shared.encoder.setBindGroup(0, this.#bindGroup);
@@ -365,12 +457,8 @@ export class LenticularCapsPass implements RenderPass {
       this.lastPeakCount = packed.peakCount;
       this.lastTierCount = packed.tierCount;
       this.lastCoalesced = true;
+      this.lastUploadedBytes = uploadedBytes;
       this.lastSkipReason = 'ok';
-      return;
-    }
-
-    if (typeof ctx.encoder.beginRenderPass !== 'function') {
-      this.lastSkipReason = 'uninitialized';
       return;
     }
 
@@ -395,6 +483,7 @@ export class LenticularCapsPass implements RenderPass {
     this.lastDrawCalls = 1;
     this.lastPeakCount = packed.peakCount;
     this.lastTierCount = packed.tierCount;
+    this.lastUploadedBytes = uploadedBytes;
     this.lastSkipReason = 'ok';
   }
 
@@ -412,6 +501,8 @@ export class LenticularCapsPass implements RenderPass {
     this.#depth.view = undefined as unknown as GPUTextureView;
     this.#device = null;
     this.#usedF16 = false;
+    this.#hasUploadedUniforms = false;
+    this.#lastUploadedTierCount = -1;
     this.#scratch.hasCache = false;
     this.lastDrawCalls = 0;
     this.lastPeakCount = 0;
@@ -419,6 +510,7 @@ export class LenticularCapsPass implements RenderPass {
     this.lastCoalesced = false;
     this.lastCacheHit = false;
     this.lastProbes = 0;
+    this.lastUploadedBytes = 0;
     this.lastSkipReason = 'uninitialized';
     safeDestroy(uniformBuffer);
     safeDestroy(storageBuffer);
