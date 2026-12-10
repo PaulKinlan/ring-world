@@ -17,6 +17,8 @@ override TER_HAS_DETAIL: bool = true;
 override TER_HAS_SUPPRESS: bool = true;
 override TER_HAS_WINDOW_CUTOUT: bool = true;
 
+const TERRAIN_HDR_CAP: f32 = 32.0;
+
 struct TerrainParams {
   // x: camera-relative south rim limit (-W/2 - camU, m);
   // y: camera-relative north rim limit (+W/2 - camU, m);
@@ -814,7 +816,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     if (shoreWater < 0.999 && ndoth > 1e-4) {
       let shininess = mix(96.0, 4.0, f32(roughness) * f32(roughness));
       let specWeight = mix(0.32, 0.02, f32(roughness));
-      landSpec = sunCol * tf(pow(ndoth, shininess) * specWeight * sunVis);
+      landSpec = sunCol * tf(exp2(log2(ndoth) * shininess) * specWeight * sunVis);
     }
     spec = landSpec;
 
@@ -880,7 +882,8 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
       let fresnelW = tf(0.02 + 0.98 * (omv2 * omv2 * omv));
       let Rw = reflect(-Vw, nw);
       let rUp = clamp(dot(Rw, nw), 0.0, 1.0);
-      let horizonLift = tf(pow(1.0 - rUp, 2.2));
+      let omr = max(1.0 - rUp, 0.0);
+      let horizonLift = tf(select(0.0, exp2(log2(max(omr, 1e-7)) * 2.2), omr > 0.0));
       let skyLight = tf(clamp(L.z * 2.5 + 0.18, 0.0, 1.0) * sunVis);
       let sunFwdBase = tf(max(dot(Rw, L), 0.0));
       let sunFwd2 = sunFwdBase * sunFwdBase;
@@ -897,5 +900,12 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
       outColor = mix(color - specContribution, skyRefl, reflWeight) + specContribution;
     }
   }
-  return vec4<f32>(vec3<f32>(outColor), 1.0);
+  let outRgb = max(vec3<f32>(outColor), vec3<f32>(0.0));
+  let outPeak = max(outRgb.r, max(outRgb.g, outRgb.b));
+  let safeOut = select(
+    vec3<f32>(0.0),
+    outRgb * (min(outPeak, TERRAIN_HDR_CAP) / max(outPeak, 1e-6)),
+    outPeak >= 0.0 && outPeak <= 1e30,
+  );
+  return vec4<f32>(safeOut, 1.0);
 }

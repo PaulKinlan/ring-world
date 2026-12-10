@@ -131,7 +131,9 @@ fn surfaceSmooth(edge0: f32, edge1: f32, x: f32) -> f32 {
 fn surfaceTriplanarWeights(n: vec3<f32>, sharpness: f32) -> vec3<f32> {
   let u = abs(surfaceSafeNormalize(n, vec3<f32>(0.0, 0.0, 1.0)));
   let p = max(sharpness, 1.0);
-  let b = vec3<f32>(pow(u.x, p) + 1e-5, pow(u.y, p) + 1e-5, pow(u.z, p) + 1e-5);
+  let b =
+    select(vec3<f32>(0.0), exp2(log2(max(u, vec3<f32>(1e-7))) * p), u > vec3<f32>(0.0)) +
+    vec3<f32>(1e-5);
   return b / (b.x + b.y + b.z);
 }
 
