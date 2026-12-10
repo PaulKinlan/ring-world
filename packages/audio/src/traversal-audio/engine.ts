@@ -16,8 +16,64 @@ import {
   type TraversalAudioStats,
   type TraversalImpulseTrigger,
 } from './types.ts';
+import {
+  createTraversalAudioWasmViews,
+  F64_AERO_GAIN_L,
+  F64_AERO_GAIN_R,
+  F64_BLOCK_PEAK,
+  F64_HP_COEFF,
+  F64_LFO_INC,
+  F64_LFO_PHASE,
+  F64_LP_COEFF_L,
+  F64_LP_COEFF_R,
+  F64_OUT_SCALE,
+  F64_WIND_HP_L,
+  F64_WIND_HP_R,
+  F64_WIND_LP_L1,
+  F64_WIND_LP_L2,
+  F64_WIND_LP_R1,
+  F64_WIND_LP_R2,
+  F64_WING_AMP,
+  F64_WING_BAND_L,
+  F64_WING_BAND_R,
+  F64_WING_F,
+  F64_WING_GAIN_L,
+  F64_WING_GAIN_R,
+  F64_WING_LOW_L,
+  F64_WING_LOW_R,
+  I32_AERO_ACTIVE,
+  I32_ANY_VOICE,
+  I32_MONO,
+  I32_RNG,
+  isTraversalAudioTsFallbackForced,
+  TRAVERSAL_AUDIO_MAX_IMPULSE_VOICES,
+  TRAVERSAL_AUDIO_WASM_MAX_FRAMES,
+  type TraversalAudioKernelViews,
+  VO_F64_BODY_DECAY,
+  VO_F64_BODY_ENV,
+  VO_F64_BODY_INC,
+  VO_F64_BODY_INC_END,
+  VO_F64_BODY_PHASE,
+  VO_F64_GAIN_L,
+  VO_F64_GAIN_R,
+  VO_F64_NOISE_DECAY,
+  VO_F64_NOISE_ENV,
+  VO_F64_RING_DECAY,
+  VO_F64_RING_ENV,
+  VO_F64_RING_INC,
+  VO_F64_RING_PHASE,
+  VO_F64_SHIFT,
+  VO_F64_SVF_BAND,
+  VO_F64_SVF_F,
+  VO_F64_SVF_LOW,
+  VO_F64_SVF_Q,
+  VO_I32_ACTIVE,
+  VO_I32_AGE,
+  VO_I32_SAMPLES_LEFT,
+  VO_I32_SHIFT,
+  VO_I32_TOTAL_SAMPLES,
+} from './wasm/runtime.ts';
 
-const MAX_IMPULSE_VOICES = 6;
 const TWO_PI = Math.PI * 2;
 const LIMITER_KNEE = 0.68;
 const LIMITER_CEIL = 0.9;
@@ -35,67 +91,6 @@ const SURFACE_METAL = 5;
 const KIND_STEP = 0;
 const KIND_JUMP = 1;
 const KIND_LAND = 2;
-
-interface ImpulseVoiceSlot {
-  active: boolean;
-  age: number;
-  surfaceId: number;
-  kindId: number;
-  samplesLeft: number;
-  totalSamples: number;
-  gainL: number;
-  gainR: number;
-  // Noise envelope & SVF state
-  noiseEnv: number;
-  noiseDecay: number;
-  svfLow: number;
-  svfBand: number;
-  svfF: number;
-  svfQ: number;
-  // Secondary modal / droplet / body oscillator
-  bodyEnv: number;
-  bodyDecay: number;
-  bodyPhase: number;
-  bodyInc: number;
-  bodyIncEnd: number;
-  bodyAmp: number;
-  // Third partial (metal clang / snow squeak / rock transient)
-  ringEnv: number;
-  ringDecay: number;
-  ringPhase: number;
-  ringInc: number;
-  ringAmp: number;
-}
-
-function makeVoiceSlot(): ImpulseVoiceSlot {
-  return {
-    active: false,
-    age: 0,
-    surfaceId: 0,
-    kindId: 0,
-    samplesLeft: 0,
-    totalSamples: 1,
-    gainL: 0,
-    gainR: 0,
-    noiseEnv: 0,
-    noiseDecay: 0.99,
-    svfLow: 0,
-    svfBand: 0,
-    svfF: 0.2,
-    svfQ: 0.5,
-    bodyEnv: 0,
-    bodyDecay: 0.99,
-    bodyPhase: 0,
-    bodyInc: 0,
-    bodyIncEnd: 0,
-    bodyAmp: 0,
-    ringEnv: 0,
-    ringDecay: 0.99,
-    ringPhase: 0,
-    ringInc: 0,
-    ringAmp: 0,
-  };
-}
 
 function softLimit(x: number): number {
   if (!Number.isFinite(x)) return 0;
@@ -120,12 +115,10 @@ export class TraversalAudioEngine {
   readonly #sampleRate: number;
   readonly #invSampleRate: number;
   readonly #params: TraversalAudioParams;
-  readonly #voices: ImpulseVoiceSlot[];
+  readonly #v: TraversalAudioKernelViews;
 
-  #rngState: number;
   #triggerCounter = 0;
   #blocks = 0;
-  #peakAbs = 0;
 
   // Smoothed continuous aero parameters (zero-click transitions)
   #aeroEnv = 0;
@@ -136,19 +129,6 @@ export class TraversalAudioEngine {
   #masterGain = 1;
   #densityGain = 1;
 
-  // Dual decorrelated stereo laminar-wind filters + wingtip harmonic resonator
-  #windLpL1 = 0;
-  #windLpL2 = 0;
-  #windHpL = 0;
-  #windLpR1 = 0;
-  #windLpR2 = 0;
-  #windHpR = 0;
-  #wingBandL = 0;
-  #wingLowL = 0;
-  #wingBandR = 0;
-  #wingLowR = 0;
-  #lfoPhase = 0;
-
   constructor(sampleRate = 48_000, initialParams?: Readonly<Partial<TraversalAudioParams>> | null) {
     this.#sampleRate =
       typeof sampleRate === 'number' && Number.isFinite(sampleRate) && sampleRate >= 8_000
@@ -156,13 +136,10 @@ export class TraversalAudioEngine {
         : 48_000;
     this.#invSampleRate = 1 / this.#sampleRate;
     this.#params = sanitizeTraversalAudioParams(initialParams, emptyTraversalAudioParams());
-    this.#rngState = this.#params.seed >>> 0 || DEFAULT_TRAVERSAL_AUDIO_PARAMS.seed;
+    this.#v = createTraversalAudioWasmViews();
+    this.#v.rngU32[I32_RNG] = this.#params.seed >>> 0 || DEFAULT_TRAVERSAL_AUDIO_PARAMS.seed;
     this.#masterGain = this.#params.gain;
     this.#densityGain = this.#computeDensityGain();
-    this.#voices = [];
-    for (let i = 0; i < MAX_IMPULSE_VOICES; i++) {
-      this.#voices.push(makeVoiceSlot());
-    }
   }
 
   get sampleRate(): number {
@@ -173,35 +150,28 @@ export class TraversalAudioEngine {
     return this.#params;
   }
 
+  get usesWasm(): boolean {
+    return !isTraversalAudioTsFallbackForced() && this.#v.renderBlock !== null;
+  }
+
   setParams(patch: Readonly<Partial<TraversalAudioParams>> | null | undefined): void {
     const prevSeed = this.#params.seed;
     mergeTraversalAudioParams(this.#params, patch);
     if (this.#params.seed !== prevSeed) {
-      this.#rngState = this.#params.seed >>> 0 || DEFAULT_TRAVERSAL_AUDIO_PARAMS.seed;
+      this.#v.rngU32[I32_RNG] = this.#params.seed >>> 0 || DEFAULT_TRAVERSAL_AUDIO_PARAMS.seed;
     }
   }
 
   reset(): void {
-    this.#rngState = this.#params.seed >>> 0 || DEFAULT_TRAVERSAL_AUDIO_PARAMS.seed;
+    const v = this.#v;
+    v.scalI32.fill(0);
+    v.scalF64.fill(0);
+    v.voiceI32.fill(0);
+    v.voiceF64.fill(0);
+    v.rngU32[I32_RNG] = this.#params.seed >>> 0 || DEFAULT_TRAVERSAL_AUDIO_PARAMS.seed;
     this.#triggerCounter = 0;
     this.#blocks = 0;
-    this.#peakAbs = 0;
     this.#aeroEnv = 0;
-    this.#windLpL1 = 0;
-    this.#windLpL2 = 0;
-    this.#windHpL = 0;
-    this.#windLpR1 = 0;
-    this.#windLpR2 = 0;
-    this.#windHpR = 0;
-    this.#wingBandL = 0;
-    this.#wingLowL = 0;
-    this.#wingBandR = 0;
-    this.#wingLowR = 0;
-    this.#lfoPhase = 0;
-    for (let i = 0; i < MAX_IMPULSE_VOICES; i++) {
-      const v = this.#voices[i];
-      if (v) v.active = false;
-    }
   }
 
   /** Triggers a zero-allocation procedural footstep, jump push-off, or landing impact impulse. */
@@ -213,16 +183,20 @@ export class TraversalAudioEngine {
     const surfaceId = resolveTraversalSurfaceId(ev.surface);
     const kindId = ev.kind === 'jump' ? KIND_JUMP : ev.kind === 'land' ? KIND_LAND : KIND_STEP;
 
+    const v = this.#v;
     // Pick first inactive slot or steal oldest active voice.
-    let chosen = this.#voices[0] as ImpulseVoiceSlot;
-    for (let i = 0; i < MAX_IMPULSE_VOICES; i++) {
-      const candidate = this.#voices[i] as ImpulseVoiceSlot;
-      if (!candidate.active) {
-        chosen = candidate;
+    let chosenSlot = 0;
+    let oldestAge = v.voiceI32[VO_I32_AGE] ?? 0;
+    for (let i = 0; i < TRAVERSAL_AUDIO_MAX_IMPULSE_VOICES; i++) {
+      const b32 = i << VO_I32_SHIFT;
+      if ((v.voiceI32[b32 + VO_I32_ACTIVE] ?? 0) === 0) {
+        chosenSlot = i;
         break;
       }
-      if (candidate.age < chosen.age) {
-        chosen = candidate;
+      const age = v.voiceI32[b32 + VO_I32_AGE] ?? 0;
+      if (age < oldestAge) {
+        oldestAge = age;
+        chosenSlot = i;
       }
     }
 
@@ -245,18 +219,18 @@ export class TraversalAudioEngine {
     const angle = (pan + 1) * 0.25 * Math.PI;
     const amp = ev.intensity * this.#params.footstepGain * (kindId === KIND_LAND ? 0.68 : 0.46);
 
-    chosen.active = true;
-    chosen.age = ++this.#triggerCounter;
-    chosen.surfaceId = surfaceId;
-    chosen.kindId = kindId;
-    chosen.samplesLeft = totalSamples;
-    chosen.totalSamples = totalSamples;
-    chosen.gainL = amp * Math.cos(angle);
-    chosen.gainR = amp * Math.sin(angle);
-    chosen.svfLow = 0;
-    chosen.svfBand = 0;
-    chosen.bodyPhase = 0;
-    chosen.ringPhase = 0;
+    const b32 = chosenSlot << VO_I32_SHIFT;
+    const b64 = chosenSlot << VO_F64_SHIFT;
+    v.voiceI32[b32 + VO_I32_ACTIVE] = 1;
+    v.voiceI32[b32 + VO_I32_AGE] = ++this.#triggerCounter;
+    v.voiceI32[b32 + VO_I32_SAMPLES_LEFT] = totalSamples;
+    v.voiceI32[b32 + VO_I32_TOTAL_SAMPLES] = totalSamples;
+    v.voiceF64[b64 + VO_F64_GAIN_L] = amp * Math.cos(angle);
+    v.voiceF64[b64 + VO_F64_GAIN_R] = amp * Math.sin(angle);
+    v.voiceF64[b64 + VO_F64_SVF_LOW] = 0;
+    v.voiceF64[b64 + VO_F64_SVF_BAND] = 0;
+    v.voiceF64[b64 + VO_F64_BODY_PHASE] = 0;
+    v.voiceF64[b64 + VO_F64_RING_PHASE] = 0;
 
     // Surface-specific acoustic recipes (zero external samples).
     let bpHz = 1600;
@@ -369,19 +343,26 @@ export class TraversalAudioEngine {
     }
 
     const clampedBp = Math.min(this.#sampleRate * 0.42, Math.max(120, bpHz));
-    chosen.svfF = Math.min(0.85, 2 * Math.sin(Math.PI * clampedBp * this.#invSampleRate));
-    chosen.svfQ = bpQ;
-    chosen.noiseEnv = noiseLevel;
-    chosen.noiseDecay = Math.exp(-this.#invSampleRate / Math.max(0.004, noiseTauS));
-    chosen.bodyEnv = bodyAmp;
-    chosen.bodyDecay = Math.exp(-this.#invSampleRate / Math.max(0.006, bodyTauS));
-    chosen.bodyInc = TWO_PI * bodyStartHz * this.#invSampleRate;
-    chosen.bodyIncEnd = TWO_PI * bodyEndHz * this.#invSampleRate;
-    chosen.bodyAmp = bodyAmp;
-    chosen.ringEnv = ringAmp;
-    chosen.ringDecay = Math.exp(-this.#invSampleRate / Math.max(0.006, ringTauS));
-    chosen.ringInc = TWO_PI * ringHz * this.#invSampleRate;
-    chosen.ringAmp = ringAmp;
+    v.voiceF64[b64 + VO_F64_SVF_F] = Math.min(
+      0.85,
+      2 * Math.sin(Math.PI * clampedBp * this.#invSampleRate),
+    );
+    v.voiceF64[b64 + VO_F64_SVF_Q] = bpQ;
+    v.voiceF64[b64 + VO_F64_NOISE_ENV] = noiseLevel;
+    v.voiceF64[b64 + VO_F64_NOISE_DECAY] = Math.exp(
+      -this.#invSampleRate / Math.max(0.004, noiseTauS),
+    );
+    v.voiceF64[b64 + VO_F64_BODY_ENV] = bodyAmp;
+    v.voiceF64[b64 + VO_F64_BODY_DECAY] = Math.exp(
+      -this.#invSampleRate / Math.max(0.006, bodyTauS),
+    );
+    v.voiceF64[b64 + VO_F64_BODY_INC] = TWO_PI * bodyStartHz * this.#invSampleRate;
+    v.voiceF64[b64 + VO_F64_BODY_INC_END] = TWO_PI * bodyEndHz * this.#invSampleRate;
+    v.voiceF64[b64 + VO_F64_RING_ENV] = ringAmp;
+    v.voiceF64[b64 + VO_F64_RING_DECAY] = Math.exp(
+      -this.#invSampleRate / Math.max(0.006, ringTauS),
+    );
+    v.voiceF64[b64 + VO_F64_RING_INC] = TWO_PI * ringHz * this.#invSampleRate;
   }
 
   /** Renders one stereo audio quantum (typically 128 frames) into `outL`/`outR` with zero allocations. */
@@ -390,6 +371,7 @@ export class TraversalAudioEngine {
     if (frames <= 0) return;
     this.#blocks++;
 
+    const v = this.#v;
     const p = this.#params;
     const isVacuum = p.airDensity <= TRAVERSAL_VACUUM_DENSITY_CUTOFF;
     const targetDensityGain = isVacuum ? 0 : this.#computeDensityGain();
@@ -447,8 +429,8 @@ export class TraversalAudioEngine {
 
     // Count active impulse voices before fast-skip check.
     let anyVoiceActive = false;
-    for (let i = 0; i < MAX_IMPULSE_VOICES; i++) {
-      if ((this.#voices[i] as ImpulseVoiceSlot).active) {
+    for (let i = 0; i < TRAVERSAL_AUDIO_MAX_IMPULSE_VOICES; i++) {
+      if ((v.voiceI32[(i << VO_I32_SHIFT) + VO_I32_ACTIVE] ?? 0) === 1) {
         anyVoiceActive = true;
         break;
       }
@@ -502,6 +484,85 @@ export class TraversalAudioEngine {
     const outScale = this.#masterGain * this.#densityGain;
     const mono = p.mono;
 
+    v.scalI32[I32_AERO_ACTIVE] = aeroActive ? 1 : 0;
+    v.scalI32[I32_ANY_VOICE] = anyVoiceActive ? 1 : 0;
+    v.scalI32[I32_MONO] = mono ? 1 : 0;
+    v.scalF64[F64_LP_COEFF_L] = lpCoeffL;
+    v.scalF64[F64_LP_COEFF_R] = lpCoeffR;
+    v.scalF64[F64_HP_COEFF] = hpCoeff;
+    v.scalF64[F64_WING_F] = wingF;
+    v.scalF64[F64_AERO_GAIN_L] = aeroGainL;
+    v.scalF64[F64_AERO_GAIN_R] = aeroGainR;
+    v.scalF64[F64_WING_GAIN_L] = wingGainL;
+    v.scalF64[F64_WING_GAIN_R] = wingGainR;
+    v.scalF64[F64_WING_AMP] = this.#wingAmp;
+    v.scalF64[F64_LFO_INC] = lfoInc;
+    v.scalF64[F64_OUT_SCALE] = outScale;
+    v.scalF64[F64_BLOCK_PEAK] = 0;
+
+    if (!isTraversalAudioTsFallbackForced() && v.renderBlock) {
+      for (let offset = 0; offset < frames; offset += TRAVERSAL_AUDIO_WASM_MAX_FRAMES) {
+        const chunk = Math.min(TRAVERSAL_AUDIO_WASM_MAX_FRAMES, frames - offset);
+        v.renderBlock(chunk);
+        v.copyOutputs(outL, outR, offset, chunk);
+      }
+      return;
+    }
+
+    this.#processBlockTs(
+      outL,
+      outR,
+      frames,
+      aeroActive,
+      anyVoiceActive,
+      lpCoeffL,
+      lpCoeffR,
+      hpCoeff,
+      wingF,
+      aeroGainL,
+      aeroGainR,
+      wingGainL,
+      wingGainR,
+      lfoInc,
+      outScale,
+      mono,
+    );
+  }
+
+  /** Pure-TypeScript per-sample fallback used when `WebAssembly` is missing or disallowed. */
+  #processBlockTs(
+    outL: Float32Array,
+    outR: Float32Array,
+    frames: number,
+    aeroActive: boolean,
+    anyVoiceActive: boolean,
+    lpCoeffL: number,
+    lpCoeffR: number,
+    hpCoeff: number,
+    wingF: number,
+    aeroGainL: number,
+    aeroGainR: number,
+    wingGainL: number,
+    wingGainR: number,
+    lfoInc: number,
+    outScale: number,
+    mono: boolean,
+  ): void {
+    const v = this.#v;
+    const wingAmp = this.#wingAmp;
+
+    let windLpL1 = v.scalF64[F64_WIND_LP_L1] ?? 0;
+    let windLpL2 = v.scalF64[F64_WIND_LP_L2] ?? 0;
+    let windHpL = v.scalF64[F64_WIND_HP_L] ?? 0;
+    let windLpR1 = v.scalF64[F64_WIND_LP_R1] ?? 0;
+    let windLpR2 = v.scalF64[F64_WIND_LP_R2] ?? 0;
+    let windHpR = v.scalF64[F64_WIND_HP_R] ?? 0;
+    let wingBandL = v.scalF64[F64_WING_BAND_L] ?? 0;
+    let wingLowL = v.scalF64[F64_WING_LOW_L] ?? 0;
+    let wingBandR = v.scalF64[F64_WING_BAND_R] ?? 0;
+    let wingLowR = v.scalF64[F64_WING_LOW_R] ?? 0;
+    let lfoPhase = v.scalF64[F64_LFO_PHASE] ?? 0;
+
     let blockPeak = 0;
 
     for (let i = 0; i < frames; i++) {
@@ -513,76 +574,96 @@ export class TraversalAudioEngine {
         const nL = this.#nextSigned();
         const nR = mono ? nL : this.#nextSigned();
 
-        this.#windLpL1 += (nL - this.#windLpL1) * lpCoeffL;
-        this.#windLpL2 += (this.#windLpL1 - this.#windLpL2) * lpCoeffL;
-        this.#windHpL += (this.#windLpL2 - this.#windHpL) * hpCoeff;
-        const rushL = this.#windLpL2 - this.#windHpL;
+        windLpL1 += (nL - windLpL1) * lpCoeffL;
+        windLpL2 += (windLpL1 - windLpL2) * lpCoeffL;
+        windHpL += (windLpL2 - windHpL) * hpCoeff;
+        const rushL = windLpL2 - windHpL;
 
-        this.#windLpR1 += (nR - this.#windLpR1) * lpCoeffR;
-        this.#windLpR2 += (this.#windLpR1 - this.#windLpR2) * lpCoeffR;
-        this.#windHpR += (this.#windLpR2 - this.#windHpR) * hpCoeff;
-        const rushR = this.#windLpR2 - this.#windHpR;
+        windLpR1 += (nR - windLpR1) * lpCoeffR;
+        windLpR2 += (windLpR1 - windLpR2) * lpCoeffR;
+        windHpR += (windLpR2 - windHpR) * hpCoeff;
+        const rushR = windLpR2 - windHpR;
 
         let lfoMod = 1;
         if (lfoInc > 0) {
-          this.#lfoPhase += lfoInc;
-          if (this.#lfoPhase >= TWO_PI) this.#lfoPhase -= TWO_PI;
-          lfoMod = 0.92 + 0.08 * Math.sin(this.#lfoPhase);
+          lfoPhase += lfoInc;
+          if (lfoPhase >= TWO_PI) lfoPhase -= TWO_PI;
+          lfoMod = 0.92 + 0.08 * Math.sin(lfoPhase);
         }
 
         sumL += rushL * aeroGainL * lfoMod;
         sumR += rushR * aeroGainR * lfoMod;
 
-        if (this.#wingAmp > 1e-5) {
-          // Gentle narrowband wingtip whistle resonator (Q ~ 0.16 damping)
-          const hpWL = nL - this.#wingLowL - 0.16 * this.#wingBandL;
-          this.#wingBandL += wingF * hpWL;
-          this.#wingLowL += wingF * this.#wingBandL;
+        if (wingAmp > 1e-5) {
+          const hpWL = nL - wingLowL - 0.16 * wingBandL;
+          wingBandL += wingF * hpWL;
+          wingLowL += wingF * wingBandL;
 
-          const hpWR = nR - this.#wingLowR - 0.16 * this.#wingBandR;
-          this.#wingBandR += wingF * hpWR;
-          this.#wingLowR += wingF * this.#wingBandR;
+          const hpWR = nR - wingLowR - 0.16 * wingBandR;
+          wingBandR += wingF * hpWR;
+          wingLowR += wingF * wingBandR;
 
-          sumL += this.#wingBandL * wingGainL;
-          sumR += this.#wingBandR * wingGainR;
+          sumL += wingBandL * wingGainL;
+          sumR += wingBandR * wingGainR;
         }
       }
 
       // 2. Active surface-material footstep / jump / landing impulses
       if (anyVoiceActive) {
-        for (let vIdx = 0; vIdx < MAX_IMPULSE_VOICES; vIdx++) {
-          const v = this.#voices[vIdx] as ImpulseVoiceSlot;
-          if (!v.active) continue;
+        for (let vIdx = 0; vIdx < TRAVERSAL_AUDIO_MAX_IMPULSE_VOICES; vIdx++) {
+          const b32 = vIdx << VO_I32_SHIFT;
+          if ((v.voiceI32[b32 + VO_I32_ACTIVE] ?? 0) === 0) continue;
 
+          const b64 = vIdx << VO_F64_SHIFT;
           const n = this.#nextSigned();
-          const hp = n - v.svfLow - v.svfQ * v.svfBand;
-          v.svfBand += v.svfF * hp;
-          v.svfLow += v.svfF * v.svfBand;
-          const noiseOut = v.svfBand * v.noiseEnv;
-          v.noiseEnv *= v.noiseDecay;
+          let svfLow = v.voiceF64[b64 + VO_F64_SVF_LOW] ?? 0;
+          let svfBand = v.voiceF64[b64 + VO_F64_SVF_BAND] ?? 0;
+          const svfF = v.voiceF64[b64 + VO_F64_SVF_F] ?? 0.2;
+          const hp = n - svfLow - (v.voiceF64[b64 + VO_F64_SVF_Q] ?? 0.5) * svfBand;
+          svfBand += svfF * hp;
+          svfLow += svfF * svfBand;
+          v.voiceF64[b64 + VO_F64_SVF_LOW] = svfLow;
+          v.voiceF64[b64 + VO_F64_SVF_BAND] = svfBand;
 
-          const progress = 1 - v.samplesLeft / v.totalSamples;
-          const curInc = v.bodyInc + (v.bodyIncEnd - v.bodyInc) * progress;
-          v.bodyPhase += curInc;
-          if (v.bodyPhase >= TWO_PI) v.bodyPhase -= TWO_PI;
-          const bodyOut = Math.sin(v.bodyPhase) * v.bodyEnv;
-          v.bodyEnv *= v.bodyDecay;
+          const noiseEnv = v.voiceF64[b64 + VO_F64_NOISE_ENV] ?? 0;
+          const noiseOut = svfBand * noiseEnv;
+          v.voiceF64[b64 + VO_F64_NOISE_ENV] =
+            noiseEnv * (v.voiceF64[b64 + VO_F64_NOISE_DECAY] ?? 0.99);
+
+          const samplesLeft = v.voiceI32[b32 + VO_I32_SAMPLES_LEFT] ?? 0;
+          const totalSamples = v.voiceI32[b32 + VO_I32_TOTAL_SAMPLES] ?? 1;
+          const progress = 1 - samplesLeft / totalSamples;
+          const bInc = v.voiceF64[b64 + VO_F64_BODY_INC] ?? 0;
+          const bIncEnd = v.voiceF64[b64 + VO_F64_BODY_INC_END] ?? 0;
+          const curInc = bInc + (bIncEnd - bInc) * progress;
+          let bodyPhase = (v.voiceF64[b64 + VO_F64_BODY_PHASE] ?? 0) + curInc;
+          if (bodyPhase >= TWO_PI) bodyPhase -= TWO_PI;
+          v.voiceF64[b64 + VO_F64_BODY_PHASE] = bodyPhase;
+          const bodyEnv = v.voiceF64[b64 + VO_F64_BODY_ENV] ?? 0;
+          const bodyOut = Math.sin(bodyPhase) * bodyEnv;
+          v.voiceF64[b64 + VO_F64_BODY_ENV] =
+            bodyEnv * (v.voiceF64[b64 + VO_F64_BODY_DECAY] ?? 0.99);
 
           let ringOut = 0;
-          if (v.ringEnv > 1e-5) {
-            v.ringPhase += v.ringInc;
-            if (v.ringPhase >= TWO_PI) v.ringPhase -= TWO_PI;
-            ringOut = Math.sin(v.ringPhase) * v.ringEnv;
-            v.ringEnv *= v.ringDecay;
+          const ringEnv = v.voiceF64[b64 + VO_F64_RING_ENV] ?? 0;
+          if (ringEnv > 1e-5) {
+            let ringPhase =
+              (v.voiceF64[b64 + VO_F64_RING_PHASE] ?? 0) + (v.voiceF64[b64 + VO_F64_RING_INC] ?? 0);
+            if (ringPhase >= TWO_PI) ringPhase -= TWO_PI;
+            v.voiceF64[b64 + VO_F64_RING_PHASE] = ringPhase;
+            ringOut = Math.sin(ringPhase) * ringEnv;
+            v.voiceF64[b64 + VO_F64_RING_ENV] =
+              ringEnv * (v.voiceF64[b64 + VO_F64_RING_DECAY] ?? 0.99);
           }
 
           const sample = noiseOut + bodyOut + ringOut;
-          sumL += sample * v.gainL;
-          sumR += sample * v.gainR;
+          sumL += sample * (v.voiceF64[b64 + VO_F64_GAIN_L] ?? 0);
+          sumR += sample * (v.voiceF64[b64 + VO_F64_GAIN_R] ?? 0);
 
-          v.samplesLeft--;
-          if (v.samplesLeft <= 0) {
-            v.active = false;
+          const rem = samplesLeft - 1;
+          v.voiceI32[b32 + VO_I32_SAMPLES_LEFT] = rem;
+          if (rem <= 0) {
+            v.voiceI32[b32 + VO_I32_ACTIVE] = 0;
           }
         }
       }
@@ -604,30 +685,31 @@ export class TraversalAudioEngine {
     }
 
     // Flush denormals once per block to prevent subnormal CPU spikes.
-    this.#windLpL1 = flushDenormal(this.#windLpL1);
-    this.#windLpL2 = flushDenormal(this.#windLpL2);
-    this.#windHpL = flushDenormal(this.#windHpL);
-    this.#windLpR1 = flushDenormal(this.#windLpR1);
-    this.#windLpR2 = flushDenormal(this.#windLpR2);
-    this.#windHpR = flushDenormal(this.#windHpR);
-    this.#wingBandL = flushDenormal(this.#wingBandL);
-    this.#wingLowL = flushDenormal(this.#wingLowL);
-    this.#wingBandR = flushDenormal(this.#wingBandR);
-    this.#wingLowR = flushDenormal(this.#wingLowR);
-
-    this.#peakAbs = blockPeak;
+    v.scalF64[F64_WIND_LP_L1] = flushDenormal(windLpL1);
+    v.scalF64[F64_WIND_LP_L2] = flushDenormal(windLpL2);
+    v.scalF64[F64_WIND_HP_L] = flushDenormal(windHpL);
+    v.scalF64[F64_WIND_LP_R1] = flushDenormal(windLpR1);
+    v.scalF64[F64_WIND_LP_R2] = flushDenormal(windLpR2);
+    v.scalF64[F64_WIND_HP_R] = flushDenormal(windHpR);
+    v.scalF64[F64_WING_BAND_L] = flushDenormal(wingBandL);
+    v.scalF64[F64_WING_LOW_L] = flushDenormal(wingLowL);
+    v.scalF64[F64_WING_BAND_R] = flushDenormal(wingBandR);
+    v.scalF64[F64_WING_LOW_R] = flushDenormal(wingLowR);
+    v.scalF64[F64_LFO_PHASE] = lfoPhase;
+    v.scalF64[F64_BLOCK_PEAK] = blockPeak;
   }
 
   getStats(): TraversalAudioStats {
+    const v = this.#v;
     let activeVoices = 0;
-    for (let i = 0; i < MAX_IMPULSE_VOICES; i++) {
-      if ((this.#voices[i] as ImpulseVoiceSlot).active) activeVoices++;
+    for (let i = 0; i < TRAVERSAL_AUDIO_MAX_IMPULSE_VOICES; i++) {
+      if ((v.voiceI32[(i << VO_I32_SHIFT) + VO_I32_ACTIVE] ?? 0) === 1) activeVoices++;
     }
     return {
       blocks: this.#blocks,
       activeVoices,
       aeroEnvelope: this.#aeroEnv,
-      peakAbs: this.#peakAbs,
+      peakAbs: v.scalF64[F64_BLOCK_PEAK] ?? 0,
     };
   }
 
@@ -639,12 +721,13 @@ export class TraversalAudioEngine {
   }
 
   #nextUint32(): number {
-    let x = this.#rngState >>> 0;
+    let x = (this.#v.rngU32[I32_RNG] ?? 0) >>> 0;
     x ^= (x << 13) >>> 0;
     x ^= x >>> 17;
     x ^= (x << 5) >>> 0;
-    this.#rngState = x >>> 0 || 1;
-    return this.#rngState;
+    const next = x >>> 0 || 1;
+    this.#v.rngU32[I32_RNG] = next;
+    return next;
   }
 
   #nextUnit(): number {
