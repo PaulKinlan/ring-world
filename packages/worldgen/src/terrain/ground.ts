@@ -18,7 +18,7 @@ const CONTACT_EPS_M = 1e-5;
 const EMBED_EPS_M = 1e-4;
 const BISECT_ITERS = 20;
 const WALKABLE_RESOLVE_NH = 0.5;
-const SLOPE_HORIZ_SQ_EPS = 1e-4;
+const SLOPE_HORIZ_SQ_EPS = 1e-6;
 const CURVATURE_REFINE_M = 0.0003;
 const GOLDEN_PHI = 0.6180339887498949;
 const OUTER_RIM_INSET_M = 1e-4;
@@ -255,36 +255,59 @@ function sampleSurface(
     considerHemispherePoint(0, -gradEps, zMU, cH, radiusM, rSq, out);
   }
 
-  // Probe the outer forward footprint on diagonal sweeps so angled walls at the outer rim cannot
-  // slip between the cardinal probes when center gradients are flat.
-  let diagTriggered = false;
-  if (rOuter > 0 && Math.abs(fwdS) > 1e-4 && Math.abs(fwdU) > 1e-4) {
-    const dx = fwdS * rOuter;
-    const dy = fwdU * rOuter;
-    const zFwd = sampleWrappedHeight(ts0, s + dx, u + dy);
+  const curvS = finiteCardinals ? Math.abs(zPS + zMS - 2 * g) : 0;
+  const curvU = finiteCardinals ? Math.abs(zPU + zMU - 2 * g) : 0;
+
+  // Probe along the horizontal sweep direction (both mid-radius and outer rim) for ALL headings,
+  // not only diagonals, so small bumps, crests, valleys, and walls inside (0, rOuter] cannot slip
+  // between center and outer cardinal probes.
+  let fwdTriggered = false;
+  if (rOuter > 0 && (fwdS !== 0 || fwdU !== 0)) {
     const prevClr = out.clearance;
-    considerHemispherePoint(dx, dy, zFwd, cH, radiusM, rSq, out);
+    const isDiagonal = Math.abs(fwdS) > 1e-4 && Math.abs(fwdU) > 1e-4;
+    let zFwdOuter: number;
+    if (isDiagonal) {
+      const dx = fwdS * rOuter;
+      const dy = fwdU * rOuter;
+      zFwdOuter = sampleWrappedHeight(ts0, s + dx, u + dy);
+      considerHemispherePoint(dx, dy, zFwdOuter, cH, radiusM, rSq, out);
+    } else if (Math.abs(fwdS) >= Math.abs(fwdU)) {
+      zFwdOuter = fwdS > 0 ? zPS : zMS;
+    } else {
+      zFwdOuter = fwdU > 0 ? zPU : zMU;
+    }
+    const midR = rOuter * 0.5;
+    const zFwdMid = sampleWrappedHeight(ts0, s + fwdS * midR, u + fwdU * midR);
+    considerHemispherePoint(fwdS * midR, fwdU * midR, zFwdMid, cH, radiusM, rSq, out);
+    const fwdFinite = Number.isFinite(zFwdMid) && Number.isFinite(zFwdOuter);
+    const fwdCurv = fwdFinite ? Math.abs(zFwdMid - 0.5 * (g + zFwdOuter)) : 0;
     if (
       out.clearance < prevClr ||
-      (gradSq <= SLOPE_HORIZ_SQ_EPS && zFwd > g + CURVATURE_REFINE_M)
+      zFwdMid > g + CURVATURE_REFINE_M ||
+      (gradSq <= SLOPE_HORIZ_SQ_EPS && zFwdOuter > g + CURVATURE_REFINE_M) ||
+      ((zFwdMid > g || zFwdOuter > g) && fwdCurv > CURVATURE_REFINE_M)
     ) {
-      diagTriggered = true;
+      fwdTriggered = true;
     }
   }
 
   // On non-flat terrain, evaluate the uphill planar tangent point; run corner refinement only
   // when local curvature or a steep uphill cardinal suggests a convex lip or concave crease.
+  let wideUpS = 0;
+  let wideUpU = 0;
+  let hasWideUp = false;
   if (gradSq > SLOPE_HORIZ_SQ_EPS) {
     const gradLen = Math.sqrt(gradSq);
     const invLen = 1 / Math.sqrt(gradSq + 1);
     const upS = dhds / gradLen;
     const upU = dhdu / gradLen;
+    wideUpS = upS;
+    wideUpU = upU;
+    hasWideUp = true;
     const dTan = radiusM * gradLen * invLen;
     const zTan = sampleWrappedHeight(ts0, s + dTan * upS, u + dTan * upU);
     considerHemispherePoint(dTan * upS, dTan * upU, zTan, cH, radiusM, rSq, out);
 
-    const curvS = Math.abs(zPS + zMS - 2 * g);
-    const curvU = Math.abs(zPU + zMU - 2 * g);
     const nonPlanarTan = Math.abs(zTan - (g + gradLen * dTan));
     if (
       curvS > CURVATURE_REFINE_M ||
@@ -313,7 +336,60 @@ function sampleSurface(
     }
   }
 
-  if (diagTriggered) {
+  // When outer cardinal samples straddle a local ridge crest, valley crease, or bump,
+  // the wide +-rOuter gradient can cancel out or invert sign. Probe a tight local gradient
+  // at +-MIN_GRAD_EPS_M so the true local facet tangent contact is always found.
+  if (rOuter > MIN_GRAD_EPS_M * 1.5 && (curvS > CURVATURE_REFINE_M || curvU > CURVATURE_REFINE_M)) {
+    const fEps = MIN_GRAD_EPS_M;
+    const fPS = sampleWrappedHeight(ts0, s + fEps, u);
+    const fMS = sampleWrappedHeight(ts0, s - fEps, u);
+    const fPU = sampleWrappedHeight(ts0, s, u + fEps);
+    const fMU = sampleWrappedHeight(ts0, s, u - fEps);
+    considerHemispherePoint(fEps, 0, fPS, cH, radiusM, rSq, out);
+    considerHemispherePoint(-fEps, 0, fMS, cH, radiusM, rSq, out);
+    considerHemispherePoint(0, fEps, fPU, cH, radiusM, rSq, out);
+    considerHemispherePoint(0, -fEps, fMU, cH, radiusM, rSq, out);
+    if (
+      Number.isFinite(fPS) &&
+      Number.isFinite(fMS) &&
+      Number.isFinite(fPU) &&
+      Number.isFinite(fMU)
+    ) {
+      const invTwoFine = 1 / (2 * fEps);
+      const fDhds = (fPS - fMS) * invTwoFine;
+      const fDhdu = (fPU - fMU) * invTwoFine;
+      const fGradSq = fDhds * fDhds + fDhdu * fDhdu;
+      if (Number.isFinite(fGradSq) && fGradSq > SLOPE_HORIZ_SQ_EPS) {
+        const fGradLen = Math.sqrt(fGradSq);
+        const fInvLen = 1 / Math.sqrt(fGradSq + 1);
+        const fUpS = fDhds / fGradLen;
+        const fUpU = fDhdu / fGradLen;
+        const fDTan = radiusM * fGradLen * fInvLen;
+        const zFineTan = sampleWrappedHeight(ts0, s + fDTan * fUpS, u + fDTan * fUpU);
+        considerHemispherePoint(fDTan * fUpS, fDTan * fUpU, zFineTan, cH, radiusM, rSq, out);
+        if (!hasWideUp || fUpS * wideUpS + fUpU * wideUpU < 0.85) {
+          const dMax = Math.min(rOuter, Math.max(fDTan + 0.08, radiusM * 0.65));
+          refineUphillContact(
+            sampleWrappedHeight,
+            ts0,
+            s,
+            u,
+            h,
+            g,
+            cH,
+            radiusM,
+            rSq,
+            fUpS,
+            fUpU,
+            dMax,
+            out,
+          );
+        }
+      }
+    }
+  }
+
+  if (fwdTriggered) {
     refineUphillContact(
       sampleWrappedHeight,
       ts0,
