@@ -2,6 +2,7 @@
 // and grain (docs/tasks/render-post.md). Defaults match demos/proof-of-look/src/wgsl-passes.js
 // (`POST`, lines 991–1018).
 import { FRAME_UNIFORMS_WGSL, type Rgb } from '@arcward/core';
+import { applySharedColorViewport } from '../frame/hifi-hooks.ts';
 import { composeWgsl } from '../wgsl/compose.ts';
 import { luminanceRec709 } from './exposure.ts';
 import tonemapBodyWgsl from './tonemap.wgsl?raw';
@@ -165,6 +166,9 @@ export function buildTonemapWgsl(useF16: boolean): string {
     'alias tf16 = f16;\nalias tvec3 = vec3<f16>;',
   )}`;
 }
+
+/** Pre-composed `shader-f16` tone-map WGSL. */
+export const POST_TONEMAP_F16_WGSL = buildTonemapWgsl(true);
 
 function clamp(x: number, lo: number, hi: number): number {
   return Math.min(hi, Math.max(lo, x));
@@ -524,6 +528,10 @@ export interface TonemapEncodeOptions {
   readonly outputView: GPUTextureView;
   readonly outputFormat: GPUTextureFormat;
   readonly params: Float32Array;
+  /** Optional output target pixel width for explicit viewport/scissor enforcement. */
+  readonly outputWidth?: number;
+  /** Optional output target pixel height for explicit viewport/scissor enforcement. */
+  readonly outputHeight?: number;
 }
 
 const SPEC_SLOT_COUNT = 128;
@@ -551,6 +559,8 @@ export class PostToneMapStage {
   >();
   #generation = 0;
   #destroyed = false;
+  #usingF16 = false;
+  readonly #pendingSpecialized = new Set<Promise<void>>();
 
   constructor(device: GPUDevice) {
     this.#device = device;
@@ -608,8 +618,9 @@ export class PostToneMapStage {
         typeof device.features?.has === 'function' && device.features.has('shader-f16');
       this.#module = device.createShaderModule({
         label: 'post.tonemap',
-        code: buildTonemapWgsl(hasF16),
+        code: hasF16 ? POST_TONEMAP_F16_WGSL : POST_TONEMAP_WGSL,
       });
+      this.#usingF16 = hasF16;
       this.#attachment = {
         view: undefined as unknown as GPUTextureView,
         loadOp: 'clear',
@@ -620,6 +631,23 @@ export class PostToneMapStage {
     } catch (err) {
       safeDestroy(paramsBuffer);
       throw err;
+    }
+  }
+
+  /** True when the tone-map stage compiled with hardware `shader-f16` (false after `destroy()`). */
+  get usingF16(): boolean {
+    return this.#usingF16;
+  }
+
+  /** Number of in-flight async specialized tone-map render pipeline compilations. */
+  get pendingSpecializedPipelineCount(): number {
+    return this.#pendingSpecialized.size;
+  }
+
+  /** Resolves once all currently in-flight specialized tone-map pipeline compilations settle. */
+  async waitForPendingPipelines(): Promise<void> {
+    while (this.#pendingSpecialized.size > 0) {
+      await Promise.allSettled(Array.from(this.#pendingSpecialized));
     }
   }
 
@@ -682,7 +710,7 @@ export class PostToneMapStage {
       cache.pending[slot] = 1;
       const gen = this.#generation;
       const formatCache = cache;
-      void createAsync
+      const p = createAsync
         .call(this.#device, {
           label: `post.tonemap.${format}.spec-${slot}`,
           layout: this.#pipelineLayout,
@@ -714,7 +742,11 @@ export class PostToneMapStage {
           () => {
             formatCache.pending[slot] = 0;
           },
-        );
+        )
+        .finally(() => {
+          this.#pendingSpecialized.delete(p);
+        });
+      this.#pendingSpecialized.add(p);
     }
     return cache.base;
   }
@@ -760,6 +792,15 @@ export class PostToneMapStage {
     try {
       this.#attachment.view = opts.outputView;
       pass = encoder.beginRenderPass(this.#passDesc);
+      if (opts.outputWidth !== undefined && opts.outputHeight !== undefined) {
+        applySharedColorViewport(
+          pass,
+          opts.outputWidth,
+          opts.outputHeight,
+          opts.outputWidth,
+          opts.outputHeight,
+        );
+      }
       pass.setPipeline(pipe);
       pass.setBindGroup(0, cached.group);
       pass.draw(3);
@@ -778,6 +819,8 @@ export class PostToneMapStage {
     this.#generation++;
     safeDestroy(this.#paramsBuffer);
     this.#pipelines.clear();
+    this.#pendingSpecialized.clear();
+    this.#usingF16 = false;
     this.#bindGroups = new WeakMap();
     this.#attachment.view = undefined as unknown as GPUTextureView;
   }
