@@ -191,7 +191,12 @@ describe('flag-hub v2 browser UI (#3598)', () => {
         expectedFlags: ['system-space', 'ringworld-flight', 'soaring-hud', 'ring-minimap'],
       },
     ];
+    const milestoneButtons: Array<{
+      readonly btn: HTMLButtonElement;
+      readonly expectedFlags: readonly string[];
+    }> = [];
     const milestoneRects: DOMRect[] = [];
+    // Measure all 4 milestone buttons in one pre-click snapshot pass before clicking triggers DOM re-render/reflow.
     for (const check of milestoneChecks) {
       const btn = document.querySelector<HTMLButtonElement>(
         `.aw-flaghub-preset[data-flaghub-preset="${check.id}"]`,
@@ -210,11 +215,14 @@ describe('flag-hub v2 browser UI (#3598)', () => {
           expect(overlaps).toBe(false);
         }
         milestoneRects.push(r);
-        btn.click();
-        const latestNav = navigated.at(-1) ?? '';
-        for (const f of check.expectedFlags) {
-          expect(latestNav).toContain(f);
-        }
+        milestoneButtons.push({ btn, expectedFlags: check.expectedFlags });
+      }
+    }
+    for (const { btn, expectedFlags } of milestoneButtons) {
+      btn.click();
+      const latestNav = navigated.at(-1) ?? '';
+      for (const f of expectedFlags) {
+        expect(latestNav).toContain(f);
       }
     }
 

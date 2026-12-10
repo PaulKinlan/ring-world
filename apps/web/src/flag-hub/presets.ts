@@ -224,7 +224,7 @@ const ENTRY_DESCRIPTION_OVERRIDES: Readonly<Record<string, string>> = {
   'perf-profiler':
     'Live 300-frame sparkline, p50/p95/p99 frame times, GPU pass bars & JSON snapshot copy (Alt+Shift+O).',
   'expedition-journal':
-    'Expedition Journal v3: searchbox, habitat/bookmark filters, 20-generator Markdown log & discovered landmark milestones (Alt+Shift+1).',
+    'Expedition Journal v3: searchbox, habitat/bookmark filters, 20+-generator Markdown log & discovered landmark milestones (Alt+Shift+1).',
   'fast-travel':
     'Scenic Waypoint Warp launcher for 1-click leaps across ring sectors & curated overlooks (Alt+Shift+2).',
   'field-guide':
