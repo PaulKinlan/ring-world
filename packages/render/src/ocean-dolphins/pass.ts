@@ -10,6 +10,7 @@ import {
   absS,
   FRAME_UNIFORMS_WGSL,
   type FrameContext,
+  floorMod,
   type RenderPass,
   type RenderPassFactory,
   type RingSpec,
@@ -28,6 +29,7 @@ import {
   OCEAN_DOLPHINS_CAPS,
   OCEAN_DOLPHINS_FLAG,
   OCEAN_DOLPHINS_FROZEN_TIME_S,
+  OCEAN_DOLPHINS_HDR_CAP,
   OCEAN_DOLPHINS_INSTANCE_BYTES,
   OCEAN_DOLPHINS_INSTANCE_FLOATS,
   OCEAN_DOLPHINS_MAX_INSTANCES,
@@ -40,6 +42,8 @@ import {
 
 /** Feature flag gating breaching coastal dolphin pods & sunlit silver splash arcs. */
 export const flag = OCEAN_DOLPHINS_FLAG;
+
+export { OCEAN_DOLPHINS_HDR_CAP, OCEAN_DOLPHINS_PASS_ORDER };
 
 const OD_F32_ALIASES = [
   'alias odf16 = f32;',
@@ -72,10 +76,22 @@ export function buildOceanDolphinsShaderWgsl(useF16 = false): string {
 /** Full composed WGSL shader source (`f32` fallback exported for unit/browser inspection). */
 export const OCEAN_DOLPHINS_SHADER_WGSL = buildOceanDolphinsShaderWgsl(false);
 
+/** Prebuilt `shader-f16` composed WGSL shader source (zero string allocation on init). */
+export const OCEAN_DOLPHINS_SHADER_F16_WGSL = buildOceanDolphinsShaderWgsl(true);
+
+/** Returns true when a WebGPU device exposes `shader-f16`. */
+export function deviceHasShaderF16(
+  device: Pick<GPUDevice, 'features'> | null | undefined,
+): boolean {
+  try {
+    return typeof device?.features?.has === 'function' && device.features.has('shader-f16');
+  } catch {
+    return false;
+  }
+}
+
 const OD_PARAMS_FLOATS = 8;
 const OD_PARAMS_BYTES = OD_PARAMS_FLOATS * 4;
-/** WCAG-calm HDR per-channel ceiling (`<= 0.42`). */
-export const OCEAN_DOLPHINS_HDR_CAP = 0.42;
 
 // Numeric WebGPU bitflag constants so Node mock-device tests need no WebGPU globals.
 const SHADER_STAGE_VERTEX = 0x1;
@@ -83,6 +99,12 @@ const SHADER_STAGE_FRAGMENT = 0x2;
 const BUFFER_USAGE_COPY_DST = 0x0008;
 const BUFFER_USAGE_UNIFORM = 0x0040;
 const BUFFER_USAGE_STORAGE = 0x0080;
+
+export interface OceanDolphinsPassOptions {
+  readonly enabled?: boolean;
+  readonly reducedMotion?: boolean;
+  readonly heightSampler?: OceanDolphinsHeightSampler | null;
+}
 
 export interface OceanDolphinsDebugOverride {
   readonly sunVisible?: number;
@@ -101,10 +123,13 @@ export class OceanDolphinsPass implements RenderPass {
     lastDaylight: 0,
     lastSkippedReason: 'no-bays',
     lastBindGroupRebuilds: 0,
+    lastUsedF16: false,
+    lastUploadedBytes: 0,
   };
 
   #initToken = 0;
   #destroyed = false;
+  #usingF16 = false;
   #device: GPUDevice | null = null;
   #ring: RingSpec | null = null;
   #pipeline: GPURenderPipeline | null = null;
@@ -122,6 +147,10 @@ export class OceanDolphinsPass implements RenderPass {
   readonly #scratch = createOceanDolphinsScratch();
   readonly #packResult = { visibleCount: 0, cacheHit: false };
   readonly #paramsData = new Float32Array(OD_PARAMS_FLOATS);
+  readonly #uploadedInstances = new Float32Array(
+    OCEAN_DOLPHINS_MAX_INSTANCES * OCEAN_DOLPHINS_INSTANCE_FLOATS,
+  );
+  #uploadedCount = -1;
   readonly #lightSample = createLightSample();
   readonly #colorAttachment: GPURenderPassColorAttachment = {
     view: undefined as unknown as GPUTextureView,
@@ -137,6 +166,27 @@ export class OceanDolphinsPass implements RenderPass {
     colorAttachments: [this.#colorAttachment],
     depthStencilAttachment: this.#depthAttachment,
   };
+
+  constructor(opts?: OceanDolphinsPassOptions) {
+    if (opts?.enabled !== undefined) this.#enabled = Boolean(opts.enabled);
+    if (opts?.reducedMotion !== undefined) this.#reducedMotion = Boolean(opts.reducedMotion);
+    if (opts?.heightSampler !== undefined) {
+      this.#heightSampler = opts.heightSampler ?? defaultOceanDolphinsHeightSampler;
+    }
+    this.#paramsData.fill(Number.NaN);
+  }
+
+  get enabled(): boolean {
+    return this.#enabled;
+  }
+
+  get reducedMotion(): boolean {
+    return this.#reducedMotion;
+  }
+
+  get usingF16(): boolean {
+    return this.#usingF16;
+  }
 
   setEnabled(enabled: boolean): void {
     this.#enabled = Boolean(enabled);
@@ -156,102 +206,129 @@ export class OceanDolphinsPass implements RenderPass {
   }
 
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
+    this.destroy();
     this.#destroyed = false;
     const token = ++this.#initToken;
-    this.#device = device;
     this.#ring = ring;
     this.#scratch.cacheValid = false;
 
-    const useF16 = device.features?.has('shader-f16') ?? false;
-    const module = device.createShaderModule({
-      label: 'ocean-dolphins-wgsl',
-      code: buildOceanDolphinsShaderWgsl(useF16),
-    });
+    let paramsBuffer: GPUBuffer | null = null;
+    let instanceBuffer: GPUBuffer | null = null;
 
-    const layout = device.createBindGroupLayout({
-      label: 'ocean-dolphins-bgl',
-      entries: [
-        {
-          binding: 0,
-          visibility: SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT,
-          buffer: { type: 'uniform' },
-        },
-        {
-          binding: 1,
-          visibility: SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT,
-          buffer: { type: 'uniform' },
-        },
-        {
-          binding: 2,
-          visibility: SHADER_STAGE_VERTEX,
-          buffer: { type: 'read-only-storage' },
-        },
-      ],
-    });
+    try {
+      const useF16 = deviceHasShaderF16(device);
+      const module = device.createShaderModule({
+        label: 'ocean-dolphins-wgsl',
+        code: useF16 ? OCEAN_DOLPHINS_SHADER_F16_WGSL : OCEAN_DOLPHINS_SHADER_WGSL,
+      });
 
-    const pipelineLayout = device.createPipelineLayout({
-      label: 'ocean-dolphins-pl',
-      bindGroupLayouts: [layout],
-    });
-
-    const pipeline = await device.createRenderPipelineAsync({
-      label: 'ocean-dolphins-pipeline',
-      layout: pipelineLayout,
-      vertex: { module, entryPoint: 'vsMain' },
-      fragment: {
-        module,
-        entryPoint: 'fsMain',
-        targets: [
+      const layout = device.createBindGroupLayout({
+        label: 'ocean-dolphins-bgl',
+        entries: [
           {
-            format: SCENE_COLOR_FORMAT,
-            blend: {
-              color: {
-                srcFactor: 'one',
-                dstFactor: 'one-minus-src-alpha',
-                operation: 'add',
-              },
-              alpha: {
-                srcFactor: 'one',
-                dstFactor: 'one-minus-src-alpha',
-                operation: 'add',
-              },
-            },
+            binding: 0,
+            visibility: SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT,
+            buffer: { type: 'uniform' },
+          },
+          {
+            binding: 1,
+            visibility: SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT,
+            buffer: { type: 'uniform' },
+          },
+          {
+            binding: 2,
+            visibility: SHADER_STAGE_VERTEX,
+            buffer: { type: 'read-only-storage' },
           },
         ],
-      },
-      primitive: { topology: 'triangle-list', cullMode: 'none' },
-      depthStencil: {
-        format: SCENE_DEPTH_FORMAT,
-        depthWriteEnabled: false,
-        depthCompare: 'greater-equal',
-      },
-    });
+      });
 
-    if (this.#destroyed || token !== this.#initToken) {
-      return;
+      const pipelineLayout = device.createPipelineLayout({
+        label: 'ocean-dolphins-pl',
+        bindGroupLayouts: [layout],
+      });
+
+      const pipelineDesc: GPURenderPipelineDescriptor = {
+        label: 'ocean-dolphins-pipeline',
+        layout: pipelineLayout,
+        vertex: { module, entryPoint: 'vsMain' },
+        fragment: {
+          module,
+          entryPoint: 'fsMain',
+          targets: [
+            {
+              format: SCENE_COLOR_FORMAT,
+              blend: {
+                color: {
+                  srcFactor: 'one',
+                  dstFactor: 'one-minus-src-alpha',
+                  operation: 'add',
+                },
+                alpha: {
+                  srcFactor: 'one',
+                  dstFactor: 'one-minus-src-alpha',
+                  operation: 'add',
+                },
+              },
+            },
+          ],
+        },
+        primitive: { topology: 'triangle-list', cullMode: 'none' },
+        depthStencil: {
+          format: SCENE_DEPTH_FORMAT,
+          depthWriteEnabled: false,
+          depthCompare: 'greater-equal',
+        },
+      };
+
+      const pipeline =
+        typeof device.createRenderPipelineAsync === 'function'
+          ? await device
+              .createRenderPipelineAsync(pipelineDesc)
+              .catch(() => device.createRenderPipeline(pipelineDesc))
+          : device.createRenderPipeline(pipelineDesc);
+
+      if (this.#destroyed || token !== this.#initToken) {
+        return;
+      }
+
+      paramsBuffer = device.createBuffer({
+        label: 'ocean-dolphins-params',
+        size: OD_PARAMS_BYTES,
+        usage: BUFFER_USAGE_UNIFORM | BUFFER_USAGE_COPY_DST,
+      });
+
+      instanceBuffer = device.createBuffer({
+        label: 'ocean-dolphins-instances',
+        size: OCEAN_DOLPHINS_MAX_INSTANCES * OCEAN_DOLPHINS_INSTANCE_BYTES,
+        usage: BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST,
+      });
+
+      if (this.#destroyed || token !== this.#initToken) {
+        paramsBuffer.destroy();
+        instanceBuffer.destroy();
+        return;
+      }
+
+      this.#device = device;
+      this.#layout = layout;
+      this.#pipeline = pipeline;
+      this.#paramsBuffer = paramsBuffer;
+      this.#instanceBuffer = instanceBuffer;
+      this.#usingF16 = useF16;
+      this.#bindGroup = null;
+      this.#boundFrameUniforms = null;
+      this.#uploadedCount = -1;
+      this.#paramsData.fill(Number.NaN);
+    } catch (err) {
+      try {
+        paramsBuffer?.destroy();
+      } catch {}
+      try {
+        instanceBuffer?.destroy();
+      } catch {}
+      throw err;
     }
-
-    const paramsBuffer = device.createBuffer({
-      label: 'ocean-dolphins-params',
-      size: OD_PARAMS_BYTES,
-      usage: BUFFER_USAGE_UNIFORM | BUFFER_USAGE_COPY_DST,
-    });
-
-    const instanceBuffer = device.createBuffer({
-      label: 'ocean-dolphins-instances',
-      size: OCEAN_DOLPHINS_MAX_INSTANCES * OCEAN_DOLPHINS_INSTANCE_BYTES,
-      usage: BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST,
-    });
-
-    this.#paramsBuffer?.destroy();
-    this.#instanceBuffer?.destroy();
-
-    this.#layout = layout;
-    this.#pipeline = pipeline;
-    this.#paramsBuffer = paramsBuffer;
-    this.#instanceBuffer = instanceBuffer;
-    this.#bindGroup = null;
-    this.#boundFrameUniforms = null;
   }
 
   setRing(ring: RingSpec): void {
@@ -265,6 +342,8 @@ export class OceanDolphinsPass implements RenderPass {
     this.stats.lastCoalesced = false;
     this.stats.lastCacheHit = false;
     this.stats.lastDaylight = 0;
+    this.stats.lastUsedF16 = false;
+    this.stats.lastUploadedBytes = 0;
 
     if (
       this.#destroyed ||
@@ -282,7 +361,7 @@ export class OceanDolphinsPass implements RenderPass {
 
     const hifiCtx = ctx as HifiFrameContext;
     const shared = hifiCtx.sharedColorPass;
-    const canCoalesce = Boolean(shared?.hasDepth);
+    const canCoalesce = Boolean(shared?.encoder && (shared.hasDepth || shared.hasReadOnlyDepth));
     if (
       !canCoalesce &&
       (!ctx.colorView ||
@@ -294,7 +373,12 @@ export class OceanDolphinsPass implements RenderPass {
       return;
     }
 
-    if (ctx.width <= 0 || ctx.height <= 0) {
+    if (
+      !Number.isFinite(ctx.width) ||
+      !Number.isFinite(ctx.height) ||
+      ctx.width <= 0 ||
+      ctx.height <= 0
+    ) {
       this.stats.lastSkippedReason = 'inactive';
       return;
     }
@@ -362,37 +446,72 @@ export class OceanDolphinsPass implements RenderPass {
     const sg = Number.isFinite(starRgb?.[1]) ? (starRgb?.[1] ?? 0.96) : 0.96;
     const sb = Number.isFinite(starRgb?.[2]) ? (starRgb?.[2] ?? 0.9) : 0.9;
 
-    const simT = this.#reducedMotion ? OCEAN_DOLPHINS_FROZEN_TIME_S : safeTimeS;
-
-    this.#paramsData[0] = simT;
-    this.#paramsData[1] = daylight;
-    this.#paramsData[2] = OCEAN_DOLPHINS_HDR_CAP;
-    this.#paramsData[3] = this.#reducedMotion ? 1.0 : 0.0;
-
-    this.#paramsData[4] = sr;
-    this.#paramsData[5] = sg;
-    this.#paramsData[6] = sb;
-    this.#paramsData[7] = 0;
-
-    this.stats.lastSkippedReason = 'none';
-    this.stats.lastVisibleCount = packed.visibleCount;
-
-    this.#device.queue.writeBuffer(
-      this.#paramsBuffer,
-      0,
-      this.#paramsData.buffer,
-      this.#paramsData.byteOffset,
-      OD_PARAMS_BYTES,
+    const p0 = Math.fround(
+      this.#reducedMotion ? OCEAN_DOLPHINS_FROZEN_TIME_S : floorMod(safeTimeS, 8192),
     );
+    const p1 = Math.fround(daylight);
+    const p2 = Math.fround(OCEAN_DOLPHINS_HDR_CAP);
+    const p3 = this.#reducedMotion ? 1.0 : 0.0;
+    const p4 = Math.fround(sr);
+    const p5 = Math.fround(sg);
+    const p6 = Math.fround(sb);
+    const p7 = 0;
+
+    let uploadedBytes = 0;
+    if (
+      this.#paramsData[0] !== p0 ||
+      this.#paramsData[1] !== p1 ||
+      this.#paramsData[2] !== p2 ||
+      this.#paramsData[3] !== p3 ||
+      this.#paramsData[4] !== p4 ||
+      this.#paramsData[5] !== p5 ||
+      this.#paramsData[6] !== p6 ||
+      this.#paramsData[7] !== p7
+    ) {
+      this.#paramsData[0] = p0;
+      this.#paramsData[1] = p1;
+      this.#paramsData[2] = p2;
+      this.#paramsData[3] = p3;
+      this.#paramsData[4] = p4;
+      this.#paramsData[5] = p5;
+      this.#paramsData[6] = p6;
+      this.#paramsData[7] = p7;
+      this.#device.queue.writeBuffer(
+        this.#paramsBuffer,
+        0,
+        this.#paramsData.buffer,
+        this.#paramsData.byteOffset,
+        OD_PARAMS_BYTES,
+      );
+      uploadedBytes += OD_PARAMS_BYTES;
+    }
 
     const instanceFloats = packed.visibleCount * OCEAN_DOLPHINS_INSTANCE_FLOATS;
-    this.#device.queue.writeBuffer(
-      this.#instanceBuffer,
-      0,
-      this.#scratch.packed.buffer,
-      this.#scratch.packed.byteOffset,
-      instanceFloats * 4,
-    );
+    const src = this.#scratch.packed;
+    const dst = this.#uploadedInstances;
+    let instancesChanged = packed.visibleCount !== this.#uploadedCount;
+    if (!instancesChanged) {
+      for (let i = 0; i < instanceFloats; i++) {
+        if (src[i] !== dst[i]) {
+          instancesChanged = true;
+          break;
+        }
+      }
+    }
+    if (instancesChanged) {
+      for (let i = 0; i < instanceFloats; i++) {
+        dst[i] = src[i] ?? 0;
+      }
+      this.#uploadedCount = packed.visibleCount;
+      this.#device.queue.writeBuffer(
+        this.#instanceBuffer,
+        0,
+        src.buffer,
+        src.byteOffset,
+        instanceFloats * 4,
+      );
+      uploadedBytes += packed.visibleCount * OCEAN_DOLPHINS_INSTANCE_BYTES;
+    }
 
     if (!this.#bindGroup || this.#boundFrameUniforms !== ctx.frameUniforms) {
       this.#bindGroup = this.#device.createBindGroup({
@@ -419,8 +538,12 @@ export class OceanDolphinsPass implements RenderPass {
       shared.encoder.setPipeline(this.#pipeline);
       shared.encoder.setBindGroup(0, this.#bindGroup);
       shared.encoder.draw(6, packed.visibleCount, 0, 0);
+      this.stats.lastSkippedReason = 'none';
+      this.stats.lastVisibleCount = packed.visibleCount;
       this.stats.lastCoalesced = true;
       this.stats.lastDrawCalls = 1;
+      this.stats.lastUsedF16 = this.#usingF16;
+      this.stats.lastUploadedBytes = uploadedBytes;
       return;
     }
 
@@ -447,15 +570,26 @@ export class OceanDolphinsPass implements RenderPass {
         this.#depthAttachment.view = undefined as unknown as GPUTextureView;
       }
     }
+    this.stats.lastSkippedReason = 'none';
+    this.stats.lastVisibleCount = packed.visibleCount;
     this.stats.lastCoalesced = false;
     this.stats.lastDrawCalls = 1;
+    this.stats.lastUsedF16 = this.#usingF16;
+    this.stats.lastUploadedBytes = uploadedBytes;
   }
 
   destroy(): void {
     this.#destroyed = true;
     this.#initToken++;
-    this.#paramsBuffer?.destroy();
-    this.#instanceBuffer?.destroy();
+    this.#usingF16 = false;
+    this.#uploadedCount = -1;
+    this.#paramsData.fill(Number.NaN);
+    try {
+      this.#paramsBuffer?.destroy();
+    } catch {}
+    try {
+      this.#instanceBuffer?.destroy();
+    } catch {}
     this.#paramsBuffer = null;
     this.#instanceBuffer = null;
     this.#bindGroup = null;
@@ -466,9 +600,18 @@ export class OceanDolphinsPass implements RenderPass {
     this.#layout = null;
     this.#device = null;
     this.#ring = null;
+    this.stats.lastVisibleCount = 0;
+    this.stats.lastDrawCalls = 0;
+    this.stats.lastCoalesced = false;
+    this.stats.lastCacheHit = false;
+    this.stats.lastUsedF16 = false;
+    this.stats.lastUploadedBytes = 0;
   }
 }
 
-export const createOceanDolphinsPass: RenderPassFactory = () => new OceanDolphinsPass();
+export function createOceanDolphinsPass(opts?: OceanDolphinsPassOptions): OceanDolphinsPass {
+  return new OceanDolphinsPass(opts);
+}
 
-export default createOceanDolphinsPass;
+const factory: RenderPassFactory = () => createOceanDolphinsPass();
+export default factory;

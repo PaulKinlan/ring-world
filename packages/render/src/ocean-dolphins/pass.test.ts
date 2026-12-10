@@ -1,14 +1,17 @@
 // Node unit tests for breaching coastal dolphin pods & sunlit silver splash arcs
 // (`?flags=ocean-dolphins`, order 372 = PASS_ORDER.clouds + 62).
-import { emptyViewState, PASS_ORDER, type RingSpec } from '@arcward/core';
+import { emptyViewState, PASS_ORDER, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import {
+import defaultCreateOceanDolphinsPass, {
   buildOceanDolphinsShaderWgsl,
+  createOceanDolphinsPass,
+  deviceHasShaderF16,
   flag,
   OCEAN_DOLPHINS_HDR_CAP,
+  OCEAN_DOLPHINS_SHADER_F16_WGSL,
   OCEAN_DOLPHINS_SHADER_WGSL,
   OceanDolphinsPass,
 } from './pass.ts';
@@ -17,11 +20,13 @@ import {
   createOceanDolphinsScratch,
   isOceanDolphinsFrozenBiome,
   isOceanDolphinsInOneillWindow,
+  isOceanDolphinsPosInOneillWindow,
   OCEAN_DOLPHINS_FLAG,
   OCEAN_DOLPHINS_FROZEN_TIME_S,
   OCEAN_DOLPHINS_INSTANCE_FLOATS,
   OCEAN_DOLPHINS_MAX_INSTANCES,
   OCEAN_DOLPHINS_PASS_ORDER,
+  oceanDolphinsOneillBandPairCount,
   oceanDolphinsSkipReason,
   packOceanDolphinsInto,
 } from './placement.ts';
@@ -44,14 +49,36 @@ function bandedCylinder(bands: number): RingSpec {
   };
 }
 
-function createMockDevice(hasF16 = false) {
+function defaultedOptionBCylinder(): RingSpec {
+  const circumferenceM = 20_480;
+  return {
+    ...debugRing(),
+    seed: 0x4f4e45494c4cn,
+    circumferenceM,
+    radiusM: circumferenceM / (Math.PI * 2),
+    widthM: 32_000,
+    ends: 'caps',
+    generator: 'oneill-banded-v1',
+  };
+}
+
+function stripWgslComments(wgsl: string): string {
+  return wgsl.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
+}
+
+function createMockDevice(
+  hasF16 = false,
+  opts?: { rejectAsyncPipeline?: boolean; throwOnEnd?: boolean },
+) {
   const writeBuffer = vi.fn();
   const draw = vi.fn();
   const setViewport = vi.fn();
   const setScissorRect = vi.fn();
   const setPipeline = vi.fn();
   const setBindGroup = vi.fn();
-  const end = vi.fn();
+  const end = vi.fn(() => {
+    if (opts?.throwOnEnd) throw new Error('simulated pass.end failure');
+  });
   const beginRenderPass = vi.fn((_desc: GPURenderPassDescriptor) => ({
     setViewport,
     setScissorRect,
@@ -61,13 +88,18 @@ function createMockDevice(hasF16 = false) {
     end,
   }));
   const destroy = vi.fn();
+  const createRenderPipeline = vi.fn(() => ({}));
 
   const device = {
     features: new Set(hasF16 ? ['shader-f16'] : []),
     createShaderModule: vi.fn(() => ({})),
     createBindGroupLayout: vi.fn(() => ({})),
     createPipelineLayout: vi.fn(() => ({})),
-    createRenderPipelineAsync: vi.fn(async () => ({})),
+    createRenderPipeline,
+    createRenderPipelineAsync: vi.fn(async () => {
+      if (opts?.rejectAsyncPipeline) throw new Error('async pipeline rejected');
+      return {};
+    }),
     createBuffer: vi.fn(() => ({ destroy })),
     createBindGroup: vi.fn(() => ({})),
     queue: { writeBuffer },
@@ -84,6 +116,7 @@ function createMockDevice(hasF16 = false) {
     end,
     beginRenderPass,
     destroy,
+    createRenderPipeline,
   };
 }
 
@@ -97,15 +130,31 @@ describe('OceanDolphinsPass (Node)', () => {
     expect(OCEAN_DOLPHINS_HDR_CAP).toBeLessThanOrEqual(0.42);
 
     const wgsl32 = OCEAN_DOLPHINS_SHADER_WGSL;
-    const wgsl16 = buildOceanDolphinsShaderWgsl(true);
+    const wgsl16 = OCEAN_DOLPHINS_SHADER_F16_WGSL;
+    expect(wgsl16).toBe(buildOceanDolphinsShaderWgsl(true));
     expect(wgsl32).not.toContain('enable f16;');
     expect(wgsl16).toContain('enable f16;');
-    expect(wgsl32).toContain('cylinderCamRelPos');
-    expect(wgsl32).toContain('discard;');
-    expect(wgsl16).toContain('discard;');
-    expect(wgsl32).not.toMatch(/\bpow\s*\(/);
-    expect(wgsl32).not.toMatch(/\b(fwidth|dpdx|dpdy)\s*\(/);
-    expect(wgsl16).not.toMatch(/\bpow\s*\(/);
+    expect(defaultCreateOceanDolphinsPass()).toBeInstanceOf(OceanDolphinsPass);
+    const optPass = createOceanDolphinsPass({ enabled: false, reducedMotion: true });
+    expect(optPass.enabled).toBe(false);
+    expect(optPass.reducedMotion).toBe(true);
+    expect(optPass.usingF16).toBe(false);
+
+    for (const src of [wgsl32, wgsl16]) {
+      const code = stripWgslComments(src);
+      expect(code).toContain('cylinderCamRelPos');
+      expect(code).toContain('OD_HDR_CAP');
+      expect(code).toContain('clampOceanDolphinHdr(');
+      expect(code).not.toMatch(/\bdiscard\s*;/);
+      expect(code).not.toMatch(/\bpow\s*\(/);
+      expect(code).not.toMatch(/\b(fwidth|dpdx|dpdy)\w*\s*\(/);
+      expect(code).not.toContain('meta:');
+      for (const m of code.matchAll(
+        /\bsmoothstep\s*\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,/g,
+      )) {
+        expect(Number(m[1])).toBeLessThan(Number(m[2]));
+      }
+    }
 
     expect(computeDolphinDaylight(0.02, 1.0)).toBe(0);
     expect(computeDolphinDaylight(0.45, 0.0)).toBe(0);
@@ -184,15 +233,31 @@ describe('OceanDolphinsPass (Node)', () => {
     expect(packOceanDolphinsInto(ring, 1000, 0, 128, () => -80, scratch).visibleCount).toBe(0);
   });
 
-  it('strictly excludes O’Neill Option B glass window strips for both even (6) and odd (3) band counts', () => {
-    for (const bands of [6, 3]) {
-      const cyl = bandedCylinder(bands);
+  it('strictly excludes O’Neill Option B glass window strips for even (6), odd (3), and defaulted oneill-banded-v1 cylinders', () => {
+    const defB = defaultedOptionBCylinder();
+    const optA: RingSpec = { ...defB, generator: 'ring-v1', bands: undefined };
+    expect(oceanDolphinsOneillBandPairCount(debugRing())).toBe(0);
+    expect(oceanDolphinsOneillBandPairCount(optA)).toBe(0);
+    expect(oceanDolphinsOneillBandPairCount(bandedCylinder(1))).toBe(0);
+    expect(oceanDolphinsOneillBandPairCount(bandedCylinder(3))).toBe(3);
+    expect(oceanDolphinsOneillBandPairCount(bandedCylinder(6))).toBe(3);
+    expect(oceanDolphinsOneillBandPairCount(defB)).toBe(3);
+
+    for (const cyl of [bandedCylinder(6), bandedCylinder(3), defB]) {
       const C = cyl.circumferenceM;
       const landCenterS = C / 12;
       const windowCenterS = (3 * C) / 12;
 
       expect(isOceanDolphinsInOneillWindow(cyl, landCenterS)).toBe(false);
       expect(isOceanDolphinsInOneillWindow(cyl, windowCenterS)).toBe(true);
+      expect(
+        isOceanDolphinsPosInOneillWindow(cyl, {
+          ts0: 2,
+          s: windowCenterS - 2 * TILE_BASE_M,
+          u: 0,
+          h: 0,
+        }),
+      ).toBe(true);
 
       const scratch = createOceanDolphinsScratch();
       const landPack = packOceanDolphinsInto(
@@ -215,6 +280,30 @@ describe('OceanDolphinsPass (Node)', () => {
       );
       expect(winPack.visibleCount).toBe(0);
     }
+
+    // Switching Option A -> defaulted Option B at identical (s, u) invalidates cache cleanly
+    const sharedScratch = createOceanDolphinsScratch();
+    const winS = (3 * defB.circumferenceM) / 12;
+    expect(
+      packOceanDolphinsInto(
+        optA,
+        winS,
+        0,
+        OCEAN_DOLPHINS_MAX_INSTANCES,
+        coastalBaySampler,
+        sharedScratch,
+      ).visibleCount,
+    ).toBeGreaterThan(15);
+    const transitioned = packOceanDolphinsInto(
+      defB,
+      winS,
+      0,
+      OCEAN_DOLPHINS_MAX_INSTANCES,
+      coastalBaySampler,
+      sharedScratch,
+    );
+    expect(transitioned.cacheHit).toBe(false);
+    expect(transitioned.visibleCount).toBe(0);
   });
 
   it('coalesces into sharedColorPass with HiFi-TAA internal viewport, skips night/frozen-biome, freezes reducedMotion, and meets CPU budget', async () => {
@@ -271,6 +360,9 @@ describe('OceanDolphinsPass (Node)', () => {
     };
 
     pass.encode(ctx);
+    expect(pass.usingF16).toBe(true);
+    expect(pass.stats.lastUsedF16).toBe(true);
+    expect(pass.stats.lastUploadedBytes).toBeGreaterThan(0);
     expect(pass.stats.lastSkippedReason).toBe('none');
     expect(pass.stats.lastCoalesced).toBe(true);
     expect(pass.stats.lastDrawCalls).toBe(1);
@@ -324,9 +416,10 @@ describe('OceanDolphinsPass (Node)', () => {
     expect(pass.stats.lastSkippedReason).toBe('frozen-biome');
     expect(pass.stats.lastDrawCalls).toBe(0);
 
-    // Reduced motion freezes simT to exact Math.fround(OCEAN_DOLPHINS_FROZEN_TIME_S) across +40 s
+    // Reduced motion freezes simT to exact Math.fround(OCEAN_DOLPHINS_FROZEN_TIME_S) and skips redundant uploads (0 B on steady-state)
     pass.setReducedMotion(true);
     const paramSnapshots: number[] = [];
+    mock.writeBuffer.mockClear();
     mock.writeBuffer.mockImplementation(
       (_buf, _off, data: ArrayBuffer, byteOffset: number, len: number) => {
         if (len === 32) {
@@ -335,11 +428,11 @@ describe('OceanDolphinsPass (Node)', () => {
       },
     );
     pass.encode({ ...ctx, timeS: 3.0 });
+    expect(paramSnapshots).toEqual([Math.fround(OCEAN_DOLPHINS_FROZEN_TIME_S)]);
+    mock.writeBuffer.mockClear();
     pass.encode({ ...ctx, timeS: 43.0 });
-    expect(paramSnapshots).toEqual([
-      Math.fround(OCEAN_DOLPHINS_FROZEN_TIME_S),
-      Math.fround(OCEAN_DOLPHINS_FROZEN_TIME_S),
-    ]);
+    expect(pass.stats.lastUploadedBytes).toBe(0);
+    expect(mock.writeBuffer).not.toHaveBeenCalled();
 
     // Warm-frame CPU pack budget (real budget < 0.15 ms; 10x CI cap = 1.5 ms)
     const scratch = createOceanDolphinsScratch();
@@ -351,6 +444,82 @@ describe('OceanDolphinsPass (Node)', () => {
       `[ocean-dolphins] CPU warm pack: ms=${bench.ms.toFixed(4)} normalised=${bench.normalisedMs.toFixed(4)} (factor=${bench.runnerFactor.toFixed(2)})`,
     );
     expect(bench.normalisedMs).toBeLessThan(1.5);
+
+    pass.destroy();
+    expect(pass.usingF16).toBe(false);
+    expect(pass.stats.lastUsedF16).toBe(false);
+  });
+
+  it('hardens async pipeline fallback, read-only depth coalescing, and standalone rp.end() throw cleanup', async () => {
+    const ring: RingSpec = { ...debugRing(), generator: 'archipelago-v1' };
+    const mock = createMockDevice(false, { rejectAsyncPipeline: true, throwOnEnd: true });
+    expect(deviceHasShaderF16(mock.device)).toBe(false);
+    expect(deviceHasShaderF16(null)).toBe(false);
+
+    const pass = createOceanDolphinsPass({ heightSampler: coastalBaySampler });
+    pass.setDebugOverride({ sunVisible: 1.0, sunDirZ: 0.6 });
+    await pass.init(mock.device, ring);
+    expect(mock.createRenderPipeline).toHaveBeenCalledTimes(1);
+    expect(pass.usingF16).toBe(false);
+
+    const view = emptyViewState();
+    view.s = 1200;
+    view.u = 0;
+    view.h = 18;
+
+    // 1. Standalone rp.end() throw still clears held color/depth views
+    expect(() =>
+      pass.encode({
+        device: mock.device,
+        encoder: { beginRenderPass: mock.beginRenderPass } as unknown as GPUCommandEncoder,
+        colorView: { id: 'c' } as unknown as GPUTextureView,
+        depthView: { id: 'd' } as unknown as GPUTextureView,
+        frameUniforms: {} as GPUBuffer,
+        view,
+        origin: { absS: 1200, u: 0, h: 0 },
+        ring,
+        timeS: 11.2,
+        quality: 'high',
+        width: 1280,
+        height: 720,
+      }),
+    ).toThrow('simulated pass.end failure');
+    const desc = mock.beginRenderPass.mock.calls[0]?.[0];
+    const colorAtt = Array.isArray(desc?.colorAttachments) ? desc.colorAttachments[0] : undefined;
+    expect(colorAtt?.view).toBeUndefined();
+    expect(desc?.depthStencilAttachment?.view).toBeUndefined();
+
+    // 2. Read-only depth sharedColorPass coalesces cleanly without standalone views
+    const roEncoder = {
+      setViewport: mock.setViewport,
+      setScissorRect: mock.setScissorRect,
+      setPipeline: mock.setPipeline,
+      setBindGroup: mock.setBindGroup,
+      draw: mock.draw,
+    } as unknown as GPURenderPassEncoder;
+    mock.beginRenderPass.mockClear();
+    pass.encode({
+      device: mock.device,
+      encoder: { beginRenderPass: mock.beginRenderPass } as unknown as GPUCommandEncoder,
+      colorView: undefined as unknown as GPUTextureView,
+      depthView: undefined as unknown as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      view,
+      origin: { absS: 1200, u: 0, h: 0 },
+      ring,
+      timeS: 11.2,
+      quality: 'high',
+      width: 1280,
+      height: 720,
+      sharedColorPass: {
+        encoder: roEncoder,
+        hasDepth: false,
+        hasReadOnlyDepth: true,
+      },
+    } as HifiFrameContext);
+    expect(pass.stats.lastCoalesced).toBe(true);
+    expect(pass.stats.lastDrawCalls).toBe(1);
+    expect(mock.beginRenderPass).not.toHaveBeenCalled();
 
     pass.destroy();
   });

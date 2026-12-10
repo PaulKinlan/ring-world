@@ -211,6 +211,7 @@ describe('OceanDolphinsPass (WebGPU, ?flags=ocean-dolphins)', () => {
     const frozenA = (await captureFrame(r)).rgba;
     view.set({ timeS: 27.0 }, true);
     const frozenB = (await captureFrame(r)).rgba;
+    expect(pass.stats.lastUploadedBytes).toBe(0);
     expect(diffPixels(bare, frozenA, 4)).toBeGreaterThan(30);
     expect(diffPixels(frozenA, frozenB, 0)).toBe(0);
 
@@ -293,6 +294,25 @@ describe('OceanDolphinsPass (WebGPU, ?flags=ocean-dolphins)', () => {
     expect(pass.stats.lastDrawCalls).toBe(0);
     expect(pass.stats.lastSkippedReason).toBe('no-bays');
     expect(diffPixels(bare, winShot, 0)).toBe(0);
+
+    // Defaulted O'Neill Option B (`ends: 'caps'`, `generator: 'oneill-banded-v1'`, omitted `bands`):
+    // window strip -> exact 0 draws / 0 changed pixels, land strip -> active!
+    const defB: RingSpec = {
+      ...cyl,
+      bands: undefined,
+      generator: 'oneill-banded-v1',
+    };
+    r.setRing(defB);
+    view.set({ s: windowCenterS, h: 12 }, true);
+    const defWinShot = (await captureFrame(r)).rgba;
+    expect(pass.stats.lastDrawCalls).toBe(0);
+    expect(pass.stats.lastSkippedReason).toBe('no-bays');
+    expect(diffPixels(bare, defWinShot, 0)).toBe(0);
+    view.set({ s: landCenterS, h: 12 }, true);
+    const defLandShot = (await captureFrame(r)).rgba;
+    expect(pass.stats.lastDrawCalls).toBe(1);
+    expect(diffPixels(bare, defLandShot, 4)).toBeGreaterThan(20);
+    r.setRing(cyl);
 
     // High altitude (> 900 m) -> exact 0 draws / 0 changed pixels
     view.set({ s: landCenterS, h: 1050 }, true);
@@ -381,6 +401,7 @@ describe('OceanDolphinsPass (WebGPU, ?flags=ocean-dolphins)', () => {
       }
 
       await pass.init(device, ring);
+      expect(pass.usingF16).toBe(hasF16);
 
       const width = 1920;
       const height = 1080;
@@ -507,6 +528,7 @@ describe('OceanDolphinsPass (WebGPU, ?flags=ocean-dolphins)', () => {
 
         await device.queue.onSubmittedWorkDone();
         expect(pass.stats.lastVisibleCount).toBeGreaterThan(20);
+        expect(pass.stats.lastUsedF16).toBe(hasF16);
         if (samplesMs.length > 0) {
           samplesMs.sort((a, b) => a - b);
           const p50 = samplesMs[Math.floor(samplesMs.length * 0.5)] ?? 0;
