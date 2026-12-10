@@ -209,4 +209,26 @@ describe('web/craft/audio — attachCraftAudio lazy gesture, telemetry & ring re
     handle.stop();
     expect(docListeners.get(AUDIO_A11Y_CHANGE_EVENT)?.size ?? 0).toBe(0);
   });
+
+  it('isolates throwing listener removal and ring teardown so ctrl.dispose() always runs', () => {
+    const ctrl = makeFakeController();
+    const throwingWin = {
+      addEventListener() {},
+      removeEventListener() {
+        throw new Error('removeEventListener failed');
+      },
+    };
+    const app = {
+      onRingChange: () => () => {
+        throw new Error('offRing failed');
+      },
+    } as unknown as App;
+    const handle = attachCraftAudio(app, {
+      win: throwingWin,
+      createController: () => ctrl,
+    });
+    expect(() => handle.stop()).not.toThrow();
+    expect(ctrl.disposeSpy).toHaveBeenCalledTimes(1);
+    expect(() => attachCraftAudio(null as unknown as App).stop()).not.toThrow();
+  });
 });

@@ -15,7 +15,7 @@ const FLYCYCLE_SKIM_MAX_AGL_M = 8;
 const FLYCYCLE_SKIM_MIN_SPEED_MPS = 12;
 
 function clamp01(x: number): number {
-  if (!(x > 0)) return 0;
+  if (!Number.isFinite(x) || x <= 0) return 0;
   return Math.min(x, 1);
 }
 
@@ -90,7 +90,13 @@ export function resolveCraftSoundscape(input: CraftSoundscapeInput): CraftSounds
   const airThicknessM = safeNonNeg(input.airThicknessM);
   const heightM = Number.isFinite(input.heightM) ? input.heightM : 0;
 
-  const craft = input.craft && input.craft.tier !== 'none' ? input.craft : undefined;
+  const craft =
+    input.craft &&
+    typeof input.craft === 'object' &&
+    !Array.isArray(input.craft) &&
+    input.craft.tier !== 'none'
+      ? input.craft
+      : undefined;
   const speedMps =
     craft && Number.isFinite(craft.speedMps) ? Math.max(0, craft.speedMps) : poseSpeed;
   const rawHoriz =

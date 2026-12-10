@@ -31,6 +31,15 @@ export interface CraftAudioBridgeHandle {
   stop(): void;
 }
 
+function safeCall(fn: (() => void) | undefined): void {
+  if (!fn) return;
+  try {
+    fn();
+  } catch {
+    // Isolate audio/listener teardown errors so remaining cleanup always completes.
+  }
+}
+
 /**
  * Connects procedural craft audio to `app`'s `?flags=craft` telemetry stream.
  * Allocates zero Web Audio nodes until the first user gesture and an active craft tier.
@@ -39,6 +48,9 @@ export function attachCraftAudio(
   app: App,
   opts: AttachCraftAudioOptions = {},
 ): CraftAudioBridgeHandle {
+  if (!app || typeof app !== 'object') {
+    return { stop() {} };
+  }
   const win: CraftAudioEventTarget | null =
     opts.win !== undefined ? opts.win : typeof window !== 'undefined' ? window : null;
   const ctrl = opts.createController ? opts.createController() : createCraftAudioController();
@@ -49,61 +61,66 @@ export function attachCraftAudio(
   const a11ySub = subscribeAudioA11yPreferences(
     (prefs) => {
       if (stopped) return;
-      ctrl.setVolume(CRAFT_AUDIO_BASE_VOLUME * prefs.effectsGain);
-      ctrl.update({ mono: prefs.monoAudio });
+      safeCall(() => ctrl.setVolume(CRAFT_AUDIO_BASE_VOLUME * prefs.effectsGain));
+      safeCall(() => ctrl.update({ mono: prefs.monoAudio }));
     },
     { doc: opts.doc, storage: opts.storage },
   );
   const initialA11y = a11ySub.get();
   if (initialA11y.effectsGain !== 1) {
-    ctrl.setVolume(CRAFT_AUDIO_BASE_VOLUME * initialA11y.effectsGain);
+    safeCall(() => ctrl.setVolume(CRAFT_AUDIO_BASE_VOLUME * initialA11y.effectsGain));
   }
   if (initialA11y.monoAudio) {
-    ctrl.update({ mono: true });
+    safeCall(() => ctrl.update({ mono: true }));
   }
 
   const removeGestureListeners = (): void => {
     if (!gestureAttached || !win) return;
     gestureAttached = false;
-    win.removeEventListener('pointerdown', onGesture);
-    win.removeEventListener('keydown', onGesture);
+    safeCall(() => win.removeEventListener('pointerdown', onGesture));
+    safeCall(() => win.removeEventListener('keydown', onGesture));
   };
 
   const onGesture: EventListener = () => {
     removeGestureListeners();
-    if (!stopped) ctrl.unlock();
+    if (!stopped) safeCall(() => ctrl.unlock());
   };
 
   if (win) {
     gestureAttached = true;
-    win.addEventListener('pointerdown', onGesture, { passive: true });
-    win.addEventListener('keydown', onGesture, { passive: true });
+    safeCall(() => win.addEventListener('pointerdown', onGesture, { passive: true }));
+    safeCall(() => win.addEventListener('keydown', onGesture, { passive: true }));
   }
 
   const offTelemetry = subscribeCraftTelemetry(app, (telemetry) => {
-    if (!stopped) ctrl.updateTelemetry(telemetry);
+    if (!stopped) safeCall(() => ctrl.updateTelemetry(telemetry));
   });
 
-  const offRing = app.onRingChange?.(() => {
-    if (!stopped) {
-      ctrl.update({
-        tier: 'none',
-        mounted: false,
-        speedMps: 0,
-        boostActive: false,
-      });
-    }
-  });
+  const offRing =
+    typeof app.onRingChange === 'function'
+      ? app.onRingChange(() => {
+          if (!stopped) {
+            safeCall(() =>
+              ctrl.update({
+                tier: 'none',
+                mounted: false,
+                speedMps: 0,
+                boostActive: false,
+              }),
+            );
+          }
+        })
+      : undefined;
 
   return {
     stop() {
       if (stopped) return;
       stopped = true;
-      a11ySub.stop();
+      safeCall(() => a11ySub.stop());
       removeGestureListeners();
-      offTelemetry();
-      offRing?.();
-      ctrl.dispose();
+      safeCall(offTelemetry);
+      safeCall(offRing);
+      safeCall(() => ctrl.dispose());
     },
   };
 }

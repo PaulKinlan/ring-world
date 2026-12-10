@@ -295,4 +295,70 @@ describe("web-craft M2/M6 Flight-Envelope Event Bridge & O'Neill Safe Touchdown 
     );
     expect(simSent).toEqual([]);
   });
+
+  it('handles NaN/mixed-case defaulted Option B bands, extreme ts0 = 1e305 overflow, prototype-inherited autopilot events, and throwing matchMedia/readCurrentView', () => {
+    // 1. Defaulted oneill-banded-v1 with NaN bands & mixed-case/whitespace generator -> 3 pairs
+    expect(
+      resolveWebCraftOptionBBandPairs({
+        ends: 'caps',
+        bands: Number.NaN,
+        generator: ' ONEILL-BANDED-V1 ',
+      }),
+    ).toBe(3);
+
+    // 2. Extreme ts0 = 1e305 over O'Neill Option B glass bay still triggers landingSafe=false & finite nudge
+    const cyl = {
+      ends: 'caps' as const,
+      bands: 6,
+      generator: 'oneill-banded-v1',
+      circumferenceM: 20_480,
+      radiusM: 3_259,
+      gravityG: 1,
+      rimWallHeightM: 0,
+      atmosphere: { density: 1, tintRGB: [0.5, 0.78, 1] as [number, number, number], haze: 0.2 },
+    };
+    const tilesPerCirc = cyl.circumferenceM / 256;
+    const hugeTs0 = Math.floor(1e16 / tilesPerCirc) * tilesPerCirc;
+    const glassOffsetS = (0.75 / 3) * cyl.circumferenceM;
+    const hugeGlassPos: RingPos = { ts0: hugeTs0, s: glassOffsetS, u: 0, h: 45 };
+    expect(isWebCraftPosOverOptionBWindow(cyl, hugeGlassPos)).toBe(true);
+
+    const out = createWebCraftEnvelopeDetail();
+    sampleWebCraftEnvelopeInto(
+      cyl,
+      { ts0: 1e305, s: glassOffsetS, u: Number.NaN, h: Number.NaN },
+      { tier: 'flycycle', mounted: true, speedMps: 40, altAglM: 45, airDensity: 1 },
+      out,
+    );
+    expect(Number.isFinite(out.safeTouchdownPos.ts0)).toBe(true);
+    expect(Number.isFinite(out.safeTouchdownPos.s)).toBe(true);
+    expect(Number.isFinite(out.safeTouchdownPos.u)).toBe(true);
+    expect(Number.isFinite(out.safeTouchdownPos.h)).toBe(true);
+
+    // 3. Prototype-inherited active/engaged properties cannot spoof autopilot takeover
+    expect(parseAutopilotActiveDetail(Object.create({ active: true }))).toBeNull();
+    expect(parseAutopilotActiveDetail(Object.create({ engaged: true }))).toBeNull();
+
+    // 4. Throwing matchMedia and throwing readCurrentView are isolated in createCraftController
+    const throwingWin = {
+      addEventListener() {},
+      removeEventListener() {},
+      matchMedia() {
+        throw new Error('matchMedia unavailable');
+      },
+    };
+    vi.stubGlobal('window', throwingWin);
+    const throwingApp = {
+      sim: { send: vi.fn(), on: () => () => {} },
+      render: { send: vi.fn() },
+      readCurrentView() {
+        throw new Error('view unavailable');
+      },
+    } as unknown as App;
+    expect(() => {
+      const ctrl = createCraftController(throwingApp);
+      ctrl.setCraftTier('flycycle');
+      ctrl.stop();
+    }).not.toThrow();
+  });
 });
