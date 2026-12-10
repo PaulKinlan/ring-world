@@ -441,6 +441,13 @@ export class SaltMiragePass implements RenderPass {
     this.#uniforms[14] = sLen > 1e-5 ? sz / sLen : 0.6;
     this.#uniforms[15] = 0;
 
+    const shared = ctx.sharedColorPass;
+    const hasShared = Boolean(shared?.encoder && (shared.hasDepth || shared.hasReadOnlyDepth));
+    if (!hasShared && typeof ctx.encoder.beginRenderPass !== 'function') {
+      this.#recordSkip('uninitialized', packed.cacheHit, packed.probesThisFrame);
+      return;
+    }
+
     device.queue.writeBuffer(uniformBuf, 0, this.#uniforms);
     device.queue.writeBuffer(
       instanceBuf,
@@ -463,8 +470,7 @@ export class SaltMiragePass implements RenderPass {
       this.#boundFrameBuffer = ctx.frameUniforms;
     }
 
-    const shared = ctx.sharedColorPass;
-    if (shared?.encoder && shared.hasDepth) {
+    if (hasShared && shared) {
       applySharedColorViewport(
         shared.encoder,
         ctx.targets?.internalWidth,
@@ -552,6 +558,8 @@ export class SaltMiragePass implements RenderPass {
     this.#boundFrameBuffer = null;
     this.#pipeline = null;
     this.#layout = null;
+    this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+    this.#depthAttachment.view = undefined as unknown as GPUTextureView;
   }
 }
 

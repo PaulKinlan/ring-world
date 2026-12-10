@@ -84,6 +84,15 @@ const BUFFER_USAGE_COPY_DST = 0x0008;
 const BUFFER_USAGE_UNIFORM = 0x0040;
 const BUFFER_USAGE_STORAGE = 0x0080;
 
+function safeDestroy(resource: { destroy(): void } | null | undefined): void {
+  if (!resource) return;
+  try {
+    resource.destroy();
+  } catch {
+    // Ignore device-lost / double-destroy errors during teardown.
+  }
+}
+
 export interface SeaPhosphorDebugOverride {
   readonly sunVisible?: number;
   readonly sunDirZ?: number;
@@ -166,96 +175,116 @@ export class SeaPhosphorPass implements RenderPass {
     this.#ring = ring;
     this.#scratch.cacheValid = false;
 
-    const useF16 = device.features?.has('shader-f16') ?? false;
-    const module = device.createShaderModule({
-      label: 'sea-phosphor-wgsl',
-      code: buildSeaPhosphorShaderWgsl(useF16),
-    });
+    let paramsBuffer: GPUBuffer | null = null;
+    let instanceBuffer: GPUBuffer | null = null;
+    try {
+      const useF16 =
+        typeof device.features?.has === 'function' && device.features.has('shader-f16');
+      const module = device.createShaderModule({
+        label: 'sea-phosphor-wgsl',
+        code: buildSeaPhosphorShaderWgsl(useF16),
+      });
 
-    const layout = device.createBindGroupLayout({
-      label: 'sea-phosphor-bgl',
-      entries: [
-        {
-          binding: 0,
-          visibility: SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT,
-          buffer: { type: 'uniform' },
-        },
-        {
-          binding: 1,
-          visibility: SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT,
-          buffer: { type: 'uniform' },
-        },
-        {
-          binding: 2,
-          visibility: SHADER_STAGE_VERTEX,
-          buffer: { type: 'read-only-storage' },
-        },
-      ],
-    });
-
-    const pipelineLayout = device.createPipelineLayout({
-      label: 'sea-phosphor-pl',
-      bindGroupLayouts: [layout],
-    });
-
-    const pipeline = await device.createRenderPipelineAsync({
-      label: 'sea-phosphor-pipeline',
-      layout: pipelineLayout,
-      vertex: { module, entryPoint: 'vsMain' },
-      fragment: {
-        module,
-        entryPoint: 'fsMain',
-        targets: [
+      const layout = device.createBindGroupLayout({
+        label: 'sea-phosphor-bgl',
+        entries: [
           {
-            format: SCENE_COLOR_FORMAT,
-            blend: {
-              color: {
-                srcFactor: 'one',
-                dstFactor: 'one',
-                operation: 'add',
-              },
-              alpha: {
-                srcFactor: 'zero',
-                dstFactor: 'one',
-                operation: 'add',
-              },
-            },
+            binding: 0,
+            visibility: SHADER_STAGE_VERTEX,
+            buffer: { type: 'uniform' },
+          },
+          {
+            binding: 1,
+            visibility: SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT,
+            buffer: { type: 'uniform' },
+          },
+          {
+            binding: 2,
+            visibility: SHADER_STAGE_VERTEX,
+            buffer: { type: 'read-only-storage' },
           },
         ],
-      },
-      primitive: { topology: 'triangle-list', cullMode: 'none' },
-      depthStencil: {
-        format: SCENE_DEPTH_FORMAT,
-        depthWriteEnabled: false,
-        depthCompare: 'greater-equal',
-      },
-    });
+      });
 
-    if (this.#destroyed || token !== this.#initToken) {
-      return;
+      const pipelineLayout = device.createPipelineLayout({
+        label: 'sea-phosphor-pl',
+        bindGroupLayouts: [layout],
+      });
+
+      const desc: GPURenderPipelineDescriptor = {
+        label: 'sea-phosphor-pipeline',
+        layout: pipelineLayout,
+        vertex: { module, entryPoint: 'vsMain' },
+        fragment: {
+          module,
+          entryPoint: 'fsMain',
+          targets: [
+            {
+              format: SCENE_COLOR_FORMAT,
+              blend: {
+                color: {
+                  srcFactor: 'one',
+                  dstFactor: 'one',
+                  operation: 'add',
+                },
+                alpha: {
+                  srcFactor: 'zero',
+                  dstFactor: 'one',
+                  operation: 'add',
+                },
+              },
+            },
+          ],
+        },
+        primitive: { topology: 'triangle-list', cullMode: 'none' },
+        depthStencil: {
+          format: SCENE_DEPTH_FORMAT,
+          depthWriteEnabled: false,
+          depthCompare: 'greater-equal',
+        },
+      };
+
+      const pipeline =
+        typeof device.createRenderPipelineAsync === 'function'
+          ? await device.createRenderPipelineAsync(desc)
+          : device.createRenderPipeline(desc);
+
+      if (this.#destroyed || token !== this.#initToken) {
+        return;
+      }
+
+      paramsBuffer = device.createBuffer({
+        label: 'sea-phosphor-params',
+        size: SP_PARAMS_BYTES,
+        usage: BUFFER_USAGE_UNIFORM | BUFFER_USAGE_COPY_DST,
+      });
+
+      instanceBuffer = device.createBuffer({
+        label: 'sea-phosphor-instances',
+        size: SEA_PHOSPHOR_MAX_INSTANCES * SEA_PHOSPHOR_INSTANCE_BYTES,
+        usage: BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST,
+      });
+
+      if (this.#destroyed || token !== this.#initToken) {
+        safeDestroy(paramsBuffer);
+        safeDestroy(instanceBuffer);
+        return;
+      }
+
+      safeDestroy(this.#paramsBuffer);
+      safeDestroy(this.#instanceBuffer);
+
+      this.#layout = layout;
+      this.#pipeline = pipeline;
+      this.#paramsBuffer = paramsBuffer;
+      this.#instanceBuffer = instanceBuffer;
+      this.#bindGroup = null;
+      this.#boundFrameUniforms = null;
+    } catch (err) {
+      safeDestroy(paramsBuffer);
+      safeDestroy(instanceBuffer);
+      throw err;
     }
-
-    const paramsBuffer = device.createBuffer({
-      label: 'sea-phosphor-params',
-      size: SP_PARAMS_BYTES,
-      usage: BUFFER_USAGE_UNIFORM | BUFFER_USAGE_COPY_DST,
-    });
-
-    const instanceBuffer = device.createBuffer({
-      label: 'sea-phosphor-instances',
-      size: SEA_PHOSPHOR_MAX_INSTANCES * SEA_PHOSPHOR_INSTANCE_BYTES,
-      usage: BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST,
-    });
-
-    this.#paramsBuffer?.destroy();
-    this.#instanceBuffer?.destroy();
-
-    this.#layout = layout;
-    this.#pipeline = pipeline;
-    this.#paramsBuffer = paramsBuffer;
-    this.#instanceBuffer = instanceBuffer;
-    this.#bindGroup = null;
-    this.#boundFrameUniforms = null;
   }
 
   setRing(ring: RingSpec): void {
@@ -276,7 +305,12 @@ export class SeaPhosphorPass implements RenderPass {
       !this.#device ||
       !this.#layout ||
       !this.#paramsBuffer ||
-      !this.#instanceBuffer
+      !this.#instanceBuffer ||
+      !ctx?.view ||
+      !ctx.colorView ||
+      !ctx.depthView ||
+      !ctx.frameUniforms ||
+      !ctx.encoder
     ) {
       this.stats.lastSkippedReason = 'inactive';
       return;
@@ -352,6 +386,14 @@ export class SeaPhosphorPass implements RenderPass {
     this.stats.lastSkippedReason = 'none';
     this.stats.lastVisibleCount = packed.visibleCount;
 
+    const hifiCtx = ctx as HifiFrameContext;
+    const shared = hifiCtx.sharedColorPass;
+    const canCoalesce = Boolean(shared?.encoder && (shared.hasDepth || shared.hasReadOnlyDepth));
+    if (!canCoalesce && typeof ctx.encoder.beginRenderPass !== 'function') {
+      this.stats.lastSkippedReason = 'inactive';
+      return;
+    }
+
     const simT = this.#reducedMotion ? SEA_PHOSPHOR_FROZEN_TIME_S : safeTimeS;
     const archBoost = Math.min(0.25, Math.max(0, archlight) * 0.25);
 
@@ -394,10 +436,6 @@ export class SeaPhosphorPass implements RenderPass {
       this.#boundFrameUniforms = ctx.frameUniforms;
       this.stats.lastBindGroupRebuilds++;
     }
-
-    const hifiCtx = ctx as HifiFrameContext;
-    const shared = hifiCtx.sharedColorPass;
-    const canCoalesce = Boolean(shared?.hasDepth);
 
     if (canCoalesce && shared) {
       applySharedColorViewport(
@@ -445,16 +483,24 @@ export class SeaPhosphorPass implements RenderPass {
   destroy(): void {
     this.#destroyed = true;
     this.#initToken++;
-    this.#paramsBuffer?.destroy();
-    this.#instanceBuffer?.destroy();
+    safeDestroy(this.#paramsBuffer);
+    safeDestroy(this.#instanceBuffer);
     this.#paramsBuffer = null;
     this.#instanceBuffer = null;
     this.#bindGroup = null;
     this.#boundFrameUniforms = null;
+    this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+    this.#depthAttachment.view = undefined as unknown as GPUTextureView;
     this.#pipeline = null;
     this.#layout = null;
     this.#device = null;
     this.#ring = null;
+    this.#scratch.cacheValid = false;
+    this.stats.lastVisibleCount = 0;
+    this.stats.lastDrawCalls = 0;
+    this.stats.lastCoalesced = false;
+    this.stats.lastCacheHit = false;
+    this.stats.lastNightGain = 0;
   }
 }
 

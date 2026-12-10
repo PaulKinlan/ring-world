@@ -355,6 +355,14 @@ export class CanyonShimmerPass implements RenderPass {
     this.lastSkipReason = 'active';
     this.lastVeilCount = packed.veilCount;
 
+    const shared = hifiCtx.sharedColorPass;
+    const hasShared = Boolean(shared?.encoder && (shared.hasDepth || shared.hasReadOnlyDepth));
+    if (!hasShared && typeof ctx.encoder.beginRenderPass !== 'function') {
+      this.lastVeilCount = 0;
+      this.lastSkipReason = 'uninitialized';
+      return;
+    }
+
     device.queue.writeBuffer(
       uniformBuffer,
       0,
@@ -386,9 +394,8 @@ export class CanyonShimmerPass implements RenderPass {
       this.#boundFrameUniforms = ctx.frameUniforms;
     }
 
-    const shared = hifiCtx.sharedColorPass;
-    if (shared?.encoder && (shared.hasDepth || shared.hasReadOnlyDepth)) {
-      applySharedColorViewport(shared.encoder, w, h);
+    if (hasShared && shared) {
+      applySharedColorViewport(shared.encoder, targetW, targetH, ctx.width, ctx.height);
       shared.encoder.setPipeline(pipeline);
       shared.encoder.setBindGroup(0, this.#bindGroup);
       shared.encoder.draw(6, packed.veilCount);
@@ -402,15 +409,18 @@ export class CanyonShimmerPass implements RenderPass {
       this.#colorAttachment.view = ctx.colorView;
       this.#depthAttachment.view = ctx.depthView;
       rp = ctx.encoder.beginRenderPass(this.#passDesc);
-      applySharedColorViewport(rp, w, h);
+      applySharedColorViewport(rp, targetW, targetH, ctx.width, ctx.height);
       rp.setPipeline(pipeline);
       rp.setBindGroup(0, this.#bindGroup);
       rp.draw(6, packed.veilCount);
       this.lastDrawCalls = 1;
     } finally {
-      rp?.end();
-      this.#colorAttachment.view = undefined as unknown as GPUTextureView;
-      this.#depthAttachment.view = undefined as unknown as GPUTextureView;
+      try {
+        rp?.end();
+      } finally {
+        this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+        this.#depthAttachment.view = undefined as unknown as GPUTextureView;
+      }
     }
   }
 

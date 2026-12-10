@@ -427,4 +427,79 @@ describe('canyon-shimmer pass & placement', () => {
     );
     expect(perFrameMs).toBeLessThan(0.5);
   });
+
+  it('scales standalone fallback viewport under HiFi-TAA dynres, skips missing beginRenderPass cleanly, and clears views when end() throws', async () => {
+    const ring = makeRing('badlands-hoodoos-v1');
+    const pass = createCanyonShimmerPass({ heightSampler: badlandsSampler });
+    const gpu = createFakeGpu();
+    await pass.init(gpu.device, ring);
+
+    const view = makeView();
+    pass.setDebugOverride({ sunElevRad: 0.62 });
+
+    const standaloneVp: Array<{ w: number; h: number }> = [];
+    const baseCtx = gpu.makeCtx(ring, view, {
+      width: 1920,
+      height: 1080,
+      internalWidth: 960,
+      internalHeight: 540,
+      quality: 'high',
+      shared: 'none',
+      timeS: 12,
+    }) as HifiFrameContext;
+
+    pass.encode({
+      ...baseCtx,
+      encoder: {
+        beginRenderPass: () => ({
+          setViewport: (_x: number, _y: number, w: number, h: number) =>
+            standaloneVp.push({ w, h }),
+          setScissorRect: () => {},
+          setPipeline: () => {},
+          setBindGroup: () => {},
+          draw: () => {},
+          end: () => {},
+        }),
+      } as unknown as GPUCommandEncoder,
+    });
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastCoalesced).toBe(false);
+    expect(standaloneVp).toEqual([{ w: 960, h: 540 }]);
+
+    const writesBeforeGuard = gpu.writes.length;
+    pass.encode({
+      ...baseCtx,
+      encoder: {} as unknown as GPUCommandEncoder,
+    });
+    expect(pass.lastDrawCalls).toBe(0);
+    expect(pass.lastSkipReason).toBe('uninitialized');
+    expect(gpu.writes.length).toBe(writesBeforeGuard);
+
+    let capturedDesc: GPURenderPassDescriptor | undefined;
+    expect(() =>
+      pass.encode({
+        ...baseCtx,
+        encoder: {
+          beginRenderPass: (desc: GPURenderPassDescriptor) => {
+            capturedDesc = desc;
+            return {
+              setViewport: () => {},
+              setScissorRect: () => {},
+              setPipeline: () => {},
+              setBindGroup: () => {},
+              draw: () => {},
+              end: () => {
+                throw new Error('synthetic end error');
+              },
+            };
+          },
+        } as unknown as GPUCommandEncoder,
+      }),
+    ).toThrow('synthetic end error');
+    const colorAtt = Array.from(capturedDesc?.colorAttachments ?? [])[0];
+    expect(colorAtt?.view).toBeUndefined();
+    expect(capturedDesc?.depthStencilAttachment?.view).toBeUndefined();
+
+    pass.destroy();
+  });
 });

@@ -372,4 +372,96 @@ describe('SeaPhosphorPass (Node)', () => {
 
     pass.destroy();
   });
+
+  it('guards null context fields and missing beginRenderPass cleanly, coalesces on read-only depth, and cleans stats on destroy()', async () => {
+    const ring = debugRing();
+    const mock = createMockDevice(false);
+    const pass = new SeaPhosphorPass();
+    pass.setHeightSampler(gentleCoastlineSampler);
+    pass.setDebugOverride({ sunVisible: 0.0, sunDirZ: -0.35, archlight: 0.22 });
+    await pass.init(mock.device, ring);
+
+    // binding 0 (frame) only needs vertex stage visibility.
+    const bglArg = (mock.device.createBindGroupLayout as ReturnType<typeof vi.fn>).mock
+      .calls[0]?.[0] as {
+      entries: Array<{ binding: number; visibility: number }>;
+    };
+    expect(bglArg.entries.find((e) => e.binding === 0)?.visibility).toBe(0x1);
+
+    const view = { ...emptyViewState(), s: 1200, u: 30, h: 24, yaw: 0, pitch: -0.2, fovRad: 1.0 };
+    const sharedEnc = {
+      setViewport: vi.fn(),
+      setScissorRect: vi.fn(),
+      setPipeline: vi.fn(),
+      setBindGroup: vi.fn(),
+      draw: vi.fn(),
+    } as unknown as GPURenderPassEncoder;
+
+    // Missing frameUniforms or missing view should safely return without throwing or writing buffers.
+    pass.encode({
+      width: 1280,
+      height: 720,
+      timeS: 10,
+      ring,
+      view: undefined as unknown as HifiFrameContext['view'],
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      encoder: { beginRenderPass: mock.beginRenderPass } as unknown as GPUCommandEncoder,
+    } as unknown as HifiFrameContext);
+    expect(pass.stats.lastDrawCalls).toBe(0);
+    expect(mock.writeBuffer).not.toHaveBeenCalled();
+
+    pass.encode({
+      width: 1280,
+      height: 720,
+      timeS: 10,
+      ring,
+      view,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      frameUniforms: undefined as unknown as GPUBuffer,
+      encoder: { beginRenderPass: mock.beginRenderPass } as unknown as GPUCommandEncoder,
+    } as unknown as HifiFrameContext);
+    expect(pass.stats.lastDrawCalls).toBe(0);
+    expect(mock.writeBuffer).not.toHaveBeenCalled();
+
+    // Missing beginRenderPass without shared pass returns without buffer writes.
+    pass.encode({
+      width: 1280,
+      height: 720,
+      timeS: 10,
+      ring,
+      view,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      encoder: {} as unknown as GPUCommandEncoder,
+    } as unknown as HifiFrameContext);
+    expect(pass.stats.lastDrawCalls).toBe(0);
+    expect(mock.writeBuffer).not.toHaveBeenCalled();
+
+    // Read-only depth shared pass coalesces cleanly.
+    pass.encode({
+      width: 1280,
+      height: 720,
+      timeS: 10,
+      ring,
+      view,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      encoder: {} as unknown as GPUCommandEncoder,
+      targets: { internalWidth: 800, internalHeight: 450 },
+      sharedColorPass: { encoder: sharedEnc, hasDepth: false, hasReadOnlyDepth: true },
+    } as unknown as HifiFrameContext);
+    expect(pass.stats.lastCoalesced).toBe(true);
+    expect(pass.stats.lastDrawCalls).toBe(1);
+    expect(sharedEnc.setViewport).toHaveBeenCalledWith(0, 0, 800, 450, 0, 1);
+
+    pass.destroy();
+    expect(pass.stats.lastDrawCalls).toBe(0);
+    expect(pass.stats.lastVisibleCount).toBe(0);
+    expect(pass.stats.lastCoalesced).toBe(false);
+  });
 });

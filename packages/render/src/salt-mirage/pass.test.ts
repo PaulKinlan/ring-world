@@ -443,4 +443,48 @@ describe('SaltMiragePass (?flags=salt-mirage, order 381)', () => {
     expect(pass2.stats.lastSkipReason).toBe('uninitialized');
     expect(slowDevice.buffers.length).toBe(0);
   });
+
+  it('coalesces on hasReadOnlyDepth shared passes and guards missing beginRenderPass cleanly', async () => {
+    const ring: RingSpec = { ...debugRing(), generator: 'salt-flats-v1' };
+    const { device, writeBuffer } = makeMockDevice(true);
+    const pass = createSaltMiragePass({
+      heightSampler: flatSalarSampler,
+      packOptions: { spawnChance: 1 },
+    });
+    pass.setDebugOverride({ sunDir: [0.75, 0, 0.66], sunVisible: 1, skyLight: 0.95 });
+    await pass.init(device, ring);
+
+    const sharedEnc = makeMockPassEncoder();
+    const ctx = {
+      encoder: {} as unknown as GPUCommandEncoder,
+      colorView: { label: 'color' } as unknown as GPUTextureView,
+      depthView: { label: 'depth' } as unknown as GPUTextureView,
+      frameUniforms: { label: 'frameUniforms' } as unknown as GPUBuffer,
+      width: 1280,
+      height: 720,
+      timeS: 10,
+      ring,
+      view: baseView(),
+      targets: { internalWidth: 800, internalHeight: 450 },
+    } as unknown as HifiFrameContext;
+
+    pass.encode(ctx);
+    expect(pass.stats.drawCalls).toBe(0);
+    expect(pass.stats.lastSkipReason).toBe('uninitialized');
+    expect(writeBuffer).not.toHaveBeenCalled();
+
+    pass.encode({
+      ...ctx,
+      sharedColorPass: {
+        encoder: sharedEnc as unknown as GPURenderPassEncoder,
+        hasDepth: false,
+        hasReadOnlyDepth: true,
+      },
+    } as unknown as HifiFrameContext);
+    expect(pass.stats.drawCalls).toBe(1);
+    expect(pass.stats.lastCoalesced).toBe(true);
+    expect(sharedEnc.setViewport).toHaveBeenCalledWith(0, 0, 800, 450, 0, 1);
+
+    pass.destroy();
+  });
 });
