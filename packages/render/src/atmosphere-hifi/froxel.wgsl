@@ -101,8 +101,8 @@ fn buildFroxel(@builtin(global_invocation_id) id: vec3<u32>) {
   let sunMsU = hifiTexelUv(clamp(sunDir.z * 0.5 + 0.5, 0.0, 1.0), msDim.x);
   let airM = u.slab0.x;
   let invAirM = 1.0 / max(airM, 1e-12);
-  let invRayH = select(0.0, 1.0 / max(u.slab0.y, 1.0), u.slab0.y > 0.0);
-  let invMieH = select(0.0, 1.0 / max(u.slab0.z, 1.0), u.slab0.z > 0.0);
+  let invRayHLog2 = select(0.0, -1.44269504 / max(u.slab0.y, 1.0), u.slab0.y > 0.0);
+  let invMieHLog2 = select(0.0, -1.44269504 / max(u.slab0.z, 1.0), u.slab0.z > 0.0);
   let invOzW = select(0.0, 1.0 / max(u.slab1.x, 1.0), u.slab1.x > 0.0);
   let transVScale = (transDim.y - 1.0) / max(transDim.y, 1.0);
   let transVOff = 0.5 / max(transDim.y, 1.0);
@@ -116,6 +116,8 @@ fn buildFroxel(@builtin(global_invocation_id) id: vec3<u32>) {
   let sStep = (dir.x - dir.z * sunDir.x * invSunZ) * (0.00018 * 6.28318);
   let uBase = u.cam1.y * (0.00022 * 4.5);
   let uStep = (dir.y - dir.z * sunDir.y * invSunZ) * (0.00022 * 4.5);
+  let starSunF32 = u.star.xyz * sunHorizonVis;
+  let nightBase = u.cam0.xyz * vec3<f32>(0.004, 0.0055, 0.008);
 
   var accT = vec3<f32>(1.0);
   var accL = vec3<f32>(0.0);
@@ -136,8 +138,8 @@ fn buildFroxel(@builtin(global_invocation_id) id: vec3<u32>) {
     if (dt > 0.0) {
       let y = clamp(camH + dir.z * tSliceMid, 0.0, airM);
       let hNorm = y * invAirM;
-      let rayD = select(0.0, exp(-y * invRayH), invRayH > 0.0);
-      let mieD = select(0.0, exp(-y * invMieH), invMieH > 0.0);
+      let rayD = select(0.0, exp2(y * invRayHLog2), invRayHLog2 < 0.0);
+      let mieD = select(0.0, exp2(y * invMieHLog2), invMieHLog2 < 0.0);
       let ozD = select(0.0, max(0.0, 1.0 - abs(y - u.slab0.w) * invOzW), invOzW > 0.0);
       let rs = u.ray.xyz * rayD;
       let msScat = u.ray.w * mieD;
@@ -146,7 +148,7 @@ fn buildFroxel(@builtin(global_invocation_id) id: vec3<u32>) {
       let medTotalExt = rs + vec3<f32>(me) + u.ext.xyz * ozD;
       let ms = textureSampleLevel(msTex, lutSampler, vec2<f32>(sunMsU, msVOff + hNorm * msVScale), 0.0).rgb;
 
-      let stepT = exp(-medTotalExt * dt);
+      let stepT = exp2(medTotalExt * (-1.44269504 * dt));
       let safeExt = max(medTotalExt, vec3<f32>(1e-12));
       let integ = select(vec3<f32>(dt), (vec3<f32>(1.0) - stepT) / safeExt, medTotalExt > vec3<f32>(1e-12));
 
@@ -162,17 +164,17 @@ fn buildFroxel(@builtin(global_invocation_id) id: vec3<u32>) {
           let streak = 0.5 + 0.5 * sin(sBase + tSliceMid * sStep) * cos(uBase + tSliceMid * uStep);
           shaftVis = mix(1.0, 0.30 + 0.70 * streak, shaftBlend);
         }
-        sunLit = u.star.xyz * sunT * (sunHorizonVis * shaftVis);
+        sunLit = starSunF32 * sunT * shaftVis;
       }
 
-      let nightFill = u.cam0.xyz * vec3<f32>(0.004, 0.0055, 0.008) * medTotalExt;
-      let scat = (rs * pr + vec3<f32>(msScat * pm)) * sunLit + medTotalScat * ms + nightFill;
+      let scat = (rs * pr + vec3<f32>(msScat * pm)) * sunLit + medTotalScat * ms + nightBase * medTotalExt;
 
       accL += accT * scat * integ;
       accT *= stepT;
     }
 
-    let meanT = clamp((accT.r + accT.g + accT.b) / 3.0, 0.0, 1.0);
-    textureStore(froxelOut, vec3<i32>(i32(id.x), i32(id.y), s), vec4<f32>(max(accL, vec3<f32>(0.0)), meanT));
+    let safeL = vec3<f32>(hifiToF16Rgb(accL));
+    let meanT = f32(hifiToF16Trans((accT.r + accT.g + accT.b) / 3.0));
+    textureStore(froxelOut, vec3<i32>(i32(id.x), i32(id.y), s), vec4<f32>(safeL, meanT));
   }
 }

@@ -94,8 +94,8 @@ export const WATERFALLS_SHADER_WGSL = composeWgsl(
   waterfallsBodyWgsl,
 );
 
-const WF_F16_ALIAS_F32 = 'alias wf16 = f32;\nalias wf16v2 = vec2<f32>;';
-const WF_F16_ALIAS_F16 = 'alias wf16 = f16;\nalias wf16v2 = vec2<f16>;';
+const WF_F16_ALIAS_F32 = 'alias wf16 = f32;\nalias wf16v2 = vec2<f32>;\nalias wf16v3 = vec3<f32>;';
+const WF_F16_ALIAS_F16 = 'alias wf16 = f16;\nalias wf16v2 = vec2<f16>;\nalias wf16v3 = vec3<f16>;';
 
 const RIBBON_FRESNEL_F32_SNIPPET =
   '  let ndotl = max(dot(pertN, L), 0.0);\n' +
