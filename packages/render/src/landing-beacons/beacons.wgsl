@@ -1,6 +1,7 @@
 // Landing-zone ground pad chevron rings and sky-visible approach light pillars
-// (`?flags=landing-beacons`, Refs #331, #1115). Prepended with FRAME_UNIFORMS_WGSL in pass.ts.
+// (`?flags=landing-beacons`, Refs #331, #1115). Prepended with FRAME_UNIFORMS_WGSL + `lb_f`/`lb_vec3` aliases in pass.ts.
 
+override LB_HW_DEPTH: bool = false;
 const BEACON_TWO_PI: f32 = 6.283185307179586;
 
 struct BeaconInstance {
@@ -28,9 +29,9 @@ struct BeaconsUniforms {
 struct BeaconVOut {
   @builtin(position) pos: vec4<f32>,
   @location(0) uv: vec2<f32>,
-  @location(1) @interpolate(flat) stateCode: f32,
+  @location(1) @interpolate(flat) tintHdr: lb_vec3,
   @location(2) @interpolate(flat) isPillar: f32,
-  @location(3) @interpolate(flat) distFade: f32,
+  @location(3) @interpolate(flat) alphaScale: lb_f,
   @location(4) @interpolate(flat) phase: f32,
 };
 
@@ -53,9 +54,9 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> Bea
   var vres: BeaconVOut;
   vres.pos = vec4<f32>(0.0, 0.0, -1.0, 1.0);
   vres.uv = vec2<f32>(0.0);
-  vres.stateCode = 0.0;
+  vres.tintHdr = lb_vec3(lb_f(0.0));
   vres.isPillar = 0.0;
-  vres.distFade = 0.0;
+  vres.alphaScale = lb_f(0.0);
   vres.phase = 0.0;
 
   let beaconIdx = iid >> 1u;
@@ -97,49 +98,69 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> Bea
   let pulseHz = clamp(beacons.cfg.x, 0.0, 0.45);
   let phase = select(beacons.camRight.w * pulseHz * BEACON_TWO_PI, 0.0, reduced);
 
-  vres.pos = frame.viewProj * vec4<f32>(worldPos, 1.0);
+  var clip = frame.viewProj * vec4<f32>(worldPos, 1.0);
+  if (LB_HW_DEPTH) {
+    // Query depthTex dims in VS so Metal 3 schedules read-only Early-Z without stalling; match FS +0.00015 bias.
+    let dims = vec2<i32>(textureDimensions(depthTex, 0));
+    if (dims.x <= 0 || dims.y <= 0) {
+      clip.z = -1.0;
+    } else if (clip.w > 0.0) {
+      clip.z = min(clip.z + 0.00015 * clip.w, clip.w);
+    }
+  }
+
+  let isSteep = stateCode > 0.5 && stateCode < 1.5;
+  let isLocked = stateCode >= 1.5;
+  let clearRgb = vec3<f32>(0.20, 0.96, 0.65);
+  let steepRgb = vec3<f32>(1.05, 0.65, 0.16);
+  let lockedRgb = vec3<f32>(0.28, 0.95, 1.25);
+  let tint = select(select(clearRgb, steepRgb, isSteep), lockedRgb, isLocked);
+  let hdrScale = select(
+    select(1.25, 1.65, isLocked),
+    select(1.15, 1.55, isLocked),
+    isPillar,
+  );
+  let baseAlpha = select(
+    select(1.0, 0.82 + 0.18 * cos(phase), isLocked) * distFade,
+    select(0.28, 0.52, isLocked) * distFade,
+    isPillar,
+  );
+
+  vres.pos = clip;
   vres.uv = q;
-  vres.stateCode = stateCode;
+  vres.tintHdr = lb_vec3(tint * hdrScale);
   vres.isPillar = select(0.0, 1.0, isPillar);
-  vres.distFade = distFade;
+  vres.alphaScale = lb_f(baseAlpha);
   vres.phase = phase;
   return vres;
 }
 
 @fragment
 fn fs(frag: BeaconVOut) -> @location(0) vec4<f32> {
-  if (frag.distFade <= 0.002) {
+  let alphaScale = f32(frag.alphaScale);
+  if (alphaScale <= 0.002) {
     return vec4<f32>(0.0);
   }
 
-  // Reversed-Z occlusion check against terrain depth buffer.
-  let dims = vec2<i32>(textureDimensions(depthTex, 0));
-  if (dims.x > 0 && dims.y > 0) {
-    let px = clamp(vec2<i32>(frag.pos.xy), vec2<i32>(0), dims - vec2<i32>(1));
-    let sceneDepth = textureLoad(depthTex, px, 0);
-    if (frag.pos.z + 0.00015 < sceneDepth) {
-      return vec4<f32>(0.0);
+  // Reversed-Z occlusion check against terrain depth buffer when hardware Early-Z is inactive.
+  if (!LB_HW_DEPTH) {
+    let dims = vec2<i32>(textureDimensions(depthTex, 0));
+    if (dims.x > 0 && dims.y > 0) {
+      let px = clamp(vec2<i32>(frag.pos.xy), vec2<i32>(0), dims - vec2<i32>(1));
+      let sceneDepth = textureLoad(depthTex, px, 0);
+      if (frag.pos.z + 0.00015 < sceneDepth) {
+        return vec4<f32>(0.0);
+      }
     }
   }
 
-  let isSteep = frag.stateCode > 0.5 && frag.stateCode < 1.5;
-  let isLocked = frag.stateCode >= 1.5;
-  let clearRgb = vec3<f32>(0.20, 0.96, 0.65);
-  let steepRgb = vec3<f32>(1.05, 0.65, 0.16);
-  let lockedRgb = vec3<f32>(0.28, 0.95, 1.25);
-  let tint = select(select(clearRgb, steepRgb, isSteep), lockedRgb, isLocked);
-
   var alpha: f32 = 0.0;
-  var hdrScale: f32 = 1.1;
-
   if (frag.isPillar > 0.5) {
     let y01 = frag.uv.y * 0.5 + 0.5;
     let coreX = 1.0 - smoothstep(0.08, 0.72, abs(frag.uv.x));
     let vertFade = smoothstep(0.0, 0.12, y01) * (1.0 - smoothstep(0.45, 1.0, y01));
     let chevronWave = 0.65 + 0.35 * cos(y01 * 18.0 + frag.phase);
-    let baseAlpha = select(0.28, 0.52, isLocked);
-    alpha = clamp(coreX * vertFade * chevronWave * baseAlpha * frag.distFade, 0.0, 0.78);
-    hdrScale = select(1.15, 1.55, isLocked);
+    alpha = clamp(coreX * vertFade * chevronWave * alphaScale, 0.0, 0.78);
   } else {
     let r = length(frag.uv);
     if (r > 1.0) {
@@ -149,13 +170,11 @@ fn fs(frag: BeaconVOut) -> @location(0) vec4<f32> {
     let innerCross =
       (1.0 - smoothstep(0.05, 0.10, abs(frag.uv.x))) * (1.0 - smoothstep(0.32, 0.42, abs(frag.uv.y))) +
       (1.0 - smoothstep(0.05, 0.10, abs(frag.uv.y))) * (1.0 - smoothstep(0.32, 0.42, abs(frag.uv.x)));
-    let lockedPulse = select(1.0, 0.82 + 0.18 * cos(frag.phase), isLocked);
-    alpha = clamp((outerRing * 0.88 + min(innerCross, 1.0) * 0.48) * lockedPulse * frag.distFade, 0.0, 0.92);
-    hdrScale = select(1.25, 1.65, isLocked);
+    alpha = clamp((outerRing * 0.88 + min(innerCross, 1.0) * 0.48) * alphaScale, 0.0, 0.92);
   }
 
   if (alpha <= 0.002) {
     return vec4<f32>(0.0);
   }
-  return vec4<f32>(tint * hdrScale * alpha, alpha);
+  return vec4<f32>(vec3<f32>(frag.tintHdr) * alpha, alpha);
 }
