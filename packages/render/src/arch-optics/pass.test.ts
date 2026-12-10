@@ -409,4 +409,111 @@ describe('ArchOpticsPass model, WGSL invariants, and lifecycle (?flags=arch-opti
     expect(codes[1]).not.toContain('enable f16;');
     pass.destroy();
   });
+
+  it('hardens negative timeS wrap, Metal-3 ordered f32 HDR cap, shader-f16->f32 fallback, read-only-depth coalescing, pre-writeBuffer guard, and 0-byte upload dedup', async () => {
+    const ring: RingSpec = {
+      ...squaresRing(),
+      light: {
+        kind: 'orbital',
+        orbit: { dayLengthS: 1e14, phase: Math.PI, tiltRad: 0.15 },
+      },
+    };
+
+    // Negative timeS wraps cleanly into [0, 86400).
+    const skyCam = new Float32Array(16);
+    skyCam[2] = 1;
+    const out = new Float32Array(ARCH_OPTICS_UNIFORM_FLOATS);
+    expect(packArchOpticsUniforms(ring, skyCam, -120, false, null, out)).toBe(true);
+    expect(out[11]).toBeGreaterThanOrEqual(0);
+    expect(out[11]).toBeLessThan(86_400);
+
+    // WGSL uses Metal-3 ordered finite helpers & f32 hue-preserving aoClampHdr.
+    for (const src of [ARCH_OPTICS_SHADER_WGSL, ARCH_OPTICS_SHADER_F16_WGSL]) {
+      expect(src).toContain('fn aoIsFinite(');
+      expect(src).toContain('fn aoClampHdr(rgb: vec3<f32>');
+      expect(src).not.toContain('discard;');
+    }
+
+    // shader-f16 compile failure cleanly falls back to f32.
+    const codes: string[] = [];
+    const writeBuffer = vi.fn();
+    let f16Failed = false;
+    const fallbackDevice = {
+      features: new Set(['shader-f16']),
+      createShaderModule: (d: { code: string }) => {
+        codes.push(d.code);
+        return { isF16: d.code.includes('enable f16;') };
+      },
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createRenderPipelineAsync: async (desc: { vertex?: { module?: { isF16?: boolean } } }) => {
+        if (desc.vertex?.module?.isF16 && !f16Failed) {
+          f16Failed = true;
+          throw new Error('f16 pipeline compile failed');
+        }
+        return { label: 'ao-f32' };
+      },
+      createBuffer: () => ({ destroy: vi.fn() }),
+      createBindGroup: () => ({}),
+      queue: { writeBuffer },
+    } as unknown as GPUDevice;
+
+    const pass = new ArchOpticsPass({ reducedMotion: true });
+    await pass.init(fallbackDevice, ring);
+    expect(pass.usedF16).toBe(false);
+    expect(pass.usingF16).toBe(false);
+    expect(codes.length).toBe(2);
+    expect(codes[0]).toContain('enable f16;');
+    expect(codes[1]).not.toContain('enable f16;');
+
+    // Missing beginRenderPass without valid sharedColorPass aborts BEFORE writeBuffer.
+    pass.encode({
+      width: 1920,
+      height: 1080,
+      timeS: 100,
+      quality: 'high',
+      frameUniforms: {} as GPUBuffer,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      encoder: {} as GPUCommandEncoder,
+      view: { ts0: 0, s: 0, u: 0, h: 12, yaw: 0, pitch: 0.65, fovRad: 1.1, timeS: 100 },
+    } as unknown as HifiFrameContext);
+    expect(pass.lastDrawCalls).toBe(0);
+    expect(writeBuffer).not.toHaveBeenCalled();
+
+    // Coalesces into read-only-depth sharedColorPass without standalone views and deduplicates
+    // bit-exact steady-state reducedMotion frames to 0 uploaded bytes.
+    const sharedDraw = vi.fn();
+    const roCtx = {
+      width: 1920,
+      height: 1080,
+      timeS: 100,
+      quality: 'high',
+      frameUniforms: {} as GPUBuffer,
+      view: { ts0: 0, s: 0, u: 0, h: 12, yaw: 0, pitch: 0.65, fovRad: 1.1, timeS: 100 },
+      sharedColorPass: {
+        hasDepth: false,
+        hasReadOnlyDepth: true,
+        encoder: {
+          setViewport: vi.fn(),
+          setScissorRect: vi.fn(),
+          setPipeline: vi.fn(),
+          setBindGroup: vi.fn(),
+          draw: sharedDraw,
+        },
+      },
+    } as unknown as HifiFrameContext;
+
+    pass.encode(roCtx);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastUploadedBytes).toBe(ARCH_OPTICS_UNIFORM_BYTES);
+    expect(writeBuffer).toHaveBeenCalledTimes(1);
+
+    pass.encode({ ...roCtx, timeS: 100 } as unknown as HifiFrameContext);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(writeBuffer).toHaveBeenCalledTimes(1);
+    expect(sharedDraw).toHaveBeenCalledTimes(2);
+    pass.destroy();
+  });
 });

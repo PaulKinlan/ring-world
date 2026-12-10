@@ -1,6 +1,6 @@
 // Electric-blue twilight noctilucent mesospheric clouds model & uniform packing
 // (`?flags=noctilucent`, order 266). Zero GPU API dependencies; zero per-frame heap allocations.
-import { absS, type RingSpec } from '@arcward/core';
+import { floorMod, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
 import { isCappedCylinder, windowBandPairCount } from '../sky/oneill.ts';
 import { SKY_PASS_ORDER } from '../sky/pass.ts';
@@ -56,6 +56,10 @@ export function createNoctilucentPackScratch(): NoctilucentPackScratch {
   return { light: createLightSample() };
 }
 
+function zeroNorm(v: number): number {
+  return v === 0 ? 0 : v;
+}
+
 function clamp(v: number, lo: number, hi: number): number {
   if (!Number.isFinite(v)) return lo;
   if (v <= lo) return lo;
@@ -64,13 +68,59 @@ function clamp(v: number, lo: number, hi: number): number {
 }
 
 function smoothstep(edge0: number, edge1: number, x: number): number {
+  if (!Number.isFinite(edge0) || !Number.isFinite(edge1) || !Number.isFinite(x)) return 0;
   if (edge1 <= edge0) return x >= edge1 ? 1 : 0;
   const t = clamp((x - edge0) / (edge1 - edge0), 0, 1);
   return t * t * (3 - 2 * t);
 }
 
-function seedPhase01(seed: bigint | undefined): number {
-  const s = typeof seed === 'bigint' ? seed : 0n;
+/**
+ * Overflow-safe modular wrap of `(pos.ts0 * TILE_BASE_M + pos.s)` into `[0, circumferenceM)`.
+ * Remains finite even at extreme tile indices (`ts0 = 1e305`) where `absS(pos)` overflows.
+ */
+export function wrapNoctilucentAbsS(
+  pos: Pick<RingPos, 'ts0' | 's'> | null | undefined,
+  circumferenceM: number,
+): number {
+  if (
+    !pos ||
+    !(typeof circumferenceM === 'number' && Number.isFinite(circumferenceM) && circumferenceM > 0)
+  ) {
+    return 0;
+  }
+  const ts0 = pos.ts0;
+  const s = pos.s;
+  if (!Number.isFinite(ts0) || !Number.isFinite(s)) return 0;
+  const tileRem = floorMod(TILE_BASE_M, circumferenceM);
+  const ts0Mod = floorMod(ts0, circumferenceM);
+  const prod = ts0Mod * tileRem;
+  let baseS: number;
+  if (Number.isFinite(prod)) {
+    baseS = floorMod(prod, circumferenceM);
+  } else {
+    let acc = 0;
+    let a = ts0Mod;
+    let b = TILE_BASE_M;
+    while (b >= 1) {
+      if (b % 2 >= 1) {
+        acc = floorMod(acc + a, circumferenceM);
+      }
+      a = floorMod(a + a, circumferenceM);
+      b = Math.floor(b / 2);
+    }
+    baseS = acc;
+  }
+  const wrapped = floorMod(baseS + floorMod(s, circumferenceM), circumferenceM);
+  return Number.isFinite(wrapped) ? zeroNorm(wrapped) : 0;
+}
+
+function seedPhase01(seed: bigint | number | undefined): number {
+  const s =
+    typeof seed === 'bigint'
+      ? seed
+      : typeof seed === 'number' && Number.isFinite(seed)
+        ? BigInt(Math.trunc(seed))
+        : 0n;
   const mask = 0xffffffffn;
   const lo = Number(s & mask) | 0;
   const hi = Number((s >> 32n) & mask) | 0;
@@ -198,7 +248,10 @@ export function packNoctilucentUniformsInto(
     }
     sunVis = clamp(override.sunVisible ?? 0.25, 0, 1);
   } else {
-    lightAtInto(ring, absS(view), view.u, safeTime, scratch.light);
+    const wrappedS = wrapNoctilucentAbsS(view, ring.circumferenceM);
+    const safeU = Number.isFinite(view.u) ? view.u : 0;
+    const lightTimeS = reducedMotion ? 0 : safeTime;
+    lightAtInto(ring, wrappedS, safeU, lightTimeS, scratch.light);
     sx = scratch.light.sunDirLocal[0];
     syDir = scratch.light.sunDirLocal[1];
     sz = scratch.light.sunDirLocal[2];
@@ -275,10 +328,10 @@ export function packNoctilucentUniformsInto(
   out[7] = aspect;
 
   // vec4[2]: camUp + frozen timeS under reducedMotion
-  out[8] = ux;
-  out[9] = uy;
-  out[10] = uz;
-  out[11] = reducedMotion ? 0 : safeTime % 3600;
+  out[8] = zeroNorm(ux);
+  out[9] = zeroNorm(uy);
+  out[10] = zeroNorm(uz);
+  out[11] = reducedMotion ? 0 : zeroNorm(floorMod(safeTime, 3600));
 
   // vec4[3]: twilightAzimuthXY, intensity, seedPhase
   out[12] = azX;

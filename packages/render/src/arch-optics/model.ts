@@ -2,7 +2,7 @@
 // Enhances the overhead Ringworld Arch with sub-solar ocean specular glint bands, twilight
 // terminator / shadow-square edge warmth, and planetary-scale weather & cloud swirl bands.
 // Zero DOM dependencies, zero allocations in hot paths.
-import { LIGHT_BLOCK_FLOATS, type RingSpec, type Seed } from '@arcward/core';
+import { floorMod, LIGHT_BLOCK_FLOATS, type RingSpec, type Seed } from '@arcward/core';
 import { lightUniforms } from '@arcward/light';
 import { isCappedCylinder } from '../sky/oneill.ts';
 
@@ -35,13 +35,19 @@ export interface ArchOpticsDebugOverride {
   readonly atmoDensity?: number;
 }
 
+function zeroNorm(x: number): number {
+  return x === 0 ? 0 : x;
+}
+
 function clamp(x: number, lo: number, hi: number): number {
   if (!Number.isFinite(x)) return lo;
-  return Math.min(hi, Math.max(lo, x));
+  return zeroNorm(Math.min(hi, Math.max(lo, x)));
 }
 
 function smoothstep(edge0: number, edge1: number, x: number): number {
-  if (!Number.isFinite(x) || edge1 <= edge0) return 0;
+  if (!Number.isFinite(x) || !Number.isFinite(edge0) || !Number.isFinite(edge1) || edge1 <= edge0) {
+    return 0;
+  }
   const t = clamp((x - edge0) / (edge1 - edge0), 0, 1);
   return t * t * (3 - 2 * t);
 }
@@ -164,7 +170,7 @@ export function packArchOpticsUniforms(
 
   const safeTime = Number.isFinite(timeS) ? timeS : 0;
   // Freeze planetary cloud/swell drift cleanly under reducedMotion (`0` px change across timeS).
-  const driftS = reducedMotion ? 0 : safeTime % 86_400;
+  const driftS = reducedMotion ? 0 : zeroNorm(floorMod(safeTime, 86_400));
 
   const glintGain =
     override?.glintGain !== undefined && Number.isFinite(override.glintGain)

@@ -43,13 +43,23 @@ fn nlcWave(p: vec2<f32>, phase: f32) -> f32 {
   return 0.5 + 0.30 * a + 0.20 * b;
 }
 
-fn nlcClampHdr(rgb: nlcvec3, hdrCap: f32) -> nlcvec3 {
-  let cap = max(hdrCap, 0.05);
-  let peak = f32(max(rgb.r, max(rgb.g, rgb.b)));
+fn nlcIsFinite(v: f32) -> bool {
+  return v >= -1e30 && v <= 1e30;
+}
+
+fn nlcSafeNonNeg(v: f32) -> f32 {
+  return select(0.0, max(v, 0.0), nlcIsFinite(v));
+}
+
+// Metal-3 ordered finite hue-preserving HDR cap in f32.
+fn nlcClampHdr(rgb: vec3<f32>, hdrCap: f32) -> vec3<f32> {
+  let cap = select(0.32, clamp(hdrCap, 0.05, 2.0), nlcIsFinite(hdrCap));
+  let clean = vec3<f32>(nlcSafeNonNeg(rgb.r), nlcSafeNonNeg(rgb.g), nlcSafeNonNeg(rgb.b));
+  let peak = max(clean.r, max(clean.g, clean.b));
   if (peak > cap) {
-    return rgb * nlcf16(cap / peak);
+    return clean * (cap / max(peak, 1e-6));
   }
-  return rgb;
+  return clean;
 }
 
 @fragment
@@ -60,7 +70,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     + nlc.camRight.xyz * (in.ndc.x * aspect * tanHalf)
     + nlc.camUp.xyz * (in.ndc.y * tanHalf);
   let len2 = dot(rawDir, rawDir);
-  if (len2 <= 1e-8) {
+  if (!(len2 > 1e-8 && len2 <= 1e18)) {
     return vec4<f32>(0.0);
   }
   let rd = rawDir * inverseSqrt(len2);
@@ -78,11 +88,16 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   }
 
   // Azimuthal alignment relative to the twilight sun direction.
-  let sunAz = nlc.twilight.xy;
+  let azLen2 = dot(nlc.twilight.xy, nlc.twilight.xy);
+  let sunAz = select(
+    vec2<f32>(1.0, 0.0),
+    nlc.twilight.xy * inverseSqrt(max(azLen2, 1e-8)),
+    azLen2 > 1e-8 && azLen2 <= 1e12,
+  );
   let sunPerp = vec2<f32>(-sunAz.y, sunAz.x);
   let hLen2 = dot(rd.xy, rd.xy);
   let rdHoriz = select(sunAz, rd.xy * inverseSqrt(max(hLen2, 1e-8)), hLen2 > 1e-6);
-  let azAlign = dot(rdHoriz, sunAz);
+  let azAlign = clamp(dot(rdHoriz, sunAz), -1.0, 1.0);
 
   // Stronger luminous glow across the twilight arch facing the sun (full-sky wrap in shadow-square eclipse).
   let eclipseMode = nlc.params.w > 0.5;
@@ -128,7 +143,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let silverCore = nlcvec3(nlcf16(0.72), nlcf16(0.90), nlcf16(1.00));
   let palette = mix(cyanBand, silverCore, nlcf16(coreHighlight * 0.78));
 
-  let energy = nlc.twilight.z * elevEnv * azEnv * filament * 0.42;
-  let capped = nlcClampHdr(palette * nlcf16(energy), nlc.params.y);
-  return vec4<f32>(f32(capped.r), f32(capped.g), f32(capped.b), 0.0);
+  let energy = clamp(nlcSafeNonNeg(nlc.twilight.z) * elevEnv * azEnv * filament * 0.42, 0.0, 4.0);
+  let capped = nlcClampHdr(vec3<f32>(palette) * energy, nlc.params.y);
+  return vec4<f32>(capped, 0.0);
 }

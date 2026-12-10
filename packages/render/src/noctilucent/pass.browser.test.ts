@@ -117,12 +117,13 @@ describe('NoctilucentPass (WebGPU, ?flags=noctilucent)', () => {
     expect(ch.b).toBeGreaterThan(ch.g);
     expect(ch.g).toBeGreaterThan(ch.r);
 
-    // 2. Reduced motion freezes mesospheric drift to exact 0-byte diff across +60 s.
+    // 2. Reduced motion freezes mesospheric drift to exact 0-byte diff & 0-byte uniform dedup across +60 s.
     pass.setReducedMotion(true);
     const redA = await captureFrame(r);
     view.set({ timeS: 72 }, true);
     const redB = await captureFrame(r);
     expect(maxByteDiff(redA.rgba, redB.rgba)).toBe(0);
+    expect(pass.lastUploadedBytes).toBe(0);
     pass.setReducedMotion(false);
     view.set({ timeS: 12 }, true);
 

@@ -91,6 +91,13 @@ export class ArchOpticsPass implements RenderPass {
   // Pre-allocated CPU scratch (zero per-frame heap allocations).
   readonly #skyCamScratch = new Float32Array(16);
   readonly #uniforms = new Float32Array(ARCH_OPTICS_UNIFORM_FLOATS);
+  readonly #uniformWords = new Uint32Array(
+    this.#uniforms.buffer,
+    this.#uniforms.byteOffset,
+    ARCH_OPTICS_UNIFORM_FLOATS,
+  );
+  readonly #lastUploadedUniformWords = new Uint32Array(ARCH_OPTICS_UNIFORM_FLOATS);
+  #hasUploadedUniforms = false;
   readonly #lightView = this.#uniforms.subarray(20, 36);
   readonly #color: GPURenderPassColorAttachment = {
     view: undefined as unknown as GPUTextureView,
@@ -113,12 +120,19 @@ export class ArchOpticsPass implements RenderPass {
   /** Whether the active pipeline was compiled with hardware `shader-f16` enabled. */
   lastUsedF16 = false;
 
+  /** Uniform bytes written to GPU on the last frame (`0` when bit-exact unchanged). */
+  lastUploadedBytes = 0;
+
   constructor(opts: ArchOpticsPassOptions = {}) {
     this.#reducedMotion = Boolean(opts.reducedMotion);
   }
 
   get reducedMotion(): boolean {
     return this.#reducedMotion;
+  }
+
+  get usedF16(): boolean {
+    return this.#usingF16;
   }
 
   get usingF16(): boolean {
@@ -144,11 +158,6 @@ export class ArchOpticsPass implements RenderPass {
 
     let paramsBuffer: GPUBuffer | null = null;
     try {
-      const useF16 = device.features?.has('shader-f16') === true;
-      const module = device.createShaderModule({
-        label: useF16 ? 'arch-optics-f16' : 'arch-optics-f32',
-        code: buildArchOpticsShaderWgsl(useF16),
-      });
       const layout = device.createBindGroupLayout({
         label: 'arch-optics',
         entries: [
@@ -164,34 +173,62 @@ export class ArchOpticsPass implements RenderPass {
           },
         ],
       });
-      const desc: GPURenderPipelineDescriptor = {
-        label: 'arch-optics',
-        layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
-        vertex: { module, entryPoint: 'vs' },
-        fragment: {
-          module,
-          entryPoint: 'fs',
-          targets: [
-            {
-              format: SCENE_COLOR_FORMAT,
-              blend: {
-                color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
-                alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+      const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
+      const compile = async (enableF16: boolean): Promise<GPURenderPipeline> => {
+        const module = device.createShaderModule({
+          label: enableF16 ? 'arch-optics-f16' : 'arch-optics-f32',
+          code: buildArchOpticsShaderWgsl(enableF16),
+        });
+        const desc: GPURenderPipelineDescriptor = {
+          label: 'arch-optics',
+          layout: pipelineLayout,
+          vertex: { module, entryPoint: 'vs' },
+          fragment: {
+            module,
+            entryPoint: 'fs',
+            targets: [
+              {
+                format: SCENE_COLOR_FORMAT,
+                blend: {
+                  color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+                  alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+                },
               },
-            },
-          ],
-        },
-        primitive: { topology: 'triangle-list' },
-        depthStencil: {
-          format: SCENE_DEPTH_FORMAT,
-          depthWriteEnabled: false,
-          depthCompare: 'equal',
-        },
+            ],
+          },
+          primitive: { topology: 'triangle-list' },
+          depthStencil: {
+            format: SCENE_DEPTH_FORMAT,
+            depthWriteEnabled: false,
+            depthCompare: 'equal',
+          },
+        };
+        if (typeof device.createRenderPipelineAsync === 'function') {
+          try {
+            return await device.createRenderPipelineAsync(desc);
+          } catch (err) {
+            if (typeof device.createRenderPipeline === 'function') {
+              return device.createRenderPipeline(desc);
+            }
+            throw err;
+          }
+        }
+        return device.createRenderPipeline(desc);
       };
-      const pipeline =
-        typeof device.createRenderPipelineAsync === 'function'
-          ? await device.createRenderPipelineAsync(desc)
-          : device.createRenderPipeline(desc);
+
+      let useF16 = device.features?.has?.('shader-f16') === true;
+      let pipeline: GPURenderPipeline;
+      if (useF16) {
+        try {
+          pipeline = await compile(true);
+        } catch {
+          if (this.#initToken !== token || this.#destroyed) return;
+          useF16 = false;
+          pipeline = await compile(false);
+        }
+      } else {
+        pipeline = await compile(false);
+      }
 
       if (this.#initToken !== token || this.#destroyed) {
         return;
@@ -202,12 +239,17 @@ export class ArchOpticsPass implements RenderPass {
         size: ARCH_OPTICS_UNIFORM_BYTES,
         usage: GPU_USAGE_UNIFORM | GPU_USAGE_COPY_DST,
       });
+      if (this.#initToken !== token || this.#destroyed) {
+        safeDestroy(paramsBuffer);
+        return;
+      }
 
       this.#device = device;
       this.#layout = layout;
       this.#pipeline = pipeline;
       this.#paramsBuffer = paramsBuffer;
       this.#usingF16 = useF16;
+      this.#hasUploadedUniforms = false;
       this.lastUsedF16 = useF16;
     } catch (err) {
       safeDestroy(paramsBuffer);
@@ -224,18 +266,31 @@ export class ArchOpticsPass implements RenderPass {
 
   encode(ctx: FrameContext): void {
     this.lastDrawCalls = 0;
+    this.lastUploadedBytes = 0;
     if (!ctx?.view) return;
     const device = this.#device;
     const pipeline = this.#pipeline;
+    const layout = this.#layout;
     const paramsBuffer = this.#paramsBuffer;
     const ring = this.#ring ?? ctx.ring;
+    const hifiCtx = ctx as HifiFrameContext;
+    const shared = hifiCtx.sharedColorPass;
+    const canCoalesce = Boolean(shared?.encoder && (shared.hasDepth || shared.hasReadOnlyDepth));
+    const hasStandalone = Boolean(
+      ctx.colorView &&
+        ctx.depthView &&
+        ctx.encoder &&
+        typeof ctx.encoder.beginRenderPass === 'function',
+    );
     const timeS = ctx.timeS ?? ctx.view.timeS;
     if (
       this.#destroyed ||
       !device ||
       !pipeline ||
+      !layout ||
       !paramsBuffer ||
       !ctx.frameUniforms ||
+      (!canCoalesce && !hasStandalone) ||
       shouldSkipArchOptics(ring, this.#override) ||
       !ring ||
       !Number.isFinite(timeS) ||
@@ -255,7 +310,6 @@ export class ArchOpticsPass implements RenderPass {
       return;
     }
 
-    const hifiCtx = ctx as HifiFrameContext;
     const rawW =
       hifiCtx.targets &&
       Number.isFinite(hifiCtx.targets.internalWidth) &&
@@ -298,19 +352,32 @@ export class ArchOpticsPass implements RenderPass {
       return;
     }
 
-    device.queue.writeBuffer(
-      paramsBuffer,
-      0,
-      this.#uniforms.buffer,
-      this.#uniforms.byteOffset,
-      ARCH_OPTICS_UNIFORM_BYTES,
-    );
+    let uniformsChanged = !this.#hasUploadedUniforms;
+    if (!uniformsChanged) {
+      for (let i = 0; i < ARCH_OPTICS_UNIFORM_FLOATS; i++) {
+        if (this.#uniformWords[i] !== this.#lastUploadedUniformWords[i]) {
+          uniformsChanged = true;
+          break;
+        }
+      }
+    }
+    if (uniformsChanged) {
+      device.queue.writeBuffer(
+        paramsBuffer,
+        0,
+        this.#uniforms.buffer,
+        this.#uniforms.byteOffset,
+        ARCH_OPTICS_UNIFORM_BYTES,
+      );
+      this.#lastUploadedUniformWords.set(this.#uniformWords);
+      this.#hasUploadedUniforms = true;
+      this.lastUploadedBytes = ARCH_OPTICS_UNIFORM_BYTES;
+    }
 
     if (this.#boundFrameUniforms !== ctx.frameUniforms || !this.#bindGroup) {
-      if (!this.#layout) return;
       this.#bindGroup = device.createBindGroup({
         label: 'arch-optics',
-        layout: this.#layout,
+        layout,
         entries: [
           { binding: 0, resource: { buffer: ctx.frameUniforms } },
           { binding: 1, resource: { buffer: paramsBuffer } },
@@ -319,11 +386,7 @@ export class ArchOpticsPass implements RenderPass {
       this.#boundFrameUniforms = ctx.frameUniforms;
     }
 
-    const shared = hifiCtx.sharedColorPass;
-    const ownPass = !shared?.encoder || !shared?.hasDepth;
-    if (ownPass && (!ctx.colorView || !ctx.depthView || !ctx.encoder)) {
-      return;
-    }
+    const ownPass = !canCoalesce;
     let pass: GPURenderPassEncoder | null = null;
     try {
       if (ownPass) {
@@ -331,7 +394,7 @@ export class ArchOpticsPass implements RenderPass {
         this.#depth.view = ctx.depthView;
         pass = ctx.encoder.beginRenderPass(this.#passDesc);
       } else {
-        pass = shared.encoder;
+        pass = (shared as NonNullable<HifiFrameContext['sharedColorPass']>).encoder;
       }
       applySharedColorViewport(
         pass,
@@ -370,8 +433,10 @@ export class ArchOpticsPass implements RenderPass {
     this.#ring = null;
     this.#device = null;
     this.#usingF16 = false;
+    this.#hasUploadedUniforms = false;
     this.lastDrawCalls = 0;
     this.lastUsedF16 = false;
+    this.lastUploadedBytes = 0;
   }
 }
 

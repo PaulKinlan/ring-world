@@ -51,9 +51,17 @@ fn vs(@builtin(vertex_index) vid: u32) -> VOut {
   return out;
 }
 
+fn aoIsFinite(v: f32) -> bool {
+  return v >= -1e30 && v <= 1e30;
+}
+
+fn aoSafeNonNeg(v: f32) -> f32 {
+  return select(0.0, max(v, 0.0), aoIsFinite(v));
+}
+
 fn aoSafeNormalize(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
   let len2 = dot(v, v);
-  return select(fallback, v * inverseSqrt(max(len2, 1e-12)), len2 > 1e-12);
+  return select(fallback, v * inverseSqrt(max(len2, 1e-12)), len2 > 1e-12 && len2 <= 1e24);
 }
 
 fn aoSafeAtan2(y: f32, x: f32) -> f32 {
@@ -98,13 +106,14 @@ fn aoFbm3(p: vec3<f32>) -> f32 {
   return v;
 }
 
-fn aoClampHdr(rgb: aovec3, hdrCap: f32) -> aovec3 {
-  let cap = max(hdrCap, 0.25);
-  let peak = f32(max(rgb.r, max(rgb.g, rgb.b)));
+fn aoClampHdr(rgb: vec3<f32>, hdrCap: f32) -> vec3<f32> {
+  let cap = select(2.4, clamp(hdrCap, 0.25, 8.0), aoIsFinite(hdrCap));
+  let clean = vec3<f32>(aoSafeNonNeg(rgb.r), aoSafeNonNeg(rgb.g), aoSafeNonNeg(rgb.b));
+  let peak = max(clean.r, max(clean.g, clean.b));
   if (peak > cap) {
-    return rgb * aof16(cap / peak);
+    return clean * (cap / max(peak, 1e-6));
   }
-  return rgb;
+  return clean;
 }
 
 @fragment
@@ -155,7 +164,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     tRing = select(cCyl / max(sDisc - b, 1e-30), (b + sDisc) / a, b >= 0.0);
   }
   // Only enhance the distant overhead arch (`tRing > 0.06`, i.e., far beyond local ground/terrain).
-  if (tRing <= 0.06) {
+  if (!(tRing > 0.06 && tRing <= 1e6)) {
     return vec4<f32>(0.0);
   }
 
@@ -184,14 +193,22 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     uSample,
   );
   let sL = hitLight.sunDirLocal;
-  let starCol32 = max(frame.sunColor.rgb, vec3<f32>(0.0));
+  let starCol32 = vec3<f32>(
+    clamp(aoSafeNonNeg(frame.sunColor.r), 0.0, 16.0),
+    clamp(aoSafeNonNeg(frame.sunColor.g), 0.0, 16.0),
+    clamp(aoSafeNonNeg(frame.sunColor.b), 0.0, 16.0),
+  );
   let starCol = aovec3(aof16(starCol32.r), aof16(starCol32.g), aof16(starCol32.b));
   let oceanFrac = clamp(ao.band.w, 0.0, 1.0);
-  let atmoDensity = max(ao.atmo.x, 0.0);
+  let atmoDensity = clamp(aoSafeNonNeg(ao.atmo.x), 0.0, 4.0);
   let atmoFactor = smoothstep(0.05, 0.65, atmoDensity);
   let seedPhase = ao.atmo.z;
   let driftS = ao.atmo.w;
-  let atmoTint = aovec3(aof16(ao.tint.x), aof16(ao.tint.y), aof16(ao.tint.z));
+  let atmoTint = aovec3(
+    aof16(clamp(aoSafeNonNeg(ao.tint.x), 0.0, 4.0)),
+    aof16(clamp(aoSafeNonNeg(ao.tint.y), 0.0, 4.0)),
+    aof16(clamp(aoSafeNonNeg(ao.tint.z), 0.0, 4.0)),
+  );
 
   // Seamless circular cylinder coordinates for planetary basins & weather bands (zero s = 0 seam).
   let theta = sNorm * ARCH_TWO_PI + seedPhase;
@@ -200,8 +217,8 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
 
   // Near-slab atmospheric attenuation softens near-horizon arch contrast while preserving zenith clarity.
   let sinElev = max(dir.z, 0.04);
-  let nearAir = clamp(atmoDensity * (0.14 + 0.12 * ao.atmo.y) / sinElev, 0.0, 2.2);
-  let nearTrans = exp(-nearAir * 0.45);
+  let nearAir = clamp(atmoDensity * (0.14 + 0.12 * clamp(aoSafeNonNeg(ao.atmo.y), 0.0, 4.0)) / sinElev, 0.0, 2.2);
+  let nearTrans = exp(clamp(-nearAir * 0.45, -40.0, 0.0));
 
   var addCol = aovec3(aof16(0.0));
 
@@ -291,6 +308,6 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     }
   }
 
-  let outRgb = aoClampHdr(addCol * aof16(farArchMix * nearTrans), ao.gains.w);
-  return vec4<f32>(f32(outRgb.r), f32(outRgb.g), f32(outRgb.b), 0.0);
+  let outRgb = aoClampHdr(vec3<f32>(addCol) * (farArchMix * nearTrans), ao.gains.w);
+  return vec4<f32>(outRgb, 0.0);
 }

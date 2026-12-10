@@ -11,9 +11,11 @@ import {
   NOCTILUCENT_MAX_HDR_CAP,
   NOCTILUCENT_MIN_AIR_DENSITY,
   NOCTILUCENT_NIGHT_SKIP_SUN_Z,
+  NOCTILUCENT_UNIFORM_BYTES,
   NOCTILUCENT_UNIFORM_FLOATS,
   type NoctilucentSkipReason,
   packNoctilucentUniformsInto,
+  wrapNoctilucentAbsS,
 } from './model.ts';
 import createNoctilucentPass, {
   buildNoctilucentShaderWgsl,
@@ -565,6 +567,119 @@ describe('NoctilucentPass (Node unit)', () => {
     expect(pass.lastUsedF16).toBe(false);
     expect(codes[1]).toContain('alias nlcf16 = f32;');
     expect(codes[1]).not.toContain('enable f16;');
+    pass.destroy();
+  });
+
+  it('hardens extreme ts0=1e305 wrap, negative timeS, numeric seed, Metal-3 ordered f32 HDR cap, shader-f16->f32 fallback, sharedColorPass without standalone views, and 0-byte upload dedup', async () => {
+    const ring = { ...debugRing(), seed: 424242 as unknown as bigint } as RingSpec;
+    const wrapped = wrapNoctilucentAbsS({ ts0: 1e305, s: 12.5 }, ring.circumferenceM);
+    expect(Number.isFinite(wrapped)).toBe(true);
+    expect(wrapped).toBeGreaterThanOrEqual(0);
+    expect(wrapped).toBeLessThan(ring.circumferenceM);
+    expect(Object.is(wrapNoctilucentAbsS({ ts0: 0, s: -0 }, ring.circumferenceM), 0)).toBe(true);
+
+    // Negative timeS wraps cleanly into [0, 3600) and ts0=1e305 packs finite uniforms.
+    const uniforms = new Float32Array(NOCTILUCENT_UNIFORM_FLOATS);
+    const scratch = createNoctilucentPackScratch();
+    const res = {
+      skip: true,
+      reason: 'uninitialized' as NoctilucentSkipReason,
+      intensity: 0,
+      sunZ: 0,
+    };
+    const twilightSun = [Math.cos(-0.07), 0, Math.sin(-0.07)] as const;
+    packNoctilucentUniformsInto(
+      uniforms,
+      ring,
+      { ts0: 1e305, s: 12.5, u: 0, h: 150, yaw: 0, pitch: 0.22, fovRad: 1.2 },
+      1920,
+      1080,
+      -45.5,
+      false,
+      scratch,
+      { sunDir: twilightSun },
+      res,
+    );
+    expect(res.skip).toBe(false);
+    expect(uniforms[11]).toBeGreaterThanOrEqual(0);
+    expect(uniforms[11]).toBeLessThan(3600);
+    for (let i = 0; i < uniforms.length; i++) {
+      expect(Number.isFinite(uniforms[i])).toBe(true);
+    }
+
+    // WGSL uses Metal-3 ordered finite helpers & f32 hue-preserving nlcClampHdr.
+    for (const src of [NOCTILUCENT_SHADER_WGSL, NOCTILUCENT_SHADER_F16_WGSL]) {
+      expect(src).toContain('fn nlcIsFinite(');
+      expect(src).toContain('fn nlcClampHdr(rgb: vec3<f32>');
+      expect(src).not.toContain('discard;');
+    }
+
+    // shader-f16 compile failure cleanly falls back to f32.
+    const codes: string[] = [];
+    const writeBuffer = vi.fn();
+    let f16Failed = false;
+    const fallbackDevice = {
+      features: new Set(['shader-f16']),
+      createShaderModule: (d: { code: string }) => {
+        codes.push(d.code);
+        return { isF16: d.code.includes('enable f16;') };
+      },
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createRenderPipelineAsync: async (desc: { vertex?: { module?: { isF16?: boolean } } }) => {
+        if (desc.vertex?.module?.isF16 && !f16Failed) {
+          f16Failed = true;
+          throw new Error('f16 pipeline compile failed');
+        }
+        return { label: 'nlc-f32' };
+      },
+      createBuffer: () => ({ destroy: vi.fn() }),
+      createBindGroup: () => ({}),
+      queue: { writeBuffer },
+    } as unknown as GPUDevice;
+
+    const pass = createNoctilucentPass() as NoctilucentPass;
+    pass.setReducedMotion(true);
+    await pass.init(fallbackDevice, ring);
+    expect(pass.usedF16).toBe(false);
+    expect(pass.usingF16).toBe(false);
+    expect(codes.length).toBe(2);
+    expect(codes[0]).toContain('enable f16;');
+    expect(codes[1]).not.toContain('enable f16;');
+
+    // Coalesces into read-only-depth sharedColorPass without standalone colorView/depthView/encoder,
+    // and deduplicates bit-exact steady-state reducedMotion frames to 0 uploaded bytes.
+    pass.setDebugOverride({ sunDir: twilightSun });
+    const sharedDraw = vi.fn();
+    const roCtx = {
+      view: { ts0: 1e305, s: 12.5, u: 0, h: 150, yaw: 0, pitch: 0.22, fovRad: 1.2 },
+      timeS: 10,
+      width: 1920,
+      height: 1080,
+      sharedColorPass: {
+        hasDepth: false,
+        hasReadOnlyDepth: true,
+        encoder: {
+          setViewport: vi.fn(),
+          setScissorRect: vi.fn(),
+          setPipeline: vi.fn(),
+          setBindGroup: vi.fn(),
+          draw: sharedDraw,
+        },
+      },
+    } as unknown as Parameters<NoctilucentPass['encode']>[0];
+
+    pass.encode(roCtx);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastCoalesced).toBe(true);
+    expect(pass.lastUploadedBytes).toBe(NOCTILUCENT_UNIFORM_BYTES);
+    expect(writeBuffer).toHaveBeenCalledTimes(1);
+
+    pass.encode({ ...roCtx, timeS: 75 } as unknown as Parameters<NoctilucentPass['encode']>[0]);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(writeBuffer).toHaveBeenCalledTimes(1);
+    expect(sharedDraw).toHaveBeenCalledTimes(2);
     pass.destroy();
   });
 });

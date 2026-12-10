@@ -146,6 +146,7 @@ describe('ArchOpticsPass (WebGPU, ?flags=arch-optics)', () => {
       if (rm1[i] !== rm2[i]) rmDiff++;
     }
     expect(rmDiff).toBe(0);
+    expect(pass.lastUploadedBytes).toBe(0);
 
     // Turning reducedMotion off lets planetary cloud swirl bands drift across timeS.
     pass.setReducedMotion(false);
