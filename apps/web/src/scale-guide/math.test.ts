@@ -14,12 +14,14 @@ import {
   formatMetricDistance,
   formatScaleGuideGeneratorLabel,
   hasCuratedScaleGuideGenerator,
+  MAX_SCALE_GUIDE_LABEL_CHARS,
   MOON_ANGULAR_DIAMETER_RAD,
   type ProjectedPoint,
   projectLocalDir,
   resolveScaleGuideOptionBPairs,
   ringScaleSummary,
   SCALE_GUIDE_GENERATOR_LABELS,
+  sanitizeScaleGuideLabel,
 } from './math.ts';
 
 function presetSpec(id: string) {
@@ -205,5 +207,34 @@ describe('scale-guide geometry & formulas (01-physics-and-scale, #167)', () => {
     expect(sumB.habitableLandFraction).toBe(0.5);
     expect(sumB.habitableEarths).toBeCloseTo(sumA.habitableEarths * 0.5, 9);
     expect(sumB.headline).toContain("O'Neill 3L+3W");
+  });
+
+  it('v3: guards Float64 overflow in archDistanceM/ringScaleSummary/archPointVector, rejects array/null specs & strips C0/DEL/C1 labels', () => {
+    // 1. Extreme radiusM = 1e308 overflow in archDistanceM & archPointVector stays finite (zero Infinity/-0).
+    expect(archDistanceM(1e308, Math.PI)).toBe(0);
+    const vecHuge = archPointVector(1e308, Math.PI, 1, -0);
+    expect(vecHuge.every((v) => Number.isFinite(v) && !Object.is(v, -0))).toBe(true);
+
+    // 2. Factored division prevents premature intermediate C * W overflow on huge finite dimensions.
+    const hugeAreaSpec = {
+      ...presetSpec('great'),
+      circumferenceM: 1e160,
+      widthM: 1e160,
+      radiusM: 1e159,
+    };
+    const hugeSum = ringScaleSummary(hugeAreaSpec);
+    expect(Number.isFinite(hugeSum.habitableEarths)).toBe(true);
+    expect(hugeSum.habitableEarths).toBeGreaterThan(0);
+
+    // 3. Array/null specs degrade safely to finite zero summary.
+    const arrSum = ringScaleSummary([] as unknown as ReturnType<typeof presetSpec>);
+    expect(arrSum.habitableEarths).toBe(0);
+    expect(arrSum.zenithDistanceM).toBe(0);
+
+    // 4. Control-char & length sanitization on custom generator IDs.
+    expect(sanitizeScaleGuideLabel('Bio\x00\x1b\u0085Fjord')).toBe('Bio Fjord');
+    expect(sanitizeScaleGuideLabel('x'.repeat(200)).length).toBe(MAX_SCALE_GUIDE_LABEL_CHARS);
+    const formatted = formatScaleGuideGeneratorLabel('custom\x00-crystal\u009b-spire-v3');
+    expect(formatted).toBe('Custom Crystal Spire');
   });
 });

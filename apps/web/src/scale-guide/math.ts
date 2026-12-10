@@ -94,6 +94,28 @@ export const SCALE_GUIDE_GENERATOR_LABELS: Readonly<Record<string, string>> = Ob
   'sea-stacks-v1': 'Sea Stacks',
 });
 
+/** Maximum sanitized character length for dynamic Scale Guide generator labels. */
+export const MAX_SCALE_GUIDE_LABEL_CHARS = 64;
+
+/** Strips C0/DEL/C1 control characters, collapses whitespace, and caps length for safe display. */
+export function sanitizeScaleGuideLabel(
+  raw: unknown,
+  maxLen: number = MAX_SCALE_GUIDE_LABEL_CHARS,
+): string {
+  if (typeof raw !== 'string') return '';
+  let out = '';
+  for (let i = 0; i < raw.length; i++) {
+    const code = raw.charCodeAt(i);
+    if ((code >= 0 && code <= 0x1f) || (code >= 0x7f && code <= 0x9f)) {
+      out += ' ';
+    } else {
+      out += raw[i];
+    }
+  }
+  const clean = out.replace(/\s+/g, ' ').trim();
+  return clean.length > maxLen ? clean.slice(0, maxLen).trimEnd() : clean;
+}
+
 /** Prototype-safe check for whether `raw` matches a curated Scale Guide generator label. */
 export function hasCuratedScaleGuideGenerator(raw: string | undefined): boolean {
   const clean = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
@@ -102,17 +124,18 @@ export function hasCuratedScaleGuideGenerator(raw: string | undefined): boolean 
 
 /** Formats any live (26/26) or future (27+) world generator ID cleanly without prototype leaks. */
 export function formatScaleGuideGeneratorLabel(raw: string | undefined): string {
-  const clean = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  const clean = typeof raw === 'string' ? sanitizeScaleGuideLabel(raw, 128).toLowerCase() : '';
   if (!clean) return 'Ring Continents';
   if (Object.hasOwn(SCALE_GUIDE_GENERATOR_LABELS, clean)) {
     return SCALE_GUIDE_GENERATOR_LABELS[clean] as string;
   }
-  return clean
+  const formatted = clean
     .replace(/-v\d+$/, '')
     .split(/[-_\s]+/)
     .filter(Boolean)
     .map((part) => `${part.slice(0, 1).toUpperCase()}${part.slice(1)}`)
     .join(' ');
+  return sanitizeScaleGuideLabel(formatted) || 'Ring Continents';
 }
 
 /**
@@ -143,7 +166,12 @@ export interface ProjectedPoint {
 /** Straight-line distance to the arch at central angle `phiRad` (01-physics-and-scale.md). */
 export function archDistanceM(radiusM: number, phiRad: number): number {
   if (!Number.isFinite(radiusM) || !Number.isFinite(phiRad) || radiusM <= 0) return 0;
-  return 2 * radiusM * Math.sin(0.5 * Math.abs(phiRad));
+  const sinHalf = Math.sin(0.5 * Math.abs(phiRad));
+  const scaled = radiusM * sinHalf;
+  if (!Number.isFinite(scaled)) return 0;
+  const d = 2 * scaled;
+  if (!Number.isFinite(d) || d <= 0) return 0;
+  return d === 0 ? 0 : d;
 }
 
 /** Exact apparent angular width (rad) of a band of width `widthM` at chord distance `distanceM`. */
@@ -207,23 +235,31 @@ export function formatScaleCount(n: number): string {
 
 /** Computes D1 whole-ring scale metrics grounded in `docs/design/01-physics-and-scale.md`. */
 export function ringScaleSummary(spec: RingSpec): RingScaleSummary {
+  const validSpec = spec && typeof spec === 'object' && !Array.isArray(spec) ? spec : null;
   const safeCircumferenceM =
-    spec && Number.isFinite(spec.circumferenceM) && spec.circumferenceM > 0
-      ? spec.circumferenceM
+    validSpec && Number.isFinite(validSpec.circumferenceM) && validSpec.circumferenceM > 0
+      ? validSpec.circumferenceM
       : 0;
-  const safeWidthM = spec && Number.isFinite(spec.widthM) && spec.widthM > 0 ? spec.widthM : 0;
-  const safeRadiusM = spec && Number.isFinite(spec.radiusM) && spec.radiusM > 0 ? spec.radiusM : 0;
-  const optionBBandPairs = resolveScaleGuideOptionBPairs(spec);
+  const safeWidthM =
+    validSpec && Number.isFinite(validSpec.widthM) && validSpec.widthM > 0 ? validSpec.widthM : 0;
+  const safeRadiusM =
+    validSpec && Number.isFinite(validSpec.radiusM) && validSpec.radiusM > 0
+      ? validSpec.radiusM
+      : 0;
+  const optionBBandPairs = resolveScaleGuideOptionBPairs(validSpec);
   const habitableLandFraction = optionBBandPairs > 0 ? 0.5 : 1;
   const rawHabitable =
-    (safeCircumferenceM * safeWidthM * habitableLandFraction) / EARTH_SURFACE_AREA_M2;
-  const habitableEarths = Number.isFinite(rawHabitable) ? rawHabitable : 0;
-  const circumferenceEarths = safeCircumferenceM / EARTH_DIAMETER_M;
-  const widthEarths = safeWidthM / EARTH_DIAMETER_M;
+    (safeCircumferenceM / EARTH_SURFACE_AREA_M2) * safeWidthM * habitableLandFraction;
+  const habitableEarths = Number.isFinite(rawHabitable) && rawHabitable > 0 ? rawHabitable : 0;
+  const rawCircEarths = safeCircumferenceM / EARTH_DIAMETER_M;
+  const circumferenceEarths = Number.isFinite(rawCircEarths) ? rawCircEarths : 0;
+  const rawWidthEarths = safeWidthM / EARTH_DIAMETER_M;
+  const widthEarths = Number.isFinite(rawWidthEarths) ? rawWidthEarths : 0;
   const rawZenithDistanceM = 2 * safeRadiusM;
   const zenithDistanceM = Number.isFinite(rawZenithDistanceM) ? rawZenithDistanceM : 0;
   const zenithApparentWidthRad = apparentBandWidthRad(safeWidthM, zenithDistanceM);
-  const zenithMoonRatio = zenithApparentWidthRad / MOON_ANGULAR_DIAMETER_RAD;
+  const rawMoonRatio = zenithApparentWidthRad / MOON_ANGULAR_DIAMETER_RAD;
+  const zenithMoonRatio = Number.isFinite(rawMoonRatio) ? rawMoonRatio : 0;
   const zenithEarthAngularRad = earthAngularDiameterRad(zenithDistanceM);
 
   const areaLabel =
@@ -414,8 +450,10 @@ export function archPointVector(
 ): readonly [number, number, number] {
   const safeR = Number.isFinite(radiusM) && radiusM > 0 ? radiusM : 0;
   const safePhi = Number.isFinite(phiRad) ? phiRad : 0;
-  const safeU = Number.isFinite(uOffsetM) ? uOffsetM : 0;
-  const s = side === 0 ? 0 : side * safeR * Math.sin(safePhi);
-  const h = safeR * (1 - Math.cos(safePhi));
-  return [Number.isFinite(s) ? s : 0, safeU, Number.isFinite(h) ? h : 0];
+  const safeU = Number.isFinite(uOffsetM) ? (uOffsetM === 0 ? 0 : uOffsetM) : 0;
+  const rawS = side === 0 ? 0 : side * safeR * Math.sin(safePhi);
+  const rawH = safeR * (1 - Math.cos(safePhi));
+  const s = Number.isFinite(rawS) ? (rawS === 0 ? 0 : rawS) : 0;
+  const h = Number.isFinite(rawH) ? (rawH === 0 ? 0 : rawH) : 0;
+  return [s, safeU, h];
 }
