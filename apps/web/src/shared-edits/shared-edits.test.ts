@@ -7,8 +7,11 @@ import { createSharedEditsClient } from './client.ts';
 import {
   chunkAndRegionForPos,
   isSharedWorldPathname,
+  parseSharedWorldSyncFeedback,
+  resolveOptionBStripCount,
   SHARED_EDIT_CHUNK_EDGE_M,
   SHARED_EDIT_MAX_DIG_RADIUS_M,
+  SHARED_EDIT_MAX_REGION_COORD,
   SHARED_EDIT_MIN_DIG_RADIUS_M,
   type SharedEditDeltaEventDetail,
   shouldToggleSharedEditsHud,
@@ -475,6 +478,162 @@ describe('apps/web/src/shared-edits', () => {
     expect(client.activeOps()).toEqual([]);
     expect(client.status().ringKey).toBe('velvet-ridge');
     expect(client.status().syncedCount).toBe(0);
+    client.stop();
+  });
+
+  it('hardens client-side int32/region bounds, Option B normalization, prototype safety, 415/405 permanent reject, Retry-After backoff, and malformed pullChunk ops', async () => {
+    // 1. int32 ts0 & WORLD_MAX_REGION_COORD pre-validation (matches collector bounds)
+    const defaults = { authorId: 'explorer-1', clientOpId: 'op-bounds', simTimeS: 5 };
+    for (const badPos of [
+      { ts0: 0x80000000, s: 10, u: 10, h: 5 },
+      { ts0: 0, s: 1e300, u: 10, h: 5 },
+      { ts0: 0, s: 10, u: 1e300, h: 5 },
+      { ts0: 0, s: 10, u: 10, h: 1e300 },
+    ]) {
+      expect(
+        validateClientSharedEditOp(
+          {
+            kind: 'dig',
+            action: 'carve',
+            entityId: 'd-oob',
+            payload: { pos: badPos, radiusM: 1.0 },
+          },
+          262_144,
+          defaults,
+        ).ok,
+      ).toBe(false);
+    }
+
+    // Explicit out-of-bounds chunk/region coordinates rejected cleanly
+    expect(
+      validateClientSharedEditOp(
+        {
+          kind: 'build',
+          action: 'remove',
+          entityId: 'w-oob',
+          chunk: { chunkX: SHARED_EDIT_MAX_REGION_COORD + 1, chunkY: 0, chunkZ: 0 },
+          rs: 0,
+          ru: 0,
+          payload: {},
+        },
+        262_144,
+        defaults,
+      ).ok,
+    ).toBe(false);
+
+    // 2. Option B 3L+3W handles uppercase/whitespace generator & NaN bands while honoring explicit bands: 1 Option A
+    expect(
+      resolveOptionBStripCount({ ends: 'caps', bands: undefined, generator: ' ONEILL-BANDED-V1 ' }),
+    ).toBe(6);
+    expect(
+      resolveOptionBStripCount({ ends: 'caps', bands: Number.NaN, generator: 'oneill-banded-v1' }),
+    ).toBe(6);
+    expect(
+      resolveOptionBStripCount({ ends: 'caps', bands: 1, generator: 'oneill-banded-v1' }),
+    ).toBe(0);
+
+    // 3. Object.hasOwn prototype-key safety on feedback parser & op validator
+    const inheritedFb = Object.create({ handoffCount: 5, sharedMode: true });
+    expect(parseSharedWorldSyncFeedback(inheritedFb)).toBeNull();
+    const inheritedOp = Object.create({
+      kind: 'build',
+      action: 'remove',
+      entityId: 'proto-wall',
+      payload: {},
+    });
+    expect(validateClientSharedEditOp(inheritedOp, 262_144, defaults).ok).toBe(false);
+
+    // 4. 415/405 permanent reject rolls back immediately (no retries), 429 Retry-After delays retry,
+    //    and pullChunk skips null/non-object ops without throwing!
+    let clock = 50_000;
+    let postCalls = 0;
+    const fetchFn = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === 'POST' && url.endsWith('/edits')) {
+        postCalls += 1;
+        const parsed = JSON.parse(String(init.body)) as { clientOpId: string };
+        if (parsed.clientOpId === 'op-415') {
+          return new Response(
+            JSON.stringify({ ok: false, code: 'unsupported_media_type', error: 'bad ct' }),
+            { status: 415 },
+          );
+        }
+        return new Response(
+          JSON.stringify({ ok: false, code: 'rate_limited', error: 'slow down' }),
+          {
+            status: 429,
+            headers: { 'Retry-After': '5' },
+          },
+        );
+      }
+      if (init?.method === 'GET' && url.includes('/edits/')) {
+        return new Response(
+          JSON.stringify({
+            snapshot: null,
+            ops: [null, 42, 'bad', { seq: 1, clientOpId: 'remote-bad', kind: 'unknown' }],
+            nextSeq: 1,
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response('{}', { status: 404 });
+    }) as unknown as typeof fetch;
+
+    const client = createSharedEditsClient({
+      origin: 'https://arcward.app',
+      ringKey: 'amber-arch',
+      circumferenceM: 262_144,
+      authorId: 'explorer-1',
+      sharedMode: true,
+      fetchFn,
+      now: () => clock,
+      pollIntervalMs: 0,
+      baseBackoffMs: 1_000,
+      doc: null,
+      win: null,
+      nav: { onLine: true },
+    });
+
+    const validPos: RingPos = { ts0: 0, s: 120, u: 10, h: 4 };
+    client.submitEdit({
+      kind: 'dig',
+      action: 'carve',
+      entityId: 'e-415',
+      clientOpId: 'op-415',
+      payload: { pos: validPos, radiusM: 1.0 },
+    });
+    client.submitEdit({
+      kind: 'dig',
+      action: 'carve',
+      entityId: 'e-429',
+      clientOpId: 'op-429',
+      payload: { pos: validPos, radiusM: 1.0 },
+    });
+
+    const f1 = await client.flushQueue();
+    expect(f1).toEqual({ sent: 0, rolledBack: 1, retried: 1, remaining: 1 });
+    expect(postCalls).toBe(2);
+
+    // 2s later (< 5s Retry-After): op-429 still backed off (0 new POSTs)
+    clock += 2_000;
+    const f2 = await client.flushQueue();
+    expect(f2.remaining).toBe(1);
+    expect(postCalls).toBe(2);
+
+    // 3s more (= 5s Retry-After): op-429 retries
+    clock += 3_000;
+    await client.flushQueue();
+    expect(postCalls).toBe(3);
+
+    // pullChunk tolerates null/primitive entries in ops and rejects out-of-bounds chunk coords
+    const pullRes = await client.pullChunk({ chunkX: 3, chunkY: 0, chunkZ: 0 });
+    expect(pullRes).toEqual({ applied: 0, nextSeq: 1 });
+    const oobPull = await client.pullChunk({
+      chunkX: SHARED_EDIT_MAX_REGION_COORD + 5,
+      chunkY: 0,
+      chunkZ: 0,
+    });
+    expect(oobPull).toEqual({ applied: 0, nextSeq: 0 });
     client.stop();
   });
 });

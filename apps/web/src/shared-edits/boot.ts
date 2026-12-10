@@ -55,19 +55,30 @@ export const SHARED_EDITS_HUD_CSS = `
 :where(
   body:has(.aw-oneill-pill:not([hidden])),
   body:has(.aw-first-light:not([hidden])),
-  body:has(.aw-sd-host:not([hidden]))
+  body:has(.aw-sd-host:not([hidden])),
+  body:has(.aw-live-presence:not([hidden])),
+  body:has(.aw-mcpc-trigger:not([hidden]))
 ) .aw-se-root {
   top: 108px;
 }
 :where(
   body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])),
   body:has(.aw-oneill-pill:not([hidden])):has(.aw-sd-host:not([hidden])),
-  body:has(.aw-first-light:not([hidden])):has(.aw-sd-host:not([hidden]))
+  body:has(.aw-first-light:not([hidden])):has(.aw-sd-host:not([hidden])),
+  body:has(.aw-live-presence:not([hidden])):has(.aw-oneill-pill:not([hidden])),
+  body:has(.aw-live-presence:not([hidden])):has(.aw-first-light:not([hidden])),
+  body:has(.aw-live-presence:not([hidden])):has(.aw-sd-host:not([hidden])),
+  body:has(.aw-mcpc-trigger:not([hidden])):has(.aw-oneill-pill:not([hidden])),
+  body:has(.aw-mcpc-trigger:not([hidden])):has(.aw-first-light:not([hidden])),
+  body:has(.aw-mcpc-trigger:not([hidden])):has(.aw-sd-host:not([hidden]))
 ) .aw-se-root {
   top: 152px;
 }
 :where(
-  body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-sd-host:not([hidden]))
+  body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-sd-host:not([hidden])),
+  body:has(.aw-live-presence:not([hidden])):has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])),
+  body:has(.aw-live-presence:not([hidden])):has(.aw-oneill-pill:not([hidden])):has(.aw-sd-host:not([hidden])),
+  body:has(.aw-mcpc-trigger:not([hidden])):has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden]))
 ) .aw-se-root {
   top: 196px;
 }
