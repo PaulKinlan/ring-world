@@ -1,5 +1,6 @@
 import type { RingSpec } from '@arcward/core';
 import { describe, expect, it } from 'vitest';
+import { page } from 'vitest/browser';
 import type { App, LiveViewPose } from '../app.ts';
 import { attachHabitatTelemetry } from './boot.ts';
 import { HABITAT_WEATHER_EVENT } from './model.ts';
@@ -67,6 +68,7 @@ function makeCylinderApp(): App {
 
 describe('habitat-telemetry HUD (browser)', () => {
   it('mounts zero-overlap pill & expandable telemetry strip, renders v2 generator/strip/solar/weather rows, copies Markdown card with WCAG AA contrast, and cleans up', async () => {
+    await page.viewport(1440, 900);
     const copied: string[] = [];
     const ctrl = attachHabitatTelemetry(makeCylinderApp(), {
       sampleMs: 0,
@@ -229,5 +231,151 @@ describe('habitat-telemetry HUD (browser)', () => {
       'Airless Vacuum (0.00 atm)',
     );
     openCtrl.stop();
+  });
+
+  it('v4: yields across 3 top-center tiers (108 -> 152 -> 196px) with 0 px overlap vs live 4-panel top-right & Compass, clamps cleanly on 390x844 mobile & hides in body.aw-clean', async () => {
+    await page.viewport(1440, 900);
+    const baseSpec = makeCylinderApp().spec as RingSpec;
+    const defaultedOptionBApp = {
+      spec: {
+        ...baseSpec,
+        bands: undefined,
+        generator: 'oneill-banded-v1',
+      } as RingSpec,
+      readLiveView: () => ({
+        tick: 1,
+        pos: { ts0: 0, s: 4_500, u: 6_000, h: 1_600 },
+        look: [0, 0],
+      }),
+      onRingChange: () => () => {},
+    } as unknown as App;
+
+    const ctrl = attachHabitatTelemetry(defaultedOptionBApp, { sampleMs: 0 });
+    const root = document.querySelector<HTMLElement>('[data-panel="habitat-telemetry"]');
+    const pill = root?.querySelector<HTMLButtonElement>('.aw-ht-pill');
+    const strip = root?.querySelector<HTMLDivElement>('.aw-ht-strip');
+    expect(root).toBeTruthy();
+    expect(pill).toBeTruthy();
+    expect(strip).toBeTruthy();
+    if (!root || !pill || !strip) {
+      ctrl.stop();
+      throw new Error('Expected habitat telemetry root, pill, and strip');
+    }
+    expect(pill.textContent).toContain('Win 1/3');
+
+    // Mount live bare-/ top-right 4-panel cluster + Compass + top-center pills
+    const fixtures: HTMLElement[] = [];
+    const mountFixed = (cls: string, style: Partial<CSSStyleDeclaration>): HTMLElement => {
+      const el = document.createElement('div');
+      el.className = cls;
+      el.style.position = 'fixed';
+      Object.assign(el.style, style);
+      document.body.appendChild(el);
+      fixtures.push(el);
+      return el;
+    };
+
+    try {
+      const share = mountFixed('aw-panel aw-p-share', {
+        top: '12px',
+        right: '12px',
+        width: '340px',
+        height: '44px',
+      });
+      const help = mountFixed('aw-panel aw-p-help', {
+        top: '12px',
+        right: '360px',
+        width: '68px',
+        height: '40px',
+      });
+      const options = mountFixed('aw-panel aw-p-options', {
+        top: '12px',
+        right: '436px',
+        width: '88px',
+        height: '40px',
+      });
+      const compass = mountFixed('aw-panel aw-p-compass', {
+        top: '12px',
+        left: '50%',
+        transform: 'translateX(-50%)',
+        width: '280px',
+        height: '44px',
+      });
+
+      const assertNoOverlap = (a: DOMRect, b: DOMRect): void => {
+        const horiz = a.left < b.right && a.right > b.left;
+        const vert = a.top < b.bottom && a.bottom > b.top;
+        expect(horiz && vert).toBe(false);
+      };
+
+      // Tier 0 (standalone): top 64px, 0 px overlap vs Compass & top-right cluster
+      expect(getComputedStyle(root).top).toBe('64px');
+      const r0 = root.getBoundingClientRect();
+      for (const f of [share, help, options, compass]) {
+        assertNoOverlap(r0, f.getBoundingClientRect());
+      }
+
+      // Tier 1: .aw-live-presence -> 108px
+      const presence = mountFixed('aw-live-presence', {
+        top: '64px',
+        left: '50%',
+        transform: 'translateX(-50%)',
+        width: '200px',
+        height: '36px',
+      });
+      expect(getComputedStyle(root).top).toBe('108px');
+      assertNoOverlap(root.getBoundingClientRect(), presence.getBoundingClientRect());
+
+      // Tier 2: .aw-live-presence + .aw-oneill-pill -> 152px
+      const oneill = mountFixed('aw-oneill-pill', {
+        top: '108px',
+        left: '50%',
+        transform: 'translateX(-50%)',
+        width: '220px',
+        height: '36px',
+      });
+      expect(getComputedStyle(root).top).toBe('152px');
+      assertNoOverlap(root.getBoundingClientRect(), oneill.getBoundingClientRect());
+
+      // Tier 3: + .aw-mcpc-trigger -> 196px
+      const mcpc = mountFixed('aw-mcpc-trigger', {
+        top: '152px',
+        left: '50%',
+        transform: 'translateX(-50%)',
+        width: '180px',
+        height: '36px',
+      });
+      expect(getComputedStyle(root).top).toBe('196px');
+      assertNoOverlap(root.getBoundingClientRect(), mcpc.getBoundingClientRect());
+
+      // Remove top-center stack for 390x844 mobile viewport clamp test
+      presence.remove();
+      oneill.remove();
+      mcpc.remove();
+
+      await page.viewport(390, 844);
+      ctrl.setExpanded(true);
+      const pillRect = pill.getBoundingClientRect();
+      const stripRect = strip.getBoundingClientRect();
+      expect(pillRect.left).toBeGreaterThanOrEqual(0);
+      expect(pillRect.right).toBeLessThanOrEqual(390);
+      expect(pillRect.height).toBeGreaterThanOrEqual(32);
+      expect(stripRect.left).toBeGreaterThanOrEqual(0);
+      expect(stripRect.right).toBeLessThanOrEqual(390);
+
+      // body.aw-clean hides telemetry root cleanly and blocks Alt+Shift+Y
+      ctrl.setExpanded(false);
+      document.body.classList.add('aw-clean');
+      expect(getComputedStyle(root).display).toBe('none');
+      window.dispatchEvent(
+        new KeyboardEvent('keydown', { code: 'KeyY', altKey: true, shiftKey: true, bubbles: true }),
+      );
+      expect(ctrl.expanded).toBe(false);
+    } finally {
+      document.body.classList.remove('aw-clean');
+      for (const f of fixtures) f.remove();
+      ctrl.stop();
+      await page.viewport(1440, 900);
+    }
   });
 });

@@ -36,6 +36,8 @@ export const HABITAT_TELEMETRY_CSS = `
   left: 50%;
   transform: translateX(-50%);
   z-index: 14;
+  box-sizing: border-box;
+  max-width: calc(100vw - 16px);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -45,16 +47,35 @@ export const HABITAT_TELEMETRY_CSS = `
   pointer-events: auto;
 }
 body:has(.aw-oneill-pill:not([hidden])) .aw-ht-root,
-body:has(.aw-first-light:not([hidden])) .aw-ht-root {
+body:has(.aw-first-light:not([hidden])) .aw-ht-root,
+body:has(.aw-live-presence:not([hidden])) .aw-ht-root,
+body:has(.aw-mcpc-trigger:not([hidden])) .aw-ht-root {
   top: 108px;
 }
+body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])) .aw-ht-root,
+body:has(.aw-oneill-pill:not([hidden])):has(.aw-live-presence:not([hidden])) .aw-ht-root,
+body:has(.aw-oneill-pill:not([hidden])):has(.aw-mcpc-trigger:not([hidden])) .aw-ht-root,
+body:has(.aw-first-light:not([hidden])):has(.aw-live-presence:not([hidden])) .aw-ht-root,
+body:has(.aw-first-light:not([hidden])):has(.aw-mcpc-trigger:not([hidden])) .aw-ht-root,
+body:has(.aw-live-presence:not([hidden])):has(.aw-mcpc-trigger:not([hidden])) .aw-ht-root {
+  top: 152px;
+}
+body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-live-presence:not([hidden])) .aw-ht-root,
+body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-mcpc-trigger:not([hidden])) .aw-ht-root,
+body:has(.aw-oneill-pill:not([hidden])):has(.aw-live-presence:not([hidden])):has(.aw-mcpc-trigger:not([hidden])) .aw-ht-root,
+body:has(.aw-first-light:not([hidden])):has(.aw-live-presence:not([hidden])):has(.aw-mcpc-trigger:not([hidden])) .aw-ht-root {
+  top: 196px;
+}
 html.aw-clean .aw-ht-root,
+body.aw-clean .aw-ht-root,
 .aw-clean .aw-ht-root,
 body:has(.aw-ui.aw-clean) .aw-ht-root {
   display: none;
 }
 .aw-ht-pill {
   appearance: none;
+  box-sizing: border-box;
+  max-width: 100%;
   border: 1px solid rgba(148, 163, 184, 0.45);
   border-radius: 999px;
   background: rgba(12, 18, 26, 0.9);
@@ -78,7 +99,9 @@ body:has(.aw-ui.aw-clean) .aw-ht-root {
   outline-offset: 2px;
 }
 .aw-ht-strip {
+  box-sizing: border-box;
   width: min(392px, calc(100vw - 28px));
+  max-width: calc(100vw - 16px);
   border-radius: 12px;
   border: 1px solid rgba(148, 163, 184, 0.42);
   background: rgba(12, 18, 26, 0.94);
@@ -251,6 +274,30 @@ body:has(.aw-ui.aw-clean) .aw-ht-root {
   text-align: right;
   flex: 1 1 auto;
 }
+@media (max-width: 600px) {
+  .aw-ht-root {
+    max-width: calc(100vw - 16px);
+  }
+  .aw-ht-pill {
+    max-width: calc(100vw - 16px);
+    white-space: normal;
+    text-align: center;
+    line-height: 1.25;
+    min-height: 32px;
+    padding: 6px 10px;
+  }
+  .aw-ht-strip {
+    width: calc(100vw - 20px);
+    max-width: calc(100vw - 20px);
+    max-height: calc(100vh - 132px);
+    overflow-y: auto;
+    padding: 10px;
+  }
+  .aw-ht-close,
+  .aw-ht-copy {
+    min-height: 32px;
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   .aw-ht-pill,
   .aw-ht-meter-fill,
@@ -259,15 +306,37 @@ body:has(.aw-ui.aw-clean) .aw-ht-root {
   }
 }
 @media (forced-colors: active) {
-  .aw-ht-pill,
   .aw-ht-strip,
-  .aw-ht-close,
   .aw-ht-badge,
-  .aw-ht-copy {
+  .aw-ht-badge--land,
+  .aw-ht-badge--window,
+  .aw-ht-seam-row,
+  .aw-ht-meter-track {
     forced-color-adjust: auto;
+    background: Canvas;
+    color: CanvasText;
     border: 1px solid CanvasText;
   }
+  .aw-ht-pill,
+  .aw-ht-pill:hover,
+  .aw-ht-close,
+  .aw-ht-copy,
+  .aw-ht-copy:hover,
+  .aw-ht-copy--secondary,
+  .aw-ht-copy--secondary:hover {
+    forced-color-adjust: auto;
+    background: ButtonFace;
+    color: ButtonText;
+    border: 1px solid ButtonText;
+  }
+  .aw-ht-pill:focus-visible,
+  .aw-ht-close:focus-visible,
+  .aw-ht-copy:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
   .aw-ht-meter-fill {
+    forced-color-adjust: auto;
     background: Highlight;
   }
 }
@@ -369,6 +438,7 @@ function isHtCleanViewActive(doc: Document | null | undefined): boolean {
   if (!doc) return false;
   try {
     if (doc.documentElement?.classList?.contains('aw-clean')) return true;
+    if (doc.body?.classList?.contains('aw-clean')) return true;
   } catch {
     // Ignore minimal stub errors.
   }

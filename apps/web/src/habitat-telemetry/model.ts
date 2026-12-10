@@ -9,6 +9,9 @@
 // - v3 (#4132, Refs #2219): readable generator profile (18+ built-in generators), surface `g0` vs
 //   effective `g(h)`, atmospheric state (`Breathable | Thin | Airless Vacuum`), Option B strip
 //   seam proximity (`m`/`km`, normalizing even `6` & odd `3` bands), and 1-click telemetry snapshot.
+// - v4: full 26/26 live generator parity (`Object.hasOwn`-safe + 27+ fallback), defaulted Option B
+//   `3L+3W` (`ends === 'caps'` + `oneill-banded-v1` with omitted/non-finite `bands`, honoring
+//   explicit Option A `bands: 1`), and `html.aw-clean`/`body.aw-clean` hotkey guards.
 import { absS, floorMod, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 
 /** Canonical query flag enabling Live Habitat & Microgravity Flight Telemetry. */
@@ -102,7 +105,8 @@ export function isCylinderSpec(spec: Pick<RingSpec, 'ends'> | null | undefined):
   return spec?.ends === 'caps';
 }
 
-const KNOWN_GENERATOR_LABELS: Record<string, string> = {
+/** Curated display labels across all 26+ live registered world generators (plus legacy aliases). */
+export const HABITAT_GENERATOR_LABELS: Readonly<Record<string, string>> = {
   'ring-v1': 'Ring Continents',
   'archipelago-v1': 'Archipelago',
   'canyon-rift-v1': 'Canyon Rift',
@@ -121,9 +125,23 @@ const KNOWN_GENERATOR_LABELS: Record<string, string> = {
   'fist-of-god-v1': 'Fist of God',
   'oneill-habitat-v1': "O'Neill Habitat",
   'oneill-banded-v1': "O'Neill Banded 3+3",
+  'badlands-hoodoos-v1': 'Badlands Hoodoos',
+  'bioluminescent-fjords-v1': 'Bioluminescent Fjords',
+  'glacial-lagoons-v1': 'Glacial Lagoons',
+  'limestone-cenotes-v1': 'Limestone Cenotes',
+  'mangrove-deltas-v1': 'Mangrove Deltas',
+  'obsidian-steppes-v1': 'Obsidian Steppes',
+  'redwood-calderas-v1': 'Redwood Calderas',
+  'sea-stacks-v1': 'Sea Stacks',
   'oneill-valley-v1': "O'Neill Valley",
   'rama-sea-v1': 'Rama Sea',
 };
+
+/** Prototype-safe check for whether `raw` matches a curated habitat telemetry generator label. */
+export function hasCuratedHabitatGenerator(raw: string | undefined): boolean {
+  const clean = (raw ?? '').trim().toLowerCase();
+  return clean.length > 0 && Object.hasOwn(HABITAT_GENERATOR_LABELS, clean);
+}
 
 /** Resolves the active world generator ID cleanly (`spec.generator ?? 'ring-v1'`). */
 export function resolveGeneratorId(spec: Pick<RingSpec, 'generator'> | null | undefined): string {
@@ -135,11 +153,13 @@ export function resolveGeneratorId(spec: Pick<RingSpec, 'generator'> | null | un
   return 'ring-v1';
 }
 
-/** Formats a readable world generator label across all 18+ built-in generators with clean fallback. */
+/** Formats a readable world generator label across all 26+ built-in generators with prototype-safe 27+ fallback. */
 export function formatGeneratorLabel(raw: string | undefined): string {
   const clean = (raw ?? '').trim().toLowerCase();
   if (!clean) return 'Ring Continents';
-  if (KNOWN_GENERATOR_LABELS[clean]) return KNOWN_GENERATOR_LABELS[clean];
+  if (Object.hasOwn(HABITAT_GENERATOR_LABELS, clean)) {
+    return HABITAT_GENERATOR_LABELS[clean] as string;
+  }
   return clean
     .replace(/-v\d+$/, '')
     .split(/[-_\s]+/)
@@ -163,24 +183,28 @@ export function classifyAtmosphereState(spec: Pick<RingSpec, 'atmosphere'> | nul
 
 /**
  * Resolves the alternating Land/Window pair count using `#3109`/`#3112` convention:
- * - `bands <= 1` or open ring -> `0` (Option A continuous land)
+ * - open ring (`ends !== 'caps'`) or explicit finite `bands <= 1` -> `0` (Option A continuous land)
  * - even `bands >= 2` (e.g. `bands = 6`) -> `bands / 2` (`3` land + `3` window strips)
  * - defensive odd `bands >= 3` -> `bands`
+ * - omitted or non-finite `bands` on `ends === 'caps'` with `generator === 'oneill-banded-v1'` -> `3` (`3L+3W`)
  */
 export function cylinderBandPairs(
-  spec: Pick<RingSpec, 'ends' | 'bands'> | null | undefined,
+  spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
 ): number {
   if (spec?.ends !== 'caps') return 0;
   const raw = spec.bands;
-  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 1) return 0;
-  const n = Math.floor(raw);
-  if (n % 2 === 0) return Math.min(12, n / 2);
-  return Math.min(12, n);
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    if (raw <= 1) return 0;
+    const n = Math.floor(raw);
+    if (n % 2 === 0) return Math.min(12, n / 2);
+    return Math.min(12, n);
+  }
+  return resolveGeneratorId(spec).toLowerCase() === 'oneill-banded-v1' ? 3 : 0;
 }
 
 /** Formats a concise habitat mode label (`O'Neill Option B (3L+3W)`, `O'Neill Option A`, or `Open Ring`). */
 export function resolveHabitatModeLabel(
-  spec: Pick<RingSpec, 'ends' | 'bands' | 'ringClass'> | null | undefined,
+  spec: Pick<RingSpec, 'ends' | 'bands' | 'ringClass' | 'generator'> | null | undefined,
 ): string {
   if (isCylinderSpec(spec)) {
     const pairs = cylinderBandPairs(spec);
@@ -194,7 +218,7 @@ export function resolveHabitatModeLabel(
 
 /** Classifies the current circumferential position `absSM` into Land Strip / Window Strip `k/N`. */
 export function resolveStripBadge(
-  spec: Pick<RingSpec, 'ends' | 'bands' | 'circumferenceM'> | null | undefined,
+  spec: Pick<RingSpec, 'ends' | 'bands' | 'circumferenceM' | 'generator'> | null | undefined,
   absSM: number,
 ): StripBadge {
   const pairs = cylinderBandPairs(spec);
@@ -213,11 +237,11 @@ export function resolveStripBadge(
 }
 
 /**
- * Computes distance in metres to the nearest Option B Land/Window seam (normalizing both even
- * `bands: 6` and odd `bands: 3` specs to `3L+3W`), or `null` on Open Rings & Option A cylinders.
+ * Computes distance in metres to the nearest Option B Land/Window seam (normalizing even `bands: 6`,
+ * odd `bands: 3`, and defaulted `oneill-banded-v1` to `3L+3W`), or `null` on Open Rings & Option A cylinders.
  */
 export function computeStripSeamProximityM(
-  spec: Pick<RingSpec, 'ends' | 'bands' | 'circumferenceM'> | null | undefined,
+  spec: Pick<RingSpec, 'ends' | 'bands' | 'circumferenceM' | 'generator'> | null | undefined,
   absSM: number,
 ): number | null {
   const pairs = cylinderBandPairs(spec);
@@ -594,7 +618,12 @@ function isEditableNode(node: unknown): boolean {
  */
 export function shouldToggleHabitatTelemetry(
   ev: KeyLikeEvent,
-  doc?: Pick<Document, 'querySelector'> | null,
+  doc?:
+    | (Pick<Document, 'querySelector'> & {
+        readonly documentElement?: { readonly classList?: { contains(t: string): boolean } } | null;
+        readonly body?: { readonly classList?: { contains(t: string): boolean } } | null;
+      })
+    | null,
 ): boolean {
   if (!ev || ev.defaultPrevented || ev.repeat || ev.isComposing || ev.keyCode === 229) {
     return false;
@@ -614,14 +643,22 @@ export function shouldToggleHabitatTelemetry(
     }
   }
 
-  if (doc && typeof doc.querySelector === 'function') {
+  if (doc) {
     try {
-      if (doc.querySelector('.aw-ui.aw-clean') !== null) return false;
-      if (doc.querySelector('dialog[open], [aria-modal="true"]:not([hidden])') !== null) {
+      if (doc.documentElement?.classList?.contains('aw-clean')) return false;
+      if (doc.body?.classList?.contains('aw-clean')) return false;
+    } catch {
+      // Ignore synthetic document errors.
+    }
+    if (typeof doc.querySelector === 'function') {
+      try {
+        if (doc.querySelector('.aw-ui.aw-clean') !== null) return false;
+        if (doc.querySelector('dialog[open], [aria-modal="true"]:not([hidden])') !== null) {
+          return false;
+        }
+      } catch {
         return false;
       }
-    } catch {
-      return false;
     }
   }
   return true;

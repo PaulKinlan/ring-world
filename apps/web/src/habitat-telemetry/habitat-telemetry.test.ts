@@ -1,4 +1,5 @@
 import type { RingSpec } from '@arcward/core';
+import { listWorldGenerators } from '@arcward/worldgen';
 import { describe, expect, it } from 'vitest';
 import type { App, AppRingUpdate, LiveViewPose } from '../app.ts';
 import flag, { HABITAT_TELEMETRY_FLAG } from '../flags/habitat-telemetry.ts';
@@ -18,7 +19,9 @@ import {
   extractHabitatWeather,
   formatDistanceM,
   formatGeneratorLabel,
+  HABITAT_GENERATOR_LABELS,
   HABITAT_WEATHER_EVENT,
+  hasCuratedHabitatGenerator,
   resolveGeneratorId,
   resolveHabitatModeLabel,
   resolveStripBadge,
@@ -487,5 +490,93 @@ describe('apps/web/src/habitat-telemetry', () => {
     expect(HABITAT_TELEMETRY_CSS).toContain('html.aw-clean .aw-ht-root');
     expect(HABITAT_TELEMETRY_CSS).toContain('body:has(.aw-oneill-pill:not([hidden])) .aw-ht-root');
     ctrl.stop();
+  });
+
+  it('v4: pins 26/26 live world generators with Object.hasOwn prototype safety, defaulted Option B 3L+3W, body.aw-clean & 3-tier yield CSS', () => {
+    const live = listWorldGenerators();
+    expect(live.length).toBeGreaterThanOrEqual(26);
+    for (const g of live) {
+      expect(hasCuratedHabitatGenerator(g.id)).toBe(true);
+      expect(Object.hasOwn(HABITAT_GENERATOR_LABELS, g.id)).toBe(true);
+      const label = formatGeneratorLabel(g.id);
+      expect(typeof label).toBe('string');
+      expect(label.length).toBeGreaterThan(2);
+    }
+
+    // Prototype keys never collide with Object.prototype methods; 27+ future IDs format cleanly.
+    for (const protoKey of ['toString', 'constructor', '__proto__', 'valueOf']) {
+      expect(hasCuratedHabitatGenerator(protoKey)).toBe(false);
+      const formatted = formatGeneratorLabel(protoKey);
+      expect(typeof formatted).toBe('string');
+      expect(formatted.length).toBeGreaterThan(0);
+    }
+    expect(formatGeneratorLabel('future-crystal-spire-v3')).toBe('Future Crystal Spire');
+
+    // Defaulted Option B: omitted or NaN bands on ends === 'caps' + oneill-banded-v1 -> 3L+3W.
+    const omittedBands = {
+      ...makeCylinderSpec(6),
+      bands: undefined,
+      generator: 'oneill-banded-v1',
+    } as RingSpec;
+    const nanBands = {
+      ...makeCylinderSpec(6),
+      bands: Number.NaN,
+      generator: 'ONEILL-BANDED-V1',
+    } as RingSpec;
+    const explicitOptionA = {
+      ...makeCylinderSpec(1),
+      generator: 'oneill-banded-v1',
+    } as RingSpec;
+    const openBanded = {
+      ...makeOpenRingSpec(),
+      bands: undefined,
+      generator: 'oneill-banded-v1',
+    } as RingSpec;
+
+    expect(cylinderBandPairs(omittedBands)).toBe(3);
+    expect(cylinderBandPairs(nanBands)).toBe(3);
+    expect(resolveHabitatModeLabel(omittedBands)).toBe("O'Neill Option B (3L+3W)");
+    expect(resolveStripBadge(omittedBands, 4_500)).toEqual({
+      kind: 'window',
+      index: 1,
+      total: 3,
+      label: 'Window Strip 1/3',
+    });
+    expect(computeStripSeamProximityM(omittedBands, 4_500)).toBe(1_087);
+    expect(cylinderBandPairs(explicitOptionA)).toBe(0);
+    expect(resolveHabitatModeLabel(explicitOptionA)).toBe("O'Neill Option A (Solid)");
+    expect(computeStripSeamProximityM(explicitOptionA, 4_500)).toBeNull();
+    expect(cylinderBandPairs(openBanded)).toBe(0);
+
+    // Clean View blocks hotkey on html.aw-clean and body.aw-clean as well as .aw-ui.aw-clean.
+    expect(
+      shouldToggleHabitatTelemetry(
+        { code: 'KeyY', altKey: true, shiftKey: true },
+        {
+          querySelector: () => null,
+          body: { classList: { contains: (t: string) => t === 'aw-clean' } },
+        },
+      ),
+    ).toBe(false);
+    expect(
+      shouldToggleHabitatTelemetry(
+        { code: 'KeyY', altKey: true, shiftKey: true },
+        {
+          querySelector: () => null,
+          documentElement: { classList: { contains: (t: string) => t === 'aw-clean' } },
+        },
+      ),
+    ).toBe(false);
+
+    // 3-tier yield stack, 4-selector Clean View, mobile clamp, zero !important.
+    expect(HABITAT_TELEMETRY_CSS).not.toContain('!important');
+    expect(HABITAT_TELEMETRY_CSS).toContain('body.aw-clean .aw-ht-root');
+    expect(HABITAT_TELEMETRY_CSS).toContain(
+      'body:has(.aw-live-presence:not([hidden])) .aw-ht-root',
+    );
+    expect(HABITAT_TELEMETRY_CSS).toContain('body:has(.aw-mcpc-trigger:not([hidden])) .aw-ht-root');
+    expect(HABITAT_TELEMETRY_CSS).toContain('top: 152px;');
+    expect(HABITAT_TELEMETRY_CSS).toContain('top: 196px;');
+    expect(HABITAT_TELEMETRY_CSS).toContain('@media (max-width: 600px)');
   });
 });
