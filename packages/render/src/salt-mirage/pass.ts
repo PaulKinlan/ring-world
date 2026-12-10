@@ -5,11 +5,10 @@
 // `depthWriteEnabled: false`, reversed-Z `depthCompare: 'greater-equal'`, `shader-f16` + `f32` fallback,
 // warm-frame 0-probe per-cell & AGL cache, zero per-frame allocations, and strict 0-draw fast-skips.
 import {
-  absS,
   FRAME_UNIFORMS_WGSL,
   type FrameContext,
+  floorMod,
   type RenderPass,
-  type RenderPassFactory,
   type RingSpec,
 } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
@@ -36,6 +35,7 @@ import {
   type SaltMirageHeightSampler,
   type SaltMiragePassStats,
   type SaltMirageSkipReason,
+  wrapSaltMirageAbsS,
 } from './placement.ts';
 import saltMirageBodyWgsl from './salt-mirage.wgsl?raw';
 
@@ -65,6 +65,20 @@ export function buildSaltMirageShaderWgsl(useF16 = false): string {
 
 /** Full composed WGSL source (`f32` fallback exported for unit/static checks). */
 export const SALT_MIRAGE_SHADER_WGSL = buildSaltMirageShaderWgsl(false);
+export const SALT_MIRAGE_SHADER_F16_WGSL = buildSaltMirageShaderWgsl(true);
+
+function hasBitChanges(src: Uint32Array, cached: Uint32Array, len: number): boolean {
+  for (let i = 0; i < len; i++) {
+    if (src[i] !== cached[i]) return true;
+  }
+  return false;
+}
+
+function copyBits(src: Uint32Array, dst: Uint32Array, len: number): void {
+  for (let i = 0; i < len; i++) {
+    dst[i] = src[i] ?? 0;
+  }
+}
 
 function safeDestroy(resource: { destroy(): void } | null | undefined): void {
   try {
@@ -119,7 +133,16 @@ export class SaltMiragePass implements RenderPass {
   readonly #packResult = createPackSaltMirageResult();
   readonly #lightSample = createLightSample();
   readonly #uniforms = new Float32Array(SALT_MIRAGE_UNIFORM_FLOATS);
+  readonly #uniformBits: Uint32Array;
+  readonly #uploadedUniforms = new Uint32Array(SALT_MIRAGE_UNIFORM_FLOATS);
   readonly #instances = new Float32Array(SALT_MIRAGE_MAX_INSTANCES * SALT_MIRAGE_INSTANCE_FLOATS);
+  readonly #instanceBits: Uint32Array;
+  readonly #uploadedInstances = new Uint32Array(
+    SALT_MIRAGE_MAX_INSTANCES * SALT_MIRAGE_INSTANCE_FLOATS,
+  );
+  #hasUploadedUniforms = false;
+  #hasUploadedInstances = false;
+  #lastUploadedInstanceFloats = 0;
   readonly #stats: SaltMiragePassStats = {
     drawCalls: 0,
     visibleCount: 0,
@@ -128,6 +151,7 @@ export class SaltMiragePass implements RenderPass {
     lastCoalesced: false,
     lastSkipReason: 'uninitialized',
     usedF16: false,
+    lastUploadedBytes: 0,
   };
 
   readonly #colorAttachment: GPURenderPassColorAttachment = {
@@ -145,6 +169,16 @@ export class SaltMiragePass implements RenderPass {
     this.#active = opts.active ?? true;
     this.#reducedMotion = opts.reducedMotion ?? false;
     this.#heightSampler = opts.heightSampler ?? defaultSaltMirageHeightSampler;
+    this.#uniformBits = new Uint32Array(
+      this.#uniforms.buffer,
+      this.#uniforms.byteOffset,
+      SALT_MIRAGE_UNIFORM_FLOATS,
+    );
+    this.#instanceBits = new Uint32Array(
+      this.#instances.buffer,
+      this.#instances.byteOffset,
+      SALT_MIRAGE_MAX_INSTANCES * SALT_MIRAGE_INSTANCE_FLOATS,
+    );
     const baseOpts = opts.packOptions ?? {};
     const requestedMax = baseOpts.maxInstances ?? SALT_MIRAGE_MAX_INSTANCES;
     this.#packOptsHigh = {
@@ -219,7 +253,6 @@ export class SaltMiragePass implements RenderPass {
     let uniformBuffer: GPUBuffer | null = null;
     let instanceBuffer: GPUBuffer | null = null;
     try {
-      const useF16 = device.features?.has('shader-f16') === true;
       const layout = device.createBindGroupLayout({
         label: 'salt-mirage.bgl',
         entries: [
@@ -244,47 +277,66 @@ export class SaltMiragePass implements RenderPass {
         label: 'salt-mirage.layout',
         bindGroupLayouts: [layout],
       });
-      const module = device.createShaderModule({
-        label: 'salt-mirage.shader',
-        code: buildSaltMirageShaderWgsl(useF16),
-      });
-      const desc: GPURenderPipelineDescriptor = {
-        label: 'salt-mirage.pipeline',
-        layout: pipelineLayout,
-        vertex: { module, entryPoint: 'vs' },
-        fragment: {
-          module,
-          entryPoint: 'fs',
-          targets: [
-            {
-              format: SCENE_COLOR_FORMAT,
-              blend: {
-                color: {
-                  operation: 'add',
-                  srcFactor: 'one',
-                  dstFactor: 'one-minus-src-alpha',
-                },
-                alpha: {
-                  operation: 'add',
-                  srcFactor: 'one',
-                  dstFactor: 'one-minus-src-alpha',
+      const compilePipeline = async (f16: boolean): Promise<GPURenderPipeline> => {
+        const module = device.createShaderModule({
+          label: f16 ? 'salt-mirage.shader.f16' : 'salt-mirage.shader.f32',
+          code: f16 ? SALT_MIRAGE_SHADER_F16_WGSL : SALT_MIRAGE_SHADER_WGSL,
+        });
+        const desc: GPURenderPipelineDescriptor = {
+          label: 'salt-mirage.pipeline',
+          layout: pipelineLayout,
+          vertex: { module, entryPoint: 'vs' },
+          fragment: {
+            module,
+            entryPoint: 'fs',
+            targets: [
+              {
+                format: SCENE_COLOR_FORMAT,
+                blend: {
+                  color: {
+                    operation: 'add',
+                    srcFactor: 'one',
+                    dstFactor: 'one-minus-src-alpha',
+                  },
+                  alpha: {
+                    operation: 'add',
+                    srcFactor: 'one',
+                    dstFactor: 'one-minus-src-alpha',
+                  },
                 },
               },
-            },
-          ],
-        },
-        primitive: { topology: 'triangle-list', cullMode: 'none' },
-        depthStencil: {
-          format: SCENE_DEPTH_FORMAT,
-          depthWriteEnabled: false,
-          depthCompare: 'greater-equal',
-        },
+            ],
+          },
+          primitive: { topology: 'triangle-list', cullMode: 'none' },
+          depthStencil: {
+            format: SCENE_DEPTH_FORMAT,
+            depthWriteEnabled: false,
+            depthCompare: 'greater-equal',
+          },
+        };
+        if (typeof device.createRenderPipelineAsync === 'function') {
+          try {
+            return await device.createRenderPipelineAsync(desc);
+          } catch (err) {
+            if (typeof device.createRenderPipeline === 'function') {
+              return device.createRenderPipeline(desc);
+            }
+            throw err;
+          }
+        }
+        return device.createRenderPipeline(desc);
       };
 
-      const pipeline =
-        typeof device.createRenderPipelineAsync === 'function'
-          ? await device.createRenderPipelineAsync(desc)
-          : device.createRenderPipeline(desc);
+      let useF16 = Boolean(device.features?.has?.('shader-f16'));
+      let pipeline: GPURenderPipeline;
+      try {
+        pipeline = await compilePipeline(useF16);
+      } catch (err) {
+        if (!useF16) throw err;
+        if (token !== this.#initToken) return;
+        useF16 = false;
+        pipeline = await compilePipeline(false);
+      }
       if (token !== this.#initToken) return;
 
       uniformBuffer = device.createBuffer({
@@ -309,7 +361,11 @@ export class SaltMiragePass implements RenderPass {
       this.#uniformBuffer = uniformBuffer;
       this.#instanceBuffer = instanceBuffer;
       this.#usedF16 = useF16;
+      this.#hasUploadedUniforms = false;
+      this.#hasUploadedInstances = false;
+      this.#lastUploadedInstanceFloats = 0;
       this.#stats.usedF16 = useF16;
+      this.#stats.lastUploadedBytes = 0;
       this.#stats.lastSkipReason = 'ok';
     } catch (err) {
       safeDestroy(uniformBuffer);
@@ -327,6 +383,8 @@ export class SaltMiragePass implements RenderPass {
 
   encode(baseCtx: FrameContext): void {
     const ctx = baseCtx as HifiFrameContext;
+    const shared = ctx?.sharedColorPass;
+    const useShared = Boolean(shared?.encoder && (shared.hasDepth || shared.hasReadOnlyDepth));
     const device = this.#device;
     const pipeline = this.#pipeline;
     const uniformBuf = this.#uniformBuffer;
@@ -338,10 +396,12 @@ export class SaltMiragePass implements RenderPass {
       !instanceBuf ||
       !this.#layout ||
       !ctx?.view ||
-      !ctx.colorView ||
-      !ctx.depthView ||
       !ctx.frameUniforms ||
-      !ctx.encoder
+      (!useShared &&
+        (!ctx.colorView ||
+          !ctx.depthView ||
+          !ctx.encoder ||
+          typeof ctx.encoder.beginRenderPass !== 'function'))
     ) {
       this.#recordSkip('uninitialized', false, 0);
       return;
@@ -371,11 +431,19 @@ export class SaltMiragePass implements RenderPass {
       return;
     }
 
-    const camS = absS(ctx.view);
+    const camS = wrapSaltMirageAbsS(ctx.view, ring.circumferenceM);
     const camU = Number.isFinite(ctx.view.u) ? ctx.view.u : 0;
     const camH = Number.isFinite(ctx.view.h) ? ctx.view.h : 0;
+    if (!Number.isFinite(camS)) {
+      this.#recordSkip('no-flats', false, 0);
+      return;
+    }
 
-    const safeViewTime = Number.isFinite(ctx.view.timeS) ? ctx.view.timeS : 0;
+    const safeViewTime = this.#reducedMotion
+      ? 0
+      : Number.isFinite(ctx.view.timeS)
+        ? floorMod(ctx.view.timeS, 86_400)
+        : 0;
     lightAtInto(ring, camS, camU, safeViewTime, this.#lightSample);
     const sunDir = this.#sunDirOverride ?? this.#lightSample.sunDirLocal;
     const sx = sunDir[0] ?? 0.8;
@@ -417,7 +485,8 @@ export class SaltMiragePass implements RenderPass {
     const starR = Number.isFinite(starRgb?.[0]) ? clamp(starRgb?.[0] ?? 1, 0.7, 1.3) : 1;
     const starG = Number.isFinite(starRgb?.[1]) ? clamp(starRgb?.[1] ?? 1, 0.7, 1.3) : 1;
     const starB = Number.isFinite(starRgb?.[2]) ? clamp(starRgb?.[2] ?? 1, 0.7, 1.3) : 1;
-    const animTimeS = this.#reducedMotion || !Number.isFinite(ctx.timeS) ? 0 : ctx.timeS % 3600;
+    const animTimeS =
+      this.#reducedMotion || !Number.isFinite(ctx.timeS) ? 0 : floorMod(ctx.timeS, 3600);
     const heatGain = clamp(sunVis * ((sunElevRad - 0.15) / 0.65), 0, 1);
 
     // vec4[0]: animTimeS, sunHeatGain, skyLight, hdrCap
@@ -441,14 +510,37 @@ export class SaltMiragePass implements RenderPass {
     this.#uniforms[14] = sLen > 1e-5 ? sz / sLen : 0.6;
     this.#uniforms[15] = 0;
 
-    device.queue.writeBuffer(uniformBuf, 0, this.#uniforms);
-    device.queue.writeBuffer(
-      instanceBuf,
-      0,
-      this.#instances.buffer,
-      this.#instances.byteOffset,
-      packed.visibleCount * SALT_MIRAGE_INSTANCE_BYTES,
-    );
+    let uploadedBytes = 0;
+    if (
+      !this.#hasUploadedUniforms ||
+      hasBitChanges(this.#uniformBits, this.#uploadedUniforms, SALT_MIRAGE_UNIFORM_FLOATS)
+    ) {
+      device.queue.writeBuffer(uniformBuf, 0, this.#uniforms);
+      copyBits(this.#uniformBits, this.#uploadedUniforms, SALT_MIRAGE_UNIFORM_FLOATS);
+      this.#hasUploadedUniforms = true;
+      uploadedBytes += SALT_MIRAGE_UNIFORM_BYTES;
+    }
+
+    const instFloats = packed.visibleCount * SALT_MIRAGE_INSTANCE_FLOATS;
+    if (
+      !this.#hasUploadedInstances ||
+      this.#lastUploadedInstanceFloats !== instFloats ||
+      hasBitChanges(this.#instanceBits, this.#uploadedInstances, instFloats)
+    ) {
+      const instBytes = packed.visibleCount * SALT_MIRAGE_INSTANCE_BYTES;
+      device.queue.writeBuffer(
+        instanceBuf,
+        0,
+        this.#instances.buffer,
+        this.#instances.byteOffset,
+        instBytes,
+      );
+      copyBits(this.#instanceBits, this.#uploadedInstances, instFloats);
+      this.#hasUploadedInstances = true;
+      this.#lastUploadedInstanceFloats = instFloats;
+      uploadedBytes += instBytes;
+    }
+    this.#stats.lastUploadedBytes = uploadedBytes;
 
     if (!this.#bindGroup || this.#boundFrameBuffer !== ctx.frameUniforms) {
       this.#bindGroup = device.createBindGroup({
@@ -463,8 +555,7 @@ export class SaltMiragePass implements RenderPass {
       this.#boundFrameBuffer = ctx.frameUniforms;
     }
 
-    const shared = ctx.sharedColorPass;
-    if (shared?.encoder && shared.hasDepth) {
+    if (useShared && shared) {
       applySharedColorViewport(
         shared.encoder,
         ctx.targets?.internalWidth,
@@ -525,6 +616,9 @@ export class SaltMiragePass implements RenderPass {
     this.#device = null;
     this.#ring = null;
     this.#usedF16 = false;
+    this.#hasUploadedUniforms = false;
+    this.#hasUploadedInstances = false;
+    this.#lastUploadedInstanceFloats = 0;
     this.#stats.drawCalls = 0;
     this.#stats.visibleCount = 0;
     this.#stats.cacheHit = false;
@@ -532,6 +626,7 @@ export class SaltMiragePass implements RenderPass {
     this.#stats.lastCoalesced = false;
     this.#stats.lastSkipReason = 'uninitialized';
     this.#stats.usedF16 = false;
+    this.#stats.lastUploadedBytes = 0;
   }
 
   #recordSkip(reason: SaltMirageSkipReason, cacheHit: boolean, probes: number): void {
@@ -541,6 +636,7 @@ export class SaltMiragePass implements RenderPass {
     this.#stats.probesThisFrame = probes;
     this.#stats.lastCoalesced = false;
     this.#stats.lastSkipReason = reason;
+    this.#stats.lastUploadedBytes = 0;
   }
 
   #destroyResources(): void {
@@ -559,5 +655,4 @@ export function createSaltMiragePass(opts: SaltMiragePassOptions = {}): SaltMira
   return new SaltMiragePass(opts);
 }
 
-const factory: RenderPassFactory = () => createSaltMiragePass();
-export default factory;
+export default createSaltMiragePass;
