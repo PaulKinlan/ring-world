@@ -1,24 +1,24 @@
 import type { ObsPortMessage, ObsRecord } from '@arcward/core';
 import { flushAll, initObs, stopObs } from '@arcward/obs';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { GpuTimer, MAX_PASS_WRITES, MAX_SEGMENTS, TIME_EVERY } from './gpu-timer.ts';
 
-// Minimal WebGPU constants so the unit suite runs in Node without a browser.
-const g = globalThis as unknown as {
-  GPUBufferUsage?: Record<string, number>;
-  GPUMapMode?: Record<string, number>;
-};
-if (!g.GPUBufferUsage) {
-  g.GPUBufferUsage = {
-    MAP_READ: 0x0001,
-    COPY_SRC: 0x0004,
-    COPY_DST: 0x0008,
-    QUERY_RESOLVE: 0x0200,
-  };
-}
-if (!g.GPUMapMode) {
-  g.GPUMapMode = { READ: 0x0001 };
-}
+// Full WebGPU usage/map constants installed per-test via `vi.stubGlobal` so shared-worker
+// (`nodeIsolate: false`, #4625/#4627) tests that mutate partial `GPUBufferUsage` cannot drop
+// `MAP_READ` or `QUERY_RESOLVE`.
+const GPU_TIMER_BUFFER_USAGE = {
+  MAP_READ: 0x0001,
+  MAP_WRITE: 0x0002,
+  COPY_SRC: 0x0004,
+  COPY_DST: 0x0008,
+  INDEX: 0x0010,
+  VERTEX: 0x0020,
+  UNIFORM: 0x0040,
+  STORAGE: 0x0080,
+  INDIRECT: 0x0100,
+  QUERY_RESOLVE: 0x0200,
+} as const;
+const GPU_TIMER_MAP_MODE = { READ: 0x0001, WRITE: 0x0002 } as const;
 
 interface FakePassCall {
   kind: 'render' | 'compute';
@@ -198,6 +198,8 @@ describe('GpuTimer', () => {
   }
 
   beforeEach(() => {
+    vi.stubGlobal('GPUBufferUsage', GPU_TIMER_BUFFER_USAGE);
+    vi.stubGlobal('GPUMapMode', GPU_TIMER_MAP_MODE);
     records = [];
     drainWaiters = new Map();
     channel = new MessageChannel();
@@ -218,6 +220,7 @@ describe('GpuTimer', () => {
     drainWaiters.clear();
     channel.port1.close();
     channel.port2.close();
+    vi.unstubAllGlobals();
   });
 
   it('attaches timestampWrites to real render & compute passes and sums multi-pass segments', async () => {
