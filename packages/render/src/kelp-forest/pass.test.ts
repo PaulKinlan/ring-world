@@ -87,21 +87,55 @@ describe('KelpForestPass (Node unit, ?flags=kelp-forest)', () => {
     expect(res.cacheHit).toBe(true);
     expect(res.probes).toBe(0);
 
+    let minHalfWidth = Infinity;
+    let maxHalfWidth = -Infinity;
+    let minSway = Infinity;
+    let maxSway = -Infinity;
+    let minAmber = Infinity;
+    let maxAmber = -Infinity;
+    let minModU = Infinity;
+    let maxModU = -Infinity;
     for (let i = 0; i < nCold; i++) {
       const o = i * KELP_FOREST_INSTANCE_FLOATS;
+      const du = outA[o + 1] ?? 0;
       const bedH = outA[o + 2] ?? 0;
       const topZ = outA[o + 3] ?? 0;
+      const halfWidth = outA[o + 5] ?? 0;
+      const swayAmp = outA[o + 8] ?? 0;
+      const amber = outA[o + 9] ?? 0;
       expect(bedH).toBeGreaterThanOrEqual(KELP_FOREST_MIN_BED_H_M);
       expect(bedH).toBeLessThanOrEqual(KELP_FOREST_MAX_BED_H_M);
       expect(topZ).toBeLessThanOrEqual(KELP_FOREST_CANOPY_Z_M);
+      if (halfWidth < minHalfWidth) minHalfWidth = halfWidth;
+      if (halfWidth > maxHalfWidth) maxHalfWidth = halfWidth;
+      if (swayAmp < minSway) minSway = swayAmp;
+      if (swayAmp > maxSway) maxSway = swayAmp;
+      if (amber < minAmber) minAmber = amber;
+      if (amber > maxAmber) maxAmber = amber;
+      const modU = (((du % 32) + 32) % 32) / 32;
+      if (modU < minModU) minModU = modU;
+      if (modU > maxModU) maxModU = modU;
     }
+    // Full 24-bit mixHashU32 spread (regressed 256x bit-shift collapse pinned fields near minimum).
+    expect(nCold).toBeGreaterThanOrEqual(24);
+    expect(minHalfWidth).toBeLessThan(1.4);
+    expect(maxHalfWidth).toBeGreaterThan(2.0);
+    expect(minSway).toBeLessThan(1.1);
+    expect(maxSway).toBeGreaterThan(1.8);
+    expect(minAmber).toBeLessThan(0.2);
+    expect(maxAmber).toBeGreaterThan(0.8);
+    expect(minModU).toBeLessThan(0.25);
+    expect(maxModU).toBeGreaterThan(0.75);
 
-    // Warm-frame pack CPU budget < 0.05 ms real (10 ms generous shared-CI cap).
+    // Warm-frame pack CPU budget < 0.05 ms real (Rule-9 10x CI cap = 0.5 ms).
     const m = await measureBudget(
       () => packKelpForestInto(ring, viewWarm, coastalShelf, cache, outB, res),
       { rounds: 20, warmups: 5, pauseMs: 2 },
     );
-    expect(m.normalisedMs).toBeLessThan(10);
+    console.info(
+      `[kelp-forest] packKelpForestInto warm normalised=${m.normalisedMs.toFixed(4)} ms (factor=${m.runnerFactor.toFixed(2)}, real budget < 0.05 ms, Rule-9 10x cap 0.5 ms)`,
+    );
+    expect(m.normalisedMs).toBeLessThan(0.5);
   });
 
   it('strictly excludes O’Neill Option B glass window strips across all 12 circumference sectors', () => {
@@ -220,6 +254,58 @@ describe('KelpForestPass (Node unit, ?flags=kelp-forest)', () => {
     expect(viewports).toEqual([[0, 0, 640, 360, 0, 1]]);
     expect(scissors).toEqual([[0, 0, 640, 360]]);
     expect(draws).toEqual([[KELP_FOREST_VERTS_PER_INSTANCE, pass.stats.visibleCount, 0, 0]]);
+
+    // Standalone fallback sets 5-arg HiFi-TAA internal viewport/scissor and reuses #passDesc.
+    const standaloneViewports: number[][] = [];
+    const standaloneScissors: number[][] = [];
+    const standaloneDescs: unknown[] = [];
+    let standaloneEnds = 0;
+    const standaloneCtx = {
+      ring,
+      view: { ...emptyViewState(), ts0: 0, s: 0, u: 0, h: 18, timeS: 10 },
+      width: 1280,
+      height: 720,
+      timeS: 10,
+      frameUniforms: {} as GPUBuffer,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      targets: { internalWidth: 800, internalHeight: 450 },
+      encoder: {
+        beginRenderPass: (desc: unknown) => {
+          standaloneDescs.push(desc);
+          return {
+            setViewport: (...args: number[]) => standaloneViewports.push(args),
+            setScissorRect: (...args: number[]) => standaloneScissors.push(args),
+            setPipeline: () => {},
+            setBindGroup: () => {},
+            draw: () => {},
+            end: () => {
+              standaloneEnds++;
+            },
+          };
+        },
+      },
+    };
+    pass.encode(standaloneCtx as never);
+    pass.encode(standaloneCtx as never);
+    expect(pass.stats.lastSkipReason).toBe('ok');
+    expect(pass.stats.lastCoalesced).toBe(false);
+    expect(pass.stats.drawCalls).toBe(1);
+    expect(standaloneEnds).toBe(2);
+    expect(standaloneViewports).toEqual([
+      [0, 0, 800, 450, 0, 1],
+      [0, 0, 800, 450, 0, 1],
+    ]);
+    expect(standaloneScissors).toEqual([
+      [0, 0, 800, 450],
+      [0, 0, 800, 450],
+    ]);
+    expect(standaloneDescs[0]).toBe(standaloneDescs[1]);
+
+    // Missing frameUniforms safely fast-skips as uninitialized with 0 draws.
+    pass.encode({ ...standaloneCtx, frameUniforms: undefined } as never);
+    expect(pass.stats.lastSkipReason).toBe('uninitialized');
+    expect(pass.stats.drawCalls).toBe(0);
 
     // Mid-init destroy cancels cleanly without leaking buffers.
     let resolvePipe: () => void = () => {};

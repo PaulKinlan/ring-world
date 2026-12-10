@@ -11,10 +11,12 @@ import {
   buildSpatialCueRadar,
   EMPTY_AUDIO_COMPASS_WEATHER,
   filterSpatialCueRadar,
+  formatAcousticSnapshotText,
   formatRadarDistance,
   formatSpatialRadarSummary,
   parseAudioCompassWeatherDetail,
   resolveAudioCompassHabitatStatus,
+  resolveAudioCompassSoundscapeClass,
 } from './radar.ts';
 import {
   bearingToStereoPan,
@@ -673,7 +675,9 @@ describe('audio-compass — boot HUD, Alt+Shift+8 guards, captions & 120 Hz-safe
       landmark: { label: 'Ridge Beacon', bearingRad: 0, distanceM: 280, s: 280, u: 0 },
     });
     expect(fullCues.map((c) => c.category)).toEqual(['navigation', 'nature', 'weather']);
-    expect(fullCues[1]?.label).toBe('Glass Window Shimmer');
+    expect(fullCues[1]?.label).toBe('Glass Window Shimmer (Surface Muted)');
+    expect(oddWin.zoneStatusLabel).toBe('Glass Window · Muted');
+    expect(oddLand.zoneStatusLabel).toBe('Land Strip 1/3');
     expect(fullCues[2]?.label).toContain('Storm Front');
     expect(fullCues[2]?.panDirection).toBe('right');
     expect(formatRadarDistance(1_850)).toBe('1.9 km');
@@ -747,5 +751,149 @@ describe('audio-compass — boot HUD, Alt+Shift+8 guards, captions & 120 Hz-safe
     ctrl.stop();
     expect(dom.winListenerCount('arcward:weather')).toBe(0);
     expect(dom.winListenerCount('arcward:weather-coupled')).toBe(0);
+  });
+
+  it('maps all 18 built-in generators to soundscape classes, silences wrecked hulks, emits generator-aware nature cues & exports 1-click acoustic snapshots', async () => {
+    const expectedGenerators: ReadonlyArray<readonly [string, string]> = [
+      ['ring-v1', 'Ringworld Temperate'],
+      ['oneill-habitat-v1', "O'Neill Interior FDN"],
+      ['oneill-banded-v1', "O'Neill Banded Interior"],
+      ['volcanic-caldera-v1', 'Volcanic Geothermal'],
+      ['glacial-icecap-v1', 'Glacial Icecap'],
+      ['alpine-fjord-v1', 'Alpine Fjord & Calving'],
+      ['braided-delta-v1', 'Braided Delta Rapids'],
+      ['coral-atoll-v1', 'Coral Atoll Surf'],
+      ['archipelago-v1', 'Archipelago Surf'],
+      ['karst-towers-v1', 'Karst Falls & Echoes'],
+      ['canyon-rift-v1', 'Canyon Rift Reverb'],
+      ['cloud-forest-v1', 'Tepui Cloud Forest'],
+      ['salt-flats-v1', 'Salar Salt-Flat Stillness'],
+      ['desert-dunes-v1', 'Desert Dune Wind'],
+      ['mesa-buttes-v1', 'Mesa Canyon Wind'],
+      ['basalt-columns-v1', 'Basalt Sea-Stack Surf'],
+      ['terraced-garden-v1', 'Terraced Garden Breeze'],
+      ['fist-of-god-v1', 'High-Peak Alpine Wind'],
+    ];
+    for (const [gen, label] of expectedGenerators) {
+      expect(resolveAudioCompassSoundscapeClass({ ends: 'rim', bands: 0, generator: gen })).toBe(
+        label,
+      );
+    }
+
+    // Wrecked hulk silences nature & weather cues identically to vacuum while labeling Wrecked Hulk — Silent.
+    const wreckedSpec = {
+      ends: 'rim' as const,
+      bands: 0,
+      circumferenceM: 20_480,
+      radiusM: 3_200,
+      widthM: 32_000,
+      oceanFraction: 0.3,
+      condition: 'wrecked' as const,
+      generator: 'volcanic-caldera-v1',
+      atmosphere: { density: 1, tintRGB: [0.6, 0.8, 1] as const, haze: 0.2 },
+    };
+    const wreckedHab = resolveAudioCompassHabitatStatus(wreckedSpec, { ts0: 0, s: 0, u: 0, h: 12 });
+    expect(wreckedHab.isWrecked).toBe(true);
+    expect(wreckedHab.isSilent).toBe(true);
+    expect(wreckedHab.modeLabel).toBe('Wrecked Hulk — Silent');
+    expect(wreckedHab.soundscapeClass).toBe('Volcanic Geothermal');
+    const wreckedCues = buildSpatialCueRadar({
+      spec: wreckedSpec as unknown as App['spec'],
+      pos: { ts0: 0, s: 0, u: 0, h: 12 },
+      yawRad: 0,
+      mono: false,
+      habitat: wreckedHab,
+      weather: EMPTY_AUDIO_COMPASS_WEATHER,
+      landmark: { label: 'Hull Spire', bearingRad: 0, distanceM: 180, s: 180, u: 0 },
+    });
+    expect(wreckedCues).toHaveLength(1);
+    expect(wreckedCues[0]?.label).toBe('Hull Spire (visual bearing)');
+
+    // Generator-aware nature cues across volcanic, glacial, braided-delta, and desert worlds.
+    const baseSpec = {
+      ends: 'rim' as const,
+      bands: 0,
+      circumferenceM: 20_480,
+      radiusM: 3_200,
+      widthM: 32_000,
+      oceanFraction: 0.2,
+      atmosphere: { density: 1, tintRGB: [0.6, 0.8, 1] as const, haze: 0.2 },
+    };
+    const natureCases: ReadonlyArray<readonly [string, string]> = [
+      ['volcanic-caldera-v1', 'Geothermal Steam Vents & Sub-Tremor'],
+      ['glacial-icecap-v1', 'Glacial Ice-Shelf & Spindrift'],
+      ['alpine-fjord-v1', 'Glacial Ice-Shelf & Spindrift'],
+      ['braided-delta-v1', 'River Rapids & Cascades'],
+      ['desert-dunes-v1', 'Arid Basin Wind'],
+    ];
+    for (const [gen, expectedLabel] of natureCases) {
+      const spec = { ...baseSpec, generator: gen };
+      const hab = resolveAudioCompassHabitatStatus(spec, { ts0: 0, s: 0, u: 0, h: 30 });
+      const cues = buildSpatialCueRadar({
+        spec: spec as unknown as App['spec'],
+        pos: { ts0: 0, s: 0, u: 0, h: 30 },
+        yawRad: 0,
+        mono: false,
+        habitat: hab,
+        weather: EMPTY_AUDIO_COMPASS_WEATHER,
+        landmark: { label: 'Marker', bearingRad: 0, distanceM: 200, s: 200, u: 0 },
+      });
+      expect(cues.find((c) => c.category === 'nature')?.label).toBe(expectedLabel);
+    }
+
+    // Pure snapshot formatter + live controller copyAcousticSnapshot() with opts.copyText & stop() cleanup.
+    const volcSpec = { ...baseSpec, generator: 'volcanic-caldera-v1' };
+    const volcHab = resolveAudioCompassHabitatStatus(volcSpec, { ts0: 0, s: 0, u: 0, h: 25 });
+    const volcCues = buildSpatialCueRadar({
+      spec: volcSpec as unknown as App['spec'],
+      pos: { ts0: 0, s: 0, u: 0, h: 25 },
+      yawRad: 0,
+      mono: false,
+      habitat: volcHab,
+      weather: EMPTY_AUDIO_COMPASS_WEATHER,
+      landmark: { label: 'Caldera Rim', bearingRad: 0, distanceM: 310, s: 310, u: 0 },
+    });
+    const snap = formatAcousticSnapshotText({
+      habitat: volcHab,
+      bearingDeg: 0,
+      cardinal: 'Spinward',
+      aglM: 25,
+      mono: false,
+      cues: volcCues,
+    });
+    expect(snap).toContain('Arcward Acoustic Snapshot — Volcanic Geothermal');
+    expect(snap).toContain('Geothermal Steam Vents & Sub-Tremor');
+    expect(snap).toContain('Caldera Rim');
+
+    const dom = createFakeDom();
+    const fake = createFakeAudioContext();
+    const copiedTexts: string[] = [];
+    const app = {
+      spec: volcSpec,
+      sim: { on: () => () => {} },
+      readLiveView: () => ({ tick: 1, pos: { ts0: 0, s: 0, u: 0, h: 25 }, look: [0, 0] as const }),
+      readCurrentView: () => ({
+        pos: { ts0: 0, s: 0, u: 0, h: 25 },
+        look: [0, 0] as const,
+        timeS: 0,
+        mode: 'walk' as const,
+      }),
+      onRingChange: () => () => {},
+    } as unknown as App;
+    const ctrl = attachAudioCompass(app, {
+      win: dom.win as unknown as Window & Record<string, unknown>,
+      doc: dom.doc as unknown as Document,
+      storage: null,
+      context: fake.ctx,
+      copyText: async (text) => {
+        copiedTexts.push(text);
+      },
+    });
+    const ok = await ctrl.copyAcousticSnapshot();
+    expect(ok).toBe(true);
+    expect(copiedTexts).toHaveLength(1);
+    expect(copiedTexts[0]).toBe(ctrl.getAcousticSnapshotText());
+    expect(ctrl.getStatus().lastAnnouncement).toBe('Copied acoustic snapshot to clipboard.');
+    ctrl.stop();
   });
 });

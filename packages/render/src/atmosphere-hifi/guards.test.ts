@@ -277,6 +277,9 @@ describe('atmosphere-hifi WGSL and lifecycle guards (#1966)', () => {
     expect(hifiSkyWgsl).toContain('let seedBias = seed *');
     expect(hifiSkyWgsl).toContain('if (skyCover >= 0.85 || starWeight <= lo1)');
     expect(hifiSkyWgsl).toContain('if (cosStar <= 0.985 && starAlpha <= 0.008)');
+    expect(hifiSkyWgsl).toContain('let farTheta = min(effAlpha * 48.0, HSKY_PI);');
+    expect(hifiSkyWgsl).toContain('if (cosStar <= min(0.985, farCos))');
+    expect(hifiSkyWgsl).not.toContain('select(hskyFastAcos(');
 
     stubWebGpuGlobals();
     const dispatches: Array<[number, number, number]> = [];

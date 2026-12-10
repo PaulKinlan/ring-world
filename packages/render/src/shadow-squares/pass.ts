@@ -227,7 +227,7 @@ export class ShadowSquaresPass implements RenderPass {
           },
           {
             binding: 1,
-            visibility: GPUShaderStage.FRAGMENT,
+            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
             buffer: { type: 'uniform' },
           },
         ],
@@ -385,23 +385,33 @@ export class ShadowSquaresPass implements RenderPass {
       );
       shared.encoder.setPipeline(pipeline);
       shared.encoder.setBindGroup(0, this.#bindGroup);
-      shared.encoder.draw(3, 1);
+      shared.encoder.draw(6, 1);
       this.lastDrawn = true;
       this.lastCoalesced = true;
       return;
     }
 
-    let rp: GPURenderPassEncoder | null = null;
     try {
       this.#colorAttachment.view = ctx.colorView;
       this.#depthAttachment.view = ctx.depthView;
-      rp = ctx.encoder.beginRenderPass(this.#passDesc);
-      rp.setPipeline(pipeline);
-      rp.setBindGroup(0, this.#bindGroup);
-      rp.draw(3, 1);
-      this.lastDrawn = true;
+      let rp: GPURenderPassEncoder | null = null;
+      try {
+        rp = ctx.encoder.beginRenderPass(this.#passDesc);
+        applySharedColorViewport(
+          rp,
+          ctx.targets?.internalWidth,
+          ctx.targets?.internalHeight,
+          ctx.width,
+          ctx.height,
+        );
+        rp.setPipeline(pipeline);
+        rp.setBindGroup(0, this.#bindGroup);
+        rp.draw(6, 1);
+        this.lastDrawn = true;
+      } finally {
+        rp?.end();
+      }
     } finally {
-      rp?.end();
       this.#colorAttachment.view = undefined as unknown as GPUTextureView;
       this.#depthAttachment.view = undefined as unknown as GPUTextureView;
     }
