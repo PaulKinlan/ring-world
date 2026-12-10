@@ -3,7 +3,7 @@
 - **Tool / Model:** Antigravity (`render-taa` swarm worker)
 - **Date:** 2026-12-10
 - **Branch:** `antigravity/feat-2330-outpost-radio`
-- **Base `origin/main`:** `20e5e24cc`
+- **Base `origin/main`:** `f9f2e5d32` (merged latest `origin/main` incl. `#4647`)
 
 ## 1. Summary
 
@@ -18,7 +18,7 @@
   - Opt-in lazy `FeatureFlag` (`?flags=outpost-radio`, zero bytes on bare `/`).
   - Collision-free `Alt+Shift+R` (`shouldIgnoreOutpostRadioHotkey`) + widget-scoped `Escape` collapse guarding `defaultPrevented`, `repeat`, IME `229`, `composedPath()`/`activeElement` editables, `dialog[open]`/`[aria-modal="true"]`, and Clean View.
   - Mute-safe optional WebAudio carrier monitor created strictly on explicit `Monitor` user click, synchronized with `AUDIO_MUTE_CHANGE_EVENT` / `AUDIO_A11Y_CHANGE_EVENT`, and closed on `stop()`, alongside `visibilitychange` rAF pause/resume and `onRingChange`.
-- **`README.md`**: Regenerated via `pnpm --filter @arcward/web flags:doc` (`239 flags, 26 on by default`, adding `outpost-radio`). Will re-run during `[gpu-lock]` pass after upstream merges if needed.
+- **`README.md`**: Regenerated via `pnpm --filter @arcward/web flags:doc` (`240 flags, 26 on by default`, adding `outpost-radio`). Will re-run during `[gpu-lock]` pass after upstream merges if needed.
 
 ## 2. Verification (Off-GPU)
 
