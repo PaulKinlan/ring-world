@@ -27,12 +27,14 @@
 
 ## Verification
 
-- **Off-GPU checks:**
+- **Off-GPU checks (`89e781601`):**
   - `node tools/check/src/exports-cli.ts --write --mode public --pkg packages/ui`: updated cleanly.
   - `biome check`: `8` files clean (`0` fixes).
   - `vitest run --project node --repeats 10 src/panels/hydro-skimmer/hydro-skimmer.test.ts src/workbench.test.ts`: `2/2` files, `11/11` tests x10 PASS in `3.53 s`; Rule-9 node perf `raw=0.0024–0.0031ms norm=0.0004–0.0031ms` (`<= 0.05 ms` real budget, `< 0.50 ms` `10x` cap).
-  - `@arcward/ui` `typecheck`: `0` errors; `lint`: clean; `test:node`: `65/65` files, `321/321` tests PASS in `2.20 s`.
+  - `@arcward/ui` `typecheck`: `0` errors; `lint`: `266` files clean; `test:node`: `65/65` files, `321/321` tests PASS in `2.20 s`.
   - `node tools/check/src/cli.ts`: `17/17` repo checks PASS.
-  - `pnpm check --browser=none --no-shared-browser`: executed after commit/rebase.
+  - `pnpm check --browser=none --no-shared-browser`: `pnpm check passed on 89e781601 in 24 s`.
 - **Chromium Browser & Full `pnpm check` (`[gpu-lock]`):**
-  - Pending `[gpu-lock]` turn (`vitest run --project chromium-isolated src/panels/hydro-skimmer/hydro-skimmer.browser.test.ts` + full `pnpm install --frozen-lockfile --prefer-offline && pnpm check`).
+  - `vitest run --project chromium-isolated src/panels/hydro-skimmer/hydro-skimmer.browser.test.ts`: **`1/1` file, `4/4` tests PASS in `39 ms`** (`1.16 s` total; dormancy, `#959` replay, `SVG_NS` profile, `role="meter"`, cavitation handoff suppression, `aria-live` transition throttling, Clean View `display: none`, WCAG AA `>= 4.5:1`, `WeakMap` `<style>` refcounting, idempotent double-`destroy()`); Rule-9 browser DOM perf **`raw=0.0066ms norm=0.0066ms`** (`runner 1.00x`, real budget `<= 0.05 ms`, `10x` cap `0.50 ms`).
+  - Uncached full `pnpm install --frozen-lockfile --prefer-offline && pnpm check` on merge commit `3c6a83b70` (identical `.ts` to Part-1 PASS `89e781601`, merged `origin/main` `3d6083bbd`): **`pnpm check passed on 3c6a83b70 in 16 s`** (`@arcward/ui:test:browser` **`53/53` files, `286/286` tests PASS in `4.39 s`**).
+  - Full `pnpm check` also re-verified on the final committed log SHA.
