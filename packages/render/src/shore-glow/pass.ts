@@ -37,15 +37,35 @@ import {
   type ShoreGlowOptions,
 } from './types.ts';
 
+const GPU_STAGE_VERTEX = 0x1;
+const GPU_STAGE_FRAGMENT = 0x2;
+const GPU_BUF_COPY_DST = 0x8;
+const GPU_BUF_UNIFORM = 0x40;
+
+function deviceHasShaderF16(device: GPUDevice | null | undefined): boolean {
+  try {
+    return Boolean(device?.features?.has?.('shader-f16'));
+  } catch {
+    return false;
+  }
+}
+
 /** Feature flag gating this pass (`?flags=shore-glow`). */
 export const flag = SHORE_GLOW_FLAG;
 
-/** Full composed WGSL source for `ShoreGlowPass`. */
-export const SHORE_GLOW_SHADER_WGSL = composeWgsl(
-  FRAME_UNIFORMS_WGSL,
-  DEPTH_RECONSTRUCT_WGSL,
-  shoreGlowBodyWgsl,
-);
+/** Builds the composed WGSL source for `ShoreGlowPass` with optional hardware `shader-f16`. */
+export function buildShoreGlowShaderWgsl(useF16: boolean): string {
+  const header = useF16
+    ? 'enable f16;\nalias sgf16 = f16;\nalias sgvec3 = vec3<f16>;'
+    : 'alias sgf16 = f32;\nalias sgvec3 = vec3<f32>;';
+  return composeWgsl(header, FRAME_UNIFORMS_WGSL, DEPTH_RECONSTRUCT_WGSL, shoreGlowBodyWgsl);
+}
+
+/** Full composed WGSL source for `ShoreGlowPass` (`f32` fallback). */
+export const SHORE_GLOW_SHADER_WGSL = buildShoreGlowShaderWgsl(false);
+
+/** Full composed WGSL source for `ShoreGlowPass` (`shader-f16` color shading). */
+export const SHORE_GLOW_SHADER_F16_WGSL = buildShoreGlowShaderWgsl(true);
 
 export { SHORE_GLOW_PASS_ORDER };
 
@@ -67,6 +87,7 @@ export class ShoreGlowPass implements RenderPass {
   #reducedMotion = false;
   #explicitTimeS: number | null = null;
   #debugOverride: ShoreGlowDebugOverride | null = null;
+  #usingF16 = false;
 
   readonly #uniforms = new Float32Array(SHORE_GLOW_UNIFORM_FLOATS);
   readonly #scratchLight = createLightSample();
@@ -82,6 +103,13 @@ export class ShoreGlowPass implements RenderPass {
   lastDrawn = false;
   /** True when the last frame coalesced into `ctx.sharedColorPass`. */
   lastCoalesced = false;
+  /** True when the last drawn frame ran on the hardware `shader-f16` pipeline. */
+  lastUsedF16 = false;
+
+  /** True when the active pipeline was compiled with hardware `shader-f16`. */
+  get usingF16(): boolean {
+    return this.#usingF16;
+  }
 
   constructor(opts: ShoreGlowOptions = {}) {
     this.#reducedMotion = Boolean(opts.reducedMotion);
@@ -115,28 +143,29 @@ export class ShoreGlowPass implements RenderPass {
     this.#seedUnit = shoreGlowSeedUnit(ring.seed);
     shoreGlowHueAccent(this.#seedUnit, this.#accentRGB);
 
+    const useF16 = deviceHasShaderF16(device);
     const module = device.createShaderModule({
-      label: 'shore-glow',
-      code: SHORE_GLOW_SHADER_WGSL,
+      label: useF16 ? 'shore-glow-f16' : 'shore-glow',
+      code: useF16 ? SHORE_GLOW_SHADER_F16_WGSL : SHORE_GLOW_SHADER_WGSL,
     });
     const layout = device.createBindGroupLayout({
       label: 'shore-glow',
       entries: [
         {
           binding: 0,
-          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+          visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
           buffer: { type: 'uniform' },
         },
         {
           binding: 1,
-          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+          visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
           buffer: { type: 'uniform' },
         },
-        { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } },
+        { binding: 2, visibility: GPU_STAGE_FRAGMENT, texture: { sampleType: 'depth' } },
       ],
     });
     const desc: GPURenderPipelineDescriptor = {
-      label: 'shore-glow',
+      label: useF16 ? 'shore-glow-f16' : 'shore-glow',
       layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
       vertex: { module, entryPoint: 'vs' },
       fragment: {
@@ -163,7 +192,7 @@ export class ShoreGlowPass implements RenderPass {
     const paramsBuffer = device.createBuffer({
       label: 'shore-glow-uniforms',
       size: SHORE_GLOW_UNIFORM_BYTES,
-      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+      usage: GPU_BUF_UNIFORM | GPU_BUF_COPY_DST,
     });
 
     this.#device = device;
@@ -171,6 +200,7 @@ export class ShoreGlowPass implements RenderPass {
     this.#paramsBuffer = paramsBuffer;
     this.#pipeline = pipes.depthless;
     this.#readOnlyDepthPipeline = pipes.readOnlyDepth;
+    this.#usingF16 = useF16;
   }
 
   setRing(ring: RingSpec): void {
@@ -182,6 +212,7 @@ export class ShoreGlowPass implements RenderPass {
   encode(ctx: FrameContext): void {
     this.lastDrawn = false;
     this.lastCoalesced = false;
+    this.lastUsedF16 = false;
     const device = this.#device;
     const pipeline = this.#pipeline;
     const paramsBuffer = this.#paramsBuffer;
@@ -217,7 +248,7 @@ export class ShoreGlowPass implements RenderPass {
     const skyLight = Number.isFinite(this.#scratchLight.skyLight) ? this.#scratchLight.skyLight : 1;
 
     const override = this.#debugOverride;
-    if (shouldSkipShoreGlow(ring, sunVis, camH, override)) {
+    if (shouldSkipShoreGlow(ring, sunVis, camH, override, ctx.view)) {
       return;
     }
 
@@ -296,6 +327,7 @@ export class ShoreGlowPass implements RenderPass {
       shared.encoder.draw(6, 1);
       this.lastDrawn = true;
       this.lastCoalesced = true;
+      this.lastUsedF16 = this.#usingF16;
       return;
     }
 
@@ -314,6 +346,7 @@ export class ShoreGlowPass implements RenderPass {
       rp.setBindGroup(0, this.#bindGroup);
       rp.draw(6, 1);
       this.lastDrawn = true;
+      this.lastUsedF16 = this.#usingF16;
     } finally {
       try {
         rp?.end();
@@ -334,6 +367,8 @@ export class ShoreGlowPass implements RenderPass {
     this.#boundFrameUniforms = null;
     this.#boundDepthView = null;
     this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+    this.#usingF16 = false;
+    this.lastUsedF16 = false;
     this.#device = null;
   }
 }

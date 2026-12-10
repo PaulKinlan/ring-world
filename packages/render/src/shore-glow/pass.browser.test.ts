@@ -19,9 +19,11 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { skyLightFill } from '../sky/light-compat.ts';
+import { ONEILL_CYLINDER_PRESETS } from '../sky/oneill.ts';
 import { createSkyPass } from '../sky/pass.ts';
 import { skyPresetById } from '../sky/presets.ts';
 import { TerrainPass } from '../terrain/pass.ts';
+import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
 import { createShoreGlowPass, SHORE_GLOW_PASS_ORDER, flag as shoreGlowFlag } from './pass.ts';
 
 const created: Renderer[] = [];
@@ -125,6 +127,14 @@ describe('ShoreGlowPass (WebGPU)', () => {
     r.setRing(ring);
     await waitFor(() => r.stats.passes.length === 3);
 
+    const device = r.device;
+    if (!device) {
+      throw new Error('Expected initialized GPUDevice');
+    }
+    const expectF16 = device.features.has('shader-f16');
+    expect(shorePass.usingF16).toBe(expectF16);
+    device.pushErrorScope('validation');
+
     // Preload coastal beach tiles crossing h = 0 m at s = 128 m (tile ts = 0..2, tu = -1..1).
     const rk = computeRingKey(ring);
     for (let ts = 0; ts <= 2; ts++) {
@@ -152,6 +162,7 @@ describe('ShoreGlowPass (WebGPU)', () => {
       true,
     );
     await captureFrame(r);
+    await terrainPass.waitForPendingPipelines();
     expect(shorePass.lastDrawn).toBe(false);
 
     // 2. Night coastal view: compare baseline (override nightStrength = 0) vs active bioluminescence.
@@ -178,6 +189,7 @@ describe('ShoreGlowPass (WebGPU)', () => {
     shorePass.setAnimationTime(4.0);
     const nightOnA = (await captureFrame(r)).rgba;
     expect(shorePass.lastDrawn).toBe(true);
+    expect(shorePass.lastUsedF16).toBe(expectF16);
 
     let sumDR = 0;
     let sumDG = 0;
@@ -207,6 +219,7 @@ describe('ShoreGlowPass (WebGPU)', () => {
     expect(maxPixelDiff(nightOnA, nightOnB)).toBeGreaterThan(4);
 
     // 3. Reduced motion -> exact 0-byte pixel freeze across +40 s.
+    await terrainPass.waitForPendingPipelines();
     shorePass.setReducedMotion(true);
     shorePass.setAnimationTime(4.0);
     const frozenA = (await captureFrame(r)).rgba;
@@ -236,14 +249,71 @@ describe('ShoreGlowPass (WebGPU)', () => {
     const highlandOn = (await captureFrame(r)).rgba;
     expect(shorePass.lastDrawn).toBe(true);
     expect(maxPixelDiff(highlandOff, highlandOn)).toBe(0);
+
+    // 5. O'Neill Option B 3L+3W: glass bay skips with 0 GPU draws, land strip draws cleanly.
+    const banded = ONEILL_CYLINDER_PRESETS['island-three-banded'];
+    const optBRing = {
+      ...ring,
+      radiusM: banded.radiusM,
+      widthM: banded.widthM,
+      circumferenceM: banded.circumferenceM,
+      ends: 'caps' as const,
+      bands: 6,
+      generator: 'oneill-banded-v1' as const,
+    };
+    r.setRing(optBRing);
+    shorePass.setDebugOverride({ nightStrength: 0.9 });
+    const glassAbsS = 0.25 * optBRing.circumferenceM;
+    const glassTs0 = Math.floor(glassAbsS / TILE_BASE_M);
+    view.set(
+      {
+        ts0: glassTs0,
+        s: glassAbsS - glassTs0 * TILE_BASE_M,
+        u: 0,
+        h: 18,
+        yaw: 0,
+        pitch: -0.22,
+        fovRad: 1.0,
+        timeS: nightTimeS,
+        mode: VIEW_MODE.fly,
+      },
+      true,
+    );
+    await captureFrame(r);
+    expect(shorePass.lastDrawn).toBe(false);
+
+    const landAbsS = 0.083 * optBRing.circumferenceM;
+    const landTs0 = Math.floor(landAbsS / TILE_BASE_M);
+    view.set(
+      {
+        ts0: landTs0,
+        s: landAbsS - landTs0 * TILE_BASE_M,
+        u: 0,
+        h: 18,
+        yaw: 0,
+        pitch: -0.22,
+        fovRad: 1.0,
+        timeS: nightTimeS,
+        mode: VIEW_MODE.fly,
+      },
+      true,
+    );
+    await captureFrame(r);
+    expect(shorePass.lastDrawn).toBe(true);
+    expect(shorePass.lastUsedF16).toBe(expectF16);
+
+    const validationErr = await device.popErrorScope();
+    expect(validationErr).toBeNull();
     expect(fatals).toEqual([]);
   }, 90_000);
 
   it('stays well inside the 0.18 ms GPU frame budget at 1080p high with 0 validation errors', async (t) => {
-    if (!(await hasWebGpu())) {
+    const adapter = await navigator.gpu?.requestAdapter();
+    if (!adapter) {
       t.skip('No WebGPU adapter in browser environment');
       return;
     }
+    const isSoftware = isSoftwareWebGpuAdapter(adapter);
     const baseRing = skyPresetById('tuned').spec;
     const ring = { ...baseRing, oceanFraction: 0.5 };
     const view = new FakeView();
@@ -268,6 +338,14 @@ describe('ShoreGlowPass (WebGPU)', () => {
     r.setRing(ring);
     await waitFor(() => r.stats.passes.length === 2);
 
+    const device = r.device;
+    if (!device) {
+      throw new Error('Expected initialized GPUDevice');
+    }
+    const expectF16 = device.features.has('shader-f16');
+    expect(shorePass.usingF16).toBe(expectF16);
+    device.pushErrorScope('validation');
+
     const rk = computeRingKey(ring);
     for (let ts = 0; ts <= 2; ts++) {
       for (let tu = -1; tu <= 1; tu++) {
@@ -289,19 +367,25 @@ describe('ShoreGlowPass (WebGPU)', () => {
       },
       true,
     );
+    await terrainPass.waitForPendingPipelines();
 
     const m = await measureBudget(() => r.frame(1000), {
       rounds: 5,
       warmups: 1,
       pauseMs: 10,
     });
-    await r.device?.queue.onSubmittedWorkDone();
+    await device.queue.onSubmittedWorkDone();
+    const validationErr = await device.popErrorScope();
     console.log(
-      `shore-glow 1080p high: frameMs=${m.ms.toFixed(3)} normalisedMs=${m.normalisedMs.toFixed(3)}`,
+      `shore-glow 1080p high: frameMs=${m.ms.toFixed(3)} normalisedMs=${m.normalisedMs.toFixed(3)} f16=${shorePass.usingF16} sw=${isSoftware}`,
     );
+    expect(validationErr).toBeNull();
     expect(r.stats.passes).toContain('shore-glow');
     expect(shorePass.lastDrawn).toBe(true);
-    expect(m.normalisedMs).toBeLessThan(50); // Rule 9: 10x CI cap vs real frame budget
+    expect(shorePass.lastUsedF16).toBe(expectF16);
+    if (!isSoftware) {
+      expect(m.normalisedMs).toBeLessThan(50); // Rule 9: 10x CI cap vs real frame budget
+    }
     expect(fatals).toEqual([]);
   }, 90_000);
 });

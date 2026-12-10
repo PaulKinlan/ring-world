@@ -136,6 +136,11 @@ fn sgVnoise2(p: vec2<f32>, salt: u32) -> f32 {
   return mix(mix(a, b, s.x), mix(c, d, s.x), s.y);
 }
 
+fn sgClampHdr(rawCol: sgvec3, cap: sgf16) -> sgvec3 {
+  let peak = max(rawCol.r, max(rawCol.g, rawCol.b));
+  return select(rawCol, rawCol * (cap / max(peak, sgf16(1e-4))), peak > cap);
+}
+
 @fragment
 fn fs(in: SgVOut) -> @location(0) vec4<f32> {
   let fragPos = in.pos;
@@ -177,14 +182,14 @@ fn fs(in: SgVOut) -> @location(0) vec4<f32> {
   }
 
   let distM = sqrt(dist2);
-  let distFade = 1.0 - smoothstep(240.0, maxDistM, distM);
+  let distFade = 1.0 - smoothstep(240.0, max(maxDistM, 241.0), distM);
   if (distFade <= 1e-4) {
     return vec4<f32>(0.0);
   }
 
   // Coastal wave-break ribbon near h = 0 m and wet-sand tide zone slightly upslope.
-  let surfBand = smoothstep(minH, -0.05, worldH) * (1.0 - smoothstep(0.28, maxH, worldH));
-  let wetSandBand = smoothstep(0.02, 0.22, worldH) * (1.0 - smoothstep(0.45, maxH, worldH));
+  let surfBand = smoothstep(min(minH, -0.06), -0.05, worldH) * (1.0 - smoothstep(0.28, max(maxH, 0.46), worldH));
+  let wetSandBand = smoothstep(0.02, 0.22, worldH) * (1.0 - smoothstep(0.45, max(maxH, 0.46), worldH));
 
   let t = sg.cam0.w;
   let wx = sg.cam0.x + rel.x;
@@ -221,10 +226,15 @@ fn fs(in: SgVOut) -> @location(0) vec4<f32> {
     return vec4<f32>(0.0);
   }
 
-  // Calm HDR bioluminescent cyan-teal emission with luminous core shift on breaking crests.
-  let crestLift = clamp(surfRibbon * 0.35 + sandSparkle * 0.5, 0.0, 0.5);
-  let bioCol = mix(sg.accent.xyz, vec3<f32>(0.36, 0.98, 1.0), crestLift);
-  let maxLuma = sg.accent.w;
-  let rgb = min(bioCol * (totalGlow * 0.85), vec3<f32>(maxLuma));
-  return vec4<f32>(rgb, 0.0);
+  // Calm HDR bioluminescent cyan-teal emission with luminous core shift and hue-preserving cap.
+  let crestLift = sgf16(clamp(surfRibbon * 0.35 + sandSparkle * 0.5, 0.0, 0.5));
+  let bioCol = mix(
+    sgvec3(sg.accent.xyz),
+    sgvec3(sgf16(0.36), sgf16(0.98), sgf16(1.0)),
+    crestLift,
+  );
+  let maxLuma = sgf16(sg.accent.w);
+  let rawRgb = bioCol * sgf16(totalGlow * 0.85);
+  let rgb = sgClampHdr(rawRgb, maxLuma);
+  return vec4<f32>(vec3<f32>(rgb), 0.0);
 }
