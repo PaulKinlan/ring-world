@@ -87,5 +87,7 @@ Each migrated host gets one extra rule: `SEL[data-open="true"], SEL:has([data-op
 - `@arcward/web` `biome check .`: 963 files clean. `typecheck`: clean.
 - `@arcward/web` `vitest --project node`: `268/268` files, `1,528/1,528` tests.
 - `node tools/check/src/cli.ts`: `17/17` repo checks.
-- Chromium (`[chromium-slot]`): see the board post / PR comment for `hud-layering-wave2.browser.test.ts`, the touched tools' browser tests and the full `pnpm check`.
+- Chromium (`[chromium-slot]`, latest `origin/main` `e29ad3949` merged → `206e0bd3a`, `pnpm install --frozen-lockfile --prefer-offline`):
+  - Targeted `--project chromium-isolated`: `hud-layering-wave2` (`4/4`), `quick-jump` (`8/8`, incl. the pinned button-above-overlay check), `overlooks` (`3/3`), `interaction-v2` (`1/1`), `ecology` (`5/5`), `webmcp/pill-layout` (`1/1`). **`6/6` files, `22/22` tests.**
+  - Full uncached **`pnpm check passed on 206e0bd3a in 102 s`**: `17/17` repo checks; web Node `269/269` / `1,532/1,532` + lint/typecheck/build; `@arcward/web:test:browser` `chromium-isolated` **`95/95` files / `247/247` tests**, copy config `22 passed | 1 skipped (23)` / `72 passed | 2 skipped (74)` (existing `skeleton-shared` skip).
 - Merge is held while `main-red` `#4739` is open (`#11727`).
