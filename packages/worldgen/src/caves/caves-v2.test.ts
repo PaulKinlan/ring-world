@@ -8,18 +8,21 @@ import { ringContext } from '../context/ring-context.ts';
 import { listWorldGenerators } from '../generators/registry.ts';
 import { type NearbyCaveEntrance, queryNearbyCaveEntrances } from './entrances.ts';
 import {
+  isCavePosInOneillWindow,
   isOneillOptionBCaveWindow,
+  ONEILL_CAVE_WINDOW_MARGIN_FRAC,
   optionBCaveWindowPairCount,
+  resolveCaveProfileForSpec,
   resolveGeneratorCaveProfile,
 } from './profiles.ts';
 import { caveSampleInto, caveSampleIntoWithWasm, evalCaveColumnDensitiesInto } from './sdf.ts';
 import { createCaveSample } from './types.ts';
 
 describe('M3-D Natural Caves, Starwells & Builders’ Undercroft v2 (packages/worldgen/src/caves)', () => {
-  it('excludes O’Neill Option B recessed -8 m glass strips (even 6 & odd 3 bands) from tunnels, undercroft, starwells & entrances', () => {
-    for (const bands of [6, 3]) {
+  it('excludes O’Neill Option B recessed -8 m glass strips (even 6, odd 3, & defaulted oneill-banded-v1) from tunnels, undercroft, starwells & entrances', () => {
+    for (const bands of [6, 3, undefined] as const) {
       const cylSpec = {
-        ...ringSpecFromName(`caves-oneill-${bands}`, cylinderPresets.islandThree).spec,
+        ...ringSpecFromName(`caves-oneill-${String(bands)}`, cylinderPresets.islandThree).spec,
         ends: 'caps' as const,
         bands,
         generator: 'oneill-banded-v1' as const,
@@ -35,6 +38,20 @@ describe('M3-D Natural Caves, Starwells & Builders’ Undercroft v2 (packages/wo
       const windowCenterS = (3 * C) / 12;
       const winTs0 = Math.floor(windowCenterS / TILE_BASE_M);
       const winS = windowCenterS - winTs0 * TILE_BASE_M;
+      const landCenterS = (1 * C) / 12;
+      const landTs0 = Math.floor(landCenterS / TILE_BASE_M);
+      const landS = landCenterS - landTs0 * TILE_BASE_M;
+      expect(isCavePosInOneillWindow(cylSpec, landTs0, landS)).toBe(false);
+      expect(isCavePosInOneillWindow(cylSpec, winTs0, winS)).toBe(true);
+      // Multi-tile wrap equivalence across full circumference.
+      expect(
+        isCavePosInOneillWindow(
+          cylSpec,
+          winTs0 + Math.round(C / TILE_BASE_M),
+          winS,
+          ONEILL_CAVE_WINDOW_MARGIN_FRAC,
+        ),
+      ).toBe(true);
 
       // 1. Neither pure-TS caveSampleInto nor WASM caveSampleIntoWithWasm nor column density
       // ever carves tunnels, caverns, starwells or undercroft inside Option B glass strips.
@@ -89,16 +106,39 @@ describe('M3-D Natural Caves, Starwells & Builders’ Undercroft v2 (packages/wo
     expect(resolveGeneratorCaveProfile('canyon-rift-v1').themeOverride).toBe('slot-cave');
     expect(resolveGeneratorCaveProfile('canyon-rift-v1').verticalStretchScale).toBeGreaterThan(1.3);
     expect(resolveGeneratorCaveProfile('badlands-hoodoos-v1').themeOverride).toBe('slot-cave');
+    expect(resolveGeneratorCaveProfile('mangrove-deltas-v1').themeOverride).toBe('root-hall');
+    expect(resolveGeneratorCaveProfile('mangrove-deltas-v1').sinkholeScale).toBeGreaterThan(1.1);
+    expect(resolveGeneratorCaveProfile('obsidian-steppes-v1').themeOverride).toBe('ember-tube');
+    expect(resolveGeneratorCaveProfile('obsidian-steppes-v1').tunnelScale).toBeGreaterThan(1.1);
 
-    // Every registered live generator (20+, future-proof for 22+) resolves cleanly.
+    // Defaulted closed cylinders resolve to their O'Neill cave profiles automatically.
+    const defaultOptBSpec = {
+      ...ringSpecFromName('caves-default-optb', cylinderPresets.islandThree).spec,
+      ends: 'caps' as const,
+      bands: 6,
+      generator: undefined,
+    };
+    expect(resolveCaveProfileForSpec(defaultOptBSpec).generatorId).toBe('oneill-banded-v1');
+    const defaultOptASpec = {
+      ...ringSpecFromName('caves-default-opta', cylinderPresets.islandThree).spec,
+      ends: 'caps' as const,
+      bands: 0,
+      generator: undefined,
+    };
+    expect(resolveCaveProfileForSpec(defaultOptASpec).generatorId).toBe('oneill-habitat-v1');
+
+    // Every registered live generator (24+, future-proof) resolves to a tailored profile cleanly.
     const live = listWorldGenerators();
-    expect(live.length).toBeGreaterThanOrEqual(20);
+    expect(live.length).toBeGreaterThanOrEqual(24);
     for (const g of live) {
       const prof = resolveGeneratorCaveProfile(g.id);
       expect(prof.generatorId).toBe(g.id);
       expect(prof.tunnelScale).toBeGreaterThan(0.5);
       expect(prof.cavernScale).toBeGreaterThan(0.5);
       expect(prof.sinkholeScale).toBeGreaterThan(0.5);
+      if (g.id !== 'ring-v1') {
+        expect(prof.themeOverride).not.toBeNull();
+      }
     }
 
     // Future unknown generator falls back gracefully to neutral scales.
@@ -107,28 +147,34 @@ describe('M3-D Natural Caves, Starwells & Builders’ Undercroft v2 (packages/wo
     expect(future.tunnelScale).toBe(1);
     expect(future.themeOverride).toBeNull();
 
-    // Pure-TS vs WASM parity holds identically on non-default themed generators.
-    const volcSpec = {
-      ...ringSpecFromName('volcanic-tubes-probe', { ringClass: 'bishop' }).spec,
-      generator: 'volcanic-caldera-v1' as const,
-    };
-    const volcCtx = ringContext(volcSpec);
-    const tsSample = createCaveSample();
-    const wasmSample = createCaveSample();
-    let sawEmber = false;
-    for (let ts0 = 10; ts0 < 40; ts0 += 3) {
-      for (let h = -30; h <= 20; h += 10) {
-        caveSampleInto(volcCtx, ts0, 12, 128, h, 140, -90, tsSample);
-        caveSampleIntoWithWasm(volcCtx, ts0, 12, 128, h, 140, -90, wasmSample);
-        expect(wasmSample.kind).toBe(tsSample.kind);
-        expect(wasmSample.theme).toBe(tsSample.theme);
-        expect(wasmSample.carveM).toBeCloseTo(tsSample.carveM, 4);
-        if (tsSample.carveM > 0 && tsSample.theme === 'ember-tube') {
-          sawEmber = true;
+    // Pure-TS vs WASM parity holds identically on non-default themed generators (incl. 23rd & 24th).
+    for (const [genId, expectedTheme] of [
+      ['volcanic-caldera-v1', 'ember-tube'],
+      ['mangrove-deltas-v1', 'root-hall'],
+      ['obsidian-steppes-v1', 'ember-tube'],
+    ] as const) {
+      const themedSpec = {
+        ...ringSpecFromName(`themed-caves-${genId}`, { ringClass: 'bishop' }).spec,
+        generator: genId,
+      };
+      const themedCtx = ringContext(themedSpec);
+      const tsSample = createCaveSample();
+      const wasmSample = createCaveSample();
+      let sawExpected = false;
+      for (let ts0 = 10; ts0 < 40; ts0 += 3) {
+        for (let h = -30; h <= 20; h += 10) {
+          caveSampleInto(themedCtx, ts0, 12, 128, h, 140, -90, tsSample);
+          caveSampleIntoWithWasm(themedCtx, ts0, 12, 128, h, 140, -90, wasmSample);
+          expect(wasmSample.kind).toBe(tsSample.kind);
+          expect(wasmSample.theme).toBe(tsSample.theme);
+          expect(wasmSample.carveM).toBeCloseTo(tsSample.carveM, 4);
+          if (tsSample.carveM > 0 && tsSample.theme === expectedTheme) {
+            sawExpected = true;
+          }
         }
       }
+      expect(sawExpected).toBe(true);
     }
-    expect(sawEmber).toBe(true);
   });
 
   it('discovers wrap-safe sorted entrances via queryNearbyCaveEntrances with reusable out array & meets < 0.05 ms warm budget', async () => {
