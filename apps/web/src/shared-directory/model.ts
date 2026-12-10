@@ -57,12 +57,26 @@ const GENERATOR_LABELS: Readonly<Record<string, string>> = {
   'basalt-columns-v1': 'Basalt Columns',
   'salt-flats-v1': 'Mirror Salt Flats',
   'cloud-forest-v1': 'Cloud Forest',
+  'sea-stacks-v1': 'Sea Stacks',
+  'limestone-cenotes-v1': 'Limestone Cenotes',
+  'mangrove-deltas-v1': 'Mangrove Deltas',
+  'obsidian-steppes-v1': 'Obsidian Steppes',
+  'bioluminescent-fjords-v1': 'Bioluminescent Fjords',
+  'redwood-calderas-v1': 'Redwood Calderas',
 };
 
 const GENERATOR_SLUGS: readonly { readonly token: string; readonly id: string }[] = [
   { token: 'oneill-banded', id: 'oneill-banded-v1' },
   { token: 'island-three-banded', id: 'oneill-banded-v1' },
   { token: 'oneill-habitat', id: 'oneill-habitat-v1' },
+  { token: 'bioluminescent-fjord', id: 'bioluminescent-fjords-v1' },
+  { token: 'bioluminescent', id: 'bioluminescent-fjords-v1' },
+  { token: 'redwood-caldera', id: 'redwood-calderas-v1' },
+  { token: 'redwood', id: 'redwood-calderas-v1' },
+  { token: 'sea-stack', id: 'sea-stacks-v1' },
+  { token: 'cenote', id: 'limestone-cenotes-v1' },
+  { token: 'mangrove', id: 'mangrove-deltas-v1' },
+  { token: 'obsidian', id: 'obsidian-steppes-v1' },
   { token: 'karst', id: 'karst-towers-v1' },
   { token: 'delta', id: 'braided-delta-v1' },
   { token: 'fjord', id: 'alpine-fjord-v1' },
@@ -86,10 +100,43 @@ const GENERATOR_SLUGS: readonly { readonly token: string; readonly id: string }[
   { token: 'cloud-forest', id: 'cloud-forest-v1' },
 ];
 
+/** Prototype-safe check for whether `id` has a curated Shared Directory generator label. */
+export function hasCuratedDirectoryGenerator(id: unknown): boolean {
+  if (typeof id !== 'string') return false;
+  const clean = id.trim().toLowerCase();
+  if (!clean) return false;
+  return Object.hasOwn(GENERATOR_LABELS, clean);
+}
+
+/**
+ * Resolves O'Neill Option B land/window pair count (`3` pairs for `3L+3W`), honoring explicit
+ * Option A (`bands < 2` -> `0`) and defaulting omitted/non-finite `bands` on `ends === 'caps'` +
+ * `oneill-banded-v1` to `3` pairs (`0` on open rings).
+ */
+export function resolveDirectoryOptionBBandPairs(
+  spec:
+    | { readonly ends?: unknown; readonly bands?: unknown; readonly generator?: unknown }
+    | null
+    | undefined,
+): number {
+  const ends = typeof spec?.ends === 'string' ? spec.ends.trim().toLowerCase() : '';
+  if (ends !== 'caps') return 0;
+  const rawBands = spec?.bands;
+  if (typeof rawBands === 'number' && Number.isFinite(rawBands)) {
+    const n = Math.floor(rawBands);
+    if (n < 2) return 0;
+    return n >= 4 && n % 2 === 0 ? n / 2 : n;
+  }
+  const gen = typeof spec?.generator === 'string' ? spec.generator.trim().toLowerCase() : '';
+  return gen === 'oneill-banded-v1' ? 3 : 0;
+}
+
 export function resolveDirectoryGeneratorLabel(rawId?: string | null): string {
   const clean = typeof rawId === 'string' && rawId.trim() ? rawId.trim().toLowerCase() : 'ring-v1';
-  const known = GENERATOR_LABELS[clean];
-  if (known) return known;
+  if (Object.hasOwn(GENERATOR_LABELS, clean)) {
+    const known = GENERATOR_LABELS[clean];
+    if (known) return known;
+  }
   const readable = clean
     .replace(/-v\d+$/i, '')
     .split('-')
@@ -441,6 +488,7 @@ export function isCleanViewActive(doc: Document | null | undefined): boolean {
   if (!doc) return false;
   try {
     if (doc.documentElement?.classList?.contains?.('aw-clean')) return true;
+    if (doc.body?.classList?.contains?.('aw-clean')) return true;
   } catch {
     // Ignore classList errors.
   }
