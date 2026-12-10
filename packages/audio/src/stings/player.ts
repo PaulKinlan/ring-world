@@ -3,6 +3,15 @@
 import { obs } from '@arcward/obs';
 import { clampFinite, safeSampleRate } from '../soundscape/dsp.ts';
 import {
+  createStingBuffer,
+  emptyStingSharedState,
+  readStingParams,
+  readStingSeq,
+  type StingViews,
+  stingViews,
+  writeStingParams,
+} from './shared.ts';
+import {
   emptyStingParams,
   formatStingCaption,
   isStingKind,
@@ -34,10 +43,16 @@ export interface CreateStingPlayerOptions {
   readonly onCaption?: (event: StingCaptionEvent) => void;
   /** Lazy AudioContext factory invoked on demand when `ctx` is omitted. */
   readonly createContext?: () => BaseAudioContext | null;
+  /** Optional external lock-free seqlock `SharedArrayBuffer` for cross-thread gain/mono/seed sync. */
+  readonly paramsBuffer?: SharedArrayBuffer | null;
+  /** Disable SAB parameter buffer allocation even when cross-origin isolated (for tests). */
+  readonly forceCopyParams?: boolean;
 }
 
 export interface StingPlayer {
   readonly disposed: boolean;
+  /** Lock-free seqlock parameter buffer when cross-origin isolated, else `null`. */
+  readonly paramsBuffer: SharedArrayBuffer | null;
   /** Triggers a procedural UI cue or earned-moment sting. Zero cost when muted or disposed. */
   play(kind: StingKind, opts?: StingTriggerOptions | null): boolean;
   setUiGain(v: number): void;
@@ -46,6 +61,18 @@ export interface StingPlayer {
   setSeed(seed: bigint | number): void;
   /** Stops all active one-shots and releases resources idempotently. */
   dispose(): void;
+}
+
+function isContextClosed(ctx: BaseAudioContext): boolean {
+  try {
+    return ctx?.state === 'closed';
+  } catch {
+    return true;
+  }
+}
+
+function ownProp<T extends object, K extends keyof T>(obj: T, key: K): T[K] | undefined {
+  return Object.hasOwn(obj, key) ? obj[key] : undefined;
 }
 
 function defaultCreateContext(): BaseAudioContext | null {
@@ -66,9 +93,16 @@ export function createStingPlayer(
   ctx?: BaseAudioContext | null,
   opts: CreateStingPlayerOptions | null | undefined = {},
 ): StingPlayer {
-  const safeOpts: CreateStingPlayerOptions = opts && typeof opts === 'object' ? opts : {};
+  const safeOpts: CreateStingPlayerOptions =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
+  const optCreateContext = ownProp(safeOpts, 'createContext');
+  const optInitialParams = ownProp(safeOpts, 'initialParams');
+  const optSeed = ownProp(safeOpts, 'seed');
+  const optOnCaption = ownProp(safeOpts, 'onCaption');
+  const optParamsBuffer = ownProp(safeOpts, 'paramsBuffer');
+  const optForceCopyParams = ownProp(safeOpts, 'forceCopyParams');
   const createCtxFn =
-    typeof safeOpts.createContext === 'function' ? safeOpts.createContext : defaultCreateContext;
+    typeof optCreateContext === 'function' ? optCreateContext : defaultCreateContext;
   let audioCtx: BaseAudioContext | null = ctx ?? null;
   let ownsContext = false;
   let contextAttempted = audioCtx !== null;
@@ -76,8 +110,63 @@ export function createStingPlayer(
   let outputConnected = false;
   let disposed = false;
 
-  const params = sanitizeStingParams(safeOpts.initialParams ?? {}, emptyStingParams());
-  let seed = ringPaletteFromSeed(safeOpts.seed ?? 0x9e37_79b9).seed;
+  const params = sanitizeStingParams(optInitialParams ?? {}, emptyStingParams());
+  let seed = ringPaletteFromSeed(optSeed ?? 0x9e37_79b9).seed;
+  let sharedParamsBuf: SharedArrayBuffer | null = null;
+  let sharedParamsViews: StingViews | null = null;
+  const sharedScratch = emptyStingSharedState();
+  let lastSharedSeq = 0;
+
+  if (!optForceCopyParams) {
+    if (optParamsBuffer) {
+      try {
+        sharedParamsViews = stingViews(optParamsBuffer);
+        sharedParamsBuf = optParamsBuffer;
+        const seq = readStingSeq(sharedParamsViews);
+        if (seq !== 0 && readStingParams(sharedParamsViews, sharedScratch)) {
+          params.uiGain = sharedScratch.uiGain;
+          params.musicGain = sharedScratch.musicGain;
+          params.mono = sharedScratch.mono;
+          seed = sharedScratch.seed;
+          lastSharedSeq = seq;
+        } else {
+          writeStingParams(sharedParamsViews, params, seed);
+          lastSharedSeq = readStingSeq(sharedParamsViews);
+        }
+      } catch {
+        sharedParamsViews = null;
+        sharedParamsBuf = null;
+      }
+    } else {
+      const alloc = createStingBuffer();
+      if (alloc.shared) {
+        sharedParamsBuf = alloc.buffer as SharedArrayBuffer;
+        sharedParamsViews = alloc.views;
+        writeStingParams(sharedParamsViews, params, seed);
+        lastSharedSeq = readStingSeq(sharedParamsViews);
+      }
+    }
+  }
+
+  const syncFromShared = (): void => {
+    if (!sharedParamsViews) return;
+    const seq = readStingSeq(sharedParamsViews);
+    if (seq === 0 || (seq & 1) !== 0 || seq === lastSharedSeq) return;
+    if (readStingParams(sharedParamsViews, sharedScratch)) {
+      if (params.mono !== sharedScratch.mono) cachedClick = null;
+      params.uiGain = sharedScratch.uiGain;
+      params.musicGain = sharedScratch.musicGain;
+      params.mono = sharedScratch.mono;
+      seed = sharedScratch.seed;
+      lastSharedSeq = seq;
+    }
+  };
+
+  const publishShared = (): void => {
+    if (!sharedParamsViews) return;
+    writeStingParams(sharedParamsViews, params, seed);
+    lastSharedSeq = readStingSeq(sharedParamsViews);
+  };
   const activeSources = new Map<AudioBufferSourceNode, GainNode | null>();
   // Cache short default ui-click AudioBuffer per (sampleRate, mono) for near-zero click latency.
   let cachedClick: { sampleRate: number; mono: boolean; buffer: AudioBuffer } | null = null;
@@ -99,7 +188,11 @@ export function createStingPlayer(
   const stopSource = (src: AudioBufferSourceNode, extraGain?: GainNode | null): void => {
     const mappedGain = activeSources.get(src) ?? extraGain ?? null;
     activeSources.delete(src);
-    src.onended = null;
+    try {
+      src.onended = null;
+    } catch {
+      // Ignore non-writable handler on torn-down source.
+    }
     try {
       src.stop();
     } catch {
@@ -133,7 +226,7 @@ export function createStingPlayer(
         return null;
       }
     }
-    if (!audioCtx || audioCtx.state === 'closed') {
+    if (!audioCtx || isContextClosed(audioCtx)) {
       output = null;
       outputConnected = false;
       cachedClick = null;
@@ -154,19 +247,28 @@ export function createStingPlayer(
     get disposed(): boolean {
       return disposed;
     },
+    get paramsBuffer(): SharedArrayBuffer | null {
+      return sharedParamsBuf;
+    },
 
     play(kind: StingKind, triggerOpts?: StingTriggerOptions | null): boolean {
       if (disposed || !isStingKind(kind)) return false;
+      syncFromShared();
       const safeTrigger: StingTriggerOptions =
-        triggerOpts && typeof triggerOpts === 'object' ? triggerOpts : {};
+        triggerOpts && typeof triggerOpts === 'object' && !Array.isArray(triggerOpts)
+          ? triggerOpts
+          : {};
+      const triggerPan = ownProp(safeTrigger, 'pan');
+      const triggerIntensity = ownProp(safeTrigger, 'intensity');
+      const triggerSeed = ownProp(safeTrigger, 'seed');
       const category = stingCategory(kind);
       const catGain = category === 'ui' ? params.uiGain : params.musicGain;
       if (!(catGain > 0)) return false;
 
       const caption = formatStingCaption(kind);
-      if (caption) {
+      if (caption && typeof optOnCaption === 'function') {
         try {
-          safeOpts.onCaption?.(caption);
+          optOnCaption(caption);
         } catch {
           // Isolate UI caption listener errors so audio playback stays intact.
         }
@@ -188,9 +290,9 @@ export function createStingPlayer(
         let audioBuf: AudioBuffer;
         const canReuseClick =
           kind === 'ui-click' &&
-          safeTrigger.pan === undefined &&
-          safeTrigger.intensity === undefined &&
-          safeTrigger.seed === undefined;
+          triggerPan === undefined &&
+          triggerIntensity === undefined &&
+          triggerSeed === undefined;
 
         if (
           canReuseClick &&
@@ -206,8 +308,9 @@ export function createStingPlayer(
             ? { uiGain: 1, musicGain: 1, mono: params.mono }
             : { ...params };
           const rendered = renderStingToBuffers(kind, sr, renderParams, {
-            ...safeTrigger,
-            seed: safeTrigger.seed ?? seed,
+            ...(triggerPan !== undefined ? { pan: triggerPan } : {}),
+            ...(triggerIntensity !== undefined ? { intensity: triggerIntensity } : {}),
+            seed: triggerSeed ?? seed,
           });
           audioBuf = c.createBuffer(2, rendered.left.length, sr);
           audioBuf.getChannelData(0).set(rendered.left);
@@ -270,10 +373,12 @@ export function createStingPlayer(
 
     setUiGain(v: number): void {
       params.uiGain = clampFinite(v, 0, 2, params.uiGain);
+      publishShared();
     },
 
     setMusicGain(v: number): void {
       params.musicGain = clampFinite(v, 0, 2, params.musicGain);
+      publishShared();
     },
 
     setMono(mono: boolean): void {
@@ -282,10 +387,12 @@ export function createStingPlayer(
         params.mono = next;
         cachedClick = null;
       }
+      publishShared();
     },
 
     setSeed(nextSeed: bigint | number): void {
       seed = ringPaletteFromSeed(nextSeed).seed;
+      publishShared();
     },
 
     dispose(): void {
@@ -299,6 +406,11 @@ export function createStingPlayer(
       const wasConnected = outputConnected;
       outputConnected = false;
       if (out && wasConnected) {
+        try {
+          out.gain.value = 0;
+        } catch {
+          // Ignore closed-context gain silencing error.
+        }
         try {
           out.disconnect();
         } catch {

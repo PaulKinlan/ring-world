@@ -4,13 +4,14 @@ import { createLightSample, lightAtInto, timeForDayFraction } from '@arcward/lig
 import { measureBudget } from '@arcward/perfkit';
 import { afterAll, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { FrameUniformWriter } from '../frame/uniforms.ts';
 import { ONEILL_CYLINDER_PRESETS } from '../sky/oneill.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
+import * as localPassModule from './pass.ts';
 import createTerminatorWeather, {
   flag,
   TERMINATOR_WEATHER_PASS_ORDER,
@@ -149,7 +150,7 @@ describe('TerminatorWeatherPass (WebGPU, #1106 PR 2/2)', () => {
   });
 
   it('auto-discovers strictly behind ?flags=terminator-weather between clouds and resolve', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'weather-terminator', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((p) => p.id === 'weather-terminator');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe(flag);

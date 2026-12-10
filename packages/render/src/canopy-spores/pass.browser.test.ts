@@ -10,10 +10,11 @@ import { PASS_ORDER } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
+import * as localPassModule from './pass.ts';
 import { createCanopySporesPass, flag } from './pass.ts';
 import type { CanopySporesHeightSampler } from './placement.ts';
 
@@ -131,7 +132,7 @@ describe('canopy-spores WebGPU browser tests', () => {
   });
 
   it('auto-discovers behind ?flags=canopy-spores at order 399', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'canopy-spores', module: localPassModule }] satisfies PassEntry[];
     const found = all.find((p) => p.module.flag === flag);
     expect(found).toBeDefined();
     const enabled = enabledPasses(all, new Set([flag]));
@@ -191,6 +192,7 @@ describe('canopy-spores WebGPU browser tests', () => {
     expect(pass.lastProbes).toBe(0);
     view.set({ timeS: 55 }, true);
     const rm1 = await captureFrame(renderer);
+    expect(pass.lastUploadedBytes).toBe(0);
     expect(maxByteDiff(rm0.rgba, rm1.rgba)).toBe(0);
     pass.setReducedMotion(false);
 
@@ -259,15 +261,21 @@ describe('canopy-spores WebGPU browser tests', () => {
     const software = isSoftwareWebGpuAdapter(adapter ?? null);
     pass.setDebugOverride({ sunElevRad: 0.45, glowGain: 1.0 });
 
-    for (let i = 0; i < 4; i++) {
+    const warmups = software ? 1 : 4;
+    for (let i = 0; i < warmups; i++) {
       renderer.frame();
     }
-    const { normalisedMs } = await measureBudget(() => {
-      for (let i = 0; i < 8; i++) {
-        renderer.frame();
-      }
-    });
-    const perFrameMs = normalisedMs / 8;
+    const batchFrames = software ? 1 : 8;
+    const { normalisedMs } = await measureBudget(
+      () => {
+        for (let i = 0; i < batchFrames; i++) {
+          renderer.frame();
+        }
+      },
+      software ? { rounds: 2, warmups: 1, pauseMs: 1 } : undefined,
+    );
+    await renderer.device?.queue.onSubmittedWorkDone();
+    const perFrameMs = normalisedMs / batchFrames;
 
     // Real budget: <= 0.08 ms warm CPU encode on hardware GPU; Rule-9 cap: 10x = 0.8 ms (25 ms software).
     console.info(

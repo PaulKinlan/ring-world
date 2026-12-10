@@ -199,4 +199,142 @@ describe('options panel browser integration', () => {
       await page.viewport(1280, 720);
     }
   });
+
+  it('keeps dialog.aw-opt-dialog full calc(100dvh - 36px) height in 844x390 landscape even with active captions, toast, and banners', async () => {
+    await page.viewport(844, 390);
+    const root = document.createElement('div');
+    root.style.cssText = 'position:fixed;inset:0;pointer-events:none';
+    document.body.appendChild(root);
+    const extras: HTMLElement[] = [];
+    const mem = new Map<string, string>();
+    const ui = mountUi(
+      root,
+      fakeApi({
+        storage: { getItem: (k) => mem.get(k) ?? null, setItem: (k, v) => void mem.set(k, v) },
+      }),
+    );
+    try {
+      const toastEl = root.querySelector<HTMLElement>('.aw-toast');
+      if (toastEl) {
+        toastEl.textContent = 'Link copied';
+        toastEl.classList.add('aw-show');
+      }
+      const captions = root.querySelector<HTMLElement>('[data-panel="audio-captions"]');
+      if (captions) {
+        captions.hidden = false;
+        for (const text of ['Arch horizon chord', 'Canopy breeze']) {
+          const pill = document.createElement('div');
+          pill.className = 'aw-cap-pill';
+          pill.textContent = text;
+          captions.append(pill);
+          extras.push(pill);
+        }
+      }
+      for (const cls of ['aw-oneill-pill', 'aw-first-light']) {
+        const el = document.createElement('div');
+        el.className = cls;
+        document.body.append(el);
+        extras.push(el);
+      }
+
+      root.querySelector<HTMLButtonElement>('.aw-opt-trigger')?.click();
+      const dialog = root.querySelector<HTMLDialogElement>('dialog.aw-opt-dialog');
+      expect(dialog?.open).toBe(true);
+      const rect = dialog?.getBoundingClientRect();
+      expect(Math.round(rect?.height ?? 0)).toBeGreaterThanOrEqual(340);
+    } finally {
+      ui.destroy();
+      root.remove();
+      for (const el of extras) el.remove();
+      await page.viewport(1280, 720);
+    }
+  });
+
+  it('copies the JSON performance report from Options when getPerformanceReport is wired', async () => {
+    const root = document.createElement('div');
+    root.style.cssText = 'position:fixed;inset:0;pointer-events:none';
+    document.body.appendChild(root);
+    const copied: string[] = [];
+    const mem = new Map<string, string>();
+    const ui = mountUi(
+      root,
+      fakeApi({
+        storage: { getItem: (k) => mem.get(k) ?? null, setItem: (k, v) => void mem.set(k, v) },
+        copyText: async (text) => {
+          copied.push(text);
+        },
+        getPerformanceReport: () =>
+          JSON.stringify({
+            device: { tier: 'laptop', backingSize: { width: 2880, height: 1800, dpr: 2 } },
+          }),
+      }),
+    );
+    try {
+      root.querySelector<HTMLButtonElement>('.aw-opt-trigger')?.click();
+      const btn = root.querySelector<HTMLButtonElement>('button[data-opt-perf-report="true"]');
+      expect(btn).not.toBeNull();
+      btn?.click();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(copied).toHaveLength(1);
+      expect(JSON.parse(copied[0] ?? '{}')).toMatchObject({
+        device: { tier: 'laptop', backingSize: { width: 2880, height: 1800, dpr: 2 } },
+      });
+    } finally {
+      ui.destroy();
+      root.remove();
+    }
+  });
+
+  it('toggles Show FPS / Perf HUD in core Options, persists to storage, invokes setPerfHud, and resets cleanly', async () => {
+    const root = document.createElement('div');
+    root.style.cssText = 'position:fixed;inset:0;pointer-events:none';
+    document.body.append(root);
+    const perfHudCalls: boolean[] = [];
+    const mem = new Map<string, string>();
+    const storage = {
+      getItem: (k: string) => mem.get(k) ?? null,
+      setItem: (k: string, v: string) => void mem.set(k, v),
+    };
+    const ui = mountUi(
+      root,
+      fakeApi({
+        storage,
+        setPerfHud: (enabled) => perfHudCalls.push(enabled),
+      }),
+    );
+    try {
+      expect(perfHudCalls).toEqual([]);
+      root.querySelector<HTMLButtonElement>('.aw-opt-trigger')?.click();
+      const btn = root.querySelector<HTMLButtonElement>('button[data-opt-toggle="showPerfHud"]');
+      expect(btn).not.toBeNull();
+      expect(btn?.getAttribute('aria-pressed')).toBe('false');
+      expect(btn?.textContent).toBe('Off');
+
+      btn?.click();
+      expect(btn?.getAttribute('aria-pressed')).toBe('true');
+      expect(btn?.textContent).toBe('On');
+      expect(perfHudCalls).toEqual([true]);
+      expect(JSON.parse(mem.get(OPTIONS_STORAGE_KEY) ?? '{}')).toMatchObject({
+        showPerfHud: true,
+      });
+
+      btn?.click();
+      expect(btn?.getAttribute('aria-pressed')).toBe('false');
+      expect(btn?.textContent).toBe('Off');
+      expect(perfHudCalls).toEqual([true, false]);
+
+      // Turning back ON then hitting Reset Defaults restores Off and invokes setPerfHud(false).
+      btn?.click();
+      expect(perfHudCalls).toEqual([true, false, true]);
+      const resetBtn = root.querySelector<HTMLButtonElement>('.aw-opt-footer button.aw-opt-btn');
+      resetBtn?.click();
+      expect(btn?.getAttribute('aria-pressed')).toBe('false');
+      expect(btn?.textContent).toBe('Off');
+      expect(perfHudCalls).toEqual([true, false, true, false]);
+    } finally {
+      ui.destroy();
+      root.remove();
+    }
+  });
 });

@@ -285,8 +285,10 @@ export function filterSharedEditEntries(
   category: SharedEditCategoryFilter = 'all',
   rawQuery = '',
 ): SharedEditOverlayEntry[] {
-  const q = rawQuery.trim().toLowerCase();
+  if (!Array.isArray(entries)) return [];
+  const q = typeof rawQuery === 'string' ? rawQuery.trim().toLowerCase() : '';
   const filtered = entries.filter((entry) => {
+    if (!entry || typeof entry !== 'object') return false;
     const attr = classifySharedEditAuthor(entry.authorId, entry.authorKind);
     if (filter !== 'all' && attr.kind !== filter) return false;
     const cat = classifySharedEditCategory(entry);
@@ -316,27 +318,38 @@ export function buildSharedEditsSummaryText(
     readonly query?: string;
   } = {},
 ): string {
-  const authorFilter = opts.authorFilter ?? 'all';
-  const categoryFilter = opts.categoryFilter ?? 'all';
-  const query = opts.query?.trim() ?? '';
-  const visible = filterSharedEditEntries(entries, authorFilter, categoryFilter, query);
+  const safeOpts = isRecord(opts) ? opts : {};
+  const safeEntries = Array.isArray(entries) ? entries : [];
+  const authorFilter =
+    safeOpts.authorFilter === 'agent' || safeOpts.authorFilter === 'human'
+      ? safeOpts.authorFilter
+      : 'all';
+  const categoryFilter =
+    safeOpts.categoryFilter === 'pins' ||
+    safeOpts.categoryFilter === 'notes' ||
+    safeOpts.categoryFilter === 'routes'
+      ? safeOpts.categoryFilter
+      : 'all';
+  const query = typeof safeOpts.query === 'string' ? safeOpts.query.trim() : '';
+  const visible = filterSharedEditEntries(safeEntries, authorFilter, categoryFilter, query);
   let pins = 0;
   let notes = 0;
   let routes = 0;
-  for (const op of entries) {
+  for (const op of safeEntries) {
+    if (!op || typeof op !== 'object') continue;
     const cat = classifySharedEditCategory(op);
     if (cat === 'pins') pins += 1;
     else if (cat === 'routes') routes += 1;
     else notes += 1;
   }
-  const ring = status.ringKey || 'ring-unknown';
-  const mode = status.sharedMode
+  const ring = status?.ringKey || 'ring-unknown';
+  const mode = status?.sharedMode
     ? `Shared /w/ (${status.online ? 'online' : 'offline'})`
     : 'Local /r/';
   const lines: string[] = [
     `# Arcward Shared Edits Summary — ${ring}`,
-    `Mode: ${mode} | Pending: ${status.pendingCount} | Synced: ${status.syncedCount} | Rolled back: ${status.rolledBackCount}`,
-    `Categories: ${pins} Pins · ${notes} Notes · ${routes} Routes | Showing: ${visible.length}/${entries.length} (author=${authorFilter}, category=${categoryFilter}${query ? `, q="${query}"` : ''})`,
+    `Mode: ${mode} | Pending: ${status?.pendingCount ?? 0} | Synced: ${status?.syncedCount ?? 0} | Rolled back: ${status?.rolledBackCount ?? 0}`,
+    `Categories: ${pins} Pins · ${notes} Notes · ${routes} Routes | Showing: ${visible.length}/${safeEntries.length} (author=${authorFilter}, category=${categoryFilter}${query ? `, q="${query}"` : ''})`,
   ];
   if (visible.length === 0) {
     lines.push('Edits: (none matching current filters)');
@@ -451,6 +464,39 @@ export function formatSharedWorldSyncLine(fb: SharedWorldSyncFeedback): string {
   return parts.join(' · ');
 }
 
+/** Overflow-safe absolute longitudinal metres wrapped into `[0, circumferenceM)`. */
+export function wrapSharedEditAbsS(pos: Readonly<RingPos>, circumferenceM: number): number {
+  if (
+    !pos ||
+    typeof pos !== 'object' ||
+    Array.isArray(pos) ||
+    typeof circumferenceM !== 'number' ||
+    !Number.isFinite(circumferenceM) ||
+    circumferenceM <= 0
+  ) {
+    return 0;
+  }
+  const ts0 = typeof pos.ts0 === 'number' && Number.isFinite(pos.ts0) ? pos.ts0 : 0;
+  const s = typeof pos.s === 'number' && Number.isFinite(pos.s) ? pos.s : 0;
+  if (Math.abs(ts0) <= 1e13 && Math.abs(s) <= 1e15) {
+    const direct = ts0 * TILE_BASE_M + s;
+    if (Number.isFinite(direct)) {
+      const w = floorMod(direct, circumferenceM);
+      return w >= circumferenceM ? 0 : normZero(w);
+    }
+  }
+  const tilesPerRing = circumferenceM / TILE_BASE_M;
+  const baseMod =
+    Number.isFinite(tilesPerRing) && tilesPerRing > 0 && Number.isInteger(tilesPerRing)
+      ? floorMod(floorMod(ts0, tilesPerRing) * TILE_BASE_M, circumferenceM)
+      : floorMod(floorMod(ts0, circumferenceM) * TILE_BASE_M, circumferenceM);
+  const sMod = floorMod(s, circumferenceM);
+  const combined = baseMod + sMod;
+  if (!Number.isFinite(combined)) return 0;
+  const wrapped = floorMod(combined, circumferenceM);
+  return wrapped >= circumferenceM ? 0 : normZero(wrapped);
+}
+
 /**
  * Checks whether a world coordinate `pos` falls on an O'Neill Option B glass window strip
  * (`ends === 'caps' && bands >= 2`) using exact wrap-safe `s = 0 / C` math.
@@ -464,11 +510,7 @@ export function isPosOnOneillWindowStrip(
   if (stripCount <= 0 || !Number.isFinite(circ) || circ <= 0) {
     return { onWindow: false, stripIndex: 0, pairCount: 0 };
   }
-  const tilesPerRing = circ / TILE_BASE_M;
-  const wrappedTs0 =
-    Number.isFinite(tilesPerRing) && tilesPerRing > 0 ? floorMod(pos.ts0, tilesPerRing) : 0;
-  const rawS = wrappedTs0 * TILE_BASE_M + (Number.isFinite(pos.s) ? pos.s : 0);
-  const wrappedS = Number.isFinite(rawS) ? floorMod(rawS, circ) : 0;
+  const wrappedS = wrapSharedEditAbsS(pos, circ);
   const stripIdx = floorMod(Math.floor((wrappedS / circ) * stripCount), stripCount);
   const pairCount = stripCount / 2;
   const stripIndex = Math.floor(stripIdx / 2) + 1;
@@ -492,27 +534,36 @@ export function chunkAndRegionForPos(
   pos: Readonly<RingPos>,
   circumferenceM: number,
 ): { chunk: SharedEditChunkCoord; rs: number; ru: number } {
-  const tilesPerRing = circumferenceM / TILE_BASE_M;
-  const wrappedTs0 =
-    Number.isFinite(tilesPerRing) && tilesPerRing > 0 ? floorMod(pos.ts0, tilesPerRing) : 0;
-  const rawS = wrappedTs0 * TILE_BASE_M + pos.s;
-  const absS =
-    Number.isFinite(rawS) && Number.isFinite(circumferenceM) && circumferenceM > 0
-      ? floorMod(rawS, circumferenceM)
+  const absS = wrapSharedEditAbsS(pos, circumferenceM);
+  const safeH =
+    pos &&
+    typeof pos === 'object' &&
+    !Array.isArray(pos) &&
+    typeof pos.h === 'number' &&
+    Number.isFinite(pos.h)
+      ? pos.h
+      : 0;
+  const safeU =
+    pos &&
+    typeof pos === 'object' &&
+    !Array.isArray(pos) &&
+    typeof pos.u === 'number' &&
+    Number.isFinite(pos.u)
+      ? pos.u
       : 0;
   const chunksAround =
-    Number.isFinite(circumferenceM) && circumferenceM > 0
+    typeof circumferenceM === 'number' && Number.isFinite(circumferenceM) && circumferenceM > 0
       ? Math.max(1, Math.round(circumferenceM / SHARED_EDIT_CHUNK_EDGE_M))
       : 1;
   const regionsAround =
-    Number.isFinite(circumferenceM) && circumferenceM > 0
+    typeof circumferenceM === 'number' && Number.isFinite(circumferenceM) && circumferenceM > 0
       ? Math.max(1, Math.round(circumferenceM / SHARED_EDIT_REGION_EDGE_M))
       : 1;
   const chunkX = floorMod(Math.floor(absS / SHARED_EDIT_CHUNK_EDGE_M), chunksAround);
-  const chunkY = Math.floor(pos.h / SHARED_EDIT_CHUNK_EDGE_M);
-  const chunkZ = Math.floor(pos.u / SHARED_EDIT_CHUNK_EDGE_M);
+  const chunkY = Math.floor(safeH / SHARED_EDIT_CHUNK_EDGE_M);
+  const chunkZ = Math.floor(safeU / SHARED_EDIT_CHUNK_EDGE_M);
   const rs = floorMod(Math.floor(absS / SHARED_EDIT_REGION_EDGE_M), regionsAround);
-  const ru = Math.floor(pos.u / SHARED_EDIT_REGION_EDGE_M);
+  const ru = Math.floor(safeU / SHARED_EDIT_REGION_EDGE_M);
   return {
     chunk: {
       chunkX: chunkX === 0 ? 0 : chunkX,
@@ -836,7 +887,9 @@ export function isSharedEditsCleanViewActive(doc?: DocGuardLike | null): boolean
   }
   if (typeof doc.querySelector === 'function') {
     try {
-      if (doc.querySelector('.aw-ui.aw-clean') != null) return true;
+      if (doc.querySelector('.aw-ui.aw-clean') != null || doc.querySelector('.aw-clean') != null) {
+        return true;
+      }
     } catch {
       // Ignore querySelector errors on minimal stubs.
     }

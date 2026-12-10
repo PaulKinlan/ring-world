@@ -49,19 +49,20 @@ export { RIM_LAUNCH_PLUMES_PASS_ORDER };
 const F32_ALIAS_WGSL = 'alias rl_f = f32;\nalias rl_vec3 = vec3<f32>;';
 const F16_ALIAS_WGSL = 'enable f16;\nalias rl_f = f16;\nalias rl_vec3 = vec3<f16>;';
 
+/** Builds composed `shader-f16` or `f32` WGSL source for `RimLaunchPlumesPass`. */
+export function buildRimLaunchPlumesShaderWgsl(useF16 = false): string {
+  return composeWgsl(
+    useF16 ? F16_ALIAS_WGSL : F32_ALIAS_WGSL,
+    FRAME_UNIFORMS_WGSL,
+    rimLaunchBodyWgsl,
+  );
+}
+
 /** Full composed `f32` WGSL source for `RimLaunchPlumesPass`. */
-export const RIM_LAUNCH_PLUMES_SHADER_WGSL = composeWgsl(
-  F32_ALIAS_WGSL,
-  FRAME_UNIFORMS_WGSL,
-  rimLaunchBodyWgsl,
-);
+export const RIM_LAUNCH_PLUMES_SHADER_WGSL = buildRimLaunchPlumesShaderWgsl(false);
 
 /** Full composed `shader-f16` WGSL source for `RimLaunchPlumesPass`. */
-export const RIM_LAUNCH_PLUMES_SHADER_F16_WGSL = composeWgsl(
-  F16_ALIAS_WGSL,
-  FRAME_UNIFORMS_WGSL,
-  rimLaunchBodyWgsl,
-);
+export const RIM_LAUNCH_PLUMES_SHADER_F16_WGSL = buildRimLaunchPlumesShaderWgsl(true);
 
 function safeDestroy(resource: { destroy(): void } | null | undefined): void {
   if (!resource) return;
@@ -101,6 +102,13 @@ export class RimLaunchPlumesPass implements RenderPass {
   #usingF16 = false;
 
   readonly #uniforms = new Float32Array(RIM_LAUNCH_PLUMES_UNIFORM_FLOATS);
+  readonly #uniformsU32 = new Uint32Array(
+    this.#uniforms.buffer,
+    this.#uniforms.byteOffset,
+    RIM_LAUNCH_PLUMES_UNIFORM_FLOATS,
+  );
+  readonly #lastUploadedUniforms = new Uint32Array(RIM_LAUNCH_PLUMES_UNIFORM_FLOATS);
+  #hasUploadedUniforms = false;
   readonly #scratch = createRimLaunchScratch();
   readonly #packResult = createRimLaunchPackResult();
 
@@ -126,6 +134,8 @@ export class RimLaunchPlumesPass implements RenderPass {
   lastHabitatMode: RimLaunchHabitatMode | null = null;
   lastBandPairs = 0;
   lastAirFactor = 0;
+  lastUploadedBytes = 0;
+  lastUsedF16 = false;
 
   constructor(opts: RimLaunchOptions = {}) {
     this.#reducedMotion = opts.reducedMotion === true;
@@ -157,14 +167,13 @@ export class RimLaunchPlumesPass implements RenderPass {
     this.#boundDepthView = null;
     safeDestroy(this.#paramsBuffer);
     this.#paramsBuffer = null;
+    this.#usingF16 = false;
+    this.lastUsedF16 = false;
+    this.lastUploadedBytes = 0;
+    this.#hasUploadedUniforms = false;
 
     let paramsBuffer: GPUBuffer | null = null;
     try {
-      const hasF16 = device.features?.has('shader-f16') === true;
-      const module = device.createShaderModule({
-        label: hasF16 ? 'rim-launch-plumes-f16' : 'rim-launch-plumes-f32',
-        code: hasF16 ? RIM_LAUNCH_PLUMES_SHADER_F16_WGSL : RIM_LAUNCH_PLUMES_SHADER_WGSL,
-      });
       const layout = device.createBindGroupLayout({
         label: 'rim-launch-plumes',
         entries: [
@@ -200,30 +209,57 @@ export class RimLaunchPlumesPass implements RenderPass {
       ];
       const primitive: GPUPrimitiveState = { topology: 'triangle-list', cullMode: 'none' };
 
-      const depthless = await createRenderPipelineCompat(device, {
-        label: 'rim-launch-plumes',
-        layout: pipelineLayout,
-        vertex: { module, entryPoint: 'vs_main', constants: { RL_HW_DEPTH: 0 } },
-        fragment: { module, entryPoint: 'fs_main', constants: { RL_HW_DEPTH: 0 }, targets },
-        primitive,
-      });
-      if (this.#destroyed || token !== this.#initToken) {
-        return;
-      }
+      const compilePipelines = async (
+        useF16: boolean,
+      ): Promise<{ depthless: GPURenderPipeline; readOnlyDepth: GPURenderPipeline } | null> => {
+        const module = device.createShaderModule({
+          label: useF16 ? 'rim-launch-plumes-f16' : 'rim-launch-plumes-f32',
+          code: useF16 ? RIM_LAUNCH_PLUMES_SHADER_F16_WGSL : RIM_LAUNCH_PLUMES_SHADER_WGSL,
+        });
+        const depthless = await createRenderPipelineCompat(device, {
+          label: 'rim-launch-plumes',
+          layout: pipelineLayout,
+          vertex: { module, entryPoint: 'vs_main', constants: { RL_HW_DEPTH: 0 } },
+          fragment: { module, entryPoint: 'fs_main', constants: { RL_HW_DEPTH: 0 }, targets },
+          primitive,
+        });
+        if (this.#destroyed || token !== this.#initToken) {
+          return null;
+        }
+        const readOnlyDepth = await createRenderPipelineCompat(device, {
+          label: 'rim-launch-plumes (ro-depth)',
+          layout: pipelineLayout,
+          vertex: { module, entryPoint: 'vs_main', constants: { RL_HW_DEPTH: 1 } },
+          fragment: { module, entryPoint: 'fs_main', constants: { RL_HW_DEPTH: 1 }, targets },
+          primitive,
+          depthStencil: {
+            format: SCENE_DEPTH_FORMAT,
+            depthWriteEnabled: false,
+            depthCompare: 'greater-equal',
+          },
+        });
+        if (this.#destroyed || token !== this.#initToken) {
+          return null;
+        }
+        return { depthless, readOnlyDepth };
+      };
 
-      const readOnlyDepth = await createRenderPipelineCompat(device, {
-        label: 'rim-launch-plumes (ro-depth)',
-        layout: pipelineLayout,
-        vertex: { module, entryPoint: 'vs_main', constants: { RL_HW_DEPTH: 1 } },
-        fragment: { module, entryPoint: 'fs_main', constants: { RL_HW_DEPTH: 1 }, targets },
-        primitive,
-        depthStencil: {
-          format: SCENE_DEPTH_FORMAT,
-          depthWriteEnabled: false,
-          depthCompare: 'greater-equal',
-        },
-      });
-      if (this.#destroyed || token !== this.#initToken) {
+      const wantF16 = device.features?.has('shader-f16') === true;
+      let usedF16 = wantF16;
+      let compiled: { depthless: GPURenderPipeline; readOnlyDepth: GPURenderPipeline } | null =
+        null;
+      if (wantF16) {
+        try {
+          compiled = await compilePipelines(true);
+        } catch {
+          if (this.#destroyed || token !== this.#initToken) return;
+          usedF16 = false;
+          compiled = await compilePipelines(false);
+        }
+      } else {
+        compiled = await compilePipelines(false);
+      }
+      if (!compiled || this.#destroyed || token !== this.#initToken) {
         return;
       }
 
@@ -232,13 +268,17 @@ export class RimLaunchPlumesPass implements RenderPass {
         size: RIM_LAUNCH_PLUMES_UNIFORM_BYTES,
         usage: BUFFER_USAGE_UNIFORM | BUFFER_USAGE_COPY_DST,
       });
+      if (this.#destroyed || token !== this.#initToken) {
+        return;
+      }
 
       this.#device = device;
       this.#layout = layout;
-      this.#pipeline = depthless;
-      this.#readOnlyDepthPipeline = readOnlyDepth;
+      this.#pipeline = compiled.depthless;
+      this.#readOnlyDepthPipeline = compiled.readOnlyDepth;
       this.#paramsBuffer = paramsBuffer;
-      this.#usingF16 = hasF16;
+      this.#usingF16 = usedF16;
+      this.lastUsedF16 = usedF16;
       paramsBuffer = null;
     } finally {
       safeDestroy(paramsBuffer);
@@ -252,6 +292,8 @@ export class RimLaunchPlumesPass implements RenderPass {
   encode(ctx: FrameContext): void {
     this.lastDrawCalls = 0;
     this.lastCoalesced = false;
+    this.lastUploadedBytes = 0;
+    this.lastUsedF16 = this.#usingF16;
 
     const device = this.#device;
     const layout = this.#layout;
@@ -315,13 +357,27 @@ export class RimLaunchPlumesPass implements RenderPass {
       return;
     }
 
-    device.queue.writeBuffer(
-      paramsBuffer,
-      0,
-      this.#uniforms.buffer,
-      this.#uniforms.byteOffset,
-      RIM_LAUNCH_PLUMES_UNIFORM_BYTES,
-    );
+    let uniformsDirty = !this.#hasUploadedUniforms;
+    if (!uniformsDirty) {
+      for (let i = 0; i < RIM_LAUNCH_PLUMES_UNIFORM_FLOATS; i++) {
+        if (this.#uniformsU32[i] !== this.#lastUploadedUniforms[i]) {
+          uniformsDirty = true;
+          break;
+        }
+      }
+    }
+    if (uniformsDirty) {
+      device.queue.writeBuffer(
+        paramsBuffer,
+        0,
+        this.#uniforms.buffer,
+        this.#uniforms.byteOffset,
+        RIM_LAUNCH_PLUMES_UNIFORM_BYTES,
+      );
+      this.#lastUploadedUniforms.set(this.#uniformsU32);
+      this.#hasUploadedUniforms = true;
+      this.lastUploadedBytes = RIM_LAUNCH_PLUMES_UNIFORM_BYTES;
+    }
 
     if (
       !this.#bindGroup ||
@@ -387,6 +443,9 @@ export class RimLaunchPlumesPass implements RenderPass {
     this.#depthAttachment.view = undefined as unknown as GPUTextureView;
     this.#device = null;
     this.#usingF16 = false;
+    this.lastUsedF16 = false;
+    this.lastUploadedBytes = 0;
+    this.#hasUploadedUniforms = false;
   }
 }
 

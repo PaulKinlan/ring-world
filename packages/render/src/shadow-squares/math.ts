@@ -1,4 +1,4 @@
-// Pure float64 CPU math & uniform packing for Niven's Ringworld Orbiting Shadow-Square
+// Pure float64 CPU math & uniform packing for Great Ring Orbiting Shadow-Square
 // Eclipse Curtain, Tether Filaments & Rim Twilight Glow (`?flags=shadow-squares`).
 // Zero GPU API dependencies; zero per-frame heap allocations.
 import { absS, floorMod, type LightSample, type RingPos, type RingSpec } from '@arcward/core';
@@ -261,7 +261,7 @@ export function computeShadowSquaresStateInto(
       eclipseAmt = clamp(1 - sunVis, 0, 1);
     }
   } else {
-    // Open orbital Ringworld: synthesize a canonical Niven 20-square inner shadow-square ring.
+    // Open orbital ring habitat: synthesize a canonical 20-square inner shadow-square ring.
     const dayS =
       ring.light?.kind === 'orbital' && ring.light.orbit
         ? clamp(cleanFinite(ring.light.orbit.dayLengthS, 86_400), 60, 1e9)
@@ -430,7 +430,7 @@ export function packShadowSquaresUniforms(
 
 /**
  * Pure CPU helper testing whether a local-frame unit ray `(dx, dy, dz)` intersects a near
- * shadow square or its connecting wire filament in front of the Ringworld arch.
+ * shadow square or its connecting wire filament in front of the ring habitat arch.
  * Mirrors the analytic ray-cylinder math in `shadow-squares.wgsl` for unit testing.
  */
 export function evaluateShadowSquareRayCpu(
@@ -453,7 +453,7 @@ export function evaluateShadowSquareRayCpu(
     return { nearPlateCov: 0, wireCov: 0, tNear: Number.POSITIVE_INFINITY };
   }
 
-  // Ringworld arch occlusion distance along this ray.
+  // Ring habitat arch occlusion distance along this ray.
   let tArch = Number.POSITIVE_INFINITY;
   const archDisc = b * b + a * state.cCyl;
   if (archDisc >= 0) {

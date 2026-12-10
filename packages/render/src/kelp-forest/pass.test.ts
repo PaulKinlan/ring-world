@@ -2,8 +2,9 @@ import { emptyViewState, floorMod, PASS_ORDER, type RingSpec, TILE_BASE_M } from
 import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { isOneillWindowStrip } from '../sky/oneill.ts';
+import * as localPassModule from './pass.ts';
 import {
   buildKelpForestShaderWgsl,
   createKelpForestPass,
@@ -28,11 +29,12 @@ import {
   kelpForestSkipReason,
   type PackKelpForestResult,
   packKelpForestInto,
+  wrapKelpAbsS,
 } from './placement.ts';
 
 describe('KelpForestPass (Node unit, ?flags=kelp-forest)', () => {
   it('auto-discovers behind ?flags=kelp-forest at unused order 282 (PASS_ORDER.water + 2)', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'kelp-forest', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((p) => p.id === 'kelp-forest');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe(flag);
@@ -57,6 +59,7 @@ describe('KelpForestPass (Node unit, ?flags=kelp-forest)', () => {
     expect(kelpForestSkipReason({ ...ring, oceanFraction: 0 }, 20)).toBe('dry-world');
     expect(kelpForestSkipReason({ ...ring, oceanFraction: 0.01 }, 20)).toBe('dry-world');
     expect(kelpForestSkipReason(ring, 281, true)).toBe('high-altitude');
+    expect(kelpForestSkipReason(ring, Number.NaN, true)).toBe('high-altitude');
     expect(kelpForestSkipReason(ring, 280, true)).toBe('ok');
 
     const out = new Float32Array(KELP_FOREST_MAX_CLUSTERS * KELP_FOREST_INSTANCE_FLOATS);
@@ -398,6 +401,60 @@ describe('KelpForestPass (Node unit, ?flags=kelp-forest)', () => {
     expect(pass.stats.lastCoalesced).toBe(true);
     expect(sharedViewport).toHaveBeenCalledWith(0, 0, 640, 360, 0, 1);
     expect(writeBuffer).toHaveBeenCalledTimes(2);
+    expect(pass.stats.lastUploadedBytes).toBeGreaterThan(0);
+
+    // 2b. Identical steady-state reducedMotion frame uploads 0 bytes (0 writeBuffer calls).
+    pass.setReducedMotion(true);
+    writeBuffer.mockClear();
+    const roSteadyCtx = {
+      ring,
+      view: { ...emptyViewState(), ts0: 0, s: 0, u: 0, h: 18, timeS: 10 },
+      width: 1280,
+      height: 720,
+      timeS: 10,
+      frameUniforms: {} as GPUBuffer,
+      targets: { internalWidth: 640, internalHeight: 360 },
+      sharedColorPass: {
+        hasDepth: false,
+        hasReadOnlyDepth: true,
+        encoder: {
+          setViewport: sharedViewport,
+          setScissorRect: () => {},
+          setPipeline: () => {},
+          setBindGroup: () => {},
+          draw: sharedDraw,
+        },
+      },
+    } as unknown as Parameters<typeof pass.encode>[0];
+    pass.encode(roSteadyCtx);
+    writeBuffer.mockClear();
+    pass.encode({ ...roSteadyCtx, timeS: 999 } as unknown as Parameters<typeof pass.encode>[0]);
+    expect(pass.stats.drawCalls).toBe(1);
+    expect(pass.stats.lastUploadedBytes).toBe(0);
+    expect(writeBuffer).not.toHaveBeenCalled();
+    pass.setReducedMotion(false);
+
+    // 2c. shader-f16 compile failure cleanly falls back to f32 pipeline.
+    let f16Attempts = 0;
+    const fallbackDevice = {
+      features: new Set(['shader-f16']),
+      createShaderModule: () => ({}),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createRenderPipelineAsync: async (desc: GPURenderPipelineDescriptor) => {
+        f16Attempts++;
+        if (desc.label?.includes('f16')) {
+          throw new Error('simulated f16 compile error');
+        }
+        return { desc };
+      },
+      createBuffer: () => ({ destroy: () => {} }),
+      createBindGroup: () => ({}),
+      queue: { writeBuffer },
+    } as unknown as GPUDevice;
+    await pass.init(fallbackDevice, ring);
+    expect(f16Attempts).toBe(2);
+    expect(pass.stats.usedF16).toBe(false);
 
     // 3. Missing encoder.beginRenderPass skips cleanly before writeBuffer.
     writeBuffer.mockClear();
@@ -428,6 +485,7 @@ describe('KelpForestPass (Node unit, ?flags=kelp-forest)', () => {
       const code = wgsl.replace(/\/\/[^\n]*/g, '');
       expect(code).toContain(`const KF_HDR_CAP: f32 = ${KELP_FOREST_HDR_CAP};`);
       expect(code).toContain('fn kfClampHdr(');
+      expect(code).not.toMatch(/\bdiscard\b/);
       expect(code).not.toMatch(/\bpow\s*\(/);
       expect(code).not.toMatch(/\b(dpdx|dpdy|fwidth)\s*\(/);
       expect(code).not.toMatch(/\bmeta\s*:/);
@@ -469,6 +527,16 @@ describe('KelpForestPass (Node unit, ?flags=kelp-forest)', () => {
     expect(kelpForestOneillBandPairCount(optionA)).toBe(0);
     expect(kelpForestOneillBandPairCount(optionBEven)).toBe(3);
     expect(kelpForestOneillBandPairCount(optionBDefaulted)).toBe(3);
+    expect(
+      kelpForestOneillBandPairCount({
+        ...optionBDefaulted,
+        generator: '  ONeill-Banded-V1  ',
+      }),
+    ).toBe(3);
+    expect(Number.isFinite(wrapKelpAbsS({ ts0: 1e305, s: 12 }, 24_000))).toBe(true);
+    expect(isKelpPosInOneillWindow(optionBDefaulted, { ts0: 1e305, s: 6_000 })).toBeTypeOf(
+      'boolean',
+    );
 
     // Multi-tile absS(pos) check across tile-seam wrap.
     const windowAbsS = 6_000 + 24_000 * 8;

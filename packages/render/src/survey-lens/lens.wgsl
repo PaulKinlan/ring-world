@@ -4,12 +4,25 @@
 // (`dpdx`/`dpdy`/`fwidth`), dynamic-res safe `textureDimensions(depthTex, 0)`,
 // and guarded `inverseSqrt`/`div` for Metal 3 & WebGPU safety.
 
+const SL_HDR_CAP: f32 = 2.4;
+
 override SL_USE_SPEC: bool = false;
 override SL_MARKER_COUNT: u32 = 4u;
 override SL_HAS_PULSE: bool = true;
 override SL_HAS_CONTOUR: bool = true;
 override SL_HAS_HYDRO: bool = true;
 override SL_HAS_RUIN: bool = true;
+
+// Metal-3 fast-math-safe ordered finite bounds (never use self-inequality).
+fn clampSurveyLensHdr(rgb: vec3<f32>) -> vec3<f32> {
+  let safe = vec3<f32>(
+    select(0.0, rgb.x, rgb.x >= 0.0 && rgb.x <= 1e20),
+    select(0.0, rgb.y, rgb.y >= 0.0 && rgb.y <= 1e20),
+    select(0.0, rgb.z, rgb.z >= 0.0 && rgb.z <= 1e20),
+  );
+  let peak = max(safe.x, max(safe.y, safe.z));
+  return select(safe, safe * (SL_HDR_CAP / max(peak, 1e-6)), peak > SL_HDR_CAP);
+}
 
 struct SurveyLensUniforms {
   // x: intensity [0,1], y: rangeM, z: contourStepM, w: scanPhase [0,1]
@@ -51,7 +64,7 @@ fn reconstructLensNormalFast(
   let pxY = clamp(px.y + stepY, 0, maxPx.y);
   let dX = textureLoad(depthTex, vec2<i32>(pxX, px.y), 0);
   let dY = textureLoad(depthTex, vec2<i32>(px.x, pxY), 0);
-  if (dX <= 0.0 || dY <= 0.0) {
+  if (!(dX > 0.0 && dX <= 1.0 && dY > 0.0 && dY <= 1.0)) {
     return vec4<f32>(0.0, 0.0, 1.0, 0.0);
   }
 
@@ -63,12 +76,18 @@ fn reconstructLensNormalFast(
   let vX = select(-rawX, rawX, stepX > 0);
   let vY = select(rawY, -rawY, stepY > 0);
   let nRaw = cross(vX, vY);
-  var n = nRaw * inverseSqrt(max(dot(nRaw, nRaw), 1e-24));
+  let nLen2 = dot(nRaw, nRaw);
+  var n = select(
+    vec3<f32>(0.0, 0.0, 1.0),
+    nRaw * inverseSqrt(max(nLen2, 1e-24)),
+    nLen2 > 1e-24 && nLen2 <= 1e20,
+  );
   if (dot(n, -pC) < 0.0) {
     n = -n;
   }
 
-  let maxDelta = max(abs(dX - depthC), abs(dY - depthC));
+  let rawDelta = max(abs(dX - depthC), abs(dY - depthC));
+  let maxDelta = select(0.0, rawDelta, rawDelta >= 0.0 && rawDelta <= 1.0);
   return vec4<f32>(n, maxDelta);
 }
 
@@ -93,16 +112,18 @@ fn fs(@builtin(position) fragPos: vec4<f32>) -> @location(0) vec4<f32> {
   var overlayAlpha = reticleRing * 0.24 + vig * 0.22;
 
   let depthC = textureLoad(depthTex, px, 0);
-  if (depthC > 0.0) {
+  if (depthC > 0.0 && depthC <= 1.0) {
     let ndcC = pixelToNdc(fragCenter, invDims);
     let rawRay = frame.invViewProj[0].xyz * ndcC.x + frame.invViewProj[1].xyz * ndcC.y + frame.invViewProj[3].xyz;
     let c2w = frame.invViewProj[2].w;
-    let invCw = select(0.0, 1.0 / c2w, abs(c2w) > 1e-12);
+    let invCw = select(0.0, 1.0 / c2w, abs(c2w) > 1e-12 && abs(c2w) <= 1e20);
     let invDepthC = 1.0 / max(depthC, 1e-30);
     let pC = rawRay * (invDepthC * invCw);
-    let distM = length(pC);
+    let rawDistSq = dot(pC, pC);
+    let distValid = rawDistSq >= 0.0 && rawDistSq <= 1e20;
+    let distM = select(1e9, sqrt(max(rawDistSq, 0.0)), distValid);
     let rangeM = max(lens.config.y, 10.0);
-    let rangeFade = 1.0 - smoothstep(rangeM * 0.68, rangeM, distM);
+    let rangeFade = select(0.0, 1.0 - smoothstep(rangeM * 0.68, rangeM, distM), distValid);
 
     if (rangeFade > 0.005) {
       let nJump = reconstructLensNormalFast(px, maxPx, invDims, depthC, invDepthC, pC, rawRay);
@@ -157,7 +178,7 @@ fn fs(@builtin(position) fragPos: vec4<f32>) -> @location(0) vec4<f32> {
             let dVec = pC - mk.xyz;
             let dSq = dot(dVec, dVec);
             let maxR = mkR * 1.2;
-            if (dSq <= maxR * maxR) {
+            if (dSq >= 0.0 && dSq <= maxR * maxR) {
               let dMk = sqrt(dSq);
               let ringPhase = fract(dMk / max(mkR * 0.35, 1.0) - scanPhase * pulseAmp);
               let mkRing = (1.0 - smoothstep(0.0, 0.14, abs(ringPhase - 0.5))) * (1.0 - smoothstep(0.0, mkR, dMk));
@@ -190,5 +211,8 @@ fn fs(@builtin(position) fragPos: vec4<f32>) -> @location(0) vec4<f32> {
     }
   }
 
-  return vec4<f32>(overlayCol, clamp(overlayAlpha * intensity, 0.0, 0.85));
+  let safeRgb = clampSurveyLensHdr(overlayCol);
+  let rawOutAlpha = overlayAlpha * intensity;
+  let safeAlpha = select(0.0, clamp(rawOutAlpha, 0.0, 0.85), rawOutAlpha >= 0.0 && rawOutAlpha <= 1e20);
+  return vec4<f32>(safeRgb, safeAlpha);
 }

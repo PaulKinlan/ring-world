@@ -2,10 +2,11 @@ import { PASS_ORDER, type RenderPass, TILE_BASE_M } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
+import * as localPassModule from './pass.ts';
 import createMeteorShowerPass, {
   flag,
   METEOR_SHOWER_PASS_ORDER,
@@ -59,7 +60,7 @@ describe('MeteorShowerPass (WebGPU, ?flags=meteor-shower)', () => {
   });
 
   it('renders meteoroid plasma streaks on Metal 3, skips bright-noon/vacuum/dormant, honors reducedMotion/occlusion, and coalesces cleanly', async () => {
-    const all = discoverPasses();
+    const all = [{ id: 'meteor-shower', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((p) => p.id === 'meteor-shower')).toBe(false);
     expect(enabledPasses(all, new Set([flag])).some((p) => p.id === 'meteor-shower')).toBe(true);
     expect(METEOR_SHOWER_PASS_ORDER).toBe(PASS_ORDER.clouds + 40);
@@ -154,6 +155,7 @@ describe('MeteorShowerPass (WebGPU, ?flags=meteor-shower)', () => {
     view.set({ timeS: 70.4 }, true);
     const calmFrameB = await captureFrame(r);
     expect(diffBytes(calmFrameA.rgba, calmFrameB.rgba)).toBe(0);
+    expect(pass.lastUploadedBytes).toBe(0);
     view.set({ timeS: 10.4 }, true);
     pass.setReducedMotion(false);
 

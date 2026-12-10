@@ -7,6 +7,11 @@
 // - Local Undo and 1-action author rollback
 import type { RingPos } from '@arcward/core';
 import { obs } from '@arcward/obs';
+import type { NetWorkerOutMessage } from '../live-presence/net-protocol.ts';
+import {
+  acquireSharedNetWorkerHost,
+  type NetWorkerHost,
+} from '../live-presence/net-worker-host.ts';
 import {
   type CanonicalSharedEditOp,
   chunkAndRegionForPos,
@@ -23,10 +28,25 @@ import {
 } from './types.ts';
 
 const DEFAULT_POLL_MS = 10_000;
+const MAX_POLL_MS = 3_600_000;
 const DEFAULT_MAX_PENDING = 128;
 const DEFAULT_MAX_ATTEMPTS = 6;
 const DEFAULT_BASE_BACKOFF_MS = 1_000;
 const MAX_BACKOFF_MS = 30_000;
+const MAX_SEEN_SEQS = 10_000;
+
+function own(obj: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
+
+function addBoundedSeq(set: Set<number>, seq: number): void {
+  if (set.has(seq)) return;
+  if (set.size >= MAX_SEEN_SEQS) {
+    const oldest = set.values().next().value;
+    if (oldest !== undefined) set.delete(oldest);
+  }
+  set.add(seq);
+}
 
 export interface SharedEditsClientOptions {
   readonly origin?: string;
@@ -56,6 +76,10 @@ export interface SharedEditsClientOptions {
   readonly nav?: Pick<Navigator, 'onLine'> | null;
   readonly onStatusChange?: (status: SharedEditsStatus) => void;
   readonly onDelta?: (detail: SharedEditDeltaEventDetail) => void;
+  /** Offload HTTP polling, JSON parsing & edit sync to the dedicated `net` Web Worker in browsers (default `true`). */
+  readonly useWorker?: boolean;
+  /** Optional `NetWorkerHost` injection for deterministic worker tests. */
+  readonly netHost?: NetWorkerHost | null;
 }
 
 export type SubmitEditClientResult =
@@ -71,22 +95,6 @@ interface PendingQueueItem {
   readonly entry: SharedEditOverlayEntry;
   attempts: number;
   nextAttemptMs: number;
-}
-
-interface RemoteChunkResponse {
-  readonly snapshot?: {
-    readonly upToSeq?: number;
-    readonly payload?: {
-      readonly activeBuilds?: readonly {
-        readonly entityId?: string;
-        readonly authorId?: string;
-        readonly authorKind?: string;
-        readonly part?: Record<string, unknown>;
-      }[];
-    };
-  } | null;
-  readonly ops?: readonly Record<string, unknown>[];
-  readonly nextSeq?: number;
 }
 
 function safeCall(fn: (() => void) | null | undefined): void {
@@ -109,14 +117,25 @@ function safeObsCount(name: string, n: number): void {
 function normalizeOrigin(raw: string | undefined): string {
   if (typeof raw === 'string') {
     const trimmed = raw.trim().replace(/\/+$/, '');
-    return trimmed === 'null' ? '' : trimmed;
+    if (!trimmed || trimmed === 'null') return '';
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') return parsed.origin;
+    } catch {
+      // Reject non-http(s) origin strings.
+    }
+    return '';
   }
   try {
     const o = globalThis.location?.origin;
-    return typeof o === 'string' && o !== 'null' ? o.replace(/\/+$/, '') : '';
+    if (typeof o === 'string' && o !== 'null') {
+      const parsed = new URL(o);
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') return parsed.origin;
+    }
   } catch {
     return '';
   }
+  return '';
 }
 
 function isPermanentRejectStatus(status: number): boolean {
@@ -187,6 +206,13 @@ export class SharedEditsClient {
   readonly #nav: Pick<Navigator, 'onLine'> | null;
   readonly #onStatusChange?: (status: SharedEditsStatus) => void;
   readonly #onDelta?: (detail: SharedEditDeltaEventDetail) => void;
+  readonly #allowWorker: boolean;
+  readonly #injectedNetHost: NetWorkerHost | null;
+  #netHost: NetWorkerHost | null = null;
+  #netClientId = 0;
+  #unsubNetHost: (() => void) | null = null;
+  #nextReqId = 1;
+  readonly #pendingReplies = new Map<number, (result: unknown) => void>();
 
   #ringKey: string;
   #circumferenceM: number;
@@ -216,6 +242,14 @@ export class SharedEditsClient {
 
   readonly #onVisibilityChange = (): void => {
     if (this.#stopped) return;
+    if (this.#netHost) {
+      this.#netHost.post({
+        type: 'se:visibility',
+        id: this.#netClientId,
+        hidden: this.#doc?.visibilityState === 'hidden',
+      });
+      return;
+    }
     if (this.#doc?.visibilityState === 'visible') {
       void this.syncNow();
     }
@@ -223,6 +257,10 @@ export class SharedEditsClient {
 
   readonly #onOnline = (): void => {
     if (this.#stopped) return;
+    if (this.#netHost) {
+      this.#netHost.post({ type: 'se:online', id: this.#netClientId, online: true });
+      return;
+    }
     const t = this.#now();
     for (const item of this.#pendingQueue) item.nextAttemptMs = t;
     this.#emitStatus();
@@ -231,63 +269,201 @@ export class SharedEditsClient {
 
   readonly #onOffline = (): void => {
     if (this.#stopped) return;
+    if (this.#netHost) {
+      this.#netHost.post({ type: 'se:online', id: this.#netClientId, online: false });
+      return;
+    }
     this.#emitStatus();
   };
 
   constructor(opts: SharedEditsClientOptions = {}) {
-    this.#origin = normalizeOrigin(opts.origin);
-    this.#ringKey = typeof opts.ringKey === 'string' ? opts.ringKey.trim().toLowerCase() : '';
+    const safeOpts: SharedEditsClientOptions =
+      opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
+    this.#origin = normalizeOrigin(safeOpts.origin);
+    this.#ringKey =
+      typeof safeOpts.ringKey === 'string' ? safeOpts.ringKey.trim().toLowerCase() : '';
     this.#circumferenceM =
-      typeof opts.circumferenceM === 'number' &&
-      Number.isFinite(opts.circumferenceM) &&
-      opts.circumferenceM > 0
-        ? opts.circumferenceM
+      typeof safeOpts.circumferenceM === 'number' &&
+      Number.isFinite(safeOpts.circumferenceM) &&
+      safeOpts.circumferenceM > 0
+        ? safeOpts.circumferenceM
         : 262_144;
-    this.#ends = opts.ends === 'caps' ? 'caps' : 'rim';
+    this.#ends = safeOpts.ends === 'caps' ? 'caps' : 'rim';
     this.#bands =
-      typeof opts.bands === 'number' && Number.isFinite(opts.bands) && opts.bands >= 1
-        ? Math.floor(opts.bands)
+      typeof safeOpts.bands === 'number' && Number.isFinite(safeOpts.bands) && safeOpts.bands >= 1
+        ? Math.floor(safeOpts.bands)
         : undefined;
     this.#generator =
-      typeof opts.generator === 'string' && opts.generator.trim().length > 0
-        ? opts.generator.trim()
+      typeof safeOpts.generator === 'string' && safeOpts.generator.trim().length > 0
+        ? safeOpts.generator.trim()
         : undefined;
     this.#authorId =
-      typeof opts.authorId === 'string' && opts.authorId.trim().length > 0
-        ? opts.authorId.trim()
+      typeof safeOpts.authorId === 'string' && safeOpts.authorId.trim().length > 0
+        ? safeOpts.authorId.trim()
         : 'explorer-local';
-    this.#sharedMode = Boolean(opts.sharedMode);
-    this.#allowOnUntouched = Boolean(opts.allowOnUntouched);
-    this.#hideAgents = Boolean(opts.hideAgents);
+    this.#sharedMode = Boolean(safeOpts.sharedMode);
+    this.#allowOnUntouched = Boolean(safeOpts.allowOnUntouched);
+    this.#hideAgents = Boolean(safeOpts.hideAgents);
     this.#pollIntervalMs =
-      typeof opts.pollIntervalMs === 'number' && Number.isFinite(opts.pollIntervalMs)
-        ? Math.max(0, Math.floor(opts.pollIntervalMs))
+      typeof safeOpts.pollIntervalMs === 'number' && Number.isFinite(safeOpts.pollIntervalMs)
+        ? Math.min(MAX_POLL_MS, Math.max(0, Math.floor(safeOpts.pollIntervalMs)))
         : DEFAULT_POLL_MS;
     this.#maxPendingOps =
-      typeof opts.maxPendingOps === 'number' && opts.maxPendingOps > 0
-        ? Math.min(512, Math.floor(opts.maxPendingOps))
+      typeof safeOpts.maxPendingOps === 'number' &&
+      Number.isFinite(safeOpts.maxPendingOps) &&
+      safeOpts.maxPendingOps > 0
+        ? Math.min(512, Math.floor(safeOpts.maxPendingOps))
         : DEFAULT_MAX_PENDING;
     this.#maxAttempts =
-      typeof opts.maxAttempts === 'number' && opts.maxAttempts > 0
-        ? Math.min(20, Math.floor(opts.maxAttempts))
+      typeof safeOpts.maxAttempts === 'number' &&
+      Number.isFinite(safeOpts.maxAttempts) &&
+      safeOpts.maxAttempts > 0
+        ? Math.min(20, Math.floor(safeOpts.maxAttempts))
         : DEFAULT_MAX_ATTEMPTS;
     this.#baseBackoffMs =
-      typeof opts.baseBackoffMs === 'number' && opts.baseBackoffMs >= 10
-        ? Math.min(MAX_BACKOFF_MS, Math.floor(opts.baseBackoffMs))
+      typeof safeOpts.baseBackoffMs === 'number' &&
+      Number.isFinite(safeOpts.baseBackoffMs) &&
+      safeOpts.baseBackoffMs >= 10
+        ? Math.min(MAX_BACKOFF_MS, Math.floor(safeOpts.baseBackoffMs))
         : DEFAULT_BASE_BACKOFF_MS;
     this.#fetchFn =
-      typeof opts.fetchFn === 'function'
-        ? opts.fetchFn
+      typeof safeOpts.fetchFn === 'function'
+        ? safeOpts.fetchFn
         : typeof globalThis.fetch === 'function'
           ? globalThis.fetch.bind(globalThis)
           : null;
-    this.#now = typeof opts.now === 'function' ? opts.now : () => Date.now();
-    this.#readPos = opts.readPos;
-    this.#doc = opts.doc !== undefined ? opts.doc : (globalThis.document ?? null);
-    this.#win = opts.win !== undefined ? opts.win : (globalThis.window ?? null);
-    this.#nav = opts.nav !== undefined ? opts.nav : (globalThis.navigator ?? null);
-    this.#onStatusChange = opts.onStatusChange;
-    this.#onDelta = opts.onDelta;
+    this.#now = typeof safeOpts.now === 'function' ? safeOpts.now : () => Date.now();
+    this.#readPos = typeof safeOpts.readPos === 'function' ? safeOpts.readPos : undefined;
+    this.#doc = safeOpts.doc !== undefined ? safeOpts.doc : (globalThis.document ?? null);
+    this.#win = safeOpts.win !== undefined ? safeOpts.win : (globalThis.window ?? null);
+    this.#nav = safeOpts.nav !== undefined ? safeOpts.nav : (globalThis.navigator ?? null);
+    this.#onStatusChange =
+      typeof safeOpts.onStatusChange === 'function' ? safeOpts.onStatusChange : undefined;
+    this.#onDelta = typeof safeOpts.onDelta === 'function' ? safeOpts.onDelta : undefined;
+    this.#allowWorker =
+      safeOpts.useWorker !== false &&
+      typeof safeOpts.fetchFn !== 'function' &&
+      typeof safeOpts.now !== 'function';
+    this.#injectedNetHost = safeOpts.netHost ?? null;
+  }
+
+  #syncOverlayFromWorker(ops: readonly SharedEditOverlayEntry[]): void {
+    this.#optimistic.clear();
+    this.#confirmed.clear();
+    for (const op of ops) {
+      if (op.state === 'pending') {
+        this.#optimistic.set(op.clientOpId, op);
+      } else {
+        this.#confirmed.set(op.clientOpId, op);
+      }
+    }
+  }
+
+  #ensureWorker(): NetWorkerHost | null {
+    if (this.#netHost) return this.#netHost;
+    if (this.#stopped || !this.#allowWorker || !this.isNetworkEnabled()) return null;
+    let host: NetWorkerHost | null = null;
+    if (this.#injectedNetHost) {
+      this.#injectedNetHost.retain();
+      host = this.#injectedNetHost;
+    } else {
+      host = acquireSharedNetWorkerHost();
+    }
+    if (!host) return null;
+
+    this.#netHost = host;
+    this.#netClientId = host.nextClientId();
+    this.#unsubNetHost = host.subscribe((msg: NetWorkerOutMessage) => {
+      if (this.#stopped) return;
+      if (msg.type === 'se:status' && msg.id === this.#netClientId) {
+        this.#syncOverlayFromWorker(msg.activeOps);
+        this.#rolledBackCount = msg.status.rolledBackCount;
+        this.#lastNotice = msg.status.lastNotice;
+        this.#emitStatus();
+        return;
+      }
+      if (msg.type === 'se:delta' && msg.id === this.#netClientId) {
+        this.#syncOverlayFromWorker(msg.activeOps);
+        if (msg.detail.message !== undefined) this.#lastNotice = msg.detail.message;
+        if (this.#onDelta) {
+          try {
+            this.#onDelta(msg.detail);
+          } catch {
+            // Isolate consumer callback errors.
+          }
+        }
+        return;
+      }
+      if (msg.type === 'se:reply' && msg.id === this.#netClientId) {
+        const resolve = this.#pendingReplies.get(msg.reqId);
+        if (resolve) {
+          this.#pendingReplies.delete(msg.reqId);
+          resolve(msg.result);
+        }
+      }
+    });
+
+    host.post({
+      type: 'se:init',
+      id: this.#netClientId,
+      config: {
+        origin: this.#origin,
+        ringKey: this.#ringKey,
+        circumferenceM: this.#circumferenceM,
+        ends: this.#ends,
+        bands: this.#bands,
+        generator: this.#generator,
+        authorId: this.#authorId,
+        sharedMode: this.#sharedMode,
+        allowOnUntouched: this.#allowOnUntouched,
+        hideAgents: this.#hideAgents,
+        pollIntervalMs: this.#pollIntervalMs,
+        maxPendingOps: this.#maxPendingOps,
+        maxAttempts: this.#maxAttempts,
+        baseBackoffMs: this.#baseBackoffMs,
+        online: this.isOnline(),
+      },
+    });
+    if (this.#activeChunk) {
+      host.post({
+        type: 'se:setPosition',
+        id: this.#netClientId,
+        pos: {
+          ts0: 0,
+          s: this.#activeChunk.chunkX * 32,
+          u: this.#activeChunk.chunkY * 32,
+          h: this.#activeChunk.chunkZ * 32,
+        },
+      });
+    }
+    for (const item of this.#pendingQueue) {
+      host.post({
+        type: 'se:submitOp',
+        id: this.#netClientId,
+        input: {
+          kind: item.entry.kind,
+          action: item.entry.action,
+          entityId: item.entry.entityId,
+          clientOpId: item.entry.clientOpId,
+          authorId: item.entry.authorId,
+          authorKind: item.entry.authorKind,
+          simTimeS: item.entry.simTimeS,
+          payload: item.entry.payload as unknown as Readonly<Record<string, unknown>>,
+        },
+        clientOpId: item.entry.clientOpId,
+        createdAt: item.entry.createdAt,
+      });
+    }
+    return host;
+  }
+
+  #requestWorker<T>(send: (reqId: number) => void, fallback: T): Promise<T> {
+    if (!this.#netHost || this.#stopped) return Promise.resolve(fallback);
+    const reqId = this.#nextReqId++;
+    return new Promise<T>((resolve) => {
+      this.#pendingReplies.set(reqId, (res) => resolve((res ?? fallback) as T));
+      send(reqId);
+    });
   }
 
   /** True iff network sync is allowed (strictly false on `/r/` untouched rings). */
@@ -372,6 +548,14 @@ export class SharedEditsClient {
       this.#chunkCursors.clear();
       this.#seenSeqs.clear();
       this.#lastNotice = null;
+      this.#netHost?.post({
+        type: 'se:setRing',
+        id: this.#netClientId,
+        ringKey: this.#ringKey,
+        circumferenceM: this.#circumferenceM,
+        sharedMode: this.#sharedMode,
+        meta: { ends: this.#ends, bands: this.#bands, generator: this.#generator },
+      });
       this.#emitDelta({ reason: 'reset' });
       this.#emitStatus();
     }
@@ -384,6 +568,11 @@ export class SharedEditsClient {
     this.#activeChunk = chunk;
     this.#activeRs = rs;
     this.#activeRu = ru;
+    this.#netHost?.post({
+      type: 'se:setPosition',
+      id: this.#netClientId,
+      pos: { ts0: pos.ts0, s: pos.s, u: pos.u, h: pos.h },
+    });
     if (
       !prev ||
       prev.chunkX !== chunk.chunkX ||
@@ -406,6 +595,11 @@ export class SharedEditsClient {
       this.#chunkCursors.clear();
     }
     this.#lastNotice = next ? 'Hiding AI explorer edits.' : 'Showing AI explorer edits.';
+    this.#netHost?.post({
+      type: 'se:setHideAgents',
+      id: this.#netClientId,
+      hide: this.#hideAgents,
+    });
     this.#emitDelta({ reason: 'filter' });
     this.#emitStatus();
   }
@@ -471,6 +665,13 @@ export class SharedEditsClient {
         attempts: 0,
         nextAttemptMs: this.#now(),
       });
+      this.#netHost?.post({
+        type: 'se:submitOp',
+        id: this.#netClientId,
+        input,
+        clientOpId: entry.clientOpId,
+        createdAt: entry.createdAt,
+      });
     } else {
       // Untouched `/r/` ring: keep pure local overlay with strictly zero network requests.
       this.#confirmed.set(entry.clientOpId, entry);
@@ -495,6 +696,13 @@ export class SharedEditsClient {
   }> {
     if (!this.isNetworkEnabled() || !this.isOnline() || this.#flushing) {
       return { sent: 0, rolledBack: 0, retried: 0, remaining: this.#pendingQueue.length };
+    }
+    const host = this.#ensureWorker();
+    if (host) {
+      return this.#requestWorker(
+        (reqId) => host.post({ type: 'se:flushQueue', id: this.#netClientId, reqId }),
+        { sent: 0, rolledBack: 0, retried: 0, remaining: this.#pendingQueue.length },
+      );
     }
     const fetchFn = this.#fetchFn;
     if (!fetchFn) {
@@ -546,9 +754,12 @@ export class SharedEditsClient {
           if (res.ok) {
             let seq: number | null = null;
             try {
-              const json = (await res.json()) as { seq?: unknown };
-              if (typeof json?.seq === 'number' && Number.isSafeInteger(json.seq)) {
-                seq = json.seq;
+              const json: unknown = await res.json();
+              if (json && typeof json === 'object' && !Array.isArray(json)) {
+                const rawSeq = own(json as Record<string, unknown>, 'seq');
+                if (typeof rawSeq === 'number' && Number.isSafeInteger(rawSeq)) {
+                  seq = rawSeq;
+                }
               }
             } catch {
               // Tolerate minimal 200 responses.
@@ -556,7 +767,7 @@ export class SharedEditsClient {
             if (this.#stopped || this.#ringKey !== item.ringKey) break;
             const liveIdx = this.#pendingQueue.indexOf(item);
             if (liveIdx === -1) continue;
-            if (seq !== null) this.#seenSeqs.add(seq);
+            if (seq !== null) addBoundedSeq(this.#seenSeqs, seq);
             this.#pendingQueue.splice(liveIdx, 1);
             this.#optimistic.delete(item.entry.clientOpId);
             const confirmed: SharedEditOverlayEntry = {
@@ -575,9 +786,14 @@ export class SharedEditsClient {
           let code = '';
           let errMsg = `HTTP ${res.status}`;
           try {
-            const errJson = (await res.json()) as { code?: unknown; error?: unknown };
-            if (typeof errJson?.code === 'string') code = errJson.code;
-            if (typeof errJson?.error === 'string') errMsg = errJson.error;
+            const errJson: unknown = await res.json();
+            if (errJson && typeof errJson === 'object' && !Array.isArray(errJson)) {
+              const rec = errJson as Record<string, unknown>;
+              const rawCode = own(rec, 'code');
+              const rawError = own(rec, 'error');
+              if (typeof rawCode === 'string') code = rawCode;
+              if (typeof rawError === 'string') errMsg = rawError;
+            }
           } catch {
             // Keep HTTP status fallback.
           }
@@ -676,6 +892,13 @@ export class SharedEditsClient {
     if (!this.isNetworkEnabled() || !this.isOnline()) {
       return { applied: 0, nextSeq: cursor };
     }
+    const host = this.#ensureWorker();
+    if (host) {
+      return this.#requestWorker(
+        (reqId) => host.post({ type: 'se:pullChunk', id: this.#netClientId, reqId, coord: chunk }),
+        { applied: 0, nextSeq: cursor },
+      );
+    }
     const fetchFn = this.#fetchFn;
     if (!fetchFn) return { applied: 0, nextSeq: cursor };
 
@@ -700,9 +923,9 @@ export class SharedEditsClient {
       return { applied: 0, nextSeq: cursor };
     }
 
-    let data: RemoteChunkResponse;
+    let rawJson: unknown;
     try {
-      data = (await res.json()) as RemoteChunkResponse;
+      rawJson = await res.json();
     } catch {
       this.#lastNotice = 'Invalid chunk JSON';
       this.#emitStatus();
@@ -711,27 +934,45 @@ export class SharedEditsClient {
     if (this.#stopped || this.#ringKey !== pullRingKey) {
       return { applied: 0, nextSeq: cursor };
     }
+    const dataObj =
+      rawJson && typeof rawJson === 'object' && !Array.isArray(rawJson)
+        ? (rawJson as Record<string, unknown>)
+        : null;
+    if (!dataObj) {
+      this.#lastNotice = 'Invalid chunk JSON';
+      this.#emitStatus();
+      return { applied: 0, nextSeq: cursor };
+    }
 
     let applied = 0;
     let nextCursor = cursor;
-    const ops = Array.isArray(data?.ops) ? data.ops : [];
+    const rawOps = own(dataObj, 'ops');
+    const ops = Array.isArray(rawOps) ? rawOps : [];
     for (const raw of ops) {
       if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
-      const seq = typeof raw.seq === 'number' && Number.isSafeInteger(raw.seq) ? raw.seq : null;
+      const rec = raw as Record<string, unknown>;
+      const rawSeq = own(rec, 'seq');
+      const seq = typeof rawSeq === 'number' && Number.isSafeInteger(rawSeq) ? rawSeq : null;
       if (seq !== null && seq > nextCursor) nextCursor = seq;
       if (seq !== null && this.#seenSeqs.has(seq)) continue;
-      const clientOpId = typeof raw.clientOpId === 'string' ? raw.clientOpId : '';
+      const rawClientOpId = own(rec, 'clientOpId');
+      const clientOpId = typeof rawClientOpId === 'string' ? rawClientOpId : '';
       if (!clientOpId) continue;
+      const rawAuthorId = own(rec, 'authorId');
+      const rawSimTimeS = own(rec, 'simTimeS');
+      const rawRs = own(rec, 'rs');
+      const rawRu = own(rec, 'ru');
+      const rawCreatedAt = own(rec, 'createdAt');
       const validated = validateClientSharedEditOp(
-        raw as unknown as SharedEditOpInput,
+        rec as unknown as SharedEditOpInput,
         this.#circumferenceM,
         {
-          authorId: typeof raw.authorId === 'string' ? raw.authorId : 'remote',
+          authorId: typeof rawAuthorId === 'string' ? rawAuthorId : 'remote',
           clientOpId,
-          simTimeS: typeof raw.simTimeS === 'number' ? raw.simTimeS : 0,
+          simTimeS: typeof rawSimTimeS === 'number' ? rawSimTimeS : 0,
           fallbackChunk: chunk,
-          fallbackRs: typeof raw.rs === 'number' ? raw.rs : this.#activeRs,
-          fallbackRu: typeof raw.ru === 'number' ? raw.ru : this.#activeRu,
+          fallbackRs: typeof rawRs === 'number' ? rawRs : this.#activeRs,
+          fallbackRu: typeof rawRu === 'number' ? rawRu : this.#activeRu,
         },
       );
       if (!validated.ok) continue;
@@ -740,11 +981,11 @@ export class SharedEditsClient {
         state: 'confirmed',
         seq,
         createdAt:
-          typeof raw.createdAt === 'number' && Number.isFinite(raw.createdAt)
-            ? raw.createdAt
+          typeof rawCreatedAt === 'number' && Number.isFinite(rawCreatedAt)
+            ? rawCreatedAt
             : this.#now(),
       };
-      if (seq !== null) this.#seenSeqs.add(seq);
+      if (seq !== null) addBoundedSeq(this.#seenSeqs, seq);
       this.#optimistic.delete(entry.clientOpId);
       this.#confirmed.set(entry.clientOpId, entry);
       if (!this.#hideAgents || entry.authorKind !== 'agent') {
@@ -753,8 +994,9 @@ export class SharedEditsClient {
       }
     }
 
-    if (typeof data.nextSeq === 'number' && Number.isSafeInteger(data.nextSeq)) {
-      nextCursor = Math.max(nextCursor, data.nextSeq);
+    const rawNextSeq = own(dataObj, 'nextSeq');
+    if (typeof rawNextSeq === 'number' && Number.isSafeInteger(rawNextSeq)) {
+      nextCursor = Math.max(nextCursor, rawNextSeq);
     }
     this.#chunkCursors.set(key, nextCursor);
     this.#emitStatus();
@@ -767,6 +1009,9 @@ export class SharedEditsClient {
    */
   undoLastLocalOp(): SharedEditOverlayEntry | null {
     if (this.#stopped) return null;
+    if (this.#netHost) {
+      this.#netHost.post({ type: 'se:undoLast', id: this.#netClientId });
+    }
     // Prefer undoing the newest pending optimistic edit first.
     for (let i = this.#pendingQueue.length - 1; i >= 0; i--) {
       const item = this.#pendingQueue[i];
@@ -814,7 +1059,9 @@ export class SharedEditsClient {
   async rollbackAuthorEdits(
     authorId = this.#authorId,
   ): Promise<{ readonly removedLocal: number; readonly serverSynced: boolean }> {
-    if (this.#stopped) return { removedLocal: 0, serverSynced: false };
+    if (this.#stopped || typeof authorId !== 'string') {
+      return { removedLocal: 0, serverSynced: false };
+    }
     const target = authorId.trim();
     if (!target) return { removedLocal: 0, serverSynced: false };
 
@@ -835,6 +1082,14 @@ export class SharedEditsClient {
     }
 
     const rollbackRingKey = this.#ringKey;
+    const host = this.#ensureWorker();
+    if (host) {
+      return this.#requestWorker(
+        (reqId) =>
+          host.post({ type: 'se:rollbackAuthor', id: this.#netClientId, reqId, authorId: target }),
+        { removedLocal, serverSynced: false },
+      );
+    }
     let serverSynced = false;
     if (this.isNetworkEnabled() && this.isOnline() && this.#fetchFn) {
       const url = `${this.#origin}${SHARED_EDITS_ENDPOINT_PREFIX}${encodeURIComponent(rollbackRingKey)}/edits/rollback`;
@@ -877,6 +1132,22 @@ export class SharedEditsClient {
     if (!this.isNetworkEnabled() || !this.isOnline()) {
       return { sent: 0, applied: 0, rolledBack: 0 };
     }
+    const host = this.#ensureWorker();
+    if (host) {
+      let sampledPos: RingPos | null = null;
+      if (this.#readPos) {
+        try {
+          const p = this.#readPos();
+          if (p) sampledPos = { ts0: p.ts0, s: p.s, u: p.u, h: p.h };
+        } catch {
+          // Isolate readPos failures.
+        }
+      }
+      return this.#requestWorker(
+        (reqId) => host.post({ type: 'se:syncNow', id: this.#netClientId, reqId, pos: sampledPos }),
+        { sent: 0, applied: 0, rolledBack: 0 },
+      );
+    }
     const flushed = await this.flushQueue();
     if (this.#pulling || this.#stopped || !this.#activeChunk) {
       return { sent: flushed.sent, applied: 0, rolledBack: flushed.rolledBack };
@@ -898,6 +1169,17 @@ export class SharedEditsClient {
     safeCall(() => this.#doc?.addEventListener('visibilitychange', this.#onVisibilityChange));
     safeCall(() => this.#win?.addEventListener('online', this.#onOnline));
     safeCall(() => this.#win?.addEventListener('offline', this.#onOffline));
+    const host = this.#ensureWorker();
+    if (host) {
+      host.post({
+        type: 'se:visibility',
+        id: this.#netClientId,
+        hidden: this.#doc?.visibilityState === 'hidden',
+      });
+      host.post({ type: 'se:start', id: this.#netClientId });
+      this.#emitStatus();
+      return;
+    }
     if (this.#pollIntervalMs > 0) {
       this.#pollTimer = setInterval(() => {
         if (this.#stopped || this.#doc?.visibilityState === 'hidden') return;
@@ -921,6 +1203,21 @@ export class SharedEditsClient {
     safeCall(() => this.#doc?.removeEventListener('visibilitychange', this.#onVisibilityChange));
     safeCall(() => this.#win?.removeEventListener('online', this.#onOnline));
     safeCall(() => this.#win?.removeEventListener('offline', this.#onOffline));
+    if (this.#netHost) {
+      safeCall(this.#unsubNetHost);
+      this.#unsubNetHost = null;
+      this.#netHost.post({ type: 'se:stop', id: this.#netClientId });
+      this.#netHost.release();
+      this.#netHost = null;
+    }
+    for (const resolve of this.#pendingReplies.values()) {
+      try {
+        resolve(undefined);
+      } catch {
+        // Ignore teardown resolution errors.
+      }
+    }
+    this.#pendingReplies.clear();
     this.#emitStatus();
   }
 

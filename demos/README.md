@@ -11,8 +11,11 @@
 - [`m2-m6-showcase`](m2-m6-showcase/README.md): unified M2–M6 interactive feature showcase with
   curated `?flags=*` bundles, Apple Metal 3 & WAT/WASM verified numbers, runtime hotkeys, and
   all 6 package `/wb/` workbenches.
-- [`kzinti-flycycle-garage`](kzinti-flycycle-garage/README.md): craft thrust, boost heat and
+- [`flycycle-garage`](flycycle-garage/README.md): craft thrust, boost heat and
   gravity envelopes compared across ring classes.
+- [`flight-and-boost-lab`](flight-and-boost-lab/README.md): Foot/Suit, Arcward Flycycle, and
+  Pulse-Boost Ship cockpit telemetry, Mach slipstream shocks, Coriolis `delta-g`, and trial split
+  envelopes compared across ring classes (`#2329`).
 - [`terminator-weather-lab`](terminator-weather-lab/README.md): a small WebAssembly kernel for
   temperature drop and storm shear at the shadow-square terminator, checked against TypeScript.
 - [`wasm-and-audio-lab`](wasm-and-audio-lab/README.md): every WebAssembly kernel against its

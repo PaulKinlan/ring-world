@@ -117,13 +117,14 @@ describe('TwilightArchPass (WebGPU, ?flags=twilight-arch)', () => {
     expect(zodStats.b).toBeGreaterThanOrEqual(zodStats.r);
     expect(maxByteDiff(twFrame.rgba, zodFrame.rgba)).toBeGreaterThan(5);
 
-    // 3. Reduced motion freezes frames to exact 0-byte diff across +60 s.
+    // 3. Reduced motion freezes frames to exact 0-byte diff across +60 s with 0-byte upload dedup.
     pass.setReducedMotion(true);
     pass.setDebugOverride({ sunElevRad: -0.01, antiAzimuthRad: 0, timeS: 0 });
     const frozenA = await captureFrame(r);
     pass.setDebugOverride({ sunElevRad: -0.01, antiAzimuthRad: 0, timeS: 60 });
     const frozenB = await captureFrame(r);
     expect(maxByteDiff(frozenA.rgba, frozenB.rgba)).toBe(0);
+    expect(pass.lastUploadedBytes).toBe(0);
 
     // 4. Midday, closed O'Neill cylinder, and vacuum fast-skip with strict 0 draws & 0 pixels.
     pass.setReducedMotion(false);

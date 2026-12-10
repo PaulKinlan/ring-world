@@ -2,6 +2,7 @@
 // feature flags in ?flags= (src/skeleton/wire.ts); startApp does the boot.
 import { publishBuildInfoToDocument } from './build-info.ts';
 import { startSkeleton } from './skeleton/wire.ts';
+import { registerServiceWorker } from './sw-register.ts';
 
 publishBuildInfoToDocument(document);
 
@@ -14,4 +15,5 @@ if (new URLSearchParams(location.search).has('phone-report')) {
   const canvas = document.getElementById('game') as HTMLCanvasElement;
   const message = document.getElementById('boot-message') as HTMLElement;
   startSkeleton({ canvas, message });
+  void registerServiceWorker();
 }

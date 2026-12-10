@@ -333,8 +333,9 @@ describe('EndcapVeilPass (WebGPU, ?flags=endcap-veil)', () => {
       () => {
         renderer.frame();
       },
-      { rounds: 10, warmups: 4, pauseMs: 5 },
+      isSoftware ? { rounds: 2, warmups: 1, pauseMs: 1 } : { rounds: 10, warmups: 4, pauseMs: 5 },
     );
+    await renderer.device?.queue.onSubmittedWorkDone();
 
     console.info(
       `[endcap-veil] 1080p high CPU encode: normalised=${budget.normalisedMs.toFixed(4)} ms, f16=${pass.usingF16}, software=${isSoftware}`,

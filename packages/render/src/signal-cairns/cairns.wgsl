@@ -44,10 +44,40 @@ struct VOut {
 
 fn safeNorm3(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
   let l2 = dot(v, v);
-  if (l2 <= 1e-10) {
+  if (!(l2 > 1e-10 && l2 <= 1e20)) {
     return fallback;
   }
   return v * inverseSqrt(l2);
+}
+
+// Metal-3 fast-math-safe ordered finite sanitizers (zero self-equality idioms).
+fn clampCairnHdr(rawCol: vec3<f32>) -> vec3<f32> {
+  let inRange = (rawCol >= vec3<f32>(0.0)) & (rawCol <= vec3<f32>(1e20));
+  let safe = select(
+    select(vec3<f32>(0.0), vec3<f32>(CAIRN_HDR_CAP), rawCol > vec3<f32>(1e20)),
+    rawCol,
+    inRange,
+  );
+  let peak = max(safe.r, max(safe.g, safe.b));
+  if (peak <= CAIRN_HDR_CAP) {
+    return safe;
+  }
+  return safe * (CAIRN_HDR_CAP / peak);
+}
+
+fn cairnSafeF16Vec3(v: vec3<f32>) -> sc_v3 {
+  let ok = (v >= vec3<f32>(0.0)) & (v <= vec3<f32>(1024.0));
+  let clamped = select(
+    select(vec3<f32>(0.0), vec3<f32>(1024.0), v > vec3<f32>(1024.0)),
+    v,
+    ok,
+  );
+  return sc_v3(sc_f(clamped.r), sc_f(clamped.g), sc_f(clamped.b));
+}
+
+fn cairnSafeF16Scalar(v: f32, hi: f32) -> sc_f {
+  let ok = v >= 0.0 && v <= 1e20;
+  return sc_f(select(select(0.0, hi, v > 1e20), min(v, hi), ok));
 }
 
 fn quadUv(vid: u32) -> vec2<f32> {
@@ -59,7 +89,7 @@ fn quadUv(vid: u32) -> vec2<f32> {
 @vertex
 fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOut {
   var out: VOut;
-  out.pos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+  out.pos = vec4<f32>(2.0, 2.0, 0.0, 1.0);
   out.uv = vec2<f32>(0.0);
   out.metaGlowFade = vec4<f32>(0.0);
   out.stoneLitFade = vec3<f32>(0.0);
@@ -78,11 +108,15 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
   let charge = clamp(inst.attrs.x, 0.0, 1.0);
   let scale = max(inst.attrs.y, 0.25);
   let patina = clamp(inst.attrs.z, 0.0, 1.0);
-  let distM = max(inst.attrs.w, 0.35);
+  let rawDistM = inst.attrs.w;
+  if (!(rawDistM >= 0.0 && rawDistM <= 1e20)) {
+    return out;
+  }
+  let distM = max(rawDistM, 0.35);
 
   let maxRange = select(20000.0, 500000.0, isBeacon);
   let distFade = 1.0 - smoothstep(maxRange * 0.72, maxRange, distM);
-  if (distFade <= 0.002) {
+  if (!(distFade > 0.002)) {
     return out;
   }
 
@@ -94,7 +128,7 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
 
   let midWorld = basePos + vec3<f32>(0.0, 0.0, totalHeightM * 0.5);
   let centerClip = frame.viewProj * vec4<f32>(midWorld, 1.0);
-  if (centerClip.w <= 1e-6) {
+  if (!(centerClip.w > 1e-6 && centerClip.w <= 1e20)) {
     return out;
   }
   let centerNdc = centerClip.xyz / centerClip.w;
@@ -213,9 +247,9 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let bevelRim = smoothstep(-0.075, -0.008, minEdge) * stoneMask;
   let upperCatch = clamp(0.55 - 0.55 * p.x + 0.35 * p.y, 0.0, 1.0);
   let catchlight = bevelRim * upperCatch * in.metaGlowFade.w;
-  let starCol = sc_v3(sc_f(cairns.starTint.r), sc_f(cairns.starTint.g), sc_f(cairns.starTint.b));
-  let stoneBase = sc_v3(sc_f(in.stoneLitFade.r), sc_f(in.stoneLitFade.g), sc_f(in.stoneLitFade.b));
-  var outRgb16 = stoneBase * sc_f(facet * stoneMask) + starCol * sc_f(catchlight);
+  let starCol = cairnSafeF16Vec3(cairns.starTint.rgb);
+  let stoneBase = cairnSafeF16Vec3(in.stoneLitFade);
+  var outRgb16 = stoneBase * cairnSafeF16Scalar(facet * stoneMask, 8.0) + starCol * cairnSafeF16Scalar(catchlight, 8.0);
 
   // Subtle WCAG-calm resonant mineral veins hugging stacked stone seams when charged.
   if (CAIRN_HAS_CHARGE && stoneMask > 0.01 && in.metaGlowFade.z > 0.001) {
@@ -223,11 +257,11 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     let veinLine = 1.0 - smoothstep(0.02, 0.16, seamWave);
     let veinCol = sc_v3(sc_f(0.45), sc_f(0.84), sc_f(0.96));
     let veinAmp = veinLine * stoneMask * clamp(in.metaGlowFade.z, 0.0, 1.6) * 0.14;
-    outRgb16 = outRgb16 + veinCol * sc_f(veinAmp);
+    outRgb16 = outRgb16 + veinCol * cairnSafeF16Scalar(veinAmp, 8.0);
   }
 
   // Warm lantern ember core + soft inverse-quadratic HDR glow (power-free math).
-  if (CAIRN_HAS_CHARGE && r2 < 1.0) {
+  if (CAIRN_HAS_CHARGE && r2 >= 0.0 && r2 < 1.0) {
     let w = clamp(1.0 - r2, 0.0, 1.0);
     let w2 = w * w;
     let w4 = w2 * w2;
@@ -237,16 +271,11 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
       sc_v3(sc_f(1.0), sc_f(0.90), sc_f(0.56)),
       sc_f(w2),
     );
-    outRgb16 = outRgb16 + lanternHue * sc_f((w4 * 0.45 + w8 * 1.15) * in.metaGlowFade.z);
+    outRgb16 = outRgb16 + lanternHue * cairnSafeF16Scalar((w4 * 0.45 + w8 * 1.15) * in.metaGlowFade.z, 64.0);
   }
 
-  // Hue-preserving HDR ceiling so beacons bloom richly without clipping colour channels.
-  var outRgb = vec3<f32>(outRgb16);
-  let peak = max(outRgb.r, max(outRgb.g, outRgb.b));
-  if (peak > CAIRN_HDR_CAP) {
-    outRgb = outRgb * (CAIRN_HDR_CAP / peak);
-  }
-
-  let alpha = stoneMask * distFade;
+  // Hue-preserving Metal-3 ordered finite HDR ceiling so beacons bloom richly without fireflies.
+  let outRgb = clampCairnHdr(vec3<f32>(outRgb16));
+  let alpha = select(0.0, clamp(stoneMask * distFade, 0.0, 1.0), distFade >= 0.0 && distFade <= 1.0);
   return vec4<f32>(outRgb, alpha);
 }

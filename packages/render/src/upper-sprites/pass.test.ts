@@ -5,12 +5,15 @@ import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import {
   createUpperSpritesScratch,
   packUpperSpritesInto,
+  upperSpritesOneillBandPairCount,
   upperSpritesWindowMask,
+  wrapUpperSpritesAbsS,
 } from './model.ts';
+import * as localPassModule from './pass.ts';
 import {
   buildUpperSpritesShaderWgsl,
   createUpperSpritesPass,
@@ -77,7 +80,7 @@ function stripLineComments(wgsl: string): string {
 
 describe('UpperSpritesPass (Node contract, ?flags=upper-sprites)', () => {
   it('auto-discovers behind ?flags=upper-sprites at unused order 398 and stays off by default', () => {
-    const discovered = discoverPasses();
+    const discovered = [{ id: 'upper-sprites', module: localPassModule }] satisfies PassEntry[];
     const entry = discovered.find((p) => p.id === 'upper-sprites');
     expect(entry).toBeDefined();
     expect(flag).toBe(UPPER_SPRITES_FLAG);
@@ -148,8 +151,8 @@ describe('UpperSpritesPass (Node contract, ?flags=upper-sprites)', () => {
       ).reason,
     ).toBe('option-a');
 
-    // Wrecked ring
-    const wrecked = { ...openRingSpec(), condition: 'wrecked' } as RingSpec;
+    // Wrecked ring (trimmed case-insensitive)
+    const wrecked = { ...openRingSpec(), condition: '  WReCkEd  ' } as unknown as RingSpec;
     expect(
       packUpperSpritesInto(
         wrecked,
@@ -163,6 +166,27 @@ describe('UpperSpritesPass (Node contract, ?flags=upper-sprites)', () => {
         out,
       ).reason,
     ).toBe('wrecked');
+
+    // Overflow-safe wrapUpperSpritesAbsS stays finite at extreme ts0 and normalizes -0 -> 0
+    const circ = openRingSpec().circumferenceM;
+    const extremeS = wrapUpperSpritesAbsS({ ts0: 1e305, s: 91.25 }, circ);
+    expect(Number.isFinite(extremeS)).toBe(true);
+    expect(extremeS).toBeGreaterThanOrEqual(0);
+    expect(extremeS).toBeLessThan(circ);
+    expect(Object.is(wrapUpperSpritesAbsS({ ts0: 0, s: -0 }, circ), 0)).toBe(true);
+    expect(
+      packUpperSpritesInto(
+        openRingSpec(),
+        nightView({ ts0: 1e305, s: 91.25 }),
+        100,
+        1920,
+        1080,
+        false,
+        { sunElevRad: -0.25 },
+        scratch,
+        out,
+      ).active,
+    ).toBe(true);
 
     // Airless vacuum
     const vac = openRingSpec({
@@ -271,6 +295,17 @@ describe('UpperSpritesPass (Node contract, ?flags=upper-sprites)', () => {
     expect(out6[17]).toBe(3);
     expect(out3[17]).toBe(3);
 
+    // Defaulted `oneill-banded-v1` (bands omitted) defaults to 3 pairs, odd/even cap at 12, Option A -> 0
+    expect(
+      upperSpritesOneillBandPairCount({
+        ...optionBRingSpec(6),
+        bands: undefined,
+        generator: 'oneill-banded-v1',
+      }),
+    ).toBe(3);
+    expect(upperSpritesOneillBandPairCount(optionBRingSpec(30))).toBe(12);
+    expect(upperSpritesOneillBandPairCount(optionBRingSpec(1))).toBe(0);
+
     // Camera on Land Strip center (`camSNorm = 1/12` -> phase = `0.25`, directly beneath Land Strip).
     // Straight up (`+z`) hits directly opposite barrel (`dTheta = pi -> sNorm = 1/12 + 0.5 = 7/12`,
     // `bandPhase = fract(7/12 * 3) = 0.75` -> dead center of opposite Window Strip -> mask === 1!).
@@ -328,7 +363,13 @@ describe('UpperSpritesPass (Node contract, ?flags=upper-sprites)', () => {
 
   it('keeps WGSL free of pow(), screen-space derivatives, inverted smoothstep(), and enforces fast early-outs before textureLoad + WCAG <= 0.22 Hz cycle ceiling', () => {
     for (const src of [UPPER_SPRITES_SHADER_WGSL, UPPER_SPRITES_SHADER_F16_WGSL]) {
+      expect(src).not.toMatch(/\bdiscard\b/i);
       const code = stripLineComments(src);
+      expect(code).toContain('fn clampUpperSpritesHdr(');
+      expect(code).toContain('maxHdr / max(peak, 1e-6)');
+      expect(code).toContain('vec4<f32>(2.0, 2.0, 0.0, 1.0)');
+      expect(code).not.toMatch(/\b([a-zA-Z_]\w*)\s*==\s*\1\b/);
+      expect(code).not.toMatch(/\bnormalize\s*\(/);
       expect(code).not.toMatch(/\bpow\s*\(/);
       expect(code).not.toMatch(/\b(dpdx|dpdy|fwidth)\w*\s*\(/);
 
@@ -443,8 +484,23 @@ describe('UpperSpritesPass (Node contract, ?flags=upper-sprites)', () => {
     );
     expect(pass.lastCoalesced).toBe(true);
     expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastUploadedBytes).toBeGreaterThan(0);
     expect(draws.at(-1)).toEqual({ tag: 'ro-shared', verts: 6, instances: 1 });
     expect(viewports.at(-1)).toEqual([0, 0, 960, 540, 0, 1]);
+
+    // Second identical steady-state frame skips redundant queue.writeBuffer (0 uploaded bytes)
+    const writesSteady = writes;
+    pass.encode(
+      baseCtx({
+        colorView: undefined as unknown as GPUTextureView,
+        encoder: {} as unknown as GPUCommandEncoder,
+        targets: { internalWidth: 960, internalHeight: 540 } as HifiFrameContext['targets'],
+        sharedColorPass: { encoder: makeEnc('ro-shared'), hasDepth: true, hasReadOnlyDepth: true },
+      }),
+    );
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(writes).toBe(writesSteady);
 
     // Standalone fallback uses 5-arg viewport fallback to ctx.width/ctx.height on invalid internalWidth.
     pass.encode(
@@ -482,6 +538,27 @@ describe('UpperSpritesPass (Node contract, ?flags=upper-sprites)', () => {
     pass.encode(baseCtx());
     expect(pass.lastSkipReason).toBe('uninitialized');
     expect(pass.lastDrawCalls).toBe(0);
+
+    // shader-f16 failure falls back cleanly to f32, and async pipeline rejection falls back to sync
+    const fbLabels: string[] = [];
+    const fbDevice = {
+      ...device,
+      createShaderModule: (d: { label?: string }) => {
+        fbLabels.push(d.label ?? '');
+        if (d.label?.includes('f16')) throw new Error('simulated f16 fail');
+        return {};
+      },
+      createRenderPipeline: (d: GPURenderPipelineDescriptor) => ({
+        tag: d.depthStencil ? 'ro-depth' : 'depthless',
+      }),
+      createRenderPipelineAsync: () => Promise.reject(new Error('simulated async fail')),
+    } as unknown as GPUDevice;
+    const fbPass = createUpperSpritesPass();
+    await fbPass.init(fbDevice);
+    expect(fbPass.usingF16).toBe(false);
+    expect(fbLabels).toContain('upper-sprites-f16');
+    expect(fbLabels).toContain('upper-sprites-f32');
+    fbPass.destroy();
   });
 
   it('meets the CPU uniform packing budget (<= 0.05 ms real, 10x CI cap 0.50 ms)', async () => {

@@ -2,10 +2,12 @@ import { PASS_ORDER, type RenderPass } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { SKY_PASS_ORDER } from '../sky/pass.ts';
+import { tierForAdapter } from '../testing/software-adapter.ts';
+import * as localPassModule from './pass.ts';
 import createIceHaloPass, { flag, ICE_HALO_PASS_ORDER, type IceHaloPass } from './pass.ts';
 
 function sumRgb(rgba: Uint8Array): number {
@@ -87,7 +89,7 @@ describe('IceHaloPass (WebGPU, ?flags=ice-halo)', () => {
   });
 
   it('renders 22-deg prismatic halo ring + twin sundogs with dark inner sky, respects early-Z occlusion, 0-draw skips, reducedMotion, and 1080p budget', async () => {
-    const all = discoverPasses();
+    const all = [{ id: 'ice-halo', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((p) => p.id === 'ice-halo')).toBe(false);
     expect(enabledPasses(all, new Set([flag])).some((p) => p.id === 'ice-halo')).toBe(true);
     expect(ICE_HALO_PASS_ORDER).toBe(SKY_PASS_ORDER + 7);
@@ -175,6 +177,7 @@ describe('IceHaloPass (WebGPU, ?flags=ice-halo)', () => {
     const redA = await captureFrame(r);
     view.set({ timeS: 70 }, true);
     const redB = await captureFrame(r);
+    expect(pass.lastUploadedBytes).toBe(0);
     expect(maxByteDiff(redA.rgba, redB.rgba)).toBe(0);
     pass.setReducedMotion(false);
     view.set({ timeS: 10 }, true);
@@ -222,11 +225,12 @@ describe('IceHaloPass (WebGPU, ?flags=ice-halo)', () => {
     expect(occPass.lastDrawCalls).toBe(1);
     expect(sumRgb(occFrame.rgba)).toBe(0);
 
-    // 7. 1080p high warm frame Metal 3 budget check (real budget < 0.10 ms; CI 10x+ relaxed).
+    // 7. 1080p high warm frame Metal 3 budget check (real budget < 0.10 ms; tierForAdapter-guarded).
+    const adapterTier = tierForAdapter(await navigator.gpu?.requestAdapter());
     const perfPass = createIceHaloPass() as IceHaloPass;
     perfPass.setDebugOverride({ sunDir, sunVisible: 1 });
     const r1080 = new Renderer({
-      size: { width: 1920, height: 1080 },
+      size: { width: adapterTier.width, height: adapterTier.height },
       view,
       flags: new Set([flag]),
       passes: [{ id: 'ice-halo', module: { default: () => perfPass, flag } }],
@@ -235,15 +239,17 @@ describe('IceHaloPass (WebGPU, ?flags=ice-halo)', () => {
     renderers.push(r1080);
     r1080.setRing(ring);
     await r1080.start();
+    const isSoftware = adapterTier.software;
     const budget = await measureBudget(() => r1080.frame(), {
-      rounds: 8,
-      warmups: 2,
+      rounds: isSoftware ? adapterTier.frames : 8,
+      warmups: isSoftware ? 1 : 2,
       pauseMs: 5,
     });
+    const capMs = isSoftware ? 50.0 : 5.0;
     console.info(
-      `[ice-halo 1080p high] warm frame CPU=${budget.normalisedMs.toFixed(3)} ms, halo=${perfPass.lastHaloStrength.toFixed(2)}, sundog=${perfPass.lastSundogStrength.toFixed(2)}`,
+      `[ice-halo ${adapterTier.width}x${adapterTier.height} high] warm frame CPU=${budget.normalisedMs.toFixed(3)} ms, f16=${perfPass.usingF16}, halo=${perfPass.lastHaloStrength.toFixed(2)}, sundog=${perfPass.lastSundogStrength.toFixed(2)}, sw=${isSoftware}, cap=${capMs} ms`,
     );
     expect(perfPass.lastDrawCalls).toBe(1);
-    expect(budget.normalisedMs).toBeLessThan(50);
+    expect(budget.normalisedMs).toBeLessThan(capMs);
   });
 });

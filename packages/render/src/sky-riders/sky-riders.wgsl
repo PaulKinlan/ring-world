@@ -1,4 +1,4 @@
-// Instanced Niven Ringworld cat-folk sky-riders on swept-wing luminescent ring-flycycles
+// Instanced Ring-Crested sky-riders on swept-wing luminescent ring-flycycles
 // with trailing plasma slipstream chevrons (`?flags=sky-riders`, order 236).
 // Prepended by `pass.ts` with f16/f32 type aliases (`sr_f16`, `sr_v2..sr_v4`), FRAME_UNIFORMS_WGSL,
 // and CYLINDER_MATH_WGSL.
@@ -11,6 +11,20 @@
 //   `motionScale` (`0.0` under `reducedMotion` -> exact 0-px freeze).
 // - Zero scale shrinking across 2.4 km range (smooth IGN screen-door dither fade in outer 20%);
 //   zero `pow()`, zero `dpdx`/`dpdy`/`fwidth`, zero barriers.
+
+const SR_MAX_HDR: f32 = 3.2;
+
+// Metal 3 -ffast-math-safe hue-preserving HDR cap using ordered comparisons (no self-equality).
+fn clampSkyRidersHdr(rgb: vec3<f32>, maxHdr: f32) -> vec3<f32> {
+  let safe = vec3<f32>(
+    select(0.0, min(rgb.r, 65504.0), rgb.r >= 0.0),
+    select(0.0, min(rgb.g, 65504.0), rgb.g >= 0.0),
+    select(0.0, min(rgb.b, 65504.0), rgb.b >= 0.0),
+  );
+  let peak = max(safe.r, max(safe.g, safe.b));
+  let scale = select(1.0, maxHdr / max(peak, 1e-5), peak > maxHdr);
+  return safe * scale;
+}
 
 struct SkyRidersParams {
   // x: animTimeS (wrapped [0, 1024)), y: motionScale (0 when reducedMotion, 1 otherwise),
@@ -56,7 +70,7 @@ fn srIgnDither(fragXY: vec2<f32>) -> f32 {
 }
 
 fn srCloakColor(slot: f32) -> vec3<f32> {
-  // 4 distinct Niven patrol-clan cloak banners (crimson, royal indigo, saffron-gold, sunlit ivory).
+  // 4 distinct patrol-wing cloak banners (crimson, royal indigo, saffron-gold, sunlit ivory).
   let c0 = vec3<f32>(0.58, 0.11, 0.12);
   let c1 = vec3<f32>(0.14, 0.18, 0.48);
   let c2 = vec3<f32>(0.64, 0.44, 0.12);
@@ -75,12 +89,17 @@ fn srCloakColor(slot: f32) -> vec3<f32> {
 
 @vertex
 fn vsSkyRider(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
-  let craft = srCraft[instIdx];
-  let distFade = clamp(craft.orientFade.w, 0.0, 1.0);
-
   var out: VOut;
+  out.clipPos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+  out.normFade = sr_v4(sr_v3(0.0, 0.0, 1.0), sr_f16(0.0));
+  out.albedoMetal = sr_v4(sr_v3(0.0, 0.0, 0.0), sr_f16(0.0));
+  out.emissiveMask = sr_v4(sr_v3(0.0, 0.0, 0.0), sr_f16(0.0));
+  out.camRelPos = vec3<f32>(0.0);
+
+  let craft = srCraft[instIdx];
+  let rawFade = craft.orientFade.w;
+  let distFade = select(0.0, clamp(rawFade, 0.0, 1.0), rawFade >= 0.0);
   if (distFade <= 0.015) {
-    out.clipPos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
     return out;
   }
 
@@ -143,7 +162,7 @@ fn vsSkyRider(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   let worldDu = craft.posScale.y + lu;
   let worldH = craft.posScale.z + rz;
 
-  // Curved ringworld / O'Neill cylinder tangent transform (CYLINDER_MATH_WGSL).
+  // Curved ring habitat / O'Neill cylinder tangent transform (CYLINDER_MATH_WGSL).
   let invR = 1.0 / max(1000.0, frame.ring.x);
   let theta = worldDs * invR;
   let halfTheta = 0.5 * theta;
@@ -176,7 +195,17 @@ fn vsSkyRider(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   );
 
   // Route surface albedo, metallic glint, and luminescent plasma emissive cleanly by matBand.
-  var albedo = craft.hullPhase.rgb;
+  let safeHull = vec3<f32>(
+    select(0.0, clamp(craft.hullPhase.r, 0.0, 4.0), craft.hullPhase.r >= 0.0),
+    select(0.0, clamp(craft.hullPhase.g, 0.0, 4.0), craft.hullPhase.g >= 0.0),
+    select(0.0, clamp(craft.hullPhase.b, 0.0, 4.0), craft.hullPhase.b >= 0.0),
+  );
+  let safeGlow = vec3<f32>(
+    select(0.0, clamp(craft.glowCloak.r, 0.0, 8.0), craft.glowCloak.r >= 0.0),
+    select(0.0, clamp(craft.glowCloak.g, 0.0, 8.0), craft.glowCloak.g >= 0.0),
+    select(0.0, clamp(craft.glowCloak.b, 0.0, 8.0), craft.glowCloak.b >= 0.0),
+  );
+  var albedo = safeHull;
   var metallic: f32 = 0.72;
   var emissive = vec3<f32>(0.0);
   var eMask: f32 = 0.0;
@@ -184,28 +213,30 @@ fn vsSkyRider(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   if (matBand > 0.75) {
     // Wingtip luminous vanes, thruster nozzle, & trailing plasma slipstream chevrons.
     let rearFalloff = clamp(1.12 + in.posPart.x * 0.48, 0.35, 1.15);
-    albedo = craft.glowCloak.rgb * 0.35;
+    albedo = safeGlow * 0.35;
     metallic = 0.1;
-    emissive = craft.glowCloak.rgb * (rearFalloff * wakePulse * 1.18);
+    emissive = safeGlow * (rearFalloff * wakePulse * 1.18);
     eMask = 1.0;
   } else if (matBand > 0.5) {
     // Flowing rider cloak banner.
     albedo = srCloakColor(craft.glowCloak.w);
     metallic = 0.08;
   } else if (matBand > 0.3) {
-    // Warm Niven feline ochre-bronze fur (rider torso, muzzle, pointed upright ears).
+    // Warm ochre-bronze flight suit (rider torso, visor muzzle, pointed upright helm fins).
     albedo = vec3<f32>(0.56, 0.33, 0.15);
     metallic = 0.12;
   } else if (matBand > 0.14) {
     // Dark structural hull trim & ventral keel.
-    albedo = craft.hullPhase.rgb * 0.42;
+    albedo = safeHull * 0.42;
     metallic = 0.55;
   }
 
+  let clampedAlbedo = min(max(albedo, vec3<f32>(0.0)), vec3<f32>(4.0));
+  let clampedEmissive = clampSkyRidersHdr(emissive, SR_MAX_HDR);
   out.clipPos = frame.viewProj * vec4<f32>(camRelPos, 1.0);
   out.normFade = sr_v4(sr_v3(worldNormal), sr_f16(distFade));
-  out.albedoMetal = sr_v4(sr_v3(albedo), sr_f16(metallic));
-  out.emissiveMask = sr_v4(sr_v3(emissive), sr_f16(eMask));
+  out.albedoMetal = sr_v4(sr_v3(clampedAlbedo), sr_f16(metallic));
+  out.emissiveMask = sr_v4(sr_v3(clampedEmissive), sr_f16(eMask));
   out.camRelPos = camRelPos;
   return out;
 }
@@ -237,8 +268,13 @@ fn fsSkyRider(in: VOut) -> @location(0) vec4<f32> {
     frame.sunDir.xyz * inverseSqrt(max(sunLenSq, 1e-12)),
     sunLenSq > 1e-12,
   );
-  let sunVis = clamp(frame.sunDir.w, 0.0, 1.0);
-  let sunCol = max(frame.sunColor.rgb, vec3<f32>(0.0));
+  let rawSunVis = frame.sunDir.w;
+  let sunVis = select(0.0, clamp(rawSunVis, 0.0, 1.0), rawSunVis >= 0.0);
+  let sunCol = vec3<f32>(
+    select(0.0, min(frame.sunColor.r, 1e4), frame.sunColor.r >= 0.0),
+    select(0.0, min(frame.sunColor.g, 1e4), frame.sunColor.g >= 0.0),
+    select(0.0, min(frame.sunColor.b, 1e4), frame.sunColor.b >= 0.0),
+  );
 
   let vLenSq = dot(in.camRelPos, in.camRelPos);
   let V = select(
@@ -273,5 +309,5 @@ fn fsSkyRider(in: VOut) -> @location(0) vec4<f32> {
   // Subtle nocturnal/twilight plasma glow boost so luminescent flycycles shimmer against dark skies.
   let nightBoost = mix(1.45, 1.0, sunVis);
   let color = albedo * hemi * (1.0 - 0.5 * eMask) + direct + emissive * nightBoost;
-  return vec4<f32>(max(color, vec3<f32>(0.0)), 1.0);
+  return vec4<f32>(clampSkyRidersHdr(color, SR_MAX_HDR), 1.0);
 }

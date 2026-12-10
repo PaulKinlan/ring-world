@@ -87,8 +87,8 @@ fn csResolve(@builtin(global_invocation_id) gid: vec3<u32>) {
   { let c = toWorkFast(rawD, expNow, expInvKnee); sum1 += c; sum2 += c * c; lo = min(lo, c); hi = max(hi, c); }
   { let c = toWorkFast(rawD0, expNow, expInvKnee); sum1 += c; sum2 += c * c; lo = min(lo, c); hi = max(hi, c); }
   { let c = toWorkFast(rawD1, expNow, expInvKnee); sum1 += c; sum2 += c * c; lo = min(lo, c); hi = max(hi, c); }
-  let m1 = sum1 * (9.0 / 7.0);
-  let m2 = sum2 * (9.0 / 7.0);
+  let m1 = sum1 * hf(9.0 / 7.0);
+  let m2 = sum2 * hf(9.0 / 7.0);
   var inFront = true;
   if (!hasMotion) {
     let nearUv = (vec2<f32>(nearTexel) + 0.5 - jitterPx) * invInSize;

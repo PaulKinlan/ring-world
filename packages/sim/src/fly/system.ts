@@ -10,6 +10,7 @@ import {
 import { discretePressCount } from '../core/input.ts';
 import type { System, World } from '../core/types.ts';
 import { copyPos, DEFAULT_FOV_RAD, DEFAULT_SPEED_LOG10 } from '../core/world.ts';
+import { getPlayerGround } from '../player/system.ts';
 import {
   isTraversalFeelEnabled,
   isTraversalFeelReducedMotion,
@@ -131,7 +132,7 @@ export const system: System = {
     if (!feelEnabled) {
       applyWheel(fly, wheelDelta);
       if (!ring || world.path || view.mode !== 'fly') return;
-      flyStep(view, fly, input, ring.circumferenceM, dtS);
+      flyStep(view, fly, input, ring.circumferenceM, dtS, getPlayerGround(world, ring));
       if (Number.isFinite(ring.radiusM) && ring.radiusM > 0) {
         const h = Number.isFinite(view.pos.h) ? Math.max(0, view.pos.h) : 0;
         world.spin.effectiveG = effectiveSpinGravityG(ring.radiusM, world.spin.omegaRadS, h, 0);
@@ -184,6 +185,7 @@ export const system: System = {
       dtS,
       rt.vel,
       TRAVERSAL_FEEL.flyDampingRatePerS,
+      getPlayerGround(world, ring),
     );
     stepDynamicFov(view, speedMps, dtS, isTraversalFeelReducedMotion(world));
 

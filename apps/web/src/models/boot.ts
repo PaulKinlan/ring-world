@@ -1,21 +1,24 @@
 // Main-thread coordinator for `?flags=models` (task `models-integration`, #1116).
-// Loads `/assets/models/manifest.json`, queries nearby worldgen model sites via
-// `ModelSiteTileCache`, packs camera-relative instances into a reused `Float32Array`,
-// appends mounted Flycycle / Personal Ship craft instances when `?flags=craft` is also on,
-// and forwards batches to the render worker over the dedicated `MessagePort`.
+// Loads `/assets/models/manifest.json`, offloads worldgen `modelSitesFor` tile sweeps to a
+// dedicated Web Worker (`site-worker.ts`, falling back cleanly when `Worker` is unavailable or
+// a custom `queryModelSites` is injected), packs camera-relative instances into a reused
+// `Float32Array`, appends mounted craft instances, and forwards batches to the render worker.
 import {
   type CraftTier,
   MODEL_INSTANCE_STRIDE,
   MODEL_MANIFEST_VERSION,
   type ModelManifest,
+  type ModelSite,
   type RingPos,
   type RingSpec,
+  type TileKey,
+  tileKeyString,
 } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { ringKey } from '@arcward/ringspec';
-import { MODEL_SITE_TILE_LEVEL, modelSitesFor } from '@arcward/worldgen';
 import type { App } from '../app.ts';
 import { subscribeCraftTelemetry } from '../craft/bridge.ts';
+import { seedWorkerDetmath } from '../integration/detmath-seed.ts';
 import {
   appendCraftModelInstance,
   MODELS_DRAW_DISTANCE_M,
@@ -25,7 +28,9 @@ import {
   packModelInstancesInto,
 } from './packer.ts';
 import { createModelsSender, type ModelsSender } from './render-bridge.ts';
+import type { ModelSiteWorkerRequest, ModelSiteWorkerResponse } from './site-worker.ts';
 import {
+  DEFAULT_MODEL_SITE_TILE_LEVEL,
   type ModelSiteQueryFn,
   ModelSiteTileCache,
   type ModelSiteTileCacheOptions,
@@ -57,19 +62,40 @@ export interface AttachModelsOptions extends ModelSiteTileCacheOptions {
   /** Injectable manifest loader (defaults to `fetch(<baseUrl>manifest.json)`). */
   readonly fetchManifest?: (baseUrl: string) => Promise<ModelManifest | null>;
   /**
-   * Injectable worldgen tile-site query (`modelSitesFor(ctx, key)`).
-   * Defaults to `modelSitesFor` from `@arcward/worldgen`.
+   * Injectable synchronous worldgen tile-site query (`modelSitesFor(ctx, key)`).
+   * When omitted in browser environments, site sweeps run off-main-thread in `site-worker.ts`.
    */
   readonly queryModelSites?: ModelSiteQueryFn;
+  /** Optional factory for the off-main-thread model-site Web Worker (tests). */
+  readonly createSiteWorker?: () => Worker;
+  /** Set `false` to disable worker offloading and fall back to lazy main-thread queries. */
+  readonly useWorker?: boolean;
   readonly fadeStartM?: number;
   readonly maxDistM?: number;
   readonly maxInstances?: number;
 }
 
+function ownProp<T = unknown>(obj: unknown, key: string): T | undefined {
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return undefined;
+  return Object.hasOwn(obj, key) ? ((obj as Record<string, unknown>)[key] as T) : undefined;
+}
+
 function isValidManifest(value: unknown): value is ModelManifest {
-  if (typeof value !== 'object' || value === null) return false;
-  const rec = value as Partial<ModelManifest>;
-  return rec.version === MODEL_MANIFEST_VERSION && Array.isArray(rec.models);
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  return (
+    ownProp(value, 'version') === MODEL_MANIFEST_VERSION && Array.isArray(ownProp(value, 'models'))
+  );
+}
+
+function sanitizeBaseUrl(raw: unknown): string {
+  if (typeof raw !== 'string') return DEFAULT_MODELS_BASE_URL;
+  const trimmed = raw.trim();
+  if (trimmed.length === 0 || trimmed.length > 512) return DEFAULT_MODELS_BASE_URL;
+  for (let i = 0; i < trimmed.length; i++) {
+    const c = trimmed.charCodeAt(i);
+    if (c < 0x20 || c === 0x7f || (c >= 0x80 && c <= 0x9f)) return DEFAULT_MODELS_BASE_URL;
+  }
+  return trimmed;
 }
 
 function sanitizePositiveFinite(value: number | undefined, fallback: number, min: number): number {
@@ -80,6 +106,8 @@ function sanitizePositiveFinite(value: number | undefined, fallback: number, min
 function isFinitePos(pos: RingPos | null | undefined): pos is RingPos {
   return (
     pos != null &&
+    typeof pos === 'object' &&
+    !Array.isArray(pos) &&
     Number.isFinite(pos.ts0) &&
     Number.isFinite(pos.s) &&
     Number.isFinite(pos.u) &&
@@ -88,16 +116,25 @@ function isFinitePos(pos: RingPos | null | undefined): pos is RingPos {
 }
 
 function safeYaw(look: readonly number[] | null | undefined, fallback = 0): number {
-  const yaw = look?.[0];
+  const yaw = Array.isArray(look) ? look[0] : undefined;
   return typeof yaw === 'number' && Number.isFinite(yaw) ? yaw : fallback;
 }
 
 function safeRingKey(spec: RingSpec | null | undefined): string {
-  if (!spec || typeof spec !== 'object') return '';
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return '';
   try {
-    return ringKey(spec);
+    const rk = ringKey(spec);
+    return typeof rk === 'string' ? rk : '';
   } catch {
     return '';
+  }
+}
+
+function safeObsError(err: unknown, fields: Record<string, unknown>): void {
+  try {
+    obs.error(err, fields);
+  } catch {
+    // Isolate telemetry failures.
   }
 }
 
@@ -115,13 +152,19 @@ async function defaultFetchManifest(baseUrl: string): Promise<ModelManifest | nu
   const url = `${baseUrl.endsWith('/') ? baseUrl : `${baseUrl}/`}manifest.json`;
   try {
     const res = await fetch(url);
-    if (!res.ok) return null;
+    if (!res.ok) {
+      void res.body?.cancel?.().catch(() => {});
+      return null;
+    }
     const ct = res.headers?.get?.('content-type') ?? '';
-    if (ct && !ct.includes('json')) return null;
+    if (ct && !ct.includes('json')) {
+      void res.body?.cancel?.().catch(() => {});
+      return null;
+    }
     const json: unknown = await res.json();
     return isValidManifest(json) ? json : null;
   } catch (err) {
-    obs.error(err, { kind: 'models.manifest.fetch', url });
+    safeObsError(err, { kind: 'models.manifest.fetch', url });
     return null;
   }
 }
@@ -133,32 +176,35 @@ export function attachModels(
   app: Pick<App, 'spec' | 'sim' | 'address' | 'readLiveView' | 'readCurrentView' | 'onRingChange'>,
   opts: AttachModelsOptions = {},
 ): ModelsController {
-  const baseUrl =
-    typeof opts.baseUrl === 'string' && opts.baseUrl.length > 0
-      ? opts.baseUrl
-      : DEFAULT_MODELS_BASE_URL;
+  const safeOpts: AttachModelsOptions =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
+  const baseUrl = sanitizeBaseUrl(safeOpts.baseUrl);
   const maxInstances = Math.max(
     1,
-    Math.floor(sanitizePositiveFinite(opts.maxInstances, MODELS_MAX_INSTANCES, 1)),
+    Math.min(
+      MODELS_MAX_INSTANCES,
+      Math.floor(sanitizePositiveFinite(safeOpts.maxInstances, MODELS_MAX_INSTANCES, 1)),
+    ),
   );
-  const fadeStartM = sanitizePositiveFinite(opts.fadeStartM, MODELS_FADE_START_M, 0);
-  const maxDistM = sanitizePositiveFinite(opts.maxDistM, MODELS_DRAW_DISTANCE_M, 1);
-  const ownsSender = opts.renderSender === undefined && opts.renderPort != null;
+  const fadeStartM = sanitizePositiveFinite(safeOpts.fadeStartM, MODELS_FADE_START_M, 0);
+  const maxDistM = sanitizePositiveFinite(safeOpts.maxDistM, MODELS_DRAW_DISTANCE_M, 1);
+  const ownsSender = safeOpts.renderSender === undefined && safeOpts.renderPort != null;
   const sender: ModelsSender | null =
-    opts.renderSender ?? (opts.renderPort ? createModelsSender(opts.renderPort) : null);
+    safeOpts.renderSender ?? (safeOpts.renderPort ? createModelsSender(safeOpts.renderPort) : null);
 
-  const cache = new ModelSiteTileCache(opts.queryModelSites ?? modelSitesFor, {
-    tileLevel: opts.tileLevel ?? MODEL_SITE_TILE_LEVEL,
-    maxTiles: opts.maxTiles,
+  const hasSyncQuery = typeof safeOpts.queryModelSites === 'function';
+  const cache = new ModelSiteTileCache(hasSyncQuery ? safeOpts.queryModelSites : null, {
+    tileLevel: safeOpts.tileLevel ?? DEFAULT_MODEL_SITE_TILE_LEVEL,
+    maxTiles: safeOpts.maxTiles,
     radiusM: maxDistM,
-    nowMs: opts.nowMs,
+    nowMs: safeOpts.nowMs,
   });
 
   // Single preallocated instance buffer reused every frame (zero steady-state GC).
   const packedScratch = new Float32Array(maxInstances * MODEL_INSTANCE_STRIDE);
 
   let stopped = false;
-  let activeSpec: RingSpec | undefined = app.spec;
+  let activeSpec: RingSpec | undefined = app?.spec;
   let activeRingKey = safeRingKey(activeSpec);
   let manifest: ModelManifest | null = null;
   let lastViewPos: RingPos | null = null;
@@ -168,14 +214,165 @@ export function attachModels(
   let lastSentRingKey = '';
   let activeCraft: { tier: CraftTier; mounted: boolean } | null = null;
 
-  const currentCamera = (): { readonly pos: RingPos; readonly yawRad: number } | null => {
-    const live = app.readLiveView?.();
-    if (live && isFinitePos(live.pos)) {
-      return { pos: live.pos, yawRad: safeYaw(live.look, lastYawRad) };
+  let siteWorker: Worker | null = null;
+  let siteWorkerRingKey = '';
+  let siteWorkerFailed = false;
+  let workerReqSeq = 0;
+  const inFlightTiles = new Set<string>();
+  let fallbackLoading = false;
+  let fallbackReady = hasSyncQuery;
+
+  const stopSiteWorker = (): void => {
+    inFlightTiles.clear();
+    siteWorkerRingKey = '';
+    const w = siteWorker;
+    siteWorker = null;
+    if (w) {
+      try {
+        w.terminate();
+      } catch {
+        // Ignore terminate errors on already-closed workers.
+      }
     }
-    const snap = app.readCurrentView?.();
-    if (snap && isFinitePos(snap.pos)) {
-      return { pos: snap.pos, yawRad: safeYaw(snap.look, lastYawRad) };
+  };
+
+  const ensureFallbackSyncQuery = (): void => {
+    if (fallbackReady || fallbackLoading || stopped) return;
+    fallbackLoading = true;
+    void import('@arcward/worldgen').then(
+      ({ modelSitesFor }) => {
+        fallbackLoading = false;
+        if (stopped) return;
+        cache.setQuery(modelSitesFor);
+        fallbackReady = true;
+        refresh();
+      },
+      (err) => {
+        fallbackLoading = false;
+        safeObsError(err, { kind: 'models.worldgen.fallback' });
+      },
+    );
+  };
+
+  const ensureSiteWorker = (): Worker | null => {
+    if (stopped || hasSyncQuery || siteWorkerFailed || safeOpts.useWorker === false) return null;
+    if (siteWorker) return siteWorker;
+    const canSpawn =
+      typeof safeOpts.createSiteWorker === 'function' || typeof Worker === 'function';
+    if (!canSpawn) {
+      siteWorkerFailed = true;
+      return null;
+    }
+    try {
+      const w =
+        typeof safeOpts.createSiteWorker === 'function'
+          ? safeOpts.createSiteWorker()
+          : seedWorkerDetmath(
+              new Worker(new URL('./site-worker.ts', import.meta.url), {
+                type: 'module',
+                name: 'model-sites',
+              }),
+            );
+      const onMessage = (ev: MessageEvent) => {
+        if (stopped) return;
+        const msg = ev?.data as Partial<ModelSiteWorkerResponse> | null | undefined;
+        if (!msg || typeof msg !== 'object' || msg.type !== 'tiles') return;
+        const tiles = Array.isArray(msg.tiles) ? msg.tiles : [];
+        for (let i = 0; i < tiles.length; i++) {
+          const id = tiles[i]?.id;
+          if (typeof id === 'string') inFlightTiles.delete(id);
+        }
+        if (typeof msg.ringKey !== 'string' || msg.ringKey !== activeRingKey) return;
+        const added = cache.ingestTiles(msg.ringKey, tiles);
+        if (added > 0) refresh();
+      };
+      const onError = (ev: Event) => {
+        if (stopped) return;
+        safeObsError((ev as ErrorEvent)?.error ?? 'model-sites worker error', {
+          kind: 'models.site-worker',
+        });
+        siteWorkerFailed = true;
+        stopSiteWorker();
+        ensureFallbackSyncQuery();
+      };
+      w.addEventListener('message', onMessage);
+      w.addEventListener('error', onError);
+      siteWorker = w;
+      return w;
+    } catch (err) {
+      safeObsError(err, { kind: 'models.site-worker.spawn' });
+      siteWorkerFailed = true;
+      return null;
+    }
+  };
+
+  const dispatchMissingToWorker = (
+    spec: RingSpec,
+    rk: string,
+    missing: readonly TileKey[],
+  ): void => {
+    if (missing.length === 0) return;
+    const w = ensureSiteWorker();
+    if (!w) {
+      ensureFallbackSyncQuery();
+      return;
+    }
+    if (siteWorkerRingKey !== rk) {
+      siteWorkerRingKey = rk;
+      inFlightTiles.clear();
+      const setMsg: ModelSiteWorkerRequest = { type: 'setRing', spec };
+      try {
+        w.postMessage(setMsg);
+      } catch (err) {
+        safeObsError(err, { kind: 'models.site-worker.setRing' });
+        siteWorkerFailed = true;
+        stopSiteWorker();
+        ensureFallbackSyncQuery();
+        return;
+      }
+    }
+    const batch: TileKey[] = [];
+    for (let i = 0; i < missing.length; i++) {
+      const key = missing[i] as TileKey;
+      const id = tileKeyString(key);
+      if (inFlightTiles.has(id)) continue;
+      inFlightTiles.add(id);
+      batch.push(key);
+    }
+    if (batch.length === 0) return;
+    const req: ModelSiteWorkerRequest = {
+      type: 'queryTiles',
+      reqId: ++workerReqSeq,
+      ringKey: rk,
+      keys: batch,
+    };
+    try {
+      w.postMessage(req);
+    } catch (err) {
+      for (const k of batch) inFlightTiles.delete(tileKeyString(k));
+      safeObsError(err, { kind: 'models.site-worker.query' });
+      siteWorkerFailed = true;
+      stopSiteWorker();
+      ensureFallbackSyncQuery();
+    }
+  };
+
+  const currentCamera = (): { readonly pos: RingPos; readonly yawRad: number } | null => {
+    try {
+      const live = app?.readLiveView?.();
+      if (live && isFinitePos(live.pos)) {
+        return { pos: live.pos, yawRad: safeYaw(live.look, lastYawRad) };
+      }
+    } catch {
+      // Fall back to snapshot/cached camera if readLiveView throws.
+    }
+    try {
+      const snap = app?.readCurrentView?.();
+      if (snap && isFinitePos(snap.pos)) {
+        return { pos: snap.pos, yawRad: safeYaw(snap.look, lastYawRad) };
+      }
+    } catch {
+      // Fall back to cached camera if readCurrentView throws.
     }
     if (lastViewPos && isFinitePos(lastViewPos)) {
       return { pos: lastViewPos, yawRad: lastYawRad };
@@ -193,7 +390,16 @@ export function attachModels(
       lastInstanceCount = 0;
       return 0;
     }
-    const sites = cache.collectNear(activeSpec, cam.pos);
+    let sites: readonly ModelSite[];
+    if (fallbackReady) {
+      sites = cache.collectNear(activeSpec, cam.pos);
+    } else {
+      const probe = cache.collectCachedAndMissing(activeSpec, cam.pos);
+      sites = probe.sites;
+      if (probe.missing.length > 0) {
+        dispatchMissingToWorker(activeSpec, activeRingKey, probe.missing);
+      }
+    }
     let count = packModelInstancesInto(
       packedScratch,
       sites,
@@ -232,62 +438,79 @@ export function attachModels(
     }
   };
 
-  const offView = app.sim?.on('view', (m) => {
-    if (stopped) return;
-    if (
-      !Number.isFinite(m.pos.ts0) ||
-      !Number.isFinite(m.pos.s) ||
-      !Number.isFinite(m.pos.u) ||
-      !Number.isFinite(m.pos.h)
-    ) {
-      return;
-    }
+  const offView = app?.sim?.on('view', (m) => {
+    if (stopped || !m || !isFinitePos(m.pos)) return;
     lastViewPos = m.pos;
-    if (Number.isFinite(m.look[0])) lastYawRad = m.look[0];
+    if (Array.isArray(m.look) && Number.isFinite(m.look[0])) lastYawRad = m.look[0];
     refresh();
   });
 
-  const offCraft = app.sim?.on('craft', (m) => {
+  const offCraft = app?.sim?.on('craft', (m) => {
+    if (!m) return;
     updateCraft(m.tier, m.mounted);
   });
 
   const offCraftBridge = subscribeCraftTelemetry(app as App, (m) => {
+    if (!m) return;
     updateCraft(m.tier, m.mounted);
   });
 
-  const offRingChange = app.onRingChange?.((next) => {
-    if (stopped || !next?.spec) return;
-    const prevRingKey = activeRingKey;
-    activeSpec = next.spec;
-    activeRingKey = safeRingKey(next.spec);
-    if (isFinitePos(next.spawn)) {
-      lastViewPos = next.spawn;
-    }
-    lastYawRad = safeYaw(next.look, 0);
-    lastSentCount = -1;
-    lastSentRingKey = '';
-    cache.clear();
-    // Clear only the departing ring's instances so the loaded manifest and CraftPass external
-    // 3D model state stay active across ring switches (unscoped clear is reserved for stop()).
-    if (prevRingKey) {
-      sender?.clear(prevRingKey);
-    }
-    refresh();
-  });
+  let offRingChange: (() => void) | undefined;
+  try {
+    offRingChange = app?.onRingChange?.((next) => {
+      if (stopped || !next?.spec) return;
+      const prevRingKey = activeRingKey;
+      activeSpec = next.spec;
+      activeRingKey = safeRingKey(next.spec);
+      if (isFinitePos(next.spawn)) {
+        lastViewPos = next.spawn;
+      }
+      lastYawRad = safeYaw(next.look, 0);
+      lastSentCount = -1;
+      lastSentRingKey = '';
+      inFlightTiles.clear();
+      cache.clear();
+      // Clear only the departing ring's instances so the loaded manifest and CraftPass external
+      // 3D model state stay active across ring switches (unscoped clear is reserved for stop()).
+      if (prevRingKey) {
+        sender?.clear(prevRingKey);
+      }
+      refresh();
+    });
+  } catch {
+    offRingChange = undefined;
+  }
 
-  const initialSnap = app.readCurrentView?.();
-  if (initialSnap && isFinitePos(initialSnap.pos)) {
-    lastViewPos = initialSnap.pos;
-    lastYawRad = safeYaw(initialSnap.look, 0);
-  } else {
-    const initialLive = app.readLiveView?.();
-    if (initialLive && isFinitePos(initialLive.pos)) {
-      lastViewPos = initialLive.pos;
-      lastYawRad = safeYaw(initialLive.look, 0);
+  try {
+    const initialSnap = app?.readCurrentView?.();
+    if (initialSnap && isFinitePos(initialSnap.pos)) {
+      lastViewPos = initialSnap.pos;
+      lastYawRad = safeYaw(initialSnap.look, 0);
+    } else {
+      const initialLive = app?.readLiveView?.();
+      if (initialLive && isFinitePos(initialLive.pos)) {
+        lastViewPos = initialLive.pos;
+        lastYawRad = safeYaw(initialLive.look, 0);
+      }
+    }
+  } catch {
+    // Isolate initial camera read failures.
+  }
+
+  // Start site-worker initialization + initial tile queries concurrently with manifest.json fetch
+  // so cold worker startup does not serialize behind network I/O.
+  if (!fallbackReady && activeSpec) {
+    const initialCam = currentCamera();
+    if (initialCam) {
+      const probe = cache.collectCachedAndMissing(activeSpec, initialCam.pos);
+      if (probe.missing.length > 0) {
+        dispatchMissingToWorker(activeSpec, activeRingKey, probe.missing);
+      }
     }
   }
 
-  const loadManifestFn = opts.fetchManifest ?? defaultFetchManifest;
+  const loadManifestFn =
+    typeof safeOpts.fetchManifest === 'function' ? safeOpts.fetchManifest : defaultFetchManifest;
   const ready = Promise.resolve()
     .then(() => loadManifestFn(baseUrl))
     .then((loaded) => {
@@ -297,7 +520,7 @@ export function attachModels(
       refresh();
     })
     .catch((err) => {
-      obs.error(err, { kind: 'models.manifest.load', baseUrl });
+      safeObsError(err, { kind: 'models.manifest.load', baseUrl });
     });
 
   return {
@@ -318,6 +541,7 @@ export function attachModels(
       safeCall(offCraft);
       safeCall(offCraftBridge);
       safeCall(offRingChange);
+      safeCall(stopSiteWorker);
       safeCall(() => cache.clear());
       lastInstanceCount = 0;
       lastSentCount = -1;

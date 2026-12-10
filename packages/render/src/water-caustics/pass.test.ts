@@ -6,6 +6,7 @@ import createWaterCausticsPass, {
   buildWaterCausticsShaderWgsl,
   flag,
   WATER_CAUSTICS_PASS_ORDER,
+  WATER_CAUSTICS_SHADER_F16_WGSL,
   WATER_CAUSTICS_SHADER_WGSL,
   WaterCausticsPass,
 } from './pass.ts';
@@ -19,6 +20,8 @@ import {
   WATER_CAUSTICS_MAX_HDR_CAP,
   type WaterCausticsHeightSampler,
   type WaterCausticsSkipReason,
+  waterCausticsOneillBandPairCount,
+  wrapWaterCausticsAbsS,
 } from './placement.ts';
 
 function makeView(overrides: Partial<FrameContext['view']> = {}): FrameContext['view'] {
@@ -409,5 +412,196 @@ describe('WaterCausticsPass (?flags=water-caustics)', () => {
 
     pass.destroy();
     expect(pass.usedF16).toBe(false);
+  });
+
+  it('hardens overflow-safe wrap, defaulted Option B bands, trimmed wrecked skip, Metal-3 WGSL hygiene, f16 fallback & 0-byte upload dedup', async () => {
+    for (const src of [WATER_CAUSTICS_SHADER_WGSL, WATER_CAUSTICS_SHADER_F16_WGSL]) {
+      expect(src).not.toMatch(/\b([a-zA-Z_]\w*(?:\.\w+)?)\s*([=!]=)\s*\1\b/);
+      expect(src).not.toMatch(/\bdiscard\s*;/);
+      expect(src).toContain('clampWaterCausticsHdr(');
+      expect(src).toContain('vec4<f32>(2.0, 2.0, 0.0, 1.0)');
+    }
+
+    const ring = debugRing();
+    const circ = ring.circumferenceM;
+    const hugeTs0 = 5 * 2 ** 1018;
+    const wrapped = wrapWaterCausticsAbsS({ ts0: hugeTs0, s: 24 }, circ);
+    expect(Number.isFinite(wrapped)).toBe(true);
+    expect(wrapped).toBeGreaterThanOrEqual(0);
+    expect(wrapped).toBeLessThan(circ);
+
+    const cylDefault = {
+      ...ring,
+      ends: 'caps' as const,
+      generator: '  ONEILL-BANDED-V1  ',
+      bands: undefined,
+    };
+    expect(waterCausticsOneillBandPairCount(cylDefault)).toBe(3);
+    expect(isCausticInOneillWindow(cylDefault, (3 * circ) / 12)).toBe(true);
+    expect(waterCausticsOneillBandPairCount({ ...cylDefault, bands: 0 })).toBe(0);
+    expect(waterCausticsOneillBandPairCount({ ...cylDefault, ends: 'rim' })).toBe(0);
+
+    // Trimmed uppercase '  WRECKED  ' skips cleanly and negative timeS wraps into [0, 3600).
+    const scratch = createWaterCausticsScratch();
+    const res = {
+      skip: true,
+      reason: 'uninitialized' as WaterCausticsSkipReason,
+      patchCount: 0,
+      strength: 0,
+      cacheHit: false,
+      probes: 0,
+    };
+    expect(
+      packWaterCausticsInto(
+        scratch,
+        { ...ring, condition: '  WRECKED  ' as RingSpec['condition'] },
+        makeView(),
+        12,
+        false,
+        () => -2.2,
+        { sunDir: [0.2, 0.2, 0.9], sunVisible: 1 },
+        res,
+      ).reason,
+    ).toBe('wrecked');
+
+    packWaterCausticsInto(
+      scratch,
+      ring,
+      makeView({ ts0: hugeTs0, s: 24 }),
+      -10,
+      false,
+      () => -2.2,
+      { sunDir: [0.2, 0.2, 0.9], sunVisible: 1 },
+      res,
+    );
+    expect(res.skip).toBe(false);
+    expect(scratch.uniforms[0]).toBeCloseTo(3590, 5);
+
+    // f16 compile failure -> f32 fallback + coalesced without standalone views + 0-byte steady-state dedup.
+    let moduleAttempts = 0;
+    const writeBuffer = vi.fn();
+    const device = {
+      features: new Set(['shader-f16']),
+      createShaderModule: vi.fn((desc: { code: string }) => {
+        moduleAttempts++;
+        return { isF16: desc.code.includes('enable f16;') };
+      }),
+      createBindGroupLayout: vi.fn(() => ({})),
+      createPipelineLayout: vi.fn(() => ({})),
+      createRenderPipelineAsync: vi.fn(
+        async (desc: { vertex?: { module?: { isF16?: boolean } } }) => {
+          if (desc.vertex?.module?.isF16) {
+            throw new Error('simulated f16 compile error');
+          }
+          return { label: 'f32-fallback' };
+        },
+      ),
+      createBuffer: vi.fn(() => ({ destroy: vi.fn() })),
+      createBindGroup: vi.fn(() => ({})),
+      queue: { writeBuffer },
+    } as unknown as GPUDevice;
+
+    const pass = new WaterCausticsPass({ reducedMotion: true, heightSampler: () => -2.2 });
+    await pass.init(device, ring);
+    expect(moduleAttempts).toBe(2);
+    expect(pass.usedF16).toBe(false);
+    expect(pass.usingF16).toBe(false);
+
+    pass.setDebugOverride({ sunDir: [0.3, 0.2, 0.9], sunVisible: 1 });
+
+    // Missing standalone encoder.beginRenderPass skips strictly before writeBuffer.
+    pass.encode({
+      device,
+      encoder: {} as unknown as GPUCommandEncoder,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      ring,
+      view: makeView(),
+      width: 1280,
+      height: 720,
+      timeS: 12,
+    } as unknown as HifiFrameContext);
+    expect(pass.lastSkipReason).toBe('uninitialized');
+    expect(writeBuffer).not.toHaveBeenCalled();
+
+    // Coalesced sharedColorPass works without standalone colorView/depthView/encoder & deduplicates static uploads.
+    const sharedEnc = {
+      setViewport: vi.fn(),
+      setScissorRect: vi.fn(),
+      setPipeline: vi.fn(),
+      setBindGroup: vi.fn(),
+      draw: vi.fn(),
+    };
+    const coalescedCtx = {
+      device,
+      frameUniforms: {} as GPUBuffer,
+      ring,
+      view: makeView(),
+      width: 1280,
+      height: 720,
+      timeS: 12,
+      sharedColorPass: {
+        encoder: sharedEnc as unknown as GPURenderPassEncoder,
+        hasDepth: true,
+        hasReadOnlyDepth: true,
+      },
+    } as unknown as HifiFrameContext;
+
+    pass.encode(coalescedCtx);
+    expect(pass.lastCoalesced).toBe(true);
+    expect(pass.lastUploadedBytes).toBeGreaterThan(0);
+    const writesAfterFirst = writeBuffer.mock.calls.length;
+
+    pass.encode(coalescedCtx);
+    expect(pass.lastCoalesced).toBe(true);
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(writeBuffer.mock.calls.length).toBe(writesAfterFirst);
+
+    pass.destroy();
+    expect(pass.lastUploadedBytes).toBe(0);
+  });
+
+  it('falls back to synchronous createRenderPipeline and guards encode before writeBuffer', async () => {
+    const mock = makeMockDevice(false);
+    const createRenderPipeline = vi.fn((desc: GPURenderPipelineDescriptor) => ({
+      label: desc.label,
+      depthStencil: desc.depthStencil,
+    }));
+    const syncOnlyDevice = {
+      ...mock.device,
+      createRenderPipelineAsync: undefined,
+      createRenderPipeline,
+    } as unknown as GPUDevice;
+
+    const pass = new WaterCausticsPass();
+    await pass.init(syncOnlyDevice, debugRing());
+    expect(createRenderPipeline).toHaveBeenCalledTimes(1);
+
+    pass.setHeightSampler(() => -1.8);
+    pass.setDebugOverride({ sunDir: [0.32, 0.18, 0.93], sunVisible: 1 });
+    const ring = debugRing();
+    pass.setRing(ring);
+    const view = makeView({ h: 24, pitch: -0.5 });
+
+    // No sharedColorPass.encoder and no encoder.beginRenderPass -> skip before writeBuffer/createBindGroup.
+    const noEnc = makeFrameCtx(view, { sharedMode: 'none' });
+    (noEnc.ctx as { ring: RingSpec }).ring = ring;
+    (noEnc.ctx as { encoder: unknown }).encoder = {};
+    pass.encode(noEnc.ctx);
+    expect(pass.lastDrawCalls).toBe(0);
+    expect(mock.writeBuffer).not.toHaveBeenCalled();
+    expect(mock.device.createBindGroup).not.toHaveBeenCalled();
+
+    // sharedColorPass without .encoder -> fall back cleanly to standalone beginRenderPass.
+    const partialShared = makeFrameCtx(view, { sharedMode: 'has-depth' });
+    (partialShared.ctx as { ring: RingSpec }).ring = ring;
+    (partialShared.ctx.sharedColorPass as unknown as { encoder?: unknown }).encoder = undefined;
+    pass.encode(partialShared.ctx);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(partialShared.beginRenderPass).toHaveBeenCalledTimes(1);
+    expect(partialShared.draw).toHaveBeenCalledTimes(1);
+    expect(partialShared.sharedDraw).not.toHaveBeenCalled();
+    pass.destroy();
   });
 });

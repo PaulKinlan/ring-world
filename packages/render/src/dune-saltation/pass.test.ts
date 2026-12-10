@@ -3,10 +3,12 @@ import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { isOneillWindowStrip } from '../sky/oneill.ts';
+import * as localPassModule from './pass.ts';
 import createDuneSaltationPass, {
   buildDuneSaltationShaderWgsl,
+  DUNE_SALTATION_SHADER_F16_WGSL,
   DUNE_SALTATION_SHADER_WGSL,
   DuneSaltationPass,
   flag,
@@ -26,8 +28,10 @@ import {
   type DuneHeightSampler,
   type DuneSaltationPackResult,
   type DuneSaltationViewInput,
+  duneSaltationOneillBandPairCount,
   isDuneSaltationInOneillWindow,
   packDuneSaltationInto,
+  wrapDuneSaltationAbsS,
 } from './placement.ts';
 
 function makeDesertRing(overrides: Partial<RingSpec> = {}): RingSpec {
@@ -239,7 +243,7 @@ describe('DuneSaltationPass', () => {
     expect(DUNE_SALTATION_PASS_ORDER).toBeGreaterThan(PASS_ORDER.clouds + 59);
     expect(DUNE_SALTATION_PASS_ORDER).toBeLessThan(PASS_ORDER.resolve);
 
-    const all = discoverPasses();
+    const all = [{ id: 'dune-saltation', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((p) => p.id === 'dune-saltation')).toBe(false);
     expect(
       enabledPasses(all, new Set([DUNE_SALTATION_FLAG])).some((p) => p.id === 'dune-saltation'),
@@ -669,6 +673,8 @@ describe('DuneSaltationPass', () => {
     pass.encode(standalone.ctx);
     expect(pass.lastCoalesced).toBe(false);
     expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(writes.length).toBe(2);
     expect(standalone.standaloneViewports).toEqual([[0, 0, 640, 360]]);
     expect(standalone.standalonePass.setScissorRect).toHaveBeenCalledWith(0, 0, 640, 360);
     expect(standalone.standaloneDraws).toEqual([[6, pass.lastStreamerCount]]);
@@ -825,5 +831,77 @@ describe('DuneSaltationPass', () => {
     expect(writes.length).toBe(0);
 
     pass.destroy();
+  });
+
+  it('hardens Option B band counts, ts0=1e305 overflow wrap, f16->f32 fallback, and Metal-3 WGSL safety', async () => {
+    const ring = makeDesertRing();
+    const cylDefault: RingSpec = {
+      ...ring,
+      ends: 'caps',
+      bands: undefined,
+      generator: 'oneill-banded-v1',
+      circumferenceM: 20_480,
+      radiusM: 3_260,
+    };
+    expect(duneSaltationOneillBandPairCount(cylDefault)).toBe(3);
+    expect(duneSaltationOneillBandPairCount({ ...cylDefault, ends: 'rim' })).toBe(0);
+    expect(duneSaltationOneillBandPairCount({ ...cylDefault, bands: 0 })).toBe(0);
+    expect(duneSaltationOneillBandPairCount({ ...cylDefault, bands: 30 })).toBe(12);
+
+    const extremeS = wrapDuneSaltationAbsS({ ts0: 1e305, s: 23.5 }, ring.circumferenceM);
+    expect(Number.isFinite(extremeS)).toBe(true);
+    expect(extremeS).toBeGreaterThanOrEqual(0);
+    expect(extremeS).toBeLessThan(ring.circumferenceM);
+    expect(Object.is(wrapDuneSaltationAbsS({ ts0: 0, s: -0 }, ring.circumferenceM), 0)).toBe(true);
+
+    // Trimmed lowercase 'wrecked' skips cleanly.
+    const scratch = createDuneSaltationScratch();
+    const out = makePackOut();
+    packDuneSaltationInto(
+      scratch,
+      makeDesertRing({ condition: '  WRECKED ' as unknown as RingSpec['condition'] }),
+      makeView(),
+      8.0,
+      1280,
+      720,
+      true,
+      false,
+      'high',
+      desertErgSampler,
+      null,
+      out,
+    );
+    expect(out.reason).toBe('wrecked');
+
+    // shader-f16 compile failure cleanly falls back to f32.
+    let attempts = 0;
+    const f16FallbackDevice = {
+      features: { has: (f: string) => f === 'shader-f16' },
+      createShaderModule: ({ code }: { code: string }) => ({ code }),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createRenderPipelineAsync: async (desc: { vertex: { module: { code: string } } }) => {
+        attempts++;
+        if (desc.vertex.module.code.includes('enable f16;')) {
+          throw new Error('injected f16 compile failure');
+        }
+        return { label: 'f32-fallback' };
+      },
+      createBuffer: () => ({ destroy: () => {} }),
+      createBindGroup: () => ({}),
+      queue: { writeBuffer: () => {} },
+    } as unknown as GPUDevice;
+    const pass = new DuneSaltationPass();
+    await pass.init(f16FallbackDevice, ring);
+    expect(attempts).toBe(2);
+    expect(pass.usedF16).toBe(false);
+    pass.destroy();
+
+    for (const src of [DUNE_SALTATION_SHADER_WGSL, DUNE_SALTATION_SHADER_F16_WGSL]) {
+      expect(src).toContain('clampDuneSaltationHdr(');
+      expect(src).toContain('vec4<f32>(2.0, 2.0, 0.0, 1.0)');
+      expect(src).not.toContain('discard;');
+      expect(src).not.toMatch(/\bnormalize\s*\(/);
+    }
   });
 });

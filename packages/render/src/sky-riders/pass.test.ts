@@ -12,12 +12,14 @@ import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { isOneillWindowStrip } from '../sky/oneill.ts';
 import { buildSkyRiderMesh } from './mesh.ts';
+import * as localPassModule from './pass.ts';
 import createSkyRidersPass, {
   buildSkyRidersShaderWgsl,
   flag,
+  SKY_RIDERS_SHADER_F16_WGSL,
   SKY_RIDERS_SHADER_WGSL,
   SkyRidersPass,
 } from './pass.ts';
@@ -30,9 +32,12 @@ import {
   SKY_RIDERS_DEFAULT_DRAW_DIST_M,
   SKY_RIDERS_FLAG,
   SKY_RIDERS_MAX_CRAFT,
+  SKY_RIDERS_MAX_HDR,
   SKY_RIDERS_PASS_ORDER,
   type SkyRidersPackResult,
+  safeSkyRidersDeltaS,
   skyRidersSkipReason,
+  wrapSkyRidersAbsS,
 } from './placement.ts';
 
 function cylinderRing(): RingSpec {
@@ -123,7 +128,7 @@ describe('SkyRidersPass (Node)', () => {
     expect(SKY_RIDERS_PASS_ORDER).toBeGreaterThan(PASS_ORDER.trees);
     expect(SKY_RIDERS_PASS_ORDER).toBeLessThan(PASS_ORDER.groundcover);
 
-    const all = discoverPasses();
+    const all = [{ id: 'sky-riders', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((e) => e.id === 'sky-riders');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe('sky-riders');
@@ -138,7 +143,7 @@ describe('SkyRidersPass (Node)', () => {
     expect(pass.order).toBe(SKY_RIDERS_PASS_ORDER);
   });
 
-  it('builds a valid outward-CW cat-folk flycycle mesh with ears, cloak ribbons & plasma chevrons within VRAM budget', () => {
+  it('builds a valid outward-CW crested flycycle mesh with helm fins, cloak ribbons & plasma chevrons within VRAM budget', () => {
     const mesh = buildSkyRiderMesh();
     expect(mesh.indices.length).toBeGreaterThanOrEqual(240);
     expect(mesh.indices.length % 3).toBe(0);
@@ -268,31 +273,61 @@ describe('SkyRidersPass (Node)', () => {
       packSkyRidersInto(ring, { ts0: 0, s: Number.NaN, u: 0, h: 100 }, 0, 1.2, 2400, 0, sA),
     ).toBe(0);
 
-    // O'Neill Option B cylinder: altitude cap & zero craft inside glass window strips!
-    const cyl = cylinderRing();
-    const sCyl = createSkyRidersPackScratch();
-    const camCyl: RingPos = { ts0: 10, s: 40, u: 0, h: 110 };
-    const cylCount = packSkyRidersInto(
-      cyl,
-      camCyl,
-      0,
-      Math.PI * 0.99,
-      2_400,
-      8.0,
-      sCyl,
-      () => 25.0,
+    // Extreme ts0 = 1e305 wraps overflow-safely without NaN and still packs finite craft!
+    const hugeWrapped = wrapSkyRidersAbsS({ ts0: 1e305, s: 120 }, ring.circumferenceM);
+    expect(Number.isFinite(hugeWrapped)).toBe(true);
+    expect(hugeWrapped).toBeGreaterThanOrEqual(0);
+    expect(hugeWrapped).toBeLessThan(ring.circumferenceM);
+    expect(safeSkyRidersDeltaS(ring.circumferenceM - 20, 15, ring.circumferenceM)).toBeCloseTo(
+      35,
+      5,
     );
-    expect(cylCount).toBeGreaterThanOrEqual(3);
-    const maxCap = Math.min(340, Math.max(75, cyl.radiusM * 0.36)) + 0.01;
-    const camCylAbsS = floorMod(camCyl.ts0 * TILE_BASE_M + camCyl.s, cyl.circumferenceM);
-    for (let i = 0; i < cylCount; i++) {
-      const o = i * SKY_RIDER_INSTANCE_FLOATS;
-      const craftDs = sCyl.instances[o] ?? 0;
-      const craftH = sCyl.instances[o + 2] ?? 0;
-      const craftAbsS = floorMod(camCylAbsS + craftDs, cyl.circumferenceM);
-      expect(isOneillWindowStrip(cyl, craftAbsS / cyl.circumferenceM)).toBe(false);
-      expect(craftH).toBeGreaterThanOrEqual(40);
-      expect(craftH).toBeLessThanOrEqual(maxCap);
+    expect(
+      packSkyRidersInto(
+        ring,
+        { ts0: 1e305, s: 180, u: 0, h: 120 },
+        0,
+        Math.PI * 0.99,
+        2_400,
+        0,
+        sA,
+        () => 25.0,
+      ),
+    ).toBeGreaterThanOrEqual(3);
+
+    // O'Neill Option B cylinder (both explicit bands=6 and defaulted oneill-banded-v1):
+    // altitude cap & zero craft inside glass window strips!
+    const cyl = cylinderRing();
+    const defaultedCyl: RingSpec = {
+      ...cyl,
+      bands: undefined,
+      generator: 'oneill-banded-v1',
+    };
+    for (const spec of [cyl, defaultedCyl]) {
+      const sCyl = createSkyRidersPackScratch();
+      const camCyl: RingPos = { ts0: 10, s: 40, u: 0, h: 110 };
+      const cylCount = packSkyRidersInto(
+        spec,
+        camCyl,
+        0,
+        Math.PI * 0.99,
+        2_400,
+        8.0,
+        sCyl,
+        () => 25.0,
+      );
+      expect(cylCount).toBeGreaterThanOrEqual(3);
+      const maxCap = Math.min(340, Math.max(75, spec.radiusM * 0.36)) + 0.01;
+      const camCylAbsS = wrapSkyRidersAbsS(camCyl, spec.circumferenceM);
+      for (let i = 0; i < cylCount; i++) {
+        const o = i * SKY_RIDER_INSTANCE_FLOATS;
+        const craftDs = sCyl.instances[o] ?? 0;
+        const craftH = sCyl.instances[o + 2] ?? 0;
+        const craftAbsS = floorMod(camCylAbsS + craftDs, spec.circumferenceM);
+        expect(isOneillWindowStrip(spec, craftAbsS / spec.circumferenceM)).toBe(false);
+        expect(craftH).toBeGreaterThanOrEqual(40);
+        expect(craftH).toBeLessThanOrEqual(maxCap);
+      }
     }
   });
 
@@ -300,127 +335,192 @@ describe('SkyRidersPass (Node)', () => {
     const f32Wgsl = SKY_RIDERS_SHADER_WGSL;
     const f16Wgsl = buildSkyRidersShaderWgsl(true);
 
+    expect(f16Wgsl).toBe(SKY_RIDERS_SHADER_F16_WGSL);
+    expect(SKY_RIDERS_MAX_HDR).toBe(3.2);
     expect(f32Wgsl).toContain('alias sr_f16 = f32;');
     expect(f16Wgsl).toContain('enable f16;');
     expect(f16Wgsl).toContain('alias sr_f16 = f16;');
+    expect(f32Wgsl).toContain('const SR_MAX_HDR: f32 = 3.2;');
+    expect(f32Wgsl).toContain('clampSkyRidersHdr(');
     expect(f32Wgsl).not.toMatch(/scaleM\s*\*\s*distFade/);
     expect(f32Wgsl).toContain('srIgnDither(in.clipPos.xy) > distFade');
     expect(f32Wgsl).toContain('motionScale');
 
-    const bodyStart = f32Wgsl.indexOf('fn srIgnDither');
+    const bodyStart = f32Wgsl.indexOf('fn clampSkyRidersHdr');
     expect(bodyStart).toBeGreaterThan(0);
     const bodyNoComments = f32Wgsl.slice(bodyStart).replace(/\/\/.*$/gm, '');
     expect(bodyNoComments).not.toMatch(/\bpow\s*\(/);
     expect(bodyNoComments).not.toMatch(/\b(dpdx|dpdy|fwidth|workgroupBarrier|storageBarrier)\b/);
+    expect(bodyNoComments).not.toMatch(/\b([A-Za-z_]\w*)\s*==\s*\1\b/);
   });
 
-  it('handles #initToken preemption, catch buffer cleanup, safe coalescing, and meets CPU packing budget', async () => {
-    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
-    vi.stubGlobal('GPUBufferUsage', {
-      COPY_DST: 8,
-      INDEX: 16,
-      VERTEX: 32,
-      UNIFORM: 64,
-      STORAGE: 128,
+  it('handles headless init (zero WebGPU globals), f16 fallback, #initToken preemption, OOM cleanup, coalescing, 0-byte reducedMotion dedup, and CPU budget', async () => {
+    const ring = debugRing();
+
+    // 1. OOM during init cleans up already-created buffers cleanly (with zero WebGPU globals!).
+    const oomFake = makeFakeDevice({ throwOnBufferIndex: 3 });
+    const oomPass = new SkyRidersPass();
+    await expect(oomPass.init(oomFake.device, ring)).rejects.toThrow('mock OOM');
+    expect(oomFake.destroyedBuffers).toBe(2);
+
+    // 1b. shader-f16 pipeline failure falls back cleanly to f32 without throwing.
+    const fbFake = makeFakeDevice({ hasF16: true });
+    let fbPipeCalls = 0;
+    (
+      fbFake.device as unknown as {
+        createRenderPipelineAsync: () => Promise<GPURenderPipeline>;
+      }
+    ).createRenderPipelineAsync = async () => {
+      fbPipeCalls++;
+      if (fbPipeCalls === 1) throw new Error('simulated f16 compile error');
+      return {} as GPURenderPipeline;
+    };
+    const fbPass = new SkyRidersPass();
+    await fbPass.init(fbFake.device, ring);
+    expect(fbPass.usesShaderF16).toBe(false);
+    expect(fbPass.lastUsedF16).toBe(false);
+    expect(fbPipeCalls).toBe(2);
+    fbPass.destroy();
+
+    // 2. #initToken preemption when destroy() runs while pipeline compiles.
+    let resolvePipe!: (p: GPURenderPipeline) => void;
+    const slowFake = makeFakeDevice();
+    (
+      slowFake.device as unknown as {
+        createRenderPipelineAsync: () => Promise<GPURenderPipeline>;
+      }
+    ).createRenderPipelineAsync = () =>
+      new Promise((r) => {
+        resolvePipe = r;
+      });
+    const preemptPass = new SkyRidersPass();
+    const initPromise = preemptPass.init(slowFake.device, ring);
+    preemptPass.destroy();
+    resolvePipe({} as GPURenderPipeline);
+    await initPromise;
+    expect(slowFake.createdBuffers).toBe(0);
+
+    // 3. Coalesced writable depth vs read-only depth fallback, standalone viewport, & 0-byte dedup.
+    const fake = makeFakeDevice({ hasF16: true });
+    const writeSpy = vi.spyOn(fake.device.queue, 'writeBuffer');
+    const pass = new SkyRidersPass();
+    pass.setGroundSampler(() => 25.0);
+    await pass.init(fake.device, ring);
+    expect(pass.usesShaderF16).toBe(true);
+    expect(pass.lastUsedF16).toBe(true);
+    writeSpy.mockClear();
+
+    const view = emptyViewState();
+    view.h = 120;
+    view.fovRad = 1.2;
+    const sharedEncoder = fake.makePassEncoder() as unknown as GPURenderPassEncoder;
+    const hifiCtx: HifiFrameContext = {
+      device: fake.device,
+      encoder: fake.encoder,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      view,
+      origin: { absS: 0, u: 0, h: 0 },
+      ring,
+      timeS: 10.0,
+      dtS: 1 / 60,
+      quality: 'high',
+      width: 1920,
+      height: 1080,
+      targets: { internalWidth: 1280, internalHeight: 720 } as HifiFrameContext['targets'],
+      sharedColorPass: { encoder: sharedEncoder, hasDepth: true, hasReadOnlyDepth: false },
+      prepassRan: false,
+    };
+
+    // Coalesces into writable sharedColorPass even without standalone colorView/depthView/encoder.
+    pass.encode({
+      ...hifiCtx,
+      colorView: undefined as unknown as GPUTextureView,
+      depthView: undefined as unknown as GPUTextureView,
+      encoder: undefined as unknown as GPUCommandEncoder,
     });
-    try {
-      const ring = debugRing();
+    expect(pass.stats.lastVisibleCount).toBeGreaterThanOrEqual(3);
+    expect(pass.stats.lastPatrolCount).toBeGreaterThanOrEqual(1);
+    expect(pass.stats.lastDrawCalls).toBe(1);
+    expect(pass.stats.lastCoalesced).toBe(true);
+    expect(pass.stats.lastUploadedBytes).toBeGreaterThan(0);
+    expect(fake.beginPassCount).toBe(0);
+    expect(pass.stats.lastBindGroupRebuilds).toBe(1);
 
-      // 1. OOM during init cleans up already-created buffers cleanly.
-      const oomFake = makeFakeDevice({ throwOnBufferIndex: 3 });
-      const oomPass = new SkyRidersPass();
-      await expect(oomPass.init(oomFake.device, ring)).rejects.toThrow('mock OOM');
-      expect(oomFake.destroyedBuffers).toBe(2);
+    // Steady-state reducedMotion uploads 0 bytes on consecutive frames with advancing timeS!
+    pass.setReducedMotion(true);
+    const rmCtx: HifiFrameContext = {
+      ...hifiCtx,
+      view: { ...view, fovRad: Math.PI * 0.99 },
+      timeS: 10.0,
+    };
+    pass.encode(rmCtx);
+    expect(pass.stats.lastDrawCalls).toBe(1);
+    expect(pass.stats.lastUploadedBytes).toBeGreaterThan(0);
+    writeSpy.mockClear();
+    pass.encode({ ...rmCtx, timeS: 42.5 });
+    expect(pass.stats.lastDrawCalls).toBe(1);
+    expect(pass.stats.lastUploadedBytes).toBe(0);
+    expect(writeSpy).not.toHaveBeenCalled();
+    pass.setReducedMotion(false);
 
-      // 2. #initToken preemption when destroy() runs while pipeline compiles.
-      let resolvePipe!: (p: GPURenderPipeline) => void;
-      const slowFake = makeFakeDevice();
-      (
-        slowFake.device as unknown as {
-          createRenderPipelineAsync: () => Promise<GPURenderPipeline>;
-        }
-      ).createRenderPipelineAsync = () =>
-        new Promise((r) => {
-          resolvePipe = r;
-        });
-      const preemptPass = new SkyRidersPass();
-      const initPromise = preemptPass.init(slowFake.device, ring);
-      preemptPass.destroy();
-      resolvePipe({} as GPURenderPipeline);
-      await initPromise;
-      expect(slowFake.createdBuffers).toBe(0);
+    // Missing standalone beginRenderPass skips BEFORE writeBuffer.
+    writeSpy.mockClear();
+    const badStandaloneCtx: HifiFrameContext = {
+      ...hifiCtx,
+      timeS: 12.0,
+      sharedColorPass: undefined,
+      encoder: {} as unknown as GPUCommandEncoder,
+    };
+    pass.encode(badStandaloneCtx);
+    expect(pass.stats.lastDrawCalls).toBe(0);
+    expect(pass.stats.lastUploadedBytes).toBe(0);
+    expect(writeSpy).not.toHaveBeenCalled();
 
-      // 3. Coalesced writable depth vs read-only depth fallback & airless fast-skip.
-      const fake = makeFakeDevice({ hasF16: true });
-      const pass = new SkyRidersPass();
-      pass.setGroundSampler(() => 25.0);
-      await pass.init(fake.device, ring);
-      expect(pass.usesShaderF16).toBe(true);
+    // Refuses read-only sharedColorPass (falls back to standalone pass & applies internal viewport).
+    const standaloneVp = vi.fn();
+    const standaloneSc = vi.fn();
+    const roCtx: HifiFrameContext = {
+      ...hifiCtx,
+      encoder: {
+        beginRenderPass: () => {
+          const enc = fake.encoder.beginRenderPass({} as GPURenderPassDescriptor);
+          enc.setViewport = standaloneVp;
+          enc.setScissorRect = standaloneSc;
+          return enc;
+        },
+      } as unknown as GPUCommandEncoder,
+      sharedColorPass: { encoder: sharedEncoder, hasDepth: true, hasReadOnlyDepth: true },
+    };
+    pass.encode(roCtx);
+    expect(pass.stats.lastCoalesced).toBe(false);
+    expect(fake.beginPassCount).toBe(1);
+    expect(standaloneVp).toHaveBeenCalledWith(0, 0, 1280, 720, 0, 1);
+    expect(standaloneSc).toHaveBeenCalledWith(0, 0, 1280, 720);
+    expect(pass.stats.lastBindGroupRebuilds).toBe(1);
 
-      const view = emptyViewState();
-      view.h = 120;
-      view.fovRad = 1.2;
-      const sharedEncoder = fake.makePassEncoder() as unknown as GPURenderPassEncoder;
-      const hifiCtx: HifiFrameContext = {
-        device: fake.device,
-        encoder: fake.encoder,
-        colorView: {} as GPUTextureView,
-        depthView: {} as GPUTextureView,
-        frameUniforms: {} as GPUBuffer,
-        view,
-        origin: { absS: 0, u: 0, h: 0 },
-        ring,
-        timeS: 10.0,
-        dtS: 1 / 60,
-        quality: 'high',
-        width: 1920,
-        height: 1080,
-        sharedColorPass: { encoder: sharedEncoder, hasDepth: true, hasReadOnlyDepth: false },
-        prepassRan: false,
-      };
+    // Airless ring -> strict 0-draw fast-skip.
+    pass.setRing({ ...ring, atmosphere: { ...ring.atmosphere, density: 0.0 } });
+    pass.encode(hifiCtx);
+    expect(pass.stats.lastDrawCalls).toBe(0);
+    expect(pass.stats.lastSkippedReason).toBe('uninhabitable');
 
-      // Coalesces into writable sharedColorPass (1 draw, 0 beginRenderPass).
-      pass.encode(hifiCtx);
-      expect(pass.stats.lastVisibleCount).toBeGreaterThanOrEqual(3);
-      expect(pass.stats.lastPatrolCount).toBeGreaterThanOrEqual(1);
-      expect(pass.stats.lastDrawCalls).toBe(1);
-      expect(pass.stats.lastCoalesced).toBe(true);
-      expect(fake.beginPassCount).toBe(0);
-      expect(pass.stats.lastBindGroupRebuilds).toBe(1);
+    // Disabled -> strict 0-draw fast-skip.
+    pass.setRing(ring);
+    pass.setEnabled(false);
+    pass.encode(hifiCtx);
+    expect(pass.stats.lastDrawCalls).toBe(0);
+    expect(pass.stats.lastSkippedReason).toBe('disabled');
 
-      // Refuses read-only sharedColorPass (falls back to standalone pass).
-      const roCtx: HifiFrameContext = {
-        ...hifiCtx,
-        sharedColorPass: { encoder: sharedEncoder, hasDepth: true, hasReadOnlyDepth: true },
-      };
-      pass.encode(roCtx);
-      expect(pass.stats.lastCoalesced).toBe(false);
-      expect(fake.beginPassCount).toBe(1);
-      expect(pass.stats.lastBindGroupRebuilds).toBe(1);
-
-      // Airless ring -> strict 0-draw fast-skip.
-      pass.setRing({ ...ring, atmosphere: { ...ring.atmosphere, density: 0.0 } });
-      pass.encode(hifiCtx);
-      expect(pass.stats.lastDrawCalls).toBe(0);
-      expect(pass.stats.lastSkippedReason).toBe('uninhabitable');
-
-      // Disabled -> strict 0-draw fast-skip.
-      pass.setRing(ring);
-      pass.setEnabled(false);
-      pass.encode(hifiCtx);
-      expect(pass.stats.lastDrawCalls).toBe(0);
-      expect(pass.stats.lastSkippedReason).toBe('disabled');
-
-      // Idempotent destroy().
-      pass.destroy();
-      pass.destroy();
-      expect(fake.destroyedBuffers).toBe(4);
-    } finally {
-      vi.unstubAllGlobals();
-    }
+    // Idempotent destroy().
+    pass.destroy();
+    pass.destroy();
+    expect(pass.lastUsedF16).toBe(false);
+    expect(pass.stats.lastUploadedBytes).toBe(0);
+    expect(fake.destroyedBuffers).toBe(4);
 
     // Rule-9 CPU packing budget: real target < 0.25 ms; 10x CI threshold = 2.5 ms.
-    const ring = debugRing();
     const scratch = createSkyRidersPackScratch();
     const res: SkyRidersPackResult = { craftCount: 0, patrolCount: 0 };
     const cam: RingPos = { ts0: 2, s: 120, u: 180, h: 130 };

@@ -172,6 +172,7 @@ describe('FogBowPass (WebGPU, ?flags=fog-bow)', () => {
     pass.setDebugOverride({ sunElevRad: 0.55, sunAzRad: 0, strength: 1.0, timeS: 70 });
     const rmB = await captureFrame(renderer);
     expect(maxByteDiff(rmA.rgba, rmB.rgba)).toBe(0);
+    expect(pass.lastUploadedBytes).toBe(0);
     pass.setReducedMotion(false);
 
     // 3. Low-altitude (< 120 m) -> 0-draw skip

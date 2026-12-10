@@ -4,6 +4,7 @@ import { formatAddress, parseAddress, randomRingName } from '@arcward/address';
 import {
   deltaPosS,
   emptyViewState,
+  floorMod,
   GEN_VERSION,
   INPUT_SNAPSHOT_BYTES,
   type MainToGen,
@@ -21,15 +22,24 @@ import {
   type SnapshotBuffers,
   type SnapshotViews,
   snapshotViews,
+  TILE_BASE_M,
   VIEW_MODE,
   VIEW_SNAPSHOT_BYTES,
   type WorldAddress,
 } from '@arcward/core';
 import { defaultBindings, type InputHandle, type InputOptions, startInput } from '@arcward/input';
-import { applyTelemetryQuery, type Hub, initObs, obs, startHub } from '@arcward/obs';
+import { applyTelemetryQuery, type Hub, initObs, obs, type Sink, startHub } from '@arcward/obs';
 import { Channel, createSnapshotBuffer, SnapshotWriter } from '@arcward/transport';
 import { appendKeptQueryExtras } from './instant-class-switch/transform.ts';
 import { seedWorkerDetmath } from './integration/detmath-seed.ts';
+import {
+  buildPerfDeviceInfo,
+  formatPerfDeviceEventFields,
+  PERF_DEVICE_EVENT,
+  recordAppRenderAdapterFlags,
+  recordAppRenderReady,
+  recordAppRenderSize,
+} from './perf-profiler/device.ts';
 import {
   type BackingResolution,
   backingCanvasSize,
@@ -198,16 +208,108 @@ export interface App {
   /** Programmatically releases pointer lock so the next `Tab` can re-lock without Escape cooldown. */
   exitPointerLock(): void;
   stop(): void;
+  /** Stops the app and resolves once the render worker has destroyed its WebGPU resources. */
+  stopAsync?(): Promise<void>;
 }
 
 /** Shown when the game cannot start at all. */
 export const NO_WEBGPU_MESSAGE =
   'Arcward needs WebGPU, which this browser does not offer. Try a recent Chrome or Edge on a computer with a supported graphics card.';
 
-function show(el: HTMLElement, text: string, kind: 'error' | 'warning'): void {
-  el.textContent = text;
-  el.dataset.kind = kind;
-  el.hidden = false;
+const MAX_GEN_WORKERS = 16;
+const MAX_URL_SYNC_MS = 3_600_000;
+const RENDER_STOP_TIMEOUT_MS = 500;
+
+function stopRenderWorkerGracefully(w: Worker): Promise<void> {
+  if (
+    typeof Worker === 'undefined' ||
+    !(w instanceof Worker) ||
+    typeof MessageChannel === 'undefined'
+  ) {
+    try {
+      w.terminate();
+    } catch {
+      // Ignore terminate failures so all remaining workers still shut down.
+    }
+    return Promise.resolve();
+  }
+  const ch = new MessageChannel();
+  return new Promise<void>((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      ch.port1.onmessage = null;
+      try {
+        ch.port1.close();
+      } catch {
+        // Ignore close errors on ack port.
+      }
+      try {
+        w.terminate();
+      } catch {
+        // Ignore terminate failures after worker self-close.
+      }
+      resolve();
+    };
+    const timer = setTimeout(finish, RENDER_STOP_TIMEOUT_MS);
+    (timer as { unref?: () => void }).unref?.();
+    ch.port1.onmessage = finish;
+    try {
+      w.postMessage({ __arcwardRenderStop: true, port: ch.port2 }, [ch.port2]);
+    } catch {
+      try {
+        ch.port2.close();
+      } catch {
+        // Ignore close errors on unsent port.
+      }
+      finish();
+    }
+  });
+}
+
+function show(el: HTMLElement | null | undefined, text: string, kind: 'error' | 'warning'): void {
+  if (!el) return;
+  try {
+    el.textContent = text;
+    if (el.dataset) el.dataset.kind = kind;
+    el.hidden = false;
+  } catch {
+    // Ignore DOM errors on minimal or detached message elements.
+  }
+}
+
+function safeReplaceState(
+  hist: Pick<History, 'replaceState' | 'state'> | null | undefined,
+  url: string,
+): void {
+  if (!hist || typeof hist.replaceState !== 'function') return;
+  try {
+    hist.replaceState(hist.state, '', url);
+  } catch {
+    // Ignore SecurityError / rate-limit DOMExceptions in sandboxed frames or Safari.
+  }
+}
+
+function safeAppDeltaS(from: RingPos, to: RingPos, circumferenceM: number): number {
+  if (!Number.isFinite(circumferenceM) || circumferenceM <= 0) return 0;
+  const direct = deltaPosS(from, to, circumferenceM);
+  if (Number.isFinite(direct)) return direct === 0 ? 0 : direct;
+  const tilesPerRing = circumferenceM / TILE_BASE_M;
+  const wrapAbs = (p: RingPos): number => {
+    const safeTs0 = Number.isFinite(p.ts0) ? p.ts0 : 0;
+    const safeS = Number.isFinite(p.s) ? p.s : 0;
+    const wrappedTs0 =
+      Number.isFinite(tilesPerRing) && tilesPerRing > 0 ? floorMod(safeTs0, tilesPerRing) : 0;
+    const total = wrappedTs0 * TILE_BASE_M + floorMod(safeS, circumferenceM);
+    return Number.isFinite(total) ? floorMod(total, circumferenceM) : 0;
+  };
+  let diff = wrapAbs(to) - wrapAbs(from);
+  const half = circumferenceM * 0.5;
+  if (diff > half) diff -= circumferenceM;
+  if (diff < -half) diff += circumferenceM;
+  return Number.isFinite(diff) ? (diff === 0 ? 0 : diff) : 0;
 }
 
 /** Times one boot step as an obs span. */
@@ -230,6 +332,8 @@ export function startApp(opts: AppOptions): App {
   const firstFrame = deferred<number>();
   const stops: Array<() => void> = [];
   const live: Worker[] = [];
+  let renderWorkerRef: Worker | undefined;
+  let renderStoppedPromise: Promise<void> | undefined;
 
   // (1) obs: this thread's recorder, then the hub that collects every thread's records.
   const t0 = performance.now();
@@ -302,7 +406,7 @@ export function startApp(opts: AppOptions): App {
       pendingSwapTarget = null;
       return false;
     }
-    const ds = Math.abs(deltaPosS(pos, target.spawn, target.circumferenceM));
+    const ds = Math.abs(safeAppDeltaS(pos, target.spawn, target.circumferenceM));
     const du = Math.abs(pos.u - target.spawn.u);
     const dh = target.expectedAltM !== undefined ? Math.abs(pos.h - target.expectedAltM) : 0;
     if (ds <= SWAP_SETTLE_DIST_M && du <= SWAP_SETTLE_DIST_M && dh <= SWAP_SETTLE_ALT_M) {
@@ -318,7 +422,7 @@ export function startApp(opts: AppOptions): App {
   stops.push(() => ringListeners.clear());
 
   const initialRect =
-    typeof opts.canvas.getBoundingClientRect === 'function'
+    typeof opts.canvas?.getBoundingClientRect === 'function'
       ? opts.canvas.getBoundingClientRect()
       : { width: 0, height: 0 };
   const initialScaled = scaledCanvasSize(
@@ -343,7 +447,13 @@ export function startApp(opts: AppOptions): App {
       return;
     }
     backingSize = next;
-    for (const listener of qualityListeners) listener(next);
+    for (const listener of [...qualityListeners]) {
+      try {
+        listener(next);
+      } catch (e) {
+        obs.error(e, { kind: 'app.quality-listener' });
+      }
+    }
   };
 
   const app = {
@@ -363,13 +473,13 @@ export function startApp(opts: AppOptions): App {
     started: started.promise,
     firstFrame: firstFrame.promise,
     setQuality(quality: Quality) {
-      if (stopped || quality === app.quality) return;
+      if (stopped || (quality !== 'low' && quality !== 'high') || quality === app.quality) return;
       app.quality = quality;
       keptQuality = nextQualityUrlParam(quality, initialQuality.urlParam, initialQuality.quality);
       hub.setContext({ quality });
       app.render?.send({ v: 1, type: 'setQuality', quality });
       if (app.address.ring !== '') {
-        hist.replaceState(hist.state, '', link(app.address));
+        safeReplaceState(hist, link(app.address));
       }
       emitSize?.();
       if (backingSize.quality !== quality) {
@@ -382,7 +492,7 @@ export function startApp(opts: AppOptions): App {
       }
     },
     onQualityChange(listener: (info: BackingResolution) => void): () => void {
-      if (stopped) return () => {};
+      if (stopped || typeof listener !== 'function') return () => {};
       qualityListeners.add(listener);
       return () => {
         qualityListeners.delete(listener);
@@ -437,14 +547,25 @@ export function startApp(opts: AppOptions): App {
       };
     },
     updateRing(next: AppRingUpdate): void {
-      if (stopped || !app.spec) return;
+      if (
+        stopped ||
+        !app.spec ||
+        !next ||
+        typeof next !== 'object' ||
+        Array.isArray(next) ||
+        !next.spec ||
+        !next.address ||
+        !next.spawn
+      ) {
+        return;
+      }
       ringGen += 1;
       abortStartView?.();
       abortStartView = undefined;
       app.spec = next.spec;
       app.address = next.address;
       clearPendingUrlSync?.();
-      hist.replaceState(hist.state, '', link(next.address));
+      safeReplaceState(hist, link(next.address));
       hub.setContext({ address: formatAddress(next.address) });
       if (viewReader && readView(viewReader, viewScratch)) {
         lastLiveSwapTick = viewScratch.tick;
@@ -473,10 +594,16 @@ export function startApp(opts: AppOptions): App {
         keepView: next.keepView,
         mode: next.mode,
       });
-      for (const listener of ringListeners) listener(next);
+      for (const listener of [...ringListeners]) {
+        try {
+          listener(next);
+        } catch (e) {
+          obs.error(e, { kind: 'app.ring-listener' });
+        }
+      }
     },
     onRingChange(listener: (next: AppRingUpdate) => void): () => void {
-      if (stopped) return () => {};
+      if (stopped || typeof listener !== 'function') return () => {};
       ringListeners.add(listener);
       return () => {
         ringListeners.delete(listener);
@@ -500,6 +627,10 @@ export function startApp(opts: AppOptions): App {
         }
       }
       for (const w of live.splice(0)) {
+        if (w === renderWorkerRef) {
+          renderStoppedPromise = stopRenderWorkerGracefully(w);
+          continue;
+        }
         try {
           w.terminate();
         } catch {
@@ -507,6 +638,10 @@ export function startApp(opts: AppOptions): App {
         }
       }
       started.resolve(false);
+    },
+    stopAsync(): Promise<void> {
+      app.stop();
+      return renderStoppedPromise ?? Promise.resolve();
     },
   };
 
@@ -583,7 +718,7 @@ export function startApp(opts: AppOptions): App {
       timeS: timeForT(spec, p.pos, a.t ?? DEFAULT_START_DAY_FRACTION),
       mode: resolvedFlags.includes('fly') ? 'fly' : 'walk',
     };
-    hist.replaceState(hist.state, '', link(a));
+    safeReplaceState(hist, link(a));
     const s = sectorOf(spec, p.pos);
     hub.setContext({
       address: formatAddress({ ...a, sector: s.sector, x: s.x, y: s.y }),
@@ -598,7 +733,7 @@ export function startApp(opts: AppOptions): App {
   // (4) snapshots and channels.
   const genCount =
     typeof opts.genWorkers === 'number' && Number.isFinite(opts.genWorkers)
-      ? Math.max(1, Math.floor(opts.genWorkers))
+      ? Math.min(MAX_GEN_WORKERS, Math.max(1, Math.floor(opts.genWorkers)))
       : genWorkerCount(navigator.hardwareConcurrency);
   let wiring:
     | {
@@ -636,6 +771,7 @@ export function startApp(opts: AppOptions): App {
       };
 
       const renderWorker = workers('render', 0);
+      renderWorkerRef = renderWorker;
       live.push(renderWorker);
       const onRenderError = onWorkerError('render');
       renderWorker.addEventListener('error', onRenderError);
@@ -662,14 +798,31 @@ export function startApp(opts: AppOptions): App {
         [offscreen, ...genPorts, simRender.port2, renderObs],
       );
       render.send({ v: 1, type: 'setRing', spec });
+      const perfSizeSink: Sink = {
+        name: 'app-perf-device',
+        write(records) {
+          if (stopped || !Array.isArray(records)) return;
+          for (const rec of records) {
+            if (rec?.k === 'event' && rec.n === 'render.size') {
+              recordAppRenderSize(app, rec.d);
+            } else if (rec?.k === 'event' && rec.n === 'render.adapter') {
+              recordAppRenderAdapterFlags(app, rec.d);
+            }
+          }
+        },
+      };
+      hub.addSink(perfSizeSink);
+      stops.push(() => hub.removeSink(perfSizeSink));
       render.on('firstFrame', () => {
         if (stopped) return;
         const ms = performance.now();
         obs.event('first-frame', { ms });
+        obs.event(PERF_DEVICE_EVENT, formatPerfDeviceEventFields(buildPerfDeviceInfo(app)));
         firstFrame.resolve(ms);
       });
       render.on('ready', (m) => {
         if (stopped) return;
+        recordAppRenderReady(app, m.adapter, m.features);
         hub.setContext({ gpu: m.adapter.description || m.adapter.vendor || 'unknown' });
       });
       render.on('fatal', (m) => {
@@ -824,10 +977,14 @@ export function startApp(opts: AppOptions): App {
       emitSize = sizeWatcher.emit;
       stops.push(sizeWatcher.stop);
 
+      const urlSyncMs =
+        typeof opts.urlSyncMs === 'number' && Number.isFinite(opts.urlSyncMs)
+          ? Math.max(0, Math.min(MAX_URL_SYNC_MS, Math.floor(opts.urlSyncMs)))
+          : 5000;
       const sync: Throttle<WorldAddress> = throttle((a) => {
-        hist.replaceState(hist.state, '', link(a));
+        safeReplaceState(hist, link(a));
         app.address = a;
-      }, opts.urlSyncMs ?? 5000);
+      }, urlSyncMs);
       clearPendingUrlSync = () => sync.stop();
       stops.push(() => {
         clearPendingUrlSync = undefined;
@@ -916,19 +1073,22 @@ export function readAddress(
   search: string,
   random: () => number,
 ): { address: WorldAddress; error?: string } {
+  const safePath = typeof pathname === 'string' ? pathname : '';
+  const safeSearch = typeof search === 'string' ? search : '';
+  const safeRandom = typeof random === 'function' ? random : Math.random;
   const randomRing = (): WorldAddress => {
-    const a = parseAddress(`/r/${randomRingName(random)}${search}`);
+    const a = parseAddress(`/r/${randomRingName(safeRandom)}${safeSearch}`);
     if ('error' in a) {
       return {
-        ring: randomRingName(random),
+        ring: randomRingName(safeRandom),
         overrides: { ringClass: FIRST_RING_CLASS },
         flags: [],
       };
     }
     return { ...a, overrides: { ringClass: FIRST_RING_CLASS, ...a.overrides } };
   };
-  if (pathname === '/' || pathname === '') return { address: randomRing() };
-  const a = parseAddress(pathname + search);
+  if (safePath === '/' || safePath === '') return { address: randomRing() };
+  const a = parseAddress(safePath + safeSearch);
   if ('error' in a) return { address: randomRing(), error: a.error };
   return { address: a };
 }
@@ -991,6 +1151,9 @@ function watchSize(
     fn(width, height, dpr);
   };
 
+  if (typeof ResizeObserver !== 'function') {
+    return { stop: () => {}, emit };
+  }
   const ro = new ResizeObserver((entries) => {
     const e = entries[entries.length - 1];
     if (!e) return;
@@ -1004,7 +1167,20 @@ function watchSize(
   try {
     ro.observe(canvas, { box: 'device-pixel-content-box' });
   } catch {
-    ro.observe(canvas);
+    try {
+      ro.observe(canvas);
+    } catch {
+      // Ignore observe errors on synthetic canvas stubs.
+    }
   }
-  return { stop: () => ro.disconnect(), emit };
+  return {
+    stop: () => {
+      try {
+        ro.disconnect();
+      } catch {
+        // Ignore disconnect errors on torn-down observers.
+      }
+    },
+    emit,
+  };
 }

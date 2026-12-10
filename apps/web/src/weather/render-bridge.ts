@@ -43,11 +43,26 @@ export interface WeatherPortMessage {
   readonly port: MessagePort;
 }
 
+export const WEATHER_PACKED_STRIDE = 10;
+
+const PRECIP_KIND_ORDER: readonly PrecipKind[] = ['none', 'rain', 'snow', 'dust'];
+const PRECIP_KIND_TO_INDEX: Readonly<Record<PrecipKind, number>> = {
+  none: 0,
+  rain: 1,
+  snow: 2,
+  dust: 3,
+};
+
 export type WeatherPortPayload =
   | {
       readonly type: 'setWeatherSample';
       readonly ringKey: RingKey;
       readonly sample: WeatherRenderSample;
+    }
+  | {
+      readonly type: 'setWeatherPacked';
+      readonly ringKey: RingKey;
+      readonly data: Float64Array | Float32Array;
     }
   | {
       readonly type: 'triggerFlash';
@@ -71,6 +86,28 @@ export interface WeatherRenderSender {
   close(): void;
 }
 
+const MAX_WEATHER_RING_KEY_CHARS = 256;
+
+function ownField(obj: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
+
+function safeObsError(err: unknown, context: Record<string, unknown>): void {
+  try {
+    obs.error(err, context);
+  } catch {
+    // Isolate telemetry errors from render-worker bridge dispatch.
+  }
+}
+
+function isValidRingKey(raw: unknown): raw is RingKey {
+  return typeof raw === 'string' && raw.length > 0 && raw.length <= MAX_WEATHER_RING_KEY_CHARS;
+}
+
+function unrefTimer(handle: ReturnType<typeof setTimeout>): void {
+  (handle as unknown as { unref?: () => void }).unref?.();
+}
+
 const takesWeatherSample = (pass: RenderPass): pass is RenderPass & WeatherPassTaker =>
   typeof pass === 'object' &&
   pass !== null &&
@@ -89,29 +126,29 @@ function sanitizeDistanceM(value: unknown): number {
   if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
     return Number.POSITIVE_INFINITY;
   }
-  return value;
+  return value === 0 ? 0 : value;
 }
 
 /** Validates and clamps an untrusted `WeatherRenderSample` payload (`null` on malformed input). */
 export function sanitizeWeatherSample(value: unknown): WeatherRenderSample | null {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
   const rec = value as Record<string, unknown>;
-  const rawKind = rec.precipKind;
+  const rawKind = ownField(rec, 'precipKind');
   if (typeof rawKind !== 'string' || !Object.hasOwn(VALID_PRECIP_KINDS, rawKind)) {
     return null;
   }
   const precipKind = rawKind as PrecipKind;
   return {
     precipKind,
-    precipRate: clampFinite(rec.precipRate, 0, 1, 0),
-    windS_mps: clampFinite(rec.windS_mps, -300, 300, 0),
-    windU_mps: clampFinite(rec.windU_mps, -300, 300, 0),
-    cloudCover: clampFinite(rec.cloudCover, 0, 1, 0),
-    visibilityM: sanitizeDistanceM(rec.visibilityM),
-    stormCellDistM: sanitizeDistanceM(rec.stormCellDistM),
-    seasonPhase: clampFinite(rec.seasonPhase, 0, 1, 0),
-    tempC: clampFinite(rec.tempC, -273.15, 1000, 15),
-    airDensity: clampFinite(rec.airDensity, 0, 20, 1),
+    precipRate: clampFinite(ownField(rec, 'precipRate'), 0, 1, 0),
+    windS_mps: clampFinite(ownField(rec, 'windS_mps'), -300, 300, 0),
+    windU_mps: clampFinite(ownField(rec, 'windU_mps'), -300, 300, 0),
+    cloudCover: clampFinite(ownField(rec, 'cloudCover'), 0, 1, 0),
+    visibilityM: sanitizeDistanceM(ownField(rec, 'visibilityM')),
+    stormCellDistM: sanitizeDistanceM(ownField(rec, 'stormCellDistM')),
+    seasonPhase: clampFinite(ownField(rec, 'seasonPhase'), 0, 1, 0),
+    tempC: clampFinite(ownField(rec, 'tempC'), -273.15, 1000, 15),
+    airDensity: clampFinite(ownField(rec, 'airDensity'), 0, 20, 1),
   };
 }
 
@@ -119,8 +156,8 @@ export function sanitizeWeatherSample(value: unknown): WeatherRenderSample | nul
 export function isWeatherPortMessage(value: unknown): value is WeatherPortMessage {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
   const rec = value as Record<string, unknown>;
-  if (!Object.hasOwn(rec, WEATHER_PORT_FLAG) || rec[WEATHER_PORT_FLAG] !== true) return false;
-  const port = rec.port;
+  if (ownField(rec, WEATHER_PORT_FLAG) !== true) return false;
+  const port = ownField(rec, 'port');
   return (
     typeof port === 'object' &&
     port !== null &&
@@ -128,38 +165,89 @@ export function isWeatherPortMessage(value: unknown): value is WeatherPortMessag
   );
 }
 
+/** Packs a sanitized `WeatherRenderSample` into a transferable 10-element typed array. */
+export function packWeatherSample(sample: WeatherRenderSample): Float64Array {
+  const out = new Float64Array(WEATHER_PACKED_STRIDE);
+  out[0] = Object.hasOwn(PRECIP_KIND_TO_INDEX, sample.precipKind)
+    ? PRECIP_KIND_TO_INDEX[sample.precipKind]
+    : 0;
+  out[1] = sample.precipRate;
+  out[2] = sample.windS_mps;
+  out[3] = sample.windU_mps;
+  out[4] = sample.cloudCover;
+  out[5] = sample.visibilityM;
+  out[6] = sample.stormCellDistM;
+  out[7] = sample.seasonPhase;
+  out[8] = sample.tempC;
+  out[9] = sample.airDensity;
+  return out;
+}
+
+/** Unpacks and validates a transferred `Float64Array`/`Float32Array` weather payload. */
+export function unpackWeatherSample(raw: unknown): WeatherRenderSample | null {
+  if (
+    !(raw instanceof Float64Array || raw instanceof Float32Array) ||
+    raw.length < WEATHER_PACKED_STRIDE
+  ) {
+    return null;
+  }
+  const kindIdx = Math.trunc(raw[0] ?? -1);
+  if (kindIdx < 0 || kindIdx >= PRECIP_KIND_ORDER.length) return null;
+  const precipKind = PRECIP_KIND_ORDER[kindIdx];
+  if (!precipKind) return null;
+  return {
+    precipKind,
+    precipRate: clampFinite(raw[1], 0, 1, 0),
+    windS_mps: clampFinite(raw[2], -300, 300, 0),
+    windU_mps: clampFinite(raw[3], -300, 300, 0),
+    cloudCover: clampFinite(raw[4], 0, 1, 0),
+    visibilityM: sanitizeDistanceM(raw[5]),
+    stormCellDistM: sanitizeDistanceM(raw[6]),
+    seasonPhase: clampFinite(raw[7], 0, 1, 0),
+    tempC: clampFinite(raw[8], -273.15, 1000, 15),
+    airDensity: clampFinite(raw[9], 0, 20, 1),
+  };
+}
+
 /** Creates a main-thread sender wrapping the transferred `MessagePort` to the render worker. */
 export function createWeatherRenderSender(port: MessagePort): WeatherRenderSender {
-  let closed = false;
-  const post = (payload: WeatherPortPayload): void => {
-    if (closed) return;
+  const safePort =
+    port && typeof port === 'object' && typeof port.postMessage === 'function' ? port : null;
+  let closed = !safePort;
+  const post = (payload: WeatherPortPayload, transfer?: Transferable[]): void => {
+    if (closed || !safePort) return;
     try {
-      port.postMessage(payload);
+      if (transfer && transfer.length > 0) {
+        safePort.postMessage(payload, transfer);
+      } else {
+        safePort.postMessage(payload);
+      }
     } catch {
       // Ignore postMessage failures after worker teardown or port closure.
     }
   };
   return {
     send(rk: RingKey, sample: WeatherRenderSample): void {
-      if (typeof rk !== 'string' || rk.length === 0) return;
+      if (!isValidRingKey(rk)) return;
       const clean = sanitizeWeatherSample(sample);
       if (!clean) return;
-      post({ type: 'setWeatherSample', ringKey: rk, sample: clean });
+      const data = packWeatherSample(clean);
+      post({ type: 'setWeatherPacked', ringKey: rk, data }, [data.buffer]);
     },
     triggerFlash(rk: RingKey, intensity = 0.85): void {
-      if (typeof rk !== 'string' || rk.length === 0) return;
+      if (!isValidRingKey(rk)) return;
       const cleanIntensity = clampFinite(intensity, 0.2, 1, 0.85);
       post({ type: 'triggerFlash', ringKey: rk, intensity: cleanIntensity });
     },
     clear(rk?: RingKey): void {
-      if (rk !== undefined && typeof rk !== 'string') return;
+      if (rk !== undefined && !isValidRingKey(rk)) return;
       post(rk !== undefined ? { type: 'clear', ringKey: rk } : { type: 'clear' });
     },
     close(): void {
       if (closed) return;
       closed = true;
       try {
-        port.close();
+        safePort?.close?.();
       } catch {
         // Ignore already-closed ports.
       }
@@ -176,6 +264,8 @@ export function attachWeatherRenderBridge(
   scope: Pick<WorkerScope, 'addEventListener'>,
   baseHooks: RenderWorkerHooks = {},
 ): RenderWorkerHooks {
+  const safeHooks: RenderWorkerHooks =
+    baseHooks && typeof baseHooks === 'object' && !Array.isArray(baseHooks) ? baseHooks : {};
   let activePort: MessagePort | null = null;
   let activeRingKey: RingKey | null = null;
   let latestSample: {
@@ -194,7 +284,7 @@ export function attachWeatherRenderBridge(
       try {
         taker.setWeatherSample(sample);
       } catch (err) {
-        obs.error(err, { kind: 'render.weather.set' });
+        safeObsError(err, { kind: 'render.weather.set' });
       }
     }
   };
@@ -210,7 +300,7 @@ export function attachWeatherRenderBridge(
       try {
         taker.setDebugOverride(override);
       } catch (err) {
-        obs.error(err, { kind: 'render.weather.flash' });
+        safeObsError(err, { kind: 'render.weather.flash' });
       }
     }
   };
@@ -236,21 +326,23 @@ export function attachWeatherRenderBridge(
     activeFlash = true;
     pushFlashToTakers(peak);
 
-    flashTimers.push(
-      setTimeout(() => {
-        if (activeFlash) pushFlashToTakers(peak * 0.55);
-      }, 90),
-      setTimeout(() => {
-        if (activeFlash) pushFlashToTakers(peak * 0.22);
-      }, 190),
-      setTimeout(() => {
-        flashTimers = [];
-        if (activeFlash) {
-          activeFlash = false;
-          pushFlashToTakers(null);
-        }
-      }, 320),
-    );
+    const t1 = setTimeout(() => {
+      if (activeFlash) pushFlashToTakers(peak * 0.55);
+    }, 90);
+    const t2 = setTimeout(() => {
+      if (activeFlash) pushFlashToTakers(peak * 0.22);
+    }, 190);
+    const t3 = setTimeout(() => {
+      flashTimers = [];
+      if (activeFlash) {
+        activeFlash = false;
+        pushFlashToTakers(null);
+      }
+    }, 320);
+    unrefTimer(t1);
+    unrefTimer(t2);
+    unrefTimer(t3);
+    flashTimers.push(t1, t2, t3);
   };
 
   const replayActive = (): void => {
@@ -266,38 +358,48 @@ export function attachWeatherRenderBridge(
   };
 
   const onPortMessage = (ev: MessageEvent): void => {
-    const data = ev.data as Partial<WeatherPortPayload> | null | undefined;
-    if (!data || typeof data !== 'object' || Array.isArray(data)) return;
-    if (data.type === 'clear') {
-      if (data.ringKey !== undefined && typeof data.ringKey !== 'string') return;
-      if (data.ringKey === undefined || latestSample?.ringKey === data.ringKey) {
+    const raw = ev?.data;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
+    const data = raw as Record<string, unknown>;
+    const msgType = ownField(data, 'type');
+    if (msgType === 'clear') {
+      const rk = ownField(data, 'ringKey');
+      if (rk !== undefined && !isValidRingKey(rk)) return;
+      if (rk === undefined || latestSample?.ringKey === rk) {
         latestSample = null;
       }
-      if (data.ringKey === undefined || activeRingKey === null || data.ringKey === activeRingKey) {
+      if (rk === undefined || activeRingKey === null || rk === activeRingKey) {
         clearFlash();
         pushToTakers(null);
       }
       return;
     }
-    if (
-      data.type === 'triggerFlash' &&
-      typeof data.ringKey === 'string' &&
-      data.ringKey.length > 0
-    ) {
-      if (activeRingKey === null || data.ringKey === activeRingKey) {
-        triggerFlashPulse(clampFinite(data.intensity, 0.2, 1, 0.85));
+    if (msgType === 'triggerFlash') {
+      const rk = ownField(data, 'ringKey');
+      if (!isValidRingKey(rk)) return;
+      if (activeRingKey === null || rk === activeRingKey) {
+        triggerFlashPulse(clampFinite(ownField(data, 'intensity'), 0.2, 1, 0.85));
       }
       return;
     }
-    if (
-      data.type === 'setWeatherSample' &&
-      typeof data.ringKey === 'string' &&
-      data.ringKey.length > 0
-    ) {
-      const clean = sanitizeWeatherSample(data.sample);
+    if (msgType === 'setWeatherPacked') {
+      const rk = ownField(data, 'ringKey');
+      if (!isValidRingKey(rk)) return;
+      const clean = unpackWeatherSample(ownField(data, 'data'));
       if (!clean) return;
-      latestSample = { ringKey: data.ringKey, sample: clean };
-      if (activeRingKey === null || data.ringKey === activeRingKey) {
+      latestSample = { ringKey: rk, sample: clean };
+      if (activeRingKey === null || rk === activeRingKey) {
+        pushToTakers(clean);
+      }
+      return;
+    }
+    if (msgType === 'setWeatherSample') {
+      const rk = ownField(data, 'ringKey');
+      if (!isValidRingKey(rk)) return;
+      const clean = sanitizeWeatherSample(ownField(data, 'sample'));
+      if (!clean) return;
+      latestSample = { ringKey: rk, sample: clean };
+      if (activeRingKey === null || rk === activeRingKey) {
         pushToTakers(clean);
       }
     }
@@ -306,7 +408,11 @@ export function attachWeatherRenderBridge(
   const bindPort = (port: MessagePort): void => {
     if (activePort === port) return;
     if (activePort) {
-      activePort.removeEventListener('message', onPortMessage);
+      try {
+        activePort.removeEventListener('message', onPortMessage);
+      } catch {
+        // Ignore stale listener removal errors.
+      }
       try {
         activePort.close();
       } catch {
@@ -314,8 +420,12 @@ export function attachWeatherRenderBridge(
       }
     }
     activePort = port;
-    port.addEventListener('message', onPortMessage);
-    port.start?.();
+    try {
+      port.addEventListener('message', onPortMessage);
+      port.start?.();
+    } catch {
+      // Ignore port attachment errors on closed or stubbed ports.
+    }
   };
 
   const safeRingKey = (spec: RingSpec | null | undefined): RingKey | null => {
@@ -327,14 +437,22 @@ export function attachWeatherRenderBridge(
     }
   };
 
-  scope.addEventListener('message', (ev: MessageEvent) => {
-    if (!isWeatherPortMessage(ev.data)) return;
-    bindPort(ev.data.port);
-  });
+  try {
+    scope?.addEventListener?.('message', (ev: MessageEvent) => {
+      if (!isWeatherPortMessage(ev?.data)) return;
+      bindPort(ev.data.port);
+    });
+  } catch {
+    // Isolate worker-scope registration failures.
+  }
 
   return {
     onInit(init) {
-      baseHooks.onInit?.(init);
+      try {
+        safeHooks.onInit?.(init);
+      } catch (err) {
+        safeObsError(err, { kind: 'render.weather.onInit' });
+      }
     },
     onRing(spec: RingSpec) {
       const nextKey = safeRingKey(spec);
@@ -347,14 +465,22 @@ export function attachWeatherRenderBridge(
         }
         replayActive();
       }
-      baseHooks.onRing?.(spec);
+      try {
+        safeHooks.onRing?.(spec);
+      } catch (err) {
+        safeObsError(err, { kind: 'render.weather.onRing' });
+      }
     },
     onPasses(passes: readonly RenderPass[], ring: RingSpec) {
       clearFlash();
       activeRingKey = safeRingKey(ring);
       takers = Array.isArray(passes) ? passes.filter(takesWeatherSample) : [];
       replayActive();
-      baseHooks.onPasses?.(passes, ring);
+      try {
+        safeHooks.onPasses?.(passes, ring);
+      } catch (err) {
+        safeObsError(err, { kind: 'render.weather.onPasses' });
+      }
     },
   };
 }

@@ -24,6 +24,38 @@
 //
 // Nothing here allocates after construction.
 
+/** Payload delivered to `DynResOptions.onStep` whenever internal scale steps up or down (#4573). */
+export interface DynResStepInfo {
+  readonly tier: string;
+  readonly from: number;
+  readonly to: number;
+  /** Measured 40th-percentile GPU time (ms), or `0` in frame-interval fallback mode. */
+  readonly gpuMs: number;
+  /** Decision statistic (40th-percentile GPU ms or frame interval ms). */
+  readonly statMs: number;
+  readonly budgetMs: number;
+  readonly usesGpuTime: boolean;
+}
+
+/**
+ * Payload delivered to `DynResOptions.onFloorOverBudget` after `floorStreakToNotify` consecutive
+ * decisions at `min` scale remain over budget (#4573).
+ */
+export interface DynResFloorInfo {
+  readonly tier: string;
+  readonly scale: number;
+  /** Measured 40th-percentile GPU time (ms), or `0` in frame-interval fallback mode. */
+  readonly gpuMs: number;
+  /** Decision statistic (40th-percentile GPU ms or frame interval ms). */
+  readonly statMs: number;
+  readonly budgetMs: number;
+  readonly usesGpuTime: boolean;
+  readonly streak: number;
+}
+
+/** Consecutive over-budget decisions at the floor before reporting tier heaviness (~1 s at 60 fps). */
+export const DEFAULT_FLOOR_STREAK_TO_NOTIFY = 2;
+
 export interface DynResOptions {
   /** Lowest internal scale (core `QualityTierSettings.internalScaleMin`). */
   min: number;
@@ -31,6 +63,8 @@ export interface DynResOptions {
   max: number;
   /** GPU time a frame may spend, ms (core `FRAME_BUDGET_MS.gpu` or `.gpuHero`). */
   budgetMs: number;
+  /** Optional quality tier label reported on step and floor-over-budget callbacks. */
+  tier?: string;
   /** Size of one step of the scale. Default 0.05. */
   step?: number;
   /** Fewest frames between two steps. Default 30. */
@@ -47,6 +81,12 @@ export interface DynResOptions {
   initial?: number;
   /** Frame interval that counts as a missed frame, ms, for the fallback. Default 16.67 * 1.25. */
   missedFrameMs?: number;
+  /** Consecutive over-budget floor decisions before `onFloorOverBudget` fires. Default 2. */
+  floorStreakToNotify?: number;
+  /** Optional callback fired once per internal-scale step. */
+  onStep?: (step: DynResStepInfo) => void;
+  /** Optional callback fired once per floor overload episode. */
+  onFloorOverBudget?: (info: DynResFloorInfo) => void;
 }
 
 /** Samples kept: the most recent at the current scale. */
@@ -63,6 +103,7 @@ export class DynamicResolution {
   readonly max: number;
   readonly step: number;
   readonly intervalFrames: number;
+  readonly tier: string;
   budgetMs: number;
   /** Steps taken since construction: [down, up]. */
   readonly steps: [number, number] = [0, 0];
@@ -71,6 +112,9 @@ export class DynamicResolution {
   readonly #settle: number;
   readonly #minSamples: number;
   readonly #missedMs: number;
+  readonly #floorStreakToNotify: number;
+  readonly #onStep?: (step: DynResStepInfo) => void;
+  readonly #onFloorOverBudget?: (info: DynResFloorInfo) => void;
   /** Steps above `min`. The scale is `min + index * step`, capped at `max`. */
   #index: number;
   readonly #top: number;
@@ -81,6 +125,8 @@ export class DynamicResolution {
   #next = 0;
   #gpuSeen = false;
   #lastStat = 0;
+  #floorOverStreak = 0;
+  #floorNotified = false;
 
   constructor(o: DynResOptions) {
     if (!Number.isFinite(o.min) || !Number.isFinite(o.max) || !(o.min > 0) || !(o.max >= o.min)) {
@@ -126,6 +172,15 @@ export class DynamicResolution {
       throw new RangeError('dynres: missedFrameMs must be finite and positive');
     }
     this.#missedMs = missedMs;
+    const floorStreak = o.floorStreakToNotify ?? DEFAULT_FLOOR_STREAK_TO_NOTIFY;
+    if (!Number.isFinite(floorStreak) || floorStreak < 1) {
+      throw new RangeError('dynres: floorStreakToNotify must be finite and >= 1');
+    }
+    this.#floorStreakToNotify = Math.max(1, Math.round(floorStreak));
+    this.tier = typeof o.tier === 'string' && o.tier.length > 0 ? o.tier : 'unknown';
+    this.#onStep = typeof o.onStep === 'function' ? o.onStep : undefined;
+    this.#onFloorOverBudget =
+      typeof o.onFloorOverBudget === 'function' ? o.onFloorOverBudget : undefined;
     const rawSteps = (this.max - this.min) / this.step;
     if (!Number.isFinite(rawSteps) || rawSteps > Number.MAX_SAFE_INTEGER) {
       throw new RangeError('dynres: step is too small for [min, max]');
@@ -150,6 +205,16 @@ export class DynamicResolution {
   /** True once a GPU time has arrived: decisions then use GPU time, not frame intervals. */
   get usesGpuTime(): boolean {
     return this.#gpuSeen;
+  }
+
+  /** True when the internal scale sits at its tier floor (`min`). */
+  get atFloor(): boolean {
+    return this.#index === 0;
+  }
+
+  /** Number of consecutive over-budget decisions while sitting at the floor. */
+  get floorOverBudgetStreak(): number {
+    return this.#floorOverStreak;
   }
 
   /**
@@ -193,15 +258,22 @@ export class DynamicResolution {
     if (this.#gpuSeen) {
       if (!Number.isFinite(this.budgetMs) || !(this.budgetMs > 0)) return this.scale;
       if (typical > this.budgetMs * this.#downAt) {
-        this.#stepTo(this.#index - 1);
-      } else if (this.#index < this.#top) {
-        const s = this.#scaleAt(this.#index);
-        const up = this.#scaleAt(this.#index + 1);
-        const predicted = high * ((up * up) / (s * s));
-        if (predicted < this.budgetMs * this.#upAt) this.#stepTo(this.#index + 1);
+        this.#handleOverBudget(typical);
+      } else {
+        this.#floorOverStreak = 0;
+        this.#floorNotified = false;
+        if (this.#index < this.#top) {
+          const s = this.#scaleAt(this.#index);
+          const up = this.#scaleAt(this.#index + 1);
+          const predicted = high * ((up * up) / (s * s));
+          if (predicted < this.budgetMs * this.#upAt) this.#stepTo(this.#index + 1, typical);
+        }
       }
     } else if (typical > this.#missedMs) {
-      this.#stepTo(this.#index - 1);
+      this.#handleOverBudget(typical);
+    } else {
+      this.#floorOverStreak = 0;
+      this.#floorNotified = false;
     }
     return this.scale;
   }
@@ -210,7 +282,20 @@ export class DynamicResolution {
   reset(scale: number = this.max): void {
     this.#index = this.#indexOf(scale);
     this.#sinceStep = 0;
+    this.#floorOverStreak = 0;
+    this.#floorNotified = false;
     this.#clear();
+  }
+
+  /**
+   * Updates the target GPU frame budget (ms), e.g. tightening to 6.5 ms at full 120 Hz
+   * or restoring the 60 Hz tier budget at half-rate (#4574). Ignores invalid values.
+   */
+  setBudgetMs(budgetMs: number): void {
+    if (!Number.isFinite(budgetMs) || !(budgetMs > 0) || this.budgetMs === budgetMs) return;
+    this.budgetMs = budgetMs;
+    this.#floorOverStreak = 0;
+    this.#floorNotified = false;
   }
 
   #scaleAt(index: number): number {
@@ -223,12 +308,61 @@ export class DynamicResolution {
     return Math.min(this.#top, Math.max(0, i));
   }
 
-  #stepTo(index: number): void {
+  #handleOverBudget(statMs: number): void {
+    if (this.#index > 0) {
+      this.#floorOverStreak = 0;
+      this.#floorNotified = false;
+      this.#stepTo(this.#index - 1, statMs);
+      return;
+    }
+    // Wait a full `intervalFrames` before the next floor decision so streak counts spaced intervals (~0.5 s each).
+    this.#sinceStep = 0;
+    this.#floorOverStreak++;
+    if (!this.#floorNotified && this.#floorOverStreak >= this.#floorStreakToNotify) {
+      this.#floorNotified = true;
+      const cb = this.#onFloorOverBudget;
+      if (cb) {
+        try {
+          cb({
+            tier: this.tier,
+            scale: this.scale,
+            gpuMs: this.#gpuSeen ? statMs : 0,
+            statMs,
+            budgetMs: this.budgetMs,
+            usesGpuTime: this.#gpuSeen,
+            streak: this.#floorOverStreak,
+          });
+        } catch {
+          // Isolate telemetry callbacks from the render loop.
+        }
+      }
+    }
+  }
+
+  #stepTo(index: number, statMs = 0): void {
     if (index < 0 || index > this.#top || index === this.#index) return;
+    const prevScale = this.#scaleAt(this.#index);
+    const nextScale = this.#scaleAt(index);
     this.steps[index < this.#index ? 0 : 1]++;
     this.#index = index;
     this.#sinceStep = 0;
     this.#clear();
+    const cb = this.#onStep;
+    if (cb) {
+      try {
+        cb({
+          tier: this.tier,
+          from: prevScale,
+          to: nextScale,
+          gpuMs: this.#gpuSeen ? statMs : 0,
+          statMs,
+          budgetMs: this.budgetMs,
+          usesGpuTime: this.#gpuSeen,
+        });
+      } catch {
+        // Isolate telemetry callbacks from the render loop.
+      }
+    }
   }
 
   #clear(): void {

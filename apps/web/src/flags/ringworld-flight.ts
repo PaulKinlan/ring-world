@@ -1,5 +1,5 @@
 // ?flags=ringworld-flight (Paul Requests #1 & #17):
-// Strictly opt-in showcase composite preset enabling Niven Ringworld & No Man's Sky flight
+// Strictly opt-in showcase composite preset enabling Great Ring & Pulse-Boost Ship flight
 // render passes (`sky-riders`, `craft-sonic-cone`, `warp-streaks`, `rim-spires`, `space-tethers`,
 // `shadow-squares`, `starship-docks`), flight physics, cockpit HUDs, and spatial audio.
 // Zero bare `/` cost: `configure` runs only when requested and `boot.ts` is lazy-loaded via `import()`.
@@ -18,7 +18,7 @@ const flag: FeatureFlag = {
   name: RINGWORLD_FLIGHT_FLAG,
   task: 'feat-web-wire-ringworld-flight-bundle',
   turnsOn:
-    'Niven Ringworld & No Man’s Sky flight showcase (Sky Riders, sonic cone, warp streaks, rim spires, space tethers, shadow squares, starship docks & flight HUDs)',
+    'Great Ring & Pulse-Boost Ship flight showcase (Sky Riders, sonic cone, warp streaks, rim spires, space tethers, shadow squares, starship docks & flight HUDs)',
   configure(opts) {
     return applyRingworldFlightConfigure(opts, discoverFlightSiblingFlags());
   },

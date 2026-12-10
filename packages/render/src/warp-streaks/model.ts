@@ -8,6 +8,8 @@ import { PASS_ORDER, type RingSpec } from '@arcward/core';
 export const WARP_STREAKS_FLAG = 'warp-streaks';
 /** Render pass order: after all 3D atmosphere/craft passes (356), well before resolve (800). */
 export const WARP_STREAKS_PASS_ORDER = PASS_ORDER.clouds + 48;
+/** Hue-preserving linear HDR output ceiling matching `WS_MAX_HDR` in `warp-streaks.wgsl`. */
+export const WARP_STREAKS_MAX_HDR = 2.6;
 
 /** Uniform buffer size in float32 elements (`4 x vec4f`, strictly 16-byte aligned). */
 export const WARP_STREAKS_UNIFORM_FLOATS = 16;
@@ -60,6 +62,12 @@ export interface WarpStreaksPackResult {
   readonly reason: WarpStreaksSkipReason;
   readonly intensity: number;
   readonly overdriveMix: number;
+}
+
+function floorMod(value: number, period: number): number {
+  if (!Number.isFinite(value) || !Number.isFinite(period) || period <= 0) return 0;
+  const r = ((value % period) + period) % period;
+  return r === 0 ? 0 : r;
 }
 
 function cleanFinite(value: number, fallback: number): number {
@@ -124,7 +132,7 @@ export function packWarpStreaksUniformsInto(
     return res;
   }
 
-  if (!state || typeof state !== 'object') {
+  if (!state || typeof state !== 'object' || Array.isArray(state)) {
     res.reason = 'slow';
     return res;
   }
@@ -169,8 +177,8 @@ export function packWarpStreaksUniformsInto(
   const overdriveMix = clamp(boostRamp * 0.85 + smoothstep(320, 720, speedMps) * 0.35, 0, 1);
   const streakSpeed = 2.4 + 4.4 * speedRamp + 5.2 * boostRamp;
   // Wrap animation phase cleanly into [0, 256) so float32 fract() never loses precision.
-  const wrappedTime = ((timeS % 256) + 256) % 256;
-  const animPhase = cleanFinite((wrappedTime * streakSpeed) % 256, 0);
+  const wrappedTime = floorMod(timeS, 256);
+  const animPhase = floorMod(wrappedTime * streakSpeed, 256);
 
   const safeAspect = clamp(aspect, 0.25, 4.0);
   const focusX = clamp(cleanFinite(state.focusOffsetX ?? 0, 0), -0.12, 0.12);

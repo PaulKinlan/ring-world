@@ -134,13 +134,14 @@ describe('AnticrepuscularRaysPass (WebGPU, ?flags=anticrepuscular-rays)', () => 
     expect(maxByteDiff(frameA.rgba, frameSeedB.rgba)).toBeGreaterThan(15);
     renderer.setRing(ring);
 
-    // 3. reducedMotion: exact 0-byte freeze across +60 s
+    // 3. reducedMotion: exact 0-byte freeze across +60 s and 0-byte steady-state uniform dedup
     pass.setReducedMotion(true);
     pass.setDebugOverride({ sunElevRad: 0.03, sunAzRad: 0, strength: 1.0, timeS: 10 });
     const rmA = await captureFrame(renderer);
     pass.setDebugOverride({ sunElevRad: 0.03, sunAzRad: 0, strength: 1.0, timeS: 70 });
     const rmB = await captureFrame(renderer);
     expect(maxByteDiff(rmA.rgba, rmB.rgba)).toBe(0);
+    expect(pass.lastUploadedBytes).toBe(0);
     pass.setReducedMotion(false);
 
     // 4. Deep-night (< -0.06 rad) -> 0-draw skip
@@ -226,15 +227,21 @@ describe('AnticrepuscularRaysPass (WebGPU, ?flags=anticrepuscular-rays)', () => 
     const adapter = await navigator.gpu?.requestAdapter();
     const isSoftware = isSoftwareWebGpuAdapter(adapter ?? null);
 
-    for (let i = 0; i < 4; i++) {
+    const warmups = isSoftware ? 1 : 4;
+    for (let i = 0; i < warmups; i++) {
       renderer.frame();
     }
-    const batch = await measureBudget(() => {
-      for (let i = 0; i < 8; i++) {
-        renderer.frame();
-      }
-    });
-    const normalisedPerFrameMs = batch.normalisedMs / 8;
+    const batchFrames = isSoftware ? 1 : 8;
+    const batch = await measureBudget(
+      () => {
+        for (let i = 0; i < batchFrames; i++) {
+          renderer.frame();
+        }
+      },
+      isSoftware ? { rounds: 2, warmups: 1, pauseMs: 1 } : undefined,
+    );
+    await renderer.device?.queue.onSubmittedWorkDone();
+    const normalisedPerFrameMs = batch.normalisedMs / batchFrames;
 
     console.info(
       `[anticrepuscular-rays] 1080p high CPU encode: normalised=${normalisedPerFrameMs.toFixed(4)} ms/frame, f16=${pass.usingF16}, software=${isSoftware}`,

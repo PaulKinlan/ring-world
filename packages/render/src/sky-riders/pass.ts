@@ -1,4 +1,4 @@
-// Auto-discovered Niven Ringworld Cat-Folk Sky-Riders flycycle patrols pass
+// Auto-discovered Ring-Crested Sky-Riders flycycle patrols pass
 // (`?flags=sky-riders`, order 236). Coalesces directly into `ctx.sharedColorPass` when writable
 // depth is attached (`shared?.hasDepth && shared.hasReadOnlyDepth !== true && hifiCtx.prepassRan !== true`),
 // fast-skips with 0 draws on airless/wrecked worlds or when disabled, runs in 1 single instanced
@@ -33,8 +33,17 @@ import {
 } from './placement.ts';
 import skyRidersBodyWgsl from './sky-riders.wgsl?raw';
 
-/** Feature flag gating procedural cat-folk sky-rider flycycle patrols (`?flags=sky-riders`). */
+/** Feature flag gating procedural ring-crested sky-rider flycycle patrols (`?flags=sky-riders`). */
 export const flag = SKY_RIDERS_FLAG;
+
+// Standard WebGPU bitflags so Node unit tests run without DOM/WebGPU globals.
+const GPU_STAGE_VERTEX = 0x1;
+const GPU_STAGE_FRAGMENT = 0x2;
+const GPU_USAGE_COPY_DST = 0x08;
+const GPU_USAGE_INDEX = 0x10;
+const GPU_USAGE_VERTEX = 0x20;
+const GPU_USAGE_UNIFORM = 0x40;
+const GPU_USAGE_STORAGE = 0x80;
 
 const SR_F32_ALIASES = [
   'alias sr_f16 = f32;',
@@ -66,6 +75,8 @@ export function buildSkyRidersShaderWgsl(useF16 = false): string {
 
 /** Full composed WGSL shader source (`f32` fallback exported for unit/browser inspection). */
 export const SKY_RIDERS_SHADER_WGSL = buildSkyRidersShaderWgsl(false);
+/** Full composed `shader-f16` WGSL shader source exported for unit/browser inspection. */
+export const SKY_RIDERS_SHADER_F16_WGSL = buildSkyRidersShaderWgsl(true);
 
 const SR_PARAMS_BYTES = 16;
 
@@ -80,7 +91,10 @@ export class SkyRidersPass implements RenderPass {
     lastCoalesced: false,
     lastSkippedReason: 'empty',
     lastBindGroupRebuilds: 0,
+    lastUploadedBytes: 0,
   };
+
+  lastUsedF16 = false;
 
   #initToken = 0;
   #destroyed = false;
@@ -104,8 +118,16 @@ export class SkyRidersPass implements RenderPass {
 
   // Pre-allocated CPU scratch (zero per-frame heap allocations in encode()).
   readonly #scratch = createSkyRidersPackScratch(SKY_RIDERS_MAX_CRAFT);
+  readonly #instanceBits = new Uint32Array(this.#scratch.instances.buffer);
+  readonly #uploadedInstanceBits = new Uint32Array(
+    SKY_RIDERS_MAX_CRAFT * SKY_RIDER_INSTANCE_FLOATS,
+  );
+  #uploadedInstanceCount = -1;
   readonly #packResult: SkyRidersPackResult = { craftCount: 0, patrolCount: 0 };
   readonly #paramsData = new Float32Array(4);
+  readonly #paramsBits = new Uint32Array(this.#paramsData.buffer);
+  readonly #uploadedParamsBits = new Uint32Array(4);
+  #hasUploadedParams = false;
   readonly #camPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
   readonly #colorAttachment: GPURenderPassColorAttachment = {
     view: undefined as unknown as GPUTextureView,
@@ -171,29 +193,24 @@ export class SkyRidersPass implements RenderPass {
 
     try {
       const mesh = buildSkyRiderMesh();
-      const hasF16 =
-        typeof device.features?.has === 'function' && device.features.has('shader-f16');
-      const module = device.createShaderModule({
-        label: 'sky-riders',
-        code: hasF16 ? buildSkyRidersShaderWgsl(true) : SKY_RIDERS_SHADER_WGSL,
-      });
+      let useF16 = typeof device.features?.has === 'function' && device.features.has('shader-f16');
 
       const layout = device.createBindGroupLayout({
         label: 'sky-riders',
         entries: [
           {
             binding: 0,
-            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
             buffer: { type: 'uniform' },
           },
           {
             binding: 1,
-            visibility: GPUShaderStage.VERTEX,
+            visibility: GPU_STAGE_VERTEX,
             buffer: { type: 'uniform' },
           },
           {
             binding: 2,
-            visibility: GPUShaderStage.VERTEX,
+            visibility: GPU_STAGE_VERTEX,
             buffer: { type: 'read-only-storage' },
           },
         ],
@@ -204,43 +221,58 @@ export class SkyRidersPass implements RenderPass {
         bindGroupLayouts: [layout],
       });
 
-      const pipelineDesc: GPURenderPipelineDescriptor = {
-        label: 'sky-riders',
-        layout: pipelineLayout,
-        vertex: {
-          module,
-          entryPoint: 'vsSkyRider',
-          buffers: [
-            {
-              arrayStride: SKY_RIDER_VERTEX_BYTES,
-              attributes: [
-                { shaderLocation: 0, offset: 0, format: 'float32x4' },
-                { shaderLocation: 1, offset: 16, format: 'float32x4' },
-              ],
-            },
-          ],
-        },
-        fragment: {
-          module,
-          entryPoint: 'fsSkyRider',
-          targets: [{ format: SCENE_COLOR_FORMAT }],
-        },
-        depthStencil: {
-          format: SCENE_DEPTH_FORMAT,
-          depthWriteEnabled: true,
-          depthCompare: 'greater',
-        },
-        primitive: {
-          topology: 'triangle-list',
-          cullMode: 'back',
-          frontFace: 'cw',
-        },
-      };
-
-      const pipeline =
-        typeof device.createRenderPipelineAsync === 'function'
+      const createPipeline = async (f16: boolean): Promise<GPURenderPipeline> => {
+        const module = device.createShaderModule({
+          label: f16 ? 'sky-riders-f16' : 'sky-riders',
+          code: f16 ? SKY_RIDERS_SHADER_F16_WGSL : SKY_RIDERS_SHADER_WGSL,
+        });
+        const pipelineDesc: GPURenderPipelineDescriptor = {
+          label: f16 ? 'sky-riders-f16' : 'sky-riders',
+          layout: pipelineLayout,
+          vertex: {
+            module,
+            entryPoint: 'vsSkyRider',
+            buffers: [
+              {
+                arrayStride: SKY_RIDER_VERTEX_BYTES,
+                attributes: [
+                  { shaderLocation: 0, offset: 0, format: 'float32x4' },
+                  { shaderLocation: 1, offset: 16, format: 'float32x4' },
+                ],
+              },
+            ],
+          },
+          fragment: {
+            module,
+            entryPoint: 'fsSkyRider',
+            targets: [{ format: SCENE_COLOR_FORMAT }],
+          },
+          depthStencil: {
+            format: SCENE_DEPTH_FORMAT,
+            depthWriteEnabled: true,
+            depthCompare: 'greater',
+          },
+          primitive: {
+            topology: 'triangle-list',
+            cullMode: 'back',
+            frontFace: 'cw',
+          },
+        };
+        return typeof device.createRenderPipelineAsync === 'function'
           ? await device.createRenderPipelineAsync(pipelineDesc)
           : device.createRenderPipeline(pipelineDesc);
+      };
+
+      let pipeline: GPURenderPipeline;
+      try {
+        pipeline = await createPipeline(useF16);
+      } catch (err) {
+        if (!useF16 || this.#destroyed || token !== this.#initToken) {
+          throw err;
+        }
+        useF16 = false;
+        pipeline = await createPipeline(false);
+      }
 
       if (this.#destroyed || token !== this.#initToken) {
         return;
@@ -249,27 +281,27 @@ export class SkyRidersPass implements RenderPass {
       vertexBuffer = device.createBuffer({
         label: 'sky-riders-vertices',
         size: mesh.vertices.byteLength,
-        usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+        usage: GPU_USAGE_VERTEX | GPU_USAGE_COPY_DST,
       });
       device.queue.writeBuffer(vertexBuffer, 0, mesh.vertices as Float32Array<ArrayBuffer>);
 
       indexBuffer = device.createBuffer({
         label: 'sky-riders-indices',
         size: mesh.indices.byteLength,
-        usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
+        usage: GPU_USAGE_INDEX | GPU_USAGE_COPY_DST,
       });
       device.queue.writeBuffer(indexBuffer, 0, mesh.indices as Uint32Array<ArrayBuffer>);
 
       instanceBuffer = device.createBuffer({
         label: 'sky-riders-instances',
         size: SKY_RIDERS_MAX_CRAFT * SKY_RIDER_INSTANCE_BYTES,
-        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+        usage: GPU_USAGE_STORAGE | GPU_USAGE_COPY_DST,
       });
 
       paramsBuffer = device.createBuffer({
         label: 'sky-riders-params',
         size: SR_PARAMS_BYTES,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        usage: GPU_USAGE_UNIFORM | GPU_USAGE_COPY_DST,
       });
 
       if (this.#destroyed || token !== this.#initToken) {
@@ -290,8 +322,11 @@ export class SkyRidersPass implements RenderPass {
       this.#paramsBuffer = paramsBuffer;
       this.#bindGroup = null;
       this.#boundFrameUniforms = null;
-      this.#usesShaderF16 = hasF16;
-      this.#paramsData.fill(Number.NaN);
+      this.#usesShaderF16 = useF16;
+      this.lastUsedF16 = useF16;
+      this.#hasUploadedParams = false;
+      this.#uploadedInstanceCount = -1;
+      this.stats.lastUploadedBytes = 0;
     } catch (err) {
       try {
         vertexBuffer?.destroy();
@@ -314,6 +349,7 @@ export class SkyRidersPass implements RenderPass {
     this.stats.lastPatrolCount = 0;
     this.stats.lastDrawCalls = 0;
     this.stats.lastCoalesced = false;
+    this.stats.lastUploadedBytes = 0;
 
     if (!this.#enabled) {
       this.stats.lastSkippedReason = 'disabled';
@@ -330,18 +366,47 @@ export class SkyRidersPass implements RenderPass {
       this.#indexCount <= 0 ||
       !this.#instanceBuffer ||
       !this.#paramsBuffer ||
-      !this.#ring
+      !this.#ring ||
+      !ctx?.view ||
+      !ctx.frameUniforms
     ) {
       this.stats.lastSkippedReason = 'empty';
       return;
     }
 
+    const hifiCtx = ctx as HifiFrameContext;
+    const shared = hifiCtx.sharedColorPass;
+    const coalesced = Boolean(
+      shared?.encoder &&
+        shared.hasDepth &&
+        shared.hasReadOnlyDepth !== true &&
+        hifiCtx.prepassRan !== true,
+    );
     if (
-      !Number.isFinite(ctx.width) ||
-      !Number.isFinite(ctx.height) ||
-      ctx.width < 1 ||
-      ctx.height < 1
+      !coalesced &&
+      (!ctx.colorView ||
+        !ctx.depthView ||
+        !ctx.encoder ||
+        typeof ctx.encoder.beginRenderPass !== 'function')
     ) {
+      this.stats.lastSkippedReason = 'empty';
+      return;
+    }
+
+    const targets = hifiCtx.targets;
+    const rawW =
+      targets?.internalWidth !== undefined &&
+      Number.isFinite(targets.internalWidth) &&
+      targets.internalWidth >= 1
+        ? targets.internalWidth
+        : ctx.width;
+    const rawH =
+      targets?.internalHeight !== undefined &&
+      Number.isFinite(targets.internalHeight) &&
+      targets.internalHeight >= 1
+        ? targets.internalHeight
+        : ctx.height;
+    if (!Number.isFinite(rawW) || !Number.isFinite(rawH) || rawW < 1 || rawH < 1) {
       this.stats.lastSkippedReason = 'empty';
       return;
     }
@@ -376,30 +441,60 @@ export class SkyRidersPass implements RenderPass {
       return;
     }
 
+    let uploadedBytes = 0;
     const wrappedTime = ((safeTimeS % 1024) + 1024) % 1024;
-    const animTime = Math.fround(this.#reducedMotion ? 0 : wrappedTime);
+    const animTime = this.#reducedMotion ? 0 : wrappedTime === 0 ? 0 : wrappedTime;
     const motionScale = this.#reducedMotion ? 0 : 1;
-    const drawDist = Math.fround(this.#drawDistanceM);
-    if (
-      this.#paramsData[0] !== animTime ||
-      this.#paramsData[1] !== motionScale ||
-      this.#paramsData[2] !== drawDist ||
-      this.#paramsData[3] !== 0
-    ) {
-      this.#paramsData[0] = animTime;
-      this.#paramsData[1] = motionScale;
-      this.#paramsData[2] = drawDist;
-      this.#paramsData[3] = 0;
-      this.#device.queue.writeBuffer(this.#paramsBuffer, 0, this.#paramsData);
+    this.#paramsData[0] = animTime;
+    this.#paramsData[1] = motionScale;
+    this.#paramsData[2] = this.#drawDistanceM;
+    this.#paramsData[3] = 0;
+    let paramsChanged = !this.#hasUploadedParams;
+    if (!paramsChanged) {
+      for (let i = 0; i < 4; i++) {
+        if (this.#paramsBits[i] !== this.#uploadedParamsBits[i]) {
+          paramsChanged = true;
+          break;
+        }
+      }
+    }
+    if (paramsChanged) {
+      this.#uploadedParamsBits.set(this.#paramsBits);
+      this.#hasUploadedParams = true;
+      this.#device.queue.writeBuffer(
+        this.#paramsBuffer,
+        0,
+        this.#paramsData.buffer,
+        this.#paramsData.byteOffset,
+        SR_PARAMS_BYTES,
+      );
+      uploadedBytes += SR_PARAMS_BYTES;
     }
 
-    this.#device.queue.writeBuffer(
-      this.#instanceBuffer,
-      0,
-      this.#scratch.instances,
-      0,
-      visible * SKY_RIDER_INSTANCE_FLOATS,
-    );
+    const instFloats = visible * SKY_RIDER_INSTANCE_FLOATS;
+    let instChanged = visible !== this.#uploadedInstanceCount;
+    if (!instChanged) {
+      for (let i = 0; i < instFloats; i++) {
+        if (this.#instanceBits[i] !== this.#uploadedInstanceBits[i]) {
+          instChanged = true;
+          break;
+        }
+      }
+    }
+    if (instChanged) {
+      this.#uploadedInstanceBits.set(this.#instanceBits.subarray(0, instFloats));
+      this.#uploadedInstanceCount = visible;
+      const instBytes = visible * SKY_RIDER_INSTANCE_BYTES;
+      this.#device.queue.writeBuffer(
+        this.#instanceBuffer,
+        0,
+        this.#scratch.instances.buffer,
+        this.#scratch.instances.byteOffset,
+        instBytes,
+      );
+      uploadedBytes += instBytes;
+    }
+    this.stats.lastUploadedBytes = uploadedBytes;
 
     if (!this.#bindGroup || this.#boundFrameUniforms !== ctx.frameUniforms) {
       this.#bindGroup = this.#device.createBindGroup({
@@ -415,28 +510,23 @@ export class SkyRidersPass implements RenderPass {
       this.stats.lastBindGroupRebuilds++;
     }
 
-    const hifiCtx = ctx as HifiFrameContext;
-    const shared = hifiCtx.sharedColorPass;
-    const coalesced = Boolean(
-      shared?.hasDepth && shared.hasReadOnlyDepth !== true && hifiCtx.prepassRan !== true,
-    );
     let pass: GPURenderPassEncoder | null = null;
     try {
       if (coalesced && shared) {
         pass = shared.encoder;
-        applySharedColorViewport(
-          pass,
-          hifiCtx.targets?.internalWidth,
-          hifiCtx.targets?.internalHeight,
-          ctx.width,
-          ctx.height,
-        );
       } else {
         this.#colorAttachment.view = ctx.colorView;
         this.#depthAttachment.view = ctx.depthView;
         pass = ctx.encoder.beginRenderPass(this.#passDesc);
       }
 
+      applySharedColorViewport(
+        pass,
+        targets?.internalWidth,
+        targets?.internalHeight,
+        ctx.width,
+        ctx.height,
+      );
       pass.setPipeline(this.#pipeline);
       pass.setBindGroup(0, this.#bindGroup);
       pass.setVertexBuffer(0, this.#vertexBuffer);
@@ -470,6 +560,15 @@ export class SkyRidersPass implements RenderPass {
     this.#boundFrameUniforms = null;
     this.#indexCount = 0;
     this.#usesShaderF16 = false;
+    this.lastUsedF16 = false;
+    this.#hasUploadedParams = false;
+    this.#uploadedInstanceCount = -1;
+    this.stats.lastVisibleCount = 0;
+    this.stats.lastPatrolCount = 0;
+    this.stats.lastDrawCalls = 0;
+    this.stats.lastCoalesced = false;
+    this.stats.lastUploadedBytes = 0;
+    this.stats.lastSkippedReason = 'empty';
 
     try {
       this.#vertexBuffer?.destroy();

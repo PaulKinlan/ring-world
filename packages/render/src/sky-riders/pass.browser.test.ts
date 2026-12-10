@@ -1,6 +1,6 @@
 // Real WebGPU browser tests for `SkyRidersPass` (`?flags=sky-riders`, order 236).
 // Verifies WGSL compilation (`f32` + `shader-f16`), 1 coalesced instanced draw rendering
-// cat-folk sky-rider V-formations on luminescent swept-wing flycycles, live patrol/cloak/chevron
+// crested sky-rider V-formations on luminescent swept-wing flycycles, live patrol/cloak/chevron
 // animation vs exact 0-px `reducedMotion` freeze, airless/wrecked 0-draw skip, O'Neill Option B
 // rendering, reversed-Z foreground depth occlusion (`0` leaked pixels), and real GPU timing
 // (`< 0.8 ms` hardware / `< 25 ms` SwiftShader, zero `isSoftwareWebGpuAdapter` skips).
@@ -14,12 +14,13 @@ import {
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { FrameUniformWriter } from '../frame/uniforms.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
+import * as localPassModule from './pass.ts';
 import createSkyRidersPass, { buildSkyRidersShaderWgsl, flag, SkyRidersPass } from './pass.ts';
 import {
   createSkyRidersPackScratch,
@@ -175,10 +176,10 @@ describe('SkyRidersPass (WebGPU, ?flags=sky-riders)', () => {
     while (renderers.length > 0) renderers.pop()?.destroy();
   });
 
-  it('renders V-formation cat-folk sky-riders in 1 coalesced draw with live animation vs 0-px reducedMotion freeze, airless skip & O’Neill support', async (t) => {
+  it('renders V-formation crested sky-riders in 1 coalesced draw with live animation vs 0-px reducedMotion freeze, airless skip & O’Neill support', async (t) => {
     if (!navigator.gpu) return t.skip();
 
-    const all = discoverPasses();
+    const all = [{ id: 'sky-riders', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((e) => e.id === 'sky-riders')).toBe(false);
     expect(enabledPasses(all, new Set([SKY_RIDERS_FLAG])).some((e) => e.id === 'sky-riders')).toBe(
       true,
@@ -238,6 +239,8 @@ describe('SkyRidersPass (WebGPU, ?flags=sky-riders)', () => {
     view.set({ timeS: 2.85 }, true);
     const frozenB = (await captureFrame(r)).rgba;
     expect(diffPixels(frozenA, frozenB, 0)).toBe(0);
+    expect(pass.stats.lastUploadedBytes).toBe(0);
+    expect(pass.lastUsedF16).toBe(pass.usesShaderF16);
 
     // 4. O'Neill Cylinder (`ends === 'caps'`, `bands === 6`) renders cleanly.
     const cyl = cylinderRing();
@@ -336,6 +339,8 @@ describe('SkyRidersPass (WebGPU, ?flags=sky-riders)', () => {
       }
 
       await pass.init(device, ring);
+      expect(pass.usesShaderF16).toBe(hasF16);
+      expect(pass.lastUsedF16).toBe(hasF16);
 
       const width = 1920;
       const height = 1080;

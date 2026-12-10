@@ -1,11 +1,12 @@
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, resolve, sep } from 'node:path';
 import { runVisualCli } from '../visual/cli.ts';
 import { parseBenchArgs, USAGE } from './args.ts';
 import { compareReports, formatMarkdownSummary, formatTable } from './compare.ts';
 import { discoverGpuCheckFiles, discoverScenes, REPO_ROOT } from './discover.ts';
 import { formatFlashCheckTable } from './flash.ts';
+import { BENCH_PRESET_PACKS, MACBOOK_RETINA_SCENES } from './presets.ts';
 import { runBenchmarks, runFlashCheck, runGpuCheck } from './runner.ts';
 import { buildBenchSummary, formatDeltaHighlights, normalizeBaselineReport } from './summary.ts';
 import type { BenchRunReport, CompareResult } from './types.ts';
@@ -13,10 +14,28 @@ import type { BenchRunReport, CompareResult } from './types.ts';
 const DEFAULT_OUT_DIR = join(REPO_ROOT, '.logs', 'bench');
 
 export function resolveBaselinePath(nameOrPath: string, outDir = DEFAULT_OUT_DIR): string {
-  if (nameOrPath.endsWith('.json') || existsSync(nameOrPath)) {
-    return resolve(nameOrPath);
+  if (
+    typeof nameOrPath !== 'string' ||
+    nameOrPath.trim().length === 0 ||
+    nameOrPath.includes('\0')
+  ) {
+    throw new Error(`invalid baseline name or path: "${String(nameOrPath)}"`);
   }
-  return join(outDir, `${nameOrPath}.json`);
+  const trimmed = nameOrPath.trim();
+  if (trimmed.endsWith('.json') || existsSync(trimmed)) {
+    return resolve(trimmed);
+  }
+  if (trimmed.includes('/') || trimmed.includes('\\') || trimmed.includes('..')) {
+    throw new Error(
+      `invalid baseline name "${trimmed}": pass a plain name or an explicit .json path`,
+    );
+  }
+  const root = resolve(outDir);
+  const resolved = resolve(root, `${trimmed}.json`);
+  if (!resolved.startsWith(`${root}${sep}`)) {
+    throw new Error(`invalid baseline name "${trimmed}": path escapes ${root}`);
+  }
+  return resolved;
 }
 
 /**
@@ -30,7 +49,14 @@ export async function readBaselineBeforeSave(
   if (!compareArg) return null;
   const basePath = resolveBaselinePath(compareArg, outDir);
   if (!existsSync(basePath)) return null;
-  const raw: unknown = JSON.parse(await readFile(basePath, 'utf8'));
+  let raw: unknown;
+  try {
+    raw = JSON.parse(await readFile(basePath, 'utf8'));
+  } catch (err) {
+    throw new Error(
+      `invalid JSON in benchmark baseline ${basePath}: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
   const report = normalizeBaselineReport(raw, basePath);
   return { path: basePath, report };
 }
@@ -58,6 +84,17 @@ async function main(): Promise<void> {
       );
     }
     const checks = [...discoverGpuCheckFiles().keys()];
+    console.log('\nPreset packs (--preset <name>):');
+    for (const [presetName, presetScenes] of Object.entries(BENCH_PRESET_PACKS)) {
+      console.log(`  ${presetName.padEnd(22)} (${presetScenes.length} scenes)`);
+      for (const s of presetScenes) {
+        const dpr = s.viewport?.deviceScaleFactor ?? 1;
+        const dims = s.viewport ? `${s.viewport.width}x${s.viewport.height}@${dpr}x` : 'default';
+        console.log(
+          `    ${s.id.padEnd(28)} ${String(s.durationS).padStart(2)}s  ${s.quality.padEnd(5)} ${dims}`,
+        );
+      }
+    }
     console.log('\nGPU checks (tools/bench/gpu-checks/):');
     if (checks.length === 0) console.log('  (none registered yet)');
     else for (const id of checks) console.log(`  ${id}`);
@@ -141,21 +178,26 @@ async function main(): Promise<void> {
     return;
   }
 
-  const byId = new Map(allScenes.map((s) => [s.id, s]));
+  const byId = new Map([...allScenes, ...MACBOOK_RETINA_SCENES].map((s) => [s.id, s]));
+  const presetScenes = args.preset ? BENCH_PRESET_PACKS[args.preset] : undefined;
+  if (args.preset && !presetScenes) {
+    throw new Error(
+      `unknown preset "${args.preset}". Available: ${Object.keys(BENCH_PRESET_PACKS).join(', ')}`,
+    );
+  }
+  const basePool = presetScenes ?? allScenes;
   const selected =
     args.scenes.length > 0
       ? args.scenes.map((id) => {
           const found = byId.get(id);
           if (!found) {
-            throw new Error(
-              `unknown scene "${id}". Available: ${allScenes.map((s) => s.id).join(', ')}`,
-            );
+            throw new Error(`unknown scene "${id}". Available: ${[...byId.keys()].join(', ')}`);
           }
           return found;
         })
       : args.flashCheck
-        ? allScenes.filter((s) => s.id === 'flash-eclipse-pan' || !s.id.startsWith('ref-'))
-        : allScenes;
+        ? basePool.filter((s) => s.id === 'flash-eclipse-pan' || !s.id.startsWith('ref-'))
+        : [...basePool];
 
   if (args.flashCheck) {
     const flashReport = await runFlashCheck(selected, {

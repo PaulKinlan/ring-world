@@ -14,10 +14,10 @@ function makeFlyer(overrides: Partial<SkyPatrolFlyerSample> = {}): SkyPatrolFlye
   return {
     id: 'test-flyer',
     kind: 'patrol',
-    archetype: 'kzin-wing',
-    label: 'Kzin-Wing',
+    archetype: 'ringwing',
+    label: 'Ringwing',
     flockId: 'patrol-0',
-    speciesKey: 'kzin-wing',
+    speciesKey: 'ringwing',
     pos: { ts0: 15, s: 40, u: 0, h: 500 },
     velS: 45,
     velU: 10,

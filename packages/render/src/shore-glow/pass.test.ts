@@ -3,8 +3,8 @@ import { type FrameContext, PASS_ORDER, type RingSpec, TILE_BASE_M } from '@arcw
 import { timeForDayFraction } from '@arcward/light';
 import { measureBudget } from '@arcward/perfkit';
 import { ringSpecFromName } from '@arcward/ringspec';
-import { describe, expect, it } from 'vitest';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { describe, expect, it, vi } from 'vitest';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { ONEILL_CYLINDER_PRESETS } from '../sky/oneill.ts';
 import {
   computeShoreGlowNightStrength,
@@ -15,6 +15,7 @@ import {
   shoreGlowSeedUnit,
   shouldSkipShoreGlow,
 } from './model.ts';
+import * as localPassModule from './pass.ts';
 import createShoreGlowPass, {
   buildShoreGlowShaderWgsl,
   flag,
@@ -49,7 +50,7 @@ describe('shore-glow model, fast-skip gates, and WCAG luminance cap', () => {
     expect(SHORE_GLOW_PASS_ORDER).toBeGreaterThan(PASS_ORDER.water);
     expect(SHORE_GLOW_PASS_ORDER).toBeLessThan(PASS_ORDER.atmosphere);
 
-    const discovered = discoverPasses();
+    const discovered = [{ id: 'shore-glow', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(discovered, new Set()).some((p) => p.id === 'shore-glow')).toBe(false);
     const entry = enabledPasses(discovered, new Set([SHORE_GLOW_FLAG])).find(
       (p) => p.id === 'shore-glow',
@@ -580,6 +581,76 @@ describe('ShoreGlowPass lifecycle, coalescing, and WGSL safety (Node mock GPU)',
     await pass.init(makeMockDevice(false), ring);
     expect(pass.usingF16).toBe(false);
     expect(shaderCodes.at(-1)).toBe(SHORE_GLOW_SHADER_WGSL);
+    pass.destroy();
+  });
+
+  it('skips writeBuffer and createBindGroup without a render pass encoder and falls back when sharedColorPass omits encoder', async () => {
+    const writeBuffer = vi.fn();
+    const createBindGroup = vi.fn(() => ({}));
+    const device = {
+      features: { has: () => false },
+      createShaderModule: () => ({}),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createRenderPipelineAsync: async () => ({}),
+      createBuffer: () => ({ destroy: () => {} }),
+      createBindGroup,
+      queue: { writeBuffer },
+    } as unknown as GPUDevice;
+
+    const ring = makeSpec();
+    const pass = createShoreGlowPass() as ShoreGlowPass;
+    await pass.init(device, ring);
+    pass.setRing(ring);
+    pass.setDebugOverride({ nightStrength: 0.9 });
+
+    pass.encode({
+      device,
+      encoder: {} as GPUCommandEncoder,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      view: { ts0: 0, s: 0, u: 0, h: 12, yaw: 0, pitch: -0.2, fovRad: 1, timeS: 0 } as never,
+      origin: { absS: 0, u: 0, h: 12 },
+      ring,
+      timeS: 0,
+      quality: 'high',
+      width: 1280,
+      height: 720,
+    });
+    expect(pass.lastDrawn).toBe(false);
+    expect(writeBuffer).not.toHaveBeenCalled();
+    expect(createBindGroup).not.toHaveBeenCalled();
+
+    const draw = vi.fn();
+    const beginRenderPass = vi.fn(() => ({
+      setViewport: () => {},
+      setScissorRect: () => {},
+      setPipeline: () => {},
+      setBindGroup: () => {},
+      draw,
+      end: () => {},
+    }));
+    pass.encode({
+      device,
+      encoder: { beginRenderPass } as unknown as GPUCommandEncoder,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      view: { ts0: 0, s: 0, u: 0, h: 12, yaw: 0, pitch: -0.2, fovRad: 1, timeS: 0 } as never,
+      origin: { absS: 0, u: 0, h: 12 },
+      ring,
+      timeS: 0,
+      quality: 'high',
+      width: 1280,
+      height: 720,
+      sharedColorPass: { hasDepth: false, hasReadOnlyDepth: false },
+    } as never);
+    expect(pass.lastDrawn).toBe(true);
+    expect(beginRenderPass).toHaveBeenCalledTimes(1);
+    expect(draw).toHaveBeenCalledTimes(1);
+    expect(writeBuffer).toHaveBeenCalledTimes(1);
+    expect(createBindGroup).toHaveBeenCalledTimes(1);
     pass.destroy();
   });
 });

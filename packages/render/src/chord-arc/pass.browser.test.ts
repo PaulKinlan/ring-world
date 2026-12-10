@@ -1,10 +1,11 @@
 import { PASS_ORDER, type RenderPass } from '@arcward/core';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import type { ChordArcPointInput } from './arc.ts';
+import * as localPassModule from './pass.ts';
 import createChordArcPass, { CHORD_ARC_PASS_ORDER, type ChordArcPass, flag } from './pass.ts';
 
 function sumRgb(rgba: Uint8Array): number {
@@ -63,7 +64,7 @@ describe('ChordArcPass (WebGPU, ?flags=chord-arc)', () => {
   });
 
   it('renders luminous 3D ballistic ribbon, apex marker, and landing ring with depth occlusion and coalescing', async () => {
-    const all = discoverPasses();
+    const all = [{ id: 'chord-arc', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((p) => p.id === 'chord-arc')).toBe(false);
     expect(enabledPasses(all, new Set([flag])).some((p) => p.id === 'chord-arc')).toBe(true);
     expect(CHORD_ARC_PASS_ORDER).toBe(PASS_ORDER.clouds + 38);
@@ -127,15 +128,20 @@ describe('ChordArcPass (WebGPU, ?flags=chord-arc)', () => {
     expect(await gpuDevice.popErrorScope()).toBeNull();
 
     expect(pass.lastActive).toBe(true);
+    expect(pass.lastUsedF16).toBe(pass.usingF16);
     expect(pass.lastSegmentCount).toBe(31);
     expect(pass.lastInstanceCount).toBe(33); // 31 ribbon segments + 1 apex + 1 target ring
     expect(sumRgb(litFrame.rgba)).toBeGreaterThan(2000);
 
-    // 3. Reduced motion still renders cleanly with zero motion flicker.
+    // 3. Reduced motion still renders cleanly with zero motion flicker & 0-byte steady-state upload skip.
     pass.setReducedMotion(true);
     const rmFrame = await captureFrame(r);
     expect(pass.lastActive).toBe(true);
     expect(sumRgb(rmFrame.rgba)).toBeGreaterThan(1500);
+    view.set({ timeS: 64.2 }, true);
+    const rmFrame2 = await captureFrame(r);
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(sumRgb(rmFrame2.rgba)).toBe(sumRgb(rmFrame.rgba));
 
     // 4. Dormant setActive(false) emits zero GPU draws and zero pixels.
     pass.setActive(false);

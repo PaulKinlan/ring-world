@@ -71,10 +71,10 @@ fn vs(@builtin(vertex_index) vid: u32) -> VOut {
 
   let qx = select(x0, x1, vid == 1u || vid == 4u || vid == 5u);
   let qy = select(y0, y1, vid == 2u || vid == 3u || vid == 5u);
-  let x = select(0.0, qx, visible);
-  let y = select(0.0, qy, visible);
-  // Exact reversed-Z sky clear depth z = 0.0 when visible; z = 2.0 (> w) clips empty quads in hardware.
-  let pz = select(2.0, 0.0, visible);
+  let x = select(2.0, qx, visible);
+  let y = select(2.0, qy, visible);
+  // Exact reversed-Z sky clear depth z = 0.0; empty quads collapse offscreen at (2.0, 2.0, 0.0, 1.0).
+  let pz = 0.0;
 
   let sunHorizLen2 = dot(sunDir.xy, sunDir.xy);
   let hasHoriz = sunHorizLen2 > 1e-4;
@@ -108,10 +108,24 @@ fn ihCirrusVeil(rd: vec3<f32>, timeS: f32) -> f32 {
   return 0.80 + 0.13 * w1 + 0.07 * w2;
 }
 
+// Metal-3-fast-math-safe ordered-comparison HDR cap preserving prismatic rainbow dispersion hue.
+fn clampIceHaloHdr(rgb: vec3<f32>, maxHdr: f32) -> vec3<f32> {
+  let cap = select(0.35, maxHdr, maxHdr > 0.0 && maxHdr <= 2.0);
+  let r = select(0.0, select(cap, rgb.r, rgb.r <= 1e20), rgb.r > 0.0);
+  let g = select(0.0, select(cap, rgb.g, rgb.g <= 1e20), rgb.g > 0.0);
+  let b = select(0.0, select(cap, rgb.b, rgb.b <= 1e20), rgb.b > 0.0);
+  let clean = vec3<f32>(r, g, b);
+  let peak = max(clean.r, max(clean.g, clean.b));
+  if (peak > cap) {
+    return clean * (cap / max(peak, 1e-6));
+  }
+  return clean;
+}
+
 @fragment
 fn fs(in: VOut) -> @location(0) vec4<f32> {
   let len2 = dot(in.ray, in.ray);
-  if (len2 <= 1e-8) {
+  if (!(len2 > 1e-8) || !(len2 <= 1e20)) {
     return vec4<f32>(0.0);
   }
   let invLen = inverseSqrt(len2);
@@ -178,6 +192,5 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
 
   let cirrus = ihCirrusVeil(rd, ih.camUp.w);
   let rawRgb = (haloRgb + sundogRgb) * ih.sunTint.rgb * (cirrus * horizonFade);
-  let capped = min(rawRgb, vec3<f32>(ih.sunTint.w));
-  return vec4<f32>(capped, 0.0);
+  return vec4<f32>(clampIceHaloHdr(rawRgb, ih.sunTint.w), 0.0);
 }

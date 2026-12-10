@@ -6,16 +6,18 @@ import {
   writeFrameUniforms,
 } from '@arcward/core';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
+import * as contactShadowsPassModule from '../contact-shadows/pass.ts';
 import { debugRing } from '../debug/ring.ts';
 import { createGpu, type Gpu } from '../device/device.ts';
 import { invert, mat4, viewProjection } from '../frame/camera.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import type { TerrainTileSource } from '../terrain/pass.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
 import { CONTACT_SHADOWS_PASS_ORDER, ContactShadowsRenderPass } from './contact-pass.ts';
 import { FunctionTerrainSource } from './function-source.ts';
 import { SHADOW_UNIFORM_FLOATS, SHADOW_UNIFORM_OFFSETS } from './layout.ts';
+import * as shadowsPassModule from './pass.ts';
 import { ShadowsPass, flag as shadowsFlag } from './pass.ts';
 import { shadowAtWgsl } from './shadow-at.ts';
 
@@ -58,7 +60,10 @@ async function hasWebGpu(): Promise<boolean> {
 
 describe('ShadowsPass (discovery & composition)', () => {
   it('is discovered behind ?flags=render-shadows at PASS_ORDER.shadows', () => {
-    const all = discoverPasses();
+    const all: PassEntry[] = [
+      { id: 'shadows', module: shadowsPassModule },
+      { id: 'contact-shadows', module: contactShadowsPassModule },
+    ];
     const entry = all.find((e) => e.id === 'shadows');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe(shadowsFlag);

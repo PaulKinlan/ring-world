@@ -1,24 +1,28 @@
 import type { ObsPortMessage, ObsRecord } from '@arcward/core';
 import { flushAll, initObs, stopObs } from '@arcward/obs';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { GpuTimer, MAX_PASS_WRITES, MAX_SEGMENTS, TIME_EVERY } from './gpu-timer.ts';
 
-// Minimal WebGPU constants so the unit suite runs in Node without a browser.
+// Full WebGPU usage/map constants installed per-test via `vi.stubGlobal` so shared-worker
+// (`nodeIsolate: false`, #4625/#4627) tests that mutate partial `GPUBufferUsage` cannot drop
+// `MAP_READ` or `QUERY_RESOLVE`.
 const g = globalThis as unknown as {
   GPUBufferUsage?: Record<string, number>;
   GPUMapMode?: Record<string, number>;
 };
-if (!g.GPUBufferUsage) {
-  g.GPUBufferUsage = {
-    MAP_READ: 0x0001,
-    COPY_SRC: 0x0004,
-    COPY_DST: 0x0008,
-    QUERY_RESOLVE: 0x0200,
-  };
-}
-if (!g.GPUMapMode) {
-  g.GPUMapMode = { READ: 0x0001 };
-}
+const GPU_TIMER_BUFFER_USAGE = {
+  MAP_READ: 0x0001,
+  MAP_WRITE: 0x0002,
+  COPY_SRC: 0x0004,
+  COPY_DST: 0x0008,
+  INDEX: 0x0010,
+  VERTEX: 0x0020,
+  UNIFORM: 0x0040,
+  STORAGE: 0x0080,
+  INDIRECT: 0x0100,
+  QUERY_RESOLVE: 0x0200,
+} as const;
+const GPU_TIMER_MAP_MODE = { READ: 0x0001, WRITE: 0x0002 } as const;
 
 interface FakePassCall {
   kind: 'render' | 'compute';
@@ -198,6 +202,8 @@ describe('GpuTimer', () => {
   }
 
   beforeEach(() => {
+    vi.stubGlobal('GPUBufferUsage', GPU_TIMER_BUFFER_USAGE);
+    vi.stubGlobal('GPUMapMode', GPU_TIMER_MAP_MODE);
     records = [];
     drainWaiters = new Map();
     channel = new MessageChannel();
@@ -218,6 +224,7 @@ describe('GpuTimer', () => {
     drainWaiters.clear();
     channel.port1.close();
     channel.port2.close();
+    vi.unstubAllGlobals();
   });
 
   it('attaches timestampWrites to real render & compute passes and sums multi-pass segments', async () => {
@@ -410,7 +417,7 @@ describe('GpuTimer', () => {
     timer.destroy();
   });
 
-  it('invokes onFrameTotal with the exact summed segment ms without emitting gpu.frame (#389)', async () => {
+  it('invokes onFrameTotal with the exact summed segment ms and emits gpu.frame & render.gpu_span (#389)', async () => {
     const gpu = createFakeGpu();
     const totals: number[] = [];
     const timer = new GpuTimer(gpu.device, true, (ms) => totals.push(ms));
@@ -431,7 +438,8 @@ describe('GpuTimer', () => {
       timer.afterSubmit();
     };
 
-    // 0.42 ms + (1.25 ms + 0.33 ms) across a 32-bit nanosecond boundary = 2.00 ms exact.
+    // 0.42 ms + (1.25 ms + 0.33 ms) across a 32-bit nanosecond boundary = 2.00 ms exact,
+    // with wall-clock span maxEnd - minBegin = 2.13 ms (0.13 ms inter-pass GPU gaps).
     const base = 0xffff_ff00n;
     runTimed([
       ...nsPair(base, base + 420_000n),
@@ -443,7 +451,22 @@ describe('GpuTimer', () => {
     expect(totals).toHaveLength(1);
     expect(totals[0]).toBeCloseTo(2.0, 6);
     expect(records.find((r) => 'n' in r && r.n === 'gpu.prepass')).toBeDefined();
-    expect(records.find((r) => 'n' in r && r.n === 'gpu.frame')).toBeUndefined();
+    const frameHist = records.find((r) => r.k === 'hist' && r.n === 'gpu.frame');
+    expect(frameHist).toBeDefined();
+    if (frameHist && frameHist.k === 'hist') {
+      expect(frameHist.max).toBeCloseTo(2.0, 5);
+      expect(frameHist.p50).toBeGreaterThan(1.85);
+      expect(frameHist.p50).toBeLessThan(2.15);
+    }
+    const spanHist = records.find((r) => r.k === 'hist' && r.n === 'render.gpu_span');
+    expect(spanHist).toBeDefined();
+    if (spanHist && spanHist.k === 'hist') {
+      expect(spanHist.max).toBeCloseTo(2.13, 5);
+      expect(spanHist.p50).toBeGreaterThan(frameHist?.k === 'hist' ? frameHist.p50 : 0);
+    }
+    expect(records.find((r) => r.k === 'count' && r.n === 'render.gpu_passes')).toMatchObject({
+      v: 3,
+    });
     expect(gpu.buffers.every((b) => !b.mapped)).toBe(true);
 
     // Replacing and clearing via setOnFrameTotal takes effect on subsequent readbacks.
@@ -622,6 +645,90 @@ describe('GpuTimer', () => {
     expect(byName.get('gpu.post')).toMatchObject({ count: 1, max: 0.3 });
     expect(totals).toHaveLength(1);
     expect(totals[0]).toBeCloseTo(38 * 0.1 + 0.4 + 0.3, 6);
+    timer.destroy();
+  });
+
+  it('operates without WebGPU globals, recovers from sync mapAsync throw, isolates callback throws, and completes destroy on throwing buffers', async () => {
+    const prevUsage = g.GPUBufferUsage;
+    const prevMap = g.GPUMapMode;
+    g.GPUBufferUsage = undefined;
+    g.GPUMapMode = undefined;
+    try {
+      const gpu = createFakeGpu();
+      const timer = new GpuTimer(gpu.device, true, () => {
+        throw new Error('boom callback');
+      });
+      timer.setSegments(['sky']);
+
+      // 1. Synchronous mapAsync throw must not crash afterSubmit() or permanently wedge the slot.
+      const firstRb = gpu.buffers[1] as FakeBuffer;
+      const origMap = firstRb.mapAsync.bind(firstRb);
+      firstRb.mapAsync = () => {
+        throw new Error('sync mapAsync error');
+      };
+      for (let f = 1; f < TIME_EVERY; f++) timer.begin(gpu.makeEncoder());
+      let raw = gpu.makeEncoder();
+      let enc = timer.begin(raw);
+      timer.beginSegment(0);
+      enc.beginRenderPass({ colorAttachments: [] }).end();
+      timer.endSegment();
+      timer.resolve(raw);
+      expect(() => timer.afterSubmit()).not.toThrow();
+
+      // 2. Slot is immediately reusable on next timed frame and throwing onFrameTotal is isolated.
+      firstRb.mapAsync = origMap;
+      gpu.setNextWords([...nsPair(1_000_000n, 2_000_000n)]);
+      for (let f = 1; f < TIME_EVERY; f++) timer.begin(gpu.makeEncoder());
+      raw = gpu.makeEncoder();
+      enc = timer.begin(raw);
+      timer.beginSegment(0);
+      enc.beginRenderPass({ colorAttachments: [] }).end();
+      timer.endSegment();
+      timer.resolve(raw);
+      timer.afterSubmit();
+      await Promise.resolve();
+
+      // 3. Throwing destroy() on one buffer still destroys all remaining buffers cleanly.
+      firstRb.destroy = () => {
+        throw new Error('already lost');
+      };
+      expect(() => timer.destroy()).not.toThrow();
+      expect(gpu.buffers.slice(2).every((b) => b.destroyed)).toBe(true);
+    } finally {
+      g.GPUBufferUsage = prevUsage;
+      g.GPUMapMode = prevMap;
+    }
+  });
+
+  it('distinguishes overlapping passes (gpu_span < gpu.frame) from stalled passes (gpu_span > gpu.frame)', async () => {
+    const gpu = createFakeGpu();
+    const timer = new GpuTimer(gpu.device, true);
+    timer.setSegments(['shadows', 'terrain']);
+
+    // Two overlapping passes: [1.0..3.0 ms] (2.0 ms) + [2.0..3.5 ms] (1.5 ms) => sum = 3.5 ms, wall = 2.5 ms.
+    gpu.setNextWords([...nsPair(1_000_000n, 3_000_000n), ...nsPair(2_000_000n, 3_500_000n)]);
+    for (let f = 1; f < TIME_EVERY; f++) timer.begin(gpu.makeEncoder());
+    const raw = gpu.makeEncoder();
+    const enc = timer.begin(raw);
+    timer.beginSegment(0);
+    enc.beginRenderPass({ colorAttachments: [] }).end();
+    timer.beginSegment(1);
+    enc.beginRenderPass({ colorAttachments: [] }).end();
+    timer.endSegment();
+    timer.resolve(raw);
+    timer.afterSubmit();
+    await Promise.resolve();
+    await drain();
+
+    const frameHist = records.find((r) => r.k === 'hist' && r.n === 'gpu.frame');
+    const spanHist = records.find((r) => r.k === 'hist' && r.n === 'render.gpu_span');
+    expect(frameHist?.k).toBe('hist');
+    expect(spanHist?.k).toBe('hist');
+    if (frameHist?.k === 'hist' && spanHist?.k === 'hist') {
+      expect(frameHist.max).toBeCloseTo(3.5, 5);
+      expect(spanHist.max).toBeCloseTo(2.5, 5);
+      expect(spanHist.p50).toBeLessThan(frameHist.p50);
+    }
     timer.destroy();
   });
 });

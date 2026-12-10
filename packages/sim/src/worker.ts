@@ -33,6 +33,7 @@ import { handleClearWaypoint, handleLoadAtlas, handleSetWaypoint } from './atlas
 import { setTime, setTimeScale } from './clock/clock.ts';
 import { type LoopStep, TickLoop } from './core/loop.ts';
 import { startPath } from './core/path.ts';
+import { wrapPos } from './core/pos.ts';
 import { copyInput, type LookConsumed, stepWorld, TICK_HZ, TICK_S } from './core/sim.ts';
 import { discoverSystems } from './core/systems.ts';
 import type { System, World } from './core/types.ts';
@@ -46,7 +47,7 @@ import {
   setCraftReducedMotion,
   setCraftTier,
 } from './craft/state.ts';
-import { setFlySpeed } from './fly/fly.ts';
+import { sampleFlyFloorH, setFlySpeed } from './fly/fly.ts';
 import {
   defaultGroundForRing,
   getPlayerGround,
@@ -446,17 +447,37 @@ export function startSimWorker(scope: WorkerScope): SimWorkerHandle {
         if (!Number.isFinite(nextS) || !Number.isFinite(nextU) || !Number.isFinite(nextH)) {
           return false;
         }
+        const target = wrapPos({ ts0: cur.ts0, s: nextS, u: nextU, h: nextH }, ring.circumferenceM);
+        const floorH = sampleFlyFloorH(
+          getPlayerGround(world, ring),
+          target,
+          ring.circumferenceM,
+          target.h,
+        );
+        if (Number.isFinite(floorH) && target.h < floorH) target.h = floorH;
         setMode(world, 'fly');
         dryWaterState(getWaterState(world));
-        teleport(world, { ts0: cur.ts0, s: nextS, u: nextU, h: nextH }, look);
+        teleport(world, target, look);
         break;
       }
-      case 'altitude':
+      case 'altitude': {
         if (!Number.isFinite(hop.altM)) return false;
+        const target = wrapPos(
+          { ts0: cur.ts0, s: cur.s, u: cur.u, h: hop.altM },
+          ring.circumferenceM,
+        );
+        const floorH = sampleFlyFloorH(
+          getPlayerGround(world, ring),
+          target,
+          ring.circumferenceM,
+          target.h,
+        );
+        if (Number.isFinite(floorH) && target.h < floorH) target.h = floorH;
         setMode(world, 'fly');
         dryWaterState(getWaterState(world));
-        teleport(world, { ts0: cur.ts0, s: cur.s, u: cur.u, h: hop.altM }, look);
+        teleport(world, target, look);
         break;
+      }
       default:
         return false;
     }

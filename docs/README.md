@@ -31,7 +31,7 @@ folder is for and how to find what is current.
 | Accepted decisions on a topic | `grep -li "status: accepted" docs/decisions/*.md`, then search for the topic. |
 | Older open decisions (D1 to D11 and sections 20 to 32) | `design/06-open-decisions.md` |
 | Everything about one task | `docs/tasks/<id>.md`, then `ls docs/log/*<id>*` and `docs/log/gpu/`. |
-| Every feature flag | `ls apps/web/src/flags/`; the defaults are `SKELETON_DEFAULT_FLAGS` in `apps/web/src/skeleton/wire.ts`. |
+| Every feature flag | The "All feature flags" table at the end of the top-level `README.md` (generated; name, default, what it does). Source: `apps/web/src/flags/`, render passes that export `flag`, and `SKELETON_DEFAULT_FLAGS` in `apps/web/src/skeleton/wire.ts`. |
 | How a package works | `packages/<name>/AGENTS.md`, and its workbench (`pnpm wb <name>`). |
 
 When two documents disagree, trust them in this order: an accepted decision record, then

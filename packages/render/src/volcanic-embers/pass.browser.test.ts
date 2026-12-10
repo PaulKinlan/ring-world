@@ -2,10 +2,11 @@ import { PASS_ORDER, type RenderPass, type RingSpec, TILE_BASE_M } from '@arcwar
 import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
+import * as localPassModule from './pass.ts';
 import createVolcanicEmbersPass, {
   flag,
   VOLCANIC_EMBERS_PASS_ORDER,
@@ -71,7 +72,7 @@ describe('VolcanicEmbersPass (WebGPU, ?flags=volcanic-embers)', () => {
   });
 
   it('renders fiery amber-crimson rising caldera embers brighter at night than day, excludes glacial & Option B windows, occludes behind foreground, honors reducedMotion, and meets 1080p Metal 3 budget', async () => {
-    const all = discoverPasses();
+    const all = [{ id: 'volcanic-embers', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((p) => p.id === 'volcanic-embers')).toBe(false);
     expect(enabledPasses(all, new Set([flag])).some((p) => p.id === 'volcanic-embers')).toBe(true);
     expect(VOLCANIC_EMBERS_PASS_ORDER).toBe(PASS_ORDER.clouds + 51);
@@ -128,6 +129,9 @@ describe('VolcanicEmbersPass (WebGPU, ?flags=volcanic-embers)', () => {
     renderers.push(r);
     r.setRing(calderaRing);
     await r.start();
+    const device = r.device;
+    expect(device).not.toBeNull();
+    device?.pushErrorScope('validation');
 
     const nightFrame = await captureFrame(r);
     const nightRgb = sumRgb(nightFrame.rgba);
@@ -158,6 +162,7 @@ describe('VolcanicEmbersPass (WebGPU, ?flags=volcanic-embers)', () => {
     const rmB = await captureFrame(r);
     expect(sumRgb(rmA.rgba).total).toBeGreaterThan(15_000);
     expect(maxByteDiff(rmA.rgba, rmB.rgba)).toBe(0);
+    expect(pass.lastUploadedBytes).toBe(0);
     pass.setReducedMotion(false);
     view.set({ timeS: 10.0 }, true);
 
@@ -208,6 +213,7 @@ describe('VolcanicEmbersPass (WebGPU, ?flags=volcanic-embers)', () => {
     expect(pass.lastDrawCalls).toBe(0);
     expect(pass.lastSkipReason).toBe('no-vents');
     expect(sumRgb(flatFrame.rgba).total).toBe(0);
+    expect(await device?.popErrorScope()).toBeNull();
 
     // 6. Reversed-Z foreground occlusion (depth = 0.5) -> exact 0 RGB leak.
     const occPass = createVolcanicEmbersPass() as VolcanicEmbersPass;

@@ -67,6 +67,25 @@ export const STARSHIP_HANGAR_CSS = `
 }
 body:has(.aw-sky-patrol-hud:not([hidden])) .aw-hangar-host {
   top: 224px;
+  --aw-hangar-sky-off: 20px;
+}
+body:has(.aw-p-controls-hint:not([hidden])) .aw-hangar-host {
+  --aw-hangar-controls-off: 108px;
+}
+body:has(.aw-p-ring-picker:not([hidden]) [data-tour="bar"]:not([hidden])) .aw-hangar-host {
+  --aw-hangar-tour-off: 120px;
+}
+body:has(.aw-p-ring-picker:not([hidden]) [data-orrery="panel"]:not([hidden])) .aw-hangar-host {
+  --aw-hangar-orrery-off: 118px;
+}
+body:has(.aw-p-ring-picker:not([hidden]) > .aw-body:not([hidden])) .aw-hangar-host {
+  top: min(
+    calc(
+      236px + var(--aw-hangar-controls-off, 0px) + var(--aw-hangar-tour-off, 0px) +
+        var(--aw-hangar-orrery-off, 0px) + var(--aw-hangar-sky-off, 0px)
+    ),
+    calc(100dvh - 72px)
+  );
 }
 .aw-hangar-card-head {
   display: flex;

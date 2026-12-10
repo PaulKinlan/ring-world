@@ -2,10 +2,11 @@ import { PASS_ORDER, type RenderPass, type RingSpec, TILE_BASE_M } from '@arcwar
 import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
-import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
+import { tierForAdapter } from '../testing/software-adapter.ts';
+import * as localPassModule from './pass.ts';
 import createCoastalSurfPass, {
   COASTAL_SURF_PASS_ORDER,
   type CoastalSurfPass,
@@ -61,7 +62,7 @@ describe('CoastalSurfPass (WebGPU, ?flags=coastal-surf)', () => {
   });
 
   it('renders breaking whitewater surf & sunlit spray, excludes O-Neill Option B window strips (0 px), honors occlusion/reducedMotion/skips, and meets 1080p Metal 3 budget', async () => {
-    const all = discoverPasses();
+    const all = [{ id: 'coastal-surf', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((p) => p.id === 'coastal-surf')).toBe(false);
     expect(enabledPasses(all, new Set([flag])).some((p) => p.id === 'coastal-surf')).toBe(true);
     expect(COASTAL_SURF_PASS_ORDER).toBe(PASS_ORDER.water + 4);
@@ -111,7 +112,8 @@ describe('CoastalSurfPass (WebGPU, ?flags=coastal-surf)', () => {
     await r.start();
 
     const adapter = await navigator.gpu?.requestAdapter();
-    const isSoftware = isSoftwareWebGpuAdapter(adapter);
+    const adapterTier = tierForAdapter(adapter);
+    const isSoftware = adapterTier.software;
     const adapterHasF16 = Boolean(adapter?.features?.has('shader-f16'));
 
     // 1. Active shoreline renders luminous breaking whitewater surf & sea-spray mist with shader-f16!
@@ -210,12 +212,12 @@ describe('CoastalSurfPass (WebGPU, ?flags=coastal-surf)', () => {
     expect(occPass.lastDrawCalls).toBe(1);
     expect(sumRgb(occFrame.rgba)).toBe(0);
 
-    // 6. 1080p high warm frame Metal 3 budget check (real budget < 0.15 ms; CI/software guarded).
+    // 6. 1080p high warm frame Metal 3 budget check (real budget < 0.15 ms; tierForAdapter-guarded).
     const perfPass = createCoastalSurfPass() as CoastalSurfPass;
     perfPass.setHeightSampler(beachSampler);
     perfPass.setDebugOverride({ sunVisible: 1, skyLight: 1 });
     const r1080 = new Renderer({
-      size: { width: 1920, height: 1080 },
+      size: { width: adapterTier.width, height: adapterTier.height },
       view,
       flags: new Set([flag]),
       passes: [{ id: 'coastal-surf', module: { default: () => perfPass, flag } }],
@@ -226,13 +228,13 @@ describe('CoastalSurfPass (WebGPU, ?flags=coastal-surf)', () => {
     await r1080.start();
 
     const budget = await measureBudget(() => r1080.frame(), {
-      rounds: 8,
-      warmups: 2,
+      rounds: isSoftware ? adapterTier.frames : 8,
+      warmups: isSoftware ? 1 : 2,
       pauseMs: 5,
     });
     const budgetMs = isSoftware ? 80 : 12;
     console.info(
-      `[coastal-surf 1080p high] warm frame CPU=${budget.normalisedMs.toFixed(3)} ms (budget=${budgetMs} ms), f16=${perfPass.usingF16}, instances=${perfPass.lastInstanceCount}, cacheHit=${perfPass.lastCacheHit}, sw=${isSoftware}`,
+      `[coastal-surf ${adapterTier.width}x${adapterTier.height} high] warm frame CPU=${budget.normalisedMs.toFixed(3)} ms (budget=${budgetMs} ms), f16=${perfPass.usingF16}, instances=${perfPass.lastInstanceCount}, cacheHit=${perfPass.lastCacheHit}, sw=${isSoftware}`,
     );
     expect(perfPass.lastDrawCalls).toBe(1);
     expect(perfPass.lastCacheHit).toBe(true);

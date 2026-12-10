@@ -490,21 +490,25 @@ export function clampBadgePosition(
 
 /** Attaches the `?flags=quick-jump` targeting mode, shortcut (`T`), and floating toggle button. */
 export function attachQuickJump(app: App, opts: AttachQuickJumpOptions = {}): () => void {
+  const safeOpts: AttachQuickJumpOptions =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
   const fovRad =
-    typeof opts.fovRad === 'number' && Number.isFinite(opts.fovRad) && opts.fovRad > 0
-      ? opts.fovRad
+    typeof safeOpts.fovRad === 'number' && Number.isFinite(safeOpts.fovRad) && safeOpts.fovRad > 0
+      ? safeOpts.fovRad
       : DEFAULT_FOV_RAD;
   const hoverThrottleMs =
-    typeof opts.hoverThrottleMs === 'number' &&
-    Number.isFinite(opts.hoverThrottleMs) &&
-    opts.hoverThrottleMs >= 0
-      ? opts.hoverThrottleMs
+    typeof safeOpts.hoverThrottleMs === 'number' &&
+    Number.isFinite(safeOpts.hoverThrottleMs) &&
+    safeOpts.hoverThrottleMs >= 0
+      ? safeOpts.hoverThrottleMs
       : HOVER_THROTTLE_MS;
-  const resolveTargetFn = opts.resolveTarget ?? resolveQuickJumpTarget;
-  const planLandingFn = opts.planLanding ?? planQuickJumpLanding;
+  const resolveTargetFn =
+    typeof safeOpts.resolveTarget === 'function' ? safeOpts.resolveTarget : resolveQuickJumpTarget;
+  const planLandingFn =
+    typeof safeOpts.planLanding === 'function' ? safeOpts.planLanding : planQuickJumpLanding;
   const fadeMs =
-    typeof opts.fadeMs === 'number' && Number.isFinite(opts.fadeMs) && opts.fadeMs >= 0
-      ? opts.fadeMs
+    typeof safeOpts.fadeMs === 'number' && Number.isFinite(safeOpts.fadeMs) && safeOpts.fadeMs >= 0
+      ? Math.min(10_000, safeOpts.fadeMs)
       : ARRIVAL_FADE_MS;
 
   let disposed = false;
@@ -541,8 +545,13 @@ export function attachQuickJump(app: App, opts: AttachQuickJumpOptions = {}): ()
     return cachedCtx;
   };
 
-  const readPose = (spec: RingSpec): LiveViewPose | null =>
-    app.readLiveView() ?? (lastSimSpec === spec ? lastSimView : null);
+  const readPose = (spec: RingSpec): LiveViewPose | null => {
+    try {
+      return app.readLiveView?.() ?? (lastSimSpec === spec ? lastSimView : null);
+    } catch {
+      return lastSimSpec === spec ? lastSimView : null;
+    }
+  };
 
   const viewportSize = (): { width: number; height: number } => {
     const w = typeof window !== 'undefined' ? window.innerWidth : 1280;
@@ -619,6 +628,7 @@ export function attachQuickJump(app: App, opts: AttachQuickJumpOptions = {}): ()
       fadeTimer = null;
       if (veil) veil.style.opacity = '0';
     }, fadeMs + 20);
+    (fadeTimer as unknown as { unref?: () => void }).unref?.();
   };
 
   const setActive = (next: boolean) => {
@@ -691,20 +701,28 @@ export function attachQuickJump(app: App, opts: AttachQuickJumpOptions = {}): ()
       return false;
     }
     if (target.kind === 'arch') triggerArrivalVeil();
-    sim.send({ v: 1, type: 'setMode', mode: landing.mode });
-    sim.send({
-      v: 1,
-      type: 'teleport',
-      pos: landing.pos,
-      look: [landing.look[0], landing.look[1]],
-    });
-    obs.event('quick_jump.teleport', {
-      kind: target.kind,
-      sector: target.sector,
-      distanceM: Math.round(target.distanceM),
-      mode: landing.mode,
-      exact: landing.exact,
-    });
+    try {
+      sim.send({ v: 1, type: 'setMode', mode: landing.mode });
+      sim.send({
+        v: 1,
+        type: 'teleport',
+        pos: landing.pos,
+        look: [landing.look[0], landing.look[1]],
+      });
+    } catch {
+      // Ignore sim send throws during teardown/worker restart.
+    }
+    try {
+      obs.event('quick_jump.teleport', {
+        kind: target.kind,
+        sector: target.sector,
+        distanceM: Math.round(target.distanceM),
+        mode: landing.mode,
+        exact: landing.exact,
+      });
+    } catch {
+      // Ignore telemetry sink errors.
+    }
     setActive(false);
     return true;
   };
@@ -760,7 +778,7 @@ export function attachQuickJump(app: App, opts: AttachQuickJumpOptions = {}): ()
     setActive(false);
   };
 
-  void app.started.then(
+  void Promise.resolve(app?.started).then(
     (ok) => {
       if (!ok || disposed || typeof document === 'undefined') return;
 

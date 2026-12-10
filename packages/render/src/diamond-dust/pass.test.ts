@@ -5,6 +5,7 @@ import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import createDiamondDustPass, {
   buildDiamondDustShaderWgsl,
   DIAMOND_DUST_PASS_ORDER,
+  DIAMOND_DUST_SHADER_F16_WGSL,
   DIAMOND_DUST_SHADER_WGSL,
   DiamondDustPass,
   flag,
@@ -15,10 +16,12 @@ import {
   DIAMOND_DUST_FLAG,
   DIAMOND_DUST_MAX_AGL_M,
   DIAMOND_DUST_MAX_HDR_CAP,
+  DIAMOND_DUST_UNIFORM_BYTES,
   type DiamondDustHeightSampler,
   type DiamondDustSkipReason,
   isDiamondDustInOneillWindow,
   packDiamondDustInto,
+  wrapDiamondDustAbsS,
 } from './placement.ts';
 
 function makeView(overrides: Partial<FrameContext['view']> = {}): FrameContext['view'] {
@@ -157,11 +160,14 @@ describe('DiamondDustPass (?flags=diamond-dust)', () => {
     const f32Wgsl = buildDiamondDustShaderWgsl(false);
     const f16Wgsl = buildDiamondDustShaderWgsl(true);
     expect(DIAMOND_DUST_SHADER_WGSL).toBe(f32Wgsl);
+    expect(DIAMOND_DUST_SHADER_F16_WGSL).toBe(f16Wgsl);
     expect(f16Wgsl).toContain('enable f16;');
     expect(f32Wgsl).not.toContain('enable f16;');
     expect(f32Wgsl).toContain('cylinderCamRelPos(');
+    expect(f32Wgsl).toContain('clampDiamondDustHdr(');
     expect(f32Wgsl).not.toMatch(/\bpow\s*\(/);
     expect(f32Wgsl).not.toMatch(/\b(dpdx|dpdy|fwidth)\b/);
+    expect(f32Wgsl).not.toMatch(/\bdiscard\s*;/);
   });
 
   it('adapts snowline to star luminosity, enforces warm-air/high-altitude/night/vacuum/wrecked/Option B skips, and caches warm frames', () => {
@@ -464,7 +470,61 @@ describe('DiamondDustPass (?flags=diamond-dust)', () => {
     expect(pass.lastDrawCalls).toBe(1);
     expect(pass.lastCoalesced).toBe(true);
     expect(sharedViewport).toHaveBeenCalledWith(0, 0, 640, 360, 0, 1);
-    expect(writeBuffer).toHaveBeenCalledTimes(2);
+    // Unchanged crystal instances are deduplicated — only the 64 B uniform buffer uploads when timeS advances.
+    expect(writeBuffer).toHaveBeenCalledTimes(1);
+    expect(pass.lastUploadedBytes).toBe(DIAMOND_DUST_UNIFORM_BYTES);
+
+    // Steady reducedMotion frames deduplicate BOTH uniform & instance uploads to exact 0 B!
+    pass.setReducedMotion(true);
+    writeBuffer.mockClear();
+    pass.encode({
+      view: makeView(),
+      width: 1280,
+      height: 720,
+      timeS: 20.0,
+      dtS: 1 / 60,
+      quality: 'high',
+      targets: { internalWidth: 640, internalHeight: 360 },
+      frameUniforms: {} as GPUBuffer,
+      sharedColorPass: {
+        hasDepth: false,
+        hasReadOnlyDepth: true,
+        encoder: {
+          setViewport: sharedViewport,
+          setScissorRect: () => {},
+          setPipeline: () => {},
+          setBindGroup: () => {},
+          draw: sharedDraw,
+        },
+      },
+    } as unknown as FrameContext);
+    expect(pass.lastUploadedBytes).toBe(DIAMOND_DUST_UNIFORM_BYTES);
+    writeBuffer.mockClear();
+    pass.encode({
+      view: makeView(),
+      width: 1280,
+      height: 720,
+      timeS: 90.0,
+      dtS: 1 / 60,
+      quality: 'high',
+      targets: { internalWidth: 640, internalHeight: 360 },
+      frameUniforms: {} as GPUBuffer,
+      sharedColorPass: {
+        hasDepth: false,
+        hasReadOnlyDepth: true,
+        encoder: {
+          setViewport: sharedViewport,
+          setScissorRect: () => {},
+          setPipeline: () => {},
+          setBindGroup: () => {},
+          draw: sharedDraw,
+        },
+      },
+    } as unknown as FrameContext);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(writeBuffer).not.toHaveBeenCalled();
+    pass.setReducedMotion(false);
 
     // 3. Missing beginRenderPass skips cleanly before writeBuffer.
     writeBuffer.mockClear();
@@ -484,6 +544,72 @@ describe('DiamondDustPass (?flags=diamond-dust)', () => {
     expect(pass.lastSkipReason).toBe('uninitialized');
     expect(writeBuffer).not.toHaveBeenCalled();
 
+    pass.destroy();
+  });
+
+  it('handles extreme ts0 overflow, negative timeS wrapping, trimmed mixed-case wrecked, and f16->f32 compile fallback', async () => {
+    const ring = debugRing();
+    const wrapped = wrapDiamondDustAbsS({ ts0: 1e305, s: 88.5 }, ring.circumferenceM);
+    expect(Number.isFinite(wrapped)).toBe(true);
+    expect(wrapped).toBeGreaterThanOrEqual(0);
+    expect(wrapped).toBeLessThan(ring.circumferenceM);
+
+    const scratch = createDiamondDustScratch();
+    const res = {
+      skip: true,
+      reason: 'uninitialized' as DiamondDustSkipReason,
+      crystalCount: 0,
+      strength: 0,
+      snowlineM: 0,
+      cacheHit: false,
+      probes: 0,
+    };
+    const alpineSampler: DiamondDustHeightSampler = () => 420;
+    const daySun = { sunDir: [0.5, 0.2, 0.84] as const, sunVisible: 1 };
+
+    const extreme = packDiamondDustInto(
+      scratch,
+      ring,
+      makeView({ ts0: 1e305, s: 88.5 }),
+      -42.5,
+      false,
+      alpineSampler,
+      daySun,
+      res,
+    );
+    expect(extreme.skip).toBe(false);
+    expect(extreme.crystalCount).toBeGreaterThan(0);
+    expect(scratch.uniforms[0]).toBeGreaterThanOrEqual(0);
+    expect(scratch.uniforms[0]).toBeLessThan(3600);
+
+    const wreckedMixed = { ...ring, condition: ' WRECKED ' } as unknown as RingSpec;
+    expect(
+      packDiamondDustInto(scratch, wreckedMixed, makeView(), 12, false, alpineSampler, daySun, res)
+        .reason,
+    ).toBe('wrecked');
+
+    let attempts = 0;
+    const f16FailDevice = {
+      features: { has: (feat: string) => feat === 'shader-f16' },
+      createShaderModule: ({ code }: { code: string }) => ({ code }),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createRenderPipelineAsync: async (desc: { vertex: { module: { code: string } } }) => {
+        attempts++;
+        if (desc.vertex.module.code.includes('enable f16;')) {
+          throw new Error('simulated f16 compile rejection');
+        }
+        return { label: 'f32-fallback' };
+      },
+      createBuffer: () => ({ destroy: () => {} }),
+      createBindGroup: () => ({}),
+      queue: { writeBuffer: vi.fn() },
+    } as unknown as GPUDevice;
+
+    const pass = new DiamondDustPass({ heightSampler: alpineSampler });
+    await pass.init(f16FailDevice, ring);
+    expect(attempts).toBe(2);
+    expect(pass.usedF16).toBe(false);
     pass.destroy();
   });
 });

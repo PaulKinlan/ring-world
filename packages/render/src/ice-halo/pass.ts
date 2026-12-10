@@ -150,8 +150,7 @@ export function buildIceHaloShaderWgsl(useShaderF16 = false): string {
 
   let cirrus = ihCirrusVeil(rd, ih.camUp.w);
   let rawRgb = (haloRgb + sundogRgb) * ih.sunTint.rgb * (cirrus * horizonFade);
-  let capped = min(rawRgb, vec3<f32>(ih.sunTint.w));
-  return vec4<f32>(capped, 0.0);`,
+  return vec4<f32>(clampIceHaloHdr(rawRgb, ih.sunTint.w), 0.0);`,
     `  let rd = in.ray * invLen;
   // Sky-above-horizon envelope: smoothly fades near horizon so halo never bleeds below ground plane.
   let horizonFade = smoothstep(f16(-0.02), f16(0.06), f16(rd.z));
@@ -206,9 +205,9 @@ export function buildIceHaloShaderWgsl(useShaderF16 = false): string {
   }
 
   let cirrus = ihCirrusVeil(rd, ih.camUp.w);
-  let rawRgb = (haloRgb + sundogRgb) * vec3<f16>(ih.sunTint.rgb) * (cirrus * horizonFade);
-  let capped = min(rawRgb, vec3<f16>(f16(ih.sunTint.w)));
-  return vec4<f32>(vec3<f32>(capped), 0.0);`,
+  let safeTint = vec3<f16>(clamp(ih.sunTint.rgb, vec3<f32>(0.0), vec3<f32>(4.0)));
+  let rawRgb = (haloRgb + sundogRgb) * safeTint * (cirrus * horizonFade);
+  return vec4<f32>(clampIceHaloHdr(vec3<f32>(rawRgb), ih.sunTint.w), 0.0);`,
     'ih_fs_f16',
   );
   cachedIceHaloF16Wgsl = out;
@@ -218,6 +217,7 @@ export function buildIceHaloShaderWgsl(useShaderF16 = false): string {
 export const flag = ICE_HALO_FLAG;
 export { ICE_HALO_PASS_ORDER };
 export const ICE_HALO_SHADER_WGSL = buildIceHaloShaderWgsl(false);
+export const ICE_HALO_SHADER_F16_WGSL = buildIceHaloShaderWgsl(true);
 
 export interface IceHaloPassOptions {
   readonly reducedMotion?: boolean;
@@ -237,9 +237,10 @@ export class IceHaloPass implements RenderPass {
 
   #active = true;
   #reducedMotion: boolean;
+  #usingF16 = false;
   #override: IceHaloDebugOverride | null = null;
 
-  // Pre-allocated CPU scratch (zero per-frame heap allocations).
+  // Pre-allocated CPU scratch & upload-dedup mirrors (zero per-frame heap allocations).
   readonly #packScratch = createIceHaloPackScratch();
   readonly #packResult = {
     skip: true,
@@ -250,6 +251,9 @@ export class IceHaloPass implements RenderPass {
     dotFwd: 0,
   };
   readonly #uniforms = new Float32Array(ICE_HALO_UNIFORM_FLOATS);
+  readonly #uniformU32: Uint32Array;
+  readonly #lastUniformU32 = new Uint32Array(ICE_HALO_UNIFORM_FLOATS);
+  #hasUploadedUniforms = false;
   readonly #color: GPURenderPassColorAttachment = {
     view: undefined as unknown as GPUTextureView,
     loadOp: 'load',
@@ -266,9 +270,16 @@ export class IceHaloPass implements RenderPass {
   lastHaloStrength = 0;
   lastSundogStrength = 0;
   lastSkipReason: IceHaloSkipReason = 'uninitialized';
+  /** Bytes uploaded via `queue.writeBuffer` on the last frame (`0` when steady-state deduplicated). */
+  lastUploadedBytes = 0;
 
   constructor(opts: IceHaloPassOptions = {}) {
     this.#reducedMotion = Boolean(opts.reducedMotion);
+    this.#uniformU32 = new Uint32Array(
+      this.#uniforms.buffer,
+      this.#uniforms.byteOffset,
+      ICE_HALO_UNIFORM_FLOATS,
+    );
     this.#passDesc = {
       label: 'ice-halo',
       colorAttachments: [this.#color],
@@ -282,6 +293,10 @@ export class IceHaloPass implements RenderPass {
 
   get reducedMotion(): boolean {
     return this.#reducedMotion;
+  }
+
+  get usingF16(): boolean {
+    return this.#usingF16;
   }
 
   setActive(active: boolean): void {
@@ -299,62 +314,100 @@ export class IceHaloPass implements RenderPass {
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
     this.destroy();
     const token = ++this.#initToken;
-    this.#ring = ring;
-
-    const supportsF16 =
-      typeof device.features?.has === 'function' && device.features.has('shader-f16');
-    const module = device.createShaderModule({
-      label: 'ice-halo',
-      code: buildIceHaloShaderWgsl(supportsF16),
-    });
-    const layout = device.createBindGroupLayout({
-      label: 'ice-halo',
-      entries: [
-        {
-          binding: 0,
-          visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
-          buffer: { type: 'uniform' },
-        },
-      ],
-    });
-    const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
-    const makePipeline = (label: string, constants?: Record<string, number>) =>
-      device.createRenderPipelineAsync({
-        label,
-        layout: pipelineLayout,
-        vertex: { module, entryPoint: 'vs' },
-        fragment: {
-          module,
-          entryPoint: 'fs',
-          targets: [
-            {
-              format: SCENE_COLOR_FORMAT,
-              blend: {
-                color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
-                alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
-              },
-            },
-          ],
-          ...(constants ? { constants } : {}),
-        },
-        primitive: { topology: 'triangle-list', cullMode: 'none' },
-        depthStencil: {
-          format: SCENE_DEPTH_FORMAT,
-          depthWriteEnabled: false,
-          depthCompare: 'equal',
-        },
-      });
-    const pipeline = await makePipeline('ice-halo', { IH_USE_SPEC: 0 });
-    if (this.#initToken !== token) return;
-
-    const [noSundogPipe, withSundogPipe] = await Promise.all([
-      makePipeline('ice-halo-nosundog', { IH_USE_SPEC: 1, IH_HAS_SUNDOG: 0 }),
-      makePipeline('ice-halo-sundog', { IH_USE_SPEC: 1, IH_HAS_SUNDOG: 1 }),
-    ]);
-    if (this.#initToken !== token) return;
+    this.#ring = ring && typeof ring === 'object' ? ring : null;
+    if (!this.#ring) return;
 
     let uniformBuffer: GPUBuffer | null = null;
     try {
+      const wantsF16 =
+        typeof device.features?.has === 'function' && device.features.has('shader-f16');
+      const layout = device.createBindGroupLayout({
+        label: 'ice-halo',
+        entries: [
+          {
+            binding: 0,
+            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
+            buffer: { type: 'uniform' },
+          },
+        ],
+      });
+      const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
+
+      const createPipe = async (desc: GPURenderPipelineDescriptor): Promise<GPURenderPipeline> => {
+        if (typeof device.createRenderPipelineAsync === 'function') {
+          try {
+            return await device.createRenderPipelineAsync(desc);
+          } catch (asyncErr) {
+            if (typeof device.createRenderPipeline === 'function') {
+              return device.createRenderPipeline(desc);
+            }
+            throw asyncErr;
+          }
+        }
+        return device.createRenderPipeline(desc);
+      };
+
+      const compileVariant = async (
+        useF16: boolean,
+      ): Promise<
+        readonly [GPURenderPipeline, readonly [GPURenderPipeline, GPURenderPipeline]] | null
+      > => {
+        const module = device.createShaderModule({
+          label: useF16 ? 'ice-halo-f16' : 'ice-halo',
+          code: buildIceHaloShaderWgsl(useF16),
+        });
+        const makePipeline = (label: string, constants?: Record<string, number>) =>
+          createPipe({
+            label,
+            layout: pipelineLayout,
+            vertex: { module, entryPoint: 'vs' },
+            fragment: {
+              module,
+              entryPoint: 'fs',
+              targets: [
+                {
+                  format: SCENE_COLOR_FORMAT,
+                  blend: {
+                    color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+                    alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+                  },
+                },
+              ],
+              ...(constants ? { constants } : {}),
+            },
+            primitive: { topology: 'triangle-list', cullMode: 'none' },
+            depthStencil: {
+              format: SCENE_DEPTH_FORMAT,
+              depthWriteEnabled: false,
+              depthCompare: 'equal',
+            },
+          });
+
+        const basePipe = await makePipeline('ice-halo', { IH_USE_SPEC: 0 });
+        if (this.#initToken !== token) return null;
+
+        const [noSundogPipe, withSundogPipe] = await Promise.all([
+          makePipeline('ice-halo-nosundog', { IH_USE_SPEC: 1, IH_HAS_SUNDOG: 0 }),
+          makePipeline('ice-halo-sundog', { IH_USE_SPEC: 1, IH_HAS_SUNDOG: 1 }),
+        ]);
+        if (this.#initToken !== token) return null;
+        return [basePipe, [noSundogPipe, withSundogPipe] as const] as const;
+      };
+
+      let usingF16 = wantsF16;
+      let compiled:
+        | readonly [GPURenderPipeline, readonly [GPURenderPipeline, GPURenderPipeline]]
+        | null;
+      try {
+        compiled = await compileVariant(wantsF16);
+      } catch (err) {
+        if (!wantsF16) throw err;
+        usingF16 = false;
+        compiled = await compileVariant(false);
+      }
+      if (!compiled || this.#initToken !== token) return;
+      const [pipeline, specPipelines] = compiled;
+
       uniformBuffer = device.createBuffer({
         label: 'ice-halo-uniforms',
         size: ICE_HALO_UNIFORM_BYTES,
@@ -371,18 +424,22 @@ export class IceHaloPass implements RenderPass {
       }
       this.#device = device;
       this.#pipeline = pipeline;
-      this.#specPipelines = [noSundogPipe, withSundogPipe];
+      this.#specPipelines = specPipelines;
       this.#uniformBuffer = uniformBuffer;
       this.#bindGroup = bindGroup;
+      this.#usingF16 = usingF16;
+      this.#hasUploadedUniforms = false;
     } catch (err) {
       safeDestroy(uniformBuffer);
-      this.destroy();
+      if (this.#initToken === token) {
+        this.destroy();
+      }
       throw err;
     }
   }
 
   setRing(ring: RingSpec): void {
-    this.#ring = ring;
+    this.#ring = ring && typeof ring === 'object' ? ring : null;
   }
 
   encode(ctx: FrameContext): void {
@@ -390,12 +447,22 @@ export class IceHaloPass implements RenderPass {
     this.lastCoalesced = false;
     this.lastHaloStrength = 0;
     this.lastSundogStrength = 0;
+    this.lastUploadedBytes = 0;
 
     const device = this.#device;
     const pipeline = this.#pipeline;
     const uniformBuffer = this.#uniformBuffer;
     const bindGroup = this.#bindGroup;
-    const ring = this.#ring;
+    const ring = ctx?.ring ?? this.#ring;
+    const hifiCtx = ctx as HifiFrameContext | undefined;
+    const shared = hifiCtx?.sharedColorPass;
+    const canCoalesce = Boolean(shared?.encoder && (shared.hasDepth || shared.hasReadOnlyDepth));
+    const hasStandalone = Boolean(
+      ctx?.colorView &&
+        ctx.depthView &&
+        ctx.encoder &&
+        typeof ctx.encoder.beginRenderPass === 'function',
+    );
     if (
       !device ||
       !pipeline ||
@@ -403,9 +470,7 @@ export class IceHaloPass implements RenderPass {
       !bindGroup ||
       !ring ||
       !ctx?.view ||
-      !ctx.colorView ||
-      !ctx.depthView ||
-      !ctx.encoder
+      (!canCoalesce && !hasStandalone)
     ) {
       this.lastSkipReason = 'uninitialized';
       return;
@@ -416,7 +481,7 @@ export class IceHaloPass implements RenderPass {
       return;
     }
 
-    const targets = (ctx as HifiFrameContext).targets;
+    const targets = hifiCtx?.targets;
     const targetW = targets?.internalWidth;
     const targetH = targets?.internalHeight;
     const rawW =
@@ -430,13 +495,14 @@ export class IceHaloPass implements RenderPass {
       return;
     }
 
+    const timeS = ctx.timeS ?? ctx.view.timeS;
     const packed = packIceHaloUniformsInto(
       this.#uniforms,
       ring,
       ctx.view,
       w,
       h,
-      ctx.timeS,
+      timeS,
       this.#reducedMotion,
       this.#packScratch,
       this.#override,
@@ -447,7 +513,27 @@ export class IceHaloPass implements RenderPass {
       return;
     }
 
-    device.queue.writeBuffer(uniformBuffer, 0, this.#uniforms);
+    let uniformsChanged = !this.#hasUploadedUniforms;
+    if (!uniformsChanged) {
+      for (let i = 0; i < ICE_HALO_UNIFORM_FLOATS; i++) {
+        if (this.#uniformU32[i] !== this.#lastUniformU32[i]) {
+          uniformsChanged = true;
+          break;
+        }
+      }
+    }
+    if (uniformsChanged) {
+      device.queue.writeBuffer(
+        uniformBuffer,
+        0,
+        this.#uniforms.buffer,
+        this.#uniforms.byteOffset,
+        ICE_HALO_UNIFORM_BYTES,
+      );
+      this.#lastUniformU32.set(this.#uniformU32);
+      this.#hasUploadedUniforms = true;
+      this.lastUploadedBytes = ICE_HALO_UNIFORM_BYTES;
+    }
 
     const sunDirX = this.#uniforms[12] ?? 0;
     const sunDirY = this.#uniforms[13] ?? 0;
@@ -455,8 +541,7 @@ export class IceHaloPass implements RenderPass {
     const hasSundog = sundogStrength > 0.004 && sunDirX * sunDirX + sunDirY * sunDirY > 1e-4;
     const activePipeline = this.#specPipelines?.[hasSundog ? 1 : 0] ?? pipeline;
 
-    const shared = (ctx as HifiFrameContext).sharedColorPass;
-    if (shared?.hasDepth) {
+    if (canCoalesce && shared) {
       applySharedColorViewport(shared.encoder, targetW, targetH, ctx.width, ctx.height);
       shared.encoder.setPipeline(activePipeline);
       shared.encoder.setBindGroup(0, bindGroup);
@@ -500,6 +585,8 @@ export class IceHaloPass implements RenderPass {
     this.#pipeline = null;
     this.#specPipelines = null;
     this.#bindGroup = null;
+    this.#hasUploadedUniforms = false;
+    this.#usingF16 = false;
     this.#color.view = undefined as unknown as GPUTextureView;
     this.#depth.view = undefined as unknown as GPUTextureView;
     this.#device = null;
@@ -508,6 +595,7 @@ export class IceHaloPass implements RenderPass {
     this.lastHaloStrength = 0;
     this.lastSundogStrength = 0;
     this.lastSkipReason = 'uninitialized';
+    this.lastUploadedBytes = 0;
     safeDestroy(uniformBuffer);
   }
 }

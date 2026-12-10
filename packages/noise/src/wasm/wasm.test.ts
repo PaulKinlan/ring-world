@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { measureBudget } from '@arcward/perfkit';
 import { Pcg32 } from '@arcward/rng';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { fbm2, type Octaves, ridged2 } from '../fractal.ts';
 import {
   fbm2Batch,
@@ -560,6 +560,116 @@ describe('noise WebAssembly modules (node)', () => {
           idx++;
         }
       }
+    }
+  });
+
+  it('guards missing globalThis.WebAssembly, inherited seedNoiseWasmModules, scratch-view OOM, and mid-batch in-place fallback', async () => {
+    const validMods = getNoiseWasmModules();
+    expect(validMods).not.toBeNull();
+
+    // 1. Missing globalThis.WebAssembly must not throw in seedNoiseWasmModules or eval entry points.
+    const origWebAssembly = globalThis.WebAssembly;
+    (globalThis as { WebAssembly?: typeof WebAssembly }).WebAssembly = undefined;
+    try {
+      vi.resetModules();
+      const fresh = await import('./runtime.ts');
+      expect(() =>
+        fresh.seedNoiseWasmModules({ fractal: {} as unknown as WebAssembly.Module }),
+      ).not.toThrow();
+      expect(fresh.getNoiseWasmModules()).toBeNull();
+      expect(sameBits(fresh.fbm2Wasm(7, 1.5, -2.25, O_TORUS), fbm2(7, 1.5, -2.25, O_TORUS))).toBe(
+        true,
+      );
+    } finally {
+      globalThis.WebAssembly = origWebAssembly;
+      vi.resetModules();
+    }
+
+    // 2. Prototype-inherited modules passed to seedNoiseWasmModules must be ignored.
+    const origModule = WebAssembly.Module;
+    let compiled = 0;
+    WebAssembly.Module = new Proxy(origModule, {
+      construct(target, args, newTarget) {
+        compiled++;
+        return Reflect.construct(target, args, newTarget);
+      },
+    });
+    try {
+      vi.resetModules();
+      const fresh = await import('./runtime.ts');
+      fresh.seedNoiseWasmModules(
+        Object.create(validMods) as Partial<import('./runtime.ts').NoiseWasmModules>,
+      );
+      expect(fresh.fbm2Wasm(7, 1.5, -2.25, O_TORUS)).toBe(fbm2(7, 1.5, -2.25, O_TORUS));
+      expect(compiled).toBeGreaterThan(0);
+    } finally {
+      WebAssembly.Module = origModule;
+      vi.resetModules();
+    }
+
+    // 3. Mid-batch WASM error on chunk 2 during in-place fbm2Batch (> 4096) resumes TS from offset 4096.
+    const origInstance = WebAssembly.Instance;
+    let batchCalls = 0;
+    WebAssembly.Instance = new Proxy(origInstance, {
+      construct(target, args, newTarget) {
+        const inst = Reflect.construct(target, args, newTarget) as WebAssembly.Instance;
+        const rawExports = inst.exports as Record<string, unknown>;
+        const wrappedExports: Record<string, unknown> = { ...rawExports };
+        if (typeof rawExports.eval_batch === 'function') {
+          const origFn = rawExports.eval_batch as (...a: unknown[]) => unknown;
+          wrappedExports.eval_batch = (...callArgs: unknown[]) => {
+            batchCalls++;
+            if (batchCalls === 2) throw new Error('Simulated mid-batch noise WASM trap');
+            return origFn(...callArgs);
+          };
+        }
+        return { exports: wrappedExports } as unknown as WebAssembly.Instance;
+      },
+    });
+    try {
+      vi.resetModules();
+      const fresh = await import('./runtime.ts');
+      const n = 5000;
+      const xOrig = Float64Array.from({ length: n }, (_, i) => (i - 2500) * 0.13);
+      const yOrig = Float64Array.from({ length: n }, (_, i) => ((i % 73) - 36) * 0.21);
+      const xInPlace = new Float64Array(xOrig);
+      fresh.fbm2Batch(0x2468_ace0, xInPlace, yOrig, O_RING, xInPlace);
+      for (const i of [0, 1, 2048, 4095, 4096, 4097, n - 1]) {
+        expect(
+          sameBits(
+            xInPlace[i] as number,
+            fbm2(0x2468_ace0, xOrig[i] as number, yOrig[i] as number, O_RING),
+          ),
+          `in-place mid-batch fbm2[${i}]`,
+        ).toBe(true);
+      }
+    } finally {
+      WebAssembly.Instance = origInstance;
+      vi.resetModules();
+    }
+
+    // 4. Scratch view OOM falls back cleanly to bit-identical TS in both fbm2Tile and fbm2Batch.
+    const origFloat64Array = globalThis.Float64Array;
+    globalThis.Float64Array = new Proxy(origFloat64Array, {
+      construct(target, args, newTarget) {
+        if (args.length === 3 && args[1] === 40960 && args[2] === 4096) {
+          throw new RangeError('Simulated noise scratch view OOM');
+        }
+        return Reflect.construct(target, args, newTarget);
+      },
+    });
+    try {
+      vi.resetModules();
+      const fresh = await import('./runtime.ts');
+      const tile = fresh.fbm2Tile(17, 0.25, -0.5, 0.25, 0.25, 3, 2, O_TORUS);
+      expect(sameBits(tile[0] as number, fbm2(17, 0.25, -0.5, O_TORUS))).toBe(true);
+      const bx = new origFloat64Array([0.25, 1.5]);
+      const by = new origFloat64Array([-0.5, 0.75]);
+      const batch = fresh.fbm2Batch(17, bx, by, O_TORUS);
+      expect(sameBits(batch[1] as number, fbm2(17, 1.5, 0.75, O_TORUS))).toBe(true);
+    } finally {
+      globalThis.Float64Array = origFloat64Array;
+      vi.resetModules();
     }
   });
 });

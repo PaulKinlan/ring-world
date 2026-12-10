@@ -3,13 +3,15 @@ import { type FrameContext, PASS_ORDER, type RingSpec, TILE_BASE_M } from '@arcw
 import { measureBudget } from '@arcward/perfkit';
 import { ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it, vi } from 'vitest';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import {
   computeValleyMistStrength,
   isValleyMistOnOneillWindow,
   packValleyMistUniforms,
   shouldSkipValleyMist,
+  wrapValleyMistAbsS,
 } from './model.ts';
+import * as localPassModule from './pass.ts';
 import createValleyMistPass, {
   buildValleyMistShaderWgsl,
   flag,
@@ -45,7 +47,7 @@ describe('valley-mist model, fast-skip gates, and WCAG alpha cap', () => {
     expect(VALLEY_MIST_PASS_ORDER).toBeGreaterThan(PASS_ORDER.atmosphere);
     expect(VALLEY_MIST_PASS_ORDER).toBeLessThan(PASS_ORDER.clouds);
 
-    const discovered = discoverPasses();
+    const discovered = [{ id: 'valley-mist', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(discovered, new Set()).some((p) => p.id === 'valley-mist')).toBe(false);
     const entry = enabledPasses(discovered, new Set([VALLEY_MIST_FLAG])).find(
       (p) => p.id === 'valley-mist',
@@ -296,7 +298,7 @@ describe('ValleyMistPass lifecycle, coalescing, and WGSL safety (Node mock GPU)'
     expect(f32Wgsl).toContain('override VM_HW_DEPTH: bool = false;');
     expect(f32Wgsl).toContain('unprojBase');
     expect(f32Wgsl).toContain('exp2(');
-    expect(f32Wgsl).toContain('if (dist2 <= 64.0)');
+    expect(f32Wgsl).toContain('if (!(dist2 > 64.0 && dist2 <= 1e24))');
     expect(f32Wgsl).not.toContain('enable f16;');
     expect(f16Wgsl).toContain('enable f16;');
     expect(f16Wgsl).toContain('alias vmf16 = f16;');
@@ -532,6 +534,117 @@ describe('ValleyMistPass lifecycle, coalescing, and WGSL safety (Node mock GPU)'
     expect(pass.lastUsedF16).toBe(false);
     expect(codes[1]).toContain('alias vmf16 = f32;');
     expect(codes[1]).not.toContain('enable f16;');
+    pass.destroy();
+  });
+
+  it('hardens extreme ts0=1e305 wrap, defaulted Option B bands, shader-f16->f32 fallback, sharedColorPass without standalone views, and 0-byte upload dedup', async () => {
+    const base = makeSpec();
+    const circM = 192_000;
+    // Overflow-safe modular wrap stays finite at ts0 = 1e305 with -0 -> 0 normalization.
+    const wrappedHuge = wrapValleyMistAbsS({ ts0: 1e305, s: 12.5 }, circM);
+    expect(Number.isFinite(wrappedHuge)).toBe(true);
+    expect(wrappedHuge).toBeGreaterThanOrEqual(0);
+    expect(wrappedHuge).toBeLessThan(circM);
+    expect(Object.is(wrapValleyMistAbsS({ ts0: 0, s: -0 }, circM), 0)).toBe(true);
+
+    // Defaulted Option B cylinder (`ends: 'caps'`, `bands: undefined`, `generator: 'oneill-banded-v1'`)
+    // resolves 3L+3W glass strips even at extreme ts0 = 1e305.
+    const defaultedOptB = {
+      ...base,
+      circumferenceM: circM,
+      ends: 'caps' as const,
+      bands: undefined,
+      generator: 'oneill-banded-v1',
+    };
+    const winAbsS = Math.round(circM * 0.25);
+    const winTs0 = Math.floor(winAbsS / TILE_BASE_M);
+    expect(
+      isValleyMistOnOneillWindow(defaultedOptB, {
+        ts0: winTs0,
+        s: winAbsS - winTs0 * TILE_BASE_M,
+        u: 0,
+        h: 80,
+      }),
+    ).toBe(true);
+    expect(() =>
+      isValleyMistOnOneillWindow(defaultedOptB, { ts0: 1e305, s: 0, u: 0, h: 80 }),
+    ).not.toThrow();
+
+    // WGSL uses Metal-3 ordered finite checks & hue-preserving f32 vmClampHdr with guarded clipPos.w.
+    for (const src of [VALLEY_MIST_SHADER_WGSL, VALLEY_MIST_SHADER_F16_WGSL]) {
+      expect(src).toContain('fn vmIsFinite(');
+      expect(src).toContain('fn vmClampHdr(rgb: vec3<f32>)');
+      expect(src).toContain('if (!(abs(clipPos.w) > 1e-6))');
+      expect(src).not.toContain('discard;');
+    }
+
+    // shader-f16 compile failure cleanly falls back to pure f32.
+    const codes: string[] = [];
+    const writeBuffer = vi.fn();
+    let f16FailedOnce = false;
+    const fallbackDevice = {
+      features: new Set(['shader-f16']),
+      createShaderModule: (d: { code: string }) => {
+        codes.push(d.code);
+        return { isF16: d.code.includes('enable f16;') };
+      },
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createRenderPipelineAsync: async (desc: { vertex?: { module?: { isF16?: boolean } } }) => {
+        if (desc.vertex?.module?.isF16 && !f16FailedOnce) {
+          f16FailedOnce = true;
+          throw new Error('f16 pipeline compile failed');
+        }
+        return { label: 'vm-fallback' };
+      },
+      createBuffer: () => ({ destroy: vi.fn() }),
+      createBindGroup: () => ({}),
+      queue: { writeBuffer },
+    } as unknown as GPUDevice;
+
+    const pass = createValleyMistPass() as ValleyMistPass;
+    pass.setReducedMotion(true);
+    await pass.init(fallbackDevice, base);
+    expect(pass.usedF16).toBe(false);
+    expect(codes.length).toBe(2);
+    expect(codes[0]).toContain('enable f16;');
+    expect(codes[1]).not.toContain('enable f16;');
+
+    // Coalesces into sharedColorPass without standalone colorView/encoder, and deduplicates
+    // bit-exact steady-state reducedMotion frames to 0 uploaded bytes even as ctx.timeS advances.
+    pass.setDebugOverride({ sunDirZ: 0.12, mistStrength: 0.85 });
+    const sharedDraw = vi.fn();
+    const sharedCtx = {
+      width: 1280,
+      height: 720,
+      timeS: 10.0,
+      quality: 'high' as const,
+      frameUniforms: {} as GPUBuffer,
+      depthView: {} as GPUTextureView,
+      view: { ts0: 1e305, s: 12.5, u: 0, h: 80, yaw: 0, pitch: -0.1, fovRad: 1, timeS: 10.0 },
+      sharedColorPass: {
+        hasDepth: false,
+        encoder: {
+          setViewport: vi.fn(),
+          setScissorRect: vi.fn(),
+          setPipeline: vi.fn(),
+          setBindGroup: vi.fn(),
+          draw: sharedDraw,
+        },
+      },
+    } as unknown as FrameContext;
+
+    pass.encode(sharedCtx);
+    expect(pass.lastDrawn).toBe(true);
+    expect(pass.lastCoalesced).toBe(true);
+    expect(pass.lastUploadedBytes).toBe(VALLEY_MIST_UNIFORM_FLOATS * 4);
+    expect(writeBuffer).toHaveBeenCalledTimes(1);
+
+    pass.encode({ ...sharedCtx, timeS: 42.5 } as unknown as FrameContext);
+    expect(pass.lastDrawn).toBe(true);
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(writeBuffer).toHaveBeenCalledTimes(1);
+    expect(sharedDraw).toHaveBeenCalledTimes(2);
     pass.destroy();
   });
 });

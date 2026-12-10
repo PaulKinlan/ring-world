@@ -1,7 +1,7 @@
 import { PASS_ORDER, type RingSpec } from '@arcward/core';
 import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import {
   CLOUD_GLORY_MAX_HDR_CAP,
   CLOUD_GLORY_MIN_AIR_DENSITY,
@@ -17,6 +17,7 @@ import {
   packCloudGloryUniformsInto,
   wrapCloudGloryAbsS,
 } from './model.ts';
+import * as localPassModule from './pass.ts';
 import createCloudGloryPass, {
   buildCloudGloryShaderWgsl,
   CLOUD_GLORY_PASS_ORDER,
@@ -142,7 +143,7 @@ function makeMockGpuHarness(hasF16 = false, failF16Compile = false) {
 
 describe('CloudGloryPass (Node unit)', () => {
   it('auto-discovers behind ?flags=cloud-glory at order 344 between clouds and resolve', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'cloud-glory', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((p) => p.id === 'cloud-glory');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe(flag);

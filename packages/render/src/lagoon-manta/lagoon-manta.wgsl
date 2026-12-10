@@ -1,12 +1,30 @@
 // Gliding subsurface shallow-lagoon manta rays & reef schools (`?flags=lagoon-manta`,
 // order 368 = PASS_ORDER.clouds + 58).
 // Uses exact `cylinderCamRelPos(ds, du, h, frame.cameraRing.z, frame.ring.x)` from `CYLINDER_MATH_WGSL`.
-// Pure algebraic pectoral wing-flap undulation & banking arcs: zero exponential exponentiation
-// calls, zero derivatives, all smoothstep(lo < hi), premultiplied alpha attenuated by water depth,
-// and exact 0-px reducedMotion freeze.
+// Pure algebraic pectoral wing-flap undulation & banking arcs: zero `discard;` (Metal TBDR Early-Z
+// preserved via premultiplied zero output), hue-preserving NaN/+Inf-safe f32 HDR cap, zero
+// exponential power calls, zero derivatives, all smoothstep(lo < hi), premultiplied alpha
+// attenuated by water depth, and exact 0-px reducedMotion freeze.
+
+const LM_HDR_CAP: f32 = 0.45;
+const LM_TWO_PI: f32 = 6.2831853;
+const LM_INV_TWO_PI: f32 = 0.15915494;
+
+fn clampLagoonMantaHdr(rgbIn: vec3<f32>, capIn: f32) -> vec3<f32> {
+  let cap = select(LM_HDR_CAP, clamp(capIn, 0.05, 4.0), capIn > 0.0 && capIn < 1e9);
+  let r = select(0.0, max(0.0, rgbIn.x), rgbIn.x >= 0.0 && rgbIn.x < 1e9);
+  let g = select(0.0, max(0.0, rgbIn.y), rgbIn.y >= 0.0 && rgbIn.y < 1e9);
+  let b = select(0.0, max(0.0, rgbIn.z), rgbIn.z >= 0.0 && rgbIn.z < 1e9);
+  let safe = vec3<f32>(r, g, b);
+  let peak = max(safe.x, max(safe.y, safe.z));
+  if (peak > cap) {
+    return safe * (cap / peak);
+  }
+  return safe;
+}
 
 struct LagoonMantaParams {
-  // x = simTimeS, y = daylight [0, 1], z = reducedMotion (0 or 1), w = unused
+  // x = simTimeS (wrapped [0, 8192)), y = daylight [0, 1], z = reducedMotion (0 or 1), w = hdrCap
   anim: vec4<f32>,
   // xyz = starColorRGB, w = unused
   starRgb: vec4<f32>,
@@ -75,7 +93,9 @@ fn vsMain(
   let rightS = fwdU;
   let rightU = -fwdS;
 
-  let flapPhase = simT * flapRate + phase * 1.7;
+  let flapPhaseRaw = simT * flapRate + phase * 1.7;
+  // Wrap flapPhase into [0, 2*pi) before lmf16 cast to preserve full f16 trigonometric precision.
+  let flapPhase = flapPhaseRaw - floor(flapPhaseRaw * LM_INV_TWO_PI) * LM_TWO_PI;
   let halfSize = inst.posSize.w * 0.5;
   // Subtle wing-flap foreshortening on manta pectoral tips during downstroke/upstroke.
   let spanScale = select(1.0, 0.90 + 0.10 * cos(flapPhase), kind < 0.5);
@@ -90,7 +110,7 @@ fn vsMain(
   let camRel = cylinderCamRelPos(ds, du, h0, frame.cameraRing.z, frame.ring.x);
   out.clipPos = frame.viewProj * vec4<f32>(camRel, 1.0);
 
-  let alphaScale = params.anim.y * inst.style.y * inst.style.z;
+  let alphaScale = clamp(params.anim.y * inst.style.y * inst.style.z, 0.0, 1.0);
   if (alphaScale <= 0.005) {
     out.clipPos = vec4<f32>(0.0, 0.0, 2.0, 1.0);
     out.bodyUv = lmvec4(lmf16(0.0), lmf16(0.0), lmf16(0.0), lmf16(0.0));
@@ -99,11 +119,13 @@ fn vsMain(
   }
 
   let bankTilt = select(-1.0, 1.0, omega >= 0.0);
+  let clampedDepthVis = clamp(inst.style.y, 0.0, 1.0);
+  let clampedKind = clamp(kind, 0.0, 1.0);
 
-  out.bodyUv = lmvec4(lmf16(corner.x), lmf16(corner.y), lmf16(flapPhase), lmf16(kind));
+  out.bodyUv = lmvec4(lmf16(corner.x), lmf16(corner.y), lmf16(flapPhase), lmf16(clampedKind));
   out.visualInfo = lmvec4(
     lmf16(alphaScale),
-    lmf16(inst.style.y),
+    lmf16(clampedDepthVis),
     lmf16(bankTilt),
     lmf16(0.0),
   );
@@ -116,11 +138,10 @@ fn fsMain(in: VsOut) -> @location(0) vec4<f32> {
   let y = f32(in.bodyUv.y);
   let flapPhase = f32(in.bodyUv.z);
   let kind = f32(in.bodyUv.w);
-  let alphaScale = f32(in.visualInfo.x);
-  let depthVis = f32(in.visualInfo.y);
+  let alphaScale = clamp(f32(in.visualInfo.x), 0.0, 1.0);
 
   if (alphaScale <= 0.005) {
-    discard;
+    return vec4<f32>(0.0);
   }
 
   let x16 = in.bodyUv.x;
@@ -175,7 +196,7 @@ fn fsMain(in: VsOut) -> @location(0) vec4<f32> {
     // Kind 1: Vectorized companion shallow-reef fish school (1 sqrt(minD2) replacing 6 scalar length() calls)
     let r2 = x16 * x16 + y16 * y16;
     if (r2 > lmf16(0.95)) {
-      discard;
+      return vec4<f32>(0.0);
     }
     let sw = lmf16(sin(flapPhase + x * 4.0) * 0.04);
     let vx0 = lmvec4(x16, x16, x16, x16) - lmvec4(lmf16(0.00), lmf16(-0.28), lmf16(0.26), lmf16(-0.14));
@@ -198,23 +219,27 @@ fn fsMain(in: VsOut) -> @location(0) vec4<f32> {
   }
 
   if (mask <= lmf16(0.01)) {
-    discard;
+    return vec4<f32>(0.0);
   }
 
   // Deep marine slate-indigo subsurface silhouette with gentle sunlit turquoise dorsal rim
   let deepIndigo = lmvec3(lmf16(0.025), lmf16(0.075), lmf16(0.125));
-  let starRgb = lmvec3(params.starRgb.xyz);
+  let safeStarRgb = clamp(params.starRgb.xyz, vec3<f32>(0.0), vec3<f32>(64.0));
+  let starRgb = lmvec3(safeStarRgb);
   let lagoonTeal = lmvec3(lmf16(0.06), lmf16(0.24), lmf16(0.30)) * starRgb;
   let dorsalGlint = lmvec3(lmf16(0.18), lmf16(0.44), lmf16(0.48)) * starRgb;
 
   // Deeper mantas blend further toward turquoise water; shallow ones read rich dark silhouettes
-  var bodyRgb = mix(lagoonTeal, deepIndigo, in.visualInfo.y * lmf16(0.85));
+  let depthVis16 = clamp(in.visualInfo.y, lmf16(0.0), lmf16(1.0));
+  var bodyRgb = mix(lagoonTeal, deepIndigo, depthVis16 * lmf16(0.85));
   bodyRgb = mix(bodyRgb, dorsalGlint, clamp(rimHighlight * lmf16(0.45), lmf16(0.0), lmf16(0.45)));
 
   let alpha = clamp(
-    mask * in.visualInfo.x * select(lmf16(0.76), lmf16(0.62), kind > 0.5),
+    mask * lmf16(alphaScale) * select(lmf16(0.76), lmf16(0.62), kind > 0.5),
     lmf16(0.0),
     lmf16(0.78),
   );
-  return vec4<f32>(vec3<f32>(bodyRgb * alpha), f32(alpha));
+  let cappedRgb = clampLagoonMantaHdr(vec3<f32>(bodyRgb), params.anim.w);
+  let a = clamp(f32(alpha), 0.0, 0.78);
+  return vec4<f32>(cappedRgb * a, a);
 }

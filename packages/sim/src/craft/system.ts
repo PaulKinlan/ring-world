@@ -24,7 +24,14 @@ import {
   evaluateCraftCruiseSafetyInto,
   wrapCraftDeltaS,
 } from './envelope.ts';
-import { airDensityAt, ringOmegaRadS, rotatingFrameAccel } from './physics.ts';
+import { airDensityAt, ringOmegaRadS, rotatingFrameAccel, safeGravityG } from './physics.ts';
+import {
+  createCraftLandingLevelSample,
+  createCraftSlipstreamSample,
+  evaluateCraftBoostRegenMultiplier,
+  evaluateCraftLandingAutoLevelInto,
+  evaluateCraftSlipstreamInto,
+} from './polish.ts';
 import {
   type CraftRuntime,
   peekCraftRuntime,
@@ -59,6 +66,8 @@ const scratchCruiseSafety = createCraftCruiseSafetySample();
 const scratchCruiseAheadPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
 const scratchCruiseSup = { groundH: 0, supportH: 0, overWater: false };
 const scratchCruiseAheadSup = { groundH: 0, supportH: 0, overWater: false };
+const scratchLandingLevel = createCraftLandingLevelSample();
+const scratchSlipstream = createCraftSlipstreamSample();
 
 function safeObsEvent(name: string, data: Record<string, string | number | boolean>): void {
   try {
@@ -153,6 +162,7 @@ function resetOnPause(rt: CraftRuntime, world: World): void {
   rt.suitDashActive = false;
   rt.prevBoostActive = false;
   rt.summonSettleS = 0;
+  rt.prevMach = 0;
   clearSuitGlideHandoff(world);
   setCraftControllingView(world, false);
 }
@@ -169,6 +179,7 @@ function resetOnDisabledOrCleared(rt: CraftRuntime, world: World): void {
   rt.suitDashActive = false;
   rt.prevBoostActive = false;
   rt.summonSettleS = 0;
+  rt.prevMach = 0;
   rt.lastRing = null;
   clearSuitGlideHandoff(world);
   setCraftControllingView(world, false);
@@ -346,7 +357,14 @@ export const system: System = {
           const rate = grounded
             ? suitParams.rechargeRateGroundedPerS
             : suitParams.rechargeRateAirbornePerS;
-          state.energy = Math.min(1, state.energy + rate * dtS);
+          const mult = evaluateCraftBoostRegenMultiplier(
+            state.energy,
+            grounded,
+            state.airDensity,
+            Math.hypot(state.velS, state.velU, state.velH),
+            'suit',
+          );
+          state.energy = Math.min(1, state.energy + rate * mult * dtS);
         }
       }
 
@@ -475,6 +493,7 @@ export const system: System = {
       state.rollRad = 0;
       state.boostActive = false;
       rt.prevBoostActive = false;
+      rt.prevMach = 0;
       resetCraftAux(state, params.hoverTargetM);
       forcedDiscontinuity = true;
       if (feelEnabled && ringChanged) {
@@ -495,7 +514,27 @@ export const system: System = {
     scratchControls.pitch = view.pitch;
     scratchControls.reducedMotion = rt.reducedMotion;
 
+    const preStepEnergy = state.energy;
     stepCraft(state, physRing, ground, water, scratchControls, dtS);
+
+    // Apply smooth curved boost capacitor regeneration (deep-reserve recovery kick + exosphere
+    // trickle + top-off taper) outside `stepCraft` so TS/WASM kernel bit-parity stays exact.
+    if (
+      !state.boostActive &&
+      state.rechargeDelayS <= 0 &&
+      state.energy > preStepEnergy &&
+      preStepEnergy < 1
+    ) {
+      const baseDelta = state.energy - preStepEnergy;
+      const mult = evaluateCraftBoostRegenMultiplier(
+        preStepEnergy,
+        state.grounded,
+        state.airDensity,
+        Math.hypot(state.velS, state.velU, state.velH),
+        state.tier,
+      );
+      state.energy = Math.min(1, Math.max(0, preStepEnergy + baseDelta * mult));
+    }
 
     // Smooth summon hover-settle, automatic atmospheric terrain-clearance floor, and
     // O'Neill Option B 3L+3W glass-bay / 0.85 R ceiling safety envelope (zero heap allocs).
@@ -550,6 +589,28 @@ export const system: System = {
           state.velH *= Math.exp(-6 * safeDt);
         }
       }
+      evaluateCraftLandingAutoLevelInto(
+        state.tier,
+        Math.max(0, state.pos.h - supNow.supportH),
+        state.velH,
+        state.airDensity,
+        safeGravityG(ring),
+        state.grounded,
+        scratchControls.descend,
+        state.rollRad,
+        safeDt,
+        scratchLandingLevel,
+      );
+      state.rollRad = scratchLandingLevel.leveledRollRad;
+      if (scratchLandingLevel.flareClimbAssistMps2 > 0 && state.velH < 0) {
+        const nextVelH = Math.min(
+          0,
+          state.velH + scratchLandingLevel.flareClimbAssistMps2 * safeDt,
+        );
+        const avgVelH = 0.5 * (state.velH + nextVelH);
+        state.pos.h += (avgVelH - state.velH) * safeDt;
+        state.velH = nextVelH;
+      }
       const minH = supNow.supportH + params.minClearanceM;
       if (state.pos.h < minH) {
         state.pos.h = minH;
@@ -574,12 +635,31 @@ export const system: System = {
       safeObsEvent('craft.boost.start', { tier: state.tier, energy: state.energy });
     }
 
+    const totalSpeedMps = Math.hypot(state.velS, state.velU, state.velH);
+    evaluateCraftSlipstreamInto(
+      ring,
+      state.pos.h,
+      totalSpeedMps,
+      state.boostActive,
+      rt.prevMach,
+      scratchSlipstream,
+    );
+    rt.prevMach = scratchSlipstream.mach;
+    if (scratchSlipstream.sonicBoomTriggered) {
+      safeObsEvent('craft.sonic_boom', {
+        tier: state.tier,
+        mach: scratchSlipstream.mach,
+        altAglM: state.altAglM,
+        airDensity: state.airDensity,
+      });
+    }
+
     view.pos.ts0 = state.pos.ts0;
     view.pos.s = state.pos.s;
     view.pos.u = state.pos.u;
     view.pos.h = state.pos.h + params.eyeOffsetM;
     if (feelEnabled) {
-      stepDynamicFov(view, Math.hypot(state.velS, state.velU, state.velH), dtS, feelReducedMotion);
+      stepDynamicFov(view, totalSpeedMps, dtS, feelReducedMotion);
     }
     copyPos(view.pos, rt.lastEyePos);
     rt.hasLastEye = true;

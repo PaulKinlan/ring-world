@@ -63,7 +63,7 @@ export interface RunOptions {
   chromeArgs?: readonly string[];
   url?: string;
   durationS?: number;
-  viewport?: { width: number; height: number };
+  viewport?: { width: number; height: number; deviceScaleFactor?: number };
   /** Pre-loaded baseline report compared against `--gpu-check` scene histograms (#286). */
   baseline?: { label: string; report: BenchRunReport };
   /** Percentage threshold above which p50/p95 deltas count as regressions (default 10). */
@@ -90,8 +90,10 @@ export function browserLaunchOptions(
     headless,
     args: [...(headless ? headlessGpuArgs(platform) : HEADED_GPU_ARGS), ...extraArgs],
   };
-  if (channel) opts.channel = channel;
-  else if (executablePath) opts.executablePath = executablePath;
+  const trimmedChannel = typeof channel === 'string' ? channel.trim() : '';
+  const trimmedExecutable = typeof executablePath === 'string' ? executablePath.trim() : '';
+  if (trimmedChannel) opts.channel = trimmedChannel;
+  else if (trimmedExecutable) opts.executablePath = trimmedExecutable;
   // On macOS without ARCWARD_CHROMIUM, full Chrome for Testing preserves worker WebGPU timestamps (#141).
   else if (headless && platform === 'darwin') opts.channel = 'chromium';
   return opts;
@@ -168,19 +170,23 @@ export function buildRunnerUrl(
   opts: { direct?: boolean; durationS?: number; extraFlags?: readonly string[] } = {},
 ): string {
   const flags = mergeFlags(scene.flags, opts.extraFlags);
+  const safeDurationS =
+    opts.durationS !== undefined && Number.isFinite(opts.durationS) && opts.durationS > 0
+      ? opts.durationS
+      : undefined;
   if (!opts.direct) {
     const u = new URL('/src/bench/runner.html', baseUrl);
     u.searchParams.set('bench', scene.id);
     u.searchParams.set('address', scene.address);
     u.searchParams.set('quality', scene.quality);
-    if (opts.durationS !== undefined) u.searchParams.set('benchDuration', String(opts.durationS));
+    if (safeDurationS !== undefined) u.searchParams.set('benchDuration', String(safeDurationS));
     if (flags.length > 0) u.searchParams.set('flags', flags.join(','));
     return u.toString();
   }
   const u = new URL(scene.address, baseUrl);
   u.searchParams.set('bench', scene.id);
   u.searchParams.set('quality', scene.quality);
-  if (opts.durationS !== undefined) u.searchParams.set('benchDuration', String(opts.durationS));
+  if (safeDurationS !== undefined) u.searchParams.set('benchDuration', String(safeDurationS));
   if (flags.length > 0) {
     const existing = u.searchParams.get('flags')?.split(',').filter(Boolean) ?? [];
     u.searchParams.set('flags', mergeFlags(existing, flags).join(','));
@@ -207,14 +213,22 @@ export function assertHealthySceneReport(
   report: SceneReport,
   opts: { requireHardwareGpu?: boolean; label?: string } = {},
 ): void {
-  const label = opts.label ?? `scene "${report.scene}"`;
-  if (report.errors.length > 0) {
-    throw new Error(`${label} failed with errors: ${report.errors.join('; ')}`);
+  const safeOpts = opts && typeof opts === 'object' ? opts : {};
+  const label = safeOpts.label ?? `scene "${report?.scene ?? 'unknown'}"`;
+  if (!report || typeof report !== 'object') {
+    throw new Error(`${label} failed: missing benchmark report`);
   }
-  if (report.firstFrameMs === null) {
+  const errors = Array.isArray(report.errors) ? report.errors : [];
+  if (errors.length > 0) {
+    throw new Error(`${label} failed with errors: ${errors.join('; ')}`);
+  }
+  if (report.firstFrameMs === null || !Number.isFinite(report.firstFrameMs)) {
     throw new Error(`${label} failed: renderer never produced a first frame`);
   }
-  if (opts.requireHardwareGpu && (report.isSoftwareAdapter || isSoftwareAdapter(report.adapter))) {
+  if (
+    safeOpts.requireHardwareGpu &&
+    (report.isSoftwareAdapter || isSoftwareAdapter(report.adapter))
+  ) {
     throw new Error(
       `--gpu-check aborted: ${label} ran on a software adapter (${formatAdapter(report.adapter)})`,
     );
@@ -234,6 +248,7 @@ export interface ShotReadyPageLike {
 const DEFAULT_SHOT_READY_TIMEOUT_MS = 30_000;
 const BENCH_PROMISE_SLACK_MS = 60_000;
 const MIN_BENCH_PROMISE_TIMEOUT_MS = 30_000;
+const MAX_TIMEOUT_MS = 2_147_483_647;
 
 /** Races `promise` against a positive finite timeout, clearing the timer as soon as it settles. */
 export async function awaitWithTimeout<T>(
@@ -242,7 +257,9 @@ export async function awaitWithTimeout<T>(
   label: string,
 ): Promise<T> {
   const safeTimeoutMs =
-    Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : DEFAULT_SHOT_READY_TIMEOUT_MS;
+    Number.isFinite(timeoutMs) && timeoutMs > 0
+      ? Math.min(Math.floor(timeoutMs), MAX_TIMEOUT_MS)
+      : DEFAULT_SHOT_READY_TIMEOUT_MS;
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
@@ -337,17 +354,18 @@ export async function runCaptureWithVideoCleanup<T>(
 
 /** Validates the readiness payload returned by `window.__arcwardShotReady` before saving a PNG. */
 export function validateShotReady(shotName: string, result: ShotReadyResult | undefined): void {
-  if (!result) {
+  if (!result || typeof result !== 'object') {
     throw new Error(
       `--gpu-check screenshot "${shotName}" failed: window.__arcwardShotReady was not initialised`,
     );
   }
-  if (result.errors.length > 0) {
+  const errors = Array.isArray(result.errors) ? result.errors : [];
+  if (errors.length > 0) {
     throw new Error(
-      `--gpu-check screenshot "${shotName}" failed with renderer errors: ${result.errors.join('; ')}`,
+      `--gpu-check screenshot "${shotName}" failed with renderer errors: ${errors.join('; ')}`,
     );
   }
-  if (result.firstFrameMs === null) {
+  if (result.firstFrameMs === null || !Number.isFinite(result.firstFrameMs)) {
     throw new Error(
       `--gpu-check screenshot "${shotName}" failed: renderer timed out before first frame`,
     );
@@ -448,7 +466,6 @@ export async function runBenchmarks(
   const repoRoot = opts.repoRoot ?? REPO_ROOT;
   const log = opts.log ?? (() => {});
   const git = gitInfo(repoRoot);
-  const viewport = opts.viewport ?? { width: 1280, height: 720 };
 
   let server: BenchServer | undefined;
   let browser: Browser | undefined;
@@ -462,10 +479,28 @@ export async function runBenchmarks(
     const chromeVersion = browser.version();
     log(`chrome ${chromeVersion} (${opts.headless ? 'headless' : 'headed'}) at ${baseUrl}`);
 
-    const context = await browser.newContext({ viewport });
+    const defaultViewport = opts.viewport ?? { width: 1280, height: 720 };
     const results: SceneReport[] = [];
+    let activeKey = '';
+    let context: BrowserContext | undefined;
     try {
       for (const scene of scenes) {
+        const vp = opts.viewport ?? scene.viewport ?? defaultViewport;
+        const dpr =
+          vp.deviceScaleFactor !== undefined &&
+          Number.isFinite(vp.deviceScaleFactor) &&
+          vp.deviceScaleFactor > 0
+            ? vp.deviceScaleFactor
+            : undefined;
+        const key = `${vp.width}x${vp.height}@${dpr ?? 1}`;
+        if (!context || key !== activeKey) {
+          await context?.close().catch(() => {});
+          context = await browser.newContext({
+            viewport: { width: vp.width, height: vp.height },
+            ...(dpr !== undefined ? { deviceScaleFactor: dpr } : {}),
+          });
+          activeKey = key;
+        }
         const runOpts: {
           direct?: boolean;
           durationS?: number;
@@ -478,7 +513,7 @@ export async function runBenchmarks(
         results.push(r);
       }
     } finally {
-      await context.close().catch(() => {});
+      await context?.close().catch(() => {});
     }
 
     const anyHardware = results.some((r) => !r.isSoftwareAdapter);

@@ -269,5 +269,27 @@ describe('building render-bridge (#1717)', () => {
     expect(() =>
       hooks.onPasses?.(null as unknown as RenderPass[], null as unknown as typeof specA),
     ).not.toThrow();
+    expect(() => hooks.onPasses?.([null as unknown as RenderPass, mockPass], specA)).not.toThrow();
+
+    // Nullish port and malformed snapshot.parts degrade cleanly without throwing.
+    const noopSender = createBuildingRenderSender(null as unknown as MessagePort);
+    expect(() => noopSender.send(snap)).not.toThrow();
+    expect(() => noopSender.clear()).not.toThrow();
+    expect(() => noopSender.close()).not.toThrow();
+
+    const posted: unknown[] = [];
+    const safeSender = createBuildingRenderSender({
+      postMessage(msg: unknown) {
+        posted.push(msg);
+      },
+      close() {},
+    } as unknown as MessagePort);
+    expect(() =>
+      safeSender.send({
+        ...snap,
+        parts: null as unknown as BuildingStateSnapshot['parts'],
+      }),
+    ).not.toThrow();
+    expect(posted.at(-1)).toEqual({ type: 'clear', ringKey: rkA });
   });
 });
