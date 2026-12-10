@@ -74,7 +74,7 @@ async function waitForSelector<T extends Element>(selector: string, ms = 4_000):
 }
 
 describe('?flags=craft web wiring (#331)', () => {
-  it('leaves the Craft HUD hidden and KeyG inert when ?flags=craft is off', async () => {
+  it('leaves the Craft HUD hidden and KeyG inert when ?flags=no-craft opts out', async () => {
     const canvas = document.createElement('canvas');
     const message = document.createElement('div');
     message.hidden = true;
@@ -87,7 +87,7 @@ describe('?flags=craft web wiring (#331)', () => {
         message,
         location: {
           pathname: '/r/amber-hollow/ba-bil',
-          search: '?class=tuned&t=0.45&telemetry=off',
+          search: '?class=tuned&t=0.45&flags=no-craft&telemetry=off',
           hash: '',
         },
         workers,
