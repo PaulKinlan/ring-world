@@ -33,6 +33,9 @@ export const MODEL_CASTER_GROUP = 1;
 /** Material flag byte written to `normalRoughness.a`: 1 is an opaque hard surface, as land. */
 export const MODEL_MATERIAL_FLAG = 1;
 
+/** Hue-preserving HDR ceiling for hero 3D models (prevents bloom blowout while preserving tint). */
+export const MODEL_HDR_CAP = 3.2;
+
 /**
  * The instance record on the GPU: the contract's 8 floats (MODEL_INSTANCE_FIELD), except
  * that slot 5 (`modelIndex`, not needed: every draw is one model) holds the low end of the
@@ -524,6 +527,16 @@ fn fsPrepassFade(in: ModelVOut, @builtin(front_facing) ff: bool) -> ModelPrepass
 `;
 
 const LIT_WGSL = /* wgsl */ `
+const MODEL_HDR_CAP: mf16 = mf16(3.2);
+
+fn clampModelHdr(rgb: mvec3) -> mvec3 {
+  let peak = max(rgb.x, max(rgb.y, rgb.z));
+  if (peak > MODEL_HDR_CAP) {
+    return rgb * (MODEL_HDR_CAP / peak);
+  }
+  return max(rgb, mvec3(mf16(0.0)));
+}
+
 // The same light as terrain.wgsl: the star (with cascaded, height-field, cloud and contact
 // shadows through shadowAt), a sky and ground hemisphere fill scaled by star visibility,
 // and screen-space ambient occlusion through ambientAt. Aerial perspective is added later
@@ -637,9 +650,19 @@ fn modelLit(in: ModelVOut, frontFacing: bool) -> vec4<f32> {
         }
       }
     }
-    color += direct * shadow;
+    // Star-tinted grazing Fresnel silhouette rim across sunlit metallic, trim, stone & glass edges
+    // (strictly 0 at night and in shadow; power-free mf16 math, zero pow()).
+    let rimMask = mix(
+      select(mf16(0.14), mf16(0.30), isTrim || isGlass),
+      mf16(0.36),
+      metalH,
+    ) * (mf16(1.0) - roughH * mf16(0.55));
+    let modelSilhouetteRim =
+      mix(sunColH, sunColH * albH + sunColH * mf16(0.35), metalH) *
+      (fresnel5 * aoH * rimMask * mf16(sunVis * shadow));
+    color += direct * shadow + vec3<f32>(modelSilhouetteRim);
   }
-  return vec4<f32>(color, 1.0);
+  return vec4<f32>(vec3<f32>(clampModelHdr(mvec3(color))), 1.0);
 }
 
 @fragment
@@ -722,4 +745,5 @@ export function buildModelCasterWgsl(): string {
 }
 
 export const MODEL_SHADER_WGSL = buildModelShaderWgsl();
+export const MODEL_SHADER_F16_WGSL = buildModelShaderWgsl(undefined, true);
 export const MODEL_CASTER_WGSL = buildModelCasterWgsl();
