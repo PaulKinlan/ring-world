@@ -12,6 +12,7 @@ export { fistOfGodV1Generator } from './fist-of-god-v1.ts';
 export { glacialIcecapV1Generator } from './glacial-icecap-v1.ts';
 export { glacialLagoonsV1Generator } from './glacial-lagoons-v1.ts';
 export { karstTowersV1Generator } from './karst-towers-v1.ts';
+export { limestoneCenotesV1Generator } from './limestone-cenotes-v1.ts';
 export { mesaButtesV1Generator } from './mesa-buttes-v1.ts';
 export {
   BAND_MULLION_HALF_PHASE,
@@ -35,6 +36,7 @@ export {
 } from './registry.ts';
 export { ringV1Generator } from './ring-v1.ts';
 export { saltFlatsV1Generator } from './salt-flats-v1.ts';
+export { seaStacksV1Generator } from './sea-stacks-v1.ts';
 export { terracedGardenV1Generator } from './terraced-garden-v1.ts';
 export type { WorldGenerator } from './types.ts';
 export { volcanicCalderaV1Generator } from './volcanic-caldera-v1.ts';
