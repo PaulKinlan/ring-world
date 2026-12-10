@@ -74,4 +74,43 @@ describe('AmbienceProcessor snapshot sequence wraparound (#930)', () => {
     // fixedStrength=0 keeps windBodyGain=0.04; live motion (h=2000, speed=60 m/s) raises it > 0.08.
     expect(statsCall?.windLevel).toBeGreaterThan(0.08);
   });
+
+  it('falls back cleanly when processorOptions carries undersized/malformed view or paramsBuffer', async () => {
+    type WorkletCtor = new (options: AudioWorkletNodeOptions) => WorkletInstance;
+    const registry = new Map<string, WorkletCtor>();
+    class BaseProcessor {
+      port = {
+        onmessage: null as ((ev: MessageEvent) => void) | null,
+        postMessage: vi.fn(),
+      };
+    }
+    (globalThis as Record<string, unknown>).AudioWorkletProcessor = BaseProcessor;
+    (globalThis as Record<string, unknown>).sampleRate = 48_000;
+    (globalThis as Record<string, unknown>).registerProcessor = (
+      name: string,
+      ctor: WorkletCtor,
+    ) => {
+      registry.set(name, ctor);
+    };
+
+    vi.resetModules();
+    await import('./worklet.ts');
+    const Ctor = registry.get(AMBIENCE_PROCESSOR);
+    if (!Ctor) throw new Error('expected AmbienceProcessor registration');
+
+    const proc = new Ctor({
+      processorOptions: {
+        view: new ArrayBuffer(8),
+        paramsBuffer: new ArrayBuffer(12),
+      },
+    } as AudioWorkletNodeOptions);
+
+    const left = new Float32Array(128);
+    const right = new Float32Array(128);
+    expect(proc.process([], [[left, right]])).toBe(true);
+    proc.port.onmessage?.({ data: { type: 'stats', id: 8 } } as MessageEvent);
+    const stats = proc.port.postMessage.mock.calls.at(-1)?.[0] as AmbienceOut | undefined;
+    expect(stats?.sharedView).toBe(false);
+    expect(stats?.sharedParams).toBe(false);
+  });
 });
