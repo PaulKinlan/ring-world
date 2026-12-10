@@ -25,3 +25,8 @@ export {
   mergeCoralLagoonSample,
   normalizeCoralLagoonSeed,
 } from './types.ts';
+export {
+  isCoralLagoonWasmAvailable,
+  isCoralLagoonWasmEnabled,
+  setCoralLagoonWasmEnabled,
+} from './wasm/index.ts';
