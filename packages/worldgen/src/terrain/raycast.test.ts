@@ -1,7 +1,15 @@
-import { deltaPosS, normalisePos, type RingPos, TILE_BASE_M, tilesAround } from '@arcward/core';
+import {
+  deltaPosS,
+  normalisePos,
+  type RingPos,
+  type RingSpec,
+  TILE_BASE_M,
+  tilesAround,
+} from '@arcward/core';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import { type RingContext, ringContext } from '../context/ring-context.ts';
+import { listWorldGenerators } from '../generators/registry.ts';
 import { heightAt, materialAt } from './layers.ts';
 import { raycastGround } from './raycast.ts';
 
@@ -343,6 +351,80 @@ describe('raycastGround', () => {
     );
     expect(Number.isFinite(extDist.pos.ts0)).toBe(true);
     expect(Number.isFinite(extDist.pos.s)).toBe(true);
+    expect(Number.isFinite(extDist.pos.h)).toBe(true);
     expect(Number.isFinite(extDist.distM)).toBe(true);
+  });
+
+  it('dispatches all 26 registered world generators accurately (including Option B glass bays and slanted rays)', () => {
+    const generators = listWorldGenerators();
+    expect(generators.length).toBeGreaterThanOrEqual(26);
+
+    for (const gen of generators) {
+      const isCapsOnly =
+        gen.id === 'oneill-banded-v1' ||
+        gen.id === 'oneill-habitat-v1' ||
+        (gen.supportsEnds.length === 1 && gen.supportsEnds[0] === 'caps');
+      const base = structuredClone(
+        ringSpecFromName(`ray-26gen-${gen.id}`, isCapsOnly ? presets.oneill : presets.small).spec,
+      );
+      const spec: RingSpec = {
+        ...base,
+        generator: gen.id,
+        ...(gen.id === 'oneill-banded-v1' ? { ends: 'caps', bands: 6 } : {}),
+        ...(gen.id === 'oneill-habitat-v1' ? { ends: 'caps', bands: 1 } : {}),
+      };
+      const ctx = ringContext(spec);
+      const ts0 = 4;
+      const s = 19.25;
+      const u = isCapsOnly ? 60 : 240;
+      const expectedH = heightAt(ctx, ts0, s, u);
+      const expectedMat = materialAt(ctx, ts0, s, u);
+
+      const hit = raycastGround(ctx, { ts0, s, u, h: expectedH + 40 }, [0, 0, -1], 120);
+      expect(hit.hit, gen.id).toBe(true);
+      expect(Math.abs(hit.distM - 40), gen.id).toBeLessThan(1e-3);
+      expect(Math.abs(hit.pos.h - expectedH), gen.id).toBeLessThan(1e-3);
+      expect(hit.material, gen.id).toBe(expectedMat);
+    }
+
+    // Dedicated O'Neill Option B glass bay + slanted ray vs brute-force march across a land strip.
+    const bandedBase = structuredClone(ringSpecFromName('ray-optb-banded', presets.oneill).spec);
+    const bandedSpec: RingSpec = {
+      ...bandedBase,
+      ends: 'caps',
+      bands: 6,
+      generator: 'oneill-banded-v1',
+    };
+    const bandedCtx = ringContext(bandedSpec);
+    const c = bandedSpec.circumferenceM;
+
+    // Glass bay center (phase = 0.75): hits recessed -8 m structural glazing with foundation material.
+    const winAbsS = (0.75 / 3) * c;
+    const winTs0 = Math.floor(winAbsS / TILE_BASE_M);
+    const winS = winAbsS - winTs0 * TILE_BASE_M;
+    const winH = heightAt(bandedCtx, winTs0, winS, 0);
+    expect(winH).toBeLessThan(0);
+    const winHit = raycastGround(
+      bandedCtx,
+      { ts0: winTs0, s: winS, u: 0, h: winH + 30 },
+      [0, 0, -1],
+      100,
+    );
+    expect(winHit.hit).toBe(true);
+    expect(Math.abs(winHit.pos.h - winH)).toBeLessThan(1e-3);
+    expect(winHit.material).toBe(bandedCtx.materialIds.foundation);
+
+    // Slanted ray over Option B land strip matches bruteForceMarch accurately.
+    const landAbsS = (0.22 / 3) * c;
+    const landTs0 = Math.floor(landAbsS / TILE_BASE_M);
+    const landS = landAbsS - landTs0 * TILE_BASE_M;
+    const landH = heightAt(bandedCtx, landTs0, landS, 120);
+    const slantedStart: RingPos = { ts0: landTs0, s: landS, u: 120, h: landH + 35 };
+    const slantedDir: readonly [number, number, number] = [0.85, 0.25, -0.45];
+    const slantedHit = raycastGround(bandedCtx, slantedStart, slantedDir, 300);
+    const slantedRef = bruteForceMarch(bandedCtx, slantedStart, slantedDir, 300, 0.2);
+    expect(slantedRef.hit).toBe(true);
+    expect(slantedHit.hit).toBe(true);
+    expect(Math.abs(slantedHit.distM - slantedRef.distM)).toBeLessThan(0.25);
   });
 });

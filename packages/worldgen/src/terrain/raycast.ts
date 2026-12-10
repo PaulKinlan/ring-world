@@ -3,6 +3,8 @@
 // and bisection refinement so narrow ridges are caught without brute-force cost.
 import { floorMod, type MaterialId, normalisePos, type RingPos, TILE_BASE_M } from '@arcward/core';
 import { type RingContext, TERRAIN_OCTAVES } from '../context/ring-context.ts';
+import { resolveNonDefaultGenerator } from '../generators/dispatch.ts';
+import type { WorldGenerator } from '../generators/types.ts';
 import { evalHeightNormalised, materialAt } from './layers.ts';
 
 /** Result of casting a ray against the ring's terrain height field. */
@@ -74,6 +76,7 @@ function positionAtT(
 
 function clearanceAtT(
   ctx: RingContext,
+  custom: WorldGenerator | null,
   start: RingPos,
   ds: number,
   du: number,
@@ -101,7 +104,11 @@ function clearanceAtT(
         floorMod(start.ts0, ctx.tilesAround0) + floorMod(carry, ctx.tilesAround0),
         ctx.tilesAround0,
       );
-  return rayH - evalHeightNormalised(ctx, ts0, s, u, TERRAIN_OCTAVES);
+  const groundH =
+    custom !== null
+      ? custom.heightAt(ctx, ts0, s, u)
+      : evalHeightNormalised(ctx, ts0, s, u, TERRAIN_OCTAVES);
+  return rayH - groundH;
 }
 
 /**
@@ -168,23 +175,30 @@ export function raycastGround(
   const dh = nz / nLen;
   const horiz = Math.sqrt(ds * ds + du * du);
 
+  const custom = resolveNonDefaultGenerator(ctx.spec);
+  const skyCeilingM =
+    custom !== null ? Math.max(ctx.maxPossibleHeightM, 8000) : ctx.maxPossibleHeightM;
+
   // Starting on or below the surface is an immediate hit at distance 0.
-  const c0 = clearanceAtT(ctx, start, ds, du, dh, 0);
+  const c0 = clearanceAtT(ctx, custom, start, ds, du, dh, 0);
   if (!Number.isFinite(c0)) return miss();
   if (c0 <= 0) {
     return {
       hit: true,
       pos: start,
       distM: 0,
-      material: materialAt(ctx, start.ts0, start.s, start.u),
+      material:
+        custom !== null
+          ? custom.materialAt(ctx, start.ts0, start.s, start.u, start.h - c0)
+          : materialAt(ctx, start.ts0, start.s, start.u),
     };
   }
 
   // Analytically skip empty air above the ring's maximum possible terrain elevation.
   let t = 0;
-  if (start.h > ctx.maxPossibleHeightM) {
+  if (start.h > skyCeilingM) {
     if (dh >= 0) return miss();
-    t = (ctx.maxPossibleHeightM - start.h) / dh;
+    t = (skyCeilingM - start.h) / dh;
     if (!Number.isFinite(t) || t > maxDistM) return miss();
   }
 
@@ -196,18 +210,18 @@ export function raycastGround(
   const invRate = 1 / maxClosingRate;
 
   let tPrev = t;
-  let cPrev = t === 0 ? c0 : clearanceAtT(ctx, start, ds, du, dh, t);
+  let cPrev = t === 0 ? c0 : clearanceAtT(ctx, custom, start, ds, du, dh, t);
   if (!Number.isFinite(cPrev)) return miss();
   let directHitT: number | null = null;
   if (cPrev <= 0) {
     // Entered the bounding envelope already below the surface (should not happen given exact
-    // maxPossibleHeightM, but refine defensively against t = 0).
+    // skyCeilingM, but refine defensively against t = 0).
     tPrev = 0;
   } else {
     let hitBracket = false;
     for (let iter = 0; iter < MAX_MARCH_STEPS && t < maxDistM; iter++) {
       const rayH = start.h + dh * t;
-      if (dh > 0 && rayH > ctx.maxPossibleHeightM) return miss();
+      if (dh > 0 && rayH > skyCeilingM) return miss();
 
       // Strictly preserve the conservative Lipschitz bound (never clamp dt above cPrev / rate)
       // so grazing rays cannot jump across narrow crests. Converge via explicit HIT_EPS_M.
@@ -228,7 +242,7 @@ export function raycastGround(
       }
       if (tNext > maxDistM) tNext = maxDistM;
 
-      const cNext = clearanceAtT(ctx, start, ds, du, dh, tNext);
+      const cNext = clearanceAtT(ctx, custom, start, ds, du, dh, tNext);
       if (!Number.isFinite(cNext)) return miss();
       if (cNext <= 0) {
         tPrev = t;
@@ -258,7 +272,7 @@ export function raycastGround(
     let hi = t;
     for (let i = 0; i < BISECT_ITERS; i++) {
       const mid = lo + (hi - lo) * 0.5;
-      if (clearanceAtT(ctx, start, ds, du, dh, mid) > 0) lo = mid;
+      if (clearanceAtT(ctx, custom, start, ds, du, dh, mid) > 0) lo = mid;
       else hi = mid;
     }
     tHit = hi;
@@ -269,6 +283,9 @@ export function raycastGround(
     hit: true,
     pos,
     distM: tHit,
-    material: materialAt(ctx, pos.ts0, pos.s, pos.u),
+    material:
+      custom !== null
+        ? custom.materialAt(ctx, pos.ts0, pos.s, pos.u)
+        : materialAt(ctx, pos.ts0, pos.s, pos.u),
   };
 }
