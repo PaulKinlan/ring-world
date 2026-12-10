@@ -220,9 +220,7 @@ function createFakeEnv(opts: { pathname?: string; storage?: Record<string, strin
 }
 
 function createFakeApp(flags: readonly string[] = []) {
-  const specRes = ringSpecFromName('tessaly-dawn');
-  if (!specRes.ok) throw new Error(specRes.error);
-  const spec = specRes.value;
+  const { spec } = ringSpecFromName('tessaly-dawn');
   const ringListeners = new Set<(u: AppRingUpdate) => void>();
   const simListeners = new Map<string, Set<(msg: unknown) => void>>();
 
@@ -263,7 +261,17 @@ function createFakeApp(flags: readonly string[] = []) {
     },
     emitRingChange(nextSpec = spec) {
       for (const fn of ringListeners) {
-        fn({ spec: nextSpec, spawn: { ts0: 0, s: 0, u: 0, h: 20 }, timeS: 1000 });
+        fn({
+          spec: nextSpec,
+          address: app.address,
+          spawn: { ts0: 0, s: 0, u: 0, h: 20 },
+          look: [0, 0],
+          timeS: 1000,
+          mode: 'walk',
+          fromClass: nextSpec.ringClass,
+          toClass: nextSpec.ringClass,
+          keepView: false,
+        });
       }
     },
   };
