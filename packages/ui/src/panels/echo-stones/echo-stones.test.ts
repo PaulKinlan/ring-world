@@ -229,6 +229,9 @@ describe('ui/panels/echo-stones types', () => {
     expect(ECHO_STONES_CSS).not.toContain('!important');
     expect(ECHO_STONES_CSS).toContain('body.aw-clean .aw-p-echo-stones');
     expect(ECHO_STONES_CSS).toContain('body:has(.aw-ui.aw-clean) .aw-echo-markers-layer');
+    expect(ECHO_STONES_CSS).toContain('.aw-clean .aw-p-echo-stones');
+    expect(ECHO_STONES_CSS).toContain('.aw-clean .aw-echo-markers-layer');
+    expect(ECHO_STONES_CSS).toContain('.aw-panel.aw-p-echo-stones[hidden]');
     expect(ECHO_STONES_CSS).toContain(
       ':where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden]))) dialog.aw-echo-dialog',
     );
@@ -241,5 +244,26 @@ describe('ui/panels/echo-stones types', () => {
     expect(fcBlock).toContain('.aw-echo-field select');
     expect(fcBlock).toContain('background: Field;');
     expect(fcBlock).toContain('outline: 2px solid Highlight;');
+  });
+
+  it('caps oversized echo-stone arrays and strips C0/DEL/C1 control characters from text fields', () => {
+    const ctrl = `${String.fromCharCode(0x00)}Stone${String.fromCharCode(0x7f, 0x85)}One\n`;
+    const detail = normalizeEchoStonesPanelDetail({
+      active: true,
+      stones: Array.from({ length: 270 }, (_, i) => ({
+        id: `${String.fromCharCode(0x07)}e-${i}`,
+        pos: { ts0: 0, s: i, u: 0, h: 0 },
+        label: ctrl,
+        author: ctrl,
+      })),
+      playback: { stoneId: ctrl, active: true, label: ctrl },
+      statusMessage: { kind: 'info', text: ctrl },
+    });
+    expect(detail?.stones).toHaveLength(256);
+    expect(detail?.stones?.[0]?.id).toBe('e-0');
+    expect(detail?.stones?.[0]?.label).toBe('StoneOne');
+    expect(detail?.playback?.stoneId).toBe('StoneOne');
+    expect(detail?.playback?.label).toBe('StoneOne');
+    expect(detail?.statusMessage?.text).toBe('StoneOne');
   });
 });

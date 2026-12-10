@@ -34,6 +34,8 @@ export const ECHO_STONES_DATASET_KEY = 'awEchoStonesEnabled';
 
 /** Maximum simultaneously projected nearby Echo-Stone screen markers. */
 export const MAX_VISIBLE_ECHO_MARKERS = 8;
+export const MAX_ECHO_STONE_ITEMS = 256;
+export const MAX_ECHO_TEXT_LEN = 160;
 
 /** Closed resonant timbres matching `@arcward/audio` (`docs/tasks/audio-echo-stones.md`). */
 export const UI_ECHO_TIMBRES = ['crystal', 'brass', 'basalt', 'reed'] as const;
@@ -113,6 +115,17 @@ function noNegZero(value: number): number {
   return value === 0 ? 0 : value;
 }
 
+function sanitizeEchoText(raw: unknown, maxLen = MAX_ECHO_TEXT_LEN): string {
+  if (typeof raw !== 'string') return '';
+  let out = '';
+  for (let i = 0; i < raw.length && out.length < maxLen; i++) {
+    const code = raw.charCodeAt(i);
+    if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) continue;
+    out += raw[i];
+  }
+  return out;
+}
+
 function clampUnit(raw: unknown): number {
   if (typeof raw !== 'number' || !Number.isFinite(raw)) return 0;
   return noNegZero(Math.min(1, Math.max(0, raw)));
@@ -159,42 +172,44 @@ function normalizePhrase(raw: unknown): UiCairnPhrase {
 /** Sanitizes one projected Echo-Stone; returns `null` for arrays, missing ids or non-finite positions. */
 export function normalizeUiEchoStoneItem(raw: unknown): UiEchoStoneItem | null {
   if (!isPlainRecord(raw)) return null;
-  const id = own(raw, 'id');
-  if (typeof id !== 'string' || !id) return null;
+  const id = sanitizeEchoText(own(raw, 'id'), 64).trim();
+  if (!id) return null;
   const pos = normalizeRingPos(own(raw, 'pos'));
   if (!pos) return null;
   const timbre = own(raw, 'timbre');
   const cadence = own(raw, 'cadence');
   const phrase = normalizePhrase(own(raw, 'phrase'));
-  const label = own(raw, 'label');
-  const author = own(raw, 'author');
+  const rawLabel = own(raw, 'label');
+  const label =
+    typeof rawLabel === 'string' ? sanitizeEchoText(rawLabel) : formatUiCairnPhrase(phrase);
+  const author = sanitizeEchoText(own(raw, 'author'), 64);
   return {
     id,
     pos,
     timbre: isValidUiEchoTimbre(timbre) ? timbre : DEFAULT_UI_ECHO_TIMBRE,
     cadence: isValidUiEchoCadence(cadence) ? cadence : DEFAULT_UI_ECHO_CADENCE,
     phrase,
-    label: typeof label === 'string' ? label : formatUiCairnPhrase(phrase),
+    label,
     patina: clampUnit(own(raw, 'patina')),
     distanceM: distanceOrNaN(own(raw, 'distanceM')),
     direction: normalizeDirection(own(raw, 'direction')),
-    author: typeof author === 'string' ? author : '',
+    author,
   };
 }
 
 function normalizePlayback(raw: unknown): EchoStonesPlaybackState | null {
   if (!isPlainRecord(raw)) return null;
-  const stoneId = own(raw, 'stoneId');
+  const stoneId = sanitizeEchoText(own(raw, 'stoneId'), 64).trim();
   const timbre = own(raw, 'timbre');
   const cadence = own(raw, 'cadence');
-  const label = own(raw, 'label');
+  const label = sanitizeEchoText(own(raw, 'label'));
   return {
-    stoneId: typeof stoneId === 'string' && stoneId ? stoneId : null,
+    stoneId: stoneId || null,
     active: own(raw, 'active') === true,
     progress: clampUnit(own(raw, 'progress')),
     timbre: isValidUiEchoTimbre(timbre) ? timbre : null,
     cadence: isValidUiEchoCadence(cadence) ? cadence : null,
-    label: typeof label === 'string' ? label : '',
+    label,
     direction: normalizeDirection(own(raw, 'direction')),
     patina: clampUnit(own(raw, 'patina')),
   };
@@ -204,8 +219,9 @@ function normalizeStatusMessage(raw: unknown): EchoStonesStatusMessage | null | 
   if (raw === null) return null;
   if (!isPlainRecord(raw)) return undefined;
   const kind = own(raw, 'kind');
-  const text = own(raw, 'text');
-  if ((kind !== 'info' && kind !== 'error') || typeof text !== 'string') return undefined;
+  const rawText = own(raw, 'text');
+  if ((kind !== 'info' && kind !== 'error') || typeof rawText !== 'string') return undefined;
+  const text = sanitizeEchoText(rawText);
   const nonce = finiteOrUndefined(own(raw, 'nonce'));
   return nonce === undefined ? { kind, text } : { kind, text, nonce };
 }
@@ -227,8 +243,8 @@ export function normalizeEchoStonesPanelDetail(raw: unknown): EchoStonesPanelDet
   const stonesRaw = own(raw, 'stones');
   if (Array.isArray(stonesRaw)) {
     const stones: UiEchoStoneItem[] = [];
-    for (const item of stonesRaw) {
-      const clean = normalizeUiEchoStoneItem(item);
+    for (let i = 0; i < stonesRaw.length && stones.length < MAX_ECHO_STONE_ITEMS; i++) {
+      const clean = normalizeUiEchoStoneItem(stonesRaw[i]);
       if (clean) stones.push(clean);
     }
     out.stones = stones;

@@ -11,6 +11,8 @@ export const SIGNAL_CAIRNS_READY_EVENT = 'arcward:signal-cairns-ready';
 
 /** Maximum simultaneously projected cairn/beacon HUD markers (task `sim-signal-cairns`). */
 export const MAX_VISIBLE_CAIRN_MARKERS = 12;
+export const MAX_CAIRN_ITEMS = 256;
+export const MAX_CAIRN_TEXT_LEN = 160;
 
 /** Closed finite Tier 1 phrase wheel vocabularies (mirrors `@arcward/sim`, zero free text). */
 export const UI_CAIRN_DIRECTIONS = [
@@ -140,6 +142,17 @@ function finiteClamp(raw: unknown, fallback: number, min: number, max: number): 
   if (typeof raw !== 'number' || !Number.isFinite(raw)) return fallback;
   const clamped = Math.max(min, Math.min(max, raw));
   return clamped === 0 ? 0 : clamped;
+}
+
+function sanitizeCairnText(raw: unknown, maxLen = MAX_CAIRN_TEXT_LEN): string {
+  if (typeof raw !== 'string') return '';
+  let out = '';
+  for (let i = 0; i < raw.length && out.length < maxLen; i++) {
+    const code = raw.charCodeAt(i);
+    if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) continue;
+    out += raw[i];
+  }
+  return out;
 }
 
 /** Validates that `raw` is strictly a closed-enum Tier 1 phrase (immune to prototype keys). */
@@ -302,8 +315,8 @@ function normalizeRingPos(raw: unknown): RingPos | null {
  */
 export function normalizeUiCairnItem(raw: unknown): UiCairnItem | null {
   if (!isRecord(raw)) return null;
-  const id = own(raw, 'id');
-  if (typeof id !== 'string' || !id) return null;
+  const id = sanitizeCairnText(own(raw, 'id'), 64).trim();
+  if (!id) return null;
   const pos = normalizeRingPos(own(raw, 'pos'));
   if (!pos) return null;
   const rawPhrase = own(raw, 'phrase');
@@ -314,20 +327,20 @@ export function normalizeUiCairnItem(raw: unknown): UiCairnItem | null {
     distance: src.distance,
     glyph: src.glyph,
   };
-  const label = own(raw, 'label');
+  const label = sanitizeCairnText(own(raw, 'label'));
   const distanceM = own(raw, 'distanceM');
-  const permalink = own(raw, 'permalink');
-  const author = own(raw, 'author');
+  const permalink = sanitizeCairnText(own(raw, 'permalink'), 512);
+  const author = sanitizeCairnText(own(raw, 'author'), 64);
   return {
     id,
     kind: own(raw, 'kind') === 'beacon' ? 'beacon' : 'trail',
     pos,
     phrase,
-    label: typeof label === 'string' && label ? label : formatUiCairnPhrase(phrase),
+    label: label.length > 0 ? label : formatUiCairnPhrase(phrase),
     patina: finiteClamp(own(raw, 'patina'), 0, 0, 1),
     distanceM: finiteClamp(distanceM, Number.NaN, 0, Number.MAX_VALUE),
-    permalink: typeof permalink === 'string' ? permalink : '',
-    author: typeof author === 'string' ? author : '',
+    permalink,
+    author,
   };
 }
 
@@ -346,11 +359,11 @@ function normalizeCounts(raw: unknown): SignalCairnsCounts | undefined {
 function normalizeStatusMessage(raw: unknown): SignalCairnsStatusMessage | null | undefined {
   if (raw === null) return null;
   if (!isRecord(raw)) return undefined;
-  const text = own(raw, 'text');
+  const text = sanitizeCairnText(own(raw, 'text'));
   const nonce = own(raw, 'nonce');
   const out: { kind: 'info' | 'error'; text: string; nonce?: number } = {
     kind: own(raw, 'kind') === 'error' ? 'error' : 'info',
-    text: typeof text === 'string' ? text : '',
+    text,
   };
   if (typeof nonce === 'number' && Number.isFinite(nonce)) out.nonce = nonce === 0 ? 0 : nonce;
   return out;
@@ -359,10 +372,10 @@ function normalizeStatusMessage(raw: unknown): SignalCairnsStatusMessage | null 
 function normalizeArrivalPreview(raw: unknown): SignalCairnsArrivalPreview | null | undefined {
   if (raw === undefined) return undefined;
   if (!isRecord(raw)) return null;
-  const label = own(raw, 'label');
+  const label = sanitizeCairnText(own(raw, 'label'));
   return {
     kind: own(raw, 'kind') === 'beacon' ? 'beacon' : 'trail',
-    label: typeof label === 'string' ? label : '',
+    label,
   };
 }
 
@@ -392,8 +405,8 @@ export function normalizeSignalCairnsPanelDetail(raw: unknown): SignalCairnsPane
   const rawCairns = own(raw, 'cairns');
   if (Array.isArray(rawCairns)) {
     const cairns: UiCairnItem[] = [];
-    for (const item of rawCairns) {
-      const clean = normalizeUiCairnItem(item);
+    for (let i = 0; i < rawCairns.length && cairns.length < MAX_CAIRN_ITEMS; i++) {
+      const clean = normalizeUiCairnItem(rawCairns[i]);
       if (clean) cairns.push(clean);
     }
     out.cairns = cairns;

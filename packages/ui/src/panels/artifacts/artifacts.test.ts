@@ -187,6 +187,8 @@ describe('ui/panels/artifacts helpers (#194)', () => {
     // Direct formatters survive null / NaN / prototype keys without rendering "NaN" or "-0".
     expect(formatBottleTravel(null as unknown as number)).toBe('0 m drifted');
     expect(formatBottleTravel(-0)).toBe('0 m drifted');
+    expect(formatBottleTravel(999.6)).toBe('1.00 km drifted');
+    expect(formatBottleTravel(1e308)).toBe('1000000.00 km drifted');
     expect(formatBottleTravel(Number.POSITIVE_INFINITY)).toBe('0 m drifted');
     expect(formatUiChimeLabel('toString' as never, 'constructor' as never)).toBe(
       'Pentatonic · Brass Chime',
@@ -200,6 +202,9 @@ describe('ui/panels/artifacts helpers (#194)', () => {
     expect(ARTIFACTS_CSS).not.toContain('!important');
     expect(ARTIFACTS_CSS).toContain('body.aw-clean .aw-panel.aw-p-artifacts');
     expect(ARTIFACTS_CSS).toContain('body:has(.aw-ui.aw-clean) .aw-artifact-markers-layer');
+    expect(ARTIFACTS_CSS).toContain('.aw-clean .aw-panel.aw-p-artifacts');
+    expect(ARTIFACTS_CSS).toContain('.aw-clean .aw-artifact-markers-layer');
+    expect(ARTIFACTS_CSS).toContain('.aw-panel.aw-p-artifacts[hidden]');
     expect(ARTIFACTS_CSS).toContain(
       ':where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden]))) dialog.aw-artifact-dialog',
     );
@@ -210,5 +215,31 @@ describe('ui/panels/artifacts helpers (#194)', () => {
     expect(fcBlock).toContain('.aw-artifact-field select');
     expect(fcBlock).toContain('background: Field;');
     expect(fcBlock).toContain('outline: 2px solid Highlight;');
+  });
+
+  it('caps oversized artifact arrays and strips C0/DEL/C1 control characters from text fields', () => {
+    const ctrl = `${String.fromCharCode(0x00)}Bottle${String.fromCharCode(0x7f, 0x85)}One\n`;
+    const detail = normalizePhysicalArtifactsPanelDetail({
+      active: true,
+      artifacts: Array.from({ length: 270 }, (_, i) => ({
+        id: `${String.fromCharCode(0x07)}a-${i}`,
+        kind: 'bottle',
+        pos: { ts0: 0, s: i, u: 0, h: 0 },
+        label: ctrl,
+        author: ctrl,
+        stateLabel: ctrl,
+        originLabel: ctrl,
+      })),
+      arrivalPreview: { kind: 'chime', label: ctrl },
+      status: { nonce: 1, kind: 'info', text: ctrl },
+      audibleChimeId: ctrl,
+    });
+    expect(detail?.artifacts).toHaveLength(256);
+    expect(detail?.artifacts?.[0]?.id).toBe('a-0');
+    expect(detail?.artifacts?.[0]?.label).toBe('BottleOne');
+    expect(detail?.artifacts?.[0]?.stateLabel).toBe('BottleOne');
+    expect(detail?.arrivalPreview?.label).toBe('BottleOne');
+    expect(detail?.status?.text).toBe('BottleOne');
+    expect(detail?.audibleChimeId).toBe('BottleOne');
   });
 });
