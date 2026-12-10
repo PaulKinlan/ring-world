@@ -127,7 +127,7 @@ body:has(.aw-ui.aw-clean) .aw-digging-reticle,
   position: fixed;
   left: 14px;
   bottom: 64px;
-  z-index: 12;
+  z-index: var(--aw-z-hud-pill, 15);
   box-sizing: border-box;
   min-width: 230px;
   max-width: min(300px, calc(100vw - 28px));
@@ -243,7 +243,7 @@ body:has(.aw-ui.aw-clean) .aw-digging-reticle,
   left: 50%;
   top: 50%;
   transform: translate(-50%, -50%);
-  z-index: 11;
+  z-index: 9;
   pointer-events: none;
   display: flex;
   flex-direction: column;

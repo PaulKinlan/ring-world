@@ -74,7 +74,7 @@ export const SCALE_GUIDE_CSS = `
   top: 64px;
   left: 50%;
   transform: translateX(-50%);
-  z-index: 11;
+  z-index: var(--aw-z-hud-pill, 15);
   box-sizing: border-box;
   display: inline-flex;
   align-items: center;
