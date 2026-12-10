@@ -7,14 +7,18 @@ import {
   type BiomeAmbienceSample,
   type BuildersGateHandle,
   type BuildersGateSampleInput,
+  type CaveDripHandle,
+  type CaveDripSampleInput,
   AUDIO_DIRECTOR_FLAG as CORE_AUDIO_DIRECTOR_FLAG,
   type CylinderResonanceHandle,
   type CylinderResonanceSample,
   computeAlpineGlacierTargets,
   computeBiomeAmbienceTargets,
   computeBuildersGateTargets,
+  computeCaveDripTargets,
   computeCylinderResonanceTargets,
   computeDesertCanyonTargets,
+  computeExcavationBedTargets,
   computeShelterHearthTargets,
   computeSoaringWindTargets,
   computeTransitMaglevTargets,
@@ -23,12 +27,17 @@ import {
   createAudioDirector,
   type DesertCanyonHandle,
   type DesertCanyonSampleInput,
+  type ExcavationBedHandle,
+  type ExcavationBedSampleInput,
+  type ExcavationStratum,
   emptyAlpineGlacierSample,
   emptyBeaconChimeParams,
   emptyBiomeAmbienceSample,
   emptyBuildersGateSample,
+  emptyCaveDripSample,
   emptyCylinderResonanceSample,
   emptyDesertCanyonSample,
+  emptyExcavationBedSample,
   emptyShelterHearthSample,
   emptySoaringWindSample,
   emptyTransitMaglevSample,
@@ -41,7 +50,9 @@ import {
   habitatProfileFromRing,
   mergeAlpineGlacierSample,
   mergeBuildersGateSample,
+  mergeCaveDripSample,
   mergeDesertCanyonSample,
+  mergeExcavationBedSample,
   mergeShelterHearthSample,
   mergeSoaringWindSample,
   mergeTransitMaglevSample,
@@ -71,8 +82,10 @@ import {
   AUDIO_DIRECTOR_BEACON_BASE_GAIN,
   AUDIO_DIRECTOR_BIOME_BASE_GAIN,
   AUDIO_DIRECTOR_BUILDERS_GATE_BASE_GAIN,
+  AUDIO_DIRECTOR_CAVE_DRIP_BASE_GAIN,
   AUDIO_DIRECTOR_CYLINDER_BASE_GAIN,
   AUDIO_DIRECTOR_DESERT_BASE_GAIN,
+  AUDIO_DIRECTOR_EXCAVATION_BASE_GAIN,
   AUDIO_DIRECTOR_GLACIER_BASE_GAIN,
   AUDIO_DIRECTOR_GLOBAL_KEY,
   AUDIO_DIRECTOR_HABITAT_BASE_GAIN,
@@ -94,8 +107,10 @@ import {
   buildBeaconChimeParams,
   buildBiomeAmbienceSample,
   buildBuildersGateSample,
+  buildCaveDripSample,
   buildCylinderResonanceSample,
   buildDesertCanyonSample,
+  buildExcavationBedSample,
   buildShelterHearthSample,
   buildSoaringWindSample,
   buildTransitMaglevSample,
@@ -105,10 +120,15 @@ import {
   createEclipseTracker,
   deriveHabitatBiomeMix,
   detectEclipseTransition,
+  EXCAVATION_ACTIVITY_DECAY_MS,
   extractStormWeatherSample,
   generateDeterministicBeaconCandidates,
   isPoseInOptionBWindow,
+  normalizeCaveAcousticTheme,
+  normalizeDigStratum,
   resolveAudioDirectorBuildersGateStatus,
+  resolveAudioDirectorCaveDripStatus,
+  resolveAudioDirectorExcavationStatus,
   resolveAudioDirectorMaglevStatus,
   resolveAudioDirectorShelterStatus,
   resolveAudioDirectorSoaringWindStatus,
@@ -4314,6 +4334,590 @@ describe('apps/web/src/audio-director', () => {
       expect(fallbackCtrl.soaringWind).toBeNull();
       expect(fallbackCtrl.getStatus().soaringWind.active).toBe(false);
     });
+    fallbackCtrl.stop();
+    director.dispose();
+  });
+
+  it('wires live M5 excavation-bed (15th worklet) to arcward:dig-salvage-yield, Option B glass guard, idle decay & vacuum honesty', async () => {
+    const temperateSpec = makeSpec({
+      atmosphere: { density: 1, tintRGB: [0.6, 0.75, 0.95], haze: 0.2 },
+    });
+    const airlessSpec = makeSpec({
+      atmosphere: { density: 0, tintRGB: [0, 0, 0], haze: 0 },
+    });
+
+    // 1. Live kebab-case stratum normalization & pure vacuum-honest sample/status mapping.
+    expect(normalizeDigStratum('builder-alloy')).toBe('builderAlloy');
+    expect(normalizeDigStratum('builderAlloy')).toBe('builderAlloy');
+    expect(normalizeDigStratum('basalt')).toBe('basalt');
+    expect(normalizeDigStratum('calcite')).toBe('calcite');
+    expect(normalizeDigStratum('unknown')).toBe('soil');
+
+    const alloySample = buildExcavationBedSample({
+      spec: temperateSpec,
+      stratum: 'builder-alloy',
+      digIntensity: 0.85,
+      depthM: 22,
+      gain: AUDIO_DIRECTOR_EXCAVATION_BASE_GAIN,
+      reducedMotion: false,
+      monoAudio: false,
+    });
+    const alloyStatus = resolveAudioDirectorExcavationStatus(true, alloySample);
+    expect(alloyStatus.stratum).toBe('builderAlloy');
+    expect(alloyStatus.inVacuum).toBe(false);
+    expect(alloyStatus.surfaceCrunch).toBeGreaterThan(0.3);
+    expect(alloyStatus.airborneDust).toBeGreaterThan(0.05);
+    expect(alloyStatus.alloyShimmer).toBeGreaterThan(0.3);
+
+    const vacSample = buildExcavationBedSample({
+      spec: airlessSpec,
+      stratum: 'builder-alloy',
+      digIntensity: 0.85,
+      depthM: 22,
+      gain: AUDIO_DIRECTOR_EXCAVATION_BASE_GAIN,
+      reducedMotion: false,
+      monoAudio: false,
+    });
+    const vacStatus = resolveAudioDirectorExcavationStatus(true, vacSample);
+    expect(vacStatus.inVacuum).toBe(true);
+    expect(vacStatus.airborneDust).toBe(0);
+    expect(vacStatus.solidConduct).toBeGreaterThan(0.1);
+    expect(vacStatus.alloyShimmer).toBeGreaterThan(0.1);
+
+    // 2. Live AudioDirector wiring: footsteps bus routing, arcward:dig-salvage-yield doc->win dedup,
+    // Option B glass-guard ping, idle decay on sampleNow(), mute, ring swap & clean teardown.
+    const fakeCtx = {
+      state: 'running',
+      sampleRate: 48_000,
+      currentTime: 0,
+      destination: {},
+      createGain: () => ({
+        gain: { value: 1, setTargetAtTime() {} },
+        connect() {},
+        disconnect() {},
+      }),
+      resume: async () => {},
+      close: () => {},
+    } as unknown as AudioContext;
+    let fakeNow = 10_000;
+    const director = createAudioDirector({
+      createContext: () => fakeCtx,
+      nowMs: () => fakeNow,
+    });
+    const winTarget = new FakeEventTarget();
+    const docTarget = new FakeEventTarget();
+    const harness = createFakeApp(temperateSpec);
+
+    const excUpdates: ExcavationBedSampleInput[] = [];
+    const burstCalls: Array<{ stratum: ExcavationStratum; strength: number; pan: number }> = [];
+    const glassCalls: Array<{ strength: number; pan: number }> = [];
+    let excDest: AudioNode | null = null;
+    let excResets = 0;
+    let excStops = 0;
+
+    const ctrl = attachAudioDirector(harness.app, {
+      director,
+      win: winTarget as unknown as Window & Record<string, unknown>,
+      doc: docTarget as unknown as Document,
+      storage: null,
+      nowMs: () => fakeNow,
+      pollMs: 0,
+      lightMod: null,
+      worldgenMod: null,
+      startHabitat: null,
+      startTraversal: null,
+      startStorm: null,
+      startBiome: null,
+      startBeacons: null,
+      startWater: null,
+      startCylinder: null,
+      startVolcanic: null,
+      startGlacier: null,
+      startDesert: null,
+      startShelter: null,
+      startBuildersGate: null,
+      startMaglev: null,
+      startSoaringWind: null,
+      startExcavation: (_ctx, dest, opts): ExcavationBedHandle => {
+        excDest = dest;
+        const cur = mergeExcavationBedSample(emptyExcavationBedSample(), opts.initialSample);
+        let curTargets = computeExcavationBedTargets(cur);
+        return {
+          ready: Promise.resolve(),
+          get sample() {
+            return cur;
+          },
+          get targets() {
+            return curTargets;
+          },
+          setSample(patch) {
+            excUpdates.push(patch);
+            mergeExcavationBedSample(cur, patch);
+            curTargets = computeExcavationBedTargets(cur);
+            return curTargets;
+          },
+          triggerFractureBurst(stratum = 'soil', strength = 0.78, pan = 0) {
+            burstCalls.push({ stratum, strength, pan });
+          },
+          triggerGlassGuardPing(strength = 0.85, pan = 0) {
+            glassCalls.push({ strength, pan });
+          },
+          reset() {
+            excResets++;
+          },
+          stats: async () => ({
+            blocks: 0,
+            activeVoices: 0,
+            burstCount: burstCalls.length,
+            glassGuardCount: glassCalls.length,
+            crunchEnv: 0,
+            dustEnv: 0,
+            alloyEnv: 0,
+            peakAbs: 0,
+          }),
+          stop() {
+            excStops++;
+          },
+        };
+      },
+    });
+
+    expect(ctrl.excavation).toBeNull();
+    expect(ctrl.getStatus().excavation.active).toBe(false);
+
+    ctrl.unlock();
+    expect(ctrl.excavation).not.toBeNull();
+    expect(excDest).toBe(director.categoryInput('footsteps'));
+    expect(ctrl.getStatus().excavation.active).toBe(true);
+    expect(ctrl.getStatus().excavation.digIntensity).toBe(0);
+
+    // Live kebab-case `builder-alloy` dig yield (doc -> win deduplicated) fires 1 fracture burst.
+    const yieldEv = {
+      type: 'arcward:dig-salvage-yield',
+      detail: {
+        ringKey: 'test-ring',
+        stratum: 'builder-alloy',
+        depthBelowSurfaceM: 21.5,
+        excavatedVolumeM3: 3.2,
+        soil: 0,
+        basalt: 1,
+        calcite: 0,
+        builderAlloy: 2,
+        pos: { ts0: 0, s: 10, u: 0, h: -21.5 },
+      },
+    } as unknown as Event;
+    docTarget.dispatchEvent(yieldEv);
+    winTarget.dispatchEvent(yieldEv);
+    expect(ctrl.getStatus().excavation.stratum).toBe('builderAlloy');
+    expect(ctrl.getStatus().excavation.depthM).toBeCloseTo(21.5, 1);
+    expect(ctrl.getStatus().excavation.digIntensity).toBeGreaterThan(0.7);
+    expect(ctrl.getStatus().excavation.alloyShimmer).toBeGreaterThan(0.2);
+    expect(burstCalls.length).toBe(1);
+    expect(burstCalls[0]?.stratum).toBe('builderAlloy');
+
+    // Live Option B glass-bay refusal (`lastReason: 'option-b-window'`, doc -> win deduped) fires 1 glass-guard ping.
+    const glassEv = {
+      type: 'arcward:digging-state',
+      detail: {
+        active: true,
+        panelOpen: true,
+        lastReason: 'option-b-window',
+        lastMessage: 'Hull Glass Protected',
+      },
+    } as unknown as Event;
+    docTarget.dispatchEvent(glassEv);
+    winTarget.dispatchEvent(glassEv);
+    expect(glassCalls.length).toBe(1);
+
+    // Sticky `lastReason: 'option-b-window'` UI updates (HUD panelOpen toggle, tool switch, inactive) must NOT spuriously ping.
+    docTarget.emit('arcward:digging-state', {
+      active: true,
+      panelOpen: false,
+      lastReason: 'option-b-window',
+      lastMessage: 'Hull Glass Protected',
+    });
+    docTarget.emit('arcward:digging-state', {
+      active: true,
+      panelOpen: false,
+      lastReason: 'option-b-window',
+      lastMessage: 'Tool: scoop',
+    });
+    docTarget.emit('arcward:digging-state', {
+      active: false,
+      panelOpen: false,
+      lastReason: 'option-b-window',
+      lastMessage: 'Hull Glass Protected',
+    });
+    expect(glassCalls.length).toBe(1);
+
+    // A genuine repeated Q-key glass-bay refusal (panelOpen unchanged, glass message) DOES ping again.
+    docTarget.emit('arcward:digging-state', {
+      active: true,
+      panelOpen: false,
+      lastReason: 'option-b-window',
+      lastMessage: 'Hull Glass Protected — Option B window bay',
+    });
+    expect(glassCalls.length).toBe(2);
+
+    // Non-glass digging state reasons must NOT fire a glass-guard ping.
+    docTarget.emit('arcward:digging-state', {
+      active: true,
+      panelOpen: false,
+      lastReason: 'cadence',
+    });
+    expect(glassCalls.length).toBe(2);
+
+    // Idle decay after EXCAVATION_ACTIVITY_DECAY_MS settles digIntensity back to 0.
+    fakeNow += EXCAVATION_ACTIVITY_DECAY_MS + 100;
+    ctrl.sampleNow();
+    expect(ctrl.getStatus().excavation.digIntensity).toBe(0);
+    expect(ctrl.getStatus().excavation.surfaceCrunch).toBe(0);
+
+    // Mute drops gain to 0; ring swap resets cleanly and reflects airless vacuum.
+    ctrl.setMuted(true);
+    expect(excUpdates[excUpdates.length - 1]?.gain).toBe(0);
+    ctrl.setMuted(false);
+
+    harness.swapRing(airlessSpec);
+    expect(excResets).toBe(1);
+    expect(ctrl.getStatus().excavation.airDensity).toBe(0);
+    expect(ctrl.getStatus().excavation.inVacuum).toBe(true);
+
+    ctrl.stop();
+    expect(excStops).toBe(1);
+    expect(ctrl.excavation).toBeNull();
+    expect(ctrl.getStatus().excavation.active).toBe(false);
+
+    // Rejected AudioWorklet ready falls back gracefully.
+    const fallbackCtrl = attachAudioDirector(harness.app, {
+      director,
+      win: winTarget as unknown as Window & Record<string, unknown>,
+      doc: docTarget as unknown as Document,
+      storage: null,
+      pollMs: 0,
+      lightMod: null,
+      worldgenMod: null,
+      startHabitat: null,
+      startTraversal: null,
+      startStorm: null,
+      startBiome: null,
+      startBeacons: null,
+      startWater: null,
+      startCylinder: null,
+      startVolcanic: null,
+      startGlacier: null,
+      startDesert: null,
+      startShelter: null,
+      startBuildersGate: null,
+      startMaglev: null,
+      startSoaringWind: null,
+      startExcavation: () => ({
+        ready: Promise.reject(new Error('AudioWorklet blocked')),
+        sample: emptyExcavationBedSample(),
+        targets: computeExcavationBedTargets(emptyExcavationBedSample()),
+        setSample: () => computeExcavationBedTargets(emptyExcavationBedSample()),
+        triggerFractureBurst() {},
+        triggerGlassGuardPing() {},
+        reset() {},
+        stats: async () => ({
+          blocks: 0,
+          activeVoices: 0,
+          burstCount: 0,
+          glassGuardCount: 0,
+          crunchEnv: 0,
+          dustEnv: 0,
+          alloyEnv: 0,
+          peakAbs: 0,
+        }),
+        stop() {},
+      }),
+    });
+    fallbackCtrl.unlock();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(fallbackCtrl.excavation).toBeNull();
+    expect(fallbackCtrl.getStatus().excavation.active).toBe(false);
+    fallbackCtrl.stop();
+    director.dispose();
+  });
+
+  it('wires live M3 cave-drip (16th worklet) into ambience bus on unlock, bridges underground-cave-acoustics & caves-hud, enforces Option B & vacuum silence, triggers drip/rockfall & falls back cleanly', async () => {
+    const winTarget = new FakeEventTarget();
+    const docTarget = new FakeEventTarget();
+    const circM = 20_480;
+    const stripLen = circM / 6;
+    const openSpec = makeSpec({
+      name: 'karst-ring',
+      generator: 'limestone-cenotes-v1',
+      ends: 'rim',
+      atmosphere: { density: 1, tintRGB: [0.6, 0.8, 1], haze: 0.2 },
+    });
+    const bandedSpec = makeSpec({
+      name: 'oneill-cave-banded',
+      generator: 'oneill-banded-v1',
+      ends: 'caps',
+      bands: 3,
+      circumferenceM: circM,
+      atmosphere: { density: 1, tintRGB: [0.6, 0.8, 1], haze: 0.15 },
+    });
+    const airlessSpec = makeSpec({
+      name: 'airless-cave-ring',
+      atmosphere: { density: 0, tintRGB: [0.6, 0.8, 1], haze: 0 },
+    });
+
+    // 1. Pure theme normalization across live worldgen tokens & generator fallbacks.
+    expect(normalizeCaveAcousticTheme('undercroft', 'cavern')).toBe('metal-vault');
+    expect(normalizeCaveAcousticTheme('root-hall', 'undercroft')).toBe('metal-vault');
+    expect(normalizeCaveAcousticTheme('ice-hollow')).toBe('ice-grotto');
+    expect(normalizeCaveAcousticTheme('sea-cave')).toBe('karst-cenote');
+    expect(normalizeCaveAcousticTheme('ember-tube')).toBe('ember-tube');
+    expect(normalizeCaveAcousticTheme(null, null, 'volcanic-caldera-v1')).toBe('ember-tube');
+    expect(normalizeCaveAcousticTheme(null, null, 'glacial-icecap-v1')).toBe('ice-grotto');
+    expect(normalizeCaveAcousticTheme(null, null, 'mangrove-deltas-v1')).toBe('root-hall');
+    expect(normalizeCaveAcousticTheme(null, null, 'oneill-banded-v1')).toBe('metal-vault');
+    expect(normalizeCaveAcousticTheme(null, null, 'limestone-cenotes-v1')).toBe('karst-cenote');
+
+    // 2. Pure Option B glass-bay & airless vacuum honesty.
+    const glassSample = buildCaveDripSample({
+      spec: bandedSpec,
+      pos: { ts0: 0, s: stripLen * 1.5, u: 0, h: -20 },
+      enclosure: 0.9,
+      depthM: 25,
+      wetness: 0.8,
+      flooded: true,
+      gain: AUDIO_DIRECTOR_CAVE_DRIP_BASE_GAIN,
+      reducedMotion: false,
+      monoAudio: false,
+    });
+    const glassStatus = resolveAudioDirectorCaveDripStatus(true, glassSample);
+    expect(glassStatus.inOptionBWindow).toBe(true);
+    expect(glassStatus.enclosure).toBe(0);
+    expect(glassStatus.cavernDraft).toBe(0);
+    expect(glassStatus.dripRateHz).toBe(0);
+
+    const vacSample = buildCaveDripSample({
+      spec: airlessSpec,
+      pos: { ts0: 0, s: 10, u: 0, h: -30 },
+      enclosure: 0.95,
+      depthM: 35,
+      wetness: 0.9,
+      gain: AUDIO_DIRECTOR_CAVE_DRIP_BASE_GAIN,
+      reducedMotion: false,
+      monoAudio: false,
+    });
+    expect(resolveAudioDirectorCaveDripStatus(true, vacSample).vacuumSilent).toBe(true);
+
+    // 3. Live AudioDirector controller wiring.
+    const fakeCtx = {
+      state: 'running',
+      sampleRate: 48_000,
+      currentTime: 0,
+      destination: {},
+      createGain: () => ({
+        gain: { value: 1, setTargetAtTime() {} },
+        connect() {},
+        disconnect() {},
+      }),
+      resume: async () => {},
+      close: () => {},
+    } as unknown as AudioContext;
+    const director = createAudioDirector({ createContext: () => fakeCtx });
+    const harness = createFakeApp(openSpec);
+    let caveDest: AudioNode | null = null;
+    const caveUpdates: Array<Readonly<CaveDripSampleInput>> = [];
+    const dripCalls: Array<{ strength: number; pan: number; pitchScale: number }> = [];
+    const rumbleCalls: Array<{ strength: number; pan: number }> = [];
+    let caveResets = 0;
+    let caveStops = 0;
+
+    const ctrl = attachAudioDirector(harness.app, {
+      director,
+      win: winTarget as unknown as Window & Record<string, unknown>,
+      doc: docTarget as unknown as Document,
+      storage: null,
+      pollMs: 0,
+      lightMod: null,
+      worldgenMod: null,
+      startHabitat: null,
+      startTraversal: null,
+      startStorm: null,
+      startBiome: null,
+      startBeacons: null,
+      startWater: null,
+      startCylinder: null,
+      startVolcanic: null,
+      startGlacier: null,
+      startDesert: null,
+      startShelter: null,
+      startBuildersGate: null,
+      startMaglev: null,
+      startSoaringWind: null,
+      startExcavation: null,
+      startCaveDrip: (_ctx, dest, options): CaveDripHandle => {
+        caveDest = dest;
+        const cur = mergeCaveDripSample(emptyCaveDripSample(), options.initialSample);
+        let curTargets = computeCaveDripTargets(cur);
+        return {
+          ready: Promise.resolve(),
+          get sample() {
+            return cur;
+          },
+          get targets() {
+            return curTargets;
+          },
+          setSample(patch) {
+            if (patch) {
+              caveUpdates.push(patch);
+              mergeCaveDripSample(cur, patch);
+              curTargets = computeCaveDripTargets(cur);
+            }
+            return curTargets;
+          },
+          triggerCaveDrip(strength = 0.8, pan = 0, pitchScale = 1) {
+            dripCalls.push({ strength, pan, pitchScale });
+          },
+          triggerRockfallRumble(strength = 0.7, pan = 0) {
+            rumbleCalls.push({ strength, pan });
+          },
+          reset() {
+            caveResets++;
+          },
+          stats: async () => ({
+            blocks: 0,
+            activeVoices: 0,
+            dripCount: dripCalls.length,
+            rumbleCount: rumbleCalls.length,
+            draftEnv: 0,
+            humEnv: 0,
+            peakAbs: 0,
+          }),
+          stop() {
+            caveStops++;
+          },
+        };
+      },
+    });
+
+    expect(ctrl.caveDrip).toBeNull();
+    expect(ctrl.getStatus().caveDrip.active).toBe(false);
+
+    ctrl.unlock();
+    expect(ctrl.caveDrip).not.toBeNull();
+    expect(caveDest).toBe(director.categoryInput('ambience'));
+    expect(ctrl.getStatus().caveDrip.active).toBe(true);
+    expect(ctrl.getStatus().caveDrip.cavernDraft).toBe(0);
+
+    // Live `arcward:caves-hud` activates cave acoustics even before `underground-cave-acoustics`.
+    docTarget.emit('arcward:caves-hud', {
+      active: true,
+      enclosure: 0.68,
+      depthBelowM: 18,
+      flooded: false,
+      waterDepthM: 0.4,
+    });
+    expect(ctrl.getStatus().caveDrip.enclosure).toBeCloseTo(0.68, 2);
+    expect(ctrl.getStatus().caveDrip.cavernDraft).toBeGreaterThan(0);
+
+    // Dormant `arcward:caves-hud` (`active: false`) clears enclosure when underground-caves is absent.
+    docTarget.emit('arcward:caves-hud', { active: false, enclosure: 0, depthBelowM: 0 });
+    expect(ctrl.getStatus().caveDrip.enclosure).toBe(0);
+
+    // Live `arcward:underground-cave-acoustics` (doc -> win deduped) sets Builders' Undercroft & fires 1 flooded drip.
+    const caveEv = {
+      type: 'arcward:underground-cave-acoustics',
+      detail: {
+        enclosure: 0.88,
+        depthBelowM: 92,
+        dripActivity: 0.75,
+        caveTheme: 'undercroft',
+        caveKind: 'undercroft',
+        flooded: true,
+      },
+    } as unknown as Event;
+    docTarget.dispatchEvent(caveEv);
+    winTarget.dispatchEvent(caveEv);
+    const liveStatus = ctrl.getStatus().caveDrip;
+    expect(liveStatus.theme).toBe('metal-vault');
+    expect(liveStatus.undercroft).toBe(1);
+    expect(liveStatus.undercroftHum).toBeGreaterThan(0.2);
+    expect(liveStatus.dripRateHz).toBeGreaterThan(0.2);
+    expect(dripCalls.length).toBe(1);
+
+    // Digging inside an enclosed cave fires a subterranean rockfall rumble impulse.
+    docTarget.emit('arcward:dig-salvage-yield', {
+      stratum: 'basalt',
+      depthBelowSurfaceM: 92,
+      excavatedVolumeM3: 2.4,
+    });
+    expect(rumbleCalls.length).toBe(1);
+
+    // Dormant `caves-hud` must NOT clobber active `underground-cave-acoustics`.
+    docTarget.emit('arcward:caves-hud', { active: false, enclosure: 0, depthBelowM: 0 });
+    expect(ctrl.getStatus().caveDrip.enclosure).toBeCloseTo(0.88, 2);
+
+    // Mute drops gain to 0; ring swap resets cleanly and reflects airless vacuum.
+    ctrl.setMuted(true);
+    expect(caveUpdates[caveUpdates.length - 1]?.gain).toBe(0);
+    ctrl.setMuted(false);
+
+    harness.swapRing(airlessSpec);
+    expect(caveResets).toBe(1);
+    expect(ctrl.getStatus().caveDrip.enclosure).toBe(0);
+    expect(ctrl.getStatus().caveDrip.vacuumSilent).toBe(true);
+
+    ctrl.stop();
+    expect(caveStops).toBe(1);
+    expect(ctrl.caveDrip).toBeNull();
+    expect(ctrl.getStatus().caveDrip.active).toBe(false);
+
+    // Rejected AudioWorklet ready falls back gracefully (microtask flush, zero setTimeout).
+    const fallbackCtrl = attachAudioDirector(harness.app, {
+      director,
+      win: winTarget as unknown as Window & Record<string, unknown>,
+      doc: docTarget as unknown as Document,
+      storage: null,
+      pollMs: 0,
+      lightMod: null,
+      worldgenMod: null,
+      startHabitat: null,
+      startTraversal: null,
+      startStorm: null,
+      startBiome: null,
+      startBeacons: null,
+      startWater: null,
+      startCylinder: null,
+      startVolcanic: null,
+      startGlacier: null,
+      startDesert: null,
+      startShelter: null,
+      startBuildersGate: null,
+      startMaglev: null,
+      startSoaringWind: null,
+      startExcavation: null,
+      startCaveDrip: () => ({
+        ready: Promise.reject(new Error('AudioWorklet blocked')),
+        sample: emptyCaveDripSample(),
+        targets: computeCaveDripTargets(emptyCaveDripSample()),
+        setSample: () => computeCaveDripTargets(emptyCaveDripSample()),
+        triggerCaveDrip() {},
+        triggerRockfallRumble() {},
+        reset() {},
+        stats: async () => ({
+          blocks: 0,
+          activeVoices: 0,
+          dripCount: 0,
+          rumbleCount: 0,
+          draftEnv: 0,
+          humEnv: 0,
+          peakAbs: 0,
+        }),
+        stop() {},
+      }),
+    });
+    fallbackCtrl.unlock();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(fallbackCtrl.caveDrip).toBeNull();
+    expect(fallbackCtrl.getStatus().caveDrip.active).toBe(false);
     fallbackCtrl.stop();
     director.dispose();
   });

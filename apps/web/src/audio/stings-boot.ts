@@ -10,10 +10,13 @@ import { AUDIO_CAPTIONS_CUE_EVENT, subscribeAudioA11yPreferences } from './a11y-
 import type { AudioGestureUnlock } from './gesture-unlock.ts';
 import {
   claimBeaconDeployMoment,
+  claimBuilderAlloyDiscoveryMoment,
+  claimDeepCavernMoment,
   claimDiscoveryMoment,
   claimOrbitalHandoffMoment,
   claimRelayRepairMoment,
   claimShelterWarmthMoment,
+  claimSystemSpaceGateMoment,
   createEarnedMomentTracker,
   evaluateEarnedMoment,
 } from './moments.ts';
@@ -25,6 +28,10 @@ const BUILDING_ENCLOSURE_EVENT_NAME = 'arcward:building-enclosure';
 const GEAR_BEACON_DEPLOYED_EVENT_NAME = 'arcward:gear-beacon-deployed';
 const TRANSIT_RELAY_REPAIRED_EVENT_NAME = 'arcward:transit-relay-repaired';
 const CRAFT_FLIGHT_ENVELOPE_EVENT_NAME = 'arcward:craft-flight-envelope';
+const DIG_SALVAGE_YIELD_EVENT_NAME = 'arcward:dig-salvage-yield';
+const CAVE_ACOUSTICS_EVENT_NAME = 'arcward:underground-cave-acoustics';
+const CAVES_HUD_EVENT_NAME = 'arcward:caves-hud';
+const SYSTEM_SPACE_RENDER_EVENT_NAME = 'arcward:system-space-render';
 
 const POLL_MS = 500;
 const STING_UI_BASE_GAIN = 0.7;
@@ -208,6 +215,58 @@ export function attachAudioStings(
     }
   };
 
+  const onDigSalvageYield = (ev: Event) => {
+    if (disposed || seenCrossEvents.has(ev)) return;
+    seenCrossEvents.add(ev);
+    const detail = (ev as CustomEvent<Record<string, unknown>> | undefined)?.detail;
+    if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
+    const stratum = typeof detail.stratum === 'string' ? detail.stratum : undefined;
+    const alloy = typeof detail.builderAlloy === 'number' ? detail.builderAlloy : 0;
+    if (claimBuilderAlloyDiscoveryMoment(tracker, stratum, alloy, performance.now())) {
+      triggerMoment('discovery');
+    }
+  };
+
+  const onCaveAcoustics = (ev: Event) => {
+    if (disposed || seenCrossEvents.has(ev)) return;
+    seenCrossEvents.add(ev);
+    const detail = (ev as CustomEvent<Record<string, unknown>> | undefined)?.detail;
+    if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
+    const enc = typeof detail.enclosure === 'number' ? detail.enclosure : 0;
+    const depth = typeof detail.depthBelowM === 'number' ? detail.depthBelowM : 0;
+    const caveKind = typeof detail.caveKind === 'string' ? detail.caveKind : undefined;
+    if (claimDeepCavernMoment(tracker, enc, depth, caveKind)) {
+      triggerMoment('discovery');
+    }
+  };
+
+  const onCavesHud = (ev: Event) => {
+    if (disposed || seenCrossEvents.has(ev)) return;
+    seenCrossEvents.add(ev);
+    const detail = (ev as CustomEvent<Record<string, unknown>> | undefined)?.detail;
+    if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
+    if (detail.active === false) return;
+    const enc = typeof detail.enclosure === 'number' ? detail.enclosure : 0;
+    const depth = typeof detail.depthBelowM === 'number' ? detail.depthBelowM : 0;
+    if (claimDeepCavernMoment(tracker, enc, depth, undefined)) {
+      triggerMoment('discovery');
+    }
+  };
+
+  const onSystemSpaceRender = (ev: Event) => {
+    if (disposed || seenCrossEvents.has(ev)) return;
+    seenCrossEvents.add(ev);
+    const detail = (ev as CustomEvent<Record<string, unknown>> | undefined)?.detail;
+    if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
+    const active = detail.active === true;
+    const phase = typeof detail.plumeClimbPhase === 'string' ? detail.plumeClimbPhase : undefined;
+    const approach = typeof detail.gateApproach01 === 'number' ? detail.gateApproach01 : 0;
+    const handoff = detail.orbitalHandoffReady === true;
+    if (claimSystemSpaceGateMoment(tracker, active, phase, approach, handoff)) {
+      triggerMoment('arch-reveal');
+    }
+  };
+
   const crossDoc = typeof document !== 'undefined' ? document : null;
   const crossWin = typeof window !== 'undefined' ? window : null;
   const attachCrossListeners = (target: EventTarget | null) => {
@@ -222,6 +281,10 @@ export function attachAudioStings(
     target.addEventListener(CRAFT_FLIGHT_ENVELOPE_EVENT_NAME, onCraftFlightEnvelope, {
       passive: true,
     });
+    target.addEventListener(DIG_SALVAGE_YIELD_EVENT_NAME, onDigSalvageYield, { passive: true });
+    target.addEventListener(CAVE_ACOUSTICS_EVENT_NAME, onCaveAcoustics, { passive: true });
+    target.addEventListener(CAVES_HUD_EVENT_NAME, onCavesHud, { passive: true });
+    target.addEventListener(SYSTEM_SPACE_RENDER_EVENT_NAME, onSystemSpaceRender, { passive: true });
   };
   const detachCrossListeners = (target: EventTarget | null) => {
     if (!target) return;
@@ -229,6 +292,10 @@ export function attachAudioStings(
     target.removeEventListener(GEAR_BEACON_DEPLOYED_EVENT_NAME, onGearBeaconDeployed);
     target.removeEventListener(TRANSIT_RELAY_REPAIRED_EVENT_NAME, onTransitRelayRepaired);
     target.removeEventListener(CRAFT_FLIGHT_ENVELOPE_EVENT_NAME, onCraftFlightEnvelope);
+    target.removeEventListener(DIG_SALVAGE_YIELD_EVENT_NAME, onDigSalvageYield);
+    target.removeEventListener(CAVE_ACOUSTICS_EVENT_NAME, onCaveAcoustics);
+    target.removeEventListener(CAVES_HUD_EVENT_NAME, onCavesHud);
+    target.removeEventListener(SYSTEM_SPACE_RENDER_EVENT_NAME, onSystemSpaceRender);
   };
   attachCrossListeners(crossWin);
   if ((crossDoc as unknown) !== (crossWin as unknown)) {

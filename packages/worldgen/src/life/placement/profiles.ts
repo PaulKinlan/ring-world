@@ -2,7 +2,7 @@
 // (`packages/worldgen/src/life/placement/profiles.ts`, M3 Living Ring).
 // Pure @arcward/detmath + @arcward/core arithmetic, zero per-call heap allocations on hot paths,
 // and 100% identity bypass for `'ring-v1'` so golden placement fingerprints stay bit-exact.
-import { floorMod, type RingSpec } from '@arcward/core';
+import { absS, floorMod, type RingPos, type RingSpec } from '@arcward/core';
 import { clamp } from '@arcward/detmath';
 
 /** Classic Island Three Option B alternating land/window pair count (`6` strips -> `3` land + `3` glass). */
@@ -99,6 +99,21 @@ export function isPlantInOneillOptionBWindow(
   const pairs = resolvePlantOptionBBandPairs(spec);
   if (pairs <= 0) return false;
   return isOptionBPhaseInWindow(sNorm, pairs, seamMarginPhase);
+}
+
+/**
+ * Multi-tile precision helper returning `true` when `RingPos` lies inside an O'Neill Option B
+ * structural glass window strip or mullion seam margin using exact `absS(pos)` + `floorMod`.
+ */
+export function isPlantPosInOneillOptionBWindow(
+  spec: Pick<RingSpec, 'ends' | 'bands' | 'generator' | 'circumferenceM'> | null | undefined,
+  pos: Pick<RingPos, 'ts0' | 's'> | null | undefined,
+  seamMarginPhase = PLANT_ONEILL_SEAM_MARGIN_PHASE,
+): boolean {
+  if (!spec || !pos || !Number.isFinite(pos.ts0) || !Number.isFinite(pos.s)) return false;
+  const c = spec.circumferenceM;
+  if (!Number.isFinite(c) || c <= 0) return false;
+  return isPlantInOneillOptionBWindow(spec, absS(pos as RingPos) / c, seamMarginPhase);
 }
 
 /**
@@ -427,6 +442,213 @@ const GENERATOR_CANOPY_PROFILES: Readonly<Record<string, GeneratorCanopyProfile>
       'orchid-spire': 1.1,
     },
   },
+  'oneill-habitat-v1': {
+    id: 'oneill-habitat-v1',
+    canopyCoverScale: 1.08,
+    moistureBias: 0.18,
+    materialScale: { grass: 1.04, sand: 1.0, rock: 0.88, snow: 0.85 },
+    altFadeStartM: 1400,
+    altFadeEndM: 2100,
+    slopeFadeStart: 0.46,
+    slopeFadeEnd: 1.16,
+    shoreMinFactor: 0.72,
+    shoreBlendM: 5,
+    speciesWeights: {
+      'sunburst-crown': 1.25,
+      'crimson-dome': 1.2,
+      'mirror-willow': 1.18,
+      'orchid-spire': 1.12,
+    },
+  },
+  'archipelago-v1': {
+    id: 'archipelago-v1',
+    canopyCoverScale: 1.06,
+    moistureBias: 0.46,
+    materialScale: { grass: 1.02, sand: 1.32, rock: 0.78, snow: 0.3 },
+    altFadeStartM: 950,
+    altFadeEndM: 1550,
+    slopeFadeStart: 0.46,
+    slopeFadeEnd: 1.14,
+    shoreMinFactor: 0.88,
+    shoreBlendM: 4,
+    speciesWeights: {
+      'turquoise-frond': 1.7,
+      'mirror-willow': 1.35,
+      'crimson-dome': 1.2,
+      'sunburst-crown': 1.15,
+      'frost-larch': 0.35,
+    },
+  },
+  'canyon-rift-v1': {
+    id: 'canyon-rift-v1',
+    canopyCoverScale: 0.52,
+    moistureBias: -0.36,
+    materialScale: { grass: 0.9, sand: 0.95, rock: 0.9, snow: 0.45 },
+    altFadeStartM: 1050,
+    altFadeEndM: 1650,
+    slopeFadeStart: 0.45,
+    slopeFadeEnd: 1.12,
+    shoreMinFactor: 0.78,
+    shoreBlendM: 6,
+    speciesWeights: {
+      'ember-parasol': 1.55,
+      'orchid-spire': 1.3,
+      'mirror-willow': 1.1,
+      'sunburst-crown': 0.85,
+      'glacier-cone': 0.45,
+    },
+  },
+  'alpine-fjord-v1': {
+    id: 'alpine-fjord-v1',
+    canopyCoverScale: 0.82,
+    moistureBias: 0.28,
+    materialScale: { grass: 0.98, sand: 0.7, rock: 0.9, snow: 1.35 },
+    altFadeStartM: 900,
+    altFadeEndM: 1550,
+    slopeFadeStart: 0.5,
+    slopeFadeEnd: 1.22,
+    shoreMinFactor: 0.68,
+    shoreBlendM: 7,
+    speciesWeights: {
+      'frost-larch': 1.75,
+      'glacier-cone': 1.65,
+      'mirror-willow': 1.1,
+      'orchid-spire': 0.95,
+      'ember-parasol': 0.3,
+    },
+  },
+  'terraced-garden-v1': {
+    id: 'terraced-garden-v1',
+    canopyCoverScale: 1.24,
+    moistureBias: 0.38,
+    materialScale: { grass: 1.12, sand: 1.05, rock: 0.85, snow: 0.45 },
+    altFadeStartM: 1300,
+    altFadeEndM: 1950,
+    slopeFadeStart: 0.48,
+    slopeFadeEnd: 1.18,
+    shoreMinFactor: 0.86,
+    shoreBlendM: 4,
+    speciesWeights: {
+      'sunburst-crown': 1.6,
+      'crimson-dome': 1.5,
+      'orchid-spire': 1.4,
+      'mirror-willow': 1.35,
+      'turquoise-frond': 1.15,
+    },
+  },
+  'fist-of-god-v1': {
+    id: 'fist-of-god-v1',
+    canopyCoverScale: 0.66,
+    moistureBias: -0.1,
+    materialScale: { grass: 0.95, sand: 0.85, rock: 1.0, snow: 1.2 },
+    altFadeStartM: 1350,
+    altFadeEndM: 2200,
+    slopeFadeStart: 0.5,
+    slopeFadeEnd: 1.24,
+    shoreMinFactor: 0.65,
+    shoreBlendM: 8,
+    speciesWeights: {
+      'glacier-cone': 1.55,
+      'frost-larch': 1.45,
+      'orchid-spire': 1.25,
+      'ember-parasol': 1.05,
+    },
+  },
+  'karst-towers-v1': {
+    id: 'karst-towers-v1',
+    canopyCoverScale: 1.14,
+    moistureBias: 0.44,
+    materialScale: { grass: 1.05, sand: 1.0, rock: 1.08, snow: 0.35 },
+    altFadeStartM: 1200,
+    altFadeEndM: 1850,
+    slopeFadeStart: 0.54,
+    slopeFadeEnd: 1.28,
+    shoreMinFactor: 0.85,
+    shoreBlendM: 5,
+    speciesWeights: {
+      'turquoise-frond': 1.55,
+      'crimson-dome': 1.45,
+      'orchid-spire': 1.35,
+      'mirror-willow': 1.3,
+    },
+  },
+  'mesa-buttes-v1': {
+    id: 'mesa-buttes-v1',
+    canopyCoverScale: 0.44,
+    moistureBias: -0.48,
+    materialScale: { grass: 0.88, sand: 0.9, rock: 0.82, snow: 0.35 },
+    altFadeStartM: 1000,
+    altFadeEndM: 1600,
+    slopeFadeStart: 0.44,
+    slopeFadeEnd: 1.08,
+    shoreMinFactor: 0.65,
+    shoreBlendM: 8,
+    speciesWeights: {
+      'ember-parasol': 1.65,
+      'orchid-spire': 1.25,
+      'sunburst-crown': 0.8,
+      'turquoise-frond': 0.7,
+    },
+  },
+  'basalt-columns-v1': {
+    id: 'basalt-columns-v1',
+    canopyCoverScale: 0.68,
+    moistureBias: 0.14,
+    materialScale: { grass: 0.98, sand: 0.85, rock: 1.02, snow: 0.85 },
+    altFadeStartM: 950,
+    altFadeEndM: 1600,
+    slopeFadeStart: 0.48,
+    slopeFadeEnd: 1.18,
+    shoreMinFactor: 0.72,
+    shoreBlendM: 7,
+    speciesWeights: {
+      'frost-larch': 1.4,
+      'glacier-cone': 1.3,
+      'orchid-spire': 1.2,
+      'ember-parasol': 1.1,
+    },
+  },
+  // --- Upcoming #3540 pluggable worlds (24 -> 26) ---
+  'bioluminescent-fjords-v1': {
+    id: 'bioluminescent-fjords-v1',
+    canopyCoverScale: 0.92,
+    moistureBias: 0.44,
+    materialScale: { grass: 1.02, sand: 0.9, rock: 0.96, snow: 1.32 },
+    altFadeStartM: 950,
+    altFadeEndM: 1620,
+    slopeFadeStart: 0.5,
+    slopeFadeEnd: 1.22,
+    shoreMinFactor: 0.82,
+    shoreBlendM: 6,
+    speciesWeights: {
+      'frost-larch': 1.7,
+      'glacier-cone': 1.55,
+      'mirror-willow': 1.45,
+      'turquoise-frond': 1.3,
+      'orchid-spire': 1.15,
+      'ember-parasol': 0.35,
+    },
+  },
+  'redwood-calderas-v1': {
+    id: 'redwood-calderas-v1',
+    canopyCoverScale: 1.32,
+    moistureBias: 0.58,
+    materialScale: { grass: 1.1, sand: 1.05, rock: 0.95, snow: 0.65 },
+    altFadeStartM: 1450,
+    altFadeEndM: 2150,
+    slopeFadeStart: 0.52,
+    slopeFadeEnd: 1.24,
+    shoreMinFactor: 0.88,
+    shoreBlendM: 4,
+    speciesWeights: {
+      'crimson-dome': 1.85,
+      'sunburst-crown': 1.65,
+      'orchid-spire': 1.45,
+      'mirror-willow': 1.35,
+      'frost-larch': 1.15,
+      'ember-parasol': 0.6,
+    },
+  },
 };
 
 const PROFILE_LIST: readonly GeneratorCanopyProfile[] = Object.values(
@@ -445,6 +667,25 @@ export function getGeneratorCanopyProfile(
   const trimmed = generatorId.trim();
   if (trimmed.length === 0 || trimmed === 'ring-v1') return null;
   return GENERATOR_CANOPY_PROFILES[trimmed] ?? null;
+}
+
+/**
+ * Resolves the tailored `GeneratorCanopyProfile` for a `RingSpec`, inferring `'oneill-banded-v1'`
+ * vs `'oneill-habitat-v1'` on closed cylinders with omitted `generator` while returning `null`
+ * for canonical open `'ring-v1'` (100% golden-bit-exact).
+ */
+export function resolveGeneratorCanopyProfileForSpec(
+  spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
+): GeneratorCanopyProfile | null {
+  if (!spec) return null;
+  if (typeof spec.generator === 'string' && spec.generator.trim().length > 0) {
+    return getGeneratorCanopyProfile(spec.generator);
+  }
+  if (spec.ends === 'caps') {
+    const pairs = resolvePlantOptionBBandPairs(spec);
+    return getGeneratorCanopyProfile(pairs > 0 ? 'oneill-banded-v1' : 'oneill-habitat-v1');
+  }
+  return null;
 }
 
 /** Lists all registered tailored non-`'ring-v1'` generator canopy profiles in sorted id order. */

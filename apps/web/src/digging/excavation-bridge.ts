@@ -14,6 +14,12 @@ import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 /** DOM event dispatched on `doc` whenever a player dig op yields salvageable materials. */
 export const DIG_SALVAGE_YIELD_EVENT = 'arcward:dig-salvage-yield';
 
+/** Crisp inline 1-line onboarding hint shown inside the Terrain Digging HUD (zero extra floating pills). */
+export const DIG_HOW_TO_HINT =
+  'Aim at ground & press Q (or Apply) to carve · switch Dig/Fill/Flatten/Smooth · -/+ size · Undo · Esc closes';
+
+const NO_ACTIVE_DOC = {} as Document;
+
 /** Excavation material stratum classification emitted for M5 survival & building consumers. */
 export type WebDigStratum = 'soil' | 'calcite' | 'basalt' | 'builder-alloy';
 
@@ -223,6 +229,22 @@ const GENERATOR_STRATA_PROFILES: Readonly<
     alloyDepthM: 17.0,
     yieldScale: { soil: 0.7, basalt: 1.45, calcite: 0.85, builderAlloy: 1.3 },
   },
+  'bioluminescent-fjords-v1': {
+    flavorLabel: 'Glacial Gneiss & Phosphor Silt',
+    soilDepthM: 2.1,
+    midStratum: 'basalt',
+    deepBasaltDepthM: 5.2,
+    alloyDepthM: 18.0,
+    yieldScale: { soil: 0.9, basalt: 1.25, calcite: 1.1, builderAlloy: 1.1 },
+  },
+  'redwood-calderas-v1': {
+    flavorLabel: 'Redwood Humus & Caldera Tuff',
+    soilDepthM: 4.1,
+    midStratum: 'soil',
+    deepBasaltDepthM: 7.2,
+    alloyDepthM: 17.5,
+    yieldScale: { soil: 1.4, basalt: 1.15, calcite: 0.9, builderAlloy: 1.1 },
+  },
   'oneill-habitat-v1': {
     flavorLabel: 'Engineered Cylinder Soil',
     soilDepthM: 3.5,
@@ -241,12 +263,18 @@ const GENERATOR_STRATA_PROFILES: Readonly<
   },
 };
 
-/** All 24 curated built-in generator strata profile IDs (future slugs fall back cleanly). */
+/** All 26 curated built-in generator strata profile IDs (future 27+ slugs fall back cleanly). */
 export const DIG_STRATA_GENERATORS: readonly string[] = Object.freeze(
   Object.keys(GENERATOR_STRATA_PROFILES),
 );
 
-/** Resolves generator-honest excavation strata profile for all 24 built-in & future slugs. */
+/** Returns true when `generatorId` has a curated generator-honest excavation strata profile. */
+export function hasCuratedWebDigStrataProfile(generatorId?: string): boolean {
+  const rawGen = (generatorId ?? DEFAULT_WORLD_GENERATOR).trim().toLowerCase();
+  return Object.hasOwn(GENERATOR_STRATA_PROFILES, rawGen);
+}
+
+/** Resolves generator-honest excavation strata profile for all 26 built-in & future 27+ slugs. */
 export function resolveWebDigStrataProfile(
   spec: Pick<RingSpec, 'generator'> | null | undefined,
 ): DigGeneratorStrataProfile {
@@ -285,9 +313,10 @@ export function resolveWebDigOptionBBandPairs(
     spec.generator.trim().toLowerCase() === 'oneill-banded-v1';
   if (spec.ends !== 'caps' && !isBandedGen) return 0;
   const raw = spec.bands;
-  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 2) {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) {
     return isBandedGen ? 3 : 0;
   }
+  if (raw < 2) return 0;
   const n = Math.floor(raw);
   return n % 2 === 0 ? Math.min(12, Math.floor(n / 2)) : Math.min(12, n);
 }
@@ -418,7 +447,10 @@ export function shouldCloseDiggingOnEscape(
       pathTarget = undefined;
     }
   }
-  if (isEditableKeyTarget(pathTarget ?? e.target) || isEditableKeyTarget(doc.activeElement)) {
+  if (
+    isEditableKeyTarget(pathTarget ?? e.target, NO_ACTIVE_DOC) ||
+    isEditableKeyTarget(doc.activeElement, NO_ACTIVE_DOC)
+  ) {
     return false;
   }
   if (hasOpenModalDialog(doc)) return false;

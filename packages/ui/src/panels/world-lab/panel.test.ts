@@ -76,14 +76,14 @@ describe('world-lab URL builder, parser, and a11y CSS', () => {
       generator: 'ring-v1',
     });
 
-    // Island Three Banded (3+3 windows) round-trip + all 4 presets, 24 showcase cards, 6 category filters & 24 generators
+    // Island Three Banded (3+3 windows) round-trip + all 4 presets, 26 showcase cards, 6 category filters & 26 generators
     expect(WORLD_LAB_PRESETS.map((p) => p.id)).toEqual([
       'open-ring',
       'island-three',
       'island-three-banded',
       'rama',
     ]);
-    expect(WORLD_LAB_DEFAULT_GENERATORS.length).toBeGreaterThanOrEqual(24);
+    expect(WORLD_LAB_DEFAULT_GENERATORS.length).toBeGreaterThanOrEqual(26);
     expect(WORLD_LAB_DEFAULT_GENERATORS.map((g) => g.id)).toEqual(
       expect.arrayContaining([
         'ring-v1',
@@ -110,6 +110,8 @@ describe('world-lab URL builder, parser, and a11y CSS', () => {
         'limestone-cenotes-v1',
         'mangrove-deltas-v1',
         'obsidian-steppes-v1',
+        'bioluminescent-fjords-v1',
+        'redwood-calderas-v1',
       ]),
     );
     expect(
@@ -118,9 +120,9 @@ describe('world-lab URL builder, parser, and a11y CSS', () => {
           g.category === 'Classic' || g.category === "O'Neill Habitat" || g.category === 'Biomes',
       ),
     ).toBe(true);
-    expect(WORLD_LAB_SHOWCASE_CARDS.length).toBeGreaterThanOrEqual(24);
+    expect(WORLD_LAB_SHOWCASE_CARDS.length).toBeGreaterThanOrEqual(26);
     expect(WORLD_LAB_SHOWCASE_CARDS).toHaveLength(WORLD_LAB_DEFAULT_GENERATORS.length);
-    // 1:1 showcase parity across all 24 built-in generators.
+    // 1:1 showcase parity across all 26 built-in generators.
     expect(new Set(WORLD_LAB_SHOWCASE_CARDS.map((c) => c.generator))).toEqual(
       new Set(WORLD_LAB_DEFAULT_GENERATORS.map((g) => g.id)),
     );
@@ -150,6 +152,7 @@ describe('world-lab URL builder, parser, and a11y CSS', () => {
       'basalt-columns',
       'iceberg-glacial-lagoons',
       'sea-stack-headlands',
+      'bioluminescent-fjords',
     ]);
     expect(filterWorldLabShowcaseCards('peaks-canyons').map((c) => c.id)).toEqual([
       'glaciated-fjords',
@@ -171,6 +174,7 @@ describe('world-lab URL builder, parser, and a11y CSS', () => {
       'tepui-cloud-forest',
       'turquoise-cenotes',
       'tidal-mangrove-deltas',
+      'redwood-mist-calderas',
     ]);
 
     // Case-insensitive Showcase Searchbox filtering composes cleanly with category filters and pairing flags.
@@ -198,6 +202,12 @@ describe('world-lab URL builder, parser, and a11y CSS', () => {
     ).toEqual(['tidal-mangrove-deltas']);
     expect(filterWorldLabShowcaseCards('arid-volcanic', 'caldera-glow').map((c) => c.id)).toEqual([
       'obsidian-basalt-steppes',
+    ]);
+    expect(filterWorldLabShowcaseCards('oceans-ice', 'shore-glow').map((c) => c.id)).toEqual([
+      'bioluminescent-fjords',
+    ]);
+    expect(filterWorldLabShowcaseCards('lush-wetlands', 'redwood').map((c) => c.id)).toEqual([
+      'redwood-mist-calderas',
     ]);
     expect(filterWorldLabShowcaseCards('peaks-canyons', 'mesa').map((c) => c.id)).toEqual([
       'mesa-buttes',
@@ -234,6 +244,26 @@ describe('world-lab URL builder, parser, and a11y CSS', () => {
       }),
     ).toBe(
       '/r/amber?gen=mangrove-deltas-v1&flags=world-lab%2Cliving-explore%2Criver-dragonflies%2Ccanopy-mist%2Cmeadow-fireflies',
+    );
+    const fjordCard = WORLD_LAB_SHOWCASE_CARDS.find((c) => c.id === 'bioluminescent-fjords');
+    if (!fjordCard) throw new Error('expected bioluminescent-fjords showcase card');
+    expect(
+      buildShowcaseCardUrl('https://arcward.app/r/amber?flags=world-lab', fjordCard, {
+        livingExplore: true,
+        includePairings: true,
+      }),
+    ).toBe(
+      '/r/amber?gen=bioluminescent-fjords-v1&flags=world-lab%2Cliving-explore%2Csea-phosphor%2Cshore-glow%2Cvalley-mist',
+    );
+    const redwoodCard = WORLD_LAB_SHOWCASE_CARDS.find((c) => c.id === 'redwood-mist-calderas');
+    if (!redwoodCard) throw new Error('expected redwood-mist-calderas showcase card');
+    expect(
+      buildShowcaseCardUrl('https://arcward.app/r/amber?flags=world-lab', redwoodCard, {
+        livingExplore: true,
+        includePairings: true,
+      }),
+    ).toBe(
+      '/r/amber?gen=redwood-calderas-v1&flags=world-lab%2Cliving-explore%2Ccanopy-mist%2Cvalley-mist%2Cmeadow-fireflies',
     );
 
     // #3053 / #3088 HUD-yield CSS hygiene check.

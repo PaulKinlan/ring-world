@@ -362,6 +362,24 @@ export const WORLD_LAB_DEFAULT_GENERATORS: readonly WorldLabGeneratorOption[] = 
     recommendedEnds: 'rim',
     recommendedBands: 1,
   },
+  {
+    id: 'bioluminescent-fjords-v1',
+    label: 'Bioluminescent Fjords (bioluminescent-fjords-v1)',
+    description:
+      'Steep-walled coastal fjords, luminous tidal channels, hanging-valley waterfall benches & snow-dusted cirques.',
+    category: 'Biomes',
+    recommendedEnds: 'rim',
+    recommendedBands: 1,
+  },
+  {
+    id: 'redwood-calderas-v1',
+    label: 'Redwood Mist Calderas (redwood-calderas-v1)',
+    description:
+      'Monumental ringed caldera basins, sheltering mist-basin floors, stepped crater amphitheaters & thermal-spring lakes.',
+    category: 'Biomes',
+    recommendedEnds: 'rim',
+    recommendedBands: 1,
+  },
 ];
 
 export type WorldLabShowcaseCategory =
@@ -496,6 +514,17 @@ export const WORLD_LAB_SHOWCASE_CARDS: readonly WorldLabShowcaseCard[] = [
     bands: 1,
     generator: 'sea-stacks-v1',
     pairingFlags: ['cliff-spray', 'coastal-surf', 'kelp-forest'],
+  },
+  {
+    id: 'bioluminescent-fjords',
+    label: 'Bioluminescent Fjords',
+    tag: 'Fjord',
+    category: 'oceans-ice',
+    preset: 'open-ring',
+    ends: 'rim',
+    bands: 1,
+    generator: 'bioluminescent-fjords-v1',
+    pairingFlags: ['sea-phosphor', 'shore-glow', 'valley-mist'],
   },
   {
     id: 'glaciated-fjords',
@@ -661,6 +690,17 @@ export const WORLD_LAB_SHOWCASE_CARDS: readonly WorldLabShowcaseCard[] = [
     bands: 1,
     generator: 'mangrove-deltas-v1',
     pairingFlags: ['river-dragonflies', 'canopy-mist', 'meadow-fireflies'],
+  },
+  {
+    id: 'redwood-mist-calderas',
+    label: 'Redwood Mist Calderas',
+    tag: 'Redwood',
+    category: 'lush-wetlands',
+    preset: 'open-ring',
+    ends: 'rim',
+    bands: 1,
+    generator: 'redwood-calderas-v1',
+    pairingFlags: ['canopy-mist', 'valley-mist', 'meadow-fireflies'],
   },
 ];
 

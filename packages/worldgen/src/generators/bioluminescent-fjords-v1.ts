@@ -29,6 +29,7 @@ import {
 } from '../context/ring-context.ts';
 import { overviewTexelCoords } from '../overview/overview.ts';
 import { assertTileLevel, octavesForLevel } from '../terrain/layers.ts';
+import { evalBioluminescentFjordsTileWasm } from './bioluminescent-fjords-wasm/runtime.ts';
 import { BAND_MULLION_HALF_PHASE, sampleWindowBand } from './oneill-banded-v1.ts';
 import type { WorldGenerator } from './types.ts';
 
@@ -314,6 +315,28 @@ function fjordGenerateTile(ctx: RingContext, key: TileKey): TileData {
   const armCount = fjordArmPeriodS(ctx);
   const baseBedH = -clamp(amp * 0.044, 8.0, 22.0);
   const benchSeed = (ctx.builderSeed + 613) >>> 0;
+
+  const wasmRes = evalBioluminescentFjordsTileWasm(
+    ctx,
+    step,
+    wrappedTs,
+    tu,
+    safeOct,
+    amp,
+    fPeriod,
+    armCount,
+    baseBedH,
+  );
+  if (wasmRes !== null) {
+    return {
+      ringKey: ctx.ringKey,
+      key,
+      heights: wasmRes.heights,
+      material: wasmRes.material,
+      minH: wasmRes.minH,
+      maxH: wasmRes.maxH,
+    };
+  }
 
   const localOct =
     safeOct > 0

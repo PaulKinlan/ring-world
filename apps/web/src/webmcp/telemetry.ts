@@ -441,6 +441,7 @@ export function previewWebMcpWorldGenerator(
   if (ends === 'caps') {
     params.set('ends', 'caps');
     params.set('bands', String(bands));
+    params.set('cylinder', bands >= 2 ? 'island-three-banded' : 'island-three');
   }
   const launchUrl = `/r/${encodeURIComponent(seed)}?${params.toString()}`;
 

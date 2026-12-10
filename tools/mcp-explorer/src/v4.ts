@@ -3,6 +3,11 @@
 //   - `preview-generator` (`preview_world_generator`)
 // Zero third-party dependencies; runs natively on Node 22+.
 import type { ArcwardMcpClient, McpServerInfo } from './client.ts';
+import {
+  formatCliOptionBStripLabel,
+  resolveCliOptionBBands,
+  resolveCliOptionBPairCount,
+} from './option-b.ts';
 
 export interface GravityProfileRow {
   readonly altitudeM: number;
@@ -162,6 +167,14 @@ export async function fetchHabitatProfile(
     }
   }
 
+  const profEnds = asStr(p.ends, 'rim');
+  const profGenerator = asStr(p.generator, 'ring-v1');
+  const profBands = resolveCliOptionBBands({
+    ends: profEnds,
+    bands: typeof p.bands === 'number' ? p.bands : undefined,
+    generator: profGenerator,
+  });
+
   return {
     endpoint: client.url,
     ringKey: asStr(res.structuredContent.ringKey, ringKey),
@@ -171,9 +184,9 @@ export async function fetchHabitatProfile(
       name: asStr(p.name, ringKey),
       ringClass: asStr(p.ringClass, 'unknown'),
       condition: asStr(p.condition, 'pristine'),
-      ends: asStr(p.ends, 'rim'),
-      bands: Math.max(1, Math.floor(asNum(p.bands, 1))),
-      generator: asStr(p.generator, 'ring-v1'),
+      ends: profEnds,
+      bands: profBands,
+      generator: profGenerator,
       isCylinder: Boolean(p.isCylinder),
       radiusM: asNum(p.radiusM),
       interiorDiameterM: asNum(p.interiorDiameterM),
@@ -238,11 +251,19 @@ export async function fetchGeneratorPreview(
     throw new Error('MCP server returned an unexpected preview_world_generator payload');
   }
 
+  const previewEnds = asStr(sc.ends, 'rim');
+  const previewGenId = asStr(rawGen.id, generator);
+  const previewBands = resolveCliOptionBBands({
+    ends: previewEnds,
+    bands: typeof sc.bands === 'number' ? sc.bands : undefined,
+    generator: previewGenId,
+  });
+
   return {
     endpoint: client.url,
     serverInfo: init.serverInfo,
     generator: {
-      id: asStr(rawGen.id, generator),
+      id: previewGenId,
       label: asStr(rawGen.label, generator),
       summary: asStr(rawGen.summary),
       supportsEnds: Array.isArray(rawGen.supportsEnds)
@@ -251,8 +272,8 @@ export async function fetchGeneratorPreview(
       supportsBanded: Boolean(rawGen.supportsBanded),
     },
     ringKey: asStr(sc.ringKey),
-    ends: asStr(sc.ends, 'rim'),
-    bands: Math.max(1, Math.floor(asNum(sc.bands, 1))),
+    ends: previewEnds,
+    bands: previewBands,
     spec: {
       radiusM: asNum(rawSpec.radiusM),
       interiorDiameterM: asNum(rawSpec.interiorDiameterM),
@@ -289,6 +310,8 @@ export function formatHabitatProfile(report: HabitatProfileReport, jsonOutput: b
     lines.push(
       `Option B Strips: ${s.landStripCount} land + ${s.windowStripCount} glass windows (${s.stripArcDeg.toFixed(1)}° / ${s.stripWidthM.toFixed(1)} m each, ${s.mirrorAngleDeg}° solar mirrors, current=${s.currentStripStatus} #${s.currentStripIndex})`,
     );
+  } else if (resolveCliOptionBPairCount(p) > 0) {
+    lines.push(`Option B Strips: ${formatCliOptionBStripLabel(p)}`);
   }
 
   if (p.gravityProfile.length > 0) {

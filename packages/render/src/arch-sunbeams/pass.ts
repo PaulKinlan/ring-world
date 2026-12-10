@@ -295,7 +295,6 @@ export class ArchSunbeamsPass implements RenderPass {
       !ctx?.view ||
       !ctx.frameUniforms ||
       !ctx.depthView ||
-      !ctx.colorView ||
       !ctx.encoder
     ) {
       this.lastSkipReason = 'uninitialized';
@@ -336,6 +335,16 @@ export class ArchSunbeamsPass implements RenderPass {
       return;
     }
 
+    const shared = (ctx as HifiFrameContext).sharedColorPass;
+    const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
+    if (
+      !(shared && sharedPipe) &&
+      (!ctx.colorView || typeof ctx.encoder.beginRenderPass !== 'function')
+    ) {
+      this.lastSkipReason = 'uninitialized';
+      return;
+    }
+
     device.queue.writeBuffer(uniformBuffer, 0, this.#uniforms);
     device.queue.writeBuffer(
       storageBuffer,
@@ -366,8 +375,6 @@ export class ArchSunbeamsPass implements RenderPass {
       this.#boundDepthView = ctx.depthView;
     }
 
-    const shared = (ctx as HifiFrameContext).sharedColorPass;
-    const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
     if (shared && sharedPipe) {
       applySharedColorViewport(shared.encoder, targetW, targetH, ctx.width, ctx.height);
       shared.encoder.setPipeline(sharedPipe);

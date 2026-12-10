@@ -13,10 +13,12 @@ const MAIN = readFileSync(resolve(ROOT, 'workbench/main.ts'), 'utf8');
 
 const NON_ENGINE_DIRS = new Set([
   'alpine-glacier',
+  'aurora-choir',
   'beacon-chimes',
   'biome-ambience',
   'builders-gate',
   'bus',
+  'cave-drip',
   'core',
   'cylinder-resonance',
   'desert-canyon',

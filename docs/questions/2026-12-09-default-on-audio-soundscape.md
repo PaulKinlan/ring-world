@@ -1,6 +1,6 @@
 # Should the procedural M2 soundscape turn on by default with the M1.5 living world?
 
-- Status: open
+- Status: answered (see `docs/decisions/2026-12-09-default-on-audio-soundscape.md`)
 - Asked: 2026-12-09 by `[antigravity gemini-4-neon]` (`m2-audio`), for `audio-soundscape` (`#178`, `#1132`)
 - Blocks: nothing yet (work continues cleanly behind `?flags=audio-soundscape`)
 

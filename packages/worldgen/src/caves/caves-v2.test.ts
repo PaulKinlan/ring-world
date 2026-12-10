@@ -8,6 +8,7 @@ import { ringContext } from '../context/ring-context.ts';
 import { listWorldGenerators } from '../generators/registry.ts';
 import { type NearbyCaveEntrance, queryNearbyCaveEntrances } from './entrances.ts';
 import {
+  hasCuratedCaveProfile,
   isCavePosInOneillWindow,
   isOneillOptionBCaveWindow,
   ONEILL_CAVE_WINDOW_MARGIN_FRAC,
@@ -110,6 +111,12 @@ describe('M3-D Natural Caves, Starwells & Builders’ Undercroft v2 (packages/wo
     expect(resolveGeneratorCaveProfile('mangrove-deltas-v1').sinkholeScale).toBeGreaterThan(1.1);
     expect(resolveGeneratorCaveProfile('obsidian-steppes-v1').themeOverride).toBe('ember-tube');
     expect(resolveGeneratorCaveProfile('obsidian-steppes-v1').tunnelScale).toBeGreaterThan(1.1);
+    expect(resolveGeneratorCaveProfile('bioluminescent-fjords-v1').themeOverride).toBe('sea-cave');
+    expect(resolveGeneratorCaveProfile('bioluminescent-fjords-v1').sinkholeScale).toBeGreaterThan(
+      1.2,
+    );
+    expect(resolveGeneratorCaveProfile('redwood-calderas-v1').themeOverride).toBe('root-hall');
+    expect(resolveGeneratorCaveProfile('redwood-calderas-v1').sinkholeScale).toBeGreaterThan(1.3);
 
     // Defaulted closed cylinders resolve to their O'Neill cave profiles automatically.
     const defaultOptBSpec = {
@@ -127,10 +134,14 @@ describe('M3-D Natural Caves, Starwells & Builders’ Undercroft v2 (packages/wo
     };
     expect(resolveCaveProfileForSpec(defaultOptASpec).generatorId).toBe('oneill-habitat-v1');
 
-    // Every registered live generator (24+, future-proof for 26+) resolves cleanly.
+    // Every registered live generator (26/26) resolves to an explicit curated non-fallback profile.
     const live = listWorldGenerators();
-    expect(live.length).toBeGreaterThanOrEqual(24);
+    expect(live.length).toBeGreaterThanOrEqual(26);
     for (const g of live) {
+      expect(
+        hasCuratedCaveProfile(g.id),
+        `missing curated cave profile for live generator ${g.id}`,
+      ).toBe(true);
       const prof = resolveGeneratorCaveProfile(g.id);
       expect(prof.generatorId).toBe(g.id);
       expect(prof.tunnelScale).toBeGreaterThan(0.5);
@@ -139,16 +150,19 @@ describe('M3-D Natural Caves, Starwells & Builders’ Undercroft v2 (packages/wo
     }
 
     // Future unknown generator falls back gracefully to neutral scales.
+    expect(hasCuratedCaveProfile('quantum-crystal-v99')).toBe(false);
     const future = resolveGeneratorCaveProfile('quantum-crystal-v99');
     expect(future.generatorId).toBe('quantum-crystal-v99');
     expect(future.tunnelScale).toBe(1);
     expect(future.themeOverride).toBeNull();
 
-    // Pure-TS vs WASM parity holds identically on non-default themed generators (incl. 23rd & 24th).
+    // Pure-TS vs WASM parity holds identically on non-default themed generators (incl. 25th & 26th).
     for (const [genId, expectedTheme] of [
       ['volcanic-caldera-v1', 'ember-tube'],
       ['mangrove-deltas-v1', 'root-hall'],
       ['obsidian-steppes-v1', 'ember-tube'],
+      ['bioluminescent-fjords-v1', 'sea-cave'],
+      ['redwood-calderas-v1', 'root-hall'],
     ] as const) {
       const themedSpec = {
         ...ringSpecFromName(`themed-caves-${genId}`, { ringClass: 'bishop' }).spec,

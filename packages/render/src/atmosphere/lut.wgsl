@@ -69,9 +69,31 @@ fn fs(@builtin(position) pos: vec4<f32>) -> LutOut {
     warmShift = (vec3<f32>(1.05, 0.46, 0.20) - dayCol) * wAmt * starCol * scale;
   }
 
+  // Keep LUT texels strictly finite inside rgba16float range (hue-preserving on huge star colours).
+  let dayNonNeg = select(vec3<f32>(0.0), dayLit, dayLit >= vec3<f32>(0.0));
+  let dayPeak = max(dayNonNeg.r, max(dayNonNeg.g, dayNonNeg.b));
+  var safeDayLit = dayNonNeg;
+  if (dayPeak > 1024.0) {
+    safeDayLit = select(
+      dayNonNeg * (1024.0 / dayPeak),
+      min(dayNonNeg, vec3<f32>(1024.0)),
+      dayPeak > 1e30,
+    );
+  }
+  let warmAbs = abs(warmShift);
+  let warmPeak = max(warmAbs.r, max(warmAbs.g, warmAbs.b));
+  var safeWarmShift = select(vec3<f32>(0.0), warmShift, warmAbs >= vec3<f32>(0.0));
+  if (warmPeak > 1024.0) {
+    safeWarmShift = select(
+      safeWarmShift * (1024.0 / warmPeak),
+      clamp(safeWarmShift, vec3<f32>(-1024.0), vec3<f32>(1024.0)),
+      warmPeak > 1e30,
+    );
+  }
+
   var out: LutOut;
   out.transmittance = vec4<f32>(T, T, T, 1.0);
-  out.dayScatter = vec4<f32>(dayLit, 1.0 - T);
-  out.warmDelta = vec4<f32>(warmShift, T);
+  out.dayScatter = vec4<f32>(safeDayLit, 1.0 - T);
+  out.warmDelta = vec4<f32>(safeWarmShift, T);
   return out;
 }

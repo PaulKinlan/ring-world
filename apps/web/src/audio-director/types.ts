@@ -25,6 +25,11 @@ import {
   type BuildersGatePhase,
   type BuildersGateSample,
   type BuildersGateTargets,
+  CAVE_DRIP_VACUUM_DENSITY,
+  type CaveAcousticTheme,
+  type CaveDripHandle,
+  type CaveDripSample,
+  type CaveDripTargets,
   CYLINDER_RESONANCE_VACUUM_DENSITY,
   type CylinderResonanceHandle,
   type CylinderResonanceSample,
@@ -32,8 +37,10 @@ import {
   computeAlpineGlacierTargets,
   computeBiomeAmbienceTargets,
   computeBuildersGateTargets,
+  computeCaveDripTargets,
   computeCylinderResonanceTargets,
   computeDesertCanyonTargets,
+  computeExcavationBedTargets,
   computeShelterHearthTargets,
   computeSoaringWindTargets,
   computeTransitMaglevTargets,
@@ -44,10 +51,17 @@ import {
   type DesertCanyonHandle,
   type DesertCanyonSample,
   type DesertCanyonTargets,
+  EXCAVATION_BED_VACUUM_DENSITY,
+  type ExcavationBedHandle,
+  type ExcavationBedSample,
+  type ExcavationBedTargets,
+  type ExcavationStratum,
   type HabitatAcousticsHandle,
   type HabitatBiomeKind,
   type HabitatRingInput,
   isBuildersGatePhase,
+  isCaveAcousticTheme,
+  isExcavationStratum,
   isShelterMaterialKind,
   isTransitMaglevLineMode,
   type MusicBloomKind,
@@ -147,6 +161,15 @@ export const AUDIO_DIRECTOR_MAGLEV_BASE_GAIN = 0.72;
 
 /** Default base gain for `soaring-wind` (M2/M6 airspeed wing-whistle, thermal updraft swell & cloud flutter). */
 export const AUDIO_DIRECTOR_SOARING_WIND_BASE_GAIN = 0.68;
+
+/** Default base gain for `excavation-bed` (M5 stratum excavation crunch, builder-alloy resonance & Option B glass guard). */
+export const AUDIO_DIRECTOR_EXCAVATION_BASE_GAIN = 0.72;
+
+/** Default base gain for `cave-drip` (M3 subterranean karst cavern draft, stalactite drips & Builders' undercroft hum). */
+export const AUDIO_DIRECTOR_CAVE_DRIP_BASE_GAIN = 0.72;
+
+/** Elapsed time (ms) after last dig yield before continuous excavation bed settles back to 0.0000 idle silence. */
+export const EXCAVATION_ACTIVITY_DECAY_MS = 1_800;
 
 /** Minimum cooldown (ms) between automatic coupled-storm thunder claps. */
 export const AUDIO_DIRECTOR_THUNDER_COOLDOWN_MS = 12_000;
@@ -350,6 +373,37 @@ export interface AudioDirectorSoaringWindStatus {
   readonly cloudFlutter: number;
 }
 
+/** Live status snapshot for the `excavation-bed` M5 stratum excavation & Option B glass-guard AudioWorklet bridge. */
+export interface AudioDirectorExcavationStatus {
+  readonly active: boolean;
+  readonly stratum: ExcavationStratum;
+  readonly digIntensity: number;
+  readonly depthM: number;
+  readonly airDensity: number;
+  readonly inVacuum: boolean;
+  readonly surfaceCrunch: number;
+  readonly crunchHz: number;
+  readonly airborneDust: number;
+  readonly solidConduct: number;
+  readonly alloyShimmer: number;
+}
+
+/** Live status snapshot for the `cave-drip` M3 subterranean karst cavern & Builders' undercroft AudioWorklet bridge. */
+export interface AudioDirectorCaveDripStatus {
+  readonly active: boolean;
+  readonly theme: CaveAcousticTheme;
+  readonly enclosure: number;
+  readonly wetness: number;
+  readonly depthM: number;
+  readonly undercroft: number;
+  readonly airDensity: number;
+  readonly inOptionBWindow: boolean;
+  readonly vacuumSilent: boolean;
+  readonly cavernDraft: number;
+  readonly dripRateHz: number;
+  readonly undercroftHum: number;
+}
+
 /** Read-only status snapshot exposed on `AudioDirectorController.getStatus()` and status events. */
 export interface AudioDirectorStatus {
   readonly active: boolean;
@@ -377,6 +431,8 @@ export interface AudioDirectorStatus {
   readonly buildersGate: AudioDirectorBuildersGateStatus;
   readonly maglev: AudioDirectorMaglevStatus;
   readonly soaringWind: AudioDirectorSoaringWindStatus;
+  readonly excavation: AudioDirectorExcavationStatus;
+  readonly caveDrip: AudioDirectorCaveDripStatus;
 }
 
 /** Public handle returned by `attachAudioDirector()` and registered on `window.__arcwardAudioDirector`. */
@@ -397,6 +453,8 @@ export interface AudioDirectorController {
   readonly buildersGate: BuildersGateHandle | null;
   readonly maglev: TransitMaglevHandle | null;
   readonly soaringWind: SoaringWindHandle | null;
+  readonly excavation: ExcavationBedHandle | null;
+  readonly caveDrip: CaveDripHandle | null;
   readonly muted: boolean;
   readonly unlocked: boolean;
   getStatus(): AudioDirectorStatus;
@@ -1946,6 +2004,232 @@ export function resolveAudioDirectorSoaringWindStatus(
     wingWhistleHz: t.wingWhistleHz,
     thermalSwell: t.thermalSwell,
     cloudFlutter: t.cloudFlutter,
+  };
+}
+
+/** Normalizes live web digging stratum tokens (`'builder-alloy'` -> `'builderAlloy'`) into `ExcavationStratum`. */
+export function normalizeDigStratum(raw: unknown): ExcavationStratum {
+  if (isExcavationStratum(raw)) return raw;
+  if (typeof raw === 'string') {
+    const token = raw.trim().toLowerCase();
+    if (token === 'builder-alloy' || token === 'builderalloy' || token === 'alloy') {
+      return 'builderAlloy';
+    }
+    if (token === 'basalt') return 'basalt';
+    if (token === 'calcite') return 'calcite';
+  }
+  return 'soil';
+}
+
+export interface BuildExcavationBedSampleInput {
+  readonly spec: RingSpec | null | undefined;
+  readonly stratum: unknown;
+  readonly digIntensity: number;
+  readonly depthM: number;
+  readonly pan?: number;
+  readonly gain: number;
+  readonly reducedMotion: boolean;
+  readonly monoAudio: boolean;
+}
+
+/**
+ * Maps live RingSpec, excavation stratum, depth & a11y mix into a vacuum-honest
+ * `ExcavationBedSample` (muting airborne dust scatter in vacuum while preserving
+ * attenuated solid-conducted tool vibration when actively excavating).
+ */
+export function buildExcavationBedSample(
+  input: BuildExcavationBedSampleInput,
+): ExcavationBedSample {
+  const spec = input.spec;
+  const rawSpecDensity = spec?.atmosphere?.density;
+  const specAirDensity =
+    typeof rawSpecDensity === 'number' && Number.isFinite(rawSpecDensity)
+      ? Math.max(0, Math.min(4, rawSpecDensity))
+      : 1;
+  const airDensity = specAirDensity <= EXCAVATION_BED_VACUUM_DENSITY ? 0 : specAirDensity;
+  const digIntensity =
+    typeof input.digIntensity === 'number' && Number.isFinite(input.digIntensity)
+      ? clamp01(input.digIntensity)
+      : 0;
+  const depthM =
+    typeof input.depthM === 'number' && Number.isFinite(input.depthM)
+      ? Math.max(0, Math.min(200, input.depthM))
+      : 0;
+  const pan =
+    typeof input.pan === 'number' && Number.isFinite(input.pan)
+      ? Math.max(-1, Math.min(1, input.pan))
+      : 0;
+
+  return {
+    stratum: normalizeDigStratum(input.stratum),
+    digIntensity,
+    depthM,
+    airDensity,
+    pan,
+    gain: Number.isFinite(input.gain) ? Math.max(0, Math.min(2, input.gain)) : 0,
+    reducedMotion: Boolean(input.reducedMotion),
+    monoAudio: Boolean(input.monoAudio),
+    seed: ringSpecSeedUint32(spec, 0x3e71_a4b5),
+  };
+}
+
+/** Resolves live `AudioDirectorExcavationStatus` from an `ExcavationBedSample` and active flag. */
+export function resolveAudioDirectorExcavationStatus(
+  active: boolean,
+  sample: Readonly<ExcavationBedSample>,
+  precomputed?: Readonly<ExcavationBedTargets> | null,
+): AudioDirectorExcavationStatus {
+  const t = precomputed ?? computeExcavationBedTargets(sample);
+  return {
+    active,
+    stratum: sample.stratum,
+    digIntensity: sample.digIntensity,
+    depthM: sample.depthM,
+    airDensity: sample.airDensity,
+    inVacuum: t.inVacuum,
+    surfaceCrunch: t.surfaceCrunch,
+    crunchHz: t.crunchHz,
+    airborneDust: t.airborneDust,
+    solidConduct: t.solidConduct,
+    alloyShimmer: t.alloyShimmer,
+  };
+}
+
+/**
+ * Normalizes live `@arcward/worldgen` `CaveTheme` / `CaveKind` tokens and generator slugs
+ * into `CaveAcousticTheme` (`'karst-cenote'`, `'root-hall'`, `'ember-tube'`, `'ice-grotto'`, `'metal-vault'`).
+ */
+export function normalizeCaveAcousticTheme(
+  rawTheme: unknown,
+  rawKind?: unknown,
+  generatorId?: unknown,
+): CaveAcousticTheme {
+  if (rawKind === 'undercroft') return 'metal-vault';
+  if (isCaveAcousticTheme(rawTheme)) return rawTheme;
+  if (typeof rawTheme === 'string') {
+    const token = rawTheme.trim().toLowerCase();
+    if (token === 'undercroft' || token === 'metal-vault' || token === 'builders-undercroft') {
+      return 'metal-vault';
+    }
+    if (token === 'ember-tube' || token === 'lava-tube') return 'ember-tube';
+    if (token === 'ice-hollow' || token === 'ice-grotto' || token === 'glacier-cave') {
+      return 'ice-grotto';
+    }
+    if (token === 'root-hall') return 'root-hall';
+    if (token === 'sea-cave' || token === 'karst-cenote' || token === 'slot-cave') {
+      return 'karst-cenote';
+    }
+  }
+  if (typeof generatorId === 'string') {
+    const gen = generatorId.trim().toLowerCase();
+    if (
+      gen === 'volcanic-caldera-v1' ||
+      gen === 'obsidian-steppes-v1' ||
+      gen === 'redwood-calderas-v1'
+    ) {
+      return 'ember-tube';
+    }
+    if (
+      gen === 'glacial-icecap-v1' ||
+      gen === 'glacial-lagoons-v1' ||
+      gen === 'alpine-fjord-v1' ||
+      gen === 'fist-of-god-v1'
+    ) {
+      return 'ice-grotto';
+    }
+    if (gen === 'mangrove-deltas-v1' || gen === 'cloud-forest-v1' || gen === 'terraced-garden-v1') {
+      return 'root-hall';
+    }
+    if (gen === 'oneill-habitat-v1' || gen === 'oneill-banded-v1') {
+      return 'metal-vault';
+    }
+  }
+  return 'karst-cenote';
+}
+
+export interface BuildCaveDripSampleInput {
+  readonly spec: RingSpec | null | undefined;
+  readonly pos: RingPos | null | undefined;
+  readonly enclosure: number;
+  readonly depthM: number;
+  readonly wetness: number;
+  readonly flooded?: boolean;
+  readonly caveTheme?: unknown;
+  readonly caveKind?: unknown;
+  readonly gain: number;
+  readonly reducedMotion: boolean;
+  readonly monoAudio: boolean;
+}
+
+/**
+ * Maps live RingSpec, pose, subterranean enclosure, depth, wetness & cave theme into an
+ * Option-B-honest, vacuum-honest `CaveDripSample` (exact `0.0000` outdoors, over O'Neill Option B
+ * glass bays, in airless vacuum, or on wrecked hulks).
+ */
+export function buildCaveDripSample(input: BuildCaveDripSampleInput): CaveDripSample {
+  const spec = input.spec;
+  const isWrecked = spec?.condition === 'wrecked';
+  const rawSpecDensity = spec?.atmosphere?.density;
+  const specAirDensity =
+    typeof rawSpecDensity === 'number' && Number.isFinite(rawSpecDensity)
+      ? Math.max(0, Math.min(4, rawSpecDensity))
+      : 1;
+  const airDensity = isWrecked || specAirDensity <= CAVE_DRIP_VACUUM_DENSITY ? 0 : specAirDensity;
+  const inOptionBWindow = isPoseInOptionBWindow(spec, input.pos);
+  const enclosure =
+    typeof input.enclosure === 'number' && Number.isFinite(input.enclosure)
+      ? clamp01(input.enclosure)
+      : 0;
+  const depthM =
+    typeof input.depthM === 'number' && Number.isFinite(input.depthM)
+      ? Math.max(0, Math.min(300, input.depthM))
+      : 0;
+  const baseWetness =
+    typeof input.wetness === 'number' && Number.isFinite(input.wetness)
+      ? clamp01(input.wetness)
+      : 0.4;
+  const wetness = input.flooded === true ? Math.max(baseWetness, 0.85) : baseWetness;
+  const theme = normalizeCaveAcousticTheme(input.caveTheme, input.caveKind, spec?.generator);
+  const undercroft =
+    input.caveKind === 'undercroft' || input.caveTheme === 'undercroft' || theme === 'metal-vault'
+      ? 1
+      : clamp01((depthM - 60) / 140);
+
+  return {
+    theme,
+    enclosure: inOptionBWindow || airDensity <= 0 ? 0 : enclosure,
+    wetness,
+    depthM,
+    undercroft,
+    airDensity,
+    inOptionBWindow,
+    gain: Number.isFinite(input.gain) ? Math.max(0, Math.min(2, input.gain)) : 0,
+    reducedMotion: Boolean(input.reducedMotion),
+    monoAudio: Boolean(input.monoAudio),
+    seed: ringSpecSeedUint32(spec, 0x6c4a_2e91),
+  };
+}
+
+/** Resolves live `AudioDirectorCaveDripStatus` from a `CaveDripSample` and active flag. */
+export function resolveAudioDirectorCaveDripStatus(
+  active: boolean,
+  sample: Readonly<CaveDripSample>,
+  precomputed?: Readonly<CaveDripTargets> | null,
+): AudioDirectorCaveDripStatus {
+  const t = precomputed ?? computeCaveDripTargets(sample);
+  return {
+    active,
+    theme: sample.theme,
+    enclosure: sample.enclosure,
+    wetness: sample.wetness,
+    depthM: sample.depthM,
+    undercroft: sample.undercroft,
+    airDensity: sample.airDensity,
+    inOptionBWindow: sample.inOptionBWindow,
+    vacuumSilent: t.vacuumSilent,
+    cavernDraft: t.cavernDraft,
+    dripRateHz: t.dripRateHz,
+    undercroftHum: t.undercroftHum,
   };
 }
 

@@ -318,11 +318,24 @@ export class RimWallPlumesPass implements RenderPass {
         },
       };
 
-      const pipeline =
-        typeof device.createRenderPipelineAsync === 'function'
-          ? await device.createRenderPipelineAsync(desc)
-          : device.createRenderPipeline(desc);
-      if (token !== this.#initToken) return;
+      let pipeline: GPURenderPipeline | null = null;
+      if (typeof device.createRenderPipelineAsync === 'function') {
+        try {
+          pipeline = await device.createRenderPipelineAsync(desc);
+        } catch {
+          if (token === this.#initToken && typeof device.createRenderPipeline === 'function') {
+            pipeline = device.createRenderPipeline(desc);
+          }
+        }
+      } else if (typeof device.createRenderPipeline === 'function') {
+        pipeline = device.createRenderPipeline(desc);
+      }
+      if (token !== this.#initToken || !pipeline) {
+        if (token === this.#initToken) {
+          this.#device = null;
+        }
+        return;
+      }
 
       uniformBuffer = device.createBuffer({
         label: 'rim-wall-plumes.uniforms',
@@ -351,6 +364,8 @@ export class RimWallPlumesPass implements RenderPass {
     } catch (err) {
       safeDestroy(uniformBuffer);
       safeDestroy(instanceBuffer);
+      this.#destroyResources();
+      this.#device = null;
       throw err;
     }
   }
@@ -365,6 +380,8 @@ export class RimWallPlumesPass implements RenderPass {
     const pipeline = this.#pipeline;
     const uniformBuf = this.#uniformBuffer;
     const instanceBuf = this.#instanceBuffer;
+    const shared = ctx?.sharedColorPass;
+    const useShared = Boolean(shared?.encoder && (shared.hasDepth || shared.hasReadOnlyDepth));
     if (
       !device ||
       !pipeline ||
@@ -372,10 +389,9 @@ export class RimWallPlumesPass implements RenderPass {
       !instanceBuf ||
       !this.#layout ||
       !ctx?.view ||
-      !ctx.colorView ||
-      !ctx.depthView ||
       !ctx.frameUniforms ||
-      !ctx.encoder
+      (!useShared &&
+        (!ctx.colorView || !ctx.depthView || typeof ctx.encoder?.beginRenderPass !== 'function'))
     ) {
       this.#recordSkip('uninitialized', 'open-ring', 0, 0);
       return;
@@ -508,8 +524,7 @@ export class RimWallPlumesPass implements RenderPass {
       this.#boundFrameBuffer = ctx.frameUniforms;
     }
 
-    const shared = ctx.sharedColorPass;
-    if (shared?.encoder && (shared.hasDepth || shared.hasReadOnlyDepth)) {
+    if (useShared && shared?.encoder) {
       applySharedColorViewport(
         shared.encoder,
         targets?.internalWidth,

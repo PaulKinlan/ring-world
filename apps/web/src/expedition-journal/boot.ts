@@ -1128,8 +1128,13 @@ function mountJournalDom(
       ev.preventDefault();
       handlers.onClose();
     };
+    const onDialogClose = () => {
+      handlers.onClose();
+    };
     dialog.addEventListener('cancel', onCancel);
+    dialog.addEventListener('close', onDialogClose);
     removers.push(() => dialog.removeEventListener('cancel', onCancel));
+    removers.push(() => dialog.removeEventListener('close', onDialogClose));
 
     const onDialogKeyDown = (ev: Event) => {
       const ke = ev as KeyboardEvent;

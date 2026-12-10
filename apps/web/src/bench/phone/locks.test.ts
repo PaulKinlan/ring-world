@@ -140,7 +140,7 @@ describe('acquirePhoneLocks (#393)', () => {
     // Wake lock and orientation arrive after release: undone as they arrive.
     grantWake({ release: wakeRelease });
     grantOrient();
-    await new Promise((r) => setTimeout(r, 0));
+    for (let i = 0; i < 6; i++) await Promise.resolve();
     expect(wakeRelease).toHaveBeenCalledTimes(1);
     expect(unlock).toHaveBeenCalledTimes(1);
   });

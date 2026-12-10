@@ -43,7 +43,8 @@ describe('flags/lore-decoder (#1353)', () => {
 
     const cleanup = loreDecoderFlag.apply?.(fakeApp());
     expect(typeof cleanup).toBe('function');
-    await new Promise((r) => setTimeout(r, 40));
+    await import('../lore-decoder/boot.ts');
+    for (let i = 0; i < 6; i++) await Promise.resolve();
     cleanup?.();
     cleanup?.();
   });
@@ -70,7 +71,8 @@ describe('flags/lore-decoder (#1353)', () => {
 
     const stop = loreDecoderFlag.apply?.(fakeApp());
     expect(typeof stop).toBe('function');
-    await new Promise((r) => setTimeout(r, 40));
+    await import('../lore-decoder/boot.ts');
+    for (let i = 0; i < 6; i++) await Promise.resolve();
     stop?.();
     offConfigure?.();
   });

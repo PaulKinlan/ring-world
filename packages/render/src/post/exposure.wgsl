@@ -49,15 +49,15 @@ fn isPixelInStarCone(
   return dot(ray, sunDirNorm) > cosCutoff;
 }
 
-@compute @workgroup_size(16, 16, 1)
+@compute @workgroup_size(16, 2, 1)
 fn csHistogram(
   @builtin(global_invocation_id) gid: vec3<u32>,
   @builtin(workgroup_id) wid: vec3<u32>,
   @builtin(local_invocation_index) li: u32,
 ) {
-  if (li < HISTOGRAM_BINS) {
-    atomicStore(&localHist[li], 0u);
-  }
+  // Clear all 64 shared bins across the 32-thread SIMDgroup without a loop backedge.
+  atomicStore(&localHist[li], 0u);
+  atomicStore(&localHist[li + 32u], 0u);
   let stride = max(u32(max(params.sampling.z, 1.0)), 1u);
   if (li == 0u) {
     var checkStar = 0u;
@@ -95,34 +95,59 @@ fn csHistogram(
   let texDims = textureDimensions(sceneTex, 0);
   let width = min(u32(max(params.sampling.x, 0.0)), texDims.x);
   let height = min(u32(max(params.sampling.y, 0.0)), texDims.y);
-  let px = gid.xy * stride;
+  let pxX = gid.x * stride;
 
-  if (px.x < width && px.y < height) {
-    var includePixel = true;
-    if (wgCheckStar != 0u) {
-      if (isPixelInStarCone(vec2<f32>(px), params.star.zw, frame.invViewProj, wgSunDir, params.star.x)) {
-        includePixel = false;
+  // Each (16, 2) workgroup still covers a 16x16 sample tile via 1x8 vertical stepping,
+  // coalescing adjacent equal-bin pixels in registers before atomicAdd(&localHist).
+  if (pxX < width) {
+    let basePy = gid.y * (8u * stride);
+    let checkStar = wgCheckStar != 0u;
+    let logMin = params.logRange.x;
+    let logInvSpan = params.logRange.z;
+    let maxRad = params.star.y;
+    let invSize = params.star.zw;
+    let starCos = params.star.x;
+    var lastBin: u32 = 0xffffffffu;
+    var lastCnt: u32 = 0u;
+    for (var oy: u32 = 0u; oy < 8u; oy = oy + 1u) {
+      let py = basePy + oy * stride;
+      if (py >= height) {
+        break;
       }
-    }
+      let px = vec2<u32>(pxX, py);
+      if (checkStar && isPixelInStarCone(vec2<f32>(px), invSize, frame.invViewProj, wgSunDir, starCos)) {
+        continue;
+      }
 
-    if (includePixel) {
       let rgb = textureLoad(sceneTex, vec2<i32>(px), 0).rgb;
       let lum = dot(rgb, LUMA_WEIGHTS);
-      if (lum > 0.0 && lum <= params.star.y) {
-        let clampedLum = min(lum, params.star.y);
-        let t = clamp((log2(clampedLum) - params.logRange.x) * params.logRange.z, 0.0, 1.0);
+      if (lum > 0.0 && lum <= maxRad) {
+        let t = clamp((log2(lum) - logMin) * logInvSpan, 0.0, 1.0);
         let bin = min(HISTOGRAM_BINS - 1u, u32(floor(t * f32(HISTOGRAM_BINS))));
-        atomicAdd(&localHist[bin], 1u);
+        if (bin == lastBin) {
+          lastCnt = lastCnt + 1u;
+        } else {
+          if (lastCnt > 0u) {
+            atomicAdd(&localHist[lastBin], lastCnt);
+          }
+          lastBin = bin;
+          lastCnt = 1u;
+        }
       }
+    }
+    if (lastCnt > 0u) {
+      atomicAdd(&localHist[lastBin], lastCnt);
     }
   }
 
   workgroupBarrier();
 
-  if (li < HISTOGRAM_BINS) {
-    let count = atomicLoad(&localHist[li]);
-    if (count > 0u) {
-      atomicAdd(&histogram[li], count);
-    }
+  let c0 = atomicLoad(&localHist[li]);
+  if (c0 > 0u) {
+    atomicAdd(&histogram[li], c0);
+  }
+  let c1 = atomicLoad(&localHist[li + 32u]);
+  if (c1 > 0u) {
+    atomicAdd(&histogram[li + 32u], c1);
   }
 }

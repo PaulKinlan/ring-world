@@ -101,6 +101,8 @@ describe('OceanDolphinsPass (Node)', () => {
     expect(wgsl32).not.toContain('enable f16;');
     expect(wgsl16).toContain('enable f16;');
     expect(wgsl32).toContain('cylinderCamRelPos');
+    expect(wgsl32).toContain('discard;');
+    expect(wgsl16).toContain('discard;');
     expect(wgsl32).not.toMatch(/\bpow\s*\(/);
     expect(wgsl32).not.toMatch(/\b(fwidth|dpdx|dpdy)\s*\(/);
     expect(wgsl16).not.toMatch(/\bpow\s*\(/);
@@ -305,6 +307,15 @@ describe('OceanDolphinsPass (Node)', () => {
     expect(pass.stats.lastSkippedReason).toBe('night');
     expect(pass.stats.lastDrawCalls).toBe(0);
     expect(mock.draw).not.toHaveBeenCalled();
+    expect(mock.writeBuffer).not.toHaveBeenCalled();
+
+    // Missing frameUniforms or standalone targets safely skip with 0 draws & 0 writeBuffer calls.
+    pass.encode({ ...ctx, frameUniforms: undefined as unknown as GPUBuffer });
+    expect(pass.stats.lastSkippedReason).toBe('inactive');
+    expect(pass.stats.lastDrawCalls).toBe(0);
+    pass.encode({ ...standaloneCtx, colorView: undefined as unknown as GPUTextureView });
+    expect(pass.stats.lastSkippedReason).toBe('inactive');
+    expect(pass.stats.lastDrawCalls).toBe(0);
     expect(mock.writeBuffer).not.toHaveBeenCalled();
 
     // glacial-icecap-v1 -> exact 0 draws!

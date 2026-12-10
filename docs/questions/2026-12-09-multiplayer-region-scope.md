@@ -1,6 +1,6 @@
 # What should the first `/w/<ring>/...` Durable Objects multiplayer slice include (MP2–MP4)?
 
-- Status: open
+- Status: answered (see `docs/decisions/2026-12-09-multiplayer-v1-shared-edits-nonverbal.md`)
 - Asked: 2026-12-09 by antigravity gemini-4-neon, for design 22-multiplayer.md and M4-B
 - Blocks: M4-B region server contract (`contract-shared-world` and Durable Object schema)
 

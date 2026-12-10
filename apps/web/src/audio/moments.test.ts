@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
   claimBeaconDeployMoment,
+  claimBuilderAlloyDiscoveryMoment,
+  claimDeepCavernMoment,
   claimDiscoveryMoment,
   claimOrbitalHandoffMoment,
   claimRelayRepairMoment,
   claimShelterWarmthMoment,
+  claimSystemSpaceGateMoment,
   createEarnedMomentTracker,
   evaluateEarnedMoment,
 } from './moments.ts';
@@ -200,5 +203,43 @@ describe('audio/moments — earned-moment sting detector (#1401)', () => {
         0.9,
       ),
     ).toBe(false);
+  });
+
+  it('Earned Stings v3: guards M5 builder-alloy strikes, M3 deep cavern / undercroft descents & M6 Builders Gate approach stings', () => {
+    const t = createEarnedMomentTracker();
+
+    // 1. M5 builder-alloy excavation strike: ignores soil/basalt, fires on builder-alloy or builderAlloy > 0 with 8 s cooldown & backward-clock rebase.
+    expect(claimBuilderAlloyDiscoveryMoment(t, 'soil', 0, 1_000)).toBe(false);
+    expect(claimBuilderAlloyDiscoveryMoment(t, 'basalt', 0, 1_500)).toBe(false);
+    expect(claimBuilderAlloyDiscoveryMoment(t, 'builder-alloy', 0, 2_000)).toBe(true);
+    expect(claimBuilderAlloyDiscoveryMoment(t, 'builder-alloy', 2, 7_000)).toBe(false);
+    expect(claimBuilderAlloyDiscoveryMoment(t, 'calcite', 1, 10_000)).toBe(true);
+    // Backward clock jump rebases cleanly.
+    expect(claimBuilderAlloyDiscoveryMoment(t, 'builder-alloy', 1, 3_000)).toBe(true);
+
+    // 2. M3 deep cavern / Builders' undercroft descent: fires once per ring.
+    expect(claimDeepCavernMoment(t, 0.4, 8, 'tunnel')).toBe(false);
+    expect(claimDeepCavernMoment(t, 0.8, 12, 'cavern')).toBe(false);
+    expect(claimDeepCavernMoment(t, 0.78, 22, 'cavern')).toBe(true);
+    expect(claimDeepCavernMoment(t, 0.95, 80, 'undercroft')).toBe(false);
+
+    // Undercroft threshold fires on fresh ring tracker even at shallower depth.
+    const t2 = createEarnedMomentTracker();
+    expect(claimDeepCavernMoment(t2, 0.52, 8, 'undercroft')).toBe(true);
+    expect(claimDeepCavernMoment(t2, 0.9, 50, 'undercroft')).toBe(false);
+
+    // 3. M6 Builders' Gate approach: ignores inactive snapshots & 'ground'/'plume-climb' below threshold; fires once per ring.
+    expect(claimSystemSpaceGateMoment(t, false, 'gate-approach', 1, true)).toBe(false);
+    expect(claimSystemSpaceGateMoment(t, true, 'plume-climb', 0.3, false)).toBe(false);
+    expect(claimSystemSpaceGateMoment(t, true, 'gate-approach', 0.4, false)).toBe(true);
+    expect(claimSystemSpaceGateMoment(t, true, 'orbital-handoff', 0.95, true)).toBe(false);
+
+    expect(claimSystemSpaceGateMoment(t2, true, 'plume-climb', 0.72, false)).toBe(true);
+
+    // Invalid array trackers return false safely.
+    const bad = [] as unknown as ReturnType<typeof createEarnedMomentTracker>;
+    expect(claimBuilderAlloyDiscoveryMoment(bad, 'builder-alloy', 2, 0)).toBe(false);
+    expect(claimDeepCavernMoment(bad, 0.9, 50, 'undercroft')).toBe(false);
+    expect(claimSystemSpaceGateMoment(bad, true, 'gate-approach', 1, true)).toBe(false);
   });
 });
