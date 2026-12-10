@@ -26,7 +26,11 @@ import { qualityUiApi } from '../integration/quality-api.ts';
 import { touchUiApi } from '../integration/touch-api.ts';
 import { buildPerfDeviceInfo } from '../perf-profiler/device.ts';
 import { FrameProfilerRing, formatPerfSnapshotJson } from '../perf-profiler/model.ts';
-import { attachPerfProfilerColdHotkey, setPerfProfilerSource } from '../perf-profiler/toggle.ts';
+import {
+  attachPerfProfilerColdHotkey,
+  disposePerfProfiler,
+  setPerfProfilerSource,
+} from '../perf-profiler/toggle.ts';
 import { parseQualityParam } from '../quality.ts';
 import { createShareActionsUiApi } from '../share/api.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
@@ -254,7 +258,7 @@ const flag: FeatureFlag = {
             }
           });
           cleanups.push(attachPerfProfilerColdHotkey(app));
-          cleanups.push(() => setPerfProfilerSource(app, 'option', false));
+          cleanups.push(() => disposePerfProfiler(app));
           const fourTierQuality = fourTierQualityUiBridge(app);
           const ui = uiPkg.mountUi(root, {
             ...fourTierQuality.api,

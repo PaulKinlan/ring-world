@@ -724,10 +724,44 @@ export function loadOptionsPreferences(
   }
 }
 
-/** Writes normalized preferences safely to storage. Returns false if storage rejects. */
+/** Keys the Drawer owns inside the shared `arcward.options.v1` object. */
+const DRAWER_PREFERENCE_KEYS: ReadonlySet<string> = new Set([
+  'version',
+  'flagOverrides',
+  'audioMuted',
+]);
+/** Same cap as the ⚙ Options panel uses for this key; larger blobs are treated as corrupt. */
+const MAX_SHARED_OPTIONS_BYTES = 16 * 1024;
+
+/**
+ * Keys other writers keep in `arcward.options.v1` (the ⚙ Options panel stores quality, UI
+ * scale, FPS counter and audio there). Read back so a Drawer save never erases them (#4741).
+ */
+function readForeignOptionKeys(target: Partial<Pick<Storage, 'getItem'>>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  if (typeof target.getItem !== 'function') return out;
+  try {
+    const raw = target.getItem(OPTIONS_STORAGE_KEY);
+    if (!raw || raw.length > MAX_SHARED_OPTIONS_BYTES) return out;
+    const prev: unknown = JSON.parse(raw);
+    if (!prev || typeof prev !== 'object' || Array.isArray(prev)) return out;
+    for (const [key, value] of Object.entries(prev as Record<string, unknown>)) {
+      if (FORBIDDEN_KEYS.has(key) || DRAWER_PREFERENCE_KEYS.has(key)) continue;
+      out[key] = value;
+    }
+  } catch {
+    // Corrupt shared data: drop it and write the Drawer's own keys only.
+  }
+  return out;
+}
+
+/**
+ * Writes normalized preferences safely to storage, keeping keys owned by the ⚙ Options panel.
+ * Returns false if storage rejects.
+ */
 export function saveOptionsPreferences(
   prefs: OptionsPreferences,
-  storage?: Pick<Storage, 'setItem'> | null,
+  storage?: (Pick<Storage, 'setItem'> & Partial<Pick<Storage, 'getItem'>>) | null,
 ): boolean {
   let target = storage;
   if (target === undefined) {
@@ -739,7 +773,8 @@ export function saveOptionsPreferences(
   }
   if (!target || typeof target.setItem !== 'function') return false;
   try {
-    target.setItem(OPTIONS_STORAGE_KEY, JSON.stringify(normalizeOptionsPreferences(prefs)));
+    const merged = Object.assign(readForeignOptionKeys(target), normalizeOptionsPreferences(prefs));
+    target.setItem(OPTIONS_STORAGE_KEY, JSON.stringify(merged));
     return true;
   } catch {
     return false;
