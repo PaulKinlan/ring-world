@@ -186,7 +186,8 @@ describe('NoctilucentCloudsPass (?flags=noctilucent-clouds, order 366)', () => {
       ).skipReason,
     ).toBe('away-from-solar-horizon');
 
-    // Exact left-handed Arcward camera basis at yaw = 0, pitch = 0, fov = 90 deg, aspect = 16/9.
+    // Exact left-handed Arcward camera basis at yaw = 0, pitch = 0, fov = 90 deg, aspect = 16/9, with zero-alloc resultOut reuse.
+    const reusableResult = { skipReason: 'uninitialized' as const, strength: 0 };
     const res = packNoctilucentCloudsInto(
       {
         ring: ringA,
@@ -199,7 +200,9 @@ describe('NoctilucentCloudsPass (?flags=noctilucent-clouds, order 366)', () => {
         reducedMotion: false,
       },
       out,
+      reusableResult,
     );
+    expect(res).toBe(reusableResult);
     expect(res.skipReason).toBe('ok');
     expect(res.strength).toBeGreaterThan(0.8);
     expect(out[0]).toBeCloseTo(1, 5); // camFwd.x
@@ -309,7 +312,7 @@ describe('NoctilucentCloudsPass (?flags=noctilucent-clouds, order 366)', () => {
     expect(pass.stats.lastCoalesced).toBe(true);
     expect(sharedEnc2.draw).toHaveBeenCalledWith(NOCTILUCENT_VERTEX_COUNT, 1, 0, 0);
 
-    // 3. Writable-depth sharedColorPass falls back to standalone color-only pass.
+    // 3. Writable-depth sharedColorPass falls back to standalone color-only pass with HiFi-TAA internal viewport.
     const fallbackEnc = makeMockPassEncoder();
     const cmdEnc3 = { beginRenderPass: vi.fn(() => fallbackEnc) };
     const ctx3 = {
@@ -325,6 +328,8 @@ describe('NoctilucentCloudsPass (?flags=noctilucent-clouds, order 366)', () => {
     expect(pass.stats.drawCalls).toBe(1);
     expect(pass.stats.lastCoalesced).toBe(false);
     expect(cmdEnc3.beginRenderPass).toHaveBeenCalledTimes(1);
+    expect(fallbackEnc.setViewport).toHaveBeenCalledWith(0, 0, 640, 360, 0, 1);
+    expect(fallbackEnc.setScissorRect).toHaveBeenCalledWith(0, 0, 640, 360);
     expect(fallbackEnc.draw).toHaveBeenCalledWith(NOCTILUCENT_VERTEX_COUNT, 1, 0, 0);
     expect(fallbackEnc.end).toHaveBeenCalledTimes(1);
 

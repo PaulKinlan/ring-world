@@ -1,16 +1,18 @@
-// Deterministic Node unit tests for `?flags=photo-studio` (Photo Studio v3, #4028).
+// Deterministic Node unit tests for `?flags=photo-studio` (Photo Studio v4).
 import { ringSpecFromName } from '@arcward/ringspec';
+import { listWorldGenerators } from '@arcward/worldgen';
 import { describe, expect, it } from 'vitest';
 import type { App } from '../app.ts';
 import photoStudioFlag, { PHOTO_STUDIO_FLAG } from '../flags/photo-studio.ts';
 import { allFlags } from '../skeleton/flags.ts';
 import { SKELETON_DEFAULT_FLAGS } from '../skeleton/wire.ts';
-import { attachPhotoStudio } from './boot.ts';
+import { attachPhotoStudio, PHOTO_STUDIO_CSS } from './boot.ts';
 import {
   buildPostcardStamp,
   computeLetterboxCrop,
   describeHabitatPreset,
   formatAltitudeLabel,
+  formatBearingLabel,
   formatGeneratorLabel,
   formatLocalSolarTime,
   formatOneillGravityLabel,
@@ -202,7 +204,7 @@ describe('photo-studio v2 (?flags=photo-studio, #3698)', () => {
       'golden-spiral',
       'horizon-crosshair',
     ]);
-    expect(PHOTO_STUDIO_ASPECTS.map((a) => a.id)).toEqual(['full', '16:9', '21:9', '1:1']);
+    expect(PHOTO_STUDIO_ASPECTS.map((a) => a.id)).toEqual(['full', '16:9', '21:9', '4:3', '1:1']);
     expect(PHOTO_STUDIO_LIGHTING_PRESETS.map((l) => l.id)).toEqual([
       'golden-dawn',
       'high-noon',
@@ -644,5 +646,70 @@ describe('photo-studio v3 O’Neill strip stamp, guide role=group, capture auto-
 
     ctrl2.stop();
     ctrl.stop();
+  });
+});
+
+describe('photo-studio v4 20+ generators, 4:3 aspect, live bearing stamp & 8-state HUD yield', () => {
+  it('resolves all 20+ live generators dynamically, formats compass bearings, computes 4:3 crops & ships #5106-clean yield CSS', () => {
+    const liveGens = listWorldGenerators();
+    expect(liveGens.length).toBeGreaterThanOrEqual(20);
+    for (const g of liveGens) {
+      const label = formatGeneratorLabel(g.id);
+      expect(label.length).toBeGreaterThan(2);
+      expect(label).not.toMatch(/-v\d+$/i);
+    }
+    expect(formatGeneratorLabel('salt-flats-v1')).toBe('Mirror Salt Flats');
+    expect(formatGeneratorLabel('cloud-forest-v1')).toBe('Cloud Forest');
+    expect(formatGeneratorLabel('badlands-hoodoos-v1')).toBe('Painted Badlands & Hoodoos');
+    expect(formatGeneratorLabel('glacial-lagoons-v1')).toBe('Iceberg Glacial Lagoons');
+    const liveById = new Map(liveGens.map((g) => [g.id, g.label]));
+    expect(formatGeneratorLabel('sea-stacks-v1')).toBe(liveById.get('sea-stacks-v1'));
+    expect(formatGeneratorLabel('limestone-cenotes-v1')).toBe(liveById.get('limestone-cenotes-v1'));
+    expect(formatGeneratorLabel('unregistered-future-biome-v9')).toBe('Unregistered Future Biome');
+
+    // Live bearing formatting (0..359° + 8-point cardinal).
+    expect(formatBearingLabel(0)).toEqual({ bearingDeg: 0, bearingLabel: '000° N' });
+    expect(formatBearingLabel(Math.PI / 4)).toEqual({ bearingDeg: 45, bearingLabel: '045° NE' });
+    expect(formatBearingLabel(Math.PI / 2)).toEqual({ bearingDeg: 90, bearingLabel: '090° E' });
+    expect(formatBearingLabel(Math.PI)).toEqual({ bearingDeg: 180, bearingLabel: '180° S' });
+    expect(formatBearingLabel(-Math.PI / 2)).toEqual({ bearingDeg: 270, bearingLabel: '270° W' });
+
+    // 4:3 Classic crop math inside 1280x720 (pillarboxed -> 960x720) & portrait 600x900 (letterboxed -> 600x450).
+    const classicLand = computeLetterboxCrop(1280, 720, '4:3');
+    expect(classicLand.sw).toBe(960);
+    expect(classicLand.sh).toBe(720);
+    expect(classicLand.barLeftPx + classicLand.barRightPx + classicLand.sw).toBe(1280);
+    expect(classicLand.barTopPx).toBe(0);
+
+    const classicPort = computeLetterboxCrop(600, 900, '4:3');
+    expect(classicPort.sw).toBe(600);
+    expect(classicPort.sh).toBe(450);
+    expect(classicPort.barTopPx + classicPort.barBottomPx + classicPort.sh).toBe(900);
+
+    // Controller live stamp + shot card helpers include bearing & 20-gen name.
+    const { app } = makeFakeApp({ ends: 'rim', h: 140, generator: 'badlands-hoodoos-v1' });
+    const dom = makeStubDom('/r/amber-hollow');
+    const ctrl = attachPhotoStudio(app, {
+      doc: dom.doc as unknown as Document,
+      win: dom.win as unknown as Window,
+    });
+    ctrl.setAspect('4:3');
+    const stamp = ctrl.getPostcardStamp();
+    expect(stamp.generatorLabel).toBe('Painted Badlands & Hoodoos');
+    expect(stamp.bearingLabel).toBe('000° N');
+    expect(stamp.filename).toBe('arcward-amber-hollow-4x3.png');
+    const card = ctrl.getShotCardText();
+    expect(card).toContain('badlands-hoodoos-v1 (Painted Badlands & Hoodoos)');
+    expect(card).toContain('Hdg 000° N');
+    expect(card).toContain('Frame: 4:3 Classic');
+    ctrl.stop();
+
+    // `#5106`-clean CSS: zero `!important`, equal-specificity `:where(body:has(...))`, `:not(:empty)` on dormant captions, WCAG AAA `#075985`.
+    expect(PHOTO_STUDIO_CSS).not.toContain('!important');
+    expect(PHOTO_STUDIO_CSS).toContain('.aw-p-audio-captions:not([hidden]):not(:empty)');
+    expect(PHOTO_STUDIO_CSS).toContain('bottom: 64px;');
+    expect(PHOTO_STUDIO_CSS).toContain('bottom: 198px;');
+    expect(PHOTO_STUDIO_CSS).toContain('#075985');
+    expect(PHOTO_STUDIO_CSS).toContain('#f8fafc');
   });
 });
