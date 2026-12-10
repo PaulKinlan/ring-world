@@ -14,6 +14,7 @@ import {
 import { createLightSample, lightAtInto } from '@arcward/light';
 import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightRaw } from '../terrain/synthetic.ts';
+import { COASTAL_SURF_WASM_ANCHOR_STRIDE, getCoastalSurfWasmRuntime } from './wasm/runtime.ts';
 
 export const COASTAL_SURF_FLAG = 'coastal-surf';
 export const COASTAL_SURF_PASS_ORDER = PASS_ORDER.water + 4; // 284: after water (280), before sea-traffic (286) & shore-glow (290)
@@ -82,6 +83,7 @@ export interface CoastalSurfScratch {
   readonly light: ReturnType<typeof createLightSample>;
   readonly anchors: CachedShoreAnchor[];
   readonly anchorDist2: Float64Array;
+  readonly anchorF64?: Float64Array;
   anchorCount: number;
   cachedRing: Readonly<RingSpec> | null;
   cachedRingSeed: bigint;
@@ -122,6 +124,7 @@ export function createCoastalSurfScratch(): CoastalSurfScratch {
     light: createLightSample(),
     anchors,
     anchorDist2: new Float64Array(COASTAL_SURF_MAX_ANCHORS),
+    anchorF64: new Float64Array(COASTAL_SURF_MAX_ANCHORS * COASTAL_SURF_WASM_ANCHOR_STRIDE),
     anchorCount: 0,
     cachedRing: null,
     cachedRingSeed: -1n,
@@ -331,11 +334,94 @@ function rebuildShorelineCache(
     }
   }
 
+  if (scratch.anchorF64) {
+    for (let i = 0; i < count; i++) {
+      const s = scratch.anchors[i];
+      if (!s) continue;
+      const base = i * COASTAL_SURF_WASM_ANCHOR_STRIDE;
+      scratch.anchorF64[base] = s.worldS;
+      scratch.anchorF64[base + 1] = s.worldU;
+      scratch.anchorF64[base + 2] = s.shoreDirS;
+      scratch.anchorF64[base + 3] = s.shoreDirU;
+      scratch.anchorF64[base + 4] = s.halfLenM;
+      scratch.anchorF64[base + 5] = s.waveWidthM;
+      scratch.anchorF64[base + 6] = s.sprayHeightM;
+      scratch.anchorF64[base + 7] = s.slopeIntensity;
+      scratch.anchorF64[base + 8] = s.phaseSeed;
+    }
+  }
+
   scratch.anchorCount = count;
   scratch.cachedRing = ring;
   scratch.cachedRingSeed = typeof ring.seed === 'bigint' ? ring.seed : 0n;
   scratch.cachedRingCirc = C;
   scratch.cachedRingBands = windowBandPairCount(ring);
+  scratch.cachedSampler = sampler;
+  scratch.cachedCenterCellS = centerCellS;
+  scratch.cachedCenterCellU = centerCellU;
+  scratch.cacheValid = true;
+}
+
+function rebuildShorelineCacheWasm(
+  ring: RingSpec,
+  camS: number,
+  camU: number,
+  centerCellS: number,
+  centerCellU: number,
+  cellCountS: number,
+  cellSizeS: number,
+  bandPairs: number,
+  ringSeed: bigint,
+  sampler: CoastalHeightSampler,
+  scratch: CoastalSurfScratch,
+  rt: NonNullable<ReturnType<typeof getCoastalSurfWasmRuntime>>,
+): void {
+  const C = ring.circumferenceM;
+  const pf = rt.paramsF64;
+  pf[0] = camS;
+  pf[1] = camU;
+  pf[2] = C;
+  pf[3] = cellSizeS;
+  pf[4] = Number.isFinite(ring.widthM) ? Math.max(0, ring.widthM * 0.5 - 32) : 25_000;
+  pf[5] = ring.widthM * 0.5;
+  pf[6] = Math.min(ring.rimWallHeightM * 0.5, 2200);
+
+  const pi = rt.paramsI32;
+  pi[0] = centerCellS;
+  pi[1] = centerCellU;
+  pi[2] = cellCountS;
+  pi[3] = bandPairs;
+  pi[4] = mixSeed32(ring.seed) | 0;
+
+  const count = rt.exports.scanSyntheticShoreline();
+  if (count > 0) {
+    scratch.anchorDist2.set(rt.anchorDist2.subarray(0, count));
+    if (scratch.anchorF64) {
+      scratch.anchorF64.set(rt.anchorsF64.subarray(0, count * COASTAL_SURF_WASM_ANCHOR_STRIDE));
+    }
+    const aF64 = rt.anchorsF64;
+    for (let i = 0; i < count; i++) {
+      const slot = scratch.anchors[i];
+      if (!slot) continue;
+      const base = i * COASTAL_SURF_WASM_ANCHOR_STRIDE;
+      slot.worldS = aF64[base] ?? 0;
+      slot.worldU = aF64[base + 1] ?? 0;
+      slot.shoreDirS = aF64[base + 2] ?? 1;
+      slot.shoreDirU = aF64[base + 3] ?? 0;
+      slot.halfLenM = aF64[base + 4] ?? 32;
+      slot.waveWidthM = aF64[base + 5] ?? 18;
+      slot.sprayHeightM = aF64[base + 6] ?? 6;
+      slot.slopeIntensity = aF64[base + 7] ?? 0.8;
+      slot.phaseSeed = aF64[base + 8] ?? 0;
+    }
+  }
+  rt.ownerScratch = scratch;
+
+  scratch.anchorCount = count;
+  scratch.cachedRing = ring;
+  scratch.cachedRingSeed = ringSeed;
+  scratch.cachedRingCirc = C;
+  scratch.cachedRingBands = bandPairs;
   scratch.cachedSampler = sampler;
   scratch.cachedCenterCellS = centerCellS;
   scratch.cachedCenterCellU = centerCellU;
@@ -417,16 +503,37 @@ export function packCoastalSurfInto(
     scratch.cachedCenterCellS === centerCellS &&
     scratch.cachedCenterCellU === centerCellU;
 
+  const rt = getCoastalSurfWasmRuntime();
   if (!isHit) {
-    rebuildShorelineCache(
-      ring as RingSpec,
-      camS,
-      camU,
-      centerCellS,
-      centerCellU,
-      safeSampler,
-      scratch,
-    );
+    if (rt !== null && safeSampler === syntheticHeightRaw) {
+      rebuildShorelineCacheWasm(
+        ring as RingSpec,
+        camS,
+        camU,
+        centerCellS,
+        centerCellU,
+        cellCountS,
+        cellSizeS,
+        bandPairs,
+        ringSeed,
+        safeSampler,
+        scratch,
+        rt,
+      );
+    } else {
+      rebuildShorelineCache(
+        ring as RingSpec,
+        camS,
+        camU,
+        centerCellS,
+        centerCellU,
+        safeSampler,
+        scratch,
+      );
+      if (rt !== null) {
+        rt.ownerScratch = null;
+      }
+    }
   }
   resultOut.cacheHit = isHit;
   resultOut.anchorCount = scratch.anchorCount;
@@ -449,49 +556,68 @@ export function packCoastalSurfInto(
   const outInst = scratch.instances;
   let instCount = 0;
 
-  for (let i = 0; i < scratch.anchorCount; i++) {
-    const a = scratch.anchors[i];
-    if (!a) continue;
-    const ds = wrapDeltaS(camS, a.worldS, C);
-    const du = a.worldU - camU;
-    const dh = -view.h; // waterline sits at h = 0
-    const dist = Math.hypot(ds, du);
-    if (!Number.isFinite(dist) || dist > COASTAL_SURF_MAX_RANGE_M) continue;
+  if (rt !== null && scratch.anchorF64) {
+    if (rt.ownerScratch !== scratch) {
+      rt.anchorsF64.set(
+        scratch.anchorF64.subarray(0, scratch.anchorCount * COASTAL_SURF_WASM_ANCHOR_STRIDE),
+      );
+      rt.ownerScratch = scratch;
+    }
+    const pf = rt.paramsF64;
+    pf[0] = camS;
+    pf[1] = camU;
+    pf[2] = C;
+    pf[7] = view.h;
+    pf[8] = altFade;
+    instCount = rt.exports.packInstances(scratch.anchorCount);
+    if (instCount > 0) {
+      outInst.set(rt.outInstancesF32.subarray(0, instCount * COASTAL_SURF_INSTANCE_FLOATS));
+    }
+  } else {
+    for (let i = 0; i < scratch.anchorCount; i++) {
+      const a = scratch.anchors[i];
+      if (!a) continue;
+      const ds = wrapDeltaS(camS, a.worldS, C);
+      const du = a.worldU - camU;
+      const dh = -view.h; // waterline sits at h = 0
+      const dist = Math.hypot(ds, du);
+      if (!Number.isFinite(dist) || dist > COASTAL_SURF_MAX_RANGE_M) continue;
 
-    const distFade = (1 - smoothstep(480, COASTAL_SURF_MAX_RANGE_M, dist)) * altFade;
-    if (distFade <= 0.01) continue;
+      const distFade = (1 - smoothstep(480, COASTAL_SURF_MAX_RANGE_M, dist)) * altFade;
+      if (distFade <= 0.01) continue;
 
-    // 1. Breaking whitewater surf band hugging sea level.
-    const b0 = instCount * COASTAL_SURF_INSTANCE_FLOATS;
-    outInst[b0] = ds;
-    outInst[b0 + 1] = du;
-    outInst[b0 + 2] = dh + 0.14;
-    outInst[b0 + 3] = a.halfLenM;
-    outInst[b0 + 4] = a.shoreDirS;
-    outInst[b0 + 5] = a.shoreDirU;
-    outInst[b0 + 6] = a.waveWidthM;
-    outInst[b0 + 7] = a.phaseSeed;
-    outInst[b0 + 8] = a.sprayHeightM;
-    outInst[b0 + 9] = a.slopeIntensity;
-    outInst[b0 + 10] = 0; // surfKind = 0 (breaking surf ribbon)
-    outInst[b0 + 11] = distFade;
-    instCount++;
+      // 1. Breaking whitewater surf band hugging sea level.
+      const b0 = instCount * COASTAL_SURF_INSTANCE_FLOATS;
+      outInst[b0] = ds;
+      outInst[b0 + 1] = du;
+      outInst[b0 + 2] = dh + 0.14;
+      outInst[b0 + 3] = a.halfLenM;
+      outInst[b0 + 4] = a.shoreDirS;
+      outInst[b0 + 5] = a.shoreDirU;
+      outInst[b0 + 6] = a.waveWidthM;
+      outInst[b0 + 7] = a.phaseSeed;
+      outInst[b0 + 8] = a.sprayHeightM;
+      outInst[b0 + 9] = a.slopeIntensity;
+      outInst[b0 + 10] = 0; // surfKind = 0 (breaking surf ribbon)
+      outInst[b0 + 11] = distFade;
+      instCount++;
 
-    // 2. Onshore sunlit sea-spray mist plume rising from the breaking crest.
-    const b1 = instCount * COASTAL_SURF_INSTANCE_FLOATS;
-    outInst[b1] = ds;
-    outInst[b1 + 1] = du;
-    outInst[b1 + 2] = dh + 0.05;
-    outInst[b1 + 3] = a.halfLenM * 0.92;
-    outInst[b1 + 4] = a.shoreDirS;
-    outInst[b1 + 5] = a.shoreDirU;
-    outInst[b1 + 6] = a.waveWidthM * 0.7;
-    outInst[b1 + 7] = a.phaseSeed;
-    outInst[b1 + 8] = a.sprayHeightM;
-    outInst[b1 + 9] = a.slopeIntensity;
-    outInst[b1 + 10] = 1; // surfKind = 1 (sunlit sea-spray mist)
-    outInst[b1 + 11] = distFade;
-    instCount++;
+      // 2. Onshore sunlit sea-spray mist plume rising from the breaking crest.
+      const b1 = instCount * COASTAL_SURF_INSTANCE_FLOATS;
+      outInst[b1] = ds;
+      outInst[b1 + 1] = du;
+      outInst[b1 + 2] = dh + 0.05;
+      outInst[b1 + 3] = a.halfLenM * 0.92;
+      outInst[b1 + 4] = a.shoreDirS;
+      outInst[b1 + 5] = a.shoreDirU;
+      outInst[b1 + 6] = a.waveWidthM * 0.7;
+      outInst[b1 + 7] = a.phaseSeed;
+      outInst[b1 + 8] = a.sprayHeightM;
+      outInst[b1 + 9] = a.slopeIntensity;
+      outInst[b1 + 10] = 1; // surfKind = 1 (sunlit sea-spray mist)
+      outInst[b1 + 11] = distFade;
+      instCount++;
+    }
   }
 
   if (instCount <= 0) {
