@@ -12,6 +12,7 @@ import {
   type WeatherWorkletOptions,
   type WeatherWorkletStats,
 } from './protocol.ts';
+import { createWeatherBuffer, type WeatherViews, writeWeatherParams } from './shared.ts';
 import {
   emptyWeatherParams,
   formatThunderCaption,
@@ -35,6 +36,8 @@ export interface StartWeatherOptions {
   initialParams?: Readonly<Partial<WeatherParams>>;
   /** Optional listener invoked when delayed thunder reaches the player (for WCAG captions). */
   onThunderArrive?: (event: ThunderArrivalEvent) => void;
+  /** Force the `postMessage` parameter channel even when cross-origin isolated (for tests). */
+  forceCopyParams?: boolean;
 }
 
 export interface WeatherAudioStats extends WeatherWorkletStats {
@@ -119,6 +122,7 @@ export function startWeatherAudio(
   const optSeed = ownOpt(safeOpts, 'seed');
   const optInitialParams = ownOpt(safeOpts, 'initialParams');
   const optOnThunderArrive = ownOpt(safeOpts, 'onThunderArrive');
+  const optForceCopyParams = ownOpt(safeOpts, 'forceCopyParams');
   const output = ctx.createGain();
   output.gain.value = optVolume === undefined ? 0.6 : clampFinite(optVolume, 0, 2, 0);
   let outputConnected = false;
@@ -130,6 +134,11 @@ export function startWeatherAudio(
   }
 
   const currentParams = sanitizeWeatherParams(optInitialParams ?? {}, emptyWeatherParams());
+  const sharedAlloc = optForceCopyParams ? null : createWeatherBuffer();
+  const sharedParamsBuf = sharedAlloc?.shared ? (sharedAlloc.buffer as SharedArrayBuffer) : null;
+  const sharedParamsViews: WeatherViews | null =
+    sharedParamsBuf && sharedAlloc ? sharedAlloc.views : null;
+  if (sharedParamsViews) writeWeatherParams(sharedParamsViews, currentParams);
   const seed = ringSeedToAudioSeed(optSeed ?? 0x9e37_79b9);
 
   let node: AudioWorkletNode | null = null;
@@ -256,6 +265,7 @@ export function startWeatherAudio(
     const processorOptions: WeatherWorkletOptions = {
       initialParams: { ...currentParams },
       seed,
+      paramsBuffer: sharedParamsBuf,
     };
     const workletNode = new AudioWorkletNode(ctx, WEATHER_PROCESSOR, {
       numberOfInputs: 0,
@@ -358,7 +368,11 @@ export function startWeatherAudio(
     setParams(patch: Readonly<Partial<WeatherParams>>) {
       if (stopped || failed) return;
       mergeWeatherParams(currentParams, patch);
-      send({ type: 'params', params: { ...currentParams } });
+      if (sharedParamsViews) {
+        writeWeatherParams(sharedParamsViews, currentParams);
+      } else {
+        send({ type: 'params', params: { ...currentParams } });
+      }
     },
     scheduleThunder(distanceM: number, pan = 0, intensity = 0.85) {
       if (stopped || failed) return;
