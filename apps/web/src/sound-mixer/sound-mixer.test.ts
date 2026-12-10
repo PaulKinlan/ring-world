@@ -955,7 +955,7 @@ describe('sound-mixer (?flags=sound-mixer)', () => {
         .profileLabel,
     ).toBe('Redwood Caldera Canopy');
 
-    // 3. Live M4/M5/M6 AudioDirector telemetry chips (builders-gate, transit, soaring, excavation).
+    // 3. Live M4/M5/M6 AudioDirector telemetry chips matching live AudioDirectorStatus wire contracts.
     const chips = extractDirectorTelemetry(
       {
         muted: false,
@@ -963,9 +963,15 @@ describe('sound-mixer (?flags=sound-mixer)', () => {
         traversal: { active: true, mode: 'glider' },
         storm: { active: false, precipitation: 'rain', intensity: 0 },
         shelter: { active: false, enclosure: 0, hearthLit: false, pressurized: false },
-        buildersGate: { active: true, proximity: 0.82, orbitalHush: 0.4, phase: 'docking' },
+        buildersGate: { active: true, gateProximity: 0.82, orbitalHush: 0.4, phase: 'docking' },
         maglev: { active: true, speedMps: 142.4 },
-        soaringWind: { active: true, speedMps: 48, inThermal: true, inCloud: false },
+        soaringWind: {
+          active: true,
+          airspeedMps: 48,
+          thermalLift: 0.72,
+          cloudMoisture: 0.1,
+          vacuumSilent: false,
+        },
         excavation: { active: true, stratum: 'builder-alloy', digIntensity: 0.78 },
       },
       false,
@@ -994,6 +1000,39 @@ describe('sound-mixer (?flags=sound-mixer)', () => {
       active: true,
       detail: 'Alloy 78%',
     });
+
+    // Live edge cases: `phase: 'idle'` + `orbitalHush` -> `'Orbital Hush'`; `cloudMoisture >= 0.5` -> `'Cloud'`;
+    // `vacuumSilent: true` keeps soaring wind Standby even at high airspeed.
+    const edgeChips = extractDirectorTelemetry(
+      {
+        buildersGate: { active: true, gateProximity: 0.1, orbitalHush: 0.55, phase: 'idle' },
+        soaringWind: {
+          active: true,
+          airspeedMps: 60,
+          thermalLift: 0,
+          cloudMoisture: 0.65,
+          vacuumSilent: false,
+        },
+      },
+      false,
+    );
+    expect(edgeChips.find((c) => c.id === 'builders-gate')?.detail).toBe('Orbital Hush');
+    expect(edgeChips.find((c) => c.id === 'soaring')?.detail).toBe('Cloud');
+
+    const vacSoaringChips = extractDirectorTelemetry(
+      {
+        soaringWind: {
+          active: true,
+          airspeedMps: 180,
+          thermalLift: 0.8,
+          cloudMoisture: 0.8,
+          vacuumSilent: true,
+        },
+      },
+      false,
+    );
+    expect(vacSoaringChips.find((c) => c.id === 'soaring')?.active).toBe(false);
+    expect(vacSoaringChips.find((c) => c.id === 'soaring')?.detail).toBe('Standby');
 
     // 4. 4-selector Clean View (`body.aw-clean`) + forced-colors `:disabled`/`forced-color-adjust` in CSS.
     expect(SOUND_MIXER_CSS).toContain('body.aw-clean .aw-sm-root');

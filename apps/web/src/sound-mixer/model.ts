@@ -428,9 +428,10 @@ export function extractDirectorTelemetry(
         : `Enclosed ${Math.round(shelterEnc * 100)}%`
     : 'Standby';
 
+  const rawGateProx = gateObj?.gateProximity ?? gateObj?.proximity;
   const gateProx =
-    typeof gateObj?.proximity === 'number' && Number.isFinite(gateObj.proximity)
-      ? Math.max(0, Math.min(1, gateObj.proximity))
+    typeof rawGateProx === 'number' && Number.isFinite(rawGateProx)
+      ? Math.max(0, Math.min(1, rawGateProx))
       : 0;
   const gateHush =
     typeof gateObj?.orbitalHush === 'number' && Number.isFinite(gateObj.orbitalHush)
@@ -439,7 +440,7 @@ export function extractDirectorTelemetry(
   const gateActive = gateObj?.active === true && (gateProx > 0.05 || gateHush > 0.05);
   const gatePhase = typeof gateObj?.phase === 'string' && gateObj.phase ? gateObj.phase : '';
   const gateDetail = gateActive
-    ? gatePhase
+    ? gatePhase && gatePhase !== 'idle'
       ? `Gate ${gatePhase}`
       : gateHush > 0.15
         ? 'Orbital Hush'
@@ -453,14 +454,26 @@ export function extractDirectorTelemetry(
   const maglevActive = maglevObj?.active === true && maglevSpeed > 0.25;
   const maglevDetail = maglevActive ? `${Math.round(maglevSpeed)} m/s` : 'Standby';
 
+  const rawSoaringSpeed = soaringObj?.airspeedMps ?? soaringObj?.speedMps;
   const soaringSpeed =
-    typeof soaringObj?.speedMps === 'number' && Number.isFinite(soaringObj.speedMps)
-      ? Math.max(0, soaringObj.speedMps)
+    typeof rawSoaringSpeed === 'number' && Number.isFinite(rawSoaringSpeed)
+      ? Math.max(0, rawSoaringSpeed)
       : 0;
-  const soaringThermal = soaringObj?.inThermal === true;
-  const soaringCloud = soaringObj?.inCloud === true;
+  const soaringThermal =
+    soaringObj?.inThermal === true ||
+    (typeof soaringObj?.thermalLift === 'number' &&
+      Number.isFinite(soaringObj.thermalLift) &&
+      soaringObj.thermalLift >= 0.45);
+  const soaringCloud =
+    soaringObj?.inCloud === true ||
+    (typeof soaringObj?.cloudMoisture === 'number' &&
+      Number.isFinite(soaringObj.cloudMoisture) &&
+      soaringObj.cloudMoisture >= 0.5);
+  const soaringVacuumSilent = soaringObj?.vacuumSilent === true;
   const soaringActive =
-    soaringObj?.active === true && (soaringThermal || soaringCloud || soaringSpeed > 20);
+    soaringObj?.active === true &&
+    !soaringVacuumSilent &&
+    (soaringThermal || soaringCloud || soaringSpeed > 20);
   const soaringDetail = soaringActive
     ? soaringThermal
       ? 'Thermal'
