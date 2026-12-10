@@ -61,40 +61,64 @@ function clampFinite(value: unknown, lo: number, hi: number, fallback: number): 
   return clamped === 0 ? 0 : clamped;
 }
 
+function ownProp<T>(obj: Record<string, unknown>, key: string): T | undefined {
+  return Object.hasOwn(obj, key) ? (obj[key] as T) : undefined;
+}
+
+const DEFAULT_SKY_RIDERS_CONFIG: SkyRidersConfigInput = {
+  enabled: true,
+  reducedMotion: false,
+  drawDistanceM: SKY_RIDERS_DEFAULT_DRAW_DIST_M,
+};
+
 /** Validates and clamps incoming `SkyRidersPass` bridge configuration safely. */
 export function sanitizeSkyRidersConfig(
   raw: unknown,
-  prev: SkyRidersConfigInput = {
-    enabled: true,
-    reducedMotion: false,
-    drawDistanceM: SKY_RIDERS_DEFAULT_DRAW_DIST_M,
-  },
+  prev: SkyRidersConfigInput = DEFAULT_SKY_RIDERS_CONFIG,
 ): SkyRidersConfigInput {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return prev;
-  const msg = raw as Partial<SkyRidersConfigInput>;
-  return {
-    enabled: typeof msg.enabled === 'boolean' ? msg.enabled : prev.enabled,
-    reducedMotion: typeof msg.reducedMotion === 'boolean' ? msg.reducedMotion : prev.reducedMotion,
-    drawDistanceM:
-      msg.drawDistanceM !== undefined
-        ? clampFinite(
-            msg.drawDistanceM,
+  const safePrev: SkyRidersConfigInput =
+    prev && typeof prev === 'object' && !Array.isArray(prev)
+      ? {
+          enabled: typeof prev.enabled === 'boolean' ? prev.enabled : true,
+          reducedMotion: typeof prev.reducedMotion === 'boolean' ? prev.reducedMotion : false,
+          drawDistanceM: clampFinite(
+            prev.drawDistanceM,
             SKY_RIDERS_MIN_DRAW_DIST_M,
             SKY_RIDERS_MAX_DRAW_DIST_M,
-            prev.drawDistanceM,
+            SKY_RIDERS_DEFAULT_DRAW_DIST_M,
+          ),
+        }
+      : DEFAULT_SKY_RIDERS_CONFIG;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return safePrev;
+  const rec = raw as Record<string, unknown>;
+  const rawEnabled = ownProp<unknown>(rec, 'enabled');
+  const rawReducedMotion = ownProp<unknown>(rec, 'reducedMotion');
+  const rawDrawDistanceM = ownProp<unknown>(rec, 'drawDistanceM');
+  return {
+    enabled: typeof rawEnabled === 'boolean' ? rawEnabled : safePrev.enabled,
+    reducedMotion:
+      typeof rawReducedMotion === 'boolean' ? rawReducedMotion : safePrev.reducedMotion,
+    drawDistanceM:
+      rawDrawDistanceM !== undefined
+        ? clampFinite(
+            rawDrawDistanceM,
+            SKY_RIDERS_MIN_DRAW_DIST_M,
+            SKY_RIDERS_MAX_DRAW_DIST_M,
+            safePrev.drawDistanceM,
           )
-        : prev.drawDistanceM,
+        : safePrev.drawDistanceM,
   };
 }
 
-function isSkyRidersPortMsg(raw: unknown): raw is SkyRidersPortMessage {
+export function isSkyRidersPortMessage(raw: unknown): raw is SkyRidersPortMessage {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
-  const candidate = raw as Partial<SkyRidersPortMessage>;
+  const rec = raw as Record<string, unknown>;
+  const port = ownProp<unknown>(rec, 'port');
   return (
-    Object.hasOwn(candidate, SKY_RIDERS_PORT_KEY) &&
-    candidate.__arcwardSkyRidersPort === true &&
-    !!candidate.port &&
-    typeof (candidate.port as MessagePort).addEventListener === 'function'
+    Object.hasOwn(rec, SKY_RIDERS_PORT_KEY) &&
+    rec[SKY_RIDERS_PORT_KEY] === true &&
+    !!port &&
+    typeof (port as Partial<MessagePort>).addEventListener === 'function'
   );
 }
 
@@ -126,9 +150,11 @@ export function attachSkyRidersRenderBridge(
   };
 
   const onPortMessage = (ev: MessageEvent<unknown>): void => {
-    const data = ev?.data as Partial<SkyRidersPortPayload> | null | undefined;
-    if (!data || typeof data !== 'object' || Array.isArray(data)) return;
-    if (data.type === 'clear') {
+    const raw = ev?.data;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
+    const rec = raw as Record<string, unknown>;
+    const msgType = ownProp<unknown>(rec, 'type');
+    if (msgType === 'clear') {
       latestConfig = {
         ...latestConfig,
         enabled: false,
@@ -136,18 +162,19 @@ export function attachSkyRidersRenderBridge(
       pushToTakers();
       return;
     }
-    if (data.type === 'setReducedMotion') {
-      if (typeof data.reducedMotion === 'boolean') {
+    if (msgType === 'setReducedMotion') {
+      const nextRm = ownProp<unknown>(rec, 'reducedMotion');
+      if (typeof nextRm === 'boolean') {
         latestConfig = {
           ...latestConfig,
-          reducedMotion: data.reducedMotion,
+          reducedMotion: nextRm,
         };
         pushToTakers();
       }
       return;
     }
-    if (data.type === 'setConfig') {
-      latestConfig = sanitizeSkyRidersConfig(data, latestConfig);
+    if (msgType === 'setConfig') {
+      latestConfig = sanitizeSkyRidersConfig(rec, latestConfig);
       pushToTakers();
     }
   };
@@ -171,18 +198,24 @@ export function attachSkyRidersRenderBridge(
     }
   };
 
-  scope.addEventListener('message', (ev: MessageEvent<unknown>) => {
-    if (isSkyRidersPortMsg(ev?.data)) {
-      bindPort(ev.data.port);
-    }
-  });
+  try {
+    scope?.addEventListener?.('message', (ev: MessageEvent<unknown>) => {
+      if (isSkyRidersPortMessage(ev?.data)) {
+        bindPort(ev.data.port);
+      }
+    });
+  } catch {
+    // Isolate non-standard worker scopes.
+  }
 
-  const baseOnInit = baseHooks.onInit;
-  const baseOnRing = baseHooks.onRing;
-  const baseOnPasses = baseHooks.onPasses;
+  const safeHooks: RenderWorkerHooks =
+    baseHooks && typeof baseHooks === 'object' && !Array.isArray(baseHooks) ? baseHooks : {};
+  const baseOnInit = typeof safeHooks.onInit === 'function' ? safeHooks.onInit : undefined;
+  const baseOnRing = typeof safeHooks.onRing === 'function' ? safeHooks.onRing : undefined;
+  const baseOnPasses = typeof safeHooks.onPasses === 'function' ? safeHooks.onPasses : undefined;
 
   return {
-    ...baseHooks,
+    ...safeHooks,
     ...(baseOnInit ? { onInit: (init) => baseOnInit(init) } : {}),
     onRing(spec: RingSpec) {
       pushToTakers();
@@ -208,6 +241,7 @@ export function createSkyRidersSender(port: MessagePort | null | undefined): Sky
   };
   return {
     setConfig(opts) {
+      if (!opts || typeof opts !== 'object' || Array.isArray(opts)) return;
       post({
         type: 'setConfig',
         ...(opts.enabled !== undefined ? { enabled: Boolean(opts.enabled) } : {}),
