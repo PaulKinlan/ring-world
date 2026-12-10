@@ -779,7 +779,7 @@ describe('audio-compass — boot HUD, Alt+Shift+8 guards, captions & 120 Hz-safe
     }
 
     const expectedGenerators: ReadonlyArray<readonly [string, string]> = [
-      ['ring-v1', 'Ringworld Temperate'],
+      ['ring-v1', 'Ring Habitat Temperate'],
       ['oneill-habitat-v1', "O'Neill Interior FDN"],
       ['oneill-banded-v1', "O'Neill Banded Interior"],
       ['volcanic-caldera-v1', 'Volcanic Geothermal'],

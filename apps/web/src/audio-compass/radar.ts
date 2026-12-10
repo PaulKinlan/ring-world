@@ -27,7 +27,7 @@ export type AudioCompassConcreteCategory = Exclude<AudioCompassCueCategory, 'all
 
 /** Human-readable soundscape profile mapped across all 20 built-in world generators. */
 const GENERATOR_SOUNDSCAPE_CLASSES: Readonly<Record<string, string>> = {
-  'ring-v1': 'Ringworld Temperate',
+  'ring-v1': 'Ring Habitat Temperate',
   'oneill-habitat-v1': "O'Neill Interior FDN",
   'oneill-banded-v1': "O'Neill Banded Interior",
   'volcanic-caldera-v1': 'Volcanic Geothermal',
@@ -67,7 +67,7 @@ export function resolveAudioCompassSoundscapeClass(
       ? "O'Neill Banded Interior"
       : "O'Neill Interior FDN";
   }
-  return 'Ringworld Temperate';
+  return 'Ring Habitat Temperate';
 }
 
 /** Live acoustic habitat classification shown in the Audio Compass status strip. */
