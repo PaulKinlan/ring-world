@@ -15,11 +15,10 @@ import {
 } from '@arcward/core';
 import {
   applySharedColorViewport,
-  createSharedColorPipelines,
   type HifiFrameContext,
   resolveSharedColorPipeline,
 } from '../frame/hifi-hooks.ts';
-import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
+import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { composeWgsl } from '../wgsl/index.ts';
 import cloudGloriesBodyWgsl from './cloud-glories.wgsl?raw';
 import { packCloudGloriesInto } from './model.ts';
@@ -68,6 +67,16 @@ function safeDestroy(resource: { destroy(): void } | null | undefined): void {
   } catch {
     // Ignore device-lost / double-destroy errors during teardown.
   }
+}
+
+async function compilePipeline(
+  device: GPUDevice,
+  desc: GPURenderPipelineDescriptor,
+): Promise<GPURenderPipeline> {
+  if (typeof device.createRenderPipelineAsync === 'function') {
+    return device.createRenderPipelineAsync(desc);
+  }
+  return device.createRenderPipeline(desc);
 }
 
 export interface CloudGloriesPassOptions {
@@ -197,32 +206,52 @@ export class CloudGloriesPass implements RenderPass {
         label: useF16 ? 'cloud-glories-f16' : 'cloud-glories-f32',
         code: buildCloudGloriesShaderWgsl(useF16),
       });
+      const fragmentState: GPUFragmentState = {
+        module,
+        entryPoint: 'fsMain',
+        targets: [
+          {
+            format: SCENE_COLOR_FORMAT,
+            blend: {
+              color: { operation: 'add', srcFactor: 'one', dstFactor: 'one' },
+              alpha: { operation: 'add', srcFactor: 'zero', dstFactor: 'one' },
+            },
+          },
+        ],
+      };
       const baseDesc: GPURenderPipelineDescriptor = {
         label: 'cloud-glories.pipeline',
         layout: pipelineLayout,
         vertex: { module, entryPoint: 'vsMain' },
-        fragment: {
-          module,
-          entryPoint: 'fsMain',
-          targets: [
-            {
-              format: SCENE_COLOR_FORMAT,
-              blend: {
-                color: { operation: 'add', srcFactor: 'one', dstFactor: 'one' },
-                alpha: { operation: 'add', srcFactor: 'zero', dstFactor: 'one' },
-              },
-            },
-          ],
-        },
+        fragment: fragmentState,
         primitive: { topology: 'triangle-list', cullMode: 'none' },
       };
 
-      const pipelines = await createSharedColorPipelines(
-        device,
-        baseDesc,
-        () => this.#initToken !== token || this.#destroyed,
-      );
-      if (!pipelines || this.#initToken !== token || this.#destroyed) {
+      const depthless = await compilePipeline(device, baseDesc);
+      if (this.#initToken !== token || this.#destroyed) {
+        return;
+      }
+
+      const roDesc: GPURenderPipelineDescriptor = {
+        ...baseDesc,
+        label: 'cloud-glories.ro-depth',
+        vertex: {
+          module,
+          entryPoint: 'vsMain',
+          constants: { CG_EARLY_Z: 1 },
+        },
+        fragment: {
+          ...fragmentState,
+          constants: { CG_EARLY_Z: 1 },
+        },
+        depthStencil: {
+          format: SCENE_DEPTH_FORMAT,
+          depthWriteEnabled: false,
+          depthCompare: 'less',
+        },
+      };
+      const readOnlyDepth = await compilePipeline(device, roDesc);
+      if (this.#initToken !== token || this.#destroyed) {
         return;
       }
 
@@ -238,8 +267,8 @@ export class CloudGloriesPass implements RenderPass {
       }
 
       this.#layout = layout;
-      this.#pipeline = pipelines.depthless;
-      this.#readOnlyDepthPipeline = pipelines.readOnlyDepth;
+      this.#pipeline = depthless;
+      this.#readOnlyDepthPipeline = readOnlyDepth;
       this.#uniformBuffer = uniformBuffer;
       this.#usingF16 = useF16;
       this.#stats.usingF16 = useF16;
@@ -355,7 +384,7 @@ export class CloudGloriesPass implements RenderPass {
       );
       shared.encoder.setPipeline(sharedPipe);
       shared.encoder.setBindGroup(0, this.#bindGroup);
-      shared.encoder.draw(3, 1);
+      shared.encoder.draw(6, 1);
       this.#recordDraw(packed, true);
       return;
     }
@@ -373,7 +402,7 @@ export class CloudGloriesPass implements RenderPass {
       );
       pass.setPipeline(pipeline);
       pass.setBindGroup(0, this.#bindGroup);
-      pass.draw(3, 1);
+      pass.draw(6, 1);
     } finally {
       try {
         pass?.end();

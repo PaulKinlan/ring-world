@@ -8,6 +8,10 @@
 //   cleanly visible through Option B glass strips (and unobstructed in orbital exterior space).
 // - Dual `shader-f16` (`or_f`/`or_vec3`) + `f32`, power-free math, zero derivatives, all `smoothstep(lo < hi)`.
 
+const OR_INV_TWO_PI: f32 = 0.15915494309;
+const OR_TWO_PI: f32 = 6.28318530718;
+override OR_EARLY_Z: bool = false;
+
 struct OrbitalRelaysParams {
   camFwd: vec4<f32>,  // xyz, tanHalfY
   camRight: vec4<f32>,// xyz, tanHalfX
@@ -25,21 +29,112 @@ struct OrbitalRelaysParams {
 
 struct VsOut {
   @builtin(position) pos: vec4<f32>,
-  @location(0) uv: vec2<f32>,
+  @location(0) rawRay: vec3<f32>,
+  @location(1) @interpolate(flat) starTint: or_vec3,
 };
+
+fn or_include_bound_pt(
+  px: f32,
+  py: f32,
+  strip1: vec4<f32>, // (a1, b1, lo1, hi1)
+  strip2: vec4<f32>, // (a2, b2, lo2, hi2)
+  bounds: ptr<function, vec4<f32>>, // (minX, maxX, minY, maxY)
+) {
+  if (px < -1.0001 || px > 1.0001 || py < -1.0001 || py > 1.0001) {
+    return;
+  }
+  let s1 = strip1.x * px + strip1.y * py;
+  let s2 = strip2.x * px + strip2.y * py;
+  if (
+    s1 >= strip1.z - 1e-4 && s1 <= strip1.w + 1e-4 &&
+    s2 >= strip2.z - 1e-4 && s2 <= strip2.w + 1e-4
+  ) {
+    let cx = clamp(px, -1.0, 1.0);
+    let cy = clamp(py, -1.0, 1.0);
+    *bounds = vec4<f32>(
+      min((*bounds).x, cx),
+      max((*bounds).y, cx),
+      min((*bounds).z, cy),
+      max((*bounds).w, cy),
+    );
+  }
+}
+
+fn or_include_line_box(
+  a: f32,
+  b: f32,
+  rhs: f32,
+  strip1: vec4<f32>,
+  strip2: vec4<f32>,
+  bounds: ptr<function, vec4<f32>>,
+) {
+  if (abs(a) > 1e-6) {
+    or_include_bound_pt((rhs + b) / a, -1.0, strip1, strip2, bounds);
+    or_include_bound_pt((rhs - b) / a, 1.0, strip1, strip2, bounds);
+  }
+  if (abs(b) > 1e-6) {
+    or_include_bound_pt(-1.0, (rhs + a) / b, strip1, strip2, bounds);
+    or_include_bound_pt(1.0, (rhs - a) / b, strip1, strip2, bounds);
+  }
+}
 
 @vertex
 fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
-  let x = f32(i32(vid & 1u) * 4 - 1);
-  let y = f32(i32((vid >> 1u) & 1u) * 4 - 1);
+  let rVec = orp.camRight.xyz * orp.camRight.w;
+  let uVec = orp.camUp.xyz * orp.camFwd.w;
+  let fVec = orp.camFwd.xyz;
+  let lMax = sqrt(1.0 + orp.camRight.w * orp.camRight.w + orp.camFwd.w * orp.camFwd.w);
+
+  let minZ = select(orp.band.x * lMax, orp.band.x, orp.band.x >= 0.0);
+  let maxZ = select(orp.band.y, orp.band.y * lMax, orp.band.y >= 0.0);
+  let cosL = orp.lane.x;
+  let sinL = orp.lane.y;
+  let lxR = -rVec.x * sinL + rVec.y * cosL;
+  let lxU = -uVec.x * sinL + uVec.y * cosL;
+  let lxF = -fVec.x * sinL + fVec.y * cosL;
+  let margin = 0.266 * lMax;
+
+  let strip1 = vec4<f32>(rVec.z, uVec.z, minZ - fVec.z, maxZ - fVec.z);
+  let strip2 = vec4<f32>(lxR, lxU, -margin - lxF, margin - lxF);
+  var bounds = vec4<f32>(2.0, -2.0, 2.0, -2.0);
+
+  or_include_bound_pt(-1.0, -1.0, strip1, strip2, &bounds);
+  or_include_bound_pt( 1.0, -1.0, strip1, strip2, &bounds);
+  or_include_bound_pt( 1.0,  1.0, strip1, strip2, &bounds);
+  or_include_bound_pt(-1.0,  1.0, strip1, strip2, &bounds);
+  or_include_line_box(strip1.x, strip1.y, strip1.z, strip1, strip2, &bounds);
+  or_include_line_box(strip1.x, strip1.y, strip1.w, strip1, strip2, &bounds);
+  or_include_line_box(strip2.x, strip2.y, strip2.z, strip1, strip2, &bounds);
+  or_include_line_box(strip2.x, strip2.y, strip2.w, strip1, strip2, &bounds);
+
+  let det = strip1.x * strip2.y - strip2.x * strip1.y;
+  if (abs(det) > 1e-6) {
+    let invDet = 1.0 / det;
+    or_include_bound_pt((strip1.z * strip2.y - strip2.z * strip1.y) * invDet, (strip1.x * strip2.z - strip2.x * strip1.z) * invDet, strip1, strip2, &bounds);
+    or_include_bound_pt((strip1.w * strip2.y - strip2.z * strip1.y) * invDet, (strip1.x * strip2.z - strip2.x * strip1.w) * invDet, strip1, strip2, &bounds);
+    or_include_bound_pt((strip1.z * strip2.y - strip2.w * strip1.y) * invDet, (strip1.x * strip2.w - strip2.x * strip1.z) * invDet, strip1, strip2, &bounds);
+    or_include_bound_pt((strip1.w * strip2.y - strip2.w * strip1.y) * invDet, (strip1.x * strip2.w - strip2.x * strip1.w) * invDet, strip1, strip2, &bounds);
+  }
+
+  var minX = bounds.x;
+  var maxX = bounds.y;
+  var minY = bounds.z;
+  var maxY = bounds.w;
+  if (minX > maxX) {
+    minX = 0.0;
+    maxX = 0.0;
+    minY = 0.0;
+    maxY = 0.0;
+  }
+
+  let x = select(minX, maxX, vid == 1u || vid == 4u || vid == 5u);
+  let y = select(minY, maxY, vid == 2u || vid == 3u || vid == 5u);
   var out: VsOut;
   out.pos = vec4<f32>(x, y, 0.0, 1.0);
-  out.uv = vec2<f32>(x * 0.5 + 0.5, 0.5 - y * 0.5);
+  out.rawRay = fVec + rVec * x + uVec * y;
+  out.starTint = or_vec3(or_f(orp.star.x), or_f(orp.star.y), or_f(orp.star.z));
   return out;
 }
-
-const OR_INV_TWO_PI: f32 = 0.15915494309;
-const OR_TWO_PI: f32 = 6.28318530718;
 
 // Analytic O(1) O'Neill Option B barrel Window Strip mask matching `orbitalRelaysWindowMask` in model.ts.
 fn or_oneill_window_mask(ray: vec3<f32>) -> f32 {
@@ -108,46 +203,48 @@ fn eval_relay_track(
   let cyanBeacon = or_vec3(or_f(0.42), or_f(0.86), or_f(1.00));
   let laneMist = mix(cyanBeacon, starTint, or_f(0.50));
 
-  // Gossamer high-orbit traffic lane shimmer.
-  let laneCore = 1.0 / (1.0 + dCross * dCross * 3600.0);
-  var accum = laneMist * or_f(laneCore * (0.045 + 0.035 * sunlit));
+  let dC2 = or_f(dCross * dCross);
+  let laneCore = or_f(1.0) / (or_f(1.0) + dC2 * or_f(3600.0));
+  var accum = laneMist * (laneCore * or_f(0.045 + 0.035 * sunlit));
 
   // Periodic moving satellites / mirror-maintenance drones along the track.
-  let uPhase = fract((alongCoord + animTimeS * speedRadS + seedPhase) * trainCount * OR_INV_TWO_PI);
-  let cellId = floor((alongCoord + animTimeS * speedRadS + seedPhase) * trainCount * OR_INV_TWO_PI);
-  let dAlong = abs(uPhase - 0.5) / trainCount * OR_TWO_PI;
+  let scaledPhase = (alongCoord + animTimeS * speedRadS + seedPhase) * trainCount * OR_INV_TWO_PI;
+  let cellId = floor(scaledPhase);
+  let uPhase = scaledPhase - cellId;
+  let dAlong = abs(uPhase - 0.5) * (OR_TWO_PI / trainCount);
+  let dA2 = or_f(dAlong * dAlong);
 
   // Crisp solar-mirror star glint + cross-diffraction micro-spike.
-  let r2 = dAlong * dAlong + dCross * dCross;
-  let coreGlint = 1.0 / (1.0 + r2 * 22000.0);
-  let spikeH = 1.0 / (1.0 + dCross * dCross * 45000.0 + dAlong * dAlong * 1800.0);
-  let spikeV = 1.0 / (1.0 + dAlong * dAlong * 45000.0 + dCross * dCross * 1800.0);
+  let r2 = dA2 + dC2;
+  let coreGlint = or_f(1.0) / (or_f(1.0) + r2 * or_f(22000.0));
+  let spikeH = or_f(1.0) / (or_f(1.0) + dC2 * or_f(45000.0) + dA2 * or_f(1800.0));
+  let spikeV = or_f(1.0) / (or_f(1.0) + dA2 * or_f(45000.0) + dC2 * or_f(1800.0));
 
   // Subtle trailing orbital wake behind each craft (`uPhase < 0.5`).
-  let wakeAlong = clamp((0.5 - uPhase) / 0.24, 0.0, 1.0);
-  let wakeMask = smoothstep(0.0, 0.08, 0.5 - uPhase) * (1.0 - wakeAlong) * (1.0 - wakeAlong);
-  let wakeBand = (1.0 / (1.0 + dCross * dCross * 18000.0)) * wakeMask;
+  let remPhase = max(0.5 - uPhase, 0.0);
+  var wakeTerm = or_f(0.0);
+  if (remPhase > 0.0 && remPhase < 0.24) {
+    let wakeAlong = remPhase * (1.0 / 0.24);
+    let wakeInv = or_f(1.0 - wakeAlong);
+    let wakeMask = or_f(smoothstep(0.0, 0.08, remPhase)) * wakeInv * wakeInv;
+    wakeTerm = (or_f(1.0) / (or_f(1.0) + dC2 * or_f(18000.0))) * wakeMask * or_f(0.14 + 0.10 * isDrone);
+  }
 
   // Calm WCAG 2.3.1 pulse (<= 0.16 Hz, frozen at animTimeS = 0 under reducedMotion).
   let pulse = 0.72 + 0.28 * sin(animTimeS * 0.85 + cellId * 2.31 + seedPhase);
-  let solarFlare = (0.35 + 0.65 * sunlit) * pulse;
+  let solarFlare = or_f((0.35 + 0.65 * sunlit) * pulse);
   let glintColor = mix(cyanBeacon, goldGlint, or_f(0.35 + 0.55 * sunlit - 0.20 * isDrone));
 
   accum = accum
-    + glintColor * or_f((coreGlint * 0.72 + (spikeH + spikeV) * 0.18) * solarFlare)
-    + cyanBeacon * or_f(wakeBand * (0.14 + 0.10 * isDrone));
+    + glintColor * ((coreGlint * or_f(0.72) + (spikeH + spikeV) * or_f(0.18)) * solarFlare)
+    + cyanBeacon * wakeTerm;
 
   return accum;
 }
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
-  let ndc = vec2<f32>(in.uv.x * 2.0 - 1.0, 1.0 - in.uv.y * 2.0);
-  let ray = normalize(
-    orp.camFwd.xyz
-    + orp.camRight.xyz * (ndc.x * orp.camRight.w)
-    + orp.camUp.xyz * (ndc.y * orp.camFwd.w)
-  );
+  let ray = normalize(in.rawRay);
 
   // 1. Fast elevation-band early-out strictly BEFORE textureLoad(depthTex).
   if (ray.z < orp.band.x || ray.z > orp.band.y) {
@@ -162,6 +259,9 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
   if (abs(laneY) > 0.36) {
     return vec4<f32>(0.0);
   }
+  if (laneY > 0.245 || laneY < -0.265) {
+    return vec4<f32>(0.0);
+  }
 
   // 3. Analytic O'Neill Option B barrel Window Strip early-out strictly BEFORE depthTex load.
   var windowMask: f32 = 1.0;
@@ -172,12 +272,14 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     }
   }
 
-  // 4. Reversed-Z open-sky depth occlusion gate.
-  let dim = textureDimensions(depthTex);
-  let px = clamp(vec2<i32>(in.pos.xy), vec2<i32>(0, 0), vec2<i32>(dim) - vec2<i32>(1, 1));
-  let sceneDepth = textureLoad(depthTex, px, 0);
-  if (sceneDepth > 1e-6) {
-    return vec4<f32>(0.0);
+  // 4. Reversed-Z open-sky depth occlusion gate (skipped by HW depthCompare:'equal' on OR_EARLY_Z).
+  if (!OR_EARLY_Z) {
+    let dim = textureDimensions(depthTex);
+    let px = clamp(vec2<i32>(in.pos.xy), vec2<i32>(0, 0), vec2<i32>(dim) - vec2<i32>(1, 1));
+    let sceneDepth = textureLoad(depthTex, px, 0);
+    if (sceneDepth > 1e-6) {
+      return vec4<f32>(0.0);
+    }
   }
 
   // Project sky ray onto the orbital corridor great-circle coordinates `(alongCoord, crossCoord)`.
@@ -190,7 +292,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
   let maxHdr = orp.params.w;
   let sunlit = orp.lane.z;
   let isCylinder = orp.camUp.w;
-  let starTint = or_vec3(or_f(orp.star.x), or_f(orp.star.y), or_f(orp.star.z));
+  let starTint = in.starTint;
 
   // Smooth elevation envelope fading cleanly near horizon (`0.10..0.20`) and zenith (`0.82..0.92`).
   let elevEnv = smoothstep(0.10, 0.20, ray.z) * (1.0 - smoothstep(0.82, 0.92, ray.z));

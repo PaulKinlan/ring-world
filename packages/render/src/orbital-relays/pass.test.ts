@@ -259,6 +259,73 @@ describe('OrbitalRelaysPass (M6 ?flags=orbital-relays)', () => {
     pass.destroy();
   });
 
+  it('compiles OR_EARLY_Z equal read-only depth pipeline, emits draw(6), and handles sync fallback & teardown', async () => {
+    for (const src of [ORBITAL_RELAYS_SHADER_WGSL, ORBITAL_RELAYS_SHADER_F16_WGSL]) {
+      expect(src).toContain('override OR_EARLY_Z: bool = false;');
+      expect(src).toContain('fn or_include_bound_pt(');
+    }
+
+    const pipelineDescs: GPURenderPipelineDescriptor[] = [];
+    const syncDevice = {
+      features: new Set<string>(),
+      createShaderModule: () => ({}),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createRenderPipeline: (desc: GPURenderPipelineDescriptor) => {
+        pipelineDescs.push(desc);
+        return { label: desc.label };
+      },
+      createBuffer: () => ({ destroy: () => {} }),
+      createBindGroup: () => ({}),
+      queue: { writeBuffer: () => {} },
+    } as unknown as GPUDevice;
+
+    const drawCalls: number[][] = [];
+    const sharedEncoder = {
+      setViewport: () => {},
+      setScissorRect: () => {},
+      setPipeline: () => {},
+      setBindGroup: () => {},
+      draw: (...args: number[]) => drawCalls.push(args),
+    } as unknown as GPURenderPassEncoder;
+
+    const pass = new OrbitalRelaysPass();
+    const ring = makeOpenRing();
+    await pass.init(syncDevice, ring);
+    expect(pass.usingF16).toBe(false);
+    expect(pipelineDescs).toHaveLength(2);
+    expect(pipelineDescs[0]?.depthStencil).toBeUndefined();
+    expect(pipelineDescs[1]?.depthStencil).toMatchObject({
+      depthWriteEnabled: false,
+      depthCompare: 'equal',
+    });
+    expect(pipelineDescs[1]?.vertex.constants).toEqual({ OR_EARLY_Z: 1 });
+    expect(pipelineDescs[1]?.fragment?.constants).toEqual({ OR_EARLY_Z: 1 });
+
+    pass.encode({
+      device: syncDevice,
+      encoder: {
+        beginRenderPass: () => {
+          throw new Error('should coalesce');
+        },
+      },
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      view: { ...emptyViewState(), h: 80, yaw: 0, pitch: 0.45, fovRad: 1.0 },
+      ring,
+      timeS: 20,
+      width: 1280,
+      height: 720,
+      quality: 'high',
+      sharedColorPass: { encoder: sharedEncoder, hasDepth: true, hasReadOnlyDepth: true },
+    } as unknown as FrameContext);
+
+    expect(pass.lastCoalesced).toBe(true);
+    expect(drawCalls).toEqual([[6, 1, 0, 0]]);
+    pass.destroy();
+  });
+
   it('packs uniforms well inside CPU budget (real target < 0.05 ms/call)', async () => {
     const ring = makeOpenRing();
     const scratch = createOrbitalRelaysScratch();

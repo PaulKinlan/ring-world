@@ -15,11 +15,10 @@ import {
 } from '@arcward/core';
 import {
   applySharedColorViewport,
-  createSharedColorPipelines,
   type HifiFrameContext,
   resolveSharedColorPipeline,
 } from '../frame/hifi-hooks.ts';
-import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
+import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { composeWgsl } from '../wgsl/index.ts';
 import {
   createOrbitalRelaysPackResult,
@@ -72,6 +71,16 @@ function safeDestroy(resource: { destroy(): void } | null | undefined): void {
   } catch {
     // Ignore lost-device cleanup errors during teardown.
   }
+}
+
+async function compilePipeline(
+  device: GPUDevice,
+  desc: GPURenderPipelineDescriptor,
+): Promise<GPURenderPipeline> {
+  if (typeof device.createRenderPipelineAsync === 'function') {
+    return device.createRenderPipelineAsync(desc);
+  }
+  return device.createRenderPipeline(desc);
 }
 
 export class OrbitalRelaysPass implements RenderPass {
@@ -177,32 +186,51 @@ export class OrbitalRelaysPass implements RenderPass {
         label: 'orbital-relays',
         bindGroupLayouts: [layout],
       });
+      const fragmentState: GPUFragmentState = {
+        module,
+        entryPoint: 'fs_main',
+        targets: [
+          {
+            format: SCENE_COLOR_FORMAT,
+            blend: {
+              color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+              alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+            },
+          },
+        ],
+      };
       const baseDesc: GPURenderPipelineDescriptor = {
         label: 'orbital-relays',
         layout: pipelineLayout,
         vertex: { module, entryPoint: 'vs_main' },
-        fragment: {
-          module,
-          entryPoint: 'fs_main',
-          targets: [
-            {
-              format: SCENE_COLOR_FORMAT,
-              blend: {
-                color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
-                alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
-              },
-            },
-          ],
-        },
+        fragment: fragmentState,
         primitive: { topology: 'triangle-list', cullMode: 'none' },
       };
-      const pipelines = await createSharedColorPipelines(
-        device,
-        baseDesc,
-        () => this.#destroyed || token !== this.#initToken,
-      );
+      const depthless = await compilePipeline(device, baseDesc);
+      if (this.#destroyed || token !== this.#initToken) {
+        return;
+      }
 
-      if (!pipelines || this.#destroyed || token !== this.#initToken) {
+      const roDesc: GPURenderPipelineDescriptor = {
+        ...baseDesc,
+        label: 'orbital-relays.ro-depth',
+        vertex: {
+          module,
+          entryPoint: 'vs_main',
+          constants: { OR_EARLY_Z: 1 },
+        },
+        fragment: {
+          ...fragmentState,
+          constants: { OR_EARLY_Z: 1 },
+        },
+        depthStencil: {
+          format: SCENE_DEPTH_FORMAT,
+          depthWriteEnabled: false,
+          depthCompare: 'equal',
+        },
+      };
+      const readOnlyDepth = await compilePipeline(device, roDesc);
+      if (this.#destroyed || token !== this.#initToken) {
         return;
       }
 
@@ -214,8 +242,8 @@ export class OrbitalRelaysPass implements RenderPass {
 
       this.#device = device;
       this.#layout = layout;
-      this.#pipeline = pipelines.depthless;
-      this.#readOnlyDepthPipeline = pipelines.readOnlyDepth;
+      this.#pipeline = depthless;
+      this.#readOnlyDepthPipeline = readOnlyDepth;
       this.#paramsBuffer = paramsBuffer;
       this.#usingF16 = hasF16;
       paramsBuffer = null;
@@ -312,7 +340,7 @@ export class OrbitalRelaysPass implements RenderPass {
       applySharedColorViewport(shared.encoder, w, h);
       shared.encoder.setPipeline(sharedPipe);
       shared.encoder.setBindGroup(0, this.#bindGroup);
-      shared.encoder.draw(3, 1, 0, 0);
+      shared.encoder.draw(6, 1, 0, 0);
       this.lastCoalesced = true;
       this.lastDrawCalls = 1;
       return;
@@ -325,7 +353,7 @@ export class OrbitalRelaysPass implements RenderPass {
       applySharedColorViewport(rp, w, h);
       rp.setPipeline(pipeline);
       rp.setBindGroup(0, this.#bindGroup);
-      rp.draw(3, 1, 0, 0);
+      rp.draw(6, 1, 0, 0);
       this.lastDrawCalls = 1;
     } finally {
       try {
