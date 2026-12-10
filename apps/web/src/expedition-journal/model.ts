@@ -27,7 +27,7 @@ export const JOURNAL_FILTER_MODES: readonly JournalFilterMode[] = [
   'this-world',
 ];
 
-/** Human-readable titles covering all 20 live `@arcward/worldgen` generators. */
+/** Human-readable titles covering all 26 live `@arcward/worldgen` generators. */
 export const JOURNAL_GENERATOR_LABELS: Readonly<Record<string, string>> = {
   'ring-v1': 'Classic Ringworld',
   'oneill-habitat-v1': "O'Neill Valley",
@@ -49,13 +49,30 @@ export const JOURNAL_GENERATOR_LABELS: Readonly<Record<string, string>> = {
   'cloud-forest-v1': 'Cloud Forest',
   'badlands-hoodoos-v1': 'Painted Badlands & Hoodoos',
   'glacial-lagoons-v1': 'Iceberg Glacial Lagoons',
+  'sea-stacks-v1': 'Sea Stacks',
+  'limestone-cenotes-v1': 'Limestone Cenotes',
+  'mangrove-deltas-v1': 'Mangrove Deltas',
+  'obsidian-steppes-v1': 'Obsidian Steppes',
+  'bioluminescent-fjords-v1': 'Bioluminescent Fjords',
+  'redwood-calderas-v1': 'Redwood Calderas',
 };
 
-/** Returns a human-readable generator label for any built-in or custom generator ID. */
+/** Prototype-safe check for whether `id` has a curated Expedition Journal generator label. */
+export function hasCuratedJournalGenerator(id: unknown): boolean {
+  if (typeof id !== 'string') return false;
+  const key = id.trim().toLowerCase();
+  if (!key) return false;
+  return Object.hasOwn(JOURNAL_GENERATOR_LABELS, key);
+}
+
+/** Returns a human-readable generator label for any built-in or custom generator ID (prototype-safe). */
 export function formatJournalGeneratorName(id: string | null | undefined): string {
   const key = typeof id === 'string' && id.trim().length > 0 ? id.trim() : 'ring-v1';
-  const known = JOURNAL_GENERATOR_LABELS[key];
-  if (known) return known;
+  const lowerKey = key.toLowerCase();
+  if (Object.hasOwn(JOURNAL_GENERATOR_LABELS, lowerKey)) {
+    const known = JOURNAL_GENERATOR_LABELS[lowerKey];
+    if (known) return known;
+  }
   const cleaned = key.replace(/-v\d+$/i, '');
   const words = cleaned
     .split(/[-_\s]+/)
@@ -236,18 +253,20 @@ export function resolveJournalGeneratorId(
 
 /**
  * Resolves O'Neill Option B band-pair count normalizing both even (`bands: 6`) and odd (`bands: 3`)
- * specs to `3` pairs (`6` alternating `3L+3W` strips); returns `0` for Open Rings & Option A.
+ * specs to `3` pairs (`6` alternating `3L+3W` strips); honors explicit Option A (`bands: 1` -> `0`)
+ * while defaulting omitted/non-finite `bands` on `oneill-banded-v1` to `3` pairs (`0` for Open Rings).
  */
 export function resolveJournalBandPairs(
   spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
 ): number {
   if (spec?.ends !== 'caps') return 0;
   const raw = spec.bands;
-  if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 2) {
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    if (raw < 2) return 0;
     const rounded = Math.round(raw);
     return Math.min(12, rounded % 2 === 0 ? rounded / 2 : rounded);
   }
-  if (spec.generator === 'oneill-banded-v1') return 3;
+  if (resolveJournalGeneratorId(spec).toLowerCase() === 'oneill-banded-v1') return 3;
   return 0;
 }
 

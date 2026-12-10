@@ -525,21 +525,36 @@ dialog.aw-ej-dialog button.aw-ej-del-btn:focus-visible {
 html.aw-clean .aw-ej-host,
 body.aw-clean .aw-ej-host,
 body:has(.aw-ui.aw-clean) .aw-ej-host,
-.aw-clean .aw-ej-host {
+.aw-clean .aw-ej-host,
+html.aw-clean dialog.aw-ej-dialog,
+body.aw-clean dialog.aw-ej-dialog,
+body:has(.aw-ui.aw-clean) dialog.aw-ej-dialog,
+.aw-clean dialog.aw-ej-dialog {
   display: none;
 }
-:where(body:has(.aw-oneill-pill:not([hidden]), .aw-first-light:not([hidden]))) dialog.aw-ej-dialog {
+:where(body:has(.aw-oneill-pill:not([hidden]), .aw-first-light:not([hidden]))) dialog.aw-ej-dialog,
+:where(body:has(.aw-live-presence:not([hidden]), .aw-mcpc-trigger:not([hidden]))) dialog.aw-ej-dialog {
   max-height: min(74vh, calc(100vh - 216px));
 }
 :where(body:has(.aw-p-audio-captions:not([hidden]):not(:empty), .aw-toast.aw-show)) dialog.aw-ej-dialog {
   max-height: min(74vh, calc(100vh - 216px));
 }
-:where(body:has(.aw-oneill-pill:not([hidden]), .aw-first-light:not([hidden])):has(.aw-p-audio-captions:not([hidden]):not(:empty), .aw-toast.aw-show)) dialog.aw-ej-dialog {
+:where(body:has(.aw-oneill-pill:not([hidden]), .aw-first-light:not([hidden])):has(.aw-p-audio-captions:not([hidden]):not(:empty), .aw-toast.aw-show)) dialog.aw-ej-dialog,
+:where(body:has(.aw-live-presence:not([hidden]), .aw-mcpc-trigger:not([hidden])):has(.aw-p-audio-captions:not([hidden]):not(:empty), .aw-toast.aw-show)) dialog.aw-ej-dialog {
   max-height: min(68vh, calc(100vh - 260px));
 }
 @media (max-width: 640px) {
   .aw-ej-host {
     left: 10px;
+    max-width: calc(100vw - 20px);
+  }
+  .aw-ej-trigger {
+    min-height: 32px;
+  }
+  dialog.aw-ej-dialog {
+    width: calc(100vw - 24px);
+    max-width: calc(100vw - 24px);
+    padding: 12px;
   }
 }
 @media (forced-colors: active) {
