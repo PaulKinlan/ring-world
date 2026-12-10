@@ -11,6 +11,7 @@ import {
 import {
   CAVES_LIGHTING_FLAG,
   CAVES_LIGHTING_UNIFORM_FLOATS,
+  computeSubterraneanSkyVeil,
   createCaveLightingPackResult,
   deltaAbsS,
   MAX_CAVE_POINT_LIGHTS,
@@ -886,5 +887,125 @@ describe('render-caves-lighting CPU packing and pass lifecycle', () => {
     await pass.waitForPendingPipelines();
     pass.destroy();
     expect(pass.usingF16).toBe(false);
+  });
+
+  it('veils subterranean backface/sky gaps monotonically with enclosure & depth while remaining exact 0 above ground (#3346)', async () => {
+    expect(computeSubterraneanSkyVeil(Number.NaN, 20)).toBe(0);
+    expect(computeSubterraneanSkyVeil(-0.5, 20)).toBe(0);
+    expect(computeSubterraneanSkyVeil(0, 20)).toBe(0);
+    expect(computeSubterraneanSkyVeil(0.05, 20)).toBe(0);
+    expect(computeSubterraneanSkyVeil(1.0, 0)).toBe(0);
+    expect(computeSubterraneanSkyVeil(1.0, 0.5)).toBe(0);
+    const midVeil = computeSubterraneanSkyVeil(0.5, 20);
+    expect(midVeil).toBeGreaterThan(0.35);
+    expect(midVeil).toBeLessThan(0.75);
+    expect(computeSubterraneanSkyVeil(0.95, 20)).toBeCloseTo(0.985, 5);
+    expect(computeSubterraneanSkyVeil(1.0, 23)).toBeCloseTo(0.985, 5);
+
+    // Deep subterranean cavern (-23 m, enclosure=1) with headlamp OFF and 0 shafts must still draw so sky veil runs.
+    const out = new Float32Array(CAVES_LIGHTING_UNIFORM_FLOATS);
+    const res = createCaveLightingPackResult();
+    packCaveLightingUniformsInto(
+      out,
+      {
+        camAbsS: 100,
+        camU: 0,
+        camH: -23,
+        camFwdX: 1,
+        camFwdY: 0,
+        camFwdZ: 0,
+        circumferenceM: 100_000_000,
+        ringRadiusM: 15_915_494,
+        timeS: 10,
+        depthBelowM: 23,
+        enclosure: 1.0,
+        skyLight: 0,
+        sunVisible: 0,
+        sunRgb: [1, 1, 1],
+        shafts: [],
+        pointLights: [],
+        headlamp: { enabled: false, radiusM: 28, intensity: 1.4, colorRgb: [1, 1, 1] },
+      },
+      res,
+    );
+    expect(res.shouldDraw).toBe(true);
+
+    // Above-ground threshold (enclosure <= 0.05) or surface enclosure (depthBelowM = 0) with 0 lights skips completely.
+    packCaveLightingUniformsInto(
+      out,
+      {
+        camAbsS: 100,
+        camU: 0,
+        camH: 10,
+        camFwdX: 1,
+        camFwdY: 0,
+        camFwdZ: 0,
+        circumferenceM: 100_000_000,
+        ringRadiusM: 15_915_494,
+        timeS: 10,
+        depthBelowM: 0,
+        enclosure: 0.05,
+        skyLight: 1,
+        sunVisible: 1,
+        sunRgb: [1, 1, 1],
+        shafts: [],
+        pointLights: [],
+        headlamp: { enabled: false, radiusM: 28, intensity: 1.4, colorRgb: [1, 1, 1] },
+      },
+      res,
+    );
+    expect(res.shouldDraw).toBe(false);
+
+    // Pass uses premultiplied-alpha superset blend and packs veil vec4 at offsets 144..147.
+    const writes: Float32Array[] = [];
+    const pipelineDescs: GPURenderPipelineDescriptor[] = [];
+    const { device, raw, rpEncoder } = makeMockDevice();
+    (
+      raw as unknown as {
+        createRenderPipelineAsync: (desc: GPURenderPipelineDescriptor) => Promise<unknown>;
+      }
+    ).createRenderPipelineAsync = vi.fn(async (desc: GPURenderPipelineDescriptor) => {
+      pipelineDescs.push(desc);
+      return {};
+    });
+    raw.queue.writeBuffer = vi.fn((_buf: unknown, _off: number, data: Float32Array) => {
+      writes.push(new Float32Array(data));
+    });
+
+    const ring = debugRing(17);
+    const pass = new CavesLightingPass();
+    await pass.init(device, ring);
+    expect(pipelineDescs[0]?.fragment?.targets?.[0]?.blend?.color).toEqual({
+      srcFactor: 'one',
+      dstFactor: 'one-minus-src-alpha',
+      operation: 'add',
+    });
+
+    pass.setCaveContext(0, 1.0);
+    pass.setSuitHeadlamp({ enabled: false });
+    pass.encode({
+      device,
+      timeS: 12,
+      width: 1280,
+      height: 720,
+      quality: 'high',
+      ring,
+      view: { ts0: 0, s: 0, u: 0, h: -23, yaw: 0, pitch: 0, fovRad: 1.1 },
+      flags: new Set([flag]),
+      encoder: { beginRenderPass: vi.fn(() => rpEncoder) } as unknown as GPUCommandEncoder,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+    } as unknown as HifiFrameContext);
+
+    expect(pass.lastActive).toBe(true);
+    expect(rpEncoder.draw).toHaveBeenCalledTimes(1);
+    const u = writes[0] as Float32Array;
+    expect(u.length).toBe(148);
+    expect(u[144]).toBeCloseTo(1.0, 5);
+    expect(u[145]).toBeCloseTo(0.985, 5);
+    expect(u[146]).toBeCloseTo(23, 5);
+    expect(CAVES_LIGHTING_SHADER_WGSL).toContain('veil: vec4<f32>');
+    pass.destroy();
   });
 });

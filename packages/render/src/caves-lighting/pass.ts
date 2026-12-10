@@ -19,6 +19,7 @@ import {
   type CaveLightingPackParams,
   type CavePointLightInput,
   type CaveShaftInput,
+  computeSubterraneanSkyVeil,
   createCaveLightingPackResult,
   MAX_CAVE_POINT_LIGHTS,
   MAX_CAVE_SHAFTS,
@@ -26,7 +27,7 @@ import {
   type SuitHeadlampState,
 } from './types.ts';
 
-const SOA_UNIFORM_FLOATS = 36 * 4;
+const SOA_UNIFORM_FLOATS = 37 * 4;
 const SOA_UNIFORM_BYTES = SOA_UNIFORM_FLOATS * Float32Array.BYTES_PER_ELEMENT;
 const SHAFT_ORIGIN_OFFSET = 12;
 const SHAFT_META_OFFSET = 44;
@@ -44,6 +45,7 @@ const SOA_BATCH0_OFFSET = 40;
 const SOA_BATCH_STRIDE = 48;
 const SOA_LAMP_FWD_OFFSET = 136;
 const SOA_PT_FOCUS_OFFSET = 140;
+const SOA_VEIL_OFFSET = 144;
 const LOG2_E = Math.LOG2E;
 const TWO_PI = Math.PI * 2;
 const MAX_CAVE_LIGHT_DIST_M = 360;
@@ -271,7 +273,7 @@ export class CavesLightingPass implements RenderPass {
           {
             format: SCENE_COLOR_FORMAT,
             blend: {
-              color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+              color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
               alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
             },
           },
@@ -348,7 +350,7 @@ export class CavesLightingPass implements RenderPass {
             {
               format: SCENE_COLOR_FORMAT,
               blend: {
-                color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+                color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
                 alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
               },
             },
@@ -476,7 +478,8 @@ export class CavesLightingPass implements RenderPass {
     const activeStarwells = prep.activeStarwells;
 
     const hasBounce = (this.#uniforms[2] ?? 0) > 0.002;
-    if (activeShafts === 0 && activePoints === 0 && !hasBounce) {
+    const hasVeil = (this.#uniforms[SOA_VEIL_OFFSET + 1] ?? 0) > 0.001;
+    if (activeShafts === 0 && activePoints === 0 && !hasBounce && !hasVeil) {
       return;
     }
 
@@ -770,6 +773,12 @@ export class CavesLightingPass implements RenderPass {
     dst[SOA_LAMP_FWD_OFFSET + 1] = fy;
     dst[SOA_LAMP_FWD_OFFSET + 2] = fz;
     dst[SOA_LAMP_FWD_OFFSET + 3] = this.#headlamp.enabled ? 1 : 0;
+    const enclosure = src[2] ?? 0;
+    const depthBelowM = src[11] ?? 0;
+    dst[SOA_VEIL_OFFSET] = enclosure;
+    dst[SOA_VEIL_OFFSET + 1] = computeSubterraneanSkyVeil(enclosure, depthBelowM);
+    dst[SOA_VEIL_OFFSET + 2] = depthBelowM;
+    dst[SOA_VEIL_OFFSET + 3] = 0;
 
     this.#prepResult.activeShafts = keptShafts;
     this.#prepResult.activePoints = keptPoints;

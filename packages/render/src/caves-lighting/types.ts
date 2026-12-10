@@ -118,6 +118,23 @@ function finiteNonNeg(v: number | undefined, fallback: number): number {
 }
 
 /**
+ * Computes subterranean backface/sky occlusion alpha in `[0, 0.985]` from cave `enclosure` in `[0, 1]`
+ * and `depthBelowM` (metres below the terrain surface). Strictly `0` above ground (`enclosure <= 0.05`
+ * or `depthBelowM <= 0.5 m`), ramping smoothly to `0.985` inside deep subterranean caverns
+ * (`enclosure >= 0.90`, `depthBelowM >= 6 m`) so backface-culled daylight sky cannot bleed underground (#3346).
+ */
+export function computeSubterraneanSkyVeil(enclosure: number, depthBelowM: number): number {
+  const e = clamp01(enclosure);
+  const d = Number.isFinite(depthBelowM) && depthBelowM > 0 ? depthBelowM : 0;
+  if (e <= 0.05 || d <= 0.5) return 0;
+  const te = Math.min(1, (e - 0.05) / (0.9 - 0.05));
+  const td = Math.min(1, (d - 0.5) / 5.5);
+  const se = te * te * (3 - 2 * te);
+  const sd = td * td * (3 - 2 * td);
+  return se * sd * 0.985;
+}
+
+/**
  * Packs camera-relative cave shafts, bounce, sky radiance, and torch/suit-lamp point lights into
  * `out` (`Float32Array(CAVES_LIGHTING_UNIFORM_FLOATS)`) without allocating on the frame loop.
  */
@@ -254,7 +271,11 @@ export function packCaveLightingUniformsInto(
   const bounceGain = underground
     ? (0.12 + 0.25 * (1 - clamp01(depthBelowM / 60))) * skyGain * mouthFade
     : 0;
-  const shouldDraw = activePoints > 0 || (underground && (activeShafts > 0 || bounceGain > 0.002));
+  const skyVeil = computeSubterraneanSkyVeil(enclosure, depthBelowM);
+  const shouldDraw =
+    activePoints > 0 ||
+    skyVeil > 0.001 ||
+    (underground && (activeShafts > 0 || bounceGain > 0.002));
 
   // Header vec4s:
   // 0..3 meta: shaftCount, pointCount, enclosure, timeS

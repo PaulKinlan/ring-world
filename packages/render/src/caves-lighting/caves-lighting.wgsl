@@ -39,6 +39,8 @@ struct CaveLightingUniforms {
   // Suit headlamp forward direction (xyz) + active flag (w); per-point spotlight focus in [0, 1].
   lampFwd: vec4<f32>,
   ptFocus: vec4<f32>,
+  // Subterranean sky/backface occlusion veil (#3346): x=enclosure [0,1], y=skyVeilAlpha [0,0.975], z=depthBelowM, w=0.
+  veil: vec4<f32>,
 };
 
 override CL_USE_SPEC: bool = false;
@@ -263,9 +265,16 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let hasShaftB1 = select(runtimeShafts > 4u, CL_SHAFT_MODE > 1u, CL_USE_SPEC);
   let hasPoints = select(runtimePoints > 0u, CL_HAS_POINTS, CL_USE_SPEC);
   let hasBounce = select(cl.counts.z > 0.002, CL_HAS_BOUNCE, CL_USE_SPEC);
+  let enclosure = clamp(cl.veil.x, 0.0, 1.0);
+  let skyVeil = clamp(cl.veil.y, 0.0, 0.99);
+  let hasVeil = skyVeil > 0.001;
   if (!hasSurface && !hasShafts) {
-    // Reject all non-surface sky pixels immediately with zero matrix math when no shafts exist.
-    return vec4<f32>(0.0);
+    if (!hasVeil) {
+      // Reject all above-ground non-surface sky pixels immediately with zero matrix math.
+      return vec4<f32>(0.0);
+    }
+    // Deep cavern sky/backface gap (#3346): veil bright daylight sky cleanly into deep cavern shadow.
+    return vec4<f32>(0.0, 0.0, 0.0, skyVeil);
   }
 
   let invDims = 1.0 / vec2<f32>(dims);
@@ -287,7 +296,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     pC = clipC.xyz / clipCw;
     let d2 = dot(pC, pC);
     if (d2 > 129600.0) {
-      return vec4<f32>(0.0);
+      return select(vec4<f32>(0.0), vec4<f32>(0.0, 0.0, 0.0, skyVeil), hasVeil);
     }
     let invSurfDist = inverseSqrt(max(d2, 1e-8));
     surfDist = d2 * invSurfDist;
@@ -385,7 +394,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     }
   }
 
-  // 3. Gentle warm soil/rock mouth indirect bounce just inside shallow cave mouths.
+  // 3. Gentle warm soil/rock mouth indirect bounce just inside shallow cave mouths (attenuated in sealed deep rock).
   if (hasSurface && hasBounce && cl.counts.z > 0.002) {
     if (!(CL_USE_SPEC && CL_HAS_BOUNCE) && !hasN) {
       nC = reconstructSurfaceNormal(px, dimsM1, invDims, sceneDepth, clipCw, pC);
@@ -393,15 +402,31 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     }
     let upBounce = max(0.0, 0.5 - 0.5 * nC.z);
     let nearFade = exp2(surfDist * (-0.025 * 1.44269504));
+    let sealBounceAtten = 1.0 - smoothstep(0.55, 0.96, enclosure) * 0.92;
     surfRgb +=
       clv3(cl.skyRgb.xyz) *
       clv3(clf(1.05), clf(0.88), clf(0.72)) *
-      clf(cl.counts.z * upBounce * nearFade);
+      clf(cl.counts.z * upBounce * nearFade * sealBounceAtten);
+  }
+
+  var veilAlpha = 0.0;
+  if (hasVeil) {
+    if (!hasSurface) {
+      // Occlude bright daylight sky behind starwell/sinkhole shafts while keeping beamRgb crisp on top.
+      veilAlpha = skyVeil;
+    } else {
+      // Attenuate exposed sunlit underside terrain skirts & distant floating surface geometry inside
+      // sealed caverns while letting suit headlamp, torches, and starwell shafts illuminate rock cleanly.
+      let encDeep = smoothstep(0.25, 0.95, enclosure);
+      let farVeil = encDeep * smoothstep(10.0, 38.0, surfDist) * 0.97;
+      let baseDarken = encDeep * 0.94;
+      veilAlpha = min(skyVeil, max(baseDarken, farVeil));
+    }
   }
 
   let totalRgb = min(vec3<f32>(surfRgb) * distFade + vec3<f32>(beamRgb), vec3<f32>(2.4));
-  if (dot(totalRgb, totalRgb) <= 1e-8) {
+  if (veilAlpha <= 1e-4 && dot(totalRgb, totalRgb) <= 1e-8) {
     return vec4<f32>(0.0);
   }
-  return vec4<f32>(totalRgb, 0.0);
+  return vec4<f32>(totalRgb, veilAlpha);
 }
