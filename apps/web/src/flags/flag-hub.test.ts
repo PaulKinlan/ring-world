@@ -1,8 +1,13 @@
 // Tests for lazy `?flags=flag-hub` registration (docs/tasks/web-flag-hub-flag.md, #1413).
 import { ringSpecFromName } from '@arcward/ringspec';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App } from '../app.ts';
 import flagHubFlag, { FLAG_HUB_FLAG } from './flag-hub.ts';
+
+// Flush lazy flag import() calls before Vitest tears down this worker (#4662, #4723).
+afterEach(async () => {
+  await vi.dynamicImportSettled();
+});
 
 function fakeApp(spec = ringSpecFromName('amber-reach').spec): App {
   return {

@@ -1,7 +1,7 @@
 import type { RingPos, RingSpec } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { ringSpecFromName } from '@arcward/ringspec';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App } from '../app.ts';
 import {
   AUDIO_A11Y_CHANGE_EVENT,
@@ -29,6 +29,11 @@ import {
   updateAmbientMasterGain,
 } from './model.ts';
 import { AMBIENT_MIXER_CSS, createAmbientMixerUi } from './ui.ts';
+
+// Flush lazy flag import() calls before Vitest tears down this worker (#4662, #4723).
+afterEach(async () => {
+  await vi.dynamicImportSettled();
+});
 
 function makeFakeDom() {
   const docListeners = new Map<string, Set<(ev: Event) => void>>();

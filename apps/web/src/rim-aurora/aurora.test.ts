@@ -1,6 +1,6 @@
 import { fromAbsS, type WorkerScope } from '@arcward/core';
 import { ringSpecFromName } from '@arcward/ringspec';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App } from '../app.ts';
 import rimAuroraFlag from '../flags/rim-aurora.ts';
 import { computeRimAuroraActivity } from './activity.ts';
@@ -14,6 +14,11 @@ import {
   sanitizeAuroraCurtainItem,
   sanitizeAuroraCurtainItems,
 } from './render-bridge.ts';
+
+// Flush lazy flag import() calls before Vitest tears down this worker (#4662, #4723).
+afterEach(async () => {
+  await vi.dynamicImportSettled();
+});
 
 describe('rim-aurora activity, render-bridge, and HUD (#5106)', () => {
   it('computes deterministic eclipse/twilight/rimwall aurora activity with extreme ts0 and vacuum guards', () => {

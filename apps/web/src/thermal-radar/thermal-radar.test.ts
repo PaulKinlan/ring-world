@@ -2,7 +2,7 @@ import type { Feature, RingPos, RingSpec } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { ringSpecFromName } from '@arcward/ringspec';
 import { createThermalSample, type ThermalColumn } from '@arcward/sim';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
 import thermalRadarFlag, { THERMAL_RADAR_FLAG } from '../flags/thermal-radar.ts';
 import {
@@ -25,6 +25,11 @@ import {
   THERMAL_RADAR_HOTKEY_LABEL,
 } from './model.ts';
 import { createThermalRadarUi, THERMAL_RADAR_CSS } from './ui.ts';
+
+// Flush lazy flag import() calls before Vitest tears down this worker (#4662, #4723).
+afterEach(async () => {
+  await vi.dynamicImportSettled();
+});
 
 function makeFeature(
   id: number,
