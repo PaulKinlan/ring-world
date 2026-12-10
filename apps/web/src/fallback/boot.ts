@@ -33,7 +33,9 @@ export interface MountPreviewFallbackOptions {
   readonly userAgent?: string;
 }
 
-const PREVIEW_CSS = `
+const styleRefsByDoc = new WeakMap<Document, number>();
+
+export const PREVIEW_FALLBACK_CSS = `
 .aw-preview-fallback {
   position: fixed;
   inset: 0;
@@ -43,6 +45,7 @@ const PREVIEW_CSS = `
   background: #080d18;
   color: #edf4ff;
   font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  box-sizing: border-box;
 }
 .aw-preview-fallback[hidden] { display: none; }
 .aw-preview-stage {
@@ -76,8 +79,9 @@ const PREVIEW_CSS = `
   border: 1px solid rgba(173, 206, 255, 0.28);
   border-radius: 10px;
   padding: 10px 14px;
-  max-width: min(460px, calc(100vw - 96px));
+  max-width: min(460px, calc(100dvw - 96px));
   backdrop-filter: blur(8px);
+  box-sizing: border-box;
 }
 .aw-preview-title {
   margin: 0;
@@ -100,6 +104,7 @@ const PREVIEW_CSS = `
   padding: 12px 16px;
   background: rgba(10, 16, 28, 0.96);
   border-top: 1px solid rgba(173, 206, 255, 0.22);
+  box-sizing: border-box;
 }
 .aw-preview-stats {
   display: flex;
@@ -125,6 +130,7 @@ const PREVIEW_CSS = `
   font-weight: 600;
   cursor: pointer;
   pointer-events: auto;
+  box-sizing: border-box;
 }
 .aw-preview-btn:hover { background: rgba(42, 68, 114, 0.95); }
 .aw-preview-btn[aria-pressed="true"] {
@@ -148,24 +154,100 @@ const PREVIEW_CSS = `
   color: #9ed8ff;
   min-width: 120px;
 }
+@media (max-width: 600px) {
+  .aw-preview-badge { max-width: calc(100dvw - 24px); }
+  .aw-preview-dock { padding: 10px 12px max(10px, env(safe-area-inset-bottom, 0px)); }
+  .aw-preview-btn { min-height: 36px; }
+}
 @media (forced-colors: active) {
-  .aw-preview-badge, .aw-preview-btn, .aw-preview-dock {
+  .aw-preview-badge,
+  .aw-preview-dock,
+  .aw-preview-btn,
+  .aw-preview-btn:hover,
+  .aw-preview-btn[aria-pressed="true"] {
+    forced-color-adjust: auto;
     border: 1px solid ButtonText;
     background: Canvas;
     color: CanvasText;
   }
+  .aw-preview-btn:focus-visible,
+  .aw-preview-range:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
 }
 `;
 
-function ensureStyle(doc: Document): void {
-  if (doc.getElementById(PREVIEW_FALLBACK_STYLE_ID)) return;
+function acquireStyle(doc: Document): void {
+  const prev = styleRefsByDoc.get(doc) ?? 0;
+  styleRefsByDoc.set(doc, prev + 1);
+  if (doc.getElementById?.(PREVIEW_FALLBACK_STYLE_ID)) return;
   const style = doc.createElement('style');
   style.id = PREVIEW_FALLBACK_STYLE_ID;
-  style.textContent = PREVIEW_CSS;
-  (doc.head ?? doc.documentElement)?.appendChild(style);
+  style.textContent = PREVIEW_FALLBACK_CSS;
+  (doc.head ?? doc.documentElement)?.appendChild?.(style);
+}
+
+function releaseStyle(doc: Document | null | undefined): void {
+  if (!doc) return;
+  const prev = styleRefsByDoc.get(doc) ?? 0;
+  const next = prev > 0 ? prev - 1 : 0;
+  if (next > 0) {
+    styleRefsByDoc.set(doc, next);
+    return;
+  }
+  styleRefsByDoc.delete(doc);
+  try {
+    doc.getElementById?.(PREVIEW_FALLBACK_STYLE_ID)?.remove?.();
+  } catch {
+    // Ignore teardown errors.
+  }
+}
+
+function isEditableEscapeTarget(e: KeyboardEvent, doc: Document | null | undefined): boolean {
+  const isEditable = (node: unknown): boolean => {
+    if (!node || typeof node !== 'object') return false;
+    const el = node as {
+      tagName?: unknown;
+      isContentEditable?: unknown;
+      getAttribute?: (k: string) => string | null;
+    };
+    if (el.isContentEditable === true) return true;
+    if (typeof el.tagName === 'string') {
+      const tag = el.tagName.toUpperCase();
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+    }
+    if (typeof el.getAttribute === 'function') {
+      const ce = el.getAttribute('contenteditable');
+      if (ce === '' || ce === 'true' || ce === 'plaintext-only') return true;
+      const role = el.getAttribute('role');
+      if (role === 'textbox' || role === 'combobox' || role === 'searchbox') return true;
+    }
+    return false;
+  };
+  if (isEditable(e.target)) return true;
+  if (typeof e.composedPath === 'function') {
+    try {
+      for (const n of e.composedPath()) {
+        if (isEditable(n)) return true;
+      }
+    } catch {
+      // Ignore synthetic event composedPath failures.
+    }
+  }
+  if (doc) {
+    try {
+      if (isEditable(doc.activeElement)) return true;
+      if (doc.querySelector?.('dialog[open], [aria-modal="true"]:not([hidden])')) return true;
+    } catch {
+      // Ignore restricted document access.
+    }
+  }
+  return false;
 }
 
 function formatClock(dayFraction: number): string {
+  if (typeof dayFraction !== 'number' || !Number.isFinite(dayFraction)) return '00:00';
   const totalMin = Math.round((((dayFraction % 1) + 1) % 1) * 24 * 60) % (24 * 60);
   const hh = String(Math.floor(totalMin / 60)).padStart(2, '0');
   const mm = String(totalMin % 60).padStart(2, '0');
@@ -181,22 +263,36 @@ export function shouldAutoFallback(hasWebGPU: boolean): boolean {
  * Mounts the standalone Interactive Ringworld Preview & Acoustic Postcard overlay into `container`.
  */
 export function mountPreviewFallback(opts: MountPreviewFallbackOptions): PreviewFallbackController {
-  const doc = opts.container?.ownerDocument ?? globalThis.document;
-  ensureStyle(doc);
+  const safeOpts: Partial<MountPreviewFallbackOptions> =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
+  const doc = safeOpts.container?.ownerDocument ?? globalThis.document;
+  acquireStyle(doc);
+  let styleAcquired = true;
 
-  let currentSpec = opts.spec;
-  let currentPos = opts.pos;
+  let currentSpec = safeOpts.spec as RingSpec;
+  let currentPos = safeOpts.pos;
   let dayFraction =
-    opts.dayFraction !== undefined && Number.isFinite(opts.dayFraction) ? opts.dayFraction : 0.38;
+    typeof safeOpts.dayFraction === 'number' && Number.isFinite(safeOpts.dayFraction)
+      ? safeOpts.dayFraction
+      : 0.38;
   let azimuthDeg =
-    opts.azimuthDeg !== undefined && Number.isFinite(opts.azimuthDeg) ? opts.azimuthDeg : 0;
+    typeof safeOpts.azimuthDeg === 'number' && Number.isFinite(safeOpts.azimuthDeg)
+      ? safeOpts.azimuthDeg
+      : 0;
   let disposed = false;
   let active = true;
 
-  let acoustic: PreviewAcousticPlayer =
-    typeof opts.createAcousticPlayer === 'function'
-      ? opts.createAcousticPlayer(currentSpec)
-      : createPreviewAcousticPlayer(currentSpec);
+  const makeAcoustic = (spec: RingSpec): PreviewAcousticPlayer => {
+    if (typeof safeOpts.createAcousticPlayer === 'function') {
+      try {
+        return safeOpts.createAcousticPlayer(spec);
+      } catch {
+        // Fall back to default player if custom factory throws.
+      }
+    }
+    return createPreviewAcousticPlayer(spec);
+  };
+  let acoustic: PreviewAcousticPlayer = makeAcoustic(currentSpec);
 
   const root = doc.createElement('section');
   root.className = 'aw-preview-fallback';
@@ -227,7 +323,7 @@ export function mountPreviewFallback(opts: MountPreviewFallbackOptions): Preview
   header.appendChild(badge);
 
   let closeBtn: HTMLButtonElement | null = null;
-  if (opts.closable) {
+  if (safeOpts.closable) {
     closeBtn = doc.createElement('button');
     closeBtn.type = 'button';
     closeBtn.className = 'aw-preview-btn';
@@ -283,14 +379,14 @@ export function mountPreviewFallback(opts: MountPreviewFallbackOptions): Preview
   dock.appendChild(controls);
   root.appendChild(dock);
 
-  const host = opts.container ?? doc.body;
+  const host = safeOpts.container ?? doc.body;
   host?.appendChild(root);
 
   let data: RingworldPreviewData = buildPreviewData(currentSpec, {
     dayFraction,
     azimuthDeg,
     pos: currentPos,
-    userAgent: opts.userAgent ?? globalThis.navigator?.userAgent ?? '',
+    userAgent: safeOpts.userAgent ?? globalThis.navigator?.userAgent ?? '',
   });
 
   const redraw = (): void => {
@@ -299,7 +395,7 @@ export function mountPreviewFallback(opts: MountPreviewFallbackOptions): Preview
       dayFraction,
       azimuthDeg,
       pos: currentPos,
-      userAgent: opts.userAgent ?? globalThis.navigator?.userAgent ?? '',
+      userAgent: safeOpts.userAgent ?? globalThis.navigator?.userAgent ?? '',
     });
 
     const s = data.summary;
@@ -378,66 +474,107 @@ export function mountPreviewFallback(opts: MountPreviewFallbackOptions): Preview
     redraw();
   };
   const onAudioClick = (): void => {
+    if (disposed) return;
     if (acoustic.playing) {
-      acoustic.stop();
+      try {
+        acoustic.stop();
+      } catch {
+        // Isolate stop errors.
+      }
       audioBtn.setAttribute('aria-pressed', 'false');
       audioBtn.textContent = 'Listen to Soundscape';
       statusEl.textContent = 'Soundscape paused.';
     } else {
-      void acoustic.start().then((ok) => {
-        if (disposed) return;
-        audioBtn.setAttribute('aria-pressed', ok ? 'true' : 'false');
-        audioBtn.textContent = ok ? 'Mute Soundscape' : 'Audio Unavailable';
-        statusEl.textContent = ok ? 'Playing ring soundscape.' : 'Web Audio unavailable here.';
-      });
+      void Promise.resolve()
+        .then(() => acoustic.start())
+        .then(
+          (ok) => {
+            if (disposed) return;
+            audioBtn.setAttribute('aria-pressed', ok ? 'true' : 'false');
+            audioBtn.textContent = ok ? 'Mute Soundscape' : 'Audio Unavailable';
+            statusEl.textContent = ok ? 'Playing ring soundscape.' : 'Web Audio unavailable here.';
+          },
+          () => {
+            if (disposed) return;
+            audioBtn.setAttribute('aria-pressed', 'false');
+            audioBtn.textContent = 'Audio Unavailable';
+            statusEl.textContent = 'Web Audio unavailable here.';
+          },
+        );
     }
   };
   const onCopyClick = (): void => {
-    const url = opts.shareUrl ?? globalThis.location?.href ?? '';
+    if (disposed) return;
+    let url = typeof safeOpts.shareUrl === 'string' ? safeOpts.shareUrl : '';
+    if (!url) {
+      try {
+        url = globalThis.location?.href ?? '';
+      } catch {
+        url = '';
+      }
+    }
     const clip = globalThis.navigator?.clipboard;
     if (url && clip && typeof clip.writeText === 'function') {
-      void clip.writeText(url).then(
-        () => {
-          if (!disposed) statusEl.textContent = 'Ring link copied!';
-        },
-        () => {
-          if (!disposed) statusEl.textContent = 'Copy from address bar.';
-        },
-      );
+      try {
+        void Promise.resolve(clip.writeText(url)).then(
+          () => {
+            if (!disposed) statusEl.textContent = 'Ring link copied!';
+          },
+          () => {
+            if (!disposed) statusEl.textContent = 'Copy from address bar.';
+          },
+        );
+      } catch {
+        if (!disposed) statusEl.textContent = 'Copy from address bar.';
+      }
     } else {
       statusEl.textContent = 'Copy link from your address bar.';
     }
   };
   const onCloseClick = (): void => {
     controller.stop();
-    opts.onClose?.();
+    try {
+      safeOpts.onClose?.();
+    } catch {
+      // Isolate user onClose callback errors.
+    }
   };
   const onWindowKeyDown = (e: KeyboardEvent): void => {
-    if (opts.closable && e.key === 'Escape') {
-      e.preventDefault();
-      onCloseClick();
-    }
+    if (disposed || !safeOpts.closable) return;
+    if (!e || e.defaultPrevented || e.repeat || e.isComposing || e.keyCode === 229) return;
+    if (e.key !== 'Escape') return;
+    if (isEditableEscapeTarget(e, doc)) return;
+    e.preventDefault?.();
+    onCloseClick();
   };
   const onResize = (): void => {
     redraw();
   };
 
-  stage.addEventListener('pointerdown', onPointerDown);
-  globalThis.addEventListener?.('pointermove', onPointerMove);
-  globalThis.addEventListener?.('pointerup', onPointerUp);
-  stage.addEventListener('keydown', onStageKeyDown);
-  timeInput.addEventListener('input', onTimeInput);
-  audioBtn.addEventListener('click', onAudioClick);
-  copyBtn.addEventListener('click', onCopyClick);
-  closeBtn?.addEventListener('click', onCloseClick);
-  globalThis.addEventListener?.('keydown', onWindowKeyDown, true);
-  globalThis.addEventListener?.('resize', onResize);
+  const safeRun = (fn: () => void): void => {
+    try {
+      fn();
+    } catch {
+      // Isolate DOM/global listener errors.
+    }
+  };
+
+  safeRun(() => stage.addEventListener('pointerdown', onPointerDown));
+  safeRun(() => globalThis.addEventListener?.('pointermove', onPointerMove));
+  safeRun(() => globalThis.addEventListener?.('pointerup', onPointerUp));
+  safeRun(() => stage.addEventListener('keydown', onStageKeyDown));
+  safeRun(() => timeInput.addEventListener('input', onTimeInput));
+  safeRun(() => audioBtn.addEventListener('click', onAudioClick));
+  safeRun(() => copyBtn.addEventListener('click', onCopyClick));
+  safeRun(() => closeBtn?.addEventListener('click', onCloseClick));
+  safeRun(() => globalThis.addEventListener?.('keydown', onWindowKeyDown, true));
+  safeRun(() => globalThis.addEventListener?.('resize', onResize));
 
   redraw();
   try {
     obs.event('fallback.preview.mount', {
       ringClass: data.summary.ringClass,
-      closable: Boolean(opts.closable),
+      closable: Boolean(safeOpts.closable),
     });
   } catch {
     // Isolate telemetry errors.
@@ -449,29 +586,28 @@ export function mountPreviewFallback(opts: MountPreviewFallbackOptions): Preview
       return active;
     },
     setRing(spec: RingSpec, pos?: RingPos): void {
-      if (disposed) return;
+      if (disposed || !spec || typeof spec !== 'object' || Array.isArray(spec)) return;
       currentSpec = spec;
       if (pos) currentPos = pos;
       const wasPlaying = acoustic.playing;
-      acoustic.dispose();
-      acoustic =
-        typeof opts.createAcousticPlayer === 'function'
-          ? opts.createAcousticPlayer(currentSpec)
-          : createPreviewAcousticPlayer(currentSpec);
+      safeRun(() => acoustic.dispose());
+      acoustic = makeAcoustic(currentSpec);
       if (wasPlaying) {
-        void acoustic.start();
+        void Promise.resolve()
+          .then(() => acoustic.start())
+          .catch(() => {});
       }
       redraw();
     },
     setDayFraction(df: number): void {
-      if (disposed || !Number.isFinite(df)) return;
+      if (disposed || typeof df !== 'number' || !Number.isFinite(df)) return;
       dayFraction = ((df % 1) + 1) % 1;
       timeInput.value = String(Math.round(dayFraction * 1000));
-      acoustic.setDayFraction(dayFraction);
+      safeRun(() => acoustic.setDayFraction(dayFraction));
       redraw();
     },
     setAzimuthDeg(deg: number): void {
-      if (disposed || !Number.isFinite(deg)) return;
+      if (disposed || typeof deg !== 'number' || !Number.isFinite(deg)) return;
       azimuthDeg = ((deg % 360) + 360) % 360;
       redraw();
     },
@@ -482,18 +618,22 @@ export function mountPreviewFallback(opts: MountPreviewFallbackOptions): Preview
       if (disposed) return;
       disposed = true;
       active = false;
-      acoustic.dispose();
-      stage.removeEventListener('pointerdown', onPointerDown);
-      globalThis.removeEventListener?.('pointermove', onPointerMove);
-      globalThis.removeEventListener?.('pointerup', onPointerUp);
-      stage.removeEventListener('keydown', onStageKeyDown);
-      timeInput.removeEventListener('input', onTimeInput);
-      audioBtn.removeEventListener('click', onAudioClick);
-      copyBtn.removeEventListener('click', onCopyClick);
-      closeBtn?.removeEventListener('click', onCloseClick);
-      globalThis.removeEventListener?.('keydown', onWindowKeyDown, true);
-      globalThis.removeEventListener?.('resize', onResize);
-      root.remove();
+      safeRun(() => acoustic.dispose());
+      safeRun(() => stage.removeEventListener('pointerdown', onPointerDown));
+      safeRun(() => globalThis.removeEventListener?.('pointermove', onPointerMove));
+      safeRun(() => globalThis.removeEventListener?.('pointerup', onPointerUp));
+      safeRun(() => stage.removeEventListener('keydown', onStageKeyDown));
+      safeRun(() => timeInput.removeEventListener('input', onTimeInput));
+      safeRun(() => audioBtn.removeEventListener('click', onAudioClick));
+      safeRun(() => copyBtn.removeEventListener('click', onCopyClick));
+      safeRun(() => closeBtn?.removeEventListener('click', onCloseClick));
+      safeRun(() => globalThis.removeEventListener?.('keydown', onWindowKeyDown, true));
+      safeRun(() => globalThis.removeEventListener?.('resize', onResize));
+      safeRun(() => root.remove());
+      if (styleAcquired) {
+        styleAcquired = false;
+        releaseStyle(doc);
+      }
     },
   };
 
@@ -504,17 +644,27 @@ export function mountPreviewFallback(opts: MountPreviewFallbackOptions): Preview
 export function attachPreviewFallback(app: App): PreviewFallbackController | null {
   if (!app?.spec) return null;
   let offRing: (() => void) | undefined;
+  const detachRing = (): void => {
+    const fn = offRing;
+    offRing = undefined;
+    try {
+      fn?.();
+    } catch {
+      // Isolate ring-change unsubscribe errors.
+    }
+  };
   const ctrl = mountPreviewFallback({
     spec: app.spec,
     closable: true,
-    onClose: () => {
-      offRing?.();
-      offRing = undefined;
-    },
+    onClose: detachRing,
   });
-  offRing = app.onRingChange?.((next) => {
-    if (next?.spec) ctrl.setRing(next.spec);
-  });
+  try {
+    offRing = app.onRingChange?.((next) => {
+      if (next?.spec) ctrl.setRing(next.spec);
+    });
+  } catch {
+    offRing = undefined;
+  }
   const origStop = ctrl.stop.bind(ctrl);
   return {
     element: ctrl.element,
@@ -526,8 +676,7 @@ export function attachPreviewFallback(app: App): PreviewFallbackController | nul
     setAzimuthDeg: ctrl.setAzimuthDeg.bind(ctrl),
     getData: ctrl.getData.bind(ctrl),
     stop(): void {
-      offRing?.();
-      offRing = undefined;
+      detachRing();
       origStop();
     },
   };
