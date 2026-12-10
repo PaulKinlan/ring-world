@@ -170,16 +170,32 @@ describe('sound-mixer (Chromium)', () => {
         'Glass Window · Muted',
       );
 
-      // 7 acoustic preset buttons with WCAG AA contrast + aria-live announcement (incl. Volcanic & Glacial)
+      // 9 acoustic preset buttons with WCAG AA contrast + aria-live announcement (incl. Volcanic, Glacial, Shelter & Orbital)
       const presetButtons = panel?.querySelectorAll('.aw-sm-preset-btn') ?? [];
-      expect(presetButtons.length).toBe(7);
+      expect(presetButtons.length).toBe(9);
+      const shelterBtn = panel?.querySelector(
+        '.aw-sm-preset-btn[data-preset="shelter"]',
+      ) as HTMLButtonElement | null;
+      expect(shelterBtn).not.toBeNull();
+      shelterBtn?.click();
+      expect(ctrl.getState().preset).toBe('shelter');
+      const liveRegion = panel?.querySelector('.aw-sm-live[aria-live="polite"]');
+      expect(liveRegion?.textContent).toContain('Shelter Hearth');
+
+      const orbitalBtn = panel?.querySelector(
+        '.aw-sm-preset-btn[data-preset="orbital"]',
+      ) as HTMLButtonElement | null;
+      expect(orbitalBtn).not.toBeNull();
+      orbitalBtn?.click();
+      expect(ctrl.getState().preset).toBe('orbital');
+      expect(liveRegion?.textContent).toContain('Orbital Cabin');
+
       const volcanicBtn = panel?.querySelector(
         '.aw-sm-preset-btn[data-preset="volcanic"]',
       ) as HTMLButtonElement | null;
       expect(volcanicBtn).not.toBeNull();
       volcanicBtn?.click();
       expect(ctrl.getState().preset).toBe('volcanic');
-      const liveRegion = panel?.querySelector('.aw-sm-live[aria-live="polite"]');
       expect(liveRegion?.textContent).toContain('Volcanic Caldera');
 
       const glacialBtn = panel?.querySelector(

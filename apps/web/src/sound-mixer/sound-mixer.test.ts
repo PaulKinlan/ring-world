@@ -543,7 +543,7 @@ describe('sound-mixer (?flags=sound-mixer)', () => {
     ctrl.stop();
   });
 
-  it('supports all 7 v4 acoustic mix presets, Silent mute/unmute round-trip, live Option B even/odd habitat status, and director telemetry', () => {
+  it('supports all 9 v5 acoustic mix presets (incl. Shelter Hearth & Orbital Cabin), Silent mute/unmute round-trip, live Option B even/odd habitat status, and director telemetry', () => {
     expect(SOUND_MIXER_PRESETS.map((p) => p.id)).toEqual([
       'balanced',
       'nature',
@@ -551,6 +551,8 @@ describe('sound-mixer (?flags=sound-mixer)', () => {
       'flight',
       'volcanic',
       'glacial',
+      'shelter',
+      'orbital',
       'silent',
     ]);
     expect(SOUND_MIXER_PRESETS.map((p) => p.label)).toEqual([
@@ -560,6 +562,8 @@ describe('sound-mixer (?flags=sound-mixer)', () => {
       'Cinematic Flight',
       'Volcanic Caldera',
       'Glacial Sanctuary',
+      'Shelter Hearth',
+      'Orbital Cabin',
       'Silent',
     ]);
     expect(detectSoundMixerPreset(DEFAULT_SOUND_MIXER_STATE)).toBe('balanced');
@@ -715,7 +719,7 @@ describe('sound-mixer (?flags=sound-mixer)', () => {
     ctrl.setChannel('weather', 0.63);
     expect(ctrl.getState().preset).toBe('custom');
 
-    // Live audio-director status event updates Storm Front & Master Mute chips
+    // Live audio-director status event updates Storm Front, Shelter Hearth & Master Mute chips
     doc.dispatchEvent({
       type: AUDIO_DIRECTOR_STATUS_EVENT_NAME,
       detail: {
@@ -723,13 +727,24 @@ describe('sound-mixer (?flags=sound-mixer)', () => {
         habitat: { active: true, isEnclosedCylinder: false, rt60S: 0 },
         traversal: { active: true, mode: 'sprint' },
         storm: { active: true, precipitation: 'snow', intensity: 0.78 },
+        shelter: { active: true, enclosure: 0.85, hearthLit: true, pressurized: false },
       },
     } as unknown as Event);
     const liveChips = ctrl.getTelemetry();
     expect(liveChips.find((c) => c.id === 'storm')?.active).toBe(true);
     expect(liveChips.find((c) => c.id === 'storm')?.detail).toBe('snow 78%');
+    expect(liveChips.find((c) => c.id === 'shelter')?.active).toBe(true);
+    expect(liveChips.find((c) => c.id === 'shelter')?.detail).toBe('Hearth 85%');
     expect(liveChips.find((c) => c.id === 'mute')?.active).toBe(true);
     expect(extractDirectorTelemetry(null, false).every((c) => !c.active)).toBe(true);
+
+    // Preset switching for M5 Shelter Hearth & M6 Orbital Cabin updates gains cleanly.
+    const shelterState = applySoundMixerPreset(DEFAULT_SOUND_MIXER_STATE, 'shelter');
+    expect(shelterState.preset).toBe('shelter');
+    expect(shelterState.habitat).toBeGreaterThan(shelterState.weather);
+    const orbitalState = applySoundMixerPreset(DEFAULT_SOUND_MIXER_STATE, 'orbital');
+    expect(orbitalState.preset).toBe('orbital');
+    expect(orbitalState.music).toBeGreaterThan(orbitalState.weather);
 
     ctrl.stop();
     expect(viewListeners.size).toBe(0);
@@ -749,18 +764,20 @@ describe('sound-mixer (?flags=sound-mixer)', () => {
       ['coral-atoll-v1', 'water-acoustics'],
       ['archipelago-v1', 'water-acoustics'],
       ['karst-towers-v1', 'water-acoustics'],
-      ['canyon-rift-v1', 'biome-bed'],
+      ['canyon-rift-v1', 'desert-canyon'],
       ['cloud-forest-v1', 'water-acoustics'],
-      ['salt-flats-v1', 'biome-bed'],
-      ['desert-dunes-v1', 'biome-bed'],
-      ['mesa-buttes-v1', 'biome-bed'],
-      ['badlands-hoodoos-v1', 'biome-bed'],
+      ['salt-flats-v1', 'desert-canyon'],
+      ['desert-dunes-v1', 'desert-canyon'],
+      ['mesa-buttes-v1', 'desert-canyon'],
+      ['badlands-hoodoos-v1', 'desert-canyon'],
       ['basalt-columns-v1', 'water-acoustics'],
       ['terraced-garden-v1', 'water-acoustics'],
       ['fist-of-god-v1', 'alpine-glacier'],
+      ['sea-stacks-v1', 'water-acoustics'],
+      ['limestone-cenotes-v1', 'water-acoustics'],
     ];
     const liveIds = listWorldGenerators().map((g) => g.id);
-    expect(liveIds.length).toBeGreaterThanOrEqual(20);
+    expect(liveIds.length).toBeGreaterThanOrEqual(22);
     // Every curated soundscape generator exists in @arcward/worldgen, and future generators fall back cleanly (#3183).
     for (const [gen, expectedLayer] of all20) {
       expect(liveIds).toContain(gen);
@@ -769,6 +786,18 @@ describe('sound-mixer (?flags=sound-mixer)', () => {
       expect(sc.layers).toContain(expectedLayer);
       expect(sc.mutedReason).toBeNull();
     }
+    // Forward-compatible curated entries for mangrove-deltas-v1 & obsidian-steppes-v1 + synthetic fallback.
+    expect(
+      resolveSoundMixerGeneratorSoundscape({ ...baseOpen, generator: 'mangrove-deltas-v1' }).layers,
+    ).toContain('water-acoustics');
+    expect(
+      resolveSoundMixerGeneratorSoundscape({ ...baseOpen, generator: 'obsidian-steppes-v1' })
+        .layers,
+    ).toContain('desert-canyon');
+    expect(
+      resolveSoundMixerGeneratorSoundscape({ ...baseOpen, generator: 'future-ring-biome-v99' })
+        .profileLabel,
+    ).toBe('Open Ring Temperate');
     for (const id of liveIds) {
       expect(
         resolveSoundMixerGeneratorSoundscape({ ...baseOpen, generator: id }).profileLabel.length,

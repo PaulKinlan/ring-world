@@ -37,6 +37,8 @@ export type SoundMixerPresetId =
   | 'flight'
   | 'volcanic'
   | 'glacial'
+  | 'shelter'
+  | 'orbital'
   | 'silent';
 
 export type SoundMixerPresetSelection = SoundMixerPresetId | 'custom';
@@ -127,6 +129,33 @@ export const SOUND_MIXER_PRESETS: readonly SoundMixerPresetDef[] = Object.freeze
       habitat: 0.92,
       movement: 0.45,
       weather: 0.78,
+    }),
+  },
+  {
+    id: 'shelter',
+    label: 'Shelter Hearth',
+    shortLabel: 'Shelter',
+    description:
+      'Warm M5 timber hearth embers with softly muffled exterior storm and quiet footsteps',
+    gains: Object.freeze({
+      master: 0.86,
+      music: 0.58,
+      habitat: 0.96,
+      movement: 0.52,
+      weather: 0.48,
+    }),
+  },
+  {
+    id: 'orbital',
+    label: 'Orbital Cabin',
+    shortLabel: 'Orbital',
+    description: 'Serene M6 celestial Builders Gate choir and pressurized cabin hush',
+    gains: Object.freeze({
+      master: 0.84,
+      music: 0.94,
+      habitat: 0.68,
+      movement: 0.35,
+      weather: 0.25,
     }),
   },
   {
@@ -229,7 +258,7 @@ export interface AudioDirectorBridgeLike {
   };
 }
 
-export type SoundMixerEngineChipId = 'habitat' | 'traversal' | 'storm' | 'mute';
+export type SoundMixerEngineChipId = 'habitat' | 'traversal' | 'storm' | 'shelter' | 'mute';
 
 export interface SoundMixerEngineChip {
   readonly id: SoundMixerEngineChipId;
@@ -331,6 +360,8 @@ export function extractDirectorTelemetry(
       : null;
   const stormObj =
     s?.storm && typeof s.storm === 'object' ? (s.storm as Record<string, unknown>) : null;
+  const shelterObj =
+    s?.shelter && typeof s.shelter === 'object' ? (s.shelter as Record<string, unknown>) : null;
 
   const habitatActive = habitatObj?.active === true;
   const rt60 =
@@ -359,12 +390,28 @@ export function extractDirectorTelemetry(
       : 'Calm'
     : 'Standby';
 
+  const shelterEnc =
+    typeof shelterObj?.enclosure === 'number' && Number.isFinite(shelterObj.enclosure)
+      ? Math.max(0, Math.min(1, shelterObj.enclosure))
+      : 0;
+  const shelterActive = shelterObj?.active === true && shelterEnc > 0.02;
+  const shelterHearthLit = shelterObj?.hearthLit === true;
+  const shelterPressurized = shelterObj?.pressurized === true;
+  const shelterDetail = shelterActive
+    ? shelterHearthLit
+      ? `Hearth ${Math.round(shelterEnc * 100)}%`
+      : shelterPressurized
+        ? `Dome ${Math.round(shelterEnc * 100)}%`
+        : `Enclosed ${Math.round(shelterEnc * 100)}%`
+    : 'Standby';
+
   const isMuted = typeof s?.muted === 'boolean' ? s.muted || mixerMuted : mixerMuted;
 
   return [
     { id: 'habitat', label: 'Habitat Reverb', active: habitatActive, detail: habitatDetail },
     { id: 'traversal', label: 'Traversal', active: traversalActive, detail: traversalDetail },
     { id: 'storm', label: 'Storm Front', active: stormActive, detail: stormDetail },
+    { id: 'shelter', label: 'Shelter Hearth', active: shelterActive, detail: shelterDetail },
     {
       id: 'mute',
       label: isMuted ? 'Master Muted' : 'Master Live',
@@ -570,7 +617,7 @@ const GENERATOR_SOUNDSCAPE_PROFILES: Readonly<
   },
   'canyon-rift-v1': {
     label: 'Canyon Rift Reverb',
-    layers: ['biome-bed', 'weather', 'fauna', 'beacons'],
+    layers: ['desert-canyon', 'biome-bed', 'weather', 'fauna', 'beacons'],
   },
   'cloud-forest-v1': {
     label: 'Tepui Cloud Forest',
@@ -578,15 +625,15 @@ const GENERATOR_SOUNDSCAPE_PROFILES: Readonly<
   },
   'salt-flats-v1': {
     label: 'Salar Salt-Flat Stillness',
-    layers: ['biome-bed', 'weather', 'beacons'],
+    layers: ['desert-canyon', 'biome-bed', 'weather', 'beacons'],
   },
   'desert-dunes-v1': {
     label: 'Desert Dune Wind',
-    layers: ['biome-bed', 'weather', 'beacons'],
+    layers: ['desert-canyon', 'biome-bed', 'weather', 'beacons'],
   },
   'mesa-buttes-v1': {
     label: 'Mesa Canyon Wind',
-    layers: ['biome-bed', 'weather', 'fauna', 'beacons'],
+    layers: ['desert-canyon', 'biome-bed', 'weather', 'fauna', 'beacons'],
   },
   'basalt-columns-v1': {
     label: 'Basalt Sea-Stack Surf',
@@ -602,11 +649,27 @@ const GENERATOR_SOUNDSCAPE_PROFILES: Readonly<
   },
   'badlands-hoodoos-v1': {
     label: 'Badlands Hoodoo Wind',
-    layers: ['biome-bed', 'weather', 'fauna', 'beacons'],
+    layers: ['desert-canyon', 'biome-bed', 'weather', 'fauna', 'beacons'],
   },
   'glacial-lagoons-v1': {
     label: 'Glacial Lagoon & Icebergs',
     layers: ['alpine-glacier', 'water-acoustics', 'biome-bed', 'weather', 'fauna'],
+  },
+  'sea-stacks-v1': {
+    label: 'Sea-Stack Headland Surf',
+    layers: ['water-acoustics', 'biome-bed', 'weather', 'fauna', 'beacons'],
+  },
+  'limestone-cenotes-v1': {
+    label: 'Turquoise Cenote Karst',
+    layers: ['water-acoustics', 'biome-bed', 'weather', 'fauna', 'beacons'],
+  },
+  'mangrove-deltas-v1': {
+    label: 'Tidal Mangrove Deltas',
+    layers: ['water-acoustics', 'biome-bed', 'weather', 'fauna', 'beacons'],
+  },
+  'obsidian-steppes-v1': {
+    label: 'Obsidian Basalt Steppes',
+    layers: ['desert-canyon', 'biome-bed', 'weather', 'beacons'],
   },
 };
 
