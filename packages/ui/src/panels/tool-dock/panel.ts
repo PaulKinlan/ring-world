@@ -61,7 +61,7 @@ button.aw-tooldock-open:hover:not(:disabled) {
 }
 dialog.aw-tooldock-dialog {
   box-sizing: border-box;
-  width: min(36rem, calc(100vw - 2rem));
+  width: min(36rem, calc(100dvw - 2rem));
   max-height: calc(100dvh - 140px);
   margin: auto;
   padding: 0.95rem 1.1rem;
@@ -401,13 +401,18 @@ const panel: Panel = {
       }
     };
 
-    const isClean = (): boolean =>
-      Boolean(
-        el.closest?.('.aw-ui.aw-clean') ||
-          el.closest?.('.aw-clean') ||
-          doc.documentElement?.classList?.contains('aw-clean') ||
-          doc.body?.classList?.contains('aw-clean'),
-      );
+    const isClean = (): boolean => {
+      try {
+        return Boolean(
+          el.closest?.('.aw-ui.aw-clean') ||
+            el.closest?.('.aw-clean') ||
+            doc.documentElement?.classList?.contains('aw-clean') ||
+            doc.body?.classList?.contains('aw-clean'),
+        );
+      } catch {
+        return false;
+      }
+    };
 
     const setStyleActive = (need: boolean) => {
       if (need === styleAcquired) return;
@@ -419,14 +424,22 @@ const panel: Panel = {
     const closeDialog = () => {
       if (!dialog) return;
       if (dialog.open) {
-        if (typeof dialog.close === 'function') dialog.close();
-        else dialog.removeAttribute('open');
+        try {
+          if (typeof dialog.close === 'function') dialog.close();
+          else dialog.removeAttribute('open');
+        } catch {
+          dialog.removeAttribute('open');
+        }
       }
       if (openBtn) setAttr(openBtn, 'aria-expanded', 'false');
       const target = returnFocusEl?.isConnected ? returnFocusEl : openBtn;
       returnFocusEl = null;
       if (!destroyed && target?.isConnected && typeof target.focus === 'function') {
-        target.focus();
+        try {
+          target.focus();
+        } catch {
+          // ignore focus restoration failures
+        }
       }
     };
 
@@ -437,7 +450,13 @@ const panel: Panel = {
         ...(item.flag ? { flag: item.flag } : {}),
         active: item.active,
       };
-      doc.dispatchEvent(new CustomEvent<ToolDockActionDetail>(TOOL_DOCK_ACTION_EVENT, { detail }));
+      try {
+        doc.dispatchEvent(
+          new CustomEvent<ToolDockActionDetail>(TOOL_DOCK_ACTION_EVENT, { detail }),
+        );
+      } catch {
+        // ignore event dispatch failures on detached documents
+      }
     };
 
     const renderList = () => {
@@ -517,10 +536,18 @@ const panel: Panel = {
       if (searchInput) searchInput.value = '';
       selectedIndex = 0;
       renderList();
-      if (typeof dialog.showModal === 'function') dialog.showModal();
-      else setAttr(dialog, 'open', '');
+      try {
+        if (typeof dialog.showModal === 'function') dialog.showModal();
+        else setAttr(dialog, 'open', '');
+      } catch {
+        setAttr(dialog, 'open', '');
+      }
       if (openBtn) setAttr(openBtn, 'aria-expanded', 'true');
-      searchInput?.focus();
+      try {
+        searchInput?.focus();
+      } catch {
+        // ignore focus failures on detached inputs
+      }
     };
 
     const ensureDom = () => {
@@ -680,7 +707,12 @@ const panel: Panel = {
         return;
       }
       if (e.code !== 'Slash' && e.key !== '/') return;
-      const composed = typeof e.composedPath === 'function' ? e.composedPath()[0] : undefined;
+      let composed: EventTarget | undefined;
+      try {
+        composed = typeof e.composedPath === 'function' ? e.composedPath()[0] : undefined;
+      } catch {
+        composed = undefined;
+      }
       if (
         isEditableTarget(e.target) ||
         isEditableTarget(composed) ||
@@ -693,16 +725,24 @@ const panel: Panel = {
       openDialog();
     };
 
-    doc.addEventListener(TOOL_DOCK_EVENT, onDockEvent);
-    doc.addEventListener('keydown', onDocKeyDown);
-    doc.dispatchEvent(new CustomEvent(TOOL_DOCK_READY_EVENT));
+    try {
+      doc.addEventListener(TOOL_DOCK_EVENT, onDockEvent);
+      doc.addEventListener('keydown', onDocKeyDown);
+      doc.dispatchEvent(new CustomEvent(TOOL_DOCK_READY_EVENT));
+    } catch {
+      // ignore detached document listener/dispatch failures
+    }
 
     return {
       destroy() {
         if (destroyed) return;
         destroyed = true;
-        doc.removeEventListener(TOOL_DOCK_EVENT, onDockEvent);
-        doc.removeEventListener('keydown', onDocKeyDown);
+        try {
+          doc.removeEventListener(TOOL_DOCK_EVENT, onDockEvent);
+          doc.removeEventListener('keydown', onDocKeyDown);
+        } catch {
+          // ignore teardown errors on detached documents
+        }
         teardownDom();
       },
     };

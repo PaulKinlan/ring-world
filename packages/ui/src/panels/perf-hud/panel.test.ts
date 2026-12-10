@@ -127,11 +127,15 @@ class FakeNode {
 class FakeEvent {
   readonly type: string;
   readonly key: string;
+  readonly isComposing: boolean;
+  readonly keyCode: number;
   defaultPrevented = false;
   propagationStopped = false;
-  constructor(type: string, init?: { key?: string }) {
+  constructor(type: string, init?: { key?: string; isComposing?: boolean; keyCode?: number }) {
     this.type = type;
     this.key = init?.key ?? '';
+    this.isComposing = Boolean(init?.isComposing);
+    this.keyCode = init?.keyCode ?? 0;
   }
   preventDefault(): void {
     this.defaultPrevented = true;
@@ -192,6 +196,7 @@ describe('perf-hud/panel (#1955)', () => {
     expect(PERF_HUD_CSS).toContain('body.aw-clean .aw-panel.aw-p-perf-hud');
     expect(PERF_HUD_CSS).toContain('body:has(.aw-ui.aw-clean) .aw-panel.aw-p-perf-hud');
     expect(PERF_HUD_CSS).toContain('.aw-ui.aw-clean .aw-panel.aw-p-perf-hud');
+    expect(PERF_HUD_CSS).toContain('.aw-clean .aw-panel.aw-p-perf-hud');
     expect(PERF_HUD_CSS).toContain('@media (forced-colors: active)');
     const fcBlock = PERF_HUD_CSS.slice(PERF_HUD_CSS.indexOf('@media (forced-colors: active)'));
     expect(fcBlock).toContain('forced-color-adjust: auto');
@@ -262,12 +267,27 @@ describe('perf-hud/panel (#1955)', () => {
     expect(exitPointerLock).toHaveBeenCalledTimes(1);
     expect(releaseGameInput).toHaveBeenCalledTimes(1);
 
+    // IME composition (isComposing / keyCode 229) must not dismiss copyBox on Escape.
+    copyBox?.dispatchEvent(new FakeEvent('keydown', { key: 'Escape', isComposing: true }));
+    expect(copyBox?.hidden).toBe(false);
+    copyBox?.dispatchEvent(new FakeEvent('keydown', { key: 'Escape', keyCode: 229 }));
+    expect(copyBox?.hidden).toBe(false);
+
     const esc = new FakeEvent('keydown', { key: 'Escape' });
     copyBox?.dispatchEvent(esc);
     expect(esc.defaultPrevented).toBe(true);
     expect(esc.propagationStopped).toBe(true);
     expect(copyBox?.hidden).toBe(true);
     expect(doc.activeElement).toBe(copyBtn);
+
+    // Non-array records never crash even when a metric row is selected.
+    instA.records?.([
+      { t: 1000, th: 'render', k: 'hist', n: 'gpu.sky', count: 1, p50: 1, p95: 2, p99: 2, max: 2 },
+    ]);
+    instA.render?.(new Set());
+    const rowBtn = elA.findAll((n) => n.classes.has('aw-bar-row'))[0];
+    rowBtn?.click();
+    expect(() => instA.records?.(null as unknown as never[])).not.toThrow();
 
     instA.destroy?.();
     instA.destroy?.();

@@ -234,6 +234,14 @@ describe('errors/panel (#1955)', () => {
     expect(sanitized?.msg).not.toContain('\u001b');
     expect(sanitized?.msg).not.toContain('\u007f');
 
+    // Surrogate-pair truncation avoids splitting a high surrogate at MAX_ERROR_THREAD_LEN.
+    const emojiTh = normalizeErrorRecord({
+      k: 'error',
+      th: `${'a'.repeat(MAX_ERROR_THREAD_LEN - 1)}🪐tail`,
+      msg: 'ok',
+    });
+    expect(emojiTh?.th.length).toBe(MAX_ERROR_THREAD_LEN - 1);
+
     const doc = new FakeDocument();
     vi.stubGlobal('document', doc as unknown as Document);
     const el = doc.createElement('section');

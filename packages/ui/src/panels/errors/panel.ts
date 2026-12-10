@@ -22,6 +22,7 @@ function sanitizeErrorText(raw: unknown, maxLen: number, fallback: string): stri
       continue;
     }
     if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) continue;
+    if (code >= 0xd800 && code <= 0xdbff && out.length + 1 >= maxLen) break;
     out += raw[i];
   }
   const trimmed = out.trim();
@@ -139,13 +140,20 @@ const panel: Panel = {
     let shown = -1;
     const heading = h('h2', {});
     const list = h('ol', {});
+    const safeInvalidate = () => {
+      try {
+        invalidate();
+      } catch {
+        // ignore host invalidation callback failures
+      }
+    };
     const clear = h('button', { type: 'button' }, 'Clear');
     clear.addEventListener('click', () => {
       if (destroyed) return;
       kept.length = 0;
       total = 0;
       shown = -1;
-      invalidate();
+      safeInvalidate();
     });
     const body = h(
       'div',
@@ -166,10 +174,10 @@ const panel: Panel = {
           total++;
           added = true;
         }
-        if (added) invalidate();
+        if (added) safeInvalidate();
       },
       render(changed) {
-        if (destroyed || changed.size > 0) return;
+        if (destroyed || (changed && changed.size > 0)) return;
         if (total === shown) return;
         shown = total;
         if (total === 0) {

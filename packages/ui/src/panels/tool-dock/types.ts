@@ -54,9 +54,16 @@ function stripControlChars(s: string): string {
   return out;
 }
 
+function sliceSafe(s: string, max: number): string {
+  if (s.length <= max) return s;
+  const end =
+    max > 0 && s.charCodeAt(max - 1) >= 0xd800 && s.charCodeAt(max - 1) <= 0xdbff ? max - 1 : max;
+  return s.slice(0, end);
+}
+
 function cleanString(v: unknown, maxLen: number): string {
   if (typeof v !== 'string') return '';
-  return stripControlChars(v).trim().slice(0, maxLen);
+  return sliceSafe(stripControlChars(v).trim(), maxLen);
 }
 
 function ownProp(obj: Record<string, unknown>, key: string): unknown {
@@ -112,13 +119,20 @@ export function filterToolDockItems(
   if (!Array.isArray(items)) return [];
   const q = typeof query === 'string' ? stripControlChars(query).trim().toLowerCase() : '';
   if (!q) return items;
-  return items.filter(
-    (item) =>
-      Boolean(item) &&
-      ((typeof item.label === 'string' && item.label.toLowerCase().includes(q)) ||
-        (typeof item.description === 'string' && item.description.toLowerCase().includes(q)) ||
-        (typeof item.id === 'string' && item.id.toLowerCase().includes(q)) ||
-        (typeof item.flag === 'string' && item.flag.toLowerCase().includes(q)) ||
-        (typeof item.shortcut === 'string' && item.shortcut.toLowerCase().includes(q))),
-  );
+  return items.filter((item) => {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return false;
+    const obj = item as unknown as Record<string, unknown>;
+    const label = ownProp(obj, 'label');
+    const description = ownProp(obj, 'description');
+    const id = ownProp(obj, 'id');
+    const flag = ownProp(obj, 'flag');
+    const shortcut = ownProp(obj, 'shortcut');
+    return (
+      (typeof label === 'string' && label.toLowerCase().includes(q)) ||
+      (typeof description === 'string' && description.toLowerCase().includes(q)) ||
+      (typeof id === 'string' && id.toLowerCase().includes(q)) ||
+      (typeof flag === 'string' && flag.toLowerCase().includes(q)) ||
+      (typeof shortcut === 'string' && shortcut.toLowerCase().includes(q))
+    );
+  });
 }
