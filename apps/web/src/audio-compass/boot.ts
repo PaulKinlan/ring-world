@@ -51,6 +51,7 @@ const FILTER_LABELS: Readonly<Record<AudioCompassCueCategory, string>> = {
   navigation: 'Navigation',
   nature: 'Nature',
   weather: 'Weather',
+  habitat: 'Habitat',
 };
 
 /** Collision-free hotkey (`Alt+Shift+8`) toggling the Spatial Audio Compass drawer. */
@@ -277,7 +278,7 @@ function acquireStyle(doc: Document): void {
   style.id = STYLE_ID;
   style.textContent = [
     '.aw-ac-host{position:fixed;top:12px;right:184px;z-index:26;display:flex;flex-direction:column;align-items:flex-end;gap:8px;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;font-size:12px;line-height:1.4;color:#eef4ff;pointer-events:none;}',
-    '@media (max-width: 980px){body:has(.aw-oneill-pill:not([hidden])) .aw-ac-host,body:has(.aw-first-light:not([hidden])) .aw-ac-host{top:108px;}}',
+    '@media (max-width: 980px){body:where(:has(.aw-oneill-pill:not([hidden]))) .aw-ac-host,body:where(:has(.aw-first-light:not([hidden]))) .aw-ac-host{top:108px;}body:where(:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden]))) .aw-ac-host{top:152px;}}',
     'html.aw-clean .aw-ac-host,body:has(.aw-ui.aw-clean) .aw-ac-host{display:none;}',
     '.aw-ac-pill,.aw-ac-btn{pointer-events:auto;appearance:none;border:1px solid rgba(158,197,254,0.42);background:rgba(11,16,26,0.92);color:#eef4ff;border-radius:999px;min-height:36px;padding:6px 12px;font-size:12px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;gap:6px;box-shadow:0 4px 16px rgba(0,0,0,0.4);}',
     '.aw-ac-pill:hover,.aw-ac-btn:hover{background:rgba(20,30,48,0.96);border-color:#93c5fd;}',
@@ -285,7 +286,10 @@ function acquireStyle(doc: Document): void {
     '.aw-ac-btn-primary{background:#1d4ed8;border-color:#93c5fd;color:#ffffff;}',
     '.aw-ac-btn-primary:hover{background:#2563eb;}',
     '.aw-ac-drawer{pointer-events:auto;background:rgba(11,16,26,0.95);border:1px solid rgba(158,197,254,0.45);border-radius:12px;padding:12px;width:276px;max-width:calc(100vw - 24px);max-height:calc(100vh - 180px);overflow-y:auto;display:flex;flex-direction:column;gap:10px;box-shadow:0 12px 32px rgba(0,0,0,0.52);}',
+    'body:where(:has(.aw-p-audio-captions:not([hidden]):not(:empty))) .aw-ac-drawer,body:where(:has(.aw-toast.aw-show)) .aw-ac-drawer{max-height:calc(100vh - 220px);}',
+    'body:where(:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) .aw-ac-drawer{max-height:calc(100vh - 260px);}',
     '.aw-ac-drawer[hidden]{display:none;}',
+    '.aw-ac-filter-meta{font-size:11px;color:#c7d8f7;margin:0;}',
     '.aw-ac-hdr{display:flex;align-items:center;justify-content:space-between;gap:8px;}',
     '.aw-ac-title{font-weight:700;font-size:13px;color:#ffffff;margin:0;}',
     '.aw-ac-sub{color:#c7d8f7;font-size:11px;margin:0;}',
@@ -308,7 +312,7 @@ function acquireStyle(doc: Document): void {
     '.aw-ac-cue-empty{font-size:11px;color:#cbd5e1;padding:4px 2px;}',
     '.aw-ac-live{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;}',
     '@media (prefers-reduced-motion: reduce){.aw-ac-pill,.aw-ac-btn,.aw-ac-filter-btn{transition:none;}}',
-    '@media (forced-colors: active){.aw-ac-pill,.aw-ac-btn,.aw-ac-filter-btn,.aw-ac-drawer,.aw-ac-habitat,.aw-ac-badge,.aw-ac-cue{background:Canvas;color:CanvasText;border-color:ButtonBorder;}.aw-ac-filter-btn[aria-pressed="true"],.aw-ac-btn-primary{background:Highlight;color:HighlightText;border-color:Highlight;}}',
+    '@media (forced-colors: active){.aw-ac-drawer,.aw-ac-habitat,.aw-ac-badge,.aw-ac-cue{background:Canvas;color:CanvasText;border-color:ButtonBorder;}.aw-ac-pill,.aw-ac-pill:hover,.aw-ac-btn,.aw-ac-btn:hover,.aw-ac-filter-btn,.aw-ac-filter-btn:hover{background:ButtonFace;color:ButtonText;border-color:ButtonText;}.aw-ac-filter-btn[aria-pressed="true"],.aw-ac-filter-btn[aria-pressed="true"]:hover,.aw-ac-btn-primary,.aw-ac-btn-primary:hover{background:Highlight;color:HighlightText;border-color:Highlight;}.aw-ac-pill:focus-visible,.aw-ac-btn:focus-visible,.aw-ac-filter-btn:focus-visible{outline:2px solid Highlight;outline-offset:2px;}}',
   ].join('\n');
   (doc.head ?? doc.documentElement)?.appendChild?.(style);
 }
@@ -434,6 +438,7 @@ export function attachAudioCompass(
   let habitatModeBadgeEl: HTMLSpanElement | null = null;
   let habitatDetailBadgeEl: HTMLSpanElement | null = null;
   let habitatSoundscapeBadgeEl: HTMLSpanElement | null = null;
+  let filterCountEl: HTMLParagraphElement | null = null;
   let radarListEl: HTMLUListElement | null = null;
   const filterButtons = new Map<AudioCompassCueCategory, HTMLButtonElement>();
   let liveRegionEl: HTMLDivElement | null = null;
@@ -508,6 +513,9 @@ export function attachAudioCompass(
     }
     for (const [cat, btn] of filterButtons) {
       btn.setAttribute('aria-pressed', cat === categoryFilter ? 'true' : 'false');
+    }
+    if (filterCountEl) {
+      filterCountEl.textContent = `Showing ${visible.length} ${FILTER_LABELS[categoryFilter]} ${visible.length === 1 ? 'cue' : 'cues'}`;
     }
     if (radarListEl && doc && typeof doc.createElement === 'function') {
       radarListEl.textContent = '';
@@ -832,6 +840,11 @@ export function attachAudioCompass(
     }
     drawerEl.appendChild(filterGroup);
 
+    filterCountEl = doc.createElement('p');
+    filterCountEl.className = 'aw-ac-filter-meta';
+    filterCountEl.setAttribute('data-ac-filter-count', 'true');
+    drawerEl.appendChild(filterCountEl);
+
     radarListEl = doc.createElement('ul');
     radarListEl.className = 'aw-ac-radar';
     radarListEl.setAttribute('data-ac-radar', 'list');
@@ -1100,6 +1113,7 @@ export function attachAudioCompass(
       habitatModeBadgeEl = null;
       habitatDetailBadgeEl = null;
       habitatSoundscapeBadgeEl = null;
+      filterCountEl = null;
       copySnapshotBtn = null;
       radarListEl = null;
       synth.stop();

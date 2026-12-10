@@ -1,3 +1,4 @@
+import { listWorldGenerators } from '@arcward/worldgen';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App } from '../app.ts';
 import { AUDIO_A11Y_CHANGE_EVENT, AUDIO_CAPTIONS_CUE_EVENT } from '../audio/a11y-bridge.ts';
@@ -8,12 +9,14 @@ import {
   shouldIgnoreAudioCompassHotkey,
 } from './boot.ts';
 import {
+  AUDIO_COMPASS_CUE_CATEGORIES,
   buildSpatialCueRadar,
   EMPTY_AUDIO_COMPASS_WEATHER,
   filterSpatialCueRadar,
   formatAcousticSnapshotText,
   formatRadarDistance,
   formatSpatialRadarSummary,
+  listAudioCompassGeneratorIds,
   parseAudioCompassWeatherDetail,
   resolveAudioCompassHabitatStatus,
   resolveAudioCompassSoundscapeClass,
@@ -674,8 +677,9 @@ describe('audio-compass — boot HUD, Alt+Shift+8 guards, captions & 120 Hz-safe
       weather: stormWeather,
       landmark: { label: 'Ridge Beacon', bearingRad: 0, distanceM: 280, s: 280, u: 0 },
     });
-    expect(fullCues.map((c) => c.category)).toEqual(['navigation', 'nature', 'weather']);
+    expect(fullCues.map((c) => c.category)).toEqual(['navigation', 'nature', 'weather', 'habitat']);
     expect(fullCues[1]?.label).toBe('Glass Window Shimmer (Surface Muted)');
+    expect(fullCues[3]?.label).toContain('Coriolis Hull Bed');
     expect(oddWin.zoneStatusLabel).toBe('Glass Window · Muted');
     expect(oddLand.zoneStatusLabel).toBe('Land Strip 1/3');
     expect(fullCues[2]?.label).toContain('Storm Front');
@@ -728,7 +732,7 @@ describe('audio-compass — boot HUD, Alt+Shift+8 guards, captions & 120 Hz-safe
     });
     expect(ctrl.getCategoryFilter()).toBe('all');
     expect(ctrl.getStatus().habitat.detailLabel).toBe('Glass Window Strip 1/3');
-    expect(ctrl.getVisibleCues()).toHaveLength(3);
+    expect(ctrl.getVisibleCues()).toHaveLength(4);
 
     dom.emitDoc('arcward:weather', {
       windSpeedMps: 24,
@@ -753,9 +757,29 @@ describe('audio-compass — boot HUD, Alt+Shift+8 guards, captions & 120 Hz-safe
     expect(dom.winListenerCount('arcward:weather-coupled')).toBe(0);
   });
 
-  it('maps all 18 built-in generators to soundscape classes, silences wrecked hulks, emits generator-aware nature cues & exports 1-click acoustic snapshots', async () => {
+  it('maps all 20 built-in generators (plus future-proof fallback for live generators) to soundscape classes, silences wrecked hulks, filters habitat cues & exports 1-click acoustic snapshots', async () => {
+    expect(AUDIO_COMPASS_CUE_CATEGORIES).toEqual([
+      'all',
+      'navigation',
+      'nature',
+      'weather',
+      'habitat',
+    ]);
+    const liveGeneratorIds = new Set(listWorldGenerators().map((g) => g.id));
+    const compassGeneratorIds = listAudioCompassGeneratorIds();
+    expect(liveGeneratorIds.size).toBeGreaterThanOrEqual(20);
+    expect(compassGeneratorIds.length).toBeGreaterThanOrEqual(20);
+    for (const id of compassGeneratorIds) {
+      expect(liveGeneratorIds.has(id)).toBe(true);
+    }
+    for (const id of liveGeneratorIds) {
+      expect(
+        resolveAudioCompassSoundscapeClass({ ends: 'rim', bands: 0, generator: id }).length,
+      ).toBeGreaterThan(0);
+    }
+
     const expectedGenerators: ReadonlyArray<readonly [string, string]> = [
-      ['ring-v1', 'Ringworld Temperate'],
+      ['ring-v1', 'Ring Habitat Temperate'],
       ['oneill-habitat-v1', "O'Neill Interior FDN"],
       ['oneill-banded-v1', "O'Neill Banded Interior"],
       ['volcanic-caldera-v1', 'Volcanic Geothermal'],
@@ -773,6 +797,8 @@ describe('audio-compass — boot HUD, Alt+Shift+8 guards, captions & 120 Hz-safe
       ['basalt-columns-v1', 'Basalt Sea-Stack Surf'],
       ['terraced-garden-v1', 'Terraced Garden Breeze'],
       ['fist-of-god-v1', 'High-Peak Alpine Wind'],
+      ['badlands-hoodoos-v1', 'Painted Badlands · Aeolian Hoodoo Flutes'],
+      ['glacial-lagoons-v1', 'Proglacial Lagoon · Calving Ice & Brash Slush'],
     ];
     for (const [gen, label] of expectedGenerators) {
       expect(resolveAudioCompassSoundscapeClass({ ends: 'rim', bands: 0, generator: gen })).toBe(
@@ -823,6 +849,8 @@ describe('audio-compass — boot HUD, Alt+Shift+8 guards, captions & 120 Hz-safe
       ['volcanic-caldera-v1', 'Geothermal Steam Vents & Sub-Tremor'],
       ['glacial-icecap-v1', 'Glacial Ice-Shelf & Spindrift'],
       ['alpine-fjord-v1', 'Glacial Ice-Shelf & Spindrift'],
+      ['glacial-lagoons-v1', 'Proglacial Calving Ice & Brash Slush'],
+      ['badlands-hoodoos-v1', 'Aeolian Hoodoo Flutes & Arroyos'],
       ['braided-delta-v1', 'River Rapids & Cascades'],
       ['desert-dunes-v1', 'Arid Basin Wind'],
     ];
@@ -894,6 +922,10 @@ describe('audio-compass — boot HUD, Alt+Shift+8 guards, captions & 120 Hz-safe
     expect(copiedTexts).toHaveLength(1);
     expect(copiedTexts[0]).toBe(ctrl.getAcousticSnapshotText());
     expect(ctrl.getStatus().lastAnnouncement).toBe('Copied acoustic snapshot to clipboard.');
+    ctrl.setCategoryFilter('habitat');
+    expect(ctrl.getCategoryFilter()).toBe('habitat');
+    expect(ctrl.getVisibleCues()).toHaveLength(1);
+    expect(ctrl.getVisibleCues()[0]?.category).toBe('habitat');
     ctrl.stop();
   });
 });
