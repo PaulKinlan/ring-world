@@ -4,6 +4,7 @@ import {
   type ActivityReport,
   filterActivityReport,
   formatActivityReport,
+  isValidActivityRingKey,
   parseActivityReport,
   queryLocalActivity,
 } from './activity.ts';
@@ -41,7 +42,7 @@ const SAMPLE_REPORT: ActivityReport = {
       sharedEdits: 1,
       worldOps: 1,
       lastActivityMs: NOW - 1_000,
-      visitUrl: '/?r=island-three-banded&flags=shared-edits',
+      visitUrl: '/w/island-three-banded?flags=shared-edits',
     },
     {
       ringKey: 'amber-hollow',
@@ -51,7 +52,7 @@ const SAMPLE_REPORT: ActivityReport = {
       sharedEdits: 1,
       worldOps: 1,
       lastActivityMs: NOW - 3_000,
-      visitUrl: '/?r=amber-hollow&flags=shared-edits',
+      visitUrl: '/w/amber-hollow?flags=shared-edits',
     },
   ],
   entries: [
@@ -68,7 +69,7 @@ const SAMPLE_REPORT: ActivityReport = {
       createdAt: NOW - 1_000,
       simTimeS: 45,
       summary: 'build place (beacon-mount)',
-      visitUrl: '/?r=island-three-banded&flags=shared-edits',
+      visitUrl: '/w/island-three-banded?flags=shared-edits',
     },
     {
       source: 'world_op',
@@ -83,7 +84,7 @@ const SAMPLE_REPORT: ActivityReport = {
       createdAt: NOW - 3_000,
       simTimeS: 12.5,
       summary: 'cairn place (overlook)',
-      visitUrl: '/?r=amber-hollow&flags=shared-edits',
+      visitUrl: '/w/amber-hollow?flags=shared-edits',
     },
   ],
 };
@@ -171,9 +172,15 @@ describe('pnpm logs activity (args & remote)', () => {
     expect(tablesFor('activity')).toEqual([]);
   });
 
-  it('rejects invalid --author, invalid --ring, --limit > 100, and --follow', () => {
+  it('rejects invalid --author, invalid --ring (including .. and :), --limit > 100, and --follow', () => {
     expect(() => args('activity', '--author', 'bot')).toThrow(ArgError);
     expect(() => args('activity', '--ring', '../evil')).toThrow(ArgError);
+    expect(() => args('activity', '--ring', 'ring..escape')).toThrow(ArgError);
+    expect(() => args('activity', '--ring', 'ring:colon')).toThrow(ArgError);
+    expect(isValidActivityRingKey('island-three-banded')).toBe(true);
+    expect(isValidActivityRingKey('ring_v1.alpha')).toBe(true);
+    expect(isValidActivityRingKey('ring..escape')).toBe(false);
+    expect(isValidActivityRingKey('ring:colon')).toBe(false);
     expect(() => args('activity', '--limit', '101')).toThrow(ArgError);
     expect(() => args('activity', '--follow')).toThrow(ArgError);
   });
@@ -315,6 +322,19 @@ describe('pnpm logs activity (local SQLite & runOnce)', () => {
       activeWorldsCount: 2,
     });
     expect(all.entries.map((e) => e.authorId)).toEqual(['agent:claude:scout-1', 'explorer:paul']);
+    expect(all.activeWorlds.map((w) => w.visitUrl)).toEqual([
+      '/w/island-three-banded?flags=shared-edits',
+      '/w/amber-hollow?flags=shared-edits',
+    ]);
+    expect(all.entries.map((e) => e.visitUrl)).toEqual([
+      '/w/island-three-banded?flags=shared-edits',
+      '/w/amber-hollow?flags=shared-edits',
+    ]);
+
+    // Non-missing-table SQLite errors must propagate rather than silently returning an empty report.
+    const brokenDb = new DatabaseSync(':memory:');
+    brokenDb.exec('CREATE TABLE world_ops (id INTEGER PRIMARY KEY)');
+    expect(() => queryLocalActivity(brokenDb)).toThrow(/no such column/i);
 
     const agentOnlyText = runOnce(
       db,
@@ -340,7 +360,7 @@ describe('pnpm logs activity (local SQLite & runOnce)', () => {
           sharedEdits: 1,
           worldOps: 1,
           lastActivityMs: NOW - 1_000,
-          visitUrl: '/?r=island-three-banded&flags=shared-edits',
+          visitUrl: '/w/island-three-banded?flags=shared-edits',
         },
         {
           ringKey: 'amber-hollow',
@@ -353,7 +373,7 @@ describe('pnpm logs activity (local SQLite & runOnce)', () => {
           sharedEdits: 1,
           worldOps: 1,
           lastActivityMs: NOW - 3_000,
-          visitUrl: '/?r=amber-hollow&flags=shared-edits',
+          visitUrl: '/w/amber-hollow?flags=shared-edits',
         },
       ],
       generatorBreakdown: [
