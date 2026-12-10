@@ -15,9 +15,11 @@ Graduates 5 mature, cold-boot-safe craft, flight, and exploration tools to defau
 - `apps/web/src/flags/craft.browser.test.ts`: Updated the Craft opt-out test to `?flags=no-craft` (`no-craft` hides the Craft HUD cleanly while bare boot activates Craft by default).
 - `apps/web/src/skeleton/skeleton-test-helpers.ts`: Switched `PLUMBING` opt-outs to derive `no-<name>` dynamically from `allFlags().filter((f) => f.defaultEnabled)` (covering `audio-soundscape`, `lighter-graphics-offer`, Wave 2 flags, and future Wave 3 default-on flags cleanly).
 - `apps/web/src/flags/core-graduation-w2.test.ts`: Unit tests verifying `defaultEnabled: true`, `configure === undefined`, `flagsOn([], allFlags())` default activation, and independent `no-<name>` / `-<name>` opt-outs for all 5 Wave 2 flags.
-- `README.md`: Regenerated via `pnpm --filter @arcward/web run flags:doc` (`236 flags, 31 on by default`).
+- `apps/web/src/instant-class-switch/bridge.ts` + `apps/web/src/instant-class-switch/swap.test.ts`: Fixed the `applyFlagsStaggered` / `mountUi` ordering race exposed once Wave 2 graduated 4 alphabetical flags (`craft`, `expedition-journal`, `field-guide`, `flight-autopilot`) before `instant-class-switch`. `instantClassSwitchUiApi(app)` now stays live while `'instant-class-switch'` is in `app.flags` (unless disposed) and queues pre-registration `switchPreset()` calls until `registerInstantClassSwitch()` runs.
+- `apps/web/src/craft/bridge.ts` + `apps/web/src/craft/craft.test.ts`: Applied the matching pre-registration `app.flags` + queued `setCraftTier` / `setCraftReducedMotion` guard to `craftUiApi(app)` so Craft HUD controls remain immune regardless of flag stagger order.
+- `README.md`: Regenerated via `pnpm --filter @arcward/web run flags:doc` (`238 flags, 31 on by default`).
 
-## Off-GPU Verification (`origin/main` `df7aad0dc`)
+## Off-GPU Verification (`origin/main` `6d14eeb4b`)
 
-- `biome check --vcs-enabled=false` on touched `.ts` files, `@arcward/web` `tsc --noEmit` (`tsconfig.json` + `tsconfig.node.json`), `pnpm check --browser=none` (`repo checks` `17/17`, `flags-doc.test.ts`, `bundle-diet.test.ts`, `@arcward/web:test:node`, `@arcward/web:build`).
-- Browser suite + full `pnpm check`: pending `[gpu-lock]` slot.
+- `biome check --vcs-enabled=false` on touched `.ts` files, `@arcward/web` `tsc --noEmit` (`tsconfig.json` + `tsconfig.node.json`), `vitest run --project node --repeats 10 src/instant-class-switch/swap.test.ts src/craft/craft.test.ts` (`2/2` files, `14/14` tests x10 PASS), and `pnpm check --browser=none` (`repo checks` `17/17`, `biome` `893` files, `@arcward/web:test:node` `249/249` files / `1440/1440` tests PASS, `vite build` `2235` modules).
+- Browser suite (`src/flags/instant-class-switch.browser.test.ts` + full `@arcward/web:test:browser`) + full `pnpm check`: pending `[gpu-lock]` slot.
