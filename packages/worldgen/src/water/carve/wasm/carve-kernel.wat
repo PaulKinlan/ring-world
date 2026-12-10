@@ -9,8 +9,11 @@
 ;;   40960   ..  204799 : NET_DISCHARGE[40960] (f32)
 ;;   204800  ..  532479 : LEVEL_L[40960]       (f64)
 ;;   532480  ..  696319 : MAIN_UP[40960]       (i32)
-;;   696320  ..  860159 : INDEG[40960]         (i32)
-;;   860160  .. 1023999 : QUEUE[40960]         (i32)
+;;   696320  ..  860159 : INDEG[40960]         (i32)  -- reused after prepTopoAndMainUp as:
+;;     696320 .. 737279 : NET_FLAGS[40960]     (u8)
+;;     737280 .. 778239 : GULLY_DIR[40960]     (u8)
+;;     778240 .. 860159 : OUTFLOW_META[20480]  (i32: [0]=count, [1..20479]=outflow cell indices)
+;;   860160  .. 1023999 : QUEUE[40960]         (i32)  -- reused after prepTopoAndMainUp as ACTIVE_CELLS[40960] (i32)
 ;;   1024000 .. 1105919 : LAKE_INDEX[40960]    (u16)
 ;;   1105920 .. 1146879 : LAKE_NEAR[40960]     (u8)
 ;;   Segments SoA (MAX_SEGS = 40960):
@@ -439,5 +442,93 @@
         (br $yLoop)
       )
     )
+  )
+
+  ;; Fused single-pass mask builder called after prepTopoAndMainUp (reuses dead INDEG/QUEUE scratch):
+  ;;   1. Masks LAKE_INDEX[c] = 0xffff whenever (NET_FLAGS[c] & CELL_LAKE) == 0.
+  ;;   2. Fills GULLY_DIR[c] for land cells (recording rare DOWN_OUTFLOW cells in OUTFLOW_META).
+  ;;   3. Compacts active river/stream/lake cells into ACTIVE_CELLS[0..activeCount) and returns activeCount.
+  (func (export "prepareCellMasksAndActive") (param $n i32) (result i32)
+    (local $c i32)
+    (local $f i32)
+    (local $code i32)
+    (local $active i32)
+    (local $outflow i32)
+
+    (if (i32.le_s (local.get $n) (i32.const 0))
+      (then
+        (i32.store (i32.const 778240) (i32.const 0))
+        (return (i32.const 0))
+      )
+    )
+    (if (i32.gt_s (local.get $n) (i32.const 40960))
+      (then (local.set $n (i32.const 40960)))
+    )
+
+    (local.set $c (i32.const 0))
+    (local.set $active (i32.const 0))
+    (local.set $outflow (i32.const 0))
+    (block $done
+      (loop $loop
+        (br_if $done (i32.ge_s (local.get $c) (local.get $n)))
+        (local.set $f (i32.load8_u offset=696320 (local.get $c)))
+        (local.set $code (i32.load8_u offset=0 (local.get $c)))
+
+        ;; Lake index mask (CELL_LAKE = 4)
+        (if (i32.eqz (i32.and (local.get $f) (i32.const 4)))
+          (then
+            (i32.store16 offset=1024000 (i32.shl (local.get $c) (i32.const 1)) (i32.const 65535))
+          )
+        )
+
+        ;; Gully direction (CELL_IN = 1, CELL_SEA | CELL_LAKE = 6, DOWN_OUTFLOW = 8)
+        (if
+          (i32.or
+            (i32.eqz (i32.and (local.get $f) (i32.const 1)))
+            (i32.ne (i32.and (local.get $f) (i32.const 6)) (i32.const 0))
+          )
+          (then
+            (i32.store8 offset=737280 (local.get $c) (i32.const 255))
+          )
+          (else
+            (if (i32.lt_u (local.get $code) (i32.const 8))
+              (then
+                (i32.store8 offset=737280 (local.get $c) (local.get $code))
+              )
+              (else
+                (i32.store8 offset=737280 (local.get $c) (i32.const 255))
+                (if (i32.eq (local.get $code) (i32.const 8))
+                  (then
+                    (if (i32.lt_s (local.get $outflow) (i32.const 20479))
+                      (then
+                        (i32.store offset=778244 (i32.shl (local.get $outflow) (i32.const 2)) (local.get $c))
+                      )
+                    )
+                    (local.set $outflow (i32.add (local.get $outflow) (i32.const 1)))
+                  )
+                )
+              )
+            )
+          )
+        )
+
+        ;; Compact active segment cells (CELL_IN = 1, CELL_RIVER | CELL_STREAM | CELL_LAKE = 28)
+        (if
+          (i32.and
+            (i32.ne (i32.and (local.get $f) (i32.const 1)) (i32.const 0))
+            (i32.ne (i32.and (local.get $f) (i32.const 28)) (i32.const 0))
+          )
+          (then
+            (i32.store offset=860160 (i32.shl (local.get $active) (i32.const 2)) (local.get $c))
+            (local.set $active (i32.add (local.get $active) (i32.const 1)))
+          )
+        )
+
+        (local.set $c (i32.add (local.get $c) (i32.const 1)))
+        (br $loop)
+      )
+    )
+    (i32.store (i32.const 778240) (local.get $outflow))
+    (local.get $active)
   )
 )
