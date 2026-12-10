@@ -278,5 +278,96 @@ describe('keyboard-guards (#2087, #2047)', () => {
         },
       ),
     ).toBe(false);
+    expect(
+      shouldHandlePanelEscape(
+        { key: 'Escape' },
+        {
+          ...cleanDoc,
+          body: { classList: { contains: (c) => c === 'aw-clean' } },
+        },
+      ),
+    ).toBe(false);
+    expect(
+      shouldHandlePanelEscape(
+        { key: 'Escape' },
+        {
+          ...cleanDoc,
+          querySelector: (s) => (s === '.aw-clean' ? {} : null),
+        },
+      ),
+    ).toBe(false);
+  });
+
+  it('guards spinbutton ARIA role, contenteditable/type attributes, open shadowRoot activeElement, body/.aw-clean Clean View, and array/throwing stubs', () => {
+    // spinbutton role and getAttribute('contenteditable') / getAttribute('type')
+    expect(
+      isEditableKeyTarget({
+        tagName: 'DIV',
+        getAttribute: (name: string) => (name === 'role' ? 'spinbutton' : null),
+      } as unknown as EventTarget),
+    ).toBe(true);
+    expect(
+      isEditableKeyTarget({
+        tagName: 'DIV',
+        getAttribute: (name: string) => (name === 'contenteditable' ? 'plaintext-only' : null),
+      } as unknown as EventTarget),
+    ).toBe(true);
+    expect(
+      isEditableKeyTarget({
+        tagName: 'INPUT',
+        getAttribute: (name: string) => (name === 'type' ? 'checkbox' : null),
+      } as unknown as EventTarget),
+    ).toBe(false);
+
+    // Open shadowRoot activeElement walk (and cycle guard)
+    const shadowDoc = {
+      activeElement: {
+        tagName: 'MY-WIDGET',
+        shadowRoot: {
+          activeElement: {
+            tagName: 'INPUT',
+            type: 'number',
+          },
+        },
+      } as unknown as Element,
+    };
+    expect(isEditableKeyTarget({ tagName: 'BODY' } as unknown as EventTarget, shadowDoc)).toBe(
+      true,
+    );
+
+    const cyclicHost: Record<string, unknown> = { tagName: 'MY-HOST' };
+    cyclicHost.shadowRoot = { activeElement: cyclicHost };
+    expect(
+      isEditableKeyTarget({ tagName: 'BODY' } as unknown as EventTarget, {
+        activeElement: cyclicHost as unknown as Element,
+      }),
+    ).toBe(false);
+
+    // body.aw-clean and generic .aw-clean Clean View checks (including throwing .aw-ui.aw-clean fallback)
+    expect(
+      isCleanViewActive({
+        body: { classList: { contains: (c) => c === 'aw-clean' } },
+      }),
+    ).toBe(true);
+    expect(
+      isCleanViewActive({
+        querySelector: (s) => {
+          if (s === '.aw-ui.aw-clean') throw new Error('unsupported');
+          return s === '.aw-clean' ? {} : null;
+        },
+      }),
+    ).toBe(true);
+
+    // Array and throwing getter inputs never throw
+    expect(isEditableKeyTarget([] as unknown as EventTarget)).toBe(false);
+    expect(hasOpenModalDialog([] as unknown as Pick<Document, 'querySelector'>)).toBe(false);
+    expect(isCleanViewActive([] as unknown as Pick<Document, 'querySelector'>)).toBe(false);
+    expect(shouldHandlePanelEscape([] as unknown as KeyboardEvent)).toBe(false);
+    const throwingEvent = {
+      get key(): string {
+        throw new Error('detached');
+      },
+    };
+    expect(shouldHandlePanelEscape(throwingEvent)).toBe(false);
   });
 });

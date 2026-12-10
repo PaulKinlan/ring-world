@@ -15,7 +15,8 @@ const NON_TEXT_INPUT_TYPES = new Set([
   'submit',
 ]);
 
-const EDITABLE_ARIA_ROLES = new Set(['textbox', 'searchbox', 'combobox']);
+const EDITABLE_ARIA_ROLES = new Set(['textbox', 'searchbox', 'combobox', 'spinbutton']);
+const MAX_SHADOW_ACTIVE_DEPTH = 8;
 
 interface TargetLike {
   readonly nodeType?: unknown;
@@ -48,15 +49,30 @@ export interface KeyboardGuardDocumentLike {
   readonly documentElement?: {
     readonly classList?: { contains?(token: string): boolean } | null;
   } | null;
+  readonly body?: {
+    readonly classList?: { contains?(token: string): boolean } | null;
+  } | null;
   querySelector?(selectors: string): unknown;
+}
+
+function isEditableContentMode(value: string): boolean {
+  const mode = value.trim().toLowerCase();
+  return mode === 'true' || mode === '' || mode === 'plaintext-only';
 }
 
 function isContentEditableLike(el: TargetLike): boolean {
   if (el.isContentEditable === true) return true;
   if (el.isContentEditable === false) return false;
   if (typeof el.contentEditable === 'string') {
-    const mode = el.contentEditable.trim().toLowerCase();
-    return mode === 'true' || mode === '' || mode === 'plaintext-only';
+    return isEditableContentMode(el.contentEditable);
+  }
+  if (typeof el.getAttribute === 'function') {
+    try {
+      const attr = el.getAttribute('contenteditable');
+      if (typeof attr === 'string') return isEditableContentMode(attr);
+    } catch {
+      // Restricted or synthetic targets may reject getAttribute.
+    }
   }
   return false;
 }
@@ -79,11 +95,14 @@ function hasEditableAriaRole(el: TargetLike): boolean {
 }
 
 function isEditableElement(target: unknown): boolean {
-  if (!target || typeof target !== 'object') return false;
+  if (!target || typeof target !== 'object' || Array.isArray(target)) return false;
   try {
     const raw = target as TargetLike;
     const el =
-      raw.nodeType === 3 && raw.parentElement && typeof raw.parentElement === 'object'
+      raw.nodeType === 3 &&
+      raw.parentElement &&
+      typeof raw.parentElement === 'object' &&
+      !Array.isArray(raw.parentElement)
         ? (raw.parentElement as TargetLike)
         : raw;
     if (isContentEditableLike(el)) return true;
@@ -92,11 +111,40 @@ function isEditableElement(target: unknown): boolean {
     const tag = el.tagName.toUpperCase();
     if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
     if (tag !== 'INPUT') return false;
-    const inputType = typeof el.type === 'string' ? el.type.trim().toLowerCase() : 'text';
+    let rawType: string | null = typeof el.type === 'string' ? el.type : null;
+    if (rawType === null && typeof el.getAttribute === 'function') {
+      try {
+        const attrType = el.getAttribute('type');
+        if (typeof attrType === 'string') rawType = attrType;
+      } catch {
+        // Ignore restricted attribute lookup.
+      }
+    }
+    const inputType = rawType !== null ? rawType.trim().toLowerCase() : 'text';
     return !NON_TEXT_INPUT_TYPES.has(inputType);
   } catch {
     return false;
   }
+}
+
+function hasEditableActiveElement(root: KeyboardGuardDocumentLike): boolean {
+  try {
+    let active: unknown = root.activeElement;
+    for (let depth = 0; depth < MAX_SHADOW_ACTIVE_DEPTH && active; depth++) {
+      if (isEditableElement(active)) return true;
+      if (typeof active !== 'object' || Array.isArray(active)) break;
+      const shadow = (
+        active as { readonly shadowRoot?: { readonly activeElement?: unknown } | null }
+      ).shadowRoot;
+      if (!shadow || typeof shadow !== 'object' || Array.isArray(shadow)) break;
+      const next = shadow.activeElement;
+      if (!next || next === active) break;
+      active = next;
+    }
+  } catch {
+    // Ignore restricted or throwing document.activeElement / shadowRoot stubs.
+  }
+  return false;
 }
 
 /**
@@ -108,7 +156,7 @@ export function isEditableKeyTarget(
   targetOrEvent: EventTarget | KeyboardEventLike | null | undefined,
   doc?: KeyboardGuardDocumentLike | null,
 ): boolean {
-  if (targetOrEvent && typeof targetOrEvent === 'object') {
+  if (targetOrEvent && typeof targetOrEvent === 'object' && !Array.isArray(targetOrEvent)) {
     const ev = targetOrEvent as KeyboardEventLike & {
       readonly nodeType?: unknown;
       readonly tagName?: unknown;
@@ -139,12 +187,8 @@ export function isEditableKeyTarget(
 
   const root =
     doc ?? (typeof globalThis.document !== 'undefined' ? globalThis.document : undefined);
-  if (root && typeof root === 'object') {
-    try {
-      if (isEditableElement(root.activeElement)) return true;
-    } catch {
-      // Ignore restricted or throwing document.activeElement stubs.
-    }
+  if (root && typeof root === 'object' && !Array.isArray(root)) {
+    if (hasEditableActiveElement(root)) return true;
   }
   return false;
 }
@@ -152,7 +196,8 @@ export function isEditableKeyTarget(
 /** True when any modal `<dialog open>` or visible `[aria-modal="true"]:not([hidden])` is displayed in `doc`. */
 export function hasOpenModalDialog(doc?: KeyboardGuardDocumentLike | null): boolean {
   const root = doc ?? (typeof document !== 'undefined' ? document : undefined);
-  if (typeof root?.querySelector !== 'function') return false;
+  if (!root || typeof root !== 'object' || Array.isArray(root)) return false;
+  if (typeof root.querySelector !== 'function') return false;
   try {
     if (root.querySelector('dialog[open]') != null) return true;
   } catch {
@@ -165,10 +210,10 @@ export function hasOpenModalDialog(doc?: KeyboardGuardDocumentLike | null): bool
   }
 }
 
-/** True when Clean View is active via `html.aw-clean` or `.aw-ui.aw-clean`. */
+/** True when Clean View is active via `html.aw-clean`, `body.aw-clean`, `.aw-ui.aw-clean`, or `.aw-clean`. */
 export function isCleanViewActive(doc?: KeyboardGuardDocumentLike | null): boolean {
   const root = doc ?? (typeof document !== 'undefined' ? document : undefined);
-  if (!root || typeof root !== 'object') return false;
+  if (!root || typeof root !== 'object' || Array.isArray(root)) return false;
   try {
     if (
       typeof root.documentElement?.classList?.contains === 'function' &&
@@ -179,9 +224,24 @@ export function isCleanViewActive(doc?: KeyboardGuardDocumentLike | null): boole
   } catch {
     // Ignore classList lookup failures on incomplete test document stubs.
   }
+  try {
+    if (
+      typeof root.body?.classList?.contains === 'function' &&
+      root.body.classList.contains('aw-clean')
+    ) {
+      return true;
+    }
+  } catch {
+    // Ignore body.classList lookup failures on incomplete test document stubs.
+  }
   if (typeof root.querySelector !== 'function') return false;
   try {
-    return root.querySelector('.aw-ui.aw-clean') != null;
+    if (root.querySelector('.aw-ui.aw-clean') != null) return true;
+  } catch {
+    // Continue checking generic .aw-clean selector if compound selector throws on a stub.
+  }
+  try {
+    return root.querySelector('.aw-clean') != null;
   } catch {
     return false;
   }
@@ -196,10 +256,14 @@ export function shouldHandlePanelEscape(
   ev: KeyboardEventLike | null | undefined,
   doc?: KeyboardGuardDocumentLike | null,
 ): boolean {
-  if (!ev || typeof ev !== 'object') return false;
-  if (ev.defaultPrevented || ev.repeat || ev.isComposing || ev.keyCode === 229) return false;
-  if (ev.altKey || ev.ctrlKey || ev.metaKey || ev.shiftKey) return false;
-  if (ev.key !== 'Escape' && ev.code !== 'Escape') return false;
+  if (!ev || typeof ev !== 'object' || Array.isArray(ev)) return false;
+  try {
+    if (ev.defaultPrevented || ev.repeat || ev.isComposing || ev.keyCode === 229) return false;
+    if (ev.altKey || ev.ctrlKey || ev.metaKey || ev.shiftKey) return false;
+    if (ev.key !== 'Escape' && ev.code !== 'Escape') return false;
+  } catch {
+    return false;
+  }
   if (isEditableKeyTarget(ev, doc)) return false;
   if (hasOpenModalDialog(doc)) return false;
   if (isCleanViewActive(doc)) return false;
