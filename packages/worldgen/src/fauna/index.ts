@@ -2,6 +2,16 @@
 export { generateFaunaCatalog } from './catalog.ts';
 export { placeFaunaCell } from './place.ts';
 export {
+  type GeneratorFaunaProfile,
+  isFaunaPosInOneillWindow,
+  isFaunaRingPosInOneillWindow,
+  isOneillOptionBFaunaWindow,
+  ONEILL_FAUNA_WINDOW_MARGIN_FRAC,
+  oneillFaunaBandPairCount,
+  resolveFaunaProfileForSpec,
+  resolveGeneratorFaunaProfile,
+} from './profiles.ts';
+export {
   type ActivityCycle,
   FAUNA_CELL_CAP,
   FAUNA_CELL_SIZE_M,
