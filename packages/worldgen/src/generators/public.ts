@@ -13,7 +13,9 @@ export { glacialIcecapV1Generator } from './glacial-icecap-v1.ts';
 export { glacialLagoonsV1Generator } from './glacial-lagoons-v1.ts';
 export { karstTowersV1Generator } from './karst-towers-v1.ts';
 export { limestoneCenotesV1Generator } from './limestone-cenotes-v1.ts';
+export { mangroveDeltasV1Generator } from './mangrove-deltas-v1.ts';
 export { mesaButtesV1Generator } from './mesa-buttes-v1.ts';
+export { obsidianSteppesV1Generator } from './obsidian-steppes-v1.ts';
 export {
   BAND_MULLION_HALF_PHASE,
   DEFAULT_BANDED_PAIRS,

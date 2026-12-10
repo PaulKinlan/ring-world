@@ -16,7 +16,9 @@ import { glacialIcecapV1Generator } from './glacial-icecap-v1.ts';
 import { glacialLagoonsV1Generator } from './glacial-lagoons-v1.ts';
 import { karstTowersV1Generator } from './karst-towers-v1.ts';
 import { limestoneCenotesV1Generator } from './limestone-cenotes-v1.ts';
+import { mangroveDeltasV1Generator } from './mangrove-deltas-v1.ts';
 import { mesaButtesV1Generator } from './mesa-buttes-v1.ts';
+import { obsidianSteppesV1Generator } from './obsidian-steppes-v1.ts';
 import { oneillBandedV1Generator } from './oneill-banded-v1.ts';
 import { oneillHabitatV1Generator } from './oneill-habitat-v1.ts';
 import { ringV1Generator } from './ring-v1.ts';
@@ -48,6 +50,8 @@ worldGeneratorStore.set(badlandsHoodoosV1Generator.id, badlandsHoodoosV1Generato
 worldGeneratorStore.set(glacialLagoonsV1Generator.id, glacialLagoonsV1Generator);
 worldGeneratorStore.set(seaStacksV1Generator.id, seaStacksV1Generator);
 worldGeneratorStore.set(limestoneCenotesV1Generator.id, limestoneCenotesV1Generator);
+worldGeneratorStore.set(mangroveDeltasV1Generator.id, mangroveDeltasV1Generator);
+worldGeneratorStore.set(obsidianSteppesV1Generator.id, obsidianSteppesV1Generator);
 
 const registry = worldGeneratorStore;
 
