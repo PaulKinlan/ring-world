@@ -55,5 +55,23 @@ describe('TerrainSurfacesPass lifecycle & teardown guards', () => {
     expect(() => pass.destroy()).not.toThrow();
     expect(() => pass.destroy()).not.toThrow();
     expect(setB).toHaveBeenCalledTimes(2);
+
+    // Non-array passes and throwing setSurfacesEnabled(true) are isolated cleanly.
+    const pass2 = createTerrainSurfacesPass();
+    await pass2.init({} as GPUDevice, {} as never);
+    expect(() =>
+      pass2.encode({ passes: 'not-an-array' } as unknown as HifiFrameContext),
+    ).not.toThrow();
+    const throwingEnable = {
+      name: 'terrain-broken',
+      order: 200,
+      setSurfacesEnabled() {
+        throw new Error('enable failed');
+      },
+    };
+    expect(() =>
+      pass2.encode({ passes: [throwingEnable] } as unknown as HifiFrameContext),
+    ).not.toThrow();
+    pass2.destroy();
   });
 });
