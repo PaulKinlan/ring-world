@@ -125,13 +125,14 @@ describe('GalacticBandPass (WebGPU, ?flags=galactic-band)', () => {
     expect(nightStats.total).toBeGreaterThan(250);
     expect(nightStats.litPixels).toBeGreaterThan(80);
 
-    // 2. Reduced-motion freezes animation cleanly to exact 0-byte diff across +60 s.
+    // 2. Reduced-motion freezes animation cleanly to exact 0-byte diff across +60 s and 0-byte steady-state uploads.
     pass.setReducedMotion(true);
     pass.setAnimationTime(0);
     const frozenA = await captureFrame(r);
     pass.setAnimationTime(60);
     const frozenB = await captureFrame(r);
     expect(maxByteDiff(frozenA.rgba, frozenB.rgba)).toBe(0);
+    expect(pass.lastUploadedBytes).toBe(0);
 
     // 3. Bright atmospheric noon (s = 0) => strict 0-draw fast-skip and 0-pixel output.
     pass.setReducedMotion(false);

@@ -170,14 +170,14 @@ fn gbOpenSpaceMask(dir: vec3<f32>) -> f32 {
   let a = dir.x * dir.x + dir.z * dir.z;
   let b = rc * dir.z;
   let disc = b * b + a * cCyl;
-  if (a <= 1e-12) {
+  if (!(a > 1e-12)) {
     // Inside a closed O'Neill cylinder, rays parallel to the axis strike the solid end-cap disc.
     if (isCapped && abs(u0Norm) <= 1.0 && cCyl >= 0.0) {
       return 0.0;
     }
     return 1.0;
   }
-  if (disc < 0.0) {
+  if (!(disc >= 0.0)) {
     return 1.0;
   }
 
@@ -188,7 +188,7 @@ fn gbOpenSpaceMask(dir: vec3<f32>) -> f32 {
   } else if (b > 0.0) {
     tRing = (-cCyl) / max(b + sq, 1e-30);
   }
-  if (tRing <= 0.0) {
+  if (!(tRing > 0.0)) {
     return 1.0;
   }
 
@@ -218,14 +218,26 @@ fn gbOpenSpaceMask(dir: vec3<f32>) -> f32 {
   return smoothstep(0.96, 1.03, abs(uHit));
 }
 
+// Metal-3 fast-math-safe ordered-comparison f32 hue-preserving HDR cap (no self-equality).
+fn clampGalacticBandHdr(rgb: vec3<f32>, maxHdr: f32) -> vec3<f32> {
+  let safeCap = select(0.35, min(maxHdr, 4.0), maxHdr > 0.0 && maxHdr <= 1e20);
+  let r = select(select(0.0, safeCap, rgb.r > 1e20), rgb.r, rgb.r >= 0.0 && rgb.r <= 1e20);
+  let g = select(select(0.0, safeCap, rgb.g > 1e20), rgb.g, rgb.g >= 0.0 && rgb.g <= 1e20);
+  let b = select(select(0.0, safeCap, rgb.b > 1e20), rgb.b, rgb.b >= 0.0 && rgb.b <= 1e20);
+  let clean = vec3<f32>(r, g, b);
+  let peak = max(clean.r, max(clean.g, clean.b));
+  let scale = select(1.0, safeCap / max(peak, 1e-6), peak > safeCap);
+  return clean * scale;
+}
+
 @fragment
 fn fs(in: VOut) -> @location(0) vec4<f32> {
-  let visibility = gb.galX.w;
-  if (visibility <= 1e-4) {
+  let visibility = select(0.0, clamp(gb.galX.w, 0.0, 1.0), gb.galX.w > 1e-4 && gb.galX.w <= 1e20);
+  if (!(visibility > 1e-4)) {
     return vec4<f32>(0.0);
   }
   let rayLen2 = dot(in.ray, in.ray);
-  if (rayLen2 <= 1e-12) {
+  if (!(rayLen2 > 1e-12) || !(rayLen2 <= 1e30)) {
     return vec4<f32>(0.0);
   }
   let dir = in.ray * inverseSqrt(rayLen2);
@@ -234,15 +246,15 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   var airFade: f32 = 0.0;
   var horizonVis: f32 = 1.0;
   if (GB_HAS_AIR) {
-    airFade = gb.view0.w;
+    airFade = select(0.0, clamp(gb.view0.w, 0.0, 1.0), gb.view0.w >= 0.0 && gb.view0.w <= 1e20);
     horizonVis = mix(1.0, smoothstep(-0.04, 0.22, dir.z), airFade);
-    if (horizonVis <= 1e-4) {
+    if (!(horizonVis > 1e-4)) {
       return vec4<f32>(0.0);
     }
   }
 
   let spaceMask = gbOpenSpaceMask(dir);
-  if (spaceMask <= 1e-4) {
+  if (!(spaceMask > 1e-4)) {
     return vec4<f32>(0.0);
   }
 
@@ -289,7 +301,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
       let pNeb = vec2<f32>(gx * 4.4 + gy * 4.1 - 6.4, gn * 7.2 - gx * 2.3 + 2.9);
       let nebFbm = gbFbm2(pNeb, 211u);
       let nebMask = smoothstep(gbh(0.54), gbh(0.88), nebFbm) * bc * (gbh(0.45) + gbh(0.55) * coreBias);
-      let hueMix = gbh(gb.galN.w);
+      let hueMix = gbh(select(0.5, clamp(gb.galN.w, 0.0, 1.0), gb.galN.w >= 0.0 && gb.galN.w <= 1e20));
       let nebColA = mix(gbh3(gbh(0.26), gbh(0.09), gbh(0.18)), gbh3(gbh(0.07), gbh(0.22), gbh(0.26)), hueMix);
       let nebColB = mix(gbh3(gbh(0.08), gbh(0.19), gbh(0.25)), gbh3(gbh(0.24), gbh(0.11), gbh(0.20)), hueMix);
       let nebTint = mix(nebColA, nebColB, smoothstep(gbh(0.35), gbh(0.72), cloudFbm));
@@ -298,8 +310,8 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   }
 
   // 2. Multi-spectral pinpoint deep-space stars (shared cube-face projection across both scales).
-  let pixAng = gb.view0.z;
-  let animT = gb.rot0.z;
+  let pixAng = select(0.001, clamp(gb.view0.z, 1e-5, 0.25), gb.view0.z > 0.0 && gb.view0.z <= 1e20);
+  let animT = select(0.0, gb.rot0.z, gb.rot0.z >= -1e6 && gb.rot0.z <= 1e6);
   let reducedMotion = gb.rot0.w > 0.5;
   let twinkleAmp = select(gbh(0.0), gbh(0.16 * airFade), GB_HAS_AIR && !reducedMotion);
   var faceId: u32 = 0u;
@@ -309,8 +321,8 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     gbCubeStarLayer(faceId, starUv, 168.0, denseThresh, pixAng, 613u, animT, twinkleAmp * gbh(0.65)) *
     gbh(0.55);
 
-  let totalWeight = gbh(visibility * spaceMask * horizonVis);
-  let maxHdr = gbh3(gbh(gb.galY.w));
-  let rgb = min((bandCol + brightStars + planeStars) * totalWeight, maxHdr);
-  return vec4<f32>(vec3<f32>(rgb), 0.0);
+  let totalWeight = clamp(visibility * spaceMask * horizonVis, 0.0, 1.0);
+  let rawRgb = (vec3<f32>(bandCol) + vec3<f32>(brightStars) + vec3<f32>(planeStars)) * totalWeight;
+  let rgb = clampGalacticBandHdr(rawRgb, gb.galY.w);
+  return vec4<f32>(rgb, 0.0);
 }

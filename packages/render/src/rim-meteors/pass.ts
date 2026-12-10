@@ -6,16 +6,15 @@
 // (`sunElev > 0.08 rad`), runs in 1 single instanced draw call (`shader-f16` + `f32`), and
 // allocates zero heap objects per frame in `encode()`.
 import {
-  absS,
   FRAME_UNIFORMS_WGSL,
   type FrameContext,
+  floorMod,
   type RenderPass,
   type RenderPassFactory,
   type RingSpec,
-  TILE_BASE_M,
 } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
-import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
+import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { composeWgsl } from '../wgsl/index.ts';
 import {
@@ -30,11 +29,23 @@ import {
   RIM_METEORS_PASS_ORDER,
   type RimMeteorsPassStats,
   rimMeteorsSkipReason,
+  wrapRimMeteorsAbsS,
 } from './placement.ts';
 import rimMeteorsBodyWgsl from './rim-meteors.wgsl?raw';
 
 /** Feature flag gating upper-atmosphere grazing rim meteors & bolides (`?flags=rim-meteors`). */
 export const flag = RIM_METEORS_FLAG;
+
+const SHADER_STAGE_VERTEX =
+  typeof globalThis.GPUShaderStage === 'object' ? globalThis.GPUShaderStage.VERTEX : 0x1;
+const SHADER_STAGE_FRAGMENT =
+  typeof globalThis.GPUShaderStage === 'object' ? globalThis.GPUShaderStage.FRAGMENT : 0x2;
+const BUFFER_USAGE_COPY_DST =
+  typeof globalThis.GPUBufferUsage === 'object' ? globalThis.GPUBufferUsage.COPY_DST : 0x0008;
+const BUFFER_USAGE_UNIFORM =
+  typeof globalThis.GPUBufferUsage === 'object' ? globalThis.GPUBufferUsage.UNIFORM : 0x0040;
+const BUFFER_USAGE_STORAGE =
+  typeof globalThis.GPUBufferUsage === 'object' ? globalThis.GPUBufferUsage.STORAGE : 0x0080;
 
 const RM_F32_ALIASES = [
   'alias rmf16 = f32;',
@@ -66,6 +77,9 @@ export function buildRimMeteorsShaderWgsl(useF16 = false): string {
 /** Full composed WGSL shader source (`f32` fallback exported for unit/browser inspection). */
 export const RIM_METEORS_SHADER_WGSL = buildRimMeteorsShaderWgsl(false);
 
+/** Full composed WGSL shader source (`shader-f16` variant exported for unit/browser inspection). */
+export const RIM_METEORS_SHADER_F16_WGSL = buildRimMeteorsShaderWgsl(true);
+
 const RM_PARAMS_BYTES = 16;
 
 export interface RimMeteorsDebugOverride {
@@ -83,6 +97,8 @@ export class RimMeteorsPass implements RenderPass {
     lastCoalesced: false,
     lastSkippedReason: 'empty',
     lastBindGroupRebuilds: 0,
+    lastUploadedBytes: 0,
+    lastUsedF16: false,
   };
 
   #initToken = 0;
@@ -90,6 +106,7 @@ export class RimMeteorsPass implements RenderPass {
   #device: GPUDevice | null = null;
   #ring: RingSpec | null = null;
   #pipeline: GPURenderPipeline | null = null;
+  #usedF16 = false;
   #layout: GPUBindGroupLayout | null = null;
   #instanceBuffer: GPUBuffer | null = null;
   #paramsBuffer: GPUBuffer | null = null;
@@ -102,7 +119,15 @@ export class RimMeteorsPass implements RenderPass {
 
   // Pre-allocated CPU scratch (zero per-frame heap allocations in encode()).
   readonly #scratch = createRimMeteorsPackScratch(RIM_METEOR_MAX_ACTIVE);
+  readonly #instancesU32 = new Uint32Array(this.#scratch.instances.buffer);
+  readonly #uploadedInstancesU32 = new Uint32Array(
+    RIM_METEOR_MAX_ACTIVE * RIM_METEOR_INSTANCE_FLOATS,
+  );
+  #uploadedInstanceCount = -1;
   readonly #paramsData = new Float32Array(4);
+  readonly #paramsU32 = new Uint32Array(this.#paramsData.buffer);
+  readonly #uploadedParamsU32 = new Uint32Array(4);
+  #hasUploadedParams = false;
   readonly #lightSample = createLightSample();
   readonly #colorAttachment: GPURenderPassColorAttachment = {
     view: undefined as unknown as GPUTextureView,
@@ -121,6 +146,11 @@ export class RimMeteorsPass implements RenderPass {
       colorAttachments: [this.#colorAttachment],
       depthStencilAttachment: this.#depthAttachment,
     };
+  }
+
+  /** True when the active pipeline was compiled with WebGPU `shader-f16`. */
+  get usedF16(): boolean {
+    return this.#usedF16;
   }
 
   /** Enables or disables rim meteors (0-draw fast-skip when disabled). */
@@ -152,29 +182,22 @@ export class RimMeteorsPass implements RenderPass {
     let paramsBuffer: GPUBuffer | null = null;
 
     try {
-      const hasF16 =
-        typeof device.features?.has === 'function' && device.features.has('shader-f16');
-      const module = device.createShaderModule({
-        label: 'rim-meteors',
-        code: hasF16 ? buildRimMeteorsShaderWgsl(true) : RIM_METEORS_SHADER_WGSL,
-      });
-
       const layout = device.createBindGroupLayout({
         label: 'rim-meteors',
         entries: [
           {
             binding: 0,
-            visibility: GPUShaderStage.VERTEX,
+            visibility: SHADER_STAGE_VERTEX,
             buffer: { type: 'uniform' },
           },
           {
             binding: 1,
-            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            visibility: SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT,
             buffer: { type: 'uniform' },
           },
           {
             binding: 2,
-            visibility: GPUShaderStage.VERTEX,
+            visibility: SHADER_STAGE_VERTEX,
             buffer: { type: 'read-only-storage' },
           },
         ],
@@ -185,64 +208,91 @@ export class RimMeteorsPass implements RenderPass {
         bindGroupLayouts: [layout],
       });
 
-      const pipelineDesc: GPURenderPipelineDescriptor = {
-        label: 'rim-meteors',
-        layout: pipelineLayout,
-        vertex: {
-          module,
-          entryPoint: 'vsRimMeteor',
-        },
-        fragment: {
-          module,
-          entryPoint: 'fsRimMeteor',
-          targets: [
-            {
-              format: SCENE_COLOR_FORMAT,
-              blend: {
-                color: {
-                  srcFactor: 'one',
-                  dstFactor: 'one',
-                  operation: 'add',
-                },
-                alpha: {
-                  srcFactor: 'zero',
-                  dstFactor: 'one',
-                  operation: 'add',
+      const compileVariant = async (f16: boolean): Promise<GPURenderPipeline | null> => {
+        const module = device.createShaderModule({
+          label: f16 ? 'rim-meteors-f16' : 'rim-meteors-f32',
+          code: f16 ? RIM_METEORS_SHADER_F16_WGSL : RIM_METEORS_SHADER_WGSL,
+        });
+        const pipelineDesc: GPURenderPipelineDescriptor = {
+          label: f16 ? 'rim-meteors-f16' : 'rim-meteors-f32',
+          layout: pipelineLayout,
+          vertex: {
+            module,
+            entryPoint: 'vsRimMeteor',
+          },
+          fragment: {
+            module,
+            entryPoint: 'fsRimMeteor',
+            targets: [
+              {
+                format: SCENE_COLOR_FORMAT,
+                blend: {
+                  color: {
+                    srcFactor: 'one',
+                    dstFactor: 'one',
+                    operation: 'add',
+                  },
+                  alpha: {
+                    srcFactor: 'zero',
+                    dstFactor: 'one',
+                    operation: 'add',
+                  },
                 },
               },
-            },
-          ],
-        },
-        depthStencil: {
-          format: SCENE_DEPTH_FORMAT,
-          depthWriteEnabled: false,
-          depthCompare: 'greater-equal',
-        },
-        primitive: {
-          topology: 'triangle-list',
-          cullMode: 'none',
-        },
+            ],
+          },
+          depthStencil: {
+            format: SCENE_DEPTH_FORMAT,
+            depthWriteEnabled: false,
+            depthCompare: 'greater-equal',
+          },
+          primitive: {
+            topology: 'triangle-list',
+            cullMode: 'none',
+          },
+        };
+        const p =
+          typeof device.createRenderPipelineAsync === 'function'
+            ? await device
+                .createRenderPipelineAsync(pipelineDesc)
+                .catch(() => device.createRenderPipeline(pipelineDesc))
+            : device.createRenderPipeline(pipelineDesc);
+        if (this.#destroyed || token !== this.#initToken) {
+          return null;
+        }
+        return p;
       };
 
-      const pipeline =
-        typeof device.createRenderPipelineAsync === 'function'
-          ? await device.createRenderPipelineAsync(pipelineDesc)
-          : device.createRenderPipeline(pipelineDesc);
+      const wantsF16 =
+        typeof device.features?.has === 'function' && device.features.has('shader-f16');
+      let usedF16 = wantsF16;
+      let pipeline: GPURenderPipeline | null = null;
+      if (wantsF16) {
+        try {
+          pipeline = await compileVariant(true);
+        } catch {
+          usedF16 = false;
+        }
+      }
+      if (!pipeline && !this.#destroyed && token === this.#initToken) {
+        usedF16 = false;
+        pipeline = await compileVariant(false);
+      }
 
-      if (this.#destroyed || token !== this.#initToken) {
+      if (!pipeline || this.#destroyed || token !== this.#initToken) {
         return;
       }
 
       instanceBuffer = device.createBuffer({
         label: 'rim-meteors-instances',
         size: RIM_METEOR_MAX_ACTIVE * RIM_METEOR_INSTANCE_BYTES,
-        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+        usage: BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST,
       });
 
       paramsBuffer = device.createBuffer({
         label: 'rim-meteors-params',
         size: RM_PARAMS_BYTES,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        usage: BUFFER_USAGE_UNIFORM | BUFFER_USAGE_COPY_DST,
       });
 
       if (this.#destroyed || token !== this.#initToken) {
@@ -253,12 +303,15 @@ export class RimMeteorsPass implements RenderPass {
 
       this.#device = device;
       this.#pipeline = pipeline;
+      this.#usedF16 = usedF16;
+      this.stats.lastUsedF16 = usedF16;
       this.#layout = layout;
       this.#instanceBuffer = instanceBuffer;
       this.#paramsBuffer = paramsBuffer;
       this.#bindGroup = null;
       this.#boundFrameUniforms = null;
-      this.#paramsData.fill(Number.NaN);
+      this.#hasUploadedParams = false;
+      this.#uploadedInstanceCount = -1;
     } catch (err) {
       try {
         instanceBuffer?.destroy();
@@ -270,10 +323,49 @@ export class RimMeteorsPass implements RenderPass {
     }
   }
 
+  #syncParamsBuffer(device: GPUDevice, paramsBuffer: GPUBuffer): number {
+    let changed = !this.#hasUploadedParams;
+    if (!changed) {
+      for (let i = 0; i < 4; i++) {
+        if (this.#paramsU32[i] !== this.#uploadedParamsU32[i]) {
+          changed = true;
+          break;
+        }
+      }
+    }
+    if (!changed) return 0;
+    device.queue.writeBuffer(paramsBuffer, 0, this.#paramsData);
+    this.#uploadedParamsU32.set(this.#paramsU32);
+    this.#hasUploadedParams = true;
+    return RM_PARAMS_BYTES;
+  }
+
+  #syncInstancesBuffer(device: GPUDevice, instanceBuffer: GPUBuffer, visible: number): number {
+    const floatCount = visible * RIM_METEOR_INSTANCE_FLOATS;
+    let changed = visible !== this.#uploadedInstanceCount;
+    if (!changed) {
+      for (let i = 0; i < floatCount; i++) {
+        if (this.#instancesU32[i] !== this.#uploadedInstancesU32[i]) {
+          changed = true;
+          break;
+        }
+      }
+    }
+    if (!changed) return 0;
+    device.queue.writeBuffer(instanceBuffer, 0, this.#scratch.instances, 0, floatCount);
+    for (let i = 0; i < floatCount; i++) {
+      this.#uploadedInstancesU32[i] = this.#instancesU32[i] ?? 0;
+    }
+    this.#uploadedInstanceCount = visible;
+    return visible * RIM_METEOR_INSTANCE_BYTES;
+  }
+
   encode(ctx: FrameContext): void {
     this.stats.lastVisibleCount = 0;
     this.stats.lastDrawCalls = 0;
     this.stats.lastCoalesced = false;
+    this.stats.lastUploadedBytes = 0;
+    this.stats.lastUsedF16 = this.#usedF16;
 
     if (!this.#enabled) {
       this.stats.lastSkippedReason = 'disabled';
@@ -287,7 +379,8 @@ export class RimMeteorsPass implements RenderPass {
       !this.#layout ||
       !this.#instanceBuffer ||
       !this.#paramsBuffer ||
-      !this.#ring
+      !this.#ring ||
+      !ctx.frameUniforms
     ) {
       this.stats.lastSkippedReason = 'empty';
       return;
@@ -303,15 +396,19 @@ export class RimMeteorsPass implements RenderPass {
       return;
     }
 
+    const hifiCtx = ctx as HifiFrameContext;
+    const shared = hifiCtx.sharedColorPass;
+    const coalesced = Boolean(shared?.encoder && (shared.hasDepth || shared.hasReadOnlyDepth));
+    if (!coalesced && (!ctx.encoder || !ctx.colorView || !ctx.depthView)) {
+      this.stats.lastSkippedReason = 'empty';
+      return;
+    }
+
     const ring = this.#ring;
     const halfW = Number.isFinite(ring.widthM) && ring.widthM > 0 ? 0.5 * ring.widthM : 0;
     const rawU = Number.isFinite(ctx.view.u) ? ctx.view.u : 0;
     const camUClamped = Math.min(halfW, Math.max(-halfW, rawU));
-    const rawAbsS = absS(ctx.view);
-    const camAbsS = Number.isFinite(rawAbsS)
-      ? rawAbsS
-      : (Number.isFinite(ctx.view.ts0) ? ctx.view.ts0 : 0) * TILE_BASE_M +
-        (Number.isFinite(ctx.view.s) ? ctx.view.s : 0);
+    const camAbsS = wrapRimMeteorsAbsS(ctx.view, ring.circumferenceM);
     const safeTimeS = Number.isFinite(ctx.timeS) ? ctx.timeS : 0;
 
     let sunVis: number;
@@ -347,29 +444,16 @@ export class RimMeteorsPass implements RenderPass {
       return;
     }
 
-    const animTime = Math.fround(this.#reducedMotion ? 0 : safeTimeS % 1024);
-    const motionScale = this.#reducedMotion ? 0 : 1;
-    const gainF32 = Math.fround(skyGain);
-    if (
-      this.#paramsData[0] !== animTime ||
-      this.#paramsData[1] !== motionScale ||
-      this.#paramsData[2] !== gainF32 ||
-      this.#paramsData[3] !== 0
-    ) {
-      this.#paramsData[0] = animTime;
-      this.#paramsData[1] = motionScale;
-      this.#paramsData[2] = gainF32;
-      this.#paramsData[3] = 0;
-      this.#device.queue.writeBuffer(this.#paramsBuffer, 0, this.#paramsData);
-    }
+    const wrappedAnim = this.#reducedMotion ? 0 : floorMod(safeTimeS, 1024);
+    this.#paramsData[0] = wrappedAnim === 0 ? 0 : wrappedAnim;
+    this.#paramsData[1] = this.#reducedMotion ? 0 : 1;
+    this.#paramsData[2] = skyGain;
+    this.#paramsData[3] = 0;
 
-    this.#device.queue.writeBuffer(
-      this.#instanceBuffer,
-      0,
-      this.#scratch.instances,
-      0,
-      visible * RIM_METEOR_INSTANCE_FLOATS,
-    );
+    let uploadedBytes = 0;
+    uploadedBytes += this.#syncParamsBuffer(this.#device, this.#paramsBuffer);
+    uploadedBytes += this.#syncInstancesBuffer(this.#device, this.#instanceBuffer, visible);
+    this.stats.lastUploadedBytes = uploadedBytes;
 
     if (!this.#bindGroup || this.#boundFrameUniforms !== ctx.frameUniforms) {
       this.#bindGroup = this.#device.createBindGroup({
@@ -385,38 +469,23 @@ export class RimMeteorsPass implements RenderPass {
       this.stats.lastBindGroupRebuilds++;
     }
 
-    const hifiCtx = ctx as HifiFrameContext;
-    const shared = hifiCtx.sharedColorPass;
-    const coalesced = Boolean(shared?.hasDepth);
     let pass: GPURenderPassEncoder | null = null;
     try {
       if (coalesced && shared) {
         pass = shared.encoder;
-        const targets = hifiCtx.targets;
-        const rawW =
-          targets && Number.isFinite(targets.internalWidth) && targets.internalWidth >= 1
-            ? targets.internalWidth
-            : ctx.width;
-        const rawH =
-          targets && Number.isFinite(targets.internalHeight) && targets.internalHeight >= 1
-            ? targets.internalHeight
-            : ctx.height;
-        const fbW = Number.isFinite(rawW) && rawW >= 1 ? Math.floor(rawW) : 0;
-        const fbH = Number.isFinite(rawH) && rawH >= 1 ? Math.floor(rawH) : 0;
-        if (fbW > 0 && fbH > 0) {
-          if (typeof pass.setViewport === 'function') {
-            pass.setViewport(0, 0, fbW, fbH, 0, 1);
-          }
-          if (typeof pass.setScissorRect === 'function') {
-            pass.setScissorRect(0, 0, fbW, fbH);
-          }
-        }
       } else {
         this.#colorAttachment.view = ctx.colorView;
         this.#depthAttachment.view = ctx.depthView;
         pass = ctx.encoder.beginRenderPass(this.#passDesc);
       }
 
+      applySharedColorViewport(
+        pass,
+        hifiCtx.targets?.internalWidth,
+        hifiCtx.targets?.internalHeight,
+        ctx.width,
+        ctx.height,
+      );
       pass.setPipeline(this.#pipeline);
       pass.setBindGroup(0, this.#bindGroup);
       pass.draw(6, visible, 0, 0);
@@ -442,9 +511,17 @@ export class RimMeteorsPass implements RenderPass {
     this.#destroyed = true;
     this.#device = null;
     this.#pipeline = null;
+    this.#usedF16 = false;
     this.#layout = null;
     this.#bindGroup = null;
     this.#boundFrameUniforms = null;
+    this.#hasUploadedParams = false;
+    this.#uploadedInstanceCount = -1;
+    this.stats.lastVisibleCount = 0;
+    this.stats.lastDrawCalls = 0;
+    this.stats.lastCoalesced = false;
+    this.stats.lastUploadedBytes = 0;
+    this.stats.lastUsedF16 = false;
 
     try {
       this.#instanceBuffer?.destroy();
