@@ -134,6 +134,15 @@ body:has(.aw-ui.aw-clean) .aw-digging-hud,
     bottom: 64px;
   }
 }
+.aw-area .aw-digging-hud {
+  position: static;
+  left: auto;
+  right: auto;
+  bottom: auto;
+  pointer-events: auto;
+  width: 100%;
+  max-width: min(300px, calc(100vw - 24px));
+}
 .aw-digging-hint {
   margin: 0 0 6px;
   font: 500 11px/1.35 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
