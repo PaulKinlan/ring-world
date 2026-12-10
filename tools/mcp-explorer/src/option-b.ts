@@ -21,7 +21,8 @@ export function resolveCliOptionBBands(spec: Readonly<CliHabitatOptionBSpec>): n
   if (typeof spec.bands === 'number' && Number.isFinite(spec.bands) && spec.bands >= 1) {
     return Math.floor(spec.bands);
   }
-  if (spec.generator === 'oneill-banded-v1') return 6;
+  const gen = typeof spec.generator === 'string' ? spec.generator.trim().toLowerCase() : '';
+  if (gen === 'oneill-banded-v1') return 6;
   return 1;
 }
 
@@ -31,6 +32,11 @@ export function resolveCliOptionBPairCount(spec: Readonly<CliHabitatOptionBSpec>
   const bands = resolveCliOptionBBands(spec);
   if (bands <= 1) return 0;
   return bands % 2 === 0 ? bands / 2 : bands;
+}
+
+/** True whenever the habitat spec resolves to an Option B alternating Land/Window cylinder (`3L+3W`, etc.). */
+export function shouldAutoAvoidOptionBWindows(spec: Readonly<CliHabitatOptionBSpec>): boolean {
+  return resolveCliOptionBPairCount(spec) > 0;
 }
 
 /** Formats a crisp single-line Option B habitat strip label matching Remote MCP v10. */

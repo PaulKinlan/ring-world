@@ -22,9 +22,25 @@ export interface McpClientOptions {
   readonly fetchFn?: typeof fetch;
 }
 
+export interface McpBuildMetadata {
+  readonly commit: string | null;
+  readonly shortCommit: string | null;
+  readonly commitUrl: string | null;
+  readonly branch: string | null;
+  readonly builtAt: string | null;
+}
+
+export interface McpWorldgenSummary {
+  readonly registeredGeneratorsCount: number;
+  readonly curatedProfileCount: number;
+  readonly allRegisteredCurated: boolean;
+  readonly wasmAcceleratedCount: number;
+}
+
 export interface McpServerInfo {
   readonly name: string;
   readonly version: string;
+  readonly build?: McpBuildMetadata;
 }
 
 export interface McpInitializeResult {
@@ -96,6 +112,9 @@ export interface McpDiscoveryInfo {
   readonly protocolVersion: string;
   readonly transport: string;
   readonly endpoint: string;
+  readonly healthEndpoint?: string;
+  readonly build?: McpBuildMetadata;
+  readonly worldgen?: McpWorldgenSummary;
   readonly tools: readonly string[];
 }
 
@@ -166,11 +185,11 @@ export class ArcwardMcpClient {
     return out;
   }
 
-  async #fetchWithTimeout(init: RequestInit): Promise<Response> {
+  async #fetchUrlWithTimeout(targetUrl: string, init: RequestInit): Promise<Response> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.#timeoutMs);
     try {
-      return await this.#fetchFn(this.url, { ...init, signal: controller.signal });
+      return await this.#fetchFn(targetUrl, { ...init, signal: controller.signal });
     } catch (err) {
       if (err instanceof Error && err.name === 'AbortError') {
         throw new McpClientError(`MCP request timed out after ${this.#timeoutMs} ms`, -32000, 408);
@@ -179,6 +198,10 @@ export class ArcwardMcpClient {
     } finally {
       clearTimeout(timer);
     }
+  }
+
+  async #fetchWithTimeout(init: RequestInit): Promise<Response> {
+    return this.#fetchUrlWithTimeout(this.url, init);
   }
 
   async #rpc<T>(method: string, params?: Record<string, unknown>): Promise<T> {
@@ -235,6 +258,19 @@ export class ArcwardMcpClient {
       throw new McpClientError(`GET /mcp failed (HTTP ${res.status})`, -32603, res.status);
     }
     return (await res.json()) as McpDiscoveryInfo;
+  }
+
+  /** Queries same-origin `GET /health` hosted build/commit metadata (`#3699`). */
+  async health(): Promise<Record<string, unknown>> {
+    const healthUrl = new URL('/health', this.url).toString();
+    const res = await this.#fetchUrlWithTimeout(healthUrl, {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+    });
+    if (!res.ok) {
+      throw new McpClientError(`GET /health failed (HTTP ${res.status})`, -32603, res.status);
+    }
+    return (await res.json()) as Record<string, unknown>;
   }
 
   /** Performs JSON-RPC `initialize` followed by `notifications/initialized`. */

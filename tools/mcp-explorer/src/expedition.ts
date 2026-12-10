@@ -2,7 +2,7 @@
 // Runs natively on Node 22+ with zero external dependencies against Arcward's
 // Streamable HTTP Remote Headless MCP server (`POST /mcp`).
 import type { ArcwardMcpClient, McpServerInfo, RingPos } from './client.ts';
-import { resolveCliOptionBBands } from './option-b.ts';
+import { resolveCliOptionBBands, shouldAutoAvoidOptionBWindows } from './option-b.ts';
 
 export type OutputFormat = 'text' | 'md' | 'json';
 
@@ -413,6 +413,13 @@ export async function runAutonomousExpedition(
 
   let plannedRoute: Record<string, unknown> | null = null;
   if (hasTool('plan_route') && stepsCount > 0) {
+    const effectiveAvoidWindows =
+      opts.avoidWindowStrips === true ||
+      shouldAutoAvoidOptionBWindows({
+        ends: opts.ends,
+        bands: opts.bands,
+        generator: opts.generator,
+      });
     const routeRes = await client.callTool<{ route?: Record<string, unknown> }>('plan_route', {
       ringKey,
       ...(currentPos ? { pos: currentPos } : {}),
@@ -422,7 +429,7 @@ export async function runAutonomousExpedition(
         distM: Math.min(10_000, stepDistM * stepsCount),
       },
       steps: Math.max(4, Math.min(24, stepsCount * 2)),
-      ...(opts.avoidWindowStrips ? { avoidWindowStrips: true } : {}),
+      ...(effectiveAvoidWindows ? { avoidWindowStrips: true } : {}),
       ...habitatArgs,
     });
     plannedRoute = routeRes.structuredContent.route ?? null;

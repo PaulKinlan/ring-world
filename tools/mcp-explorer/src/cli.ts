@@ -77,6 +77,7 @@ import {
   MAX_ACTIVE_WORLDS_LIMIT,
   type OrbitalLaunchEnds,
 } from './v9.ts';
+import { fetchHostedHealthReport, formatHostedHealthReport } from './v11.ts';
 
 export type CliCommand =
   | 'explore'
@@ -95,7 +96,8 @@ export type CliCommand =
   | 'profile'
   | 'launch'
   | 'worlds'
-  | 'transit-caves';
+  | 'transit-caves'
+  | 'health';
 
 export interface CliConfig {
   readonly command: CliCommand;
@@ -169,6 +171,7 @@ Usage:
   node tools/mcp-explorer/src/cli.ts launch --url <endpoint> --ring <name> [--target <ringKey>] [--ends open|rim|caps] [--bands <n>] [--json]
   node tools/mcp-explorer/src/cli.ts worlds --url <endpoint> [--limit 1..30] [--no-fallback] [--json]
   node tools/mcp-explorer/src/cli.ts transit-caves --url <endpoint> --ring <name> [--json]
+  node tools/mcp-explorer/src/cli.ts health --url <endpoint> [--json]
   node tools/mcp-explorer/src/cli.ts [explore options]
 
 Commands:
@@ -189,6 +192,7 @@ Commands:
   launch                Plan an M6 orbital launch & Builders' Jump Gate bearing via plan_orbital_launch
   worlds                List active /w/ multiplayer shared worlds via list_active_shared_worlds
   transit-caves         Fetch Option B-safe transit hubs & cave/starwell entrances (arcward://world/<ring>/transit-and-caves)
+  health                Inspect hosted GET /health build/commit metadata & GET /mcp 26/26 WASM generator discovery
 
 Options:
   --url <url>           MCP endpoint (default: ${DEFAULT_MCP_URL})
@@ -262,7 +266,8 @@ export function parseCliArgs(
     argv[0] === 'profile' ||
     argv[0] === 'launch' ||
     argv[0] === 'worlds' ||
-    argv[0] === 'transit-caves'
+    argv[0] === 'transit-caves' ||
+    argv[0] === 'health'
   ) {
     command = argv[0];
     startIdx = 1;
@@ -846,6 +851,11 @@ export async function executeCli(
   if (cfg.command === 'transit-caves') {
     const report = await fetchTransitAndCaves(client, cfg.ringKey);
     return { output: `${formatTransitAndCaves(report, cfg.jsonOutput)}\n` };
+  }
+
+  if (cfg.command === 'health') {
+    const report = await fetchHostedHealthReport(client);
+    return { output: `${formatHostedHealthReport(report, cfg.jsonOutput)}\n` };
   }
 
   const journal = await runAutonomousExpedition(client, {
