@@ -47,3 +47,7 @@ After the fix, all 51 entries match. The other 46 entries, including the three `
 - `@arcward/web typecheck`: pass.
 - `vitest run --project node --repeats 10 src/options-drawer/options-drawer.test.ts`: `1/1` file, `7/7` tests pass. Rule-9 `filter+count` is `0.00463–0.00479 ms/call` (`factor 1.00`, budget `0.10 ms`).
 - `pnpm check --browser=none`: pass in `12 s` (`17/17` repo checks; `@arcward/web:test:node` `268/268` files, `1,528/1,528` tests; lint, typecheck and build pass). The full GPU `pnpm check` runs on `[gpu-lock]`.
+- **Full `pnpm check` (Chromium-only slot, `pnpm install --frozen-lockfile --prefer-offline`):** I merged latest `origin/main`, then **`pnpm check passed on ab4991788 in 84 s`**:
+  - `17/17` repo checks;
+  - `@arcward/web:test:node`: `268/268` files, `1,528/1,528` tests, plus lint, typecheck and build;
+  - `@arcward/web:test:browser`: `chromium-isolated` `94/94` files, `243/243` tests; copy config `22 passed | 1 skipped (23)` files, `72 passed | 2 skipped (74)` tests (the skip is the existing `skeleton-shared` copy fallback).
