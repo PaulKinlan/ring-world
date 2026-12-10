@@ -25,7 +25,7 @@ export type SkyPatrolWingArchetype =
   | 'ring-kite'
   | 'arch-mantle'
   | 'sky-leviathan'
-  | 'kzin-wing'
+  | 'ringwing'
   | 'rim-cutter';
 
 export interface SkyPatrolObserverPose {

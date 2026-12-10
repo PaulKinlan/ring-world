@@ -1,5 +1,5 @@
-// Deterministic high-altitude orbital cargo contrails & Kzinti glider vapor arcs
-// curving along the Ringworld Arch (`?flags=sky-trails`, Refs #736).
+// Deterministic high-altitude orbital cargo contrails & Sky-Glider vapor arcs
+// curving along the ring habitat Arch (`?flags=sky-trails`, Refs #736).
 import { fromAbsS, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { dcos, dsin, floorMod } from '@arcward/detmath';
 import type { SkyTrailKind, SkyTrailNodeInput } from './render-bridge.ts';
@@ -54,7 +54,7 @@ export function wrapSkyTrailsAbsS(
 }
 
 /**
- * Computes deterministic high-altitude orbital cargo contrails & Kzinti glider vapor arcs
+ * Computes deterministic high-altitude orbital cargo contrails & Sky-Glider vapor arcs
  * around `observerPos` on `spec`, gently drifting along the Arch over `timeS` (frozen when `reducedMotion`).
  */
 export function buildSkyTrailsSample(

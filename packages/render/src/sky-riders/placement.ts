@@ -1,5 +1,5 @@
-// Deterministic ring-seeded Niven-inspired feline sky-rider flycycle patrols (`?flags=sky-riders`,
-// order 236). Scatters sweeping 3-to-5-craft V-formations of cat-folk sky-riders on luminescent
+// Deterministic ring-seeded sky-rider flycycle patrols (`?flags=sky-riders`,
+// order 236). Scatters sweeping 3-to-5-craft V-formations of crested sky-riders on luminescent
 // swept-wing ring-flycycles cruising along ridges, arches, and coasts (42..260 m AGL, visible to
 // 2.4 km). Wrap-safe across s = 0 / C, zero per-frame heap allocations, O'Neill radius & Option B
 // window-strip safe, reducedMotion freeze-safe, and strict 0-draw fast-skip on airless/wrecked rings.
@@ -161,7 +161,7 @@ interface PatrolLivery {
   readonly cloakSlot: number; // 0..1 normalized cloak palette selector
 }
 
-// Crisp linear-RGB ringworld patrol squad liveries (metallic hull + luminescent plasma drive glow).
+// Crisp linear-RGB ring habitat patrol squad liveries (metallic hull + luminescent plasma drive glow).
 const PATROL_LIVERIES: readonly PatrolLivery[] = [
   // Solar-Brass Scout Wing (burnished bronze hull, electric cyan plasma vanes, crimson cloak)
   { hull: [0.46, 0.34, 0.2], glow: [0.24, 0.92, 1.35], cloakSlot: 0.0 },
@@ -179,7 +179,7 @@ export interface SkyRidersPackResult {
 }
 
 /**
- * Deterministically evaluates & packs up to `SKY_RIDERS_MAX_CRAFT` cat-folk sky-riders cruising
+ * Deterministically evaluates & packs up to `SKY_RIDERS_MAX_CRAFT` crested sky-riders cruising
  * in 3-to-5-craft V-formations along ring ridges, arches, and coasts within `drawDistanceM`
  * around `cam`. Zero heap allocations per call when `outResult` is reused.
  * Pass `patrolTimeS = 0` under `reducedMotion` to freeze every formation cleanly.

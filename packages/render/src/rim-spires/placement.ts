@@ -1,7 +1,7 @@
-// Pure deterministic placement & zero-allocation instance packing for Niven's Ringworld
+// Pure deterministic placement & zero-allocation instance packing for Great Ring
 // 1,600 km rim-wall containment buttresses, jagged dredged spill-mountain spires, and sunlit
 // stratospheric cloud-shelf caps (`?flags=rim-spires`, order 258).
-// Runs strictly on open Ringworld habitats (`ends !== 'caps'` & `rimWallHeightM > 0`), with
+// Runs strictly on open ring habitats (`ends !== 'caps'` & `rimWallHeightM > 0`), with
 // instant 0-draw fast-skip on O'Neill capped cylinders, underground cameras, or disabled state.
 import { floorMod, PASS_ORDER, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { syntheticHeightRaw } from '../terrain/synthetic.ts';
@@ -24,7 +24,7 @@ function deltaWrapped(camAbsS: number, targetAbsS: number, C: number): number {
   return d > C * 0.5 ? d - C : d;
 }
 
-/** Feature flag gating Niven Ringworld rim-wall buttresses & spill-mountain spires. */
+/** Feature flag gating Great Ring rim-wall buttresses & spill-mountain spires. */
 export const RIM_SPIRES_FLAG = 'rim-spires';
 
 /**
@@ -186,7 +186,7 @@ export function rimSpiresSkipReason(
   return 'none';
 }
 
-/** Computes exact world-anchored circumferential sector spacing & count for a Ringworld's rim walls. */
+/** Computes exact world-anchored circumferential sector spacing & count for a ring habitat's rim walls. */
 export function computeRimSpireSectorGrid(ring: RingSpec): {
   readonly rimH: number;
   readonly cellsAround: number;
@@ -212,7 +212,7 @@ const SPIRE_PALETTES: readonly (readonly [number, number, number])[] = [
 /**
  * Deterministically evaluates and packs Rim-Wall Containment Buttresses, Jagged Spill-Mountain
  * Spires, and Sunlit Stratospheric Cloud-Shelf Caps along both spinward (`+W/2`) and
- * antispinward (`-W/2`) open Ringworld edges. Zero heap allocations per call when `outResult`
+ * antispinward (`-W/2`) open ring habitat edges. Zero heap allocations per call when `outResult`
  * is reused.
  */
 export function packRimSpiresInto(
@@ -334,8 +334,8 @@ export function packRimSpiresInto(
       ];
 
       const buttressHeightM = rimH * (0.9 + 0.1 * hVar);
-      // Spill-mountain peaks pile up dramatically against the scrith buttress wall, reaching well
-      // into the stratosphere (on orbital 1 km walls ~60-90% of wall height; on 1,600 km Niven
+      // Spill-mountain peaks pile up dramatically against the containment buttress wall, reaching well
+      // into the stratosphere (on orbital 1 km walls ~60-90% of wall height; on 1,600 km Great Ring
       // walls ~45-78% of wall height for dramatic horizon silhouettes).
       const maxSpireRatio = Math.min(0.92, Math.max(0.54, (airThickM * 2.4) / buttressHeightM));
       const minSpireRatio = Math.min(maxSpireRatio - 0.12, 0.44);

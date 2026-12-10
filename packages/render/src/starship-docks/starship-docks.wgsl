@@ -1,4 +1,4 @@
-// Instanced No Man's Sky-inspired coastal & highland starship landing pads with animated
+// Instanced coastal & highland starship landing pads with animated
 // concentric holographic approach funnels (`?flags=starship-docks`, order 232).
 // Prepended by `pass.ts` with f16/f32 type aliases (`sd_f16`, `sd_v2..sd_v4`), FRAME_UNIFORMS_WGSL,
 // and CYLINDER_MATH_WGSL.
@@ -128,7 +128,7 @@ fn vsStarshipDock(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   let worldDu = dock.posScale.y + lu;
   let worldH = dock.posScale.z + sz;
 
-  // Curved ringworld / O'Neill cylinder tangent transform (CYLINDER_MATH_WGSL).
+  // Curved ring habitat / O'Neill cylinder tangent transform (CYLINDER_MATH_WGSL).
   let invR = 1.0 / max(1000.0, frame.ring.x);
   let theta = worldDs * invR;
   let halfTheta = 0.5 * theta;

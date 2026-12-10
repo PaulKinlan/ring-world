@@ -1,4 +1,4 @@
-// Types & constants for Niven's Ringworld Orbiting Shadow-Square Eclipse Curtain,
+// Types & constants for Great Ring Orbiting Shadow-Square Eclipse Curtain,
 // Tether Filaments & Rim Twilight Glow pass (`?flags=shadow-squares`).
 import { SKY_PASS_ORDER } from '../sky/pass.ts';
 

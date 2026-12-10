@@ -1,4 +1,4 @@
-// Instanced Niven Ringworld 1,600 km Rim-Wall Containment Buttresses, Jagged Dredged
+// Instanced Great Ring 1,600 km Rim-Wall Containment Buttresses, Jagged Dredged
 // Spill-Mountain Spires & Sunlit Stratospheric Cloud-Shelf Caps (`?flags=rim-spires`, order 258).
 // Prepended by `pass.ts` with conditional f16/f32 type aliases (`rs_f16`, `rs_v2..rs_v4`),
 // FRAME_UNIFORMS_WGSL, and CYLINDER_MATH_WGSL.
@@ -12,7 +12,7 @@
 // - Stratospheric cloud-shelf drift scales strictly by `motionScale` (`0.0` under
 //   `prefers-reduced-motion` -> exact 0-px freeze) and collapses cleanly on airless rings.
 // - Atmospheric aerial-perspective haze blends towering distant rim walls smoothly into the
-//   Ringworld horizon sky with sunlit snow/ice spire crests and high-altitude scrith rim glints.
+//   ring habitat horizon sky with sunlit snow/ice spire crests and high-altitude hull rim glints.
 // - Zero `pow()`, zero `dpdx`/`dpdy`/`fwidth`, zero barriers, guarded `inverseSqrt`.
 
 struct RimSpiresParams {
@@ -129,7 +129,7 @@ fn vsRimSpire(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
     altNorm = clamp(zMeters / buttressH, 0.0, 1.0);
   }
 
-  // Scale local sector coordinates into physical Ringworld metres and apply proper 180-deg
+  // Scale local sector coordinates into physical ring habitat metres and apply proper 180-deg
   // rotation (`det = sideSign^2 = +1`) for spinward (+W/2) vs antispinward (-W/2) rim walls.
   let sx = (lp.x + driftX) * cellWidthS;
   let sy = (lp.y + driftY) * inwardDepthM;
@@ -140,7 +140,7 @@ fn vsRimSpire(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   let worldDu = inst.posScale.y + lu;
   let worldH = inst.posScale.z + zMeters;
 
-  // Curved Ringworld tangent transform via `CYLINDER_MATH_WGSL` (`sincSafe`).
+  // Curved ring habitat tangent transform via `CYLINDER_MATH_WGSL` (`sincSafe`).
   let invR = 1.0 / max(1000.0, frame.ring.x);
   let theta = worldDs * invR;
   let halfTheta = 0.5 * theta;
@@ -155,7 +155,7 @@ fn vsRimSpire(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
     (worldH - frame.cameraRing.z) + worldDs * (s2 * sinHalf) - 2.0 * worldH * (sinHalf * sinHalf),
   );
 
-  // Transform outward unit normal cleanly through `sideSign` rotation and Ringworld curvature.
+  // Transform outward unit normal cleanly through `sideSign` rotation and ring habitat curvature.
   let n0 = in.normBand.xyz;
   let nRot = vec3<f32>(n0.x * sideSign, n0.y * sideSign, n0.z);
   let nCurved = vec3<f32>(
@@ -170,7 +170,7 @@ fn vsRimSpire(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
     nLenSq > 1e-12,
   );
 
-  // Material routing across scrith containment wall, tension collars, basalt spill-mountain
+  // Material routing across super-tensile containment wall, tension collars, basalt spill-mountain
   // talus, snow-dusted upper alpine spire crags, and sunlit stratospheric cloud-shelf caps.
   var albedo = vec3<f32>(0.18, 0.21, 0.26);
   var glint: f32 = 0.22;
@@ -195,11 +195,11 @@ fn vsRimSpire(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
     albedo = inst.albedoPhase.rgb * (0.78 + 0.3 * clamp(lp.z, 0.0, 1.0));
     glint = 0.08;
   } else if (matBand > 0.16) {
-    // Sunlit scrith containment collar bands & rim-wall crest lip
+    // Sunlit containment collar bands & rim-wall crest lip
     albedo = vec3<f32>(0.34, 0.39, 0.46);
     glint = 0.68;
   } else {
-    // Monumental dark matte-titanium scrith containment wall & tapered buttress piers
+    // Monumental dark matte-titanium containment wall & tapered buttress piers
     let vertGrad = 0.72 + 0.36 * altNorm;
     albedo = vec3<f32>(0.16, 0.19, 0.24) * vertGrad;
     glint = 0.36;
@@ -256,13 +256,13 @@ fn fsRimSpire(in: VOut) -> @location(0) vec4<f32> {
     vLenSq > 1e-12,
   );
 
-  // Soft wrap diffuse for clouds, crisp alpine relief shading for spill mountains & scrith buttresses.
+  // Soft wrap diffuse for clouds, crisp alpine relief shading for spill mountains & containment buttresses.
   let rawDot = dot(N, L);
   let rockDiff = max(rawDot, 0.0);
   let cloudWrap = clamp((rawDot + 0.45) / 1.45, 0.0, 1.0);
   let diffuse = mix(rockDiff, cloudWrap, cloudMask);
 
-  // Analytic grazing specular glint along scrith buttress ribs & frosted crests (zero `pow()`).
+  // Analytic grazing specular glint along hull buttress ribs & frosted crests (zero `pow()`).
   var spec = vec3<f32>(0.0);
   if (rockDiff > 1e-4 && sunVis > 1e-4 && glint > 0.08) {
     let hVec = L + V;

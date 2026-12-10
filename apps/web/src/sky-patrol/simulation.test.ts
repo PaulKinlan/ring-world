@@ -10,7 +10,7 @@ import {
 } from './simulation.ts';
 
 describe('sky-patrol deterministic simulation & guards', () => {
-  it('produces deterministic soaring flocks and Kzinti sky-patrol traffic across identical inputs', () => {
+  it('produces deterministic soaring flocks and Ringwing sky-patrol traffic across identical inputs', () => {
     const { spec } = ringSpecFromName('amber-reach');
     const observer = {
       pos: { ts0: 120, s: 12, u: 0, h: 45 },

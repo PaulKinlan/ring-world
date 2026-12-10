@@ -1,4 +1,4 @@
-// Auto-discovered No Man's Sky-inspired coastal & highland starship landing pads + animated
+// Auto-discovered coastal & highland starship landing pads + animated
 // holographic approach funnels pass (`?flags=starship-docks`, order 232). Coalesces directly
 // into `ctx.sharedColorPass` when writable depth is attached
 // (`shared?.hasDepth && shared.hasReadOnlyDepth !== true && hifiCtx.prepassRan !== true`),

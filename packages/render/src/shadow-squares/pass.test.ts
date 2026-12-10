@@ -260,7 +260,7 @@ describe('ShadowSquaresPass (unit & math)', () => {
   });
 
   it('fast-skips with strict 0 draws on disabled, O’Neill cylinders, artificial rings, and underground', async () => {
-    const great = ringSpecFromName('niven-skip', presets.great).spec;
+    const great = ringSpecFromName('great-skip', presets.great).spec;
     const island = ringSpecFromName('island-skip', cylinderPresets.islandThree).spec;
     const banded = ringSpecFromName('banded-skip', cylinderPresets.islandThreeBanded).spec;
     const artificialOpen = ringSpecFromName('art-open', {
@@ -309,7 +309,7 @@ describe('ShadowSquaresPass (unit & math)', () => {
     expect(pass.lastDrawn).toBe(false);
     expect(h.getCounts().drawCalls).toBe(0);
 
-    // 5. Open Ringworld above ground -> draws cleanly!
+    // 5. Open ring habitat above ground -> draws cleanly!
     pass.setUnderground(false);
     pass.encode(h.makeCtx(great, 100, { h: 120 }));
     expect(pass.lastDrawn).toBe(true);
@@ -318,7 +318,7 @@ describe('ShadowSquaresPass (unit & math)', () => {
   });
 
   it('aligns shadow-square silhouettes, wire filaments, eclipse penumbra & diamond-ring side with Scheme A physics', () => {
-    const great = ringSpecFromName('niven-eclipse', presets.great).spec;
+    const great = ringSpecFromName('great-eclipse', presets.great).spec;
     expect(great.light.kind).toBe('squares');
 
     const light = createLightSample();
@@ -411,7 +411,7 @@ describe('ShadowSquaresPass (unit & math)', () => {
     expect(sideDawn).toBe(-1);
     expect(sideDusk).toBe(1);
 
-    // Open orbital Ringworld (debugRing) also synthesizes valid shadow squares & wire filaments.
+    // Open orbital ring habitat (debugRing) also synthesizes valid shadow squares & wire filaments.
     const small = debugRing();
     lightAtInto(small, 0, 0, 0, light);
     computeShadowSquaresStateInto(
@@ -436,7 +436,7 @@ describe('ShadowSquaresPass (unit & math)', () => {
   });
 
   it('produces 0 NaNs on NaN/±Infinity inputs and freezes bit-for-bit under prefers-reduced-motion', async () => {
-    const great = ringSpecFromName('niven-nan', presets.great).spec;
+    const great = ringSpecFromName('great-nan', presets.great).spec;
     const brokenRing: RingSpec = {
       ...great,
       star: {
@@ -490,7 +490,7 @@ describe('ShadowSquaresPass (unit & math)', () => {
   });
 
   it('hardens lifecycle (#initToken, #destroyed, f16 detection, sharedColorPass coalescing, try/finally)', async () => {
-    const great = ringSpecFromName('niven-life', presets.great).spec;
+    const great = ringSpecFromName('great-life', presets.great).spec;
 
     // 1. f16 feature detection + sharedColorPass coalescing
     const hF16 = makeMockGpuHarness({ hasF16: true });
@@ -531,7 +531,7 @@ describe('ShadowSquaresPass (unit & math)', () => {
   });
 
   it('meets Rule-9 perfkit CPU budget for 500x zero-alloc encode rounds', async () => {
-    const great = ringSpecFromName('niven-perf', presets.great).spec;
+    const great = ringSpecFromName('great-perf', presets.great).spec;
     const h = makeMockGpuHarness({ hasF16: true });
     const pass = createShadowSquaresPass();
     await pass.init(h.fakeDevice, great);
@@ -560,7 +560,7 @@ describe('ShadowSquaresPass (unit & math)', () => {
 
   it('runs without WebGPU globals, deduplicates steady-state reducedMotion uploads, guards zero extents & NaN overrides, and pins f32 NaN-safe HDR cap', async () => {
     vi.unstubAllGlobals();
-    const great = ringSpecFromName('niven-hardening', presets.great).spec;
+    const great = ringSpecFromName('great-hardening', presets.great).spec;
     const islandBase = ringSpecFromName('defaulted-optb', cylinderPresets.islandThree).spec;
     const defaultedOptionB: RingSpec = {
       ...islandBase,

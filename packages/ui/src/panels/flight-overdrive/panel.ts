@@ -1,4 +1,4 @@
-// Dormant No Man's Sky-style Flight Overdrive, Mach / Thermal Capacitor, Aerobatic Maneuver
+// Dormant Pulse-Boost Flight Overdrive, Mach / Thermal Capacitor, Aerobatic Maneuver
 // & 1x..8x Boost-Gate Combo Chain HUD panel (`packages/ui/src/panels/flight-overdrive`).
 // Stays completely dormant (`el.hidden = true`, zero child DOM, zero style injection) until
 // activated via `FLIGHT_OVERDRIVE_EVENT`. Zero innerHTML, zero !important, zero .aw-ui[hidden].

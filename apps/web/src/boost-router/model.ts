@@ -66,7 +66,7 @@ interface CraftBaseline {
 
 const CRAFT_BASELINES: Record<BoostCraftClass, CraftBaseline> = {
   flycycle: {
-    label: 'Kzinti Flycycle',
+    label: 'Arcward Flycycle',
     baseCruiseMps: 90,
     maxBoostMult: 2.8,
     baseBurnS: 8.5,

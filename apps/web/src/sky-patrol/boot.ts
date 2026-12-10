@@ -1,5 +1,5 @@
 // Lazy main-thread runtime for `?flags=sky-patrol` (Refs #736):
-// Drives deterministic soaring ring-sky flocks and distant Kzinti-inspired sky-patrol traffic,
+// Drives deterministic soaring ring-sky flocks and distant Ringwing sky-patrol traffic,
 // bridges @arcward/sim thermal updrafts and @arcward/light sun-glint vectors into a lightweight
 // SVG sky silhouette layer and `#5106`-compliant telemetry HUD (`Shift+Y`), and cleans up cleanly.
 import type { Feature, RingPos, RingSpec } from '@arcward/core';
@@ -159,7 +159,7 @@ function readReducedMotion(
 }
 
 /**
- * Attaches the `?flags=sky-patrol` soaring fauna + Kzinti sky-patrol tracker,
+ * Attaches the `?flags=sky-patrol` soaring fauna + Ringwing sky-patrol tracker,
  * SVG sky silhouette & sun-glint arc overlay, and `#5106`-compliant `Shift+Y` HUD to `app`.
  */
 export function attachSkyPatrol(

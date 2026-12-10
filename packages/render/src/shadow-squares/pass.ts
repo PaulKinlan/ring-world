@@ -1,4 +1,4 @@
-// Auto-discovered Niven's Ringworld Orbiting Shadow-Square Eclipse Curtain, Tether Filaments
+// Auto-discovered Great Ring Orbiting Shadow-Square Eclipse Curtain, Tether Filaments
 // & Rim Twilight Glow pass (`?flags=shadow-squares`).
 // Runs at order 264 (after SkyPass/HifiSkyPass 260, ArchOpticsPass 262 & GalacticBandPass 263;
 // before SkyDelightersPass 265 & SceneCopy 270), using hardware early-Z `depthCompare: 'equal'`

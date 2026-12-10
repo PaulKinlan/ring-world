@@ -1,6 +1,6 @@
 // Real WebGPU browser tests for `SkyRidersPass` (`?flags=sky-riders`, order 236).
 // Verifies WGSL compilation (`f32` + `shader-f16`), 1 coalesced instanced draw rendering
-// cat-folk sky-rider V-formations on luminescent swept-wing flycycles, live patrol/cloak/chevron
+// crested sky-rider V-formations on luminescent swept-wing flycycles, live patrol/cloak/chevron
 // animation vs exact 0-px `reducedMotion` freeze, airless/wrecked 0-draw skip, O'Neill Option B
 // rendering, reversed-Z foreground depth occlusion (`0` leaked pixels), and real GPU timing
 // (`< 0.8 ms` hardware / `< 25 ms` SwiftShader, zero `isSoftwareWebGpuAdapter` skips).
@@ -176,7 +176,7 @@ describe('SkyRidersPass (WebGPU, ?flags=sky-riders)', () => {
     while (renderers.length > 0) renderers.pop()?.destroy();
   });
 
-  it('renders V-formation cat-folk sky-riders in 1 coalesced draw with live animation vs 0-px reducedMotion freeze, airless skip & O’Neill support', async (t) => {
+  it('renders V-formation crested sky-riders in 1 coalesced draw with live animation vs 0-px reducedMotion freeze, airless skip & O’Neill support', async (t) => {
     if (!navigator.gpu) return t.skip();
 
     const all = [{ id: 'sky-riders', module: localPassModule }] satisfies PassEntry[];

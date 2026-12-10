@@ -120,7 +120,7 @@ describe('ShadowSquaresPass (WebGPU / Metal 3, ?flags=shadow-squares)', () => {
   it('renders shadow-square silhouette, eclipse corona/diamond-ring & twilight glow vs disabled, freezes on reducedMotion, and skips O’Neill/underground', async (t) => {
     if (!navigator.gpu) return t.skip();
 
-    const great = ringSpecFromName('niven-gpu', presets.great).spec;
+    const great = ringSpecFromName('great-gpu', presets.great).spec;
     const island = ringSpecFromName('island-gpu', cylinderPresets.islandThree).spec;
     const tMidnight = timeForDayFraction(great, 0, 0);
     const tNoon = timeForDayFraction(great, 0, 0.5);
@@ -230,7 +230,7 @@ describe('ShadowSquaresPass (WebGPU / Metal 3, ?flags=shadow-squares)', () => {
   it('hardware-occludes 100% of foreground terrain/structures via reversed-Z early-Z depthCompare equal', async (t) => {
     if (!navigator.gpu) return t.skip();
 
-    const great = ringSpecFromName('niven-occ', presets.great).spec;
+    const great = ringSpecFromName('great-occ', presets.great).spec;
     const view = new FakeView();
     view.set({ ts0: 0, s: 0, u: 0, h: 120, yaw: 0, pitch: 1.54, fovRad: 0.48, timeS: 0 }, true);
 
@@ -275,7 +275,7 @@ describe('ShadowSquaresPass (WebGPU / Metal 3, ?flags=shadow-squares)', () => {
     const device = await adapter.requestDevice(
       requiredFeatures.length > 0 ? { requiredFeatures } : {},
     );
-    const great = ringSpecFromName('niven-1080p', presets.great).spec;
+    const great = ringSpecFromName('great-1080p', presets.great).spec;
     const pass = createShadowSquaresPass();
     pass.setDebugOverride({ platePhase: 0.24, eclipseAmount: 0.5 });
 
@@ -482,7 +482,7 @@ describe('ShadowSquaresPass (WebGPU / Metal 3, ?flags=shadow-squares)', () => {
       expect(f16Info.messages.filter((m) => m.type === 'error')).toHaveLength(0);
     }
 
-    const baseGreat = ringSpecFromName('niven-metal3-hdr', presets.great).spec;
+    const baseGreat = ringSpecFromName('great-metal3-hdr', presets.great).spec;
     const hotStarRing = {
       ...baseGreat,
       star: {

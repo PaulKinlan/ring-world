@@ -1,4 +1,4 @@
-// Auto-discovered Niven Ringworld 1,600 km Rim-Wall Containment Buttresses, Jagged Dredged
+// Auto-discovered Great Ring 1,600 km Rim-Wall Containment Buttresses, Jagged Dredged
 // Spill-Mountain Spires & Sunlit Stratospheric Cloud-Shelf Caps pass (`?flags=rim-spires`,
 // order 258). Coalesces directly into `ctx.sharedColorPass` when writable depth is attached
 // (`shared?.hasDepth && shared.hasReadOnlyDepth !== true && hifiCtx.prepassRan !== true`),
@@ -45,7 +45,7 @@ const BUFFER_USAGE_VERTEX = 0x20;
 const BUFFER_USAGE_UNIFORM = 0x40;
 const BUFFER_USAGE_STORAGE = 0x80;
 
-/** Feature flag gating Niven Ringworld rim-wall buttresses & spill-mountain spires (`?flags=rim-spires`). */
+/** Feature flag gating Great Ring rim-wall buttresses & spill-mountain spires (`?flags=rim-spires`). */
 export const flag = RIM_SPIRES_FLAG;
 
 const RS_F32_ALIASES = [

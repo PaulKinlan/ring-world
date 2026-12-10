@@ -1,4 +1,4 @@
-// Deterministic ring-seeded No Man's Sky-inspired starship landing pads & holographic approach
+// Deterministic ring-seeded coastal & highland starship landing pads & holographic approach
 // funnels (`?flags=starship-docks`, order 232). Places grounded octagonal landing pads with
 // glowing corner pylons and animated downward-pulsing approach guide rings on dry coastal
 // promontories and highland plateaus via `syntheticHeightRaw` (strictly excluding ocean basins
@@ -182,7 +182,7 @@ interface DockTheme {
   readonly beaconSlot: number;
 }
 
-// Crisp No Man's Sky-inspired starport pad & hologram palettes (linear RGB).
+// Crisp Arcward starport pad & hologram palettes (linear RGB).
 const DOCK_THEMES: readonly DockTheme[] = [
   // Orbital Cyan Beacon (brushed slate-titanium deck, electric cyan approach funnel)
   { hull: [0.34, 0.37, 0.42], holo: [0.22, 0.96, 1.38], beaconSlot: 0.0 },

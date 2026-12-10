@@ -1,5 +1,5 @@
 // ?flags=boost-router (#736, #2329):
-// Lazy-loaded Ship & Kzinti Flycycle Power/Boost Pip Router HUD (`Alt+Shift+J`).
+// Lazy-loaded Pulse-Boost Ship & Arcward Flycycle Power/Boost Pip Router HUD (`Alt+Shift+J`).
 // Zero bytes loaded on bare `/`; zero edits to shared files.
 import { obs } from '@arcward/obs';
 import type { BoostRouterHandle } from '../boost-router/boot.ts';
@@ -10,7 +10,7 @@ export const BOOST_ROUTER_FLAG = 'boost-router';
 const flag: FeatureFlag = {
   name: BOOST_ROUTER_FLAG,
   task: 'feat-craft-boost-router',
-  turnsOn: 'Ship & Kzinti Flycycle Power/Boost Pip Router HUD (Alt+Shift+J)',
+  turnsOn: 'Pulse-Boost Ship & Arcward Flycycle Power/Boost Pip Router HUD (Alt+Shift+J)',
   apply(app) {
     let stopped = false;
     let handle: BoostRouterHandle | undefined;

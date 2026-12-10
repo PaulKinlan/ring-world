@@ -1,5 +1,5 @@
 // ?flags=sky-riders (Refs #2786):
-// Enables procedural Larry Niven Ringworld Cat-Folk Sky-Rider flycycle patrols
+// Enables procedural Ring-Crested Sky-Rider flycycle patrols
 // (`SkyRidersPass`, order 236) with live `prefers-reduced-motion` and config bridging
 // behind a lazy import so bare `/` boots incur zero extra cold-boot JS or GPU cost.
 import { obs } from '@arcward/obs';
@@ -30,7 +30,7 @@ function closePortQuietly(port: MessagePort | null): void {
 const flag: FeatureFlag = {
   name: SKY_RIDERS_FLAG,
   task: 'feat-render-sky-riders',
-  turnsOn: 'Niven Ringworld Cat-Folk Sky-Rider flycycle patrols banking across habitable skies',
+  turnsOn: 'Ring-Crested Sky-Rider flycycle patrols banking across habitable skies',
   configure(opts) {
     const channel = typeof MessageChannel === 'function' ? new MessageChannel() : null;
     const entry: PendingSkyRidersBoot = {

@@ -337,7 +337,7 @@ fn fsFrame(in: FrameVOut) -> @location(0) vec4<f32> {
     if (C_USE_SPEC && !C_HAS_ROLL && in.uv.y >= 0.122 && in.uv.y >= 0.112 + aa) {
       discard;
     }
-    // 'flycycle': Niven-inspired sculpted anodized fairing cowl, anchored swept stabilizer winglets,
+    // 'flycycle': Arcward sculpted anodized fairing cowl, anchored swept stabilizer winglets,
     // subtle Fresnel windscreen rim, and recessed segmented capacitor/horizon gauge (<= 14% bottom).
     var cowlHeight: f32 = 0.0;
     var cowlMask: f32 = 0.0;

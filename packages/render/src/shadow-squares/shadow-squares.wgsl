@@ -1,4 +1,4 @@
-// Niven's Ringworld Orbiting Shadow-Square Eclipse Curtain, Tether Filaments & Rim Twilight Glow
+// Great Ring Orbiting Shadow-Square Eclipse Curtain, Tether Filaments & Rim Twilight Glow
 // (`?flags=shadow-squares`). Prepended with FRAME_UNIFORMS_WGSL in pass.ts.
 // Hardware early-Z sky-only (`depthCompare: 'equal'` at reversed-Z 0.0), premultiplied-alpha
 // compositing (dark monolith silhouette + additive HDR wire glint / corona / twilight in 1 pass),
@@ -345,7 +345,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
             nearPlateCov = covAng * covU;
 
             if (nearPlateCov > 1e-4) {
-              // Sun-backlit metallic rim bevel along plate edges + subtle scrith structural ribs.
+              // Sun-backlit metallic rim bevel along plate edges + subtle structural lattice ribs.
               let angRimLo = min(max(halfLen - angAA * 1.8, halfLen * 0.85), halfLen - 1e-5);
               let uRimLo = min(max(zp - uAA * 1.5, zp * 0.78), zp - 1e-5);
               let angRim = smoothstep(angRimLo, halfLen, deltaAng) * covAng;
@@ -461,7 +461,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     }
   }
 
-  // --- 3. Subtle Ringworld umbral twilight horizon band modulation ---
+  // --- 3. Subtle ring habitat umbral twilight horizon band modulation ---
   var twilightCol = svec3(sf16(0.0));
   let twilightStrength = clamp(penumbra * 0.85 + totality * 0.35, 0.0, 1.0) * twilightGain * airFade;
   if (twilightStrength > 0.002 && dir.z > -0.05 && dir.z < 0.42) {

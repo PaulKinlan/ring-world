@@ -1,4 +1,4 @@
-// Procedural Niven-inspired cat-folk sky-rider perched on a swept-wing luminescent ring-flycycle
+// Procedural crested sky-rider perched on a swept-wing luminescent ring-flycycle
 // with trailing plasma slipstream chevrons (`?flags=sky-riders`).
 // Local coordinates (+x forward nose -> tail, +y right wingtip, +z up), scaled uniformly by
 // `scaleM` per craft. Outward CW winding matching `SkyFlocksPass` / `FaunaPass`
@@ -18,7 +18,7 @@ interface Builder {
 
 // `partMask` encodes smooth procedural zone for vertex animation & shader material routing:
 // - 0.00       : rigid metallic flycycle hull / swept wings / cowling
-// - 0.22       : crouched cat-folk rider torso, feline muzzle & pointed upright cat ears
+// - 0.22       : crouched crested rider torso, visor muzzle & pointed upright helm fins
 // - 0.40..0.75 : twin billowing cloak streamers (flex = (partMask - 0.40) / 0.35)
 // - 0.85..1.00 : luminescent wingtip energy vanes & trailing plasma slipstream chevrons
 // `matBand` encodes shading material:
@@ -330,8 +330,8 @@ function pushPyramid(
 }
 
 /**
- * Builds one procedural Niven Ringworld Cat-Folk Sky-Rider on a swept-wing luminescent
- * ring-flycycle with twin pointed feline ears, flowing cloak ribbons, luminous wingtip
+ * Builds one procedural Ring-Crested Sky-Rider on a swept-wing luminescent
+ * ring-flycycle with twin pointed helm fins, flowing cloak ribbons, luminous wingtip
  * energy vanes, and 3 trailing plasma slipstream chevrons.
  */
 export function buildSkyRiderMesh(): SkyRiderMesh {
@@ -642,7 +642,7 @@ export function buildSkyRiderMesh(): SkyRiderMesh {
     );
   }
 
-  // 3. Crouched Cat-Folk Sky-Rider perched on the dorsal saddle (+0.02..+0.26 x, +0.10..+0.44 z).
+  // 3. Crouched Crested Sky-Rider perched on the dorsal saddle (+0.02..+0.26 x, +0.10..+0.44 z).
   // Forward-leaning torso prism (warm feline ochre-bronze fur, matBand 0.40)
   const hipX = -0.04;
   const shoulderX = 0.12;
@@ -923,7 +923,7 @@ export function buildSkyRiderMesh(): SkyRiderMesh {
     -0.55,
   );
 
-  // Twin pointed upright feline cat ears (unmistakable cat-folk silhouette!)
+  // Twin pointed upright helm fins (distinctive sky-rider crest silhouette)
   for (const side of [-1, 1] as const) {
     pushPyramid(
       b,

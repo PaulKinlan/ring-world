@@ -2,7 +2,7 @@
 // - Flag-gated auto-discovery & collision-free order (258: after groundcover/inscriptions, before sky/sceneCopy)
 // - Outward-CW mesh geometry, sub-assembly coverage (wall, buttress, collars, spill spires, cloud-shelf), VRAM budget
 // - Strict 0-draw fast-skip on O'Neill capped cylinders (`ends === 'caps'`), missing rim wall, underground, disabled
-// - Wrap-safety across `s = 0 / C` seam, multi-scale Niven 1,600 km + orbital 1 km rim wall continuity, airless cloud suppression
+// - Wrap-safety across `s = 0 / C` seam, multi-scale Great Ring 1,600 km + orbital 1 km rim wall continuity, airless cloud suppression
 // - WGSL invariants (`shader-f16`/`f32`, `CYLINDER_MATH_WGSL`, 0 `pow()`/derivatives/barriers, `reducedMotion` freeze)
 // - Lifecycle (`#initToken` preemption, OOM catch cleanup, safe coalescing + read-only depth fallback, 5-arg viewport)
 // - Rule-9 normalized CPU packing budget via `@arcward/perfkit` `measureBudget` (`10x` cap, 0 raw `performance.now()`)
@@ -56,15 +56,15 @@ function cylinderRing(): RingSpec {
   };
 }
 
-function greatNivenRing(): RingSpec {
+function greatScaleRing(): RingSpec {
   const base = debugRing();
   const targetC = 2 * Math.PI * 1.53e11;
   const C = Math.round(targetC / CIRC_QUANTUM_M) * CIRC_QUANTUM_M;
   const radiusM = C / (Math.PI * 2);
   return {
     ...base,
-    name: 'great-niven-rim',
-    seed: 0x4e4956454e52494dn,
+    name: 'great-scale-rim',
+    seed: 0x475245415452494dn,
     circumferenceM: C,
     radiusM,
     widthM: 1.6e9,
@@ -304,10 +304,10 @@ describe('RimSpiresPass (Node)', () => {
     expect(hasCloudShelf).toBe(true);
   });
 
-  it('fast-skips O’Neill capped cylinders & underground, wraps across s=0, suppresses clouds in vacuum, and scales to 1,600 km Niven Ringworld', () => {
+  it('fast-skips O’Neill capped cylinders & underground, wraps across s=0, suppresses clouds in vacuum, and scales to 1,600 km Great Ring', () => {
     const ring = debugRing();
     const cyl = cylinderRing();
-    const great = greatNivenRing();
+    const great = greatScaleRing();
 
     expect(rimSpiresSkipReason(ring, 50, 20)).toBe('none');
     expect(rimSpiresSkipReason(cyl, 50, 20)).toBe('cylinder-capped');
@@ -392,7 +392,7 @@ describe('RimSpiresPass (Node)', () => {
       expect(Number.isFinite(sHuge.instances[i])).toBe(true);
     }
 
-    // Full Niven 1,600 km Ringworld scale sanity (`widthM = 1.6e9`, `rimWallHeightM = 1.6e6`).
+    // Full Great Ring 1,600 km scale sanity (`widthM = 1.6e9`, `rimWallHeightM = 1.6e6`).
     const gridGreat = computeRimSpireSectorGrid(great);
     expect(gridGreat.rimH).toBe(1_600_000);
     expect(gridGreat.cellsAround).toBeGreaterThan(100);

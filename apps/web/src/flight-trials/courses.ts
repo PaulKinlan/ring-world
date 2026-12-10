@@ -1,4 +1,4 @@
-// Deterministic Ringworld Flycycle & Ship Time-Trial Courses (`?flags=flight-trials`, Refs #736, #1844).
+// Deterministic Ring Habitat Flycycle & Ship Time-Trial Courses (`?flags=flight-trials`, Refs #736, #1844).
 // Uses `@arcward/core` + `@arcward/detmath` ONLY: 0 banned `Math.*`/`Date`/`**`, NaN/-0 safe.
 import { deltaPosS, fromAbsS, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { datan2, dhypot, floorMod } from '@arcward/detmath';
@@ -79,8 +79,8 @@ export const CURATED_FLIGHT_COURSES: readonly FlightCourseSpec[] = [
     ],
   },
   {
-    id: 'kzinti-sky-glider-climb',
-    title: 'Kzinti Sky-Glider Thermal Climb',
+    id: 'sky-glider-climb',
+    title: 'Sky-Glider Thermal Climb',
     ringClassHint: 'small',
     summary: 'Ascending spiral from valley thermals up toward high arch overlook strata.',
     goldS: 46,

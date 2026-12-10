@@ -43,7 +43,7 @@ const GRAVITY_FALLBACK_MPS2 = 9.72;
 const TWO_PI = Math.PI * 2;
 const RAD_TO_DEG = 180 / Math.PI;
 const DEFAULT_PATROL_CALLSIGNS = [
-  'Kzin-Wing',
+  'Ringwing',
   'Rim-Scout',
   'Spinward Cutter',
   'Arch-Lancer',
@@ -320,7 +320,7 @@ export function createSkyPatrolSimState(): SkyPatrolSimState {
   };
 }
 
-/** Advances deterministic soaring flocks and Kzinti-inspired sky-patrol traffic around `observer`. */
+/** Advances deterministic soaring flocks and Ringwing sky-patrol traffic around `observer`. */
 export function stepSkyPatrol(
   state: SkyPatrolSimState,
   input: StepSkyPatrolInput,
@@ -552,7 +552,7 @@ export function stepSkyPatrol(
     }
   }
 
-  // 2) Distant Kzinti-inspired Sky-Patrol V-echelon glider/wing flights anchored in world sectors.
+  // 2) Distant Ringwing Sky-Patrol V-echelon glider/wing flights anchored in world sectors.
   const patrolAnchorSector = floorMod(obsSector, sectorCount);
   const patrolAnchorTs0 = patrolAnchorSector * SKY_SECTOR_TILES;
   const patrolAnchorU = clampIntoWidth(
@@ -565,7 +565,7 @@ export function stepSkyPatrol(
     const pSeed = mix32(
       seedU32 ^ Math.imul(patrolAnchorSector + 1, 0x85ebca6b) ^ Math.imul(f + 17, 0x9e3779b9),
     );
-    const callsign = DEFAULT_PATROL_CALLSIGNS[f % DEFAULT_PATROL_CALLSIGNS.length] ?? 'Kzin-Wing';
+    const callsign = DEFAULT_PATROL_CALLSIGNS[f % DEFAULT_PATROL_CALLSIGNS.length] ?? 'Ringwing';
     const patrolDir = f % 2 === 0 ? 1 : -1;
     const cruiseSpeedMps = 46 + (pSeed % 18);
     const loopLengthM = 5_800 + (pSeed % 1_600);
@@ -612,7 +612,7 @@ export function stepSkyPatrol(
       const distanceM = Math.hypot(horizDist, dh);
       const elevationDeg = Math.atan2(dh, Math.max(1, horizDist)) * RAD_TO_DEG;
       const bearingDeg = bearingFromDelta(ds, du);
-      const archetype: SkyPatrolWingArchetype = f % 2 === 0 ? 'kzin-wing' : 'rim-cutter';
+      const archetype: SkyPatrolWingArchetype = f % 2 === 0 ? 'ringwing' : 'rim-cutter';
       const glintStrength = computeWingGlint(
         yawRad,
         bankRad,
@@ -638,7 +638,7 @@ export function stepSkyPatrol(
         velH: 0,
         yawRad,
         bankRad,
-        wingSpanM: archetype === 'kzin-wing' ? 16.5 : 12.0,
+        wingSpanM: archetype === 'ringwing' ? 16.5 : 12.0,
         glintStrength,
         thermalLiftMps: 0,
         distanceM,
