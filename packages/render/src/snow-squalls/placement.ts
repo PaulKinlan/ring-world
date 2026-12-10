@@ -16,6 +16,31 @@ import {
 import { createLightSample, lightAtInto } from '@arcward/light';
 import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightAt } from '../terrain/synthetic.ts';
+import {
+  createSnowSquallsWasmViews,
+  isSnowSquallsTsFallbackForced,
+  SNOW_SQUALLS_WASM_MAX_CANDIDATES,
+  SNOW_SQUALLS_WASM_MAX_SQUALLS,
+  SNOW_SQUALLS_WASM_PROP_F64S,
+  type SnowSquallsWasmViews,
+  SS_F64_CELL_M,
+  SS_F64_CIRC,
+  SS_F64_HALF_W,
+  SS_F64_SELECT_CHANCE,
+  SS_I32_BANDS,
+  SS_I32_CAP,
+  SS_I32_CELL_S,
+  SS_I32_CELL_U,
+  SS_I32_OFFSET_COUNT,
+  SS_I32_SEED_LOW,
+  SS_I32_TOTAL_CELLS_S,
+  SS_PROP_BASE_H,
+  SS_PROP_FALL_SPEED,
+  SS_PROP_HALF_WIDTH_M,
+  SS_PROP_HEIGHT_M,
+  SS_PROP_PHASE,
+  SS_PROP_SLANT,
+} from './wasm/runtime.ts';
 
 /** Feature flag enabling alpine & glacial wind-sheared snow-squall curtains (`?flags=snow-squalls`). */
 export const SNOW_SQUALLS_FLAG = 'snow-squalls';
@@ -106,6 +131,7 @@ export interface SnowSquallsScratch {
   readonly instances: Float32Array;
   readonly light: ReturnType<typeof createLightSample>;
   readonly squalls: CachedSquall[];
+  readonly wasmViews: SnowSquallsWasmViews;
   readonly result: SnowSquallsPackResult;
   squallCount: number;
   cachedRingSeed: bigint;
@@ -135,26 +161,8 @@ const WARM_ARID_GENERATORS = new Set<string>([
   'volcanic-caldera-v1',
 ]);
 
-interface CellOffset {
-  readonly ds: number;
-  readonly du: number;
-}
-
-const CONCENTRIC_OFFSETS: readonly CellOffset[] = (() => {
-  const list: Array<CellOffset & { readonly r2: number }> = [];
-  for (let du = -SNOW_SQUALLS_GRID_RADIUS; du <= SNOW_SQUALLS_GRID_RADIUS; du++) {
-    for (let ds = -SNOW_SQUALLS_GRID_RADIUS; ds <= SNOW_SQUALLS_GRID_RADIUS; ds++) {
-      const r2 = ds * ds + du * du;
-      if (r2 <= SNOW_SQUALLS_GRID_RADIUS * SNOW_SQUALLS_GRID_RADIUS + 1) {
-        list.push({ ds, du, r2 });
-      }
-    }
-  }
-  list.sort((a, b) => a.r2 - b.r2 || a.ds - b.ds || a.du - b.du);
-  return list.map(({ ds, du }) => ({ ds, du }));
-})();
-
 export function createSnowSquallsScratch(): SnowSquallsScratch {
+  const wasmViews = createSnowSquallsWasmViews();
   const squalls: CachedSquall[] = [];
   for (let i = 0; i < SNOW_SQUALLS_MAX_HIGH; i++) {
     squalls.push({
@@ -169,10 +177,11 @@ export function createSnowSquallsScratch(): SnowSquallsScratch {
     });
   }
   return {
-    uniforms: new Float32Array(SNOW_SQUALLS_UNIFORM_FLOATS),
-    instances: new Float32Array(SNOW_SQUALLS_STORAGE_FLOATS),
+    uniforms: wasmViews.uniforms,
+    instances: wasmViews.instances,
     light: createLightSample(),
     squalls,
+    wasmViews,
     result: {
       active: false,
       reason: 'uninitialized',
@@ -261,6 +270,29 @@ export function classifySnowSquallsBiome(ring: Readonly<RingSpec>): SnowSquallsB
   return 'alpine-selective';
 }
 
+function isWindowStripByPairs(pairs: number, sNorm: number): boolean {
+  if (pairs <= 0 || !Number.isFinite(sNorm)) return false;
+  const f = floorMod(sNorm, 1);
+  const p = floorMod(f * pairs, 1);
+  return p >= 0.5;
+}
+
+function isInOneillWindowRaw(
+  circ: number,
+  pairs: number,
+  worldSM: number,
+  halfWidthM: number,
+): boolean {
+  if (pairs <= 0 || !Number.isFinite(circ) || !(circ > 0)) return false;
+  const marginM = (SNOW_SQUALLS_ONEILL_MARGIN_FRAC / pairs) * circ;
+  const padM = Math.max(0, halfWidthM) + marginM;
+
+  if (isWindowStripByPairs(pairs, floorMod(worldSM / circ, 1))) return true;
+  if (isWindowStripByPairs(pairs, floorMod((worldSM - padM) / circ, 1))) return true;
+  if (isWindowStripByPairs(pairs, floorMod((worldSM + padM) / circ, 1))) return true;
+  return false;
+}
+
 /**
  * Strict O'Neill Option B glass window-strip exclusion normalizing even (`6`) & odd (`3`) bands
  * via `windowBandPairCount(ring)` and checking center + `±halfWidthM` edges with a `1.5%` strip margin.
@@ -283,6 +315,182 @@ export function isSnowSquallsInOneillWindow(
   const sPlus = floorMod((worldSM + padM) / circ, 1);
   if (isOneillWindowStrip(ring, sPlus)) return true;
   return false;
+}
+
+function prepSquallCellsTs(
+  views: SnowSquallsWasmViews,
+  overrideTotalCellsS?: number,
+  overrideCellS?: number,
+  overrideCellU?: number,
+): number {
+  const {
+    cfgI32,
+    cfgF64,
+    offDs,
+    offDu,
+    candWorldS,
+    candWorldU,
+    candHalfW,
+    candSizeHash,
+    candGS,
+    candGU,
+  } = views;
+  const totalCellsS = overrideTotalCellsS ?? cfgI32[SS_I32_TOTAL_CELLS_S] ?? 0;
+  const cellS = overrideCellS ?? cfgI32[SS_I32_CELL_S] ?? 0;
+  const cellU = overrideCellU ?? cfgI32[SS_I32_CELL_U] ?? 0;
+  const seedLow = cfgI32[SS_I32_SEED_LOW] ?? 0;
+  const bands = cfgI32[SS_I32_BANDS] ?? 0;
+  const offsetCount = Math.min(cfgI32[SS_I32_OFFSET_COUNT] ?? 0, SNOW_SQUALLS_WASM_MAX_CANDIDATES);
+  const cellM = cfgF64[SS_F64_CELL_M] ?? 0;
+  const circ = cfgF64[SS_F64_CIRC] ?? 0;
+  const halfW = cfgF64[SS_F64_HALF_W] ?? 0;
+  const selectChance = cfgF64[SS_F64_SELECT_CHANCE] ?? 0;
+
+  if (
+    totalCellsS <= 0 ||
+    offsetCount <= 0 ||
+    !Number.isFinite(cellM) ||
+    !(cellM > 0) ||
+    !Number.isFinite(circ) ||
+    !(circ > 0) ||
+    !Number.isFinite(halfW)
+  ) {
+    return 0;
+  }
+
+  let candCount = 0;
+  for (let i = 0; i < offsetCount && candCount < SNOW_SQUALLS_WASM_MAX_CANDIDATES; i++) {
+    const ds = offDs[i] ?? 0;
+    const du = offDu[i] ?? 0;
+    const gS = Math.trunc(floorMod(cellS + ds, totalCellsS));
+    const gU = (cellU + du) | 0;
+    const uCenter = (gU + 0.5) * cellM;
+    if (Math.abs(uCenter) > halfW) continue;
+    if (hash2u(gS, gU, seedLow) > selectChance) continue;
+
+    const jS = (hash2u(gS + 23, gU - 41, seedLow ^ 0x9e3779b9) - 0.5) * 0.76;
+    const jU = (hash2u(gS - 37, gU + 19, seedLow ^ 0x7f4a7c15) - 0.5) * 0.76;
+    const worldS = floorMod((gS + 0.5 + jS) * cellM, circ);
+    const worldU = clamp(uCenter + jU * cellM, -halfW, halfW);
+    const sizeHash = hash2u(gS + 71, gU + 13, seedLow ^ 0x243f6a88);
+    const halfWidthM = 24 + sizeHash * 26;
+
+    if (bands > 0 && isInOneillWindowRaw(circ, bands, worldS, halfWidthM)) {
+      continue;
+    }
+
+    candWorldS[candCount] = worldS;
+    candWorldU[candCount] = worldU;
+    candHalfW[candCount] = halfWidthM;
+    candSizeHash[candCount] = sizeHash;
+    candGS[candCount] = gS;
+    candGU[candCount] = gU;
+    candCount++;
+  }
+
+  return candCount;
+}
+
+function evalSquallCellTs(
+  views: SnowSquallsWasmViews,
+  candIdx: number,
+  hC: number,
+  minH: number,
+  count: number,
+): number {
+  const {
+    cfgI32,
+    candWorldS,
+    candWorldU,
+    candHalfW,
+    candSizeHash,
+    candGS,
+    candGU,
+    squallWorldS,
+    squallWorldU,
+    squallProps,
+  } = views;
+  let cap = cfgI32[SS_I32_CAP] ?? 0;
+  if (cap <= 0) return 0;
+  if (cap > SNOW_SQUALLS_WASM_MAX_SQUALLS) cap = SNOW_SQUALLS_WASM_MAX_SQUALLS;
+  let cur = Math.max(count, 0);
+  if (cur >= cap) return cap;
+  if (candIdx < 0 || candIdx >= SNOW_SQUALLS_WASM_MAX_CANDIDATES) return cur;
+  if (!Number.isFinite(hC) || !Number.isFinite(minH) || hC < minH) return cur;
+
+  const seedLow = cfgI32[SS_I32_SEED_LOW] ?? 0;
+  const gS = candGS[candIdx] ?? 0;
+  const gU = candGU[candIdx] ?? 0;
+  const halfWidthM = candHalfW[candIdx] ?? 0;
+  const sizeHash = candSizeHash[candIdx] ?? 0;
+  const hPhase = hash2u(gS - 19, gU + 59, seedLow ^ 0x85ebca6b);
+  const hSpeed = hash2u(gS + 89, gU - 47, seedLow ^ 0xc2b2ae35);
+
+  squallWorldS[cur] = candWorldS[candIdx] ?? 0;
+  squallWorldU[cur] = candWorldU[candIdx] ?? 0;
+  const pOff = cur * SNOW_SQUALLS_WASM_PROP_F64S;
+  squallProps[pOff + SS_PROP_BASE_H] = Math.max(0, hC) + 2.0;
+  squallProps[pOff + SS_PROP_HALF_WIDTH_M] = halfWidthM;
+  squallProps[pOff + SS_PROP_HEIGHT_M] = 58 + sizeHash * 54;
+  squallProps[pOff + SS_PROP_SLANT] = 0.22 + hSpeed * 0.22;
+  squallProps[pOff + SS_PROP_PHASE] = hPhase * 6.283185307179586;
+  squallProps[pOff + SS_PROP_FALL_SPEED] = 0.24 + hSpeed * 0.22;
+  cur++;
+  return cur;
+}
+
+function packSquallCurtainsTs(
+  views: SnowSquallsWasmViews,
+  squallCount: number,
+  camS: number,
+  camU: number,
+  circ: number,
+  windShearOverride: number,
+): number {
+  if (squallCount <= 0) return 0;
+  const clampedCount = Math.min(squallCount, SNOW_SQUALLS_WASM_MAX_SQUALLS);
+  if (!Number.isFinite(circ) || !(circ > 0) || !Number.isFinite(camS) || !Number.isFinite(camU)) {
+    return 0;
+  }
+
+  const { squallWorldS, squallWorldU, squallProps, instances } = views;
+  const hasOverride = Number.isFinite(windShearOverride) && windShearOverride >= 0;
+  for (let i = 0; i < clampedCount; i++) {
+    const pOff = i * SNOW_SQUALLS_WASM_PROP_F64S;
+    const base = i * SNOW_SQUALLS_INSTANCE_FLOATS;
+    instances[base + 0] = wrapDeltaS(camS, squallWorldS[i] ?? 0, circ);
+    instances[base + 1] = (squallWorldU[i] ?? 0) - camU;
+    instances[base + 2] = squallProps[pOff + SS_PROP_BASE_H] ?? 0;
+    instances[base + 3] = squallProps[pOff + SS_PROP_HALF_WIDTH_M] ?? 0;
+    instances[base + 4] = squallProps[pOff + SS_PROP_HEIGHT_M] ?? 0;
+    instances[base + 5] = hasOverride
+      ? windShearOverride
+      : (squallProps[pOff + SS_PROP_SLANT] ?? 0);
+    instances[base + 6] = squallProps[pOff + SS_PROP_PHASE] ?? 0;
+    instances[base + 7] = squallProps[pOff + SS_PROP_FALL_SPEED] ?? 0;
+  }
+  return clampedCount;
+}
+
+function syncSquallsPool(
+  squalls: readonly CachedSquall[],
+  views: SnowSquallsWasmViews,
+  count: number,
+): void {
+  const { squallWorldS, squallWorldU, squallProps } = views;
+  for (let i = 0; i < count; i++) {
+    const sq = squalls[i];
+    if (!sq) break;
+    const pOff = i * SNOW_SQUALLS_WASM_PROP_F64S;
+    sq.worldS = squallWorldS[i] ?? 0;
+    sq.worldU = squallWorldU[i] ?? 0;
+    sq.baseH = squallProps[pOff + SS_PROP_BASE_H] ?? 0;
+    sq.halfWidthM = squallProps[pOff + SS_PROP_HALF_WIDTH_M] ?? 0;
+    sq.heightM = squallProps[pOff + SS_PROP_HEIGHT_M] ?? 0;
+    sq.slant = squallProps[pOff + SS_PROP_SLANT] ?? 0;
+    sq.phase = squallProps[pOff + SS_PROP_PHASE] ?? 0;
+    sq.fallSpeed = squallProps[pOff + SS_PROP_FALL_SPEED] ?? 0;
+  }
 }
 
 function probeHeight(
@@ -419,6 +627,17 @@ export function packSnowSquallsInto(
     scratch.cachedCellS === cellS &&
     scratch.cachedCellU === cellU;
 
+  const wasmViews = scratch.wasmViews;
+  const canUseInt32Grid =
+    totalCellsS <= 0x70000000 && Math.abs(cellS) <= 0x70000000 && Math.abs(cellU) <= 0x70000000;
+  const useWasm =
+    canUseInt32Grid &&
+    !isSnowSquallsTsFallbackForced() &&
+    wasmViews.hasWasm &&
+    wasmViews.prepSquallCells !== null &&
+    wasmViews.evalSquallCell !== null &&
+    wasmViews.packSquallCurtains !== null;
+
   let probes = 0;
   if (canReuseCache) {
     res.cacheHit = true;
@@ -428,51 +647,33 @@ export function packSnowSquallsInto(
     const selectChance = biomeMode === 'polar-rich' ? 0.58 : 0.42;
     const mutableRing = ring as RingSpec;
 
-    for (let i = 0; i < CONCENTRIC_OFFSETS.length && count < cap; i++) {
-      const off = CONCENTRIC_OFFSETS[i];
-      if (!off) continue;
-      const gS = floorMod(cellS + off.ds, totalCellsS);
-      const gU = cellU + off.du;
+    const { cfgI32, cfgF64, candWorldS, candWorldU } = wasmViews;
+    cfgI32[SS_I32_TOTAL_CELLS_S] = canUseInt32Grid ? totalCellsS : 1;
+    cfgI32[SS_I32_CELL_S] = canUseInt32Grid ? cellS : 0;
+    cfgI32[SS_I32_CELL_U] = canUseInt32Grid ? cellU : 0;
+    cfgI32[SS_I32_SEED_LOW] = seedLow | 0;
+    cfgI32[SS_I32_BANDS] = bands;
+    cfgI32[SS_I32_CAP] = cap;
+    cfgF64[SS_F64_CELL_M] = SNOW_SQUALLS_CELL_M;
+    cfgF64[SS_F64_CIRC] = circ;
+    cfgF64[SS_F64_HALF_W] = halfW;
+    cfgF64[SS_F64_SELECT_CHANCE] = selectChance;
 
-      const uCenter = (gU + 0.5) * SNOW_SQUALLS_CELL_M;
-      if (Math.abs(uCenter) > halfW) continue;
+    const candCount =
+      useWasm && wasmViews.prepSquallCells
+        ? wasmViews.prepSquallCells()
+        : prepSquallCellsTs(wasmViews, totalCellsS, cellS, cellU);
 
-      const h0 = hash2u(gS, gU, seedLow);
-      if (h0 > selectChance) continue;
-
-      const jS = (hash2u(gS + 23, gU - 41, seedLow ^ 0x9e3779b9) - 0.5) * 0.76;
-      const jU = (hash2u(gS - 37, gU + 19, seedLow ^ 0x7f4a7c15) - 0.5) * 0.76;
-      const worldS = floorMod((gS + 0.5 + jS) * SNOW_SQUALLS_CELL_M, circ);
-      const worldU = clamp(uCenter + jU * SNOW_SQUALLS_CELL_M, -halfW, halfW);
-
-      const sizeHash = hash2u(gS + 71, gU + 13, seedLow ^ 0x243f6a88);
-      const halfWidthM = 24 + sizeHash * 26; // 48..100 m wide wind-swept snowfall sheet
-
-      // Strict pre-probe O'Neill Option B glass window-strip exclusion (even 6 & odd 3 bands, 1.5% + halfWidthM margin).
-      if (bands > 0 && isSnowSquallsInOneillWindow(ring, worldS, halfWidthM)) {
-        continue;
-      }
-
-      const hC = probeHeight(sampler, mutableRing, worldS, worldU);
+    for (let c = 0; c < candCount && count < cap; c++) {
+      const hC = probeHeight(sampler, mutableRing, candWorldS[c] ?? 0, candWorldU[c] ?? 0);
       probes++;
-      if (!Number.isFinite(hC) || hC < minH) continue;
-
-      const sq = scratch.squalls[count];
-      if (!sq) break;
-      const hPhase = hash2u(gS - 19, gU + 59, seedLow ^ 0x85ebca6b);
-      const hSpeed = hash2u(gS + 89, gU - 47, seedLow ^ 0xc2b2ae35);
-      sq.worldS = worldS;
-      sq.worldU = worldU;
-      // Ground squall curtains above sea surface (0 m) over fjords/lagoons or terrain over ridges.
-      sq.baseH = Math.max(0, hC) + 2.0;
-      sq.halfWidthM = halfWidthM;
-      sq.heightM = 58 + sizeHash * 54; // 58..112 m tall sweeping curtain
-      sq.slant = 0.22 + hSpeed * 0.22; // Wind-sheared diagonal curtain tilt
-      sq.phase = hPhase * Math.PI * 2;
-      sq.fallSpeed = 0.24 + hSpeed * 0.22;
-      count++;
+      count =
+        useWasm && wasmViews.evalSquallCell
+          ? wasmViews.evalSquallCell(c, hC, minH, count)
+          : evalSquallCellTs(wasmViews, c, hC, minH, count);
     }
 
+    syncSquallsPool(scratch.squalls, wasmViews, count);
     scratch.squallCount = count;
     scratch.cachedRingSeed = ring.seed ?? 0n;
     scratch.cachedRingCirc = circ;
@@ -531,20 +732,11 @@ export function packSnowSquallsInto(
   u[14] = tintB;
   u[15] = windShearOverride;
 
-  const inst = scratch.instances;
   const count = scratch.squallCount;
-  for (let i = 0; i < count; i++) {
-    const s = scratch.squalls[i];
-    if (!s) continue;
-    const base = i * SNOW_SQUALLS_INSTANCE_FLOATS;
-    inst[base + 0] = wrapDeltaS(camS, s.worldS, circ);
-    inst[base + 1] = s.worldU - view.u;
-    inst[base + 2] = s.baseH;
-    inst[base + 3] = s.halfWidthM;
-    inst[base + 4] = s.heightM;
-    inst[base + 5] = windShearOverride >= 0 ? windShearOverride : s.slant;
-    inst[base + 6] = s.phase;
-    inst[base + 7] = s.fallSpeed;
+  if (useWasm && wasmViews.packSquallCurtains) {
+    wasmViews.packSquallCurtains(count, camS, view.u, circ, windShearOverride);
+  } else {
+    packSquallCurtainsTs(wasmViews, count, camS, view.u, circ, windShearOverride);
   }
 
   res.active = true;
