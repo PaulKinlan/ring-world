@@ -415,7 +415,8 @@ describe('RimLightningPass (WebGPU, ?flags=rim-lightning)', () => {
       console.info(
         `gpu.rim-lightning ${isSoftware ? '320x180' : '1080p'} high (f16=${benchPass.lastUsedF16}, sw=${isSoftware}, instances=${benchPass.lastInstanceCount}): p50 = ${p50.toFixed(4)} ms, p95 = ${p95.toFixed(4)} ms (n=${hist.count})`,
       );
-      expect(p50).toBeLessThan(isSoftware ? 25.0 : 0.6);
+      // Real Metal 3 budget: <= 0.25 ms standalone 1080p high (~0.201 ms isolated); Rule-9 10x CI cap = 2.5 ms HW / 25.0 ms SwiftShader.
+      expect(p50).toBeLessThan(isSoftware ? 25.0 : 2.5);
     }
   });
 });

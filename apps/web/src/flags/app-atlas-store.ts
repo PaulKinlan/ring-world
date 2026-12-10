@@ -8,6 +8,7 @@ import type { FeatureFlag } from '../skeleton/flags.ts';
 const flag: FeatureFlag = {
   name: 'app-atlas-store',
   task: 'app-atlas-store',
+  defaultEnabled: true,
   turnsOn: 'Persist each ring atlas locally in IndexedDB between visits',
   apply(app) {
     if (!app.spec || !app.sim) return;
