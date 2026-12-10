@@ -619,14 +619,14 @@ export class SkyDelightersPass implements RenderPass {
 
     const meteorCount = quadCount - meteorFirst;
 
-    // 3. Distant dark-arch thunderstorm glows.
+    // 3. Distant dark-arch thunderstorm glows (tight 2.66*rad cone matches shader exp(-6.91) cutoff).
     const stormFirst = quadCount;
     if (activeStorms > 0) {
       for (let i = 0; i < this.#storms.length && quadCount < MAX_QUADS; i++) {
         const st = this.#storms[i];
         if (!st?.active || Math.max(st.r, st.g, st.b) <= 0.001) continue;
         const rad = Math.max(st.angularRadiusRad, 0.005);
-        const maxAng = Math.min(rad * 3.4, 3.0);
+        const maxAng = Math.min(rad * 2.66, 3.0);
         const qOff = 8 + quadCount * QUAD_FLOATS;
         if (
           !projectConeNdcBounds(
@@ -668,7 +668,10 @@ export class SkyDelightersPass implements RenderPass {
     if (coronaStrength > 0.001 && quadCount < MAX_QUADS) {
       const c = this.#corona;
       const alpha = Math.max(c.starAlpha, 0.003);
-      const maxCone = Math.min(alpha * 14.0 + 0.025, 0.65);
+      const maxCone =
+        c.diamondFlare > 0.005
+          ? Math.min(alpha * 14.0 + 0.025, 0.65)
+          : Math.min(alpha * 11.5 + 0.02, 0.55);
       const qOff = 8 + quadCount * QUAD_FLOATS;
       if (projectConeNdcBounds(this.#frustum, c.starX, c.starY, c.starZ, maxCone + 0.02, d, qOff)) {
         d[qOff + 4] = c.starX;
@@ -747,11 +750,27 @@ export class SkyDelightersPass implements RenderPass {
     d[6] = this.#skyCamScratch[6] ?? 0;
     d[7] = quadCount;
 
+    const shared = hifiCtx.sharedColorPass;
+    const sharedEncoder = shared?.encoder ?? null;
+    const ownPass = !shared?.hasDepth;
+    if (!this.#layout || !ctx.frameUniforms) return;
+    if (ownPass) {
+      if (
+        !ctx.colorView ||
+        !ctx.depthView ||
+        !ctx.encoder ||
+        typeof ctx.encoder.beginRenderPass !== 'function'
+      ) {
+        return;
+      }
+    } else if (!sharedEncoder) {
+      return;
+    }
+
     const uploadBytes = (HEADER_VEC4S + quadCount * QUAD_VEC4S) * 16;
     device.queue.writeBuffer(paramsBuffer, 0, d.buffer, d.byteOffset, uploadBytes);
 
     if (this.#boundFrameUniforms !== ctx.frameUniforms || !this.#bindGroup) {
-      if (!this.#layout) return;
       this.#bindGroup = device.createBindGroup({
         label: 'sky-delighters',
         layout: this.#layout,
@@ -763,8 +782,6 @@ export class SkyDelightersPass implements RenderPass {
       this.#boundFrameUniforms = ctx.frameUniforms;
     }
 
-    const shared = hifiCtx.sharedColorPass;
-    const ownPass = !shared?.hasDepth;
     let pass: GPURenderPassEncoder | null = null;
     let scissorApplied = false;
     try {
@@ -773,8 +790,9 @@ export class SkyDelightersPass implements RenderPass {
         this.#depth.view = ctx.depthView;
         pass = ctx.encoder.beginRenderPass(this.#passDesc);
       } else {
-        pass = shared.encoder;
+        pass = sharedEncoder;
       }
+      if (!pass) return;
       applySharedColorViewport(
         pass,
         hifiCtx.targets?.internalWidth,

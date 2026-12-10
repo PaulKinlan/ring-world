@@ -1004,4 +1004,45 @@ describe('SkyDelightersPass unit lifecycle, culling, scissor, and sharedColorPas
     pass.destroy();
     expect(pass.usingF16).toBe(false);
   });
+
+  it('skips GPU buffer writes and bind group creation when encode inputs are incomplete (#794)', async () => {
+    const gpu = makeMockGpu();
+    const pass = createSkyDelightersPass();
+    await pass.init(gpu.device, squaresRing());
+    pass.setDebugOverride({ nightGain: 0.5, sunVisible: 0.2 });
+
+    const createBindGroupSpy = gpu.device.createBindGroup as unknown as ReturnType<typeof vi.fn>;
+
+    // Missing frameUniforms returns before writeBuffer/createBindGroup.
+    const noUniforms = gpu.makeCtx({ useShared: false, pitch: Math.PI / 2 - 0.05 });
+    noUniforms.ctx.frameUniforms = undefined as unknown as GPUBuffer;
+    pass.encode(noUniforms.ctx);
+    expect(gpu.writes).toHaveLength(0);
+    expect(createBindGroupSpy).not.toHaveBeenCalled();
+
+    // Shared color pass missing encoder returns before writeBuffer/createBindGroup.
+    const badShared = gpu.makeCtx({ useShared: true, pitch: Math.PI / 2 - 0.05 });
+    badShared.ctx.sharedColorPass = {
+      hasDepth: true,
+    } as unknown as HifiFrameContext['sharedColorPass'];
+    pass.encode(badShared.ctx);
+    expect(gpu.writes).toHaveLength(0);
+    expect(createBindGroupSpy).not.toHaveBeenCalled();
+
+    // Standalone pass missing colorView/depthView/encoder returns before writeBuffer/createBindGroup.
+    const badStandalone = gpu.makeCtx({ useShared: false, pitch: Math.PI / 2 - 0.05 });
+    badStandalone.ctx.colorView = undefined as unknown as GPUTextureView;
+    pass.encode(badStandalone.ctx);
+    expect(gpu.writes).toHaveLength(0);
+    expect(createBindGroupSpy).not.toHaveBeenCalled();
+
+    // Valid context with visible corona encodes normally.
+    const valid = gpu.makeCtx({ useShared: true, pitch: Math.PI / 2 - 0.05 });
+    pass.encode(valid.ctx);
+    expect(gpu.writes.length).toBeGreaterThan(0);
+    expect(createBindGroupSpy).toHaveBeenCalledTimes(1);
+    expect(pass.lastDrawCalls).toBeGreaterThan(0);
+
+    pass.destroy();
+  });
 });
