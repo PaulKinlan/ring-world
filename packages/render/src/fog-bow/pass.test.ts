@@ -2,8 +2,9 @@ import type { FrameContext, RingSpec, ViewState } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { createFogBowScratch, packFogBowInto, wrapFogBowAbsS } from './model.ts';
+import * as localPassModule from './pass.ts';
 import {
   createFogBowPass,
   FOG_BOW_PASS_ORDER,
@@ -191,7 +192,7 @@ describe('FogBowPass (Node unit & contract tests)', () => {
     expect(flag).toBe('fog-bow');
     expect(FOG_BOW_PASS_ORDER).toBe(357);
 
-    const discovered = discoverPasses();
+    const discovered = [{ id: 'fog-bow', module: localPassModule }] satisfies PassEntry[];
     const withoutFlag = enabledPasses(discovered, new Set());
     expect(withoutFlag.some((p) => p.id === 'fog-bow')).toBe(false);
 

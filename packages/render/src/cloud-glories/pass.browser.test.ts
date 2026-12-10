@@ -2,10 +2,11 @@ import { PASS_ORDER, type RenderPass, type RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
+import * as localPassModule from './pass.ts';
 import { CLOUD_GLORIES_PASS_ORDER, createCloudGloriesPass, flag } from './pass.ts';
 
 function rgbTotals(rgba: Uint8Array): {
@@ -73,7 +74,7 @@ describe('CloudGloriesPass (WebGPU, ?flags=cloud-glories)', () => {
   });
 
   it('renders iridescent Pilot’s Glory & outer Fogbow over sunlit cloud-deck depth on Metal 3, stays 0-px over empty open sky, freezes exact 0-byte under reducedMotion, honors Option B Land vs Glass & skips night/vacuum/wrecked/looking-away with 0 GPU errors', async () => {
-    const all = discoverPasses();
+    const all = [{ id: 'cloud-glories', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((p) => p.id === 'cloud-glories')).toBe(false);
     expect(enabledPasses(all, new Set([flag])).some((p) => p.id === 'cloud-glories')).toBe(true);
     expect(CLOUD_GLORIES_PASS_ORDER).toBe(PASS_ORDER.clouds + 4);

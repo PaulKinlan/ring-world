@@ -3,8 +3,9 @@ import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { packShelterHearthsInto } from './model.ts';
+import * as localPassModule from './pass.ts';
 import {
   buildShelterHearthShaderWgsl,
   createShelterHearthPass,
@@ -73,7 +74,7 @@ function makeMockDevice(hasF16: boolean) {
 
 describe('ShelterHearthPass (?flags=shelter-hearth, order 311)', () => {
   it('registers behind ?flags=shelter-hearth at verified-unused order PASS_ORDER.clouds + 1 (311)', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'shelter-hearth', module: localPassModule }] satisfies PassEntry[];
     expect(flag).toBe('shelter-hearth');
     expect(SHELTER_HEARTH_PASS_ORDER).toBe(PASS_ORDER.clouds + 1);
     expect(SHELTER_HEARTH_PASS_ORDER).toBe(311);

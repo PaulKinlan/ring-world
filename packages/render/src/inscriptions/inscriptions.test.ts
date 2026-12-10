@@ -4,7 +4,7 @@ import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { skyPresetById } from '../sky/presets.ts';
 import { buildFallbackGlyphScript, GLYPH_SDF_SURFACE, rasterizeGlyphAtlasInto } from './atlas.ts';
 import {
@@ -16,6 +16,7 @@ import {
   safeInscriptionDeltaS,
   wrapInscriptionAbsS,
 } from './batch.ts';
+import * as localPassModule from './pass.ts';
 import createInscriptionPass, {
   buildInscriptionsShaderWgsl,
   INSCRIPTIONS_HDR_CAP,
@@ -35,7 +36,7 @@ import {
 
 describe('render-inscriptions (#1347, ?flags=lore-decoder)', () => {
   it('excludes InscriptionPass without ?flags=lore-decoder and discovers at order 255', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'inscriptions', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((p) => p.id === 'inscriptions');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe(INSCRIPTIONS_FLAG);

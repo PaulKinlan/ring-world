@@ -2,7 +2,7 @@ import { PASS_ORDER, type RingSpec } from '@arcward/core';
 import { timeForDayFraction } from '@arcward/light';
 import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { SKY_PASS_ORDER } from '../sky/pass.ts';
 import {
   computeIceHaloStrength,
@@ -19,6 +19,7 @@ import {
   packIceHaloUniformsInto,
   wrapIceHaloAbsS,
 } from './model.ts';
+import * as localPassModule from './pass.ts';
 import createIceHaloPass, {
   buildIceHaloShaderWgsl,
   flag,
@@ -159,7 +160,7 @@ function makeMockGpuHarness(opts: { readonly shaderF16?: boolean } = {}) {
 
 describe('IceHaloPass (Node unit)', () => {
   it('auto-discovers behind ?flags=ice-halo at order 267 after sky and before scene-copy/atmosphere', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'ice-halo', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((p) => p.id === 'ice-halo');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe(flag);

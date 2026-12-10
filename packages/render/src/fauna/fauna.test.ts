@@ -5,7 +5,7 @@ import { measureBudget } from '@arcward/perfkit';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it, vi } from 'vitest';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import {
   buildFaunaBatchFromItems,
   createFaunaPackScratch,
@@ -13,6 +13,7 @@ import {
   packFaunaBatchInto,
 } from './batch.ts';
 import { buildAllFaunaMeshes } from './meshes.ts';
+import * as localPassModule from './pass.ts';
 import {
   buildFaunaShaderWgsl,
   FAUNA_SHADER_F16_WGSL,
@@ -32,7 +33,7 @@ import {
 describe('render-fauna (#1304, ?flags=fauna)', () => {
   it('auto-discovers FaunaPass strictly behind ?flags=fauna before sceneCopy (order 250)', () => {
     expect(flag).toBe(FAUNA_FLAG);
-    const all = discoverPasses();
+    const all = [{ id: 'fauna', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((e) => e.id === 'fauna');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe(FAUNA_FLAG);

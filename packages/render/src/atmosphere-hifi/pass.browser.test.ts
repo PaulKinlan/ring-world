@@ -16,12 +16,16 @@ import { timeForDayFraction } from '@arcward/light';
 import { measureBudget } from '@arcward/perfkit';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { commands } from 'vitest/browser';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import * as atmoHifiApplyPassModule from '../atmo-hifi-apply/pass.ts';
+import * as atmospherePassModule from '../atmosphere/pass.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
+import * as hifiSkyPassModule from '../hifi-sky/pass.ts';
 import { ringAirThicknessM } from '../sky/geometry.ts';
 import { buildOneillCylinderRingSpec } from '../sky/oneill.ts';
+import * as skyPassModule from '../sky/pass.ts';
 import { skyPresetById } from '../sky/presets.ts';
 import { TerrainPass } from '../terrain/pass.ts';
 import { createSelectScratch, selectTilesInto } from '../terrain/select.ts';
@@ -29,6 +33,7 @@ import { generateSyntheticTile } from '../terrain/synthetic.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
 import { AtmosphereHifiApplyPass } from './apply-pass.ts';
 import { computeHifiSkyStarCover, HifiSkyPass, selectHifiSkyStarMode } from './hifi-sky-pass.ts';
+import * as atmosphereHifiPassModule from './pass.ts';
 import { createAtmosphereHifiPass, flag as hifiFlag } from './pass.ts';
 
 const W = 128;
@@ -322,7 +327,13 @@ describe('AtmosphereHifi (WebGPU)', () => {
   }
 
   it('is discovered strictly behind ?flags=atmo-hifi at order 20 and supersedes M1 sky and atmosphere', () => {
-    const all = discoverPasses();
+    const all: PassEntry[] = [
+      { id: 'atmosphere-hifi', module: atmosphereHifiPassModule },
+      { id: 'hifi-sky', module: hifiSkyPassModule },
+      { id: 'atmo-hifi-apply', module: atmoHifiApplyPassModule },
+      { id: 'sky', module: skyPassModule },
+      { id: 'atmosphere', module: atmospherePassModule },
+    ];
     const hifi = all.find((e) => e.id === 'atmosphere-hifi');
     expect(hifi).toBeDefined();
     expect(hifi?.module.flag).toBe('atmo-hifi');

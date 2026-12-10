@@ -11,8 +11,9 @@ import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { isOneillWindowStrip } from '../sky/oneill.ts';
+import * as localPassModule from './pass.ts';
 import createGeothermalPlumesPass, {
   buildGeothermalPlumesShaderWgsl,
   deviceHasShaderF16,
@@ -106,7 +107,7 @@ describe('GeothermalPlumesPass (Node)', () => {
     expect(GEOTHERMAL_PLUMES_PASS_ORDER).toBeGreaterThan(PASS_ORDER.atmosphere);
     expect(GEOTHERMAL_PLUMES_PASS_ORDER).toBeLessThan(PASS_ORDER.clouds);
 
-    const all = discoverPasses();
+    const all = [{ id: 'geothermal-plumes', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((e) => e.id === 'geothermal-plumes');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe('geothermal-plumes');

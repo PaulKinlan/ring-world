@@ -5,13 +5,14 @@ import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import {
   createEndcapVeilScratch,
   endcapVeilBandPairCount,
   isAnyEndcapInFrustum,
   packEndcapVeilInto,
 } from './model.ts';
+import * as localPassModule from './pass.ts';
 import {
   createEndcapVeilPass,
   ENDCAP_VEIL_PASS_ORDER,
@@ -97,7 +98,7 @@ describe('EndcapVeilPass (Node unit & contract tests)', () => {
     expect(ENDCAP_VEIL_PASS_ORDER).toBe(PASS_ORDER.clouds + 65);
     expect(ENDCAP_VEIL_PASS_ORDER).toBe(375);
 
-    const all = discoverPasses();
+    const all = [{ id: 'endcap-veil', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((p) => p.id === ENDCAP_VEIL_FLAG)).toBe(false);
     const active = enabledPasses(all, new Set([ENDCAP_VEIL_FLAG]));
     const entry = active.find((p) => p.id === ENDCAP_VEIL_FLAG);

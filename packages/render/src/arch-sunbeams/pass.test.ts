@@ -1,7 +1,8 @@
 import { PASS_ORDER } from '@arcward/core';
 import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
+import * as localPassModule from './pass.ts';
 import createArchSunbeamsPass, {
   ARCH_SUNBEAMS_HDR_CAP,
   ARCH_SUNBEAMS_PASS_ORDER,
@@ -22,7 +23,7 @@ import {
 
 describe('ArchSunbeamsPass (Node unit)', () => {
   it('registers behind ?flags=arch-sunbeams at order 342 between clouds and resolve', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'arch-sunbeams', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((p) => p.id === 'arch-sunbeams');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe(flag);

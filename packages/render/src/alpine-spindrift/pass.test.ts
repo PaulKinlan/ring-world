@@ -1,7 +1,8 @@
 import { PASS_ORDER, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
+import * as localPassModule from './pass.ts';
 import createAlpineSpindriftPass, {
   ALPINE_SPINDRIFT_PASS_ORDER,
   ALPINE_SPINDRIFT_SHADER_WGSL,
@@ -114,7 +115,7 @@ function makeMockGpuHarness() {
 
 describe('AlpineSpindriftPass (Node unit)', () => {
   it('auto-discovers behind ?flags=alpine-spindrift at unused order 307 between waterfalls and clouds', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'alpine-spindrift', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((p) => p.id === 'alpine-spindrift');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe(flag);

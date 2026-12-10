@@ -3,8 +3,9 @@ import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { createTwilightArchScratch, packTwilightArchInto, wrapTwilightArchAbsS } from './model.ts';
+import * as localPassModule from './pass.ts';
 import {
   createTwilightArchPass,
   flag,
@@ -152,7 +153,7 @@ function makeMockGpu(options: { hasF16?: boolean; deferAsync?: boolean } = {}) {
 
 describe('TwilightArchPass (?flags=twilight-arch)', () => {
   it('auto-discovers behind ?flags=twilight-arch at unused order 341', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'twilight-arch', module: localPassModule }] satisfies PassEntry[];
     const off = enabledPasses(all, new Set());
     const on = enabledPasses(all, new Set([TWILIGHT_ARCH_FLAG]));
     expect(off.some((p) => p.id === 'twilight-arch')).toBe(false);

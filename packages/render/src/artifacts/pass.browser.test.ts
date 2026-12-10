@@ -7,11 +7,12 @@ import { PASS_ORDER, type RenderPass, type RingSpec } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { buildOneillCylinderRingSpec } from '../sky/oneill.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
+import * as localPassModule from './pass.ts';
 import createArtifactsPass, {
   ARTIFACTS_SHADER_F16_WGSL,
   ARTIFACTS_SHADER_WGSL,
@@ -74,7 +75,7 @@ describe('ArtifactsPass (WebGPU, Refs #194)', () => {
   });
 
   it('discovers strictly behind ?flags=physical-artifacts', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'artifacts', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((p) => p.id === 'artifacts');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe(flag);

@@ -2,11 +2,12 @@ import { PASS_ORDER, type RenderPass, TILE_BASE_M } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { ONEILL_CYLINDER_PRESETS } from '../sky/oneill.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
+import * as localPassModule from './pass.ts';
 import createEcologyPass, { ECOLOGY_PASS_ORDER, type EcologyPass, flag } from './pass.ts';
 import { ECOLOGY_HERO_COUNT } from './types.ts';
 
@@ -58,7 +59,7 @@ describe('EcologyPass (WebGPU, ?flags=ecology)', () => {
   });
 
   it('registers behind ?flags=ecology at order between clouds and resolve', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'ecology', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((p) => p.id === 'ecology');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe(flag);

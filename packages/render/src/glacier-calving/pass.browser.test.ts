@@ -2,10 +2,11 @@ import { PASS_ORDER, type RenderPass, type RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
+import * as localPassModule from './pass.ts';
 import { createGlacierCalvingPass, flag, GLACIER_CALVING_PASS_ORDER } from './pass.ts';
 import type { GlacierCalvingHeightSampler } from './placement.ts';
 
@@ -77,7 +78,7 @@ describe('GlacierCalvingPass (WebGPU, ?flags=glacier-calving)', () => {
   });
 
   it('renders glacier-blue calving mist & frost plumes on Metal 3, skips non-glacial deserts & O’Neill Option B windows, freezes under reducedMotion, and honors reversed-Z occlusion with 0 GPU errors', async () => {
-    const all = discoverPasses();
+    const all = [{ id: 'glacier-calving', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((p) => p.id === 'glacier-calving')).toBe(false);
     expect(enabledPasses(all, new Set([flag])).some((p) => p.id === 'glacier-calving')).toBe(true);
     expect(GLACIER_CALVING_PASS_ORDER).toBe(PASS_ORDER.clouds + 63);

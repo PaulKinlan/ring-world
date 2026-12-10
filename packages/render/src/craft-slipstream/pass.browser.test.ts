@@ -2,9 +2,10 @@ import { PASS_ORDER, type RenderPass } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
+import * as localPassModule from './pass.ts';
 import createCraftSlipstreamPass, {
   CRAFT_SLIPSTREAM_PASS_ORDER,
   type CraftSlipstreamPass,
@@ -50,7 +51,7 @@ describe('CraftSlipstreamPass (WebGPU, ?flags=craft-slipstream)', () => {
   });
 
   it('renders wingtip slipstream ribbons & Mach shock rings on Metal 3, honors dormant/stationary/reducedMotion/occlusion, and coalesces cleanly', async () => {
-    const all = discoverPasses();
+    const all = [{ id: 'craft-slipstream', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((p) => p.id === 'craft-slipstream')).toBe(false);
     expect(enabledPasses(all, new Set([flag])).some((p) => p.id === 'craft-slipstream')).toBe(true);
     expect(CRAFT_SLIPSTREAM_PASS_ORDER).toBe(PASS_ORDER.clouds + 36);

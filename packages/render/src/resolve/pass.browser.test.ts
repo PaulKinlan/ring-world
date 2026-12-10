@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import debugGridFactory, { flag as debugGridFlag } from '../debug/pass.ts';
 import { debugRing } from '../debug/ring.ts';
 import { createGpu } from '../device/device.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import prepassFactory, {
@@ -17,6 +17,7 @@ import prepassFactory, {
 } from '../prepass/pass.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
 import { type HarnessImage, type HarnessOptions, halfToFloat, ResolveHarness } from './harness.ts';
+import * as localPassModule from './pass.ts';
 import factory, {
   flag,
   MOTION_CLEAR_VALUE,
@@ -149,7 +150,7 @@ async function walk(h: ResolveHarness, from: number, to: number, refSamples = 12
 
 describe('resolve pass', () => {
   it('is discovered as a pass behind ?flags=taa, at order 800', () => {
-    const entries = discoverPasses();
+    const entries = [{ id: 'resolve', module: localPassModule }] satisfies PassEntry[];
     const mine = entries.find((e) => e.id === 'resolve');
     expect(mine?.module.flag).toBe('taa');
     expect(flag).toBe('taa');

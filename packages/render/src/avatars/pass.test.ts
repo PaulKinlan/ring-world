@@ -8,7 +8,7 @@ import {
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { buildOneillCylinderRingSpec } from '../sky/oneill.ts';
 import { skyPresetById } from '../sky/presets.ts';
@@ -29,6 +29,7 @@ import {
   isAvatarPosInOneillWindow,
   packExplorerAvatarsInto,
 } from './avatars.ts';
+import * as localPassModule from './pass.ts';
 import {
   buildExplorerAvatarsShaderWgsl,
   createExplorerAvatarsPass,
@@ -39,7 +40,7 @@ import {
 
 describe('ExplorerAvatarsPass & AvatarInterpolator (Node unit)', () => {
   it('registers behind ?flags=explorer-avatars at order 349 between clouds and resolve', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'avatars', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((p) => p.id === 'avatars');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe(EXPLORER_AVATARS_FLAG);

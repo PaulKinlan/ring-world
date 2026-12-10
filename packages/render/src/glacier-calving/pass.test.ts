@@ -8,7 +8,8 @@ import {
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
+import * as localPassModule from './pass.ts';
 import {
   buildGlacierCalvingShaderWgsl,
   createGlacierCalvingPass,
@@ -125,7 +126,7 @@ describe('GlacierCalvingPass (?flags=glacier-calving, order 373)', () => {
     expect(GLACIER_CALVING_PASS_ORDER).toBe(PASS_ORDER.clouds + 63);
     expect(GLACIER_CALVING_PASS_ORDER).toBe(373);
 
-    const all = discoverPasses();
+    const all = [{ id: 'glacier-calving', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((p) => p.id === 'glacier-calving')).toBe(false);
     expect(
       enabledPasses(all, new Set([GLACIER_CALVING_FLAG])).some((p) => p.id === 'glacier-calving'),

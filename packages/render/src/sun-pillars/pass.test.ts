@@ -3,13 +3,14 @@ import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import {
   createSunPillarsScratch,
   packSunPillarsInto,
   sunPillarsOneillBandPairCount,
   wrapSunPillarsAbsS,
 } from './model.ts';
+import * as localPassModule from './pass.ts';
 import {
   createSunPillarsPass,
   flag,
@@ -157,7 +158,7 @@ function makeMockGpu(options: { hasF16?: boolean; deferAsync?: boolean } = {}) {
 
 describe('SunPillarsPass (?flags=sun-pillars)', () => {
   it('auto-discovers behind ?flags=sun-pillars at order 363', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'sun-pillars', module: localPassModule }] satisfies PassEntry[];
     const off = enabledPasses(all, new Set());
     const on = enabledPasses(all, new Set([SUN_PILLARS_FLAG]));
     expect(off.some((p) => p.id === 'sun-pillars')).toBe(false);

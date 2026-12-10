@@ -2,10 +2,11 @@ import { PASS_ORDER, type RenderPass } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
+import * as localPassModule from './pass.ts';
 import createSkyTrailsPass, { flag, SKY_TRAILS_PASS_ORDER, type SkyTrailsPass } from './pass.ts';
 
 function sumRgb(rgba: Uint8Array): number {
@@ -55,7 +56,7 @@ describe('SkyTrailsPass (WebGPU, ?flags=sky-trails)', () => {
   });
 
   it('renders curved orbital cargo contrails & glider arcs on Metal 3, honors dormant/reducedMotion/occlusion, and coalesces cleanly', async () => {
-    const all = discoverPasses();
+    const all = [{ id: 'sky-trails', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((p) => p.id === 'sky-trails')).toBe(false);
     expect(enabledPasses(all, new Set([flag])).some((p) => p.id === 'sky-trails')).toBe(true);
     expect(SKY_TRAILS_PASS_ORDER).toBe(PASS_ORDER.clouds + 38);

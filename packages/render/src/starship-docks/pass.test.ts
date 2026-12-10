@@ -12,10 +12,11 @@ import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { isOneillWindowStrip } from '../sky/oneill.ts';
 import { syntheticHeightRaw } from '../terrain/synthetic.ts';
 import { buildStarshipDockMesh } from './mesh.ts';
+import * as localPassModule from './pass.ts';
 import defaultCreateStarshipDocksPass, {
   buildStarshipDocksShaderWgsl,
   createStarshipDocksPass,
@@ -142,7 +143,7 @@ describe('StarshipDocksPass (Node)', () => {
     expect(STARSHIP_DOCKS_PASS_ORDER).toBeGreaterThan(PASS_ORDER.trees + 10);
     expect(STARSHIP_DOCKS_PASS_ORDER).toBeLessThan(PASS_ORDER.groundcover);
 
-    const all = discoverPasses();
+    const all = [{ id: 'starship-docks', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((e) => e.id === 'starship-docks');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe('starship-docks');

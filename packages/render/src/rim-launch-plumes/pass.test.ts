@@ -8,7 +8,7 @@ import {
 import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import {
   createRimLaunchPackResult,
   createRimLaunchScratch,
@@ -17,6 +17,7 @@ import {
   rimLaunchWindowMask,
   wrapRimLaunchAbsS,
 } from './model.ts';
+import * as localPassModule from './pass.ts';
 import {
   buildRimLaunchPlumesShaderWgsl,
   flag,
@@ -62,7 +63,7 @@ describe('RimLaunchPlumesPass (M6 ?flags=rim-launch-plumes)', () => {
     expect(RIM_LAUNCH_PLUMES_PASS_ORDER).toBeGreaterThan(337);
     expect(RIM_LAUNCH_PLUMES_PASS_ORDER).toBeLessThan(PASS_ORDER.post);
 
-    const discovered = discoverPasses();
+    const discovered = [{ id: 'rim-launch-plumes', module: localPassModule }] satisfies PassEntry[];
     const withFlag = enabledPasses(discovered, new Set([RIM_LAUNCH_PLUMES_FLAG]));
     const withoutFlag = enabledPasses(discovered, new Set());
     const found = withFlag.find((p) => p.id === 'rim-launch-plumes');

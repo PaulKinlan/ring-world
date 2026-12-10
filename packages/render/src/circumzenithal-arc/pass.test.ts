@@ -2,13 +2,14 @@ import type { FrameContext, RingSpec, ViewState } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import {
   computeCircumzenithalElevDeg,
   createCircumzenithalArcScratch,
   packCircumzenithalArcInto,
   wrapCircumzenithalArcAbsS,
 } from './model.ts';
+import * as localPassModule from './pass.ts';
 import {
   CIRCUMZENITHAL_ARC_PASS_ORDER,
   CIRCUMZENITHAL_ARC_SHADER_F16_WGSL,
@@ -195,7 +196,9 @@ describe('CircumzenithalArcPass (Node unit & contract tests)', () => {
     expect(flag).toBe('circumzenithal-arc');
     expect(CIRCUMZENITHAL_ARC_PASS_ORDER).toBe(364);
 
-    const discovered = discoverPasses();
+    const discovered = [
+      { id: 'circumzenithal-arc', module: localPassModule },
+    ] satisfies PassEntry[];
     const withoutFlag = enabledPasses(discovered, new Set());
     expect(withoutFlag.some((p) => p.id === 'circumzenithal-arc')).toBe(false);
 

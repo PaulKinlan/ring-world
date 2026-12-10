@@ -7,13 +7,14 @@ import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { FrameUniformWriter } from '../frame/uniforms.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
 import { buildFaunaBatchFromItems, generateProceduralFaunaBatch } from './batch.ts';
+import * as localPassModule from './pass.ts';
 import createFaunaPass, { type FaunaPass, flag } from './pass.ts';
 import { FAUNA_FLAG } from './types.ts';
 
@@ -114,7 +115,7 @@ describe('FaunaPass (WebGPU, #1304, ?flags=fauna)', () => {
   it('excludes FaunaPass without ?flags=fauna, skips empty batches, and renders animated coalesced archetypes with zero errors', async (t) => {
     if (!navigator.gpu) return t.skip();
 
-    const all = discoverPasses();
+    const all = [{ id: 'fauna', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((e) => e.id === 'fauna')).toBe(false);
     expect(enabledPasses(all, new Set([FAUNA_FLAG])).some((e) => e.id === 'fauna')).toBe(true);
 

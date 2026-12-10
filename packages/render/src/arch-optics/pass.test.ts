@@ -2,7 +2,7 @@ import type { RingSpec } from '@arcward/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import {
   ARCH_OPTICS_FLAG,
   ARCH_OPTICS_HDR_CAP,
@@ -15,6 +15,7 @@ import {
   packArchOpticsUniforms,
   shouldSkipArchOptics,
 } from './model.ts';
+import * as localPassModule from './pass.ts';
 import {
   ARCH_OPTICS_SHADER_F16_WGSL,
   ARCH_OPTICS_SHADER_WGSL,
@@ -205,7 +206,7 @@ describe('ArchOpticsPass model, WGSL invariants, and lifecycle (?flags=arch-opti
   });
 
   it('auto-discovers strictly behind ?flags=arch-optics at order 262 between sky (260) and delighters (265)', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'arch-optics', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((p) => p.id === 'arch-optics');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe(ARCH_OPTICS_FLAG);

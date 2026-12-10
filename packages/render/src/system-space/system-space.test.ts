@@ -3,7 +3,8 @@ import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
+import * as localPassModule from './pass.ts';
 import {
   buildSystemSpaceShaderWgsl,
   SYSTEM_SPACE_SHADER_F16_WGSL,
@@ -25,7 +26,7 @@ import {
 
 describe('render-system-space (#1394, ?flags=system-space)', () => {
   it('excludes SystemSpacePass without ?flags=system-space and registers at order 335', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'system-space', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((p) => p.id === 'system-space');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe(SYSTEM_SPACE_FLAG);

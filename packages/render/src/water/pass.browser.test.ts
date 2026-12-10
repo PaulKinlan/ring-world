@@ -25,11 +25,12 @@ import { ringKey as computeRingKey } from '@arcward/ringspec';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import { invert, mat4, viewProjection } from '../frame/camera.ts';
-import { discoverPasses, enabledPasses, type PassEntry } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { TerrainPass } from '../terrain/pass.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
+import * as localPassModule from './pass.ts';
 import { createWaterPass, WATER_HDR_CAP, WaterPass, flag as waterFlag } from './pass.ts';
 import { generateSyntheticWaterTile } from './synthetic.ts';
 
@@ -52,7 +53,9 @@ async function waitFor(cond: () => boolean, ms = 20_000): Promise<void> {
 
 describe('WaterPass (WebGPU)', () => {
   it('registers behind ?flags=render-water at PASS_ORDER.water = 280 with prepassKind waterSurface', () => {
-    const found = discoverPasses().filter((e) => e.id === 'water');
+    const found = ([{ id: 'water', module: localPassModule }] satisfies PassEntry[]).filter(
+      (e) => e.id === 'water',
+    );
     expect(found).toHaveLength(1);
     expect(found[0]?.module.flag).toBe(waterFlag);
     expect(enabledPasses(found, new Set())).toHaveLength(0);

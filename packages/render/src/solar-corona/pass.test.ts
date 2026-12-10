@@ -3,7 +3,7 @@ import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import {
   computeSolarCoronaWeights,
   createSolarCoronaPackScratch,
@@ -16,6 +16,7 @@ import {
   type SolarCoronaPackResult,
   type SolarCoronaViewInput,
 } from './model.ts';
+import * as localPassModule from './pass.ts';
 import createSolarCoronaPass, {
   buildSolarCoronaShaderWgsl,
   flag,
@@ -212,7 +213,7 @@ describe('SolarCoronaPass', () => {
     expect(SOLAR_CORONA_PASS_ORDER).toBeGreaterThan(PASS_ORDER.clouds + 63);
     expect(SOLAR_CORONA_PASS_ORDER).toBeLessThan(PASS_ORDER.resolve);
 
-    const all = discoverPasses();
+    const all = [{ id: 'solar-corona', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((p) => p.id === 'solar-corona')).toBe(false);
     expect(
       enabledPasses(all, new Set([SOLAR_CORONA_FLAG])).some((p) => p.id === 'solar-corona'),

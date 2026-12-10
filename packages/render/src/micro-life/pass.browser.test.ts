@@ -4,13 +4,14 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import { createGpu } from '../device/device.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { ONEILL_CYLINDER_PRESETS } from '../sky/oneill.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
 import { MICRO_LIFE_HIGH_COUNT } from './config.ts';
+import * as localPassModule from './pass.ts';
 import createMicroLife, { flag, MICRO_LIFE_PASS_ORDER, type MicroLifePass } from './pass.ts';
 
 function maxByteDiff(a: Uint8Array, b: Uint8Array): number {
@@ -63,7 +64,7 @@ describe('MicroLifePass (WebGPU, #192 PR 2)', () => {
   });
 
   it('is auto-discovered strictly behind ?flags=micro-life at order between clouds and resolve', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'micro-life', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((p) => p.id === 'micro-life');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe(flag);

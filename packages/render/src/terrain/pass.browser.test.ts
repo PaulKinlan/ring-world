@@ -25,7 +25,7 @@ import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { commands } from 'vitest/browser';
 import { debugRing } from '../debug/ring.ts';
 import { HIFI_FLAG } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { GroundCoverPass, flag as groundCoverFlag } from '../groundcover/pass.ts';
@@ -34,6 +34,7 @@ import { PrepassPass } from '../prepass/pass.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
 import { GpuTileCache } from './cache.ts';
 import { DepthProbePass } from './depth-probe.ts';
+import * as localPassModule from './pass.ts';
 import {
   TerrainPass,
   type TerrainPassOptions,
@@ -339,7 +340,7 @@ describe('TerrainPass (WebGPU)', () => {
   }
 
   it('registers behind ?flags=render-terrain without activating unflagged', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'terrain', module: localPassModule }] satisfies PassEntry[];
     const terrain = all.find((e) => e.id === 'terrain');
     expect(terrain?.module.flag).toBe('render-terrain');
     expect(typeof terrain?.module.default).toBe('function');

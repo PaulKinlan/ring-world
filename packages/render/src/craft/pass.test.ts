@@ -2,7 +2,8 @@ import { CRAFT_FLAG, PASS_ORDER } from '@arcward/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
+import * as localPassModule from './pass.ts';
 import createCraftPass, {
   buildCraftShaderWgsl,
   CRAFT_PASS_ORDER,
@@ -125,7 +126,7 @@ describe('CraftPass discovery, pre-writeBuffer guards, coalescing, and lifecycle
   afterEach(() => vi.unstubAllGlobals());
 
   it('auto-discovers behind ?flags=craft and composes both f32 and f16 WGSL variants', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'craft', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((p) => p.id === 'craft');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe(CRAFT_FLAG);

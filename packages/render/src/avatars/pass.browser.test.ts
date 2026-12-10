@@ -9,11 +9,12 @@ import {
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import { invert, mat4, viewProjection } from '../frame/camera.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
 import { AVATAR_MAX_COUNT, type AvatarRenderInput } from './avatars.ts';
+import * as localPassModule from './pass.ts';
 import {
   createExplorerAvatarsPass,
   EXPLORER_AVATARS_PASS_ORDER,
@@ -60,7 +61,7 @@ describe('ExplorerAvatarsPass (WebGPU, ?flags=explorer-avatars)', () => {
   });
 
   it('renders human + AI-Agent avatars with distinct diamond emblem, honors hideAgents, occlusion & 0-draw idle', async () => {
-    const all = discoverPasses();
+    const all = [{ id: 'avatars', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((p) => p.id === 'avatars')).toBe(false);
     expect(enabledPasses(all, new Set([flag])).some((p) => p.id === 'avatars')).toBe(true);
     expect(EXPLORER_AVATARS_PASS_ORDER).toBe(PASS_ORDER.clouds + 39);

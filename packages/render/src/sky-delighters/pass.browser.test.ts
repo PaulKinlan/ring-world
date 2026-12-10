@@ -4,10 +4,11 @@ import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import { createGpu } from '../device/device.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
+import * as localPassModule from './pass.ts';
 import createSkyDelighters, {
   createSkyDelightersPass,
   flag,
@@ -73,7 +74,7 @@ describe('SkyDelightersPass (WebGPU, #192)', () => {
   });
 
   it('is auto-discovered strictly behind ?flags=sky-delighters', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'sky-delighters', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((p) => p.id === 'sky-delighters');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe(flag);

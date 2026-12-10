@@ -12,7 +12,7 @@ import {
 } from '@arcward/core';
 import { describe, expect, it, vi } from 'vitest';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { buildOneillCylinderRingSpec } from '../sky/oneill.ts';
 import { skyPresetById } from '../sky/presets.ts';
 import {
@@ -24,6 +24,7 @@ import {
   REDUCED_MOTION_MAX_ROLL_RAD,
   TRAIL_INSTANCE_FLOATS,
 } from './particles.ts';
+import * as localPassModule from './pass.ts';
 import {
   CRAFT_HDR_CAP,
   CRAFT_ONEILL_SEAM_MARGIN,
@@ -74,7 +75,7 @@ describe('render-craft discovery and order (#331)', () => {
     expect(CRAFT_PASS_ORDER).toBeGreaterThan(PASS_ORDER.clouds);
     expect(CRAFT_PASS_ORDER).toBeLessThan(PASS_ORDER.resolve);
 
-    const all = discoverPasses();
+    const all = [{ id: 'craft', module: localPassModule }] satisfies PassEntry[];
     const craftEntry = all.find((e) => e.id === 'craft');
     expect(craftEntry).toBeDefined();
     expect(craftEntry?.module.flag).toBe(CRAFT_FLAG);

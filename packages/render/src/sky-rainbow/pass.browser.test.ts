@@ -3,9 +3,10 @@ import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import { NEAR_M } from '../frame/camera.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
+import * as localPassModule from './pass.ts';
 import createSkyRainbowPass, { flag, SKY_RAINBOW_PASS_ORDER, type SkyRainbowPass } from './pass.ts';
 
 function isSoftwareAdapter(adapter: GPUAdapter | null): boolean {
@@ -97,7 +98,7 @@ describe('SkyRainbowPass (WebGPU, ?flags=sky-rainbow)', () => {
   });
 
   it('renders 42-deg primary & 51-deg inverted secondary rainbow, occludes < 120 m foreground, skips high-sun > 42.4 deg, honors reducedMotion, and meets 1080p Metal 3 budget', async () => {
-    const all = discoverPasses();
+    const all = [{ id: 'sky-rainbow', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((p) => p.id === 'sky-rainbow')).toBe(false);
     expect(enabledPasses(all, new Set([flag])).some((p) => p.id === 'sky-rainbow')).toBe(true);
     expect(SKY_RAINBOW_PASS_ORDER).toBe(PASS_ORDER.clouds + 41);

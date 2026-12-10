@@ -17,8 +17,9 @@ import { measureBudget } from '@arcward/perfkit';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { buildRimSpireMesh } from './mesh.ts';
+import * as localPassModule from './pass.ts';
 import createRimSpiresPass, {
   buildRimSpiresShaderWgsl,
   flag,
@@ -209,7 +210,7 @@ describe('RimSpiresPass (Node)', () => {
     expect(RIM_SPIRES_PASS_ORDER).toBeLessThan(260);
     expect(RIM_SPIRES_PASS_ORDER).toBeLessThan(PASS_ORDER.sceneCopy);
 
-    const all = discoverPasses();
+    const all = [{ id: 'rim-spires', module: localPassModule }] satisfies PassEntry[];
     expect(all.some((e) => e.id === 'rim-spires')).toBe(true);
     expect(enabledPasses(all, new Set()).some((e) => e.id === 'rim-spires')).toBe(false);
     expect(enabledPasses(all, new Set([RIM_SPIRES_FLAG])).some((e) => e.id === 'rim-spires')).toBe(

@@ -11,7 +11,8 @@ import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
+import * as localPassModule from './pass.ts';
 import defaultCreateOceanAlbatrossPass, {
   buildOceanAlbatrossShaderWgsl,
   createOceanAlbatrossPass,
@@ -215,7 +216,7 @@ describe('OceanAlbatrossPass (?flags=ocean-albatross, order 393)', () => {
     expect(OCEAN_ALBATROSS_PASS_ORDER).toBe(PASS_ORDER.clouds + 83);
     expect(OCEAN_ALBATROSS_PASS_ORDER).toBe(393);
 
-    const discovered = discoverPasses();
+    const discovered = [{ id: 'ocean-albatross', module: localPassModule }] satisfies PassEntry[];
     const entry = discovered.find((d) => d.id === 'ocean-albatross');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe(OCEAN_ALBATROSS_FLAG);

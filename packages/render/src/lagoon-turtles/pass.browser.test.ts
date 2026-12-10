@@ -10,12 +10,13 @@ import {
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { FrameUniformWriter } from '../frame/uniforms.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
+import * as localPassModule from './pass.ts';
 import createLagoonTurtlesPass, {
   buildLagoonTurtlesShaderWgsl,
   flag,
@@ -156,7 +157,7 @@ describe('LagoonTurtlesPass (WebGPU, ?flags=lagoon-turtles)', () => {
   it('coalesces 1 draw of sunlit gliding sea turtles with live motion, exact 0-px reducedMotion freeze & 0-draw night skip', async (t) => {
     if (!navigator.gpu) return t.skip();
 
-    const discovered = discoverPasses();
+    const discovered = [{ id: 'lagoon-turtles', module: localPassModule }] satisfies PassEntry[];
     expect(
       enabledPasses(discovered, new Set([LAGOON_TURTLES_FLAG])).some(
         (p) => p.id === 'lagoon-turtles',

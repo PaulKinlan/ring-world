@@ -63,7 +63,7 @@ import {
 } from './hifi-hooks.ts';
 import { HifiTargets } from './hifi-targets.ts';
 import { CanvasOutput, type Output, TextureOutput } from './output.ts';
-import { discoverPasses, enabledPasses, type PassEntry } from './passes.ts';
+import { enabledPasses, type PassEntry } from './pass-filter.ts';
 import { SceneTargets } from './targets.ts';
 import { type PostToneMapHook, ToneMap } from './tonemap.ts';
 import { FrameUniformWriter, type UniformInputs } from './uniforms.ts';
@@ -167,7 +167,7 @@ export class Renderer {
   /** Last known good camera, after interpolation and look prediction. */
   readonly view: ViewState = emptyViewState();
   readonly #opts: RendererOptions;
-  readonly #allEntries: readonly PassEntry[];
+  #allEntries: readonly PassEntry[] | null;
   readonly #mountedEntries = new Map<RenderPass, PassEntry>();
   readonly #droppedEntries = new Set<PassEntry>();
   readonly #targets = new SceneTargets();
@@ -243,7 +243,7 @@ export class Renderer {
     const rawH = opts.size?.height ?? 360;
     this.#width = opts.canvas ? 0 : Number.isFinite(rawW) && rawW >= 1 ? Math.floor(rawW) : 640;
     this.#height = opts.canvas ? 0 : Number.isFinite(rawH) && rawH >= 1 ? Math.floor(rawH) : 360;
-    this.#allEntries = opts.passes ?? discoverPasses();
+    this.#allEntries = opts.passes ?? null;
     this.#hifiActive = opts.flags.has('render-hifi');
     this.#capInternalPixels = !opts.flags.has(NO_INTERNAL_PIXEL_CAP_FLAG);
     if (opts.artDials) this.setArtDials(opts.artDials);
@@ -887,10 +887,21 @@ export class Renderer {
 
   async #setup(): Promise<Gpu> {
     const gen = ++this.#setupGen;
+    const entriesPromise =
+      this.#allEntries === null ? import('./passes.ts').then((m) => m.discoverPasses()) : null;
+    entriesPromise?.catch(() => {});
     const gpu = await createGpu(this.#opts.gpu ?? globalThis.navigator?.gpu);
     if (this.#destroyed) {
       gpu.device.destroy();
       throw new Error('renderer destroyed during start');
+    }
+    if (entriesPromise && this.#allEntries === null) {
+      const discovered = await entriesPromise;
+      if (this.#destroyed) {
+        gpu.device.destroy();
+        throw new Error('renderer destroyed during start');
+      }
+      this.#allEntries = discovered;
     }
     const device = gpu.device;
     let out: Output | null = null;
@@ -1020,7 +1031,8 @@ export class Renderer {
   }
 
   #reconcilePassesForRing(ring: RingSpec, forceSync: boolean): void {
-    const nextEntries = enabledPasses(this.#allEntries, this.#opts.flags, ring);
+    const allEntries = this.#allEntries ?? [];
+    const nextEntries = enabledPasses(allEntries, this.#opts.flags, ring);
     const nextSet = new Set(nextEntries);
     let changed = false;
     // Copy before iterating: #guard or removal mutates #passes.
@@ -1082,7 +1094,7 @@ export class Renderer {
     }
     const activeRing = this.#ring;
     if (!activeRing || made.length === 0) return;
-    const activeSet = new Set(enabledPasses(this.#allEntries, this.#opts.flags, activeRing));
+    const activeSet = new Set(enabledPasses(this.#allEntries ?? [], this.#opts.flags, activeRing));
     const alreadyMounted = new Set(this.#mountedEntries.values());
     let added = false;
     for (const { entry, pass } of made) {
@@ -1111,9 +1123,16 @@ export class Renderer {
     const ring = this.#ring;
     if (!gpu || !ring) return;
     this.#initPassesInFlight = true;
-    const entries = enabledPasses(this.#allEntries, this.#opts.flags, ring);
     const made: Array<{ entry: PassEntry; pass: RenderPass }> = [];
     try {
+      let allEntries = this.#allEntries;
+      if (!allEntries) {
+        const { discoverPasses } = await import('./passes.ts');
+        if (gen !== this.#setupGen || this.#destroyed || this.#passes.length > 0) return;
+        allEntries = discoverPasses();
+        this.#allEntries = allEntries;
+      }
+      const entries = enabledPasses(allEntries, this.#opts.flags, ring);
       for (const e of entries) {
         if (gen !== this.#setupGen || this.#destroyed) break;
         const pass = await this.#initSinglePass(e, gpu.device, ring);

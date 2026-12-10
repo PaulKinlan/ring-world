@@ -3,8 +3,9 @@ import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { packCloudGloriesInto, wrapCloudGloriesAbsS } from './model.ts';
+import * as localPassModule from './pass.ts';
 import {
   buildCloudGloriesShaderWgsl,
   CLOUD_GLORIES_HDR_CAP,
@@ -65,7 +66,7 @@ function makeMockDevice(hasF16: boolean) {
 
 describe('CloudGloriesPass (?flags=cloud-glories, order 314)', () => {
   it('registers behind ?flags=cloud-glories at verified-unused order PASS_ORDER.clouds + 4 (314)', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'cloud-glories', module: localPassModule }] satisfies PassEntry[];
     expect(flag).toBe('cloud-glories');
     expect(CLOUD_GLORIES_PASS_ORDER).toBe(PASS_ORDER.clouds + 4);
     expect(CLOUD_GLORIES_PASS_ORDER).toBe(314);

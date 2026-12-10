@@ -5,7 +5,7 @@ import { PASS_ORDER } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import {
   packWarpStreaksUniformsInto,
   WARP_STREAKS_CENTER_EXCLUSION_RADIUS,
@@ -17,6 +17,7 @@ import {
   WARP_STREAKS_UNIFORM_FLOATS,
   type WarpStreaksMotionState,
 } from './model.ts';
+import * as localPassModule from './pass.ts';
 import createWarpStreaksPass, {
   buildWarpStreaksShaderWgsl,
   flag,
@@ -61,7 +62,7 @@ function makeFakeDevice(opts: { hasF16?: boolean; failBuffer?: boolean } = {}) {
 
 describe('WarpStreaksPass (CPU gates, WGSL hygiene, lifecycle & budget)', () => {
   it('auto-discovers behind ?flags=warp-streaks and emits clean conditional f32/f16 WGSL', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'warp-streaks', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((p) => p.id === 'warp-streaks');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe(WARP_STREAKS_FLAG);

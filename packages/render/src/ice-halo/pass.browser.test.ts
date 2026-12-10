@@ -2,11 +2,12 @@ import { PASS_ORDER, type RenderPass } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { SKY_PASS_ORDER } from '../sky/pass.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
+import * as localPassModule from './pass.ts';
 import createIceHaloPass, { flag, ICE_HALO_PASS_ORDER, type IceHaloPass } from './pass.ts';
 
 function sumRgb(rgba: Uint8Array): number {
@@ -88,7 +89,7 @@ describe('IceHaloPass (WebGPU, ?flags=ice-halo)', () => {
   });
 
   it('renders 22-deg prismatic halo ring + twin sundogs with dark inner sky, respects early-Z occlusion, 0-draw skips, reducedMotion, and 1080p budget', async () => {
-    const all = discoverPasses();
+    const all = [{ id: 'ice-halo', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((p) => p.id === 'ice-halo')).toBe(false);
     expect(enabledPasses(all, new Set([flag])).some((p) => p.id === 'ice-halo')).toBe(true);
     expect(ICE_HALO_PASS_ORDER).toBe(SKY_PASS_ORDER + 7);

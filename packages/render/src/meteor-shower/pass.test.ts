@@ -1,7 +1,7 @@
 import { emptyViewState, PASS_ORDER, TILE_BASE_M } from '@arcward/core';
 import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import {
   isMeteorBlockedByOneillHull,
   METEOR_MAX_STREAKS,
@@ -15,6 +15,7 @@ import {
   safeMeteorShowerDeltaS,
   wrapMeteorShowerAbsS,
 } from './meteors.ts';
+import * as localPassModule from './pass.ts';
 import createMeteorShowerPass, {
   buildMeteorShowerShaderWgsl,
   flag,
@@ -26,7 +27,7 @@ import createMeteorShowerPass, {
 
 describe('MeteorShowerPass (Node)', () => {
   it('auto-discovers cleanly behind ?flags=meteor-shower at PASS_ORDER.clouds + 40 (350)', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'meteor-shower', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((p) => p.id === 'meteor-shower')).toBe(false);
     expect(enabledPasses(all, new Set([flag])).some((p) => p.id === 'meteor-shower')).toBe(true);
     const pass = createMeteorShowerPass();

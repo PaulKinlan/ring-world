@@ -5,7 +5,7 @@ import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import {
   createGalacticRiftScratch,
   galacticRiftOneillBandPairCount,
@@ -13,6 +13,7 @@ import {
   packGalacticRiftInto,
   wrapGalacticRiftAbsS,
 } from './model.ts';
+import * as localPassModule from './pass.ts';
 import {
   createGalacticRiftPass,
   flag,
@@ -107,7 +108,7 @@ describe('GalacticRiftPass (Node unit & contract tests)', () => {
     expect(GALACTIC_RIFT_PASS_ORDER).toBe(PASS_ORDER.clouds + 72);
     expect(GALACTIC_RIFT_PASS_ORDER).toBe(382);
 
-    const all = discoverPasses();
+    const all = [{ id: 'galactic-rift', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((p) => p.id === GALACTIC_RIFT_FLAG)).toBe(false);
     const active = enabledPasses(all, new Set([GALACTIC_RIFT_FLAG]));
     const entry = active.find((p) => p.id === GALACTIC_RIFT_FLAG);

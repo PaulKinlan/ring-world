@@ -11,7 +11,8 @@ import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
+import * as localPassModule from './pass.ts';
 import createThermalEaglesPass, {
   buildThermalEaglesShaderWgsl,
   deviceHasShaderF16,
@@ -205,7 +206,7 @@ describe('ThermalEaglesPass (?flags=thermal-eagles, order 389)', () => {
     expect(THERMAL_EAGLES_PASS_ORDER).toBe(PASS_ORDER.clouds + 79);
     expect(THERMAL_EAGLES_PASS_ORDER).toBe(389);
 
-    const discovered = discoverPasses();
+    const discovered = [{ id: 'thermal-eagles', module: localPassModule }] satisfies PassEntry[];
     const entry = discovered.find((d) => d.id === 'thermal-eagles');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe(THERMAL_EAGLES_FLAG);

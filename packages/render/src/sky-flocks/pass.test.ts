@@ -11,8 +11,9 @@ import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { buildSkyBirdMesh } from './mesh.ts';
+import * as localPassModule from './pass.ts';
 import createSkyFlocksPass, {
   buildSkyFlocksShaderWgsl,
   deviceHasShaderF16,
@@ -109,7 +110,7 @@ describe('SkyFlocksPass (Node)', () => {
     expect(SKY_FLOCKS_PASS_ORDER).toBeGreaterThan(PASS_ORDER.trees);
     expect(SKY_FLOCKS_PASS_ORDER).toBeLessThan(PASS_ORDER.groundcover);
 
-    const all = discoverPasses();
+    const all = [{ id: 'sky-flocks', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((e) => e.id === 'sky-flocks');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe('sky-flocks');

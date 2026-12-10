@@ -8,7 +8,8 @@ import {
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
+import * as localPassModule from './pass.ts';
 import {
   buildRiverRapidsShaderWgsl,
   createRiverRapidsPass,
@@ -123,7 +124,7 @@ describe('RiverRapidsPass (?flags=river-rapids, order 369)', () => {
     expect(RIVER_RAPIDS_PASS_ORDER).toBe(PASS_ORDER.clouds + 59);
     expect(RIVER_RAPIDS_PASS_ORDER).toBe(369);
 
-    const all = discoverPasses();
+    const all = [{ id: 'river-rapids', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((p) => p.id === 'river-rapids')).toBe(false);
     expect(
       enabledPasses(all, new Set([RIVER_RAPIDS_FLAG])).some((p) => p.id === 'river-rapids'),

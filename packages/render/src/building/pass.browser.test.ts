@@ -8,13 +8,14 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import { ColorPassCoalescer } from '../frame/coalesce.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { FrameUniformWriter } from '../frame/uniforms.ts';
 import { isSoftwareWebGpuAdapter, tierForAdapter } from '../testing/software-adapter.ts';
 import { buildBuildingBatchFromItems, generateProceduralSettlementBatch } from './batch.ts';
+import * as localPassModule from './pass.ts';
 import createBuildingPass, { BUILDING_SHADER_F16_WGSL, type BuildingPass, flag } from './pass.ts';
 import { BUILDING_FLAG } from './types.ts';
 
@@ -118,7 +119,7 @@ describe('BuildingPass (WebGPU, #1366, ?flags=building)', () => {
   it('excludes without ?flags=building, skips empty batches, and renders coalesced modular parts with sheltered beacon glow', async (t) => {
     if (!navigator.gpu) return t.skip();
 
-    const all = discoverPasses();
+    const all = [{ id: 'building', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((e) => e.id === 'building')).toBe(false);
     expect(enabledPasses(all, new Set([BUILDING_FLAG])).some((e) => e.id === 'building')).toBe(
       true,

@@ -7,12 +7,13 @@
 import { emptyViewState, PASS_ORDER, type RenderPass } from '@arcward/core';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
 import { WARP_STREAKS_CENTER_EXCLUSION_RADIUS } from './model.ts';
+import * as localPassModule from './pass.ts';
 import createWarpStreaksPass, {
   buildWarpStreaksShaderWgsl,
   flag,
@@ -61,7 +62,7 @@ describe('WarpStreaksPass (WebGPU Metal 3, ?flags=warp-streaks)', () => {
   });
 
   it('renders peripheral cyan-amber overdrive streaks with strict r < 0.42 center exclusion, 0-draw skips, and coalescing', async () => {
-    const all = discoverPasses();
+    const all = [{ id: 'warp-streaks', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((p) => p.id === 'warp-streaks')).toBe(false);
     expect(enabledPasses(all, new Set([flag])).some((p) => p.id === 'warp-streaks')).toBe(true);
     expect(WARP_STREAKS_PASS_ORDER).toBe(PASS_ORDER.clouds + 48);

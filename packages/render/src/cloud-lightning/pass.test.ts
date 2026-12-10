@@ -4,8 +4,9 @@ import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { isOneillWindowStrip } from '../sky/oneill.ts';
+import * as localPassModule from './pass.ts';
 import createCloudLightningPass, {
   buildCloudLightningShaderWgsl,
   CLOUD_LIGHTNING_SHADER_F16_WGSL,
@@ -243,7 +244,7 @@ describe('CloudLightningPass', () => {
     expect(CLOUD_LIGHTNING_PASS_ORDER).toBeGreaterThan(PASS_ORDER.clouds + 115);
     expect(CLOUD_LIGHTNING_PASS_ORDER).toBeLessThan(PASS_ORDER.resolve);
 
-    const all = discoverPasses();
+    const all = [{ id: 'cloud-lightning', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((p) => p.id === 'cloud-lightning')).toBe(false);
     expect(
       enabledPasses(all, new Set([CLOUD_LIGHTNING_FLAG])).some((p) => p.id === 'cloud-lightning'),

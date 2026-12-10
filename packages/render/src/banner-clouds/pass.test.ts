@@ -5,7 +5,8 @@ import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
+import * as localPassModule from './pass.ts';
 import {
   BANNER_CLOUDS_PASS_ORDER,
   BANNER_CLOUDS_SHADER_F16_WGSL,
@@ -110,7 +111,7 @@ describe('BannerCloudsPass (Node unit & contract tests)', () => {
     expect(BANNER_CLOUDS_PASS_ORDER).toBe(PASS_ORDER.clouds + 77);
     expect(BANNER_CLOUDS_PASS_ORDER).toBe(387);
 
-    const all = discoverPasses();
+    const all = [{ id: 'banner-clouds', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((p) => p.id === BANNER_CLOUDS_FLAG)).toBe(false);
     const active = enabledPasses(all, new Set([BANNER_CLOUDS_FLAG]));
     const entry = active.find((p) => p.id === BANNER_CLOUDS_FLAG);

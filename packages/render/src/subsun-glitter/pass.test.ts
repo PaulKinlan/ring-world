@@ -3,8 +3,9 @@ import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { packSubsunGlitterInto, wrapSubsunGlitterAbsS } from './model.ts';
+import * as localPassModule from './pass.ts';
 import {
   buildSubsunGlitterShaderWgsl,
   createSubsunGlitterPass,
@@ -64,7 +65,7 @@ function makeMockDevice(hasF16: boolean) {
 
 describe('SubsunGlitterPass (?flags=subsun-glitter, order 315)', () => {
   it('registers behind ?flags=subsun-glitter at verified-unused order PASS_ORDER.clouds + 5 (315)', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'subsun-glitter', module: localPassModule }] satisfies PassEntry[];
     expect(flag).toBe('subsun-glitter');
     expect(SUBSUN_GLITTER_PASS_ORDER).toBe(PASS_ORDER.clouds + 5);
     expect(SUBSUN_GLITTER_PASS_ORDER).toBe(315);

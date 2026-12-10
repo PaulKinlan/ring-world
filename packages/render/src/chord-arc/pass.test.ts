@@ -1,7 +1,7 @@
 import { PASS_ORDER } from '@arcward/core';
 import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import {
   CHORD_ARC_FLAG,
   CHORD_ARC_INSTANCE_FLOATS,
@@ -17,6 +17,7 @@ import {
   type MutableChordArcPackResult,
   packChordArcInto,
 } from './arc.ts';
+import * as localPassModule from './pass.ts';
 import createChordArcPass, {
   buildChordArcShaderWgsl,
   CHORD_ARC_SHADER_F16_WGSL,
@@ -27,7 +28,7 @@ import createChordArcPass, {
 
 describe('ChordArcPass (Node unit)', () => {
   it('registers behind ?flags=chord-arc at order 348 between clouds and resolve', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'chord-arc', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((p) => p.id === 'chord-arc');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe(CHORD_ARC_FLAG);

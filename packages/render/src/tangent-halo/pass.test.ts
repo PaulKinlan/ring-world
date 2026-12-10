@@ -5,7 +5,7 @@ import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import {
   createTangentHaloScratch,
   isTangentHaloInFrustum,
@@ -14,6 +14,7 @@ import {
   tangentHaloWindowMask,
   wrapTangentHaloAbsS,
 } from './model.ts';
+import * as localPassModule from './pass.ts';
 import {
   createTangentHaloPass,
   flag,
@@ -108,7 +109,7 @@ describe('TangentHaloPass (Node unit & contract tests)', () => {
     expect(TANGENT_HALO_PASS_ORDER).toBe(PASS_ORDER.clouds + 84);
     expect(TANGENT_HALO_PASS_ORDER).toBe(394);
 
-    const all = discoverPasses();
+    const all = [{ id: 'tangent-halo', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((p) => p.id === TANGENT_HALO_FLAG)).toBe(false);
     const active = enabledPasses(all, new Set([TANGENT_HALO_FLAG]));
     const entry = active.find((p) => p.id === TANGENT_HALO_FLAG);

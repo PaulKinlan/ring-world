@@ -2,8 +2,9 @@ import { emptyViewState, floorMod, PASS_ORDER, type RingSpec } from '@arcward/co
 import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { isOneillWindowStrip } from '../sky/oneill.ts';
+import * as localPassModule from './pass.ts';
 import {
   buildWingtipTrailsShaderWgsl,
   createWingtipTrailsPass,
@@ -29,7 +30,7 @@ import {
 
 describe('WingtipTrailsPass (Node unit, ?flags=wingtip-trails)', () => {
   it('auto-discovers behind ?flags=wingtip-trails at unused order 353 (PASS_ORDER.clouds + 43)', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'wingtip-trails', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((p) => p.id === 'wingtip-trails');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe(flag);

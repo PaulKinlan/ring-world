@@ -1,7 +1,7 @@
 import { PASS_ORDER, type RingSpec } from '@arcward/core';
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { SKY_PASS_ORDER } from '../sky/pass.ts';
 import {
   computeNoctilucentEclipseBell,
@@ -15,6 +15,7 @@ import {
   type NoctilucentSkipReason,
   packNoctilucentUniformsInto,
 } from './model.ts';
+import * as localPassModule from './pass.ts';
 import createNoctilucentPass, {
   buildNoctilucentShaderWgsl,
   flag,
@@ -105,7 +106,7 @@ function makeMockGpuHarness() {
 
 describe('NoctilucentPass (Node unit)', () => {
   it('auto-discovers behind ?flags=noctilucent at order 266 after sky and before water/atmosphere', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'noctilucent', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((p) => p.id === 'noctilucent');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe(flag);

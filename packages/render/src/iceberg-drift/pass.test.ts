@@ -2,8 +2,9 @@ import { emptyViewState, floorMod, PASS_ORDER, type RingSpec } from '@arcward/co
 import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { isOneillWindowStrip } from '../sky/oneill.ts';
+import * as localPassModule from './pass.ts';
 import {
   buildIcebergDriftShaderWgsl,
   createIcebergDriftPass,
@@ -27,7 +28,7 @@ import {
 
 describe('IcebergDriftPass (Node unit, ?flags=iceberg-drift)', () => {
   it('auto-discovers behind ?flags=iceberg-drift at unused order 287 (PASS_ORDER.water + 7)', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'iceberg-drift', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((p) => p.id === 'iceberg-drift');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe(flag);

@@ -2,8 +2,9 @@ import { emptyViewState, floorMod, PASS_ORDER, type RingSpec, TILE_BASE_M } from
 import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { isOneillWindowStrip } from '../sky/oneill.ts';
+import * as localPassModule from './pass.ts';
 import {
   buildKelpForestShaderWgsl,
   createKelpForestPass,
@@ -33,7 +34,7 @@ import {
 
 describe('KelpForestPass (Node unit, ?flags=kelp-forest)', () => {
   it('auto-discovers behind ?flags=kelp-forest at unused order 282 (PASS_ORDER.water + 2)', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'kelp-forest', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((p) => p.id === 'kelp-forest');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe(flag);

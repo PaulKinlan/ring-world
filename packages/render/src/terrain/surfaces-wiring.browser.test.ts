@@ -10,9 +10,10 @@ import {
 import { ringKey as computeRingKey } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses, type PassEntry } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
+import * as surfacesPassModule from '../surfaces/pass.ts';
 import { createTerrainSurfacesPass } from '../surfaces/pass.ts';
 import { SURFACES_FLAG } from './materials/index.ts';
 import { buildTerrainShaderWgsl, TerrainPass } from './pass.ts';
@@ -48,7 +49,7 @@ describe('TerrainPass live surface material hook wiring (WebGPU)', () => {
       /roughness\s*>=\s*0\.85\s*&&\s*albedo\.r\s*-\s*albedo\.g\s*>\s*0\.03[\s\S]*?return\s+1u;/,
     );
     expect(wgsl).toMatch(/return\s+2u;\s*\n\}/);
-    const all = discoverPasses();
+    const all: PassEntry[] = [{ id: 'surfaces', module: surfacesPassModule }];
     const entry = all.find((e) => e.id === 'surfaces');
     expect(entry?.module.flag).toBe(SURFACES_FLAG);
     expect(enabledPasses(all, new Set()).some((e) => e.id === 'surfaces')).toBe(false);

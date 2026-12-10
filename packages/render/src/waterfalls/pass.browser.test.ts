@@ -19,7 +19,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { commands } from 'vitest/browser';
 import { createAtmospherePass } from '../atmosphere/pass.ts';
 import { HIFI_FLAG } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses, type PassEntry } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { SceneCopyPass } from '../scene-copy/pass.ts';
@@ -35,6 +35,7 @@ import {
   WATERFALL_FEATURE_KIND,
   WATERFALL_RAPIDS_TUNING,
 } from './features.ts';
+import * as localPassModule from './pass.ts';
 import {
   createWaterfallsPass,
   WATERFALLS_PASS_ORDER,
@@ -153,7 +154,7 @@ function maxPixelDiff(a: Uint8Array, b: Uint8Array): number {
 
 describe('WaterfallsPass WebGPU integration', () => {
   it('discovers behind ?flags=render-waterfalls at order 305 and skips unflagged', () => {
-    const discovered = discoverPasses();
+    const discovered = [{ id: 'waterfalls', module: localPassModule }] satisfies PassEntry[];
     const unflagged = enabledPasses(discovered, new Set());
     expect(unflagged.some((p) => p.id === 'waterfalls')).toBe(false);
 

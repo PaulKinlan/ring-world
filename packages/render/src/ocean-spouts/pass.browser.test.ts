@@ -15,12 +15,13 @@ import {
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { FrameUniformWriter } from '../frame/uniforms.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
+import * as localPassModule from './pass.ts';
 import createOceanSpoutsPass, {
   buildOceanSpoutsShaderWgsl,
   flag,
@@ -171,7 +172,7 @@ describe('OceanSpoutsPass (WebGPU, ?flags=ocean-spouts)', () => {
   it('renders coalesced sunlit whale spouts & splash rings with live cycle motion vs 0-px reducedMotion freeze', async (t) => {
     if (!navigator.gpu) return t.skip();
 
-    const all = discoverPasses();
+    const all = [{ id: 'ocean-spouts', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((e) => e.id === 'ocean-spouts')).toBe(false);
     expect(
       enabledPasses(all, new Set([OCEAN_SPOUTS_FLAG])).some((e) => e.id === 'ocean-spouts'),

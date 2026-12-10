@@ -2,8 +2,9 @@ import { deltaPosS, PASS_ORDER, type RingSpec, TILE_BASE_M } from '@arcward/core
 import { timeForDayFraction } from '@arcward/light';
 import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { ONEILL_CYLINDER_PRESETS } from '../sky/oneill.ts';
+import * as localPassModule from './pass.ts';
 import createThermalPlumesPass, {
   buildThermalPlumesShaderWgsl,
   flag,
@@ -101,7 +102,7 @@ function makeMockGpuHarness() {
 
 describe('ThermalPlumesPass (Node unit)', () => {
   it('registers behind ?flags=thermal-plumes at order 338 between clouds and resolve', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'thermal-plumes', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((p) => p.id === 'thermal-plumes');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe(flag);

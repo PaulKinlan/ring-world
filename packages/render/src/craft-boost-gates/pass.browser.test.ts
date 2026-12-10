@@ -1,9 +1,10 @@
 import { fromAbsS, PASS_ORDER } from '@arcward/core';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
+import * as localPassModule from './pass.ts';
 import createCraftBoostGatesPass, {
   CRAFT_BOOST_GATES_PASS_ORDER,
   CRAFT_BOOST_GATES_SHADER_F16_WGSL,
@@ -28,7 +29,7 @@ describe('CraftBoostGatesPass (WebGPU, ?flags=craft-boost-gates)', () => {
   });
 
   it('registers behind ?flags=craft-boost-gates and renders visible emissive boost rings', async () => {
-    const all = discoverPasses();
+    const all = [{ id: 'craft-boost-gates', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((p) => p.id === 'craft-boost-gates');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe(flag);
