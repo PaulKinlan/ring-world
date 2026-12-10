@@ -25,4 +25,13 @@
 
 ## Measurements
 
-- Pending final post-edit benchmark numbers & full `pnpm check` run.
+- **`node tools/check/src/cli.ts` (`runAll` — 17 repo checks):**
+  - Before (`origin/main`): `30,969 ms` under concurrent load (`imports` alone `16,900 ms` = 55%; unloaded baseline `user 3.59 s` / `5,485 ms` `runAll` with `imports` `2,648 ms` = 48%).
+  - After (`RepoSnapshot` + O(1) `regexMayStart`/`isImportSpecifierContext` + zero-rope-flattening `parts.push` + horizontal-whitespace `IMPORT_RE` + keyword pre-filters): **`3.31 s` `runAll` (`9.37×` faster under load)**, **`user 2.30 s` (`-36%` CPU)**, `determinism` `691 ms -> 18 ms`, `no-innerhtml` `704 ms -> 47 ms`, `perf-now` `1,867 ms -> 78 ms`, `ui-hygiene` `1,909 ms -> 271 ms`.
+- **`@arcward/tool-check` Vitest (`testTimeout: 60_000`, `maxWorkers: 2`, `isolate: false`):** `11/11` files, **`80/80` tests PASS** (including new `infra.test.ts` `8/8` tests; eliminates prior `ui-hygiene.test.ts` 30s timeout).
+- **Turbo `build` (`@arcward/web` `vite build` + `@arcward/collector` `wrangler deploy --dry-run`):**
+  - Cold: `2/2` PASS (`@arcward/web:build` `2,195` modules + `@arcward/collector:build` `wrangler deploy --dry-run` against `apps/web/dist`).
+  - Warm: **`2/2 FULL TURBO` in `1.52 s`**.
+- **Split `test:browser` spot-check (`@arcward/testkit` + `@arcward/transport` incl. `vitest.copy.config.ts`):** `2/2` tasks PASS (`1/1` isolated + `4/4` isolated + `4/4` copy = `52/52` browser tests in **`8.09 s`**).
+- **Full overlapped `pnpm check --strict --browser=none` (`repo checks` + `27/27 typecheck` + `27/27 lint` + `27/27 test:node` + `2/2 build`):** **`83/83` Turbo tasks PASS** (incl. `@arcward/web` `238/238` files `1,394/1,394` tests, `@arcward/render` `285/285` files `1,982/1,982` tests, `@arcward/collector` `34/34` `278/278`, `@arcward/tool-check` `11/11` `80/80`).
+- **SHA-bound check receipt & pre-push verification (`node tools/check/src/verify-receipt.ts`):** verified live block when `origin/main` advances ahead of `HEAD`, and verified clean pass after merging `origin/main` and running `pnpm check --strict`.
