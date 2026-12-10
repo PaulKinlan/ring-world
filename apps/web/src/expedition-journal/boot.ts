@@ -1,4 +1,4 @@
-// Lazy-loaded Live Explorer Odometer, Journey Milestones, Auto-Stamped Field Log & Shareable Travelogue (`?flags=expedition-journal`, #3540, v2 #3927).
+// Lazy-loaded Live Explorer Odometer, Journey Milestones, Auto-Stamped Field Log & Shareable Travelogue (`?flags=expedition-journal`, #3540, v2 #3927, v3).
 // `#5106`-clean: zero `innerHTML`, zero `.aw-ui[hidden]`, zero `!important`, `html.aw-clean` + `body:has(.aw-ui.aw-clean)`.
 import { formatAddress } from '@arcward/address';
 import type { RingPos, RingSpec } from '@arcward/core';
@@ -21,6 +21,8 @@ import {
   formatDurationMetric,
   formatExpeditionTravelogue,
   formatJournalEntriesMarkdown,
+  formatJournalGeneratorName,
+  JOURNAL_FILTER_MODES,
   type JournalFilterMode,
   loadJournalStore,
   MAX_JOURNAL_ENTRIES,
@@ -39,10 +41,11 @@ const STYLE_ID = 'aw-expedition-journal-style';
 const DIALOG_ID = 'aw-expedition-journal-dialog';
 const SAMPLE_MS = 250;
 const SAVE_DEBOUNCE_MS = 1500;
+const COPY_FEEDBACK_MS = 2600;
 
 const styleRefCounts = new WeakMap<Document, number>();
 
-const EXPEDITION_JOURNAL_CSS = `
+export const EXPEDITION_JOURNAL_CSS = `
 .aw-ej-host {
   position: fixed;
   left: 14px;
@@ -245,6 +248,23 @@ dialog.aw-ej-dialog::backdrop {
   outline: 2px solid #8cd2ff;
   outline-offset: 2px;
 }
+dialog.aw-ej-dialog button.aw-ej-copy-log-btn {
+  appearance: none;
+  padding: 7px 12px;
+  border-radius: 999px;
+  border: 1px solid #38bdf8;
+  background: #075985;
+  color: #f8fafc;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+dialog.aw-ej-dialog button.aw-ej-copy-log-btn:hover,
+dialog.aw-ej-dialog button.aw-ej-copy-log-btn:focus-visible {
+  background: #0369a1;
+  outline: 2px solid #8cd2ff;
+  outline-offset: 2px;
+}
 .aw-ej-stamp-bar {
   display: flex;
   flex-wrap: wrap;
@@ -313,8 +333,55 @@ dialog.aw-ej-dialog button.aw-ej-log-btn:focus-visible {
   outline: 2px solid #edf6ff;
   outline-offset: 1px;
 }
+.aw-ej-search-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+dialog.aw-ej-dialog input.aw-ej-search-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 5px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(180, 224, 255, 0.34);
+  background: #121c2a;
+  color: #edf6ff;
+  font: inherit;
+  font-size: 11px;
+}
+dialog.aw-ej-dialog input.aw-ej-search-input::placeholder {
+  color: #9fb8d4;
+}
+dialog.aw-ej-dialog input.aw-ej-search-input:focus-visible {
+  outline: 2px solid #8cd2ff;
+  outline-offset: 1px;
+}
+dialog.aw-ej-dialog button.aw-ej-search-clear {
+  appearance: none;
+  flex: none;
+  padding: 5px 9px;
+  border-radius: 8px;
+  border: 1px solid rgba(180, 224, 255, 0.34);
+  background: #182436;
+  color: #edf6ff;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+dialog.aw-ej-dialog button.aw-ej-search-clear[hidden] {
+  display: none;
+}
+dialog.aw-ej-dialog button.aw-ej-search-clear:hover,
+dialog.aw-ej-dialog button.aw-ej-search-clear:focus-visible {
+  background: #253852;
+  outline: 2px solid #8cd2ff;
+  outline-offset: 1px;
+}
 .aw-ej-filter-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 6px;
@@ -322,6 +389,7 @@ dialog.aw-ej-dialog button.aw-ej-log-btn:focus-visible {
 }
 .aw-ej-filter-group {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 4px;
 }
@@ -456,21 +524,61 @@ body:has(.aw-ui.aw-clean) .aw-ej-host,
 .aw-clean .aw-ej-host {
   display: none;
 }
+:where(body:has(.aw-oneill-pill:not([hidden]), .aw-first-light:not([hidden]))) dialog.aw-ej-dialog {
+  max-height: min(74vh, calc(100vh - 216px));
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]):not(:empty), .aw-toast.aw-show)) dialog.aw-ej-dialog {
+  max-height: min(74vh, calc(100vh - 216px));
+}
+:where(body:has(.aw-oneill-pill:not([hidden]), .aw-first-light:not([hidden])):has(.aw-p-audio-captions:not([hidden]):not(:empty), .aw-toast.aw-show)) dialog.aw-ej-dialog {
+  max-height: min(68vh, calc(100vh - 260px));
+}
+@media (max-width: 640px) {
+  .aw-ej-host {
+    left: 10px;
+  }
+}
 @media (forced-colors: active) {
-  .aw-ej-trigger,
   dialog.aw-ej-dialog,
   .aw-ej-stat,
   .aw-ej-milestone,
-  .aw-ej-entry-item,
-  .aw-ej-stamp-chip,
+  .aw-ej-entry-item {
+    forced-color-adjust: auto;
+    background: Canvas;
+    color: CanvasText;
+    border: 1px solid ButtonBorder;
+  }
+  .aw-ej-stamp-chip {
+    forced-color-adjust: auto;
+    border: 1px solid ButtonText;
+  }
+  dialog.aw-ej-dialog input.aw-ej-note-input,
+  dialog.aw-ej-dialog input.aw-ej-search-input {
+    forced-color-adjust: auto;
+    background: Field;
+    color: FieldText;
+    border: 1px solid ButtonText;
+  }
+  .aw-ej-trigger,
+  .aw-ej-trigger:hover,
+  dialog.aw-ej-dialog button.aw-ej-search-clear,
+  dialog.aw-ej-dialog button.aw-ej-search-clear:hover,
   dialog.aw-ej-dialog button.aw-ej-filter-btn,
   dialog.aw-ej-dialog button.aw-ej-pin-btn,
   dialog.aw-ej-dialog button.aw-ej-del-btn,
   dialog.aw-ej-dialog button.aw-ej-log-btn,
+  dialog.aw-ej-dialog button.aw-ej-log-btn:hover,
+  dialog.aw-ej-dialog button.aw-ej-copy-log-btn,
+  dialog.aw-ej-dialog button.aw-ej-copy-log-btn:hover,
   .aw-ej-primary,
+  .aw-ej-primary:hover,
   .aw-ej-secondary,
-  .aw-ej-close {
+  .aw-ej-secondary:hover,
+  .aw-ej-close,
+  .aw-ej-close:hover {
     forced-color-adjust: auto;
+    background: ButtonFace;
+    color: ButtonText;
     border: 1px solid ButtonText;
   }
   dialog.aw-ej-dialog button.aw-ej-filter-btn[aria-pressed="true"],
@@ -479,15 +587,32 @@ body:has(.aw-ui.aw-clean) .aw-ej-host,
     color: HighlightText;
     border-color: Highlight;
   }
+  .aw-ej-trigger:focus-visible,
+  dialog.aw-ej-dialog input.aw-ej-note-input:focus-visible,
+  dialog.aw-ej-dialog input.aw-ej-search-input:focus-visible,
+  dialog.aw-ej-dialog button.aw-ej-search-clear:focus-visible,
+  dialog.aw-ej-dialog button.aw-ej-filter-btn:focus-visible,
+  dialog.aw-ej-dialog button.aw-ej-pin-btn:focus-visible,
+  dialog.aw-ej-dialog button.aw-ej-del-btn:focus-visible,
+  dialog.aw-ej-dialog button.aw-ej-log-btn:focus-visible,
+  dialog.aw-ej-dialog button.aw-ej-copy-log-btn:focus-visible,
+  .aw-ej-primary:focus-visible,
+  .aw-ej-secondary:focus-visible,
+  .aw-ej-close:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   .aw-ej-trigger,
   .aw-ej-close,
   .aw-ej-primary,
   .aw-ej-secondary,
+  dialog.aw-ej-dialog button.aw-ej-search-clear,
   dialog.aw-ej-dialog button.aw-ej-filter-btn,
   dialog.aw-ej-dialog button.aw-ej-pin-btn,
-  dialog.aw-ej-dialog button.aw-ej-log-btn {
+  dialog.aw-ej-dialog button.aw-ej-log-btn,
+  dialog.aw-ej-dialog button.aw-ej-copy-log-btn {
     transition: none;
   }
 }
@@ -499,12 +624,15 @@ export interface ExpeditionJournalController {
   readonly ringKey: string;
   readonly entries: readonly ExpeditionJournalEntry[];
   readonly filter: JournalFilterMode;
+  readonly searchQuery: string;
   setOpen(open: boolean): void;
   sampleNow(nowMs?: number): ExpeditionRecord;
   addEntry(note?: string, nowMs?: number): ExpeditionJournalEntry | null;
   togglePin(id: string): boolean;
   removeEntry(id: string): boolean;
   setFilter(filter: JournalFilterMode): void;
+  setSearchQuery(query: string): void;
+  getMarkdownLogText(): string;
   copyTravelogue(): Promise<string | null>;
   copyMarkdownLog(): Promise<string | null>;
   resetRecord(): void;
@@ -611,10 +739,13 @@ interface JournalDom {
   readonly gravCard: HTMLElement;
   readonly gravEl: HTMLElement;
   readonly noteInput: HTMLInputElement;
+  readonly searchInput: HTMLInputElement;
+  readonly searchClearBtn: HTMLButtonElement;
   readonly filterButtons: Map<JournalFilterMode, HTMLButtonElement>;
   readonly filterCountEl: HTMLElement;
   readonly entryListEl: HTMLElement;
   readonly entryEmptyEl: HTMLElement;
+  readonly copyLogBtn: HTMLButtonElement;
   readonly milestoneBadges: Map<ExpeditionMilestoneId, HTMLElement>;
   readonly statusEl: HTMLElement;
   readonly remove: () => void;
@@ -629,6 +760,7 @@ function mountJournalDom(
     onCopyMarkdownLog: () => void;
     onReset: () => void;
     onAddEntry: (note: string) => void;
+    onSearchChange: (query: string) => void;
     onFilterChange: (filter: JournalFilterMode) => void;
     onTogglePin: (id: string) => void;
     onDeleteEntry: (id: string) => void;
@@ -755,6 +887,37 @@ function mountJournalDom(
     entryForm.appendChild(addBtn);
     dialog.appendChild(entryForm);
 
+    const searchRow = doc.createElement('div');
+    searchRow.className = 'aw-ej-search-row';
+    const searchInput = doc.createElement('input') as HTMLInputElement;
+    searchInput.type = 'search';
+    searchInput.className = 'aw-ej-search-input';
+    searchInput.dataset.input = 'entry-search';
+    searchInput.setAttribute('role', 'searchbox');
+    searchInput.setAttribute('aria-label', 'Search journal entries');
+    searchInput.setAttribute('placeholder', 'Search notes, worlds, generators, or strips...');
+    const onSearchInput = () => handlers.onSearchChange(searchInput.value);
+    searchInput.addEventListener('input', onSearchInput);
+    removers.push(() => searchInput.removeEventListener('input', onSearchInput));
+
+    const searchClearBtn = doc.createElement('button') as HTMLButtonElement;
+    searchClearBtn.type = 'button';
+    searchClearBtn.className = 'aw-ej-search-clear';
+    searchClearBtn.dataset.action = 'clear-search';
+    searchClearBtn.setAttribute('aria-label', 'Clear search');
+    searchClearBtn.textContent = 'Clear';
+    searchClearBtn.hidden = true;
+    const onSearchClear = () => {
+      searchInput.value = '';
+      handlers.onSearchChange('');
+      safeCall(() => searchInput.focus?.());
+    };
+    searchClearBtn.addEventListener('click', onSearchClear);
+    removers.push(() => searchClearBtn.removeEventListener('click', onSearchClear));
+    searchRow.appendChild(searchInput);
+    searchRow.appendChild(searchClearBtn);
+    dialog.appendChild(searchRow);
+
     const filterRow = doc.createElement('div');
     filterRow.className = 'aw-ej-filter-row';
     const filterGroup = doc.createElement('div');
@@ -762,10 +925,16 @@ function mountJournalDom(
     filterGroup.setAttribute('role', 'group');
     filterGroup.setAttribute('aria-label', 'Filter journal entries');
 
-    const filterDefs: ReadonlyArray<{ readonly id: JournalFilterMode; readonly label: string }> = [
+    const filterDefs: ReadonlyArray<{
+      readonly id: JournalFilterMode;
+      readonly label: string;
+      readonly ariaLabel?: string;
+    }> = [
       { id: 'all', label: 'All' },
+      { id: 'open-ring', label: 'Open Ring' },
+      { id: 'oneill', label: "O'Neill" },
+      { id: 'pinned', label: 'Bookmarks', ariaLabel: 'Bookmarks (pinned entries)' },
       { id: 'this-world', label: 'This World' },
-      { id: 'pinned', label: 'Pinned' },
     ];
     const filterButtons = new Map<JournalFilterMode, HTMLButtonElement>();
     for (const def of filterDefs) {
@@ -774,6 +943,7 @@ function mountJournalDom(
       btn.className = 'aw-ej-filter-btn';
       btn.dataset.filter = def.id;
       btn.setAttribute('aria-pressed', def.id === 'all' ? 'true' : 'false');
+      if (def.ariaLabel) btn.setAttribute('aria-label', def.ariaLabel);
       btn.textContent = def.label;
       const onClick = () => handlers.onFilterChange(def.id);
       btn.addEventListener('click', onClick);
@@ -785,6 +955,7 @@ function mountJournalDom(
     const filterCountEl = doc.createElement('span');
     filterCountEl.className = 'aw-ej-filter-count';
     filterCountEl.dataset.journalCount = 'entries';
+    filterCountEl.setAttribute('aria-live', 'polite');
     filterCountEl.textContent = '0 entries';
     filterRow.appendChild(filterGroup);
     filterRow.appendChild(filterCountEl);
@@ -862,9 +1033,9 @@ function mountJournalDom(
     resetBtn.addEventListener('click', handlers.onReset);
     removers.push(() => resetBtn.removeEventListener('click', handlers.onReset));
 
-    const copyLogBtn = doc.createElement('button');
+    const copyLogBtn = doc.createElement('button') as HTMLButtonElement;
     copyLogBtn.type = 'button';
-    copyLogBtn.className = 'aw-ej-secondary';
+    copyLogBtn.className = 'aw-ej-copy-log-btn';
     copyLogBtn.dataset.action = 'copy-markdown-log';
     copyLogBtn.textContent = 'Copy Markdown Log';
     copyLogBtn.addEventListener('click', handlers.onCopyMarkdownLog);
@@ -925,10 +1096,13 @@ function mountJournalDom(
       gravCard: grav.box,
       gravEl: grav.val,
       noteInput,
+      searchInput,
+      searchClearBtn,
       filterButtons,
       filterCountEl,
       entryListEl,
       entryEmptyEl,
+      copyLogBtn,
       milestoneBadges,
       statusEl,
       remove() {
@@ -982,11 +1156,13 @@ export function attachExpeditionJournal(
   let record: ExpeditionRecord = store.rings[currentKey] ?? createEmptyExpeditionRecord();
   let entries: ExpeditionJournalEntry[] = [...(store.entries ?? [])];
   let filter: JournalFilterMode = 'all';
+  let searchQuery = '';
   let entrySeq = 0;
   let prevPos: RingPos | null = null;
   let prevSampleMs: number | null = null;
   let dirty = false;
   let saveTimer: ReturnType<typeof setTimeout> | null = null;
+  let copyFeedbackTimer: ReturnType<typeof setTimeout> | null = null;
   let dom: JournalDom | null = null;
 
   const flushStorage = (): void => {
@@ -1012,7 +1188,15 @@ export function attachExpeditionJournal(
   const emitEvent = (): void => {
     if (!doc || typeof doc.dispatchEvent !== 'function') return;
     try {
-      const detail = { active: !stopped, open, ringKey: currentKey, record, entries, filter };
+      const detail = {
+        active: !stopped,
+        open,
+        ringKey: currentKey,
+        record,
+        entries,
+        filter,
+        searchQuery,
+      };
       if (typeof CustomEvent === 'function') {
         doc.dispatchEvent(new CustomEvent(EXPEDITION_JOURNAL_EVENT, { detail }));
       } else {
@@ -1025,11 +1209,19 @@ export function attachExpeditionJournal(
 
   const renderEntriesDom = (): void => {
     if (!dom || !doc) return;
+    if (dom.searchInput.value !== searchQuery) {
+      dom.searchInput.value = searchQuery;
+    }
+    dom.searchClearBtn.hidden = searchQuery.trim().length === 0;
     for (const [modeId, btn] of dom.filterButtons.entries()) {
       btn.setAttribute('aria-pressed', modeId === filter ? 'true' : 'false');
     }
-    const filtered = filterJournalEntries(entries, filter, currentKey);
-    dom.filterCountEl.textContent = `${filtered.length} ${filtered.length === 1 ? 'entry' : 'entries'}`;
+    const baseFiltered = filterJournalEntries(entries, filter, currentKey);
+    const filtered = filterJournalEntries(entries, filter, currentKey, searchQuery);
+    const trimmedQuery = searchQuery.trim();
+    dom.filterCountEl.textContent = trimmedQuery
+      ? `${filtered.length} of ${baseFiltered.length} ${baseFiltered.length === 1 ? 'entry' : 'entries'}`
+      : `${filtered.length} ${filtered.length === 1 ? 'entry' : 'entries'}`;
 
     while (dom.entryListEl.firstChild) {
       dom.entryListEl.removeChild(dom.entryListEl.firstChild);
@@ -1038,12 +1230,17 @@ export function attachExpeditionJournal(
     if (filtered.length === 0) {
       dom.entryListEl.hidden = true;
       dom.entryEmptyEl.hidden = false;
-      dom.entryEmptyEl.textContent =
-        filter === 'pinned'
-          ? 'No pinned entries yet. Star an entry to pin it.'
-          : filter === 'this-world'
-            ? 'No entries logged on this world yet.'
-            : 'No entries logged yet. Click "Log Entry" to stamp your location.';
+      dom.entryEmptyEl.textContent = trimmedQuery
+        ? `No entries match "${trimmedQuery}". Try a different term or clear the search.`
+        : filter === 'pinned'
+          ? 'No bookmarked entries yet. Star an entry to bookmark it.'
+          : filter === 'open-ring'
+            ? 'No Open Ring entries logged yet.'
+            : filter === 'oneill'
+              ? "No O'Neill cylinder entries logged yet."
+              : filter === 'this-world'
+                ? 'No entries logged on this world yet.'
+                : 'No entries logged yet. Click "Log Entry" to stamp your location.';
       return;
     }
 
@@ -1068,7 +1265,7 @@ export function attachExpeditionJournal(
 
       const worldTag = doc.createElement('span');
       worldTag.className = 'aw-ej-entry-tag';
-      worldTag.textContent = `${item.worldName} · ${item.generator}`;
+      worldTag.textContent = `${item.worldName} · ${formatJournalGeneratorName(item.generator)} (${item.generator})`;
       meta.appendChild(worldTag);
 
       const habTag = doc.createElement('span');
@@ -1122,7 +1319,9 @@ export function attachExpeditionJournal(
     dom.trigger.setAttribute('aria-expanded', open ? 'true' : 'false');
     const spec = activeSpec ?? app?.spec;
     const sample = readPoseSample(app);
-    dom.stampGenEl.textContent = resolveJournalGeneratorId(spec);
+    const genId = resolveJournalGeneratorId(spec);
+    dom.stampGenEl.dataset.generatorId = genId;
+    dom.stampGenEl.textContent = `${formatJournalGeneratorName(genId)} · ${genId}`;
     dom.stampHabitatEl.textContent = resolveJournalHabitatClass(spec);
     const strip = resolveJournalStripLabel(spec, sample.pos);
     dom.stampStripEl.hidden = strip === null;
@@ -1322,10 +1521,29 @@ export function attachExpeditionJournal(
 
   const setFilter = (nextFilter: JournalFilterMode): void => {
     if (stopped) return;
-    if (nextFilter !== 'all' && nextFilter !== 'this-world' && nextFilter !== 'pinned') return;
+    if (!JOURNAL_FILTER_MODES.includes(nextFilter)) return;
     filter = nextFilter;
     syncDom();
     emitEvent();
+  };
+
+  const setSearchQuery = (nextQuery: string): void => {
+    if (stopped) return;
+    searchQuery = typeof nextQuery === 'string' ? nextQuery : '';
+    renderEntriesDom();
+    emitEvent();
+  };
+
+  const getMarkdownLogText = (): string => {
+    const spec = activeSpec ?? app?.spec;
+    const worldName = spec?.name || app?.address?.ring || 'Arcward Ring';
+    const filtered = filterJournalEntries(entries, filter, currentKey, searchQuery);
+    return formatJournalEntriesMarkdown({
+      entries: filtered,
+      filter,
+      worldName,
+      query: searchQuery,
+    });
   };
 
   const copyTravelogue = async (): Promise<string | null> => {
@@ -1345,34 +1563,61 @@ export function attachExpeditionJournal(
     });
     try {
       await writeClipboardText(md);
+      if (stopped) return null;
       if (dom) dom.statusEl.textContent = 'Copied Markdown travelogue to clipboard.';
       safeCall(() =>
         obs.event('expedition-journal.copy', { milestones: Object.keys(record.milestones).length }),
       );
       return md;
     } catch {
-      if (dom) dom.statusEl.textContent = 'Could not copy travelogue to clipboard.';
+      if (!stopped && dom) dom.statusEl.textContent = 'Could not copy travelogue to clipboard.';
       return null;
     }
   };
 
   const copyMarkdownLog = async (): Promise<string | null> => {
     if (stopped) return null;
-    const spec = activeSpec ?? app?.spec;
-    const worldName = spec?.name || app?.address?.ring || 'Arcward Ring';
-    const filtered = filterJournalEntries(entries, filter, currentKey);
-    const md = formatJournalEntriesMarkdown({ entries: filtered, filter, worldName });
+    const filtered = filterJournalEntries(entries, filter, currentKey, searchQuery);
+    const md = getMarkdownLogText();
     try {
       await writeClipboardText(md);
+      if (stopped) return null;
       const filterText =
-        filter === 'pinned' ? 'Pinned' : filter === 'this-world' ? 'This World' : 'All';
+        filter === 'pinned'
+          ? 'Pinned'
+          : filter === 'open-ring'
+            ? 'Open Ring'
+            : filter === 'oneill'
+              ? "O'Neill"
+              : filter === 'this-world'
+                ? 'This World'
+                : 'All';
       if (dom) {
         dom.statusEl.textContent = `Copied ${filtered.length} ${filtered.length === 1 ? 'entry' : 'entries'} (${filterText}) as Markdown.`;
+        dom.copyLogBtn.textContent = 'Copied Markdown!';
+        if (copyFeedbackTimer !== null) {
+          clearTimeout(copyFeedbackTimer);
+          copyFeedbackTimer = null;
+        }
+        if (typeof setTimeout === 'function') {
+          copyFeedbackTimer = setTimeout(() => {
+            copyFeedbackTimer = null;
+            if (!stopped && dom) {
+              dom.copyLogBtn.textContent = 'Copy Markdown Log';
+            }
+          }, COPY_FEEDBACK_MS);
+        }
       }
-      safeCall(() => obs.event('expedition-journal.copy_log', { count: filtered.length, filter }));
+      safeCall(() =>
+        obs.event('expedition-journal.copy_log', {
+          count: filtered.length,
+          filter,
+          hasQuery: searchQuery.trim().length > 0,
+        }),
+      );
       return md;
     } catch {
-      if (dom) dom.statusEl.textContent = 'Could not copy Markdown log to clipboard.';
+      if (!stopped && dom) dom.statusEl.textContent = 'Could not copy Markdown log to clipboard.';
       return null;
     }
   };
@@ -1403,6 +1648,7 @@ export function attachExpeditionJournal(
       onAddEntry: (note) => {
         addEntry(note);
       },
+      onSearchChange: (nextQuery) => setSearchQuery(nextQuery),
       onFilterChange: (nextFilter) => setFilter(nextFilter),
       onTogglePin: (id) => {
         togglePin(id);
@@ -1498,12 +1744,17 @@ export function attachExpeditionJournal(
     get filter() {
       return filter;
     },
+    get searchQuery() {
+      return searchQuery;
+    },
     setOpen,
     sampleNow,
     addEntry,
     togglePin,
     removeEntry,
     setFilter,
+    setSearchQuery,
+    getMarkdownLogText,
     copyTravelogue,
     copyMarkdownLog,
     resetRecord,
@@ -1512,6 +1763,11 @@ export function attachExpeditionJournal(
       stopped = true;
       open = false;
       if (timer !== null) safeCall(() => clearInterval(timer));
+      if (copyFeedbackTimer !== null) {
+        const pendingCopyTimer = copyFeedbackTimer;
+        copyFeedbackTimer = null;
+        safeCall(() => clearTimeout(pendingCopyTimer));
+      }
       flushStorage();
       safeCall(offRingChange);
       safeCall(() => win?.removeEventListener('storage', onStorage as EventListener));

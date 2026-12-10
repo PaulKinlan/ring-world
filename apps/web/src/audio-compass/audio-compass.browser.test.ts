@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import { page } from 'vitest/browser';
 import type { App } from '../app.ts';
 import { AUDIO_COMPASS_GLOBAL_KEY, attachAudioCompass } from './boot.ts';
 
@@ -37,7 +38,8 @@ afterEach(() => {
 });
 
 describe('audio-compass — Chromium DOM, Alt+Shift+8, capture Escape & zero-overlap placement', () => {
-  it('mounts accessible pill/drawer at top-right clear of Share, O’Neill pill, captions & toasts, copies snapshot, and cleans up on stop()', async () => {
+  it('mounts accessible pill/drawer at 1440x900 & 820x820 clear of Share, O’Neill pill, First Light, captions & toasts, filters Habitat/Nature cues, copies snapshot, and cleans up on stop()', async () => {
+    await page.viewport(1440, 900);
     const copied: string[] = [];
     const app = {
       spec: {
@@ -71,8 +73,16 @@ describe('audio-compass — Chromium DOM, Alt+Shift+8, capture Escape & zero-ove
     oneillPill.setAttribute('data-test-hud-sibling', 'oneill');
     oneillPill.textContent = "O'Neill Cylinder · Land Strip 1/3";
     oneillPill.style.cssText =
-      'position:fixed;top:12px;left:50%;transform:translateX(-50%);width:260px;height:36px;';
+      'position:fixed;top:64px;left:50%;transform:translateX(-50%);width:260px;height:36px;';
     document.body.appendChild(oneillPill);
+
+    const firstLight = document.createElement('div');
+    firstLight.className = 'aw-first-light';
+    firstLight.setAttribute('data-test-hud-sibling', 'first-light');
+    firstLight.textContent = 'First Light · O’Neill Banded';
+    firstLight.style.cssText =
+      'position:fixed;top:108px;left:50%;transform:translateX(-50%);width:240px;height:36px;';
+    document.body.appendChild(firstLight);
 
     const sharePill = document.createElement('div');
     sharePill.setAttribute('data-test-hud-sibling', 'share');
@@ -80,12 +90,26 @@ describe('audio-compass — Chromium DOM, Alt+Shift+8, capture Escape & zero-ove
     sharePill.style.cssText = 'position:fixed;top:12px;right:12px;width:156px;height:36px;';
     document.body.appendChild(sharePill);
 
-    const captionsBox = document.createElement('div');
+    const captionsBox = document.createElement('section');
     captionsBox.className = 'aw-p-audio-captions';
     captionsBox.setAttribute('data-test-hud-sibling', 'captions');
-    captionsBox.textContent = '[Surf] Coastal surf nearby';
     captionsBox.style.cssText =
-      'position:fixed;bottom:64px;left:50%;transform:translateX(-50%);width:360px;height:44px;';
+      'position:fixed;bottom:18px;left:50%;transform:translateX(-50%);width:360px;';
+    const capList = document.createElement('ul');
+    capList.className = 'aw-cap-list';
+    for (const label of ['[Surf] Coastal surf nearby', '[Wind] Breeze rising']) {
+      const li = document.createElement('li');
+      li.className = 'aw-cap-pill';
+      li.textContent = label;
+      li.style.cssText = 'height:28px;line-height:28px;';
+      capList.appendChild(li);
+    }
+    const capToggle = document.createElement('button');
+    capToggle.className = 'aw-cap-toggle';
+    capToggle.textContent = 'Captions: On';
+    capToggle.style.cssText = 'height:30px;';
+    captionsBox.appendChild(capList);
+    captionsBox.appendChild(capToggle);
     document.body.appendChild(captionsBox);
 
     const toastBox = document.createElement('div');
@@ -93,7 +117,7 @@ describe('audio-compass — Chromium DOM, Alt+Shift+8, capture Escape & zero-ove
     toastBox.setAttribute('data-test-hud-sibling', 'toast');
     toastBox.textContent = 'Saved viewpoint';
     toastBox.style.cssText =
-      'position:fixed;bottom:16px;left:50%;transform:translateX(-50%);width:220px;height:34px;';
+      'position:fixed;bottom:152px;left:50%;transform:translateX(-50%);width:220px;height:34px;';
     document.body.appendChild(toastBox);
 
     const ctrl = attachAudioCompass(app, {
@@ -106,22 +130,13 @@ describe('audio-compass — Chromium DOM, Alt+Shift+8, capture Escape & zero-ove
     expect(host).not.toBeNull();
     expect(document.getElementById('aw-audio-compass-style')).not.toBeNull();
 
-    // Verify top-right placement clears Share | Saved & PERFORMANCE (right: 12px) and yields
-    // below .aw-oneill-pill on narrow viewports (<= 980px) while sitting at top: 12px otherwise.
-    const style = window.getComputedStyle(host as HTMLElement);
-    expect(style.position).toBe('fixed');
-    expect(style.top).toBe(window.innerWidth <= 980 ? '108px' : '12px');
-    expect(style.right).toBe('184px');
+    // Desktop 1440x900: sits cleanly at top: 12px; right: 184px; clear of Share, O'Neill pill, First Light, captions & toast.
+    const desktopStyle = window.getComputedStyle(host as HTMLElement);
+    expect(desktopStyle.position).toBe('fixed');
+    expect(desktopStyle.top).toBe('12px');
+    expect(desktopStyle.right).toBe('184px');
 
-    // Hiding the top-center pill immediately restores top: 12px on narrow viewports too.
-    oneillPill.hidden = true;
-    expect(window.getComputedStyle(host as HTMLElement).top).toBe('12px');
-    oneillPill.hidden = false;
-    expect(window.getComputedStyle(host as HTMLElement).top).toBe(
-      window.innerWidth <= 980 ? '108px' : '12px',
-    );
-
-    // Alt+Shift+8 opens drawer; verify v3 Habitat/Option-B + Soundscape badge + Cue Category Filter + Radar list.
+    // Alt+Shift+8 opens drawer; verify v4 Habitat/Option-B + Soundscape badge + 5 Cue Category Filter chips + Radar list.
     window.dispatchEvent(
       new KeyboardEvent('keydown', {
         code: 'Digit8',
@@ -140,18 +155,73 @@ describe('audio-compass — Chromium DOM, Alt+Shift+8, capture Escape & zero-ove
     expect(soundscapeBadge?.textContent).toBe("O'Neill Banded Interior · Muted");
     const badgeStyle = window.getComputedStyle(soundscapeBadge as HTMLElement);
     expect(contrastRatio(badgeStyle.color, badgeStyle.backgroundColor)).toBeGreaterThanOrEqual(4.5);
-    expect(document.querySelectorAll('[data-ac-radar] li[data-ac-cue]').length).toBe(3);
+    expect(document.querySelectorAll('[data-ac-filter]').length).toBe(5);
+    expect(document.querySelector('[data-ac-filter-count]')?.textContent).toBe(
+      'Showing 4 All cues',
+    );
+    expect(document.querySelectorAll('[data-ac-radar] li[data-ac-cue]').length).toBe(4);
 
-    // Real Chromium bounding-box zero-overlap check against Share, O'Neill pill, captions & toast.
+    // 1440x900 bounding-box zero-overlap check against Share, O'Neill pill, First Light, captions & toast.
     const drawer = document.querySelector<HTMLElement>('.aw-ac-drawer') as HTMLElement;
-    const hostRect = (host as HTMLElement).getBoundingClientRect();
-    const drawerRect = drawer.getBoundingClientRect();
-    expect(rectsOverlap(hostRect, sharePill.getBoundingClientRect())).toBe(false);
-    expect(rectsOverlap(drawerRect, sharePill.getBoundingClientRect())).toBe(false);
-    expect(rectsOverlap(hostRect, oneillPill.getBoundingClientRect())).toBe(false);
-    expect(rectsOverlap(drawerRect, oneillPill.getBoundingClientRect())).toBe(false);
-    expect(rectsOverlap(drawerRect, captionsBox.getBoundingClientRect())).toBe(false);
-    expect(rectsOverlap(drawerRect, toastBox.getBoundingClientRect())).toBe(false);
+    const hostRect1440 = (host as HTMLElement).getBoundingClientRect();
+    const drawerRect1440 = drawer.getBoundingClientRect();
+    expect(rectsOverlap(hostRect1440, sharePill.getBoundingClientRect())).toBe(false);
+    expect(rectsOverlap(drawerRect1440, sharePill.getBoundingClientRect())).toBe(false);
+    expect(rectsOverlap(hostRect1440, oneillPill.getBoundingClientRect())).toBe(false);
+    expect(rectsOverlap(drawerRect1440, oneillPill.getBoundingClientRect())).toBe(false);
+    expect(rectsOverlap(hostRect1440, firstLight.getBoundingClientRect())).toBe(false);
+    expect(rectsOverlap(drawerRect1440, firstLight.getBoundingClientRect())).toBe(false);
+    expect(rectsOverlap(drawerRect1440, captionsBox.getBoundingClientRect())).toBe(false);
+    expect(rectsOverlap(drawerRect1440, toastBox.getBoundingClientRect())).toBe(false);
+
+    // Narrow 820x820 viewport: yields to top: 152px when BOTH .aw-oneill-pill & .aw-first-light are visible,
+    // drops to 108px with single pill, and restores to 12px when hidden — 0 px overlap throughout!
+    await page.viewport(820, 820);
+    expect(window.getComputedStyle(host as HTMLElement).top).toBe('152px');
+    expect(
+      rectsOverlap(
+        (host as HTMLElement).getBoundingClientRect(),
+        firstLight.getBoundingClientRect(),
+      ),
+    ).toBe(false);
+    firstLight.hidden = true;
+    expect(window.getComputedStyle(host as HTMLElement).top).toBe('108px');
+    expect(
+      rectsOverlap(
+        (host as HTMLElement).getBoundingClientRect(),
+        oneillPill.getBoundingClientRect(),
+      ),
+    ).toBe(false);
+    oneillPill.hidden = true;
+    expect(window.getComputedStyle(host as HTMLElement).top).toBe('12px');
+
+    await page.viewport(1440, 900);
+
+    // Click 'Habitat' and 'Nature' filter buttons and verify aria-pressed + live count + filtered radar list.
+    const habitatBtn = document.querySelector<HTMLButtonElement>('[data-ac-filter="habitat"]');
+    expect(habitatBtn).not.toBeNull();
+    habitatBtn?.click();
+    expect(habitatBtn?.getAttribute('aria-pressed')).toBe('true');
+    expect(document.querySelector('[data-ac-filter-count]')?.textContent).toBe(
+      'Showing 1 Habitat cue',
+    );
+    expect(
+      document.querySelector('[data-ac-radar] li[data-ac-category="habitat"]')?.textContent,
+    ).toContain('Coriolis Hull Bed');
+
+    const natureBtn = document.querySelector<HTMLButtonElement>('[data-ac-filter="nature"]');
+    expect(natureBtn).not.toBeNull();
+    natureBtn?.click();
+    expect(natureBtn?.getAttribute('aria-pressed')).toBe('true');
+    expect(document.querySelector('[data-ac-filter="habitat"]')?.getAttribute('aria-pressed')).toBe(
+      'false',
+    );
+    expect(document.querySelector('[data-ac-filter-count]')?.textContent).toBe(
+      'Showing 1 Nature cue',
+    );
+    expect(
+      document.querySelector('[data-ac-radar] li[data-ac-category="nature"]')?.textContent,
+    ).toContain('Glass Window Shimmer (Surface Muted)');
 
     // Click 1-click Copy Acoustic Snapshot button and verify copied snapshot + polite live region.
     const copyBtn = document.querySelector<HTMLButtonElement>('[data-ac-action="copy-snapshot"]');
@@ -164,19 +234,6 @@ describe('audio-compass — Chromium DOM, Alt+Shift+8, capture Escape & zero-ove
     expect(document.querySelector('.aw-ac-live')?.textContent).toBe(
       'Copied acoustic snapshot to clipboard.',
     );
-
-    // Click 'Nature' filter button and verify aria-pressed + filtered radar list + polite status update.
-    const natureBtn = document.querySelector<HTMLButtonElement>('[data-ac-filter="nature"]');
-    expect(natureBtn).not.toBeNull();
-    natureBtn?.click();
-    expect(natureBtn?.getAttribute('aria-pressed')).toBe('true');
-    expect(document.querySelector('[data-ac-filter="all"]')?.getAttribute('aria-pressed')).toBe(
-      'false',
-    );
-    expect(document.querySelectorAll('[data-ac-radar] li[data-ac-cue]').length).toBe(1);
-    expect(
-      document.querySelector('[data-ac-radar] li[data-ac-category="nature"]')?.textContent,
-    ).toContain('Glass Window Shimmer (Surface Muted)');
 
     const esc = new KeyboardEvent('keydown', { code: 'Escape', bubbles: true, cancelable: true });
     window.dispatchEvent(esc);

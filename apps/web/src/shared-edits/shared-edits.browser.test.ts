@@ -1,5 +1,6 @@
 import type { RingSpec } from '@arcward/core';
 import { describe, expect, it, vi } from 'vitest';
+import { page } from 'vitest/browser';
 import type { App, LiveViewPose } from '../app.ts';
 import { attachSharedEdits } from './boot.ts';
 import { SHARED_EDITS_OP_EVENT } from './types.ts';
@@ -64,6 +65,7 @@ function makeFakeApp(): App {
 
 describe('shared-edits HUD (browser)', () => {
   it('mounts WCAG pill & drawer, handles Alt+Shift+X, Escape, key isolation, rollback & clean teardown', async () => {
+    await page.viewport(1440, 900);
     const fetchFn = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       if (init?.method === 'POST' && url.endsWith('/edits')) {
@@ -134,7 +136,43 @@ describe('shared-edits HUD (browser)', () => {
 
     firstLight.hidden = true;
     expect(getComputedStyle(root as HTMLElement).top).toBe('60px');
+
+    // Shared Directory top-center pill (.aw-sd-host, top: 60px) -> Shared Edits yields cleanly to 108px / 152px / 196px.
+    const sdHost = document.createElement('div');
+    sdHost.className = 'aw-sd-host';
+    sdHost.style.position = 'fixed';
+    sdHost.style.top = '60px';
+    sdHost.style.left = '50%';
+    sdHost.style.transform = 'translateX(-50%)';
+    sdHost.style.width = '198px';
+    sdHost.style.height = '36px';
+    document.body.appendChild(sdHost);
+    expect(getComputedStyle(root as HTMLElement).top).toBe('108px');
+    expect((root as HTMLElement).getBoundingClientRect().top).toBeGreaterThanOrEqual(
+      sdHost.getBoundingClientRect().bottom,
+    );
+
+    // O'Neill + Shared Directory (2 active above) -> Shared Edits yields to 152px, 0 px overlap.
+    oneillPill.hidden = false;
+    document.body.appendChild(oneillPill);
+    sdHost.style.top = '108px';
+    expect(getComputedStyle(root as HTMLElement).top).toBe('152px');
+    expect((root as HTMLElement).getBoundingClientRect().top).toBeGreaterThanOrEqual(
+      sdHost.getBoundingClientRect().bottom,
+    );
+
+    // O'Neill + First Light + Shared Directory (3 active above) -> Shared Edits yields to 196px, 0 px overlap.
+    firstLight.hidden = false;
+    sdHost.style.top = '152px';
+    expect(getComputedStyle(root as HTMLElement).top).toBe('196px');
+    expect((root as HTMLElement).getBoundingClientRect().top).toBeGreaterThanOrEqual(
+      sdHost.getBoundingClientRect().bottom,
+    );
+
+    sdHost.remove();
+    oneillPill.remove();
     firstLight.remove();
+    expect(getComputedStyle(root as HTMLElement).top).toBe('60px');
 
     // Alt+Shift+X opens drawer; bare KeyX is ignored
     window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyX', bubbles: true }));

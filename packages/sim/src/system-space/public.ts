@@ -1,10 +1,22 @@
 // Public exports for packages/sim/src/system-space (#1495, #2049).
-export { ringPosToStarPosVelInto, starPosToRingPosInto } from './orbit.ts';
+export {
+  computeOrbitalCameraBasisInto,
+  createOrbitalCameraBasis,
+  createRingStarFrame,
+  type OrbitalCameraBasis,
+  type RingStarFrame,
+  ringPosToStarPosVelInto,
+  starPosToRingPosInto,
+  updateRingStarFrame,
+  updateShadowPlatesInto,
+} from './orbit.ts';
 export {
   findRimPort,
   type NearestRimPortOut,
   nearestRimPortInto,
+  resolveSystemSpaceBandPairs,
   rimPortsForRing,
+  snapPortSNormToLandStrip,
 } from './ports.ts';
 export {
   abortSystemSpaceToSurface,
