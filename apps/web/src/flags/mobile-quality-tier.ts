@@ -4,15 +4,14 @@
 // pointer itself); `?flags=mobile-quality-tier` forces it on a desktop, `?scale=fixed`
 // keeps the resolution still for benchmarks, `?flags=no-mobile-quality-tier` turns it off.
 import { parseFlags } from '@arcward/core';
+import { obs } from '@arcward/obs';
 import type { AppOptions } from '../app.ts';
 import {
-  applyLowTierDesktopGovernor,
-  applyTier,
   browserTierEnv,
   configureTier,
   type TierEnv,
   type TierState,
-} from '../mobile/quality/tier.ts';
+} from '../mobile/quality/configure.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
 
 let state: TierState | undefined;
@@ -41,9 +40,33 @@ const flag: FeatureFlag = {
     };
   },
   apply(app) {
-    if (state) return applyTier(app, state);
-    if (desktopBoot) return applyLowTierDesktopGovernor(app, desktopBoot.opts, desktopBoot.env);
-    return undefined;
+    const activeState = state;
+    const activeDesktop = desktopBoot;
+    if (!activeState && !activeDesktop) return undefined;
+
+    let stopped = false;
+    let teardown: (() => void) | undefined;
+
+    void import('../mobile/quality/apply-tier.ts')
+      .then(({ applyLowTierDesktopGovernor, applyTier }) => {
+        if (stopped) return;
+        teardown = activeState
+          ? applyTier(app, activeState)
+          : activeDesktop
+            ? applyLowTierDesktopGovernor(app, activeDesktop.opts, activeDesktop.env)
+            : undefined;
+      })
+      .catch((err: unknown) => {
+        if (!stopped) obs.error(err, { source: 'mobile-quality-tier-flag' });
+      });
+
+    return () => {
+      if (stopped) return;
+      stopped = true;
+      const run = teardown;
+      teardown = undefined;
+      run?.();
+    };
   },
 };
 
