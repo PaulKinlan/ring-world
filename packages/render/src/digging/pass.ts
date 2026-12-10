@@ -6,6 +6,7 @@
 // and performs zero GPU work or allocations in steady-state frames with no resident chunks.
 import { materials as contentMaterials } from '@arcward/content';
 import {
+  absS,
   deltaPosS,
   FRAME_UNIFORMS_WGSL,
   type FrameContext,
@@ -27,6 +28,7 @@ import {
 } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import shadowAtWgsl from '../shadows/shadow-at.wgsl?raw';
+import { windowBandPairCount } from '../sky/oneill.ts';
 import { CYLINDER_MATH_WGSL } from '../wgsl/cylinder.ts';
 import { OCTAHEDRAL_WGSL } from '../wgsl/octahedral.ts';
 import { DigAtlasPool } from './atlas-pool.ts';
@@ -47,6 +49,16 @@ import {
 export const flag = DIG_FLAG;
 /** Runs immediately after `TerrainPass` (`200`) and ahead of trees (`220`). */
 export const DIGGING_PASS_ORDER = PASS_ORDER.terrain + 5;
+/** Hue-preserving HDR radiance ceiling matching `digging.wgsl` `DIGGING_HDR_CAP`. */
+export const DIGGING_HDR_CAP = 8.0;
+
+// Numeric WebGPU bitflags so pure Node tests run cleanly without DOM/WebGPU globals.
+const SHADER_STAGE_VERTEX = 0x1;
+const SHADER_STAGE_FRAGMENT = 0x2;
+const BUFFER_USAGE_UNIFORM = 0x40;
+const BUFFER_USAGE_STORAGE = 0x80;
+const BUFFER_USAGE_COPY_DST = 0x8;
+const ONEILL_WINDOW_SEAM_MARGIN = 0.015;
 
 const PALETTE_SLOTS = 16;
 const INSTANCE_FLOATS = 8;
@@ -62,16 +74,54 @@ export interface DiggingPassOptions {
   readonly maxIndexBytes?: number;
   readonly maxUploadsPerFrame?: number;
   readonly uploadSliceMs?: number;
+  readonly reducedMotion?: boolean;
 }
 
 export interface DiggingPassStats {
   readonly residentChunks: number;
   readonly pendingUploads: number;
   readonly drawnChunks: number;
+  readonly excludedOptionB: number;
   readonly lastFrameUploads: number;
   readonly totalUploads: number;
   readonly droppedCapacity: number;
+  readonly usingF16: boolean;
   readonly pool: DigAtlasStats | null;
+}
+
+/**
+ * Resolves O'Neill Option B land/window pair count (`3` for `bands: 6`, `bands: 3`, or defaulted
+ * `oneill-banded-v1` with omitted `bands`; `0` for Open Rings and solid Option A cylinders).
+ */
+export function diggingOneillBandPairCount(ring: RingSpec | null | undefined): number {
+  if (ring?.ends !== 'caps') return 0;
+  const direct = windowBandPairCount(ring);
+  if (direct > 0) return direct;
+  if (ring.bands === undefined && ring.generator === 'oneill-banded-v1') return 3;
+  return 0;
+}
+
+/**
+ * Multi-tile `absS(pos)` + `floorMod` check returning true when an excavation chunk position
+ * falls inside an O'Neill Option B transparent glass window strip (plus 1.5% structural seam margin).
+ */
+export function isDiggingPosInOneillWindow(
+  ring: RingSpec | null | undefined,
+  pos: RingPos | null | undefined,
+): boolean {
+  const pairs = diggingOneillBandPairCount(ring);
+  if (pairs <= 0 || !ring || !pos) return false;
+  const C = ring.circumferenceM;
+  if (!(C > 0) || !Number.isFinite(C)) return false;
+  const sAbs = absS(pos);
+  if (!Number.isFinite(sAbs)) return false;
+  const sNorm = floorMod(sAbs, C) / C;
+  const p = floorMod(sNorm * pairs, 1);
+  return (
+    p >= 0.5 - ONEILL_WINDOW_SEAM_MARGIN ||
+    p < ONEILL_WINDOW_SEAM_MARGIN ||
+    p > 1 - ONEILL_WINDOW_SEAM_MARGIN
+  );
 }
 
 type PendingEntry =
@@ -164,6 +214,11 @@ export function buildDiggingShaderWgsl(useF16 = false): string {
   ].join('\n');
   return useF16 ? `enable f16;\n${body}` : body;
 }
+
+/** Composed `f32` WGSL source for `DiggingPass`. */
+export const DIGGING_SHADER_WGSL = buildDiggingShaderWgsl(false);
+/** Composed `shader-f16` WGSL source for `DiggingPass`. */
+export const DIGGING_SHADER_F16_WGSL = buildDiggingShaderWgsl(true);
 
 function buildMaterialPalette(): Float32Array<ArrayBuffer> {
   const data = new Float32Array(new ArrayBuffer(PALETTE_SLOTS * 4 * 4));
@@ -288,6 +343,9 @@ export class DiggingPass implements FrameHookPass {
   readonly #resident = new Map<string, ResidentMeta>();
   readonly #draws: DrawEntry[] = [];
   #drawCount = 0;
+  #excludedOptionB = 0;
+  #usingF16 = false;
+  #reducedMotion = false;
   #preparedEncoder: GPUCommandEncoder | null = null;
   #preparedFrameSeq: number | undefined = undefined;
   #lastFrameUploads = 0;
@@ -343,7 +401,28 @@ export class DiggingPass implements FrameHookPass {
     const rawSlice = options.uploadSliceMs ?? DIG_UPLOAD_SLICE_MS;
     this.#uploadSliceMs =
       Number.isFinite(rawSlice) && rawSlice >= 0 ? rawSlice : DIG_UPLOAD_SLICE_MS;
+    this.#reducedMotion = options.reducedMotion === true;
     this.#instanceData = new Float32Array(new ArrayBuffer(this.#maxChunks * INSTANCE_BYTES));
+  }
+
+  /** Whether the active GPU shader compiled with hardware `shader-f16`. */
+  get usingF16(): boolean {
+    return this.#usingF16;
+  }
+
+  /** Number of in-flight async specialized pipeline compilations. */
+  get pendingSpecializedPipelineCount(): number {
+    return this.#pendingSpecPromises.size;
+  }
+
+  /** Pass-level `prefers-reduced-motion` toggle (excavation geometry is static & bit-exact frozen). */
+  get reducedMotion(): boolean {
+    return this.#reducedMotion;
+  }
+
+  /** Updates pass-level `prefers-reduced-motion` state. */
+  setReducedMotion(enabled: boolean): void {
+    this.#reducedMotion = enabled === true;
   }
 
   /** Waits for any in-flight specialized prepass/lit pipeline compilations to settle cleanly. */
@@ -364,9 +443,11 @@ export class DiggingPass implements FrameHookPass {
       residentChunks: this.#resident.size,
       pendingUploads: this.#pending.size,
       drawnChunks: this.#drawCount,
+      excludedOptionB: this.#excludedOptionB,
       lastFrameUploads: this.#lastFrameUploads,
       totalUploads: this.#totalUploads,
       droppedCapacity: this.#droppedCapacity,
+      usingF16: this.#usingF16,
       pool: this.#pool ? this.#pool.stats() : null,
     };
   }
@@ -415,6 +496,7 @@ export class DiggingPass implements FrameHookPass {
     this.#pool?.clear();
     this.#draws.length = 0;
     this.#drawCount = 0;
+    this.#excludedOptionB = 0;
     this.#preparedEncoder = null;
     this.#preparedFrameSeq = undefined;
   }
@@ -423,6 +505,8 @@ export class DiggingPass implements FrameHookPass {
     this.#resident.clear();
     this.#draws.length = 0;
     this.#drawCount = 0;
+    this.#excludedOptionB = 0;
+    this.#usingF16 = false;
     this.#preparedEncoder = null;
     this.#preparedFrameSeq = undefined;
     const pool = this.#pool;
@@ -478,11 +562,11 @@ export class DiggingPass implements FrameHookPass {
         entries: [
           {
             binding: 0,
-            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            visibility: SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT,
             buffer: { type: 'uniform' },
           },
-          { binding: 1, visibility: GPUShaderStage.VERTEX, buffer: { type: 'uniform' } },
-          { binding: 2, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
+          { binding: 1, visibility: SHADER_STAGE_VERTEX, buffer: { type: 'uniform' } },
+          { binding: 2, visibility: SHADER_STAGE_VERTEX, buffer: { type: 'read-only-storage' } },
         ],
       });
       const layout = device.createPipelineLayout({
@@ -492,8 +576,8 @@ export class DiggingPass implements FrameHookPass {
       const useF16 =
         typeof device.features?.has === 'function' && device.features.has('shader-f16');
       const module = device.createShaderModule({
-        label: 'digging-shader',
-        code: buildDiggingShaderWgsl(useF16),
+        label: useF16 ? 'digging-shader-f16' : 'digging-shader',
+        code: useF16 ? DIGGING_SHADER_F16_WGSL : DIGGING_SHADER_WGSL,
       });
       const vertexBuffers: GPUVertexBufferLayout[] = [
         {
@@ -604,17 +688,18 @@ export class DiggingPass implements FrameHookPass {
       paletteBuffer = device.createBuffer({
         label: 'digging-material-palette',
         size: palette.byteLength,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        usage: BUFFER_USAGE_UNIFORM | BUFFER_USAGE_COPY_DST,
       });
       device.queue.writeBuffer(paletteBuffer, 0, palette);
 
       instanceBuffer = device.createBuffer({
         label: 'digging-chunk-instances',
         size: this.#instanceData.byteLength,
-        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+        usage: BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST,
       });
 
       this.#device = device;
+      this.#usingF16 = useF16;
       this.#pool = pool;
       this.#paletteBuffer = paletteBuffer;
       this.#instanceBuffer = instanceBuffer;
@@ -757,6 +842,7 @@ export class DiggingPass implements FrameHookPass {
 
     this.#drainUploads(ctx);
     this.#drawCount = 0;
+    this.#excludedOptionB = 0;
     const pool = this.#pool;
     const device = this.#device;
     const instanceBuffer = this.#instanceBuffer;
@@ -817,6 +903,7 @@ export class DiggingPass implements FrameHookPass {
 
     const safeR =
       Number.isFinite(ctx.ring.radiusM) && ctx.ring.radiusM > 1000 ? ctx.ring.radiusM : 1000;
+    const hasOptionBWindows = diggingOneillBandPairCount(ctx.ring) > 0;
     let instanceIndex = 0;
     let anyFoundation = false;
     let anyRock = false;
@@ -831,6 +918,20 @@ export class DiggingPass implements FrameHookPass {
       this.#originScratch.s = meta.s;
       this.#originScratch.u = meta.u;
       this.#originScratch.h = meta.h;
+      if (hasOptionBWindows) {
+        const bOpt = slot.bounds;
+        const centerOffsetS =
+          Number.isFinite(bOpt.minS) && Number.isFinite(bOpt.maxS)
+            ? 0.5 * (bOpt.minS + bOpt.maxS)
+            : 0;
+        this.#originScratch.s = meta.s + centerOffsetS;
+        const inWindow = isDiggingPosInOneillWindow(ctx.ring, this.#originScratch);
+        this.#originScratch.s = meta.s;
+        if (inWindow) {
+          this.#excludedOptionB += 1;
+          continue;
+        }
+      }
       const ds = deltaPosS(ctx.view, this.#originScratch, C);
       const du = meta.u - camU;
       const dh = meta.h - ctx.view.h;
@@ -1108,20 +1209,15 @@ export class DiggingPass implements FrameHookPass {
     const bg = this.#ensureBindGroup(ctx.frameUniforms);
     if (!bg) return;
 
-    const rawW =
-      ctx.targets && Number.isFinite(ctx.targets.internalWidth) && ctx.targets.internalWidth >= 1
-        ? ctx.targets.internalWidth
-        : ctx.width;
-    const rawH =
-      ctx.targets && Number.isFinite(ctx.targets.internalHeight) && ctx.targets.internalHeight >= 1
-        ? ctx.targets.internalHeight
-        : ctx.height;
-    const fbW = Number.isFinite(rawW) && rawW >= 1 ? Math.floor(rawW) : 0;
-    const fbH = Number.isFinite(rawH) && rawH >= 1 ? Math.floor(rawH) : 0;
-
     const shared = ctx.sharedColorPass;
     if (useEqual && shared?.hasDepth) {
-      applySharedColorViewport(shared.encoder, fbW, fbH);
+      applySharedColorViewport(
+        shared.encoder,
+        ctx.targets?.internalWidth,
+        ctx.targets?.internalHeight,
+        ctx.width,
+        ctx.height,
+      );
       this.#recordDraws(shared.encoder, pipeline, bg);
       return;
     }
@@ -1135,7 +1231,13 @@ export class DiggingPass implements FrameHookPass {
         this.#depthWriteAttachment.view = ctx.depthView;
       }
       pass = ctx.encoder.beginRenderPass(useEqual ? this.#litEqualDesc : this.#litWriteDesc);
-      applySharedColorViewport(pass, fbW, fbH);
+      applySharedColorViewport(
+        pass,
+        ctx.targets?.internalWidth,
+        ctx.targets?.internalHeight,
+        ctx.width,
+        ctx.height,
+      );
       this.#recordDraws(pass, pipeline, bg);
     } finally {
       try {
@@ -1157,5 +1259,9 @@ export class DiggingPass implements FrameHookPass {
   }
 }
 
-const createDiggingPass: RenderPassFactory = () => new DiggingPass();
-export default createDiggingPass;
+export function createDiggingPass(options?: DiggingPassOptions): DiggingPass {
+  return new DiggingPass(options);
+}
+
+const defaultDiggingPassFactory: RenderPassFactory = () => createDiggingPass();
+export default defaultDiggingPassFactory;

@@ -9,9 +9,12 @@ import { discoverPasses, enabledPasses, type PassEntry } from '../frame/passes.t
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { PrepassPass } from '../prepass/pass.ts';
+import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
 import {
   buildDiggingShaderWgsl,
+  createDiggingPass,
   DIGGING_PASS_ORDER,
+  DIGGING_SHADER_F16_WGSL,
   DiggingPass,
   flag as digFlag,
 } from './pass.ts';
@@ -328,5 +331,94 @@ describe('DiggingPass (WebGPU)', () => {
     );
     r.frame();
     expect(pass.stats.drawnChunks).toBe(0);
+  }, 120_000);
+
+  it('compiles shader-f16, settles pending pipelines with 0 GPU validation errors, freezes bit-exact under reducedMotion, and excludes O’Neill Option B glass bays', async (t) => {
+    if (!(await hasWebGpu())) return t.skip();
+    const gpu = await createGpu();
+    const hasF16 = gpu.device.features.has('shader-f16');
+    const isSoftware = isSoftwareWebGpuAdapter(gpu.adapter);
+    try {
+      gpu.device.pushErrorScope('validation');
+      if (hasF16) {
+        const modF16 = gpu.device.createShaderModule({
+          label: 'digging-f16-check',
+          code: DIGGING_SHADER_F16_WGSL,
+        });
+        const info = await modF16.getCompilationInfo();
+        expect(info.messages.filter((m) => m.type === 'error')).toEqual([]);
+      }
+      const directPass = createDiggingPass();
+      await directPass.init(gpu.device, debugRing());
+      expect(directPass.usingF16).toBe(hasF16);
+      directPass.destroy();
+      expect(directPass.usingF16).toBe(false);
+      expect(await gpu.device.popErrorScope()).toBeNull();
+    } finally {
+      gpu.device.destroy();
+    }
+
+    const optBRing: RingSpec = {
+      ...debugRing(),
+      name: 'oneill-dig-optb',
+      ends: 'caps',
+      bands: 6,
+      generator: 'oneill-banded-v1',
+      circumferenceM: 12_288,
+      radiusM: 12_288 / (Math.PI * 2),
+    };
+    const view = new FakeView();
+    view.set({ ts0: 0, s: 1020, u: 8, h: 14.5, yaw: 0, pitch: -0.68, fovRad: 1.1 }, true);
+    const pass = createDiggingPass({
+      maxUploadsPerFrame: 4,
+      uploadSliceMs: 100,
+      reducedMotion: true,
+    });
+    const r = new Renderer({
+      size: { width: 96, height: 64 },
+      flags: new Set([DIG_FLAG]),
+      quality: 'low',
+      passes: [{ id: 'digging', module: { default: () => pass } }],
+      view,
+      input: null,
+    });
+    cleanups.push(() => r.destroy());
+    await r.start();
+    r.setRing(optBRing);
+    await waitFor(() => r.stats.passes.length === 1);
+    expect(pass.usingF16).toBe(hasF16);
+    expect(pass.reducedMotion).toBe(true);
+
+    const chunk = craterAndTunnelChunk(true);
+    // Land Strip 0 (s = 1024) draws; Glass Bay 0 (s = 3072) is excluded cleanly.
+    pass.enqueueDensityChunk('land-0', { ts0: 0, s: 1024, u: 0, h: 0 }, chunk);
+    pass.enqueueDensityChunk('glass-0', { ts0: 0, s: 3072, u: 0, h: 0 }, chunk);
+
+    r.frame();
+    await pass.waitForPendingPipelines();
+    expect(pass.pendingSpecializedPipelineCount).toBe(0);
+    expect(pass.stats.residentChunks).toBe(2);
+    expect(pass.stats.excludedOptionB).toBe(1);
+    expect(pass.stats.drawnChunks).toBe(1);
+
+    // Exact 0-byte pixel freeze under reducedMotion across advancing time.
+    const shotA = await captureFrame(r);
+    view.set(
+      { ts0: 0, s: 1020, u: 8, h: 14.5, yaw: 0, pitch: -0.68, fovRad: 1.1, timeS: 60 },
+      true,
+    );
+    const shotB = await captureFrame(r);
+    let frozenDiffBytes = 0;
+    for (let i = 0; i < shotA.rgba.length; i++) {
+      if (shotA.rgba[i] !== shotB.rgba[i]) frozenDiffBytes += 1;
+    }
+    expect(frozenDiffBytes).toBe(0);
+    expect(meanLuma(shotA.rgba).nonBlack).toBeGreaterThan(1500);
+    console.log(
+      `[digging-polish] f16=${pass.usingF16} sw=${isSoftware} frozenDiffBytes=${frozenDiffBytes} excludedOptionB=${pass.stats.excludedOptionB} drawn=${pass.stats.drawnChunks}`,
+    );
+
+    r.destroy();
+    expect(pass.usingF16).toBe(false);
   }, 120_000);
 });
