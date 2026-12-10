@@ -32,10 +32,18 @@ struct MicroLifeUniforms {
 
 struct VOut {
   @builtin(position) pos: vec4<f32>,
-  @location(0) uv: vec2<f32>,
-  @location(1) color: vec3<f32>,
-  @location(2) @interpolate(flat) shape: f32,
+  @location(0) uv: mlvec2,
+  @location(1) @interpolate(flat) color: mlvec3,
+  @location(2) @interpolate(flat) shape: mlf16,
 };
+
+fn mlSafeF16Vec3(rgb: vec3<f32>, maxVal: f32) -> mlvec3 {
+  let finite = select(vec3<f32>(0.0), rgb, (rgb >= vec3<f32>(0.0)) & (rgb <= vec3<f32>(1e20)));
+  let bounded = select(finite, vec3<f32>(maxVal), rgb > vec3<f32>(1e20));
+  let peak = max(bounded.r, max(bounded.g, bounded.b));
+  let scale = select(1.0, maxVal / max(peak, maxVal), peak > maxVal);
+  return mlvec3(bounded * scale);
+}
 
 fn mlHash(n: u32) -> f32 {
   var x = n;
@@ -55,9 +63,9 @@ fn quadCorner(vid: u32) -> vec2<f32> {
 fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOut {
   var out: VOut;
   out.pos = vec4<f32>(0.0, 0.0, -1.0, 1.0);
-  out.uv = vec2<f32>(0.0);
-  out.color = vec3<f32>(0.0);
-  out.shape = 0.0;
+  out.uv = mlvec2(mlf16(0.0));
+  out.color = mlvec3(mlf16(0.0));
+  out.shape = mlf16(0.0);
 
   let seedSalt = u32(clamp(ml.box.z, 0.0, 1.0) * 65535.0) * 977u;
   let baseId = iid * 7u + seedSalt + 13u;
@@ -76,7 +84,7 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
   } else {
     gain = ml.gains.z;
   }
-  if (gain <= 0.002) {
+  if (!(gain > 0.002) || !(gain <= 1e20)) {
     return out;
   }
 
@@ -125,7 +133,9 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
   if (fwdDist < 0.45) {
     return out;
   }
-  let dist = length(rel);
+  let dist2 = dot(rel, rel);
+  let invDist = inverseSqrt(max(dist2, 1e-8));
+  let dist = dist2 * invDist;
   let nearFade = smoothstep(1.2, 3.2, dist);
   let farFade = 1.0 - smoothstep(boxXY * 0.32, boxXY * 0.48, dist);
   let zFade = 1.0 - smoothstep(boxZ * 0.34, boxZ * 0.49, abs(rel.z));
@@ -164,37 +174,49 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
   }
 
   let corner = quadCorner(vid);
+  let gainEnvH = mlf16(min(gain, 16.0) * clamp(envFade, 0.0, 1.0));
+  let h3H = mlf16(h3);
   var sizeM: f32 = 0.045;
-  var col = vec3<f32>(0.0);
+  var colH = mlvec3(mlf16(0.0));
   var shape: f32 = 0.0; // 0 = soft sphere, 1 = elongated wisp/leaf
 
   if (isFirefly) {
     // Smooth WCAG-safe sin^2 glow wave strictly <= maxPulseHz (0.55 Hz << 3 Hz).
     let freq = (0.16 + 0.36 * h3) * clamp(ml.box.w / 0.55, 0.0, 1.0);
-    let wave = sin(t * freq * ML_TWO_PI + h4 * ML_TWO_PI);
-    let w2 = wave * wave;
-    let pulse = 0.14 + 0.86 * (w2 * w2);
+    let waveH = mlf16(sin(t * freq * ML_TWO_PI + h4 * ML_TWO_PI));
+    let w2H = waveH * waveH;
+    let pulseH = mlf16(0.14) + mlf16(0.86) * (w2H * w2H);
     sizeM = 0.048 + 0.036 * h5;
-    let warmFirefly = mix(vec3<f32>(0.78, 1.0, 0.28), vec3<f32>(1.0, 0.78, 0.24), h3);
-    col = warmFirefly * (gain * envFade * pulse * 2.2);
+    let warmFireflyH = mix(
+      mlvec3(mlf16(0.78), mlf16(1.0), mlf16(0.28)),
+      mlvec3(mlf16(1.0), mlf16(0.78), mlf16(0.24)),
+      h3H,
+    );
+    colH = warmFireflyH * (gainEnvH * pulseH * mlf16(2.2));
     shape = 0.0;
   } else if (isPollen) {
     sizeM = 0.018 + 0.018 * h5;
-    let viewDir = rel / max(dist, 1e-4);
-    let mieBase = max(dot(viewDir, ml.sunDir.xyz), 0.0);
-    let mie2 = mieBase * mieBase;
-    let shimmer = 0.78 + 0.22 * sin(t * 0.85 + h4 * ML_TWO_PI);
-    let sparkle = (0.68 + 1.25 * (mie2 * mie2)) * shimmer;
-    let pollenCol = mix(ml.starTint.xyz, vec3<f32>(1.0, 0.96, 0.76), 0.50);
-    col = pollenCol * (gain * envFade * sparkle * 0.85);
+    let viewDir = rel * invDist;
+    let mieBaseH = mlf16(clamp(dot(viewDir, ml.sunDir.xyz), 0.0, 1.0));
+    let mie2H = mieBaseH * mieBaseH;
+    let shimmerH = mlf16(0.78 + 0.22 * sin(t * 0.85 + h4 * ML_TWO_PI));
+    let sparkleH = (mlf16(0.68) + mlf16(1.25) * (mie2H * mie2H)) * shimmerH;
+    let starH = mlSafeF16Vec3(ml.starTint.xyz, 64.0);
+    let pollenColH = mix(starH, mlvec3(mlf16(1.0), mlf16(0.96), mlf16(0.76)), mlf16(0.50));
+    colH = pollenColH * (gainEnvH * sparkleH * mlf16(0.85));
     shape = 0.0;
   } else {
     sizeM = 0.032 + 0.028 * h5;
-    let coolTint = ml.gains.w;
-    let warmLeaf = mix(vec3<f32>(0.96, 0.84, 0.46), vec3<f32>(0.76, 0.94, 0.52), h3);
-    let leafCol = mix(warmLeaf, vec3<f32>(0.76, 0.92, 1.0), coolTint);
-    let glint = 0.65 + 0.35 * sin(t * 1.1 + h3 * ML_TWO_PI);
-    col = leafCol * ml.starTint.xyz * (gain * envFade * glint * 0.78);
+    let coolTintH = mlf16(clamp(ml.gains.w, 0.0, 1.0));
+    let warmLeafH = mix(
+      mlvec3(mlf16(0.96), mlf16(0.84), mlf16(0.46)),
+      mlvec3(mlf16(0.76), mlf16(0.94), mlf16(0.52)),
+      h3H,
+    );
+    let leafColH = mix(warmLeafH, mlvec3(mlf16(0.76), mlf16(0.92), mlf16(1.0)), coolTintH);
+    let glintH = mlf16(0.65 + 0.35 * sin(t * 1.1 + h3 * ML_TWO_PI));
+    let starH = mlSafeF16Vec3(ml.starTint.xyz, 64.0);
+    colH = leafColH * starH * (gainEnvH * glintH * mlf16(0.78));
     shape = 1.0;
   }
 
@@ -211,21 +233,26 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
   let clip = frame.viewProj * vec4<f32>(rel + worldOffset, 1.0);
 
   out.pos = clip;
-  out.uv = corner;
-  out.color = col;
-  out.shape = shape;
+  out.uv = mlvec2(corner);
+  out.color = colH;
+  out.shape = mlf16(shape);
   return out;
 }
 
 fn mlClampHdr(rawCol: mlvec3, cap: mlf16) -> mlvec3 {
-  let peak = max(rawCol.r, max(rawCol.g, rawCol.b));
-  return select(rawCol, rawCol * (cap / max(peak, mlf16(1e-4))), peak > cap);
+  let c32 = vec3<f32>(rawCol);
+  let safeCap = max(f32(cap), 1e-4);
+  let finite = select(vec3<f32>(0.0), c32, (c32 >= vec3<f32>(0.0)) & (c32 <= vec3<f32>(1e20)));
+  let bounded = select(finite, vec3<f32>(safeCap), c32 > vec3<f32>(1e20));
+  let peak = max(bounded.r, max(bounded.g, bounded.b));
+  let scale = select(1.0, safeCap / max(peak, 1e-6), peak > safeCap);
+  return mlvec3(bounded * scale);
 }
 
 @fragment
 fn fs(in: VOut) -> @location(0) vec4<f32> {
-  let r2 = dot(in.uv, in.uv);
-  if (r2 >= 1.0) {
+  let r2H = dot(in.uv, in.uv);
+  if (!(r2H < mlf16(1.0))) {
     return vec4<f32>(0.0);
   }
   let dims = vec2<i32>(textureDimensions(depthTex, 0));
@@ -240,14 +267,14 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   // Polynomial approximation of exp(-k * r2) * (1 - r2) + exp(-14 * r2) with zero exp() ALU:
   // (1 - r2)^5 ≈ exp(-4.2 * r2) * (1 - r2), (1 - r2)^4 ≈ exp(-3.0 * r2) * (1 - r2),
   // (1 - r2)^14 ≈ exp(-14.0 * r2).
-  let w = 1.0 - r2;
-  let w2 = w * w;
-  let w4 = w2 * w2;
-  let w8 = w4 * w4;
-  let isWisp = in.shape > 0.5;
-  let falloff = select(w4 * w, w4, isWisp);
-  let core = (w8 * w4 * w2) * select(0.75, 0.38, isWisp);
-  let rawRgb = mlvec3(in.color) * mlf16(clamp(falloff + core, 0.0, 2.0));
+  let wH = mlf16(1.0) - r2H;
+  let w2H = wH * wH;
+  let w4H = w2H * w2H;
+  let w8H = w4H * w4H;
+  let isWisp = in.shape > mlf16(0.5);
+  let falloffH = select(w4H * wH, w4H, isWisp);
+  let coreH = (w8H * w4H * w2H) * select(mlf16(0.75), mlf16(0.38), isWisp);
+  let rawRgb = in.color * clamp(falloffH + coreH, mlf16(0.0), mlf16(2.0));
   let rgb = mlClampHdr(rawRgb, mlf16(ML_HDR_CAP));
   return vec4<f32>(vec3<f32>(rgb), 0.0);
 }
