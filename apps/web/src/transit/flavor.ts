@@ -1,5 +1,5 @@
-// Curated M4 Transit Corridor & Station Flavor Catalog covering all 24 live
-// `@arcward/worldgen` generators plus graceful fallback for future `25+` slugs (#5124).
+// Curated M4 Transit Corridor & Station Flavor Catalog covering all 26 live
+// `@arcward/worldgen` generators plus graceful fallback for future `27+` slugs (#5124).
 import type { RingSpec } from '@arcward/core';
 
 export interface WebTransitGeneratorFlavor {
@@ -9,7 +9,7 @@ export interface WebTransitGeneratorFlavor {
   readonly stationPrefix: string;
 }
 
-/** Curated corridor & station flavor across all 24 registered worldgen generators. */
+/** Curated corridor & station flavor across all 26 registered worldgen generators. */
 export const TRANSIT_GENERATOR_FLAVORS: Readonly<Record<string, WebTransitGeneratorFlavor>> =
   Object.freeze({
     'alpine-fjord-v1': Object.freeze({
@@ -170,10 +170,21 @@ export const TRANSIT_GENERATOR_FLAVORS: Readonly<Record<string, WebTransitGenera
     }),
   });
 
-/** Frozen list of all curated transit flavor generator keys (`24` live worldgen generators). */
+/** Frozen list of all curated transit flavor generator keys (`26` live worldgen generators). */
 export const TRANSIT_FLAVOR_GENERATORS: readonly string[] = Object.freeze(
   Object.keys(TRANSIT_GENERATOR_FLAVORS),
 );
+
+/** Prototype-key-safe check for whether `id` has a curated transit corridor flavor (`26/26` live generators). */
+export function hasCuratedTransitGenerator(id: string | null | undefined): boolean {
+  if (typeof id !== 'string') return false;
+  const trimmed = id.trim();
+  if (trimmed.length === 0) return false;
+  return (
+    Object.hasOwn(TRANSIT_GENERATOR_FLAVORS, trimmed) ||
+    Object.hasOwn(TRANSIT_GENERATOR_FLAVORS, trimmed.toLowerCase())
+  );
+}
 
 function titleCaseWord(word: string): string {
   if (!word) return '';
@@ -191,8 +202,8 @@ function humanizeGeneratorSlug(slug: string): string {
 }
 
 /**
- * Resolves curated transit corridor flavor for all 24 live `@arcward/worldgen` generators,
- * with a clean deterministic fallback for future `25+` generator slugs.
+ * Resolves curated transit corridor flavor for all 26 live `@arcward/worldgen` generators
+ * (prototype-key-safe and case-insensitive), with a deterministic fallback for future `27+` slugs.
  */
 export function resolveWebTransitGeneratorFlavor(
   spec: Pick<RingSpec, 'generator'> | null | undefined,
@@ -201,8 +212,13 @@ export function resolveWebTransitGeneratorFlavor(
     typeof spec?.generator === 'string' && spec.generator.trim().length > 0
       ? spec.generator.trim()
       : 'ring-v1';
-  const exact = TRANSIT_GENERATOR_FLAVORS[raw];
-  if (exact) return exact;
+  if (Object.hasOwn(TRANSIT_GENERATOR_FLAVORS, raw)) {
+    return TRANSIT_GENERATOR_FLAVORS[raw] as WebTransitGeneratorFlavor;
+  }
+  const lower = raw.toLowerCase();
+  if (Object.hasOwn(TRANSIT_GENERATOR_FLAVORS, lower)) {
+    return TRANSIT_GENERATOR_FLAVORS[lower] as WebTransitGeneratorFlavor;
+  }
   const label = humanizeGeneratorSlug(raw);
   return {
     generator: raw,

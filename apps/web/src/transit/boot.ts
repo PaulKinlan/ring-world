@@ -108,6 +108,7 @@ export const TRANSIT_V3_STYLE_ID = 'aw-transit-v3-styles';
 /** Ref-counted in-dialog CSS (zero floating HUD pills, zero `!important`, full forced-colors & Clean View parity). */
 export const TRANSIT_V3_CSS = `
 .aw-tr-v3-strip {
+  box-sizing: border-box;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -125,8 +126,14 @@ export const TRANSIT_V3_CSS = `
 .aw-tr-v3-strip[hidden],
 html.aw-clean .aw-tr-v3-strip,
 body.aw-clean .aw-tr-v3-strip,
+.aw-clean .aw-tr-v3-strip,
 .aw-ui.aw-clean .aw-tr-v3-strip,
-body:has(.aw-ui.aw-clean) .aw-tr-v3-strip {
+body:has(.aw-ui.aw-clean) .aw-tr-v3-strip,
+html.aw-clean dialog.aw-transit-dialog,
+body.aw-clean dialog.aw-transit-dialog,
+.aw-clean dialog.aw-transit-dialog,
+.aw-ui.aw-clean dialog.aw-transit-dialog,
+body:has(.aw-ui.aw-clean) dialog.aw-transit-dialog {
   display: none;
 }
 .aw-tr-v3-strip[data-glass-crossing="true"] {
@@ -154,6 +161,7 @@ body:has(.aw-ui.aw-clean) .aw-tr-v3-strip {
   gap: 0.35rem;
 }
 .aw-tr-v3-badge {
+  box-sizing: border-box;
   display: inline-flex;
   align-items: center;
   padding: 0.14rem 0.48rem;
@@ -169,6 +177,29 @@ body:has(.aw-ui.aw-clean) .aw-tr-v3-strip {
   border-color: #67e8f9;
   background: #0d3b4c;
   color: #b8f3ff;
+}
+@media (max-width: 600px) {
+  dialog.aw-transit-dialog {
+    box-sizing: border-box;
+    width: calc(100vw - 24px);
+    max-width: calc(100vw - 24px);
+    padding: 12px;
+  }
+  .aw-tr-v3-strip {
+    padding: 8px;
+  }
+  .aw-tr-v3-badge {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}
+:where(body:has(.aw-live-presence:not([hidden]))) dialog.aw-transit-dialog,
+:where(body:has(.aw-p-tool-dock:not([hidden]))) dialog.aw-transit-dialog {
+  max-height: max(220px, calc(100dvh - 220px));
+}
+:where(body:has(.aw-p-tool-dock:not([hidden])):has(.aw-toast.aw-show)) dialog.aw-transit-dialog,
+:where(body:has(.aw-p-tool-dock:not([hidden])):has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) dialog.aw-transit-dialog {
+  max-height: max(220px, calc(100dvh - 300px));
 }
 @media (forced-colors: active) {
   .aw-tr-v3-strip,

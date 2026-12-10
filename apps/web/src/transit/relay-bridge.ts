@@ -147,20 +147,33 @@ export function nextMonotonicRelayStage(
 
 /**
  * Normalizes O'Neill Option B land/window pair count (`3` for even `bands: 6`, odd `bands: 3`,
- * or defaulted/omitted `bands` on `generator === 'oneill-banded-v1'`), returning `0` on open
- * Ringworlds and unbanded Option A cylinders (`bands < 2`).
+ * or omitted/non-finite `bands` on case-insensitive `generator: 'oneill-banded-v1'`), returning
+ * `0` on open Ringworlds and explicit Option A cylinders (`bands < 2`).
  */
 export function resolveWebTransitOptionBBandPairs(
   spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
 ): number {
   if (spec?.ends !== 'caps') return 0;
   const raw = spec.bands;
-  if (raw === undefined || raw === null) {
-    return spec.generator === 'oneill-banded-v1' ? DEFAULT_OPTION_B_BAND_PAIRS : 0;
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    if (raw < 2) return 0;
+    const n = Math.floor(raw);
+    return n % 2 === 0 ? Math.min(12, Math.floor(n / 2)) : Math.min(12, n);
   }
-  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 2) return 0;
-  const n = Math.floor(raw);
-  return n % 2 === 0 ? Math.min(12, Math.floor(n / 2)) : Math.min(12, n);
+  const gen = typeof spec.generator === 'string' ? spec.generator.trim().toLowerCase() : '';
+  return gen === 'oneill-banded-v1' ? DEFAULT_OPTION_B_BAND_PAIRS : 0;
+}
+
+/** Overflow-safe circumferential arc coordinate in `[0, C)` even for extreme `pos.ts0`. */
+function wrapTransitAbsS(pos: Readonly<RingPos>, C: number): number {
+  const direct = absS(pos);
+  if (Number.isFinite(direct)) return floorMod(direct, C);
+  const ts0 = Number.isFinite(pos.ts0) ? pos.ts0 : 0;
+  const s = Number.isFinite(pos.s) ? pos.s : 0;
+  const tilesAround = C * INV_TILE_BASE;
+  const wrappedTiles =
+    tilesAround > 0 && Number.isFinite(tilesAround) ? floorMod(ts0, tilesAround) : 0;
+  return floorMod(wrappedTiles * TILE_BASE_M + floorMod(s, C), C);
 }
 
 /**
@@ -176,7 +189,7 @@ export function isWebTransitPosOnOptionBWindow(
   const pairs = resolveWebTransitOptionBBandPairs(spec);
   const C = spec.circumferenceM;
   if (pairs <= 0 || !Number.isFinite(C) || C <= 0) return false;
-  const f = floorMod(absS(pos), C) / C;
+  const f = wrapTransitAbsS(pos, C) / C;
   const p = floorMod(f * pairs, 1);
   return p >= 0.5 - margin || p < margin;
 }
@@ -198,7 +211,7 @@ export function snapTransitArrivalToSafeLandStrip(
   const pairs = resolveWebTransitOptionBBandPairs(spec);
   const C = spec.circumferenceM;
   if (pairs <= 0 || !Number.isFinite(C) || C <= 0) return false;
-  const wrapped = floorMod(absS(pos), C);
+  const wrapped = wrapTransitAbsS(pos, C);
   const scaled = (wrapped / C) * pairs;
   const pairIdx = Math.floor(scaled);
   const phase = scaled - pairIdx;
@@ -252,7 +265,7 @@ export function sampleWebTransitCorridorContextInto(
   let anchorSummary = flavor.corridorTitle;
 
   if (pairs > 0 && Number.isFinite(C) && C > 0) {
-    const wrapped = floorMod(absS(pos), C);
+    const wrapped = wrapTransitAbsS(pos, C);
     const scaled = (wrapped / C) * pairs;
     const pairIdx = Math.floor(scaled);
     const phase = scaled - pairIdx;
