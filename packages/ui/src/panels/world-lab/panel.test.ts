@@ -7,6 +7,7 @@ import {
   extractWorldSeedFromHref,
   filterWorldLabShowcaseCards,
   formatCylinderPhysicsReadout,
+  MAX_WORLD_LAB_GENERATORS,
   normalizeWorldLabDetail,
   parseWorldLabSelectionFromHref,
   rollWorldLabSeed,
@@ -474,5 +475,57 @@ describe('world-lab URL builder, parser, and a11y CSS', () => {
     expect(fcBlock).toContain('.aw-worldlab-dialog button:focus-visible');
     expect(fcBlock).toContain('.aw-worldlab-search:focus-visible');
     expect(fcBlock).toContain('outline: 2px solid Highlight;');
+  });
+
+  it('blocks arrays & prototype-inherited fields, caps generators, strips control chars, guards physics readout & ships all 5 Clean View selectors', () => {
+    expect(normalizeWorldLabDetail([]).active).toBe(false);
+
+    const proto = Object.create({
+      active: true,
+      open: true,
+      currentHref: '/r/proto',
+      selection: { preset: 'rama', ends: 'caps', bands: 6, generator: 'oneill-banded-v1' },
+      generators: [{ id: 'proto-gen', label: 'Proto' }],
+      specPhysics: { ends: 'caps', radiusM: 3200, widthM: 32000, gravityG: 1 },
+    });
+    const cleanProto = normalizeWorldLabDetail(proto);
+    expect(cleanProto.active).toBe(false);
+    expect(cleanProto.open).toBeUndefined();
+    expect(cleanProto.currentHref).toBe('/r/amber-hollow');
+    expect(cleanProto.generators).toBeUndefined();
+    expect(cleanProto.specPhysics).toBeUndefined();
+
+    const overGens = Array.from({ length: MAX_WORLD_LAB_GENERATORS + 12 }, (_, i) => ({
+      id: `gen-${i}`,
+      label: `Gen\u0007\u001b ${i}`,
+      description: 'Desc\u0000\u007f',
+    }));
+    const capped = normalizeWorldLabDetail({
+      active: true,
+      currentHref: '/r/amber\u0000?flags=world-lab',
+      generators: [null, [], ...overGens],
+    });
+    expect(capped.currentHref).toBe('/r/amber?flags=world-lab');
+    expect(capped.generators).toHaveLength(MAX_WORLD_LAB_GENERATORS);
+    expect(capped.generators?.[0]?.label).toBe('Gen 0');
+    expect(capped.generators?.[0]?.description).toBe('Desc');
+
+    const badFmt = formatCylinderPhysicsReadout({
+      gravityG: Number.NaN,
+      radiusM: Number.POSITIVE_INFINITY,
+      diameterM: 1e308,
+      rimSpinMps: -5,
+      rotationS: Number.NaN,
+      zeroGAltitudeM: Number.POSITIVE_INFINITY,
+    });
+    expect(badFmt.gravity).toBe('0.00 g');
+    expect(badFmt.diameter).toBe('1000000.0 km');
+    expect(badFmt.rimSpin).toBe('0.0 m/s');
+    expect(badFmt.period).toBe('0.0 s (0.00 min)');
+    expect(badFmt.zeroGAltitude).toBe('0.00 km');
+
+    expect(WORLD_LAB_CSS).toContain('.aw-clean .aw-panel.aw-p-world-lab');
+    expect(WORLD_LAB_CSS).toContain('body.aw-clean .aw-panel.aw-p-world-lab');
+    expect(WORLD_LAB_CSS).toContain('width: min(38rem, calc(100dvw - 2rem));');
   });
 });

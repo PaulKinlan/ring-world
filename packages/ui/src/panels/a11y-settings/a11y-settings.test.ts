@@ -10,7 +10,9 @@ import {
   clampGain,
   DEFAULT_A11Y_PREFERENCES,
   loadA11yPreferences,
+  MAX_A11Y_STORAGE_BYTES,
   normalizeA11yPreferences,
+  normalizeA11ySettingsDetail,
   saveA11yPreferences,
   surveyAimAssistDeg,
 } from './types.ts';
@@ -163,5 +165,45 @@ describe('ui/panels/a11y-settings pure helpers', () => {
     );
     expect(fcBlock).toContain('button.aw-a11y-open:focus-visible');
     expect(fcBlock).toContain('outline: 2px solid Highlight;');
+  });
+
+  it('blocks arrays, prototype-inherited prefs, -0 gains, oversized storage & ships 5th Clean View + 100dvw clamp', () => {
+    expect(Object.is(clampGain(-0), 0)).toBe(true);
+    expect(clampA11yScale('1.5' as unknown as number)).toBe(1);
+    expect(normalizeA11yPreferences([])).toEqual(DEFAULT_A11Y_PREFERENCES);
+    expect(normalizeA11ySettingsDetail([])).toBeNull();
+
+    const protoPrefs = Object.create({
+      uiScale: 2,
+      highContrast: true,
+      reducedMotion: true,
+      monoAudio: true,
+      surveyAimAssist: 'wide',
+      oneHandedPreset: 'left-hand',
+    });
+    expect(normalizeA11yPreferences(protoPrefs)).toEqual(DEFAULT_A11Y_PREFERENCES);
+
+    const protoDetail = Object.create({
+      active: true,
+      openDialog: true,
+      preferences: { highContrast: true },
+    });
+    expect(normalizeA11ySettingsDetail(protoDetail)).toEqual({
+      active: false,
+      openDialog: undefined,
+      preferences: undefined,
+    });
+    expect(
+      normalizeA11ySettingsDetail({ active: true, preferences: [] })?.preferences,
+    ).toBeUndefined();
+
+    const oversizedStorage: Pick<Storage, 'getItem'> = {
+      getItem: () =>
+        JSON.stringify({ highContrast: true, pad: 'x'.repeat(MAX_A11Y_STORAGE_BYTES) }),
+    };
+    expect(loadA11yPreferences(oversizedStorage)).toEqual(DEFAULT_A11Y_PREFERENCES);
+
+    expect(A11Y_SETTINGS_CSS).toContain('.aw-clean .aw-panel.aw-p-a11y-settings');
+    expect(A11Y_SETTINGS_CSS).toContain('width: min(35rem, calc(100dvw - 2rem));');
   });
 });

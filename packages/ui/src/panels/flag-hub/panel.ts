@@ -35,10 +35,12 @@ export const FLAG_HUB_CSS = `
   backdrop-filter: none;
 }
 .aw-panel.aw-p-flag-hub[hidden],
+.aw-clean .aw-panel.aw-p-flag-hub,
 html.aw-clean .aw-panel.aw-p-flag-hub,
 body.aw-clean .aw-panel.aw-p-flag-hub,
 body:has(.aw-ui.aw-clean) .aw-panel.aw-p-flag-hub,
 .aw-ui.aw-clean .aw-panel.aw-p-flag-hub,
+.aw-clean dialog.aw-flaghub-dialog,
 html.aw-clean dialog.aw-flaghub-dialog,
 body.aw-clean dialog.aw-flaghub-dialog,
 body:has(.aw-ui.aw-clean) dialog.aw-flaghub-dialog,
@@ -69,7 +71,7 @@ button.aw-flaghub-open:hover:not(:disabled) {
 }
 dialog.aw-flaghub-dialog {
   box-sizing: border-box;
-  width: min(46rem, calc(100vw - 2rem));
+  width: min(46rem, calc(100dvw - 2rem));
   max-height: calc(100dvh - 140px);
   margin: auto;
   padding: 1rem 1.15rem;
@@ -737,8 +739,16 @@ export function mountFlagHubPanel(
       source,
       urlQuery: formatFlagsQuery(activeFlags),
     };
-    initial.onApply?.(detail);
-    doc.dispatchEvent(new CustomEvent<FlagHubApplyDetail>(FLAG_HUB_APPLY_EVENT, { detail }));
+    try {
+      initial.onApply?.(detail);
+    } catch {
+      // Isolate onApply callback errors from flag-hub UI dispatch.
+    }
+    try {
+      doc.dispatchEvent(new CustomEvent<FlagHubApplyDetail>(FLAG_HUB_APPLY_EVENT, { detail }));
+    } catch {
+      // Isolate action listener errors from flag-hub controls.
+    }
   }
 
   function canFocus(el: HTMLElement | null): el is HTMLElement {
@@ -817,7 +827,11 @@ export function mountFlagHubPanel(
     const wasOpen = Boolean(dialog && (dialog.open || dialog.hasAttribute('open')));
     if (dialog && wasOpen) {
       if (typeof dialog.close === 'function' && dialog.open) {
-        dialog.close();
+        try {
+          dialog.close();
+        } catch {
+          dialog.removeAttribute('open');
+        }
       } else {
         dialog.removeAttribute('open');
       }
@@ -1210,6 +1224,8 @@ export function mountFlagHubPanel(
 
   function apply(detail: FlagHubPanelDetail): void {
     if (destroyed) return;
+    if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
+    const raw = detail as Record<string, unknown>;
     const prevEntries = entries;
     const prevPresets = presets;
     const prevWorkbenches = workbenches;
@@ -1217,18 +1233,30 @@ export function mountFlagHubPanel(
     const norm = normalizeFlagHubDetail(detail);
     visible = norm.visible;
     if (norm.open !== undefined) isOpen = norm.open;
-    if (detail.activeFlags !== undefined || detail.availableFlags !== undefined) {
+    if (
+      (Object.hasOwn(raw, 'activeFlags') && raw.activeFlags !== undefined) ||
+      (Object.hasOwn(raw, 'availableFlags') && raw.availableFlags !== undefined)
+    ) {
       activeFlags = norm.activeFlags;
     }
-    if (detail.entries !== undefined || detail.availableFlags !== undefined) {
+    if (
+      (Object.hasOwn(raw, 'entries') && raw.entries !== undefined) ||
+      (Object.hasOwn(raw, 'availableFlags') && raw.availableFlags !== undefined)
+    ) {
       entries = norm.entries;
     }
-    if (detail.presets !== undefined) presets = norm.presets;
-    if (detail.workbenches !== undefined) workbenches = norm.workbenches;
-    if (detail.controls !== undefined) controls = norm.controls;
-    if (detail.note !== undefined) note = norm.note;
-    if (detail.urlPreview !== undefined) urlPreview = norm.urlPreview;
-    if (detail.keepHubFlag !== undefined) keepHubFlag = norm.keepHubFlag;
+    if (Object.hasOwn(raw, 'presets') && raw.presets !== undefined) presets = norm.presets;
+    if (Object.hasOwn(raw, 'workbenches') && raw.workbenches !== undefined) {
+      workbenches = norm.workbenches;
+    }
+    if (Object.hasOwn(raw, 'controls') && raw.controls !== undefined) controls = norm.controls;
+    if (Object.hasOwn(raw, 'note') && raw.note !== undefined) note = norm.note;
+    if (Object.hasOwn(raw, 'urlPreview') && raw.urlPreview !== undefined) {
+      urlPreview = norm.urlPreview;
+    }
+    if (Object.hasOwn(raw, 'keepHubFlag') && raw.keepHubFlag !== undefined) {
+      keepHubFlag = norm.keepHubFlag;
+    }
     if (
       built &&
       (entries !== prevEntries ||
@@ -1242,12 +1270,17 @@ export function mountFlagHubPanel(
   }
 
   function onFlagHubEvent(event: Event): void {
+    if (destroyed || !event || typeof event !== 'object') return;
     const custom = event as CustomEvent<FlagHubPanelDetail>;
-    if (!custom.detail || typeof custom.detail !== 'object') return;
+    if (!custom.detail || typeof custom.detail !== 'object' || Array.isArray(custom.detail)) return;
     apply(custom.detail);
   }
 
-  doc.addEventListener(FLAG_HUB_EVENT, onFlagHubEvent);
+  try {
+    doc.addEventListener(FLAG_HUB_EVENT, onFlagHubEvent);
+  } catch {
+    // Ignore host document listener attachment failures.
+  }
 
   if (visible) {
     renderDom();
@@ -1255,11 +1288,16 @@ export function mountFlagHubPanel(
     root.hidden = true;
   }
 
-  doc.dispatchEvent(new CustomEvent(FLAG_HUB_READY_EVENT));
+  try {
+    doc.dispatchEvent(new CustomEvent(FLAG_HUB_READY_EVENT));
+  } catch {
+    // Isolate ready handshake listener failures.
+  }
 
   return {
     apply,
     setOpen(open: boolean) {
+      if (destroyed) return;
       isOpen = open;
       if (visible) renderDom();
     },
@@ -1269,7 +1307,11 @@ export function mountFlagHubPanel(
     destroy() {
       if (destroyed) return;
       destroyed = true;
-      doc.removeEventListener(FLAG_HUB_EVENT, onFlagHubEvent);
+      try {
+        doc.removeEventListener(FLAG_HUB_EVENT, onFlagHubEvent);
+      } catch {
+        // Ignore host document listener removal failures.
+      }
       closeDialog(false);
       root.hidden = true;
       root.textContent = '';

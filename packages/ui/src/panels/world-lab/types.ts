@@ -1018,6 +1018,36 @@ export function computeCylinderPhysicsReadout(
   };
 }
 
+/** Hard upper bound on generator options accepted per World Lab payload. */
+export const MAX_WORLD_LAB_GENERATORS = 128;
+
+const MAX_WORLD_LAB_PHYSICS_MAG = 1e9;
+
+function own(obj: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
+
+function stripControlChars(raw: string): string {
+  let out = '';
+  for (let i = 0; i < raw.length; i++) {
+    const code = raw.charCodeAt(i);
+    if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) continue;
+    out += raw[i];
+  }
+  return out;
+}
+
+function cleanText(raw: unknown, maxLen: number): string {
+  if (typeof raw !== 'string') return '';
+  const cleaned = stripControlChars(raw).trim();
+  return cleaned.length > maxLen ? cleaned.slice(0, maxLen) : cleaned;
+}
+
+function safeMetric(raw: unknown): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) return 0;
+  return Math.min(raw, MAX_WORLD_LAB_PHYSICS_MAG);
+}
+
 export function formatCylinderPhysicsReadout(physics: WorldLabCylinderPhysics): {
   readonly gravity: string;
   readonly diameter: string;
@@ -1025,47 +1055,54 @@ export function formatCylinderPhysicsReadout(physics: WorldLabCylinderPhysics): 
   readonly period: string;
   readonly zeroGAltitude: string;
 } {
-  const periodMin = physics.rotationS / 60;
+  const gravityG = safeMetric(physics?.gravityG);
+  const diameterM = safeMetric(physics?.diameterM);
+  const rimSpinMps = safeMetric(physics?.rimSpinMps);
+  const rotationS = safeMetric(physics?.rotationS);
+  const zeroGAltitudeM = safeMetric(physics?.zeroGAltitudeM);
+  const periodMin = rotationS / 60;
   return {
-    gravity: `${physics.gravityG.toFixed(2)} g`,
-    diameter: `${(physics.diameterM / 1_000).toFixed(1)} km`,
-    rimSpin: `${physics.rimSpinMps.toFixed(1)} m/s`,
-    period: `${physics.rotationS.toFixed(1)} s (${periodMin.toFixed(2)} min)`,
-    zeroGAltitude: `${(physics.zeroGAltitudeM / 1_000).toFixed(2)} km`,
+    gravity: `${gravityG.toFixed(2)} g`,
+    diameter: `${(diameterM / 1_000).toFixed(1)} km`,
+    rimSpin: `${rimSpinMps.toFixed(1)} m/s`,
+    period: `${rotationS.toFixed(1)} s (${periodMin.toFixed(2)} min)`,
+    zeroGAltitude: `${(zeroGAltitudeM / 1_000).toFixed(2)} km`,
   };
 }
 
 function sanitizeSpecPhysics(raw: unknown): WorldLabSpecPhysics | undefined {
-  if (!raw || typeof raw !== 'object') return undefined;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
   const r = raw as Record<string, unknown>;
+  const radiusM = own(r, 'radiusM');
+  const widthM = own(r, 'widthM');
+  const gravityG = own(r, 'gravityG');
   if (
-    typeof r.radiusM !== 'number' ||
-    !Number.isFinite(r.radiusM) ||
-    r.radiusM <= 0 ||
-    typeof r.widthM !== 'number' ||
-    !Number.isFinite(r.widthM) ||
-    r.widthM <= 0 ||
-    typeof r.gravityG !== 'number' ||
-    !Number.isFinite(r.gravityG) ||
-    r.gravityG <= 0
+    typeof radiusM !== 'number' ||
+    !Number.isFinite(radiusM) ||
+    radiusM <= 0 ||
+    typeof widthM !== 'number' ||
+    !Number.isFinite(widthM) ||
+    widthM <= 0 ||
+    typeof gravityG !== 'number' ||
+    !Number.isFinite(gravityG) ||
+    gravityG <= 0
   ) {
     return undefined;
   }
+  const rawEnds = own(r, 'ends');
   const ends: WorldLabEnds | undefined =
-    r.ends === 'caps' ? 'caps' : r.ends === 'rim' ? 'rim' : undefined;
+    rawEnds === 'caps' ? 'caps' : rawEnds === 'rim' ? 'rim' : undefined;
+  const rawSpin = own(r, 'spinMps');
   const spinMps =
-    typeof r.spinMps === 'number' && Number.isFinite(r.spinMps) && r.spinMps > 0
-      ? r.spinMps
-      : undefined;
+    typeof rawSpin === 'number' && Number.isFinite(rawSpin) && rawSpin > 0 ? rawSpin : undefined;
+  const rawRot = own(r, 'rotationS');
   const rotationS =
-    typeof r.rotationS === 'number' && Number.isFinite(r.rotationS) && r.rotationS > 0
-      ? r.rotationS
-      : undefined;
+    typeof rawRot === 'number' && Number.isFinite(rawRot) && rawRot > 0 ? rawRot : undefined;
   return {
     ...(ends ? { ends } : {}),
-    radiusM: r.radiusM,
-    widthM: r.widthM,
-    gravityG: r.gravityG,
+    radiusM,
+    widthM,
+    gravityG,
     ...(spinMps !== undefined ? { spinMps } : {}),
     ...(rotationS !== undefined ? { rotationS } : {}),
   };
@@ -1078,66 +1115,66 @@ export function normalizeWorldLabDetail(raw: unknown): WorldLabDetail {
     bands: 1,
     generator: 'ring-v1',
   };
-  if (!raw || typeof raw !== 'object') {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return { active: false, currentHref: '/r/amber-hollow', selection: fallbackSelection };
   }
   const obj = raw as Record<string, unknown>;
-  const active = obj.active === true;
-  const open = typeof obj.open === 'boolean' ? obj.open : undefined;
-  const currentHref =
-    typeof obj.currentHref === 'string' && obj.currentHref.trim()
-      ? obj.currentHref.trim()
-      : '/r/amber-hollow';
+  const active = own(obj, 'active') === true;
+  const rawOpen = own(obj, 'open');
+  const open = typeof rawOpen === 'boolean' ? rawOpen : undefined;
+  const cleanedHref = cleanText(own(obj, 'currentHref'), 512);
+  const currentHref = cleanedHref.length > 0 ? cleanedHref : '/r/amber-hollow';
+  const rawSelectionVal = own(obj, 'selection');
   const rawSel =
-    obj.selection && typeof obj.selection === 'object'
-      ? (obj.selection as Record<string, unknown>)
+    rawSelectionVal && typeof rawSelectionVal === 'object' && !Array.isArray(rawSelectionVal)
+      ? (rawSelectionVal as Record<string, unknown>)
       : null;
   const parsed = parseWorldLabSelectionFromHref(currentHref);
-  const preset = presetById(typeof rawSel?.preset === 'string' ? rawSel.preset : parsed.preset).id;
-  const ends: WorldLabEnds =
-    rawSel?.ends === 'caps' ? 'caps' : rawSel?.ends === 'rim' ? 'rim' : parsed.ends;
+  const selPreset = rawSel ? own(rawSel, 'preset') : undefined;
+  const selEnds = rawSel ? own(rawSel, 'ends') : undefined;
+  const selBands = rawSel ? own(rawSel, 'bands') : undefined;
+  const selGen = rawSel ? own(rawSel, 'generator') : undefined;
+  const selLiving = rawSel ? own(rawSel, 'livingExplore') : undefined;
+  const preset = presetById(typeof selPreset === 'string' ? selPreset : parsed.preset).id;
+  const ends: WorldLabEnds = selEnds === 'caps' ? 'caps' : selEnds === 'rim' ? 'rim' : parsed.ends;
   const bands: WorldLabBands =
-    ends === 'caps' && (rawSel?.bands === 6 || (rawSel?.bands === undefined && parsed.bands === 6))
-      ? 6
-      : 1;
-  const generator = sanitizeGeneratorId(rawSel?.generator, parsed.generator);
-  const livingExplore = typeof rawSel?.livingExplore === 'boolean' ? rawSel.livingExplore : true;
+    ends === 'caps' && (selBands === 6 || (selBands === undefined && parsed.bands === 6)) ? 6 : 1;
+  const generator = sanitizeGeneratorId(selGen, parsed.generator);
+  const livingExplore = typeof selLiving === 'boolean' ? selLiving : true;
 
   let generators: WorldLabGeneratorOption[] | undefined;
-  if (Array.isArray(obj.generators)) {
+  const rawGenerators = own(obj, 'generators');
+  if (Array.isArray(rawGenerators)) {
     const out: WorldLabGeneratorOption[] = [];
     const seen = new Set<string>();
-    for (const g of obj.generators) {
-      if (!g || typeof g !== 'object') continue;
+    for (const g of rawGenerators) {
+      if (out.length >= MAX_WORLD_LAB_GENERATORS) break;
+      if (!g || typeof g !== 'object' || Array.isArray(g)) continue;
       const item = g as Record<string, unknown>;
-      const id = sanitizeGeneratorId(item.id, '');
-      const label = typeof item.label === 'string' ? item.label.trim().slice(0, 80) : '';
+      const id = sanitizeGeneratorId(own(item, 'id'), '');
+      const label = cleanText(own(item, 'label'), 80);
       if (!id || !label || seen.has(id)) continue;
       seen.add(id);
+      const rawCat = own(item, 'category');
       const category: WorldLabGeneratorCategory | undefined =
-        item.category === 'Classic' ||
-        item.category === "O'Neill Habitat" ||
-        item.category === 'Biomes'
-          ? item.category
+        rawCat === 'Classic' || rawCat === "O'Neill Habitat" || rawCat === 'Biomes'
+          ? rawCat
           : undefined;
+      const rawRecEnds = own(item, 'recommendedEnds');
+      const rawRecBands = own(item, 'recommendedBands');
       out.push({
         id,
         label,
-        description:
-          typeof item.description === 'string' ? item.description.trim().slice(0, 160) : '',
+        description: cleanText(own(item, 'description'), 160),
         ...(category ? { category } : {}),
-        ...(item.recommendedEnds === 'caps' || item.recommendedEnds === 'rim'
-          ? { recommendedEnds: item.recommendedEnds }
-          : {}),
-        ...(item.recommendedBands === 1 || item.recommendedBands === 6
-          ? { recommendedBands: item.recommendedBands }
-          : {}),
+        ...(rawRecEnds === 'caps' || rawRecEnds === 'rim' ? { recommendedEnds: rawRecEnds } : {}),
+        ...(rawRecBands === 1 || rawRecBands === 6 ? { recommendedBands: rawRecBands } : {}),
       });
     }
     if (out.length > 0) generators = out;
   }
 
-  const specPhysics = sanitizeSpecPhysics(obj.specPhysics);
+  const specPhysics = sanitizeSpecPhysics(own(obj, 'specPhysics'));
 
   return {
     active,

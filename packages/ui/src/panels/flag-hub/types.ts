@@ -924,9 +924,36 @@ export const FLAG_HUB_WORKBENCHES: readonly FlagHubWorkbench[] = [
   },
 ];
 
+/** Hard upper bound on list entries accepted per flag-hub snapshot payload. */
+export const MAX_FLAG_HUB_ITEMS = 256;
+
+/** Hard upper bound on sanitized single-line text fields in flag-hub payloads. */
+export const MAX_FLAG_HUB_TEXT_LEN = 200;
+
 const WORKBENCH_HREF_RE = /^\/wb(?:\/(?:[a-z0-9][a-z0-9._-]*(?:\/[a-z0-9][a-z0-9._-]*)*\/?)?)?$/;
 
+function own(obj: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
+
+function stripControlChars(raw: string): string {
+  let out = '';
+  for (let i = 0; i < raw.length; i++) {
+    const code = raw.charCodeAt(i);
+    if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) continue;
+    out += raw[i];
+  }
+  return out;
+}
+
+function cleanText(raw: unknown, maxLen = MAX_FLAG_HUB_TEXT_LEN): string {
+  if (typeof raw !== 'string') return '';
+  const cleaned = stripControlChars(raw).trim();
+  return cleaned.length > maxLen ? cleaned.slice(0, maxLen) : cleaned;
+}
+
 export function sanitizeWorkbenchHref(raw: string): string {
+  if (typeof raw !== 'string') return '';
   const clean = raw.trim();
   if (!clean || clean.includes('..') || clean.includes('//') || clean.includes('\\')) return '';
   return WORKBENCH_HREF_RE.test(clean) ? clean : '';
@@ -935,6 +962,7 @@ export function sanitizeWorkbenchHref(raw: string): string {
 const FLAG_TOKEN_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 
 export function normalizeFlagToken(raw: string): string {
+  if (typeof raw !== 'string') return '';
   const clean = raw.trim().toLowerCase();
   return FLAG_TOKEN_RE.test(clean) ? clean : '';
 }
@@ -944,8 +972,10 @@ export function normalizeFlagList(flags: Iterable<string> | undefined): string[]
   const seen = new Set<string>();
   const out: string[] = [];
   for (const item of flags) {
+    if (out.length >= MAX_FLAG_HUB_ITEMS) break;
     if (typeof item !== 'string') continue;
     for (const part of item.split(',')) {
+      if (out.length >= MAX_FLAG_HUB_ITEMS) break;
       const token = normalizeFlagToken(part);
       if (!token || seen.has(token)) continue;
       seen.add(token);
@@ -956,7 +986,7 @@ export function normalizeFlagList(flags: Iterable<string> | undefined): string[]
 }
 
 export function parseFlagsQuery(search: string): string[] {
-  if (!search) return [];
+  if (typeof search !== 'string' || !search) return [];
   const params = new URLSearchParams(search.startsWith('?') ? search.slice(1) : search);
   return normalizeFlagList(params.getAll('flags'));
 }
@@ -1069,42 +1099,56 @@ export function matchingPresetId(
   return bestId;
 }
 
-function normalizeEntries(entries: readonly FlagHubEntry[] | undefined): readonly FlagHubEntry[] {
+function normalizeEntries(entries: readonly unknown[] | undefined): readonly FlagHubEntry[] {
   if (!entries || entries.length === 0) return FLAG_HUB_CATALOG;
-  const validMilestones = new Set<FlagHubMilestoneId>(FLAG_HUB_MILESTONES.map((m) => m.id));
+  const validMilestones = new Set<string>(FLAG_HUB_MILESTONES.map((m) => m.id));
   const out: FlagHubEntry[] = [];
   const seen = new Set<string>();
-  for (const raw of entries) {
-    const id = normalizeFlagToken(raw.id);
-    if (!id || seen.has(id) || !validMilestones.has(raw.milestone)) continue;
+  for (const item of entries) {
+    if (out.length >= MAX_FLAG_HUB_ITEMS) break;
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const raw = item as Record<string, unknown>;
+    const rawId = own(raw, 'id');
+    const rawMilestone = own(raw, 'milestone');
+    const id = typeof rawId === 'string' ? normalizeFlagToken(rawId) : '';
+    if (
+      !id ||
+      seen.has(id) ||
+      typeof rawMilestone !== 'string' ||
+      !validMilestones.has(rawMilestone)
+    ) {
+      continue;
+    }
     seen.add(id);
+    const rawImplies = own(raw, 'implies');
     out.push({
       id,
-      label: raw.label.trim() || id,
-      milestone: raw.milestone,
-      description: raw.description.trim(),
-      implies: raw.implies ? normalizeFlagList(raw.implies) : undefined,
+      label: cleanText(own(raw, 'label')) || id,
+      milestone: rawMilestone as FlagHubMilestoneId,
+      description: cleanText(own(raw, 'description')),
+      implies: Array.isArray(rawImplies) ? normalizeFlagList(rawImplies as string[]) : undefined,
     });
   }
   return out.length > 0 ? out : FLAG_HUB_CATALOG;
 }
 
-function normalizeAvailableFlags(
-  items: readonly FlagHubItem[] | undefined,
-): readonly FlagHubItem[] {
+function normalizeAvailableFlags(items: readonly unknown[] | undefined): readonly FlagHubItem[] {
   if (!items || items.length === 0) return [];
   const out: FlagHubItem[] = [];
   const seen = new Set<string>();
-  for (const raw of items) {
-    if (!raw || typeof raw !== 'object') continue;
-    const name = normalizeFlagToken(typeof raw.name === 'string' ? raw.name : '');
+  for (const item of items) {
+    if (out.length >= MAX_FLAG_HUB_ITEMS) break;
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const raw = item as Record<string, unknown>;
+    const rawName = own(raw, 'name');
+    const name = normalizeFlagToken(typeof rawName === 'string' ? rawName : '');
     if (!name || seen.has(name)) continue;
     seen.add(name);
     out.push({
       name,
-      task: typeof raw.task === 'string' ? raw.task.trim() : '',
-      turnsOn: typeof raw.turnsOn === 'string' ? raw.turnsOn.trim() : '',
-      active: raw.active === true,
+      task: cleanText(own(raw, 'task')),
+      turnsOn: cleanText(own(raw, 'turnsOn')),
+      active: own(raw, 'active') === true,
     });
   }
   return out;
@@ -1130,60 +1174,70 @@ export function mergeEntriesWithAvailable(
   return extras.length > 0 ? [...baseEntries, ...extras] : baseEntries;
 }
 
-function normalizePresets(presets: readonly FlagHubPreset[] | undefined): readonly FlagHubPreset[] {
+function normalizePresets(presets: readonly unknown[] | undefined): readonly FlagHubPreset[] {
   if (!presets || presets.length === 0) return FLAG_HUB_PRESETS;
   const out: FlagHubPreset[] = [];
   const seen = new Set<string>();
-  for (const raw of presets) {
-    const id = normalizeFlagToken(raw.id);
-    const flags = normalizeFlagList(raw.flags);
+  for (const item of presets) {
+    if (out.length >= MAX_FLAG_HUB_ITEMS) break;
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const raw = item as Record<string, unknown>;
+    const rawId = own(raw, 'id');
+    const rawFlags = own(raw, 'flags');
+    const id = typeof rawId === 'string' ? normalizeFlagToken(rawId) : '';
+    const flags = Array.isArray(rawFlags) ? normalizeFlagList(rawFlags as string[]) : [];
     if (!id || seen.has(id) || flags.length === 0) continue;
     seen.add(id);
     out.push({
       id,
-      label: raw.label.trim() || id,
-      summary: raw.summary.trim(),
+      label: cleanText(own(raw, 'label')) || id,
+      summary: cleanText(own(raw, 'summary')),
       flags,
     });
   }
   return out.length > 0 ? out : FLAG_HUB_PRESETS;
 }
 
-function normalizeWorkbenches(
-  items: readonly FlagHubWorkbench[] | undefined,
-): readonly FlagHubWorkbench[] {
+function normalizeWorkbenches(items: readonly unknown[] | undefined): readonly FlagHubWorkbench[] {
   if (!items || items.length === 0) return FLAG_HUB_WORKBENCHES;
   const out: FlagHubWorkbench[] = [];
   const seen = new Set<string>();
-  for (const raw of items) {
-    const id = normalizeFlagToken(raw.id);
-    const href = sanitizeWorkbenchHref(typeof raw.href === 'string' ? raw.href : '');
+  for (const item of items) {
+    if (out.length >= MAX_FLAG_HUB_ITEMS) break;
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const raw = item as Record<string, unknown>;
+    const rawId = own(raw, 'id');
+    const rawHref = own(raw, 'href');
+    const id = typeof rawId === 'string' ? normalizeFlagToken(rawId) : '';
+    const href = sanitizeWorkbenchHref(typeof rawHref === 'string' ? rawHref : '');
     if (!id || !href || seen.has(id)) continue;
     seen.add(id);
     out.push({
       id,
-      label: raw.label.trim() || id,
-      pkg: raw.pkg.trim() || 'pkg',
-      summary: raw.summary.trim(),
+      label: cleanText(own(raw, 'label')) || id,
+      pkg: cleanText(own(raw, 'pkg'), 48) || 'pkg',
+      summary: cleanText(own(raw, 'summary')),
       href,
     });
   }
   return out.length > 0 ? out : FLAG_HUB_WORKBENCHES;
 }
 
-function normalizeControls(
-  items: readonly FlagHubControlEntry[] | undefined,
-): readonly FlagHubControlEntry[] {
+function normalizeControls(items: readonly unknown[] | undefined): readonly FlagHubControlEntry[] {
   if (!items || items.length === 0) return FLAG_HUB_CONTROLS;
   const out: FlagHubControlEntry[] = [];
   const seen = new Set<string>();
-  for (const raw of items) {
-    if (!raw || typeof raw !== 'object') continue;
-    const id = normalizeFlagToken(typeof raw.id === 'string' ? raw.id : '');
-    const keys = typeof raw.keys === 'string' ? raw.keys.trim() : '';
-    const action = typeof raw.action === 'string' ? raw.action.trim() : '';
-    const summary = typeof raw.summary === 'string' ? raw.summary.trim() : '';
-    const flag = typeof raw.flag === 'string' ? normalizeFlagToken(raw.flag) : '';
+  for (const item of items) {
+    if (out.length >= MAX_FLAG_HUB_ITEMS) break;
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const raw = item as Record<string, unknown>;
+    const rawId = own(raw, 'id');
+    const rawFlag = own(raw, 'flag');
+    const id = normalizeFlagToken(typeof rawId === 'string' ? rawId : '');
+    const keys = cleanText(own(raw, 'keys'), 48);
+    const action = cleanText(own(raw, 'action'), 64);
+    const summary = cleanText(own(raw, 'summary'));
+    const flag = typeof rawFlag === 'string' ? normalizeFlagToken(rawFlag) : '';
     if (!id || !keys || !action || seen.has(id)) continue;
     seen.add(id);
     out.push({
@@ -1198,41 +1252,46 @@ function normalizeControls(
 }
 
 export function normalizeFlagHubDetail(raw: unknown): NormalizedFlagHubDetail {
-  const src = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
-  const hasActive = typeof src.active === 'boolean';
+  const src =
+    raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+  const rawActive = own(src, 'active');
+  const rawVisible = own(src, 'visible');
+  const rawOpen = own(src, 'open');
+  const hasActive = typeof rawActive === 'boolean';
   // If `active` is passed (`web-flag-hub-flag`), `active` toggles panel pill presence while
   // `open` or `visible` opens/closes the modal dialog. Otherwise `visible` controls pill presence.
-  const visible = hasActive ? (src.active as boolean) : src.visible === true;
+  const visible = hasActive ? (rawActive as boolean) : rawVisible === true;
   const open =
-    typeof src.open === 'boolean'
-      ? src.open
-      : hasActive && typeof src.visible === 'boolean'
-        ? (src.visible as boolean)
+    typeof rawOpen === 'boolean'
+      ? rawOpen
+      : hasActive && typeof rawVisible === 'boolean'
+        ? (rawVisible as boolean)
         : undefined;
-  const keepHubFlag = typeof src.keepHubFlag === 'boolean' ? src.keepHubFlag : true;
+  const rawKeep = own(src, 'keepHubFlag');
+  const keepHubFlag = typeof rawKeep === 'boolean' ? rawKeep : true;
+  const rawAvailable = own(src, 'availableFlags');
   const availableFlags = normalizeAvailableFlags(
-    Array.isArray(src.availableFlags) ? (src.availableFlags as FlagHubItem[]) : undefined,
+    Array.isArray(rawAvailable) ? rawAvailable : undefined,
   );
   const fromAvailableActive = availableFlags.filter((i) => i.active).map((i) => i.name);
+  const rawActiveFlags = own(src, 'activeFlags');
   const activeFlags = normalizeFlagList([
-    ...(Array.isArray(src.activeFlags) ? (src.activeFlags as string[]) : []),
+    ...(Array.isArray(rawActiveFlags) ? (rawActiveFlags as string[]) : []),
     ...fromAvailableActive,
   ]);
-  const baseEntries = normalizeEntries(
-    Array.isArray(src.entries) ? (src.entries as FlagHubEntry[]) : undefined,
-  );
+  const rawEntries = own(src, 'entries');
+  const baseEntries = normalizeEntries(Array.isArray(rawEntries) ? rawEntries : undefined);
   const entries = mergeEntriesWithAvailable(baseEntries, availableFlags);
-  const presets = normalizePresets(
-    Array.isArray(src.presets) ? (src.presets as FlagHubPreset[]) : undefined,
-  );
+  const rawPresets = own(src, 'presets');
+  const presets = normalizePresets(Array.isArray(rawPresets) ? rawPresets : undefined);
+  const rawWorkbenches = own(src, 'workbenches');
   const workbenches = normalizeWorkbenches(
-    Array.isArray(src.workbenches) ? (src.workbenches as FlagHubWorkbench[]) : undefined,
+    Array.isArray(rawWorkbenches) ? rawWorkbenches : undefined,
   );
-  const controls = normalizeControls(
-    Array.isArray(src.controls) ? (src.controls as FlagHubControlEntry[]) : undefined,
-  );
-  const note = typeof src.note === 'string' ? src.note.trim() : '';
-  const urlPreview = typeof src.urlPreview === 'string' ? src.urlPreview.trim() : '';
+  const rawControls = own(src, 'controls');
+  const controls = normalizeControls(Array.isArray(rawControls) ? rawControls : undefined);
+  const note = cleanText(own(src, 'note'));
+  const urlPreview = cleanText(own(src, 'urlPreview'), 512);
   return {
     visible,
     open,

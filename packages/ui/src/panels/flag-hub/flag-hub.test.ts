@@ -9,6 +9,8 @@ import {
   FLAG_HUB_PRESETS,
   FLAG_HUB_WORKBENCHES,
   formatFlagsQuery,
+  MAX_FLAG_HUB_ITEMS,
+  MAX_FLAG_HUB_TEXT_LEN,
   matchingPresetId,
   normalizeFlagHubDetail,
   normalizeFlagList,
@@ -324,5 +326,72 @@ describe('ui-flag-hub types & flag list helpers', () => {
     expect(fcBlock).toContain('.aw-flaghub-chip-desc');
     expect(fcBlock).toContain('color: inherit;');
     expect(fcBlock).toContain('outline: 2px solid Highlight;');
+  });
+
+  it('guards null/array/malformed entries, blocks prototype-inherited fields, caps items/text, strips control chars & ships 5th Clean View + 100dvw clamp', () => {
+    expect(sanitizeWorkbenchHref(null as unknown as string)).toBe('');
+    expect(normalizeFlagToken(42 as unknown as string)).toBe('');
+    expect(parseFlagsQuery(undefined as unknown as string)).toEqual([]);
+
+    const protoDetail = Object.create({
+      active: true,
+      visible: true,
+      open: true,
+      activeFlags: ['fauna'],
+      note: 'Proto Note',
+      urlPreview: '/r/proto',
+    });
+    const cleanProto = normalizeFlagHubDetail(protoDetail);
+    expect(cleanProto.visible).toBe(false);
+    expect(cleanProto.open).toBeUndefined();
+    expect(cleanProto.activeFlags).toEqual([]);
+    expect(cleanProto.note).toBe('');
+    expect(cleanProto.urlPreview).toBe('');
+
+    expect(normalizeFlagHubDetail([]).visible).toBe(false);
+
+    // Non-object / malformed entries, presets, and workbenches must not throw TypeError.
+    const safe = normalizeFlagHubDetail({
+      visible: true,
+      entries: [
+        null,
+        [],
+        { id: 'demo-flag', milestone: 'm2-craft-audio', label: 123, description: null },
+        { id: 'bad-ms', milestone: '__proto__', label: 'Bad', description: 'Bad' },
+      ],
+      presets: [null, [], { id: 'demo-preset', label: 99, summary: undefined, flags: ['fauna'] }],
+      workbenches: [
+        null,
+        [],
+        { id: 'demo-wb', label: null, pkg: 42, summary: {}, href: '/wb/ui/' },
+      ],
+      note: `Ready\u0007\u001b ${'N'.repeat(MAX_FLAG_HUB_TEXT_LEN + 20)}`,
+      urlPreview: '/r/amber\u0000\u009b?flags=flag-hub',
+    });
+    expect(safe.entries).toEqual([
+      {
+        id: 'demo-flag',
+        label: 'demo-flag',
+        milestone: 'm2-craft-audio',
+        description: '',
+        implies: undefined,
+      },
+    ]);
+    expect(safe.presets).toEqual([
+      { id: 'demo-preset', label: 'demo-preset', summary: '', flags: ['fauna'] },
+    ]);
+    expect(safe.workbenches).toEqual([
+      { id: 'demo-wb', label: 'demo-wb', pkg: 'pkg', summary: '', href: '/wb/ui/' },
+    ]);
+    expect(safe.note.length).toBe(MAX_FLAG_HUB_TEXT_LEN);
+    expect(safe.note).not.toContain('\u0007');
+    expect(safe.urlPreview).toBe('/r/amber?flags=flag-hub');
+
+    const overFlags = Array.from({ length: MAX_FLAG_HUB_ITEMS + 15 }, (_, i) => `flag-${i}`);
+    expect(normalizeFlagList(overFlags)).toHaveLength(MAX_FLAG_HUB_ITEMS);
+
+    expect(FLAG_HUB_CSS).toContain('.aw-clean .aw-panel.aw-p-flag-hub');
+    expect(FLAG_HUB_CSS).toContain('.aw-clean dialog.aw-flaghub-dialog');
+    expect(FLAG_HUB_CSS).toContain('width: min(46rem, calc(100dvw - 2rem));');
   });
 });
