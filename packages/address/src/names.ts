@@ -28,9 +28,13 @@ export function normaliseRingName(input: string): string {
 
 function unitRand(rand: () => number): number {
   if (typeof rand !== 'function') return 0;
-  const v = rand();
-  if (!Number.isFinite(v) || v <= 0) return 0;
-  return v >= 1 ? 1 - Number.EPSILON : v;
+  try {
+    const v = rand();
+    if (typeof v !== 'number' || !Number.isFinite(v) || v <= 0) return 0;
+    return v >= 1 ? 1 - Number.EPSILON : v;
+  } catch {
+    return 0;
+  }
 }
 
 /** A random pronounceable name of two or three words, each two or three syllables, for "New world". */
