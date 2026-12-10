@@ -43,7 +43,8 @@ describe('flags/building (#1382)', () => {
 
     const cleanup = buildingFlag.apply?.(fakeApp());
     expect(typeof cleanup).toBe('function');
-    await new Promise((r) => setTimeout(r, 40));
+    await import('../building/boot.ts');
+    for (let i = 0; i < 6; i++) await Promise.resolve();
     cleanup?.();
     cleanup?.();
   });

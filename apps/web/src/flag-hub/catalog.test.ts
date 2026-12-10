@@ -8,7 +8,7 @@ import {
   matchingPresetId,
   normalizeFlagHubDetail,
 } from '@arcward/ui';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { App } from '../app.ts';
 import flagHubFlag, { FLAG_HUB_FLAG } from '../flags/flag-hub.ts';
 import { allFlags, flagsOn } from '../skeleton/flags.ts';
@@ -115,16 +115,13 @@ describe('flag-hub catalog & default-off guard (#1793)', () => {
 
     // Wait for dynamic import('../skeleton/flags.ts') inside attachFlagHub to settle.
     let latestDetail: FlagHubDetail | undefined;
-    for (let i = 0; i < 20; i++) {
+    await vi.waitFor(() => {
       const candidate = [...emitted].reverse().find((e) => e.type === FLAG_HUB_EVENT)?.detail as
         | FlagHubDetail
         | undefined;
-      if (candidate?.availableFlags && candidate.availableFlags.length === registered.length) {
-        latestDetail = candidate;
-        break;
-      }
-      await new Promise((r) => setTimeout(r, 10));
-    }
+      expect(candidate?.availableFlags?.length).toBe(registered.length);
+      latestDetail = candidate;
+    });
 
     expect(latestDetail).toBeDefined();
     const items = latestDetail?.availableFlags ?? [];

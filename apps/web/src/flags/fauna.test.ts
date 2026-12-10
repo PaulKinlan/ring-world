@@ -59,7 +59,8 @@ describe('flags/fauna (#1356)', () => {
 
     const stop = faunaFlag.apply?.(fakeApp());
     expect(typeof stop).toBe('function');
-    await new Promise((r) => setTimeout(r, 40));
+    await import('../fauna/boot.ts');
+    for (let i = 0; i < 6; i++) await Promise.resolve();
     stop?.();
     offConfigure?.();
   });
