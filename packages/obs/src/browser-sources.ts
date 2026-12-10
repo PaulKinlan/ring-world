@@ -15,7 +15,13 @@ export function observeReports(): Stop {
   const RO = (globalThis as { ReportingObserver?: typeof ReportingObserver }).ReportingObserver;
   if (!RO) return () => {};
   const handle = (reports: Report[]) => {
-    for (const r of reports) obs.event(`report.${r.type}`, reportData(r));
+    if (!Array.isArray(reports)) return;
+    for (const r of reports) {
+      if (!r || typeof r !== 'object' || typeof r.type !== 'string' || r.type.length === 0) {
+        continue;
+      }
+      obs.event(`report.${r.type}`, reportData(r));
+    }
   };
   let ro: ReportingObserver;
   try {
@@ -106,7 +112,16 @@ export function observePerformance(): Stop {
       scripts?: Array<{ sourceURL?: string; invoker?: string; duration: number }>;
     };
     const top = Array.isArray(l.scripts)
-      ? [...l.scripts].sort((a, b) => (b.duration ?? 0) - (a.duration ?? 0)).slice(0, 3)
+      ? l.scripts
+          .filter((s): s is NonNullable<typeof s> => s !== null && typeof s === 'object')
+          .sort((a, b) => {
+            const da =
+              typeof a.duration === 'number' && Number.isFinite(a.duration) ? a.duration : 0;
+            const db =
+              typeof b.duration === 'number' && Number.isFinite(b.duration) ? b.duration : 0;
+            return db - da;
+          })
+          .slice(0, 3)
       : [];
     const epochStart = performance.timeOrigin + e.startTime;
     obs.event('loaf', {
@@ -116,8 +131,8 @@ export function observePerformance(): Stop {
         ? Math.round(l.blockingDuration as number)
         : 0,
       scripts: top.map((s) => ({
-        src: scrubUrl(s.sourceURL ?? ''),
-        invoker: scrubText(s.invoker ?? ''),
+        src: scrubUrl(typeof s.sourceURL === 'string' ? s.sourceURL : ''),
+        invoker: scrubText(typeof s.invoker === 'string' ? s.invoker : ''),
         ms: Number.isFinite(s.duration) ? Math.round(s.duration) : 0,
       })),
     });
@@ -161,6 +176,7 @@ export function observePerformance(): Stop {
 
 /** Script errors and rejected promises on the page itself. */
 export function observePageErrors(target: EventTarget = globalThis): Stop {
+  if (!target || typeof target.addEventListener !== 'function') return () => {};
   const onError = (ev: Event) => {
     const e = ev as ErrorEvent;
     obs.errorFrom(
@@ -175,8 +191,16 @@ export function observePageErrors(target: EventTarget = globalThis): Stop {
   target.addEventListener('error', onError);
   target.addEventListener('unhandledrejection', onRejection);
   return () => {
-    target.removeEventListener('error', onError);
-    target.removeEventListener('unhandledrejection', onRejection);
+    try {
+      target.removeEventListener('error', onError);
+    } catch {
+      // Isolate removal error so unhandledrejection listener is still detached.
+    }
+    try {
+      target.removeEventListener('unhandledrejection', onRejection);
+    } catch {
+      // Ignore teardown removal error.
+    }
   };
 }
 
@@ -185,22 +209,30 @@ export function observeMemory(): Stop {
   const p = performance as Performance & {
     measureUserAgentSpecificMemory?: () => Promise<{ bytes: number }>;
   };
-  if (!globalThis.crossOriginIsolated || !p.measureUserAgentSpecificMemory) return () => {};
+  if (!globalThis.crossOriginIsolated || typeof p.measureUserAgentSpecificMemory !== 'function') {
+    return () => {};
+  }
   let stopped = false;
   const measure = () => {
     if (stopped) return;
     try {
-      p.measureUserAgentSpecificMemory?.().then(
-        (m) => {
-          if (!stopped && m && typeof m.bytes === 'number') obs.gauge('mem.ua.bytes', m.bytes);
-        },
-        () => {},
-      );
+      const pending = p.measureUserAgentSpecificMemory?.();
+      if (typeof pending?.then === 'function') {
+        pending.then(
+          (m) => {
+            if (!stopped && m && typeof m.bytes === 'number' && Number.isFinite(m.bytes)) {
+              obs.gauge('mem.ua.bytes', m.bytes);
+            }
+          },
+          () => {},
+        );
+      }
     } catch {
       // Ignore synchronous SecurityError / NotAllowedError from memory API.
     }
   };
   const id = setInterval(measure, MEMORY_EVERY_MS);
+  (id as { unref?: () => void }).unref?.();
   return () => {
     stopped = true;
     clearInterval(id);

@@ -447,4 +447,40 @@ describe('hub context', () => {
     ch.port1.close();
     ch.port2.close();
   });
+
+  it('guards non-object record.d on replay strip/attach, duplicate ports, invalid sinks/providers, and non-DOM observePage', async () => {
+    initObs({ thread: 'main', dev: false });
+    const ch = new MessageChannel();
+    hub = startHub({
+      endpoint: '/_/obs',
+      ctx,
+      ports: [ch.port1, ch.port1],
+      flushMs: 60000,
+      telemetry: false,
+      allowCrashReplayUpload: false,
+      observePage: true,
+    });
+    const got: ObsRecord[] = [];
+    hub.addSink({ name: 'cap', write: (rs) => got.push(...rs) });
+    hub.addSink({ name: 'bad' } as unknown as { name: string; write: () => void });
+    hub.setCrashReplayProvider('not-a-fn' as unknown as () => string);
+    hub.setContext(['not-plain'] as unknown as Partial<ObsContext>);
+
+    // Worker record with primitive/array `d` must not throw TypeError on `'replay' in r.d`.
+    ch.port2.postMessage({
+      v: 1,
+      type: 'obs',
+      records: [
+        { k: 'event', n: 'prim-d', th: 'sim', t: nowEpoch(), d: 'primitive' },
+        { k: 'error', th: 'sim', t: nowEpoch(), msg: 'arr-d', d: ['a'] },
+      ],
+    });
+    await vi.waitFor(() => {
+      expect(got.some((r) => r.k === 'event' && r.n === 'prim-d')).toBe(true);
+    });
+    expect(got.some((r) => r.k === 'error' && r.msg === 'arr-d')).toBe(true);
+    expect(() => hub?.stop()).not.toThrow();
+    ch.port1.close();
+    ch.port2.close();
+  });
 });
