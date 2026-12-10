@@ -139,6 +139,8 @@ function makeFrameCtx(
     beginRenderPass(desc: GPURenderPassDescriptor) {
       const depthReadOnly = Boolean(desc.depthStencilAttachment?.depthReadOnly);
       return {
+        setViewport() {},
+        setScissorRect() {},
         setPipeline() {},
         setBindGroup() {},
         draw(vertexCount: number, instanceCount = 1) {

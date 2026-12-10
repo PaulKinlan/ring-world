@@ -424,6 +424,13 @@ export class LagoonTurtlesPass implements RenderPass {
         },
       });
       try {
+        applySharedColorViewport(
+          passEnc,
+          hifiCtx.targets?.internalWidth,
+          hifiCtx.targets?.internalHeight,
+          ctx.width,
+          ctx.height,
+        );
         passEnc.setPipeline(this.#pipeline);
         passEnc.setBindGroup(0, this.#bindGroup);
         passEnc.draw(6, packed.visibleCount, 0, 0);
