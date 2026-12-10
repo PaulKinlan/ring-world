@@ -3,6 +3,10 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
+  "sideEffects": [
+    "./src/*/worklet.ts",
+    "./src/worklet/*.ts"
+  ],
   "description": "AudioWorklet sound. M1: a wind skeleton.",
   "exports": {
     ".": "./src/index.ts"

@@ -3,6 +3,7 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
+  "sideEffects": false,
   "description": "Telemetry: spans, histograms, counters, events, errors, browser reports, and the main-thread hub.",
   "exports": {
     ".": "./src/index.ts"

@@ -3,6 +3,7 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
+  "sideEffects": false,
   "description": "Day and night per light scheme: star direction and how lit a place is, plus GPU uniform packing.",
   "exports": {
     ".": "./src/index.ts"

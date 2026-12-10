@@ -3,6 +3,7 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
+  "sideEffects": false,
   "description": "Periodic lattice noise and fractal combinations that wrap exactly round the ring.",
   "exports": {
     ".": "./src/index.ts"

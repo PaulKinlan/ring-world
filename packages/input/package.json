@@ -3,6 +3,7 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
+  "sideEffects": false,
   "description": "Main-thread input capture into the shared input snapshot.",
   "exports": {
     ".": "./src/index.ts"
