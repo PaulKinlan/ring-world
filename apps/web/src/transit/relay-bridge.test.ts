@@ -3,15 +3,29 @@
 import { absS, type RingPos, type RingSpec } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { ringSpecFromName } from '@arcward/ringspec';
+import { listWorldGenerators } from '@arcward/worldgen';
 import { describe, expect, it } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
-import { attachTransitBoot, TRANSIT_RELAY_REPAIRED_EVENT } from './boot.ts';
+import {
+  attachTransitBoot,
+  resolveWebTransitGeneratorFlavor,
+  shouldCloseTransitOnEscape,
+  shouldIgnoreTransitHotkey,
+  TRANSIT_FLAVOR_GENERATORS,
+  TRANSIT_GENERATOR_FLAVORS,
+  TRANSIT_HOTKEY_CODE,
+  TRANSIT_RELAY_REPAIRED_EVENT,
+  TRANSIT_V3_CSS,
+  TRANSIT_V3_STYLE_ID,
+} from './boot.ts';
 import {
   applyRelaySpeedToRideS,
+  createWebTransitCorridorContext,
   createWebTransitTimetableSample,
   defaultRelayStageForSpec,
   isWebTransitPosOnOptionBWindow,
   resolveWebTransitOptionBBandPairs,
+  sampleWebTransitCorridorContextInto,
   sampleWebTransitTimetableInto,
   snapTransitArrivalToSafeLandStrip,
   type TransitRelayRepairedDetail,
@@ -237,5 +251,212 @@ describe('web-transit M4/M5 Relay Bridge, Option B Disembarkation & Live Timetab
     );
     // Real budget < 0.05 ms/call; Rule-9 10x CI threshold = 0.50 ms/call
     expect(perCallMs).toBeLessThan(0.5);
+  });
+
+  it('covers all >= 24 live worldgen generators plus graceful future-slug fallback (#5124)', () => {
+    const liveGenerators = listWorldGenerators();
+    expect(liveGenerators.length).toBeGreaterThanOrEqual(24);
+    expect(TRANSIT_FLAVOR_GENERATORS.length).toBeGreaterThanOrEqual(24);
+
+    for (const gen of liveGenerators) {
+      const slug = gen.id;
+      const flavor = resolveWebTransitGeneratorFlavor({ generator: slug });
+      expect(flavor.generator).toBe(slug);
+      expect(flavor.corridorTitle.length).toBeGreaterThan(4);
+      expect(flavor.tubeProfile.length).toBeGreaterThan(8);
+      expect(flavor.stationPrefix.length).toBeGreaterThan(1);
+    }
+
+    // Spot-check the newest generators + O'Neill banded
+    for (const slug of [
+      'sea-stacks-v1',
+      'limestone-cenotes-v1',
+      'mangrove-deltas-v1',
+      'obsidian-steppes-v1',
+      'bioluminescent-fjords-v1',
+      'redwood-calderas-v1',
+      'oneill-banded-v1',
+    ]) {
+      expect(TRANSIT_GENERATOR_FLAVORS[slug]).toBeDefined();
+    }
+
+    // Spot-check the 4 newest generators + O'Neill banded
+    expect(resolveWebTransitGeneratorFlavor({ generator: 'sea-stacks-v1' }).corridorTitle).toBe(
+      'Sea-Stack Causeway',
+    );
+    expect(
+      resolveWebTransitGeneratorFlavor({ generator: 'limestone-cenotes-v1' }).corridorTitle,
+    ).toBe('Cenote Aqueduct Vault');
+    expect(
+      resolveWebTransitGeneratorFlavor({ generator: 'mangrove-deltas-v1' }).corridorTitle,
+    ).toBe('Mangrove Piling Viaduct');
+    expect(
+      resolveWebTransitGeneratorFlavor({ generator: 'obsidian-steppes-v1' }).corridorTitle,
+    ).toBe('Obsidian Glass Tunnel');
+    expect(resolveWebTransitGeneratorFlavor({ generator: 'oneill-banded-v1' }).corridorTitle).toBe(
+      'Banded Cylinder Spine',
+    );
+
+    // Graceful 25+ future-slug fallback
+    const future = resolveWebTransitGeneratorFlavor({ generator: 'crystal-caverns-v9' });
+    expect(future.generator).toBe('crystal-caverns-v9');
+    expect(future.corridorTitle).toBe('Crystal Caverns Corridor');
+  });
+
+  it('handles defaulted oneill-banded-v1 (omitted bands), multi-tile absS(pos), and glass-bay crossing context (#5124)', () => {
+    const base = ringSpecFromName('island-three', { ringClass: 'bishop' }).spec;
+    const { bands: _omit, ...withoutBands } = base;
+    const oneillDefaulted: RingSpec = {
+      ...withoutBands,
+      ends: 'caps',
+      circumferenceM: 20_480,
+      radiusM: 3_259,
+      widthM: 32_000,
+      generator: 'oneill-banded-v1',
+    };
+    const oneillOptionA: RingSpec = {
+      ...withoutBands,
+      ends: 'caps',
+      bands: 1,
+      circumferenceM: 20_480,
+      radiusM: 3_259,
+      widthM: 32_000,
+      generator: 'oneill-habitat-v1',
+    };
+
+    expect(resolveWebTransitOptionBBandPairs(oneillDefaulted)).toBe(3);
+    expect(resolveWebTransitOptionBBandPairs(oneillOptionA)).toBe(0);
+
+    // Multi-tile ts0 > 0 glass window position on Land-Strip pair #2
+    const glassAbsS = oneillDefaulted.circumferenceM * (1.72 / 3);
+    const glassPos: RingPos = {
+      ts0: Math.floor(glassAbsS / 64),
+      s: glassAbsS % 64,
+      u: 400,
+      h: 18,
+    };
+    expect(glassPos.ts0).toBeGreaterThan(100);
+    expect(isWebTransitPosOnOptionBWindow(oneillDefaulted, glassPos)).toBe(true);
+
+    const outPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+    expect(snapTransitArrivalToSafeLandStrip(oneillDefaulted, glassPos, outPos)).toBe(true);
+    expect(isWebTransitPosOnOptionBWindow(oneillDefaulted, outPos)).toBe(false);
+
+    // Active ride over glass bay reports Pressure Shielded Under-Floor Glass-Bay Crossing
+    const ctx = createWebTransitCorridorContext();
+    sampleWebTransitCorridorContextInto(oneillDefaulted, glassPos, true, 'online', ctx);
+    expect(ctx.optionBPairs).toBe(3);
+    expect(ctx.crossingGlassBay).toBe(true);
+    expect(ctx.anchorSummary).toContain('Under-Floor Glass-Bay Crossing');
+    expect(ctx.corridorSpeedFactor).toBe(WEB_TRANSIT_RELAY_SPEED_BOOST.online);
+
+    // Safe land strip reports anchored Land Strip N/3
+    sampleWebTransitCorridorContextInto(oneillDefaulted, outPos, false, 'salvaged', ctx);
+    expect(ctx.crossingGlassBay).toBe(false);
+    expect(ctx.landStripIndex).toBeGreaterThanOrEqual(1);
+    expect(ctx.landStripIndex).toBeLessThanOrEqual(3);
+    expect(ctx.anchorSummary).toContain(`Land Strip ${ctx.landStripIndex}/3 Anchored`);
+
+    // Option A reports Full-Hull Spine
+    sampleWebTransitCorridorContextInto(oneillOptionA, glassPos, false, 'online', ctx);
+    expect(ctx.optionBPairs).toBe(0);
+    expect(ctx.crossingGlassBay).toBe(false);
+    expect(ctx.anchorSummary).toContain('Option A');
+  });
+
+  it('guards Clean View (body.aw-clean), IME 229, noActiveDoc Escape, and forced-colors CSS hygiene (#5124)', () => {
+    const cleanBodyDoc = {
+      activeElement: null,
+      documentElement: { classList: { contains: () => false } },
+      body: { classList: { contains: (c: string) => c === 'aw-clean' } },
+      querySelector: () => null,
+      querySelectorAll: () => [],
+    } as unknown as Document;
+
+    const normalDoc = {
+      activeElement: null,
+      documentElement: { classList: { contains: () => false } },
+      body: { classList: { contains: () => false } },
+      querySelector: () => null,
+      querySelectorAll: () => [],
+    } as unknown as Document;
+
+    const zEv = {
+      code: TRANSIT_HOTKEY_CODE,
+      key: 'z',
+      repeat: false,
+      ctrlKey: false,
+      metaKey: false,
+      altKey: false,
+      shiftKey: false,
+      defaultPrevented: false,
+      isComposing: false,
+      keyCode: 90,
+      target: null,
+    } as unknown as KeyboardEvent;
+
+    const escEv = {
+      code: 'Escape',
+      key: 'Escape',
+      repeat: false,
+      ctrlKey: false,
+      metaKey: false,
+      altKey: false,
+      shiftKey: false,
+      defaultPrevented: false,
+      isComposing: false,
+      keyCode: 27,
+      target: null,
+    } as unknown as KeyboardEvent;
+
+    // body.aw-clean blocks both KeyZ and Escape
+    expect(shouldIgnoreTransitHotkey(zEv, cleanBodyDoc)).toBe(true);
+    expect(shouldCloseTransitOnEscape(escEv, cleanBodyDoc, true)).toBe(false);
+
+    // Normal open dialog closes on unmodified Escape, ignored when closed or IME/modifiers/editable
+    expect(shouldCloseTransitOnEscape(escEv, normalDoc, false)).toBe(false);
+    expect(shouldCloseTransitOnEscape(escEv, normalDoc, true)).toBe(true);
+    expect(
+      shouldCloseTransitOnEscape(
+        { ...escEv, keyCode: 229 } as unknown as KeyboardEvent,
+        normalDoc,
+        true,
+      ),
+    ).toBe(false);
+    expect(
+      shouldCloseTransitOnEscape(
+        { ...escEv, isComposing: true } as unknown as KeyboardEvent,
+        normalDoc,
+        true,
+      ),
+    ).toBe(false);
+    expect(
+      shouldCloseTransitOnEscape(
+        { ...escEv, target: { tagName: 'INPUT', type: 'text' } } as unknown as KeyboardEvent,
+        normalDoc,
+        true,
+      ),
+    ).toBe(false);
+
+    // Higher stacked modal <dialog open> blocks Escape from closing transit underneath
+    const ownDlg = { tagName: 'DIALOG' } as unknown as Element;
+    const foreignDlg = { tagName: 'DIALOG' } as unknown as Element;
+    const stackedDoc = {
+      activeElement: null,
+      documentElement: { classList: { contains: () => false } },
+      body: { classList: { contains: () => false } },
+      querySelector: (sel: string) => (sel === 'dialog.aw-transit-dialog[open]' ? ownDlg : null),
+      querySelectorAll: (sel: string) => (sel === 'dialog[open]' ? [ownDlg, foreignDlg] : []),
+    } as unknown as Document;
+    expect(shouldCloseTransitOnEscape(escEv, stackedDoc, true)).toBe(false);
+
+    // CSS hygiene: zero !important, Clean View selectors, forced-colors Canvas/CanvasText/Highlight
+    expect(TRANSIT_V3_STYLE_ID).toBe('aw-transit-v3-styles');
+    expect(TRANSIT_V3_CSS).not.toContain('!important');
+    expect(TRANSIT_V3_CSS).toContain('html.aw-clean');
+    expect(TRANSIT_V3_CSS).toContain('body.aw-clean');
+    expect(TRANSIT_V3_CSS).toContain('@media (forced-colors: active)');
+    expect(TRANSIT_V3_CSS).toContain('CanvasText');
+    expect(TRANSIT_V3_CSS).toContain('Highlight');
   });
 });

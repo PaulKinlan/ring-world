@@ -58,12 +58,20 @@ import {
   worstSegmentState,
 } from './contract.ts';
 import {
+  resolveWebTransitGeneratorFlavor,
+  TRANSIT_FLAVOR_GENERATORS,
+  TRANSIT_GENERATOR_FLAVORS,
+  type WebTransitGeneratorFlavor,
+} from './flavor.ts';
+import {
   applyRelaySpeedToRideS,
+  createWebTransitCorridorContext,
   createWebTransitTimetableSample,
   defaultRelayStageForSpec,
   nextMonotonicRelayStage,
   parseRelayStage,
   resolveStationLineClass,
+  sampleWebTransitCorridorContextInto,
   sampleWebTransitTimetableInto,
   snapTransitArrivalToSafeLandStrip,
   TRANSIT_RELAY_REPAIRED_EVENT,
@@ -71,6 +79,7 @@ import {
   type TransitRelayRestoreResult,
   WEB_TRANSIT_RELAY_FREQUENCY_BOOST,
   WEB_TRANSIT_RELAY_SPEED_BOOST,
+  type WebTransitCorridorContext,
   type WebTransitRelayStage,
   type WebTransitTimetableSample,
 } from './relay-bridge.ts';
@@ -81,12 +90,148 @@ import {
 } from './render-bridge.ts';
 
 export {
+  resolveWebTransitGeneratorFlavor,
+  TRANSIT_FLAVOR_GENERATORS,
+  TRANSIT_GENERATOR_FLAVORS,
   TRANSIT_RELAY_REPAIRED_EVENT,
   type TransitRelayRepairedDetail,
   type TransitRelayRestoreResult,
+  type WebTransitCorridorContext,
+  type WebTransitGeneratorFlavor,
   type WebTransitRelayStage,
   type WebTransitTimetableSample,
 };
+
+/** Style element id for the in-dialog Transit v3 corridor/Option-B telemetry strip. */
+export const TRANSIT_V3_STYLE_ID = 'aw-transit-v3-styles';
+
+/** Ref-counted in-dialog CSS (zero floating HUD pills, zero `!important`, full forced-colors & Clean View parity). */
+export const TRANSIT_V3_CSS = `
+.aw-tr-v3-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem 0.65rem;
+  margin: 0 0 0.6rem;
+  padding: 0.44rem 0.65rem;
+  border-radius: 0.48rem;
+  border: 1px solid #3c5476;
+  background: #131c2e;
+  color: #e6eefb;
+  font-size: 0.78em;
+  line-height: 1.35;
+}
+.aw-tr-v3-strip[hidden],
+html.aw-clean .aw-tr-v3-strip,
+body.aw-clean .aw-tr-v3-strip,
+.aw-ui.aw-clean .aw-tr-v3-strip,
+body:has(.aw-ui.aw-clean) .aw-tr-v3-strip {
+  display: none;
+}
+.aw-tr-v3-strip[data-glass-crossing="true"] {
+  border-color: #67e8f9;
+  background: #0f2536;
+  color: #e9fbff;
+}
+.aw-tr-v3-main {
+  display: flex;
+  flex-direction: column;
+  gap: 0.12rem;
+  min-width: 0;
+}
+.aw-tr-v3-title {
+  font-weight: 700;
+  color: #93e5ff;
+}
+.aw-tr-v3-profile {
+  color: #cbd7ea;
+}
+.aw-tr-v3-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+}
+.aw-tr-v3-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.14rem 0.48rem;
+  border-radius: 999px;
+  border: 1px solid #4c6487;
+  background: #182338;
+  color: #f4f7fc;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.aw-tr-v3-strip[data-glass-crossing="true"] .aw-tr-v3-badge[data-role="anchor"] {
+  border-color: #67e8f9;
+  background: #0d3b4c;
+  color: #b8f3ff;
+}
+@media (forced-colors: active) {
+  .aw-tr-v3-strip,
+  .aw-tr-v3-strip[data-glass-crossing="true"] {
+    background: Canvas;
+    color: CanvasText;
+    border: 1px solid CanvasText;
+    forced-color-adjust: auto;
+  }
+  .aw-tr-v3-title,
+  .aw-tr-v3-profile {
+    color: CanvasText;
+  }
+  .aw-tr-v3-badge {
+    background: Canvas;
+    color: CanvasText;
+    border: 1px solid CanvasText;
+  }
+  .aw-tr-v3-strip[data-glass-crossing="true"] .aw-tr-v3-badge[data-role="anchor"] {
+    background: Canvas;
+    color: Highlight;
+    border: 1px solid Highlight;
+  }
+}
+`;
+
+const transitV3StyleRefCount = new WeakMap<Document, number>();
+
+function acquireTransitV3Styles(doc: Document): void {
+  const prev = transitV3StyleRefCount.get(doc) ?? 0;
+  transitV3StyleRefCount.set(doc, prev + 1);
+  if (prev > 0) return;
+  if (typeof doc.getElementById !== 'function' || typeof doc.createElement !== 'function') return;
+  try {
+    if (doc.getElementById(TRANSIT_V3_STYLE_ID)) return;
+    const style = doc.createElement('style');
+    style.id = TRANSIT_V3_STYLE_ID;
+    style.textContent = TRANSIT_V3_CSS;
+    const host = doc.head ?? doc.documentElement;
+    host?.appendChild?.(style);
+  } catch {
+    // Isolate synthetic/stub document style injection errors.
+  }
+}
+
+function releaseTransitV3Styles(doc: Document): void {
+  const count = transitV3StyleRefCount.get(doc) ?? 0;
+  if (count <= 0) return;
+  const next = count - 1;
+  if (next > 0) {
+    transitV3StyleRefCount.set(doc, next);
+    return;
+  }
+  transitV3StyleRefCount.delete(doc);
+  if (typeof doc.getElementById !== 'function') return;
+  try {
+    doc.getElementById(TRANSIT_V3_STYLE_ID)?.remove?.();
+  } catch {
+    // Isolate teardown errors on minimal document stubs.
+  }
+}
+
+const NO_ACTIVE_DOC = { activeElement: null } as const;
 
 /** Collision-free keyboard shortcut toggling the Transit Network selector `<dialog>`. */
 export const TRANSIT_HOTKEY_CODE = 'KeyZ';
@@ -142,6 +287,8 @@ export interface TransitBootHandle {
   getRelayStage(stationId: string): WebTransitRelayStage;
   /** Returns the latest zero-allocation live corridor timetable sample for the active origin station. */
   getTimetable(): Readonly<WebTransitTimetableSample> | null;
+  /** Returns the latest zero-allocation corridor biome flavor & O'Neill Option B land-strip context. */
+  getCorridorContext(): Readonly<WebTransitCorridorContext> | null;
 }
 
 export interface AttachTransitBootOptions {
@@ -204,9 +351,65 @@ function isReducedMotionPreferred(win: Pick<Window, 'matchMedia'> | undefined): 
   }
 }
 
+function isTransitCleanViewActive(doc: Document | null | undefined): boolean {
+  if (!doc || typeof doc !== 'object') return false;
+  try {
+    if (doc.documentElement?.classList?.contains?.('aw-clean')) return true;
+  } catch {
+    // Ignore classList errors on incomplete stub documents.
+  }
+  try {
+    if (doc.body?.classList?.contains?.('aw-clean')) return true;
+  } catch {
+    // Ignore classList errors on incomplete stub documents.
+  }
+  if (typeof doc.querySelector === 'function') {
+    try {
+      if (doc.querySelector('.aw-ui.aw-clean') !== null) return true;
+    } catch {
+      // Ignore querySelector failures on minimal stub documents.
+    }
+  }
+  return false;
+}
+
+function hasForeignModalOverlay(doc: Document, ownDialog: Element | null): boolean {
+  if (typeof doc.querySelectorAll === 'function') {
+    try {
+      const openDialogs = doc.querySelectorAll('dialog[open]');
+      for (let i = 0; i < openDialogs.length; i++) {
+        const dlg = openDialogs[i];
+        if (dlg && dlg !== ownDialog) return true;
+      }
+      const ariaModals = doc.querySelectorAll('[aria-modal="true"]:not([hidden])');
+      for (let i = 0; i < ariaModals.length; i++) {
+        const modal = ariaModals[i];
+        if (!modal || modal === ownDialog) continue;
+        if (ownDialog && typeof ownDialog.contains === 'function' && ownDialog.contains(modal)) {
+          continue;
+        }
+        return true;
+      }
+      return false;
+    } catch {
+      // Fall back to querySelector on stub documents.
+    }
+  }
+  if (typeof doc.querySelector === 'function') {
+    try {
+      const ariaModalOpen = doc.querySelector('[aria-modal="true"]:not([hidden])') !== null;
+      return (hasOpenModalDialog(doc) || ariaModalOpen) && !ownDialog;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
 /**
- * Guards `KeyZ` against modifiers, key-repeat, editable text inputs, `.aw-clean`, and any
- * unrelated modal `<dialog open>` (while allowing `KeyZ` to toggle closed the transit dialog itself).
+ * Guards `KeyZ` against modifiers, key-repeat, editable text inputs, `.aw-clean` (`html`, `body`,
+ * `.aw-ui`), and any unrelated modal `<dialog open>` (while allowing `KeyZ` to toggle closed
+ * the transit dialog itself).
  */
 export function shouldIgnoreTransitHotkey(e: KeyboardEvent, doc: Document): boolean {
   if (!e || !doc) return true;
@@ -222,28 +425,70 @@ export function shouldIgnoreTransitHotkey(e: KeyboardEvent, doc: Document): bool
     }
   }
   if (
-    isEditableKeyTarget(e.target) ||
-    isEditableKeyTarget(composedFirst) ||
-    isEditableKeyTarget(doc.activeElement)
+    isEditableKeyTarget(e.target, NO_ACTIVE_DOC) ||
+    isEditableKeyTarget(composedFirst, NO_ACTIVE_DOC) ||
+    isEditableKeyTarget(doc.activeElement, NO_ACTIVE_DOC)
   ) {
     return true;
   }
-  if (doc.documentElement?.classList?.contains('aw-clean')) return true;
-  let ariaModalOpen = false;
-  let ownDialogOpen = false;
+  if (isTransitCleanViewActive(doc)) return true;
+  let ownDialog: Element | null = null;
   if (typeof doc.querySelector === 'function') {
     try {
-      if (doc.querySelector('.aw-ui.aw-clean') !== null) return true;
-      ariaModalOpen = doc.querySelector('[aria-modal="true"]:not([hidden])') !== null;
-      ownDialogOpen = doc.querySelector('dialog.aw-transit-dialog[open]') !== null;
+      ownDialog = doc.querySelector('dialog.aw-transit-dialog[open]');
     } catch {
-      // Ignore querySelector failures on minimal stub documents.
+      ownDialog = null;
     }
   }
-  if ((hasOpenModalDialog(doc) || ariaModalOpen) && !ownDialogOpen) {
+  if (hasForeignModalOverlay(doc, ownDialog)) {
     return true;
   }
   return false;
+}
+
+/**
+ * Capture-phase `Escape` guard for closing the open Transit Network `<dialog>`.
+ * Guards IME composition (`isComposing` / `keyCode === 229`), `defaultPrevented`, `repeat`,
+ * modifiers, editable text inputs (`noActiveDoc` pattern), Clean View (`html`/`body`/`.aw-ui`),
+ * and higher stacked modal dialogs.
+ */
+export function shouldCloseTransitOnEscape(
+  e: KeyboardEvent,
+  doc: Document,
+  openDialog: boolean,
+): boolean {
+  if (!openDialog || !e || !doc) return false;
+  if (e.key !== 'Escape' && e.code !== 'Escape') return false;
+  if (e.isComposing || e.keyCode === 229 || e.defaultPrevented || e.repeat) return false;
+  if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return false;
+  if (isTransitCleanViewActive(doc)) return false;
+
+  let composedFirst: EventTarget | null = null;
+  if (typeof e.composedPath === 'function') {
+    try {
+      composedFirst = e.composedPath()[0] ?? null;
+    } catch {
+      composedFirst = null;
+    }
+  }
+  if (
+    isEditableKeyTarget(e.target, NO_ACTIVE_DOC) ||
+    isEditableKeyTarget(composedFirst, NO_ACTIVE_DOC) ||
+    isEditableKeyTarget(doc.activeElement, NO_ACTIVE_DOC)
+  ) {
+    return false;
+  }
+
+  let ownDialog: Element | null = null;
+  if (typeof doc.querySelector === 'function') {
+    try {
+      ownDialog = doc.querySelector('dialog.aw-transit-dialog[open]');
+    } catch {
+      ownDialog = null;
+    }
+  }
+  if (hasForeignModalOverlay(doc, ownDialog)) return false;
+  return true;
 }
 
 /**
@@ -283,8 +528,13 @@ export function attachTransitBoot(
       getTimetable(): Readonly<WebTransitTimetableSample> | null {
         return null;
       },
+      getCorridorContext(): Readonly<WebTransitCorridorContext> | null {
+        return null;
+      },
     };
   }
+
+  acquireTransitV3Styles(doc);
 
   let stopped = false;
   let openDialog = false;
@@ -304,6 +554,13 @@ export function attachTransitBoot(
   let lastSnapshot: TransitRidePanelDetail = { active: true, openDialog: false };
   const timetableScratch = createWebTransitTimetableSample();
   let hasTimetable = false;
+  const corridorScratch = createWebTransitCorridorContext();
+  let hasCorridorContext = false;
+  let stripEl: HTMLDivElement | null = null;
+  let stripTitleEl: HTMLSpanElement | null = null;
+  let stripProfileEl: HTMLSpanElement | null = null;
+  let stripAnchorEl: HTMLSpanElement | null = null;
+  let stripRelayEl: HTMLSpanElement | null = null;
 
   const ridePosScratch: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
   const rideLookScratch = { yaw: 0, pitch: 0 };
@@ -357,6 +614,100 @@ export function attachTransitBoot(
     return { ts0: 0, s: 0, u: 0, h: 12 };
   };
 
+  const removeDialogStrip = (): void => {
+    try {
+      stripEl?.remove?.();
+    } catch {
+      // Isolate DOM removal errors on stub documents.
+    }
+    stripEl = null;
+    stripTitleEl = null;
+    stripProfileEl = null;
+    stripAnchorEl = null;
+    stripRelayEl = null;
+  };
+
+  const syncDialogStrip = (): void => {
+    if (stopped || !hasCorridorContext || !openDialog) {
+      if (stripEl) stripEl.hidden = true;
+      return;
+    }
+    if (typeof doc.querySelector !== 'function' || typeof doc.createElement !== 'function') return;
+    let dialogEl: Element | null = null;
+    try {
+      dialogEl = doc.querySelector('dialog.aw-transit-dialog');
+    } catch {
+      return;
+    }
+    if (!dialogEl) return;
+
+    if (!stripEl || stripEl.parentNode !== dialogEl) {
+      try {
+        const root = doc.createElement('div');
+        root.className = 'aw-tr-v3-strip';
+        root.setAttribute('data-transit-v3-strip', 'true');
+        const main = doc.createElement('div');
+        main.className = 'aw-tr-v3-main';
+        const title = doc.createElement('span');
+        title.className = 'aw-tr-v3-title';
+        const profile = doc.createElement('span');
+        profile.className = 'aw-tr-v3-profile';
+        main.appendChild(title);
+        main.appendChild(profile);
+
+        const badges = doc.createElement('div');
+        badges.className = 'aw-tr-v3-badges';
+        const anchor = doc.createElement('span');
+        anchor.className = 'aw-tr-v3-badge';
+        anchor.setAttribute('data-role', 'anchor');
+        const relay = doc.createElement('span');
+        relay.className = 'aw-tr-v3-badge';
+        relay.setAttribute('data-role', 'relay');
+        badges.appendChild(anchor);
+        badges.appendChild(relay);
+
+        root.appendChild(main);
+        root.appendChild(badges);
+
+        const subtitle =
+          typeof dialogEl.querySelector === 'function'
+            ? dialogEl.querySelector('.aw-transit-subtitle')
+            : null;
+        if (subtitle?.nextSibling && typeof dialogEl.insertBefore === 'function') {
+          dialogEl.insertBefore(root, subtitle.nextSibling);
+        } else {
+          dialogEl.appendChild(root);
+        }
+        stripEl = root;
+        stripTitleEl = title;
+        stripProfileEl = profile;
+        stripAnchorEl = anchor;
+        stripRelayEl = relay;
+      } catch {
+        return;
+      }
+    }
+
+    if (!stripEl || !stripTitleEl || !stripProfileEl || !stripAnchorEl || !stripRelayEl) return;
+    stripEl.hidden = !openDialog;
+    stripEl.setAttribute(
+      'data-glass-crossing',
+      corridorScratch.crossingGlassBay ? 'true' : 'false',
+    );
+    stripEl.setAttribute('data-generator', corridorScratch.generator);
+    stripTitleEl.textContent = corridorScratch.corridorTitle;
+    stripProfileEl.textContent = corridorScratch.tubeProfile;
+    stripAnchorEl.textContent = corridorScratch.anchorSummary;
+    const stageLabel =
+      corridorScratch.relayStage === 'online'
+        ? 'Online'
+        : corridorScratch.relayStage === 'salvaged'
+          ? 'Salvaged'
+          : 'Damaged';
+    const etaText = hasTimetable ? ` · Next ${Math.ceil(timetableScratch.nextDepartureEtaS)}s` : '';
+    stripRelayEl.textContent = `Relay ${stageLabel} · ${corridorScratch.corridorSpeedFactor.toFixed(2)}×${etaText}`;
+  };
+
   const dispatchPanel = (detail: TransitRidePanelDetail): void => {
     lastSnapshot = detail;
     if (typeof CustomEvent === 'function') {
@@ -366,6 +717,7 @@ export function attachTransitBoot(
         // Isolate DOM listener throws from transit state transitions.
       }
     }
+    syncDialogStrip();
   };
 
   const renderSender: TransitRideSender | null = opts.renderPort
@@ -514,6 +866,18 @@ export function attachTransitBoot(
     } else {
       hasTimetable = false;
     }
+
+    const activeRelayStage = originStation
+      ? getRelayStage(originStation.id)
+      : defaultRelayStageForSpec(spec);
+    sampleWebTransitCorridorContextInto(
+      spec,
+      pos,
+      ride !== null,
+      activeRelayStage,
+      corridorScratch,
+    );
+    hasCorridorContext = true;
 
     if (stationListDirty) {
       const mergedStations = new Map<string, TransitStation>();
@@ -890,19 +1254,37 @@ export function attachTransitBoot(
         const aborted = ride;
         ride = null;
         emitRenderTelemetry(null);
-        const pos = readPlayerPos();
-        audioBridge.onAbort(pos, activeSpec);
+        const rawPos = readPlayerPos();
+        const safePos: RingPos = {
+          ts0: rawPos.ts0,
+          s: rawPos.s,
+          u: rawPos.u,
+          h: rawPos.h,
+        };
+        const nudgedOffGlass = snapTransitArrivalToSafeLandStrip(activeSpec, rawPos, safePos);
+        audioBridge.onAbort(safePos, activeSpec);
         app.sim?.send({
           v: PROTOCOL_VERSION,
           type: 'setMode',
           mode: aborted.isRimExpress ? 'fly' : 'walk',
         });
-        statusMessage = `Aborted transit ride near ${formatStationName(activeSpec, aborted.from)}.`;
+        if (nudgedOffGlass) {
+          app.sim?.send({
+            v: PROTOCOL_VERSION,
+            type: 'teleport',
+            pos: safePos,
+            look: [0, 0],
+          });
+        }
+        statusMessage = nudgedOffGlass
+          ? `Aborted transit ride — anchored safely to Land Strip near ${formatStationName(activeSpec, aborted.from)}.`
+          : `Aborted transit ride near ${formatStationName(activeSpec, aborted.from)}.`;
         obs.event('transit.ride.aborted', {
           fromId: aborted.from.id,
           toId: aborted.to.id,
+          nudgedOffGlass,
         });
-        dispatchPanel(buildSnapshot(activeSpec, pos));
+        dispatchPanel(buildSnapshot(activeSpec, safePos));
         break;
       }
     }
@@ -1039,6 +1421,13 @@ export function attachTransitBoot(
   const onKeyDown = (ev: Event): void => {
     if (stopped) return;
     const ke = ev as KeyboardEvent;
+    if (shouldCloseTransitOnEscape(ke, doc, openDialog)) {
+      ke.preventDefault();
+      ke.stopPropagation?.();
+      openDialog = false;
+      refreshAndPublish(false);
+      return;
+    }
     if (shouldIgnoreTransitHotkey(ke, doc)) return;
     ke.preventDefault();
     openDialog = !openDialog;
@@ -1103,6 +1492,7 @@ export function attachTransitBoot(
     repairedKeys.clear();
     relayStages.clear();
     hasTimetable = false;
+    hasCorridorContext = false;
     currentStationId = undefined;
     selectedStationId = undefined;
     openDialog = false;
@@ -1159,12 +1549,15 @@ export function attachTransitBoot(
       restoreRelayInternal(stationId, stage),
     getRelayStage,
     getTimetable: () => (hasTimetable ? timetableScratch : null),
+    getCorridorContext: () => (hasCorridorContext ? corridorScratch : null),
     stop(): void {
       if (stopped) return;
       stopped = true;
       progressiveGen++;
       progressiveQueue = [];
       progressiveTrunkPending = false;
+      removeDialogStrip();
+      releaseTransitV3Styles(doc);
       if (timerId !== undefined && win) {
         try {
           win.clearInterval(timerId);
@@ -1214,6 +1607,7 @@ export function attachTransitBoot(
       repairedKeys.clear();
       relayStages.clear();
       hasTimetable = false;
+      hasCorridorContext = false;
       cachedNearby = [];
       cachedUiStations = [];
       ctx = null;

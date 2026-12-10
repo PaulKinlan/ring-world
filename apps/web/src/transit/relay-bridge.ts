@@ -4,6 +4,7 @@
 // (`#3317`) and `?flags=survival` (`#3299`) relay restoration.
 import { absS, floorMod, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import type { TransitStation } from '@arcward/worldgen';
+import { resolveWebTransitGeneratorFlavor } from './flavor.ts';
 
 /** DOM event dispatched by `?flags=survival` (or external callers) when a transit relay is restored. */
 export const TRANSIT_RELAY_REPAIRED_EVENT = 'arcward:transit-relay-repaired';
@@ -81,7 +82,23 @@ export interface WebTransitTimetableSample {
   onSafeLandStrip: boolean;
 }
 
+export interface WebTransitCorridorContext {
+  generator: string;
+  corridorTitle: string;
+  tubeProfile: string;
+  stationPrefix: string;
+  optionBPairs: number;
+  landStripIndex: number;
+  onOptionBWindow: boolean;
+  crossingGlassBay: boolean;
+  anchorSummary: string;
+  relayStage: WebTransitRelayStage;
+  corridorSpeedFactor: number;
+  corridorFrequencyFactor: number;
+}
+
 const OPTION_B_WINDOW_MARGIN = 0.04;
+const DEFAULT_OPTION_B_BAND_PAIRS = 3;
 const INV_TILE_BASE = 1 / TILE_BASE_M;
 
 function clamp01(v: number): number {
@@ -129,14 +146,18 @@ export function nextMonotonicRelayStage(
 }
 
 /**
- * Normalizes O'Neill Option B land/window pair count (`3` for both even `bands: 6` and odd
- * `bands: 3`), returning `0` on open Ringworlds and unbanded Option A cylinders.
+ * Normalizes O'Neill Option B land/window pair count (`3` for even `bands: 6`, odd `bands: 3`,
+ * or defaulted/omitted `bands` on `generator === 'oneill-banded-v1'`), returning `0` on open
+ * Ringworlds and unbanded Option A cylinders (`bands < 2`).
  */
 export function resolveWebTransitOptionBBandPairs(
-  spec: Pick<RingSpec, 'ends' | 'bands'> | null | undefined,
+  spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
 ): number {
   if (spec?.ends !== 'caps') return 0;
   const raw = spec.bands;
+  if (raw === undefined || raw === null) {
+    return spec.generator === 'oneill-banded-v1' ? DEFAULT_OPTION_B_BAND_PAIRS : 0;
+  }
   if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 2) return 0;
   const n = Math.floor(raw);
   return n % 2 === 0 ? Math.min(12, Math.floor(n / 2)) : Math.min(12, n);
@@ -147,7 +168,7 @@ export function resolveWebTransitOptionBBandPairs(
  * `p < 0.04` retaining-wall seam margin). Strictly `false` on open rings and Option A cylinders.
  */
 export function isWebTransitPosOnOptionBWindow(
-  spec: Pick<RingSpec, 'circumferenceM' | 'ends' | 'bands'> | null | undefined,
+  spec: Pick<RingSpec, 'circumferenceM' | 'ends' | 'bands' | 'generator'> | null | undefined,
   pos: Readonly<RingPos>,
   margin = OPTION_B_WINDOW_MARGIN,
 ): boolean {
@@ -165,7 +186,7 @@ export function isWebTransitPosOnOptionBWindow(
  * Land Strips (`phase = 0.25`). Returns `true` when `out` was nudged off glass.
  */
 export function snapTransitArrivalToSafeLandStrip(
-  spec: Pick<RingSpec, 'circumferenceM' | 'ends' | 'bands'> | null | undefined,
+  spec: Pick<RingSpec, 'circumferenceM' | 'ends' | 'bands' | 'generator'> | null | undefined,
   pos: Readonly<RingPos>,
   out: RingPos,
 ): boolean {
@@ -188,6 +209,80 @@ export function snapTransitArrivalToSafeLandStrip(
   out.ts0 = ts0;
   out.s = safeAbsS - ts0 * TILE_BASE_M;
   return true;
+}
+
+/** Allocates one reusable corridor context for zero-allocation hot-path sampling. */
+export function createWebTransitCorridorContext(): WebTransitCorridorContext {
+  return {
+    generator: 'ring-v1',
+    corridorTitle: 'Foundation Under-Floor Trunk',
+    tubeProfile: 'High-speed sub-floor maglev & anti-spinward rim-wall express',
+    stationPrefix: 'Arc',
+    optionBPairs: 0,
+    landStripIndex: 0,
+    onOptionBWindow: false,
+    crossingGlassBay: false,
+    anchorSummary: 'Foundation Under-Floor Trunk',
+    relayStage: 'online',
+    corridorSpeedFactor: 1,
+    corridorFrequencyFactor: 1,
+  };
+}
+
+/**
+ * Zero-allocation corridor flavor & O'Neill Option B `3L+3W` Land-Strip / glass-bay crossing
+ * sampler using multi-tile `absS(pos)` + `floorMod`.
+ */
+export function sampleWebTransitCorridorContextInto(
+  spec: Pick<RingSpec, 'circumferenceM' | 'ends' | 'bands' | 'generator'> | null | undefined,
+  pos: Readonly<RingPos>,
+  isRiding: boolean,
+  relayStage: WebTransitRelayStage,
+  out: WebTransitCorridorContext,
+): void {
+  const flavor = resolveWebTransitGeneratorFlavor(spec);
+  const pairs = resolveWebTransitOptionBBandPairs(spec);
+  const C = spec?.circumferenceM ?? 0;
+  const speedFactor = WEB_TRANSIT_RELAY_SPEED_BOOST[relayStage];
+  const freqFactor = WEB_TRANSIT_RELAY_FREQUENCY_BOOST[relayStage];
+
+  let landStripIndex = 0;
+  let onWindow = false;
+  let crossingGlassBay = false;
+  let anchorSummary = flavor.corridorTitle;
+
+  if (pairs > 0 && Number.isFinite(C) && C > 0) {
+    const wrapped = floorMod(absS(pos), C);
+    const scaled = (wrapped / C) * pairs;
+    const pairIdx = Math.floor(scaled);
+    const phase = scaled - pairIdx;
+    const nearestPair = phase > 0.75 ? (pairIdx + 1) % pairs : pairIdx;
+    landStripIndex = nearestPair + 1;
+    onWindow = isWebTransitPosOnOptionBWindow(spec, pos);
+    crossingGlassBay = onWindow;
+    if (onWindow && isRiding) {
+      anchorSummary = `Under-Floor Glass-Bay Crossing · Pressure Shielded (${pairs}L+${pairs}W)`;
+    } else if (onWindow) {
+      anchorSummary = `Glass-Bay Margin · Station Anchored to Land Strip ${landStripIndex}/${pairs}`;
+    } else {
+      anchorSummary = `O'Neill ${pairs}L+${pairs}W · Land Strip ${landStripIndex}/${pairs} Anchored`;
+    }
+  } else if (spec?.ends === 'caps') {
+    anchorSummary = "O'Neill Option A · Full-Hull Spine";
+  }
+
+  out.generator = flavor.generator;
+  out.corridorTitle = flavor.corridorTitle;
+  out.tubeProfile = flavor.tubeProfile;
+  out.stationPrefix = flavor.stationPrefix;
+  out.optionBPairs = pairs;
+  out.landStripIndex = landStripIndex;
+  out.onOptionBWindow = onWindow;
+  out.crossingGlassBay = crossingGlassBay;
+  out.anchorSummary = anchorSummary;
+  out.relayStage = relayStage;
+  out.corridorSpeedFactor = speedFactor;
+  out.corridorFrequencyFactor = freqFactor;
 }
 
 /** Deterministic FNV-1a phase offset `[0, 1)` per station ID so stops stagger naturally. */
@@ -248,7 +343,7 @@ export function createWebTransitTimetableSample(): WebTransitTimetableSample {
  * Accounts for `tube` vs `rim-wall` cadence, M5 relay frequency speedup, and Option B safety.
  */
 export function sampleWebTransitTimetableInto(
-  spec: Pick<RingSpec, 'circumferenceM' | 'ends' | 'bands'> | null | undefined,
+  spec: Pick<RingSpec, 'circumferenceM' | 'ends' | 'bands' | 'generator'> | null | undefined,
   station: Pick<TransitStation, 'id' | 'kind' | 'surfacePos'>,
   relayStage: WebTransitRelayStage,
   lineClass: WebTransitLineClass,
