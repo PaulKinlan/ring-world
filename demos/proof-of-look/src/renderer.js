@@ -40,16 +40,26 @@ const mat = {
 };
 const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
-const norm = a => { const l = Math.hypot(a[0], a[1], a[2]); return [a[0] / l, a[1] / l, a[2] / l]; };
+const norm = a => {
+  const l = Math.hypot(a[0], a[1], a[2]);
+  return l > 1e-8 ? [a[0] / l, a[1] / l, a[2] / l] : [1, 0, 0];
+};
 
 function halton(i, b) { let f = 1, r = 0; while (i > 0) { f /= b; r += f * (i % b); i = Math.floor(i / b); } return r; }
 
+export function resolveQualityPreset(qualityName) {
+  const key = typeof qualityName === 'string' && Object.hasOwn(QUALITY, qualityName) ? qualityName : 'hero';
+  return { key, preset: QUALITY[key] };
+}
+
 export class Renderer {
   constructor(canvas, qualityName, opts = {}) {
-    this.offscreen = !!opts.offscreen;
+    const safeOpts = opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
+    this.offscreen = !!safeOpts.offscreen;
     this.canvas = canvas;
-    this.q = QUALITY[qualityName] || QUALITY.hero;
-    this.qualityName = qualityName;
+    const resolved = resolveQualityPreset(qualityName);
+    this.q = resolved.preset;
+    this.qualityName = resolved.key;
     this.frameIndex = 0;
     this.accumN = 0;
     this.lastKey = '';
@@ -332,12 +342,14 @@ export class Renderer {
 
   resize(w, h) {
     const d = this.device, T = GPUTextureUsage, q = this.q;
-    this.canvas.width = w; this.canvas.height = h;
-    if (this.offscreen && (!this.outTex || this.outTex.width !== w || this.outTex.height !== h)) {
+    const sw = Number.isFinite(w) ? Math.max(1, Math.round(w)) : 1;
+    const sh = Number.isFinite(h) ? Math.max(1, Math.round(h)) : 1;
+    this.canvas.width = sw; this.canvas.height = sh;
+    if (this.offscreen && (!this.outTex || this.outTex.width !== sw || this.outTex.height !== sh)) {
       this.outTex?.destroy();
-      this.outTex = d.createTexture({ size: [w, h], format: 'rgba8unorm', usage: T.RENDER_ATTACHMENT | T.COPY_SRC });
+      this.outTex = d.createTexture({ size: [sw, sh], format: 'rgba8unorm', usage: T.RENDER_ATTACHMENT | T.COPY_SRC });
     }
-    const rw = Math.max(1, Math.round(w * q.renderScale)), rh = Math.max(1, Math.round(h * q.renderScale));
+    const rw = Math.max(1, Math.round(sw * q.renderScale)), rh = Math.max(1, Math.round(sh * q.renderScale));
     if (this.rw === rw && this.rh === rh) return;
     this.rw = rw; this.rh = rh;
     for (const t of this.sizeTex || []) t.destroy();
@@ -363,26 +375,37 @@ export class Renderer {
   async debugRead(buffer, size) {
     const d = this.device;
     const b = d.createBuffer({ size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
-    const e = d.createCommandEncoder(); e.copyBufferToBuffer(buffer, 0, b, 0, size); d.queue.submit([e.finish()]);
-    await b.mapAsync(GPUMapMode.READ);
-    const out = Array.from(new Float32Array(b.getMappedRange().slice(0)));
-    b.unmap(); b.destroy();
-    return out;
+    let mapped = false;
+    try {
+      const e = d.createCommandEncoder(); e.copyBufferToBuffer(buffer, 0, b, 0, size); d.queue.submit([e.finish()]);
+      await b.mapAsync(GPUMapMode.READ);
+      mapped = true;
+      return Array.from(new Float32Array(b.getMappedRange().slice(0)));
+    } finally {
+      if (mapped) b.unmap();
+      b.destroy();
+    }
   }
 
   async readback() {
     const d = this.device, w = this.outTex.width, h = this.outTex.height;
     const bpr = Math.ceil(w * 4 / 256) * 256;
     const buf = d.createBuffer({ size: bpr * h, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
-    const enc = d.createCommandEncoder();
-    enc.copyTextureToBuffer({ texture: this.outTex }, { buffer: buf, bytesPerRow: bpr }, [w, h]);
-    d.queue.submit([enc.finish()]);
-    await buf.mapAsync(GPUMapMode.READ);
-    const src = new Uint8Array(buf.getMappedRange());
-    const img = new ImageData(w, h);
-    for (let y = 0; y < h; y++) img.data.set(src.subarray(y * bpr, y * bpr + w * 4), y * w * 4);
-    buf.unmap(); buf.destroy();
-    return img;
+    let mapped = false;
+    try {
+      const enc = d.createCommandEncoder();
+      enc.copyTextureToBuffer({ texture: this.outTex }, { buffer: buf, bytesPerRow: bpr }, [w, h]);
+      d.queue.submit([enc.finish()]);
+      await buf.mapAsync(GPUMapMode.READ);
+      mapped = true;
+      const src = new Uint8Array(buf.getMappedRange());
+      const img = new ImageData(w, h);
+      for (let y = 0; y < h; y++) img.data.set(src.subarray(y * bpr, y * bpr + w * 4), y * w * 4);
+      return img;
+    } finally {
+      if (mapped) buf.unmap();
+      buf.destroy();
+    }
   }
 
   postBG(a, b, ubuf) {
