@@ -12,6 +12,14 @@ import { encodeOneillWallSentinel, isCappedCylinder, ringEndsOf } from './oneill
 const TWO_PI = 2 * Math.PI;
 const INV_TWO_PI = 1 / TWO_PI;
 
+/**
+ * Pass order for `SkyPass` and `HifiSkyPass`: after every opaque pass (terrain 200, trees 220,
+ * ground cover 240) so hardware early-Z skips every pixel they cover, and before the scene copy
+ * (270 in design 34), water (280), and `PASS_ORDER.atmosphere` (300). Kept here so `HifiSkyPass`
+ * does not statically pull legacy M1 `SkyPass` into bare-`/` bundles (#338, #4765).
+ */
+export const SKY_PASS_ORDER = 260;
+
 /** Reference uniform air-shell height at 1 g (metres), matching concept sketch 01. */
 export const AIR_THICKNESS_1G_M = 30_000;
 

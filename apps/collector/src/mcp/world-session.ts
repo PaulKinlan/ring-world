@@ -1,4 +1,4 @@
-// Stateless deterministic Ringworld + Sim session builder for Remote Headless MCP tools.
+// Stateless deterministic Open Ring + Sim session builder for Remote Headless MCP tools.
 // Resolves `@arcward/ringspec` + `@arcward/worldgen` + `@arcward/sim`, hydrates D1 `world_ops`
 // into the world's `RingCairnLog`/`RingEchoStoneLog`, and provides a zero-`import.meta.glob`
 // headless physics system for `runAutopilotSimulation`.
