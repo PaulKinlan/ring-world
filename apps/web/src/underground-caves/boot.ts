@@ -48,10 +48,20 @@ export function attachUndergroundCaves(
   const releaseAudio = () => {
     const active = handle;
     handle = null;
-    active?.stop();
+    try {
+      active?.stop();
+    } catch {
+      // Ignore audio stop errors during teardown.
+    }
     const closing = ctx;
     ctx = null;
-    if (closing) void closing.close().catch(() => {});
+    if (closing) {
+      try {
+        void closing.close().catch(() => {});
+      } catch {
+        // Ignore already-closed AudioContext errors.
+      }
+    }
   };
 
   const syncFromPose = () => {
@@ -59,8 +69,20 @@ export function attachUndergroundCaves(
     const spec = app.spec;
     if (!spec) return;
     activeSpec = spec;
-    const live = typeof app.readLiveView === 'function' ? app.readLiveView() : null;
-    const current = live ? null : app.readCurrentView?.();
+    let live: ReturnType<App['readLiveView']> = null;
+    try {
+      live = typeof app.readLiveView === 'function' ? app.readLiveView() : null;
+    } catch {
+      live = null;
+    }
+    let current: ReturnType<NonNullable<App['readCurrentView']>> = null;
+    if (!live) {
+      try {
+        current = app.readCurrentView?.() ?? null;
+      } catch {
+        current = null;
+      }
+    }
     const pos = live?.pos ?? current?.pos;
     if (
       !pos ||
@@ -126,9 +148,9 @@ export function attachUndergroundCaves(
 
     if (handle && audioMod) {
       const airThicknessM = computeSlabThicknessM(spec, audioMod.DEFAULT_AIR_THICKNESS_M);
-      const density = Number.isFinite(spec.atmosphere.density)
-        ? Math.max(0, spec.atmosphere.density)
-        : 0;
+      const rawDensity = spec.atmosphere?.density;
+      const density =
+        typeof rawDensity === 'number' && Number.isFinite(rawDensity) ? Math.max(0, rawDensity) : 0;
       handle.setMotion(pos.h, 0);
       handle.setParams({
         airDensity: density,
@@ -227,9 +249,11 @@ export function attachUndergroundCaves(
         const active = audioMod.startSoundscapeAudio(audioCtx, null, {
           seed: spec.seed ?? 0x9e37_79b9,
           initialParams: {
-            airDensity: Number.isFinite(spec.atmosphere.density)
-              ? Math.max(0, spec.atmosphere.density)
-              : 0,
+            airDensity:
+              typeof spec.atmosphere?.density === 'number' &&
+              Number.isFinite(spec.atmosphere.density)
+                ? Math.max(0, spec.atmosphere.density)
+                : 0,
             airThicknessM,
             windGain: 0,
             waterGain: 0,
@@ -265,9 +289,17 @@ export function attachUndergroundCaves(
       clearInterval(timer);
       timer = undefined;
     }
-    offRing?.();
+    try {
+      offRing?.();
+    } catch {
+      // Ensure full resource teardown even if onRingChange unsubscribe throws.
+    }
     if (renderSender) {
-      renderSender.clear();
+      try {
+        renderSender.clear();
+      } catch {
+        // Ignore clear errors during teardown.
+      }
       renderSender.close();
       renderSender = null;
     } else if (renderPort) {

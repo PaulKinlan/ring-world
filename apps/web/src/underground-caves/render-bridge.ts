@@ -54,16 +54,16 @@ const takesUndergroundCaves = (pass: RenderPass): pass is RenderPass & Undergrou
 export function sanitizeUndergroundCavesState(
   raw: Partial<UndergroundCavesRenderState> | null | undefined,
 ): UndergroundCavesRenderState {
-  if (!raw || typeof raw !== 'object') {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return { surfaceHeightM: null, enclosure: 0 };
   }
+  const rawSurface = Object.hasOwn(raw, 'surfaceHeightM') ? raw.surfaceHeightM : undefined;
   const surfaceHeightM =
-    typeof raw.surfaceHeightM === 'number' && Number.isFinite(raw.surfaceHeightM)
-      ? raw.surfaceHeightM
-      : null;
+    typeof rawSurface === 'number' && Number.isFinite(rawSurface) ? rawSurface : null;
+  const rawEnclosure = Object.hasOwn(raw, 'enclosure') ? raw.enclosure : undefined;
   const enclosure =
-    typeof raw.enclosure === 'number' && Number.isFinite(raw.enclosure)
-      ? Math.max(0, Math.min(1, raw.enclosure))
+    typeof rawEnclosure === 'number' && Number.isFinite(rawEnclosure)
+      ? Math.max(0, Math.min(1, rawEnclosure))
       : 0;
   return { surfaceHeightM, enclosure };
 }
@@ -72,7 +72,10 @@ export function sanitizeUndergroundCavesState(
 export function isUndergroundCavesPortMessage(
   value: unknown,
 ): value is UndergroundCavesPortMessage {
-  if (typeof value !== 'object' || value === null) return false;
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  if (!Object.hasOwn(value, '__arcwardUndergroundCavesPort') || !Object.hasOwn(value, 'port')) {
+    return false;
+  }
   const rec = value as Record<string, unknown>;
   if (rec.__arcwardUndergroundCavesPort !== true) return false;
   const port = rec.port;
@@ -83,8 +86,14 @@ export function isUndergroundCavesPortMessage(
   );
 }
 
-function toRingKey(specOrKey: RingSpec | RingKey): RingKey {
-  return typeof specOrKey === 'string' ? specOrKey : ringKey(specOrKey);
+function toRingKey(specOrKey: RingSpec | RingKey | null | undefined): RingKey {
+  if (typeof specOrKey === 'string') return specOrKey;
+  if (!specOrKey || typeof specOrKey !== 'object') return '';
+  try {
+    return ringKey(specOrKey);
+  } catch {
+    return '';
+  }
 }
 
 /** Creates a main-thread sender wrapping the transferred `MessagePort` to the render worker. */
@@ -184,23 +193,30 @@ export function attachUndergroundCavesRenderBridge(
   };
 
   const onPortMessage = (ev: MessageEvent): void => {
-    const data = ev.data as Partial<UndergroundCavesPortPayload> | null | undefined;
-    if (!data || typeof data !== 'object') return;
+    const data = ev?.data as Partial<UndergroundCavesPortPayload> | null | undefined;
+    if (!data || typeof data !== 'object' || Array.isArray(data) || !Object.hasOwn(data, 'type')) {
+      return;
+    }
     if (data.type === 'clear') {
-      if (data.ringKey === undefined || latestState?.ringKey === data.ringKey) {
+      const rk = Object.hasOwn(data, 'ringKey') ? data.ringKey : undefined;
+      if (rk !== undefined && typeof rk !== 'string') return;
+      if (rk === undefined || latestState?.ringKey === rk) {
         latestState = null;
       }
-      if (data.ringKey === undefined || activeRingKey === null || data.ringKey === activeRingKey) {
+      if (rk === undefined || activeRingKey === null || rk === activeRingKey) {
         pushToTakers(null);
       }
       return;
     }
     if (
       data.type === 'setState' &&
+      Object.hasOwn(data, 'ringKey') &&
+      Object.hasOwn(data, 'state') &&
       typeof data.ringKey === 'string' &&
       data.ringKey.length > 0 &&
       data.state &&
-      typeof data.state === 'object'
+      typeof data.state === 'object' &&
+      !Array.isArray(data.state)
     ) {
       const clean = sanitizeUndergroundCavesState(data.state);
       if (activeRingKey !== null && data.ringKey !== activeRingKey) {
@@ -236,7 +252,8 @@ export function attachUndergroundCavesRenderBridge(
       baseHooks.onInit?.(init);
     },
     onRing(spec: RingSpec) {
-      const nextKey = ringKey(spec);
+      const rawKey = toRingKey(spec);
+      const nextKey = rawKey || null;
       const changed = activeRingKey !== nextKey;
       activeRingKey = nextKey;
       if (changed) {
@@ -246,8 +263,9 @@ export function attachUndergroundCavesRenderBridge(
       baseHooks.onRing?.(spec);
     },
     onPasses(passes: readonly RenderPass[], ring: RingSpec) {
-      activeRingKey = ringKey(ring);
-      takers = passes.filter(takesUndergroundCaves);
+      const rawKey = toRingKey(ring);
+      activeRingKey = rawKey || null;
+      takers = Array.isArray(passes) ? passes.filter(takesUndergroundCaves) : [];
       replayActive();
       baseHooks.onPasses?.(passes, ring);
     },
