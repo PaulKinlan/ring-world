@@ -60,9 +60,12 @@ describe('ui/panels/chord-arc types (#331)', () => {
 
   it('formats distances, altitudes, bearings, ETAs, readiness lines, weightless threshold, and SVG arc paths', () => {
     expect(formatChordDistance(640)).toBe('640 m');
+    expect(formatChordDistance(999.6)).toBe('1.0 km');
+    expect(formatChordDistance(99_999.9)).toBe('100 km');
     expect(formatChordDistance(54_250)).toBe('54.3 km');
     expect(formatChordDistance(1_240_000)).toBe('1,240 km');
     expect(formatChordAltitude(18_000)).toBe('18.0 km');
+    expect(formatChordAltitude(99_999.9)).toBe('100 km');
     expect(formatChordAltitude(420_000)).toBe('420 km');
     expect(formatChordEta(48)).toBe('48 s');
     expect(formatChordEta(84)).toBe('1m 24s');
@@ -188,9 +191,29 @@ describe('ui/panels/chord-arc types (#331)', () => {
     expect(formatChordBearing(null as unknown as number)).toBe('—');
     expect(formatChordBearing(-0.2)).toBe('000° N');
     expect(formatChordReadinessLine(null as never)).toBe('Chord drive offline');
+    expect(formatChordReadinessLine([] as never)).toBe('Chord drive offline');
+    expect(
+      formatChordReadinessLine(
+        Object.create({
+          phase: 'armed',
+          aboveAirSlab: true,
+          targetSector: 'proto-sector',
+        }) as never,
+      ),
+    ).toBe('Climb above air slab: 30.0 km');
 
     expect(buildChordArcSvgPath(null as never)).toBe('');
     expect(buildChordArcSvgPath('xy' as never)).toBe('');
+    expect(
+      buildChordArcSvgPath([Object.create({ x: 0, y: 0 }), Object.create({ x: 1, y: 1 })] as never),
+    ).toBe('');
+    const cappedPath = buildChordArcSvgPath(
+      Array.from({ length: MAX_CHORD_PREVIEW_POINTS + 20 }, (_, i) => ({
+        x: i / (MAX_CHORD_PREVIEW_POINTS + 19),
+        y: 0.5,
+      })),
+    );
+    expect(cappedPath.split(' ')).toHaveLength(MAX_CHORD_PREVIEW_POINTS);
     const path = buildChordArcSvgPath([
       null as never,
       { x: Number.NaN, y: 0 },
@@ -211,9 +234,12 @@ describe('ui/panels/chord-arc types (#331)', () => {
     expect(CHORD_ARC_CSS).toContain('body.aw-clean .aw-panel.aw-p-chord-arc');
     expect(CHORD_ARC_CSS).toContain('body:has(.aw-ui.aw-clean) .aw-panel.aw-p-chord-arc');
     expect(CHORD_ARC_CSS).toContain('.aw-ui.aw-clean .aw-panel.aw-p-chord-arc');
+    expect(CHORD_ARC_CSS).toContain('.aw-clean .aw-panel.aw-p-chord-arc');
+    expect(CHORD_ARC_CSS).toContain('100dvw');
     expect(CHORD_ARC_CSS).toContain('calc(100dvh - 328px)');
     const fcBlock = CHORD_ARC_CSS.slice(CHORD_ARC_CSS.indexOf('@media (forced-colors: active)'));
     expect(fcBlock).toContain('forced-color-adjust: auto');
+    expect(fcBlock).toContain('forced-color-adjust: none');
     expect(fcBlock).toContain('.aw-p-chord-arc button.aw-ca-btn:hover');
     expect(fcBlock).toContain('.aw-p-chord-arc button.aw-ca-btn:disabled');
     expect(fcBlock).toContain('color: GrayText;');

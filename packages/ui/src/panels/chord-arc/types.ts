@@ -205,14 +205,21 @@ export function isWeightlessChord(effectiveG: number | undefined): boolean {
 export function formatChordDistance(meters: number): string {
   if (typeof meters !== 'number' || !Number.isFinite(meters) || meters <= 0) return '0 m';
   if (meters >= 100_000) return `${Math.round(meters / 1_000).toLocaleString('en-US')} km`;
-  if (meters >= 1_000) return `${(Math.round(meters / 100) / 10).toFixed(1)} km`;
-  return `${Math.round(meters)} m`;
+  const roundedMeters = Math.round(meters);
+  if (roundedMeters >= 1_000) {
+    const tenths = Math.round(meters / 100) / 10;
+    if (tenths >= 100) return `${Math.round(tenths).toLocaleString('en-US')} km`;
+    return `${tenths.toFixed(1)} km`;
+  }
+  return `${roundedMeters} m`;
 }
 
 export function formatChordAltitude(meters: number): string {
   if (typeof meters !== 'number' || !Number.isFinite(meters) || meters <= 0) return '0.0 km';
   if (meters >= 100_000) return `${Math.round(meters / 1_000).toLocaleString('en-US')} km`;
-  return `${(Math.round(meters / 100) / 10).toFixed(1)} km`;
+  const tenths = Math.round(meters / 100) / 10;
+  if (tenths >= 100) return `${Math.round(tenths).toLocaleString('en-US')} km`;
+  return `${tenths.toFixed(1)} km`;
 }
 
 export function formatChordEta(seconds: number): string {
@@ -233,31 +240,40 @@ export function formatChordBearing(deg: number): string {
 }
 
 export function formatChordReadinessLine(detail: ChordDriveHudDetail): string {
-  if (!detail || typeof detail !== 'object') return 'Chord drive offline';
-  if (!detail.aboveAirSlab && (detail.phase === 'locked' || detail.phase === 'standby')) {
-    const remainingM = Math.max(0, detail.airSlabTopM - detail.altitudeM);
+  if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return 'Chord drive offline';
+  const r = detail as unknown as Record<string, unknown>;
+  const rawPhase = own(r, 'phase');
+  const phase: ChordDrivePhase =
+    typeof rawPhase === 'string' && VALID_PHASES.has(rawPhase)
+      ? (rawPhase as ChordDrivePhase)
+      : 'locked';
+  const airSlabTopM = clamp(finiteOr(own(r, 'airSlabTopM'), 30_000), 1_000, 1_000_000);
+  const altitudeM = clamp(finiteOr(own(r, 'altitudeM'), 0), -100_000, 1e12);
+  const rawAbove = own(r, 'aboveAirSlab');
+  const aboveAirSlab = rawAbove === undefined ? altitudeM >= airSlabTopM : Boolean(rawAbove);
+  const etaS = finiteNonNegative(own(r, 'etaS'));
+  const targetSector = sanitizeSector(own(r, 'targetSector'));
+
+  if (!aboveAirSlab && (phase === 'locked' || phase === 'standby')) {
+    const remainingM = Math.max(0, airSlabTopM - altitudeM);
     return `Climb above air slab: ${formatChordAltitude(remainingM)}`;
   }
-  if (detail.phase === 'standby') {
+  if (phase === 'standby') {
     return 'Above air slab · Aim & press G to lock chord';
   }
-  if (detail.phase === 'armed') {
-    const target = detail.targetSector ? ` · ${detail.targetSector}` : '';
+  if (phase === 'armed') {
+    const target = targetSector ? ` · ${targetSector}` : '';
     return `Chord locked${target} · Press H to launch`;
   }
-  if (detail.phase === 'climb') {
-    return detail.etaS !== undefined
-      ? `Pulse climb · ETA ${formatChordEta(detail.etaS)}`
-      : 'Pulse climb active';
+  if (phase === 'climb') {
+    return etaS !== undefined ? `Pulse climb · ETA ${formatChordEta(etaS)}` : 'Pulse climb active';
   }
-  if (detail.phase === 'coast') {
-    return detail.etaS !== undefined
-      ? `Ballistic coast · ETA ${formatChordEta(detail.etaS)}`
-      : 'Ballistic coast';
+  if (phase === 'coast') {
+    return etaS !== undefined ? `Ballistic coast · ETA ${formatChordEta(etaS)}` : 'Ballistic coast';
   }
-  if (detail.phase === 'reentry') {
-    return detail.etaS !== undefined
-      ? `Auto entry-brake · ${formatChordEta(detail.etaS)}`
+  if (phase === 'reentry') {
+    return etaS !== undefined
+      ? `Auto entry-brake · ${formatChordEta(etaS)}`
       : 'Auto entry-brake flare';
   }
   return 'Manual ship control restored';
@@ -268,10 +284,12 @@ export function buildChordArcSvgPath(points: readonly ChordArcPreviewPoint[] | u
   if (!Array.isArray(points) || points.length < 2) return '';
   let d = '';
   let drawn = 0;
-  for (let i = 0; i < points.length; i++) {
-    const pt = points[i];
-    if (!pt || typeof pt !== 'object') continue;
-    const { x, y } = pt;
+  const cap = Math.min(points.length, MAX_CHORD_PREVIEW_POINTS);
+  for (let i = 0; i < cap; i++) {
+    const pt = points[i] as unknown;
+    if (!pt || typeof pt !== 'object' || Array.isArray(pt)) continue;
+    const x = own(pt as Record<string, unknown>, 'x');
+    const y = own(pt as Record<string, unknown>, 'y');
     // Skip non-finite points so the path never contains "NaN" and always starts with M.
     if (typeof x !== 'number' || !Number.isFinite(x)) continue;
     if (typeof y !== 'number' || !Number.isFinite(y)) continue;

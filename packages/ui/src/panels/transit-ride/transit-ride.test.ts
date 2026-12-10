@@ -5,6 +5,10 @@ import {
   clampShadowFlickerHz,
   formatTransitDistanceKm,
   formatTransitDurationS,
+  MAX_TRANSIT_LINE_IDS,
+  MAX_TRANSIT_SEGMENT_STATES,
+  MAX_TRANSIT_STATIONS,
+  MAX_TRANSIT_TEXT_LEN,
   normalizeTransitRideDetail,
   WCAG_MAX_SHADOW_FLICKER_HZ,
 } from './types.ts';
@@ -85,8 +89,37 @@ describe('ui/panels/transit-ride pure helpers (#1322)', () => {
     expect(detail?.ride?.shadowFlickerHz).toBe(WCAG_MAX_SHADOW_FLICKER_HZ);
 
     expect(formatTransitDistanceKm(0.45)).toBe('450 m');
+    expect(formatTransitDistanceKm(0.9996)).toBe('1 km');
     expect(formatTransitDistanceKm(18420.5)).toBe('18,421 km');
     expect(formatTransitDurationS(14.2)).toBe('14 s');
+  });
+
+  it('caps oversized station/segment/line arrays and strips C0/DEL/C1 control characters', () => {
+    const ctrl = `${String.fromCharCode(0x00)}Hub${String.fromCharCode(0x7f, 0x85)}Alpha\n`;
+    const big = normalizeTransitRideDetail({
+      active: true,
+      currentStationId: ctrl,
+      currentStationName: `${ctrl}${'x'.repeat(200)}`,
+      statusMessage: ctrl,
+      stations: Array.from({ length: MAX_TRANSIT_STATIONS + 10 }, (_, i) => ({
+        id: `s-${i}`,
+        name: `Station ${String.fromCharCode(0x07)}${i}`,
+        kind: 'surface-hub',
+        lineIds: Array.from({ length: MAX_TRANSIT_LINE_IDS + 5 }, (__, j) => j),
+      })),
+      routePreview: {
+        fromId: 's-0',
+        toId: 's-1',
+        segmentStates: Array.from({ length: MAX_TRANSIT_SEGMENT_STATES + 10 }, () => 'intact'),
+      },
+    });
+    expect(big?.currentStationId).toBe('HubAlpha');
+    expect(big?.currentStationName?.length).toBeLessThanOrEqual(MAX_TRANSIT_TEXT_LEN);
+    expect(big?.statusMessage).toBe('HubAlpha');
+    expect(big?.stations).toHaveLength(MAX_TRANSIT_STATIONS);
+    expect(big?.stations?.[0]?.name).toBe('Station 0');
+    expect(big?.stations?.[0]?.lineIds).toHaveLength(MAX_TRANSIT_LINE_IDS);
+    expect(big?.routePreview?.segmentStates).toHaveLength(MAX_TRANSIT_SEGMENT_STATES);
   });
 
   it('rejects arrays, prototype keys, NaN/Infinity, and -0 in transit payloads and formatters', () => {
@@ -211,6 +244,8 @@ describe('ui/panels/transit-ride pure helpers (#1322)', () => {
     expect(TRANSIT_RIDE_CSS).not.toContain('!important');
     expect(TRANSIT_RIDE_CSS).toContain('body.aw-clean .aw-panel.aw-p-transit-ride');
     expect(TRANSIT_RIDE_CSS).toContain('body:has(.aw-ui.aw-clean) .aw-panel.aw-p-transit-ride');
+    expect(TRANSIT_RIDE_CSS).toContain('.aw-clean .aw-panel.aw-p-transit-ride');
+    expect(TRANSIT_RIDE_CSS).toContain('100dvw');
     expect(TRANSIT_RIDE_CSS).toContain(
       ':where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden]))) dialog.aw-transit-dialog',
     );

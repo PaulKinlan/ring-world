@@ -20,6 +20,10 @@ export const TRANSIT_RIDE_ACTION_EVENT = 'arcward:transit-ride-action';
  * WCAG 2.2 AA 3 Hz photosensitive flash threshold, `docs/design/30-accessibility.md`).
  */
 export const WCAG_MAX_SHADOW_FLICKER_HZ = 2.5;
+export const MAX_TRANSIT_STATIONS = 256;
+export const MAX_TRANSIT_SEGMENT_STATES = 64;
+export const MAX_TRANSIT_LINE_IDS = 16;
+export const MAX_TRANSIT_TEXT_LEN = 128;
 
 export const UI_TRANSIT_STATION_KINDS = [
   'surface-hub',
@@ -184,13 +188,28 @@ export function clampShadowFlickerHz(hz: number, reducedMotion: boolean): number
   return clamp(hz, 0, WCAG_MAX_SHADOW_FLICKER_HZ);
 }
 
+/** Strips C0/DEL/C1 control characters and caps length for safe HUD text rendering. */
+function sanitizeTransitText(raw: unknown, maxLen = MAX_TRANSIT_TEXT_LEN): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  let out = '';
+  for (let i = 0; i < raw.length && out.length < maxLen; i++) {
+    const code = raw.charCodeAt(i);
+    if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) continue;
+    out += raw[i];
+  }
+  const trimmed = out.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
 /** Format transit arc distance in `m` below 1 km or grouped `km` cleanly. */
 export function formatTransitDistanceKm(distanceKm: number): string {
   if (typeof distanceKm !== 'number' || !Number.isFinite(distanceKm) || distanceKm <= 0) {
     return '0 km';
   }
   if (distanceKm < 1 && distanceKm > 0) {
-    return `${Math.round(distanceKm * 1000).toLocaleString('en-US')} m`;
+    const meters = Math.round(distanceKm * 1000);
+    if (meters < 1000) return `${meters.toLocaleString('en-US')} m`;
+    return '1 km';
   }
   return `${Math.round(distanceKm).toLocaleString('en-US')} km`;
 }
@@ -204,21 +223,26 @@ export function formatTransitDurationS(seconds: number): string {
 function sanitizeStation(raw: unknown): UiTransitStation | null {
   if (!isRecord(raw)) return null;
   const s = ownView(raw);
-  if (typeof s.id !== 'string' || !s.id) return null;
+  const id = sanitizeTransitText(s.id, 64);
+  if (!id) return null;
   if (typeof s.kind !== 'string' || !VALID_KINDS.has(s.kind)) return null;
   const seg =
     typeof s.segmentState === 'string' && VALID_SEGMENTS.has(s.segmentState)
       ? (s.segmentState as UiTransitSegmentState)
       : 'intact';
   const dir: UiTransitDirection = s.direction === 'antispin' ? 'antispin' : 'spinward';
-  const lineIds = Array.isArray(s.lineIds)
-    ? s.lineIds
-        .filter((n): n is number => typeof n === 'number' && Number.isFinite(n))
-        .map((n) => (n === 0 ? 0 : n))
-    : [];
+  const lineIds: number[] = [];
+  if (Array.isArray(s.lineIds)) {
+    for (let i = 0; i < s.lineIds.length && lineIds.length < MAX_TRANSIT_LINE_IDS; i++) {
+      const n = s.lineIds[i];
+      if (typeof n === 'number' && Number.isFinite(n)) {
+        lineIds.push(n === 0 ? 0 : n);
+      }
+    }
+  }
   return {
-    id: s.id,
-    name: typeof s.name === 'string' && s.name ? s.name : s.id,
+    id,
+    name: sanitizeTransitText(s.name) ?? id,
     kind: s.kind as UiTransitStationKind,
     lineIds,
     unlocked: Boolean(s.unlocked),
@@ -234,16 +258,22 @@ function sanitizeStation(raw: unknown): UiTransitStation | null {
 function sanitizeRoutePreview(raw: unknown): UiTransitRoutePreview | null {
   if (!isRecord(raw)) return null;
   const r = ownView(raw);
-  if (typeof r.fromId !== 'string' || !r.fromId || typeof r.toId !== 'string' || !r.toId) {
+  const fromId = sanitizeTransitText(r.fromId, 64);
+  const toId = sanitizeTransitText(r.toId, 64);
+  if (!fromId || !toId) {
     return null;
   }
   const rawStates = Array.isArray(r.segmentStates) ? r.segmentStates : [];
-  const segmentStates = rawStates.filter(
-    (st): st is UiTransitSegmentState => typeof st === 'string' && VALID_SEGMENTS.has(st),
-  );
+  const segmentStates: UiTransitSegmentState[] = [];
+  for (let i = 0; i < rawStates.length && segmentStates.length < MAX_TRANSIT_SEGMENT_STATES; i++) {
+    const st = rawStates[i];
+    if (typeof st === 'string' && VALID_SEGMENTS.has(st)) {
+      segmentStates.push(st as UiTransitSegmentState);
+    }
+  }
   return {
-    fromId: r.fromId,
-    toId: r.toId,
+    fromId,
+    toId,
     direction: r.direction === 'antispin' ? 'antispin' : 'spinward',
     distanceKm: finiteNonNeg(r.distanceKm, 0),
     compressedRideS: finiteNonNeg(r.compressedRideS, 0),
@@ -264,8 +294,8 @@ function sanitizeActiveRide(raw: unknown, reducedMotion: boolean): UiTransitActi
   const effectiveG = finiteNonNeg(r.effectiveG, 1);
   return {
     phase,
-    fromName: typeof r.fromName === 'string' && r.fromName ? r.fromName : 'Origin',
-    toName: typeof r.toName === 'string' && r.toName ? r.toName : 'Destination',
+    fromName: sanitizeTransitText(r.fromName) ?? 'Origin',
+    toName: sanitizeTransitText(r.toName) ?? 'Destination',
     direction: r.direction === 'antispin' ? 'antispin' : 'spinward',
     progress:
       typeof r.progress === 'number' && Number.isFinite(r.progress) ? clamp(r.progress, 0, 1) : 0,
@@ -296,19 +326,19 @@ export function normalizeTransitRideDetail(raw: unknown): TransitRidePanelDetail
   const reducedMotion = Boolean(d.reducedMotion);
   const rawStations = Array.isArray(d.stations) ? d.stations : [];
   const stations: UiTransitStation[] = [];
-  for (const s of rawStations) {
-    const clean = sanitizeStation(s);
+  for (let i = 0; i < rawStations.length && stations.length < MAX_TRANSIT_STATIONS; i++) {
+    const clean = sanitizeStation(rawStations[i]);
     if (clean) stations.push(clean);
   }
   return {
     active: Boolean(d.active),
     openDialog: typeof d.openDialog === 'boolean' ? d.openDialog : undefined,
     reducedMotion,
-    currentStationId: typeof d.currentStationId === 'string' ? d.currentStationId : undefined,
-    currentStationName: typeof d.currentStationName === 'string' ? d.currentStationName : undefined,
+    currentStationId: sanitizeTransitText(d.currentStationId, 64),
+    currentStationName: sanitizeTransitText(d.currentStationName),
     stations,
     routePreview: sanitizeRoutePreview(d.routePreview),
     ride: sanitizeActiveRide(d.ride, reducedMotion),
-    statusMessage: typeof d.statusMessage === 'string' ? d.statusMessage : undefined,
+    statusMessage: sanitizeTransitText(d.statusMessage),
   };
 }

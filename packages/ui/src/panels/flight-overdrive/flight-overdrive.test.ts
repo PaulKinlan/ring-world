@@ -89,6 +89,60 @@ describe('flight-overdrive HUD types, formatters, CSS hygiene & WCAG AA', () => 
     expect(clean?.reducedMotion).toBe(true);
   });
 
+  it('rejects array and prototype-inherited event payloads cleanly', () => {
+    expect(normalizeFlightOverdriveDetail([])).toBeNull();
+    const protoOnly = Object.create({ active: true, speedMps: 500, machRatio: 1.5 });
+    expect(normalizeFlightOverdriveDetail(protoOnly)).toBeNull();
+
+    const inheritedFields = Object.create({
+      visible: false,
+      tier: 'flycycle',
+      speedMps: 900,
+      machRatio: 2.5,
+      overdriveTier: 3,
+      heat: 0.9,
+      energy: 0.1,
+      overheated: true,
+      boostEffective: true,
+      activeManeuver: 'barrel-roll',
+      gLoad: 8,
+      evadeActive: true,
+      canyonSkimming: true,
+      comboMultiplier: 7,
+      comboScore: 5_000,
+      bestScore: 9_000,
+      comboTimerFrac: 0.75,
+      lastComboEvent: 'boost-gate',
+      reducedMotion: true,
+    }) as Record<string, unknown>;
+    inheritedFields.active = true;
+    const norm = normalizeFlightOverdriveDetail(inheritedFields);
+    expect(norm).toEqual({
+      active: true,
+      visible: true,
+      tier: 'ship',
+      speedMps: 0,
+      machRatio: 0,
+      overdriveTier: 0,
+      heat: 0,
+      energy: 1,
+      overheated: false,
+      ventProgress: 0,
+      boostEffective: false,
+      shockPulse: 0,
+      activeManeuver: 'none',
+      gLoad: 1,
+      evadeActive: false,
+      canyonSkimming: false,
+      comboMultiplier: 1,
+      comboScore: 0,
+      bestScore: 0,
+      comboTimerFrac: 0,
+      lastComboEvent: null,
+      reducedMotion: false,
+    });
+  });
+
   it('formats Mach regimes, speeds, thermal vent states, capacitor, maneuvers & combo scores', () => {
     expect(formatMachBadge(0.42, 0)).toEqual({ text: 'M 0.42', regime: 'subsonic' });
     expect(formatMachBadge(0.94, 1)).toEqual({ text: 'M 0.94 · TRANSONIC', regime: 'transonic' });
@@ -99,6 +153,7 @@ describe('flight-overdrive HUD types, formatters, CSS hygiene & WCAG AA', () => 
     expect(formatMachBadge(2.35, 3)).toEqual({ text: 'M 2.35 · OVERDRIVE', regime: 'overdrive' });
 
     expect(formatSpeedLine(520, 1.0, 'ship')).toBe('SHIP · 520 m/s · 1.0 G');
+    expect(formatSpeedLine(999.6, 1.0, 'ship')).toBe('SHIP · 1.00 km/s · 1.0 G');
     expect(formatSpeedLine(1_340, 2.4, 'ship')).toBe('SHIP · 1.34 km/s · 2.4 G');
     expect(formatSpeedLine(112, 1.8, 'flycycle')).toBe('FLYCYCLE · 112 m/s · 1.8 G');
 
@@ -145,6 +200,8 @@ describe('flight-overdrive HUD types, formatters, CSS hygiene & WCAG AA', () => 
     expect(formatManeuverStatus('thermal-slingshot', false, false)).toBe('THERMAL SLINGSHOT');
     expect(formatManeuverStatus('none', false, true)).toBe('CANYON SKIM');
     expect(formatManeuverStatus('none', false, false)).toBe('STABLE');
+    expect(formatManeuverStatus('unknown' as never, false, true)).toBe('CANYON SKIM');
+    expect(formatManeuverStatus('unknown' as never, false, false)).toBe('STABLE');
 
     expect(formatComboEventLabel('boost-gate')).toBe('Boost Gate');
     expect(formatComboEventLabel('canyon-skim')).toBe('Canyon Skim');
@@ -162,12 +219,21 @@ describe('flight-overdrive HUD types, formatters, CSS hygiene & WCAG AA', () => 
     expect(FLIGHT_OVERDRIVE_CSS).not.toContain('!important');
     expect(FLIGHT_OVERDRIVE_CSS).not.toContain('.aw-ui[hidden]');
     expect(FLIGHT_OVERDRIVE_CSS).toContain('html.aw-clean .aw-panel.aw-p-flight-overdrive');
+    expect(FLIGHT_OVERDRIVE_CSS).toContain('body.aw-clean .aw-panel.aw-p-flight-overdrive');
+    expect(FLIGHT_OVERDRIVE_CSS).toContain(
+      'body:has(.aw-ui.aw-clean) .aw-panel.aw-p-flight-overdrive',
+    );
+    expect(FLIGHT_OVERDRIVE_CSS).toContain('.aw-ui.aw-clean .aw-panel.aw-p-flight-overdrive');
+    expect(FLIGHT_OVERDRIVE_CSS).toContain('.aw-clean .aw-panel.aw-p-flight-overdrive');
+    expect(FLIGHT_OVERDRIVE_CSS).toContain('100dvw');
     expect(FLIGHT_OVERDRIVE_CSS).toContain('@media (prefers-reduced-motion: reduce)');
     expect(FLIGHT_OVERDRIVE_CSS).toContain('[data-reduced-motion="true"]');
 
     const fcIdx = FLIGHT_OVERDRIVE_CSS.indexOf('@media (forced-colors: active)');
     expect(fcIdx).toBeGreaterThan(-1);
     const fcBlock = FLIGHT_OVERDRIVE_CSS.slice(fcIdx);
+    expect(fcBlock).toContain('forced-color-adjust: auto');
+    expect(fcBlock).toContain('forced-color-adjust: none');
     expect(fcBlock).toContain('Canvas');
     expect(fcBlock).toContain('CanvasText');
     expect(fcBlock).toContain('Highlight');

@@ -22,6 +22,7 @@ export const FLIGHT_OVERDRIVE_CSS = `
 .aw-panel.aw-p-flight-overdrive {
   min-width: 16em;
   max-width: min(20.5em, calc(100vw - 24px));
+  max-width: min(20.5em, calc(100dvw - 24px));
   padding: 0.56em 0.78em;
   border-radius: var(--aw-radius, 0.8em);
   background: rgb(10 14 22 / 0.90);
@@ -48,7 +49,10 @@ export const FLIGHT_OVERDRIVE_CSS = `
 }
 .aw-panel.aw-p-flight-overdrive[hidden],
 html.aw-clean .aw-panel.aw-p-flight-overdrive,
-.aw-ui.aw-clean .aw-panel.aw-p-flight-overdrive {
+body.aw-clean .aw-panel.aw-p-flight-overdrive,
+body:has(.aw-ui.aw-clean) .aw-panel.aw-p-flight-overdrive,
+.aw-ui.aw-clean .aw-panel.aw-p-flight-overdrive,
+.aw-clean .aw-panel.aw-p-flight-overdrive {
   display: none;
 }
 .aw-p-flight-overdrive .aw-fo-head {
@@ -275,6 +279,7 @@ html.aw-clean .aw-panel.aw-p-flight-overdrive,
   }
   .aw-p-flight-overdrive .aw-fo-fill,
   .aw-p-flight-overdrive .aw-fo-combo-fill {
+    forced-color-adjust: none;
     background: Highlight;
   }
   .aw-p-flight-overdrive .aw-fo-maneuver {
@@ -291,6 +296,36 @@ html.aw-clean .aw-panel.aw-p-flight-overdrive,
 }
 `;
 
+const styleRefs = new WeakMap<Document, { style: HTMLStyleElement; refs: number }>();
+
+function acquireHeadStyle(doc: Document): HTMLStyleElement | null {
+  if (!doc.head || typeof doc.createElement !== 'function') return null;
+  const existing = styleRefs.get(doc);
+  if (existing) {
+    existing.refs += 1;
+    if (!existing.style.isConnected) {
+      doc.head.append(existing.style);
+    }
+    return existing.style;
+  }
+  const style = doc.createElement('style');
+  style.setAttribute('data-aw-style', 'flight-overdrive');
+  style.textContent = FLIGHT_OVERDRIVE_CSS;
+  doc.head.append(style);
+  styleRefs.set(doc, { style, refs: 1 });
+  return style;
+}
+
+function releaseHeadStyle(doc: Document): void {
+  const existing = styleRefs.get(doc);
+  if (!existing) return;
+  existing.refs -= 1;
+  if (existing.refs <= 0) {
+    existing.style.remove();
+    styleRefs.delete(doc);
+  }
+}
+
 const panel: Panel = {
   id: 'flight-overdrive',
   area: 'bottom-right',
@@ -301,6 +336,7 @@ const panel: Panel = {
 
     let destroyed = false;
     let built = false;
+    let headStyleOwned = false;
     let styleEl: HTMLStyleElement | null = null;
     let machEl: HTMLElement | null = null;
     let speedEl: HTMLElement | null = null;
@@ -330,7 +366,11 @@ const panel: Panel = {
       if (built || destroyed) return;
       built = true;
 
-      styleEl = h('style', {}, FLIGHT_OVERDRIVE_CSS);
+      if (acquireHeadStyle(doc)) {
+        headStyleOwned = true;
+      } else {
+        styleEl = h('style', {}, FLIGHT_OVERDRIVE_CSS);
+      }
       machEl = h('span', { class: 'aw-fo-mach', 'data-regime': 'subsonic' }, 'M 0.00');
       speedEl = h('span', { class: 'aw-fo-speed' }, 'SHIP · 0 m/s · 1.0 G');
       const head = h('div', { class: 'aw-fo-head' }, machEl, speedEl);
@@ -413,7 +453,11 @@ const panel: Panel = {
       liveEl = h('div', { class: 'aw-fo-live', 'aria-live': 'polite', 'aria-atomic': 'true' });
 
       el.setAttribute('aria-label', 'Flight overdrive and maneuver telemetry');
-      el.append(styleEl, head, meters, foot, comboBarEl, subEl, liveEl);
+      if (styleEl) {
+        el.append(styleEl, head, meters, foot, comboBarEl, subEl, liveEl);
+      } else {
+        el.append(head, meters, foot, comboBarEl, subEl, liveEl);
+      }
     };
 
     const applySnapshot = (detail: NormalizedFlightOverdriveDetail): void => {
@@ -550,9 +594,15 @@ const panel: Panel = {
       applySnapshot(detail);
     };
 
-    doc.addEventListener(FLIGHT_OVERDRIVE_EVENT, onOverdriveEvent);
     try {
-      doc.dispatchEvent(new CustomEvent(FLIGHT_OVERDRIVE_READY_EVENT));
+      doc.addEventListener(FLIGHT_OVERDRIVE_EVENT, onOverdriveEvent);
+    } catch {
+      // Isolate minimal host documents without event listener support.
+    }
+    try {
+      if (typeof CustomEvent === 'function') {
+        doc.dispatchEvent(new CustomEvent(FLIGHT_OVERDRIVE_READY_EVENT));
+      }
     } catch {
       // Isolate replay listener failures on minimal hosts.
     }
@@ -567,9 +617,21 @@ const panel: Panel = {
         lastHeatTransform = '';
         lastComboTransform = '';
         lastAnnounceKey = '';
-        doc.removeEventListener(FLIGHT_OVERDRIVE_EVENT, onOverdriveEvent);
+        try {
+          doc.removeEventListener(FLIGHT_OVERDRIVE_EVENT, onOverdriveEvent);
+        } catch {
+          // Ignore teardown errors on minimal host documents.
+        }
+        if (headStyleOwned) {
+          headStyleOwned = false;
+          releaseHeadStyle(doc);
+        }
         styleEl?.remove();
         el.replaceChildren();
+        el.removeAttribute('data-overdrive');
+        el.removeAttribute('data-overheated');
+        el.removeAttribute('data-reduced-motion');
+        el.removeAttribute('aria-label');
         el.hidden = true;
         styleEl = null;
         machEl = null;
