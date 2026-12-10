@@ -203,6 +203,8 @@ export function bakeHorizonOcclusionCpu<T extends Float32Array | Uint8Array = Fl
 }
 
 const UNIFORM_BYTES = 16;
+const STAGE_COMPUTE = 0x4;
+const BUF_UNIFORM_COPY_DST = 0x0040 | 0x0008;
 
 /** Reusable WebGPU compute baker that writes `MAP_DERIVE`-matched horizon occlusion to `r32float`. */
 export class HorizonOcclusionBaker {
@@ -212,7 +214,15 @@ export class HorizonOcclusionBaker {
   readonly #uniformBuffer: GPUBuffer;
   readonly #f32 = new Float32Array(4);
   readonly #u32 = new Uint32Array(this.#f32.buffer);
+  readonly #lastUploadedU32 = new Uint32Array(4);
+  #hasUploaded = false;
+  #lastUploadedBytes = 0;
   #destroyed = false;
+
+  /** Byte count uploaded by the most recent `encode()` call (`0` when uniform params are bit-identical). */
+  get lastUploadedBytes(): number {
+    return this.#lastUploadedBytes;
+  }
 
   private constructor(
     device: GPUDevice,
@@ -227,18 +237,24 @@ export class HorizonOcclusionBaker {
   }
 
   static async create(device: GPUDevice): Promise<HorizonOcclusionBaker> {
+    const computeVisibility =
+      typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.COMPUTE : STAGE_COMPUTE;
+    const uniformUsage =
+      typeof GPUBufferUsage !== 'undefined'
+        ? GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
+        : BUF_UNIFORM_COPY_DST;
     const bgl = device.createBindGroupLayout({
       label: 'ambient horizon bake',
       entries: [
-        { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+        { binding: 0, visibility: computeVisibility, buffer: { type: 'uniform' } },
         {
           binding: 1,
-          visibility: GPUShaderStage.COMPUTE,
+          visibility: computeVisibility,
           texture: { sampleType: 'unfilterable-float', viewDimension: '2d' },
         },
         {
           binding: 2,
-          visibility: GPUShaderStage.COMPUTE,
+          visibility: computeVisibility,
           storageTexture: { access: 'write-only', format: 'r32float', viewDimension: '2d' },
         },
       ],
@@ -255,7 +271,7 @@ export class HorizonOcclusionBaker {
     const uniformBuffer = device.createBuffer({
       label: 'ambient horizon params',
       size: UNIFORM_BYTES,
-      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+      usage: uniformUsage,
     });
     return new HorizonOcclusionBaker(device, pipeline, bgl, uniformBuffer);
   }
@@ -283,7 +299,23 @@ export class HorizonOcclusionBaker {
     this.#f32[1] = safeGain(opts.gain);
     this.#u32[2] = safeSteps(opts.steps) >>> 0;
     this.#u32[3] = safeBorder >>> 0;
-    this.#device.queue.writeBuffer(this.#uniformBuffer, 0, this.#f32);
+    let changed = !this.#hasUploaded;
+    if (!changed) {
+      for (let i = 0; i < 4; i++) {
+        if (this.#u32[i] !== this.#lastUploadedU32[i]) {
+          changed = true;
+          break;
+        }
+      }
+    }
+    if (changed) {
+      this.#lastUploadedU32.set(this.#u32);
+      this.#hasUploaded = true;
+      this.#lastUploadedBytes = UNIFORM_BYTES;
+      this.#device.queue.writeBuffer(this.#uniformBuffer, 0, this.#f32);
+    } else {
+      this.#lastUploadedBytes = 0;
+    }
 
     const bg = this.#device.createBindGroup({
       label: 'ambient horizon bake',
@@ -307,6 +339,8 @@ export class HorizonOcclusionBaker {
   destroy(): void {
     if (this.#destroyed) return;
     this.#destroyed = true;
+    this.#hasUploaded = false;
+    this.#lastUploadedBytes = 0;
     this.#uniformBuffer.destroy();
   }
 }

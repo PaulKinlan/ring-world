@@ -57,9 +57,9 @@ fn integrateHalfArcTrig(h: f32, n: f32, cosN: f32, sinN: f32) -> f32 {
 }
 
 fn packAoDepth(ao: f32, linZ: f32) -> u32 {
-  let safeAo = select(1.0, ao, ao == ao);
-  let safeZ = select(MAX_PACKED_DEPTH_M, linZ, linZ == linZ);
-  return pack2x16float(vec2<f32>(clamp(safeAo, 0.0, 1.0), clamp(safeZ, 0.0, MAX_PACKED_DEPTH_M)));
+  let safeAo = select(1.0, clamp(ao, 0.0, 1.0), ao >= 0.0);
+  let safeZ = select(MAX_PACKED_DEPTH_M, clamp(linZ, 0.0, MAX_PACKED_DEPTH_M), linZ >= 0.0);
+  return pack2x16float(vec2<f32>(safeAo, safeZ));
 }
 
 fn safeNormalize3(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
