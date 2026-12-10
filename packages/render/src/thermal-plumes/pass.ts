@@ -15,11 +15,10 @@ import {
 import { createLightSample, lightAtInto } from '@arcward/light';
 import {
   applySharedColorViewport,
-  createSharedColorPipelines,
   type HifiFrameContext,
   resolveSharedColorPipeline,
 } from '../frame/hifi-hooks.ts';
-import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
+import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import {
   createSeededThermalPool,
   generateSeededThermalPlumesInto,
@@ -201,32 +200,53 @@ export class ThermalPlumesPass implements RenderPass {
         },
       ],
     });
-    const pipelineDesc: GPURenderPipelineDescriptor = {
+    const fragTargets: GPUColorTargetState[] = [
+      {
+        format: SCENE_COLOR_FORMAT,
+        blend: {
+          color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+          alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+        },
+      },
+    ];
+    const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
+    const createPipe = (desc: GPURenderPipelineDescriptor) =>
+      typeof device.createRenderPipelineAsync === 'function'
+        ? device.createRenderPipelineAsync(desc)
+        : Promise.resolve(device.createRenderPipeline(desc));
+
+    const depthless = await createPipe({
       label: 'thermal-plumes',
-      layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
+      layout: pipelineLayout,
       vertex: { module, entryPoint: 'vs' },
       fragment: {
         module,
         entryPoint: 'fs',
-        targets: [
-          {
-            format: SCENE_COLOR_FORMAT,
-            blend: {
-              color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
-              alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
-            },
-          },
-        ],
+        constants: { TP_HW_DEPTH: 0 },
+        targets: fragTargets,
       },
       primitive: { topology: 'triangle-strip', cullMode: 'none' },
-    };
+    });
+    if (this.#initToken !== token) return;
 
-    const pipes = await createSharedColorPipelines(
-      device,
-      pipelineDesc,
-      () => this.#initToken !== token,
-    );
-    if (!pipes) return;
+    const readOnlyDepth = await createPipe({
+      label: 'thermal-plumes (ro-depth)',
+      layout: pipelineLayout,
+      vertex: { module, entryPoint: 'vs' },
+      fragment: {
+        module,
+        entryPoint: 'fs',
+        constants: { TP_HW_DEPTH: 1 },
+        targets: fragTargets,
+      },
+      primitive: { topology: 'triangle-strip', cullMode: 'none' },
+      depthStencil: {
+        format: SCENE_DEPTH_FORMAT,
+        depthWriteEnabled: false,
+        depthCompare: 'greater-equal',
+      },
+    });
+    if (this.#initToken !== token) return;
 
     let uniformBuffer: GPUBuffer | null = null;
     let storageBuffer: GPUBuffer | null = null;
@@ -252,8 +272,8 @@ export class ThermalPlumesPass implements RenderPass {
     this.#layout = layout;
     this.#uniformBuffer = uniformBuffer;
     this.#storageBuffer = storageBuffer;
-    this.#pipeline = pipes.depthless;
-    this.#readOnlyDepthPipeline = pipes.readOnlyDepth;
+    this.#pipeline = depthless;
+    this.#readOnlyDepthPipeline = readOnlyDepth;
   }
 
   setRing(ring: RingSpec): void {
@@ -272,6 +292,10 @@ export class ThermalPlumesPass implements RenderPass {
     const uniformBuffer = this.#uniformBuffer;
     const storageBuffer = this.#storageBuffer;
     const ring = this.#ring;
+    const hifi = ctx as HifiFrameContext;
+    const shared = hifi.sharedColorPass;
+    const sharedPipe =
+      pipeline && resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
     if (
       !device ||
       !pipeline ||
@@ -281,8 +305,7 @@ export class ThermalPlumesPass implements RenderPass {
       !ctx?.view ||
       !ctx.frameUniforms ||
       !ctx.depthView ||
-      !ctx.colorView ||
-      !ctx.encoder
+      (!sharedPipe && (!ctx.colorView || !ctx.encoder))
     ) {
       this.lastSkipReason = 'uninitialized';
       return;
@@ -392,10 +415,8 @@ export class ThermalPlumesPass implements RenderPass {
       this.#boundDepthView = ctx.depthView;
     }
 
-    const shared = (ctx as HifiFrameContext).sharedColorPass;
-    const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
     if (shared && sharedPipe) {
-      applySharedColorViewport(shared.encoder, w, h);
+      applySharedColorViewport(shared.encoder, targetW, targetH, ctx.width, ctx.height);
       shared.encoder.setPipeline(sharedPipe);
       shared.encoder.setBindGroup(0, this.#bindGroup);
       shared.encoder.draw(4, instances);
@@ -407,10 +428,16 @@ export class ThermalPlumesPass implements RenderPass {
       return;
     }
 
+    if (!ctx.colorView || !ctx.encoder) {
+      this.lastSkipReason = 'uninitialized';
+      return;
+    }
+
     let rp: GPURenderPassEncoder | null = null;
     try {
       this.#colorAttachment.view = ctx.colorView;
       rp = ctx.encoder.beginRenderPass(this.#passDesc);
+      applySharedColorViewport(rp, targetW, targetH, ctx.width, ctx.height);
       rp.setPipeline(pipeline);
       rp.setBindGroup(0, this.#bindGroup);
       rp.draw(4, instances);

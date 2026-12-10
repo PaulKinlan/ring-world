@@ -232,6 +232,7 @@ describe('HabitatLightsPass (Node)', () => {
     expect(bodyStart).toBeGreaterThan(0);
     const bodyNoComments = f32Wgsl.slice(bodyStart).replace(/\/\/.*$/gm, '');
     expect(bodyNoComments).not.toMatch(/\bpow\s*\(/);
+    expect(bodyNoComments).not.toMatch(/\bdiscard\b/);
   });
 
   it('coalesces into sharedColorPass (even with read-only depth), skips 0 draws in daylight, and meets CPU packing budget', async () => {
@@ -288,6 +289,44 @@ describe('HabitatLightsPass (Node)', () => {
       expect(pass.stats.lastSkippedReason).toBe('none');
       expect(fake.draws).toHaveLength(1);
       expect(fake.beginPassCount).toBe(0);
+
+      // 3. Standalone fallback applies 5-arg HiFi-TAA internalWidth/internalHeight viewport & scissor.
+      const standaloneViewports: number[][] = [];
+      const standaloneScissors: number[][] = [];
+      let standaloneEnded = 0;
+      const standaloneEncoder = {
+        beginRenderPass: () => ({
+          setPipeline() {},
+          setBindGroup() {},
+          setViewport(...args: number[]) {
+            standaloneViewports.push(args);
+          },
+          setScissorRect(...args: number[]) {
+            standaloneScissors.push(args);
+          },
+          draw() {},
+          end() {
+            standaloneEnded++;
+          },
+        }),
+      } as unknown as GPUCommandEncoder;
+      const standaloneCtx: HifiFrameContext = {
+        ...hifiCtx,
+        encoder: standaloneEncoder,
+        sharedColorPass: undefined,
+        targets: { internalWidth: 640, internalHeight: 360 } as HifiFrameContext['targets'],
+      };
+      pass.encode(standaloneCtx);
+      expect(pass.stats.lastCoalesced).toBe(false);
+      expect(pass.stats.lastDrawCalls).toBe(1);
+      expect(standaloneEnded).toBe(1);
+      expect(standaloneViewports).toEqual([[0, 0, 640, 360, 0, 1]]);
+      expect(standaloneScissors).toEqual([[0, 0, 640, 360]]);
+
+      // 4. Missing frameUniforms fast-skips cleanly.
+      pass.encode({ ...hifiCtx, frameUniforms: undefined as unknown as GPUBuffer });
+      expect(pass.stats.lastDrawCalls).toBe(0);
+      expect(pass.stats.lastSkippedReason).toBe('empty');
 
       pass.destroy();
     } finally {

@@ -524,12 +524,12 @@ export function classifySoundMixerHabitatStatus(
   };
 }
 
-/** Procedural soundscape layer inventory across all 18 live built-in world generators. */
+/** Procedural soundscape layer inventory across all 20 live built-in world generators. */
 const GENERATOR_SOUNDSCAPE_PROFILES: Readonly<
   Record<string, { readonly label: string; readonly layers: readonly string[] }>
 > = {
   'ring-v1': {
-    label: 'Ringworld Temperate',
+    label: 'Open Ring Temperate',
     layers: ['biome-bed', 'water-acoustics', 'weather', 'fauna', 'beacons'],
   },
   'oneill-habitat-v1': {
@@ -600,11 +600,20 @@ const GENERATOR_SOUNDSCAPE_PROFILES: Readonly<
     label: 'High-Peak Alpine Wind',
     layers: ['alpine-glacier', 'biome-bed', 'weather', 'beacons'],
   },
+  'badlands-hoodoos-v1': {
+    label: 'Badlands Hoodoo Wind',
+    layers: ['biome-bed', 'weather', 'fauna', 'beacons'],
+  },
+  'glacial-lagoons-v1': {
+    label: 'Glacial Lagoon & Icebergs',
+    layers: ['alpine-glacier', 'water-acoustics', 'biome-bed', 'weather', 'fauna'],
+  },
 };
 
 /**
- * Resolves the active procedural audio layers for any of the 18 built-in world generators,
- * honoring airless vacuum, wrecked-hulk silence, and O'Neill Option B glass window muting.
+ * Resolves the active procedural audio layers for all 20 built-in world generators (with graceful
+ * fallback for future generators), honoring airless vacuum, wrecked-hulk silence, and O'Neill
+ * Option B glass window muting.
  */
 export function resolveSoundMixerGeneratorSoundscape(
   spec:
@@ -735,7 +744,7 @@ export function classifyAcousticEnvironment(
   }
   return {
     kind: 'open-ring',
-    label: 'Open Ringworld',
+    label: 'Open Ring',
     shortLabel: 'Open Ring',
     detail: 'Open-sky atmosphere · natural horizon attenuation',
   };
@@ -791,6 +800,7 @@ export function applyMixerToDirector(
 
 interface GuardKeyLike {
   readonly code?: string;
+  readonly key?: string;
   readonly altKey?: boolean;
   readonly shiftKey?: boolean;
   readonly ctrlKey?: boolean;
@@ -940,7 +950,7 @@ export function shouldCloseSoundMixerOnEscape(
 ): boolean {
   if (!ev || ev.defaultPrevented || ev.repeat || ev.isComposing || ev.keyCode === 229) return false;
   if (ev.altKey || ev.shiftKey || ev.ctrlKey || ev.metaKey) return false;
-  if (ev.code !== 'Escape') return false;
+  if (ev.code !== 'Escape' && ev.key !== 'Escape') return false;
 
   if (isEventFromEditableTarget(ev, doc)) return false;
   if (isSoundMixerModalOpen(doc)) return false;

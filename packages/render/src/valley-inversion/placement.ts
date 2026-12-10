@@ -187,7 +187,7 @@ export function valleyInversionSkipReason(
   if (ring.condition === 'wrecked') return 'wrecked';
   const density = ring.atmosphere?.density ?? 0;
   if (!Number.isFinite(density) || density <= VALLEY_INVERSION_MIN_DENSITY) return 'vacuum';
-  if (ARID_GENERATORS.has(ring.gen ?? '')) return 'arid';
+  if (ARID_GENERATORS.has(ring.generator ?? '')) return 'arid';
   if (!Number.isFinite(sunElevRad)) return 'deep-night';
   if (sunElevRad > VALLEY_INVERSION_MAX_SUN_ELEV_RAD) return 'high-sun';
   if (sunElevRad < VALLEY_INVERSION_MIN_SUN_ELEV_RAD) return 'deep-night';
@@ -214,6 +214,20 @@ export class ValleyInversionCellCache {
   #probeStepM = 0;
   #spawnChance = 0;
   readonly anchors: CachedBasinAnchor[] = [];
+  readonly #syncResult = { cacheHit: false, probes: 0 };
+  readonly #packResult: {
+    skipReason: ValleyInversionSkipReason;
+    visibleCount: number;
+    cacheHit: boolean;
+    probesThisFrame: number;
+    twilightStrength: number;
+  } = {
+    skipReason: 'uninitialized',
+    visibleCount: 0,
+    cacheHit: false,
+    probesThisFrame: 0,
+    twilightStrength: 0,
+  };
 
   clear(): void {
     this.#ringRef = null;
@@ -221,6 +235,21 @@ export class ValleyInversionCellCache {
     this.#centerCellS = Number.NaN;
     this.#centerCellU = Number.NaN;
     this.anchors.length = 0;
+  }
+
+  writePackResult(
+    skipReason: ValleyInversionSkipReason,
+    visibleCount: number,
+    cacheHit: boolean,
+    probesThisFrame: number,
+    twilightStrength: number,
+  ): PackValleyInversionResult {
+    this.#packResult.skipReason = skipReason;
+    this.#packResult.visibleCount = visibleCount;
+    this.#packResult.cacheHit = cacheHit;
+    this.#packResult.probesThisFrame = probesThisFrame;
+    this.#packResult.twilightStrength = twilightStrength;
+    return this.#packResult;
   }
 
   sync(
@@ -243,7 +272,9 @@ export class ValleyInversionCellCache {
       this.#probeStepM === probeStepM &&
       this.#spawnChance === spawnChance
     ) {
-      return { cacheHit: true, probes: 0 };
+      this.#syncResult.cacheHit = true;
+      this.#syncResult.probes = 0;
+      return this.#syncResult;
     }
 
     this.#ringRef = ring;
@@ -351,7 +382,9 @@ export class ValleyInversionCellCache {
       }
     }
 
-    return { cacheHit: false, probes };
+    this.#syncResult.cacheHit = false;
+    this.#syncResult.probes = probes;
+    return this.#syncResult;
   }
 }
 
@@ -369,48 +402,30 @@ export function packValleyInversionInto(
   sampler: ValleyInversionHeightSampler,
   cache: ValleyInversionCellCache,
   out: Float32Array,
-  opts: PackValleyInversionOptions = {},
+  opts?: PackValleyInversionOptions,
 ): PackValleyInversionResult {
   const skip = valleyInversionSkipReason(ring, sunElevRad, camH, active);
   if (skip !== 'ok' || !ring) {
-    return {
-      skipReason: skip,
-      visibleCount: 0,
-      cacheHit: false,
-      probesThisFrame: 0,
-      twilightStrength: 0,
-    };
+    return cache.writePackResult(skip, 0, false, 0, 0);
   }
 
   const twilightStrength = valleyInversionTwilightStrength(sunElevRad);
   if (twilightStrength <= 0.005) {
-    return {
-      skipReason: sunElevRad > 0.14 ? 'high-sun' : 'deep-night',
-      visibleCount: 0,
-      cacheHit: false,
-      probesThisFrame: 0,
-      twilightStrength: 0,
-    };
+    return cache.writePackResult(sunElevRad > 0.14 ? 'high-sun' : 'deep-night', 0, false, 0, 0);
   }
 
-  const cellSizeM = opts.cellSizeM ?? VALLEY_INVERSION_CELL_SIZE_M;
-  const gridRadius = opts.gridRadius ?? VALLEY_INVERSION_GRID_RADIUS;
-  const probeStepM = opts.probeStepM ?? 140;
-  const spawnChance = opts.spawnChance ?? 0.9;
+  const cellSizeM = opts?.cellSizeM ?? VALLEY_INVERSION_CELL_SIZE_M;
+  const gridRadius = opts?.gridRadius ?? VALLEY_INVERSION_GRID_RADIUS;
+  const probeStepM = opts?.probeStepM ?? 140;
+  const spawnChance = opts?.spawnChance ?? 0.9;
   const maxByBuf = Math.floor(out.length / VALLEY_INVERSION_INSTANCE_FLOATS);
   const maxInstances = Math.min(
     maxByBuf,
-    opts.maxInstances ?? VALLEY_INVERSION_MAX_INSTANCES,
+    opts?.maxInstances ?? VALLEY_INVERSION_MAX_INSTANCES,
     VALLEY_INVERSION_MAX_INSTANCES,
   );
   if (maxInstances <= 0) {
-    return {
-      skipReason: 'uninitialized',
-      visibleCount: 0,
-      cacheHit: false,
-      probesThisFrame: 0,
-      twilightStrength: 0,
-    };
+    return cache.writePackResult('uninitialized', 0, false, 0, 0);
   }
 
   const circ = ring.circumferenceM;
@@ -462,20 +477,8 @@ export function packValleyInversionInto(
   }
 
   if (visible === 0) {
-    return {
-      skipReason: 'no-basins',
-      visibleCount: 0,
-      cacheHit: synced.cacheHit,
-      probesThisFrame: synced.probes,
-      twilightStrength,
-    };
+    return cache.writePackResult('no-basins', 0, synced.cacheHit, synced.probes, twilightStrength);
   }
 
-  return {
-    skipReason: 'ok',
-    visibleCount: visible,
-    cacheHit: synced.cacheHit,
-    probesThisFrame: synced.probes,
-    twilightStrength,
-  };
+  return cache.writePackResult('ok', visible, synced.cacheHit, synced.probes, twilightStrength);
 }

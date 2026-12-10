@@ -107,8 +107,17 @@ function makeMockCtx(
   let standaloneDraws = 0;
   let sharedDraws = 0;
   let viewportArgs: number[] | null = null;
+  let standaloneViewportArgs: number[] | null = null;
+  let standaloneScissorArgs: number[] | null = null;
+  const standaloneDescs: unknown[] = [];
 
   const standaloneEncoder = {
+    setViewport(x: number, y: number, w: number, h: number) {
+      standaloneViewportArgs = [x, y, w, h];
+    },
+    setScissorRect(x: number, y: number, w: number, h: number) {
+      standaloneScissorArgs = [x, y, w, h];
+    },
     setPipeline() {},
     setBindGroup() {},
     draw() {
@@ -147,7 +156,8 @@ function makeMockCtx(
     colorView: { id: 'color-v' } as unknown as GPUTextureView,
     depthView: { id: 'depth-v' } as unknown as GPUTextureView,
     encoder: {
-      beginRenderPass() {
+      beginRenderPass(desc: unknown) {
+        standaloneDescs.push(desc);
         return standaloneEncoder;
       },
     } as unknown as GPUCommandEncoder,
@@ -160,7 +170,14 @@ function makeMockCtx(
 
   return {
     ctx,
-    stats: () => ({ standaloneDraws, sharedDraws, viewportArgs }),
+    stats: () => ({
+      standaloneDraws,
+      sharedDraws,
+      viewportArgs,
+      standaloneViewportArgs,
+      standaloneScissorArgs,
+      standaloneDescs,
+    }),
   };
 }
 
@@ -292,6 +309,7 @@ describe('FogBowPass (Node unit & contract tests)', () => {
       scratch,
       out,
     );
+    expect(res).toBe(scratch.result);
     expect(res.active).toBe(true);
     expect(res.reason).toBe('active');
     expect(res.strength).toBeGreaterThan(0.8);
@@ -322,6 +340,7 @@ describe('FogBowPass (Node unit & contract tests)', () => {
       scratch,
       out,
     );
+    expect(frozen).toBe(scratch.result);
     expect(frozen.active).toBe(true);
     expect(out[16]).toBe(0);
     expect(out[23]).toBe(1);
@@ -378,12 +397,25 @@ describe('FogBowPass (Node unit & contract tests)', () => {
     expect(pass.lastCoalesced).toBe(true);
     expect(roDepth.stats().sharedDraws).toBe(1);
 
-    const rwDepth = makeMockCtx(ring, view, { sharedMode: 'writable-depth' });
+    const rwDepth = makeMockCtx(ring, view, {
+      sharedMode: 'writable-depth',
+      internalWidth: 960,
+      internalHeight: 540,
+    });
+    pass.encode(rwDepth.ctx);
     pass.encode(rwDepth.ctx);
     expect(pass.lastDrawCalls).toBe(1);
     expect(pass.lastCoalesced).toBe(false);
     expect(rwDepth.stats().sharedDraws).toBe(0);
-    expect(rwDepth.stats().standaloneDraws).toBe(1);
+    expect(rwDepth.stats().standaloneDraws).toBe(2);
+    expect(rwDepth.stats().standaloneViewportArgs).toEqual([0, 0, 960, 540]);
+    expect(rwDepth.stats().standaloneScissorArgs).toEqual([0, 0, 960, 540]);
+    expect(rwDepth.stats().standaloneDescs[0]).toBe(rwDepth.stats().standaloneDescs[1]);
+
+    // Missing frameUniforms safely fast-skips as uninitialized with 0 draws.
+    pass.encode({ ...rwDepth.ctx, frameUniforms: undefined } as unknown as FrameContext);
+    expect(pass.lastDrawCalls).toBe(0);
+    expect(pass.lastSkipReason).toBe('uninitialized');
 
     // Low altitude -> 0 draws
     const lowCtx = makeMockCtx(ring, baseView({ h: 50 }), { sharedMode: 'depthless' });

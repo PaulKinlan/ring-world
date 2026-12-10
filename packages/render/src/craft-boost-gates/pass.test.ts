@@ -4,6 +4,7 @@ import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { discoverPasses, enabledPasses } from '../frame/passes.ts';
 import createCraftBoostGatesPass, {
+  buildCraftBoostGatesWgsl,
   CRAFT_BOOST_GATES_PASS_ORDER,
   CRAFT_BOOST_GATES_SHADER_WGSL,
   type CraftBoostGatesPass,
@@ -49,6 +50,10 @@ describe('CraftBoostGatesPass (?flags=craft-boost-gates)', () => {
     );
     expect(CRAFT_BOOST_GATES_SHADER_WGSL).not.toContain('return normalize(');
     expect(CRAFT_BOOST_GATES_SHADER_WGSL).not.toContain('pow(');
+    expect(CRAFT_BOOST_GATES_SHADER_WGSL).not.toContain('enable f16;');
+    expect(buildCraftBoostGatesWgsl(false)).toBe(CRAFT_BOOST_GATES_SHADER_WGSL);
+    expect(buildCraftBoostGatesWgsl(true)).toContain('enable f16;');
+    expect(buildCraftBoostGatesWgsl(true)).toContain('alias gf16 = f16;');
   });
 
   it('fast-skips with 0 GPU work when empty/inactive, coalesces sharedColorPass, and isolates try/finally + OOM destroy', async () => {
@@ -62,10 +67,14 @@ describe('CraftBoostGatesPass (?flags=craft-boost-gates)', () => {
 
       const drawCalls: number[] = [];
       const endSpy = vi.fn();
+      const setViewportSpy = vi.fn();
+      const setScissorSpy = vi.fn();
       const baseCtx = {
         device,
         encoder: {
           beginRenderPass: () => ({
+            setViewport: setViewportSpy,
+            setScissorRect: setScissorSpy,
             setPipeline: vi.fn(),
             setBindGroup: vi.fn(),
             draw: (_v: number, inst: number) => drawCalls.push(inst),
@@ -82,7 +91,16 @@ describe('CraftBoostGatesPass (?flags=craft-boost-gates)', () => {
         view: { ts0: 0, s: 0, u: 0, h: 50, yaw: 0, pitch: 0, fovRad: 1.1, mode: 'fly' },
       } as unknown as FrameContext;
 
+      // Missing depthView or frameUniforms skips before any writeBuffer.
+      pass.setBoostGates([{ pos: { ts0: 0, s: 120, u: 0, h: 65 }, radiusM: 18, state: 'next' }]);
+      pass.encode({ ...baseCtx, depthView: undefined as unknown as GPUTextureView });
+      expect(pass.lastSkipReason).toBe('uninitialized');
+      pass.encode({ ...baseCtx, frameUniforms: undefined as unknown as GPUBuffer });
+      expect(pass.lastSkipReason).toBe('uninitialized');
+      expect(writeBuffer).not.toHaveBeenCalled();
+
       // 1. Empty gates list skips with 0 buffer writes and 0 draws.
+      pass.setBoostGates([]);
       pass.encode(baseCtx);
       expect(pass.lastSkipReason).toBe('empty');
       expect(writeBuffer).not.toHaveBeenCalled();
@@ -102,6 +120,8 @@ describe('CraftBoostGatesPass (?flags=craft-boost-gates)', () => {
       expect(pass.lastSkipReason).toBe('ok');
       expect(pass.lastInstanceCount).toBe(1);
       expect(pass.lastCoalesced).toBe(false);
+      expect(setViewportSpy).toHaveBeenCalledWith(0, 0, 1280, 720, 0, 1);
+      expect(setScissorSpy).toHaveBeenCalledWith(0, 0, 1280, 720);
       expect(endSpy).toHaveBeenCalledTimes(1);
 
       const sharedDraw = vi.fn();

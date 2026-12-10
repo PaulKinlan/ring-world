@@ -1,4 +1,4 @@
-// Deterministic unit & composition tests for `?flags=living-explore` (Living Explore v5, #3976).
+// Deterministic unit & composition tests for `?flags=living-explore` (Living Explore v6).
 import { parseFlags } from '@arcward/core';
 import { ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
@@ -15,6 +15,7 @@ import {
 } from './boot.ts';
 import {
   applyLivingExploreConfigure,
+  buildSpectacleThemeFlags,
   buildToggledLivingExploreFlags,
   buildToggledSpectacleGroupFlags,
   DEBUG_NOTABLE_FEATURES_FLAG,
@@ -31,6 +32,7 @@ import {
   resolvePresetFlags,
   resolveVisibleExploreCategories,
   SPECTACLE_GROUP_FILTERS,
+  SPECTACLE_THEMES,
 } from './compose.ts';
 
 function makeStubFlag(
@@ -263,13 +265,15 @@ function makeStubDom(search = '?q=high&flags=living-explore') {
   };
 }
 
-describe('living-explore v5 (?flags=living-explore, #3976)', () => {
-  it('stays opt-in, excludes debug notable-features & extra HUD clutter by default, and includes all 30 zero-HUD world-life & atmospheric spectacles', () => {
+describe('living-explore v6 (?flags=living-explore)', () => {
+  it('stays opt-in, excludes debug notable-features & extra HUD clutter by default, and includes all 59 verified zero-HUD world-life & atmospheric spectacles', () => {
     expect(SKELETON_DEFAULT_FLAGS).not.toContain(LIVING_EXPLORE_FLAG);
     expect(livingExploreFlag.name).toBe(LIVING_EXPLORE_FLAG);
     expect(allFlags().some((f) => f.name === LIVING_EXPLORE_FLAG)).toBe(true);
-    expect(LIVING_EXPLORE_FLAGS.length).toBe(48);
+    expect(LIVING_EXPLORE_FLAGS.length).toBe(77);
     expect(new Set(LIVING_EXPLORE_FLAGS).size).toBe(LIVING_EXPLORE_FLAGS.length);
+    expect(LIVING_EXPLORE_DEFAULT_SPECTACLES.length).toBe(59);
+    expect(new Set(LIVING_EXPLORE_DEFAULT_SPECTACLES).size).toBe(59);
 
     // #3119 Catch #3: debug cyan notable-features banner remains OFF by default.
     expect(LIVING_EXPLORE_FLAGS).not.toContain(DEBUG_NOTABLE_FEATURES_FLAG);
@@ -293,43 +297,52 @@ describe('living-explore v5 (?flags=living-explore, #3976)', () => {
       expect(LIVING_EXPLORE_FLAGS).not.toContain(optInHud);
     }
 
-    // 30 lightweight always-safe zero-HUD world-life & atmospheric spectacles active by default in v5
-    // (auto-discovered directly by packages/render/src/frame/passes.ts via opts.workerFlags).
-    expect(LIVING_EXPLORE_DEFAULT_SPECTACLES).toEqual([
-      'arch-optics',
-      'sun-shafts',
-      'shore-glow',
-      'hero-landmarks',
-      'sky-flocks',
-      'sea-traffic',
-      'coastal-surf',
-      'habitat-lights',
-      'geothermal-plumes',
-      'valley-mist',
-      'ice-halo',
-      'galactic-band',
-      'noctilucent',
-      'cloud-glory',
-      'sky-rainbow',
-      'cloud-virga',
-      'reef-shoals',
-      'airglow-limb',
-      'wingtip-trails',
-      'water-caustics',
-      'sand-devils',
-      'nacreous-clouds',
-      'iceberg-drift',
-      'lenticular-caps',
-      'cylinder-cityglow',
-      'ocean-spouts',
-      'kelp-forest',
-      'sun-glitter',
-      'fog-bow',
-      'canopy-mist',
-    ]);
+    // All 59 zero-HUD spectacles are worker flags, represented in EXPLORE_MODE_CATEGORIES with a
+    // spectacleGroup, and strictly exclude competing web HUD flags.
+    const categorizedSpectacles = new Map(
+      EXPLORE_MODE_CATEGORIES.flatMap((c) => c.items).map((item) => [item.flag, item]),
+    );
     for (const spectacle of LIVING_EXPLORE_DEFAULT_SPECTACLES) {
       expect(LIVING_EXPLORE_FLAGS).toContain(spectacle);
       expect(LIVING_EXPLORE_WORKER_FLAGS.has(spectacle)).toBe(true);
+      const entry = categorizedSpectacles.get(spectacle);
+      expect(entry, `Expected ${spectacle} in EXPLORE_MODE_CATEGORIES`).toBeDefined();
+      expect(entry?.defaultInBundle).toBe(true);
+      expect(entry?.spectacleGroup).toBeDefined();
+    }
+
+    for (const v6Flag of [
+      'diamond-dust',
+      'anticrepuscular-rays',
+      'volcanic-embers',
+      'zodiacal-band',
+      'blossom-drift',
+      'sea-phosphor',
+      'halo-sundogs',
+      'circumzenithal-arc',
+      'cliff-spray',
+      'noctilucent-clouds',
+      'cloud-lightning',
+      'river-rapids',
+      'dune-saltation',
+      'oneill-mirror-glint',
+      'solar-corona',
+      'ocean-dolphins',
+      'glacier-calving',
+      'arch-earthshine',
+      'endcap-veil',
+      'subsun-glint',
+      'green-flash',
+      'lagoon-manta',
+      'canyon-swifts',
+      'alpine-spindrift',
+      'axial-beams',
+      'meadow-fireflies',
+      'salt-mirage',
+      'sun-pillars',
+      'twilight-arch',
+    ]) {
+      expect(LIVING_EXPLORE_DEFAULT_SPECTACLES).toContain(v6Flag);
     }
 
     // Safe flagByName lookup excludes living-explore itself and skips unmerged flags cleanly.
@@ -339,7 +352,7 @@ describe('living-explore v5 (?flags=living-explore, #3976)', () => {
     expect(flagByName('nonexistent-future-flag', allFlags())).toBeUndefined();
   });
 
-  it('composes all 48 curated flags, skips unregistered flags safely, honors no-/* and -/* opt-outs, and never duplicates', () => {
+  it('composes all 77 curated flags, skips unregistered flags safely, honors no-/* and -/* opt-outs, and never duplicates', () => {
     const fullCatalog = LIVING_EXPLORE_FLAGS.map((name) => makeStubFlag(name));
     const fullPlan = resolveLivingExplorePlan(parseFlags('?flags=living-explore'), fullCatalog, [
       'render-terrain',
@@ -385,7 +398,7 @@ describe('living-explore v5 (?flags=living-explore, #3976)', () => {
     // Live catalog activates all 48 flags on origin/main cleanly with zero missing flags.
     const livePlan = resolveLivingExplorePlan(parseFlags('?flags=living-explore'), allFlags());
     expect(livePlan.missingNames).toEqual([]);
-    expect(livePlan.activeNames.length).toBe(48);
+    expect(livePlan.activeNames.length).toBe(77);
     expect(livePlan.activeNames).not.toContain(DEBUG_NOTABLE_FEATURES_FLAG);
     for (const workerOnly of LIVING_EXPLORE_WORKER_FLAGS) {
       expect(livePlan.activeNames).toContain(workerOnly);
@@ -429,6 +442,11 @@ describe('living-explore v5 (?flags=living-explore, #3976)', () => {
         'scenic-tour',
         'arch-optics',
         'sun-shafts',
+        'anticrepuscular-rays',
+        'twilight-arch',
+        'green-flash',
+        'halo-sundogs',
+        'subsun-glint',
         'shore-glow',
         'hero-landmarks',
         'valley-mist',
@@ -438,6 +456,7 @@ describe('living-explore v5 (?flags=living-explore, #3976)', () => {
         'sun-glitter',
         'fog-bow',
         'lenticular-caps',
+        'alpine-spindrift',
         'canopy-mist',
       ]);
       const full = resolvePresetFlags(
@@ -516,6 +535,30 @@ describe('living-explore v5 (?flags=living-explore, #3976)', () => {
         true,
       ),
     ).toEqual(['living-explore']);
+
+    // v6 curated Spectacle Themes (`All Living` + 4 focused themes).
+    expect(SPECTACLE_THEMES.map((t) => t.id)).toEqual([
+      'all-living',
+      'oneill-solar-optics',
+      'aurora-night-sky',
+      'ocean-coastal-life',
+      'alpine-glacial-volcanic',
+    ]);
+    const oceanThemeFlags = buildSpectacleThemeFlags(
+      ['living-explore', 'photo-studio', 'no-ocean-dolphins'],
+      'ocean-coastal-life',
+    );
+    expect(oceanThemeFlags).toContain('living-explore');
+    expect(oceanThemeFlags).toContain('photo-studio');
+    expect(oceanThemeFlags).not.toContain('no-ocean-dolphins');
+    expect(oceanThemeFlags).not.toContain('no-lagoon-manta');
+    expect(oceanThemeFlags).toContain('no-volcanic-embers');
+    expect(oceanThemeFlags).toContain('no-oneill-mirror-glint');
+
+    const allLivingFlags = buildSpectacleThemeFlags(oceanThemeFlags, 'all-living');
+    expect(allLivingFlags).toContain('living-explore');
+    expect(allLivingFlags).toContain('photo-studio');
+    expect(allLivingFlags.some((f) => f.startsWith('no-'))).toBe(false);
   });
 
   it('delegates configure() to composed web flags with zero duplicates and reverse-order teardown', () => {
@@ -588,7 +631,7 @@ describe('living-explore v5 (?flags=living-explore, #3976)', () => {
     expect(order.slice(3)).toEqual(['stop:photo-mode', 'stop:a11y-settings']);
   });
 
-  it('mounts #5106-clean Living Explore v3 drawer with 4 Preset Packs, #2495 fixes & Escape yielding to open <dialog>', () => {
+  it('mounts #5106-clean Living Explore v6 drawer with 4 Preset Packs, 5 Themes, Copy Link, #2495 fixes & Escape yielding to open <dialog>', async () => {
     const app = makeFakeApp();
     const dom = makeStubDom();
     const navigated: string[] = [];
@@ -650,9 +693,10 @@ describe('living-explore v5 (?flags=living-explore, #3976)', () => {
     dom.win.dispatchKey({ code: 'KeyL', altKey: true, shiftKey: true });
     expect(ctrl.open).toBe(true);
 
-    // All 6 sections rendered (Preset Packs + 5 categorized sections).
+    // All 7 sections rendered (Spectacle Themes + Preset Packs + 5 categorized sections).
     const sectionNodes = dom.createdNodes.filter((n) => n.tag === 'section');
     expect(sectionNodes.map((n) => n.dataset.section || n.dataset.category)).toEqual([
+      'spectacle-themes',
       'preset-packs',
       'traversal-controls',
       'atmosphere-world',
@@ -755,6 +799,40 @@ describe('living-explore v5 (?flags=living-explore, #3976)', () => {
     expect(styleNode?.textContent).toContain('top: 12px;');
     expect(styleNode?.textContent).toContain('right: 168px;');
     expect(styleNode?.textContent).not.toContain('right: 12px;');
+    expect(styleNode?.textContent).toContain(
+      'body:has(.aw-mcpc-trigger:not([hidden])) .aw-explore-modes',
+    );
+    expect(styleNode?.textContent).toContain('top: 52px;');
+
+    // v6 selectTheme & copyShareUrl controller methods.
+    const copiedUrls: string[] = [];
+    const copyCtrl = attachLivingExploreDrawer(app, plan, {
+      doc: dom.doc as unknown as Document,
+      win: {
+        ...dom.win,
+        location: {
+          origin: 'https://arcward.app',
+          pathname: '/r/amber-hollow',
+          search: '?flags=living-explore',
+          hash: '',
+        },
+      } as unknown as Window,
+      registeredFlags: allFlags(),
+      navigate: (u) => navigated.push(u),
+      copyText: async (text) => {
+        copiedUrls.push(text);
+      },
+    });
+    const themeUrl = copyCtrl.selectTheme('oneill-solar-optics');
+    expect(themeUrl).toContain('living-explore');
+    expect(themeUrl).toContain('no-volcanic-embers');
+    expect(themeUrl).not.toContain('no-oneill-mirror-glint');
+
+    expect(await copyCtrl.copyShareUrl()).toBe(true);
+    expect(copiedUrls).toHaveLength(1);
+    expect(copiedUrls[0]).toContain('https://arcward.app/r/amber-hollow');
+    expect(copiedUrls[0]).toContain('flags=living-explore');
+    copyCtrl.stop();
 
     ctrl.stop();
     expect(dom.isRemoved).toBe(true);

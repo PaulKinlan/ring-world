@@ -344,4 +344,31 @@ describe('pluggable world generators: badlands-hoodoos-v1 & glacial-lagoons-v1 (
     );
     expect(budget.normalisedMs).toBeLessThan(200);
   });
+
+  it('preserves non-PoT coarse-LOD tiles on islandThree L7 ts = 2 without premature wrapping (#3086, #3159)', () => {
+    for (const gen of [badlandsHoodoosV1Generator, glacialLagoonsV1Generator]) {
+      const cylSpec = {
+        ...cylinderBase,
+        generator: gen.id as 'badlands-hoodoos-v1' | 'glacial-lagoons-v1',
+      };
+      const cylCtx = ringContext(cylSpec);
+      expect(cylCtx.tilesAround0 % (1 << 7)).not.toBe(0);
+
+      const tileL7Ts2 = gen.generateTile(cylCtx, { level: 7, ts: 2, tu: 0 });
+      const tileL7Ts0 = gen.generateTile(cylCtx, { level: 7, ts: 0, tu: 0 });
+      const expectedTs0 = 2 * (1 << 7); // 256
+      const pointAt2 = gen.heightAt(cylCtx, expectedTs0, 0, 0, 1);
+      const tileOrigin = tileL7Ts2.heights[TILE_HEIGHT_SAMPLES + 1] as number;
+      expect(tileOrigin).toBeCloseTo(pointAt2, 2);
+
+      let maxDiff = 0;
+      for (let i = 0; i < tileL7Ts2.heights.length; i++) {
+        maxDiff = Math.max(
+          maxDiff,
+          Math.abs((tileL7Ts2.heights[i] ?? 0) - (tileL7Ts0.heights[i] ?? 0)),
+        );
+      }
+      expect(maxDiff).toBeGreaterThan(0.5);
+    }
+  });
 });
