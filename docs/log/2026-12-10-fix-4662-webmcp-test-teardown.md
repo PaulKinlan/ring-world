@@ -22,6 +22,8 @@ Strictly scoped to [`apps/web/src/flags/audio-flags-safety.test.ts`](../../apps/
 - `pnpm --filter @arcward/web test:node --no-cache`: passed (`250 passed (250)` files, `1449 passed (1449)` tests in `5.63s`)
 - `pnpm check --browser=none`: passed (`repo checks` 17/17; `4/4` affected tasks in `9.0 s`, `@arcward/web:test:node` `250/250` files `1449/1449` tests)
 
-### Full `pnpm check` (under `[gpu-lock]`)
+### Full `pnpm check` (under `[gpu-lock]` on `origin/main` `d3fb9b0ec`)
 
-- Pending `[gpu-lock]` turn (`@arcward/web:test:browser` is triggered because a file under `apps/web/` changed).
+- Merged latest `origin/main` (`d3fb9b0ec` at `34b3dc4c1`) and ran `pnpm install --frozen-lockfile --prefer-offline`.
+- Uncached `pnpm check` on `34b3dc4c1` (exact code + `d3fb9b0ec` merge): `pnpm check passed on 34b3dc4c1 in 45 s` (`repo checks` `17/17`; `4/4` affected tasks in `8.74 s`: `@arcward/web:test:node` `253/253` files `1463/1463` tests, `@arcward/web:build`; `@arcward/web:test:browser` in `30.79 s`: `chromium-isolated` `91/91` files `240/240` tests, `vitest.copy.config.ts` `22 passed | 1 skipped (23)` files `72 passed | 2 skipped (74)` tests [`skeleton-shared.browser.test.ts` pre-existing skip when `!crossOriginIsolated`]).
+- Re-ran cached `pnpm check` on the final commit (after recording these results) to bind `.git/arcward-check-receipt.json` to the final pushed SHA.
