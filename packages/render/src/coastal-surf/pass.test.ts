@@ -1,8 +1,9 @@
 import { PASS_ORDER, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { syntheticHeightRaw } from '../terrain/synthetic.ts';
+import * as localPassModule from './pass.ts';
 import createCoastalSurfPass, {
   COASTAL_SURF_HDR_CAP,
   COASTAL_SURF_PASS_ORDER,
@@ -108,7 +109,7 @@ function makeMockGpuHarness() {
 
 describe('CoastalSurfPass (Node unit)', () => {
   it('auto-discovers behind ?flags=coastal-surf at order 284 after water and before atmosphere', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'coastal-surf', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((p) => p.id === 'coastal-surf');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe(flag);

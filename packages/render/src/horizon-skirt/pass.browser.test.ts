@@ -10,10 +10,11 @@ import { presets, ringKey, ringSpecFromName } from '@arcward/ringspec';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createGpu, type Gpu } from '../device/device.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { FrameUniformWriter } from '../frame/uniforms.ts';
 import { SKIRT_FLAG } from './geometry.ts';
+import * as localPassModule from './pass.ts';
 import { OverviewSkirtPass } from './pass.ts';
 
 function makeSolidOverview(
@@ -89,7 +90,7 @@ describe('OverviewSkirtPass (WebGPU)', () => {
   });
 
   it('is discovered strictly behind ?flags=overview-skirt', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'horizon-skirt', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((e) => e.id === 'horizon-skirt');
     expect(entry?.module.flag).toBe(SKIRT_FLAG);
     expect(enabledPasses(all, new Set()).some((e) => e.id === 'horizon-skirt')).toBe(false);

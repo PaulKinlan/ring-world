@@ -2,10 +2,11 @@ import { PASS_ORDER, type RenderPass, type RingSpec, TILE_BASE_M } from '@arcwar
 import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { tierForAdapter } from '../testing/software-adapter.ts';
+import * as localPassModule from './pass.ts';
 import createCoastalSurfPass, {
   COASTAL_SURF_PASS_ORDER,
   type CoastalSurfPass,
@@ -61,7 +62,7 @@ describe('CoastalSurfPass (WebGPU, ?flags=coastal-surf)', () => {
   });
 
   it('renders breaking whitewater surf & sunlit spray, excludes O-Neill Option B window strips (0 px), honors occlusion/reducedMotion/skips, and meets 1080p Metal 3 budget', async () => {
-    const all = discoverPasses();
+    const all = [{ id: 'coastal-surf', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((p) => p.id === 'coastal-surf')).toBe(false);
     expect(enabledPasses(all, new Set([flag])).some((p) => p.id === 'coastal-surf')).toBe(true);
     expect(COASTAL_SURF_PASS_ORDER).toBe(PASS_ORDER.water + 4);

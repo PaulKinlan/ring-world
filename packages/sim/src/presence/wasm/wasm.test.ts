@@ -64,17 +64,40 @@ describe('sim/presence WAT/WASM kernel parity & memory safety (#1544)', () => {
       const refC = chordTs[i] ?? 0;
       const errRel = refC > 0 ? Math.abs((chordWasm[i] ?? 0) - refC) / refC : 0;
       expect(errRel).toBeLessThan(1e-14);
+    }
 
-      if (i % 32 === 0) {
-        const target = ringPosFromNorm(great, sNorms[i] ?? 0, uNorms[i] ?? 0, 0);
-        const refSingle = angularOffsetAndChordM(great, viewer, target);
-        expect(phiWasm[i]).toBeCloseTo(refSingle.phiRad, 11);
-        const sErr =
-          refSingle.chordDistanceM > 0
-            ? Math.abs((chordWasm[i] ?? 0) - refSingle.chordDistanceM) / refSingle.chordDistanceM
-            : 0;
-        expect(sErr).toBeLessThan(1e-11);
-      }
+    // Keep the original per-32 check plus odd-length SIMD tail coverage above.
+    for (let i = 0; i < n; i += 32) {
+      const target = ringPosFromNorm(great, sNorms[i] ?? 0, uNorms[i] ?? 0, 0);
+      const refSingle = angularOffsetAndChordM(great, viewer, target);
+      expect(phiWasm[i]).toBeCloseTo(refSingle.phiRad, 11);
+      const sErr =
+        refSingle.chordDistanceM > 0
+          ? Math.abs((chordWasm[i] ?? 0) - refSingle.chordDistanceM) / refSingle.chordDistanceM
+          : 0;
+      expect(sErr).toBeLessThan(1e-11);
+    }
+
+    // Odd length (exercises f64x2 SIMD loop + scalar tail) and extreme magnitudes (overflow-safe fallback).
+    const nOdd = 513;
+    const sOdd = new Float64Array(nOdd);
+    const uOdd = new Float64Array(nOdd);
+    for (let i = 0; i < nOdd; i++) {
+      sOdd[i] = (i * 0.6180339887) % 1;
+      uOdd[i] = ((i * 0.3819660113) % 1) * 2 - 1;
+    }
+    const pOddW = new Float64Array(nOdd);
+    const cOddW = new Float64Array(nOdd);
+    const pOddT = new Float64Array(nOdd);
+    const cOddT = new Float64Array(nOdd);
+    expect(batchAngularOffsetsAndChords(great, viewer, sOdd, uOdd, nOdd, pOddW, cOddW)).toBe(true);
+    setPresenceWasmFallbackForTest(true);
+    expect(batchAngularOffsetsAndChords(great, viewer, sOdd, uOdd, nOdd, pOddT, cOddT)).toBe(false);
+    setPresenceWasmFallbackForTest(false);
+    for (let i = 0; i < nOdd; i++) {
+      expect(pOddW[i]).toBeCloseTo(pOddT[i] ?? 0, 14);
+      const rc = cOddT[i] ?? 0;
+      expect(rc > 0 ? Math.abs((cOddW[i] ?? 0) - rc) / rc : 0).toBeLessThan(1e-14);
     }
   });
 
@@ -83,12 +106,12 @@ describe('sim/presence WAT/WASM kernel parity & memory safety (#1544)', () => {
     const viewer = ringPosFromNorm(great, 0.42, -0.3, 12);
     const activities: readonly PresenceActivity[] = ['walking', 'gliding', 'camped', 'rally'];
     const heartbeats: PresenceHeartbeat[] = [];
-    for (let i = 0; i < 640; i++) {
+    for (let i = 0; i < 2200; i++) {
       const sNorm = (i * 0.6180339887) % 1;
-      const uNorm = ((i * 0.381966) % 1) * 2 - 1;
+      const uNorm = ((i * 0.3819660113) % 1) * 2 - 1;
       const act = activities[i % 4] ?? 'walking';
       heartbeats.push({
-        sector: `sec-${String(i % 480).padStart(4, '0')}`,
+        sector: `sec-${String(i % 2100).padStart(4, '0')}`,
         sNorm,
         uNorm,
         activity: act,

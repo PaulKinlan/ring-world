@@ -2,11 +2,13 @@
 export {
   BROWSER_CONNECT_TIMEOUT_MS,
   BROWSER_MAX_WORKERS,
+  BROWSER_WS_ENDPOINT_ENV,
   type BrowserTestOptions,
   browserTest,
   CI_BROWSER_MAX_WORKERS,
   defaultBrowserMaxWorkers,
   ISOLATION_HEADERS,
+  resolveBrowserWsEndpoint,
   TEST_TIMEOUT_MS,
   webgpuLaunchArgs,
   webgpuLaunchOptions,
@@ -25,6 +27,7 @@ export {
 } from './browser-slots.ts';
 export {
   acquireProcessBrowserSlot,
+  BROWSER_CONNECT_ENDPOINT_TIMEOUT_MS,
   BROWSER_LAUNCH_MAX_ATTEMPTS,
   BROWSER_LAUNCH_TIMEOUT_MS,
   BROWSER_OPEN_PAGE_TIMEOUT_MS,
@@ -35,4 +38,7 @@ export {
   probeBrowserReady,
   type ResilientPlaywrightOptions,
   resilientPlaywright,
+  type SharedBrowserServer,
+  type SharedBrowserServerOptions,
+  startSharedBrowserServer,
 } from './provider.ts';

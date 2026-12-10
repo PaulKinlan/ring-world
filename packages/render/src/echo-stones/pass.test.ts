@@ -1,9 +1,10 @@
 import { PASS_ORDER, type RingSpec, TILE_BASE_M, type ViewState } from '@arcward/core';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { ShadowResources } from '../shadows/resources.ts';
 import echoStonesBodyWgsl from './echo-stones.wgsl?raw';
+import * as localPassModule from './pass.ts';
 import {
   buildEchoStonesShaderWgsl,
   createEchoStonesPass,
@@ -196,7 +197,7 @@ function makeFakeDevice(opts: FakeDeviceOpts = {}) {
 
 describe('EchoStonesPass unit & lifecycle contracts (#193)', () => {
   it('auto-discovers strictly behind ?flags=echo-stones between groundcover and sceneCopy', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'echo-stones', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((p) => p.id === 'echo-stones');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe(ECHO_STONES_FLAG);

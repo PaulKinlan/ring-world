@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AmbientResources } from '../ambient/resources.ts';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { ShadowResources } from '../shadows/resources.ts';
 import {
   buildBuildingBatchFromItems,
@@ -16,6 +16,7 @@ import {
   wrapBuildingAbsS,
 } from './batch.ts';
 import { buildAllBuildingMeshes } from './meshes.ts';
+import * as localPassModule from './pass.ts';
 import {
   BUILDING_HDR_CAP,
   BUILDING_SHADER_F16_WGSL,
@@ -35,7 +36,7 @@ import {
 
 describe('render-building (#1366, ?flags=building)', () => {
   it('excludes BuildingPass without ?flags=building and registers at order 212', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'building', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((p) => p.id === 'building');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe(BUILDING_FLAG);

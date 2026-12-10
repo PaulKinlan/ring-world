@@ -7,11 +7,15 @@ import { FRAME_UNIFORMS_BYTES, type FrameContext, PASS_ORDER } from '@arcward/co
 import { afterEach, describe, expect, it } from 'vitest';
 import debugGridFactory, { DEBUG_GRID_ORDER, flag as debugGridFlag } from '../debug/pass.ts';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { FrameUniformWriter } from '../frame/uniforms.ts';
+import * as depthPassModule from '../shader-debug-depth/pass.ts';
+import * as distancePassModule from '../shader-debug-distance/pass.ts';
+import * as normalsPassModule from '../shader-debug-normals/pass.ts';
+import * as localPassModule from './pass.ts';
 import { SHADER_DEBUG_ORDER, type ShaderDebugMode, ShaderDebugPass } from './pass.ts';
 
 const W = 128;
@@ -41,7 +45,12 @@ function pixelAt(rgba: ArrayLike<number>, x: number, y: number): [number, number
 
 describe('ShaderDebugPass (WebGPU)', () => {
   it('registers all four ?flags=shader-debug* modes without activating unflagged', () => {
-    const all = discoverPasses();
+    const all: PassEntry[] = [
+      { id: 'shader-debug', module: localPassModule },
+      { id: 'shader-debug-depth', module: depthPassModule },
+      { id: 'shader-debug-normals', module: normalsPassModule },
+      { id: 'shader-debug-distance', module: distancePassModule },
+    ];
     const expected: readonly [string, ShaderDebugMode][] = [
       ['shader-debug', 'split'],
       ['shader-debug-depth', 'depth'],

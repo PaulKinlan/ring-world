@@ -812,4 +812,60 @@ describe('startApp lifecycle and guards (#693)', () => {
 
     app.stop();
   });
+
+  it('stopAsync() asks real Worker render workers to stop gracefully and falls back to terminate on timeout', async () => {
+    cleanupDom = installNodeDomStubs();
+    const origWorker = (globalThis as { Worker?: unknown }).Worker;
+    class RealWorkerStub extends FakeWorker {
+      override postMessage(msg: unknown): void {
+        super.postMessage(msg);
+        const stopMsg = msg as { __arcwardRenderStop?: unknown; port?: MessagePort } | null;
+        if (stopMsg?.__arcwardRenderStop === true && stopMsg.port) {
+          queueMicrotask(() => {
+            stopMsg.port?.postMessage(true);
+            stopMsg.port?.close();
+          });
+        }
+      }
+    }
+    Object.defineProperty(globalThis, 'Worker', { value: RealWorkerStub, configurable: true });
+    try {
+      const workers: FakeWorker[] = [];
+      const app = startApp({
+        canvas: makeFakeCanvas(),
+        message: makeFakeMessage(),
+        location: { pathname: '/r/amber-hollow/basne-gen', search: '', hash: '' },
+        history: { state: null, replaceState: () => {} },
+        workers: (kind, index) => {
+          const w = new RealWorkerStub(kind, index);
+          workers.push(w);
+          return w as unknown as Worker;
+        },
+        hasWebGPU: true,
+        sharedMemory: false,
+        genWorkers: 1,
+        telemetry: false,
+        reload: null,
+      });
+      await app.started;
+      const renderWorker = workers.find((w) => w.kind === 'render');
+      const simWorker = workers.find((w) => w.kind === 'sim');
+      expect(renderWorker?.terminated).toBe(false);
+
+      await app.stopAsync?.();
+      expect(simWorker?.terminated).toBe(true);
+      expect(
+        renderWorker?.sent.some(
+          (m) => (m as { __arcwardRenderStop?: unknown }).__arcwardRenderStop === true,
+        ),
+      ).toBe(true);
+      expect(renderWorker?.terminated).toBe(true);
+    } finally {
+      if (origWorker === undefined) {
+        delete (globalThis as { Worker?: unknown }).Worker;
+      } else {
+        Object.defineProperty(globalThis, 'Worker', { value: origWorker, configurable: true });
+      }
+    }
+  });
 });

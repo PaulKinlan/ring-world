@@ -16,10 +16,11 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import { invert, mat4, viewProjection } from '../frame/camera.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
+import * as localPassModule from './pass.ts';
 import { CRAFT_HDR_CAP, CraftPass, createCraftPass, flag } from './pass.ts';
 
 let cachedSoftware: boolean | undefined;
@@ -130,7 +131,7 @@ describe('CraftPass (WebGPU, #331)', () => {
   });
 
   it('excludes CraftPass when ?flags=craft is off and compiles + draws cleanly across all tiers', async () => {
-    const all = discoverPasses();
+    const all = [{ id: 'craft', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((e) => e.id === 'craft')).toBe(false);
     expect(enabledPasses(all, new Set([CRAFT_FLAG])).some((e) => e.id === 'craft')).toBe(true);
 

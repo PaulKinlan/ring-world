@@ -65,6 +65,7 @@ import {
   createOverviewPlantsTinter,
   type OverviewPlantsTinter,
 } from '../overview-plants/tinter.ts';
+import { createOpfsWorldgenCache, type OpfsWorldgenCache } from './opfs-tile-cache.ts';
 
 /** Jobs each worldgen worker may hold at once (as in the terrain workbench). */
 export const MAX_IN_FLIGHT_PER_WORKER = 2;
@@ -503,6 +504,20 @@ export interface WorldgenLinkOptions {
   craftLookahead?: boolean;
   /** Optional dynamic craft telemetry accessor (`#1101`). */
   getCraftTelemetry?: () => CraftTelemetry | null;
+  /** Optional persistent OPFS overview/tile cache (`null` disables OPFS; defaults to auto-detect). */
+  opfsCache?: OpfsWorldgenCache | null;
+}
+
+function defaultOpfsCache(): OpfsWorldgenCache | null {
+  try {
+    const storage = globalThis.navigator?.storage as { getDirectory?: unknown } | undefined;
+    if (typeof storage?.getDirectory === 'function') {
+      return createOpfsWorldgenCache();
+    }
+  } catch {
+    // Ignore restricted navigator.storage access.
+  }
+  return null;
 }
 
 const ZERO_CRAFT_PREFETCH_STATS: CraftPrefetchStats = {
@@ -519,6 +534,8 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
       new JobPool<GenJob, GenResult>(ports, { maxInFlightPerWorker: MAX_IN_FLIGHT_PER_WORKER }));
   const getFocusS = opts.getFocusS;
   const getCraftTelemetry = opts.getCraftTelemetry;
+  const opfsCache: OpfsWorldgenCache | null =
+    opts.opfsCache === undefined ? defaultOpfsCache() : opts.opfsCache;
   const makeOverviewPlantsTinter = opts.createOverviewPlantsTinter ?? createOverviewPlantsTinter;
   let overviewPlantsEnabled = Boolean(opts.overviewPlants);
   let overviewPlantsTinter: OverviewPlantsTinter | null = null;
@@ -1184,6 +1201,7 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
     let left = rows.length;
     let failed = 0;
     let retried = 0;
+    let opfsHits = 0;
 
     const finishBand = (): void => {
       if (--left !== 0) return;
@@ -1200,9 +1218,10 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
         touchCache(k, entry);
       }
       const elapsedMs = performance.now() - t0;
+      const allFromOpfs = opfsHits === rows.length && failed === 0;
       if (bands.length > 0) {
         startInland(s, k, width, height, entry);
-        emitBootOverviewReady(elapsedMs, width, height, bands.length, false);
+        emitBootOverviewReady(elapsedMs, width, height, bands.length, allFromOpfs);
       }
       obs.event('worldgen.overview', {
         ms: Math.round(elapsedMs),
@@ -1210,7 +1229,8 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
         height,
         bands: bands.length,
         ...(failed > 0 ? { failed } : {}),
-        cached: false,
+        ...(opfsHits > 0 ? { opfsHits } : {}),
+        cached: allFromOpfs,
         retried,
       });
     };
@@ -1242,11 +1262,37 @@ export function linkWorldgen(opts: WorldgenLinkOptions = {}): WorldgenLink {
         bands.push(res.data);
         if (inland) applyInlandWater(inland, res.data);
         uploadOverviewBand(res.data);
+        if (opfsCache) {
+          void opfsCache.writeOverviewBand(k, res.data);
+        }
         finishBand();
       }, onFailure);
     };
 
-    for (const r of rows) submitBand(r, 0);
+    for (const r of rows) {
+      if (opfsCache) {
+        void opfsCache.readOverviewBand(k, width, height, r).then(
+          (cachedBand) => {
+            if (gen !== overviewGen || key !== k) return;
+            if (cachedBand) {
+              opfsHits++;
+              bands.push(cachedBand);
+              if (inland) applyInlandWater(inland, cachedBand);
+              uploadOverviewBand(cachedBand);
+              finishBand();
+              return;
+            }
+            submitBand(r, 0);
+          },
+          () => {
+            if (gen !== overviewGen || key !== k) return;
+            submitBand(r, 0);
+          },
+        );
+      } else {
+        submitBand(r, 0);
+      }
+    }
   };
 
   const setRing = (s: RingSpec): void => {

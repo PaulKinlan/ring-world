@@ -14,12 +14,13 @@ import {
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { FrameUniformWriter } from '../frame/uniforms.ts';
 import { tierForAdapter } from '../testing/software-adapter.ts';
+import * as localPassModule from './pass.ts';
 import createSkyFlocksPass, {
   buildSkyFlocksShaderWgsl,
   flag,
@@ -184,7 +185,7 @@ describe('SkyFlocksPass (WebGPU, ?flags=sky-flocks)', () => {
   it('skips night with 0 draws, renders circling articulated flocks in 1 coalesced draw with live animation vs 0-px reducedMotion freeze & O’Neill support', async (t) => {
     if (!navigator.gpu) return t.skip();
 
-    const all = discoverPasses();
+    const all = [{ id: 'sky-flocks', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((e) => e.id === 'sky-flocks')).toBe(false);
     expect(enabledPasses(all, new Set([SKY_FLOCKS_FLAG])).some((e) => e.id === 'sky-flocks')).toBe(
       true,

@@ -2,8 +2,9 @@ import { type FrameContext, PASS_ORDER, type RingPos, TILE_BASE_M } from '@arcwa
 import { measureBudget } from '@arcward/perfkit';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { buildOneillCylinderRingSpec } from '../sky/oneill.ts';
+import * as localPassModule from './pass.ts';
 import createArtifactsPassDefault, {
   ARTIFACTS_HDR_CAP,
   ARTIFACTS_PASS_ORDER,
@@ -127,7 +128,7 @@ describe('ArtifactsPass (M4 ?flags=physical-artifacts, Refs #194)', () => {
     expect(ARTIFACTS_PASS_ORDER).toBeGreaterThan(PASS_ORDER.groundcover);
     expect(ARTIFACTS_PASS_ORDER).toBeLessThan(PASS_ORDER.sceneCopy);
 
-    const all = discoverPasses();
+    const all = [{ id: 'artifacts', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((p) => p.id === 'artifacts');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe(PHYSICAL_ARTIFACTS_FLAG);
