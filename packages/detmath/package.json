@@ -3,6 +3,7 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
+  "sideEffects": false,
   "description": "Deterministic maths (sin, cos, exp, log, atan2, pow) built only from exactly specified operations.",
   "exports": {
     ".": {

@@ -3,6 +3,7 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
+  "sideEffects": false,
   "description": "Seed plus overrides to a complete, valid RingSpec, with physics coupling and corrections.",
   "exports": {
     ".": "./src/index.ts"
