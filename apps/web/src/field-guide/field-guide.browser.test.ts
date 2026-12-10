@@ -216,13 +216,15 @@ describe('field-guide (Chromium)', () => {
         expect(ctrl.open).toBe(false);
       }
 
-      // Native <dialog> close event syncs ctrl.open and clears aria-modal cleanly.
+      // Native <dialog> close event syncs ctrl.open and clears aria-modal cleanly (queued async per HTML spec).
       ctrl.setOpen(true);
       expect(ctrl.open).toBe(true);
       expect(dialog?.getAttribute('aria-modal')).toBe('true');
       dialog?.close();
-      expect(ctrl.open).toBe(false);
-      expect(dialog?.getAttribute('aria-modal')).toBeNull();
+      await vi.waitFor(() => {
+        expect(ctrl.open).toBe(false);
+        expect(dialog?.getAttribute('aria-modal')).toBeNull();
+      });
 
       // Capture-phase Escape closes dialog when not inside an editable input.
       ctrl.setOpen(true);
