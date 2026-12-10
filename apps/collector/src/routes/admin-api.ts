@@ -12,7 +12,7 @@ import {
   queryAnalyticsFrames,
   queryAnalyticsPerf,
 } from '../lib/analytics-sql.ts';
-import { json, methodNotAllowed } from '../lib/body.ts';
+import { json, methodNotAllowed, parseRequestUrl } from '../lib/body.ts';
 
 export const API_PREFIX = '/admin/api';
 
@@ -853,7 +853,8 @@ export async function handleAdminApi(
   if (request.method !== 'GET' && request.method !== 'HEAD') {
     return methodNotAllowed();
   }
-  const url = new URL(request.url);
+  const url = parseRequestUrl(request);
+  if (!url) return json({ error: 'invalid url' }, 400);
   const path = url.pathname.slice(API_PREFIX.length).replace(/\/+$/, '');
   if (path === '') return json(API_INDEX);
   let q: Query;

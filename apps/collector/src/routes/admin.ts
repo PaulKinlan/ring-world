@@ -8,7 +8,7 @@ import {
   type AccessIdentity,
   verifyAccessJwt,
 } from '../lib/access.ts';
-import { json, methodNotAllowed } from '../lib/body.ts';
+import { json, methodNotAllowed, parseRequestUrl } from '../lib/body.ts';
 import { handleAdminActivity } from './admin-activity.ts';
 import { API_PREFIX, handleAdminApi } from './admin-api.ts';
 import { adminPage } from './admin-page.ts';
@@ -52,15 +52,18 @@ export async function adminIdentity(
 
 export async function handleAdmin(request: Request, env: Env): Promise<Response> {
   const who = await adminIdentity(request, env);
-  if (!who) return json({ error: 'not found' }, 404);
-  let pathname: string;
-  try {
-    pathname = new URL(request.url).pathname;
-  } catch {
+  if (!who) {
+    const missing = json({ error: 'not found' }, 404);
+    missing.headers.set('X-Robots-Tag', 'noindex');
+    return missing;
+  }
+  const parsedUrl = parseRequestUrl(request);
+  if (!parsedUrl) {
     const bad = json({ error: 'invalid url' }, 400);
     bad.headers.set('X-Robots-Tag', 'noindex');
     return bad;
   }
+  const { pathname } = parsedUrl;
   let res: Response;
   if (pathname === `${API_PREFIX}/world/rollback`) {
     try {

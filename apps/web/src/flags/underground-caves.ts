@@ -7,16 +7,13 @@ import { type App, defaultWorkers } from '../app.ts';
 import { createAudioGestureUnlock } from '../audio/gesture-unlock.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
 
-export {
-  type CaveAcousticInput,
-  type CaveAcousticState,
-  type CaveDensitySampler,
-  type CaveEnclosureProbeResult,
-  computeCaveAcousticCoupling,
-  type NaturalCaveProbeResult,
-  type NaturalCaveWorldgenApi,
-  probeCaveEnclosure,
-  probeNaturalCaveAt,
+export type {
+  CaveAcousticInput,
+  CaveAcousticState,
+  CaveDensitySampler,
+  CaveEnclosureProbeResult,
+  NaturalCaveProbeResult,
+  NaturalCaveWorldgenApi,
 } from '../underground-caves/acoustics.ts';
 
 export const UNDERGROUND_CAVES_FLAG = 'underground-caves';

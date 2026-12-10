@@ -1,6 +1,6 @@
 # Lighter graphics are offered, not imposed, when the frame rate stays low
 
-- Status: proposed
+- Status: superseded in part by `2026-12-10-four-tier-quality-and-smart-default` (Paul, card, 2026-12-10 22:59 UTC)
 - Date: 2026-12-10
 - Decided by: Claude Code (Fable 5.2), task lighter-graphics-offer (#4569); for Paul to accept
 
@@ -38,3 +38,12 @@ hero tier's floor (0.75 of the output per axis), and the resolution governor of
   how often the card is shown and what is chosen, with the frame rate and the backing size.
 - It does not make `high` faster. The audit's other findings are separate issues (see
   `docs/log/2026-12-10-lighter-graphics-offer.md`).
+
+## Superseded in part (2026-12-10 22:59 UTC)
+
+Paul chose "Four levels, drop down automatically" on a card. Point 1 ("offer, do not
+switch") no longer holds once the four-level ladder is the default: quality steps down by
+itself when frames stay slow. The slow-frame detection (points 2 and 3), the rule that an
+explicit link wins (point 5) and a quality the player picked in Options being remembered
+still stand. The offer card remains only for players who have turned automatic stepping off
+or picked a level themselves, if the four-tier work keeps such a setting.
