@@ -7,7 +7,7 @@ import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { OverviewSkirtPass } from '../horizon-skirt/pass.ts';
 import { SkyDelightersPass } from '../sky-delighters/pass.ts';
 import { SKY_ARTIFICIAL_WGSL } from './artificial/index.ts';
-import { createSkyPass } from './pass.ts';
+import { createSkyPass, SKY_HDR_CAP, SKY_SHADER_F16_WGSL, SKY_SHADER_WGSL } from './pass.ts';
 import skyWgsl from './sky.wgsl?raw';
 
 interface TrackedResource {
@@ -619,5 +619,109 @@ describe('sky, sky-delighters, and horizon-skirt lifecycle & NaN guards (#707)',
     expect(destroyed).toContain('sky uniforms');
     expect(destroyed).toContain('sky overview albedo');
     expect(destroyed).toContain('sky overview heights');
+  });
+
+  it('exports SKY_HDR_CAP and SKY_SHADER_F16_WGSL, tracks usingF16 and waitForPendingPipelines, and freezes time under reducedMotion', async () => {
+    expect(SKY_HDR_CAP).toBe(42.0);
+    expect(SKY_SHADER_F16_WGSL.startsWith('enable f16;\n')).toBe(true);
+    expect(SKY_SHADER_F16_WGSL).toContain('alias hf = f16;');
+    expect(SKY_SHADER_WGSL.startsWith('enable f16;\n')).toBe(false);
+    for (const wgsl of [SKY_SHADER_WGSL, SKY_SHADER_F16_WGSL]) {
+      expect(wgsl).toContain('fn skyHdrClamp(');
+      expect(wgsl).toContain('stratLimb');
+      expect(wgsl).not.toMatch(/\bpow\s*\(/);
+    }
+
+    const ring = debugRing();
+    const writtenUniforms: Float32Array[] = [];
+    const prewarmGates: Array<() => void> = [];
+    let asyncCallCount = 0;
+    const f16Device = {
+      features: new Set<string>(['shader-f16']),
+      limits: { maxTextureDimension2D: 4096 },
+      createBuffer: () => ({ destroy() {} }),
+      createTexture: () => ({ createView: () => ({}) as GPUTextureView, destroy() {} }),
+      createSampler: () => ({}) as GPUSampler,
+      createShaderModule: () => ({}) as GPUShaderModule,
+      createBindGroupLayout: () => ({}) as GPUBindGroupLayout,
+      createPipelineLayout: () => ({}) as GPUPipelineLayout,
+      createRenderPipeline: () => ({}) as GPURenderPipeline,
+      createRenderPipelineAsync: () => {
+        asyncCallCount++;
+        if (asyncCallCount === 1) return Promise.resolve({} as GPURenderPipeline);
+        return new Promise<GPURenderPipeline>((resolve) => {
+          prewarmGates.push(() => resolve({} as GPURenderPipeline));
+        });
+      },
+      createBindGroup: () => ({}) as GPUBindGroup,
+      queue: {
+        writeBuffer(
+          _buf: GPUBuffer,
+          _off: number,
+          src: ArrayBufferLike,
+          byteOff = 0,
+          byteLen?: number,
+        ) {
+          writtenUniforms.push(new Float32Array(src, byteOff, (byteLen ?? 304) / 4).slice());
+        },
+        writeTexture() {},
+      },
+    } as unknown as GPUDevice;
+
+    const pass = createSkyPass({ reducedMotion: true });
+    expect(pass.usingF16).toBe(false);
+    expect(pass.reducedMotion).toBe(true);
+    await pass.init(f16Device, ring);
+    expect(pass.usingF16).toBe(true);
+    expect(pass.pendingSpecializedPipelineCount).toBe(2);
+
+    const waitPromise = pass.waitForPendingPipelines();
+    for (const release of prewarmGates.splice(0)) release();
+    await waitPromise;
+    expect(pass.pendingSpecializedPipelineCount).toBe(0);
+
+    const makeCtx = (timeS: number): FrameContext =>
+      ({
+        device: f16Device,
+        encoder: {
+          beginRenderPass: () => ({
+            setViewport() {},
+            setScissorRect() {},
+            setPipeline() {},
+            setBindGroup() {},
+            draw() {},
+            end() {},
+          }),
+        } as unknown as GPUCommandEncoder,
+        frameUniforms: {} as GPUBuffer,
+        colorView: {} as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        width: 1280,
+        height: 720,
+        quality: 'high' as const,
+        timeS,
+        dtS: 1 / 60,
+        frameIndex: 1,
+        origin: { absS: 0, ts0: 0, s: 0, u: 0, h: 0 },
+        view: { ...emptyViewState(), timeS },
+        ring,
+      }) as unknown as FrameContext;
+
+    // Under reducedMotion, advancing timeS keeps all sky uniform floats bit-identical (0-byte diff).
+    pass.encode(makeCtx(120));
+    pass.encode(makeCtx(14_400));
+    expect(writtenUniforms).toHaveLength(2);
+    expect(writtenUniforms[1]).toEqual(writtenUniforms[0]);
+
+    // Disabling reducedMotion resumes live timeS evolution.
+    pass.setReducedMotion(false);
+    expect(pass.reducedMotion).toBe(false);
+    pass.encode(makeCtx(14_400));
+    expect(writtenUniforms).toHaveLength(3);
+    expect(writtenUniforms[2]).not.toEqual(writtenUniforms[0]);
+
+    pass.destroy();
+    expect(pass.usingF16).toBe(false);
+    expect(pass.pendingSpecializedPipelineCount).toBe(0);
   });
 });

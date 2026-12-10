@@ -197,7 +197,7 @@ fn fastAcos(x: f32) -> f32 {
 
 // Light-scheme-specialized surface light evaluation matching @arcward/light's lightSampleAtVec4x4.
 fn evalSkySurfaceLight(sNorm: f32, uNorm: f32) -> LightSampleWgsl {
-  let useFrameLight = frame.light[0].y > 0.0;
+  let useFrameLight = (sky.localMeta.z >= 0.0) && (frame.light[0].y > 0.0);
   let l0 = select(sky.fallbackLight[0], frame.light[0], useFrameLight);
   let l1 = select(sky.fallbackLight[1], frame.light[1], useFrameLight);
   let l2 = select(sky.fallbackLight[2], frame.light[2], useFrameLight);
@@ -270,6 +270,14 @@ fn limbDarkening(rNorm: f32) -> f32 {
 fn safeNormalizeSky(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
   let len = length(v);
   return select(fallback, v / max(len, 1e-6), len > 1e-6);
+}
+
+// Hue-preserving HDR headroom clamp (SKY_HDR_CAP = 42.0) preserving solar disc luminance without hue clipping.
+fn skyHdrClamp(rgb: vec3<f32>) -> vec3<f32> {
+  let clean = max(rgb, vec3<f32>(0.0));
+  let peak = max(clean.r, max(clean.g, clean.b));
+  let scale = select(1.0, 42.0 / peak, peak > 42.0);
+  return clean * scale;
 }
 
 // --- Main fragment shader ---
@@ -754,7 +762,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
 
   if (SKY_LIGHT_KIND == 0u) {
     // Scheme A: Central star + inner ring of orbiting shadow plates (frame constants hoisted to uniforms).
-    let useFrameLight = frame.light[0].y > 0.0;
+    let useFrameLight = (sky.localMeta.z >= 0.0) && (frame.light[0].y > 0.0);
     let light1 = select(sky.fallbackLight[1], frame.light[1], useFrameLight);
     let light2 = select(sky.fallbackLight[2], frame.light[2], useFrameLight);
     let starAxisDir = sky.starAxis.xyz;
@@ -930,7 +938,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     }
   } else {
     // Scheme C: Artificial light (frame constants hoisted to uniforms).
-    let useFrameLight = frame.light[0].y > 0.0;
+    let useFrameLight = (sky.localMeta.z >= 0.0) && (frame.light[0].y > 0.0);
     let light1 = select(sky.fallbackLight[1], frame.light[1], useFrameLight);
     let light2 = select(sky.fallbackLight[2], frame.light[2], useFrameLight);
     let light3 = select(sky.fallbackLight[3], frame.light[3], useFrameLight);
@@ -983,12 +991,22 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     }
     let phase = rayleigh + mie;
 
-    let nearAir = skyCol * (vec3<hf>(sky.atmosPre2.xyz) * phase) + vec3<hf>(sky.atmosPre3.xyz);
+    var nearAir = skyCol * (vec3<hf>(sky.atmosPre2.xyz) * phase) + vec3<hf>(sky.atmosPre3.xyz);
+    // High-altitude stratospheric horizon limb clarity (strictly 0 near ground and at night).
+    if (airOverR > 1e-6 && eh > airOverR * 0.15 && localSkyLight > 1e-4) {
+      let stratFrac = smoothstep(0.15, 0.85, eh / airOverR);
+      let limbBand = smoothstep(-0.04, 0.10, dir.z) * (1.0 - smoothstep(0.10, 0.36, dir.z));
+      let stratLimb =
+        mix(vec3<hf>(sky.atmosPre0.xyz), vec3<hf>(0.52, 0.82, 1.0), hf(0.55)) *
+        starColH *
+        hf(stratFrac * limbBand * localSkyLight * 0.34);
+      nearAir += stratLimb;
+    }
     col = col * hf(starVis) + nearAir * hf(1.0 - T1);
   } else {
     col = col * hf(starFade);
   }
   col += glare * hf(0.25 + 0.75 * T1);
 
-  return vec4<f32>(max(vec3<f32>(col), vec3<f32>(0.0)), 1.0);
+  return vec4<f32>(skyHdrClamp(vec3<f32>(col)), 1.0);
 }

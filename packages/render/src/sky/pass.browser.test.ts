@@ -621,10 +621,34 @@ describe('SkyPass (WebGPU)', () => {
   it('keeps sky pass CPU encode time small', async (t) => {
     const { available, isSoftware } = await probeAdapter();
     if (!available) return t.skip();
-    const { r, view } = await getSharedSkyRenderer();
+    const { r, view, getSkyPass } = await getSharedSkyRenderer();
+    const skyPass = getSkyPass();
+    expect(skyPass).not.toBeNull();
+    if (skyPass) {
+      expect(skyPass.usingF16).toBe(Boolean(r.device?.features.has('shader-f16')));
+      await skyPass.waitForPendingPipelines();
+      expect(skyPass.pendingSpecializedPipelineCount).toBe(0);
+    }
     const great = skyPresetById('great').spec;
     const greatDay = skyDayLengthS(great);
     r.setRing(great);
+
+    // Reduced motion freezes dynamic sky evolution byte-identical (0-px diff) across advancing timeS.
+    if (skyPass) {
+      skyPass.setReducedMotion(true);
+      expect(skyPass.reducedMotion).toBe(true);
+      view.set({ ts0: 0, s: 0, u: 0, h: 1.7, yaw: 0, pitch: 0.2, fovRad: 1.2, timeS: 0 }, true);
+      const rmShot0 = await captureFrame(r);
+      view.set(
+        { ts0: 0, s: 0, u: 0, h: 1.7, yaw: 0, pitch: 0.2, fovRad: 1.2, timeS: greatDay * 0.5 },
+        true,
+      );
+      const rmShot1 = await captureFrame(r);
+      expect(rmShot1.rgba).toEqual(rmShot0.rgba);
+      skyPass.setReducedMotion(false);
+      expect(skyPass.reducedMotion).toBe(false);
+    }
+
     view.set({ ts0: 0, s: 0, u: 0, h: 1.7, yaw: 0, pitch: 0.2, fovRad: 1.2, timeS: 0 }, true);
 
     const warmupFrames = isSoftware ? 4 : 20;
