@@ -213,7 +213,7 @@ export function importWorldBuildingSnapshot(world: World, raw: unknown): boolean
   ) {
     return false;
   }
-  const ok = rt.log.importSnapshot(raw, ring.circumferenceM, ring.widthM * 0.5);
+  const ok = rt.log.importSnapshot(raw, ring.circumferenceM, ring.widthM * 0.5, ring);
   if (ok) {
     rt.log.syncToBuffer(rt.parts, world.tick, ring.circumferenceM, rt.state.enclosedShelter);
     rt.state.count = rt.parts.count;

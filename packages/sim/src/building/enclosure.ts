@@ -1,9 +1,17 @@
 // M5 Modular Shelter Thermal Enclosure, Option B Glass-Strip Foundation Guard,
 // Variable-Gravity Load Stability, and Deterministic Weathering/Repair Sim (#4710, Refs #1370).
 // Pure deterministic arithmetic (zero banned `Math.*`, zero hot-path allocations).
-import { floorMod, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
+import type { RingPos, RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import type { World } from '../core/types.ts';
+import {
+  BUILDING_OPTION_B_WINDOW_MARGIN,
+  isBuildingSiteOnOptionBWindow,
+  normaliseBuildingPosSafe,
+  resolveBuildingOptionBBandPairs,
+  wrapBuildingAbsS,
+  wrapBuildingDeltaS,
+} from './option-b.ts';
 import { getBuildingInstanceBuffer, getBuildingLog } from './system.ts';
 import {
   BUILDING_PART_KIND_ID,
@@ -11,6 +19,15 @@ import {
   type BuildingPartInstanceBuffer,
   type BuildingPartKind,
 } from './types.ts';
+
+export {
+  BUILDING_OPTION_B_WINDOW_MARGIN,
+  isBuildingSiteOnOptionBWindow,
+  normaliseBuildingPosSafe,
+  resolveBuildingOptionBBandPairs,
+  wrapBuildingAbsS,
+  wrapBuildingDeltaS,
+};
 
 /** Environmental exposure class driving deterministic structural patina / weathering. */
 export type BuildingWeatherExposure = 'calm' | 'rain' | 'storm' | 'frost' | 'salt-spray';
@@ -82,7 +99,6 @@ export interface BuildingRepairResult {
   readonly meanPatinaAfter: number;
 }
 
-const OPTION_B_WINDOW_MARGIN = 0.04;
 const KIND_TIMBER = BUILDING_PART_KIND_ID['timber-beam'];
 const KIND_STONE = BUILDING_PART_KIND_ID['stone-wall'];
 const KIND_ROOF = BUILDING_PART_KIND_ID['roof-slate'];
@@ -93,50 +109,10 @@ function clamp(v: number, lo: number, hi: number): number {
   return Math.max(lo, Math.min(hi, v));
 }
 
-function safeGravityG(ring: Pick<RingSpec, 'gravityG'> | null | undefined): number {
+function safeGravityG(ring: Partial<Pick<RingSpec, 'gravityG'>> | null | undefined): number {
   const g = ring?.gravityG;
   if (typeof g !== 'number' || !Number.isFinite(g) || g <= 0) return 1.0;
   return clamp(g, BUILDING_MIN_GRAVITY_G, BUILDING_MAX_GRAVITY_G);
-}
-
-function wrapDeltaS(aTs0: number, aS: number, bTs0: number, bS: number, circM: number): number {
-  const raw = (bTs0 - aTs0) * TILE_BASE_M + (bS - aS);
-  if (!Number.isFinite(circM) || circM <= 0) return raw;
-  const half = circM * 0.5;
-  return floorMod(raw + half, circM) - half;
-}
-
-/**
- * Normalizes O'Neill Option B land/window pair count (`3` for both even `bands: 6` and odd
- * `bands: 3`), returning `0` on open Ringworlds and unbanded Option A cylinders.
- */
-export function resolveBuildingOptionBBandPairs(
-  ring: Pick<RingSpec, 'ends' | 'bands'> | null | undefined,
-): number {
-  if (ring?.ends !== 'caps') return 0;
-  const raw = ring.bands;
-  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 2) return 0;
-  const n = Math.floor(raw);
-  return n % 2 === 0 ? Math.min(12, Math.floor(n / 2)) : Math.min(12, n);
-}
-
-/**
- * True when `pos` sits inside an O'Neill Option B transparent window strip (`p >= 0.46` or
- * `p < 0.04` retaining-wall seam margin). Strictly `false` on open rings and Option A cylinders.
- */
-export function isBuildingSiteOnOptionBWindow(
-  ring: Pick<RingSpec, 'circumferenceM' | 'ends' | 'bands'> | null | undefined,
-  pos: Readonly<RingPos>,
-  margin = OPTION_B_WINDOW_MARGIN,
-): boolean {
-  if (!ring) return false;
-  const pairs = resolveBuildingOptionBBandPairs(ring);
-  const C = ring.circumferenceM;
-  if (pairs <= 0 || !Number.isFinite(C) || C <= 0) return false;
-  const rawAbsS = pos.ts0 * TILE_BASE_M + pos.s;
-  const f = floorMod(rawAbsS, C) / C;
-  const p = floorMod(f * pairs, 1);
-  return p >= 0.5 - margin || p < margin;
 }
 
 /**
@@ -144,7 +120,11 @@ export function isBuildingSiteOnOptionBWindow(
  * gravity (`0.2g..2.5g`). High-G rings (`> 1.35g`) flag `reinforcementRequired` (`alloy-strut`).
  */
 export function evaluateBuildingSiteSafety(
-  ring: Pick<RingSpec, 'circumferenceM' | 'ends' | 'bands' | 'gravityG'> | null | undefined,
+  ring:
+    | (Pick<RingSpec, 'circumferenceM'> &
+        Partial<Pick<RingSpec, 'ends' | 'bands' | 'generator' | 'gravityG'>>)
+    | null
+    | undefined,
   pos: Readonly<RingPos>,
 ): BuildingSiteSafety {
   if (!ring || !Number.isFinite(ring.circumferenceM) || ring.circumferenceM <= 0) {
@@ -210,14 +190,39 @@ export function evaluateShelterEnclosureInto(
   opts: ShelterEnclosureOptions | undefined,
   out: ShelterEnclosureSample,
 ): void {
+  if (!out) return;
+  const gravityG = safeGravityG(ring);
+  if (
+    !parts ||
+    !probePos ||
+    !Number.isFinite(probePos.ts0) ||
+    !Number.isFinite(probePos.s) ||
+    !Number.isFinite(probePos.u) ||
+    !Number.isFinite(probePos.h)
+  ) {
+    out.sheltered = false;
+    out.enclosureFactor = 0;
+    out.windChillAttenuation = 0;
+    out.hearthWarmth = 0;
+    out.stabilityFactor = 1;
+    out.wallCount = 0;
+    out.wallQuadrants = 0;
+    out.roofCount = 0;
+    out.beaconCount = 0;
+    out.alloyStrutCount = 0;
+    out.meanPatina = 0;
+    out.gravityG = gravityG;
+    return;
+  }
   const radiusM =
     opts && typeof opts.radiusM === 'number' && Number.isFinite(opts.radiusM) && opts.radiusM > 0
       ? opts.radiusM
       : BUILDING_SHELTER_RADIUS_M;
   const radiusSq = radiusM * radiusM;
   const circM = ring?.circumferenceM ?? 0;
-  const gravityG = safeGravityG(ring);
-  const windIntensity = clamp(opts?.windIntensity ?? 0.5, 0, 1);
+  const rawWind = opts?.windIntensity;
+  const windIntensity =
+    typeof rawWind === 'number' && Number.isFinite(rawWind) ? clamp(rawWind, 0, 1) : 0.5;
 
   let wallCount = 0;
   let roofCount = 0;
@@ -234,7 +239,7 @@ export function evaluateShelterEnclosureInto(
   const pH = probePos.h;
 
   for (let i = 0; i < count; i++) {
-    const ds = wrapDeltaS(pTs0, pS, parts.ts0[i] ?? 0, parts.s[i] ?? 0, circM);
+    const ds = wrapBuildingDeltaS(pTs0, pS, parts.ts0[i] ?? 0, parts.s[i] ?? 0, circM);
     const du = (parts.u[i] ?? 0) - pU;
     const distSq = ds * ds + du * du;
     if (distSq > radiusSq) continue;
@@ -324,7 +329,9 @@ export function advanceBuildingWeathering(
   exposure: BuildingWeatherExposure,
   dtHours: number,
 ): BuildingWeatheringResult {
-  const baseRate = BUILDING_WEATHER_WEAR_PER_HOUR[exposure] ?? 0;
+  const baseRate = Object.hasOwn(BUILDING_WEATHER_WEAR_PER_HOUR, exposure)
+    ? BUILDING_WEATHER_WEAR_PER_HOUR[exposure]
+    : 0;
   if (!Number.isFinite(dtHours) || dtHours <= 0 || baseRate <= 0) {
     return { updatedCount: 0, meanPatina: 0, maxPatina: 0 };
   }
@@ -348,7 +355,9 @@ export function advanceBuildingWeathering(
         ? rec.patinaOffset
         : 0;
     const currentPatina = clamp(baseAgePatina + curOffset, 0, 1);
-    const matFactor = BUILDING_PART_WEAR_FACTOR[rec.kind] ?? 1.0;
+    const matFactor = Object.hasOwn(BUILDING_PART_WEAR_FACTOR, rec.kind)
+      ? BUILDING_PART_WEAR_FACTOR[rec.kind]
+      : 1.0;
     const shelterShield = rec.enclosed ? 0.45 : 1.0;
     const delta = baseRate * dtHours * matFactor * shelterShield * gravityScale;
     const next = clamp(currentPatina + delta, 0, 1);
@@ -407,9 +416,17 @@ export function repairBuildingWeathering(
     const currentPatina = clamp(baseAgePatina + curOffset, 0, 1);
     let inRange = true;
     if (centerPos) {
-      const ds = wrapDeltaS(centerPos.ts0, centerPos.s, rec.pos.ts0, rec.pos.s, circM);
-      const du = rec.pos.u - centerPos.u;
-      inRange = ds * ds + du * du <= rSq;
+      if (
+        !Number.isFinite(centerPos.ts0) ||
+        !Number.isFinite(centerPos.s) ||
+        !Number.isFinite(centerPos.u)
+      ) {
+        inRange = false;
+      } else {
+        const ds = wrapBuildingDeltaS(centerPos.ts0, centerPos.s, rec.pos.ts0, rec.pos.s, circM);
+        const du = rec.pos.u - centerPos.u;
+        inRange = ds * ds + du * du <= rSq;
+      }
     }
     if (inRange && currentPatina > 0 && safeRepair > 0) {
       const next = clamp(currentPatina - safeRepair, 0, 1);

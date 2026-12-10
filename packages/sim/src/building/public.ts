@@ -11,6 +11,7 @@ export {
   BUILDING_MAX_PARTS,
   BUILDING_MAX_SLOPE_RAD,
   BUILDING_MIN_GRAVITY_G,
+  BUILDING_OPTION_B_WINDOW_MARGIN,
   BUILDING_PART_KIND_ID,
   BUILDING_PART_KINDS,
   BUILDING_PART_SPECS,
@@ -55,6 +56,7 @@ export {
   isBuildingSiteOnOptionBWindow,
   isValidBuildingPartKind,
   MAX_BUILDING_PLACE_REACH_M,
+  normaliseBuildingPosSafe,
   placeWorldBuildingPart,
   type ReplayBuildingOpsOptions,
   RingBuildingLog,
@@ -70,4 +72,6 @@ export {
   setBuildingEnabled,
   setBuildingGround,
   snapBuildingGridPos,
+  wrapBuildingAbsS,
+  wrapBuildingDeltaS,
 } from './index.ts';
