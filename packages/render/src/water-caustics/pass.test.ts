@@ -561,4 +561,47 @@ describe('WaterCausticsPass (?flags=water-caustics)', () => {
     pass.destroy();
     expect(pass.lastUploadedBytes).toBe(0);
   });
+
+  it('falls back to synchronous createRenderPipeline and guards encode before writeBuffer', async () => {
+    const mock = makeMockDevice(false);
+    const createRenderPipeline = vi.fn((desc: GPURenderPipelineDescriptor) => ({
+      label: desc.label,
+      depthStencil: desc.depthStencil,
+    }));
+    const syncOnlyDevice = {
+      ...mock.device,
+      createRenderPipelineAsync: undefined,
+      createRenderPipeline,
+    } as unknown as GPUDevice;
+
+    const pass = new WaterCausticsPass();
+    await pass.init(syncOnlyDevice, debugRing());
+    expect(createRenderPipeline).toHaveBeenCalledTimes(1);
+
+    pass.setHeightSampler(() => -1.8);
+    pass.setDebugOverride({ sunDir: [0.32, 0.18, 0.93], sunVisible: 1 });
+    const ring = debugRing();
+    pass.setRing(ring);
+    const view = makeView({ h: 24, pitch: -0.5 });
+
+    // No sharedColorPass.encoder and no encoder.beginRenderPass -> skip before writeBuffer/createBindGroup.
+    const noEnc = makeFrameCtx(view, { sharedMode: 'none' });
+    (noEnc.ctx as { ring: RingSpec }).ring = ring;
+    (noEnc.ctx as { encoder: unknown }).encoder = {};
+    pass.encode(noEnc.ctx);
+    expect(pass.lastDrawCalls).toBe(0);
+    expect(mock.writeBuffer).not.toHaveBeenCalled();
+    expect(mock.device.createBindGroup).not.toHaveBeenCalled();
+
+    // sharedColorPass without .encoder -> fall back cleanly to standalone beginRenderPass.
+    const partialShared = makeFrameCtx(view, { sharedMode: 'has-depth' });
+    (partialShared.ctx as { ring: RingSpec }).ring = ring;
+    (partialShared.ctx.sharedColorPass as unknown as { encoder?: unknown }).encoder = undefined;
+    pass.encode(partialShared.ctx);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(partialShared.beginRenderPass).toHaveBeenCalledTimes(1);
+    expect(partialShared.draw).toHaveBeenCalledTimes(1);
+    expect(partialShared.sharedDraw).not.toHaveBeenCalled();
+    pass.destroy();
+  });
 });
