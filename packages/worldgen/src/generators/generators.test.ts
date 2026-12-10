@@ -123,4 +123,51 @@ describe('pluggable WorldGenerator registry & oneill-habitat-v1 (#2219)', () => 
     );
     expect(m.normalisedMs).toBeLessThan(BUDGETS.tileGenMs * 10);
   });
+
+  it('wraps non-PoT coarse LOD tiles seamlessly and guards non-finite inputs on oneill-habitat-v1', () => {
+    const { spec } = ringSpecFromName('habitat-nonpot-lod', cylinderPresets.islandThree);
+    const ctx = ringContext(spec);
+    expect(ctx.tilesAround0).toBe(320);
+
+    // Non-PoT L7 (step = 128) does not alias ts = 2 onto ts = 0 and wraps cleanly at ts = 5.
+    const t0 = generateTile(ctx, { level: 7, ts: 0, tu: 0 });
+    const t2 = generateTile(ctx, { level: 7, ts: 2, tu: 0 });
+    const t3 = generateTile(ctx, { level: 7, ts: 3, tu: 0 });
+    const t5 = generateTile(ctx, { level: 7, ts: 5, tu: 0 });
+    expect(t2.heights).not.toEqual(t0.heights);
+    expect(t5.heights).toEqual(t0.heights);
+    for (let row = 1; row < TILE_HEIGHT_SAMPLES - 1; row++) {
+      expect(t2.heights[row * TILE_HEIGHT_SAMPLES + 65]).toBeCloseTo(
+        t3.heights[row * TILE_HEIGHT_SAMPLES + 1] ?? 0,
+        4,
+      );
+    }
+
+    // Large ts near MAX_SAFE_INTEGER still wraps modulo tilesAround0 cleanly at level 12.
+    const bigTs = 320 * 3_000_000 + 2;
+    const bigTile = generateTile(ctx, { level: 12, ts: bigTs, tu: 0 });
+    const smallTile = generateTile(ctx, { level: 12, ts: 2, tu: 0 });
+    expect(bigTile.heights).toEqual(smallTile.heights);
+    expect(bigTile.material).toEqual(smallTile.material);
+
+    // Huge ts0 preserves exact sub-tile precision, and non-finite inputs never emit NaN.
+    const hugeTs0 = 320 * 1_000_000_000_000 + 9;
+    expect(heightAt(ctx, hugeTs0, 22.5, -600)).toBe(heightAt(ctx, 9, 22.5, -600));
+    expect(Number.isFinite(heightAt(ctx, Number.NaN, Number.NaN, Number.POSITIVE_INFINITY))).toBe(
+      true,
+    );
+    const badOv = oneillHabitatV1Generator.generateOverview(ctx, Number.NaN, 4);
+    expect(badOv.width).toBe(1);
+    expect(badOv.height).toBe(4);
+    expect(Number.isFinite(badOv.heights[0])).toBe(true);
+    const ground = oneillHabitatV1Generator.groundFor(ctx);
+    const nanHit = ground.sweepCapsule(
+      { ts0: Number.NaN, s: Number.NaN, u: Number.NaN, h: Number.NaN },
+      { ts0: Number.NaN, s: Number.NaN, u: Number.NaN, h: Number.NaN },
+      0.35,
+      1.8,
+    );
+    expect(Number.isFinite(nanHit.pos.u)).toBe(true);
+    expect(Number.isFinite(nanHit.pos.h)).toBe(true);
+  });
 });
