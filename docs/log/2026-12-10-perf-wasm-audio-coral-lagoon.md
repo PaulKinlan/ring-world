@@ -49,5 +49,10 @@
   - Steady-state polyphony range across runs: **`2.08x–2.16x`** (`wasm = 0.0196–0.0205 ms/block` vs `ts = 0.0423–0.0427 ms/block`; steady reef bed `0.00193–0.00427 ms/block` vs `0.05 ms` real AudioWorklet budget).
 - Hygiene scan: `0` `/Users/` paths, `0` `#8544` IP hits, `0` runtime `atob`/`Buffer.` usage.
 
-### Pending `[gpu-lock]`
-- Merge latest `origin/main` and run full GPU `pnpm check` (including `@arcward/audio:test:browser`).
+### Full GPU `pnpm check` (under `[gpu-lock CLAIM]` on latest `origin/main` `4b7c78e90`)
+- Merged `origin/main` (`4b7c78e90`, includes the `#4725` hotfix) cleanly into `antigravity/perf-wasm-audio-coral-lagoon` (`136763808`); `0` lines changed in `packages/audio/src/coral-lagoon/` vs `631612919`. `pnpm install --frozen-lockfile --prefer-offline` up to date; `node packages/audio/src/coral-lagoon/wasm/build.ts --check` PASS (`2,321 B <= 4,096 B`).
+- `pnpm check` passed on `136763808` in `24 s`:
+  - Repo checks: `17/17` passed (`3.1 s`)
+  - Typecheck, lint, Node tests, and build (affected): passed in `12.9 s` (`@arcward/audio:lint` `453` files clean, `@arcward/audio:test:node` `95/95` files / `548/548` tests, `@arcward/web:test:node` `268/268` files / `1,527/1,527` tests + `vite build`)
+  - Browser tests (`@arcward/audio`): `14 passed (14)` files / `32 passed (32)` tests in `5.72 s` (`6.8 s` total)
+- Parity in this run: `maxAbsDiff = 3.553e-15`. The speed test in this run reported `8.05x`, but under a contended runner (`factor = 6.00`, TS inflated to `0.1625 ms/block`), so it is not used as a speedup figure; the representative range stays `2.08x–2.16x` (`factor` `1.13`–`2.22`) from the runs above.
