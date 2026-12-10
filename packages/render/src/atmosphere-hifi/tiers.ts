@@ -1,7 +1,13 @@
 // Settings of render-atmosphere-hifi that the shared contract does not fix: table sizes, step
 // counts and the froxel grid. Tier names, aerial slice counts, light shafts, pass orders, art
 // dial lanes and GPU budgets come from `@arcward/core` (contract-render-hifi, #151).
-import { ART_DIAL, ART_DIAL_DEFAULTS, QUALITY_TIERS, type QualityLevel } from '@arcward/core';
+import {
+  ART_DIAL,
+  ART_DIAL_DEFAULTS,
+  QUALITY_TIERS,
+  type QualityLevel,
+  type QualityTierSettings,
+} from '@arcward/core';
 
 export interface HifiAtmosTierSettings {
   readonly tier: QualityLevel;
@@ -66,6 +72,21 @@ export const HIFI_ATMOS_QUALITY_SETTINGS: Readonly<Record<QualityLevel, HifiAtmo
     internalScale: 1.0,
   },
 };
+
+/** Applies 4-tier `QualityTierSettings` (`aerialSlices`, `lightShafts`) atop a base `HifiAtmosTierSettings`. */
+export function hifiAtmosSettingsForTier(
+  level: QualityLevel,
+  tierSettings?: Readonly<QualityTierSettings>,
+): HifiAtmosTierSettings {
+  const base = HIFI_ATMOS_QUALITY_SETTINGS[level];
+  if (!tierSettings) return base;
+  return {
+    ...base,
+    froxelSlices: tierSettings.aerialSlices,
+    lightShafts: tierSettings.lightShafts,
+    shaftSteps: tierSettings.lightShafts ? 8 : 0,
+  };
+}
 
 /**
  * CPU-side values of the two art dials this task reads (lanes `ART_DIAL.hazeScale` and

@@ -14,6 +14,7 @@ import {
   type RingSpec,
 } from '@arcward/core';
 import { createLightSample } from '@arcward/light';
+import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SKY_LIGHT_WGSL } from '../sky/light-compat.ts';
 import commonWgsl from './common.wgsl?raw';
 import froxelBodyWgsl from './froxel.wgsl?raw';
@@ -32,6 +33,7 @@ import {
   type HifiArtDials,
   type HifiAtmosphereResources,
   type HifiAtmosTierSettings,
+  hifiAtmosSettingsForTier,
   type SkyLightSample,
 } from './tiers.ts';
 import {
@@ -629,7 +631,9 @@ export class AtmosphereHifiPass implements RenderPass {
 
     const tier = this.#tierOverride ?? QUALITY_LEVEL_OF[ctx.quality];
     this.#activeTier = tier;
-    const cfg = HIFI_ATMOS_QUALITY_SETTINGS[tier];
+    const cfg = this.#tierOverride
+      ? HIFI_ATMOS_QUALITY_SETTINGS[tier]
+      : hifiAtmosSettingsForTier(tier, (ctx as HifiFrameContext).tierSettings);
     this.#ensureFroxelTexture(device, cfg);
     const froxelView = this.#froxelView;
     if (!froxelView) return;

@@ -13,6 +13,7 @@ import {
   OBS_ENDPOINT,
   parseFlags,
   type Quality,
+  type RenderInit,
   type RenderToMain,
   type RingClass,
   type RingPos,
@@ -42,11 +43,17 @@ import {
 } from './perf-profiler/device.ts';
 import {
   type BackingResolution,
-  backingCanvasSize,
-  effectiveDpr,
-  nextQualityUrlParam,
-  resolveQuality,
-  scaledCanvasSize,
+  backingCanvasSizeForPreset,
+  effectiveDprForPreset,
+  isQualityPreset,
+  nextQualityPresetUrlParam,
+  QUALITY_PRESET_BASE,
+  type QualityPreset,
+  qualityPresetFromLegacy,
+  readBrowserSmartQualityEnv,
+  resolveQualityPresetStart,
+  saveQualityPreset,
+  scaledCanvasSizeForPreset,
 } from './quality.ts';
 import { type Throttle, throttle } from './url-sync.ts';
 import {
@@ -131,6 +138,10 @@ export interface AppOptions {
   obsAddressMs?: number;
   /** Override the render quality tier (default: `?q=low|high` or `'high'`). */
   quality?: Quality;
+  /** Override the 4-tier quality preset (`?q=low|medium|high|ultra`, #4603). */
+  preset?: QualityPreset;
+  /** Gates smart first-load GPU default behind `?flags=four-tier-quality` (#4603). */
+  enableSmartQualityDefault?: boolean;
   /** Override `devicePixelRatio` before DPR capping, for tests. */
   dpr?: number;
   /**
@@ -179,6 +190,8 @@ export interface App {
   readonly flags: readonly string[];
   /** Active render quality tier (`'low'` or `'high'`). */
   readonly quality: Quality;
+  /** Active 4-tier quality preset (`'low' | 'medium' | 'high' | 'ultra'`, #4603). */
+  readonly qualityPreset?: QualityPreset;
   /** Active offscreen WebGPU backing dimensions and quality tier (#300). */
   readonly backingSize: BackingResolution;
   /** True when snapshots are shared memory, false when they are copied over ports. */
@@ -191,6 +204,8 @@ export interface App {
   readonly firstFrame: Promise<number>;
   /** Switches the active quality tier, updating render, telemetry context and capped DPR. */
   setQuality(quality: Quality): void;
+  /** Switches the active 4-tier quality preset (`low | medium | high | ultra`, #4603). */
+  setQualityPreset?(preset: QualityPreset, opts?: { readonly persist?: boolean }): void;
   /** Subscribes to quality tier and backing-resolution updates (#300). Returns its remover. */
   onQualityChange(listener: (info: BackingResolution) => void): () => void;
   /** Shifts fly speed by `notches` wheel steps (no-op before input starts or after stop). */
@@ -350,16 +365,29 @@ export function startApp(opts: AppOptions): App {
   // link, or the next reload would turn telemetry back on.
   const keptTelemetry = new URLSearchParams(search).get('telemetry');
   const keptTour = new URLSearchParams(search).get('tour') === '1';
-  const initialQuality = resolveQuality(search, opts.quality);
-  let keptQuality: Quality | undefined = initialQuality.urlParam;
+  const initialQuality = resolveQualityPresetStart(search, readBrowserSmartQualityEnv(), {
+    ...(opts.preset !== undefined ? { override: opts.preset } : {}),
+    ...(opts.quality !== undefined ? { legacyOverride: opts.quality } : {}),
+    smartDefaultEnabled: opts.enableSmartQualityDefault === true,
+  });
+  let keptQuality: QualityPreset | undefined = initialQuality.urlParam;
   const readDpr = (): number => opts.dpr ?? globalThis.devicePixelRatio;
-  const link = (a: WorldAddress): string =>
-    appendKeptQueryExtras(formatAddress(a), {
+  const link = (a: WorldAddress): string => {
+    const base = appendKeptQueryExtras(formatAddress(a), {
       telemetry: keptTelemetry,
-      quality: keptQuality,
+      quality: keptQuality === 'low' || keptQuality === 'high' ? keptQuality : undefined,
       tour: keptTour,
       hash: loc.hash,
     });
+    if (keptQuality === 'medium' || keptQuality === 'ultra') {
+      const hashIdx = base.indexOf('#');
+      const pathPart = hashIdx >= 0 ? base.slice(0, hashIdx) : base;
+      const hashPart = hashIdx >= 0 ? base.slice(hashIdx) : '';
+      const sep = pathPart.includes('?') ? '&' : '?';
+      return `${pathPart}${sep}q=${keptQuality}${hashPart}`;
+    }
+    return base;
+  };
   const hubOpts: Parameters<typeof startHub>[0] = {
     endpoint: OBS_ENDPOINT,
     ctx: {
@@ -425,21 +453,22 @@ export function startApp(opts: AppOptions): App {
     typeof opts.canvas?.getBoundingClientRect === 'function'
       ? opts.canvas.getBoundingClientRect()
       : { width: 0, height: 0 };
-  const initialScaled = scaledCanvasSize(
+  const initialScaled = scaledCanvasSizeForPreset(
     initialRect.width,
     initialRect.height,
     readDpr(),
-    initialQuality.quality,
+    initialQuality.preset,
   );
-  let backingSize: BackingResolution = backingCanvasSize(
+  let backingSize: BackingResolution = backingCanvasSizeForPreset(
     initialScaled.width,
     initialScaled.height,
     initialScaled.dpr,
-    initialQuality.quality,
+    initialQuality.preset,
   );
   const updateBackingSize = (next: BackingResolution): void => {
     if (
       backingSize.quality === next.quality &&
+      backingSize.preset === next.preset &&
       backingSize.width === next.width &&
       backingSize.height === next.height &&
       backingSize.dpr === next.dpr
@@ -463,6 +492,7 @@ export function startApp(opts: AppOptions): App {
     spec: undefined as RingSpec | undefined,
     flags: [] as string[],
     quality: initialQuality.quality as Quality,
+    qualityPreset: initialQuality.preset as QualityPreset,
     get backingSize(): BackingResolution {
       return backingSize;
     },
@@ -473,21 +503,41 @@ export function startApp(opts: AppOptions): App {
     started: started.promise,
     firstFrame: firstFrame.promise,
     setQuality(quality: Quality) {
-      if (stopped || (quality !== 'low' && quality !== 'high') || quality === app.quality) return;
+      if (stopped || (quality !== 'low' && quality !== 'high')) return;
+      const nextPreset = qualityPresetFromLegacy(quality);
+      if (quality === app.quality && nextPreset === app.qualityPreset) return;
+      app.setQualityPreset(nextPreset);
+    },
+    setQualityPreset(preset: QualityPreset, setOpts?: { readonly persist?: boolean }) {
+      if (stopped || !isQualityPreset(preset) || preset === app.qualityPreset) return;
+      const quality = QUALITY_PRESET_BASE[preset];
+      app.qualityPreset = preset;
       app.quality = quality;
-      keptQuality = nextQualityUrlParam(quality, initialQuality.urlParam, initialQuality.quality);
+      keptQuality = nextQualityPresetUrlParam(
+        preset,
+        initialQuality.urlParam,
+        initialQuality.preset,
+      );
+      if (
+        setOpts?.persist === true ||
+        (opts.enableSmartQualityDefault === true && setOpts?.persist !== false)
+      ) {
+        saveQualityPreset(preset);
+      }
       hub.setContext({ quality });
-      app.render?.send({ v: 1, type: 'setQuality', quality });
+      const msg: MainToRender = { v: 1, type: 'setQuality', quality, preset };
+      app.render?.send(msg);
       if (app.address.ring !== '') {
         safeReplaceState(hist, link(app.address));
       }
       emitSize?.();
-      if (backingSize.quality !== quality) {
+      if (backingSize.quality !== quality || backingSize.preset !== preset) {
         updateBackingSize({
           quality,
+          preset,
           width: backingSize.width,
           height: backingSize.height,
-          dpr: effectiveDpr(readDpr(), quality),
+          dpr: effectiveDprForPreset(readDpr(), preset),
         });
       }
     },
@@ -782,21 +832,20 @@ export function startApp(opts: AppOptions): App {
       const offscreen = opts.canvas.transferControlToOffscreen();
       const renderObs = (obsPorts[0] as MessageChannel).port2;
       const genPorts = gens.map((g) => g.port1);
-      render.send(
-        {
-          v: 1,
-          type: 'init',
-          canvas: offscreen,
-          quality: app.quality,
-          flags,
-          dpr: effectiveDpr(readDpr(), app.quality),
-          snapshots,
-          worldgen: genPorts,
-          snapshotPort: simRender.port2,
-          obs: renderObs,
-        },
-        [offscreen, ...genPorts, simRender.port2, renderObs],
-      );
+      const initMsg: RenderInit = {
+        v: 1,
+        type: 'init',
+        canvas: offscreen,
+        quality: app.quality,
+        preset: app.qualityPreset,
+        flags,
+        dpr: effectiveDprForPreset(readDpr(), app.qualityPreset),
+        snapshots,
+        worldgen: genPorts,
+        snapshotPort: simRender.port2,
+        obs: renderObs,
+      };
+      render.send(initMsg, [offscreen, ...genPorts, simRender.port2, renderObs]);
       render.send({ v: 1, type: 'setRing', spec });
       const perfSizeSink: Sink = {
         name: 'app-perf-device',
@@ -967,10 +1016,10 @@ export function startApp(opts: AppOptions): App {
         opts.canvas,
         readDpr,
         opts.dpr === undefined,
-        () => app.quality,
+        () => app.qualityPreset,
         (width, height, dpr) => {
           if (stopped) return;
-          updateBackingSize(backingCanvasSize(width, height, dpr, app.quality));
+          updateBackingSize(backingCanvasSizeForPreset(width, height, dpr, app.qualityPreset));
           render.send({ v: 1, type: 'resize', width, height, dpr });
         },
       );
@@ -1119,7 +1168,7 @@ function watchSize(
   canvas: HTMLCanvasElement,
   readDpr: () => number,
   useDeviceBox: boolean,
-  getQuality: () => Quality,
+  getPreset: () => QualityPreset,
   fn: (width: number, height: number, dpr: number) => void,
 ): { stop(): void; emit(): void } {
   let lastCssWidth = 0;
@@ -1131,21 +1180,21 @@ function watchSize(
     if (!observed) {
       const rect = canvas.getBoundingClientRect();
       if (rect.width <= 0 || rect.height <= 0) return;
-      const { width, height, dpr } = scaledCanvasSize(
+      const { width, height, dpr } = scaledCanvasSizeForPreset(
         rect.width,
         rect.height,
         readDpr(),
-        getQuality(),
+        getPreset(),
       );
       fn(width, height, dpr);
       return;
     }
     if (lastCssWidth <= 0 || lastCssHeight <= 0) return;
-    const { width, height, dpr } = scaledCanvasSize(
+    const { width, height, dpr } = scaledCanvasSizeForPreset(
       lastCssWidth,
       lastCssHeight,
       readDpr(),
-      getQuality(),
+      getPreset(),
       useDeviceBox ? lastBox : undefined,
     );
     fn(width, height, dpr);

@@ -24,6 +24,7 @@ interface Env {
       type: string;
       flags?: string[];
       quality?: string;
+      preset?: string;
       dpr?: number;
       width?: number;
       height?: number;
@@ -321,7 +322,7 @@ describe('startApp', () => {
 
   it('defaults to high quality, drops invalid ?q=, and persists ?q=low when setQuality switches from default', async () => {
     const e = env(makeProtocolWorkers());
-    const a = boot(e, '/r/amber-hollow', '?q=ultra', {
+    const a = boot(e, '/r/amber-hollow', '?q=invalid', {
       dpr: 3,
       genWorkers: 1,
       hasWebGPU: true,
@@ -353,5 +354,29 @@ describe('startApp', () => {
     expect(a.backingSize.dpr).toBe(2);
     expect(e.urls.at(-1)).toBe('/r/amber-hollow');
     unsub();
+  });
+
+  it('supports explicit ?q=medium and ?q=ultra presets and setQualityPreset switches (#4603)', async () => {
+    const e = env(makeProtocolWorkers());
+    const a = boot(e, '/r/amber-hollow', '?q=medium', {
+      dpr: 3,
+      genWorkers: 1,
+      hasWebGPU: true,
+    });
+    expect(await a.started).toBe(true);
+    expect(a.quality).toBe('low');
+    expect(a.qualityPreset).toBe('medium');
+    expect(e.urls[0]).toBe('/r/amber-hollow?q=medium');
+    const renderInit = e.sent.find((s) => s.kind === 'render' && s.msg.type === 'init');
+    expect(renderInit?.msg.quality).toBe('low');
+    expect(renderInit?.msg.preset).toBe('medium');
+    expect(renderInit?.msg.dpr).toBe(1.5);
+
+    expect(a.setQualityPreset).toBeTypeOf('function');
+    a.setQualityPreset?.('ultra');
+    expect(a.quality).toBe('high');
+    expect(a.qualityPreset).toBe('ultra');
+    expect(a.backingSize.dpr).toBe(2);
+    expect(e.urls.at(-1)).toBe('/r/amber-hollow?q=ultra');
   });
 });

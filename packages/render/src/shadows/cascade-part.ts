@@ -19,6 +19,7 @@ import {
   type RingSpec,
 } from '@arcward/core';
 import { obs } from '@arcward/obs';
+import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import {
   CASCADE_FADE_FRACTION,
   type CascadeFrame,
@@ -192,7 +193,7 @@ export class CascadeShadowPart implements ShadowPart {
     }
     this.#flushRetired();
     const level = QUALITY_LEVEL_OF[ctx.quality];
-    const tier = QUALITY_TIERS[level];
+    const tier = (ctx as HifiFrameContext).tierSettings ?? QUALITY_TIERS[level];
     if (tier.shadowCascades !== this.#layers || tier.shadowMapSize !== this.#size) {
       this.#makeMaps(device, tier.shadowCascades, tier.shadowMapSize);
     }

@@ -20,11 +20,14 @@ import {
   FRAME_BUDGET_MS,
   FRAME_UNIFORMS_WGSL,
   type FrameContext,
+  isQualityPreset,
   PASS_ORDER,
   QUALITY_LEVEL_OF,
+  QUALITY_PRESET_SETTINGS,
   QUALITY_TIERS,
   type Quality,
   type QualityLevel,
+  type QualityPreset,
   RENDER_TARGETS,
   type RenderPass,
   type RenderPassFactory,
@@ -165,6 +168,8 @@ export interface ResolveFrameHooks {
   internalScale(quality: QualityLevel, intervalMs: number): number;
   /** A measured GPU time for one whole frame, ms. Need not be every frame, may be late. */
   gpuSample(ms: number): void;
+  /** Optional 4-tier quality preset synchronization (#4603). */
+  setQualityPreset?(preset: QualityPreset | null): void;
 }
 
 export interface ResolveStats {
@@ -205,7 +210,10 @@ function toQualityLevel(quality: Quality | QualityLevel): QualityLevel {
   return quality === 'laptop' || quality === 'hero' ? quality : QUALITY_LEVEL_OF[quality];
 }
 
-function tierBaseGpuBudgetMs(level: QualityLevel): number {
+function tierBaseGpuBudgetMs(level: QualityLevel, preset: QualityPreset | null = null): number {
+  if (preset === 'low') return FRAME_BUDGET_MS.gpu;
+  if (preset === 'medium') return (FRAME_BUDGET_MS.gpu + FRAME_BUDGET_MS.gpuHero) * 0.5;
+  if (preset === 'high' || preset === 'ultra') return FRAME_BUDGET_MS.gpuHero;
   return level === 'hero' ? FRAME_BUDGET_MS.gpuHero : FRAME_BUDGET_MS.gpu;
 }
 
@@ -306,6 +314,8 @@ export class ResolvePass implements RenderPass {
   /** Dynamic resolution for the tier in use; made on the first `internalScale` call. */
   #dynres: DynamicResolution | null = null;
   #dynresLevel: QualityLevel | null = null;
+  #dynresPreset: QualityPreset | null = null;
+  #qualityPreset: QualityPreset | null = null;
   #gpuBudgetOverrideMs: number | null = null;
   #onTierHeavy: ((info: DynResFloorInfo) => void) | null = null;
   #onGpuSample: ((gpuMs: number) => void) | null = null;
@@ -330,6 +340,9 @@ export class ResolvePass implements RenderPass {
           // Isolate telemetry/pacing hooks from frame rendering.
         }
       }
+    },
+    setQualityPreset: (preset) => {
+      this.setQualityPreset(preset);
     },
   };
 
@@ -420,6 +433,12 @@ export class ResolvePass implements RenderPass {
     }
   }
 
+  /** Sets the active 4-tier quality preset (`low | medium | high | ultra` or `null` for legacy). */
+  setQualityPreset(preset: QualityPreset | null): void {
+    if (preset !== null && !isQualityPreset(preset)) return;
+    this.#qualityPreset = preset;
+  }
+
   /** Forces anti-aliasing on or off, or (undefined) follows the quality tier again. */
   setTaa(taa: boolean | undefined): void {
     this.#taaOverride = taa;
@@ -427,7 +446,9 @@ export class ResolvePass implements RenderPass {
 
   /** Whether this quality gets temporal anti-aliasing (the tier's `taa`, or the override). */
   taaFor(quality: Quality | QualityLevel): boolean {
-    return this.#taaOverride ?? QUALITY_TIERS[toQualityLevel(quality)].taa;
+    if (this.#taaOverride !== undefined) return this.#taaOverride;
+    if (this.#qualityPreset !== null) return QUALITY_PRESET_SETTINGS[this.#qualityPreset].taa;
+    return QUALITY_TIERS[toQualityLevel(quality)].taa;
   }
 
   /** The dynamic resolution controller in use, for the HUD and benches; null before the first frame. */
@@ -445,7 +466,7 @@ export class ResolvePass implements RenderPass {
     if (budgetMs === null) {
       this.#gpuBudgetOverrideMs = null;
       if (this.#dynres && this.#dynresLevel !== null) {
-        this.#dynres.setBudgetMs(tierBaseGpuBudgetMs(this.#dynresLevel));
+        this.#dynres.setBudgetMs(tierBaseGpuBudgetMs(this.#dynresLevel, this.#dynresPreset));
       }
       return;
     }
@@ -811,14 +832,15 @@ export class ResolvePass implements RenderPass {
   /** One controller per tier: its limits and budget differ, so a tier change starts again. */
   #dynresFor(quality: Quality | QualityLevel): DynamicResolution {
     const level = toQualityLevel(quality);
+    const preset = this.#qualityPreset;
     let d = this.#dynres;
-    if (!d || this.#dynresLevel !== level) {
-      const tier = QUALITY_TIERS[level];
+    if (!d || this.#dynresLevel !== level || this.#dynresPreset !== preset) {
+      const tier = preset !== null ? QUALITY_PRESET_SETTINGS[preset] : QUALITY_TIERS[level];
       d = new DynamicResolution({
         min: tier.internalScaleMin,
         max: tier.internalScaleMax,
-        budgetMs: this.#gpuBudgetOverrideMs ?? tierBaseGpuBudgetMs(level),
-        tier: level,
+        budgetMs: this.#gpuBudgetOverrideMs ?? tierBaseGpuBudgetMs(level, preset),
+        tier: preset ?? level,
         onStep: (step: DynResStepInfo) => {
           safeObsEvent(RENDER_DYNRES_EVENT, {
             tier: step.tier,
@@ -845,6 +867,7 @@ export class ResolvePass implements RenderPass {
       });
       this.#dynres = d;
       this.#dynresLevel = level;
+      this.#dynresPreset = preset;
     }
     return d;
   }

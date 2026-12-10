@@ -1,18 +1,31 @@
 import { describe, expect, it } from 'vitest';
 import {
   backingCanvasSize,
+  backingCanvasSizeForPreset,
+  detectDefaultQualityPreset,
   effectiveDpr,
+  effectiveDprForPreset,
+  loadSavedQualityPreset,
   MAX_DPR_HIGH,
   MAX_DPR_LOW,
+  nextQualityPresetUrlParam,
   nextQualityUrlParam,
   parseQualityParam,
+  parseQualityPresetParam,
   parseTierHeavyRecord,
+  QUALITY_PRESET_BASE,
+  QUALITY_PRESET_MAX_DPR,
+  QUALITY_PRESET_STORAGE_KEY,
   RENDER_DYNRES_EVENT,
   RENDER_TIER_HEAVY_EVENT,
   resolveQuality,
+  resolveQualityPresetStart,
+  saveQualityPreset,
   scaledCanvasSize,
   shouldEngageLowTierGovernor,
+  shouldStepDownPresetOnTierHeavy,
   startQuality,
+  stepDownQualityPreset,
 } from './quality.ts';
 
 describe('quality and DPR capping', () => {
@@ -365,5 +378,173 @@ describe('tier-heavy dynres floor signal parsing (#4573)', () => {
     expect(shouldEngageLowTierGovernor('low', valid)).toBe(false);
     expect(shouldEngageLowTierGovernor('low', { ...valid, tier: 'low' })).toBe(true);
     expect(shouldEngageLowTierGovernor('low', { ...valid, tier: 'laptop' })).toBe(true);
+  });
+});
+
+describe('4-tier quality presets & smart GPU default (#4603)', () => {
+  it('parses ?q=low|medium|high|ultra, persists presets safely, and resolves DPR/URL params', () => {
+    expect(parseQualityPresetParam('')).toBeUndefined();
+    expect(parseQualityPresetParam('?q=low')).toBe('low');
+    expect(parseQualityPresetParam('?q=medium')).toBe('medium');
+    expect(parseQualityPresetParam('?q=HIGH')).toBe('high');
+    expect(parseQualityPresetParam('?q=Ultra')).toBe('ultra');
+    expect(parseQualityPresetParam('?q=extreme')).toBeUndefined();
+
+    expect(QUALITY_PRESET_BASE).toEqual({
+      low: 'low',
+      medium: 'low',
+      high: 'high',
+      ultra: 'high',
+    });
+    expect(effectiveDprForPreset(3, 'low')).toBe(QUALITY_PRESET_MAX_DPR.low);
+    expect(effectiveDprForPreset(3, 'medium')).toBe(QUALITY_PRESET_MAX_DPR.medium);
+    expect(effectiveDprForPreset(3, 'high')).toBe(QUALITY_PRESET_MAX_DPR.high);
+    expect(effectiveDprForPreset(3, 'ultra')).toBe(QUALITY_PRESET_MAX_DPR.ultra);
+
+    expect(backingCanvasSizeForPreset(1000, 500, 1.5, 'medium')).toEqual({
+      quality: 'low',
+      preset: 'medium',
+      width: 1500,
+      height: 750,
+      dpr: 1.5,
+    });
+
+    expect(nextQualityPresetUrlParam('medium', undefined, 'medium')).toBeUndefined();
+    expect(nextQualityPresetUrlParam('high', undefined, 'medium')).toBe('high');
+    expect(nextQualityPresetUrlParam('ultra', 'medium', 'medium')).toBe('ultra');
+
+    const map = new Map<string, string>();
+    const storage = {
+      getItem: (k: string) => map.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        map.set(k, v);
+      },
+    };
+    expect(loadSavedQualityPreset(storage)).toBeUndefined();
+    expect(saveQualityPreset('medium', storage)).toBe(true);
+    expect(map.get(QUALITY_PRESET_STORAGE_KEY)).toBe('medium');
+    expect(loadSavedQualityPreset(storage)).toBe('medium');
+    map.set(QUALITY_PRESET_STORAGE_KEY, 'invalid-tier');
+    expect(loadSavedQualityPreset(storage)).toBeUndefined();
+    expect(
+      saveQualityPreset('ultra', {
+        setItem() {
+          throw new Error('quota');
+        },
+      }),
+    ).toBe(false);
+    expect(
+      loadSavedQualityPreset({
+        getItem() {
+          throw new Error('denied');
+        },
+      }),
+    ).toBeUndefined();
+  });
+
+  it('detects smart GPU defaults (mobile -> low, Apple Silicon/integrated -> medium, discrete -> high) and preserves bare / default without smartDefaultEnabled', () => {
+    expect(detectDefaultQualityPreset({ coarsePointer: true })).toEqual({
+      preset: 'low',
+      reason: 'smart-mobile',
+    });
+    expect(detectDefaultQualityPreset({ isFallbackAdapter: true })).toEqual({
+      preset: 'low',
+      reason: 'smart-mobile',
+    });
+    expect(detectDefaultQualityPreset({ gpuDescription: 'ANGLE (Google, SwiftShader)' })).toEqual({
+      preset: 'low',
+      reason: 'smart-mobile',
+    });
+    expect(
+      detectDefaultQualityPreset({
+        platform: 'MacIntel',
+        gpuVendor: 'apple',
+        gpuDescription: 'Apple M1 Pro',
+      }),
+    ).toEqual({ preset: 'medium', reason: 'smart-integrated' });
+    expect(
+      detectDefaultQualityPreset({
+        gpuVendor: 'intel',
+        gpuDescription: 'Intel(R) Iris(R) Xe Graphics',
+      }),
+    ).toEqual({ preset: 'medium', reason: 'smart-integrated' });
+    expect(detectDefaultQualityPreset({ platform: 'MacIntel' })).toEqual({
+      preset: 'medium',
+      reason: 'smart-integrated',
+    });
+    expect(
+      detectDefaultQualityPreset({
+        platform: 'Win32',
+        gpuVendor: 'nvidia',
+        gpuDescription: 'NVIDIA GeForce RTX 4080',
+      }),
+    ).toEqual({ preset: 'high', reason: 'smart-discrete' });
+    expect(
+      detectDefaultQualityPreset({
+        platform: 'Linux x86_64',
+        gpuVendor: 'amd',
+        gpuDescription: 'AMD Radeon RX 7900 XT',
+      }),
+    ).toEqual({ preset: 'high', reason: 'smart-discrete' });
+
+    const protoEnv = Object.create({ coarsePointer: true, gpuVendor: 'nvidia' });
+    expect(detectDefaultQualityPreset(protoEnv)).toEqual({
+      preset: 'medium',
+      reason: 'smart-integrated',
+    });
+
+    // Without smartDefaultEnabled (bare /): default remains 'high' / 'low', while explicit ?q=medium|ultra still apply.
+    expect(resolveQualityPresetStart('', { platform: 'MacIntel', gpuVendor: 'apple' })).toEqual({
+      preset: 'high',
+      quality: 'high',
+      reason: 'default',
+    });
+    expect(resolveQualityPresetStart('?q=medium', { coarsePointer: false })).toEqual({
+      preset: 'medium',
+      quality: 'low',
+      reason: 'url',
+      urlParam: 'medium',
+    });
+    expect(resolveQualityPresetStart('?q=ultra', { coarsePointer: false })).toEqual({
+      preset: 'ultra',
+      quality: 'high',
+      reason: 'url',
+      urlParam: 'ultra',
+    });
+
+    // With smartDefaultEnabled (?flags=four-tier-quality): smart GPU default + saved preset activate cleanly.
+    expect(
+      resolveQualityPresetStart(
+        '',
+        { platform: 'MacIntel', gpuVendor: 'apple' },
+        { smartDefaultEnabled: true, storage: null },
+      ),
+    ).toEqual({
+      preset: 'medium',
+      quality: 'low',
+      reason: 'smart-integrated',
+    });
+  });
+
+  it('steps down ultra -> high -> medium -> low -> null cleanly on matching render.tier-heavy signals', () => {
+    expect(stepDownQualityPreset('ultra')).toBe('high');
+    expect(stepDownQualityPreset('high')).toBe('medium');
+    expect(stepDownQualityPreset('medium')).toBe('low');
+    expect(stepDownQualityPreset('low')).toBeNull();
+
+    const sig = {
+      tier: 'ultra',
+      scale: 0.85,
+      gpuMs: 18,
+      statMs: 18,
+      budgetMs: 12,
+      usesGpuTime: true,
+      streak: 2,
+    };
+    expect(shouldStepDownPresetOnTierHeavy('ultra', sig)).toBe('high');
+    expect(shouldStepDownPresetOnTierHeavy('high', { ...sig, tier: 'hero' })).toBe('medium');
+    expect(shouldStepDownPresetOnTierHeavy('medium', { ...sig, tier: 'medium' })).toBe('low');
+    expect(shouldStepDownPresetOnTierHeavy('low', { ...sig, tier: 'low' })).toBeNull();
+    expect(shouldStepDownPresetOnTierHeavy('high', { ...sig, tier: 'laptop' })).toBeNull();
   });
 });

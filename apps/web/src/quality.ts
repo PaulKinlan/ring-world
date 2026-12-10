@@ -1,8 +1,33 @@
-// Render quality selection (?q=low|high) and devicePixelRatio capping (issue #210).
+// Render quality selection (?q=low|medium|high|ultra) and devicePixelRatio capping (issues #210, #4603).
 //
 // Keeps HTML/CSS UI crisp at native pixels while bounding the offscreen WebGPU
 // framebuffer size on high-DPR laptops and 3x mobile displays (design 34).
-import type { Quality } from '@arcward/core';
+import {
+  isQualityPreset,
+  QUALITY_LEVEL_OF,
+  QUALITY_PRESET_BASE,
+  QUALITY_PRESET_MAX_DPR,
+  type Quality,
+  type QualityPreset,
+  qualityPresetFromLegacy,
+  stepDownQualityPreset,
+} from '@arcward/core';
+
+export type { QualityPreset } from '@arcward/core';
+export {
+  isQualityPreset,
+  QUALITY_PRESET_BASE,
+  QUALITY_PRESET_MAX_DPR,
+  QUALITY_PRESET_SETTINGS,
+  QUALITY_PRESETS,
+  qualityPresetFromLegacy,
+  resolveQualityPreset,
+  stepDownQualityPreset,
+  stepUpQualityPreset,
+} from '@arcward/core';
+
+/** localStorage key persisting an explicit or auto-downshifted 4-tier quality preset (#4603). */
+export const QUALITY_PRESET_STORAGE_KEY = 'arcward.quality-preset.v1';
 
 /** Maximum offscreen canvas DPR at `high` quality (caps 3x mobile/HiDPI to 2x). */
 export const MAX_DPR_HIGH = 2;
@@ -19,6 +44,13 @@ export function parseQualityParam(search: string): Quality | undefined {
   if (typeof search !== 'string' || search.length === 0) return undefined;
   const raw = new URLSearchParams(search).get('q')?.trim().toLowerCase();
   return isQuality(raw) ? raw : undefined;
+}
+
+/** Parses `?q=low|medium|high|ultra` from a URL query string; returns undefined when absent or invalid. */
+export function parseQualityPresetParam(search: string): QualityPreset | undefined {
+  if (typeof search !== 'string' || search.length === 0) return undefined;
+  const raw = new URLSearchParams(search).get('q')?.trim().toLowerCase();
+  return isQualityPreset(raw) ? raw : undefined;
 }
 
 /**
@@ -151,6 +183,7 @@ export const DEFAULT_MAX_BACKING_DIM = 8192;
 /** Active offscreen WebGPU backing dimensions alongside the quality tier that produced them (#300). */
 export interface BackingResolution {
   readonly quality: Quality;
+  readonly preset?: QualityPreset;
   readonly width: number;
   readonly height: number;
   readonly dpr: number;
@@ -293,4 +326,356 @@ export function shouldEngageLowTierGovernor(
 ): boolean {
   if (quality !== 'low' || !signal) return false;
   return signal.tier === 'low' || signal.tier === 'laptop';
+}
+
+/** Storage interface accepted by `loadSavedQualityPreset` / `saveQualityPreset`. */
+export interface QualityPresetStorageLike {
+  getItem?(key: string): string | null;
+  setItem?(key: string, value: string): void;
+}
+
+/** Loads a persisted 4-tier quality preset cleanly inside `try/catch`, or `undefined`. */
+export function loadSavedQualityPreset(
+  storage?: QualityPresetStorageLike | null,
+): QualityPreset | undefined {
+  try {
+    const store = storage === undefined ? globalThis.localStorage : storage;
+    if (!store || typeof store.getItem !== 'function') return undefined;
+    const raw = store.getItem(QUALITY_PRESET_STORAGE_KEY)?.trim().toLowerCase();
+    return isQualityPreset(raw) ? raw : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Persists a 4-tier quality preset cleanly inside `try/catch`; returns false on error. */
+export function saveQualityPreset(
+  preset: QualityPreset,
+  storage?: QualityPresetStorageLike | null,
+): boolean {
+  if (!isQualityPreset(preset)) return false;
+  try {
+    const store = storage === undefined ? globalThis.localStorage : storage;
+    if (!store || typeof store.setItem !== 'function') return false;
+    store.setItem(QUALITY_PRESET_STORAGE_KEY, preset);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Hardware / GPU adapter signals used by `detectDefaultQualityPreset` (#4603). */
+export interface SmartQualityEnv {
+  readonly coarsePointer?: boolean;
+  readonly userAgent?: string;
+  readonly platform?: string;
+  readonly hardwareConcurrency?: number;
+  readonly maxTouchPoints?: number;
+  readonly gpuVendor?: string;
+  readonly gpuArchitecture?: string;
+  readonly gpuDescription?: string;
+  readonly isFallbackAdapter?: boolean;
+}
+
+/** Why the page started at a given 4-tier `QualityPreset`. */
+export type QualityPresetStartReason =
+  | 'override'
+  | 'url'
+  | 'saved'
+  | 'smart-mobile'
+  | 'smart-integrated'
+  | 'smart-discrete'
+  | 'coarse-pointer'
+  | 'default';
+
+function ownStr(obj: object, key: string): string {
+  const val = ownRecordField(obj, key);
+  return typeof val === 'string' ? val.trim().toLowerCase() : '';
+}
+
+function ownBool(obj: object, key: string): boolean {
+  return ownRecordField(obj, key) === true;
+}
+
+const DISCRETE_GPU_RE =
+  /\b(nvidia|geforce|rtx|gtx|quadro|titan|radeon rx|radeon pro|radeon vii|navi|rdna|rx \d{3,4}|arc a\d{3}|arc b\d{3})\b/;
+const INTEGRATED_OR_APPLE_GPU_RE =
+  /\b(apple|m1|m2|m3|m4|intel|uhd|iris|hd graphics|adreno|mali|powervr|radeon graphics|vega \d{1,2}|renoir|cezanne|barcelo|phoenix|hawk point|strix)\b/;
+const SOFTWARE_GPU_RE = /\b(swiftshader|llvmpipe|lavapipe|microsoft basic render)\b/;
+const MOBILE_UA_RE = /\b(iphone|ipad|ipod|android|mobile)\b/;
+
+/**
+ * Picks the smart first-load `QualityPreset` for the current hardware without ever auto-selecting
+ * `'ultra'`: mobile / software fallback -> `'low'`, Apple Silicon / integrated / ambiguous laptops
+ * -> `'medium'`, discrete desktop GPU -> `'high'` (#4603).
+ */
+export function detectDefaultQualityPreset(env: SmartQualityEnv | null | undefined): {
+  readonly preset: QualityPreset;
+  readonly reason: 'smart-mobile' | 'smart-integrated' | 'smart-discrete';
+} {
+  if (!env || typeof env !== 'object' || Array.isArray(env)) {
+    return { preset: 'medium', reason: 'smart-integrated' };
+  }
+  const coarsePointer = ownBool(env, 'coarsePointer');
+  const ua = ownStr(env, 'userAgent');
+  const platform = ownStr(env, 'platform');
+  const gpuText =
+    `${ownStr(env, 'gpuVendor')} ${ownStr(env, 'gpuArchitecture')} ${ownStr(env, 'gpuDescription')}`.trim();
+  const isFallback = ownBool(env, 'isFallbackAdapter') || SOFTWARE_GPU_RE.test(gpuText);
+
+  if (coarsePointer || isFallback || MOBILE_UA_RE.test(ua)) {
+    return { preset: 'low', reason: 'smart-mobile' };
+  }
+
+  const isMac = platform.includes('mac') || ua.includes('mac os') || ua.includes('macintosh');
+  if (gpuText.length > 0) {
+    if (INTEGRATED_OR_APPLE_GPU_RE.test(gpuText) || gpuText.includes('apple')) {
+      return { preset: 'medium', reason: 'smart-integrated' };
+    }
+    if (!isMac && DISCRETE_GPU_RE.test(gpuText)) {
+      return { preset: 'high', reason: 'smart-discrete' };
+    }
+    if (isMac && (gpuText.includes('nvidia') || gpuText.includes('radeon pro'))) {
+      return { preset: 'high', reason: 'smart-discrete' };
+    }
+  }
+
+  return { preset: 'medium', reason: 'smart-integrated' };
+}
+
+/** Optional adapter info subset returned by WebGPU `GPUAdapter.info`. */
+export interface WebGpuAdapterProbeInfo {
+  readonly vendor?: string;
+  readonly architecture?: string;
+  readonly description?: string;
+  readonly isFallbackAdapter?: boolean;
+}
+
+/** Reads synchronous browser + optional WebGPU adapter metadata cleanly inside `try/catch`. */
+export function readBrowserSmartQualityEnv(
+  adapterInfo?: WebGpuAdapterProbeInfo | null,
+): SmartQualityEnv {
+  let coarsePointer = false;
+  try {
+    coarsePointer = globalThis.matchMedia?.('(pointer: coarse)')?.matches === true;
+  } catch {
+    coarsePointer = false;
+  }
+  let userAgent = '';
+  let platform = '';
+  let hardwareConcurrency: number | undefined;
+  let maxTouchPoints: number | undefined;
+  try {
+    const nav = globalThis.navigator as
+      | {
+          userAgent?: string;
+          platform?: string;
+          hardwareConcurrency?: number;
+          maxTouchPoints?: number;
+        }
+      | undefined;
+    userAgent = typeof nav?.userAgent === 'string' ? nav.userAgent : '';
+    platform = typeof nav?.platform === 'string' ? nav.platform : '';
+    if (typeof nav?.hardwareConcurrency === 'number' && Number.isFinite(nav.hardwareConcurrency)) {
+      hardwareConcurrency = nav.hardwareConcurrency;
+    }
+    if (typeof nav?.maxTouchPoints === 'number' && Number.isFinite(nav.maxTouchPoints)) {
+      maxTouchPoints = nav.maxTouchPoints;
+    }
+  } catch {
+    // Isolate restricted navigator getters.
+  }
+  const safeInfo =
+    adapterInfo && typeof adapterInfo === 'object' && !Array.isArray(adapterInfo)
+      ? adapterInfo
+      : undefined;
+  const gpuVendor = safeInfo ? ownStr(safeInfo, 'vendor') : '';
+  const gpuArchitecture = safeInfo ? ownStr(safeInfo, 'architecture') : '';
+  const gpuDescription = safeInfo ? ownStr(safeInfo, 'description') : '';
+  const isFallbackAdapter = safeInfo ? ownBool(safeInfo, 'isFallbackAdapter') : false;
+
+  return {
+    coarsePointer,
+    ...(userAgent ? { userAgent } : {}),
+    ...(platform ? { platform } : {}),
+    ...(hardwareConcurrency !== undefined ? { hardwareConcurrency } : {}),
+    ...(maxTouchPoints !== undefined ? { maxTouchPoints } : {}),
+    ...(gpuVendor ? { gpuVendor } : {}),
+    ...(gpuArchitecture ? { gpuArchitecture } : {}),
+    ...(gpuDescription ? { gpuDescription } : {}),
+    ...(isFallbackAdapter ? { isFallbackAdapter: true } : {}),
+  };
+}
+
+/** Safely probes `GPU.requestAdapter()` metadata for smart GPU tier refinement (`null` when unavailable). */
+export async function probeWebGpuAdapterInfo(
+  gpu?: Pick<GPU, 'requestAdapter'> | null,
+): Promise<WebGpuAdapterProbeInfo | null> {
+  try {
+    const target =
+      gpu === undefined
+        ? (globalThis.navigator as { gpu?: Pick<GPU, 'requestAdapter'> } | undefined)?.gpu
+        : gpu;
+    if (!target || typeof target.requestAdapter !== 'function') return null;
+    const adapter = await target.requestAdapter({ powerPreference: 'high-performance' });
+    if (!adapter) return null;
+    const info = (adapter as { info?: WebGpuAdapterProbeInfo; isFallbackAdapter?: boolean }).info;
+    const isFallbackAdapter =
+      info?.isFallbackAdapter === true ||
+      (adapter as { isFallbackAdapter?: boolean }).isFallbackAdapter === true;
+    return {
+      ...(typeof info?.vendor === 'string' && info.vendor ? { vendor: info.vendor } : {}),
+      ...(typeof info?.architecture === 'string' && info.architecture
+        ? { architecture: info.architecture }
+        : {}),
+      ...(typeof info?.description === 'string' && info.description
+        ? { description: info.description }
+        : {}),
+      ...(isFallbackAdapter ? { isFallbackAdapter: true } : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export interface ResolveQualityPresetOptions {
+  readonly override?: QualityPreset;
+  readonly legacyOverride?: Quality;
+  /** Gates smart first-load `medium` default + saved preset behind `?flags=four-tier-quality`. */
+  readonly smartDefaultEnabled?: boolean;
+  readonly storage?: QualityPresetStorageLike | null;
+}
+
+/**
+ * Resolves the boot 4-tier `QualityPreset`. Explicit `override`, `legacyOverride`, or
+ * `?q=low|medium|high|ultra` always apply; smart hardware detection + saved preset apply only
+ * when `smartDefaultEnabled` is true (preserving bare `/` defaults otherwise).
+ */
+export function resolveQualityPresetStart(
+  search: string,
+  env: SmartQualityEnv | null | undefined,
+  opts: ResolveQualityPresetOptions = {},
+): {
+  readonly preset: QualityPreset;
+  readonly quality: Quality;
+  readonly reason: QualityPresetStartReason;
+  readonly urlParam?: QualityPreset;
+} {
+  const fromUrl = parseQualityPresetParam(search);
+  if (isQualityPreset(opts.override)) {
+    const preset = opts.override;
+    return {
+      preset,
+      quality: QUALITY_PRESET_BASE[preset],
+      reason: 'override',
+      ...(fromUrl !== undefined ? { urlParam: fromUrl } : {}),
+    };
+  }
+  if (isQuality(opts.legacyOverride)) {
+    const preset = qualityPresetFromLegacy(opts.legacyOverride);
+    return {
+      preset,
+      quality: QUALITY_PRESET_BASE[preset],
+      reason: 'override',
+      ...(fromUrl !== undefined ? { urlParam: fromUrl } : {}),
+    };
+  }
+  if (fromUrl !== undefined) {
+    return {
+      preset: fromUrl,
+      quality: QUALITY_PRESET_BASE[fromUrl],
+      reason: 'url',
+      urlParam: fromUrl,
+    };
+  }
+  if (opts.smartDefaultEnabled === true) {
+    const saved = loadSavedQualityPreset(opts.storage);
+    if (saved !== undefined) {
+      return {
+        preset: saved,
+        quality: QUALITY_PRESET_BASE[saved],
+        reason: 'saved',
+      };
+    }
+    const detected = detectDefaultQualityPreset(env);
+    return {
+      preset: detected.preset,
+      quality: QUALITY_PRESET_BASE[detected.preset],
+      reason: detected.reason,
+    };
+  }
+  const coarse =
+    env && typeof env === 'object' && !Array.isArray(env) && ownBool(env, 'coarsePointer');
+  if (coarse) {
+    return { preset: 'low', quality: 'low', reason: 'coarse-pointer' };
+  }
+  return { preset: 'high', quality: 'high', reason: 'default' };
+}
+
+/** Returns the capped offscreen canvas DPR for the given 4-tier `QualityPreset`. */
+export function effectiveDprForPreset(rawDpr: number | undefined, preset: QualityPreset): number {
+  const safePreset: QualityPreset = isQualityPreset(preset) ? preset : 'high';
+  return Math.min(normaliseDpr(rawDpr), QUALITY_PRESET_MAX_DPR[safePreset]);
+}
+
+/** Scaled CSS-equivalent canvas dimensions and capped DPR for a 4-tier `QualityPreset`. */
+export function scaledCanvasSizeForPreset(
+  cssWidth: number,
+  cssHeight: number,
+  rawDpr: number | undefined,
+  preset: QualityPreset,
+  deviceBox?: { readonly inlineSize: number; readonly blockSize: number },
+): { width: number; height: number; dpr: number } {
+  const safePreset: QualityPreset = isQualityPreset(preset) ? preset : 'high';
+  return scaledCanvasSize(cssWidth, cssHeight, rawDpr, QUALITY_PRESET_BASE[safePreset], deviceBox);
+}
+
+/** Integer backing framebuffer dimensions annotated with the active 4-tier `QualityPreset`. */
+export function backingCanvasSizeForPreset(
+  width: number,
+  height: number,
+  dpr: number,
+  preset: QualityPreset,
+  maxDim: number = DEFAULT_MAX_BACKING_DIM,
+): BackingResolution {
+  const safePreset: QualityPreset = isQualityPreset(preset) ? preset : 'high';
+  const base = backingCanvasSize(width, height, dpr, QUALITY_PRESET_BASE[safePreset], maxDim);
+  return {
+    ...base,
+    preset: safePreset,
+  };
+}
+
+/** Computes the `?q=` URL parameter to preserve after a runtime 4-tier preset change (#4603). */
+export function nextQualityPresetUrlParam(
+  next: QualityPreset,
+  initialUrlParam: QualityPreset | undefined,
+  defaultPreset: QualityPreset = 'high',
+): QualityPreset | undefined {
+  const safeDefault: QualityPreset = isQualityPreset(defaultPreset) ? defaultPreset : 'high';
+  const safeNext: QualityPreset = isQualityPreset(next) ? next : safeDefault;
+  if (isQualityPreset(initialUrlParam)) return safeNext;
+  return safeNext === safeDefault ? undefined : safeNext;
+}
+
+/**
+ * Returns the next lighter `QualityPreset` (`ultra -> high -> medium -> low`) when `signal`
+ * confirms `DynamicResolution` is saturated at the floor of `preset`, or `null` at `'low'`.
+ */
+export function shouldStepDownPresetOnTierHeavy(
+  preset: QualityPreset,
+  signal: TierHeavySignal | undefined,
+): QualityPreset | null {
+  if (!isQualityPreset(preset) || !signal) return null;
+  const next = stepDownQualityPreset(preset);
+  if (next === null) return null;
+  const expectedBaseLevel = QUALITY_LEVEL_OF[QUALITY_PRESET_BASE[preset]];
+  if (
+    signal.tier !== preset &&
+    signal.tier !== expectedBaseLevel &&
+    signal.tier !== QUALITY_PRESET_BASE[preset]
+  ) {
+    return null;
+  }
+  return next;
 }
