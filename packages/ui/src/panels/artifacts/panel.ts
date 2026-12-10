@@ -44,7 +44,7 @@ import {
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
-const CSS = `
+export const ARTIFACTS_CSS = `
 .aw-panel.aw-p-artifacts {
   width: auto;
   max-width: min(24em, calc(100dvw - 24px));
@@ -103,8 +103,14 @@ const CSS = `
 }
 .aw-artifact-markers-layer[hidden],
 .aw-ui.aw-clean .aw-artifact-markers-layer,
-html.aw-clean .aw-artifact-markers-layer {
-  display: none !important;
+html.aw-clean .aw-artifact-markers-layer,
+body.aw-clean .aw-artifact-markers-layer,
+body:has(.aw-ui.aw-clean) .aw-artifact-markers-layer,
+html.aw-clean .aw-panel.aw-p-artifacts,
+body.aw-clean .aw-panel.aw-p-artifacts,
+body:has(.aw-ui.aw-clean) .aw-panel.aw-p-artifacts,
+.aw-ui.aw-clean .aw-panel.aw-p-artifacts {
+  display: none;
 }
 .aw-ui button.aw-artifact-marker,
 .aw-artifact-marker {
@@ -240,6 +246,25 @@ html.aw-clean .aw-artifact-markers-layer {
   color: var(--aw-text);
   box-shadow: 0 18px 48px rgb(0 0 0 / 0.68);
 }
+/* #3053 / #3088 HUD-yield clearance so open dialog respects active top pills & bottom captions/toast. */
+:where(body:has(.aw-oneill-pill:not([hidden])), body:has(.aw-first-light:not([hidden]))) dialog.aw-artifact-dialog {
+  max-height: calc(100dvh - 140px);
+}
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden]))) dialog.aw-artifact-dialog {
+  max-height: calc(100dvh - 184px);
+}
+:where(body:has(.aw-toast.aw-show), body:has(.aw-p-audio-captions:not([hidden]):not(:empty))) dialog.aw-artifact-dialog {
+  max-height: calc(100dvh - 180px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) dialog.aw-artifact-dialog {
+  max-height: calc(100dvh - 240px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden]))) dialog.aw-artifact-dialog {
+  max-height: calc(100dvh - 280px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) dialog.aw-artifact-dialog {
+  max-height: calc(100dvh - 328px);
+}
 .aw-artifact-dialog::backdrop {
   background: rgb(5 8 14 / 0.62);
 }
@@ -367,29 +392,54 @@ html.aw-clean .aw-artifact-markers-layer {
   }
 }
 @media (forced-colors: active) {
-  .aw-ui button.aw-artifact-marker,
-  .aw-artifact-marker,
   .aw-artifact-inspector,
-  .aw-artifact-dialog {
+  .aw-artifact-dialog,
+  .aw-artifact-arrival,
+  .aw-artifact-preview {
+    forced-color-adjust: auto;
     background: Canvas;
     color: CanvasText;
-    border-color: Highlight;
+    border-color: CanvasText;
   }
+  .aw-ui button.aw-artifact-marker,
+  .aw-artifact-marker,
+  .aw-ui button.aw-artifact-marker:hover:not(:disabled),
+  .aw-artifact-marker:hover:not(:disabled),
+  .aw-ui button.aw-artifact-marker[data-kind="chime"],
+  .aw-artifact-marker[data-kind="chime"],
+  .aw-ui button.aw-artifact-open-btn,
+  .aw-artifact-open-btn,
+  .aw-artifact-arrival button,
+  .aw-artifact-inspector button,
   .aw-ui button.aw-artifact-kind-btn,
   .aw-ui button.aw-artifact-submit,
   .aw-ui button.aw-artifact-cancel,
   .aw-artifact-kind-btn,
   .aw-artifact-submit,
   .aw-artifact-cancel {
+    forced-color-adjust: auto;
     background: ButtonFace;
     color: ButtonText;
     border-color: ButtonText;
+    box-shadow: none;
+  }
+  .aw-artifact-marker-label,
+  .aw-artifact-marker-dist,
+  .aw-artifact-kind-sub {
+    color: inherit;
   }
   .aw-ui button.aw-artifact-kind-btn[aria-pressed="true"],
   .aw-artifact-kind-btn[aria-pressed="true"] {
+    forced-color-adjust: auto;
     background: Highlight;
     color: HighlightText;
     border-color: Highlight;
+  }
+  .aw-artifact-field select {
+    forced-color-adjust: auto;
+    background: Field;
+    color: FieldText;
+    border-color: FieldText;
   }
   .aw-artifact-icon,
   .aw-artifact-arrow,
@@ -414,6 +464,7 @@ html.aw-clean .aw-artifact-markers-layer {
   }
 }
 `;
+const CSS = ARTIFACTS_CSS;
 
 function makeArtifactIconSvg(doc: Document): SVGSVGElement {
   const svg = doc.createElementNS(SVG_NS, 'svg');

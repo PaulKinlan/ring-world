@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import panel from './panel.ts';
+import panel, { FIELD_JOURNAL_CSS } from './panel.ts';
 import {
   FIELD_JOURNAL_ACTION_EVENT,
   FIELD_JOURNAL_EVENT,
@@ -189,5 +189,22 @@ describe('ui/panels/field-journal types (#1109)', () => {
     } finally {
       globalThis.document = origDocument;
     }
+  });
+
+  it('ships zero-!important, WCAG AA hover contrast, Clean View, #3053/#3088 HUD-yield & forced-colors CSS', () => {
+    expect(FIELD_JOURNAL_CSS).not.toContain('!important');
+    expect(FIELD_JOURNAL_CSS).not.toContain('#0284c7');
+    expect(FIELD_JOURNAL_CSS).toContain('background: #075985;');
+    expect(FIELD_JOURNAL_CSS).toContain('background: #0369a1;');
+    expect(FIELD_JOURNAL_CSS).toContain('body.aw-clean .aw-p-field-journal');
+    expect(FIELD_JOURNAL_CSS).toContain(
+      ':where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden]))) dialog.aw-journal-dialog',
+    );
+    const fcBlock = FIELD_JOURNAL_CSS.slice(
+      FIELD_JOURNAL_CSS.indexOf('@media (forced-colors: active)'),
+    );
+    expect(fcBlock).toContain('.aw-ui button.aw-journal-open-btn:hover');
+    expect(fcBlock).toContain('.aw-ui button.aw-journal-chip[aria-pressed="true"]:hover');
+    expect(fcBlock).toContain('outline: 2px solid Highlight;');
   });
 });

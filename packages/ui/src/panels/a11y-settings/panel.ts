@@ -40,7 +40,7 @@ type BooleanPrefKey =
 
 const STYLE_ID = 'aw-a11y-settings-style';
 
-const CSS = `
+export const A11Y_SETTINGS_CSS = `
 .aw-panel.aw-p-a11y-settings {
   padding: 0;
   background: transparent;
@@ -50,6 +50,8 @@ const CSS = `
 }
 .aw-panel.aw-p-a11y-settings[hidden],
 html.aw-clean .aw-panel.aw-p-a11y-settings,
+body.aw-clean .aw-panel.aw-p-a11y-settings,
+body:has(.aw-ui.aw-clean) .aw-panel.aw-p-a11y-settings,
 .aw-ui.aw-clean .aw-panel.aw-p-a11y-settings {
   display: none;
 }
@@ -87,6 +89,25 @@ dialog.aw-a11y-dialog {
   box-shadow: 0 22px 48px rgb(0 0 0 / 0.72);
   overflow-y: auto;
   font-size: calc(0.84rem * clamp(0.75, var(--aw-scale, 1), 2));
+}
+/* #3053 / #3088 HUD-yield clearance so open dialog respects active top pills & bottom captions/toast. */
+:where(body:has(.aw-oneill-pill:not([hidden])), body:has(.aw-first-light:not([hidden]))) dialog.aw-a11y-dialog {
+  max-height: calc(100dvh - 140px);
+}
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden]))) dialog.aw-a11y-dialog {
+  max-height: calc(100dvh - 184px);
+}
+:where(body:has(.aw-toast.aw-show), body:has(.aw-p-audio-captions:not([hidden]):not(:empty))) dialog.aw-a11y-dialog {
+  max-height: calc(100dvh - 180px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) dialog.aw-a11y-dialog {
+  max-height: calc(100dvh - 240px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden]))) dialog.aw-a11y-dialog {
+  max-height: calc(100dvh - 280px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) dialog.aw-a11y-dialog {
+  max-height: calc(100dvh - 328px);
 }
 dialog.aw-a11y-dialog::backdrop {
   background: rgb(6 9 14 / 0.68);
@@ -208,6 +229,20 @@ button.aw-a11y-toggle[aria-pressed="true"] {
   width: 100%;
   accent-color: #ffc872;
 }
+.aw-ui button.aw-a11y-open:focus-visible,
+.aw-ui button.aw-a11y-close:focus-visible,
+.aw-ui button.aw-a11y-reset:focus-visible,
+.aw-ui button.aw-a11y-preset:focus-visible,
+.aw-ui button.aw-a11y-toggle:focus-visible,
+button.aw-a11y-open:focus-visible,
+button.aw-a11y-close:focus-visible,
+button.aw-a11y-reset:focus-visible,
+button.aw-a11y-preset:focus-visible,
+button.aw-a11y-toggle:focus-visible,
+.aw-a11y-range:focus-visible {
+  outline: 2px solid #93e5ff;
+  outline-offset: 2px;
+}
 @media (prefers-reduced-motion: reduce) {
   dialog.aw-a11y-dialog,
   .aw-ui button.aw-a11y-open,
@@ -226,24 +261,70 @@ button.aw-a11y-toggle[aria-pressed="true"] {
     color: CanvasText;
     border: 2px solid ButtonText;
   }
+  .aw-a11y-title,
+  .aw-a11y-sub,
+  .aw-a11y-section-title,
+  .aw-a11y-hint,
+  .aw-a11y-label,
+  .aw-a11y-val {
+    color: CanvasText;
+  }
   .aw-ui button.aw-a11y-open,
+  button.aw-a11y-open,
+  .aw-ui button.aw-a11y-open:hover:not(:disabled),
+  button.aw-a11y-open:hover:not(:disabled),
   .aw-ui button.aw-a11y-close,
+  button.aw-a11y-close,
+  .aw-ui button.aw-a11y-close:hover:not(:disabled),
+  button.aw-a11y-close:hover:not(:disabled),
   .aw-ui button.aw-a11y-reset,
+  button.aw-a11y-reset,
+  .aw-ui button.aw-a11y-reset:hover:not(:disabled),
+  button.aw-a11y-reset:hover:not(:disabled),
   .aw-ui button.aw-a11y-preset,
-  .aw-ui button.aw-a11y-toggle {
+  button.aw-a11y-preset,
+  .aw-ui button.aw-a11y-preset:hover:not(:disabled),
+  button.aw-a11y-preset:hover:not(:disabled),
+  .aw-ui button.aw-a11y-toggle,
+  button.aw-a11y-toggle,
+  .aw-ui button.aw-a11y-toggle:hover:not(:disabled),
+  button.aw-a11y-toggle:hover:not(:disabled) {
     forced-color-adjust: auto;
     background: ButtonFace;
     color: ButtonText;
     border: 2px solid ButtonText;
+    box-shadow: none;
   }
   .aw-ui button.aw-a11y-preset[aria-pressed="true"],
-  .aw-ui button.aw-a11y-toggle[aria-pressed="true"] {
+  button.aw-a11y-preset[aria-pressed="true"],
+  .aw-ui button.aw-a11y-preset[aria-pressed="true"]:hover:not(:disabled),
+  button.aw-a11y-preset[aria-pressed="true"]:hover:not(:disabled),
+  .aw-ui button.aw-a11y-toggle[aria-pressed="true"],
+  button.aw-a11y-toggle[aria-pressed="true"],
+  .aw-ui button.aw-a11y-toggle[aria-pressed="true"]:hover:not(:disabled),
+  button.aw-a11y-toggle[aria-pressed="true"]:hover:not(:disabled) {
+    forced-color-adjust: auto;
     background: Highlight;
     color: HighlightText;
     border-color: Highlight;
   }
+  .aw-ui button.aw-a11y-open:focus-visible,
+  .aw-ui button.aw-a11y-close:focus-visible,
+  .aw-ui button.aw-a11y-reset:focus-visible,
+  .aw-ui button.aw-a11y-preset:focus-visible,
+  .aw-ui button.aw-a11y-toggle:focus-visible,
+  button.aw-a11y-open:focus-visible,
+  button.aw-a11y-close:focus-visible,
+  button.aw-a11y-reset:focus-visible,
+  button.aw-a11y-preset:focus-visible,
+  button.aw-a11y-toggle:focus-visible,
+  .aw-a11y-range:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
 }
 `;
+const CSS = A11Y_SETTINGS_CSS;
 
 function injectStyle(doc: Document): void {
   if (doc.getElementById(STYLE_ID)) return;

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { ARTIFACTS_CSS } from './panel.ts';
 import {
   artifactMarkerOpacityForPatina,
   DEFAULT_UI_CAIRN_PHRASE,
@@ -193,5 +194,21 @@ describe('ui/panels/artifacts helpers (#194)', () => {
     expect(formatUiChimeLabel(null as never, undefined as never)).toBe('Pentatonic · Brass Chime');
     expect(artifactMarkerOpacityForPatina(null as unknown as number, 'bottle')).toBe(1);
     expect(artifactMarkerOpacityForPatina(-0, 'chime')).toBe(1);
+  });
+
+  it('ships zero-!important Clean View, #3053/#3088 HUD-yield & complete forced-colors ButtonFace CSS', () => {
+    expect(ARTIFACTS_CSS).not.toContain('!important');
+    expect(ARTIFACTS_CSS).toContain('body.aw-clean .aw-panel.aw-p-artifacts');
+    expect(ARTIFACTS_CSS).toContain('body:has(.aw-ui.aw-clean) .aw-artifact-markers-layer');
+    expect(ARTIFACTS_CSS).toContain(
+      ':where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden]))) dialog.aw-artifact-dialog',
+    );
+    const fcBlock = ARTIFACTS_CSS.slice(ARTIFACTS_CSS.indexOf('@media (forced-colors: active)'));
+    expect(fcBlock).toContain('.aw-ui button.aw-artifact-marker:hover:not(:disabled)');
+    expect(fcBlock).toContain('.aw-ui button.aw-artifact-marker[data-kind="chime"]');
+    expect(fcBlock).toContain('background: ButtonFace;');
+    expect(fcBlock).toContain('.aw-artifact-field select');
+    expect(fcBlock).toContain('background: Field;');
+    expect(fcBlock).toContain('outline: 2px solid Highlight;');
   });
 });
