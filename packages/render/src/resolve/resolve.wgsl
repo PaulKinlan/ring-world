@@ -281,15 +281,8 @@ fn resolvePrepare(
       h = textureLoad(historyTex, histCoord, 0);
     } else {
       let spread = hi - lo;
-      let flatCutoff = hf(max(0.025, 0.02 * f32(centre.x)));
-      let histFrac = abs(fract(prevUv * outSize - 0.5) - 0.5);
-      // Skip 5-tap cubic on sky, flat neighbourhoods, or samples within 0.14 px of a history
-      // texel centre on both axes (where Catmull-Rom negative lobes are tiny and bilinear matches).
-      if (
-        isSky ||
-        max(spread.x, max(spread.y, spread.z)) < flatCutoff ||
-        min(histFrac.x, histFrac.y) > 0.36
-      ) {
+      let flatCutoff = hf(max(0.1, 0.08 * f32(centre.x)));
+      if (isSky || max(spread.x, max(spread.y, spread.z)) < flatCutoff) {
         h = textureSampleLevel(historyTex, linearClamp, prevUv, 0.0);
       } else {
         h = sampleHistory(prevUv, outSize, invOutSize, 0.5 + 0.2 * params.tune.x);

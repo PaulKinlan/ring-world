@@ -266,6 +266,7 @@ export class ResolvePass implements RenderPass {
     null,
   ];
   #sampler: GPUSampler | null = null;
+  #depthSampler: GPUSampler | null = null;
   #paramsBuffer: GPUBuffer | null = null;
   /** 1x1, stands in for a missing motion or history target. */
   #blank: GPUTexture | null = null;
@@ -547,6 +548,7 @@ export class ResolvePass implements RenderPass {
             visibility: stageCompute,
             storageTexture: { access: 'write-only', format: RENDER_TARGETS.history.format },
           },
+          { binding: 8, visibility: stageCompute, sampler: { type: 'non-filtering' } },
         ],
       });
       csPipelineLayout = device.createPipelineLayout({
@@ -629,6 +631,13 @@ export class ResolvePass implements RenderPass {
         label: 'resolve linear clamp',
         magFilter: 'linear',
         minFilter: 'linear',
+        addressModeU: 'clamp-to-edge',
+        addressModeV: 'clamp-to-edge',
+      });
+      this.#depthSampler = device.createSampler({
+        label: 'resolve depth non-filtering',
+        magFilter: 'nearest',
+        minFilter: 'nearest',
         addressModeU: 'clamp-to-edge',
         addressModeV: 'clamp-to-edge',
       });
@@ -812,6 +821,7 @@ export class ResolvePass implements RenderPass {
     this.#csPending.fill(false);
     this.#csPromises.fill(null);
     this.#sampler = null;
+    this.#depthSampler = null;
     this.#device = null;
     this.#useShaderF16 = false;
     this.#lastUploadedBytes = 0;
@@ -957,7 +967,10 @@ export class ResolvePass implements RenderPass {
       slot.motion as GPUTextureView,
       slot.history as GPUTextureView,
     );
-    entries.push({ binding: 7, resource: writeTex.createView({ label: 'resolve history out' }) });
+    entries.push(
+      { binding: 7, resource: writeTex.createView({ label: 'resolve history out' }) },
+      { binding: 8, resource: this.#depthSampler as GPUSampler },
+    );
     const nextGroup = device.createBindGroup({
       label: 'resolve compute',
       layout: this.#csLayout as GPUBindGroupLayout,

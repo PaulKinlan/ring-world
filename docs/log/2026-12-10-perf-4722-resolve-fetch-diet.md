@@ -1,35 +1,66 @@
-# 2026-12-10 — `ResolvePass` Retina fetch & register diet (Refs #4722)
+# 2026-12-10 — `ResolvePass` Retina fetch & register diet (Refs #4722 — MARGINAL / DO NOT MERGE)
 
 **Tool / Model:** `[antigravity auto]` (`@light`)
-**Branch:** `antigravity/perf-4722-resolve-fetch-diet`
+**Branch:** `antigravity/perf-4722-resolve-fetch-diet` (Draft PR `#4775`)
 **Refs:** `#4722` (MacBook Retina GPU budgets), board `#11894` / `#11895`
 
-## Why
+## Verdict
 
-At MacBook Retina `2880x1800` backing / `2429x1518` internal (`5.184M` threads), `gpu.resolve` measures `0.720 ms` (`macbook-coastal-high`) against an irreducible DRAM bandwidth floor of `~0.47 ms` (`141.9 MB` across `sceneColor`, `sceneDepth`, `motionTex`, `historyTex`, `historyOut` at Apple Silicon SLC-assisted `~300 GB/s`), leaving `~0.25 ms` of texture-op, register-pressure, and tail-latency headroom (`15–20` texture ops/thread = `78–104M` ops/frame).
+**Recommend closing Draft PR `#4775` without merging** (same honesty bar as `#4746` and `#4761`).
 
-## What changed
+Real Apple Metal 3 ablation + Pareto-ceiling + balanced `ABBAABBA` measurements prove that at MacBook Retina `2880x1800` backing / `2429x1518` internal, `ResolvePass` reads/writes **`141.9 MB`** across 5 textures (`sceneColor` `29.5 MB`, `sceneDepth` `14.7 MB`, `motionTex` `14.7 MB`, `historyTex` `41.5 MB`, `historyOut` `41.5 MB`), exceeding SLC capacity and hitting the **`~218 GB/s` DRAM bandwidth floor (`0.650 ms`)**. Even deleting the entire 5-tap Catmull-Rom filter (`pure bilinear`) bottoms out at `0.650 ms` (`-0.070 ms` theoretical ceiling). The best quality-preserving subset (`GATHER_CUT10`: `1x textureGather` depth via `@binding(8)` non-filtering `depthSampler` + `flatCutoff = max(0.10, 0.08 * Y)`) yields only **`-0.028 to -0.032 ms` (`-4.1%` clock-normalized, `-0.5%` of `gpu.frame`)** — not worth adding a 9th bind-group entry and loosening `flatCutoff` `4x`.
 
-Strictly scoped to `packages/render/src/resolve/` plus this log (`0` changes to `packages/core`, `apps/web`, `frame/renderer.ts`, or lockfiles):
+## 1. Real Metal 3 Quality Bisection (`resolve/pass.browser.test.ts`)
 
-1. **(1a) 5-tap `+` cross neighborhood (`resolve-compute.wgsl`):** Dropped the 2 alternating checkerboard diagonal taps (`rawD0`/`rawD1`) and scaled `sum1`/`sum2` by `9/5`. Cuts `-28.6%` `sceneColor` `textureLoad`s (`-10.4M`/frame), frees `-6` live `f32` VGPRs (`21 -> 15`) across the depth+motion burst, removes `2` `toWorkFast` calls/thread, and removes checkerboard diagonal edge jitter.
-2. **(1b) `1x textureGather` `2x2` nearest-depth dilation (`resolve-compute.wgsl`):** Replaced 5 `textureLoad(sceneDepth)` calls with a single `textureGather(sceneDepth, linearClamp, (vec2<f32>(g0) + 1.0) * invInSize)` straddling `inPos` (exact `g0 + 0.5` texel midpoint), cutting `-80%` depth texture ops (`-20.7M`/frame).
-3. **(1c) Zero-fetch YCoCg `soft` synthesis (`resolve-compute.wgsl`):** Synthesizes the `soft` blend input incrementally in working `hvec3` YCoCg from the already-loaded `+` cross (`centre + wx*(cH - centre) + wy*(cV - centre)`, branchless `select`, strictly convex inside `[lo, hi]`) and calls `resolvePrepare` + `resolveFinalize` directly — eliminating the serialized tail `textureSampleLevel(sceneColor)` + `toWorkFast` that fired on ~55% of moving upscaled pixels.
-4. **(1d) Bit-exact sky `motionTex` skip + texel-center Catmull-Rom bypass (`resolve-compute.wgsl`, `resolve.wgsl`):**
-   - Guards `textureLoad(motionTex)` behind `if (nearDepth > 0.0)` inside `if (params.mode.y <= 0.5)`, skipping `~2M` loads + `~6 MB` reads on sky pixels where `prepass` never writes motion.
-   - Bypasses 5-tap Catmull-Rom in `resolvePrepare` when `min(abs(fract(prevUv * outSize - 0.5) - 0.5)) > 0.36` (within `0.14 px` of a history texel center on both axes, where `|w0| + |w3| < 0.075` and bilinear matches cubic).
-5. **Unit tests (`resolve-shader.test.ts`):** Updated depth fetch ordering anchor to `textureGather(sceneDepth`, added WGSL structural checks for `(1a)–(1d)`, and added mathematical invariant tests for `2x2` gather quad containment, convex `soft` synthesis, and texel-center cubic bypass weights.
+Note: Dawn rejected binding `sceneDepth` (`TextureSampleType::Depth`) with `linearClamp` (`SamplerBindingType::Filtering`) for `textureGather`, requiring a dedicated `non-filtering` `depthSampler` at `@group(0) @binding(8)` in `pass.ts`.
 
-## Off-GPU verification
+| Variant | `pass.browser.test.ts` | Still err / flicker (`< 0.004`) | Moving shimmer (`< 1.05x`) / err | Moving ball err |
+| --- | --- | --- | --- | --- |
+| `(1a)` 5-tap `+` cross ONLY | **FAIL (12/14)** | `0.0209` / **`0.00457`** | **`1.11x`** / `0.0292` | `0.0175` |
+| `(1b)` `1x textureGather` depth ONLY | **PASS (14/14)** | `0.0183` / `0.00309` | `1.02x` / `0.0289` | `0.0165` |
+| `(1c)` zero-fetch `soft` synthesis ONLY | **PASS (14/14)** | `0.0184` / `0.00310` | `1.02x` / `0.0286` | `0.0165` |
+| `(1d-cubic)` texel-center bypass ONLY | **PASS (14/14)** | `0.0183` / `0.00309` | `1.01x` / `0.0291` | `0.0165` |
+| `(1b) + (1c)` | **PASS (14/14)** | `0.0184` / `0.00310` | `1.02x` / `0.0289` | `0.0166` |
+| `GATHER_CUT06` (`1b` + `max(0.06, 0.05*Y)`) | **PASS (14/14)** | `0.0183` / `0.00309` | `1.02x` / `0.0289` | `0.0165` |
+| `GATHER_CUT10` (`1b` + `max(0.10, 0.08*Y)`) | **PASS (14/14)** | `0.0183` / `0.00309` | `1.02x` / `0.0289` | `0.0165` |
 
-- `biome check packages/render/src/resolve/resolve-shader.test.ts`: clean (`0` errors, `0` warnings).
-- `tsc --noEmit` (`@arcward/render` + `@arcward/web`): pass (`0` errors).
-- `vitest run --project node --repeats 10 src/resolve/resolve-shader.test.ts`: **`5/5` tests × 10 PASS** (`621 ms`).
-- `pnpm check --browser=none`: **PASS in `24 s`** (`19/19` repo checks in `3.3 s`, `@arcward/render:lint` `1,136` files clean, `@arcward/render:test:node` **`294/294` files / `2,087/2,087` tests**, `@arcward/web:test:node` **`272/272` files / `1,543/1,543` tests**, `@arcward/web:build` PASS).
+Dropping diagonal corners (`(1a)`) breaks diagonal/checkerboard TAA convergence and cannot ship.
 
-## Pending on `[gpu-lock]`
+## 2. Individual Metal 3 Ablation & Pareto Ceiling (`macbook-coastal-high`, `--headless --duration 3`, `apple · metal-3`)
 
-- Individual Metal 3 ablation of `(1a)`, `(1b)`, `(1c)`, `(1d)` on `macbook-coastal-high` + balanced paired `ABBAABBA` on `macbook-great-bare-high` and `macbook-coastal-high` (keeping ONLY verified wins!).
-- Real Metal 3 `resolve/pass.browser.test.ts` (`14/14`, incl. `taa.change > 0.7`, `taa.error < plain.error * 0.85`, moving-object motion vectors, star disc HDR) + `resolve/rebase.browser.test.ts` (`2/2`).
-- `7/7` hardware visual parity (`pnpm bench --visual --hardware`).
-- Full `pnpm check`.
+| Variant | `gpu.resolve` p50 / p95 | `gpu.water` p50 | `res / wat` | Finding |
+| --- | --- | ---: | ---: | --- |
+| `0-base-1` / `7-base-2` (avg baseline) | `0.739` / `1.201 ms` | `0.519 ms` | `1.426` | Baseline |
+| `1-only-1a-5tap` | `0.666` / `0.790 ms` | `0.471 ms` | `1.414` | `-0.8%` norm; fails quality |
+| `2-only-1b-gather` | `0.724` / `0.810 ms` | `0.514 ms` | `1.409` | `-1.2%` norm; best p95 |
+| `3-only-1c-soft` | `0.739` / `0.981 ms` | `0.514 ms` | `1.438` | `+0.8%` norm (extra `hvec3` ALU cancels tail fetch) |
+| `4-only-1d-sky` (`if (nearDepth > 0)`) | `0.771` / `0.872 ms` | `0.515 ms` | `1.497` | **`+5.0%` SLOWER** (depth->motion serialization) |
+| `5-only-1d-cubic` (`min(histFrac) > 0.36`) | `0.802` / `1.024 ms` | `0.513 ms` | `1.563` | **`+9.6%` SLOWER** (per-pixel SIMD32 divergence) |
+| **Pareto ceiling (`1b + 1c + pure bilinear`)** | **`0.650` / `0.751 ms`** | `0.495 ms` | `1.313` | **`~218 GB/s` DRAM floor (`141.9 MB / 0.650 ms`)** |
+
+## 3. Final Balanced 8-Run Thue-Morse `ABBAABBA` (`A = origin/main`, `B = GATHER_CUT10`, `--headless --duration 4`)
+
+### `macbook-coastal-high`
+| Metric | Stat | `A` median | `B` median | Median Δ | Mean Δ (%) | Per-pair Δ (`B - A`, 4 pairs) | `B` wins |
+| --- | --- | ---: | ---: | ---: | ---: | --- | :---: |
+| `gpu.resolve` | p50 | `0.730 ms` | `0.702 ms` | `-0.028 ms` | `+0.025 ms` (`+3.4%`) | `+0.251, -0.016, -0.022, -0.111` | `3/4` |
+| `res / wat` (clock-norm) | p50 | `1.383` | `1.321` | `-0.062` | `-0.057` (`-4.1%`) | `+0.050, -0.056, -0.065, -0.157` | `3/4` |
+| `res / wat` (clock-norm) | p95 | `1.392` | `1.329` | `-0.063` | `-0.058` (`-4.2%`) | `-0.101, -0.121, -0.055, +0.047` | `3/4` |
+| `gpu.resolve + gpu.post` | p50 | `1.216 ms` | `1.196 ms` | `-0.021 ms` | `+0.061 ms` (`+5.0%`) | `+0.285, -0.009, +0.048, -0.081` | `2/4` |
+
+*(Excluding run 2's host DVFS spike `wat=0.687`, clean clock-locked runs `wat=0.519–0.535` average `0.725 -> 0.693 ms`, i.e., `-0.032 ms` / `-4.4%`.)*
+
+### `macbook-great-bare-high`
+| Metric | Stat | `A` median | `B` median | Median Δ | Mean Δ (%) | `B` wins |
+| --- | --- | ---: | ---: | ---: | ---: | :---: |
+| `gpu.resolve` | p50 | `0.854 ms` | `0.862 ms` | `+0.008 ms` | `+0.023 ms` (`+2.7%`) | `2/4` |
+| `res / wat` (clock-norm) | p50 | `1.451` | `1.401` | `-0.049` | `-0.058` (`-4.0%`) | `3/4` |
+
+## 4. Hardware Confirmation for Option #2 (Optional WebGPU `subgroups` Bloom Seed)
+
+Probed live on headless Chromium `159.0.8154.6` (`apple · metal-3`):
+- `adapter.features.has('subgroups') === true`, `device.features.has('subgroups') === true`
+- `subgroupMinSize === 32`, `subgroupMaxSize === 32` (fixed SIMD32)
+- `enable subgroups;` + `@workgroup_size(8, 4, 1)` + `subgroupShuffleXor` compiles cleanly (`0` errors).
+
+Because `ResolvePass` alone sits within ~10% of the `218 GB/s` DRAM floor (`141.9 MB -> 0.650 ms`), eliminating the `41.5 MB` `gpu.post` bloom readback via zero-TG-memory, zero-barrier `8x4` SIMD32 `subgroupShuffleXor` (`-0.10 to -0.12 ms` net, grounded in `#4746`'s `2-8x8-bare-0b-0tg` `-0.118 ms` proof) is the real remaining architectural win in `resolve + post`.
