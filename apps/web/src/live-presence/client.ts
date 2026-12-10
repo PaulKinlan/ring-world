@@ -17,6 +17,8 @@ import {
   SHARED_WORLD_BORDER_MARGIN_M,
   type SharedWorldRegionCoord,
 } from '../shared-world/types.ts';
+import type { NetWorkerOutMessage } from './net-protocol.ts';
+import { acquireSharedNetWorkerHost, type NetWorkerHost } from './net-worker-host.ts';
 import {
   buildRegionShardWsUrl,
   buildRingPresenceWsUrl,
@@ -70,6 +72,8 @@ export interface ExplorerAvatarsPayload {
   readonly ringKey: string;
   readonly hideAgents: boolean;
   readonly actors: readonly RemoteExplorerActor[];
+  /** True when the dedicated `net` Web Worker already streamed these avatars directly to Render Worker. */
+  readonly fedDirectToRender?: boolean;
 }
 
 export interface LivePresenceStatus {
@@ -136,6 +140,10 @@ export interface LivePresenceClientOptions {
   readonly onAvatarsChange?: (payload: ExplorerAvatarsPayload) => void;
   /** Callback when client status updates. */
   readonly onStatusChange?: (status: LivePresenceStatus) => void;
+  /** Run WebSockets & 44 B PosePacket decode/encode in the dedicated `net` Web Worker (default `true` in browsers). */
+  readonly useWorker?: boolean;
+  /** Optional `NetWorkerHost` injection for deterministic worker tests. */
+  readonly netHost?: NetWorkerHost | null;
 }
 
 export interface LivePresenceClient {
@@ -228,10 +236,189 @@ function isValidPos(pos: RingPos | null | undefined): pos is RingPos {
   );
 }
 
+function createWorkerBackedLivePresenceClient(
+  host: NetWorkerHost,
+  safeOpts: Partial<LivePresenceClientOptions>,
+): LivePresenceClient {
+  const id = host.nextClientId();
+  const sharedMode = safeOpts.sharedMode === true;
+  let stopped = false;
+  let cachedActors: readonly RemoteExplorerActor[] = [];
+  const initRingKey = typeof safeOpts.ringKey === 'string' ? safeOpts.ringKey : '';
+  const initCirc =
+    typeof safeOpts.circumferenceM === 'number' &&
+    Number.isFinite(safeOpts.circumferenceM) &&
+    safeOpts.circumferenceM > 0
+      ? safeOpts.circumferenceM
+      : 0;
+  const initVisibility: LivePresenceVisibility =
+    safeOpts.initialVisibility === 'public' ? 'public' : 'stealth';
+  const initHideAgents = safeOpts.initialHideAgents === true;
+  const initialLink = new LinkQualityTracker({
+    windowSize: safeOpts.linkWindowSize,
+    connected: false,
+  }).getSnapshot();
+
+  let cachedStatus: LivePresenceStatus = {
+    active: true,
+    sharedMode,
+    ringKey: initRingKey,
+    visibility: initVisibility,
+    hideAgents: initHideAgents,
+    activeRegion: null,
+    neighborRegions: [],
+    connectedShards: 0,
+    presenceConnected: false,
+    nearbyHumans: 0,
+    nearbyAgents: 0,
+    ringHumans: 0,
+    ringAgents: 0,
+    idling: false,
+    linkQuality: initialLink,
+    reconnecting: false,
+    reconnectInMs: null,
+    reconnectAttempt: 0,
+  };
+
+  const unsub = host.subscribe((msg: NetWorkerOutMessage) => {
+    if (stopped) return;
+    if (msg.type === 'lp:status' && msg.id === id) {
+      cachedStatus = msg.status;
+      if (safeOpts.onStatusChange) {
+        try {
+          safeOpts.onStatusChange(cachedStatus);
+        } catch {
+          // Isolate listener throws.
+        }
+      }
+      return;
+    }
+    if (msg.type === 'lp:actors' && msg.id === id) {
+      cachedActors = msg.actors;
+      if (safeOpts.onAvatarsChange) {
+        try {
+          safeOpts.onAvatarsChange({
+            ringKey: msg.ringKey,
+            hideAgents: msg.hideAgents,
+            actors: msg.actors,
+            fedDirectToRender: msg.fedDirectToRender,
+          });
+        } catch {
+          // Isolate listener throws.
+        }
+      }
+    }
+  });
+
+  host.post({
+    type: 'lp:init',
+    id,
+    config: {
+      ringKey: initRingKey,
+      circumferenceM: initCirc,
+      sharedMode,
+      origin: typeof safeOpts.origin === 'string' ? safeOpts.origin : defaultOrigin(),
+      localEntityId: safeOpts.localEntityId,
+      initialVisibility: initVisibility,
+      initialHideAgents: initHideAgents,
+      borderMarginM: safeOpts.borderMarginM,
+      stalePeerMs: safeOpts.stalePeerMs,
+      heartbeatIntervalMs: safeOpts.heartbeatIntervalMs,
+      idleThresholdMs: safeOpts.idleThresholdMs,
+      pingIntervalMs: safeOpts.pingIntervalMs,
+      pingTimeoutMs: safeOpts.pingTimeoutMs,
+      reconnectBackoff: safeOpts.reconnectBackoff,
+      linkWindowSize: safeOpts.linkWindowSize,
+    },
+  });
+
+  return {
+    status: () => cachedStatus,
+    actors: () => cachedActors,
+    setVisibility(next) {
+      if (stopped) return;
+      const v: LivePresenceVisibility = next === 'public' ? 'public' : 'stealth';
+      cachedStatus = { ...cachedStatus, visibility: v };
+      host.post({ type: 'lp:setVisibility', id, visibility: v });
+    },
+    setHideAgents(hide) {
+      if (stopped) return;
+      const next = Boolean(hide);
+      cachedStatus = { ...cachedStatus, hideAgents: next };
+      host.post({ type: 'lp:setHideAgents', id, hide: next });
+    },
+    setRing(nextRingKey, nextCirc) {
+      if (stopped) return;
+      cachedActors = [];
+      cachedStatus = {
+        ...cachedStatus,
+        ringKey: nextRingKey,
+        activeRegion: null,
+        neighborRegions: [],
+      };
+      host.post({ type: 'lp:setRing', id, ringKey: nextRingKey, circumferenceM: nextCirc });
+    },
+    handleWakeup() {
+      if (stopped) return;
+      host.post({ type: 'lp:wakeup', id });
+    },
+    handleOffline() {
+      if (stopped) return;
+      host.post({ type: 'lp:offline', id });
+    },
+    tick(explicitSample) {
+      if (stopped) return;
+      let sample: LocalExplorerSample | null | undefined = explicitSample;
+      if (sample === undefined && typeof safeOpts.readSample === 'function') {
+        try {
+          sample = safeOpts.readSample();
+        } catch {
+          sample = null;
+        }
+      }
+      host.post({ type: 'lp:tick', id, sample: sample ?? null });
+    },
+    stop() {
+      if (stopped) return;
+      stopped = true;
+      cachedActors = [];
+      cachedStatus = {
+        ...cachedStatus,
+        active: false,
+        presenceConnected: false,
+        connectedShards: 0,
+      };
+      unsub();
+      host.post({ type: 'lp:stop', id });
+      host.release();
+    },
+  };
+}
+
 /** Creates the stateful Phase-2 live-presence client. */
 export function createLivePresenceClient(opts: LivePresenceClientOptions): LivePresenceClient {
   const safeOpts: Partial<LivePresenceClientOptions> =
     opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
+
+  // Offload live-presence WebSockets + 44 B PosePacket codec to the dedicated `net` Web Worker
+  // in real browser `/w/<ring>` sessions (keeping `/r/` zero-worker & test fakes in-process).
+  const canUseWorker =
+    safeOpts.sharedMode === true &&
+    safeOpts.useWorker !== false &&
+    typeof safeOpts.createSocket !== 'function' &&
+    typeof safeOpts.nowMs !== 'function';
+  if (canUseWorker) {
+    let host: NetWorkerHost | null = null;
+    if (safeOpts.netHost) {
+      safeOpts.netHost.retain();
+      host = safeOpts.netHost;
+    } else {
+      host = acquireSharedNetWorkerHost();
+    }
+    if (host) {
+      return createWorkerBackedLivePresenceClient(host, safeOpts);
+    }
+  }
   const rawNowMs = typeof safeOpts.nowMs === 'function' ? safeOpts.nowMs : () => Date.now();
   const nowMs = (): number => {
     try {

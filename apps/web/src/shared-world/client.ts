@@ -5,6 +5,11 @@
 //   - Human-sovereignty `hideAgents` filter + offline/visibility pause + clean teardown
 import type { RingPos } from '@arcward/core';
 import { obs } from '@arcward/obs';
+import type { NetWorkerOutMessage } from '../live-presence/net-protocol.ts';
+import {
+  acquireSharedNetWorkerHost,
+  type NetWorkerHost,
+} from '../live-presence/net-worker-host.ts';
 import {
   classifySharedWorldStrip,
   isBoundedRegionCoord,
@@ -119,6 +124,10 @@ export interface SharedWorldSyncClientOptions {
   readonly onRegionHandoff?: (event: SharedWorldRegionHandoffEvent) => void;
   /** Called whenever client status changes. */
   readonly onStatusChange?: (status: SharedWorldSyncStatus) => void;
+  /** Offload HTTP polling & JSON parsing to the dedicated `net` Web Worker in browsers (default `true`). */
+  readonly useWorker?: boolean;
+  /** Optional `NetWorkerHost` injection for deterministic worker tests. */
+  readonly netHost?: NetWorkerHost | null;
 }
 
 interface PendingOpEntry {
@@ -282,6 +291,13 @@ export class SharedWorldSyncClient {
   readonly #onOpAck?: (info: SharedWorldAckOp) => void;
   readonly #onRegionHandoff?: (event: SharedWorldRegionHandoffEvent) => void;
   readonly #onStatusChange?: (status: SharedWorldSyncStatus) => void;
+  readonly #allowWorker: boolean;
+  readonly #injectedNetHost: NetWorkerHost | null;
+  #netHost: NetWorkerHost | null = null;
+  #netClientId = 0;
+  #unsubNetHost: (() => void) | null = null;
+  #nextReqId = 1;
+  readonly #pendingReplies = new Map<number, (result: unknown) => void>();
 
   #ringKey: string;
   #circumferenceM: number;
@@ -324,6 +340,14 @@ export class SharedWorldSyncClient {
 
   readonly #onVisibilityChange = (ev?: Event): void => {
     if (this.#stopped || this.#dedupeLifecycleEvent(ev)) return;
+    if (this.#netHost) {
+      this.#netHost.post({
+        type: 'sw:visibility',
+        id: this.#netClientId,
+        hidden: this.#doc?.visibilityState === 'hidden',
+      });
+      return;
+    }
     if (this.#doc?.visibilityState === 'visible') {
       void this.syncNow();
     }
@@ -331,6 +355,10 @@ export class SharedWorldSyncClient {
 
   readonly #onOnline = (ev?: Event): void => {
     if (this.#stopped || this.#dedupeLifecycleEvent(ev)) return;
+    if (this.#netHost) {
+      this.#netHost.post({ type: 'sw:online', id: this.#netClientId, online: true });
+      return;
+    }
     // Reset both outgoing op & region-pull retry backoffs immediately when connectivity returns.
     const t = this.#now();
     for (const item of this.#pending) item.nextAttemptMs = t;
@@ -343,6 +371,10 @@ export class SharedWorldSyncClient {
 
   readonly #onOffline = (ev?: Event): void => {
     if (this.#stopped || this.#dedupeLifecycleEvent(ev)) return;
+    if (this.#netHost) {
+      this.#netHost.post({ type: 'sw:online', id: this.#netClientId, online: false });
+      return;
+    }
     this.#emitStatus();
   };
 
@@ -408,6 +440,126 @@ export class SharedWorldSyncClient {
     }
     if (typeof safeOpts.onStatusChange === 'function')
       this.#onStatusChange = safeOpts.onStatusChange;
+    this.#allowWorker =
+      safeOpts.useWorker !== false &&
+      typeof safeOpts.fetchFn !== 'function' &&
+      typeof safeOpts.now !== 'function';
+    this.#injectedNetHost = safeOpts.netHost ?? null;
+  }
+
+  #ensureWorker(): NetWorkerHost | null {
+    if (this.#netHost) return this.#netHost;
+    if (this.#stopped || !this.#allowWorker || !this.isNetworkEnabled()) return null;
+    let host: NetWorkerHost | null = null;
+    if (this.#injectedNetHost) {
+      this.#injectedNetHost.retain();
+      host = this.#injectedNetHost;
+    } else {
+      host = acquireSharedNetWorkerHost();
+    }
+    if (!host) return null;
+
+    this.#netHost = host;
+    this.#netClientId = host.nextClientId();
+    this.#unsubNetHost = host.subscribe((msg: NetWorkerOutMessage) => {
+      if (this.#stopped) return;
+      if (msg.type === 'sw:status' && msg.id === this.#netClientId) {
+        this.#appliedCount = msg.status.appliedCount;
+        this.#lastError = msg.status.lastError;
+        this.#cursors.clear();
+        for (const [k, v] of msg.cursors) this.#cursors.set(k, v);
+        this.#emitStatus();
+        return;
+      }
+      if (msg.type === 'sw:op' && msg.id === this.#netClientId) {
+        addBounded(this.#seenSeqs, msg.op.seq);
+        addBounded(this.#seenClientOpIds, msg.op.clientOpId);
+        this.#appliedCount += 1;
+        for (const listener of [...this.#listeners]) {
+          try {
+            listener(msg.op);
+          } catch {
+            // Isolate individual subscriber throws.
+          }
+        }
+        return;
+      }
+      if (msg.type === 'sw:ack' && msg.id === this.#netClientId) {
+        const idx = this.#pending.findIndex(
+          (p) => p.ringKey === msg.ringKey && p.op.clientOpId === msg.op.clientOpId,
+        );
+        if (idx >= 0) this.#pending.splice(idx, 1);
+        addBounded(this.#seenClientOpIds, msg.op.clientOpId);
+        this.#sentCount += 1;
+        this.#notifyAck({ ringKey: msg.ringKey, op: msg.op, duplicate: msg.duplicate });
+        return;
+      }
+      if (msg.type === 'sw:rejected' && msg.id === this.#netClientId) {
+        const idx = this.#pending.findIndex((p) => p.op.clientOpId === msg.op.clientOpId);
+        if (idx >= 0) this.#pending.splice(idx, 1);
+        this.#rejectedCount += 1;
+        this.#notifyRejected({
+          op: msg.op,
+          status: msg.status,
+          reason: msg.reason,
+          kind: msg.kind,
+        });
+        return;
+      }
+      if (msg.type === 'sw:handoff' && msg.id === this.#netClientId) {
+        this.#handoffCount = Math.max(this.#handoffCount, msg.event.handoffCount);
+        this.#notifyHandoff(msg.event);
+        return;
+      }
+      if (msg.type === 'sw:reply' && msg.id === this.#netClientId) {
+        const resolve = this.#pendingReplies.get(msg.reqId);
+        if (resolve) {
+          this.#pendingReplies.delete(msg.reqId);
+          resolve(msg.result);
+        }
+      }
+    });
+
+    host.post({
+      type: 'sw:init',
+      id: this.#netClientId,
+      config: {
+        origin: this.#origin,
+        ringKey: this.#ringKey,
+        circumferenceM: this.#circumferenceM,
+        generator: this.#generator,
+        ends: this.#ends,
+        bands: this.#bands,
+        sharedMode: this.#sharedMode,
+        allowOnUntouched: this.#allowOnUntouched,
+        hideAgents: this.#hideAgents,
+        pollIntervalMs: this.#pollIntervalMs,
+        pageLimit: this.#pageLimit,
+        maxPagesPerPull: this.#maxPagesPerPull,
+        maxPendingOps: this.#maxPendingOps,
+        maxAttempts: this.#maxAttempts,
+        baseBackoffMs: this.#baseBackoffMs,
+        maxTrackedCursors: this.#maxTrackedCursors,
+        eagerHandoffSync: this.#eagerHandoffSync,
+        online: this.isOnline(),
+      },
+    });
+    if (this.#activePos) {
+      host.post({ type: 'sw:setPosition', id: this.#netClientId, pos: this.#activePos });
+    }
+    for (const item of this.#pending) {
+      host.post({ type: 'sw:enqueueOp', id: this.#netClientId, op: item.op });
+    }
+    return host;
+  }
+
+  #requestWorker<T>(send: (reqId: number) => void, fallback: T): Promise<T> {
+    if (!this.#netHost || this.#stopped) return Promise.resolve(fallback);
+    const reqId = this.#nextReqId++;
+    return new Promise<T>((resolve) => {
+      this.#pendingReplies.set(reqId, (res) => resolve((res ?? fallback) as T));
+      send(reqId);
+    });
   }
 
   /** True when network sync is permitted for the current session mode and ring key. */
@@ -568,8 +720,24 @@ export class SharedWorldSyncClient {
           ? neighborRegionCoords(this.#activePos, this.#circumferenceM)
           : [];
       this.#lastError = null;
+      this.#netHost?.post({
+        type: 'sw:setRing',
+        id: this.#netClientId,
+        ringKey: this.#ringKey,
+        circumferenceM: this.#circumferenceM,
+        sharedMode: this.#sharedMode,
+        meta: { generator: this.#generator, ends: this.#ends, bands: this.#bands },
+      });
       this.#emitStatus();
     } else if (habitatChanged) {
+      this.#netHost?.post({
+        type: 'sw:setRing',
+        id: this.#netClientId,
+        ringKey: this.#ringKey,
+        circumferenceM: this.#circumferenceM,
+        sharedMode: this.#sharedMode,
+        meta: { generator: this.#generator, ends: this.#ends, bands: this.#bands },
+      });
       this.#emitStatus();
     }
   }
@@ -592,6 +760,7 @@ export class SharedWorldSyncClient {
     const next = neighborRegionCoords(this.#activePos, this.#circumferenceM);
     const nextPrimary = next[0] ?? null;
     this.#activeRegions = next;
+    this.#netHost?.post({ type: 'sw:setPosition', id: this.#netClientId, pos: this.#activePos });
 
     const primaryChanged =
       prevPrimary !== null &&
@@ -651,6 +820,11 @@ export class SharedWorldSyncClient {
       // Rewind cursors so previously filtered agent ops can be pulled without duplicating seen seqs.
       this.#cursors.clear();
     }
+    this.#netHost?.post({
+      type: 'sw:setHideAgents',
+      id: this.#netClientId,
+      hide: this.#hideAgents,
+    });
     this.#emitStatus();
   }
 
@@ -698,6 +872,7 @@ export class SharedWorldSyncClient {
       attempts: 0,
       nextAttemptMs: this.#now(),
     });
+    this.#netHost?.post({ type: 'sw:enqueueOp', id: this.#netClientId, op });
     this.#emitStatus();
     return true;
   }
@@ -706,6 +881,13 @@ export class SharedWorldSyncClient {
   async flushQueue(): Promise<{ sent: number; failed: number; remaining: number }> {
     if (!this.isNetworkEnabled() || !this.isOnline() || this.#flushing) {
       return { sent: 0, failed: 0, remaining: this.#pending.length };
+    }
+    const host = this.#ensureWorker();
+    if (host) {
+      return this.#requestWorker(
+        (reqId) => host.post({ type: 'sw:flushQueue', id: this.#netClientId, reqId }),
+        { sent: 0, failed: 0, remaining: this.#pending.length },
+      );
     }
     const fetchFn = this.#fetchFn;
     if (!fetchFn) return { sent: 0, failed: 0, remaining: this.#pending.length };
@@ -871,6 +1053,22 @@ export class SharedWorldSyncClient {
     const fetchFn = this.#fetchFn;
     if (!fetchFn) return { applied: 0, nextSeq: startCursor };
 
+    const host = this.#ensureWorker();
+    if (host) {
+      return this.#requestWorker(
+        (reqId) =>
+          host.post({
+            type: 'sw:pullRegion',
+            id: this.#netClientId,
+            reqId,
+            rs,
+            ru,
+            kindFilter,
+          }),
+        { applied: 0, nextSeq: startCursor },
+      );
+    }
+
     let cursor = startCursor;
     let applied = 0;
     const pullRingKey = this.#ringKey;
@@ -975,6 +1173,19 @@ export class SharedWorldSyncClient {
   async syncNow(): Promise<{ sent: number; applied: number }> {
     this.#samplePosition();
     if (!this.isNetworkEnabled() || !this.isOnline()) return { sent: 0, applied: 0 };
+    const host = this.#ensureWorker();
+    if (host) {
+      return this.#requestWorker(
+        (reqId) =>
+          host.post({
+            type: 'sw:syncNow',
+            id: this.#netClientId,
+            reqId,
+            pos: this.#activePos,
+          }),
+        { sent: 0, applied: 0 },
+      );
+    }
     const flushed = await this.flushQueue();
     if (this.#pulling || this.#stopped) return { sent: flushed.sent, applied: 0 };
 
@@ -1010,6 +1221,17 @@ export class SharedWorldSyncClient {
     );
     safeCall(() => this.#win?.addEventListener('online', this.#onOnline, { passive: true }));
     safeCall(() => this.#win?.addEventListener('offline', this.#onOffline, { passive: true }));
+    const host = this.#ensureWorker();
+    if (host) {
+      host.post({
+        type: 'sw:visibility',
+        id: this.#netClientId,
+        hidden: this.#doc?.visibilityState === 'hidden',
+      });
+      host.post({ type: 'sw:start', id: this.#netClientId });
+      this.#emitStatus();
+      return;
+    }
     this.#pollTimer = setInterval(() => {
       if (this.#stopped) return;
       if (this.#doc?.visibilityState === 'hidden') return;
@@ -1034,6 +1256,21 @@ export class SharedWorldSyncClient {
     safeCall(() => this.#doc?.removeEventListener('visibilitychange', this.#onVisibilityChange));
     safeCall(() => this.#win?.removeEventListener('online', this.#onOnline));
     safeCall(() => this.#win?.removeEventListener('offline', this.#onOffline));
+    if (this.#netHost) {
+      safeCall(this.#unsubNetHost);
+      this.#unsubNetHost = null;
+      this.#netHost.post({ type: 'sw:stop', id: this.#netClientId });
+      this.#netHost.release();
+      this.#netHost = null;
+    }
+    for (const resolve of this.#pendingReplies.values()) {
+      try {
+        resolve(undefined);
+      } catch {
+        // Ignore teardown resolution errors.
+      }
+    }
+    this.#pendingReplies.clear();
     this.#pendingHandoffResync = false;
     this.#pullConsecutiveFailures = 0;
     this.#lastPullBackoffMs = 0;

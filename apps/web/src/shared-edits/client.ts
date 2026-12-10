@@ -7,6 +7,11 @@
 // - Local Undo and 1-action author rollback
 import type { RingPos } from '@arcward/core';
 import { obs } from '@arcward/obs';
+import type { NetWorkerOutMessage } from '../live-presence/net-protocol.ts';
+import {
+  acquireSharedNetWorkerHost,
+  type NetWorkerHost,
+} from '../live-presence/net-worker-host.ts';
 import {
   type CanonicalSharedEditOp,
   chunkAndRegionForPos,
@@ -71,6 +76,10 @@ export interface SharedEditsClientOptions {
   readonly nav?: Pick<Navigator, 'onLine'> | null;
   readonly onStatusChange?: (status: SharedEditsStatus) => void;
   readonly onDelta?: (detail: SharedEditDeltaEventDetail) => void;
+  /** Offload HTTP polling, JSON parsing & edit sync to the dedicated `net` Web Worker in browsers (default `true`). */
+  readonly useWorker?: boolean;
+  /** Optional `NetWorkerHost` injection for deterministic worker tests. */
+  readonly netHost?: NetWorkerHost | null;
 }
 
 export type SubmitEditClientResult =
@@ -197,6 +206,13 @@ export class SharedEditsClient {
   readonly #nav: Pick<Navigator, 'onLine'> | null;
   readonly #onStatusChange?: (status: SharedEditsStatus) => void;
   readonly #onDelta?: (detail: SharedEditDeltaEventDetail) => void;
+  readonly #allowWorker: boolean;
+  readonly #injectedNetHost: NetWorkerHost | null;
+  #netHost: NetWorkerHost | null = null;
+  #netClientId = 0;
+  #unsubNetHost: (() => void) | null = null;
+  #nextReqId = 1;
+  readonly #pendingReplies = new Map<number, (result: unknown) => void>();
 
   #ringKey: string;
   #circumferenceM: number;
@@ -226,6 +242,14 @@ export class SharedEditsClient {
 
   readonly #onVisibilityChange = (): void => {
     if (this.#stopped) return;
+    if (this.#netHost) {
+      this.#netHost.post({
+        type: 'se:visibility',
+        id: this.#netClientId,
+        hidden: this.#doc?.visibilityState === 'hidden',
+      });
+      return;
+    }
     if (this.#doc?.visibilityState === 'visible') {
       void this.syncNow();
     }
@@ -233,6 +257,10 @@ export class SharedEditsClient {
 
   readonly #onOnline = (): void => {
     if (this.#stopped) return;
+    if (this.#netHost) {
+      this.#netHost.post({ type: 'se:online', id: this.#netClientId, online: true });
+      return;
+    }
     const t = this.#now();
     for (const item of this.#pendingQueue) item.nextAttemptMs = t;
     this.#emitStatus();
@@ -241,6 +269,10 @@ export class SharedEditsClient {
 
   readonly #onOffline = (): void => {
     if (this.#stopped) return;
+    if (this.#netHost) {
+      this.#netHost.post({ type: 'se:online', id: this.#netClientId, online: false });
+      return;
+    }
     this.#emitStatus();
   };
 
@@ -308,6 +340,130 @@ export class SharedEditsClient {
     this.#onStatusChange =
       typeof safeOpts.onStatusChange === 'function' ? safeOpts.onStatusChange : undefined;
     this.#onDelta = typeof safeOpts.onDelta === 'function' ? safeOpts.onDelta : undefined;
+    this.#allowWorker =
+      safeOpts.useWorker !== false &&
+      typeof safeOpts.fetchFn !== 'function' &&
+      typeof safeOpts.now !== 'function';
+    this.#injectedNetHost = safeOpts.netHost ?? null;
+  }
+
+  #syncOverlayFromWorker(ops: readonly SharedEditOverlayEntry[]): void {
+    this.#optimistic.clear();
+    this.#confirmed.clear();
+    for (const op of ops) {
+      if (op.state === 'pending') {
+        this.#optimistic.set(op.clientOpId, op);
+      } else {
+        this.#confirmed.set(op.clientOpId, op);
+      }
+    }
+  }
+
+  #ensureWorker(): NetWorkerHost | null {
+    if (this.#netHost) return this.#netHost;
+    if (this.#stopped || !this.#allowWorker || !this.isNetworkEnabled()) return null;
+    let host: NetWorkerHost | null = null;
+    if (this.#injectedNetHost) {
+      this.#injectedNetHost.retain();
+      host = this.#injectedNetHost;
+    } else {
+      host = acquireSharedNetWorkerHost();
+    }
+    if (!host) return null;
+
+    this.#netHost = host;
+    this.#netClientId = host.nextClientId();
+    this.#unsubNetHost = host.subscribe((msg: NetWorkerOutMessage) => {
+      if (this.#stopped) return;
+      if (msg.type === 'se:status' && msg.id === this.#netClientId) {
+        this.#syncOverlayFromWorker(msg.activeOps);
+        this.#rolledBackCount = msg.status.rolledBackCount;
+        this.#lastNotice = msg.status.lastNotice;
+        this.#emitStatus();
+        return;
+      }
+      if (msg.type === 'se:delta' && msg.id === this.#netClientId) {
+        this.#syncOverlayFromWorker(msg.activeOps);
+        if (msg.detail.message !== undefined) this.#lastNotice = msg.detail.message;
+        if (this.#onDelta) {
+          try {
+            this.#onDelta(msg.detail);
+          } catch {
+            // Isolate consumer callback errors.
+          }
+        }
+        return;
+      }
+      if (msg.type === 'se:reply' && msg.id === this.#netClientId) {
+        const resolve = this.#pendingReplies.get(msg.reqId);
+        if (resolve) {
+          this.#pendingReplies.delete(msg.reqId);
+          resolve(msg.result);
+        }
+      }
+    });
+
+    host.post({
+      type: 'se:init',
+      id: this.#netClientId,
+      config: {
+        origin: this.#origin,
+        ringKey: this.#ringKey,
+        circumferenceM: this.#circumferenceM,
+        ends: this.#ends,
+        bands: this.#bands,
+        generator: this.#generator,
+        authorId: this.#authorId,
+        sharedMode: this.#sharedMode,
+        allowOnUntouched: this.#allowOnUntouched,
+        hideAgents: this.#hideAgents,
+        pollIntervalMs: this.#pollIntervalMs,
+        maxPendingOps: this.#maxPendingOps,
+        maxAttempts: this.#maxAttempts,
+        baseBackoffMs: this.#baseBackoffMs,
+        online: this.isOnline(),
+      },
+    });
+    if (this.#activeChunk) {
+      host.post({
+        type: 'se:setPosition',
+        id: this.#netClientId,
+        pos: {
+          ts0: 0,
+          s: this.#activeChunk.chunkX * 32,
+          u: this.#activeChunk.chunkY * 32,
+          h: this.#activeChunk.chunkZ * 32,
+        },
+      });
+    }
+    for (const item of this.#pendingQueue) {
+      host.post({
+        type: 'se:submitOp',
+        id: this.#netClientId,
+        input: {
+          kind: item.entry.kind,
+          action: item.entry.action,
+          entityId: item.entry.entityId,
+          clientOpId: item.entry.clientOpId,
+          authorId: item.entry.authorId,
+          authorKind: item.entry.authorKind,
+          simTimeS: item.entry.simTimeS,
+          payload: item.entry.payload as unknown as Readonly<Record<string, unknown>>,
+        },
+        clientOpId: item.entry.clientOpId,
+        createdAt: item.entry.createdAt,
+      });
+    }
+    return host;
+  }
+
+  #requestWorker<T>(send: (reqId: number) => void, fallback: T): Promise<T> {
+    if (!this.#netHost || this.#stopped) return Promise.resolve(fallback);
+    const reqId = this.#nextReqId++;
+    return new Promise<T>((resolve) => {
+      this.#pendingReplies.set(reqId, (res) => resolve((res ?? fallback) as T));
+      send(reqId);
+    });
   }
 
   /** True iff network sync is allowed (strictly false on `/r/` untouched rings). */
@@ -392,6 +548,14 @@ export class SharedEditsClient {
       this.#chunkCursors.clear();
       this.#seenSeqs.clear();
       this.#lastNotice = null;
+      this.#netHost?.post({
+        type: 'se:setRing',
+        id: this.#netClientId,
+        ringKey: this.#ringKey,
+        circumferenceM: this.#circumferenceM,
+        sharedMode: this.#sharedMode,
+        meta: { ends: this.#ends, bands: this.#bands, generator: this.#generator },
+      });
       this.#emitDelta({ reason: 'reset' });
       this.#emitStatus();
     }
@@ -404,6 +568,11 @@ export class SharedEditsClient {
     this.#activeChunk = chunk;
     this.#activeRs = rs;
     this.#activeRu = ru;
+    this.#netHost?.post({
+      type: 'se:setPosition',
+      id: this.#netClientId,
+      pos: { ts0: pos.ts0, s: pos.s, u: pos.u, h: pos.h },
+    });
     if (
       !prev ||
       prev.chunkX !== chunk.chunkX ||
@@ -426,6 +595,11 @@ export class SharedEditsClient {
       this.#chunkCursors.clear();
     }
     this.#lastNotice = next ? 'Hiding AI explorer edits.' : 'Showing AI explorer edits.';
+    this.#netHost?.post({
+      type: 'se:setHideAgents',
+      id: this.#netClientId,
+      hide: this.#hideAgents,
+    });
     this.#emitDelta({ reason: 'filter' });
     this.#emitStatus();
   }
@@ -491,6 +665,13 @@ export class SharedEditsClient {
         attempts: 0,
         nextAttemptMs: this.#now(),
       });
+      this.#netHost?.post({
+        type: 'se:submitOp',
+        id: this.#netClientId,
+        input,
+        clientOpId: entry.clientOpId,
+        createdAt: entry.createdAt,
+      });
     } else {
       // Untouched `/r/` ring: keep pure local overlay with strictly zero network requests.
       this.#confirmed.set(entry.clientOpId, entry);
@@ -515,6 +696,13 @@ export class SharedEditsClient {
   }> {
     if (!this.isNetworkEnabled() || !this.isOnline() || this.#flushing) {
       return { sent: 0, rolledBack: 0, retried: 0, remaining: this.#pendingQueue.length };
+    }
+    const host = this.#ensureWorker();
+    if (host) {
+      return this.#requestWorker(
+        (reqId) => host.post({ type: 'se:flushQueue', id: this.#netClientId, reqId }),
+        { sent: 0, rolledBack: 0, retried: 0, remaining: this.#pendingQueue.length },
+      );
     }
     const fetchFn = this.#fetchFn;
     if (!fetchFn) {
@@ -704,6 +892,13 @@ export class SharedEditsClient {
     if (!this.isNetworkEnabled() || !this.isOnline()) {
       return { applied: 0, nextSeq: cursor };
     }
+    const host = this.#ensureWorker();
+    if (host) {
+      return this.#requestWorker(
+        (reqId) => host.post({ type: 'se:pullChunk', id: this.#netClientId, reqId, coord: chunk }),
+        { applied: 0, nextSeq: cursor },
+      );
+    }
     const fetchFn = this.#fetchFn;
     if (!fetchFn) return { applied: 0, nextSeq: cursor };
 
@@ -814,6 +1009,9 @@ export class SharedEditsClient {
    */
   undoLastLocalOp(): SharedEditOverlayEntry | null {
     if (this.#stopped) return null;
+    if (this.#netHost) {
+      this.#netHost.post({ type: 'se:undoLast', id: this.#netClientId });
+    }
     // Prefer undoing the newest pending optimistic edit first.
     for (let i = this.#pendingQueue.length - 1; i >= 0; i--) {
       const item = this.#pendingQueue[i];
@@ -884,6 +1082,14 @@ export class SharedEditsClient {
     }
 
     const rollbackRingKey = this.#ringKey;
+    const host = this.#ensureWorker();
+    if (host) {
+      return this.#requestWorker(
+        (reqId) =>
+          host.post({ type: 'se:rollbackAuthor', id: this.#netClientId, reqId, authorId: target }),
+        { removedLocal, serverSynced: false },
+      );
+    }
     let serverSynced = false;
     if (this.isNetworkEnabled() && this.isOnline() && this.#fetchFn) {
       const url = `${this.#origin}${SHARED_EDITS_ENDPOINT_PREFIX}${encodeURIComponent(rollbackRingKey)}/edits/rollback`;
@@ -926,6 +1132,22 @@ export class SharedEditsClient {
     if (!this.isNetworkEnabled() || !this.isOnline()) {
       return { sent: 0, applied: 0, rolledBack: 0 };
     }
+    const host = this.#ensureWorker();
+    if (host) {
+      let sampledPos: RingPos | null = null;
+      if (this.#readPos) {
+        try {
+          const p = this.#readPos();
+          if (p) sampledPos = { ts0: p.ts0, s: p.s, u: p.u, h: p.h };
+        } catch {
+          // Isolate readPos failures.
+        }
+      }
+      return this.#requestWorker(
+        (reqId) => host.post({ type: 'se:syncNow', id: this.#netClientId, reqId, pos: sampledPos }),
+        { sent: 0, applied: 0, rolledBack: 0 },
+      );
+    }
     const flushed = await this.flushQueue();
     if (this.#pulling || this.#stopped || !this.#activeChunk) {
       return { sent: flushed.sent, applied: 0, rolledBack: flushed.rolledBack };
@@ -947,6 +1169,17 @@ export class SharedEditsClient {
     safeCall(() => this.#doc?.addEventListener('visibilitychange', this.#onVisibilityChange));
     safeCall(() => this.#win?.addEventListener('online', this.#onOnline));
     safeCall(() => this.#win?.addEventListener('offline', this.#onOffline));
+    const host = this.#ensureWorker();
+    if (host) {
+      host.post({
+        type: 'se:visibility',
+        id: this.#netClientId,
+        hidden: this.#doc?.visibilityState === 'hidden',
+      });
+      host.post({ type: 'se:start', id: this.#netClientId });
+      this.#emitStatus();
+      return;
+    }
     if (this.#pollIntervalMs > 0) {
       this.#pollTimer = setInterval(() => {
         if (this.#stopped || this.#doc?.visibilityState === 'hidden') return;
@@ -970,6 +1203,21 @@ export class SharedEditsClient {
     safeCall(() => this.#doc?.removeEventListener('visibilitychange', this.#onVisibilityChange));
     safeCall(() => this.#win?.removeEventListener('online', this.#onOnline));
     safeCall(() => this.#win?.removeEventListener('offline', this.#onOffline));
+    if (this.#netHost) {
+      safeCall(this.#unsubNetHost);
+      this.#unsubNetHost = null;
+      this.#netHost.post({ type: 'se:stop', id: this.#netClientId });
+      this.#netHost.release();
+      this.#netHost = null;
+    }
+    for (const resolve of this.#pendingReplies.values()) {
+      try {
+        resolve(undefined);
+      } catch {
+        // Ignore teardown resolution errors.
+      }
+    }
+    this.#pendingReplies.clear();
     this.#emitStatus();
   }
 
