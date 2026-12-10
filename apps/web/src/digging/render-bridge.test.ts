@@ -2,7 +2,7 @@
 import type { RenderPass, WorkerScope } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { ringKey, ringSpecFromName } from '@arcward/ringspec';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   attachDiggingRenderBridge,
   createDiggingRenderSender,
@@ -13,6 +13,27 @@ import {
 } from './render-bridge.ts';
 
 class FakeScope extends EventTarget {}
+
+async function sendAndWaitPortMessages(
+  port: MessagePort,
+  expectedCount: number,
+  emit: () => void,
+): Promise<void> {
+  let delivered = 0;
+  const onMessage = (): void => {
+    delivered++;
+  };
+  port.addEventListener('message', onMessage);
+  try {
+    emit();
+    await vi.waitFor(() => expect(delivered).toBeGreaterThanOrEqual(expectedCount), {
+      interval: 1,
+      timeout: 5_000,
+    });
+  } finally {
+    port.removeEventListener('message', onMessage);
+  }
+}
 
 function makeChunkPayload(
   key = '0:0:0',
@@ -93,11 +114,12 @@ describe('digging render-bridge (#516)', () => {
     // Queue edits & seam overlay BEFORE onPasses arrives; replay must preserve them.
     const sender = createDiggingRenderSender(channel.port1);
     const localChunk = makeChunkPayload('0:0:0', 0, 0, 0, 4);
-    sender.setDebugSeamOverlay(true, rkA);
-    sender.syncChunks(rkA, [localChunk], []);
+    await sendAndWaitPortMessages(channel.port2, 2, () => {
+      sender.setDebugSeamOverlay(true, rkA);
+      sender.syncChunks(rkA, [localChunk], []);
+    });
     // Slicing ensures sender does not neuter the caller's input buffers on transfer.
     expect(localChunk.sdf.length).toBe(64);
-    await new Promise((r) => setTimeout(r, 20));
 
     hooks.onPasses?.([mockPass], specA);
     expect(seamStates.at(-1)).toBe(true);
@@ -107,8 +129,9 @@ describe('digging render-bridge (#516)', () => {
     expect(enqueued[0]?.chunk.foundationMaterialId).toBe(5);
 
     // Removals remove cached chunks and forward to DiggingPass.removeChunk.
-    sender.syncChunks(rkA, [], ['0:0:0']);
-    await new Promise((r) => setTimeout(r, 20));
+    await sendAndWaitPortMessages(channel.port2, 1, () => {
+      sender.syncChunks(rkA, [], ['0:0:0']);
+    });
     expect(removed).toContain('0:0:0');
 
     // Device recovery re-calling onPasses must not replay removed chunks.
@@ -117,14 +140,16 @@ describe('digging render-bridge (#516)', () => {
     expect(enqueued.length).toBe(countBeforeRecovery);
 
     // Mismatched ring batch is ignored safely while specA is active.
-    sender.syncChunks(rkB, [makeChunkPayload('9:0:0', 9, 0, 0, 4)], []);
-    await new Promise((r) => setTimeout(r, 20));
+    await sendAndWaitPortMessages(channel.port2, 1, () => {
+      sender.syncChunks(rkB, [makeChunkPayload('9:0:0', 9, 0, 0, 4)], []);
+    });
     expect(enqueued.some((e) => e.key === '9:0:0')).toBe(false);
 
     // Switching ring clears cached & pass state cleanly.
     const clearsBeforeSwap = clears;
-    sender.syncChunks(rkA, [makeChunkPayload('1:0:0', 1, 0, 0, 4)], []);
-    await new Promise((r) => setTimeout(r, 20));
+    await sendAndWaitPortMessages(channel.port2, 1, () => {
+      sender.syncChunks(rkA, [makeChunkPayload('1:0:0', 1, 0, 0, 4)], []);
+    });
     hooks.onRing?.(specB);
     expect(clears).toBeGreaterThan(clearsBeforeSwap);
 
@@ -170,35 +195,36 @@ describe('digging render-bridge (#516)', () => {
     hooks.onPasses?.([altPass], spec);
 
     // Post malformed chunk directly on channel.port1 — must be dropped without throwing.
-    channel.port1.postMessage({
-      type: 'syncChunks',
-      ringKey: rk,
-      upserts: [
-        { key: '', origin: { ts0: 0, s: 0, u: 0, h: 0 }, size: 4, pad: 1, voxelSizeM: 1 },
-        {
-          key: 'nan-origin',
-          origin: { ts0: Number.NaN, s: 0, u: 0, h: 0 },
-          size: 4,
-          pad: 1,
-          voxelSizeM: 1,
-          positiveIsSolid: true,
-          sdf: new Int8Array(64),
-          material: new Uint8Array(64),
-        },
-        {
-          key: 'short-buf',
-          origin: { ts0: 0, s: 0, u: 0, h: 0 },
-          size: 18,
-          pad: 1,
-          voxelSizeM: 1,
-          positiveIsSolid: true,
-          sdf: new Int8Array(4),
-          material: new Uint8Array(4),
-        },
-      ],
-      removals: [],
+    await sendAndWaitPortMessages(channel.port2, 1, () => {
+      channel.port1.postMessage({
+        type: 'syncChunks',
+        ringKey: rk,
+        upserts: [
+          { key: '', origin: { ts0: 0, s: 0, u: 0, h: 0 }, size: 4, pad: 1, voxelSizeM: 1 },
+          {
+            key: 'nan-origin',
+            origin: { ts0: Number.NaN, s: 0, u: 0, h: 0 },
+            size: 4,
+            pad: 1,
+            voxelSizeM: 1,
+            positiveIsSolid: true,
+            sdf: new Int8Array(64),
+            material: new Uint8Array(64),
+          },
+          {
+            key: 'short-buf',
+            origin: { ts0: 0, s: 0, u: 0, h: 0 },
+            size: 18,
+            pad: 1,
+            voxelSizeM: 1,
+            positiveIsSolid: true,
+            sdf: new Int8Array(4),
+            material: new Uint8Array(4),
+          },
+        ],
+        removals: [],
+      });
     });
-    await new Promise((r) => setTimeout(r, 15));
     expect(calls.length).toBe(0);
 
     // Push slightly over cache capacity; replay keeps most recent bounded count.
@@ -207,8 +233,9 @@ describe('digging render-bridge (#516)', () => {
       batch.push(makeChunkPayload(`0:0:${i}`, 0, 0, i, 3));
     }
     const sender = createDiggingRenderSender(channel.port1);
-    sender.syncChunks(rk, batch, []);
-    await new Promise((r) => setTimeout(r, 30));
+    await sendAndWaitPortMessages(channel.port2, 1, () => {
+      sender.syncChunks(rk, batch, []);
+    });
 
     calls.length = 0;
     hooks.onPasses?.([altPass], spec);

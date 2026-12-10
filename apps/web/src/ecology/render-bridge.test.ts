@@ -249,8 +249,17 @@ describe('ecology/render-bridge (#1807)', () => {
       setReducedMotion() {},
     };
     expect(() => hooks.onPasses?.([brokenPass], specA)).not.toThrow();
-    sender.send(keyA, { totalProducer: 0.5 });
-    await new Promise((r) => setTimeout(r, 5));
+    let delivered = false;
+    const onMessage = (): void => {
+      delivered = true;
+    };
+    channel.port2.addEventListener('message', onMessage, { once: true });
+    try {
+      sender.send(keyA, { totalProducer: 0.5 });
+      await vi.waitFor(() => expect(delivered).toBe(true), { interval: 1, timeout: 5_000 });
+    } finally {
+      channel.port2.removeEventListener('message', onMessage);
+    }
 
     sender.close();
   });
