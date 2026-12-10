@@ -1,12 +1,14 @@
 // Pure CPU Mach vapor cone & afterburner shock-diamond uniform packer
 // (`?flags=craft-sonic-cone`, order 347, Refs #736).
 // Zero per-frame heap allocations, wrap-safe `deltaPosS`, exact `reducedMotion` freeze.
-import { deltaPosS, PASS_ORDER, type RingPos, type RingSpec } from '@arcward/core';
+import { deltaPosS, PASS_ORDER, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 
 /** Feature flag gating procedural Mach sonic shock cones (`?flags=craft-sonic-cone`). */
 export const CRAFT_SONIC_CONE_FLAG = 'craft-sonic-cone';
 /** Render pass order: right after `craft-slipstream` (346), well before `resolve` (800). */
 export const CRAFT_SONIC_CONE_PASS_ORDER = PASS_ORDER.clouds + 37;
+/** Hue-preserving linear HDR output ceiling matching `SC_MAX_HDR` in `sonic-cone.wgsl`. */
+export const CRAFT_SONIC_CONE_MAX_HDR = 2.8;
 
 /** Uniform buffer size in float32 elements (`7 x vec4f`, strictly 16-byte aligned). */
 export const SONIC_CONE_UNIFORM_FLOATS = 28;
@@ -59,6 +61,60 @@ export interface SonicConePackResult {
   readonly sinAlpha: number;
   readonly vaporIntensity: number;
   readonly diamondIntensity: number;
+}
+
+function floorMod(value: number, period: number): number {
+  if (!Number.isFinite(value) || !Number.isFinite(period) || period <= 0) return 0;
+  const r = ((value % period) + period) % period;
+  return r === 0 ? 0 : r;
+}
+
+/**
+ * Overflow-safe wrapped along-ring distance `to - from` in `[-circM/2, circM/2]`.
+ * Uses exact `deltaPosS` on canonical tile-quantised rings and falls back cleanly to modular
+ * `TILE_BASE_M` arithmetic on non-quantised cylinder circumferences or extreme `ts0` values.
+ */
+export function safeSonicConeDeltaS(
+  from: Pick<RingPos, 'ts0' | 's'>,
+  to: Pick<RingPos, 'ts0' | 's'>,
+  circM: number,
+): number {
+  if (
+    !Number.isFinite(circM) ||
+    circM <= 0 ||
+    !Number.isFinite(from.ts0) ||
+    !Number.isFinite(from.s) ||
+    !Number.isFinite(to.ts0) ||
+    !Number.isFinite(to.s)
+  ) {
+    return Number.NaN;
+  }
+  const tilesPerCirc = circM / TILE_BASE_M;
+  if (
+    Number.isFinite(tilesPerCirc) &&
+    tilesPerCirc > 0 &&
+    Math.abs(tilesPerCirc - Math.round(tilesPerCirc)) < 1e-6
+  ) {
+    try {
+      const exact = deltaPosS(
+        { ts0: from.ts0, s: from.s, u: 0, h: 0 },
+        { ts0: to.ts0, s: to.s, u: 0, h: 0 },
+        circM,
+      );
+      if (Number.isFinite(exact)) return exact === 0 ? 0 : exact;
+    } catch {
+      // Fall through to modular fallback when deltaPosS throws on edge inputs.
+    }
+  }
+  const tFrom = floorMod(from.ts0, tilesPerCirc);
+  const tTo = floorMod(to.ts0, tilesPerCirc);
+  const dsTiles = (tTo - tFrom) * TILE_BASE_M;
+  const sFrom = floorMod(from.s, circM);
+  const sTo = floorMod(to.s, circM);
+  let d = floorMod(dsTiles + (sTo - sFrom), circM);
+  const halfCirc = circM * 0.5;
+  if (d > halfCirc) d -= circM;
+  return d === 0 ? 0 : d;
 }
 
 function cleanFinite(value: number, fallback: number): number {
@@ -137,7 +193,7 @@ export function packSonicConeUniformsInto(
   res.vaporIntensity = 0;
   res.diamondIntensity = 0;
 
-  if (out.length < SONIC_CONE_UNIFORM_FLOATS || !craft || !ring) {
+  if (out.length < SONIC_CONE_UNIFORM_FLOATS || !craft || !ring || !viewPos) {
     res.reason = 'uninitialized';
     return res;
   }
@@ -173,7 +229,7 @@ export function packSonicConeUniformsInto(
     return res;
   }
 
-  const ds = deltaPosS(viewPos, craft.pos, ring.circumferenceM);
+  const ds = safeSonicConeDeltaS(viewPos, craft.pos, ring.circumferenceM);
   if (!Number.isFinite(ds)) {
     res.reason = 'invalid-pos';
     return res;
@@ -247,7 +303,7 @@ export function packSonicConeUniformsInto(
 
   // Reduced motion freezes phase cleanly to 0 for bit-exact static frames.
   const safeTime = cleanFinite(timeS, 0);
-  const animTime = reducedMotion ? 0 : ((safeTime % 1024) + 1024) % 1024;
+  const animTime = reducedMotion ? 0 : floorMod(safeTime, 1024);
   const motionScale = reducedMotion ? 0 : 1;
 
   const starRgb = ring.star?.colorRGB;

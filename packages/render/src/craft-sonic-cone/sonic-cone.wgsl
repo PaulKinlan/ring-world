@@ -6,6 +6,19 @@
 
 const SC_TWO_PI: f32 = 6.283185307179586;
 const SC_PULSE_HZ: f32 = 0.22; // <= 0.25 Hz WCAG-safe gentle plasma modulation
+const SC_MAX_HDR: f32 = 2.8;
+
+// Metal 3 -ffast-math-safe hue-preserving HDR cap using ordered comparisons (no self-equality).
+fn clampSonicConeHdr(rgb: vec3<f32>, maxHdr: f32) -> vec3<f32> {
+  let safe = vec3<f32>(
+    select(0.0, min(rgb.r, 65504.0), rgb.r >= 0.0),
+    select(0.0, min(rgb.g, 65504.0), rgb.g >= 0.0),
+    select(0.0, min(rgb.b, 65504.0), rgb.b >= 0.0),
+  );
+  let peak = max(safe.r, max(safe.g, safe.b));
+  let scale = select(1.0, maxHdr / max(peak, 1e-5), peak > maxHdr);
+  return safe * scale;
+}
 
 struct SonicConeUniforms {
   // x: ds, y: du, z: h, w: craftScaleM
@@ -113,13 +126,15 @@ fn fsSonicCone(in: VOut) -> @location(0) vec4<f32> {
   let motion = sc.anim.y;
   let isShip = sc.anim.z > 2.5;
   let boost = sc.mach.w;
-  let viewDot = clamp(f32(in.viewDotN), 0.0, 1.0);
+  let rawViewDot = f32(in.viewDotN);
+  let viewDot = select(0.0, clamp(rawViewDot, 0.0, 1.0), rawViewDot >= 0.0);
   let fresnelBase = scf16(1.0 - viewDot);
   let fresnelSq = fresnelBase * fresnelBase;
 
   if (partId > 1.5) {
     // Glowing afterburner shock-diamond rings along engine exhaust.
-    let dIntensity = sc.mach.z;
+    let rawDIntensity = sc.mach.z;
+    let dIntensity = select(0.0, min(rawDIntensity, 4.0), rawDIntensity >= 0.0);
     if (dIntensity <= 0.005) {
       return vec4<f32>(0.0);
     }
@@ -143,11 +158,12 @@ fn fsSonicCone(in: VOut) -> @location(0) vec4<f32> {
     );
     let diamondCol = mix(edgeCol, coreCol, ridge);
     let energy = scf16(dIntensity) * ridge * rimBoost * pulse * ringFalloff * scf16(1.65);
-    return vec4<f32>(vec3<f32>(diamondCol * energy), 0.0);
+    return vec4<f32>(clampSonicConeHdr(vec3<f32>(diamondCol * energy), SC_MAX_HDR), 0.0);
   }
 
   // Outer (partId == 0) & inner (partId == 1) Prandtl-Glauert Mach vapor condensation cones.
-  let vIntensity = sc.mach.y;
+  let rawVIntensity = sc.mach.y;
+  let vIntensity = select(0.0, min(rawVIntensity, 4.0), rawVIntensity >= 0.0);
   if (vIntensity <= 0.005) {
     return vec4<f32>(0.0);
   }
@@ -169,7 +185,12 @@ fn fsSonicCone(in: VOut) -> @location(0) vec4<f32> {
   let envelope = scf16(leadIn * trailOut * (0.62 + 0.78 * collarPeak));
   let layerGain = select(scf16(0.68), scf16(0.46), isInner);
 
-  let starTint = scvec3(sc.tint.rgb);
+  let safeTint = vec3<f32>(
+    select(1.0, clamp(sc.tint.r, 0.0, 4.0), sc.tint.r >= 0.0),
+    select(0.96, clamp(sc.tint.g, 0.0, 4.0), sc.tint.g >= 0.0),
+    select(0.92, clamp(sc.tint.b, 0.0, 4.0), sc.tint.b >= 0.0),
+  );
+  let starTint = scvec3(safeTint);
   let vaporBase = scvec3(0.84, 0.94, 1.00) * mix(scvec3(1.0), starTint, scf16(0.32));
   let ionCol = select(
     scvec3(0.36, 0.92, 1.00),
@@ -177,10 +198,11 @@ fn fsSonicCone(in: VOut) -> @location(0) vec4<f32> {
     isShip,
   );
   let hotLip = scvec3(1.00, 0.86, 0.52);
-  let boostMix = scf16(clamp(boost * 0.55, 0.0, 0.75));
-  let lipMix = scf16(clamp(collarPeak * boost * 0.50, 0.0, 0.65));
+  let safeBoost = select(0.0, clamp(boost, 0.0, 2.0), boost >= 0.0);
+  let boostMix = scf16(clamp(safeBoost * 0.55, 0.0, 0.75));
+  let lipMix = scf16(clamp(collarPeak * safeBoost * 0.50, 0.0, 0.65));
   let rgb = mix(mix(vaporBase, ionCol, boostMix), hotLip, lipMix);
 
   let energy = scf16(vIntensity) * envelope * rimWeight * swirl * layerGain;
-  return vec4<f32>(vec3<f32>(rgb * energy), 0.0);
+  return vec4<f32>(clampSonicConeHdr(vec3<f32>(rgb * energy), SC_MAX_HDR), 0.0);
 }
