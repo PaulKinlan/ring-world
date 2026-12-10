@@ -6,6 +6,29 @@ import type { RenderWorkerHooks } from '@arcward/render';
 import { ringKey } from '@arcward/ringspec';
 
 export const SUBSUN_GLITTER_PORT_KEY = '__arcwardSubsunGlitterPort';
+export const MAX_SUBSUN_GLITTER_RING_KEY_CHARS = 256;
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function ownProp(rec: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(rec, key) ? rec[key] : undefined;
+}
+
+function sanitizeRingKey(value: unknown): RingKey | null {
+  if (typeof value !== 'string') return null;
+  if (value.length === 0 || value.length > MAX_SUBSUN_GLITTER_RING_KEY_CHARS) return null;
+  return value;
+}
+
+function safeObsError(err: unknown, context: Record<string, unknown>): void {
+  try {
+    obs.error(err, context);
+  } catch {
+    // Never let telemetry failures disrupt worker hooks.
+  }
+}
 
 export interface SubsunGlitterConfigInput {
   readonly active: boolean;
@@ -62,13 +85,14 @@ function safeRingKey(spec: RingSpec | null | undefined): RingKey | null {
 }
 
 export function sanitizeSubsunGlitterConfig(raw: unknown): SubsunGlitterConfigInput {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+  if (!isPlainRecord(raw)) {
     return { active: true, reducedMotion: false };
   }
-  const c = raw as Partial<SubsunGlitterConfigInput>;
+  const rawActive = ownProp(raw, 'active');
+  const rawReduced = ownProp(raw, 'reducedMotion');
   return {
-    active: c.active !== false,
-    ...(typeof c.reducedMotion === 'boolean' ? { reducedMotion: c.reducedMotion } : {}),
+    active: rawActive !== false,
+    ...(typeof rawReduced === 'boolean' ? { reducedMotion: rawReduced } : {}),
   };
 }
 
@@ -84,11 +108,12 @@ export function createSubsunGlitterSender(port: MessagePort): SubsunGlitterSende
   };
   return {
     send(key, config) {
-      if (typeof key !== 'string' || key.length === 0) return;
+      const cleanKey = sanitizeRingKey(key);
+      if (!cleanKey) return;
       const clean = sanitizeSubsunGlitterConfig(config);
       post({
         type: 'setSubsunGlitter',
-        ringKey: key,
+        ringKey: cleanKey,
         active: clean.active,
         ...(clean.reducedMotion !== undefined ? { reducedMotion: clean.reducedMotion } : {}),
       });
@@ -97,7 +122,8 @@ export function createSubsunGlitterSender(port: MessagePort): SubsunGlitterSende
       post({ type: 'setReducedMotion', reducedMotion: Boolean(reducedMotion) });
     },
     clear(key) {
-      post({ type: 'clear', ...(key ? { ringKey: key } : {}) });
+      const cleanKey = sanitizeRingKey(key);
+      post({ type: 'clear', ...(cleanKey ? { ringKey: cleanKey } : {}) });
     },
     close() {
       if (closed) return;
@@ -111,14 +137,15 @@ export function createSubsunGlitterSender(port: MessagePort): SubsunGlitterSende
   };
 }
 
-function isSubsunGlitterPortMessage(raw: unknown): raw is SubsunGlitterPortMessage {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
-  const candidate = raw as Partial<SubsunGlitterPortMessage>;
+export function isSubsunGlitterPortMessage(raw: unknown): raw is SubsunGlitterPortMessage {
+  if (!isPlainRecord(raw)) return false;
+  if (ownProp(raw, SUBSUN_GLITTER_PORT_KEY) !== true) return false;
+  const port = ownProp(raw, 'port');
   return (
-    Object.hasOwn(candidate, SUBSUN_GLITTER_PORT_KEY) &&
-    candidate.__arcwardSubsunGlitterPort === true &&
-    Boolean(candidate.port) &&
-    typeof (candidate.port as MessagePort).addEventListener === 'function'
+    typeof port === 'object' &&
+    port !== null &&
+    !Array.isArray(port) &&
+    typeof (port as MessagePort).addEventListener === 'function'
   );
 }
 
@@ -130,6 +157,9 @@ export function attachSubsunGlitterRenderBridge(
   scope: Pick<WorkerScope, 'addEventListener'>,
   baseHooks: RenderWorkerHooks = {},
 ): RenderWorkerHooks {
+  const safeBaseHooks: RenderWorkerHooks = isPlainRecord(baseHooks)
+    ? (baseHooks as RenderWorkerHooks)
+    : {};
   let takers: SubsunGlitterPassTaker[] = [];
   let activeRingKey: RingKey | null = null;
   let lastRingKey: RingKey | null = null;
@@ -147,32 +177,37 @@ export function attachSubsunGlitterRenderBridge(
           lastRingKey !== null && activeRingKey !== null && lastRingKey !== activeRingKey;
         taker.setActive(!mismatched && lastConfig.active);
       } catch (err) {
-        obs.error(err, { kind: 'render.subsun_glitter.set' });
+        safeObsError(err, { kind: 'render.subsun_glitter.set' });
       }
     }
   };
 
   const onPortMessage = (ev: MessageEvent): void => {
-    const raw = ev?.data as Partial<SubsunGlitterPortPayload> | null | undefined;
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
-    if (raw.type === 'clear') {
-      if (typeof raw.ringKey === 'string' && lastRingKey && raw.ringKey !== lastRingKey) return;
+    const raw = ev?.data;
+    if (!isPlainRecord(raw)) return;
+    const type = ownProp(raw, 'type');
+    if (type === 'clear') {
+      const rawKey = ownProp(raw, 'ringKey');
+      if (rawKey !== undefined && typeof rawKey !== 'string') return;
+      if (typeof rawKey === 'string' && lastRingKey && rawKey !== lastRingKey) return;
       lastRingKey = null;
       lastConfig = { active: false };
       pushToPass();
       return;
     }
-    if (raw.type === 'setReducedMotion') {
-      if (typeof raw.reducedMotion === 'boolean') {
-        lastReducedMotion = raw.reducedMotion;
+    if (type === 'setReducedMotion') {
+      const rawReduced = ownProp(raw, 'reducedMotion');
+      if (typeof rawReduced === 'boolean') {
+        lastReducedMotion = rawReduced;
         pushToPass();
       }
       return;
     }
-    if (raw.type !== 'setSubsunGlitter') return;
-    if (typeof raw.ringKey !== 'string' || raw.ringKey.length === 0) return;
-    if (activeRingKey !== null && raw.ringKey !== activeRingKey) return;
-    lastRingKey = raw.ringKey;
+    if (type !== 'setSubsunGlitter') return;
+    const cleanKey = sanitizeRingKey(ownProp(raw, 'ringKey'));
+    if (!cleanKey) return;
+    if (activeRingKey !== null && cleanKey !== activeRingKey) return;
+    lastRingKey = cleanKey;
     const clean = sanitizeSubsunGlitterConfig(raw);
     lastConfig = clean;
     if (typeof clean.reducedMotion === 'boolean') {
@@ -200,19 +235,31 @@ export function attachSubsunGlitterRenderBridge(
     }
   };
 
-  scope.addEventListener('message', (ev: MessageEvent) => {
-    if (isSubsunGlitterPortMessage(ev?.data)) {
-      bindPort(ev.data.port);
-    }
-  });
+  if (scope && typeof scope.addEventListener === 'function') {
+    scope.addEventListener('message', (ev: MessageEvent) => {
+      if (isSubsunGlitterPortMessage(ev?.data)) {
+        bindPort(ev.data.port);
+      }
+    });
+  }
 
-  const baseOnInit = baseHooks.onInit;
-  const baseOnRing = baseHooks.onRing;
-  const baseOnPasses = baseHooks.onPasses;
+  const baseOnInit = safeBaseHooks.onInit;
+  const baseOnRing = safeBaseHooks.onRing;
+  const baseOnPasses = safeBaseHooks.onPasses;
 
   return {
-    ...baseHooks,
-    ...(baseOnInit ? { onInit: (init) => baseOnInit(init) } : {}),
+    ...safeBaseHooks,
+    ...(baseOnInit
+      ? {
+          onInit: (init) => {
+            try {
+              baseOnInit(init);
+            } catch (err) {
+              safeObsError(err, { kind: 'render.subsun_glitter.base_init' });
+            }
+          },
+        }
+      : {}),
     onRing(spec: RingSpec) {
       activeRingKey = safeRingKey(spec);
       for (const taker of takers) {
@@ -223,7 +270,11 @@ export function attachSubsunGlitterRenderBridge(
         }
       }
       pushToPass();
-      baseOnRing?.(spec);
+      try {
+        baseOnRing?.(spec);
+      } catch (err) {
+        safeObsError(err, { kind: 'render.subsun_glitter.base_ring' });
+      }
     },
     onPasses(passes: readonly RenderPass[], spec: RingSpec) {
       activeRingKey = safeRingKey(spec);
@@ -236,7 +287,11 @@ export function attachSubsunGlitterRenderBridge(
         }
       }
       pushToPass();
-      baseOnPasses?.(passes, spec);
+      try {
+        baseOnPasses?.(passes, spec);
+      } catch (err) {
+        safeObsError(err, { kind: 'render.subsun_glitter.base_passes' });
+      }
     },
   };
 }
