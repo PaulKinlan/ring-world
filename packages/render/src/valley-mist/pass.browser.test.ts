@@ -191,7 +191,7 @@ describe('ValleyMistPass (WebGPU)', () => {
     const valleyOnB = (await captureFrame(r)).rgba;
     expect(maxPixelDiff(valleyOnA, valleyOnB)).toBeGreaterThan(2);
 
-    // 3. Reduced motion -> exact 0-byte pixel freeze across +60 s (settle TerrainPass specialized pipelines first, #3014).
+    // 3. Reduced motion -> exact 0-byte pixel freeze & 0-byte uniform upload dedup across +60 s.
     await terrainPass.waitForPendingPipelines();
     mistPass.setReducedMotion(true);
     mistPass.setAnimationTime(5.0);
@@ -199,6 +199,7 @@ describe('ValleyMistPass (WebGPU)', () => {
     mistPass.setAnimationTime(65.0);
     const frozenB = (await captureFrame(r)).rgba;
     expect(maxPixelDiff(frozenA, frozenB)).toBe(0);
+    expect(mistPass.lastUploadedBytes).toBe(0);
 
     // 4. High mountain peak (elev = 260 m, camH = 310 m) stays cleanly above the 140 m mist layer.
     mistPass.setReducedMotion(false);

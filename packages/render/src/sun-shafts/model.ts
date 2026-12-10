@@ -3,7 +3,7 @@
 // Renders soft volumetric golden-hour crepuscular light shafts via 12 IGN-jittered radial
 // reversed-Z depth occlusion samples, fast-skipping with 0 draws when behind camera, at night,
 // on airless worlds, or at high noon (`sunDir.z > 0.55`).
-import { absS, type RingSpec } from '@arcward/core';
+import { floorMod, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
 import { createCameraFrustumBasis, fillCameraFrustumBasis } from '../sky-delighters/bounds.ts';
 
@@ -119,15 +119,62 @@ function writePackResult(
   return dst;
 }
 
+function zeroNorm(x: number): number {
+  return x === 0 ? 0 : x;
+}
+
 function clamp(x: number, lo: number, hi: number): number {
   if (!Number.isFinite(x)) return lo;
-  return Math.min(hi, Math.max(lo, x));
+  const v = Math.min(hi, Math.max(lo, x));
+  return v === 0 ? 0 : v;
 }
 
 function smoothstep(edge0: number, edge1: number, x: number): number {
-  if (!Number.isFinite(x) || edge1 <= edge0) return 0;
+  if (!Number.isFinite(x) || !Number.isFinite(edge0) || !Number.isFinite(edge1) || edge1 <= edge0) {
+    return 0;
+  }
   const t = clamp((x - edge0) / (edge1 - edge0), 0, 1);
   return t * t * (3 - 2 * t);
+}
+
+/**
+ * Overflow-safe modular wrap of `(pos.ts0 * TILE_BASE_M + pos.s)` into `[0, circumferenceM)`.
+ * Remains finite even at extreme tile indices (`ts0 = 1e305`) where `absS(pos)` overflows.
+ */
+export function wrapSunShaftsAbsS(
+  pos: Pick<SunShaftsViewInput, 'ts0' | 's'> | null | undefined,
+  circumferenceM: number,
+): number {
+  if (
+    !pos ||
+    !(typeof circumferenceM === 'number' && Number.isFinite(circumferenceM) && circumferenceM > 0)
+  ) {
+    return 0;
+  }
+  const ts0 = pos.ts0;
+  const s = pos.s;
+  if (!Number.isFinite(ts0) || !Number.isFinite(s)) return 0;
+  const tileRem = floorMod(TILE_BASE_M, circumferenceM);
+  const ts0Mod = floorMod(ts0, circumferenceM);
+  const prod = ts0Mod * tileRem;
+  let baseS: number;
+  if (Number.isFinite(prod)) {
+    baseS = floorMod(prod, circumferenceM);
+  } else {
+    let acc = 0;
+    let a = ts0Mod;
+    let b = TILE_BASE_M;
+    while (b >= 1) {
+      if (b % 2 >= 1) {
+        acc = floorMod(acc + a, circumferenceM);
+      }
+      a = floorMod(a + a, circumferenceM);
+      b = Math.floor(b / 2);
+    }
+    baseS = acc;
+  }
+  const wrapped = floorMod(baseS + floorMod(s, circumferenceM), circumferenceM);
+  return Number.isFinite(wrapped) ? zeroNorm(wrapped) : 0;
 }
 
 /**
@@ -167,10 +214,12 @@ export function packSunShaftsInto(
     return writePackResult(outResult, false, 'airless', 0, 0.5, 0.5);
   }
 
-  const halfW = 0.5 * ring.widthM;
+  const halfW = Number.isFinite(ring.widthM) && ring.widthM > 0 ? 0.5 * ring.widthM : 50_000;
   const camUClamped = clamp(view.u, -halfW, halfW);
+  const camAbsS = wrapSunShaftsAbsS(view, ring.circumferenceM);
+  const safeTimeS = Number.isFinite(timeS) ? timeS : 0;
   const sample = scratch.light;
-  lightAtInto(ring, absS(view), camUClamped, timeS, sample);
+  lightAtInto(ring, camAbsS, camUClamped, safeTimeS, sample);
 
   const rawVis =
     override?.sunVisible !== undefined && Number.isFinite(override.sunVisible)
@@ -258,24 +307,24 @@ export function packSunShaftsInto(
   const jitterPhase = reducedMotion ? 0 : safeFrame & 63;
 
   // vec4 0: sunScreen (sunUvX, sunUvY, dotFwd, edgeFade)
-  out[0] = sunUvX;
-  out[1] = sunUvY;
-  out[2] = dotFwd;
-  out[3] = edgeFade;
+  out[0] = zeroNorm(sunUvX);
+  out[1] = zeroNorm(sunUvY);
+  out[2] = zeroNorm(dotFwd);
+  out[3] = zeroNorm(edgeFade);
   // vec4 1: sunDir (sunX, sunY, sunZ, shaftStrength)
-  out[4] = sunX;
-  out[5] = sunY;
-  out[6] = sunZ;
-  out[7] = strength;
+  out[4] = zeroNorm(sunX);
+  out[5] = zeroNorm(sunY);
+  out[6] = zeroNorm(sunZ);
+  out[7] = zeroNorm(strength);
   // vec4 2: tint (tintR, tintG, tintB, maxRadianceCap)
-  out[8] = tintR;
-  out[9] = tintG;
-  out[10] = tintB;
+  out[8] = zeroNorm(tintR);
+  out[9] = zeroNorm(tintG);
+  out[10] = zeroNorm(tintB);
   out[11] = SUN_SHAFTS_MAX_RADIANCE;
   // vec4 3: config (densityScale, decay, jitterPhase, reducedMotionFlag)
   out[12] = 0.88;
   out[13] = 0.89;
-  out[14] = jitterPhase;
+  out[14] = zeroNorm(jitterPhase);
   out[15] = reducedMotion ? 1 : 0;
 
   return writePackResult(outResult, true, 'ok', strength, sunUvX, sunUvY);

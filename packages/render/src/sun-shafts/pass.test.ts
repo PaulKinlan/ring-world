@@ -13,8 +13,15 @@ import {
   SUN_SHAFTS_UNIFORM_BYTES,
   SUN_SHAFTS_UNIFORM_FLOATS,
   sunShaftsGoldenHourFactor,
+  wrapSunShaftsAbsS,
 } from './model.ts';
-import { buildSunShaftsShaderWgsl, flag, SUN_SHAFTS_SHADER_WGSL, SunShaftsPass } from './pass.ts';
+import {
+  buildSunShaftsShaderWgsl,
+  flag,
+  SUN_SHAFTS_SHADER_F16_WGSL,
+  SUN_SHAFTS_SHADER_WGSL,
+  SunShaftsPass,
+} from './pass.ts';
 
 function makeMockGpu(options: { deferAsync?: boolean; hasF16?: boolean } = {}) {
   const destroyed: string[] = [];
@@ -333,11 +340,19 @@ describe('SunShaftsPass model, fast-skips, WGSL invariants, and lifecycle (?flag
     expect(pass.lastDrawCalls).toBe(1);
     expect(pass.lastCoalesced).toBe(true);
 
-    // reducedMotion pins jitterPhase to 0 across advancing frameIndex.
+    // reducedMotion pins jitterPhase to 0 across advancing frameIndex and deduplicates steady-state uploads.
     pass.setReducedMotion(true);
     pass.encode(gpu.makeCtx({ yaw: 0, frameIndex: 47, useShared: true, sharedHasDepth: false }));
     expect(gpu.writes.at(-1)?.[14]).toBe(0);
     expect(gpu.writes.at(-1)?.[15]).toBe(1);
+    expect(pass.lastUploadedBytes).toBe(SUN_SHAFTS_UNIFORM_BYTES);
+    const writesAfterRm1 = gpu.writes.length;
+
+    // Second reducedMotion frame with advancing frameIndex -> 0 bytes uploaded!
+    pass.encode(gpu.makeCtx({ yaw: 0, frameIndex: 48, useShared: true, sharedHasDepth: false }));
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(gpu.writes.length).toBe(writesAfterRm1);
 
     // Standalone pass clears attachment view in finally and destroys cleanly.
     pass.encode(gpu.makeCtx({ yaw: 0, useShared: false }));
@@ -475,5 +490,127 @@ describe('SunShaftsPass model, fast-skips, WGSL invariants, and lifecycle (?flag
       (capturedRp as unknown as { setScissorRect: ReturnType<typeof vi.fn> })?.setScissorRect,
     ).toHaveBeenCalledWith(0, 0, 960, 540);
     passF16.destroy();
+  });
+
+  it('hardens ts0=1e305 wrap, hue-preserving f32 HDR cap, shader-f16->f32 fallback, sharedColorPass without standalone views, and missing beginRenderPass before writeBuffer', async () => {
+    const ring = debugRing();
+    const wrappedHuge = wrapSunShaftsAbsS({ ts0: 1e305, s: 18.25 }, ring.circumferenceM);
+    expect(Number.isFinite(wrappedHuge)).toBe(true);
+    expect(wrappedHuge).toBeGreaterThanOrEqual(0);
+    expect(wrappedHuge).toBeLessThan(ring.circumferenceM);
+    expect(Object.is(wrapSunShaftsAbsS({ ts0: 0, s: -0 }, ring.circumferenceM), 0)).toBe(true);
+
+    // Extreme ts0 = 1e305 packs finite uniforms without NaN/Inf.
+    const scratch = createSunShaftsScratch();
+    const out = new Float32Array(SUN_SHAFTS_UNIFORM_FLOATS);
+    const packedHuge = packSunShaftsInto(
+      ring,
+      { ts0: 1e305, s: 18.25, u: 0, h: 12, yaw: 0, pitch: 0.14, fovRad: 1.1 },
+      100,
+      1920,
+      1080,
+      3,
+      false,
+      { sunDirLocal: [0.987, 0, 0.16], sunVisible: 0.9 },
+      scratch,
+      out,
+    );
+    expect(packedHuge.active).toBe(true);
+    for (let i = 0; i < out.length; i++) {
+      expect(Number.isFinite(out[i])).toBe(true);
+    }
+
+    // WGSL exports f16 variant & uses Metal-3 ordered finite hue-preserving clampSunShaftsHdr.
+    expect(SUN_SHAFTS_SHADER_F16_WGSL).toBe(buildSunShaftsShaderWgsl(true));
+    for (const src of [SUN_SHAFTS_SHADER_WGSL, SUN_SHAFTS_SHADER_F16_WGSL]) {
+      expect(src).toContain('fn ssIsFinite(');
+      expect(src).toContain('fn clampSunShaftsHdr(');
+      expect(src).not.toContain('discard;');
+    }
+
+    // shader-f16 compile failure cleanly falls back to pure f32.
+    const codes: string[] = [];
+    const writeBuffer = vi.fn();
+    let f16Failed = false;
+    const fallbackDevice = {
+      features: new Set(['shader-f16']),
+      createShaderModule: (d: { code: string }) => {
+        codes.push(d.code);
+        return { isF16: d.code.includes('enable f16;') };
+      },
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createRenderPipelineAsync: async (desc: { vertex?: { module?: { isF16?: boolean } } }) => {
+        if (desc.vertex?.module?.isF16 && !f16Failed) {
+          f16Failed = true;
+          throw new Error('f16 pipeline compile failed');
+        }
+        return { label: 'ss-fallback' };
+      },
+      createBuffer: () => ({ destroy: vi.fn() }),
+      createBindGroup: () => ({}),
+      queue: { writeBuffer },
+    } as unknown as GPUDevice;
+
+    const pass = new SunShaftsPass({ reducedMotion: true });
+    await pass.init(fallbackDevice, ring);
+    expect(pass.usedF16).toBe(false);
+    expect(pass.usingF16).toBe(false);
+    expect(codes.length).toBe(2);
+    expect(codes[0]?.startsWith('enable f16;\n')).toBe(true);
+    expect(codes[1]?.startsWith('enable f16;\n')).toBe(false);
+
+    // Missing beginRenderPass without sharedColorPass skips BEFORE writeBuffer.
+    pass.setDebugOverride({ sunDirLocal: [0.987, 0, 0.16], sunVisible: 0.9 });
+    pass.encode({
+      width: 1920,
+      height: 1080,
+      timeS: 100,
+      quality: 'high',
+      frameUniforms: {} as GPUBuffer,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      encoder: {} as GPUCommandEncoder,
+      view: { ts0: 0, s: 0, u: 0, h: 12, yaw: 0, pitch: 0.14, fovRad: 1.1, timeS: 100 },
+    } as unknown as HifiFrameContext);
+    expect(pass.lastDrawCalls).toBe(0);
+    expect(pass.lastSkipReason).toBe('uninitialized');
+    expect(writeBuffer).not.toHaveBeenCalled();
+
+    // Coalesces into sharedColorPass cleanly without standalone colorView/encoder, and deduplicates
+    // steady-state reducedMotion frames to 0 bytes even as ctx.timeS advances.
+    const sharedDraw = vi.fn();
+    const sharedCtx = {
+      width: 1920,
+      height: 1080,
+      timeS: 100,
+      quality: 'high',
+      frameUniforms: {} as GPUBuffer,
+      depthView: {} as GPUTextureView,
+      view: { ts0: 1e305, s: 18.25, u: 0, h: 12, yaw: 0, pitch: 0.14, fovRad: 1.1, timeS: 100 },
+      sharedColorPass: {
+        hasDepth: false,
+        encoder: {
+          setViewport: vi.fn(),
+          setScissorRect: vi.fn(),
+          setPipeline: vi.fn(),
+          setBindGroup: vi.fn(),
+          draw: sharedDraw,
+        },
+      },
+    } as unknown as HifiFrameContext;
+
+    pass.encode(sharedCtx);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastCoalesced).toBe(true);
+    expect(pass.lastUploadedBytes).toBe(SUN_SHAFTS_UNIFORM_BYTES);
+    expect(writeBuffer).toHaveBeenCalledTimes(1);
+
+    pass.encode({ ...sharedCtx, timeS: 145 } as unknown as HifiFrameContext);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(writeBuffer).toHaveBeenCalledTimes(1);
+    expect(sharedDraw).toHaveBeenCalledTimes(2);
+    pass.destroy();
   });
 });

@@ -1,5 +1,5 @@
 // Pure CPU model & uniform packing for Dawn/Dusk Low-Lying Valley & River-Basin Ground Mist (`?flags=valley-mist`).
-import { absS, floorMod, type RingPos, type RingSpec } from '@arcward/core';
+import { floorMod, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { isCappedCylinder, isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import {
   VALLEY_MIST_CEILING_M,
@@ -18,14 +18,61 @@ function finiteOr(v: number | undefined, fallback: number): number {
   return typeof v === 'number' && Number.isFinite(v) ? v : fallback;
 }
 
+function zeroNorm(v: number): number {
+  return v === 0 ? 0 : v;
+}
+
 function clamp01(v: number): number {
-  return Math.max(0, Math.min(1, v));
+  if (!Number.isFinite(v)) return 0;
+  return v <= 0 ? 0 : Math.min(v, 1);
 }
 
 function smoothstepVM(lo: number, hi: number, x: number): number {
-  if (lo === hi) return x >= hi ? 1 : 0;
+  if (!Number.isFinite(lo) || !Number.isFinite(hi) || !Number.isFinite(x)) return 0;
+  if (!(hi > lo)) return x >= hi ? 1 : 0;
   const t = clamp01((x - lo) / (hi - lo));
   return t * t * (3 - 2 * t);
+}
+
+/**
+ * Overflow-safe modular wrap of `(pos.ts0 * TILE_BASE_M + pos.s)` into `[0, circumferenceM)`.
+ * Remains finite even at extreme tile indices (`ts0 = 1e305`) where `absS(pos)` overflows.
+ */
+export function wrapValleyMistAbsS(
+  pos: Pick<RingPos, 'ts0' | 's'> | null | undefined,
+  circumferenceM: number,
+): number {
+  if (
+    !pos ||
+    !(typeof circumferenceM === 'number' && Number.isFinite(circumferenceM) && circumferenceM > 0)
+  ) {
+    return 0;
+  }
+  const ts0 = pos.ts0;
+  const s = pos.s;
+  if (!Number.isFinite(ts0) || !Number.isFinite(s)) return 0;
+  const tileRem = floorMod(TILE_BASE_M, circumferenceM);
+  const ts0Mod = floorMod(ts0, circumferenceM);
+  // Multiply `ts0Mod * tileRem (mod circumferenceM)` without float64 overflow.
+  const prod = ts0Mod * tileRem;
+  let baseS: number;
+  if (Number.isFinite(prod)) {
+    baseS = floorMod(prod, circumferenceM);
+  } else {
+    let acc = 0;
+    let a = ts0Mod;
+    let b = TILE_BASE_M;
+    while (b >= 1) {
+      if (b % 2 >= 1) {
+        acc = floorMod(acc + a, circumferenceM);
+      }
+      a = floorMod(a + a, circumferenceM);
+      b = Math.floor(b / 2);
+    }
+    baseS = acc;
+  }
+  const wrapped = floorMod(baseS + floorMod(s, circumferenceM), circumferenceM);
+  return Number.isFinite(wrapped) ? zeroNorm(wrapped) : 0;
 }
 
 /**
@@ -66,7 +113,12 @@ export function computeValleyMistStrength(
 export function isValleyMistOnOneillWindow(
   ring:
     | Pick<RingSpec, 'ends' | 'bands' | 'circumferenceM'>
-    | { readonly ends?: unknown; readonly bands?: unknown; readonly circumferenceM?: number }
+    | {
+        readonly ends?: unknown;
+        readonly bands?: unknown;
+        readonly generator?: unknown;
+        readonly circumferenceM?: number;
+      }
     | null
     | undefined,
   pos: RingPos | null | undefined,
@@ -76,7 +128,7 @@ export function isValleyMistOnOneillWindow(
   const circ = ring.circumferenceM;
   if (!(typeof circ === 'number' && Number.isFinite(circ) && circ > 0)) return false;
   if (!Number.isFinite(pos.ts0) || !Number.isFinite(pos.s)) return false;
-  const sNorm = floorMod(absS(pos) / circ, 1);
+  const sNorm = wrapValleyMistAbsS(pos, circ) / circ;
   return isOneillWindowStrip(ring, sNorm);
 }
 
@@ -91,6 +143,14 @@ export function isValleyMistOnOneillWindow(
 export function shouldSkipValleyMist(
   ring:
     | Pick<RingSpec, 'atmosphere' | 'oceanFraction' | 'ends' | 'bands' | 'circumferenceM'>
+    | {
+        readonly atmosphere?: RingSpec['atmosphere'];
+        readonly oceanFraction?: number;
+        readonly ends?: unknown;
+        readonly bands?: unknown;
+        readonly generator?: unknown;
+        readonly circumferenceM?: number;
+      }
     | null
     | undefined,
   sunDirZ: number,
@@ -135,19 +195,19 @@ export interface ValleyMistUniformInput {
 
 /** Packs 6 x vec4<f32> (96 bytes) into `out` with zero heap allocations and non-finite sanitization. */
 export function packValleyMistUniforms(out: Float32Array, p: ValleyMistUniformInput): void {
-  const wrappedS = Number.isFinite(p.camAbsS) ? floorMod(p.camAbsS, COORD_WRAP_M) : 0;
-  const wrappedU = Number.isFinite(p.camU) ? floorMod(p.camU, COORD_WRAP_M) : 0;
-  const camH = finiteOr(p.camH, 0);
+  const wrappedS = Number.isFinite(p.camAbsS) ? zeroNorm(floorMod(p.camAbsS, COORD_WRAP_M)) : 0;
+  const wrappedU = Number.isFinite(p.camU) ? zeroNorm(floorMod(p.camU, COORD_WRAP_M)) : 0;
+  const camH = zeroNorm(finiteOr(p.camH, 0));
   const wrappedTime = p.reducedMotion
     ? 0
     : Number.isFinite(p.animTimeS)
-      ? floorMod(p.animTimeS, 3_600)
+      ? zeroNorm(floorMod(p.animTimeS, 3_600))
       : 0;
-  const sx = finiteOr(p.sunDir[0], 0);
-  const sy = finiteOr(p.sunDir[1], 0);
-  const sz = finiteOr(p.sunDir[2], 1);
+  const sx = finiteOr(p.sunDir?.[0], 0);
+  const sy = finiteOr(p.sunDir?.[1], 0);
+  const sz = finiteOr(p.sunDir?.[2], 1);
   const sLen = Math.hypot(sx, sy, sz);
-  const invSLen = sLen > 1e-5 ? 1 / sLen : 0;
+  const invSLen = Number.isFinite(sLen) && sLen > 1e-5 ? 1 / sLen : 0;
 
   // cam0: wrappedS, wrappedU, camH, wrappedAnimTimeS
   out[0] = wrappedS;
@@ -155,28 +215,28 @@ export function packValleyMistUniforms(out: Float32Array, p: ValleyMistUniformIn
   out[2] = camH;
   out[3] = wrappedTime;
   // mist0: mistStrength, ceilingM, invScaleHM, maxAlpha
-  out[4] = clamp01(finiteOr(p.mistStrength, 0));
+  out[4] = zeroNorm(clamp01(finiteOr(p.mistStrength, 0)));
   out[5] = VALLEY_MIST_CEILING_M;
   out[6] = 1 / VALLEY_MIST_SCALE_H_M;
   out[7] = VALLEY_MIST_MAX_ALPHA;
   // sun0: unit sunDir xyz, sunVis
-  out[8] = invSLen > 0 ? sx * invSLen : 0;
-  out[9] = invSLen > 0 ? sy * invSLen : 0;
-  out[10] = invSLen > 0 ? sz * invSLen : 1;
-  out[11] = clamp01(finiteOr(p.sunVis, 0));
+  out[8] = invSLen > 0 ? zeroNorm(sx * invSLen) : 0;
+  out[9] = invSLen > 0 ? zeroNorm(sy * invSLen) : 0;
+  out[10] = invSLen > 0 ? zeroNorm(sz * invSLen) : 1;
+  out[11] = zeroNorm(clamp01(finiteOr(p.sunVis, 0)));
   // star0: starRGB, warmth
-  out[12] = Math.max(0, finiteOr(p.starRGB[0], 1));
-  out[13] = Math.max(0, finiteOr(p.starRGB[1], 0.96));
-  out[14] = Math.max(0, finiteOr(p.starRGB[2], 0.9));
-  out[15] = clamp01(finiteOr(p.warmth, 0));
+  out[12] = Math.min(4, Math.max(0, finiteOr(p.starRGB?.[0], 1)));
+  out[13] = Math.min(4, Math.max(0, finiteOr(p.starRGB?.[1], 0.96)));
+  out[14] = Math.min(4, Math.max(0, finiteOr(p.starRGB?.[2], 0.9)));
+  out[15] = zeroNorm(clamp01(finiteOr(p.warmth, 0)));
   // atmos0: tintRGB, skyLight
-  out[16] = Math.max(0, finiteOr(p.tintRGB[0], 0.45));
-  out[17] = Math.max(0, finiteOr(p.tintRGB[1], 0.65));
-  out[18] = Math.max(0, finiteOr(p.tintRGB[2], 0.95));
-  out[19] = clamp01(finiteOr(p.skyLight, 0));
+  out[16] = Math.min(4, Math.max(0, finiteOr(p.tintRGB?.[0], 0.45)));
+  out[17] = Math.min(4, Math.max(0, finiteOr(p.tintRGB?.[1], 0.65)));
+  out[18] = Math.min(4, Math.max(0, finiteOr(p.tintRGB?.[2], 0.95)));
+  out[19] = zeroNorm(clamp01(finiteOr(p.skyLight, 0)));
   // env0: windS, windU, radiusM, reducedMotion
-  out[20] = finiteOr(p.windS, 2.2);
-  out[21] = finiteOr(p.windU, 0.6);
+  out[20] = zeroNorm(finiteOr(p.windS, 2.2));
+  out[21] = zeroNorm(finiteOr(p.windU, 0.6));
   out[22] = Math.max(1_000, finiteOr(p.radiusM, 100_000));
   out[23] = p.reducedMotion ? 1 : 0;
 }

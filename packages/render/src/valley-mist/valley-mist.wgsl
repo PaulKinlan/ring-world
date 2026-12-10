@@ -40,12 +40,21 @@ struct VOut {
   @location(4) @interpolate(flat) ambientRgb: vec3<f32>,
 };
 
-fn vmClampHdr(rgb: vmvec3) -> vmvec3 {
-  let peak = f32(max(rgb.r, max(rgb.g, rgb.b)));
+fn vmIsFinite(v: f32) -> bool {
+  return v >= -1e30 && v <= 1e30;
+}
+
+fn vmSafeNonNeg(v: f32) -> f32 {
+  return select(0.0, max(v, 0.0), vmIsFinite(v));
+}
+
+fn vmClampHdr(rgb: vec3<f32>) -> vec3<f32> {
+  let clean = vec3<f32>(vmSafeNonNeg(rgb.r), vmSafeNonNeg(rgb.g), vmSafeNonNeg(rgb.b));
+  let peak = max(clean.r, max(clean.g, clean.b));
   if (peak > VM_HDR_CAP) {
-    return rgb * vmf16(VM_HDR_CAP / peak);
+    return clean * (VM_HDR_CAP / max(peak, 1e-6));
   }
-  return rgb;
+  return clean;
 }
 
 @vertex
@@ -63,15 +72,27 @@ fn vs(@builtin(vertex_index) vid: u32) -> VOut {
   out.dimsMax = max(dims - vec2<i32>(1), vec2<i32>(0));
 
   let h0 = max(vm.cam0.z, 0.0);
-  let exp0 = exp(-h0 * vm.mist0.z);
+  let invScaleSafe = clamp(vm.mist0.z, 0.0, 1.0);
+  let exp0 = exp(clamp(-h0 * invScaleSafe, -80.0, 0.0));
   let sampleFrac = select(0.55, 0.78, vm.cam0.z > vm.mist0.y);
   let drift = vec2<f32>(vm.env0.x, vm.env0.y) * (vm.cam0.w * 0.045);
   out.miscExp = vec4<f32>(exp0, sampleFrac, drift);
 
-  let warmth = vm.star0.w;
-  let goldenTint = mix(vm.star0.xyz, vec3<f32>(1.16, 0.72, 0.40), clamp(warmth * 0.82, 0.0, 0.85)) * vm.sun0.w;
-  let coolAmbient = mix(vec3<f32>(0.16, 0.22, 0.38), vm.atmos0.xyz * vec3<f32>(0.58, 0.66, 0.94), 0.5) *
-    (0.18 + 0.82 * vm.atmos0.w);
+  let warmth = clamp(vm.star0.w, 0.0, 1.0);
+  let starRgb = vec3<f32>(
+    clamp(vmSafeNonNeg(vm.star0.x), 0.0, 4.0),
+    clamp(vmSafeNonNeg(vm.star0.y), 0.0, 4.0),
+    clamp(vmSafeNonNeg(vm.star0.z), 0.0, 4.0),
+  );
+  let atmosRgb = vec3<f32>(
+    clamp(vmSafeNonNeg(vm.atmos0.x), 0.0, 4.0),
+    clamp(vmSafeNonNeg(vm.atmos0.y), 0.0, 4.0),
+    clamp(vmSafeNonNeg(vm.atmos0.z), 0.0, 4.0),
+  );
+  let goldenTint = mix(starRgb, vec3<f32>(1.16, 0.72, 0.40), clamp(warmth * 0.82, 0.0, 0.85)) *
+    clamp(vm.sun0.w, 0.0, 1.0);
+  let coolAmbient = mix(vec3<f32>(0.16, 0.22, 0.38), atmosRgb * vec3<f32>(0.58, 0.66, 0.94), 0.5) *
+    (0.18 + 0.82 * clamp(vm.atmos0.w, 0.0, 1.0));
   out.goldenCool = vec4<f32>(goldenTint, validDims);
   out.ambientRgb = coolAmbient;
   return out;
@@ -127,11 +148,14 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   }
 
   let clipPos = in.unprojBase + frame.invViewProj[2] * depth;
+  if (!(abs(clipPos.w) > 1e-6)) {
+    return vec4<f32>(0.0);
+  }
   let rel = clipPos.xyz / clipPos.w;
 
   let dist2 = dot(rel, rel);
   // Distance <= 8 m produces nearFade == 0.0 identically.
-  if (dist2 <= 64.0) {
+  if (!(dist2 > 64.0 && dist2 <= 1e24)) {
     return vec4<f32>(0.0);
   }
 
@@ -139,7 +163,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let camH = vm.cam0.z;
   let ringCurvH = (rel.x * rel.x) / (2.0 * max(vm.env0.z, 1000.0));
   let hitH = camH + rel.z - ringCurvH;
-  let ceilingM = vm.mist0.y;
+  let ceilingM = max(vm.mist0.y, 1.0);
   // Early-out high-mountain rays that remain completely above the valley mist layer.
   if (camH > ceilingM * 1.8 && hitH > ceilingM * 1.25) {
     return vec4<f32>(0.0);
@@ -154,16 +178,17 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   }
 
   // Analytical average of height-exponential mist density exp(-max(h, 0) / H_s) along segment.
-  let invScaleH = vm.mist0.z;
+  let invScaleH = clamp(vm.mist0.z, 0.0, 1.0);
   let h0 = max(camH, 0.0);
   let h1 = max(hitH, 0.0);
   let dhScaled = (h1 - h0) * invScaleH;
   var avgExp: f32;
   if (abs(dhScaled) < 1e-3) {
-    avgExp = exp2(-0.5 * (h0 + h1) * invScaleH * VM_LOG2E);
+    avgExp = exp2(clamp(-0.5 * (h0 + h1) * invScaleH * VM_LOG2E, -80.0, 0.0));
   } else {
-    avgExp = (in.miscExp.x - exp2(-h1 * invScaleH * VM_LOG2E)) / dhScaled;
+    avgExp = (in.miscExp.x - exp2(clamp(-h1 * invScaleH * VM_LOG2E, -80.0, 0.0))) / dhScaled;
   }
+  avgExp = clamp(avgExp, 0.0, 1.0);
   // Keep mountain peaks & high ridges crisp above the low-lying basin mist ceiling.
   let peakClear = 1.0 - smoothstep(ceilingM * 0.62, ceilingM * 1.22, hitH);
   let basinWeight = avgExp * (0.20 + 0.80 * peakClear);
@@ -178,17 +203,26 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let wisp = f32(vmFbm2(vec2<f32>(wx, wy) * 0.0042 - in.miscExp.zw));
 
   let pathDist = min(distM, 2600.0);
-  let tau = pathDist * 0.0024 * basinWeight * (0.58 + 0.42 * wisp) * mistStrength * nearFade;
-  let alpha = min(1.0 - exp2(-tau * VM_LOG2E), vm.mist0.w);
+  let tau = max(pathDist * 0.0024 * basinWeight * (0.58 + 0.42 * wisp) * mistStrength * nearFade, 0.0);
+  let maxAlpha = clamp(vm.mist0.w, 0.0, 1.0);
+  let alpha = clamp(1.0 - exp2(clamp(-tau * VM_LOG2E, -80.0, 0.0)), 0.0, maxAlpha);
   if (alpha <= 1e-4) {
     return vec4<f32>(0.0);
   }
 
   // Forward warm golden-sun Mie scatter toward sun + cool lavender-blue twilight ambient away.
-  let sunCos = vmf16(clamp(dot(rd, vm.sun0.xyz), -1.0, 1.0));
-  let fwdPhase = vmf16(0.65) * vmHgPhase(sunCos, vmf16(0.62)) + vmf16(0.35) * vmHgPhase(sunCos, vmf16(0.15));
-  let forwardSun = vmvec3(in.goldenCool.xyz) * (vmf16(0.28) + vmf16(1.85) * fwdPhase);
-  let mistRgb = vmClampHdr(forwardSun + vmvec3(in.ambientRgb));
-  let premul = mistRgb * vmf16(alpha);
-  return vec4<f32>(f32(premul.r), f32(premul.g), f32(premul.b), alpha);
+  let sunLen2 = dot(vm.sun0.xyz, vm.sun0.xyz);
+  let sunDir = select(
+    vec3<f32>(0.0, 0.0, 1.0),
+    vm.sun0.xyz * inverseSqrt(max(sunLen2, 1e-12)),
+    sunLen2 > 1e-12 && sunLen2 <= 1e12,
+  );
+  let sunCos = vmf16(clamp(dot(rd, sunDir), -1.0, 1.0));
+  let fwdPhase = f32(
+    vmf16(0.65) * vmHgPhase(sunCos, vmf16(0.62)) + vmf16(0.35) * vmHgPhase(sunCos, vmf16(0.15)),
+  );
+  let forwardSun = in.goldenCool.xyz * (0.28 + 1.85 * clamp(fwdPhase, 0.0, 16.0));
+  let mistRgb = vmClampHdr(forwardSun + in.ambientRgb);
+  let premul = mistRgb * alpha;
+  return vec4<f32>(premul, alpha);
 }
