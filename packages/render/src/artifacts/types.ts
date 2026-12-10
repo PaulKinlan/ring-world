@@ -1,7 +1,7 @@
 // Types, closed material/scale visual presets, O'Neill Option B glass-strip exclusion,
 // zero-alloc camera-relative packer, and procedural CW-wound 3D geometry for M4 Physical Artifacts
 // (`?flags=physical-artifacts`, unused order 252 = PASS_ORDER.groundcover + 12, Refs #194).
-import { deltaPosS, PASS_ORDER, type RingPos, type RingSpec } from '@arcward/core';
+import { absS, deltaPosS, floorMod, PASS_ORDER, type RingPos, type RingSpec } from '@arcward/core';
 import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 
 /** Canonical URL flag gating physical world artifacts (`?flags=physical-artifacts`, #194). */
@@ -156,12 +156,13 @@ export function isArtifactInOneillWindow(ring: RingSpec | null | undefined, pos:
   if (pairs <= 0) return false;
   const circ = ring.circumferenceM;
   if (!Number.isFinite(circ) || circ <= 0) return false;
-  const s = Number.isFinite(pos.s) ? pos.s : 0;
-  const uNorm = (((s / circ) % 1) + 1) % 1;
+  const rawS = absS(pos);
+  if (!Number.isFinite(rawS)) return false;
+  const uNorm = floorMod(rawS, circ) / circ;
   return (
     isOneillWindowStrip(ring, uNorm) ||
-    isOneillWindowStrip(ring, (((uNorm - ONEILL_WINDOW_SEAM_MARGIN) % 1) + 1) % 1) ||
-    isOneillWindowStrip(ring, (((uNorm + ONEILL_WINDOW_SEAM_MARGIN) % 1) + 1) % 1)
+    isOneillWindowStrip(ring, floorMod(uNorm - ONEILL_WINDOW_SEAM_MARGIN, 1)) ||
+    isOneillWindowStrip(ring, floorMod(uNorm + ONEILL_WINDOW_SEAM_MARGIN, 1))
   );
 }
 

@@ -236,9 +236,20 @@ describe('ArtifactsPass (M4 ?flags=physical-artifacts, Refs #194)', () => {
       const landPos: RingPos = { ts0: 0, s: c * 0.08, u: 0, h: 0 };
       const glassPos: RingPos = { ts0: 0, s: c * 0.25, u: 0, h: 0 };
       const seamPos: RingPos = { ts0: 0, s: c * (1 / 6 - 0.005), u: 0, h: 0 };
+      // Multi-tile ts0 > 0 glass strip where bare `pos.s` alone would falsely look like Land Strip!
+      const glassAbsS = c * 0.25;
+      const glassTs0 = Math.floor(glassAbsS / TILE_BASE_M);
+      const multiTileGlassPos: RingPos = {
+        ts0: glassTs0,
+        s: glassAbsS - glassTs0 * TILE_BASE_M,
+        u: 0,
+        h: 10,
+      };
+      expect(glassTs0).toBeGreaterThan(0);
       expect(isArtifactInOneillWindow(cyl, landPos)).toBe(false);
       expect(isArtifactInOneillWindow(cyl, glassPos)).toBe(true);
       expect(isArtifactInOneillWindow(cyl, seamPos)).toBe(true);
+      expect(isArtifactInOneillWindow(cyl, multiTileGlassPos)).toBe(true);
 
       const out = createArtifactPackResult();
       const kept = packVisibleArtifactsInto(
@@ -246,6 +257,7 @@ describe('ArtifactsPass (M4 ?flags=physical-artifacts, Refs #194)', () => {
           { kind: 'bottle', pos: landPos },
           { kind: 'chime', pos: glassPos },
           { kind: 'relic', pos: seamPos },
+          { kind: 'chime', pos: multiTileGlassPos },
         ],
         landPos,
         c,
@@ -255,7 +267,7 @@ describe('ArtifactsPass (M4 ?flags=physical-artifacts, Refs #194)', () => {
         out,
       );
       expect(kept).toBe(1);
-      expect(out.filteredOptionBCount).toBe(2);
+      expect(out.filteredOptionBCount).toBe(3);
     }
 
     // Zero-alloc CPU budget measurement for 96 items -> top 64 packed.
