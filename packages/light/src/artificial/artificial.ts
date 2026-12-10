@@ -11,6 +11,7 @@ import {
 import { clamp, datan2, dcos, dsin, dsqrt, fract, smoothstep } from '@arcward/detmath';
 import { LIGHT_KIND_ARTIFICIAL, NIGHT_SKY_FLOOR, TWO_PI } from '../constants.ts';
 import {
+  isPlainRecord,
   safeAlphaRad,
   safeDayFrac,
   safeFinite,
@@ -84,6 +85,9 @@ export function artificialSegmentMasksInto(
   out: ArtificialSegmentMasks,
   repairedMask = 0,
 ): ArtificialSegmentMasks {
+  if (!isPlainRecord(out)) {
+    throw new RangeError('artificialSegmentMasksInto: out must be an object');
+  }
   const clear = ~(repairedMask >>> 0) & ALL_SEGMENTS_MASK;
   const cond = Number.isFinite(condition) ? clamp(condition, 0, 1) : 0;
   if (cond <= 0) {
@@ -170,6 +174,9 @@ export function artificialFlickerInto(
   out: ArtificialFlicker,
   repairedMask = 0,
 ): ArtificialFlicker {
+  if (!isPlainRecord(out)) {
+    throw new RangeError('artificialFlickerInto: out must be an object');
+  }
   const cond = Number.isFinite(condition) ? clamp(condition, 0, 1) : 0;
   if (cond <= 0) {
     const hasRepaired = ((repairedMask >>> 0) & ALL_SEGMENTS_MASK) !== 0;
@@ -189,10 +196,11 @@ export function artificialFlickerInto(
   }
 
   const damage = 1 - cond;
-  const safeTimeS = Number.isFinite(timeS) ? timeS : 0;
+  const tickRate = 1.25;
+  const rawTimeS = Number.isFinite(timeS) ? timeS : 0;
+  const safeTimeS = Number.isFinite(rawTimeS * tickRate) ? rawTimeS : 0;
 
   // Smooth 1.25 Hz quantized value-noise envelope (no high-frequency strobing).
-  const tickRate = 1.25;
   const scaled = safeTimeS * tickRate;
   const t0 = Math.floor(scaled);
   const frac = scaled - t0;

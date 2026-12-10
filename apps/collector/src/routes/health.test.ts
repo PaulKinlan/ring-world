@@ -143,7 +143,44 @@ describe('GET /health & GET /_/health — liveness and hosted commit metadata', 
     const headRes = await route(new Request('https://arcward.app/health', { method: 'HEAD' }), env);
     expect(headRes.status).toBe(200);
     expect(headRes.headers.get('cache-control')).toBe('no-store');
+    expect(headRes.headers.get('x-content-type-options')).toBe('nosniff');
     expect(await headRes.text()).toBe('');
+
+    // Empty/invalid BUILD_COMMIT_SHA falls through cleanly to WORKERS_CI_COMMIT_SHA, and malformed URLs return 400.
+    const fallbackEnv = {
+      ...env,
+      BUILD_COMMIT_SHA: '',
+      WORKERS_CI_COMMIT_SHA: SAMPLE_SHA,
+    } as Env;
+    const fallbackRes = await route(new Request('https://arcward.app/health'), fallbackEnv);
+    expect(fallbackRes.status).toBe(200);
+    expect(((await fallbackRes.json()) as HealthResponseBody).commit).toBe(SAMPLE_SHA);
+
+    const badUrlRes = await route({ url: 'not-a-valid-url', method: 'GET' } as Request, env);
+    expect(badUrlRes.status).toBe(400);
+
+    // HEAD /r/* cancels the unread asset stream cleanly instead of leaking an open body.
+    let headBodyCancelled = false;
+    const cancelEnv = {
+      ...env,
+      ASSETS: {
+        fetch: async () =>
+          new Response(
+            new ReadableStream({
+              cancel() {
+                headBodyCancelled = true;
+              },
+            }),
+            { status: 200, headers: { 'Content-Type': 'text/html; charset=utf-8' } },
+          ),
+      } as unknown as Fetcher,
+    } as Env;
+    const worldHead = await route(
+      new Request('https://arcward.app/r/amber-hollow', { method: 'HEAD' }),
+      cancelEnv,
+    );
+    expect(worldHead.status).toBe(200);
+    expect(headBodyCancelled).toBe(true);
 
     const postRes = await route(new Request('https://arcward.app/health', { method: 'POST' }), env);
     expect(postRes.status).toBe(405);

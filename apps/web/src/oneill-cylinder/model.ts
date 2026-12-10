@@ -1,6 +1,6 @@
 // Pure O'Neill cylinder HUD v2 telemetry, Option B strip normalization, safe cylinder ceiling
 // warp poses, and shareable preset link helpers (`?flags=oneill-cylinder`, Refs #2219).
-import { absS, floorMod, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
+import { floorMod, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import type { OneillCylinderPresetId } from '@arcward/render';
 
 export type OneillStripKind = 'land' | 'window' | 'continuous' | 'open';
@@ -65,20 +65,52 @@ export const ONEILL_HUD_PRESET_LINKS: readonly OneillPresetLinkDescriptor[] = [
   },
 ];
 
+function normZero(v: number): number {
+  return !Number.isFinite(v) || v === 0 ? 0 : v;
+}
+
+function hasControlChars(raw: string): boolean {
+  for (let i = 0; i < raw.length; i++) {
+    const code = raw.charCodeAt(i);
+    if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) return true;
+  }
+  return false;
+}
+
+/** Overflow-safe modular `absS` in `[0, circM)` (finite at `ts0 = 1e305`, `s = 1e308`, `-0 -> 0`). */
+export function wrapOneillHudAbsS(pos: RingPos | null | undefined, circM: number): number {
+  if (!pos || typeof pos !== 'object' || Array.isArray(pos)) return 0;
+  if (!Number.isFinite(circM) || circM <= 0) return 0;
+  const rawTs0 = Number.isFinite(pos.ts0) ? Math.trunc(pos.ts0) : 0;
+  const rawS = Number.isFinite(pos.s) ? pos.s : 0;
+  const tilesPerRing = circM / TILE_BASE_M;
+  const tilePart = Number.isInteger(tilesPerRing)
+    ? floorMod(rawTs0, tilesPerRing) * TILE_BASE_M
+    : floorMod(rawTs0, circM) * TILE_BASE_M;
+  const tileWrapped = Number.isFinite(tilePart) ? floorMod(tilePart, circM) : 0;
+  const sWrapped = Number.isFinite(rawS) ? floorMod(rawS, circM) : 0;
+  const sum = tileWrapped + sWrapped;
+  const wrapped = Number.isFinite(sum) ? floorMod(sum, circM) : floorMod(tileWrapped, circM);
+  return normZero(wrapped);
+}
+
 /**
  * Resolves O'Neill Option B band-pair count, normalizing both even (`bands: 6`) and odd (`bands: 3`)
- * specs to `3` pairs (`6` alternating `3L+3W` strips); returns `0` on Open Rings & Option A.
+ * specs to `3` pairs (`6` alternating `3L+3W` strips); honors explicit Option A (`bands < 2 -> 0`)
+ * and returns `0` on Open Rings.
  */
 export function resolveOneillHudBandPairs(
   spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
 ): number {
-  if (spec?.ends !== 'caps') return 0;
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec) || spec.ends !== 'caps') return 0;
   const raw = spec.bands;
-  if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 2) {
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    if (raw < 2) return 0;
     const rounded = Math.round(raw);
     return Math.min(12, rounded % 2 === 0 ? rounded / 2 : rounded);
   }
-  if (spec.generator === 'oneill-banded-v1') return 3;
+  const gen = typeof spec.generator === 'string' ? spec.generator.trim().toLowerCase() : '';
+  if (gen === 'oneill-banded-v1') return 3;
   return 0;
 }
 
@@ -88,10 +120,15 @@ export function clampOneillCylinderAltitudeM(
   altitudeM: number,
   minM = 60,
 ): number {
-  const safeAlt = Number.isFinite(altitudeM) ? altitudeM : minM;
-  const radiusM = spec && Number.isFinite(spec.radiusM) && spec.radiusM > 0 ? spec.radiusM : 3_200;
-  const ceilingM = Math.max(minM, Math.floor(radiusM * ONEILL_SAFE_CEILING_FRAC));
-  return Math.max(minM, Math.min(ceilingM, Math.round(safeAlt)));
+  const safeSpec = spec && typeof spec === 'object' && !Array.isArray(spec) ? spec : null;
+  const safeMin = Number.isFinite(minM) ? Math.max(0, minM) : 60;
+  const safeAlt = Number.isFinite(altitudeM) ? altitudeM : safeMin;
+  const radiusM =
+    safeSpec && Number.isFinite(safeSpec.radiusM) && safeSpec.radiusM > 0
+      ? safeSpec.radiusM
+      : 3_200;
+  const ceilingM = Math.max(safeMin, Math.floor(radiusM * ONEILL_SAFE_CEILING_FRAC));
+  return normZero(Math.max(safeMin, Math.min(ceilingM, Math.round(safeAlt))));
 }
 
 /** Computes effective spin gravity `g(h) = g_surface * max(0, 1 - max(0, h) / R)` on closed cylinders. */
@@ -99,18 +136,18 @@ export function computeOneillEffectiveGravityG(
   spec: Pick<RingSpec, 'ends' | 'radiusM' | 'gravityG'> | null | undefined,
   altitudeM: number,
 ): number | null {
-  if (spec?.ends !== 'caps') return null;
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec) || spec.ends !== 'caps') return null;
   const radiusM = Number.isFinite(spec.radiusM) && spec.radiusM > 0 ? spec.radiusM : 0;
   if (radiusM <= 0) return null;
   const gSurface = Number.isFinite(spec.gravityG) && spec.gravityG > 0 ? spec.gravityG : 1;
   const clampedH = Number.isFinite(altitudeM) ? Math.max(0, altitudeM) : 0;
-  return gSurface * Math.max(0, 1 - clampedH / radiusM);
+  return normZero(gSurface * Math.max(0, 1 - clampedH / radiusM));
 }
 
 export function formatDistanceKmOrM(meters: number): string {
   if (!Number.isFinite(meters) || meters <= 0) return '0 m';
-  if (meters >= 10_000) return `${(meters / 1_000).toFixed(1)} km`;
-  if (meters >= 1_000) return `${(meters / 1_000).toFixed(2)} km`;
+  if (Math.round(meters) >= 10_000) return `${(meters / 1_000).toFixed(1)} km`;
+  if (Math.round(meters) >= 1_000) return `${(meters / 1_000).toFixed(2)} km`;
   return `${Math.round(meters)} m`;
 }
 
@@ -125,25 +162,28 @@ export function buildOneillHudReadout(
     | undefined,
   pos: RingPos | null | undefined,
 ): OneillHudReadout {
-  const isCylinder = spec?.ends === 'caps';
-  const bandPairs = resolveOneillHudBandPairs(spec);
-  const radiusM = spec && Number.isFinite(spec.radiusM) && spec.radiusM > 0 ? spec.radiusM : 0;
-  const lengthM = spec && Number.isFinite(spec.widthM) && spec.widthM > 0 ? spec.widthM : 0;
+  const safeSpec = spec && typeof spec === 'object' && !Array.isArray(spec) ? spec : null;
+  const safePosInput = pos && typeof pos === 'object' && !Array.isArray(pos) ? pos : null;
+  const isCylinder = safeSpec?.ends === 'caps';
+  const bandPairs = resolveOneillHudBandPairs(safeSpec);
+  const radiusM =
+    safeSpec && Number.isFinite(safeSpec.radiusM) && safeSpec.radiusM > 0 ? safeSpec.radiusM : 0;
+  const lengthM =
+    safeSpec && Number.isFinite(safeSpec.widthM) && safeSpec.widthM > 0 ? safeSpec.widthM : 0;
   const circumferenceM =
-    spec && Number.isFinite(spec.circumferenceM) && spec.circumferenceM > 0
-      ? spec.circumferenceM
+    safeSpec && Number.isFinite(safeSpec.circumferenceM) && safeSpec.circumferenceM > 0
+      ? safeSpec.circumferenceM
       : 0;
-  const altitudeM = pos && Number.isFinite(pos.h) ? Math.max(0, pos.h) : 0;
+  const altitudeM =
+    safePosInput && Number.isFinite(safePosInput.h) ? Math.max(0, safePosInput.h) : 0;
 
   let habitatClass: OneillHudReadout['habitatClass'] = 'Open Ring';
   if (isCylinder) {
+    const genLower =
+      typeof safeSpec?.generator === 'string' ? safeSpec.generator.trim().toLowerCase() : '';
     if (bandPairs > 0) {
       habitatClass = 'Island Three · 3+3 Banded';
-    } else if (
-      (spec?.generator ?? '').trim().toLowerCase() === 'rama-sea-v1' ||
-      radiusM >= 6_000 ||
-      circumferenceM >= 38_000
-    ) {
+    } else if (genLower === 'rama-sea-v1' || radiusM >= 6_000 || circumferenceM >= 38_000) {
       habitatClass = 'Rama · 49 km';
     } else {
       habitatClass = 'Island Three · Option A';
@@ -161,15 +201,7 @@ export function buildOneillHudReadout(
     } else {
       const totalBands = bandPairs * 2;
       const circ = circumferenceM > 0 ? circumferenceM : 1;
-      const safePos: RingPos = {
-        ts0: Number.isFinite(pos?.ts0) ? (pos?.ts0 ?? 0) : 0,
-        s: Number.isFinite(pos?.s) ? (pos?.s ?? 0) : 0,
-        u: Number.isFinite(pos?.u) ? (pos?.u ?? 0) : 0,
-        h: altitudeM,
-      };
-      const rawS = absS(safePos);
-      const sAbs = Number.isFinite(rawS) ? rawS : 0;
-      const rawMod = floorMod(sAbs, circ);
+      const rawMod = wrapOneillHudAbsS(safePosInput, circ);
       const frac = Number.isFinite(rawMod) && rawMod >= 0 && rawMod < circ ? rawMod / circ : 0;
       const idx = Math.floor(frac * totalBands) % totalBands;
       const num = Math.floor(idx / 2) + 1;
@@ -229,22 +261,28 @@ export function buildLandStripWarpPose(
   stripNumber: 1 | 2 | 3,
   currentPos?: RingPos | null,
 ): OneillWarpPose | null {
-  if (spec.ends !== 'caps') return null;
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec) || spec.ends !== 'caps') return null;
   const pairs = resolveOneillHudBandPairs(spec) || 3;
-  const clampedNum = Math.max(1, Math.min(pairs, Math.round(stripNumber)));
+  const safeStripNum = Number.isFinite(stripNumber) ? stripNumber : 1;
+  const clampedNum = Math.max(1, Math.min(pairs, Math.round(safeStripNum)));
   const totalBands = pairs * 2;
   const bandIdx = (clampedNum - 1) * 2;
   const sFrac = (bandIdx + 0.5) / totalBands;
-  const sAbs = spec.circumferenceM * sFrac;
+  const safeCirc =
+    Number.isFinite(spec.circumferenceM) && spec.circumferenceM > 0 ? spec.circumferenceM : 20_480;
+  const sAbs = safeCirc * sFrac;
 
   const halfW = Number.isFinite(spec.widthM) && spec.widthM > 0 ? spec.widthM * 0.35 : 8_000;
-  const rawU = currentPos && Number.isFinite(currentPos.u) ? currentPos.u : -2_000;
+  const safeCurPos =
+    currentPos && typeof currentPos === 'object' && !Array.isArray(currentPos) ? currentPos : null;
+  const rawU = safeCurPos && Number.isFinite(safeCurPos.u) ? safeCurPos.u : -2_000;
   const safeU = Math.max(-halfW, Math.min(halfW, Math.round(rawU)));
-  const preferredH = Math.min(900, Math.round(spec.radiusM * 0.28));
+  const safeRadius = Number.isFinite(spec.radiusM) && spec.radiusM > 0 ? spec.radiusM : 3_200;
+  const preferredH = Math.min(900, Math.round(safeRadius * 0.28));
   const safeH = clampOneillCylinderAltitudeM(spec, preferredH, 120);
 
   return {
-    pos: makeRingPos(sAbs, spec.circumferenceM, safeU, safeH),
+    pos: makeRingPos(sAbs, safeCirc, safeU, safeH),
     look: [Math.PI / 2, 0.12],
     label: `Land Strip ${clampedNum}/${pairs}`,
   };
@@ -258,33 +296,29 @@ export function buildAxisVistaWarpPose(
   spec: Pick<RingSpec, 'ends' | 'bands' | 'generator' | 'radiusM' | 'widthM' | 'circumferenceM'>,
   currentPos?: RingPos | null,
 ): OneillWarpPose | null {
-  if (spec.ends !== 'caps') return null;
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec) || spec.ends !== 'caps') return null;
   const pairs = resolveOneillHudBandPairs(spec);
-  let sAbs = 0;
-  if (currentPos) {
-    const raw = absS({
-      ts0: Number.isFinite(currentPos.ts0) ? currentPos.ts0 : 0,
-      s: Number.isFinite(currentPos.s) ? currentPos.s : 0,
-      u: 0,
-      h: 0,
-    });
-    sAbs = Number.isFinite(raw) ? floorMod(raw, spec.circumferenceM) : 0;
-  }
+  const safeCirc =
+    Number.isFinite(spec.circumferenceM) && spec.circumferenceM > 0 ? spec.circumferenceM : 20_480;
+  const safeCurPos =
+    currentPos && typeof currentPos === 'object' && !Array.isArray(currentPos) ? currentPos : null;
+  let sAbs = safeCurPos ? wrapOneillHudAbsS(safeCurPos, safeCirc) : 0;
   // If standing over an Option B window strip, center over Land Strip 1 so descending is over solid ground.
   if (pairs > 0) {
     const totalBands = pairs * 2;
-    const idx = Math.floor((sAbs / Math.max(1, spec.circumferenceM)) * totalBands) % totalBands;
-    if (idx % 2 !== 0 || !currentPos) {
-      sAbs = spec.circumferenceM * (0.5 / totalBands);
+    const idx = Math.floor((sAbs / Math.max(1, safeCirc)) * totalBands) % totalBands;
+    if (idx % 2 !== 0 || !safeCurPos) {
+      sAbs = safeCirc * (0.5 / totalBands);
     }
   }
+  const safeRadius = Number.isFinite(spec.radiusM) && spec.radiusM > 0 ? spec.radiusM : 3_200;
   const vistaH = clampOneillCylinderAltitudeM(
     spec,
-    Math.round(spec.radiusM * ONEILL_AXIS_VISTA_FRAC),
+    Math.round(safeRadius * ONEILL_AXIS_VISTA_FRAC),
     200,
   );
   return {
-    pos: makeRingPos(sAbs, spec.circumferenceM, 0, vistaH),
+    pos: makeRingPos(sAbs, safeCirc, 0, vistaH),
     look: [Math.PI / 2, 0.04],
     label: `Zero-G Axis Vista (${formatDistanceKmOrM(vistaH)})`,
   };
@@ -296,25 +330,35 @@ export function buildOneillPresetUrl(
   currentSearch = '',
   currentPathname = '/',
 ): string {
+  const safePreset: OneillCylinderPresetId =
+    presetId === 'island-three-banded' || presetId === 'island-three' || presetId === 'rama'
+      ? presetId
+      : 'rama';
   const safePath =
-    typeof currentPathname === 'string' && currentPathname.startsWith('/') ? currentPathname : '/';
+    typeof currentPathname === 'string' &&
+    currentPathname.startsWith('/') &&
+    !currentPathname.startsWith('//') &&
+    !currentPathname.startsWith('/\\') &&
+    !hasControlChars(currentPathname)
+      ? currentPathname
+      : '/';
   let params: URLSearchParams;
   try {
-    params = new URLSearchParams(currentSearch);
+    params = new URLSearchParams(typeof currentSearch === 'string' ? currentSearch : '');
   } catch {
     params = new URLSearchParams();
   }
   const rawFlags = (params.get('flags') ?? '')
     .split(',')
     .map((f) => f.trim())
-    .filter(Boolean);
+    .filter((f) => Boolean(f) && !hasControlChars(f));
   if (!rawFlags.includes('oneill-cylinder')) {
     rawFlags.push('oneill-cylinder');
   }
   params.set('flags', rawFlags.join(','));
-  params.set('cylinder', presetId);
+  params.set('cylinder', safePreset);
   params.delete('preset');
-  if (presetId === 'island-three-banded') {
+  if (safePreset === 'island-three-banded') {
     params.set('bands', '6');
   } else {
     params.delete('bands');
