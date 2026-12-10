@@ -78,14 +78,14 @@ function ensureStyles(doc: Document): void {
 }
 body:has(.aw-oneill-pill:not([hidden])) .aw-sd-host,
 body:has(.aw-first-light:not([hidden])) .aw-sd-host,
-:where(body:has(.aw-live-presence:not([hidden]), .aw-mcpc-trigger:not([hidden]))) .aw-sd-host {
+body:has(.aw-live-presence:not([hidden]), .aw-mcpc-trigger:not([hidden])) .aw-sd-host {
   top: 108px;
 }
 body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])) .aw-sd-host,
-:where(body:has(.aw-oneill-pill:not([hidden]), .aw-first-light:not([hidden])):has(.aw-live-presence:not([hidden]), .aw-mcpc-trigger:not([hidden]))) .aw-sd-host {
+body:has(.aw-oneill-pill:not([hidden]), .aw-first-light:not([hidden])):has(.aw-live-presence:not([hidden]), .aw-mcpc-trigger:not([hidden])) .aw-sd-host {
   top: 152px;
 }
-:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-live-presence:not([hidden]), .aw-mcpc-trigger:not([hidden]))) .aw-sd-host {
+body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-live-presence:not([hidden]), .aw-mcpc-trigger:not([hidden])) .aw-sd-host {
   top: 196px;
 }
 html.aw-clean .aw-sd-host,

@@ -386,6 +386,26 @@ describe('shared-directory Chromium modal, privacy consent & teardown (?flags=sh
         expect(overlaps(hr, peer.getBoundingClientRect())).toBe(false);
       }
 
+      // Stacking .aw-oneill-pill + .aw-live-presence yields to 152px; all 3 (+ .aw-first-light) yield to 196px.
+      const oneillPill = addStub(
+        'aw-oneill-pill',
+        'position:fixed;top:108px;left:50%;transform:translateX(-50%);width:220px;height:36px;',
+      );
+      expect(getComputedStyle(host).top).toBe('152px');
+      expect(overlaps(host.getBoundingClientRect(), oneillPill.getBoundingClientRect())).toBe(
+        false,
+      );
+      const firstLight = addStub(
+        'aw-first-light',
+        'position:fixed;top:152px;left:50%;transform:translateX(-50%);width:220px;height:36px;',
+      );
+      expect(getComputedStyle(host).top).toBe('196px');
+      expect(overlaps(host.getBoundingClientRect(), firstLight.getBoundingClientRect())).toBe(
+        false,
+      );
+      oneillPill.hidden = true;
+      firstLight.hidden = true;
+
       // Open dialog on 390x844 mobile: box-sizing: border-box + mobile clamp -> strictly within 8..382px (0 overflow).
       await page.viewport(390, 844);
       ctrl.setOpen(true);
