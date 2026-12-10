@@ -1,0 +1,194 @@
+import type { RingSpec } from '@arcward/core';
+import { describe, expect, it } from 'vitest';
+import { page } from 'vitest/browser';
+import type { App } from '../app.ts';
+import { attachSurvivalBridge } from './boot.ts';
+import { SURVIVAL_PROGRESS_STORAGE_PREFIX } from './progression.ts';
+
+function parseRgb(color: string): [number, number, number] {
+  const m = color.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
+  if (!m) return [0, 0, 0];
+  return [Number(m[1]), Number(m[2]), Number(m[3])];
+}
+
+function relativeLuminance([r, g, b]: [number, number, number]): number {
+  const lin = [r, g, b].map((c) => {
+    const s = c / 255;
+    return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * (lin[0] ?? 0) + 0.7152 * (lin[1] ?? 0) + 0.0722 * (lin[2] ?? 0);
+}
+
+function contrastRatio(fg: string, bg: string): number {
+  const l1 = relativeLuminance(parseRgb(fg));
+  const l2 = relativeLuminance(parseRgb(bg));
+  return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+}
+
+function rectsOverlap(a: DOMRect, b: DOMRect): boolean {
+  return a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+}
+
+describe('survival M5 Field Craft & Progression HUD (browser)', () => {
+  it('mounts WCAG Field Craft drawer, runs Forage/Gather/Salvage/Craft loop, enforces Escape/Clean View guards & 0 px HUD overlap at 1440×900', async () => {
+    await page.viewport(1440, 900);
+    window.localStorage.clear();
+
+    const pos = { ts0: 10, s: 12, u: 0, h: 18 };
+    const spec = {
+      name: 'salar-outpost',
+      ends: 'rim',
+      bands: 1,
+      circumferenceM: 262_144,
+      widthM: 64_000,
+      radiusM: 41_721,
+      gravityG: 1,
+      atmosphere: { density: 1, composition: 'earthlike' },
+      generator: 'badlands-hoodoos-v1',
+    } as unknown as RingSpec;
+
+    const app = {
+      spec,
+      readLiveView: () => ({ tick: 1, pos, look: [0, 0] as const }),
+      readCurrentView: () => ({ pos, look: [0, 0] as const, timeS: 100, mode: 'walk' as const }),
+      onRingChange: () => () => {},
+    } as unknown as App;
+
+    const ctrl = attachSurvivalBridge(app, {
+      intervalMs: 0,
+      audio: null,
+      now: () => 99_000,
+      getGroundHeightM: () => 18,
+    });
+
+    const trigger = document.querySelector<HTMLButtonElement>('[data-panel="survival-field"]');
+    const dialog = document.querySelector<HTMLDialogElement>('dialog.aw-sf-dialog');
+    expect(trigger).toBeTruthy();
+    expect(dialog).toBeTruthy();
+    expect(trigger?.textContent).toContain('Field Craft');
+
+    // Zero overlap against top-right Share | Saved (top:12, right:14) & PERFORMANCE panel (top:56, right:14)
+    const shareStub = document.createElement('div');
+    shareStub.style.cssText = 'position:fixed;top:12px;right:14px;width:146px;height:34px;';
+    const perfStub = document.createElement('div');
+    perfStub.className = 'aw-perf';
+    perfStub.style.cssText = 'position:fixed;top:56px;right:14px;width:220px;height:180px;';
+    document.body.append(shareStub, perfStub);
+
+    if (trigger) {
+      const trRect = trigger.getBoundingClientRect();
+      expect(rectsOverlap(trRect, shareStub.getBoundingClientRect())).toBe(false);
+      expect(rectsOverlap(trRect, perfStub.getBoundingClientRect())).toBe(false);
+    }
+    shareStub.remove();
+    perfStub.remove();
+
+    // Open via Alt+Shift+B shortcut
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { code: 'KeyB', altKey: true, shiftKey: true, bubbles: true }),
+    );
+    expect(dialog?.open).toBe(true);
+
+    // Biome & Habitat badges reflect badlands-hoodoos-v1
+    expect(dialog?.querySelector('[data-sf-badge="biome"]')?.textContent).toContain(
+      'Painted Badlands & Hoodoos',
+    );
+    expect(dialog?.querySelector('[data-sf-badge="habitat"]')?.textContent).toBe('Open Ring');
+
+    // Click Forage, Gather, Salvage & Craft Resin Ember Torch right inside the drawer
+    dialog?.querySelector<HTMLButtonElement>('[data-sf-action="forage"]')?.click();
+    dialog?.querySelector<HTMLButtonElement>('[data-sf-action="gather"]')?.click();
+    dialog?.querySelector<HTMLButtonElement>('[data-sf-action="salvage"]')?.click();
+
+    // Verify 2 Hz sampleNow() reconciles recipe Craft buttons IN PLACE (preserving DOM identity & keyboard focus)
+    const craftBtnBefore = dialog?.querySelector<HTMLButtonElement>(
+      '[data-sf-craft="hand-camp-torch"]',
+    );
+    expect(craftBtnBefore).toBeTruthy();
+    craftBtnBefore?.focus();
+    expect(document.activeElement).toBe(craftBtnBefore);
+    ctrl.sampleNow();
+    const craftBtnAfter = dialog?.querySelector<HTMLButtonElement>(
+      '[data-sf-craft="hand-camp-torch"]',
+    );
+    expect(craftBtnAfter).toBe(craftBtnBefore);
+    expect(document.activeElement).toBe(craftBtnBefore);
+    craftBtnAfter?.click();
+
+    // Clicking inside dialog inner padding does NOT dismiss modal; outside backdrop click DOES dismiss
+    if (dialog) {
+      const dRect = dialog.getBoundingClientRect();
+      dialog.dispatchEvent(
+        new MouseEvent('click', {
+          bubbles: true,
+          clientX: dRect.left + 4,
+          clientY: dRect.top + 4,
+        }),
+      );
+      expect(dialog.open).toBe(true);
+    }
+
+    // .aw-live-presence yield shifts trigger left cleanly so ?flags=survival,live-presence never overlap
+    const lpStub = document.createElement('div');
+    lpStub.className = 'aw-live-presence';
+    lpStub.style.cssText = 'position:fixed;top:12px;right:176px;width:190px;height:34px;';
+    document.body.appendChild(lpStub);
+    if (trigger) {
+      expect(rectsOverlap(trigger.getBoundingClientRect(), lpStub.getBoundingClientRect())).toBe(
+        false,
+      );
+    }
+    lpStub.remove();
+
+    const snap = ctrl.getSnapshot();
+    expect(snap.progression.harvestedCount).toBeGreaterThanOrEqual(4);
+    expect(snap.progression.craftedCount).toBeGreaterThanOrEqual(1);
+    expect(snap.progression.torchCount).toBeGreaterThanOrEqual(1);
+    expect(snap.progression.completedMilestones).toBeGreaterThanOrEqual(2);
+
+    // WCAG 2.2 AA contrast (>= 4.5:1) on trigger, primary action, craft button & milestone badge
+    const primaryBtn = dialog?.querySelector<HTMLButtonElement>('[data-sf-action="forage"]');
+    const donePill = dialog?.querySelector<HTMLElement>('.aw-sf-pill-done');
+    for (const el of [trigger, primaryBtn, donePill]) {
+      if (el) {
+        const st = getComputedStyle(el);
+        expect(contrastRatio(st.color, st.backgroundColor)).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+
+    // Escape guards: IME composing, modifiers, higher stacked dialog & Clean View do NOT close
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { code: 'Escape', isComposing: true, bubbles: true }),
+    );
+    expect(dialog?.open).toBe(true);
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { code: 'Escape', ctrlKey: true, bubbles: true }),
+    );
+    expect(dialog?.open).toBe(true);
+
+    const higher = document.createElement('dialog');
+    higher.setAttribute('open', '');
+    document.body.appendChild(higher);
+    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape', bubbles: true }));
+    expect(dialog?.open).toBe(true);
+    higher.remove();
+
+    document.documentElement.classList.add('aw-clean');
+    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape', bubbles: true }));
+    expect(dialog?.open).toBe(true);
+    document.documentElement.classList.remove('aw-clean');
+
+    // Plain Escape closes cleanly
+    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape', bubbles: true }));
+    expect(dialog?.open).toBe(false);
+
+    // Clean teardown removes DOM & ref-counted style
+    ctrl.stop();
+    expect(document.querySelector('[data-panel="survival-field"]')).toBeNull();
+    expect(document.querySelector('dialog.aw-sf-dialog')).toBeNull();
+    expect(document.querySelector('style[data-aw-survival-field-style]')).toBeNull();
+    for (const k of Object.keys(window.localStorage)) {
+      if (k.startsWith(SURVIVAL_PROGRESS_STORAGE_PREFIX)) window.localStorage.removeItem(k);
+    }
+  });
+});

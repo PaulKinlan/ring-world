@@ -1,0 +1,861 @@
+// Pure M5 Opt-In Survival & Craft Progression engine (`?flags=survival`, Wave M5):
+// - 20+-generator climate & biome harvest profiles (future-proof for 22+ generators)
+// - O'Neill Option B even (6) & odd (3) strip awareness (glass strips refuse flora/dig/camps)
+// - Deterministic 120 m wrap-safe cell foraging (flora), terrain gathering, and Builders' ruins salvaging
+// - Crafted gear gameplay: Insulated Rim Cloak passive warmth, Resin Ember Torch field warmth,
+//   Shelter Respawn Beacon camp deployment, and Transit Relay Repair Kit station restoration
+// - 5 clear M5 progression milestones + persisted per-ring camp & relay storage.
+import { absS, deltaPosS, floorMod, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
+import {
+  countPackItem,
+  getInventoryItemDef,
+  grantPackItem,
+  type InventoryPack,
+  type InventoryRecipeStatus,
+  removePackItem,
+} from '@arcward/sim';
+
+/** CustomEvent carrying live M5 progression, biome, camp & relay status. */
+export const SURVIVAL_PROGRESSION_EVENT = 'arcward:survival-progression';
+/** CustomEvent requesting a field action (`forage`, `gather`, `salvage`, `deploy-beacon`, `repair-relay`, `light-torch`). */
+export const SURVIVAL_FIELD_ACTION_EVENT = 'arcward:survival-field-action';
+/** Collision-free shortcut (`Alt+Shift+B`) toggling the M5 Field Craft & Camp dialog. */
+export const SURVIVAL_FIELD_TOGGLE_KEY = 'KeyB';
+
+export const SURVIVAL_PROGRESS_STORAGE_PREFIX = 'arcward.survival.progress.v1.';
+export const SURVIVAL_HARVEST_CELL_M = 120;
+export const SURVIVAL_RELAY_SECTOR_M = 2_000;
+export const SURVIVAL_MAX_CAMPS = 12;
+export const SURVIVAL_MAX_REPAIRED_RELAYS = 24;
+export const SURVIVAL_MAX_DEPLETED_CELLS = 256;
+
+export type SurvivalFieldActionKind =
+  | 'forage'
+  | 'gather'
+  | 'salvage'
+  | 'deploy-beacon'
+  | 'repair-relay'
+  | 'light-torch';
+
+export interface SurvivalFieldActionDetail {
+  readonly action: SurvivalFieldActionKind;
+  readonly label?: string;
+}
+
+export interface SurvivalBiomeProfile {
+  readonly id: string;
+  readonly label: string;
+  readonly biomeHeatC: number;
+  readonly floraPool: readonly string[];
+  readonly terrainPool: readonly string[];
+  readonly salvagePool: readonly string[];
+  readonly climateHint: string;
+}
+
+export interface SurvivalCampBeacon {
+  readonly id: string;
+  readonly label: string;
+  readonly pos: RingPos;
+  readonly placedAt: number;
+}
+
+export interface SurvivalRepairedRelay {
+  readonly sectorId: string;
+  readonly label: string;
+  readonly sAbsM: number;
+  readonly uM: number;
+  readonly repairedAt: number;
+}
+
+export interface SurvivalMilestone {
+  readonly id: 'forager' | 'hand-crafter' | 'salvager' | 'homesteader' | 'relay-engineer';
+  readonly label: string;
+  readonly detail: string;
+  readonly done: boolean;
+}
+
+export interface SurvivalProgressState {
+  camps: SurvivalCampBeacon[];
+  repairedRelays: SurvivalRepairedRelay[];
+  depletedCells: string[];
+  torchesLit: number;
+}
+
+export interface SurvivalProgressionSnapshot {
+  readonly active: boolean;
+  readonly visible: boolean;
+  readonly ringKey: string;
+  readonly biomeId: string;
+  readonly biomeLabel: string;
+  readonly biomeHeatC: number;
+  readonly climateHint: string;
+  readonly habitatLabel: string;
+  readonly onOptionBWindow: boolean;
+  readonly sheltered: boolean;
+  readonly shelterDistanceM: number;
+  readonly campCount: number;
+  readonly activeCampLabel: string;
+  readonly repairedRelayCount: number;
+  readonly currentSectorId: string;
+  readonly currentSectorRepaired: boolean;
+  readonly hasInsulatedCloak: boolean;
+  readonly torchCount: number;
+  readonly beaconCount: number;
+  readonly relayKitCount: number;
+  readonly harvestedCount: number;
+  readonly craftedCount: number;
+  readonly salvagedCount: number;
+  readonly milestones: readonly SurvivalMilestone[];
+  readonly completedMilestones: number;
+  readonly totalMilestones: number;
+  readonly recipes: readonly InventoryRecipeStatus[];
+  readonly notice: string;
+}
+
+export interface SurvivalFieldOutcome {
+  readonly ok: boolean;
+  readonly action: SurvivalFieldActionKind;
+  readonly itemId?: string;
+  readonly count?: number;
+  readonly message: string;
+}
+
+const DEFAULT_BIOME: SurvivalBiomeProfile = {
+  id: 'ring-v1',
+  label: 'Classic Ringworld',
+  biomeHeatC: 0,
+  floraPool: ['reed-fibre', 'native-fruit', 'resin-wood', 'moss-kelp'],
+  terrainPool: ['soil', 'clay', 'stone', 'sand'],
+  salvagePool: ['builder-alloy', 'conduit-cell', 'resonator-shard'],
+  climateHint: 'Temperate ring plains & river valleys',
+};
+
+const BIOME_PROFILES: Readonly<Record<string, SurvivalBiomeProfile>> = {
+  'ring-v1': DEFAULT_BIOME,
+  'oneill-habitat-v1': {
+    id: 'oneill-habitat-v1',
+    label: "O'Neill Cylinder",
+    biomeHeatC: 1,
+    floraPool: ['reed-fibre', 'native-fruit', 'resin-wood'],
+    terrainPool: ['soil', 'clay', 'stone'],
+    salvagePool: ['builder-alloy', 'conduit-cell', 'resonator-shard'],
+    climateHint: 'Regulated pressurized habitat valley',
+  },
+  'oneill-banded-v1': {
+    id: 'oneill-banded-v1',
+    label: "O'Neill 3+3 Banded",
+    biomeHeatC: 1,
+    floraPool: ['reed-fibre', 'native-fruit', 'resin-wood', 'moss-kelp'],
+    terrainPool: ['soil', 'clay', 'stone'],
+    salvagePool: ['builder-alloy', 'conduit-cell', 'resonator-shard'],
+    climateHint: 'Alternating sunlit land strips & glass windows',
+  },
+  'archipelago-v1': {
+    id: 'archipelago-v1',
+    label: 'Volcanic Archipelago',
+    biomeHeatC: 5,
+    floraPool: ['moss-kelp', 'native-fruit', 'reed-fibre', 'resin-wood'],
+    terrainPool: ['sand', 'basalt', 'clay'],
+    salvagePool: ['builder-alloy', 'resonator-shard', 'conduit-cell'],
+    climateHint: 'Warm maritime islands & basalt shoals',
+  },
+  'canyon-rift-v1': {
+    id: 'canyon-rift-v1',
+    label: 'Grand Canyon Rift',
+    biomeHeatC: 7,
+    floraPool: ['reed-fibre', 'resin-wood', 'native-fruit'],
+    terrainPool: ['stone', 'sand', 'clay'],
+    salvagePool: ['builder-alloy', 'conduit-cell', 'resonator-shard'],
+    climateHint: 'Warm sun-baked gorges & sandstone rims',
+  },
+  'alpine-fjord-v1': {
+    id: 'alpine-fjord-v1',
+    label: 'Alpine Fjord',
+    biomeHeatC: -6,
+    floraPool: ['resin-wood', 'moss-kelp', 'reed-fibre'],
+    terrainPool: ['stone', 'basalt', 'clay'],
+    salvagePool: ['builder-alloy', 'conduit-cell', 'resonator-shard'],
+    climateHint: 'Crisp high-relief peaks & frigid inlets',
+  },
+  'terraced-garden-v1': {
+    id: 'terraced-garden-v1',
+    label: 'Terraced Garden',
+    biomeHeatC: 3,
+    floraPool: ['native-fruit', 'reed-fibre', 'resin-wood', 'moss-kelp'],
+    terrainPool: ['soil', 'clay', 'stone'],
+    salvagePool: ['resonator-shard', 'builder-alloy', 'conduit-cell'],
+    climateHint: 'Fertile irrigated steps & orchard groves',
+  },
+  'volcanic-caldera-v1': {
+    id: 'volcanic-caldera-v1',
+    label: 'Volcanic Caldera',
+    biomeHeatC: 15,
+    floraPool: ['resin-wood', 'reed-fibre'],
+    terrainPool: ['basalt', 'stone', 'sand'],
+    salvagePool: ['conduit-cell', 'builder-alloy', 'resonator-shard'],
+    climateHint: 'Geothermal basalt rim & cinder heat',
+  },
+  'coral-atoll-v1': {
+    id: 'coral-atoll-v1',
+    label: 'Coral Atoll',
+    biomeHeatC: 6,
+    floraPool: ['moss-kelp', 'native-fruit', 'reed-fibre'],
+    terrainPool: ['sand', 'clay', 'stone'],
+    salvagePool: ['resonator-shard', 'builder-alloy', 'conduit-cell'],
+    climateHint: 'Warm turquoise lagoons & barrier sands',
+  },
+  'desert-dunes-v1': {
+    id: 'desert-dunes-v1',
+    label: 'Desert Dunes',
+    biomeHeatC: 14,
+    floraPool: ['reed-fibre', 'native-fruit'],
+    terrainPool: ['sand', 'stone', 'clay'],
+    salvagePool: ['builder-alloy', 'conduit-cell', 'resonator-shard'],
+    climateHint: 'Arid ergs — conserve hydration & carry cloak for nights',
+  },
+  'glacial-icecap-v1': {
+    id: 'glacial-icecap-v1',
+    label: 'Glacial Icecap',
+    biomeHeatC: -16,
+    floraPool: ['moss-kelp', 'resin-wood'],
+    terrainPool: ['stone', 'basalt', 'clay'],
+    salvagePool: ['conduit-cell', 'builder-alloy', 'resonator-shard'],
+    climateHint: 'Severe polar cold — craft Insulated Rim Cloak & Ember Torches',
+  },
+  'karst-towers-v1': {
+    id: 'karst-towers-v1',
+    label: 'Karst Towers',
+    biomeHeatC: 2,
+    floraPool: ['reed-fibre', 'resin-wood', 'native-fruit'],
+    terrainPool: ['stone', 'clay', 'soil'],
+    salvagePool: ['resonator-shard', 'builder-alloy', 'conduit-cell'],
+    climateHint: 'Humid limestone spires & mossy valleys',
+  },
+  'braided-delta-v1': {
+    id: 'braided-delta-v1',
+    label: 'Braided Delta',
+    biomeHeatC: 4,
+    floraPool: ['reed-fibre', 'moss-kelp', 'native-fruit'],
+    terrainPool: ['clay', 'sand', 'soil'],
+    salvagePool: ['builder-alloy', 'resonator-shard', 'conduit-cell'],
+    climateHint: 'Rich alluvial siltbars & freshwater channels',
+  },
+  'fist-of-god-v1': {
+    id: 'fist-of-god-v1',
+    label: 'Fist-of-God Spire',
+    biomeHeatC: -4,
+    floraPool: ['resin-wood', 'reed-fibre'],
+    terrainPool: ['basalt', 'stone'],
+    salvagePool: ['builder-alloy', 'conduit-cell', 'resonator-shard'],
+    climateHint: 'High-altitude impact massif — thin air near summit',
+  },
+  'mesa-buttes-v1': {
+    id: 'mesa-buttes-v1',
+    label: 'Mesa Buttes',
+    biomeHeatC: 9,
+    floraPool: ['reed-fibre', 'resin-wood', 'native-fruit'],
+    terrainPool: ['stone', 'sand', 'clay'],
+    salvagePool: ['builder-alloy', 'conduit-cell', 'resonator-shard'],
+    climateHint: 'Dry flat-topped sandstone plateaus',
+  },
+  'basalt-columns-v1': {
+    id: 'basalt-columns-v1',
+    label: 'Basalt Columns',
+    biomeHeatC: -2,
+    floraPool: ['moss-kelp', 'resin-wood', 'reed-fibre'],
+    terrainPool: ['basalt', 'stone', 'clay'],
+    salvagePool: ['conduit-cell', 'builder-alloy', 'resonator-shard'],
+    climateHint: 'Cool volcanic headlands & hexagonal cliffs',
+  },
+  'salt-flats-v1': {
+    id: 'salt-flats-v1',
+    label: 'Salar Salt Flats',
+    biomeHeatC: 12,
+    floraPool: ['reed-fibre', 'moss-kelp'],
+    terrainPool: ['sand', 'clay', 'stone'],
+    salvagePool: ['resonator-shard', 'conduit-cell', 'builder-alloy'],
+    climateHint: 'Sun-blasted evaporite crust — high daytime glare',
+  },
+  'cloud-forest-v1': {
+    id: 'cloud-forest-v1',
+    label: 'Tepui Cloud Forest',
+    biomeHeatC: 2,
+    floraPool: ['native-fruit', 'resin-wood', 'reed-fibre', 'moss-kelp'],
+    terrainPool: ['soil', 'clay', 'stone'],
+    salvagePool: ['resonator-shard', 'builder-alloy', 'conduit-cell'],
+    climateHint: 'Mist-drenched emerald tablelands & abundant flora',
+  },
+  'badlands-hoodoos-v1': {
+    id: 'badlands-hoodoos-v1',
+    label: 'Painted Badlands & Hoodoos',
+    biomeHeatC: 11,
+    floraPool: ['reed-fibre', 'native-fruit'],
+    terrainPool: ['clay', 'stone', 'sand'],
+    salvagePool: ['builder-alloy', 'conduit-cell', 'resonator-shard'],
+    climateHint: 'Hot banded ochre spires & dry arroyos',
+  },
+  'glacial-lagoons-v1': {
+    id: 'glacial-lagoons-v1',
+    label: 'Iceberg Glacial Lagoons',
+    biomeHeatC: -11,
+    floraPool: ['moss-kelp', 'resin-wood', 'reed-fibre'],
+    terrainPool: ['stone', 'clay', 'basalt'],
+    salvagePool: ['conduit-cell', 'builder-alloy', 'resonator-shard'],
+    climateHint: 'Sub-zero calving lagoons — keep shelter beacons nearby',
+  },
+};
+
+/** Resolves human-readable fallback title for future 22+ world generators cleanly. */
+function titleCaseGeneratorId(id: string): string {
+  const clean = id
+    .replace(/-v\d+$/i, '')
+    .replace(/[-_]+/g, ' ')
+    .trim();
+  if (!clean) return DEFAULT_BIOME.label;
+  return clean.replace(/\b[a-z]/g, (ch) => ch.toUpperCase());
+}
+
+/** Resolves biome climate & harvest pools for any built-in or future `@arcward/worldgen` generator. */
+export function resolveSurvivalBiomeProfile(
+  spec: RingSpec | null | undefined,
+): SurvivalBiomeProfile {
+  const raw = typeof spec?.generator === 'string' ? spec.generator.trim().toLowerCase() : '';
+  const id = raw || 'ring-v1';
+  const known = BIOME_PROFILES[id];
+  if (known) return known;
+  return {
+    ...DEFAULT_BIOME,
+    id,
+    label: titleCaseGeneratorId(id),
+  };
+}
+
+/** Normalizes O'Neill Option B strip count (even `bands: 6` & odd `bands: 3` -> `6` strips = 3L+3W). */
+export function resolveSurvivalOptionBStripCount(spec: RingSpec | null | undefined): number {
+  if (spec?.ends !== 'caps') return 0;
+  const raw =
+    typeof spec.bands === 'number' && Number.isFinite(spec.bands) ? Math.floor(spec.bands) : 1;
+  if (raw < 2) return 0;
+  return raw % 2 === 0 ? raw : raw * 2;
+}
+
+/** True when `sAbsM` falls over an O'Neill Option B transparent glass window strip. */
+export function isSurvivalOnOptionBWindow(
+  spec: RingSpec | null | undefined,
+  sAbsM: number,
+): boolean {
+  const stripCount = resolveSurvivalOptionBStripCount(spec);
+  if (stripCount < 2) return false;
+  const circ =
+    typeof spec?.circumferenceM === 'number' &&
+    Number.isFinite(spec.circumferenceM) &&
+    spec.circumferenceM > 0
+      ? spec.circumferenceM
+      : 0;
+  if (circ <= 0 || !Number.isFinite(sAbsM)) return false;
+  const frac = floorMod(sAbsM, circ) / circ;
+  const idx = Math.floor(frac * stripCount) % stripCount;
+  return idx % 2 === 1;
+}
+
+/** Formats concise habitat strip label for the M5 Field Craft header. */
+export function formatSurvivalHabitatLabel(
+  spec: RingSpec | null | undefined,
+  sAbsM: number,
+): string {
+  if (spec?.ends !== 'caps') return 'Open Ring';
+  const stripCount = resolveSurvivalOptionBStripCount(spec);
+  if (stripCount < 2) return "O'Neill Solid";
+  const pairs = Math.floor(stripCount / 2);
+  return isSurvivalOnOptionBWindow(spec, sAbsM)
+    ? `O'Neill ${pairs}+${pairs} · Glass Window`
+    : `O'Neill ${pairs}+${pairs} · Land Strip`;
+}
+
+/** Safe wrapped along-ring coordinate in `[0, circumferenceM)`. */
+export function resolveSafeAbsS(pos: RingPos, circumferenceM: number): number {
+  const raw = absS(pos);
+  if (Number.isFinite(raw) && circumferenceM > 0) return floorMod(raw, circumferenceM);
+  const tiles = circumferenceM / TILE_BASE_M;
+  if (!(tiles > 0) || !Number.isFinite(tiles)) return 0;
+  const wrapped = floorMod(
+    floorMod(pos.ts0, tiles) * TILE_BASE_M + floorMod(pos.s, circumferenceM),
+    circumferenceM,
+  );
+  return Number.isFinite(wrapped) ? wrapped : 0;
+}
+
+/** Deterministic 32-bit FNV-1a hash for cell-seeded foraging/salvage without `Math.random()`. */
+function hashCellKey(key: string): number {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < key.length; i++) {
+    h ^= key.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h >>> 0;
+}
+
+/** Computes wrap-safe 120 m harvest cell key for `(action, pos)`. */
+export function computeHarvestCellKey(
+  action: 'forage' | 'gather' | 'salvage',
+  spec: RingSpec,
+  pos: RingPos,
+): string {
+  const circ =
+    typeof spec.circumferenceM === 'number' &&
+    Number.isFinite(spec.circumferenceM) &&
+    spec.circumferenceM > 0
+      ? spec.circumferenceM
+      : 262_144;
+  const sAbs = resolveSafeAbsS(pos, circ);
+  const cellsAround = Math.max(1, Math.round(circ / SURVIVAL_HARVEST_CELL_M));
+  const cellS = floorMod(Math.floor(sAbs / SURVIVAL_HARVEST_CELL_M), cellsAround);
+  const cellU = Math.floor((Number.isFinite(pos.u) ? pos.u : 0) / SURVIVAL_HARVEST_CELL_M);
+  return `${action}:${cellS}:${cellU}`;
+}
+
+/** Computes wrap-safe 2 km Transit Relay sector identifier at `pos`. */
+export function computeRelaySectorId(spec: RingSpec, pos: RingPos): string {
+  const circ =
+    typeof spec.circumferenceM === 'number' &&
+    Number.isFinite(spec.circumferenceM) &&
+    spec.circumferenceM > 0
+      ? spec.circumferenceM
+      : 262_144;
+  const sAbs = resolveSafeAbsS(pos, circ);
+  const sectorsAround = Math.max(1, Math.round(circ / SURVIVAL_RELAY_SECTOR_M));
+  const secS = floorMod(Math.floor(sAbs / SURVIVAL_RELAY_SECTOR_M), sectorsAround);
+  const secU = Math.round((Number.isFinite(pos.u) ? pos.u : 0) / SURVIVAL_RELAY_SECTOR_M);
+  return `S${secS}:U${secU}`;
+}
+
+/** Creates an empty mutable M5 progression state for a ring. */
+export function createSurvivalProgressState(): SurvivalProgressState {
+  return {
+    camps: [],
+    repairedRelays: [],
+    depletedCells: [],
+    torchesLit: 0,
+  };
+}
+
+/** Loads persisted M5 camp/relay/harvest progression for `ringKey` cleanly. */
+export function loadSurvivalProgressState(
+  ringKey: string,
+  storage?: Pick<Storage, 'getItem'> | null,
+): SurvivalProgressState {
+  const state = createSurvivalProgressState();
+  const store = storage === undefined ? globalThis.localStorage : storage;
+  if (!ringKey || !store) return state;
+  try {
+    const raw = store.getItem(`${SURVIVAL_PROGRESS_STORAGE_PREFIX}${ringKey}`);
+    if (!raw) return state;
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return state;
+    const obj = parsed as Record<string, unknown>;
+    if (Array.isArray(obj.camps)) {
+      for (const c of obj.camps) {
+        if (state.camps.length >= SURVIVAL_MAX_CAMPS) break;
+        if (!c || typeof c !== 'object') continue;
+        const rec = c as Record<string, unknown>;
+        const p = rec.pos as Record<string, unknown> | undefined;
+        if (
+          typeof rec.id === 'string' &&
+          typeof rec.label === 'string' &&
+          p &&
+          Number.isFinite(p.ts0) &&
+          Number.isFinite(p.s) &&
+          Number.isFinite(p.u) &&
+          Number.isFinite(p.h)
+        ) {
+          state.camps.push({
+            id: rec.id.slice(0, 48),
+            label: rec.label.slice(0, 48) || 'Shelter Camp',
+            pos: {
+              ts0: Number(p.ts0),
+              s: Number(p.s),
+              u: Number(p.u),
+              h: Number(p.h),
+            },
+            placedAt:
+              typeof rec.placedAt === 'number' && Number.isFinite(rec.placedAt) ? rec.placedAt : 0,
+          });
+        }
+      }
+    }
+    if (Array.isArray(obj.repairedRelays)) {
+      const seen = new Set<string>();
+      for (const r of obj.repairedRelays) {
+        if (state.repairedRelays.length >= SURVIVAL_MAX_REPAIRED_RELAYS) break;
+        if (!r || typeof r !== 'object') continue;
+        const rec = r as Record<string, unknown>;
+        if (typeof rec.sectorId !== 'string' || !rec.sectorId || seen.has(rec.sectorId)) continue;
+        seen.add(rec.sectorId);
+        state.repairedRelays.push({
+          sectorId: rec.sectorId.slice(0, 32),
+          label: typeof rec.label === 'string' && rec.label ? rec.label.slice(0, 48) : rec.sectorId,
+          sAbsM: typeof rec.sAbsM === 'number' && Number.isFinite(rec.sAbsM) ? rec.sAbsM : 0,
+          uM: typeof rec.uM === 'number' && Number.isFinite(rec.uM) ? rec.uM : 0,
+          repairedAt:
+            typeof rec.repairedAt === 'number' && Number.isFinite(rec.repairedAt)
+              ? rec.repairedAt
+              : 0,
+        });
+      }
+    }
+    if (Array.isArray(obj.depletedCells)) {
+      for (const k of obj.depletedCells) {
+        if (state.depletedCells.length >= SURVIVAL_MAX_DEPLETED_CELLS) break;
+        if (typeof k === 'string' && k.length > 0 && k.length <= 48) {
+          state.depletedCells.push(k);
+        }
+      }
+    }
+    if (
+      typeof obj.torchesLit === 'number' &&
+      Number.isFinite(obj.torchesLit) &&
+      obj.torchesLit > 0
+    ) {
+      state.torchesLit = Math.min(100_000, Math.floor(obj.torchesLit));
+    }
+  } catch {
+    return createSurvivalProgressState();
+  }
+  return state;
+}
+
+/** Saves M5 progression state to `localStorage` safely. */
+export function saveSurvivalProgressState(
+  ringKey: string,
+  state: Readonly<SurvivalProgressState>,
+  storage?: Pick<Storage, 'setItem'> | null,
+): void {
+  const store = storage === undefined ? globalThis.localStorage : storage;
+  if (!ringKey || !store) return;
+  try {
+    store.setItem(
+      `${SURVIVAL_PROGRESS_STORAGE_PREFIX}${ringKey}`,
+      JSON.stringify({
+        v: 1,
+        camps: state.camps.slice(-SURVIVAL_MAX_CAMPS),
+        repairedRelays: state.repairedRelays.slice(-SURVIVAL_MAX_REPAIRED_RELAYS),
+        depletedCells: state.depletedCells.slice(-SURVIVAL_MAX_DEPLETED_CELLS),
+        torchesLit: state.torchesLit,
+      }),
+    );
+  } catch {
+    // Ignore storage quota or private-mode restrictions cleanly.
+  }
+}
+
+/** Passive thermal boost (`°C`) granted when carrying an Insulated Rim Cloak in cold environments. */
+export function computeInsulatedCloakBonusC(
+  pack: Readonly<InventoryPack>,
+  rawBiomeHeatC: number,
+): number {
+  if (countPackItem(pack, 'insulated-wrap') <= 0) return 0;
+  // Shields cold biomes up to temperate comfort without causing desert overheating.
+  return rawBiomeHeatC < 4 ? Math.min(10, 4 - rawBiomeHeatC + 4) : 0;
+}
+
+/** Executes deterministic cell-seeded Forage / Gather / Salvage into `pack`. */
+export function performFieldHarvest(
+  action: 'forage' | 'gather' | 'salvage',
+  spec: RingSpec,
+  pos: RingPos,
+  groundH: number,
+  waterLevelM: number,
+  pack: InventoryPack,
+  progress: SurvivalProgressState,
+): SurvivalFieldOutcome {
+  const circ =
+    typeof spec.circumferenceM === 'number' &&
+    Number.isFinite(spec.circumferenceM) &&
+    spec.circumferenceM > 0
+      ? spec.circumferenceM
+      : 262_144;
+  const sAbs = resolveSafeAbsS(pos, circ);
+
+  if (isSurvivalOnOptionBWindow(spec, sAbs)) {
+    return {
+      ok: false,
+      action,
+      message: "Standing on O'Neill glass window strip — move onto a solid Land Strip to harvest.",
+    };
+  }
+  if (action === 'gather' && groundH < waterLevelM - 2) {
+    return {
+      ok: false,
+      action,
+      message: 'Deep water below — gather terrain along shorelines or dry land.',
+    };
+  }
+
+  const cellKey = computeHarvestCellKey(action, spec, pos);
+  if (progress.depletedCells.includes(cellKey)) {
+    return {
+      ok: false,
+      action,
+      message: `Local 120 m sector already ${action === 'salvage' ? 'salvaged' : 'harvested'} — explore further along the ring.`,
+    };
+  }
+
+  const profile = resolveSurvivalBiomeProfile(spec);
+  const hash = hashCellKey(`${spec.name ?? 'ring'}|${profile.id}|${cellKey}`);
+  const pool =
+    action === 'forage'
+      ? profile.floraPool
+      : action === 'gather'
+        ? profile.terrainPool
+        : profile.salvagePool;
+  let itemId = pool[hash % pool.length] ?? 'reed-fibre';
+  if (action === 'forage' && groundH <= waterLevelM + 2.5 && pool.includes('moss-kelp')) {
+    itemId = 'moss-kelp';
+  }
+  const qty = action === 'salvage' ? 1 + ((hash >>> 8) % 2) : 2 + ((hash >>> 8) % 2);
+  const grant = grantPackItem(pack, itemId, qty, true);
+  if (grant.granted <= 0) {
+    return {
+      ok: false,
+      action,
+      message:
+        grant.reason === 'weight-limit'
+          ? 'Pack weight limit reached — consume, craft, or drop items first.'
+          : 'Pack is full — clear a slot or craft items first.',
+    };
+  }
+
+  if (action === 'salvage') {
+    pack.salvagedCount += grant.granted;
+  } else {
+    pack.harvestedCount += grant.granted;
+  }
+  progress.depletedCells.push(cellKey);
+  if (progress.depletedCells.length > SURVIVAL_MAX_DEPLETED_CELLS) {
+    progress.depletedCells.splice(0, progress.depletedCells.length - SURVIVAL_MAX_DEPLETED_CELLS);
+  }
+
+  const def = getInventoryItemDef(itemId);
+  const label = def?.label ?? itemId;
+  const verb = action === 'salvage' ? 'Salvaged' : action === 'gather' ? 'Gathered' : 'Foraged';
+  return {
+    ok: true,
+    action,
+    itemId,
+    count: grant.granted,
+    message: `${verb} ${grant.granted}× ${label} (${profile.label}).`,
+  };
+}
+
+/** Deploys a crafted `shelter-beacon` at `pos`, relocating the active shelter & respawn camp. */
+export function deployShelterBeacon(
+  spec: RingSpec,
+  pos: RingPos,
+  groundH: number,
+  waterLevelM: number,
+  pack: InventoryPack,
+  progress: SurvivalProgressState,
+  nowMs: number,
+  customLabel?: string,
+): { readonly outcome: SurvivalFieldOutcome; readonly camp?: SurvivalCampBeacon } {
+  const circ =
+    typeof spec.circumferenceM === 'number' &&
+    Number.isFinite(spec.circumferenceM) &&
+    spec.circumferenceM > 0
+      ? spec.circumferenceM
+      : 262_144;
+  const sAbs = resolveSafeAbsS(pos, circ);
+
+  if (isSurvivalOnOptionBWindow(spec, sAbs)) {
+    return {
+      outcome: {
+        ok: false,
+        action: 'deploy-beacon',
+        message:
+          "Cannot anchor Shelter Beacon on an O'Neill glass window strip — step onto solid land.",
+      },
+    };
+  }
+  if (groundH < waterLevelM - 0.5) {
+    return {
+      outcome: {
+        ok: false,
+        action: 'deploy-beacon',
+        message: 'Cannot anchor Shelter Beacon over water — move onto dry terrain.',
+      },
+    };
+  }
+  if (countPackItem(pack, 'shelter-beacon') < 1) {
+    return {
+      outcome: {
+        ok: false,
+        action: 'deploy-beacon',
+        message:
+          'Craft a Shelter Respawn Beacon first (4 Stone + 2 Resin Wood + 1 Builder Alloy at shelter).',
+      },
+    };
+  }
+
+  const removed = removePackItem(pack, 'shelter-beacon', 1);
+  if (removed < 1) {
+    return {
+      outcome: {
+        ok: false,
+        action: 'deploy-beacon',
+        message: 'Shelter Respawn Beacon unavailable in pack.',
+      },
+    };
+  }
+
+  const profile = resolveSurvivalBiomeProfile(spec);
+  const idx = progress.camps.length + 1;
+  const label = (customLabel?.trim() || `${profile.label} Camp ${idx}`).slice(0, 48);
+  const camp: SurvivalCampBeacon = {
+    id: `camp-${nowMs.toString(36)}-${idx}`,
+    label,
+    pos: { ts0: pos.ts0, s: pos.s, u: pos.u, h: pos.h },
+    placedAt: nowMs,
+  };
+  progress.camps.push(camp);
+  if (progress.camps.length > SURVIVAL_MAX_CAMPS) {
+    progress.camps.splice(0, progress.camps.length - SURVIVAL_MAX_CAMPS);
+  }
+  return {
+    camp,
+    outcome: {
+      ok: true,
+      action: 'deploy-beacon',
+      itemId: 'shelter-beacon',
+      count: 1,
+      message: `Anchored ${label} — active shelter & respawn camp relocated.`,
+    },
+  };
+}
+
+/** Consumes a crafted `transit-relay-kit` to repair the local 2 km sector's Transit Relay. */
+export function repairTransitRelay(
+  spec: RingSpec,
+  pos: RingPos,
+  pack: InventoryPack,
+  progress: SurvivalProgressState,
+  nowMs: number,
+): SurvivalFieldOutcome {
+  const circ =
+    typeof spec.circumferenceM === 'number' &&
+    Number.isFinite(spec.circumferenceM) &&
+    spec.circumferenceM > 0
+      ? spec.circumferenceM
+      : 262_144;
+  const sAbs = resolveSafeAbsS(pos, circ);
+
+  if (isSurvivalOnOptionBWindow(spec, sAbs)) {
+    return {
+      ok: false,
+      action: 'repair-relay',
+      message: 'No Transit Relay conduit under glass window strip — step onto solid Land Strip.',
+    };
+  }
+  const sectorId = computeRelaySectorId(spec, pos);
+  if (progress.repairedRelays.some((r) => r.sectorId === sectorId)) {
+    return {
+      ok: false,
+      action: 'repair-relay',
+      message: `Transit Relay ${sectorId} is already online — travel 2 km to restore another sector.`,
+    };
+  }
+  if (countPackItem(pack, 'transit-relay-kit') < 1) {
+    return {
+      ok: false,
+      action: 'repair-relay',
+      message:
+        'Craft a Transit Relay Repair Kit first (2 Builder Alloy + 1 Conduit Cell + 1 Resonator Shard at shelter).',
+    };
+  }
+  if (removePackItem(pack, 'transit-relay-kit', 1) < 1) {
+    return {
+      ok: false,
+      action: 'repair-relay',
+      message: 'Transit Relay Repair Kit unavailable in pack.',
+    };
+  }
+
+  const profile = resolveSurvivalBiomeProfile(spec);
+  progress.repairedRelays.push({
+    sectorId,
+    label: `${profile.label} Relay ${sectorId}`,
+    sAbsM: Math.round(sAbs),
+    uM: Math.round(Number.isFinite(pos.u) ? pos.u : 0),
+    repairedAt: nowMs,
+  });
+  if (progress.repairedRelays.length > SURVIVAL_MAX_REPAIRED_RELAYS) {
+    progress.repairedRelays.splice(
+      0,
+      progress.repairedRelays.length - SURVIVAL_MAX_REPAIRED_RELAYS,
+    );
+  }
+  return {
+    ok: true,
+    action: 'repair-relay',
+    itemId: 'transit-relay-kit',
+    count: 1,
+    message: `Transit Relay ${sectorId} restored online (${progress.repairedRelays.length} total)!`,
+  };
+}
+
+/** Evaluates all 5 M5 Survival & Craft Progression milestones. */
+export function evaluateSurvivalMilestones(
+  pack: Readonly<InventoryPack>,
+  progress: Readonly<SurvivalProgressState>,
+): SurvivalMilestone[] {
+  return [
+    {
+      id: 'forager',
+      label: 'Field Forager',
+      detail: 'Forage or gather 3+ resources',
+      done: pack.harvestedCount >= 3,
+    },
+    {
+      id: 'hand-crafter',
+      label: 'Field Crafter',
+      detail: 'Craft 1+ hand or shelter item',
+      done: pack.craftedCount >= 1,
+    },
+    {
+      id: 'salvager',
+      label: 'Builders’ Salvager',
+      detail: 'Salvage 2+ ancient ruin components',
+      done: pack.salvagedCount >= 2,
+    },
+    {
+      id: 'homesteader',
+      label: 'Shelter Homesteader',
+      detail: 'Deploy a Shelter Respawn Beacon',
+      done: progress.camps.length >= 1,
+    },
+    {
+      id: 'relay-engineer',
+      label: 'Transit Relay Engineer',
+      detail: 'Repair a sector Transit Relay',
+      done: progress.repairedRelays.length >= 1,
+    },
+  ];
+}
+
+/** Computes wrapped distance in meters from `pos` to `shelterPos`. */
+export function computeShelterDistanceM(
+  spec: RingSpec | null | undefined,
+  pos: RingPos | null | undefined,
+  shelterPos: RingPos | null | undefined,
+): number {
+  if (!spec || !pos || !shelterPos) return 0;
+  const circ =
+    typeof spec.circumferenceM === 'number' &&
+    Number.isFinite(spec.circumferenceM) &&
+    spec.circumferenceM > 0
+      ? spec.circumferenceM
+      : 262_144;
+  const ds = deltaPosS(pos, shelterPos, circ);
+  const du = pos.u - shelterPos.u;
+  const dist = Math.hypot(ds, du);
+  return Number.isFinite(dist) ? Math.max(0, Math.round(dist)) : 0;
+}
