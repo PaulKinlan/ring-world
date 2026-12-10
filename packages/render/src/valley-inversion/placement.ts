@@ -6,8 +6,8 @@
 // strict exclusion of arid desert-dunes-v1 & mesa-buttes-v1, solar elevation gating
 // sunElevRad in [-0.06, 0.34], O'Neill Option B glass window-strip exclusion (even 6 & odd 3
 // bands checked at BOTH center and +-halfSpanM span edges), and strict 0-draw fast-skips.
-import { floorMod, PASS_ORDER, type RingSpec, TILE_BASE_M } from '@arcward/core';
-import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
+import { floorMod, PASS_ORDER, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
+import { windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightRaw } from '../terrain/synthetic.ts';
 
 /** Feature flag gating dawn & dusk mountain-valley radiation fog sea (`?flags=valley-inversion`). */
@@ -74,6 +74,7 @@ export interface ValleyInversionPassStats {
   lastSkipReason: ValleyInversionSkipReason;
   lastTwilightStrength: number;
   usedF16: boolean;
+  lastUploadedBytes: number;
 }
 
 export type ValleyInversionHeightSampler = (ring: RingSpec, sM: number, uM: number) => number;
@@ -151,25 +152,92 @@ export function wrapDeltaS(absS: number, camS: number, circumferenceM: number): 
 }
 
 /**
+ * Returns the O'Neill Option B `(land + window)` band pair count for `ring` (`0` for open rings
+ * and Option A continuous habitats). Matches `windowBandPairCount` for explicit even (`6` -> `3`)
+ * and odd (`3` -> `3`) `bands >= 2` (capped `<= 12`), and normalizes omitted/non-finite `bands`
+ * on capped trimmed lowercase `'oneill-banded-v1'` to `3` pairs (`3L+3W`).
+ */
+export function valleyInversionOneillBandPairCount(
+  ring:
+    | Pick<RingSpec, 'ends' | 'bands' | 'generator'>
+    | { readonly ends?: unknown; readonly bands?: unknown; readonly generator?: unknown }
+    | null
+    | undefined,
+): number {
+  if (ring?.ends !== 'caps') return 0;
+  const pairs = windowBandPairCount(ring);
+  if (pairs > 0) return pairs;
+  const rawBands = 'bands' in ring ? ring.bands : undefined;
+  const gen = typeof ring.generator === 'string' ? ring.generator.trim().toLowerCase() : '';
+  if (
+    gen === 'oneill-banded-v1' &&
+    (rawBands === undefined || typeof rawBands !== 'number' || !Number.isFinite(rawBands))
+  ) {
+    return 3;
+  }
+  return 0;
+}
+
+function isWindowStripPhase(sNorm: number, pairs: number): boolean {
+  if (pairs <= 0 || !Number.isFinite(sNorm)) return false;
+  return floorMod(floorMod(sNorm, 1) * pairs, 1) >= 0.5;
+}
+
+/**
+ * Overflow-safe modular circumferential coordinate for any `RingPos` (`ts0`, `s`) in `[0, circM)`,
+ * remaining finite even at extreme `ts0 = 1e305`.
+ */
+export function wrapValleyInversionAbsS(
+  pos: Pick<RingPos, 'ts0' | 's'> | null | undefined,
+  circM: number,
+): number {
+  if (
+    !pos ||
+    !Number.isFinite(pos.ts0) ||
+    !Number.isFinite(pos.s) ||
+    !Number.isFinite(circM) ||
+    circM <= 0
+  ) {
+    return Number.NaN;
+  }
+  const tiles = circM / TILE_BASE_M;
+  const tileS = floorMod(pos.ts0, tiles) * TILE_BASE_M;
+  return floorMod(tileS + floorMod(pos.s, circM), circM);
+}
+
+/**
  * True when circumferential coordinate `absSM` (or either span edge `absSM +- halfSpanM`) falls
  * inside (or within `1.5%` margin of) an O'Neill Option B glass window strip.
- * Handles both even (`6`) and odd (`3`) band counts cleanly.
+ * Handles explicit even (`6`), odd (`3`), and defaulted `'oneill-banded-v1'` cylinders cleanly.
  */
 export function isValleyInversionInOneillWindow(
   ring: RingSpec | null | undefined,
   absSM: number,
   halfSpanM = 0,
 ): boolean {
-  if (!ring || windowBandPairCount(ring) <= 0) return false;
+  const pairs = valleyInversionOneillBandPairCount(ring);
+  if (!ring || pairs <= 0 || !Number.isFinite(absSM)) return false;
   const circ = ring.circumferenceM;
   if (!Number.isFinite(circ) || circ <= 0) return false;
-  const spanNorm = Math.max(0, halfSpanM) / circ;
+  const spanNorm = Number.isFinite(halfSpanM) ? Math.max(0, halfSpanM) / circ : 0;
   const margin = WINDOW_STRIP_MARGIN + spanNorm;
   const sNorm = floorMod(absSM, circ) / circ;
-  if (isOneillWindowStrip(ring, sNorm)) return true;
-  if (isOneillWindowStrip(ring, floorMod(sNorm + margin, 1))) return true;
-  if (isOneillWindowStrip(ring, floorMod(sNorm - margin, 1))) return true;
+  if (isWindowStripPhase(sNorm, pairs)) return true;
+  if (isWindowStripPhase(sNorm + margin, pairs)) return true;
+  if (isWindowStripPhase(sNorm - margin, pairs)) return true;
   return false;
+}
+
+/** Multi-tile overflow-safe O'Neill Option B glass-bay exclusion helper for any `RingPos`. */
+export function isValleyInversionPosInOneillWindow(
+  ring: RingSpec | null | undefined,
+  pos: Pick<RingPos, 'ts0' | 's'> | null | undefined,
+  halfSpanM = 0,
+): boolean {
+  if (!ring || !pos) return false;
+  const absSM = wrapValleyInversionAbsS(pos, ring.circumferenceM);
+  if (!Number.isFinite(absSM)) return false;
+  return isValleyInversionInOneillWindow(ring, absSM, halfSpanM);
 }
 
 /**
@@ -187,7 +255,8 @@ export function valleyInversionSkipReason(
   if (ring.condition === 'wrecked') return 'wrecked';
   const density = ring.atmosphere?.density ?? 0;
   if (!Number.isFinite(density) || density <= VALLEY_INVERSION_MIN_DENSITY) return 'vacuum';
-  if (ARID_GENERATORS.has(ring.generator ?? '')) return 'arid';
+  const gen = typeof ring.generator === 'string' ? ring.generator.trim().toLowerCase() : '';
+  if (ARID_GENERATORS.has(gen)) return 'arid';
   if (!Number.isFinite(sunElevRad)) return 'deep-night';
   if (sunElevRad > VALLEY_INVERSION_MAX_SUN_ELEV_RAD) return 'high-sun';
   if (sunElevRad < VALLEY_INVERSION_MIN_SUN_ELEV_RAD) return 'deep-night';
@@ -429,8 +498,18 @@ export function packValleyInversionInto(
   }
 
   const circ = ring.circumferenceM;
+  if (
+    !Number.isFinite(circ) ||
+    circ <= 0 ||
+    !Number.isFinite(ring.widthM) ||
+    ring.widthM <= 0 ||
+    !Number.isFinite(camS) ||
+    !Number.isFinite(camU)
+  ) {
+    return cache.writePackResult('no-basins', 0, false, 0, twilightStrength);
+  }
   const totalCellsS = Math.max(1, Math.round(circ / cellSizeM));
-  const centerCellS = floorMod(Math.floor(camS / cellSizeM), totalCellsS);
+  const centerCellS = floorMod(Math.floor(floorMod(camS, circ) / cellSizeM), totalCellsS);
   const centerCellU = Math.floor(camU / cellSizeM);
 
   const synced = cache.sync(
