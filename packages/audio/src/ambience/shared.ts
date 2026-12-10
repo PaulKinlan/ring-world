@@ -46,6 +46,7 @@ function isSharedViews(views: AmbienceViews): boolean {
 
 /** Reads the current seqlock sequence word safely for both shared and non-shared buffers. */
 export function readAmbienceSeq(views: AmbienceViews): number {
+  if (!views?.i32) return 0;
   return isSharedViews(views) ? Atomics.load(views.i32, SEQ_INDEX) : (views.i32[SEQ_INDEX] ?? 0);
 }
 
@@ -64,6 +65,7 @@ const writeScratch: AmbienceParams = {
 
 /** Publishes sanitized `params` into `views` using an even/odd seqlock sequence number. */
 export function writeAmbienceParams(views: AmbienceViews, params: Readonly<AmbienceParams>): void {
+  if (!views?.i32 || !views.f32) return;
   sanitizeAmbienceParams(params, writeScratch);
   const shared = isSharedViews(views);
   const i32 = views.i32;
@@ -105,7 +107,9 @@ export function readAmbienceParams(
   out: AmbienceParams,
   maxTries = 32,
 ): boolean {
-  if (!views || !out || !Number.isFinite(maxTries) || maxTries <= 0) return false;
+  if (!views?.i32 || !views.f32 || !out || !Number.isFinite(maxTries) || maxTries <= 0) {
+    return false;
+  }
   const tries = Math.floor(maxTries);
   const shared = isSharedViews(views);
   const i32 = views.i32;

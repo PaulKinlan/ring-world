@@ -51,16 +51,33 @@ class AmbienceProcessor extends AudioWorkletProcessor {
 
   constructor(options?: AudioWorkletNodeOptions) {
     super(options);
-    const opts = (options?.processorOptions ?? {}) as Partial<AmbienceWorkletOptions>;
+    const rawOpts = options?.processorOptions;
+    const opts = (
+      rawOpts !== null && rawOpts !== undefined && typeof rawOpts === 'object' ? rawOpts : {}
+    ) as Partial<AmbienceWorkletOptions>;
     const rawFixed = opts.fixedStrength ?? FIXED_STRENGTH;
     this.#fixedStrength = Number.isFinite(rawFixed)
       ? Math.min(1, Math.max(0, rawFixed))
       : FIXED_STRENGTH;
     if (opts.initialParams) sanitizeAmbienceParams(opts.initialParams, this.#params);
-    this.#viewReader = opts.view
-      ? new SnapshotReader(opts.view, { name: 'view', bytes: VIEW_SNAPSHOT_BYTES })
-      : null;
-    this.#paramViews = opts.paramsBuffer ? ambienceViews(opts.paramsBuffer) : null;
+    let viewReader: SnapshotReader | null = null;
+    if (opts.view) {
+      try {
+        viewReader = new SnapshotReader(opts.view, { name: 'view', bytes: VIEW_SNAPSHOT_BYTES });
+      } catch {
+        viewReader = null;
+      }
+    }
+    this.#viewReader = viewReader;
+    let paramViews: AmbienceViews | null = null;
+    if (opts.paramsBuffer) {
+      try {
+        paramViews = ambienceViews(opts.paramsBuffer);
+      } catch {
+        paramViews = null;
+      }
+    }
+    this.#paramViews = paramViews;
     this.#voice = new AmbienceVoice(
       sampleRate,
       opts.seed ?? 0x9e37_79b9,
@@ -128,7 +145,7 @@ class AmbienceProcessor extends AudioWorkletProcessor {
           // Sequence 0 means no snapshot has been committed yet; signed int32 wraps into negative even values.
           if (m.seq !== 0 && Number.isFinite(m.heightM) && Number.isFinite(m.speedMps)) {
             this.#heightM = m.heightM;
-            this.#speedMps = m.speedMps;
+            this.#speedMps = Math.max(0, m.speedMps);
             this.#hasLiveMotion = true;
           }
         } else {

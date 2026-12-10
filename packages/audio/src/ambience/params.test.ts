@@ -208,5 +208,18 @@ describe('ambience params', () => {
     expect(readAmbienceParams(views, out, 0)).toBe(false);
     expect(readAmbienceParams(views, out, Number.NaN)).toBe(false);
     expect(readAmbienceParams(null as unknown as typeof views, out)).toBe(false);
+    expect(readAmbienceSeq(null as unknown as typeof views)).toBe(0);
+    expect(() => writeAmbienceParams(null as unknown as typeof views, out)).not.toThrow();
+
+    // Non-finite +Infinity speedMps must not spike whistle drive/Q; hard waterPan=±1 zeroes opposite ear cleanly.
+    const infTargets = emptyAmbienceTargets();
+    const zeroSpeedTargets = emptyAmbienceTargets();
+    const hardRight = { ...DEFAULT_AMBIENCE_PARAMS, waterProximity: 1, waterPan: 1 };
+    computeAmbienceTargets(10, Number.POSITIVE_INFINITY, hardRight, infTargets);
+    computeAmbienceTargets(10, 0, hardRight, zeroSpeedTargets);
+    expect(infTargets.windWhistleGain).toBe(zeroSpeedTargets.windWhistleGain);
+    expect(infTargets.windWhistleQ).toBe(zeroSpeedTargets.windWhistleQ);
+    expect(infTargets.waterGainL).toBe(0);
+    expect(infTargets.waterGainR).toBeGreaterThan(0);
   });
 });

@@ -76,7 +76,8 @@ export function startAmbienceAudio(
   view: SharedArrayBuffer | null,
   opts: StartAmbienceOptions = {},
 ): AmbienceAudioHandle {
-  const safeOpts: StartAmbienceOptions = opts ?? {};
+  const safeOpts: StartAmbienceOptions =
+    opts !== null && opts !== undefined && typeof opts === 'object' ? opts : {};
   const output = ctx.createGain();
   output.gain.value =
     safeOpts.volume === undefined
@@ -239,8 +240,22 @@ export function startAmbienceAudio(
     setVolume(v: number) {
       if (stopped || failed) return;
       const safe = Number.isFinite(v) ? Math.min(2, Math.max(0, v)) : 0;
-      const t = Number.isFinite(ctx.currentTime) ? ctx.currentTime : 0;
+      const t = Math.max(0, Number.isFinite(ctx.currentTime) ? ctx.currentTime : 0);
       try {
+        const gainParam = output.gain as AudioParam & {
+          cancelAndHoldAtTime?: (cancelTime: number) => AudioParam;
+        };
+        if (typeof gainParam.cancelAndHoldAtTime === 'function') {
+          try {
+            gainParam.cancelAndHoldAtTime(t);
+          } catch {
+            if (typeof gainParam.cancelScheduledValues === 'function') {
+              gainParam.cancelScheduledValues(t);
+            }
+          }
+        } else if (typeof gainParam.cancelScheduledValues === 'function') {
+          gainParam.cancelScheduledValues(t);
+        }
         output.gain.setTargetAtTime(safe, t, 0.05);
       } catch {
         try {
@@ -288,7 +303,11 @@ export function startAmbienceAudio(
       pollUnderruns();
       rejectWaiting('audio stopped');
       teardown(true);
-      obs.event('audio.ambience.stop', { underruns });
+      try {
+        obs.event('audio.ambience.stop', { underruns });
+      } catch {
+        // Isolate telemetry failures during audio teardown.
+      }
     },
   };
 }
