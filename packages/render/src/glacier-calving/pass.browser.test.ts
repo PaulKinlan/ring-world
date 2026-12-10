@@ -170,6 +170,23 @@ describe('GlacierCalvingPass (WebGPU, ?flags=glacier-calving)', () => {
     expect(pass.stats.visibleCount).toBeGreaterThan(0);
     expect(rgbTotals(landFrame.rgba).lit).toBeGreaterThan(250);
 
+    // 2b. Defaulted O'Neill Option B (`ends: 'caps'`, `generator: 'oneill-banded-v1'`, omitted `bands`):
+    // window strip -> exact 0 draws / 0 RGB, land strip -> active!
+    const defB: RingSpec = {
+      ...oneillRing,
+      bands: undefined,
+      generator: 'oneill-banded-v1',
+    };
+    r.setRing(defB);
+    view.set({ s: circ * (3 / 12), u: -30, h: 35, timeS: 10.0 }, true);
+    const defWinFrame = await captureFrame(r);
+    expect(pass.stats.drawCalls).toBe(0);
+    expect(rgbTotals(defWinFrame.rgba).total).toBe(0);
+    view.set({ s: circ * (1 / 12), u: -30, h: 35, timeS: 10.0 }, true);
+    const defLandFrame = await captureFrame(r);
+    expect(pass.stats.drawCalls).toBe(1);
+    expect(rgbTotals(defLandFrame.rgba).lit).toBeGreaterThan(250);
+
     // 3. Tidewater glacier fjord: crisp glacier-blue/frost mist (B > G > R), warm 0-probe cache hit,
     // live billowing surge across +12 s, and exact 0-px reducedMotion freeze.
     r.setRing(ring);
@@ -193,6 +210,7 @@ describe('GlacierCalvingPass (WebGPU, ?flags=glacier-calving)', () => {
     const rm0 = await captureFrame(r);
     view.set({ timeS: 22.0 }, true);
     const rm1 = await captureFrame(r);
+    expect(pass.stats.lastUploadedBytes).toBe(0);
     expect(diffRgbPixels(rm0.rgba, rm1.rgba)).toBe(0);
 
     const validationErr = await device?.popErrorScope();
@@ -293,6 +311,7 @@ describe('GlacierCalvingPass (WebGPU, ?flags=glacier-calving)', () => {
     expect(benchPass.stats.visibleCount).toBeGreaterThan(0);
     expect(benchPass.stats.cacheHit).toBe(true);
     expect(benchPass.stats.probesThisFrame).toBe(0);
+    expect(benchPass.stats.lastUsedF16).toBe(benchPass.usingF16);
     if (timestampsSupported && hist.count > 0) {
       const p50 = hist.percentile(0.5);
       const p95 = hist.percentile(0.95);

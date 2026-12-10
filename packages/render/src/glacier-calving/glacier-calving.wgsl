@@ -3,9 +3,26 @@
 // Composed with f16/f32 aliases + FRAME_UNIFORMS_WGSL + CYLINDER_MATH_WGSL in pass.ts.
 // Single instanced draw call (`draw(6, visible)`), premultiplied alpha blending,
 // depthWriteEnabled: false, reversed-Z depthCompare: 'greater-equal', exact cylinderCamRelPos,
-// algebraic rolling ice-mist & backlit frost Henyey-Greenstein Mie scatter, zero power calls,
-// zero fragment derivatives, strict smoothstep(lo < hi), WCAG-calm HDR cap (<= 0.36),
-// and exact 0-px reducedMotion freeze.
+// zero `discard` (preserving Metal TBDR Early-Z), algebraic rolling ice-mist & backlit frost
+// Henyey-Greenstein Mie scatter, zero power calls, zero fragment derivatives, strict
+// smoothstep(lo < hi), `NaN`-safe hue-preserving WCAG-calm HDR cap (`GC_HDR_CAP <= 0.36`),
+// and exact 0-px `reducedMotion` freeze.
+
+const GC_HDR_CAP: f32 = 0.36;
+
+fn clampGlacierCalvingHdr(rgb: vec3<f32>, capIn: f32) -> vec3<f32> {
+  let cap = select(GC_HDR_CAP, clamp(capIn, 0.05, GC_HDR_CAP), capIn > 0.0 && capIn == capIn);
+  let safe = vec3<f32>(
+    select(0.0, max(0.0, rgb.x), rgb.x == rgb.x && rgb.x < 1e6),
+    select(0.0, max(0.0, rgb.y), rgb.y == rgb.y && rgb.y < 1e6),
+    select(0.0, max(0.0, rgb.z), rgb.z == rgb.z && rgb.z < 1e6),
+  );
+  let peak = max(safe.x, max(safe.y, safe.z));
+  if (peak <= cap) {
+    return safe;
+  }
+  return safe * (cap / peak);
+}
 
 struct GlacierCalvingUniforms {
   // x: animTimeS (0 under reducedMotion), y: sunIntensity (0..1), z: skyLight (0..1), w: hdrCap (0.36)
@@ -109,16 +126,17 @@ fn vs(
 
   var out: VOut;
   out.pos = frame.viewProj * vec4<f32>(rel, 1.0);
+  // Pre-cast bounds keep shader-f16 varyings strictly finite and overflow-free.
   out.uvFadePhase = gcvec4(
-    gcf16(u),
-    gcf16(v),
-    gcf16(intensity * distFade),
-    gcf16(phase01),
+    gcf16(clamp(u, -1.0, 1.0)),
+    gcf16(clamp(v, 0.0, 1.0)),
+    gcf16(clamp(intensity * distFade, 0.0, 2.0)),
+    gcf16(clamp(phase01, 0.0, 1.0)),
   );
   out.scatterInfo = gcvec4(
-    gcf16(surgeRateHz),
-    gcf16(mieGain),
-    gcf16(gc.params.y),
+    gcf16(clamp(surgeRateHz, 0.0, 4.0)),
+    gcf16(clamp(mieGain, 0.0, 2.0)),
+    gcf16(clamp(gc.params.y, 0.0, 1.0)),
     gcf16(0.0),
   );
   return out;
@@ -138,8 +156,9 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let sideEnv = 1.0 - smoothstep(0.28, 0.98, abs(u));
   let vertEnv = smoothstep(0.0, 0.14, v) * (1.0 - smoothstep(0.45, 0.99, v));
   let env = sideEnv * vertEnv * fade;
+  // Premultiplied zero output preserves Metal TBDR Early-Z (`depthWriteEnabled: false`).
   if (env <= 0.01) {
-    discard;
+    return vec4<f32>(0.0);
   }
 
   let phase = phase01 * GC_TAU;
@@ -165,20 +184,20 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
 
   let density = clamp((mist * 0.72 + brashSparkle * 0.44) * env * surgeWave, 0.0, 1.0);
   if (density <= 0.015) {
-    discard;
+    return vec4<f32>(0.0);
   }
 
   let alpha = clamp(density * 0.78, 0.0, 0.84);
-  let ambientFloor = gcf16(0.26 + 0.74 * gc.params.z);
-  let glacierCore = gcvec3(gc.glacierBlueColor.xyz) * ambientFloor;
-  let sunFrost = gcvec3(gc.sunFrostColor.xyz);
+  let ambientFloor = gcf16(0.26 + 0.74 * clamp(gc.params.z, 0.0, 1.0));
+  let glacierCore = gcvec3(clamp(gc.glacierBlueColor.xyz, vec3<f32>(0.0), vec3<f32>(64.0))) * ambientFloor;
+  let sunFrost = gcvec3(clamp(gc.sunFrostColor.xyz, vec3<f32>(0.0), vec3<f32>(64.0)));
 
   // Backlit frost forward scatter warms/brightens upper & sunlit plume rims; deep glacier-cyan stays rich in shade.
   let rimMix = gcf16(clamp(sunVis * 0.42 + mieGain * 0.58 + brashSparkle * 0.32, 0.0, 1.0));
   let rgb = mix(glacierCore, sunFrost, rimMix) +
-    gcvec3(gcf16(0.82), gcf16(0.94), gcf16(1.0)) * gcf16(brashSparkle * (0.18 + 0.32 * sunVis));
+    gcvec3(gcf16(0.82), gcf16(0.94), gcf16(1.0)) * gcf16(clamp(brashSparkle * (0.18 + 0.32 * sunVis), 0.0, 4.0));
 
-  // Premultiplied alpha with WCAG-calm HDR clamp (<= 0.36).
-  let premul = min(vec3<f32>(rgb) * alpha, vec3<f32>(gc.params.w));
+  // Premultiplied alpha with NaN-safe hue-preserving WCAG-calm HDR clamp (<= 0.36).
+  let premul = clampGlacierCalvingHdr(vec3<f32>(rgb) * alpha, gc.params.w);
   return vec4<f32>(premul, alpha);
 }

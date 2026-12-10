@@ -8,9 +8,11 @@ import {
   absS,
   FRAME_UNIFORMS_WGSL,
   type FrameContext,
+  floorMod,
   type RenderPass,
   type RenderPassFactory,
   type RingSpec,
+  TILE_BASE_M,
 } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
 import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
@@ -41,7 +43,7 @@ import {
 
 /** Feature flag gating tidewater glacier calving mist & brash-ice plumes (`?flags=glacier-calving`). */
 export const flag = GLACIER_CALVING_FLAG;
-export { GLACIER_CALVING_PASS_ORDER };
+export { GLACIER_CALVING_HDR_CAP, GLACIER_CALVING_PASS_ORDER };
 
 const GPU_STAGE_VERTEX = 0x1;
 const GPU_STAGE_FRAGMENT = 0x2;
@@ -65,6 +67,20 @@ export function buildGlacierCalvingShaderWgsl(useF16 = false): string {
 
 /** Full composed WGSL source (`f32` fallback exported for unit/static checks). */
 export const GLACIER_CALVING_SHADER_WGSL = buildGlacierCalvingShaderWgsl(false);
+
+/** Prebuilt `shader-f16` composed WGSL source (zero string allocation on init). */
+export const GLACIER_CALVING_SHADER_F16_WGSL = buildGlacierCalvingShaderWgsl(true);
+
+/** Returns true when a WebGPU device exposes `shader-f16`. */
+export function deviceHasShaderF16(
+  device: Pick<GPUDevice, 'features'> | null | undefined,
+): boolean {
+  try {
+    return typeof device?.features?.has === 'function' && device.features.has('shader-f16');
+  } catch {
+    return false;
+  }
+}
 
 function safeDestroy(resource: { destroy(): void } | null | undefined): void {
   try {
@@ -118,9 +134,14 @@ export class GlacierCalvingPass implements RenderPass {
   readonly #cache = new GlacierCalvingCellCache();
   readonly #lightSample = createLightSample();
   readonly #uniforms = new Float32Array(GLACIER_CALVING_UNIFORM_FLOATS);
+  readonly #uploadedUniforms = new Float32Array(GLACIER_CALVING_UNIFORM_FLOATS);
   readonly #instances = new Float32Array(
     GLACIER_CALVING_MAX_INSTANCES * GLACIER_CALVING_INSTANCE_FLOATS,
   );
+  readonly #uploadedInstances = new Float32Array(
+    GLACIER_CALVING_MAX_INSTANCES * GLACIER_CALVING_INSTANCE_FLOATS,
+  );
+  #uploadedInstanceCount = -1;
   readonly #packResult: PackGlacierCalvingResult = {
     skipReason: 'uninitialized',
     visibleCount: 0,
@@ -135,6 +156,8 @@ export class GlacierCalvingPass implements RenderPass {
     lastCoalesced: false,
     lastSkipReason: 'uninitialized',
     usedF16: false,
+    lastUsedF16: false,
+    lastUploadedBytes: 0,
   };
 
   readonly #colorAttachment: GPURenderPassColorAttachment = {
@@ -167,6 +190,7 @@ export class GlacierCalvingPass implements RenderPass {
       colorAttachments: [this.#colorAttachment],
       depthStencilAttachment: this.#depthAttachment,
     };
+    this.#uploadedUniforms.fill(Number.NaN);
   }
 
   get stats(): Readonly<GlacierCalvingPassStats> {
@@ -175,6 +199,10 @@ export class GlacierCalvingPass implements RenderPass {
 
   get active(): boolean {
     return this.#active;
+  }
+
+  get usingF16(): boolean {
+    return this.#usedF16;
   }
 
   setActive(active: boolean): void {
@@ -226,7 +254,7 @@ export class GlacierCalvingPass implements RenderPass {
     let uniformBuffer: GPUBuffer | null = null;
     let instanceBuffer: GPUBuffer | null = null;
     try {
-      const useF16 = device.features?.has('shader-f16') === true;
+      const useF16 = deviceHasShaderF16(device);
       const layout = device.createBindGroupLayout({
         label: 'glacier-calving.bgl',
         entries: [
@@ -253,7 +281,7 @@ export class GlacierCalvingPass implements RenderPass {
       });
       const module = device.createShaderModule({
         label: 'glacier-calving.shader',
-        code: buildGlacierCalvingShaderWgsl(useF16),
+        code: useF16 ? GLACIER_CALVING_SHADER_F16_WGSL : GLACIER_CALVING_SHADER_WGSL,
       });
       const desc: GPURenderPipelineDescriptor = {
         label: 'glacier-calving.pipeline',
@@ -290,7 +318,9 @@ export class GlacierCalvingPass implements RenderPass {
 
       const pipeline =
         typeof device.createRenderPipelineAsync === 'function'
-          ? await device.createRenderPipelineAsync(desc)
+          ? await device
+              .createRenderPipelineAsync(desc)
+              .catch(() => device.createRenderPipeline(desc))
           : device.createRenderPipeline(desc);
       if (token !== this.#initToken) return;
 
@@ -316,7 +346,11 @@ export class GlacierCalvingPass implements RenderPass {
       this.#uniformBuffer = uniformBuffer;
       this.#instanceBuffer = instanceBuffer;
       this.#usedF16 = useF16;
+      this.#uploadedInstanceCount = -1;
+      this.#uploadedUniforms.fill(Number.NaN);
       this.#stats.usedF16 = useF16;
+      this.#stats.lastUsedF16 = false;
+      this.#stats.lastUploadedBytes = 0;
       this.#stats.lastSkipReason = 'ok';
     } catch (err) {
       safeDestroy(uniformBuffer);
@@ -338,6 +372,10 @@ export class GlacierCalvingPass implements RenderPass {
     const pipeline = this.#pipeline;
     const uniformBuf = this.#uniformBuffer;
     const instanceBuf = this.#instanceBuffer;
+    const shared = ctx?.sharedColorPass;
+    const useShared = Boolean(shared?.encoder && (shared.hasDepth || shared.hasReadOnlyDepth));
+    const colorView = ctx?.colorView;
+    const depthView = ctx?.depthView;
     if (
       !device ||
       !pipeline ||
@@ -345,17 +383,11 @@ export class GlacierCalvingPass implements RenderPass {
       !instanceBuf ||
       !this.#layout ||
       !ctx?.view ||
-      !ctx.colorView ||
-      !ctx.depthView ||
       !ctx.frameUniforms ||
-      !ctx.encoder
+      !ctx.encoder ||
+      (!useShared &&
+        (!colorView || !depthView || typeof ctx.encoder.beginRenderPass !== 'function'))
     ) {
-      this.#recordSkip('uninitialized', false, 0);
-      return;
-    }
-
-    const hasShared = Boolean(ctx.sharedColorPass?.encoder && ctx.sharedColorPass.hasDepth);
-    if (!hasShared && typeof ctx.encoder.beginRenderPass !== 'function') {
       this.#recordSkip('uninitialized', false, 0);
       return;
     }
@@ -379,7 +411,11 @@ export class GlacierCalvingPass implements RenderPass {
     }
 
     const ring = ctx.ring ?? this.#ring;
-    const camS = absS(ctx.view);
+    const rawAbsS = absS(ctx.view);
+    const camS = Number.isFinite(rawAbsS)
+      ? rawAbsS
+      : (Number.isFinite(ctx.view.ts0) ? ctx.view.ts0 : 0) * TILE_BASE_M +
+        (Number.isFinite(ctx.view.s) ? ctx.view.s : 0);
     const camU = Number.isFinite(ctx.view.u) ? ctx.view.u : 0;
     const camH = Number.isFinite(ctx.view.h) ? ctx.view.h : 0;
     const isLow = ctx.quality === 'low';
@@ -402,7 +438,13 @@ export class GlacierCalvingPass implements RenderPass {
     }
 
     const safeViewTime = Number.isFinite(ctx.view.timeS) ? ctx.view.timeS : 0;
-    lightAtInto(ring, camS, camU, safeViewTime, this.#lightSample);
+    if (
+      this.#sunDirOverride === null ||
+      this.#sunVisOverride === null ||
+      this.#skyLightOverride === null
+    ) {
+      lightAtInto(ring, camS, camU, safeViewTime, this.#lightSample);
+    }
     const sunDir = this.#sunDirOverride ?? this.#lightSample.sunDirLocal;
     const sunVis =
       this.#sunVisOverride !== null
@@ -417,37 +459,70 @@ export class GlacierCalvingPass implements RenderPass {
     const starR = Number.isFinite(starRgb?.[0]) ? clamp(starRgb?.[0] ?? 1, 0.7, 1.3) : 1;
     const starG = Number.isFinite(starRgb?.[1]) ? clamp(starRgb?.[1] ?? 1, 0.7, 1.3) : 1;
     const starB = Number.isFinite(starRgb?.[2]) ? clamp(starRgb?.[2] ?? 1, 0.7, 1.3) : 1;
-    const animTimeS = this.#reducedMotion || !Number.isFinite(ctx.timeS) ? 0 : ctx.timeS % 3600;
+    const animTimeS =
+      this.#reducedMotion || !Number.isFinite(ctx.timeS) ? 0 : floorMod(ctx.timeS, 3600);
 
     // vec4[0]: animTimeS, sunIntensity, skyLight, hdrCap
-    this.#uniforms[0] = animTimeS;
-    this.#uniforms[1] = sunVis;
-    this.#uniforms[2] = skyLight;
-    this.#uniforms[3] = GLACIER_CALVING_HDR_CAP;
+    this.#uniforms[0] = Math.fround(animTimeS);
+    this.#uniforms[1] = Math.fround(sunVis);
+    this.#uniforms[2] = Math.fround(skyLight);
+    this.#uniforms[3] = Math.fround(GLACIER_CALVING_HDR_CAP);
     // vec4[1]: sunlit luminous frost-white mist highlight
-    this.#uniforms[4] = 0.44 * starR;
-    this.#uniforms[5] = 0.48 * starG;
-    this.#uniforms[6] = 0.52 * starB;
+    this.#uniforms[4] = Math.fround(0.44 * starR);
+    this.#uniforms[5] = Math.fround(0.48 * starG);
+    this.#uniforms[6] = Math.fround(0.52 * starB);
     this.#uniforms[7] = 0;
     // vec4[2]: deep glacier-cyan mist core & shadow tint (B > G > R)
-    this.#uniforms[8] = 0.16;
-    this.#uniforms[9] = 0.34;
-    this.#uniforms[10] = 0.46;
+    this.#uniforms[8] = Math.fround(0.16);
+    this.#uniforms[9] = Math.fround(0.34);
+    this.#uniforms[10] = Math.fround(0.46);
     this.#uniforms[11] = 0;
     // vec4[3]: unit sunDir
-    this.#uniforms[12] = sunDir[0] ?? 1;
-    this.#uniforms[13] = sunDir[1] ?? 0;
-    this.#uniforms[14] = sunDir[2] ?? 0.35;
+    this.#uniforms[12] = Math.fround(sunDir[0] ?? 1);
+    this.#uniforms[13] = Math.fround(sunDir[1] ?? 0);
+    this.#uniforms[14] = Math.fround(sunDir[2] ?? 0.35);
     this.#uniforms[15] = 0;
 
-    device.queue.writeBuffer(uniformBuf, 0, this.#uniforms);
-    device.queue.writeBuffer(
-      instanceBuf,
-      0,
-      this.#instances.buffer,
-      this.#instances.byteOffset,
-      packed.visibleCount * GLACIER_CALVING_INSTANCE_BYTES,
-    );
+    let uploadedBytes = 0;
+    let uniformsChanged = false;
+    for (let i = 0; i < GLACIER_CALVING_UNIFORM_FLOATS; i++) {
+      if (this.#uniforms[i] !== this.#uploadedUniforms[i]) {
+        uniformsChanged = true;
+        break;
+      }
+    }
+    if (uniformsChanged) {
+      for (let i = 0; i < GLACIER_CALVING_UNIFORM_FLOATS; i++) {
+        this.#uploadedUniforms[i] = this.#uniforms[i] ?? 0;
+      }
+      device.queue.writeBuffer(uniformBuf, 0, this.#uniforms);
+      uploadedBytes += GLACIER_CALVING_UNIFORM_BYTES;
+    }
+
+    const floatCount = packed.visibleCount * GLACIER_CALVING_INSTANCE_FLOATS;
+    let instancesChanged = packed.visibleCount !== this.#uploadedInstanceCount;
+    if (!instancesChanged) {
+      for (let i = 0; i < floatCount; i++) {
+        if (this.#instances[i] !== this.#uploadedInstances[i]) {
+          instancesChanged = true;
+          break;
+        }
+      }
+    }
+    if (instancesChanged) {
+      for (let i = 0; i < floatCount; i++) {
+        this.#uploadedInstances[i] = this.#instances[i] ?? 0;
+      }
+      this.#uploadedInstanceCount = packed.visibleCount;
+      device.queue.writeBuffer(
+        instanceBuf,
+        0,
+        this.#instances.buffer,
+        this.#instances.byteOffset,
+        packed.visibleCount * GLACIER_CALVING_INSTANCE_BYTES,
+      );
+      uploadedBytes += packed.visibleCount * GLACIER_CALVING_INSTANCE_BYTES;
+    }
 
     if (!this.#bindGroup || this.#boundFrameBuffer !== ctx.frameUniforms) {
       this.#bindGroup = device.createBindGroup({
@@ -462,8 +537,7 @@ export class GlacierCalvingPass implements RenderPass {
       this.#boundFrameBuffer = ctx.frameUniforms;
     }
 
-    const shared = ctx.sharedColorPass;
-    if (shared?.encoder && shared.hasDepth) {
+    if (shared && useShared) {
       applySharedColorViewport(
         shared.encoder,
         ctx.targets?.internalWidth,
@@ -481,13 +555,20 @@ export class GlacierCalvingPass implements RenderPass {
       this.#stats.lastCoalesced = true;
       this.#stats.lastSkipReason = 'ok';
       this.#stats.usedF16 = this.#usedF16;
+      this.#stats.lastUsedF16 = this.#usedF16;
+      this.#stats.lastUploadedBytes = uploadedBytes;
+      return;
+    }
+
+    if (!colorView || !depthView) {
+      this.#recordSkip('uninitialized', false, 0);
       return;
     }
 
     let pass: GPURenderPassEncoder | null = null;
     try {
-      this.#colorAttachment.view = ctx.colorView;
-      this.#depthAttachment.view = ctx.depthView;
+      this.#colorAttachment.view = colorView;
+      this.#depthAttachment.view = depthView;
       pass = ctx.encoder.beginRenderPass(this.#passDesc);
       applySharedColorViewport(
         pass,
@@ -515,6 +596,8 @@ export class GlacierCalvingPass implements RenderPass {
     this.#stats.lastCoalesced = false;
     this.#stats.lastSkipReason = 'ok';
     this.#stats.usedF16 = this.#usedF16;
+    this.#stats.lastUsedF16 = this.#usedF16;
+    this.#stats.lastUploadedBytes = uploadedBytes;
   }
 
   destroy(): void {
@@ -524,6 +607,8 @@ export class GlacierCalvingPass implements RenderPass {
     this.#device = null;
     this.#ring = null;
     this.#usedF16 = false;
+    this.#uploadedInstanceCount = -1;
+    this.#uploadedUniforms.fill(Number.NaN);
     this.#stats.drawCalls = 0;
     this.#stats.visibleCount = 0;
     this.#stats.cacheHit = false;
@@ -531,6 +616,8 @@ export class GlacierCalvingPass implements RenderPass {
     this.#stats.lastCoalesced = false;
     this.#stats.lastSkipReason = 'uninitialized';
     this.#stats.usedF16 = false;
+    this.#stats.lastUsedF16 = false;
+    this.#stats.lastUploadedBytes = 0;
   }
 
   #recordSkip(reason: GlacierCalvingSkipReason, cacheHit: boolean, probes: number): void {
@@ -540,6 +627,8 @@ export class GlacierCalvingPass implements RenderPass {
     this.#stats.probesThisFrame = probes;
     this.#stats.lastCoalesced = false;
     this.#stats.lastSkipReason = reason;
+    this.#stats.lastUsedF16 = false;
+    this.#stats.lastUploadedBytes = 0;
   }
 
   #destroyResources(): void {
