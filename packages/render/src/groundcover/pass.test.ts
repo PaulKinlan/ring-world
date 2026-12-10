@@ -456,7 +456,8 @@ describe('GroundCoverPass non-finite timeS, view, and viewport guards (#977)', (
       'if (ndotl > -0.08) {',
       'let sheenMask = smoothstep(-0.08, 0.28, ndotl) * (0.35 + 0.65 * fresnel);',
       'sheen = h16 * 0.08 * trans * sheenMask;',
-      'let added = (safeAlb * wrapLift + scatter + vec3<f32>(sheen)) * (safeSun * (vis * (2.2 * FOLIAGE_INV_PI)));',
+      // foliage.wgsl wraps this sum in foliageSafeNonNeg3 (#4414); the terms are unchanged.
+      '(safeAlb * wrapLift + scatter + vec3<f32>(sheen)) * (safeSun * (vis * (2.2 * FOLIAGE_INV_PI)))',
     ]) {
       expect(shadeFoliageSrc).toContain(term);
     }
