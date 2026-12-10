@@ -89,16 +89,31 @@ export function resolveFootstepMaterialId(material: unknown): number {
   return 0;
 }
 
+function ownProp<T extends object, K extends keyof T>(obj: T, key: K): T[K] | undefined {
+  return Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
+
 export function sanitizeFootstepParams(
   input: Readonly<Partial<FootstepParams>> | null | undefined,
   out: FootstepParams,
 ): FootstepParams {
-  const src = input && typeof input === 'object' ? input : DEFAULT_FOOTSTEP_PARAMS;
-  out.airDensity = clampFinite(src.airDensity, 0, 4, DEFAULT_FOOTSTEP_PARAMS.airDensity);
-  out.airThicknessM = clampFinite(src.airThicknessM, 0, 1e7, DEFAULT_FOOTSTEP_PARAMS.airThicknessM);
-  out.heightM = clampFinite(src.heightM, -1e6, 1e7, DEFAULT_FOOTSTEP_PARAMS.heightM);
-  out.gain = clampFinite(src.gain, 0, 2, DEFAULT_FOOTSTEP_PARAMS.gain);
-  out.mono = Boolean(src.mono ?? DEFAULT_FOOTSTEP_PARAMS.mono);
+  const src =
+    input && typeof input === 'object' && !Array.isArray(input) ? input : DEFAULT_FOOTSTEP_PARAMS;
+  out.airDensity = clampFinite(
+    ownProp(src, 'airDensity'),
+    0,
+    4,
+    DEFAULT_FOOTSTEP_PARAMS.airDensity,
+  );
+  out.airThicknessM = clampFinite(
+    ownProp(src, 'airThicknessM'),
+    0,
+    1e7,
+    DEFAULT_FOOTSTEP_PARAMS.airThicknessM,
+  );
+  out.heightM = clampFinite(ownProp(src, 'heightM'), -1e6, 1e7, DEFAULT_FOOTSTEP_PARAMS.heightM);
+  out.gain = clampFinite(ownProp(src, 'gain'), 0, 2, DEFAULT_FOOTSTEP_PARAMS.gain);
+  out.mono = Boolean(ownProp(src, 'mono') ?? DEFAULT_FOOTSTEP_PARAMS.mono);
   return out;
 }
 
@@ -106,12 +121,17 @@ export function mergeFootstepParams(
   target: FootstepParams,
   patch: Readonly<Partial<FootstepParams>> | null | undefined,
 ): FootstepParams {
-  if (patch && typeof patch === 'object') {
-    if (patch.airDensity !== undefined) target.airDensity = patch.airDensity;
-    if (patch.airThicknessM !== undefined) target.airThicknessM = patch.airThicknessM;
-    if (patch.heightM !== undefined) target.heightM = patch.heightM;
-    if (patch.gain !== undefined) target.gain = patch.gain;
-    if (patch.mono !== undefined) target.mono = patch.mono;
+  if (patch && typeof patch === 'object' && !Array.isArray(patch)) {
+    const airDensity = ownProp(patch, 'airDensity');
+    if (airDensity !== undefined) target.airDensity = airDensity;
+    const airThicknessM = ownProp(patch, 'airThicknessM');
+    if (airThicknessM !== undefined) target.airThicknessM = airThicknessM;
+    const heightM = ownProp(patch, 'heightM');
+    if (heightM !== undefined) target.heightM = heightM;
+    const gain = ownProp(patch, 'gain');
+    if (gain !== undefined) target.gain = gain;
+    const mono = ownProp(patch, 'mono');
+    if (mono !== undefined) target.mono = mono;
   }
   return sanitizeFootstepParams(target, target);
 }
@@ -134,7 +154,14 @@ export function advanceFootstepCadence(
   state: FootstepCadenceState,
   input: FootstepCadenceInput,
 ): FootstepTrigger | null {
-  if (!state || typeof state !== 'object' || !input || typeof input !== 'object') {
+  if (
+    !state ||
+    typeof state !== 'object' ||
+    Array.isArray(state) ||
+    !input ||
+    typeof input !== 'object' ||
+    Array.isArray(input)
+  ) {
     return null;
   }
   const dtS = Number.isFinite(input.dtS) && input.dtS > 0 ? Math.min(input.dtS, 0.5) : 0;

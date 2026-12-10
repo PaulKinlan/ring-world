@@ -79,28 +79,44 @@ function clamp01(value: number): number {
   return Math.min(value, 1);
 }
 
+function ownProp<T extends object, K extends keyof T>(obj: T, key: K): T[K] | undefined {
+  return Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
+
 /** Clamps every field of `input` into `out`, mapping non-finite numbers to safe defaults. */
 export function sanitizeAmbienceParams(
   input: Readonly<Partial<AmbienceParams>> | null | undefined,
   out: AmbienceParams,
 ): AmbienceParams {
   const src: Readonly<Partial<AmbienceParams>> =
-    input !== null && typeof input === 'object' ? input : DEFAULT_AMBIENCE_PARAMS;
-  out.shelter = clampFinite(src.shelter, 0, 1, DEFAULT_AMBIENCE_PARAMS.shelter);
+    input !== null && input !== undefined && typeof input === 'object' && !Array.isArray(input)
+      ? input
+      : DEFAULT_AMBIENCE_PARAMS;
+  out.shelter = clampFinite(ownProp(src, 'shelter'), 0, 1, DEFAULT_AMBIENCE_PARAMS.shelter);
   out.waterProximity = clampFinite(
-    src.waterProximity,
+    ownProp(src, 'waterProximity'),
     0,
     1,
     DEFAULT_AMBIENCE_PARAMS.waterProximity,
   );
-  out.waterFlow = clampFinite(src.waterFlow, 0, 1, DEFAULT_AMBIENCE_PARAMS.waterFlow);
-  out.waterPan = clampFinite(src.waterPan, -1, 1, DEFAULT_AMBIENCE_PARAMS.waterPan);
-  out.airDensity = clampFinite(src.airDensity, 0, 4, DEFAULT_AMBIENCE_PARAMS.airDensity);
-  out.airThicknessM = clampFinite(src.airThicknessM, 0, 1e7, DEFAULT_AMBIENCE_PARAMS.airThicknessM);
-  out.submerged = clampFinite(src.submerged, 0, 1, DEFAULT_AMBIENCE_PARAMS.submerged);
-  out.windGain = clampFinite(src.windGain, 0, 2, DEFAULT_AMBIENCE_PARAMS.windGain);
-  out.waterGain = clampFinite(src.waterGain, 0, 2, DEFAULT_AMBIENCE_PARAMS.waterGain);
-  out.mono = Boolean(src.mono ?? DEFAULT_AMBIENCE_PARAMS.mono);
+  out.waterFlow = clampFinite(ownProp(src, 'waterFlow'), 0, 1, DEFAULT_AMBIENCE_PARAMS.waterFlow);
+  out.waterPan = clampFinite(ownProp(src, 'waterPan'), -1, 1, DEFAULT_AMBIENCE_PARAMS.waterPan);
+  out.airDensity = clampFinite(
+    ownProp(src, 'airDensity'),
+    0,
+    4,
+    DEFAULT_AMBIENCE_PARAMS.airDensity,
+  );
+  out.airThicknessM = clampFinite(
+    ownProp(src, 'airThicknessM'),
+    0,
+    1e7,
+    DEFAULT_AMBIENCE_PARAMS.airThicknessM,
+  );
+  out.submerged = clampFinite(ownProp(src, 'submerged'), 0, 1, DEFAULT_AMBIENCE_PARAMS.submerged);
+  out.windGain = clampFinite(ownProp(src, 'windGain'), 0, 2, DEFAULT_AMBIENCE_PARAMS.windGain);
+  out.waterGain = clampFinite(ownProp(src, 'waterGain'), 0, 2, DEFAULT_AMBIENCE_PARAMS.waterGain);
+  out.mono = Boolean(ownProp(src, 'mono') ?? DEFAULT_AMBIENCE_PARAMS.mono);
   return out;
 }
 
@@ -112,19 +128,29 @@ export function mergeAmbienceParams(
   target: AmbienceParams,
   patch: Readonly<Partial<AmbienceParams>> | null | undefined,
 ): AmbienceParams {
-  if (patch === null || typeof patch !== 'object') {
+  if (patch === null || patch === undefined || typeof patch !== 'object' || Array.isArray(patch)) {
     return sanitizeAmbienceParams(target, target);
   }
-  if (patch.shelter !== undefined) target.shelter = patch.shelter;
-  if (patch.waterProximity !== undefined) target.waterProximity = patch.waterProximity;
-  if (patch.waterFlow !== undefined) target.waterFlow = patch.waterFlow;
-  if (patch.waterPan !== undefined) target.waterPan = patch.waterPan;
-  if (patch.airDensity !== undefined) target.airDensity = patch.airDensity;
-  if (patch.airThicknessM !== undefined) target.airThicknessM = patch.airThicknessM;
-  if (patch.submerged !== undefined) target.submerged = patch.submerged;
-  if (patch.windGain !== undefined) target.windGain = patch.windGain;
-  if (patch.waterGain !== undefined) target.waterGain = patch.waterGain;
-  if (patch.mono !== undefined) target.mono = patch.mono;
+  const shelter = ownProp(patch, 'shelter');
+  if (shelter !== undefined) target.shelter = shelter;
+  const waterProximity = ownProp(patch, 'waterProximity');
+  if (waterProximity !== undefined) target.waterProximity = waterProximity;
+  const waterFlow = ownProp(patch, 'waterFlow');
+  if (waterFlow !== undefined) target.waterFlow = waterFlow;
+  const waterPan = ownProp(patch, 'waterPan');
+  if (waterPan !== undefined) target.waterPan = waterPan;
+  const airDensity = ownProp(patch, 'airDensity');
+  if (airDensity !== undefined) target.airDensity = airDensity;
+  const airThicknessM = ownProp(patch, 'airThicknessM');
+  if (airThicknessM !== undefined) target.airThicknessM = airThicknessM;
+  const submerged = ownProp(patch, 'submerged');
+  if (submerged !== undefined) target.submerged = submerged;
+  const windGain = ownProp(patch, 'windGain');
+  if (windGain !== undefined) target.windGain = windGain;
+  const waterGain = ownProp(patch, 'waterGain');
+  if (waterGain !== undefined) target.waterGain = waterGain;
+  const mono = ownProp(patch, 'mono');
+  if (mono !== undefined) target.mono = mono;
   return sanitizeAmbienceParams(target, target);
 }
 

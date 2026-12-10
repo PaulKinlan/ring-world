@@ -87,56 +87,107 @@ export function emptySoundscapeParams(): SoundscapeParams {
   return { ...DEFAULT_SOUNDSCAPE_PARAMS };
 }
 
+function ownProp<T extends object, K extends keyof T>(obj: T, key: K): T[K] | undefined {
+  return Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
+
 /** Clamps every field of `input` into `out`, converting non-finite values to safe defaults. */
 export function sanitizeSoundscapeParams(
   input: Readonly<Partial<SoundscapeParams>> | null | undefined,
   out: SoundscapeParams,
 ): SoundscapeParams {
   const src: Readonly<Partial<SoundscapeParams>> =
-    input !== null && typeof input === 'object' ? input : DEFAULT_SOUNDSCAPE_PARAMS;
-  out.shelter = clampFinite(src.shelter, 0, 1, DEFAULT_SOUNDSCAPE_PARAMS.shelter);
+    input !== null && input !== undefined && typeof input === 'object' && !Array.isArray(input)
+      ? input
+      : DEFAULT_SOUNDSCAPE_PARAMS;
+  out.shelter = clampFinite(ownProp(src, 'shelter'), 0, 1, DEFAULT_SOUNDSCAPE_PARAMS.shelter);
   out.waterProximity = clampFinite(
-    src.waterProximity,
+    ownProp(src, 'waterProximity'),
     0,
     1,
     DEFAULT_SOUNDSCAPE_PARAMS.waterProximity,
   );
-  out.waterFlow = clampFinite(src.waterFlow, 0, 1, DEFAULT_SOUNDSCAPE_PARAMS.waterFlow);
-  out.waterPan = clampFinite(src.waterPan, -1, 1, DEFAULT_SOUNDSCAPE_PARAMS.waterPan);
-  out.airDensity = clampFinite(src.airDensity, 0, 4, DEFAULT_SOUNDSCAPE_PARAMS.airDensity);
+  out.waterFlow = clampFinite(ownProp(src, 'waterFlow'), 0, 1, DEFAULT_SOUNDSCAPE_PARAMS.waterFlow);
+  out.waterPan = clampFinite(ownProp(src, 'waterPan'), -1, 1, DEFAULT_SOUNDSCAPE_PARAMS.waterPan);
+  out.airDensity = clampFinite(
+    ownProp(src, 'airDensity'),
+    0,
+    4,
+    DEFAULT_SOUNDSCAPE_PARAMS.airDensity,
+  );
   out.airThicknessM = clampFinite(
-    src.airThicknessM,
+    ownProp(src, 'airThicknessM'),
     0,
     1e7,
     DEFAULT_SOUNDSCAPE_PARAMS.airThicknessM,
   );
-  out.submerged = clampFinite(src.submerged, 0, 1, DEFAULT_SOUNDSCAPE_PARAMS.submerged);
-  out.windGain = clampFinite(src.windGain, 0, 2, DEFAULT_SOUNDSCAPE_PARAMS.windGain);
-  out.waterGain = clampFinite(src.waterGain, 0, 2, DEFAULT_SOUNDSCAPE_PARAMS.waterGain);
-  out.mono = Boolean(src.mono ?? DEFAULT_SOUNDSCAPE_PARAMS.mono);
+  out.submerged = clampFinite(ownProp(src, 'submerged'), 0, 1, DEFAULT_SOUNDSCAPE_PARAMS.submerged);
+  out.windGain = clampFinite(ownProp(src, 'windGain'), 0, 2, DEFAULT_SOUNDSCAPE_PARAMS.windGain);
+  out.waterGain = clampFinite(ownProp(src, 'waterGain'), 0, 2, DEFAULT_SOUNDSCAPE_PARAMS.waterGain);
+  out.mono = Boolean(ownProp(src, 'mono') ?? DEFAULT_SOUNDSCAPE_PARAMS.mono);
 
-  out.rimProximity = clampFinite(src.rimProximity, 0, 1, DEFAULT_SOUNDSCAPE_PARAMS.rimProximity);
-  out.rimPan = clampFinite(src.rimPan, -1, 1, DEFAULT_SOUNDSCAPE_PARAMS.rimPan);
-  out.highAltitude = clampFinite(src.highAltitude, 0, 1, DEFAULT_SOUNDSCAPE_PARAMS.highAltitude);
-  out.enclosure = clampFinite(src.enclosure, 0, 1, DEFAULT_SOUNDSCAPE_PARAMS.enclosure);
-  out.caveDepth = clampFinite(src.caveDepth, 0, 1, DEFAULT_SOUNDSCAPE_PARAMS.caveDepth);
-  out.dripActivity = clampFinite(src.dripActivity, 0, 1, DEFAULT_SOUNDSCAPE_PARAMS.dripActivity);
-  out.daylight = clampFinite(src.daylight, 0, 1, DEFAULT_SOUNDSCAPE_PARAMS.daylight);
-  out.rimGain = clampFinite(src.rimGain, 0, 2, DEFAULT_SOUNDSCAPE_PARAMS.rimGain);
-  out.caveGain = clampFinite(src.caveGain, 0, 2, DEFAULT_SOUNDSCAPE_PARAMS.caveGain);
-  out.foliageRustle = clampFinite(src.foliageRustle, 0, 1, DEFAULT_SOUNDSCAPE_PARAMS.foliageRustle);
-  out.biomeChorus = clampFinite(src.biomeChorus, 0, 1, DEFAULT_SOUNDSCAPE_PARAMS.biomeChorus);
+  out.rimProximity = clampFinite(
+    ownProp(src, 'rimProximity'),
+    0,
+    1,
+    DEFAULT_SOUNDSCAPE_PARAMS.rimProximity,
+  );
+  out.rimPan = clampFinite(ownProp(src, 'rimPan'), -1, 1, DEFAULT_SOUNDSCAPE_PARAMS.rimPan);
+  out.highAltitude = clampFinite(
+    ownProp(src, 'highAltitude'),
+    0,
+    1,
+    DEFAULT_SOUNDSCAPE_PARAMS.highAltitude,
+  );
+  out.enclosure = clampFinite(ownProp(src, 'enclosure'), 0, 1, DEFAULT_SOUNDSCAPE_PARAMS.enclosure);
+  out.caveDepth = clampFinite(ownProp(src, 'caveDepth'), 0, 1, DEFAULT_SOUNDSCAPE_PARAMS.caveDepth);
+  out.dripActivity = clampFinite(
+    ownProp(src, 'dripActivity'),
+    0,
+    1,
+    DEFAULT_SOUNDSCAPE_PARAMS.dripActivity,
+  );
+  out.daylight = clampFinite(ownProp(src, 'daylight'), 0, 1, DEFAULT_SOUNDSCAPE_PARAMS.daylight);
+  out.rimGain = clampFinite(ownProp(src, 'rimGain'), 0, 2, DEFAULT_SOUNDSCAPE_PARAMS.rimGain);
+  out.caveGain = clampFinite(ownProp(src, 'caveGain'), 0, 2, DEFAULT_SOUNDSCAPE_PARAMS.caveGain);
+  out.foliageRustle = clampFinite(
+    ownProp(src, 'foliageRustle'),
+    0,
+    1,
+    DEFAULT_SOUNDSCAPE_PARAMS.foliageRustle,
+  );
+  out.biomeChorus = clampFinite(
+    ownProp(src, 'biomeChorus'),
+    0,
+    1,
+    DEFAULT_SOUNDSCAPE_PARAMS.biomeChorus,
+  );
   out.waterfallProximity = clampFinite(
-    src.waterfallProximity,
+    ownProp(src, 'waterfallProximity'),
     0,
     1,
     DEFAULT_SOUNDSCAPE_PARAMS.waterfallProximity,
   );
-  out.waterfallPan = clampFinite(src.waterfallPan, -1, 1, DEFAULT_SOUNDSCAPE_PARAMS.waterfallPan);
-  out.cliffEcho = clampFinite(src.cliffEcho, 0, 1, DEFAULT_SOUNDSCAPE_PARAMS.cliffEcho);
-  out.craftAirspeed = clampFinite(src.craftAirspeed, 0, 1, DEFAULT_SOUNDSCAPE_PARAMS.craftAirspeed);
-  out.biomeGain = clampFinite(src.biomeGain, 0, 2, DEFAULT_SOUNDSCAPE_PARAMS.biomeGain);
-  out.hallResonance = clampFinite(src.hallResonance, 0, 1, DEFAULT_SOUNDSCAPE_PARAMS.hallResonance);
+  out.waterfallPan = clampFinite(
+    ownProp(src, 'waterfallPan'),
+    -1,
+    1,
+    DEFAULT_SOUNDSCAPE_PARAMS.waterfallPan,
+  );
+  out.cliffEcho = clampFinite(ownProp(src, 'cliffEcho'), 0, 1, DEFAULT_SOUNDSCAPE_PARAMS.cliffEcho);
+  out.craftAirspeed = clampFinite(
+    ownProp(src, 'craftAirspeed'),
+    0,
+    1,
+    DEFAULT_SOUNDSCAPE_PARAMS.craftAirspeed,
+  );
+  out.biomeGain = clampFinite(ownProp(src, 'biomeGain'), 0, 2, DEFAULT_SOUNDSCAPE_PARAMS.biomeGain);
+  out.hallResonance = clampFinite(
+    ownProp(src, 'hallResonance'),
+    0,
+    1,
+    DEFAULT_SOUNDSCAPE_PARAMS.hallResonance,
+  );
   return out;
 }
 
@@ -145,36 +196,63 @@ export function mergeSoundscapeParams(
   target: SoundscapeParams,
   patch: Readonly<Partial<SoundscapeParams>> | null | undefined,
 ): SoundscapeParams {
-  if (patch === null || typeof patch !== 'object') {
+  if (patch === null || patch === undefined || typeof patch !== 'object' || Array.isArray(patch)) {
     return sanitizeSoundscapeParams(target, target);
   }
-  if (patch.shelter !== undefined) target.shelter = patch.shelter;
-  if (patch.waterProximity !== undefined) target.waterProximity = patch.waterProximity;
-  if (patch.waterFlow !== undefined) target.waterFlow = patch.waterFlow;
-  if (patch.waterPan !== undefined) target.waterPan = patch.waterPan;
-  if (patch.airDensity !== undefined) target.airDensity = patch.airDensity;
-  if (patch.airThicknessM !== undefined) target.airThicknessM = patch.airThicknessM;
-  if (patch.submerged !== undefined) target.submerged = patch.submerged;
-  if (patch.windGain !== undefined) target.windGain = patch.windGain;
-  if (patch.waterGain !== undefined) target.waterGain = patch.waterGain;
-  if (patch.mono !== undefined) target.mono = patch.mono;
-  if (patch.rimProximity !== undefined) target.rimProximity = patch.rimProximity;
-  if (patch.rimPan !== undefined) target.rimPan = patch.rimPan;
-  if (patch.highAltitude !== undefined) target.highAltitude = patch.highAltitude;
-  if (patch.enclosure !== undefined) target.enclosure = patch.enclosure;
-  if (patch.caveDepth !== undefined) target.caveDepth = patch.caveDepth;
-  if (patch.dripActivity !== undefined) target.dripActivity = patch.dripActivity;
-  if (patch.daylight !== undefined) target.daylight = patch.daylight;
-  if (patch.rimGain !== undefined) target.rimGain = patch.rimGain;
-  if (patch.caveGain !== undefined) target.caveGain = patch.caveGain;
-  if (patch.foliageRustle !== undefined) target.foliageRustle = patch.foliageRustle;
-  if (patch.biomeChorus !== undefined) target.biomeChorus = patch.biomeChorus;
-  if (patch.waterfallProximity !== undefined) target.waterfallProximity = patch.waterfallProximity;
-  if (patch.waterfallPan !== undefined) target.waterfallPan = patch.waterfallPan;
-  if (patch.cliffEcho !== undefined) target.cliffEcho = patch.cliffEcho;
-  if (patch.craftAirspeed !== undefined) target.craftAirspeed = patch.craftAirspeed;
-  if (patch.biomeGain !== undefined) target.biomeGain = patch.biomeGain;
-  if (patch.hallResonance !== undefined) target.hallResonance = patch.hallResonance;
+  const shelter = ownProp(patch, 'shelter');
+  if (shelter !== undefined) target.shelter = shelter;
+  const waterProximity = ownProp(patch, 'waterProximity');
+  if (waterProximity !== undefined) target.waterProximity = waterProximity;
+  const waterFlow = ownProp(patch, 'waterFlow');
+  if (waterFlow !== undefined) target.waterFlow = waterFlow;
+  const waterPan = ownProp(patch, 'waterPan');
+  if (waterPan !== undefined) target.waterPan = waterPan;
+  const airDensity = ownProp(patch, 'airDensity');
+  if (airDensity !== undefined) target.airDensity = airDensity;
+  const airThicknessM = ownProp(patch, 'airThicknessM');
+  if (airThicknessM !== undefined) target.airThicknessM = airThicknessM;
+  const submerged = ownProp(patch, 'submerged');
+  if (submerged !== undefined) target.submerged = submerged;
+  const windGain = ownProp(patch, 'windGain');
+  if (windGain !== undefined) target.windGain = windGain;
+  const waterGain = ownProp(patch, 'waterGain');
+  if (waterGain !== undefined) target.waterGain = waterGain;
+  const mono = ownProp(patch, 'mono');
+  if (mono !== undefined) target.mono = mono;
+  const rimProximity = ownProp(patch, 'rimProximity');
+  if (rimProximity !== undefined) target.rimProximity = rimProximity;
+  const rimPan = ownProp(patch, 'rimPan');
+  if (rimPan !== undefined) target.rimPan = rimPan;
+  const highAltitude = ownProp(patch, 'highAltitude');
+  if (highAltitude !== undefined) target.highAltitude = highAltitude;
+  const enclosure = ownProp(patch, 'enclosure');
+  if (enclosure !== undefined) target.enclosure = enclosure;
+  const caveDepth = ownProp(patch, 'caveDepth');
+  if (caveDepth !== undefined) target.caveDepth = caveDepth;
+  const dripActivity = ownProp(patch, 'dripActivity');
+  if (dripActivity !== undefined) target.dripActivity = dripActivity;
+  const daylight = ownProp(patch, 'daylight');
+  if (daylight !== undefined) target.daylight = daylight;
+  const rimGain = ownProp(patch, 'rimGain');
+  if (rimGain !== undefined) target.rimGain = rimGain;
+  const caveGain = ownProp(patch, 'caveGain');
+  if (caveGain !== undefined) target.caveGain = caveGain;
+  const foliageRustle = ownProp(patch, 'foliageRustle');
+  if (foliageRustle !== undefined) target.foliageRustle = foliageRustle;
+  const biomeChorus = ownProp(patch, 'biomeChorus');
+  if (biomeChorus !== undefined) target.biomeChorus = biomeChorus;
+  const waterfallProximity = ownProp(patch, 'waterfallProximity');
+  if (waterfallProximity !== undefined) target.waterfallProximity = waterfallProximity;
+  const waterfallPan = ownProp(patch, 'waterfallPan');
+  if (waterfallPan !== undefined) target.waterfallPan = waterfallPan;
+  const cliffEcho = ownProp(patch, 'cliffEcho');
+  if (cliffEcho !== undefined) target.cliffEcho = cliffEcho;
+  const craftAirspeed = ownProp(patch, 'craftAirspeed');
+  if (craftAirspeed !== undefined) target.craftAirspeed = craftAirspeed;
+  const biomeGain = ownProp(patch, 'biomeGain');
+  if (biomeGain !== undefined) target.biomeGain = biomeGain;
+  const hallResonance = ownProp(patch, 'hallResonance');
+  if (hallResonance !== undefined) target.hallResonance = hallResonance;
   return sanitizeSoundscapeParams(target, target);
 }
 

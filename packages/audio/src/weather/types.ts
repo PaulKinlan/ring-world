@@ -72,20 +72,40 @@ export function emptyWeatherParams(): WeatherParams {
   return { ...DEFAULT_WEATHER_PARAMS };
 }
 
+function ownProp<T extends object, K extends keyof T>(obj: T, key: K): T[K] | undefined {
+  return Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
+
 export function sanitizeWeatherParams(
   input: Readonly<Partial<WeatherParams>> | null | undefined,
   out: WeatherParams,
 ): WeatherParams {
-  const src = input && typeof input === 'object' ? input : DEFAULT_WEATHER_PARAMS;
-  out.rainIntensity = clampFinite(src.rainIntensity, 0, 1, DEFAULT_WEATHER_PARAMS.rainIntensity);
-  out.shelter = clampFinite(src.shelter, 0, 1, DEFAULT_WEATHER_PARAMS.shelter);
-  out.submerged = clampFinite(src.submerged, 0, 1, DEFAULT_WEATHER_PARAMS.submerged);
-  out.airDensity = clampFinite(src.airDensity, 0, 4, DEFAULT_WEATHER_PARAMS.airDensity);
-  out.airThicknessM = clampFinite(src.airThicknessM, 0, 1e7, DEFAULT_WEATHER_PARAMS.airThicknessM);
-  out.heightM = clampFinite(src.heightM, -1e6, 1e7, DEFAULT_WEATHER_PARAMS.heightM);
-  out.rainGain = clampFinite(src.rainGain, 0, 2, DEFAULT_WEATHER_PARAMS.rainGain);
-  out.thunderGain = clampFinite(src.thunderGain, 0, 2, DEFAULT_WEATHER_PARAMS.thunderGain);
-  out.mono = Boolean(src.mono ?? DEFAULT_WEATHER_PARAMS.mono);
+  const src =
+    input && typeof input === 'object' && !Array.isArray(input) ? input : DEFAULT_WEATHER_PARAMS;
+  out.rainIntensity = clampFinite(
+    ownProp(src, 'rainIntensity'),
+    0,
+    1,
+    DEFAULT_WEATHER_PARAMS.rainIntensity,
+  );
+  out.shelter = clampFinite(ownProp(src, 'shelter'), 0, 1, DEFAULT_WEATHER_PARAMS.shelter);
+  out.submerged = clampFinite(ownProp(src, 'submerged'), 0, 1, DEFAULT_WEATHER_PARAMS.submerged);
+  out.airDensity = clampFinite(ownProp(src, 'airDensity'), 0, 4, DEFAULT_WEATHER_PARAMS.airDensity);
+  out.airThicknessM = clampFinite(
+    ownProp(src, 'airThicknessM'),
+    0,
+    1e7,
+    DEFAULT_WEATHER_PARAMS.airThicknessM,
+  );
+  out.heightM = clampFinite(ownProp(src, 'heightM'), -1e6, 1e7, DEFAULT_WEATHER_PARAMS.heightM);
+  out.rainGain = clampFinite(ownProp(src, 'rainGain'), 0, 2, DEFAULT_WEATHER_PARAMS.rainGain);
+  out.thunderGain = clampFinite(
+    ownProp(src, 'thunderGain'),
+    0,
+    2,
+    DEFAULT_WEATHER_PARAMS.thunderGain,
+  );
+  out.mono = Boolean(ownProp(src, 'mono') ?? DEFAULT_WEATHER_PARAMS.mono);
   return out;
 }
 
@@ -93,16 +113,25 @@ export function mergeWeatherParams(
   target: WeatherParams,
   patch: Readonly<Partial<WeatherParams>> | null | undefined,
 ): WeatherParams {
-  if (patch && typeof patch === 'object') {
-    if (patch.rainIntensity !== undefined) target.rainIntensity = patch.rainIntensity;
-    if (patch.shelter !== undefined) target.shelter = patch.shelter;
-    if (patch.submerged !== undefined) target.submerged = patch.submerged;
-    if (patch.airDensity !== undefined) target.airDensity = patch.airDensity;
-    if (patch.airThicknessM !== undefined) target.airThicknessM = patch.airThicknessM;
-    if (patch.heightM !== undefined) target.heightM = patch.heightM;
-    if (patch.rainGain !== undefined) target.rainGain = patch.rainGain;
-    if (patch.thunderGain !== undefined) target.thunderGain = patch.thunderGain;
-    if (patch.mono !== undefined) target.mono = patch.mono;
+  if (patch && typeof patch === 'object' && !Array.isArray(patch)) {
+    const rainIntensity = ownProp(patch, 'rainIntensity');
+    if (rainIntensity !== undefined) target.rainIntensity = rainIntensity;
+    const shelter = ownProp(patch, 'shelter');
+    if (shelter !== undefined) target.shelter = shelter;
+    const submerged = ownProp(patch, 'submerged');
+    if (submerged !== undefined) target.submerged = submerged;
+    const airDensity = ownProp(patch, 'airDensity');
+    if (airDensity !== undefined) target.airDensity = airDensity;
+    const airThicknessM = ownProp(patch, 'airThicknessM');
+    if (airThicknessM !== undefined) target.airThicknessM = airThicknessM;
+    const heightM = ownProp(patch, 'heightM');
+    if (heightM !== undefined) target.heightM = heightM;
+    const rainGain = ownProp(patch, 'rainGain');
+    if (rainGain !== undefined) target.rainGain = rainGain;
+    const thunderGain = ownProp(patch, 'thunderGain');
+    if (thunderGain !== undefined) target.thunderGain = thunderGain;
+    const mono = ownProp(patch, 'mono');
+    if (mono !== undefined) target.mono = mono;
   }
   return sanitizeWeatherParams(target, target);
 }

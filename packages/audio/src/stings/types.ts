@@ -89,14 +89,19 @@ export function emptyStingParams(): StingParams {
   };
 }
 
+function ownProp<T extends object, K extends keyof T>(obj: T, key: K): T[K] | undefined {
+  return Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
+
 export function sanitizeStingParams(
   patch: Readonly<Partial<StingParams>> | null | undefined,
   out: StingParams = emptyStingParams(),
 ): StingParams {
-  if (!patch || typeof patch !== 'object') return out;
-  out.uiGain = clampFinite(patch.uiGain, 0, 2, out.uiGain);
-  out.musicGain = clampFinite(patch.musicGain, 0, 2, out.musicGain);
-  if (typeof patch.mono === 'boolean') out.mono = patch.mono;
+  if (!patch || typeof patch !== 'object' || Array.isArray(patch)) return out;
+  out.uiGain = clampFinite(ownProp(patch, 'uiGain'), 0, 2, out.uiGain);
+  out.musicGain = clampFinite(ownProp(patch, 'musicGain'), 0, 2, out.musicGain);
+  const mono = ownProp(patch, 'mono');
+  if (typeof mono === 'boolean') out.mono = mono;
   return out;
 }
 
