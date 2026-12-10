@@ -12,6 +12,12 @@ import {
   type SoaringWindStats,
   type SoaringWindTargets,
 } from './types.ts';
+import {
+  createSoaringWindWasmRuntime,
+  isSoaringWindWasmAvailable,
+  SOARING_WIND_MAX_WASM_BLOCK,
+  type SoaringWindWasmRuntime,
+} from './wasm/index.ts';
 
 function softClipSample(x: number): number {
   const a = Math.abs(x);
@@ -100,7 +106,16 @@ export class SoaringWindEngine {
   #gustCount = 0;
   #peakAbs = 0;
 
-  constructor(sampleRate = 48_000, initial?: Readonly<SoaringWindSampleInput>) {
+  readonly #forceTs: boolean;
+  readonly #wasm: SoaringWindWasmRuntime | null;
+  #wasmMutated = false;
+  #tsMutated = false;
+
+  constructor(
+    sampleRate = 48_000,
+    initial?: Readonly<SoaringWindSampleInput>,
+    options?: { readonly forceTs?: boolean },
+  ) {
     this.#sampleRate =
       Number.isFinite(sampleRate) && sampleRate >= 8_000 && sampleRate <= 192_000
         ? sampleRate
@@ -111,6 +126,94 @@ export class SoaringWindEngine {
       this.setSample(initial);
     } else {
       this.#reseedRng(this.#sample.seed);
+    }
+
+    this.#forceTs = options?.forceTs === true;
+    this.#wasm = this.#forceTs ? null : createSoaringWindWasmRuntime();
+    if (this.#wasm !== null) {
+      this.#pushTsStateToWasm(this.#wasm);
+    }
+  }
+
+  #pushTsStateToWasm(w: SoaringWindWasmRuntime): void {
+    const sf = w.stateF64;
+    sf[0] = this.#smoothAlpha;
+    sf[1] = this.#whistleEnv;
+    sf[2] = this.#thermalEnv;
+    sf[3] = this.#cloudEnv;
+    sf[4] = this.#gainEnv;
+    sf[5] = this.#wL1;
+    sf[6] = this.#wL2;
+    sf[7] = this.#wR1;
+    sf[8] = this.#wR2;
+    sf[9] = this.#tL1;
+    sf[10] = this.#tL2;
+    sf[11] = this.#tR1;
+    sf[12] = this.#tR2;
+    sf[13] = this.#cL1;
+    sf[14] = this.#cL2;
+    sf[15] = this.#cR1;
+    sf[16] = this.#cR2;
+    sf[17] = this.#thermalLfoPhase;
+    sf[18] = this.#cloudLfoPhase;
+    sf[19] = this.#peakAbs;
+
+    w.ctrlU32[0] = this.#rngL;
+    w.ctrlU32[1] = this.#rngR;
+
+    for (let i = 0; i < SOARING_WIND_MAX_GUSTS; i++) {
+      const g = this.#gusts[i];
+      if (!g) continue;
+      w.gustActive[i] = g.active ? 1 : 0;
+      w.gustEnv[i] = g.env;
+      w.gustDecay[i] = g.decayPerSample;
+      w.gustPanL[i] = g.panL;
+      w.gustPanR[i] = g.panR;
+      w.gustIc1[i] = g.ic1;
+      w.gustIc2[i] = g.ic2;
+      const a1 = 1 / (1 + g.g * (g.g + g.k));
+      const a2 = g.g * a1;
+      w.gustA1[i] = a1;
+      w.gustA2[i] = a2;
+      w.gustA3[i] = g.g * a2;
+    }
+  }
+
+  #pullWasmStateToTs(w: SoaringWindWasmRuntime): void {
+    const sf = w.stateF64;
+    this.#whistleEnv = sf[1] ?? 0;
+    this.#thermalEnv = sf[2] ?? 0;
+    this.#cloudEnv = sf[3] ?? 0;
+    this.#gainEnv = sf[4] ?? 0.7;
+    this.#wL1 = sf[5] ?? 0;
+    this.#wL2 = sf[6] ?? 0;
+    this.#wR1 = sf[7] ?? 0;
+    this.#wR2 = sf[8] ?? 0;
+    this.#tL1 = sf[9] ?? 0;
+    this.#tL2 = sf[10] ?? 0;
+    this.#tR1 = sf[11] ?? 0;
+    this.#tR2 = sf[12] ?? 0;
+    this.#cL1 = sf[13] ?? 0;
+    this.#cL2 = sf[14] ?? 0;
+    this.#cR1 = sf[15] ?? 0;
+    this.#cR2 = sf[16] ?? 0;
+    this.#thermalLfoPhase = sf[17] ?? 0;
+    this.#cloudLfoPhase = sf[18] ?? 0;
+    this.#peakAbs = sf[19] ?? 0;
+
+    this.#rngL = w.ctrlU32[0] ?? 1;
+    this.#rngR = w.ctrlU32[1] ?? 3;
+
+    for (let i = 0; i < SOARING_WIND_MAX_GUSTS; i++) {
+      const g = this.#gusts[i];
+      if (!g) continue;
+      g.active = (w.gustActive[i] ?? 0) !== 0;
+      g.env = w.gustEnv[i] ?? 0;
+      g.decayPerSample = w.gustDecay[i] ?? 0.9995;
+      g.panL = w.gustPanL[i] ?? Math.SQRT1_2;
+      g.panR = w.gustPanR[i] ?? Math.SQRT1_2;
+      g.ic1 = w.gustIc1[i] ?? 0;
+      g.ic2 = w.gustIc2[i] ?? 0;
     }
   }
 
@@ -126,6 +229,10 @@ export class SoaringWindEngine {
     const s = seed >>> 0 || 0x5c2b_7a19;
     this.#rngL = s;
     this.#rngR = ((s ^ 0xa5a5_5a5a) + 0x9e37_79b9) >>> 0 || 0x91e1_0da5;
+    if (this.#wasm) {
+      this.#wasm.ctrlU32[0] = this.#rngL;
+      this.#wasm.ctrlU32[1] = this.#rngR;
+    }
   }
 
   #nextNoiseL(): number {
@@ -162,9 +269,10 @@ export class SoaringWindEngine {
     const amp = clamp01(strength) * (this.#targets.reducedMotion ? 0.5 : 1);
     if (amp <= 0.01) return false;
 
-    const slot = this.#gusts[this.#nextGustSlot];
+    const slotIdx = this.#nextGustSlot;
+    const slot = this.#gusts[slotIdx];
     if (!slot) return false;
-    this.#nextGustSlot = (this.#nextGustSlot + 1) % SOARING_WIND_MAX_GUSTS;
+    this.#nextGustSlot = (slotIdx + 1) % SOARING_WIND_MAX_GUSTS;
 
     const p = this.#targets.monoAudio ? 0 : clampFinite(pan, -1, 1, 0);
     const angle = (p + 1) * (Math.PI * 0.25);
@@ -179,6 +287,30 @@ export class SoaringWindEngine {
     slot.ic2 = 0;
     slot.g = Math.tan(Math.PI * Math.min(hz * this.#invSr, 0.42));
     slot.k = 0.55;
+
+    const w = !this.#forceTs && isSoaringWindWasmAvailable() ? this.#wasm : null;
+    if (w !== null) {
+      if (this.#tsMutated) {
+        this.#pushTsStateToWasm(w);
+        this.#tsMutated = false;
+      }
+      w.gustActive[slotIdx] = 1;
+      w.gustEnv[slotIdx] = slot.env;
+      w.gustDecay[slotIdx] = slot.decayPerSample;
+      w.gustPanL[slotIdx] = slot.panL;
+      w.gustPanR[slotIdx] = slot.panR;
+      w.gustIc1[slotIdx] = 0;
+      w.gustIc2[slotIdx] = 0;
+      const a1 = 1 / (1 + slot.g * (slot.g + slot.k));
+      const a2 = slot.g * a1;
+      w.gustA1[slotIdx] = a1;
+      w.gustA2[slotIdx] = a2;
+      w.gustA3[slotIdx] = slot.g * a2;
+      this.#wasmMutated = true;
+    } else {
+      this.#tsMutated = true;
+    }
+
     this.#gustCount++;
     return true;
   }
@@ -210,6 +342,20 @@ export class SoaringWindEngine {
       v.ic2 = 0;
     }
     this.#peakAbs = 0;
+
+    if (this.#wasm !== null) {
+      const sf = this.#wasm.stateF64;
+      for (let i = 1; i <= 19; i++) {
+        if (i === 4) continue; // keep #gainEnv matching TS reset()
+        sf[i] = 0;
+      }
+      this.#wasm.gustActive.fill(0);
+      this.#wasm.gustEnv.fill(0);
+      this.#wasm.gustIc1.fill(0);
+      this.#wasm.gustIc2.fill(0);
+    }
+    this.#wasmMutated = false;
+    this.#tsMutated = false;
   }
 
   #hasActiveGust(): boolean {
@@ -226,6 +372,113 @@ export class SoaringWindEngine {
     this.#blocks++;
 
     const t = this.#targets;
+    const w =
+      !this.#forceTs && isSoaringWindWasmAvailable() && frames <= SOARING_WIND_MAX_WASM_BLOCK
+        ? this.#wasm
+        : null;
+
+    if (w !== null) {
+      if (this.#tsMutated) {
+        this.#pushTsStateToWasm(w);
+        this.#tsMutated = false;
+      }
+
+      const ga = w.gustActive;
+      const anyGust =
+        (ga[0] ?? 0) !== 0 || (ga[1] ?? 0) !== 0 || (ga[2] ?? 0) !== 0 || (ga[3] ?? 0) !== 0;
+      const sf = w.stateF64;
+
+      if (
+        t.vacuumSilent ||
+        (!t.active &&
+          !anyGust &&
+          (sf[1] ?? 0) < SILENT_EPS &&
+          (sf[2] ?? 0) < SILENT_EPS &&
+          (sf[3] ?? 0) < SILENT_EPS)
+      ) {
+        if (t.vacuumSilent && anyGust) {
+          ga.fill(0);
+          w.gustEnv.fill(0);
+        }
+        sf[1] = 0;
+        sf[2] = 0;
+        sf[3] = 0;
+        outL.fill(0, 0, frames);
+        outR.fill(0, 0, frames);
+        this.#wasmMutated = true;
+        return;
+      }
+
+      const blockAlpha = 1 - Math.exp(-(frames * this.#invSr) / SMOOTH_TAU_S);
+      this.#whistleHz += (t.wingWhistleHz - this.#whistleHz) * blockAlpha;
+      this.#thermalHz += (t.thermalHz - this.#thermalHz) * blockAlpha;
+      this.#cloudHz += (t.cloudHz - this.#cloudHz) * blockAlpha;
+      this.#bankPan += (t.bankPan - this.#bankPan) * blockAlpha;
+
+      const gW = Math.tan(Math.PI * Math.min(this.#whistleHz * this.#invSr, 0.42));
+      const a1W = 1 / (1 + gW * (gW + 0.24));
+      const a2W = gW * a1W;
+      const a3W = gW * a2W;
+
+      const gT = Math.tan(Math.PI * Math.min(this.#thermalHz * this.#invSr, 0.42));
+      const a1T = 1 / (1 + gT * (gT + 0.75));
+      const a2T = gT * a1T;
+      const a3T = gT * a2T;
+
+      const gC = Math.tan(Math.PI * Math.min(this.#cloudHz * this.#invSr, 0.42));
+      const a1C = 1 / (1 + gC * (gC + 0.9));
+      const a2C = gC * a1C;
+      const a3C = gC * a2C;
+
+      const panAngle = (this.#bankPan + 1) * (Math.PI * 0.25);
+      const whistlePanL = Math.cos(panAngle) * Math.SQRT2;
+      const whistlePanR = Math.sin(panAngle) * Math.SQRT2;
+
+      const bf = w.blockF64;
+      bf[0] = t.wingWhistle;
+      bf[1] = t.thermalSwell;
+      bf[2] = t.cloudFlutter;
+      bf[3] = t.masterGain;
+      bf[4] = a1W;
+      bf[5] = a2W;
+      bf[6] = a3W;
+      bf[7] = a1T;
+      bf[8] = a2T;
+      bf[9] = a3T;
+      bf[10] = a1C;
+      bf[11] = a2C;
+      bf[12] = a3C;
+      bf[13] = whistlePanL;
+      bf[14] = whistlePanR;
+      bf[15] = t.reducedMotion ? 0 : TWO_PI * 0.28 * this.#invSr;
+      bf[16] = t.reducedMotion ? 0 : TWO_PI * 0.42 * this.#invSr;
+
+      w.ctrlI32[2] = t.monoAudio ? 1 : 0;
+      w.ctrlI32[3] = t.reducedMotion ? 1 : 0;
+      w.ctrlI32[4] = anyGust ? 1 : 0;
+
+      w.exports.render(frames);
+      if (frames === 128 && outL.length === 128 && outR.length === 128) {
+        outL.set(w.outL128);
+        outR.set(w.outR128);
+      } else {
+        const wL = w.outL;
+        const wR = w.outR;
+        for (let i = 0; i < frames; i++) {
+          outL[i] = wL[i] ?? 0;
+          outR[i] = wR[i] ?? 0;
+        }
+      }
+      this.#wasmMutated = true;
+      return;
+    }
+
+    if (this.#wasm !== null && this.#wasmMutated) {
+      this.#pullWasmStateToTs(this.#wasm);
+      this.#wasmMutated = false;
+    }
+    this.#tsMutated = true;
+
     const anyGust = this.#hasActiveGust();
 
     // Exact `0.0000` silent fast-path in vacuum or when stopped/settled.
@@ -445,6 +698,24 @@ export class SoaringWindEngine {
   }
 
   stats(): SoaringWindStats {
+    if (this.#wasm !== null && this.#wasmMutated) {
+      const w = this.#wasm;
+      const sf = w.stateF64;
+      let activeGusts = 0;
+      for (let i = 0; i < SOARING_WIND_MAX_GUSTS; i++) {
+        if ((w.gustActive[i] ?? 0) !== 0) activeGusts++;
+      }
+      return {
+        blocks: this.#blocks,
+        activeGusts,
+        gustCount: this.#gustCount,
+        whistleEnv: sf[1] ?? 0,
+        thermalEnv: sf[2] ?? 0,
+        cloudEnv: sf[3] ?? 0,
+        peakAbs: sf[19] ?? 0,
+      };
+    }
+
     let activeGusts = 0;
     for (let i = 0; i < this.#gusts.length; i++) {
       if (this.#gusts[i]?.active) activeGusts++;
