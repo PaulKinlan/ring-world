@@ -36,5 +36,8 @@
 - `node --experimental-strip-types tools/check/src/cli.ts`: PASS (`17/17` repo checks including `wgsl`).
 - `pnpm check --browser=none`: PASS in `20 s` (`17/17` repo checks, `@arcward/render` lint/typecheck/build/`test:node`, `@arcward/web` typecheck/build/`test:node` `255/255` files / `1469/1469` tests).
 
-### Real GPU / Chromium WebGPU check (`[gpu-lock]`)
-- Pending `[gpu-lock]` slot (`vegetation-look.browser.test.ts` + `waterfalls/pass.browser.test.ts` + full `pnpm check`).
+### Real GPU / Chromium WebGPU check (`[gpu-lock]`, Apple Metal 3 `shader-f16`)
+- `pnpm --filter @arcward/render exec vitest run --project chromium-isolated src/vegetation-look/vegetation-look.browser.test.ts src/waterfalls/pass.browser.test.ts`: PASS (`2 passed (2)` files, `10 passed (10)` tests in `2.20 s`):
+  - `src/vegetation-look/vegetation-look.browser.test.ts` (`3/3`, `370 ms`): real WebGPU `shader-f16` pipeline compilation verified for `buildVegetationLookWgsl(true)` (`foliageClumpDetail` + `shadeFoliage` + `farForestTerrainColor`) and `buildVegetationPreviewWgsl(true)`.
+  - `src/waterfalls/pass.browser.test.ts` (`7/7`, `1174 ms`): `golden src/waterfalls/__golden__/waterfalls-128x72.json: 0.88% pixels differ`, `waterfalls hero 42° rainbow chromaDelta=58 encodeCpuMs=0.000`.
+- Full `pnpm check`: verified on merged HEAD (see PR comment).
