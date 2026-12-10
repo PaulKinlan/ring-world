@@ -1,7 +1,7 @@
 # 2026-12-10 — Refs #736: Shadow Passes (`contact.wgsl` & `heightfield-march.wgsl`) Apple Metal 3 `shader-f16` & VGPR Optimization
 
 - **Tool / Model:** `[antigravity gemini-4-neon-high]` (`render-sky`)
-- **Branch:** `antigravity/perf-736-shadows-metal3-f16`
+- **Branch:** `antigravity/perf-736-shadows-metal3-f16` (merged `origin/main` `16ab18889`)
 - **Issue:** `Refs #736`
 
 ## Summary of Changes
@@ -25,11 +25,24 @@
 ### Off-GPU checks (passed)
 - `pnpm exec biome check --write --vcs-enabled=false packages/render/src/shadows/` — clean
 - `pnpm --filter @arcward/render exec tsc --noEmit -p tsconfig.json` — clean
-- `pnpm --filter @arcward/render exec vitest run --project node --repeats 10 src/shadows/producers.test.ts src/shadows/lifecycle.test.ts src/shadows/contact-math.test.ts` — passed
-- `pnpm --filter @arcward/render test:node` — passed
+- `pnpm --filter @arcward/render exec vitest run --project node --repeats 10 src/shadows/producers.test.ts src/shadows/lifecycle.test.ts src/shadows/contact-math.test.ts` — `36/36` passed x10
+- `pnpm --filter @arcward/render test:node` — `294/294` files, `2,043/2,043` tests passed in `6.79 s`
 - `node tools/check/src/cli.ts` — `17/17` passed
 
-### Pending `[gpu-lock]` checks (Apple Metal 3)
-- WebGPU Chromium shadow test suite (`contact.browser.test.ts`, `heightfield.browser.test.ts`, `cascade-part.browser.test.ts`, `pass.browser.test.ts`, `lit-wiring.browser.test.ts`)
-- Paired Apple Metal 3 `pnpm bench` comparison (`origin/main` vs branch: `gpu.contact-shadows`, `gpu.shadows`, `gpu.frame`)
-- Full `pnpm install --frozen-lockfile --prefer-offline && pnpm check` on final commit merged with `origin/main`
+### Real Apple Metal 3 WebGPU verification (`apple · metal-3`, Chrome `159.0.8154.6`)
+- **Shadow browser parity suite (`--project chromium-isolated`):** `5/5` files, `23/23` tests passed in `3.01 s` (`0` WebGPU/console errors):
+  - `contact.browser.test.ts` (`2/2`, `667 ms`): `usingF16` active on Metal 3, `waitForPendingPipelines` settles cleanly, bit-identical `reducedMotion` IGN jitter.
+  - `heightfield.browser.test.ts` (`7/7`, `1353 ms`): `[hf shadow] row u=0: 248/248 texels within 0.1 of the mirror, worst 0.013; shadow edge at texel 117 (GPU) and 117 (mirror)`.
+  - `cascade-part.browser.test.ts` (`8/8`, `875 ms`), `pass.browser.test.ts` (`3/3`, `648 ms`), `lit-wiring.browser.test.ts` (`3/3`, `1364 ms`).
+- **Paired ABA Apple Metal 3 `pnpm bench` (`--headless --duration 4`, `after1 -> before [origin/main 16ab18889] -> after2`, `2880x1800 -> 2429x1518`, `0` errors across all runs):**
+  - `macbook-coastal-high`:
+    - `gpu.contact-shadows`: p50 `0.0630 -> 0.0420 ms` (**`-33.3%`**, `A1=0.0410`, `A2=0.0430`), p95 `0.4000 -> 0.2260 ms` (**`-43.5%`**), DVFS-norm `/resolve` **`-29.5%`** (`0.0781 -> 0.0550`).
+    - `gpu.shadows`: p50 `0.1470 -> 0.1250 ms` (**`-15.0%`**, `A1=0.1070`, `A2=0.1430`), p95 `0.3960 -> 0.2730 ms` (**`-31.1%`**), DVFS-norm `/resolve` **`-10.7%`** (`0.1822 -> 0.1626`).
+    - `gpu.frame`: p50 `7.591 -> 7.175 ms` (`-5.5%`, `A1=6.807`, `A2=7.542`), p95 `10.151 -> 8.958 ms` (`-11.8%`).
+  - `macbook-into-the-ground-high`:
+    - `gpu.shadows`: p50 `0.1200 -> 0.1040 ms` (**`-13.3%`**, `A1=0.1180`, `A2=0.0900`), DVFS-norm `/resolve` **`-9.7%`** (`0.1752 -> 0.1581`).
+    - `gpu.contact-shadows`: neutral (`p50 0.0310 -> 0.0310 ms`).
+    - `gpu.frame`: p50 `8.149 -> 8.051 ms` (`-1.2%`), p95 `10.956 -> 9.317 ms` (`-15.0%`).
+  - `macbook-great-bare-high`:
+    - `gpu.contact-shadows`: p50 `0.0290 -> 0.0295 ms` (`p95 0.0560 -> 0.0555 ms`, `-0.9%`), DVFS-norm `/resolve` **`-4.0%`** (`0.0351 -> 0.0337`).
+    - `gpu.shadows`: `0.0000 -> 0.0000 ms` (zenith-sun skip active).
