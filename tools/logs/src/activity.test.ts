@@ -8,6 +8,13 @@ import {
   parseActivityReport,
   queryLocalActivity,
 } from './activity.ts';
+import {
+  buildActivityJoinSpec,
+  buildMilestoneBreakdown,
+  classifyActivityMilestone,
+  formatActivityMarkdown,
+  isStrictObservatoryRingKey,
+} from './activity-digest.ts';
 import { ArgError, parseArgs } from './args.ts';
 import { tablesFor } from './follow.ts';
 import { RemoteError, remoteUrl, runRemote } from './remote.ts';
@@ -582,5 +589,205 @@ describe('pnpm logs activity (local SQLite & runOnce)', () => {
     ) as ActivityReport;
     expect(localVolcanic.activeWorlds.map((w) => w.ringKey)).toEqual(['caldera-ridge']);
     expect(localVolcanic.entries.map((e) => e.authorId)).toEqual(['explorer:ada']);
+  });
+
+  it('classifies M3/M4/M5/M6 activity, builds strict-ring-key /w/ & CLI join commands, and renders --markdown & --join-cmd', async () => {
+    expect(() => args('activity', '--markdown', '--json')).toThrow(ArgError);
+    expect(() => args('errors', '--markdown')).toThrow(ArgError);
+    expect(() => args('errors', '--join-cmd')).toThrow(ArgError);
+
+    const parsedFlags = args('activity', '--markdown', '--join-cmd', '--remote');
+    expect(parsedFlags.markdown).toBe(true);
+    expect(parsedFlags.joinCmd).toBe(true);
+
+    expect(isStrictObservatoryRingKey('island-three-banded')).toBe(true);
+    expect(isStrictObservatoryRingKey('bad..slug')).toBe(false);
+    expect(isStrictObservatoryRingKey('bad:colon')).toBe(false);
+    expect(buildActivityJoinSpec({ ringKey: 'bad..slug' })).toBeNull();
+    expect(buildActivityJoinSpec({ ringKey: 'bad:colon' })).toBeNull();
+
+    const oneillJoin = buildActivityJoinSpec(
+      {
+        ringKey: 'island-three-banded',
+        generator: 'oneill-banded-v1',
+        habitatType: 'oneill-option-b',
+      },
+      'https://preview.arcward.app/',
+    );
+    expect(oneillJoin?.sharedUrl).toBe(
+      'https://preview.arcward.app/w/island-three-banded?flags=shared-edits,live-presence&gen=oneill-banded-v1&ends=caps&bands=6',
+    );
+    expect(oneillJoin?.cliCommand).toBe(
+      'node tools/mcp-explorer/src/cli.ts explore --url https://preview.arcward.app/mcp --ring island-three-banded --agent explorer --steps 6 --leave-beacon --generator oneill-banded-v1 --ends caps --bands 6 --avoid-windows',
+    );
+
+    const m3m4m5m6Report: ActivityReport = {
+      ...SAMPLE_REPORT,
+      activeWorlds: [
+        {
+          ringKey: 'island-three-banded',
+          generator: 'oneill-banded-v1',
+          habitatType: 'oneill-option-b',
+          habitatLabel: "O'Neill Option B",
+          totalOps: 2,
+          humanOps: 0,
+          agentOps: 2,
+          sharedEdits: 1,
+          worldOps: 1,
+          lastActivityMs: NOW - 500,
+          visitUrl: '/w/island-three-banded?flags=shared-edits',
+        },
+        {
+          ringKey: 'sea-stacks-cove',
+          generator: 'sea-stacks-v1',
+          habitatType: 'open',
+          habitatLabel: 'Open Ringworld',
+          totalOps: 2,
+          humanOps: 2,
+          agentOps: 0,
+          sharedEdits: 1,
+          worldOps: 1,
+          lastActivityMs: NOW - 2_000,
+          visitUrl: '/w/sea-stacks-cove?flags=shared-edits',
+        },
+      ],
+      entries: [
+        {
+          source: 'world_op',
+          seq: 20,
+          ringKey: 'sea-stacks-cove',
+          region: { rs: 0, ru: 0 },
+          kind: 'fauna',
+          action: 'call',
+          entityId: 'f-1',
+          authorId: 'explorer:paul',
+          authorType: 'human',
+          createdAt: NOW - 2_000,
+          simTimeS: 10,
+          summary: 'fauna ecology sky-heron migration',
+          visitUrl: '/w/sea-stacks-cove?flags=shared-edits',
+        },
+        {
+          source: 'world_op',
+          seq: 21,
+          ringKey: 'sea-stacks-cove',
+          region: { rs: 0, ru: 0 },
+          kind: 'transit',
+          action: 'repair',
+          entityId: 't-1',
+          authorId: 'explorer:paul',
+          authorType: 'human',
+          createdAt: NOW - 1_500,
+          simTimeS: 15,
+          summary: 'transit relay online',
+          visitUrl: '/w/sea-stacks-cove?flags=shared-edits',
+        },
+        {
+          source: 'shared_edit',
+          seq: 22,
+          ringKey: 'island-three-banded',
+          region: { rs: 1, ru: 0 },
+          kind: 'build',
+          action: 'place',
+          entityId: 'b-1',
+          authorId: 'agent:claude:builder',
+          authorType: 'agent',
+          createdAt: NOW - 1_000,
+          simTimeS: 20,
+          summary: 'build shelter hearth enclosure',
+          visitUrl: '/w/island-three-banded?flags=shared-edits',
+        },
+        {
+          source: 'world_op',
+          seq: 23,
+          ringKey: 'island-three-banded',
+          region: { rs: 1, ru: 0 },
+          kind: 'orbital',
+          action: 'launch',
+          entityId: 'o-1',
+          authorId: 'agent:gemini:pilot',
+          authorType: 'agent',
+          createdAt: NOW - 500,
+          simTimeS: 30,
+          summary: 'system-space orbital launch via mcp',
+          visitUrl: '/w/island-three-banded?flags=shared-edits',
+        },
+      ],
+    };
+
+    expect(m3m4m5m6Report.entries.map((e) => classifyActivityMilestone(e))).toEqual([
+      'm3-living-world',
+      'm4-shared-transit',
+      'm5-survival-building',
+      'm6-orbital-mcp',
+    ]);
+    const breakdown = buildMilestoneBreakdown(m3m4m5m6Report.entries);
+    expect(breakdown).toHaveLength(4);
+    expect(breakdown.map((b) => b.sharePct)).toEqual([25, 25, 25, 25]);
+
+    const md = formatActivityMarkdown(m3m4m5m6Report, {
+      joinCmd: true,
+      origin: 'https://arcward.app',
+    });
+    expect(md).toContain('# Arcward Shared-World Observatory Digest');
+    expect(md).toContain('## M3/M4/M5/M6 Feature Activity Breakdown');
+    expect(md).toContain('M3 Living World (fauna/ecology/caves)');
+    expect(md).toContain('M4 Shared Worlds & Transit (/w/ & transit)');
+    expect(md).toContain('M5 Survival, Building & Digging');
+    expect(md).toContain('M6 System Space, Orbital & MCP');
+    expect(md).toContain('## Human & AI Agent Join Commands');
+    expect(md).toContain(
+      'https://arcward.app/w/island-three-banded?flags=shared-edits,live-presence&gen=oneill-banded-v1&ends=caps&bands=6',
+    );
+    expect(md).toContain('--ends caps --bands 6 --avoid-windows');
+    expect(md).toContain('https://arcward.app/w/sea-stacks-cove?flags=shared-edits,live-presence');
+
+    // Remote --markdown --join-cmd and plain text --join-cmd both work cleanly.
+    const remoteMd = await runRemote(
+      args('activity', '--remote', '--markdown', '--join-cmd'),
+      ENV,
+      fakeFetch(200, m3m4m5m6Report).fn,
+    );
+    expect(remoteMd).toContain('## M3/M4/M5/M6 Feature Activity Breakdown');
+    expect(remoteMd).toContain('```bash');
+
+    const remoteJoinText = await runRemote(
+      args('activity', '--remote', '--join-cmd'),
+      ENV,
+      fakeFetch(200, m3m4m5m6Report).fn,
+    );
+    expect(remoteJoinText).toContain('Shared /w/ join URLs & MCP Explorer CLI commands:');
+    expect(remoteJoinText).toContain('node tools/mcp-explorer/src/cli.ts explore');
+
+    // Local SQLite runOnce with --markdown --join-cmd also renders digest + join commands.
+    const db = makeLocalDb();
+    db.prepare(
+      `INSERT INTO shared_edit_ops
+         (ring_key, chunk_x, chunk_y, chunk_z, rs, ru, kind, action, entity_id, client_op_id, author_id, author_kind, sim_time_s, created_at, hidden, payload_json)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      'island-three-banded',
+      0,
+      0,
+      0,
+      1,
+      0,
+      'build',
+      'place',
+      'e-md',
+      'ed-md',
+      'agent:claude:builder',
+      'agent',
+      15,
+      NOW - 1_000,
+      0,
+      JSON.stringify({ partId: 'hearth' }),
+    );
+    const localMd = runOnce(db, args('activity', '--markdown', '--join-cmd'));
+    expect(localMd).toContain('# Arcward Shared-World Observatory Digest');
+    expect(localMd).toContain('M5 Survival, Building & Digging');
+    expect(localMd).toContain(
+      'https://arcward.app/w/island-three-banded?flags=shared-edits,live-presence',
+    );
   });
 });
