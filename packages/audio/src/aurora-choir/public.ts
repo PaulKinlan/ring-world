@@ -25,3 +25,8 @@ export {
   mergeAuroraChoirSample,
   normalizeAuroraChoirSeed,
 } from './types.ts';
+export {
+  isAuroraChoirWasmAvailable,
+  isAuroraChoirWasmEnabled,
+  setAuroraChoirWasmEnabled,
+} from './wasm/index.ts';
