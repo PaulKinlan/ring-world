@@ -555,5 +555,44 @@ describe('ring-picker/panel (#1908)', () => {
 
     inst.destroy?.();
     expect(docListeners.get('arcward:habitat-changed')?.size ?? 0).toBe(0);
+
+    // Un-intercepted /w/ shared-world habitat URL fallback preserves shared mode and gen.
+    const sharedDoc = new FakeDocument();
+    vi.stubGlobal('document', sharedDoc as unknown as Document);
+    const sharedEl = sharedDoc.createElement('section');
+    sharedDoc.body.append(sharedEl);
+    const sharedNav: string[] = [];
+    const sharedState: UiState = {
+      ...makeTestState(),
+      ring: { ...makeTestState().ring, name: 'solstice-bay' },
+      address: {
+        ring: 'solstice-bay',
+        shared: true,
+        gen: 'oneill-banded-v1',
+        overrides: {},
+        flags: ['live-presence'],
+      },
+    };
+    const sharedInst = panel.mount({
+      api: {
+        presets: [{ id: 'great', name: 'Great' }],
+        initial: sharedState,
+        dev: false,
+        setTimeScale() {},
+        setTimeOfDay() {},
+        setMode() {},
+        navigate: (path: string) => sharedNav.push(path),
+      },
+      state: sharedState,
+      el: sharedEl as unknown as HTMLElement,
+      set() {},
+      toast() {},
+    } as unknown as PanelContext);
+    sharedEl.querySelector('[data-habitat="closed-habitat"]')?.click();
+    expect(sharedNav.at(-1)).toContain('/w/solstice-bay?');
+    expect(sharedNav.at(-1)).toContain('gen=oneill-banded-v1');
+    expect(sharedNav.at(-1)).toContain('ends=caps');
+    expect(sharedNav.at(-1)).toContain('bands=1');
+    sharedInst.destroy?.();
   });
 });

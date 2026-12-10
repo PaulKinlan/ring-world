@@ -363,8 +363,8 @@ export function normalizeOptionsPreferences(raw: unknown): OptionsPreferences {
   const rawOverrides = obj.flagOverrides;
   if (rawOverrides && typeof rawOverrides === 'object' && !Array.isArray(rawOverrides)) {
     for (const [key, val] of Object.entries(rawOverrides as Record<string, unknown>)) {
-      if (FORBIDDEN_KEYS.has(key)) continue;
       const clean = key.trim().toLowerCase();
+      if (FORBIDDEN_KEYS.has(key) || FORBIDDEN_KEYS.has(clean)) continue;
       if (!VALID_FLAG_RE.test(clean) || typeof val !== 'boolean') continue;
       flagOverrides[clean] = val;
     }

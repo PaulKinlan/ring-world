@@ -357,14 +357,17 @@ const panel: Panel = {
           intercepted = ev.defaultPrevented;
         }
         if (!intercepted) {
+          const addr = state.address;
           const nextOverrides: WorldAddress['overrides'] =
             choice.ends === 'caps'
               ? { ringClass: state.ring.ringClass, ends: 'caps', bands: choice.bands }
               : { ringClass: state.ring.ringClass };
           const formatted = formatAddress({
             ring: state.ring.name,
+            ...(addr?.shared ? { shared: true } : {}),
+            ...(addr?.gen !== undefined ? { gen: addr.gen } : {}),
             overrides: nextOverrides,
-            flags: state.address.flags,
+            flags: safeFlags(addr?.flags),
           });
           const dest = new URL(formatted, 'https://arcward.app');
           if (choice.ends === 'caps') {

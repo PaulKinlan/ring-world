@@ -485,14 +485,19 @@ function hasOtherOpenModal(doc: Document | undefined, ownDialog: Element | null)
   return hasOpenModalDialog(doc);
 }
 
-/** Guards collision-free `Alt+Shift+,` toggle hotkey against IME 229, repeats, editables, modals & Clean View. */
-export function shouldToggleOptionsDrawerKey(e: KeyboardEvent, doc: Document | undefined): boolean {
+/** Guards collision-free `Alt+Shift+,` toggle hotkey against IME 229, repeats, editables, other modals & Clean View. */
+export function shouldToggleOptionsDrawerKey(
+  e: KeyboardEvent,
+  doc: Document | undefined,
+  ownDialog: Element | null = null,
+): boolean {
   if (!e || !doc) return false;
   if (e.defaultPrevented || e.repeat || e.isComposing || e.keyCode === 229) return false;
   if (!e.altKey || !e.shiftKey || e.ctrlKey || e.metaKey) return false;
   if (e.code !== 'Comma' && e.key !== '<' && e.key !== ',') return false;
   if (isEditableKeyTarget(e.target, doc)) return false;
   if (isOptionsCleanViewActive(doc)) return false;
+  if (hasOtherOpenModal(doc, ownDialog)) return false;
   return true;
 }
 
@@ -1406,7 +1411,7 @@ export function attachOptionsDrawer(
         setOpen(false);
         return;
       }
-      if (shouldToggleOptionsDrawerKey(ev, doc)) {
+      if (shouldToggleOptionsDrawerKey(ev, doc, dialog)) {
         ev.preventDefault();
         setOpen(!open);
       }

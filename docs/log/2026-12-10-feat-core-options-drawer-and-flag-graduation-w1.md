@@ -12,6 +12,7 @@
   - `packages/ui/src/panels/ring-picker/panel.test.ts`: kept both `origin/main`'s `/w/` shared-world & malformed-preset navigation test and `#2219`'s Closed Habitat / 3-Land / 3-Window preset test.
 - Regenerated `README.md` via `pnpm --filter @arcward/web flags:doc` (`239 flags, 26 on by default`, adding `options-drawer`). Will re-run `flags:doc` against latest `origin/main` during the `[gpu-lock]` pass if upstream default-flag PRs land beforehand.
 - Kept `apps/web/src/flags/options-drawer.ts` opt-in (`?flags=options-drawer`, matching `3f19dce26` and `options-drawer.test.ts:315`) for zero overlap with open PRs `#4593` and `#4637`.
+- Addressed `@verifier` / `@audit-misc` Part-1 polish notes (`#10972`/`#10973`): preserved `shared: true`, `gen`, and `safeFlags(addr?.flags)` in `packages/ui/src/panels/ring-picker/panel.ts` habitat URL fallback (`panel.test.ts` verified), added `hasOtherOpenModal(doc, ownDialog)` guard to `shouldToggleOptionsDrawerKey` in `apps/web/src/options-drawer/boot.ts`, and checked `FORBIDDEN_KEYS.has(clean)` after `.toLowerCase()` in `apps/web/src/options-drawer/preferences.ts`.
 
 ## 2. Verification (Off-GPU)
 

@@ -317,7 +317,7 @@ describe('options-drawer & Wave 1 Flag Graduation (#10443, Refs #2219)', () => {
 
   it('normalizes options preferences safely, defends prototype pollution, and computes Wave 1 + URL override flags', () => {
     const poisoned = JSON.parse(
-      '{"__proto__":{"polluted":true},"flagOverrides":{"__proto__":true,"EXPEDITION-JOURNAL":true,"contextual-hud":false,"bad flag!":true},"audioMuted":true}',
+      '{"__proto__":{"polluted":true},"flagOverrides":{"__proto__":true,"__PROTO__":true,"EXPEDITION-JOURNAL":true,"contextual-hud":false,"bad flag!":true},"audioMuted":true}',
     );
     const norm = normalizeOptionsPreferences(poisoned);
     expect(norm.audioMuted).toBe(true);
@@ -622,6 +622,30 @@ describe('options-drawer & Wave 1 Flag Graduation (#10443, Refs #2219)', () => {
         env.doc as unknown as Document,
       ),
     ).toBe(false);
+    const otherModal = env.doc.createElement('dialog');
+    otherModal.open = true;
+    otherModal.setAttribute('open', '');
+    env.doc.body.appendChild(otherModal);
+    expect(
+      shouldToggleOptionsDrawerKey(
+        {
+          code: 'Comma',
+          key: '<',
+          altKey: true,
+          shiftKey: true,
+          ctrlKey: false,
+          metaKey: false,
+          repeat: false,
+          isComposing: false,
+          keyCode: 188,
+          defaultPrevented: false,
+          target: null,
+        } as unknown as KeyboardEvent,
+        env.doc as unknown as Document,
+        (dialog ?? null) as unknown as Element | null,
+      ),
+    ).toBe(false);
+    otherModal.remove();
     expect(
       shouldHandleOptionsDrawerEscape(
         {
