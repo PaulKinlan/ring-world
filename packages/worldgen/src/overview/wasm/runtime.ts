@@ -100,6 +100,7 @@ interface OverviewKernelRuntime {
   readonly outHeights: Float32Array;
   readonly outAlbedo: Uint8Array;
   lastRingKey: string | null;
+  lastCtxRef: RingContext | null;
 }
 
 let cachedBytes: Uint8Array<ArrayBuffer> | null = null;
@@ -172,6 +173,7 @@ function getRuntime(): OverviewKernelRuntime | null {
       outHeights: new Float32Array(buffer, 98304, CHUNK_TEXELS),
       outAlbedo: new Uint8Array(buffer, 114688, CHUNK_TEXELS * 4),
       lastRingKey: null,
+      lastCtxRef: null,
     };
     return runtime;
   } catch {
@@ -198,9 +200,10 @@ function ensureRingTables(rt: OverviewKernelRuntime, ctx: RingContext): boolean 
   ) {
     return false;
   }
-  if (rt.lastRingKey === ctx.ringKey) return true;
+  if (rt.lastCtxRef === ctx && rt.lastRingKey === ctx.ringKey) return true;
   // Clear before mutating shared linear-memory tables so a mid-loop abort never aliases the old key.
   rt.lastRingKey = null;
+  rt.lastCtxRef = null;
 
   for (let i = 0; i < BUILDER_OCTAVE_COUNT; i++) {
     rt.octH0Builder[i] = octaveStartH0(ctx.builderSeed, i);
@@ -227,6 +230,7 @@ function ensureRingTables(rt: OverviewKernelRuntime, ctx: RingContext): boolean 
     }
   }
   rt.lastRingKey = ctx.ringKey;
+  rt.lastCtxRef = ctx;
   return true;
 }
 
