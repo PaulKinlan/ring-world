@@ -8,6 +8,7 @@ import { packMigrationFlocksInto } from './model.ts';
 import {
   buildMigrationFlocksShaderWgsl,
   createMigrationFlocksPass,
+  deviceHasShaderF16,
   flag,
   MIGRATION_FLOCKS_HDR_CAP,
   MIGRATION_FLOCKS_PASS_ORDER,
@@ -18,12 +19,15 @@ import {
   createMigrationFlocksPackResult,
   createMigrationFlocksScratch,
   isMigrationFlockInOneillWindow,
+  isMigrationFlockPosInOneillWindow,
   isMigrationFlocksVacuum,
   MIGRATION_FLOCKS_INSTANCE_FLOATS,
   MIGRATION_FLOCKS_MAX_INSTANCES,
   MIGRATION_FLOCKS_ONEILL_CEIL_FRAC,
   MIGRATION_FLOCKS_VERTS_PER_INSTANCE,
+  migrationFlocksOneillBandPairCount,
   resolveMigrationFlocksAltitudeCeiling,
+  wrapMigrationFlocksAbsS,
 } from './types.ts';
 
 function makeMockDevice(hasF16: boolean) {
@@ -71,6 +75,11 @@ describe('MigrationFlocksPass (?flags=migration-flocks, order 312)', () => {
     expect(f32Code).toContain('alias mf16 = f32;');
 
     for (const src of [f32Code, f16Code]) {
+      expect(src).toContain('clampMigrationFlocksHdr(');
+      expect(src).toContain('const MF_HDR_CAP: f32 = 0.7;');
+      expect(src).not.toMatch(/\bdiscard\b/);
+      expect(src).not.toMatch(/\bnormalize\s*\(/);
+      expect(src).not.toMatch(/(\w+(?:\.\w+)*)\s*==\s*\1\b/);
       expect(src).not.toMatch(/\bpow\s*\(/);
       expect(src).not.toMatch(/\b(dpdx|dpdy|fwidth)\w*\s*\(/);
       expect(src).not.toMatch(/\bmeta\s*:/);
@@ -107,7 +116,25 @@ describe('MigrationFlocksPass (?flags=migration-flocks, order 312)', () => {
       2,
     );
 
-    for (const r of [smallOneill6, smallOneill3]) {
+    const smallOneillDefaulted: RingSpec = {
+      ...smallOneill6,
+      bands: undefined,
+      generator: '  ONeill-Banded-V1  ',
+    };
+    expect(migrationFlocksOneillBandPairCount(smallOneill6)).toBe(3);
+    expect(migrationFlocksOneillBandPairCount(smallOneill3)).toBe(3);
+    expect(migrationFlocksOneillBandPairCount(smallOneillDefaulted)).toBe(3);
+    expect(migrationFlocksOneillBandPairCount({ ...smallOneill6, bands: 1 })).toBe(0);
+    expect(migrationFlocksOneillBandPairCount({ ...smallOneill6, ends: 'rim', bands: 6 })).toBe(0);
+    expect(Number.isFinite(wrapMigrationFlocksAbsS({ ts0: 1e305, s: 12 }, circ))).toBe(true);
+    expect(
+      isMigrationFlockPosInOneillWindow(smallOneillDefaulted, { ts0: 0, s: circ * (3 / 12) }, 40),
+    ).toBe(true);
+    expect(
+      isMigrationFlockPosInOneillWindow(smallOneillDefaulted, { ts0: 0, s: circ * (1 / 12) }, 40),
+    ).toBe(false);
+
+    for (const r of [smallOneill6, smallOneill3, smallOneillDefaulted]) {
       expect(isMigrationFlockInOneillWindow(r, circ * (1 / 12), 40)).toBe(false);
       expect(isMigrationFlockInOneillWindow(r, circ * (3 / 12), 40)).toBe(true);
       expect(isMigrationFlockInOneillWindow(r, circ * (7 / 12), 40)).toBe(true);
@@ -383,11 +410,51 @@ describe('MigrationFlocksPass (?flags=migration-flocks, order 312)', () => {
       expect(pass.getStats().lastCoalesced).toBe(false);
       expect(pass.getLastUniforms()[0]).toBe(0);
       expect(pass.getLastUniforms()[7]).toBe(1);
+      expect(pass.getStats().lastUploadedBytes).toBeGreaterThan(0);
+
+      // Identical steady-state reducedMotion frame uploads 0 bytes and coalesces cleanly without standalone views.
+      const roCoalescedCtx: HifiFrameContext = {
+        ...baseCtx,
+        timeS: 999.0,
+        view: { ...baseCtx.view, timeS: 999.0 },
+        colorView: undefined as unknown as GPUTextureView,
+        depthView: undefined as unknown as GPUTextureView,
+        encoder: undefined as unknown as GPUCommandEncoder,
+        sharedColorPass: {
+          encoder: sharedPass as unknown as GPURenderPassEncoder,
+          hasDepth: false,
+          hasReadOnlyDepth: true,
+        },
+      };
+      pass.encode(roCoalescedCtx);
+      expect(pass.getStats().lastCoalesced).toBe(true);
+      expect(pass.getStats().drawCalls).toBe(1);
+      expect(pass.getStats().lastUploadedBytes).toBe(0);
 
       pass.destroy();
       expect(pass.usingF16).toBe(false);
+      expect(pass.getStats().lastUploadedBytes).toBe(0);
       expect(destroyed).toContain('migration-flocks.uniforms');
       expect(destroyed).toContain('migration-flocks.instances');
     }
+
+    // shader-f16 compile failure cleanly falls back to f32 pipeline.
+    expect(deviceHasShaderF16(null)).toBe(false);
+    const mock = makeMockDevice(true);
+    expect(deviceHasShaderF16(mock.device)).toBe(true);
+    let attempts = 0;
+    const f16FallbackDevice = {
+      ...mock.device,
+      createRenderPipelineAsync: async (desc: GPURenderPipelineDescriptor) => {
+        attempts++;
+        if (desc.label?.includes('f16')) throw new Error('simulated f16 compile error');
+        return { desc };
+      },
+    } as unknown as GPUDevice;
+    const fbPass = createMigrationFlocksPass();
+    await fbPass.init(f16FallbackDevice, ring);
+    expect(attempts).toBe(2);
+    expect(fbPass.usingF16).toBe(false);
+    fbPass.destroy();
   });
 });

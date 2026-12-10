@@ -150,6 +150,7 @@ describe('MigrationFlocksPass (WebGPU, ?flags=migration-flocks)', () => {
     view.set({ timeS: 70.0 }, true);
     const rm1 = await captureFrame(r);
     expect(diffRgbPixels(rm0.rgba, rm1.rgba)).toBe(0);
+    expect(pass.getStats().lastUploadedBytes).toBe(0);
     pass.setReducedMotion(false);
 
     // 3. O'Neill Option B cylinder renders safely within <= 0.85 * R ceiling.

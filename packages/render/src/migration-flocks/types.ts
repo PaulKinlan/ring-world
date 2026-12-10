@@ -1,8 +1,8 @@
 // Pure types, constants, vacuum honesty & O'Neill cylinder containment helpers for
 // M3 Seasonal Sky-Migration V-Formations & High-Altitude Thermal Flocks
 // (`?flags=migration-flocks`, verified-unused order 312 = PASS_ORDER.clouds + 2).
-import { floorMod, PASS_ORDER, type RingSpec } from '@arcward/core';
-import { isCappedCylinder, isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
+import { floorMod, PASS_ORDER, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
+import { isCappedCylinder, windowBandPairCount } from '../sky/oneill.ts';
 
 /** Feature flag gating M3 seasonal sky-migration V-formations & thermal flocks (`?flags=migration-flocks`). */
 export const MIGRATION_FLOCKS_FLAG = 'migration-flocks';
@@ -101,6 +101,7 @@ export interface MigrationFlocksPassStats {
   lastCoalesced: boolean;
   lastSkipReason: MigrationFlocksSkipReason;
   usingF16: boolean;
+  lastUploadedBytes: number;
 }
 
 /** Allocates reusable zero-GC scratch state for `packMigrationFlocksInto()`. */
@@ -163,29 +164,112 @@ export function resolveMigrationFlocksAltitudeCeiling(ring: RingSpec | null | un
 }
 
 /**
+ * Resolves the O'Neill Option B `(land + window)` band pair count for `ring` (`0` for open rings
+ * and Option A continuous land). Matches `windowBandPairCount` for explicit even (`6` -> `3`) and
+ * odd (`3` -> `3`) `bands >= 2` (capped `<= 12`), and normalizes omitted/non-finite `bands` on
+ * capped trimmed lowercase `'oneill-banded-v1'` to `3` pairs (`3L+3W`).
+ */
+export function migrationFlocksOneillBandPairCount(
+  ring:
+    | Pick<RingSpec, 'ends' | 'bands' | 'generator'>
+    | { readonly ends?: unknown; readonly bands?: unknown; readonly generator?: unknown }
+    | null
+    | undefined,
+): number {
+  if (ring?.ends !== 'caps') return 0;
+  const pairs = windowBandPairCount(ring);
+  if (pairs > 0) return pairs;
+  const rawBands = 'bands' in ring ? ring.bands : undefined;
+  const gen = typeof ring.generator === 'string' ? ring.generator.trim().toLowerCase() : '';
+  if (
+    gen === 'oneill-banded-v1' &&
+    (rawBands === undefined || typeof rawBands !== 'number' || !Number.isFinite(rawBands))
+  ) {
+    return 3;
+  }
+  return 0;
+}
+
+function isWindowStripPhase(sNorm: number, pairs: number): boolean {
+  if (pairs <= 0 || !Number.isFinite(sNorm)) return false;
+  return floorMod(floorMod(sNorm, 1) * pairs, 1) >= 0.5;
+}
+
+/**
+ * Overflow-safe modular circumferential coordinate for any `RingPos` (`ts0`, `s`) in `[0, circM)`,
+ * remaining finite even at extreme `ts0 = 1e305`.
+ */
+export function wrapMigrationFlocksAbsS(
+  pos: Pick<RingPos, 'ts0' | 's'> | null | undefined,
+  circM: number,
+): number {
+  if (
+    !pos ||
+    !Number.isFinite(pos.ts0) ||
+    !Number.isFinite(pos.s) ||
+    !Number.isFinite(circM) ||
+    circM <= 0
+  ) {
+    return Number.NaN;
+  }
+  const tiles = circM / TILE_BASE_M;
+  const tileS = floorMod(pos.ts0, tiles) * TILE_BASE_M;
+  return floorMod(tileS + floorMod(pos.s, circM), circM);
+}
+
+/**
  * Checks whether circumferential coordinate `absS` lies over an O'Neill Option B glass window strip
- * (normalizing even `6` & odd `3` bands -> `3L+3W` via `windowBandPairCount` / `isOneillWindowStrip`).
+ * (explicit even `6` / odd `3` bands and defaulted capped `oneill-banded-v1` -> `3L+3W`).
  * Used so warm thermal updraft columns form strictly over Land Strips rather than glass bays.
  */
 export function isMigrationFlockInOneillWindow(
   ring:
-    | Pick<RingSpec, 'ends' | 'bands' | 'circumferenceM'>
-    | { readonly ends?: unknown; readonly bands?: unknown; readonly circumferenceM?: number }
+    | Pick<RingSpec, 'ends' | 'bands' | 'circumferenceM' | 'generator'>
+    | {
+        readonly ends?: unknown;
+        readonly bands?: unknown;
+        readonly circumferenceM?: number;
+        readonly generator?: unknown;
+      }
     | null
     | undefined,
   absS: number,
   radiusM = 80,
 ): boolean {
-  if (!ring || windowBandPairCount(ring) <= 0) return false;
+  const pairs = migrationFlocksOneillBandPairCount(ring);
+  if (!ring || pairs <= 0) return false;
   const circ = ring.circumferenceM;
   if (!(typeof circ === 'number' && Number.isFinite(circ) && circ > 0)) return false;
-  const safeS = Number.isFinite(absS) ? absS : 0;
+  if (!Number.isFinite(absS)) return false;
   const safeR = Number.isFinite(radiusM) && radiusM > 0 ? radiusM : 0;
-  const sNorm = floorMod(safeS / circ, 1);
+  const sNorm = floorMod(absS / circ, 1);
   const margin = WINDOW_STRIP_MARGIN + Math.min(0.06, safeR / circ);
   return (
-    isOneillWindowStrip(ring, sNorm) ||
-    isOneillWindowStrip(ring, floorMod(sNorm - margin, 1)) ||
-    isOneillWindowStrip(ring, floorMod(sNorm + margin, 1))
+    isWindowStripPhase(sNorm, pairs) ||
+    isWindowStripPhase(sNorm - margin, pairs) ||
+    isWindowStripPhase(sNorm + margin, pairs)
   );
+}
+
+/** Multi-tile overflow-safe O'Neill Option B glass-bay exclusion helper for any `RingPos`. */
+export function isMigrationFlockPosInOneillWindow(
+  ring:
+    | Pick<RingSpec, 'ends' | 'bands' | 'circumferenceM' | 'generator'>
+    | {
+        readonly ends?: unknown;
+        readonly bands?: unknown;
+        readonly circumferenceM?: number;
+        readonly generator?: unknown;
+      }
+    | null
+    | undefined,
+  pos: Pick<RingPos, 'ts0' | 's'> | null | undefined,
+  radiusM = 80,
+): boolean {
+  if (!ring || !pos) return false;
+  const circ = ring.circumferenceM;
+  if (!(typeof circ === 'number' && Number.isFinite(circ) && circ > 0)) return false;
+  const absSM = wrapMigrationFlocksAbsS(pos, circ);
+  if (!Number.isFinite(absSM)) return false;
+  return isMigrationFlockInOneillWindow(ring, absSM, radiusM);
 }
