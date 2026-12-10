@@ -30,6 +30,7 @@ import {
   type RenderPassFactory,
   type RingSpec,
 } from '@arcward/core';
+import { applySharedColorViewport } from '../frame/hifi-hooks.ts';
 import { DynamicResolution } from './dynres.ts';
 import { jitterNdc } from './jitter.ts';
 import { MOTION_UNWRITTEN } from './reproject.ts';
@@ -42,17 +43,47 @@ import resolveComputeBodyWgsl from './resolve-compute.wgsl?raw';
  */
 export const flag = 'taa';
 
-export const RESOLVE_WGSL = `${FRAME_UNIFORMS_WGSL}\n${resolveBodyWgsl}`;
-export const RESOLVE_COMPUTE_WGSL = `${RESOLVE_WGSL}\n${resolveComputeBodyWgsl}`;
-const RESOLVE_COMPUTE_MOTION_WGSL = `${RESOLVE_WGSL}\n${resolveComputeBodyWgsl.replace(
+/** Largest linear HDR radiance preserved by `sane()` (matches `MAX_RADIANCE` in `resolve.wgsl`). */
+export const RESOLVE_MAX_RADIANCE = 60_000;
+
+/** Builds the render-path temporal resolve WGSL with optional `shader-f16` bounded blend math. */
+export function buildResolveWgsl(useShaderF16 = false): string {
+  const body = useShaderF16
+    ? resolveBodyWgsl
+        .replace('alias hf = f32;', 'alias hf = f16;')
+        .replace('alias hvec3 = vec3<f32>;', 'alias hvec3 = vec3<f16>;')
+    : resolveBodyWgsl;
+  return `${useShaderF16 ? 'enable f16;\n' : ''}${FRAME_UNIFORMS_WGSL}\n${body}`;
+}
+
+/** Builds the compute-path temporal resolve WGSL with optional `shader-f16` bounded blend math. */
+export function buildResolveComputeWgsl(useShaderF16 = false): string {
+  return `${buildResolveWgsl(useShaderF16)}\n${resolveComputeBodyWgsl}`;
+}
+
+export const RESOLVE_WGSL = buildResolveWgsl(false);
+export const RESOLVE_F16_WGSL = buildResolveWgsl(true);
+export const RESOLVE_COMPUTE_WGSL = buildResolveComputeWgsl(false);
+export const RESOLVE_COMPUTE_F16_WGSL = buildResolveComputeWgsl(true);
+
+const RESOLVE_COMPUTE_MOTION_BODY = resolveComputeBodyWgsl.replace(
   'if (params.mode.y <= 0.5)',
   'if (true)',
-)}`;
+);
+const RESOLVE_COMPUTE_MOTION_WGSL = `${RESOLVE_WGSL}\n${RESOLVE_COMPUTE_MOTION_BODY}`;
+const RESOLVE_COMPUTE_MOTION_F16_WGSL = `${RESOLVE_F16_WGSL}\n${RESOLVE_COMPUTE_MOTION_BODY}`;
 
 /** Floats in the ResolveParams uniform block of resolve.wgsl: three vec4. */
 const PARAM_FLOATS = 12;
 const WG_SIZE_X = 16;
 const WG_SIZE_Y = 4;
+const GPU_STAGE_VERTEX = 0x01;
+const GPU_STAGE_FRAGMENT = 0x02;
+const GPU_STAGE_COMPUTE = 0x04;
+const GPU_BUF_COPY_DST = 0x08;
+const GPU_BUF_UNIFORM = 0x40;
+const GPU_TEX_COPY_DST = 0x02;
+const GPU_TEX_BINDING = 0x04;
 const TEX_STORAGE_BINDING = 0x08;
 
 export interface ResolveOptions {
@@ -80,6 +111,11 @@ export interface ResolveOptions {
    * default) follows the tier. For the workbench and tests.
    */
   taa?: boolean;
+  /**
+   * WCAG `prefers-reduced-motion` toggle: suppresses sub-pixel camera jitter shimmer and
+   * extra negative-lobe sharpening while keeping temporal resolve active. Default false.
+   */
+  reducedMotion?: boolean;
 }
 
 /**
@@ -159,9 +195,11 @@ export class ResolvePass implements RenderPass {
   #clampMoving: number;
   #falloff: number;
   #taaOverride: boolean | undefined;
+  #reducedMotion: boolean;
   #reset = true;
 
   #device: GPUDevice | null = null;
+  #useShaderF16 = false;
   #layout: GPUBindGroupLayout | null = null;
   #resolve: GPURenderPipeline | null = null;
   #upscale: GPURenderPipeline | null = null;
@@ -182,6 +220,16 @@ export class ResolvePass implements RenderPass {
     null,
   ];
   readonly #csPending: boolean[] = [false, false, false, false, false, false, false, false];
+  readonly #csPromises: Array<Promise<void> | null> = [
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+  ];
   #sampler: GPUSampler | null = null;
   #paramsBuffer: GPUBuffer | null = null;
   /** 1x1, stands in for a missing motion or history target. */
@@ -234,7 +282,7 @@ export class ResolvePass implements RenderPass {
 
   readonly frameHooks: ResolveFrameHooks = {
     jitter: (frameIndex, width, height, quality, out) => {
-      if (this.taaFor(quality)) {
+      if (this.taaFor(quality) && !this.#reducedMotion) {
         jitterNdc(frameIndex, width, height, out);
       } else {
         out[0] = 0;
@@ -255,6 +303,45 @@ export class ResolvePass implements RenderPass {
     this.#clampMoving = finiteMin(opts.clampMoving ?? 1, 0, 1);
     this.#falloff = finiteMin(opts.sampleFalloff ?? 1.5, 0, 1.5);
     this.#taaOverride = opts.taa;
+    this.#reducedMotion = Boolean(opts.reducedMotion);
+  }
+
+  /** True when the active device enabled `shader-f16` bounded blend math. */
+  get usingF16(): boolean {
+    return this.#useShaderF16;
+  }
+
+  /** True when WCAG `prefers-reduced-motion` suppresses sub-pixel jitter and extra sharpening. */
+  get reducedMotion(): boolean {
+    return this.#reducedMotion;
+  }
+
+  /** Toggles WCAG `prefers-reduced-motion` mode, resetting temporal history on state changes. */
+  setReducedMotion(enabled: boolean): void {
+    const next = Boolean(enabled);
+    if (this.#reducedMotion !== next) {
+      this.#reducedMotion = next;
+      this.resetHistory();
+    }
+  }
+
+  /** Number of asynchronous specialized compute pipeline compilations currently in flight. */
+  get pendingSpecializedPipelineCount(): number {
+    let n = 0;
+    for (let i = 0; i < this.#csPending.length; i++) {
+      if (this.#csPending[i]) n++;
+    }
+    return n;
+  }
+
+  /** Resolves once all currently queued specialized compute pipelines have settled. */
+  async waitForPendingPipelines(): Promise<void> {
+    const active: Promise<void>[] = [];
+    for (let i = 0; i < this.#csPromises.length; i++) {
+      const p = this.#csPromises[i];
+      if (p) active.push(p);
+    }
+    if (active.length > 0) await Promise.all(active);
   }
 
   get sharpness(): number {
@@ -311,23 +398,42 @@ export class ResolvePass implements RenderPass {
   async init(device: GPUDevice, _ring: RingSpec): Promise<void> {
     this.destroy();
     const gen = ++this.#initGen;
+    const stageVertex =
+      typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.VERTEX : GPU_STAGE_VERTEX;
+    const stageFragment =
+      typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.FRAGMENT : GPU_STAGE_FRAGMENT;
+    const stageCompute =
+      typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.COMPUTE : GPU_STAGE_COMPUTE;
+    const bufUniformDst =
+      typeof GPUBufferUsage !== 'undefined'
+        ? GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
+        : GPU_BUF_UNIFORM | GPU_BUF_COPY_DST;
+    const texBindingDst =
+      typeof GPUTextureUsage !== 'undefined'
+        ? GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST
+        : GPU_TEX_BINDING | GPU_TEX_COPY_DST;
+    const useShaderF16 = Boolean(device.features?.has('shader-f16'));
+
     const layout = device.createBindGroupLayout({
       label: 'resolve',
       entries: [
         {
           binding: 0,
-          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+          visibility: stageVertex | stageFragment,
           buffer: { type: 'uniform' },
         },
-        { binding: 1, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
-        { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
-        { binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } },
-        { binding: 4, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
-        { binding: 5, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
-        { binding: 6, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
+        { binding: 1, visibility: stageFragment, buffer: { type: 'uniform' } },
+        { binding: 2, visibility: stageFragment, texture: { sampleType: 'float' } },
+        { binding: 3, visibility: stageFragment, texture: { sampleType: 'depth' } },
+        { binding: 4, visibility: stageFragment, texture: { sampleType: 'float' } },
+        { binding: 5, visibility: stageFragment, texture: { sampleType: 'float' } },
+        { binding: 6, visibility: stageFragment, sampler: { type: 'filtering' } },
       ],
     });
-    const module = device.createShaderModule({ label: 'resolve', code: RESOLVE_WGSL });
+    const module = device.createShaderModule({
+      label: 'resolve',
+      code: useShaderF16 ? RESOLVE_F16_WGSL : RESOLVE_WGSL,
+    });
     const pipelineLayout = device.createPipelineLayout({
       label: 'resolve',
       bindGroupLayouts: [layout],
@@ -357,23 +463,23 @@ export class ResolvePass implements RenderPass {
       csLayout = device.createBindGroupLayout({
         label: 'resolve compute',
         entries: [
-          { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-          { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-          { binding: 2, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
-          { binding: 3, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'depth' } },
-          { binding: 4, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
-          { binding: 5, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: 'float' } },
-          { binding: 6, visibility: GPUShaderStage.COMPUTE, sampler: { type: 'filtering' } },
+          { binding: 0, visibility: stageCompute, buffer: { type: 'uniform' } },
+          { binding: 1, visibility: stageCompute, buffer: { type: 'uniform' } },
+          { binding: 2, visibility: stageCompute, texture: { sampleType: 'float' } },
+          { binding: 3, visibility: stageCompute, texture: { sampleType: 'depth' } },
+          { binding: 4, visibility: stageCompute, texture: { sampleType: 'float' } },
+          { binding: 5, visibility: stageCompute, texture: { sampleType: 'float' } },
+          { binding: 6, visibility: stageCompute, sampler: { type: 'filtering' } },
           {
             binding: 7,
-            visibility: GPUShaderStage.COMPUTE,
+            visibility: stageCompute,
             storageTexture: { access: 'write-only', format: RENDER_TARGETS.history.format },
           },
         ],
       });
       csModule = device.createShaderModule({
         label: 'resolve compute',
-        code: RESOLVE_COMPUTE_WGSL,
+        code: useShaderF16 ? RESOLVE_COMPUTE_F16_WGSL : RESOLVE_COMPUTE_WGSL,
       });
       csPipelineLayout = device.createPipelineLayout({
         label: 'resolve compute',
@@ -394,6 +500,7 @@ export class ResolvePass implements RenderPass {
     if (gen !== this.#initGen) return;
     try {
       this.#device = device;
+      this.#useShaderF16 = useShaderF16;
       this.#layout = layout;
       this.#resolve = resolve;
       this.#upscale = upscale;
@@ -412,13 +519,13 @@ export class ResolvePass implements RenderPass {
       this.#paramsBuffer = device.createBuffer({
         label: 'resolve params',
         size: PARAM_FLOATS * 4,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        usage: bufUniformDst,
       });
       this.#blank = device.createTexture({
         label: 'resolve blank',
         size: { width: 1, height: 1 },
         format: 'rgba16float',
-        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+        usage: texBindingDst,
       });
       // As a motion target it reads "unwritten"; as a history its alpha 0 reads "empty".
       device.queue.writeTexture(
@@ -456,7 +563,7 @@ export class ResolvePass implements RenderPass {
     const needReset = taa && (this.#reset || !this.#wasTaa);
 
     const p = this.#params;
-    p[0] = this.#sharpness;
+    p[0] = this.#reducedMotion ? 0 : this.#sharpness;
     p[1] = this.#historyFrames;
     p[2] = this.#clampStill;
     p[3] = this.#clampMoving;
@@ -536,12 +643,16 @@ export class ResolvePass implements RenderPass {
       try {
         this.#color.view = out;
         pass = ctx.encoder.beginRenderPass(this.#desc);
+        applySharedColorViewport(pass, outW, outH, ctx.width, ctx.height);
         pass.setPipeline(taa ? resolve : upscale);
         pass.setBindGroup(0, group);
         pass.draw(3);
       } finally {
-        pass?.end();
-        this.#color.view = undefined as unknown as GPUTextureView;
+        try {
+          pass?.end();
+        } finally {
+          this.#color.view = undefined as unknown as GPUTextureView;
+        }
       }
     }
     this.#wasTaa = taa;
@@ -580,8 +691,10 @@ export class ResolvePass implements RenderPass {
     this.#csMotionModule = null;
     this.#csSpecs.fill(null);
     this.#csPending.fill(false);
+    this.#csPromises.fill(null);
     this.#sampler = null;
     this.#device = null;
+    this.#useShaderF16 = false;
     this.#reset = true;
     this.#wasTaa = false;
     this.#written.fill(Number.NaN);
@@ -729,14 +842,14 @@ export class ResolvePass implements RenderPass {
       if (hasMotion && !this.#csMotionModule) {
         this.#csMotionModule = device.createShaderModule({
           label: 'resolve compute motion',
-          code: RESOLVE_COMPUTE_MOTION_WGSL,
+          code: this.#useShaderF16 ? RESOLVE_COMPUTE_MOTION_F16_WGSL : RESOLVE_COMPUTE_MOTION_WGSL,
         });
       }
       const baseModule = hasMotion ? this.#csMotionModule : this.#csModule;
       if (layout && baseModule) {
         this.#csPending[k] = true;
         const gen = this.#initGen;
-        device
+        const p = device
           .createComputePipelineAsync({
             label: 'resolve csResolve',
             layout,
@@ -748,12 +861,21 @@ export class ResolvePass implements RenderPass {
           })
           .then(
             (pipe) => {
-              if (gen === this.#initGen) this.#csSpecs[k] = pipe;
+              if (gen === this.#initGen) {
+                this.#csSpecs[k] = pipe;
+                this.#csPending[k] = false;
+                this.#csPromises[k] = null;
+              }
             },
             () => {
-              // Keep the unspecialized fallback pipeline active if async specialization fails.
+              // Keep the unspecialized fallback pipeline active and allow retry if async specialization fails.
+              if (gen === this.#initGen) {
+                this.#csPending[k] = false;
+                this.#csPromises[k] = null;
+              }
             },
           );
+        this.#csPromises[k] = p;
       }
     }
     return fallback;
