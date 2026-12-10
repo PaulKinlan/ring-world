@@ -1,4 +1,4 @@
-import { INPUT_BUTTONS, type RingSpec } from '@arcward/core';
+import { INPUT_BUTTONS, type RingSpec, rotatingFrameAcceleration } from '@arcward/core';
 import { cylinderPresets, presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import { stepWorld } from '../core/sim.ts';
@@ -6,7 +6,12 @@ import { input } from '../core/test-fixtures.ts';
 import { createWorld, setMode, setRing, teleport } from '../core/world.ts';
 import { createCraftState, stepCraft } from '../craft/step.ts';
 import { system as fly } from '../fly/system.ts';
-import { createFlatGround, EYE_HEIGHT_M } from '../player/capsule.ts';
+import {
+  createFlatGround,
+  EYE_HEIGHT_M,
+  JUMP_VELOCITY_MPS,
+  STANDARD_GRAVITY_MPS2,
+} from '../player/capsule.ts';
 import { system as player, setPlayerGround } from '../player/system.ts';
 import { createGliderState, stepThermalGlide } from '../thermals/glide.ts';
 import type { ThermalSample } from '../thermals/types.ts';
@@ -66,10 +71,17 @@ describe("O'Neill cylinder interior physics wired into player, suit, and glider 
     const { spec } = ringSpecFromName('amber-hollow', presets.small);
     const ground = createFlatGround(spec.circumferenceM, 0);
 
-    // 1. Open ring walk jump: strictly zero Coriolis spinward drift and standard 1g apex (~1.0 m).
+    // 1. Open ring walk jump: standard 1g apex (~1.0 m). The ring spins too, so the jump still
+    // drifts spinward by the Coriolis effect: for a vertical jump launched at v0, the displacement
+    // after the flight time T = 2 v0 / g is (4/3) * omega * v0^3 / g^2, a couple of millimetres on
+    // this small ring and less on larger ones: far below anything a player can see.
     const openJump = runWalkJumpArc(spec, 0, 90);
     expect(openJump.maxRiseM).toBeCloseTo(1.0, 1);
-    expect(openJump.deltaSM).toBe(0);
+    const omega = spec.spinMps / spec.radiusM;
+    const g = spec.gravityG * STANDARD_GRAVITY_MPS2;
+    const analyticDrift = ((4 / 3) * omega * JUMP_VELOCITY_MPS ** 3) / g ** 2;
+    expect(openJump.deltaSM).toBeGreaterThan(analyticDrift * 0.7);
+    expect(openJump.deltaSM).toBeLessThan(analyticDrift * 1.3);
 
     // 2. Open ring glider at 100 m keeps standard ~1g effectiveG.
     const glider = createGliderState({ ts0: 10, s: 0, u: 0, h: 100 }, spec.circumferenceM);
@@ -107,7 +119,7 @@ describe("O'Neill cylinder interior physics wired into player, suit, and glider 
     expect(midJump.maxRiseM).toBeGreaterThan(floorJump.maxRiseM * 1.8);
     expect(midJump.maxRiseM).toBeLessThan(floorJump.maxRiseM * 2.2);
 
-    // Rising inside a spinning cylinder drifts spinward (+s) via comfort-scaled Coriolis.
+    // Rising inside a spinning cylinder drifts spinward (+s) by the full Coriolis effect.
     expect(floorJump.deltaSM).toBeGreaterThan(0.01);
     expect(midJump.deltaSM).toBeGreaterThan(floorJump.deltaSM);
 
@@ -159,11 +171,22 @@ describe("O'Neill cylinder interior physics wired into player, suit, and glider 
       stepCraft(axisSuit, island, ground, null, neutral, 1 / 60);
     }
 
-    // Near the central axis, effectiveG approaches microgravity (< 0.12 g) and vertical speed barely slows.
-    expect(axisSuit.effectiveG).toBeLessThan(0.12);
+    // Near the central axis the centrifugal term nearly vanishes, so effectiveG is far below the
+    // floor's, and it equals the exact rotating frame's value for the suit's state (the frame adds
+    // the Coriolis weight shift of the spinward speed the suit has gained).
+    const omegaIsland = island.spinMps / island.radiusM;
+    const axisFrame = rotatingFrameAcceleration(
+      island.radiusM,
+      omegaIsland,
+      axisSuit.pos.h,
+      axisSuit.velS,
+      axisSuit.velH,
+    );
+    expect(axisSuit.effectiveG).toBeCloseTo(-axisFrame.aH / STANDARD_GRAVITY_MPS2, 3);
+    expect(axisSuit.effectiveG).toBeLessThan(0.4);
     expect(lowSuit.effectiveG).toBeGreaterThan(0.9);
     expect(axisSuit.velH).toBeGreaterThan(lowSuit.velH + 3.5);
-    // Rising suit arc curves gently spinward (+s) via comfort-scaled Coriolis without blowing up.
+    // Rising suit arc curves spinward (+s) via the full Coriolis effect without blowing up.
     expect(axisSuit.velS).toBeGreaterThan(0.05);
     expect(axisSuit.velS).toBeLessThan(2.0);
   });
@@ -210,8 +233,19 @@ describe("O'Neill cylinder interior physics wired into player, suit, and glider 
       );
     }
 
-    // High near axis: effectiveG drops sharply (< 0.25 g) and polar sink rate is far gentler than near floor!
-    expect(highGlider.effectiveG).toBeLessThan(0.25);
+    // High near axis the apparent gravity of a body at rest would be tiny, but this glider flies
+    // spinward at 16 m/s, faster than the local rotation, so the exact frame gives it
+    // (omega r + v)^2 / r: still well below the floor's, and equal to the frame's value.
+    const omegaGlider = island.spinMps / island.radiusM;
+    const highFrame = rotatingFrameAcceleration(
+      island.radiusM,
+      omegaGlider,
+      highGlider.pos.h,
+      highGlider.velS,
+      highGlider.velH,
+    );
+    expect(highGlider.effectiveG).toBeCloseTo(-highFrame.aH / STANDARD_GRAVITY_MPS2, 3);
+    expect(highGlider.effectiveG).toBeLessThan(0.6);
     expect(lowGlider.effectiveG).toBeGreaterThan(0.95);
     expect(highGlider.velH).toBeGreaterThan(lowGlider.velH + 0.5);
 

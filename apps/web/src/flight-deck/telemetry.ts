@@ -374,11 +374,12 @@ export function computeFlightDeckTelemetry(input: FlightDeckInput): FlightDeckTe
     // gravity tapers linearly with radial distance from the spin axis g(h) = g_rim * (R - h) / R,
     // modulated by spinward velocity shift, with exact right-handed cylinder Coriolis.
     const effG = Math.max(0, effectiveGravityAt(safeSpec, altMslM, velS) / EARTH_G0_MPS2);
-    const cor = coriolisAcceleration(
-      safeSpec,
-      { vs: velS, vu: velU, vh: velH },
-      { comfortScale: 1 },
-    );
+    const cor = coriolisAcceleration(safeSpec, {
+      altitudeM: altMslM,
+      vs: velS,
+      vu: velU,
+      vh: velH,
+    });
     computedEffG = normZero(effG);
     deltaCentrifugalG = normZero(computedEffG - baseG);
     coriolisSpinwardMps2 = normZero(-cor.ah);
