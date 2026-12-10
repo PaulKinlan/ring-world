@@ -11,6 +11,22 @@ const WIND_PERIOD_M: f32 = 1024.0;
 const INV_WIND_PERIOD_M: f32 = 1.0 / 1024.0;
 const WIND_TAU: f32 = 6.283185307179586;
 
+// Metal-3 fast-math-safe ordered finite sanitizers (zero self-equality idioms).
+fn windSafeFinite(v: f32, limit: f32) -> f32 {
+  let ok = v >= -1e20 && v <= 1e20;
+  return select(0.0, clamp(v, -limit, limit), ok);
+}
+
+fn windSafeFinite2(v: vec2<f32>, limit: f32) -> vec2<f32> {
+  let ok = (v >= vec2<f32>(-1e20)) & (v <= vec2<f32>(1e20));
+  return select(vec2<f32>(0.0), clamp(v, vec2<f32>(-limit), vec2<f32>(limit)), ok);
+}
+
+fn windSafeUnit(v: f32) -> f32 {
+  let ok = v >= 0.0 && v <= 1e20;
+  return select(select(0.0, 1.0, v > 1e20), min(v, 1.0), ok);
+}
+
 fn windWrapPeriod(v: f32, period: f32, invPeriod: f32) -> f32 {
   let w = v - floor(v * invPeriod) * period;
   return select(0.0, w, w >= 0.0 && w < period);
@@ -65,10 +81,10 @@ fn windNoisePeriodic(coord: vec2<f32>, cellPeriod: f32, invPeriod: f32, mask: u3
 // Returns `vec3(velS, velU, gust01)`: horizontal wind velocity (m/s) and normalized gust 0..1.
 // Returns strict `vec3(0.0)` in still air (`length(wind.xy) < 1e-4 && wind.z <= 0.0`).
 fn windAt(worldSU: vec2<f32>, wind: vec4<f32>) -> vec3<f32> {
-  let baseVel = wind.xy;
+  let baseVel = windSafeFinite2(wind.xy, 1e4);
   let speed2 = dot(baseVel, baseVel);
-  let gustStrength = clamp(wind.z, 0.0, 1.0);
-  if (speed2 < 1e-8 && gustStrength <= 0.0) {
+  let gustStrength = windSafeUnit(wind.z);
+  if (!(speed2 >= 1e-8 && speed2 <= 1e20) && gustStrength <= 0.0) {
     return vec3<f32>(0.0);
   }
   let invSpeed = inverseSqrt(max(speed2, 1e-8));
@@ -76,7 +92,7 @@ fn windAt(worldSU: vec2<f32>, wind: vec4<f32>) -> vec3<f32> {
   // Keep a deterministic drift axis when only ambient gust turbulence is active.
   let dir = select(vec2<f32>(0.8574929, 0.51449576), baseVel * invSpeed, speed >= 1e-4);
   let perp = vec2<f32>(-dir.y, dir.x);
-  let t = wind.w;
+  let t = windSafeFinite(wind.w, 1e12);
 
   // Advect two coherent gust octaves downwind (64 m macro fronts + 32 m rolling streaks).
   let advDist = max(speed * 1.25, 1.5 * gustStrength) * t;
@@ -114,10 +130,10 @@ fn windOffsetFromSample(
   wind: vec4<f32>,
   sample: vec3<f32>,
 ) -> vec3<f32> {
-  let vel = sample.xy;
-  let gust = sample.z;
+  let vel = windSafeFinite2(sample.xy, 1e4);
+  let gust = windSafeUnit(sample.z);
   let velMag2 = dot(vel, vel);
-  if (velMag2 < 1e-8 && gust <= 0.0) {
+  if (!(velMag2 >= 1e-8 && velMag2 <= 1e20) && gust <= 0.0) {
     return vec3<f32>(0.0);
   }
 
@@ -125,17 +141,19 @@ fn windOffsetFromSample(
   let speed = velMag2 * invSpeed;
   let dir = select(vec2<f32>(0.8574929, 0.51449576), vel * invSpeed, speed >= 1e-4);
   let perp = vec2<f32>(-dir.y, dir.x);
-  let t = wind.w;
+  let t = windSafeFinite(wind.w, 1e12);
 
   // Use the spatially uniform base wind speed for frequency terms so phase gradients stay bounded
   // even at large `windTime`; local gust variations enter via bounded phase offset and amplitude.
-  let meanSpeed = min(length(wind.xy), 18.0);
+  let meanSpeed = min(length(windSafeFinite2(wind.xy, 1e4)), 18.0);
   let wsu = windWrapPeriod2(worldPos.xy, WIND_PERIOD_M, INV_WIND_PERIOD_M);
+  let safePhase = windSafeFinite(phase, 1e6);
+  let safeZ = windSafeFinite(worldPos.z, 1e6);
   let spatialWave = wsu.x * 0.24543693 + wsu.y * 0.14726216; // exact integer cycles over 1024 m (40, 24)
   let freqs = vec2<f32>(1.35 + 0.14 * meanSpeed, 2.15 + 0.11 * meanSpeed);
   let wrappedT = windWrapPeriod2(t * freqs, WIND_TAU, 1.0 / WIND_TAU);
-  let swayPhase = wrappedT.x + spatialWave + phase + gust * 1.6 + worldPos.z * 0.18;
-  let crossPhase = wrappedT.y - spatialWave * 0.75 + phase * 1.37 + gust * 2.2;
+  let swayPhase = wrappedT.x + spatialWave + safePhase + gust * 1.6 + safeZ * 0.18;
+  let crossPhase = wrappedT.y - spatialWave * 0.75 + safePhase * 1.37 + gust * 2.2;
 
   let leanAmp = min(speed * 0.055, 1.15);
   let oscAmp = (0.045 + 0.028 * min(speed, 14.0)) * (0.35 + 0.65 * gust);
@@ -148,7 +166,8 @@ fn windOffsetFromSample(
 }
 
 fn windOffset(worldPos: vec3<f32>, stiffness: f32, phase: f32, wind: vec4<f32>) -> vec3<f32> {
-  let flex = 1.0 - clamp(stiffness, 0.0, 1.0);
+  let stiffOk = stiffness >= -1e20 && stiffness <= 1e20;
+  let flex = select(0.0, 1.0 - clamp(stiffness, 0.0, 1.0), stiffOk);
   if (flex <= 0.0) {
     return vec3<f32>(0.0);
   }
@@ -165,14 +184,15 @@ fn windTreeDisplacement(
   phase: f32,
   wind: vec4<f32>,
 ) -> vec3<f32> {
-  let sway = clamp(swayWeight, 0.0, 1.0);
+  let sway = windSafeUnit(swayWeight);
   if (sway <= 0.0) {
     return vec3<f32>(0.0);
   }
   let bend = sway * sqrt(sway);
   let wSample = windAt(worldSU, wind);
-  let baseDisp = windOffsetFromSample(vec3<f32>(worldSU.x, worldSU.y, localPos.z), bend, phase, wind, wSample);
-  let leafMask = clamp(isLeaf, 0.0, 1.0);
+  let safeLocalZ = windSafeFinite(localPos.z, 1e4);
+  let baseDisp = windOffsetFromSample(vec3<f32>(worldSU.x, worldSU.y, safeLocalZ), bend, phase, wind, wSample);
+  let leafMask = windSafeUnit(isLeaf);
   if (leafMask <= 0.0) {
     return baseDisp;
   }
@@ -180,10 +200,12 @@ fn windTreeDisplacement(
   if (speed < 1e-4 && wSample.z <= 0.0) {
     return baseDisp;
   }
-  let t = wind.w;
-  let meanSpeed = min(length(wind.xy), 16.0);
+  let t = windSafeFinite(wind.w, 1e12);
+  let meanSpeed = min(length(windSafeFinite2(wind.xy, 1e4)), 16.0);
   let fFreq = 4.1 + 0.35 * meanSpeed;
-  let localArg = phase * 2.7 + localPos.x * 1.9 + localPos.y * 2.3 + localPos.z * 1.3;
+  let safePhase = windSafeFinite(phase, 1e6);
+  let safeLocalXY = windSafeFinite2(localPos.xy, 1e4);
+  let localArg = safePhase * 2.7 + safeLocalXY.x * 1.9 + safeLocalXY.y * 2.3 + safeLocalZ * 1.3;
   // Wrap each channel independently modulo TAU so non-integer frequency ratios never jump at 2pi.
   let fAngleBase = windWrapPeriod4(
     vec4<f32>(t * fFreq, t * (fFreq * 1.13), t * (fFreq * 0.79), 0.0),
@@ -209,9 +231,9 @@ fn windBladeDisplacementFromSample(
   wind: vec4<f32>,
   sample: vec3<f32>,
 ) -> vec3<f32> {
-  let lv = clamp(verticalFrac, 0.0, 1.0);
-  let flex = clamp(flexibility, 0.0, 1.0) * lv * lv;
-  if (flex <= 0.0 || bladeHeightM <= 0.0) {
+  let lv = windSafeUnit(verticalFrac);
+  let flex = windSafeUnit(flexibility) * lv * lv;
+  if (flex <= 0.0 || !(bladeHeightM > 0.0 && bladeHeightM <= 1e4)) {
     return vec3<f32>(0.0);
   }
   let raw = windOffsetFromSample(
@@ -222,7 +244,7 @@ fn windBladeDisplacementFromSample(
     sample,
   );
   let r2 = raw.x * raw.x + raw.y * raw.y;
-  if (r2 <= 0.0) {
+  if (!(r2 > 0.0 && r2 <= 1e20)) {
     return vec3<f32>(0.0);
   }
   let scaleH = min(bladeHeightM * 0.85, 1.4);
@@ -239,9 +261,9 @@ fn windBladeDisplacement(
   phase: f32,
   wind: vec4<f32>,
 ) -> vec3<f32> {
-  let lv = clamp(verticalFrac, 0.0, 1.0);
-  let flex = clamp(flexibility, 0.0, 1.0) * lv * lv;
-  if (flex <= 0.0 || bladeHeightM <= 0.0) {
+  let lv = windSafeUnit(verticalFrac);
+  let flex = windSafeUnit(flexibility) * lv * lv;
+  if (flex <= 0.0 || !(bladeHeightM > 0.0 && bladeHeightM <= 1e4)) {
     return vec3<f32>(0.0);
   }
   return windBladeDisplacementFromSample(

@@ -27,18 +27,30 @@ alias hvec4 = vec4<f32>;
 const ATMOS_INV_TWO_PI: f32 = 0.15915494309189535;
 const ATMOS_HDR_CAP: f32 = 32.0;
 
-// Hue-preserving finite HDR clamp: guards rgba16float HDR blending and Bloom against NaN/+Inf
-// fireflies while leaving normal physical aerial-perspective radiance in [0, ATMOS_HDR_CAP] bit-exact.
+// Metal-3 fast-math-safe hue-preserving finite HDR clamp: guards rgba16float HDR blending and
+// Bloom against NaN/+Inf fireflies while leaving physical radiance in [0, ATMOS_HDR_CAP] bit-exact.
 fn atmosClampHdr(rawCol: vec3<f32>) -> vec3<f32> {
-  let nonNeg = select(vec3<f32>(0.0), rawCol, rawCol >= vec3<f32>(0.0));
-  let peak = max(nonNeg.r, max(nonNeg.g, nonNeg.b));
+  let inRange = (rawCol >= vec3<f32>(0.0)) & (rawCol <= vec3<f32>(1e20));
+  let safe = select(
+    select(vec3<f32>(0.0), vec3<f32>(ATMOS_HDR_CAP), rawCol > vec3<f32>(1e20)),
+    rawCol,
+    inRange,
+  );
+  let peak = max(safe.r, max(safe.g, safe.b));
   if (peak <= ATMOS_HDR_CAP) {
-    return nonNeg;
+    return safe;
   }
-  if (peak > 1e30) {
-    return min(nonNeg, vec3<f32>(ATMOS_HDR_CAP));
-  }
-  return nonNeg * (ATMOS_HDR_CAP / peak);
+  return safe * (ATMOS_HDR_CAP / peak);
+}
+
+fn atmosSafeF16Vec3(v: vec3<f32>) -> hvec3 {
+  let ok = (v >= vec3<f32>(0.0)) & (v <= vec3<f32>(1024.0));
+  let clamped = select(
+    select(vec3<f32>(0.0), vec3<f32>(1024.0), v > vec3<f32>(1024.0)),
+    v,
+    ok,
+  );
+  return hvec3(clamped);
 }
 
 fn atmosFastAtanUnit(z: f32) -> f32 {
@@ -123,7 +135,7 @@ fn vs(@builtin(vertex_index) vid: u32) -> VOut {
   // Camera invViewProj column 2 is (0, 0, 0, 1/NEAR_M), so clip1.xyz / clip1.w scales
   // linearly across NDC and equals p / depth at any reversed-Z pixel depth.
   let clip1 = frame.invViewProj * vec4<f32>(x, y, 1.0, 1.0);
-  let validW = abs(clip1.w) > 1e-12;
+  let validW = abs(clip1.w) > 1e-12 && abs(clip1.w) <= 1e20;
   let safeW = select(1.0, clip1.w, validW);
   let ray = select(vec3<f32>(0.0, 0.0, 1.0), clip1.xyz / safeW, validW);
   let sunDir = vec3<f32>(atmos.localIllum.z, atmos.localIllum.w, atmos.localExtra.x);
@@ -134,14 +146,15 @@ fn vs(@builtin(vertex_index) vid: u32) -> VOut {
 }
 
 fn evalNearSlabLut(m1: f32, sunDot: f32, invRayLen: f32, verticalTau: f32) -> hvec4 {
-  let T1 = hf(exp(-m1 * verticalTau));
-  let nightGlow = hvec3(atmos.localExtra.yzw) * (hf(1.0) - T1);
-  let skyLight = hf(atmos.localIllum.x);
-  let hasSky = ATMOS_SKY_MODE == 1u || (ATMOS_SKY_MODE == 0u && atmos.localIllum.x > 1e-5);
+  let T1 = hf(exp(-min(max(m1 * verticalTau, 0.0), 80.0)));
+  let nightGlow = atmosSafeF16Vec3(atmos.localExtra.yzw) * (hf(1.0) - T1);
+  let skyLightF = select(0.0, min(atmos.localIllum.x, 1024.0), atmos.localIllum.x >= 0.0 && atmos.localIllum.x <= 1e20);
+  let skyLight = hf(skyLightF);
+  let hasSky = ATMOS_SKY_MODE == 1u || (ATMOS_SKY_MODE == 0u && skyLightF > 1e-5);
   if (hasSky) {
     let sunCos = clamp(sunDot * invRayLen, atmos.star.w, 1.0);
     let lutUv = atmosFastLutUv(m1, sunCos);
-    let scatterRgb = hvec3(textureSampleLevel(scatterLut, lutSampler, lutUv, 0.0).rgb);
+    let scatterRgb = atmosSafeF16Vec3(textureSampleLevel(scatterLut, lutSampler, lutUv, 0.0).rgb);
     return hvec4(max(scatterRgb * skyLight + nightGlow, hvec3(0.0)), T1);
   }
   return hvec4(max(nightGlow, hvec3(0.0)), T1);
@@ -164,7 +177,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     depthPx = clamp(depthPx, vec2<i32>(0), depthDims - vec2<i32>(1));
   }
   let depth = textureLoad(depthTex, depthPx, 0);
-  if (ATMOS_SLAB_MODE == 0u && depth <= 0.0) {
+  if (ATMOS_SLAB_MODE == 0u && !(depth > 0.0 && depth <= 1e20)) {
     return vec4<f32>(0.0, 0.0, 0.0, 1.0);
   }
 
@@ -173,6 +186,9 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let ray = in.raySun.xyz;
   let sunDot = in.raySun.w;
   let rayLenSq = dot(ray, ray);
+  if (!(rayLenSq > 1e-12 && rayLenSq <= 1e20)) {
+    return vec4<f32>(0.0, 0.0, 0.0, 1.0);
+  }
   let invRayLen = inverseSqrt(max(rayLenSq, 1e-12));
   let invDepth = 1.0 / max(depth, 1e-30);
   let distM = (rayLenSq * invRayLen) * invDepth;
@@ -317,7 +333,13 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
       let hitLight = lightSampleAtVec4x4(light0, light1, light2, light3, hitSNorm, hitUNorm);
       surfaceLit = hitLight.sunVisible * (0.35 + 0.65 * max(hitLight.sunDirLocal.z, 0.0));
     }
-    let farAtmos = atmosFarH(m2 * verticalTau, hvec3(tintRGB), hvec3(starCol), hf(surfaceLit));
+    let farLitF = select(0.0, min(surfaceLit, 1024.0), surfaceLit >= 0.0 && surfaceLit <= 1e20);
+    let farAtmos = atmosFarH(
+      m2 * verticalTau,
+      atmosSafeF16Vec3(tintRGB),
+      atmosSafeF16Vec3(starCol),
+      hf(farLitF),
+    );
     T2 = farAtmos.a;
     farScatter = farAtmos.rgb;
   }
@@ -332,8 +354,9 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
       let skyLight = atmos.localIllum.x;
       let sunCos = clamp(sunDot * invRayLen, atmos.star.w, 1.0);
       let near = skyNearAtmosphere(m1 * verticalTau, tintRGB, starCol, skyLight, atmos.localIllum.y, sunCos);
-      T1 = hf(near.transmittance);
-      nearScatter = max(hvec3(near.inScatter), hvec3(0.0));
+      let nearT = select(1.0, clamp(near.transmittance, 0.0, 1.0), near.transmittance >= 0.0 && near.transmittance <= 1.0);
+      T1 = hf(nearT);
+      nearScatter = atmosSafeF16Vec3(near.inScatter);
     } else {
       let near = evalNearSlabLut(m1, sunDot, invRayLen, verticalTau);
       T1 = near.a;
