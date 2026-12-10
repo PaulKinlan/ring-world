@@ -6,6 +6,7 @@ export {
   evaluateSurvivalGatherYield,
   type GravityTraversalCost,
   isSurvivalPosOnOptionBWindow,
+  isSurvivalVacuumRing,
   resolveSurvivalOptionBBandPairs,
   SURVIVAL_GATHER_YIELD_TABLE,
   SURVIVAL_MAX_GRAVITY_G,
@@ -15,6 +16,8 @@ export {
   type SurvivalGatherBaseYield,
   type SurvivalGatherNodeKind,
   type SurvivalGatherYieldResult,
+  snapSurvivalPosToLandStripInto,
+  wrapSurvivalAbsS,
 } from './exposure.ts';
 export { computeAlertLevel, createSurvivalState, stepSurvivalState } from './model.ts';
 export {

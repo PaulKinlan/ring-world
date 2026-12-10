@@ -13,6 +13,7 @@ export {
   type GravityTraversalCost,
   getSurvivalState,
   isSurvivalPosOnOptionBWindow,
+  isSurvivalVacuumRing,
   resolveSurvivalOptionBBandPairs,
   respawnAtShelter,
   restAtShelter,
@@ -41,6 +42,8 @@ export {
   setSurvivalEnabled,
   setSurvivalEnvironment,
   setSurvivalShelterPos,
+  snapSurvivalPosToLandStripInto,
   stepSurvivalState,
   survivalEnabled,
+  wrapSurvivalAbsS,
 } from './index.ts';

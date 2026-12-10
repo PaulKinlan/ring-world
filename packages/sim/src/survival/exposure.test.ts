@@ -10,8 +10,11 @@ import {
   evaluateSurvivalExposureInto,
   evaluateSurvivalGatherYield,
   isSurvivalPosOnOptionBWindow,
+  isSurvivalVacuumRing,
   resolveSurvivalOptionBBandPairs,
   SURVIVAL_GATHER_YIELD_TABLE,
+  snapSurvivalPosToLandStripInto,
+  wrapSurvivalAbsS,
 } from './index.ts';
 
 describe('sim-survival M5 Thermal Exposure, Option B Glass, Variable-G & Yield Tables (#4763)', () => {
@@ -182,5 +185,104 @@ describe('sim-survival M5 Thermal Exposure, Option B Glass, Variable-G & Yield T
     expect(highG.staminaDrainMultiplier).toBeGreaterThan(earthG.staminaDrainMultiplier);
     expect(highG.highGravityStrain).toBe(true);
     expect(lowG.jumpHeightFactor).toBeGreaterThan(earthG.jumpHeightFactor);
+  });
+
+  it('handles defaulted oneill-banded-v1 Option B bands, overflow-safe ts0 wrap, land-strip snap, and NaN exposure inputs', () => {
+    const base = ringSpecFromName('island-three-defaulted', { ringClass: 'bishop' }).spec;
+    const oneillDefaulted = {
+      ...base,
+      ends: 'caps' as const,
+      bands: undefined,
+      circumferenceM: 20_480,
+      radiusM: 3_259,
+      widthM: 32_000,
+      gravityG: 1.0,
+      generator: 'oneill-banded-v1' as const,
+    };
+    const oneillNanBands = { ...oneillDefaulted, bands: Number.NaN };
+    const oneillExplicitOptionA = { ...oneillDefaulted, bands: 1 };
+
+    expect(resolveSurvivalOptionBBandPairs(oneillDefaulted)).toBe(3);
+    expect(resolveSurvivalOptionBBandPairs(oneillNanBands)).toBe(3);
+    expect(resolveSurvivalOptionBBandPairs(oneillExplicitOptionA)).toBe(0);
+    expect(isSurvivalVacuumRing(base)).toBe(false);
+    expect(isSurvivalVacuumRing({ ...base, atmosphere: { ...base.atmosphere, density: 0 } })).toBe(
+      true,
+    );
+
+    const glassAbsS = oneillDefaulted.circumferenceM * (0.72 / 3);
+    const glassPos: RingPos = {
+      ts0: Math.floor(glassAbsS / 64),
+      s: glassAbsS % 64,
+      u: 18,
+      h: 12,
+    };
+    expect(isSurvivalPosOnOptionBWindow(oneillDefaulted, glassPos)).toBe(true);
+    expect(evaluateSurvivalGatherYield(oneillDefaulted, glassPos, 'forage-flora').allowed).toBe(
+      false,
+    );
+
+    // Extreme multi-tile ts0 must pre-wrap cleanly without overflowing into Infinity/NaN.
+    const tilesPerRing = oneillDefaulted.circumferenceM / 64; // 320 exact
+    const hugeTs0Pos: RingPos = {
+      ts0: tilesPerRing * 1e12 + glassPos.ts0,
+      s: glassPos.s,
+      u: 0,
+      h: 10,
+    };
+    expect(wrapSurvivalAbsS(hugeTs0Pos, oneillDefaulted.circumferenceM)).toBeCloseTo(glassAbsS, 3);
+    expect(isSurvivalPosOnOptionBWindow(oneillDefaulted, hugeTs0Pos)).toBe(true);
+    expect(
+      isSurvivalPosOnOptionBWindow(oneillDefaulted, {
+        ts0: Number.NaN,
+        s: 0,
+        u: 0,
+        h: 0,
+      }),
+    ).toBe(false);
+    expect(isSurvivalPosOnOptionBWindow(oneillDefaulted, glassPos, Number.NaN)).toBe(true);
+
+    // Zero-alloc land-strip snap pushes first-half glass, second-half glass, and low seam onto safe land.
+    const snapped: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+    for (const fracP of [0.01, 0.65, 0.85]) {
+      const sM = oneillDefaulted.circumferenceM * (fracP / 3);
+      const raw: RingPos = { ts0: Math.floor(sM / 64), s: sM % 64, u: -42, h: 9.5 };
+      expect(snapSurvivalPosToLandStripInto(oneillDefaulted, raw, snapped)).toBe(true);
+      expect(isSurvivalPosOnOptionBWindow(oneillDefaulted, snapped)).toBe(false);
+      expect(snapped.u).toBe(-42);
+      expect(snapped.h).toBe(9.5);
+    }
+    const safeLandAbsS = oneillDefaulted.circumferenceM * (0.25 / 3);
+    const safeLandPos: RingPos = {
+      ts0: Math.floor(safeLandAbsS / 64),
+      s: safeLandAbsS % 64,
+      u: 5,
+      h: 3,
+    };
+    expect(snapSurvivalPosToLandStripInto(oneillDefaulted, safeLandPos, snapped)).toBe(false);
+    expect(snapped).toEqual(safeLandPos);
+
+    // Non-finite exposure inputs must never poison SurvivalExposureSample outputs.
+    const sample = createSurvivalExposureSample();
+    evaluateSurvivalExposureInto(
+      oneillDefaulted,
+      glassPos,
+      {
+        ambientTempC: Number.NaN,
+        windMps: Number.POSITIVE_INFINITY,
+        wetness: Number.NaN,
+        sunVisible: Number.NaN,
+        enclosureFactor: Number.NaN,
+        hearthWarmth: Number.POSITIVE_INFINITY,
+      },
+      sample,
+    );
+    expect(Number.isFinite(sample.effectiveTempC)).toBe(true);
+    expect(Number.isFinite(sample.thermalComfort)).toBe(true);
+    expect(Number.isFinite(sample.warmthDeltaPerS)).toBe(true);
+    expect(Number.isFinite(sample.hydrationMultiplier)).toBe(true);
+    expect(Number.isFinite(sample.windChillC)).toBe(true);
+    expect(sample.onOptionBWindow).toBe(true);
+    expect(sample.forageAllowed).toBe(false);
   });
 });

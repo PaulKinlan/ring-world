@@ -4,10 +4,10 @@ import { measureBudget } from '@arcward/perfkit';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import { stepWorld } from '../core/sim.ts';
-import { createWorld, setMode, setRing, teleport } from '../core/world.ts';
+import { createWorld, DEFAULT_FOV_RAD, setMode, setRing, teleport } from '../core/world.ts';
 import { setCraftTier } from '../craft/state.ts';
-import { system as playerSystem, setPlayerGround } from '../player/system.ts';
-import { setWorldWater } from '../water/state.ts';
+import { getPlayerState, system as playerSystem, setPlayerGround } from '../player/system.ts';
+import { getWaterState, setWorldWater } from '../water/state.ts';
 import { system as waterSystem } from '../water/system.ts';
 import {
   BUDGET_SURVIVAL_TICK_MS,
@@ -17,6 +17,7 @@ import {
   DEFAULT_SURVIVAL_TUNING,
   drinkFreshwater,
   getSurvivalState,
+  isSurvivalPosOnOptionBWindow,
   respawnAtShelter,
   restAtShelter,
   SIM_SURVIVAL_FLAG,
@@ -544,5 +545,142 @@ describe('sim/survival (#1329)', () => {
     expect(Number.isFinite(s.lastFallSpeedMps)).toBe(true);
     expect(Number.isFinite(s.lastFallDamage)).toBe(true);
     expect(Number.isFinite(s.health)).toBe(true);
+  });
+
+  it('enforces Option B glass & vacuum dry drinking honesty, safe land-strip respawn with velocity/FOV reset, and overflow-safe light sampling', () => {
+    const base = ringSpecFromName('oneill-survival-polish', { ringClass: 'bishop' }).spec;
+    const oneillDefaulted = {
+      ...base,
+      ends: 'caps' as const,
+      bands: undefined,
+      circumferenceM: 20_480,
+      radiusM: 3_259,
+      widthM: 32_000,
+      gravityG: 1.0,
+      generator: 'oneill-banded-v1' as const,
+    };
+    const glassAbsS = oneillDefaulted.circumferenceM * (0.72 / 3);
+    const glassPos = { ts0: Math.floor(glassAbsS / 64), s: glassAbsS % 64, u: 0, h: 10 };
+    const landAbsS = oneillDefaulted.circumferenceM * (0.25 / 3);
+    const landPos = { ts0: Math.floor(landAbsS / 64), s: landAbsS % 64, u: 0, h: 10 };
+
+    // 1. Over an Option B glass bay, open surface drinking fails closed with 0 waterAt calls,
+    //    even if waterState.kind was stale 'river', while sealed canteen drinking still works.
+    const wGlass = createWorld([SIM_SURVIVAL_FLAG]);
+    setRing(wGlass, oneillDefaulted, glassPos, [0, 0]);
+    let glassWaterCalls = 0;
+    setWorldWater(wGlass, {
+      waterAt: () => {
+        glassWaterCalls++;
+        return { kind: 'river', surfaceM: 12, depthM: 2, flowS: 0, flowU: 0 };
+      },
+    });
+    const staleWater = getWaterState(wGlass) as {
+      kind: string;
+      feetDepthM: number;
+      surfaceM: number;
+    };
+    staleWater.kind = 'river';
+    staleWater.feetDepthM = 0.5;
+    staleWater.surfaceM = 12;
+
+    const glassSurv = getSurvivalState(wGlass);
+    glassSurv.hydration = 40;
+    expect(drinkFreshwater(wGlass, 25, false)).toBe(false);
+    expect(glassWaterCalls).toBe(0);
+    expect(glassSurv.hydration).toBe(40);
+    // Crouch-drinking tick over Option B glass must not hydrate either.
+    const crouchInput = emptyInputState();
+    crouchInput.buttons = INPUT_BUTTONS.crouch;
+    stepWorld(wGlass, [survivalSystem], crouchInput, { x: 0, y: 0 }, 1);
+    expect(glassSurv.hydration).toBeLessThanOrEqual(40);
+    // Sealed flask still works.
+    expect(drinkFreshwater(wGlass, 25, true)).toBe(true);
+    expect(glassSurv.hydration).toBeGreaterThan(60);
+
+    // 2. Option B glass bay couples sunlit radiant heat vs land strip when biomeHeatC is unset.
+    const wGlassSun = createWorld([SIM_SURVIVAL_FLAG]);
+    setRing(wGlassSun, oneillDefaulted, glassPos, [0, 0]);
+    setSurvivalEnvironment(wGlassSun, { sunVisible: 1 });
+    survivalSystem.tick(wGlassSun, 1);
+
+    const wLandSun = createWorld([SIM_SURVIVAL_FLAG]);
+    setRing(wLandSun, oneillDefaulted, landPos, [0, 0]);
+    setSurvivalEnvironment(wLandSun, { sunVisible: 1 });
+    survivalSystem.tick(wLandSun, 1);
+    expect(getSurvivalState(wGlassSun).ambientTempC).toBeGreaterThan(
+      getSurvivalState(wLandSun).ambientTempC + 4,
+    );
+
+    // 3. Vacuum ring blocks open surface drinking with 0 waterAt calls, and throwing waterAt fails safely.
+    const vacuumRing = { ...makeRing(), atmosphere: { ...base.atmosphere, density: 0 } };
+    const wVac = createWorld([SIM_SURVIVAL_FLAG]);
+    setRing(wVac, vacuumRing, { ts0: 2, s: 4, u: 0, h: 5 }, [0, 0]);
+    let vacWaterCalls = 0;
+    setWorldWater(wVac, {
+      waterAt: () => {
+        vacWaterCalls++;
+        return { kind: 'lake', surfaceM: 6, depthM: 2, flowS: 0, flowU: 0 };
+      },
+    });
+    expect(drinkFreshwater(wVac, 20, false)).toBe(false);
+    expect(vacWaterCalls).toBe(0);
+
+    const wThrow = createWorld([SIM_SURVIVAL_FLAG]);
+    setRing(wThrow, makeRing(), { ts0: 2, s: 4, u: 0, h: 5 }, [0, 0]);
+    setWorldWater(wThrow, {
+      waterAt: () => {
+        throw new Error('water adapter offline');
+      },
+    });
+    expect(drinkFreshwater(wThrow, 20, false)).toBe(false);
+
+    // 4. respawnAtShelter on Option B cylinder snaps fallback/glass pos onto safe Land Strip,
+    //    clears stale player velocity, and restores DEFAULT_FOV_RAD.
+    const wRespawn = createWorld([SIM_SURVIVAL_FLAG]);
+    setRing(wRespawn, oneillDefaulted, glassPos, [0, 0]);
+    setPlayerGround(wRespawn, {
+      heightAt: () => 0,
+      sweepCapsule: (_from, to) => ({ pos: { ...to } }),
+    });
+    stepWorld(wRespawn, [playerSystem, survivalSystem], emptyInputState(), { x: 0, y: 0 }, 1 / 60);
+    const pState = getPlayerState(wRespawn) as {
+      velS: number;
+      velU: number;
+      velH: number;
+      grounded: boolean;
+    } | null;
+    expect(pState).not.toBeNull();
+    if (pState) {
+      pState.velS = 22;
+      pState.velU = -14;
+      pState.velH = -30;
+      pState.grounded = false;
+    }
+    wRespawn.view.fovRad = DEFAULT_FOV_RAD + 0.25;
+    expect(respawnAtShelter(wRespawn)).toBe(true);
+    expect(isSurvivalPosOnOptionBWindow(oneillDefaulted, wRespawn.view.pos)).toBe(false);
+    expect(wRespawn.view.fovRad).toBe(DEFAULT_FOV_RAD);
+    expect(pState?.velS).toBe(0);
+    expect(pState?.velU).toBe(0);
+    expect(pState?.velH).toBe(0);
+    expect(pState?.grounded).toBe(true);
+
+    // 5. Degenerate ring circumferenceM <= 0 with registered shelter never yields NaN or shelter match,
+    //    and huge ts0 wraps cleanly into lightAtInto without Infinity/NaN.
+    const badSpec = { ...makeRing(), circumferenceM: 0 };
+    const wBad = createWorld([SIM_SURVIVAL_FLAG]);
+    setRing(wBad, badSpec, { ts0: 0, s: 0, u: 0, h: 5 }, [0, 0]);
+    setSurvivalShelterPos(wBad, { ts0: 0, s: 0, u: 0, h: 3 }, 20);
+    expect(restAtShelter(wBad)).toBe(false);
+    survivalSystem.tick(wBad, 1 / 60);
+    expect(getSurvivalState(wBad).sheltered).toBe(false);
+    expect(Number.isFinite(getSurvivalState(wBad).ambientTempC)).toBe(true);
+
+    const wHugeTs0 = createWorld([SIM_SURVIVAL_FLAG]);
+    const validSpec = makeRing();
+    setRing(wHugeTs0, validSpec, { ts0: 1e307, s: 12, u: 0, h: 10 }, [0, 0]);
+    survivalSystem.tick(wHugeTs0, 1 / 60);
+    expect(Number.isFinite(getSurvivalState(wHugeTs0).ambientTempC)).toBe(true);
   });
 });
