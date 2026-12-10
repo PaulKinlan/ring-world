@@ -15,6 +15,23 @@ export {
   type BuildersGateSkipReason,
   type BuildersGateState,
 } from './builders-gate/types.ts';
+export {
+  buildCloudGloriesShaderWgsl,
+  CLOUD_GLORIES_SHADER_F16_WGSL,
+  CLOUD_GLORIES_SHADER_WGSL,
+  CloudGloriesPass,
+  type CloudGloriesPassOptions,
+  createCloudGloriesPass,
+} from './cloud-glories/pass.ts';
+export {
+  CLOUD_GLORIES_FLAG,
+  CLOUD_GLORIES_HDR_CAP,
+  CLOUD_GLORIES_PASS_ORDER,
+  type CloudGloriesDebugOverride,
+  type CloudGloriesHabitatMode,
+  type CloudGloriesPassStats,
+  type CloudGloriesSkipReason,
+} from './cloud-glories/types.ts';
 export { createGpu, type Gpu, NoWebGpuError } from './device/device.ts';
 export {
   attachVramTracker,
@@ -51,6 +68,40 @@ export type { PostToneMapHook } from './frame/tonemap.ts';
 export { defaultLight, type LightFill } from './frame/uniforms.ts';
 export { REBASE_M } from './frame/view.ts';
 export {
+  buildMigrationFlocksShaderWgsl,
+  createMigrationFlocksPass,
+  MIGRATION_FLOCKS_SHADER_F16_WGSL,
+  MIGRATION_FLOCKS_SHADER_WGSL,
+  type MigrationFlocksDebugOverride,
+  MigrationFlocksPass,
+  type MigrationFlocksPassOptions,
+} from './migration-flocks/pass.ts';
+export {
+  MIGRATION_FLOCKS_FLAG,
+  MIGRATION_FLOCKS_HDR_CAP,
+  MIGRATION_FLOCKS_PASS_ORDER,
+  type MigrationFlocksPackOptions,
+  type MigrationFlocksPassStats,
+  type MigrationFlocksSkipReason,
+  type MigrationFlocksState,
+  type MigrationSeasonQuarter,
+} from './migration-flocks/types.ts';
+export {
+  createOrbitalRelaysPass,
+  ORBITAL_RELAYS_SHADER_F16_WGSL,
+  ORBITAL_RELAYS_SHADER_WGSL,
+  OrbitalRelaysPass,
+} from './orbital-relays/pass.ts';
+export {
+  ORBITAL_RELAYS_FLAG,
+  ORBITAL_RELAYS_MAX_HDR,
+  ORBITAL_RELAYS_PASS_ORDER,
+  type OrbitalRelaysHabitatMode,
+  type OrbitalRelaysOptions,
+  type OrbitalRelaysOverride,
+  type OrbitalRelaysSkipReason,
+} from './orbital-relays/types.ts';
+export {
   createRimLaunchPlumesPass,
   RIM_LAUNCH_PLUMES_SHADER_F16_WGSL,
   RIM_LAUNCH_PLUMES_SHADER_WGSL,
@@ -65,6 +116,24 @@ export {
   type RimLaunchOverride,
   type RimLaunchSkipReason,
 } from './rim-launch-plumes/types.ts';
+export {
+  buildRimWallPlumesShaderWgsl,
+  createRimWallPlumesPass,
+  RIM_WALL_PLUMES_SHADER_F16_WGSL,
+  RIM_WALL_PLUMES_SHADER_WGSL,
+  type RimWallPlumesDebugOverride,
+  RimWallPlumesPass,
+  type RimWallPlumesPassOptions,
+} from './rim-wall-plumes/pass.ts';
+export {
+  RIM_WALL_PLUMES_FLAG,
+  RIM_WALL_PLUMES_HDR_CAP,
+  RIM_WALL_PLUMES_PASS_ORDER,
+  type RimWallPlumesHabitatMode,
+  type RimWallPlumesPackOptions,
+  type RimWallPlumesPassStats,
+  type RimWallPlumesSkipReason,
+} from './rim-wall-plumes/types.ts';
 export * from './shadow-squares/public.ts';
 export {
   type BuildOneillCylinderOptions,

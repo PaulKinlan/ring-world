@@ -40,6 +40,13 @@ function goTour(api: UiApi, a: WorldAddress, win: Window | null = null): void {
 export const RING_PICKER_STYLE_ID = 'aw-ring-picker-style';
 
 export const RING_PICKER_CSS = `
+.aw-panel.aw-p-ring-picker[hidden],
+html.aw-clean .aw-panel.aw-p-ring-picker,
+body.aw-clean .aw-panel.aw-p-ring-picker,
+body:has(.aw-ui.aw-clean) .aw-panel.aw-p-ring-picker,
+.aw-ui.aw-clean .aw-panel.aw-p-ring-picker {
+  display: none;
+}
 .aw-p-ring-picker .aw-keep-view-row {
   gap: 0.35em;
   align-items: center;
@@ -98,25 +105,46 @@ export const RING_PICKER_CSS = `
   .aw-p-ring-picker,
   .aw-p-ring-picker *,
   .aw-p-ring-picker input.aw-keep-view::before {
-    transition: none !important;
-    animation: none !important;
-    scroll-behavior: auto !important;
+    transition: none;
+    animation: none;
+    scroll-behavior: auto;
   }
 }
 @media (forced-colors: active) {
+  .aw-panel.aw-p-ring-picker {
+    forced-color-adjust: auto;
+    background: Canvas;
+    color: CanvasText;
+    border-color: CanvasText;
+  }
   .aw-p-ring-picker button,
-  .aw-p-ring-picker select {
+  .aw-p-ring-picker button:hover:not(:disabled) {
     forced-color-adjust: auto;
     border: 1px solid ButtonText;
     background: ButtonFace;
     color: ButtonText;
   }
-  .aw-p-ring-picker button[aria-pressed="true"] {
+  .aw-p-ring-picker select {
+    forced-color-adjust: auto;
+    border: 1px solid FieldText;
+    background: Field;
+    color: FieldText;
+  }
+  .aw-p-ring-picker button[aria-pressed="true"],
+  .aw-p-ring-picker button[aria-pressed="true"]:hover:not(:disabled) {
     border: 2px solid Highlight;
     background: Highlight;
     color: HighlightText;
   }
-  .aw-p-ring-picker input.aw-keep-view::before {
+  .aw-p-ring-picker button:disabled,
+  .aw-p-ring-picker select:disabled {
+    background: ButtonFace;
+    color: GrayText;
+    border-color: GrayText;
+    opacity: 1;
+  }
+  .aw-p-ring-picker input.aw-keep-view::before,
+  .aw-p-ring-picker input.aw-keep-view:hover:not(:disabled)::before {
     background: Canvas;
     border-color: ButtonText;
   }

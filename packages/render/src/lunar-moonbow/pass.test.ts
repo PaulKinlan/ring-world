@@ -425,4 +425,99 @@ describe('lunar-moonbow pass & model', () => {
     console.info(`cpu.lunar-moonbow packLunarMoonbowInto = ${perFrameMs.toFixed(4)} ms/frame`);
     expect(perFrameMs).toBeLessThan(0.5);
   });
+
+  it('declares VS depthTex Early-Z zCutoff, binds depthTex to VERTEX|FRAGMENT, and picks ro-depth pipeline when hasReadOnlyDepth is true', async () => {
+    for (const src of [LUNAR_MOONBOW_SHADER_WGSL, LUNAR_MOONBOW_SHADER_F16_WGSL]) {
+      const vsBody = src.slice(src.indexOf('fn vs('), src.indexOf('fn fs('));
+      expect(vsBody).toContain('textureDimensions(depthTex, 0)');
+      expect(vsBody).toContain(
+        'out.pos = vec4<f32>(ndc, select(zCutoff, 2.0, depthTexMissing), 1.0);',
+      );
+    }
+
+    const gpu = createFakeGpu();
+    const bglEntries: GPUBindGroupLayoutEntry[][] = [];
+    const origCreateBgl = gpu.device.createBindGroupLayout.bind(gpu.device);
+    gpu.device.createBindGroupLayout = ((desc: GPUBindGroupLayoutDescriptor) => {
+      bglEntries.push([...desc.entries]);
+      return origCreateBgl(desc);
+    }) as GPUDevice['createBindGroupLayout'];
+
+    const pipelineDescs: GPURenderPipelineDescriptor[] = [];
+    const pipelines: GPURenderPipeline[] = [];
+    const origCreatePipe = gpu.device.createRenderPipelineAsync.bind(gpu.device);
+    gpu.device.createRenderPipelineAsync = (async (desc: GPURenderPipelineDescriptor) => {
+      pipelineDescs.push(desc);
+      await origCreatePipe(desc);
+      const pipe = {
+        label: desc.label ?? `lm-${pipelineDescs.length}`,
+      } as unknown as GPURenderPipeline;
+      pipelines.push(pipe);
+      return pipe;
+    }) as GPUDevice['createRenderPipelineAsync'];
+
+    const ring = makeOpenRing();
+    const pass = createLunarMoonbowPass();
+    await pass.init(gpu.device, ring);
+
+    expect(bglEntries[0]?.find((e) => e.binding === 1)?.visibility).toBe(0x3);
+    expect(pipelineDescs).toHaveLength(2);
+    expect(pipelineDescs[0]?.depthStencil).toBeUndefined();
+    expect(pipelineDescs[1]?.depthStencil).toMatchObject({
+      format: 'depth32float',
+      depthWriteEnabled: false,
+      depthCompare: 'greater-equal',
+    });
+
+    pass.setDebugOverride({
+      sunElevRad: -0.5,
+      archLightDir: [-0.88, 0, 0.47],
+      humidity: 0.85,
+      strength: 0.95,
+    });
+    const view = makeView({ yaw: 0, pitch: 0.12 });
+
+    const roUsed: GPURenderPipeline[] = [];
+    const roCtx = gpu.makeCtx(ring, view, { shared: 'readonly-depth' }) as unknown as {
+      sharedColorPass?: {
+        encoder: GPURenderPassEncoder;
+        hasDepth: boolean;
+        hasReadOnlyDepth: boolean;
+      };
+    };
+    const roEnc = roCtx.sharedColorPass?.encoder;
+    expect(roEnc).toBeDefined();
+    if (roEnc && roCtx.sharedColorPass) {
+      roCtx.sharedColorPass.hasDepth = true;
+      roCtx.sharedColorPass.hasReadOnlyDepth = true;
+      const origSet = roEnc.setPipeline.bind(roEnc);
+      roEnc.setPipeline = ((p: GPURenderPipeline) => {
+        roUsed.push(p);
+        origSet(p);
+      }) as GPURenderPassEncoder['setPipeline'];
+    }
+    pass.encode(roCtx as unknown as Parameters<typeof pass.encode>[0]);
+    expect(pass.lastCoalesced).toBe(true);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(roUsed[0]).toBe(pipelines[1]);
+
+    const depthlessUsed: GPURenderPipeline[] = [];
+    const dlCtx = gpu.makeCtx(ring, view, { shared: 'none' });
+    const origBegin = dlCtx.encoder.beginRenderPass.bind(dlCtx.encoder);
+    dlCtx.encoder.beginRenderPass = ((desc: GPURenderPassDescriptor) => {
+      const rp = origBegin(desc);
+      const origSet = rp.setPipeline.bind(rp);
+      rp.setPipeline = ((p: GPURenderPipeline) => {
+        depthlessUsed.push(p);
+        origSet(p);
+      }) as GPURenderPassEncoder['setPipeline'];
+      return rp;
+    }) as GPUCommandEncoder['beginRenderPass'];
+    pass.encode(dlCtx);
+    expect(pass.lastCoalesced).toBe(false);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(depthlessUsed[0]).toBe(pipelines[0]);
+
+    pass.destroy();
+  });
 });

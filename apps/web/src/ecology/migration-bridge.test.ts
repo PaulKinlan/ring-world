@@ -2,7 +2,7 @@ import { type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { cylinderPresets, ringSpecFromName } from '@arcward/ringspec';
 import { listWorldGenerators } from '@arcward/worldgen';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
 import { attachEcologyHud, ECOLOGY_HUD_EVENT, type EcologyHudSnapshot } from './boot.ts';
 import {
@@ -145,7 +145,10 @@ describe('M3 Live Seasonal Migration Corridors & Option B Ecology Bridge (apps/w
     expect(glassSnap?.migrationIntensity).toBe(0);
     expect(glassSnap?.migrationHeadingLabel).toBe('local');
 
-    await new Promise((r) => setTimeout(r, 25));
+    await vi.waitFor(() => expect(portPayloads.length).toBeGreaterThanOrEqual(2), {
+      interval: 1,
+      timeout: 5_000,
+    });
     const latestRender = portPayloads.at(-1);
     expect(latestRender?.type).toBe('setState');
     if (latestRender?.type === 'setState') {

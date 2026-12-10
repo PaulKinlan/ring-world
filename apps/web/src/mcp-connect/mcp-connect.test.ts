@@ -460,4 +460,87 @@ describe('mcp-connect Alt+Shift+N hotkey guard, CSS compliance & headless lifecy
     expect(handle.isOpen()).toBe(false);
     expect(captureListeners.size).toBe(0);
   });
+
+  it('v7 normalizes defaulted oneill-banded-v1 & odd bands: 3 to 3L+3W across CLI & prompts, covers >= 24 live generators, and enforces body.aw-clean & forced-colors parity', () => {
+    // Defaulted oneill-banded-v1 (omitted bands) & odd bands: 3 both normalize to 3L+3W (6 strips).
+    const defaulted = describeOptionBBands({ ends: 'caps', generator: 'oneill-banded-v1' });
+    expect(defaulted.isOptionB).toBe(true);
+    expect(defaulted.bandPairs).toBe(3);
+    expect(defaulted.totalStrips).toBe(6);
+    expect(defaulted.stripLabel).toBe('3L+3W Option B');
+    expect(buildOptionBPreviewHint({ ends: 'caps', generator: 'oneill-banded-v1' })).toContain(
+      '3L+3W (6 alternating Land/Window strips)',
+    );
+
+    const defaultedSnips = buildMcpExplorerCliSnippets({
+      origin: 'https://arcward.app',
+      ringName: 'island-three',
+      spec: { ends: 'caps', generator: 'oneill-banded-v1' },
+    });
+    expect(defaultedSnips.find((s) => s.id === 'explore')?.command).toContain(
+      '--generator oneill-banded-v1 --ends caps --bands 6 --avoid-windows',
+    );
+    expect(defaultedSnips.find((s) => s.id === 'prompts-get')?.command).toContain('--bands 6');
+
+    const oddSnips = buildMcpExplorerCliSnippets({
+      origin: 'https://arcward.app',
+      ringName: 'island-odd',
+      spec: { ends: 'caps', bands: 3, generator: 'oneill-banded-v1' },
+    });
+    expect(oddSnips.find((s) => s.id === 'explore')?.command).toContain(
+      '--ends caps --bands 6 --avoid-windows',
+    );
+
+    // Explicit bands: 1 (Option A) remains non-Option-B without --avoid-windows.
+    expect(
+      describeOptionBBands({ ends: 'caps', bands: 1, generator: 'oneill-banded-v1' }).isOptionB,
+    ).toBe(false);
+
+    // Dynamic >= 24 live generators & live /w/ session context in Explorer Prompt.
+    const liveGens = listWorldGenerators();
+    expect(liveGens.length).toBeGreaterThanOrEqual(24);
+    const sharedPrompt = buildExplorerPrompt({
+      origin: 'https://arcward.app',
+      ringName: 'obsidian-ridge',
+      worldSummary: 'Open Ringworld (great)',
+      sharedRelativeUrl: '/w/obsidian-ridge?gen=obsidian-steppes-v1&flags=webmcp,live-presence',
+      pos: { ts0: 0, s: 120, u: 0, h: 15 },
+      spec: { ends: 'rim', generator: 'obsidian-steppes-v1' },
+      worldGeneratorCount: liveGens.length,
+      inSharedWorld: true,
+    });
+    expect(sharedPrompt).toContain(`${liveGens.length} world generators`);
+    expect(sharedPrompt).toContain('Session Mode: Live Shared /w/ (co-exploration active)');
+
+    // body.aw-clean blocks Alt+Shift+N toggle, and CSS enforces 4-selector Clean View + forced-colors with zero !important.
+    const bodyCleanDoc = {
+      documentElement: { classList: { contains: () => false } },
+      body: { classList: { contains: (c: string) => c === 'aw-clean' } },
+      querySelector: () => null,
+      querySelectorAll: () => [],
+    } as unknown as Document;
+    expect(
+      shouldToggleMcpConnectKey(
+        {
+          defaultPrevented: false,
+          repeat: false,
+          isComposing: false,
+          keyCode: 78,
+          altKey: true,
+          shiftKey: true,
+          ctrlKey: false,
+          metaKey: false,
+          code: MCP_CONNECT_HOTKEY_CODE,
+          target: null,
+        },
+        bodyCleanDoc,
+      ),
+    ).toBe(false);
+
+    expect(MCP_CONNECT_CSS).not.toContain('!important');
+    expect(MCP_CONNECT_CSS).toContain('.aw-clean button.aw-mcpc-trigger');
+    expect(MCP_CONNECT_CSS).toContain('body.aw-clean button.aw-mcpc-trigger');
+    expect(MCP_CONNECT_CSS).toContain('color: GrayText;');
+    expect(MCP_CONNECT_CSS).toContain('color: CanvasText;');
+  });
 });
