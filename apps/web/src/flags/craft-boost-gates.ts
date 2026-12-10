@@ -2,7 +2,12 @@
 // Enables procedural airborne valley slalom boost rings (`CraftBoostGatesPass` + split HUD)
 // behind a lazy import so default bare `/` boots add zero bytes and zero GPU/CPU cost.
 import { defaultWorkers } from '../app.ts';
-import type { CraftBoostGatesController } from '../craft-boost-gates/boot.ts';
+import {
+  closePortQuietly,
+  consumeCompanionRenderPort,
+  registerCompanionRenderPort,
+  standbyFlagUntilCraftOrFlight,
+} from '../craft/companion-suite.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
 
 export const CRAFT_BOOST_GATES_FLAG = 'craft-boost-gates';
@@ -15,15 +20,6 @@ interface PendingBoostGateBoot {
 }
 
 const pendingBoots: PendingBoostGateBoot[] = [];
-
-function closePortQuietly(port: MessagePort | null): void {
-  if (!port) return;
-  try {
-    port.close();
-  } catch {
-    // Ignore already-closed or transferred ports.
-  }
-}
 
 const flag: FeatureFlag = {
   name: CRAFT_BOOST_GATES_FLAG,
@@ -72,30 +68,40 @@ const flag: FeatureFlag = {
       pending.claimed = true;
       renderPort = pending.port1;
     }
+    if (renderPort) {
+      registerCompanionRenderPort(app, 'craft-boost-gates', renderPort);
+    }
 
-    let stopped = false;
-    let controller: CraftBoostGatesController | undefined;
-
-    void import('../craft-boost-gates/boot.ts')
-      .then(({ attachCraftBoostGates }) => {
-        if (stopped) {
-          closePortQuietly(renderPort);
-          return;
+    const releaseStandby = standbyFlagUntilCraftOrFlight(app, 'craft-boost-gates', {
+      async loadAndAttach({ doc, win, isStopped }) {
+        const port = consumeCompanionRenderPort(app, 'craft-boost-gates') ?? renderPort;
+        renderPort = null;
+        const { attachCraftBoostGates } = await import('../craft-boost-gates/boot.ts');
+        if (isStopped()) {
+          closePortQuietly(port);
+          return null;
         }
-        controller = attachCraftBoostGates(app, ...(renderPort ? [{ renderPort }] : []));
-      })
-      .catch(() => {
-        closePortQuietly(renderPort);
-      });
+        const ctrl = attachCraftBoostGates(app, {
+          ...(doc ? { doc } : {}),
+          ...(win ? { win } : {}),
+          ...(port ? { renderPort: port } : {}),
+        });
+        return {
+          setVisible(visible) {
+            ctrl.setActive(visible);
+          },
+          stop() {
+            ctrl.stop();
+          },
+        };
+      },
+    });
 
     return () => {
-      stopped = true;
-      if (controller) {
-        controller.stop();
-        controller = undefined;
-      } else {
-        closePortQuietly(renderPort);
-      }
+      releaseStandby();
+      const orphan = consumeCompanionRenderPort(app, 'craft-boost-gates') ?? renderPort;
+      renderPort = null;
+      closePortQuietly(orphan);
     };
   },
 };

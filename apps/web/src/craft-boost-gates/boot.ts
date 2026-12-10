@@ -22,6 +22,8 @@ import {
 
 export interface CraftBoostGatesController {
   readonly session: BoostCourseSession | null;
+  readonly active: boolean;
+  setActive(active: boolean): void;
   respawnCourse(): void;
   stop(): void;
 }
@@ -124,6 +126,7 @@ export interface AttachCraftBoostGatesOptions {
   readonly renderSender?: CraftBoostGatesSender | null;
   readonly doc?: Document;
   readonly win?: Window;
+  readonly initialActive?: boolean;
 }
 
 export function attachCraftBoostGates(
@@ -136,6 +139,7 @@ export function attachCraftBoostGates(
     opts.renderSender ?? (opts.renderPort ? createCraftBoostGatesSender(opts.renderPort) : null);
 
   let stopped = false;
+  let active = opts.initialActive ?? true;
   let activeSpec: RingSpec | null = null;
   let activeKey = '';
   let cachedCtx: RingContext | null = null;
@@ -152,6 +156,7 @@ export function attachCraftBoostGates(
   host.className = 'aw-cbg-toast';
   host.setAttribute('role', 'status');
   host.setAttribute('aria-live', 'polite');
+  host.hidden = !active;
 
   const statusSpan = doc.createElement('span');
   const resetBtn = doc.createElement('button');
@@ -206,14 +211,14 @@ export function attachCraftBoostGates(
   };
 
   const respawnCourse = (): void => {
-    if (stopped || !activeSpec) return;
+    if (stopped || !active || !activeSpec) return;
     setupCourseFor(activeSpec, false);
   };
 
   resetBtn.addEventListener('click', respawnCourse);
 
   const onKeyDown = (e: KeyboardEvent): void => {
-    if (stopped || e.defaultPrevented || e.repeat) return;
+    if (stopped || !active || e.defaultPrevented || e.repeat) return;
     if (e.code !== 'KeyH' || !e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return;
     if (
       doc.documentElement?.classList?.contains('aw-clean') ||
@@ -242,7 +247,7 @@ export function attachCraftBoostGates(
   mql?.addEventListener?.('change', onReducedMotionChange);
 
   const tick = (): void => {
-    if (stopped) return;
+    if (stopped || !active) return;
     if (activeSpec && session) {
       const view = app.readCurrentView?.();
       if (view?.pos) {
@@ -286,38 +291,85 @@ export function attachCraftBoostGates(
         }
       }
     }
-    if (!stopped && typeof win?.requestAnimationFrame === 'function') {
+    if (!stopped && active && typeof win?.requestAnimationFrame === 'function') {
       rafId = win.requestAnimationFrame(tick);
     }
   };
 
+  const stopRaf = (): void => {
+    if (rafId !== null && typeof win?.cancelAnimationFrame === 'function') {
+      try {
+        win.cancelAnimationFrame(rafId);
+      } catch {
+        // Ignore teardown timer cancellation errors.
+      }
+      rafId = null;
+    }
+  };
+
+  const startRaf = (): void => {
+    if (!stopped && active && rafId === null && typeof win?.requestAnimationFrame === 'function') {
+      rafId = win.requestAnimationFrame(tick);
+    }
+  };
+
+  const setActive = (next: boolean): void => {
+    if (stopped) return;
+    const clean = Boolean(next);
+    if (active === clean) return;
+    active = clean;
+    host.hidden = !active;
+    if (active) {
+      if (activeSpec) {
+        if (!session) {
+          setupCourseFor(activeSpec, true);
+        } else {
+          renderStatus();
+          pushGates();
+        }
+      }
+      startRaf();
+    } else {
+      stopRaf();
+      sender?.clear(activeKey || undefined);
+    }
+  };
+
   if (app.spec) {
-    setupCourseFor(app.spec, true);
+    activeSpec = app.spec;
+    activeKey = ringKey(app.spec);
+    if (active) {
+      setupCourseFor(app.spec, true);
+    }
   }
   unsubRing = app.onRingChange?.((next) => {
-    if (!stopped && next?.spec) setupCourseFor(next.spec, true);
+    if (stopped || !next?.spec) return;
+    activeSpec = next.spec;
+    activeKey = ringKey(next.spec);
+    if (active) {
+      setupCourseFor(next.spec, true);
+    } else {
+      session = null;
+      cachedCtx = null;
+    }
   });
 
-  if (typeof win?.requestAnimationFrame === 'function') {
-    rafId = win.requestAnimationFrame(tick);
-  }
+  startRaf();
 
   return {
     get session() {
       return session;
     },
+    get active() {
+      return active;
+    },
+    setActive,
     respawnCourse,
     stop() {
       if (stopped) return;
       stopped = true;
-      if (rafId !== null && typeof win?.cancelAnimationFrame === 'function') {
-        try {
-          win.cancelAnimationFrame(rafId);
-        } catch {
-          // Ignore teardown timer cancellation errors.
-        }
-        rafId = null;
-      }
+      active = false;
+      stopRaf();
       unsubRing?.();
       win?.removeEventListener('keydown', onKeyDown);
       mql?.removeEventListener?.('change', onReducedMotionChange);

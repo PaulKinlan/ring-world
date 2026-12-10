@@ -243,6 +243,8 @@ export interface OutpostFlightDeckUiOptions {
   readonly container?: Element | null;
   readonly onSelectProfile?: (profile: FlightDeckProfile) => void;
   readonly onRequestClose?: () => void;
+  readonly onToggleCompanions?: (enabled: boolean) => void;
+  readonly initialCompanionsEnabled?: boolean;
 }
 
 export interface FlightDeckUiHandle {
@@ -251,6 +253,7 @@ export interface FlightDeckUiHandle {
   setVisible(visible: boolean): void;
   isVisible(): boolean;
   setStatus(message: string): void;
+  setCompanionsEnabled?(enabled: boolean): void;
   destroy(): void;
 }
 
@@ -308,7 +311,28 @@ export function createFlightDeckUi(opts: OutpostFlightDeckUiOptions = {}): Fligh
   closeBtn.addEventListener('click', () => {
     opts.onRequestClose?.();
   });
-  header.append(title, badge, closeBtn);
+  let companionsBtn: HTMLButtonElement | undefined;
+  let companionsEnabled = opts.initialCompanionsEnabled ?? true;
+  const syncCompanionsBtn = (enabled: boolean): void => {
+    companionsEnabled = Boolean(enabled);
+    if (!companionsBtn) return;
+    companionsBtn.setAttribute('aria-pressed', companionsEnabled ? 'true' : 'false');
+    companionsBtn.textContent = companionsEnabled ? 'Trials & Wake: ON' : 'Trials & Wake: OFF';
+  };
+  if (typeof opts.onToggleCompanions === 'function') {
+    companionsBtn = el(doc, 'button', 'aw-fd-profile-btn');
+    companionsBtn.type = 'button';
+    companionsBtn.setAttribute('data-action', 'toggle-companions');
+    syncCompanionsBtn(companionsEnabled);
+    companionsBtn.addEventListener('click', () => {
+      const next = !companionsEnabled;
+      syncCompanionsBtn(next);
+      opts.onToggleCompanions?.(next);
+    });
+    header.append(title, badge, companionsBtn, closeBtn);
+  } else {
+    header.append(title, badge, closeBtn);
+  }
   root.appendChild(header);
 
   // SVG Artificial Horizon / Pitch Ladder / Heading Tape
@@ -618,6 +642,7 @@ export function createFlightDeckUi(opts: OutpostFlightDeckUiOptions = {}): Fligh
     setVisible,
     isVisible,
     setStatus,
+    setCompanionsEnabled: syncCompanionsBtn,
     destroy,
   };
 }

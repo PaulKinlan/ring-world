@@ -1,9 +1,13 @@
 // ?flags=craft-slipstream (Refs #736):
 // Enables curved wingtip slipstream ribbons & pulse-boost Mach shock rings for Flycycle and Ship
 // behind a lazy import so bare `/` boots incur zero bundle/GPU cost (Alt+Shift+S).
-import { obs } from '@arcward/obs';
 import { defaultWorkers } from '../app.ts';
-import type { CraftSlipstreamController } from '../craft-slipstream/boot.ts';
+import {
+  closePortQuietly,
+  consumeCompanionRenderPort,
+  registerCompanionRenderPort,
+  standbyFlagUntilCraftOrFlight,
+} from '../craft/companion-suite.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
 
 export const CRAFT_SLIPSTREAM_FLAG = 'craft-slipstream';
@@ -16,15 +20,6 @@ interface PendingSlipstreamBoot {
 }
 
 const pendingBoots: PendingSlipstreamBoot[] = [];
-
-function closePortQuietly(port: MessagePort | null): void {
-  if (!port) return;
-  try {
-    port.close();
-  } catch {
-    // Ignore already-closed or transferred ports.
-  }
-}
 
 const flag: FeatureFlag = {
   name: CRAFT_SLIPSTREAM_FLAG,
@@ -73,31 +68,40 @@ const flag: FeatureFlag = {
       pending.claimed = true;
       renderPort = pending.port1;
     }
+    if (renderPort) {
+      registerCompanionRenderPort(app, 'craft-slipstream', renderPort);
+    }
 
-    let stopped = false;
-    let controller: CraftSlipstreamController | undefined;
-
-    void import('../craft-slipstream/boot.ts')
-      .then(({ attachCraftSlipstream }) => {
-        if (stopped) {
-          closePortQuietly(renderPort);
-          return;
+    const releaseStandby = standbyFlagUntilCraftOrFlight(app, 'craft-slipstream', {
+      async loadAndAttach({ doc, win, isStopped }) {
+        const port = consumeCompanionRenderPort(app, 'craft-slipstream') ?? renderPort;
+        renderPort = null;
+        const { attachCraftSlipstream } = await import('../craft-slipstream/boot.ts');
+        if (isStopped()) {
+          closePortQuietly(port);
+          return null;
         }
-        controller = attachCraftSlipstream(app, ...(renderPort ? [{ renderPort }] : []));
-      })
-      .catch((err) => {
-        obs.error(err, { kind: 'flags.craft-slipstream.boot' });
-        closePortQuietly(renderPort);
-      });
+        const ctrl = attachCraftSlipstream(app, {
+          ...(doc ? { doc } : {}),
+          ...(win ? { win } : {}),
+          ...(port ? { renderPort: port } : {}),
+        });
+        return {
+          setVisible(visible) {
+            ctrl.setVisible(visible);
+          },
+          stop() {
+            ctrl.stop();
+          },
+        };
+      },
+    });
 
     return () => {
-      stopped = true;
-      if (controller) {
-        controller.stop();
-        controller = undefined;
-      } else {
-        closePortQuietly(renderPort);
-      }
+      releaseStandby();
+      const orphan = consumeCompanionRenderPort(app, 'craft-slipstream') ?? renderPort;
+      renderPort = null;
+      closePortQuietly(orphan);
     };
   },
 };

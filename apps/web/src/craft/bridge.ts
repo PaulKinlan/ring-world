@@ -3,6 +3,12 @@
 import { type CraftTier, type MainToRender, PROTOCOL_VERSION } from '@arcward/core';
 import type { UiCraftState } from '@arcward/ui';
 import type { App } from '../app.ts';
+import {
+  CRAFT_COMPANIONS_TOGGLE_EVENT,
+  CRAFT_TOGGLE_EVENT,
+  type CraftCompanionSuite,
+  createCraftCompanionSuite,
+} from './companion-suite.ts';
 
 export type { CraftTier };
 
@@ -46,11 +52,14 @@ function toSetCraftStateMessage(
 export interface CraftBridgeHandler {
   setCraftTier(tier: CraftTier): void;
   setCraftReducedMotion(reducedMotion: boolean): void;
+  setCompanionsEnabled?(enabled: boolean): void;
+  isCompanionsEnabled?(): boolean;
 }
 
 type TelemetryListener = (craft: UiCraftState) => void;
 
 const handlers = new WeakMap<App, CraftBridgeHandler>();
+const suites = new WeakMap<App, CraftCompanionSuite>();
 const listeners = new WeakMap<App, Set<TelemetryListener>>();
 const latestTelemetry = new WeakMap<App, UiCraftState>();
 
@@ -65,7 +74,81 @@ export function registerCraftBridge(app: App, handler: CraftBridgeHandler): () =
     return () => {};
   }
   handlers.set(app, handler);
+
+  const prevSuite = suites.get(app);
+  if (prevSuite) {
+    prevSuite.stop();
+    suites.delete(app);
+  }
+  const suite = createCraftCompanionSuite(app, {
+    initialCraft: latestTelemetry.get(app),
+  });
+  suites.set(app, suite);
+
+  const stops: Array<() => void> = [];
+  if (typeof app.sim?.on === 'function') {
+    const offView = app.sim.on('view', (m) => {
+      if (isObjectRef(m) && (m.mode === 'walk' || m.mode === 'fly')) {
+        suite.onViewMode(m.mode);
+      }
+    });
+    if (typeof offView === 'function') stops.push(offView);
+  }
+  if (typeof app.onRingChange === 'function') {
+    const offRing = app.onRingChange((next) => {
+      suite.onViewMode(next?.mode === 'fly' ? 'fly' : 'walk');
+    });
+    if (typeof offRing === 'function') stops.push(offRing);
+  }
+
+  const win = typeof window !== 'undefined' ? window : undefined;
+  const doc = typeof document !== 'undefined' ? document : undefined;
+  const onCompanionsToggle = (ev: Event): void => {
+    const detail = (ev as CustomEvent<{ enabled?: boolean }> | null)?.detail;
+    if (detail && typeof detail.enabled === 'boolean') {
+      suite.setEnabled(detail.enabled);
+    } else {
+      suite.setEnabled(!suite.isEnabled());
+    }
+  };
+  const onCraftToggle = (ev: Event): void => {
+    const detail = (ev as CustomEvent<{ enabled?: boolean; tier?: CraftTier }> | null)?.detail;
+    const latest = latestTelemetry.get(app);
+    const active = Boolean(latest?.mounted) || (latest !== undefined && latest.tier !== 'none');
+    let nextTier: CraftTier;
+    if (detail?.enabled === false) {
+      nextTier = 'none';
+    } else if (detail && isValidCraftTier(detail.tier)) {
+      nextTier = detail.tier;
+    } else {
+      nextTier = active ? 'none' : 'flycycle';
+    }
+    suite.onCraftTierRequested(nextTier);
+    handlers.get(app)?.setCraftTier(nextTier);
+  };
+  win?.addEventListener?.(CRAFT_COMPANIONS_TOGGLE_EVENT, onCompanionsToggle);
+  doc?.addEventListener?.(CRAFT_COMPANIONS_TOGGLE_EVENT, onCompanionsToggle);
+  win?.addEventListener?.(CRAFT_TOGGLE_EVENT, onCraftToggle);
+  doc?.addEventListener?.(CRAFT_TOGGLE_EVENT, onCraftToggle);
+  stops.push(() => {
+    win?.removeEventListener?.(CRAFT_COMPANIONS_TOGGLE_EVENT, onCompanionsToggle);
+    doc?.removeEventListener?.(CRAFT_COMPANIONS_TOGGLE_EVENT, onCompanionsToggle);
+    win?.removeEventListener?.(CRAFT_TOGGLE_EVENT, onCraftToggle);
+    doc?.removeEventListener?.(CRAFT_TOGGLE_EVENT, onCraftToggle);
+  });
+
   return () => {
+    if (suites.get(app) === suite) {
+      suites.delete(app);
+    }
+    for (const fn of stops.splice(0)) {
+      try {
+        fn();
+      } catch {
+        // Isolate teardown disposer errors.
+      }
+    }
+    suite.stop();
     if (handlers.get(app) === handler) {
       handlers.delete(app);
       latestTelemetry.delete(app);
@@ -77,6 +160,7 @@ export function registerCraftBridge(app: App, handler: CraftBridgeHandler): () =
 export function publishCraftTelemetry(app: App, telemetry: UiCraftState): void {
   if (!isObjectRef(app) || !isObjectRef(telemetry)) return;
   latestTelemetry.set(app, telemetry);
+  suites.get(app)?.onCraft(telemetry);
   if (handlers.has(app) && typeof app.render?.send === 'function') {
     try {
       app.render.send(toSetCraftStateMessage(telemetry));
@@ -105,12 +189,14 @@ export function readLatestCraftTelemetry(app: App): UiCraftState | undefined {
 export function clearCraftTelemetry(app: App): void {
   if (!isObjectRef(app)) return;
   latestTelemetry.delete(app);
+  suites.get(app)?.onCraft({ tier: 'none', mounted: false });
 }
 
 /** Sends a dismounted reset message to the render worker when tearing down an active craft controller. */
 export function resetCraftRenderState(app: App): void {
   if (!isObjectRef(app)) return;
   latestTelemetry.delete(app);
+  suites.get(app)?.onCraft({ tier: 'none', mounted: false });
   if (typeof app.render?.send !== 'function') return;
   try {
     app.render.send({
@@ -170,15 +256,31 @@ export function craftUiApi(app: App): {
   initialCraft?: UiCraftState;
   setCraftTier?: (tier: CraftTier) => void;
   setCraftReducedMotion?: (reducedMotion: boolean) => void;
+  setCompanionsEnabled?: (enabled: boolean) => void;
+  isCompanionsEnabled?: () => boolean;
 } {
   if (!isObjectRef(app) || !handlers.has(app)) return {};
   return {
     ...(latestTelemetry.get(app) ? { initialCraft: latestTelemetry.get(app) } : {}),
     setCraftTier(tier) {
-      if (isValidCraftTier(tier)) handlers.get(app)?.setCraftTier(tier);
+      if (isValidCraftTier(tier)) {
+        suites.get(app)?.onCraftTierRequested(tier);
+        handlers.get(app)?.setCraftTier(tier);
+      }
     },
     setCraftReducedMotion(reducedMotion) {
       handlers.get(app)?.setCraftReducedMotion(Boolean(reducedMotion));
+    },
+    setCompanionsEnabled(enabled) {
+      const suite = suites.get(app);
+      if (suite) {
+        suite.setEnabled(Boolean(enabled));
+      } else {
+        handlers.get(app)?.setCompanionsEnabled?.(Boolean(enabled));
+      }
+    },
+    isCompanionsEnabled() {
+      return suites.get(app)?.isEnabled() ?? handlers.get(app)?.isCompanionsEnabled?.() ?? true;
     },
   };
 }

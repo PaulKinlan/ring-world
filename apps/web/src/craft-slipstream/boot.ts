@@ -24,6 +24,7 @@ export interface AttachCraftSlipstreamOptions {
   readonly renderSender?: CraftSlipstreamSender | null;
   readonly doc?: Document;
   readonly win?: Window;
+  readonly initialVisible?: boolean;
 }
 
 const STYLE_ID = 'aw-craft-slipstream-styles';
@@ -144,7 +145,7 @@ export function attachCraftSlipstream(
     opts.renderSender ?? (opts.renderPort ? createCraftSlipstreamSender(opts.renderPort) : null);
 
   let stopped = false;
-  let visible = true;
+  let visible = opts.initialVisible ?? true;
   let reducedMotion = false;
   let activeSpec: RingSpec | null = null;
   let activeKey = '';
@@ -158,6 +159,7 @@ export function attachCraftSlipstream(
   const host = doc.createElement('div');
   host.className = 'aw-cs-hud';
   host.setAttribute('data-panel', 'craft-slipstream');
+  host.hidden = !visible;
 
   const statusSpan = doc.createElement('span');
   statusSpan.setAttribute('role', 'status');
@@ -238,13 +240,38 @@ export function attachCraftSlipstream(
     refresh();
   };
 
+  const stopRaf = (): void => {
+    if (rafId !== null && typeof win?.cancelAnimationFrame === 'function') {
+      try {
+        win.cancelAnimationFrame(rafId);
+      } catch {
+        // Ignore teardown errors.
+      }
+      rafId = null;
+    }
+  };
+
+  const startRaf = (): void => {
+    if (!stopped && visible && rafId === null && typeof win?.requestAnimationFrame === 'function') {
+      rafId = win.requestAnimationFrame(tick);
+    }
+  };
+
   const setVisible = (next: boolean): void => {
     if (stopped) return;
     const clean = Boolean(next);
     if (visible === clean) return;
     visible = clean;
+    host.hidden = !visible;
     obs.event('render.craft_slipstream.toggle', { visible });
-    refresh();
+    if (visible) {
+      lastRefreshMs = -1000;
+      refresh();
+      startRaf();
+    } else {
+      stopRaf();
+      refresh();
+    }
   };
 
   const toggleVisible = (): void => {
@@ -305,30 +332,39 @@ export function attachCraftSlipstream(
   mql?.addEventListener?.('change', onReducedMotionChange);
 
   const tick = (frameMs: number): void => {
-    if (stopped) return;
+    if (stopped || !visible) return;
     const nowMs = Number.isFinite(frameMs) ? frameMs : 0;
     if (activeSpec && nowMs - lastRefreshMs >= 100) {
       lastRefreshMs = nowMs;
       refresh();
     }
-    if (!stopped && typeof win?.requestAnimationFrame === 'function') {
+    if (!stopped && visible && typeof win?.requestAnimationFrame === 'function') {
       rafId = win.requestAnimationFrame(tick);
     }
   };
 
   if (app.spec) {
-    onRing(app.spec);
+    activeSpec = app.spec;
+    activeKey = ringKey(app.spec);
+    if (visible) {
+      onRing(app.spec);
+    }
   } else {
     renderHud('Slipstream ready...', false);
   }
 
   unsubRing = app.onRingChange?.((next) => {
-    if (!stopped && next?.spec) onRing(next.spec);
+    if (stopped || !next?.spec) return;
+    if (visible) {
+      onRing(next.spec);
+    } else {
+      activeSpec = next.spec;
+      activeKey = ringKey(next.spec);
+      lastMach = false;
+    }
   });
 
-  if (typeof win?.requestAnimationFrame === 'function') {
-    rafId = win.requestAnimationFrame(tick);
-  }
+  startRaf();
 
   return {
     get visible() {
@@ -342,14 +378,8 @@ export function attachCraftSlipstream(
     stop() {
       if (stopped) return;
       stopped = true;
-      if (rafId !== null && typeof win?.cancelAnimationFrame === 'function') {
-        try {
-          win.cancelAnimationFrame(rafId);
-        } catch {
-          // Ignore teardown errors.
-        }
-        rafId = null;
-      }
+      visible = false;
+      stopRaf();
       unsubRing?.();
       win?.removeEventListener('keydown', onKeyDown);
       host.removeEventListener('keydown', onHostKeyDown);

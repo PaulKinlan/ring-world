@@ -86,8 +86,10 @@ export function shouldIgnoreFlightDeckHotkey(
 
 export interface AttachFlightDeckOptions {
   readonly doc?: Document;
-  readonly win?: Window & typeof globalThis;
+  readonly win?: Window;
   readonly initialVisible?: boolean;
+  readonly onToggleCompanions?: (enabled: boolean) => void;
+  readonly initialCompanionsEnabled?: boolean;
   readonly raf?: (cb: FrameRequestCallback) => number;
   readonly cancelRaf?: (id: number) => void;
 }
@@ -96,6 +98,7 @@ export interface FlightDeckHandle {
   readonly ui: FlightDeckUiHandle;
   toggle(visible?: boolean): void;
   setProfile(profile: FlightDeckProfile): void;
+  setCompanionsEnabled?(enabled: boolean): void;
   refresh(dtS?: number): void;
   stop(): void;
 }
@@ -167,6 +170,10 @@ export function attachFlightDeck(app: App, opts: AttachFlightDeckOptions = {}): 
 
   const ui = createFlightDeckUi({
     doc,
+    ...(opts.onToggleCompanions ? { onToggleCompanions: opts.onToggleCompanions } : {}),
+    ...(opts.initialCompanionsEnabled !== undefined
+      ? { initialCompanionsEnabled: opts.initialCompanionsEnabled }
+      : {}),
     onSelectProfile(nextProfile) {
       if (stopped) return;
       manualProfile = nextProfile;
@@ -339,6 +346,9 @@ export function attachFlightDeck(app: App, opts: AttachFlightDeckOptions = {}): 
     ui,
     toggle,
     setProfile,
+    setCompanionsEnabled(enabled: boolean) {
+      ui.setCompanionsEnabled?.(enabled);
+    },
     refresh,
     stop,
   };
