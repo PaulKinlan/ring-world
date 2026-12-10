@@ -126,7 +126,7 @@ export function compileBindings(b: Bindings): Map<string, number[]> {
   const src = b && typeof b === 'object' ? b : ({} as Bindings);
   ACTIONS.forEach((action, i) => {
     const virtual = (VIRTUAL_CODES as Partial<Record<Action, string>>)[action];
-    const raw = src[action];
+    const raw = Object.hasOwn(src, action) ? src[action] : undefined;
     const bound = Array.isArray(raw) ? raw : [];
     const codes = virtual ? [...bound, virtual] : bound;
     for (const code of codes) {

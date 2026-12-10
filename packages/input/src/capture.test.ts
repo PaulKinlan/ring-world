@@ -266,4 +266,120 @@ describe('startInput defensive guards', () => {
     expect(env.doc.listeners.get('pointerlockchange')?.size ?? 0).toBe(0);
     expect(env.target.style?.touchAction).toBe('auto');
   });
+
+  it('cancels active mouse drag-look and touch gestures immediately when a modal opens without a keydown', () => {
+    const env = makeStubEnv();
+    const buf = new ArrayBuffer(INPUT_SNAPSHOT_BYTES);
+    const views = snapshotViews(buf);
+    const snap = emptyInputState();
+    const handle = startInput(env.target as unknown as HTMLElement, buf, {
+      bindings: defaultBindings,
+      gamepad: false,
+    });
+
+    // Start mouse drag-look and verify look accumulates.
+    env.target.emit('pointerdown', {
+      pointerId: 11,
+      pointerType: 'mouse',
+      isPrimary: true,
+      button: 0,
+      clientX: 100,
+      clientY: 100,
+      target: env.target,
+    });
+    env.win.emit('pointermove', {
+      pointerId: 11,
+      pointerType: 'mouse',
+      clientX: 125,
+      clientY: 100,
+      timeStamp: 10,
+    });
+    expect(handle.isLooking()).toBe(true);
+    expect(readInput(views, snap)).toBe(true);
+    const lookBeforeModal = snap.lookAccumX;
+    expect(lookBeforeModal).toBeGreaterThan(0);
+
+    // Modal opens with NO keydown: next pointermove must cancel drag without moving camera.
+    env.setModalOpen(true);
+    env.win.emit('pointermove', {
+      pointerId: 11,
+      pointerType: 'mouse',
+      clientX: 200,
+      clientY: 100,
+      timeStamp: 20,
+    });
+    expect(handle.isLooking()).toBe(false);
+    expect(readInput(views, snap)).toBe(true);
+    expect(snap.lookAccumX).toBe(lookBeforeModal);
+
+    // Close modal, start left touch move + right touch look, then open modal mid-touch.
+    env.setModalOpen(false);
+    env.target.emit('pointerdown', {
+      pointerId: 21,
+      pointerType: 'touch',
+      clientX: 100,
+      clientY: 300,
+      target: env.target,
+    });
+    env.win.emit('pointermove', {
+      pointerId: 21,
+      pointerType: 'touch',
+      clientX: 100,
+      clientY: 240,
+      timeStamp: 30,
+    });
+    env.target.emit('pointerdown', {
+      pointerId: 22,
+      pointerType: 'touch',
+      clientX: 600,
+      clientY: 300,
+      target: env.target,
+    });
+    expect(handle.isLooking()).toBe(true);
+    expect(readInput(views, snap)).toBe(true);
+    expect(snap.moveY).toBeGreaterThan(0);
+
+    env.setModalOpen(true);
+    env.win.emit('pointermove', {
+      pointerId: 21,
+      pointerType: 'touch',
+      clientX: 100,
+      clientY: 200,
+      timeStamp: 40,
+    });
+    env.win.emit('pointermove', {
+      pointerId: 22,
+      pointerType: 'touch',
+      clientX: 650,
+      clientY: 300,
+      timeStamp: 45,
+    });
+    expect(handle.isLooking()).toBe(false);
+    expect(readInput(views, snap)).toBe(true);
+    expect(snap.moveY).toBe(0);
+    expect(snap.lookAccumX).toBe(lookBeforeModal);
+
+    handle.stop();
+  });
+
+  it('guards non-buffer inputs, missing navigator, null opts, and prototype virtual action names', () => {
+    const env = makeStubEnv();
+    expect(() =>
+      startInput(env.target as unknown as HTMLElement, null as unknown as ArrayBuffer, {
+        bindings: defaultBindings,
+      }),
+    ).toThrow(RangeError);
+
+    (env.win as { navigator?: unknown }).navigator = undefined;
+    const buf = new ArrayBuffer(INPUT_SNAPSHOT_BYTES);
+    const handle = startInput(
+      env.target as unknown as HTMLElement,
+      buf,
+      null as unknown as { bindings: typeof defaultBindings },
+    );
+    expect(() => handle.pollGamepads(10)).not.toThrow();
+    expect(() => handle.setVirtualAction('toString' as never, true, 20)).not.toThrow();
+    expect(() => handle.setVirtualAction('constructor' as never, false, 30)).not.toThrow();
+    handle.stop();
+  });
 });
