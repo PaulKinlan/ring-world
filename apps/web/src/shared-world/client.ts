@@ -6,10 +6,14 @@
 import type { RingPos } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import {
+  classifySharedWorldStrip,
   neighborRegionCoords,
+  normalizeSharedWorldGenerator,
   regionCoordForPos,
   regionKey,
+  resolveSharedWorldOptionBPairCount,
   SHARED_WORLD_ENDPOINT_PREFIX,
+  type SharedWorldHabitatMetadata,
   type SharedWorldOpKind,
   type SharedWorldOpRecord,
   type SharedWorldOpSubmission,
@@ -17,6 +21,7 @@ import {
   type SharedWorldRegionHandoffEvent,
   type SharedWorldRegionPage,
   type SharedWorldRejectionKind,
+  type SharedWorldStripClassification,
   type SharedWorldSyncStatus,
   type SharedWorldSyncTelemetry,
 } from './types.ts';
@@ -53,6 +58,12 @@ export interface SharedWorldSyncClientOptions {
   readonly ringKey?: string;
   /** Ring circumference in metres for Level-5 `2,048 m` region wrapping. */
   readonly circumferenceM?: number;
+  /** Worldgen generator slug (e.g. `ring-v1`, `oneill-banded-v1`, `sea-stacks-v1`, ...). */
+  readonly generator?: string;
+  /** Habitat end-wall topology (`rim` open ring vs `caps` O'Neill cylinder). */
+  readonly ends?: 'rim' | 'caps';
+  /** Optional O'Neill Option B band count (even `6`, odd `3`, or omitted for `oneill-banded-v1`). */
+  readonly bands?: number;
   /** True when the session is on a `/w/<ring>` shared world. Default `false` (strict `/r/` silence). */
   readonly sharedMode?: boolean;
   /** Explicit opt-in allowing sync on `/r/` worlds (tests / preview tooling). Default `false`. */
@@ -237,6 +248,9 @@ export class SharedWorldSyncClient {
 
   #ringKey: string;
   #circumferenceM: number;
+  #generator: string;
+  #ends: 'rim' | 'caps';
+  #bands: number | undefined;
   #sharedMode: boolean;
   #hideAgents: boolean;
   #activePos: RingPos | null = null;
@@ -255,35 +269,43 @@ export class SharedWorldSyncClient {
   #exhaustedCount = 0;
   #evictedCount = 0;
   #lastRetryDelayMs = 0;
+  #pullConsecutiveFailures = 0;
+  #pullRetryCount = 0;
+  #lastPullBackoffMs = 0;
+  #nextPullAllowedMs = 0;
   #lastError: string | null = null;
 
   readonly #cursors = new Map<string, number>();
   readonly #seenClientOpIds = new Set<string>();
   readonly #seenSeqs = new Set<number>();
+  readonly #seenLifecycleEvents = new WeakSet<Event>();
   readonly #pending: PendingOpEntry[] = [];
   readonly #listeners = new Set<RemoteOpListener>();
   readonly #ackListeners = new Set<OpAckListener>();
   readonly #rejectedListeners = new Set<OpRejectedListener>();
   readonly #handoffListeners = new Set<RegionHandoffListener>();
 
-  readonly #onVisibilityChange = (): void => {
-    if (this.#stopped) return;
+  readonly #onVisibilityChange = (ev?: Event): void => {
+    if (this.#stopped || this.#dedupeLifecycleEvent(ev)) return;
     if (this.#doc?.visibilityState === 'visible') {
       void this.syncNow();
     }
   };
 
-  readonly #onOnline = (): void => {
-    if (this.#stopped) return;
-    // Reset retry backoffs immediately when connectivity returns.
+  readonly #onOnline = (ev?: Event): void => {
+    if (this.#stopped || this.#dedupeLifecycleEvent(ev)) return;
+    // Reset both outgoing op & region-pull retry backoffs immediately when connectivity returns.
     const t = this.#now();
     for (const item of this.#pending) item.nextAttemptMs = t;
+    this.#pullConsecutiveFailures = 0;
+    this.#lastPullBackoffMs = 0;
+    this.#nextPullAllowedMs = 0;
     this.#emitStatus();
     void this.syncNow();
   };
 
-  readonly #onOffline = (): void => {
-    if (this.#stopped) return;
+  readonly #onOffline = (ev?: Event): void => {
+    if (this.#stopped || this.#dedupeLifecycleEvent(ev)) return;
     this.#emitStatus();
   };
 
@@ -298,6 +320,12 @@ export class SharedWorldSyncClient {
       safeOpts.circumferenceM > 0
         ? safeOpts.circumferenceM
         : 0;
+    this.#generator = normalizeSharedWorldGenerator(safeOpts.generator);
+    this.#ends = safeOpts.ends === 'caps' ? 'caps' : 'rim';
+    this.#bands =
+      typeof safeOpts.bands === 'number' && Number.isFinite(safeOpts.bands) && safeOpts.bands >= 1
+        ? Math.floor(safeOpts.bands)
+        : undefined;
     this.#sharedMode = Boolean(safeOpts.sharedMode);
     this.#allowOnUntouched = Boolean(safeOpts.allowOnUntouched);
     this.#hideAgents = Boolean(safeOpts.hideAgents);
@@ -357,11 +385,40 @@ export class SharedWorldSyncClient {
     return this.#nav.onLine;
   }
 
+  habitat(): SharedWorldHabitatMetadata {
+    return {
+      generator: this.#generator,
+      ends: this.#ends,
+      optionBPairCount: resolveSharedWorldOptionBPairCount({
+        ends: this.#ends,
+        bands: this.#bands,
+        generator: this.#generator,
+      }),
+    };
+  }
+
+  stripAt(
+    pos: Readonly<RingPos> | null | undefined = this.#activePos,
+  ): SharedWorldStripClassification {
+    return classifySharedWorldStrip(pos, {
+      generator: this.#generator,
+      ends: this.#ends,
+      bands: this.#bands,
+      circumferenceM: this.#circumferenceM,
+    });
+  }
+
   status(): SharedWorldSyncStatus {
+    const hab = this.habitat();
+    const strip = this.stripAt(this.#activePos);
     return {
       active: this.#started && !this.#stopped && this.isNetworkEnabled(),
       sharedMode: this.#sharedMode,
       ringKey: this.#ringKey,
+      generator: hab.generator,
+      habitatEnds: hab.ends,
+      optionBPairCount: hab.optionBPairCount,
+      stripSurface: strip.surface,
       region: this.#activeRegions[0] ?? null,
       activeRegions: this.#activeRegions.map((r) => ({ rs: r.rs, ru: r.ru })),
       hideAgents: this.#hideAgents,
@@ -385,6 +442,9 @@ export class SharedWorldSyncClient {
       exhaustedCount: this.#exhaustedCount,
       evictedCount: this.#evictedCount,
       lastRetryDelayMs: this.#lastRetryDelayMs,
+      pullRetryCount: this.#pullRetryCount,
+      lastPullBackoffMs: this.#lastPullBackoffMs,
+      nextPullAllowedMs: this.#nextPullAllowedMs,
       trackedCursors: this.#cursors.size,
     };
   }
@@ -421,8 +481,17 @@ export class SharedWorldSyncClient {
     };
   }
 
-  /** Switches active ring metadata, resetting region cursors and ring-local dedupe sets. */
-  setRing(ringKey: string, circumferenceM: number, sharedMode?: boolean): void {
+  /** Switches active ring metadata, resetting region cursors, pull backoff, and ring-local dedupe sets. */
+  setRing(
+    ringKey: string,
+    circumferenceM: number,
+    sharedMode?: boolean,
+    habitat?: {
+      readonly generator?: string;
+      readonly ends?: 'rim' | 'caps';
+      readonly bands?: number;
+    },
+  ): void {
     if (this.#stopped) return;
     const nextKey = typeof ringKey === 'string' ? ringKey.trim().toLowerCase() : '';
     const nextCirc =
@@ -430,19 +499,39 @@ export class SharedWorldSyncClient {
         ? circumferenceM
         : 0;
     const nextShared = sharedMode !== undefined ? Boolean(sharedMode) : this.#sharedMode;
+    const nextGenerator = habitat
+      ? normalizeSharedWorldGenerator(habitat.generator)
+      : this.#generator;
+    const nextEnds = habitat ? (habitat.ends === 'caps' ? 'caps' : 'rim') : this.#ends;
+    const nextBands = habitat
+      ? typeof habitat.bands === 'number' && Number.isFinite(habitat.bands) && habitat.bands >= 1
+        ? Math.floor(habitat.bands)
+        : undefined
+      : this.#bands;
     const ringChanged = nextKey !== this.#ringKey || nextShared !== this.#sharedMode;
+    const habitatChanged =
+      nextGenerator !== this.#generator || nextEnds !== this.#ends || nextBands !== this.#bands;
     this.#ringKey = nextKey;
     this.#circumferenceM = nextCirc;
     this.#sharedMode = nextShared;
+    this.#generator = nextGenerator;
+    this.#ends = nextEnds;
+    this.#bands = nextBands;
     if (ringChanged) {
       this.#cursors.clear();
       this.#seenClientOpIds.clear();
       this.#seenSeqs.clear();
+      this.#pendingHandoffResync = false;
+      this.#pullConsecutiveFailures = 0;
+      this.#lastPullBackoffMs = 0;
+      this.#nextPullAllowedMs = 0;
       this.#activeRegions =
         this.#activePos && this.#circumferenceM > 0
           ? neighborRegionCoords(this.#activePos, this.#circumferenceM)
           : [];
       this.#lastError = null;
+      this.#emitStatus();
+    } else if (habitatChanged) {
       this.#emitStatus();
     }
   }
@@ -477,6 +566,8 @@ export class SharedWorldSyncClient {
       this.#handoffCount += 1;
       safeObsCount('shared_world.region_handoff', 1);
       if (nextPrimary) {
+        const hab = this.habitat();
+        const strip = this.stripAt(this.#activePos);
         this.#notifyHandoff({
           ringKey: this.#ringKey,
           from: prevPrimary,
@@ -484,6 +575,9 @@ export class SharedWorldSyncClient {
           enteredRegions: enteredRegions.map((r) => ({ rs: r.rs, ru: r.ru })),
           activeRegions: next.map((r) => ({ rs: r.rs, ru: r.ru })),
           handoffCount: this.#handoffCount,
+          generator: hab.generator,
+          optionBPairCount: hab.optionBPairCount,
+          stripSurface: strip.surface,
         });
       }
       this.#emitStatus();
@@ -493,7 +587,8 @@ export class SharedWorldSyncClient {
         this.#eagerHandoffSync &&
         this.isNetworkEnabled() &&
         this.isOnline() &&
-        this.#doc?.visibilityState !== 'hidden'
+        this.#doc?.visibilityState !== 'hidden' &&
+        this.#now() >= this.#nextPullAllowedMs
       ) {
         if (this.#pulling) {
           this.#pendingHandoffResync = true;
@@ -719,11 +814,15 @@ export class SharedWorldSyncClient {
         res = await fetchFn(url, { method: 'GET' });
       } catch (err) {
         this.#lastError = err instanceof Error ? err.message : 'network error';
+        this.#recordPullBackoff(null);
         this.#emitStatus();
         break;
       }
       if (!res.ok) {
         this.#lastError = `HTTP ${res.status}`;
+        if (res.status === 429 || res.status >= 500) {
+          this.#recordPullBackoff(res.headers?.get?.('retry-after') ?? null);
+        }
         this.#emitStatus();
         break;
       }
@@ -736,6 +835,9 @@ export class SharedWorldSyncClient {
         break;
       }
       if (this.#ringKey !== pullRingKey || this.#stopped) break;
+      this.#pullConsecutiveFailures = 0;
+      this.#lastPullBackoffMs = 0;
+      this.#nextPullAllowedMs = 0;
 
       const ops = Array.isArray(data.ops) ? data.ops : [];
       let pageMaxSeq = cursor;
@@ -809,16 +911,19 @@ export class SharedWorldSyncClient {
     return { sent: flushed.sent, applied };
   }
 
-  /** Starts periodic polling and online/visibility listeners (idempotent). */
+  /** Starts periodic polling and passive online/visibility listeners (idempotent). */
   start(): void {
     if (this.#stopped || this.#started) return;
     this.#started = true;
-    safeCall(() => this.#doc?.addEventListener('visibilitychange', this.#onVisibilityChange));
-    safeCall(() => this.#win?.addEventListener('online', this.#onOnline));
-    safeCall(() => this.#win?.addEventListener('offline', this.#onOffline));
+    safeCall(() =>
+      this.#doc?.addEventListener('visibilitychange', this.#onVisibilityChange, { passive: true }),
+    );
+    safeCall(() => this.#win?.addEventListener('online', this.#onOnline, { passive: true }));
+    safeCall(() => this.#win?.addEventListener('offline', this.#onOffline, { passive: true }));
     this.#pollTimer = setInterval(() => {
       if (this.#stopped) return;
       if (this.#doc?.visibilityState === 'hidden') return;
+      if (this.#now() < this.#nextPullAllowedMs) return;
       void this.syncNow();
     }, this.#pollIntervalMs);
     this.#emitStatus();
@@ -840,10 +945,35 @@ export class SharedWorldSyncClient {
     safeCall(() => this.#win?.removeEventListener('online', this.#onOnline));
     safeCall(() => this.#win?.removeEventListener('offline', this.#onOffline));
     this.#pendingHandoffResync = false;
+    this.#pullConsecutiveFailures = 0;
+    this.#lastPullBackoffMs = 0;
+    this.#nextPullAllowedMs = 0;
     this.#listeners.clear();
     this.#ackListeners.clear();
     this.#rejectedListeners.clear();
     this.#handoffListeners.clear();
+  }
+
+  #dedupeLifecycleEvent(ev: Event | undefined): boolean {
+    if (!ev || typeof ev !== 'object') return false;
+    if (this.#seenLifecycleEvents.has(ev)) return true;
+    this.#seenLifecycleEvents.add(ev);
+    return false;
+  }
+
+  #recordPullBackoff(retryAfterHeader: string | null): void {
+    this.#pullConsecutiveFailures += 1;
+    this.#pullRetryCount += 1;
+    const nowAfterMs = this.#now();
+    const retryAfterMs = parseRetryAfterMs(retryAfterHeader, nowAfterMs);
+    const expDelay = Math.min(
+      MAX_BACKOFF_MS,
+      this.#baseBackoffMs * 2 ** (this.#pullConsecutiveFailures - 1),
+    );
+    const delay = retryAfterMs !== null ? Math.max(expDelay, retryAfterMs) : expDelay;
+    this.#lastPullBackoffMs = delay;
+    this.#nextPullAllowedMs = nowAfterMs + delay;
+    safeObsCount('shared_world.pull_backoff', 1);
   }
 
   #pruneCursors(): void {

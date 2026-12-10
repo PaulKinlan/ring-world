@@ -16,6 +16,31 @@ export const SHARED_WORLD_BORDER_MARGIN_M = 256;
 
 export type SharedWorldOpKind = 'cairn' | 'echo-stone' | 'marking' | 'craft-ghost';
 export type SharedWorldAuthorKind = 'human' | 'agent';
+export type SharedWorldStripSurface =
+  | 'open-ring'
+  | 'option-a-cylinder'
+  | 'land-strip'
+  | 'window-strip';
+
+export interface SharedWorldHabitatSpec {
+  readonly generator?: string;
+  readonly ends?: 'rim' | 'caps';
+  readonly bands?: number;
+  readonly circumferenceM: number;
+}
+
+export interface SharedWorldHabitatMetadata {
+  readonly generator: string;
+  readonly ends: 'rim' | 'caps';
+  readonly optionBPairCount: number;
+}
+
+export interface SharedWorldStripClassification {
+  readonly surface: SharedWorldStripSurface;
+  readonly onWindow: boolean;
+  readonly stripIndex: number;
+  readonly pairCount: number;
+}
 
 export interface SharedWorldRegionCoord {
   readonly rs: number;
@@ -63,6 +88,9 @@ export interface SharedWorldRegionHandoffEvent {
   readonly enteredRegions: readonly SharedWorldRegionCoord[];
   readonly activeRegions: readonly SharedWorldRegionCoord[];
   readonly handoffCount: number;
+  readonly generator: string;
+  readonly optionBPairCount: number;
+  readonly stripSurface: SharedWorldStripSurface;
 }
 
 export interface SharedWorldSyncTelemetry {
@@ -73,6 +101,9 @@ export interface SharedWorldSyncTelemetry {
   readonly exhaustedCount: number;
   readonly evictedCount: number;
   readonly lastRetryDelayMs: number;
+  readonly pullRetryCount: number;
+  readonly lastPullBackoffMs: number;
+  readonly nextPullAllowedMs: number;
   readonly trackedCursors: number;
 }
 
@@ -80,6 +111,10 @@ export interface SharedWorldSyncStatus {
   readonly active: boolean;
   readonly sharedMode: boolean;
   readonly ringKey: string;
+  readonly generator: string;
+  readonly habitatEnds: 'rim' | 'caps';
+  readonly optionBPairCount: number;
+  readonly stripSurface: SharedWorldStripSurface;
   readonly region: SharedWorldRegionCoord | null;
   readonly activeRegions: readonly SharedWorldRegionCoord[];
   readonly hideAgents: boolean;
@@ -97,6 +132,62 @@ export interface SharedWorldSyncStatus {
 export function isSharedWorldPathname(pathname: string | null | undefined): boolean {
   if (typeof pathname !== 'string') return false;
   return pathname === '/w' || pathname.startsWith('/w/');
+}
+
+/** Normalizes any built-in (`>= 24`) or future worldgen generator slug, defaulting to `'ring-v1'`. */
+export function normalizeSharedWorldGenerator(raw: string | null | undefined): string {
+  if (typeof raw !== 'string') return 'ring-v1';
+  const trimmed = raw.trim().toLowerCase();
+  return trimmed.length > 0 ? trimmed : 'ring-v1';
+}
+
+/**
+ * Resolves O'Neill Option B Land/Window pair count (`3` for `3L+3W`), normalizing even (`bands: 6`),
+ * odd (`bands: 3`), and defaulted `generator: 'oneill-banded-v1'` (when `bands` is omitted).
+ * Returns `0` for Open Rings (`ends !== 'caps'`) and Option A continuous cylinders (`bands: 1`).
+ */
+export function resolveSharedWorldOptionBPairCount(
+  spec: Pick<SharedWorldHabitatSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
+): number {
+  if (spec?.ends !== 'caps') return 0;
+  const raw = spec.bands;
+  if (raw === undefined) {
+    return normalizeSharedWorldGenerator(spec.generator) === 'oneill-banded-v1' ? 3 : 0;
+  }
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 2) return 0;
+  const n = Math.floor(raw);
+  return n % 2 === 0 ? Math.min(12, n / 2) : Math.min(12, n);
+}
+
+/**
+ * Classifies whether `pos` lies on an Open Ring, Option A continuous cylinder, Option B solid
+ * Land Strip, or Option B structural glass Window Strip using wrap-safe multi-tile `absS`.
+ */
+export function classifySharedWorldStrip(
+  pos: Readonly<RingPos> | null | undefined,
+  spec: SharedWorldHabitatSpec | null | undefined,
+): SharedWorldStripClassification {
+  if (spec?.ends !== 'caps') {
+    return { surface: 'open-ring', onWindow: false, stripIndex: 0, pairCount: 0 };
+  }
+  const pairCount = resolveSharedWorldOptionBPairCount(spec);
+  if (pairCount <= 0) {
+    return { surface: 'option-a-cylinder', onWindow: false, stripIndex: 0, pairCount: 0 };
+  }
+  const circ = spec.circumferenceM;
+  if (!pos || !Number.isFinite(circ) || circ <= 0) {
+    return { surface: 'land-strip', onWindow: false, stripIndex: 1, pairCount };
+  }
+  const stripCount = pairCount * 2;
+  const sWrapped = wrappedAbsS(pos, circ);
+  const stripIdx = floorMod(Math.floor((sWrapped / circ) * stripCount), stripCount);
+  const onWindow = stripIdx % 2 === 1;
+  return {
+    surface: onWindow ? 'window-strip' : 'land-strip',
+    onWindow,
+    stripIndex: Math.floor(stripIdx / 2) + 1,
+    pairCount,
+  };
 }
 
 function floorMod(n: number, m: number): number {

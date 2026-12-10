@@ -1,5 +1,6 @@
 import { type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { RingCairnLog, RingEchoStoneLog, RingMarkingLog } from '@arcward/sim';
+import { listWorldGenerators } from '@arcward/worldgen';
 import { describe, expect, it, vi } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
 import { attachSharedWorldSync, SHARED_WORLD_SYNC_EVENT } from './boot.ts';
@@ -9,9 +10,12 @@ import {
   type SharedWorldOptimisticRollback,
 } from './store-bridge.ts';
 import {
+  classifySharedWorldStrip,
   isSharedWorldPathname,
   neighborRegionCoords,
+  normalizeSharedWorldGenerator,
   regionCoordForPos,
+  resolveSharedWorldOptionBPairCount,
   SHARED_WORLD_REGION_EDGE_M,
   type SharedWorldOpRecord,
   type SharedWorldOpSubmission,
@@ -1046,5 +1050,268 @@ describe('createSharedWorldStoreBridge & attachSharedWorldSync integration', () 
 
     bridge.stop();
     client.stop();
+  });
+
+  it('normalizes >= 24 built-in generators, O’Neill Option B 3L+3W strips (even 6, odd 3, defaulted oneill-banded-v1), and propagates habitat across ring changes', () => {
+    const generators = listWorldGenerators();
+    expect(generators.length).toBeGreaterThanOrEqual(24);
+    for (const gen of generators) {
+      expect(normalizeSharedWorldGenerator(gen.id)).toBe(gen.id);
+    }
+    expect(normalizeSharedWorldGenerator('  Future-Biome-V9  ')).toBe('future-biome-v9');
+    expect(normalizeSharedWorldGenerator(undefined)).toBe('ring-v1');
+
+    // Option B pair counts: even 6, odd 3, defaulted oneill-banded-v1 -> 3 pairs (3L+3W); Option A / open ring -> 0.
+    expect(resolveSharedWorldOptionBPairCount({ ends: 'caps', bands: 6 })).toBe(3);
+    expect(resolveSharedWorldOptionBPairCount({ ends: 'caps', bands: 3 })).toBe(3);
+    expect(
+      resolveSharedWorldOptionBPairCount({ ends: 'caps', generator: 'oneill-banded-v1' }),
+    ).toBe(3);
+    expect(
+      resolveSharedWorldOptionBPairCount({
+        ends: 'caps',
+        bands: 1,
+        generator: 'oneill-banded-v1',
+      }),
+    ).toBe(0);
+    expect(resolveSharedWorldOptionBPairCount({ ends: 'rim', generator: 'oneill-banded-v1' })).toBe(
+      0,
+    );
+
+    // Strip classification across wrap-safe multi-tile coordinates (20,480 m O'Neill cylinder -> 3,413.3 m per strip).
+    const oneillSpec = {
+      ends: 'caps' as const,
+      generator: 'oneill-banded-v1',
+      circumferenceM: 20_480,
+    };
+    expect(classifySharedWorldStrip(makePos(1_000, 0), oneillSpec)).toEqual({
+      surface: 'land-strip',
+      onWindow: false,
+      stripIndex: 1,
+      pairCount: 3,
+    });
+    expect(classifySharedWorldStrip(makePos(4_500, 0), oneillSpec)).toEqual({
+      surface: 'window-strip',
+      onWindow: true,
+      stripIndex: 1,
+      pairCount: 3,
+    });
+    // Multi-tile wrap: 10 full wraps + 4,500 m lands on the same Window Strip 1/3.
+    const hugeTs0 = Math.floor((10 * 20_480 + 4_500) / TILE_BASE_M);
+    const hugeRem = 10 * 20_480 + 4_500 - hugeTs0 * TILE_BASE_M;
+    expect(classifySharedWorldStrip({ ts0: hugeTs0, s: hugeRem, u: 0, h: 5 }, oneillSpec)).toEqual({
+      surface: 'window-strip',
+      onWindow: true,
+      stripIndex: 1,
+      pairCount: 3,
+    });
+    expect(
+      classifySharedWorldStrip(makePos(4_500, 0), {
+        ends: 'caps',
+        bands: 1,
+        circumferenceM: 20_480,
+      }).surface,
+    ).toBe('option-a-cylinder');
+    expect(
+      classifySharedWorldStrip(makePos(4_500, 0), {
+        ends: 'rim',
+        generator: 'sea-stacks-v1',
+        circumferenceM: SMALL_CIRC_M,
+      }).surface,
+    ).toBe('open-ring');
+
+    // attachSharedWorldSync propagates habitat metadata on boot & onRingChange, and emits zero events after stop().
+    const ringChangeCbs: ((next: AppRingUpdate) => void)[] = [];
+    const dispatched: SharedWorldSyncStatus[] = [];
+    const fakeEventDoc = {
+      dispatchEvent(ev: Event) {
+        dispatched.push((ev as CustomEvent<SharedWorldSyncStatus>).detail);
+        return true;
+      },
+    };
+    const app = {
+      spec: {
+        ...makeFakeSpec('island-three', 20_480),
+        ends: 'caps' as const,
+        bands: 3,
+        generator: 'oneill-banded-v1',
+      },
+      readLiveView: () => ({ tick: 1, pos: makePos(4_500, 0), look: [0, 0] as const }),
+      readCurrentView: () => null,
+      onRingChange: (cb: (next: AppRingUpdate) => void) => {
+        ringChangeCbs.push(cb);
+        return () => {
+          const idx = ringChangeCbs.indexOf(cb);
+          if (idx >= 0) ringChangeCbs.splice(idx, 1);
+        };
+      },
+    } as unknown as Pick<App, 'spec' | 'readLiveView' | 'readCurrentView' | 'onRingChange'>;
+
+    const ctrl = attachSharedWorldSync(app, {
+      pathname: '/r/island-three',
+      eventDoc: fakeEventDoc,
+      doc: null,
+      win: null,
+      nav: { onLine: true },
+    });
+    expect(ctrl.habitat()).toEqual({
+      generator: 'oneill-banded-v1',
+      ends: 'caps',
+      optionBPairCount: 3,
+    });
+    expect(ctrl.status().stripSurface).toBe('window-strip');
+    expect(ctrl.status().generator).toBe('oneill-banded-v1');
+    expect(ctrl.status().optionBPairCount).toBe(3);
+
+    for (const cb of [...ringChangeCbs]) {
+      cb({
+        spec: {
+          ...makeFakeSpec('basalt-steppe', SMALL_CIRC_M),
+          ends: 'rim',
+          generator: 'obsidian-steppes-v1',
+        },
+        spawn: makePos(1_000, 0),
+      } as unknown as AppRingUpdate);
+    }
+    expect(ctrl.habitat()).toEqual({
+      generator: 'obsidian-steppes-v1',
+      ends: 'rim',
+      optionBPairCount: 0,
+    });
+    expect(ctrl.status().stripSurface).toBe('open-ring');
+
+    const countBeforeStop = dispatched.length;
+    ctrl.stop();
+    expect(ringChangeCbs).toHaveLength(0);
+    expect(dispatched.length).toBe(countBeforeStop);
+  });
+
+  it('backs off region pulls with Retry-After, deduplicates passive lifecycle events via WeakSet, and resets cleanly on online/setRing/stop', async () => {
+    let clock = 10_000;
+    let pullCalls = 0;
+    let failMode: '429' | 'ok' = '429';
+    const docListeners = new Map<string, Map<EventListenerOrEventListenerObject, unknown>>();
+    const winListeners = new Map<string, Map<EventListenerOrEventListenerObject, unknown>>();
+
+    const makeTarget = (store: Map<string, Map<EventListenerOrEventListenerObject, unknown>>) => ({
+      addEventListener(type: string, fn: EventListenerOrEventListenerObject, opts?: unknown) {
+        let bucket = store.get(type);
+        if (!bucket) {
+          bucket = new Map();
+          store.set(type, bucket);
+        }
+        bucket.set(fn, opts);
+      },
+      removeEventListener(type: string, fn: EventListenerOrEventListenerObject) {
+        store.get(type)?.delete(fn);
+      },
+    });
+
+    const docStub = {
+      visibilityState: 'visible' as DocumentVisibilityState,
+      ...makeTarget(docListeners),
+    };
+    const winStub = makeTarget(winListeners);
+
+    const fetchMock: typeof fetch = async (input) => {
+      pullCalls += 1;
+      const u = new URL(String(input));
+      if (failMode === '429') {
+        return new Response(JSON.stringify({ error: 'slow down' }), {
+          status: 429,
+          headers: { 'Retry-After': '4' },
+        });
+      }
+      const m = u.pathname.match(/\/region\/(-?\d+)\/(-?\d+)$/);
+      return new Response(
+        JSON.stringify({
+          ringKey: 'amber-hollow',
+          region: {
+            rs: Number(m?.[1] ?? 0),
+            ru: Number(m?.[2] ?? 0),
+            edgeM: SHARED_WORLD_REGION_EDGE_M,
+          },
+          since: 0,
+          nextSeq: 1,
+          hasMore: false,
+          ops: [],
+        }),
+        { status: 200 },
+      );
+    };
+
+    const handoffs: SharedWorldRegionHandoffEvent[] = [];
+    const client = createSharedWorldSyncClient({
+      origin: 'https://arcward.app',
+      ringKey: 'amber-hollow',
+      circumferenceM: SMALL_CIRC_M,
+      generator: 'mangrove-deltas-v1',
+      ends: 'rim',
+      sharedMode: true,
+      baseBackoffMs: 500,
+      pollIntervalMs: 60_000,
+      fetchFn: fetchMock,
+      now: () => clock,
+      doc: docStub,
+      win: winStub,
+      nav: { onLine: true },
+      onRegionHandoff: (ev) => handoffs.push(ev),
+    });
+
+    client.setPosition(makePos(1_000, 1_000));
+    client.start();
+    await new Promise((r) => setTimeout(r, 15));
+    expect(pullCalls).toBe(1);
+    expect(client.telemetry().pullRetryCount).toBe(1);
+    expect(client.telemetry().lastPullBackoffMs).toBe(4_000);
+    expect(client.telemetry().nextPullAllowedMs).toBe(14_000);
+
+    // Passive listener registration verified on both doc and win.
+    for (const opts of docListeners.get('visibilitychange')?.values() ?? []) {
+      expect(opts).toEqual({ passive: true });
+    }
+    for (const opts of winListeners.get('online')?.values() ?? []) {
+      expect(opts).toEqual({ passive: true });
+    }
+
+    // Region handoff during active pull backoff emits handoff metadata cleanly WITHOUT hammering fetch.
+    clock += 1_000; // 11_000 < 14_000
+    client.setPosition(makePos(3_000, 1_000));
+    await new Promise((r) => setTimeout(r, 15));
+    expect(handoffs).toHaveLength(1);
+    expect(handoffs[0]?.generator).toBe('mangrove-deltas-v1');
+    expect(handoffs[0]?.stripSurface).toBe('open-ring');
+    expect(pullCalls).toBe(1);
+
+    // Online event resets pull backoff immediately, and duplicate dispatch of the same Event object is WeakSet-deduplicated.
+    failMode = 'ok';
+    const onlineEv = new Event('online');
+    const onlineFns = [...(winListeners.get('online')?.keys() ?? [])];
+    expect(onlineFns).toHaveLength(1);
+    const fn = onlineFns[0] as (ev: Event) => void;
+    fn(onlineEv);
+    fn(onlineEv); // duplicate same Event instance -> ignored!
+    await new Promise((r) => setTimeout(r, 15));
+    expect(pullCalls).toBe(2);
+    expect(client.telemetry().lastPullBackoffMs).toBe(0);
+    expect(client.telemetry().nextPullAllowedMs).toBe(0);
+
+    // Ring change clears pull backoff cleanly too.
+    failMode = '429';
+    await client.pullRegion(1, 0);
+    expect(client.telemetry().lastPullBackoffMs).toBe(4_000);
+    client.setRing('next-world', 20_480, true, {
+      generator: 'oneill-banded-v1',
+      ends: 'caps',
+    });
+    expect(client.telemetry().lastPullBackoffMs).toBe(0);
+    expect(client.telemetry().nextPullAllowedMs).toBe(0);
+    expect(client.habitat().optionBPairCount).toBe(3);
+
+    // Clean stop() detaches every listener with zero leaks.
+    client.stop();
+    expect(docListeners.get('visibilitychange')?.size ?? 0).toBe(0);
+    expect(winListeners.get('online')?.size ?? 0).toBe(0);
+    expect(winListeners.get('offline')?.size ?? 0).toBe(0);
   });
 });
