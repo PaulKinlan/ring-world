@@ -70,7 +70,7 @@ describe('?flags=hydro-skimmer browser bridge -> @arcward/ui panel integration (
         ctrl.sampleNow(tMs);
       }
       expect(host.querySelector('.aw-hs-regime')?.textContent).toContain('Foil-Borne');
-      expect(host.querySelector('.aw-hs-handoff')?.textContent).toContain('Handoff Ready');
+      expect(host.querySelector('.aw-hs-badge')?.textContent).toContain('Cascade Launch');
 
       // Steady-state DOM + physics bridge update stays well inside Rule-9 0.05 ms real / 0.50 ms 10x cap.
       const N = 120;
