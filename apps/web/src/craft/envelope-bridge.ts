@@ -19,13 +19,36 @@ export interface CraftAutopilotHandoffDetail {
   readonly tier: UiCraftState['tier'];
 }
 
+function ownProp(obj: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
+
 /** Pure sanitizer for passive `arcward:flight-autopilot-state` CustomEvent details. */
 export function parseAutopilotActiveDetail(raw: unknown): boolean | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const r = raw as Record<string, unknown>;
-  if (typeof r.active === 'boolean') return r.active;
-  if (typeof r.engaged === 'boolean') return r.engaged;
+  const active = ownProp(r, 'active');
+  if (typeof active === 'boolean') return active;
+  const engaged = ownProp(r, 'engaged');
+  if (typeof engaged === 'boolean') return engaged;
   return null;
+}
+
+/** Overflow-safe wrapped along-ring coordinate in `[0, circumferenceM)` using `TILE_BASE_M`. */
+export function wrapWebCraftAbsS(pos: Readonly<RingPos>, circumferenceM: number): number {
+  if (!(circumferenceM > 0) || !Number.isFinite(circumferenceM)) return 0;
+  const ts0 = Number.isFinite(pos.ts0) ? pos.ts0 : 0;
+  const s = Number.isFinite(pos.s) ? pos.s : 0;
+  const tiles = circumferenceM * INV_TILE_BASE;
+  if (tiles > 0 && Number.isFinite(tiles)) {
+    const wrapped = floorMod(
+      floorMod(ts0, tiles) * TILE_BASE_M + floorMod(s, circumferenceM),
+      circumferenceM,
+    );
+    if (Number.isFinite(wrapped)) return wrapped;
+  }
+  const raw = ts0 * TILE_BASE_M + s;
+  return Number.isFinite(raw) ? floorMod(raw, circumferenceM) : 0;
 }
 
 /** Maximum safe O'Neill cylinder interior flight altitude fraction (`<= 0.85 * R`). */
@@ -121,12 +144,13 @@ export function resolveWebCraftOptionBBandPairs(
 ): number {
   if (spec?.ends !== 'caps') return 0;
   const raw = spec.bands;
-  if (raw === undefined) {
-    return spec.generator === 'oneill-banded-v1' ? 3 : 0;
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    if (raw < 2) return 0;
+    const n = Math.floor(raw);
+    return n % 2 === 0 ? Math.min(12, Math.floor(n / 2)) : Math.min(12, n);
   }
-  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 2) return 0;
-  const n = Math.floor(raw);
-  return n % 2 === 0 ? Math.min(12, Math.floor(n / 2)) : Math.min(12, n);
+  const gen = typeof spec.generator === 'string' ? spec.generator.trim().toLowerCase() : '';
+  return gen === 'oneill-banded-v1' ? 3 : 0;
 }
 
 /**
@@ -141,14 +165,15 @@ export function isWebCraftPosOverOptionBWindow(
   pos: Readonly<RingPos>,
   margin = OPTION_B_WINDOW_MARGIN,
 ): boolean {
-  if (!spec) return false;
+  if (!spec || !pos) return false;
   const pairs = resolveWebCraftOptionBBandPairs(spec);
   const C = spec.circumferenceM;
   if (pairs <= 0 || !Number.isFinite(C) || C <= 0) return false;
-  const rawAbsS = pos.ts0 * TILE_BASE_M + pos.s;
-  const f = floorMod(rawAbsS, C) / C;
+  const safeMargin = Number.isFinite(margin) ? clamp(margin, 0, 0.25) : OPTION_B_WINDOW_MARGIN;
+  const wrapped = wrapWebCraftAbsS(pos, C);
+  const f = wrapped / C;
   const p = floorMod(f * pairs, 1);
-  return p >= 0.5 - margin || p < margin;
+  return p >= 0.5 - safeMargin || p < safeMargin;
 }
 
 /** Allocates one reusable `CraftFlightEnvelopeDetail` struct for zero-alloc telemetry ticks. */
@@ -250,10 +275,10 @@ export function sampleWebCraftEnvelopeInto(
 
   // O'Neill Option B Glass-Bay Touchdown Guard (zero-alloc mutation of out.safeTouchdownPos)
   const p = pos ?? { ts0: 0, s: 0, u: 0, h: safeAlt };
-  out.safeTouchdownPos.ts0 = p.ts0;
-  out.safeTouchdownPos.s = p.s;
-  out.safeTouchdownPos.u = p.u;
-  out.safeTouchdownPos.h = Math.min(p.h, maxInteriorAltitudeM);
+  out.safeTouchdownPos.ts0 = Number.isFinite(p.ts0) ? p.ts0 : 0;
+  out.safeTouchdownPos.s = Number.isFinite(p.s) ? p.s : 0;
+  out.safeTouchdownPos.u = Number.isFinite(p.u) ? p.u : 0;
+  out.safeTouchdownPos.h = Math.min(Number.isFinite(p.h) ? p.h : safeAlt, maxInteriorAltitudeM);
 
   let overOptionBWindow = false;
   let landingSafe = !ceilingExceeded;
@@ -265,10 +290,10 @@ export function sampleWebCraftEnvelopeInto(
   const pairs = resolveWebCraftOptionBBandPairs(spec);
   if (spec && pairs > 0 && Number.isFinite(spec.circumferenceM) && spec.circumferenceM > 0) {
     const C = spec.circumferenceM;
-    const wrapped = floorMod(p.ts0 * TILE_BASE_M + p.s, C);
+    const wrapped = wrapWebCraftAbsS(p, C);
     const scaled = (wrapped / C) * pairs;
-    const pairIdx = Math.floor(scaled);
-    const phase = scaled - pairIdx;
+    const pairIdx = Math.floor(scaled) % pairs;
+    const phase = scaled - Math.floor(scaled);
     if (phase < 0.06 || phase > 0.44) {
       overOptionBWindow = true;
       landingSafe = false;
