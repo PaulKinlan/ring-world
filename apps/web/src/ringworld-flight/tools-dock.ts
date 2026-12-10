@@ -5,8 +5,16 @@
 // - Mounts a single compact collapsed `Flight Tools ▾` pill at `left: 14px; top: 422px;` (10 px
 //   below `flight-autopilot`'s `.aw-fa-host` at `top: 374px;`, clear of all 4 HUD corners).
 // - Keeps all 13 optional flight overlay tools 1 click away inside an on-demand native `<dialog>`.
+import type { RingSpec } from '@arcward/core';
 import { isEditableKeyTarget } from '../keyboard-guards.ts';
 import { RINGWORLD_FLIGHT_FLAG, RINGWORLD_FLIGHT_OPTIONAL_OVERLAY_FLAG_NAMES } from './compose.ts';
+import {
+  RINGWORLD_FLIGHT_ENVELOPE_EVENT,
+  type RingworldFlightEnvelopeSnapshot,
+  type RingworldFlightHabitatStatus,
+  resolveRingworldFlightHabitatStatus,
+  sanitizeRingworldFlightEnvelope,
+} from './envelope.ts';
 
 export type FlightOverlayCategory = 'hud' | 'courses' | 'atmosphere';
 
@@ -203,6 +211,7 @@ body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap
   color: #f0f6fc;
 }
 html.aw-clean .aw-rf-dock,
+body.aw-clean .aw-rf-dock,
 .aw-clean .aw-rf-dock,
 body:has(.aw-ui.aw-clean) .aw-rf-dock {
   display: none;
@@ -305,6 +314,57 @@ body:has(.aw-ui.aw-clean) .aw-rf-dock {
   flex-direction: column;
   gap: 14px;
 }
+.aw-rf-envelope {
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(147, 197, 253, 0.34);
+  background: rgba(14, 24, 44, 0.92);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.aw-rf-envelope-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.aw-rf-envelope-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(125, 211, 252, 0.55);
+  background: #0c4a6e;
+  color: #e0f2fe;
+  font: 700 11px/1.25 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+}
+.aw-rf-envelope-badge[data-state="handoff"] {
+  background: #065f46;
+  color: #d1fae5;
+  border-color: rgba(52, 211, 153, 0.72);
+}
+.aw-rf-envelope-badge[data-state="warn"] {
+  background: #78350f;
+  color: #fef3c7;
+  border-color: rgba(251, 191, 36, 0.75);
+}
+.aw-rf-envelope-meta {
+  font: 600 11px/1.25 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  color: #bae6fd;
+  font-variant-numeric: tabular-nums;
+}
+.aw-rf-envelope-advisory {
+  font-size: 12px;
+  line-height: 1.35;
+  color: #e2e8f0;
+}
+.aw-rf-envelope-advisory[data-warn="true"] {
+  color: #fde68a;
+  font-weight: 600;
+}
 .aw-rf-group-title {
   margin: 0 0 6px;
   font-size: 11px;
@@ -402,7 +462,12 @@ body:has(.aw-ui.aw-clean) .aw-rf-dock {
 }
 @media (forced-colors: active) {
   .aw-rf-dialog,
-  .aw-rf-row {
+  .aw-rf-row,
+  .aw-rf-envelope,
+  .aw-rf-envelope-badge,
+  .aw-rf-envelope-badge[data-state="handoff"],
+  .aw-rf-envelope-badge[data-state="warn"],
+  .aw-rf-count {
     forced-color-adjust: auto;
     border: 1px solid CanvasText;
     background: Canvas;
@@ -420,6 +485,14 @@ body:has(.aw-ui.aw-clean) .aw-rf-dock {
     border: 1px solid ButtonText;
     background: ButtonFace;
     color: ButtonText;
+  }
+  .aw-rf-pill:disabled,
+  .aw-rf-btn:disabled,
+  .aw-rf-close:disabled {
+    forced-color-adjust: auto;
+    border: 1px solid GrayText;
+    background: ButtonFace;
+    color: GrayText;
   }
   .aw-rf-pill:hover,
   .aw-rf-btn:hover,
@@ -472,6 +545,7 @@ function acquireStyle(doc: Document): () => void {
 export interface MountRingworldFlightHudOptions {
   readonly doc?: Document;
   readonly win?: Window;
+  readonly spec?: RingSpec;
   readonly activeCoreCount: number;
   readonly requestedFlags: ReadonlySet<string>;
   readonly currentSearch: string;
@@ -482,10 +556,26 @@ export interface RingworldFlightHudHandle {
   readonly dock: HTMLElement;
   readonly toggleButton: HTMLButtonElement;
   readonly dialog: HTMLDialogElement;
+  readonly envelope: RingworldFlightEnvelopeSnapshot | null;
+  getHabitatStatus(): RingworldFlightHabitatStatus;
+  setRingSpec(spec: RingSpec | undefined): void;
   open(): void;
   close(): void;
   isOpen(): boolean;
   stop(): void;
+}
+
+function hasOtherOpenDialog(doc: Document | undefined, self: HTMLDialogElement): boolean {
+  if (!doc || typeof doc.querySelectorAll !== 'function') return false;
+  try {
+    const openDialogs = doc.querySelectorAll('dialog[open]');
+    for (let i = 0; i < openDialogs.length; i++) {
+      if (openDialogs[i] !== self) return true;
+    }
+  } catch {
+    // Isolate fake DOM implementations without full selector support.
+  }
+  return false;
 }
 
 /**
@@ -553,6 +643,39 @@ export function mountRingworldFlightHud(
 
   const body = doc.createElement('div');
   body.className = 'aw-rf-body';
+
+  let activeSpec: RingSpec | undefined = opts.spec;
+  let liveEnvelope: RingworldFlightEnvelopeSnapshot | null = null;
+
+  const envelopeCard = doc.createElement('section');
+  envelopeCard.className = 'aw-rf-envelope';
+  envelopeCard.dataset.rfEnvelope = 'true';
+  envelopeCard.setAttribute('aria-label', 'Flight Envelope & Habitat Readiness');
+  const envelopeHead = doc.createElement('div');
+  envelopeHead.className = 'aw-rf-envelope-head';
+  const envelopeBadge = doc.createElement('span');
+  envelopeBadge.className = 'aw-rf-envelope-badge';
+  envelopeBadge.dataset.rfEnvelopeBadge = 'true';
+  const envelopeMeta = doc.createElement('span');
+  envelopeMeta.className = 'aw-rf-envelope-meta';
+  envelopeMeta.dataset.rfEnvelopeMeta = 'true';
+  envelopeHead.append(envelopeBadge, envelopeMeta);
+  const envelopeAdvisory = doc.createElement('div');
+  envelopeAdvisory.className = 'aw-rf-envelope-advisory';
+  envelopeAdvisory.dataset.rfEnvelopeAdvisory = 'true';
+  envelopeCard.append(envelopeHead, envelopeAdvisory);
+  body.appendChild(envelopeCard);
+
+  const syncEnvelopeCard = (): RingworldFlightHabitatStatus => {
+    const st = resolveRingworldFlightHabitatStatus(activeSpec, liveEnvelope);
+    envelopeBadge.dataset.state = st.badgeState;
+    envelopeBadge.textContent = st.badgeLabel;
+    envelopeMeta.textContent = st.metaLabel;
+    envelopeAdvisory.dataset.warn = st.badgeState === 'warn' ? 'true' : 'false';
+    envelopeAdvisory.textContent = st.advisoryLabel;
+    return st;
+  };
+  syncEnvelopeCard();
 
   const pathname = opts.currentPathname ?? win?.location?.pathname ?? '/';
 
@@ -687,10 +810,29 @@ export function mountRingworldFlightHud(
 
   const onKeyDownCapture = (ev: KeyboardEvent): void => {
     if (ev?.code !== 'Escape' || !isOpen()) return;
+    if (ev.defaultPrevented || ev.repeat || ev.isComposing || ev.keyCode === 229) return;
+    if (hasOtherOpenDialog(doc, dialog)) return;
     if (isEditableKeyTarget(ev, doc)) return;
     ev.preventDefault();
     ev.stopPropagation();
     close();
+  };
+
+  const seenEnvelopeEvents = new WeakSet<Event>();
+  const onCraftEnvelopeEvent = (ev: Event): void => {
+    if (stopped || seenEnvelopeEvents.has(ev)) return;
+    seenEnvelopeEvents.add(ev);
+    const snap = sanitizeRingworldFlightEnvelope((ev as CustomEvent<unknown>).detail);
+    if (!snap) return;
+    liveEnvelope = snap;
+    syncEnvelopeCard();
+  };
+
+  const setRingSpec = (nextSpec: RingSpec | undefined): void => {
+    if (stopped) return;
+    activeSpec = nextSpec;
+    liveEnvelope = null;
+    syncEnvelopeCard();
   };
 
   toggleButton.addEventListener('click', onToggleClick);
@@ -699,24 +841,34 @@ export function mountRingworldFlightHud(
   dialog.addEventListener('close', onDialogClose);
   copyBtn.addEventListener('click', onCopyClick);
   win?.addEventListener('keydown', onKeyDownCapture, true);
+  doc.addEventListener(RINGWORLD_FLIGHT_ENVELOPE_EVENT, onCraftEnvelopeEvent, { passive: true });
+  win?.addEventListener(RINGWORLD_FLIGHT_ENVELOPE_EVENT, onCraftEnvelopeEvent, { passive: true });
 
   let stopped = false;
   return {
     dock,
     toggleButton,
     dialog,
+    get envelope() {
+      return liveEnvelope;
+    },
+    getHabitatStatus: () => resolveRingworldFlightHabitatStatus(activeSpec, liveEnvelope),
+    setRingSpec,
     open,
     close,
     isOpen,
     stop() {
       if (stopped) return;
       stopped = true;
+      liveEnvelope = null;
       toggleButton.removeEventListener('click', onToggleClick);
       closeBtn.removeEventListener('click', onCloseClick);
       dialog.removeEventListener('click', onDialogClick);
       dialog.removeEventListener('close', onDialogClose);
       copyBtn.removeEventListener('click', onCopyClick);
       win?.removeEventListener('keydown', onKeyDownCapture, true);
+      doc.removeEventListener(RINGWORLD_FLIGHT_ENVELOPE_EVENT, onCraftEnvelopeEvent);
+      win?.removeEventListener(RINGWORLD_FLIGHT_ENVELOPE_EVENT, onCraftEnvelopeEvent);
       if (isOpen()) {
         try {
           dialog.close();

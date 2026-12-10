@@ -99,12 +99,17 @@ export function attachRingworldFlight(
       hud = mountRingworldFlightHud({
         doc,
         ...(opts.win ? { win: opts.win } : {}),
+        ...(app?.spec ? { spec: app.spec } : {}),
         activeCoreCount: plan.activeNames.length,
         requestedFlags: requested,
         currentSearch,
         ...(opts.pathname ? { currentPathname: opts.pathname } : {}),
       });
       const mountedHud = hud;
+      const unsubRing = app.onRingChange?.((update) => {
+        if (!stopped) mountedHud.setRingSpec(update.spec);
+      });
+      if (typeof unsubRing === 'function') stops.push(unsubRing);
       stops.push(() => mountedHud.stop());
     } catch (err) {
       obs.error(err, { kind: 'ringworld-flight.hud' });
