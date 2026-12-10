@@ -42,6 +42,7 @@ import {
   type PhotoStudioState,
   type PostcardStampMeta,
   RULE_OF_THIRDS_LINES,
+  resolvePhotoStudioOrigin,
   shouldIgnorePhotoStudioHotkey,
 } from './model.ts';
 
@@ -110,6 +111,7 @@ export const PHOTO_STUDIO_CSS = `
   display: none;
 }
 .aw-ps-dock {
+  box-sizing: border-box;
   position: fixed;
   bottom: 14px;
   left: 50%;
@@ -146,8 +148,9 @@ export const PHOTO_STUDIO_CSS = `
   outline-offset: 2px;
 }
 .aw-ps-panel {
+  box-sizing: border-box;
   width: min(520px, calc(100vw - 24px));
-  max-height: min(62vh, calc(100vh - 160px));
+  max-height: min(62dvh, calc(100dvh - 160px));
   overflow-y: auto;
   overscroll-behavior: contain;
   padding: 12px;
@@ -171,6 +174,7 @@ export const PHOTO_STUDIO_CSS = `
   color: #d8e6f5;
   font-size: 11px;
   line-height: 1.35;
+  overflow-wrap: anywhere;
 }
 .aw-ps-context-bar {
   display: flex;
@@ -354,6 +358,22 @@ export const PHOTO_STUDIO_CSS = `
 .aw-ps-status {
   font-size: 11px;
   color: #c4dcf2;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 600px) {
+  .aw-ps-panel {
+    width: calc(100dvw - 16px);
+    max-width: calc(100dvw - 16px);
+    padding: 10px;
+  }
+  .aw-ps-trigger,
+  .aw-ps-btn,
+  .aw-ps-close,
+  .aw-ps-switch,
+  .aw-ps-primary,
+  .aw-ps-secondary {
+    min-height: 36px;
+  }
 }
 :where(body:has(.aw-p-audio-captions:not([hidden]):not(:empty))) .aw-ps-dock {
   bottom: 64px;
@@ -377,13 +397,13 @@ export const PHOTO_STUDIO_CSS = `
   bottom: 198px;
 }
 :where(body:has(.aw-oneill-pill:not([hidden]), .aw-first-light:not([hidden]))) .aw-ps-panel {
-  max-height: min(58vh, calc(100vh - 220px));
+  max-height: min(58dvh, calc(100dvh - 220px));
 }
 :where(body:has(.aw-p-audio-captions:not([hidden]):not(:empty), .aw-toast.aw-show)) .aw-ps-panel {
-  max-height: min(56vh, calc(100vh - 260px));
+  max-height: min(56dvh, calc(100dvh - 260px));
 }
 :where(body:has(.aw-oneill-pill:not([hidden]), .aw-first-light:not([hidden])):has(.aw-p-audio-captions:not([hidden]):not(:empty), .aw-toast.aw-show)) .aw-ps-panel {
-  max-height: min(50vh, calc(100vh - 360px));
+  max-height: min(50dvh, calc(100dvh - 360px));
 }
 html.aw-clean .aw-ps-dock,
 body.aw-clean .aw-ps-dock,
@@ -1414,10 +1434,7 @@ export function attachPhotoStudio(
   };
 
   const buildShotDeepLink = (): string => {
-    const origin =
-      typeof win?.location?.origin === 'string' && win.location.origin !== 'null'
-        ? win.location.origin
-        : 'https://arcward.app';
+    const origin = resolvePhotoStudioOrigin(win?.location?.origin);
     if (app?.spec && app?.address) {
       try {
         const live = app.readLiveView?.();
@@ -1433,7 +1450,8 @@ export function attachPhotoStudio(
         // Fall through to current window location.
       }
     }
-    const path = typeof win?.location?.pathname === 'string' ? win.location.pathname : '/';
+    const rawPath = typeof win?.location?.pathname === 'string' ? win.location.pathname : '/';
+    const path = rawPath.startsWith('/') && !rawPath.startsWith('//') ? rawPath : '/';
     const search = typeof win?.location?.search === 'string' ? win.location.search : '';
     return `${origin}${path}${search}`;
   };
