@@ -223,27 +223,28 @@ fn shadeImpostorSample(
 ) -> vec4<f32> {
   let ndSample = textureSampleLevel(normalDepthAtlas, linearSampler, atlasUv, layer, 0.0);
 
-  // Undo linear filtering premultiplication against cleared transparent atlas border.
-  let safeA = max(albedoSample.a, 0.45);
-  let albedo = clamp(albedoSample.rgb / safeA, vec3<f32>(0.0), vec3<f32>(1.0)) * in.atlasParams.w;
-  let rawLuma = dot(albedo, vec3<f32>(0.2126, 0.7152, 0.0722));
-  let calmedAlbedo = mix(albedo, vec3<f32>(rawLuma), in.lightParams.x);
-  let brightTrim = mix(1.0, 0.72, smoothstep(0.28, 0.52, rawLuma));
-  let shadedAlbedo = calmedAlbedo * brightTrim;
+  // Undo linear filtering premultiplication against cleared transparent atlas border in tf16/tvec3 (#736).
+  let safeA = max(tf16(albedoSample.a), tf16(0.45));
+  let invSafeA = tf16(1.0) / safeA;
+  let albedo = clamp(tvec3(albedoSample.rgb) * invSafeA, tvec3(tf16(0.0)), tvec3(tf16(1.0))) * tf16(in.atlasParams.w);
+  let rawLuma = dot(albedo, tvec3(tf16(0.2126), tf16(0.7152), tf16(0.0722)));
+  let calmedAlbedo = mix(albedo, tvec3(rawLuma), tf16(in.lightParams.x));
+  let brightTrim = mix(tf16(1.0), tf16(0.72), smoothstep(tf16(0.28), tf16(0.52), rawLuma));
+  let shadedAlbedo = vec3<f32>(calmedAlbedo * brightTrim);
 
-  // Apply yaw and ring-cylinder rotation using precomputed vertex trig (zero fragment trig).
-  let nLocal = ndSample.rgb * 2.0 - 1.0;
-  let cy = in.rotTrig.x;
-  let sy = in.rotTrig.y;
-  let sinTheta = in.rotTrig.z;
-  let cosTheta = in.rotTrig.w;
+  // Apply yaw and ring-cylinder rotation in tf16/tvec3 using precomputed vertex trig (zero fragment trig).
+  let nLocal = tvec3(ndSample.rgb) * tf16(2.0) - tf16(1.0);
+  let cy = tf16(in.rotTrig.x);
+  let sy = tf16(in.rotTrig.y);
+  let sinTheta = tf16(in.rotTrig.z);
+  let cosTheta = tf16(in.rotTrig.w);
   let nTanX = nLocal.x * cy - nLocal.y * sy;
   let nTanY = nLocal.x * sy + nLocal.y * cy;
-  let worldN = vec3<f32>(
+  let worldN = vec3<f32>(tvec3(
     nTanX * cosTheta - nLocal.z * sinTheta,
     nTanY,
     nTanX * sinTheta + nLocal.z * cosTheta,
-  );
+  ));
 
   let color = shadeTreeLit(shadedAlbedo, worldN, 0.72, in.lightParams.y);
   return vec4<f32>(color, 1.0);

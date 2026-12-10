@@ -82,21 +82,25 @@ fn vsFull(@builtin(vertex_index) vi: u32) -> VertexOut {
 }
 
 // Column-major ACES RRT+ODT fit (Stephen Hill / BakingLab), matching demos/proof-of-look POST.
-fn acesFitted(x: vec3<f32>) -> vec3<f32> {
-  let m1 = mat3x3<f32>(
-    0.59719, 0.07600, 0.02840,
-    0.35458, 0.90834, 0.13383,
-    0.04823, 0.01566, 0.83777,
-  );
-  let m2 = mat3x3<f32>(
-    1.60475, -0.10208, -0.00327,
-    -0.53108, 1.10813, -0.07276,
-    -0.07367, -0.00605, 1.07602,
-  );
-  let v = m1 * min(max(x, vec3<f32>(0.0)), MAX_FP16);
-  let a = v * (v + 0.0245786) - 0.000090537;
-  let b = v * (0.983729 * v + 0.4329510) + 0.238081;
-  return clamp(m2 * (a / b), vec3<f32>(0.0), vec3<f32>(1.0));
+// Runs in tf16/tvec3 when shader-f16 is active using reciprocal scaling r = 1 / max(v, 1) and
+// u = min(v, 1) so v^2 never overflows binary16 (> 65504) and b >= 0.238081 even under FTZ (#736).
+fn acesFitted(x: tvec3) -> tvec3 {
+  let c = min(max(x, tvec3(tf16(0.0))), tvec3(tf16(64000.0)));
+  let v =
+    tvec3(tf16(0.59719), tf16(0.07600), tf16(0.02840)) * c.x +
+    tvec3(tf16(0.35458), tf16(0.90834), tf16(0.13383)) * c.y +
+    tvec3(tf16(0.04823), tf16(0.01566), tf16(0.83777)) * c.z;
+  let r = tvec3(tf16(1.0)) / max(v, tvec3(tf16(1.0)));
+  let u = min(v, tvec3(tf16(1.0)));
+  let r2 = r * r;
+  let a = u * (u + tf16(0.0245786) * r) - tf16(0.000090537) * r2;
+  let b = u * (tf16(0.983729) * u + tf16(0.4329510) * r) + tf16(0.238081) * r2;
+  let q = a / b;
+  let outRgb =
+    tvec3(tf16(1.60475), tf16(-0.10208), tf16(-0.00327)) * q.x +
+    tvec3(tf16(-0.53108), tf16(1.10813), tf16(-0.07276)) * q.y +
+    tvec3(tf16(-0.07367), tf16(-0.00605), tf16(1.07602)) * q.z;
+  return clamp(outRgb, tvec3(tf16(0.0)), tvec3(tf16(1.0)));
 }
 
 // Fast Interleaved Gradient Noise (Jimenez) — zero sin() trig instructions per fragment.
@@ -143,54 +147,68 @@ fn fsTonemap(in: VertexOut) -> @location(0) vec4<f32> {
   let sunVis = select(0.0, min(frame.sunDir.w, 1.0), frame.sunDir.w >= 0.0);
   let penumbra = clamp(4.0 * sunVis * (1.0 - sunVis), 0.0, 1.0) * clamp(params.reserved.y, 0.0, 2.0);
   let preScale = params.shadowTintPreScale.w;
-  let shadowGrade =
-    mix(params.shadowTintPreScale.xyz, vec3<f32>(0.80, 0.88, 1.24), 0.65 * penumbra) * preScale;
-  let highlightGrade =
-    mix(params.highlightTintSat.xyz, vec3<f32>(1.18, 0.96, 0.78), 0.65 * penumbra) * preScale;
+  let shadowGrade = clamp(
+    mix(params.shadowTintPreScale.xyz, vec3<f32>(0.80, 0.88, 1.24), 0.65 * penumbra) * preScale,
+    vec3<f32>(0.0),
+    vec3<f32>(64000.0),
+  );
+  let highlightGrade = clamp(
+    mix(params.highlightTintSat.xyz, vec3<f32>(1.18, 0.96, 0.78), 0.65 * penumbra) * preScale,
+    vec3<f32>(0.0),
+    vec3<f32>(64000.0),
+  );
   let dGrade = highlightGrade - shadowGrade;
+  let safeExpWb = clamp(expWb, vec3<f32>(0.0), vec3<f32>(64000.0));
+  let maxGrade = max(max(shadowGrade, highlightGrade), vec3<f32>(1.0));
+  let maxPreScaleH = tvec3(vec3<f32>(64000.0) / max(safeExpWb * maxGrade, vec3<f32>(1.0)));
+  let expWbH = tvec3(safeExpWb);
+  let shadowGradeH = tvec3(shadowGrade);
+  let dGradeH = tvec3(dGrade);
 
   // Sample sceneTex via the hardware TMU fast-path (bit-exact at 1:1 pixel centers and smooth under
   // dynamic resolution scaling; -8.6%..-9.2% faster than clamped integer textureLoad on Metal 3).
-  // Sanitize NaN/Inf/negative HDR texels to finite [0, 65504] before ACES and f16 conversion.
+  // Sanitize NaN/Inf/negative HDR texels to finite [0, 65504] before f16 conversion and ACES.
   let rawHdr = textureSampleLevel(sceneTex, linSampler, in.uv, 0.0).rgb;
-  let hdr = min(select(vec3<f32>(0.0), rawHdr, rawHdr >= vec3<f32>(0.0)), vec3<f32>(65504.0));
+  let hdr = tvec3(min(select(vec3<f32>(0.0), rawHdr, rawHdr >= vec3<f32>(0.0)), vec3<f32>(65504.0)));
   var c = hdr;
   if (select(bloomMix > 0.0, TM_HAS_BLOOM && (!TM_CHECK_ART_DIAL || bloomMix > 0.0), TM_USE_SPEC)) {
     let rawBloom = textureSampleLevel(bloomTex, linSampler, in.uv, 0.0).rgb;
-    let bloom = min(select(vec3<f32>(0.0), rawBloom, rawBloom >= vec3<f32>(0.0)), vec3<f32>(65504.0));
-    c = mix(hdr, bloom, bloomMix);
+    let bloom = tvec3(min(select(vec3<f32>(0.0), rawBloom, rawBloom >= vec3<f32>(0.0)), vec3<f32>(65504.0)));
+    c = mix(hdr, bloom, tf16(bloomMix));
   }
 
-  c = c * expWb;
+  // Bound c * expWb * grade <= 64000 so dual-issue FP16 exposure, split-tone, and ACES never overflow (#736).
+  c = min(c, maxPreScaleH) * expWbH;
 
-  let lumaIn = dot(c, LUMA_WEIGHTS);
-  let splitT = smoothstep(0.05, 0.6, lumaIn);
-  c *= fma(dGrade, vec3<f32>(splitT), shadowGrade);
+  let lumaIn = dot(min(c, tvec3(tf16(16.0))), tvec3(LUMA_WEIGHTS));
+  let splitT = smoothstep(tf16(0.05), tf16(0.6), lumaIn);
+  c *= fma(dGradeH, tvec3(splitT), shadowGradeH);
 
   // Filmic tone map (shadow/highlight grades already include params.shadowTintPreScale.w).
-  c = acesFitted(c);
+  var co = acesFitted(c);
 
   // Display-linear lift / gamma / gain grade (identity bypass when lift=0 and gain=1).
   let lift = params.liftGrain.xyz;
   let gain = max(params.gainPad.xyz, vec3<f32>(0.0));
   let hasLiftGain = any(abs(gain - vec3<f32>(1.0)) > vec3<f32>(1e-5)) || any(abs(lift) > vec3<f32>(1e-5));
   if ((TM_USE_SPEC && TM_HAS_LIFT_GAIN) || (!TM_USE_SPEC && hasLiftGain)) {
-    c = clamp(fma(c, gain - lift, lift), vec3<f32>(0.0), vec3<f32>(1.0));
+    let liftH = tvec3(clamp(lift, vec3<f32>(-16.0), vec3<f32>(16.0)));
+    let gainMinusLiftH = tvec3(clamp(gain - lift, vec3<f32>(-16.0), vec3<f32>(16.0)));
+    co = clamp(fma(co, gainMinusLiftH, liftH), tvec3(tf16(0.0)), tvec3(tf16(1.0)));
   }
   let gamma = max(params.gammaSeed.xyz, vec3<f32>(0.05));
   let hasGamma = any(abs(gamma - vec3<f32>(1.0)) > vec3<f32>(1e-4));
   if ((TM_USE_SPEC && TM_HAS_GAMMA) || (!TM_USE_SPEC && hasGamma)) {
+    let c = vec3<f32>(co);
     let invGamma = vec3<f32>(1.0) / gamma;
-    c = select(
+    co = tvec3(select(
       vec3<f32>(0.0),
       exp2(log2(max(c, vec3<f32>(1e-7))) * invGamma),
       c > vec3<f32>(0.0),
-    );
+    ));
   }
 
-  // Post-ACES values are bounded in [0, 1]; execute saturation, vignette, sRGB EOTF and dithering
-  // grain in tf16/tvec3 for dual-issue FP16 throughput on Apple Metal 3 with f32 fallback.
-  var co = tvec3(c);
+  // Post-ACES values are bounded in [0, 1]; stay in tf16/tvec3 for dual-issue FP16 throughput on Apple Metal 3.
   let lumaOut = dot(co, tvec3(LUMA_WEIGHTS));
   let satVal = select(1.0, min(params.highlightTintSat.w, 64.0), params.highlightTintSat.w >= 0.0);
   co = max(mix(tvec3(lumaOut), co, tf16(satVal)), tvec3(tf16(0.0)));
