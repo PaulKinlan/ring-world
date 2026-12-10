@@ -14,7 +14,11 @@ import {
   type RenderPass,
   type RingSpec,
 } from '@arcward/core';
-import type { FrameHookPass, HifiFrameContext } from '../frame/hifi-hooks.ts';
+import {
+  applySharedColorViewport,
+  type FrameHookPass,
+  type HifiFrameContext,
+} from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { buildAlbedoMipLevels, overviewMipCount, prepareOverviewBand } from '../sky/overview.ts';
 import { OCTAHEDRAL_WGSL } from '../wgsl/index.ts';
@@ -24,11 +28,13 @@ import {
   SKIRT_ANGULAR_SEGS,
   SKIRT_FLAG,
   SKIRT_INDEX_COUNT,
+  SKIRT_INNER_MIN_M,
   SKIRT_PASS_ORDER,
   SKIRT_RADIAL_RINGS,
   SKIRT_UNIFORM_BYTES,
   SKIRT_UNIFORM_FLOATS,
   SKIRT_VERTEX_COUNT,
+  type SkirtTerrainOcclusion,
 } from './geometry.ts';
 import skirtBodyWgsl from './skirt.wgsl?raw';
 
@@ -43,6 +49,121 @@ export interface OverviewSkirtOptions {
 
 const SKIRT_WGSL = `${FRAME_UNIFORMS_WGSL}\n${OCTAHEDRAL_WGSL}\n${skirtBodyWgsl}`;
 
+/** Forward-cone probe rings (m) for zero-allocation resident terrain occlusion sampling. */
+const TERRAIN_PROBE_RADII_M = [500, 1500, 4000, 8000, 14000] as const;
+/** Forward-cone yaw offsets (rad) so frustum-culled rear tiles never collapse coverage probes. */
+const TERRAIN_PROBE_YAW_OFFSETS = [0, -0.45, 0.45] as const;
+const TERRAIN_COMPLETE_MIN_INNER_M = 4000;
+const TERRAIN_COMPLETE_MIN_RELEASE_M = 24000;
+const TERRAIN_STREAMING_MIN_RELEASE_M = 4000;
+
+interface TerrainCoveragePass {
+  readonly name?: string;
+  readonly stats?: {
+    readonly selectedTiles?: number;
+    readonly drawnTiles?: number;
+    readonly residentTiles?: number;
+  };
+  sampleResidentHeight?(ts0: number, sOffsetM: number, uM: number): number | null;
+}
+
+interface MutableTerrainOcclusion {
+  active: boolean;
+  innerMinM: number;
+  nearFloorH: number;
+  nearReleaseM: number;
+}
+
+function findTerrainPass(passes: readonly RenderPass[] | undefined): TerrainCoveragePass | null {
+  if (!passes) return null;
+  for (let i = 0; i < passes.length; i++) {
+    const p = passes[i] as TerrainCoveragePass | undefined;
+    if (p && p.name === 'terrain') return p;
+  }
+  return null;
+}
+
+/**
+ * Inspects `TerrainPass` on `ctx.passes` (zero allocations) to compute a safe inner skirt radius
+ * and near-field floor ceiling so coarse multi-km overview texels never float above valleys,
+ * lakes, or foreground trees while `TerrainPass` is resident.
+ */
+function sampleTerrainOcclusionInto(
+  ctx: FrameContext,
+  ring: RingSpec,
+  out: MutableTerrainOcclusion,
+): void {
+  out.active = false;
+  out.innerMinM = 0;
+  out.nearFloorH = 0;
+  out.nearReleaseM = 0;
+
+  const terrain = findTerrainPass((ctx as HifiFrameContext).passes);
+  if (!terrain) return;
+  const stats = terrain.stats;
+  const drawn = stats?.drawnTiles ?? 0;
+  const selected = stats?.selectedTiles ?? 0;
+  const resident = stats?.residentTiles ?? 0;
+  if (!(drawn > 0) && !(resident > 0)) return;
+
+  const view = ctx.view;
+  const halfW = ring.widthM * 0.48;
+  const yaw = Number.isFinite(view.yaw) ? view.yaw : 0;
+  const probeFn =
+    typeof terrain.sampleResidentHeight === 'function' ? terrain.sampleResidentHeight : null;
+
+  let minSampledH = Number.POSITIVE_INFINITY;
+  let sampleCount = 0;
+  let farthestCompleteRingM = 0;
+
+  if (probeFn) {
+    const under = probeFn.call(terrain, view.ts0, view.s, view.u);
+    if (typeof under === 'number' && Number.isFinite(under)) {
+      minSampledH = under;
+      sampleCount = 1;
+    }
+    let allPrevRingsComplete = sampleCount > 0;
+    for (let ri = 0; ri < TERRAIN_PROBE_RADII_M.length; ri++) {
+      const radiusM = TERRAIN_PROBE_RADII_M[ri] as number;
+      let inBounds = 0;
+      let hits = 0;
+      for (let ai = 0; ai < TERRAIN_PROBE_YAW_OFFSETS.length; ai++) {
+        const ang = yaw + (TERRAIN_PROBE_YAW_OFFSETS[ai] as number);
+        const ds = Math.cos(ang) * radiusM;
+        const du = Math.sin(ang) * radiusM;
+        const probeU = view.u + du;
+        if (Math.abs(probeU) >= halfW) continue;
+        inBounds++;
+        const h = probeFn.call(terrain, view.ts0, view.s + ds, probeU);
+        if (typeof h === 'number' && Number.isFinite(h)) {
+          hits++;
+          sampleCount++;
+          if (h < minSampledH) minSampledH = h;
+        }
+      }
+      if (allPrevRingsComplete && inBounds > 0 && hits === inBounds) {
+        farthestCompleteRingM = radiusM;
+      } else if (inBounds > 0 && hits < inBounds) {
+        allPrevRingsComplete = false;
+      }
+    }
+  }
+
+  const terrainComplete = selected > 0 && drawn >= selected;
+  const refFloorH = sampleCount > 0 ? minSampledH : Math.min(0, view.h - 200);
+
+  out.active = true;
+  if (terrainComplete) {
+    out.innerMinM = Math.max(TERRAIN_COMPLETE_MIN_INNER_M, farthestCompleteRingM);
+    out.nearFloorH = Math.min(refFloorH - 150, Math.min(0, refFloorH) - 250);
+    out.nearReleaseM = Math.max(TERRAIN_COMPLETE_MIN_RELEASE_M, farthestCompleteRingM * 1.5);
+  } else {
+    out.innerMinM = Math.max(SKIRT_INNER_MIN_M, farthestCompleteRingM * 0.85);
+    out.nearFloorH = refFloorH - 80;
+    out.nearReleaseM = Math.max(TERRAIN_STREAMING_MIN_RELEASE_M, farthestCompleteRingM * 1.25);
+  }
+}
+
 export class OverviewSkirtPass implements FrameHookPass {
   readonly name = 'horizon-skirt';
   readonly order = SKIRT_PASS_ORDER;
@@ -51,6 +172,17 @@ export class OverviewSkirtPass implements FrameHookPass {
 
   readonly #options: OverviewSkirtOptions | undefined;
   readonly #uniformData = new Float32Array(SKIRT_UNIFORM_FLOATS);
+  readonly #terrainOcclusion: MutableTerrainOcclusion = {
+    active: false,
+    innerMinM: 0,
+    nearFloorH: 0,
+    nearReleaseM: 0,
+  };
+  readonly #packOptions: {
+    biasBaseM?: number;
+    biasSlope?: number;
+    terrain?: SkirtTerrainOcclusion | null;
+  } = {};
   #device: GPUDevice | null = null;
   #pipelineLayout: GPUPipelineLayout | null = null;
   #module: GPUShaderModule | null = null;
@@ -120,6 +252,16 @@ export class OverviewSkirtPass implements FrameHookPass {
   /** True once every row band of the current ring's overview has been uploaded. */
   get ready(): boolean {
     return this.#hasCompleteOverview;
+  }
+
+  /** Latest terrain-aware skirt occlusion bounds (null when standalone without TerrainPass). */
+  get lastTerrainOcclusion(): Readonly<SkirtTerrainOcclusion> | null {
+    if (!this.#terrainOcclusion.active) return null;
+    return {
+      innerMinM: this.#terrainOcclusion.innerMinM,
+      nearFloorH: this.#terrainOcclusion.nearFloorH,
+      nearReleaseM: this.#terrainOcclusion.nearReleaseM,
+    };
   }
 
   /** Tells `PrepassPass` whether the skirt has geometry to draw into the shared opaque prepass. */
@@ -291,6 +433,10 @@ export class OverviewSkirtPass implements FrameHookPass {
     this.#hasWater = true;
     this.#preparedFrameSeq = -1;
     this.#preparedReady = false;
+    this.#terrainOcclusion.active = false;
+    this.#terrainOcclusion.innerMinM = 0;
+    this.#terrainOcclusion.nearFloorH = 0;
+    this.#terrainOcclusion.nearReleaseM = 0;
     this.#uploadedRows = 0;
     this.#rowReady?.fill(0);
   }
@@ -468,6 +614,10 @@ export class OverviewSkirtPass implements FrameHookPass {
       return false;
     }
 
+    sampleTerrainOcclusionInto(ctx, ring, this.#terrainOcclusion);
+    this.#packOptions.biasBaseM = this.#options?.biasBaseM;
+    this.#packOptions.biasSlope = this.#options?.biasSlope;
+    this.#packOptions.terrain = this.#terrainOcclusion.active ? this.#terrainOcclusion : null;
     packSkirtUniforms(
       ring,
       ctx.view,
@@ -475,7 +625,7 @@ export class OverviewSkirtPass implements FrameHookPass {
       this.#overviewHeight,
       this.#overviewMaxMip,
       this.#uniformData,
-      this.#options,
+      this.#packOptions,
     );
     device.queue.writeBuffer(uniformBuffer, 0, this.#uniformData);
 
@@ -680,6 +830,34 @@ export class OverviewSkirtPass implements FrameHookPass {
       }
       this.#preparedReady = true;
       this.#preparedFrameSeq = seq !== undefined ? seq : -2;
+    } else if (this.#device && this.#uniformBuffer && ctx.ring) {
+      // TerrainPass.prepass() runs in Phase (b) between preparePrepass() and Phase (d): refresh
+      // uniform occlusion bounds only if terrain coverage changed (0 extra writes in steady state).
+      const prevActive = this.#terrainOcclusion.active;
+      const prevInner = this.#terrainOcclusion.innerMinM;
+      const prevFloor = this.#terrainOcclusion.nearFloorH;
+      const prevRelease = this.#terrainOcclusion.nearReleaseM;
+      sampleTerrainOcclusionInto(ctx, ctx.ring, this.#terrainOcclusion);
+      if (
+        this.#terrainOcclusion.active !== prevActive ||
+        this.#terrainOcclusion.innerMinM !== prevInner ||
+        this.#terrainOcclusion.nearFloorH !== prevFloor ||
+        this.#terrainOcclusion.nearReleaseM !== prevRelease
+      ) {
+        this.#packOptions.biasBaseM = this.#options?.biasBaseM;
+        this.#packOptions.biasSlope = this.#options?.biasSlope;
+        this.#packOptions.terrain = this.#terrainOcclusion.active ? this.#terrainOcclusion : null;
+        packSkirtUniforms(
+          ctx.ring,
+          ctx.view,
+          this.#overviewWidth,
+          this.#overviewHeight,
+          this.#overviewMaxMip,
+          this.#uniformData,
+          this.#packOptions,
+        );
+        this.#device.queue.writeBuffer(this.#uniformBuffer, 0, this.#uniformData);
+      }
     }
     if (!this.#bindGroup || !this.#device) return;
     const activePrepass = this.#prepassPipelineFor(this.#device, prepassPipeline, this.#hasWater);
@@ -699,6 +877,10 @@ export class OverviewSkirtPass implements FrameHookPass {
         (seq === undefined && this.#preparedFrameSeq === -2));
     this.#preparedFrameSeq = -1;
     this.#preparedReady = false;
+    this.#terrainOcclusion.active = false;
+    this.#terrainOcclusion.innerMinM = 0;
+    this.#terrainOcclusion.nearFloorH = 0;
+    this.#terrainOcclusion.nearReleaseM = 0;
 
     if (!reusedPrepass && !this.#prepareFrame(ctx)) {
       return;
@@ -719,28 +901,13 @@ export class OverviewSkirtPass implements FrameHookPass {
     // Coalesce into TerrainPass's open read-only-depth TBDR pass when prepass populated depth (#1090).
     const shared = hifiCtx.sharedColorPass;
     if (useEqual && shared?.hasDepth) {
-      const rawW =
-        hifiCtx.targets &&
-        Number.isFinite(hifiCtx.targets.internalWidth) &&
-        hifiCtx.targets.internalWidth >= 1
-          ? hifiCtx.targets.internalWidth
-          : ctx.width;
-      const rawH =
-        hifiCtx.targets &&
-        Number.isFinite(hifiCtx.targets.internalHeight) &&
-        hifiCtx.targets.internalHeight >= 1
-          ? hifiCtx.targets.internalHeight
-          : ctx.height;
-      const fbW = Number.isFinite(rawW) ? Math.floor(rawW) : 0;
-      const fbH = Number.isFinite(rawH) ? Math.floor(rawH) : 0;
-      if (fbW > 0 && fbH > 0) {
-        if (typeof shared.encoder.setViewport === 'function') {
-          shared.encoder.setViewport(0, 0, fbW, fbH, 0, 1);
-        }
-        if (typeof shared.encoder.setScissorRect === 'function') {
-          shared.encoder.setScissorRect(0, 0, fbW, fbH);
-        }
-      }
+      applySharedColorViewport(
+        shared.encoder,
+        hifiCtx.targets?.internalWidth,
+        hifiCtx.targets?.internalHeight,
+        ctx.width,
+        ctx.height,
+      );
       shared.encoder.setPipeline(activePipeline);
       shared.encoder.setBindGroup(0, this.#bindGroup);
       this.#drawSkirt(shared.encoder);
@@ -748,7 +915,6 @@ export class OverviewSkirtPass implements FrameHookPass {
     }
 
     const desc = useEqual ? this.#passDescEqual : this.#passDesc;
-    let pass: GPURenderPassEncoder | null = null;
     try {
       this.#colorAttachment.view = ctx.colorView;
       if (useEqual) {
@@ -756,19 +922,26 @@ export class OverviewSkirtPass implements FrameHookPass {
       } else {
         this.#depthAttachment.view = ctx.depthView;
       }
-      pass = ctx.encoder.beginRenderPass(desc);
-      pass.setPipeline(activePipeline);
-      pass.setBindGroup(0, this.#bindGroup);
-      this.#drawSkirt(pass);
-    } finally {
+      const pass = ctx.encoder.beginRenderPass(desc);
       try {
-        pass?.end();
+        applySharedColorViewport(
+          pass,
+          hifiCtx.targets?.internalWidth,
+          hifiCtx.targets?.internalHeight,
+          ctx.width,
+          ctx.height,
+        );
+        pass.setPipeline(activePipeline);
+        pass.setBindGroup(0, this.#bindGroup);
+        this.#drawSkirt(pass);
       } finally {
-        const none = undefined as unknown as GPUTextureView;
-        this.#colorAttachment.view = none;
-        this.#depthAttachment.view = none;
-        this.#depthReadOnly.view = none;
+        pass.end();
       }
+    } finally {
+      const none = undefined as unknown as GPUTextureView;
+      this.#colorAttachment.view = none;
+      this.#depthAttachment.view = none;
+      this.#depthReadOnly.view = none;
     }
   }
 
@@ -779,6 +952,10 @@ export class OverviewSkirtPass implements FrameHookPass {
     this.#hasWater = true;
     this.#preparedFrameSeq = -1;
     this.#preparedReady = false;
+    this.#terrainOcclusion.active = false;
+    this.#terrainOcclusion.innerMinM = 0;
+    this.#terrainOcclusion.nearFloorH = 0;
+    this.#terrainOcclusion.nearReleaseM = 0;
     this.#uploadedRows = 0;
     this.#ringKey = null;
     this.#overviewWidth = 0;

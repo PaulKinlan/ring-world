@@ -649,4 +649,110 @@ describe('OverviewSkirtPass OOM & resize lifecycle (#847)', () => {
       gpu.restore();
     }
   });
+
+  it('derives terrain-aware inner radius and near floor clamp from resident TerrainPass on ctx.passes', async () => {
+    const gpu = makeMockGpu();
+    try {
+      const pass = new OverviewSkirtPass();
+      const spec = ringSpecFromName('delvor-furraszen', presets.small).spec;
+      await pass.init(gpu.device, spec);
+      pass.uploadOverview(makeFullOverview(ringKey(spec), 64, 16));
+
+      let drawnTiles = 0;
+      let selectedTiles = 200;
+      let residentRadiusM = 0;
+      const mockTerrain = {
+        name: 'terrain',
+        order: 200,
+        get stats() {
+          return { selectedTiles, drawnTiles, residentTiles: drawnTiles };
+        },
+        sampleResidentHeight(_ts0: number, sOffsetM: number, uM: number) {
+          const dist = Math.hypot(sOffsetM, uM);
+          if (dist > residentRadiusM) return null;
+          return dist > 1000 ? -17 : 22;
+        },
+      };
+
+      const prepassEnc = {
+        setPipeline() {},
+        setBindGroup() {},
+        setIndexBuffer() {},
+        drawIndexed() {},
+        draw() {},
+      } as unknown as GPURenderPassEncoder;
+
+      const makeCtx = (seq: number) =>
+        ({
+          device: gpu.device,
+          encoder: {
+            beginRenderPass() {
+              return {
+                setViewport() {},
+                setScissorRect() {},
+                setPipeline() {},
+                setBindGroup() {},
+                setIndexBuffer() {},
+                drawIndexed() {},
+                draw() {},
+                end() {},
+              };
+            },
+          },
+          colorView: {},
+          depthView: {},
+          frameUniforms: {},
+          view: { ts0: 0, s: 0, u: 0, h: 229, yaw: 0.25, pitch: -0.2, fovRad: 1.1 },
+          origin: { absS: 0, u: 0, h: 229 },
+          ring: spec,
+          timeS: 0,
+          quality: 'high',
+          width: 1280,
+          height: 720,
+          frameSeq: seq,
+          prepassRan: false,
+          passes: [mockTerrain],
+        }) as unknown as Parameters<OverviewSkirtPass['encode']>[0];
+
+      // 1. Cold frame 0: TerrainPass draws 0 tiles during preparePrepass, then streams in before prepass Phase (d).
+      const ctx1 = makeCtx(1);
+      pass.preparePrepass(ctx1);
+      expect(pass.lastTerrainOcclusion).toBeNull();
+      const writesBeforePhaseD = gpu.writeBufferCalls;
+
+      // Simulate TerrainPass.prepass() populating 200/200 tiles out to 14 km before Phase (d).
+      drawnTiles = 200;
+      residentRadiusM = 15_000;
+      pass.prepass(ctx1, prepassEnc);
+      expect(gpu.writeBufferCalls).toBe(writesBeforePhaseD + 1);
+      expect(pass.lastTerrainOcclusion).toEqual({
+        innerMinM: 14_000,
+        nearFloorH: -267,
+        nearReleaseM: 24_000,
+      });
+
+      // 2. Steady state next frame: preparePrepass uploads once, prepass Phase (d) does 0 extra writes.
+      const writesBeforeSteady = gpu.writeBufferCalls;
+      const ctx2 = makeCtx(2);
+      pass.preparePrepass(ctx2);
+      pass.prepass(ctx2, prepassEnc);
+      expect(gpu.writeBufferCalls).toBe(writesBeforeSteady + 1);
+
+      // 3. Mid-streaming (drawn < selected, resident only to 1.5 km): pulls innerMinM back to cover gaps while staying below valley floor.
+      drawnTiles = 80;
+      selectedTiles = 200;
+      residentRadiusM = 1_600;
+      pass.encode(makeCtx(3));
+      expect(pass.lastTerrainOcclusion).toEqual({
+        innerMinM: 1500 * 0.85,
+        nearFloorH: -17 - 80,
+        nearReleaseM: 4_000,
+      });
+
+      pass.destroy();
+      expect(pass.lastTerrainOcclusion).toBeNull();
+    } finally {
+      gpu.restore();
+    }
+  });
 });

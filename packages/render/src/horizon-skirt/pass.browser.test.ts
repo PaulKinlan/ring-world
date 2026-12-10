@@ -435,4 +435,181 @@ describe('OverviewSkirtPass (WebGPU)', () => {
     motionTex.destroy();
     frameBuf.destroy();
   }, 60_000);
+
+  it('never occludes a deep foreground valley when coarse overviewHeights floats 260 m above resident terrain while still filling the distant horizon', async () => {
+    if (!gpu) throw new Error('WebGPU unavailable');
+    const { device } = gpu;
+    const spec = ringSpecFromName('delvor-furraszen', presets.small).spec;
+    const key = ringKey(spec);
+    const W = 64;
+    const H = 64;
+
+    const colorTex = device.createTexture({
+      size: { width: W, height: H },
+      format: SCENE_COLOR_FORMAT,
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+    });
+    const depthTex = device.createTexture({
+      size: { width: W, height: H },
+      format: SCENE_DEPTH_FORMAT,
+      usage: GPUTextureUsage.RENDER_ATTACHMENT,
+    });
+    const frameBuf = device.createBuffer({
+      size: FRAME_UNIFORMS_BYTES,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    const writer = new FrameUniformWriter();
+
+    const pass = new OverviewSkirtPass();
+    device.pushErrorScope('validation');
+    await pass.init(device, spec);
+    // Coarse overview texel sits at +260 m (olive green) — 260 m ABOVE the real 0 m valley floor!
+    pass.uploadOverview(makeSolidOverview(key, 64, 16, [0, 16], [60, 82, 38, 0], 260));
+
+    const mockTerrain = {
+      name: 'terrain',
+      order: 200,
+      stats: { selectedTiles: 256, drawnTiles: 256, residentTiles: 256 },
+      sampleResidentHeight: (_ts0: number, sOffsetM: number, uM: number) =>
+        Math.hypot(sOffsetM, uM) <= 16_000 ? 0 : null,
+    };
+
+    // 1. Valley flight at h = 208 m looking down (-10 deg) at foreground lake/trees (r ~ 1.1 km).
+    // Pre-seed reversed-Z depth for a 0 m valley lake pixel at r = 1,100 m (z = near / 1100 ~ 0.000091)
+    // painted vivid lake blue (0.1, 0.4, 0.9). Without the fix, the +260 m olive skirt floats at
+    // ~240 m above the lake (closer to camera -> higher reversed-Z depth) and overwrites it olive-green!
+    const valleyView = {
+      ...emptyViewState(),
+      ts0: 0,
+      s: 0,
+      u: 0,
+      h: 208,
+      yaw: 0.26,
+      pitch: -0.18,
+      fovRad: 1.0,
+    };
+    writer.write({
+      ring: spec,
+      view: valleyView,
+      toCamera: new Float64Array([0, 0, 0]),
+      width: W,
+      height: H,
+      frameIndex: 0,
+      exposure: 1,
+    });
+    device.queue.writeBuffer(frameBuf, 0, writer.data);
+
+    const enc1 = device.createCommandEncoder();
+    const clear1 = enc1.beginRenderPass({
+      colorAttachments: [
+        {
+          view: colorTex.createView(),
+          loadOp: 'clear',
+          storeOp: 'store',
+          clearValue: { r: 0.1, g: 0.4, b: 0.9, a: 1 },
+        },
+      ],
+      depthStencilAttachment: {
+        view: depthTex.createView(),
+        depthLoadOp: 'clear',
+        depthStoreOp: 'store',
+        depthClearValue: 0.00009,
+      },
+    });
+    clear1.end();
+    pass.encode({
+      device,
+      encoder: enc1,
+      colorView: colorTex.createView(),
+      depthView: depthTex.createView(),
+      frameUniforms: frameBuf,
+      view: valleyView,
+      origin: { absS: 0, u: 0, h: 208 },
+      ring: spec,
+      timeS: 0,
+      quality: 'high',
+      width: W,
+      height: H,
+      passes: [mockTerrain],
+    } as unknown as HifiFrameContext);
+    device.queue.submit([enc1.finish()]);
+
+    const valleyPx = await readRgba16fPixel(device, colorTex, 32, 36);
+    expect(
+      valleyPx[2],
+      'lake blue preserved (never occluded by +260 m olive overview skirt)',
+    ).toBeCloseTo(0.9, 1);
+    expect(valleyPx[0]).toBeCloseTo(0.1, 1);
+
+    // 2. High-altitude flight (h = 2,500 m, pitch = -0.04) beyond CDLOD coverage (depth = 0):
+    // distant curved horizon (> 30 km) STILL renders seamlessly!
+    const highView = {
+      ...emptyViewState(),
+      ts0: 0,
+      s: 0,
+      u: 0,
+      h: 2500,
+      yaw: 0.26,
+      pitch: -0.04,
+      fovRad: 1.0,
+    };
+    writer.write({
+      ring: spec,
+      view: highView,
+      toCamera: new Float64Array([0, 0, 0]),
+      width: W,
+      height: H,
+      frameIndex: 1,
+      exposure: 1,
+    });
+    device.queue.writeBuffer(frameBuf, 0, writer.data);
+
+    const enc2 = device.createCommandEncoder();
+    const clear2 = enc2.beginRenderPass({
+      colorAttachments: [
+        {
+          view: colorTex.createView(),
+          loadOp: 'clear',
+          storeOp: 'store',
+          clearValue: { r: 0, g: 0, b: 0, a: 1 },
+        },
+      ],
+      depthStencilAttachment: {
+        view: depthTex.createView(),
+        depthLoadOp: 'clear',
+        depthStoreOp: 'store',
+        depthClearValue: 0,
+      },
+    });
+    clear2.end();
+    pass.encode({
+      device,
+      encoder: enc2,
+      colorView: colorTex.createView(),
+      depthView: depthTex.createView(),
+      frameUniforms: frameBuf,
+      view: highView,
+      origin: { absS: 0, u: 0, h: 2500 },
+      ring: spec,
+      timeS: 0,
+      quality: 'high',
+      width: W,
+      height: H,
+      passes: [mockTerrain],
+    } as unknown as HifiFrameContext);
+    device.queue.submit([enc2.finish()]);
+
+    const farHorizonPx = await readRgba16fPixel(device, colorTex, 32, 36);
+    expect(
+      farHorizonPx[1],
+      'distant horizon beyond CDLOD coverage still fills seamlessly',
+    ).toBeGreaterThan(0.05);
+
+    pass.destroy();
+    const err = await device.popErrorScope();
+    expect(err).toBeNull();
+    colorTex.destroy();
+    depthTex.destroy();
+    frameBuf.destroy();
+  }, 60_000);
 });

@@ -178,4 +178,43 @@ describe('horizon-skirt geometry', () => {
     packSkirtUniforms(optB, { ts0: 0, s: 0, u: 0, h: 10 }, 64, 16, 4, out);
     expect(out[20]).toBe(3);
   });
+
+  it('packs terrain-aware innerMinM, nearFloorH, and nearReleaseM cleanly across open and O-Neill rings', () => {
+    const small = ringSpecFromName('delvor-furraszen', presets.small).spec;
+    const out = new Float32Array(SKIRT_UNIFORM_FLOATS);
+    packSkirtUniforms(small, { ts0: 0, s: 0, u: 0, h: 229 }, 4096, 64, 12, out, {
+      terrain: { innerMinM: 14_000, nearFloorH: -267, nearReleaseM: 24_000 },
+    });
+    expect(out[8]).toBe(14_000);
+    expect(out[9]).toBeCloseTo(Math.log(SKIRT_OUTER_MAX_M / 14_000), 5);
+    expect(out[21]).toBe(-267);
+    expect(out[22]).toBe(24_000);
+    expect(out[23]).toBe(1);
+
+    // Compact O'Neill cylinder clamps innerMinM <= 0.5 * outerM and nearReleaseM <= 0.65 * outerM.
+    const oneill = {
+      ...small,
+      ends: 'caps' as const,
+      bands: 6,
+      radiusM: 3_200,
+      circumferenceM: 20_480,
+    };
+    const range = computeSkirtRange(oneill);
+    packSkirtUniforms(oneill, { ts0: 0, s: 0, u: 0, h: 200 }, 512, 32, 9, out, {
+      terrain: { innerMinM: 14_000, nearFloorH: -250, nearReleaseM: 24_000 },
+    });
+    expect(out[8]).toBeCloseTo(range.outerM * 0.5, 4);
+    expect(out[9]).toBeCloseTo(Math.log(range.outerM / (range.outerM * 0.5)), 5);
+    expect(out[20]).toBe(3);
+    expect(out[21]).toBe(-250);
+    expect(out[22]).toBeCloseTo(range.outerM * 0.65, 4);
+    expect(out[23]).toBe(1);
+
+    // Standalone (no terrain occlusion): preserves exact default innerM and inactive band.yzw = 0.
+    packSkirtUniforms(small, { ts0: 0, s: 0, u: 0, h: 229 }, 4096, 64, 12, out, { terrain: null });
+    expect(out[8]).toBe(computeSkirtRange(small).innerM);
+    expect(out[21]).toBe(0);
+    expect(out[22]).toBe(0);
+    expect(out[23]).toBe(0);
+  });
 });

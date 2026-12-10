@@ -13,7 +13,10 @@ struct SkirtUniforms {
   tex: vec4<f32>,
   // xyz: atmosphere tintRGB, w: invOuterM
   tint: vec4<f32>,
-  // x: Option B O'Neill window bandPairs (0 on open rings & Option A; e.g. 3 for bands=6), yzw: unused
+  // x: Option B O'Neill window bandPairs (0 on open rings & Option A; e.g. 3 for bands=6)
+  // y: nearFloorH (m) upper elevation clamp inside resident CDLOD terrain coverage
+  // z: nearReleaseM (m) radius where the near floor clamp begins releasing to true overview relief
+  // w: 1 when terrain-aware near-field floor clamp is active, 0 otherwise
   band: vec4<f32>,
 };
 
@@ -141,7 +144,16 @@ fn computeSkirtVert(vid: u32) -> VOut {
   // shallow coastal waters or refract as horizontal rings inside WaterPass.
   let nearWaterSinkM =
     smoothstep(0.12, 0.55, waterMask) * (1.0 - smoothstep(1400.0, 4200.0, r)) * 120.0;
-  let finalH = surfH - biasM - nearWaterSinkM;
+  var finalH = surfH - biasM - nearWaterSinkM;
+  if (skirt.band.w > 0.5) {
+    // Inside resident CDLOD terrain coverage (r <= nearReleaseM), clamp the coarse multi-km
+    // overview skirt strictly below the lowest resident terrain elevation so it never floats
+    // above valleys, lakes, or foreground trees and hijacks reversed-Z depth; smoothly release
+    // back to true overview relief across [nearReleaseM, 1.25 * nearReleaseM] for the far horizon.
+    let rRelease = max(skirt.band.z, 1.0);
+    let release = smoothstep(rRelease, max(rRelease * 1.25, rRelease + 1.0), r);
+    finalH = mix(min(finalH, skirt.band.y), finalH, release);
+  }
 
   let invRingR = 1.0 / max(1000.0, frame.ring.x);
   let theta = ds * invRingR;
