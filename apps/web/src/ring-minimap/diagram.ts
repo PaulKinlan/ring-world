@@ -112,19 +112,23 @@ function clamp(v: number, lo: number, hi: number): number {
 
 /**
  * Exact Option B band-pair count matching `packages/worldgen/src/generators/oneill-banded-v1.ts`
- * (`#3109`): returns `0` for continuous Option A cylinders, or `bands / 2` (`3` for `bands: 6`).
+ * (`#3109`): returns `0` for open rings and explicit Option A cylinders (`bands < 2`), `bands / 2`
+ * (or odd `bands`) for explicit `bands >= 2`, or `3` when `bands` is omitted/non-finite on
+ * case-insensitive `generator: 'oneill-banded-v1'`.
  */
 export function resolveCylinderBandPairs(
   spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
 ): number {
   if (spec?.ends !== 'caps') return 0;
   const raw = spec.bands;
-  if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 2) {
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
     const rounded = Math.round(raw);
+    if (rounded < 2) return 0;
     if (rounded % 2 === 0) return Math.min(12, rounded / 2);
     return Math.min(12, rounded);
   }
-  if (spec.generator === 'oneill-banded-v1') return 3;
+  const gen = typeof spec.generator === 'string' ? spec.generator.trim().toLowerCase() : '';
+  if (gen === 'oneill-banded-v1') return 3;
   return 0;
 }
 
@@ -294,9 +298,14 @@ export function resolveGeneratorDisplayName(generatorId: string): string {
     typeof generatorId === 'string' && generatorId.trim().length > 0
       ? generatorId.trim()
       : 'ring-v1';
+  const lowerClean = clean.toLowerCase();
   try {
     for (const g of listWorldGenerators()) {
-      if (g.id === clean && typeof g.label === 'string' && g.label.trim().length > 0) {
+      if (
+        (g.id === clean || g.id.toLowerCase() === lowerClean) &&
+        typeof g.label === 'string' &&
+        g.label.trim().length > 0
+      ) {
         return g.label.trim();
       }
     }

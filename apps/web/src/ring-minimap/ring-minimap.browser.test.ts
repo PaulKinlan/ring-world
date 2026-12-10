@@ -2,6 +2,7 @@
 import type { RingSpec } from '@arcward/core';
 import { ringSpecFromName } from '@arcward/ringspec';
 import { afterEach, describe, expect, it } from 'vitest';
+import { page } from 'vitest/browser';
 import type { App } from '../app.ts';
 import { attachRingMinimap, type RingMinimapController } from './boot.ts';
 import { RING_MINIMAP_FLAG } from './diagram.ts';
@@ -49,14 +50,17 @@ describe('ring-minimap browser UI', () => {
     document.documentElement.classList.remove('aw-clean');
     document.body.classList.remove('aw-clean');
     for (const el of document.querySelectorAll(
-      '.aw-ui, .aw-oneill-pill, .aw-first-light, dialog',
+      '.aw-ui, .aw-oneill-pill, .aw-first-light, dialog, [data-rm-test-sibling]',
     )) {
       el.remove();
     }
     document.getElementById('aw-rm-yield-fixture-style')?.remove();
   });
 
-  it('renders Orbital & O’Neill 3+3 SVG cross-sections, radial 0g dot, v3 zoom/copy/habitat readouts, HUD yield, WCAG 2.2 AA contrast, Escape & clean teardown', async () => {
+  it('renders Orbital & O’Neill 3+3 SVG cross-sections, radial 0g dot, v3 zoom/copy/habitat readouts, HUD yield, 1440×900/820×820/390×844 4-panel clearance, WCAG 2.2 AA contrast, Escape & clean teardown', async () => {
+    await page.viewport(1440, 900);
+    const rectsOverlap = (a: DOMRect, b: DOMRect): boolean =>
+      a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
     const { spec: baseSpec } = ringSpecFromName('amber-hollow', { ringClass: 'tuned' });
     let currentSpec: RingSpec = { ...baseSpec, ends: 'rim' };
     let currentPos = { ts0: 0, s: 0, u: 0, h: 25 };
@@ -295,6 +299,120 @@ describe('ring-minimap browser UI', () => {
     p2.remove();
     fixtureStyle.remove();
     if (root) expect(getComputedStyle(root).top).toBe('112px');
+
+    // v5 Responsive 1440×900, 820×820 & 390×844 mobile clearance against all 4 live `.aw-top-right` panels + Compass + captions + toast.
+    const sharePanel = document.createElement('section');
+    sharePanel.className = 'aw-panel aw-p-share';
+    sharePanel.setAttribute('data-rm-test-sibling', 'share');
+    sharePanel.style.cssText = 'position:fixed;top:12px;right:12px;width:340px;height:38px;';
+    const helpPanel = document.createElement('section');
+    helpPanel.className = 'aw-panel aw-p-help';
+    helpPanel.setAttribute('data-rm-test-sibling', 'help');
+    helpPanel.style.cssText = 'position:fixed;top:58px;right:12px;width:96px;height:38px;';
+    const optionsPanel = document.createElement('section');
+    optionsPanel.className = 'aw-panel aw-p-options';
+    optionsPanel.setAttribute('data-rm-test-sibling', 'options');
+    optionsPanel.style.cssText = 'position:fixed;top:104px;right:12px;width:118px;height:38px;';
+    const toolDockPanel = document.createElement('section');
+    toolDockPanel.className = 'aw-panel aw-p-tool-dock';
+    toolDockPanel.setAttribute('data-rm-test-sibling', 'tool-dock');
+    toolDockPanel.style.cssText = 'position:fixed;top:150px;right:12px;width:220px;height:40px;';
+    const compassPanel = document.createElement('section');
+    compassPanel.className = 'aw-panel aw-p-compass';
+    compassPanel.setAttribute('data-rm-test-sibling', 'compass');
+    compassPanel.style.cssText =
+      'position:fixed;top:12px;left:50%;transform:translateX(-50%);width:320px;height:36px;';
+    const captionsPanel = document.createElement('section');
+    captionsPanel.className = 'aw-p-audio-captions';
+    captionsPanel.setAttribute('data-rm-test-sibling', 'captions');
+    captionsPanel.style.cssText =
+      'position:fixed;bottom:18px;left:50%;transform:translateX(-50%);width:320px;height:64px;';
+    const capPill = document.createElement('div');
+    capPill.className = 'aw-cap-pill';
+    capPill.textContent = '[Wind] Canyon breeze';
+    captionsPanel.append(capPill);
+    const toastEl = document.createElement('div');
+    toastEl.className = 'aw-toast aw-show';
+    toastEl.setAttribute('data-rm-test-sibling', 'toast');
+    toastEl.style.cssText =
+      'position:fixed;bottom:152px;left:50%;transform:translateX(-50%);width:220px;height:34px;';
+    document.body.append(
+      sharePanel,
+      helpPanel,
+      optionsPanel,
+      toolDockPanel,
+      compassPanel,
+      captionsPanel,
+      toastEl,
+    );
+
+    if (root && card) {
+      // Desktop 1440×900: sits left of all 4 live `.aw-top-right` panels & clear of Compass, captions & toast.
+      const rootRect1440 = root.getBoundingClientRect();
+      const cardRect1440 = card.getBoundingClientRect();
+      for (const panel of [sharePanel, helpPanel, optionsPanel, toolDockPanel, compassPanel]) {
+        expect(rectsOverlap(rootRect1440, panel.getBoundingClientRect())).toBe(false);
+        expect(rectsOverlap(cardRect1440, panel.getBoundingClientRect())).toBe(false);
+      }
+      expect(rectsOverlap(cardRect1440, captionsPanel.getBoundingClientRect())).toBe(false);
+      expect(rectsOverlap(cardRect1440, toastEl.getBoundingClientRect())).toBe(false);
+
+      // Tablet 820×820: switches to right: 12px & clears all 4 live `.aw-top-right` panels (`top: 204px`), stepping 204 -> 156 -> 108 -> 60px.
+      await page.viewport(820, 820);
+      expect(getComputedStyle(root).right).toBe('12px');
+      expect(getComputedStyle(root).top).toBe('204px');
+      const cardRect820 = card.getBoundingClientRect();
+      for (const panel of [sharePanel, helpPanel, optionsPanel, toolDockPanel, compassPanel]) {
+        expect(rectsOverlap(cardRect820, panel.getBoundingClientRect())).toBe(false);
+      }
+      expect(rectsOverlap(cardRect820, toastEl.getBoundingClientRect())).toBe(false);
+      toolDockPanel.hidden = true;
+      expect(getComputedStyle(root).top).toBe('156px');
+      optionsPanel.hidden = true;
+      expect(getComputedStyle(root).top).toBe('108px');
+      helpPanel.hidden = true;
+      expect(getComputedStyle(root).top).toBe('60px');
+      helpPanel.hidden = false;
+      optionsPanel.hidden = false;
+      toolDockPanel.hidden = false;
+
+      // Mobile 390×844: full-width on-screen card (`width > 340px`, 0 px horizontal/vertical overflow,
+      // never pushed -196px off-screen!) clear of ALL 4 live `.aw-top-right` panels + captions + toast.
+      await page.viewport(390, 844);
+      expect(getComputedStyle(root).top).toBe('204px');
+      const rootRect390 = root.getBoundingClientRect();
+      const cardRect390 = card.getBoundingClientRect();
+      expect(rootRect390.left).toBeGreaterThanOrEqual(0);
+      expect(rootRect390.right).toBeLessThanOrEqual(390.5);
+      expect(cardRect390.left).toBeGreaterThanOrEqual(0);
+      expect(cardRect390.right).toBeLessThanOrEqual(390.5);
+      expect(cardRect390.width).toBeGreaterThan(340);
+      expect(cardRect390.bottom).toBeLessThanOrEqual(844.5);
+      for (const panel of [sharePanel, helpPanel, optionsPanel, toolDockPanel]) {
+        expect(rectsOverlap(rootRect390, panel.getBoundingClientRect())).toBe(false);
+        expect(rectsOverlap(cardRect390, panel.getBoundingClientRect())).toBe(false);
+      }
+      expect(rectsOverlap(cardRect390, captionsPanel.getBoundingClientRect())).toBe(false);
+      expect(rectsOverlap(cardRect390, toastEl.getBoundingClientRect())).toBe(false);
+
+      toolDockPanel.hidden = true;
+      optionsPanel.hidden = true;
+      helpPanel.hidden = true;
+      expect(getComputedStyle(root).top).toBe('60px');
+
+      await page.viewport(1440, 900);
+    }
+    for (const el of [
+      sharePanel,
+      helpPanel,
+      optionsPanel,
+      toolDockPanel,
+      compassPanel,
+      captionsPanel,
+      toastEl,
+    ]) {
+      el.remove();
+    }
 
     // Missing heading yaw hides heading cone cleanly (`display: none` + `hidden`).
     currentLook = undefined;

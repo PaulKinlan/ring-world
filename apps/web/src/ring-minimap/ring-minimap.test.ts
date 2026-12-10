@@ -7,7 +7,7 @@ import type { App } from '../app.ts';
 import ringMinimapFlag, { RING_MINIMAP_FLAG } from '../flags/ring-minimap.ts';
 import { allFlags } from '../skeleton/flags.ts';
 import { SKELETON_DEFAULT_FLAGS } from '../skeleton/wire.ts';
-import { attachRingMinimap } from './boot.ts';
+import { attachRingMinimap, RING_MINIMAP_CSS } from './boot.ts';
 import {
   buildArcPathD,
   buildHeadingConePathD,
@@ -1188,6 +1188,7 @@ describe('ring-minimap (?flags=ring-minimap, #3377)', () => {
     dom.setHasBodyClean(false);
     const styleNode = dom.createdNodes.find((n) => n.tag === 'style');
     expect(styleNode?.textContent).toContain('body.aw-clean .aw-rm-root');
+    expect(styleNode?.textContent).toContain('.aw-ui.aw-clean .aw-rm-root');
     expect(styleNode?.textContent).toContain('.aw-rm-trigger:disabled');
     expect(styleNode?.textContent).toContain('.aw-rm-zoom-btn:disabled');
     expect(styleNode?.textContent).toContain('.aw-rm-copy-btn:disabled');
@@ -1196,6 +1197,55 @@ describe('ring-minimap (?flags=ring-minimap, #3377)', () => {
     expect(styleNode?.textContent).toContain('[aria-pressed="true"]:focus-visible');
     expect(styleNode?.textContent).toContain('color: inherit;');
     expect(styleNode?.textContent).not.toContain('!important');
+
+    // v5 responsive mobile/tablet 4-panel `.aw-top-right` clearance, bottom yields & Option A `bands: 1` guard.
+    expect(RING_MINIMAP_CSS).toContain('@media (max-width: 980px)');
+    expect(RING_MINIMAP_CSS).toContain(':where(body:has(.aw-p-help:not([hidden]))) .aw-rm-root');
+    expect(RING_MINIMAP_CSS).toContain(':where(body:has(.aw-p-options:not([hidden]))) .aw-rm-root');
+    expect(RING_MINIMAP_CSS).toContain(
+      ':where(body:has(.aw-p-tool-dock:not([hidden]))) .aw-rm-root',
+    );
+    expect(RING_MINIMAP_CSS).toContain('@media (max-width: 600px)');
+    expect(RING_MINIMAP_CSS.indexOf('@media (max-width: 600px)')).toBeGreaterThan(
+      RING_MINIMAP_CSS.indexOf('.aw-rm-card {'),
+    );
+    expect(RING_MINIMAP_CSS.indexOf('@media (max-width: 600px)')).toBeGreaterThan(
+      RING_MINIMAP_CSS.indexOf('.aw-p-tool-dock'),
+    );
+    expect(RING_MINIMAP_CSS.indexOf('.aw-p-audio-captions')).toBeGreaterThan(
+      RING_MINIMAP_CSS.indexOf('@media (max-width: 600px)'),
+    );
+    expect(
+      resolveCylinderBandPairs({
+        ends: 'caps',
+        bands: 1,
+        generator: 'oneill-banded-v1',
+      }),
+    ).toBe(0);
+    expect(
+      resolveCylinderBandPairs({
+        ends: 'caps',
+        bands: 0,
+        generator: 'oneill-banded-v1',
+      }),
+    ).toBe(0);
+    expect(
+      resolveCylinderBandPairs({
+        ends: 'caps',
+        bands: undefined as unknown as number,
+        generator: '  ONeill-Banded-V1  ',
+      }),
+    ).toBe(3);
+    expect(
+      resolveCylinderBandPairs({
+        ends: 'rim',
+        bands: undefined as unknown as number,
+        generator: 'oneill-banded-v1',
+      }),
+    ).toBe(0);
+    expect(resolveGeneratorDisplayName('  Redwood-Calderas-V1  ')).toBe(
+      resolveGeneratorDisplayName('redwood-calderas-v1'),
+    );
 
     // Full stop() detaches ALL tactical listeners from BOTH doc and win cleanly.
     ctrl.stop();
