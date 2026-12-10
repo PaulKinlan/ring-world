@@ -9,10 +9,17 @@ import {
   buildBuildingBatchFromItems,
   createBuildingPackScratch,
   generateProceduralSettlementBatch,
+  isBuildingPosInOneillWindow,
   packBuildingBatchInto,
 } from './batch.ts';
 import { buildAllBuildingMeshes } from './meshes.ts';
-import { BUILDING_SHADER_WGSL, BuildingPass } from './pass.ts';
+import {
+  BUILDING_HDR_CAP,
+  BUILDING_SHADER_F16_WGSL,
+  BUILDING_SHADER_WGSL,
+  BuildingPass,
+  createBuildingPass,
+} from './pass.ts';
 import {
   BUILDING_FLAG,
   BUILDING_INSTANCE_FLOATS,
@@ -407,7 +414,7 @@ describe('BuildingPass depthReadOnly safety, TAA dynres viewport, re-init, and W
       'let fadeStart = min(max(40.0, bParams.config.y), drawDist - 1.0);',
     );
     expect(BUILDING_SHADER_WGSL).toContain(
-      'select(0.0, pow(max(ndoth, 1e-6), specPow), ndoth > 1e-6)',
+      'let specLobe = mix(ndh8, ndh32, smoothstep(0.2, 0.9, oneMinusRough));',
     );
     expect(BUILDING_SHADER_WGSL).toContain('if (distFade <= 0.01)');
     expect(BUILDING_SHADER_WGSL).toContain('ambientSampleParams.x > 0.0');
@@ -700,5 +707,116 @@ describe('BuildingPass depthReadOnly safety, TAA dynres viewport, re-init, and W
     expect(rp.setScissorRect).toHaveBeenCalledWith(0, 0, 960, 540);
     pass.destroy();
     expect(pass.usingF16).toBe(false);
+  });
+
+  it('enforces power-free specular & bevel rim, hue-preserving HDR cap, Option B multi-tile glass-strip exclusion, reducedMotion & pendingSpecializedPipelineCount', async () => {
+    stubWebGpuGlobals();
+    expect(BUILDING_HDR_CAP).toBe(3.2);
+    for (const [label, code] of [
+      ['f32', BUILDING_SHADER_WGSL],
+      ['f16', BUILDING_SHADER_F16_WGSL],
+    ] as const) {
+      expect(code, `${label} must be power-free`).not.toMatch(/\bpow\s*\(/);
+      expect(code, `${label} must be derivative-free`).not.toMatch(
+        /\b(dpdx|dpdy|fwidth)(Fine|Coarse)?\s*\(/,
+      );
+      expect(code, `${label} must include clampBuildingHdr`).toContain('fn clampBuildingHdr(');
+      expect(code, `${label} must include sunRim`).toContain('var sunRim');
+      const ssMatches = code.matchAll(
+        /smoothstep\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,/g,
+      );
+      for (const m of ssMatches) {
+        expect(Number(m[1]), `${label} smoothstep(${m[1]}, ${m[2]})`).toBeLessThan(Number(m[2]));
+      }
+    }
+    expect(BUILDING_SHADER_WGSL).not.toContain('enable f16;');
+    expect(BUILDING_SHADER_F16_WGSL).toContain('enable f16;');
+
+    // Multi-tile absS(pos) O'Neill Option B 3L+3W exclusion (even 6, odd 3, defaulted oneill-banded-v1; Open Ring & Option A unaffected).
+    const circ = 60_000;
+    const openRing = { ...debugRing(), ends: 'rim' as const, circumferenceM: circ };
+    const optionA = { ...debugRing(), ends: 'caps' as const, bands: 1, circumferenceM: circ };
+    const optionB6 = { ...debugRing(), ends: 'caps' as const, bands: 6, circumferenceM: circ };
+    const optionB3 = { ...debugRing(), ends: 'caps' as const, bands: 3, circumferenceM: circ };
+    const optionBDefault = {
+      ...debugRing(),
+      ends: 'caps' as const,
+      bands: undefined,
+      generator: 'oneill-banded-v1',
+      circumferenceM: circ,
+    };
+
+    // Strip width = 10,000 m: Land [0..10k), Window [10k..20k). Multi-tile ts0 = 200 -> 12,800 m (inside Window 0).
+    const multiTileWindow = { ts0: 200, s: 0 };
+    const multiTileLand = { ts0: 50, s: 0 }; // 3,200 m (inside Land 0).
+    expect(isBuildingPosInOneillWindow(openRing, multiTileWindow)).toBe(false);
+    expect(isBuildingPosInOneillWindow(optionA, multiTileWindow)).toBe(false);
+    expect(isBuildingPosInOneillWindow(optionB6, multiTileWindow)).toBe(true);
+    expect(isBuildingPosInOneillWindow(optionB3, multiTileWindow)).toBe(true);
+    expect(isBuildingPosInOneillWindow(optionBDefault, multiTileWindow)).toBe(true);
+    expect(isBuildingPosInOneillWindow(optionB6, multiTileLand)).toBe(false);
+
+    // packBuildingBatchInto filters Option B window-bay structures cleanly while preserving Land-Strip structures.
+    const batch = buildBuildingBatchFromItems('option-b-ring', [
+      { kind: 'stone-wall', ts0: 200, s: 10, u: 0, h: 2.0, yawRad: 0 }, // 12,810 m -> Window (filtered)
+      { kind: 'shelter-beacon', ts0: 50, s: 10, u: 0, h: 2.0, yawRad: 0 }, // 3,210 m -> Land (kept)
+    ]);
+    const scratch = createBuildingPackScratch(16);
+    const camAtWindow = { ts0: 200, s: 0, u: 0, h: 2.0 };
+    expect(packBuildingBatchInto(batch, camAtWindow, circ, scratch, 300, optionB6)).toBe(0);
+    expect(packBuildingBatchInto(batch, camAtWindow, circ, scratch, 300, openRing)).toBe(1);
+    const camAtLand = { ts0: 50, s: 0, u: 0, h: 2.0 };
+    expect(packBuildingBatchInto(batch, camAtLand, circ, scratch, 300, optionB6)).toBe(1);
+
+    // BuildingPassOptions + reducedMotion getter + pendingSpecializedPipelineCount tracking.
+    let resolveSpec!: (p: GPURenderPipeline) => void;
+    const { device } = makeMockDevice();
+    let callCount = 0;
+    (device as unknown as Record<string, unknown>).createRenderPipelineAsync = vi.fn(
+      (desc: GPURenderPipelineDescriptor) => {
+        callCount++;
+        if (callCount === 1) {
+          return Promise.resolve({ label: desc.label } as unknown as GPURenderPipeline);
+        }
+        return new Promise<GPURenderPipeline>((resolve) => {
+          resolveSpec = resolve;
+        });
+      },
+    );
+
+    const pass = createBuildingPass({ reducedMotion: true, drawDistanceM: 320 });
+    expect(pass.reducedMotion).toBe(true);
+    expect(pass.pendingSpecializedPipelineCount).toBe(0);
+    await pass.init(device, openRing);
+    pass.setBuildingBatch(
+      buildBuildingBatchFromItems('debug-ring', [
+        { kind: 'stone-wall', ts0: 0, s: 112, u: 0, h: 2.0, yawRad: 0, weathering: 0 },
+      ]),
+    );
+    const rp = makePassEncoder();
+    const encoder = { beginRenderPass: vi.fn(() => rp) } as unknown as GPUCommandEncoder;
+    pass.encode({
+      encoder,
+      frameUniforms: {} as GPUBuffer,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      width: 1280,
+      height: 720,
+      quality: 'high',
+      timeS: 0,
+      ring: openRing,
+      origin: { absS: 0, u: 0, h: 0 },
+      view: { ts0: 0, s: 100, u: 0, h: 2.5, yaw: 0, pitch: 0, fovRad: 1.1 },
+    } as unknown as HifiFrameContext);
+    expect(pass.pendingSpecializedPipelineCount).toBe(1);
+    const waiter = pass.waitForPendingPipelines();
+    resolveSpec({ label: 'building-s16' } as unknown as GPURenderPipeline);
+    await waiter;
+    expect(pass.pendingSpecializedPipelineCount).toBe(0);
+
+    pass.setReducedMotion(false);
+    expect(pass.reducedMotion).toBe(false);
+    pass.destroy();
+    expect(pass.pendingSpecializedPipelineCount).toBe(0);
   });
 });
