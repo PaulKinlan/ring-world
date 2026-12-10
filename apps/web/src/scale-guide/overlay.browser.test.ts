@@ -1,5 +1,6 @@
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { afterEach, describe, expect, it } from 'vitest';
+import { page } from 'vitest/browser';
 import type { App, AppRingUpdate } from '../app.ts';
 import { attachScaleGuide } from './boot.ts';
 import { ringScaleSummary } from './math.ts';
@@ -12,7 +13,8 @@ afterEach(() => {
 });
 
 describe('Scale Comparator overlay (?flags=scale-guide, #167)', () => {
-  it('renders true-angular Moon/Earth calipers, projects visible arch ticks, toggles cleanly, and hides in clean mode', () => {
+  it('renders true-angular Moon/Earth calipers, projects visible arch ticks, toggles cleanly, and hides in clean mode', async () => {
+    await page.viewport(1440, 900);
     const great = ringSpecFromName('amber-hollow', presets.great ?? {}).spec;
     const toggleLog: boolean[] = [];
     const handle = createScaleGuideOverlay(document, great, (on) => toggleLog.push(on));
@@ -152,5 +154,126 @@ describe('Scale Comparator overlay (?flags=scale-guide, #167)', () => {
     detach();
     expect(ringListeners.size).toBe(0);
     expect(document.querySelector('[data-scale-guide="bar"]')).toBeNull();
+  });
+
+  it('v2: clears bare-/ Compass & 4-panel top-right, yields across 3 top-center tiers (64 -> 108 -> 152 -> 196px), clamps on 390x844 mobile & hides immediately in body.aw-clean', async () => {
+    await page.viewport(1440, 900);
+    const banded = {
+      ...ringSpecFromName('island-three', presets.bishop ?? {}).spec,
+      ends: 'caps' as const,
+      bands: undefined,
+      generator: 'oneill-banded-v1',
+      radiusM: 3_200,
+      widthM: 32_000,
+      circumferenceM: 20_480,
+    };
+    const handle = createScaleGuideOverlay(document, banded);
+    handles.push(handle);
+    handle.update({ yawRad: 0, pitchRad: Math.PI / 4, uM: 0 }, 1440, 900);
+    expect(handle.summaryBar.textContent).toContain("O'Neill 3L+3W");
+
+    const fixtures: HTMLElement[] = [];
+    const mountFixed = (cls: string, css: Partial<CSSStyleDeclaration>): HTMLElement => {
+      const el = document.createElement('div');
+      el.className = cls;
+      el.style.position = 'fixed';
+      Object.assign(el.style, css);
+      document.body.appendChild(el);
+      fixtures.push(el);
+      return el;
+    };
+    const assertNoOverlap = (a: DOMRect, b: DOMRect): void => {
+      const overlap = a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+      expect(overlap).toBe(false);
+    };
+
+    try {
+      const compass = mountFixed('aw-panel aw-p-compass', {
+        top: '12px',
+        left: '50%',
+        transform: 'translateX(-50%)',
+        width: '280px',
+        height: '44px',
+      });
+      const share = mountFixed('aw-panel aw-p-share', {
+        top: '12px',
+        right: '12px',
+        width: '340px',
+        height: '44px',
+      });
+      const help = mountFixed('aw-panel aw-p-help', {
+        top: '12px',
+        right: '360px',
+        width: '68px',
+        height: '40px',
+      });
+      const options = mountFixed('aw-panel aw-p-options', {
+        top: '12px',
+        right: '436px',
+        width: '88px',
+        height: '40px',
+      });
+
+      // Tier 0: standalone 64px clears Compass (56px) and 4-panel top-right cluster by >= 8px
+      expect(getComputedStyle(handle.summaryBar).top).toBe('64px');
+      const r0 = handle.summaryBar.getBoundingClientRect();
+      for (const f of [compass, share, help, options]) {
+        assertNoOverlap(r0, f.getBoundingClientRect());
+      }
+
+      // Tier 1: .aw-live-presence -> 108px
+      const presence = mountFixed('aw-live-presence', {
+        top: '64px',
+        left: '50%',
+        transform: 'translateX(-50%)',
+        width: '200px',
+        height: '36px',
+      });
+      expect(getComputedStyle(handle.summaryBar).top).toBe('108px');
+      assertNoOverlap(handle.summaryBar.getBoundingClientRect(), presence.getBoundingClientRect());
+
+      // Tier 2: + .aw-oneill-pill -> 152px
+      const oneill = mountFixed('aw-oneill-pill', {
+        top: '108px',
+        left: '50%',
+        transform: 'translateX(-50%)',
+        width: '220px',
+        height: '36px',
+      });
+      expect(getComputedStyle(handle.summaryBar).top).toBe('152px');
+      assertNoOverlap(handle.summaryBar.getBoundingClientRect(), oneill.getBoundingClientRect());
+
+      // Tier 3: + .aw-mcpc-trigger -> 196px
+      const mcpc = mountFixed('aw-mcpc-trigger', {
+        top: '152px',
+        left: '50%',
+        transform: 'translateX(-50%)',
+        width: '180px',
+        height: '36px',
+      });
+      expect(getComputedStyle(handle.summaryBar).top).toBe('196px');
+      assertNoOverlap(handle.summaryBar.getBoundingClientRect(), mcpc.getBoundingClientRect());
+
+      presence.remove();
+      oneill.remove();
+      mcpc.remove();
+
+      // 390x844 mobile viewport: 0 px overflow & >= 32px touch target height
+      await page.viewport(390, 844);
+      const barRect = handle.summaryBar.getBoundingClientRect();
+      const btnRect = handle.toggleButton.getBoundingClientRect();
+      expect(barRect.left).toBeGreaterThanOrEqual(0);
+      expect(barRect.right).toBeLessThanOrEqual(390);
+      expect(btnRect.height).toBeGreaterThanOrEqual(32);
+
+      // body.aw-clean hides BOTH bar & SVG immediately via CSS (without waiting for rAF)
+      document.body.classList.add('aw-clean');
+      expect(getComputedStyle(handle.summaryBar).display).toBe('none');
+      expect(getComputedStyle(handle.svg).display).toBe('none');
+    } finally {
+      document.body.classList.remove('aw-clean');
+      for (const f of fixtures) f.remove();
+      await page.viewport(1440, 900);
+    }
   });
 });

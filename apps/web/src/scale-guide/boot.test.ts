@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { App } from '../app.ts';
 import { attachScaleGuide, isBenchShotSearch, shouldIgnoreScaleGuideHotkey } from './boot.ts';
+import { SCALE_GUIDE_CSS } from './overlay.ts';
 
 function makeKeyEvent(over: Partial<KeyboardEvent> = {}): KeyboardEvent {
   return {
@@ -138,5 +139,30 @@ describe('apps/web/scale-guide/boot (#2022)', () => {
       documentElement: { classList: { contains: () => false } },
     } as unknown as Document;
     expect(shouldIgnoreScaleGuideHotkey(makeKeyEvent(), throwingQueryDoc)).toBe(false);
+
+    // IME keyCode 229 & body.aw-clean guard + v2 CSS contracts
+    expect(
+      shouldIgnoreScaleGuideHotkey(
+        makeKeyEvent({ keyCode: 229 } as unknown as Partial<KeyboardEvent>),
+        plainDoc,
+      ),
+    ).toBe(true);
+    const cleanBodyDoc = {
+      activeElement: null,
+      querySelector: () => null,
+      documentElement: { classList: { contains: () => false } },
+      body: { classList: { contains: (c: string) => c === 'aw-clean' } },
+    } as unknown as Document;
+    expect(shouldIgnoreScaleGuideHotkey(makeKeyEvent(), cleanBodyDoc)).toBe(true);
+
+    expect(SCALE_GUIDE_CSS).not.toContain('!important');
+    expect(SCALE_GUIDE_CSS).toContain('top: 64px;');
+    expect(SCALE_GUIDE_CSS).toContain('top: 108px;');
+    expect(SCALE_GUIDE_CSS).toContain('top: 152px;');
+    expect(SCALE_GUIDE_CSS).toContain('top: 196px;');
+    expect(SCALE_GUIDE_CSS).toContain('body.aw-clean .aw-scale-guide-bar');
+    expect(SCALE_GUIDE_CSS).toContain('@media (max-width: 600px)');
+    expect(SCALE_GUIDE_CSS).toContain('@media (prefers-reduced-motion: reduce)');
+    expect(SCALE_GUIDE_CSS).toContain('@media (forced-colors: active)');
   });
 });

@@ -57,7 +57,7 @@ interface TickNodes {
 }
 
 const STYLE_ID = 'aw-scale-guide-css';
-const SCALE_GUIDE_CSS = `
+export const SCALE_GUIDE_CSS = `
 .aw-scale-guide-svg {
   position: fixed;
   inset: 0;
@@ -71,10 +71,11 @@ const SCALE_GUIDE_CSS = `
 .aw-scale-guide-svg[hidden] { display: none; }
 .aw-scale-guide-bar {
   position: fixed;
-  top: 52px;
+  top: 64px;
   left: 50%;
   transform: translateX(-50%);
   z-index: 11;
+  box-sizing: border-box;
   display: inline-flex;
   align-items: center;
   gap: 8px;
@@ -91,6 +92,36 @@ const SCALE_GUIDE_CSS = `
   font-variant-numeric: tabular-nums;
   box-shadow: 0 6px 20px rgb(0 0 0 / 0.42);
 }
+body:has(.aw-oneill-pill:not([hidden])) .aw-scale-guide-bar,
+body:has(.aw-first-light:not([hidden])) .aw-scale-guide-bar,
+body:has(.aw-live-presence:not([hidden])) .aw-scale-guide-bar,
+body:has(.aw-mcpc-trigger:not([hidden])) .aw-scale-guide-bar {
+  top: 108px;
+}
+body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])) .aw-scale-guide-bar,
+body:has(.aw-oneill-pill:not([hidden])):has(.aw-live-presence:not([hidden])) .aw-scale-guide-bar,
+body:has(.aw-oneill-pill:not([hidden])):has(.aw-mcpc-trigger:not([hidden])) .aw-scale-guide-bar,
+body:has(.aw-first-light:not([hidden])):has(.aw-live-presence:not([hidden])) .aw-scale-guide-bar,
+body:has(.aw-first-light:not([hidden])):has(.aw-mcpc-trigger:not([hidden])) .aw-scale-guide-bar,
+body:has(.aw-live-presence:not([hidden])):has(.aw-mcpc-trigger:not([hidden])) .aw-scale-guide-bar {
+  top: 152px;
+}
+body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-live-presence:not([hidden])) .aw-scale-guide-bar,
+body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-mcpc-trigger:not([hidden])) .aw-scale-guide-bar,
+body:has(.aw-oneill-pill:not([hidden])):has(.aw-live-presence:not([hidden])):has(.aw-mcpc-trigger:not([hidden])) .aw-scale-guide-bar,
+body:has(.aw-first-light:not([hidden])):has(.aw-live-presence:not([hidden])):has(.aw-mcpc-trigger:not([hidden])) .aw-scale-guide-bar {
+  top: 196px;
+}
+html.aw-clean .aw-scale-guide-svg,
+body.aw-clean .aw-scale-guide-svg,
+.aw-clean .aw-scale-guide-svg,
+body:has(.aw-ui.aw-clean) .aw-scale-guide-svg,
+html.aw-clean .aw-scale-guide-bar,
+body.aw-clean .aw-scale-guide-bar,
+.aw-clean .aw-scale-guide-bar,
+body:has(.aw-ui.aw-clean) .aw-scale-guide-bar {
+  display: none;
+}
 .aw-scale-guide-bar[hidden] { display: none; }
 .aw-scale-guide-summary {
   white-space: nowrap;
@@ -98,6 +129,7 @@ const SCALE_GUIDE_CSS = `
   text-overflow: ellipsis;
 }
 .aw-scale-guide-btn {
+  box-sizing: border-box;
   pointer-events: auto;
   cursor: pointer;
   min-width: 24px;
@@ -121,6 +153,48 @@ const SCALE_GUIDE_CSS = `
 }
 @media (max-width: 680px) {
   .aw-scale-guide-summary { display: none; }
+}
+@media (max-width: 600px) {
+  .aw-scale-guide-bar {
+    max-width: calc(100vw - 16px);
+    padding: 4px 8px;
+  }
+  .aw-scale-guide-btn {
+    min-width: 32px;
+    min-height: 32px;
+    padding: 4px 10px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .aw-scale-guide-bar,
+  .aw-scale-guide-btn {
+    transition: none;
+  }
+}
+@media (forced-colors: active) {
+  .aw-scale-guide-bar {
+    forced-color-adjust: auto;
+    background: Canvas;
+    color: CanvasText;
+    border-color: CanvasText;
+    backdrop-filter: none;
+  }
+  .aw-scale-guide-btn {
+    forced-color-adjust: auto;
+    background: ButtonFace;
+    color: ButtonText;
+    border-color: ButtonText;
+  }
+  .aw-scale-guide-btn[aria-pressed="true"] {
+    forced-color-adjust: auto;
+    background: Highlight;
+    color: HighlightText;
+    border-color: Highlight;
+  }
+  .aw-scale-guide-btn:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
 }
 `;
 
@@ -256,7 +330,9 @@ export function createScaleGuideOverlay(
   summaryBar.append(summarySpan, toggleButton);
 
   const syncVisibility = () => {
-    let cleanMode = doc.documentElement?.classList?.contains('aw-clean') === true;
+    let cleanMode =
+      doc.documentElement?.classList?.contains('aw-clean') === true ||
+      doc.body?.classList?.contains('aw-clean') === true;
     if (!cleanMode && typeof doc.querySelector === 'function') {
       try {
         cleanMode = doc.querySelector('.aw-ui.aw-clean') !== null;

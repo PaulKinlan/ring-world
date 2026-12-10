@@ -1,4 +1,5 @@
 import { presets, ringSpecFromName } from '@arcward/ringspec';
+import { listWorldGenerators } from '@arcward/worldgen';
 import { describe, expect, it } from 'vitest';
 import {
   angularRadiusToPx,
@@ -11,10 +12,14 @@ import {
   earthAngularDiameterRad,
   formatAngleDeg,
   formatMetricDistance,
+  formatScaleGuideGeneratorLabel,
+  hasCuratedScaleGuideGenerator,
   MOON_ANGULAR_DIAMETER_RAD,
   type ProjectedPoint,
   projectLocalDir,
+  resolveScaleGuideOptionBPairs,
   ringScaleSummary,
+  SCALE_GUIDE_GENERATOR_LABELS,
 } from './math.ts';
 
 function presetSpec(id: string) {
@@ -152,5 +157,53 @@ describe('scale-guide geometry & formulas (01-physics-and-scale, #167)', () => {
       null as unknown as ProjectedPoint,
     );
     expect(nullOutRes.visible).toBe(false);
+  });
+
+  it("pins 26/26 live worldgen labels with Object.hasOwn safety and O'Neill Option B 3L+3W habitable land honesty", () => {
+    const live = listWorldGenerators();
+    expect(live.length).toBeGreaterThanOrEqual(26);
+    for (const g of live) {
+      expect(hasCuratedScaleGuideGenerator(g.id)).toBe(true);
+      expect(Object.hasOwn(SCALE_GUIDE_GENERATOR_LABELS, g.id)).toBe(true);
+      expect(formatScaleGuideGeneratorLabel(g.id).length).toBeGreaterThan(2);
+    }
+
+    // Prototype keys never collide with Object.prototype; 27+ future IDs title-case cleanly
+    for (const protoKey of ['toString', 'constructor', '__proto__', 'valueOf']) {
+      expect(hasCuratedScaleGuideGenerator(protoKey)).toBe(false);
+      expect(typeof formatScaleGuideGeneratorLabel(protoKey)).toBe('string');
+    }
+    expect(formatScaleGuideGeneratorLabel('future-obsidian-arch-v2')).toBe('Future Obsidian Arch');
+
+    // Option B bands=6, odd bands=3, and defaulted/NaN bands on ends='caps' + oneill-banded-v1 -> 3 pairs (50% land)
+    const baseCyl = {
+      ...presetSpec('bishop'),
+      ends: 'caps' as const,
+      radiusM: 3_200,
+      widthM: 32_000,
+      circumferenceM: 20_480,
+      generator: 'oneill-banded-v1',
+    };
+    const explicitA = { ...baseCyl, bands: 1 };
+    const defaultedB = { ...baseCyl, bands: undefined };
+    const nanB = { ...baseCyl, bands: Number.NaN, generator: 'ONEILL-BANDED-V1' };
+    const oddB = { ...baseCyl, bands: 3 };
+    const evenB = { ...baseCyl, bands: 6 };
+
+    expect(resolveScaleGuideOptionBPairs(defaultedB)).toBe(3);
+    expect(resolveScaleGuideOptionBPairs(nanB)).toBe(3);
+    expect(resolveScaleGuideOptionBPairs(oddB)).toBe(3);
+    expect(resolveScaleGuideOptionBPairs(evenB)).toBe(3);
+    expect(resolveScaleGuideOptionBPairs(explicitA)).toBe(0);
+    expect(resolveScaleGuideOptionBPairs({ ...defaultedB, ends: 'rim' })).toBe(0);
+
+    const sumA = ringScaleSummary(explicitA);
+    const sumB = ringScaleSummary(defaultedB);
+    expect(sumA.optionBBandPairs).toBe(0);
+    expect(sumA.habitableLandFraction).toBe(1);
+    expect(sumB.optionBBandPairs).toBe(3);
+    expect(sumB.habitableLandFraction).toBe(0.5);
+    expect(sumB.habitableEarths).toBeCloseTo(sumA.habitableEarths * 0.5, 9);
+    expect(sumB.headline).toContain("O'Neill 3L+3W");
   });
 });
