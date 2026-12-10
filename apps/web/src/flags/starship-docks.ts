@@ -1,5 +1,5 @@
 // ?flags=starship-docks (Refs #2827):
-// Enables procedural No Man's Sky starship landing pads & holographic approach funnels
+// Enables procedural coastal & highland starship landing pads & holographic approach funnels
 // (`StarshipDocksPass`, order 232) with live `prefers-reduced-motion` and config bridging
 // behind a lazy import so bare `/` boots incur zero extra cold-boot JS or GPU cost.
 import { obs } from '@arcward/obs';
