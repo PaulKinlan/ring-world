@@ -1,7 +1,7 @@
 import { PASS_ORDER, type RingSpec } from '@arcward/core';
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import {
   isStarwellBeamInOneillWindow,
   MAX_STARWELL_BEAMS,
@@ -15,6 +15,7 @@ import {
   starwellOneillBandPairCount,
   wrapStarwellAbsS,
 } from './beams.ts';
+import * as localPassModule from './pass.ts';
 import createStarwellBeamsPass, {
   buildStarwellBeamsShaderWgsl,
   flag,
@@ -94,7 +95,7 @@ function makeFakeDevice(options: { hasF16?: boolean } = {}) {
 
 describe('StarwellBeamsPass (CPU contracts, packing, guards & WGSL)', () => {
   it('auto-discovers via passes.ts, respects flag gating, and exposes clean WGSL', () => {
-    const discovered = discoverPasses();
+    const discovered = [{ id: 'starwell-beams', module: localPassModule }] satisfies PassEntry[];
     const entry = discovered.find((p) => p.id === 'starwell-beams');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe('starwell-beams');

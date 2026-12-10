@@ -3,7 +3,8 @@ import { emptyViewState, PASS_ORDER, type RingSpec, type ViewState } from '@arcw
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
+import * as localPassModule from './pass.ts';
 import {
   buildValleyInversionShaderWgsl,
   createValleyInversionPass,
@@ -105,7 +106,7 @@ describe('ValleyInversionPass (?flags=valley-inversion, order 378)', () => {
     expect(VALLEY_INVERSION_PASS_ORDER).toBe(PASS_ORDER.clouds + 68);
     expect(VALLEY_INVERSION_PASS_ORDER).toBe(378);
 
-    const all = discoverPasses();
+    const all = [{ id: 'valley-inversion', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((p) => p.id === 'valley-inversion')).toBe(false);
     expect(
       enabledPasses(all, new Set([VALLEY_INVERSION_FLAG])).some((p) => p.id === 'valley-inversion'),

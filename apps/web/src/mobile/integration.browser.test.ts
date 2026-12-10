@@ -25,6 +25,7 @@ let emulating = false;
 
 beforeEach(() => setTelemetry(false));
 afterEach(async () => {
+  await sk?.stopAsync?.();
   sk?.stop();
   sk = undefined;
   document.body.replaceChildren();
@@ -372,8 +373,9 @@ async function canPresent(): Promise<boolean> {
   const adapter = await navigator.gpu?.requestAdapter();
   if (!adapter) return false;
   const device = await adapter.requestDevice();
+  let ctx: GPUCanvasContext | null = null;
   try {
-    const ctx = new OffscreenCanvas(4, 4).getContext('webgpu') as GPUCanvasContext;
+    ctx = new OffscreenCanvas(4, 4).getContext('webgpu') as GPUCanvasContext;
     ctx.configure({ device, format: navigator.gpu.getPreferredCanvasFormat() });
     const enc = device.createCommandEncoder();
     enc
@@ -389,6 +391,11 @@ async function canPresent(): Promise<boolean> {
   } catch {
     return false;
   } finally {
+    try {
+      ctx?.unconfigure();
+    } catch {
+      // Ignore unconfigure errors if context creation or configure failed.
+    }
     device.destroy();
   }
 }
@@ -411,6 +418,7 @@ async function laptopPage(search: string) {
   const box = p.canvas.getBoundingClientRect();
   const size = `${box.width}x${box.height}`;
   const out = { layout, phone, startStep, drew: frame > 0, size };
+  await sk?.stopAsync?.();
   sk?.stop();
   sk = undefined;
   document.body.replaceChildren();

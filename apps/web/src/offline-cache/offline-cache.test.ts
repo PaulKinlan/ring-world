@@ -411,15 +411,18 @@ afterEach(() => {
 describe('offline-cache — allowlist, 32 MiB LRU eviction, quota fallback & telemetry', () => {
   it('enforces strict same-origin static-asset allowlist and rejects admin/api/shared-world/cross-origin URLs', () => {
     const origin = 'https://arcward.app';
-    expect(OFFLINE_CACHE_NAME).toBe('arcward-assets-v1');
+    expect(OFFLINE_CACHE_NAME).toBe('arcward-immutable-v1');
     expect(OFFLINE_CACHE_BUDGET_BYTES).toBe(32 * 1024 * 1024);
 
-    // Allowed static assets
+    // Allowed static assets (including .ktx2 terrain surface textures shared with SW)
     expect(resolveCacheableAssetUrl('/assets/wire-Ab12Cd.js', origin)).toBe(
       'https://arcward.app/assets/wire-Ab12Cd.js',
     );
     expect(resolveCacheableAssetUrl('/models/flycycle.glb', origin)).toBe(
       'https://arcward.app/models/flycycle.glb',
+    );
+    expect(resolveCacheableAssetUrl('/assets/surfaces/1k/basalt-albedo.ktx2', origin)).toBe(
+      'https://arcward.app/assets/surfaces/1k/basalt-albedo.ktx2',
     );
     expect(resolveCacheableAssetUrl('/surfaces/manifest.json', origin)).toBe(
       'https://arcward.app/surfaces/manifest.json',
@@ -549,6 +552,43 @@ describe('offline-cache — allowlist, 32 MiB LRU eviction, quota fallback & tel
       'https://arcward.app/models/flycycle.glb',
       'https://arcward.app/assets/a.js',
     ]);
+
+    // 4. Rejects SPA text/html fallback responses and clears SW manifests + legacy buckets on clear().
+    const htmlStore = createFakeCacheStorage();
+    await htmlStore.api.open('arcward-manifests-v1');
+    await htmlStore.api.open('arcward-assets-v1');
+    const htmlFetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.endsWith('.ktx2')) {
+        return new Response(new Uint8Array(64), {
+          status: 200,
+          headers: { 'content-type': 'image/ktx2', 'content-length': '64' },
+        });
+      }
+      return new Response('<!doctype html><html></html>', {
+        status: 200,
+        headers: { 'content-type': 'text/html; charset=utf-8' },
+      });
+    }) as unknown as typeof fetch;
+    const swWiredMgr = createOfflineCacheManager({
+      origin: 'https://arcward.app',
+      caches: htmlStore.api,
+      fetchFn: htmlFetch,
+      storage: null,
+    });
+    const htmlRes = await swWiredMgr.getOrFetch('/assets/missing-chunk.js');
+    expect(htmlRes.status).toBe('bypass');
+    expect(swWiredMgr.getStats().entryCount).toBe(0);
+
+    const ktxRes = await swWiredMgr.getOrFetch('/assets/surfaces/1k/basalt-albedo.ktx2');
+    expect(ktxRes.status).toBe('miss');
+    expect(swWiredMgr.getStats().entryCount).toBe(1);
+    expect(htmlStore.buckets.has('arcward-immutable-v1')).toBe(true);
+
+    await swWiredMgr.clear();
+    expect(htmlStore.buckets.has('arcward-immutable-v1')).toBe(false);
+    expect(htmlStore.buckets.has('arcward-manifests-v1')).toBe(false);
+    expect(htmlStore.buckets.has('arcward-assets-v1')).toBe(false);
   });
 });
 

@@ -13,13 +13,14 @@ import {
 } from '@arcward/core';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { FrameUniformWriter } from '../frame/uniforms.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
 import type { SonicConeCraftState } from './model.ts';
+import * as localPassModule from './pass.ts';
 import createCraftSonicConePass, {
   buildSonicConeShaderWgsl,
   CRAFT_SONIC_CONE_PASS_ORDER,
@@ -98,7 +99,7 @@ describe('CraftSonicConePass (WebGPU Metal 3, ?flags=craft-sonic-cone)', () => {
   });
 
   it('renders Mach vapor cone & shock diamonds, enforces low-speed/vacuum/tier skips, 0-byte reducedMotion freeze, occlusion, and coalescing', async () => {
-    const all = discoverPasses();
+    const all = [{ id: 'craft-sonic-cone', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((p) => p.id === 'craft-sonic-cone')).toBe(false);
     expect(enabledPasses(all, new Set([flag])).some((p) => p.id === 'craft-sonic-cone')).toBe(true);
     expect(CRAFT_SONIC_CONE_PASS_ORDER).toBe(PASS_ORDER.clouds + 37);

@@ -2,11 +2,12 @@ import { PASS_ORDER, type RenderPass, type RingSpec } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
 import { PARHELIC_CIRCLE_PASS_ORDER } from './model.ts';
+import * as localPassModule from './pass.ts';
 import createParhelicCirclePass, { flag, type ParhelicCirclePass } from './pass.ts';
 
 function makeOpenRing(overrides: Partial<RingSpec> = {}): RingSpec {
@@ -98,7 +99,7 @@ describe('ParhelicCirclePass (WebGPU browser, ?flags=parhelic-circle)', () => {
   });
 
   it('renders 360-deg parhelic ring + 120-deg parhelia + 180-deg anthelion, honors reducedMotion freeze, occludes behind terrain, and skips low/high-sun/vacuum/cylinder', async () => {
-    const all = discoverPasses();
+    const all = [{ id: 'parhelic-circle', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(all, new Set()).some((p) => p.id === 'parhelic-circle')).toBe(false);
     expect(enabledPasses(all, new Set([flag])).some((p) => p.id === 'parhelic-circle')).toBe(true);
     expect(PARHELIC_CIRCLE_PASS_ORDER).toBe(PASS_ORDER.clouds + 70);

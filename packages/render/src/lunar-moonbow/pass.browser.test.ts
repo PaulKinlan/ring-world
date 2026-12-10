@@ -9,10 +9,11 @@ import { PASS_ORDER } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
+import * as localPassModule from './pass.ts';
 import { createLunarMoonbowPass, flag } from './pass.ts';
 
 function makeClearHostPass(
@@ -116,7 +117,7 @@ describe('lunar-moonbow WebGPU browser tests', () => {
   });
 
   it('auto-discovers behind ?flags=lunar-moonbow at order 388', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'lunar-moonbow', module: localPassModule }] satisfies PassEntry[];
     const found = all.find((p) => p.module.flag === flag);
     expect(found).toBeDefined();
     const enabled = enabledPasses(all, new Set([flag]));

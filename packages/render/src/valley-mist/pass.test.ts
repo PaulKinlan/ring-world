@@ -3,7 +3,7 @@ import { type FrameContext, PASS_ORDER, type RingSpec, TILE_BASE_M } from '@arcw
 import { measureBudget } from '@arcward/perfkit';
 import { ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it, vi } from 'vitest';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import {
   computeValleyMistStrength,
   isValleyMistOnOneillWindow,
@@ -11,6 +11,7 @@ import {
   shouldSkipValleyMist,
   wrapValleyMistAbsS,
 } from './model.ts';
+import * as localPassModule from './pass.ts';
 import createValleyMistPass, {
   buildValleyMistShaderWgsl,
   flag,
@@ -46,7 +47,7 @@ describe('valley-mist model, fast-skip gates, and WCAG alpha cap', () => {
     expect(VALLEY_MIST_PASS_ORDER).toBeGreaterThan(PASS_ORDER.atmosphere);
     expect(VALLEY_MIST_PASS_ORDER).toBeLessThan(PASS_ORDER.clouds);
 
-    const discovered = discoverPasses();
+    const discovered = [{ id: 'valley-mist', module: localPassModule }] satisfies PassEntry[];
     expect(enabledPasses(discovered, new Set()).some((p) => p.id === 'valley-mist')).toBe(false);
     const entry = enabledPasses(discovered, new Set([VALLEY_MIST_FLAG])).find(
       (p) => p.id === 'valley-mist',

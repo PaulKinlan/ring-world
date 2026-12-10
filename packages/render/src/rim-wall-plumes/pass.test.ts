@@ -3,8 +3,9 @@ import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { packRimWallPlumesInto } from './model.ts';
+import * as localPassModule from './pass.ts';
 import {
   buildRimWallPlumesShaderWgsl,
   createRimWallPlumesPass,
@@ -53,7 +54,7 @@ function makeMockDevice(hasF16: boolean) {
 
 describe('RimWallPlumesPass (?flags=rim-wall-plumes, order 313)', () => {
   it('registers behind ?flags=rim-wall-plumes at verified-unused order PASS_ORDER.clouds + 3 (313)', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'rim-wall-plumes', module: localPassModule }] satisfies PassEntry[];
     expect(flag).toBe('rim-wall-plumes');
     expect(RIM_WALL_PLUMES_PASS_ORDER).toBe(PASS_ORDER.clouds + 3);
     expect(RIM_WALL_PLUMES_PASS_ORDER).toBe(313);

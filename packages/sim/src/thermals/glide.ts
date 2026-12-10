@@ -410,7 +410,8 @@ export function stepThermalGlide(
   state.pos.ts0 = nextPos.ts0;
   state.pos.s = nextPos.s;
   state.pos.u = clamp(nextPos.u, -maxU, maxU);
-  state.pos.h = nextPos.h;
+  // Prevent an ascending glider (`velH > 0`) from clipping under a rising hillside.
+  state.pos.h = Math.max(nextPos.h, groundH);
   wrapPos(state.pos, C);
 
   if (closedCylinder) {
