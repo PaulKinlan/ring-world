@@ -16,6 +16,32 @@ import {
 import { createLightSample, lightAtInto } from '@arcward/light';
 import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightAt } from '../terrain/synthetic.ts';
+import {
+  CALDERA_GLOW_WASM_MAX_CANDIDATES,
+  CALDERA_GLOW_WASM_MAX_VENTS,
+  CALDERA_GLOW_WASM_PROP_F64S,
+  type CalderaGlowWasmViews,
+  CG_F64_CELL_M,
+  CG_F64_CIRC,
+  CG_F64_HALF_W,
+  CG_F64_MIN_RELIEF,
+  CG_F64_SELECT_CHANCE,
+  CG_I32_BANDS,
+  CG_I32_CAP,
+  CG_I32_CELL_S,
+  CG_I32_CELL_U,
+  CG_I32_OFFSET_COUNT,
+  CG_I32_SEED_LOW,
+  CG_I32_TOTAL_CELLS_S,
+  CG_PROP_BASE_H,
+  CG_PROP_HALF_WIDTH_M,
+  CG_PROP_HEAT_CORE,
+  CG_PROP_HEIGHT_M,
+  CG_PROP_PHASE,
+  CG_PROP_PULSE_HZ,
+  createCalderaGlowWasmViews,
+  isCalderaGlowTsFallbackForced,
+} from './wasm/runtime.ts';
 
 /** Feature flag enabling the volcanic caldera magma-fissure glow pass (`?flags=caldera-glow`). */
 export const CALDERA_GLOW_FLAG = 'caldera-glow';
@@ -104,6 +130,7 @@ export interface CalderaGlowScratch {
   readonly instances: Float32Array;
   readonly light: ReturnType<typeof createLightSample>;
   readonly vents: CachedVent[];
+  readonly wasmViews: CalderaGlowWasmViews;
   readonly result: CalderaGlowPackResult;
   ventCount: number;
   cachedRingSeed: bigint;
@@ -141,6 +168,7 @@ const CONCENTRIC_OFFSETS: readonly CellOffset[] = (() => {
 })();
 
 export function createCalderaGlowScratch(): CalderaGlowScratch {
+  const wasmViews = createCalderaGlowWasmViews();
   const vents: CachedVent[] = [];
   for (let i = 0; i < CALDERA_GLOW_MAX_VENTS_HIGH; i++) {
     vents.push({
@@ -155,10 +183,11 @@ export function createCalderaGlowScratch(): CalderaGlowScratch {
     });
   }
   return {
-    uniforms: new Float32Array(CALDERA_GLOW_UNIFORM_FLOATS),
-    instances: new Float32Array(CALDERA_GLOW_STORAGE_FLOATS),
+    uniforms: wasmViews.uniforms,
+    instances: wasmViews.instances,
     light: createLightSample(),
     vents,
+    wasmViews,
     result: {
       active: false,
       reason: 'uninitialized',
@@ -209,6 +238,202 @@ function wrapDeltaS(fromS: number, toS: number, circM: number): number {
     d = floorMod(d + circM * 0.5, circM) - circM * 0.5;
   }
   return d;
+}
+
+function isWindowStripByPairs(
+  circ: number,
+  pairs: number,
+  worldSM: number,
+  halfWidthM: number,
+): boolean {
+  if (pairs <= 0 || !(circ > 0)) return false;
+  const marginM = (CALDERA_GLOW_ONEILL_MARGIN_FRAC / pairs) * circ;
+  const padM = Math.max(0, halfWidthM) + marginM;
+  const checkStrip = (sNorm: number): boolean => {
+    const f = floorMod(sNorm, 1);
+    const p = floorMod(f * pairs, 1);
+    return p >= 0.5;
+  };
+  return (
+    checkStrip(floorMod(worldSM / circ, 1)) ||
+    checkStrip(floorMod((worldSM - padM) / circ, 1)) ||
+    checkStrip(floorMod((worldSM + padM) / circ, 1))
+  );
+}
+
+function prepCalderaCellsTs(v: CalderaGlowWasmViews): number {
+  const iv = v.cfgI32;
+  const fv = v.cfgF64;
+  const totalCellsS = iv[CG_I32_TOTAL_CELLS_S] ?? 0;
+  const cellS = iv[CG_I32_CELL_S] ?? 0;
+  const cellU = iv[CG_I32_CELL_U] ?? 0;
+  const seedLow = iv[CG_I32_SEED_LOW] ?? 0;
+  const bands = iv[CG_I32_BANDS] ?? 0;
+  let offsetCount = iv[CG_I32_OFFSET_COUNT] ?? 0;
+  if (offsetCount <= 0) return 0;
+  if (offsetCount > CALDERA_GLOW_WASM_MAX_CANDIDATES) {
+    offsetCount = CALDERA_GLOW_WASM_MAX_CANDIDATES;
+  }
+
+  const cellM = fv[CG_F64_CELL_M] ?? 0;
+  const circ = fv[CG_F64_CIRC] ?? 0;
+  const halfW = fv[CG_F64_HALF_W] ?? 0;
+  const selectChance = fv[CG_F64_SELECT_CHANCE] ?? 0;
+
+  if (
+    totalCellsS <= 0 ||
+    !Number.isFinite(cellM) ||
+    cellM <= 0 ||
+    !Number.isFinite(circ) ||
+    circ <= 0 ||
+    !Number.isFinite(halfW)
+  ) {
+    return 0;
+  }
+
+  let candCount = 0;
+  const offDs = v.offDs;
+  const offDu = v.offDu;
+  for (let i = 0; i < offsetCount && candCount < CALDERA_GLOW_WASM_MAX_CANDIDATES; i++) {
+    const gS = floorMod(cellS + (offDs[i] ?? 0), totalCellsS);
+    const gU = cellU + (offDu[i] ?? 0);
+    const uCenter = (gU + 0.5) * cellM;
+    if (Math.abs(uCenter) > halfW) continue;
+
+    if (hash2u(gS, gU, seedLow) > selectChance) continue;
+
+    const jS = (hash2u(gS + 17, gU - 31, seedLow ^ 0x9e3779b9) - 0.5) * 0.72;
+    const jU = (hash2u(gS - 43, gU + 29, seedLow ^ 0x7f4a7c15) - 0.5) * 0.72;
+    const worldS = floorMod((gS + 0.5 + jS) * cellM, circ);
+    const worldU = clamp(uCenter + jU * cellM, -halfW, halfW);
+
+    const sizeHash = hash2u(gS + 73, gU + 19, seedLow ^ 0x243f6a88);
+    const halfWidthM = 9 + sizeHash * 15;
+    if (bands > 0 && isWindowStripByPairs(circ, bands, worldS, halfWidthM)) continue;
+
+    v.candWorldS[candCount] = worldS;
+    v.candWorldU[candCount] = worldU;
+    v.candHalfW[candCount] = halfWidthM;
+    v.candSizeHash[candCount] = sizeHash;
+    v.candGS[candCount] = gS;
+    v.candGU[candCount] = gU;
+    candCount++;
+  }
+  return candCount;
+}
+
+function evalCalderaCellTs(
+  v: CalderaGlowWasmViews,
+  candIdx: number,
+  hC: number,
+  hP: number,
+  hM: number,
+  hU1: number,
+  hU2: number,
+  count: number,
+): number {
+  let cap = v.cfgI32[CG_I32_CAP] ?? 0;
+  if (cap <= 0) return 0;
+  if (cap > CALDERA_GLOW_WASM_MAX_VENTS) cap = CALDERA_GLOW_WASM_MAX_VENTS;
+  const curCount = count < 0 ? 0 : Math.min(count, cap);
+  if (curCount >= cap) return cap;
+  if (candIdx < 0 || candIdx >= CALDERA_GLOW_WASM_MAX_CANDIDATES) return curCount;
+  if (
+    !Number.isFinite(hC) ||
+    !Number.isFinite(hP) ||
+    !Number.isFinite(hM) ||
+    !Number.isFinite(hU1) ||
+    !Number.isFinite(hU2)
+  ) {
+    return curCount;
+  }
+
+  const seedLow = v.cfgI32[CG_I32_SEED_LOW] ?? 0;
+  const minRelief = v.cfgF64[CG_F64_MIN_RELIEF] ?? 0;
+
+  const maxNeighbor = Math.max(hP, hM, hU1, hU2);
+  const minNeighbor = Math.min(hP, hM, hU1, hU2);
+  const relief = maxNeighbor - minNeighbor;
+  const concavity = 0.25 * (hP + hM + hU1 + hU2) - hC;
+  if (relief < minRelief && concavity < 0.75) return curCount;
+
+  const worldS = v.candWorldS[candIdx] ?? 0;
+  const worldU = v.candWorldU[candIdx] ?? 0;
+  const halfWidthM = v.candHalfW[candIdx] ?? 18;
+  const sizeHash = v.candSizeHash[candIdx] ?? 0;
+  const gS = v.candGS[candIdx] ?? 0;
+  const gU = v.candGU[candIdx] ?? 0;
+
+  const hPhase = hash2u(gS - 11, gU + 67, seedLow ^ 0x85ebca6b);
+  const hHeat = hash2u(gS + 97, gU - 53, seedLow ^ 0xc2b2ae35);
+
+  v.ventWorldS[curCount] = worldS;
+  v.ventWorldU[curCount] = worldU;
+  const pOff = curCount * CALDERA_GLOW_WASM_PROP_F64S;
+  v.ventProps[pOff + CG_PROP_BASE_H] = hC + 1.4 + hHeat * 1.8;
+  v.ventProps[pOff + CG_PROP_HALF_WIDTH_M] = halfWidthM;
+  v.ventProps[pOff + CG_PROP_HEIGHT_M] = 11 + sizeHash * 15;
+  v.ventProps[pOff + CG_PROP_HEAT_CORE] = clamp(
+    0.62 + hHeat * 0.38 + Math.max(0, concavity) * 0.02,
+    0.55,
+    1.0,
+  );
+  v.ventProps[pOff + CG_PROP_PHASE] = hPhase * Math.PI * 2;
+  v.ventProps[pOff + CG_PROP_PULSE_HZ] = 0.12 + hHeat * 0.16;
+  return curCount + 1;
+}
+
+function packCalderaVentsTs(
+  v: CalderaGlowWasmViews,
+  ventCount: number,
+  camS: number,
+  camU: number,
+  circ: number,
+): number {
+  const count = Math.max(0, Math.min(ventCount, CALDERA_GLOW_WASM_MAX_VENTS));
+  if (
+    count <= 0 ||
+    !Number.isFinite(circ) ||
+    circ <= 0 ||
+    !Number.isFinite(camS) ||
+    !Number.isFinite(camU)
+  ) {
+    return 0;
+  }
+  const inst = v.instances;
+  const ventProps = v.ventProps;
+  for (let i = 0; i < count; i++) {
+    const pOff = i * CALDERA_GLOW_WASM_PROP_F64S;
+    const base = i * CALDERA_GLOW_INSTANCE_FLOATS;
+    inst[base + 0] = wrapDeltaS(camS, v.ventWorldS[i] ?? 0, circ);
+    inst[base + 1] = (v.ventWorldU[i] ?? 0) - camU;
+    inst[base + 2] = ventProps[pOff + CG_PROP_BASE_H] ?? 0;
+    inst[base + 3] = ventProps[pOff + CG_PROP_HALF_WIDTH_M] ?? 0;
+    inst[base + 4] = ventProps[pOff + CG_PROP_HEIGHT_M] ?? 0;
+    inst[base + 5] = ventProps[pOff + CG_PROP_HEAT_CORE] ?? 0;
+    inst[base + 6] = ventProps[pOff + CG_PROP_PHASE] ?? 0;
+    inst[base + 7] = ventProps[pOff + CG_PROP_PULSE_HZ] ?? 0;
+  }
+  return count;
+}
+
+function syncVentsPool(vents: CachedVent[], v: CalderaGlowWasmViews, count: number): void {
+  const ventWorldS = v.ventWorldS;
+  const ventWorldU = v.ventWorldU;
+  const ventProps = v.ventProps;
+  for (let i = 0; i < count; i++) {
+    const vent = vents[i];
+    if (!vent) break;
+    const pOff = i * CALDERA_GLOW_WASM_PROP_F64S;
+    vent.worldS = ventWorldS[i] ?? 0;
+    vent.worldU = ventWorldU[i] ?? 0;
+    vent.baseH = ventProps[pOff + CG_PROP_BASE_H] ?? 0;
+    vent.halfWidthM = ventProps[pOff + CG_PROP_HALF_WIDTH_M] ?? 0;
+    vent.heightM = ventProps[pOff + CG_PROP_HEIGHT_M] ?? 0;
+    vent.heatCore = ventProps[pOff + CG_PROP_HEAT_CORE] ?? 0;
+    vent.phase = ventProps[pOff + CG_PROP_PHASE] ?? 0;
+    vent.pulseHz = ventProps[pOff + CG_PROP_PULSE_HZ] ?? 0;
+  }
 }
 
 function isWreckedRing(ring: Readonly<RingSpec>): boolean {
@@ -407,6 +632,8 @@ export function packCalderaGlowInto(
     scratch.cachedCellS === cellS &&
     scratch.cachedCellU === cellU;
 
+  const v = scratch.wasmViews;
+  const useWasm = !isCalderaGlowTsFallbackForced();
   let probes = 0;
   if (canReuseCache) {
     res.cacheHit = true;
@@ -418,30 +645,31 @@ export function packCalderaGlowInto(
     const probeStep = 18;
     const mutableRing = ring as RingSpec;
 
-    for (let i = 0; i < CONCENTRIC_OFFSETS.length && count < cap; i++) {
-      const off = CONCENTRIC_OFFSETS[i];
-      if (!off) continue;
-      const gS = floorMod(cellS + off.ds, totalCellsS);
-      const gU = cellU + off.du;
+    const iv = v.cfgI32;
+    const fv = v.cfgF64;
+    iv[CG_I32_TOTAL_CELLS_S] = totalCellsS;
+    iv[CG_I32_CELL_S] = cellS;
+    iv[CG_I32_CELL_U] = cellU;
+    iv[CG_I32_SEED_LOW] = seedLow | 0;
+    iv[CG_I32_BANDS] = bands;
+    iv[CG_I32_CAP] = cap;
+    iv[CG_I32_OFFSET_COUNT] = CONCENTRIC_OFFSETS.length;
 
-      const uCenter = (gU + 0.5) * CALDERA_GLOW_CELL_M;
-      if (Math.abs(uCenter) > halfW) continue;
+    fv[CG_F64_CELL_M] = CALDERA_GLOW_CELL_M;
+    fv[CG_F64_CIRC] = circ;
+    fv[CG_F64_HALF_W] = halfW;
+    fv[CG_F64_SELECT_CHANCE] = selectChance;
+    fv[CG_F64_MIN_RELIEF] = minRelief;
 
-      const h0 = hash2u(gS, gU, seedLow);
-      if (h0 > selectChance) continue;
+    const prepWasm = useWasm ? v.prepCalderaCells : null;
+    const evalWasm = useWasm ? v.evalCalderaCell : null;
+    const candCount = prepWasm !== null ? prepWasm() : prepCalderaCellsTs(v);
+    const candWorldS = v.candWorldS;
+    const candWorldU = v.candWorldU;
 
-      const jS = (hash2u(gS + 17, gU - 31, seedLow ^ 0x9e3779b9) - 0.5) * 0.72;
-      const jU = (hash2u(gS - 43, gU + 29, seedLow ^ 0x7f4a7c15) - 0.5) * 0.72;
-      const worldS = floorMod((gS + 0.5 + jS) * CALDERA_GLOW_CELL_M, circ);
-      const worldU = clamp(uCenter + jU * CALDERA_GLOW_CELL_M, -halfW, halfW);
-
-      const sizeHash = hash2u(gS + 73, gU + 19, seedLow ^ 0x243f6a88);
-      const halfWidthM = 9 + sizeHash * 15; // 18..48 m fissure width
-
-      // Pre-probe O'Neill Option B glass window-strip exclusion (even 6 & odd 3 bands, 1.5% margin).
-      if (bands > 0 && isCalderaGlowInOneillWindow(ring, worldS, halfWidthM)) {
-        continue;
-      }
+    for (let k = 0; k < candCount && count < cap; k++) {
+      const worldS = candWorldS[k] ?? 0;
+      const worldU = candWorldU[k] ?? 0;
 
       const hC = probeHeight(sampler, mutableRing, worldS, worldU);
       probes++;
@@ -453,29 +681,14 @@ export function packCalderaGlowInto(
       const hU1 = probeHeight(sampler, mutableRing, worldS, worldU + probeStep);
       const hU2 = probeHeight(sampler, mutableRing, worldS, worldU - probeStep);
       probes += 4;
-      const maxNeighbor = Math.max(hP, hM, hU1, hU2);
-      const minNeighbor = Math.min(hP, hM, hU1, hU2);
-      const relief = maxNeighbor - minNeighbor;
-      // Accept vents in rocky volcanic relief OR recessed crater bowls (neighbors >= center).
-      const concavity = 0.25 * (hP + hM + hU1 + hU2) - hC;
-      if (relief < minRelief && concavity < 0.75) continue;
 
-      const vent = scratch.vents[count];
-      if (!vent) break;
-      const hPhase = hash2u(gS - 11, gU + 67, seedLow ^ 0x85ebca6b);
-      const hHeat = hash2u(gS + 97, gU - 53, seedLow ^ 0xc2b2ae35);
-      vent.worldS = worldS;
-      vent.worldU = worldU;
-      vent.baseH = hC + 1.4 + hHeat * 1.8;
-      vent.halfWidthM = halfWidthM;
-      vent.heightM = 11 + sizeHash * 15; // 11..26 m glowing heat bloom
-      vent.heatCore = clamp(0.62 + hHeat * 0.38 + Math.max(0, concavity) * 0.02, 0.55, 1.0);
-      vent.phase = hPhase * Math.PI * 2;
-      // WCAG 2.3.1 calm geothermal breathing frequency: 0.12..0.28 Hz (well below 3 Hz).
-      vent.pulseHz = 0.12 + hHeat * 0.16;
-      count++;
+      count =
+        evalWasm !== null
+          ? evalWasm(k, hC, hP, hM, hU1, hU2, count)
+          : evalCalderaCellTs(v, k, hC, hP, hM, hU1, hU2, count);
     }
 
+    syncVentsPool(scratch.vents, v, count);
     scratch.ventCount = count;
     scratch.cachedRingSeed = ring.seed ?? 0n;
     scratch.cachedRingCirc = circ;
@@ -526,20 +739,12 @@ export function packCalderaGlowInto(
   u[15] = 0;
 
   // Pack camera-relative vent instances (32 bytes = 8 floats each) with zero allocations.
-  const inst = scratch.instances;
   const count = scratch.ventCount;
-  for (let i = 0; i < count; i++) {
-    const v = scratch.vents[i];
-    if (!v) continue;
-    const base = i * CALDERA_GLOW_INSTANCE_FLOATS;
-    inst[base + 0] = wrapDeltaS(camS, v.worldS, circ);
-    inst[base + 1] = v.worldU - view.u;
-    inst[base + 2] = v.baseH;
-    inst[base + 3] = v.halfWidthM;
-    inst[base + 4] = v.heightM;
-    inst[base + 5] = v.heatCore;
-    inst[base + 6] = v.phase;
-    inst[base + 7] = v.pulseHz;
+  const packWasm = useWasm ? v.packCalderaVents : null;
+  if (packWasm !== null) {
+    packWasm(count, camS, view.u, circ);
+  } else {
+    packCalderaVentsTs(v, count, camS, view.u, circ);
   }
 
   res.active = true;
