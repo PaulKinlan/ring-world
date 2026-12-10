@@ -51,5 +51,9 @@
   - Typecheck, lint, Node tests, and build (affected): `11/11` tasks passed in `23.4 s` (`@arcward/sim:lint` `353` files clean, `@arcward/sim:typecheck`, `@arcward/sim:test:node` `81 passed | 1 skipped (82)` files / `624 passed | 1 skipped (625)` tests, `@arcward/web:typecheck`, `@arcward/web:build`, `@arcward/web:test:node` `264/264` files / `1505/1505` tests, `@arcward/collector:test:node` `34/34` files / `278/278` tests)
 - Hygiene scan: `0` `/Users/` paths, `0` `#8544` IP hits, `0` runtime `atob`/`Buffer.` usage.
 
-### Pending `[gpu-lock]`
-- Merge latest `origin/main` and run full GPU `pnpm check` (including `@arcward/sim:test:browser` Chromium worker check).
+### Full GPU `pnpm check` (under `[gpu-lock CLAIM]` on latest `origin/main` `61f5bf8e1`)
+- Merged `origin/main` (`61f5bf8e1`) cleanly into `antigravity/perf-wasm-sim-rim-ascender` (`4ff02852b`), `pnpm install --frozen-lockfile --prefer-offline` up to date, `node packages/sim/src/rim-ascender/wasm/build.ts --check` PASS (`4,029 B <= 4,096 B`).
+- `pnpm check` passed on `4ff02852b` in `34 s`:
+  - Repo checks: `17/17` passed (`3.1 s`)
+  - Typecheck, lint, Node tests, and build (affected): `11/11` tasks passed in `25.1 s` (`@arcward/sim:lint` `357` files clean, `@arcward/sim:test:node` `82 passed | 1 skipped (83)` files / `628 passed | 1 skipped (629)` tests, `@arcward/web:test:node` `265/265` files / `1,510/1,510` tests + `vite build`, `@arcward/collector:test:node` `37/37` files / `286/286` tests + dry-run build `5.5 s`)
+  - Browser tests (`@arcward/sim`): `1 passed (1)` file / `3 passed (3)` tests (`src/core/worker.browser.test.ts`) in `3.31 s` (`4.4 s` total)
