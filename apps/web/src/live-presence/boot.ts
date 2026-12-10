@@ -1040,7 +1040,7 @@ export function attachLivePresence(
     try {
       ok = Boolean(
         safeOpts.copyText
-          ? await Promise.resolve().then(() => safeOpts.copyText?.(inviteUrl))
+          ? await Promise.resolve(safeOpts.copyText(inviteUrl))
           : await copyTextWithFallback(win, doc, inviteUrl),
       );
     } catch {
@@ -1064,7 +1064,7 @@ export function attachLivePresence(
     try {
       ok = Boolean(
         safeOpts.copyText
-          ? await Promise.resolve().then(() => safeOpts.copyText?.(cmd))
+          ? await Promise.resolve(safeOpts.copyText(cmd))
           : await copyTextWithFallback(win, doc, cmd),
       );
     } catch {
