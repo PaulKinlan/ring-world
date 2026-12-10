@@ -517,4 +517,32 @@ describe('network sink', () => {
     expect(gpuErrorScope(partialDevice, 'test', () => 42)).toBe(42);
     await Promise.resolve();
   });
+
+  it('constructs and degrades cleanly when globalThis.fetch is unavailable', async () => {
+    const g = globalThis as { fetch?: typeof fetch };
+    const savedFetch = g.fetch;
+    const beacons: string[] = [];
+    g.fetch = undefined;
+    try {
+      const sink = networkSink({
+        endpoint: '/_/obs',
+        beacon: (_url, body) => {
+          beacons.push(body);
+          return true;
+        },
+      });
+      sink.write([ev('no-fetch')], ctxA);
+      sink.flush?.(false);
+      await sink.idle();
+      expect(sink.stats.failed).toBe(1);
+      expect(sink.stats.sent).toBe(0);
+
+      sink.write([ev('beacon-still-works')], ctxA);
+      sink.flush?.(true);
+      expect(beacons).toHaveLength(1);
+      expect(sink.stats.sent).toBe(1);
+    } finally {
+      g.fetch = savedFetch;
+    }
+  });
 });
