@@ -10,6 +10,7 @@ import {
   BUILDING_BIOME_HINTS,
   BUILDING_HINT_GENERATORS,
   type BuildingBiomeMaterialHint,
+  hasCuratedBuildingBiomeHint,
   resolveBuildingBiomeMaterialHint,
 } from './biome-hints.ts';
 import {
@@ -28,6 +29,7 @@ import {
   BUILDING_HUD_EVENT,
   BUILDING_MAX_PARTS,
   BUILDING_PART_KIND_ID,
+  BUILDING_PART_KINDS,
   BUILDING_READY_EVENT,
   BUILDING_RENDER_EVENT,
   type BuildingActionDetail,
@@ -48,26 +50,36 @@ export {
   type BuildingBiomeMaterialHint,
   type BuildingOptionBStripInfo,
   classifyBuildingOptionBStrip,
+  hasCuratedBuildingBiomeHint,
   resolveBuildingBiomeMaterialHint,
 };
 
-/** Style element id for the in-panel Building v3 biome material & Option B anchor strip. */
+/** Concise inline 1-line "How to build" onboarding hint rendered inside `.aw-panel.aw-p-building`. */
+export const BUILDING_HOWTO_HINT =
+  'Click Place or press B to place · R rotate · [ / ] pieces · Ctrl+Z undo · Esc exit';
+
+/** Keyboard actions accepted while the Builder Kit panel is open. */
+export type BuildingPanelKeyAction = 'place' | 'rotate' | 'prev-part' | 'next-part' | 'undo' | null;
+
+/** Style element id for the in-panel Building onboarding, biome palette & Option B anchor strip. */
 export const BUILDING_V3_STYLE_ID = 'aw-building-v3-styles';
 
-/** Ref-counted in-panel CSS (zero floating HUD pills, zero `!important`, full forced-colors & Clean View parity). */
+/** Ref-counted in-panel CSS (zero floating HUD pills, zero `!important`, mobile clamp, full forced-colors & Clean View parity). */
 export const BUILDING_V3_CSS = `
 .aw-bld-v3-hint {
   display: flex;
   flex-direction: column;
-  gap: 0.22rem;
+  gap: 0.28rem;
   margin-top: 0.44rem;
-  padding: 0.36rem 0.52rem;
+  padding: 0.38rem 0.52rem;
   border-radius: 0.44rem;
   border: 1px solid #3c5476;
   background: #131c2e;
   color: #e6eefb;
   font-size: 0.72em;
   line-height: 1.35;
+  box-sizing: border-box;
+  max-width: 100%;
 }
 .aw-bld-v3-hint[hidden],
 html.aw-clean .aw-bld-v3-hint,
@@ -80,6 +92,14 @@ body:has(.aw-ui.aw-clean) .aw-bld-v3-hint {
   border-color: #67e8f9;
   background: #0f2536;
   color: #e9fbff;
+}
+.aw-bld-v4-howto {
+  padding: 0.22rem 0.42rem;
+  border-radius: 0.34rem;
+  border: 1px solid #3a5275;
+  background: #18253d;
+  color: #e9f2ff;
+  font-weight: 600;
 }
 .aw-bld-v3-head {
   display: flex;
@@ -111,9 +131,82 @@ body:has(.aw-ui.aw-clean) .aw-bld-v3-hint {
 .aw-bld-v3-copy {
   color: #cbd7ea;
 }
+.aw-bld-v4-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.3rem;
+  margin-top: 0.08rem;
+}
+.aw-ui button.aw-bld-v4-preset,
+button.aw-bld-v4-preset,
+.aw-ui button.aw-bld-v4-undo,
+button.aw-bld-v4-undo {
+  padding: 0.22rem 0.5rem;
+  border-radius: 0.38rem;
+  border: 1px solid #596c8c;
+  background: #172338;
+  background-color: #172338;
+  color: #f4f7fc;
+  font-size: 0.96em;
+  font-weight: 600;
+  cursor: pointer;
+}
+.aw-ui button.aw-bld-v4-preset:hover:not(:disabled),
+button.aw-bld-v4-preset:hover:not(:disabled),
+.aw-ui button.aw-bld-v4-undo:hover:not(:disabled),
+button.aw-bld-v4-undo:hover:not(:disabled) {
+  background: #223250;
+  background-color: #223250;
+  border-color: #93e5ff;
+}
+.aw-ui button.aw-bld-v4-preset[aria-pressed="true"],
+button.aw-bld-v4-preset[aria-pressed="true"] {
+  background: #183044;
+  background-color: #183044;
+  color: #b8f3ff;
+  border-color: #67e8f9;
+}
+.aw-ui button.aw-bld-v4-undo:disabled,
+button.aw-bld-v4-undo:disabled {
+  background: #1a2130;
+  background-color: #1a2130;
+  color: #8f9bb3;
+  border-color: #343e52;
+  cursor: not-allowed;
+}
+.aw-ui button.aw-bld-v4-preset:focus-visible,
+button.aw-bld-v4-preset:focus-visible,
+.aw-ui button.aw-bld-v4-undo:focus-visible,
+button.aw-bld-v4-undo:focus-visible {
+  outline: 2px solid var(--aw-accent, #93e5ff);
+  outline-offset: 2px;
+}
+@media (max-width: 640px) {
+  .aw-panel.aw-p-building {
+    min-width: 0;
+    width: calc(100vw - 24px);
+    max-width: calc(100vw - 24px);
+    box-sizing: border-box;
+  }
+  .aw-bld-v3-badge {
+    white-space: normal;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .aw-bld-v3-hint,
+  .aw-ui button.aw-bld-v4-preset,
+  button.aw-bld-v4-preset,
+  .aw-ui button.aw-bld-v4-undo,
+  button.aw-bld-v4-undo {
+    transition: none;
+    animation: none;
+  }
+}
 @media (forced-colors: active) {
   .aw-bld-v3-hint,
-  .aw-bld-v3-hint[data-glass-blocked="true"] {
+  .aw-bld-v3-hint[data-glass-blocked="true"],
+  .aw-bld-v4-howto {
     background: Canvas;
     color: CanvasText;
     border: 1px solid CanvasText;
@@ -132,6 +225,41 @@ body:has(.aw-ui.aw-clean) .aw-bld-v3-hint {
     background: Canvas;
     color: Highlight;
     border: 1px solid Highlight;
+  }
+  .aw-ui button.aw-bld-v4-preset,
+  .aw-ui button.aw-bld-v4-preset:hover:not(:disabled),
+  button.aw-bld-v4-preset,
+  button.aw-bld-v4-preset:hover:not(:disabled),
+  .aw-ui button.aw-bld-v4-undo,
+  .aw-ui button.aw-bld-v4-undo:hover:not(:disabled),
+  button.aw-bld-v4-undo,
+  button.aw-bld-v4-undo:hover:not(:disabled) {
+    forced-color-adjust: auto;
+    background: ButtonFace;
+    color: ButtonText;
+    border: 2px solid ButtonText;
+  }
+  .aw-ui button.aw-bld-v4-preset[aria-pressed="true"],
+  .aw-ui button.aw-bld-v4-preset[aria-pressed="true"]:hover:not(:disabled),
+  button.aw-bld-v4-preset[aria-pressed="true"],
+  button.aw-bld-v4-preset[aria-pressed="true"]:hover:not(:disabled) {
+    background: Highlight;
+    color: HighlightText;
+    border-color: Highlight;
+  }
+  .aw-ui button.aw-bld-v4-undo:disabled,
+  button.aw-bld-v4-undo:disabled {
+    background: ButtonFace;
+    color: GrayText;
+    border-color: GrayText;
+    opacity: 1;
+  }
+  .aw-ui button.aw-bld-v4-preset:focus-visible,
+  button.aw-bld-v4-preset:focus-visible,
+  .aw-ui button.aw-bld-v4-undo:focus-visible,
+  button.aw-bld-v4-undo:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
   }
 }
 `;
@@ -187,6 +315,8 @@ export interface BuildingBridgeController {
   getBiomeHint(): BuildingBiomeMaterialHint;
   getStripInfo(): BuildingOptionBStripInfo;
   placePartAt(kind: BuildingPartKind, rawPos: RingPos, yawDeg?: number): boolean;
+  undoLastPart(): boolean;
+  applyBiomePreset(): BuildingPartKind;
   packNow(): BuildingPartInstanceBuffer;
   setPanelOpen(open: boolean): void;
   stop(): void;
@@ -233,21 +363,21 @@ function isBuildingCleanViewActive(doc: Document | null | undefined): boolean {
   return false;
 }
 
-/** Guards `Shift+B` against unshifted `KeyB` (cairns/share), modifiers, inputs (`NO_ACTIVE_DOC`), dialogs, and `.aw-clean` (`html`/`body`/`.aw-ui`). */
-export function shouldIgnoreBuildingHotkey(e: KeyboardEvent, doc: Document): boolean {
-  if (e.defaultPrevented || e.repeat || e.isComposing || e.keyCode === 229) return true;
-  if (!e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return true;
-  if (e.code !== 'KeyB') return true;
-  let pathTarget: EventTarget | undefined;
+function resolveComposedEventTarget(e: KeyboardEvent): EventTarget | null | undefined {
   if (typeof e.composedPath === 'function') {
     try {
-      pathTarget = e.composedPath()[0] ?? undefined;
+      const first = e.composedPath()[0];
+      if (first !== undefined) return first;
     } catch {
-      pathTarget = undefined;
+      // Fall back to e.target on stub KeyboardEvent objects.
     }
   }
+  return e.target;
+}
+
+function isBuildingKeyContextBlocked(e: KeyboardEvent, doc: Document): boolean {
   if (
-    isEditableKeyTarget(pathTarget ?? e.target, NO_ACTIVE_DOC) ||
+    isEditableKeyTarget(resolveComposedEventTarget(e), NO_ACTIVE_DOC) ||
     isEditableKeyTarget(doc?.activeElement, NO_ACTIVE_DOC)
   ) {
     return true;
@@ -266,29 +396,43 @@ export function shouldIgnoreBuildingHotkey(e: KeyboardEvent, doc: Document): boo
   return false;
 }
 
+/** Guards `Shift+B` against unshifted `KeyB` (cairns/share), modifiers, inputs (`NO_ACTIVE_DOC`), dialogs, and `.aw-clean` (`html`/`body`/`.aw-ui`). */
+export function shouldIgnoreBuildingHotkey(e: KeyboardEvent, doc: Document): boolean {
+  if (e.defaultPrevented || e.repeat || e.isComposing || e.keyCode === 229) return true;
+  if (!e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return true;
+  if (e.code !== 'KeyB') return true;
+  return isBuildingKeyContextBlocked(e, doc);
+}
+
 /** Guards capture-phase `Escape` close against IME, modifiers, repeat, editable targets (`NO_ACTIVE_DOC`), foreign modals & Clean View (`html`/`body`/`.aw-ui`). */
 export function shouldCloseBuildingOnEscape(e: KeyboardEvent, doc: Document): boolean {
   if (!e || e.defaultPrevented || e.repeat || e.isComposing || e.keyCode === 229) return false;
   if (e.code !== 'Escape' && e.key !== 'Escape') return false;
   if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return false;
-  if (
-    isEditableKeyTarget(e, NO_ACTIVE_DOC) ||
-    isEditableKeyTarget(doc?.activeElement, NO_ACTIVE_DOC)
-  ) {
-    return false;
+  return !isBuildingKeyContextBlocked(e, doc);
+}
+
+/**
+ * Resolves tactile keyboard actions while the Builder Kit panel is open (`B` place, `R` rotate,
+ * `[` / `]` cycle shelter parts, `Ctrl/Cmd+Z` or `Backspace` undo). Strictly guarded against
+ * IME, editable inputs (`NO_ACTIVE_DOC`), foreign modal dialogs, and 4-selector Clean View.
+ */
+export function resolveBuildingPanelKeyAction(
+  e: KeyboardEvent,
+  doc: Document,
+): BuildingPanelKeyAction {
+  if (!e || e.defaultPrevented || e.repeat || e.isComposing || e.keyCode === 229) return null;
+  if (isBuildingKeyContextBlocked(e, doc)) return null;
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.code === 'KeyZ') {
+    return 'undo';
   }
-  if (hasOpenModalDialog(doc)) return false;
-  if (isBuildingCleanViewActive(doc)) return false;
-  if (typeof doc?.querySelector === 'function') {
-    try {
-      if (doc.querySelector('[aria-modal="true"]:not([hidden])') !== null) {
-        return false;
-      }
-    } catch {
-      return false;
-    }
-  }
-  return true;
+  if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return null;
+  if (e.code === 'KeyB') return 'place';
+  if (e.code === 'KeyR') return 'rotate';
+  if (e.code === 'BracketLeft') return 'prev-part';
+  if (e.code === 'BracketRight') return 'next-part';
+  if (e.code === 'Backspace') return 'undo';
+  return null;
 }
 
 function isValidBuildingPartKind(kind: unknown): kind is BuildingPartKind {
@@ -503,20 +647,54 @@ export function attachBuildingBridge(
     undefined,
   );
   let hintEl: HTMLDivElement | null = null;
+  let hintHowtoEl: HTMLDivElement | null = null;
   let hintBiomeEl: HTMLSpanElement | null = null;
   let hintBadgeEl: HTMLSpanElement | null = null;
   let hintCopyEl: HTMLSpanElement | null = null;
+  let hintPresetBtn: HTMLButtonElement | null = null;
+  let hintUndoBtn: HTMLButtonElement | null = null;
+
+  const onPresetClick = (): void => {
+    if (stopped) return;
+    applyBiomePreset();
+  };
+
+  const onUndoClick = (): void => {
+    if (stopped) return;
+    audioBridge.unlock();
+    undoLastPart();
+  };
 
   function removeHintStrip(): void {
     try {
+      hintPresetBtn?.removeEventListener?.('click', onPresetClick);
+      hintUndoBtn?.removeEventListener?.('click', onUndoClick);
       hintEl?.remove?.();
     } catch {
       // Isolate DOM removal errors on stub documents.
     }
     hintEl = null;
+    hintHowtoEl = null;
     hintBiomeEl = null;
     hintBadgeEl = null;
     hintCopyEl = null;
+    hintPresetBtn = null;
+    hintUndoBtn = null;
+  }
+
+  function formatPartShortName(kind: BuildingPartKind): string {
+    switch (kind) {
+      case 'stone-wall':
+        return 'Stone Wall';
+      case 'timber-beam':
+        return 'Timber Beam';
+      case 'roof-slate':
+        return 'Roof Slate';
+      case 'alloy-strut':
+        return 'Alloy Strut';
+      case 'shelter-beacon':
+        return 'Hearth Beacon';
+    }
   }
 
   function syncHintStrip(): void {
@@ -534,10 +712,17 @@ export function attachBuildingBridge(
     if (!panelEl) return;
 
     if (!hintEl || hintEl.parentNode !== panelEl) {
+      removeHintStrip();
       try {
         const root = doc.createElement('div');
         root.className = 'aw-bld-v3-hint';
         root.setAttribute('data-building-v3-hint', 'true');
+
+        const howto = doc.createElement('div');
+        howto.className = 'aw-bld-v4-howto';
+        howto.setAttribute('data-building-howto', 'true');
+        howto.textContent = BUILDING_HOWTO_HINT;
+
         const head = doc.createElement('div');
         head.className = 'aw-bld-v3-head';
         const biome = doc.createElement('span');
@@ -546,27 +731,69 @@ export function attachBuildingBridge(
         badge.className = 'aw-bld-v3-badge';
         head.appendChild(biome);
         head.appendChild(badge);
+
         const copy = doc.createElement('span');
         copy.className = 'aw-bld-v3-copy';
+
+        const actions = doc.createElement('div');
+        actions.className = 'aw-bld-v4-actions';
+        const presetBtn = doc.createElement('button');
+        presetBtn.type = 'button';
+        presetBtn.className = 'aw-bld-v4-preset';
+        presetBtn.setAttribute('data-building-preset-btn', 'true');
+        presetBtn.addEventListener('click', onPresetClick);
+
+        const undoBtn = doc.createElement('button');
+        undoBtn.type = 'button';
+        undoBtn.className = 'aw-bld-v4-undo';
+        undoBtn.setAttribute('data-building-undo-btn', 'true');
+        undoBtn.setAttribute('aria-label', 'Undo last placed building part');
+        undoBtn.addEventListener('click', onUndoClick);
+
+        actions.appendChild(presetBtn);
+        actions.appendChild(undoBtn);
+
+        root.appendChild(howto);
         root.appendChild(head);
         root.appendChild(copy);
+        root.appendChild(actions);
         panelEl.appendChild(root);
+
         hintEl = root;
+        hintHowtoEl = howto;
         hintBiomeEl = biome;
         hintBadgeEl = badge;
         hintCopyEl = copy;
+        hintPresetBtn = presetBtn;
+        hintUndoBtn = undoBtn;
       } catch {
         return;
       }
     }
 
-    if (!hintEl || !hintBiomeEl || !hintBadgeEl || !hintCopyEl) return;
+    if (
+      !hintEl ||
+      !hintHowtoEl ||
+      !hintBiomeEl ||
+      !hintBadgeEl ||
+      !hintCopyEl ||
+      !hintPresetBtn ||
+      !hintUndoBtn
+    ) {
+      return;
+    }
     hintEl.hidden = false;
     hintEl.setAttribute('data-generator', lastBiomeHint.generator);
     hintEl.setAttribute('data-glass-blocked', lastStripInfo.onOptionBWindow ? 'true' : 'false');
-    hintBiomeEl.textContent = `${lastBiomeHint.biomeName} · ${lastBiomeHint.recommendedMaterial}`;
+    hintHowtoEl.textContent = BUILDING_HOWTO_HINT;
+    hintBiomeEl.textContent = `${lastBiomeHint.biomeName} · ${lastBiomeHint.paletteName}`;
     hintBadgeEl.textContent = lastStripInfo.anchorLabel;
     hintCopyEl.textContent = lastBiomeHint.materialHint;
+    const presetActive = selectedPart === lastBiomeHint.recommendedPart;
+    hintPresetBtn.setAttribute('aria-pressed', presetActive ? 'true' : 'false');
+    hintPresetBtn.textContent = `Use ${formatPartShortName(lastBiomeHint.recommendedPart)}`;
+    hintUndoBtn.disabled = parts.length === 0;
+    hintUndoBtn.textContent = parts.length > 0 ? `Undo (${parts.length})` : 'Undo';
   }
 
   function packNow(): BuildingPartInstanceBuffer {
@@ -603,12 +830,18 @@ export function attachBuildingBridge(
   }
 
   function buildHudDetail(livePos?: RingPos): BuildingHudDetail {
-    const validation = validateBuildingPlacement(
+    const candidatePos =
+      livePos && currentSpec ? snapBuildingPos(livePos, currentSpec, snapEnabled) : livePos;
+    const rawValidation = validateBuildingPlacement(
       currentSpec,
       livePos,
       parts.length,
       BUILDING_MAX_PARTS,
     );
+    const validation =
+      rawValidation.valid && candidatePos
+        ? validateBuildingPlacement(currentSpec, candidatePos, parts.length, BUILDING_MAX_PARTS)
+        : rawValidation;
     return {
       active: Boolean(currentSpec),
       visible: panelOpen,
@@ -844,6 +1077,47 @@ export function attachBuildingBridge(
     return true;
   }
 
+  function undoLastPart(): boolean {
+    if (stopped || !currentSpec || parts.length === 0) return false;
+    const removed = parts.pop();
+    if (!removed) return false;
+    statusMessage = `Undid ${removed.kind}`;
+    try {
+      store.save({ version: 1, ringKey: currentKey, parts });
+    } catch {
+      // Continue live state even if storage quota is exceeded.
+    }
+    safeObsEvent('building.part.removed', { kind: removed.kind, count: parts.length, undo: true });
+    recomputeAndPublish(true);
+    const { pos, yawRad } = readLivePosAndYaw();
+    try {
+      audioBridge.onRemove(removed.kind, removed.pos, shelter, currentSpec, pos, yawRad);
+    } catch {
+      // Ignore isolated audio removal cue errors.
+    }
+    return true;
+  }
+
+  function applyBiomePreset(): BuildingPartKind {
+    if (stopped) return selectedPart;
+    lastBiomeHint = resolveBuildingBiomeMaterialHint(currentSpec);
+    selectedPart = lastBiomeHint.recommendedPart;
+    yawDeg = normalizeBuildingYawDeg(lastBiomeHint.recommendedYawDeg);
+    statusMessage = `Applied ${lastBiomeHint.paletteName} (${formatPartShortName(selectedPart)})`;
+    recomputeAndPublish(false);
+    return selectedPart;
+  }
+
+  function cyclePart(delta: 1 | -1): void {
+    const idx = BUILDING_PART_KINDS.indexOf(selectedPart);
+    const cur = Math.max(idx, 0);
+    const nextIdx = (cur + delta + BUILDING_PART_KINDS.length) % BUILDING_PART_KINDS.length;
+    const nextKind = BUILDING_PART_KINDS[nextIdx] ?? 'stone-wall';
+    selectedPart = nextKind;
+    statusMessage = `Selected ${formatPartShortName(nextKind)}`;
+    recomputeAndPublish(false);
+  }
+
   function setPanelOpen(open: boolean): void {
     if (stopped) return;
     panelOpen = open;
@@ -853,6 +1127,7 @@ export function attachBuildingBridge(
   const onReady = (): void => {
     if (stopped || !doc) return;
     emitEvent(doc, BUILDING_HUD_EVENT, lastHud ?? buildHudDetail());
+    syncHintStrip();
   };
 
   const onAction = (ev: Event): void => {
@@ -915,9 +1190,32 @@ export function attachBuildingBridge(
       setPanelOpen(false);
       return;
     }
-    if (shouldIgnoreBuildingHotkey(ev, doc)) return;
+    if (!shouldIgnoreBuildingHotkey(ev, doc)) {
+      ev.preventDefault();
+      setPanelOpen(!panelOpen);
+      return;
+    }
+    if (!panelOpen) return;
+    const keyAction = resolveBuildingPanelKeyAction(ev, doc);
+    if (!keyAction) return;
     ev.preventDefault();
-    setPanelOpen(!panelOpen);
+    ev.stopPropagation?.();
+    if (keyAction === 'place') {
+      audioBridge.unlock();
+      const { pos } = readLivePosAndYaw();
+      if (pos) placePartAt(selectedPart, pos, yawDeg);
+    } else if (keyAction === 'rotate') {
+      yawDeg = normalizeBuildingYawDeg(yawDeg + 90);
+      statusMessage = `Rotated ${yawDeg}°`;
+      recomputeAndPublish(false);
+    } else if (keyAction === 'prev-part') {
+      cyclePart(-1);
+    } else if (keyAction === 'next-part') {
+      cyclePart(1);
+    } else if (keyAction === 'undo') {
+      audioBridge.unlock();
+      undoLastPart();
+    }
   };
 
   doc?.addEventListener(BUILDING_READY_EVENT, onReady as EventListener);
@@ -940,6 +1238,8 @@ export function attachBuildingBridge(
     getBiomeHint: () => lastBiomeHint,
     getStripInfo: () => lastStripInfo,
     placePartAt,
+    undoLastPart,
+    applyBiomePreset,
     packNow,
     setPanelOpen,
     stop() {
