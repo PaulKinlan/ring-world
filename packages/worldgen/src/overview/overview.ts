@@ -19,7 +19,7 @@ export function overviewSize(
   spec: RingSpec,
   maxWidth = 16384,
 ): readonly [width: number, height: number] {
-  if (!spec || typeof spec !== 'object') {
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) {
     throw new RangeError('overviewSize: spec must be an object');
   }
   if (!Number.isFinite(spec.radiusM) || spec.radiusM <= 0) {
@@ -53,10 +53,17 @@ export function overviewTexelCoords(
       `overviewTexelCoords: dimensions (${width}x${height}) must be finite and > 0`,
     );
   }
+  const sNorm = (x + 0.5) / width;
+  const uNorm = ((y + 0.5) / height) * 2 - 1;
+  if (!Number.isFinite(sNorm) || !Number.isFinite(uNorm)) {
+    throw new RangeError(
+      `overviewTexelCoords: result overflows finite range for (${x}, ${y}) / (${width}x${height})`,
+    );
+  }
   return {
-    sNorm: (x + 0.5) / width,
+    sNorm: sNorm === 0 ? 0 : sNorm,
     // Row 0 = uNorm -1 (u = -W/2), row height - 1 = uNorm +1 (u = +W/2), matching sky.wgsl.
-    uNorm: ((y + 0.5) / height) * 2 - 1,
+    uNorm: uNorm === 0 ? 0 : uNorm,
   };
 }
 
@@ -105,7 +112,15 @@ export function generateOverview(
   height: number,
   rows?: readonly [number, number],
 ): OverviewData {
-  if (!ctx || typeof ctx !== 'object' || typeof ctx.ringKey !== 'string') {
+  if (
+    !ctx ||
+    typeof ctx !== 'object' ||
+    Array.isArray(ctx) ||
+    typeof ctx.ringKey !== 'string' ||
+    !ctx.spec ||
+    typeof ctx.spec !== 'object' ||
+    Array.isArray(ctx.spec)
+  ) {
     throw new RangeError('generateOverview: ctx must be a valid RingContext');
   }
   const custom = resolveNonDefaultGenerator(ctx.spec);
@@ -133,7 +148,15 @@ function generateOverviewImpl(
   rows: readonly [number, number] | undefined,
   useWasm: boolean,
 ): OverviewData {
-  if (!ctx || typeof ctx !== 'object' || typeof ctx.ringKey !== 'string') {
+  if (
+    !ctx ||
+    typeof ctx !== 'object' ||
+    Array.isArray(ctx) ||
+    typeof ctx.ringKey !== 'string' ||
+    !ctx.spec ||
+    typeof ctx.spec !== 'object' ||
+    Array.isArray(ctx.spec)
+  ) {
     throw new RangeError('generateOverview: ctx must be a valid RingContext');
   }
   if (!Number.isSafeInteger(width) || width < 1) {

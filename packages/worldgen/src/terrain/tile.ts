@@ -46,10 +46,17 @@ export function generateRingV1Tile(ctx: RingContext, key: TileKey): TileData {
 
 /** Generate one terrain tile at `key` with exact shared edges and borders. */
 export function generateTile(ctx: RingContext, key: TileKey): TileData {
-  if (!ctx || typeof ctx !== 'object') {
+  if (
+    !ctx ||
+    typeof ctx !== 'object' ||
+    Array.isArray(ctx) ||
+    !ctx.spec ||
+    typeof ctx.spec !== 'object' ||
+    Array.isArray(ctx.spec)
+  ) {
     throw new RangeError('generateTile: invalid RingContext');
   }
-  if (!key || typeof key !== 'object') {
+  if (!key || typeof key !== 'object' || Array.isArray(key)) {
     throw new RangeError('generateTile: invalid TileKey');
   }
   const custom = resolveNonDefaultGenerator(ctx.spec);
@@ -66,10 +73,17 @@ export function generateTileTs(ctx: RingContext, key: TileKey): TileData {
 }
 
 function generateTileImpl(ctx: RingContext, key: TileKey, useWasm: boolean): TileData {
-  if (!ctx || typeof ctx !== 'object') {
+  if (
+    !ctx ||
+    typeof ctx !== 'object' ||
+    Array.isArray(ctx) ||
+    !ctx.spec ||
+    typeof ctx.spec !== 'object' ||
+    Array.isArray(ctx.spec)
+  ) {
     throw new RangeError('generateTile: invalid RingContext');
   }
-  if (!key || typeof key !== 'object') {
+  if (!key || typeof key !== 'object' || Array.isArray(key)) {
     throw new RangeError('generateTile: invalid TileKey');
   }
   const { level, ts, tu } = key;

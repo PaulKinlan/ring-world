@@ -1,22 +1,33 @@
 // Unit & performance tests for M3-D Natural Caves, Starwells & Builders' Undercroft v2
 // (`packages/worldgen/src/caves/{profiles,entrances,sdf}.ts`).
-import { floorMod, type RingPos, TILE_BASE_M } from '@arcward/core';
+import { floorMod, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { cylinderPresets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import { ringContext } from '../context/ring-context.ts';
 import { listWorldGenerators } from '../generators/registry.ts';
-import { type NearbyCaveEntrance, queryNearbyCaveEntrances } from './entrances.ts';
+import {
+  caveEntrancesNear,
+  type NearbyCaveEntrance,
+  queryNearbyCaveEntrances,
+} from './entrances.ts';
 import {
   hasCuratedCaveProfile,
   isCavePosInOneillWindow,
   isOneillOptionBCaveWindow,
+  MAX_CAVE_OPTION_B_PAIRS,
   ONEILL_CAVE_WINDOW_MARGIN_FRAC,
   optionBCaveWindowPairCount,
   resolveCaveProfileForSpec,
   resolveGeneratorCaveProfile,
+  wrapCaveAbsS,
 } from './profiles.ts';
-import { caveSampleInto, caveSampleIntoWithWasm, evalCaveColumnDensitiesInto } from './sdf.ts';
+import {
+  applyCavesToDensity,
+  caveSampleInto,
+  caveSampleIntoWithWasm,
+  evalCaveColumnDensitiesInto,
+} from './sdf.ts';
 import { createCaveSample } from './types.ts';
 
 describe('M3-D Natural Caves, Starwells & Builders’ Undercroft v2 (packages/worldgen/src/caves)', () => {
@@ -227,5 +238,85 @@ describe('M3-D Natural Caves, Starwells & Builders’ Undercroft v2 (packages/wo
       `cpu.caves.queryNearbyCaveEntrances: ${budget.ms.toFixed(4)} ms raw (${budget.normalisedMs.toFixed(4)} ms norm, factor=${budget.runnerFactor.toFixed(2)})`,
     );
     expect(budget.normalisedMs).toBeLessThan(0.5);
+  });
+
+  it('guards prototype-key lookups, Option B pair cap, extreme ts0 wrap, and malformed array/buffer inputs', () => {
+    // Prototype-key leak regression: 'toString' / 'constructor' / '__proto__' must never return Function.
+    for (const key of ['toString', 'constructor', '__proto__', 'valueOf', 'hasOwnProperty']) {
+      expect(hasCuratedCaveProfile(key)).toBe(false);
+      const prof = resolveGeneratorCaveProfile(key);
+      expect(typeof prof).toBe('object');
+      expect(prof.generatorId).toBe(key);
+      expect(prof.tunnelScale).toBe(1);
+      expect(prof.themeOverride).toBeNull();
+    }
+
+    // Non-string & trimmed mixed-case normalization.
+    expect(hasCuratedCaveProfile(123 as unknown as string)).toBe(false);
+    expect(resolveGeneratorCaveProfile(123 as unknown as string).generatorId).toBe('ring-v1');
+    expect(hasCuratedCaveProfile('  KARST-TOWERS-V1  ')).toBe(true);
+    expect(resolveGeneratorCaveProfile('  KARST-TOWERS-V1  ').generatorId).toBe('karst-towers-v1');
+    expect(resolveCaveProfileForSpec([] as unknown as RingSpec).generatorId).toBe('ring-v1');
+
+    // Option B pair cap, explicit Option A override, trimmed lowercase generator, and array spec rejection.
+    expect(MAX_CAVE_OPTION_B_PAIRS).toBe(12);
+    expect(optionBCaveWindowPairCount({ ends: 'caps', bands: 1e12 })).toBe(MAX_CAVE_OPTION_B_PAIRS);
+    expect(
+      optionBCaveWindowPairCount({ ends: 'caps', bands: 0, generator: 'oneill-banded-v1' }),
+    ).toBe(0);
+    expect(optionBCaveWindowPairCount({ ends: 'caps', generator: '  ONEILL-BANDED-V1  ' })).toBe(3);
+    expect(optionBCaveWindowPairCount([] as unknown as RingSpec)).toBe(0);
+
+    // Overflow-safe wrapCaveAbsS & isCavePosInOneillWindow at extreme ts0 = 1e305.
+    const cylSpec = {
+      ...ringSpecFromName('caves-extreme-ts0', cylinderPresets.islandThree).spec,
+      ends: 'caps' as const,
+      bands: 6,
+      generator: 'oneill-banded-v1' as const,
+    };
+    const C = cylSpec.circumferenceM;
+    const wrappedExtreme = wrapCaveAbsS(1e305, 16, C);
+    expect(Number.isFinite(wrappedExtreme)).toBe(true);
+    expect(wrappedExtreme).toBeGreaterThanOrEqual(0);
+    expect(wrappedExtreme).toBeLessThan(C);
+    expect(Object.is(wrapCaveAbsS(0, -0, C), 0)).toBe(true);
+    expect(isCavePosInOneillWindow(cylSpec, 1e305, (3 * C) / 12 - wrappedExtreme + 16)).toBe(true);
+    expect(isCavePosInOneillWindow([] as unknown as RingSpec, 0, 0)).toBe(false);
+
+    // Array / non-object / wrong-buffer guards on entrances & SDF entry points.
+    const ctx = ringContext(cylSpec);
+    expect(
+      caveEntrancesNear([] as unknown as typeof ctx, { ts0: 0, s: 0, u: 0, h: 0 }, 500),
+    ).toEqual([]);
+    expect(caveEntrancesNear(ctx, [] as unknown as RingPos, 500)).toEqual([]);
+    expect(
+      queryNearbyCaveEntrances([] as unknown as RingSpec, { ts0: 0, s: 0, u: 0, h: 0 }, 500),
+    ).toEqual([]);
+    expect(
+      queryNearbyCaveEntrances(
+        ctx,
+        [] as unknown as RingPos,
+        500,
+        {} as unknown as NearbyCaveEntrance[],
+      ),
+    ).toEqual([]);
+
+    const out = createCaveSample();
+    expect(() =>
+      caveSampleInto([] as unknown as typeof ctx, 0, 0, 0, 0, 50, -50, out),
+    ).not.toThrow();
+    expect(out.carveM).toBe(0);
+    expect(() =>
+      caveSampleInto(ctx, 0, 0, 0, 0, 50, -50, 'bad' as unknown as typeof out),
+    ).not.toThrow();
+    expect(() =>
+      caveSampleIntoWithWasm(ctx, 0, 0, 0, 0, 50, -50, [] as unknown as typeof out),
+    ).not.toThrow();
+    expect(Object.is(applyCavesToDensity(-0, [] as unknown as typeof out), 0)).toBe(true);
+    expect(() =>
+      evalCaveColumnDensitiesInto(ctx, 0, 0, 0, -10, 4, 50, -50, [
+        0, 0, 0, 0,
+      ] as unknown as Float64Array),
+    ).not.toThrow();
   });
 });

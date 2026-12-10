@@ -121,8 +121,16 @@ export function raycastGround(
   dir: readonly [number, number, number],
   maxDistM: number,
 ): RaycastHit {
-  const missWater = ctx?.materialIds?.water ?? 0;
-  if (!ctx || typeof ctx !== 'object' || !ctx.spec || typeof ctx.spec !== 'object') {
+  const missWater =
+    ctx && typeof ctx === 'object' && !Array.isArray(ctx) ? (ctx.materialIds?.water ?? 0) : 0;
+  if (
+    !ctx ||
+    typeof ctx !== 'object' ||
+    Array.isArray(ctx) ||
+    !ctx.spec ||
+    typeof ctx.spec !== 'object' ||
+    Array.isArray(ctx.spec)
+  ) {
     return {
       hit: false,
       pos: { ts0: 0, s: 0, u: 0, h: 0 },
@@ -134,6 +142,8 @@ export function raycastGround(
   const tilesAround0 = ctx.tilesAround0;
   if (
     !from ||
+    typeof from !== 'object' ||
+    Array.isArray(from) ||
     !Number.isFinite(from.ts0) ||
     !Number.isFinite(from.s) ||
     !Number.isFinite(from.u) ||
@@ -162,7 +172,18 @@ export function raycastGround(
     material: missWater,
   });
 
-  if (maxDistM <= 0 || !Number.isFinite(maxDistM) || !dir || dir.length < 3) return miss();
+  if (
+    maxDistM <= 0 ||
+    !Number.isFinite(maxDistM) ||
+    !dir ||
+    typeof dir !== 'object' ||
+    dir.length < 3 ||
+    typeof dir[0] !== 'number' ||
+    typeof dir[1] !== 'number' ||
+    typeof dir[2] !== 'number'
+  ) {
+    return miss();
+  }
   const maxAbs = Math.max(Math.abs(dir[0]), Math.abs(dir[1]), Math.abs(dir[2]));
   if (maxAbs === 0 || !Number.isFinite(maxAbs)) return miss();
 
@@ -176,8 +197,8 @@ export function raycastGround(
   const horiz = Math.sqrt(ds * ds + du * du);
 
   const custom = resolveNonDefaultGenerator(ctx.spec);
-  const skyCeilingM =
-    custom !== null ? Math.max(ctx.maxPossibleHeightM, 8000) : ctx.maxPossibleHeightM;
+  const safeMaxHeightM = Number.isFinite(ctx.maxPossibleHeightM) ? ctx.maxPossibleHeightM : 0;
+  const skyCeilingM = custom !== null ? Math.max(safeMaxHeightM, 8000) : safeMaxHeightM;
 
   // Starting on or below the surface is an immediate hit at distance 0.
   const c0 = clearanceAtT(ctx, custom, start, ds, du, dh, 0);
@@ -272,17 +293,25 @@ export function raycastGround(
     let hi = t;
     for (let i = 0; i < BISECT_ITERS; i++) {
       const mid = lo + (hi - lo) * 0.5;
-      if (clearanceAtT(ctx, custom, start, ds, du, dh, mid) > 0) lo = mid;
+      const cMid = clearanceAtT(ctx, custom, start, ds, du, dh, mid);
+      if (!Number.isFinite(cMid)) return miss();
+      if (cMid > 0) lo = mid;
       else hi = mid;
     }
     tHit = hi;
   }
 
-  const pos = positionAtT(start, ds, du, dh, tHit, ctx.tilesAround0);
+  const rawPos = positionAtT(start, ds, du, dh, tHit, ctx.tilesAround0);
+  const pos: RingPos = {
+    ts0: rawPos.ts0 === 0 ? 0 : rawPos.ts0,
+    s: rawPos.s === 0 ? 0 : rawPos.s,
+    u: rawPos.u === 0 ? 0 : rawPos.u,
+    h: rawPos.h === 0 ? 0 : rawPos.h,
+  };
   return {
     hit: true,
     pos,
-    distM: tHit,
+    distM: tHit === 0 ? 0 : tHit,
     material:
       custom !== null
         ? custom.materialAt(ctx, pos.ts0, pos.s, pos.u)

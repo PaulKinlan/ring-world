@@ -120,6 +120,11 @@ function ensureWasmColumnProvince(): void {
 function isValidCaveRingContext(ctx: RingContext | undefined | null): ctx is RingContext {
   return (
     !!ctx &&
+    typeof ctx === 'object' &&
+    !Array.isArray(ctx) &&
+    !!ctx.spec &&
+    typeof ctx.spec === 'object' &&
+    !Array.isArray(ctx.spec) &&
     Number.isFinite(ctx.tilesAround0) &&
     ctx.tilesAround0 > 0 &&
     Number.isFinite(ctx.halfWidthM) &&
@@ -129,6 +134,10 @@ function isValidCaveRingContext(ctx: RingContext | undefined | null): ctx is Rin
     Number.isFinite(ctx.invHalfWidthM) &&
     ctx.invHalfWidthM > 0
   );
+}
+
+function isCaveSampleOut(out: CaveSample | undefined | null): out is CaveSample {
+  return !!out && typeof out === 'object' && !Array.isArray(out);
 }
 
 function resetCaveSample(out: CaveSample): void {
@@ -428,9 +437,9 @@ export function caveSampleIntoWithWasm(
   foundationH: number,
   out: CaveSample,
 ): void {
+  if (!isCaveSampleOut(out)) return;
   if (
     !isValidCaveRingContext(ctx) ||
-    !out ||
     !Number.isFinite(ts0) ||
     !Number.isFinite(s) ||
     !Number.isFinite(u) ||
@@ -438,7 +447,7 @@ export function caveSampleIntoWithWasm(
     !Number.isFinite(surfaceH) ||
     !Number.isFinite(foundationH)
   ) {
-    if (out) resetCaveSample(out);
+    resetCaveSample(out);
     return;
   }
   const floorDist = h - (foundationH + FOUNDATION_SHELL_MARGIN_M);
@@ -467,9 +476,9 @@ export function caveSampleIntoTs(
   foundationH: number,
   out: CaveSample,
 ): void {
+  if (!isCaveSampleOut(out)) return;
   if (
     !isValidCaveRingContext(ctx) ||
-    !out ||
     !Number.isFinite(ts0) ||
     !Number.isFinite(s) ||
     !Number.isFinite(u) ||
@@ -477,7 +486,7 @@ export function caveSampleIntoTs(
     !Number.isFinite(surfaceH) ||
     !Number.isFinite(foundationH)
   ) {
-    if (out) resetCaveSample(out);
+    resetCaveSample(out);
     return;
   }
 
@@ -669,9 +678,17 @@ export function caveSampleIntoTs(
  */
 export function applyCavesToDensity(baseDensityM: number, cave: CaveSample): number {
   const safeBase = Number.isFinite(baseDensityM) ? baseDensityM : 0;
-  const carveM = cave && Number.isFinite(cave.carveM) && cave.carveM > 0 ? cave.carveM : 0;
+  const carveM =
+    cave &&
+    typeof cave === 'object' &&
+    !Array.isArray(cave) &&
+    Number.isFinite(cave.carveM) &&
+    cave.carveM > 0
+      ? cave.carveM
+      : 0;
   const combined = carveM > 0 ? Math.min(safeBase, -carveM) : safeBase;
-  return clamp(combined, -VOLUME_BAND_M, VOLUME_BAND_M);
+  const clamped = clamp(combined, -VOLUME_BAND_M, VOLUME_BAND_M);
+  return clamped === 0 ? 0 : clamped;
 }
 
 /**
@@ -692,7 +709,7 @@ export function evalCaveColumnDensitiesInto(
   outOffset = 0,
 ): void {
   if (
-    !outDensity ||
+    !(outDensity instanceof Float64Array) ||
     !Number.isSafeInteger(count) ||
     count <= 0 ||
     !Number.isSafeInteger(outOffset) ||

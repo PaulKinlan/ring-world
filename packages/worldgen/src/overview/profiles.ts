@@ -11,6 +11,9 @@ import {
 /** Classic Island Three alternating land/window pair count (`6` strips = `3` land + `3` window). */
 export const DEFAULT_OVERVIEW_OPTION_B_BAND_PAIRS = 3;
 
+/** Maximum alternating O'Neill Option B land/window pair count honored by overview profiles. */
+export const MAX_OVERVIEW_OPTION_B_PAIRS = 12;
+
 /**
  * Curated sky-arch overview metadata for a world generator.
  * Descriptive / overlay-tuning metadata only — canonical `'ring-v1'` `generateOverview` &
@@ -280,15 +283,16 @@ export const OVERVIEW_PROFILE_GENERATORS: readonly WorldGeneratorId[] = Object.f
 export function resolveOverviewOptionBBandPairs(
   spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
 ): number {
-  if (spec?.ends !== 'caps') return 0;
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec) || spec.ends !== 'caps') return 0;
   const isBandedGen =
-    typeof spec.generator === 'string' && spec.generator.trim() === 'oneill-banded-v1';
+    typeof spec.generator === 'string' &&
+    spec.generator.trim().toLowerCase() === 'oneill-banded-v1';
   const raw = spec.bands;
   if (typeof raw === 'number' && Number.isFinite(raw)) {
     const n = Math.floor(raw);
     if (n <= 1) return isBandedGen ? DEFAULT_OVERVIEW_OPTION_B_BAND_PAIRS : 0;
     const pairs = n % 2 === 0 ? n / 2 : n;
-    return Math.min(12, Math.max(1, pairs));
+    return Math.min(MAX_OVERVIEW_OPTION_B_PAIRS, Math.max(1, pairs));
   }
   return isBandedGen ? DEFAULT_OVERVIEW_OPTION_B_BAND_PAIRS : 0;
 }
@@ -318,18 +322,23 @@ export function isOverviewTexelInOptionBWindow(
   const bandPairs = resolveOverviewOptionBBandPairs(spec);
   if (bandPairs <= 0) return false;
   if (!Number.isFinite(x) || !Number.isFinite(width) || width <= 0) return false;
-  const sNorm = floorMod((x + 0.5) / width, 1);
+  const rawNorm = (x + 0.5) / width;
+  const sNorm = Number.isFinite(rawNorm)
+    ? floorMod(rawNorm, 1)
+    : floorMod(floorMod(x, width) + 0.5, width) / width;
+  if (!Number.isFinite(sNorm)) return false;
   const phase = floorMod(sNorm * bandPairs, 1);
   const safeMargin = Number.isFinite(marginTexels) && marginTexels > 0 ? marginTexels : 0;
-  const marginPhase = (safeMargin / width) * bandPairs;
+  const rawMarginPhase = (safeMargin / width) * bandPairs;
+  const marginPhase = Number.isFinite(rawMarginPhase) ? rawMarginPhase : safeMargin > 0 ? 0.24 : 0;
   return isOverviewPhaseInOptionBWindow(phase, marginPhase);
 }
 
-/** True when `generatorId` has a bespoke curated overview profile (prototype-key safe). */
+/** True when `generatorId` has a bespoke curated overview profile (prototype-key & case safe). */
 export function hasCuratedOverviewProfile(generatorId: string | null | undefined): boolean {
   if (typeof generatorId !== 'string') return false;
-  const trimmed = generatorId.trim();
-  return trimmed.length > 0 && Object.hasOwn(GENERATOR_OVERVIEW_PROFILES, trimmed);
+  const lower = generatorId.trim().toLowerCase();
+  return lower.length > 0 && Object.hasOwn(GENERATOR_OVERVIEW_PROFILES, lower);
 }
 
 /**
@@ -342,8 +351,9 @@ export function resolveOverviewProfile(
   if (typeof generatorId !== 'string') return NEUTRAL_OVERVIEW_PROFILE;
   const trimmed = generatorId.trim();
   if (trimmed.length === 0) return NEUTRAL_OVERVIEW_PROFILE;
-  if (Object.hasOwn(GENERATOR_OVERVIEW_PROFILES, trimmed)) {
-    const found = GENERATOR_OVERVIEW_PROFILES[trimmed as WorldGeneratorId];
+  const lower = trimmed.toLowerCase();
+  if (Object.hasOwn(GENERATOR_OVERVIEW_PROFILES, lower)) {
+    const found = GENERATOR_OVERVIEW_PROFILES[lower as WorldGeneratorId];
     if (found !== undefined) return found;
   }
   return Object.freeze({
@@ -359,7 +369,7 @@ export function resolveOverviewProfile(
 export function resolveOverviewProfileForSpec(
   spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
 ): GeneratorOverviewProfile {
-  if (!spec) return NEUTRAL_OVERVIEW_PROFILE;
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return NEUTRAL_OVERVIEW_PROFILE;
   const explicit = typeof spec.generator === 'string' ? spec.generator.trim() : '';
   if (explicit.length > 0) {
     return resolveOverviewProfile(explicit);

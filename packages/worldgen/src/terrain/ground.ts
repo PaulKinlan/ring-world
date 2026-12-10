@@ -347,6 +347,8 @@ function scaledNorm3(a: number, b: number, c: number): number {
 function isFinitePos(p: RingPos | null | undefined): p is RingPos {
   return (
     !!p &&
+    typeof p === 'object' &&
+    !Array.isArray(p) &&
     Number.isFinite(p.ts0) &&
     Number.isFinite(p.s) &&
     Number.isFinite(p.u) &&
@@ -671,7 +673,14 @@ export function groundFromHeight(
 
 /** Non-dispatching canonical `ring-v1` Ground service (used by `ringV1Generator`). */
 export function ringV1GroundFor(ctx: RingContext): Ground {
-  if (!ctx || typeof ctx !== 'object' || !ctx.spec || typeof ctx.spec !== 'object') {
+  if (
+    !ctx ||
+    typeof ctx !== 'object' ||
+    Array.isArray(ctx) ||
+    !ctx.spec ||
+    typeof ctx.spec !== 'object' ||
+    Array.isArray(ctx.spec)
+  ) {
     return groundFromHeight(0, 0, () => 0);
   }
   return groundFromHeight(
@@ -692,7 +701,14 @@ export function ringV1GroundFor(ctx: RingContext): Ground {
  *   `[0, ±1, 0]` at the rim walls `u = ±widthM / 2`).
  */
 export function groundFor(ctx: RingContext): Ground {
-  if (!ctx || typeof ctx !== 'object' || !ctx.spec || typeof ctx.spec !== 'object') {
+  if (
+    !ctx ||
+    typeof ctx !== 'object' ||
+    Array.isArray(ctx) ||
+    !ctx.spec ||
+    typeof ctx.spec !== 'object' ||
+    Array.isArray(ctx.spec)
+  ) {
     return groundFromHeight(0, 0, () => 0);
   }
   const custom = resolveNonDefaultGenerator(ctx.spec);
