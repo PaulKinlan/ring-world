@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import { NoWebGpuError } from '../device/device.ts';
 import { resolveInternalSize } from './hifi-hooks.ts';
-import { CLOSED_CYLINDER_AUTO_FLAGS, type PassEntry } from './passes.ts';
+import { CLOSED_CYLINDER_AUTO_FLAGS, type PassEntry } from './pass-filter.ts';
 import { Renderer } from './renderer.ts';
 
 interface FakeGpuState {

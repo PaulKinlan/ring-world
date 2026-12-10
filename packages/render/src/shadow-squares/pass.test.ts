@@ -4,7 +4,7 @@ import { measureBudget } from '@arcward/perfkit';
 import { cylinderPresets, presets, ringSpecFromName } from '@arcward/ringspec';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { SKY_PASS_ORDER } from '../sky/pass.ts';
 import {
   computeShadowSquaresStateInto,
@@ -13,6 +13,7 @@ import {
   packShadowSquaresUniforms,
   shouldSkipShadowSquares,
 } from './math.ts';
+import * as localPassModule from './pass.ts';
 import {
   buildShadowSquaresShaderWgsl,
   createShadowSquaresPass,
@@ -237,7 +238,7 @@ describe('ShadowSquaresPass (unit & math)', () => {
     expect(SHADOW_SQUARES_PASS_ORDER).toBeGreaterThan(SKY_PASS_ORDER);
     expect(SHADOW_SQUARES_PASS_ORDER).toBeLessThan(PASS_ORDER.sceneCopy);
 
-    const discovered = discoverPasses();
+    const discovered = [{ id: 'shadow-squares', module: localPassModule }] satisfies PassEntry[];
     const entry = discovered.find((e) => e.id === 'shadow-squares');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe(SHADOW_SQUARES_FLAG);

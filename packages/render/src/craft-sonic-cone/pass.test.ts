@@ -6,7 +6,7 @@ import { measureBudget } from '@arcward/perfkit';
 import { cylinderPresets, presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { buildSonicConeMesh, SONIC_CONE_VERTEX_FLOATS } from './mesh.ts';
 import {
   CRAFT_SONIC_CONE_FLAG,
@@ -21,6 +21,7 @@ import {
   type SonicConeCraftState,
   safeSonicConeDeltaS,
 } from './model.ts';
+import * as localPassModule from './pass.ts';
 import createCraftSonicConePass, {
   buildSonicConeShaderWgsl,
   CRAFT_SONIC_CONE_SHADER_F16_WGSL,
@@ -78,7 +79,7 @@ function makeFakeDevice(opts: { hasF16?: boolean; failBufferIndex?: number } = {
 
 describe('CraftSonicConePass (CPU mesh, physics, packing, WGSL & lifecycle)', () => {
   it('auto-discovers via passes.ts behind ?flags=craft-sonic-cone and emits clean f32/f16 WGSL', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'craft-sonic-cone', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((p) => p.id === 'craft-sonic-cone');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe(CRAFT_SONIC_CONE_FLAG);

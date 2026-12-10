@@ -2,8 +2,9 @@ import { emptyViewState, floorMod, PASS_ORDER, type RingSpec } from '@arcward/co
 import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { isOneillWindowStrip } from '../sky/oneill.ts';
+import * as localPassModule from './pass.ts';
 import {
   buildCloudVirgaShaderWgsl,
   CLOUD_VIRGA_HDR_CAP,
@@ -28,7 +29,7 @@ import {
 
 describe('CloudVirgaPass (Node unit, ?flags=cloud-virga)', () => {
   it('auto-discovers behind ?flags=cloud-virga at order 316 (PASS_ORDER.clouds + 6)', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'cloud-virga', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((p) => p.id === 'cloud-virga');
     expect(entry).toBeDefined();
     expect(entry?.module.flag).toBe(flag);

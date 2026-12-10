@@ -90,6 +90,18 @@ interface BaseKernelExports {
     stride: number,
   ): void;
   evalBaseFoundationAt(ts0: number, s: number, u: number, groundH: number): number;
+  raycastBaseGround(
+    ts0: number,
+    s: number,
+    u: number,
+    h: number,
+    ds: number,
+    du: number,
+    dh: number,
+    maxDistM: number,
+    maxPossibleH: number,
+    octaveEnd: number,
+  ): number;
 }
 
 interface BaseKernelRuntime {
@@ -389,6 +401,74 @@ function syncBaseContext(rt: BaseKernelRuntime, ctx: RingContext): boolean {
 /** True when both synchronous Wasm kernels are compiled and active. */
 export function isVolumeWasmActive(): boolean {
   return getBaseRuntime() !== null && getVolumeKernelRuntime() !== null;
+}
+
+/** Direct synced Wasm base-height evaluator for hoisting outside per-step loops. */
+export type SyncedBaseEvalFn = (ts0: number, s: number, u: number, octaveEnd: number) => number;
+
+/**
+ * Acquires the synced raw `evalBaseAt` Wasm export for `ctx`, allowing callers (e.g. raycast
+ * loops) to hoist `getBaseRuntime` + `syncBaseContext` + validation outside inner loops.
+ */
+export function acquireSyncedBaseEval(ctx: RingContext): SyncedBaseEvalFn | null {
+  const rt = getBaseRuntime();
+  if (rt === null || !syncBaseContext(rt, ctx)) return null;
+  return rt.exports.evalBaseAt;
+}
+
+/**
+ * Executes the full Lipschitz sphere-trace + 28-step bisection against uncarved base terrain
+ * inside `base-kernel.wasm` in a single JS->Wasm crossing.
+ * Returns hit distance (`>= 0`), `-1` for a verified miss, or `null` when Wasm is disabled,
+ * unavailable, or inputs are non-finite so callers can fall back to JS.
+ */
+export function raycastBaseGroundWasm(
+  ctx: RingContext,
+  ts0: number,
+  s: number,
+  u: number,
+  h: number,
+  ds: number,
+  du: number,
+  dh: number,
+  maxDistM: number,
+  octaveEnd = TERRAIN_OCTAVES,
+): number | null {
+  const rt = getBaseRuntime();
+  if (rt === null || !syncBaseContext(rt, ctx)) return null;
+  if (
+    !Number.isFinite(ts0) ||
+    !Number.isFinite(s) ||
+    !Number.isFinite(u) ||
+    !Number.isFinite(h) ||
+    !Number.isFinite(ds) ||
+    !Number.isFinite(du) ||
+    !Number.isFinite(dh) ||
+    !Number.isFinite(maxDistM) ||
+    maxDistM <= 0 ||
+    !Number.isFinite(ctx.maxPossibleHeightM) ||
+    !Number.isInteger(octaveEnd) ||
+    octaveEnd < 0 ||
+    octaveEnd > TERRAIN_OCTAVES
+  ) {
+    return null;
+  }
+  try {
+    return rt.exports.raycastBaseGround(
+      ts0,
+      s,
+      u,
+      h,
+      ds,
+      du,
+      dh,
+      maxDistM,
+      ctx.maxPossibleHeightM,
+      octaveEnd,
+    );
+  } catch {
+    return null;
+  }
 }
 
 /**

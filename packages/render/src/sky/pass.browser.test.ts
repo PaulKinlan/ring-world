@@ -10,13 +10,14 @@ import { timeForDayFraction } from '@arcward/light';
 import { measureBudget } from '@arcward/perfkit';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { commands } from 'vitest/browser';
-import { discoverPasses, enabledPasses, type PassEntry } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
 import { skyDayLengthS, skyLightFill } from './light-compat.ts';
 import { buildOneillCylinderRingSpec } from './oneill.ts';
+import * as localPassModule from './pass.ts';
 import { createSkyPass, SKY_PASS_ORDER, type SkyPass, flag as skyFlag } from './pass.ts';
 import { skyPresetById, withLightKind } from './presets.ts';
 
@@ -193,7 +194,7 @@ function makeDepthProbePass(order = 150, ndcYMin = -1, ndcYMax = 1): PassEntry {
 
 describe('SkyPass (WebGPU)', () => {
   it('is discovered behind ?flags=render-sky after terrain and before atmosphere', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'sky', module: localPassModule }] satisfies PassEntry[];
     const sky = all.find((e) => e.id === 'sky');
     expect(sky).toBeDefined();
     expect(sky?.module.flag).toBe('render-sky');

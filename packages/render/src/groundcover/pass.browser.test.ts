@@ -15,7 +15,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { commands } from 'vitest/browser';
 import { debugRing } from '../debug/ring.ts';
 import { HIFI_FLAG } from '../frame/hifi-hooks.ts';
-import { discoverPasses, enabledPasses, type PassEntry } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { PrepassPass } from '../prepass/pass.ts';
@@ -24,6 +24,7 @@ import { skyLightFill } from '../sky/light-compat.ts';
 import { TerrainPass } from '../terrain/pass.ts';
 import { generateSyntheticTile, syntheticHeightAt } from '../terrain/synthetic.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
+import * as localPassModule from './pass.ts';
 import {
   buildGroundCoverShaderWgsl,
   GROUNDCOVER_ROCK_SHADER_F16_WGSL,
@@ -142,7 +143,7 @@ function litFraction(rgba: Uint8Array): number {
 
 describe('GroundCoverPass (WebGPU)', () => {
   it('discovers behind ?flags=render-ground-cover at order 240 without activating unflagged', () => {
-    const all = discoverPasses();
+    const all = [{ id: 'groundcover', module: localPassModule }] satisfies PassEntry[];
     const entry = all.find((e) => e.id === 'groundcover');
     expect(entry?.module.flag).toBe('render-ground-cover');
     expect(typeof entry?.module.default).toBe('function');

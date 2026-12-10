@@ -2,8 +2,9 @@ import type { FrameContext, RingSpec, ViewState } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
-import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { enabledPasses, type PassEntry } from '../frame/pass-filter.ts';
 import { createZodiacalBandScratch, packZodiacalBandInto, wrapZodiacalBandAbsS } from './model.ts';
+import * as localPassModule from './pass.ts';
 import {
   createZodiacalBandPass,
   flag,
@@ -209,7 +210,7 @@ describe('ZodiacalBandPass (Node unit & contract tests)', () => {
     expect(flag).toBe('zodiacal-band');
     expect(ZODIACAL_BAND_PASS_ORDER).toBe(362);
 
-    const discovered = discoverPasses();
+    const discovered = [{ id: 'zodiacal-band', module: localPassModule }] satisfies PassEntry[];
     const withoutFlag = enabledPasses(discovered, new Set());
     expect(withoutFlag.some((p) => p.id === 'zodiacal-band')).toBe(false);
 

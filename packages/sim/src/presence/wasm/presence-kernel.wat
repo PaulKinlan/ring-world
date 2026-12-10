@@ -1,6 +1,7 @@
 ;; Hand-written WebAssembly kernel for @arcward/sim spatial presence angular projection,
 ;; exact minimax f64 chord geometry, and overhead-arch / regional filtering (#1544).
-;; Strictly <= 4,096 bytes with zero external imports for synchronous `new WebAssembly.Module`.
+;; Uses f64x2 v128 SIMD for 2-wide vectorised projection while preserving exact scalar
+;; overflow-safe hypot fallback and strict <= 4,096 B zero-import synchronous compilation.
 (module
   (memory (export "mem") 2 256)
 
@@ -19,6 +20,23 @@
     (local.set $p (f64.add (f64.const 0.008333333333333333) (f64.mul (local.get $x2) (local.get $p))))
     (local.set $p (f64.add (f64.const -0.16666666666666666) (f64.mul (local.get $x2) (local.get $p))))
     (f64.add (local.get $x) (f64.mul (f64.mul (local.get $x) (local.get $x2)) (local.get $p)))
+  )
+
+  ;; Vectorised 2-wide f64x2 sin(x) for x in [0, pi/2] via the same 19th-degree Horner polynomial.
+  (func $sinHalfPi2 (param $x v128) (result v128)
+    (local $x2 v128)
+    (local $p v128)
+    (local.set $x2 (f64x2.mul (local.get $x) (local.get $x)))
+    (local.set $p (f64x2.splat (f64.const -8.22063524662433e-18)))
+    (local.set $p (f64x2.add (f64x2.splat (f64.const 2.8114572543455206e-15)) (f64x2.mul (local.get $x2) (local.get $p))))
+    (local.set $p (f64x2.add (f64x2.splat (f64.const -7.647163731819816e-13)) (f64x2.mul (local.get $x2) (local.get $p))))
+    (local.set $p (f64x2.add (f64x2.splat (f64.const 1.6059043836821613e-10)) (f64x2.mul (local.get $x2) (local.get $p))))
+    (local.set $p (f64x2.add (f64x2.splat (f64.const -2.505210838544172e-8)) (f64x2.mul (local.get $x2) (local.get $p))))
+    (local.set $p (f64x2.add (f64x2.splat (f64.const 2.7557319223985893e-6)) (f64x2.mul (local.get $x2) (local.get $p))))
+    (local.set $p (f64x2.add (f64x2.splat (f64.const -0.0001984126984126984)) (f64x2.mul (local.get $x2) (local.get $p))))
+    (local.set $p (f64x2.add (f64x2.splat (f64.const 0.008333333333333333)) (f64x2.mul (local.get $x2) (local.get $p))))
+    (local.set $p (f64x2.add (f64x2.splat (f64.const -0.16666666666666666)) (f64x2.mul (local.get $x2) (local.get $p))))
+    (f64x2.add (local.get $x) (f64x2.mul (f64x2.mul (local.get $x) (local.get $x2)) (local.get $p)))
   )
 
   ;; Overflow-safe fastHypot(a, b) matching cluster.ts bit-for-bit.
@@ -42,8 +60,34 @@
     (f64.mul (local.get $mx) (f64.sqrt (f64.add (f64.mul (local.get $ra) (local.get $ra)) (f64.mul (local.get $rb) (local.get $rb)))))
   )
 
+  ;; Vectorised 2-wide overflow-safe fastHypot2 with scalar fallback on extreme magnitudes.
+  (func $fastHypot2 (param $a v128) (param $b v128) (result v128)
+    (local $mx v128)
+    (local $safe v128)
+    (local.set $mx (f64x2.max (f64x2.abs (local.get $a)) (f64x2.abs (local.get $b))))
+    (local.set $safe
+      (v128.or
+        (f64x2.eq (local.get $mx) (f64x2.splat (f64.const 0.0)))
+        (v128.and
+          (f64x2.gt (local.get $mx) (f64x2.splat (f64.const 1e-150)))
+          (f64x2.lt (local.get $mx) (f64x2.splat (f64.const 1e150))))))
+    (if (result v128) (i64x2.all_true (local.get $safe))
+      (then
+        (f64x2.sqrt
+          (f64x2.add
+            (f64x2.mul (local.get $a) (local.get $a))
+            (f64x2.mul (local.get $b) (local.get $b))))
+      )
+      (else
+        (f64x2.replace_lane 1
+          (f64x2.splat (call $fastHypot (f64x2.extract_lane 0 (local.get $a)) (f64x2.extract_lane 0 (local.get $b))))
+          (call $fastHypot (f64x2.extract_lane 1 (local.get $a)) (f64x2.extract_lane 1 (local.get $b))))
+      )
+    )
+  )
+
   ;; Batch evaluation of wrapped phiRad in (-pi, pi] and 3D chord distances for N normalized
-  ;; (sNorm, uNorm) pairs around (viewerSNorm, viewerUM, twoR, halfW).
+  ;; (sNorm, uNorm) pairs around (viewerSNorm, viewerUM, twoR, halfW) via f64x2 SIMD + scalar tail.
   (func (export "batchOffsetsAndChords")
     (param $n i32)
     (param $twoR f64)
@@ -56,6 +100,23 @@
     (param $outChordPtr i32)
 
     (local $i i32)
+    (local $n2 i32)
+    (local $vZero v128)
+    (local $vOne v128)
+    (local $vNegOne v128)
+    (local $vHalf v128)
+    (local $vNegHalf v128)
+    (local $vTwoPi v128)
+    (local $vNegPi v128)
+    (local $vViewerS v128)
+    (local $vViewerU v128)
+    (local $vHalfW v128)
+    (local $vTwoR v128)
+    (local $vSn v128)
+    (local $vDSN v128)
+    (local $vPhi v128)
+    (local $vDu v128)
+    (local $vArc v128)
     (local $dSN f64)
     (local $sn f64)
     (local $phi f64)
@@ -68,46 +129,93 @@
     (local.set $twoPi (f64.const 6.283185307179586))
     (local.set $pi (f64.const 3.141592653589793))
     (local.set $i (i32.const 0))
+    (local.set $n2 (i32.and (local.get $n) (i32.const -2)))
 
-    (loop $loop
-      (local.set $sn (f64.load (local.get $sNormPtr)))
-      (if (i32.or (f64.lt (local.get $sn) (f64.const 0.0)) (f64.ge (local.get $sn) (f64.const 1.0)))
-        (then
-          (local.set $sn (f64.sub (local.get $sn) (f64.floor (local.get $sn))))
-          (if (f64.ge (local.get $sn) (f64.const 1.0)) (then (local.set $sn (f64.const 0.0))))
+    (if (i32.gt_s (local.get $n2) (i32.const 0))
+      (then
+        (local.set $vZero (f64x2.splat (f64.const 0.0)))
+        (local.set $vOne (f64x2.splat (f64.const 1.0)))
+        (local.set $vNegOne (f64x2.splat (f64.const -1.0)))
+        (local.set $vHalf (f64x2.splat (f64.const 0.5)))
+        (local.set $vNegHalf (f64x2.splat (f64.const -0.5)))
+        (local.set $vTwoPi (f64x2.splat (local.get $twoPi)))
+        (local.set $vNegPi (f64x2.splat (f64.neg (local.get $pi))))
+        (local.set $vViewerS (f64x2.splat (local.get $viewerSNorm)))
+        (local.set $vViewerU (f64x2.splat (local.get $viewerUM)))
+        (local.set $vHalfW (f64x2.splat (local.get $halfW)))
+        (local.set $vTwoR (f64x2.splat (local.get $twoR)))
+
+        (loop $simdLoop
+          (local.set $vSn (v128.load (local.get $sNormPtr)))
+          (if (v128.any_true (v128.or (f64x2.lt (local.get $vSn) (local.get $vZero)) (f64x2.ge (local.get $vSn) (local.get $vOne))))
+            (then
+              (local.set $vSn (f64x2.sub (local.get $vSn) (f64x2.floor (local.get $vSn))))
+              (local.set $vSn (v128.bitselect (local.get $vZero) (local.get $vSn) (f64x2.ge (local.get $vSn) (local.get $vOne))))
+            )
+          )
+          (local.set $vDSN (f64x2.sub (local.get $vSn) (local.get $vViewerS)))
+          (local.set $vDSN (f64x2.add (local.get $vDSN) (v128.and (f64x2.le (local.get $vDSN) (local.get $vNegHalf)) (local.get $vOne))))
+          (local.set $vDSN (f64x2.sub (local.get $vDSN) (v128.and (f64x2.gt (local.get $vDSN) (local.get $vHalf)) (local.get $vOne))))
+          (local.set $vPhi (f64x2.mul (local.get $vDSN) (local.get $vTwoPi)))
+          (local.set $vPhi (f64x2.add (local.get $vPhi) (v128.and (f64x2.le (local.get $vPhi) (local.get $vNegPi)) (local.get $vTwoPi))))
+
+          (local.set $vDu
+            (f64x2.sub
+              (f64x2.mul
+                (f64x2.min (local.get $vOne) (f64x2.max (local.get $vNegOne) (v128.load (local.get $uNormPtr))))
+                (local.get $vHalfW))
+              (local.get $vViewerU)))
+          (local.set $vArc
+            (f64x2.mul
+              (local.get $vTwoR)
+              (call $sinHalfPi2 (f64x2.mul (f64x2.abs (local.get $vPhi)) (local.get $vHalf)))))
+
+          (v128.store (local.get $outPhiPtr) (v128.bitselect (local.get $vZero) (local.get $vPhi) (f64x2.eq (local.get $vPhi) (local.get $vZero))))
+          (v128.store (local.get $outChordPtr) (call $fastHypot2 (local.get $vArc) (local.get $vDu)))
+
+          (local.set $sNormPtr (i32.add (local.get $sNormPtr) (i32.const 16)))
+          (local.set $uNormPtr (i32.add (local.get $uNormPtr) (i32.const 16)))
+          (local.set $outPhiPtr (i32.add (local.get $outPhiPtr) (i32.const 16)))
+          (local.set $outChordPtr (i32.add (local.get $outChordPtr) (i32.const 16)))
+          (local.set $i (i32.add (local.get $i) (i32.const 2)))
+          (br_if $simdLoop (i32.lt_s (local.get $i) (local.get $n2)))
         )
       )
-      (local.set $dSN (f64.sub (local.get $sn) (local.get $viewerSNorm)))
-      (if (f64.le (local.get $dSN) (f64.const -0.5))
-        (then (local.set $dSN (f64.add (local.get $dSN) (f64.const 1.0))))
-        (else
-          (if (f64.gt (local.get $dSN) (f64.const 0.5))
-            (then (local.set $dSN (f64.sub (local.get $dSN) (f64.const 1.0))))
+    )
+
+    ;; Scalar cleanup for odd trailing element
+    (if (i32.lt_s (local.get $i) (local.get $n))
+      (then
+        (local.set $sn (f64.load (local.get $sNormPtr)))
+        (if (i32.or (f64.lt (local.get $sn) (f64.const 0.0)) (f64.ge (local.get $sn) (f64.const 1.0)))
+          (then
+            (local.set $sn (f64.sub (local.get $sn) (f64.floor (local.get $sn))))
+            (if (f64.ge (local.get $sn) (f64.const 1.0)) (then (local.set $sn (f64.const 0.0))))
           )
         )
+        (local.set $dSN (f64.sub (local.get $sn) (local.get $viewerSNorm)))
+        (if (f64.le (local.get $dSN) (f64.const -0.5))
+          (then (local.set $dSN (f64.add (local.get $dSN) (f64.const 1.0))))
+          (else
+            (if (f64.gt (local.get $dSN) (f64.const 0.5))
+              (then (local.set $dSN (f64.sub (local.get $dSN) (f64.const 1.0))))
+            )
+          )
+        )
+        (local.set $phi (f64.mul (local.get $dSN) (local.get $twoPi)))
+        (if (f64.le (local.get $phi) (f64.neg (local.get $pi)))
+          (then (local.set $phi (f64.add (local.get $phi) (local.get $twoPi))))
+        )
+        (local.set $du
+          (f64.sub
+            (f64.mul
+              (f64.min (f64.const 1.0) (f64.max (f64.const -1.0) (f64.load (local.get $uNormPtr))))
+              (local.get $halfW))
+            (local.get $viewerUM)))
+        (local.set $arc (f64.mul (local.get $twoR) (call $sinHalfPi (f64.mul (f64.abs (local.get $phi)) (f64.const 0.5)))))
+        (f64.store (local.get $outPhiPtr) (if (result f64) (f64.eq (local.get $phi) (f64.const 0.0)) (then (f64.const 0.0)) (else (local.get $phi))))
+        (f64.store (local.get $outChordPtr) (call $fastHypot (local.get $arc) (local.get $du)))
       )
-      (local.set $phi (f64.mul (local.get $dSN) (local.get $twoPi)))
-      (if (f64.le (local.get $phi) (f64.neg (local.get $pi)))
-        (then (local.set $phi (f64.add (local.get $phi) (local.get $twoPi))))
-      )
-
-      (local.set $du
-        (f64.sub
-          (f64.mul
-            (f64.min (f64.const 1.0) (f64.max (f64.const -1.0) (f64.load (local.get $uNormPtr))))
-            (local.get $halfW))
-          (local.get $viewerUM)))
-      (local.set $arc (f64.mul (local.get $twoR) (call $sinHalfPi (f64.mul (f64.abs (local.get $phi)) (f64.const 0.5)))))
-
-      (f64.store (local.get $outPhiPtr) (if (result f64) (f64.eq (local.get $phi) (f64.const 0.0)) (then (f64.const 0.0)) (else (local.get $phi))))
-      (f64.store (local.get $outChordPtr) (call $fastHypot (local.get $arc) (local.get $du)))
-
-      (local.set $sNormPtr (i32.add (local.get $sNormPtr) (i32.const 8)))
-      (local.set $uNormPtr (i32.add (local.get $uNormPtr) (i32.const 8)))
-      (local.set $outPhiPtr (i32.add (local.get $outPhiPtr) (i32.const 8)))
-      (local.set $outChordPtr (i32.add (local.get $outChordPtr) (i32.const 8)))
-      (local.set $i (i32.add (local.get $i) (i32.const 1)))
-      (br_if $loop (i32.lt_s (local.get $i) (local.get $n)))
     )
   )
 
@@ -144,25 +252,39 @@
     (local $nearCount i32)
     (local $isArch i32)
     (local $twoPi f64)
-    (local $pi f64)
+    (local $negPi f64)
+    (local $pS i32)
+    (local $pU i32)
+    (local $pF i32)
+    (local $pPhi i32)
+    (local $pChord i32)
+    (local $pArch i32)
+    (local $pComb i32)
 
     (local.set $archCount (i32.const 0))
     (local.set $nearCount (i32.const 0))
     (local.set $twoPi (f64.const 6.283185307179586))
-    (local.set $pi (f64.const 3.141592653589793))
+    (local.set $negPi (f64.const -3.141592653589793))
 
     (if (i32.gt_s (local.get $groupCount) (i32.const 0))
       (then
         (local.set $idx (i32.const 0))
+        (local.set $pS (local.get $sNormPtr))
+        (local.set $pU (local.get $uNormPtr))
+        (local.set $pF (local.get $flagsPtr))
+        (local.set $pPhi (local.get $phiPtr))
+        (local.set $pChord (local.get $chordPtr))
+        (local.set $pArch (local.get $archArrPtr))
+        (local.set $pComb (local.get $combArrPtr))
         (loop $grpLoop
-          (local.set $f (i32.load8_u (i32.add (local.get $flagsPtr) (local.get $idx))))
+          (local.set $f (i32.load8_u (local.get $pF)))
           (if (i32.and (local.get $f) (i32.const 4))
             (then
-              (local.set $phi (f64.load (i32.add (local.get $phiPtr) (i32.shl (local.get $idx) (i32.const 3)))))
-              (local.set $du (f64.load (i32.add (local.get $chordPtr) (i32.shl (local.get $idx) (i32.const 3)))))
+              (local.set $phi (f64.load (local.get $pPhi)))
+              (local.set $du (f64.load (local.get $pChord)))
             )
             (else
-              (local.set $dSN (f64.sub (f64.load (i32.add (local.get $sNormPtr) (i32.shl (local.get $idx) (i32.const 3)))) (local.get $viewerSNorm)))
+              (local.set $dSN (f64.sub (f64.load (local.get $pS)) (local.get $viewerSNorm)))
               (if (f64.le (local.get $dSN) (f64.const -0.5))
                 (then (local.set $dSN (f64.add (local.get $dSN) (f64.const 1.0))))
                 (else
@@ -172,13 +294,10 @@
                 )
               )
               (local.set $phi (f64.mul (local.get $dSN) (local.get $twoPi)))
-              (if (f64.le (local.get $phi) (f64.neg (local.get $pi)))
+              (if (f64.le (local.get $phi) (local.get $negPi))
                 (then (local.set $phi (f64.add (local.get $phi) (local.get $twoPi))))
               )
-              (local.set $du
-                (f64.sub
-                  (f64.mul (f64.load (i32.add (local.get $uNormPtr) (i32.shl (local.get $idx) (i32.const 3)))) (local.get $halfW))
-                  (local.get $viewerUM)))
+              (local.set $du (f64.sub (f64.mul (f64.load (local.get $pU)) (local.get $halfW)) (local.get $viewerUM)))
             )
           )
 
@@ -188,17 +307,10 @@
 
           (if (f64.eq (local.get $chord) (local.get $chord))
             (then
-              (f64.store (i32.add (local.get $phiPtr) (i32.shl (local.get $idx) (i32.const 3))) (local.get $phi))
-              (f64.store (i32.add (local.get $chordPtr) (i32.shl (local.get $idx) (i32.const 3))) (local.get $chord))
+              (f64.store (local.get $pPhi) (local.get $phi))
+              (f64.store (local.get $pChord) (local.get $chord))
               (local.set $isArch (f64.ge (local.get $absPhi) (local.get $archMinPhiRad)))
-              (if (local.get $isArch)
-                (then
-                  (i32.store8 (i32.add (local.get $flagsPtr) (local.get $idx)) (i32.or (i32.and (local.get $f) (i32.const 3)) (i32.const 1)))
-                )
-                (else
-                  (i32.store8 (i32.add (local.get $flagsPtr) (local.get $idx)) (i32.and (local.get $f) (i32.const 3)))
-                )
-              )
+              (i32.store8 (local.get $pF) (i32.or (i32.and (local.get $f) (i32.const 3)) (local.get $isArch)))
 
               (if (i32.and
                     (i32.or (i32.eqz (local.get $onlyArch)) (local.get $isArch))
@@ -206,11 +318,13 @@
                 (then
                   (if (local.get $isArch)
                     (then
-                      (i32.store (i32.add (local.get $archArrPtr) (i32.shl (local.get $archCount) (i32.const 2))) (local.get $idx))
+                      (i32.store (local.get $pArch) (local.get $idx))
+                      (local.set $pArch (i32.add (local.get $pArch) (i32.const 4)))
                       (local.set $archCount (i32.add (local.get $archCount) (i32.const 1)))
                     )
                     (else
-                      (i32.store (i32.add (local.get $combArrPtr) (i32.shl (local.get $nearCount) (i32.const 2))) (local.get $idx))
+                      (i32.store (local.get $pComb) (local.get $idx))
+                      (local.set $pComb (i32.add (local.get $pComb) (i32.const 4)))
                       (local.set $nearCount (i32.add (local.get $nearCount) (i32.const 1)))
                     )
                   )
@@ -219,6 +333,11 @@
             )
           )
 
+          (local.set $pS (i32.add (local.get $pS) (i32.const 8)))
+          (local.set $pU (i32.add (local.get $pU) (i32.const 8)))
+          (local.set $pF (i32.add (local.get $pF) (i32.const 1)))
+          (local.set $pPhi (i32.add (local.get $pPhi) (i32.const 8)))
+          (local.set $pChord (i32.add (local.get $pChord) (i32.const 8)))
           (local.set $idx (i32.add (local.get $idx) (i32.const 1)))
           (br_if $grpLoop (i32.lt_s (local.get $idx) (local.get $groupCount)))
         )
