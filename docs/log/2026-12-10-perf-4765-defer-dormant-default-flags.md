@@ -30,4 +30,9 @@ Baseline `vite build` static dependency closures of the 6 deferred dynamic impor
 - `src/flags/defer-dormant-defaults.test.ts --repeats 5`: **`4/4` × 5 PASS** (`324 ms`).
 - Targeted suite (`core-graduation-w2/w6/w7`, `clean-view-coverage`, `world-lab/boot`, `craft/{audio,craft}`, `hydro-skimmer`, `coriolis-hops`, `rim-ascender`): **`10/10` files / `42/42` tests PASS** (`2.11 s`).
 - Off-GPU `pnpm check --browser=none`: **PASS in `9 s`** (`19/19` repo checks incl. `ip-hygiene`, `hud-z-ladder`, `test-hygiene` Gate 3; `@arcward/web` `lint` `972` files, `typecheck`, `build` PASS, `test:node` **`273/273` files / `1,549/1,549` tests** in `5.08 s`).
-- Full `[chromium-slot]` `pnpm check` (`@arcward/web:test:browser`): pending `[chromium-slot]` turn.
+- Part-1 Audit follow-ups (`#11893`): added `subscribeCraftTelemetry` audio wake + pre-create `stopped` guard in `flags/craft.ts`, moved `detachStub()` inside `.then(...)` + added `app.started` rejection handler in `flags/world-lab.ts`, and added unit tests covering both paths in `defer-dormant-defaults.test.ts`.
+- Full `[chromium-slot]` uncached `pnpm check` on `2c36c8be0` (merged with `origin/main` `68ddc56d2` post-`#4770`):
+  - **`pnpm check passed on 2c36c8be0 in 57 s`**:
+    - `19/19` repo checks (`3.1 s`)
+    - `@arcward/web`: `lint` (`977` files), `typecheck`, `build`, `test:node` **`273/273` files / `1,549/1,549` tests** (incl. `bundle-diet.test.ts` `3/3` and `defer-dormant-defaults.test.ts` `4/4`)
+    - `@arcward/web:test:browser` (`39.0 s`, uncached): `chromium-isolated` **`96/96` files / `257/257` tests**, `vitest.copy.config.ts` **`22/23` files / `72/74` tests** (pre-existing `skeleton-shared.browser.test.ts` skip).
