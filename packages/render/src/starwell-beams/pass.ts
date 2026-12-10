@@ -92,7 +92,21 @@ export class StarwellBeamsPass implements RenderPass {
   #beams: readonly StarwellBeamRenderInput[] = [];
 
   #uniformScratch = new Float32Array(STARWELL_BEAMS_UNIFORM_FLOATS);
+  readonly #uniformWords = new Uint32Array(
+    this.#uniformScratch.buffer,
+    this.#uniformScratch.byteOffset,
+    STARWELL_BEAMS_UNIFORM_FLOATS,
+  );
+  readonly #uploadedUniformWords = new Uint32Array(STARWELL_BEAMS_UNIFORM_FLOATS);
+  #hasUploadedUniforms = false;
   #storageScratch = new Float32Array(STARWELL_BEAMS_STORAGE_FLOATS);
+  readonly #storageWords = new Uint32Array(
+    this.#storageScratch.buffer,
+    this.#storageScratch.byteOffset,
+    STARWELL_BEAMS_STORAGE_FLOATS,
+  );
+  readonly #uploadedStorageWords = new Uint32Array(STARWELL_BEAMS_STORAGE_FLOATS);
+  #uploadedInstanceCount = -1;
   #colorAttachment: GPURenderPassColorAttachment = {
     view: undefined as unknown as GPUTextureView,
     loadOp: 'load',
@@ -106,6 +120,7 @@ export class StarwellBeamsPass implements RenderPass {
   lastSkipReason: StarwellBeamsSkipReason = 'uninitialized';
   lastInstanceCount = 0;
   lastCoalesced = false;
+  lastUploadedBytes = 0;
   /** True when the active pipeline compiled with `shader-f16`. */
   usingF16 = false;
 
@@ -122,6 +137,7 @@ export class StarwellBeamsPass implements RenderPass {
   }
 
   setRing(ring: RingSpec): void {
+    if (!ring || typeof ring !== 'object' || Array.isArray(ring)) return;
     this.#ring = ring;
   }
 
@@ -159,11 +175,8 @@ export class StarwellBeamsPass implements RenderPass {
     safeDestroy(prevUniform);
     safeDestroy(prevStorage);
 
-    const useF16 = typeof device.features?.has === 'function' && device.features.has('shader-f16');
-    const module = device.createShaderModule({
-      label: useF16 ? 'starwell-beams-shader.f16' : 'starwell-beams-shader',
-      code: buildStarwellBeamsShaderWgsl(useF16),
-    });
+    const wantsF16 =
+      typeof device.features?.has === 'function' && device.features.has('shader-f16');
 
     const layout = device.createBindGroupLayout({
       label: 'starwell-beams-bgl',
@@ -195,31 +208,48 @@ export class StarwellBeamsPass implements RenderPass {
       label: 'starwell-beams-layout',
       bindGroupLayouts: [layout],
     });
-    const pipelineDesc: GPURenderPipelineDescriptor = {
-      label: 'starwell-beams-pipeline',
-      layout: pipelineLayout,
-      vertex: { module, entryPoint: 'vs' },
-      fragment: {
-        module,
-        entryPoint: 'fs',
-        targets: [
-          {
-            format: SCENE_COLOR_FORMAT,
-            blend: {
-              color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
-              alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+
+    const compilePair = async (useF16: boolean) => {
+      const module = device.createShaderModule({
+        label: useF16 ? 'starwell-beams-shader.f16' : 'starwell-beams-shader',
+        code: useF16 ? STARWELL_BEAMS_SHADER_F16_WGSL : STARWELL_BEAMS_SHADER_WGSL,
+      });
+      const pipelineDesc: GPURenderPipelineDescriptor = {
+        label: 'starwell-beams-pipeline',
+        layout: pipelineLayout,
+        vertex: { module, entryPoint: 'vs' },
+        fragment: {
+          module,
+          entryPoint: 'fs',
+          targets: [
+            {
+              format: SCENE_COLOR_FORMAT,
+              blend: {
+                color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+                alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+              },
             },
-          },
-        ],
-      },
-      primitive: { topology: 'triangle-strip', cullMode: 'none' },
+          ],
+        },
+        primitive: { topology: 'triangle-strip', cullMode: 'none' },
+      };
+      return createSharedColorPipelines(device, pipelineDesc, () => this.#initToken !== token);
     };
 
-    const pipelines = await createSharedColorPipelines(
-      device,
-      pipelineDesc,
-      () => this.#initToken !== token,
-    );
+    let useF16 = wantsF16;
+    let pipelines: Awaited<ReturnType<typeof compilePair>>;
+    if (wantsF16) {
+      try {
+        pipelines = await compilePair(true);
+      } catch (err) {
+        if (this.#initToken !== token) return;
+        useF16 = false;
+        pipelines = await compilePair(false);
+        void err;
+      }
+    } else {
+      pipelines = await compilePair(false);
+    }
     if (!pipelines || this.#initToken !== token) return;
 
     let uniformBuffer: GPUBuffer | null = null;
@@ -253,6 +283,9 @@ export class StarwellBeamsPass implements RenderPass {
     this.#storageBuffer = storageBuffer;
     this.#pipeline = pipelines.depthless;
     this.#readOnlyDepthPipeline = pipelines.readOnlyDepth;
+    this.#hasUploadedUniforms = false;
+    this.#uploadedInstanceCount = -1;
+    this.lastUploadedBytes = 0;
     this.usingF16 = useF16;
   }
 
@@ -287,6 +320,7 @@ export class StarwellBeamsPass implements RenderPass {
   encode(ctx: FrameContext): void {
     this.lastCoalesced = false;
     this.lastInstanceCount = 0;
+    this.lastUploadedBytes = 0;
 
     const device = this.#device;
     const uniformBuffer = this.#uniformBuffer;
@@ -300,9 +334,23 @@ export class StarwellBeamsPass implements RenderPass {
       !ring ||
       !ctx?.view ||
       !ctx.frameUniforms ||
-      !ctx.depthView ||
-      !ctx.colorView ||
-      !ctx.encoder
+      !ctx.depthView
+    ) {
+      this.lastSkipReason = 'uninitialized';
+      return;
+    }
+
+    const hifiCtx = ctx as HifiFrameContext;
+    const shared = hifiCtx.sharedColorPass;
+    const sharedPipeline = resolveSharedColorPipeline(
+      shared,
+      this.#pipeline,
+      this.#readOnlyDepthPipeline,
+    );
+    const canCoalesce = Boolean(shared?.encoder && sharedPipeline);
+    if (
+      !canCoalesce &&
+      (!ctx.colorView || !ctx.encoder || typeof ctx.encoder.beginRenderPass !== 'function')
     ) {
       this.lastSkipReason = 'uninitialized';
       return;
@@ -360,20 +408,42 @@ export class StarwellBeamsPass implements RenderPass {
       return;
     }
 
-    device.queue.writeBuffer(uniformBuffer, 0, this.#uniformScratch);
-    device.queue.writeBuffer(storageBuffer, 0, this.#storageScratch, 0, instanceCount * 8);
+    let uniformChanged = !this.#hasUploadedUniforms;
+    if (!uniformChanged) {
+      for (let i = 0; i < STARWELL_BEAMS_UNIFORM_FLOATS; i++) {
+        if (this.#uniformWords[i] !== this.#uploadedUniformWords[i]) {
+          uniformChanged = true;
+          break;
+        }
+      }
+    }
+    if (uniformChanged) {
+      this.#uploadedUniformWords.set(this.#uniformWords);
+      this.#hasUploadedUniforms = true;
+      device.queue.writeBuffer(uniformBuffer, 0, this.#uniformScratch);
+      this.lastUploadedBytes += STARWELL_BEAMS_UNIFORM_BYTES;
+    }
 
-    const hifiCtx = ctx as HifiFrameContext;
-    const shared = hifiCtx.sharedColorPass;
+    const storageWordCount = instanceCount * 8;
+    let storageChanged = this.#uploadedInstanceCount !== instanceCount;
+    if (!storageChanged) {
+      for (let i = 0; i < storageWordCount; i++) {
+        if (this.#storageWords[i] !== this.#uploadedStorageWords[i]) {
+          storageChanged = true;
+          break;
+        }
+      }
+    }
+    if (storageChanged) {
+      for (let i = 0; i < storageWordCount; i++) {
+        this.#uploadedStorageWords[i] = this.#storageWords[i] as number;
+      }
+      this.#uploadedInstanceCount = instanceCount;
+      device.queue.writeBuffer(storageBuffer, 0, this.#storageScratch, 0, storageWordCount);
+      this.lastUploadedBytes += storageWordCount * 4;
+    }
 
-    // Coalesce into sharedColorPass when depthless or read-only depth (`depthWriteEnabled: false`);
-    // writable depth returns `null` from `resolveSharedColorPipeline`.
-    const sharedPipeline = resolveSharedColorPipeline(
-      shared,
-      this.#pipeline,
-      this.#readOnlyDepthPipeline,
-    );
-    if (shared && sharedPipeline) {
+    if (canCoalesce && shared && sharedPipeline) {
       const rp = shared.encoder;
       this.lastCoalesced = true;
       this.lastInstanceCount = instanceCount;
@@ -435,8 +505,11 @@ export class StarwellBeamsPass implements RenderPass {
     this.#colorAttachment.view = undefined as unknown as GPUTextureView;
     safeDestroy(uniformBuffer);
     safeDestroy(storageBuffer);
+    this.#hasUploadedUniforms = false;
+    this.#uploadedInstanceCount = -1;
     this.lastInstanceCount = 0;
     this.lastCoalesced = false;
+    this.lastUploadedBytes = 0;
     this.lastSkipReason = 'uninitialized';
     this.usingF16 = false;
   }

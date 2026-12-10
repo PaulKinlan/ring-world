@@ -104,6 +104,7 @@ export interface LagoonTurtlesPassStats {
   lastCacheHit: boolean;
   lastSkippedReason: LagoonTurtlesSkipReason;
   lastBindGroupRebuilds: number;
+  lastUploadedBytes?: number;
 }
 
 /** Injectable signed bathymetry/terrain height sampler `(ring, absS, u) -> signedHeightM`. */
@@ -149,17 +150,70 @@ export function wrapDeltaS(refS: number, targetS: number, circumferenceM: number
   return d;
 }
 
+function normalizeZero(v: number): number {
+  return v === 0 ? 0 : v;
+}
+
+function mulModFinite(a: number, b: number, mod: number): number {
+  const aMod = floorMod(a, mod);
+  const bMod = floorMod(b, mod);
+  const direct = aMod * bMod;
+  if (Number.isFinite(direct)) {
+    return normalizeZero(floorMod(direct, mod));
+  }
+  const bInt = Math.trunc(bMod);
+  let res = normalizeZero(floorMod(aMod * (bMod - bInt), mod));
+  let cur = aMod;
+  let rem = bInt;
+  while (rem > 0) {
+    if (rem % 2 === 1) {
+      res = floorMod(res + cur, mod);
+    }
+    rem = Math.floor(rem / 2);
+    if (rem > 0) {
+      cur = floorMod(cur + cur, mod);
+    }
+  }
+  return normalizeZero(res);
+}
+
+/**
+ * Overflow-safe circumferential wrap `(ts0 * TILE_BASE_M + s) mod circumferenceM`
+ * without forming `ts0 * TILE_BASE_M` directly (stays exact even near `Number.MAX_VALUE`).
+ */
+export function wrapLagoonTurtlesAbsS(ts0: number, s: number, circumferenceM: number): number {
+  const safeTs0 = Number.isFinite(ts0) ? ts0 : 0;
+  const safeS = Number.isFinite(s) ? s : 0;
+  if (!Number.isFinite(circumferenceM) || circumferenceM <= 0) {
+    const raw = safeTs0 * TILE_BASE_M + safeS;
+    return Number.isFinite(raw) ? normalizeZero(raw) : 0;
+  }
+  const tsMod = mulModFinite(safeTs0, TILE_BASE_M, circumferenceM);
+  const sMod = floorMod(safeS, circumferenceM);
+  return normalizeZero(floorMod(tsMod + sMod, circumferenceM));
+}
+
+/**
+ * Number of alternating O'Neill Option B `(land + window)` strip pairs for `ring` (`0` for open
+ * rings or Option A continuous land).
+ */
+export function lagoonTurtlesOneillBandPairCount(ring: RingSpec | null | undefined): number {
+  return windowBandPairCount(ring);
+}
+
 /**
  * Returns `true` if `absS` (plus `±marginM` swim/shell safety envelope) falls inside or within
  * `1.5%` of an O'Neill Option B recessed `-8 m` glass window strip (normalizing both even `6`
  * and odd `3` bands via `windowBandPairCount` + `isOneillWindowStrip`).
  */
 export function isLagoonTurtlesInOneillWindow(ring: RingSpec, absS: number, marginM = 0): boolean {
-  if (windowBandPairCount(ring) <= 0) return false;
+  const pairs = lagoonTurtlesOneillBandPairCount(ring);
+  if (pairs <= 0) return false;
   const C = ring.circumferenceM;
-  if (!Number.isFinite(C) || C <= 0) return false;
+  if (!Number.isFinite(C) || C <= 0 || !Number.isFinite(absS)) return false;
   const sNorm = floorMod(absS, C) / C;
-  const extraFrac = marginM > 0 ? Math.min(0.25, marginM / C) : 0;
+  const safeMargin = Number.isFinite(marginM) && marginM > 0 ? marginM : 0;
+  const extraFrac = safeMargin > 0 ? Math.min(0.25, safeMargin / C) : 0;
   const margin = ONEILL_WINDOW_MARGIN_FRAC + extraFrac;
   return (
     isOneillWindowStrip(ring, sNorm) ||
@@ -174,9 +228,16 @@ export function lagoonTurtlesStaticSkipReason(
   enabled: boolean,
 ): LagoonTurtlesSkipReason {
   if (!enabled) return 'inactive';
-  if (ring.condition === 'wrecked') return 'wrecked';
-  if (ring.oceanFraction !== undefined && ring.oceanFraction <= 0.01) return 'excluded-biome';
-  const gen = ring.generator ?? '';
+  if (typeof ring.condition === 'string' && ring.condition.trim().toLowerCase() === 'wrecked') {
+    return 'wrecked';
+  }
+  if (
+    ring.oceanFraction !== undefined &&
+    (!Number.isFinite(ring.oceanFraction) || ring.oceanFraction <= 0.01)
+  ) {
+    return 'excluded-biome';
+  }
+  const gen = typeof ring.generator === 'string' ? ring.generator.trim().toLowerCase() : '';
   if (EXCLUDED_BIOME_GENERATORS.has(gen)) return 'excluded-biome';
   return 'none';
 }
@@ -279,15 +340,7 @@ export interface PackLagoonTurtlesResult {
 }
 
 function ringCacheKey(ring: RingSpec): string {
-  return [
-    ring.seed.toString(),
-    ring.circumferenceM,
-    ring.widthM,
-    ring.ends ?? '',
-    ring.bands ?? 0,
-    ring.generator ?? '',
-    ring.condition ?? '',
-  ].join('|');
+  return `${ring.seed.toString()}|${ring.circumferenceM}|${ring.widthM}|${ring.ends ?? ''}|${lagoonTurtlesOneillBandPairCount(ring)}|${typeof ring.generator === 'string' ? ring.generator.trim().toLowerCase() : ''}|${typeof ring.condition === 'string' ? ring.condition.trim().toLowerCase() : ''}`;
 }
 
 /**
@@ -351,7 +404,12 @@ export function packLagoonTurtlesInto(
   }
 
   const circumferenceM = ring.circumferenceM;
-  if (!Number.isFinite(circumferenceM) || circumferenceM <= 0) {
+  if (
+    !Number.isFinite(circumferenceM) ||
+    circumferenceM <= 0 ||
+    !Number.isFinite(camAbsS) ||
+    !Number.isFinite(camU)
+  ) {
     return { visibleCount: 0, cacheHit: false, skipReason: 'no-shallows' };
   }
 
@@ -379,7 +437,8 @@ export function packLagoonTurtlesInto(
     const uLimit = Math.max(0, halfWidthM - 40);
     const seedBig = (BigInt.asUintN(64, ring.seed) * 0x517cc1b727220a95n) & MASK64;
     const probeStep = 8.0;
-    const genId = ring.generator ?? 'ring-v1';
+    const genId =
+      typeof ring.generator === 'string' ? ring.generator.trim().toLowerCase() : 'ring-v1';
     const isReefRich = REEF_RICH_GENERATORS.has(genId) || genId === '';
     const spawnChance = isReefRich ? 0.72 : 0.42;
 

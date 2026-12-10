@@ -8,6 +8,7 @@ import type { App, AppRingUpdate } from '../app.ts';
 import {
   attachExpeditionLoop,
   EXPEDITION_ACTION_EVENT,
+  EXPEDITION_LOOP_CSS,
   EXPEDITION_LOOP_EVENT,
   type ExpeditionDetail,
   shouldIgnoreExpeditionHotkey,
@@ -22,8 +23,10 @@ import {
   recordExpeditionLore,
   recordExpeditionSurvey,
   recordExpeditionView,
+  safeExpeditionDeltaS,
   serializeExpeditionState,
   setExpeditionSandbox,
+  wrapExpeditionAbsS,
 } from './state.ts';
 
 interface FakeEl {
@@ -431,5 +434,66 @@ describe('expedition-loop unified progression (Lens 1 #3)', () => {
     );
     // Real budget <= 0.10 ms/view; Rule-9 10x CI cap = 1.0 ms.
     expect(perViewMs).toBeLessThan(1.0);
+  });
+
+  it('guards ts0 overflow, prototype-inherited persisted/event payloads, CSS parity, and IME/composedPath hotkeys', () => {
+    const circM = 1_048_576;
+    const hugeA: RingPos = { ts0: 1e305, s: 1e308, u: 0, h: 10 };
+    const hugeB: RingPos = { ts0: -1e305, s: -1e308, u: 0, h: 10 };
+    expect(Number.isFinite(wrapExpeditionAbsS(hugeA, circM))).toBe(true);
+    expect(Number.isFinite(safeExpeditionDeltaS(hugeA, hugeB, circM))).toBe(true);
+
+    // Prototype-inherited persisted state is rejected cleanly.
+    const protoPersisted = Object.create({ v: 1, surveyCount: 99, sandboxUnlocked: true });
+    const parsed = parseExpeditionState('ring-proto', protoPersisted);
+    expect(parsed.surveyCount).toBe(0);
+    expect(parsed.sandboxUnlocked).toBe(false);
+    expect(createExpeditionState('ring-arr', [] as never).sandboxUnlocked).toBe(false);
+
+    // CSS hygiene: zero !important, 5 Clean View selectors, 100dvw clamp, mobile 36px before forced-colors.
+    expect(EXPEDITION_LOOP_CSS).not.toContain('!important');
+    expect(EXPEDITION_LOOP_CSS).toContain('html.aw-clean .aw-expedition-panel');
+    expect(EXPEDITION_LOOP_CSS).toContain('body.aw-clean .aw-expedition-panel');
+    expect(EXPEDITION_LOOP_CSS).toContain('.aw-clean .aw-expedition-panel');
+    expect(EXPEDITION_LOOP_CSS).toContain('.aw-ui.aw-clean .aw-expedition-panel');
+    expect(EXPEDITION_LOOP_CSS).toContain('body:has(.aw-ui.aw-clean) .aw-expedition-panel');
+    expect(EXPEDITION_LOOP_CSS).toContain('calc(100dvw - 2rem)');
+    expect(EXPEDITION_LOOP_CSS.indexOf('@media (max-width: 680px)')).toBeGreaterThan(-1);
+    expect(EXPEDITION_LOOP_CSS.indexOf('@media (max-width: 680px)')).toBeLessThan(
+      EXPEDITION_LOOP_CSS.indexOf('@media (forced-colors: active)'),
+    );
+
+    // Hotkey guards IME keyCode 229, deep composedPath(), aria-modal, and body.aw-clean.
+    const baseKey = {
+      code: 'KeyE',
+      altKey: true,
+      shiftKey: true,
+      ctrlKey: false,
+      metaKey: false,
+      repeat: false,
+      defaultPrevented: false,
+      target: null,
+    } as unknown as KeyboardEvent;
+    expect(
+      shouldIgnoreExpeditionHotkey(
+        { ...baseKey, keyCode: 229 } as unknown as KeyboardEvent,
+        { activeElement: null } as unknown as Document,
+      ),
+    ).toBe(true);
+    expect(
+      shouldIgnoreExpeditionHotkey(
+        {
+          ...baseKey,
+          composedPath: () => [{ tagName: 'DIV' }, { tagName: 'TEXTAREA' }],
+        } as unknown as KeyboardEvent,
+        { activeElement: null } as unknown as Document,
+      ),
+    ).toBe(true);
+    expect(
+      shouldIgnoreExpeditionHotkey(baseKey, {
+        activeElement: null,
+        body: { classList: { contains: (c: string) => c === 'aw-clean' } },
+      } as unknown as Document),
+    ).toBe(true);
   });
 });

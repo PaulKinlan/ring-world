@@ -30,16 +30,24 @@ function svgEl(doc: Document, tag: string, attrs: Record<string, string | number
   return node;
 }
 
+function finiteOr(v: unknown, fallback: number): number {
+  return typeof v === 'number' && Number.isFinite(v) ? v : fallback;
+}
+
 export function renderEnvelopeSvg(doc: Document, ev: GarageEvaluation): SVGElement {
   const W = 520;
   const H = 180;
+  const craftLabel =
+    ev && typeof ev === 'object' && typeof ev.craftLabel === 'string' ? ev.craftLabel : 'Craft';
+  const ringLabel =
+    ev && typeof ev === 'object' && typeof ev.ringLabel === 'string' ? ev.ringLabel : 'Ring';
   const svg = svgEl(doc, 'svg', {
     viewBox: `0 0 ${W} ${H}`,
     width: String(W),
     height: String(H),
     class: 'garage-svg',
     role: 'img',
-    'aria-label': `Boost speed and thermal curve for ${ev.craftLabel} on ${ev.ringLabel}`,
+    'aria-label': `Boost speed and thermal curve for ${craftLabel} on ${ringLabel}`,
   });
 
   svg.appendChild(
@@ -64,47 +72,65 @@ export function renderEnvelopeSvg(doc: Document, ev: GarageEvaluation): SVGEleme
     }),
   );
 
-  const pts = ev.curve;
+  const pts = ev && typeof ev === 'object' && Array.isArray(ev.curve) ? ev.curve : [];
   if (pts.length > 0) {
-    const maxSpeed = Math.max(100, ev.boostPeakSpeedMps * 1.1);
+    const peakSpeed = Math.max(0, finiteOr(ev.boostPeakSpeedMps, 0));
+    const maxSpeed = Math.max(100, peakSpeed * 1.1);
     const speedSegs: string[] = [];
     const heatSegs: string[] = [];
     const denom = Math.max(1, pts.length - 1);
     for (let i = 0; i < pts.length; i += 1) {
       const pt = pts[i];
-      if (!pt) continue;
+      if (!pt || typeof pt !== 'object') continue;
       const x = 24 + (i / denom) * (W - 40);
-      const ySpeed = H - 24 - (pt.speedMps / maxSpeed) * (H - 48);
-      const yHeat = H - 24 - (pt.heatPct / 100) * (H - 48);
-      speedSegs.push(`${i === 0 ? 'M' : 'L'} ${x.toFixed(1)} ${ySpeed.toFixed(1)}`);
-      heatSegs.push(`${i === 0 ? 'M' : 'L'} ${x.toFixed(1)} ${yHeat.toFixed(1)}`);
+      const safeSpeed = Math.max(0, Math.min(maxSpeed, finiteOr(pt.speedMps, 0)));
+      const safeHeat = Math.max(0, Math.min(100, finiteOr(pt.heatPct, 0)));
+      const ySpeed = H - 24 - (safeSpeed / maxSpeed) * (H - 48);
+      const yHeat = H - 24 - (safeHeat / 100) * (H - 48);
+      const cmd = speedSegs.length === 0 ? 'M' : 'L';
+      speedSegs.push(`${cmd} ${x.toFixed(1)} ${ySpeed.toFixed(1)}`);
+      heatSegs.push(`${cmd} ${x.toFixed(1)} ${yHeat.toFixed(1)}`);
     }
-    svg.appendChild(
-      svgEl(doc, 'path', {
-        d: speedSegs.join(' '),
-        fill: 'none',
-        stroke: '#38bdf8',
-        'stroke-width': 2.5,
-      }),
-    );
-    svg.appendChild(
-      svgEl(doc, 'path', {
-        d: heatSegs.join(' '),
-        fill: 'none',
-        stroke: '#fb923c',
-        'stroke-width': 2,
-      }),
-    );
+    if (speedSegs.length > 0) {
+      svg.appendChild(
+        svgEl(doc, 'path', {
+          d: speedSegs.join(' '),
+          fill: 'none',
+          stroke: '#38bdf8',
+          'stroke-width': 2.5,
+        }),
+      );
+      svg.appendChild(
+        svgEl(doc, 'path', {
+          d: heatSegs.join(' '),
+          fill: 'none',
+          stroke: '#fb923c',
+          'stroke-width': 2,
+        }),
+      );
+    }
   }
   return svg;
 }
 
 export function mountKzintiGarage(root: HTMLElement, doc: Document = globalThis.document): () => void {
+  if (!root || !doc) return () => {};
   let ringId: GarageRingId = 'great';
   let craftId: GarageCraftId = 'flycycle';
   let direction: TravelDirection = 'spinward';
   let throttlePct = 100;
   let boostGainPct = 100;
+  let disposed = false;
+  const cleanups: Array<() => void> = [];
+
+  const listen = (target: EventTarget, type: string, fn: EventListener): void => {
+    target.addEventListener(type, fn);
+    cleanups.push(() => {
+      if (typeof target.removeEventListener === 'function') {
+        target.removeEventListener(type, fn);
+      }
+    });
+  };
 
   const headerPanel = el(doc, 'section', 'garage-panel');
   const head = el(doc, 'div', 'garage-head');
@@ -128,7 +154,7 @@ export function mountKzintiGarage(root: HTMLElement, doc: Document = globalThis.
   ] as const) {
     const b = el(doc, 'button', 'garage-btn', label);
     b.type = 'button';
-    b.addEventListener('click', () => {
+    listen(b, 'click', () => {
       craftId = id;
       render();
     });
@@ -145,7 +171,7 @@ export function mountKzintiGarage(root: HTMLElement, doc: Document = globalThis.
   ] as const) {
     const b = el(doc, 'button', 'garage-btn', label);
     b.type = 'button';
-    b.addEventListener('click', () => {
+    listen(b, 'click', () => {
       ringId = id;
       render();
     });
@@ -161,7 +187,7 @@ export function mountKzintiGarage(root: HTMLElement, doc: Document = globalThis.
   ] as const) {
     const b = el(doc, 'button', 'garage-btn', label);
     b.type = 'button';
-    b.addEventListener('click', () => {
+    listen(b, 'click', () => {
       direction = id;
       render();
     });
@@ -177,8 +203,9 @@ export function mountKzintiGarage(root: HTMLElement, doc: Document = globalThis.
   throttleInput.max = '100';
   throttleInput.value = '100';
   throttleInput.setAttribute('aria-label', 'Throttle percentage');
-  throttleInput.addEventListener('input', () => {
-    throttlePct = Number.parseFloat(throttleInput.value) || 100;
+  listen(throttleInput, 'input', () => {
+    const parsed = Number.parseFloat(throttleInput.value);
+    throttlePct = Number.isFinite(parsed) ? Math.max(20, Math.min(100, parsed)) : 100;
     render();
   });
   const boostLabel = el(doc, 'span', 'garage-k', 'Boost Gain 100%');
@@ -188,8 +215,9 @@ export function mountKzintiGarage(root: HTMLElement, doc: Document = globalThis.
   boostInput.max = '150';
   boostInput.value = '100';
   boostInput.setAttribute('aria-label', 'Boost gain percentage');
-  boostInput.addEventListener('input', () => {
-    boostGainPct = Number.parseFloat(boostInput.value) || 100;
+  listen(boostInput, 'input', () => {
+    const parsed = Number.parseFloat(boostInput.value);
+    boostGainPct = Number.isFinite(parsed) ? Math.max(50, Math.min(150, parsed)) : 100;
     render();
   });
   sliderRow.append(throttleLabel, throttleInput, boostLabel, boostInput);
@@ -220,6 +248,7 @@ export function mountKzintiGarage(root: HTMLElement, doc: Document = globalThis.
   }
 
   function render(): void {
+    if (disposed) return;
     for (const [id, b] of craftBtns) {
       b.setAttribute('aria-pressed', id === craftId ? 'true' : 'false');
     }
@@ -273,11 +302,15 @@ export function mountKzintiGarage(root: HTMLElement, doc: Document = globalThis.
 
   render();
   return () => {
+    if (disposed) return;
+    disposed = true;
+    for (const off of cleanups) off();
+    cleanups.length = 0;
     root.replaceChildren();
   };
 }
 
-if (typeof document !== 'undefined') {
+if (typeof document !== 'undefined' && typeof window !== 'undefined') {
   const host = document.getElementById('app');
   if (host) {
     let cleanup = mountKzintiGarage(host, document);

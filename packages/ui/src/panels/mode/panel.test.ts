@@ -140,6 +140,7 @@ describe('mode/panel (#1955)', () => {
     expect(MODE_CSS).toContain('body.aw-clean .aw-panel.aw-p-mode');
     expect(MODE_CSS).toContain('body:has(.aw-ui.aw-clean) .aw-panel.aw-p-mode');
     expect(MODE_CSS).toContain('.aw-ui.aw-clean .aw-panel.aw-p-mode');
+    expect(MODE_CSS).toContain('.aw-clean .aw-panel.aw-p-mode');
     expect(MODE_CSS).toContain('calc(100dvh - 328px)');
     expect(MODE_CSS).toContain('@media (forced-colors: active)');
     const fcBlock = MODE_CSS.slice(MODE_CSS.indexOf('@media (forced-colors: active)'));
@@ -272,6 +273,12 @@ describe('mode/panel (#1955)', () => {
     bodyClean = false;
     doc.dispatchWin('wheel', {});
     expect(setCalls).toEqual([{ flySpeedLog10: undefined }]);
+
+    // Prototype-inherited address.sector must not leak into mode readout, and throwing host hooks are isolated.
+    state.address = Object.create({ sector: 'proto-sector' }) as UiState['address'];
+    inst.render?.(new Set(['address']));
+    const readout = el.findAll((n) => n.getAttribute('data-role') === 'mode-readout')[0];
+    expect(readout?.textContent).not.toContain('proto-sector');
 
     inst.destroy?.();
   });

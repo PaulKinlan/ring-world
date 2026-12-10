@@ -8,6 +8,8 @@ export const MARKING_OPTION_B_WINDOW_MARGIN = 0.04;
 function isFinitePosCoords(pos: Readonly<RingPos> | null | undefined): pos is Readonly<RingPos> {
   return (
     pos != null &&
+    typeof pos === 'object' &&
+    !Array.isArray(pos) &&
     Number.isFinite(pos.ts0) &&
     Number.isFinite(pos.s) &&
     Number.isFinite(pos.u) &&
@@ -30,25 +32,40 @@ export function resolveMarkingOptionBBandPairs(
     const n = Math.floor(raw);
     return n % 2 === 0 ? Math.min(12, Math.floor(n / 2)) : Math.min(12, n);
   }
-  return ring.generator === 'oneill-banded-v1' ? 3 : 0;
+  return typeof ring.generator === 'string' &&
+    ring.generator.trim().toLowerCase() === 'oneill-banded-v1'
+    ? 3
+    : 0;
 }
 
 /**
  * Computes overflow-safe circumferential distance `absS` wrapped into `[0, circumferenceM)`.
- * Pre-wraps `pos.ts0` modulo `circumferenceM / TILE_BASE_M` so large tile indices never lose
- * sub-metre precision or overflow `f64`.
+ * Uses modular `TILE_BASE_M` reduction so extreme `ts0`/`s` and non-quantised cylinders stay finite.
  */
 export function wrapMarkingAbsS(
   pos: Readonly<RingPos> | null | undefined,
   circumferenceM: number,
 ): number {
-  if (!pos || !Number.isFinite(circumferenceM) || circumferenceM <= 0) return 0;
+  if (
+    !pos ||
+    typeof pos !== 'object' ||
+    Array.isArray(pos) ||
+    !Number.isFinite(circumferenceM) ||
+    circumferenceM <= 0
+  ) {
+    return 0;
+  }
   if (!Number.isFinite(pos.ts0) || !Number.isFinite(pos.s)) return 0;
   const tilesPerRing = circumferenceM / TILE_BASE_M;
-  const wrappedTs0 =
-    Number.isFinite(tilesPerRing) && tilesPerRing > 0 ? floorMod(pos.ts0, tilesPerRing) : pos.ts0;
-  const wrappedS = floorMod(pos.s, circumferenceM);
-  const wrapped = floorMod(wrappedTs0 * TILE_BASE_M + wrappedS, circumferenceM);
+  if (Number.isInteger(tilesPerRing) && tilesPerRing > 0) {
+    const wrappedTs0 = floorMod(pos.ts0, tilesPerRing);
+    const wrappedS = floorMod(pos.s, circumferenceM);
+    const wrapped = floorMod(wrappedTs0 * TILE_BASE_M + wrappedS, circumferenceM);
+    if (Number.isFinite(wrapped)) return wrapped;
+  }
+  const ts0Mod = floorMod(pos.ts0, circumferenceM);
+  const sMod = floorMod(pos.s, circumferenceM);
+  const wrapped = floorMod(floorMod(ts0Mod * TILE_BASE_M, circumferenceM) + sMod, circumferenceM);
   return Number.isFinite(wrapped) ? wrapped : 0;
 }
 
@@ -60,13 +77,16 @@ export function wrapMarkingPosInto(
   circumferenceM: number,
   out: RingPos,
 ): RingPos {
+  const target = out && typeof out === 'object' ? out : { ts0: 0, s: 0, u: 0, h: 0 };
   const wrappedAbsS = wrapMarkingAbsS(pos, circumferenceM);
   const ts0 = Math.floor(wrappedAbsS / TILE_BASE_M);
-  out.ts0 = ts0;
-  out.s = wrappedAbsS - ts0 * TILE_BASE_M;
-  out.u = pos.u;
-  out.h = pos.h;
-  return out;
+  target.ts0 = ts0;
+  target.s = wrappedAbsS - ts0 * TILE_BASE_M;
+  target.u =
+    pos && typeof pos === 'object' && !Array.isArray(pos) && Number.isFinite(pos.u) ? pos.u : 0;
+  target.h =
+    pos && typeof pos === 'object' && !Array.isArray(pos) && Number.isFinite(pos.h) ? pos.h : 0;
+  return target;
 }
 
 /**

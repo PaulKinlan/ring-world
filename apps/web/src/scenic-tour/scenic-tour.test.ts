@@ -7,7 +7,7 @@ import {
   type RingSpec,
   type WorldAddress,
 } from '@arcward/core';
-import { cylinderPresets, ringSpecFromSeed } from '@arcward/ringspec';
+import { cylinderPresets, ringSpecFromName, ringSpecFromSeed } from '@arcward/ringspec';
 import { listWorldGenerators } from '@arcward/worldgen';
 import { describe, expect, it, vi } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
@@ -17,6 +17,7 @@ import {
   isPlayerTakeoverKey,
   isSharedWorldPath,
   SCENIC_TOUR_CSS,
+  SCENIC_TOUR_TICK_MS,
   shouldToggleScenicTourKey,
 } from './boot.ts';
 import {
@@ -24,6 +25,7 @@ import {
   interpolateTourPose,
   SCENIC_TOUR_PACE_MULTIPLIERS,
   SCENIC_TOUR_PACES,
+  type ScenicTourPace,
 } from './director.ts';
 import {
   buildScenicTourRoute,
@@ -40,6 +42,7 @@ import {
   SCENIC_ALTITUDE_PROFILES,
   SCENIC_TOUR_CURATED_GENERATORS,
   SCENIC_TOUR_HOTKEY_CODE,
+  type ScenicTourStop,
   wrapScenicAbsS,
 } from './routes.ts';
 
@@ -788,6 +791,102 @@ describe('scenic-tour hotkey guards, AG3 /w/ lock, ring hot-swap & lazy flag', (
       ground: FLAT_GROUND,
     });
     expect(ctrl.route?.stops).toHaveLength(5);
+    ctrl.stop();
+  });
+
+  it('guards 100dvw CSS, extreme ts0 overflow, tickMs NaN clamp, hidden-tab timer pause, NaN goTo, and control chars in share URLs', () => {
+    expect(SCENIC_TOUR_CSS).toContain('calc(100dvw - 24px)');
+    expect(SCENIC_TOUR_CSS).not.toContain('100vw');
+
+    // Exact modular wrap stays finite at ts0 = 1e305 with huge circumferenceM.
+    const hugeCirc = 1e307;
+    const wrappedHuge = wrapScenicAbsS({ ts0: 1e305, s: 1e306 }, hugeCirc);
+    expect(Number.isFinite(wrappedHuge)).toBe(true);
+    expect(wrappedHuge).toBeGreaterThanOrEqual(0);
+    expect(wrappedHuge).toBeLessThan(hugeCirc);
+    expect(wrapScenicAbsS(null as unknown as RingPos, 10_000)).toBe(0);
+    expect(normalizeOptionBBandPairs([] as unknown as RingSpec)).toBe(0);
+    expect(classifyScenicWorldKind([] as unknown as RingSpec)).toBe('ringworld');
+
+    // Share URL rejects control chars in baseHref/pathname and tolerates null opts + -0 coords.
+    const open = ringSpecFromName('scenic-hardening', { ringClass: 'ringlet' }).spec;
+    const route = buildScenicTourRoute(
+      open,
+      { ts0: 0, s: 0, u: 0, h: 12 },
+      { ground: FLAT_GROUND },
+    );
+    const stop0 = route.stops[0] as ScenicTourStop;
+    const urlNull = buildScenicTourShareUrl(
+      open,
+      { ...stop0, pos: { ts0: -0, s: -0, u: -0, h: -0 } },
+      null as unknown as Parameters<typeof buildScenicTourShareUrl>[2],
+    );
+    expect(urlNull.startsWith('https://arcward.app/r/')).toBe(true);
+    expect(urlNull).not.toContain('-0');
+
+    const urlCtrl = buildScenicTourShareUrl(open, stop0, {
+      baseHref: 'https://evil.example/\r\nX-Hdr: 1',
+      pathname: '/r/good\n/bad',
+    });
+    expect(urlCtrl.startsWith('https://arcward.app/r/')).toBe(true);
+
+    // Director guards invalid pace ('toString') and NaN goTo / interpolateTourPose without crashing.
+    const dir = createScenicTourDirector(route, open, {
+      pace: 'toString' as unknown as ScenicTourPace,
+    });
+    expect(dir.snapshot().pace).toBe('scenic');
+    expect(() => dir.goTo(Number.NaN)).not.toThrow();
+    expect(dir.snapshot().stopIndex).toBe(0);
+    const interpEmpty = interpolateTourPose([], 0, Number.NaN, 0);
+    expect(interpEmpty.pos).toEqual({ ts0: 0, s: 0, u: 0, h: 0 });
+
+    // attachScenicTour clamps tickMs: NaN cleanly and skips interval stepping when document is hidden.
+    let capturedIntervalMs = -1;
+    const intervalTicks: Array<() => void> = [];
+    let hidden = true;
+    const fakeDoc = {
+      get hidden() {
+        return hidden;
+      },
+      get visibilityState() {
+        return hidden ? 'hidden' : 'visible';
+      },
+      dispatchEvent: () => true,
+    } as unknown as Document;
+    const fakeWin = {
+      location: { pathname: '/r/test', href: 'https://arcward.app/r/test' },
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      setInterval: (cb: () => void, ms: number) => {
+        intervalTicks.push(cb);
+        capturedIntervalMs = ms;
+        return 42;
+      },
+      clearInterval: () => {},
+    } as unknown as Window;
+    const sent: unknown[] = [];
+    const fakeApp = {
+      spec: open,
+      flags: [SCENIC_TOUR_FLAG],
+      sim: {
+        send: (m: unknown) => sent.push(m),
+      },
+      readLiveView: () => ({ pos: { ts0: 0, s: 0, u: 0, h: 12 }, look: [0, 0] }),
+    } as unknown as App;
+    const ctrl = attachScenicTour(fakeApp, {
+      doc: fakeDoc,
+      win: fakeWin,
+      tickMs: Number.NaN,
+      ground: FLAT_GROUND,
+    });
+    expect(capturedIntervalMs).toBe(SCENIC_TOUR_TICK_MS);
+    ctrl.play();
+    const beforeHiddenCount = sent.length;
+    for (const cb of intervalTicks) cb();
+    expect(sent.length).toBe(beforeHiddenCount);
+    hidden = false;
+    for (const cb of intervalTicks) cb();
+    expect(sent.length).toBeGreaterThan(beforeHiddenCount);
     ctrl.stop();
   });
 });

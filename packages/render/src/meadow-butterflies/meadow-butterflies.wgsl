@@ -3,8 +3,25 @@
 // Uses exact `cylinderCamRelPos(ds, du, h, frame.cameraRing.z, frame.ring.x)` from `CYLINDER_MATH_WGSL`.
 // Pure algebraic paired-wing flutter (forewing + hindwing lobes) + bobbing meadow meander +
 // vivid saffron-gold, azure-morpho & monarch-amber palettes (zero exponential calls, zero
-// derivatives, all smoothstep(lo < hi), premultiplied alpha WCAG-calm HDR clamp <= 0.55,
-// exact 0-px reducedMotion freeze).
+// derivatives, all smoothstep(lo < hi), Early-Z-preserving premultiplied alpha cutoff,
+// hue-preserving f32 HDR clamp <= 0.55, exact 0-px reducedMotion freeze).
+
+const MB_HDR_CAP: f32 = 0.55;
+
+fn clampMeadowButterfliesHdr(rgbIn: vec3<f32>, capIn: f32) -> vec3<f32> {
+  let ok = (rgbIn >= vec3<f32>(0.0)) & (rgbIn <= vec3<f32>(1e20));
+  let safeRgb = select(
+    select(vec3<f32>(0.0), vec3<f32>(MB_HDR_CAP), rgbIn > vec3<f32>(1e20)),
+    rgbIn,
+    ok,
+  );
+  let cap = select(MB_HDR_CAP, clamp(capIn, 0.05, MB_HDR_CAP), capIn > 0.0 && capIn <= 1e20);
+  let peak = max(safeRgb.x, max(safeRgb.y, safeRgb.z));
+  if (peak <= cap) {
+    return safeRgb;
+  }
+  return safeRgb * (cap / max(peak, 1e-5));
+}
 
 struct MeadowButterfliesParams {
   // x = simTimeS, y = sunVisible [0, 1], z = hdrCap (0.55), w = daylight [0, 1]
@@ -64,9 +81,17 @@ fn vsMain(
   let flapSpeed = inst.wingMotion.z;
   let meanderSpeed = inst.wingMotion.w;
 
-  let species = inst.style.x;
+  let species = clamp(inst.style.x, 0.0, 2.0);
   let heading = inst.style.y;
   let distFade = inst.style.z;
+
+  if (!(distFade > 0.005) || !(distFade <= 1e20) || !(wingspan > 0.0) || !(wingspan <= 1e20)) {
+    out.clipPos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+    out.wingCoord = mbvec4(mbf16(0.0), mbf16(0.0), mbf16(0.0), mbf16(0.0));
+    out.lightInfo = mbvec4(mbf16(0.0), mbf16(0.0), mbf16(0.0), mbf16(0.0));
+    return out;
+  }
+  let safeDistFade = clamp(distFade, 0.0, 1.0);
 
   let simT = params.anim.x;
   let pRad = phase * 6.2831853;
@@ -100,7 +125,9 @@ fn vsMain(
   let rawRight = cross(upWorld, toCam);
   let rightLen = max(1e-4, length(rawRight));
   let camRight = rawRight / rightLen;
-  let camUp = normalize(cross(toCam, camRight));
+  let rawUp = cross(toCam, camRight);
+  let upLen = max(1e-4, length(rawUp));
+  let camUp = rawUp / upLen;
 
   let roll = 0.34 * sin(theta * 1.7 + pRad * 2.0);
   let cosR = cos(roll);
@@ -120,13 +147,18 @@ fn vsMain(
 
   out.clipPos = frame.viewProj * vec4<f32>(localPos, 1.0);
 
-  // Sunlit wing-flash glint as wings open toward the sun (algebraic, zero pow)
+  // Sunlit wing-flash glint as wings open toward the sun (algebraic)
   let sunD = params.sunDir.xyz;
-  let sunCatch = clamp((0.55 + 0.45 * dot(tiltUp, sunD)) * (0.4 + 0.6 * wingOpen), 0.0, 1.0)
-    * params.anim.y;
+  let safeWingOpen = clamp(wingOpen, 0.0, 1.0);
+  let sunCatch = clamp(
+    (0.55 + 0.45 * dot(tiltUp, sunD)) * (0.4 + 0.6 * safeWingOpen) * clamp(params.anim.y, 0.0, 1.0),
+    0.0,
+    1.0,
+  );
+  let safeFlapRaw = clamp(flapRaw, -1.0, 1.0);
 
-  out.wingCoord = mbvec4(mbf16(corner.x), mbf16(corner.y), mbf16(wingOpen), mbf16(species));
-  out.lightInfo = mbvec4(mbf16(distFade), mbf16(sunCatch), mbf16(flapRaw), mbf16(0.0));
+  out.wingCoord = mbvec4(mbf16(corner.x), mbf16(corner.y), mbf16(safeWingOpen), mbf16(species));
+  out.lightInfo = mbvec4(mbf16(safeDistFade), mbf16(sunCatch), mbf16(safeFlapRaw), mbf16(0.0));
   return out;
 }
 
@@ -145,7 +177,7 @@ fn fsMain(in: VsOut) -> @location(0) vec4<f32> {
   let goldenFactor = params.sunDir.w;
 
   if (distFade <= 0.005) {
-    discard;
+    return vec4<f32>(0.0);
   }
 
   let ax = abs(x);
@@ -168,7 +200,7 @@ fn fsMain(in: VsOut) -> @location(0) vec4<f32> {
   let shape = clamp(max(bodyMask, wingMask), 0.0, 1.0);
   let alpha = clamp(shape * distFade * (0.82 + 0.14 * daylight), 0.0, 0.94);
   if (alpha <= 0.015) {
-    discard;
+    return vec4<f32>(0.0);
   }
 
   // Wing outer rim border & subtle radial venation for crisp monarch/morpho/saffron character
@@ -200,11 +232,18 @@ fn fsMain(in: VsOut) -> @location(0) vec4<f32> {
   let baseCol = mix(wingCol, bodyCol, bodyMask * (1.0 - wingMask * 0.4));
 
   // Sunlit translucent wing sheen modulated by opening angle and star color
+  let starOk =
+    (params.starRgb.xyz >= vec3<f32>(0.0)) & (params.starRgb.xyz <= vec3<f32>(1e20));
+  let safeStar = select(
+    vec3<f32>(1.0),
+    clamp(params.starRgb.xyz, vec3<f32>(0.0), vec3<f32>(64.0)),
+    starOk,
+  );
   let sunTint = mix(vec3<f32>(1.0, 0.97, 0.90), vec3<f32>(1.0, 0.80, 0.54), goldenFactor)
-    * params.starRgb.xyz;
+    * safeStar;
   let sheen = 0.48 + 0.58 * sunCatch + 0.18 * wingOpen;
   let rawRgb = baseCol * sunTint * sheen * (0.42 + 0.58 * daylight);
-  let clampedRgb = min(rawRgb, vec3<f32>(hdrCap, hdrCap, hdrCap));
+  let clampedRgb = clampMeadowButterfliesHdr(rawRgb, hdrCap);
 
   // Premultiplied alpha output
   return vec4<f32>(clampedRgb * alpha, alpha);

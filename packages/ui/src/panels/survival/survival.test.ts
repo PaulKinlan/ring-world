@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { SURVIVAL_HUD_CSS } from './panel.ts';
 import {
   formatSurvivalAlertLabel,
   formatSurvivalStatBadge,
@@ -84,5 +85,42 @@ describe('ui/panels/survival pure helpers (#1330)', () => {
     expect(withBadHazards?.alert).toBe('nominal');
     expect(withBadHazards?.hazards.chilled).toBe(false);
     expect(withBadHazards?.respawnCount).toBe(0);
+
+    const protoPayload = Object.create({
+      active: true,
+      hydration: 10,
+      alert: 'critical',
+      needsRespawn: true,
+      hazards: { hungry: true, incapacitated: true },
+    });
+    const normProto = normalizeSurvivalHudDetail(protoPayload);
+    expect(normProto?.active).toBe(false);
+    expect(normProto?.hydration).toBe(100);
+    expect(normProto?.alert).toBe('nominal');
+    expect(normProto?.needsRespawn).toBe(false);
+    expect(normProto?.hazards.hungry).toBe(false);
+
+    const protoHazards = normalizeSurvivalHudDetail({
+      active: true,
+      hazards: Object.create({ hungry: true, chilled: true }),
+    });
+    expect(protoHazards?.hazards.hungry).toBe(false);
+    expect(protoHazards?.hazards.chilled).toBe(false);
+  });
+
+  it('ships complete 5-selector Clean View, 100dvw clamp & forced-colors CSS without !important', () => {
+    expect(SURVIVAL_HUD_CSS).not.toContain('!important');
+    expect(SURVIVAL_HUD_CSS).toContain('html.aw-clean .aw-panel.aw-p-survival');
+    expect(SURVIVAL_HUD_CSS).toContain('body.aw-clean .aw-panel.aw-p-survival');
+    expect(SURVIVAL_HUD_CSS).toContain('body:has(.aw-ui.aw-clean) .aw-panel.aw-p-survival');
+    expect(SURVIVAL_HUD_CSS).toContain('.aw-ui.aw-clean .aw-panel.aw-p-survival');
+    expect(SURVIVAL_HUD_CSS).toContain('.aw-clean .aw-panel.aw-p-survival');
+    expect(SURVIVAL_HUD_CSS).toContain('100dvw');
+    const fcBlock = SURVIVAL_HUD_CSS.slice(
+      SURVIVAL_HUD_CSS.indexOf('@media (forced-colors: active)'),
+    );
+    expect(fcBlock).toContain('forced-color-adjust: auto');
+    expect(fcBlock).toContain('forced-color-adjust: none');
+    expect(fcBlock).toContain('color: GrayText;');
   });
 });

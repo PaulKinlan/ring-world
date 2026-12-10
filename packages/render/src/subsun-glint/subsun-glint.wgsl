@@ -50,8 +50,36 @@ const SG_OUTER_COS_MIN: f32 = 0.9583;
 const SG_CONE_SEGS: u32 = 16u;
 const SG_TAU: f32 = 6.283185307179586;
 
+// Metal-3-fast-math-safe ordered-comparison HDR cap preserving pearly-gold subsun hue.
+fn clampSubsunGlintHdr(rgb: vec3<f32>, maxHdr: f32) -> vec3<f32> {
+  let cap = select(0.36, maxHdr, maxHdr > 0.0 && maxHdr <= 2.0);
+  let r = select(0.0, select(cap, rgb.r, rgb.r <= 1e20), rgb.r > 0.0);
+  let g = select(0.0, select(cap, rgb.g, rgb.g <= 1e20), rgb.g > 0.0);
+  let b = select(0.0, select(cap, rgb.b, rgb.b <= 1e20), rgb.b > 0.0);
+  let clean = vec3<f32>(r, g, b);
+  let peak = max(clean.r, max(clean.g, clean.b));
+  if (peak > cap) {
+    return clean * (cap / max(peak, 1e-6));
+  }
+  return clean;
+}
+
 @vertex
 fn vs(@builtin(vertex_index) vid: u32) -> VOut {
+  var out: VOut;
+  out.pos = vec4<f32>(2.0, 2.0, 0.0, 1.0);
+  out.rawDir = vec3<f32>(0.0);
+  out.pearlGold = vec3<f32>(1.0);
+  out.wingIvory = vec3<f32>(1.0);
+  out.animPhases = vec2<f32>(0.0);
+
+  let dDims = textureDimensions(depthTex, 0);
+  let hasDepthTex = dDims.x > 0u && dDims.y > 0u;
+  let strength = sg.subSunDirAndStrength.w;
+  if (!hasDepthTex || !(strength > 0.0005) || !(strength <= 4.0)) {
+    return out;
+  }
+
   let tri = vid / 3u;
   let corner = vid % 3u;
   let sDir = sg.subSunDirAndStrength.xyz;
@@ -75,17 +103,13 @@ fn vs(@builtin(vertex_index) vid: u32) -> VOut {
   // (dstZ >= nearM / minDist) while passing sky (dstZ = 0) and distant air (> minDist).
   let minDist = sg.colUpAndMinDist.w;
   let zNearCut = select(0.9999, min(sg.azRightAndNear.w / max(minDist, 1e-4), 0.9999), minDist > 1e-4);
-  let dDims = textureDimensions(depthTex, 0);
-  let hasDepthTex = dDims.x > 0u && dDims.y > 0u;
-  let hwZ = select(2.0 * max(vFwd, 1.0), zNearCut * vFwd, hasDepthTex);
-  let zClip = select(0.0, hwZ, SG_HW_DEPTH);
+  let zClip = select(0.0, zNearCut * vFwd, SG_HW_DEPTH);
 
-  let starTint = sg.starTintAndCap.xyz;
+  let starTint = clamp(sg.starTintAndCap.xyz, vec3<f32>(0.0), vec3<f32>(4.0));
   let animT = sg.camUp.w;
   let pA = -animT * 1.15;
   let pB = animT * 0.82;
 
-  var out: VOut;
   out.pos = vec4<f32>(vRight / (aspect * tanHalf), vUp / tanHalf, zClip, vFwd);
   out.rawDir = skyDir;
   out.pearlGold = mix(vec3<f32>(1.0, 0.94, 0.80), starTint, 0.42);
@@ -100,7 +124,7 @@ fn vs(@builtin(vertex_index) vid: u32) -> VOut {
 @fragment
 fn fs(in: VOut) -> @location(0) vec4<f32> {
   let len2 = dot(in.rawDir, in.rawDir);
-  if (len2 <= 1e-8) {
+  if (!(len2 > 1e-8) || !(len2 <= 1e20)) {
     return vec4<f32>(0.0);
   }
   let rd = in.rawDir * inverseSqrt(len2);
@@ -186,8 +210,8 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let tint = mix(sgvec3(in.pearlGold), sgvec3(in.wingIvory), wingShare * sgf16(0.65));
 
   let scale =
-    totalGlow * sgf16(sg.subSunDirAndStrength.w * 0.56) * depthVis * belowHorizon * outerMask;
-  // Strict WCAG-calm HDR clamp <= 0.36.
-  let clamped = min(tint * scale, sgvec3(sgf16(sg.starTintAndCap.w)));
-  return vec4<f32>(vec3<f32>(clamped), 0.0);
+    totalGlow * sgf16(clamp(sg.subSunDirAndStrength.w, 0.0, 2.0) * 0.56) * depthVis * belowHorizon * outerMask;
+  // Strict hue-preserving WCAG-calm HDR clamp <= 0.36.
+  let rawRgb = vec3<f32>(tint * scale);
+  return vec4<f32>(clampSubsunGlintHdr(rawRgb, sg.starTintAndCap.w), 0.0);
 }

@@ -29,16 +29,22 @@ function svgEl(doc: Document, tag: string, attrs: Record<string, string | number
   return node;
 }
 
+function finiteOr(v: unknown, fallback: number): number {
+  return typeof v === 'number' && Number.isFinite(v) ? v : fallback;
+}
+
 export function renderTerminatorChartSvg(doc: Document, res: TerminatorLabResult): SVGElement {
   const W = 540;
   const H = 180;
+  const ringLabel =
+    res && typeof res === 'object' && typeof res.ringLabel === 'string' ? res.ringLabel : 'Ring';
   const svg = svgEl(doc, 'svg', {
     viewBox: `0 0 ${W} ${H}`,
     width: String(W),
     height: String(H),
     class: 'lab-svg',
     role: 'img',
-    'aria-label': `Terminator temperature and wind-shear waves for ${res.ringLabel}`,
+    'aria-label': `Terminator temperature and wind-shear waves for ${ringLabel}`,
   });
 
   svg.appendChild(
@@ -52,17 +58,21 @@ export function renderTerminatorChartSvg(doc: Document, res: TerminatorLabResult
     }),
   );
 
-  const n = res.tempsC.length;
+  const temps = res && typeof res === 'object' && res.tempsC ? res.tempsC : [];
+  const shears = res && typeof res === 'object' && res.shearsMps ? res.shearsMps : [];
+  const n = typeof temps.length === 'number' ? temps.length : 0;
   if (n > 0) {
     const tempSegs: string[] = [];
     const shearSegs: string[] = [];
-    const maxShear = Math.max(10, res.peakShearMps * 1.1);
+    const maxShear = Math.max(10, Math.max(0, finiteOr(res.peakShearMps, 0)) * 1.1);
     const denom = Math.max(1, n - 1);
     for (let i = 0; i < n; i += 1) {
       const x = 24 + (i / denom) * (W - 40);
-      const tNorm = Math.max(0, Math.min(1, ((res.tempsC[i] ?? 14) - 0) / 30));
+      const tVal = finiteOr(temps[i], 14);
+      const sVal = finiteOr(shears[i], 0);
+      const tNorm = Math.max(0, Math.min(1, (tVal - 0) / 30));
       const yT = H - 24 - tNorm * (H - 48);
-      const sNorm = Math.max(0, Math.min(1, (res.shearsMps[i] ?? 0) / maxShear));
+      const sNorm = Math.max(0, Math.min(1, sVal / maxShear));
       const yS = H - 24 - sNorm * (H - 48);
       tempSegs.push(`${i === 0 ? 'M' : 'L'} ${x.toFixed(1)} ${yT.toFixed(1)}`);
       shearSegs.push(`${i === 0 ? 'M' : 'L'} ${x.toFixed(1)} ${yS.toFixed(1)}`);
@@ -91,10 +101,22 @@ export function mountTerminatorWeatherLab(
   root: HTMLElement,
   doc: Document = globalThis.document,
 ): () => void {
+  if (!root || !doc) return () => {};
   let ringId: LabRingId = 'great';
   let squareCount = 20;
   let thermalInertia = 0.35;
   let engine: ComputeEngine = 'wasm';
+  let disposed = false;
+  const cleanups: Array<() => void> = [];
+
+  const listen = (target: EventTarget, type: string, fn: EventListener): void => {
+    target.addEventListener(type, fn);
+    cleanups.push(() => {
+      if (typeof target.removeEventListener === 'function') {
+        target.removeEventListener(type, fn);
+      }
+    });
+  };
 
   const headerPanel = el(doc, 'section', 'lab-panel');
   const title = el(doc, 'h1', 'lab-title', 'Ringworld Terminator Weather WAT/WASM Lab');
@@ -116,7 +138,7 @@ export function mountTerminatorWeatherLab(
   ] as const) {
     const b = el(doc, 'button', 'lab-btn', label);
     b.type = 'button';
-    b.addEventListener('click', () => {
+    listen(b, 'click', () => {
       ringId = id;
       squareCount = defSq;
       sqInput.value = String(defSq);
@@ -134,7 +156,7 @@ export function mountTerminatorWeatherLab(
   ] as const) {
     const b = el(doc, 'button', 'lab-btn', label);
     b.type = 'button';
-    b.addEventListener('click', () => {
+    listen(b, 'click', () => {
       engine = id;
       render();
     });
@@ -150,8 +172,9 @@ export function mountTerminatorWeatherLab(
   sqInput.max = '40';
   sqInput.value = '20';
   sqInput.setAttribute('aria-label', 'Shadow square count');
-  sqInput.addEventListener('input', () => {
-    squareCount = Number.parseInt(sqInput.value, 10) || 20;
+  listen(sqInput, 'input', () => {
+    const parsed = Number.parseInt(sqInput.value, 10);
+    squareCount = Number.isFinite(parsed) ? Math.max(1, Math.min(40, parsed)) : 20;
     render();
   });
 
@@ -162,8 +185,11 @@ export function mountTerminatorWeatherLab(
   inertiaInput.max = '100';
   inertiaInput.value = '35';
   inertiaInput.setAttribute('aria-label', 'Thermal inertia percentage');
-  inertiaInput.addEventListener('input', () => {
-    thermalInertia = (Number.parseFloat(inertiaInput.value) || 35) / 100;
+  listen(inertiaInput, 'input', () => {
+    const parsed = Number.parseFloat(inertiaInput.value);
+    thermalInertia = Number.isFinite(parsed)
+      ? Math.max(0.05, Math.min(1, parsed / 100))
+      : 0.35;
     render();
   });
   sliderRow.append(sqLabel, sqInput, inertiaLabel, inertiaInput);
@@ -188,6 +214,7 @@ export function mountTerminatorWeatherLab(
   }
 
   function render(): void {
+    if (disposed) return;
     for (const [id, b] of ringBtns) {
       b.setAttribute('aria-pressed', id === ringId ? 'true' : 'false');
     }
@@ -218,11 +245,15 @@ export function mountTerminatorWeatherLab(
 
   render();
   return () => {
+    if (disposed) return;
+    disposed = true;
+    for (const off of cleanups) off();
+    cleanups.length = 0;
     root.replaceChildren();
   };
 }
 
-if (typeof document !== 'undefined') {
+if (typeof document !== 'undefined' && typeof window !== 'undefined') {
   const host = document.getElementById('app');
   if (host) {
     let cleanup = mountTerminatorWeatherLab(host, document);

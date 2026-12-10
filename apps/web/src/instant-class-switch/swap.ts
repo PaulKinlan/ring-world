@@ -72,7 +72,8 @@ export function createSwapController(
   app: App,
   opts: CreateSwapControllerOptions = {},
 ): SwapController {
-  const safeOpts = opts && typeof opts === 'object' ? opts : {};
+  const safeOpts: CreateSwapControllerOptions =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
   const getGround =
     typeof safeOpts.getGround === 'function' ? safeOpts.getGround : defaultGetGround;
   let stopped = false;
@@ -168,7 +169,9 @@ export function createSwapController(
 
   return {
     swap(ringClass, swapOpts) {
-      const preserveView = Boolean(swapOpts?.preserveView);
+      const safeSwapOpts: { preserveView?: boolean } =
+        swapOpts && typeof swapOpts === 'object' && !Array.isArray(swapOpts) ? swapOpts : {};
+      const preserveView = Boolean(safeSwapOpts.preserveView);
       const next = queue.then(() => runSwap(ringClass, preserveView));
       // Keep future swaps runnable even if one swap rejects unexpectedly.
       queue = next.catch(() => {});

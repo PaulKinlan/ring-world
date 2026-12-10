@@ -21,12 +21,14 @@ export const system: System = {
   name: 'water',
   order: 50,
   tick(world) {
+    if (!world || typeof world !== 'object') return;
     // Fly mode, scripted paths, mounted craft/glider flight, and invalid/disabled rings ignore surface water.
     if (
       !waterEnabled(world) ||
       !world.ring ||
       !isValidCircumference(world.ring.circumferenceM) ||
       world.path ||
+      !world.view?.pos ||
       world.view.mode !== 'walk' ||
       isCraftControllingView(world) ||
       isGliderControllingView(world)

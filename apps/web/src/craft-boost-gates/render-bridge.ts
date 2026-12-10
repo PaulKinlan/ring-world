@@ -18,6 +18,7 @@ export interface BoostGateRenderInput {
 }
 
 export const CRAFT_BOOST_GATES_MAX_BRIDGE_ITEMS = 32;
+export const MAX_CRAFT_BOOST_GATES_RING_KEY_CHARS = 256;
 
 export interface CraftBoostGatesPortMessage {
   readonly __arcwardCraftBoostGatesPort: true;
@@ -59,15 +60,33 @@ export interface CraftBoostGatesSender {
 }
 
 const takesCraftBoostGates = (pass: RenderPass): pass is RenderPass & CraftBoostGatesPassTaker =>
+  Boolean(pass && typeof pass === 'object') &&
   typeof (pass as Partial<CraftBoostGatesPassTaker>).setBoostGates === 'function';
+
+function ownProp<T>(obj: Record<string, unknown>, key: string): T | undefined {
+  return Object.hasOwn(obj, key) ? (obj[key] as T) : undefined;
+}
+
+export function isCraftBoostGatesPortMessage(raw: unknown): raw is CraftBoostGatesPortMessage {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+  const rec = raw as Record<string, unknown>;
+  const port = ownProp<unknown>(rec, 'port');
+  return (
+    Object.hasOwn(rec, '__arcwardCraftBoostGatesPort') &&
+    rec.__arcwardCraftBoostGatesPort === true &&
+    !!port &&
+    typeof (port as Partial<MessagePort>).addEventListener === 'function'
+  );
+}
 
 function clampFinite(value: unknown, lo: number, hi: number, fallback: number): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
-  return Math.max(lo, Math.min(hi, value));
+  const clamped = Math.max(lo, Math.min(hi, value));
+  return clamped === 0 ? 0 : clamped;
 }
 
 function safeRingKey(spec: RingSpec | null | undefined): RingKey | null {
-  if (!spec || typeof spec !== 'object') return null;
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return null;
   try {
     return ringKey(spec);
   } catch {
@@ -79,12 +98,13 @@ function safeRingKey(spec: RingSpec | null | undefined): RingKey | null {
 export function sanitizeBoostGateItem(raw: unknown): BoostGateRenderInput | null {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
   const rec = raw as Record<string, unknown>;
-  const rawPos = rec.pos as Record<string, unknown> | null | undefined;
+  const rawPos = ownProp<unknown>(rec, 'pos');
   if (typeof rawPos !== 'object' || rawPos === null || Array.isArray(rawPos)) return null;
-  const ts0 = rawPos.ts0;
-  const s = rawPos.s;
-  const u = rawPos.u;
-  const h = rawPos.h;
+  const p = rawPos as Record<string, unknown>;
+  const ts0 = ownProp<unknown>(p, 'ts0');
+  const s = ownProp<unknown>(p, 's');
+  const u = ownProp<unknown>(p, 'u');
+  const h = ownProp<unknown>(p, 'h');
   if (
     typeof ts0 !== 'number' ||
     !Number.isFinite(ts0) ||
@@ -97,16 +117,23 @@ export function sanitizeBoostGateItem(raw: unknown): BoostGateRenderInput | null
   ) {
     return null;
   }
+  const rawState = ownProp<unknown>(rec, 'state');
   const state: BoostGateState =
-    rec.state === 'next' || rec.state === 'cleared' ? rec.state : 'upcoming';
-  const radiusM = clampFinite(rec.radiusM, 4, 80, 18);
-  const fwdS = clampFinite(rec.fwdS, -1, 1, 1);
-  const fwdU = clampFinite(rec.fwdU, -1, 1, 0);
-  const id = typeof rec.id === 'number' && Number.isInteger(rec.id) ? rec.id : undefined;
+    rawState === 'next' || rawState === 'cleared' ? rawState : 'upcoming';
+  const radiusM = clampFinite(ownProp<unknown>(rec, 'radiusM'), 4, 80, 18);
+  const fwdS = clampFinite(ownProp<unknown>(rec, 'fwdS'), -1, 1, 1);
+  const fwdU = clampFinite(ownProp<unknown>(rec, 'fwdU'), -1, 1, 0);
+  const rawId = ownProp<unknown>(rec, 'id');
+  const id = typeof rawId === 'number' && Number.isInteger(rawId) ? rawId : undefined;
 
   return {
     ...(id !== undefined ? { id } : {}),
-    pos: { ts0, s, u, h },
+    pos: {
+      ts0: ts0 === 0 ? 0 : ts0,
+      s: s === 0 ? 0 : s,
+      u: u === 0 ? 0 : u,
+      h: h === 0 ? 0 : h,
+    },
     radiusM,
     fwdS,
     fwdU,
@@ -167,10 +194,12 @@ export function attachCraftBoostGatesRenderBridge(
   };
 
   const onPortMessage = (ev: MessageEvent): void => {
-    const data = ev?.data as Partial<CraftBoostGatesPortPayload> | null | undefined;
-    if (!data || typeof data !== 'object' || Array.isArray(data)) return;
-    if (data.type === 'clear') {
-      const targetKey = data.ringKey;
+    const raw = ev?.data;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
+    const rec = raw as Record<string, unknown>;
+    const msgType = ownProp<unknown>(rec, 'type');
+    if (msgType === 'clear') {
+      const targetKey = ownProp<unknown>(rec, 'ringKey');
       if (targetKey !== undefined && typeof targetKey !== 'string') return;
       if (targetKey === undefined || latestBatch?.ringKey === targetKey) {
         latestBatch = null;
@@ -180,9 +209,10 @@ export function attachCraftBoostGatesRenderBridge(
       }
       return;
     }
-    if (data.type === 'setReducedMotion') {
-      if (typeof data.reducedMotion === 'boolean') {
-        latestReducedMotion = data.reducedMotion;
+    if (msgType === 'setReducedMotion') {
+      const nextRm = ownProp<unknown>(rec, 'reducedMotion');
+      if (typeof nextRm === 'boolean') {
+        latestReducedMotion = nextRm;
         for (const taker of takers) {
           try {
             taker.setReducedMotion?.(latestReducedMotion);
@@ -193,23 +223,27 @@ export function attachCraftBoostGatesRenderBridge(
       }
       return;
     }
+    const nextKey = ownProp<unknown>(rec, 'ringKey');
+    const rawGates = ownProp<unknown>(rec, 'gates');
     if (
-      data.type === 'setGates' &&
-      typeof data.ringKey === 'string' &&
-      data.ringKey.length > 0 &&
-      Array.isArray(data.gates)
+      msgType === 'setGates' &&
+      typeof nextKey === 'string' &&
+      nextKey.length > 0 &&
+      nextKey.length <= MAX_CRAFT_BOOST_GATES_RING_KEY_CHARS &&
+      Array.isArray(rawGates)
     ) {
-      const cleanGates = sanitizeBoostGateItems(data.gates);
-      const cleanActive = data.active !== false;
-      if (typeof data.reducedMotion === 'boolean') {
-        latestReducedMotion = data.reducedMotion;
+      const cleanGates = sanitizeBoostGateItems(rawGates);
+      const cleanActive = ownProp<unknown>(rec, 'active') !== false;
+      const nextRm = ownProp<unknown>(rec, 'reducedMotion');
+      if (typeof nextRm === 'boolean') {
+        latestReducedMotion = nextRm;
       }
       latestBatch = {
-        ringKey: data.ringKey,
+        ringKey: nextKey,
         gates: cleanGates,
         active: cleanActive,
       };
-      if (activeRingKey === null || data.ringKey === activeRingKey) {
+      if (activeRingKey === null || nextKey === activeRingKey) {
         pushToTakers(cleanGates, cleanActive, latestReducedMotion);
       }
     }
@@ -233,26 +267,24 @@ export function attachCraftBoostGatesRenderBridge(
     }
   };
 
-  scope.addEventListener('message', (ev: MessageEvent) => {
-    const msg = ev?.data as Partial<CraftBoostGatesPortMessage> | null | undefined;
-    if (
-      msg &&
-      typeof msg === 'object' &&
-      !Array.isArray(msg) &&
-      msg.__arcwardCraftBoostGatesPort === true &&
-      msg.port &&
-      typeof (msg.port as Partial<MessagePort>).addEventListener === 'function'
-    ) {
-      bindPort(msg.port);
-    }
-  });
+  try {
+    scope?.addEventListener?.('message', (ev: MessageEvent) => {
+      if (isCraftBoostGatesPortMessage(ev?.data)) {
+        bindPort(ev.data.port);
+      }
+    });
+  } catch {
+    // Isolate non-standard worker scopes.
+  }
 
-  const baseOnInit = baseHooks.onInit;
-  const baseOnRing = baseHooks.onRing;
-  const baseOnPasses = baseHooks.onPasses;
+  const safeHooks: RenderWorkerHooks =
+    baseHooks && typeof baseHooks === 'object' && !Array.isArray(baseHooks) ? baseHooks : {};
+  const baseOnInit = typeof safeHooks.onInit === 'function' ? safeHooks.onInit : undefined;
+  const baseOnRing = typeof safeHooks.onRing === 'function' ? safeHooks.onRing : undefined;
+  const baseOnPasses = typeof safeHooks.onPasses === 'function' ? safeHooks.onPasses : undefined;
 
   return {
-    ...baseHooks,
+    ...safeHooks,
     ...(baseOnInit ? { onInit: (init) => baseOnInit(init) } : {}),
     onRing(spec: RingSpec) {
       activeRingKey = safeRingKey(spec);

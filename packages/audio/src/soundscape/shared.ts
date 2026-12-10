@@ -8,6 +8,8 @@ import {
 } from './params.ts';
 
 const FLOAT_BASE = 2;
+const MIN_SOUNDSCAPE_F32_LEN = FLOAT_BASE + 27;
+const MAX_SEQLOCK_TRIES = 1024;
 
 /** Cache-line aligned byte size (>= 116) holding seqlock + 27 `SoundscapeParams` float32 slots. */
 export const SOUNDSCAPE_SNAPSHOT_BYTES = 128;
@@ -67,7 +69,7 @@ function isSharedViews(views: SoundscapeViews): boolean {
 
 /** Reads the raw seqlock word for distinguishing virgin `seq === 0` from torn contention. */
 export function readSoundscapeSeq(views: SoundscapeViews): number {
-  if (!views?.i32) return 0;
+  if (!views?.i32 || views.i32.length <= SEQ_INDEX) return 0;
   return isSharedViews(views) ? Atomics.load(views.i32, SEQ_INDEX) : (views.i32[SEQ_INDEX] ?? 0);
 }
 
@@ -78,7 +80,14 @@ export function writeSoundscapeParams(
   views: SoundscapeViews,
   params: Readonly<SoundscapeParams>,
 ): void {
-  if (!views?.i32 || !views.f32) return;
+  if (
+    !views?.i32 ||
+    !views.f32 ||
+    views.i32.length <= SEQ_INDEX ||
+    views.f32.length < MIN_SOUNDSCAPE_F32_LEN
+  ) {
+    return;
+  }
   sanitizeSoundscapeParams(params, writeScratch);
   const shared = isSharedViews(views);
   const i32 = views.i32;
@@ -136,8 +145,18 @@ export function readSoundscapeParams(
   out: SoundscapeParams,
   maxTries = 32,
 ): boolean {
-  if (!views || !out || !Number.isFinite(maxTries) || maxTries <= 0) return false;
-  const tries = Math.floor(maxTries);
+  if (
+    !views?.i32 ||
+    !views.f32 ||
+    views.i32.length <= SEQ_INDEX ||
+    views.f32.length < MIN_SOUNDSCAPE_F32_LEN ||
+    !out ||
+    !Number.isFinite(maxTries) ||
+    maxTries <= 0
+  ) {
+    return false;
+  }
+  const tries = Math.min(Math.floor(maxTries), MAX_SEQLOCK_TRIES);
   const shared = isSharedViews(views);
   const i32 = views.i32;
   const f32 = views.f32;

@@ -43,11 +43,12 @@ struct VOut {
 fn vs(@builtin(vertex_index) vid: u32) -> VOut {
   let p = vec2<f32>(f32((vid << 1u) & 2u), f32(vid & 2u));
   let ndc = p * 2.0 - 1.0;
-  // Query depthTex dims in VS (and clip to z = 2.0 on empty depth) so Metal 3 schedules Early-Z without stalling.
+  // Query depthTex dims in VS (and clip offscreen at z = 0.0 on empty depth/inactive) so Metal 3 schedules Early-Z cleanly.
   let depthDims = vec2<i32>(textureDimensions(depthTex, 0));
   let depthMissing = depthDims.x <= 0 || depthDims.y <= 0;
-  let inactive = depthMissing || ar.antiSun.w <= 1e-4;
-  let outZ = select(select(0.0, 1e-6, AR_HW_DEPTH), 2.0, inactive);
+  let strengthVs = ar.antiSun.w;
+  let inactive = depthMissing || !(strengthVs > 1e-4) || !(strengthVs <= 1e20);
+  let outZ = select(select(0.0, 1e-6, AR_HW_DEPTH), 0.0, inactive);
   let lowSun = 1.0 - smoothstep(-0.02, 0.14, ar.params0.x);
   let animT = ar.antiRight.w;
   let phase = ar.antiUp.w;
@@ -55,7 +56,12 @@ fn vs(@builtin(vertex_index) vid: u32) -> VOut {
   let p2 = -phase * 1.3 - animT * 0.025;
   let p3 = phase * 0.7 + animT * 0.018;
   var out: VOut;
-  out.pos = vec4<f32>(ndc, outZ, 1.0);
+  out.pos = vec4<f32>(
+    select(ndc.x, 2.0, inactive),
+    select(ndc.y, 2.0, inactive),
+    outZ,
+    1.0,
+  );
   out.rawDir =
     ar.camFwd.xyz +
     ar.camRight.xyz * (ndc.x * ar.camRight.w) +
@@ -70,16 +76,28 @@ fn vs(@builtin(vertex_index) vid: u32) -> VOut {
   return out;
 }
 
+fn clampAnticrepuscularRaysHdr(raw: vec3<f32>, maxHdr: f32) -> vec3<f32> {
+  if (!(maxHdr > 0.0) || !(maxHdr <= 1e20)) {
+    return vec3<f32>(0.0);
+  }
+  let safeR = select(0.0, raw.r, raw.r > 0.0 && raw.r <= 1e20);
+  let safeG = select(0.0, raw.g, raw.g > 0.0 && raw.g <= 1e20);
+  let safeB = select(0.0, raw.b, raw.b > 0.0 && raw.b <= 1e20);
+  let safe = vec3<f32>(safeR, safeG, safeB);
+  let peak = max(safe.r, max(safe.g, safe.b));
+  return select(safe, safe * (maxHdr / max(peak, 1e-6)), peak > maxHdr);
+}
+
 @fragment
 fn fs(in: VOut) -> @location(0) vec4<f32> {
   let strength = ar.antiSun.w;
-  if (strength <= 1e-4) {
+  if (!(strength > 1e-4) || !(strength <= 1e20)) {
     return vec4<f32>(0.0);
   }
 
   // Left-handed Arcward camera ray reconstruction matching frame/camera.ts verbatim.
   let dirLen2 = dot(in.rawDir, in.rawDir);
-  if (dirLen2 <= 1e-12) {
+  if (!(dirLen2 > 1e-12) || !(dirLen2 <= 1e20)) {
     return vec4<f32>(0.0);
   }
   let dir = in.rawDir * inverseSqrt(dirLen2);
@@ -142,11 +160,13 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let horizonMask = ar_f(smoothstep(-0.01, 0.055, dir.z));
   let envelope = coreFade * vaultFade * horizonMask;
 
-  let warmCol = ar_vec3(in.warmCol);
+  let warmCol = ar_vec3(clamp(in.warmCol, vec3<f32>(0.0), vec3<f32>(2.0)));
   let coolCol = ar_vec3(0.30, 0.34, 0.62);
 
   let rgb = warmCol * (warmShaft * ar_f(0.86)) + coolCol * (shadowLane * ar_f(0.34));
-  let maxHdr = ar_vec3(ar_f(ar.camUp.w));
-  let finalRgb = min(rgb * (ar_f(strength * 0.24) * envelope), maxHdr);
-  return vec4<f32>(vec3<f32>(finalRgb), 0.0);
+  let finalRgb = clampAnticrepuscularRaysHdr(
+    vec3<f32>(rgb) * (clamp(strength, 0.0, 2.0) * 0.24 * f32(envelope)),
+    ar.camUp.w,
+  );
+  return vec4<f32>(finalRgb, 0.0);
 }

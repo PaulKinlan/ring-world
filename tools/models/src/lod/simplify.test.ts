@@ -242,13 +242,21 @@ describe('simplifyMesh', () => {
     expectSoundMesh(mesh, r.mesh);
   });
 
-  it('rejects a bad target or index buffer', () => {
+  it('rejects a bad target, invalid mesh shape, or non-finite positions', () => {
     const mesh = box(2);
     expect(() => simplifyMesh(mesh, -1)).toThrow(RangeError);
     expect(() => simplifyMesh(mesh, 1.5)).toThrow(RangeError);
     expect(() => simplifyMesh({ ...mesh, indices: mesh.indices.slice(0, 4) }, 1)).toThrow(
       RangeError,
     );
+    expect(() => simplifyMesh(null as unknown as SourceMesh, 1)).toThrow(RangeError);
+    expect(() => simplifyMesh([] as unknown as SourceMesh, 1)).toThrow(RangeError);
+    expect(() => simplifyMesh({ ...mesh, normals: mesh.normals.slice(0, 3) }, 1)).toThrow(
+      RangeError,
+    );
+    const badPos = new Float32Array(mesh.positions);
+    badPos[0] = Number.NaN;
+    expect(() => simplifyMesh({ ...mesh, positions: badPos }, 1)).toThrow(/not finite/);
   });
 });
 
@@ -280,6 +288,12 @@ describe('buildLods', () => {
     expect(l0).toBe(mesh);
     expect(l1).toBe(mesh);
     expect(l2).toBe(mesh);
+  });
+
+  it('rejects unknown or prototype-inherited model kinds', () => {
+    const mesh = box(2);
+    expect(() => buildLods(mesh, '__proto__' as unknown as 'prop')).toThrow(RangeError);
+    expect(() => buildLods(mesh, 'toString' as unknown as 'prop')).toThrow(RangeError);
   });
 
   it('builds a station-sized model within budget', async () => {

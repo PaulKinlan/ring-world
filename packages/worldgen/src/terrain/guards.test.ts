@@ -197,4 +197,51 @@ describe('worldgen terrain defensive guards (#1644)', () => {
     expect(() => seedTerrainKernelWasmModule({} as WebAssembly.Module)).not.toThrow();
     expect(() => seedTerrainScalarWasmModule({} as WebAssembly.Module)).not.toThrow();
   });
+
+  it('rejects array contexts/keys/positions, string ray dirs, and NaN sky ceilings cleanly', () => {
+    expect(
+      raycastGround([] as unknown as typeof ctx, { ts0: 0, s: 0, u: 0, h: 100 }, [0, 0, -1], 500)
+        .hit,
+    ).toBe(false);
+    expect(
+      raycastGround(
+        ctx,
+        [] as unknown as { ts0: number; s: number; u: number; h: number },
+        [0, 0, -1],
+        500,
+      ).hit,
+    ).toBe(false);
+    expect(
+      raycastGround(
+        ctx,
+        { ts0: 0, s: 0, u: 0, h: 1000 },
+        '001' as unknown as readonly [number, number, number],
+        500,
+      ).hit,
+    ).toBe(false);
+    // NaN maxPossibleHeightM must not stall upward rays for 200k steps.
+    const nanCeiling = raycastGround(
+      { ...ctx, maxPossibleHeightM: Number.NaN },
+      { ts0: 0, s: 0, u: 0, h: 10_000 },
+      [0, 0, 1],
+      10_000,
+    );
+    expect(nanCeiling.hit).toBe(false);
+
+    expect(() => generateTile([] as unknown as typeof ctx, { level: 0, ts: 0, tu: 0 })).toThrow(
+      RangeError,
+    );
+    expect(() => generateTile(ctx, [] as unknown as TileKey)).toThrow(RangeError);
+
+    const gArr = groundFor([] as unknown as typeof ctx);
+    expect(gArr.heightAt(0, 0, 0)).toBe(0);
+    const gValid = groundFor(ctx);
+    const sweepBad = gValid.sweepCapsule(
+      [] as unknown as { ts0: number; s: number; u: number; h: number },
+      { ts0: 0, s: 1, u: 0, h: 10 },
+      0.5,
+      1.8,
+    );
+    expect(sweepBad.pos).toEqual({ ts0: 0, s: 0, u: 0, h: 0 });
+  });
 });

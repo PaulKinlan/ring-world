@@ -509,6 +509,42 @@ describe('CliffSprayPass (WebGPU, ?flags=cliff-spray)', () => {
 
         await device.queue.onSubmittedWorkDone();
         expect(pass.stats.lastVisibleCount).toBeGreaterThan(15);
+        expect(pass.usingF16).toBe(hasF16);
+        // Steady-state reducedMotion frame uploads exact 0 bytes.
+        pass.setReducedMotion(true);
+        const dedupEnc1 = device.createCommandEncoder();
+        pass.encode({
+          device,
+          encoder: dedupEnc1,
+          colorView,
+          depthView,
+          frameUniforms,
+          view: viewState,
+          origin: { absS: 1200, u: 24, h: 0 },
+          ring,
+          timeS: viewState.timeS,
+          quality: 'high',
+          width,
+          height,
+        } as HifiFrameContext);
+        const dedupEnc2 = device.createCommandEncoder();
+        pass.encode({
+          device,
+          encoder: dedupEnc2,
+          colorView,
+          depthView,
+          frameUniforms,
+          view: viewState,
+          origin: { absS: 1200, u: 24, h: 0 },
+          ring,
+          timeS: viewState.timeS + 10,
+          quality: 'high',
+          width,
+          height,
+        } as HifiFrameContext);
+        device.queue.submit([dedupEnc1.finish(), dedupEnc2.finish()]);
+        await device.queue.onSubmittedWorkDone();
+        expect(pass.stats.lastUploadedBytes).toBe(0);
         if (samplesMs.length > 0) {
           samplesMs.sort((a, b) => a - b);
           const p50 = samplesMs[Math.floor(samplesMs.length * 0.5)] ?? 0;

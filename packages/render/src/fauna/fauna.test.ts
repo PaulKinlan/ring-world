@@ -605,8 +605,13 @@ describe('render-fauna (#1304, ?flags=fauna)', () => {
       pass.encode(ctx);
       expect(paramsWrites.length).toBe(3);
 
-      // A paused clock at a time that is not exact in f32 (0.1 s) must still hit the cache.
+      // Under reducedMotion, advancing timeS keeps animTime frozen at 0 (zero-byte upload).
       const pausedCtx = { ...ctx, timeS: 0.1 } as unknown as FrameContext;
+      pass.encode(pausedCtx);
+      expect(paramsWrites.length).toBe(3);
+
+      // With motion enabled again, a paused clock at a non-exact f32 time (0.1 s) uploads once then hits cache.
+      pass.setReducedMotion(false);
       pass.encode(pausedCtx);
       expect(paramsWrites.length).toBe(4);
       pass.encode(pausedCtx);

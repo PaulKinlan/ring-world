@@ -10,6 +10,7 @@ export const CRASH_REPLAY_REFRESH_MS = 5000;
 export const MAX_CRASH_REPLAY_BYTES = 262_144;
 /** Maximum concurrent in-flight export requests held in the pending waiter map. */
 export const MAX_PENDING_EXPORTS = 16;
+const MAX_CRASH_REPLAY_REFRESH_MS = 3_600_000;
 const EXPORT_TIMEOUT_MS = 3000;
 
 function safeCall(fn: (() => void) | undefined | null): void {
@@ -26,14 +27,29 @@ function isCleanViewActive(doc: Document | undefined): boolean {
   try {
     if (doc.documentElement?.classList?.contains?.('aw-clean')) return true;
     if (doc.body?.classList?.contains?.('aw-clean')) return true;
-    if (
-      typeof doc.querySelector === 'function' &&
-      doc.querySelector('.aw-ui.aw-clean, .aw-clean')
-    ) {
-      return true;
+    if (typeof doc.querySelector === 'function') {
+      if (doc.querySelector('.aw-ui.aw-clean') != null) return true;
+      if (doc.querySelector('.aw-clean') != null) return true;
     }
   } catch {
     // Ignore partial/synthetic DOM query errors.
+  }
+  return false;
+}
+
+function hasModalOrAriaDialogOpen(doc: Document | undefined): boolean {
+  if (!doc) return false;
+  try {
+    if (hasOpenModalDialog(doc)) return true;
+  } catch {
+    // Ignore partial/synthetic DOM modal checks.
+  }
+  if (typeof doc.querySelector === 'function') {
+    try {
+      if (doc.querySelector('[aria-modal="true"]:not([hidden])') != null) return true;
+    } catch {
+      // Ignore querySelector failures on stub docs.
+    }
   }
   return false;
 }
@@ -73,7 +89,7 @@ export function attachCrashReplay(
     copyText?: (text: string) => Promise<void>;
   } = {},
 ): CrashReplayController {
-  const safeOpts = opts ?? {};
+  const safeOpts = opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
   const sim = app?.sim;
   let defaultHost: string | undefined;
   try {
@@ -87,10 +103,10 @@ export function attachCrashReplay(
   const target = safeOpts.target ?? globalThis;
   const doc = safeOpts.doc ?? (typeof document !== 'undefined' ? document : undefined);
   const refreshMs =
-    safeOpts.refreshMs !== undefined &&
+    typeof safeOpts.refreshMs === 'number' &&
     Number.isFinite(safeOpts.refreshMs) &&
     safeOpts.refreshMs >= 250
-      ? safeOpts.refreshMs
+      ? Math.min(MAX_CRASH_REPLAY_REFRESH_MS, Math.floor(safeOpts.refreshMs))
       : CRASH_REPLAY_REFRESH_MS;
 
   let stopped = false;
@@ -157,7 +173,8 @@ export function attachCrashReplay(
   let refreshTimer: ReturnType<typeof setInterval> | undefined;
   if (allowCollectorAttach && sim) {
     refreshTimer = setInterval(() => {
-      if (!stopped) void requestSnapshot();
+      if (stopped || doc?.visibilityState === 'hidden') return;
+      void requestSnapshot();
     }, refreshMs);
   }
 
@@ -182,7 +199,19 @@ export function attachCrashReplay(
     ) {
       return;
     }
-    if (isCleanViewActive(doc) || hasOpenModalDialog(doc)) return;
+    if (isCleanViewActive(doc) || hasModalOrAriaDialogOpen(doc)) return;
+    if (typeof ke.composedPath === 'function') {
+      try {
+        const path = ke.composedPath();
+        if (Array.isArray(path)) {
+          for (let i = 0; i < path.length; i++) {
+            if (isEditableKeyTarget(path[i] ?? null)) return;
+          }
+        }
+      } catch {
+        // Ignore composedPath failures on synthetic events.
+      }
+    }
     if (isEditableKeyTarget(ke.target) || isEditableKeyTarget(doc?.activeElement ?? null)) return;
     const keyLower = typeof ke.key === 'string' ? ke.key.toLowerCase() : '';
     if (ke.code !== 'KeyR' && keyLower !== 'r') return;

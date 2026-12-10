@@ -19,10 +19,13 @@ import {
   formatSpatialRadarSummary,
   hasCuratedAudioCompassGenerator,
   listAudioCompassGeneratorIds,
+  parseAudioCompassFaunaCallDetail,
+  parseAudioCompassShelterDetail,
   parseAudioCompassWeatherDetail,
   resolveAudioCompassHabitatStatus,
   resolveAudioCompassOptionBBandPairs,
   resolveAudioCompassSoundscapeClass,
+  wrapAudioCompassAbsS,
 } from './radar.ts';
 import {
   bearingToStereoPan,
@@ -1258,5 +1261,64 @@ describe('audio-compass — boot HUD, Alt+Shift+8 guards, captions & 120 Hz-safe
         generator: '  Redwood-Calderas-V1 ',
       }),
     ).toBe('Redwood Mist Caldera · Canopy Wind & Thermal Springs');
+  });
+
+  it('guards 100dvw/100dvh CSS, extreme ts0 Option B strip wrap (no NaN), prototype-inherited event details, and nullish opts', () => {
+    expect(AUDIO_COMPASS_HUD_CSS).toContain('calc(100dvw - 24px)');
+    expect(AUDIO_COMPASS_HUD_CSS).toContain('calc(100dvh - 280px)');
+    expect(AUDIO_COMPASS_HUD_CSS).not.toContain('100vw');
+    expect(AUDIO_COMPASS_HUD_CSS).not.toContain('100vh');
+
+    // Extreme ts0 = 1e305 no longer produces "Land Strip NaN/3" in Option B status.
+    const optBSpec = {
+      ends: 'caps' as const,
+      bands: 6,
+      circumferenceM: 24_000,
+      atmosphere: { density: 1, tintRGB: [0.6, 0.8, 1] as const, haze: 0.2 },
+      oceanFraction: 0.3,
+      generator: 'oneill-banded-v1',
+    };
+    const wrapped = wrapAudioCompassAbsS({ ts0: 1e305, s: 1e306 }, 1e307);
+    expect(Number.isFinite(wrapped)).toBe(true);
+    const habExtreme = resolveAudioCompassHabitatStatus(optBSpec, {
+      ts0: 1e305,
+      s: 1e308,
+      u: 0,
+      h: 20,
+    });
+    expect(habExtreme.detailLabel).not.toContain('NaN');
+    expect(habExtreme.stripNumber).toBeGreaterThanOrEqual(1);
+    expect(habExtreme.stripNumber).toBeLessThanOrEqual(3);
+
+    // Trimmed uppercase ' WRECKED ' condition silences audio compass.
+    const wreckedHab = resolveAudioCompassHabitatStatus(
+      { ...optBSpec, condition: ' WRECKED ' as unknown as 'wrecked' },
+      { ts0: 0, s: 0, u: 0, h: 10 },
+    );
+    expect(wreckedHab.isWrecked).toBe(true);
+    expect(wreckedHab.isSilent).toBe(true);
+
+    // Prototype-inherited detail payloads are ignored cleanly.
+    const protoShelter = Object.create({ enclosure: 0.9, hearthLit: true });
+    expect(parseAudioCompassShelterDetail(protoShelter)).toBeNull();
+    const protoFauna = Object.create({ kind: 'beckon', responders: 4 });
+    expect(parseAudioCompassFaunaCallDetail(protoFauna, 1000)).toBeNull();
+    const protoWeather = Object.create({ windSpeedMps: 40, stormIntensity: 0.9 });
+    expect(parseAudioCompassWeatherDetail(protoWeather).stormIntensity).toBe(0);
+
+    // Nullish opts does not throw in attachAudioCompass.
+    const app = {
+      spec: optBSpec,
+      sim: { on: () => () => {} },
+      readLiveView: () => null,
+      readCurrentView: () => null,
+      onRingChange: () => () => {},
+    } as unknown as App;
+    const ctrl = attachAudioCompass(
+      app,
+      null as unknown as Parameters<typeof attachAudioCompass>[1],
+    );
+    expect(ctrl.getStatus().habitat.isOneillOptionB).toBe(true);
+    ctrl.stop();
   });
 });

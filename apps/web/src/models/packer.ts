@@ -6,12 +6,14 @@
 import {
   type CraftTier,
   deltaPosS,
+  floorMod,
   MODEL_INSTANCE_FIELD,
   MODEL_INSTANCE_STRIDE,
   type ModelKind,
   type ModelManifest,
   type ModelSite,
   type RingPos,
+  TILE_BASE_M,
 } from '@arcward/core';
 
 export const MODELS_FLAG = 'models';
@@ -27,6 +29,68 @@ export const MODELS_FADE_START_M = 950;
 
 /** Maximum packed instances forwarded per frame (matches `ModelPass` GPU cap). */
 export const MODELS_MAX_INSTANCES = 4096;
+
+function normZero(n: number): number {
+  return !Number.isFinite(n) || n === 0 ? 0 : n;
+}
+
+/** Overflow-safe modular `absS` in `[0, circM)` (finite at `ts0 = 1e305`, `s = 1e308`, `-0 -> 0`). */
+export function wrapModelSiteAbsS(
+  pos: Readonly<RingPos> | null | undefined,
+  circM: number,
+): number {
+  if (!pos || typeof pos !== 'object' || Array.isArray(pos)) return 0;
+  if (!Number.isFinite(circM) || circM <= 0) return 0;
+  const rawTs0 = Number.isFinite(pos.ts0) ? Math.trunc(pos.ts0) : 0;
+  const rawS = Number.isFinite(pos.s) ? pos.s : 0;
+  const tilesPerRing = circM / TILE_BASE_M;
+  const tilePart = Number.isInteger(tilesPerRing)
+    ? floorMod(rawTs0, tilesPerRing) * TILE_BASE_M
+    : floorMod(rawTs0, circM) * TILE_BASE_M;
+  const tileWrapped = Number.isFinite(tilePart) ? floorMod(tilePart, circM) : 0;
+  const sWrapped = Number.isFinite(rawS) ? floorMod(rawS, circM) : 0;
+  const sum = tileWrapped + sWrapped;
+  const wrapped = Number.isFinite(sum) ? floorMod(sum, circM) : floorMod(tileWrapped, circM);
+  return normZero(wrapped);
+}
+
+/** Overflow-safe shortest signed `s` delta across a ring (finite at `ts0 = 1e305`, `s = 1e308`). */
+export function safeModelSiteDeltaS(
+  from: Readonly<RingPos> | null | undefined,
+  to: Readonly<RingPos> | null | undefined,
+  circM: number,
+): number {
+  if (
+    !from ||
+    typeof from !== 'object' ||
+    Array.isArray(from) ||
+    !to ||
+    typeof to !== 'object' ||
+    Array.isArray(to) ||
+    !Number.isFinite(circM) ||
+    circM <= 0
+  ) {
+    return 0;
+  }
+  if (
+    Number.isFinite(from.ts0) &&
+    Number.isFinite(to.ts0) &&
+    Number.isFinite(from.s) &&
+    Number.isFinite(to.s) &&
+    Math.abs(from.ts0) <= 1e11 &&
+    Math.abs(to.ts0) <= 1e11 &&
+    Math.abs(from.s) <= circM * 4 &&
+    Math.abs(to.s) <= circM * 4
+  ) {
+    const fast = deltaPosS(from, to, circM);
+    if (Number.isFinite(fast)) return normZero(fast);
+  }
+  const a = wrapModelSiteAbsS(from, circM);
+  const b = wrapModelSiteAbsS(to, circM);
+  let d = floorMod(b - a, circM);
+  if (d > circM * 0.5) d -= circM;
+  return normZero(d);
+}
 
 /** Manifest model ids expected for mounted personal craft when `?flags=models,craft` are both on. */
 export const CRAFT_MODEL_IDS: Readonly<Partial<Record<CraftTier, string>>> = {
@@ -111,6 +175,12 @@ export function selectModelIndexForSite(
   site: Pick<ModelSite, 'modelKind' | 'seed'>,
   manifestIndex: ModelManifestIndex,
 ): number {
+  if (!site || typeof site !== 'object' || Array.isArray(site) || !manifestIndex?.byKind) {
+    return -1;
+  }
+  if (typeof site.modelKind !== 'string' || !Object.hasOwn(manifestIndex.byKind, site.modelKind)) {
+    return -1;
+  }
   const bucket = manifestIndex.byKind[site.modelKind];
   if (!bucket || bucket.length === 0) return -1;
   const idx = (site.seed >>> 0) % bucket.length;
@@ -123,12 +193,15 @@ export function computeModelFade(
   fadeStartM = MODELS_FADE_START_M,
   maxDistM = MODELS_DRAW_DISTANCE_M,
 ): number {
+  const safeMax = Number.isFinite(maxDistM) && maxDistM > 0 ? maxDistM : MODELS_DRAW_DISTANCE_M;
+  const safeStart =
+    Number.isFinite(fadeStartM) && fadeStartM >= 0 ? fadeStartM : MODELS_FADE_START_M;
   if (!Number.isFinite(distM) || distM < 0) return 0;
-  if (distM >= maxDistM) return 0;
-  if (distM <= fadeStartM || maxDistM <= fadeStartM) return 1;
-  const t = (distM - fadeStartM) / (maxDistM - fadeStartM);
+  if (distM >= safeMax) return 0;
+  if (distM <= safeStart || safeMax <= safeStart) return 1;
+  const t = (distM - safeStart) / (safeMax - safeStart);
   // Smoothstep falloff avoids hard pop at the fade edge.
-  return 1 - t * t * (3 - 2 * t);
+  return normZero(1 - t * t * (3 - 2 * t));
 }
 
 export interface PackModelInstancesOptions {
@@ -152,12 +225,41 @@ export function packModelInstancesInto(
   manifest: ModelManifest,
   opts: PackModelInstancesOptions = {},
 ): number {
-  const maxDistM = opts.maxDistM ?? MODELS_DRAW_DISTANCE_M;
-  const fadeStartM = opts.fadeStartM ?? MODELS_FADE_START_M;
-  const capacity = Math.min(
-    opts.maxInstances ?? MODELS_MAX_INSTANCES,
-    Math.floor(out.length / MODEL_INSTANCE_STRIDE),
-  );
+  if (
+    !(out instanceof Float32Array) ||
+    !Array.isArray(sites) ||
+    !camera ||
+    typeof camera !== 'object' ||
+    Array.isArray(camera) ||
+    !Number.isFinite(camera.ts0) ||
+    !Number.isFinite(camera.s) ||
+    !Number.isFinite(camera.u) ||
+    !Number.isFinite(camera.h) ||
+    !Number.isFinite(circumferenceM) ||
+    circumferenceM <= 0 ||
+    !manifest ||
+    typeof manifest !== 'object' ||
+    !Array.isArray(manifest.models)
+  ) {
+    return 0;
+  }
+  const safeOpts: PackModelInstancesOptions =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
+  const maxDistM =
+    safeOpts.maxDistM !== undefined && Number.isFinite(safeOpts.maxDistM) && safeOpts.maxDistM > 0
+      ? safeOpts.maxDistM
+      : MODELS_DRAW_DISTANCE_M;
+  const fadeStartM =
+    safeOpts.fadeStartM !== undefined &&
+    Number.isFinite(safeOpts.fadeStartM) &&
+    safeOpts.fadeStartM >= 0
+      ? safeOpts.fadeStartM
+      : MODELS_FADE_START_M;
+  const requestedMax =
+    safeOpts.maxInstances !== undefined && Number.isFinite(safeOpts.maxInstances)
+      ? Math.max(0, Math.floor(safeOpts.maxInstances))
+      : MODELS_MAX_INSTANCES;
+  const capacity = Math.min(requestedMax, Math.floor(out.length / MODEL_INSTANCE_STRIDE));
   if (capacity <= 0 || sites.length === 0 || manifest.models.length === 0) return 0;
 
   const manifestIndex = indexModelManifest(manifest);
@@ -166,29 +268,29 @@ export function packModelInstancesInto(
 
   for (let i = 0; i < sites.length && written < capacity; i++) {
     const site = sites[i];
-    if (!site) continue;
+    if (!site || typeof site !== 'object' || !site.pos || typeof site.pos !== 'object') continue;
     const modelIndex = selectModelIndexForSite(site, manifestIndex);
     if (modelIndex < 0) continue;
 
-    const dx = deltaPosS(camera, site.pos, circumferenceM);
+    const dx = safeModelSiteDeltaS(camera, site.pos, circumferenceM);
     const dy = site.pos.u - camera.u;
     const dz = site.pos.h - camera.h;
     if (!Number.isFinite(dx) || !Number.isFinite(dy) || !Number.isFinite(dz)) continue;
 
     const distSq = dx * dx + dy * dy + dz * dz;
-    if (distSq >= maxDistSq) continue;
+    if (!Number.isFinite(distSq) || distSq >= maxDistSq) continue;
 
     const fade = computeModelFade(Math.sqrt(distSq), fadeStartM, maxDistM);
     if (fade <= 0) continue;
 
     const scale = Number.isFinite(site.scale) && site.scale > 0 ? site.scale : 1;
-    const yaw = Number.isFinite(site.yawRad) ? site.yawRad : 0;
+    const yaw = Number.isFinite(site.yawRad) ? normZero(site.yawRad) : 0;
     const tintSeed = ((site.seed >>> 0) & 0xffff) / 0xffff;
 
     const base = written * MODEL_INSTANCE_STRIDE;
-    out[base + MODEL_INSTANCE_FIELD.x] = dx;
-    out[base + MODEL_INSTANCE_FIELD.y] = dy;
-    out[base + MODEL_INSTANCE_FIELD.z] = dz;
+    out[base + MODEL_INSTANCE_FIELD.x] = normZero(dx);
+    out[base + MODEL_INSTANCE_FIELD.y] = normZero(dy);
+    out[base + MODEL_INSTANCE_FIELD.z] = normZero(dz);
     out[base + MODEL_INSTANCE_FIELD.yaw] = yaw;
     out[base + MODEL_INSTANCE_FIELD.scale] = scale;
     out[base + MODEL_INSTANCE_FIELD.modelIndex] = modelIndex;
@@ -223,19 +325,35 @@ export function appendCraftModelInstance(
   craft: MountedCraftModelPose | null,
   manifest: ModelManifest,
 ): number {
-  if (!craft?.mounted) return count;
+  const safeCount = Number.isFinite(count) && count >= 0 ? Math.floor(count) : 0;
+  if (
+    !(out instanceof Float32Array) ||
+    !craft ||
+    typeof craft !== 'object' ||
+    Array.isArray(craft) ||
+    !craft.mounted ||
+    !manifest ||
+    typeof manifest !== 'object' ||
+    !Array.isArray(manifest.models)
+  ) {
+    return safeCount;
+  }
   const capacity = Math.floor(out.length / MODEL_INSTANCE_STRIDE);
-  if (count >= capacity) return count;
+  if (safeCount >= capacity) return safeCount;
 
-  const wantedId = CRAFT_MODEL_IDS[craft.tier];
-  if (!wantedId) return count;
+  const tier = craft.tier;
+  if (typeof tier !== 'string' || !Object.hasOwn(CRAFT_MODEL_IDS, tier)) return safeCount;
+  const wantedId = CRAFT_MODEL_IDS[tier];
+  if (!wantedId) return safeCount;
 
   const manifestIndex = indexModelManifest(manifest);
   const modelIndex = manifestIndex.byId.get(wantedId);
-  if (modelIndex === undefined) return count;
+  if (modelIndex === undefined) return safeCount;
 
   const safeYaw = Number.isFinite(craft.yawRad) ? craft.yawRad : 0;
-  const placement = CRAFT_MODEL_PLACEMENT[craft.tier];
+  const placement = Object.hasOwn(CRAFT_MODEL_PLACEMENT, tier)
+    ? CRAFT_MODEL_PLACEMENT[tier]
+    : undefined;
   const defaultX = placement ? placement.forwardM * Math.cos(safeYaw) : 0;
   const defaultY = placement ? placement.forwardM * Math.sin(safeYaw) : 0;
   const defaultZ = placement ? placement.upM : -1.2;
@@ -244,20 +362,25 @@ export function appendCraftModelInstance(
       ? craft.yawOffsetRad
       : (placement?.yawOffsetRad ?? 0);
 
-  const offset = craft.localOffsetM;
-  const base = count * MODEL_INSTANCE_STRIDE;
-  out[base + MODEL_INSTANCE_FIELD.x] =
-    offset !== undefined && Number.isFinite(offset[0]) ? offset[0] : defaultX;
-  out[base + MODEL_INSTANCE_FIELD.y] =
-    offset !== undefined && Number.isFinite(offset[1]) ? offset[1] : defaultY;
-  out[base + MODEL_INSTANCE_FIELD.z] =
-    offset !== undefined && Number.isFinite(offset[2]) ? offset[2] : defaultZ;
-  out[base + MODEL_INSTANCE_FIELD.yaw] = safeYaw + yawOffset;
+  const offset = Array.isArray(craft.localOffsetM) ? craft.localOffsetM : undefined;
+  const base = safeCount * MODEL_INSTANCE_STRIDE;
+  out[base + MODEL_INSTANCE_FIELD.x] = normZero(
+    offset !== undefined && Number.isFinite(offset[0]) ? offset[0] : defaultX,
+  );
+  out[base + MODEL_INSTANCE_FIELD.y] = normZero(
+    offset !== undefined && Number.isFinite(offset[1]) ? offset[1] : defaultY,
+  );
+  out[base + MODEL_INSTANCE_FIELD.z] = normZero(
+    offset !== undefined && Number.isFinite(offset[2]) ? offset[2] : defaultZ,
+  );
+  out[base + MODEL_INSTANCE_FIELD.yaw] = normZero(safeYaw + yawOffset);
   out[base + MODEL_INSTANCE_FIELD.scale] =
     craft.scale !== undefined && Number.isFinite(craft.scale) && craft.scale > 0 ? craft.scale : 1;
   out[base + MODEL_INSTANCE_FIELD.modelIndex] = modelIndex;
   out[base + MODEL_INSTANCE_FIELD.tintSeed] =
-    craft.tintSeed !== undefined && Number.isFinite(craft.tintSeed) ? craft.tintSeed : 0.5;
+    craft.tintSeed !== undefined && Number.isFinite(craft.tintSeed)
+      ? normZero(craft.tintSeed)
+      : 0.5;
   out[base + MODEL_INSTANCE_FIELD.fade] = 1;
-  return count + 1;
+  return safeCount + 1;
 }

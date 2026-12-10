@@ -420,5 +420,13 @@ describe('apps/web/src/survival/progression (M5 Playable Survival Loop)', () => 
     );
     expect(relayRes.ok).toBe(true);
     expect(prog.repairedRelays[0]?.repairedAt).toBe(0);
+
+    // Control-char stripping and array spec rejection in survival biome & Option B lookups.
+    expect(hasCuratedSurvivalBiomeProfile(' \x07REDWOOD-CALDERAS-V1\x1b ')).toBe(true);
+    expect(
+      resolveSurvivalBiomeProfile({ generator: ' \x07REDWOOD-CALDERAS-V1\x1b ' } as RingSpec).id,
+    ).toBe('redwood-calderas-v1');
+    expect(resolveSurvivalBiomeProfile([] as unknown as RingSpec).id).toBe('ring-v1');
+    expect(resolveSurvivalOptionBStripCount([] as unknown as RingSpec)).toBe(0);
   });
 });

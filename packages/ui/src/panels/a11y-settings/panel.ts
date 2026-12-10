@@ -49,6 +49,7 @@ export const A11Y_SETTINGS_CSS = `
   backdrop-filter: none;
 }
 .aw-panel.aw-p-a11y-settings[hidden],
+.aw-clean .aw-panel.aw-p-a11y-settings,
 html.aw-clean .aw-panel.aw-p-a11y-settings,
 body.aw-clean .aw-panel.aw-p-a11y-settings,
 body:has(.aw-ui.aw-clean) .aw-panel.aw-p-a11y-settings,
@@ -78,7 +79,7 @@ button.aw-a11y-open:hover:not(:disabled) {
   border-color: #baefff;
 }
 dialog.aw-a11y-dialog {
-  width: min(35rem, calc(100vw - 2rem));
+  width: min(35rem, calc(100dvw - 2rem));
   max-height: calc(100dvh - 2.5rem);
   margin: auto;
   padding: 1rem 1.15rem;
@@ -326,12 +327,55 @@ button.aw-a11y-toggle:focus-visible,
 `;
 const CSS = A11Y_SETTINGS_CSS;
 
-function injectStyle(doc: Document): void {
-  if (doc.getElementById(STYLE_ID)) return;
+interface StyleEntry {
+  style: HTMLStyleElement;
+  refs: number;
+}
+
+const STYLE_REFS = new WeakMap<Document, StyleEntry>();
+
+function acquireStyle(doc: Document): boolean {
+  if (!doc || typeof doc.getElementById !== 'function') return false;
+  const existing = STYLE_REFS.get(doc);
+  if (existing) {
+    existing.refs++;
+    if (!existing.style.isConnected) {
+      const parent = doc.head ?? doc.documentElement;
+      parent?.appendChild(existing.style);
+    }
+    return true;
+  }
+  const existingEl = doc.getElementById(STYLE_ID) as HTMLStyleElement | null;
+  if (existingEl) {
+    STYLE_REFS.set(doc, { style: existingEl, refs: 1 });
+    return true;
+  }
+  const parent = doc.head ?? doc.documentElement;
+  if (!parent) return false;
   const style = doc.createElement('style');
   style.id = STYLE_ID;
   style.textContent = CSS;
-  (doc.head ?? doc.documentElement).appendChild(style);
+  parent.appendChild(style);
+  STYLE_REFS.set(doc, { style, refs: 1 });
+  return true;
+}
+
+function releaseStyle(doc: Document): void {
+  const entry = STYLE_REFS.get(doc);
+  if (!entry) return;
+  entry.refs--;
+  if (entry.refs <= 0) {
+    STYLE_REFS.delete(doc);
+    entry.style.remove?.();
+  }
+}
+
+function readSafeStorage(win: Window | null | undefined): Storage | null {
+  try {
+    return win?.localStorage ?? null;
+  } catch {
+    return null;
+  }
 }
 
 function resolveUiRoot(host: HTMLElement): HTMLElement | null {
@@ -362,9 +406,10 @@ export function mountA11ySettingsPanel(
   host.replaceChildren();
 
   let built = false;
+  let ownsStyle = false;
   let destroyed = false;
   let active = false;
-  let prefs: A11yPreferences = loadA11yPreferences(win?.localStorage);
+  let prefs: A11yPreferences = loadA11yPreferences(readSafeStorage(win));
   let returnFocusEl: HTMLElement | null = null;
 
   let openBtn: HTMLButtonElement | null = null;
@@ -433,34 +478,54 @@ export function mountA11ySettingsPanel(
   }
 
   function updatePreferences(patch: Partial<A11yPreferences>, announceText?: string): void {
+    if (destroyed) return;
     prefs = normalizeA11yPreferences({ ...prefs, ...patch });
-    saveA11yPreferences(win?.localStorage, prefs);
+    saveA11yPreferences(readSafeStorage(win), prefs);
     syncDomAndHost(announceText);
-    doc.dispatchEvent(new CustomEvent(A11Y_SETTINGS_CHANGE_EVENT, { detail: prefs }));
+    try {
+      doc.dispatchEvent(new CustomEvent(A11Y_SETTINGS_CHANGE_EVENT, { detail: prefs }));
+    } catch {
+      // Isolate preference change listener failures from a11y controls.
+    }
   }
 
   function closeDialog(): void {
     if (!dialog) return;
-    if (dialog.open) {
-      if (typeof dialog.close === 'function') dialog.close();
-      else dialog.removeAttribute('open');
+    if (dialog.open || dialog.hasAttribute('open')) {
+      if (typeof dialog.close === 'function' && dialog.open) {
+        try {
+          dialog.close();
+        } catch {
+          dialog.removeAttribute('open');
+        }
+      } else {
+        dialog.removeAttribute('open');
+      }
     }
     const target = returnFocusEl;
     returnFocusEl = null;
-    if (target?.isConnected && typeof target.focus === 'function') {
+    if (!destroyed && target?.isConnected && typeof target.focus === 'function') {
       target.focus();
     }
   }
 
   function openDialog(): void {
-    if (!dialog) return;
+    if (destroyed || !dialog) return;
     if (!dialog.open) {
       returnFocusEl = (doc.activeElement as HTMLElement | null) ?? openBtn;
-      if (opts?.exitPointerLock) opts.exitPointerLock();
-      else if (doc.pointerLockElement && typeof doc.exitPointerLock === 'function') {
-        doc.exitPointerLock();
+      try {
+        if (opts?.exitPointerLock) opts.exitPointerLock();
+        else if (doc.pointerLockElement && typeof doc.exitPointerLock === 'function') {
+          doc.exitPointerLock();
+        }
+      } catch {
+        // Ignore pointer lock exit errors when opening modal.
       }
-      opts?.releaseGameInput?.();
+      try {
+        opts?.releaseGameInput?.();
+      } catch {
+        // Ignore input release errors when opening modal.
+      }
       if (dialog.isConnected && typeof dialog.showModal === 'function') {
         try {
           dialog.showModal();
@@ -499,7 +564,7 @@ export function mountA11ySettingsPanel(
   function buildDom(): void {
     if (built) return;
     built = true;
-    injectStyle(doc);
+    ownsStyle = acquireStyle(doc);
 
     openSpan = h('span', undefined, 'A11y · 100%') as HTMLSpanElement;
     openBtn = h(
@@ -770,13 +835,22 @@ export function mountA11ySettingsPanel(
   }
 
   function onSettingsEvent(ev: Event): void {
+    if (destroyed || !ev || typeof ev !== 'object') return;
     const clean = normalizeA11ySettingsDetail((ev as CustomEvent).detail);
     if (!clean) return;
     applySnapshot(clean);
   }
 
-  doc.addEventListener(A11Y_SETTINGS_EVENT, onSettingsEvent);
-  doc.dispatchEvent(new CustomEvent(A11Y_SETTINGS_READY_EVENT));
+  try {
+    doc.addEventListener(A11Y_SETTINGS_EVENT, onSettingsEvent);
+  } catch {
+    // Ignore host document listener attachment failures.
+  }
+  try {
+    doc.dispatchEvent(new CustomEvent(A11Y_SETTINGS_READY_EVENT));
+  } catch {
+    // Isolate ready handshake listener failures.
+  }
 
   return {
     applySnapshot,
@@ -787,10 +861,19 @@ export function mountA11ySettingsPanel(
     destroy() {
       if (destroyed) return;
       destroyed = true;
-      doc.removeEventListener(A11Y_SETTINGS_EVENT, onSettingsEvent);
+      built = false;
+      try {
+        doc.removeEventListener(A11Y_SETTINGS_EVENT, onSettingsEvent);
+      } catch {
+        // Ignore host document listener removal failures.
+      }
       closeDialog();
       host.replaceChildren();
       host.hidden = true;
+      if (ownsStyle) {
+        ownsStyle = false;
+        releaseStyle(doc);
+      }
       openBtn = null;
       openSpan = null;
       dialog = null;

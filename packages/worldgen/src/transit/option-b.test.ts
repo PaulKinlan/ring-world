@@ -1,6 +1,6 @@
 // Tests for O'Neill Option B glass-strip transit exclusion, Land-Strip anchoring, 26/26 curated
 // transit corridor profiles, and pluggable generator material honesty (`packages/worldgen/src/transit/`).
-import { TILE_BASE_M } from '@arcward/core';
+import { type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { cylinderPresets, presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
@@ -12,9 +12,12 @@ import {
   isTransitPhaseInOptionBWindow,
   isTransitPosInOneillOptionBWindow,
   isTransitRingPosInOneillOptionBWindow,
+  MAX_TRANSIT_OPTION_B_PAIRS,
+  maxTransitOptionBSnapM,
   resolveTransitOptionBBandPairs,
   snapTransitAbsSToOneillLandStrip,
   TRANSIT_ONEILL_SEAM_MARGIN_PHASE,
+  wrapTransitAbsS,
 } from './option-b.ts';
 import {
   hasCuratedTransitProfile,
@@ -263,5 +266,39 @@ describe("O'Neill Option B transit glass-strip exclusion & Land-Strip anchoring"
       `[worldgen-transit-optionb] check(4096)=${checkM.normalisedMs.toFixed(4)}ms, snap(4096)=${snapM.normalisedMs.toFixed(4)}ms (factor=${snapM.runnerFactor.toFixed(2)})`,
     );
     expect(snapM.normalisedMs).toBeLessThan(8.0);
+  });
+
+  it('normalizes mixed-case ids, caps Option B pairs, wraps extreme ts0 = 1e305 safely, and rejects array inputs', () => {
+    expect(hasCuratedTransitProfile('  SALT-FLATS-V1  ')).toBe(true);
+    expect(resolveGeneratorTransitProfile('  SALT-FLATS-V1  ').generatorId).toBe('salt-flats-v1');
+    expect(resolveGeneratorTransitProfile(123 as unknown as string).generatorId).toBe('ring-v1');
+    expect(resolveTransitProfileForSpec([] as unknown as RingSpec).generatorId).toBe('ring-v1');
+
+    expect(MAX_TRANSIT_OPTION_B_PAIRS).toBe(12);
+    expect(resolveTransitOptionBBandPairs({ ends: 'caps', bands: 1e12 })).toBe(
+      MAX_TRANSIT_OPTION_B_PAIRS,
+    );
+    expect(
+      resolveTransitOptionBBandPairs({ ends: 'caps', generator: '  ONEILL-BANDED-V1  ' }),
+    ).toBe(3);
+    expect(resolveTransitOptionBBandPairs([] as unknown as RingSpec)).toBe(0);
+    expect(isTransitPhaseInOptionBWindow(0.75, Number.NaN)).toBe(false);
+    expect(maxTransitOptionBSnapM(20_480, Number.POSITIVE_INFINITY)).toBe(0);
+
+    const spec = ringSpecFromName('tr-extreme-ts0', cylinderPresets.islandThreeBanded).spec;
+    const C = spec.circumferenceM;
+    const wrapped = wrapTransitAbsS(1e305, 8, C);
+    expect(Number.isFinite(wrapped)).toBe(true);
+    expect(wrapped).toBeGreaterThanOrEqual(0);
+    expect(wrapped).toBeLessThan(C);
+    expect(Object.is(wrapTransitAbsS(0, -0, C), 0)).toBe(true);
+    expect(
+      isTransitRingPosInOneillOptionBWindow(spec, { ts0: 1e305, s: C / 12 - wrapped + 8 }),
+    ).toBe(false);
+    expect(
+      isTransitRingPosInOneillOptionBWindow(spec, { ts0: 1e305, s: (3 * C) / 12 - wrapped + 8 }),
+    ).toBe(true);
+    expect(isTransitRingPosInOneillOptionBWindow(spec, [] as unknown as RingPos)).toBe(true);
+    expect(snapTransitAbsSToOneillLandStrip([] as unknown as RingSpec, 100)).toBe(0);
   });
 });

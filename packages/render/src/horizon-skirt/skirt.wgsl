@@ -39,13 +39,13 @@ alias skf16 = f32;
 alias skvec3 = vec3<f32>;
 
 // NaN- and +Inf-safe hue-preserving HDR cap (SKIRT_HDR_CAP = 8.0) matching TerrainPass headroom.
+// Uses ordered comparisons (>= 0.0 and <= 1e20) rather than self-equality so Apple Metal 3 -ffast-math cannot fold NaN checks away.
 fn skirtClampHdr(rgb: vec3<f32>) -> vec3<f32> {
-  let finite = vec3<f32>(
-    select(0.0, rgb.r, rgb.r == rgb.r),
-    select(0.0, rgb.g, rgb.g == rgb.g),
-    select(0.0, rgb.b, rgb.b == rgb.b),
+  let clean = select(
+    select(vec3<f32>(0.0), vec3<f32>(1e20), rgb > vec3<f32>(1e20)),
+    rgb,
+    (rgb >= vec3<f32>(0.0)) & (rgb <= vec3<f32>(1e20)),
   );
-  let clean = clamp(finite, vec3<f32>(0.0), vec3<f32>(1e20));
   let peak = max(clean.r, max(clean.g, clean.b));
   let scale = select(1.0, SKIRT_HDR_CAP / max(peak, SKIRT_HDR_CAP), peak > SKIRT_HDR_CAP);
   return clean * scale;
@@ -270,16 +270,26 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let waterWeight = select(0.0, skirtWaterWeight(ov.a), !SKIRT_USE_SPEC || SKIRT_HAS_WATER);
 
   let sunDir = frame.sunDir.xyz;
-  let sunVis = clamp(select(0.0, frame.sunDir.w, frame.sunDir.w == frame.sunDir.w), 0.0, 1.0);
-  let rawSun = frame.sunColor.rgb;
-  let finiteSun = vec3<f32>(
-    select(0.0, rawSun.r, rawSun.r == rawSun.r),
-    select(0.0, rawSun.g, rawSun.g == rawSun.g),
-    select(0.0, rawSun.b, rawSun.b == rawSun.b),
+  let rawSunVis = frame.sunDir.w;
+  let sunVis = select(
+    select(0.0, 1.0, rawSunVis > 1.0),
+    rawSunVis,
+    rawSunVis >= 0.0 && rawSunVis <= 1.0,
   );
-  let sunCol = clamp(finiteSun, vec3<f32>(0.0), vec3<f32>(1e12));
+  let rawSun = frame.sunColor.rgb;
+  let sunCol = select(
+    select(vec3<f32>(0.0), vec3<f32>(1e12), rawSun > vec3<f32>(1e12)),
+    rawSun,
+    (rawSun >= vec3<f32>(0.0)) & (rawSun <= vec3<f32>(1e12)),
+  );
   let sunColH = skvec3(min(sunCol, vec3<f32>(16.0)));
-  let tintH = skvec3(clamp(skirt.tint.xyz, vec3<f32>(0.0), vec3<f32>(16.0)));
+  let rawTint = skirt.tint.xyz;
+  let safeTint = select(
+    select(vec3<f32>(0.0), vec3<f32>(16.0), rawTint > vec3<f32>(16.0)),
+    rawTint,
+    (rawTint >= vec3<f32>(0.0)) & (rawTint <= vec3<f32>(16.0)),
+  );
+  let tintH = skvec3(safeTint);
   let hasAir = select(skirt.tex.w, select(0.0, 1.0, SKIRT_HAS_AIR), SKIRT_USE_SPEC);
   let nightFill = vec3<f32>(0.008, 0.011, 0.018);
   var skyLight: f32 = 0.0;

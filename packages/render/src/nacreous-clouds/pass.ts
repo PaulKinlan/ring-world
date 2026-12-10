@@ -85,6 +85,13 @@ export class NacreousCloudsPass implements RenderPass {
   #usingF16 = false;
 
   readonly #uniforms = new Float32Array(NACREOUS_CLOUDS_UNIFORM_FLOATS);
+  readonly #uniformU32 = new Uint32Array(
+    this.#uniforms.buffer,
+    this.#uniforms.byteOffset,
+    NACREOUS_CLOUDS_UNIFORM_FLOATS,
+  );
+  readonly #lastUniformU32 = new Uint32Array(NACREOUS_CLOUDS_UNIFORM_FLOATS);
+  #hasUploadedUniforms = false;
   readonly #scratch = createNacreousCloudsScratch();
   readonly #colorAttachment: GPURenderPassColorAttachment = {
     view: undefined as unknown as GPUTextureView,
@@ -103,6 +110,8 @@ export class NacreousCloudsPass implements RenderPass {
   lastSkipReason: NacreousCloudsSkipReason = 'uninitialized';
   /** True when the last active draw coalesced into `ctx.sharedColorPass`. */
   lastCoalesced = false;
+  /** Uniform bytes uploaded via `writeBuffer` on the last frame (`0` on skip or steady-state dedup). */
+  lastUploadedBytes = 0;
 
   constructor(opts: NacreousCloudsOptions = {}) {
     this.#reducedMotion = Boolean(opts.reducedMotion);
@@ -138,13 +147,8 @@ export class NacreousCloudsPass implements RenderPass {
 
     let paramsBuffer: GPUBuffer | null = null;
     try {
-      const hasF16 =
+      const wantsF16 =
         typeof device.features?.has === 'function' && device.features.has('shader-f16');
-      const code = hasF16 ? NACREOUS_CLOUDS_SHADER_F16_WGSL : NACREOUS_CLOUDS_SHADER_WGSL;
-      const module = device.createShaderModule({
-        label: hasF16 ? 'nacreous-clouds.f16' : 'nacreous-clouds',
-        code,
-      });
       const layout = device.createBindGroupLayout({
         label: 'nacreous-clouds',
         entries: [
@@ -175,37 +179,76 @@ export class NacreousCloudsPass implements RenderPass {
           },
         },
       ];
-      const depthlessDesc: GPURenderPipelineDescriptor = {
-        label: 'nacreous-clouds',
-        layout: pipelineLayout,
-        vertex: { module, entryPoint: 'vs', constants: { NC_HW_DEPTH: 0 } },
-        fragment: { module, entryPoint: 'fs', constants: { NC_HW_DEPTH: 0 }, targets },
-        primitive: { topology: 'triangle-list', cullMode: 'none' },
-      };
-      const readOnlyDepthDesc: GPURenderPipelineDescriptor = {
-        label: 'nacreous-clouds (ro-depth, hw-z)',
-        layout: pipelineLayout,
-        vertex: { module, entryPoint: 'vs', constants: { NC_HW_DEPTH: 1 } },
-        fragment: { module, entryPoint: 'fs', constants: { NC_HW_DEPTH: 1 }, targets },
-        primitive: { topology: 'triangle-list', cullMode: 'none' },
-        depthStencil: {
-          format: SCENE_DEPTH_FORMAT,
-          depthWriteEnabled: false,
-          depthCompare: 'greater-equal',
-        },
+
+      const compilePipe = async (desc: GPURenderPipelineDescriptor): Promise<GPURenderPipeline> => {
+        if (typeof device.createRenderPipelineAsync === 'function') {
+          try {
+            return await device.createRenderPipelineAsync(desc);
+          } catch (asyncErr) {
+            if (this.#initToken !== token || this.#destroyed) throw asyncErr;
+            if (typeof device.createRenderPipeline === 'function') {
+              return device.createRenderPipeline(desc);
+            }
+            throw asyncErr;
+          }
+        }
+        return device.createRenderPipeline(desc);
       };
 
-      const compilePipe = (desc: GPURenderPipelineDescriptor): Promise<GPURenderPipeline> =>
-        typeof device.createRenderPipelineAsync === 'function'
-          ? device.createRenderPipelineAsync(desc)
-          : Promise.resolve(device.createRenderPipeline(desc));
+      const buildPipelines = async (
+        enableF16: boolean,
+      ): Promise<{
+        depthlessPipe: GPURenderPipeline;
+        readOnlyDepthPipe: GPURenderPipeline;
+      } | null> => {
+        const code = enableF16 ? NACREOUS_CLOUDS_SHADER_F16_WGSL : NACREOUS_CLOUDS_SHADER_WGSL;
+        const module = device.createShaderModule({
+          label: enableF16 ? 'nacreous-clouds.f16' : 'nacreous-clouds',
+          code,
+        });
+        const depthlessDesc: GPURenderPipelineDescriptor = {
+          label: 'nacreous-clouds',
+          layout: pipelineLayout,
+          vertex: { module, entryPoint: 'vs', constants: { NC_HW_DEPTH: 0 } },
+          fragment: { module, entryPoint: 'fs', constants: { NC_HW_DEPTH: 0 }, targets },
+          primitive: { topology: 'triangle-list', cullMode: 'none' },
+        };
+        const readOnlyDepthDesc: GPURenderPipelineDescriptor = {
+          label: 'nacreous-clouds (ro-depth, hw-z)',
+          layout: pipelineLayout,
+          vertex: { module, entryPoint: 'vs', constants: { NC_HW_DEPTH: 1 } },
+          fragment: { module, entryPoint: 'fs', constants: { NC_HW_DEPTH: 1 }, targets },
+          primitive: { topology: 'triangle-list', cullMode: 'none' },
+          depthStencil: {
+            format: SCENE_DEPTH_FORMAT,
+            depthWriteEnabled: false,
+            depthCompare: 'greater-equal',
+          },
+        };
+        const depthlessPipe = await compilePipe(depthlessDesc);
+        if (this.#initToken !== token || this.#destroyed) {
+          return null;
+        }
+        const readOnlyDepthPipe = await compilePipe(readOnlyDepthDesc);
+        if (this.#initToken !== token || this.#destroyed) {
+          return null;
+        }
+        return { depthlessPipe, readOnlyDepthPipe };
+      };
 
-      const depthlessPipe = await compilePipe(depthlessDesc);
-      if (this.#initToken !== token || this.#destroyed) {
-        return;
+      let hasF16 = wantsF16;
+      let built: {
+        depthlessPipe: GPURenderPipeline;
+        readOnlyDepthPipe: GPURenderPipeline;
+      } | null;
+      try {
+        built = await buildPipelines(hasF16);
+      } catch (err) {
+        if (!hasF16 || this.#initToken !== token || this.#destroyed) throw err;
+        hasF16 = false;
+        built = await buildPipelines(false);
       }
-      const readOnlyDepthPipe = await compilePipe(readOnlyDepthDesc);
-      if (this.#initToken !== token || this.#destroyed) {
+      if (!built || this.#initToken !== token || this.#destroyed) {
         return;
       }
 
@@ -214,13 +257,19 @@ export class NacreousCloudsPass implements RenderPass {
         size: NACREOUS_CLOUDS_UNIFORM_BYTES,
         usage: BUFFER_USAGE_UNIFORM | BUFFER_USAGE_COPY_DST,
       });
+      if (this.#initToken !== token || this.#destroyed) {
+        safeDestroy(paramsBuffer);
+        return;
+      }
 
       this.#device = device;
       this.#layout = layout;
-      this.#pipeline = depthlessPipe;
-      this.#readOnlyDepthPipeline = readOnlyDepthPipe;
+      this.#pipeline = built.depthlessPipe;
+      this.#readOnlyDepthPipeline = built.readOnlyDepthPipe;
       this.#paramsBuffer = paramsBuffer;
+      this.#hasUploadedUniforms = false;
       this.#usingF16 = hasF16;
+      this.lastUploadedBytes = 0;
     } catch (err) {
       safeDestroy(paramsBuffer);
       if (this.#initToken === token) {
@@ -237,27 +286,34 @@ export class NacreousCloudsPass implements RenderPass {
   encode(ctx: FrameContext): void {
     this.lastDrawCalls = 0;
     this.lastCoalesced = false;
+    this.lastUploadedBytes = 0;
 
     const device = this.#device;
     const pipeline = this.#pipeline;
     const paramsBuffer = this.#paramsBuffer;
+    const layout = this.#layout;
     const ring = ctx?.ring ?? this.#ring;
+    const hifiCtx = ctx as HifiFrameContext;
+    const shared = hifiCtx?.sharedColorPass;
+    const sharedPipe =
+      pipeline && resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
     if (
       this.#destroyed ||
       !device ||
       !pipeline ||
       !paramsBuffer ||
+      !layout ||
       !ring ||
       !ctx?.view ||
       !ctx.frameUniforms ||
       !ctx.depthView ||
-      !ctx.encoder
+      (!sharedPipe &&
+        (!ctx.colorView || !ctx.encoder || typeof ctx.encoder.beginRenderPass !== 'function'))
     ) {
       this.lastSkipReason = 'uninitialized';
       return;
     }
 
-    const hifiCtx = ctx as HifiFrameContext;
     const targetW = hifiCtx.targets?.internalWidth;
     const targetH = hifiCtx.targets?.internalHeight;
     const rawW =
@@ -284,37 +340,38 @@ export class NacreousCloudsPass implements RenderPass {
       return;
     }
 
-    const shared = hifiCtx.sharedColorPass;
-    const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
-    if (
-      !(shared && sharedPipe) &&
-      (!ctx.colorView || typeof ctx.encoder.beginRenderPass !== 'function')
-    ) {
-      this.lastSkipReason = 'uninitialized';
-      return;
-    }
-
     this.lastSkipReason = 'active';
 
-    device.queue.writeBuffer(
-      paramsBuffer,
-      0,
-      this.#uniforms.buffer,
-      this.#uniforms.byteOffset,
-      NACREOUS_CLOUDS_UNIFORM_BYTES,
-    );
+    let uniformsDirty = !this.#hasUploadedUniforms;
+    if (!uniformsDirty) {
+      for (let i = 0; i < NACREOUS_CLOUDS_UNIFORM_FLOATS; i++) {
+        if (this.#uniformU32[i] !== this.#lastUniformU32[i]) {
+          uniformsDirty = true;
+          break;
+        }
+      }
+    }
+    if (uniformsDirty) {
+      device.queue.writeBuffer(
+        paramsBuffer,
+        0,
+        this.#uniforms.buffer,
+        this.#uniforms.byteOffset,
+        NACREOUS_CLOUDS_UNIFORM_BYTES,
+      );
+      this.#lastUniformU32.set(this.#uniformU32);
+      this.#hasUploadedUniforms = true;
+      this.lastUploadedBytes = NACREOUS_CLOUDS_UNIFORM_BYTES;
+    }
 
     if (
       !this.#bindGroup ||
       this.#boundFrameUniforms !== ctx.frameUniforms ||
       this.#boundDepthView !== ctx.depthView
     ) {
-      if (!this.#layout) {
-        return;
-      }
       this.#bindGroup = device.createBindGroup({
         label: 'nacreous-clouds',
-        layout: this.#layout,
+        layout,
         entries: [
           { binding: 0, resource: { buffer: ctx.frameUniforms } },
           { binding: 1, resource: { buffer: paramsBuffer } },
@@ -371,6 +428,8 @@ export class NacreousCloudsPass implements RenderPass {
     this.#depthAttachment.view = undefined as unknown as GPUTextureView;
     this.#device = null;
     this.#usingF16 = false;
+    this.#hasUploadedUniforms = false;
+    this.lastUploadedBytes = 0;
   }
 }
 

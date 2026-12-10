@@ -324,6 +324,28 @@ export type WorldMarkingsActionDetail =
       readonly type: 'eraseNearest';
     };
 
+/** Hard upper bound on sanitized single-line text fields in world-markings payloads. */
+export const MAX_WORLD_MARKINGS_TEXT_LEN = 160;
+
+function own(obj: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
+
+function stripControlChars(raw: string): string {
+  let out = '';
+  for (let i = 0; i < raw.length; i++) {
+    const code = raw.charCodeAt(i);
+    if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) continue;
+    out += raw[i];
+  }
+  return out;
+}
+
+function cleanText(raw: string, maxLen = MAX_WORLD_MARKINGS_TEXT_LEN): string {
+  const cleaned = stripControlChars(raw).trim();
+  return cleaned.length > maxLen ? cleaned.slice(0, maxLen) : cleaned;
+}
+
 function finiteIntNonNeg(raw: unknown, fallback = 0): number {
   if (typeof raw !== 'number' || !Number.isFinite(raw)) return fallback;
   const clamped = Math.max(0, Math.round(raw));
@@ -335,58 +357,75 @@ export function normalizeWorldMarkingsDetail(raw: unknown): WorldMarkingsPanelDe
   const d = raw as Record<string, unknown>;
 
   let counts: WorldMarkingsCounts | undefined;
-  if (d.counts && typeof d.counts === 'object' && !Array.isArray(d.counts)) {
-    const c = d.counts as Record<string, unknown>;
+  const rawCounts = own(d, 'counts');
+  if (rawCounts && typeof rawCounts === 'object' && !Array.isArray(rawCounts)) {
+    const c = rawCounts as Record<string, unknown>;
+    const rawNearby = own(c, 'nearbyCount');
     counts = {
-      ringCount: finiteIntNonNeg(c.ringCount, 0),
-      maxRing: Math.max(1, finiteIntNonNeg(c.maxRing, 256)),
-      cellCount: finiteIntNonNeg(c.cellCount, 0),
-      maxCell: Math.max(1, finiteIntNonNeg(c.maxCell, 32)),
-      nearbyCount: c.nearbyCount !== undefined ? finiteIntNonNeg(c.nearbyCount, 0) : undefined,
+      ringCount: finiteIntNonNeg(own(c, 'ringCount'), 0),
+      maxRing: Math.max(1, finiteIntNonNeg(own(c, 'maxRing'), 256)),
+      cellCount: finiteIntNonNeg(own(c, 'cellCount'), 0),
+      maxCell: Math.max(1, finiteIntNonNeg(own(c, 'maxCell'), 32)),
+      nearbyCount: rawNearby !== undefined ? finiteIntNonNeg(rawNearby, 0) : undefined,
     };
   }
 
   let statusMessage: WorldMarkingsStatusMessage | null | undefined;
-  if ('statusMessage' in d && d.statusMessage !== undefined) {
-    if (d.statusMessage === null) {
+  const rawStatus = own(d, 'statusMessage');
+  if (rawStatus !== undefined) {
+    if (rawStatus === null) {
       statusMessage = null;
-    } else if (typeof d.statusMessage === 'object' && !Array.isArray(d.statusMessage)) {
-      const s = d.statusMessage as Record<string, unknown>;
-      if (typeof s.text === 'string') {
+    } else if (typeof rawStatus === 'object' && !Array.isArray(rawStatus)) {
+      const s = rawStatus as Record<string, unknown>;
+      const rawText = own(s, 'text');
+      if (typeof rawText === 'string') {
+        const rawNonce = own(s, 'nonce');
         statusMessage = {
-          kind: s.kind === 'error' ? 'error' : 'info',
-          text: s.text,
-          nonce: typeof s.nonce === 'number' && Number.isFinite(s.nonce) ? s.nonce : undefined,
+          kind: own(s, 'kind') === 'error' ? 'error' : 'info',
+          text: cleanText(rawText),
+          nonce:
+            typeof rawNonce === 'number' && Number.isFinite(rawNonce)
+              ? rawNonce === 0
+                ? 0
+                : rawNonce
+              : undefined,
         };
       }
     }
   }
 
+  const rawToggle = own(d, 'toggleDialogNonce');
   const toggleDialogNonce =
-    typeof d.toggleDialogNonce === 'number' && Number.isFinite(d.toggleDialogNonce)
-      ? d.toggleDialogNonce === 0
+    typeof rawToggle === 'number' && Number.isFinite(rawToggle)
+      ? rawToggle === 0
         ? 0
-        : d.toggleDialogNonce
+        : rawToggle
       : undefined;
+  const rawOpen = own(d, 'openDialogNonce');
   const openDialogNonce =
-    typeof d.openDialogNonce === 'number' && Number.isFinite(d.openDialogNonce)
-      ? d.openDialogNonce === 0
+    typeof rawOpen === 'number' && Number.isFinite(rawOpen)
+      ? rawOpen === 0
         ? 0
-        : d.openDialogNonce
+        : rawOpen
       : undefined;
 
+  const rawCanErase = own(d, 'canEraseNearest');
+  const rawNearest = own(d, 'nearestLabel');
+  let nearestLabel: string | null | undefined;
+  if (rawNearest === null) {
+    nearestLabel = null;
+  } else if (typeof rawNearest === 'string') {
+    const cleaned = cleanText(rawNearest);
+    nearestLabel = cleaned.length > 0 ? cleaned : null;
+  }
+
   return {
-    active: Boolean(d.active),
+    active: Boolean(own(d, 'active')),
     toggleDialogNonce,
     openDialogNonce,
     counts,
-    canEraseNearest: typeof d.canEraseNearest === 'boolean' ? d.canEraseNearest : undefined,
-    nearestLabel:
-      d.nearestLabel === null
-        ? null
-        : typeof d.nearestLabel === 'string'
-          ? d.nearestLabel
-          : undefined,
+    canEraseNearest: typeof rawCanErase === 'boolean' ? rawCanErase : undefined,
+    nearestLabel,
     statusMessage,
   };
 }

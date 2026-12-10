@@ -184,6 +184,7 @@ describe('snow-squalls WebGPU browser tests', () => {
     view.set({ timeS: 55 }, true);
     const rm1 = await captureFrame(renderer);
     expect(maxByteDiff(rm0.rgba, rm1.rgba)).toBe(0);
+    expect(pass.lastUploadedBytes).toBe(0);
     pass.setReducedMotion(false);
 
     // 3. Warm/arid generator (`desert-dunes-v1`) strict 0-draw / 0-px skip.

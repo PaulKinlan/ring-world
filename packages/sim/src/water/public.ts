@@ -10,6 +10,7 @@ export {
   getWaterState,
   isSimWaterPosInOneillWindow,
   isSimWaterVacuumRing,
+  MAX_SIM_WATER_OPTION_B_PAIRS,
   NO_SIM_WATER_FLAG,
   resolveSimWaterOptionBBandPairs,
   SIM_WATER_FLAG,
@@ -18,4 +19,5 @@ export {
   type WaterMode,
   type WaterState,
   waterEnabled,
+  wrapSimWaterAbsS,
 } from './state.ts';

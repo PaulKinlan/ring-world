@@ -4,7 +4,13 @@ import { FieldJournalLog, type FieldJournalSnapshot } from '@arcward/sim';
 import { FIELD_JOURNAL_EVENT, type FieldJournalPanelDetail } from '@arcward/ui';
 import { describe, expect, it, vi } from 'vitest';
 import type { App } from '../app.ts';
-import { attachFieldJournal, shouldIgnoreJournalHotkey } from './boot.ts';
+import {
+  attachFieldJournal,
+  parseSafeJournalOrigin,
+  safeFieldJournalDeltaS,
+  shouldIgnoreJournalHotkey,
+  wrapFieldJournalAbsS,
+} from './boot.ts';
 import type { FieldJournalStore } from './store.ts';
 
 function makeFakeDoc() {
@@ -342,6 +348,66 @@ describe('apps/web/src/journal/boot hardening (#1939)', () => {
     expect(() =>
       doc.dispatchEvent(new CustomEvent('arcward:field-journal-action', { detail: [] })),
     ).not.toThrow();
+    ctrl.stop();
+  });
+
+  it('sanitizes journal origin, wraps extreme ts0/s without overflow, and guards deep composedPath & prototype action detail', () => {
+    expect(parseSafeJournalOrigin('https://arcward.app/ring')).toBe('https://arcward.app');
+    expect(parseSafeJournalOrigin('http://localhost:5173')).toBe('http://localhost:5173');
+    expect(parseSafeJournalOrigin('javascript:alert(1)')).toBe('https://arcward.app');
+    expect(parseSafeJournalOrigin('https://arcward.app\u0000')).toBe('https://arcward.app');
+    expect(parseSafeJournalOrigin('https://arcward.app\u0085')).toBe('https://arcward.app');
+
+    const circM = 1_048_576;
+    const hugeA: RingPos = { ts0: 1e305, s: 1e308, u: 0, h: 10 };
+    const hugeB: RingPos = { ts0: -1e305, s: -1e308, u: 0, h: 10 };
+    expect(Number.isFinite(wrapFieldJournalAbsS(hugeA, circM))).toBe(true);
+    expect(Number.isFinite(safeFieldJournalDeltaS(hugeA, hugeB, circM))).toBe(true);
+
+    expect(
+      shouldIgnoreJournalHotkey(
+        {
+          defaultPrevented: false,
+          repeat: false,
+          ctrlKey: false,
+          metaKey: false,
+          altKey: false,
+          shiftKey: false,
+          target: null,
+          composedPath: () => [{ tagName: 'SPAN' }, { tagName: 'INPUT', type: 'text' }],
+        },
+        {} as unknown as Document,
+      ),
+    ).toBe(true);
+    expect(
+      shouldIgnoreJournalHotkey(
+        {
+          defaultPrevented: false,
+          repeat: false,
+          ctrlKey: false,
+          metaKey: false,
+          altKey: false,
+          shiftKey: false,
+          target: null,
+        },
+        {
+          body: { classList: { contains: (c: string) => c === 'aw-clean' } },
+        } as unknown as Document,
+      ),
+    ).toBe(true);
+
+    const { spec } = ringSpecFromName('amber-hollow', presets.small);
+    const doc = makeFakeDoc();
+    const app = makeFakeApp(spec);
+    const ctrl = attachFieldJournal(app as unknown as App, {
+      doc: doc as unknown as Document,
+      origin: 'javascript:alert(1)',
+      provinceIdAt: () => -1,
+    });
+    const before = doc.dispatched.length;
+    const protoDetail = Object.create({ action: 'log-entry', kind: 'postcard' });
+    doc.dispatchEvent(new CustomEvent('arcward:field-journal-action', { detail: protoDetail }));
+    expect(doc.dispatched.length).toBe(before);
     ctrl.stop();
   });
 });

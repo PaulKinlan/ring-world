@@ -8,6 +8,25 @@ alias swvec3 = vec3<f32>;
 const SW_TWO_PI: f32 = 6.283185307179586;
 const SW_HDR_CAP: f32 = 1.45;
 
+// Metal-3 fast-math-safe ordered finite bounds (never use self-inequality).
+fn swSafeF16Vec3(v: vec3<f32>) -> swvec3 {
+  return swvec3(vec3<f32>(
+    select(0.0, v.x, v.x >= -60000.0 && v.x <= 60000.0),
+    select(0.0, v.y, v.y >= -60000.0 && v.y <= 60000.0),
+    select(0.0, v.z, v.z >= -60000.0 && v.z <= 60000.0),
+  ));
+}
+
+fn clampStarwellHdr(rgb: vec3<f32>) -> vec3<f32> {
+  let safe = vec3<f32>(
+    select(0.0, rgb.x, rgb.x >= 0.0 && rgb.x <= 1e20),
+    select(0.0, rgb.y, rgb.y >= 0.0 && rgb.y <= 1e20),
+    select(0.0, rgb.z, rgb.z >= 0.0 && rgb.z <= 1e20),
+  );
+  let peak = max(safe.x, max(safe.y, safe.z));
+  return select(safe, safe * (SW_HDR_CAP / max(peak, 1e-6)), peak > SW_HDR_CAP);
+}
+
 struct StarwellUniforms {
   // x: active count, y: timeS, z: reducedMotion (0 or 1), w: pulseHz (<= 0.25 Hz)
   info: vec4<f32>,
@@ -58,7 +77,7 @@ fn swBeamPalette(kindId: f32, vFrac: f32) -> vec3<f32> {
 @vertex
 fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOut {
   var out: VOut;
-  out.pos = vec4<f32>(0.0, 0.0, -1.0, 1.0);
+  out.pos = vec4<f32>(2.0, 2.0, 0.0, 1.0);
   out.uv = vec2<f32>(0.0);
   out.color = vec3<f32>(0.0);
   out.phase = 0.0;
@@ -103,25 +122,25 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
 
   let axis = topRel - baseRel;
   let axisLen2 = dot(axis, axis);
-  if (axisLen2 <= 1e-8) {
+  if (!(axisLen2 > 1e-8 && axisLen2 <= 1e20)) {
     return out;
   }
   let axisDir = axis * inverseSqrt(axisLen2);
 
   let midRel = 0.5 * (baseRel + topRel);
   let midLen2 = dot(midRel, midRel);
-  if (midLen2 <= 1e-8) {
+  if (!(midLen2 > 1e-8 && midLen2 <= 1e20)) {
     return out;
   }
   let toCam = -midRel * inverseSqrt(midLen2);
 
   var side = cross(axisDir, toCam);
   let sideLen2 = dot(side, side);
-  if (sideLen2 > 1e-8) {
+  if (sideLen2 > 1e-8 && sideLen2 <= 1e20) {
     side = side * inverseSqrt(sideLen2);
   } else {
     let fallbackLen2 = dot(sw.camRightSky.xyz, sw.camRightSky.xyz);
-    if (fallbackLen2 > 1e-8) {
+    if (fallbackLen2 > 1e-8 && fallbackLen2 <= 1e20) {
       side = sw.camRightSky.xyz * inverseSqrt(fallbackLen2);
     } else {
       side = vec3<f32>(1.0, 0.0, 0.0);
@@ -134,7 +153,13 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
   let worldPos = mix(baseRel, topRel, vFrac) + side * (uCoord * widthM);
 
   let clip = frame.viewProj * vec4<f32>(worldPos, 1.0);
-  if (clip.w <= 1e-4) {
+  if (
+    !(clip.w > 1e-4 &&
+      clip.w <= 1e20 &&
+      abs(clip.x) <= 1e20 &&
+      abs(clip.y) <= 1e20 &&
+      abs(clip.z) <= 1e20)
+  ) {
     return out;
   }
 
@@ -162,7 +187,8 @@ fn swMoteHash(cell: vec2<f32>) -> f32 {
 
 @fragment
 fn fs(in: VOut) -> @location(0) vec4<f32> {
-  let u2 = in.uv.x * in.uv.x;
+  let rawU2 = in.uv.x * in.uv.x;
+  let u2 = select(2.0, rawU2, rawU2 >= 0.0 && rawU2 <= 1e20);
   if (u2 >= 1.0) {
     return vec4<f32>(0.0);
   }
@@ -173,7 +199,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   }
   let px = clamp(vec2<i32>(in.pos.xy), vec2<i32>(0), dims - vec2<i32>(1));
   let sceneDepth = textureLoad(depthTex, px, 0);
-  if (in.pos.z < sceneDepth) {
+  if (sceneDepth >= 0.0 && sceneDepth <= 1.0 && in.pos.z < sceneDepth) {
     return vec4<f32>(0.0);
   }
 
@@ -212,8 +238,6 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     }
   }
 
-  let rawRgb = vec3<f32>(swvec3(in.color) * energy);
-  let peak = max(rawRgb.r, max(rawRgb.g, rawRgb.b));
-  let clampedRgb = select(rawRgb, rawRgb * (SW_HDR_CAP / peak), peak > SW_HDR_CAP);
+  let clampedRgb = clampStarwellHdr(vec3<f32>(swSafeF16Vec3(in.color) * energy));
   return vec4<f32>(clampedRgb, 0.0);
 }

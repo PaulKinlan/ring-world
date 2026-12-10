@@ -37,5 +37,12 @@ describe('perf-hud quality readout formatting (#300)', () => {
         dpr: 1,
       }),
     ).toBe('1280×720');
+
+    // Prototype-inherited quality/dimensions must not leak into the readout.
+    expect(
+      formatBackingResolution(
+        Object.create({ quality: 'high', width: 1920, height: 1080, dpr: 2 }),
+      ),
+    ).toBe('');
   });
 });

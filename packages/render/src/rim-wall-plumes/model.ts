@@ -1,7 +1,6 @@
 // Zero-allocation placement, Option B Land-Strip condensation gating, vacuum honesty &
 // CPU frustum culling for M4/M6 Rim-Wall Orographic Condensation Plumes & End-Cap Vapor Cascades.
 import { floorMod, type RingSpec } from '@arcward/core';
-import { windowBandPairCount } from '../sky/oneill.ts';
 import {
   isRimWallPlumeInOneillWindow,
   isRimWallPlumesVacuum,
@@ -14,6 +13,7 @@ import {
   type RimWallPlumesPackResult,
   type RimWallPlumesScratch,
   resolveRimWallPlumesHabitatMode,
+  rimWallPlumesBandPairCount,
 } from './types.ts';
 import { packRimWallPlumesWasm } from './wasm/runtime.ts';
 
@@ -108,7 +108,8 @@ export function packRimWallPlumesInto(
     outResult.skipReason = 'disabled';
     return outResult;
   }
-  if (ring.condition === 'wrecked') {
+  const condRaw = (ring as RingSpec & { condition?: unknown }).condition;
+  if (typeof condRaw === 'string' && condRaw.trim().toLowerCase() === 'wrecked') {
     outResult.skipReason = 'wrecked';
     return outResult;
   }
@@ -187,7 +188,7 @@ export function packRimWallPlumesInto(
     ? Math.max(220, Math.min(2600, radiusM * RIM_WALL_PLUMES_ONEILL_CEIL_FRAC))
     : 5200;
 
-  const pairs = habitatMode === 'oneill-option-b' ? windowBandPairCount(ring) : 0;
+  const pairs = habitatMode === 'oneill-option-b' ? rimWallPlumesBandPairCount(ring) : 0;
   const safeCircWasm = Number.isFinite(circM) && circM > 0 ? circM : 0;
   if (
     Number.isFinite(baseCellS) &&

@@ -309,4 +309,106 @@ describe('weather-audio — precipitation textures, silence guarantees & rolling
     );
     expect(perBlockNorm).toBeLessThan(2.5);
   });
+
+  it('guards nullish opts, closed ctx, per-URL cache, NaN thunder args, onprocessorerror & zero-alloc mono worklet > 128 frames', async () => {
+    const closedCtx = {
+      state: 'closed',
+      audioWorklet: { addModule: vi.fn(async () => {}) },
+      destination: {},
+    } as unknown as BaseAudioContext;
+    const closedHandle = startStormFrontAudio(closedCtx, null, null);
+    await expect(closedHandle.ready).rejects.toThrow(/closed/i);
+    expect(closedCtx.audioWorklet.addModule).not.toHaveBeenCalled();
+
+    const addModule = vi.fn(async () => {});
+    const posted: Array<Record<string, unknown>> = [];
+    const closePort = vi.fn();
+    const capturedNodes: Array<{
+      onprocessorerror: ((ev: Event) => void) | null;
+      port: { onmessage: ((ev: MessageEvent) => void) | null };
+    }> = [];
+    vi.stubGlobal(
+      'AudioWorkletNode',
+      class FakeNode {
+        onprocessorerror: ((ev: Event) => void) | null = null;
+        readonly port = {
+          onmessage: null as ((ev: MessageEvent) => void) | null,
+          postMessage: (m: Record<string, unknown>) => posted.push(m),
+          close: closePort,
+        };
+        constructor() {
+          capturedNodes.push(this);
+        }
+        connect() {}
+        disconnect() {}
+      },
+    );
+    const ctx = {
+      state: 'running',
+      audioWorklet: { addModule },
+      destination: {},
+    } as unknown as BaseAudioContext;
+    const h1 = startStormFrontAudio(ctx, null, { workletUrl: 'https://example.test/storm-a.js' });
+    await h1.ready;
+    const h2 = startStormFrontAudio(ctx, null, { workletUrl: 'https://example.test/storm-b.js' });
+    await h2.ready;
+    expect(addModule).toHaveBeenCalledTimes(2);
+
+    // Non-finite thunder arguments are sanitized before posting to the worklet.
+    const delay = h2.triggerThunder(Number.NaN, Number.POSITIVE_INFINITY, Number.NaN);
+    expect(Number.isFinite(delay)).toBe(true);
+    const thunderMsg = posted.find((m) => m.type === 'thunder');
+    expect(thunderMsg?.distanceM).toBe(1_500);
+    expect(thunderMsg?.azimuthRad).toBe(0);
+    expect(thunderMsg?.intensity).toBe(1);
+
+    const pendingStats = h2.stats();
+    capturedNodes[capturedNodes.length - 1]?.onprocessorerror?.(new Event('processorerror'));
+    expect((await pendingStats).blocks).toBe(0);
+    expect(closePort).toHaveBeenCalled();
+    h1.stop();
+    h2.stop();
+
+    // Verify worklet zero-alloc 1-channel >128-frame processing & malformed output safety.
+    type ProcCtor = new (
+      opts?: AudioWorkletNodeOptions,
+    ) => {
+      process(inputs: Float32Array[][], outputs: Float32Array[][]): boolean;
+    };
+    let Ctor: ProcCtor | null = null;
+    class StubProc {
+      readonly port = { onmessage: null, postMessage: vi.fn() };
+    }
+    vi.stubGlobal('AudioWorkletProcessor', StubProc);
+    vi.stubGlobal('sampleRate', 48_000);
+    vi.stubGlobal('registerProcessor', (_name: string, c: ProcCtor) => {
+      Ctor = c;
+    });
+    vi.resetModules();
+    await import('./worklet.ts');
+    expect(Ctor).not.toBeNull();
+    if (!Ctor) return;
+    const proc = new (Ctor as ProcCtor)({ processorOptions: [] });
+    const out128 = new Float32Array(128);
+    const out256 = new Float32Array(256);
+    const RealF32 = globalThis.Float32Array;
+    let f32Allocs = 0;
+    vi.stubGlobal(
+      'Float32Array',
+      new Proxy(RealF32, {
+        construct(target, args, newTarget) {
+          f32Allocs++;
+          return Reflect.construct(target, args, newTarget);
+        },
+      }),
+    );
+    try {
+      expect(proc.process([], [[out128]])).toBe(true);
+      expect(proc.process([], [[out256]])).toBe(true);
+      expect(proc.process([], null as unknown as Float32Array[][])).toBe(true);
+      expect(f32Allocs).toBe(0);
+    } finally {
+      vi.stubGlobal('Float32Array', RealF32);
+    }
+  });
 });

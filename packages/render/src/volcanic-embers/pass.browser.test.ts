@@ -128,6 +128,9 @@ describe('VolcanicEmbersPass (WebGPU, ?flags=volcanic-embers)', () => {
     renderers.push(r);
     r.setRing(calderaRing);
     await r.start();
+    const device = r.device;
+    expect(device).not.toBeNull();
+    device?.pushErrorScope('validation');
 
     const nightFrame = await captureFrame(r);
     const nightRgb = sumRgb(nightFrame.rgba);
@@ -158,6 +161,7 @@ describe('VolcanicEmbersPass (WebGPU, ?flags=volcanic-embers)', () => {
     const rmB = await captureFrame(r);
     expect(sumRgb(rmA.rgba).total).toBeGreaterThan(15_000);
     expect(maxByteDiff(rmA.rgba, rmB.rgba)).toBe(0);
+    expect(pass.lastUploadedBytes).toBe(0);
     pass.setReducedMotion(false);
     view.set({ timeS: 10.0 }, true);
 
@@ -208,6 +212,7 @@ describe('VolcanicEmbersPass (WebGPU, ?flags=volcanic-embers)', () => {
     expect(pass.lastDrawCalls).toBe(0);
     expect(pass.lastSkipReason).toBe('no-vents');
     expect(sumRgb(flatFrame.rgba).total).toBe(0);
+    expect(await device?.popErrorScope()).toBeNull();
 
     // 6. Reversed-Z foreground occlusion (depth = 0.5) -> exact 0 RGB leak.
     const occPass = createVolcanicEmbersPass() as VolcanicEmbersPass;

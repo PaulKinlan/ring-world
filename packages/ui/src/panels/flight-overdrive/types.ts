@@ -119,40 +119,50 @@ function parseComboEvent(raw: unknown): FlightComboEventKind | null {
   return null;
 }
 
+function own(obj: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
+
 /** Validates and normalizes an untrusted `FLIGHT_OVERDRIVE_EVENT` payload. */
 export function normalizeFlightOverdriveDetail(
   raw: unknown,
 ): NormalizedFlightOverdriveDetail | null {
-  if (!raw || typeof raw !== 'object') return null;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const o = raw as Record<string, unknown>;
-  if (typeof o.active !== 'boolean') return null;
+  const active = own(o, 'active');
+  if (typeof active !== 'boolean') return null;
 
-  const comboScore = Math.round(clampFinite(o.comboScore, 0, 999_999_999, 0));
-  const bestScore = Math.max(comboScore, Math.round(clampFinite(o.bestScore, 0, 999_999_999, 0)));
+  const comboScore = Math.round(clampFinite(own(o, 'comboScore'), 0, 999_999_999, 0));
+  const bestScore = Math.max(
+    comboScore,
+    Math.round(clampFinite(own(o, 'bestScore'), 0, 999_999_999, 0)),
+  );
 
   return {
-    active: o.active,
-    visible: o.visible !== false,
-    tier: parseTier(o.tier),
-    speedMps: clampFinite(o.speedMps, 0, 100_000, 0),
-    machRatio: clampFinite(o.machRatio, 0, 99.9, 0),
-    overdriveTier: parseOverdriveTier(o.overdriveTier),
-    heat: clampFinite(o.heat, 0, 1, 0),
-    energy: clampFinite(o.energy, 0, 1, 1),
-    overheated: Boolean(o.overheated),
-    ventProgress: clampFinite(o.ventProgress, 0, 1, 0),
-    boostEffective: Boolean(o.boostEffective),
-    shockPulse: clampFinite(o.shockPulse, 0, 1, 0),
-    activeManeuver: parseManeuverKind(o.activeManeuver),
-    gLoad: clampFinite(o.gLoad, 0, 25, 1),
-    evadeActive: Boolean(o.evadeActive),
-    canyonSkimming: Boolean(o.canyonSkimming),
-    comboMultiplier: Math.round(clampFinite(o.comboMultiplier, 1, FLIGHT_OVERDRIVE_MAX_COMBO, 1)),
+    active,
+    visible: own(o, 'visible') !== false,
+    tier: parseTier(own(o, 'tier')),
+    speedMps: clampFinite(own(o, 'speedMps'), 0, 100_000, 0),
+    machRatio: clampFinite(own(o, 'machRatio'), 0, 99.9, 0),
+    overdriveTier: parseOverdriveTier(own(o, 'overdriveTier')),
+    heat: clampFinite(own(o, 'heat'), 0, 1, 0),
+    energy: clampFinite(own(o, 'energy'), 0, 1, 1),
+    overheated: Boolean(own(o, 'overheated')),
+    ventProgress: clampFinite(own(o, 'ventProgress'), 0, 1, 0),
+    boostEffective: Boolean(own(o, 'boostEffective')),
+    shockPulse: clampFinite(own(o, 'shockPulse'), 0, 1, 0),
+    activeManeuver: parseManeuverKind(own(o, 'activeManeuver')),
+    gLoad: clampFinite(own(o, 'gLoad'), 0, 25, 1),
+    evadeActive: Boolean(own(o, 'evadeActive')),
+    canyonSkimming: Boolean(own(o, 'canyonSkimming')),
+    comboMultiplier: Math.round(
+      clampFinite(own(o, 'comboMultiplier'), 1, FLIGHT_OVERDRIVE_MAX_COMBO, 1),
+    ),
     comboScore,
     bestScore,
-    comboTimerFrac: clampFinite(o.comboTimerFrac, 0, 1, 0),
-    lastComboEvent: parseComboEvent(o.lastComboEvent),
-    reducedMotion: Boolean(o.reducedMotion),
+    comboTimerFrac: clampFinite(own(o, 'comboTimerFrac'), 0, 1, 0),
+    lastComboEvent: parseComboEvent(own(o, 'lastComboEvent')),
+    reducedMotion: Boolean(own(o, 'reducedMotion')),
   };
 }
 
@@ -184,7 +194,8 @@ export function formatSpeedLine(
   const s = clampFinite(speedMps, 0, 100_000, 0);
   const g = clampFinite(gLoad, 0, 25, 1);
   const tierLabel = tier === 'flycycle' ? 'FLYCYCLE' : 'SHIP';
-  const speedText = s >= 1_000 ? `${(s / 1_000).toFixed(2)} km/s` : `${Math.round(s)} m/s`;
+  const speedText =
+    Math.round(s) >= 1_000 ? `${(s / 1_000).toFixed(2)} km/s` : `${Math.round(s)} m/s`;
   return `${tierLabel} · ${speedText} · ${g.toFixed(1)} G`;
 }
 
@@ -238,7 +249,7 @@ export function formatManeuverStatus(
       return 'SPLIT-S · HIGH-G';
     case 'thermal-slingshot':
       return 'THERMAL SLINGSHOT';
-    case 'none':
+    default:
       return canyonSkimming ? 'CANYON SKIM' : 'STABLE';
   }
 }

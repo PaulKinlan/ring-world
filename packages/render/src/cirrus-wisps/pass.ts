@@ -88,6 +88,13 @@ export class CirrusWispsPass implements RenderPass {
   #usingF16 = false;
 
   readonly #uniforms = new Float32Array(CIRRUS_WISPS_UNIFORM_FLOATS);
+  readonly #uniformU32 = new Uint32Array(
+    this.#uniforms.buffer,
+    this.#uniforms.byteOffset,
+    CIRRUS_WISPS_UNIFORM_FLOATS,
+  );
+  readonly #lastUniformU32 = new Uint32Array(CIRRUS_WISPS_UNIFORM_FLOATS);
+  #hasUploadedUniforms = false;
   readonly #scratch = createCirrusWispsScratch();
 
   readonly #colorAttachment: GPURenderPassColorAttachment = {
@@ -107,6 +114,8 @@ export class CirrusWispsPass implements RenderPass {
   lastMode: CirrusWispsMode | null = null;
   lastBandPairs = 0;
   lastTwilightFactor = 0;
+  /** Uniform bytes uploaded via `writeBuffer` on the last frame (`0` on skip or steady-state dedup). */
+  lastUploadedBytes = 0;
 
   constructor(opts: CirrusWispsOptions = {}) {
     this.#reducedMotion = opts.reducedMotion === true;
@@ -139,11 +148,7 @@ export class CirrusWispsPass implements RenderPass {
 
     let paramsBuffer: GPUBuffer | null = null;
     try {
-      const hasF16 = device.features?.has('shader-f16') === true;
-      const module = device.createShaderModule({
-        label: hasF16 ? 'cirrus-wisps-f16' : 'cirrus-wisps-f32',
-        code: hasF16 ? CIRRUS_WISPS_SHADER_F16_WGSL : CIRRUS_WISPS_SHADER_WGSL,
-      });
+      const wantsF16 = device.features?.has('shader-f16') === true;
       const layout = device.createBindGroupLayout({
         label: 'cirrus-wisps',
         entries: [
@@ -164,53 +169,84 @@ export class CirrusWispsPass implements RenderPass {
           },
         ],
       });
-      const fragmentState: GPUFragmentState = {
-        module,
-        entryPoint: 'fs_main',
-        targets: [
-          {
-            format: SCENE_COLOR_FORMAT,
-            blend: {
-              color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
-              alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+      const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
+      const createPipe = async (desc: GPURenderPipelineDescriptor): Promise<GPURenderPipeline> => {
+        if (typeof device.createRenderPipelineAsync === 'function') {
+          try {
+            return await device.createRenderPipelineAsync(desc);
+          } catch (asyncErr) {
+            if (this.#initToken !== token || this.#destroyed) throw asyncErr;
+            if (typeof device.createRenderPipeline === 'function') {
+              return device.createRenderPipeline(desc);
+            }
+            throw asyncErr;
+          }
+        }
+        return device.createRenderPipeline(desc);
+      };
+      const buildPipelines = async (
+        enableF16: boolean,
+      ): Promise<{ depthless: GPURenderPipeline; readOnlyDepth: GPURenderPipeline } | null> => {
+        const module = device.createShaderModule({
+          label: enableF16 ? 'cirrus-wisps-f16' : 'cirrus-wisps-f32',
+          code: enableF16 ? CIRRUS_WISPS_SHADER_F16_WGSL : CIRRUS_WISPS_SHADER_WGSL,
+        });
+        const fragmentState: GPUFragmentState = {
+          module,
+          entryPoint: 'fs_main',
+          targets: [
+            {
+              format: SCENE_COLOR_FORMAT,
+              blend: {
+                color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+                alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+              },
             },
+          ],
+        };
+        const baseDesc: GPURenderPipelineDescriptor = {
+          label: 'cirrus-wisps',
+          layout: pipelineLayout,
+          vertex: { module, entryPoint: 'vs_main' },
+          fragment: fragmentState,
+          primitive: { topology: 'triangle-list', cullMode: 'none' },
+        };
+
+        const depthless = await createPipe(baseDesc);
+        if (this.#initToken !== token || this.#destroyed) {
+          return null;
+        }
+
+        const roDesc: GPURenderPipelineDescriptor = {
+          ...baseDesc,
+          label: 'cirrus-wisps (ro-depth)',
+          depthStencil: {
+            format: SCENE_DEPTH_FORMAT,
+            depthWriteEnabled: false,
+            depthCompare: 'greater-equal',
           },
-        ],
-      };
-      const baseDesc: GPURenderPipelineDescriptor = {
-        label: 'cirrus-wisps',
-        layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
-        vertex: { module, entryPoint: 'vs_main' },
-        fragment: fragmentState,
-        primitive: { topology: 'triangle-list', cullMode: 'none' },
+          fragment: {
+            ...fragmentState,
+            constants: { CW_HW_DEPTH: 1 },
+          },
+        };
+        const readOnlyDepth = await createPipe(roDesc);
+        if (this.#initToken !== token || this.#destroyed) {
+          return null;
+        }
+        return { depthless, readOnlyDepth };
       };
 
-      const depthless =
-        typeof device.createRenderPipelineAsync === 'function'
-          ? await device.createRenderPipelineAsync(baseDesc)
-          : device.createRenderPipeline(baseDesc);
-      if (this.#initToken !== token || this.#destroyed) {
-        return;
+      let hasF16 = wantsF16;
+      let built: { depthless: GPURenderPipeline; readOnlyDepth: GPURenderPipeline } | null;
+      try {
+        built = await buildPipelines(hasF16);
+      } catch (err) {
+        if (!hasF16 || this.#initToken !== token || this.#destroyed) throw err;
+        hasF16 = false;
+        built = await buildPipelines(false);
       }
-
-      const roDesc: GPURenderPipelineDescriptor = {
-        ...baseDesc,
-        label: 'cirrus-wisps (ro-depth)',
-        depthStencil: {
-          format: SCENE_DEPTH_FORMAT,
-          depthWriteEnabled: false,
-          depthCompare: 'greater-equal',
-        },
-        fragment: {
-          ...fragmentState,
-          constants: { CW_HW_DEPTH: 1 },
-        },
-      };
-      const readOnlyDepth =
-        typeof device.createRenderPipelineAsync === 'function'
-          ? await device.createRenderPipelineAsync(roDesc)
-          : device.createRenderPipeline(roDesc);
-      if (this.#initToken !== token || this.#destroyed) {
+      if (!built || this.#initToken !== token || this.#destroyed) {
         return;
       }
 
@@ -219,12 +255,18 @@ export class CirrusWispsPass implements RenderPass {
         size: CIRRUS_WISPS_UNIFORM_BYTES,
         usage: BUFFER_USAGE_UNIFORM | BUFFER_USAGE_COPY_DST,
       });
+      if (this.#initToken !== token || this.#destroyed) {
+        safeDestroy(paramsBuffer);
+        return;
+      }
 
       this.#device = device;
       this.#layout = layout;
-      this.#pipeline = depthless;
-      this.#readOnlyDepthPipeline = readOnlyDepth;
+      this.#pipeline = built.depthless;
+      this.#readOnlyDepthPipeline = built.readOnlyDepth;
       this.#paramsBuffer = paramsBuffer;
+      this.#hasUploadedUniforms = false;
+      this.lastUploadedBytes = 0;
       this.#usingF16 = hasF16;
     } catch (err) {
       safeDestroy(paramsBuffer);
@@ -245,28 +287,38 @@ export class CirrusWispsPass implements RenderPass {
     this.lastMode = null;
     this.lastBandPairs = 0;
     this.lastTwilightFactor = 0;
+    this.lastUploadedBytes = 0;
 
     const device = this.#device;
     const pipeline = this.#pipeline;
     const paramsBuffer = this.#paramsBuffer;
+    const layout = this.#layout;
     const ring = ctx?.ring ?? this.#ring;
+    const hifiCtx = ctx as HifiFrameContext;
+    const shared = hifiCtx?.sharedColorPass;
+    const sharedPipe = pipeline
+      ? resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline)
+      : null;
+    const canCoalesce = Boolean(shared?.encoder && sharedPipe);
+    const hasStandalone = Boolean(
+      ctx?.colorView && typeof ctx?.encoder?.beginRenderPass === 'function',
+    );
     if (
       this.#destroyed ||
       !device ||
       !pipeline ||
       !paramsBuffer ||
+      !layout ||
       !ring ||
       !ctx?.view ||
-      !ctx.colorView ||
       !ctx.depthView ||
       !ctx.frameUniforms ||
-      !ctx.encoder
+      (!canCoalesce && !hasStandalone)
     ) {
       this.lastSkipReason = 'uninitialized';
       return;
     }
 
-    const hifiCtx = ctx as HifiFrameContext;
     const targetW = hifiCtx.targets?.internalWidth;
     const targetH = hifiCtx.targets?.internalHeight;
     const rawW =
@@ -298,25 +350,36 @@ export class CirrusWispsPass implements RenderPass {
     this.lastMode = packed.mode;
     this.lastBandPairs = packed.bandPairs;
 
-    device.queue.writeBuffer(
-      paramsBuffer,
-      0,
-      this.#uniforms.buffer,
-      this.#uniforms.byteOffset,
-      CIRRUS_WISPS_UNIFORM_BYTES,
-    );
+    let dirty = !this.#hasUploadedUniforms;
+    if (!dirty) {
+      for (let i = 0; i < CIRRUS_WISPS_UNIFORM_FLOATS; i++) {
+        if (this.#uniformU32[i] !== this.#lastUniformU32[i]) {
+          dirty = true;
+          break;
+        }
+      }
+    }
+    if (dirty) {
+      device.queue.writeBuffer(
+        paramsBuffer,
+        0,
+        this.#uniforms.buffer,
+        this.#uniforms.byteOffset,
+        CIRRUS_WISPS_UNIFORM_BYTES,
+      );
+      this.#lastUniformU32.set(this.#uniformU32);
+      this.#hasUploadedUniforms = true;
+      this.lastUploadedBytes = CIRRUS_WISPS_UNIFORM_BYTES;
+    }
 
     if (
       !this.#bindGroup ||
       this.#boundFrameUniforms !== ctx.frameUniforms ||
       this.#boundDepthView !== ctx.depthView
     ) {
-      if (!this.#layout) {
-        return;
-      }
       this.#bindGroup = device.createBindGroup({
         label: 'cirrus-wisps',
-        layout: this.#layout,
+        layout,
         entries: [
           { binding: 0, resource: { buffer: ctx.frameUniforms } },
           { binding: 1, resource: { buffer: paramsBuffer } },
@@ -327,9 +390,7 @@ export class CirrusWispsPass implements RenderPass {
       this.#boundDepthView = ctx.depthView;
     }
 
-    const shared = hifiCtx.sharedColorPass;
-    const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
-    if (shared && sharedPipe) {
+    if (canCoalesce && shared && sharedPipe) {
       applySharedColorViewport(
         shared.encoder,
         hifiCtx.targets?.internalWidth,
@@ -342,11 +403,6 @@ export class CirrusWispsPass implements RenderPass {
       shared.encoder.draw(3, 1);
       this.lastDrawCalls = 1;
       this.lastCoalesced = true;
-      return;
-    }
-
-    if (typeof ctx.encoder.beginRenderPass !== 'function') {
-      this.lastSkipReason = 'uninitialized';
       return;
     }
 
@@ -388,6 +444,8 @@ export class CirrusWispsPass implements RenderPass {
     this.#colorAttachment.view = undefined as unknown as GPUTextureView;
     this.#device = null;
     this.#usingF16 = false;
+    this.#hasUploadedUniforms = false;
+    this.lastUploadedBytes = 0;
   }
 }
 

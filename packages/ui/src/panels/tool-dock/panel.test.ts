@@ -71,6 +71,7 @@ describe('tool-dock pure helpers & a11y CSS', () => {
     expect(TOOL_DOCK_CSS).toContain('.aw-ui.aw-clean .aw-panel.aw-p-tool-dock');
     expect(TOOL_DOCK_CSS).toContain('.aw-clean .aw-panel.aw-p-tool-dock');
     expect(TOOL_DOCK_CSS).toContain('.aw-clean dialog.aw-tooldock-dialog');
+    expect(TOOL_DOCK_CSS).toContain('calc(100dvw - 2rem)');
     expect(TOOL_DOCK_CSS).toContain('calc(100dvh - 328px)');
     expect(TOOL_DOCK_CSS).toContain('@media (forced-colors: active)');
     const fcBlock = TOOL_DOCK_CSS.slice(TOOL_DOCK_CSS.indexOf('@media (forced-colors: active)'));
@@ -140,5 +141,20 @@ describe('tool-dock pure helpers & a11y CSS', () => {
     expect(filterToolDockItems(null as unknown as ToolDockItem[], 'sky')).toEqual([]);
     expect(filterToolDockItems(norm.items, undefined as unknown as string)).toEqual(norm.items);
     expect(filterToolDockItems(norm.items, '\u0007sky')).toEqual(norm.items);
+
+    // Filter ignores array & prototype-inherited tool items, and label truncation stays surrogate-safe.
+    const inheritedFilterItem = Object.create({
+      id: 'proto',
+      label: 'Sky Proto',
+      description: 'Leaked',
+    }) as ToolDockItem;
+    expect(
+      filterToolDockItems([inheritedFilterItem, [] as unknown as ToolDockItem], 'sky'),
+    ).toEqual([]);
+    const emojiNorm = normalizeToolDockDetail({
+      active: true,
+      items: [{ id: 'emoji', label: `${'a'.repeat(79)}🪐tail`, description: 'ok' }],
+    });
+    expect(emojiNorm.items[0]?.label.length).toBe(79);
   });
 });
