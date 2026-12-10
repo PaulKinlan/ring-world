@@ -100,6 +100,21 @@ export function isLorePosInOneillOptionBWindow(
 }
 
 /**
+ * Multi-tile `RingPos` (`ts0 * TILE_BASE_M + s`) Option B window-bay check,
+ * wrapping around `spec.circumferenceM` via `floorMod`.
+ */
+export function isLoreRingPosInOneillOptionBWindow(
+  spec: Pick<RingSpec, 'circumferenceM' | 'ends' | 'bands' | 'generator'> | null | undefined,
+  pos: Pick<RingPos, 'ts0' | 's'> | null | undefined,
+  seamMarginPhase = LORE_ONEILL_SEAM_MARGIN_PHASE,
+): boolean {
+  const pairs = resolveLoreOptionBBandPairs(spec);
+  if (pairs <= 0) return false;
+  if (!pos || !Number.isFinite(pos.ts0) || !Number.isFinite(pos.s)) return true;
+  return isLorePosInOneillOptionBWindow(spec, pos.ts0 * TILE_BASE_M + pos.s, seamMarginPhase);
+}
+
+/**
  * Deterministically snaps any Option B glass-strip or mullion-seam circumferential coordinate
  * `absSM` along the shortest cylindrical arc onto the nearest solid Land Strip interior
  * (`[margin + inset, 0.5 - margin - inset]`). Returns wrapped `absSM` unchanged for open rings,
