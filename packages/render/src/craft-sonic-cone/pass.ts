@@ -386,6 +386,14 @@ export class CraftSonicConePass implements RenderPass {
     }
 
     const hifiCtx = ctx as HifiFrameContext;
+    const shared = hifiCtx.sharedColorPass;
+    // depthWriteEnabled: false allows safe coalescing into any sharedColorPass with depth attached
+    // (both writable depth and depthReadOnly: true).
+    const coalesced = Boolean(shared?.encoder && shared.hasDepth);
+    if (!coalesced && typeof ctx.encoder.beginRenderPass !== 'function') {
+      this.lastSkipReason = 'uninitialized';
+      return;
+    }
     const targets = hifiCtx.targets;
     const rawW =
       targets?.internalWidth !== undefined &&
@@ -452,10 +460,6 @@ export class CraftSonicConePass implements RenderPass {
       this.#boundFrameUniforms = ctx.frameUniforms;
     }
 
-    const shared = hifiCtx.sharedColorPass;
-    // depthWriteEnabled: false allows safe coalescing into any sharedColorPass with depth attached
-    // (both writable depth and depthReadOnly: true).
-    const coalesced = Boolean(shared?.hasDepth);
     let rp: GPURenderPassEncoder | null = null;
     try {
       if (coalesced && shared) {
