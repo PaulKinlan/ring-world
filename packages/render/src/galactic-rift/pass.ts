@@ -14,11 +14,10 @@ import {
 } from '@arcward/core';
 import {
   applySharedColorViewport,
-  createSharedColorPipelines,
   type HifiFrameContext,
   resolveSharedColorPipeline,
 } from '../frame/hifi-hooks.ts';
-import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
+import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { composeWgsl } from '../wgsl/index.ts';
 import galacticRiftBodyWgsl from './galactic-rift.wgsl?raw';
 import { createGalacticRiftScratch, packGalacticRiftInto } from './model.ts';
@@ -43,8 +42,18 @@ const BUFFER_USAGE_UNIFORM = 0x40;
 export const flag = GALACTIC_RIFT_FLAG;
 export { GALACTIC_RIFT_PASS_ORDER };
 
-const F32_ALIAS_WGSL = 'alias gr_f = f32;\nalias gr_vec3 = vec3<f32>;';
-const F16_ALIAS_WGSL = 'enable f16;\nalias gr_f = f16;\nalias gr_vec3 = vec3<f16>;';
+const F32_ALIAS_WGSL = 'alias gr_f = f32;\nalias gr_vec2 = vec2<f32>;\nalias gr_vec3 = vec3<f32>;';
+const F16_ALIAS_WGSL =
+  'enable f16;\nalias gr_f = f16;\nalias gr_vec2 = vec2<f16>;\nalias gr_vec3 = vec3<f16>;';
+
+function createPipeline(
+  device: GPUDevice,
+  desc: GPURenderPipelineDescriptor,
+): Promise<GPURenderPipeline> | GPURenderPipeline {
+  return typeof device.createRenderPipelineAsync === 'function'
+    ? device.createRenderPipelineAsync(desc)
+    : device.createRenderPipeline(desc);
+}
 
 /** Full composed `f32` WGSL source for `GalacticRiftPass`. */
 export const GALACTIC_RIFT_SHADER_WGSL = composeWgsl(
@@ -97,9 +106,20 @@ export class GalacticRiftPass implements RenderPass {
     storeOp: 'store',
   };
 
+  readonly #depthAttachment: GPURenderPassDepthStencilAttachment = {
+    view: undefined as unknown as GPUTextureView,
+    depthReadOnly: true,
+  };
+
   readonly #passDesc: GPURenderPassDescriptor = {
     label: 'galactic-rift',
     colorAttachments: [this.#colorAttachment],
+  };
+
+  readonly #roPassDesc: GPURenderPassDescriptor = {
+    label: 'galactic-rift',
+    colorAttachments: [this.#colorAttachment],
+    depthStencilAttachment: this.#depthAttachment,
   };
 
   lastDrawCalls = 0;
@@ -160,37 +180,47 @@ export class GalacticRiftPass implements RenderPass {
           },
           {
             binding: 2,
-            visibility: SHADER_STAGE_FRAGMENT,
+            visibility: SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT,
             texture: { sampleType: 'depth' },
           },
         ],
       });
-      const baseDesc: GPURenderPipelineDescriptor = {
-        label: 'galactic-rift',
-        layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
-        vertex: { module, entryPoint: 'vs_main' },
-        fragment: {
-          module,
-          entryPoint: 'fs_main',
-          targets: [
-            {
-              format: SCENE_COLOR_FORMAT,
-              blend: {
-                color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
-                alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
-              },
-            },
-          ],
+      const targets: GPUColorTargetState[] = [
+        {
+          format: SCENE_COLOR_FORMAT,
+          blend: {
+            color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+            alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+          },
         },
-        primitive: { topology: 'triangle-list', cullMode: 'none' },
-      };
+      ];
+      const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
+      const primitive: GPUPrimitiveState = { topology: 'triangle-list', cullMode: 'none' };
 
-      const pipelines = await createSharedColorPipelines(
-        device,
-        baseDesc,
-        () => this.#initToken !== token || this.#destroyed,
-      );
-      if (!pipelines || this.#initToken !== token || this.#destroyed) {
+      const depthless = await createPipeline(device, {
+        label: 'galactic-rift',
+        layout: pipelineLayout,
+        vertex: { module, entryPoint: 'vs_main' },
+        fragment: { module, entryPoint: 'fs_main', targets },
+        primitive,
+      });
+      if (this.#initToken !== token || this.#destroyed) {
+        return;
+      }
+
+      const readOnlyDepth = await createPipeline(device, {
+        label: 'galactic-rift (ro-depth)',
+        layout: pipelineLayout,
+        vertex: { module, entryPoint: 'vs_main', constants: { GR_HW_DEPTH: 1 } },
+        fragment: { module, entryPoint: 'fs_main', targets },
+        primitive,
+        depthStencil: {
+          format: SCENE_DEPTH_FORMAT,
+          depthWriteEnabled: false,
+          depthCompare: 'greater-equal',
+        },
+      });
+      if (this.#initToken !== token || this.#destroyed) {
         return;
       }
 
@@ -202,8 +232,8 @@ export class GalacticRiftPass implements RenderPass {
 
       this.#device = device;
       this.#layout = layout;
-      this.#pipeline = pipelines.depthless;
-      this.#readOnlyDepthPipeline = pipelines.readOnlyDepth;
+      this.#pipeline = depthless;
+      this.#readOnlyDepthPipeline = readOnlyDepth;
       this.#paramsBuffer = paramsBuffer;
       this.#usingF16 = hasF16;
     } catch (err) {
@@ -247,6 +277,14 @@ export class GalacticRiftPass implements RenderPass {
     }
 
     const hifiCtx = ctx as HifiFrameContext;
+    const shared = hifiCtx.sharedColorPass;
+    const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
+    const hasShared = Boolean(shared?.encoder && sharedPipe);
+    if (!hasShared && typeof ctx.encoder.beginRenderPass !== 'function') {
+      this.lastSkipReason = 'uninitialized';
+      return;
+    }
+
     const targetW = hifiCtx.targets?.internalWidth;
     const targetH = hifiCtx.targets?.internalHeight;
     const rawW =
@@ -307,32 +345,35 @@ export class GalacticRiftPass implements RenderPass {
       this.#boundDepthView = ctx.depthView;
     }
 
-    const shared = hifiCtx.sharedColorPass;
-    const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
-    if (shared && sharedPipe) {
+    if (hasShared && shared && sharedPipe) {
       applySharedColorViewport(shared.encoder, targetW, targetH, ctx.width, ctx.height);
       shared.encoder.setPipeline(sharedPipe);
       shared.encoder.setBindGroup(0, this.#bindGroup);
-      shared.encoder.draw(3, 1);
+      shared.encoder.draw(6, 1);
       this.lastDrawCalls = 1;
       this.lastCoalesced = true;
       return;
     }
 
+    const roDepthPipe = this.#readOnlyDepthPipeline;
     let rp: GPURenderPassEncoder | null = null;
     try {
       this.#colorAttachment.view = ctx.colorView;
-      rp = ctx.encoder.beginRenderPass(this.#passDesc);
+      if (roDepthPipe) {
+        this.#depthAttachment.view = ctx.depthView;
+      }
+      rp = ctx.encoder.beginRenderPass(roDepthPipe ? this.#roPassDesc : this.#passDesc);
       applySharedColorViewport(rp, targetW, targetH, ctx.width, ctx.height);
-      rp.setPipeline(pipeline);
+      rp.setPipeline(roDepthPipe ?? pipeline);
       rp.setBindGroup(0, this.#bindGroup);
-      rp.draw(3, 1);
+      rp.draw(6, 1);
       this.lastDrawCalls = 1;
     } finally {
       try {
         rp?.end();
       } finally {
         this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+        this.#depthAttachment.view = undefined as unknown as GPUTextureView;
       }
     }
   }
@@ -349,6 +390,7 @@ export class GalacticRiftPass implements RenderPass {
     this.#boundFrameUniforms = null;
     this.#boundDepthView = null;
     this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+    this.#depthAttachment.view = undefined as unknown as GPUTextureView;
     this.#device = null;
     this.#usingF16 = false;
   }

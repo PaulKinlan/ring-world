@@ -354,6 +354,12 @@ export class GlacierCalvingPass implements RenderPass {
       return;
     }
 
+    const hasShared = Boolean(ctx.sharedColorPass?.encoder && ctx.sharedColorPass.hasDepth);
+    if (!hasShared && typeof ctx.encoder.beginRenderPass !== 'function') {
+      this.#recordSkip('uninitialized', false, 0);
+      return;
+    }
+
     const targets = ctx.targets;
     const rawW =
       targets?.internalWidth !== undefined &&
@@ -545,6 +551,8 @@ export class GlacierCalvingPass implements RenderPass {
     this.#boundFrameBuffer = null;
     this.#pipeline = null;
     this.#layout = null;
+    this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+    this.#depthAttachment.view = undefined as unknown as GPUTextureView;
   }
 }
 

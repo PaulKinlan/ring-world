@@ -6,7 +6,7 @@
 // `0`-probe per-cell cache, and Rule-9 CPU pack budget.
 import { emptyViewState, PASS_ORDER, type RingSpec } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import createBlossomDriftPass, {
@@ -252,6 +252,96 @@ describe('BlossomDriftPass (Node)', () => {
       `[blossom-drift] CPU warm pack: ms=${bench.ms.toFixed(4)} normalised=${bench.normalisedMs.toFixed(4)} (factor=${bench.runnerFactor.toFixed(2)})`,
     );
     expect(bench.normalisedMs).toBeLessThan(2.5);
+
+    pass.destroy();
+  });
+
+  it('guards missing ctx/beginRenderPass before writeBuffer, applies 5-arg standalone viewport, and falls back to sync createRenderPipeline', async () => {
+    const ring = debugRing();
+    const writeBuffer = vi.fn();
+    const setViewport = vi.fn();
+    const setScissorRect = vi.fn();
+    const draw = vi.fn();
+    const end = vi.fn();
+    const device = {
+      features: new Set<string>(['shader-f16']),
+      createShaderModule: () => ({}) as GPUShaderModule,
+      createBindGroupLayout: () => ({}) as GPUBindGroupLayout,
+      createPipelineLayout: () => ({}) as GPUPipelineLayout,
+      createRenderPipeline: () => ({}) as GPURenderPipeline,
+      createBuffer: () => ({ destroy: () => {} }) as unknown as GPUBuffer,
+      createBindGroup: () => ({}) as GPUBindGroup,
+      queue: { writeBuffer },
+    } as unknown as GPUDevice;
+
+    const pass = new BlossomDriftPass();
+    pass.setHeightSampler(() => 45);
+    pass.setDebugOverride({ sunVisible: 1, sunDirZ: 0.65 });
+    await pass.init(device, ring);
+
+    const view = emptyViewState();
+    view.s = 1200;
+    view.h = 52;
+
+    // Missing beginRenderPass on non-coalesced encoder skips before writeBuffer.
+    pass.encode({
+      device,
+      encoder: {} as unknown as GPUCommandEncoder,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      view,
+      origin: { absS: 1200, u: 0, h: 0 },
+      ring,
+      timeS: 12,
+      quality: 'high',
+      width: 1920,
+      height: 1080,
+    });
+    expect(pass.stats.lastDrawCalls).toBe(0);
+    expect(writeBuffer).not.toHaveBeenCalled();
+
+    // Standalone render pass receives 5-arg HiFi-TAA internal viewport and closes cleanly.
+    const encoder = {
+      beginRenderPass: () => ({
+        setViewport,
+        setScissorRect,
+        setPipeline() {},
+        setBindGroup() {},
+        draw,
+        end,
+      }),
+    } as unknown as GPUCommandEncoder;
+    const standaloneCtx: HifiFrameContext = {
+      device,
+      encoder,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      view,
+      origin: { absS: 1200, u: 0, h: 0 },
+      ring,
+      timeS: 12,
+      quality: 'high',
+      width: 1920,
+      height: 1080,
+      targets: {
+        internalWidth: 640,
+        internalHeight: 360,
+        outputWidth: 1920,
+        outputHeight: 1080,
+        views: {},
+        textures: {},
+        requestDepthCopy() {},
+      },
+    };
+    pass.encode(standaloneCtx);
+    expect(pass.stats.lastDrawCalls).toBe(1);
+    expect(pass.stats.lastCoalesced).toBe(false);
+    expect(setViewport).toHaveBeenCalledWith(0, 0, 640, 360, 0, 1);
+    expect(setScissorRect).toHaveBeenCalledWith(0, 0, 640, 360);
+    expect(draw).toHaveBeenCalledTimes(1);
+    expect(end).toHaveBeenCalledTimes(1);
 
     pass.destroy();
   });

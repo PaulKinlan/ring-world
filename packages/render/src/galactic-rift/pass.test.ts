@@ -349,7 +349,9 @@ describe('GalacticRiftPass (Node unit & contract tests)', () => {
       expect(count).toBeGreaterThanOrEqual(4);
     }
     expect(GALACTIC_RIFT_SHADER_F16_WGSL).toContain('enable f16;');
+    expect(GALACTIC_RIFT_SHADER_F16_WGSL).toContain('override GR_HW_DEPTH: bool = false;');
     expect(GALACTIC_RIFT_SHADER_WGSL).not.toContain('enable f16;');
+    expect(GALACTIC_RIFT_SHADER_WGSL).toContain('override GR_HW_DEPTH: bool = false;');
   });
 
   it('coalesces into sharedColorPass with dynres viewport, skips writeBuffer when inactive, and handles stale init / destroy', async () => {
@@ -393,26 +395,28 @@ describe('GalacticRiftPass (Node unit & contract tests)', () => {
     expect(pass.lastMode).toBe('oneill-option-b');
     expect(setViewport).toHaveBeenCalledWith(0, 0, 960, 540, 0, 1);
     expect(setScissorRect).toHaveBeenCalledWith(0, 0, 960, 540);
-    expect(draw).toHaveBeenCalledWith(3, 1);
+    expect(draw).toHaveBeenCalledWith(6, 1);
     expect(writeBuffer).toHaveBeenCalledTimes(1);
 
-    // Standalone fallback also invokes 5-arg applySharedColorViewport cleanly
+    // Standalone fallback also invokes 5-arg applySharedColorViewport and uses ro-depth Early-Z pipeline
     const standaloneSetViewport = vi.fn();
     const standaloneSetScissorRect = vi.fn();
+    const standaloneSetPipeline = vi.fn();
     const standaloneDraw = vi.fn();
     const standaloneEnd = vi.fn();
+    const standaloneBeginRenderPass = vi.fn(() => ({
+      setViewport: standaloneSetViewport,
+      setScissorRect: standaloneSetScissorRect,
+      setPipeline: standaloneSetPipeline,
+      setBindGroup: vi.fn(),
+      draw: standaloneDraw,
+      end: standaloneEnd,
+    }));
     const standaloneCtx = {
       ...baseCtx,
       sharedColorPass: undefined,
       encoder: {
-        beginRenderPass: vi.fn(() => ({
-          setViewport: standaloneSetViewport,
-          setScissorRect: standaloneSetScissorRect,
-          setPipeline: vi.fn(),
-          setBindGroup: vi.fn(),
-          draw: standaloneDraw,
-          end: standaloneEnd,
-        })),
+        beginRenderPass: standaloneBeginRenderPass,
       } as unknown as GPUCommandEncoder,
     } as unknown as HifiFrameContext;
     pass.encode(standaloneCtx);
@@ -420,7 +424,25 @@ describe('GalacticRiftPass (Node unit & contract tests)', () => {
     expect(pass.lastDrawCalls).toBe(1);
     expect(standaloneSetViewport).toHaveBeenCalledWith(0, 0, 960, 540, 0, 1);
     expect(standaloneSetScissorRect).toHaveBeenCalledWith(0, 0, 960, 540);
+    expect(standaloneDraw).toHaveBeenCalledWith(6, 1);
+    expect(standaloneSetPipeline).toHaveBeenCalledWith(
+      expect.objectContaining({ label: 'galactic-rift (ro-depth)' }),
+    );
+    expect(standaloneBeginRenderPass).toHaveBeenCalledWith(
+      expect.objectContaining({
+        depthStencilAttachment: expect.objectContaining({ depthReadOnly: true }),
+      }),
+    );
     expect(standaloneEnd).toHaveBeenCalledTimes(1);
+
+    // Missing beginRenderPass on non-coalesced encoder skips cleanly before writeBuffer
+    pass.encode({
+      ...baseCtx,
+      sharedColorPass: undefined,
+      encoder: {} as unknown as GPUCommandEncoder,
+    } as unknown as HifiFrameContext);
+    expect(pass.lastDrawCalls).toBe(0);
+    expect(writeBuffer).toHaveBeenCalledTimes(2);
 
     // Option A cylinder must emit 0 draws and 0 writeBuffers (still 2 writes from coalesced + standalone above)
     pass.setRing(islandThreeRing(1));
