@@ -4,8 +4,15 @@
 //
 // Zero per-frame heap allocations on warm frames (cached per 16 m camera cell; wrap-safe across
 // s = 0 / C via `floorMod` / `deltaAlong`), zero `Math.random` / `Date.now`.
-import { floorMod, PASS_ORDER, type RingSpec, TILE_BASE_M } from '@arcward/core';
-import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
+import {
+  absS,
+  floorMod,
+  PASS_ORDER,
+  type RingPos,
+  type RingSpec,
+  TILE_BASE_M,
+} from '@arcward/core';
+import { windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightAt } from '../terrain/synthetic.ts';
 
 /** Feature flag gating twilight fireflies & daytime sunlit meadow butterflies/pollen. */
@@ -43,6 +50,8 @@ export const MEADOW_FIREFLIES_MIN_AIR_DENSITY = 0.02;
 
 /** Fixed simulation timestamp (s) used when `prefers-reduced-motion` is active. */
 export const MEADOW_FIREFLIES_FROZEN_TIME_S = 18.25;
+/** Hue-preserving finite HDR luminance ceiling matching `MF_HDR_CAP` in WGSL. */
+export const MEADOW_FIREFLIES_HDR_CAP = 2.4;
 
 /** Extra mullion margin on O'Neill Option B window strips (fraction of circumferential period). */
 const ONEILL_WINDOW_MARGIN_FRAC = 0.015;
@@ -123,20 +132,65 @@ export function computeMeadowSnowlineM(ring: RingSpec): number {
 }
 
 /**
+ * Returns the O'Neill Option B `(land + window)` band pair count for `ring` (`0` for open rings
+ * and Option A continuous land). Normalizes even (`bands: 6` -> 3), odd (`bands: 3` -> 3), and
+ * omitted/defaulted `bands` on `ends: 'caps'` + `generator: 'oneill-banded-v1'` (-> 3 pairs).
+ */
+export function meadowFirefliesOneillBandPairCount(
+  ring:
+    | Pick<RingSpec, 'ends' | 'bands' | 'generator'>
+    | { readonly ends?: unknown; readonly bands?: unknown; readonly generator?: unknown }
+    | null
+    | undefined,
+): number {
+  if (ring?.ends !== 'caps') return 0;
+  const pairs = windowBandPairCount(ring);
+  if (pairs > 0) return pairs;
+  const rawBands = 'bands' in ring ? ring.bands : undefined;
+  if (
+    ring.generator === 'oneill-banded-v1' &&
+    (rawBands === undefined || typeof rawBands !== 'number' || !Number.isFinite(rawBands))
+  ) {
+    return 3;
+  }
+  return 0;
+}
+
+function isSNormOnOneillWindowPair(sNorm: number, pairs: number): boolean {
+  if (pairs <= 0 || !Number.isFinite(sNorm)) return false;
+  const f = floorMod(sNorm, 1);
+  const p = floorMod(f * pairs, 1);
+  return p >= 0.5;
+}
+
+/**
  * Returns true if circumferential position `absSM` falls inside (or within the mullion margin of)
- * a transparent O'Neill Option B glass window strip (`bands >= 2`).
+ * a transparent O'Neill Option B glass window strip (`3L+3W`, including omitted `bands` on
+ * `oneill-banded-v1`).
  */
 export function isMeadowInOneillWindow(ring: RingSpec, absSM: number): boolean {
-  if (windowBandPairCount(ring) <= 0) return false;
+  const pairs = meadowFirefliesOneillBandPairCount(ring);
+  if (pairs <= 0 || !Number.isFinite(absSM)) return false;
   const C = ring.circumferenceM;
   if (!Number.isFinite(C) || C <= 0) return false;
   const sNorm = floorMod(absSM, C) / C;
-  const margin = ONEILL_WINDOW_MARGIN_FRAC / windowBandPairCount(ring);
+  const margin = ONEILL_WINDOW_MARGIN_FRAC / pairs;
   return (
-    isOneillWindowStrip(ring, sNorm) ||
-    isOneillWindowStrip(ring, floorMod(sNorm - margin, 1)) ||
-    isOneillWindowStrip(ring, floorMod(sNorm + margin, 1))
+    isSNormOnOneillWindowPair(sNorm, pairs) ||
+    isSNormOnOneillWindowPair(floorMod(sNorm - margin, 1), pairs) ||
+    isSNormOnOneillWindowPair(floorMod(sNorm + margin, 1), pairs)
   );
+}
+
+/** Multi-tile `absS(pos)` O'Neill Option B glass-bay exclusion helper for any `RingPos`. */
+export function isMeadowPosInOneillWindow(
+  ring: RingSpec | null | undefined,
+  pos: RingPos | null | undefined,
+): boolean {
+  if (!ring || !pos) return false;
+  const sAbs = absS(pos);
+  if (!Number.isFinite(sAbs)) return false;
+  return isMeadowInOneillWindow(ring, sAbs);
 }
 
 /**
@@ -272,7 +326,7 @@ export function packMeadowFirefliesInto(
   const wrappedCamS = floorMod(camAbsS, C);
   const centerCellS = Math.floor(wrappedCamS / cellStepS) % totalCellsS;
   const centerCellU = Math.floor(camU / MEADOW_FIREFLIES_CELL_M);
-  const bands = typeof ring.bands === 'number' ? ring.bands : 0;
+  const bands = meadowFirefliesOneillBandPairCount(ring);
   const ends = ring.ends ?? 'rim';
 
   const cacheHit =

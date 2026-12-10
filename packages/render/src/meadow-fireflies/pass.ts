@@ -29,6 +29,7 @@ import {
   defaultMeadowHeightSampler,
   MEADOW_FIREFLIES_FLAG,
   MEADOW_FIREFLIES_FROZEN_TIME_S,
+  MEADOW_FIREFLIES_HDR_CAP,
   MEADOW_FIREFLIES_INSTANCE_BYTES,
   MEADOW_FIREFLIES_INSTANCE_FLOATS,
   MEADOW_FIREFLIES_MAX_INSTANCES,
@@ -41,6 +42,12 @@ import {
 
 /** Feature flag gating twilight fireflies & daytime sunlit meadow butterflies/pollen. */
 export const flag = MEADOW_FIREFLIES_FLAG;
+export { MEADOW_FIREFLIES_HDR_CAP, MEADOW_FIREFLIES_PASS_ORDER };
+
+export function deviceHasShaderF16(device: GPUDevice | null | undefined): boolean {
+  const features = device?.features;
+  return Boolean(features && typeof features.has === 'function' && features.has('shader-f16'));
+}
 
 const MF_F32_ALIASES = [
   'alias mff16 = f32;',
@@ -70,8 +77,9 @@ export function buildMeadowFirefliesShaderWgsl(useF16 = false): string {
   );
 }
 
-/** Full composed WGSL shader source (`f32` fallback exported for unit/browser inspection). */
+/** Full composed WGSL shader sources (`f32` fallback and `shader-f16` variant exported for unit/browser inspection). */
 export const MEADOW_FIREFLIES_SHADER_WGSL = buildMeadowFirefliesShaderWgsl(false);
+export const MEADOW_FIREFLIES_SHADER_F16_WGSL = buildMeadowFirefliesShaderWgsl(true);
 
 const MF_PARAMS_FLOATS = 8;
 const MF_PARAMS_BYTES = MF_PARAMS_FLOATS * 4;
@@ -81,6 +89,12 @@ const SHADER_STAGE_FRAGMENT = 0x2;
 const BUFFER_USAGE_COPY_DST = 0x0008;
 const BUFFER_USAGE_UNIFORM = 0x0040;
 const BUFFER_USAGE_STORAGE = 0x0080;
+
+export interface MeadowFirefliesPassOptions {
+  readonly enabled?: boolean;
+  readonly reducedMotion?: boolean;
+  readonly heightSampler?: MeadowHeightSampler | null;
+}
 
 export interface MeadowFirefliesDebugOverride {
   readonly sunVisible?: number;
@@ -116,8 +130,11 @@ export class MeadowFirefliesPass implements RenderPass {
 
   #enabled = true;
   #reducedMotion = false;
+  #usingF16 = false;
   #heightSampler: MeadowHeightSampler = defaultMeadowHeightSampler;
   #debugOverride: MeadowFirefliesDebugOverride | null = null;
+
+  lastUsedF16 = false;
 
   // Pre-allocated CPU scratch (zero per-frame heap allocations in encode()).
   readonly #scratch = createMeadowFirefliesScratch(MEADOW_FIREFLIES_MAX_INSTANCES);
@@ -134,12 +151,27 @@ export class MeadowFirefliesPass implements RenderPass {
   };
   readonly #passDesc: GPURenderPassDescriptor;
 
-  constructor() {
+  constructor(opts: MeadowFirefliesPassOptions = {}) {
+    if (opts.enabled !== undefined) this.#enabled = Boolean(opts.enabled);
+    if (opts.reducedMotion !== undefined) this.#reducedMotion = Boolean(opts.reducedMotion);
+    if (opts.heightSampler) this.#heightSampler = opts.heightSampler;
     this.#passDesc = {
       label: 'meadow-fireflies',
       colorAttachments: [this.#colorAttachment],
       depthStencilAttachment: this.#depthAttachment,
     };
+  }
+
+  get enabled(): boolean {
+    return this.#enabled;
+  }
+
+  get reducedMotion(): boolean {
+    return this.#reducedMotion;
+  }
+
+  get usingF16(): boolean {
+    return this.#usingF16;
   }
 
   /** Enables or disables meadow fireflies & butterflies (`0`-draw fast-skip when disabled). */
@@ -176,11 +208,10 @@ export class MeadowFirefliesPass implements RenderPass {
     let paramsBuffer: GPUBuffer | null = null;
 
     try {
-      const hasF16 =
-        typeof device.features?.has === 'function' && device.features.has('shader-f16');
+      const hasF16 = deviceHasShaderF16(device);
       const module = device.createShaderModule({
-        label: 'meadow-fireflies',
-        code: hasF16 ? buildMeadowFirefliesShaderWgsl(true) : MEADOW_FIREFLIES_SHADER_WGSL,
+        label: hasF16 ? 'meadow-fireflies-f16' : 'meadow-fireflies',
+        code: hasF16 ? MEADOW_FIREFLIES_SHADER_F16_WGSL : MEADOW_FIREFLIES_SHADER_WGSL,
       });
 
       const layout = device.createBindGroupLayout({
@@ -282,6 +313,7 @@ export class MeadowFirefliesPass implements RenderPass {
       this.#layout = layout;
       this.#instanceBuffer = instanceBuffer;
       this.#paramsBuffer = paramsBuffer;
+      this.#usingF16 = hasF16;
       this.#bindGroup = null;
       this.#boundFrameUniforms = null;
       this.#paramsData.fill(Number.NaN);
@@ -301,6 +333,7 @@ export class MeadowFirefliesPass implements RenderPass {
     this.stats.lastDrawCalls = 0;
     this.stats.lastCoalesced = false;
     this.stats.lastCacheHit = false;
+    this.lastUsedF16 = false;
 
     if (!this.#enabled) {
       this.stats.lastSkippedReason = 'inactive';
@@ -310,6 +343,7 @@ export class MeadowFirefliesPass implements RenderPass {
     const hifiCtx = ctx as HifiFrameContext;
     const shared = hifiCtx.sharedColorPass;
     const coalesced = Boolean(shared?.encoder && (shared.hasDepth || shared.hasReadOnlyDepth));
+    const ring = ctx?.ring ?? this.#ring;
 
     if (
       this.#destroyed ||
@@ -318,7 +352,7 @@ export class MeadowFirefliesPass implements RenderPass {
       !this.#layout ||
       !this.#instanceBuffer ||
       !this.#paramsBuffer ||
-      !this.#ring ||
+      !ring ||
       !ctx?.view ||
       !ctx.frameUniforms ||
       (!coalesced &&
@@ -341,7 +375,6 @@ export class MeadowFirefliesPass implements RenderPass {
       return;
     }
 
-    const ring = this.#ring;
     const halfW = Number.isFinite(ring.widthM) && ring.widthM > 0 ? 0.5 * ring.widthM : 0;
     const rawU = Number.isFinite(ctx.view.u) ? ctx.view.u : 0;
     const camU = halfW > 0 ? Math.min(halfW, Math.max(-halfW, rawU)) : rawU;
@@ -497,6 +530,7 @@ export class MeadowFirefliesPass implements RenderPass {
     this.stats.lastDrawCalls = 1;
     this.stats.lastCoalesced = coalesced;
     this.stats.lastSkippedReason = 'none';
+    this.lastUsedF16 = this.#usingF16;
   }
 
   destroy(): void {
@@ -507,6 +541,8 @@ export class MeadowFirefliesPass implements RenderPass {
     this.#layout = null;
     this.#bindGroup = null;
     this.#boundFrameUniforms = null;
+    this.#usingF16 = false;
+    this.lastUsedF16 = false;
 
     try {
       this.#instanceBuffer?.destroy();
@@ -522,5 +558,10 @@ export class MeadowFirefliesPass implements RenderPass {
   }
 }
 
-const factory: RenderPassFactory = () => new MeadowFirefliesPass();
-export default factory;
+export function createMeadowFirefliesPass(opts?: MeadowFirefliesPassOptions): MeadowFirefliesPass {
+  return new MeadowFirefliesPass(opts);
+}
+
+const _factoryCheck: RenderPassFactory = createMeadowFirefliesPass;
+void _factoryCheck;
+export default createMeadowFirefliesPass;
