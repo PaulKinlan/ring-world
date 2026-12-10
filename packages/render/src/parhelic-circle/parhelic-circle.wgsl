@@ -39,6 +39,18 @@ struct VOut {
   @location(0) ndc: vec2<f32>,
 };
 
+// Metal-3 fast-math safe ordered-comparison f32 hue-preserving HDR clamp (zero self-equality).
+fn clampParhelicCircleHdr(rgb: vec3<f32>, maxHdr: f32) -> vec3<f32> {
+  let safeCap = select(0.24, maxHdr, maxHdr > 0.0 && maxHdr <= 1e20);
+  let ok = (rgb >= vec3<f32>(0.0)) & (rgb <= vec3<f32>(1e20));
+  let nonNeg = select(vec3<f32>(0.0), rgb, rgb > vec3<f32>(0.0));
+  let bounded = select(vec3<f32>(safeCap), nonNeg, nonNeg <= vec3<f32>(1e20));
+  let clean = select(bounded, rgb, ok);
+  let peak = max(clean.x, max(clean.y, clean.z));
+  let scale = min(1.0, safeCap / max(peak, 1e-5));
+  return clean * scale;
+}
+
 @vertex
 fn vs(@builtin(vertex_index) vid: u32) -> VOut {
   let b = pc.bandBounds;
@@ -63,7 +75,12 @@ fn vs(@builtin(vertex_index) vid: u32) -> VOut {
   let depthDims = textureDimensions(depthTex, 0);
   let depthTexMissing = (depthDims.x | depthDims.y) == 0u;
   var out: VOut;
-  out.pos = vec4<f32>(x, y, select(0.0, 2.0, depthTexMissing), 1.0);
+  out.pos = vec4<f32>(
+    select(x, 2.0, depthTexMissing),
+    select(y, 2.0, depthTexMissing),
+    0.0,
+    1.0,
+  );
   out.ndc = vec2<f32>(x, y);
   return out;
 }
@@ -76,7 +93,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     + pc.camRight.xyz * (in.ndc.x * aspect * tanHalf)
     + pc.camUp.xyz * (in.ndc.y * tanHalf);
   let len2 = dot(rawDir, rawDir);
-  if (len2 <= 1e-8) {
+  if (!(len2 > 1e-8) || !(len2 <= 1e20)) {
     return vec4<f32>(0.0);
   }
   let rd = rawDir * inverseSqrt(len2);
@@ -105,7 +122,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
 
   // Unit horizontal azimuth cosine relative to sun (zero atan2/acos/pow).
   let horizLen2 = rd.x * rd.x + rd.y * rd.y;
-  if (horizLen2 <= 1e-8) {
+  if (!(horizLen2 > 1e-8) || !(horizLen2 <= 1e20)) {
     return vec4<f32>(0.0);
   }
   let invHoriz = inverseSqrt(horizLen2);
@@ -161,8 +178,8 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let strength = pc.sunParams.w;
   let rawRgb = tint * totalGlow * strength * bandEdge * horizonVis * 0.42;
 
-  // Strict WCAG-calm HDR clamp <= 0.24.
+  // Strict WCAG-calm hue-preserving HDR clamp <= 0.24.
   let hdrCap = pc.starTintAndCap.w;
-  let clamped = pcvec3(min(rawRgb, vec3<f32>(hdrCap)));
+  let clamped = pcvec3(clampParhelicCircleHdr(rawRgb, hdrCap));
   return vec4<f32>(vec3<f32>(clamped), 0.0);
 }
