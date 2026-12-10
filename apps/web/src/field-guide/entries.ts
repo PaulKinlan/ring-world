@@ -46,7 +46,7 @@ export function sanitizeFieldGuideLabel(
 
 export type FieldGuideCategory = 'Habitat' | 'Atmosphere' | 'Astrophysics';
 export type FieldGuideTabId = 'here' | 'biomes' | 'habitat';
-export type FieldGuideHabitatClass = 'Ringworld' | 'Island Three' | 'Rama';
+export type FieldGuideHabitatClass = 'Open Ring' | 'Island Three' | 'Deep Cylinder';
 export type FieldGuideStripKind = 'continuous' | 'land' | 'window';
 
 export interface FieldGuideBiomeProfile {
@@ -69,7 +69,7 @@ export type FieldGuideEntryId =
   | 'coastal-shelf'
   | 'alpine-ridges'
   | 'high-cruise'
-  | 'ringworld-horizon'
+  | 'open-ring-horizon'
   | 'oneill-gravity'
   | 'oneill-mirrors'
   | 'archlight-eclipse'
@@ -124,8 +124,8 @@ export const FIELD_GUIDE_ENTRIES: readonly FieldGuideEntry[] = Object.freeze([
       'Unlike a planet whose surface drops away, a spinning habitat curves upward with distance so distant seas, canopies, and cloud decks rise continuously into the sky.',
   },
   {
-    id: 'ringworld-horizon',
-    title: 'Ringworld Spinward Horizon',
+    id: 'open-ring-horizon',
+    title: 'Open Ring Spinward Horizon',
     category: 'Astrophysics',
     formula: 'v_rim = √(g₀ · R) · T = 2πR / v_rim',
     summary:
@@ -196,7 +196,7 @@ export interface FieldGuideSampleInput {
 export const FIELD_GUIDE_BIOME_PROFILES: readonly FieldGuideBiomeProfile[] = Object.freeze([
   {
     id: 'ring-v1',
-    name: 'Standard Ringworld',
+    name: 'Standard Open Ring',
     geology: 'Continental basins, tectonic ridge arcs, and wide oceanic channels.',
     floraAndPhenomena: 'Temperate forests, river valleys, shadow-square archlight & thermals.',
     elevationZones: 'Sea (0 m) · Forests (15–380 m) · Alpine snowline (> 420 m)',
@@ -300,9 +300,9 @@ export const FIELD_GUIDE_BIOME_PROFILES: readonly FieldGuideBiomeProfile[] = Obj
   },
   {
     id: 'fist-of-god-v1',
-    name: 'Fist-of-God Impact Spire',
+    name: 'Caldera Impact Spire',
     geology:
-      'Colossal Ringworld underside-meteor impact spire encircled by terraced caldera walls and six glacial canyons.',
+      'Colossal underside-meteor impact spire encircled by terraced caldera walls and six glacial canyons.',
     floraAndPhenomena:
       'High-altitude spindrift, glacial meltwater cascades, valley inversions & stratospheric vistas.',
     elevationZones:
@@ -475,15 +475,15 @@ export function resolveGeneratorEcologyProfile(rawId: unknown): FieldGuideBiomeP
   };
 }
 
-/** Classifies active world geometry into `Ringworld`, `Island Three`, or `Rama`. */
+/** Classifies active world geometry into `Open Ring`, `Island Three`, or `Deep Cylinder`. */
 export function resolveHabitatGeometryClass(
   spec: Pick<RingSpec, 'ends' | 'radiusM' | 'widthM'> | null | undefined,
 ): FieldGuideHabitatClass {
-  if (spec?.ends !== 'caps') return 'Ringworld';
+  if (spec?.ends !== 'caps') return 'Open Ring';
   const r =
     typeof spec.radiusM === 'number' && Number.isFinite(spec.radiusM) ? spec.radiusM : 3_200;
   const w = typeof spec.widthM === 'number' && Number.isFinite(spec.widthM) ? spec.widthM : 32_000;
-  if (r >= 6_000 || w >= 42_000) return 'Rama';
+  if (r >= 6_000 || w >= 42_000) return 'Deep Cylinder';
   return 'Island Three';
 }
 
@@ -645,10 +645,10 @@ export function evaluateFieldGuideContext(input: FieldGuideSampleInput): FieldGu
         `Currently over ${stripLabel} (${stripInfo.total}L+${stripInfo.total}W · 45° solar mirrors)`;
     }
   } else {
-    activeEntryIds.push('ringworld-horizon');
+    activeEntryIds.push('open-ring-horizon');
     const vRim = Math.sqrt(g0G * FIELD_GUIDE_G0_MPS2 * radiusM);
     const circKm = spec ? (spec.circumferenceM / 1_000).toFixed(0) : '—';
-    liveNotes['ringworld-horizon'] =
+    liveNotes['open-ring-horizon'] =
       `Rim spin ≈ ${(vRim / 1_000).toFixed(1)} km/s · C = ${circKm} km`;
   }
 
@@ -664,7 +664,7 @@ export function evaluateFieldGuideContext(input: FieldGuideSampleInput): FieldGu
   }
 
   const rawName = spec ? sanitizeFieldGuideLabel(spec.name, MAX_FIELD_GUIDE_LABEL_CHARS) : '';
-  const ringName = rawName.length > 0 ? rawName : 'Ringworld';
+  const ringName = rawName.length > 0 ? rawName : 'Open Ring';
 
   return {
     ringName,
