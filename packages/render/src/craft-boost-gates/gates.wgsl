@@ -3,6 +3,17 @@
 // glowing chevrons and metallic ring rim composite cleanly with reversed-Z depth occlusion.
 
 const GATE_TWO_PI: f32 = 6.283185307179586;
+const BG_HDR_CAP: f32 = 1.65;
+
+// IEEE-754 NaN/+Inf-safe hue-preserving f32 HDR cap (avoids Metal 3 f16 overflow/NaN).
+fn clampBoostGateHdr(rgb: vec3<f32>) -> vec3<f32> {
+  let finite = min(select(vec3<f32>(0.0), rgb, rgb >= vec3<f32>(0.0)), vec3<f32>(1e20));
+  let peak = max(finite.x, max(finite.y, finite.z));
+  if (peak > BG_HDR_CAP && peak > 1e-6) {
+    return finite * (BG_HDR_CAP / peak);
+  }
+  return finite;
+}
 
 struct GateInstance {
   // xyz: camera-relative gate center (m), w: stateCode (0=upcoming, 1=next, 2=cleared)
@@ -100,26 +111,27 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> Gat
 
 @fragment
 fn fs(frag: GateVOut) -> @location(0) vec4<f32> {
-  if (frag.distFade <= 0.002) {
-    discard;
+  let safeDistFade = clamp(select(0.0, frag.distFade, frag.distFade >= 0.0), 0.0, 1.0);
+  if (safeDistFade <= 0.002) {
+    return vec4<f32>(0.0);
   }
 
   let r2 = dot(frag.uv, frag.uv);
-  if (r2 > 1.0 || r2 < 0.3844) {
-    discard;
+  if (!(r2 >= 0.3844 && r2 <= 1.0)) {
+    return vec4<f32>(0.0);
   }
 
-  // Reversed-Z occlusion check against terrain/opaque depth buffer.
+  // Reversed-Z occlusion check against terrain/opaque depth buffer (zero discard for Metal TBDR Early-Z).
   let dims = vec2<i32>(textureDimensions(depthTex, 0));
   if (dims.x > 0 && dims.y > 0) {
     let px = clamp(vec2<i32>(frag.pos.xy), vec2<i32>(0), dims - vec2<i32>(1));
     let sceneDepth = textureLoad(depthTex, px, 0);
     if (frag.pos.z + 0.00015 < sceneDepth) {
-      discard;
+      return vec4<f32>(0.0);
     }
   }
 
-  let r = gf16(sqrt(r2));
+  let r = gf16(sqrt(clamp(r2, 0.3844, 1.0)));
 
   // Ring annulus band [0.70, 0.94] plus outer halo + directional inner chevrons.
   let ringBand =
@@ -128,8 +140,8 @@ fn fs(frag: GateVOut) -> @location(0) vec4<f32> {
   let halo = exp(-dr * dr * gf16(55.0));
 
   // Octagonal / chevron tick modulation without trig singularities (phase trig stays in f32).
-  let ax = gf16(abs(frag.uv.x));
-  let ay = gf16(abs(frag.uv.y));
+  let ax = gf16(clamp(abs(frag.uv.x), 0.0, 1.0));
+  let ay = gf16(clamp(abs(frag.uv.y), 0.0, 1.0));
   let chevronWave = gf16(0.5 + 0.5 * cos(f32(ax - ay) * 14.0 - frag.phase));
   let chevronBoost =
     smoothstep(gf16(0.55), gf16(0.95), chevronWave) *
@@ -156,10 +168,13 @@ fn fs(frag: GateVOut) -> @location(0) vec4<f32> {
   ));
 
   let alpha = clamp(
-    (ringBand * gf16(0.88) + halo * gf16(0.35)) * stateAlphaScale * gf16(frag.distFade),
+    (ringBand * gf16(0.88) + halo * gf16(0.35)) * stateAlphaScale * gf16(safeDistFade),
     gf16(0.0),
     gf16(0.96),
   );
   let rgb = baseRgb * alpha * gf16(select(1.15, 1.75, isNext));
-  return vec4<f32>(vec3<f32>(rgb), f32(alpha));
+  let safeRgb = clampBoostGateHdr(vec3<f32>(f32(rgb.x), f32(rgb.y), f32(rgb.z)));
+  let safeAlphaF32 = f32(alpha);
+  let safeAlpha = select(0.0, clamp(safeAlphaF32, 0.0, 0.96), safeAlphaF32 >= 0.0);
+  return vec4<f32>(safeRgb, safeAlpha);
 }
