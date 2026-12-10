@@ -81,5 +81,19 @@ describe('apps/web/presence/store', () => {
       store1.save(['public', 'local'] as unknown as typeof DEFAULT_PRESENCE_PREFS),
     ).not.toThrow();
     expect(store1.load()).toEqual(DEFAULT_PRESENCE_PREFS);
+
+    // Oversized storage payload (>4 KB) and prototype-inherited prefs fall back to defaults safely.
+    mem.data.set(
+      PRESENCE_PREFS_STORAGE_KEY,
+      JSON.stringify({ visibility: 'public', pad: 'x'.repeat(5_000) }),
+    );
+    expect(store1.load()).toEqual(DEFAULT_PRESENCE_PREFS);
+    const inheritedPrefs = Object.create({
+      visibility: 'public',
+      filter: 'arch',
+      overlayVisible: false,
+    });
+    store1.save(inheritedPrefs);
+    expect(store1.load()).toEqual(DEFAULT_PRESENCE_PREFS);
   });
 });
