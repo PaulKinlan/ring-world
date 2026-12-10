@@ -6,6 +6,7 @@ import type { RenderPass, RingKey, RingPos, RingSpec, WorkerScope } from '@arcwa
 import { obs } from '@arcward/obs';
 import type { RenderWorkerHooks } from '@arcward/render';
 import { ringKey } from '@arcward/ringspec';
+import type { SystemSpaceCraftRegime, SystemSpacePlumePhase } from './jump-sequence.ts';
 
 export interface SystemSpaceRenderSnapshot {
   readonly active: boolean;
@@ -20,6 +21,20 @@ export interface SystemSpaceRenderSnapshot {
   readonly gateAnglesRad?: readonly number[];
   readonly shadowPhaseRad?: number;
   readonly mirrorDeploy?: number;
+  /** Additive v3 telemetry: M6 orbital handoff readiness from `arcward:craft-flight-envelope`. */
+  readonly orbitalHandoffReady?: boolean;
+  /** Additive v3 telemetry: active `#3410` craft flight-envelope regime. */
+  readonly craftRegime?: SystemSpaceCraftRegime;
+  /** Additive v3 telemetry: Rim Launch Plume / orbital climb sequence phase. */
+  readonly plumeClimbPhase?: SystemSpacePlumePhase;
+  /** Additive v3 telemetry: normalized Builders' Jump Gate approach proximity `[0, 1]`. */
+  readonly gateApproach01?: number;
+  /** Additive v3 telemetry: normalized O'Neill Option B land/window pair count (`3` for `3L+3W`). */
+  readonly oneillBandPairs?: number;
+  /** Additive v3 telemetry: exterior O'Neill solar mirror bank angle (`45` deg when deployed). */
+  readonly mirrorBankDeg?: number;
+  /** Additive v3 telemetry: O'Neill cylinder exterior radius (`m`, `0` on open rings). */
+  readonly axialZeroGRadiusM?: number;
 }
 
 export interface SystemSpacePortMessage {
