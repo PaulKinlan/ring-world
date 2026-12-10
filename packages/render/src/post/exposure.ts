@@ -7,6 +7,7 @@ import { composeWgsl } from '../wgsl/compose.ts';
 import exposureHistogramBodyWgsl from './exposure.wgsl?raw';
 
 export const HISTOGRAM_BINS = 64;
+/** Sample-space tile dimensions covered per `csHistogram` workgroup (`(16, 2, 1)` threads x `1x8`). */
 export const HISTOGRAM_WORKGROUP_X = 16;
 export const HISTOGRAM_WORKGROUP_Y = 16;
 export const HISTOGRAM_BUFFER_BYTES = HISTOGRAM_BINS * 4;
