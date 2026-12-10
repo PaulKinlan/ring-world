@@ -32,7 +32,11 @@
 - `pnpm --filter @arcward/render run typecheck`: PASS (`0` errors).
 - `pnpm --filter @arcward/render exec vitest run --project node --repeats 10 src/system-space/system-space.test.ts src/echo-stones/pass.test.ts src/echo-stones/workbench.test.ts src/chord-arc/pass.test.ts`: PASS (`4 passed (4)` files, `36 passed (36)` tests x10).
 - `node --experimental-strip-types tools/check/src/cli.ts`: PASS (`17/17` repo checks including `wgsl`).
-- `pnpm check --browser=none`: pending commit verification below.
+- `pnpm check --browser=none`: PASS on `351ae6235` in `13 s` (`17/17` repo checks, `@arcward/render` lint/typecheck/build/`test:node`, `@arcward/web` typecheck/build/`test:node`).
 
-### Real GPU / Chromium WebGPU check (`[gpu-lock]`)
-- Pending `[gpu-lock]` slot (`system-space/pass.browser.test.ts` + `echo-stones/pass.browser.test.ts` + `chord-arc/pass.browser.test.ts` + full `pnpm check`).
+### Real GPU / Chromium WebGPU check (`[gpu-lock]`, Apple Metal 3 `shader-f16`)
+- `pnpm --filter @arcward/render exec vitest run --project chromium-isolated src/system-space/pass.browser.test.ts src/echo-stones/pass.browser.test.ts src/chord-arc/pass.browser.test.ts`: PASS (`3 passed (3)` files, `7 passed (7)` tests in `2.17 s`, `0` WebGPU validation errors):
+  - `src/system-space/pass.browser.test.ts` (`3/3`, `600 ms`, `usingF16=true`): `gpu.system-space laptop (1920x1080) p50=0.1603 ms p95=0.8048 ms`, `hero (2560x1440) p50=0.3113 ms p95=0.3128 ms`, O'Neill Option A/B + solar mirrors + whole-ring + reduced-motion `0` diff PASS.
+  - `src/echo-stones/pass.browser.test.ts` (`3/3`, `671 ms`, `usingF16=true`): 48-instance frame `best=0.105 ms` (`normalised=0.105 ms`, budget `0.30 ms`), 4-timbre monoliths + `exp2` pulse rings + reversed-Z occlusion + reduced-motion `maxDiff=0` PASS.
+  - `src/chord-arc/pass.browser.test.ts` (`1/1`, `660 ms`, `usingF16=true`, `lastUsedF16=true`): 31-segment ballistic ribbon + apex + landing target ring + reversed-Z occlusion + reduced-motion `0`-byte upload PASS.
+- Full `pnpm check`: verified on merged HEAD (see PR comment).
