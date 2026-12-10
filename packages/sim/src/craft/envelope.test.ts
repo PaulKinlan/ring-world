@@ -15,6 +15,8 @@ import {
   isCraftPosOverOptionBWindow,
   resolveCraftOptionBBandPairs,
   SHIP_CRUISE_CLEARANCE_FLOOR_M,
+  wrapCraftAbsS,
+  wrapCraftDeltaS,
 } from './public.ts';
 
 describe("sim-craft M2/M6 Atmospheric-to-Orbital Flight Envelope & O'Neill Safe Landing (#4849)", () => {
@@ -239,5 +241,93 @@ describe("sim-craft M2/M6 Atmospheric-to-Orbital Flight Envelope & O'Neill Safe 
       `[sim-craft-safety] evaluateCraftCruiseSafetyInto=${(perCallMs * 1000).toFixed(3)}us/call (factor=${budget.runnerFactor.toFixed(2)}, budget=50us)`,
     );
     expect(perCallMs).toBeLessThan(0.5);
+  });
+
+  it('normalizes mixed-case/null/NaN Option B bands, prevents ts0=1e308 overflow, and guards nullish targets', () => {
+    const base = ringSpecFromName('island-three', { ringClass: 'bishop' }).spec;
+    const oneillMixed = {
+      ...base,
+      ends: 'caps' as const,
+      bands: Number.NaN,
+      circumferenceM: 20_480,
+      radiusM: 3_259,
+      widthM: 32_000,
+      gravityG: 1.0,
+      generator: ' ONEILL-BANDED-V1 ',
+    };
+    expect(resolveCraftOptionBBandPairs(oneillMixed)).toBe(3);
+    expect(resolveCraftOptionBBandPairs({ ...oneillMixed, bands: null as never })).toBe(3);
+    expect(resolveCraftOptionBBandPairs({ ...oneillMixed, bands: 1 })).toBe(0);
+
+    // Extreme ts0 = 1e308 where `ts0 * 64` overflows to Infinity must still wrap finitely.
+    const hugePos: RingPos = { ts0: 1e308, s: 12, u: 0, h: 4 };
+    const wrappedHuge = wrapCraftAbsS(hugePos, oneillMixed.circumferenceM);
+    expect(Number.isFinite(wrappedHuge)).toBe(true);
+    expect(wrappedHuge).toBeGreaterThanOrEqual(0);
+    expect(wrappedHuge).toBeLessThan(oneillMixed.circumferenceM);
+
+    const deltaHuge = wrapCraftDeltaS(
+      { ts0: 1e308, s: 12, u: 0, h: 4 },
+      { ts0: 1e308, s: 32, u: 0, h: 4 },
+      oneillMixed.circumferenceM,
+    );
+    expect(Number.isFinite(deltaHuge)).toBe(true);
+    expect(deltaHuge).toBeCloseTo(20, 6);
+
+    // Build an extreme ts0 position specifically inside an Option B glass window bay.
+    const C = oneillMixed.circumferenceM;
+    const baseHuge = wrapCraftAbsS({ ts0: 1e308, s: 0, u: 0, h: 4 }, C);
+    const desiredGlassS = C * (0.72 / 3);
+    const offsetS = (((desiredGlassS - baseHuge) % C) + C) % C;
+    const hugeGlassPos: RingPos = { ts0: 1e308, s: offsetS, u: 0, h: 4 };
+    expect(isCraftPosOverOptionBWindow(oneillMixed, hugeGlassPos)).toBe(true);
+
+    const hugeAdvice = evaluateCraftLandingZone(oneillMixed, hugeGlassPos);
+    expect(hugeAdvice.safe).toBe(false);
+    expect(hugeAdvice.reason).toBe('option-b-glass-bay');
+    expect(Number.isFinite(hugeAdvice.lateralNudgeSM)).toBe(true);
+    expect(isCraftPosOverOptionBWindow(oneillMixed, hugeAdvice.safeTouchdownPos)).toBe(false);
+
+    const safety = createCraftCruiseSafetySample();
+    evaluateCraftCruiseSafetyInto(
+      oneillMixed,
+      hugeGlassPos,
+      4,
+      0,
+      0,
+      'ship',
+      0,
+      0,
+      false,
+      false,
+      safety,
+    );
+    expect(safety.overOptionBWindow).toBe(true);
+    expect(Number.isFinite(safety.windowAvoidanceAccelS)).toBe(true);
+    expect(Math.abs(safety.windowAvoidanceAccelS)).toBeGreaterThan(0.5);
+
+    // Nullish pos / out / margin guards never throw.
+    expect(isCraftPosOverOptionBWindow(oneillMixed, null as never, Number.NaN)).toBe(false);
+    expect(() =>
+      evaluateCraftFlightEnvelopeInto(oneillMixed, 100, 50, null as never),
+    ).not.toThrow();
+    expect(() =>
+      evaluateCraftCruiseSafetyInto(
+        oneillMixed,
+        null as never,
+        0,
+        0,
+        0,
+        'ship',
+        0,
+        0,
+        false,
+        false,
+        null as never,
+      ),
+    ).not.toThrow();
+    const nullPosAdvice = evaluateCraftLandingZone(null, null as never);
+    expect(nullPosAdvice.safe).toBe(false);
+    expect(nullPosAdvice.reason).toBe('invalid-ring');
   });
 });

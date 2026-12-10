@@ -21,6 +21,8 @@ export {
   resolveCraftOptionBBandPairs,
   SHIP_CRUISE_CLEARANCE_FLOOR_M,
   SHIP_SUMMON_CLEARANCE_M,
+  wrapCraftAbsS,
+  wrapCraftDeltaS,
 } from './envelope.ts';
 export {
   airDensityAt,

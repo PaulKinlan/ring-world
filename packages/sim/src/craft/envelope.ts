@@ -1,6 +1,6 @@
 // M2/M6 Atmospheric-to-Orbital Craft Flight Envelope & O'Neill Option B Safe Landing
 // Advisor (#4849, Refs #331, #2219, #1411). Pure deterministic arithmetic, zero hot-path allocs.
-import { floorMod, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
+import { deltaPosS, floorMod, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { airDensityAt, craftAirThicknessM, safeGravityG } from './physics.ts';
 
 /** Maximum safe O'Neill cylinder interior flight altitude fraction (`<= 0.85 * R`, #3270/#3279). */
@@ -99,20 +99,86 @@ function smoothstep01(t: number): number {
   return c * c * (3 - 2 * c);
 }
 
+function isOneillBandedGenerator(generator: unknown): boolean {
+  return typeof generator === 'string' && generator.trim().toLowerCase() === 'oneill-banded-v1';
+}
+
+function isPosObject(pos: Readonly<RingPos> | null | undefined): pos is Readonly<RingPos> {
+  return pos != null && typeof pos === 'object' && !Array.isArray(pos);
+}
+
+/**
+ * Overflow-safe circumferential arc position `[0, circumferenceM)` handling both canonical
+ * tile-quantised positions and extreme `ts0` (e.g. `1e308`) or non-quantised cylinders.
+ */
+export function wrapCraftAbsS(
+  pos: Readonly<RingPos> | null | undefined,
+  circumferenceM: number,
+): number {
+  if (
+    !isPosObject(pos) ||
+    !Number.isFinite(pos.ts0) ||
+    !Number.isFinite(pos.s) ||
+    !Number.isFinite(circumferenceM) ||
+    circumferenceM <= 0
+  ) {
+    return Number.NaN;
+  }
+  const direct = pos.ts0 * TILE_BASE_M + pos.s;
+  if (Number.isFinite(direct)) {
+    const wrapped = floorMod(direct, circumferenceM);
+    if (Number.isFinite(wrapped)) return wrapped;
+  }
+  const ts0Mod = floorMod(pos.ts0, circumferenceM);
+  const sMod = floorMod(pos.s, circumferenceM);
+  const tileTerm = floorMod(ts0Mod * TILE_BASE_M, circumferenceM);
+  return floorMod(tileTerm + sMod, circumferenceM);
+}
+
+/**
+ * Overflow-safe shortest signed circumferential delta `[-C/2, C/2)` from `from` to `to`,
+ * preserving exact `deltaPosS` on canonical coordinates while avoiding `ts0 = 1e308` overflow.
+ */
+export function wrapCraftDeltaS(
+  from: Readonly<RingPos> | null | undefined,
+  to: Readonly<RingPos> | null | undefined,
+  circumferenceM: number,
+): number {
+  if (
+    !isPosObject(from) ||
+    !isPosObject(to) ||
+    !Number.isFinite(from.ts0) ||
+    !Number.isFinite(from.s) ||
+    !Number.isFinite(to.ts0) ||
+    !Number.isFinite(to.s) ||
+    !Number.isFinite(circumferenceM) ||
+    circumferenceM <= 0
+  ) {
+    return Number.NaN;
+  }
+  const direct = deltaPosS(from, to, circumferenceM);
+  if (Number.isFinite(direct)) return direct;
+  const a = wrapCraftAbsS(from, circumferenceM);
+  const b = wrapCraftAbsS(to, circumferenceM);
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return Number.NaN;
+  const halfC = circumferenceM * 0.5;
+  return floorMod(b - a + halfC, circumferenceM) - halfC;
+}
+
 /**
  * Normalizes O'Neill Option B land/window pair count (`3` for even `bands: 6`, odd `bands: 3`,
- * and defaulted/omitted `bands` on `generator === 'oneill-banded-v1'`), returning `0` on open
- * Ringworlds and unbanded Option A cylinders.
+ * and defaulted/omitted/non-finite `bands` on `generator === 'oneill-banded-v1'`), returning `0`
+ * on open Ringworlds and unbanded Option A cylinders.
  */
 export function resolveCraftOptionBBandPairs(
   ring: (Pick<RingSpec, 'ends' | 'bands'> & { generator?: string }) | null | undefined,
 ): number {
   if (ring?.ends !== 'caps') return 0;
   const raw = ring.bands;
-  if (raw === undefined) {
-    return ring.generator === 'oneill-banded-v1' ? 3 : 0;
+  if (raw === undefined || raw === null || (typeof raw === 'number' && !Number.isFinite(raw))) {
+    return isOneillBandedGenerator(ring.generator) ? 3 : 0;
   }
-  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 2) return 0;
+  if (typeof raw !== 'number' || raw < 2) return 0;
   const n = Math.floor(raw);
   return n % 2 === 0 ? Math.min(12, Math.floor(n / 2)) : Math.min(12, n);
 }
@@ -129,14 +195,16 @@ export function isCraftPosOverOptionBWindow(
   pos: Readonly<RingPos>,
   margin = OPTION_B_WINDOW_MARGIN,
 ): boolean {
-  if (!ring) return false;
+  if (!ring || !isPosObject(pos)) return false;
   const pairs = resolveCraftOptionBBandPairs(ring);
   const C = ring.circumferenceM;
   if (pairs <= 0 || !Number.isFinite(C) || C <= 0) return false;
-  const rawAbsS = pos.ts0 * TILE_BASE_M + pos.s;
-  const f = floorMod(rawAbsS, C) / C;
+  const wrapped = wrapCraftAbsS(pos, C);
+  if (!Number.isFinite(wrapped)) return false;
+  const safeMargin = Number.isFinite(margin) ? clamp(margin, 0, 0.25) : OPTION_B_WINDOW_MARGIN;
+  const f = wrapped / C;
   const p = floorMod(f * pairs, 1);
-  return p >= 0.5 - margin || p < margin;
+  return p >= 0.5 - safeMargin || p < safeMargin;
 }
 
 /** Allocates one reusable `CraftFlightEnvelopeSample` struct for zero-alloc hot-path ticks. */
@@ -172,6 +240,7 @@ export function evaluateCraftFlightEnvelopeInto(
   speedMps: number,
   out: CraftFlightEnvelopeSample,
 ): void {
+  if (!out || typeof out !== 'object') return;
   const safeAlt = Number.isFinite(altitudeM) ? Math.max(0, altitudeM) : 0;
   const safeSpeed = Number.isFinite(speedMps) ? Math.max(0, speedMps) : 0;
   const baseG = clamp(safeGravityG(ring), CRAFT_MIN_GRAVITY_G, CRAFT_MAX_GRAVITY_G);
@@ -244,16 +313,20 @@ export function evaluateCraftLandingZone(
   pos: Readonly<RingPos>,
   outSafeTouchdownPos?: RingPos,
 ): CraftLandingZoneAdvice {
+  const safeTs0 = isPosObject(pos) && Number.isFinite(pos.ts0) ? pos.ts0 : 0;
+  const safeS = isPosObject(pos) && Number.isFinite(pos.s) ? pos.s : 0;
+  const safeU = isPosObject(pos) && Number.isFinite(pos.u) ? pos.u : 0;
+  const safeH = isPosObject(pos) && Number.isFinite(pos.h) ? pos.h : 0;
   const safeTarget: RingPos = outSafeTouchdownPos ?? {
-    ts0: pos.ts0,
-    s: pos.s,
-    u: pos.u,
-    h: pos.h,
+    ts0: safeTs0,
+    s: safeS,
+    u: safeU,
+    h: safeH,
   };
-  safeTarget.ts0 = pos.ts0;
-  safeTarget.s = pos.s;
-  safeTarget.u = pos.u;
-  safeTarget.h = pos.h;
+  safeTarget.ts0 = safeTs0;
+  safeTarget.s = safeS;
+  safeTarget.u = safeU;
+  safeTarget.h = safeH;
 
   if (!ring || !Number.isFinite(ring.circumferenceM) || ring.circumferenceM <= 0) {
     return {
@@ -270,12 +343,12 @@ export function evaluateCraftLandingZone(
     isOneill && Number.isFinite(ring.radiusM) && ring.radiusM > 0
       ? ring.radiusM * CRAFT_ONEILL_INTERIOR_CEILING_FRAC
       : Number.POSITIVE_INFINITY;
-  if (isOneill && pos.h > maxAltM) {
+  if (isOneill && safeH > maxAltM) {
     safeTarget.h = maxAltM;
     return {
       safe: false,
       reason: 'above-oneill-ceiling',
-      overOptionBWindow: isCraftPosOverOptionBWindow(ring, pos),
+      overOptionBWindow: isCraftPosOverOptionBWindow(ring, safeTarget),
       lateralNudgeSM: 0,
       safeTouchdownPos: safeTarget,
     };
@@ -293,7 +366,16 @@ export function evaluateCraftLandingZone(
   }
 
   const C = ring.circumferenceM;
-  const wrapped = floorMod(pos.ts0 * TILE_BASE_M + pos.s, C);
+  const wrapped = wrapCraftAbsS(safeTarget, C);
+  if (!Number.isFinite(wrapped)) {
+    return {
+      safe: false,
+      reason: 'invalid-ring',
+      overOptionBWindow: false,
+      lateralNudgeSM: 0,
+      safeTouchdownPos: safeTarget,
+    };
+  }
   const scaled = (wrapped / C) * pairs;
   const pairIdx = Math.floor(scaled);
   const phase = scaled - pairIdx;
@@ -369,12 +451,13 @@ export function evaluateCraftCruiseSafetyInto(
   hasManualHoriz: boolean,
   out: CraftCruiseSafetySample,
 ): void {
+  if (!out || typeof out !== 'object') return;
   out.clearanceFloorM = 0;
   out.climbAssistMps2 = 0;
   out.windowAvoidanceAccelS = 0;
   out.ceilingClampH = Number.POSITIVE_INFINITY;
   out.overOptionBWindow = false;
-  if (!ring) return;
+  if (!ring || !isPosObject(pos)) return;
 
   const safeH = Number.isFinite(pos.h) ? pos.h : 0;
   const safeSupH = Number.isFinite(supportH) ? supportH : 0;
@@ -422,7 +505,8 @@ export function evaluateCraftCruiseSafetyInto(
 
   // Gentle hands-off lateral guidance back toward the nearest Land Strip over Option B glass bays.
   if (overWindow && !hasManualHoriz && pairs > 0 && Number.isFinite(C) && C > 0) {
-    const wrapped = floorMod(pos.ts0 * TILE_BASE_M + pos.s, C);
+    const wrapped = wrapCraftAbsS(pos, C);
+    if (!Number.isFinite(wrapped)) return;
     const scaled = (wrapped / C) * pairs;
     const pairIdx = Math.floor(scaled);
     const phase = scaled - pairIdx;

@@ -2,7 +2,7 @@
 // before survey 200). Strictly inactive unless `?flags=craft` is in `world.flags`.
 //
 // Auto-discovered by `packages/sim/src/core/systems.ts` (`import.meta.glob('../*/system.ts')`).
-import { deltaPosS, type Ground, INPUT_BUTTONS, type RingPos, type Water } from '@arcward/core';
+import { type Ground, INPUT_BUTTONS, type RingPos, type Water } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { discretePressCount } from '../core/input.ts';
 import { wrapPos } from '../core/pos.ts';
@@ -19,7 +19,11 @@ import { RING_THERMALS_FLAG } from '../thermals/types.ts';
 import { SWIM_DEPTH_M } from '../water/controller.ts';
 import { dryWaterState, getWaterState, isSurfaceWater, waterEnabled } from '../water/state.ts';
 import { clearSuitGlideHandoff, setCraftControllingView, setSuitGlideHandoff } from './control.ts';
-import { createCraftCruiseSafetySample, evaluateCraftCruiseSafetyInto } from './envelope.ts';
+import {
+  createCraftCruiseSafetySample,
+  evaluateCraftCruiseSafetyInto,
+  wrapCraftDeltaS,
+} from './envelope.ts';
 import { airDensityAt, ringOmegaRadS, rotatingFrameAccel } from './physics.ts';
 import {
   type CraftRuntime,
@@ -88,7 +92,8 @@ function posChangedExternally(
   ) {
     return true;
   }
-  if (Math.abs(deltaPosS(viewPrev, lastEye, circumferenceM)) > 1e-6) return true;
+  const ds = wrapCraftDeltaS(viewPrev, lastEye, circumferenceM);
+  if (!Number.isFinite(ds) || Math.abs(ds) > 1e-6) return true;
   if (Math.abs(viewPrev.u - lastEye.u) > 1e-6) return true;
   if (Math.abs(viewPrev.h - lastEye.h) <= 1e-6) return false;
   // `player/system.ts` clamps `view.prev.h` upward to `groundH + EYE_HEIGHT_M` when
