@@ -80,7 +80,7 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
     worldH = 0.05 + vCoord * sprayH;
   }
 
-  // Bend onto concave Ringworld / O'Neill Cylinder curvature.
+  // Bend onto concave habitat-ring curvature.
   let curvedRel = cylinderCamRelPos(xy.x, xy.y, worldH, frame.cameraRing.z, frame.ring.x);
   let clip = frame.viewProj * vec4<f32>(curvedRel, 1.0);
   if (clip.w <= 1e-4) {

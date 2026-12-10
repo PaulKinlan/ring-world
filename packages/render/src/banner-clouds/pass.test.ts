@@ -389,4 +389,26 @@ describe('BannerCloudsPass (Node unit & contract tests)', () => {
     // Real budget: 0.05 ms/frame; CI threshold 10x = 0.5 ms/frame per AGENTS.md rule 9.
     expect(sample.normalisedMs).toBeLessThan(0.5);
   });
+
+  it('guards missing beginRenderPass on standalone fallback without crashing', async () => {
+    const ring = debugRing();
+    const { device } = makeFakeDevice({ hasF16: true });
+    const pass = createBannerCloudsPass({ heightSampler: alpinePeakSampler(220, 0, 560) });
+    await pass.init(device);
+    pass.setRing(ring);
+    pass.setDebugOverride({ windSpeedMps: 10, windDirRad: 0 });
+    pass.encode({
+      view: { ts0: 0, s: 0, u: 0, h: 500, yaw: 0, pitch: 0, fovRad: 1.1 },
+      width: 1280,
+      height: 720,
+      timeS: 10,
+      frameUniforms: {} as GPUBuffer,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      encoder: {} as GPUCommandEncoder,
+    } as unknown as FrameContext);
+    expect(pass.lastStats.drawCalls).toBe(0);
+    expect(pass.lastStats.lastSkipReason).toBe('uninitialized');
+    pass.destroy();
+  });
 });
