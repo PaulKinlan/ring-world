@@ -1,11 +1,14 @@
-import { PASS_ORDER } from '@arcward/core';
+import { PASS_ORDER, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { ONEILL_CYLINDER_PRESETS } from '../sky/oneill.ts';
 import createEcologyPass, {
+  buildEcologyShaderWgsl,
   ECOLOGY_PASS_ORDER,
+  ECOLOGY_SHADER_F16_WGSL,
   ECOLOGY_SHADER_WGSL,
   type EcologyPass,
   flag,
@@ -17,12 +20,15 @@ import {
   ECOLOGY_BOX_XY_M,
   ECOLOGY_BOX_Z_M,
   ECOLOGY_FLAG,
+  ECOLOGY_HDR_CAP,
   ECOLOGY_HERO_COUNT,
   ECOLOGY_LAPTOP_COUNT,
   ECOLOGY_UNIFORM_BYTES,
   ECOLOGY_UNIFORM_FLOATS,
   ECOLOGY_WCAG_MAX_PULSE_HZ,
   ecologyInstanceCountForQuality,
+  ecologyOneillBandPairCount,
+  isEcologyOnOneillWindow,
   packEcologyUniformsInto,
   seedToEcologyU32,
 } from './types.ts';
@@ -506,5 +512,166 @@ describe('render-ecology CPU math, WGSL source, discovery, and pass lifecycle', 
     expect(destroyCalls).toBe(1);
     expect(pass.lastSkipReason).toBe('uninitialized');
     expect(() => pass.destroy()).not.toThrow();
+  });
+
+  it('compiles hardware shader-f16 with hue-preserving HDR cap, freezes reducedMotion 0-byte, and skips Option B glass bays', async () => {
+    expect(ECOLOGY_SHADER_WGSL).toBe(buildEcologyShaderWgsl(false));
+    expect(ECOLOGY_SHADER_F16_WGSL).toBe(buildEcologyShaderWgsl(true));
+    expect(ECOLOGY_SHADER_WGSL).not.toContain('enable f16;');
+    expect(ECOLOGY_SHADER_WGSL).toContain('alias ecof16 = f32;');
+    expect(ECOLOGY_SHADER_F16_WGSL).toContain('enable f16;');
+    expect(ECOLOGY_SHADER_F16_WGSL).toContain('alias ecof16 = f16;');
+    expect(ECOLOGY_SHADER_F16_WGSL).toContain('alias ecovec3 = vec3<f16>;');
+    expect(ECOLOGY_HDR_CAP).toBeCloseTo(2.2, 5);
+    for (const wgsl of [ECOLOGY_SHADER_WGSL, ECOLOGY_SHADER_F16_WGSL]) {
+      expect(wgsl).toContain('fn ecoClampHdr(');
+      expect(wgsl).not.toContain('pow(');
+      expect(wgsl).not.toMatch(/\b(dpdx|dpdy|fwidth)\b/);
+      expect(wgsl).not.toMatch(/\bmeta\s*:/);
+      for (const m of wgsl.matchAll(
+        /smoothstep\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,/g,
+      )) {
+        expect(Number(m[1])).toBeLessThan(Number(m[2]));
+      }
+    }
+
+    // reducedMotion freezes packed uniform timeS to exact 0 bytes across advancing timeS.
+    const wrap = { sFrac: 0.25, uFrac: 0.5, hFrac: 0.1 };
+    const blend = {
+      sporeGain: 0.4,
+      bloomGain: 0.7,
+      mistGain: 0.3,
+      stressMix: 0.1,
+      seasonSin: 0.5,
+      seasonCos: 0.866,
+      pulseHz: 0,
+      driftScale: 0.15,
+    };
+    const uA = packEcologyUniformsInto(
+      new Float32Array(ECOLOGY_UNIFORM_FLOATS),
+      wrap,
+      0.2,
+      0.1,
+      14.2,
+      42,
+      blend,
+      [1, 1, 1],
+      [0, 0, 1],
+      true,
+    );
+    const uB = packEcologyUniformsInto(
+      new Float32Array(ECOLOGY_UNIFORM_FLOATS),
+      wrap,
+      0.2,
+      0.1,
+      9876.5,
+      42,
+      blend,
+      [1, 1, 1],
+      [0, 0, 1],
+      true,
+    );
+    expect(uA[3]).toBe(0);
+    expect(new Uint8Array(uA.buffer)).toEqual(new Uint8Array(uB.buffer));
+
+    // O'Neill Option B 3L+3W band normalization & multi-tile absS(pos) glass-bay honesty.
+    const base = debugRing();
+    const banded = ONEILL_CYLINDER_PRESETS['island-three-banded'];
+    const optB: RingSpec = {
+      ...base,
+      radiusM: banded.radiusM,
+      widthM: banded.widthM,
+      circumferenceM: banded.circumferenceM,
+      ends: 'caps',
+      bands: 6,
+      generator: 'oneill-banded-v1',
+    };
+    const optBOdd: RingSpec = { ...optB, bands: 3 };
+    const optBDefaulted = { ...optB, bands: undefined } as unknown as RingSpec;
+    const optA: RingSpec = { ...optB, bands: 1, generator: 'oneill-habitat-v1' };
+
+    expect(ecologyOneillBandPairCount(base)).toBe(0);
+    expect(ecologyOneillBandPairCount(optA)).toBe(0);
+    expect(ecologyOneillBandPairCount(optB)).toBe(3);
+    expect(ecologyOneillBandPairCount(optBOdd)).toBe(3);
+    expect(ecologyOneillBandPairCount(optBDefaulted)).toBe(3);
+
+    const posAtNorm = (sNorm: number) => {
+      const absSM = sNorm * optB.circumferenceM;
+      const ts0 = Math.floor(absSM / TILE_BASE_M);
+      return { ts0, s: absSM - ts0 * TILE_BASE_M, u: 0, h: 4 };
+    };
+    const landPos = posAtNorm(0.083);
+    const glassPos = posAtNorm(0.25);
+    expect(glassPos.ts0).toBeGreaterThan(10);
+    expect(isEcologyOnOneillWindow(base, glassPos)).toBe(false);
+    expect(isEcologyOnOneillWindow(optA, glassPos)).toBe(false);
+    expect(isEcologyOnOneillWindow(optB, landPos)).toBe(false);
+    expect(isEcologyOnOneillWindow(optB, glassPos)).toBe(true);
+    expect(isEcologyOnOneillWindow(optBOdd, glassPos)).toBe(true);
+    expect(isEcologyOnOneillWindow(optBDefaulted, glassPos)).toBe(true);
+
+    // Hardware shader-f16 pipeline selection, Option B glass skip, and destroy() reset.
+    const codes: string[] = [];
+    const makeF16Dev = (hasF16: boolean) => {
+      const m = makeMockDevice();
+      const dev = {
+        ...m.raw,
+        features: { has: (f: string) => hasF16 && f === 'shader-f16' },
+        createShaderModule: vi.fn((d: { code: string }) => {
+          codes.push(d.code);
+          return {};
+        }),
+      } as unknown as GPUDevice;
+      return { dev, rpEncoder: m.rpEncoder };
+    };
+
+    const pass = createEcologyPass() as EcologyPass;
+    const f16 = makeF16Dev(true);
+    await pass.init(f16.dev, optB);
+    expect(pass.usingF16).toBe(true);
+    expect(codes.at(-1)).toBe(ECOLOGY_SHADER_F16_WGSL);
+
+    pass.encode(
+      makeCtx(f16.rpEncoder, {
+        ring: optB,
+        view: {
+          ...makeCtx(f16.rpEncoder).view,
+          ts0: glassPos.ts0,
+          s: glassPos.s,
+          u: 0,
+          h: 4,
+        },
+      }),
+    );
+    expect(pass.lastSkipReason).toBe('oneill-window');
+    expect(pass.lastInstanceCount).toBe(0);
+    expect(pass.lastUsedF16).toBe(false);
+
+    pass.encode(
+      makeCtx(f16.rpEncoder, {
+        ring: optB,
+        view: {
+          ...makeCtx(f16.rpEncoder).view,
+          ts0: landPos.ts0,
+          s: landPos.s,
+          u: 0,
+          h: 4,
+        },
+      }),
+    );
+    expect(pass.lastSkipReason).toBe('ok');
+    expect(pass.lastInstanceCount).toBeGreaterThan(0);
+    expect(pass.lastUsedF16).toBe(true);
+
+    pass.destroy();
+    expect(pass.usingF16).toBe(false);
+    expect(pass.lastUsedF16).toBe(false);
+
+    const f32 = makeF16Dev(false);
+    await pass.init(f32.dev, base);
+    expect(pass.usingF16).toBe(false);
+    expect(codes.at(-1)).toBe(ECOLOGY_SHADER_WGSL);
+    pass.destroy();
   });
 });

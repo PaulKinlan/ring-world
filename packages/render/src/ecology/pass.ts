@@ -20,6 +20,7 @@ import {
   resolveSharedColorPipeline,
 } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
+import { composeWgsl } from '../wgsl/index.ts';
 import ecologyBodyWgsl from './ecology.wgsl?raw';
 import {
   computeEcologyBlendInto,
@@ -35,11 +36,24 @@ import {
   type EcologyFieldState,
   type EcologyVisualBlend,
   ecologyInstanceCountForQuality,
+  isEcologyOnOneillWindow,
   packEcologyUniformsInto,
   seedToEcologyU32,
 } from './types.ts';
 
 const DEFAULT_STAR_RGB: readonly [number, number, number] = [1, 1, 1];
+const GPU_STAGE_VERTEX = 0x1;
+const GPU_STAGE_FRAGMENT = 0x2;
+const GPU_BUF_COPY_DST = 0x8;
+const GPU_BUF_UNIFORM = 0x40;
+
+function deviceHasShaderF16(device: GPUDevice | null | undefined): boolean {
+  try {
+    return Boolean(device?.features?.has?.('shader-f16'));
+  } catch {
+    return false;
+  }
+}
 
 function safeDestroy(resource: { destroy(): void } | null | undefined): void {
   try {
@@ -54,14 +68,26 @@ export const flag = ECOLOGY_FLAG;
 
 export { ECOLOGY_PASS_ORDER };
 
-/** Full composed WGSL shader source (exported for unit & shader compilation verification). */
-export const ECOLOGY_SHADER_WGSL = `${FRAME_UNIFORMS_WGSL}\n${ecologyBodyWgsl}`;
+/** Builds the composed WGSL source for `EcologyPass` with optional hardware `shader-f16`. */
+export function buildEcologyShaderWgsl(useF16: boolean): string {
+  const header = useF16
+    ? 'enable f16;\nalias ecof16 = f16;\nalias ecovec3 = vec3<f16>;'
+    : 'alias ecof16 = f32;\nalias ecovec3 = vec3<f32>;';
+  return composeWgsl(header, FRAME_UNIFORMS_WGSL, ecologyBodyWgsl);
+}
+
+/** Full composed WGSL shader source (`f32` fallback). */
+export const ECOLOGY_SHADER_WGSL = buildEcologyShaderWgsl(false);
+
+/** Full composed WGSL shader source (`shader-f16` fragment color & HDR cap). */
+export const ECOLOGY_SHADER_F16_WGSL = buildEcologyShaderWgsl(true);
 
 export type EcologySkipReason =
   | 'ok'
   | 'uninitialized'
   | 'inactive'
   | 'vacuum'
+  | 'oneill-window'
   | 'altitude'
   | 'low-gain'
   | 'zero-viewport';
@@ -86,6 +112,7 @@ export class EcologyPass implements RenderPass {
   #reducedMotion = false;
   #fieldState: EcologyFieldState | null = null;
   #override: EcologyDebugOverride | null = null;
+  #usingF16 = false;
 
   // Pre-allocated CPU scratch (zero per-frame heap allocations).
   readonly #uniforms = new Float32Array(ECOLOGY_UNIFORM_FLOATS);
@@ -111,6 +138,7 @@ export class EcologyPass implements RenderPass {
   lastInstanceCount = 0;
   lastCoalesced = false;
   lastActive = false;
+  lastUsedF16 = false;
   lastSkipReason: EcologySkipReason = 'uninitialized';
 
   constructor() {
@@ -118,6 +146,11 @@ export class EcologyPass implements RenderPass {
       label: 'ecology',
       colorAttachments: [this.#colorAttachment],
     };
+  }
+
+  /** True when the active pipeline was compiled with hardware `shader-f16`. */
+  get usingF16(): boolean {
+    return this.#usingF16;
   }
 
   get active(): boolean {
@@ -154,24 +187,25 @@ export class EcologyPass implements RenderPass {
     this.#ring = ring;
     this.#seedU32 = seedToEcologyU32(ring?.seed ?? 1);
 
+    const useF16 = deviceHasShaderF16(device);
     const module = device.createShaderModule({
-      label: 'ecology',
-      code: ECOLOGY_SHADER_WGSL,
+      label: useF16 ? 'ecology-f16' : 'ecology',
+      code: useF16 ? ECOLOGY_SHADER_F16_WGSL : ECOLOGY_SHADER_WGSL,
     });
     const layout = device.createBindGroupLayout({
       label: 'ecology',
       entries: [
-        { binding: 0, visibility: GPUShaderStage.VERTEX, buffer: { type: 'uniform' } },
-        { binding: 1, visibility: GPUShaderStage.VERTEX, buffer: { type: 'uniform' } },
+        { binding: 0, visibility: GPU_STAGE_VERTEX, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: GPU_STAGE_VERTEX, buffer: { type: 'uniform' } },
         {
           binding: 2,
-          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+          visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
           texture: { sampleType: 'depth' },
         },
       ],
     });
     const pipelineDesc: GPURenderPipelineDescriptor = {
-      label: 'ecology',
+      label: useF16 ? 'ecology-f16' : 'ecology',
       layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
       vertex: { module, entryPoint: 'vs' },
       fragment: {
@@ -202,7 +236,7 @@ export class EcologyPass implements RenderPass {
       paramsBuffer = device.createBuffer({
         label: 'ecology-uniforms',
         size: ECOLOGY_UNIFORM_BYTES,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        usage: GPU_BUF_UNIFORM | GPU_BUF_COPY_DST,
       });
     } catch (err) {
       safeDestroy(paramsBuffer);
@@ -215,6 +249,7 @@ export class EcologyPass implements RenderPass {
     this.#paramsBuffer = paramsBuffer;
     this.#pipeline = pipes.depthless;
     this.#readOnlyDepthPipeline = pipes.readOnlyDepth;
+    this.#usingF16 = useF16;
   }
 
   setRing(ring: RingSpec): void {
@@ -226,6 +261,7 @@ export class EcologyPass implements RenderPass {
     this.lastInstanceCount = 0;
     this.lastCoalesced = false;
     this.lastActive = false;
+    this.lastUsedF16 = false;
 
     const device = this.#device;
     const pipeline = this.#pipeline;
@@ -258,6 +294,11 @@ export class EcologyPass implements RenderPass {
     const airDensity = Number.isFinite(ring.atmosphere?.density) ? ring.atmosphere.density : 0;
     if (airDensity <= 0.005) {
       this.lastSkipReason = 'vacuum';
+      return;
+    }
+
+    if (isEcologyOnOneillWindow(ring, ctx.view)) {
+      this.lastSkipReason = 'oneill-window';
       return;
     }
 
@@ -351,6 +392,7 @@ export class EcologyPass implements RenderPass {
       this.lastInstanceCount = instances;
       this.lastCoalesced = true;
       this.lastActive = true;
+      this.lastUsedF16 = this.#usingF16;
       this.lastSkipReason = 'ok';
       return;
     }
@@ -372,6 +414,7 @@ export class EcologyPass implements RenderPass {
     }
     this.lastInstanceCount = instances;
     this.lastActive = true;
+    this.lastUsedF16 = this.#usingF16;
     this.lastSkipReason = 'ok';
   }
 
@@ -386,10 +429,12 @@ export class EcologyPass implements RenderPass {
     this.#boundFrameUniforms = null;
     this.#boundDepthView = null;
     this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+    this.#usingF16 = false;
     this.#device = null;
     this.lastInstanceCount = 0;
     this.lastCoalesced = false;
     this.lastActive = false;
+    this.lastUsedF16 = false;
     this.lastSkipReason = 'uninitialized';
     safeDestroy(paramsBuffer);
   }
