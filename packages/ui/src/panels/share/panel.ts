@@ -29,11 +29,13 @@ function resolveShareHref(origin: string, path: string): string {
 
 /** The full share URL for the current state. */
 export function shareUrl(origin: string, address: Parameters<typeof formatAddress>[0]): string {
+  if (!address || typeof address !== 'object' || Array.isArray(address)) return '/';
   return resolveShareHref(origin, formatAddress(address));
 }
 
 /** The canonical live multiplayer `/w/<ring>/...` join URL at the exact current location and view. */
 export function liveShareUrl(origin: string, address: Parameters<typeof formatAddress>[0]): string {
+  if (!address || typeof address !== 'object' || Array.isArray(address)) return '/';
   const existingFlags = Array.isArray(address.flags) ? address.flags : [];
   const mergedFlags = [...new Set([...existingFlags, 'live-presence', 'shared-edits'])];
   return resolveShareHref(
@@ -46,6 +48,10 @@ export function liveShareUrl(origin: string, address: Parameters<typeof formatAd
   );
 }
 
+function isComposingKey(e: KeyboardEvent): boolean {
+  return Boolean(e.isComposing || e.keyCode === 229);
+}
+
 export const SHARE_STYLE_ID = 'aw-share-style';
 
 export const SHARE_CSS = `
@@ -53,7 +59,8 @@ export const SHARE_CSS = `
 html.aw-clean .aw-panel.aw-p-share,
 body.aw-clean .aw-panel.aw-p-share,
 body:has(.aw-ui.aw-clean) .aw-panel.aw-p-share,
-.aw-ui.aw-clean .aw-panel.aw-p-share {
+.aw-ui.aw-clean .aw-panel.aw-p-share,
+.aw-clean .aw-panel.aw-p-share {
   display: none;
 }
 .aw-panel.aw-p-share:has(.aw-bm-drawer:not([hidden])) {
@@ -377,7 +384,8 @@ function isAbortError(err: unknown): boolean {
 }
 
 function defaultScreenshotFilename(ring: string): string {
-  const safe = ring.replace(/[^a-z0-9-]+/gi, '-').replace(/^-+|-+$/g, '') || 'arcward';
+  const raw = typeof ring === 'string' ? ring : '';
+  const safe = raw.replace(/[^a-z0-9-]+/gi, '-').replace(/^-+|-+$/g, '') || 'arcward';
   return `arcward-${safe}.png`;
 }
 
@@ -395,7 +403,11 @@ function triggerStandaloneDownload(doc: Document, blob: Blob, filename: string):
   } finally {
     a.remove();
     setTimeout(() => {
-      if (typeof URL.revokeObjectURL === 'function') URL.revokeObjectURL(href);
+      try {
+        if (typeof URL.revokeObjectURL === 'function') URL.revokeObjectURL(href);
+      } catch {
+        // ignore object URL revocation failures
+      }
     }, 1000);
   }
 }
@@ -416,7 +428,21 @@ const panel: Panel = {
   mount({ api, state, el, toast }) {
     const doc = el.ownerDocument;
     const win = doc.defaultView;
-    const getLocation = () => win?.location ?? globalThis.location;
+    const getLocation = (): Location | undefined => {
+      try {
+        return win?.location ?? globalThis.location;
+      } catch {
+        return undefined;
+      }
+    };
+    const getOrigin = (): string => api.origin ?? getLocation()?.origin ?? '';
+    const safeToast = (msg: string) => {
+      try {
+        toast(msg);
+      } catch {
+        // ignore toast callback failures
+      }
+    };
     const storage = resolveStorage(api.storage);
     let bookmarks: VistaBookmark[] = loadBookmarks(storage);
     let destroyed = false;
@@ -449,7 +475,7 @@ const panel: Panel = {
         type: 'button',
         class: 'aw-share-btn aw-share-live',
         'aria-label': 'Share live multiplayer location',
-        'aria-pressed': state.address.shared ? 'true' : 'false',
+        'aria-pressed': state?.address?.shared ? 'true' : 'false',
         title: 'Activate live /w/ world and share your exact location',
       },
       liveLocationIcon(doc),
@@ -495,7 +521,7 @@ const panel: Panel = {
       if (!destroyed) field.hidden = true;
     });
     field.addEventListener('keydown', (e) => {
-      if (destroyed || e.key !== 'Escape') return;
+      if (destroyed || isComposingKey(e) || e.key !== 'Escape') return;
       e.preventDefault();
       field.hidden = true;
       button.focus();
@@ -575,8 +601,12 @@ const panel: Panel = {
         );
         jumpBtn.addEventListener('click', () => {
           if (destroyed) return;
-          if (api.navigate) api.navigate(bm.path);
-          else getLocation().assign(bm.path);
+          try {
+            if (api.navigate) api.navigate(bm.path);
+            else getLocation()?.assign(bm.path);
+          } catch {
+            // ignore navigation host failures
+          }
         });
         const delBtn = h(
           'button',
@@ -593,7 +623,7 @@ const panel: Panel = {
           bookmarks = removeBookmark(bookmarks, bm.id);
           saveBookmarks(storage, bookmarks);
           syncBookmarksUi();
-          toast('Bookmark removed');
+          safeToast('Bookmark removed');
         });
         listEl.append(h('li', { class: 'aw-bm-item' }, jumpBtn, delBtn));
       }
@@ -636,7 +666,7 @@ const panel: Panel = {
       saveBookmarks(storage, bookmarks);
       noteInput.value = '';
       syncBookmarksUi();
-      toast(`Saved ${entry.label}`);
+      safeToast(`Saved ${entry.label}`);
     };
 
     bmToggle.addEventListener('click', () => {
@@ -648,7 +678,7 @@ const panel: Panel = {
       saveCurrentVista(noteInput.value);
     });
     noteInput.addEventListener('keydown', (e) => {
-      if (destroyed) return;
+      if (destroyed || isComposingKey(e)) return;
       if (e.key === 'Enter') {
         e.preventDefault();
         saveCurrentVista(noteInput.value);
@@ -659,7 +689,7 @@ const panel: Panel = {
       }
     });
     drawer.addEventListener('keydown', (e) => {
-      if (destroyed || e.key !== 'Escape') return;
+      if (destroyed || isComposingKey(e) || e.key !== 'Escape') return;
       e.preventDefault();
       e.stopPropagation();
       setDrawerOpen(false);
@@ -667,7 +697,7 @@ const panel: Panel = {
 
     const copyExport = async (kind: 'md' | 'json') => {
       if (destroyed || bookmarks.length === 0) return;
-      const origin = api.origin ?? getLocation().origin;
+      const origin = getOrigin();
       const text =
         kind === 'md'
           ? formatBookmarksMarkdown(origin, bookmarks)
@@ -675,10 +705,10 @@ const panel: Panel = {
       try {
         await (api.copyText ? api.copyText(text) : navigator.clipboard.writeText(text));
         if (destroyed) return;
-        toast(`Copied ${bookmarks.length} ${kind === 'md' ? 'Markdown' : 'JSON'} vistas`);
+        safeToast(`Copied ${bookmarks.length} ${kind === 'md' ? 'Markdown' : 'JSON'} vistas`);
       } catch {
         if (destroyed) return;
-        toast('Clipboard permission denied');
+        safeToast('Clipboard permission denied');
       }
     };
     copyMdBtn.addEventListener('click', () => {
@@ -689,20 +719,21 @@ const panel: Panel = {
     });
 
     const onKeyDown = (e: KeyboardEvent) => {
-      if (destroyed || e.defaultPrevented) return;
+      if (destroyed || e.defaultPrevented || isComposingKey(e)) return;
       if (e.code !== 'KeyB' || e.repeat || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
       if (isEditableTarget(e.target) || isEditableTarget(doc.activeElement)) return;
       if (
         doc.querySelector('dialog[open], [aria-modal="true"]:not([hidden])') ||
-        el.closest('.aw-ui.aw-clean') ||
+        el.closest('.aw-clean') ||
         doc.documentElement.classList.contains('aw-clean') ||
         doc.body?.classList?.contains('aw-clean')
       ) {
         return;
       }
       // Yield KeyB to ?flags=signal-cairns when the signal cairns panel or flag is active (#974).
+      const activeFlags = Array.isArray(state?.address?.flags) ? state.address.flags : [];
       if (
-        state.address.flags.includes('signal-cairns') ||
+        activeFlags.includes('signal-cairns') ||
         doc.querySelector('[data-panel="cairns"]:not([hidden])')
       ) {
         return;
@@ -719,18 +750,22 @@ const panel: Panel = {
       releaseControlsForOverlay(api, doc);
       field.value = url;
       field.hidden = false;
-      field.focus();
-      field.select();
-      toast(msg);
+      try {
+        field.focus();
+        field.select();
+      } catch {
+        // ignore focus/selection failures on detached inputs
+      }
+      safeToast(msg);
     };
 
     button.addEventListener('click', async () => {
       if (destroyed) return;
-      const url = shareUrl(api.origin ?? getLocation().origin, state.address);
+      const url = shareUrl(getOrigin(), state.address);
       try {
         await (api.copyText ? api.copyText(url) : navigator.clipboard.writeText(url));
         if (destroyed) return;
-        toast('Link copied');
+        safeToast('Link copied');
         field.hidden = true;
       } catch {
         if (destroyed) return;
@@ -747,20 +782,21 @@ const panel: Panel = {
       try {
         if (api.shareScreenshot) {
           const result = await api.shareScreenshot(state.address);
-          if (destroyed) return;
-          if (result.outcome === 'shared-file') toast('Screenshot shared');
-          else if (result.outcome === 'shared-link') toast('Screenshot saved & link shared');
+          if (destroyed || !result || typeof result !== 'object') return;
+          if (result.outcome === 'shared-file') safeToast('Screenshot shared');
+          else if (result.outcome === 'shared-link') safeToast('Screenshot saved & link shared');
           else if (result.outcome === 'downloaded') {
-            toast(result.copiedUrl ? 'Screenshot saved & link copied' : 'Screenshot saved');
+            safeToast(result.copiedUrl ? 'Screenshot saved & link copied' : 'Screenshot saved');
           }
           return;
         }
         // Built-in standalone fallback when mounted outside apps/web: capture first <canvas> PNG.
-        const url = shareUrl(api.origin ?? getLocation().origin, state.address);
-        const filename = defaultScreenshotFilename(state.address.ring);
+        const url = shareUrl(getOrigin(), state.address);
+        const ringSlug = typeof state?.address?.ring === 'string' ? state.address.ring : 'arcward';
+        const filename = defaultScreenshotFilename(ringSlug);
         const canvas = doc.querySelector('canvas') as HTMLCanvasElement | null;
         if (!canvas || typeof canvas.toBlob !== 'function') {
-          toast('Screenshot unavailable');
+          safeToast('Screenshot unavailable');
           return;
         }
         const blob = await new Promise<Blob | null>((resolve) =>
@@ -768,7 +804,7 @@ const panel: Panel = {
         );
         if (destroyed) return;
         if (!blob) {
-          toast('Screenshot unavailable');
+          safeToast('Screenshot unavailable');
           return;
         }
         const nav = (win?.navigator ?? globalThis.navigator) as
@@ -777,15 +813,15 @@ const panel: Panel = {
               canShare?: (data?: ShareData) => boolean;
             })
           | undefined;
-        const title = `Arcward — ${state.address.ring}`;
-        const text = `Exploring ${state.address.ring} on Arcward`;
+        const title = `Arcward — ${ringSlug}`;
+        const text = `Exploring ${ringSlug} on Arcward`;
         if (nav && typeof nav.share === 'function') {
           const file =
             typeof File === 'function' ? new File([blob], filename, { type: 'image/png' }) : null;
           if (file && typeof nav.canShare === 'function' && nav.canShare({ files: [file] })) {
             try {
               await nav.share({ files: [file], title, text, url });
-              if (!destroyed) toast('Screenshot shared');
+              if (!destroyed) safeToast('Screenshot shared');
               return;
             } catch (err) {
               if (isAbortError(err)) return;
@@ -794,11 +830,11 @@ const panel: Panel = {
           triggerStandaloneDownload(doc, blob, filename);
           try {
             await nav.share({ title, text, url });
-            if (!destroyed) toast('Screenshot saved & link shared');
+            if (!destroyed) safeToast('Screenshot saved & link shared');
             return;
           } catch (err) {
             if (isAbortError(err)) {
-              if (!destroyed) toast('Screenshot saved');
+              if (!destroyed) safeToast('Screenshot saved');
               return;
             }
           }
@@ -807,12 +843,12 @@ const panel: Panel = {
         }
         try {
           await (api.copyText ? api.copyText(url) : navigator.clipboard.writeText(url));
-          if (!destroyed) toast('Screenshot saved & link copied');
+          if (!destroyed) safeToast('Screenshot saved & link copied');
         } catch {
-          if (!destroyed) toast('Screenshot saved');
+          if (!destroyed) safeToast('Screenshot saved');
         }
       } catch (err) {
-        if (!destroyed && !isAbortError(err)) toast('Screenshot failed');
+        if (!destroyed && !isAbortError(err)) safeToast('Screenshot failed');
       } finally {
         photoBusy = false;
         if (!destroyed) {
@@ -831,22 +867,23 @@ const panel: Panel = {
       try {
         if (api.shareLiveLocation) {
           const result = await api.shareLiveLocation(state.address);
-          if (destroyed) return;
+          if (destroyed || !result || typeof result !== 'object') return;
           if (result.liveSyncActivated) {
             liveBtn.setAttribute('aria-pressed', 'true');
           }
           if (result.outcome === 'shared') {
             field.hidden = true;
-            toast('Live location shared');
+            safeToast('Live location shared');
           } else if (result.outcome === 'copied') {
             field.hidden = true;
-            toast('Live /w/ link copied');
-          } else if (result.outcome === 'fallback') {
+            safeToast('Live /w/ link copied');
+          } else if (result.outcome === 'fallback' && typeof result.url === 'string') {
             showFallbackLink(result.url, 'Copy the live link from the box');
           }
           return;
         }
-        const url = liveShareUrl(api.origin ?? getLocation().origin, state.address);
+        const url = liveShareUrl(getOrigin(), state.address);
+        const ringSlug = typeof state?.address?.ring === 'string' ? state.address.ring : 'arcward';
         liveBtn.setAttribute('aria-pressed', 'true');
         const nav = (win?.navigator ?? globalThis.navigator) as
           | (Navigator & { share?: (data: ShareData) => Promise<void> })
@@ -854,13 +891,13 @@ const panel: Panel = {
         if (nav && typeof nav.share === 'function') {
           try {
             await nav.share({
-              title: `Join me on Arcward — ${state.address.ring}`,
-              text: `Meet me live in /w/${state.address.ring} on Arcward`,
+              title: `Join me on Arcward — ${ringSlug}`,
+              text: `Meet me live in /w/${ringSlug} on Arcward`,
               url,
             });
             if (!destroyed) {
               field.hidden = true;
-              toast('Live location shared');
+              safeToast('Live location shared');
             }
             return;
           } catch (err) {
@@ -871,13 +908,13 @@ const panel: Panel = {
           await (api.copyText ? api.copyText(url) : navigator.clipboard.writeText(url));
           if (!destroyed) {
             field.hidden = true;
-            toast('Live /w/ link copied');
+            safeToast('Live /w/ link copied');
           }
         } catch {
           if (!destroyed) showFallbackLink(url, 'Copy the live link from the box');
         }
       } catch (err) {
-        if (!destroyed && !isAbortError(err)) toast('Live share failed');
+        if (!destroyed && !isAbortError(err)) safeToast('Live share failed');
       } finally {
         liveBusy = false;
         if (!destroyed) {
@@ -890,8 +927,8 @@ const panel: Panel = {
     return {
       render(changed) {
         if (destroyed) return;
-        if (changed.size === 0 || changed.has('address')) {
-          if (state.address.shared) {
+        if (!changed || changed.size === 0 || changed.has('address')) {
+          if (state?.address?.shared) {
             liveBtn.setAttribute('aria-pressed', 'true');
           }
         }
@@ -900,7 +937,11 @@ const panel: Panel = {
         if (destroyed) return;
         destroyed = true;
         returnDrawerFocusEl = null;
-        doc.removeEventListener('keydown', onKeyDown);
+        try {
+          doc.removeEventListener('keydown', onKeyDown);
+        } catch {
+          // ignore listener removal failures on detached documents
+        }
         if (styleAcquired) {
           styleAcquired = false;
           releaseStyle(doc);

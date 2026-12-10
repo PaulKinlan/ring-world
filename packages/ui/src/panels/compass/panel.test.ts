@@ -118,6 +118,7 @@ describe('compass/panel', () => {
     expect(COMPASS_CSS).toContain('body.aw-clean .aw-panel.aw-p-compass');
     expect(COMPASS_CSS).toContain('body:has(.aw-ui.aw-clean) .aw-panel.aw-p-compass');
     expect(COMPASS_CSS).toContain('.aw-ui.aw-clean .aw-panel.aw-p-compass');
+    expect(COMPASS_CSS).toContain('.aw-clean .aw-panel.aw-p-compass');
     expect(COMPASS_CSS).toContain('@media (prefers-reduced-motion: reduce)');
     const fcIndex = COMPASS_CSS.indexOf('@media (forced-colors: active)');
     const rmIndex = COMPASS_CSS.indexOf('@media (prefers-reduced-motion: reduce)');
@@ -181,6 +182,21 @@ describe('compass/panel', () => {
       look: 'bad' as unknown as [number, number],
       flags: [],
     };
+    instA.render?.(new Set(['address']));
+    expect(readoutA?.textContent).toBe('000° Spinward');
+
+    state.address = { ring: 'brightwater', overrides: {}, look: [180, 0], flags: [] };
+    instA.render?.(new Set(['address']));
+    expect(readoutA?.textContent).toBe('180° Anti-spin');
+
+    // Prototype-inherited `look` and array `address` must be ignored rather than walking the prototype chain.
+    const inheritedAddr = Object.create({ look: [270, 0] }) as UiState['address'];
+    state.address = inheritedAddr;
+    instA.render?.(new Set(['address']));
+    expect(readoutA?.textContent).toBe('000° Spinward');
+
+    const arrayAddr = Object.assign([], { look: [90, 0] }) as unknown as UiState['address'];
+    state.address = arrayAddr;
     instA.render?.(new Set(['address']));
     expect(readoutA?.textContent).toBe('000° Spinward');
 

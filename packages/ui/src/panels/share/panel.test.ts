@@ -152,13 +152,26 @@ class FakeEvent {
   readonly key: string;
   readonly code: string;
   readonly bubbles: boolean;
+  readonly isComposing: boolean;
+  readonly keyCode: number;
   defaultPrevented = false;
   propagationStopped = false;
-  constructor(type: string, init?: { key?: string; code?: string; bubbles?: boolean }) {
+  constructor(
+    type: string,
+    init?: {
+      key?: string;
+      code?: string;
+      bubbles?: boolean;
+      isComposing?: boolean;
+      keyCode?: number;
+    },
+  ) {
     this.type = type;
     this.key = init?.key ?? '';
     this.code = init?.code ?? '';
     this.bubbles = Boolean(init?.bubbles);
+    this.isComposing = Boolean(init?.isComposing);
+    this.keyCode = init?.keyCode ?? 0;
   }
   preventDefault(): void {
     this.defaultPrevented = true;
@@ -256,6 +269,7 @@ describe('share/panel (#1908)', () => {
     expect(SHARE_CSS).toContain('body.aw-clean .aw-panel.aw-p-share');
     expect(SHARE_CSS).toContain('body:has(.aw-ui.aw-clean) .aw-panel.aw-p-share');
     expect(SHARE_CSS).toContain('.aw-ui.aw-clean .aw-panel.aw-p-share');
+    expect(SHARE_CSS).toContain('.aw-clean .aw-panel.aw-p-share');
     expect(SHARE_CSS).toContain('calc(100dvh - 328px)');
     expect(SHARE_CSS).toContain('@media (forced-colors: active)');
     const fcBlock = SHARE_CSS.slice(SHARE_CSS.indexOf('@media (forced-colors: active)'));
@@ -433,6 +447,34 @@ describe('share/panel (#1908)', () => {
 
     // Removing body.aw-clean allows KeyB when no modal is open.
     doc.body.className = '';
+    // IME composition (isComposing or keyCode 229) must not trigger KeyB or Enter/Escape in noteInput.
+    for (const fn of doc.docListeners.get('keydown') ?? []) {
+      fn(new FakeEvent('keydown', { key: 'b', code: 'KeyB', bubbles: true, isComposing: true }));
+      fn(new FakeEvent('keydown', { key: 'b', code: 'KeyB', bubbles: true, keyCode: 229 }));
+    }
+    expect(toasts).toEqual([]);
+
+    const bmToggle = el.querySelector('.aw-bm-toggle');
+    const drawer = el.querySelector('.aw-bm-drawer');
+    const noteInput = el.querySelector('.aw-bm-note');
+    bmToggle?.click();
+    expect(drawer?.hidden).toBe(false);
+    if (noteInput) noteInput.value = 'IME draft';
+    noteInput?.dispatchEvent(
+      new FakeEvent('keydown', { key: 'Enter', bubbles: true, isComposing: true }),
+    );
+    expect(toasts).toEqual([]);
+    expect(noteInput?.value).toBe('IME draft');
+    noteInput?.dispatchEvent(
+      new FakeEvent('keydown', { key: 'Escape', bubbles: true, keyCode: 229 }),
+    );
+    expect(drawer?.hidden).toBe(false);
+
+    // Malformed address.flags (non-array) must not crash KeyB handler, and nullish addresses degrade safely.
+    state.address = { ...state.address, flags: null as unknown as string[] };
+    expect(shareUrl('https://arcward.test', null as never)).toBe('/');
+    expect(liveShareUrl('https://arcward.test', [] as never)).toBe('/');
+
     for (const fn of doc.docListeners.get('keydown') ?? []) {
       fn(new FakeEvent('keydown', { key: 'b', code: 'KeyB', bubbles: true }));
     }
