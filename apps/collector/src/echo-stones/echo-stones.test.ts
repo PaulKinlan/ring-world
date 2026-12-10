@@ -597,4 +597,48 @@ describe('M4 shared-world Echo-Stones validation, storage (R2 & D1 fallback), an
       close();
     }
   });
+
+  it('atomically converges report_count and global hiding under concurrent reports (#4762)', async () => {
+    const { db, close } = createSqliteD1();
+    try {
+      const placed = await placeEchoStone(
+        db,
+        'amber-hollow',
+        {
+          objectId: 'echo-concurrent-1',
+          authorId: 'human-author',
+          authorKind: 'human',
+          timbre: 'crystal',
+          cadence: 'beacon',
+          pos: { ts0: 40, s: 25, u: 520, h: 5 },
+          normal: [0, 1, 0],
+          transcript: 'Concurrent report target',
+        },
+        { circumferenceM: SMALL_CIRC_M },
+      );
+      expect(placed.ok).toBe(true);
+
+      const reporters = ['v1', 'v2', 'v1', 'v3', 'v2', 'v4'];
+      const results = await Promise.all(
+        reporters.map((reporterId) =>
+          reportEchoStone(db, 'amber-hollow', 'echo-concurrent-1', {
+            reporterId,
+            reason: 'spam',
+          }),
+        ),
+      );
+      for (const res of results) expect(res.ok).toBe(true);
+
+      const row = await db
+        .prepare(
+          'SELECT report_count, hidden FROM echo_stones WHERE ring_key = ? AND object_id = ?',
+        )
+        .bind('amber-hollow', 'echo-concurrent-1')
+        .first<{ report_count: number; hidden: number }>();
+      expect(row?.report_count).toBe(4);
+      expect(row?.hidden).toBe(1);
+    } finally {
+      close();
+    }
+  });
 });
