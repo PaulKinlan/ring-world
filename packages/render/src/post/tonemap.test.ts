@@ -683,4 +683,103 @@ describe('star-class white balance and art dials', () => {
       if (!hadBuf || !hadStage) vi.unstubAllGlobals();
     }
   });
+
+  it('runs ACES + exposure + split-tone in FTZ-safe tf16/tvec3 with <= 1/255 sRGB parity across [0, 65504] (#736)', () => {
+    for (const wgsl of [POST_TONEMAP_WGSL, buildTonemapWgsl(true)]) {
+      expect(wgsl).toContain('fn acesFitted(x: tvec3) -> tvec3 {');
+      expect(wgsl).toContain('let r = tvec3(tf16(1.0)) / max(v, tvec3(tf16(1.0)));');
+      expect(wgsl).toContain('let u = min(v, tvec3(tf16(1.0)));');
+      expect(wgsl).toContain('let maxPreScaleH = tvec3(');
+      expect(wgsl).toContain('c = min(c, maxPreScaleH) * expWbH;');
+      expect(wgsl).toContain('let lumaIn = dot(min(c, tvec3(tf16(16.0))), tvec3(LUMA_WEIGHTS));');
+    }
+
+    const m1 = [
+      [0.59719, 0.35458, 0.04823],
+      [0.076, 0.90834, 0.01566],
+      [0.0284, 0.13383, 0.83777],
+    ] as const;
+    const m2 = [
+      [1.60475, -0.53108, -0.07367],
+      [-0.10208, 1.10813, -0.00605],
+      [-0.00327, -0.07276, 1.07602],
+    ] as const;
+    const srgb = (u: number): number =>
+      u <= 0.0031308 ? u * 12.92 : 1.055 * u ** (1 / 2.4) - 0.055;
+    // Pure IEEE-754 binary16 round-to-nearest-even helper (matches GPU f16 arithmetic without ES2025 lib).
+    const roundF16 = (x: number): number => {
+      if (!Number.isFinite(x) || x === 0) return x;
+      const sign = x < 0 ? -1 : 1;
+      const ax = Math.abs(x);
+      if (ax > 65504) return sign * Number.POSITIVE_INFINITY;
+      if (ax < 2 ** -24) return sign * 0;
+      const exp = Math.max(-14, Math.floor(Math.log2(ax)));
+      const scale = 2 ** (10 - exp);
+      const scaled = ax * scale;
+      const fl = Math.floor(scaled);
+      const frac = scaled - fl;
+      const rounded = frac > 0.5 || (frac === 0.5 && fl % 2 === 1) ? fl + 1 : fl;
+      const out = rounded / scale;
+      return out > 65504 ? sign * Number.POSITIVE_INFINITY : sign * out;
+    };
+    const hIeee = roundF16;
+    const hFtz = (x: number): number => {
+      const y = roundF16(x);
+      return Math.abs(y) < 2 ** -14 ? 0 : y;
+    };
+    const evalAces16 = (
+      rgb: readonly [number, number, number],
+      h: (x: number) => number,
+    ): [number, number, number] => {
+      const c = rgb.map((x) => h(x >= 0 ? Math.min(x, 64000) : 0)) as [number, number, number];
+      const v = m1.map((row) =>
+        h(h(h(h(row[0]) * c[0]) + h(h(row[1]) * c[1])) + h(h(row[2]) * c[2])),
+      ) as [number, number, number];
+      const q = v.map((vi) => {
+        const r = h(h(1) / h(Math.max(vi, h(1))));
+        const u = h(Math.min(vi, h(1)));
+        const r2 = h(r * r);
+        const a = h(h(u * h(u + h(h(0.0245786) * r))) - h(h(0.000090537) * r2));
+        const b = h(h(u * h(h(h(0.983729) * u) + h(h(0.432951) * r))) + h(h(0.238081) * r2));
+        return h(a / b);
+      }) as [number, number, number];
+      return m2.map((row) =>
+        Math.min(
+          1,
+          Math.max(0, h(h(h(h(row[0]) * q[0]) + h(h(row[1]) * q[1])) + h(h(row[2]) * q[2]))),
+        ),
+      ) as [number, number, number];
+    };
+
+    const samples = [0, 0.002, 0.05, 0.42, 1.2, 10, 500, 16000, 65504];
+    for (const h of [hIeee, hFtz]) {
+      let maxU8Diff = 0;
+      for (const r of samples) {
+        for (const g of samples) {
+          for (const b of samples) {
+            const ref = acesFitted([r, g, b]);
+            const got = evalAces16([r, g, b], h);
+            for (let i = 0; i < 3; i++) {
+              expect(Number.isFinite(got[i])).toBe(true);
+              const d = Math.abs(
+                Math.round(srgb(ref[i] ?? 0) * 255) - Math.round(srgb(got[i] ?? 0) * 255),
+              );
+              if (d > maxU8Diff) maxU8Diff = d;
+            }
+          }
+        }
+      }
+      expect(maxU8Diff).toBeLessThanOrEqual(1);
+      // Poisoned NaN / +Inf / -Inf channels map to finite [0, 64000, 0] matching WGSL ordered >= 0 check.
+      const poisoned = evalAces16(
+        [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY],
+        h,
+      );
+      const clampedRef = acesFitted([0, 64000, 0]);
+      for (let i = 0; i < 3; i++) {
+        expect(Number.isFinite(poisoned[i])).toBe(true);
+        expect(Math.abs((poisoned[i] ?? 0) - (clampedRef[i] ?? 0))).toBeLessThan(0.01);
+      }
+    }
+  });
 });

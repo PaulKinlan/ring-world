@@ -8,6 +8,7 @@ export * from './building/public.ts';
 export * from './cairns/public.ts';
 export * from './clock/public.ts';
 export * from './core/public.ts';
+export * from './coriolis-hops/public.ts';
 export * from './craft/chord/public.ts';
 export * from './craft/public.ts';
 export * from './cylinder-physics/public.ts';
