@@ -7,9 +7,11 @@ import {
   FRAME_BUDGET_MS,
   INPUT_SNAPSHOT_BYTES,
   isMessage,
+  isQualityPreset,
   type MainToRender,
   PROTOCOL_VERSION,
   type Quality,
+  type QualityPreset,
   type RenderInit,
   type RenderPass,
   type RenderToMain,
@@ -142,8 +144,11 @@ function safeObsEvent(name: string, fields: Record<string, unknown>): void {
   }
 }
 
-/** Base 60 fps GPU budget for the given quality setting (`12 ms` hero, `8 ms` laptop). */
-export function baseGpuBudgetForQuality(quality: Quality): number {
+/** Base 60 fps GPU budget for the given quality setting (`12 ms` hero/high/ultra, `10 ms` medium, `8 ms` low). */
+export function baseGpuBudgetForQuality(quality: Quality, preset?: QualityPreset): number {
+  if (preset === 'low') return FRAME_BUDGET_MS.gpu;
+  if (preset === 'medium') return (FRAME_BUDGET_MS.gpu + FRAME_BUDGET_MS.gpuHero) * 0.5;
+  if (preset === 'high' || preset === 'ultra') return FRAME_BUDGET_MS.gpuHero;
   return quality === 'high' ? FRAME_BUDGET_MS.gpuHero : FRAME_BUDGET_MS.gpu;
 }
 
@@ -339,6 +344,7 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
   let interval: FrameIntervalMeter | null = null;
   let obsReady = false;
   let activeQuality: Quality = 'high';
+  let activePreset: QualityPreset | undefined;
   let activeResolve: ResolvePacingTarget | null = null;
   let lastResizeW = Number.NaN;
   let lastResizeH = Number.NaN;
@@ -359,12 +365,14 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
   };
 
   const pacing = new FramePacingController({
-    tierGpuBudgetMs: baseGpuBudgetForQuality(activeQuality),
+    tierGpuBudgetMs: baseGpuBudgetForQuality(activeQuality, activePreset),
     onRateChange: emitPacingChange,
   });
 
   const syncPacingBudget = (): void => {
-    activeResolve?.setGpuBudgetMs(pacing.gpuBudgetMs(baseGpuBudgetForQuality(activeQuality)));
+    activeResolve?.setGpuBudgetMs(
+      pacing.gpuBudgetMs(baseGpuBudgetForQuality(activeQuality, activePreset)),
+    );
   };
 
   const tick = (t: number): void => {
@@ -429,13 +437,20 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
         case 'setArtificialRepairs':
           r.uniforms.artificialRepairs = m.repairedMask >>> 0;
           break;
-        case 'setQuality':
-          r.setQuality(m.quality);
+        case 'setQuality': {
+          const nextPreset = isQualityPreset(m.preset) ? m.preset : undefined;
+          if (nextPreset !== undefined) {
+            r.setQuality(m.quality, nextPreset);
+          } else {
+            r.setQuality(m.quality);
+          }
           activeQuality = m.quality;
-          pacing.setTierGpuBudgetMs(baseGpuBudgetForQuality(m.quality));
+          activePreset = nextPreset;
+          pacing.setTierGpuBudgetMs(baseGpuBudgetForQuality(m.quality, nextPreset));
           syncPacingBudget();
           interval = null;
           break;
+        }
         case 'captureFrame':
           void Promise.resolve(
             r.captureOneShot({
@@ -526,8 +541,10 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
       snapshotPort = m.snapshotPort ?? null;
       initObs({ thread: 'render', port: m.obs, dev: import.meta.env.DEV });
       obsReady = true;
+      const initPreset = isQualityPreset(m.preset) ? m.preset : undefined;
       activeQuality = m.quality;
-      pacing.setTierGpuBudgetMs(baseGpuBudgetForQuality(m.quality));
+      activePreset = initPreset;
+      pacing.setTierGpuBudgetMs(baseGpuBudgetForQuality(m.quality, initPreset));
       installWorkerErrorHooks(scope);
       try {
         onInitHook?.(m);
@@ -554,6 +571,7 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
         canvas: m.canvas,
         flags,
         quality: m.quality,
+        ...(initPreset ? { preset: initPreset } : {}),
         view,
         input,
         onFatal: (reason) => post({ v: PROTOCOL_VERSION, type: 'fatal', reason }),
@@ -579,6 +597,15 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
         return;
       }
       renderer = r;
+      const isFallbackAdapter = Boolean(
+        (gpu.adapter as { isFallbackAdapter?: boolean } | undefined)?.isFallbackAdapter ??
+          (gpu.adapter?.info as { isFallbackAdapter?: boolean } | undefined)?.isFallbackAdapter,
+      );
+      safeObsEvent('render.adapter', {
+        isFallbackAdapter,
+        hasShaderF16: gpu.features.includes('shader-f16'),
+        hasTimestampQuery: gpu.timestamps,
+      });
       post({ v: PROTOCOL_VERSION, type: 'ready', adapter: gpu.info, features: gpu.features });
     } catch (e) {
       safeDestroyRenderer(r);

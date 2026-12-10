@@ -96,16 +96,16 @@ fn vs(@builtin(vertex_index) i: u32) -> VsOut {
   return VsOut(vec4<f32>(p * 2.0 - 1.0, 0.0, 1.0), m[0], m[1], m[2], m[3]);
 }
 
-fn rgbToYCoCg(c: vec3<f32>) -> vec3<f32> {
-  return vec3<f32>(
-    0.25 * c.r + 0.5 * c.g + 0.25 * c.b,
-    0.5 * c.r - 0.5 * c.b,
-    -0.25 * c.r + 0.5 * c.g - 0.25 * c.b,
+fn rgbToYCoCg(c: hvec3) -> hvec3 {
+  return hvec3(
+    hf(0.25) * c.r + hf(0.5) * c.g + hf(0.25) * c.b,
+    hf(0.5) * c.r - hf(0.5) * c.b,
+    hf(-0.25) * c.r + hf(0.5) * c.g - hf(0.25) * c.b,
   );
 }
 
-fn yCoCgToRgb(c: vec3<f32>) -> vec3<f32> {
-  return vec3<f32>(c.x + c.y - c.z, c.x + c.z, c.x - c.y - c.z);
+fn yCoCgToRgb(c: hvec3) -> hvec3 {
+  return hvec3(c.x + c.y - c.z, c.x + c.z, c.x - c.y - c.z);
 }
 
 // Keeps out negative values, NaNs, and infinities using ordered comparisons safe under
@@ -130,20 +130,22 @@ fn toneInv(c: vec3<f32>) -> vec3<f32> {
 }
 
 // Linear HDR to the space everything below works in: exposed, tone mapped, then YCoCg.
-fn toWorkFast(c: vec3<f32>, expNow: f32, expInvKnee: f32) -> vec3<f32> {
+// Output is bounded in [0, TONE_KNEE] (Y) and [-TONE_KNEE/2, TONE_KNEE/2] (Co/Cg),
+// safely representable in `hvec3` (`vec3<f16>` on shader-f16 hardware).
+fn toWorkFast(c: vec3<f32>, expNow: f32, expInvKnee: f32) -> hvec3 {
   let s = sane(c);
   let mx = max(s.r, max(s.g, s.b));
-  return rgbToYCoCg(s * (expNow / (1.0 + mx * expInvKnee)));
+  return rgbToYCoCg(hvec3(s * (expNow / (1.0 + mx * expInvKnee))));
 }
 
-fn toWork(c: vec3<f32>, expNow: f32) -> vec3<f32> {
+fn toWork(c: vec3<f32>, expNow: f32) -> hvec3 {
   return toWorkFast(c, expNow, expNow * INV_TONE_KNEE);
 }
 
-fn fromWork(c: vec3<f32>, invExp: f32) -> vec3<f32> {
+fn fromWork(c: hvec3, invExp: f32) -> vec3<f32> {
   // After a clamp in YCoCg a component can come out a hair below zero, or reconstruct
   // radiance above MAX_RADIANCE (e.g. clamping red history to a yellow/magenta box).
-  let t = clamp(yCoCgToRgb(c), vec3<f32>(0.0), vec3<f32>(TONE_KNEE * 0.9999));
+  let t = vec3<f32>(clamp(yCoCgToRgb(c), hvec3(hf(0.0)), hvec3(hf(TONE_KNEE * 0.9999))));
   let mx = max(t.r, max(t.g, t.b));
   let scale = invExp / max(1.0 - mx * INV_TONE_KNEE, 1.0 / 65536.0);
   return sane(t * scale);
@@ -172,10 +174,9 @@ fn reprojectFromDepth(uv: vec2<f32>, depth: f32, reproj: mat4x4<f32>) -> vec3<f3
 fn reprojectFromMatrices(uv: vec2<f32>, depth: f32) -> vec3<f32> {
   let ndc = vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0) + frame.jitter.xy;
   let w = frame.invViewProj * vec4<f32>(ndc, depth, 1.0);
-  let p = frame.prevViewProj;
-  let cx = p[0].x * w.x + p[1].x * w.y + p[2].x * w.z + p[3].x * w.w;
-  let cy = p[0].y * w.x + p[1].y * w.y + p[2].y * w.z + p[3].y * w.w;
-  let cw = p[0].w * w.x + p[1].w * w.y + p[2].w * w.z + p[3].w * w.w;
+  let cx = frame.prevViewProj[0].x * w.x + frame.prevViewProj[1].x * w.y + frame.prevViewProj[2].x * w.z + frame.prevViewProj[3].x * w.w;
+  let cy = frame.prevViewProj[0].y * w.x + frame.prevViewProj[1].y * w.y + frame.prevViewProj[2].y * w.z + frame.prevViewProj[3].y * w.w;
+  let cw = frame.prevViewProj[0].w * w.x + frame.prevViewProj[1].w * w.y + frame.prevViewProj[2].w * w.z + frame.prevViewProj[3].w * w.w;
   if (!(cw > 0.0)) {
     return vec3<f32>(uv, 0.0);
   }
@@ -224,8 +225,8 @@ fn sampleHistory(uv: vec2<f32>, size: vec2<f32>, inv: vec2<f32>, c: f32) -> vec4
 }
 
 struct ResolveStep {
-  hist: vec3<f32>,
-  result: vec3<f32>,
+  hist: hvec3,
+  result: hvec3,
   alpha: hf,
   fromSample: hf,
   weight: f32,
@@ -248,11 +249,12 @@ fn resolvePrepare(
   expInvKnee: f32,
   motionIn: vec2<f32>,
   inFront: bool,
-  centre: vec3<f32>,
-  m1: vec3<f32>,
-  m2: vec3<f32>,
-  lo: vec3<f32>,
-  hi: vec3<f32>,
+  isSky: bool,
+  centre: hvec3,
+  m1: hvec3,
+  m2: hvec3,
+  lo: hvec3,
+  hi: hvec3,
 ) -> ResolveStep {
   let prevUv = uv - motionIn;
   let onScreen = inFront && all(prevUv >= vec2<f32>(0.0)) && all(prevUv <= vec2<f32>(1.0));
@@ -270,8 +272,8 @@ fn resolvePrepare(
   var weight = 0.0;
   let resetHistory = select(params.mode.x >= 0.5, R_NEED_RESET, R_USE_SPEC);
   if (onScreen && !resetHistory) {
-    let mean = m1 / 9.0;
-    let sigma = sqrt(max(m2 / 9.0 - mean * mean, vec3<f32>(0.0)));
+    let mean = m1 * hf(1.0 / 9.0);
+    let sigma = sqrt(max(m2 * hf(1.0 / 9.0) - mean * mean, hvec3(hf(0.0))));
     var h = vec4<f32>(0.0);
     if (distPx < 0.01) {
       let histDim = max(vec2<i32>(textureDimensions(historyTex)), vec2<i32>(1));
@@ -279,8 +281,8 @@ fn resolvePrepare(
       h = textureLoad(historyTex, histCoord, 0);
     } else {
       let spread = hi - lo;
-      let flatCutoff = max(0.025, 0.02 * centre.x);
-      if (max(spread.x, max(spread.y, spread.z)) < flatCutoff) {
+      let flatCutoff = hf(max(0.025, 0.02 * f32(centre.x)));
+      if (isSky || max(spread.x, max(spread.y, spread.z)) < flatCutoff) {
         h = textureSampleLevel(historyTex, linearClamp, prevUv, 0.0);
       } else {
         h = sampleHistory(prevUv, outSize, invOutSize, 0.5 + 0.2 * params.tune.x);
@@ -288,7 +290,7 @@ fn resolvePrepare(
     }
     let safeHa = select(0.0, clamp(h.a, 0.0, 1.0), h.a >= 0.0 && h.a <= 1.0);
     weight = min(safeHa * wStore, wMax);
-    let width = mix(params.tune.z, params.tune.w, moving);
+    let width = hf(mix(params.tune.z, params.tune.w, moving));
     let boxLo = max(lo, mean - sigma * width);
     let boxHi = min(hi, mean + sigma * width);
     hist = clamp(toWorkFast(h.rgb, expNow, expInvKnee), boxLo, boxHi);
@@ -309,7 +311,7 @@ fn resolvePrepare(
   // from the pixel centre. What the sample itself does not cover comes from the
   // bilinear image: softer, but of this frame and in the right place.
   let alpha = max(alphaSample, hf(moving / max(params.mode.w, 1.0)));
-  let result = vec3<f32>(mix(hvec3(hist), hvec3(centre), alpha));
+  let result = mix(hist, centre, alpha);
   let trust = hf(clamp(weight, 0.0, 1.0));
   let fromSample = alphaSample * trust;
   return ResolveStep(
@@ -327,17 +329,16 @@ fn resolvePrepare(
 
 fn resolveFinalize(
   step: ResolveStep,
-  centre: vec3<f32>,
-  soft: vec3<f32>,
+  centre: hvec3,
+  soft: hvec3,
   invExp: f32,
 ) -> vec4<f32> {
   var result = step.result;
   if (step.needSoft) {
-    result = vec3<f32>(
-      hvec3(step.hist) * (hf(1.0) - step.alpha) +
-      hvec3(centre) * step.fromSample +
-      hvec3(soft) * (step.alpha - step.fromSample),
-    );
+    result =
+      step.hist * (hf(1.0) - step.alpha) +
+      centre * step.fromSample +
+      soft * (step.alpha - step.fromSample);
   }
   let newWeight = min(step.weight + step.sampleW, step.wMax);
   return vec4<f32>(fromWork(result, invExp), newWeight / step.wStore);
@@ -357,11 +358,12 @@ fn resolveFinish(
   expInvKnee: f32,
   motion: vec2<f32>,
   inFront: bool,
-  centre: vec3<f32>,
-  m1: vec3<f32>,
-  m2: vec3<f32>,
-  lo: vec3<f32>,
-  hi: vec3<f32>,
+  isSky: bool,
+  centre: hvec3,
+  m1: hvec3,
+  m2: hvec3,
+  lo: hvec3,
+  hi: hvec3,
 ) -> vec4<f32> {
   let step = resolvePrepare(
     outCoord,
@@ -376,6 +378,7 @@ fn resolveFinish(
     expInvKnee,
     motion,
     inFront,
+    isSky,
     centre,
     m1,
     m2,
@@ -431,11 +434,11 @@ fn fsResolve(v: VsOut) -> @location(0) vec4<f32> {
   let inPos = uv * inSize + jitterPx;
   let texel = clamp(vec2<i32>(floor(inPos)), vec2<i32>(0), inDim - vec2<i32>(1));
 
-  var centre = vec3<f32>(0.0);
-  var m1 = vec3<f32>(0.0);
-  var m2 = vec3<f32>(0.0);
-  var lo = vec3<f32>(1e9);
-  var hi = vec3<f32>(-1e9);
+  var centre = hvec3(hf(0.0));
+  var m1 = hvec3(hf(0.0));
+  var m2 = hvec3(hf(0.0));
+  var lo = hvec3(hf(10000.0));
+  var hi = hvec3(hf(-10000.0));
   for (var y = -1; y <= 1; y++) {
     let py = clamp(texel.y + y, 0, inDim.y - 1);
     for (var x = -1; x <= 1; x++) {
@@ -482,6 +485,7 @@ fn fsResolve(v: VsOut) -> @location(0) vec4<f32> {
     expInvKnee,
     surf.xy,
     surf.z > 0.5,
+    nearDepth <= 0.0,
     centre,
     m1,
     m2,

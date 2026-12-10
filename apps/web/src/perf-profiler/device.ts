@@ -49,7 +49,14 @@ export interface PerfDeviceInfo {
 export interface LiveAppDeviceState {
   adapter?: PerfAdapterSummary;
   renderSize?: PerfRenderSize;
+  features?: readonly string[];
+  isFallbackAdapter?: boolean;
+  hasShaderF16?: boolean;
+  hasTimestampQuery?: boolean;
 }
+
+const SOFTWARE_ADAPTER_RE =
+  /swiftshader|llvmpipe|lavapipe|softpipe|basic render driver|microsoft basic|software/i;
 
 const liveDeviceByApp = new WeakMap<object, LiveAppDeviceState>();
 
@@ -116,11 +123,45 @@ export function readNavigatorDeviceSpecs(nav: unknown = globalThis.navigator): {
   return { hardwareConcurrency, deviceMemory };
 }
 
-/** Records the render worker's `ready` adapter info & limits for a running `App`. */
-export function recordAppRenderReady(app: object | null | undefined, adapter: unknown): void {
+/** Returns true when adapter metadata or an explicit flag indicates a software fallback GPU. */
+export function isFallbackAdapterSummary(
+  adapter: Pick<PerfAdapterSummary, 'vendor' | 'architecture' | 'description'> | null | undefined,
+  explicit?: boolean,
+): boolean {
+  if (typeof explicit === 'boolean') return explicit;
+  if (!adapter) return false;
+  const text = `${adapter.vendor} ${adapter.architecture} ${adapter.description}`;
+  return SOFTWARE_ADAPTER_RE.test(text);
+}
+
+/** Records the render worker's `ready` adapter info, limits & features for a running `App`. */
+export function recordAppRenderReady(
+  app: object | null | undefined,
+  adapter: unknown,
+  features?: readonly string[],
+): void {
   if (!app || typeof app !== 'object') return;
   const prev = liveDeviceByApp.get(app) ?? {};
   prev.adapter = parsePerfAdapterSummary(adapter);
+  if (Array.isArray(features)) {
+    const clean = features.filter((f): f is string => typeof f === 'string' && f.length > 0);
+    prev.features = clean;
+    prev.hasShaderF16 = clean.includes('shader-f16');
+    prev.hasTimestampQuery = clean.includes('timestamp-query');
+  }
+  liveDeviceByApp.set(app, prev);
+}
+
+/** Records `render.adapter` capability flags (`isFallbackAdapter`, `hasShaderF16`, `hasTimestampQuery`). */
+export function recordAppRenderAdapterFlags(app: object | null | undefined, data: unknown): void {
+  if (!app || typeof app !== 'object') return;
+  const isFallback = ownProp<unknown>(data, 'isFallbackAdapter');
+  const hasF16 = ownProp<unknown>(data, 'hasShaderF16');
+  const hasTs = ownProp<unknown>(data, 'hasTimestampQuery');
+  const prev = liveDeviceByApp.get(app) ?? {};
+  if (typeof isFallback === 'boolean') prev.isFallbackAdapter = isFallback;
+  if (typeof hasF16 === 'boolean') prev.hasShaderF16 = hasF16;
+  if (typeof hasTs === 'boolean') prev.hasTimestampQuery = hasTs;
   liveDeviceByApp.set(app, prev);
 }
 
