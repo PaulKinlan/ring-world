@@ -1434,6 +1434,33 @@ describe('web/live-presence — connection health (LinkQualityTracker) & determi
       'https://arcward.app/w/amber-hollow/kalo/1.5,-2?gen=volcanic-caldera-v1&flags=live-presence%2Cexplorer-avatars%2Cshared-edits%2Cshared-world-sync',
     );
 
+    // Canonical signed decimal coordinates (negative x and negative x,y) must also preserve cleanly.
+    const negXShared = buildWorldModeToggleUrl({
+      targetMode: 'shared',
+      pathname: '/r/delvor-furraszen/ba-bil/-2.5,1',
+      search: '?t=0.38',
+    });
+    expect(negXShared).toBe(
+      '/w/delvor-furraszen/ba-bil/-2.5,1?t=0.38&flags=live-presence%2Cexplorer-avatars%2Cshared-edits%2Cshared-world-sync',
+    );
+    const negXYInvite = buildSharedWorldInviteUrl({
+      origin: 'https://arcward.app',
+      pathname: '/w/kulnon-berosrus/ba-bil/-127.501,-11.763',
+      search: '',
+    });
+    expect(negXYInvite).toBe(
+      'https://arcward.app/w/kulnon-berosrus/ba-bil/-127.501,-11.763?flags=live-presence%2Cexplorer-avatars%2Cshared-edits%2Cshared-world-sync',
+    );
+    expect(
+      buildSharedWorldInviteUrl({
+        origin: 'https://arcward.app',
+        pathname: '/w/amber-hollow/--flag-inject',
+        search: '',
+      }),
+    ).toBe(
+      'https://arcward.app/w/amber-hollow?flags=live-presence%2Cexplorer-avatars%2Cshared-edits%2Cshared-world-sync',
+    );
+
     // Path traversal segments in pathname are stripped cleanly instead of leaking into invite links.
     const traversalInvite = buildSharedWorldInviteUrl({
       origin: 'https://arcward.app',

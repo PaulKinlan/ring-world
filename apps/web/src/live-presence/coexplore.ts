@@ -178,7 +178,7 @@ export function resolveWorldRingSlug(
   return null;
 }
 
-const SAFE_COORD_SEGMENT_RE = /^[a-z0-9][a-z0-9._,-]{0,47}$/i;
+const SAFE_COORD_SEGMENT_RE = /^(?:-?\d+(?:\.\d+)?,-?\d+(?:\.\d+)?|[a-z0-9][a-z0-9._,-]{0,47})$/i;
 
 function extractSafeCoordinateTail(pathname: string | undefined | null): string {
   if (typeof pathname !== 'string') return '';
@@ -196,7 +196,16 @@ function extractSafeCoordinateTail(pathname: string | undefined | null): string 
       return '';
     }
     const trimmed = decoded.trim();
-    if (!trimmed || trimmed === '.' || trimmed === '..' || trimmed.includes('..')) return '';
+    if (
+      !trimmed ||
+      trimmed.length > 48 ||
+      trimmed === '.' ||
+      trimmed === '..' ||
+      trimmed.includes('..') ||
+      trimmed.includes('--')
+    ) {
+      return '';
+    }
     if (!SAFE_COORD_SEGMENT_RE.test(trimmed)) return '';
     // Keep commas unencoded in canonical `/w/<ring>/<sector>/<x>,<y>` links.
     normalized.push(encodeURIComponent(trimmed).replace(/%2C/gi, ','));
