@@ -2,7 +2,7 @@
 // O'Neill Interior Corridor Autopilot (`packages/sim/src/autopilot/`, #331, #2219).
 // Pure @arcward/detmath + @arcward/core IEEE-754 arithmetic, zero per-step heap allocations,
 // exact wrap-safe `deltaPosS`, and strict O'Neill cylinder corridor & land-strip guards.
-import { absS, deltaPosS, floorMod, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
+import { deltaPosS, floorMod, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import {
   AUTOPILOT_MAX_BATCH,
   AUTOPILOT_SLOT_STRIDE_F64,
@@ -93,12 +93,14 @@ export const CYLINDER_MAX_ALTITUDE_FRAC = 0.85;
 /** Closed O'Neill cylinder axial turn-back onset (`0.36 * W`) and corridor limit (`0.42 * W`). */
 export const CYLINDER_CAP_TURN_START_FRAC = 0.36;
 export const CYLINDER_CAP_CORRIDOR_LIMIT_FRAC = 0.42;
+/** Retaining-wall seam margin on either edge of an Option B land strip. */
+export const AUTOPILOT_OPTION_B_WINDOW_MARGIN = 0.04;
 
 export type FlightAutopilotMode = 'cruise' | 'intercept' | 'orbit' | 'circuit';
 export type CruiseAltitudePreset = keyof typeof CRUISE_AGL_PRESETS_M;
 
 export type FlightAutopilotSpec = Pick<RingSpec, 'circumferenceM' | 'radiusM' | 'widthM'> &
-  Partial<Pick<RingSpec, 'ends' | 'bands'>>;
+  Partial<Pick<RingSpec, 'ends' | 'bands' | 'generator'>>;
 
 export type FlightAutopilotHeightSampler = (ts0: number, s: number, u: number) => number;
 
@@ -243,15 +245,107 @@ function wrapAngleDelta(deltaRad: number): number {
 }
 
 /**
- * Normalizes O'Neill Option B cylinder band pairs so both even (`bands: 6`) and odd (`bands: 3`)
- * configurations resolve identically to `3` pairs (`3L+3W`), capped at 12.
+ * Normalizes O'Neill Option B cylinder band pairs so even (`bands: 6`), odd (`bands: 3`),
+ * and defaulted `ends === 'caps'` + `generator === 'oneill-banded-v1'` (omitted/non-finite
+ * `bands`) resolve identically to `3` pairs (`3L+3W`), capped at 12. Returns `0` on open
+ * Ringworlds and explicit Option A (`bands < 2`) cylinders.
  */
-export function resolveAutopilotBandPairs(spec: FlightAutopilotSpec): number {
-  if (spec.ends !== 'caps') return 0;
+export function resolveAutopilotBandPairs(
+  spec: Partial<Pick<RingSpec, 'ends' | 'bands' | 'generator'>> | null | undefined,
+): number {
+  if (spec?.ends !== 'caps') return 0;
   const raw = spec.bands;
-  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 2) return 0;
-  const n = Math.floor(raw);
-  return n % 2 === 0 ? Math.min(12, Math.floor(n / 2)) : Math.min(12, n);
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    if (raw < 2) return 0;
+    const n = Math.floor(raw);
+    return n % 2 === 0 ? Math.min(12, Math.floor(n / 2)) : Math.min(12, n);
+  }
+  return spec.generator === 'oneill-banded-v1' ? 3 : 0;
+}
+
+/**
+ * Computes overflow-safe circumferential distance `absS` wrapped into `[0, circumferenceM)`.
+ * Pre-wraps `pos.ts0` modulo `circumferenceM / TILE_BASE_M` so large tile indices never lose
+ * sub-metre precision or overflow `f64`.
+ */
+export function wrapAutopilotAbsS(
+  pos: Readonly<RingPos> | null | undefined,
+  circumferenceM: number,
+): number {
+  if (!pos || !Number.isFinite(circumferenceM) || circumferenceM <= 0) return 0;
+  if (!Number.isFinite(pos.ts0) || !Number.isFinite(pos.s)) return 0;
+  const tilesPerRing = circumferenceM * INV_TILE_BASE;
+  const wrappedTs0 =
+    Number.isFinite(tilesPerRing) && tilesPerRing > 0 ? floorMod(pos.ts0, tilesPerRing) : pos.ts0;
+  const wrappedS = floorMod(pos.s, circumferenceM);
+  const wrapped = floorMod(wrappedTs0 * TILE_BASE_M + wrappedS, circumferenceM);
+  return Number.isFinite(wrapped) ? wrapped : 0;
+}
+
+/**
+ * True when `pos` sits inside an O'Neill Option B transparent window strip (`p >= 0.5 - margin`
+ * or `p < margin` retaining-wall seam margin). Strictly `false` on open rings and Option A cylinders.
+ */
+export function isAutopilotPosOnOptionBWindow(
+  spec: FlightAutopilotSpec | null | undefined,
+  pos: Readonly<RingPos> | null | undefined,
+  margin = AUTOPILOT_OPTION_B_WINDOW_MARGIN,
+): boolean {
+  if (!spec || !pos || !Number.isFinite(pos.ts0) || !Number.isFinite(pos.s)) return false;
+  const pairs = resolveAutopilotBandPairs(spec);
+  const C = spec.circumferenceM;
+  if (pairs <= 0 || !Number.isFinite(C) || C <= 0) return false;
+  const safeMargin = Number.isFinite(margin)
+    ? Math.max(0, Math.min(0.24, margin))
+    : AUTOPILOT_OPTION_B_WINDOW_MARGIN;
+  const wrappedAbsS = wrapAutopilotAbsS(pos, C);
+  const p = floorMod((wrappedAbsS / C) * pairs, 1);
+  return p >= 0.5 - safeMargin || (safeMargin > 0 && p < safeMargin);
+}
+
+const posScratch: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+const wp0Scratch: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+const wp1Scratch: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+
+function wrapPosIntoScratch(
+  pos: Readonly<RingPos> | null | undefined,
+  circumferenceM: number,
+  out: RingPos,
+): RingPos {
+  if (!pos || !Number.isFinite(pos.ts0) || !Number.isFinite(pos.s)) {
+    out.ts0 = 0;
+    out.s = 0;
+    out.u = pos && Number.isFinite(pos.u) ? pos.u : 0;
+    out.h = pos && Number.isFinite(pos.h) ? pos.h : 0;
+    return out;
+  }
+  const tilesPerRing = circumferenceM * INV_TILE_BASE;
+  if (
+    pos.ts0 >= 0 &&
+    pos.ts0 < tilesPerRing &&
+    Number.isInteger(pos.ts0) &&
+    pos.s >= 0 &&
+    pos.s < TILE_BASE_M
+  ) {
+    out.ts0 = pos.ts0;
+    out.s = pos.s;
+    out.u = Number.isFinite(pos.u) ? pos.u : 0;
+    out.h = Number.isFinite(pos.h) ? pos.h : 0;
+    return out;
+  }
+  const wrappedAbsS = wrapAutopilotAbsS(pos, circumferenceM);
+  const ts0 = Math.floor(wrappedAbsS * INV_TILE_BASE);
+  out.ts0 = ts0;
+  out.s = wrappedAbsS - ts0 * TILE_BASE_M;
+  out.u = Number.isFinite(pos.u) ? pos.u : 0;
+  out.h = Number.isFinite(pos.h) ? pos.h : 0;
+  return out;
+}
+
+function resolveCruisePreset(preset: CruiseAltitudePreset | undefined): CruiseAltitudePreset {
+  return typeof preset === 'string' && Object.hasOwn(CRUISE_AGL_PRESETS_M, preset)
+    ? preset
+    : 'scenic';
 }
 
 function sampleHeightAtAbs(
@@ -266,8 +360,12 @@ function sampleHeightAtAbs(
   const ts0 = Math.floor(wrappedS * INV_TILE_BASE);
   const s = wrappedS - ts0 * TILE_BASE_M;
   const clampedU = clamp(uM, -halfWidthM, halfWidthM);
-  const h = sampler(ts0, s, clampedU);
-  return Number.isFinite(h) ? h : 0;
+  try {
+    const h = sampler(ts0, s, clampedU);
+    return Number.isFinite(h) ? h : 0;
+  } catch {
+    return 0;
+  }
 }
 
 /**
@@ -293,7 +391,7 @@ function stepFlightAutopilotTs(
 
   const yaw = Number.isFinite(input.yawRad) ? input.yawRad : 0;
   const speed = Number.isFinite(input.speedMps) ? Math.max(1, input.speedMps) : 40;
-  const preset: CruiseAltitudePreset = input.altitudePreset ?? 'scenic';
+  const preset = resolveCruisePreset(input.altitudePreset);
   let targetAgl =
     typeof input.targetAglM === 'number' && Number.isFinite(input.targetAglM)
       ? Math.max(10, input.targetAglM)
@@ -303,7 +401,8 @@ function stepFlightAutopilotTs(
       ? Math.max(8, input.targetSpeedMps)
       : CRUISE_SPEED_PRESETS_MPS[preset];
 
-  const posAbsS = floorMod(absS(input.pos), C);
+  const normPos = wrapPosIntoScratch(input.pos, C, posScratch);
+  const posAbsS = wrapAutopilotAbsS(normPos, C);
   const posU = Number.isFinite(input.pos.u) ? input.pos.u : 0;
   const posH = Number.isFinite(input.pos.h) ? input.pos.h : targetAgl;
 
@@ -355,71 +454,83 @@ function stepFlightAutopilotTs(
       state.waypointIndex = 0;
     }
     const loopCircuit = input.loop !== false;
-    let wp = waypoints[state.waypointIndex] as FlightAutopilotWaypoint;
-    let ds = deltaPosS(input.pos, wp.pos, C);
-    let du = (Number.isFinite(wp.pos.u) ? wp.pos.u : 0) - posU;
-    let dist = detHypot2(ds, du);
-    const arrivalR =
-      typeof wp.arrivalRadiusM === 'number' && Number.isFinite(wp.arrivalRadiusM)
-        ? Math.max(25, wp.arrivalRadiusM)
-        : clamp(speed * 2.2, 90, 260);
+    let wp = waypoints[state.waypointIndex] as FlightAutopilotWaypoint | undefined;
+    if (wp?.pos) {
+      let normWp = wrapPosIntoScratch(wp.pos, C, wp0Scratch);
+      let ds = deltaPosS(normPos, normWp, C);
+      let du = (Number.isFinite(wp.pos.u) ? wp.pos.u : 0) - posU;
+      let dist = detHypot2(ds, du);
+      const arrivalR =
+        typeof wp.arrivalRadiusM === 'number' && Number.isFinite(wp.arrivalRadiusM)
+          ? Math.max(25, wp.arrivalRadiusM)
+          : clamp(speed * 2.2, 90, 260);
 
-    if (!state.circuitCompleted && dist <= arrivalR) {
-      if (state.waypointIndex + 1 < count) {
-        state.waypointIndex += 1;
-        wp = waypoints[state.waypointIndex] as FlightAutopilotWaypoint;
-        ds = deltaPosS(input.pos, wp.pos, C);
-        du = (Number.isFinite(wp.pos.u) ? wp.pos.u : 0) - posU;
-        dist = detHypot2(ds, du);
-      } else if (loopCircuit) {
-        state.waypointIndex = 0;
-        state.completedLaps += 1;
-        wp = waypoints[0] as FlightAutopilotWaypoint;
-        ds = deltaPosS(input.pos, wp.pos, C);
-        du = (Number.isFinite(wp.pos.u) ? wp.pos.u : 0) - posU;
-        dist = detHypot2(ds, du);
-      } else {
-        state.circuitCompleted = true;
-        state.arrivedAtWaypoint = true;
+      if (!state.circuitCompleted && dist <= arrivalR) {
+        if (state.waypointIndex + 1 < count) {
+          state.waypointIndex += 1;
+          wp = waypoints[state.waypointIndex] as FlightAutopilotWaypoint | undefined;
+          if (wp?.pos) {
+            normWp = wrapPosIntoScratch(wp.pos, C, wp1Scratch);
+            ds = deltaPosS(normPos, normWp, C);
+            du = (Number.isFinite(wp.pos.u) ? wp.pos.u : 0) - posU;
+            dist = detHypot2(ds, du);
+          }
+        } else if (loopCircuit) {
+          state.waypointIndex = 0;
+          state.completedLaps += 1;
+          wp = waypoints[0] as FlightAutopilotWaypoint | undefined;
+          if (wp?.pos) {
+            normWp = wrapPosIntoScratch(wp.pos, C, wp1Scratch);
+            ds = deltaPosS(normPos, normWp, C);
+            du = (Number.isFinite(wp.pos.u) ? wp.pos.u : 0) - posU;
+            dist = detHypot2(ds, du);
+          }
+        } else {
+          state.circuitCompleted = true;
+          state.arrivedAtWaypoint = true;
+        }
       }
-    }
 
-    state.distanceToTargetM = dist;
-    if (typeof wp.targetAglM === 'number' && Number.isFinite(wp.targetAglM)) {
-      targetAgl = Math.max(10, wp.targetAglM);
-    }
-    if (typeof wp.targetSpeedMps === 'number' && Number.isFinite(wp.targetSpeedMps)) {
-      targetSpeed = Math.max(8, wp.targetSpeedMps);
-    }
+      if (wp?.pos) {
+        state.distanceToTargetM = dist;
+        if (typeof wp.targetAglM === 'number' && Number.isFinite(wp.targetAglM)) {
+          targetAgl = Math.max(10, wp.targetAglM);
+        }
+        if (typeof wp.targetSpeedMps === 'number' && Number.isFinite(wp.targetSpeedMps)) {
+          targetSpeed = Math.max(8, wp.targetSpeedMps);
+        }
 
-    const wpFloorAlt = Math.max(
-      surfaceH0 + targetAgl,
-      surfaceAheadMax + Math.max(25, targetAgl * 0.68),
-    );
-    const wpExplicitH = Number.isFinite(wp.pos.h) && wp.pos.h > 0 ? wp.pos.h : wpFloorAlt;
-    desiredAlt =
-      input.contourFollow === false
-        ? Math.max(wpExplicitH, surfaceAheadMax + 25)
-        : Math.max(wpFloorAlt, wpExplicitH);
+        const wpFloorAlt = Math.max(
+          surfaceH0 + targetAgl,
+          surfaceAheadMax + Math.max(25, targetAgl * 0.68),
+        );
+        const wpExplicitH = Number.isFinite(wp.pos.h) && wp.pos.h > 0 ? wp.pos.h : wpFloorAlt;
+        desiredAlt =
+          input.contourFollow === false
+            ? Math.max(wpExplicitH, surfaceAheadMax + 25)
+            : Math.max(wpFloorAlt, wpExplicitH);
 
-    if (state.circuitCompleted) {
-      // Smooth orbit loiter around final waypoint when loop === false.
-      const orbitR = isCylinder
-        ? Math.min(clamp(arrivalR * 1.1, 140, 320), Math.min(C * 0.12, halfW * 0.35))
-        : clamp(arrivalR * 1.1, 140, 320);
-      const radialAngle = dist > 1e-3 ? detAtan2(-du, -ds) : 0;
-      const tangentYaw = radialAngle + HALF_PI;
-      const radialError = dist - orbitR;
-      const convergeAngle = detAtan2(radialError, Math.max(40, orbitR * 0.65));
-      desiredYaw = tangentYaw + convergeAngle;
-    } else if (dist > 1) {
-      desiredYaw = detAtan2(du, ds);
+        if (state.circuitCompleted) {
+          // Smooth orbit loiter around final waypoint when loop === false.
+          const orbitR = isCylinder
+            ? Math.min(clamp(arrivalR * 1.1, 140, 320), Math.min(C * 0.12, halfW * 0.35))
+            : clamp(arrivalR * 1.1, 140, 320);
+          const radialAngle = dist > 1e-3 ? detAtan2(-du, -ds) : 0;
+          const tangentYaw = radialAngle + HALF_PI;
+          const radialError = dist - orbitR;
+          const convergeAngle = detAtan2(radialError, Math.max(40, orbitR * 0.65));
+          desiredYaw = tangentYaw + convergeAngle;
+        } else if (dist > 1) {
+          desiredYaw = detAtan2(du, ds);
+        }
+      }
     }
   }
 
   const target = input.target ?? null;
-  if (target && (state.activeMode === 'intercept' || state.activeMode === 'orbit')) {
-    const ds = deltaPosS(input.pos, target.pos, C);
+  if (target?.pos && (state.activeMode === 'intercept' || state.activeMode === 'orbit')) {
+    const normTarget = wrapPosIntoScratch(target.pos, C, wp0Scratch);
+    const ds = deltaPosS(normPos, normTarget, C);
     const du = (Number.isFinite(target.pos.u) ? target.pos.u : 0) - posU;
     const dist = detHypot2(ds, du);
     state.distanceToTargetM = dist;
@@ -610,7 +721,7 @@ function packAutopilotSlot(
 
   const yaw = Number.isFinite(input.yawRad) ? input.yawRad : 0;
   const speed = Number.isFinite(input.speedMps) ? Math.max(1, input.speedMps) : 40;
-  const preset: CruiseAltitudePreset = input.altitudePreset ?? 'scenic';
+  const preset = resolveCruisePreset(input.altitudePreset);
   const targetAgl =
     typeof input.targetAglM === 'number' && Number.isFinite(input.targetAglM)
       ? Math.max(10, input.targetAglM)
@@ -624,6 +735,7 @@ function packAutopilotSlot(
       ? input.desiredHeadingRad
       : yaw;
 
+  const normPos = wrapPosIntoScratch(input.pos, C, posScratch);
   const posU = Number.isFinite(input.pos.u) ? input.pos.u : 0;
   const posH = Number.isFinite(input.pos.h) ? input.pos.h : targetAgl;
   const sampler = input.sampleHeightM ?? null;
@@ -633,7 +745,7 @@ function packAutopilotSlot(
   let h90 = 0;
   let h220 = 0;
   if (sampler !== null) {
-    const posAbsS = floorMod(absS(input.pos), C);
+    const posAbsS = wrapAutopilotAbsS(normPos, C);
     const fwdS = Math.cos(yaw);
     const fwdU = Math.sin(yaw);
     h0 = sampleHeightAtAbs(sampler, posAbsS, posU, C, halfW);
@@ -674,53 +786,60 @@ function packAutopilotSlot(
 
   if (reqMode === 3 && waypoints && waypoints.length > 0) {
     wpCount = waypoints.length;
-    flagsIn |= 256;
     const idx = state.waypointIndex < 0 || state.waypointIndex >= wpCount ? 0 : state.waypointIndex;
-    const wp0 = waypoints[idx] as FlightAutopilotWaypoint;
-    wp0Ts0 = wp0.pos.ts0;
-    wp0S = wp0.pos.s;
-    wp0U = Number.isFinite(wp0.pos.u) ? wp0.pos.u : 0;
-    if (Number.isFinite(wp0.pos.h) && wp0.pos.h > 0) {
-      wp0H = wp0.pos.h;
-      flagsIn |= 1024;
-    }
-    wp0ArrivalR =
-      typeof wp0.arrivalRadiusM === 'number' && Number.isFinite(wp0.arrivalRadiusM)
-        ? Math.max(25, wp0.arrivalRadiusM)
-        : clamp(speed * 2.2, 90, 260);
-    if (typeof wp0.targetAglM === 'number' && Number.isFinite(wp0.targetAglM)) {
-      wp0TargetAgl = wp0.targetAglM;
-      flagsIn |= 8192;
-    }
-    if (typeof wp0.targetSpeedMps === 'number' && Number.isFinite(wp0.targetSpeedMps)) {
-      wp0TargetSpeed = wp0.targetSpeedMps;
-      flagsIn |= 16384;
-    }
-    const nextIdx = idx + 1 < wpCount ? idx + 1 : loopCircuit ? 0 : -1;
-    if (nextIdx >= 0) {
-      const wp1 = waypoints[nextIdx] as FlightAutopilotWaypoint;
-      flagsIn |= 131072;
-      wp1Ts0 = wp1.pos.ts0;
-      wp1S = wp1.pos.s;
-      wp1U = Number.isFinite(wp1.pos.u) ? wp1.pos.u : 0;
-      if (Number.isFinite(wp1.pos.h) && wp1.pos.h > 0) {
-        wp1H = wp1.pos.h;
-        flagsIn |= 2048;
+    const wp0 = waypoints[idx] as FlightAutopilotWaypoint | undefined;
+    if (wp0?.pos) {
+      flagsIn |= 256;
+      const normWp0 = wrapPosIntoScratch(wp0.pos, C, wp0Scratch);
+      wp0Ts0 = normWp0.ts0;
+      wp0S = normWp0.s;
+      wp0U = Number.isFinite(wp0.pos.u) ? wp0.pos.u : 0;
+      if (Number.isFinite(wp0.pos.h) && wp0.pos.h > 0) {
+        wp0H = wp0.pos.h;
+        flagsIn |= 1024;
       }
-      if (typeof wp1.targetAglM === 'number' && Number.isFinite(wp1.targetAglM)) {
-        wp1TargetAgl = wp1.targetAglM;
-        flagsIn |= 32768;
+      wp0ArrivalR =
+        typeof wp0.arrivalRadiusM === 'number' && Number.isFinite(wp0.arrivalRadiusM)
+          ? Math.max(25, wp0.arrivalRadiusM)
+          : clamp(speed * 2.2, 90, 260);
+      if (typeof wp0.targetAglM === 'number' && Number.isFinite(wp0.targetAglM)) {
+        wp0TargetAgl = wp0.targetAglM;
+        flagsIn |= 8192;
       }
-      if (typeof wp1.targetSpeedMps === 'number' && Number.isFinite(wp1.targetSpeedMps)) {
-        wp1TargetSpeed = wp1.targetSpeedMps;
-        flagsIn |= 65536;
+      if (typeof wp0.targetSpeedMps === 'number' && Number.isFinite(wp0.targetSpeedMps)) {
+        wp0TargetSpeed = wp0.targetSpeedMps;
+        flagsIn |= 16384;
+      }
+      const nextIdx = idx + 1 < wpCount ? idx + 1 : loopCircuit ? 0 : -1;
+      if (nextIdx >= 0) {
+        const wp1 = waypoints[nextIdx] as FlightAutopilotWaypoint | undefined;
+        if (wp1?.pos) {
+          flagsIn |= 131072;
+          const normWp1 = wrapPosIntoScratch(wp1.pos, C, wp1Scratch);
+          wp1Ts0 = normWp1.ts0;
+          wp1S = normWp1.s;
+          wp1U = Number.isFinite(wp1.pos.u) ? wp1.pos.u : 0;
+          if (Number.isFinite(wp1.pos.h) && wp1.pos.h > 0) {
+            wp1H = wp1.pos.h;
+            flagsIn |= 2048;
+          }
+          if (typeof wp1.targetAglM === 'number' && Number.isFinite(wp1.targetAglM)) {
+            wp1TargetAgl = wp1.targetAglM;
+            flagsIn |= 32768;
+          }
+          if (typeof wp1.targetSpeedMps === 'number' && Number.isFinite(wp1.targetSpeedMps)) {
+            wp1TargetSpeed = wp1.targetSpeedMps;
+            flagsIn |= 65536;
+          }
+        }
       }
     }
-  } else if (target && reqMode !== 0 && reqMode !== 3) {
+  } else if (target?.pos && reqMode !== 0 && reqMode !== 3) {
     flagsIn |= 128;
     if (target.orbitDirection === -1) flagsIn |= 512;
-    wp0Ts0 = target.pos.ts0;
-    wp0S = target.pos.s;
+    const normTarget = wrapPosIntoScratch(target.pos, C, wp0Scratch);
+    wp0Ts0 = normTarget.ts0;
+    wp0S = normTarget.s;
     wp0U = Number.isFinite(target.pos.u) ? target.pos.u : 0;
     if (Number.isFinite(target.pos.h)) {
       wp0H = target.pos.h;
@@ -753,8 +872,8 @@ function packAutopilotSlot(
   f64[base + 1] = C;
   f64[base + 2] = R;
   f64[base + 3] = W;
-  f64[base + 4] = input.pos.ts0;
-  f64[base + 5] = input.pos.s;
+  f64[base + 4] = normPos.ts0;
+  f64[base + 5] = normPos.s;
   f64[base + 6] = posU;
   f64[base + 7] = posH;
   f64[base + 8] = yaw;
@@ -835,6 +954,7 @@ export function stepFlightAutopilot(
   input: FlightAutopilotInput,
   dtS: number,
 ): FlightAutopilotState {
+  if (!state || !input?.spec || !input.pos) return state;
   const rt = getAutopilotWasmRuntime();
   if (rt !== null) {
     packAutopilotSlot(rt.f64, 0, state, input, dtS);
@@ -845,6 +965,8 @@ export function stepFlightAutopilot(
   return stepFlightAutopilotTs(state, input, dtS);
 }
 
+const batchValidIndices = new Int32Array(AUTOPILOT_MAX_BATCH);
+
 /**
  * Steps a batch of autopilot states in place, chunking across up to `144` slots per WASM
  * `stepBatch` invocation (falling back transparently to bit-identical pure TS when unavailable).
@@ -854,37 +976,47 @@ export function stepFlightAutopilotBatch(
   inputs: readonly FlightAutopilotInput[],
   dtS: number,
 ): void {
+  if (!Array.isArray(states) || !Array.isArray(inputs)) return;
   const count = Math.min(states.length, inputs.length);
   if (count <= 0) return;
   const rt = getAutopilotWasmRuntime();
   if (rt === null) {
     for (let i = 0; i < count; i++) {
-      stepFlightAutopilotTs(
-        states[i] as FlightAutopilotState,
-        inputs[i] as FlightAutopilotInput,
-        dtS,
-      );
+      const st = states[i];
+      const inp = inputs[i];
+      if (!st || !inp?.spec || !inp.pos) continue;
+      stepFlightAutopilotTs(st, inp, dtS);
     }
     return;
   }
   const f64 = rt.f64;
-  for (let offset = 0; offset < count; offset += AUTOPILOT_MAX_BATCH) {
-    const chunk = Math.min(AUTOPILOT_MAX_BATCH, count - offset);
-    for (let j = 0; j < chunk; j++) {
-      packAutopilotSlot(
-        f64,
-        j * AUTOPILOT_SLOT_STRIDE_F64,
-        states[offset + j] as FlightAutopilotState,
-        inputs[offset + j] as FlightAutopilotInput,
-        dtS,
-      );
+  let packed = 0;
+  for (let i = 0; i < count; i++) {
+    const st = states[i];
+    const inp = inputs[i];
+    if (!st || !inp?.spec || !inp.pos) continue;
+    packAutopilotSlot(f64, packed * AUTOPILOT_SLOT_STRIDE_F64, st, inp, dtS);
+    batchValidIndices[packed] = i;
+    packed++;
+    if (packed === AUTOPILOT_MAX_BATCH) {
+      rt.exports.stepBatch(packed);
+      for (let j = 0; j < packed; j++) {
+        unpackAutopilotSlot(
+          f64,
+          j * AUTOPILOT_SLOT_STRIDE_F64,
+          states[batchValidIndices[j] as number] as FlightAutopilotState,
+        );
+      }
+      packed = 0;
     }
-    rt.exports.stepBatch(chunk);
-    for (let j = 0; j < chunk; j++) {
+  }
+  if (packed > 0) {
+    rt.exports.stepBatch(packed);
+    for (let j = 0; j < packed; j++) {
       unpackAutopilotSlot(
         f64,
         j * AUTOPILOT_SLOT_STRIDE_F64,
-        states[offset + j] as FlightAutopilotState,
+        states[batchValidIndices[j] as number] as FlightAutopilotState,
       );
     }
   }
