@@ -135,6 +135,14 @@ function makeStubDom(search = '?flags=sky-patrol') {
     removeEventListener(type: string, fn: (ev: unknown) => void) {
       docListeners.get(type)?.delete(fn);
     },
+    dispatchEvent(ev: unknown) {
+      const type = (ev as { type?: string })?.type ?? '';
+      const set = docListeners.get(type);
+      if (set) {
+        for (const fn of set) fn(ev);
+      }
+      return true;
+    },
   };
 
   const win = {
@@ -379,5 +387,83 @@ describe('sky-patrol flag registration, HUD lifecycle, and #5106 keyboard guards
 
     rootClasses.add('aw-clean');
     expect(shouldIgnoreSkyPatrolHotkey(validEvent, doc as unknown as Document)).toBe(true);
+    rootClasses.delete('aw-clean');
+
+    // IME keyCode 229, deep composedPath, throwing composedPath, body.aw-clean & paused rAF on hidden/toggle
+    expect(
+      shouldIgnoreSkyPatrolHotkey(
+        { ...validEvent, keyCode: 229 } as unknown as KeyboardEvent,
+        doc as unknown as Document,
+      ),
+    ).toBe(true);
+    expect(
+      shouldIgnoreSkyPatrolHotkey(
+        {
+          ...validEvent,
+          composedPath: () => [{ tagName: 'SPAN' }, { tagName: 'INPUT', type: 'text' }],
+        } as unknown as KeyboardEvent,
+        doc as unknown as Document,
+      ),
+    ).toBe(true);
+    expect(
+      shouldIgnoreSkyPatrolHotkey(
+        {
+          ...validEvent,
+          composedPath: () => {
+            throw new Error('synthetic');
+          },
+        } as unknown as KeyboardEvent,
+        doc as unknown as Document,
+      ),
+    ).toBe(false);
+
+    const visDom = makeStubDom();
+    let hidden = false;
+    let cancelled = 0;
+    const activeRafs = new Set<number>();
+    let rafSeq = 1;
+    Object.defineProperty(visDom.doc, 'hidden', { get: () => hidden });
+    const origWin = visDom.win as unknown as {
+      requestAnimationFrame: (cb: () => void) => number;
+      cancelAnimationFrame: (id: number) => void;
+    };
+    origWin.requestAnimationFrame = () => {
+      const id = rafSeq++;
+      activeRafs.add(id);
+      return id;
+    };
+    origWin.cancelAnimationFrame = (id: number) => {
+      cancelled += 1;
+      activeRafs.delete(id);
+    };
+    const visCtrl = attachSkyPatrol(makeFakeApp().app, {
+      doc: visDom.doc as unknown as Document,
+      win: visDom.win as unknown as Window,
+      featuresOverride: [],
+      groundElevationM: 40,
+    });
+    expect(activeRafs.size).toBe(1);
+    const styleNode = visDom.head.children.find((n) => n.id === 'aw-sky-patrol-css');
+    expect(styleNode?.textContent).toContain('body.aw-clean .aw-sky-patrol-hud');
+    expect(styleNode?.textContent).toContain('.aw-clean .aw-sky-patrol-hud');
+    expect(styleNode?.textContent).toContain('min-height: 36px;');
+    expect(styleNode?.textContent).toContain('forced-color-adjust: auto;');
+
+    // Tab hidden pauses rAF; visible resumes it.
+    hidden = true;
+    visDom.doc.dispatchEvent({ type: 'visibilitychange' });
+    expect(activeRafs.size).toBe(0);
+    expect(cancelled).toBeGreaterThanOrEqual(1);
+    hidden = false;
+    visDom.doc.dispatchEvent({ type: 'visibilitychange' });
+    expect(activeRafs.size).toBe(1);
+
+    // Toggling off pauses rAF; toggling on resumes it.
+    visCtrl.setVisible(false);
+    expect(activeRafs.size).toBe(0);
+    visCtrl.setVisible(true);
+    expect(activeRafs.size).toBe(1);
+    visCtrl.stop();
+    expect(activeRafs.size).toBe(0);
   });
 });

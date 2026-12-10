@@ -54,6 +54,12 @@ const SKY_PATROL_CSS = `
 .aw-sky-patrol-hud[hidden],
 html.aw-clean .aw-sky-patrol-hud,
 html.aw-clean .aw-sky-patrol-svg,
+body.aw-clean .aw-sky-patrol-hud,
+body.aw-clean .aw-sky-patrol-svg,
+.aw-clean .aw-sky-patrol-hud,
+.aw-clean .aw-sky-patrol-svg,
+.aw-ui.aw-clean .aw-sky-patrol-hud,
+.aw-ui.aw-clean .aw-sky-patrol-svg,
 body:has(.aw-ui.aw-clean) .aw-sky-patrol-hud,
 body:has(.aw-ui.aw-clean) .aw-sky-patrol-svg {
   display: none;
@@ -118,6 +124,18 @@ body:has(.aw-ui.aw-clean) .aw-sky-patrol-svg {
   clip-path: inset(50%);
   white-space: nowrap;
 }
+@media (max-width: 680px) {
+  .aw-sky-patrol-hud {
+    top: 86px;
+    left: 10px;
+    max-width: calc(100dvw - 20px);
+    padding: 6px 9px;
+  }
+  .aw-sky-patrol-btn {
+    min-width: 36px;
+    min-height: 36px;
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   .aw-sky-patrol-hud,
   .aw-sky-patrol-btn {
@@ -126,6 +144,7 @@ body:has(.aw-ui.aw-clean) .aw-sky-patrol-svg {
 }
 @media (forced-colors: active) {
   .aw-sky-patrol-hud {
+    forced-color-adjust: auto;
     background: Canvas;
     color: CanvasText;
     border-color: ButtonBorder;
@@ -137,25 +156,19 @@ body:has(.aw-ui.aw-clean) .aw-sky-patrol-svg {
     color: CanvasText;
   }
   .aw-sky-patrol-btn {
+    forced-color-adjust: auto;
     background: ButtonFace;
     color: ButtonText;
     border-color: ButtonBorder;
   }
   .aw-sky-patrol-btn[aria-pressed="true"] {
+    forced-color-adjust: auto;
     background: Highlight;
     color: HighlightText;
     border-color: Highlight;
   }
   .aw-sky-patrol-btn:focus-visible {
     outline-color: Highlight;
-  }
-}
-@media (max-width: 680px) {
-  .aw-sky-patrol-hud {
-    top: 86px;
-    left: 10px;
-    max-width: calc(100dvw - 20px);
-    padding: 6px 9px;
   }
 }
 `;
@@ -379,9 +392,17 @@ export function createSkyPatrolOverlay(
   hud.append(topRow, metricsEl, sightingEl, liveRegion);
 
   const syncVisibility = () => {
-    const cleanMode =
+    let cleanMode =
       doc.documentElement?.classList?.contains('aw-clean') === true ||
-      doc.querySelector?.('.aw-ui.aw-clean') !== null;
+      doc.body?.classList?.contains('aw-clean') === true;
+    if (!cleanMode && typeof doc.querySelector === 'function') {
+      try {
+        cleanMode =
+          doc.querySelector('.aw-ui.aw-clean') !== null || doc.querySelector('.aw-clean') !== null;
+      } catch {
+        cleanMode = false;
+      }
+    }
     const showOverlay = visible && !cleanMode;
     svg.style.display = showOverlay ? '' : 'none';
     hud.hidden = cleanMode;

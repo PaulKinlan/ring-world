@@ -188,4 +188,68 @@ describe('attachToolDock lifecycle & routing', () => {
 
     detach();
   });
+
+  it('rejects prototype-inherited action details & lazyLaunchers, guards control-char/external flag URLs & isolates throwing hooks', async () => {
+    // Control-char flags & unsafe external fallback hrefs never produce protocol-relative or external URLs.
+    expect(buildFlagEnableUrl('https://evil.example/r/x', 'bad\x00flag')).toBe('/');
+    expect(buildFlagEnableUrl('//evil.example/r/x', 'photo-mode')).toBe('/r/x?flags=photo-mode');
+
+    const docTarget = new EventTarget();
+    const fakeDoc = Object.assign(docTarget, {
+      body: new EventTarget(),
+      querySelector: () => {
+        throw new Error('querySelector error');
+      },
+    });
+    const fakeWin = {
+      location: {
+        href: 'https://arcward.app/r/solace',
+        assign: vi.fn(),
+      },
+    };
+    globalThis.document = fakeDoc as unknown as Document;
+    globalThis.window = fakeWin as unknown as Window & typeof globalThis;
+
+    const navigate = vi.fn(() => {
+      throw new Error('nav throw');
+    });
+    const app = {
+      flags: [],
+      started: Promise.resolve(true),
+    } as unknown as App;
+
+    const detach = attachToolDock(app, {
+      navigate,
+      catalog: [
+        {
+          id: 'toString',
+          label: 'Proto Probe',
+          description: 'Verifies Object.hasOwn on lazyLaunchers',
+          category: 'settings',
+          flag: 'cairns',
+        },
+      ],
+      lazyLaunchers: {},
+      isLazyLoaded: () => {
+        throw new Error('probe throw');
+      },
+    });
+    await app.started;
+    await Promise.resolve();
+
+    // Prototype-inherited detail.id is ignored cleanly.
+    const protoDetail = Object.create({ id: 'toString', active: false });
+    docTarget.dispatchEvent(new CustomEvent(TOOL_DOCK_ACTION_EVENT, { detail: protoDetail }));
+    expect(navigate).not.toHaveBeenCalled();
+
+    // Own id: 'toString' must NOT call Object.prototype.toString as a lazyLauncher; falls through to isolated navigate.
+    expect(() =>
+      docTarget.dispatchEvent(
+        new CustomEvent(TOOL_DOCK_ACTION_EVENT, { detail: { id: 'toString', active: false } }),
+      ),
+    ).not.toThrow();
+    expect(navigate).toHaveBeenCalledWith('/r/solace?flags=cairns');
+
+    detach();
+  });
 });
