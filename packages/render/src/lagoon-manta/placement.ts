@@ -3,8 +3,9 @@
 // Wrap-safe 48 m shallow-lagoon grid (`~480 m` radius) with warm-frame `0`-probe cache, zero
 // per-frame heap allocations, shallow turquoise seabed gating (`-18 m <= h <= -1.5 m`), strict
 // exclusion of `glacial-icecap-v1`, deep open ocean, dry land, night, and O'Neill Option B glass
-// window strips (`bands >= 2`, even & odd band counts), and exact `0`-px `reducedMotion` freeze.
-import { floorMod, PASS_ORDER, type RingSpec, TILE_BASE_M } from '@arcward/core';
+// window strips (`bands >= 2`, even, odd, and defaulted `oneill-banded-v1`), and exact `0`-px
+// `reducedMotion` freeze.
+import { floorMod, PASS_ORDER, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightRaw } from '../terrain/synthetic.ts';
 
@@ -54,8 +55,24 @@ export const LAGOON_MANTA_MIN_AIR_DENSITY = 0.02;
 /** Fixed simulation timestamp (s) used when `prefers-reduced-motion` is active. */
 export const LAGOON_MANTA_FROZEN_TIME_S = 18.8;
 
+/**
+ * Hue-preserving linear HDR ceiling for subsurface lagoon manta rays & reef schools
+ * (well below bloom threshold so sunlit dorsal highlights never clip or sparkle).
+ */
+export const LAGOON_MANTA_HDR_CAP = 0.45;
+
 /** Extra mullion margin on O'Neill Option B window strips (fraction of circumferential period). */
 const ONEILL_WINDOW_MARGIN_FRAC = 0.015;
+
+/** Default number of land/window band pairs on capped `oneill-banded-v1` rings with omitted `bands`. */
+const DEFAULT_ONEILL_BAND_PAIRS = 3;
+
+const TROPICAL_LAGOON_GENERATORS = new Set([
+  'coral-atoll-v1',
+  'braided-delta-v1',
+  'archipelago-v1',
+  'bioluminescent-fjords-v1',
+]);
 
 export type LagoonMantaSkipReason =
   | 'none'
@@ -75,6 +92,8 @@ export interface LagoonMantaPassStats {
   lastDaylight: number;
   lastSkippedReason: LagoonMantaSkipReason;
   lastBindGroupRebuilds: number;
+  lastUsedF16: boolean;
+  lastUploadedBytes: number;
 }
 
 /** Injectable signed raw bathymetry sampler `(ring, absS, u) -> signedHeightM` (`< 0` underwater). */
@@ -115,21 +134,59 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
   return t * t * (3 - 2 * t);
 }
 
+function normaliseGenerator(generator: string | undefined): string {
+  return typeof generator === 'string' ? generator.trim().toLowerCase() : '';
+}
+
+/**
+ * Resolves the effective O'Neill Option B land/window band-pair count for lagoon placement:
+ * - Open rings (`ends !== 'caps'`) -> `0`
+ * - Explicit finite `bands <= 1` (Option A solid cylinder) -> `0`
+ * - Explicit finite `bands >= 2` -> `windowBandPairCount(ring)` (even `6 -> 3`, odd `3 -> 3`)
+ * - Omitted or non-finite `bands` on `ends === 'caps'` + `oneill-banded-v1` -> `3` (`3L+3W`)
+ */
+export function lagoonMantaOneillBandPairCount(ring: RingSpec): number {
+  if (ring.ends !== 'caps') return 0;
+  const explicit = windowBandPairCount(ring);
+  if (explicit > 0) return explicit;
+  const rawBands = ring.bands;
+  if (typeof rawBands === 'number' && Number.isFinite(rawBands)) {
+    return 0;
+  }
+  return normaliseGenerator(ring.generator) === 'oneill-banded-v1' ? DEFAULT_ONEILL_BAND_PAIRS : 0;
+}
+
 /**
  * Returns true if circumferential position `absSM` lies inside (or within the mullion margin of)
- * a transparent O'Neill Option B glass window strip (`ends === 'caps' && bands >= 2`).
+ * a transparent O'Neill Option B glass window strip (`ends === 'caps' && bands >= 2`, or
+ * defaulted capped `oneill-banded-v1`).
  */
 export function isLagoonMantaInOneillWindow(ring: RingSpec, absSM: number): boolean {
-  if (windowBandPairCount(ring) <= 0) return false;
+  const pairCount = lagoonMantaOneillBandPairCount(ring);
+  if (pairCount <= 0) return false;
   const C = ring.circumferenceM;
-  if (!Number.isFinite(C) || C <= 0) return false;
+  if (!Number.isFinite(C) || C <= 0 || !Number.isFinite(absSM)) return false;
+  const effectiveRing = windowBandPairCount(ring) > 0 ? ring : { ...ring, bands: pairCount * 2 };
   const sNorm = floorMod(absSM, C) / C;
-  const margin = ONEILL_WINDOW_MARGIN_FRAC / windowBandPairCount(ring);
+  const margin = ONEILL_WINDOW_MARGIN_FRAC / pairCount;
   return (
-    isOneillWindowStrip(ring, sNorm) ||
-    isOneillWindowStrip(ring, floorMod(sNorm - margin, 1)) ||
-    isOneillWindowStrip(ring, floorMod(sNorm + margin, 1))
+    isOneillWindowStrip(effectiveRing, sNorm) ||
+    isOneillWindowStrip(effectiveRing, floorMod(sNorm - margin, 1)) ||
+    isOneillWindowStrip(effectiveRing, floorMod(sNorm + margin, 1))
   );
+}
+
+/**
+ * Multi-tile-safe helper checking whether a `ViewState` position `(ts0, s)` lies inside an
+ * O'Neill Option B glass window strip.
+ */
+export function isLagoonMantaPosInOneillWindow(
+  ring: RingSpec,
+  pos: Pick<RingPos, 'ts0' | 's'>,
+): boolean {
+  const safeTs0 = Number.isFinite(pos.ts0) ? pos.ts0 : 0;
+  const safeS = Number.isFinite(pos.s) ? pos.s : 0;
+  return isLagoonMantaInOneillWindow(ring, safeTs0 * TILE_BASE_M + safeS);
 }
 
 /**
@@ -137,7 +194,7 @@ export function isLagoonMantaInOneillWindow(ring: RingSpec, absSM: number): bool
  * strictly excluding tropical/temperate lagoon mantas.
  */
 export function isLagoonMantaFrozenBiome(ring: RingSpec): boolean {
-  if (ring.generator === 'glacial-icecap-v1') return true;
+  if (normaliseGenerator(ring.generator) === 'glacial-icecap-v1') return true;
   const lum = ring.star?.luminositySun;
   if (typeof lum === 'number' && Number.isFinite(lum) && lum < 0.25) return true;
   return false;
@@ -165,10 +222,14 @@ export function lagoonMantaSkipReason(
 ): LagoonMantaSkipReason {
   if (!enabled) return 'inactive';
   if (ring.condition === 'wrecked') return 'wrecked';
-  if (ring.atmosphere.density <= LAGOON_MANTA_MIN_AIR_DENSITY) return 'airless';
+  const airDensity = ring.atmosphere?.density;
+  if (!Number.isFinite(airDensity) || (airDensity ?? 0) <= LAGOON_MANTA_MIN_AIR_DENSITY) {
+    return 'airless';
+  }
   if (isLagoonMantaFrozenBiome(ring)) return 'frozen-biome';
   if (!Number.isFinite(camH) || camH > LAGOON_MANTA_MAX_ALT_M) return 'high-altitude';
-  if (ring.oceanFraction <= 0.005) return 'no-lagoon';
+  const oceanFrac = ring.oceanFraction;
+  if (!Number.isFinite(oceanFrac) || oceanFrac <= 0.005) return 'no-lagoon';
   if (computeLagoonDaylight(sunElevRad, sunVisible) <= 0.005) return 'night';
   return 'none';
 }
@@ -262,11 +323,9 @@ function rebuildLagoonMantaCache(
   const C = ring.circumferenceM;
   const seedKey = BigInt.asUintN(64, ring.seed) ^ 0x1a90_04a4_7a53_00c1n;
   const maxU = Math.max(0, halfWidthM - LAGOON_MANTA_CELL_M * 0.75);
-  // Richer shallow-lagoon density in tropical atolls, braided deltas, and archipelagos.
-  const isTropicalGen =
-    ring.generator === 'coral-atoll-v1' ||
-    ring.generator === 'braided-delta-v1' ||
-    ring.generator === 'archipelago-v1';
+  // Richer shallow-lagoon density in tropical atolls, braided deltas, archipelagos, and fjords.
+  const normGen = normaliseGenerator(ring.generator);
+  const isTropicalGen = TROPICAL_LAGOON_GENERATORS.has(normGen);
   const keepThreshold = isTropicalGen ? 0.78 : 0.62;
 
   let count = 0;
@@ -365,8 +424,8 @@ function rebuildLagoonMantaCache(
   scratch.cacheCircumferenceM = C;
   scratch.cacheHalfWidthM = halfWidthM;
   scratch.cacheEnds = ring.ends ?? '';
-  scratch.cacheBands = ring.bands ?? 0;
-  scratch.cacheGenerator = ring.generator ?? '';
+  scratch.cacheBands = lagoonMantaOneillBandPairCount(ring);
+  scratch.cacheGenerator = normGen;
   scratch.cacheCellS = camCellS;
   scratch.cacheCellU = camCellU;
   scratch.cacheSampler = heightSampler;
@@ -393,7 +452,15 @@ export function packLagoonMantaInto(
   resultOut?: PackLagoonMantaResult,
 ): PackLagoonMantaResult {
   const C = ring.circumferenceM;
-  if (!Number.isFinite(C) || C <= 0) {
+  const widthM = ring.widthM;
+  if (
+    !Number.isFinite(C) ||
+    C <= 0 ||
+    !Number.isFinite(widthM) ||
+    widthM <= 0 ||
+    !Number.isFinite(camAbsS) ||
+    !Number.isFinite(camU)
+  ) {
     if (resultOut) {
       resultOut.visibleCount = 0;
       resultOut.cacheHit = false;
@@ -406,11 +473,18 @@ export function packLagoonMantaInto(
   const wrappedCamS = floorMod(camAbsS, C);
   const camCellS = floorMod(Math.floor(wrappedCamS / LAGOON_MANTA_CELL_M), totalCellsS);
   const camCellU = Math.floor(camU / LAGOON_MANTA_CELL_M);
-  const cappedMax = Math.max(0, Math.min(LAGOON_MANTA_MAX_INSTANCES, Math.floor(maxInstances)));
-  const halfWidthM = ring.widthM * 0.5;
+  const cappedMax = Math.max(
+    0,
+    Math.min(
+      LAGOON_MANTA_MAX_INSTANCES,
+      Math.floor(Number.isFinite(maxInstances) ? maxInstances : 0),
+    ),
+  );
+  const halfWidthM = widthM * 0.5;
   const ends = ring.ends ?? '';
-  const bands = ring.bands ?? 0;
-  const generator = ring.generator ?? '';
+  const bands = lagoonMantaOneillBandPairCount(ring);
+  const generator = normaliseGenerator(ring.generator);
+  const safeCamH = Number.isFinite(camH) ? camH : 0;
 
   const cacheHit =
     scratch.cacheValid &&
@@ -441,7 +515,7 @@ export function packLagoonMantaInto(
   const out = scratch.packed;
   const maxR2 = LAGOON_MANTA_MAX_RADIUS_M * LAGOON_MANTA_MAX_RADIUS_M;
   // Subtle altitude-aware lift above water surface h = 0 avoids reversed-Z z-fighting from high altitude.
-  const hoverH = 0.08 + Math.min(0.42, Math.max(0, camH - 20) * 0.00045);
+  const hoverH = 0.08 + Math.min(0.42, Math.max(0, safeCamH - 20) * 0.00045);
 
   let visible = 0;
   for (let i = 0; i < scratch.anchorCount && visible < cappedMax; i++) {
