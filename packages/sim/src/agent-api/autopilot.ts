@@ -1,7 +1,6 @@
 // Deterministic sim-side autopilot & stuck-recovery controller (`move_to`, Lens 4 Phase 1A).
 // Drives real `InputState` + smooth look steering through `@arcward/sim` physics (never teleports).
 import {
-  deltaPosS,
   emptyInputState,
   type Ground,
   INPUT_BUTTONS,
@@ -19,6 +18,7 @@ import { EYE_HEIGHT_M, isFiniteRingPos } from '../player/capsule.ts';
 import { defaultGroundForRing } from '../player/system.ts';
 import { activeWater, waterEnabled } from '../water/state.ts';
 import { observeSurroundings, probeForwardStuckHint } from './observe.ts';
+import { wrapAgentDeltaS } from './option-b.ts';
 import {
   type AgentAutopilotConfig,
   type AgentAutopilotRunResult,
@@ -94,26 +94,28 @@ export function createAutopilotState(
   world: World,
   config: AgentAutopilotConfig,
 ): AgentAutopilotState {
-  const mode: AgentNavMode = config.mode ?? 'walk';
+  const safeConfig: Partial<AgentAutopilotConfig> =
+    config && typeof config === 'object' ? config : {};
+  const mode: AgentNavMode = safeConfig.mode ?? 'walk';
   const maxDurationS =
-    config.maxDurationS !== undefined &&
-    Number.isFinite(config.maxDurationS) &&
-    config.maxDurationS > 0
-      ? Math.min(MAX_AUTOPILOT_DURATION_S, config.maxDurationS)
+    safeConfig.maxDurationS !== undefined &&
+    Number.isFinite(safeConfig.maxDurationS) &&
+    safeConfig.maxDurationS > 0
+      ? Math.min(MAX_AUTOPILOT_DURATION_S, safeConfig.maxDurationS)
       : DEFAULT_AUTOPILOT_MAX_DURATION_S;
   const maxTicks = Math.max(1, Math.round(maxDurationS * TICK_HZ));
   const arrivalRadiusM =
-    config.arrivalRadiusM !== undefined &&
-    Number.isFinite(config.arrivalRadiusM) &&
-    config.arrivalRadiusM > 0
-      ? config.arrivalRadiusM
+    safeConfig.arrivalRadiusM !== undefined &&
+    Number.isFinite(safeConfig.arrivalRadiusM) &&
+    safeConfig.arrivalRadiusM > 0
+      ? safeConfig.arrivalRadiusM
       : defaultArrivalRadius(mode);
   const walkableMaxSlopeDeg =
-    config.walkableMaxSlopeDeg !== undefined &&
-    Number.isFinite(config.walkableMaxSlopeDeg) &&
-    config.walkableMaxSlopeDeg > 0 &&
-    config.walkableMaxSlopeDeg < 89
-      ? config.walkableMaxSlopeDeg
+    safeConfig.walkableMaxSlopeDeg !== undefined &&
+    Number.isFinite(safeConfig.walkableMaxSlopeDeg) &&
+    safeConfig.walkableMaxSlopeDeg > 0 &&
+    safeConfig.walkableMaxSlopeDeg < 89
+      ? safeConfig.walkableMaxSlopeDeg
       : 42;
 
   const startPos: RingPos =
@@ -126,11 +128,14 @@ export function createAutopilotState(
   const maxU = W > 2 * RIM_MARGIN_M ? W * 0.5 - RIM_MARGIN_M : 0;
 
   let targetPos: RingPos;
-  if (config.target?.kind === 'bearing') {
+  if (safeConfig.target?.kind === 'bearing') {
     const bearingRad =
-      (Number.isFinite(config.target.bearingDeg) ? config.target.bearingDeg : 0) * DEG_TO_RAD;
+      (Number.isFinite(safeConfig.target.bearingDeg) ? safeConfig.target.bearingDeg : 0) *
+      DEG_TO_RAD;
     const distM =
-      Number.isFinite(config.target.distM) && config.target.distM > 0 ? config.target.distM : 0;
+      Number.isFinite(safeConfig.target.distM) && safeConfig.target.distM > 0
+        ? safeConfig.target.distM
+        : 0;
     const rawU = startPos.u + Math.sin(bearingRad) * distM;
     targetPos = {
       ts0: startPos.ts0,
@@ -138,13 +143,13 @@ export function createAutopilotState(
       u: maxU > 0 ? Math.max(-maxU, Math.min(maxU, rawU)) : rawU,
       h: startPos.h,
     };
-  } else if (config.target?.kind === 'pos' && isFiniteRingPos(config.target.pos)) {
-    const rawU = config.target.pos.u;
+  } else if (safeConfig.target?.kind === 'pos' && isFiniteRingPos(safeConfig.target.pos)) {
+    const rawU = safeConfig.target.pos.u;
     targetPos = {
-      ts0: config.target.pos.ts0,
-      s: config.target.pos.s,
+      ts0: safeConfig.target.pos.ts0,
+      s: safeConfig.target.pos.s,
       u: maxU > 0 ? Math.max(-maxU, Math.min(maxU, rawU)) : rawU,
-      h: config.target.pos.h,
+      h: safeConfig.target.pos.h,
     };
   } else {
     targetPos = { ...startPos };
@@ -161,7 +166,7 @@ export function createAutopilotState(
 
   const initDistM =
     Number.isFinite(C) && C > 0
-      ? safeDist2D(deltaPosS(startPos, targetPos, C), targetPos.u - startPos.u)
+      ? safeDist2D(wrapAgentDeltaS(startPos, targetPos, C), targetPos.u - startPos.u)
       : 0;
 
   return {
@@ -171,8 +176,8 @@ export function createAutopilotState(
     ticksElapsed: 0,
     maxTicks,
     arrivalRadiusM,
-    run: config.run ?? true,
-    allowModeEscalation: config.allowModeEscalation ?? false,
+    run: safeConfig.run ?? true,
+    allowModeEscalation: safeConfig.allowModeEscalation ?? false,
     walkableMaxSlopeDeg,
     lastProgressPos: { ...startPos },
     bestDistM: Number.isFinite(initDistM) ? initDistM : 0,
@@ -234,7 +239,7 @@ export function stepAutopilot(
   const curPos = footPosFromWorld(world);
   const curYaw = Number.isFinite(world.view.yaw) ? world.view.yaw : 0;
 
-  const ds = deltaPosS(curPos, state.targetPos, C);
+  const ds = wrapAgentDeltaS(curPos, state.targetPos, C);
   const du = state.targetPos.u - curPos.u;
   const distM = safeDist2D(ds, du);
   const targetYaw = Math.atan2(du, ds);
@@ -310,7 +315,7 @@ export function stepAutopilot(
     state.recoveryTicks--;
     if (state.recoveryTicks <= 0) {
       // Evaluate whether the recovery maneuver broke cleanly away from the stuck anchor.
-      const progDs = deltaPosS(state.lastProgressPos, curPos, C);
+      const progDs = wrapAgentDeltaS(state.lastProgressPos, curPos, C);
       const progDu = curPos.u - state.lastProgressPos.u;
       const movedM = safeDist2D(progDs, progDu);
       if (movedM >= RECOVERY_ESCAPE_M && state.recoveryAttempts < 3) {
@@ -346,7 +351,7 @@ export function stepAutopilot(
       }
     }
   } else if (state.ticksSinceProgress >= STUCK_CHECK_TICKS) {
-    const progDs = deltaPosS(state.lastProgressPos, curPos, C);
+    const progDs = wrapAgentDeltaS(state.lastProgressPos, curPos, C);
     const progDu = curPos.u - state.lastProgressPos.u;
     const movedM = safeDist2D(progDs, progDu);
     if (distM > state.bestDistM - STUCK_MIN_PROGRESS_M) {
@@ -451,10 +456,12 @@ export function runAutopilotSimulation(
   config: AgentAutopilotConfig,
   dtS = TICK_S,
 ): AgentAutopilotRunResult {
+  const safeConfig: Partial<AgentAutopilotConfig> =
+    config && typeof config === 'object' ? config : {};
   const safeDt = Number.isFinite(dtS) && dtS > 0 ? dtS : TICK_S;
-  const state = createAutopilotState(world, config);
+  const state = createAutopilotState(world, safeConfig as AgentAutopilotConfig);
   const consumed = { x: 0, y: 0 };
-  let lastResult = stepAutopilot(world, state, safeDt, config.ground, config.water);
+  let lastResult = stepAutopilot(world, state, safeDt, safeConfig.ground, safeConfig.water);
   let ticksRun = 0;
 
   while (lastResult.status === 'moving') {
@@ -462,12 +469,12 @@ export function runAutopilotSimulation(
     world.view.pitch = lastResult.lookPitchRad;
     stepWorld(world, systems, lastResult.input, consumed, safeDt);
     ticksRun++;
-    lastResult = stepAutopilot(world, state, safeDt, config.ground, config.water);
+    lastResult = stepAutopilot(world, state, safeDt, safeConfig.ground, safeConfig.water);
   }
 
   const surroundings = observeSurroundings(world, {
-    ground: config.ground,
-    water: config.water,
+    ground: safeConfig.ground,
+    water: safeConfig.water,
     walkableMaxSlopeDeg: state.walkableMaxSlopeDeg,
   });
 

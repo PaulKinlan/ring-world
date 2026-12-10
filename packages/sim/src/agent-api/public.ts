@@ -11,6 +11,12 @@ export {
   scoutCandidates,
 } from './observe.ts';
 export {
+  isAgentPosOnOptionBWindow,
+  resolveAgentOptionBBandPairs,
+  wrapAgentAbsS,
+  wrapAgentDeltaS,
+} from './option-b.ts';
+export {
   AGENT_API_VERSION,
   type AgentAcousticCue,
   type AgentActorKind,

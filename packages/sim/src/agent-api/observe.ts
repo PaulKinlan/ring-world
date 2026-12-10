@@ -1,15 +1,6 @@
 // Pure-CPU structured spatial radar (`observeSurroundings`), forward obstacle probe
 // (`probeForwardStuckHint`), and goal-directed landmark scouting (`scoutCandidates`).
-import {
-  deltaPosS,
-  type Feature,
-  floorMod,
-  type Ground,
-  type RingPos,
-  type RingSpec,
-  TILE_BASE_M,
-  type Water,
-} from '@arcward/core';
+import type { Feature, Ground, RingPos, RingSpec, Water } from '@arcward/core';
 import { createLightSample, dayFractionAt, lightAtInto } from '@arcward/light';
 import { featuresNear, heightAt, type RingContext } from '@arcward/worldgen';
 import { formatCairnPhrase } from '../cairns/phrases.ts';
@@ -34,6 +25,7 @@ import {
   sharedRingContext,
   waterEnabled,
 } from '../water/state.ts';
+import { isAgentPosOnOptionBWindow, wrapAgentAbsS, wrapAgentDeltaS } from './option-b.ts';
 import {
   AGENT_API_VERSION,
   type AgentActorKind,
@@ -132,14 +124,6 @@ function safeWaterSample(
   return { depthM: 0, surfaceM: Number.NEGATIVE_INFINITY, isWater: false };
 }
 
-function safeAbsS(pos: Readonly<RingPos>, circumferenceM: number): number {
-  const tilesPerRing = circumferenceM / TILE_BASE_M;
-  const wrappedTs0 =
-    Number.isFinite(tilesPerRing) && tilesPerRing > 0 ? floorMod(pos.ts0, tilesPerRing) : 0;
-  const raw = wrappedTs0 * TILE_BASE_M + pos.s;
-  return Number.isFinite(raw) ? floorMod(raw, circumferenceM) : 0;
-}
-
 function hasValidLightConfig(light: RingSpec['light'] | undefined): boolean {
   if (!light) return false;
   if (light.kind === 'squares') return light.plates != null;
@@ -161,7 +145,24 @@ export function probeForwardStuckHint(
   ctx: RingContext | null,
   walkableMaxSlopeDeg = DEFAULT_WALKABLE_SLOPE_DEG,
 ): AgentStuckHint {
+  if (
+    !ring ||
+    typeof ring !== 'object' ||
+    !Number.isFinite(ring.circumferenceM) ||
+    !(ring.circumferenceM > 0) ||
+    !Number.isFinite(ring.widthM) ||
+    !(ring.widthM > 0) ||
+    !isFiniteRingPos(originPos)
+  ) {
+    return {
+      blockedAhead: false,
+      slopeDegAhead: 0,
+      waterDepthAheadM: 0,
+      suggest: null,
+    };
+  }
   const C = ring.circumferenceM;
+  const safeYaw = Number.isFinite(yawRad) ? yawRad : 0;
   const maxU = Math.max(0, ring.widthM * 0.5 - RIM_MARGIN_M);
   const maxSlopeDeg =
     Number.isFinite(walkableMaxSlopeDeg) && walkableMaxSlopeDeg > 0 && walkableMaxSlopeDeg < 89
@@ -178,17 +179,19 @@ export function probeForwardStuckHint(
     };
     const outOfRim = !Number.isFinite(p.u) || Math.abs(p.u) > maxU;
     wrapPos(p, C);
-    const h = outOfRim ? baseH : safeGroundHeight(ground, ctx, p);
-    const w = outOfRim
+    const onOptionBWindow = isAgentPosOnOptionBWindow(ring, p);
+    const nonTraversable = outOfRim || onOptionBWindow;
+    const h = nonTraversable ? baseH : safeGroundHeight(ground, ctx, p);
+    const w = nonTraversable
       ? { depthM: 0, surfaceM: Number.NEGATIVE_INFINITY, isWater: false }
       : safeWaterSample(water, p);
     const slopeDeg = Math.atan2(Math.abs(h - baseH), distM) * RAD_TO_DEG;
-    const blocked = outOfRim || slopeDeg > maxSlopeDeg || w.depthM > SWIM_DEPTH_M;
+    const blocked = nonTraversable || slopeDeg > maxSlopeDeg || w.depthM > SWIM_DEPTH_M;
     return { blocked, slopeDeg, waterDepthM: w.depthM, dh: h - baseH };
   };
 
-  const nearFwd = probeAt(yawRad, 3);
-  const farFwd = probeAt(yawRad, 6);
+  const nearFwd = probeAt(safeYaw, 3);
+  const farFwd = probeAt(safeYaw, 6);
   const blockedAhead = nearFwd.blocked || farFwd.blocked;
   const slopeDegAhead = Math.max(nearFwd.slopeDeg, farFwd.slopeDeg);
   const waterDepthAheadM = Math.max(nearFwd.waterDepthM, farFwd.waterDepthM);
@@ -202,8 +205,8 @@ export function probeForwardStuckHint(
     };
   }
 
-  const leftClear = !probeAt(yawRad - Math.PI / 4, 4.5).blocked;
-  const rightClear = !probeAt(yawRad + Math.PI / 4, 4.5).blocked;
+  const leftClear = !probeAt(safeYaw - Math.PI / 4, 4.5).blocked;
+  const rightClear = !probeAt(safeYaw + Math.PI / 4, 4.5).blocked;
   let suggest: AgentStuckSuggestion;
   if (leftClear && !rightClear) {
     suggest = 'sidestep_left';
@@ -294,7 +297,8 @@ export function observeSurroundings(
   const yawDeg = safeNormAngleDeg(yaw);
   const pitchDeg = Math.round(pitch * RAD_TO_DEG * 10) / 10;
 
-  let ctx: RingContext | null = opts.ctx ?? null;
+  const safeOpts: AgentObserveOptions = opts && typeof opts === 'object' ? opts : {};
+  let ctx: RingContext | null = safeOpts.ctx ?? null;
   if (!ctx) {
     try {
       ctx = sharedRingContext(ring);
@@ -302,7 +306,7 @@ export function observeSurroundings(
       ctx = null;
     }
   }
-  let ground: Ground | null = opts.ground ?? null;
+  let ground: Ground | null = safeOpts.ground ?? null;
   if (!ground) {
     try {
       ground = defaultGroundForRing(ring);
@@ -311,7 +315,7 @@ export function observeSurroundings(
     }
   }
   const water: Water | null =
-    opts.water !== undefined ? opts.water : waterEnabled(world) ? activeWater(world) : null;
+    safeOpts.water !== undefined ? safeOpts.water : waterEnabled(world) ? activeWater(world) : null;
 
   const craft = getCraftState(world);
   const player = getPlayerState(world);
@@ -359,7 +363,7 @@ export function observeSurroundings(
   let dayFraction = 0.5;
   let sunVisible = 1;
   if (hasValidLightConfig(ring.light)) {
-    const absSVal = safeAbsS(footPos, C);
+    const absSVal = wrapAgentAbsS(footPos, C);
     try {
       const df = dayFractionAt(ring, absSVal, simTimeS);
       if (Number.isFinite(df)) dayFraction = df;
@@ -394,12 +398,12 @@ export function observeSurroundings(
   };
 
   const radiusM =
-    opts.radiusM !== undefined && Number.isFinite(opts.radiusM) && opts.radiusM > 0
-      ? opts.radiusM
+    safeOpts.radiusM !== undefined && Number.isFinite(safeOpts.radiusM) && safeOpts.radiusM > 0
+      ? safeOpts.radiusM
       : DEFAULT_RADAR_RADIUS_M;
   const maxItems =
-    opts.maxItems !== undefined && Number.isFinite(opts.maxItems) && opts.maxItems > 0
-      ? Math.min(MAX_RADAR_ITEMS, Math.floor(opts.maxItems))
+    safeOpts.maxItems !== undefined && Number.isFinite(safeOpts.maxItems) && safeOpts.maxItems > 0
+      ? Math.min(MAX_RADAR_ITEMS, Math.floor(safeOpts.maxItems))
       : DEFAULT_RADAR_MAX_ITEMS;
 
   const items: AgentRadarItem[] = [];
@@ -411,8 +415,8 @@ export function observeSurroundings(
     summary: string,
     actorKind?: AgentActorKind,
   ): void => {
-    if (!isFiniteRingPos(targetPos)) return;
-    const ds = deltaPosS(footPos, targetPos, C);
+    if (typeof id !== 'string' || id.length === 0 || !isFiniteRingPos(targetPos)) return;
+    const ds = wrapAgentDeltaS(footPos, targetPos, C);
     const du = targetPos.u - footPos.u;
     const distM = safeDist2D(ds, du);
     if (!Number.isFinite(distM) || distM > radiusM) return;
@@ -443,8 +447,8 @@ export function observeSurroundings(
 
   // 1. Worldgen notable landmarks.
   let features: readonly Feature[] | null = null;
-  if (Array.isArray(opts.featuresOverride)) {
-    features = opts.featuresOverride;
+  if (Array.isArray(safeOpts.featuresOverride)) {
+    features = safeOpts.featuresOverride;
   } else if (ctx) {
     try {
       const queried = featuresNear(ctx, footPos, radiusM);
@@ -469,16 +473,16 @@ export function observeSurroundings(
   }
 
   // 2. Nearby human & AI agent explorers (from PresenceFeed / RegionShardDO).
-  if (Array.isArray(opts.presenceClusters)) {
-    for (let i = 0; i < opts.presenceClusters.length; i++) {
-      const cl = opts.presenceClusters[i];
-      if (!cl || !isFiniteRingPos(cl.repPos)) continue;
+  if (Array.isArray(safeOpts.presenceClusters)) {
+    for (let i = 0; i < safeOpts.presenceClusters.length; i++) {
+      const cl = safeOpts.presenceClusters[i];
+      if (!cl || typeof cl.id !== 'string' || !isFiniteRingPos(cl.repPos)) continue;
       const aKind: AgentActorKind = cl.actorKind === 'agent' ? 'agent' : 'human';
+      const safeCount = Number.isFinite(cl.count) && cl.count > 0 ? Math.floor(cl.count) : 1;
+      const activity = typeof cl.primaryActivity === 'string' ? cl.primaryActivity : 'walking';
       const label =
-        cl.count > 1
-          ? `${cl.count} ${aKind}s (${cl.primaryActivity})`
-          : `${aKind} (${cl.primaryActivity})`;
-      pushContact(cl.id, 'explorer', cl.primaryActivity, cl.repPos, label, aKind);
+        safeCount > 1 ? `${safeCount} ${aKind}s (${activity})` : `${aKind} (${activity})`;
+      pushContact(cl.id, 'explorer', activity, cl.repPos, label, aKind);
     }
   }
 
@@ -519,11 +523,14 @@ export function observeSurroundings(
   }
 
   // 5. Optional spatial acoustic cues.
-  if (Array.isArray(opts.acousticCues)) {
-    for (let i = 0; i < opts.acousticCues.length; i++) {
-      const cue = opts.acousticCues[i];
-      if (!cue || !isFiniteRingPos(cue.pos)) continue;
-      pushContact(`audio:${cue.id}`, 'acoustic', cue.kind, cue.pos, cue.caption || cue.kind);
+  if (Array.isArray(safeOpts.acousticCues)) {
+    for (let i = 0; i < safeOpts.acousticCues.length; i++) {
+      const cue = safeOpts.acousticCues[i];
+      if (!cue || typeof cue.id !== 'string' || !isFiniteRingPos(cue.pos)) continue;
+      const kindLabel = typeof cue.kind === 'string' ? cue.kind : 'sound';
+      const caption =
+        typeof cue.caption === 'string' && cue.caption.length > 0 ? cue.caption : kindLabel;
+      pushContact(`audio:${cue.id}`, 'acoustic', kindLabel, cue.pos, caption);
     }
   }
 
@@ -537,7 +544,7 @@ export function observeSurroundings(
     ground,
     water,
     ctx,
-    opts.walkableMaxSlopeDeg,
+    safeOpts.walkableMaxSlopeDeg,
   );
 
   return {
@@ -572,28 +579,33 @@ export function scoutCandidates(
     return [];
   }
 
+  const safeOpts: AgentObserveOptions = opts && typeof opts === 'object' ? opts : {};
   const ring = world.ring;
   const C = ring.circumferenceM;
   const radiusM =
-    opts.radiusM !== undefined && Number.isFinite(opts.radiusM) && opts.radiusM > 0
-      ? opts.radiusM
+    safeOpts.radiusM !== undefined && Number.isFinite(safeOpts.radiusM) && safeOpts.radiusM > 0
+      ? safeOpts.radiusM
       : Math.max(DEFAULT_RADAR_RADIUS_M, 8_000);
   const maxItems =
-    opts.maxItems !== undefined && Number.isFinite(opts.maxItems) && opts.maxItems > 0
-      ? Math.min(MAX_RADAR_ITEMS, Math.floor(opts.maxItems))
+    safeOpts.maxItems !== undefined && Number.isFinite(safeOpts.maxItems) && safeOpts.maxItems > 0
+      ? Math.min(MAX_RADAR_ITEMS, Math.floor(safeOpts.maxItems))
       : 8;
 
-  const obs = observeSurroundings(world, { ...opts, radiusM, maxItems: MAX_RADAR_ITEMS });
+  const obs = observeSurroundings(world, { ...safeOpts, radiusM, maxItems: MAX_RADAR_ITEMS });
   const candidates: AgentScoutCandidate[] = [];
 
   if (goal === 'rim_cascade') {
     const cols: ThermalColumn[] = [];
-    collectThermalColumns(ring, null, obs.pose.pos, radiusM, cols, DEFAULT_THERMAL_TUNING, []);
+    try {
+      collectThermalColumns(ring, null, obs.pose.pos, radiusM, cols, DEFAULT_THERMAL_TUNING, []);
+    } catch {
+      // Isolate thermal sampler errors so scouting degrades cleanly.
+    }
     const yawDeg = obs.pose.yawDeg;
     for (let i = 0; i < cols.length; i++) {
       const col = cols[i];
       if (col?.kind !== 'cascade' || !isFiniteRingPos(col.pos)) continue;
-      const ds = deltaPosS(obs.pose.pos, col.pos, C);
+      const ds = wrapAgentDeltaS(obs.pose.pos, col.pos, C);
       const du = col.pos.u - obs.pose.pos.u;
       const distM = safeDist2D(ds, du);
       if (!Number.isFinite(distM) || distM > radiusM) continue;
