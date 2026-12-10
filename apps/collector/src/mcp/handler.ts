@@ -73,9 +73,43 @@ function rpcErr(
   return noStoreJson(body, httpStatus);
 }
 
+const MAX_JSONRPC_ID_LEN = 256;
+const MAX_ECHO_LABEL_LEN = 64;
+
+function isPlainObject(raw: unknown): raw is Record<string, unknown> {
+  return typeof raw === 'object' && raw !== null && !Array.isArray(raw);
+}
+
+function own(obj: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
+
+function sanitizeControlText(raw: string, maxLen: number): string {
+  let out = '';
+  for (let i = 0; i < raw.length && out.length < maxLen; i++) {
+    const code = raw.charCodeAt(i);
+    if (code >= 0x20 && code !== 0x7f) {
+      out += raw[i];
+    }
+  }
+  return out.trim();
+}
+
+function hasControlChar(raw: string): boolean {
+  for (let i = 0; i < raw.length; i++) {
+    const code = raw.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
 function parseJsonRpcId(raw: unknown): JsonRpcId | undefined {
   if (raw === undefined) return undefined;
-  if (raw === null || typeof raw === 'string') return raw;
+  if (raw === null) return null;
+  if (typeof raw === 'string') {
+    if (raw.length > MAX_JSONRPC_ID_LEN || hasControlChar(raw)) return undefined;
+    return raw;
+  }
   if (typeof raw === 'number' && Number.isFinite(raw)) return raw;
   return undefined;
 }
@@ -153,8 +187,9 @@ export async function handleMcp(
     return methodNotAllowed('GET, POST');
   }
 
-  const ct = (request.headers.get('content-type') ?? '').toLowerCase();
-  if (!ct.includes('application/json')) {
+  const mediaType =
+    (request.headers.get('content-type') ?? '').split(';')[0]?.trim().toLowerCase() ?? '';
+  if (mediaType !== 'application/json') {
     return rpcErr(null, JSONRPC_INVALID_REQUEST, 'Content-Type must be application/json', 415);
   }
 
@@ -175,25 +210,32 @@ export async function handleMcp(
     return rpcErr(null, JSONRPC_PARSE_ERROR, 'invalid JSON', 400);
   }
 
-  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+  if (!isPlainObject(parsed)) {
     return rpcErr(null, JSONRPC_INVALID_REQUEST, 'JSON-RPC request must be an object', 400);
   }
-  const req = parsed as Record<string, unknown>;
-  const id = parseJsonRpcId(req.id);
+  const req = parsed;
+  const hasId = Object.hasOwn(req, 'id');
+  const id = hasId ? parseJsonRpcId(own(req, 'id')) : undefined;
+  if (hasId && id === undefined) {
+    return rpcErr(null, JSONRPC_INVALID_REQUEST, 'invalid JSON-RPC id', 400);
+  }
   const replyId: JsonRpcId = id ?? null;
-  if (req.jsonrpc !== '2.0' || typeof req.method !== 'string' || !req.method) {
+  const jsonrpc = own(req, 'jsonrpc');
+  const method = own(req, 'method');
+  if (jsonrpc !== '2.0' || typeof method !== 'string' || !method) {
     return rpcErr(replyId, JSONRPC_INVALID_REQUEST, 'invalid JSON-RPC 2.0 envelope', 400);
   }
 
   // Notifications have no `id` and expect `202 Accepted` with empty body.
-  if (req.method === 'notifications/initialized' && id === undefined) {
+  if (method === 'notifications/initialized' && !hasId) {
     const res = new Response(null, { status: 202 });
     res.headers.set('Cache-Control', 'no-store');
     res.headers.set('MCP-Protocol-Version', MCP_PROTOCOL_VERSION);
+    res.headers.set('X-Content-Type-Options', 'nosniff');
     return res;
   }
 
-  if (req.method === 'initialize') {
+  if (method === 'initialize') {
     const build = await resolveBuildMetadata(request, env);
     return rpcOk(replyId, {
       protocolVersion: MCP_PROTOCOL_VERSION,
@@ -210,31 +252,30 @@ export async function handleMcp(
     });
   }
 
-  if (req.method === 'ping') {
+  if (method === 'ping') {
     return rpcOk(replyId, {});
   }
 
-  if (req.method === 'tools/list') {
+  if (method === 'tools/list') {
     return rpcOk(replyId, { tools: MCP_TOOLS });
   }
 
-  if (req.method === 'resources/list') {
+  if (method === 'resources/list') {
     return rpcOk(replyId, { resources: MCP_RESOURCES });
   }
 
-  if (req.method === 'resources/templates/list') {
+  if (method === 'resources/templates/list') {
     return rpcOk(replyId, { resourceTemplates: MCP_RESOURCE_TEMPLATES });
   }
 
-  if (req.method === 'resources/read') {
+  if (method === 'resources/read') {
     if (!authorizeBearer(request, env)) {
       return rpcErr(replyId, JSONRPC_UNAUTHORIZED, 'missing or invalid MCP bearer token', 401);
     }
-    const params =
-      typeof req.params === 'object' && req.params !== null && !Array.isArray(req.params)
-        ? (req.params as Record<string, unknown>)
-        : null;
-    const uri = typeof params?.uri === 'string' ? params.uri : '';
+    const rawParams = own(req, 'params');
+    const params = isPlainObject(rawParams) ? rawParams : null;
+    const rawUri = params ? own(params, 'uri') : undefined;
+    const uri = typeof rawUri === 'string' ? rawUri : '';
     const outcome = await readMcpResource(uri, env);
     if (!outcome.ok) {
       return rpcErr(replyId, JSONRPC_INVALID_PARAMS, outcome.message, 400);
@@ -242,25 +283,25 @@ export async function handleMcp(
     return rpcOk(replyId, outcome.result);
   }
 
-  if (req.method === 'prompts/list') {
+  if (method === 'prompts/list') {
     return rpcOk(replyId, { prompts: MCP_PROMPTS });
   }
 
-  if (req.method === 'prompts/get') {
+  if (method === 'prompts/get') {
     if (!authorizeBearer(request, env)) {
       return rpcErr(replyId, JSONRPC_UNAUTHORIZED, 'missing or invalid MCP bearer token', 401);
     }
-    const params =
-      typeof req.params === 'object' && req.params !== null && !Array.isArray(req.params)
-        ? (req.params as Record<string, unknown>)
-        : null;
-    const name = typeof params?.name === 'string' ? params.name : '';
-    const rawArgs =
-      typeof params?.arguments === 'object' &&
-      params.arguments !== null &&
-      !Array.isArray(params.arguments)
-        ? (params.arguments as Record<string, unknown>)
-        : {};
+    const rawParams = own(req, 'params');
+    const params = isPlainObject(rawParams) ? rawParams : null;
+    const rawName = params ? own(params, 'name') : undefined;
+    const name = typeof rawName === 'string' ? rawName : '';
+    const rawArgsCandidate = params ? own(params, 'arguments') : undefined;
+    if (rawArgsCandidate !== undefined && !isPlainObject(rawArgsCandidate)) {
+      return rpcErr(replyId, JSONRPC_INVALID_PARAMS, 'prompt arguments must be an object', 400);
+    }
+    const rawArgs: Record<string, unknown> = isPlainObject(rawArgsCandidate)
+      ? rawArgsCandidate
+      : {};
     const outcome = getMcpPrompt(name, rawArgs);
     if (!outcome.ok) {
       return rpcErr(replyId, JSONRPC_INVALID_PARAMS, outcome.message, 400);
@@ -268,7 +309,7 @@ export async function handleMcp(
     return rpcOk(replyId, outcome.result);
   }
 
-  if (req.method === 'tools/call') {
+  if (method === 'tools/call') {
     if (!authorizeBearer(request, env)) {
       return rpcErr(replyId, JSONRPC_UNAUTHORIZED, 'missing or invalid MCP bearer token', 401);
     }
@@ -281,16 +322,26 @@ export async function handleMcp(
         401,
       );
     }
-    const params =
-      typeof req.params === 'object' && req.params !== null && !Array.isArray(req.params)
-        ? (req.params as Record<string, unknown>)
-        : null;
-    const toolName = typeof params?.name === 'string' ? params.name : '';
+    const rawParams = own(req, 'params');
+    const params = isPlainObject(rawParams) ? rawParams : null;
+    const rawToolName = params ? own(params, 'name') : undefined;
+    const toolName = typeof rawToolName === 'string' ? rawToolName : '';
     if (!toolName || !isMcpToolName(toolName)) {
-      return rpcErr(replyId, JSONRPC_INVALID_PARAMS, `unknown tool: ${toolName || '(empty)'}`, 400);
+      const safeToolName = sanitizeControlText(toolName, MAX_ECHO_LABEL_LEN);
+      return rpcErr(
+        replyId,
+        JSONRPC_INVALID_PARAMS,
+        `unknown tool: ${safeToolName || '(empty)'}`,
+        400,
+      );
     }
+    const rawToolArgs = params ? own(params, 'arguments') : undefined;
+    if (rawToolArgs !== undefined && !isPlainObject(rawToolArgs)) {
+      return rpcErr(replyId, JSONRPC_INVALID_PARAMS, 'tool arguments must be an object', 400);
+    }
+    const toolArgs: Record<string, unknown> = isPlainObject(rawToolArgs) ? rawToolArgs : {};
     try {
-      const outcome = await executeMcpTool(toolName, params?.arguments ?? {}, identity, env, opts);
+      const outcome = await executeMcpTool(toolName, toolArgs, identity, env, opts);
       if (!outcome.ok) {
         if (outcome.error.kind === 'rate_limited') {
           return rpcErr(replyId, JSONRPC_RATE_LIMITED, outcome.error.message, 429);
@@ -313,5 +364,11 @@ export async function handleMcp(
     }
   }
 
-  return rpcErr(replyId, JSONRPC_METHOD_NOT_FOUND, `method not found: ${req.method}`, 404);
+  const safeMethod = sanitizeControlText(method, MAX_ECHO_LABEL_LEN);
+  return rpcErr(
+    replyId,
+    JSONRPC_METHOD_NOT_FOUND,
+    `method not found: ${safeMethod || '(empty)'}`,
+    404,
+  );
 }
