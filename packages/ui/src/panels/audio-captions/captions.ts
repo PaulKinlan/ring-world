@@ -89,3 +89,154 @@ export function pruneCaptions(current: readonly CaptionSlot[], nowMs: number): C
   const safeNow = Number.isFinite(nowMs) ? nowMs : 0;
   return current.filter((s) => s.expiresAtMs > safeNow);
 }
+
+/** Cross-feature DOM event names bridged into WCAG audio captions (M4/M5/M6). */
+export const CAPTION_BUILDING_ENCLOSURE_EVENT = 'arcward:building-enclosure';
+export const CAPTION_GEAR_BEACON_EVENT = 'arcward:gear-beacon-deployed';
+export const CAPTION_TRANSIT_RELAY_EVENT = 'arcward:transit-relay-repaired';
+export const CAPTION_CRAFT_ENVELOPE_EVENT = 'arcward:craft-flight-envelope';
+
+/** Minimum cooldown (ms) per transition kind so cross-feature captions never spam. */
+export const CAPTION_TRANSITION_COOLDOWN_MS = 6_000;
+
+export interface CrossFeatureCaptionTracker {
+  inShelter: boolean;
+  beaconActive: boolean;
+  inOrbitalVacuum: boolean;
+  readonly lastRelayStations: Set<string>;
+  readonly lastEmittedMs: Map<string, number>;
+}
+
+/** Creates a fresh transition-only state tracker for M4/M5/M6 cross-feature captions. */
+export function createCrossFeatureCaptionTracker(): CrossFeatureCaptionTracker {
+  return {
+    inShelter: false,
+    beaconActive: false,
+    inOrbitalVacuum: false,
+    lastRelayStations: new Set(),
+    lastEmittedMs: new Map(),
+  };
+}
+
+/** Clears transition history cleanly on ring change or panel teardown. */
+export function resetCrossFeatureCaptionTracker(tracker: CrossFeatureCaptionTracker): void {
+  tracker.inShelter = false;
+  tracker.beaconActive = false;
+  tracker.inOrbitalVacuum = false;
+  tracker.lastRelayStations.clear();
+  tracker.lastEmittedMs.clear();
+}
+
+function canEmitKind(tracker: CrossFeatureCaptionTracker, kind: string, nowMs: number): boolean {
+  const safeNow = Number.isFinite(nowMs) ? nowMs : 0;
+  const prev = tracker.lastEmittedMs.get(kind);
+  if (prev !== undefined && safeNow - prev < CAPTION_TRANSITION_COOLDOWN_MS) {
+    return false;
+  }
+  tracker.lastEmittedMs.set(kind, safeNow);
+  return true;
+}
+
+/**
+ * Evaluates a passive M4/M5/M6 DOM CustomEvent into a transition-only, rate-limited
+ * `AudioCaptionCue` (or `null` if no acoustic state transition occurred or still in cooldown).
+ */
+export function evaluateCrossFeatureCaption(
+  tracker: CrossFeatureCaptionTracker,
+  eventType: string,
+  detail: unknown,
+  nowMs: number,
+): AudioCaptionCue | null {
+  const d =
+    detail && typeof detail === 'object' && !Array.isArray(detail)
+      ? (detail as Record<string, unknown>)
+      : null;
+
+  if (eventType === CAPTION_BUILDING_ENCLOSURE_EVENT) {
+    if (!d) return null;
+    const enclosure =
+      typeof d.enclosure === 'number' && Number.isFinite(d.enclosure) ? d.enclosure : 0;
+    const warmth =
+      typeof d.hearthWarmth === 'number' && Number.isFinite(d.hearthWarmth) ? d.hearthWarmth : 0;
+    const hearthLit =
+      typeof d.hearthLit === 'boolean' ? d.hearthLit : enclosure > 0.25 && warmth > 0.05;
+    const pressurized = d.pressurized === true;
+    const nowSheltered = enclosure > 0.25 && (hearthLit || pressurized);
+    if (!nowSheltered) {
+      if (enclosure <= 0.12) tracker.inShelter = false;
+      return null;
+    }
+    if (tracker.inShelter) return null;
+    tracker.inShelter = true;
+    if (!canEmitKind(tracker, 'shelter-hearth', nowMs)) return null;
+    return {
+      kind: 'shelter-hearth',
+      label: hearthLit
+        ? 'Shelter hearth crackling — exterior wind muffled'
+        : 'Pressurized shelter dome sealed',
+      direction: 'center',
+      tsMs: nowMs,
+    };
+  }
+
+  if (eventType === CAPTION_GEAR_BEACON_EVENT) {
+    const active = d && typeof d.active === 'boolean' ? d.active : true;
+    if (!active) {
+      tracker.beaconActive = false;
+      return null;
+    }
+    if (tracker.beaconActive) return null;
+    tracker.beaconActive = true;
+    if (!canEmitKind(tracker, 'shelter-beacon', nowMs)) return null;
+    return {
+      kind: 'shelter-beacon',
+      label: 'Shelter beacon pulsing',
+      direction: 'center',
+      tsMs: nowMs,
+    };
+  }
+
+  if (eventType === CAPTION_TRANSIT_RELAY_EVENT) {
+    if (!d) return null;
+    const stage = typeof d.stage === 'string' ? d.stage : 'online';
+    if (stage !== 'online') return null;
+    const stationId =
+      typeof d.stationId === 'string' && d.stationId.trim().length > 0
+        ? d.stationId.trim()
+        : '__default__';
+    if (tracker.lastRelayStations.has(stationId)) return null;
+    tracker.lastRelayStations.add(stationId);
+    if (!canEmitKind(tracker, 'transit-relay', nowMs)) return null;
+    return {
+      kind: 'transit-relay',
+      label: 'Transit relay chime online',
+      direction: 'center',
+      tsMs: nowMs,
+    };
+  }
+
+  if (eventType === CAPTION_CRAFT_ENVELOPE_EVENT) {
+    if (!d) return null;
+    const aero =
+      typeof d.aeroAuthority === 'number' && Number.isFinite(d.aeroAuthority) ? d.aeroAuthority : 1;
+    const rcs =
+      typeof d.rcsAuthority === 'number' && Number.isFinite(d.rcsAuthority) ? d.rcsAuthority : 0;
+    const orbitalReady = d.orbitalHandoffReady === true;
+    const nowVacuum = orbitalReady || (aero <= 0.05 && rcs >= 0.85);
+    if (!nowVacuum) {
+      if (aero >= 0.25 && !orbitalReady) tracker.inOrbitalVacuum = false;
+      return null;
+    }
+    if (tracker.inOrbitalVacuum) return null;
+    tracker.inOrbitalVacuum = true;
+    if (!canEmitKind(tracker, 'orbital-vacuum', nowMs)) return null;
+    return {
+      kind: 'orbital-vacuum',
+      label: 'Vacuum boundary reached — exterior silent',
+      direction: 'center',
+      tsMs: nowMs,
+    };
+  }
+
+  return null;
+}

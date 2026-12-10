@@ -2,7 +2,14 @@ import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it } from 'vitest';
 import { mountFake } from '../../test-mount.ts';
 import { fakeState } from '../../testing.ts';
-import { AUDIO_CAPTIONS_STORAGE_KEY, AUDIO_SOUNDSCAPE_CUE_EVENT } from './captions.ts';
+import {
+  AUDIO_CAPTIONS_STORAGE_KEY,
+  AUDIO_SOUNDSCAPE_CUE_EVENT,
+  CAPTION_BUILDING_ENCLOSURE_EVENT,
+  CAPTION_CRAFT_ENVELOPE_EVENT,
+  CAPTION_GEAR_BEACON_EVENT,
+  CAPTION_TRANSIT_RELAY_EVENT,
+} from './captions.ts';
 
 function memoryStorage(): Pick<Storage, 'getItem' | 'setItem'> {
   const m = new Map<string, string>();
@@ -175,6 +182,55 @@ describe('audio-captions panel accessibility and budget (#178)', () => {
 
     // Clean unmount.
     expect(root.contains(el)).toBe(true);
+    ui.destroy();
+  });
+
+  it('bridges M4/M5/M6 cross-feature events into transition-only WCAG caption pills with doc->win dedup and forced-colors parity', () => {
+    const storage = memoryStorage();
+    const state = fakeState({
+      address: { ring: 'amber-hollow', overrides: {}, flags: ['audio-soundscape'] },
+    });
+    const { panel, ui } = mountFake({ initial: state, storage });
+    const el = panel('audio-captions');
+
+    // Bubble-deduplicated M5 shelter hearth + M5 beacon events render cleanly in DOM.
+    document.dispatchEvent(
+      new CustomEvent(CAPTION_BUILDING_ENCLOSURE_EVENT, {
+        bubbles: true,
+        detail: { enclosure: 0.9, hearthWarmth: 0.85, dominantMaterial: 'timber' },
+      }),
+    );
+    document.dispatchEvent(
+      new CustomEvent(CAPTION_GEAR_BEACON_EVENT, {
+        bubbles: true,
+        detail: { active: true },
+      }),
+    );
+    expect(el.textContent).toContain('Shelter hearth crackling — exterior wind muffled');
+    expect(el.textContent).toContain('Shelter beacon pulsing');
+
+    // M4/M5 transit relay online + M6 craft vacuum boundary captions.
+    document.dispatchEvent(
+      new CustomEvent(CAPTION_TRANSIT_RELAY_EVENT, {
+        bubbles: true,
+        detail: { stage: 'online', stationId: 'rim-north' },
+      }),
+    );
+    document.dispatchEvent(
+      new CustomEvent(CAPTION_CRAFT_ENVELOPE_EVENT, {
+        bubbles: true,
+        detail: { aeroAuthority: 0.01, rcsAuthority: 0.99, orbitalHandoffReady: true },
+      }),
+    );
+    expect(el.textContent).toContain('Transit relay chime online');
+    expect(el.textContent).toContain('Vacuum boundary reached — exterior silent');
+
+    // Forced-colors button rules present in panel CSS.
+    const styleText = el.querySelector('style')?.textContent ?? '';
+    expect(styleText).toContain('background: ButtonFace;');
+    expect(styleText).toContain('color: ButtonText;');
+    expect(styleText).toContain('outline: 2px solid Highlight;');
+
     ui.destroy();
   });
 });

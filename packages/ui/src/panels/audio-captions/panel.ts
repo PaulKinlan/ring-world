@@ -7,10 +7,17 @@ import {
   AUDIO_CAPTIONS_STORAGE_KEY,
   AUDIO_SOUNDSCAPE_CUE_EVENT,
   type AudioCaptionCue,
+  CAPTION_BUILDING_ENCLOSURE_EVENT,
+  CAPTION_CRAFT_ENVELOPE_EVENT,
+  CAPTION_GEAR_BEACON_EVENT,
+  CAPTION_TRANSIT_RELAY_EVENT,
   CAPTION_TTL_MS,
   type CaptionSlot,
+  createCrossFeatureCaptionTracker,
+  evaluateCrossFeatureCaption,
   MAX_CAPTIONS,
   pruneCaptions,
+  resetCrossFeatureCaptionTracker,
   upsertCaption,
 } from './captions.ts';
 
@@ -35,7 +42,9 @@ const CSS = `
   width: min(28em, calc(100dvw - 32px));
 }
 .aw-panel.aw-p-audio-captions:empty { display: none; }
-.aw-ui.aw-clean .aw-panel.aw-p-audio-captions { display: none; }
+.aw-ui.aw-clean .aw-panel.aw-p-audio-captions,
+body.aw-clean .aw-panel.aw-p-audio-captions,
+body:has(.aw-ui.aw-clean) .aw-panel.aw-p-audio-captions { display: none; }
 .aw-cap-list {
   list-style: none;
   margin: 0;
@@ -110,17 +119,42 @@ const CSS = `
   }
 }
 @media (forced-colors: active) {
-  .aw-ui .aw-panel.aw-p-audio-captions .aw-cap-pill,
-  .aw-ui .aw-panel.aw-p-audio-captions .aw-cap-toggle,
-  .aw-ui .aw-panel.aw-p-audio-captions .aw-cap-toggle[aria-pressed="true"] {
+  .aw-ui .aw-panel.aw-p-audio-captions .aw-cap-pill {
     background: Canvas;
     background-color: Canvas;
     color: CanvasText;
     border-color: Highlight;
   }
+  .aw-ui .aw-panel.aw-p-audio-captions .aw-cap-toggle,
+  .aw-ui .aw-panel.aw-p-audio-captions .aw-cap-toggle:hover,
+  .aw-ui .aw-panel.aw-p-audio-captions .aw-cap-toggle[aria-pressed="true"],
+  .aw-ui .aw-panel.aw-p-audio-captions .aw-cap-toggle[aria-pressed="true"]:hover {
+    background: ButtonFace;
+    background-color: ButtonFace;
+    color: ButtonText;
+    border-color: ButtonText;
+  }
+  .aw-ui .aw-panel.aw-p-audio-captions .aw-cap-toggle[aria-pressed="true"],
+  .aw-ui .aw-panel.aw-p-audio-captions .aw-cap-toggle[aria-pressed="true"]:hover {
+    border-color: Highlight;
+  }
+  .aw-ui .aw-panel.aw-p-audio-captions .aw-cap-toggle:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+    border-color: Highlight;
+  }
   .aw-ui .aw-panel.aw-p-audio-captions .aw-cap-dir { color: Highlight; }
 }
 `;
+
+export const AUDIO_CAPTIONS_CSS = CSS;
+
+const CROSS_FEATURE_EVENTS = [
+  CAPTION_BUILDING_ENCLOSURE_EVENT,
+  CAPTION_GEAR_BEACON_EVENT,
+  CAPTION_TRANSIT_RELAY_EVENT,
+  CAPTION_CRAFT_ENVELOPE_EVENT,
+] as const;
 
 function safeStorage(
   custom?: Pick<Storage, 'getItem' | 'setItem'>,
@@ -187,6 +221,10 @@ const panel: Panel = {
     let enabled = store.getItem(AUDIO_CAPTIONS_STORAGE_KEY) !== 'off';
     let slots: CaptionSlot[] = [];
     let expireTimer: ReturnType<typeof setTimeout> | undefined;
+    let lastRing = state.address.ring;
+    const crossTracker = createCrossFeatureCaptionTracker();
+    const handledCrossEvents = new WeakSet<Event>();
+    const win = doc.defaultView;
 
     const clearExpire = () => {
       if (expireTimer !== undefined) {
@@ -258,13 +296,9 @@ const panel: Panel = {
       toggle.blur();
     });
 
-    const onCue = (e: Event) => {
-      if (destroyed) return;
-      const detail = (e as CustomEvent<unknown>).detail;
-      if (!detail || typeof detail !== 'object') return;
+    const pushCue = (cue: AudioCaptionCue) => {
       activatedByEvent = true;
       ensureDom();
-      const cue = detail as AudioCaptionCue;
       const nowMs = performance.now();
       if (!enabled) return;
       slots = upsertCaption(slots, cue, nowMs);
@@ -272,17 +306,53 @@ const panel: Panel = {
       schedulePrune(nowMs);
     };
 
+    const onCue = (e: Event) => {
+      if (destroyed) return;
+      const detail = (e as CustomEvent<unknown>).detail;
+      if (!detail || typeof detail !== 'object') return;
+      pushCue(detail as AudioCaptionCue);
+    };
+
+    const onCrossFeature = (e: Event) => {
+      if (destroyed || handledCrossEvents.has(e)) return;
+      handledCrossEvents.add(e);
+      const cue = evaluateCrossFeatureCaption(
+        crossTracker,
+        e.type,
+        (e as CustomEvent<unknown>).detail,
+        performance.now(),
+      );
+      if (cue) pushCue(cue);
+    };
+
     doc.addEventListener(AUDIO_SOUNDSCAPE_CUE_EVENT, onCue);
+    for (const evName of CROSS_FEATURE_EVENTS) {
+      doc.addEventListener(evName, onCrossFeature);
+      if (win && (win as unknown) !== (doc as unknown)) {
+        win.addEventListener(evName, onCrossFeature);
+      }
+    }
 
     return {
       render() {
         if (destroyed) return;
+        if (state.address.ring !== lastRing) {
+          lastRing = state.address.ring;
+          resetCrossFeatureCaptionTracker(crossTracker);
+        }
         if (shouldActivate()) ensureDom();
       },
       destroy() {
         destroyed = true;
         clearExpire();
+        resetCrossFeatureCaptionTracker(crossTracker);
         doc.removeEventListener(AUDIO_SOUNDSCAPE_CUE_EVENT, onCue);
+        for (const evName of CROSS_FEATURE_EVENTS) {
+          doc.removeEventListener(evName, onCrossFeature);
+          if (win && (win as unknown) !== (doc as unknown)) {
+            win.removeEventListener(evName, onCrossFeature);
+          }
+        }
       },
     };
   },
