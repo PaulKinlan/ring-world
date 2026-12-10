@@ -1,6 +1,7 @@
 // Zero-allocation deterministic placement & seasonal corridor coupling for
 // M3 Seasonal Sky-Migration V-Formations & High-Altitude Thermal Flocks.
 import { floorMod, type RingSpec } from '@arcward/core';
+import { windowBandPairCount } from '../sky/oneill.ts';
 import {
   isMigrationFlockInOneillWindow,
   isMigrationFlocksVacuum,
@@ -16,6 +17,7 @@ import {
   type MigrationFlocksState,
   resolveMigrationFlocksAltitudeCeiling,
 } from './types.ts';
+import { packMigrationFlocksWasm } from './wasm/runtime.ts';
 
 const TAU = Math.PI * 2;
 const SECTOR_SIZE_M = 360;
@@ -189,6 +191,50 @@ export function packMigrationFlocksInto(
 
   // Drift corridor sectors slowly along the seasonal heading (strictly frozen when safeTime === 0).
   const cruiseSpeedMps = 22.0;
+  const hasCirc = Number.isFinite(circM) && circM > 0;
+  const windowPairs = windowBandPairCount(ring);
+  if (
+    packMigrationFlocksWasm(
+      outInstances,
+      outResult,
+      camS,
+      camU,
+      camH,
+      fx,
+      fy,
+      fz,
+      rx,
+      ry,
+      rz,
+      ux,
+      uy,
+      uz,
+      tanHalfX,
+      tanHalfY,
+      safeTime,
+      seedLowBits(ring.seed),
+      circM,
+      hasCirc,
+      halfWidth,
+      windowPairs,
+      intensity,
+      seasonNorm,
+      corridorHeading,
+      maxInstances,
+      maxDistM,
+      altCeil,
+    )
+  ) {
+    if (outResult.visibleCount > 0) {
+      outResult.skipReason = 'ok';
+    } else if (outResult.frustumCulledClusters > 0) {
+      outResult.skipReason = 'frustum-culled';
+    } else {
+      outResult.skipReason = 'zero-intensity';
+    }
+    return outResult;
+  }
+
   const driftS = Math.cos(corridorHeading) * cruiseSpeedMps * safeTime;
   const driftU = Math.sin(corridorHeading) * cruiseSpeedMps * safeTime;
 
