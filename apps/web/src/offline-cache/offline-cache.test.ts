@@ -10,7 +10,10 @@ import {
   createOfflineCacheManager,
   discoverPrewarmUrls,
   isCacheableAssetUrl,
+  MAX_OFFLINE_CACHE_META_BYTES,
+  MAX_PREWARM_BATCH,
   OFFLINE_CACHE_BUDGET_BYTES,
+  OFFLINE_CACHE_META_KEY,
   OFFLINE_CACHE_NAME,
   resolveCacheableAssetUrl,
 } from './cache.ts';
@@ -1043,5 +1046,156 @@ describe('offline-cache Escape and modal/IME/clean hygiene', () => {
     });
     expect(ctrl.open).toBe(false);
     ctrl.stop();
+  });
+
+  it('hardens cache origin/limit/meta-cap/no-store/clock and resume own-property/control-char/NaN/tracker safety', async () => {
+    // 1. Non-http(s) origin option falls back safely to https://arcward.app instead of failing silently.
+    const { api } = createFakeCacheStorage();
+    const fetchFn = vi.fn(
+      async () =>
+        new Response(new Uint8Array(64), {
+          status: 200,
+          headers: { 'Content-Length': '64', 'Cache-Control': 'public, max-age=3600' },
+        }),
+    ) as unknown as typeof fetch;
+    const storage = createMemoryStorage();
+    // Oversized localStorage meta ledger (> MAX_OFFLINE_CACHE_META_BYTES) is skipped before JSON.parse.
+    storage.setItem(OFFLINE_CACHE_META_KEY, 'x'.repeat(MAX_OFFLINE_CACHE_META_BYTES + 10));
+    const mgr = createOfflineCacheManager({
+      origin: 'javascript:alert(1)',
+      cacheName: '   ',
+      caches: api,
+      fetchFn,
+      storage,
+      nowMs: () => {
+        throw new Error('clock boom');
+      },
+    });
+    expect(mgr.getStats().entryCount).toBe(0);
+    expect(mgr.resolveAllowedUrl('/assets/main.js')).toBe('https://arcward.app/assets/main.js');
+    const fetched = await mgr.getOrFetch('/assets/main.js');
+    expect(fetched.status).toBe('miss');
+    expect(fetched.bytes).toBe(64);
+
+    // 2. Cache-Control: no-store responses bypass Cache Storage.
+    const noStoreFetch = vi.fn(
+      async () =>
+        new Response(new Uint8Array(32), {
+          status: 200,
+          headers: { 'Cache-Control': 'private, no-store' },
+        }),
+    ) as unknown as typeof fetch;
+    const mgrNoStore = createOfflineCacheManager({
+      origin: 'https://arcward.app',
+      caches: api,
+      fetchFn: noStoreFetch,
+      storage: createMemoryStorage(),
+    });
+    const noStoreRes = await mgrNoStore.getOrFetch('/assets/fresh.js');
+    expect(noStoreRes.status).toBe('bypass');
+
+    // 3. discoverPrewarmUrls guards NaN limit (defaults cleanly instead of unbounded) & prewarm caps batch.
+    const manyUrls = Array.from({ length: 80 }, (_, i) => `/assets/chunk-${i}.js`);
+    expect(discoverPrewarmUrls(null, 'https://arcward.app', manyUrls, Number.NaN)).toHaveLength(24);
+    const prewarmRes = await mgrNoStore.prewarm(manyUrls);
+    expect(prewarmRes.attempted).toBe(MAX_PREWARM_BATCH);
+    expect(await mgrNoStore.prewarm(null as unknown as readonly string[])).toEqual({
+      attempted: 0,
+      cached: 0,
+      hits: 0,
+      skipped: 0,
+    });
+
+    // 4. Resume spot rejects control chars in ringName/ringClass and array pos; serializeResumeSpot guards NaN.
+    expect(
+      parseResumeSpot(
+        JSON.stringify({
+          v: 1,
+          savedAtMs: 1_000,
+          ringName: 'dawn\r\narc',
+          ringClass: 'great',
+          preset: null,
+          ends: 'rim',
+          path: '/r/dawn-arc',
+          pos: { ts0: 0, s: 1, u: 2, h: 3 },
+          look: [0, 0],
+          mode: 'walk',
+        }),
+      ),
+    ).toBeNull();
+    expect(
+      parseResumeSpot(
+        JSON.stringify({
+          v: 1,
+          savedAtMs: 1_000,
+          ringName: 'dawn-arc',
+          ringClass: 'great',
+          preset: null,
+          ends: 'rim',
+          path: '/r/dawn-arc',
+          pos: [0, 1, 2, 3],
+          look: [0, 0],
+          mode: 'walk',
+        }),
+      ),
+    ).toBeNull();
+
+    const encodedNan = serializeResumeSpot({
+      v: 1,
+      savedAtMs: Number.NaN,
+      ringName: 'dawn-arc',
+      ringClass: 'great',
+      preset: null,
+      ends: 'rim',
+      path: '/r/dawn-arc',
+      pos: { ts0: Number.NaN, s: Number.POSITIVE_INFINITY, u: 0, h: Number.NaN },
+      look: [Number.NaN, Number.NEGATIVE_INFINITY],
+      mode: 'walk',
+    });
+    const reparsed = parseResumeSpot(encodedNan);
+    expect(reparsed).not.toBeNull();
+    expect(reparsed?.pos).toEqual({ ts0: 0, s: 0, u: 0, h: 0 });
+    expect(reparsed?.look).toEqual([0, 0]);
+
+    // 5. formatResumeAge guards NaN (never returns "NaNd ago") & isMeaningfullyDifferentSpot guards NaN minDisplacementM.
+    expect(formatResumeAge(Number.NaN, 10_000)).toBe('just now');
+    expect(formatResumeAge(1_000, Number.NaN)).toBe('just now');
+    expect(
+      isMeaningfullyDifferentSpot(
+        reparsed as ResumeSpotSnapshot,
+        { ringName: 'dawn-arc', preset: null, pos: { ts0: 0, s: 1, u: 0, h: 0 } },
+        Number.NaN,
+      ),
+    ).toBe(false);
+
+    // 6. createResumeSessionTracker isolates throwing readSnapshot, onSaved, and event listeners.
+    const tracker = createResumeSessionTracker({
+      readSnapshot: () => {
+        throw new Error('read boom');
+      },
+      onSaved: () => {
+        throw new Error('onSaved boom');
+      },
+      sessionStorage: createMemoryStorage(),
+      localStorage: createMemoryStorage(),
+      doc: {
+        addEventListener() {
+          throw new Error('doc add boom');
+        },
+        removeEventListener() {
+          throw new Error('doc remove boom');
+        },
+      },
+      win: {
+        addEventListener() {
+          throw new Error('win add boom');
+        },
+        removeEventListener() {
+          throw new Error('win remove boom');
+        },
+      },
+    });
+    expect(tracker.flushNow()).toBeNull();
+    expect(() => tracker.stop()).not.toThrow();
   });
 });
