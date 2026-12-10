@@ -423,7 +423,7 @@ export const UI_CSS = `
 }
 .aw-panel.aw-p-perf-hud {
   max-height: max(
-    72px,
+    44px,
     calc(
       100dvh - 116px - var(--aw-rh-help) - var(--aw-rh-options) - var(--aw-rh-tool-dock) -
         var(--aw-rh-craft) - var(--aw-rh-atlas) - var(--aw-rh-iv2) - var(--aw-rh-privacy) -

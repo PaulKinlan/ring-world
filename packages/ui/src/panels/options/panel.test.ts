@@ -1,0 +1,208 @@
+import { describe, expect, it } from 'vitest';
+import { DEFAULT_A11Y_PREFERENCES } from '../a11y-settings/types.ts';
+import {
+  applyOptionsAudioToDirector,
+  buildOptionsFlagPath,
+  clampLookSensitivity,
+  DEFAULT_OPTIONS_SETTINGS,
+  loadOptionsSettings,
+  normalizeOptionsSettings,
+  OPTIONS_CSS,
+  OPTIONS_NO_ACTIVE_DOC,
+  OPTIONS_QUICK_LAUNCHERS,
+  OPTIONS_STORAGE_KEY,
+  saveOptionsSettings,
+  shouldCloseOptionsOnEscape,
+  shouldHandleOptionsHotkey,
+  toA11yPreferences,
+} from './public.ts';
+
+function memoryStorage() {
+  const map = new Map<string, string>();
+  return {
+    getItem(k: string) {
+      return map.get(k) ?? null;
+    },
+    setItem(k: string, v: string) {
+      map.set(k, v);
+    },
+    map,
+  };
+}
+
+describe('options panel pure model & guards', () => {
+  it('normalizes, clamps, persists, and reloads settings cleanly', () => {
+    const store = memoryStorage();
+    expect(loadOptionsSettings(store, 'low').quality).toBe('low');
+
+    const bad = normalizeOptionsSettings({
+      quality: 'ultra',
+      uiScale: 99,
+      reducedMotion: true,
+      highContrast: true,
+      audioMuted: true,
+      masterVolume: 5,
+      effectsVolume: -2,
+      monoAudio: true,
+      lookSensitivity: 9.5,
+      invertY: true,
+      holdToToggleInput: true,
+      oneHandedPreset: 'left-hand',
+    });
+    expect(bad.quality).toBe('high');
+    expect(bad.uiScale).toBe(2);
+    expect(bad.masterVolume).toBe(1);
+    expect(bad.effectsVolume).toBe(0);
+    expect(bad.lookSensitivity).toBe(2);
+    expect(bad.oneHandedPreset).toBe('left-hand');
+    expect(clampLookSensitivity(Number.NaN)).toBe(1);
+    expect(clampLookSensitivity(0.1)).toBe(0.5);
+
+    saveOptionsSettings(store, bad);
+    expect(store.map.has(OPTIONS_STORAGE_KEY)).toBe(true);
+    expect(loadOptionsSettings(store)).toEqual(bad);
+
+    const a11y = toA11yPreferences(bad, DEFAULT_A11Y_PREFERENCES);
+    expect(a11y.reducedMotion).toBe(true);
+    expect(a11y.highContrast).toBe(true);
+    expect(a11y.monoAudio).toBe(true);
+    expect(a11y.effectsGain).toBe(0);
+    expect(a11y.ambienceGain).toBe(1);
+    expect(a11y.oneHandedPreset).toBe('left-hand');
+  });
+
+  it('syncs master volume, category gains, mono, and mute onto live AudioDirector wire contract', () => {
+    const calls: string[] = [];
+    const bridge = {
+      muted: false,
+      setMuted(m: boolean) {
+        calls.push(`muted:${m}`);
+      },
+      director: {
+        setMasterVolume(v: number) {
+          calls.push(`master:${v.toFixed(2)}`);
+        },
+        setCategoryGain(cat: string, g: number) {
+          calls.push(`cat:${cat}=${g.toFixed(2)}`);
+        },
+        setMono(mono: boolean) {
+          calls.push(`mono:${mono}`);
+        },
+      },
+    };
+    const ok = applyOptionsAudioToDirector(
+      {
+        ...DEFAULT_OPTIONS_SETTINGS,
+        masterVolume: 0.6,
+        effectsVolume: 0.4,
+        monoAudio: true,
+        audioMuted: true,
+      },
+      bridge,
+    );
+    expect(ok).toBe(true);
+    expect(calls).toContain('master:0.60');
+    expect(calls).toContain('cat:ambience=0.60');
+    expect(calls).toContain('cat:craft=0.40');
+    expect(calls).toContain('cat:ui=0.60');
+    expect(calls).toContain('mono:true');
+    expect(calls).toContain('muted:true');
+    expect(applyOptionsAudioToDirector(DEFAULT_OPTIONS_SETTINGS, null)).toBe(false);
+  });
+
+  it('builds clean flag-enabled paths preserving /r/<ring> and stripping opt-outs', () => {
+    expect(
+      buildOptionsFlagPath('/r/aurora-vale', '?class=small&flags=no-craft,world-lab', 'craft'),
+    ).toBe('/r/aurora-vale?class=small&flags=world-lab%2Ccraft');
+    expect(buildOptionsFlagPath('/', '', 'digging')).toBe('/?flags=digging');
+    expect(OPTIONS_QUICK_LAUNCHERS.map((l) => l.id)).toEqual([
+      'help',
+      'craft',
+      'autopilot',
+      'dig',
+      'draw',
+      'build',
+      'world-lab',
+    ]);
+  });
+
+  it('enforces Comma hotkey guards, NO_ACTIVE_DOC Escape isolation, and CSS hygiene', () => {
+    const fakeDoc = {
+      documentElement: { classList: { contains: () => false } },
+      body: { classList: { contains: () => false } },
+      activeElement: null,
+      querySelector: () => null,
+      querySelectorAll: () => [],
+    } as unknown as Document;
+    const ownDialog = { open: true } as unknown as HTMLDialogElement;
+
+    expect(shouldHandleOptionsHotkey({ code: 'Comma', key: ',' }, fakeDoc, ownDialog)).toBe(true);
+    expect(
+      shouldHandleOptionsHotkey({ code: 'Comma', key: ',', ctrlKey: true }, fakeDoc, ownDialog),
+    ).toBe(false);
+    expect(
+      shouldHandleOptionsHotkey({ code: 'Comma', key: ',', repeat: true }, fakeDoc, ownDialog),
+    ).toBe(false);
+    expect(
+      shouldHandleOptionsHotkey({ code: 'Comma', key: ',', isComposing: true }, fakeDoc, ownDialog),
+    ).toBe(false);
+    expect(
+      shouldHandleOptionsHotkey({ code: 'Comma', key: ',', keyCode: 229 }, fakeDoc, ownDialog),
+    ).toBe(false);
+    expect(
+      shouldHandleOptionsHotkey(
+        { code: 'Comma', key: ',', target: { tagName: 'INPUT' } as unknown as EventTarget },
+        fakeDoc,
+        ownDialog,
+      ),
+    ).toBe(false);
+
+    const editableActiveDoc = {
+      ...fakeDoc,
+      activeElement: { tagName: 'TEXTAREA' },
+    } as unknown as Document;
+    expect(
+      shouldHandleOptionsHotkey({ code: 'Comma', key: ',' }, editableActiveDoc, ownDialog),
+    ).toBe(false);
+
+    const cleanDoc = {
+      ...fakeDoc,
+      body: { classList: { contains: (c: string) => c === 'aw-clean' } },
+    } as unknown as Document;
+    expect(shouldHandleOptionsHotkey({ code: 'Comma', key: ',' }, cleanDoc, ownDialog)).toBe(false);
+    expect(shouldCloseOptionsOnEscape({ key: 'Escape' }, cleanDoc, ownDialog, cleanDoc)).toBe(
+      false,
+    );
+
+    const stackedModal = { open: true } as unknown as Element;
+    const otherDialogDoc = {
+      ...fakeDoc,
+      querySelector: (sel: string) => (sel.includes('dialog[open]') ? stackedModal : null),
+      querySelectorAll: (sel: string) =>
+        sel.includes('dialog[open]') ? [ownDialog as unknown as Element, stackedModal] : [],
+    } as unknown as Document;
+    expect(shouldHandleOptionsHotkey({ code: 'Comma' }, otherDialogDoc, ownDialog)).toBe(false);
+    expect(
+      shouldCloseOptionsOnEscape({ key: 'Escape' }, otherDialogDoc, ownDialog, otherDialogDoc),
+    ).toBe(false);
+
+    expect(shouldCloseOptionsOnEscape({ key: 'Escape' }, fakeDoc, ownDialog, fakeDoc)).toBe(true);
+    expect(
+      shouldCloseOptionsOnEscape({ key: 'Escape', ctrlKey: true }, fakeDoc, ownDialog, fakeDoc),
+    ).toBe(false);
+    expect(
+      shouldCloseOptionsOnEscape({ key: 'Escape', repeat: true }, fakeDoc, ownDialog, fakeDoc),
+    ).toBe(false);
+    expect(
+      shouldCloseOptionsOnEscape({ key: 'Escape', keyCode: 229 }, fakeDoc, ownDialog, fakeDoc),
+    ).toBe(false);
+    expect(
+      shouldCloseOptionsOnEscape({ key: 'Escape' }, fakeDoc, ownDialog, OPTIONS_NO_ACTIVE_DOC),
+    ).toBe(false);
+
+    expect(OPTIONS_CSS).not.toContain('!important');
+    expect(OPTIONS_CSS).toContain('body.aw-clean .aw-panel.aw-p-options');
+    expect(OPTIONS_CSS).toContain('@media (forced-colors: active)');
+    expect(OPTIONS_CSS).toContain('@media (prefers-reduced-motion: reduce)');
+  });
+});
