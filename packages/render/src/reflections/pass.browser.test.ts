@@ -18,10 +18,12 @@ import * as localPassModule from './pass.ts';
 import { createReflectionsPass, REFLECTION_AT_WGSL, flag as reflFlag } from './pass.ts';
 import { PROBE_WGSL } from './probe.ts';
 import {
+  buildSsrWgsl,
   HIZ_WGSL,
   OPAQUE_COMPOSITE_WGSL,
   projectCamRel,
   SSR_CLASSIFY_WGSL,
+  SSR_RESOLVE_F16_WGSL,
   SSR_RESOLVE_WGSL,
   SSR_WGSL,
   traceFlatMirrorScreenPoint,
@@ -133,7 +135,7 @@ describe('render-reflections (WebGPU)', () => {
         }
       `,
     );
-    const modules = [
+    const modules: Array<readonly [string, string]> = [
       ['probe', PROBE_WGSL],
       ['hiz', HIZ_WGSL],
       ['ssr-classify', SSR_CLASSIFY_WGSL],
@@ -141,7 +143,10 @@ describe('render-reflections (WebGPU)', () => {
       ['ssr-resolve', SSR_RESOLVE_WGSL],
       ['wet-composite', OPAQUE_COMPOSITE_WGSL],
       ['reflection-at', reflectionAtHarness],
-    ] as const;
+    ];
+    if (gpu.device.features.has('shader-f16')) {
+      modules.push(['ssr-f16', buildSsrWgsl(true)], ['ssr-resolve-f16', SSR_RESOLVE_F16_WGSL]);
+    }
     for (const [label, code] of modules) {
       const mod = gpu.device.createShaderModule({ label, code });
       const info = await mod.getCompilationInfo();

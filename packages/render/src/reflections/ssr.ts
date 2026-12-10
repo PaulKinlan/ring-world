@@ -73,6 +73,27 @@ export function buildSsrWgsl(useShaderF16: boolean): string {
   );
   code = replaceExactOnce(
     code,
+    `  if (probeOnlyFlag || roughFade <= 0.002) {
+    let viewRayProbe = normalize(unprojectReversedZ(ndc, 1.0, frame.invViewProj));
+    var reflProbe = reflect(viewRayProbe, waveN);
+    reflProbe.z = max(reflProbe.z, 0.004);
+    reflProbe = normalize(reflProbe);
+    let probeCol = sampleProbe(reflProbe, roughness);
+    textureStore(rawOut, outPx, vec4<f32>(probeCol, 0.0));
+    return;
+  }`,
+    `  if (probeOnlyFlag || roughFade <= 0.002) {
+    let viewRayProbe = normalize(unprojectReversedZ(ndc, 1.0, frame.invViewProj));
+    var reflProbe = reflect(viewRayProbe, waveN);
+    reflProbe.z = max(reflProbe.z, 0.004);
+    reflProbe = normalize(reflProbe);
+    let probeCol = sampleProbe(reflProbe, roughness);
+    textureStore(rawOut, outPx, vec4<f32>(vec3<f32>(probeCol), 0.0));
+    return;
+  }`,
+  );
+  code = replaceExactOnce(
+    code,
     `  if (originDist < 0.0) {
     let probeCol = sampleProbe(reflDir, roughness);
     textureStore(rawOut, outPx, vec4<f32>(probeCol, 0.0));
@@ -327,7 +348,11 @@ fn csClassifyTiles(
 `;
 
 /** 5-tap cross neighborhood-clamped temporal reflection resolver (runs over active 16x16 tiles). */
-export const SSR_RESOLVE_WGSL = /* wgsl */ `
+const SSR_RESOLVE_BODY_WGSL = /* wgsl */ `
+alias sr_hf = f32;
+alias sr_hvec3 = vec3<f32>;
+alias sr_hvec4 = vec4<f32>;
+
 struct ResolveParams {
   width: u32,
   height: u32,
@@ -416,33 +441,33 @@ fn csResolve(
   }
 
   let curMax = vec2<i32>(i32(rp.width) - 1, i32(rp.height) - 1);
-  let cur = textureLoad(curTex, px, 0);
-  if (cur.r + cur.g + cur.b + cur.a <= 0.0 || rp.alpha <= 0.001) {
-    textureStore(dstTex, px, cur);
+  let cur = sr_hvec4(textureLoad(curTex, px, 0));
+  if (cur.r + cur.g + cur.b + cur.a <= sr_hf(0.0) || rp.alpha <= 0.001) {
+    textureStore(dstTex, px, vec4<f32>(cur));
     return;
   }
   let motion = textureSampleLevel(motionTex, linSampler, uv, 0.0).xy;
   let prevUv = uv - motion;
   if (prevUv.x < 0.0 || prevUv.x > 1.0 || prevUv.y < 0.0 || prevUv.y > 1.0) {
-    textureStore(dstTex, px, cur);
+    textureStore(dstTex, px, vec4<f32>(cur));
     return;
   }
-  let rawL = textureLoad(curTex, vec2<i32>(max(px.x - 1, 0), px.y), 0);
-  let rawR = textureLoad(curTex, vec2<i32>(min(px.x + 1, curMax.x), px.y), 0);
-  let rawU = textureLoad(curTex, vec2<i32>(px.x, max(px.y - 1, 0)), 0);
-  let rawD = textureLoad(curTex, vec2<i32>(px.x, min(px.y + 1, curMax.y)), 0);
-  let nL = select(cur.rgb, rawL.rgb, rawL.r + rawL.g + rawL.b + rawL.a > 0.0);
-  let nR = select(cur.rgb, rawR.rgb, rawR.r + rawR.g + rawR.b + rawR.a > 0.0);
-  let nU = select(cur.rgb, rawU.rgb, rawU.r + rawU.g + rawU.b + rawU.a > 0.0);
-  let nD = select(cur.rgb, rawD.rgb, rawD.r + rawD.g + rawD.b + rawD.a > 0.0);
+  let rawL = sr_hvec4(textureLoad(curTex, vec2<i32>(max(px.x - 1, 0), px.y), 0));
+  let rawR = sr_hvec4(textureLoad(curTex, vec2<i32>(min(px.x + 1, curMax.x), px.y), 0));
+  let rawU = sr_hvec4(textureLoad(curTex, vec2<i32>(px.x, max(px.y - 1, 0)), 0));
+  let rawD = sr_hvec4(textureLoad(curTex, vec2<i32>(px.x, min(px.y + 1, curMax.y)), 0));
+  let nL = select(cur.rgb, rawL.rgb, rawL.r + rawL.g + rawL.b + rawL.a > sr_hf(0.0));
+  let nR = select(cur.rgb, rawR.rgb, rawR.r + rawR.g + rawR.b + rawR.a > sr_hf(0.0));
+  let nU = select(cur.rgb, rawU.rgb, rawU.r + rawU.g + rawU.b + rawU.a > sr_hf(0.0));
+  let nD = select(cur.rgb, rawD.rgb, rawD.r + rawD.g + rawD.b + rawD.a > sr_hf(0.0));
   let boxMin = min(cur.rgb, min(min(nL, nR), min(nU, nD)));
   let boxMax = max(cur.rgb, max(max(nL, nR), max(nU, nD)));
-  let prev = textureSampleLevel(prevTex, linSampler, prevUv, 0.0);
+  let prev = sr_hvec4(textureSampleLevel(prevTex, linSampler, prevUv, 0.0));
   let clampedRgb = clamp(prev.rgb, boxMin, boxMax);
-  let blend = clamp(rp.alpha, 0.0, 0.95);
+  let blend = sr_hf(clamp(rp.alpha, 0.0, 0.95));
   let outRgb = mix(cur.rgb, clampedRgb, blend);
   let outConf = mix(cur.a, prev.a, blend);
-  textureStore(dstTex, px, vec4<f32>(outRgb, outConf));
+  textureStore(dstTex, px, vec4<f32>(sr_hvec4(outRgb, outConf)));
 }
 
 // Quarter-trace resolve: one thread per 2x2 output block. The 5-tap cross is read straight from
@@ -470,25 +495,25 @@ fn csResolveQuarter(
   );
   let cq = vec2<i32>(i32(tx * 8u + lid.x), i32(ty * 8u + lid.y));
   let cqClamped = min(cq, curMax);
-  var cur = textureLoad(curTex, cqClamped, 0);
-  var curHas = cur.r + cur.g + cur.b + cur.a > 0.0;
-  let rawL = textureLoad(curTex, vec2<i32>(max(cqClamped.x - 1, 0), cqClamped.y), 0);
-  let rawR = textureLoad(curTex, vec2<i32>(min(cqClamped.x + 1, curMax.x), cqClamped.y), 0);
-  let rawU = textureLoad(curTex, vec2<i32>(cqClamped.x, max(cqClamped.y - 1, 0)), 0);
-  let rawD = textureLoad(curTex, vec2<i32>(cqClamped.x, min(cqClamped.y + 1, curMax.y)), 0);
-  let hasL = rawL.r + rawL.g + rawL.b + rawL.a > 0.0;
-  let hasR = rawR.r + rawR.g + rawR.b + rawR.a > 0.0;
-  let hasU = rawU.r + rawU.g + rawU.b + rawU.a > 0.0;
-  let hasD = rawD.r + rawD.g + rawD.b + rawD.a > 0.0;
+  var cur = sr_hvec4(textureLoad(curTex, cqClamped, 0));
+  var curHas = cur.r + cur.g + cur.b + cur.a > sr_hf(0.0);
+  let rawL = sr_hvec4(textureLoad(curTex, vec2<i32>(max(cqClamped.x - 1, 0), cqClamped.y), 0));
+  let rawR = sr_hvec4(textureLoad(curTex, vec2<i32>(min(cqClamped.x + 1, curMax.x), cqClamped.y), 0));
+  let rawU = sr_hvec4(textureLoad(curTex, vec2<i32>(cqClamped.x, max(cqClamped.y - 1, 0)), 0));
+  let rawD = sr_hvec4(textureLoad(curTex, vec2<i32>(cqClamped.x, min(cqClamped.y + 1, curMax.y)), 0));
+  let hasL = rawL.r + rawL.g + rawL.b + rawL.a > sr_hf(0.0);
+  let hasR = rawR.r + rawR.g + rawR.b + rawR.a > sr_hf(0.0);
+  let hasU = rawU.r + rawU.g + rawU.b + rawU.a > sr_hf(0.0);
+  let hasD = rawD.r + rawD.g + rawD.b + rawD.a > sr_hf(0.0);
   if (!curHas) {
     var sum = vec4<f32>(0.0);
     var cnt = 0.0;
-    if (hasL) { sum += rawL; cnt += 1.0; }
-    if (hasR) { sum += rawR; cnt += 1.0; }
-    if (hasU) { sum += rawU; cnt += 1.0; }
-    if (hasD) { sum += rawD; cnt += 1.0; }
+    if (hasL) { sum += vec4<f32>(rawL); cnt += 1.0; }
+    if (hasR) { sum += vec4<f32>(rawR); cnt += 1.0; }
+    if (hasU) { sum += vec4<f32>(rawU); cnt += 1.0; }
+    if (hasD) { sum += vec4<f32>(rawD); cnt += 1.0; }
     if (cnt > 0.0) {
-      cur = sum / cnt;
+      cur = sr_hvec4(sum / cnt);
       curHas = true;
     }
   }
@@ -519,7 +544,7 @@ fn csResolveQuarter(
     let qUv = clamp((vec2<f32>(f32(bx), f32(by)) + vec2<f32>(1.0)) * invRefl, vec2<f32>(0.0), vec2<f32>(1.0));
     motion = textureSampleLevel(motionTex, linSampler, qUv, 0.0).xy;
   }
-  let blend = clamp(rp.alpha, 0.0, 0.95);
+  let blend = sr_hf(clamp(rp.alpha, 0.0, 0.95));
   let sceneSz = vec2<f32>(f32(rp.sceneW), f32(rp.sceneH));
   let maxScenePx = vec2<i32>(i32(rp.sceneW) - 1, i32(rp.sceneH) - 1);
   let sameSize = rp.width == rp.sceneW && rp.height == rp.sceneH;
@@ -542,18 +567,18 @@ fn csResolveQuarter(
 
     if (allWater) {
       if (all(puv00 >= vec2<f32>(0.0)) && all(puv11 <= vec2<f32>(1.0))) {
-        let prev00 = textureSampleLevel(prevTex, linSampler, puv00, 0.0);
-        let prev10 = textureSampleLevel(prevTex, linSampler, puv10, 0.0);
-        let prev01 = textureSampleLevel(prevTex, linSampler, puv01, 0.0);
-        let prev11 = textureSampleLevel(prevTex, linSampler, puv11, 0.0);
-        let o00 = vec4<f32>(mix(cur.rgb, clamp(prev00.rgb, boxMin, boxMax), blend), mix(cur.a, prev00.a, blend));
-        let o10 = vec4<f32>(mix(cur.rgb, clamp(prev10.rgb, boxMin, boxMax), blend), mix(cur.a, prev10.a, blend));
-        let o01 = vec4<f32>(mix(cur.rgb, clamp(prev01.rgb, boxMin, boxMax), blend), mix(cur.a, prev01.a, blend));
-        let o11 = vec4<f32>(mix(cur.rgb, clamp(prev11.rgb, boxMin, boxMax), blend), mix(cur.a, prev11.a, blend));
-        textureStore(dstTex, p00, o00);
-        textureStore(dstTex, p10, o10);
-        textureStore(dstTex, p01, o01);
-        textureStore(dstTex, p11, o11);
+        let prev00 = sr_hvec4(textureSampleLevel(prevTex, linSampler, puv00, 0.0));
+        let prev10 = sr_hvec4(textureSampleLevel(prevTex, linSampler, puv10, 0.0));
+        let prev01 = sr_hvec4(textureSampleLevel(prevTex, linSampler, puv01, 0.0));
+        let prev11 = sr_hvec4(textureSampleLevel(prevTex, linSampler, puv11, 0.0));
+        let o00 = sr_hvec4(mix(cur.rgb, clamp(prev00.rgb, boxMin, boxMax), blend), mix(cur.a, prev00.a, blend));
+        let o10 = sr_hvec4(mix(cur.rgb, clamp(prev10.rgb, boxMin, boxMax), blend), mix(cur.a, prev10.a, blend));
+        let o01 = sr_hvec4(mix(cur.rgb, clamp(prev01.rgb, boxMin, boxMax), blend), mix(cur.a, prev01.a, blend));
+        let o11 = sr_hvec4(mix(cur.rgb, clamp(prev11.rgb, boxMin, boxMax), blend), mix(cur.a, prev11.a, blend));
+        textureStore(dstTex, p00, vec4<f32>(o00));
+        textureStore(dstTex, p10, vec4<f32>(o10));
+        textureStore(dstTex, p01, vec4<f32>(o01));
+        textureStore(dstTex, p11, vec4<f32>(o11));
         return;
       }
     } else {
@@ -582,18 +607,18 @@ fn csResolveQuarter(
         return;
       }
       if (all(puv00 >= vec2<f32>(0.0)) && all(puv11 <= vec2<f32>(1.0))) {
-        let prev00 = textureSampleLevel(prevTex, linSampler, puv00, 0.0);
-        let prev10 = textureSampleLevel(prevTex, linSampler, puv10, 0.0);
-        let prev01 = textureSampleLevel(prevTex, linSampler, puv01, 0.0);
-        let prev11 = textureSampleLevel(prevTex, linSampler, puv11, 0.0);
-        let o00 = vec4<f32>(mix(cur.rgb, clamp(prev00.rgb, boxMin, boxMax), blend), mix(cur.a, prev00.a, blend));
-        let o10 = vec4<f32>(mix(cur.rgb, clamp(prev10.rgb, boxMin, boxMax), blend), mix(cur.a, prev10.a, blend));
-        let o01 = vec4<f32>(mix(cur.rgb, clamp(prev01.rgb, boxMin, boxMax), blend), mix(cur.a, prev01.a, blend));
-        let o11 = vec4<f32>(mix(cur.rgb, clamp(prev11.rgb, boxMin, boxMax), blend), mix(cur.a, prev11.a, blend));
-        textureStore(dstTex, p00, select(vec4<f32>(0.0), o00, w00));
-        textureStore(dstTex, p10, select(vec4<f32>(0.0), o10, w10));
-        textureStore(dstTex, p01, select(vec4<f32>(0.0), o01, w01));
-        textureStore(dstTex, p11, select(vec4<f32>(0.0), o11, w11));
+        let prev00 = sr_hvec4(textureSampleLevel(prevTex, linSampler, puv00, 0.0));
+        let prev10 = sr_hvec4(textureSampleLevel(prevTex, linSampler, puv10, 0.0));
+        let prev01 = sr_hvec4(textureSampleLevel(prevTex, linSampler, puv01, 0.0));
+        let prev11 = sr_hvec4(textureSampleLevel(prevTex, linSampler, puv11, 0.0));
+        let o00 = sr_hvec4(mix(cur.rgb, clamp(prev00.rgb, boxMin, boxMax), blend), mix(cur.a, prev00.a, blend));
+        let o10 = sr_hvec4(mix(cur.rgb, clamp(prev10.rgb, boxMin, boxMax), blend), mix(cur.a, prev10.a, blend));
+        let o01 = sr_hvec4(mix(cur.rgb, clamp(prev01.rgb, boxMin, boxMax), blend), mix(cur.a, prev01.a, blend));
+        let o11 = sr_hvec4(mix(cur.rgb, clamp(prev11.rgb, boxMin, boxMax), blend), mix(cur.a, prev11.a, blend));
+        textureStore(dstTex, p00, select(vec4<f32>(0.0), vec4<f32>(o00), w00));
+        textureStore(dstTex, p10, select(vec4<f32>(0.0), vec4<f32>(o10), w10));
+        textureStore(dstTex, p01, select(vec4<f32>(0.0), vec4<f32>(o01), w01));
+        textureStore(dstTex, p11, select(vec4<f32>(0.0), vec4<f32>(o11), w11));
         return;
       }
     }
@@ -619,23 +644,34 @@ fn csResolveQuarter(
         }
       }
       if (!doTemp) {
-        textureStore(dstTex, pxi, cur);
+        textureStore(dstTex, pxi, vec4<f32>(cur));
         continue;
       }
       let prevUv = uv - motion;
       if (prevUv.x < 0.0 || prevUv.x > 1.0 || prevUv.y < 0.0 || prevUv.y > 1.0) {
-        textureStore(dstTex, pxi, cur);
+        textureStore(dstTex, pxi, vec4<f32>(cur));
         continue;
       }
-      let prev = textureSampleLevel(prevTex, linSampler, prevUv, 0.0);
+      let prev = sr_hvec4(textureSampleLevel(prevTex, linSampler, prevUv, 0.0));
       let clampedRgb = clamp(prev.rgb, boxMin, boxMax);
       let outRgb = mix(cur.rgb, clampedRgb, blend);
       let outConf = mix(cur.a, prev.a, blend);
-      textureStore(dstTex, pxi, vec4<f32>(outRgb, outConf));
+      textureStore(dstTex, pxi, vec4<f32>(sr_hvec4(outRgb, outConf)));
     }
   }
 }
 `;
+
+/** Builds the SSR temporal resolve WGSL shader with optional `shader-f16` color/confidence math. */
+export function buildSsrResolveWgsl(useShaderF16: boolean): string {
+  if (!useShaderF16) return SSR_RESOLVE_BODY_WGSL;
+  return `enable f16;\n${SSR_RESOLVE_BODY_WGSL.replace('alias sr_hf = f32;', 'alias sr_hf = f16;')
+    .replace('alias sr_hvec3 = vec3<f32>;', 'alias sr_hvec3 = vec3<f16>;')
+    .replace('alias sr_hvec4 = vec4<f32>;', 'alias sr_hvec4 = vec4<f16>;')}`;
+}
+
+export const SSR_RESOLVE_WGSL = buildSsrResolveWgsl(false);
+export const SSR_RESOLVE_F16_WGSL = buildSsrResolveWgsl(true);
 
 export const OPAQUE_COMPOSITE_WGSL = /* wgsl */ `
 struct CompParams {
@@ -1400,10 +1436,6 @@ export class SsrEngine {
       this.#ssrSpecPipes.set(3 << 6, this.#opaquePipe);
       this.#clearWetPipe = built.clearWetPipe;
 
-      const resolveMod = device.createShaderModule({
-        label: 'reflections.resolve',
-        code: SSR_RESOLVE_WGSL,
-      });
       this.#resolveLayout = device.createBindGroupLayout({
         label: 'reflections.resolve',
         entries: [
@@ -1429,21 +1461,41 @@ export class SsrEngine {
         label: 'reflections.resolve',
         bindGroupLayouts: [this.#resolveLayout, this.#tileReadLayout],
       });
-      this.#resolvePipe = device.createComputePipeline({
-        label: 'reflections.resolve',
-        layout: resolvePipeLayout,
-        compute: { module: resolveMod, entryPoint: 'csResolve' },
-      });
-      this.#resolveQuarterPipe = device.createComputePipeline({
-        label: 'reflections.resolveQuarter',
-        layout: resolvePipeLayout,
-        compute: { module: resolveMod, entryPoint: 'csResolveQuarter' },
-      });
-      this.#clearResolvePipe = device.createComputePipeline({
-        label: 'reflections.clearResolve',
-        layout: resolvePipeLayout,
-        compute: { module: resolveMod, entryPoint: 'csClearResolveTiles' },
-      });
+      const buildResolvePipelines = (useF16: boolean) => {
+        const resolveMod = device.createShaderModule({
+          label: 'reflections.resolve',
+          code: buildSsrResolveWgsl(useF16),
+        });
+        const resolvePipe = device.createComputePipeline({
+          label: 'reflections.resolve',
+          layout: resolvePipeLayout,
+          compute: { module: resolveMod, entryPoint: 'csResolve' },
+        });
+        const resolveQuarterPipe = device.createComputePipeline({
+          label: 'reflections.resolveQuarter',
+          layout: resolvePipeLayout,
+          compute: { module: resolveMod, entryPoint: 'csResolveQuarter' },
+        });
+        const clearResolvePipe = device.createComputePipeline({
+          label: 'reflections.clearResolve',
+          layout: resolvePipeLayout,
+          compute: { module: resolveMod, entryPoint: 'csClearResolveTiles' },
+        });
+        return { resolvePipe, resolveQuarterPipe, clearResolvePipe };
+      };
+      let builtResolve: ReturnType<typeof buildResolvePipelines>;
+      if (usingF16) {
+        try {
+          builtResolve = buildResolvePipelines(true);
+        } catch {
+          builtResolve = buildResolvePipelines(false);
+        }
+      } else {
+        builtResolve = buildResolvePipelines(false);
+      }
+      this.#resolvePipe = builtResolve.resolvePipe;
+      this.#resolveQuarterPipe = builtResolve.resolveQuarterPipe;
+      this.#clearResolvePipe = builtResolve.clearResolvePipe;
 
       this.#compositeMod = device.createShaderModule({
         label: 'reflections.composite',

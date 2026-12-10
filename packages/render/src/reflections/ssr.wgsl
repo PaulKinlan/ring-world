@@ -513,6 +513,20 @@ fn evalWaterSsrSample(
   let pxF = vec2<f32>(reflPx) + vec2<f32>(0.5);
   let ndc = pixelToNdc(vec2<f32>(scenePx) + vec2<f32>(0.5), sp.sceneSize.zw);
 
+  let waveN = octDecode(clamp(ws.rg, vec2<f32>(0.0), vec2<f32>(1.0)));
+  let roughness = clamp(max(sp.trace.w, ws.b), 0.0, 1.0);
+  let roughFade = calcRoughFade(roughness, sp.trace.z);
+  let probeOnlyFlag = (SSR_USE_SPEC && SSR_PROBE_ONLY) || sp.flags.y > 0.5;
+  if (probeOnlyFlag || roughFade <= 0.002) {
+    let viewRayProbe = normalize(unprojectReversedZ(ndc, 1.0, frame.invViewProj));
+    var reflProbe = reflect(viewRayProbe, waveN);
+    reflProbe.z = max(reflProbe.z, 0.004);
+    reflProbe = normalize(reflProbe);
+    let probeCol = sampleProbe(reflProbe, roughness);
+    textureStore(rawOut, outPx, vec4<f32>(probeCol, 0.0));
+    return;
+  }
+
   var originPos = vec3<f32>(0.0);
   var originDist = -1.0;
   var viewRay = vec3<f32>(0.0, 0.0, -1.0);
@@ -535,11 +549,9 @@ fn evalWaterSsrSample(
     }
   }
 
-  let waveN = octDecode(clamp(ws.rg, vec2<f32>(0.0), vec2<f32>(1.0)));
   var reflDir = reflect(viewRay, waveN);
   reflDir.z = max(reflDir.z, 0.004);
   reflDir = normalize(reflDir);
-  let roughness = clamp(max(sp.trace.w, ws.b), 0.0, 1.0);
 
   if (originDist < 0.0) {
     let probeCol = sampleProbe(reflDir, roughness);
