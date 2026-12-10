@@ -1,7 +1,7 @@
 // Physical 42-degree primary & 51-degree secondary double rainbow with supernumerary
 // interference fringes (`?flags=sky-rainbow`, order 351). Zero GPU API dependencies;
 // zero per-frame heap allocations.
-import { absS, PASS_ORDER, type RingSpec } from '@arcward/core';
+import { floorMod, PASS_ORDER, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
 import { NEAR_M } from '../frame/camera.ts';
 
@@ -79,6 +79,53 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
   return t * t * (3 - 2 * t);
 }
 
+function normalizeZero(v: number): number {
+  return v === 0 ? 0 : v;
+}
+
+function mulModFinite(a: number, b: number, mod: number): number {
+  const aMod = floorMod(a, mod);
+  const bMod = floorMod(b, mod);
+  const direct = aMod * bMod;
+  if (Number.isFinite(direct)) {
+    return normalizeZero(floorMod(direct, mod));
+  }
+  const bInt = Math.trunc(bMod);
+  let res = normalizeZero(floorMod(aMod * (bMod - bInt), mod));
+  let cur = aMod;
+  let rem = bInt;
+  while (rem > 0) {
+    if (rem % 2 === 1) {
+      res = floorMod(res + cur, mod);
+    }
+    rem = Math.floor(rem / 2);
+    if (rem > 0) {
+      cur = floorMod(cur + cur, mod);
+    }
+  }
+  return normalizeZero(res);
+}
+
+/**
+ * Overflow-safe circumferential wrap `(ts0 * TILE_BASE_M + s) mod circumferenceM`
+ * without forming `ts0 * TILE_BASE_M` directly (stays exact even near `Number.MAX_VALUE`).
+ */
+export function wrapSkyRainbowAbsS(ts0: number, s: number, circumferenceM: number): number {
+  const safeTs0 = Number.isFinite(ts0) ? ts0 : 0;
+  const safeS = Number.isFinite(s) ? s : 0;
+  if (!Number.isFinite(circumferenceM) || circumferenceM <= 0) {
+    const raw = safeTs0 * TILE_BASE_M + safeS;
+    return Number.isFinite(raw) ? normalizeZero(raw) : 0;
+  }
+  const tsMod = mulModFinite(safeTs0, TILE_BASE_M, circumferenceM);
+  const sMod = floorMod(safeS, circumferenceM);
+  return normalizeZero(floorMod(tsMod + sMod, circumferenceM));
+}
+
+function isWreckedRing(ring: Readonly<RingSpec>): boolean {
+  return typeof ring.condition === 'string' && ring.condition.trim().toLowerCase() === 'wrecked';
+}
+
 /**
  * Computes physical double-rainbow visibility from atmospheric density, solar visibility,
  * solar elevation in `(0.01, 0.74]` rad (`0.6..42.4 deg`), and ambient ocean/haze moisture.
@@ -88,7 +135,7 @@ export function computeSkyRainbowStrength(
   sunVisible: number,
   sunElevRad: number,
 ): number {
-  if (ring.condition === 'wrecked') return 0;
+  if (isWreckedRing(ring)) return 0;
   const density = Number.isFinite(ring.atmosphere?.density) ? ring.atmosphere.density : 0;
   if (
     density <= SKY_RAINBOW_MIN_AIR_DENSITY ||
@@ -149,7 +196,7 @@ export function packSkyRainbowUniformsInto(
     resultOut.reason = 'zero-viewport';
     return resultOut;
   }
-  if (ring.condition === 'wrecked') {
+  if (isWreckedRing(ring)) {
     resultOut.reason = 'wrecked';
     return resultOut;
   }
@@ -182,7 +229,9 @@ export function packSkyRainbowUniformsInto(
     }
     sunVis = clamp(override.sunVisible ?? 1, 0, 1);
   } else {
-    lightAtInto(ring, absS(view), view.u, safeTime, scratch.light);
+    const camAbsS = wrapSkyRainbowAbsS(view.ts0, view.s, ring.circumferenceM);
+    const camU = Number.isFinite(view.u) ? view.u : 0;
+    lightAtInto(ring, camAbsS, camU, safeTime, scratch.light);
     sx = scratch.light.sunDirLocal[0];
     syDir = scratch.light.sunDirLocal[1];
     sz = scratch.light.sunDirLocal[2];
@@ -287,7 +336,7 @@ export function packSkyRainbowUniformsInto(
   out[8] = ux;
   out[9] = uy;
   out[10] = uz;
-  out[11] = reducedMotion ? 0 : safeTime % 3600;
+  out[11] = reducedMotion ? 0 : floorMod(safeTime, 3600);
 
   // vec4[3]: antiSunDir + strength
   out[12] = asX;

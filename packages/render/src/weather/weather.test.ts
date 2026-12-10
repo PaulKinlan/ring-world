@@ -880,13 +880,14 @@ describe('WeatherPass lifecycle & encode safety (Node mock GPU)', () => {
       } as unknown as FrameContext;
 
       pass.encode(baseCtx);
+      expect(pass.lastUploadedBytes).toBe(96);
       pass.encode({ ...baseCtx, timeS: 610 } as unknown as FrameContext);
       expect(lastViewport).toEqual([0, 0, 960, 540]);
-      expect(uniformWrites.length).toBeGreaterThanOrEqual(2);
-      // Wrapped time slot [7] is frozen at exactly 0 under reducedMotion across +600 s.
+      // Wrapped time slot [7] is frozen at exactly 0 under reducedMotion across +600 s,
+      // and bit-exact uniform dedup skips the redundant 2nd writeBuffer (0 uploaded bytes).
+      expect(uniformWrites.length).toBe(1);
       expect(uniformWrites[0]?.[7]).toBe(0);
-      expect(uniformWrites[1]?.[7]).toBe(0);
-      expect([...(uniformWrites[0] ?? [])]).toEqual([...(uniformWrites[1] ?? [])]);
+      expect(pass.lastUploadedBytes).toBe(0);
 
       await pass.waitForPendingPipelines();
       expect(pass.pendingSpecializedPipelineCount).toBe(0);

@@ -56,6 +56,44 @@ fn ltWrapAngle(angleRad: f32) -> f32 {
   return fract(angleRad / LT_TWO_PI) * LT_TWO_PI;
 }
 
+fn ltSafeNorm3(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
+  let lenSq = dot(v, v);
+  let ok = lenSq > 1e-12 && lenSq <= 1e20;
+  return select(fallback, v * inverseSqrt(max(lenSq, 1e-12)), ok);
+}
+
+fn ltSafeF16(v: f32) -> ltf16 {
+  let ok = v >= -65504.0 && v <= 65504.0;
+  return ltf16(select(0.0, clamp(v, -65504.0, 65504.0), ok));
+}
+
+fn ltSafeF16Vec3(v: vec3<f32>) -> ltvec3 {
+  let okX = v.x >= -65504.0 && v.x <= 65504.0;
+  let okY = v.y >= -65504.0 && v.y <= 65504.0;
+  let okZ = v.z >= -65504.0 && v.z <= 65504.0;
+  let safe = vec3<f32>(
+    select(0.0, clamp(v.x, -65504.0, 65504.0), okX),
+    select(0.0, clamp(v.y, -65504.0, 65504.0), okY),
+    select(0.0, clamp(v.z, -65504.0, 65504.0), okZ),
+  );
+  return ltvec3(safe);
+}
+
+fn clampLagoonTurtlesHdr(rgb: vec3<f32>, cap: f32) -> vec3<f32> {
+  let safeCap = select(0.44, cap, cap > 0.0 && cap <= 1e20);
+  let okR = rgb.r >= 0.0 && rgb.r <= 1e20;
+  let okG = rgb.g >= 0.0 && rgb.g <= 1e20;
+  let okB = rgb.b >= 0.0 && rgb.b <= 1e20;
+  let safeRgb = vec3<f32>(
+    select(0.0, rgb.r, okR),
+    select(0.0, rgb.g, okG),
+    select(0.0, rgb.b, okB),
+  );
+  let peak = max(safeRgb.r, max(safeRgb.g, safeRgb.b));
+  let scale = select(1.0, safeCap / max(peak, 1e-6), peak > safeCap);
+  return safeRgb * scale;
+}
+
 @vertex
 fn vsMain(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VertexOut {
   let inst = turtles[iid];
@@ -110,30 +148,31 @@ fn vsMain(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) ->
     frame.ring.x,
   );
 
-  let distCam = max(1.0, length(turtleCamRel));
+  let camDistSq = dot(turtleCamRel, turtleCamRel);
+  let distCam = select(1.0, max(1.0, sqrt(camDistSq)), camDistSq > 0.0 && camDistSq <= 1e20);
   let distFade = smoothstep(2.0, 7.5, distCam) * (1.0 - smoothstep(168.0, 248.0, distCam)) * daylight;
 
   var out: VertexOut;
-  if (distFade <= 0.005) {
-    out.clipPos = vec4<f32>(0.0, 0.0, 2.0, 1.0);
+  if (!(distFade > 0.005 && distFade <= 1e20)) {
+    out.clipPos = vec4<f32>(2.0, 2.0, 0.0, 1.0);
     out.uvStrokeAlpha = vec4<f32>(0.0);
     out.lightInfo = ltvec4(ltf16(0.0));
     out.causticHdr = ltvec4(ltf16(0.0));
     return out;
   }
 
-  let toCam = -turtleCamRel / distCam;
+  let toCam = ltSafeNorm3(-turtleCamRel, vec3<f32>(0.0, 1.0, 0.0));
 
   // Underwater plan-view card gently tilted toward camera at shallow viewing angles so silhouettes stay visible.
   let flatFwd = vec3<f32>(dirS, dirU, 0.0);
   let elevAbs = abs(toCam.z);
   let tiltBlend = (1.0 - smoothstep(0.18, 0.56, elevAbs)) * 0.55;
   let camBias = vec3<f32>(toCam.x, toCam.y, max(0.0, toCam.z));
-  let quadNormal = normalize(mix(vec3<f32>(0.0, 0.0, 1.0), camBias, tiltBlend));
+  let quadNormal = ltSafeNorm3(mix(vec3<f32>(0.0, 0.0, 1.0), camBias, tiltBlend), vec3<f32>(0.0, 0.0, 1.0));
   let rawRight = cross(flatFwd, quadNormal);
   let safeRight = select(vec3<f32>(1.0, 0.0, 0.0), rawRight, dot(rawRight, rawRight) >= 1e-6);
-  let quadRight = normalize(safeRight);
-  let quadFwd = normalize(cross(quadNormal, quadRight));
+  let quadRight = ltSafeNorm3(safeRight, vec3<f32>(1.0, 0.0, 0.0));
+  let quadFwd = ltSafeNorm3(cross(quadNormal, quadRight), vec3<f32>(0.0, 1.0, 0.0));
 
   // Modest distance scale boost keeps gliding silhouettes legible across wide lagoon expanses.
   let distScale = 1.0 + smoothstep(24.0, 170.0, distCam) * 1.15;
@@ -143,16 +182,35 @@ fn vsMain(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) ->
   let corner = QUAD_CORNERS[vid];
   let localPos = turtleCamRel + quadRight * (corner.x * halfW) + quadFwd * (corner.y * halfL);
 
+  let clipPos = frame.viewProj * vec4<f32>(localPos, 1.0);
+  let clipFinite =
+    abs(clipPos.x) <= 1e20 &&
+    abs(clipPos.y) <= 1e20 &&
+    abs(clipPos.z) <= 1e20 &&
+    abs(clipPos.w) <= 1e20;
+  if (!clipFinite) {
+    out.clipPos = vec4<f32>(2.0, 2.0, 0.0, 1.0);
+    out.uvStrokeAlpha = vec4<f32>(0.0);
+    out.lightInfo = ltvec4(ltf16(0.0));
+    out.causticHdr = ltvec4(ltf16(0.0));
+    return out;
+  }
+
   let sunCatch = clamp(0.45 + 0.55 * clamp(params.sunDir.z, 0.0, 1.0), 0.25, 1.0);
   let alphaScale = distFade * (0.76 + 0.18 * depthVis);
 
-  out.clipPos = frame.viewProj * vec4<f32>(localPos, 1.0);
+  out.clipPos = clipPos;
   out.uvStrokeAlpha = vec4<f32>(corner.x, corner.y, stroke, alphaScale);
-  out.lightInfo = ltvec4(ltf16(distFade), ltf16(variant), ltf16(sunCatch), ltf16(depthVis));
+  out.lightInfo = ltvec4(
+    ltSafeF16(distFade),
+    ltSafeF16(variant),
+    ltSafeF16(sunCatch),
+    ltSafeF16(depthVis),
+  );
   out.causticHdr = ltvec4(
-    ltf16(ltWrapAngle(simT * 1.4 + pRad)),
-    ltf16(ltWrapAngle(-simT * 1.1 + pRad * 0.7)),
-    ltf16(params.anim.z),
+    ltSafeF16(ltWrapAngle(simT * 1.4 + pRad)),
+    ltSafeF16(ltWrapAngle(-simT * 1.1 + pRad * 0.7)),
+    ltSafeF16(params.anim.z),
     ltf16(0.0),
   );
   return out;
@@ -217,7 +275,7 @@ fn fsMain(in: VertexOut) -> @location(0) vec4<f32> {
   }
 
   let alpha = min(bodyMask * in.uvStrokeAlpha.w, 0.92);
-  if (alpha <= 0.012) {
+  if (!(alpha > 0.012 && alpha <= 1.0)) {
     return vec4<f32>(0.0);
   }
 
@@ -271,9 +329,7 @@ fn fsMain(in: VertexOut) -> @location(0) vec4<f32> {
   let scatter = (ltf16(1.0) - depthVis) * ltf16(0.32);
   let waterTinted = mix(surfaceCol, ltvec3(ltf16(0.10), ltf16(0.42), ltf16(0.46)), scatter) + causticCol;
 
-  let lit = waterTinted * (ltf16(0.62) + ltf16(0.48) * in.lightInfo.z) * ltvec3(params.starRgb.xyz);
-  let hdrCap = in.causticHdr.z;
-  let peak = max(lit.r, max(lit.g, lit.b));
-  let clampedRgb = select(lit, lit * (hdrCap / max(peak, ltf16(0.0001))), peak > hdrCap);
-  return vec4<f32>(vec3<f32>(clampedRgb * ltf16(alpha)), alpha);
+  let lit = waterTinted * (ltf16(0.62) + ltf16(0.48) * in.lightInfo.z) * ltSafeF16Vec3(params.starRgb.xyz);
+  let clampedRgb = clampLagoonTurtlesHdr(vec3<f32>(lit), f32(in.causticHdr.z));
+  return vec4<f32>(clampedRgb * alpha, alpha);
 }

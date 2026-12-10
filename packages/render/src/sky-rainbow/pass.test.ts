@@ -14,10 +14,12 @@ import {
   SKY_RAINBOW_PASS_ORDER,
   SKY_RAINBOW_UNIFORM_FLOATS,
   type SkyRainbowSkipReason,
+  wrapSkyRainbowAbsS,
 } from './model.ts';
 import createSkyRainbowPass, {
   buildSkyRainbowShaderWgsl,
   flag,
+  SKY_RAINBOW_SHADER_F16_WGSL,
   SKY_RAINBOW_SHADER_WGSL,
   SkyRainbowPass,
 } from './pass.ts';
@@ -449,6 +451,99 @@ describe('SkyRainbowPass (?flags=sky-rainbow)', () => {
     expect(pass.lastDrawCalls).toBe(0);
     expect(pass.lastSkipReason).toBe('uninitialized');
     expect(writeBuffer).not.toHaveBeenCalled();
+
+    pass.destroy();
+  });
+
+  it('hardens Metal 3 WGSL HDR clamp, overflow-safe wrapSkyRainbowAbsS, f16 fallback, coalesced missing-targets, negative timeS & 0-byte upload dedup', async () => {
+    expect(SKY_RAINBOW_SHADER_F16_WGSL).toBe(buildSkyRainbowShaderWgsl(true));
+    for (const src of [SKY_RAINBOW_SHADER_WGSL, SKY_RAINBOW_SHADER_F16_WGSL]) {
+      expect(src).toContain('clampSkyRainbowHdr');
+      expect(src).toContain('srSafeF16Vec3');
+      expect(src).not.toMatch(/\bnormalize\s*\(/);
+      expect(src).not.toMatch(/\bpow\s*\(/);
+    }
+
+    const C = 20_480;
+    const hugeTs0 = 5 * 2 ** 1018;
+    const wrappedHuge = wrapSkyRainbowAbsS(hugeTs0, 44.5, C);
+    expect(Number.isFinite(wrappedHuge)).toBe(true);
+    expect(wrappedHuge).toBeGreaterThanOrEqual(0);
+    expect(wrappedHuge).toBeLessThan(C);
+    expect(Object.is(wrapSkyRainbowAbsS(0, -0, C), 0)).toBe(true);
+
+    const ring = debugRing();
+    expect(
+      computeSkyRainbowStrength(
+        { ...ring, condition: '  WRECKED  ' as unknown as RingSpec['condition'] },
+        1,
+        0.25,
+      ),
+    ).toBe(0);
+
+    // Negative timeS wraps cleanly via floorMod(..., 3600) into [0, 3600)
+    const out = new Float32Array(SKY_RAINBOW_UNIFORM_FLOATS);
+    const scratch = createSkyRainbowPackScratch();
+    const res = {
+      skip: true,
+      reason: 'uninitialized' as SkyRainbowSkipReason,
+      strength: 0,
+      sunElevRad: 0,
+      dotAntiSun: 0,
+    };
+    const sunElev = (16 * Math.PI) / 180;
+    const sunDir: readonly [number, number, number] = [-Math.cos(sunElev), 0, Math.sin(sunElev)];
+    packSkyRainbowUniformsInto(
+      out,
+      ring,
+      makeView({ ts0: hugeTs0, yaw: 0, pitch: 0.45 }),
+      1920,
+      1080,
+      -15.25,
+      false,
+      scratch,
+      { sunDir, sunVisible: 1 },
+      res,
+    );
+    expect(res.skip).toBe(false);
+    expect(out[11]).toBeCloseTo(3584.75, 2);
+
+    // shader-f16 -> f32 compile fallback + coalesced draw without colorView/encoder + 0-byte dedup
+    const { device, writeBuffer } = makeMockDevice(true);
+    let attempts = 0;
+    const fallbackDevice = {
+      ...device,
+      createRenderPipelineAsync: vi.fn(async (desc: GPURenderPipelineDescriptor) => {
+        attempts++;
+        if (attempts === 1) throw new Error('simulated f16 compile error');
+        return { label: desc.label, depthStencil: desc.depthStencil };
+      }),
+    } as unknown as GPUDevice;
+
+    const pass = new SkyRainbowPass();
+    await pass.init(fallbackDevice, ring);
+    expect(pass.usedF16).toBe(false);
+    expect(pass.usingF16).toBe(false);
+    pass.setDebugOverride({ sunDir, sunVisible: 1 });
+    pass.setReducedMotion(true);
+
+    const ro = makeFrameCtx(makeView({ ts0: hugeTs0, yaw: 0, pitch: 0.45 }), {
+      sharedMode: 'readonly-depth',
+      timeS: 10,
+    });
+    ro.ctx.colorView = undefined as unknown as GPUTextureView;
+    ro.ctx.encoder = undefined as unknown as GPUCommandEncoder;
+    pass.encode(ro.ctx);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastCoalesced).toBe(true);
+    expect(pass.lastUploadedBytes).toBe(96);
+    expect(writeBuffer).toHaveBeenCalledTimes(1);
+
+    // Steady reducedMotion frame -> exact 0 uploaded bytes
+    pass.encode({ ...ro.ctx, timeS: 99 });
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(writeBuffer).toHaveBeenCalledTimes(1);
 
     pass.destroy();
   });

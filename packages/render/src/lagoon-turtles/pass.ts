@@ -1,9 +1,9 @@
 // Sunlit Turquoise Reef & Atoll Gliding Sea Turtles render pass (`?flags=lagoon-turtles`,
 // order 326 = PASS_ORDER.clouds + 16).
 import {
-  absS,
   FRAME_UNIFORMS_WGSL,
   type FrameContext,
+  floorMod,
   type RenderPass,
   type RingSpec,
 } from '@arcward/core';
@@ -19,6 +19,7 @@ import {
   LAGOON_TURTLES_FROZEN_TIME_S,
   LAGOON_TURTLES_HDR_CAP,
   LAGOON_TURTLES_INSTANCE_BYTES,
+  LAGOON_TURTLES_INSTANCE_FLOATS,
   LAGOON_TURTLES_MAX_INSTANCES,
   LAGOON_TURTLES_MIN_SUN_ELEV_RAD,
   LAGOON_TURTLES_PASS_ORDER,
@@ -27,6 +28,7 @@ import {
   type LagoonTurtlesScratch,
   lagoonTurtlesStaticSkipReason,
   packLagoonTurtlesInto,
+  wrapLagoonTurtlesAbsS,
 } from './placement.ts';
 
 /** Feature flag auto-discovered by `discoverPasses()` (`?flags=lagoon-turtles`). */
@@ -54,6 +56,17 @@ export function buildLagoonTurtlesShaderWgsl(useF16: boolean): string {
     .replace('alias ltvec3 = vec3<f32>;', 'alias ltvec3 = vec3<f16>;')
     .replace('alias ltvec4 = vec4<f32>;', 'alias ltvec4 = vec4<f16>;');
   return `enable f16;\n${FRAME_UNIFORMS_WGSL}\n${CYLINDER_MATH_WGSL}\n${f16Body}`;
+}
+
+/** Composed WGSL (`shader-f16` variant exported for unit/browser inspection). */
+export const LAGOON_TURTLES_SHADER_F16_WGSL = buildLagoonTurtlesShaderWgsl(true);
+
+function safeDestroy(resource: { destroy(): void } | null | undefined): void {
+  try {
+    resource?.destroy();
+  } catch {
+    // Ignore device-lost / double-destroy errors during teardown.
+  }
 }
 
 export interface LagoonTurtlesDebugOverride {
@@ -94,6 +107,7 @@ export class LagoonTurtlesPass implements RenderPass {
     lastCacheHit: false,
     lastSkippedReason: 'inactive',
     lastBindGroupRebuilds: 0,
+    lastUploadedBytes: 0,
   };
 
   #device: GPUDevice | null = null;
@@ -115,6 +129,20 @@ export class LagoonTurtlesPass implements RenderPass {
   readonly #forceF16: boolean | undefined;
   readonly #scratch: LagoonTurtlesScratch = createLagoonTurtlesScratch();
   readonly #paramsData = new Float32Array(LT_PARAMS_FLOATS);
+  readonly #paramsU32 = new Uint32Array(
+    this.#paramsData.buffer,
+    this.#paramsData.byteOffset,
+    LT_PARAMS_FLOATS,
+  );
+  readonly #lastUploadedParams = new Uint32Array(LT_PARAMS_FLOATS);
+  #hasUploadedParams = false;
+  readonly #packedU32 = new Uint32Array(
+    this.#scratch.packed.buffer,
+    this.#scratch.packed.byteOffset,
+    this.#scratch.packed.length,
+  );
+  readonly #lastUploadedInstances = new Uint32Array(this.#scratch.packed.length);
+  #lastUploadedInstanceWords = -1;
   readonly #lightSample = createLightSample();
   readonly #colorAttachment: GPURenderPassColorAttachment = {
     view: null as unknown as GPUTextureView,
@@ -142,6 +170,10 @@ export class LagoonTurtlesPass implements RenderPass {
     return this.#useF16;
   }
 
+  get usingF16(): boolean {
+    return this.#useF16;
+  }
+
   get enabled(): boolean {
     return this.#enabled;
   }
@@ -166,16 +198,8 @@ export class LagoonTurtlesPass implements RenderPass {
     this.#destroyed = false;
     const token = ++this.#initToken;
     this.#device = device;
-
-    const deviceHasF16 =
-      typeof device.features?.has === 'function' && device.features.has('shader-f16');
-    const useF16 = this.#forceF16 !== undefined ? this.#forceF16 && deviceHasF16 : deviceHasF16;
-    this.#useF16 = useF16;
-
-    const module = device.createShaderModule({
-      label: useF16 ? 'lagoon-turtles-wgsl-f16' : 'lagoon-turtles-wgsl-f32',
-      code: buildLagoonTurtlesShaderWgsl(useF16),
-    });
+    this.#hasUploadedParams = false;
+    this.#lastUploadedInstanceWords = -1;
 
     const layout = device.createBindGroupLayout({
       label: 'lagoon-turtles-bgl',
@@ -203,72 +227,108 @@ export class LagoonTurtlesPass implements RenderPass {
       bindGroupLayouts: [layout],
     });
 
-    const pipelineDesc: GPURenderPipelineDescriptor = {
-      label: 'lagoon-turtles-pipeline',
-      layout: pipelineLayout,
-      vertex: {
-        module,
-        entryPoint: 'vsMain',
-      },
-      fragment: {
-        module,
-        entryPoint: 'fsMain',
-        targets: [
-          {
-            format: SCENE_COLOR_FORMAT,
-            blend: {
-              color: {
-                srcFactor: 'one',
-                dstFactor: 'one-minus-src-alpha',
-                operation: 'add',
-              },
-              alpha: {
-                srcFactor: 'one',
-                dstFactor: 'one-minus-src-alpha',
-                operation: 'add',
+    const compilePipeline = async (useF16: boolean): Promise<GPURenderPipeline> => {
+      const module = device.createShaderModule({
+        label: useF16 ? 'lagoon-turtles-wgsl-f16' : 'lagoon-turtles-wgsl-f32',
+        code: buildLagoonTurtlesShaderWgsl(useF16),
+      });
+      const pipelineDesc: GPURenderPipelineDescriptor = {
+        label: 'lagoon-turtles-pipeline',
+        layout: pipelineLayout,
+        vertex: {
+          module,
+          entryPoint: 'vsMain',
+        },
+        fragment: {
+          module,
+          entryPoint: 'fsMain',
+          targets: [
+            {
+              format: SCENE_COLOR_FORMAT,
+              blend: {
+                color: {
+                  srcFactor: 'one',
+                  dstFactor: 'one-minus-src-alpha',
+                  operation: 'add',
+                },
+                alpha: {
+                  srcFactor: 'one',
+                  dstFactor: 'one-minus-src-alpha',
+                  operation: 'add',
+                },
               },
             },
-          },
-        ],
-      },
-      primitive: {
-        topology: 'triangle-list',
-        cullMode: 'none',
-      },
-      depthStencil: {
-        format: SCENE_DEPTH_FORMAT,
-        depthWriteEnabled: false,
-        depthCompare: 'greater-equal',
-      },
-    };
-    const pipeline =
-      typeof device.createRenderPipelineAsync === 'function'
+          ],
+        },
+        primitive: {
+          topology: 'triangle-list',
+          cullMode: 'none',
+        },
+        depthStencil: {
+          format: SCENE_DEPTH_FORMAT,
+          depthWriteEnabled: false,
+          depthCompare: 'greater-equal',
+        },
+      };
+      return typeof device.createRenderPipelineAsync === 'function'
         ? await device.createRenderPipelineAsync(pipelineDesc)
         : device.createRenderPipeline(pipelineDesc);
+    };
+
+    const deviceHasF16 =
+      typeof device.features?.has === 'function' && device.features.has('shader-f16');
+    const wantsF16 = this.#forceF16 !== undefined ? this.#forceF16 && deviceHasF16 : deviceHasF16;
+    let usedF16 = wantsF16;
+    let pipeline: GPURenderPipeline;
+    try {
+      pipeline = await compilePipeline(wantsF16);
+    } catch (err) {
+      if (!wantsF16) throw err;
+      if (this.#destroyed || token !== this.#initToken) return;
+      usedF16 = false;
+      pipeline = await compilePipeline(false);
+    }
 
     if (this.#destroyed || token !== this.#initToken) {
       return;
     }
 
-    const instanceBuffer = device.createBuffer({
-      label: 'lagoon-turtles-instances',
-      size: LAGOON_TURTLES_MAX_INSTANCES * LAGOON_TURTLES_INSTANCE_BYTES,
-      usage: BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST,
-    });
-    const paramsBuffer = device.createBuffer({
-      label: 'lagoon-turtles-params',
-      size: LT_PARAMS_BYTES,
-      usage: BUFFER_USAGE_UNIFORM | BUFFER_USAGE_COPY_DST,
-    });
+    let instanceBuffer: GPUBuffer | null = null;
+    let paramsBuffer: GPUBuffer | null = null;
+    try {
+      instanceBuffer = device.createBuffer({
+        label: 'lagoon-turtles-instances',
+        size: LAGOON_TURTLES_MAX_INSTANCES * LAGOON_TURTLES_INSTANCE_BYTES,
+        usage: BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST,
+      });
+      paramsBuffer = device.createBuffer({
+        label: 'lagoon-turtles-params',
+        size: LT_PARAMS_BYTES,
+        usage: BUFFER_USAGE_UNIFORM | BUFFER_USAGE_COPY_DST,
+      });
+      if (this.#destroyed || token !== this.#initToken) {
+        safeDestroy(instanceBuffer);
+        safeDestroy(paramsBuffer);
+        return;
+      }
+    } catch (err) {
+      safeDestroy(instanceBuffer);
+      safeDestroy(paramsBuffer);
+      throw err;
+    }
 
-    this.#instanceBuffer?.destroy();
-    this.#paramsBuffer?.destroy();
+    safeDestroy(this.#instanceBuffer);
+    safeDestroy(this.#paramsBuffer);
+    this.#useF16 = usedF16;
     this.#layout = layout;
     this.#pipeline = pipeline;
     this.#instanceBuffer = instanceBuffer;
     this.#paramsBuffer = paramsBuffer;
     this.#bindGroup = null;
     this.#boundFrameUniforms = null;
+    this.#hasUploadedParams = false;
+    this.#lastUploadedInstanceWords = -1;
+    this.stats.lastUploadedBytes = 0;
   }
 
   setRing(ring: RingSpec): void {
@@ -282,6 +342,7 @@ export class LagoonTurtlesPass implements RenderPass {
     this.stats.lastDrawCalls = 0;
     this.stats.lastCoalesced = false;
     this.stats.lastCacheHit = false;
+    this.stats.lastUploadedBytes = 0;
 
     const hifiCtx = ctx as HifiFrameContext;
     const shared = hifiCtx?.sharedColorPass;
@@ -309,15 +370,19 @@ export class LagoonTurtlesPass implements RenderPass {
     }
 
     const ring = this.#ring ?? ctx.ring;
+    if (!ring) {
+      this.stats.lastSkippedReason = 'inactive';
+      return;
+    }
     const staticSkip = lagoonTurtlesStaticSkipReason(ring, this.#enabled);
     if (staticSkip !== 'none') {
       this.stats.lastSkippedReason = staticSkip;
       return;
     }
 
-    const camAbsS = absS(ctx.view);
-    const camU = ctx.view.u;
-    const camH = ctx.view.h;
+    const camAbsS = wrapLagoonTurtlesAbsS(ctx.view.ts0, ctx.view.s, ring.circumferenceM);
+    const camU = Number.isFinite(ctx.view.u) ? ctx.view.u : 0;
+    const camH = Number.isFinite(ctx.view.h) ? ctx.view.h : 0;
     const safeTimeS = Number.isFinite(ctx.timeS) ? ctx.timeS : 0;
 
     // Daytime solar gate before bathymetry probing: sunElevRad < 0.08 rad -> exact 0 draws / 0 probes.
@@ -374,7 +439,7 @@ export class LagoonTurtlesPass implements RenderPass {
     const daylight =
       smoothstep(LAGOON_TURTLES_MIN_SUN_ELEV_RAD, 0.32, sunElevRad) *
       smoothstep(0.02, 0.28, sunVisible);
-    const simTimeS = this.#reducedMotion ? LAGOON_TURTLES_FROZEN_TIME_S : safeTimeS;
+    const simTimeS = this.#reducedMotion ? LAGOON_TURTLES_FROZEN_TIME_S : floorMod(safeTimeS, 3600);
 
     const starRgb = ring.star?.colorRGB;
     const sr = Number.isFinite(starRgb?.[0]) ? (starRgb?.[0] ?? 1.0) : 1.0;
@@ -395,16 +460,58 @@ export class LagoonTurtlesPass implements RenderPass {
     p[10] = sb;
     p[11] = 0;
 
-    // Upload only packed visible instances + 48 B params uniform.
-    this.#device.queue.writeBuffer(this.#paramsBuffer, 0, p.buffer, p.byteOffset, LT_PARAMS_BYTES);
-    const uploadBytes = packed.visibleCount * LAGOON_TURTLES_INSTANCE_BYTES;
-    this.#device.queue.writeBuffer(
-      this.#instanceBuffer,
-      0,
-      this.#scratch.packed.buffer,
-      this.#scratch.packed.byteOffset,
-      uploadBytes,
-    );
+    // Upload only changed params uniform / packed visible instances (bit-exact dedup).
+    let uploadedBytes = 0;
+    let paramsDirty = !this.#hasUploadedParams;
+    if (!paramsDirty) {
+      for (let i = 0; i < LT_PARAMS_FLOATS; i++) {
+        if (this.#paramsU32[i] !== this.#lastUploadedParams[i]) {
+          paramsDirty = true;
+          break;
+        }
+      }
+    }
+    if (paramsDirty) {
+      this.#device.queue.writeBuffer(
+        this.#paramsBuffer,
+        0,
+        p.buffer,
+        p.byteOffset,
+        LT_PARAMS_BYTES,
+      );
+      for (let i = 0; i < LT_PARAMS_FLOATS; i++) {
+        this.#lastUploadedParams[i] = this.#paramsU32[i] ?? 0;
+      }
+      this.#hasUploadedParams = true;
+      uploadedBytes += LT_PARAMS_BYTES;
+    }
+
+    const instanceWords = packed.visibleCount * LAGOON_TURTLES_INSTANCE_FLOATS;
+    let instancesDirty = instanceWords !== this.#lastUploadedInstanceWords;
+    if (!instancesDirty) {
+      for (let i = 0; i < instanceWords; i++) {
+        if (this.#packedU32[i] !== this.#lastUploadedInstances[i]) {
+          instancesDirty = true;
+          break;
+        }
+      }
+    }
+    if (instancesDirty) {
+      const uploadBytes = packed.visibleCount * LAGOON_TURTLES_INSTANCE_BYTES;
+      this.#device.queue.writeBuffer(
+        this.#instanceBuffer,
+        0,
+        this.#scratch.packed.buffer,
+        this.#scratch.packed.byteOffset,
+        uploadBytes,
+      );
+      for (let i = 0; i < instanceWords; i++) {
+        this.#lastUploadedInstances[i] = this.#packedU32[i] ?? 0;
+      }
+      this.#lastUploadedInstanceWords = instanceWords;
+      uploadedBytes += uploadBytes;
+    }
+    this.stats.lastUploadedBytes = uploadedBytes;
 
     if (!this.#bindGroup || this.#boundFrameUniforms !== ctx.frameUniforms) {
       this.#bindGroup = this.#device.createBindGroup({
@@ -466,8 +573,11 @@ export class LagoonTurtlesPass implements RenderPass {
   destroy(): void {
     this.#destroyed = true;
     this.#initToken++;
-    this.#instanceBuffer?.destroy();
-    this.#paramsBuffer?.destroy();
+    this.#useF16 = false;
+    this.#hasUploadedParams = false;
+    this.#lastUploadedInstanceWords = -1;
+    safeDestroy(this.#instanceBuffer);
+    safeDestroy(this.#paramsBuffer);
     this.#instanceBuffer = null;
     this.#paramsBuffer = null;
     this.#bindGroup = null;
@@ -480,6 +590,7 @@ export class LagoonTurtlesPass implements RenderPass {
     this.#scratch.cacheValid = false;
     this.#scratch.cacheCamGroundValid = false;
     this.#scratch.recordCount = 0;
+    this.stats.lastUploadedBytes = 0;
   }
 }
 

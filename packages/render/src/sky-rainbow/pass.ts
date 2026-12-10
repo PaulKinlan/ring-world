@@ -62,6 +62,7 @@ export function buildSkyRainbowShaderWgsl(useF16 = false): string {
 export const flag = SKY_RAINBOW_FLAG;
 export { SKY_RAINBOW_PASS_ORDER };
 export const SKY_RAINBOW_SHADER_WGSL = buildSkyRainbowShaderWgsl(false);
+export const SKY_RAINBOW_SHADER_F16_WGSL = buildSkyRainbowShaderWgsl(true);
 
 export interface SkyRainbowPassOptions {
   readonly reducedMotion?: boolean;
@@ -96,6 +97,13 @@ export class SkyRainbowPass implements RenderPass {
     dotAntiSun: 0,
   };
   readonly #uniforms = new Float32Array(SKY_RAINBOW_UNIFORM_FLOATS);
+  readonly #uniformsU32 = new Uint32Array(
+    this.#uniforms.buffer,
+    this.#uniforms.byteOffset,
+    SKY_RAINBOW_UNIFORM_FLOATS,
+  );
+  readonly #lastUploadedUniforms = new Uint32Array(SKY_RAINBOW_UNIFORM_FLOATS);
+  #hasUploadedUniforms = false;
   readonly #color: GPURenderPassColorAttachment = {
     view: undefined as unknown as GPUTextureView,
     loadOp: 'load',
@@ -113,6 +121,7 @@ export class SkyRainbowPass implements RenderPass {
   lastStrength = 0;
   lastSunElevRad = 0;
   lastSkipReason: SkyRainbowSkipReason = 'uninitialized';
+  lastUploadedBytes = 0;
 
   constructor(opts: SkyRainbowPassOptions = {}) {
     this.#reducedMotion = Boolean(opts.reducedMotion);
@@ -139,6 +148,10 @@ export class SkyRainbowPass implements RenderPass {
     return this.#usedF16;
   }
 
+  get usingF16(): boolean {
+    return this.#usedF16;
+  }
+
   setActive(active: boolean): void {
     this.#active = Boolean(active);
   }
@@ -156,11 +169,6 @@ export class SkyRainbowPass implements RenderPass {
     const token = ++this.#initToken;
     this.#ring = ring;
 
-    const useF16 = Boolean(device.features?.has?.('shader-f16'));
-    const module = device.createShaderModule({
-      label: useF16 ? 'sky-rainbow-f16' : 'sky-rainbow-f32',
-      code: buildSkyRainbowShaderWgsl(useF16),
-    });
     const layout = device.createBindGroupLayout({
       label: 'sky-rainbow',
       entries: [
@@ -188,28 +196,51 @@ export class SkyRainbowPass implements RenderPass {
     ];
     const primitive: GPUPrimitiveState = { topology: 'triangle-list', cullMode: 'none' };
 
-    const depthless = await createPipeline(device, {
-      label: 'sky-rainbow',
-      layout: pipelineLayout,
-      vertex: { module, entryPoint: 'vs' },
-      fragment: { module, entryPoint: 'fs', targets },
-      primitive,
-    });
-    if (this.#initToken !== token) return;
+    const compilePair = async (
+      useF16: boolean,
+    ): Promise<{ depthless: GPURenderPipeline; readOnlyDepth: GPURenderPipeline } | null> => {
+      const module = device.createShaderModule({
+        label: useF16 ? 'sky-rainbow-f16' : 'sky-rainbow-f32',
+        code: buildSkyRainbowShaderWgsl(useF16),
+      });
+      const depthless = await createPipeline(device, {
+        label: 'sky-rainbow',
+        layout: pipelineLayout,
+        vertex: { module, entryPoint: 'vs' },
+        fragment: { module, entryPoint: 'fs', targets },
+        primitive,
+      });
+      if (this.#initToken !== token) return null;
 
-    const readOnlyDepth = await createPipeline(device, {
-      label: 'sky-rainbow (ro-depth)',
-      layout: pipelineLayout,
-      vertex: { module, entryPoint: 'vs', constants: { SR_HW_DEPTH: 1 } },
-      fragment: { module, entryPoint: 'fs', targets },
-      primitive,
-      depthStencil: {
-        format: SCENE_DEPTH_FORMAT,
-        depthWriteEnabled: false,
-        depthCompare: 'greater-equal',
-      },
-    });
-    if (this.#initToken !== token) return;
+      const readOnlyDepth = await createPipeline(device, {
+        label: 'sky-rainbow (ro-depth)',
+        layout: pipelineLayout,
+        vertex: { module, entryPoint: 'vs', constants: { SR_HW_DEPTH: 1 } },
+        fragment: { module, entryPoint: 'fs', targets },
+        primitive,
+        depthStencil: {
+          format: SCENE_DEPTH_FORMAT,
+          depthWriteEnabled: false,
+          depthCompare: 'greater-equal',
+        },
+      });
+      if (this.#initToken !== token) return null;
+      return { depthless, readOnlyDepth };
+    };
+
+    const wantsF16 = Boolean(device.features?.has?.('shader-f16'));
+    let usedF16 = wantsF16;
+    let pair: { depthless: GPURenderPipeline; readOnlyDepth: GPURenderPipeline } | null;
+    try {
+      pair = await compilePair(wantsF16);
+    } catch (err) {
+      if (!wantsF16) throw err;
+      if (this.#initToken !== token) return;
+      usedF16 = false;
+      pair = await compilePair(false);
+    }
+    if (!pair || this.#initToken !== token) return;
+    const { depthless, readOnlyDepth } = pair;
 
     let uniformBuffer: GPUBuffer | null = null;
     try {
@@ -234,7 +265,9 @@ export class SkyRainbowPass implements RenderPass {
     this.#uniformBuffer = uniformBuffer;
     this.#pipeline = depthless;
     this.#readOnlyDepthPipeline = readOnlyDepth;
-    this.#usedF16 = useF16;
+    this.#usedF16 = usedF16;
+    this.#hasUploadedUniforms = false;
+    this.lastUploadedBytes = 0;
   }
 
   setRing(ring: RingSpec): void {
@@ -246,12 +279,19 @@ export class SkyRainbowPass implements RenderPass {
     this.lastCoalesced = false;
     this.lastStrength = 0;
     this.lastSunElevRad = 0;
+    this.lastUploadedBytes = 0;
 
     const device = this.#device;
     const pipeline = this.#pipeline;
     const layout = this.#layout;
     const uniformBuffer = this.#uniformBuffer;
     const ring = this.#ring;
+    const shared = (ctx as HifiFrameContext | undefined)?.sharedColorPass;
+    const sharedPipe =
+      pipeline !== null
+        ? resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline)
+        : null;
+    const hasShared = Boolean(shared?.encoder && sharedPipe);
     if (
       !device ||
       !pipeline ||
@@ -259,9 +299,9 @@ export class SkyRainbowPass implements RenderPass {
       !uniformBuffer ||
       !ring ||
       !ctx?.view ||
-      !ctx.colorView ||
       !ctx.depthView ||
-      !ctx.encoder
+      (!hasShared &&
+        (!ctx.colorView || !ctx.encoder || typeof ctx.encoder.beginRenderPass !== 'function'))
     ) {
       this.lastSkipReason = 'uninitialized';
       return;
@@ -304,15 +344,23 @@ export class SkyRainbowPass implements RenderPass {
       return;
     }
 
-    const shared = (ctx as HifiFrameContext).sharedColorPass;
-    const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
-    const hasShared = Boolean(shared?.encoder && sharedPipe);
-    if (!hasShared && typeof ctx.encoder.beginRenderPass !== 'function') {
-      this.lastSkipReason = 'uninitialized';
-      return;
+    let uniformsDirty = !this.#hasUploadedUniforms;
+    if (!uniformsDirty) {
+      for (let i = 0; i < SKY_RAINBOW_UNIFORM_FLOATS; i++) {
+        if (this.#uniformsU32[i] !== this.#lastUploadedUniforms[i]) {
+          uniformsDirty = true;
+          break;
+        }
+      }
     }
-
-    device.queue.writeBuffer(uniformBuffer, 0, this.#uniforms);
+    if (uniformsDirty) {
+      device.queue.writeBuffer(uniformBuffer, 0, this.#uniforms);
+      for (let i = 0; i < SKY_RAINBOW_UNIFORM_FLOATS; i++) {
+        this.#lastUploadedUniforms[i] = this.#uniformsU32[i] ?? 0;
+      }
+      this.#hasUploadedUniforms = true;
+      this.lastUploadedBytes = SKY_RAINBOW_UNIFORM_BYTES;
+    }
 
     if (!this.#bindGroup || this.#boundDepthView !== ctx.depthView) {
       this.#bindGroup = device.createBindGroup({
@@ -377,11 +425,13 @@ export class SkyRainbowPass implements RenderPass {
     this.#depth.view = undefined as unknown as GPUTextureView;
     this.#device = null;
     this.#usedF16 = false;
+    this.#hasUploadedUniforms = false;
     this.lastDrawCalls = 0;
     this.lastCoalesced = false;
     this.lastStrength = 0;
     this.lastSunElevRad = 0;
     this.lastSkipReason = 'uninitialized';
+    this.lastUploadedBytes = 0;
     safeDestroy(uniformBuffer);
   }
 }

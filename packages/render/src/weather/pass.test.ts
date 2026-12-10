@@ -1,9 +1,14 @@
-import type { FrameContext } from '@arcward/core';
+import type { FrameContext, RingSpec } from '@arcward/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { FakeView } from '../frame/testing.ts';
-import createWeatherPass, { type WeatherPass } from './pass.ts';
+import { wrapWeatherAbsS } from './model.ts';
+import createWeatherPass, {
+  WEATHER_SHADER_F16_WGSL,
+  WEATHER_SHADER_WGSL,
+  type WeatherPass,
+} from './pass.ts';
 
 function makeMockGpu() {
   const writeBuffer = vi.fn();
@@ -113,6 +118,88 @@ describe('WeatherPass encode pre-writeBuffer & target guards', () => {
     expect(pass.lastCoalesced).toBe(true);
     expect(gpu.writeBuffer).toHaveBeenCalledTimes(1);
     expect(gpu.sharedEncoder.draw).toHaveBeenCalledWith(3, 1);
+
+    pass.destroy();
+  });
+
+  it('hardens Metal 3 WGSL (zero bare normalize), numeric WebGPU bitflags, overflow-safe wrapWeatherAbsS, f16 fallback & 0-byte upload dedup', async () => {
+    for (const src of [WEATHER_SHADER_WGSL, WEATHER_SHADER_F16_WGSL]) {
+      const code = src.replace(/\/\/[^\n]*/g, '');
+      expect(code).toContain('wxSafeNorm3');
+      expect(code).toContain('wxSafeF16Vec3');
+      expect(code).toContain('WEATHER_HDR_CAP_F32');
+      expect(code).not.toMatch(/\bnormalize\s*\(/);
+      expect(code).not.toMatch(/\bpow\s*\(/);
+    }
+
+    const C = 20_480;
+    const hugeTs0 = 5 * 2 ** 1018;
+    const wrappedHuge = wrapWeatherAbsS(hugeTs0, 88.25, C);
+    expect(Number.isFinite(wrappedHuge)).toBe(true);
+    expect(wrappedHuge).toBeGreaterThanOrEqual(0);
+    expect(wrappedHuge).toBeLessThan(C);
+    expect(Object.is(wrapWeatherAbsS(0, -0, C), 0)).toBe(true);
+
+    // Works with zero WebGPU globals stubbed AND falls back cleanly when shader-f16 pipeline fails
+    vi.unstubAllGlobals();
+    const gpu = makeMockGpu();
+    let attempts = 0;
+    const fallbackDevice = {
+      ...gpu.device,
+      features: new Set(['shader-f16']),
+      createRenderPipelineAsync: vi.fn(async () => {
+        attempts++;
+        if (attempts === 1) throw new Error('simulated f16 compile error');
+        return {} as GPURenderPipeline;
+      }),
+    } as unknown as GPUDevice;
+
+    const pass = createWeatherPass() as WeatherPass;
+    const ring: RingSpec = {
+      ...debugRing(),
+      star: undefined as unknown as RingSpec['star'],
+    };
+    await pass.init(fallbackDevice, ring);
+    expect(pass.usingF16).toBe(false);
+
+    pass.setReducedMotion(true);
+    pass.setDebugOverride({
+      precipKind: 'rain',
+      precipRate: 0.75,
+      wetSurface: 0.35,
+      lightningFlash: 0,
+    });
+    const view = new FakeView();
+    view.set({ ts0: hugeTs0, s: 120, u: 0, h: 10 }, true);
+    const ctx: HifiFrameContext = {
+      device: fallbackDevice,
+      encoder: undefined as unknown as GPUCommandEncoder,
+      colorView: undefined as unknown as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      view: view as unknown as FrameContext['view'],
+      origin: { absS: 0, u: 0, h: 10 },
+      ring,
+      timeS: 10,
+      dtS: 1 / 60,
+      quality: 'high',
+      width: 1280,
+      height: 720,
+      sharedColorPass: {
+        hasDepth: false,
+        encoder: gpu.sharedEncoder as unknown as GPURenderPassEncoder,
+      },
+    };
+    pass.encode(ctx);
+    expect(pass.lastDrawn).toBe(true);
+    expect(pass.lastUploadedBytes).toBe(96);
+    expect(gpu.writeBuffer).toHaveBeenCalledTimes(1);
+
+    // Steady reducedMotion frame -> exact 0 uploaded bytes
+    pass.encode({ ...ctx, timeS: 55 });
+    expect(pass.lastDrawn).toBe(true);
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(gpu.writeBuffer).toHaveBeenCalledTimes(1);
 
     pass.destroy();
   });

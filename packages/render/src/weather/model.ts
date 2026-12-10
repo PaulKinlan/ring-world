@@ -1,4 +1,4 @@
-import { floorMod, type RingSpec } from '@arcward/core';
+import { floorMod, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
 import type {
   PrecipKind,
@@ -44,11 +44,62 @@ function hashU32(a: number, b: number): number {
   return h / 4294967296;
 }
 
+function normalizeZero(v: number): number {
+  return v === 0 ? 0 : v;
+}
+
+function mulModFinite(a: number, b: number, mod: number): number {
+  const aMod = floorMod(a, mod);
+  const bMod = floorMod(b, mod);
+  const direct = aMod * bMod;
+  if (Number.isFinite(direct)) {
+    return normalizeZero(floorMod(direct, mod));
+  }
+  const bInt = Math.trunc(bMod);
+  let res = normalizeZero(floorMod(aMod * (bMod - bInt), mod));
+  let cur = aMod;
+  let rem = bInt;
+  while (rem > 0) {
+    if (rem % 2 === 1) {
+      res = floorMod(res + cur, mod);
+    }
+    rem = Math.floor(rem / 2);
+    if (rem > 0) {
+      cur = floorMod(cur + cur, mod);
+    }
+  }
+  return normalizeZero(res);
+}
+
+/**
+ * Overflow-safe circumferential wrap `(ts0 * TILE_BASE_M + s) mod circumferenceM`
+ * without forming `ts0 * TILE_BASE_M` directly (stays exact even near `Number.MAX_VALUE`).
+ */
+export function wrapWeatherAbsS(ts0: number, s: number, circumferenceM: number): number {
+  const safeTs0 = Number.isFinite(ts0) ? ts0 : 0;
+  const safeS = Number.isFinite(s) ? s : 0;
+  if (!Number.isFinite(circumferenceM) || circumferenceM <= 0) {
+    const raw = safeTs0 * TILE_BASE_M + safeS;
+    return Number.isFinite(raw) ? normalizeZero(raw) : 0;
+  }
+  const tsMod = mulModFinite(safeTs0, TILE_BASE_M, circumferenceM);
+  const sMod = floorMod(safeS, circumferenceM);
+  return normalizeZero(floorMod(tsMod + sMod, circumferenceM));
+}
+
 /** Deterministic unit scalar `[0, 1)` from a 64-bit ring seed. */
-export function weatherSeedUnit(seed: bigint): number {
-  const lo = Number(seed & 0xffffffffn) >>> 0;
-  const hi = Number((seed >> 32n) & 0xffffffffn) >>> 0;
-  return hashU32(lo, hi);
+export function weatherSeedUnit(seed: bigint | number | undefined): number {
+  if (typeof seed === 'bigint') {
+    const lo = Number(seed & 0xffffffffn) >>> 0;
+    const hi = Number((seed >> 32n) & 0xffffffffn) >>> 0;
+    return hashU32(lo, hi);
+  }
+  if (typeof seed === 'number' && Number.isFinite(seed)) {
+    const lo = Math.trunc(seed) >>> 0;
+    const hi = Math.floor(Math.abs(seed) / 4294967296) >>> 0;
+    return hashU32(lo, hi);
+  }
+  return hashU32(0x12345678, 0x9abcdef0);
 }
 
 export function precipKindToCode(kind: PrecipKind): 0 | 1 | 2 | 3 {
@@ -148,8 +199,9 @@ export function evaluateWeatherVisualInto(
   const safePitch = Number.isFinite(pitchRad)
     ? clamp(pitchRad, -Math.PI * 0.49, Math.PI * 0.49)
     : 0;
-  const atmoDensity = clamp01(ring.atmosphere.density);
-  const scaleH = EARTH_SCALE_HEIGHT_M / Math.max(0.05, ring.gravityG);
+  const atmoDensity = clamp01(ring.atmosphere?.density ?? 0);
+  const gravityG = Number.isFinite(ring.gravityG) ? ring.gravityG : 1;
+  const scaleH = EARTH_SCALE_HEIGHT_M / Math.max(0.05, gravityG);
   const expDensity = Math.exp(-Math.max(0, safeH) / scaleH);
   const rawAirDensity = atmoDensity <= 0 ? 0 : expDensity * Math.min(1, atmoDensity);
 
@@ -277,7 +329,7 @@ export function evaluateWeatherVisualInto(
   out.lightningFlash = lightningFlash;
   out.airDensity = effectiveAir;
   out.stormIntensity = Number.isFinite(stormDistM) ? 1 - smoothstep(2_000, 32_000, stormDistM) : 0;
-  out.hazeStrength = clamp01(ring.atmosphere.haze * 0.5 + rate * 0.35);
+  out.hazeStrength = clamp01((ring.atmosphere?.haze ?? 0) * 0.5 + rate * 0.35);
   out.coupledStrength = coupledStrength;
   out.stormAzRad = stormAzRad;
   return out;
@@ -315,9 +367,9 @@ export function packWeatherUniforms(
   out[11] = safeSeed;
 
   // tint: starlight-coupled RGB precipitation albedo + haze strength
-  const sr = clamp(Number.isFinite(starColor[0]) ? starColor[0] : 1, 0.25, 1.5);
-  const sg = clamp(Number.isFinite(starColor[1]) ? starColor[1] : 1, 0.25, 1.5);
-  const sb = clamp(Number.isFinite(starColor[2]) ? starColor[2] : 1, 0.25, 1.5);
+  const sr = clamp(Number.isFinite(starColor?.[0]) ? (starColor?.[0] ?? 1) : 1, 0.25, 1.5);
+  const sg = clamp(Number.isFinite(starColor?.[1]) ? (starColor?.[1] ?? 1) : 1, 0.25, 1.5);
+  const sb = clamp(Number.isFinite(starColor?.[2]) ? (starColor?.[2] ?? 1) : 1, 0.25, 1.5);
   if (visual.precipKindCode === 3) {
     // Warm golden-ochre blown sand/dust sheet.
     out[12] = 0.82 * sr;
