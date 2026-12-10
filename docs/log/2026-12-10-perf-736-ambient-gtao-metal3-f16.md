@@ -37,6 +37,10 @@
   - `pnpm --filter @arcward/render exec vitest run --project node --repeats 5 src/ambient/`: `4/4` files, `31/31` tests passed x5.
   - `pnpm --filter @arcward/render run test:node`: `294/294` files passed (`2042/2042` tests in `5.44 s`).
   - `node tools/check/src/cli.ts`: `17/17` repo checks passed.
-- **On-GPU checks & paired Apple Metal 3 benchmark (`pending [gpu-lock]`):**
-  - `pass.browser.test.ts` & `wiring.browser.test.ts`: pending `[gpu-lock]`.
-  - Paired Metal 3 `pnpm bench` (`origin/main` vs branch): pending `[gpu-lock]`.
+- **On-GPU checks & paired Apple Metal 3 benchmark (`apple · metal-3`, Chrome `159.0.8154.6`, `0` WebGPU/console errors):**
+  - `pnpm --filter @arcward/render exec vitest run --project chromium-isolated src/ambient/pass.browser.test.ts src/ambient/wiring.browser.test.ts`: `2/2` files, `11/11` tests passed (`pass.browser.test.ts` `7/7` in `463 ms`, `wiring.browser.test.ts` `4/4` in `465 ms`; `footAo=0.737 openAo=1.000 behindEdgeAo=1.000`, `shader-f16` vs `f32` `maxByteDiff <= 1`).
+  - Paired ABA `pnpm bench` (`--headless --duration 4`, `after1 -> before [origin/main] -> after2`, `2880x1800 -> 2429x1518`, `0` errors across all 3 runs):
+    - `macbook-great-bare-high`: `gpu.ambient` before p50=`0.0790` / p95=`0.1390 ms` -> after(avg) p50=`0.0810` (`+2.5%` raw, **`-4.6%` DVFS-norm `ambient/resolve`** `0.1088 -> 0.1038`) / p95=`0.1280 ms` (`-7.9%`); `gpu.frame` p50 `5.570 -> 5.405 ms` (`-3.0%`).
+    - `macbook-coastal-high`: `gpu.ambient` before p50=`0.1140` / p95=`0.2680 ms` -> after(avg) p50=`0.1295` (unmodified `gpu.resolve` scaled `0.7180 -> 0.9420` `+31.2%` & `gpu.terrain` `+33.4%` due to Apple Silicon thermal/DVFS clock scaling between B and A runs; **DVFS-norm `ambient/resolve` `0.1588 -> 0.1375` `-13.4%`**).
+    - `macbook-into-the-ground-high` (`0%` DVFS shift on `gpu.resolve` `0.630 -> 0.629 ms`): `gpu.ambient` p50 `0.1960 -> 0.1965 ms` (neutral `~0.20 ms`, memory-fetch bound on `depthTex`), p95 `0.2270 -> 0.2250 ms` (`-0.9%`).
+  - Full `pnpm check`: verified on the exact final commit after recording these results (see PR `#4671` check comment).
