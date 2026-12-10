@@ -319,4 +319,40 @@ describe('review edge cases', () => {
       }),
     ).toBe('/r/x?ends=caps');
   });
+
+  it('parses protocol-relative /r/ and /w/ origins, bounds formatAddress sector/look/arrays, and fast-rejects huge sectors', () => {
+    const protoRel = ok(
+      '//arcward.app/r/island-three/tavu-mirel/12.5,-4?ends=caps&bands=6&gen=oneill-banded-v1#spot',
+    );
+    expect(formatAddress(protoRel)).toBe(
+      '/r/island-three/tavu-mirel/12.5,-4?gen=oneill-banded-v1&ends=caps&bands=6',
+    );
+    expect(formatAddress(ok('//arcward.app/w/island-three?ends=caps&bands=12'))).toBe(
+      '/w/island-three?ends=caps&bands=12',
+    );
+    // Double-slash inside path still fails as empty segment.
+    expect(parseAddress('/r//tavu-mirel')).toEqual({ error: 'empty path segment' });
+
+    expect(
+      formatAddress({
+        ring: 'x',
+        sector: 'a'.repeat(80),
+        x: 1,
+        y: 2,
+        look: [10, 20, 30] as unknown as [number, number],
+        overrides: [] as unknown as WorldAddress['overrides'],
+        flags: [],
+      }),
+    ).toBe('/r/x');
+
+    const arr = Object.assign([], { ring: 'x', shared: true }) as unknown as WorldAddress;
+    expect(isSharedAddress(arr)).toBe(false);
+    expect(() => formatAddress(arr)).toThrow(RangeError);
+    expect(() => toSharedAddress(arr)).toThrow(RangeError);
+    expect(() => toUntouchedAddress(arr)).toThrow(RangeError);
+    expect(() => toggleSharedAddress(arr)).toThrow(RangeError);
+
+    expect(decodeSector(`${'ba'.repeat(1000)}-${'ba'.repeat(1000)}`)).toBeNull();
+    expect(wordToNumber('ba'.repeat(1000), 4)).toBeNull();
+  });
 });

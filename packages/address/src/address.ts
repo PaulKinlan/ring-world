@@ -164,6 +164,10 @@ export function parseAddress(pathAndQuery: string): WorldAddress | { error: stri
   }
   const origin = /^[a-z][a-z0-9+.-]*:\/\/[^/?#]*/i.exec(input);
   if (origin) input = input.slice(origin[0].length);
+  else {
+    const protoRel = /^\/\/[^/?#]+(?=\/[rw](?:\/|$))/i.exec(input);
+    if (protoRel) input = input.slice(protoRel[0].length);
+  }
   const hash = input.indexOf('#');
   if (hash >= 0) input = input.slice(0, hash);
   const q = input.indexOf('?');
@@ -277,7 +281,7 @@ function formatPositiveOverride(v: number | undefined, dp: number, scale = 1): s
  * `ends: 'rim'` / `bands: 1` are omitted when equal to their defaults.
  */
 export function formatAddress(a: WorldAddress): string {
-  if (!a || typeof a !== 'object') {
+  if (!a || typeof a !== 'object' || Array.isArray(a)) {
     throw new RangeError('formatAddress: address must be an object');
   }
   const ring = normaliseRingName(a.ring);
@@ -287,7 +291,10 @@ export function formatAddress(a: WorldAddress): string {
   const prefix = a.shared === true ? 'w' : 'r';
   let path = `/${prefix}/${encodeURIComponent(ring)}`;
   const rawSector = typeof a.sector === 'string' ? a.sector.trim().toLowerCase() : undefined;
-  const sector = rawSector && SECTOR_TOKEN.test(rawSector) ? rawSector : undefined;
+  const sector =
+    rawSector && rawSector.length <= MAX_TOKEN_LENGTH && SECTOR_TOKEN.test(rawSector)
+      ? rawSector
+      : undefined;
   if (sector) {
     path += `/${sector}`;
     if (
@@ -308,6 +315,7 @@ export function formatAddress(a: WorldAddress): string {
   }
   if (
     Array.isArray(a.look) &&
+    a.look.length === 2 &&
     Number.isFinite(a.look[0]) &&
     Math.abs(a.look[0]) <= MAX_ABS &&
     Number.isFinite(a.look[1])
@@ -320,7 +328,10 @@ export function formatAddress(a: WorldAddress): string {
   }
   const gen = normaliseGen(a.gen);
   if (gen) q.push(`gen=${gen}`);
-  const o: RingOverrides = a.overrides && typeof a.overrides === 'object' ? a.overrides : {};
+  const o: RingOverrides =
+    a.overrides && typeof a.overrides === 'object' && !Array.isArray(a.overrides)
+      ? a.overrides
+      : {};
   const ringClass = className(o.ringClass ?? null);
   if (ringClass) q.push(`class=${ringClass}`);
   const radiusStr = formatPositiveOverride(o.radiusM, 3, 1000);
@@ -364,12 +375,12 @@ export function formatAddress(a: WorldAddress): string {
 
 /** Returns `true` when `a` addresses a ring's canonical shared world (`/w/`). */
 export function isSharedAddress(a: WorldAddress | null | undefined): boolean {
-  return Boolean(a && typeof a === 'object' && a.shared === true);
+  return Boolean(a && typeof a === 'object' && !Array.isArray(a) && a.shared === true);
 }
 
 /** Returns a shallow copy of `a` addressing the ring's canonical shared world (`/w/`). */
 export function toSharedAddress(a: WorldAddress): WorldAddress {
-  if (!a || typeof a !== 'object') {
+  if (!a || typeof a !== 'object' || Array.isArray(a)) {
     throw new RangeError('toSharedAddress: address must be an object');
   }
   return { ...a, shared: true };
@@ -380,7 +391,7 @@ export function toSharedAddress(a: WorldAddress): WorldAddress {
  * omitting `shared` so the object matches canonical `parseAddress('/r/...')` output.
  */
 export function toUntouchedAddress(a: WorldAddress): WorldAddress {
-  if (!a || typeof a !== 'object') {
+  if (!a || typeof a !== 'object' || Array.isArray(a)) {
     throw new RangeError('toUntouchedAddress: address must be an object');
   }
   const { shared: _shared, ...rest } = a;
@@ -389,7 +400,7 @@ export function toUntouchedAddress(a: WorldAddress): WorldAddress {
 
 /** Switches an address between untouched (`/r/`) and shared-world (`/w/`) at the same spot. */
 export function toggleSharedAddress(a: WorldAddress): WorldAddress {
-  if (!a || typeof a !== 'object') {
+  if (!a || typeof a !== 'object' || Array.isArray(a)) {
     throw new RangeError('toggleSharedAddress: address must be an object');
   }
   return a.shared === true ? toUntouchedAddress(a) : toSharedAddress(a);
