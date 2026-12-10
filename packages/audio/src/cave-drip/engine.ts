@@ -20,6 +20,11 @@ import {
   mergeCaveDripSample,
   sanitizeCaveDripSample,
 } from './types.ts';
+import {
+  CAVE_DRIP_WASM_MAX_FRAMES,
+  type CaveDripWasmKernel,
+  getCaveDripWasmKernel,
+} from './wasm/index.ts';
 
 const SILENT_ENV_EPS = 1e-6;
 const SMOOTH_TAU_S = 0.045;
@@ -246,6 +251,29 @@ export class CaveDripEngine {
     const targetDraft = t.active ? t.cavernDraft : 0;
     const targetHum = t.active ? t.undercroftHum : 0;
     const targetGain = t.active ? t.masterGain : 0;
+    const masterGainFloor = activeVoices > 0 ? t.masterGain : 0;
+
+    const kernel = getCaveDripWasmKernel();
+    if (kernel !== null) {
+      this.#renderBlockWasm(
+        kernel,
+        outL,
+        outR,
+        n,
+        alpha,
+        dt,
+        mono,
+        t.active,
+        targetDraft,
+        targetHum,
+        targetGain,
+        masterGainFloor,
+        humHzA * dt,
+        humHzB * dt,
+        0.14 * rateScale * dt,
+      );
+      return;
+    }
 
     let peak = this.#peakAbs;
 
@@ -310,7 +338,7 @@ export class CaveDripEngine {
         this.#voiceAmp[k] = amp * (this.#voiceDecay[k] ?? 0.995);
       }
 
-      const master = Math.max(this.#gainEnv, activeVoices > 0 ? t.masterGain : 0);
+      const master = Math.max(this.#gainEnv, masterGainFloor);
       const finalL = flushDenormal(softClip(l * master));
       const finalR = flushDenormal(softClip(r * master));
 
@@ -336,5 +364,113 @@ export class CaveDripEngine {
     this.#draftBpL.flush();
     this.#draftBpR.flush();
     this.#rumbleLp.flush();
+  }
+
+  #renderBlockWasm(
+    kernel: CaveDripWasmKernel,
+    outL: Float32Array,
+    outR: Float32Array | null | undefined,
+    frames: number,
+    alpha: number,
+    dt: number,
+    mono: boolean,
+    active: boolean,
+    targetDraft: number,
+    targetHum: number,
+    targetGain: number,
+    masterGainFloor: number,
+    humHzADt: number,
+    humHzBDt: number,
+    humLfoDt: number,
+  ): void {
+    const sf = kernel.stateF64;
+    const si = kernel.stateI32;
+
+    sf[0] = alpha;
+    sf[1] = dt;
+    sf[2] = this.#sr * 0.4;
+    sf[3] = targetDraft;
+    sf[4] = targetHum;
+    sf[5] = targetGain;
+    sf[6] = masterGainFloor;
+    sf[7] = humHzADt;
+    sf[8] = humHzBDt;
+    sf[9] = humLfoDt;
+    sf[10] = this.#draftBpL.a1;
+    sf[11] = this.#draftBpL.a2;
+    sf[12] = this.#draftBpL.a3;
+    sf[13] = this.#draftBpR.a1;
+    sf[14] = this.#draftBpR.a2;
+    sf[15] = this.#draftBpR.a3;
+    sf[16] = this.#rumbleLp.a1;
+    sf[17] = this.#rumbleLp.a2;
+    sf[18] = this.#rumbleLp.a3;
+
+    sf[19] = this.#draftEnv;
+    sf[20] = this.#humEnv;
+    sf[21] = this.#gainEnv;
+    sf[22] = this.#humPhaseA;
+    sf[23] = this.#humPhaseB;
+    sf[24] = this.#humLfoPhase;
+    sf[25] = this.#draftBpL.ic1;
+    sf[26] = this.#draftBpL.ic2;
+    sf[27] = this.#draftBpR.ic1;
+    sf[28] = this.#draftBpR.ic2;
+    sf[29] = this.#rumbleLp.ic1;
+    sf[30] = this.#rumbleLp.ic2;
+    sf[31] = this.#peakAbs;
+
+    si[0] = this.#rng.rng | 0;
+    si[1] = mono ? 1 : 0;
+    si[2] = active ? 1 : 0;
+    si[3] = 0;
+
+    const vKind = kernel.voiceKindI32;
+    const vAmp = kernel.voiceAmpF32;
+    const vDecay = kernel.voiceDecayF32;
+    const vPanL = kernel.voicePanLF32;
+    const vPanR = kernel.voicePanRF32;
+    const vPhase = kernel.voicePhaseF64;
+    const vFreq = kernel.voiceFreqF64;
+    const vSweep = kernel.voiceSweepF64;
+
+    for (let k = 0; k < CAVE_DRIP_MAX_VOICES; k++) {
+      vKind[k] = this.#voiceKind[k] ?? 0;
+      vAmp[k] = this.#voiceAmp[k] ?? 0;
+      vDecay[k] = this.#voiceDecay[k] ?? 0.995;
+      vPanL[k] = this.#voicePanL[k] ?? Math.SQRT1_2;
+      vPanR[k] = this.#voicePanR[k] ?? Math.SQRT1_2;
+      vPhase[k] = this.#voicePhase[k] ?? 0;
+      vFreq[k] = this.#voiceFreq[k] ?? 900;
+      vSweep[k] = this.#voiceSweep[k] ?? 0;
+    }
+
+    for (let offset = 0; offset < frames; offset += CAVE_DRIP_WASM_MAX_FRAMES) {
+      const chunk = Math.min(CAVE_DRIP_WASM_MAX_FRAMES, frames - offset);
+      const flushEnd = offset + chunk >= frames ? 1 : 0;
+      kernel.renderBlock(chunk, flushEnd);
+      kernel.copyOutputs(outL, outR, offset, chunk);
+    }
+
+    this.#draftEnv = sf[19] ?? 0;
+    this.#humEnv = sf[20] ?? 0;
+    this.#gainEnv = sf[21] ?? 0;
+    this.#humPhaseA = sf[22] ?? 0;
+    this.#humPhaseB = sf[23] ?? 0;
+    this.#humLfoPhase = sf[24] ?? 0;
+    this.#draftBpL.ic1 = sf[25] ?? 0;
+    this.#draftBpL.ic2 = sf[26] ?? 0;
+    this.#draftBpR.ic1 = sf[27] ?? 0;
+    this.#draftBpR.ic2 = sf[28] ?? 0;
+    this.#rumbleLp.ic1 = sf[29] ?? 0;
+    this.#rumbleLp.ic2 = sf[30] ?? 0;
+    this.#peakAbs = sf[31] ?? 0;
+    this.#rng.rng = (si[0] ?? 1) >>> 0;
+
+    for (let k = 0; k < CAVE_DRIP_MAX_VOICES; k++) {
+      this.#voiceAmp[k] = vAmp[k] ?? 0;
+      this.#voicePhase[k] = vPhase[k] ?? 0;
+      this.#voiceFreq[k] = vFreq[k] ?? 900;
+    }
   }
 }

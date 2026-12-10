@@ -22,4 +22,9 @@ export {
   normalizeCaveDripSeed,
   sanitizeCaveDripSample,
 } from './types.ts';
+export {
+  isCaveDripWasmAvailable,
+  isCaveDripWasmEnabled,
+  setCaveDripWasmEnabled,
+} from './wasm/index.ts';
 export type { CaveDripWorkletMessage } from './worklet.ts';
