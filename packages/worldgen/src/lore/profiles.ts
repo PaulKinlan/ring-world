@@ -3,6 +3,7 @@
 // Pure deterministic TypeScript — zero banned `Math.*`, zero changes to canonical `'ring-v1'`
 // golden history or inscription hashes.
 import type { RingSpec } from '@arcward/core';
+import { hasByLineage, lineageValues, resolveByLineage } from '../generators/lineage.ts';
 import { resolveLoreOptionBBandPairs } from './option-b.ts';
 import type { BuilderStyleFamily, LoreConceptId } from './types.ts';
 
@@ -233,7 +234,7 @@ const GENERATOR_LORE_PROFILES: Readonly<Record<string, GeneratorLoreProfile>> = 
 });
 
 const LORE_PROFILE_LIST: readonly GeneratorLoreProfile[] = Object.freeze(
-  Object.values(GENERATOR_LORE_PROFILES).sort((a, b) =>
+  lineageValues(GENERATOR_LORE_PROFILES, 'generatorId').sort((a, b) =>
     a.generatorId < b.generatorId ? -1 : a.generatorId > b.generatorId ? 1 : 0,
   ),
 );
@@ -249,10 +250,8 @@ export function resolveGeneratorLoreProfile(generatorId?: string): GeneratorLore
   if (trimmed.length === 0) return NEUTRAL_LORE_PROFILE;
   const lower = trimmed.toLowerCase();
   if (lower === 'ring-v1') return NEUTRAL_LORE_PROFILE;
-  if (Object.hasOwn(GENERATOR_LORE_PROFILES, lower)) {
-    const known = GENERATOR_LORE_PROFILES[lower];
-    if (known) return known;
-  }
+  const known = resolveByLineage(GENERATOR_LORE_PROFILES, lower, 'generatorId');
+  if (known) return known;
   return Object.freeze({
     ...NEUTRAL_LORE_PROFILE,
     generatorId: trimmed,
@@ -281,7 +280,7 @@ export function resolveLoreProfileForSpec(
 export function hasCuratedLoreProfile(generatorId?: string): boolean {
   if (typeof generatorId !== 'string') return false;
   const lower = generatorId.trim().toLowerCase();
-  return lower.length > 0 && Object.hasOwn(GENERATOR_LORE_PROFILES, lower);
+  return lower.length > 0 && hasByLineage(GENERATOR_LORE_PROFILES, lower);
 }
 
 /** Lists all curated generator lore profiles in deterministic sorted ID order. */

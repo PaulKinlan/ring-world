@@ -2,6 +2,7 @@
 // climate profiles across all 26 built-in pluggable world generators.
 // Pure deterministic arithmetic via @arcward/core (zero Math.sin/cos/exp/pow).
 import { floorMod, type RingSpec, TILE_BASE_M } from '@arcward/core';
+import { hasByLineage, resolveByLineage } from '../generators/lineage.ts';
 
 /** Default normalized circumferential safety margin around Option B mullion seams (`1.5%`). */
 export const ONEILL_CLIMATE_WINDOW_MARGIN_FRAC = 0.015;
@@ -222,9 +223,7 @@ export function resolveGeneratorClimateProfile(generatorId?: string): GeneratorC
   if (typeof generatorId !== 'string') return NEUTRAL_CLIMATE_PROFILE;
   const clean = generatorId.trim().toLowerCase();
   if (!clean || clean === 'ring-v1') return NEUTRAL_CLIMATE_PROFILE;
-  const known = Object.hasOwn(GENERATOR_CLIMATE_PROFILES, clean)
-    ? GENERATOR_CLIMATE_PROFILES[clean]
-    : undefined;
+  const known = resolveByLineage(GENERATOR_CLIMATE_PROFILES, clean, 'generatorId');
   if (known) return known;
   return {
     ...NEUTRAL_CLIMATE_PROFILE,
@@ -237,7 +236,7 @@ export function hasCuratedClimateProfile(generatorId?: string): boolean {
   if (typeof generatorId !== 'string') return false;
   const clean = generatorId.trim().toLowerCase();
   if (!clean) return false;
-  return Object.hasOwn(GENERATOR_CLIMATE_PROFILES, clean);
+  return hasByLineage(GENERATOR_CLIMATE_PROFILES, clean);
 }
 
 /**

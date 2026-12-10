@@ -3,6 +3,7 @@
 // Pure TypeScript — zero banned `Math.*`, zero changes to canonical `'ring-v1'` lattice or
 // route golden fingerprints.
 import type { RingSpec } from '@arcward/core';
+import { hasByLineage, lineageValues, resolveByLineage } from '../generators/lineage.ts';
 import { resolveTransitOptionBBandPairs } from './option-b.ts';
 import type { TransitStationKind } from './types.ts';
 
@@ -267,7 +268,7 @@ const GENERATOR_TRANSIT_PROFILES: Readonly<Record<string, GeneratorTransitProfil
 );
 
 const TRANSIT_PROFILE_LIST: readonly GeneratorTransitProfile[] = Object.freeze(
-  Object.values(GENERATOR_TRANSIT_PROFILES).sort((a, b) =>
+  lineageValues(GENERATOR_TRANSIT_PROFILES, 'generatorId').sort((a, b) =>
     a.generatorId < b.generatorId ? -1 : a.generatorId > b.generatorId ? 1 : 0,
   ),
 );
@@ -282,10 +283,8 @@ export function resolveGeneratorTransitProfile(generatorId?: string): GeneratorT
   if (trimmed.length === 0) return NEUTRAL_TRANSIT_PROFILE;
   const lower = trimmed.toLowerCase();
   if (lower === 'ring-v1') return NEUTRAL_TRANSIT_PROFILE;
-  if (Object.hasOwn(GENERATOR_TRANSIT_PROFILES, lower)) {
-    const known = GENERATOR_TRANSIT_PROFILES[lower];
-    if (known) return known;
-  }
+  const known = resolveByLineage(GENERATOR_TRANSIT_PROFILES, lower, 'generatorId');
+  if (known) return known;
   return Object.freeze({
     ...NEUTRAL_TRANSIT_PROFILE,
     generatorId: trimmed,
@@ -314,7 +313,7 @@ export function resolveTransitProfileForSpec(
 export function hasCuratedTransitProfile(generatorId?: string): boolean {
   if (typeof generatorId !== 'string') return false;
   const lower = generatorId.trim().toLowerCase();
-  return lower.length > 0 && Object.hasOwn(GENERATOR_TRANSIT_PROFILES, lower);
+  return lower.length > 0 && hasByLineage(GENERATOR_TRANSIT_PROFILES, lower);
 }
 
 /** Lists all curated generator transit profiles in deterministic sorted ID order. */
