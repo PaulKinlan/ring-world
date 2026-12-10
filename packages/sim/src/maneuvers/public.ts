@@ -12,6 +12,7 @@ export {
   recordBoostGatePass,
   resetCraftManeuverState,
   stepCraftManeuvers,
+  stepCraftManeuversBatch,
   stepCraftManeuversInto,
   triggerBarrelRoll,
   triggerBoostPulse,
@@ -48,3 +49,4 @@ export {
   type SplitSTurnOptions,
   TROPOPAUSE_SPEED_OF_SOUND_MPS,
 } from './types.ts';
+export { isManeuversWasmActive } from './wasm/runtime.ts';

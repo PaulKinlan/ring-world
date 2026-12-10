@@ -200,6 +200,7 @@ describe('caldera-glow pass & placement', () => {
     expect(f32).not.toContain('enable f16;');
     expect(buildCalderaGlowShaderWgsl(true)).toBe(f16);
     expect(f32).toContain('cylinderCamRelPos(');
+    expect(f32).toContain('exp2(');
     expect(f32).not.toMatch(/\bpow\s*\(/);
     expect(f32).not.toMatch(/\b(dpdx|dpdy|fwidth)\s*\(/);
   });
@@ -276,9 +277,15 @@ describe('caldera-glow pass & placement', () => {
     expect(pass.lastDrawCalls).toBe(0);
     pass.setHeightSampler(volcanicCalderaSampler);
 
-    // 6. Zero viewport
+    // 6. Zero viewport & missing beginRenderPass on non-coalesced encoder
     pass.encode(gpu.makeCtx(volcanicRing, view, { width: 0, height: 720 }));
     expect(pass.lastSkipReason).toBe('zero-viewport');
+    expect(pass.lastDrawCalls).toBe(0);
+
+    const incompleteCtx = gpu.makeCtx(volcanicRing, view, { shared: 'depthless' });
+    (incompleteCtx as { encoder: unknown }).encoder = {};
+    pass.encode(incompleteCtx);
+    expect(pass.lastSkipReason).toBe('uninitialized');
     expect(pass.lastDrawCalls).toBe(0);
 
     expect(gpu.writes.length).toBe(0);

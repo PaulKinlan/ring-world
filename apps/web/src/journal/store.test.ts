@@ -189,7 +189,7 @@ describe('apps/web/src/journal/store (#1109)', () => {
       secondFlushResolved = true;
     });
 
-    await new Promise((r) => setTimeout(r, 10));
+    for (let i = 0; i < 10; i++) await Promise.resolve();
     expect(secondFlushResolved).toBe(false);
 
     releaseFirstWrite();

@@ -8,6 +8,7 @@ export * from './biome-ambience/public.ts';
 export * from './builders-gate/public.ts';
 export * from './building/public.ts';
 export * from './bus/public.ts';
+export * from './cave-drip/public.ts';
 export * from './chimes/public.ts';
 export * from './core/public.ts';
 export * from './craft/public.ts';

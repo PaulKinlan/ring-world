@@ -145,6 +145,13 @@ export const LIVING_EXPLORE_DEFAULT_SPECTACLES: readonly string[] = [
   'brash-ice',
   'reef-jellyfish',
   'lagoon-turtles',
+  // v8 M3/M4/M6 freshly wired zero-HUD render spectacles (+6 -> 73 total)
+  'builders-gate',
+  'rim-launch-plumes',
+  'orbital-relays',
+  'migration-flocks',
+  'rim-wall-plumes',
+  'cloud-glories',
 ];
 
 /**
@@ -207,7 +214,7 @@ export const EXPLORE_PRESET_PACKS: readonly ExploreModePreset[] = [
     id: 'cinematic-explore',
     label: 'Cinematic Explore',
     summary:
-      'Living Explore + HiFi optics, all 67 zero-HUD living sky/sea/shore/habitat spectacles & thermals.',
+      'Living Explore + HiFi optics, all 73 zero-HUD living sky/sea/shore/habitat spectacles & thermals.',
     flags: [
       LIVING_EXPLORE_FLAG,
       'render-hifi',
@@ -285,6 +292,7 @@ export const EXPLORE_PRESET_PACKS: readonly ExploreModePreset[] = [
       'valley-mist',
       'noctilucent',
       'cloud-glory',
+      'cloud-glories',
       'sky-rainbow',
       'sun-glitter',
       'fog-bow',
@@ -342,7 +350,8 @@ export type SpectacleThemeId =
   | 'aurora-night-sky'
   | 'ocean-coastal-life'
   | 'alpine-glacial-volcanic'
-  | 'coral-lagoon-woodland';
+  | 'coral-lagoon-woodland'
+  | 'orbital-rim-megastructures';
 
 export interface SpectacleThemeDef {
   readonly id: SpectacleThemeId;
@@ -351,12 +360,12 @@ export interface SpectacleThemeDef {
   readonly spectacles: readonly string[];
 }
 
-/** Six curated Spectacle Mixer quick-themes (v6 core 5 + v7 Coral Lagoons & Woodlands). */
+/** Seven curated Spectacle Mixer quick-themes (v7 core 6 + v8 Orbital & Rim Megastructures). */
 export const SPECTACLE_THEMES: readonly SpectacleThemeDef[] = [
   {
     id: 'all-living',
     label: 'All Living',
-    summary: 'Enable all 67 zero-HUD living sky, sea, terrain & habitat spectacles.',
+    summary: 'Enable all 73 zero-HUD living sky, sea, terrain & habitat spectacles.',
     spectacles: LIVING_EXPLORE_DEFAULT_SPECTACLES,
   },
   {
@@ -378,6 +387,7 @@ export const SPECTACLE_THEMES: readonly SpectacleThemeDef[] = [
       'anticrepuscular-rays',
       'twilight-arch',
       'cloud-glory',
+      'cloud-glories',
       'sky-rainbow',
       'fog-bow',
       'oneill-mirror-glint',
@@ -487,6 +497,28 @@ export const SPECTACLE_THEMES: readonly SpectacleThemeDef[] = [
       'meadow-fireflies',
       'canyon-shimmer',
       'sky-flocks',
+      'migration-flocks',
+    ],
+  },
+  {
+    id: 'orbital-rim-megastructures',
+    label: 'Orbital & Rim Megastructures',
+    summary:
+      'Builders’ Jump Gate, rim launch & rim-wall plumes, orbital relays, arch optics & O’Neill mirrors.',
+    spectacles: [
+      'builders-gate',
+      'rim-launch-plumes',
+      'rim-wall-plumes',
+      'orbital-relays',
+      'arch-optics',
+      'arch-earthshine',
+      'oneill-mirror-glint',
+      'axial-beams',
+      'endcap-veil',
+      'hero-landmarks',
+      'habitat-lights',
+      'cylinder-cityglow',
+      'cloud-glories',
     ],
   },
 ];
@@ -613,6 +645,13 @@ export const EXPLORE_MODE_CATEGORIES: readonly ExploreModeCategory[] = [
         flag: 'cloud-glory',
         label: 'Aviation Cloud Glory',
         summary: 'Anti-solar concentric diffraction corona ring over cloud decks.',
+        defaultInBundle: true,
+        spectacleGroup: 'sky-optics',
+      },
+      {
+        flag: 'cloud-glories',
+        label: 'Diffractive Cloud Glories',
+        summary: 'Brocken-spectre optical cloud glory coronas above sunlit cloud layers.',
         defaultInBundle: true,
         spectacleGroup: 'sky-optics',
       },
@@ -996,6 +1035,13 @@ export const EXPLORE_MODE_CATEGORIES: readonly ExploreModeCategory[] = [
         spectacleGroup: 'terrain-flora',
       },
       {
+        flag: 'migration-flocks',
+        label: 'Seasonal Migration Flocks',
+        summary: 'Ecology-coupled seasonal bird & glider flocks banking along wind corridors.',
+        defaultInBundle: true,
+        spectacleGroup: 'terrain-flora',
+      },
+      {
         flag: 'hero-landmarks',
         label: 'Hero Landmarks & Beacons',
         summary: 'Seeded Builder monoliths, portal arches & dusk trailhead beacons.',
@@ -1041,6 +1087,34 @@ export const EXPLORE_MODE_CATEGORIES: readonly ExploreModeCategory[] = [
         flag: 'axial-beams',
         label: 'O’Neill Axial Light Beams',
         summary: 'Sweeping volumetric light shafts slanting through 3+3 window bands.',
+        defaultInBundle: true,
+        spectacleGroup: 'habitat',
+      },
+      {
+        flag: 'builders-gate',
+        label: 'Builders’ Jump Gate',
+        summary: 'Colossal inter-ring jump gate megastructure & harmonic orbital aperture.',
+        defaultInBundle: true,
+        spectacleGroup: 'habitat',
+      },
+      {
+        flag: 'rim-launch-plumes',
+        label: 'Rim Launch Plumes',
+        summary: 'High-altitude magnetic rim-wall launch plume vapour ribbons.',
+        defaultInBundle: true,
+        spectacleGroup: 'habitat',
+      },
+      {
+        flag: 'rim-wall-plumes',
+        label: 'Rim-Wall Spill Plumes',
+        summary: 'Atmospheric rim-wall vapour spill plumes venting along distant ring walls.',
+        defaultInBundle: true,
+        spectacleGroup: 'habitat',
+      },
+      {
+        flag: 'orbital-relays',
+        label: 'Orbital Relay Constellation',
+        summary: 'High-altitude sunlit orbital relays & inter-ring beacon flashes.',
         defaultInBundle: true,
         spectacleGroup: 'habitat',
       },
@@ -1149,7 +1223,7 @@ export const EXPLORE_MODE_CATEGORIES: readonly ExploreModeCategory[] = [
       {
         flag: 'world-lab',
         label: 'World Lab',
-        summary: 'Switch Ringworld, O’Neill Banded, Rama & 22+ world generators.',
+        summary: 'Switch Ringworld, O’Neill Banded, Rama & 24+ world generators.',
         defaultInBundle: false,
         spectacleGroup: 'habitat',
       },

@@ -2,7 +2,16 @@ import type { RingSpec } from '@arcward/core';
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { buildDiggingShaderWgsl, DiggingPass } from './pass.ts';
+import {
+  buildDiggingShaderWgsl,
+  createDiggingPass,
+  DIGGING_HDR_CAP,
+  DIGGING_SHADER_F16_WGSL,
+  DIGGING_SHADER_WGSL,
+  DiggingPass,
+  diggingOneillBandPairCount,
+  isDiggingPosInOneillWindow,
+} from './pass.ts';
 import type { DigChunkMesh } from './types.ts';
 import { DIG_FOUNDATION_FLAG } from './types.ts';
 
@@ -990,6 +999,116 @@ describe('DiggingPass Phase 2 WGSL f16 and lazy specialization', () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it('pins DIGGING_HDR_CAP, zero pow(), usingF16 lifecycle, reducedMotion, and multi-tile O’Neill Option B glass-bay exclusion', async () => {
+    expect(DIGGING_HDR_CAP).toBe(8.0);
+    expect(DIGGING_SHADER_WGSL).not.toMatch(/\bpow\s*\(/);
+    expect(DIGGING_SHADER_F16_WGSL).not.toMatch(/\bpow\s*\(/);
+    expect(DIGGING_SHADER_WGSL).toContain('clampDigHdr');
+    expect(DIGGING_SHADER_F16_WGSL).toContain('enable f16;');
+
+    // Verify strictly ordered numeric smoothstep(lo < hi) bounds in both WGSL variants.
+    for (const src of [DIGGING_SHADER_WGSL, DIGGING_SHADER_F16_WGSL]) {
+      for (const m of src.matchAll(
+        /smoothstep\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,/g,
+      )) {
+        expect(Number(m[1])).toBeLessThan(Number(m[2]));
+      }
+    }
+
+    // O'Neill Option B normalization (even 6, odd 3, defaulted oneill-banded-v1 -> 3 pairs; 0 on Open Ring / Option A).
+    const openRing = debugRing();
+    const optA = { ...openRing, ends: 'caps' as const, bands: 1, circumferenceM: 12_288 };
+    const optB6 = { ...openRing, ends: 'caps' as const, bands: 6, circumferenceM: 12_288 };
+    const optB3 = { ...openRing, ends: 'caps' as const, bands: 3, circumferenceM: 12_288 };
+    const optBDefault = {
+      ...openRing,
+      ends: 'caps' as const,
+      bands: undefined,
+      generator: 'oneill-banded-v1',
+      circumferenceM: 12_288,
+    };
+    expect(diggingOneillBandPairCount(openRing)).toBe(0);
+    expect(diggingOneillBandPairCount(optA)).toBe(0);
+    expect(diggingOneillBandPairCount(optB6)).toBe(3);
+    expect(diggingOneillBandPairCount(optB3)).toBe(3);
+    expect(diggingOneillBandPairCount(optBDefault)).toBe(3);
+
+    // Strip width = 12288 / 6 = 2048 m: [0..2048) is Land Strip 0, [2048..4096) is Glass Bay 0.
+    expect(isDiggingPosInOneillWindow(optB6, { ts0: 0, s: 1024, u: 0, h: 0 })).toBe(false);
+    expect(isDiggingPosInOneillWindow(optB6, { ts0: 0, s: 3072, u: 0, h: 0 })).toBe(true);
+    // Multi-tile ts0 wrapping (ts0 = 48 * 64 = 3072 m -> Glass Bay 0).
+    expect(isDiggingPosInOneillWindow(optBDefault, { ts0: 48, s: 0, u: 0, h: 0 })).toBe(true);
+    expect(isDiggingPosInOneillWindow(optB3, { ts0: 16, s: 0, u: 0, h: 0 })).toBe(false);
+    expect(isDiggingPosInOneillWindow(optA, { ts0: 48, s: 0, u: 0, h: 0 })).toBe(false);
+
+    // Verify pass-level usingF16, reducedMotion, pendingSpecializedPipelineCount & Option B exclusion.
+    const pass = createDiggingPass({ reducedMotion: true });
+    expect(pass.reducedMotion).toBe(true);
+    expect(pass.usingF16).toBe(false);
+    expect(pass.pendingSpecializedPipelineCount).toBe(0);
+    pass.setReducedMotion(false);
+    expect(pass.reducedMotion).toBe(false);
+
+    const drawIndexed = vi.fn();
+    const device = {
+      features: new Set<string>(['shader-f16']),
+      createShaderModule: vi.fn(() => ({})),
+      createBindGroupLayout: vi.fn(() => ({})),
+      createPipelineLayout: vi.fn(() => ({})),
+      createBindGroup: vi.fn(() => ({})),
+      createBuffer: vi.fn(() => ({ destroy: vi.fn() })),
+      queue: { writeBuffer: vi.fn() },
+      createRenderPipeline: vi.fn((desc: GPURenderPipelineDescriptor) => ({ label: desc.label })),
+    } as unknown as GPUDevice;
+
+    await pass.init(device, optB6);
+    expect(pass.usingF16).toBe(true);
+    expect(pass.stats.usingF16).toBe(true);
+
+    // Place 1 chunk on Land Strip 0 (s=1024) and 1 chunk on Glass Bay 0 (s=3072).
+    pass.enqueueChunk('land', { ts0: 0, s: 1024, u: 0, h: 0 }, fakeMesh(0, 16, 0, 16, 0, 8));
+    pass.enqueueChunk('glass', { ts0: 0, s: 3072, u: 0, h: 0 }, fakeMesh(0, 16, 0, 16, 0, 8));
+
+    const rp = {
+      setViewport: vi.fn(),
+      setScissorRect: vi.fn(),
+      setPipeline: vi.fn(),
+      setBindGroup: vi.fn(),
+      setVertexBuffer: vi.fn(),
+      setIndexBuffer: vi.fn(),
+      drawIndexed,
+      end: vi.fn(),
+    };
+    const ctx = {
+      encoder: { beginRenderPass: vi.fn(() => rp) } as unknown as GPUCommandEncoder,
+      frameUniforms: {} as GPUBuffer,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      width: 1280,
+      height: 720,
+      quality: 'high',
+      timeS: 0,
+      dtS: 1 / 60,
+      frameIndex: 1,
+      frameSeq: 1,
+      prepassRan: false,
+      origin: { absS: 1000, ts0: 0, s: 1000, u: 0, h: 0 },
+      view: { ts0: 0, s: 1000, u: 8, h: 12, yaw: 0, pitch: -0.2, fovRad: 1.2, timeS: 0 },
+      ring: optB6,
+    } as unknown as HifiFrameContext;
+
+    pass.encode(ctx);
+    expect(pass.stats.residentChunks).toBe(2);
+    expect(pass.stats.excludedOptionB).toBe(1);
+    expect(pass.stats.drawnChunks).toBe(1);
+    expect(drawIndexed).toHaveBeenCalledTimes(1);
+
+    pass.destroy();
+    expect(pass.usingF16).toBe(false);
+    expect(pass.stats.usingF16).toBe(false);
+    expect(pass.stats.excludedOptionB).toBe(0);
   });
 
   it('guards missing frameUniforms, targets, encoders, and invalid viewports before draining uploads or writing GPU buffers', async () => {

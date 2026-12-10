@@ -35,11 +35,15 @@ struct CalderaVentInstance {
 struct VOut {
   @builtin(position) pos: vec4<f32>,
   @location(0) uv: cgvec2,
-  @location(1) ventData: cgvec4,
-  @location(2) @interpolate(flat) shimmerPhase: cgf16,
+  @location(1) @interpolate(flat) ventData: cgvec4,
 };
 
 const CG_TWO_PI: f32 = 6.28318530718;
+const CG_LOG2E: f32 = 1.4426950408889634;
+
+fn cgWrap(v: f32) -> f32 {
+  return fract(v / CG_TWO_PI) * CG_TWO_PI;
+}
 
 @vertex
 fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOut {
@@ -53,6 +57,19 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
   let phase = inst.fissureInfo.z;
   let pulseHz = inst.fissureInfo.w;
 
+  let distHoriz = sqrt(dsM * dsM + duM * duM);
+  let rangeFade = 1.0 - smoothstep(cg.glowParams.z * 0.58, cg.glowParams.z, distHoriz);
+  let nearFade = smoothstep(3.0, 14.0, distHoriz);
+  let heatVis = heatCore * rangeFade * nearFade;
+
+  var out: VOut;
+  if (heatVis <= 0.002) {
+    out.pos = vec4<f32>(0.0, 0.0, 2.0, 1.0);
+    out.uv = cgvec2(cgf16(0.0));
+    out.ventData = cgvec4(cgf16(0.0));
+    return out;
+  }
+
   // Quad corners: 0=(-1,0), 1=(1,0), 2=(1,1), 3=(-1,0), 4=(1,1), 5=(-1,1)
   var sx: f32 = -1.0;
   var sy: f32 = 0.0;
@@ -62,11 +79,6 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
   if (vid == 2u || vid == 4u || vid == 5u) {
     sy = 1.0;
   }
-
-  let distHoriz = sqrt(dsM * dsM + duM * duM);
-  let rangeFade = 1.0 - smoothstep(cg.glowParams.z * 0.58, cg.glowParams.z, distHoriz);
-  let nearFade = smoothstep(3.0, 14.0, distHoriz);
-  let visFade = rangeFade * nearFade;
 
   // Exact cylinder curved world offset matching all Arcward instanced passes.
   let basePos = cylinderCamRelPos(
@@ -79,80 +91,68 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
 
   // Camera-facing horizontal billboard anchored at crater floor (sy in [0, 1]).
   let right = vec3<f32>(cg.camAndTime.x, cg.camAndTime.y, 0.0);
-  let up = vec3<f32>(0.0, 0.0, 1.0);
   // Subtle height breathing (frozen when motionScale == 0 under reducedMotion).
   let drift = cg.camAndTime.z * cg.camAndTime.w;
-  // Wrap unbounded time cycles in f32 before truncating to cgf16 so sin/cos never stall or lose precision.
-  let breathCycle = fract(drift * pulseHz) * CG_TWO_PI;
-  let breath = 0.90 + 0.10 * sin(phase + breathCycle);
-  let driftPhase = fract((drift * pulseHz * 1.4) / CG_TWO_PI) * CG_TWO_PI;
+  // Wrap unbounded time cycles & pre-fold constant offsets in f32 before truncating to cgf16.
+  let breath = 0.90 + 0.10 * sin(phase + fract(drift * pulseHz) * CG_TWO_PI);
+  let driftPhase = cgWrap((drift * pulseHz * 1.4) - phase * 1.3);
+  let ripplePhase = cgWrap(phase + fract(drift * pulseHz * 0.65) * CG_TWO_PI);
 
   let worldPos =
     basePos +
     right * (sx * halfW) +
-    up * ((sy - 0.14) * heightM * breath);
+    vec3<f32>(0.0, 0.0, (sy - 0.14) * heightM * breath);
 
-  var out: VOut;
   out.pos = frame.viewProj * vec4<f32>(worldPos, 1.0);
   out.uv = cgvec2(cgf16(sx), cgf16(sy));
   out.ventData = cgvec4(
-    cgf16(heatCore * visFade),
-    cgf16(breath),
+    cgf16(cg.glowParams.x * heatVis * breath),
     cgf16(phase),
     cgf16(driftPhase),
+    cgf16(ripplePhase),
   );
-  out.shimmerPhase = cgf16(fract(drift * pulseHz * 0.65) * CG_TWO_PI);
   return out;
 }
 
 @fragment
 fn fs(in: VOut) -> @location(0) vec4<f32> {
-  let sx = f32(in.uv.x);
-  let sy = f32(in.uv.y);
-  let heatVis = f32(in.ventData.x);
-  if (heatVis <= 0.002) {
-    return vec4<f32>(0.0);
-  }
-
-  let breath = f32(in.ventData.y);
-  let phase = f32(in.ventData.z);
-  let driftPhase = f32(in.ventData.w);
+  let sx = in.uv.x;
+  let sy = in.uv.y;
 
   // Organic meandering magma crack centerline along the fissure width.
   let crackWobble =
-    0.09 * sin(sx * 4.5 + phase) +
-    0.05 * cos(sx * 8.0 - phase * 1.3 + driftPhase);
-  let yRel = sy - (0.18 + crackWobble * 0.25);
+    cgf16(0.09) * sin(sx * cgf16(4.5) + in.ventData.y) +
+    cgf16(0.05) * cos(sx * cgf16(8.0) + in.ventData.z);
+  let yRel = sy - (cgf16(0.18) + crackWobble * cgf16(0.25));
 
   // 1. Incandescent lower magma-fissure core hugging the crater floor (narrow vertical band).
-  let xCore = 1.0 - smoothstep(0.18, 0.88, abs(sx));
-  let yCore = exp(-yRel * yRel * 32.0) * smoothstep(0.0, 0.12, sy);
+  let xCore = cgf16(1.0) - smoothstep(cgf16(0.18), cgf16(0.88), abs(sx));
+  let yCore = exp2(-yRel * yRel * cgf16(32.0 * CG_LOG2E)) * smoothstep(cgf16(0.0), cgf16(0.12), sy);
   let fissureCore = xCore * yCore;
 
   // 2. Rising geothermal crater-rim heat bloom halo (broader warm orange-crimson dome).
-  let dxHalo = sx * 1.06;
-  let dyHalo = (sy - 0.34) * 1.62;
+  let dxHalo = sx * cgf16(1.06);
+  let dyHalo = (sy - cgf16(0.34)) * cgf16(1.62);
   let r2Halo = dxHalo * dxHalo + dyHalo * dyHalo;
-  let haloEnv = exp(-r2Halo * 3.1) * (1.0 - smoothstep(0.68, 1.0, sy)) * smoothstep(0.0, 0.10, sy);
+  let haloEnv =
+    exp2(-r2Halo * cgf16(3.1 * CG_LOG2E)) *
+    (cgf16(1.0) - smoothstep(cgf16(0.68), cgf16(1.0), sy)) *
+    smoothstep(cgf16(0.0), cgf16(0.10), sy);
 
   // Gentle heat-shimmer convection ripples (strictly frozen when shimmerPhase == 0).
-  let shimmerPhase = f32(in.shimmerPhase);
   let plumeRipple =
-    0.86 +
-    0.14 * sin(sx * 6.0 - sy * 9.0 + phase + shimmerPhase);
+    cgf16(0.86) +
+    cgf16(0.14) * sin(sx * cgf16(6.0) - sy * cgf16(9.0) + in.ventData.w);
 
   let moltenGold = cgvec3(cgf16(1.00), cgf16(0.68), cgf16(0.22));
   let magmaCrimson = cgvec3(cgf16(0.96), cgf16(0.26), cgf16(0.06));
   let craterRimSmoke = cgvec3(cgf16(0.76), cgf16(0.18), cgf16(0.04));
 
-  let coreCol = mix(magmaCrimson, moltenGold, cgf16(smoothstep(0.25, 0.85, fissureCore)));
+  let coreCol = mix(magmaCrimson, moltenGold, smoothstep(cgf16(0.25), cgf16(0.85), fissureCore));
   let rawRgb =
-    coreCol * cgf16(fissureCore * 0.52) +
-    craterRimSmoke * cgf16(haloEnv * plumeRipple * 0.28);
+    coreCol * (fissureCore * cgf16(0.52)) +
+    craterRimSmoke * (haloEnv * plumeRipple * cgf16(0.28));
 
-  let gain = cgf16(cg.glowParams.x * heatVis * breath);
-  let scaled = rawRgb * gain;
-  let capped = min(scaled, cgvec3(cgf16(cg.glowParams.y)));
-
+  let capped = min(rawRgb * in.ventData.x, cgvec3(cgf16(cg.glowParams.y)));
   return vec4<f32>(vec3<f32>(capped), 0.0);
 }

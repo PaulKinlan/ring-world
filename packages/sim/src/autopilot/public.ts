@@ -18,4 +18,6 @@ export {
   resetFlightAutopilotState,
   resolveAutopilotBandPairs,
   stepFlightAutopilot,
+  stepFlightAutopilotBatch,
 } from './autopilot.ts';
+export { isAutopilotWasmActive } from './wasm/runtime.ts';
