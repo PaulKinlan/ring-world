@@ -148,8 +148,13 @@ fn vsFauna(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   }
 
   var out: VOut;
+  out.clipPos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+  out.normRough = fvec4(ff16(0.0));
+  out.camRelPos = vec3<f32>(0.0);
+  out.albedoGlow = fvec4(ff16(0.0));
+  out.bioEmit = fvec3(ff16(0.0));
+  distFade = select(0.0, distFade, (distFade > 0.0) && (distFade <= 1e20));
   if (distFade <= 0.01) {
-    out.clipPos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
     return out;
   }
 
@@ -230,16 +235,26 @@ fn vsFauna(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
     0.74 + 0.26 * sin(faunaParams.config.x * 1.5707963 * motionScale + phaseOffset * 1.7),
     motionScale > 0.01,
   );
-  let bioTint = mix(inst.accentPlan.rgb * 1.85 + vec3<f32>(0.06, 0.20, 0.26), vec3<f32>(0.24, 0.92, 0.98), 0.28);
+  let safeBaseRgb = select(
+    vec3<f32>(0.18),
+    min(inst.baseAspect.rgb, vec3<f32>(4.0)),
+    (inst.baseAspect.rgb >= vec3<f32>(0.0)) & (inst.baseAspect.rgb <= vec3<f32>(1e20)),
+  );
+  let safeAccentRgb = select(
+    vec3<f32>(0.18),
+    min(inst.accentPlan.rgb, vec3<f32>(4.0)),
+    (inst.accentPlan.rgb >= vec3<f32>(0.0)) & (inst.accentPlan.rgb <= vec3<f32>(1e20)),
+  );
+  let bioTint = mix(safeAccentRgb * 1.85 + vec3<f32>(0.06, 0.20, 0.26), vec3<f32>(0.24, 0.92, 0.98), 0.28);
 
   out.clipPos = frame.viewProj * vec4<f32>(camRelPos, 1.0);
   out.normRough = fvec4(fvec3(worldNormal), ff16(rough));
   out.camRelPos = camRelPos;
   out.albedoGlow = fvec4(
-    fvec3(mix(inst.baseAspect.rgb, inst.accentPlan.rgb, tone)),
+    fvec3(mix(safeBaseRgb, safeAccentRgb, tone)),
     ff16(constructGlow),
   );
-  out.bioEmit = fvec3(bioTint * (bioMask * bioPulse * 1.25));
+  out.bioEmit = fvec3(min(bioTint * (bioMask * bioPulse * 1.25), vec3<f32>(32.0)));
   return out;
 }
 
@@ -261,8 +276,16 @@ fn fsFauna(in: VOut) -> @location(0) vec4<f32> {
     frame.sunDir.xyz * inverseSqrt(max(sunLenSq, 1e-12)),
     sunLenSq > 1e-12,
   ));
-  let sunVis = clamp(frame.sunDir.w, 0.0, 1.0);
-  let sunCol = frame.sunColor.rgb;
+  let sunVis = select(
+    0.0,
+    clamp(frame.sunDir.w, 0.0, 1.0),
+    (frame.sunDir.w >= -1e20) && (frame.sunDir.w <= 1e20),
+  );
+  let sunCol = select(
+    vec3<f32>(0.0),
+    min(frame.sunColor.rgb, vec3<f32>(64.0)),
+    (frame.sunColor.rgb >= vec3<f32>(0.0)) & (frame.sunColor.rgb <= vec3<f32>(1e20)),
+  );
 
   var ao = 1.0;
   if (distM < 240.0 && ambientSampleParams.x > 0.0) {
@@ -323,8 +346,13 @@ fn fsFauna(in: VOut) -> @location(0) vec4<f32> {
   let color =
     vec3<f32>(albedo * hemi * ff16(ao) + skyCol * rimAmt + subsurface + sunRim + emissive + bioEmissive) +
     direct;
-  let rawColor = max(color, vec3<f32>(0.0));
+  let finiteColor = select(
+    vec3<f32>(0.0),
+    color,
+    (color >= vec3<f32>(0.0)) & (color <= vec3<f32>(1e20)),
+  );
+  let rawColor = select(finiteColor, vec3<f32>(3.0), color > vec3<f32>(1e20));
   let peak = max(rawColor.r, max(rawColor.g, rawColor.b));
-  let hdrScale = select(1.0, 3.0 / peak, peak > 3.0);
+  let hdrScale = select(1.0, 3.0 / max(peak, 1e-6), peak > 3.0);
   return vec4<f32>(rawColor * hdrScale, 1.0);
 }
