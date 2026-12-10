@@ -425,11 +425,13 @@ describe('HUD layout non-overlap invariants (#936)', () => {
       privacy.hidden = false;
       expect(getComputedStyle(privacy).maxWidth).toBe('100%');
     } finally {
+      window.localStorage.clear();
       await page.viewport(1280, 720);
     }
   });
 
   it('keeps expanded Performance HUD clear of Privacy when Saved Vistas drawer opens in Share at 1440x900', async () => {
+    window.localStorage.clear();
     await page.viewport(1440, 900);
     try {
       const { root, panel, ui } = mountFake({ telemetry: true });
@@ -494,6 +496,7 @@ describe('HUD layout non-overlap invariants (#936)', () => {
       expect(getComputedStyle(perfEl).overflowY).toBe('auto');
       expect(perfRect.bottom).toBeLessThanOrEqual(privacyRect.top + 1);
     } finally {
+      window.localStorage.clear();
       await page.viewport(1280, 720);
     }
   });
