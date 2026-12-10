@@ -636,5 +636,51 @@ describe('render-post (WebGPU)', () => {
       Math.abs((manualNoBloom[center] ?? 0) - (manualWithBloom[center] ?? 0)),
     ).toBeLessThanOrEqual(2);
     expect(autoWithBloom[center] ?? 0).toBeGreaterThan(80);
+    expect(pass.usingF16).toBe(device.features.has('shader-f16'));
+    await pass.waitForPendingPipelines();
+    expect(pass.pendingSpecializedPipelineCount).toBe(0);
+
+    // Reduced motion locks temporal grainSeed at 0 (exact 0-px diff across advancing frameIndex).
+    const runGrainFrame = async (reduced: boolean, frameIndex: number): Promise<Uint8Array> => {
+      pass.setReducedMotion(reduced);
+      pass.setDials({ autoExposure: false, manualExposure: 1.0, grain: 2.0, bloom: 0 });
+      const enc = device.createCommandEncoder();
+      const cp = enc.beginComputePass();
+      cp.setPipeline(prodPipe);
+      cp.setBindGroup(0, prodBg);
+      cp.dispatchWorkgroups(Math.ceil(w / 8), Math.ceil(h / 8));
+      cp.end();
+      pass.encodePost({
+        encoder: enc,
+        frameUniforms: frameBuf,
+        sourceView: sceneTex.createView(),
+        sourceWidth: w,
+        sourceHeight: h,
+        outputView: outTex.createView(),
+        outputTexture: outTex,
+        outputFormat: 'rgba8unorm',
+        quality: 'high',
+        frameIndex,
+        dtS: 0.016,
+      });
+      device.queue.submit([enc.finish()]);
+      return readRgba8(device, outTex);
+    };
+
+    const rmA = await runGrainFrame(true, 10);
+    const rmB = await runGrainFrame(true, 47);
+    expect(rmB).toEqual(rmA);
+
+    const liveA = await runGrainFrame(false, 10);
+    const liveB = await runGrainFrame(false, 47);
+    let grainDiffs = 0;
+    for (let i = 0; i < liveA.length; i += 4) {
+      if (liveA[i] !== liveB[i] || liveA[i + 1] !== liveB[i + 1] || liveA[i + 2] !== liveB[i + 2]) {
+        grainDiffs++;
+      }
+    }
+    expect(grainDiffs).toBeGreaterThan(100);
+    await pass.waitForPendingPipelines();
+    expect(pass.pendingSpecializedPipelineCount).toBe(0);
   });
 });

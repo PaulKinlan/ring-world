@@ -2,7 +2,7 @@ import { GPU_PASS_BUDGETS_MS, PASS_ORDER } from '@arcward/core';
 import { describe, expect, it, vi } from 'vitest';
 import type { PostToneMapHook } from '../frame/tonemap.ts';
 import { skyPresetById } from '../sky/presets.ts';
-import { BloomPyramid } from './bloom.ts';
+import { BLOOM_F16_WGSL, BLOOM_WGSL, BloomPyramid } from './bloom.ts';
 import {
   createPostPass,
   flag,
@@ -10,7 +10,13 @@ import {
   PostPass,
   runPostToneMapHooks,
 } from './pass.ts';
-import { DEFAULT_POST_DIALS, packTonemapParams, TONEMAP_PARAMS_FLOATS } from './tonemap.ts';
+import {
+  DEFAULT_POST_DIALS,
+  POST_TONEMAP_F16_WGSL,
+  POST_TONEMAP_WGSL,
+  packTonemapParams,
+  TONEMAP_PARAMS_FLOATS,
+} from './tonemap.ts';
 
 describe('PostPass contract and hook ordering', () => {
   it('registers behind flag "render-post" at PASS_ORDER.post = 850', () => {
@@ -862,6 +868,153 @@ describe('PostPass contract and hook ordering', () => {
       expect(dispatchCount - dispatchesBloomOnly).toBe(4); // histogram + reduce + csGateBloom + fused csDownFused
 
       pass.destroy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('exports f16 WGSL + usingF16, freezes grainSeed under reducedMotion, applies output viewport, and tracks waitForPendingPipelines', async () => {
+    expect(BLOOM_F16_WGSL.startsWith('enable f16;\n')).toBe(true);
+    expect(BLOOM_F16_WGSL).toContain('alias bf16 = f16;');
+    expect(BLOOM_WGSL.startsWith('enable f16;\n')).toBe(false);
+    expect(POST_TONEMAP_F16_WGSL.startsWith('enable f16;\n')).toBe(true);
+    expect(POST_TONEMAP_F16_WGSL).toContain('alias tf16 = f16;');
+    expect(POST_TONEMAP_WGSL.startsWith('enable f16;\n')).toBe(false);
+    for (const wgsl of [POST_TONEMAP_WGSL, POST_TONEMAP_F16_WGSL]) {
+      expect(wgsl).not.toMatch(/\bpow\s*\(/);
+      expect(wgsl).not.toMatch(/\b(?:dpdx|dpdy|fwidth)\s*\(/);
+      expect(wgsl).toContain('vec3<f32>(65504.0)');
+    }
+
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
+    vi.stubGlobal('GPUBufferUsage', {
+      UNIFORM: 64,
+      COPY_DST: 8,
+      COPY_SRC: 4,
+      STORAGE: 128,
+      INDIRECT: 256,
+    });
+    vi.stubGlobal('GPUTextureUsage', { TEXTURE_BINDING: 4, STORAGE_BINDING: 8 });
+    try {
+      const tonemapParamWrites: Float32Array[] = [];
+      const rpCalls: string[] = [];
+      const computeGates: Array<() => void> = [];
+      const renderGates: Array<() => void> = [];
+      const device = {
+        features: new Set<string>(['shader-f16']),
+        createSampler: () => ({}),
+        createBindGroupLayout: () => ({}),
+        createPipelineLayout: () => ({}),
+        createShaderModule: () => ({}),
+        createComputePipeline: () => ({}),
+        createComputePipelineAsync: () =>
+          new Promise<GPUComputePipeline>((resolve) => {
+            computeGates.push(() => resolve({} as GPUComputePipeline));
+          }),
+        createRenderPipeline: () => ({}),
+        createRenderPipelineAsync: () =>
+          new Promise<GPURenderPipeline>((resolve) => {
+            renderGates.push(() => resolve({} as GPURenderPipeline));
+          }),
+        createBindGroup: () => ({}),
+        createTexture: () => ({ createView: () => ({}), destroy() {} }),
+        createBuffer: (desc?: { label?: string }) => ({
+          label: desc?.label ?? '',
+          destroy() {},
+        }),
+        queue: {
+          writeBuffer(
+            buf: { label?: string },
+            _off: number,
+            src: ArrayBufferView | ArrayBuffer,
+            byteOff = 0,
+            size?: number,
+          ) {
+            if (buf.label === 'post.tonemap.params') {
+              const view =
+                src instanceof ArrayBuffer
+                  ? new Float32Array(
+                      src.slice(byteOff, size !== undefined ? byteOff + size : undefined),
+                    )
+                  : new Float32Array(
+                      src.buffer.slice(
+                        src.byteOffset + byteOff,
+                        src.byteOffset + byteOff + (size ?? src.byteLength),
+                      ),
+                    );
+              tonemapParamWrites.push(view);
+            }
+          },
+        },
+      } as unknown as GPUDevice;
+
+      const pass = createPostPass({ reducedMotion: true });
+      expect(pass.usingF16).toBe(false);
+      expect(pass.reducedMotion).toBe(true);
+      await pass.init(device, skyPresetById('tuned').spec);
+      expect(pass.usingF16).toBe(true);
+      expect(pass.pendingSpecializedPipelineCount).toBe(0);
+
+      const enc = {
+        beginComputePass: () => ({
+          setPipeline() {},
+          setBindGroup() {},
+          dispatchWorkgroups() {},
+          dispatchWorkgroupsIndirect() {},
+          end() {},
+        }),
+        beginRenderPass: () => ({
+          setViewport(x: number, y: number, w: number, h: number) {
+            rpCalls.push(`vp:${x},${y},${w},${h}`);
+          },
+          setScissorRect(x: number, y: number, w: number, h: number) {
+            rpCalls.push(`sc:${x},${y},${w},${h}`);
+          },
+          setPipeline() {},
+          setBindGroup() {},
+          draw() {},
+          end() {},
+        }),
+      } as unknown as GPUCommandEncoder;
+
+      const baseOpts = {
+        encoder: enc,
+        frameUniforms: {} as GPUBuffer,
+        sourceView: {} as GPUTextureView,
+        sourceWidth: 1280,
+        sourceHeight: 720,
+        outputView: {} as GPUTextureView,
+        outputTexture: { width: 1280, height: 720 } as unknown as GPUTexture,
+        outputFormat: 'bgra8unorm' as GPUTextureFormat,
+        quality: 'high' as const,
+        dtS: 0.016,
+      };
+
+      // 1. Reduced motion freezes grainSeed (params[23] === 0) across advancing frameIndex,
+      //    applies explicit viewport/scissor, and tracks both bloom + tonemap async compiles.
+      expect(pass.encodePost({ ...baseOpts, frameIndex: 13 })).toBe(true);
+      expect(pass.encodePost({ ...baseOpts, frameIndex: 47 })).toBe(true);
+      expect(tonemapParamWrites[0]?.[23]).toBe(0);
+      expect(tonemapParamWrites[1]?.[23]).toBe(0);
+      expect(rpCalls[0]).toBe('vp:0,0,1280,720');
+      expect(rpCalls[1]).toBe('sc:0,0,1280,720');
+      expect(pass.pendingSpecializedPipelineCount).toBeGreaterThanOrEqual(2);
+
+      const waitPromise = pass.waitForPendingPipelines();
+      for (const release of computeGates.splice(0)) release();
+      for (const release of renderGates.splice(0)) release();
+      await waitPromise;
+      expect(pass.pendingSpecializedPipelineCount).toBe(0);
+
+      // 2. Disabling reducedMotion resumes live per-frame grainSeed cycling without touching dials.
+      pass.setReducedMotion(false);
+      expect(pass.reducedMotion).toBe(false);
+      expect(pass.encodePost({ ...baseOpts, frameIndex: 47 })).toBe(true);
+      expect(tonemapParamWrites.at(-1)?.[23]).toBe(47);
+
+      pass.destroy();
+      expect(pass.usingF16).toBe(false);
+      expect(pass.pendingSpecializedPipelineCount).toBe(0);
     } finally {
       vi.unstubAllGlobals();
     }

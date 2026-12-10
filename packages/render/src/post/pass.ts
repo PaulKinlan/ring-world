@@ -115,10 +115,16 @@ export function runPostToneMapHooks(
   }
 }
 
+export interface PostPassOptions {
+  /** Freeze per-frame temporal grain seed for `prefers-reduced-motion` (0-px diff across frames; default false). */
+  readonly reducedMotion?: boolean;
+}
+
 export class PostPass implements FrameHookPass {
   readonly name = 'post';
   readonly order = PASS_ORDER.post;
 
+  #reducedMotion: boolean;
   #exposure: ExposureStage | null = null;
   #bloom: BloomPyramid | null = null;
   #tonemap: PostToneMapStage | null = null;
@@ -184,6 +190,8 @@ export class PostPass implements FrameHookPass {
     outputView: GPUTextureView;
     outputFormat: GPUTextureFormat;
     params: Float32Array;
+    outputWidth: number | undefined;
+    outputHeight: number | undefined;
   } = {
     frameUniforms: undefined as unknown as GPUBuffer,
     sceneView: undefined as unknown as GPUTextureView,
@@ -192,6 +200,8 @@ export class PostPass implements FrameHookPass {
     outputView: undefined as unknown as GPUTextureView,
     outputFormat: 'rgba8unorm',
     params: this.#tonemapParams,
+    outputWidth: undefined,
+    outputHeight: undefined,
   };
 
   readonly #standaloneOpts: {
@@ -225,6 +235,41 @@ export class PostPass implements FrameHookPass {
     exposureCompensationStops: undefined,
     extraHooks: undefined,
   };
+
+  constructor(opts: PostPassOptions = {}) {
+    this.#reducedMotion = Boolean(opts.reducedMotion);
+  }
+
+  /** True when active bloom and tone-map stages compiled with hardware `shader-f16`. */
+  get usingF16(): boolean {
+    return Boolean(this.#tonemap?.usingF16 && this.#bloom?.usingF16);
+  }
+
+  /** True when `prefers-reduced-motion` locks temporal grain seed at 0 cleanly. */
+  get reducedMotion(): boolean {
+    return this.#reducedMotion;
+  }
+
+  /** Enables or disables `prefers-reduced-motion` temporal grain freeze without mutating art dials. */
+  setReducedMotion(reduced: boolean): void {
+    this.#reducedMotion = Boolean(reduced);
+  }
+
+  /** Total in-flight async specialized bloom + tone-map pipeline compilations currently pending. */
+  get pendingSpecializedPipelineCount(): number {
+    return (
+      (this.#bloom?.pendingSpecializedPipelineCount ?? 0) +
+      (this.#tonemap?.pendingSpecializedPipelineCount ?? 0)
+    );
+  }
+
+  /** Resolves once all currently in-flight specialized bloom + tone-map pipeline compilations settle. */
+  async waitForPendingPipelines(): Promise<void> {
+    await Promise.all([
+      this.#bloom?.waitForPendingPipelines(),
+      this.#tonemap?.waitForPendingPipelines(),
+    ]);
+  }
 
   get dials(): Readonly<PostArtDials> {
     return this.#dials;
@@ -433,9 +478,11 @@ export class PostPass implements FrameHookPass {
       const pack = this.#packScratch;
       pack.dials = this.#dials;
       pack.whiteBalance = this.#whiteBalance;
-      pack.grainSeed = Number.isFinite(opts.frameIndex)
-        ? ((Math.trunc(opts.frameIndex) % 97) + 97) % 97
-        : 0;
+      pack.grainSeed = this.#reducedMotion
+        ? 0
+        : Number.isFinite(opts.frameIndex)
+          ? ((Math.trunc(opts.frameIndex) % 97) + 97) % 97
+          : 0;
       pack.artDialBloom = artBloom;
       pack.artDialGrain = artGrain;
       pack.exposureCompensationStops = opts.exposureCompensationStops ?? 0;
@@ -487,6 +534,8 @@ export class PostPass implements FrameHookPass {
       to.outputView = opts.outputView;
       to.outputFormat = opts.outputFormat;
       to.params = this.#tonemapParams;
+      to.outputWidth = opts.outputTexture?.width ?? opts.sourceWidth;
+      to.outputHeight = opts.outputTexture?.height ?? opts.sourceHeight;
       tonemap.encode(opts.encoder, to as TonemapEncodeOptions);
 
       runPostToneMapHooks(
@@ -548,9 +597,9 @@ export class PostPass implements FrameHookPass {
   }
 }
 
-export function createPostPass(): PostPass {
-  return new PostPass();
+export function createPostPass(opts?: PostPassOptions): PostPass {
+  return new PostPass(opts);
 }
 
-const factory: RenderPassFactory = createPostPass;
+const factory: RenderPassFactory = () => createPostPass();
 export default factory;

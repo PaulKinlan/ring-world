@@ -403,9 +403,10 @@ describe('star-class white balance and art dials', () => {
     }
   });
 
-  it('guards WGSL log2(0)/pow(0) UB, guards empty sceneTex dims, and clears #attachment.view when beginRenderPass throws (#1531)', () => {
+  it('guards WGSL log2(0) UB, stays power-free, guards empty sceneTex dims, and clears #attachment.view when beginRenderPass throws (#1531)', () => {
     expect(POST_TONEMAP_WGSL).toContain('log2(max(x, tvec3(tf16(0.0031308))))');
-    expect(POST_TONEMAP_WGSL).toContain('pow(max(c, vec3<f32>(1e-7))');
+    expect(POST_TONEMAP_WGSL).toContain('exp2(log2(max(c, vec3<f32>(1e-7))) * invGamma)');
+    expect(POST_TONEMAP_WGSL).not.toMatch(/\bpow\s*\(/);
     expect(POST_TONEMAP_WGSL).toContain('textureDimensions(sceneTex, 0)');
 
     const hadBuf = 'GPUBufferUsage' in globalThis;

@@ -21,6 +21,9 @@ export function buildBloomWgsl(useF16: boolean): string {
   )}`;
 }
 
+/** Pre-composed `shader-f16` compute bloom WGSL. */
+export const BLOOM_F16_WGSL = buildBloomWgsl(true);
+
 const BLOOM_FORMAT: GPUTextureFormat = 'rgba16float';
 const BLOOM_WG_X = 8;
 const BLOOM_WG_Y = 8;
@@ -219,6 +222,8 @@ export class BloomPyramid {
   readonly #downFusedPipeline: GPUComputePipeline;
   readonly #downFusedSpec: Array<GPUComputePipeline | null> = [null, null];
   readonly #downFusedSpecPending: boolean[] = [false, false];
+  readonly #pendingSpecialized = new Set<Promise<void>>();
+  #usingF16 = false;
   readonly #downPipeline: GPUComputePipeline;
   readonly #upPipeline: GPUComputePipeline;
   readonly #gateLayout: GPUBindGroupLayout;
@@ -294,8 +299,9 @@ export class BloomPyramid {
         typeof device.features?.has === 'function' && device.features.has('shader-f16');
       const module = device.createShaderModule({
         label: 'post.bloom',
-        code: buildBloomWgsl(hasF16),
+        code: hasF16 ? BLOOM_F16_WGSL : BLOOM_WGSL,
       });
+      this.#usingF16 = hasF16;
       this.#module = module;
       this.#downFirstPipeline = device.createComputePipeline({
         label: 'post.bloom.downFirst',
@@ -698,6 +704,23 @@ export class BloomPyramid {
     return this.#resolvedOutputView() ?? level0.downView;
   }
 
+  /** True when the bloom pyramid compiled with hardware `shader-f16` (false after `destroy()`). */
+  get usingF16(): boolean {
+    return this.#usingF16;
+  }
+
+  /** Number of in-flight async specialized bloom compute pipeline compilations. */
+  get pendingSpecializedPipelineCount(): number {
+    return this.#pendingSpecialized.size;
+  }
+
+  /** Resolves once all currently in-flight specialized bloom pipeline compilations settle. */
+  async waitForPendingPipelines(): Promise<void> {
+    while (this.#pendingSpecialized.size > 0) {
+      await Promise.allSettled(Array.from(this.#pendingSpecialized));
+    }
+  }
+
   #resolveDownFirstPipeline(): GPUComputePipeline {
     const hasFirefly = this.#lastFirefly > 0;
     const slot = (this.#quarterMode ? 2 : 0) | (hasFirefly ? 1 : 0);
@@ -707,7 +730,7 @@ export class BloomPyramid {
     const createAsync = this.#device.createComputePipelineAsync;
     if (typeof createAsync === 'function' && !this.#downFirstSpecPending[slot]) {
       this.#downFirstSpecPending[slot] = true;
-      void createAsync
+      const p = createAsync
         .call(this.#device, {
           label: `post.bloom.downFirst.spec-${slot}`,
           layout: this.#downPipeLayout,
@@ -731,7 +754,11 @@ export class BloomPyramid {
           () => {
             this.#downFirstSpecPending[slot] = false;
           },
-        );
+        )
+        .finally(() => {
+          this.#pendingSpecialized.delete(p);
+        });
+      this.#pendingSpecialized.add(p);
     }
     return this.#downFirstPipeline;
   }
@@ -745,7 +772,7 @@ export class BloomPyramid {
     const createAsync = this.#device.createComputePipelineAsync;
     if (typeof createAsync === 'function' && !this.#downFusedSpecPending[slot]) {
       this.#downFusedSpecPending[slot] = true;
-      void createAsync
+      const p = createAsync
         .call(this.#device, {
           label: `post.bloom.downFused.spec-${slot}`,
           layout: this.#downPipeLayout,
@@ -768,7 +795,11 @@ export class BloomPyramid {
           () => {
             this.#downFusedSpecPending[slot] = false;
           },
-        );
+        )
+        .finally(() => {
+          this.#pendingSpecialized.delete(p);
+        });
+      this.#pendingSpecialized.add(p);
     }
     return this.#downFusedPipeline;
   }
@@ -902,6 +933,8 @@ export class BloomPyramid {
     this.#downFirstSpecPending.fill(false);
     this.#downFusedSpec.fill(null);
     this.#downFusedSpecPending.fill(false);
+    this.#pendingSpecialized.clear();
+    this.#usingF16 = false;
     this.#gateBindGroups = new WeakMap();
     this.#activeGateBindGroup = null;
   }
