@@ -195,7 +195,9 @@ export class AudioDirector {
 
   constructor(opts?: AudioDirectorOptions | null) {
     const safeOpts: AudioDirectorOptions =
-      opts !== null && opts !== undefined && typeof opts === 'object' ? opts : {};
+      opts !== null && opts !== undefined && typeof opts === 'object' && !Array.isArray(opts)
+        ? opts
+        : {};
     this.cues = new AcousticCueBus({
       nowMs: safeOpts.nowMs,
       maxHistory: safeOpts.maxCueHistory,
@@ -407,7 +409,13 @@ export class AudioDirector {
    * Overlapping duckers compose cleanly via `min(gainScale)` per category.
    */
   duck(req: SidechainDuckRequest): boolean {
-    if (this.#disposed || !req || typeof req !== 'object' || typeof req.id !== 'string') {
+    if (
+      this.#disposed ||
+      !req ||
+      typeof req !== 'object' ||
+      Array.isArray(req) ||
+      typeof req.id !== 'string'
+    ) {
       return false;
     }
     const id = req.id.trim();
@@ -449,6 +457,7 @@ export class AudioDirector {
           this.unduck(id);
         }
       }, holdDelayMs);
+      (entry.timer as unknown as { unref?: () => void }).unref?.();
     }
 
     this.#activeDucks.set(id, entry);

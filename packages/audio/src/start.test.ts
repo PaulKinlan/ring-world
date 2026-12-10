@@ -1,4 +1,5 @@
 // Lifecycle teardown and sanitization unit tests for `startAudio` and `startAmbienceAudio` (#820).
+import { obs } from '@arcward/obs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { startAmbienceAudio } from './ambience/start.ts';
 import { startAudio } from './start.ts';
@@ -339,5 +340,117 @@ describe('audio loader lifecycle teardown & sanitization (#820)', () => {
     expect(cancelAndHoldAtTime).toHaveBeenCalledWith(0);
     expect(output.gain.setTargetAtTime).toHaveBeenCalledWith(0.8, 0, 0.05);
     handle.stop();
+  });
+
+  it('hardens startAudio against closed AudioContext, array opts, throwing obs.error, and stats timeout', async () => {
+    const mock = installMockWorkletNode();
+    restoreWorklet = mock.restore;
+    const obsErrSpy = vi.spyOn(obs, 'error').mockImplementation(() => {
+      throw new Error('obs unavailable');
+    });
+    const obsEventSpy = vi.spyOn(obs, 'event').mockImplementation(() => {
+      throw new Error('obs event unavailable');
+    });
+    vi.useFakeTimers();
+    try {
+      const { ctx: closedCtx } = makeMockCtx();
+      (closedCtx as { state?: AudioContextState }).state = 'closed';
+      const closedHandle = startAudio(
+        closedCtx,
+        null,
+        [] as unknown as Parameters<typeof startAudio>[2],
+      );
+      await expect(closedHandle.ready).rejects.toThrow('AudioContext is closed');
+      expect(closedCtx.audioWorklet.addModule).not.toHaveBeenCalled();
+
+      const { ctx } = makeMockCtx();
+      const handle = startAudio(ctx, null, [] as unknown as Parameters<typeof startAudio>[2]);
+      await handle.ready;
+
+      // stats() rejects via 500 ms timeout instead of hanging forever.
+      const timedOut = handle.stats();
+      const timedOutAssertion = expect(timedOut).rejects.toThrow('audio stats timed out');
+      await vi.advanceTimersByTimeAsync(500);
+      await timedOutAssertion;
+
+      // Throwing obs.error during onprocessorerror still rejects pending stats cleanly.
+      const pendingCrash = handle.stats();
+      const pendingCrashAssertion = expect(pendingCrash).rejects.toThrow('wind processor failed');
+      mock.created.at(-1)?.onprocessorerror?.(new Event('processorerror'));
+      await pendingCrashAssertion;
+
+      handle.stop();
+    } finally {
+      vi.useRealTimers();
+      obsErrSpy.mockRestore();
+      obsEventSpy.mockRestore();
+    }
+  });
+
+  it('hardens WindProcessor for zero-alloc short extra channels, malformed inputs, and duplicate registerProcessor survival', async () => {
+    vi.resetModules();
+    const g = globalThis as Record<string, unknown>;
+    const prevBase = g.AudioWorkletProcessor;
+    const prevReg = g.registerProcessor;
+    const prevSr = g.sampleRate;
+    const OrigFloat32Array = globalThis.Float32Array;
+    try {
+      let regCalls = 0;
+      g.sampleRate = 400; // invalid < 8000 -> fallback 48_000
+      g.AudioWorkletProcessor = class FakeWorkletBase {
+        readonly port = {
+          onmessage: null as ((ev: { data?: unknown }) => void) | null,
+          postMessage: vi.fn(),
+        };
+      };
+      g.registerProcessor = () => {
+        regCalls += 1;
+        throw new Error('duplicate processor registration');
+      };
+
+      const mod = await import('./worklet/wind.ts');
+      expect(regCalls).toBe(1);
+
+      const proc = new mod.WindProcessor({
+        processorOptions: ['bad'] as unknown as Record<string, unknown>,
+      });
+      proc.port.onmessage?.({ data: ['bad-array'] });
+      proc.port.onmessage?.({ data: { type: 'override', strength: 0.7 } });
+
+      const out128 = new OrigFloat32Array(128);
+      expect(proc.process([], [[out128]])).toBe(true);
+
+      let f32Allocs = 0;
+      const out256 = new OrigFloat32Array(256);
+      const shortR = new OrigFloat32Array(32);
+      const shortExtra = new OrigFloat32Array(24);
+      const F32Proxy = new Proxy(OrigFloat32Array, {
+        construct(target, argArray, newTarget) {
+          f32Allocs += 1;
+          return Reflect.construct(target, argArray, newTarget);
+        },
+      });
+      globalThis.Float32Array = F32Proxy;
+      try {
+        expect(proc.process([], [[out128]])).toBe(true);
+        expect(proc.process([], [[out256, shortR, shortExtra]])).toBe(true);
+        expect(proc.process([], [[out256, out256, shortExtra]])).toBe(true);
+        expect(proc.process([], null as unknown as Float32Array[][])).toBe(true);
+      } finally {
+        globalThis.Float32Array = OrigFloat32Array;
+      }
+      expect(f32Allocs).toBe(0);
+
+      proc.port.onmessage?.({ data: { type: 'stop' } });
+      expect(proc.process([], [[out128]])).toBe(false);
+    } finally {
+      globalThis.Float32Array = OrigFloat32Array;
+      if (prevBase === undefined) delete g.AudioWorkletProcessor;
+      else g.AudioWorkletProcessor = prevBase;
+      if (prevReg === undefined) delete g.registerProcessor;
+      else g.registerProcessor = prevReg;
+      if (prevSr === undefined) delete g.sampleRate;
+      else g.sampleRate = prevSr;
+    }
   });
 });

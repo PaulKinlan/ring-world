@@ -16,6 +16,7 @@ import windUrl from './worklet/wind.ts?worker&url';
 export const AUDIO_FLAG = 'audio';
 /** How often the underrun counter is read, ms (the browser updates it about once a second). */
 export const UNDERRUN_POLL_MS = 1000;
+const STATS_TIMEOUT_MS = 500;
 
 export interface StartAudioOptions {
   /** Master volume, linear. Default 0.6. */
@@ -48,6 +49,12 @@ interface PlaybackStats {
   underrunEvents: number;
 }
 
+interface WaitingStatsEntry {
+  readonly resolve: (s: WindStats) => void;
+  readonly reject: (e: Error) => void;
+  readonly timer: ReturnType<typeof setTimeout>;
+}
+
 function playbackStats(ctx: BaseAudioContext): PlaybackStats | null {
   const s = (ctx as { playbackStats?: PlaybackStats }).playbackStats;
   return s && typeof s.underrunEvents === 'number' ? s : null;
@@ -63,6 +70,34 @@ function sanitizeStrength(v: number | undefined, fallback: number): number {
   return Math.min(1, Math.max(0, v));
 }
 
+function isContextClosed(ctx: BaseAudioContext): boolean {
+  return ctx.state === 'closed';
+}
+
+function safeObsError(err: unknown, ctx?: Record<string, string | number | boolean>): void {
+  try {
+    obs.error(err, ctx);
+  } catch {
+    // Telemetry errors must never break audio teardown or promise rejection.
+  }
+}
+
+function safeObsEvent(name: string, data: Record<string, string | number | boolean | null>): void {
+  try {
+    obs.event(name, data);
+  } catch {
+    // Isolate telemetry failures from audio lifecycle.
+  }
+}
+
+function safeObsCount(name: string, n: number): void {
+  try {
+    obs.count(name, n);
+  } catch {
+    // Isolate telemetry failures.
+  }
+}
+
 /**
  * Starts the wind. `view` is the sim's view snapshot (shared memory), or null when the
  * page is not cross-origin isolated: the wind then plays at a fixed strength.
@@ -70,10 +105,12 @@ function sanitizeStrength(v: number | undefined, fallback: number): number {
 export function startAudio(
   ctx: BaseAudioContext,
   view: SharedArrayBuffer | null,
-  opts: StartAudioOptions = {},
+  opts: StartAudioOptions | null = {},
 ): AudioHandle {
   const safeOpts: StartAudioOptions =
-    opts !== null && opts !== undefined && typeof opts === 'object' ? opts : {};
+    opts !== null && opts !== undefined && typeof opts === 'object' && !Array.isArray(opts)
+      ? opts
+      : {};
   const output = ctx.createGain();
   output.gain.value = sanitizeVolume(safeOpts.volume, 0.6);
   output.connect(ctx.destination);
@@ -83,13 +120,13 @@ export function startAudio(
   let stopped = false;
   let failed = false;
   let nextId = 1;
-  const waiting = new Map<
-    number,
-    { resolve: (s: WindStats) => void; reject: (e: Error) => void }
-  >();
+  const waiting = new Map<number, WaitingStatsEntry>();
   /** Fails every outstanding `stats()` request; nothing will answer them now. */
   const rejectWaiting = (reason: string) => {
-    for (const w of waiting.values()) w.reject(new Error(reason));
+    for (const w of waiting.values()) {
+      clearTimeout(w.timer);
+      w.reject(new Error(reason));
+    }
     waiting.clear();
   };
   const pending: WindIn[] = [];
@@ -128,8 +165,8 @@ export function startAudio(
     if (!stats) return;
     const { total, delta } = nextUnderrunDelta(stats.underrunEvents, base, underruns ?? 0);
     if (delta > 0) {
-      obs.count('audio.underruns', delta);
-      obs.event('audio.underrun', { events: delta, total });
+      safeObsCount('audio.underruns', delta);
+      safeObsEvent('audio.underrun', { events: delta, total });
     }
     underruns = total;
   };
@@ -148,36 +185,58 @@ export function startAudio(
   };
 
   const ready = (async () => {
+    if (isContextClosed(ctx)) {
+      throw new Error('AudioContext is closed');
+    }
+    if (!ctx?.audioWorklet || typeof ctx.audioWorklet.addModule !== 'function') {
+      throw new Error('AudioWorklet is unavailable on this AudioContext');
+    }
     await ctx.audioWorklet.addModule(windUrl);
-    if (stopped || failed) return;
+    if (stopped || failed || isContextClosed(ctx)) {
+      if (isContextClosed(ctx) && !stopped && !failed) {
+        throw new Error('AudioContext is closed');
+      }
+      return;
+    }
+    const NodeCtor = (globalThis as { AudioWorkletNode?: typeof AudioWorkletNode })
+      .AudioWorkletNode;
+    if (typeof NodeCtor !== 'function') {
+      throw new Error('AudioWorkletNode constructor is unavailable');
+    }
     const options: WindOptions = {
       view,
       fixedStrength: sanitizeStrength(safeOpts.fixedStrength, FIXED_STRENGTH),
     };
-    const workletNode = new AudioWorkletNode(ctx, WIND_PROCESSOR, {
+    const workletNode = new NodeCtor(ctx, WIND_PROCESSOR, {
       numberOfInputs: 0,
       numberOfOutputs: 1,
       outputChannelCount: [2],
       processorOptions: options,
     });
-    if (stopped || failed) {
+    if (stopped || failed || isContextClosed(ctx)) {
       safeTeardownWorklet(workletNode, output, false, true);
+      if (isContextClosed(ctx) && !stopped && !failed) {
+        throw new Error('AudioContext is closed');
+      }
       return;
     }
     node = workletNode;
-    workletNode.port.onmessage = (ev: MessageEvent<WindOut>) => {
-      const m = ev?.data;
-      if (!m) return;
-      const w = waiting.get(m.id);
-      if (!w) return;
-      waiting.delete(m.id);
-      w.resolve(m);
-    };
+    if (workletNode.port) {
+      workletNode.port.onmessage = (ev: MessageEvent<WindOut>) => {
+        const m = ev?.data;
+        if (!m) return;
+        const w = waiting.get(m.id);
+        if (!w) return;
+        waiting.delete(m.id);
+        clearTimeout(w.timer);
+        w.resolve(m);
+      };
+    }
     workletNode.onprocessorerror = () => {
       if (failed || stopped) return;
       failed = true;
       teardown(true);
-      obs.error(new Error('wind processor failed'));
+      safeObsError(new Error('wind processor failed'));
       rejectWaiting('wind processor failed');
     };
     const queued = pending.splice(0, pending.length);
@@ -190,6 +249,7 @@ export function startAudio(
           const w = waiting.get(m.id);
           if (w) {
             waiting.delete(m.id);
+            clearTimeout(w.timer);
             w.reject(new Error('audio port closed'));
           }
         }
@@ -199,8 +259,9 @@ export function startAudio(
     if (stats) {
       base = Number.isFinite(stats.underrunEvents) ? stats.underrunEvents : 0;
       timer = setInterval(pollUnderruns, UNDERRUN_POLL_MS);
+      (timer as unknown as { unref?: () => void }).unref?.();
     }
-    obs.event('audio.start', {
+    safeObsEvent('audio.start', {
       shared: view !== null,
       sampleRate: ctx.sampleRate,
       underrunsMeasured: stats !== null,
@@ -210,7 +271,7 @@ export function startAudio(
     if (!failed && !stopped) {
       failed = true;
       teardown(node !== null);
-      obs.error(err, { where: 'audio.start' });
+      safeObsError(err, { where: 'audio.start' });
       rejectWaiting('audio failed to start');
     }
   });
@@ -259,15 +320,27 @@ export function startAudio(
       if (stopped || failed) return Promise.reject(new Error('audio is not running'));
       const id = nextId++;
       return new Promise<AudioStats>((resolve, reject) => {
+        const statsTimer = setTimeout(() => {
+          const w = waiting.get(id);
+          if (!w) return;
+          waiting.delete(id);
+          w.reject(new Error('audio stats timed out'));
+        }, STATS_TIMEOUT_MS);
+        (statsTimer as unknown as { unref?: () => void }).unref?.();
         waiting.set(id, {
           resolve: (s) => {
             pollUnderruns();
             resolve({ ...s, underruns });
           },
           reject,
+          timer: statsTimer,
         });
         if (!send({ type: 'stats', id })) {
-          waiting.delete(id);
+          const w = waiting.get(id);
+          if (w) {
+            waiting.delete(id);
+            clearTimeout(w.timer);
+          }
           reject(new Error('audio port closed'));
         }
       });
@@ -278,11 +351,7 @@ export function startAudio(
       pollUnderruns();
       rejectWaiting('audio stopped');
       teardown(true);
-      try {
-        obs.event('audio.stop', { underruns });
-      } catch {
-        // Isolate telemetry failures during audio teardown.
-      }
+      safeObsEvent('audio.stop', { underruns });
     },
   };
 }
