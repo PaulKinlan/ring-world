@@ -3,7 +3,7 @@
 - **Date:** 2026-12-09
 - **Agent:** `worldgen-terrain` (`[antigravity gemini-flash-next]`)
 - **Branch:** `antigravity/perf-736-render-craft-digging-fauna-ecology-metal3`
-- **Base Commit:** `a80c3ec91b01276b1cc1ed72b472b560f3134b96` (`origin/main`)
+- **Base Commit:** `a80c3ec91b01276b1cc1ed72b472b560f3134b96` (merged latest `origin/main` `d8b1277cd7f46a78dd00d0c931b23e5197a3be9d` including `#3651` `ecology` and `#3669` `digging`)
 - **Owned Scope:**
   - `packages/render/src/ecology/pass.ts`, `packages/render/src/ecology/pass.test.ts`
   - `packages/render/src/craft/pass.ts`, `packages/render/src/craft/pass.test.ts`
@@ -62,11 +62,11 @@ All four `.wgsl` shaders hit the `< 5%` Metal 3 Pareto threshold and remain unto
   - `src/digging/pass.browser.test.ts`: `4/4` PASS (`64-chunk warm frame CPU best=0.150 ms`, `2.23s`).
   - `src/fauna/pass.browser.test.ts`: `3/3` PASS (`f16=true, software=false`, `gpu.fauna` `1080p` `p50=0.1892 ms p95=0.2016 ms`, `1440p` `p50=0.2716 ms p95=0.2788 ms`, `1.87s`).
   - `src/wgsl/wgsl-compile.browser.test.ts`: `1/1` PASS (`0.983s`).
-- **Off-GPU Checks (re-run on `a80c3ec91`):**
+- **Off-GPU Checks (re-run post-merge on `8c11ea977`, `origin/main` `d8b1277cd7f4`):**
   - `pnpm exec biome check --vcs-enabled=false` (`8` touched `.ts` files): `Checked 8 files`, `0` fixes/errors.
   - `pnpm --filter @arcward/render exec tsc -p tsconfig.json --noEmit`: `0` errors.
-  - Targeted `@arcward/render` node (`src/ecology src/craft src/digging src/fauna`): **`18/18` files, `102/102` tests PASS** (`expect(` delta `+104 -0`, `0` dropped assertions).
-  - Full `@arcward/render` node (`vitest run --project node`): **`284/284` files, `1816/1816` tests PASS**.
+  - Targeted `@arcward/render` node (`src/ecology src/craft src/digging src/fauna`): **`18/18` files, `104/104` tests PASS** (`expect(` delta `+104 -0`, `0` dropped assertions).
+  - Full `@arcward/render` node (`vitest run --project node`): **`284/284` files, `1825/1825` tests PASS** (`23.84s`).
   - `node --experimental-strip-types tools/check/src/cli.ts`: all `17` repo checks passed.
-  - `pnpm --filter @arcward/tool-check test`: **`10/10` files, `68/68` tests PASS**.
-  - `pnpm --filter @arcward/web run build`: Vite build succeeded (`2107` modules transformed, `1.16s`).
+  - `pnpm --filter @arcward/tool-check test`: **`10/10` files, `68/68` tests PASS** (`25.86s`).
+  - `pnpm --filter @arcward/web run build`: Vite build succeeded (`2117` modules transformed, `4.13s`).
