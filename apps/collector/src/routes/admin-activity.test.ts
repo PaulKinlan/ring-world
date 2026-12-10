@@ -749,4 +749,62 @@ describe('Admin Live AI-Agent & Multiplayer Activity Observatory (/admin/api/act
       'node tools/mcp-explorer/src/cli.ts explore --url https://arcward.app/mcp --ring island-three-banded --agent explorer --steps 6 --leave-beacon --generator oneill-banded-v1 --ends caps --bands 6 --avoid-windows',
     );
   });
+
+  it('bounds hint queries with SQL LIMIT instead of reading unbounded payload_json rows (#4762)', async () => {
+    const { db, raw } = makeSqliteD1();
+    const now = 1_765_000_000_000;
+    const insertEditOp = raw.prepare(
+      `INSERT INTO shared_edit_ops
+         (ring_key, chunk_x, chunk_y, chunk_z, rs, ru, kind, action, entity_id, client_op_id, author_id, author_kind, sim_time_s, created_at, hidden, payload_json)
+       VALUES (?, 0, 0, 0, 0, 0, 'dig', 'carve', ?, ?, 'explorer:paul', 'human', 1, ?, 0, ?)`,
+    );
+    for (let i = 0; i < 650; i++) {
+      insertEditOp.run(
+        'amber-hollow',
+        `d-${i}`,
+        `op-h-${i}`,
+        now - i,
+        i === 0 ? '{"generator":"oneill-banded-v1"}' : '{"radiusM":1.5}',
+      );
+    }
+
+    const hintSqlCalls: { sql: string; rowCount: number }[] = [];
+    const spyingDb = {
+      prepare(sql: string) {
+        const stmt = db.prepare(sql);
+        const wrapStmt = (inner: D1PreparedStatement): D1PreparedStatement =>
+          ({
+            bind(...args: unknown[]) {
+              return wrapStmt(inner.bind(...args));
+            },
+            first<T>() {
+              return inner.first<T>();
+            },
+            async all<T>() {
+              const out = await inner.all<T>();
+              if (sql.includes('payload_json') && sql.includes('ORDER BY created_at DESC')) {
+                hintSqlCalls.push({ sql, rowCount: out.results.length });
+              }
+              return out;
+            },
+            run() {
+              return inner.run();
+            },
+          }) as unknown as D1PreparedStatement;
+        return wrapStmt(stmt);
+      },
+    } as unknown as D1Database;
+
+    const res = await handleAdminActivity(
+      new Request('https://arcward.app/admin/api/activity?limit=10'),
+      makeEnv(spyingDb),
+    );
+    expect(res.status).toBe(200);
+    const hintQueries = hintSqlCalls.filter((c) => c.sql.includes('SELECT ring_key, payload_json'));
+    expect(hintQueries).toHaveLength(2);
+    for (const q of hintQueries) {
+      expect(q.sql).toMatch(/\bLIMIT\s+\?/i);
+      expect(q.rowCount).toBeLessThanOrEqual(500);
+    }
+  });
 });
