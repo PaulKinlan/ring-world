@@ -1,6 +1,6 @@
 // Deterministic ghost-craft ribbon trail & holographic beacon packing for CraftGhostPass
 // (`?flags=craft-ghost`, Refs #331, #1115).
-import { deltaPosS, PASS_ORDER, type RingPos, type RingSpec } from '@arcward/core';
+import { deltaPosS, PASS_ORDER, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { cylinderCamRelPos } from '../wgsl/index.ts';
 
 /** Canonical URL flag gating craft ghost replay & holographic beacon (`?flags=craft-ghost`). */
@@ -8,6 +8,8 @@ export const CRAFT_GHOST_FLAG = 'craft-ghost';
 
 /** Runs right after boost gates (`332`) and strictly before resolve (`800`). */
 export const CRAFT_GHOST_PASS_ORDER = PASS_ORDER.clouds + 24;
+/** Hue-preserving linear HDR output ceiling matching `GG_MAX_HDR` in `ghost.wgsl`. */
+export const CRAFT_GHOST_MAX_HDR = 2.6;
 
 /** Maximum trailing ribbon nodes behind the ghost silhouette (plus 1 craft silhouette). */
 export const MAX_GHOST_TRAIL_POINTS = 32;
@@ -57,6 +59,59 @@ export interface GhostPackScratch {
 
 export interface PackedGhostResult {
   instanceCount: number;
+}
+
+function floorMod(value: number, period: number): number {
+  if (!Number.isFinite(value) || !Number.isFinite(period) || period <= 0) return 0;
+  const r = ((value % period) + period) % period;
+  return r === 0 ? 0 : r;
+}
+
+/**
+ * Overflow-safe wrapped along-ring delta `to - from` in `[-circM/2, circM/2]`.
+ * Uses exact `deltaPosS` on canonical tile-quantised rings and falls back cleanly to modular
+ * `TILE_BASE_M` arithmetic on non-quantised cylinder circumferences or extreme `ts0` values.
+ */
+export function safeGhostDeltaS(
+  from: Pick<RingPos, 'ts0' | 's'>,
+  to: Pick<RingPos, 'ts0' | 's'>,
+  circM: number,
+): number {
+  if (
+    !Number.isFinite(circM) ||
+    circM <= 0 ||
+    !Number.isFinite(from.ts0) ||
+    !Number.isFinite(from.s) ||
+    !Number.isFinite(to.ts0) ||
+    !Number.isFinite(to.s)
+  ) {
+    return Number.NaN;
+  }
+  const tilesPerCirc = circM / TILE_BASE_M;
+  if (
+    Number.isFinite(tilesPerCirc) &&
+    tilesPerCirc > 0 &&
+    Math.abs(tilesPerCirc - Math.round(tilesPerCirc)) < 1e-6
+  ) {
+    try {
+      const exact = deltaPosS(
+        { ts0: from.ts0, s: from.s, u: 0, h: 0 },
+        { ts0: to.ts0, s: to.s, u: 0, h: 0 },
+        circM,
+      );
+      if (Number.isFinite(exact)) return exact === 0 ? 0 : exact;
+    } catch {
+      // Fall through to modular fallback on edge inputs.
+    }
+  }
+  const tFrom = floorMod(from.ts0, tilesPerCirc);
+  const tTo = floorMod(to.ts0, tilesPerCirc);
+  const dsTiles = (tTo - tFrom) * TILE_BASE_M;
+  const sFrom = floorMod(from.s, circM);
+  const sTo = floorMod(to.s, circM);
+  let d = floorMod(dsTiles + (sTo - sFrom), circM);
+  if (d > circM * 0.5) d -= circM;
+  return d === 0 ? 0 : d;
 }
 
 function clampFinite(value: number | undefined, lo: number, hi: number, fallback: number): number {
@@ -136,7 +191,7 @@ export function packGhostInto(
   for (let i = 0; i < trail.length && count < MAX_GHOST_TRAIL_POINTS; i++) {
     const node = trail[i];
     if (!node?.pos) continue;
-    const ds = deltaPosS(camPos, node.pos, circM);
+    const ds = safeGhostDeltaS(camPos, node.pos, circM);
     const nodeU = Number.isFinite(node.pos.u) ? node.pos.u : 0;
     const du = nodeU - camU;
     const nodeH = Number.isFinite(node.pos.h) ? node.pos.h : camH;
@@ -149,7 +204,7 @@ export function packGhostInto(
     if (!Number.isFinite(rx) || !Number.isFinite(ry) || !Number.isFinite(rz)) continue;
 
     // Direction toward previous (newer) node along course tangent.
-    const tDs = deltaPosS(node.pos, prevPos, circM);
+    const tDs = safeGhostDeltaS(node.pos, prevPos, circM);
     const tDu = (Number.isFinite(prevPos.u) ? prevPos.u : 0) - nodeU;
     const tLen = Math.hypot(tDs, tDu);
     const fs = Number.isFinite(tLen) && tLen > 1e-4 ? tDs / tLen : 1;
@@ -171,7 +226,7 @@ export function packGhostInto(
 
   // Pack ghost silhouette + overhead beacon marker.
   {
-    const ds = deltaPosS(camPos, ghost.pos, circM);
+    const ds = safeGhostDeltaS(camPos, ghost.pos, circM);
     const gU = Number.isFinite(ghost.pos.u) ? ghost.pos.u : 0;
     const du = gU - camU;
     const gH = Number.isFinite(ghost.pos.h) ? ghost.pos.h : camH;
@@ -218,12 +273,13 @@ export function packGhostInto(
   const safeYaw = Number.isFinite(camYaw) ? camYaw : 0;
   const safePitch = Number.isFinite(camPitch) ? camPitch : 0;
   const safeTime = Number.isFinite(timeS) ? timeS : 0;
+  const animTime = reducedMotion ? 0 : floorMod(safeTime, 3_600);
   const cosY = Math.cos(safeYaw);
   const sinY = Math.sin(safeYaw);
   const cosP = Math.cos(safePitch);
   const sinP = Math.sin(safePitch);
 
-  writeNormBasis(-sinY, cosY, 0, 0, 1, 0, outUniforms, 0, safeTime);
+  writeNormBasis(-sinY, cosY, 0, 0, 1, 0, outUniforms, 0, animTime);
   writeNormBasis(-sinP * cosY, -sinP * sinY, cosP, 0, 0, 1, outUniforms, 4, reducedMotion ? 1 : 0);
   // Header vec4[2]: modeCode (0=pb cyan, 1=champion gold), maxDistM, speedMps, count
   outUniforms[8] = ghost.mode === 'champion' ? 1 : 0;

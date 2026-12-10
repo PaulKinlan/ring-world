@@ -82,6 +82,16 @@ describe('CraftGhostPass (WebGPU, ?flags=craft-ghost)', () => {
     expect(shot.width).toBe(160);
     expect(shot.height).toBe(90);
     expect(sumRgb(shot.rgba)).toBeGreaterThan(0);
+    expect(pass.lastUsedF16).toBe(pass.usingF16);
+
+    // Steady-state reducedMotion skips redundant uniform writes (lastUploadedBytes === 0).
+    pass.setReducedMotion(true);
+    await captureFrame(r);
+    view.set({ timeS: 48.0 }, true);
+    await captureFrame(r);
+    expect(pass.lastUploadedBytes).toBe(0);
+    pass.setReducedMotion(false);
+    view.set({ timeS: 12.0 }, true);
 
     // Hardware Early-Z (hasReadOnlyDepth: true, GG_HW_DEPTH=1) matches depthless parity and occludes behind depth=0.99.
     const ghostPose = {
