@@ -17,6 +17,7 @@ import { attachFlagHub } from './boot.ts';
 import {
   buildWebEntries,
   EXPERIENCE_BUNDLE_PRESETS,
+  WAVE_600_700_RENDER_SPECTACLE_ENTRIES,
   WEB_FLAG_HUB_CONTROLS,
   WEB_FLAG_HUB_ENTRIES,
   WEB_FLAG_HUB_PRESETS,
@@ -352,5 +353,56 @@ describe('flag-hub catalog & default-off guard (#1793)', () => {
     expect(FLAG_HUB_SEARCH_CSS).not.toContain('!important');
     expect(FLAG_HUB_SEARCH_CSS).not.toContain('.aw-ui[hidden]');
     expect(FLAG_HUB_SEARCH_CSS).toContain('@media (forced-colors: active)');
+  });
+
+  it('guarantees strictly unique Showcase Bundle titles and curates live Wave 600-700 render spectacles (#4325)', () => {
+    const seenIds = new Set<string>();
+    const seenLabels = new Set<string>();
+    const normalizeTitle = (s: string) => s.trim().toLowerCase().replace(/\s+/g, ' ');
+    for (const preset of WEB_FLAG_HUB_PRESETS) {
+      expect(seenIds.has(preset.id), `duplicate preset id: ${preset.id}`).toBe(false);
+      seenIds.add(preset.id);
+      const norm = normalizeTitle(preset.label);
+      expect(seenLabels.has(norm), `duplicate preset title: ${preset.label}`).toBe(false);
+      seenLabels.add(norm);
+    }
+
+    // Disambiguated AI & Shared Worlds Experience Bundle titles.
+    const partyBundle = EXPERIENCE_BUNDLE_PRESETS.find((p) => p.id === 'ai-agents-multiplayer');
+    const mcpLabBundle = EXPERIENCE_BUNDLE_PRESETS.find((p) => p.id === 'ai-agent-multiplayer');
+    expect(partyBundle?.label).toBe('Shared Worlds & AI Party');
+    expect(mcpLabBundle?.label).toBe('AI Agents & MCP Lab');
+
+    // Verified live Wave 600-700 render spectacles & flight flags are curated and searchable.
+    const liveEntries = buildWebEntries(allFlags());
+    const byId = new Map(liveEntries.map((e) => [e.id, e]));
+    expect(WAVE_600_700_RENDER_SPECTACLE_ENTRIES.length).toBeGreaterThanOrEqual(15);
+    for (const id of [
+      'arch-earthshine',
+      'endcap-veil',
+      'green-flash',
+      'subsun-glint',
+      'glacier-calving',
+      'solar-corona',
+      'lagoon-manta',
+      'ocean-dolphins',
+      'canyon-swifts',
+      'oneill-mirror-glint',
+      'ringworld-flight',
+      'warp-streaks',
+      'rim-spires',
+      'space-tethers',
+    ]) {
+      const entry = byId.get(id);
+      expect(entry, `missing Wave 600-700 catalog entry for ${id}`).toBeDefined();
+      expect(entry?.label.trim().length).toBeGreaterThan(3);
+      expect(entry?.description.trim().length).toBeGreaterThan(20);
+    }
+    expect(
+      filterFlagHubEntries(liveEntries, 'dolphin').some((e) => e.id === 'ocean-dolphins'),
+    ).toBe(true);
+    expect(
+      filterFlagHubEntries(liveEntries, 'earthshine').some((e) => e.id === 'arch-earthshine'),
+    ).toBe(true);
   });
 });
