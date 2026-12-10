@@ -11,7 +11,7 @@ import {
   type RingPos,
   type RingSpec,
 } from '@arcward/core';
-import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
+import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { syntheticHeightRaw } from '../terrain/synthetic.ts';
 import { CYLINDER_MATH_WGSL, composeWgsl } from '../wgsl/index.ts';
@@ -21,6 +21,7 @@ import {
   packSeaTrafficInto,
   SEA_TRAFFIC_DEFAULT_DRAW_DIST_M,
   SEA_TRAFFIC_FLAG,
+  SEA_TRAFFIC_HDR_CAP,
   SEA_TRAFFIC_MAX_VESSELS,
   SEA_TRAFFIC_PASS_ORDER,
   SEA_VESSEL_INSTANCE_BYTES,
@@ -34,6 +35,12 @@ import seaTrafficBodyWgsl from './sea-traffic.wgsl?raw';
 
 /** Feature flag gating coastal sailing craft & Kelvin foam wakes (`?flags=sea-traffic`). */
 export const flag = SEA_TRAFFIC_FLAG;
+export { SEA_TRAFFIC_HDR_CAP, SEA_TRAFFIC_PASS_ORDER };
+
+export function deviceHasShaderF16(device: GPUDevice | null | undefined): boolean {
+  const features = device?.features;
+  return Boolean(features && typeof features.has === 'function' && features.has('shader-f16'));
+}
 
 const ST_F32_ALIASES = [
   'alias stf16 = f32;',
@@ -63,14 +70,31 @@ export function buildSeaTrafficShaderWgsl(useF16 = false): string {
   );
 }
 
-/** Full composed WGSL shader source (`f32` fallback exported for unit/browser inspection). */
+/** Full composed WGSL shader sources (`f32` fallback and `shader-f16` variant exported for unit/browser inspection). */
 export const SEA_TRAFFIC_SHADER_WGSL = buildSeaTrafficShaderWgsl(false);
+export const SEA_TRAFFIC_SHADER_F16_WGSL = buildSeaTrafficShaderWgsl(true);
 
 const ST_PARAMS_BYTES = 16;
+// Numeric WebGPU bitflag constants so Node mock-device tests need zero global stubs.
+const SHADER_STAGE_VERTEX = 0x1;
+const SHADER_STAGE_FRAGMENT = 0x2;
+const BUFFER_USAGE_COPY_DST = 0x0008;
+const BUFFER_USAGE_INDEX = 0x0010;
+const BUFFER_USAGE_VERTEX = 0x0020;
+const BUFFER_USAGE_UNIFORM = 0x0040;
+const BUFFER_USAGE_STORAGE = 0x0080;
+
+export interface SeaTrafficPassOptions {
+  enabled?: boolean;
+  reducedMotion?: boolean;
+  drawDistanceM?: number;
+  groundSampler?: SeaTrafficGroundSampler | null;
+}
 
 export class SeaTrafficPass implements RenderPass {
   readonly name = 'sea-traffic';
   readonly order = SEA_TRAFFIC_PASS_ORDER;
+  lastUsedF16 = false;
 
   readonly stats: SeaTrafficPassStats = {
     lastVisibleCount: 0,
@@ -82,6 +106,7 @@ export class SeaTrafficPass implements RenderPass {
 
   #initToken = 0;
   #destroyed = false;
+  #usingF16 = false;
   #device: GPUDevice | null = null;
   #ring: RingSpec | null = null;
   #pipeline: GPURenderPipeline | null = null;
@@ -115,12 +140,32 @@ export class SeaTrafficPass implements RenderPass {
   };
   readonly #passDesc: GPURenderPassDescriptor;
 
-  constructor() {
+  constructor(opts?: SeaTrafficPassOptions) {
+    if (opts?.enabled !== undefined) this.#enabled = Boolean(opts.enabled);
+    if (opts?.reducedMotion !== undefined) this.#reducedMotion = Boolean(opts.reducedMotion);
+    if (opts?.drawDistanceM !== undefined) this.setDrawDistanceM(opts.drawDistanceM);
+    if (opts?.groundSampler !== undefined) this.setGroundSampler(opts.groundSampler);
     this.#passDesc = {
       label: 'sea-traffic',
       colorAttachments: [this.#colorAttachment],
       depthStencilAttachment: this.#depthAttachment,
     };
+  }
+
+  get enabled(): boolean {
+    return this.#enabled;
+  }
+
+  get reducedMotion(): boolean {
+    return this.#reducedMotion;
+  }
+
+  get drawDistanceM(): number {
+    return this.#drawDistanceM;
+  }
+
+  get usingF16(): boolean {
+    return this.#usingF16;
   }
 
   /** Enables or disables sea traffic rendering (0-draw fast-skip when disabled). */
@@ -162,11 +207,10 @@ export class SeaTrafficPass implements RenderPass {
 
     try {
       const mesh = buildSeaVesselMesh();
-      const hasF16 =
-        typeof device.features?.has === 'function' && device.features.has('shader-f16');
+      const hasF16 = deviceHasShaderF16(device);
       const module = device.createShaderModule({
         label: 'sea-traffic',
-        code: hasF16 ? buildSeaTrafficShaderWgsl(true) : SEA_TRAFFIC_SHADER_WGSL,
+        code: hasF16 ? SEA_TRAFFIC_SHADER_F16_WGSL : SEA_TRAFFIC_SHADER_WGSL,
       });
 
       const layout = device.createBindGroupLayout({
@@ -174,17 +218,17 @@ export class SeaTrafficPass implements RenderPass {
         entries: [
           {
             binding: 0,
-            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            visibility: SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT,
             buffer: { type: 'uniform' },
           },
           {
             binding: 1,
-            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            visibility: SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT,
             buffer: { type: 'uniform' },
           },
           {
             binding: 2,
-            visibility: GPUShaderStage.VERTEX,
+            visibility: SHADER_STAGE_VERTEX,
             buffer: { type: 'read-only-storage' },
           },
         ],
@@ -230,7 +274,9 @@ export class SeaTrafficPass implements RenderPass {
 
       const pipeline =
         typeof device.createRenderPipelineAsync === 'function'
-          ? await device.createRenderPipelineAsync(pipelineDesc)
+          ? await device
+              .createRenderPipelineAsync(pipelineDesc)
+              .catch(() => device.createRenderPipeline(pipelineDesc))
           : device.createRenderPipeline(pipelineDesc);
 
       if (this.#destroyed || token !== this.#initToken) {
@@ -240,27 +286,27 @@ export class SeaTrafficPass implements RenderPass {
       vertexBuffer = device.createBuffer({
         label: 'sea-traffic-vertices',
         size: mesh.vertices.byteLength,
-        usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+        usage: BUFFER_USAGE_VERTEX | BUFFER_USAGE_COPY_DST,
       });
       device.queue.writeBuffer(vertexBuffer, 0, mesh.vertices as Float32Array<ArrayBuffer>);
 
       indexBuffer = device.createBuffer({
         label: 'sea-traffic-indices',
         size: mesh.indices.byteLength,
-        usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
+        usage: BUFFER_USAGE_INDEX | BUFFER_USAGE_COPY_DST,
       });
       device.queue.writeBuffer(indexBuffer, 0, mesh.indices as Uint32Array<ArrayBuffer>);
 
       instanceBuffer = device.createBuffer({
         label: 'sea-traffic-instances',
         size: SEA_TRAFFIC_MAX_VESSELS * SEA_VESSEL_INSTANCE_BYTES,
-        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+        usage: BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST,
       });
 
       paramsBuffer = device.createBuffer({
         label: 'sea-traffic-params',
         size: ST_PARAMS_BYTES,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        usage: BUFFER_USAGE_UNIFORM | BUFFER_USAGE_COPY_DST,
       });
 
       if (this.#destroyed || token !== this.#initToken) {
@@ -279,6 +325,7 @@ export class SeaTrafficPass implements RenderPass {
       this.#indexCount = mesh.indices.length;
       this.#instanceBuffer = instanceBuffer;
       this.#paramsBuffer = paramsBuffer;
+      this.#usingF16 = hasF16;
       this.#bindGroup = null;
       this.#boundFrameUniforms = null;
       this.#paramsData.fill(Number.NaN);
@@ -303,11 +350,22 @@ export class SeaTrafficPass implements RenderPass {
     this.stats.lastVisibleCount = 0;
     this.stats.lastDrawCalls = 0;
     this.stats.lastCoalesced = false;
+    this.lastUsedF16 = false;
 
     if (!this.#enabled) {
       this.stats.lastSkippedReason = 'disabled';
       return;
     }
+
+    const hifiCtx = ctx as HifiFrameContext;
+    const shared = hifiCtx?.sharedColorPass;
+    const coalesced = Boolean(
+      shared?.encoder &&
+        shared?.hasDepth &&
+        shared.hasReadOnlyDepth !== true &&
+        hifiCtx.prepassRan !== true,
+    );
+    const ring = this.#ring ?? ctx?.ring ?? null;
 
     if (
       this.#destroyed ||
@@ -319,7 +377,14 @@ export class SeaTrafficPass implements RenderPass {
       this.#indexCount <= 0 ||
       !this.#instanceBuffer ||
       !this.#paramsBuffer ||
-      !this.#ring
+      !ring ||
+      !ctx?.view ||
+      !ctx.frameUniforms ||
+      (!coalesced &&
+        (!ctx.colorView ||
+          !ctx.depthView ||
+          !ctx.encoder ||
+          typeof ctx.encoder.beginRenderPass !== 'function'))
     ) {
       this.stats.lastSkippedReason = 'empty';
       return;
@@ -335,7 +400,7 @@ export class SeaTrafficPass implements RenderPass {
       return;
     }
 
-    const skip = seaTrafficSkipReason(this.#ring);
+    const skip = seaTrafficSkipReason(ring);
     if (skip !== 'none') {
       this.stats.lastSkippedReason = skip;
       return;
@@ -349,7 +414,7 @@ export class SeaTrafficPass implements RenderPass {
     const safeTimeS = Number.isFinite(ctx.timeS) ? ctx.timeS : 0;
     const cruiseTimeS = this.#reducedMotion ? 0 : safeTimeS;
     const visible = packSeaTrafficInto(
-      this.#ring,
+      ring,
       this.#camPos,
       ctx.view.yaw,
       ctx.view.fovRad,
@@ -366,16 +431,17 @@ export class SeaTrafficPass implements RenderPass {
     const animTime = Math.fround(this.#reducedMotion ? 0 : safeTimeS % 1024);
     const motionScale = this.#reducedMotion ? 0 : 1;
     const drawDist = Math.fround(this.#drawDistanceM);
+    const hdrCap = Math.fround(SEA_TRAFFIC_HDR_CAP);
     if (
       this.#paramsData[0] !== animTime ||
       this.#paramsData[1] !== motionScale ||
       this.#paramsData[2] !== drawDist ||
-      this.#paramsData[3] !== 0
+      this.#paramsData[3] !== hdrCap
     ) {
       this.#paramsData[0] = animTime;
       this.#paramsData[1] = motionScale;
       this.#paramsData[2] = drawDist;
-      this.#paramsData[3] = 0;
+      this.#paramsData[3] = hdrCap;
       this.#device.queue.writeBuffer(this.#paramsBuffer, 0, this.#paramsData);
     }
 
@@ -401,39 +467,23 @@ export class SeaTrafficPass implements RenderPass {
       this.stats.lastBindGroupRebuilds++;
     }
 
-    const hifiCtx = ctx as HifiFrameContext;
-    const shared = hifiCtx.sharedColorPass;
-    const coalesced = Boolean(
-      shared?.hasDepth && shared.hasReadOnlyDepth !== true && hifiCtx.prepassRan !== true,
-    );
     let pass: GPURenderPassEncoder | null = null;
     try {
+      const targets = hifiCtx.targets;
       if (coalesced && shared) {
         pass = shared.encoder;
-        const targets = hifiCtx.targets;
-        const rawW =
-          targets && Number.isFinite(targets.internalWidth) && targets.internalWidth >= 1
-            ? targets.internalWidth
-            : ctx.width;
-        const rawH =
-          targets && Number.isFinite(targets.internalHeight) && targets.internalHeight >= 1
-            ? targets.internalHeight
-            : ctx.height;
-        const fbW = Number.isFinite(rawW) && rawW >= 1 ? Math.floor(rawW) : 0;
-        const fbH = Number.isFinite(rawH) && rawH >= 1 ? Math.floor(rawH) : 0;
-        if (fbW > 0 && fbH > 0) {
-          if (typeof pass.setViewport === 'function') {
-            pass.setViewport(0, 0, fbW, fbH, 0, 1);
-          }
-          if (typeof pass.setScissorRect === 'function') {
-            pass.setScissorRect(0, 0, fbW, fbH);
-          }
-        }
       } else {
         this.#colorAttachment.view = ctx.colorView;
         this.#depthAttachment.view = ctx.depthView;
         pass = ctx.encoder.beginRenderPass(this.#passDesc);
       }
+      applySharedColorViewport(
+        pass,
+        targets?.internalWidth,
+        targets?.internalHeight,
+        ctx.width,
+        ctx.height,
+      );
 
       pass.setPipeline(this.#pipeline);
       pass.setBindGroup(0, this.#bindGroup);
@@ -455,11 +505,14 @@ export class SeaTrafficPass implements RenderPass {
     this.stats.lastDrawCalls = 1;
     this.stats.lastCoalesced = coalesced;
     this.stats.lastSkippedReason = 'none';
+    this.lastUsedF16 = this.#usingF16;
   }
 
   destroy(): void {
     this.#initToken++;
     this.#destroyed = true;
+    this.#usingF16 = false;
+    this.lastUsedF16 = false;
     this.#device = null;
     this.#pipeline = null;
     this.#layout = null;
@@ -489,5 +542,10 @@ export class SeaTrafficPass implements RenderPass {
   }
 }
 
-const factory: RenderPassFactory = () => new SeaTrafficPass();
-export default factory;
+export function createSeaTrafficPass(opts?: SeaTrafficPassOptions): SeaTrafficPass {
+  return new SeaTrafficPass(opts);
+}
+
+const _factoryCheck: RenderPassFactory = createSeaTrafficPass;
+void _factoryCheck;
+export default createSeaTrafficPass;

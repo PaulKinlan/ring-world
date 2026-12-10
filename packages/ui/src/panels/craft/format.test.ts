@@ -113,13 +113,34 @@ describe('craft panel formatting (#331)', () => {
   it('ships Clean View, focus-visible & forced-colors ButtonFace/Highlight/meter CSS', () => {
     expect(CRAFT_CSS).not.toContain('!important');
     expect(CRAFT_CSS).toContain('body.aw-clean .aw-panel.aw-p-craft');
+    expect(CRAFT_CSS).toContain('.aw-clean .aw-panel.aw-p-craft');
     expect(CRAFT_CSS).toContain('.aw-p-craft button:focus-visible');
     const fcBlock = CRAFT_CSS.slice(CRAFT_CSS.indexOf('@media (forced-colors: active)'));
     expect(fcBlock).toContain('.aw-p-craft .aw-craft-fill[data-boost="true"]');
     expect(fcBlock).toContain('.aw-p-craft .aw-craft-fill[data-low="true"]');
     expect(fcBlock).toContain('.aw-p-craft button:hover:not(:disabled)');
     expect(fcBlock).toContain('.aw-p-craft button[aria-pressed="true"]:hover:not(:disabled)');
+    expect(fcBlock).toContain('.aw-p-craft button:disabled');
+    expect(fcBlock).toContain('color: GrayText;');
     expect(fcBlock).toContain('background: ButtonFace;');
     expect(fcBlock).toContain('outline: 2px solid Highlight;');
+
+    // Prototype-only and array craft telemetry inputs fall back cleanly.
+    const protoSpeed = Object.create({ speedMps: 90, velS: 90 }) as {
+      speedMps: number;
+      velS: number;
+    };
+    expect(formatCraftSpeed(protoSpeed)).toBe('0 m/s');
+    expect(formatCraftSpeed([] as unknown as { speedMps: number; velS: number })).toBe('0 m/s');
+    const protoAlt = Object.create({ altAglM: 120, overWater: true }) as {
+      altAglM: number;
+      overWater: boolean;
+    };
+    expect(formatCraftAltitude(protoAlt)).toBe('0 m AGL');
+    const protoGrav = Object.create({ effectiveG: 0.01, mounted: true }) as {
+      effectiveG: number;
+      mounted: boolean;
+    };
+    expect(formatCraftGravity(protoGrav)).toBe('1.00 g');
   });
 });

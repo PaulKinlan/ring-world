@@ -48,10 +48,20 @@ export function attachUndergroundCaves(
   const releaseAudio = () => {
     const active = handle;
     handle = null;
-    active?.stop();
+    try {
+      active?.stop();
+    } catch {
+      // Ignore audio stop errors during teardown.
+    }
     const closing = ctx;
     ctx = null;
-    if (closing) void closing.close().catch(() => {});
+    if (closing) {
+      try {
+        void closing.close().catch(() => {});
+      } catch {
+        // Ignore already-closed AudioContext errors.
+      }
+    }
   };
 
   const syncFromPose = () => {
@@ -59,8 +69,20 @@ export function attachUndergroundCaves(
     const spec = app.spec;
     if (!spec) return;
     activeSpec = spec;
-    const live = typeof app.readLiveView === 'function' ? app.readLiveView() : null;
-    const current = live ? null : app.readCurrentView?.();
+    let live: ReturnType<App['readLiveView']> = null;
+    try {
+      live = typeof app.readLiveView === 'function' ? app.readLiveView() : null;
+    } catch {
+      live = null;
+    }
+    let current: ReturnType<NonNullable<App['readCurrentView']>> = null;
+    if (!live) {
+      try {
+        current = app.readCurrentView?.() ?? null;
+      } catch {
+        current = null;
+      }
+    }
     const pos = live?.pos ?? current?.pos;
     if (
       !pos ||
@@ -102,62 +124,114 @@ export function attachUndergroundCaves(
     const surfaceHeightM = groundH !== undefined && Number.isFinite(groundH) ? groundH : null;
 
     if (renderSender) {
-      renderSender.send(spec, {
-        surfaceHeightM,
-        enclosure: acoustics.enclosure,
-      });
+      try {
+        renderSender.send(spec, {
+          surfaceHeightM,
+          enclosure: acoustics.enclosure,
+        });
+      } catch {
+        // Isolate render-sender failures.
+      }
     }
 
     const underground = acoustics.enclosure > 0 || acoustics.depthBelowM > 1.2;
     if (lastUnderground !== underground) {
       lastUnderground = underground;
-      obs.event('underground_caves.context', {
-        underground,
-        caveKind: acoustics.caveKind,
-        enclosure: Math.round(acoustics.enclosure * 100) / 100,
-      });
+      try {
+        obs.event('underground_caves.context', {
+          underground,
+          caveKind: acoustics.caveKind,
+          enclosure: Math.round(acoustics.enclosure * 100) / 100,
+        });
+      } catch {
+        // Isolate telemetry failures.
+      }
     }
 
-    if (typeof document !== 'undefined') {
-      document.dispatchEvent(
-        new CustomEvent(UNDERGROUND_CAVE_ACOUSTICS_EVENT, { detail: acoustics }),
-      );
+    if (typeof document !== 'undefined' && typeof document.dispatchEvent === 'function') {
+      try {
+        document.dispatchEvent(
+          new CustomEvent(UNDERGROUND_CAVE_ACOUSTICS_EVENT, { detail: acoustics }),
+        );
+      } catch {
+        // Isolate DOM CustomEvent dispatch errors.
+      }
     }
 
     if (handle && audioMod) {
-      const airThicknessM = computeSlabThicknessM(spec, audioMod.DEFAULT_AIR_THICKNESS_M);
-      const density = Number.isFinite(spec.atmosphere.density)
-        ? Math.max(0, spec.atmosphere.density)
-        : 0;
-      handle.setMotion(pos.h, 0);
-      handle.setParams({
-        airDensity: density,
-        airThicknessM,
-        windGain: 0,
-        waterGain: 0,
-        rimGain: 0,
-        enclosure: acoustics.enclosure,
-        caveDepth: acoustics.caveDepth,
-        dripActivity: acoustics.dripActivity,
-        caveGain: acoustics.caveGain,
-      });
+      try {
+        const airThicknessM = computeSlabThicknessM(spec, audioMod.DEFAULT_AIR_THICKNESS_M);
+        const rawDensity = spec.atmosphere?.density;
+        const density =
+          typeof rawDensity === 'number' && Number.isFinite(rawDensity)
+            ? Math.max(0, rawDensity)
+            : 0;
+        handle.setMotion(pos.h, 0);
+        handle.setParams({
+          airDensity: density,
+          airThicknessM,
+          windGain: 0,
+          waterGain: 0,
+          rimGain: 0,
+          enclosure: acoustics.enclosure,
+          caveDepth: acoustics.caveDepth,
+          dripActivity: acoustics.dripActivity,
+          caveGain: acoustics.caveGain,
+        });
+      } catch {
+        // Isolate audio handle update errors.
+      }
     }
   };
 
-  const offRing = app.onRingChange?.((next) => {
-    if (disposed) return;
-    const prevSpec = activeSpec;
-    activeSpec = next?.spec ?? app.spec;
-    cachedSpec = undefined;
-    cachedCtx = null;
-    lastUnderground = null;
-    if (renderSender) {
-      renderSender.clear(prevSpec);
+  const isDocHidden = (): boolean => {
+    try {
+      return typeof document !== 'undefined' && document.visibilityState === 'hidden';
+    } catch {
+      return false;
     }
-    if (activeSpec) {
-      syncFromPose();
+  };
+
+  const pollTick = () => {
+    if (disposed || isDocHidden()) return;
+    syncFromPose();
+  };
+
+  const onVisibilityChange = () => {
+    if (disposed || isDocHidden()) return;
+    syncFromPose();
+  };
+  try {
+    if (typeof document !== 'undefined') {
+      document.addEventListener?.('visibilitychange', onVisibilityChange);
     }
-  });
+  } catch {
+    // Ignore stubbed document errors.
+  }
+
+  let offRing: (() => void) | undefined;
+  try {
+    offRing = app?.onRingChange?.((next) => {
+      if (disposed) return;
+      const prevSpec = activeSpec;
+      activeSpec = next?.spec ?? app.spec;
+      cachedSpec = undefined;
+      cachedCtx = null;
+      lastUnderground = null;
+      if (renderSender) {
+        try {
+          renderSender.clear(prevSpec);
+        } catch {
+          // Isolate render-sender failures.
+        }
+      }
+      if (activeSpec) {
+        syncFromPose();
+      }
+    });
+  } catch {
+    offRing = undefined;
+  }
 
   const lazyRender = Promise.all([
     import('@arcward/worldgen').catch(() => undefined),
@@ -188,7 +262,8 @@ export function attachUndergroundCaves(
     }
     syncFromPose();
     if (timer === undefined) {
-      timer = setInterval(syncFromPose, POLL_MS);
+      timer = setInterval(pollTick, POLL_MS);
+      (timer as unknown as { unref?: () => void }).unref?.();
     }
   });
   lazyRender.catch((err: unknown) => {
@@ -227,9 +302,11 @@ export function attachUndergroundCaves(
         const active = audioMod.startSoundscapeAudio(audioCtx, null, {
           seed: spec.seed ?? 0x9e37_79b9,
           initialParams: {
-            airDensity: Number.isFinite(spec.atmosphere.density)
-              ? Math.max(0, spec.atmosphere.density)
-              : 0,
+            airDensity:
+              typeof spec.atmosphere?.density === 'number' &&
+              Number.isFinite(spec.atmosphere.density)
+                ? Math.max(0, spec.atmosphere.density)
+                : 0,
             airThicknessM,
             windGain: 0,
             waterGain: 0,
@@ -265,10 +342,29 @@ export function attachUndergroundCaves(
       clearInterval(timer);
       timer = undefined;
     }
-    offRing?.();
+    try {
+      if (typeof document !== 'undefined') {
+        document.removeEventListener?.('visibilitychange', onVisibilityChange);
+      }
+    } catch {
+      // Ignore teardown errors.
+    }
+    try {
+      offRing?.();
+    } catch {
+      // Ensure full resource teardown even if onRingChange unsubscribe throws.
+    }
     if (renderSender) {
-      renderSender.clear();
-      renderSender.close();
+      try {
+        renderSender.clear();
+      } catch {
+        // Ignore clear errors during teardown.
+      }
+      try {
+        renderSender.close();
+      } catch {
+        // Ignore close errors during teardown.
+      }
       renderSender = null;
     } else if (renderPort) {
       closePortQuietly(renderPort);

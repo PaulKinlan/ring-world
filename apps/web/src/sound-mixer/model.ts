@@ -4,6 +4,8 @@ import type { RingSpec } from '@arcward/core';
 
 /** LocalStorage key persisting user sound mixer settings. */
 export const SOUND_MIXER_STORAGE_KEY = 'arcward.soundmixer.v1';
+/** Maximum persisted mixer JSON payload size accepted before `JSON.parse`. */
+export const MAX_SOUND_MIXER_STORAGE_BYTES = 4_096;
 /** CustomEvent name emitted on `document` whenever mixer state or open status changes. */
 export const SOUND_MIXER_EVENT = 'arcward:sound-mixer';
 /** A11y settings events (matching `@arcward/ui` constants without eager UI import). */
@@ -258,7 +260,23 @@ export interface AudioDirectorBridgeLike {
   };
 }
 
-export type SoundMixerEngineChipId = 'habitat' | 'traversal' | 'storm' | 'shelter' | 'mute';
+export type SoundMixerEngineChipId =
+  | 'habitat'
+  | 'traversal'
+  | 'storm'
+  | 'shelter'
+  | 'builders-gate'
+  | 'transit'
+  | 'soaring'
+  | 'excavation'
+  | 'cave-drip'
+  | 'aurora-choir'
+  | 'tidal-estuary'
+  | 'redwood-canopy'
+  | 'obsidian-steppe'
+  | 'coral-lagoon'
+  | 'salar-saltflats'
+  | 'mute';
 
 export interface SoundMixerEngineChip {
   readonly id: SoundMixerEngineChipId;
@@ -274,7 +292,51 @@ export interface StorageLike {
 
 function clamp01(v: unknown, fallback: number): number {
   if (typeof v !== 'number' || !Number.isFinite(v)) return fallback;
-  return Math.max(0, Math.min(1, Math.round(v * 100) / 100));
+  const clamped = Math.max(0, Math.min(1, Math.round(v * 100) / 100));
+  return clamped === 0 ? 0 : clamped;
+}
+
+function ownProp(obj: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
+
+function ownRecord(
+  obj: Record<string, unknown> | null,
+  key: string,
+): Record<string, unknown> | null {
+  if (!obj || !Object.hasOwn(obj, key)) return null;
+  const val = obj[key];
+  return val && typeof val === 'object' && !Array.isArray(val)
+    ? (val as Record<string, unknown>)
+    : null;
+}
+
+/**
+ * Overflow-safe circumferential coordinate in `[0, circumferenceM)` using `TILE_BASE_M = 64`
+ * so huge tile indices (`ts0 = 1e307`) never produce `Infinity`/`NaN` strip labels.
+ */
+export function wrapSoundMixerAbsS(
+  pos: SoundMixerPoseLike | null | undefined,
+  circumferenceM: number,
+): number {
+  if (!pos || typeof pos !== 'object' || Array.isArray(pos)) return 0;
+  if (!Number.isFinite(circumferenceM) || circumferenceM <= 0) return 0;
+  const ts0 = typeof pos.ts0 === 'number' && Number.isFinite(pos.ts0) ? pos.ts0 : 0;
+  const s = typeof pos.s === 'number' && Number.isFinite(pos.s) ? pos.s : 0;
+  const raw = ts0 * 64 + s;
+  if (Number.isFinite(raw)) {
+    const w = ((raw % circumferenceM) + circumferenceM) % circumferenceM;
+    return !Number.isFinite(w) || w === 0 ? 0 : w;
+  }
+  const tilesPerRing = circumferenceM / 64;
+  const wrappedTs0 =
+    Number.isFinite(tilesPerRing) && tilesPerRing > 0
+      ? ((ts0 % tilesPerRing) + tilesPerRing) % tilesPerRing
+      : 0;
+  const wrappedS = ((s % circumferenceM) + circumferenceM) % circumferenceM;
+  const combined =
+    (((wrappedTs0 * 64 + wrappedS) % circumferenceM) + circumferenceM) % circumferenceM;
+  return !Number.isFinite(combined) || combined === 0 ? 0 : combined;
 }
 
 /** Matches channel gains against curated presets (within 0.01 rounding tolerance) or returns `'custom'`. */
@@ -329,19 +391,21 @@ export function normalizeSoundMixerState(raw: unknown): SoundMixerState {
     return { ...DEFAULT_SOUND_MIXER_STATE };
   }
   const r = raw as Record<string, unknown>;
-  const master = clamp01(r.master, DEFAULT_SOUND_MIXER_STATE.master);
-  const music = clamp01(r.music, DEFAULT_SOUND_MIXER_STATE.music);
-  const habitat = clamp01(r.habitat, DEFAULT_SOUND_MIXER_STATE.habitat);
-  const movement = clamp01(r.movement, DEFAULT_SOUND_MIXER_STATE.movement);
-  const weather = clamp01(r.weather, DEFAULT_SOUND_MIXER_STATE.weather);
+  const master = clamp01(ownProp(r, 'master'), DEFAULT_SOUND_MIXER_STATE.master);
+  const music = clamp01(ownProp(r, 'music'), DEFAULT_SOUND_MIXER_STATE.music);
+  const habitat = clamp01(ownProp(r, 'habitat'), DEFAULT_SOUND_MIXER_STATE.habitat);
+  const movement = clamp01(ownProp(r, 'movement'), DEFAULT_SOUND_MIXER_STATE.movement);
+  const weather = clamp01(ownProp(r, 'weather'), DEFAULT_SOUND_MIXER_STATE.weather);
+  const monoVal = ownProp(r, 'mono');
+  const mutedVal = ownProp(r, 'muted');
   return {
     master,
     music,
     habitat,
     movement,
     weather,
-    mono: typeof r.mono === 'boolean' ? r.mono : DEFAULT_SOUND_MIXER_STATE.mono,
-    muted: typeof r.muted === 'boolean' ? r.muted : DEFAULT_SOUND_MIXER_STATE.muted,
+    mono: typeof monoVal === 'boolean' ? monoVal : DEFAULT_SOUND_MIXER_STATE.mono,
+    muted: typeof mutedVal === 'boolean' ? mutedVal : DEFAULT_SOUND_MIXER_STATE.muted,
     preset: detectSoundMixerPreset({ master, music, habitat, movement, weather }),
   };
 }
@@ -351,17 +415,22 @@ export function extractDirectorTelemetry(
   status: Record<string, unknown> | null | undefined,
   mixerMuted: boolean,
 ): readonly SoundMixerEngineChip[] {
-  const s = status && typeof status === 'object' ? status : null;
-  const habitatObj =
-    s?.habitat && typeof s.habitat === 'object' ? (s.habitat as Record<string, unknown>) : null;
-  const traversalObj =
-    s?.traversal && typeof s.traversal === 'object'
-      ? (s.traversal as Record<string, unknown>)
-      : null;
-  const stormObj =
-    s?.storm && typeof s.storm === 'object' ? (s.storm as Record<string, unknown>) : null;
-  const shelterObj =
-    s?.shelter && typeof s.shelter === 'object' ? (s.shelter as Record<string, unknown>) : null;
+  const s = status && typeof status === 'object' && !Array.isArray(status) ? status : null;
+  const habitatObj = ownRecord(s, 'habitat');
+  const traversalObj = ownRecord(s, 'traversal');
+  const stormObj = ownRecord(s, 'storm');
+  const shelterObj = ownRecord(s, 'shelter');
+  const gateObj = ownRecord(s, 'buildersGate');
+  const maglevObj = ownRecord(s, 'maglev');
+  const soaringObj = ownRecord(s, 'soaringWind');
+  const excavationObj = ownRecord(s, 'excavation');
+  const caveDripObj = ownRecord(s, 'caveDrip');
+  const auroraChoirObj = ownRecord(s, 'auroraChoir');
+  const tidalEstuaryObj = ownRecord(s, 'tidalEstuary');
+  const redwoodCanopyObj = ownRecord(s, 'redwoodCanopy');
+  const obsidianSteppeObj = ownRecord(s, 'obsidianSteppe');
+  const coralLagoonObj = ownRecord(s, 'coralLagoon');
+  const salarSaltflatsObj = ownRecord(s, 'salarSaltflats');
 
   const habitatActive = habitatObj?.active === true;
   const rt60 =
@@ -405,13 +474,288 @@ export function extractDirectorTelemetry(
         : `Enclosed ${Math.round(shelterEnc * 100)}%`
     : 'Standby';
 
-  const isMuted = typeof s?.muted === 'boolean' ? s.muted || mixerMuted : mixerMuted;
+  const rawGateProx = gateObj?.gateProximity ?? gateObj?.proximity;
+  const gateProx =
+    typeof rawGateProx === 'number' && Number.isFinite(rawGateProx)
+      ? Math.max(0, Math.min(1, rawGateProx))
+      : 0;
+  const gateHush =
+    typeof gateObj?.orbitalHush === 'number' && Number.isFinite(gateObj.orbitalHush)
+      ? Math.max(0, Math.min(1, gateObj.orbitalHush))
+      : 0;
+  const gateActive = gateObj?.active === true && (gateProx > 0.05 || gateHush > 0.05);
+  const gatePhase = typeof gateObj?.phase === 'string' && gateObj.phase ? gateObj.phase : '';
+  const gateDetail = gateActive
+    ? gatePhase && gatePhase !== 'idle'
+      ? `Gate ${gatePhase}`
+      : gateHush > 0.15
+        ? 'Orbital Hush'
+        : `Gate ${Math.round(gateProx * 100)}%`
+    : 'Standby';
+
+  const maglevSpeed =
+    typeof maglevObj?.speedMps === 'number' && Number.isFinite(maglevObj.speedMps)
+      ? Math.max(0, maglevObj.speedMps)
+      : 0;
+  const maglevActive = maglevObj?.active === true && maglevSpeed > 0.25;
+  const maglevDetail = maglevActive ? `${Math.round(maglevSpeed)} m/s` : 'Standby';
+
+  const rawSoaringSpeed = soaringObj?.airspeedMps ?? soaringObj?.speedMps;
+  const soaringSpeed =
+    typeof rawSoaringSpeed === 'number' && Number.isFinite(rawSoaringSpeed)
+      ? Math.max(0, rawSoaringSpeed)
+      : 0;
+  const soaringThermal =
+    soaringObj?.inThermal === true ||
+    (typeof soaringObj?.thermalLift === 'number' &&
+      Number.isFinite(soaringObj.thermalLift) &&
+      soaringObj.thermalLift >= 0.45);
+  const soaringCloud =
+    soaringObj?.inCloud === true ||
+    (typeof soaringObj?.cloudMoisture === 'number' &&
+      Number.isFinite(soaringObj.cloudMoisture) &&
+      soaringObj.cloudMoisture >= 0.5);
+  const soaringVacuumSilent = soaringObj?.vacuumSilent === true;
+  const soaringActive =
+    soaringObj?.active === true &&
+    !soaringVacuumSilent &&
+    (soaringThermal || soaringCloud || soaringSpeed > 20);
+  const soaringDetail = soaringActive
+    ? soaringThermal
+      ? 'Thermal'
+      : soaringCloud
+        ? 'Cloud'
+        : `${Math.round(soaringSpeed)} m/s`
+    : 'Standby';
+
+  const excIntensity =
+    typeof excavationObj?.digIntensity === 'number' && Number.isFinite(excavationObj.digIntensity)
+      ? Math.max(0, Math.min(1, excavationObj.digIntensity))
+      : 0;
+  const excActive = excavationObj?.active === true && excIntensity > 0.01;
+  const excStratumRaw = typeof excavationObj?.stratum === 'string' ? excavationObj.stratum : 'soil';
+  const excStratumLabel =
+    excStratumRaw === 'builderAlloy' || excStratumRaw === 'builder-alloy'
+      ? 'Alloy'
+      : excStratumRaw === 'basalt'
+        ? 'Basalt'
+        : excStratumRaw === 'calcite'
+          ? 'Calcite'
+          : 'Soil';
+  const excDetail = excActive ? `${excStratumLabel} ${Math.round(excIntensity * 100)}%` : 'Standby';
+
+  const caveEnc =
+    typeof caveDripObj?.enclosure === 'number' && Number.isFinite(caveDripObj.enclosure)
+      ? Math.max(0, Math.min(1, caveDripObj.enclosure))
+      : 0;
+  const caveVacuumSilent = caveDripObj?.vacuumSilent === true;
+  const caveInWindow = caveDripObj?.inOptionBWindow === true;
+  const caveActive =
+    caveDripObj?.active === true && !caveVacuumSilent && !caveInWindow && caveEnc > 0.05;
+  const caveThemeRaw = typeof caveDripObj?.theme === 'string' ? caveDripObj.theme : 'karst-cenote';
+  const caveUndercroft =
+    typeof caveDripObj?.undercroft === 'number' &&
+    Number.isFinite(caveDripObj.undercroft) &&
+    caveDripObj.undercroft >= 0.6;
+  const caveThemeLabel =
+    caveThemeRaw === 'metal-vault' || caveUndercroft
+      ? 'Undercroft'
+      : caveThemeRaw === 'ice-grotto'
+        ? 'Ice Grotto'
+        : caveThemeRaw === 'ember-tube'
+          ? 'Ember Tube'
+          : caveThemeRaw === 'root-hall'
+            ? 'Root Hall'
+            : 'Karst';
+  const caveDetail = caveActive ? `${caveThemeLabel} ${Math.round(caveEnc * 100)}%` : 'Standby';
+
+  const auroraVacuumSilent = auroraChoirObj?.vacuumSilent === true;
+  const auroraChoirLevel =
+    typeof auroraChoirObj?.choirLevel === 'number' && Number.isFinite(auroraChoirObj.choirLevel)
+      ? Math.max(0, auroraChoirObj.choirLevel)
+      : 0;
+  const auroraIntensity =
+    typeof auroraChoirObj?.auroraIntensity === 'number' &&
+    Number.isFinite(auroraChoirObj.auroraIntensity)
+      ? Math.max(0, Math.min(1, auroraChoirObj.auroraIntensity))
+      : 0;
+  const auroraEclipse =
+    typeof auroraChoirObj?.eclipseDepth === 'number' && Number.isFinite(auroraChoirObj.eclipseDepth)
+      ? Math.max(0, Math.min(1, auroraChoirObj.eclipseDepth))
+      : 0;
+  const auroraActive =
+    auroraChoirObj?.active === true &&
+    !auroraVacuumSilent &&
+    (auroraChoirLevel > 0.005 || auroraIntensity > 0.05 || auroraEclipse > 0.05);
+  const auroraModeRaw =
+    typeof auroraChoirObj?.mode === 'string' ? auroraChoirObj.mode : 'polar-curtain';
+  const auroraModeLabel =
+    auroraModeRaw === 'eclipse-corona'
+      ? 'Eclipse Corona'
+      : auroraModeRaw === 'relay-harmonic'
+        ? 'Relay Harmonic'
+        : auroraModeRaw === 'fjord-phosphor'
+          ? 'Fjord Phosphor'
+          : 'Polar Curtain';
+  const auroraSkylight = auroraChoirObj?.inOptionBWindow === true ? ' · Skylight' : '';
+  const auroraDetail = auroraActive ? `${auroraModeLabel}${auroraSkylight}` : 'Standby';
+
+  const tidalPresence =
+    typeof tidalEstuaryObj?.wetlandPresence === 'number' &&
+    Number.isFinite(tidalEstuaryObj.wetlandPresence)
+      ? Math.max(0, Math.min(1, tidalEstuaryObj.wetlandPresence))
+      : 0;
+  const tidalSilent =
+    tidalEstuaryObj?.vacuumSilent === true ||
+    tidalEstuaryObj?.optionBSilent === true ||
+    tidalEstuaryObj?.inOptionBWindow === true;
+  const tidalActive = tidalEstuaryObj?.active === true && !tidalSilent && tidalPresence > 0.05;
+  const tidalModeRaw =
+    typeof tidalEstuaryObj?.mode === 'string' ? tidalEstuaryObj.mode : 'mangrove-delta';
+  const tidalModeLabel =
+    tidalModeRaw === 'tidal-flats'
+      ? 'Tidal Flats'
+      : tidalModeRaw === 'salt-marsh'
+        ? 'Salt Marsh'
+        : tidalModeRaw === 'cenote-basin'
+          ? 'Cenote Basin'
+          : 'Mangrove';
+  const tidalDetail = tidalActive
+    ? `${tidalModeLabel} ${Math.round(tidalPresence * 100)}%`
+    : 'Standby';
+
+  const redwoodDensity =
+    typeof redwoodCanopyObj?.canopyDensity === 'number' &&
+    Number.isFinite(redwoodCanopyObj.canopyDensity)
+      ? Math.max(0, Math.min(1, redwoodCanopyObj.canopyDensity))
+      : 0;
+  const redwoodSilent =
+    redwoodCanopyObj?.vacuumSilent === true ||
+    redwoodCanopyObj?.optionBSilent === true ||
+    redwoodCanopyObj?.inOptionBWindow === true;
+  const redwoodActive =
+    redwoodCanopyObj?.active === true && !redwoodSilent && redwoodDensity > 0.05;
+  const redwoodModeRaw =
+    typeof redwoodCanopyObj?.mode === 'string' ? redwoodCanopyObj.mode : 'redwood-grove';
+  const redwoodModeLabel =
+    redwoodModeRaw === 'cloud-canopy'
+      ? 'Cloud Canopy'
+      : redwoodModeRaw === 'mist-ravine'
+        ? 'Mist Ravine'
+        : redwoodModeRaw === 'timber-ridge'
+          ? 'Timber Ridge'
+          : 'Redwood Grove';
+  const redwoodDetail = redwoodActive
+    ? `${redwoodModeLabel} ${Math.round(redwoodDensity * 100)}%`
+    : 'Standby';
+
+  const obsidianPresence =
+    typeof obsidianSteppeObj?.steppePresence === 'number' &&
+    Number.isFinite(obsidianSteppeObj.steppePresence)
+      ? Math.max(0, Math.min(1, obsidianSteppeObj.steppePresence))
+      : 0;
+  const obsidianSilent =
+    obsidianSteppeObj?.vacuumSilent === true ||
+    obsidianSteppeObj?.optionBSilent === true ||
+    obsidianSteppeObj?.inOptionBWindow === true;
+  const obsidianActive =
+    obsidianSteppeObj?.active === true && !obsidianSilent && obsidianPresence > 0.05;
+  const obsidianModeRaw =
+    typeof obsidianSteppeObj?.mode === 'string' ? obsidianSteppeObj.mode : 'basalt-harp';
+  const obsidianModeLabel =
+    obsidianModeRaw === 'obsidian-plain'
+      ? 'Obsidian Plain'
+      : obsidianModeRaw === 'sea-stack'
+        ? 'Sea Stack'
+        : obsidianModeRaw === 'mesa-rim'
+          ? 'Mesa Rim'
+          : 'Basalt Harp';
+  const obsidianDetail = obsidianActive
+    ? `${obsidianModeLabel} ${Math.round(obsidianPresence * 100)}%`
+    : 'Standby';
+
+  const coralPresence =
+    typeof coralLagoonObj?.lagoonPresence === 'number' &&
+    Number.isFinite(coralLagoonObj.lagoonPresence)
+      ? Math.max(0, Math.min(1, coralLagoonObj.lagoonPresence))
+      : 0;
+  const coralSilent =
+    coralLagoonObj?.vacuumSilent === true ||
+    coralLagoonObj?.optionBSilent === true ||
+    coralLagoonObj?.inOptionBWindow === true;
+  const coralActive = coralLagoonObj?.active === true && !coralSilent && coralPresence > 0.05;
+  const coralModeRaw =
+    typeof coralLagoonObj?.mode === 'string' ? coralLagoonObj.mode : 'atoll-reef';
+  const coralModeLabel =
+    coralModeRaw === 'kelp-cove'
+      ? 'Kelp Cove'
+      : coralModeRaw === 'tide-pool'
+        ? 'Tide Pool'
+        : coralModeRaw === 'biolum-shoal'
+          ? 'Biolum Shoal'
+          : 'Atoll Reef';
+  const coralDetail = coralActive
+    ? `${coralModeLabel} ${Math.round(coralPresence * 100)}%`
+    : 'Standby';
+
+  const salarPresence =
+    typeof salarSaltflatsObj?.salarPresence === 'number' &&
+    Number.isFinite(salarSaltflatsObj.salarPresence)
+      ? Math.max(0, Math.min(1, salarSaltflatsObj.salarPresence))
+      : 0;
+  const salarSilent =
+    salarSaltflatsObj?.vacuumSilent === true ||
+    salarSaltflatsObj?.optionBSilent === true ||
+    salarSaltflatsObj?.inOptionBWindow === true;
+  const salarActive = salarSaltflatsObj?.active === true && !salarSilent && salarPresence > 0.05;
+  const salarModeRaw =
+    typeof salarSaltflatsObj?.mode === 'string' ? salarSaltflatsObj.mode : 'mirror-basin';
+  const salarModeLabel =
+    salarModeRaw === 'polygon-crust'
+      ? 'Polygon Crust'
+      : salarModeRaw === 'brine-terrace'
+        ? 'Brine Terrace'
+        : salarModeRaw === 'halite-spire'
+          ? 'Halite Spire'
+          : 'Mirror Basin';
+  const salarDetail = salarActive
+    ? `${salarModeLabel} ${Math.round(salarPresence * 100)}%`
+    : 'Standby';
+
+  const mutedField = s ? ownProp(s, 'muted') : undefined;
+  const isMuted = typeof mutedField === 'boolean' ? mutedField || mixerMuted : mixerMuted;
 
   return [
     { id: 'habitat', label: 'Habitat Reverb', active: habitatActive, detail: habitatDetail },
     { id: 'traversal', label: 'Traversal', active: traversalActive, detail: traversalDetail },
     { id: 'storm', label: 'Storm Front', active: stormActive, detail: stormDetail },
     { id: 'shelter', label: 'Shelter Hearth', active: shelterActive, detail: shelterDetail },
+    { id: 'builders-gate', label: 'Builders Gate', active: gateActive, detail: gateDetail },
+    { id: 'transit', label: 'Maglev Transit', active: maglevActive, detail: maglevDetail },
+    { id: 'soaring', label: 'Soaring Wind', active: soaringActive, detail: soaringDetail },
+    { id: 'excavation', label: 'Excavation', active: excActive, detail: excDetail },
+    { id: 'cave-drip', label: 'Cavern Acoustics', active: caveActive, detail: caveDetail },
+    { id: 'aurora-choir', label: 'Aurora Choir', active: auroraActive, detail: auroraDetail },
+    { id: 'tidal-estuary', label: 'Tidal Estuary', active: tidalActive, detail: tidalDetail },
+    { id: 'redwood-canopy', label: 'Redwood Canopy', active: redwoodActive, detail: redwoodDetail },
+    {
+      id: 'obsidian-steppe',
+      label: 'Obsidian Steppe',
+      active: obsidianActive,
+      detail: obsidianDetail,
+    },
+    {
+      id: 'coral-lagoon',
+      label: 'Coral Lagoon',
+      active: coralActive,
+      detail: coralDetail,
+    },
+    {
+      id: 'salar-saltflats',
+      label: 'Salar Salt Flats',
+      active: salarActive,
+      detail: salarDetail,
+    },
     {
       id: 'mute',
       label: isMuted ? 'Master Muted' : 'Master Live',
@@ -428,7 +772,9 @@ export function loadSoundMixerState(storage?: StorageLike | null): SoundMixerSta
   }
   try {
     const raw = storage.getItem(SOUND_MIXER_STORAGE_KEY);
-    if (!raw) return { ...DEFAULT_SOUND_MIXER_STATE };
+    if (typeof raw !== 'string' || !raw || raw.length > MAX_SOUND_MIXER_STORAGE_BYTES) {
+      return { ...DEFAULT_SOUND_MIXER_STATE };
+    }
     return normalizeSoundMixerState(JSON.parse(raw));
   } catch {
     return { ...DEFAULT_SOUND_MIXER_STATE };
@@ -450,15 +796,27 @@ export function saveSoundMixerState(
 }
 
 /**
- * Normalizes O'Neill Option B band count so both even (`bands: 6`) and odd (`bands: 3`)
- * specs resolve identically to `3` Land + `3` Window pairs (`6` alternating strips).
+ * Normalizes O'Neill Option B band count so even (`bands: 6`), odd (`bands: 3`), AND
+ * defaulted `oneill-banded-v1` (omitted `bands`) resolve identically to `3` Land + `3` Window
+ * pairs (`6` alternating strips), while explicit `bands: 1` (Option A) and open rings stay `0`.
  */
 export function resolveSoundMixerBandPairs(
-  spec: Pick<RingSpec, 'ends' | 'bands'> | null | undefined,
+  spec:
+    | (Pick<RingSpec, 'ends' | 'bands'> & {
+        readonly generator?: string;
+      })
+    | null
+    | undefined,
 ): number {
   if (spec?.ends !== 'caps') return 0;
   const raw = spec.bands;
-  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 2) return 0;
+  const isDefaultedBanded =
+    typeof spec.generator === 'string' &&
+    spec.generator.trim().toLowerCase() === 'oneill-banded-v1';
+  if (raw === undefined || raw === null || (typeof raw === 'number' && !Number.isFinite(raw))) {
+    return isDefaultedBanded ? 3 : 0;
+  }
+  if (typeof raw !== 'number' || raw < 2) return 0;
   const n = Math.floor(raw);
   return n % 2 === 0 ? n / 2 : n;
 }
@@ -539,15 +897,7 @@ export function classifySoundMixerHabitatStatus(
     spec.circumferenceM > 0
       ? spec.circumferenceM
       : 0;
-  const rawS =
-    pos &&
-    typeof pos.ts0 === 'number' &&
-    Number.isFinite(pos.ts0) &&
-    typeof pos.s === 'number' &&
-    Number.isFinite(pos.s)
-      ? pos.ts0 * 64 + pos.s
-      : 0;
-  const wrappedS = circ > 0 ? ((rawS % circ) + circ) % circ : 0;
+  const wrappedS = wrapSoundMixerAbsS(pos, circ);
   const stripCount = bandPairs * 2;
   const stripIndex = circ > 0 ? Math.floor((wrappedS / circ) * stripCount) % stripCount : 0;
   const inOptionBWindow = stripIndex % 2 === 1;
@@ -585,7 +935,15 @@ const GENERATOR_SOUNDSCAPE_PROFILES: Readonly<
   },
   'oneill-banded-v1': {
     label: "O'Neill Banded Interior",
-    layers: ['cylinder-resonance', 'biome-bed', 'water-acoustics', 'weather', 'fauna', 'beacons'],
+    layers: [
+      'cylinder-resonance',
+      'aurora-choir',
+      'biome-bed',
+      'water-acoustics',
+      'weather',
+      'fauna',
+      'beacons',
+    ],
   },
   'volcanic-caldera-v1': {
     label: 'Volcanic Geothermal',
@@ -593,7 +951,7 @@ const GENERATOR_SOUNDSCAPE_PROFILES: Readonly<
   },
   'glacial-icecap-v1': {
     label: 'Glacial Icecap',
-    layers: ['alpine-glacier', 'biome-bed', 'weather', 'beacons'],
+    layers: ['alpine-glacier', 'aurora-choir', 'biome-bed', 'weather', 'beacons'],
   },
   'alpine-fjord-v1': {
     label: 'Alpine Fjord & Calving',
@@ -601,19 +959,19 @@ const GENERATOR_SOUNDSCAPE_PROFILES: Readonly<
   },
   'braided-delta-v1': {
     label: 'Braided Delta Rapids',
-    layers: ['water-acoustics', 'biome-bed', 'weather', 'fauna', 'beacons'],
+    layers: ['tidal-estuary', 'water-acoustics', 'biome-bed', 'weather', 'fauna', 'beacons'],
   },
   'coral-atoll-v1': {
     label: 'Coral Atoll Surf',
-    layers: ['water-acoustics', 'biome-bed', 'weather', 'fauna'],
+    layers: ['coral-lagoon', 'water-acoustics', 'biome-bed', 'weather', 'fauna'],
   },
   'archipelago-v1': {
     label: 'Archipelago Surf',
-    layers: ['water-acoustics', 'biome-bed', 'weather', 'fauna', 'beacons'],
+    layers: ['coral-lagoon', 'water-acoustics', 'biome-bed', 'weather', 'fauna', 'beacons'],
   },
   'karst-towers-v1': {
     label: 'Karst Falls & Echoes',
-    layers: ['water-acoustics', 'biome-bed', 'weather', 'fauna', 'beacons'],
+    layers: ['water-acoustics', 'cave-drip', 'biome-bed', 'weather', 'fauna', 'beacons'],
   },
   'canyon-rift-v1': {
     label: 'Canyon Rift Reverb',
@@ -621,11 +979,11 @@ const GENERATOR_SOUNDSCAPE_PROFILES: Readonly<
   },
   'cloud-forest-v1': {
     label: 'Tepui Cloud Forest',
-    layers: ['water-acoustics', 'biome-bed', 'weather', 'fauna', 'beacons'],
+    layers: ['redwood-canopy', 'water-acoustics', 'biome-bed', 'weather', 'fauna', 'beacons'],
   },
   'salt-flats-v1': {
     label: 'Salar Salt-Flat Stillness',
-    layers: ['desert-canyon', 'biome-bed', 'weather', 'beacons'],
+    layers: ['salar-saltflats', 'desert-canyon', 'biome-bed', 'weather', 'beacons'],
   },
   'desert-dunes-v1': {
     label: 'Desert Dune Wind',
@@ -633,15 +991,15 @@ const GENERATOR_SOUNDSCAPE_PROFILES: Readonly<
   },
   'mesa-buttes-v1': {
     label: 'Mesa Canyon Wind',
-    layers: ['desert-canyon', 'biome-bed', 'weather', 'fauna', 'beacons'],
+    layers: ['obsidian-steppe', 'desert-canyon', 'biome-bed', 'weather', 'fauna', 'beacons'],
   },
   'basalt-columns-v1': {
     label: 'Basalt Sea-Stack Surf',
-    layers: ['water-acoustics', 'biome-bed', 'weather', 'fauna'],
+    layers: ['obsidian-steppe', 'water-acoustics', 'biome-bed', 'weather', 'fauna'],
   },
   'terraced-garden-v1': {
     label: 'Terraced Garden Breeze',
-    layers: ['water-acoustics', 'biome-bed', 'weather', 'fauna', 'beacons'],
+    layers: ['redwood-canopy', 'water-acoustics', 'biome-bed', 'weather', 'fauna', 'beacons'],
   },
   'fist-of-god-v1': {
     label: 'High-Peak Alpine Wind',
@@ -653,25 +1011,63 @@ const GENERATOR_SOUNDSCAPE_PROFILES: Readonly<
   },
   'glacial-lagoons-v1': {
     label: 'Glacial Lagoon & Icebergs',
-    layers: ['alpine-glacier', 'water-acoustics', 'biome-bed', 'weather', 'fauna'],
+    layers: ['alpine-glacier', 'aurora-choir', 'water-acoustics', 'biome-bed', 'weather', 'fauna'],
   },
   'sea-stacks-v1': {
     label: 'Sea-Stack Headland Surf',
-    layers: ['water-acoustics', 'biome-bed', 'weather', 'fauna', 'beacons'],
+    layers: ['obsidian-steppe', 'water-acoustics', 'biome-bed', 'weather', 'fauna', 'beacons'],
   },
   'limestone-cenotes-v1': {
     label: 'Turquoise Cenote Karst',
-    layers: ['water-acoustics', 'biome-bed', 'weather', 'fauna', 'beacons'],
+    layers: [
+      'tidal-estuary',
+      'water-acoustics',
+      'cave-drip',
+      'biome-bed',
+      'weather',
+      'fauna',
+      'beacons',
+    ],
   },
   'mangrove-deltas-v1': {
     label: 'Tidal Mangrove Deltas',
-    layers: ['water-acoustics', 'biome-bed', 'weather', 'fauna', 'beacons'],
+    layers: ['tidal-estuary', 'water-acoustics', 'biome-bed', 'weather', 'fauna', 'beacons'],
   },
   'obsidian-steppes-v1': {
     label: 'Obsidian Basalt Steppes',
-    layers: ['desert-canyon', 'biome-bed', 'weather', 'beacons'],
+    layers: ['obsidian-steppe', 'desert-canyon', 'biome-bed', 'weather', 'beacons'],
+  },
+  'bioluminescent-fjords-v1': {
+    label: 'Bioluminescent Fjord Surf',
+    layers: [
+      'coral-lagoon',
+      'alpine-glacier',
+      'aurora-choir',
+      'water-acoustics',
+      'biome-bed',
+      'weather',
+      'fauna',
+      'beacons',
+    ],
+  },
+  'redwood-calderas-v1': {
+    label: 'Redwood Caldera Canopy',
+    layers: [
+      'redwood-canopy',
+      'volcanic-geothermal',
+      'water-acoustics',
+      'biome-bed',
+      'weather',
+      'fauna',
+      'beacons',
+    ],
   },
 };
+
+/** Returns true when `generatorId` has a curated non-fallback soundscape profile. */
+export function hasCuratedSoundscapeProfile(generatorId: string): boolean {
+  return Object.hasOwn(GENERATOR_SOUNDSCAPE_PROFILES, generatorId);
+}
 
 /**
  * Resolves the active procedural audio layers for all 20 built-in world generators (with graceful
@@ -722,7 +1118,8 @@ export function resolveSoundMixerGeneratorSoundscape(
   }
   if (status.inOptionBWindow) {
     const windowLayers = layers.filter(
-      (l) => l === 'cylinder-resonance' || l === 'weather' || l === 'beacons',
+      (l) =>
+        l === 'cylinder-resonance' || l === 'aurora-choir' || l === 'weather' || l === 'beacons',
     );
     return {
       generatorId,
@@ -879,7 +1276,12 @@ interface GuardKeyLike {
 interface GuardDocLike {
   readonly activeElement?: unknown;
   readonly documentElement?: { readonly classList?: { contains(c: string): boolean } };
+  readonly body?: { readonly classList?: { contains(c: string): boolean } };
   readonly querySelector?: (selector: string) => unknown;
+}
+
+interface GuardContainerLike {
+  readonly contains?: (node: never) => boolean;
 }
 
 const NON_TEXT_INPUT_TYPES = new Set([
@@ -937,18 +1339,34 @@ function isEditableTarget(el: unknown): boolean {
   }
 }
 
-function isEventFromEditableTarget(ev: GuardKeyLike, doc?: GuardDocLike | null): boolean {
+function isEventFromEditableTarget(
+  ev: GuardKeyLike,
+  doc?: GuardDocLike | null,
+  ownRoot?: GuardContainerLike | null,
+): boolean {
   try {
     if (isEditableTarget(ev.target)) return true;
     if (typeof ev.composedPath === 'function') {
       const path = ev.composedPath();
-      if (Array.isArray(path) && isEditableTarget(path[0])) return true;
+      if (Array.isArray(path)) {
+        for (let i = 0; i < path.length; i++) {
+          if (isEditableTarget(path[i])) return true;
+        }
+      }
     }
   } catch {
     // Isolate throwing composedPath / target getters on minimal DOM stubs.
   }
   try {
-    if (isEditableTarget(doc?.activeElement)) return true;
+    const active = doc?.activeElement;
+    if (isEditableTarget(active)) {
+      if (!ownRoot || typeof ownRoot.contains !== 'function') return true;
+      try {
+        if ((ownRoot.contains as (n: unknown) => boolean)(active)) return true;
+      } catch {
+        // Isolate throwing contains() on minimal DOM stubs.
+      }
+    }
   } catch {
     // Isolate throwing activeElement getters on minimal DOM stubs.
   }
@@ -968,11 +1386,16 @@ export function isSoundMixerModalOpen(doc?: GuardDocLike | null): boolean {
   }
 }
 
-/** True when Clean View (`html.aw-clean` or `.aw-ui.aw-clean`) is active. */
+/** True when Clean View (`html.aw-clean`, `body.aw-clean`, or `.aw-ui.aw-clean`) is active. */
 export function isSoundMixerCleanViewActive(doc?: GuardDocLike | null): boolean {
   if (!doc) return false;
   try {
     if (doc.documentElement?.classList?.contains('aw-clean')) return true;
+  } catch {
+    // Tolerate stub documents.
+  }
+  try {
+    if (doc.body?.classList?.contains('aw-clean')) return true;
   } catch {
     // Tolerate stub documents.
   }
@@ -1004,18 +1427,19 @@ export function shouldToggleSoundMixer(ev: GuardKeyLike, doc?: GuardDocLike | nu
 
 /**
  * Guards capture-phase `Escape` against `defaultPrevented`, `repeat`, modifiers, IME
- * (`isComposing || keyCode === 229`), editable text controls, open `<dialog>` / ARIA modals,
- * and Clean View (#2707).
+ * (`isComposing || keyCode === 229`), editable text controls (isolated to `ownRoot` when provided
+ * so background inputs never trap Escape), open `<dialog>` / ARIA modals, and Clean View (#2707).
  */
 export function shouldCloseSoundMixerOnEscape(
   ev: GuardKeyLike,
   doc?: GuardDocLike | null,
+  ownRoot?: GuardContainerLike | null,
 ): boolean {
   if (!ev || ev.defaultPrevented || ev.repeat || ev.isComposing || ev.keyCode === 229) return false;
   if (ev.altKey || ev.shiftKey || ev.ctrlKey || ev.metaKey) return false;
   if (ev.code !== 'Escape' && ev.key !== 'Escape') return false;
 
-  if (isEventFromEditableTarget(ev, doc)) return false;
+  if (isEventFromEditableTarget(ev, doc, ownRoot)) return false;
   if (isSoundMixerModalOpen(doc)) return false;
   if (isSoundMixerCleanViewActive(doc)) return false;
   return true;

@@ -16,6 +16,15 @@ export const OFFLINE_CACHE_META_KEY = 'arcward.offline-cache.meta.v1';
 /** Maximum number of assets auto-discovered in a single pre-warm pass. */
 export const OFFLINE_CACHE_MAX_PREWARM = 24;
 
+/** Maximum serialized `localStorage` ledger size accepted before `JSON.parse` (128 KiB). */
+export const MAX_OFFLINE_CACHE_META_BYTES = 131_072;
+
+/** Maximum LRU ledger entries restored from `localStorage`. */
+export const MAX_OFFLINE_CACHE_META_ENTRIES = 512;
+
+/** Maximum unique asset URLs processed in a single `prewarm()` batch. */
+export const MAX_PREWARM_BATCH = 64;
+
 const DENIED_PATH_PREFIXES = ['/admin', '/_/', '/api/', '/mcp', '/obs'] as const;
 
 const ALLOWED_STATIC_PREFIXES = ['/assets/', '/models/', '/surfaces/'] as const;
@@ -112,13 +121,40 @@ function safeObsEvent(name: string, fields: Record<string, string | number | boo
   }
 }
 
+function own(rec: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(rec, key) ? rec[key] : undefined;
+}
+
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f || (code >= 0x80 && code <= 0x9f)) return true;
+  }
+  return false;
+}
+
+function parseHttpOrigin(raw: string | undefined): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.origin;
+    }
+  } catch {
+    // Fall through to null.
+  }
+  return null;
+}
+
 function normalizeOrigin(origin: string | undefined): string {
-  if (typeof origin === 'string' && origin.length > 0) return origin;
+  const fromOpt = parseHttpOrigin(origin);
+  if (fromOpt) return fromOpt;
   try {
     const loc = globalThis.location;
-    if (loc && typeof loc.origin === 'string' && loc.origin !== 'null') {
-      return loc.origin;
-    }
+    const fromLoc = parseHttpOrigin(loc?.origin);
+    if (fromLoc) return fromLoc;
   } catch {
     // Ignore restricted location access.
   }
@@ -139,7 +175,8 @@ function hasAllowedExtension(pathname: string): boolean {
  * cross-origin URLs, non-http(s) schemes, and non-asset paths.
  */
 export function resolveCacheableAssetUrl(rawUrl: string, origin: string): string | null {
-  if (typeof rawUrl !== 'string') return null;
+  if (typeof rawUrl !== 'string' || typeof origin !== 'string') return null;
+  if (hasControlChar(rawUrl) || hasControlChar(origin)) return null;
   const trimmed = rawUrl.trim();
   if (!trimmed || trimmed.length > 1024) return null;
 
@@ -147,6 +184,7 @@ export function resolveCacheableAssetUrl(rawUrl: string, origin: string): string
   let parsed: URL;
   try {
     base = new URL(origin);
+    if (base.protocol !== 'https:' && base.protocol !== 'http:') return null;
     parsed = new URL(trimmed, base);
   } catch {
     return null;
@@ -158,6 +196,15 @@ export function resolveCacheableAssetUrl(rawUrl: string, origin: string): string
 
   const pathname = parsed.pathname;
   const lowerPath = pathname.toLowerCase();
+  // Reject percent-encoded traversal, backslashes, or null bytes that a reverse proxy may decode.
+  if (
+    lowerPath.includes('%2e') ||
+    lowerPath.includes('%2f') ||
+    lowerPath.includes('%5c') ||
+    lowerPath.includes('%00')
+  ) {
+    return null;
+  }
   for (const denied of DENIED_PATH_PREFIXES) {
     if (lowerPath === denied || lowerPath.startsWith(denied)) {
       return null;
@@ -190,7 +237,10 @@ export function discoverPrewarmUrls(
   extraUrls: readonly string[] = [],
   limit = OFFLINE_CACHE_MAX_PREWARM,
 ): string[] {
-  const max = Math.max(0, Math.min(64, Math.floor(limit)));
+  const max =
+    typeof limit === 'number' && Number.isFinite(limit)
+      ? Math.max(0, Math.min(MAX_PREWARM_BATCH, Math.floor(limit)))
+      : OFFLINE_CACHE_MAX_PREWARM;
   if (max === 0) return [];
   const seen = new Set<string>();
   const out: string[] = [];
@@ -203,8 +253,10 @@ export function discoverPrewarmUrls(
     out.push(resolved);
   };
 
-  for (const u of extraUrls) {
-    pushIfAllowed(u);
+  if (Array.isArray(extraUrls)) {
+    for (const u of extraUrls) {
+      pushIfAllowed(u);
+    }
   }
 
   if (doc && typeof doc.querySelectorAll === 'function') {
@@ -235,24 +287,26 @@ function readStoredMeta(
   if (!storage) return map;
   try {
     const raw = storage.getItem(OFFLINE_CACHE_META_KEY);
-    if (!raw) return map;
+    if (!raw || raw.length > MAX_OFFLINE_CACHE_META_BYTES) return map;
     const parsed: unknown = JSON.parse(raw);
     if (!Array.isArray(parsed)) return map;
     for (const item of parsed) {
-      if (!item || typeof item !== 'object') continue;
+      if (map.size >= MAX_OFFLINE_CACHE_META_ENTRIES) break;
+      if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
       const rec = item as Record<string, unknown>;
-      if (typeof rec.url !== 'string') continue;
-      const canonical = resolveCacheableAssetUrl(rec.url, origin);
+      const rawUrl = own(rec, 'url');
+      if (typeof rawUrl !== 'string') continue;
+      const canonical = resolveCacheableAssetUrl(rawUrl, origin);
       if (!canonical) continue;
+      const rawBytes = own(rec, 'bytes');
       const bytes =
-        typeof rec.bytes === 'number' && Number.isFinite(rec.bytes) && rec.bytes >= 0
-          ? Math.floor(rec.bytes)
+        typeof rawBytes === 'number' && Number.isFinite(rawBytes) && rawBytes >= 0
+          ? Math.floor(rawBytes)
           : 0;
+      const rawAccess = own(rec, 'lastAccessMs');
       const lastAccessMs =
-        typeof rec.lastAccessMs === 'number' &&
-        Number.isFinite(rec.lastAccessMs) &&
-        rec.lastAccessMs >= 0
-          ? Math.floor(rec.lastAccessMs)
+        typeof rawAccess === 'number' && Number.isFinite(rawAccess) && rawAccess >= 0
+          ? Math.floor(rawAccess)
           : 0;
       map.set(canonical, { url: canonical, bytes, lastAccessMs });
     }
@@ -284,10 +338,10 @@ function writeStoredMeta(
 }
 
 async function measureResponseBytes(res: Response): Promise<number> {
-  const header = res.headers?.get?.('content-length');
-  if (header) {
-    const parsed = Number.parseInt(header, 10);
-    if (Number.isFinite(parsed) && parsed >= 0) {
+  const header = res.headers?.get?.('content-length')?.trim();
+  if (header && /^\d+$/.test(header)) {
+    const parsed = Number(header);
+    if (Number.isSafeInteger(parsed) && parsed >= 0) {
       return parsed;
     }
   }
@@ -297,6 +351,15 @@ async function measureResponseBytes(res: Response): Promise<number> {
   } catch {
     return 0;
   }
+}
+
+function hasNoStoreDirective(res: Response): boolean {
+  const cc = res.headers?.get?.('cache-control');
+  if (!cc) return false;
+  return cc
+    .toLowerCase()
+    .split(',')
+    .some((part) => part.trim() === 'no-store');
 }
 
 function isQuotaError(err: unknown): boolean {
@@ -318,32 +381,41 @@ function isQuotaError(err: unknown): boolean {
 export function createOfflineCacheManager(
   opts: OfflineCacheManagerOptions = {},
 ): OfflineCacheManager {
+  const safeOpts: OfflineCacheManagerOptions =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
+  const rawName = typeof safeOpts.cacheName === 'string' ? safeOpts.cacheName.trim() : '';
   const cacheName =
-    typeof opts.cacheName === 'string' && opts.cacheName.length > 0
-      ? opts.cacheName
+    rawName.length > 0 && rawName.length <= 128 && !hasControlChar(rawName)
+      ? rawName
       : OFFLINE_CACHE_NAME;
   const budgetBytes =
-    typeof opts.budgetBytes === 'number' &&
-    Number.isFinite(opts.budgetBytes) &&
-    opts.budgetBytes > 0
-      ? Math.floor(opts.budgetBytes)
+    typeof safeOpts.budgetBytes === 'number' &&
+    Number.isFinite(safeOpts.budgetBytes) &&
+    safeOpts.budgetBytes > 0
+      ? Math.floor(safeOpts.budgetBytes)
       : OFFLINE_CACHE_BUDGET_BYTES;
-  const origin = normalizeOrigin(opts.origin);
-  const cachesApi =
-    opts.caches !== undefined
-      ? opts.caches
+  const origin = normalizeOrigin(safeOpts.origin);
+  const rawCaches =
+    safeOpts.caches !== undefined
+      ? safeOpts.caches
       : typeof globalThis.caches !== 'undefined'
         ? globalThis.caches
         : null;
+  const cachesApi =
+    rawCaches && typeof rawCaches === 'object' && typeof rawCaches.open === 'function'
+      ? rawCaches
+      : null;
   const fetchFn =
-    opts.fetchFn !== undefined
-      ? opts.fetchFn
+    safeOpts.fetchFn !== undefined
+      ? typeof safeOpts.fetchFn === 'function'
+        ? safeOpts.fetchFn
+        : null
       : typeof globalThis.fetch === 'function'
         ? globalThis.fetch.bind(globalThis)
         : null;
   const storage =
-    opts.storage !== undefined
-      ? opts.storage
+    safeOpts.storage !== undefined
+      ? safeOpts.storage
       : (() => {
           try {
             return typeof globalThis.localStorage !== 'undefined' ? globalThis.localStorage : null;
@@ -351,11 +423,21 @@ export function createOfflineCacheManager(
             return null;
           }
         })();
-  const nowMs = typeof opts.nowMs === 'function' ? opts.nowMs : () => Date.now();
+  const rawNowMs = typeof safeOpts.nowMs === 'function' ? safeOpts.nowMs : () => Date.now();
+  const nowMs = (): number => {
+    try {
+      const t = rawNowMs();
+      if (typeof t === 'number' && Number.isFinite(t) && t >= 0) return Math.floor(t);
+    } catch {
+      // Fall back to wall clock if custom clock throws.
+    }
+    return Date.now();
+  };
 
   const entries = readStoredMeta(storage, origin);
   let available = cachesApi !== null;
   let openPromise: Promise<Cache | null> | null = null;
+  let generation = 0;
   let hits = 0;
   let misses = 0;
   let evictions = 0;
@@ -390,12 +472,16 @@ export function createOfflineCacheManager(
     return openPromise;
   };
 
-  const evictOldest = async (cache: Cache, targetBytes: number): Promise<number> => {
+  const evictOldest = async (
+    cache: Cache,
+    targetBytes: number,
+    maxEntries = MAX_OFFLINE_CACHE_META_ENTRIES,
+  ): Promise<number> => {
     let evicted = 0;
     const ordered = Array.from(entries.values()).sort((a, b) => a.lastAccessMs - b.lastAccessMs);
     let current = totalBytesOf();
     for (const victim of ordered) {
-      if (current <= targetBytes) break;
+      if (current <= targetBytes && entries.size <= maxEntries) break;
       try {
         await cache.delete(victim.url);
       } catch {
@@ -426,12 +512,15 @@ export function createOfflineCacheManager(
   });
 
   const sync = async (): Promise<OfflineCacheStats> => {
+    const gen = generation;
     const cache = await openCache();
-    if (!cache) return getStats();
+    if (!cache || gen !== generation) return getStats();
     try {
       const keys = await cache.keys();
+      if (gen !== generation) return getStats();
       const liveUrls = new Set<string>();
       for (const req of keys) {
+        if (gen !== generation) return getStats();
         const canonical = resolveCacheableAssetUrl(req.url, origin);
         if (!canonical) {
           // Prune any unexpected entry that violates the allowlist.
@@ -451,6 +540,7 @@ export function createOfflineCacheManager(
           } catch {
             bytes = 0;
           }
+          if (gen !== generation) return getStats();
           entries.set(canonical, { url: canonical, bytes, lastAccessMs: nowMs() });
         }
       }
@@ -459,8 +549,8 @@ export function createOfflineCacheManager(
           entries.delete(knownUrl);
         }
       }
-      if (totalBytesOf() > budgetBytes) {
-        await evictOldest(cache, budgetBytes);
+      if (totalBytesOf() > budgetBytes || entries.size > MAX_OFFLINE_CACHE_META_ENTRIES) {
+        await evictOldest(cache, budgetBytes, MAX_OFFLINE_CACHE_META_ENTRIES);
       } else {
         writeStoredMeta(storage, entries);
       }
@@ -471,6 +561,7 @@ export function createOfflineCacheManager(
   };
 
   const getOrFetch = async (rawUrl: string): Promise<CacheFetchResult> => {
+    const gen = generation;
     const canonical = resolveCacheableAssetUrl(rawUrl, origin);
     if (!canonical) {
       safeObsCount('offline_cache.disallowed');
@@ -478,16 +569,18 @@ export function createOfflineCacheManager(
     }
 
     const cache = await openCache();
-    if (cache) {
+    if (cache && gen === generation) {
       try {
         const cached = await cache.match(canonical);
-        if (cached) {
+        if (cached && gen === generation) {
           const existing = entries.get(canonical);
           const bytes = existing ? existing.bytes : await measureResponseBytes(cached);
-          entries.set(canonical, { url: canonical, bytes, lastAccessMs: nowMs() });
-          writeStoredMeta(storage, entries);
-          hits++;
-          safeObsCount('offline_cache.hit');
+          if (gen === generation) {
+            entries.set(canonical, { url: canonical, bytes, lastAccessMs: nowMs() });
+            writeStoredMeta(storage, entries);
+            hits++;
+            safeObsCount('offline_cache.hit');
+          }
           return { status: 'hit', response: cached.clone(), bytes };
         }
       } catch {
@@ -512,8 +605,15 @@ export function createOfflineCacheManager(
       return { status: 'bypass', response: netRes ?? null, bytes: 0 };
     }
 
+    // Never cache a response redirected to a cross-origin or disallowed path.
+    if (typeof netRes.url === 'string' && netRes.url.length > 0) {
+      if (!resolveCacheableAssetUrl(netRes.url, origin)) {
+        return { status: 'bypass', response: netRes, bytes: 0 };
+      }
+    }
+
     const bytes = await measureResponseBytes(netRes);
-    if (!cache) {
+    if (!cache || gen !== generation || hasNoStoreDirective(netRes)) {
       return { status: 'bypass', response: netRes, bytes };
     }
 
@@ -524,29 +624,42 @@ export function createOfflineCacheManager(
 
     const existingBytes = entries.get(canonical)?.bytes ?? 0;
     const projected = totalBytesOf() - existingBytes + bytes;
-    if (projected > budgetBytes) {
+    const projectedCount = entries.size + (entries.has(canonical) ? 0 : 1);
+    if (projected > budgetBytes || projectedCount > MAX_OFFLINE_CACHE_META_ENTRIES) {
       // Remove current entry before eviction if replacing an existing URL.
       if (entries.has(canonical)) {
         entries.delete(canonical);
       }
-      await evictOldest(cache, Math.max(0, budgetBytes - bytes));
+      await evictOldest(
+        cache,
+        Math.max(0, budgetBytes - bytes),
+        Math.max(0, MAX_OFFLINE_CACHE_META_ENTRIES - 1),
+      );
+      if (gen !== generation) {
+        return { status: 'bypass', response: netRes, bytes };
+      }
     }
 
     const attemptPut = async (): Promise<boolean> => {
+      if (gen !== generation) return false;
       try {
         await cache.put(canonical, netRes.clone());
+        if (gen !== generation) return false;
         entries.set(canonical, { url: canonical, bytes, lastAccessMs: nowMs() });
         writeStoredMeta(storage, entries);
         return true;
       } catch (err) {
+        if (gen !== generation) return false;
         if (isQuotaError(err)) {
           quotaErrors++;
           safeObsCount('offline_cache.quota_error');
           // Shed half the current cache and retry once.
           const halfBudget = Math.floor(Math.max(0, totalBytesOf() - bytes) * 0.5);
           await evictOldest(cache, halfBudget);
+          if (gen !== generation) return false;
           try {
             await cache.put(canonical, netRes.clone());
+            if (gen !== generation) return false;
             entries.set(canonical, { url: canonical, bytes, lastAccessMs: nowMs() });
             writeStoredMeta(storage, entries);
             return true;
@@ -563,6 +676,9 @@ export function createOfflineCacheManager(
   };
 
   const prewarm = async (urls: readonly string[]): Promise<PrewarmResult> => {
+    if (!Array.isArray(urls)) {
+      return { attempted: 0, cached: 0, hits: 0, skipped: 0 };
+    }
     const dedup = new Set<string>();
     const allowed: string[] = [];
     let skipped = 0;
@@ -573,6 +689,10 @@ export function createOfflineCacheManager(
         continue;
       }
       if (dedup.has(canonical)) continue;
+      if (allowed.length >= MAX_PREWARM_BATCH) {
+        skipped++;
+        continue;
+      }
       dedup.add(canonical);
       allowed.push(canonical);
     }
@@ -581,6 +701,12 @@ export function createOfflineCacheManager(
     let hitCount = 0;
     for (const url of allowed) {
       const res = await getOrFetch(url);
+      // Release unconsumed Response stream handles so pre-warm never leaks connections/buffers.
+      try {
+        void res.response?.body?.cancel?.().catch(() => {});
+      } catch {
+        // Ignore already-locked or non-cancellable bodies.
+      }
       if (res.status === 'hit') hitCount++;
       else if (res.status === 'miss') cached++;
       else skipped++;
@@ -598,6 +724,7 @@ export function createOfflineCacheManager(
   };
 
   const clear = async (): Promise<{ clearedEntries: number; clearedBytes: number }> => {
+    generation++;
     const clearedEntries = entries.size;
     const clearedBytes = totalBytesOf();
     entries.clear();

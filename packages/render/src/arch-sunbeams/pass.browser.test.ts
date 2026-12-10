@@ -168,6 +168,7 @@ describe('ArchSunbeamsPass (WebGPU, ?flags=arch-sunbeams)', () => {
     view.set({ timeS: 67.4 }, true);
     const reducedFrameB = await captureFrame(r);
     expect(diffBytes(reducedFrameA.rgba, reducedFrameB.rgba)).toBe(0);
+    expect(pass.lastUploadedBytes).toBe(0);
     view.set({ timeS: 7.4 }, true);
     pass.setReducedMotion(false);
 

@@ -56,9 +56,57 @@ interface PlaybackStats {
   underrunEvents: number;
 }
 
+const MAX_PENDING_STATS = 32;
+
+function isContextClosed(ctx: BaseAudioContext): boolean {
+  try {
+    return ctx?.state === 'closed';
+  } catch {
+    return true;
+  }
+}
+
+function ownOpt<K extends keyof StartAmbienceOptions>(
+  opts: StartAmbienceOptions,
+  key: K,
+): StartAmbienceOptions[K] {
+  return Object.hasOwn(opts, key) ? opts[key] : undefined;
+}
+
 function playbackStats(ctx: BaseAudioContext): PlaybackStats | null {
-  const s = (ctx as { playbackStats?: PlaybackStats }).playbackStats;
-  return s && typeof s.underrunEvents === 'number' ? s : null;
+  try {
+    const s = (ctx as { playbackStats?: PlaybackStats }).playbackStats;
+    return s && typeof s.underrunEvents === 'number' ? s : null;
+  } catch {
+    return null;
+  }
+}
+
+function rampGain(ctx: BaseAudioContext, output: GainNode, target: number, tauS: number): void {
+  const t = Math.max(0, Number.isFinite(ctx.currentTime) ? ctx.currentTime : 0);
+  try {
+    const gainParam = output.gain as AudioParam & {
+      cancelAndHoldAtTime?: (cancelTime: number) => AudioParam;
+    };
+    if (typeof gainParam.cancelAndHoldAtTime === 'function') {
+      try {
+        gainParam.cancelAndHoldAtTime(t);
+      } catch {
+        if (typeof gainParam.cancelScheduledValues === 'function') {
+          gainParam.cancelScheduledValues(t);
+        }
+      }
+    } else if (typeof gainParam.cancelScheduledValues === 'function') {
+      gainParam.cancelScheduledValues(t);
+    }
+    output.gain.setTargetAtTime(target, t, tauS);
+  } catch {
+    try {
+      output.gain.value = target;
+    } catch {
+      // Ignore InvalidStateError if the AudioContext closed concurrently.
+    }
+  }
 }
 
 function sanitizeStrength(v: number | undefined, fallback: number): number {
@@ -76,27 +124,41 @@ export function startAmbienceAudio(
   view: SharedArrayBuffer | null,
   opts: StartAmbienceOptions = {},
 ): AmbienceAudioHandle {
-  const safeOpts: StartAmbienceOptions = opts ?? {};
+  const safeOpts: StartAmbienceOptions =
+    opts !== null && opts !== undefined && typeof opts === 'object' && !Array.isArray(opts)
+      ? opts
+      : {};
+  const optVolume = ownOpt(safeOpts, 'volume');
+  const optFixedStrength = ownOpt(safeOpts, 'fixedStrength');
+  const optSeed = ownOpt(safeOpts, 'seed');
+  const optInitialParams = ownOpt(safeOpts, 'initialParams');
+  const optForceCopyParams = ownOpt(safeOpts, 'forceCopyParams');
+
   const output = ctx.createGain();
   output.gain.value =
-    safeOpts.volume === undefined
+    optVolume === undefined
       ? 0.6
-      : Number.isFinite(safeOpts.volume)
-        ? Math.min(2, Math.max(0, safeOpts.volume))
+      : Number.isFinite(optVolume)
+        ? Math.min(2, Math.max(0, optVolume))
         : 0;
-  output.connect(ctx.destination);
+  let outputConnected = false;
+  try {
+    output.connect(ctx.destination);
+    outputConnected = true;
+  } catch {
+    outputConnected = false;
+  }
 
-  const currentParams = sanitizeAmbienceParams(safeOpts.initialParams ?? {}, emptyAmbienceParams());
-  const sharedAlloc = safeOpts.forceCopyParams ? null : createAmbienceBuffer();
+  const currentParams = sanitizeAmbienceParams(optInitialParams ?? {}, emptyAmbienceParams());
+  const sharedAlloc = optForceCopyParams ? null : createAmbienceBuffer();
   const sharedParamsBuf = sharedAlloc?.shared ? (sharedAlloc.buffer as SharedArrayBuffer) : null;
   const sharedParamsViews: AmbienceViews | null =
     sharedParamsBuf && sharedAlloc ? sharedAlloc.views : null;
   if (sharedParamsViews) writeAmbienceParams(sharedParamsViews, currentParams);
 
-  const seed = ringSeedToAudioSeed(safeOpts.seed ?? 0x9e37_79b9);
+  const seed = ringSeedToAudioSeed(optSeed ?? 0x9e37_79b9);
 
   let node: AudioWorkletNode | null = null;
-  let outputConnected = true;
   let stopped = false;
   let failed = false;
   let nextId = 1;
@@ -124,6 +186,26 @@ export function startAmbienceAudio(
       else pending.push(m);
       return true;
     }
+    if (m.type === 'stats') {
+      let statsCount = 0;
+      let firstStatsIdx = -1;
+      for (let i = 0; i < pending.length; i++) {
+        if (pending[i]?.type === 'stats') {
+          if (firstStatsIdx < 0) firstStatsIdx = i;
+          statsCount++;
+        }
+      }
+      if (statsCount >= MAX_PENDING_STATS && firstStatsIdx >= 0) {
+        const evicted = pending.splice(firstStatsIdx, 1)[0];
+        if (evicted?.type === 'stats') {
+          const w = waiting.get(evicted.id);
+          if (w) {
+            waiting.delete(evicted.id);
+            w.reject(new Error('ambience stats queue overflow'));
+          }
+        }
+      }
+    }
     pending.push(m);
     return true;
   };
@@ -140,8 +222,12 @@ export function startAmbienceAudio(
       underruns ?? 0,
     );
     if (delta > 0) {
-      obs.count('audio.underruns', delta);
-      obs.event('audio.underrun', { events: delta, total, source: 'ambience' });
+      try {
+        obs.count('audio.underruns', delta);
+        obs.event('audio.underrun', { events: delta, total, source: 'ambience' });
+      } catch {
+        // Isolate telemetry failures during underrun polling.
+      }
     }
     underruns = total;
   };
@@ -160,14 +246,32 @@ export function startAmbienceAudio(
   };
 
   const ready = (async () => {
+    if (stopped || failed || isContextClosed(ctx)) {
+      if (!stopped && !failed) {
+        failed = true;
+        teardown(false);
+        rejectWaiting('ambience audio context closed');
+      }
+      return;
+    }
+    if (!ctx?.audioWorklet || typeof ctx.audioWorklet.addModule !== 'function') {
+      throw new Error('AudioWorklet is unavailable on this AudioContext');
+    }
     await ctx.audioWorklet.addModule(ambienceUrl);
-    if (stopped || failed) return;
+    if (stopped || failed || isContextClosed(ctx)) {
+      if (!stopped && !failed) {
+        failed = true;
+        teardown(false);
+        rejectWaiting('ambience audio context closed');
+      }
+      return;
+    }
     const processorOptions: AmbienceWorkletOptions = {
       view,
       paramsBuffer: sharedParamsBuf,
       initialParams: { ...currentParams },
       seed,
-      fixedStrength: sanitizeStrength(safeOpts.fixedStrength, FIXED_STRENGTH),
+      fixedStrength: sanitizeStrength(optFixedStrength, FIXED_STRENGTH),
     };
     const workletNode = new AudioWorkletNode(ctx, AMBIENCE_PROCESSOR, {
       numberOfInputs: 0,
@@ -175,14 +279,19 @@ export function startAmbienceAudio(
       outputChannelCount: [2],
       processorOptions,
     });
-    if (stopped || failed) {
+    if (stopped || failed || isContextClosed(ctx)) {
       safeTeardownWorklet(workletNode, output, false, true);
+      if (!stopped && !failed) {
+        failed = true;
+        teardown(false);
+        rejectWaiting('ambience audio context closed');
+      }
       return;
     }
     node = workletNode;
     workletNode.port.onmessage = (ev: MessageEvent<AmbienceOut>) => {
       const m = ev?.data;
-      if (!m) return;
+      if (!m || typeof m !== 'object') return;
       const w = waiting.get(m.id);
       if (!w) return;
       waiting.delete(m.id);
@@ -192,7 +301,11 @@ export function startAmbienceAudio(
       if (failed || stopped) return;
       failed = true;
       teardown(true);
-      obs.error(new Error('ambience processor failed'));
+      try {
+        obs.error(new Error('ambience processor failed'));
+      } catch {
+        // Isolate telemetry failures during error teardown.
+      }
       rejectWaiting('ambience processor failed');
     };
     const queued = pending.splice(0, pending.length);
@@ -213,19 +326,28 @@ export function startAmbienceAudio(
     if (pStats) {
       baseUnderruns = Number.isFinite(pStats.underrunEvents) ? pStats.underrunEvents : 0;
       timer = setInterval(pollUnderruns, UNDERRUN_POLL_MS);
+      (timer as unknown as { unref?: () => void }).unref?.();
     }
-    obs.event('audio.ambience.start', {
-      sharedView: view !== null,
-      sharedParams: sharedParamsBuf !== null,
-      sampleRate: ctx.sampleRate,
-      underrunsMeasured: pStats !== null,
-    });
+    try {
+      obs.event('audio.ambience.start', {
+        sharedView: view !== null,
+        sharedParams: sharedParamsBuf !== null,
+        sampleRate: ctx.sampleRate,
+        underrunsMeasured: pStats !== null,
+      });
+    } catch {
+      // Isolate telemetry failures during audio startup.
+    }
   })();
   ready.catch((err: unknown) => {
     if (!failed && !stopped) {
       failed = true;
       teardown(node !== null);
-      obs.error(err, { where: 'audio.ambience.start' });
+      try {
+        obs.error(err, { where: 'audio.ambience.start' });
+      } catch {
+        // Isolate telemetry failures during startup failure handling.
+      }
       rejectWaiting('ambience audio failed to start');
     }
   });
@@ -239,16 +361,7 @@ export function startAmbienceAudio(
     setVolume(v: number) {
       if (stopped || failed) return;
       const safe = Number.isFinite(v) ? Math.min(2, Math.max(0, v)) : 0;
-      const t = Number.isFinite(ctx.currentTime) ? ctx.currentTime : 0;
-      try {
-        output.gain.setTargetAtTime(safe, t, 0.05);
-      } catch {
-        try {
-          output.gain.value = safe;
-        } catch {
-          // Ignore InvalidStateError if the AudioContext closed concurrently.
-        }
-      }
+      rampGain(ctx, output, safe, 0.05);
     },
     setParams(patch: Readonly<Partial<AmbienceParams>>) {
       if (stopped || failed) return;
@@ -286,9 +399,14 @@ export function startAmbienceAudio(
       if (stopped) return;
       stopped = true;
       pollUnderruns();
+      rampGain(ctx, output, 0, 0.005);
       rejectWaiting('audio stopped');
       teardown(true);
-      obs.event('audio.ambience.stop', { underruns });
+      try {
+        obs.event('audio.ambience.stop', { underruns });
+      } catch {
+        // Isolate telemetry failures during audio teardown.
+      }
     },
   };
 }

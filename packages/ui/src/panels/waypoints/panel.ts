@@ -10,7 +10,12 @@ import type { Panel } from '../../types.ts';
 import { isExploreEnabled } from '../atlas/helpers.ts';
 import { MAX_WAYPOINTS, type ProjectedMarker, projectRingPosInto } from './project.ts';
 
-const CSS = `
+/** Maximum display length for sanitized waypoint marker labels. */
+export const MAX_WAYPOINT_LABEL_LEN = 96;
+
+export const WAYPOINTS_STYLE_ID = 'aw-waypoints-style';
+
+export const WAYPOINTS_CSS = `
 .aw-panel.aw-p-waypoints {
   position: fixed;
   inset: 0;
@@ -25,7 +30,13 @@ const CSS = `
   overflow: hidden;
   z-index: 1;
 }
-.aw-panel.aw-p-waypoints:empty { display: none; }
+.aw-panel.aw-p-waypoints:empty,
+.aw-panel.aw-p-waypoints[hidden],
+html.aw-clean .aw-panel.aw-p-waypoints,
+body.aw-clean .aw-panel.aw-p-waypoints,
+body:has(.aw-ui.aw-clean) .aw-panel.aw-p-waypoints,
+.aw-ui.aw-clean .aw-panel.aw-p-waypoints,
+.aw-clean .aw-panel.aw-p-waypoints { display: none; }
 .aw-wp-marker {
   position: absolute;
   left: 0;
@@ -76,6 +87,7 @@ const CSS = `
 }
 @media (forced-colors: active) {
   .aw-wp-marker {
+    forced-color-adjust: auto;
     background: Canvas;
     color: CanvasText;
     border-color: Highlight;
@@ -86,6 +98,50 @@ const CSS = `
   .aw-wp-dist { color: CanvasText; }
 }
 `;
+
+const styleUsersByDoc = new WeakMap<Document, number>();
+
+function acquireStyle(doc: Document): void {
+  const prev = styleUsersByDoc.get(doc) ?? 0;
+  styleUsersByDoc.set(doc, prev + 1);
+  const host = doc.head ?? doc.documentElement;
+  if (!host || doc.getElementById(WAYPOINTS_STYLE_ID)) return;
+  const style = doc.createElement('style');
+  style.id = WAYPOINTS_STYLE_ID;
+  style.textContent = WAYPOINTS_CSS;
+  host.append(style);
+}
+
+function releaseStyle(doc: Document): void {
+  const prev = styleUsersByDoc.get(doc) ?? 0;
+  const next = Math.max(0, prev - 1);
+  if (next === 0) {
+    styleUsersByDoc.delete(doc);
+    doc.getElementById(WAYPOINTS_STYLE_ID)?.remove();
+    return;
+  }
+  styleUsersByDoc.set(doc, next);
+}
+
+function sanitizeWaypointLabel(value: unknown): string {
+  if (typeof value !== 'string' || value.length === 0) return '';
+  let out = '';
+  let prevSpace = true;
+  for (let i = 0; i < value.length && out.length < MAX_WAYPOINT_LABEL_LEN; i++) {
+    const code = value.charCodeAt(i);
+    if (code === 0x09 || code === 0x0a || code === 0x0d || code === 0x20) {
+      if (!prevSpace) {
+        out += ' ';
+        prevSpace = true;
+      }
+      continue;
+    }
+    if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) continue;
+    out += value.charAt(i);
+    prevSpace = false;
+  }
+  return out.trim();
+}
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -160,6 +216,7 @@ const panel: Panel = {
     };
 
     let mountedDom = false;
+    let styleAcquired = false;
     const slots: MarkerSlot[] = [];
     let waypoints: readonly Waypoint[] = [];
     let rafId = 0;
@@ -168,9 +225,12 @@ const panel: Panel = {
     const ensureDom = () => {
       if (mountedDom) return;
       mountedDom = true;
+      if (!styleAcquired) {
+        styleAcquired = true;
+        acquireStyle(doc);
+      }
       el.setAttribute('aria-hidden', 'true');
       const frag = doc.createDocumentFragment();
-      frag.append(h('style', {}, CSS));
       for (let i = 0; i < MAX_WAYPOINTS; i++) {
         const pin = makePinSvg(doc);
         const arrow = makeArrowSvg(doc);
@@ -213,18 +273,36 @@ const panel: Panel = {
 
     const stopLoop = () => {
       if (rafId !== 0 && win) {
-        win.cancelAnimationFrame(rafId);
+        const id = rafId;
         rafId = 0;
+        try {
+          win.cancelAnimationFrame(id);
+        } catch {
+          // ignore host cancelAnimationFrame failures
+        }
       }
     };
 
     const hideAll = () => {
-      for (const slot of slots) slot.root.hidden = true;
+      for (const slot of slots) {
+        slot.root.hidden = true;
+        slot.visibleThisFrame = false;
+        slot.sizeDirty = false;
+      }
+    };
+
+    const readSnapshotSafe = (): boolean => {
+      if (!api.readViewSnapshot) return false;
+      try {
+        return Boolean(api.readViewSnapshot(viewScratch));
+      } catch {
+        return false;
+      }
     };
 
     const projectAll = () => {
       const count = Math.min(waypoints.length, MAX_WAYPOINTS);
-      if (count === 0 || !api.readViewSnapshot?.(viewScratch)) {
+      if (count === 0 || !readSnapshotSafe()) {
         hideAll();
         return;
       }
@@ -247,7 +325,13 @@ const panel: Panel = {
       for (let i = 0; i < count; i++) {
         const wp = waypoints[i];
         const slot = slots[i];
-        if (!wp || !slot) continue;
+        if (!slot) continue;
+        if (!wp || typeof wp !== 'object' || Array.isArray(wp)) {
+          slot.root.hidden = true;
+          slot.visibleThisFrame = false;
+          slot.sizeDirty = false;
+          continue;
+        }
         projectRingPosInto(
           poseScratch,
           wp.pos,
@@ -275,11 +359,12 @@ const panel: Panel = {
         slot.projDeg = projScratch.arrowDeg;
         slot.projOff = projScratch.offScreen;
         slot.root.dataset.waypointId = String(wp.id);
+        const labelText = sanitizeWaypointLabel(wp.label);
         const distText = formatLength(projScratch.distanceM);
         let sizeDirty = Boolean(wasHidden) || slot.halfW === 0;
-        if (wp.label !== slot.lastLabel) {
-          slot.lastLabel = wp.label;
-          setText(slot.label, wp.label);
+        if (labelText !== slot.lastLabel) {
+          slot.lastLabel = labelText;
+          setText(slot.label, labelText);
           sizeDirty = true;
         }
         if (distText !== slot.lastDist) {
@@ -341,12 +426,21 @@ const panel: Panel = {
       }
     };
 
+    const scheduleFrame = () => {
+      if (!win || typeof win.requestAnimationFrame !== 'function') return;
+      try {
+        rafId = win.requestAnimationFrame(frame);
+      } catch {
+        rafId = 0;
+      }
+    };
+
     const frame = () => {
       rafId = 0;
       if (destroyed || waypoints.length === 0) return;
       projectAll();
       if (!destroyed && win && waypoints.length > 0 && api.readViewSnapshot) {
-        rafId = win.requestAnimationFrame(frame);
+        scheduleFrame();
       }
     };
 
@@ -356,7 +450,7 @@ const panel: Panel = {
         return;
       }
       if (rafId === 0 && win) {
-        rafId = win.requestAnimationFrame(frame);
+        scheduleFrame();
       }
     };
 
@@ -371,13 +465,13 @@ const panel: Panel = {
         ) {
           return;
         }
-        if (!isExploreEnabled(api.explore, state.address.flags)) {
+        if (!isExploreEnabled(api.explore, state.address?.flags)) {
           waypoints = [];
           stopLoop();
           if (mountedDom) hideAll();
           return;
         }
-        const next = state.atlas?.waypoints ?? [];
+        const next = Array.isArray(state.atlas?.waypoints) ? state.atlas.waypoints : [];
         if (next.length === 0 && !mountedDom) return;
         ensureDom();
         waypoints = next;
@@ -385,8 +479,13 @@ const panel: Panel = {
         syncLoop();
       },
       destroy() {
+        if (destroyed) return;
         destroyed = true;
         stopLoop();
+        if (styleAcquired) {
+          styleAcquired = false;
+          releaseStyle(doc);
+        }
       },
     };
   },

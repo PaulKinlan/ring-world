@@ -43,6 +43,7 @@ export const WEBMCP_TOOL_NAMES = [
   'arcward_get_terrain_profile',
   'arcward_plan_orbital_launch',
   'arcward_get_transit_and_caves',
+  'arcward_get_session_capabilities',
 ] as const;
 
 export const REMOTE_MCP_TOOL_NAMES = [
@@ -86,7 +87,8 @@ export const MCP_RESOURCE_DIRECTORY: readonly McpResourceDirectoryEntry[] = [
     uri: 'arcward://generators',
     kind: 'static',
     mimeType: 'application/json',
-    summary: 'Live catalog of all 24+ registered pluggable world generators & habitat presets.',
+    summary:
+      'Live catalog of all 26+ WASM-accelerated pluggable world generators & habitat presets.',
   },
   {
     uri: 'arcward://guide/navigation',
@@ -207,12 +209,13 @@ export interface OptionBBandInfo {
 export function describeOptionBBands(
   spec?: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null,
 ): OptionBBandInfo {
-  const isCylinder = spec?.ends === 'caps';
-  const gen = sanitizeGeneratorFlag(spec?.generator);
+  const safeSpec = spec && typeof spec === 'object' && !Array.isArray(spec) ? spec : null;
+  const isCylinder = safeSpec?.ends === 'caps';
+  const gen = sanitizeGeneratorFlag(safeSpec?.generator);
   const rawBands =
-    typeof spec?.bands === 'number' && Number.isFinite(spec.bands)
-      ? Math.max(1, Math.min(12, Math.floor(spec.bands)))
-      : isCylinder && spec?.bands === undefined && gen === 'oneill-banded-v1'
+    typeof safeSpec?.bands === 'number' && Number.isFinite(safeSpec.bands)
+      ? Math.max(1, Math.min(12, Math.floor(safeSpec.bands)))
+      : isCylinder && gen === 'oneill-banded-v1'
         ? 6
         : 1;
   if (!isCylinder || rawBands < 2) {
@@ -280,10 +283,16 @@ function sanitizeGeneratorFlag(raw: unknown): string | null {
  * viewing an O'Neill cylinder).
  */
 export function buildMcpExplorerCliSnippets(input: McpCliSnippetsInput): readonly McpCliSnippet[] {
-  const endpoint = `${sanitizeOrigin(input.origin)}/mcp`;
-  const slug = sanitizeRingSlug(input.ringName);
-  const gen = sanitizeGeneratorFlag(input.spec?.generator);
-  const optionB = describeOptionBBands(input.spec);
+  const safeInput: Partial<McpCliSnippetsInput> =
+    input && typeof input === 'object' && !Array.isArray(input) ? input : {};
+  const endpoint = `${sanitizeOrigin(safeInput.origin)}/mcp`;
+  const slug = sanitizeRingSlug(safeInput.ringName);
+  const safeSpec =
+    safeInput.spec && typeof safeInput.spec === 'object' && !Array.isArray(safeInput.spec)
+      ? safeInput.spec
+      : null;
+  const gen = sanitizeGeneratorFlag(safeSpec?.generator);
+  const optionB = describeOptionBBands(safeSpec);
   const isCaps = optionB.isCylinder;
   const cliBands = optionB.isOptionB ? optionB.totalStrips : optionB.rawBands;
 
@@ -424,8 +433,15 @@ export interface WebMcpStatusSnapshot {
 export function sanitizeOrigin(rawOrigin: string | undefined | null): string {
   if (typeof rawOrigin === 'string') {
     const trimmed = rawOrigin.trim().replace(/\/+$/, '');
-    if (/^https?:\/\/[a-z0-9.-]+(?::\d+)?$/i.test(trimmed)) {
-      return trimmed;
+    if (/^https?:\/\/[a-z0-9.-]+(?::\d+)?$/i.test(trimmed) && !trimmed.includes('..')) {
+      try {
+        const parsed = new URL(trimmed);
+        if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+          return parsed.origin;
+        }
+      } catch {
+        // Fall through to default origin.
+      }
     }
   }
   return 'https://arcward.app';
@@ -448,9 +464,12 @@ export function buildMcpServerConfigJson(
   agentId = 'agent:claude:explorer',
 ): string {
   const origin = sanitizeOrigin(rawOrigin);
-  const safeAgent = /^agent:[a-z0-9-]+:[a-z0-9-]+$/.test(agentId)
-    ? agentId
-    : 'agent:claude:explorer';
+  const safeAgent =
+    typeof agentId === 'string' &&
+    agentId.length <= 64 &&
+    /^agent:[a-z0-9-]+:[a-z0-9-]+$/.test(agentId)
+      ? agentId
+      : 'agent:claude:explorer';
   const payload = {
     mcpServers: {
       arcward: {
@@ -465,27 +484,241 @@ export function buildMcpServerConfigJson(
   return JSON.stringify(payload, null, 2);
 }
 
+export const BUILTIN_WASM_WORLD_GENERATORS: Readonly<Record<string, true>> = {
+  'ring-v1': true,
+  'oneill-habitat-v1': true,
+  'oneill-banded-v1': true,
+  'archipelago-v1': true,
+  'canyon-rift-v1': true,
+  'alpine-fjord-v1': true,
+  'terraced-garden-v1': true,
+  'volcanic-caldera-v1': true,
+  'coral-atoll-v1': true,
+  'desert-dunes-v1': true,
+  'glacial-icecap-v1': true,
+  'fist-of-god-v1': true,
+  'karst-towers-v1': true,
+  'braided-delta-v1': true,
+  'mesa-buttes-v1': true,
+  'basalt-columns-v1': true,
+  'salt-flats-v1': true,
+  'cloud-forest-v1': true,
+  'badlands-hoodoos-v1': true,
+  'glacial-lagoons-v1': true,
+  'sea-stacks-v1': true,
+  'limestone-cenotes-v1': true,
+  'mangrove-deltas-v1': true,
+  'obsidian-steppes-v1': true,
+  'bioluminescent-fjords-v1': true,
+  'redwood-calderas-v1': true,
+};
+
+/** Prototype-safe check for whether `id` is one of the 26 built-in WASM world generators. */
+export function isKnownBuiltInWorldGenerator(id: string | null | undefined): boolean {
+  if (typeof id !== 'string') return false;
+  const key = id.trim().toLowerCase();
+  return key.length > 0 && Object.hasOwn(BUILTIN_WASM_WORLD_GENERATORS, key);
+}
+
+export interface McpConnectHealthMetadata {
+  readonly ok: boolean;
+  readonly status: 'ok' | 'degraded';
+  readonly env: string | null;
+  readonly commit: string | null;
+  readonly shortCommit: string | null;
+  readonly commitUrl: string | null;
+  readonly branch: string | null;
+  readonly builtAt: string | null;
+}
+
+const HEALTH_COMMIT_SHA_RE = /^[a-f0-9]{7,40}$/i;
+const HEALTH_COMMIT_URL_RE =
+  /^https:\/\/github\.com\/[a-z0-9_.-]+\/[a-z0-9_.-]+\/commit\/[a-f0-9]{7,40}$/i;
+const SAFE_COORD_SEGMENT_RE = /^(?:-?\d+(?:\.\d+)?,-?\d+(?:\.\d+)?|[a-z0-9][a-z0-9._,-]{0,47})$/i;
+
+function own(obj: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
+
+function sliceSafe(text: string, maxLen: number): string {
+  if (text.length <= maxLen) return text;
+  let end = maxLen;
+  if (end > 0) {
+    const code = text.charCodeAt(end - 1);
+    if (code >= 0xd800 && code <= 0xdbff) end -= 1;
+  }
+  return text.slice(0, Math.max(0, end));
+}
+
+function safeHealthStr(v: unknown, maxLen = 128): string | null {
+  if (typeof v !== 'string') return null;
+  const trimmed = v
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: strip C0/DEL/C1 control bytes before rendering or prompt interpolation.
+    .replace(/[\u0000-\u001f\u007f-\u009f]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return trimmed.length > 0 ? sliceSafe(trimmed, maxLen) : null;
+}
+
+/** Strictly parses hosted `GET /health` JSON metadata (`#3699`); returns `null` on malformed input. */
+export function parseMcpConnectHealth(payload: unknown): McpConnectHealthMetadata | null {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null;
+  const rec = payload as Record<string, unknown>;
+  const rawOk = own(rec, 'ok');
+  if (typeof rawOk !== 'boolean') return null;
+  const status = safeHealthStr(own(rec, 'status'), 32);
+  if (status !== 'ok' && status !== 'degraded') return null;
+  const rawCommit = safeHealthStr(own(rec, 'commit'), 64);
+  const commit = rawCommit && HEALTH_COMMIT_SHA_RE.test(rawCommit) ? rawCommit.toLowerCase() : null;
+  const rawShort = safeHealthStr(own(rec, 'shortCommit'), 16);
+  const shortCommit =
+    rawShort && HEALTH_COMMIT_SHA_RE.test(rawShort)
+      ? rawShort.toLowerCase()
+      : commit
+        ? commit.slice(0, 8)
+        : null;
+  const rawUrl = safeHealthStr(own(rec, 'commitUrl'), 200);
+  const commitUrl = rawUrl && HEALTH_COMMIT_URL_RE.test(rawUrl) ? rawUrl : null;
+  return {
+    ok: rawOk,
+    status,
+    env: safeHealthStr(own(rec, 'env'), 32),
+    commit,
+    shortCommit,
+    commitUrl,
+    branch: safeHealthStr(own(rec, 'branch'), 96),
+    builtAt: safeHealthStr(own(rec, 'builtAt'), 64),
+  };
+}
+
+/**
+ * Lazily fetches same-origin `GET /health` build/commit metadata (bounded timeout, never throws).
+ */
+export async function fetchMcpConnectHealth(
+  opts: {
+    readonly origin?: string | null;
+    readonly fetchFn?: typeof fetch | null;
+    readonly signal?: AbortSignal;
+    readonly timeoutMs?: number;
+  } = {},
+): Promise<McpConnectHealthMetadata | null> {
+  const safeOpts = opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
+  const fetchFn =
+    safeOpts.fetchFn !== undefined
+      ? safeOpts.fetchFn
+      : typeof globalThis.fetch === 'function'
+        ? globalThis.fetch.bind(globalThis)
+        : null;
+  if (!fetchFn) return null;
+
+  let url = '/health';
+  if (typeof safeOpts.origin === 'string' && safeOpts.origin.trim().length > 0) {
+    try {
+      const parsed = new URL(safeOpts.origin.trim());
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+        url = `${parsed.origin}/health`;
+      }
+    } catch {
+      return null;
+    }
+  }
+
+  const timeoutMs =
+    typeof safeOpts.timeoutMs === 'number' && Number.isFinite(safeOpts.timeoutMs)
+      ? Math.max(50, Math.min(5_000, Math.floor(safeOpts.timeoutMs)))
+      : 2_500;
+  const controller = typeof AbortController === 'function' ? new AbortController() : null;
+  const onOuterAbort = () => controller?.abort();
+  safeOpts.signal?.addEventListener?.('abort', onOuterAbort, { once: true });
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  try {
+    if (safeOpts.signal?.aborted) return null;
+    const res = await fetchFn(url, {
+      method: 'GET',
+      cache: 'no-store',
+      headers: { Accept: 'application/json' },
+      ...(controller ? { signal: controller.signal } : {}),
+    });
+    if (!res.ok) {
+      try {
+        await res.body?.cancel?.();
+      } catch {
+        // Ignore stream cancellation errors.
+      }
+      return null;
+    }
+    return parseMcpConnectHealth(await res.json());
+  } catch {
+    return null;
+  } finally {
+    if (timer !== null) clearTimeout(timer);
+    safeOpts.signal?.removeEventListener?.('abort', onOuterAbort);
+  }
+}
+
+/**
+ * Extracts up to 2 safe canonical coordinate segments (`/<sector>` or `/<sector>/<x>,<y>`,
+ * including signed negative decimal coordinates like `-2.5,1` and `-127.501,-11.763`) while
+ * strictly blocking `..`, `--`, control characters, or overlong/extra segments.
+ */
+export function extractSafeWorldCoordinateTail(pathname: string | undefined | null): string {
+  if (typeof pathname !== 'string') return '';
+  const cleanPath = pathname.trim().split(/[?#]/, 1)[0] ?? '';
+  const m = /^\/(?:r|w)\/[^/]+(\/.*)$/i.exec(cleanPath);
+  if (!m?.[1]) return '';
+  const rawSegments = m[1].split('/').filter((s) => s.length > 0);
+  if (rawSegments.length === 0 || rawSegments.length > 2) return '';
+  const normalized: string[] = [];
+  for (const seg of rawSegments) {
+    let decoded = seg;
+    try {
+      decoded = decodeURIComponent(seg);
+    } catch {
+      return '';
+    }
+    const trimmed = decoded.trim();
+    if (
+      !trimmed ||
+      trimmed.length > 48 ||
+      trimmed === '.' ||
+      trimmed === '..' ||
+      trimmed.includes('..') ||
+      trimmed.includes('--')
+    ) {
+      return '';
+    }
+    if (!SAFE_COORD_SEGMENT_RE.test(trimmed)) return '';
+    normalized.push(encodeURIComponent(trimmed).replace(/%2C/gi, ','));
+  }
+  return normalized.length > 0 ? `/${normalized.join('/')}` : '';
+}
+
 export interface SharedWorldUrlInput {
   readonly ringName: string;
+  readonly pathname?: string;
   readonly search?: string;
   readonly hash?: string;
   readonly enableWebMcpSuite?: boolean;
 }
 
 /**
- * Builds a safe same-origin relative `/w/<ring>?...` URL preserving world parameters
- * (`ends`, `bands`, `gen`, `radius`, `width`, `q`, `t`) and merging the live shared-world
- * (`shared-edits`, `live-presence`) + WebMCP + Explorer Avatars flag suite.
+ * Builds a safe same-origin relative `/w/<ring>[/<sector>/<x>,<y>]?...` URL preserving
+ * canonical signed coordinates and world parameters (`ends`, `bands`, `gen`, `radius`, `width`,
+ * `q`, `t`) and merging the live shared-world (`shared-edits`, `live-presence`) + WebMCP +
+ * Explorer Avatars flag suite.
  */
 export function buildSharedWorldRelativeUrl(input: SharedWorldUrlInput): string {
-  const slug = sanitizeRingSlug(input.ringName);
-  const params = new URLSearchParams(input.search ?? '');
+  const safeInput: Partial<SharedWorldUrlInput> =
+    input && typeof input === 'object' && !Array.isArray(input) ? input : {};
+  const slug = sanitizeRingSlug(safeInput.ringName);
+  const coordTail = extractSafeWorldCoordinateTail(safeInput.pathname);
+  const params = new URLSearchParams(typeof safeInput.search === 'string' ? safeInput.search : '');
   const existingFlags = (params.get('flags') ?? '')
     .split(',')
     .map((f) => f.trim())
     .filter((f) => f.length > 0);
   const flagSet = new Set(existingFlags);
-  if (input.enableWebMcpSuite !== false) {
+  if (safeInput.enableWebMcpSuite !== false) {
     for (const f of WEBMCP_SHARED_FLAGS) flagSet.add(f);
   } else {
     for (const f of SHARED_WORLD_CORE_FLAGS) flagSet.add(f);
@@ -494,19 +727,31 @@ export function buildSharedWorldRelativeUrl(input: SharedWorldUrlInput): string 
     params.set('flags', [...flagSet].join(','));
   }
   const qs = params.toString();
-  const hash = typeof input.hash === 'string' && input.hash.startsWith('#') ? input.hash : '';
-  return `/w/${slug}${qs ? `?${qs}` : ''}${hash}`;
+  const hash =
+    typeof safeInput.hash === 'string' &&
+    safeInput.hash.startsWith('#') &&
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: reject C0/DEL/C1 control characters in URL hash.
+    !/[\u0000-\u001f\u007f-\u009f]/.test(safeInput.hash)
+      ? safeInput.hash
+      : '';
+  return `/w/${slug}${coordTail}${qs ? `?${qs}` : ''}${hash}`;
 }
 
 export function isSafeRelativeNavigationUrl(url: string): boolean {
-  return url.startsWith('/') && !url.startsWith('//');
+  return (
+    typeof url === 'string' &&
+    url.startsWith('/') &&
+    !url.startsWith('//') &&
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: reject C0/DEL/C1 control characters and backslashes.
+    !/[\u0000-\u001f\u007f-\u009f\\]/.test(url)
+  );
 }
 
 /** Formats a concise human-readable world/habitat summary for the explorer prompt. */
 export function describeWorldPreset(
   spec?: Pick<RingSpec, 'name' | 'ringClass' | 'ends' | 'bands' | 'generator'> | null,
 ): string {
-  if (!spec) return 'Open Ringworld';
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return 'Open Ringworld';
   if (spec.ends === 'caps') {
     const info = describeOptionBBands(spec);
     const bands = info.isOptionB
@@ -514,10 +759,10 @@ export function describeWorldPreset(
         ? ` · ${info.rawBands}-pair (${info.stripLabel})`
         : ` · ${info.rawBands}-band (${info.stripLabel})`
       : '';
-    const gen = spec.generator ? ` (${spec.generator})` : '';
+    const gen = typeof spec.generator === 'string' && spec.generator ? ` (${spec.generator})` : '';
     return `O'Neill Cylinder${bands}${gen}`;
   }
-  const cls = spec.ringClass ? ` (${spec.ringClass})` : '';
+  const cls = typeof spec.ringClass === 'string' && spec.ringClass ? ` (${spec.ringClass})` : '';
   return `Open Ringworld${cls}`;
 }
 
@@ -530,38 +775,61 @@ export interface ExplorerPromptInput {
   readonly spec?: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null;
   readonly worldGeneratorCount?: number;
   readonly inSharedWorld?: boolean;
+  readonly hostedHealth?: McpConnectHealthMetadata | null;
 }
 
-/** Generates a 1-click prompt pre-filled with active world, `/w/` URL, MCP v9 endpoint, Option B hint, and `(s, u)`. */
+/** Generates a 1-click prompt pre-filled with active world, `/w/` URL, MCP v9 endpoint, `/health`, Option B hint, and `(s, u)`. */
 export function buildExplorerPrompt(input: ExplorerPromptInput): string {
-  const origin = sanitizeOrigin(input.origin);
-  const slug = sanitizeRingSlug(input.ringName);
-  const rel = isSafeRelativeNavigationUrl(input.sharedRelativeUrl)
-    ? input.sharedRelativeUrl
-    : `/w/${slug}?flags=${SHARED_WORLD_CORE_FLAGS.join(',')}`;
+  const safeInput: Partial<ExplorerPromptInput> =
+    input && typeof input === 'object' && !Array.isArray(input) ? input : {};
+  const origin = sanitizeOrigin(safeInput.origin);
+  const slug = sanitizeRingSlug(safeInput.ringName);
+  const rel =
+    typeof safeInput.sharedRelativeUrl === 'string' &&
+    isSafeRelativeNavigationUrl(safeInput.sharedRelativeUrl)
+      ? safeInput.sharedRelativeUrl
+      : `/w/${slug}?flags=${SHARED_WORLD_CORE_FLAGS.join(',')}`;
   const fullSharedUrl = `${origin}${rel}`;
-  const sM = input.pos ? Math.round(absS(input.pos)) : 0;
-  const uM = input.pos && Number.isFinite(input.pos.u) ? Math.round(input.pos.u) : 0;
-  const hM = input.pos && Number.isFinite(input.pos.h) ? Math.round(input.pos.h) : 12;
+  const pos =
+    safeInput.pos && typeof safeInput.pos === 'object' && !Array.isArray(safeInput.pos)
+      ? safeInput.pos
+      : null;
+  const rawAbsS = pos ? absS(pos) : 0;
+  const rawSM = Number.isFinite(rawAbsS) ? Math.round(rawAbsS) : 0;
+  const sM = rawSM === 0 ? 0 : rawSM;
+  const rawUM = pos && Number.isFinite(pos.u) ? Math.round(pos.u) : 0;
+  const uM = rawUM === 0 ? 0 : rawUM;
+  const rawHM = pos && Number.isFinite(pos.h) ? Math.round(pos.h) : 12;
+  const hM = rawHM === 0 ? 0 : rawHM;
   const genCount =
-    typeof input.worldGeneratorCount === 'number' &&
-    Number.isFinite(input.worldGeneratorCount) &&
-    input.worldGeneratorCount >= 1
-      ? Math.floor(input.worldGeneratorCount)
+    typeof safeInput.worldGeneratorCount === 'number' &&
+    Number.isFinite(safeInput.worldGeneratorCount) &&
+    safeInput.worldGeneratorCount >= 1
+      ? Math.floor(safeInput.worldGeneratorCount)
       : null;
   const endpointSuffix = genCount
-    ? ` (Remote MCP v9: ${REMOTE_MCP_TOOL_NAMES.length} tools · ${MCP_RESOURCE_DIRECTORY.length} resources · ${genCount} world generators)`
+    ? ` (Remote MCP v9: ${REMOTE_MCP_TOOL_NAMES.length} tools · ${MCP_RESOURCE_DIRECTORY.length} resources · ${genCount} world generators · WASM)`
     : ` (Remote MCP v9: ${REMOTE_MCP_TOOL_NAMES.length} tools · ${MCP_RESOURCE_DIRECTORY.length} resources)`;
-  const optionBHint = buildOptionBPreviewHint(input.spec);
+  const optionBHint = buildOptionBPreviewHint(safeInput.spec);
+  const worldSummary =
+    typeof safeInput.worldSummary === 'string' && safeInput.worldSummary.trim().length > 0
+      ? safeInput.worldSummary
+      : 'Open Ringworld';
 
   const lines = [
     `Join me as an AI Explorer in Arcward!`,
-    `- World: ${slug} — ${input.worldSummary}`,
+    `- World: ${slug} — ${worldSummary}`,
     `- Shared World URL: ${fullSharedUrl}`,
     `- MCP Endpoint: ${origin}/mcp${endpointSuffix}`,
     `- Transit & Caves Resource: ${buildTransitCavesUri(slug)}`,
   ];
-  if (input.inSharedWorld === true) {
+  if (safeInput.hostedHealth?.shortCommit) {
+    const envLabel = safeInput.hostedHealth.env ? ` · ${safeInput.hostedHealth.env}` : '';
+    lines.push(
+      `- Hosted Build: ${safeInput.hostedHealth.shortCommit}${envLabel} (${origin}/health)`,
+    );
+  }
+  if (safeInput.inSharedWorld === true) {
     lines.push('- Session Mode: Live Shared /w/ (co-exploration active)');
   }
   if (optionBHint) {
@@ -569,7 +837,7 @@ export function buildExplorerPrompt(input: ExplorerPromptInput): string {
   }
   lines.push(
     `- Rendezvous Coordinates: s = ${sM} m, u = ${uM} m, h = ${hM} m`,
-    `Start by calling observe_surroundings (or arcward_observe_surroundings), plan_orbital_launch, and scout nearby landmarks around (s=${sM}, u=${uM}).`,
+    `Start by calling observe_surroundings (or arcward_get_session_capabilities / arcward_observe_surroundings), plan_orbital_launch, and scout nearby landmarks around (s=${sM}, u=${uM}).`,
   );
   return lines.join('\n');
 }
@@ -586,7 +854,7 @@ export function detectWebMcpStatus(
   } catch {
     apiAvailable = false;
   }
-  const flagEnabled = activeFlags.includes('webmcp');
+  const flagEnabled = Array.isArray(activeFlags) && activeFlags.includes('webmcp');
   const inSharedWorld = typeof pathname === 'string' && /^\/w\/[^/]+/i.test(pathname);
   return {
     apiAvailable,
@@ -611,6 +879,7 @@ function hasCleanModeActive(doc: Document | null | undefined): boolean {
   if (typeof doc.querySelector === 'function') {
     try {
       if (doc.querySelector('.aw-ui.aw-clean') != null) return true;
+      if (doc.querySelector('.aw-clean') != null) return true;
     } catch {
       // Ignore querySelector failures.
     }
@@ -630,7 +899,11 @@ function hasOtherModalOpen(doc: Document | null | undefined, ownDialog: Element 
       // Fall through.
     }
   }
-  if (hasOpenModalDialog(doc)) return true;
+  try {
+    if (hasOpenModalDialog(doc)) return true;
+  } catch {
+    // Ignore modal check errors.
+  }
   if (typeof doc.querySelector === 'function') {
     try {
       const m = doc.querySelector('[aria-modal="true"]:not([hidden])');
@@ -665,7 +938,7 @@ export function shouldToggleMcpConnectKey(
   doc: Document | null | undefined = typeof document !== 'undefined' ? document : undefined,
   ownDialog: Element | null = null,
 ): boolean {
-  if (e.defaultPrevented || e.repeat) return false;
+  if (!e || e.defaultPrevented || e.repeat) return false;
   if (e.isComposing || e.keyCode === 229) return false;
   if (!e.altKey || !e.shiftKey || e.ctrlKey || e.metaKey || e.code !== MCP_CONNECT_HOTKEY_CODE) {
     return false;
@@ -673,15 +946,19 @@ export function shouldToggleMcpConnectKey(
   if (hasCleanModeActive(doc)) return false;
   if (hasOtherModalOpen(doc, ownDialog)) return false;
 
-  let pathTarget: EventTarget | null | undefined;
   if (typeof e.composedPath === 'function') {
     try {
-      pathTarget = e.composedPath()[0];
+      const path = e.composedPath();
+      if (Array.isArray(path)) {
+        for (let i = 0; i < path.length; i++) {
+          if (isEditableKeyTarget(path[i] ?? null)) return false;
+        }
+      }
     } catch {
-      pathTarget = undefined;
+      // Ignore composedPath failures on synthetic events.
     }
   }
-  if (isEditableKeyTarget(pathTarget ?? e.target)) return false;
+  if (isEditableKeyTarget(e.target)) return false;
   if (doc && isEditableKeyTarget((doc as { activeElement?: EventTarget | null }).activeElement)) {
     return false;
   }

@@ -56,6 +56,18 @@ struct VOut {
   @location(3) camRelPos: vec3<f32>,
 };
 
+const RS_MAX_HDR: f32 = 16.0;
+
+// Metal-3-fast-math-safe ordered-comparison NaN/Inf stripping + hue-preserving HDR peak cap.
+fn clampRimSpiresHdr(rgb: vec3<f32>, maxHdr: f32) -> vec3<f32> {
+  let cap = select(0.0, min(maxHdr, 64.0), maxHdr >= 0.0);
+  let nonNeg = select(vec3<f32>(0.0), rgb, rgb >= vec3<f32>(0.0));
+  let safe = min(nonNeg, vec3<f32>(1e20));
+  let peak = max(safe.r, max(safe.g, safe.b));
+  let scale = select(1.0, cap / max(peak, 1e-6), peak > cap);
+  return safe * scale;
+}
+
 @vertex
 fn vsRimSpire(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   let inst = rsSpires[instIdx];
@@ -80,9 +92,14 @@ fn vsRimSpire(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   let atmoHaze = clamp(rsParams.config.w, 0.0, 1.0);
 
   var out: VOut;
+  out.clipPos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+  out.normAlt = rs_v4(rs_f16(0.0));
+  out.albedoGlint = rs_v4(rs_f16(0.0));
+  out.atmoCloud = rs_v4(rs_f16(0.0));
+  out.camRelPos = vec3<f32>(0.0);
+
   let isCloud = zone >= 0.75;
   if (isCloud && (cloudShelfFrac <= 0.01 || cloudAlpha <= 0.01)) {
-    out.clipPos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
     return out;
   }
 
@@ -197,9 +214,10 @@ fn vsRimSpire(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   // Bounded rational transmittance `1 - 1 / (1 + od)` (zero `pow()`, strictly in `[0, 0.86]`).
   let hazeFactor = clamp((opticalDepth / (1.0 + opticalDepth)) * 0.9, 0.0, 0.86);
 
+  let safeAlbedo = min(select(vec3<f32>(0.0), albedo, albedo >= vec3<f32>(0.0)), vec3<f32>(16.0));
   out.clipPos = frame.viewProj * vec4<f32>(camRelPos, 1.0);
   out.normAlt = rs_v4(rs_v3(worldNormal), rs_f16(altNorm));
-  out.albedoGlint = rs_v4(rs_v3(albedo), rs_f16(glint));
+  out.albedoGlint = rs_v4(rs_v3(safeAlbedo), rs_f16(glint));
   out.atmoCloud = rs_v4(rs_f16(cloudMask), rs_f16(hazeFactor), rs_f16(cloudAlpha), rs_f16(snowFactor));
   out.camRelPos = camRelPos;
   return out;
@@ -228,8 +246,8 @@ fn fsRimSpire(in: VOut) -> @location(0) vec4<f32> {
     frame.sunDir.xyz * inverseSqrt(max(sunLenSq, 1e-12)),
     sunLenSq > 1e-12,
   );
-  let sunVis = clamp(frame.sunDir.w, 0.0, 1.0);
-  let sunCol = max(frame.sunColor.rgb, vec3<f32>(0.0));
+  let sunVis = clamp(select(0.0, frame.sunDir.w, frame.sunDir.w >= 0.0), 0.0, 1.0);
+  let sunCol = min(select(vec3<f32>(0.0), frame.sunColor.rgb, frame.sunColor.rgb >= vec3<f32>(0.0)), vec3<f32>(64.0));
 
   let vLenSq = dot(in.camRelPos, in.camRelPos);
   let V = select(
@@ -260,7 +278,8 @@ fn fsRimSpire(in: VOut) -> @location(0) vec4<f32> {
     }
   }
 
-  let atmoTint = max(rsParams.atmoTint.rgb, vec3<f32>(0.08, 0.12, 0.22));
+  let rawAtmoTint = min(select(vec3<f32>(0.0), rsParams.atmoTint.rgb, rsParams.atmoTint.rgb >= vec3<f32>(0.0)), vec3<f32>(16.0));
+  let atmoTint = max(rawAtmoTint, vec3<f32>(0.08, 0.12, 0.22));
   let skyAmbient = mix(vec3<f32>(0.025, 0.036, 0.068), atmoTint * (0.42 * sunVis + 0.05), 0.72);
   let bounceAmbient = vec3<f32>(0.055, 0.05, 0.048) * (0.25 + 0.75 * sunVis);
   let upMix = 0.5 + 0.5 * N.z;
@@ -280,5 +299,5 @@ fn fsRimSpire(in: VOut) -> @location(0) vec4<f32> {
   // Faint stratospheric crest catch-light so the 1,600 km rim lip reads cleanly against deep space.
   let rimCrestBoost = smoothstep(0.94, 1.0, altNorm) * (0.06 + 0.14 * sunVis) * (1.0 - cloudMask);
   let finalCol = blended + sunCol * rimCrestBoost;
-  return vec4<f32>(max(finalCol, vec3<f32>(0.0)), 1.0);
+  return vec4<f32>(clampRimSpiresHdr(finalCol, RS_MAX_HDR), 1.0);
 }

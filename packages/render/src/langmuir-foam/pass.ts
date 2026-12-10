@@ -8,9 +8,11 @@ import {
   absS,
   FRAME_UNIFORMS_WGSL,
   type FrameContext,
+  floorMod,
   type RenderPass,
   type RenderPassFactory,
   type RingSpec,
+  TILE_BASE_M,
 } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
 import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
@@ -45,10 +47,9 @@ import {
 
 /** Feature flag gating open-ocean Langmuir foam lanes & whitecaps (`?flags=langmuir-foam`). */
 export const flag = LANGMUIR_FOAM_FLAG;
-export { LANGMUIR_FOAM_PASS_ORDER };
+export { LANGMUIR_FOAM_HDR_CAP, LANGMUIR_FOAM_PASS_ORDER };
 
 const GPU_STAGE_VERTEX = 0x1;
-const GPU_STAGE_FRAGMENT = 0x2;
 const GPU_USAGE_COPY_DST = 0x08;
 const GPU_USAGE_UNIFORM = 0x40;
 const GPU_USAGE_STORAGE = 0x80;
@@ -69,6 +70,25 @@ export function buildLangmuirFoamShaderWgsl(useF16 = false): string {
 
 /** Full composed WGSL source (`f32` fallback exported for unit/static checks). */
 export const LANGMUIR_FOAM_SHADER_WGSL = buildLangmuirFoamShaderWgsl(false);
+
+/** Full composed WGSL source (`shader-f16` variant prebuilt at module load). */
+export const LANGMUIR_FOAM_SHADER_F16_WGSL = buildLangmuirFoamShaderWgsl(true);
+
+/** Returns true when the WebGPU device exposes `shader-f16`. */
+export function deviceHasShaderF16(device: GPUDevice | null | undefined): boolean {
+  return Boolean(
+    device?.features &&
+      typeof device.features.has === 'function' &&
+      device.features.has('shader-f16'),
+  );
+}
+
+function floatsEqual(a: Float32Array, b: Float32Array, count: number): boolean {
+  for (let i = 0; i < count; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
 
 function safeDestroy(resource: { destroy(): void } | null | undefined): void {
   try {
@@ -132,9 +152,15 @@ export class LangmuirFoamPass implements RenderPass {
   readonly #windScratch = { dirS: 1, dirU: 0, speedMps: 9 };
   readonly #lightSample = createLightSample();
   readonly #uniforms = new Float32Array(LANGMUIR_FOAM_UNIFORM_FLOATS);
+  readonly #uploadedUniforms = new Float32Array(LANGMUIR_FOAM_UNIFORM_FLOATS);
+  #hasUploadedUniforms = false;
   readonly #instances = new Float32Array(
     LANGMUIR_FOAM_MAX_INSTANCES * LANGMUIR_FOAM_INSTANCE_FLOATS,
   );
+  readonly #uploadedInstances = new Float32Array(
+    LANGMUIR_FOAM_MAX_INSTANCES * LANGMUIR_FOAM_INSTANCE_FLOATS,
+  );
+  #uploadedInstanceCount = -1;
 
   readonly #colorAttachment: GPURenderPassColorAttachment = {
     view: undefined as unknown as GPUTextureView,
@@ -155,6 +181,7 @@ export class LangmuirFoamPass implements RenderPass {
     lastCoalesced: false,
     lastSkipReason: 'uninitialized',
     usedF16: false,
+    lastUploadedBytes: 0,
   };
 
   constructor(options: LangmuirFoamPassOptions = {}) {
@@ -252,7 +279,7 @@ export class LangmuirFoamPass implements RenderPass {
     let uniformBuffer: GPUBuffer | null = null;
     let instanceBuffer: GPUBuffer | null = null;
     try {
-      const useF16 = device.features?.has('shader-f16') === true;
+      const useF16 = deviceHasShaderF16(device);
       const layout = device.createBindGroupLayout({
         label: 'langmuir-foam.bgl',
         entries: [
@@ -263,7 +290,7 @@ export class LangmuirFoamPass implements RenderPass {
           },
           {
             binding: 1,
-            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
+            visibility: GPU_STAGE_VERTEX,
             buffer: { type: 'uniform' },
           },
           {
@@ -279,7 +306,7 @@ export class LangmuirFoamPass implements RenderPass {
       });
       const module = device.createShaderModule({
         label: 'langmuir-foam.shader',
-        code: buildLangmuirFoamShaderWgsl(useF16),
+        code: useF16 ? LANGMUIR_FOAM_SHADER_F16_WGSL : LANGMUIR_FOAM_SHADER_WGSL,
       });
       const desc: GPURenderPipelineDescriptor = {
         label: 'langmuir-foam.pipeline',
@@ -316,7 +343,9 @@ export class LangmuirFoamPass implements RenderPass {
 
       const pipeline =
         typeof device.createRenderPipelineAsync === 'function'
-          ? await device.createRenderPipelineAsync(desc)
+          ? await device
+              .createRenderPipelineAsync(desc)
+              .catch(() => device.createRenderPipeline(desc))
           : device.createRenderPipeline(desc);
       if (token !== this.#initToken) return;
 
@@ -341,8 +370,11 @@ export class LangmuirFoamPass implements RenderPass {
       this.#pipeline = pipeline;
       this.#uniformBuffer = uniformBuffer;
       this.#instanceBuffer = instanceBuffer;
+      this.#hasUploadedUniforms = false;
+      this.#uploadedInstanceCount = -1;
       this.#usedF16 = useF16;
       this.#stats.usedF16 = useF16;
+      this.#stats.lastUploadedBytes = 0;
       this.#stats.lastSkipReason = 'ok';
     } catch (err) {
       safeDestroy(uniformBuffer);
@@ -364,6 +396,8 @@ export class LangmuirFoamPass implements RenderPass {
     const pipeline = this.#pipeline;
     const uniformBuf = this.#uniformBuffer;
     const instanceBuf = this.#instanceBuffer;
+    const shared = ctx?.sharedColorPass;
+    const canCoalesce = Boolean(shared?.encoder && (shared.hasDepth || shared.hasReadOnlyDepth));
     if (
       !device ||
       !pipeline ||
@@ -371,10 +405,12 @@ export class LangmuirFoamPass implements RenderPass {
       !instanceBuf ||
       !this.#layout ||
       !ctx?.view ||
-      !ctx.colorView ||
-      !ctx.depthView ||
       !ctx.frameUniforms ||
-      !ctx.encoder
+      (!canCoalesce &&
+        (!ctx.colorView ||
+          !ctx.depthView ||
+          !ctx.encoder ||
+          typeof ctx.encoder.beginRenderPass !== 'function'))
     ) {
       this.#recordSkip('uninitialized', false, 0);
       return;
@@ -404,7 +440,11 @@ export class LangmuirFoamPass implements RenderPass {
       return;
     }
 
-    const camS = absS(ctx.view);
+    const rawAbsS = absS(ctx.view);
+    const camS = Number.isFinite(rawAbsS)
+      ? rawAbsS
+      : (Number.isFinite(ctx.view.ts0) ? ctx.view.ts0 : 0) * TILE_BASE_M +
+        (Number.isFinite(ctx.view.s) ? ctx.view.s : 0);
     const camU = Number.isFinite(ctx.view.u) ? ctx.view.u : 0;
     const camH = Number.isFinite(ctx.view.h) ? ctx.view.h : 0;
 
@@ -434,7 +474,11 @@ export class LangmuirFoamPass implements RenderPass {
       return;
     }
 
-    const safeViewTime = Number.isFinite(ctx.view.timeS) ? ctx.view.timeS : 0;
+    const safeViewTime = this.#reducedMotion
+      ? 0
+      : Number.isFinite(ctx.view.timeS)
+        ? ctx.view.timeS
+        : 0;
     lightAtInto(ring, camS, camU, safeViewTime, this.#lightSample);
     const sunDir = this.#sunDirOverride ?? this.#lightSample.sunDirLocal;
     const sunVis =
@@ -456,7 +500,8 @@ export class LangmuirFoamPass implements RenderPass {
     const starG = Number.isFinite(starRgb?.[1]) ? clamp(starRgb?.[1] ?? 1, 0.7, 1.25) : 1;
     const starB = Number.isFinite(starRgb?.[2]) ? clamp(starRgb?.[2] ?? 1, 0.7, 1.25) : 1;
 
-    const animTimeS = this.#reducedMotion || !Number.isFinite(ctx.timeS) ? 0 : ctx.timeS % 3600;
+    const animTimeS =
+      this.#reducedMotion || !Number.isFinite(ctx.timeS) ? 0 : floorMod(ctx.timeS, 3600);
     const altFade = 1 - smoothstep(LANGMUIR_FOAM_MAX_ALT_M * 0.72, LANGMUIR_FOAM_MAX_ALT_M, camH);
     const cellSizeM = packOpts.cellSizeM ?? LANGMUIR_FOAM_CELL_SIZE_M;
     const gridRadius = packOpts.gridRadius ?? LANGMUIR_FOAM_GRID_RADIUS;
@@ -481,14 +526,37 @@ export class LangmuirFoamPass implements RenderPass {
     u[14] = farFadeM;
     u[15] = atmDensity;
 
-    device.queue.writeBuffer(uniformBuf, 0, u);
-    device.queue.writeBuffer(
-      instanceBuf,
-      0,
-      this.#instances.buffer,
-      this.#instances.byteOffset,
-      packed.visibleCount * LANGMUIR_FOAM_INSTANCE_BYTES,
-    );
+    let uploadedBytes = 0;
+    if (
+      !this.#hasUploadedUniforms ||
+      !floatsEqual(u, this.#uploadedUniforms, LANGMUIR_FOAM_UNIFORM_FLOATS)
+    ) {
+      device.queue.writeBuffer(uniformBuf, 0, u.buffer, u.byteOffset, LANGMUIR_FOAM_UNIFORM_BYTES);
+      this.#uploadedUniforms.set(u);
+      this.#hasUploadedUniforms = true;
+      uploadedBytes += LANGMUIR_FOAM_UNIFORM_BYTES;
+    }
+
+    const instanceFloats = packed.visibleCount * LANGMUIR_FOAM_INSTANCE_FLOATS;
+    if (
+      this.#uploadedInstanceCount !== packed.visibleCount ||
+      !floatsEqual(this.#instances, this.#uploadedInstances, instanceFloats)
+    ) {
+      const instanceBytes = packed.visibleCount * LANGMUIR_FOAM_INSTANCE_BYTES;
+      device.queue.writeBuffer(
+        instanceBuf,
+        0,
+        this.#instances.buffer,
+        this.#instances.byteOffset,
+        instanceBytes,
+      );
+      for (let i = 0; i < instanceFloats; i++) {
+        this.#uploadedInstances[i] = this.#instances[i] ?? 0;
+      }
+      this.#uploadedInstanceCount = packed.visibleCount;
+      uploadedBytes += instanceBytes;
+    }
+    this.#stats.lastUploadedBytes = uploadedBytes;
 
     if (!this.#bindGroup || this.#boundFrameBuffer !== ctx.frameUniforms) {
       this.#bindGroup = device.createBindGroup({
@@ -503,8 +571,7 @@ export class LangmuirFoamPass implements RenderPass {
       this.#boundFrameBuffer = ctx.frameUniforms;
     }
 
-    const shared = ctx.sharedColorPass;
-    if (shared?.encoder && (shared.hasDepth || shared.hasReadOnlyDepth)) {
+    if (canCoalesce && shared) {
       applySharedColorViewport(
         shared.encoder,
         ctx.targets?.internalWidth,
@@ -567,6 +634,8 @@ export class LangmuirFoamPass implements RenderPass {
     this.#device = null;
     this.#ring = null;
     this.#usedF16 = false;
+    this.#hasUploadedUniforms = false;
+    this.#uploadedInstanceCount = -1;
     this.#stats.drawCalls = 0;
     this.#stats.visibleCount = 0;
     this.#stats.cacheHit = false;
@@ -574,6 +643,7 @@ export class LangmuirFoamPass implements RenderPass {
     this.#stats.lastCoalesced = false;
     this.#stats.lastSkipReason = 'uninitialized';
     this.#stats.usedF16 = false;
+    this.#stats.lastUploadedBytes = 0;
   }
 
   #recordSkip(reason: LangmuirFoamSkipReason, cacheHit: boolean, probes: number): void {
@@ -583,6 +653,7 @@ export class LangmuirFoamPass implements RenderPass {
     this.#stats.probesThisFrame = probes;
     this.#stats.lastCoalesced = false;
     this.#stats.lastSkipReason = reason;
+    this.#stats.lastUploadedBytes = 0;
   }
 
   #destroyResources(): void {

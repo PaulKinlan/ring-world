@@ -101,8 +101,10 @@ export interface MutableShadowSquaresState {
 export interface ShadowSquaresStats {
   readonly enabled: boolean;
   readonly useF16: boolean;
+  readonly lastUsedF16: boolean;
   readonly lastDrawn: boolean;
   readonly lastCoalesced: boolean;
+  readonly lastUploadedBytes: number;
   readonly lastEclipseAmount: number;
   readonly lastPenumbra: number;
 }

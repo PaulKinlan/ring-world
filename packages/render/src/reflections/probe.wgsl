@@ -146,6 +146,15 @@ fn evalBeyondSky(dir: vec3<f32>, sunDir: vec3<f32>, starCol: vec3<f32>, tint: ve
   return beyond;
 }
 
+fn sanitizeProbeRgb(rgb: vec3<f32>) -> vec3<f32> {
+  let ok = (rgb >= vec3<f32>(0.0)) & (rgb <= vec3<f32>(65504.0));
+  return select(
+    select(vec3<f32>(0.0), vec3<f32>(65504.0), rgb > vec3<f32>(65504.0)),
+    rgb,
+    ok,
+  );
+}
+
 @compute @workgroup_size(8, 8, 1)
 fn csBakeProbe(@builtin(global_invocation_id) gid: vec3<u32>) {
   let texDims = textureDimensions(dstMip);
@@ -198,7 +207,7 @@ fn csBakeProbe(@builtin(global_invocation_id) gid: vec3<u32>) {
     groundCol = pp.groundSeed.rgb * starCol * (max(skyLight, 0.04) * 0.55)
       + horizonInScatter * 0.25;
   }
-  let outCol = clamp(mix(groundCol, skyCol, upMix), vec3<f32>(0.0), vec3<f32>(65504.0));
+  let outCol = sanitizeProbeRgb(mix(groundCol, skyCol, upMix));
   textureStore(dstMip, vec2<i32>(gid.xy), vec4<f32>(outCol, 1.0));
 }
 
@@ -220,6 +229,6 @@ fn csPrefilterProbe(@builtin(global_invocation_id) gid: vec3<u32>) {
   let c6 = textureSampleLevel(srcMip, probeSampler, octWrapUv(uv + vec2<f32>(r, -r)), 0.0).rgb;
   let c7 = textureSampleLevel(srcMip, probeSampler, octWrapUv(uv + vec2<f32>(-r, r)), 0.0).rgb;
   let c8 = textureSampleLevel(srcMip, probeSampler, octWrapUv(uv + vec2<f32>(r, r)), 0.0).rgb;
-  let blurred = (c0 + c1 + c2 + c3 + c4 + c5 + c6 + c7 + c8) * (1.0 / 16.0);
+  let blurred = sanitizeProbeRgb((c0 + c1 + c2 + c3 + c4 + c5 + c6 + c7 + c8) * (1.0 / 16.0));
   textureStore(dstMip, vec2<i32>(gid.xy), vec4<f32>(blurred, 1.0));
 }

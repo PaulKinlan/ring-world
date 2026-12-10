@@ -3,15 +3,22 @@ import { deltaPosS, floorMod, normalisePos, type RingPos, TILE_BASE_M } from '@a
 import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it } from 'vitest';
 import {
+  AUTOPILOT_OPTION_B_WINDOW_MARGIN,
   CRUISE_AGL_PRESETS_M,
+  type CruiseAltitudePreset,
   CYLINDER_MAX_ALTITUDE_FRAC,
   createFlightAutopilotState,
+  type FlightAutopilotInput,
   type FlightAutopilotSpec,
   type FlightAutopilotWaypoint,
+  isAutopilotPosOnOptionBWindow,
   resetFlightAutopilotState,
   resolveAutopilotBandPairs,
   stepFlightAutopilot,
+  stepFlightAutopilotBatch,
+  wrapAutopilotAbsS,
 } from './autopilot.ts';
+import { setForceAutopilotTsFallback } from './wasm/runtime.ts';
 
 function makeOpenRingSpec(): FlightAutopilotSpec {
   return {
@@ -485,5 +492,127 @@ describe('sim autopilot: terrain-following cruise, waypoint intercept/orbit & Oâ
       expect(sCyl.landStripGuardActive).toBe(true);
       expect(Math.abs(sCyl.commandedYawRateRadS)).toBeGreaterThan(0.1);
     }
+  });
+
+  it('resolves defaulted Option B oneill-banded-v1 bands, preserves 0-ULP WASM parity on huge ts0, and guards prototype presets, throwing samplers & nullish inputs', () => {
+    const base = makeBandedIslandThree();
+    const defaulted: FlightAutopilotSpec = {
+      ...base,
+      bands: undefined,
+      generator: 'oneill-banded-v1',
+    };
+    const nanBands: FlightAutopilotSpec = {
+      ...base,
+      bands: Number.NaN,
+      generator: 'oneill-banded-v1',
+    };
+    const optionA: FlightAutopilotSpec = { ...base, bands: 1, generator: 'oneill-banded-v1' };
+
+    expect(resolveAutopilotBandPairs(defaulted)).toBe(3);
+    expect(resolveAutopilotBandPairs(nanBands)).toBe(3);
+    expect(resolveAutopilotBandPairs(optionA)).toBe(0);
+    expect(resolveAutopilotBandPairs(makeOpenRingSpec())).toBe(0);
+    expect(resolveAutopilotBandPairs(null)).toBe(0);
+
+    const C = base.circumferenceM;
+    const periodM = C / 3;
+    const landAbsS = periodM * 0.25;
+    const glassAbsS = periodM * 0.72;
+    const landPos: RingPos = {
+      ts0: Math.floor(landAbsS / TILE_BASE_M),
+      s: landAbsS % TILE_BASE_M,
+      u: 0,
+      h: 240,
+    };
+    const glassPos: RingPos = {
+      ts0: Math.floor(glassAbsS / TILE_BASE_M),
+      s: glassAbsS % TILE_BASE_M,
+      u: 0,
+      h: 240,
+    };
+    expect(
+      isAutopilotPosOnOptionBWindow(defaulted, landPos, AUTOPILOT_OPTION_B_WINDOW_MARGIN),
+    ).toBe(false);
+    expect(isAutopilotPosOnOptionBWindow(defaulted, glassPos)).toBe(true);
+    expect(isAutopilotPosOnOptionBWindow(optionA, glassPos)).toBe(false);
+
+    // 1. Defaulted oneill-banded-v1 triggers land-strip guard identically to bands=6 across WASM & TS.
+    const tilesPerRing = Math.round(C / TILE_BASE_M);
+    const hugeGlassPos: RingPos = {
+      ts0: glassPos.ts0 + tilesPerRing * 1_000_000,
+      s: glassPos.s,
+      u: 0,
+      h: 240,
+    };
+    expect(Math.abs(wrapAutopilotAbsS(hugeGlassPos, C) - glassAbsS)).toBeLessThan(1e-6);
+    expect(isAutopilotPosOnOptionBWindow(defaulted, hugeGlassPos)).toBe(true);
+
+    const inputDefaultedHuge: FlightAutopilotInput = {
+      spec: defaulted,
+      pos: hugeGlassPos,
+      yawRad: 0,
+      speedMps: 75,
+      mode: 'cruise',
+      altitudePreset: 'toString' as unknown as CruiseAltitudePreset,
+      stayOnLandStrip: true,
+      sampleHeightM: () => {
+        throw new Error('height boom');
+      },
+    };
+    const stWasm = createFlightAutopilotState('cruise');
+    const stTs = createFlightAutopilotState('cruise');
+    try {
+      setForceAutopilotTsFallback(false);
+      stepFlightAutopilot(stWasm, inputDefaultedHuge, 0.1);
+      setForceAutopilotTsFallback(true);
+      stepFlightAutopilot(stTs, inputDefaultedHuge, 0.1);
+    } finally {
+      setForceAutopilotTsFallback(false);
+    }
+    expect(stWasm.landStripGuardActive).toBe(true);
+    expect(stWasm.targetAltitudeM).toBe(CRUISE_AGL_PRESETS_M.scenic);
+    expect(Number.isFinite(stWasm.commandedYawRateRadS)).toBe(true);
+    expect(Object.is(stWasm.commandedYawRateRadS, stTs.commandedYawRateRadS)).toBe(true);
+    expect(Object.is(stWasm.commandedThrottle01, stTs.commandedThrottle01)).toBe(true);
+    expect(Object.is(stWasm.targetAltitudeM, stTs.targetAltitudeM)).toBe(true);
+
+    // 2. Nullish inputs, sparse waypoint entries, and malformed batch slots never throw.
+    const stSafe = createFlightAutopilotState('circuit');
+    expect(() =>
+      stepFlightAutopilot(stSafe, null as unknown as FlightAutopilotInput, 0.1),
+    ).not.toThrow();
+    expect(() =>
+      stepFlightAutopilot(
+        stSafe,
+        {
+          spec: defaulted,
+          pos: landPos,
+          yawRad: 0,
+          speedMps: 60,
+          mode: 'circuit',
+          waypoints: [null as unknown as FlightAutopilotWaypoint],
+        },
+        0.1,
+      ),
+    ).not.toThrow();
+    const batchStates = [
+      createFlightAutopilotState('cruise'),
+      createFlightAutopilotState('cruise'),
+    ];
+    const batchInputs = [
+      null as unknown as FlightAutopilotInput,
+      {
+        spec: defaulted,
+        pos: hugeGlassPos,
+        yawRad: 0,
+        speedMps: 65,
+        mode: 'cruise' as const,
+        stayOnLandStrip: true,
+      },
+    ];
+    expect(() => stepFlightAutopilotBatch(batchStates, batchInputs, 0.1)).not.toThrow();
+    expect(batchStates[0]?.steps).toBe(0);
+    expect(batchStates[1]?.steps).toBe(1);
+    expect(batchStates[1]?.landStripGuardActive).toBe(true);
   });
 });

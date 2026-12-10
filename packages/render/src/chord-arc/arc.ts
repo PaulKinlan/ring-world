@@ -1,6 +1,6 @@
 // Pure CPU math & zero-allocation packing for the 3D Ringworld Chord-Drive Ballistic Arc Pass
 // (`?flags=chord-arc`, order 348, Lens 2 #4a). Zero GPU API dependencies.
-import { deltaPosS, PASS_ORDER, type RingPos, type RingSpec } from '@arcward/core';
+import { deltaPosS, floorMod, PASS_ORDER, type RingPos, type RingSpec } from '@arcward/core';
 
 export const CHORD_ARC_FLAG = 'chord-arc';
 export const CHORD_ARC_PASS_ORDER = PASS_ORDER.clouds + 38; // 348, < PASS_ORDER.resolve (800)
@@ -17,6 +17,8 @@ export const CHORD_ARC_STORAGE_BYTES = CHORD_ARC_STORAGE_FLOATS * 4;
 
 /** Calm pulse frequency for directional arc dashes (WCAG 2.2 SC 2.3.1: <= 0.35 Hz). */
 export const CHORD_ARC_PULSE_HZ = 0.28;
+/** WCAG-calm additive HDR luminance ceiling per channel. */
+export const CHORD_ARC_MAX_HDR = 1.65;
 
 export type ChordArcPhase = 'preview' | 'pulse-climb' | 'ballistic-coast' | 'reentry-flare';
 
@@ -46,6 +48,44 @@ export interface ChordArcPackResult {
   readonly hasTarget: boolean;
   readonly apexAboveAir: boolean;
   readonly reason: ChordArcSkipReason;
+}
+
+export interface MutableChordArcPackResult {
+  instances: number;
+  segments: number;
+  hasApex: boolean;
+  hasTarget: boolean;
+  apexAboveAir: boolean;
+  reason: ChordArcSkipReason;
+}
+
+function writeChordArcOut(
+  target: MutableChordArcPackResult | undefined,
+  instances: number,
+  segments: number,
+  hasApex: boolean,
+  hasTarget: boolean,
+  apexAboveAir: boolean,
+  reason: ChordArcSkipReason,
+): ChordArcPackResult {
+  if (!target) {
+    return { instances, segments, hasApex, hasTarget, apexAboveAir, reason };
+  }
+  target.instances = instances;
+  target.segments = segments;
+  target.hasApex = hasApex;
+  target.hasTarget = hasTarget;
+  target.apexAboveAir = apexAboveAir;
+  target.reason = reason;
+  return target;
+}
+
+function safeDeltaPosS(from: RingPos, to: RingPos, circumferenceM: number): number {
+  try {
+    return deltaPosS(from, to, circumferenceM);
+  } catch {
+    return Number.NaN;
+  }
 }
 
 const PHASE_IDS: Readonly<Record<ChordArcPhase, number>> = {
@@ -95,6 +135,7 @@ export function packChordArcInto(
   view: RingPos | null | undefined,
   timeS: number,
   reducedMotion: boolean,
+  resultOut?: MutableChordArcPackResult,
 ): ChordArcPackResult {
   if (
     !ring ||
@@ -106,37 +147,16 @@ export function packChordArcInto(
     uniforms.length < CHORD_ARC_UNIFORM_FLOATS ||
     storage.length < CHORD_ARC_STORAGE_FLOATS
   ) {
-    return {
-      instances: 0,
-      segments: 0,
-      hasApex: false,
-      hasTarget: false,
-      apexAboveAir: false,
-      reason: 'invalid',
-    };
+    return writeChordArcOut(resultOut, 0, 0, false, false, false, 'invalid');
   }
 
   if (!arc || !Array.isArray(arc.points) || arc.points.length < 2) {
-    return {
-      instances: 0,
-      segments: 0,
-      hasApex: false,
-      hasTarget: false,
-      apexAboveAir: false,
-      reason: 'empty',
-    };
+    return writeChordArcOut(resultOut, 0, 0, false, false, false, 'empty');
   }
 
   const intensity = clamp(arc.intensity ?? 1, 0, 2);
   if (intensity <= 0.01) {
-    return {
-      instances: 0,
-      segments: 0,
-      hasApex: false,
-      hasTarget: false,
-      apexAboveAir: false,
-      reason: 'empty',
-    };
+    return writeChordArcOut(resultOut, 0, 0, false, false, false, 'empty');
   }
 
   const srcLen = arc.points.length;
@@ -154,7 +174,7 @@ export function packChordArcInto(
     const pt = arc.points[srcIdx];
     if (!pt || !isValidPos(pt.pos)) continue;
 
-    const ds = deltaPosS(view, pt.pos, ring.circumferenceM);
+    const ds = safeDeltaPosS(view, pt.pos, ring.circumferenceM);
     const du = pt.pos.u - view.u;
     const h = pt.pos.h;
     if (!Number.isFinite(ds) || !Number.isFinite(du) || !Number.isFinite(h)) continue;
@@ -176,14 +196,7 @@ export function packChordArcInto(
   }
 
   if (validCount < 2) {
-    return {
-      instances: 0,
-      segments: 0,
-      hasApex: false,
-      hasTarget: false,
-      apexAboveAir: false,
-      reason: 'empty',
-    };
+    return writeChordArcOut(resultOut, 0, 0, false, false, false, 'empty');
   }
 
   const airTopM =
@@ -237,14 +250,7 @@ export function packChordArcInto(
   }
 
   if (segCount === 0) {
-    return {
-      instances: 0,
-      segments: 0,
-      hasApex: false,
-      hasTarget: false,
-      apexAboveAir: false,
-      reason: 'empty',
-    };
+    return writeChordArcOut(resultOut, 0, 0, false, false, false, 'empty');
   }
 
   // Mode 1: altitude apex beacon (explicit apexPos or highest valid sample along the arc).
@@ -253,7 +259,7 @@ export function packChordArcInto(
   let apexDu = 0;
   let apexH = maxSampleH;
   if (isValidPos(arc.apexPos)) {
-    const ds = deltaPosS(view, arc.apexPos, ring.circumferenceM);
+    const ds = safeDeltaPosS(view, arc.apexPos, ring.circumferenceM);
     const du = arc.apexPos.u - view.u;
     if (Number.isFinite(ds) && Number.isFinite(du)) {
       apexDs = ds;
@@ -295,7 +301,7 @@ export function packChordArcInto(
   let targetDu = scratchDu[validCount - 1] ?? 0;
   let targetH = scratchH[validCount - 1] ?? 0;
   if (isValidPos(arc.targetPos)) {
-    const ds = deltaPosS(view, arc.targetPos, ring.circumferenceM);
+    const ds = safeDeltaPosS(view, arc.targetPos, ring.circumferenceM);
     const du = arc.targetPos.u - view.u;
     if (Number.isFinite(ds) && Number.isFinite(du)) {
       targetDs = ds;
@@ -327,7 +333,7 @@ export function packChordArcInto(
 
   const safeTime = Number.isFinite(timeS) ? timeS : 0;
   uniforms[0] = instCount;
-  uniforms[1] = safeTime;
+  uniforms[1] = reducedMotion ? 0 : floorMod(safeTime, 3_600);
   uniforms[2] = reducedMotion ? 1 : 0;
   uniforms[3] = reducedMotion ? 0 : CHORD_ARC_PULSE_HZ;
 
@@ -346,12 +352,5 @@ export function packChordArcInto(
   uniforms[14] = hasTarget ? 1 : 0;
   uniforms[15] = 0;
 
-  return {
-    instances: instCount,
-    segments: segCount,
-    hasApex,
-    hasTarget,
-    apexAboveAir,
-    reason: 'ok',
-  };
+  return writeChordArcOut(resultOut, instCount, segCount, hasApex, hasTarget, apexAboveAir, 'ok');
 }

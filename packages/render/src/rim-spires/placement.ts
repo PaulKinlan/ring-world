@@ -6,8 +6,21 @@
 import { floorMod, PASS_ORDER, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { syntheticHeightRaw } from '../terrain/synthetic.ts';
 
-function deltaAlong(tsA: number, sA: number, tsB: number, sB: number, C: number): number {
-  const d = floorMod((tsB - tsA) * TILE_BASE_M + (sB - sA), C);
+/** Overflow-safe modular circumferential coordinate `absS mod C` for huge `ts0`. */
+export function wrapRimSpiresAbsS(ts0: number, s: number, C: number): number {
+  if (!Number.isFinite(C) || !(C > 0)) return 0;
+  const sMod = Number.isFinite(s) ? floorMod(s, C) : 0;
+  const safeTs0 = Number.isFinite(ts0) ? ts0 : 0;
+  if (safeTs0 === 0) return sMod;
+  const tilesPerWrap = C / TILE_BASE_M;
+  if (Number.isFinite(tilesPerWrap) && tilesPerWrap > 0) {
+    return floorMod(floorMod(safeTs0, tilesPerWrap) * TILE_BASE_M + sMod, C);
+  }
+  return floorMod(floorMod(safeTs0, C) * floorMod(TILE_BASE_M, C) + sMod, C);
+}
+
+function deltaWrapped(camAbsS: number, targetAbsS: number, C: number): number {
+  const d = floorMod(targetAbsS - camAbsS, C);
   return d > C * 0.5 ? d - C : d;
 }
 
@@ -68,6 +81,8 @@ export interface RimSpiresPassStats {
   lastCoalesced: boolean;
   lastSkippedReason: RimSpiresSkipReason;
   lastBindGroupRebuilds: number;
+  lastUploadedBytes: number;
+  lastUsedF16: boolean;
 }
 
 export interface RimSpiresPackScratch {
@@ -91,7 +106,8 @@ export function createRimSpiresPackScratch(
 }
 
 /** Deterministic 32-bit FNV-like fold of a `bigint` ring seed. */
-export function rimSpireRingSeedToU32(seed: bigint): number {
+export function rimSpireRingSeedToU32(seed: unknown): number {
+  if (typeof seed !== 'bigint') return 0x72696d73;
   const low = Number(seed & 0xffffffffn) >>> 0;
   const high = Number((seed >> 32n) & 0xffffffffn) >>> 0;
   let h = (low ^ Math.imul(high ^ 0x5bd1e995, 0x85ebca6b) ^ 0x72696d73) >>> 0;
@@ -262,7 +278,7 @@ export function packRimSpiresInto(
         );
 
   const seedU32 = rimSpireRingSeedToU32(ring.seed);
-  const camAbsS = floorMod(cam.ts0 * TILE_BASE_M + cam.s, C);
+  const camAbsS = wrapRimSpiresAbsS(cam.ts0, cam.s, C);
   const camCellS = Math.floor(camAbsS / actualCellS);
 
   const safeYaw = Number.isFinite(camYaw) ? camYaw : 0;
@@ -297,10 +313,7 @@ export function packRimSpiresInto(
       const cs = floorMod(camCellS + dsCell, cellsAround);
       const jitter = (hashRimSpireToUnit(hashRimSpireCell(seedU32, sideBit, cs, 17)) - 0.5) * 0.16;
       const centerS = floorMod((cs + 0.5 + jitter) * actualCellS, C);
-
-      const cTs0 = Math.floor(centerS / TILE_BASE_M);
-      const cS = centerS - cTs0 * TILE_BASE_M;
-      const ds = deltaAlong(cam.ts0, cam.s, cTs0, cS, C);
+      const ds = deltaWrapped(camAbsS, centerS, C);
 
       const horizSq = ds * ds + duWall * duWall;
       if (horizSq > closeKeepSq) {

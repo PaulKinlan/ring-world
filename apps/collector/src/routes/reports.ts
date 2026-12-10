@@ -10,6 +10,7 @@ const limiter = new RateLimiter(30, 0.5);
 
 const MAX_BYTES = 65536;
 const MAX_BODY_JSON = 16384;
+const UTF8_ENCODER = new TextEncoder();
 
 /** Content types browsers use for Reporting API deliveries (and tools that post JSON). */
 const ACCEPTED = ['application/reports+json', 'application/json'];
@@ -25,7 +26,7 @@ export async function handleReports(
   env: Env,
   rateLimiter: RateLimiter = limiter,
 ): Promise<Response> {
-  if (request.method === 'OPTIONS') return new Response(null, { status: 204 });
+  if (request.method === 'OPTIONS') return noContent();
   if (request.method !== 'POST') return methodNotAllowed('POST, OPTIONS');
   if (hasOptedOut(request)) return noContent();
   const type = (request.headers.get('Content-Type') ?? '').split(';')[0]?.trim().toLowerCase();
@@ -35,7 +36,7 @@ export async function handleReports(
     text = await readLimited(request, MAX_BYTES);
   } catch (e) {
     if (e instanceof TooLarge) return json({ error: 'delivery over 64 KB' }, 413);
-    throw e;
+    return json({ error: 'invalid body' }, 400);
   }
   let data: unknown;
   try {
@@ -68,12 +69,13 @@ export async function handleReports(
 }
 
 async function reportRow(r: BrowserReport, now: number, headerUa: string | null) {
+  const ua = typeof r.user_agent === 'string' && r.user_agent.trim() ? r.user_agent : headerUa;
   return {
     id: crypto.randomUUID(),
     received_at: now,
-    type: r.type,
+    type: r.type.trim(),
     url: await scrubPageUrl(r.url),
-    user_agent_class: userAgentClass(r.user_agent ?? headerUa),
+    user_agent_class: userAgentClass(ua),
     body_json: await scrubBody(r.body),
   };
 }
@@ -92,5 +94,7 @@ async function scrubBody(body: BrowserReport['body']): Promise<string> {
     return JSON.stringify({ truncated: true });
   }
   if (text === undefined) return '{}';
-  return text.length > MAX_BODY_JSON ? JSON.stringify({ truncated: true }) : text;
+  return UTF8_ENCODER.encode(text).byteLength > MAX_BODY_JSON
+    ? JSON.stringify({ truncated: true })
+    : text;
 }

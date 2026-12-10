@@ -7,8 +7,9 @@ import {
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const STYLE_ID = 'aw-rim-scanner-style';
+const styleRefCounts = new WeakMap<Document, number>();
 
-const SCANNER_CSS = `
+export const RIM_SCANNER_CSS = `
 .aw-rim-scanner {
   position: fixed;
   top: auto;
@@ -17,7 +18,10 @@ const SCANNER_CSS = `
   transform: translateX(-50%);
   bottom: 16px;
   z-index: 19;
-  width: min(392px, calc(100vw - 32px));
+  width: min(392px, calc(100dvw - 32px));
+  max-height: calc(100dvh - 32px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   box-sizing: border-box;
   border-radius: 12px;
   padding: 12px 14px;
@@ -35,7 +39,9 @@ const SCANNER_CSS = `
   display: none;
 }
 html.aw-clean .aw-rim-scanner,
+body.aw-clean .aw-rim-scanner,
 .aw-clean .aw-rim-scanner,
+.aw-ui.aw-clean .aw-rim-scanner,
 body:has(.aw-ui.aw-clean) .aw-rim-scanner {
   display: none;
 }
@@ -130,6 +136,22 @@ body:has(.aw-ui.aw-clean) .aw-rim-scanner {
   font-size: 10px;
   color: #cbd5e1;
 }
+@media (max-width: 680px) {
+  .aw-rim-scanner {
+    left: 10px;
+    right: 10px;
+    bottom: 10px;
+    transform: none;
+    width: auto;
+    max-width: calc(100dvw - 20px);
+    max-height: calc(100dvh - 24px);
+    padding: 10px 12px;
+  }
+  .aw-rs-btn {
+    min-height: 36px;
+    min-width: 36px;
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   .aw-rim-scanner,
   .aw-rim-scanner * {
@@ -139,6 +161,7 @@ body:has(.aw-ui.aw-clean) .aw-rim-scanner {
 }
 @media (forced-colors: active) {
   .aw-rim-scanner {
+    forced-color-adjust: auto;
     background: Canvas;
     color: CanvasText;
     border-color: CanvasText;
@@ -195,16 +218,17 @@ function svgEl(doc: Document, tag: string, attrs: Record<string, string | number
 }
 
 export function createRimScannerUi(opts: RimScannerUiOptions = {}): RimScannerUiHandle {
-  const doc = opts.doc ?? globalThis.document;
+  const safeOpts = opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
+  const doc = safeOpts.doc ?? globalThis.document;
   let styleEl = doc.getElementById(STYLE_ID) as HTMLStyleElement | null;
-  let createdStyle = false;
   if (!styleEl && doc.head) {
     styleEl = doc.createElement('style');
     styleEl.id = STYLE_ID;
-    styleEl.textContent = SCANNER_CSS;
+    styleEl.textContent = RIM_SCANNER_CSS;
     doc.head.appendChild(styleEl);
-    createdStyle = true;
   }
+  styleRefCounts.set(doc, (styleRefCounts.get(doc) ?? 0) + 1);
+  let destroyed = false;
 
   const root = el(doc, 'aside', 'aw-rim-scanner');
   root.setAttribute('aria-label', 'Forward Topographic & Curvature Horizon Profiler');
@@ -218,7 +242,7 @@ export function createRimScannerUi(opts: RimScannerUiOptions = {}): RimScannerUi
   const closeBtn = el(doc, 'button', 'aw-rs-btn', '×');
   closeBtn.type = 'button';
   closeBtn.setAttribute('aria-label', 'Close Rim Scanner (Alt+Shift+I)');
-  closeBtn.addEventListener('click', () => opts.onRequestClose?.());
+  closeBtn.addEventListener('click', () => safeOpts.onRequestClose?.());
   head.append(title, crestBadge, closeBtn);
   root.appendChild(head);
 
@@ -234,7 +258,7 @@ export function createRimScannerUi(opts: RimScannerUiOptions = {}): RimScannerUi
     const btn = el(doc, 'button', 'aw-rs-btn', label);
     btn.type = 'button';
     btn.setAttribute('aria-pressed', id === 'live' ? 'true' : 'false');
-    btn.addEventListener('click', () => opts.onSelectPreset?.(id));
+    btn.addEventListener('click', () => safeOpts.onSelectPreset?.(id));
     presetsRow.appendChild(btn);
     presetBtns.set(id, btn);
   }
@@ -246,7 +270,7 @@ export function createRimScannerUi(opts: RimScannerUiOptions = {}): RimScannerUi
     const btn = el(doc, 'button', 'aw-rs-btn', `${Math.round(rM / 1000)} km`);
     btn.type = 'button';
     btn.setAttribute('aria-pressed', rM === 25_000 ? 'true' : 'false');
-    btn.addEventListener('click', () => opts.onSelectRangeM?.(rM));
+    btn.addEventListener('click', () => safeOpts.onSelectRangeM?.(rM));
     rangesRow.appendChild(btn);
     rangeBtns.set(rM, btn);
   }
@@ -325,7 +349,7 @@ export function createRimScannerUi(opts: RimScannerUiOptions = {}): RimScannerUi
   };
   root.addEventListener('keydown', onRootKeyDown);
 
-  const mountTarget = opts.container ?? doc.body ?? doc.documentElement;
+  const mountTarget = safeOpts.container ?? doc.body ?? doc.documentElement;
   mountTarget?.appendChild(root);
 
   let visible = false;
@@ -403,9 +427,17 @@ export function createRimScannerUi(opts: RimScannerUiOptions = {}): RimScannerUi
   }
 
   function destroy(): void {
+    if (destroyed) return;
+    destroyed = true;
     root.removeEventListener('keydown', onRootKeyDown);
     root.remove();
-    if (createdStyle) styleEl?.remove();
+    const remaining = Math.max(0, (styleRefCounts.get(doc) ?? 1) - 1);
+    if (remaining === 0) {
+      styleRefCounts.delete(doc);
+      styleEl?.remove();
+    } else {
+      styleRefCounts.set(doc, remaining);
+    }
   }
 
   return {

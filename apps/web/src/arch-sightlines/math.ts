@@ -129,26 +129,41 @@ export function createArchShadowEdge(): ArchShadowEdge {
   return { phiRad: 0, sNorm: 0, plateIndex: 0, oncoming: false, isLeading: true };
 }
 
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function ownFiniteNumber(rec: Record<string, unknown>, key: string): number | null {
+  if (!Object.hasOwn(rec, key)) return null;
+  const v = rec[key];
+  return typeof v === 'number' && Number.isFinite(v) ? v : null;
+}
+
 /** Float64 normalised coordinate along the ring circumference in [0, 1), continuous across s = 0. */
 export function ringFractionOfPos(pos: RingPos, circumferenceM: number): number {
-  if (
-    !pos ||
-    !Number.isFinite(circumferenceM) ||
-    circumferenceM <= 0 ||
-    !Number.isFinite(pos.ts0) ||
-    !Number.isFinite(pos.s)
-  ) {
+  if (!isPlainRecord(pos) || !Number.isFinite(circumferenceM) || circumferenceM <= 0) {
     return 0;
   }
-  const absProd = pos.ts0 * TILE_BASE_M;
-  if (Number.isFinite(absProd) && Math.abs(pos.ts0) <= 1e14 && Math.abs(pos.s) <= 1e14) {
-    return floorMod(absProd + pos.s, circumferenceM) / circumferenceM;
+  const ts0 = ownFiniteNumber(pos, 'ts0');
+  const s = ownFiniteNumber(pos, 's');
+  if (ts0 === null || s === null) {
+    return 0;
   }
-  const tilesAround = circumferenceM / TILE_BASE_M;
-  const wrappedTs0 =
-    Number.isFinite(tilesAround) && tilesAround > 0 ? floorMod(pos.ts0, tilesAround) : 0;
-  const wrappedS = floorMod(pos.s, circumferenceM);
-  return floorMod(wrappedTs0 * TILE_BASE_M + wrappedS, circumferenceM) / circumferenceM;
+  const absProd = ts0 * TILE_BASE_M;
+  if (Number.isFinite(absProd) && Math.abs(ts0) <= 1e14 && Math.abs(s) <= 1e14) {
+    const frac = floorMod(absProd + s, circumferenceM) / circumferenceM;
+    return frac === 0 ? 0 : frac;
+  }
+  const tileRem = floorMod(TILE_BASE_M, circumferenceM);
+  const ts0Mod = floorMod(ts0, circumferenceM);
+  const prod = ts0Mod * tileRem;
+  const wrappedS = floorMod(s, circumferenceM);
+  const total = Number.isFinite(prod)
+    ? floorMod(floorMod(prod, circumferenceM) + wrappedS, circumferenceM)
+    : wrappedS;
+  if (!Number.isFinite(total)) return 0;
+  const frac = total / circumferenceM;
+  return frac === 0 ? 0 : frac;
 }
 
 /** Wraps an angle in radians into (-pi, pi]. */
@@ -693,15 +708,52 @@ export interface ToggleGuardDoc {
   readonly activeElement?: EventTarget | null;
   readonly documentElement?: {
     readonly classList?: { contains?(token: string): boolean };
+    readonly hasAttribute?: (name: string) => boolean;
+  } | null;
+  readonly body?: {
+    readonly classList?: { contains?(token: string): boolean };
+    readonly hasAttribute?: (name: string) => boolean;
   } | null;
   readonly querySelector?: (selector: string) => Element | null;
 }
 
-/** Guards the `O` toggle shortcut against modifier chords, key repeat, Clean View, and text-input focus. */
+const ARCH_CLEAN_VIEW_SELECTOR =
+  '.aw-ui.aw-clean, .aw-clean, [data-aw-clean], .aw-photo-mode, [data-aw-photo-mode], .aw-hud-hidden';
+
+/** Returns true when any Clean View / Photo Mode / HUD-hidden marker is active on `doc`. */
+export function isArchCleanViewActive(doc: ToggleGuardDoc | null | undefined): boolean {
+  if (!doc) return false;
+  if (
+    doc.documentElement?.classList?.contains?.('aw-clean') ||
+    doc.documentElement?.classList?.contains?.('aw-photo-mode') ||
+    doc.documentElement?.classList?.contains?.('aw-hud-hidden') ||
+    doc.documentElement?.hasAttribute?.('data-aw-clean') ||
+    doc.documentElement?.hasAttribute?.('data-aw-photo-mode') ||
+    doc.body?.classList?.contains?.('aw-clean') ||
+    doc.body?.classList?.contains?.('aw-photo-mode') ||
+    doc.body?.classList?.contains?.('aw-hud-hidden') ||
+    doc.body?.hasAttribute?.('data-aw-clean') ||
+    doc.body?.hasAttribute?.('data-aw-photo-mode')
+  ) {
+    return true;
+  }
+  if (typeof doc.querySelector === 'function') {
+    try {
+      if (doc.querySelector('.aw-ui.aw-clean') !== null) return true;
+      if (doc.querySelector(ARCH_CLEAN_VIEW_SELECTOR) !== null) return true;
+    } catch {
+      // Ignore querySelector errors on stub documents.
+    }
+  }
+  return false;
+}
+
+/** Guards the `O` toggle shortcut against modifier chords, IME 229, key repeat, Clean View, and text-input focus. */
 export function shouldIgnoreToggleEvent(
   ev:
     | {
         readonly code: string;
+        readonly keyCode?: number;
         readonly defaultPrevented: boolean;
         readonly ctrlKey: boolean;
         readonly metaKey: boolean;
@@ -724,26 +776,30 @@ export function shouldIgnoreToggleEvent(
     ev.altKey ||
     ev.shiftKey ||
     ev.repeat ||
-    ev.isComposing
+    ev.isComposing ||
+    ev.keyCode === 229
   ) {
     return true;
   }
-  const pathTarget =
-    typeof ev.composedPath === 'function'
-      ? (ev.composedPath()[0] as EventTarget | undefined)
-      : null;
-  if (
-    isEditableLike(pathTarget) ||
-    isEditableLike(ev.target) ||
-    isEditableLike(doc?.activeElement)
-  ) {
+  if (typeof ev.composedPath === 'function') {
+    try {
+      const path = ev.composedPath();
+      if (Array.isArray(path)) {
+        for (let i = 0; i < path.length; i++) {
+          if (isEditableLike(path[i] as EventTarget | null | undefined)) return true;
+        }
+      }
+    } catch {
+      // Fall through to ev.target / activeElement checks.
+    }
+  }
+  if (isEditableLike(ev.target) || isEditableLike(doc?.activeElement)) {
     return true;
   }
   if (doc) {
-    if (doc.documentElement?.classList?.contains?.('aw-clean')) return true;
+    if (isArchCleanViewActive(doc)) return true;
     if (typeof doc.querySelector === 'function') {
       try {
-        if (doc.querySelector('.aw-ui.aw-clean') !== null) return true;
         if (doc.querySelector('dialog[open]') !== null) return true;
         if (doc.querySelector('[aria-modal="true"]:not([hidden])') !== null) return true;
       } catch {

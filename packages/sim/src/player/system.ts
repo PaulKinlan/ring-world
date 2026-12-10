@@ -2,7 +2,7 @@
 // cooperating with `fly/system.ts` (order 100) for walk <-> fly mode switching.
 //
 // Auto-discovered by `packages/sim/src/core/systems.ts` (`import.meta.glob('../*/system.ts')`).
-import { deltaPosS, type Ground, INPUT_BUTTONS, type RingPos, type RingSpec } from '@arcward/core';
+import { type Ground, INPUT_BUTTONS, type RingPos, type RingSpec } from '@arcward/core';
 import { groundFor } from '@arcward/worldgen';
 import { discretePressCount } from '../core/input.ts';
 import type { System, ViewMode, World } from '../core/types.ts';
@@ -29,9 +29,11 @@ import {
   resetCapsule,
   stepCapsule,
   WALK_SPEED_MPS,
+  wrapPlayerDeltaS,
 } from './capsule.ts';
 import { type PlacementResult, resolvePlacement, type SafePlacementOptions } from './place.ts';
 import {
+  applyTraversalStepSmoothing,
   applyWalkPaceWheel,
   createTraversalFeelRuntime,
   isTraversalFeelEnabled,
@@ -134,10 +136,16 @@ function activeGround(rt: PlayerRuntime, ring: RingSpec): Ground {
   return rt.defaultGround;
 }
 
+function isWorldObject(world: World | null | undefined): world is World {
+  return world != null && typeof world === 'object' && !Array.isArray(world);
+}
+
 function posChangedExternally(a: RingPos, b: RingPos, circumferenceM: number): boolean {
   if (!isFiniteRingPos(a) || !isFiniteRingPos(b)) return true;
+  const ds = wrapPlayerDeltaS(a, b, circumferenceM);
   return (
-    Math.abs(deltaPosS(a, b, circumferenceM)) > 1e-6 ||
+    !Number.isFinite(ds) ||
+    Math.abs(ds) > 1e-6 ||
     Math.abs(a.u - b.u) > 1e-6 ||
     Math.abs(a.h - b.h) > 1e-6
   );
@@ -145,15 +153,17 @@ function posChangedExternally(a: RingPos, b: RingPos, circumferenceM: number): b
 
 /** Returns the attached custom `Ground` for `world`, or the ring's cached default ground. */
 export function getPlayerGround(world: World, ring: RingSpec): Ground {
+  if (!isWorldObject(world)) return defaultGroundForRing(ring);
   const rt = runtimes.get(world);
   return rt ? activeGround(rt, ring) : defaultGroundForRing(ring);
 }
 
 /** Attaches a `Ground` implementation (such as worldgen's `groundFor(ctx)`) to `world`. */
 export function setPlayerGround(world: World, ground: Ground | null): void {
+  if (!isWorldObject(world)) return;
   const existing = runtimes.get(world);
   if (existing) {
-    existing.customGround = ground;
+    existing.customGround = ground ?? null;
     return;
   }
   if (!world.ring) {
@@ -172,10 +182,10 @@ export function setPlayerGround(world: World, ground: Ground | null): void {
         groundNormal: [0, 0, 1],
         rebaseCount: 0,
       },
-      customGround: ground,
+      customGround: ground ?? null,
       defaultGround: null,
       lastRing: null,
-      lastMode: world.view.mode,
+      lastMode: world.view?.mode ?? 'walk',
       lastEyePos: { ts0: 0, s: 0, u: 0, h: 0 },
       hasLastEye: false,
       feel: createTraversalFeelRuntime(),
@@ -184,17 +194,18 @@ export function setPlayerGround(world: World, ground: Ground | null): void {
     return;
   }
   const rt = getOrCreateRuntime(world, world.ring);
-  rt.customGround = ground;
+  rt.customGround = ground ?? null;
 }
 
 /** Returns the live capsule state for `world` (useful for tests and HUD/debug). */
 export function getPlayerState(world: World): Readonly<CapsuleState> | null {
+  if (!isWorldObject(world)) return null;
   return runtimes.get(world)?.capsule ?? null;
 }
 
 /** Returns a read-only snapshot of live traversal-feel state (`?flags=traversal-feel`). */
 export function getTraversalFeelState(world: World): TraversalFeelState {
-  const rt = runtimes.get(world);
+  const rt = isWorldObject(world) ? runtimes.get(world) : undefined;
   const feel = rt?.feel;
   const cap = rt?.capsule;
   const horiz = cap ? Math.hypot(cap.velS, cap.velU) : 0;
@@ -209,6 +220,8 @@ export function getTraversalFeelState(world: World): TraversalFeelState {
     coyoteTimerS: feel ? feel.coyoteTimerS : 0,
     jumpBufferS: feel ? feel.jumpBufferS : 0,
     eyeDipOffsetM: feel ? feel.eyeDipOffsetM : 0,
+    eyeStepOffsetM: feel ? feel.eyeStepOffsetM : 0,
+    gravityMultiplier: feel ? feel.lastGravityMultiplier : 1,
     horizontalSpeedMps: Number.isFinite(horiz) ? horiz : 0,
     fovBoostRad,
     reducedMotion: isTraversalFeelReducedMotion(world),
@@ -217,7 +230,7 @@ export function getTraversalFeelState(world: World): TraversalFeelState {
 
 /** Sets the ground exploration walk pace in m/s (clamped to `[walkPaceMinMps, walkPaceMaxMps]`). */
 export function setTraversalFeelWalkPace(world: World, speedMps: number): void {
-  if (!world || !Number.isFinite(speedMps)) return;
+  if (!isWorldObject(world) || !Number.isFinite(speedMps)) return;
   const clamped = Math.min(
     TRAVERSAL_FEEL.walkPaceMaxMps,
     Math.max(TRAVERSAL_FEEL.walkPaceMinMps, speedMps),
@@ -249,12 +262,13 @@ export function placePlayer(
   look: readonly [number, number],
   opts: SafePlacementOptions = {},
 ): PlacementResult {
-  const ring = world.ring;
+  const ring = isWorldObject(world) ? world.ring : null;
   const placed = resolvePlacement(ground, target, {
     circumferenceM: ring?.circumferenceM,
     widthM: ring?.widthM,
-    ...opts,
+    ...(opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {}),
   });
+  if (!isWorldObject(world)) return placed;
   setMode(world, placed.mode);
 
   const eyePos: RingPos =
@@ -297,9 +311,12 @@ const scratchFeelStep: TraversalFeelStepOut = {
   jumpTriggered: false,
   useCoyoteGround: false,
   jumpVelocityMps: JUMP_VELOCITY_MPS,
+  gravityMultiplier: 1,
+  stepHeightM: 0,
 };
 
 function resetRuntimeOnRingDetach(world: World): void {
+  if (!isWorldObject(world)) return;
   const rt = runtimes.get(world);
   if (!rt) return;
   rt.lastRing = null;
@@ -324,6 +341,7 @@ export const system: System = {
   name: 'player',
   order: 110,
   tick(world, dtS) {
+    if (!isWorldObject(world) || !world.view?.pos || !world.input?.cur) return;
     const { ring, view, input } = world;
     if (!ring || !isValidCircumference(ring.circumferenceM)) {
       resetRuntimeOnRingDetach(world);
@@ -437,10 +455,13 @@ export const system: System = {
     }
 
     const jumpPressed = discretePressCount(input, INPUT_BUTTONS.jump, 'jumpPresses') > 0;
+    const jumpHeld = (cur.buttons & INPUT_BUTTONS.jump) !== 0;
     const gravityG = Number.isFinite(ring.gravityG) && ring.gravityG > 0 ? ring.gravityG : 1;
     const reducedMotion = feelEnabled ? isTraversalFeelReducedMotion(world) : false;
     let effectiveJumpPressed = jumpPressed;
     let jumpVelocityMps = JUMP_VELOCITY_MPS;
+    let feelGravityMult = 1;
+    let feelStepHeightM = 0;
 
     if (feelEnabled) {
       applyWalkPaceWheel(rt.feel, cur.wheelAccum - input.prev.wheelAccum);
@@ -458,11 +479,14 @@ export const system: System = {
         reducedMotion,
         dtS,
         scratchFeelStep,
+        jumpHeld,
       );
       moveS = scratchFeelStep.moveS;
       moveU = scratchFeelStep.moveU;
       effectiveJumpPressed = scratchFeelStep.jumpTriggered;
       jumpVelocityMps = scratchFeelStep.jumpVelocityMps;
+      feelGravityMult = scratchFeelStep.gravityMultiplier;
+      feelStepHeightM = scratchFeelStep.stepHeightM;
     }
 
     // Water (`?flags=sim-water`): wading slows and pushes; swimming moves the capsule itself.
@@ -470,22 +494,24 @@ export const system: System = {
     wm.moveS = moveS;
     wm.moveU = moveU;
     wm.run = run;
-    wm.rise = (cur.buttons & INPUT_BUTTONS.jump) !== 0;
+    wm.rise = jumpHeld;
     wm.dive = crouch;
+    const wasGroundedBeforeStep = rt.capsule.grounded;
+    const footHBeforeStep = rt.capsule.origin.h + rt.capsule.localH;
     const swam = waterStep(world, rt.capsule, ground, C, wm, dtS);
     if (!swam) {
       if (feelEnabled && scratchFeelStep.useCoyoteGround) {
         // Coyote-time ledge jump: briefly mark grounded so `stepCapsule` performs its exact launch.
         rt.capsule.grounded = true;
       }
-      let stepGravityG = gravityG;
+      let stepGravityG = gravityG * feelGravityMult;
       let stepMoveS = wm.moveS;
       if (isClosedCylinderPhysics(ring)) {
         // Closed O'Neill cylinder interior physics (#2219): altitude-tapered gravity toward 0g at
         // the central axis + comfort-scaled Coriolis deflection (spinwardSpeedMps = 0 to avoid
         // double-counting coriolisAcceleration().ah). Strictly skipped on open rings.
         const footH = rt.capsule.origin.h + rt.capsule.localH;
-        const baseDownMps2 = effectiveGravityAt(ring, footH, 0);
+        const baseDownMps2 = effectiveGravityAt(ring, footH, 0) * feelGravityMult;
         if (!rt.capsule.grounded || effectiveJumpPressed) {
           const velS = rt.capsule.grounded ? wm.moveS : rt.capsule.velS;
           const velH =
@@ -520,8 +546,13 @@ export const system: System = {
         effectiveJumpPressed,
         dtS,
         jumpVelocityMps,
+        feelStepHeightM,
       );
       if (rt.capsule.grounded) rt.coriolisDriftS = 0;
+      if (feelEnabled && wasGroundedBeforeStep && rt.capsule.grounded && !effectiveJumpPressed) {
+        const footHAfterStep = rt.capsule.origin.h + rt.capsule.localH;
+        applyTraversalStepSmoothing(rt.feel, footHAfterStep - footHBeforeStep, reducedMotion);
+      }
     } else {
       rt.coriolisDriftS = 0;
     }
@@ -532,7 +563,10 @@ export const system: System = {
         rt.feel.striderFraction = 0;
         rt.feel.coyoteTimerS = 0;
         rt.feel.jumpBufferS = 0;
+        rt.feel.jumpAscentActive = false;
+        rt.feel.lastGravityMultiplier = 1;
         rt.feel.eyeDipOffsetM = 0;
+        rt.feel.eyeStepOffsetM = 0;
         rt.feel.wasGrounded = false;
       }
       // Sync resolved capsule velocity back into feel state so steep walls & wading damp momentum cleanly.
@@ -565,7 +599,10 @@ export const system: System = {
     view.pos.ts0 = scratchFoot.ts0;
     view.pos.s = scratchFoot.s;
     view.pos.u = scratchFoot.u;
-    view.pos.h = scratchFoot.h + EYE_HEIGHT_M + (feelEnabled ? rt.feel.eyeDipOffsetM : 0);
+    view.pos.h =
+      scratchFoot.h +
+      EYE_HEIGHT_M +
+      (feelEnabled ? rt.feel.eyeDipOffsetM + rt.feel.eyeStepOffsetM : 0);
     copyPos(view.pos, rt.lastEyePos);
     rt.hasLastEye = true;
     rt.lastMode = 'walk';

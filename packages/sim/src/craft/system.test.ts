@@ -7,11 +7,17 @@ import { startPath } from '../core/path.ts';
 import { stepWorld } from '../core/sim.ts';
 import { discoverSystems } from '../core/systems.ts';
 import { input } from '../core/test-fixtures.ts';
-import { createWorld, setMode, setRing, teleport } from '../core/world.ts';
+import { createWorld, DEFAULT_FOV_RAD, setMode, setRing, teleport } from '../core/world.ts';
 import { createFlatGround, createHeightFieldGround, EYE_HEIGHT_M } from '../player/capsule.ts';
 import { getPlayerState, setPlayerGround } from '../player/system.ts';
+import { TRAVERSAL_FEEL_FLAG } from '../player/traversal-feel.ts';
 import { getWaterState, setWorldWater } from '../water/state.ts';
 import { isCraftControllingView } from './control.ts';
+import {
+  CRAFT_ONEILL_INTERIOR_CEILING_FRAC,
+  CRAFT_OPTION_B_WINDOW_FLOOR_SHIP_M,
+  SHIP_SUMMON_CLEARANCE_M,
+} from './envelope.ts';
 import {
   dismountCraft,
   getCraftReducedMotion,
@@ -803,5 +809,123 @@ describe('craft system — discovery, flag gating, suit boost, mode/path precede
     mountCraft(w, 'flycycle');
     expect(() => craftSystem.tick(w, 1 / 60)).not.toThrow();
     expect(isCraftMounted(w)).toBe(true);
+  });
+
+  it('smoothly hover-settles Personal Ship on summon, lifts over hills, respects O’Neill Option B ceiling, and zeroes velocity/FOV on pause & dismount', () => {
+    const { spec } = ringSpecFromName('craft-cruise-safety', presets.small);
+    const C = spec.circumferenceM;
+    // Rising 8 m hill starting at s = 30 m.
+    const hill = createHeightFieldGround((ts0, s) => {
+      const x = ts0 * 64 + s;
+      return x >= 30 ? Math.min(8, (x - 30) * 0.25) : 0;
+    }, C);
+    const systems = discoverSystems();
+    const consumed = { x: 0, y: 0 };
+
+    const w = createWorld([CRAFT_FLAG, TRAVERSAL_FEEL_FLAG]);
+    setRing(w, spec, { ts0: 0, s: 5, u: 0, h: EYE_HEIGHT_M }, [0, 0]);
+    setPlayerGround(w, hill);
+    setCraftGround(w, hill);
+
+    // 1. Summoning Personal Ship from foot launches cleanly to SHIP_SUMMON_CLEARANCE_M and settles smoothly.
+    mountCraft(w, 'ship');
+    expect(getCraftState(w)?.altAglM).toBeCloseTo(SHIP_SUMMON_CLEARANCE_M, 1);
+    for (let t = 0; t < 30; t++) {
+      stepWorld(w, systems, input(), consumed);
+    }
+    expect(Math.abs(getCraftState(w)?.velH ?? 99)).toBeLessThan(1.5);
+    expect(getCraftState(w)?.altAglM ?? 0).toBeGreaterThanOrEqual(SHIP_SUMMON_CLEARANCE_M - 0.5);
+
+    // 2. Cruising forward into the 8 m hill lifts smoothly over the crest without scraping minClearanceM.
+    for (let t = 0; t < 90; t++) {
+      stepWorld(w, systems, input({ moveY: 1, buttons: INPUT_BUTTONS.run }), consumed);
+    }
+    expect(getCraftState(w)?.pos.s ?? 0).toBeGreaterThan(20);
+    expect(getCraftState(w)?.altAglM ?? 0).toBeGreaterThan(2.5);
+    expect(w.view.fovRad).toBeGreaterThan(DEFAULT_FOV_RAD + 0.02);
+
+    // 3. Switching to Fly mode (e.g. Autopilot / F) zeroes craft velocity and releases view control cleanly.
+    setMode(w, 'fly');
+    stepWorld(w, systems, input(), consumed);
+    expect(isCraftControllingView(w)).toBe(false);
+    expect(getCraftState(w)?.velS).toBe(0);
+    expect(getCraftState(w)?.velU).toBe(0);
+    expect(getCraftState(w)?.velH).toBe(0);
+
+    // 4. Return to walk + dismount resets FOV to DEFAULT_FOV_RAD cleanly with zero stuck velocity.
+    setMode(w, 'walk');
+    dismountCraft(w);
+    expect(isCraftMounted(w)).toBe(false);
+    expect(isCraftControllingView(w)).toBe(false);
+    expect(w.view.fovRad).toBe(DEFAULT_FOV_RAD);
+
+    // 5. O'Neill Option B defaulted cylinder (`oneill-banded-v1` omitted bands): summon over glass bay clears window floor and clamps <= 0.85 * R.
+    const oneill = {
+      ...spec,
+      ends: 'caps' as const,
+      bands: undefined,
+      circumferenceM: 20_480,
+      radiusM: 3_259,
+      widthM: 32_000,
+      generator: 'oneill-banded-v1' as const,
+    };
+    const wCyl = createWorld([CRAFT_FLAG]);
+    const flatCyl = createFlatGround(oneill.circumferenceM, 0);
+    const glassAbsS = oneill.circumferenceM * (0.72 / 3);
+    setRing(
+      wCyl,
+      oneill,
+      { ts0: Math.floor(glassAbsS / 64), s: glassAbsS % 64, u: 0, h: EYE_HEIGHT_M },
+      [0, 0],
+    );
+    setPlayerGround(wCyl, flatCyl);
+    setCraftGround(wCyl, flatCyl);
+    mountCraft(wCyl, 'ship');
+    expect(getCraftState(wCyl)?.altAglM ?? 0).toBeGreaterThanOrEqual(
+      CRAFT_OPTION_B_WINDOW_FLOOR_SHIP_M - 0.1,
+    );
+    // Hands-off ticks over Option B glass bay gently nudge circumferentially toward Land Strip & enforce 0.85 * R ceiling.
+    for (let t = 0; t < 20; t++) {
+      stepWorld(wCyl, systems, input(), consumed);
+    }
+    expect(Math.abs(getCraftState(wCyl)?.velS ?? 0)).toBeGreaterThan(0.5);
+    expect(getCraftState(wCyl)?.pos.h ?? 0).toBeLessThanOrEqual(
+      oneill.radiusM * CRAFT_ONEILL_INTERIOR_CEILING_FRAC + 1e-3,
+    );
+  });
+
+  it('applies strictly upward climb-assist delta without double-integrating negative velH (#331)', () => {
+    const { spec } = ringSpecFromName('craft-climb-assist-kinematics', presets.small);
+    const flat = createFlatGround(spec.circumferenceM, 0);
+    const systems = discoverSystems();
+    const consumed = { x: 0, y: 0 };
+    const dt = 1 / 60;
+
+    const w = createWorld([CRAFT_FLAG]);
+    setRing(w, spec, { ts0: 0, s: 10, u: 0, h: EYE_HEIGHT_M }, [0, 0]);
+    setPlayerGround(w, flat);
+    setCraftGround(w, flat);
+    mountCraft(w, 'ship');
+
+    // Place ship below the 6 m atmospheric clearance floor while descending at -6 m/s.
+    const st = getCraftState(w) as { pos: { h: number }; velH: number };
+    const h0 = 3.5;
+    const velH0 = -6;
+    st.pos.h = h0;
+    st.velH = velH0;
+
+    stepWorld(w, systems, input(), consumed, dt);
+    const after1 = getCraftState(w);
+    // Must never double-integrate pre-existing negative velH downward: height delta is strictly
+    // above a pure unassisted velH0 * dt step, and velH accelerates upward.
+    expect(after1?.velH ?? -99).toBeGreaterThan(velH0);
+    expect(after1?.pos.h ?? 0).toBeGreaterThan(h0 + velH0 * dt);
+
+    // Continued hands-off ticks arrest the descent and lift cleanly back above the clearance floor.
+    for (let t = 0; t < 45; t++) {
+      stepWorld(w, systems, input(), consumed, dt);
+    }
+    expect(getCraftState(w)?.velH ?? -99).toBeGreaterThanOrEqual(-0.25);
+    expect(getCraftState(w)?.pos.h ?? 0).toBeGreaterThan(h0);
   });
 });

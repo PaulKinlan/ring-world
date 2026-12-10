@@ -65,6 +65,30 @@ interface PlaybackStats {
   underrunEvents: number;
 }
 
+function safeObsEvent(name: string, payload?: Record<string, unknown>): void {
+  try {
+    obs.event(name, payload);
+  } catch {
+    // Isolate telemetry errors from audio lifecycle.
+  }
+}
+
+function safeObsCount(name: string, delta: number): void {
+  try {
+    obs.count(name, delta);
+  } catch {
+    // Isolate telemetry errors from audio lifecycle.
+  }
+}
+
+function safeObsError(err: unknown, context?: Record<string, unknown>): void {
+  try {
+    obs.error(err, context);
+  } catch {
+    // Isolate telemetry errors from audio lifecycle.
+  }
+}
+
 function playbackStats(ctx: BaseAudioContext): PlaybackStats | null {
   const s = (ctx as { playbackStats?: PlaybackStats }).playbackStats;
   return s && typeof s.underrunEvents === 'number' ? s : null;
@@ -72,20 +96,23 @@ function playbackStats(ctx: BaseAudioContext): PlaybackStats | null {
 
 export function startBuildingAudio(
   ctx: BaseAudioContext,
-  opts: StartBuildingAudioOptions = {},
+  opts: StartBuildingAudioOptions | null = {},
 ): BuildingAudioHandle {
+  const safeOpts: StartBuildingAudioOptions = opts && typeof opts === 'object' ? opts : {};
+  const onCue = typeof safeOpts.onCue === 'function' ? safeOpts.onCue : undefined;
   const currentParams = sanitizeBuildingAudioParams(
-    opts.initialParams ?? {},
+    safeOpts.initialParams ?? {},
     emptyBuildingAudioParams(),
   );
-  const seed = ringSeedToAudioSeed(opts.seed ?? 0x517c_c1b7);
-  let targetVolume = opts.volume === undefined ? 0.55 : clampFinite(opts.volume, 0, 2, 0.55);
+  const seed = ringSeedToAudioSeed(safeOpts.seed ?? 0x517c_c1b7);
+  let targetVolume =
+    safeOpts.volume === undefined ? 0.55 : clampFinite(safeOpts.volume, 0, 2, 0.55);
 
   let output: GainNode | null = null;
   let node: AudioWorkletNode | null = null;
   let bootPromise: Promise<void> | null = null;
   let outputConnected = false;
-  let isActive = opts.active ?? true;
+  let isActive = safeOpts.active ?? true;
   let stopped = false;
   let failed = false;
   let nextId = 1;
@@ -136,19 +163,33 @@ export function startBuildingAudio(
       underruns ?? 0,
     );
     if (delta > 0) {
-      obs.count('audio.underruns', delta);
-      obs.event('audio.underrun', { events: delta, total, source: 'building' });
+      safeObsCount('audio.underruns', delta);
+      safeObsEvent('audio.underrun', { events: delta, total, source: 'building' });
     }
     underruns = total;
   };
 
   const applyOutputGain = (gain: number, tauS = 0.05) => {
-    if (!output) return;
-    const t = Number.isFinite(ctx.currentTime) ? ctx.currentTime : 0;
+    if (!output || ctx.state === 'closed') return;
+    const rawTime = ctx.currentTime;
+    const t = Number.isFinite(rawTime) && rawTime >= 0 ? rawTime : 0;
+    const param = output.gain as AudioParam & {
+      cancelAndHoldAtTime?: (cancelTime: number) => AudioParam;
+      cancelScheduledValues?: (cancelTime: number) => AudioParam;
+    };
     try {
-      output.gain.setTargetAtTime(gain, t, tauS);
+      if (typeof param.cancelAndHoldAtTime === 'function') {
+        param.cancelAndHoldAtTime(t);
+      } else if (typeof param.cancelScheduledValues === 'function') {
+        param.cancelScheduledValues(t);
+      }
+      param.setTargetAtTime(gain, t, tauS);
     } catch {
-      output.gain.value = gain;
+      try {
+        param.value = gain;
+      } catch {
+        // Ignore readonly/detached AudioParam errors.
+      }
     }
   };
 
@@ -173,6 +214,12 @@ export function startBuildingAudio(
   const ensureBooted = (): Promise<void> => {
     if (bootPromise) return bootPromise;
     if (stopped || failed || !isActive) return Promise.resolve();
+    if (ctx.state === 'closed') {
+      failed = true;
+      isActive = false;
+      rejectWaiting('building audio context closed');
+      return Promise.resolve();
+    }
 
     output = ctx.createGain();
     output.gain.value = targetVolume;
@@ -182,7 +229,7 @@ export function startBuildingAudio(
     const outNode = output;
     bootPromise = (async () => {
       await ctx.audioWorklet.addModule(buildingWorkletUrl);
-      if (stopped || failed) return;
+      if (stopped || failed || ctx.state === 'closed') return;
       const processorOptions: BuildingWorkletOptions = {
         initialParams: { ...currentParams },
         seed,
@@ -199,7 +246,8 @@ export function startBuildingAudio(
       }
       node = workletNode;
       workletNode.port.onmessage = (ev: MessageEvent<BuildingAudioOut>) => {
-        const m = ev.data;
+        const m = ev?.data;
+        if (!m || typeof m !== 'object' || typeof m.id !== 'number') return;
         const w = waiting.get(m.id);
         if (!w) return;
         waiting.delete(m.id);
@@ -209,7 +257,7 @@ export function startBuildingAudio(
         if (failed || stopped) return;
         failed = true;
         teardown(true);
-        obs.error(new Error('building audio processor error'));
+        safeObsError(new Error('building audio processor error'));
         rejectWaiting('audio processor error');
       };
       const queued = pending.splice(0);
@@ -232,14 +280,14 @@ export function startBuildingAudio(
         baseUnderruns = Number.isFinite(pStats.underrunEvents) ? pStats.underrunEvents : 0;
         timer = setInterval(pollUnderruns, UNDERRUN_POLL_MS);
       }
-      obs.event('audio.building.start', { sampleRate: ctx.sampleRate });
+      safeObsEvent('audio.building.start', { sampleRate: ctx.sampleRate });
     })();
 
     bootPromise.catch((err: unknown) => {
       if (!failed && !stopped) {
         failed = true;
         teardown(node !== null);
-        obs.error(err, { where: 'audio.building.start' });
+        safeObsError(err, { where: 'audio.building.start' });
         rejectWaiting('building audio failed to start');
       }
     });
@@ -267,7 +315,7 @@ export function startBuildingAudio(
     const clampedGain = clampFinite(gain, 0.05, 1.25, 0.85);
     send({ type: 'trigger', kind, action, pan: clampedPan, gain: clampedGain });
     try {
-      opts.onCue?.(formatBuildingCue(kind, action, clampedPan, enclosed));
+      onCue?.(formatBuildingCue(kind, action, clampedPan, enclosed));
     } catch {
       // Isolate user/UI caption callback errors from audio triggering.
     }
@@ -342,7 +390,7 @@ export function startBuildingAudio(
       pollUnderruns();
       rejectWaiting('audio stopped');
       teardown(true);
-      obs.event('audio.building.stop', { underruns });
+      safeObsEvent('audio.building.stop', { underruns });
     },
   };
 }

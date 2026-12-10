@@ -3,14 +3,23 @@
 // within 4.0 km on both open Ringworlds and O'Neill Cylinders (excluding Option B window strips),
 // wrap-safe across s = 0 / C, zero per-frame allocations, and strict 0-draw fast-skip on dry,
 // airless, or wrecked worlds.
-import { floorMod, PASS_ORDER, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
+import {
+  absS,
+  floorMod,
+  PASS_ORDER,
+  type RingPos,
+  type RingSpec,
+  TILE_BASE_M,
+} from '@arcward/core';
 import { deltaAlong } from '../frame/view.ts';
-import { isOneillWindowStrip } from '../sky/oneill.ts';
+import { windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightRaw } from '../terrain/synthetic.ts';
 
 export const SEA_TRAFFIC_FLAG = 'sea-traffic';
 /** Runs after water (280), strictly before shore-glow (290), habitat-lights (292) & atmosphere (300). */
 export const SEA_TRAFFIC_PASS_ORDER = PASS_ORDER.water + 6; // 286
+/** Hue-preserving linear HDR cap for sunlit sails and dusk mast-head lanterns. */
+export const SEA_TRAFFIC_HDR_CAP = 2.6;
 
 export const SEA_TRAFFIC_CELL_M = 768;
 export const SEA_TRAFFIC_DEFAULT_DRAW_DIST_M = 4_000;
@@ -110,18 +119,65 @@ export function seaTrafficSkipReason(ring: RingSpec | null | undefined): 'none' 
   return 'none';
 }
 
-function isWindowStripWithMargin(ring: RingSpec, worldS: number, marginM = 55): boolean {
-  const C = ring.circumferenceM;
-  if (!Number.isFinite(C) || C <= 0) return true;
+/**
+ * Normalizes O'Neill Option B land+window pair count for sea traffic:
+ * - Open rings (`ends !== 'caps'`) and Option A (`bands <= 1`) -> `0`
+ * - Explicit Option B (`bands >= 2`, even `6` -> `3`, odd `3` -> `3`) -> `windowBandPairCount(ring)`
+ * - Defaulted Option B (`ends === 'caps'`, `generator === 'oneill-banded-v1'`, omitted/non-finite `bands`) -> `3` (`3L+3W`).
+ */
+export function seaTrafficOneillBandPairCount(ring: RingSpec | null | undefined): number {
+  if (ring?.ends !== 'caps') return 0;
+  const explicitPairs = windowBandPairCount(ring);
+  if (explicitPairs > 0) return explicitPairs;
+  if (
+    ring.generator === 'oneill-banded-v1' &&
+    (ring.bands === undefined || !Number.isFinite(ring.bands))
+  ) {
+    return 3;
+  }
+  return 0;
+}
+
+function isSNormInOptionBWindow(pairs: number, sNorm: number): boolean {
+  if (pairs <= 0 || !Number.isFinite(sNorm)) return false;
+  const f = floorMod(sNorm, 1);
+  return floorMod(f * pairs, 1) >= 0.5;
+}
+
+/**
+ * True when `worldS` falls inside an O'Neill Option B glass window strip (or within `marginM`
+ * of a window/land seam), including defaulted `oneill-banded-v1` rings with omitted `bands`.
+ */
+export function isSeaTrafficInOneillWindow(
+  ring: RingSpec | null | undefined,
+  worldS: number,
+  marginM = 55,
+): boolean {
+  const C = ring?.circumferenceM ?? 0;
+  if (!ring || !Number.isFinite(C) || C <= 0 || !Number.isFinite(worldS)) return true;
+  const pairs = seaTrafficOneillBandPairCount(ring);
+  if (pairs <= 0) return false;
   const sNorm = floorMod(worldS, C) / C;
-  if (isOneillWindowStrip(ring, sNorm)) return true;
-  if (marginM > 0 && ring.ends === 'caps' && (ring.bands ?? 1) >= 2) {
+  if (isSNormInOptionBWindow(pairs, sNorm)) return true;
+  if (Number.isFinite(marginM) && marginM > 0) {
     const dNorm = marginM / C;
-    if (isOneillWindowStrip(ring, sNorm + dNorm) || isOneillWindowStrip(ring, sNorm - dNorm)) {
+    if (
+      isSNormInOptionBWindow(pairs, sNorm + dNorm) ||
+      isSNormInOptionBWindow(pairs, sNorm - dNorm)
+    ) {
       return true;
     }
   }
   return false;
+}
+
+/** Multi-tile `RingPos` helper resolving `absS(pos)` across `ts0 * TILE_BASE_M + s`. */
+export function isSeaTrafficPosInOneillWindow(
+  ring: RingSpec | null | undefined,
+  pos: RingPos,
+  marginM = 55,
+): boolean {
+  return isSeaTrafficInOneillWindow(ring, absS(pos), marginM);
 }
 
 // Crisp maritime hull & canvas sail palettes (linear RGB).
@@ -216,7 +272,7 @@ export function packSeaTrafficInto(
       const centerU = (cu + 0.16 + jy * 0.68) * SEA_TRAFFIC_CELL_M;
       if (Math.abs(centerU) > halfSafeW) continue;
 
-      if (isWindowStripWithMargin(ring, centerS, 120)) continue;
+      if (isSeaTrafficInOneillWindow(ring, centerS, 120)) continue;
 
       const cTs0 = Math.floor(centerS / TILE_BASE_M);
       const cS = centerS - cTs0 * TILE_BASE_M;
@@ -259,7 +315,7 @@ export function packSeaTrafficInto(
         const vesselS = floorMod(centerS + Math.cos(theta) * r, C);
         const vesselU = centerU + Math.sin(theta) * r;
         if (Math.abs(vesselU) > halfSafeW) continue;
-        if (isWindowStripWithMargin(ring, vesselS, 24)) continue;
+        if (isSeaTrafficInOneillWindow(ring, vesselS, 24)) continue;
 
         const vTs0 = Math.floor(vesselS / TILE_BASE_M);
         const vS = vesselS - vTs0 * TILE_BASE_M;

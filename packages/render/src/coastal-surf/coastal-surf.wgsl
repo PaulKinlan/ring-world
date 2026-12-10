@@ -1,8 +1,18 @@
 // Procedural Shoreline Breaking Surf & Sunlit Sea-Spray Mist shader (`?flags=coastal-surf`, order 284).
 // Prepended with FRAME_UNIFORMS_WGSL, CYLINDER_MATH_WGSL, and f16/f32 type aliases in pass.ts.
-// Pure algebraic foam & spray waves, zero screen-space derivatives, hardware reversed-Z depth test.
+// Pure algebraic foam & spray waves, hue-preserving HDR cap, zero screen-space derivatives, hardware reversed-Z depth test.
 
 const CS_TWO_PI: f32 = 6.283185307179586;
+const CS_HDR_CAP: f32 = 2.4;
+
+fn csClampHdr(rgb: vec3<f32>, cap: f32) -> csvec3 {
+  // Pre-cast clamp to [0, 64] guarantees finite f16 arithmetic even under extreme radiance.
+  let finite = clamp(max(rgb, vec3<f32>(0.0)), vec3<f32>(0.0), vec3<f32>(64.0));
+  let limit = clamp(cap, 0.25, CS_HDR_CAP);
+  let peak = max(finite.x, max(finite.y, finite.z));
+  let scaled = select(finite, finite * (limit / max(peak, 1e-5)), peak > limit);
+  return csvec3(csf16(scaled.x), csf16(scaled.y), csf16(scaled.z));
+}
 
 struct CoastalSurfUniforms {
   // x: instanceCount, y: timeS (0 when reducedMotion), z: reducedMotion (0 or 1), w: airDensity
@@ -95,19 +105,13 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
   let sunRgb = cs.sunTint.rgb * mix(vec3<f32>(1.0), vec3<f32>(1.14, 0.88, 0.72), twilightWarm);
   let ambientRgb = mix(vec3<f32>(0.10, 0.14, 0.22), vec3<f32>(0.36, 0.46, 0.58), skyLight);
   let directRgb = sunRgb * (0.78 * sunVis);
-  let baseLight = min(ambientRgb + directRgb, vec3<f32>(cs.sunTint.w));
-
   let tint = select(vec3<f32>(0.96, 0.98, 1.00), vec3<f32>(0.92, 0.96, 1.00), isSpray);
-  let alphaScale = distFade * intensity * select(0.76, 0.32 * (0.45 + 0.55 * sunVis), isSpray);
+  let alphaScale = clamp(distFade * intensity * select(0.76, 0.32 * (0.45 + 0.55 * sunVis), isSpray), 0.0, 2.0);
 
   out.pos = clip;
   out.uv = csvec2(csf16(uCoord), csf16(vCoord));
-  out.litColor = csvec3(
-    csf16(baseLight.x * tint.x),
-    csf16(baseLight.y * tint.y),
-    csf16(baseLight.z * tint.z),
-  );
-  out.params = csvec4(csf16(phaseSeed), csf16(intensity), csf16(kind), csf16(alphaScale));
+  out.litColor = csClampHdr((ambientRgb + directRgb) * tint, cs.sunTint.w);
+  out.params = csvec4(csf16(clamp(phaseSeed, 0.0, 1.0)), csf16(intensity), csf16(clamp(kind, 0.0, 1.0)), csf16(alphaScale));
   return out;
 }
 
@@ -170,5 +174,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   if (alpha <= 0.004) {
     return vec4<f32>(0.0);
   }
-  return vec4<f32>(vec3<f32>(in.litColor), clamp(alpha, 0.0, 0.92));
+  let cappedRgb = csClampHdr(vec3<f32>(in.litColor), cs.sunTint.w);
+  let outAlpha = csf16(clamp(alpha, 0.0, 0.92));
+  return vec4<f32>(f32(cappedRgb.x), f32(cappedRgb.y), f32(cappedRgb.z), f32(outAlpha));
 }

@@ -39,6 +39,12 @@ export const flag = CRAFT_BOOST_GATES_FLAG;
 
 export { CRAFT_BOOST_GATES_PASS_ORDER };
 
+// Numeric WebGPU bitflag fallbacks so Node/SSR unit tests run without DOM/WebGPU globals.
+const SHADER_STAGE_VERTEX = 0x1;
+const SHADER_STAGE_FRAGMENT = 0x2;
+const BUFFER_USAGE_COPY_DST = 0x8;
+const BUFFER_USAGE_UNIFORM = 0x40;
+
 /** Composed WGSL source builder with optional `shader-f16` fragment aliases and pure-`f32` fallback. */
 export function buildCraftBoostGatesWgsl(useF16 = false): string {
   const header = useF16
@@ -47,8 +53,11 @@ export function buildCraftBoostGatesWgsl(useF16 = false): string {
   return `${header}\n${FRAME_UNIFORMS_WGSL}\n${gatesBodyWgsl}`;
 }
 
-/** Composed WGSL source exported for inspection & shader compilation verification. */
+/** Composed `f32` WGSL source exported for inspection & shader compilation verification. */
 export const CRAFT_BOOST_GATES_SHADER_WGSL = buildCraftBoostGatesWgsl(false);
+
+/** Composed `shader-f16` WGSL source exported for inspection & shader compilation verification. */
+export const CRAFT_BOOST_GATES_SHADER_F16_WGSL = buildCraftBoostGatesWgsl(true);
 
 export type CraftBoostGatesSkipReason =
   | 'ok'
@@ -81,6 +90,8 @@ export class CraftBoostGatesPass implements RenderPass {
 
   // Pre-allocated CPU scratch (zero per-frame heap allocations).
   readonly #uniforms = new Float32Array(BOOST_GATES_UNIFORM_FLOATS);
+  readonly #lastUploadedUniforms = new Float32Array(BOOST_GATES_UNIFORM_FLOATS);
+  #lastUploadedFloats = 0;
   readonly #scratch: BoostGatePackScratch = createBoostGatePackScratch();
   readonly #packResult: PackedBoostGatesResult = { instanceCount: 0 };
   readonly #lightSample = createLightSample();
@@ -95,6 +106,8 @@ export class CraftBoostGatesPass implements RenderPass {
   lastInstanceCount = 0;
   lastCoalesced = false;
   lastActive = false;
+  lastUsedF16 = false;
+  lastUploadedBytes = 0;
   lastSkipReason: CraftBoostGatesSkipReason = 'uninitialized';
 
   constructor() {
@@ -144,21 +157,25 @@ export class CraftBoostGatesPass implements RenderPass {
     const useF16 = device.features?.has?.('shader-f16') === true;
     try {
       const module = device.createShaderModule({
-        label: 'craft-boost-gates',
-        code: buildCraftBoostGatesWgsl(useF16),
+        label: useF16 ? 'craft-boost-gates-f16' : 'craft-boost-gates',
+        code: useF16 ? CRAFT_BOOST_GATES_SHADER_F16_WGSL : CRAFT_BOOST_GATES_SHADER_WGSL,
       });
+      const stageV =
+        typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.VERTEX : SHADER_STAGE_VERTEX;
+      const stageF =
+        typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.FRAGMENT : SHADER_STAGE_FRAGMENT;
       const layout = device.createBindGroupLayout({
         label: 'craft-boost-gates',
         entries: [
-          { binding: 0, visibility: GPUShaderStage.VERTEX, buffer: { type: 'uniform' } },
+          { binding: 0, visibility: stageV, buffer: { type: 'uniform' } },
           {
             binding: 1,
-            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            visibility: stageV | stageF,
             buffer: { type: 'uniform' },
           },
           {
             binding: 2,
-            visibility: GPUShaderStage.FRAGMENT,
+            visibility: stageF,
             texture: { sampleType: 'depth' },
           },
         ],
@@ -190,10 +207,14 @@ export class CraftBoostGatesPass implements RenderPass {
       );
       if (!pipes || this.#initToken !== token || this.#destroyed) return;
 
+      const uniformUsage =
+        typeof GPUBufferUsage !== 'undefined'
+          ? GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
+          : BUFFER_USAGE_UNIFORM | BUFFER_USAGE_COPY_DST;
       paramsBuffer = device.createBuffer({
         label: 'craft-boost-gates-uniforms',
         size: BOOST_GATES_UNIFORM_BYTES,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        usage: uniformUsage,
       });
 
       this.#device = device;
@@ -202,6 +223,8 @@ export class CraftBoostGatesPass implements RenderPass {
       this.#pipeline = pipes.depthless;
       this.#readOnlyDepthPipeline = pipes.readOnlyDepth;
       this.#usingF16 = useF16;
+      this.lastUsedF16 = useF16;
+      this.#lastUploadedFloats = 0;
     } catch (err) {
       try {
         paramsBuffer?.destroy();
@@ -221,6 +244,7 @@ export class CraftBoostGatesPass implements RenderPass {
     this.lastInstanceCount = 0;
     this.lastCoalesced = false;
     this.lastActive = false;
+    this.lastUploadedBytes = 0;
 
     if (!ctx || typeof ctx !== 'object') {
       this.lastSkipReason = 'uninitialized';
@@ -229,12 +253,14 @@ export class CraftBoostGatesPass implements RenderPass {
 
     const device = this.#device;
     const pipeline = this.#pipeline;
+    const layout = this.#layout;
     const paramsBuffer = this.#paramsBuffer;
     const ring = this.#ring;
     if (
       this.#destroyed ||
       !device ||
       !pipeline ||
+      !layout ||
       !paramsBuffer ||
       !ring ||
       !ctx.encoder ||
@@ -287,7 +313,8 @@ export class CraftBoostGatesPass implements RenderPass {
     this.#camPos.u = rawU;
     this.#camPos.h = Number.isFinite(ctx.view.h) ? ctx.view.h : 0;
 
-    const light = lightAtInto(ring, camAbsS, camUClamped, safeTimeS, this.#lightSample);
+    const lightTimeS = this.#reducedMotion ? 0 : safeTimeS;
+    const light = lightAtInto(ring, camAbsS, camUClamped, lightTimeS, this.#lightSample);
     const packed = packBoostGatesInto(
       this.#uniforms,
       this.#scratch,
@@ -310,15 +337,27 @@ export class CraftBoostGatesPass implements RenderPass {
 
     const uploadFloats =
       (BOOST_GATES_HEADER_VEC4S + packed.instanceCount * BOOST_GATES_ITEM_VEC4S) * 4;
-    device.queue.writeBuffer(paramsBuffer, 0, this.#uniforms, 0, uploadFloats);
+    let uniformsChanged = uploadFloats !== this.#lastUploadedFloats;
+    if (!uniformsChanged) {
+      for (let i = 0; i < uploadFloats; i++) {
+        if (this.#uniforms[i] !== this.#lastUploadedUniforms[i]) {
+          uniformsChanged = true;
+          break;
+        }
+      }
+    }
+    if (uniformsChanged) {
+      device.queue.writeBuffer(paramsBuffer, 0, this.#uniforms, 0, uploadFloats);
+      this.#lastUploadedUniforms.set(this.#uniforms.subarray(0, uploadFloats));
+      this.#lastUploadedFloats = uploadFloats;
+      this.lastUploadedBytes = uploadFloats * 4;
+    }
 
     if (
       !this.#bindGroup ||
       this.#boundFrameUniforms !== ctx.frameUniforms ||
       this.#boundDepthView !== ctx.depthView
     ) {
-      const layout = this.#layout;
-      if (!layout) return;
       this.#bindGroup = device.createBindGroup({
         label: 'craft-boost-gates',
         layout,
@@ -387,6 +426,9 @@ export class CraftBoostGatesPass implements RenderPass {
     this.#colorAttachment.view = undefined as unknown as GPUTextureView;
     this.#device = null;
     this.#usingF16 = false;
+    this.lastUsedF16 = false;
+    this.lastUploadedBytes = 0;
+    this.#lastUploadedFloats = 0;
     this.lastInstanceCount = 0;
     this.lastCoalesced = false;
     this.lastActive = false;

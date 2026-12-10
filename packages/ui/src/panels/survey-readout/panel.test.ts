@@ -142,17 +142,27 @@ class FakeEvent {
   readonly type: string;
   readonly key: string;
   readonly code: string;
+  readonly isComposing: boolean;
+  readonly keyCode: number;
   defaultPrevented = false;
   propagationStopped = false;
-  constructor(type: string, init?: { key?: string; code?: string }) {
+  constructor(
+    type: string,
+    init?: { key?: string; code?: string; isComposing?: boolean; keyCode?: number },
+  ) {
     this.type = type;
     this.key = init?.key ?? '';
     this.code = init?.code ?? '';
+    this.isComposing = init?.isComposing ?? false;
+    this.keyCode = init?.keyCode ?? 0;
   }
   preventDefault(): void {
     this.defaultPrevented = true;
   }
   stopPropagation(): void {
+    this.propagationStopped = true;
+  }
+  stopImmediatePropagation(): void {
     this.propagationStopped = true;
   }
 }
@@ -256,6 +266,7 @@ describe('survey-readout/panel (#1923)', () => {
     expect(SURVEY_READOUT_CSS).toContain('body.aw-clean .aw-panel.aw-p-survey-readout');
     expect(SURVEY_READOUT_CSS).toContain('body:has(.aw-ui.aw-clean) .aw-panel.aw-p-survey-readout');
     expect(SURVEY_READOUT_CSS).toContain('.aw-ui.aw-clean .aw-panel.aw-p-survey-readout');
+    expect(SURVEY_READOUT_CSS).toContain('.aw-clean .aw-panel.aw-p-survey-readout');
     expect(SURVEY_READOUT_CSS).toContain('calc(100dvh - 328px)');
     expect(SURVEY_READOUT_CSS).toContain('@media (forced-colors: active)');
     const fcBlock = SURVEY_READOUT_CSS.slice(
@@ -352,5 +363,95 @@ describe('survey-readout/panel (#1923)', () => {
 
     instB.destroy?.();
     expect(doc.getElementById(SURVEY_READOUT_STYLE_ID)).toBeNull();
+  });
+
+  it('ignores IME composition on Escape/KeyM, honors ARIA modal dialogs, and isolates throwing host hooks', async () => {
+    const doc = new FakeDocument();
+    vi.stubGlobal('document', doc as unknown as Document);
+
+    const setWaypoint = vi.fn(() => {
+      throw new Error('waypoint boom');
+    });
+    const repairArtificialSegment = vi.fn(() => {
+      throw new Error('repair boom');
+    });
+    const toastSpy = vi.fn();
+    const setSpy = vi.fn();
+    const state = makeTestState(true);
+    const api: UiApi = {
+      presets: [],
+      initial: state,
+      dev: false,
+      explore: true,
+      origin: 'https://arcward.test',
+      setTimeScale() {},
+      setTimeOfDay() {},
+      setMode() {},
+      setWaypoint,
+      repairArtificialSegment,
+      readViewSnapshot: () => {
+        throw new Error('snapshot boom');
+      },
+      getSurveyHitPos: () => ({ ts0: 1, s: 0, u: 0, h: 2 }),
+      copyText: () => Promise.reject(new Error('denied')),
+    };
+
+    const el = doc.createElement('section');
+    doc.body.append(el);
+    const inst = panel.mount({
+      api,
+      state,
+      el: el as unknown as HTMLElement,
+      set: setSpy,
+      toast: toastSpy,
+    } as unknown as PanelContext);
+
+    // Throwing readViewSnapshot is isolated cleanly.
+    expect(() => inst.render?.(new Set(['survey']))).not.toThrow();
+
+    // IME Escape on copyField does not hide it.
+    el.querySelector('.aw-copy-point-btn')?.click();
+    await new Promise((r) => setTimeout(r, 0));
+    const copyField = el.querySelector('.aw-survey-link');
+    expect(copyField?.hidden).toBe(false);
+    copyField?.dispatchEvent(new FakeEvent('keydown', { key: 'Escape', isComposing: true }));
+    expect(copyField?.hidden).toBe(false);
+    copyField?.dispatchEvent(new FakeEvent('keydown', { key: 'Escape', keyCode: 229 }));
+    expect(copyField?.hidden).toBe(false);
+
+    // IME KeyM does not trigger setWaypoint.
+    for (const fn of doc.docListeners.get('keydown') ?? []) {
+      fn(new FakeEvent('keydown', { code: 'KeyM', isComposing: true }));
+      fn(new FakeEvent('keydown', { code: 'KeyM', keyCode: 229 }));
+    }
+    expect(setWaypoint).not.toHaveBeenCalled();
+
+    // Throwing setWaypoint does not emit a false toast.
+    for (const fn of doc.docListeners.get('keydown') ?? []) {
+      fn(new FakeEvent('keydown', { code: 'KeyM' }));
+    }
+    expect(setWaypoint).toHaveBeenCalledTimes(1);
+    expect(toastSpy).not.toHaveBeenCalledWith(expect.stringContaining('Marked'));
+
+    // Throwing repairArtificialSegment does not mark repaired or toast.
+    state.survey = {
+      kind: 'sky',
+      artificial: {
+        segmentIndex: 2,
+        segmentNumber: 3,
+        fault: 'dead',
+        health: 0,
+        conditionPct: 10,
+        offAxisM: 0,
+        repaired: false,
+      },
+    };
+    inst.render?.(new Set(['survey']));
+    el.querySelector('.aw-repair-btn')?.click();
+    expect(repairArtificialSegment).toHaveBeenCalledTimes(1);
+    expect(setSpy).not.toHaveBeenCalled();
+    expect(toastSpy).not.toHaveBeenCalledWith(expect.stringContaining('Restored'));
+
+    inst.destroy?.();
   });
 });

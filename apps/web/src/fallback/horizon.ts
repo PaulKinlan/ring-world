@@ -1,13 +1,6 @@
 // Pure-CPU Ringworld panoramic horizon, overhead arch ribbon, RingSpec summary, and nearby
 // landmarks model for Non-WebGPU Interactive Preview & Acoustic Postcard Mode (Lens 3 #4).
-import {
-  deltaPosS,
-  type Feature,
-  floorMod,
-  type RingPos,
-  type RingSpec,
-  TILE_BASE_M,
-} from '@arcward/core';
+import { type Feature, floorMod, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { createLightSample, dayFractionAt, lightAtInto, timeForDayFraction } from '@arcward/light';
 import { featuresNear, type RingContext, ringContext, sampleCoarse } from '@arcward/worldgen';
 
@@ -99,7 +92,8 @@ const DEG_TO_RAD = Math.PI / 180;
 const previewCtxCache = new WeakMap<RingSpec, RingContext>();
 const previewFeatureCache = new WeakMap<RingSpec, { key: string; features: readonly Feature[] }>();
 
-function cachedRingContext(spec: RingSpec): RingContext | null {
+function cachedRingContext(spec: RingSpec | null): RingContext | null {
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return null;
   let ctx = previewCtxCache.get(spec);
   if (ctx) return ctx;
   try {
@@ -250,12 +244,48 @@ function formatAtmosphereLabel(spec: RingSpec): string {
   return `Dense (${d.toFixed(2)} atm)`;
 }
 
-function safeAbsS(pos: Readonly<RingPos>, circumferenceM: number): number {
+function normZero(n: number): number {
+  return n === 0 ? 0 : n;
+}
+
+/** Overflow-safe absolute arc position wrapped into `[0, circumferenceM)`. */
+export function wrapPreviewAbsS(pos: Readonly<RingPos>, circumferenceM: number): number {
+  if (
+    !pos ||
+    typeof pos !== 'object' ||
+    Array.isArray(pos) ||
+    typeof circumferenceM !== 'number' ||
+    !Number.isFinite(circumferenceM) ||
+    circumferenceM <= 0
+  ) {
+    return 0;
+  }
+  const ts0 = typeof pos.ts0 === 'number' && Number.isFinite(pos.ts0) ? pos.ts0 : 0;
+  const s = typeof pos.s === 'number' && Number.isFinite(pos.s) ? pos.s : 0;
+  if (Math.abs(ts0) <= 1e13 && Math.abs(s) <= 1e15) {
+    const direct = ts0 * TILE_BASE_M + s;
+    if (Number.isFinite(direct)) return normZero(floorMod(direct, circumferenceM));
+  }
   const tilesPerRing = circumferenceM / TILE_BASE_M;
-  const wrappedTs0 =
-    Number.isFinite(tilesPerRing) && tilesPerRing > 0 ? floorMod(pos.ts0, tilesPerRing) : 0;
-  const raw = wrappedTs0 * TILE_BASE_M + pos.s;
-  return Number.isFinite(raw) ? floorMod(raw, circumferenceM) : 0;
+  const baseMod =
+    Number.isFinite(tilesPerRing) && tilesPerRing > 0 && Number.isInteger(tilesPerRing)
+      ? floorMod(floorMod(ts0, tilesPerRing) * TILE_BASE_M, circumferenceM)
+      : floorMod(floorMod(ts0, circumferenceM) * TILE_BASE_M, circumferenceM);
+  const sMod = floorMod(s, circumferenceM);
+  const combined = baseMod + sMod;
+  return Number.isFinite(combined) ? normZero(floorMod(combined, circumferenceM)) : 0;
+}
+
+function safePreviewDeltaS(
+  from: Readonly<RingPos>,
+  to: Readonly<RingPos>,
+  circumferenceM: number,
+): number {
+  const fromS = wrapPreviewAbsS(from, circumferenceM);
+  const toS = wrapPreviewAbsS(to, circumferenceM);
+  let delta = floorMod(toS - fromS, circumferenceM);
+  if (delta > circumferenceM * 0.5) delta -= circumferenceM;
+  return normZero(delta);
 }
 
 /**
@@ -267,48 +297,76 @@ export function buildPreviewData(
   spec: RingSpec,
   opts: BuildPreviewOptions = {},
 ): RingworldPreviewData {
+  const safeSpec =
+    spec && typeof spec === 'object' && !Array.isArray(spec) ? spec : ({} as RingSpec);
+  const safeOpts: BuildPreviewOptions =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
   const C =
-    Number.isFinite(spec.circumferenceM) && spec.circumferenceM > 0 ? spec.circumferenceM : 1e7;
-  const W = Number.isFinite(spec.widthM) && spec.widthM > 0 ? spec.widthM : 1e5;
-  const R = Number.isFinite(spec.radiusM) && spec.radiusM > 0 ? spec.radiusM : C / (2 * Math.PI);
+    typeof safeSpec.circumferenceM === 'number' &&
+    Number.isFinite(safeSpec.circumferenceM) &&
+    safeSpec.circumferenceM > 0
+      ? safeSpec.circumferenceM
+      : 1e7;
+  const W =
+    typeof safeSpec.widthM === 'number' && Number.isFinite(safeSpec.widthM) && safeSpec.widthM > 0
+      ? safeSpec.widthM
+      : 1e5;
+  const R =
+    typeof safeSpec.radiusM === 'number' &&
+    Number.isFinite(safeSpec.radiusM) &&
+    safeSpec.radiusM > 0
+      ? safeSpec.radiusM
+      : C / (2 * Math.PI);
 
   const azimuthDeg =
-    opts.azimuthDeg !== undefined && Number.isFinite(opts.azimuthDeg)
-      ? floorMod(opts.azimuthDeg, 360)
+    typeof safeOpts.azimuthDeg === 'number' && Number.isFinite(safeOpts.azimuthDeg)
+      ? normZero(floorMod(safeOpts.azimuthDeg, 360))
       : 0;
+  const rawPos = safeOpts.pos;
   const pos: RingPos =
-    opts.pos &&
-    Number.isFinite(opts.pos.ts0) &&
-    Number.isFinite(opts.pos.s) &&
-    Number.isFinite(opts.pos.u) &&
-    Number.isFinite(opts.pos.h)
-      ? opts.pos
+    rawPos &&
+    typeof rawPos === 'object' &&
+    !Array.isArray(rawPos) &&
+    typeof rawPos.ts0 === 'number' &&
+    typeof rawPos.s === 'number' &&
+    typeof rawPos.u === 'number' &&
+    typeof rawPos.h === 'number' &&
+    Number.isFinite(rawPos.ts0) &&
+    Number.isFinite(rawPos.s) &&
+    Number.isFinite(rawPos.u) &&
+    Number.isFinite(rawPos.h)
+      ? rawPos
       : { ts0: 12, s: 16, u: 0, h: 120 };
 
-  const absS = safeAbsS(pos, C);
+  const absS = wrapPreviewAbsS(pos, C);
   const viewerSNorm = floorMod(absS / C, 1);
   const viewerUNorm = Math.max(-0.95, Math.min(0.95, pos.u / (W * 0.5)));
 
   let dayFraction =
-    opts.dayFraction !== undefined && Number.isFinite(opts.dayFraction)
-      ? floorMod(opts.dayFraction, 1)
+    typeof safeOpts.dayFraction === 'number' && Number.isFinite(safeOpts.dayFraction)
+      ? normZero(floorMod(safeOpts.dayFraction, 1))
       : 0.38;
   let sunVisible = 0.85;
   try {
-    const timeS = timeForDayFraction(spec, absS, dayFraction);
+    const timeS = timeForDayFraction(safeSpec, absS, dayFraction);
     if (Number.isFinite(timeS)) {
-      const df = dayFractionAt(spec, absS, timeS);
-      if (Number.isFinite(df)) dayFraction = floorMod(df, 1);
-      lightAtInto(spec, absS, pos.u, timeS, lightScratch);
+      const df = dayFractionAt(safeSpec, absS, timeS);
+      if (Number.isFinite(df)) dayFraction = normZero(floorMod(df, 1));
+      lightAtInto(safeSpec, absS, pos.u, timeS, lightScratch);
       if (Number.isFinite(lightScratch.sunVisible)) sunVisible = clamp01(lightScratch.sunVisible);
     }
   } catch {
     // Fall back gracefully if spec.light is partial.
   }
 
-  const ctx: RingContext | null = opts.ctx ?? cachedRingContext(spec);
+  const ctx: RingContext | null =
+    safeOpts.ctx !== undefined ? safeOpts.ctx : cachedRingContext(safeSpec);
 
-  const archCount = Math.max(16, Math.min(128, Math.floor(opts.archSamples ?? 64)));
+  const rawArchSamples =
+    typeof safeOpts.archSamples === 'number' && Number.isFinite(safeOpts.archSamples)
+      ? safeOpts.archSamples
+      : 64;
+  const archCount = Math.max(16, Math.min(128, Math.floor(rawArchSamples)));
   const arch: PreviewArchPoint[] = [];
   for (let i = 0; i < archCount; i++) {
     const u01 = i / (archCount - 1);
@@ -336,7 +394,11 @@ export function buildPreviewData(
     arch.push({ t, elevation, widthNorm, color: { r, g, b }, sunlit });
   }
 
-  const horizonCount = Math.max(24, Math.min(256, Math.floor(opts.horizonSamples ?? 96)));
+  const rawHorizonSamples =
+    typeof safeOpts.horizonSamples === 'number' && Number.isFinite(safeOpts.horizonSamples)
+      ? safeOpts.horizonSamples
+      : 96;
+  const horizonCount = Math.max(24, Math.min(256, Math.floor(rawHorizonSamples)));
   const horizon: PreviewHorizonSample[] = [];
   const sampleDistM = Math.min(24_000, Math.max(2_500, W * 0.04));
   const baseH = ctx
@@ -380,26 +442,26 @@ export function buildPreviewData(
   const landmarks: PreviewLandmark[] = [];
   if (ctx) {
     const queryRadiusM = Math.min(16_000, Math.max(4_000, W * 0.05));
-    const feats = cachedNearbyFeatures(spec, ctx, pos, queryRadiusM);
+    const feats = cachedNearbyFeatures(safeSpec, ctx, pos, queryRadiusM);
     for (let i = 0; i < feats.length; i++) {
       const f = feats[i];
       if (!f?.pos) continue;
-      const ds = deltaPosS(pos, f.pos, C);
+      const ds = safePreviewDeltaS(pos, f.pos, C);
       const du = f.pos.u - pos.u;
       const distSq = ds * ds + du * du;
       const distM = Number.isFinite(distSq) ? Math.sqrt(distSq) : Number.POSITIVE_INFINITY;
       if (!Number.isFinite(distM)) continue;
-      const bearingDeg = floorMod(Math.atan2(du, ds) * RAD_TO_DEG, 360);
+      const bearingDeg = normZero(floorMod(Math.atan2(du, ds) * RAD_TO_DEG, 360));
       let rel = (bearingDeg - azimuthDeg) % 360;
       if (rel <= -180) rel += 360;
       if (rel > 180) rel -= 360;
       landmarks.push({
         id: `${f.kind}:${f.id}`,
         kind: f.kind,
-        distKm: Math.round((distM / 1_000) * 10) / 10,
-        bearingDeg: Math.round(bearingDeg * 10) / 10,
-        relAngleDeg: Math.round(rel * 10) / 10,
-        elevM: Number.isFinite(f.pos.h) ? Math.round(f.pos.h) : 0,
+        distKm: normZero(Math.round((distM / 1_000) * 10) / 10),
+        bearingDeg: normZero(Math.round(bearingDeg * 10) / 10),
+        relAngleDeg: normZero(Math.round(rel * 10) / 10),
+        elevM: Number.isFinite(f.pos.h) ? normZero(Math.round(f.pos.h)) : 0,
       });
     }
     landmarks.sort((a, b) => a.distKm - b.distKm || a.id.localeCompare(b.id));
@@ -407,31 +469,35 @@ export function buildPreviewData(
   }
 
   const summary: PreviewRingSummary = {
-    name: typeof spec.name === 'string' && spec.name ? spec.name : 'Unnamed Ring',
-    ringClass: typeof spec.ringClass === 'string' ? spec.ringClass : 'ring',
+    name: typeof safeSpec.name === 'string' && safeSpec.name ? safeSpec.name : 'Unnamed Ring',
+    ringClass: typeof safeSpec.ringClass === 'string' ? safeSpec.ringClass : 'ring',
     radiusKm: Math.round(R / 1_000),
     circumferenceKm: Math.round(C / 1_000),
     widthKm: Math.round(W / 1_000),
-    gravityG: Number.isFinite(spec.gravityG) ? Math.round(spec.gravityG * 100) / 100 : 1,
-    starClass: spec.star?.starClass ?? 'G',
-    lightKind: spec.light?.kind ?? 'squares',
-    atmosphereLabel: formatAtmosphereLabel(spec),
-    oceanPct: Number.isFinite(spec.oceanFraction)
-      ? Math.round(clamp01(spec.oceanFraction) * 100)
-      : 50,
-    condition: typeof spec.condition === 'string' ? spec.condition : 'pristine',
-    dayFraction: Math.round(dayFraction * 1_000) / 1_000,
-    sunVisible: Math.round(sunVisible * 100) / 100,
+    gravityG:
+      typeof safeSpec.gravityG === 'number' && Number.isFinite(safeSpec.gravityG)
+        ? Math.round(safeSpec.gravityG * 100) / 100
+        : 1,
+    starClass: safeSpec.star?.starClass ?? 'G',
+    lightKind: safeSpec.light?.kind ?? 'squares',
+    atmosphereLabel: formatAtmosphereLabel(safeSpec),
+    oceanPct:
+      typeof safeSpec.oceanFraction === 'number' && Number.isFinite(safeSpec.oceanFraction)
+        ? Math.round(clamp01(safeSpec.oceanFraction) * 100)
+        : 50,
+    condition: typeof safeSpec.condition === 'string' ? safeSpec.condition : 'pristine',
+    dayFraction: normZero(Math.round(dayFraction * 1_000) / 1_000),
+    sunVisible: normZero(Math.round(sunVisible * 100) / 100),
   };
 
   return {
     summary,
-    sky: computeSkyPalette(spec, sunVisible, dayFraction),
+    sky: computeSkyPalette(safeSpec, sunVisible, dayFraction),
     arch,
     horizon,
     landmarks,
-    azimuthDeg: Math.round(azimuthDeg * 10) / 10,
+    azimuthDeg: normZero(Math.round(azimuthDeg * 10) / 10),
     dayFraction: summary.dayFraction,
-    webGpuGuidance: buildWebGpuGuidance(opts.userAgent),
+    webGpuGuidance: buildWebGpuGuidance(safeOpts.userAgent),
   };
 }

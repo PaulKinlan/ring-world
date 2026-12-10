@@ -7,6 +7,11 @@ import { composeWgsl } from '../wgsl/compose.ts';
 import { luminanceRec709 } from './exposure.ts';
 import tonemapBodyWgsl from './tonemap.wgsl?raw';
 
+const GPU_STAGE_VERTEX = typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.VERTEX : 0x1;
+const GPU_STAGE_FRAGMENT = typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.FRAGMENT : 0x2;
+const GPU_BUF_COPY_DST = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.COPY_DST : 0x0008;
+const GPU_BUF_UNIFORM = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.UNIFORM : 0x0040;
+
 /** Baseline bloom mix factor from `demos/proof-of-look/src/main.js` (line 45). */
 export const DEMO_BLOOM_MIX = 0.05;
 /** Baseline grain scale (in 1/255 units) from `demos/proof-of-look/src/wgsl-passes.js` (line 1016). */
@@ -560,6 +565,9 @@ export class PostToneMapStage {
   #generation = 0;
   #destroyed = false;
   #usingF16 = false;
+  readonly #lastUploadedParams = new Float32Array(TONEMAP_PARAMS_FLOATS);
+  #paramsUploaded = false;
+  #lastUploadedBytes = 0;
   readonly #pendingSpecialized = new Set<Promise<void>>();
 
   constructor(device: GPUDevice) {
@@ -576,7 +584,7 @@ export class PostToneMapStage {
       paramsBuffer = device.createBuffer({
         label: 'post.tonemap.params',
         size: TONEMAP_PARAMS_BYTES,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        usage: GPU_BUF_UNIFORM | GPU_BUF_COPY_DST,
       });
       this.#paramsBuffer = paramsBuffer;
       this.#layout = device.createBindGroupLayout({
@@ -584,28 +592,28 @@ export class PostToneMapStage {
         entries: [
           {
             binding: 0,
-            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
             buffer: { type: 'uniform' },
           },
           {
             binding: 1,
-            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
             buffer: { type: 'uniform' },
           },
           {
             binding: 2,
-            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
             texture: { sampleType: 'float' },
           },
           {
             binding: 3,
-            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
             texture: { sampleType: 'float' },
           },
-          { binding: 4, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
+          { binding: 4, visibility: GPU_STAGE_FRAGMENT, sampler: { type: 'filtering' } },
           {
             binding: 5,
-            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
             buffer: { type: 'read-only-storage' },
           },
         ],
@@ -637,6 +645,11 @@ export class PostToneMapStage {
   /** True when the tone-map stage compiled with hardware `shader-f16` (false after `destroy()`). */
   get usingF16(): boolean {
     return this.#usingF16;
+  }
+
+  /** Uniform bytes uploaded to the GPU on the most recent `encode()` call (`0` when deduplicated). */
+  get lastUploadedBytes(): number {
+    return this.#lastUploadedBytes;
   }
 
   /** Number of in-flight async specialized tone-map render pipeline compilations. */
@@ -753,13 +766,29 @@ export class PostToneMapStage {
 
   encode(encoder: GPUCommandEncoder, opts: TonemapEncodeOptions): void {
     if (this.#destroyed) return;
-    this.#device.queue.writeBuffer(
-      this.#paramsBuffer,
-      0,
-      opts.params.buffer,
-      opts.params.byteOffset,
-      TONEMAP_PARAMS_BYTES,
-    );
+    let paramsDirty = !this.#paramsUploaded;
+    if (!paramsDirty) {
+      for (let i = 0; i < TONEMAP_PARAMS_FLOATS; i++) {
+        if (opts.params[i] !== this.#lastUploadedParams[i]) {
+          paramsDirty = true;
+          break;
+        }
+      }
+    }
+    if (paramsDirty) {
+      this.#device.queue.writeBuffer(
+        this.#paramsBuffer,
+        0,
+        opts.params.buffer,
+        opts.params.byteOffset,
+        TONEMAP_PARAMS_BYTES,
+      );
+      this.#lastUploadedParams.set(opts.params.subarray(0, TONEMAP_PARAMS_FLOATS));
+      this.#paramsUploaded = true;
+      this.#lastUploadedBytes = TONEMAP_PARAMS_BYTES;
+    } else {
+      this.#lastUploadedBytes = 0;
+    }
     let cached = this.#bindGroups.get(opts.sceneView);
     if (
       !cached ||
@@ -821,6 +850,8 @@ export class PostToneMapStage {
     this.#pipelines.clear();
     this.#pendingSpecialized.clear();
     this.#usingF16 = false;
+    this.#paramsUploaded = false;
+    this.#lastUploadedBytes = 0;
     this.#bindGroups = new WeakMap();
     this.#attachment.view = undefined as unknown as GPUTextureView;
   }

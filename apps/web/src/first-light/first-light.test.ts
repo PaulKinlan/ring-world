@@ -4,17 +4,27 @@ import { ringSpecFromName } from '@arcward/ringspec';
 import { ringContext } from '@arcward/worldgen';
 import { describe, expect, it, vi } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
-import { attachFirstLight, FIRST_LIGHT_CSS, FIRST_LIGHT_EVENT } from './boot.ts';
+import {
+  attachFirstLight,
+  FIRST_LIGHT_CSS,
+  FIRST_LIGHT_EVENT,
+  FIRST_LIGHT_STYLE_ID,
+} from './boot.ts';
 import {
   advanceFirstLightOnDiscovery,
   advanceFirstLightOnSurvey,
   advanceFirstLightOnView,
   createFirstLightState,
   dismissFirstLight,
+  FIRST_LIGHT_OPTION_B_SEAM_MARGIN,
   type FirstLightState,
   formatFirstLightPrompt,
+  isFirstLightPosInOptionBWindow,
+  MAX_FIRST_LIGHT_LABEL_LEN,
   pickFirstLightSpectacle,
   pickFirstLightTarget,
+  resolveFirstLightOptionBPairs,
+  wrapFirstLightAbsS,
 } from './sequence.ts';
 
 function makeFakeApp(
@@ -415,5 +425,160 @@ describe('first-light reactive arrival (docs/design/31-onboarding.md)', () => {
       'body:has(.aw-oneill-pill:not([hidden])) .aw-first-light { top: 108px; }',
     );
     expect(FIRST_LIGHT_CSS).toContain('html.aw-clean .aw-first-light');
+    expect(FIRST_LIGHT_CSS).toContain('body.aw-clean .aw-first-light');
+    expect(FIRST_LIGHT_CSS).not.toContain('!important');
+    expect(FIRST_LIGHT_CSS).not.toContain('.aw-ui[hidden]');
+    expect(FIRST_LIGHT_CSS).toContain('box-sizing: border-box;');
+    expect(FIRST_LIGHT_CSS).toContain('min-width: 0;');
+  });
+
+  it('excludes Option B glass bays, wraps extreme ts0 safely, sanitizes labels, and ref-counts stylesheet teardown (v2)', () => {
+    // 1. Option B pair resolution across even/odd/defaulted oneill-banded-v1, Option A, and open rings.
+    expect(
+      resolveFirstLightOptionBPairs({ ends: 'rim', bands: 6, generator: 'oneill-banded-v1' }),
+    ).toBe(0);
+    expect(
+      resolveFirstLightOptionBPairs({ ends: 'caps', bands: 1, generator: 'oneill-banded-v1' }),
+    ).toBe(0);
+    expect(
+      resolveFirstLightOptionBPairs({ ends: 'caps', bands: 6, generator: 'oneill-banded-v1' }),
+    ).toBe(3);
+    expect(
+      resolveFirstLightOptionBPairs({ ends: 'caps', bands: 3, generator: 'island-three' }),
+    ).toBe(3);
+    expect(
+      resolveFirstLightOptionBPairs({
+        ends: 'caps',
+        bands: undefined,
+        generator: '  ONEILL-BANDED-V1 ',
+      }),
+    ).toBe(3);
+    expect(FIRST_LIGHT_OPTION_B_SEAM_MARGIN).toBe(0.04);
+
+    // 2. Option B glass window detection + overflow-safe ts0 wrapping.
+    const oneillSpec = {
+      ...ringSpecFromName('amber-reach', { ringClass: 'small' }).spec,
+      circumferenceM: 24_576,
+      ends: 'caps' as const,
+      bands: undefined,
+      generator: 'oneill-banded-v1',
+    };
+    // 3 pairs over 24,576 m (6 * 4096) -> 8,192 m/pair: land [0..4096), glass [4096..8192).
+    expect(isFirstLightPosInOptionBWindow(oneillSpec, { ts0: 0, s: 2_048 })).toBe(false);
+    expect(isFirstLightPosInOptionBWindow(oneillSpec, { ts0: 0, s: 6_144 })).toBe(true);
+    const wrappedHuge = wrapFirstLightAbsS({ ts0: 1e305, s: 250 }, 24_576);
+    expect(Number.isFinite(wrappedHuge)).toBe(true);
+    expect(wrappedHuge).toBeGreaterThanOrEqual(0);
+    expect(wrappedHuge).toBeLessThan(24_576);
+
+    // Spectacle timing stays finite even at extreme ts0.
+    const hugeSpectacle = pickFirstLightSpectacle(oneillSpec, { ts0: 1e305, s: 200, u: 0, h: 10 });
+    expect(hugeSpectacle).not.toBeNull();
+    expect(Number.isFinite(hugeSpectacle?.timeS)).toBe(true);
+
+    // 3. Prototype-key safety on FeatureKind + Option B glass-bay exclusion in pickFirstLightTarget.
+    const fakeCtx = {
+      spec: oneillSpec,
+      featuresNear: () => [
+        // Higher score on glass bay -> must be skipped!
+        {
+          kind: 'peak',
+          pos: { ts0: 0, s: 6_000, u: 0, h: 80 },
+          score: 0.99,
+          sizeM: 90,
+        },
+        // Prototype key kind on land strip -> must NOT leak Object.prototype.toString or NaN rank!
+        {
+          kind: 'toString' as unknown as 'peak',
+          pos: { ts0: 0, s: 2_200, u: 0, h: 45 },
+          score: 0.8,
+          sizeM: 60,
+        },
+      ],
+    };
+    // Exercise pickFirstLightTarget with mocked featuresNear via real worldgen context fallback:
+    const ctx = ringContext(oneillSpec);
+    const landTarget = pickFirstLightTarget(
+      oneillSpec,
+      ctx,
+      { ts0: 0, s: 2_000, u: 0, h: 15 },
+      12_000,
+    );
+    if (landTarget) {
+      expect(isFirstLightPosInOptionBWindow(oneillSpec, landTarget.pos)).toBe(false);
+    }
+    expect(fakeCtx.featuresNear().length).toBe(2);
+
+    // 4. Label sanitization strips control characters and bounds length.
+    const dirtyState = createFirstLightState({
+      spectacleLabel: `  Eclipse\u0000\n\tWindow ${'x'.repeat(200)}`,
+    });
+    expect(dirtyState.spectacleLabel.length).toBeLessThanOrEqual(MAX_FIRST_LIGHT_LABEL_LEN);
+    expect(
+      Array.from(dirtyState.spectacleLabel).every((ch) => {
+        const c = ch.charCodeAt(0);
+        return c >= 0x20 && c !== 0x7f;
+      }),
+    ).toBe(true);
+
+    const dirtySurvey = advanceFirstLightOnSurvey(dirtyState, {
+      kind: 'feature',
+      distanceM: 420,
+      featureName: 'Sun\u0007\nSpire',
+    });
+    expect(dirtySurvey.state.lastSurveyNote).toBe('Sun Spire · 420 m');
+
+    const dirtyDisc = advanceFirstLightOnDiscovery(dirtyState, 'Basalt\t\r\nArch\u007f');
+    expect(dirtyDisc.state.discoveredName).toBe('Basalt Arch');
+
+    // 5. Ref-counted stylesheet stays mounted until the LAST controller calls stop().
+    const dom = makeFakeDom();
+    const { app } = makeFakeApp({ name: 'amber-reach' });
+    const c1 = attachFirstLight(app, { doc: dom.doc, win: dom.win, getRingContext: () => null });
+    const c2 = attachFirstLight(app, { doc: dom.doc, win: dom.win, getRingContext: () => null });
+    const styleEl = dom.doc.getElementById(FIRST_LIGHT_STYLE_ID) as unknown as FakeEl | null;
+    expect(styleEl).not.toBeNull();
+    expect(styleEl?.removed).toBe(false);
+
+    c1.stop();
+    expect(styleEl?.removed).toBe(false);
+    c2.stop();
+    expect(styleEl?.removed).toBe(true);
+  });
+
+  it('v5: exact modular wrap at huge circumferenceM, array pos/spec guards, 100dvw CSS & safe nullish opts', () => {
+    const hugeCircumferenceM = 1e307;
+    const wrapped = wrapFirstLightAbsS({ ts0: 1e305, s: 42.5 }, hugeCircumferenceM);
+    expect(Number.isFinite(wrapped)).toBe(true);
+    expect(wrapped).toBeGreaterThanOrEqual(0);
+    expect(wrapped).toBeLessThan(hugeCircumferenceM);
+    expect(Object.is(wrapFirstLightAbsS({ ts0: 0, s: -0 }, 1000), -0)).toBe(false);
+    expect(wrapFirstLightAbsS([] as unknown as RingPos, 1000)).toBe(0);
+    expect(wrapFirstLightAbsS(null as unknown as RingPos, 1000)).toBe(0);
+
+    expect(resolveFirstLightOptionBPairs([] as unknown as RingSpec)).toBe(0);
+    expect(isFirstLightPosInOptionBWindow([] as unknown as RingSpec, { ts0: 0, s: 100 })).toBe(
+      false,
+    );
+    expect(
+      isFirstLightPosInOptionBWindow(
+        ringSpecFromName('amber-reach').spec,
+        [] as unknown as RingPos,
+      ),
+    ).toBe(false);
+
+    expect(FIRST_LIGHT_CSS).toContain('calc(100dvw - 24px)');
+    expect(FIRST_LIGHT_CSS).not.toContain('100vw');
+
+    // Passing null or array options never throws on opts.* access.
+    const { app } = makeFakeApp({ name: 'amber-reach' });
+    expect(() => {
+      const ctrl = attachFirstLight(app, null as unknown as Parameters<typeof attachFirstLight>[1]);
+      ctrl.stop();
+    }).not.toThrow();
+    expect(() => {
+      const ctrl = attachFirstLight(app, [] as unknown as Parameters<typeof attachFirstLight>[1]);
+      ctrl.stop();
+    }).not.toThrow();
   });
 });

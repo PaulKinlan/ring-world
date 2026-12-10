@@ -145,6 +145,21 @@ function clamp(v: number, lo: number, hi: number): number {
   return Math.max(lo, Math.min(hi, v));
 }
 
+function safeClamp01(v: number | undefined, fallback: number): number {
+  if (typeof v !== 'number' || !Number.isFinite(v)) return fallback;
+  return clamp(v, 0, 1);
+}
+
+function isFiniteRingPos(pos: Readonly<RingPos> | null | undefined): pos is Readonly<RingPos> {
+  return (
+    pos != null &&
+    Number.isFinite(pos.ts0) &&
+    Number.isFinite(pos.s) &&
+    Number.isFinite(pos.u) &&
+    Number.isFinite(pos.h)
+  );
+}
+
 function safeGravityG(ring: Pick<RingSpec, 'gravityG'> | null | undefined): number {
   const g = ring?.gravityG;
   if (typeof g !== 'number' || !Number.isFinite(g) || g <= 0) return 1.0;
@@ -157,7 +172,7 @@ function safeAtmosphereDensity(ring: Pick<RingSpec, 'atmosphere'> | null | undef
   return clamp(d, 0, 2.0);
 }
 
-function isVacuumRing(
+export function isSurvivalVacuumRing(
   ring: Pick<RingSpec, 'atmosphere'> | null | undefined,
   explicit?: boolean,
 ): boolean {
@@ -166,36 +181,132 @@ function isVacuumRing(
 }
 
 /**
- * Normalizes O'Neill Option B land/window pair count (`3` for both even `bands: 6` and odd
- * `bands: 3`), returning `0` on open Ringworlds and unbanded Option A cylinders.
+ * Normalizes O'Neill Option B land/window pair count (`3` for even `bands: 6`, odd `bands: 3`,
+ * or defaulted `generator: 'oneill-banded-v1'` with omitted `bands`), returning `0` on open
+ * Ringworlds and unbanded Option A cylinders.
  */
 export function resolveSurvivalOptionBBandPairs(
-  ring: Pick<RingSpec, 'ends' | 'bands'> | null | undefined,
+  ring:
+    | (Pick<RingSpec, 'ends' | 'bands'> & Partial<Pick<RingSpec, 'generator'>>)
+    | null
+    | undefined,
 ): number {
   if (ring?.ends !== 'caps') return 0;
   const raw = ring.bands;
-  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 2) return 0;
-  const n = Math.floor(raw);
-  return n % 2 === 0 ? Math.min(12, Math.floor(n / 2)) : Math.min(12, n);
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    if (raw < 2) return 0;
+    const n = Math.floor(raw);
+    return n % 2 === 0 ? Math.min(12, Math.floor(n / 2)) : Math.min(12, n);
+  }
+  return typeof ring.generator === 'string' &&
+    ring.generator.trim().toLowerCase() === 'oneill-banded-v1'
+    ? 3
+    : 0;
+}
+
+/**
+ * Computes overflow-safe circumferential distance `absS` wrapped into `[0, circumferenceM)`.
+ * Uses modular `TILE_BASE_M` reduction so extreme `ts0`/`s` and non-quantised cylinders stay finite.
+ */
+export function wrapSurvivalAbsS(
+  pos: Readonly<RingPos> | null | undefined,
+  circumferenceM: number,
+): number {
+  if (
+    !pos ||
+    typeof pos !== 'object' ||
+    Array.isArray(pos) ||
+    !Number.isFinite(circumferenceM) ||
+    circumferenceM <= 0
+  ) {
+    return 0;
+  }
+  if (!Number.isFinite(pos.ts0) || !Number.isFinite(pos.s)) return 0;
+  const tilesPerRing = circumferenceM / TILE_BASE_M;
+  if (Number.isInteger(tilesPerRing) && tilesPerRing > 0) {
+    const wrappedTs0 = floorMod(pos.ts0, tilesPerRing);
+    const wrappedS = floorMod(pos.s, circumferenceM);
+    const wrapped = floorMod(wrappedTs0 * TILE_BASE_M + wrappedS, circumferenceM);
+    if (Number.isFinite(wrapped)) return wrapped;
+  }
+  const ts0Mod = floorMod(pos.ts0, circumferenceM);
+  const sMod = floorMod(pos.s, circumferenceM);
+  const wrapped = floorMod(floorMod(ts0Mod * TILE_BASE_M, circumferenceM) + sMod, circumferenceM);
+  return Number.isFinite(wrapped) ? wrapped : 0;
 }
 
 /**
  * True when `pos` sits inside an O'Neill Option B transparent window strip (`p >= 0.46` or
- * `p < 0.04` retaining-wall seam margin). Strictly `false` on open rings and Option A cylinders.
+ * `p < 0.04` retaining-wall seam margin). Strictly `false` on open rings, Option A cylinders,
+ * and non-finite positions.
  */
 export function isSurvivalPosOnOptionBWindow(
-  ring: Pick<RingSpec, 'circumferenceM' | 'ends' | 'bands'> | null | undefined,
-  pos: Readonly<RingPos>,
+  ring:
+    | (Pick<RingSpec, 'circumferenceM' | 'ends' | 'bands'> & Partial<Pick<RingSpec, 'generator'>>)
+    | null
+    | undefined,
+  pos: Readonly<RingPos> | null | undefined,
   margin = OPTION_B_WINDOW_MARGIN,
 ): boolean {
-  if (!ring) return false;
+  if (!ring || !isFiniteRingPos(pos)) return false;
   const pairs = resolveSurvivalOptionBBandPairs(ring);
   const C = ring.circumferenceM;
   if (pairs <= 0 || !Number.isFinite(C) || C <= 0) return false;
-  const rawAbsS = pos.ts0 * TILE_BASE_M + pos.s;
-  const f = floorMod(rawAbsS, C) / C;
+  const safeMargin = Number.isFinite(margin) ? clamp(margin, 0, 0.24) : OPTION_B_WINDOW_MARGIN;
+  const wrappedAbsS = wrapSurvivalAbsS(pos, C);
+  const f = wrappedAbsS / C;
   const p = floorMod(f * pairs, 1);
-  return p >= 0.5 - margin || p < margin;
+  return p >= 0.5 - safeMargin || p < safeMargin;
+}
+
+/**
+ * Zero-allocation O'Neill Option B land-strip safety snap: if `pos` sits on an Option B glass
+ * window strip (or retaining-wall seam margin), writes the nearest safe Land Strip position into
+ * `out` (preserving `u` and `h`) and returns `true`. Otherwise copies `pos` into `out` and
+ * returns `false`.
+ */
+export function snapSurvivalPosToLandStripInto(
+  ring:
+    | (Pick<RingSpec, 'circumferenceM' | 'ends' | 'bands'> & Partial<Pick<RingSpec, 'generator'>>)
+    | null
+    | undefined,
+  pos: Readonly<RingPos>,
+  out: RingPos,
+  margin = OPTION_B_WINDOW_MARGIN,
+): boolean {
+  out.ts0 = pos.ts0;
+  out.s = pos.s;
+  out.u = pos.u;
+  out.h = pos.h;
+  if (!ring || !isFiniteRingPos(pos)) return false;
+  const pairs = resolveSurvivalOptionBBandPairs(ring);
+  const C = ring.circumferenceM;
+  if (pairs <= 0 || !Number.isFinite(C) || C <= 0) return false;
+  const safeMargin = Number.isFinite(margin) ? clamp(margin, 0, 0.2) : OPTION_B_WINDOW_MARGIN;
+  const landMin = safeMargin + 0.02;
+  const landMax = 0.5 - safeMargin - 0.02;
+  const wrappedAbsS = wrapSurvivalAbsS(pos, C);
+  const f = wrappedAbsS / C;
+  const phase = f * pairs;
+  const pairIndex = Math.floor(phase);
+  const p = phase - pairIndex;
+  if (p >= safeMargin && p < 0.5 - safeMargin) return false;
+
+  let targetP: number;
+  let targetPair = pairIndex;
+  if (p < safeMargin) {
+    targetP = landMin;
+  } else if (p < 0.75) {
+    targetP = landMax;
+  } else {
+    targetPair = (pairIndex + 1) % pairs;
+    targetP = landMin;
+  }
+  const targetAbsS = floorMod(((targetPair + targetP) / pairs) * C, C);
+  const targetTs0 = Math.floor(targetAbsS / TILE_BASE_M);
+  out.ts0 = targetTs0;
+  out.s = targetAbsS - targetTs0 * TILE_BASE_M;
+  return true;
 }
 
 /** Allocates one reusable `SurvivalExposureSample` struct for zero-alloc hot-path ticks. */
@@ -219,13 +330,17 @@ export function createSurvivalExposureSample(): SurvivalExposureSample {
  * radiation, and vacuum/pressurized-dome honesty evaluator.
  */
 export function evaluateSurvivalExposureInto(
-  ring: Pick<RingSpec, 'circumferenceM' | 'ends' | 'bands' | 'atmosphere'> | null | undefined,
+  ring:
+    | (Pick<RingSpec, 'circumferenceM' | 'ends' | 'bands' | 'atmosphere'> &
+        Partial<Pick<RingSpec, 'generator'>>)
+    | null
+    | undefined,
   pos: Readonly<RingPos>,
   inputs: SurvivalExposureInputs | undefined,
   out: SurvivalExposureSample,
 ): void {
   const onOptionBWindow = isSurvivalPosOnOptionBWindow(ring, pos);
-  const vacuum = isVacuumRing(ring, inputs?.ringVacuum);
+  const vacuum = isSurvivalVacuumRing(ring, inputs?.ringVacuum);
   const pressurized = Boolean(inputs?.pressurizedDome);
 
   out.onOptionBWindow = onOptionBWindow;
@@ -244,7 +359,7 @@ export function evaluateSurvivalExposureInto(
   }
 
   if (vacuum) {
-    const sunVis = clamp(inputs?.sunVisible ?? 1, 0, 1);
+    const sunVis = safeClamp01(inputs?.sunVisible, 1);
     const cloakBonus = inputs?.insulatedCloak ? 1.5 : 0;
     out.effectiveTempC = sunVis > 0.5 ? 65 : -90;
     out.thermalComfort = 0;
@@ -261,10 +376,10 @@ export function evaluateSurvivalExposureInto(
     ? (inputs?.ambientTempC as number)
     : 21;
   const windMps = Math.max(0, Number.isFinite(inputs?.windMps) ? (inputs?.windMps as number) : 3);
-  const wetness = clamp(inputs?.wetness ?? 0, 0, 1);
-  const sunVis = clamp(inputs?.sunVisible ?? 1, 0, 1);
-  const enclosure = clamp(inputs?.enclosureFactor ?? 0, 0, 1);
-  const hearth = clamp(inputs?.hearthWarmth ?? 0, 0, 1);
+  const wetness = safeClamp01(inputs?.wetness, 0);
+  const sunVis = safeClamp01(inputs?.sunVisible, 1);
+  const enclosure = safeClamp01(inputs?.enclosureFactor, 0);
+  const hearth = safeClamp01(inputs?.hearthWarmth, 0);
   const cloak = Boolean(inputs?.insulatedCloak);
   const torch = Boolean(inputs?.emberTorch);
 
@@ -346,7 +461,11 @@ export function computeGravityTraversalCost(
  */
 export function evaluateSurvivalGatherYield(
   ring:
-    | Pick<RingSpec, 'circumferenceM' | 'ends' | 'bands' | 'gravityG' | 'condition' | 'atmosphere'>
+    | (Pick<
+        RingSpec,
+        'circumferenceM' | 'ends' | 'bands' | 'gravityG' | 'condition' | 'atmosphere'
+      > &
+        Partial<Pick<RingSpec, 'generator'>>)
     | null
     | undefined,
   pos: Readonly<RingPos>,
@@ -355,7 +474,7 @@ export function evaluateSurvivalGatherYield(
 ): SurvivalGatherYieldResult {
   const base = SURVIVAL_GATHER_YIELD_TABLE[nodeKind];
   const onGlass = isSurvivalPosOnOptionBWindow(ring, pos);
-  const vacuum = isVacuumRing(ring);
+  const vacuum = isSurvivalVacuumRing(ring);
   const grav = computeGravityTraversalCost(ring, true);
 
   if (base.organic && onGlass) {

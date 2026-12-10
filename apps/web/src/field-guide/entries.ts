@@ -18,6 +18,31 @@ export const FIELD_GUIDE_EVENT = 'arcward:field-guide';
 export const FIELD_GUIDE_WEATHER_EVENT = 'arcward:weather';
 /** Standard Earth gravity constant, m/s^2 (docs/design/01-physics-and-scale.md). */
 export const FIELD_GUIDE_G0_MPS2 = 9.80665;
+/** Maximum O'Neill Option B land+window strip pairs supported by the strip sensor. */
+export const MAX_FIELD_GUIDE_OPTION_B_PAIRS = 12;
+/** Pre-`JSON.parse` character cap for `localStorage` milestone persistence to prevent storage DoS. */
+export const MAX_FIELD_GUIDE_STORAGE_BYTES = 16_384;
+/** Maximum sanitized character length for dynamic world/generator labels in UI & field notes. */
+export const MAX_FIELD_GUIDE_LABEL_CHARS = 96;
+
+/** Strips C0/DEL/C1 control characters, collapses whitespace, and caps length for safe rendering. */
+export function sanitizeFieldGuideLabel(
+  raw: unknown,
+  maxLen: number = MAX_FIELD_GUIDE_LABEL_CHARS,
+): string {
+  if (typeof raw !== 'string') return '';
+  let cleaned = '';
+  for (let i = 0; i < raw.length; i++) {
+    const code = raw.charCodeAt(i);
+    if ((code >= 0 && code <= 0x1f) || (code >= 0x7f && code <= 0x9f)) {
+      cleaned += ' ';
+    } else {
+      cleaned += raw[i];
+    }
+  }
+  const normalized = cleaned.replace(/\s+/g, ' ').trim();
+  return normalized.length > maxLen ? normalized.slice(0, maxLen).trimEnd() : normalized;
+}
 
 export type FieldGuideCategory = 'Habitat' | 'Atmosphere' | 'Astrophysics';
 export type FieldGuideTabId = 'here' | 'biomes' | 'habitat';
@@ -374,11 +399,38 @@ export const FIELD_GUIDE_BIOME_PROFILES: readonly FieldGuideBiomeProfile[] = Obj
     elevationZones:
       'Rift lakes (-12..0 m) · Basalt benches (30–240 m) · Obsidian escarpments (260–680 m)',
   },
+  {
+    id: 'bioluminescent-fjords-v1',
+    name: 'Bioluminescent Fjords',
+    geology:
+      'Glacier-carved dark gneiss sea cliffs, submerged deep-water troughs & glowing shoreline coves.',
+    floraAndPhenomena:
+      'Nocturnal dinoflagellate surf glow, aurora reflections, sea-cave echo & cold katabatic winds.',
+    elevationZones:
+      'Glowing inlets (-28..0 m) · Basalt ledges (10–140 m) · Ice-scoured ridges (150–640 m)',
+  },
+  {
+    id: 'redwood-calderas-v1',
+    name: 'Redwood Calderas',
+    geology:
+      'Ancient sunken volcanic caldera rim filled with deep humus benches, mist basins & basalt springs.',
+    floraAndPhenomena:
+      'Towering coastal redwoods, drifting canopy mist, sunbeam cathedral shafts & humid forest chorus.',
+    elevationZones:
+      'Caldera springs (-10..0 m) · Redwood benches (12–190 m) · Caldera rim walls (220–720 m)',
+  },
 ]);
 
 const BIOME_PROFILE_MAP = new Map<string, FieldGuideBiomeProfile>(
   FIELD_GUIDE_BIOME_PROFILES.map((p) => [p.id, p]),
 );
+
+/** True when `rawId` has a bespoke curated ecology profile (Map-backed, prototype-safe). */
+export function hasCuratedFieldGuideBiomeProfile(rawId: unknown): boolean {
+  if (typeof rawId !== 'string') return false;
+  const clean = rawId.trim().toLowerCase();
+  return clean.length > 0 && BIOME_PROFILE_MAP.has(clean);
+}
 
 /** Filters biome ecology profiles by case-insensitive substring across id, name, geology, flora & zones. */
 export function filterFieldGuideBiomeProfiles(
@@ -396,8 +448,8 @@ export function filterFieldGuideBiomeProfiles(
 
 /** Resolves the ecology profile for any `RingSpec.generator` ID with graceful fallback. */
 export function resolveGeneratorEcologyProfile(rawId: unknown): FieldGuideBiomeProfile {
-  const clean =
-    typeof rawId === 'string' && rawId.trim().length > 0 ? rawId.trim().toLowerCase() : 'ring-v1';
+  const sanitized = sanitizeFieldGuideLabel(rawId, 64).toLowerCase();
+  const clean = sanitized.length > 0 ? sanitized : 'ring-v1';
   const hit = BIOME_PROFILE_MAP.get(clean);
   if (hit) return hit;
   const title = clean
@@ -439,17 +491,21 @@ export function resolveFieldGuideStrip(
     return { kind: 'continuous', index: 0, total: 0, label: 'Continuous Land', isOptionB: false };
   }
   const hasExplicitBands = typeof spec.bands === 'number' && Number.isFinite(spec.bands);
+  const gen = typeof spec.generator === 'string' ? spec.generator.trim().toLowerCase() : '';
   const rawBands = hasExplicitBands
     ? Math.floor(spec.bands as number)
-    : spec.generator === 'oneill-banded-v1'
+    : gen === 'oneill-banded-v1'
       ? 6
       : 1;
   if (rawBands < 2 || !Number.isFinite(spec.circumferenceM) || spec.circumferenceM <= 0) {
     return { kind: 'continuous', index: 0, total: 0, label: 'Continuous Land', isOptionB: false };
   }
-  const pairs = rawBands % 2 === 0 ? Math.min(12, rawBands / 2) : Math.min(12, rawBands);
+  const pairs =
+    rawBands % 2 === 0
+      ? Math.min(MAX_FIELD_GUIDE_OPTION_B_PAIRS, rawBands / 2)
+      : Math.min(MAX_FIELD_GUIDE_OPTION_B_PAIRS, rawBands);
   const stripCount = pairs * 2;
-  const f = safeAbsS(pos, spec.circumferenceM) / spec.circumferenceM;
+  const f = wrapFieldGuideAbsS(pos, spec.circumferenceM) / spec.circumferenceM;
   const idx = floorMod(Math.floor(f * stripCount), stripCount);
   const pairNum = Math.floor(idx / 2) + 1;
   const kind: FieldGuideStripKind = idx % 2 === 0 ? 'land' : 'window';
@@ -492,13 +548,24 @@ function clamp01(v: number): number {
   return Math.min(1, v);
 }
 
-function safeAbsS(pos: Readonly<RingPos>, circumferenceM: number): number {
+/**
+ * Wraps `(pos.ts0, pos.s)` into `[0, circumferenceM)` without IEEE-754 overflow for extreme
+ * `ts0` (`1e305`) or `s` (`1e308`) inputs, normalizing `-0` to `0`.
+ */
+export function wrapFieldGuideAbsS(pos: Readonly<RingPos>, circumferenceM: number): number {
   if (!Number.isFinite(circumferenceM) || circumferenceM <= 0) return 0;
   const tilesPerRing = circumferenceM / TILE_BASE_M;
-  const wrappedTs0 =
-    Number.isFinite(tilesPerRing) && tilesPerRing > 0 ? floorMod(pos.ts0, tilesPerRing) : 0;
-  const raw = wrappedTs0 * TILE_BASE_M + (Number.isFinite(pos.s) ? pos.s : 0);
-  return Number.isFinite(raw) ? floorMod(raw, circumferenceM) : 0;
+  const tileBasePart =
+    Number.isFinite(pos.ts0) && Number.isFinite(tilesPerRing) && tilesPerRing > 0
+      ? floorMod(pos.ts0, tilesPerRing) * TILE_BASE_M
+      : 0;
+  const tileWrapped = Number.isFinite(tileBasePart) ? floorMod(tileBasePart, circumferenceM) : 0;
+  const sWrapped = Number.isFinite(pos.s) ? floorMod(pos.s, circumferenceM) : 0;
+  const sum = tileWrapped + sWrapped;
+  const result = Number.isFinite(sum)
+    ? floorMod(sum, circumferenceM)
+    : floorMod(tileWrapped, circumferenceM);
+  return result === 0 ? 0 : result;
 }
 
 /** Evaluates live contextual phenomena & discovery triggers from world geometry and explorer pose. */
@@ -525,10 +592,8 @@ export function evaluateFieldGuideContext(input: FieldGuideSampleInput): FieldGu
   const stripInfo = resolveFieldGuideStrip(spec, pos);
   const isBanded = isCylinder && stripInfo.isOptionB;
   const stripLabel = stripInfo.label;
-  const generatorId =
-    spec && typeof spec.generator === 'string' && spec.generator.trim().length > 0
-      ? spec.generator.trim().toLowerCase()
-      : 'ring-v1';
+  const rawGen = spec ? sanitizeFieldGuideLabel(spec.generator, 64).toLowerCase() : '';
+  const generatorId = rawGen.length > 0 ? rawGen : 'ring-v1';
   const biomeProfile = resolveGeneratorEcologyProfile(generatorId);
   const habitatClass = resolveHabitatGeometryClass(spec);
   const circumferenceM =
@@ -590,8 +655,8 @@ export function evaluateFieldGuideContext(input: FieldGuideSampleInput): FieldGu
     triggeredMilestones.push('living-storm');
   }
 
-  const ringName =
-    spec && typeof spec.name === 'string' && spec.name.trim().length > 0 ? spec.name : 'Ringworld';
+  const rawName = spec ? sanitizeFieldGuideLabel(spec.name, MAX_FIELD_GUIDE_LABEL_CHARS) : '';
+  const ringName = rawName.length > 0 ? rawName : 'Ringworld';
 
   return {
     ringName,
@@ -653,7 +718,10 @@ export function buildFieldGuideNoteText(
 export function normalizeDiscoveredMilestones(raw: unknown): FieldGuideMilestoneId[] {
   const arr = Array.isArray(raw)
     ? raw
-    : raw && typeof raw === 'object' && Array.isArray((raw as { discovered?: unknown }).discovered)
+    : raw &&
+        typeof raw === 'object' &&
+        Object.hasOwn(raw, 'discovered') &&
+        Array.isArray((raw as { discovered?: unknown }).discovered)
       ? (raw as { discovered: unknown[] }).discovered
       : [];
   const seen = new Set<FieldGuideMilestoneId>();
@@ -669,7 +737,7 @@ export function loadDiscoveredMilestones(storage?: StorageLike | null): FieldGui
   if (!storage || typeof storage.getItem !== 'function') return [];
   try {
     const raw = storage.getItem(FIELD_GUIDE_STORAGE_KEY);
-    if (!raw) return [];
+    if (!raw || raw.length > MAX_FIELD_GUIDE_STORAGE_BYTES) return [];
     return normalizeDiscoveredMilestones(JSON.parse(raw));
   } catch {
     return [];

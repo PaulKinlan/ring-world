@@ -10,6 +10,17 @@ export {
   validateChimePlacement,
 } from './log.ts';
 export {
+  ARTIFACT_OPTION_B_WINDOW_MARGIN,
+  ARTIFACT_VACUUM_DENSITY_THRESHOLD,
+  isArtifactPosOnOptionBWindow,
+  isArtifactRingVacuum,
+  normaliseArtifactPosSafe,
+  resolveArtifactOptionBBandPairs,
+  snapArtifactPosToLandStripInto,
+  wrapArtifactAbsS,
+  wrapArtifactPosInto,
+} from './option-b.ts';
+export {
   artifactsEnabled,
   exportWorldArtifactSnapshot,
   getWorldArtifactLog,

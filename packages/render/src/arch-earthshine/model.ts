@@ -1,5 +1,5 @@
 // Pure CPU fast-skip gates, opposite-arch sunlit coupling, left-handed Arcward camera basis, and uniform packing.
-import { absS, floorMod, type RingSpec, type ViewState } from '@arcward/core';
+import { floorMod, type RingSpec, TILE_BASE_M, type ViewState } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
 import { isCappedCylinder } from '../sky/oneill.ts';
 import {
@@ -74,7 +74,26 @@ function smoothstepAE(lo: number, hi: number, x: number): number {
 
 function isWreckedRing(ring: RingSpec): boolean {
   const cond = (ring as RingSpec & { condition?: unknown }).condition;
-  return cond === 'wrecked';
+  return typeof cond === 'string' && cond.trim().toLowerCase() === 'wrecked';
+}
+
+/**
+ * Overflow-safe wrapped circumferential camera coordinate `s` on `[0, circumferenceM)`.
+ * Avoids `ts0 * TILE_BASE_M` float overflow even at extreme `ts0 = 1e305`.
+ */
+export function wrapArchEarthshineAbsS(
+  pos: { readonly ts0: number; readonly s: number },
+  circumferenceM: number,
+): number {
+  if (!Number.isFinite(circumferenceM) || circumferenceM <= 0) return 0;
+  const ts0 = Number.isFinite(pos.ts0) ? pos.ts0 : 0;
+  const s = Number.isFinite(pos.s) ? pos.s : 0;
+  const tsMod = floorMod(ts0, circumferenceM);
+  const tileMod = floorMod(TILE_BASE_M, circumferenceM);
+  const base = floorMod(tsMod * tileMod, circumferenceM);
+  const sMod = floorMod(s, circumferenceM);
+  const wrapped = floorMod(base + sMod, circumferenceM);
+  return wrapped === 0 ? 0 : wrapped;
 }
 
 function mixSeedPhase(seed: bigint): number {
@@ -137,9 +156,9 @@ export function packArchEarthshineInto(
     return writeArchEarthshineOut(resultOut, false, 'zero-viewport', 0, 0, 0);
   }
 
-  const rawAbsS = absS(view);
-  const camAbsS = Number.isFinite(rawAbsS) ? floorMod(rawAbsS, ring.circumferenceM) : 0;
-  lightAtInto(ring, camAbsS, view.u, timeS, scratch.light);
+  const camAbsS = wrapArchEarthshineAbsS(view, ring.circumferenceM);
+  const lightTimeS = reducedMotion ? 0 : timeS;
+  lightAtInto(ring, camAbsS, view.u, lightTimeS, scratch.light);
   const sdx = finiteOr(scratch.light.sunDirLocal[0], 0);
   const sdy = finiteOr(scratch.light.sunDirLocal[1], 0);
   const sdz = finiteOr(scratch.light.sunDirLocal[2], 1);
@@ -163,7 +182,7 @@ export function packArchEarthshineInto(
 
   // Sample sunlit illumination on the opposite Ringworld arch soaring overhead (`camAbsS + C/2`).
   const oppAbsS = floorMod(camAbsS + ring.circumferenceM * 0.5, ring.circumferenceM);
-  lightAtInto(ring, oppAbsS, 0, timeS, scratch.oppLight);
+  lightAtInto(ring, oppAbsS, 0, lightTimeS, scratch.oppLight);
   const oppSunVis = clamp01(finiteOr(scratch.oppLight.sunVisible, 1));
   const oppSkyLight = clamp01(finiteOr(scratch.oppLight.skyLight, 0.85));
   const computedOppIllum = clamp01(0.45 + 0.55 * Math.max(oppSunVis, oppSkyLight));

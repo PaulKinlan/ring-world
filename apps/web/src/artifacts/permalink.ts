@@ -45,14 +45,51 @@ export interface BuildArtifactPermalinkOptions {
   readonly origin?: string;
   readonly overrides?: RingOverrides;
   readonly flags?: readonly string[];
+  /** Preserve shared `/w/` world prefix when active on a shared world. */
+  readonly shared?: boolean;
+}
+
+/** Maximum accepted URL search string length for `?artifact=` parsing. */
+export const MAX_ARTIFACT_SEARCH_LENGTH = 4_096;
+
+function hasControlChars(raw: string): boolean {
+  for (let i = 0; i < raw.length; i++) {
+    const code = raw.charCodeAt(i);
+    if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) return true;
+  }
+  return false;
+}
+
+function parseSafeHttpOrigin(raw: string | undefined): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (trimmed.length === 0 || hasControlChars(trimmed)) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    if (!parsed.origin || parsed.origin === 'null') return null;
+    return parsed.origin;
+  } catch {
+    return null;
+  }
 }
 
 function roundKm(v: number): number {
-  return Number.isFinite(v) ? Math.round(v * 1000) / 1000 : 0;
+  if (!Number.isFinite(v)) return 0;
+  const rounded = Math.round(v * 1000) / 1000;
+  return rounded === 0 ? 0 : rounded;
 }
 
 export function formatChimeLabel(scale: ChimeScale, material: ChimeMaterial): string {
-  return `${SCALE_LABELS[scale]} · ${MATERIAL_LABELS[material]} Chime`;
+  const scaleLabel =
+    typeof scale === 'string' && Object.hasOwn(SCALE_LABELS, scale)
+      ? SCALE_LABELS[scale]
+      : 'Pentatonic';
+  const matLabel =
+    typeof material === 'string' && Object.hasOwn(MATERIAL_LABELS, material)
+      ? MATERIAL_LABELS[material]
+      : 'Brass';
+  return `${scaleLabel} · ${matLabel} Chime`;
 }
 
 /**
@@ -72,8 +109,10 @@ export function buildArtifactPermalink(
       },
   opts: BuildArtifactPermalinkOptions = {},
 ): string {
+  const safeOpts: BuildArtifactPermalinkOptions =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
   const sec = sectorOf(spec, artifact.pos);
-  const flags = opts.flags ? [...opts.flags] : [PHYSICAL_ARTIFACTS_FLAG];
+  const flags = Array.isArray(safeOpts.flags) ? [...safeOpts.flags] : [PHYSICAL_ARTIFACTS_FLAG];
   if (!flags.includes(PHYSICAL_ARTIFACTS_FLAG)) flags.push(PHYSICAL_ARTIFACTS_FLAG);
 
   const path = formatAddress({
@@ -81,8 +120,9 @@ export function buildArtifactPermalink(
     sector: sec.sector,
     x: roundKm(sec.x),
     y: roundKm(sec.y),
-    overrides: opts.overrides ?? {},
+    overrides: safeOpts.overrides ?? {},
     flags,
+    ...(safeOpts.shared === true ? { shared: true } : {}),
   });
 
   const token =
@@ -91,12 +131,9 @@ export function buildArtifactPermalink(
       : `chime.${artifact.scale}.${artifact.material}`;
   const sep = path.includes('?') ? '&' : '?';
   const relative = `${path}${sep}${ARTIFACT_QUERY_PARAM}=${encodeURIComponent(token)}`;
-  if (!opts.origin) return relative;
-  try {
-    return new URL(relative, opts.origin).href;
-  } catch {
-    return relative;
-  }
+  const safeOrigin = parseSafeHttpOrigin(safeOpts.origin);
+  if (!safeOrigin) return relative;
+  return `${safeOrigin}${relative}`;
 }
 
 const BOTTLE_TOKEN_RE = /^bottle\.([0-9a-z]{4})$/;
@@ -106,7 +143,13 @@ const CHIME_TOKEN_RE = new RegExp(
 
 /** Parses and strictly validates `?artifact=` URL parameters; returns `null` for malformed tokens. */
 export function parseArtifactPermalinkParam(search: string): ParsedArtifactPreview | null {
-  if (!search) return null;
+  if (
+    typeof search !== 'string' ||
+    search.length === 0 ||
+    search.length > MAX_ARTIFACT_SEARCH_LENGTH
+  ) {
+    return null;
+  }
   let raw: string | null = null;
   try {
     raw = new URLSearchParams(search).get(ARTIFACT_QUERY_PARAM);

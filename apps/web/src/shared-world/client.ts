@@ -7,6 +7,7 @@ import type { RingPos } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import {
   classifySharedWorldStrip,
+  isBoundedRegionCoord,
   neighborRegionCoords,
   normalizeSharedWorldGenerator,
   regionCoordForPos,
@@ -19,7 +20,6 @@ import {
   type SharedWorldOpSubmission,
   type SharedWorldRegionCoord,
   type SharedWorldRegionHandoffEvent,
-  type SharedWorldRegionPage,
   type SharedWorldRejectionKind,
   type SharedWorldStripClassification,
   type SharedWorldSyncStatus,
@@ -37,6 +37,16 @@ const DEFAULT_BASE_BACKOFF_MS = 1_000;
 const MAX_BACKOFF_MS = 60_000;
 const DEFAULT_MAX_TRACKED_CURSORS = 64;
 const MAX_HANDOFF_RESYNC_PASSES = 2;
+const MAX_SEEN_IDS = 10_000;
+
+function addBounded<T>(set: Set<T>, value: T): void {
+  if (set.has(value)) return;
+  if (set.size >= MAX_SEEN_IDS) {
+    const oldest = set.values().next().value;
+    if (oldest !== undefined) set.delete(oldest);
+  }
+  set.add(value);
+}
 
 export interface SharedWorldRejectedOp {
   readonly op: SharedWorldOpSubmission;
@@ -143,14 +153,25 @@ function clampInt(raw: number | undefined, fallback: number, min: number, max: n
 function normalizeOrigin(raw: string | undefined): string {
   if (typeof raw === 'string') {
     const trimmed = raw.trim().replace(/\/+$/, '');
-    return trimmed === 'null' ? '' : trimmed;
+    if (!trimmed || trimmed === 'null') return '';
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') return parsed.origin;
+    } catch {
+      // Reject non-http(s) origin strings.
+    }
+    return '';
   }
   try {
     const origin = globalThis.location?.origin;
-    return typeof origin === 'string' && origin !== 'null' ? origin.replace(/\/+$/, '') : '';
+    if (typeof origin === 'string' && origin !== 'null') {
+      const parsed = new URL(origin);
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') return parsed.origin;
+    }
   } catch {
     return '';
   }
+  return '';
 }
 
 function parseRetryAfterMs(headerVal: string | null, nowMs: number): number | null {
@@ -184,35 +205,51 @@ function isPermanentRejection(status: number): boolean {
   );
 }
 
+function own(obj: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
+
 function isValidRemoteOp(raw: unknown): raw is SharedWorldOpRecord {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return false;
   const r = raw as Record<string, unknown>;
+  const seq = own(r, 'seq');
+  const ringKey = own(r, 'ringKey');
+  const rs = own(r, 'rs');
+  const ru = own(r, 'ru');
+  const kind = own(r, 'kind');
+  const action = own(r, 'action');
+  const entityId = own(r, 'entityId');
+  const clientOpId = own(r, 'clientOpId');
+  const authorId = own(r, 'authorId');
+  const authorKind = own(r, 'authorKind');
+  const simTimeS = own(r, 'simTimeS');
+  const createdAt = own(r, 'createdAt');
+  const payload = own(r, 'payload');
   return (
-    typeof r.seq === 'number' &&
-    Number.isSafeInteger(r.seq) &&
-    r.seq >= 1 &&
-    typeof r.ringKey === 'string' &&
-    r.ringKey.length > 0 &&
-    typeof r.rs === 'number' &&
-    Number.isSafeInteger(r.rs) &&
-    typeof r.ru === 'number' &&
-    Number.isSafeInteger(r.ru) &&
-    (r.kind === 'cairn' ||
-      r.kind === 'echo-stone' ||
-      r.kind === 'marking' ||
-      r.kind === 'craft-ghost') &&
-    typeof r.action === 'string' &&
-    typeof r.entityId === 'string' &&
-    typeof r.clientOpId === 'string' &&
-    typeof r.authorId === 'string' &&
-    (r.authorKind === 'human' || r.authorKind === 'agent') &&
-    typeof r.simTimeS === 'number' &&
-    Number.isFinite(r.simTimeS) &&
-    typeof r.createdAt === 'number' &&
-    Number.isFinite(r.createdAt) &&
-    typeof r.payload === 'object' &&
-    r.payload !== null &&
-    !Array.isArray(r.payload)
+    typeof seq === 'number' &&
+    Number.isSafeInteger(seq) &&
+    seq >= 1 &&
+    typeof ringKey === 'string' &&
+    ringKey.length > 0 &&
+    isBoundedRegionCoord(rs) &&
+    isBoundedRegionCoord(ru) &&
+    (kind === 'cairn' || kind === 'echo-stone' || kind === 'marking' || kind === 'craft-ghost') &&
+    typeof action === 'string' &&
+    action.length > 0 &&
+    typeof entityId === 'string' &&
+    entityId.length > 0 &&
+    typeof clientOpId === 'string' &&
+    clientOpId.length > 0 &&
+    typeof authorId === 'string' &&
+    authorId.length > 0 &&
+    (authorKind === 'human' || authorKind === 'agent') &&
+    typeof simTimeS === 'number' &&
+    Number.isFinite(simTimeS) &&
+    typeof createdAt === 'number' &&
+    Number.isFinite(createdAt) &&
+    typeof payload === 'object' &&
+    payload !== null &&
+    !Array.isArray(payload)
   );
 }
 
@@ -310,7 +347,8 @@ export class SharedWorldSyncClient {
   };
 
   constructor(opts: SharedWorldSyncClientOptions = {}) {
-    const safeOpts = opts && typeof opts === 'object' ? opts : {};
+    const safeOpts: SharedWorldSyncClientOptions =
+      opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
     this.#origin = normalizeOrigin(safeOpts.origin);
     this.#ringKey =
       typeof safeOpts.ringKey === 'string' ? safeOpts.ringKey.trim().toLowerCase() : '';
@@ -622,7 +660,16 @@ export class SharedWorldSyncClient {
    */
   enqueueOp(op: SharedWorldOpSubmission): boolean {
     if (!this.isNetworkEnabled()) return false;
-    if (!op || typeof op !== 'object' || typeof op.clientOpId !== 'string' || !op.clientOpId) {
+    if (
+      !op ||
+      typeof op !== 'object' ||
+      Array.isArray(op) ||
+      !Object.hasOwn(op, 'clientOpId') ||
+      typeof op.clientOpId !== 'string' ||
+      !op.clientOpId ||
+      !isBoundedRegionCoord(op.rs) ||
+      !isBoundedRegionCoord(op.ru)
+    ) {
       return false;
     }
     if (this.#seenClientOpIds.has(op.clientOpId)) return false;
@@ -683,32 +730,52 @@ export class SharedWorldSyncClient {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(entry.op),
           });
+          if (this.#stopped) break;
           if (res.ok) {
             let duplicate = false;
             try {
-              const ackJson = (await res.json()) as { duplicate?: unknown };
-              if (ackJson?.duplicate === true) duplicate = true;
+              const ackJson: unknown = await res.json();
+              if (
+                ackJson &&
+                typeof ackJson === 'object' &&
+                !Array.isArray(ackJson) &&
+                own(ackJson as Record<string, unknown>, 'duplicate') === true
+              ) {
+                duplicate = true;
+              }
             } catch {
               // Empty or non-JSON 2xx response still counts as acknowledged.
             }
-            this.#pending.splice(i, 1);
-            this.#seenClientOpIds.add(entry.op.clientOpId);
+            if (this.#stopped) break;
+            const liveIdx = this.#pending.indexOf(entry);
+            if (liveIdx === -1) continue;
+            this.#pending.splice(liveIdx, 1);
+            if (this.#ringKey === entry.ringKey) {
+              addBounded(this.#seenClientOpIds, entry.op.clientOpId);
+            }
             this.#lastError = null;
             this.#sentCount += 1;
             sent++;
             safeObsCount('shared_world.op_sent', 1);
             this.#notifyAck({ ringKey: entry.ringKey, op: entry.op, duplicate });
+            i = liveIdx;
             continue;
           }
           let reason = `HTTP ${res.status}`;
           try {
-            const errJson = (await res.json()) as { error?: unknown };
-            if (typeof errJson?.error === 'string') reason = errJson.error;
+            const errJson: unknown = await res.json();
+            if (errJson && typeof errJson === 'object' && !Array.isArray(errJson)) {
+              const rawErr = own(errJson as Record<string, unknown>, 'error');
+              if (typeof rawErr === 'string') reason = rawErr;
+            }
           } catch {
             // Keep HTTP status fallback.
           }
+          if (this.#stopped) break;
+          const liveIdx = this.#pending.indexOf(entry);
+          if (liveIdx === -1) continue;
           if (isPermanentRejection(res.status)) {
-            this.#pending.splice(i, 1);
+            this.#pending.splice(liveIdx, 1);
             failed++;
             this.#rejectedCount += 1;
             this.#lastError = reason;
@@ -719,6 +786,7 @@ export class SharedWorldSyncClient {
               reason,
               kind: 'permanent',
             });
+            i = liveIdx;
             continue;
           }
           // Transient 429 / 5xx -> retry with Retry-After or capped exponential backoff.
@@ -726,7 +794,7 @@ export class SharedWorldSyncClient {
           failed++;
           this.#lastError = reason;
           if (entry.attempts >= this.#maxAttempts) {
-            this.#pending.splice(i, 1);
+            this.#pending.splice(liveIdx, 1);
             this.#rejectedCount += 1;
             this.#exhaustedCount += 1;
             safeObsCount('shared_world.op_exhausted', 1);
@@ -736,9 +804,13 @@ export class SharedWorldSyncClient {
               reason,
               kind: 'exhausted',
             });
+            i = liveIdx;
           } else {
             const nowAfterMs = this.#now();
-            const retryAfterMs = parseRetryAfterMs(res.headers.get('retry-after'), nowAfterMs);
+            const retryAfterMs = parseRetryAfterMs(
+              res.headers?.get?.('retry-after') ?? null,
+              nowAfterMs,
+            );
             const expDelay = Math.min(
               MAX_BACKOFF_MS,
               this.#baseBackoffMs * 2 ** (entry.attempts - 1),
@@ -748,26 +820,30 @@ export class SharedWorldSyncClient {
             this.#retryCount += 1;
             this.#lastRetryDelayMs = delay;
             safeObsCount('shared_world.op_retry', 1);
-            i++;
+            i = liveIdx + 1;
           }
         } catch (err) {
+          if (this.#stopped) break;
+          const catchIdx = this.#pending.indexOf(entry);
+          if (catchIdx === -1) continue;
           entry.attempts += 1;
           failed++;
           const reason = err instanceof Error ? err.message : 'network error';
           this.#lastError = reason;
           if (entry.attempts >= this.#maxAttempts) {
-            this.#pending.splice(i, 1);
+            this.#pending.splice(catchIdx, 1);
             this.#rejectedCount += 1;
             this.#exhaustedCount += 1;
             safeObsCount('shared_world.op_exhausted', 1);
             this.#notifyRejected({ op: entry.op, status: 0, reason, kind: 'exhausted' });
+            i = catchIdx;
           } else {
             const delay = Math.min(MAX_BACKOFF_MS, this.#baseBackoffMs * 2 ** (entry.attempts - 1));
             entry.nextAttemptMs = this.#now() + delay;
             this.#retryCount += 1;
             this.#lastRetryDelayMs = delay;
             safeObsCount('shared_world.op_retry', 1);
-            i++;
+            i = catchIdx + 1;
           }
         }
       }
@@ -784,6 +860,9 @@ export class SharedWorldSyncClient {
     ru: number,
     kindFilter?: SharedWorldOpKind,
   ): Promise<{ applied: number; nextSeq: number }> {
+    if (!isBoundedRegionCoord(rs) || !isBoundedRegionCoord(ru)) {
+      return { applied: 0, nextSeq: 0 };
+    }
     const coordKey = regionKey({ rs, ru });
     const startCursor = this.#cursors.get(coordKey) ?? 0;
     if (!this.isNetworkEnabled() || !this.isOnline()) {
@@ -826,20 +905,30 @@ export class SharedWorldSyncClient {
         this.#emitStatus();
         break;
       }
-      let data: Partial<SharedWorldRegionPage>;
+      let rawData: unknown;
       try {
-        data = (await res.json()) as Partial<SharedWorldRegionPage>;
+        rawData = await res.json();
       } catch {
         this.#lastError = 'invalid region JSON';
         this.#emitStatus();
         break;
       }
       if (this.#ringKey !== pullRingKey || this.#stopped) break;
+      const dataObj =
+        rawData && typeof rawData === 'object' && !Array.isArray(rawData)
+          ? (rawData as Record<string, unknown>)
+          : null;
+      if (!dataObj) {
+        this.#lastError = 'invalid region JSON';
+        this.#emitStatus();
+        break;
+      }
       this.#pullConsecutiveFailures = 0;
       this.#lastPullBackoffMs = 0;
       this.#nextPullAllowedMs = 0;
 
-      const ops = Array.isArray(data.ops) ? data.ops : [];
+      const rawOps = own(dataObj, 'ops');
+      const ops = Array.isArray(rawOps) ? rawOps : [];
       let pageMaxSeq = cursor;
       for (const candidate of ops) {
         if (!isValidRemoteOp(candidate)) continue;
@@ -848,8 +937,8 @@ export class SharedWorldSyncClient {
         if (this.#seenSeqs.has(candidate.seq) || this.#seenClientOpIds.has(candidate.clientOpId)) {
           continue;
         }
-        this.#seenSeqs.add(candidate.seq);
-        this.#seenClientOpIds.add(candidate.clientOpId);
+        addBounded(this.#seenSeqs, candidate.seq);
+        addBounded(this.#seenClientOpIds, candidate.clientOpId);
         this.#appliedCount += 1;
         applied += 1;
         for (const listener of [...this.#listeners]) {
@@ -861,11 +950,12 @@ export class SharedWorldSyncClient {
         }
       }
 
+      const rawNextSeq = own(dataObj, 'nextSeq');
       const nextSeq =
-        typeof data.nextSeq === 'number' &&
-        Number.isSafeInteger(data.nextSeq) &&
-        data.nextSeq > pageMaxSeq
-          ? data.nextSeq
+        typeof rawNextSeq === 'number' &&
+        Number.isSafeInteger(rawNextSeq) &&
+        rawNextSeq > pageMaxSeq
+          ? rawNextSeq
           : pageMaxSeq;
       cursor = Math.max(cursor, nextSeq);
       // Touch cursor entry for LRU ordering and prune distant regions cleanly.
@@ -873,7 +963,7 @@ export class SharedWorldSyncClient {
       this.#cursors.set(coordKey, cursor);
       this.#pruneCursors();
       this.#lastError = null;
-      if (!data.hasMore || ops.length === 0) break;
+      if (!own(dataObj, 'hasMore') || ops.length === 0) break;
     }
 
     if (applied > 0) safeObsCount('shared_world.ops_pulled', applied);

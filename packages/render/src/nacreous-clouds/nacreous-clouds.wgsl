@@ -6,6 +6,17 @@
 // left-handed Arcward camera basis, zero exponential power calls, zero fragment derivatives,
 // WCAG-calm 0.22 HDR additive cap, and exact 0-byte reducedMotion freeze.
 
+// Compile-time specialization: `true` on read-only-depth pipelines where hardware reversed-Z
+// `depthCompare: 'greater-equal'` at `z = 1e-6` rejects terrain pixels via Early-Z.
+override NC_HW_DEPTH: bool = false;
+
+const NC_RAD_TO_DEG: f32 = 57.29577951308232;
+// Precomputed tangents for default [12, 38] deg azimuth & [6, 28] deg elevation sector.
+const NC_TAN_12: f32 = 0.21255656167002213;
+const NC_TAN_38: f32 = 0.7812856265067174;
+const NC_TAN2_6: f32 = 0.011046900246461594;
+const NC_TAN2_28: f32 = 0.28271492440587584;
+
 struct NacreousCloudsUniforms {
   // xyz: camFwd, w: tanHalfY
   camFwd: vec4<f32>,
@@ -35,9 +46,26 @@ fn vs(@builtin(vertex_index) vid: u32) -> VOut {
   let p = vec2<f32>(f32((vid << 1u) & 2u), f32(vid & 2u));
   let ndc = p * 2.0 - 1.0;
   var out: VOut;
-  out.pos = vec4<f32>(ndc, 0.0, 1.0);
+  // Retain depthTex dimensions check across both variants to keep Metal 3 ro-depth scheduling clean.
+  out.pos = vec4<f32>(ndc, select(0.0, 1e-6, NC_HW_DEPTH), 1.0);
   out.ndc = ndc;
+  let depthDims = vec2<i32>(textureDimensions(depthTex, 0));
+  if (depthDims.x <= 0 || depthDims.y <= 0) {
+    out.pos = vec4<f32>(2.0, 2.0, 0.0, 1.0);
+  }
   return out;
+}
+
+fn clampNacreousCloudsHdr(raw: vec3<f32>, maxHdr: f32) -> vec3<f32> {
+  if (!(maxHdr > 0.0) || !(maxHdr <= 1e20)) {
+    return vec3<f32>(0.0);
+  }
+  let safeR = select(0.0, raw.r, raw.r > 0.0 && raw.r <= 1e20);
+  let safeG = select(0.0, raw.g, raw.g > 0.0 && raw.g <= 1e20);
+  let safeB = select(0.0, raw.b, raw.b > 0.0 && raw.b <= 1e20);
+  let safe = vec3<f32>(safeR, safeG, safeB);
+  let peak = max(safe.r, max(safe.g, safe.b));
+  return select(safe, safe * (maxHdr / max(peak, 1e-6)), peak > maxHdr);
 }
 
 // Evaluates a single smooth lenticular stratospheric wave cloud + its radial optical-depth coordinate.
@@ -57,6 +85,10 @@ fn ncLens(
   // Smooth lenticular pinch narrows the cloud smoothly toward its leading & trailing wingtips.
   let wingPinch = 1.0 + 0.42 * dx * dx;
   let r2 = dx * dx + (dy * wingPinch) * (dy * wingPinch);
+  // Outside r = 1.05 (`1.05^2 = 1.1025`), `1 - smoothstep(0.45, 1.05, r)` is identically 0.
+  if (r2 >= 1.102499) {
+    return vec2<f32>(0.0);
+  }
   let r = sqrt(r2 + 1e-6);
   let baseDensity = (1.0 - smoothstep(0.45, 1.05, r)) * (0.82 + 0.18 * ripple);
   return vec2<f32>(max(baseDensity, 0.0), r);
@@ -65,9 +97,9 @@ fn ncLens(
 // Concentric Mie-diffraction mother-of-pearl pastel palette:
 // r in [0.00..0.38] -> pearl-gold core, [0.38..0.72] -> rose-magenta mid-ring, [0.72..1.05] -> mint-cyan outer rim.
 fn ncIridescence(r: f32, shimmer: f32) -> nc_vec3 {
-  let pearlGold = nc_vec3(1.00, 0.88, 0.56);
-  let roseMagenta = nc_vec3(0.98, 0.42, 0.78);
-  let mintCyan = nc_vec3(0.32, 0.96, 0.84);
+  let pearlGold = nc_vec3(nc_f(1.00), nc_f(0.88), nc_f(0.56));
+  let roseMagenta = nc_vec3(nc_f(0.98), nc_f(0.42), nc_f(0.78));
+  let mintCyan = nc_vec3(nc_f(0.32), nc_f(0.96), nc_f(0.84));
 
   let rMod = clamp(r + shimmer * 0.06, 0.0, 1.15);
   let wRose = smoothstep(0.24, 0.56, rMod);
@@ -81,7 +113,7 @@ fn ncIridescence(r: f32, shimmer: f32) -> nc_vec3 {
 @fragment
 fn fs(in: VOut) -> @location(0) vec4<f32> {
   let strength = nc.sunBasis.w;
-  if (strength <= 1e-4) {
+  if (!(strength > 1e-4) || !(strength <= 1e20)) {
     return vec4<f32>(0.0);
   }
 
@@ -90,39 +122,75 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     nc.camFwd.xyz +
     nc.camRight.xyz * (in.ndc.x * nc.camRight.w) +
     nc.camUp.xyz * (in.ndc.y * nc.camFwd.w);
-  let dirLen2 = dot(rawDir, rawDir);
-  if (dirLen2 <= 1e-12) {
+  if (rawDir.z <= 0.0) {
     return vec4<f32>(0.0);
   }
-  let dir = rawDir * inverseSqrt(dirLen2);
+  let h2 = rawDir.x * rawDir.x + rawDir.y * rawDir.y;
+  let rz2 = rawDir.z * rawDir.z;
+  let fwd = rawDir.x * nc.sunBasis.x + rawDir.y * nc.sunBasis.y;
+  if (fwd <= 0.0) {
+    return vec4<f32>(0.0);
+  }
+  let sideRaw = -rawDir.x * nc.sunBasis.y + rawDir.y * nc.sunBasis.x;
+  let sideAbs = abs(sideRaw);
 
-  // Fast elevation & solar-azimuth sector early-out BEFORE reading depthTex.
-  // Nacreous clouds live strictly in elev 6..28 deg (sin in ~0.104..0.469) and |dAz| 12..38 deg.
-  if (dir.z <= 0.085 || dir.z >= 0.495) {
-    return vec4<f32>(0.0);
-  }
-  let fwdDot = dir.x * nc.sunBasis.x + dir.y * nc.sunBasis.y;
-  if (fwdDot <= 0.68) {
-    return vec4<f32>(0.0);
-  }
-  let sideDot = -dir.x * nc.sunBasis.y + dir.y * nc.sunBasis.x;
-  let azDeg = atan2(sideDot, fwdDot) * 57.2957795;
-  let absAzDeg = abs(azDeg);
-  if (absAzDeg <= nc.sectorDeg.x - 0.5 || absAzDeg >= nc.sectorDeg.y + 0.5) {
-    return vec4<f32>(0.0);
-  }
-
-  // Strictly open-sky reversed-Z depth gate: terrain peaks & ridges keep exact 0 bleed.
-  let depthDimsI = vec2<i32>(textureDimensions(depthTex, 0));
-  if (depthDimsI.x > 0 && depthDimsI.y > 0) {
-    let px = clamp(vec2<i32>(in.pos.xy), vec2<i32>(0), depthDimsI - vec2<i32>(1));
-    let sceneDepth = textureLoad(depthTex, px, 0);
-    if (sceneDepth > 1e-6) {
+  // Zero-trig tangent bounds reject out-of-sector sky pixels before depthTex/atan2/asin.
+  let defaultSector =
+    nc.sectorDeg.x == 12.0 &&
+    nc.sectorDeg.y == 38.0 &&
+    nc.sectorDeg.z == 6.0 &&
+    nc.sectorDeg.w == 28.0;
+  if (defaultSector) {
+    if (rz2 <= h2 * NC_TAN2_6 || rz2 >= h2 * NC_TAN2_28) {
+      return vec4<f32>(0.0);
+    }
+    if (sideAbs <= fwd * NC_TAN_12 || sideAbs >= fwd * NC_TAN_38) {
+      return vec4<f32>(0.0);
+    }
+  } else {
+    let dirLen2Alt = h2 + rz2;
+    if (!(dirLen2Alt > 1e-12) || !(dirLen2Alt <= 1e20)) {
+      return vec4<f32>(0.0);
+    }
+    let dirAlt = rawDir * inverseSqrt(dirLen2Alt);
+    if (dirAlt.z <= 0.085 || dirAlt.z >= 0.495 || (dirAlt.x * nc.sunBasis.x + dirAlt.y * nc.sunBasis.y) <= 0.68) {
       return vec4<f32>(0.0);
     }
   }
 
-  let elevDeg = asin(clamp(dir.z, -1.0, 1.0)) * 57.2957795;
+  // Strictly open-sky reversed-Z depth gate (hardware Early-Z when NC_HW_DEPTH=true,
+  // or software depthTex read fallback when depthless).
+  if (!NC_HW_DEPTH) {
+    let depthDimsI = vec2<i32>(textureDimensions(depthTex, 0));
+    if (depthDimsI.x > 0 && depthDimsI.y > 0) {
+      let px = clamp(vec2<i32>(in.pos.xy), vec2<i32>(0), depthDimsI - vec2<i32>(1));
+      let sceneDepth = textureLoad(depthTex, px, 0);
+      if (sceneDepth > 1e-6) {
+        return vec4<f32>(0.0);
+      }
+    }
+  }
+
+  let dirLen2 = h2 + rz2;
+  if (!(dirLen2 > 1e-12) || !(dirLen2 <= 1e20)) {
+    return vec4<f32>(0.0);
+  }
+
+  var absAzDeg = 0.0;
+  var elevDeg = 0.0;
+  if (defaultSector) {
+    // Minimax polynomials valid on |sideAbs/fwd| in [0.21, 0.78] and sin(elev) in [0.10, 0.47] (< 1e-5 rad error).
+    let uAt = sideAbs / fwd;
+    let uAt2 = uAt * uAt;
+    absAzDeg = (uAt * (0.9998660 + uAt2 * (-0.3302995 + uAt2 * (0.1801410 + uAt2 * (-0.0851330 + uAt2 * 0.0208351))))) * NC_RAD_TO_DEG;
+    let sAs = rawDir.z * inverseSqrt(dirLen2);
+    let sAs2 = sAs * sAs;
+    elevDeg = (sAs * (1.0 + sAs2 * (0.1666667 + sAs2 * (0.0750000 + sAs2 * (0.0446429 + sAs2 * 0.0303819))))) * NC_RAD_TO_DEG;
+  } else {
+    absAzDeg = atan2(sideAbs, fwd) * NC_RAD_TO_DEG;
+    elevDeg = asin(clamp(rawDir.z * inverseSqrt(dirLen2), -1.0, 1.0)) * NC_RAD_TO_DEG;
+  }
+
   let azEnv =
     smoothstep(nc.sectorDeg.x, nc.sectorDeg.x + 3.0, absAzDeg) *
     (1.0 - smoothstep(nc.sectorDeg.y - 3.5, nc.sectorDeg.y, absAzDeg));
@@ -137,7 +205,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   // Gentle stratospheric wave drift & silk striations (exact 0-byte frozen under reducedMotion).
   let animT = nc.params0.x;
   let phase = nc.params0.y;
-  let flankSign = select(-1.0, 1.0, azDeg >= 0.0);
+  let flankSign = select(-1.0, 1.0, sideRaw >= 0.0);
   let wave1 = sin(absAzDeg * 0.42 + elevDeg * 0.55 + phase * 0.5 + animT * 0.06);
   let wave2 = cos(absAzDeg * 0.78 - elevDeg * 0.92 - phase * 0.35 + animT * 0.045);
   let ripple = 0.5 + 0.5 * (0.62 * wave1 + 0.38 * wave2);
@@ -182,9 +250,16 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   );
 
   let shimmer = wave2 * 0.5 + wave1 * 0.5;
-  let colA = ncIridescence(lensA.y, shimmer) * nc_f(lensA.x * 0.92);
-  let colB = ncIridescence(lensB.y, -shimmer) * nc_f(lensB.x * 0.72);
-  let colC = ncIridescence(lensC.y * 0.92, shimmer * 0.7) * nc_f(lensC.x * 0.64);
+  var colSum = nc_vec3(nc_f(0.0));
+  if (lensA.x > 0.0) {
+    colSum += ncIridescence(lensA.y, shimmer) * nc_f(lensA.x * 0.92);
+  }
+  if (lensB.x > 0.0) {
+    colSum += ncIridescence(lensB.y, -shimmer) * nc_f(lensB.x * 0.72);
+  }
+  if (lensC.x > 0.0) {
+    colSum += ncIridescence(lensC.y * 0.92, shimmer * 0.7) * nc_f(lensC.x * 0.64);
+  }
 
   // Warm solar-horizon backlight tint (slightly warmer when sun is just below the horizon).
   let lowSun = 1.0 - smoothstep(-0.04, 0.16, nc.sunBasis.z);
@@ -194,8 +269,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     nc_f(0.92 - 0.06 * lowSun),
   );
 
-  let rgb = (colA + colB + colC) * tint;
-  let maxHdr = nc.camUp.w;
-  let finalRgb = min(vec3<f32>(rgb) * (strength * sectorMask * 0.24), vec3<f32>(maxHdr));
+  let rgb = colSum * tint;
+  let finalRgb = clampNacreousCloudsHdr(vec3<f32>(rgb) * (strength * sectorMask * 0.24), nc.camUp.w);
   return vec4<f32>(finalRgb, 0.0);
 }

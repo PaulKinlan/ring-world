@@ -77,6 +77,19 @@ describe('mcp-connect Chromium', () => {
     } as unknown as App;
 
     activeHandle = attachMcpConnect(app, {
+      fetchFn: (async () => ({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          ok: true,
+          status: 'ok',
+          env: 'prod',
+          commit: 'ecdebb60b86525779050b9d293c031ca3094b61f',
+          shortCommit: 'ecdebb60',
+          branch: 'main',
+          builtAt: '2026-12-10T04:42:00Z',
+        }),
+      })) as unknown as typeof fetch,
       copyText: (text) => {
         copied.push(text);
         return true;
@@ -94,10 +107,20 @@ describe('mcp-connect Chromium', () => {
     expect(dialog).toBeTruthy();
     expect(dialog?.open).toBe(false);
 
-    // WCAG 2.2 AA contrast, exact top-right slot (`top: 12px; right: 176px`), and 0 px overlap
-    // against Share|Saved & PERFORMANCE landmarks at 1440x900.
-    const shareSaved = document.createElement('div');
-    shareSaved.style.cssText = 'position:fixed;top:12px;right:12px;width:152px;height:32px;';
+    // WCAG 2.2 AA contrast, top-center below-compass anchor (`top: 60px`), and 0 px overlap
+    // against compass, wider bare-/ Share|Photo|Live|Saved bar (320 px), & PERFORMANCE at 1440x900.
+    const compass = document.createElement('section');
+    compass.className = 'aw-panel aw-p-compass';
+    compass.setAttribute('data-panel', 'compass');
+    compass.style.cssText =
+      'position:fixed;top:12px;left:50%;transform:translateX(-50%);width:380px;height:40px;';
+    document.body.appendChild(compass);
+    extras.push(compass);
+
+    const shareSaved = document.createElement('section');
+    shareSaved.className = 'aw-panel aw-p-share';
+    shareSaved.setAttribute('data-panel', 'share');
+    shareSaved.style.cssText = 'position:fixed;top:12px;right:12px;width:320px;height:32px;';
     document.body.appendChild(shareSaved);
     extras.push(shareSaved);
 
@@ -109,14 +132,11 @@ describe('mcp-connect Chromium', () => {
     if (trigger) {
       const st = getComputedStyle(trigger);
       expect(contrastRatio(st.color, st.backgroundColor)).toBeGreaterThanOrEqual(4.5);
-      expect(st.top).toBe('12px');
-      expect(st.right).toBe('176px');
-      expect(
-        rectsOverlap(trigger.getBoundingClientRect(), shareSaved.getBoundingClientRect()),
-      ).toBe(false);
-      expect(rectsOverlap(trigger.getBoundingClientRect(), perfHud.getBoundingClientRect())).toBe(
-        false,
-      );
+      expect(st.top).toBe('60px');
+      const trRect = trigger.getBoundingClientRect();
+      expect(rectsOverlap(trRect, compass.getBoundingClientRect())).toBe(false);
+      expect(rectsOverlap(trRect, shareSaved.getBoundingClientRect())).toBe(false);
+      expect(rectsOverlap(trRect, perfHud.getBoundingClientRect())).toBe(false);
     }
 
     // Focused text input blocks Alt+Shift+N.
@@ -177,15 +197,19 @@ describe('mcp-connect Chromium', () => {
     expect(copied[1]).toContain('amber-reach');
     expect(copied[1]).toContain('s = 106 m, u = -15 m');
 
-    // Remote MCP v9 (20 tools), WebMCP v8 (20 tools) & native MCP 2025-03-26 resources (7) / prompts (5) directories are rendered in full.
+    // Remote MCP v9 (20 tools), WebMCP v10 (21 tools) & native MCP 2025-03-26 resources (7) / prompts (5) directories are rendered in full.
     const remoteChips = dialog?.querySelectorAll('[data-tool-dir="remote-mcp"] .aw-mcpc-tool');
     const webMcpChips = dialog?.querySelectorAll('[data-tool-dir="webmcp"] .aw-mcpc-tool');
     const resCards = dialog?.querySelectorAll('[data-mcp-dir="resources"] .aw-mcpc-rp-card');
     const promptCards = dialog?.querySelectorAll('[data-mcp-dir="prompts"] .aw-mcpc-rp-card');
     expect(remoteChips?.length).toBe(20);
     expect(remoteChips?.length).toBe(REMOTE_MCP_TOOL_NAMES.length);
-    expect(webMcpChips?.length).toBe(20);
+    expect(webMcpChips?.length).toBe(21);
     expect(webMcpChips?.length).toBe(WEBMCP_TOOL_NAMES.length);
+    expect(dialog?.textContent).toContain('arcward_get_session_capabilities');
+    await vi.waitFor(() => {
+      expect(dialog?.querySelector('[data-hosted-health]')?.textContent).toContain('ecdebb60');
+    });
     expect(resCards?.length).toBe(7);
     expect(resCards?.length).toBe(MCP_RESOURCE_DIRECTORY.length);
     expect(promptCards?.length).toBe(5);
@@ -434,7 +458,29 @@ describe('mcp-connect Chromium', () => {
     if (trigger) {
       expect(getComputedStyle(trigger).display).toBe('none');
     }
+    // Clean View also hides an open dialog immediately without waiting for JS teardown.
+    if (dialog) {
+      dialog.showModal();
+      expect(getComputedStyle(dialog).display).toBe('none');
+      dialog.close();
+    }
     document.body.classList.remove('aw-clean');
+
+    // HUD max-height yields activate cleanly when tool-dock + toast are visible.
+    const dock = document.createElement('div');
+    dock.className = 'aw-p-tool-dock';
+    const toast = document.createElement('div');
+    toast.className = 'aw-toast aw-show';
+    document.body.append(dock, toast);
+    extras.push(dock, toast);
+    if (dialog) {
+      dialog.showModal();
+      const maxH = Number.parseFloat(getComputedStyle(dialog).maxHeight);
+      expect(Number.isFinite(maxH) && maxH <= window.innerHeight - 220).toBe(true);
+      dialog.close();
+    }
+    dock.remove();
+    toast.remove();
 
     // stop() removes every injected DOM node and style.
     activeHandle.stop();

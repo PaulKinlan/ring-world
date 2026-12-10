@@ -68,6 +68,31 @@ const SPEC_SLOT_COUNT = 64;
 // WGSL defaults: hasAmbient=1, hasWeathering=2, hasBeacon=4, hasPitch=8, uniformScale=0, largeRing=0.
 const DEFAULT_SPEC_KEY = 15;
 
+// Numeric WebGPU bitflags so Node unit tests run without DOM/WebGPU globals.
+const GPU_STAGE_VERTEX = 0x1;
+const GPU_STAGE_FRAGMENT = 0x2;
+const GPU_USAGE_COPY_DST = 0x08;
+const GPU_USAGE_INDEX = 0x10;
+const GPU_USAGE_VERTEX = 0x20;
+const GPU_USAGE_UNIFORM = 0x40;
+const GPU_USAGE_STORAGE = 0x80;
+
+function safeDestroy(resource: { destroy(): void } | null | undefined): void {
+  try {
+    resource?.destroy();
+  } catch {
+    // Ignore device-lost / double-destroy errors during teardown.
+  }
+}
+
+function safeRelease(resource: { release(): void } | null | undefined): void {
+  try {
+    resource?.release();
+  } catch {
+    // Ignore teardown errors on already-released shared GPU resources.
+  }
+}
+
 const VERTEX_BUFFERS: GPUVertexBufferLayout[] = [
   {
     arrayStride: BUILDING_VERTEX_BYTES,
@@ -102,6 +127,7 @@ export class BuildingPass implements RenderPass {
     lastDrawCalls: 0,
     lastCoalesced: false,
     lastBindGroupRebuilds: 0,
+    lastUploadedBytes: 0,
   };
 
   #initToken = 0;
@@ -144,6 +170,15 @@ export class BuildingPass implements RenderPass {
   }
 
   readonly #scratch = createBuildingPackScratch(MAX_VISIBLE_BUILDINGS);
+  readonly #instanceWords = new Uint32Array(
+    this.#scratch.instanceData.buffer,
+    this.#scratch.instanceData.byteOffset,
+    this.#scratch.instanceData.length,
+  );
+  readonly #uploadedInstanceWords = new Uint32Array(
+    MAX_VISIBLE_BUILDINGS * BUILDING_INSTANCE_FLOATS,
+  );
+  #uploadedInstanceWordCount = -1;
   readonly #paramsData = new Float32Array(4);
   readonly #camPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
   readonly #colorAttachment: GPURenderPassColorAttachment = {
@@ -232,49 +267,65 @@ export class BuildingPass implements RenderPass {
         entries: [
           {
             binding: 0,
-            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
             buffer: { type: 'uniform' },
           },
           {
             binding: 1,
-            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
             buffer: { type: 'uniform' },
           },
-          { binding: 2, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
+          { binding: 2, visibility: GPU_STAGE_VERTEX, buffer: { type: 'read-only-storage' } },
         ],
       });
 
-      const hasF16 =
+      const wantsF16 =
         typeof device.features?.has === 'function' && device.features.has('shader-f16');
-      const mod = device.createShaderModule({
-        label: hasF16 ? 'building.f16' : 'building',
-        code: hasF16 ? BUILDING_SHADER_F16_WGSL : BUILDING_SHADER_WGSL,
-      });
-
       const pipeLayout = device.createPipelineLayout({
         label: 'building',
         bindGroupLayouts: [layout, shadows.layout, ambient.layout],
       });
-      const pipelineDesc: GPURenderPipelineDescriptor = {
-        label: 'building',
-        layout: pipeLayout,
-        vertex: {
-          module: mod,
-          entryPoint: 'vsBuilding',
-          buffers: VERTEX_BUFFERS,
-        },
-        fragment: {
-          module: mod,
-          entryPoint: 'fsBuilding',
-          targets: COLOR_TARGETS,
-        },
-        primitive: PRIMITIVE_STATE,
-        depthStencil: DEPTH_STENCIL_STATE,
+      const compileMainPipeline = async (
+        useF16: boolean,
+      ): Promise<{ mod: GPUShaderModule; pipeline: GPURenderPipeline }> => {
+        const nextMod = device.createShaderModule({
+          label: useF16 ? 'building.f16' : 'building',
+          code: useF16 ? BUILDING_SHADER_F16_WGSL : BUILDING_SHADER_WGSL,
+        });
+        const pipelineDesc: GPURenderPipelineDescriptor = {
+          label: 'building',
+          layout: pipeLayout,
+          vertex: {
+            module: nextMod,
+            entryPoint: 'vsBuilding',
+            buffers: VERTEX_BUFFERS,
+          },
+          fragment: {
+            module: nextMod,
+            entryPoint: 'fsBuilding',
+            targets: COLOR_TARGETS,
+          },
+          primitive: PRIMITIVE_STATE,
+          depthStencil: DEPTH_STENCIL_STATE,
+        };
+        const nextPipeline =
+          typeof device.createRenderPipelineAsync === 'function'
+            ? await device.createRenderPipelineAsync(pipelineDesc)
+            : device.createRenderPipeline(pipelineDesc);
+        return { mod: nextMod, pipeline: nextPipeline };
       };
-      const pipeline =
-        typeof device.createRenderPipelineAsync === 'function'
-          ? await device.createRenderPipelineAsync(pipelineDesc)
-          : device.createRenderPipeline(pipelineDesc);
+      let usingF16 = wantsF16;
+      let compiled: { mod: GPUShaderModule; pipeline: GPURenderPipeline };
+      try {
+        compiled = await compileMainPipeline(wantsF16);
+      } catch (err) {
+        if (!wantsF16 || this.#initToken !== token || this.#destroyed) {
+          throw err;
+        }
+        usingF16 = false;
+        compiled = await compileMainPipeline(false);
+      }
+      const { mod, pipeline } = compiled;
 
       if (this.#initToken !== token || this.#destroyed) {
         shadows.release();
@@ -289,7 +340,7 @@ export class BuildingPass implements RenderPass {
       vertexBuffer = device.createBuffer({
         label: 'building-vertices',
         size: vBytes,
-        usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+        usage: GPU_USAGE_VERTEX | GPU_USAGE_COPY_DST,
       });
       device.queue.writeBuffer(
         vertexBuffer,
@@ -302,7 +353,7 @@ export class BuildingPass implements RenderPass {
       indexBuffer = device.createBuffer({
         label: 'building-indices',
         size: iBytes,
-        usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
+        usage: GPU_USAGE_INDEX | GPU_USAGE_COPY_DST,
       });
       device.queue.writeBuffer(
         indexBuffer,
@@ -315,22 +366,22 @@ export class BuildingPass implements RenderPass {
       instanceBuffer = device.createBuffer({
         label: 'building-instances',
         size: MAX_VISIBLE_BUILDINGS * BUILDING_INSTANCE_BYTES,
-        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+        usage: GPU_USAGE_STORAGE | GPU_USAGE_COPY_DST,
       });
 
       paramsBuffer = device.createBuffer({
         label: 'building-params',
         size: BUILDING_PARAMS_BYTES,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        usage: GPU_USAGE_UNIFORM | GPU_USAGE_COPY_DST,
       });
 
       if (this.#initToken !== token || this.#destroyed) {
-        vertexBuffer.destroy();
-        indexBuffer.destroy();
-        instanceBuffer.destroy();
-        paramsBuffer.destroy();
-        shadows.release();
-        ambient.release();
+        safeDestroy(vertexBuffer);
+        safeDestroy(indexBuffer);
+        safeDestroy(instanceBuffer);
+        safeDestroy(paramsBuffer);
+        safeRelease(shadows);
+        safeRelease(ambient);
         return;
       }
 
@@ -343,7 +394,7 @@ export class BuildingPass implements RenderPass {
       this.#specPending.fill(0);
       this.#specPipes[DEFAULT_SPEC_KEY] = pipeline;
       this.#supportsAsyncPipeline = typeof device.createRenderPipelineAsync === 'function';
-      this.#usingF16 = hasF16;
+      this.#usingF16 = usingF16;
       this.#vertexBuffer = vertexBuffer;
       this.#indexBuffer = indexBuffer;
       this.#instanceBuffer = instanceBuffer;
@@ -354,25 +405,15 @@ export class BuildingPass implements RenderPass {
       this.#bindGroup = null;
       this.#boundFrameUniforms = null;
       this.#paramsData.fill(Number.NaN);
+      this.#uploadedInstanceWordCount = -1;
+      this.stats.lastUploadedBytes = 0;
     } catch (err) {
-      try {
-        vertexBuffer?.destroy();
-      } catch {}
-      try {
-        indexBuffer?.destroy();
-      } catch {}
-      try {
-        instanceBuffer?.destroy();
-      } catch {}
-      try {
-        paramsBuffer?.destroy();
-      } catch {}
-      try {
-        shadows?.release();
-      } catch {}
-      try {
-        ambient?.release();
-      } catch {}
+      safeDestroy(vertexBuffer);
+      safeDestroy(indexBuffer);
+      safeDestroy(instanceBuffer);
+      safeDestroy(paramsBuffer);
+      safeRelease(shadows);
+      safeRelease(ambient);
       throw err;
     }
   }
@@ -408,6 +449,7 @@ export class BuildingPass implements RenderPass {
     this.stats.lastVisibleCount = 0;
     this.stats.lastDrawCalls = 0;
     this.stats.lastCoalesced = false;
+    this.stats.lastUploadedBytes = 0;
 
     if (
       this.#destroyed ||
@@ -428,10 +470,30 @@ export class BuildingPass implements RenderPass {
     }
 
     if (
+      !ctx?.view ||
+      !ctx.frameUniforms ||
       !Number.isFinite(ctx.width) ||
       !Number.isFinite(ctx.height) ||
       ctx.width < 1 ||
       ctx.height < 1
+    ) {
+      return;
+    }
+
+    const hifi = ctx as HifiFrameContext;
+    // BuildingPass writes depth (depthWriteEnabled: true) and does not run in PrepassPass, so
+    // it must not coalesce into TerrainPass's depthReadOnly sharedColorPass when prepassRan is
+    // true (WebGPU validation error). Writable non-prepass depth passes still coalesce (#1463).
+    const shared =
+      !hifi.prepassRan && hifi.sharedColorPass?.hasDepth && hifi.sharedColorPass.encoder
+        ? hifi.sharedColorPass
+        : undefined;
+    if (
+      !shared &&
+      (!ctx.encoder ||
+        typeof ctx.encoder.beginRenderPass !== 'function' ||
+        !ctx.colorView ||
+        !ctx.depthView)
     ) {
       return;
     }
@@ -454,13 +516,30 @@ export class BuildingPass implements RenderPass {
     const bg = this.#ensureBindGroup(this.#device, this.#layout, ctx.frameUniforms);
     if (!bg) return;
 
-    this.#device.queue.writeBuffer(
-      this.#instanceBuffer,
-      0,
-      this.#scratch.instanceData.buffer,
-      this.#scratch.instanceData.byteOffset,
-      visible * BUILDING_INSTANCE_FLOATS * 4,
-    );
+    const wordCount = visible * BUILDING_INSTANCE_FLOATS;
+    let instanceDirty = this.#uploadedInstanceWordCount !== wordCount;
+    if (!instanceDirty) {
+      for (let i = 0; i < wordCount; i++) {
+        if (this.#instanceWords[i] !== this.#uploadedInstanceWords[i]) {
+          instanceDirty = true;
+          break;
+        }
+      }
+    }
+    let uploadedBytes = 0;
+    if (instanceDirty) {
+      const byteLength = wordCount * 4;
+      this.#device.queue.writeBuffer(
+        this.#instanceBuffer,
+        0,
+        this.#scratch.instanceData.buffer,
+        this.#scratch.instanceData.byteOffset,
+        byteLength,
+      );
+      this.#uploadedInstanceWords.set(this.#instanceWords.subarray(0, wordCount));
+      this.#uploadedInstanceWordCount = wordCount;
+      uploadedBytes += byteLength;
+    }
 
     // `#paramsData` is a Float32Array: compare against f32-rounded values, or a draw distance
     // like 240 m (fadeStart 211.2 m, not exact in f32) would miss the cache every frame.
@@ -477,18 +556,13 @@ export class BuildingPass implements RenderPass {
       this.#paramsData[2] = motionScale;
       this.#paramsData[3] = 0;
       this.#device.queue.writeBuffer(this.#paramsBuffer, 0, this.#paramsData);
+      uploadedBytes += BUILDING_PARAMS_BYTES;
     }
+    this.stats.lastUploadedBytes = uploadedBytes;
 
     this.#shadows.flush();
     const activePipeline = this.#resolvePipeline(visible, this.#pipeline);
 
-    const hifi = ctx as HifiFrameContext;
-
-    // BuildingPass writes depth (depthWriteEnabled: true) and does not run in PrepassPass, so
-    // it must not coalesce into TerrainPass's depthReadOnly sharedColorPass when prepassRan is
-    // true (WebGPU validation error). Writable non-prepass depth passes still coalesce (#1463).
-    const shared =
-      !hifi.prepassRan && hifi.sharedColorPass?.hasDepth ? hifi.sharedColorPass : undefined;
     let pass: GPURenderPassEncoder | null = null;
     let drawCalls = 0;
     try {
@@ -684,25 +758,15 @@ export class BuildingPass implements RenderPass {
     this.#resolveDestroyWaiter?.();
     this.#resolveDestroyWaiter = null;
     this.#destroyWaiter = null;
-    try {
-      this.#vertexBuffer?.destroy();
-    } catch {}
-    try {
-      this.#indexBuffer?.destroy();
-    } catch {}
-    try {
-      this.#instanceBuffer?.destroy();
-    } catch {}
-    try {
-      this.#paramsBuffer?.destroy();
-    } catch {}
-    try {
-      this.#shadows?.release();
-    } catch {}
-    try {
-      this.#ambient?.release();
-    } catch {}
+    safeDestroy(this.#vertexBuffer);
+    safeDestroy(this.#indexBuffer);
+    safeDestroy(this.#instanceBuffer);
+    safeDestroy(this.#paramsBuffer);
+    safeRelease(this.#shadows);
+    safeRelease(this.#ambient);
     this.#paramsData.fill(Number.NaN);
+    this.#uploadedInstanceWordCount = -1;
+    this.stats.lastUploadedBytes = 0;
     this.#vertexBuffer = null;
     this.#indexBuffer = null;
     this.#instanceBuffer = null;

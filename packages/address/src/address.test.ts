@@ -185,13 +185,42 @@ describe('overrides', () => {
   it('ignores unknown parameters', () => {
     expect(formatAddress(ok('/r/x?utm_source=chat&t=0.5'))).toBe('/r/x?t=0.5');
   });
+
+  it('parses and canonically formats ?ends=rim|caps and ?bands=<1 | even 2..12>, omitting defaults (#2219)', () => {
+    const banded = ok('/r/island-three?ends=caps&bands=6');
+    expect(banded.overrides).toEqual({ ends: 'caps', bands: 6 });
+    expect(formatAddress(banded)).toBe('/r/island-three?ends=caps&bands=6');
+
+    const capped = ok('/w/island-three/tavu-mirel/1.5,-0.5?ends=caps&bands=1');
+    expect(capped.overrides).toEqual({ ends: 'caps' });
+    expect(formatAddress(capped)).toBe('/w/island-three/tavu-mirel/1.5,-0.5?ends=caps');
+
+    // Explicit defaults match untouched open rings cleanly with no overrides emitted.
+    expect(ok('/r/amber-hollow?ends=rim&bands=1')).toEqual(ok('/r/amber-hollow'));
+    expect(formatAddress(ok('/r/amber-hollow?ends=rim&bands=1'))).toBe('/r/amber-hollow');
+    expect(
+      formatAddress({
+        ring: 'amber-hollow',
+        overrides: { ends: 'rim', bands: 1 },
+        flags: [],
+      }),
+    ).toBe('/r/amber-hollow');
+
+    for (const b of [2, 4, 6, 8, 10, 12] as const) {
+      const a = ok(`/r/cyl?ends=caps&bands=${b}`);
+      expect(a.overrides).toEqual({ ends: 'caps', bands: b });
+      expect(formatAddress(a)).toBe(`/r/cyl?ends=caps&bands=${b}`);
+    }
+  });
 });
 
 describe('canonical form', () => {
   it('orders parameters t, look, alt, gen, overrides, flags', () => {
-    const a = ok('/r/x?flags=b,a&star=red&g=1&gen=2&alt=10&look=90,0&t=0.25&class=small');
+    const a = ok(
+      '/r/x?flags=b,a&bands=6&ends=caps&star=red&g=1&gen=2&alt=10&look=90,0&t=0.25&class=small',
+    );
     expect(formatAddress(a)).toBe(
-      '/r/x?t=0.25&look=90,0&alt=10&gen=2&class=small&g=1&star=red&flags=a,b',
+      '/r/x?t=0.25&look=90,0&alt=10&gen=2&class=small&g=1&star=red&ends=caps&bands=6&flags=a,b',
     );
   });
 
@@ -309,6 +338,8 @@ describe('round trip', () => {
     if (maybe(rand)) {
       o.starClass = pick(rand, ['yellow', 'orange', 'red', 'white', 'binary', 'blue-giant']);
     }
+    if (maybe(rand)) o.ends = 'caps';
+    if (maybe(rand)) o.bands = pick(rand, [2, 4, 6, 8, 10, 12]);
     if (maybe(rand)) a.flags = ['debug', 'perf', 'no-squares'].filter(() => maybe(rand)).sort();
     return a;
   }

@@ -2,7 +2,11 @@ import { ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it, vi } from 'vitest';
 import type { App, AppOptions, AppRingUpdate } from '../app.ts';
 import craftBoostGatesFlag, { CRAFT_BOOST_GATES_FLAG } from '../flags/craft-boost-gates.ts';
-import { attachCraftBoostGates, shouldIgnoreBoostGateKeyEvent } from './boot.ts';
+import {
+  attachCraftBoostGates,
+  CRAFT_BOOST_GATES_CSS,
+  shouldIgnoreBoostGateKeyEvent,
+} from './boot.ts';
 import type { CraftBoostGatesSender } from './render-bridge.ts';
 
 interface FakeNode {
@@ -347,6 +351,74 @@ describe('craft-boost-gates boot (#5106 guards & lazy flag)', () => {
     expect(typeof stopApply).toBe('function');
     stopApply?.();
     cleanupConfig?.();
-    await new Promise((r) => setTimeout(r, 25));
+    await import('./boot.ts');
+    for (let i = 0; i < 6; i++) await Promise.resolve();
+  });
+
+  it('exports 5 Clean View + mobile CSS, ref-counts <style> teardown, pauses rAF on hidden tab, and guards array opts', () => {
+    expect(CRAFT_BOOST_GATES_CSS).toContain('html.aw-clean .aw-cbg-toast');
+    expect(CRAFT_BOOST_GATES_CSS).toContain('body.aw-clean .aw-cbg-toast');
+    expect(CRAFT_BOOST_GATES_CSS).toContain('.aw-clean .aw-cbg-toast');
+    expect(CRAFT_BOOST_GATES_CSS).toContain('.aw-ui.aw-clean .aw-cbg-toast');
+    expect(CRAFT_BOOST_GATES_CSS).toContain('body:has(.aw-ui.aw-clean) .aw-cbg-toast');
+    expect(CRAFT_BOOST_GATES_CSS).toContain('100dvw');
+    expect(CRAFT_BOOST_GATES_CSS).toContain('min-height: 36px');
+    expect(CRAFT_BOOST_GATES_CSS).not.toContain('!important');
+    expect(CRAFT_BOOST_GATES_CSS.indexOf('max-width: 680px')).toBeLessThan(
+      CRAFT_BOOST_GATES_CSS.indexOf('forced-colors: active'),
+    );
+
+    const dom = createFakeDom();
+    let hidden = false;
+    const visListeners = new Set<() => void>();
+    Object.defineProperty(dom.doc, 'hidden', { get: () => hidden, configurable: true });
+    (dom.doc as unknown as Record<string, unknown>).addEventListener = (
+      type: string,
+      fn: () => void,
+    ) => {
+      if (type === 'visibilitychange') visListeners.add(fn);
+    };
+    (dom.doc as unknown as Record<string, unknown>).removeEventListener = (
+      type: string,
+      fn: () => void,
+    ) => {
+      if (type === 'visibilitychange') visListeners.delete(fn);
+    };
+
+    let rafCount = 0;
+    let cancelCount = 0;
+    const fakeWin = makeFakeWin();
+    (fakeWin.win as unknown as Record<string, unknown>).requestAnimationFrame = () => {
+      rafCount += 1;
+      return rafCount;
+    };
+    (fakeWin.win as unknown as Record<string, unknown>).cancelAnimationFrame = () => {
+      cancelCount += 1;
+    };
+
+    const { app } = makeFakeApp();
+    // Guard array opts cleanly.
+    const arrCtrl = attachCraftBoostGates(app, [] as never);
+    arrCtrl.stop();
+
+    const c1 = attachCraftBoostGates(app, { doc: dom.doc, win: fakeWin.win });
+    const c2 = attachCraftBoostGates(app, { doc: dom.doc, win: fakeWin.win });
+    expect(dom.head.children.length).toBe(1);
+    expect(rafCount).toBe(2);
+
+    hidden = true;
+    for (const fn of visListeners) fn();
+    expect(cancelCount).toBe(2);
+
+    hidden = false;
+    for (const fn of visListeners) fn();
+    expect(rafCount).toBe(4);
+
+    // Ref-counted style stays mounted while c2 lives, removed when c2 stops.
+    c1.stop();
+    expect(dom.head.children.length).toBe(1);
+    c2.stop();
+    expect(dom.head.children.length).toBe(0);
+    expect(visListeners.size).toBe(0);
   });
 });

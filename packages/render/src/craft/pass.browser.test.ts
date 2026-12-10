@@ -2,15 +2,25 @@
 // Verifies WGSL compilation, off-flag exclusion, unmounted 0-draw fast path, flycycle & ship
 // pixel output within <= 14% bottom occlusion (0% center sightline occlusion), vacuum Mach fade,
 // sharedColorPass coalescing, and clean init/destroy GPU resource parity.
-import { CRAFT_FLAG, type CraftTelemetry, type RenderPass } from '@arcward/core';
+import {
+  CRAFT_FLAG,
+  type CraftTelemetry,
+  emptyViewState,
+  FRAME_UNIFORM_FLOATS,
+  FRAME_UNIFORMS_BYTES,
+  type RenderPass,
+  writeFrameUniforms,
+} from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
+import { invert, mat4, viewProjection } from '../frame/camera.ts';
+import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { discoverPasses, enabledPasses } from '../frame/passes.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
-import createCraftPass, { type CraftPass, flag } from './pass.ts';
+import { CRAFT_HDR_CAP, CraftPass, createCraftPass, flag } from './pass.ts';
 
 let cachedSoftware: boolean | undefined;
 async function isSoftware(): Promise<boolean> {
@@ -527,6 +537,200 @@ describe('CraftPass (WebGPU, #331)', () => {
     );
     if (!sw) {
       expect(budget.normalisedMs).toBeLessThan(2.5);
+    }
+  });
+
+  it('clamps extreme 1e6 and NaN/+Inf sunColor without f16 overflow or NaN pixels and hits 0-byte steady-state reducedMotion uploads on rgba16float', async (t) => {
+    const adapter = await navigator.gpu?.requestAdapter();
+    if (!adapter) return t.skip();
+    const requiredFeatures: GPUFeatureName[] = [];
+    if (adapter.features.has('shader-f16')) requiredFeatures.push('shader-f16');
+    const device = await adapter.requestDevice({ requiredFeatures });
+    const errors: string[] = [];
+    device.addEventListener('uncapturederror', (e) => errors.push(e.error.message));
+
+    const W = 128;
+    const H = 72;
+    const ring = debugRing();
+    const color = device.createTexture({
+      size: [W, H],
+      format: 'rgba16float',
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+    });
+    const frameUniforms = device.createBuffer({
+      size: FRAME_UNIFORMS_BYTES,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    const bytesPerRow = Math.ceil((W * 8) / 256) * 256;
+    const readBuf = device.createBuffer({
+      size: bytesPerRow * H,
+      usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+    });
+
+    const halfToFloat = (h: number): number => {
+      const s = h & 0x8000 ? -1 : 1;
+      const e = (h >> 10) & 0x1f;
+      const f = h & 0x3ff;
+      if (e === 0) return s * 2 ** -14 * (f / 1024);
+      if (e === 31) return f ? Number.NaN : s * Number.POSITIVE_INFINITY;
+      return s * 2 ** (e - 15) * (1 + f / 1024);
+    };
+
+    const pass = new CraftPass({ reducedMotion: true });
+    try {
+      await pass.init(device, ring);
+      expect(pass.usingF16).toBe(device.features.has('shader-f16'));
+      expect(pass.lastUsedF16).toBe(pass.usingF16);
+
+      pass.setCraftState(
+        makeTelemetry({
+          tier: 'ship',
+          mounted: true,
+          speedMps: 520,
+          altAglM: 120,
+          airDensity: 1,
+          boostActive: true,
+          rollRad: 0,
+        }),
+      );
+
+      const view = emptyViewState();
+      view.s = 100;
+      view.h = 120;
+      view.fovRad = 1.1;
+      const vp = mat4();
+      const ivp = mat4();
+      viewProjection(view.yaw, view.pitch, 1.1, W / H, vp);
+      invert(vp, ivp);
+      const uData = new Float32Array(FRAME_UNIFORM_FLOATS);
+
+      const encodeAndRead = async (
+        sunColor: [number, number, number, number],
+        sunVis: number,
+        timeS: number,
+      ): Promise<Float32Array> => {
+        writeFrameUniforms(
+          {
+            viewProj: vp,
+            invViewProj: ivp,
+            originToCamera: [0, 0, 0, 120],
+            ring: [ring.radiusM, ring.widthM, 0, 1],
+            cameraRing: [0, 0, 120, 0],
+            sunDir: [0.35, 0.72, 0.6, sunVis],
+            sunColor,
+            light: new Float32Array(16),
+            viewport: [W, H, 1 / W, 1 / H],
+            time: [timeS, 0.5, 0, 1],
+          },
+          uData,
+        );
+        device.queue.writeBuffer(frameUniforms, 0, uData);
+        const enc = device.createCommandEncoder();
+        enc
+          .beginRenderPass({
+            colorAttachments: [
+              {
+                view: color.createView(),
+                loadOp: 'clear',
+                storeOp: 'store',
+                clearValue: { r: 0, g: 0, b: 0, a: 1 },
+              },
+            ],
+          })
+          .end();
+        pass.encode({
+          device,
+          encoder: enc,
+          colorView: color.createView(),
+          depthView: undefined as unknown as GPUTextureView,
+          frameUniforms,
+          view,
+          origin: { absS: 100, u: 0, h: 0 },
+          ring,
+          timeS,
+          quality: 'high',
+          width: W,
+          height: H,
+        } as HifiFrameContext);
+        enc.copyTextureToBuffer(
+          { texture: color },
+          { buffer: readBuf, bytesPerRow },
+          { width: W, height: H },
+        );
+        device.queue.submit([enc.finish()]);
+        await readBuf.mapAsync(GPUMapMode.READ);
+        const src = new Uint8Array(readBuf.getMappedRange());
+        const packed = new Uint8Array(W * H * 8);
+        for (let y = 0; y < H; y++) {
+          packed.set(src.subarray(y * bytesPerRow, y * bytesPerRow + W * 8), y * W * 8);
+        }
+        readBuf.unmap();
+        return Float32Array.from(new Uint16Array(packed.buffer), halfToFloat);
+      };
+
+      // Warm up exponential ramps (boostRamp tau=0.28s) to Float32 steady state.
+      for (let i = 0; i < 240; i++) {
+        const enc = device.createCommandEncoder();
+        pass.encode({
+          device,
+          encoder: enc,
+          colorView: color.createView(),
+          depthView: undefined as unknown as GPUTextureView,
+          frameUniforms,
+          view,
+          origin: { absS: 100, u: 0, h: 0 },
+          ring,
+          timeS: 1 + i / 60,
+          quality: 'high',
+          width: W,
+          height: H,
+        } as HifiFrameContext);
+        device.queue.submit([enc.finish()]);
+      }
+      await pass.waitForPendingPipelines();
+
+      // 1. Extreme 1e6 star radiance (>> f16 max 65504) must remain strictly finite <= CRAFT_HDR_CAP.
+      const extreme = await encodeAndRead([1e6, 5e5, 2.5e5, 0.0047], 1, 10);
+      let litPixels = 0;
+      for (let i = 0; i < extreme.length; i += 4) {
+        const r = extreme[i] as number;
+        const g = extreme[i + 1] as number;
+        const b = extreme[i + 2] as number;
+        const a = extreme[i + 3] as number;
+        expect(Number.isFinite(r)).toBe(true);
+        expect(Number.isFinite(g)).toBe(true);
+        expect(Number.isFinite(b)).toBe(true);
+        expect(Number.isFinite(a)).toBe(true);
+        expect(r).toBeGreaterThanOrEqual(0);
+        expect(g).toBeGreaterThanOrEqual(0);
+        expect(b).toBeGreaterThanOrEqual(0);
+        expect(Math.max(r, g, b)).toBeLessThanOrEqual(CRAFT_HDR_CAP + 0.05);
+        if (Math.max(r, g, b) > 0.05) litPixels++;
+      }
+      expect(litPixels).toBeGreaterThan(80);
+
+      // 2. Poisoned NaN/+Inf/-100 sunColor & NaN sunVis -> 100% finite non-negative & 0-byte steady-state upload.
+      const poisoned = await encodeAndRead(
+        [Number.NaN, Number.POSITIVE_INFINITY, -100, 0.0047],
+        Number.NaN,
+        70,
+      );
+      expect(pass.lastUploadedBytes).toBe(0);
+      for (let i = 0; i < poisoned.length; i++) {
+        expect(Number.isFinite(poisoned[i])).toBe(true);
+        expect(poisoned[i]).toBeGreaterThanOrEqual(0);
+      }
+
+      await device.queue.onSubmittedWorkDone();
+      expect(errors).toEqual([]);
+    } finally {
+      pass.destroy();
+      expect(pass.usingF16).toBe(false);
+      expect(pass.lastUsedF16).toBe(false);
+      readBuf.destroy();
+      frameUniforms.destroy();
+      color.destroy();
+      device.destroy();
     }
   });
 });

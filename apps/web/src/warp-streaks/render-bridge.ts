@@ -8,6 +8,7 @@ import { ringKey } from '@arcward/ringspec';
 export const WARP_STREAKS_PORT_KEY = '__arcwardWarpStreaksPort';
 export const WARP_STREAKS_MAX_SPEED_MPS = 50_000;
 export const WARP_STREAKS_MAX_BOOST = 1.5;
+export const MAX_WARP_STREAKS_RING_KEY_CHARS = 256;
 
 export type WarpStreaksMoveMode = 'walk' | 'glide' | 'flycycle' | 'ship' | 'swim';
 
@@ -77,7 +78,7 @@ function clampFinite(value: unknown, lo: number, hi: number, fallback: number): 
 }
 
 function safeRingKey(spec: RingSpec | null | undefined): RingKey | null {
-  if (!spec || typeof spec !== 'object') return null;
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return null;
   try {
     return ringKey(spec);
   } catch {
@@ -85,43 +86,52 @@ function safeRingKey(spec: RingSpec | null | undefined): RingKey | null {
   }
 }
 
+function ownProp<T>(obj: Record<string, unknown>, key: string): T | undefined {
+  return Object.hasOwn(obj, key) ? (obj[key] as T) : undefined;
+}
+
 /** Sanitizes incoming motion telemetry before passing to `WarpStreaksPass.setMotionState`. */
 export function sanitizeWarpStreaksMotion(raw: unknown): WarpStreaksMotionInput {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return { speedMps: 0, boost: 0, underground: false };
   }
-  const m = raw as Partial<WarpStreaksMotionInput>;
+  const rec = raw as Record<string, unknown>;
+  const rawMode = ownProp<unknown>(rec, 'mode');
   const mode: WarpStreaksMoveMode | undefined =
-    typeof m.mode === 'string' && VALID_MODES.has(m.mode)
-      ? (m.mode as WarpStreaksMoveMode)
+    typeof rawMode === 'string' && VALID_MODES.has(rawMode)
+      ? (rawMode as WarpStreaksMoveMode)
       : undefined;
+  const rawFocusX = ownProp<unknown>(rec, 'focusOffsetX');
+  const rawFocusY = ownProp<unknown>(rec, 'focusOffsetY');
   return {
-    speedMps: clampFinite(m.speedMps, 0, WARP_STREAKS_MAX_SPEED_MPS, 0),
-    boost: clampFinite(m.boost, 0, WARP_STREAKS_MAX_BOOST, 0),
-    underground: Boolean(m.underground),
+    speedMps: clampFinite(ownProp<unknown>(rec, 'speedMps'), 0, WARP_STREAKS_MAX_SPEED_MPS, 0),
+    boost: clampFinite(ownProp<unknown>(rec, 'boost'), 0, WARP_STREAKS_MAX_BOOST, 0),
+    underground: Boolean(ownProp<unknown>(rec, 'underground')),
     ...(mode ? { mode } : {}),
-    ...(m.focusOffsetX !== undefined
-      ? { focusOffsetX: clampFinite(m.focusOffsetX, -0.12, 0.12, 0) }
-      : {}),
-    ...(m.focusOffsetY !== undefined
-      ? { focusOffsetY: clampFinite(m.focusOffsetY, -0.12, 0.12, 0) }
-      : {}),
+    ...(rawFocusX !== undefined ? { focusOffsetX: clampFinite(rawFocusX, -0.12, 0.12, 0) } : {}),
+    ...(rawFocusY !== undefined ? { focusOffsetY: clampFinite(rawFocusY, -0.12, 0.12, 0) } : {}),
   };
 }
 
-export function createWarpStreaksSender(port: MessagePort): WarpStreaksSender {
+export function createWarpStreaksSender(port: MessagePort | null | undefined): WarpStreaksSender {
   let closed = false;
   const post = (payload: WarpStreaksPortPayload): void => {
-    if (closed) return;
+    if (closed || !port) return;
     try {
       port.postMessage(payload);
     } catch {
-      // Ignore send errors on closed or torn-down ports.
+      closed = true;
     }
   };
   return {
     send(key, motion, opts) {
-      if (typeof key !== 'string' || key.length === 0) return;
+      if (
+        typeof key !== 'string' ||
+        key.length === 0 ||
+        key.length > MAX_WARP_STREAKS_RING_KEY_CHARS
+      ) {
+        return;
+      }
       post({
         type: 'setWarpMotion',
         ringKey: key,
@@ -140,7 +150,7 @@ export function createWarpStreaksSender(port: MessagePort): WarpStreaksSender {
       if (closed) return;
       closed = true;
       try {
-        port.close();
+        port?.close();
       } catch {
         // Ignore already-closed ports.
       }
@@ -148,14 +158,15 @@ export function createWarpStreaksSender(port: MessagePort): WarpStreaksSender {
   };
 }
 
-function isWarpStreaksPortMessage(raw: unknown): raw is WarpStreaksPortMessage {
+export function isWarpStreaksPortMessage(raw: unknown): raw is WarpStreaksPortMessage {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
-  const candidate = raw as Partial<WarpStreaksPortMessage>;
+  const rec = raw as Record<string, unknown>;
+  const port = ownProp<unknown>(rec, 'port');
   return (
-    Object.hasOwn(candidate, WARP_STREAKS_PORT_KEY) &&
-    candidate.__arcwardWarpStreaksPort === true &&
-    Boolean(candidate.port) &&
-    typeof (candidate.port as MessagePort).addEventListener === 'function'
+    Object.hasOwn(rec, WARP_STREAKS_PORT_KEY) &&
+    rec[WARP_STREAKS_PORT_KEY] === true &&
+    Boolean(port) &&
+    typeof (port as Partial<MessagePort>).addEventListener === 'function'
   );
 }
 
@@ -195,19 +206,24 @@ export function attachWarpStreaksRenderBridge(
   };
 
   const onPortMessage = (ev: MessageEvent): void => {
-    const raw = ev?.data as Partial<WarpStreaksPortPayload> | null | undefined;
+    const raw = ev?.data;
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
-    if (raw.type === 'clear') {
-      if (typeof raw.ringKey === 'string' && lastRingKey && raw.ringKey !== lastRingKey) return;
+    const rec = raw as Record<string, unknown>;
+    const msgType = ownProp<unknown>(rec, 'type');
+    if (msgType === 'clear') {
+      const targetKey = ownProp<unknown>(rec, 'ringKey');
+      if (targetKey !== undefined && typeof targetKey !== 'string') return;
+      if (typeof targetKey === 'string' && lastRingKey && targetKey !== lastRingKey) return;
       lastMotion = { speedMps: 0, boost: 0, underground: false };
       lastRingKey = null;
       lastEnabled = false;
       pushToPass();
       return;
     }
-    if (raw.type === 'setReducedMotion') {
-      if (typeof raw.reducedMotion === 'boolean') {
-        lastReducedMotion = raw.reducedMotion;
+    if (msgType === 'setReducedMotion') {
+      const nextRm = ownProp<unknown>(rec, 'reducedMotion');
+      if (typeof nextRm === 'boolean') {
+        lastReducedMotion = nextRm;
         for (const taker of takers) {
           try {
             taker.setReducedMotion?.(lastReducedMotion);
@@ -218,14 +234,22 @@ export function attachWarpStreaksRenderBridge(
       }
       return;
     }
-    if (raw.type !== 'setWarpMotion') return;
-    if (typeof raw.ringKey !== 'string' || raw.ringKey.length === 0) return;
-    if (activeRingKey !== null && raw.ringKey !== activeRingKey) return;
-    lastRingKey = raw.ringKey;
-    lastMotion = sanitizeWarpStreaksMotion(raw.motion);
-    if (typeof raw.enabled === 'boolean') lastEnabled = raw.enabled;
-    else lastEnabled = true;
-    if (typeof raw.reducedMotion === 'boolean') lastReducedMotion = raw.reducedMotion;
+    if (msgType !== 'setWarpMotion') return;
+    const nextKey = ownProp<unknown>(rec, 'ringKey');
+    if (
+      typeof nextKey !== 'string' ||
+      nextKey.length === 0 ||
+      nextKey.length > MAX_WARP_STREAKS_RING_KEY_CHARS
+    ) {
+      return;
+    }
+    if (activeRingKey !== null && nextKey !== activeRingKey) return;
+    lastRingKey = nextKey;
+    lastMotion = sanitizeWarpStreaksMotion(ownProp<unknown>(rec, 'motion'));
+    const nextEnabled = ownProp<unknown>(rec, 'enabled');
+    lastEnabled = typeof nextEnabled === 'boolean' ? nextEnabled : true;
+    const nextRm = ownProp<unknown>(rec, 'reducedMotion');
+    if (typeof nextRm === 'boolean') lastReducedMotion = nextRm;
     pushToPass();
   };
 
@@ -248,18 +272,24 @@ export function attachWarpStreaksRenderBridge(
     }
   };
 
-  scope.addEventListener('message', (ev: MessageEvent) => {
-    if (isWarpStreaksPortMessage(ev?.data)) {
-      bindPort(ev.data.port);
-    }
-  });
+  try {
+    scope?.addEventListener?.('message', (ev: MessageEvent) => {
+      if (isWarpStreaksPortMessage(ev?.data)) {
+        bindPort(ev.data.port);
+      }
+    });
+  } catch {
+    // Isolate non-standard worker scopes.
+  }
 
-  const baseOnInit = baseHooks.onInit;
-  const baseOnRing = baseHooks.onRing;
-  const baseOnPasses = baseHooks.onPasses;
+  const safeHooks: RenderWorkerHooks =
+    baseHooks && typeof baseHooks === 'object' && !Array.isArray(baseHooks) ? baseHooks : {};
+  const baseOnInit = typeof safeHooks.onInit === 'function' ? safeHooks.onInit : undefined;
+  const baseOnRing = typeof safeHooks.onRing === 'function' ? safeHooks.onRing : undefined;
+  const baseOnPasses = typeof safeHooks.onPasses === 'function' ? safeHooks.onPasses : undefined;
 
   return {
-    ...baseHooks,
+    ...safeHooks,
     ...(baseOnInit ? { onInit: (init) => baseOnInit(init) } : {}),
     onRing(spec: RingSpec) {
       activeRingKey = safeRingKey(spec);

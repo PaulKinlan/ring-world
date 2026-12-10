@@ -1,4 +1,4 @@
-import { type FrameContext, fromAbsS, PASS_ORDER, type RingSpec } from '@arcward/core';
+import { type FrameContext, fromAbsS, PASS_ORDER, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
@@ -6,12 +6,16 @@ import { discoverPasses, enabledPasses } from '../frame/passes.ts';
 import {
   createLandingBeaconPackScratch,
   evaluateLandingSlope,
+  isLandingBeaconPosInOneillWindow,
   LANDING_BEACONS_UNIFORM_FLOATS,
+  landingBeaconsOneillBandPairCount,
   MAX_LANDING_BEACONS,
   packLandingBeaconsInto,
 } from './beacons.ts';
-import createLandingBeaconsPass, {
+import createLandingBeaconsPassDefault, {
+  createLandingBeaconsPass,
   flag,
+  LANDING_BEACONS_HDR_CAP,
   LANDING_BEACONS_PASS_ORDER,
   LANDING_BEACONS_SHADER_F16_WGSL,
   LANDING_BEACONS_SHADER_WGSL,
@@ -86,7 +90,7 @@ describe('LandingBeaconsPass (?flags=landing-beacons)', () => {
     vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
     vi.stubGlobal('GPUBufferUsage', { UNIFORM: 0x40, COPY_DST: 0x08 });
     try {
-      const pass = createLandingBeaconsPass() as LandingBeaconsPass;
+      const pass = createLandingBeaconsPassDefault() as LandingBeaconsPass;
       const { device, buffers, writeBuffer } = makeFakeDevice();
       const ring = debugRing();
       await pass.init(device, ring);
@@ -249,7 +253,7 @@ describe('LandingBeaconsPass (?flags=landing-beacons)', () => {
       },
     } as unknown as GPUDevice;
 
-    const pass = createLandingBeaconsPass() as LandingBeaconsPass;
+    const pass = createLandingBeaconsPassDefault() as LandingBeaconsPass;
     const ring = debugRing();
     await pass.init(device, ring);
     expect(pass.usingF16).toBe(true);
@@ -343,5 +347,159 @@ describe('LandingBeaconsPass (?flags=landing-beacons)', () => {
     pendingResolves.shift()?.({ label: 'stale' } as unknown as GPURenderPipeline);
     await pAbort;
     expect(pipeDescs.length).toBe(countBeforeAbort + 1);
+  });
+
+  it('enforces hue-preserving HDR cap, safe f16 clamps, defaulted Option B 3L+3W exclusion, named options, and 0-byte reducedMotion upload skip', async () => {
+    expect(LANDING_BEACONS_HDR_CAP).toBe(2.0);
+    for (const src of [LANDING_BEACONS_SHADER_WGSL, LANDING_BEACONS_SHADER_F16_WGSL]) {
+      expect(src).toContain('const LANDING_BEACON_HDR_CAP: f32 = 2.0;');
+      expect(src).toContain('fn clampBeaconHdr(rgb: vec3<f32>) -> vec3<f32>');
+      expect(src).toContain('vec3<f32>(64.0)');
+      expect(src).toContain('0.0, 64.0');
+      const codeOnly = src.replace(/\/\/[^\n]*/g, '').replace(/\/\*[\s\S]*?\*\//g, '');
+      expect(codeOnly).not.toMatch(/\bpow\s*\(/);
+      expect(codeOnly).not.toMatch(/\b(dFdx|dFdy|dpdx|dpdy|fwidth)\s*\(/);
+    }
+
+    const baseRing = debugRing();
+    const defaultedOptionB: RingSpec = {
+      ...baseRing,
+      ends: 'caps',
+      bands: undefined,
+      generator: 'oneill-banded-v1',
+      circumferenceM: 20_480,
+      radiusM: 3260,
+    };
+    const nanBandsOptionB = {
+      ...defaultedOptionB,
+      bands: Number.NaN,
+    } as unknown as RingSpec;
+    const explicitOptionB6: RingSpec = { ...defaultedOptionB, bands: 6 };
+    const explicitOptionB3: RingSpec = { ...defaultedOptionB, bands: 3 };
+    const optionA: RingSpec = { ...defaultedOptionB, bands: 1 };
+
+    expect(landingBeaconsOneillBandPairCount(defaultedOptionB)).toBe(3);
+    expect(landingBeaconsOneillBandPairCount(nanBandsOptionB)).toBe(3);
+    expect(landingBeaconsOneillBandPairCount(explicitOptionB6)).toBe(3);
+    expect(landingBeaconsOneillBandPairCount(explicitOptionB3)).toBe(3);
+    expect(landingBeaconsOneillBandPairCount(optionA)).toBe(0);
+    expect(landingBeaconsOneillBandPairCount(baseRing)).toBe(0);
+
+    // 3 pairs on 20,480 m => each pair is 6,826.67 m; land = [0..3413), window = [3413..6826)
+    const landPos = fromAbsS(1600, defaultedOptionB.circumferenceM, 0, 12);
+    const windowPos = fromAbsS(5120, defaultedOptionB.circumferenceM, 0, 12);
+    const wrappedWindowPos = {
+      ts0: 1,
+      s: 5120 - TILE_BASE_M,
+      u: 0,
+      h: 12,
+    };
+    const seamPos = fromAbsS(3400, defaultedOptionB.circumferenceM, 0, 12);
+
+    expect(isLandingBeaconPosInOneillWindow(defaultedOptionB, landPos)).toBe(false);
+    expect(isLandingBeaconPosInOneillWindow(defaultedOptionB, windowPos)).toBe(true);
+    expect(isLandingBeaconPosInOneillWindow(defaultedOptionB, wrappedWindowPos)).toBe(true);
+    expect(isLandingBeaconPosInOneillWindow(defaultedOptionB, seamPos)).toBe(true);
+    expect(isLandingBeaconPosInOneillWindow(optionA, windowPos)).toBe(false);
+
+    // Slope evaluator marks Option B glass skylight bays strictly 'steep' (no landing on glass).
+    const glassSlope = evaluateLandingSlope(defaultedOptionB, 5120, 0, () => 25);
+    expect(glassSlope.state).toBe('steep');
+    expect(glassSlope.slopeDeg).toBe(90);
+    const landSlope = evaluateLandingSlope(defaultedOptionB, 1600, 0, () => 25);
+    expect(landSlope.state).toBe('clear');
+
+    // Packing excludes glass-bay beacons while preserving land-strip beacons, and freezes timeS under reducedMotion.
+    const out = new Float32Array(LANDING_BEACONS_UNIFORM_FLOATS);
+    const scratch = createLandingBeaconPackScratch();
+    const res = { instanceCount: 0 };
+    packLandingBeaconsInto(
+      out,
+      scratch,
+      defaultedOptionB,
+      landPos,
+      0,
+      0,
+      42.5,
+      true,
+      [
+        { pos: windowPos, state: 'locked' },
+        { pos: landPos, state: 'clear' },
+      ],
+      res,
+    );
+    expect(res.instanceCount).toBe(1);
+    expect(out[3]).toBe(0); // frozen timeS when reducedMotion === true
+
+    // Named factory options + usingF16 / lastUsedF16 reset + 0-byte reducedMotion upload dedup.
+    const pass = createLandingBeaconsPass({ active: false, reducedMotion: true });
+    expect(pass.active).toBe(false);
+    expect(pass.reducedMotion).toBe(true);
+
+    const { device, writeBuffer } = makeFakeDevice();
+    (device as unknown as { features: Set<string> }).features = new Set(['shader-f16']);
+    await pass.init(device, defaultedOptionB);
+    expect(pass.usingF16).toBe(true);
+    expect(pass.lastUsedF16).toBe(true);
+
+    pass.setActive(true);
+    pass.setBeacons([{ pos: landPos, state: 'locked' }]);
+    const drawCtx = {
+      device,
+      encoder: {
+        beginRenderPass: () => ({
+          setViewport: vi.fn(),
+          setScissorRect: vi.fn(),
+          setPipeline: vi.fn(),
+          setBindGroup: vi.fn(),
+          draw: vi.fn(),
+          end: vi.fn(),
+        }),
+      },
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      quality: 'high',
+      width: 640,
+      height: 360,
+      timeS: 10,
+      view: {
+        ts0: landPos.ts0,
+        s: landPos.s - 80,
+        u: 0,
+        h: 40,
+        yaw: 0,
+        pitch: 0,
+        fovRad: 1.1,
+        mode: 'fly',
+      },
+    } as unknown as FrameContext;
+
+    pass.encode(drawCtx);
+    expect(pass.lastInstanceCount).toBe(1);
+    expect(pass.lastUploadedBytes).toBeGreaterThan(0);
+    expect(writeBuffer).toHaveBeenCalledTimes(1);
+
+    // Second frame with advancing timeS under reducedMotion === true uploads 0 bytes!
+    pass.encode({ ...drawCtx, timeS: 70 } as unknown as FrameContext);
+    expect(pass.lastInstanceCount).toBe(1);
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(writeBuffer).toHaveBeenCalledTimes(1);
+
+    // Turning reducedMotion off immediately resumes uniform upload.
+    pass.setReducedMotion(false);
+    pass.encode({ ...drawCtx, timeS: 71 } as unknown as FrameContext);
+    expect(pass.lastUploadedBytes).toBeGreaterThan(0);
+    expect(writeBuffer).toHaveBeenCalledTimes(2);
+
+    // Context ring override with only glass-bay beacons fast-skips cleanly.
+    pass.setBeacons([{ pos: windowPos, state: 'locked' }]);
+    pass.encode({ ...drawCtx, ring: defaultedOptionB } as unknown as FrameContext);
+    expect(pass.lastInstanceCount).toBe(0);
+    expect(pass.lastSkipReason).toBe('none-in-range');
+
+    pass.destroy();
+    expect(pass.usingF16).toBe(false);
+    expect(pass.lastUsedF16).toBe(false);
   });
 });

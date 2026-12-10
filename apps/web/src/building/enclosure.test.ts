@@ -2,16 +2,20 @@ import type { RingPos, RingSpec } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { ringSpecFromName } from '@arcward/ringspec';
 import { listWorldGenerators } from '@arcward/worldgen';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { App } from '../app.ts';
+import { computeBuildingAcoustics, computeBuildingPartPan } from './audio.ts';
 import {
   attachBuildingBridge,
   BUILDING_BIOME_HINTS,
   BUILDING_HINT_GENERATORS,
+  BUILDING_HOWTO_HINT,
   BUILDING_V3_CSS,
   BUILDING_V3_STYLE_ID,
   classifyBuildingOptionBStrip,
+  hasCuratedBuildingBiomeHint,
   resolveBuildingBiomeMaterialHint,
+  resolveBuildingPanelKeyAction,
   shouldCloseBuildingOnEscape,
   shouldIgnoreBuildingHotkey,
 } from './boot.ts';
@@ -23,9 +27,15 @@ import {
   resolveBuildingOptionBPairCount,
   resolveBuildingOptionBStripCount,
   validateBuildingPlacement,
+  wrapBuildingAbsS,
 } from './enclosure.ts';
-import type { BuildingStore } from './store.ts';
-import type { BuildingHudDetail } from './types.ts';
+import {
+  type BuildingStore,
+  createBrowserBuildingStore,
+  MAX_BUILDING_SAVE_BYTES,
+  sanitizeBuildingRecord,
+} from './store.ts';
+import { BUILDING_ACTION_EVENT, type BuildingHudDetail } from './types.ts';
 
 class MockDoc extends EventTarget {
   readonly documentElement = { classList: { contains: () => false } };
@@ -314,15 +324,19 @@ describe('apps/web/src/building/enclosure (M5 Modular Shelter v2)', () => {
     expect(classifyBuildingOptionBStrip(oneillOptionA, glassPos).anchorLabel).toContain('Option A');
   });
 
-  it('provides curated biome material hints across >= 24 live + upcoming generators plus future fallback (#5185)', () => {
+  it('provides curated 26/26 architectural biome palettes, prototype safety, omitted-generator O’Neill inference & 27+ fallback (#5185, #5486)', () => {
     const live = listWorldGenerators();
-    expect(live.length).toBeGreaterThanOrEqual(24);
-    expect(BUILDING_HINT_GENERATORS.length).toBeGreaterThanOrEqual(26);
+    expect(live.length).toBe(26);
+    expect(BUILDING_HINT_GENERATORS.length).toBe(26);
 
     for (const gen of live) {
+      expect(hasCuratedBuildingBiomeHint(gen.id)).toBe(true);
       const hint = resolveBuildingBiomeMaterialHint({ generator: gen.id });
       expect(hint.generator).toBe(gen.id);
       expect(hint.biomeName.length).toBeGreaterThan(2);
+      expect(hint.paletteName.length).toBeGreaterThan(4);
+      expect(hint.starterKit.length).toBe(3);
+      expect([0, 90, 180, 270]).toContain(hint.recommendedYawDeg);
       expect(hint.materialHint.length).toBeGreaterThan(12);
     }
 
@@ -335,65 +349,400 @@ describe('apps/web/src/building/enclosure (M5 Modular Shelter v2)', () => {
       'redwood-calderas-v1',
       'oneill-banded-v1',
     ]) {
-      expect(BUILDING_BIOME_HINTS[slug]).toBeDefined();
+      expect(Object.hasOwn(BUILDING_BIOME_HINTS, slug)).toBe(true);
     }
 
+    // Prototype-pollution safety: inherited Object.prototype keys never match curated table.
+    for (const protoKey of ['toString', 'constructor', '__proto__', 'valueOf']) {
+      expect(hasCuratedBuildingBiomeHint(protoKey)).toBe(false);
+      const fallback = resolveBuildingBiomeMaterialHint({ generator: protoKey });
+      expect(fallback.generator).toBe(protoKey);
+      expect(fallback.recommendedPart).toBe('stone-wall');
+    }
+
+    // Omitted-generator closed O'Neill cylinder inference (Option B vs Option A).
+    expect(
+      resolveBuildingBiomeMaterialHint({ generator: undefined, ends: 'caps', bands: 6 }).generator,
+    ).toBe('oneill-banded-v1');
+    expect(
+      resolveBuildingBiomeMaterialHint({ generator: undefined, ends: 'caps', bands: 1 }).generator,
+    ).toBe('oneill-habitat-v1');
+
+    // Deterministic future 27+ generator fallback.
     const future = resolveBuildingBiomeMaterialHint({ generator: 'amber-glacier-v9' });
     expect(future.generator).toBe('amber-glacier-v9');
     expect(future.biomeName).toBe('Amber Glacier');
+    expect(future.paletteName).toBe('Amber Glacier Field Kit');
+    expect(future.starterKit.length).toBe(3);
     expect(future.materialHint).toContain('Amber Glacier');
   });
 
-  it('guards Shift+B with body.aw-clean, NO_ACTIVE_DOC Escape, and forced-colors CSS hygiene (#5185)', () => {
+  it('resolves tactile open-panel keyboard actions (B/R/[/]/Ctrl+Z/Backspace), LIFO undo, biome preset, and CSS hygiene (#5185, #5486)', () => {
     const cleanBodyDoc = new MockDoc();
     cleanBodyDoc.body = { classList: { contains: (cls: string) => cls === 'aw-clean' } };
+    const normalDoc = new MockDoc();
 
-    const shiftB = {
-      code: 'KeyB',
-      key: 'B',
-      shiftKey: true,
-      ctrlKey: false,
-      metaKey: false,
-      altKey: false,
-      repeat: false,
-      defaultPrevented: false,
-      isComposing: false,
-      keyCode: 66,
-      target: null,
-    } as unknown as KeyboardEvent;
+    const mkKey = (over: Record<string, unknown> = {}) =>
+      ({
+        code: 'KeyB',
+        key: 'b',
+        shiftKey: false,
+        ctrlKey: false,
+        metaKey: false,
+        altKey: false,
+        repeat: false,
+        defaultPrevented: false,
+        isComposing: false,
+        keyCode: 66,
+        target: null,
+        ...over,
+      }) as unknown as KeyboardEvent;
 
-    expect(shouldIgnoreBuildingHotkey(shiftB, new MockDoc() as unknown as Document)).toBe(false);
+    const shiftB = mkKey({ shiftKey: true, key: 'B' });
+    expect(shouldIgnoreBuildingHotkey(shiftB, normalDoc as unknown as Document)).toBe(false);
     expect(shouldIgnoreBuildingHotkey(shiftB, cleanBodyDoc as unknown as Document)).toBe(true);
     expect(
       shouldIgnoreBuildingHotkey(
-        { ...shiftB, keyCode: 229 } as unknown as KeyboardEvent,
-        new MockDoc() as unknown as Document,
+        mkKey({ shiftKey: true, keyCode: 229 }),
+        normalDoc as unknown as Document,
       ),
     ).toBe(true);
 
-    // NO_ACTIVE_DOC editable guard on Escape
-    const escInput = {
-      code: 'Escape',
-      key: 'Escape',
-      shiftKey: false,
-      ctrlKey: false,
-      metaKey: false,
-      altKey: false,
-      repeat: false,
-      defaultPrevented: false,
-      isComposing: false,
-      keyCode: 27,
-      target: { tagName: 'INPUT', type: 'text' },
-    } as unknown as KeyboardEvent;
-    expect(shouldCloseBuildingOnEscape(escInput, new MockDoc() as unknown as Document)).toBe(false);
+    // Open-panel actions: B place, R rotate, [ / ] cycle, Ctrl/Cmd+Z or Backspace undo.
+    expect(
+      resolveBuildingPanelKeyAction(mkKey({ code: 'KeyB' }), normalDoc as unknown as Document),
+    ).toBe('place');
+    expect(
+      resolveBuildingPanelKeyAction(mkKey({ code: 'KeyR' }), normalDoc as unknown as Document),
+    ).toBe('rotate');
+    expect(
+      resolveBuildingPanelKeyAction(
+        mkKey({ code: 'BracketLeft' }),
+        normalDoc as unknown as Document,
+      ),
+    ).toBe('prev-part');
+    expect(
+      resolveBuildingPanelKeyAction(
+        mkKey({ code: 'BracketRight' }),
+        normalDoc as unknown as Document,
+      ),
+    ).toBe('next-part');
+    expect(
+      resolveBuildingPanelKeyAction(
+        mkKey({ code: 'KeyZ', ctrlKey: true }),
+        normalDoc as unknown as Document,
+      ),
+    ).toBe('undo');
+    expect(
+      resolveBuildingPanelKeyAction(
+        mkKey({ code: 'KeyZ', metaKey: true }),
+        normalDoc as unknown as Document,
+      ),
+    ).toBe('undo');
+    expect(
+      resolveBuildingPanelKeyAction(mkKey({ code: 'Backspace' }), normalDoc as unknown as Document),
+    ).toBe('undo');
 
-    // CSS hygiene: zero !important, 4-selector Clean View, forced-colors Canvas/CanvasText/Highlight
+    // Guarded against Clean View, IME 229, shadow-DOM editable target, and Shift+R.
+    expect(
+      resolveBuildingPanelKeyAction(mkKey({ code: 'KeyB' }), cleanBodyDoc as unknown as Document),
+    ).toBeNull();
+    expect(
+      resolveBuildingPanelKeyAction(
+        mkKey({ code: 'KeyR', isComposing: true }),
+        normalDoc as unknown as Document,
+      ),
+    ).toBeNull();
+    expect(
+      resolveBuildingPanelKeyAction(
+        mkKey({ code: 'KeyR', shiftKey: true }),
+        normalDoc as unknown as Document,
+      ),
+    ).toBeNull();
+    expect(
+      resolveBuildingPanelKeyAction(
+        mkKey({ code: 'KeyB', composedPath: () => [{ tagName: 'INPUT', type: 'text' }] }),
+        normalDoc as unknown as Document,
+      ),
+    ).toBeNull();
+
+    // NO_ACTIVE_DOC editable guard on Escape (including composedPath shadow-DOM inputs).
+    expect(
+      shouldCloseBuildingOnEscape(
+        mkKey({
+          code: 'Escape',
+          key: 'Escape',
+          keyCode: 27,
+          target: { tagName: 'INPUT', type: 'text' },
+        }),
+        normalDoc as unknown as Document,
+      ),
+    ).toBe(false);
+    expect(
+      shouldCloseBuildingOnEscape(
+        mkKey({
+          code: 'Escape',
+          key: 'Escape',
+          keyCode: 27,
+          composedPath: () => [{ tagName: 'TEXTAREA' }],
+        }),
+        normalDoc as unknown as Document,
+      ),
+    ).toBe(false);
+
+    // Bridge integration: unshifted B ignored when panel closed, active when open; R / ] / Ctrl+Z / applyBiomePreset work.
+    const doc = new MockDoc();
+    const spec: RingSpec = {
+      ...ringSpecFromName('amber-reach').spec,
+      generator: 'redwood-calderas-v1',
+    };
+    const pos: RingPos = { ts0: 0, s: 20, u: 4, h: 10 };
+    const app = {
+      spec,
+      readLiveView: () => ({ tick: 1, pos, look: [0, 0] as const }),
+      readCurrentView: () => ({ pos, look: [0, 0] as const, timeS: 0, mode: 'walk' as const }),
+      onRingChange: () => () => {},
+    } as unknown as App;
+    const hudEvents: BuildingHudDetail[] = [];
+    doc.addEventListener('arcward:building', (ev) => {
+      hudEvents.push((ev as CustomEvent<BuildingHudDetail>).detail);
+    });
+    const ctrl = attachBuildingBridge(app, {
+      doc: doc as unknown as Document,
+      win: doc as unknown as Window,
+      store: makeMemoryStore(),
+      enableAudio: false,
+      storage: null,
+    });
+    // Closed panel: pressing unshifted B does NOT place a part (passes through to cairns/share).
+    doc.dispatchEvent(Object.assign(new Event('keydown'), { code: 'KeyB', key: 'b' }));
+    expect(ctrl.getState().count).toBe(0);
+
+    // Open panel -> apply biome preset (redwood-calderas-v1 -> timber-beam), press R, press B, press Ctrl+Z.
+    ctrl.setPanelOpen(true);
+    expect(ctrl.applyBiomePreset()).toBe('timber-beam');
+    expect(hudEvents.at(-1)?.selectedPart).toBe('timber-beam');
+    doc.dispatchEvent(Object.assign(new Event('keydown'), { code: 'KeyR', key: 'r' }));
+    expect(hudEvents.at(-1)?.yawDeg).toBe(90);
+    doc.dispatchEvent(Object.assign(new Event('keydown'), { code: 'BracketRight', key: ']' }));
+    expect(hudEvents.at(-1)?.selectedPart).toBe('stone-wall');
+    doc.dispatchEvent(Object.assign(new Event('keydown'), { code: 'BracketLeft', key: '[' }));
+    expect(hudEvents.at(-1)?.selectedPart).toBe('timber-beam');
+    doc.dispatchEvent(Object.assign(new Event('keydown'), { code: 'KeyB', key: 'b' }));
+    expect(ctrl.getState().count).toBe(1);
+    doc.dispatchEvent(
+      Object.assign(new Event('keydown'), { code: 'KeyZ', key: 'z', ctrlKey: true }),
+    );
+    expect(ctrl.getState().count).toBe(0);
+    expect(hudEvents.at(-1)?.statusMessage).toContain('Undid');
+    ctrl.stop();
+
+    // Onboarding & CSS hygiene: zero !important, 4-selector Clean View, mobile clamp, reduced-motion, forced-colors.
+    expect(BUILDING_HOWTO_HINT).toContain('Esc');
     expect(BUILDING_V3_STYLE_ID).toBe('aw-building-v3-styles');
     expect(BUILDING_V3_CSS).not.toContain('!important');
     expect(BUILDING_V3_CSS).toContain('html.aw-clean');
     expect(BUILDING_V3_CSS).toContain('body.aw-clean');
+    expect(BUILDING_V3_CSS).toContain('.aw-ui.aw-clean');
+    expect(BUILDING_V3_CSS).toContain('body:has(.aw-ui.aw-clean)');
+    expect(BUILDING_V3_CSS).toContain('@media (max-width: 640px)');
+    expect(BUILDING_V3_CSS).toContain('@media (prefers-reduced-motion: reduce)');
     expect(BUILDING_V3_CSS).toContain('@media (forced-colors: active)');
     expect(BUILDING_V3_CSS).toContain('CanvasText');
+    expect(BUILDING_V3_CSS).toContain('ButtonFace');
     expect(BUILDING_V3_CSS).toContain('Highlight');
+    expect(BUILDING_V3_CSS).toContain('min-height: 44px;');
+  });
+
+  it('hardens Option B case/NaN/overflow wrap, case-insensitive biome hints, store byte cap & own-property guards, and saved glass-bay filtering', () => {
+    // Case-insensitive + trimmed + NaN bands defaulted Option B -> 6 strips (3L+3W), capped at 24.
+    expect(
+      resolveBuildingOptionBStripCount({
+        ends: 'caps',
+        bands: undefined,
+        generator: ' ONEILL-BANDED-V1 ',
+      }),
+    ).toBe(6);
+    expect(
+      resolveBuildingOptionBStripCount({
+        ends: 'caps',
+        bands: Number.NaN,
+        generator: 'oneill-banded-v1',
+      }),
+    ).toBe(6);
+    expect(
+      resolveBuildingOptionBStripCount({
+        ends: 'caps',
+        bands: 999,
+        generator: 'oneill-banded-v1',
+      }),
+    ).toBe(24);
+    expect(
+      resolveBuildingOptionBStripCount({
+        ends: 'caps',
+        bands: 1,
+        generator: 'oneill-banded-v1',
+      }),
+    ).toBe(0);
+
+    // Overflow-safe multi-tile wrap keeps extreme ts0 finite and classifies Option B strips safely.
+    const wrapped = wrapBuildingAbsS({ ts0: 1e305, s: 12.5 }, 12_000);
+    expect(Number.isFinite(wrapped)).toBe(true);
+    expect(wrapped).toBeGreaterThanOrEqual(0);
+    expect(wrapped).toBeLessThan(12_000);
+    const optionBSpec: RingSpec = {
+      ...ringSpecFromName('amber-reach').spec,
+      circumferenceM: 12_000,
+      ends: 'caps',
+      bands: Number.NaN,
+      generator: ' ONEILL-BANDED-V1 ',
+    };
+    const extremeStrip = classifyBuildingOptionBStrip(optionBSpec, {
+      ts0: 1e305,
+      s: 0,
+      u: 0,
+      h: 4,
+    });
+    expect(extremeStrip.optionBPairs).toBe(3);
+
+    // Case-insensitive biome hints lookup matches all 26 live generators.
+    expect(hasCuratedBuildingBiomeHint(' BIOLUMINESCENT-FJORDS-V1 ')).toBe(true);
+    expect(resolveBuildingBiomeMaterialHint({ generator: ' REDWOOD-CALDERAS-V1 ' }).biomeName).toBe(
+      'Redwood Calderas',
+    );
+
+    // Browser store rejects oversized payloads BEFORE JSON.parse, and sanitizeBuildingRecord enforces Object.hasOwn.
+    const huge = `{"version":1,"parts":[],"pad":"${'a'.repeat(MAX_BUILDING_SAVE_BYTES + 16)}"}`;
+    const parseSpy = vi.spyOn(JSON, 'parse');
+    const fakeStorage = {
+      getItem: () => huge,
+      setItem: () => {},
+      removeItem: () => {},
+      clear: () => {},
+      key: () => null,
+      length: 1,
+    } as unknown as Storage;
+    try {
+      const store = createBrowserBuildingStore(fakeStorage);
+      expect(store.load('rk-cap').parts).toEqual([]);
+      expect(parseSpy).not.toHaveBeenCalled();
+    } finally {
+      parseSpy.mockRestore();
+    }
+
+    const protoPart = Object.create({
+      kind: 'stone-wall',
+      pos: { ts0: 0, s: 10, u: 0, h: 1 },
+    });
+    const protoSave = Object.create({ version: 1, parts: [protoPart] });
+    expect(sanitizeBuildingRecord(protoSave, 'rk-proto').parts).toEqual([]);
+    expect(sanitizeBuildingRecord({ version: 1, parts: [protoPart] }, 'rk-proto').parts).toEqual(
+      [],
+    );
+
+    // Ring load filters legacy saved parts lying on Option B glass bays; inherited-prototype actions are ignored.
+    const doc = new MockDoc();
+    const C = optionBSpec.circumferenceM;
+    const landPart = {
+      id: 1,
+      kind: 'stone-wall' as const,
+      kindId: 0,
+      pos: { ts0: 0, s: C / 12, u: 0, h: 4 },
+      yawRad: 0,
+      scaleX: 1,
+      scaleY: 1,
+      scaleZ: 1,
+      enclosed: false,
+      patina: 0,
+      seed: 1,
+      createdTick: 0,
+    };
+    const glassPart = {
+      ...landPart,
+      id: 2,
+      pos: { ts0: 0, s: (3 * C) / 12, u: 0, h: 4 },
+    };
+    const seededStore: BuildingStore = {
+      load: (rk) => ({ version: 1, ringKey: rk, parts: [landPart, glassPart] }),
+      save: () => {},
+    };
+    const app = {
+      spec: optionBSpec,
+      readLiveView: () => ({ tick: 1, pos: landPart.pos, look: [0, 0] as const }),
+      readCurrentView: () => ({
+        pos: landPart.pos,
+        look: [0, 0] as const,
+        timeS: 0,
+        mode: 'walk' as const,
+      }),
+      onRingChange: () => () => {},
+    } as unknown as App;
+    const ctrl = attachBuildingBridge(app, {
+      doc: doc as unknown as Document,
+      win: doc as unknown as Window,
+      store: seededStore,
+      enableAudio: false,
+      storage: null,
+    });
+    // Only the land strip part survives load; the legacy glass-bay part is excluded!
+    expect(ctrl.getState().count).toBe(1);
+
+    // Inherited-prototype action detail is ignored cleanly.
+    const protoAction = Object.create({ action: 'remove-nearest' });
+    doc.dispatchEvent(new CustomEvent(BUILDING_ACTION_EVENT, { detail: protoAction }));
+    expect(ctrl.getState().count).toBe(1);
+    ctrl.stop();
+
+    // NaN part coordinates must never be counted as nearby/enclosed; non-array parts & NaN limits are guarded.
+    const nanPart = {
+      ...landPart,
+      id: 99,
+      pos: { ts0: 0, s: Number.NaN, u: 0, h: 4 },
+    };
+    const encWithNan = evaluateBuildingEnclosure(
+      [nanPart, nanPart, nanPart, { ...nanPart, kind: 'roof-slate' as const }],
+      { sheltered: false, wallCount: 0, roofCount: 0, shelterCenter: null, radiusM: 0 },
+      optionBSpec,
+      'rk-nan',
+      landPart.pos,
+    );
+    expect(encWithNan.nearbyParts).toBe(0);
+    expect(encWithNan.sheltered).toBe(false);
+    expect(
+      evaluateBuildingEnclosure(
+        null as unknown as (typeof landPart)[],
+        null as unknown as Parameters<typeof evaluateBuildingEnclosure>[1],
+        optionBSpec,
+        'rk-null',
+      ).nearbyParts,
+    ).toBe(0);
+    expect(validateBuildingPlacement(optionBSpec, landPart.pos, Number.NaN, 10).valid).toBe(false);
+    expect(validateBuildingPlacement(optionBSpec, landPart.pos, 0, Number.NaN).valid).toBe(false);
+    expect(wrapBuildingAbsS(null as unknown as RingPos, optionBSpec.circumferenceM)).toBe(0);
+
+    // Control characters and array spec are sanitized in biome hints; audio helpers guard nullish/NaN inputs.
+    expect(
+      resolveBuildingBiomeMaterialHint({ generator: ' \x07custom-vault-v1\x1b ' }).generator,
+    ).toBe('custom-vault-v1');
+    expect(
+      resolveBuildingBiomeMaterialHint([] as unknown as Pick<RingSpec, 'generator'>).generator,
+    ).toBe('ring-v1');
+    expect(
+      computeBuildingPartPan(
+        null as unknown as RingPos,
+        landPart.pos,
+        0,
+        optionBSpec.circumferenceM,
+      ),
+    ).toBe(0);
+    expect(
+      computeBuildingAcoustics(
+        null as unknown as (typeof landPart)[],
+        null as unknown as Parameters<typeof computeBuildingAcoustics>[1],
+        optionBSpec,
+        landPart.pos,
+        false,
+      ).shelterEnclosure,
+    ).toBe(0);
   });
 });

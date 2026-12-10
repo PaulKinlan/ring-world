@@ -77,6 +77,7 @@ import {
   MAX_ACTIVE_WORLDS_LIMIT,
   type OrbitalLaunchEnds,
 } from './v9.ts';
+import { fetchHostedHealthReport, formatHostedHealthReport } from './v11.ts';
 
 export type CliCommand =
   | 'explore'
@@ -95,7 +96,8 @@ export type CliCommand =
   | 'profile'
   | 'launch'
   | 'worlds'
-  | 'transit-caves';
+  | 'transit-caves'
+  | 'health';
 
 export interface CliConfig {
   readonly command: CliCommand;
@@ -169,6 +171,7 @@ Usage:
   node tools/mcp-explorer/src/cli.ts launch --url <endpoint> --ring <name> [--target <ringKey>] [--ends open|rim|caps] [--bands <n>] [--json]
   node tools/mcp-explorer/src/cli.ts worlds --url <endpoint> [--limit 1..30] [--no-fallback] [--json]
   node tools/mcp-explorer/src/cli.ts transit-caves --url <endpoint> --ring <name> [--json]
+  node tools/mcp-explorer/src/cli.ts health --url <endpoint> [--json]
   node tools/mcp-explorer/src/cli.ts [explore options]
 
 Commands:
@@ -189,6 +192,7 @@ Commands:
   launch                Plan an M6 orbital launch & Builders' Jump Gate bearing via plan_orbital_launch
   worlds                List active /w/ multiplayer shared worlds via list_active_shared_worlds
   transit-caves         Fetch Option B-safe transit hubs & cave/starwell entrances (arcward://world/<ring>/transit-and-caves)
+  health                Inspect hosted GET /health build/commit metadata & GET /mcp 26/26 WASM generator discovery
 
 Options:
   --url <url>           MCP endpoint (default: ${DEFAULT_MCP_URL})
@@ -228,7 +232,24 @@ Options:
   -h, --help            Show this help
 `;
 
+function ownEnvString(
+  env: Record<string, string | undefined> | null | undefined,
+  key: string,
+): string | undefined {
+  if (!env || typeof env !== 'object' || Array.isArray(env) || !Object.hasOwn(env, key)) {
+    return undefined;
+  }
+  const value = env[key];
+  if (typeof value !== 'string') return undefined;
+  return value.trim().length > 0 ? value : undefined;
+}
+
 export function normalizeAgentArg(raw: string): string {
+  if (typeof raw !== 'string') {
+    throw new RangeError(
+      `invalid --agent "${String(raw)}" (use agent:<provider>:<slug> or a simple slug like scout-1)`,
+    );
+  }
   const trimmed = raw.trim();
   if (isValidAgentId(trimmed)) return trimmed;
   if (!trimmed.includes(':') && SHORT_AGENT_SLUG_RE.test(trimmed)) {
@@ -243,6 +264,9 @@ export function parseCliArgs(
   argv: readonly string[],
   env: Record<string, string | undefined> = process.env,
 ): CliConfig {
+  if (!Array.isArray(argv)) {
+    throw new RangeError('argv must be an array of strings');
+  }
   let command: CliCommand = 'explore';
   let startIdx = 0;
   if (
@@ -262,18 +286,20 @@ export function parseCliArgs(
     argv[0] === 'profile' ||
     argv[0] === 'launch' ||
     argv[0] === 'worlds' ||
-    argv[0] === 'transit-caves'
+    argv[0] === 'transit-caves' ||
+    argv[0] === 'health'
   ) {
     command = argv[0];
     startIdx = 1;
   }
 
-  let url = env.ARCWARD_MCP_URL ?? DEFAULT_MCP_URL;
+  let url = ownEnvString(env, 'ARCWARD_MCP_URL') ?? DEFAULT_MCP_URL;
   let ringKey = 'amber-hollow';
   let explicitRing = false;
   let seed: string | undefined;
-  let agentId = env.ARCWARD_AGENT_ID ? normalizeAgentArg(env.ARCWARD_AGENT_ID) : DEFAULT_AGENT_ID;
-  let bearerToken = env.ARCWARD_MCP_TOKEN;
+  const envAgentId = ownEnvString(env, 'ARCWARD_AGENT_ID');
+  let agentId = envAgentId ? normalizeAgentArg(envAgentId) : DEFAULT_AGENT_ID;
+  let bearerToken = ownEnvString(env, 'ARCWARD_MCP_TOKEN');
   let steps = 3;
   let bearingDeg = 0;
   let explicitBearing = false;
@@ -312,14 +338,17 @@ export function parseCliArgs(
 
   const takeValue = (flag: string, idx: number): string => {
     const v = argv[idx + 1];
-    if (v === undefined || v.startsWith('--')) {
+    if (typeof v !== 'string' || v.trim().length === 0 || v.startsWith('--')) {
       throw new RangeError(`missing value for ${flag}`);
     }
     return v;
   };
 
   for (let i = startIdx; i < argv.length; i++) {
-    const arg = argv[i] as string;
+    const arg = argv[i];
+    if (typeof arg !== 'string') {
+      throw new RangeError(`unknown argument: ${String(arg)}`);
+    }
     switch (arg) {
       case '-h':
       case '--help':
@@ -846,6 +875,11 @@ export async function executeCli(
   if (cfg.command === 'transit-caves') {
     const report = await fetchTransitAndCaves(client, cfg.ringKey);
     return { output: `${formatTransitAndCaves(report, cfg.jsonOutput)}\n` };
+  }
+
+  if (cfg.command === 'health') {
+    const report = await fetchHostedHealthReport(client);
+    return { output: `${formatHostedHealthReport(report, cfg.jsonOutput)}\n` };
   }
 
   const journal = await runAutonomousExpedition(client, {

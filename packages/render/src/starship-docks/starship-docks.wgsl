@@ -52,8 +52,20 @@ struct VOut {
   @location(3) camRelPos: vec3<f32>,
 };
 
+const STARSHIP_DOCKS_HDR_CAP: f32 = 8.0;
+
 fn sdIgnDither(fragXY: vec2<f32>) -> f32 {
   return fract(52.9829189 * fract(dot(fragXY, vec2<f32>(0.06711056, 0.00583715))));
+}
+
+// Hue-preserving NaN-safe HDR clamp at the single starship-dock fragment exit.
+fn clampStarshipDockHdr(rgb: vec3<f32>) -> vec3<f32> {
+  let finite = select(vec3<f32>(0.0), rgb, rgb >= vec3<f32>(0.0));
+  let peak = max(finite.x, max(finite.y, finite.z));
+  if (peak <= STARSHIP_DOCKS_HDR_CAP) {
+    return finite;
+  }
+  return finite * (STARSHIP_DOCKS_HDR_CAP / peak);
 }
 
 @vertex
@@ -179,8 +191,14 @@ fn vsStarshipDock(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
 
   out.clipPos = frame.viewProj * vec4<f32>(camRelPos, 1.0);
   out.normFade = sd_v4(sd_v3(worldNormal), sd_f16(distFade));
-  out.albedoMetal = sd_v4(sd_v3(albedo), sd_f16(metallic));
-  out.emissiveHolo = sd_v4(sd_v3(emissive), sd_f16(holoMask));
+  out.albedoMetal = sd_v4(
+    sd_v3(clamp(albedo, vec3<f32>(0.0), vec3<f32>(64.0))),
+    sd_f16(metallic),
+  );
+  out.emissiveHolo = sd_v4(
+    sd_v3(clamp(emissive, vec3<f32>(0.0), vec3<f32>(64.0))),
+    sd_f16(holoMask),
+  );
   out.camRelPos = camRelPos;
   return out;
 }
@@ -248,5 +266,5 @@ fn fsStarshipDock(in: VOut) -> @location(0) vec4<f32> {
   // Subtle nocturnal beacon/hologram boost so landing funnels guide pilots vividly at night.
   let nightBoost = mix(1.42, 1.0, sunVis);
   let color = albedo * hemi * (1.0 - 0.55 * holoMask) + direct + emissive * nightBoost;
-  return vec4<f32>(max(color, vec3<f32>(0.0)), 1.0);
+  return vec4<f32>(clampStarshipDockHdr(color), 1.0);
 }

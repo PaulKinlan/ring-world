@@ -10,7 +10,7 @@
 //   3. Closed activity enum + mandatory `agent:` prefix discipline (zero free text, zero spoofing).
 import { json, methodNotAllowed, readLimited, TooLarge } from '../lib/body.ts';
 import { RateLimiter } from '../lib/rate-limit.ts';
-import { parseRingKey } from '../routes/world-validate.ts';
+import { parseAuthorId, parseRingKey } from '../routes/world-validate.ts';
 import {
   type DoStateLike,
   type ExactRallyPos,
@@ -40,28 +40,96 @@ export interface RingPresenceDoOptions {
   readonly limiter?: RateLimiter;
 }
 
+const INT32_MIN = -0x80000000;
+const INT32_MAX = 0x7fffffff;
+
+type OptionalAlarmDeleteStorage = NonNullable<DoStateLike['storage']> & {
+  deleteAlarm?: () => Promise<void>;
+};
+
+function normZero(n: number): number {
+  return Object.is(n, -0) ? 0 : n;
+}
+
 function noStoreJson(body: unknown, status = 200): Response {
   const res = json(body, status);
   res.headers.set('Cache-Control', 'no-store');
+  res.headers.set('X-Content-Type-Options', 'nosniff');
   return res;
+}
+
+function noStoreMethodNotAllowed(allow: string): Response {
+  const res = methodNotAllowed(allow);
+  res.headers.set('Cache-Control', 'no-store');
+  res.headers.set('X-Content-Type-Options', 'nosniff');
+  return res;
+}
+
+function parseBoolParam(raw: string | null): boolean {
+  const v = (raw ?? '').trim().toLowerCase();
+  return v === '1' || v === 'true';
+}
+
+function own(obj: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(obj, key) ? obj[key] : undefined;
 }
 
 function parseExactRallyPos(raw: unknown): ExactRallyPos | null {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
   const p = raw as Record<string, unknown>;
+  const ts0 = own(p, 'ts0');
+  const s = own(p, 's');
+  const u = own(p, 'u');
+  const h = own(p, 'h');
   if (
-    typeof p.ts0 !== 'number' ||
-    !Number.isSafeInteger(p.ts0) ||
-    typeof p.s !== 'number' ||
-    !Number.isFinite(p.s) ||
-    typeof p.u !== 'number' ||
-    !Number.isFinite(p.u) ||
-    typeof p.h !== 'number' ||
-    !Number.isFinite(p.h)
+    typeof ts0 !== 'number' ||
+    !Number.isSafeInteger(ts0) ||
+    ts0 < INT32_MIN ||
+    ts0 > INT32_MAX ||
+    typeof s !== 'number' ||
+    !Number.isFinite(s) ||
+    Math.abs(s) > 1e6 ||
+    typeof u !== 'number' ||
+    !Number.isFinite(u) ||
+    Math.abs(u) > 1e10 ||
+    typeof h !== 'number' ||
+    !Number.isFinite(h) ||
+    h < -20_000 ||
+    h > 500_000
   ) {
     return null;
   }
-  return { ts0: p.ts0, s: p.s, u: p.u, h: p.h };
+  return {
+    ts0: normZero(ts0),
+    s: normZero(s),
+    u: normZero(u),
+    h: normZero(h),
+  };
+}
+
+function sanitizeStoredHeartbeat(raw: unknown): RingPresenceHeartbeat | null {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
+  const r = raw as Record<string, unknown>;
+  const author = validatePresenceAuthor(r.authorId, r.actorKind);
+  if (!author) return null;
+  const sectorKey = parseSectorKey(r.sectorKey);
+  if (!sectorKey) return null;
+  if (!isPresenceVisibility(r.visibility)) return null;
+  if (!isPresenceActivity(r.activity)) return null;
+  if (typeof r.updatedAtMs !== 'number' || !Number.isFinite(r.updatedAtMs)) return null;
+  const exactPos =
+    r.visibility === 'rally' && r.exactPos !== undefined
+      ? (parseExactRallyPos(r.exactPos) ?? undefined)
+      : undefined;
+  return {
+    authorId: author.authorId,
+    actorKind: author.actorKind,
+    visibility: r.visibility,
+    sectorKey,
+    activity: r.activity,
+    ...(exactPos ? { exactPos } : {}),
+    updatedAtMs: r.updatedAtMs,
+  };
 }
 
 /**
@@ -76,23 +144,31 @@ export class RingPresenceDO {
 
   #ringKey: string;
   #loaded = false;
+  #loadingPromise: Promise<void> | null = null;
   readonly #heartbeats = new Map<string, RingPresenceHeartbeat>();
 
   constructor(state: DoStateLike, opts: RingPresenceDoOptions = {}) {
+    const safeOpts: RingPresenceDoOptions =
+      opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
     this.#state = state;
-    this.#ringKey = opts.ringKey ? (parseRingKey(opts.ringKey) ?? '') : '';
+    this.#ringKey = safeOpts.ringKey ? (parseRingKey(safeOpts.ringKey) ?? '') : '';
     this.#ttlMs =
-      typeof opts.ttlMs === 'number' && Number.isFinite(opts.ttlMs) && opts.ttlMs > 0
-        ? opts.ttlMs
+      typeof safeOpts.ttlMs === 'number' && Number.isFinite(safeOpts.ttlMs) && safeOpts.ttlMs > 0
+        ? safeOpts.ttlMs
         : PRESENCE_HEARTBEAT_TTL_MS;
-    this.#now = opts.now ?? (() => Date.now());
+    this.#now = safeOpts.now ?? (() => Date.now());
     // Heartbeats arrive every 30-60s; allow 6 burst + 0.2/s per author.
-    this.#limiter = opts.limiter ?? new RateLimiter(6, 0.2);
+    this.#limiter = safeOpts.limiter ?? new RateLimiter(6, 0.2);
   }
 
   async fetch(request: Request): Promise<Response> {
+    let url: URL;
+    try {
+      url = new URL(request.url);
+    } catch {
+      return noStoreJson({ error: 'invalid url' }, 400);
+    }
     await this.#ensureLoaded();
-    const url = new URL(request.url);
     const headerRing = parseRingKey(
       request.headers.get('x-arcward-ring-key') ?? url.searchParams.get('ringKey') ?? '',
     );
@@ -101,12 +177,12 @@ export class RingPresenceDO {
     if (url.pathname === '/heartbeat') {
       if (request.method === 'POST') return this.#handleHeartbeatPost(request);
       if (request.method === 'DELETE') return this.#handleHeartbeatDelete(url);
-      return methodNotAllowed('POST, DELETE');
+      return noStoreMethodNotAllowed('POST, DELETE');
     }
 
     if (url.pathname === '/constellations') {
-      if (request.method !== 'GET') return methodNotAllowed('GET');
-      const hideAgents = url.searchParams.get('hideAgents') === '1';
+      if (request.method !== 'GET') return noStoreMethodNotAllowed('GET');
+      const hideAgents = parseBoolParam(url.searchParams.get('hideAgents'));
       return noStoreJson(await this.getConstellations(hideAgents));
     }
 
@@ -204,6 +280,10 @@ export class RingPresenceDO {
   }
 
   async #handleHeartbeatPost(request: Request): Promise<Response> {
+    const ct = (request.headers.get('Content-Type') ?? '').split(';')[0]?.trim().toLowerCase();
+    if (ct !== 'application/json') {
+      return noStoreJson({ error: 'unsupported content type' }, 415);
+    }
     let rawBody: string;
     try {
       rawBody = await readLimited(request, MAX_SHARD_TEXT_BYTES);
@@ -221,47 +301,47 @@ export class RingPresenceDO {
       return noStoreJson({ error: 'heartbeat must be an object' }, 400);
     }
     const body = parsed as Record<string, unknown>;
-    const author = validatePresenceAuthor(body.authorId, body.actorKind);
+    const author = validatePresenceAuthor(own(body, 'authorId'), own(body, 'actorKind'));
     if (!author) {
       return noStoreJson(
         { error: 'invalid authorId or actorKind (agents must use agent:<provider>:<slug>)' },
         400,
       );
     }
-    const nowMs = this.#now();
+    const rawNow = this.#now();
+    const nowMs = Number.isFinite(rawNow) ? rawNow : Date.now();
     if (!this.#limiter.take(author.authorId, nowMs)) {
       return noStoreJson({ error: 'heartbeat rate limit exceeded' }, 429);
     }
 
-    const sectorKey = parseSectorKey(body.sectorKey);
+    const sectorKey = parseSectorKey(own(body, 'sectorKey'));
     if (!sectorKey) {
       return noStoreJson({ error: 'sectorKey must be a valid sector slug' }, 400);
     }
-    const visibility: PresenceVisibility =
-      body.visibility === undefined
-        ? 'stealth'
-        : isPresenceVisibility(body.visibility)
-          ? body.visibility
-          : 'stealth';
-    if (body.visibility !== undefined && !isPresenceVisibility(body.visibility)) {
+    const rawVisibility = own(body, 'visibility');
+    if (rawVisibility !== undefined && !isPresenceVisibility(rawVisibility)) {
       return noStoreJson({ error: 'visibility must be stealth, public, or rally' }, 400);
     }
-    if (!isPresenceActivity(body.activity)) {
+    const visibility: PresenceVisibility = rawVisibility === undefined ? 'stealth' : rawVisibility;
+    const rawActivity = own(body, 'activity');
+    if (!isPresenceActivity(rawActivity)) {
       return noStoreJson({ error: 'activity must be a closed PresenceActivity enum' }, 400);
     }
 
     // Strict privacy: exactPos is honored ONLY when visibility === 'rally'.
     let exactPos: ExactRallyPos | undefined;
-    if (visibility === 'rally' && body.exactPos !== undefined) {
-      const validPos = parseExactRallyPos(body.exactPos);
+    const rawExactPos = own(body, 'exactPos');
+    if (visibility === 'rally' && rawExactPos !== undefined) {
+      const validPos = parseExactRallyPos(rawExactPos);
       if (!validPos) {
         return noStoreJson({ error: 'exactPos must have integer ts0 and finite s, u, h' }, 400);
       }
       exactPos = validPos;
     }
 
-    if (typeof body.ringKey === 'string') {
-      const rk = parseRingKey(body.ringKey);
+    const rawRingKey = own(body, 'ringKey');
+    if (typeof rawRingKey === 'string') {
+      const rk = parseRingKey(rawRingKey);
       if (rk && !this.#ringKey) this.#ringKey = rk;
     }
 
@@ -284,7 +364,7 @@ export class RingPresenceDO {
       actorKind: author.actorKind,
       visibility,
       sectorKey,
-      activity: body.activity,
+      activity: rawActivity,
       ...(exactPos ? { exactPos } : {}),
       updatedAtMs: nowMs,
     };
@@ -301,10 +381,19 @@ export class RingPresenceDO {
   }
 
   async #handleHeartbeatDelete(url: URL): Promise<Response> {
-    const authorId = url.searchParams.get('authorId')?.trim() ?? '';
-    if (!authorId) return noStoreJson({ error: 'authorId query param required' }, 400);
+    const rawAuthorId = url.searchParams.get('authorId');
+    if (rawAuthorId === null || rawAuthorId.trim() === '') {
+      return noStoreJson({ error: 'authorId query param required' }, 400);
+    }
+    const authorId = parseAuthorId(rawAuthorId);
+    if (!authorId) {
+      return noStoreJson({ error: 'invalid authorId query param' }, 400);
+    }
     const existed = this.#heartbeats.delete(authorId);
-    if (existed) await this.#persist();
+    if (existed) {
+      await this.#persist();
+      await this.#scheduleNextAlarm();
+    }
     return noStoreJson({ ok: true, removed: existed });
   }
 
@@ -312,7 +401,7 @@ export class RingPresenceDO {
     let removed = 0;
     const cutoff = nowMs - this.#ttlMs;
     for (const [k, hb] of this.#heartbeats.entries()) {
-      if (hb.updatedAtMs <= cutoff) {
+      if (!Number.isFinite(hb.updatedAtMs) || hb.updatedAtMs <= cutoff) {
         this.#heartbeats.delete(k);
         removed += 1;
       }
@@ -322,15 +411,24 @@ export class RingPresenceDO {
 
   async #ensureLoaded(): Promise<void> {
     if (this.#loaded) return;
-    this.#loaded = true;
-    const stored = await this.#state.storage?.get<RingPresenceHeartbeat[]>(STORAGE_KEY_HEARTBEATS);
-    if (Array.isArray(stored)) {
-      for (const hb of stored) {
-        if (hb && typeof hb.authorId === 'string') {
-          this.#heartbeats.set(hb.authorId, hb);
+    if (!this.#loadingPromise) {
+      this.#loadingPromise = (async () => {
+        const stored = await this.#state.storage?.get<unknown[]>(STORAGE_KEY_HEARTBEATS);
+        if (Array.isArray(stored)) {
+          for (const rawHb of stored) {
+            const clean = sanitizeStoredHeartbeat(rawHb);
+            if (clean) {
+              this.#heartbeats.set(clean.authorId, clean);
+            }
+          }
         }
-      }
+        this.#loaded = true;
+      })().catch((err) => {
+        this.#loadingPromise = null;
+        throw err;
+      });
     }
+    await this.#loadingPromise;
   }
 
   async #persist(): Promise<void> {
@@ -339,14 +437,22 @@ export class RingPresenceDO {
   }
 
   async #scheduleNextAlarm(): Promise<void> {
-    if (!this.#state.storage?.setAlarm || this.#heartbeats.size === 0) return;
+    const storage = this.#state.storage as OptionalAlarmDeleteStorage | undefined;
+    if (!storage) return;
+    if (this.#heartbeats.size === 0) {
+      if (typeof storage.deleteAlarm === 'function') {
+        await storage.deleteAlarm();
+      }
+      return;
+    }
+    if (typeof storage.setAlarm !== 'function') return;
     let earliestExpiry = Number.POSITIVE_INFINITY;
     for (const hb of this.#heartbeats.values()) {
       const exp = hb.updatedAtMs + this.#ttlMs;
       if (exp < earliestExpiry) earliestExpiry = exp;
     }
     if (Number.isFinite(earliestExpiry)) {
-      await this.#state.storage.setAlarm(earliestExpiry);
+      await storage.setAlarm(earliestExpiry);
     }
   }
 }

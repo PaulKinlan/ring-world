@@ -83,48 +83,72 @@ function finiteOr(v: unknown, fallback: number): number {
   return typeof v === 'number' && Number.isFinite(v) ? (v === 0 ? 0 : v) : fallback;
 }
 
+function own(obj: unknown, key: string): unknown {
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return undefined;
+  const r = obj as Record<string, unknown>;
+  return Object.hasOwn(r, key) ? r[key] : undefined;
+}
+
+function sanitizeSummary(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  let out = '';
+  for (let i = 0; i < raw.length && out.length < 72; i++) {
+    const code = raw.charCodeAt(i);
+    if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) continue;
+    out += raw[i];
+  }
+  return out.trim();
+}
+
 /** Validates and clamps an untrusted `WEATHER_PRECIP_HUD_EVENT` payload cleanly. */
 export function normalizeWeatherHudDetail(raw: unknown): NormalizedWeatherHudDetail | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const r = raw as Record<string, unknown>;
-  const active = Boolean(r.active);
-  const visible = r.visible === undefined ? true : Boolean(r.visible);
-  const airDensity = clamp(finiteOr(r.airDensity, 1.2), 0, 10);
+  const active = Boolean(own(raw, 'active'));
+  const rawVisible = own(raw, 'visible');
+  const visible = rawVisible === undefined ? true : Boolean(rawVisible);
+  const airDensity = clamp(finiteOr(own(raw, 'airDensity'), 1.2), 0, 10);
   const isVacuum = airDensity <= 0.005;
 
+  const rawPrecipKind = own(raw, 'precipKind');
   const precipKind: WeatherPrecipKind = isVacuum
     ? 'none'
-    : typeof r.precipKind === 'string' && VALID_PRECIP.has(r.precipKind)
-      ? (r.precipKind as WeatherPrecipKind)
+    : typeof rawPrecipKind === 'string' && VALID_PRECIP.has(rawPrecipKind)
+      ? (rawPrecipKind as WeatherPrecipKind)
       : 'none';
-  const precipRate = isVacuum ? 0 : clamp(finiteOr(r.precipRate, 0), 0, 1);
-  const windSpeedMps = isVacuum ? 0 : clamp(finiteOr(r.windSpeedMps, 0), 0, 120);
-  const rawDeg = finiteOr(r.windDirDeg, 0) % 360;
+  const precipRate = isVacuum ? 0 : clamp(finiteOr(own(raw, 'precipRate'), 0), 0, 1);
+  const windSpeedMps = isVacuum ? 0 : clamp(finiteOr(own(raw, 'windSpeedMps'), 0), 0, 120);
+  const rawDeg = finiteOr(own(raw, 'windDirDeg'), 0) % 360;
   const normDeg = rawDeg < 0 ? rawDeg + 360 : rawDeg;
   const windDirDeg = normDeg === 0 ? 0 : normDeg;
-  const cloudCover = isVacuum ? 0 : clamp(finiteOr(r.cloudCover, 0), 0, 1);
-  const visibilityM = isVacuum ? 50_000 : clamp(finiteOr(r.visibilityM, 20_000), 10, 50_000);
-  const stormCellDistM = isVacuum ? 100_000 : clamp(finiteOr(r.stormCellDistM, 50_000), 0, 100_000);
-  const tempC = clamp(finiteOr(r.tempC, 18), -120, 90);
+  const cloudCover = isVacuum ? 0 : clamp(finiteOr(own(raw, 'cloudCover'), 0), 0, 1);
+  const visibilityM = isVacuum
+    ? 50_000
+    : clamp(finiteOr(own(raw, 'visibilityM'), 20_000), 10, 50_000);
+  const stormCellDistM = isVacuum
+    ? 100_000
+    : clamp(finiteOr(own(raw, 'stormCellDistM'), 50_000), 0, 100_000);
+  const tempC = clamp(finiteOr(own(raw, 'tempC'), 18), -120, 90);
   const pressureHpa = isVacuum
     ? BAROMETER_MIN_HPA
-    : clamp(finiteOr(r.pressureHpa, 1013.2), 880, 1060);
+    : clamp(finiteOr(own(raw, 'pressureHpa'), 1013.2), 880, 1060);
 
+  const rawTrend = own(raw, 'pressureTrend');
   const pressureTrend: PressureTrend = isVacuum
     ? 'steady'
-    : typeof r.pressureTrend === 'string' && VALID_TRENDS.has(r.pressureTrend)
-      ? (r.pressureTrend as PressureTrend)
+    : typeof rawTrend === 'string' && VALID_TRENDS.has(rawTrend)
+      ? (rawTrend as PressureTrend)
       : pressureHpa < 1004
         ? 'falling'
         : pressureHpa > 1020
           ? 'rising'
           : 'steady';
 
+  const rawFrontPhase = own(raw, 'frontPhase');
   let frontPhase: FrontPhase;
   if (isVacuum) {
     frontPhase = 'vacuum';
-  } else if (typeof r.frontPhase === 'string' && VALID_PHASES.has(r.frontPhase)) {
-    frontPhase = r.frontPhase as FrontPhase;
+  } else if (typeof rawFrontPhase === 'string' && VALID_PHASES.has(rawFrontPhase)) {
+    frontPhase = rawFrontPhase as FrontPhase;
   } else if (stormCellDistM <= STORM_WARNING_DIST_M || precipRate >= 0.45) {
     frontPhase = 'squall';
   } else if (pressureTrend === 'falling' || stormCellDistM <= STORM_WATCH_DIST_M) {
@@ -135,9 +159,8 @@ export function normalizeWeatherHudDetail(raw: unknown): NormalizedWeatherHudDet
     frontPhase = 'clear';
   }
 
-  const alertsMuted = Boolean(r.alertsMuted);
-  const rawSummary =
-    typeof r.forecastSummary === 'string' ? r.forecastSummary.trim().slice(0, 72) : '';
+  const alertsMuted = Boolean(own(raw, 'alertsMuted'));
+  const rawSummary = sanitizeSummary(own(raw, 'forecastSummary'));
 
   const base = {
     active,
@@ -166,14 +189,15 @@ export function normalizeWeatherHudDetail(raw: unknown): NormalizedWeatherHudDet
 
 /** Derives categorical severity (`calm | watch | warning`) respecting vacuum rings. */
 export function deriveStormSeverity(d: NormalizedWeatherHudDetail): StormSeverity {
-  if (!d || typeof d !== 'object') return 'calm';
-  const airDensity = clamp(finiteOr(d.airDensity, 1.2), 0, 10);
-  if (d.frontPhase === 'vacuum' || airDensity <= 0.005) return 'calm';
-  const distM = clamp(finiteOr(d.stormCellDistM, 50_000), 0, 100_000);
-  const precipRate = clamp(finiteOr(d.precipRate, 0), 0, 1);
-  const windMps = clamp(finiteOr(d.windSpeedMps, 0), 0, 120);
+  if (!d || typeof d !== 'object' || Array.isArray(d)) return 'calm';
+  const airDensity = clamp(finiteOr(own(d, 'airDensity'), 1.2), 0, 10);
+  const frontPhase = own(d, 'frontPhase');
+  if (frontPhase === 'vacuum' || airDensity <= 0.005) return 'calm';
+  const distM = clamp(finiteOr(own(d, 'stormCellDistM'), 50_000), 0, 100_000);
+  const precipRate = clamp(finiteOr(own(d, 'precipRate'), 0), 0, 1);
+  const windMps = clamp(finiteOr(own(d, 'windSpeedMps'), 0), 0, 120);
   if (
-    d.frontPhase === 'squall' ||
+    frontPhase === 'squall' ||
     distM <= STORM_WARNING_DIST_M ||
     precipRate >= 0.65 ||
     windMps >= 22
@@ -181,7 +205,7 @@ export function deriveStormSeverity(d: NormalizedWeatherHudDetail): StormSeverit
     return 'warning';
   }
   if (
-    d.frontPhase === 'approaching' ||
+    frontPhase === 'approaching' ||
     distM <= STORM_WATCH_DIST_M ||
     precipRate >= 0.2 ||
     windMps >= 12
@@ -201,34 +225,36 @@ export function pressureFraction(pressureHpa: number, airDensity: number): numbe
 
 /** Formats barometer reading with trend arrow (`1002 hPa ↓`). */
 export function formatPressureReadout(d: NormalizedWeatherHudDetail): string {
-  const safeAir = clamp(finiteOr(d?.airDensity, 1.2), 0, 10);
+  const safeAir = clamp(finiteOr(own(d, 'airDensity'), 1.2), 0, 10);
   if (safeAir <= 0.005) return 'Vacuum · 0 hPa';
-  const safePress = clamp(finiteOr(d?.pressureHpa, 1013.2), 880, 1060);
-  const arrow = d?.pressureTrend === 'falling' ? '↓' : d?.pressureTrend === 'rising' ? '↑' : '→';
+  const safePress = clamp(finiteOr(own(d, 'pressureHpa'), 1013.2), 880, 1060);
+  const trend = own(d, 'pressureTrend');
+  const arrow = trend === 'falling' ? '↓' : trend === 'rising' ? '↑' : '→';
   return `${Math.round(safePress) || 0} hPa ${arrow}`;
 }
 
 /** Formats wind compass cardinal & speed (`14 m/s SW`). */
 export function formatWindReadout(d: NormalizedWeatherHudDetail): string {
-  const safeAir = clamp(finiteOr(d?.airDensity, 1.2), 0, 10);
+  const safeAir = clamp(finiteOr(own(d, 'airDensity'), 1.2), 0, 10);
   if (safeAir <= 0.005) return '0 m/s · Airless';
-  const rawDeg = finiteOr(d?.windDirDeg, 0) % 360;
+  const rawDeg = finiteOr(own(d, 'windDirDeg'), 0) % 360;
   const deg = rawDeg < 0 ? rawDeg + 360 : rawDeg;
   const idx = Math.round(deg / 45) % 8;
   const dir = CARDINALS[idx] ?? 'N';
-  const wind = Math.round(clamp(finiteOr(d?.windSpeedMps, 0), 0, 120)) || 0;
+  const wind = Math.round(clamp(finiteOr(own(d, 'windSpeedMps'), 0), 0, 120)) || 0;
   return `${wind} m/s ${dir}`;
 }
 
 /** Formats nearest storm-front proximity & visibility (`Front 6.2 km · Vis 1.8 km`). */
 export function formatStormProximity(d: NormalizedWeatherHudDetail): string {
-  const safeAir = clamp(finiteOr(d?.airDensity, 1.2), 0, 10);
+  const safeAir = clamp(finiteOr(own(d, 'airDensity'), 1.2), 0, 10);
   if (safeAir <= 0.005) return 'Airless ring envelope';
-  const distM = clamp(finiteOr(d?.stormCellDistM, 50_000), 0, 100_000);
-  const visM = clamp(finiteOr(d?.visibilityM, 20_000), 10, 50_000);
-  const cloudCover = clamp(finiteOr(d?.cloudCover, 0), 0, 1);
+  const distM = clamp(finiteOr(own(d, 'stormCellDistM'), 50_000), 0, 100_000);
+  const visM = clamp(finiteOr(own(d, 'visibilityM'), 20_000), 10, 50_000);
+  const cloudCover = clamp(finiteOr(own(d, 'cloudCover'), 0), 0, 1);
   const distKm = (distM / 1000).toFixed(1);
-  const visStr = visM < 1000 ? `${Math.round(visM)} m` : `${(visM / 1000).toFixed(1)} km`;
+  const visStr =
+    Math.round(visM) < 1000 ? `${Math.round(visM)} m` : `${(visM / 1000).toFixed(1)} km`;
   if (distM <= STORM_WATCH_DIST_M) {
     return `Storm ${distKm} km · Vis ${visStr}`;
   }
@@ -237,16 +263,20 @@ export function formatStormProximity(d: NormalizedWeatherHudDetail): string {
 
 /** Formats concise synoptic forecast pill badge & summary line. */
 export function formatForecastBanner(d: NormalizedWeatherHudDetail): string {
-  if (d.frontPhase === 'vacuum' || d.airDensity <= 0.005) return 'Vacuum Ring';
+  if (!d || typeof d !== 'object' || Array.isArray(d)) return 'Fair Sky';
+  const safeAir = clamp(finiteOr(own(d, 'airDensity'), 1.2), 0, 10);
+  const frontPhase = own(d, 'frontPhase');
+  if (frontPhase === 'vacuum' || safeAir <= 0.005) return 'Vacuum Ring';
+  const precipKind = own(d, 'precipKind');
   const precipLabel =
-    d.precipKind === 'rain'
+    precipKind === 'rain'
       ? 'Rain'
-      : d.precipKind === 'snow'
+      : precipKind === 'snow'
         ? 'Snow'
-        : d.precipKind === 'dust'
+        : precipKind === 'dust'
           ? 'Dust'
           : 'Dry';
-  switch (d.frontPhase) {
+  switch (frontPhase) {
     case 'squall':
       return `${precipLabel} Squall`;
     case 'approaching':
@@ -254,6 +284,8 @@ export function formatForecastBanner(d: NormalizedWeatherHudDetail): string {
     case 'clearing':
       return 'Front Clearing';
     default:
-      return d.precipKind === 'none' ? 'Fair Sky' : `${precipLabel} Shower`;
+      return precipKind === 'rain' || precipKind === 'snow' || precipKind === 'dust'
+        ? `${precipLabel} Shower`
+        : 'Fair Sky';
   }
 }

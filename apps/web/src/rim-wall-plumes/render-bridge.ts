@@ -6,6 +6,7 @@ import type { RenderWorkerHooks } from '@arcward/render';
 import { ringKey } from '@arcward/ringspec';
 
 export const RIM_WALL_PLUMES_PORT_KEY = '__arcwardRimWallPlumesPort';
+export const MAX_RIM_WALL_PLUMES_RING_KEY_CHARS = 256;
 
 export interface RimWallPlumesConfigInput {
   readonly active: boolean;
@@ -52,10 +53,20 @@ function takesRimWallPlumes(pass: RenderPass): pass is RimWallPlumesPassTaker {
   );
 }
 
+function own<T extends object>(obj: T, key: string): unknown {
+  return Object.hasOwn(obj, key) ? (obj as Record<string, unknown>)[key] : undefined;
+}
+
+function normalizeRingKey(raw: unknown): RingKey | null {
+  if (typeof raw !== 'string') return null;
+  if (raw.length === 0 || raw.length > MAX_RIM_WALL_PLUMES_RING_KEY_CHARS) return null;
+  return raw;
+}
+
 function safeRingKey(spec: RingSpec | null | undefined): RingKey | null {
-  if (!spec || typeof spec !== 'object') return null;
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return null;
   try {
-    return ringKey(spec);
+    return normalizeRingKey(ringKey(spec));
   } catch {
     return null;
   }
@@ -65,17 +76,20 @@ export function sanitizeRimWallPlumesConfig(raw: unknown): RimWallPlumesConfigIn
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return { active: true, reducedMotion: false };
   }
-  const c = raw as Partial<RimWallPlumesConfigInput>;
+  const activeRaw = own(raw, 'active');
+  const reducedMotionRaw = own(raw, 'reducedMotion');
   return {
-    active: c.active !== false,
-    ...(typeof c.reducedMotion === 'boolean' ? { reducedMotion: c.reducedMotion } : {}),
+    active: activeRaw !== false,
+    ...(typeof reducedMotionRaw === 'boolean' ? { reducedMotion: reducedMotionRaw } : {}),
   };
 }
 
-export function createRimWallPlumesSender(port: MessagePort): RimWallPlumesSender {
+export function createRimWallPlumesSender(
+  port: MessagePort | null | undefined,
+): RimWallPlumesSender {
   let closed = false;
   const post = (payload: RimWallPlumesPortPayload): void => {
-    if (closed) return;
+    if (closed || !port || typeof port.postMessage !== 'function') return;
     try {
       port.postMessage(payload);
     } catch {
@@ -84,11 +98,12 @@ export function createRimWallPlumesSender(port: MessagePort): RimWallPlumesSende
   };
   return {
     send(key, config) {
-      if (typeof key !== 'string' || key.length === 0) return;
+      const cleanKey = normalizeRingKey(key);
+      if (!cleanKey) return;
       const clean = sanitizeRimWallPlumesConfig(config);
       post({
         type: 'setRimWallPlumes',
-        ringKey: key,
+        ringKey: cleanKey,
         active: clean.active,
         ...(clean.reducedMotion !== undefined ? { reducedMotion: clean.reducedMotion } : {}),
       });
@@ -97,13 +112,14 @@ export function createRimWallPlumesSender(port: MessagePort): RimWallPlumesSende
       post({ type: 'setReducedMotion', reducedMotion: Boolean(reducedMotion) });
     },
     clear(key) {
-      post({ type: 'clear', ...(key ? { ringKey: key } : {}) });
+      const cleanKey = normalizeRingKey(key);
+      post({ type: 'clear', ...(cleanKey ? { ringKey: cleanKey } : {}) });
     },
     close() {
       if (closed) return;
       closed = true;
       try {
-        port.close();
+        port?.close?.();
       } catch {
         // Ignore already-closed ports.
       }
@@ -111,14 +127,13 @@ export function createRimWallPlumesSender(port: MessagePort): RimWallPlumesSende
   };
 }
 
-function isRimWallPlumesPortMessage(raw: unknown): raw is RimWallPlumesPortMessage {
+export function isRimWallPlumesPortMessage(raw: unknown): raw is RimWallPlumesPortMessage {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
-  const candidate = raw as Partial<RimWallPlumesPortMessage>;
+  const port = own(raw, 'port');
   return (
-    Object.hasOwn(candidate, RIM_WALL_PLUMES_PORT_KEY) &&
-    candidate.__arcwardRimWallPlumesPort === true &&
-    Boolean(candidate.port) &&
-    typeof (candidate.port as MessagePort).addEventListener === 'function'
+    own(raw, RIM_WALL_PLUMES_PORT_KEY) === true &&
+    Boolean(port) &&
+    typeof (port as MessagePort).addEventListener === 'function'
   );
 }
 
@@ -130,6 +145,8 @@ export function attachRimWallPlumesRenderBridge(
   scope: Pick<WorkerScope, 'addEventListener'>,
   baseHooks: RenderWorkerHooks = {},
 ): RenderWorkerHooks {
+  const safeBase: RenderWorkerHooks =
+    baseHooks && typeof baseHooks === 'object' && !Array.isArray(baseHooks) ? baseHooks : {};
   let takers: RimWallPlumesPassTaker[] = [];
   let activeRingKey: RingKey | null = null;
   let lastRingKey: RingKey | null = null;
@@ -147,32 +164,43 @@ export function attachRimWallPlumesRenderBridge(
           lastRingKey !== null && activeRingKey !== null && lastRingKey !== activeRingKey;
         taker.setActive(!mismatched && lastConfig.active);
       } catch (err) {
-        obs.error(err, { kind: 'render.rim_wall_plumes.set' });
+        try {
+          obs.error(err, { kind: 'render.rim_wall_plumes.set' });
+        } catch {
+          // Isolate telemetry failures inside bridge callbacks.
+        }
       }
     }
   };
 
   const onPortMessage = (ev: MessageEvent): void => {
-    const raw = ev?.data as Partial<RimWallPlumesPortPayload> | null | undefined;
+    const raw = ev?.data;
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
-    if (raw.type === 'clear') {
-      if (typeof raw.ringKey === 'string' && lastRingKey && raw.ringKey !== lastRingKey) return;
+    const msgType = own(raw, 'type');
+    if (msgType === 'clear') {
+      const rawKey = own(raw, 'ringKey');
+      if (rawKey !== undefined) {
+        const cleanKey = normalizeRingKey(rawKey);
+        if (!cleanKey || (lastRingKey && cleanKey !== lastRingKey)) return;
+      }
       lastRingKey = null;
       lastConfig = { active: false };
       pushToPass();
       return;
     }
-    if (raw.type === 'setReducedMotion') {
-      if (typeof raw.reducedMotion === 'boolean') {
-        lastReducedMotion = raw.reducedMotion;
+    if (msgType === 'setReducedMotion') {
+      const rm = own(raw, 'reducedMotion');
+      if (typeof rm === 'boolean') {
+        lastReducedMotion = rm;
         pushToPass();
       }
       return;
     }
-    if (raw.type !== 'setRimWallPlumes') return;
-    if (typeof raw.ringKey !== 'string' || raw.ringKey.length === 0) return;
-    if (activeRingKey !== null && raw.ringKey !== activeRingKey) return;
-    lastRingKey = raw.ringKey;
+    if (msgType !== 'setRimWallPlumes') return;
+    const cleanKey = normalizeRingKey(own(raw, 'ringKey'));
+    if (!cleanKey) return;
+    if (activeRingKey !== null && cleanKey !== activeRingKey) return;
+    lastRingKey = cleanKey;
     const clean = sanitizeRimWallPlumesConfig(raw);
     lastConfig = clean;
     if (typeof clean.reducedMotion === 'boolean') {
@@ -200,19 +228,33 @@ export function attachRimWallPlumesRenderBridge(
     }
   };
 
-  scope.addEventListener('message', (ev: MessageEvent) => {
-    if (isRimWallPlumesPortMessage(ev?.data)) {
-      bindPort(ev.data.port);
-    }
-  });
+  try {
+    scope?.addEventListener?.('message', (ev: MessageEvent) => {
+      if (isRimWallPlumesPortMessage(ev?.data)) {
+        bindPort(ev.data.port);
+      }
+    });
+  } catch {
+    // Ignore malformed or read-only worker scopes.
+  }
 
-  const baseOnInit = baseHooks.onInit;
-  const baseOnRing = baseHooks.onRing;
-  const baseOnPasses = baseHooks.onPasses;
+  const baseOnInit = safeBase.onInit;
+  const baseOnRing = safeBase.onRing;
+  const baseOnPasses = safeBase.onPasses;
 
   return {
-    ...baseHooks,
-    ...(baseOnInit ? { onInit: (init) => baseOnInit(init) } : {}),
+    ...safeBase,
+    ...(baseOnInit
+      ? {
+          onInit: (init) => {
+            try {
+              baseOnInit(init);
+            } catch {
+              // Isolate downstream hook errors.
+            }
+          },
+        }
+      : {}),
     onRing(spec: RingSpec) {
       activeRingKey = safeRingKey(spec);
       for (const taker of takers) {
@@ -223,7 +265,11 @@ export function attachRimWallPlumesRenderBridge(
         }
       }
       pushToPass();
-      baseOnRing?.(spec);
+      try {
+        baseOnRing?.(spec);
+      } catch {
+        // Isolate downstream hook errors.
+      }
     },
     onPasses(passes: readonly RenderPass[], spec: RingSpec) {
       activeRingKey = safeRingKey(spec);
@@ -236,7 +282,11 @@ export function attachRimWallPlumesRenderBridge(
         }
       }
       pushToPass();
-      baseOnPasses?.(passes, spec);
+      try {
+        baseOnPasses?.(passes, spec);
+      } catch {
+        // Isolate downstream hook errors.
+      }
     },
   };
 }

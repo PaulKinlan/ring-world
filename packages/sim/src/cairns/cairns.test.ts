@@ -8,7 +8,14 @@ import { discoverSystems } from '../core/systems.ts';
 import { input, testRing } from '../core/test-fixtures.ts';
 import { createWorld, setRing, teleport } from '../core/world.ts';
 import { setWorldWater } from '../water/state.ts';
-import { computeCairnPatina, RingCairnLog, replayCairnOps } from './log.ts';
+import { computeCairnPatina, RingCairnLog, replayCairnOps, validateCairnPlacement } from './log.ts';
+import {
+  isCairnPosOnOptionBWindow,
+  normaliseCairnPosSafe,
+  resolveCairnOptionBBandPairs,
+  snapCairnPosToLandStripInto,
+  wrapCairnAbsS,
+} from './option-b.ts';
 import {
   CAIRN_DIRECTIONS,
   CAIRN_DISTANCES,
@@ -570,5 +577,219 @@ describe('sim-signal-cairns — placement validation, protected zones, seam wrap
     const hugeOps = new Array(CAIRN_MAX_OP_HISTORY * 8 + 1).fill(snap.ops[0]);
     expect(guardLog.importSnapshot({ ...snap, ops: hugeOps }, ring.circumferenceM)).toBe(false);
     expect(guardLog.count).toBe(0);
+  });
+
+  it("enforces O'Neill Option B (3L+3W) glass-bay exclusion, overflow-safe wrapping, throwing providers, and NaN cooldown guards", () => {
+    const base = testRing(LARGE_C);
+    const oneillDefaulted = {
+      ...base,
+      ends: 'caps' as const,
+      generator: 'oneill-banded-v1' as const,
+      bands: undefined,
+    };
+    const oneillOptionA = {
+      ...base,
+      ends: 'caps' as const,
+      generator: 'oneill-banded-v1' as const,
+      bands: 1,
+    };
+
+    // 1. Canonical Option B band-pair normalization (even, odd, defaulted, Option A, open).
+    expect(resolveCairnOptionBBandPairs(base)).toBe(0);
+    expect(resolveCairnOptionBBandPairs(oneillOptionA)).toBe(0);
+    expect(resolveCairnOptionBBandPairs(oneillDefaulted)).toBe(3);
+    expect(resolveCairnOptionBBandPairs({ ...oneillDefaulted, bands: Number.NaN })).toBe(3);
+    expect(resolveCairnOptionBBandPairs({ ...oneillDefaulted, bands: 6 })).toBe(3);
+    expect(resolveCairnOptionBBandPairs({ ...oneillDefaulted, bands: 3 })).toBe(3);
+
+    // 2. Glass bay (p = 0.75 of first period) vs land strip (p = 0.25 of first period).
+    const periodM = oneillDefaulted.circumferenceM / 3;
+    const glassAbsS = periodM * 0.75;
+    const landAbsS = periodM * 0.25;
+    const glassPos: RingPos = {
+      ts0: Math.floor(glassAbsS / TILE_BASE_M),
+      s: glassAbsS - Math.floor(glassAbsS / TILE_BASE_M) * TILE_BASE_M,
+      u: 0,
+      h: 0,
+    };
+    const landPos: RingPos = {
+      ts0: Math.floor(landAbsS / TILE_BASE_M),
+      s: landAbsS - Math.floor(landAbsS / TILE_BASE_M) * TILE_BASE_M,
+      u: 0,
+      h: 0,
+    };
+    expect(isCairnPosOnOptionBWindow(oneillDefaulted, glassPos)).toBe(true);
+    expect(isCairnPosOnOptionBWindow(oneillDefaulted, landPos)).toBe(false);
+    expect(isCairnPosOnOptionBWindow(oneillOptionA, glassPos)).toBe(false);
+
+    // Zero-alloc snap onto nearest safe land strip.
+    const snapped: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+    expect(snapCairnPosToLandStripInto(oneillDefaulted, glassPos, snapped)).toBe(true);
+    expect(isCairnPosOnOptionBWindow(oneillDefaulted, snapped)).toBe(false);
+    expect(snapCairnPosToLandStripInto(oneillDefaulted, landPos, snapped)).toBe(false);
+
+    // 3. Rejects placement on Option B glass bay with 0 waterAt/featuresNear calls; allows land strip.
+    const world = createWorld([SIGNAL_CAIRNS_FLAG]);
+    setRing(world, oneillDefaulted, { ...glassPos, h: 1.65 }, [0, 0]);
+    let waterCalls = 0;
+    let featureCalls = 0;
+    setWorldWater(world, {
+      waterAt() {
+        waterCalls++;
+        return { kind: 'none', surfaceM: 0, depthM: 0, flowS: 0, flowU: 0 };
+      },
+    });
+    setWorldCairnsFeatureSource(world, {
+      featuresNear() {
+        featureCalls++;
+        return [];
+      },
+    });
+    const onGlass = placeWorldCairn(world, {
+      kind: 'trail',
+      pos: glassPos,
+      phrase: DEFAULT_CAIRN_PHRASE,
+    });
+    expect(onGlass.ok).toBe(false);
+    expect(onGlass.reason).toBe('out-of-bounds');
+    expect(waterCalls).toBe(0);
+    expect(featureCalls).toBe(0);
+
+    teleport(world, { ...landPos, h: 1.65 }, [0, 0]);
+    const onLand = placeWorldCairn(world, {
+      kind: 'trail',
+      pos: landPos,
+      phrase: DEFAULT_CAIRN_PHRASE,
+    });
+    expect(onLand.ok).toBe(true);
+    expect(waterCalls).toBe(1);
+    expect(featureCalls).toBe(1);
+
+    // 4. queryVisible filters out glass-bay cairns & importWorldCairnSnapshot rejects tampered glass-bay snapshots atomically.
+    const validSnap = exportWorldCairnSnapshot(world);
+    if (!validSnap) throw new Error('expected snapshot');
+    const tamperedGlassSnap = {
+      ...validSnap,
+      cairns: validSnap.cairns.map((c) => ({ ...c, pos: glassPos })),
+    };
+    expect(importWorldCairnSnapshot(world, tamperedGlassSnap)).toBe(false);
+    expect(listWorldCairns(world)).toHaveLength(1);
+    expect(listWorldCairns(world)[0]?.pos.ts0).toBe(landPos.ts0);
+
+    const directLog = new RingCairnLog(validSnap.ringKey);
+    directLog.applyPlace(
+      glassPos,
+      'trail',
+      DEFAULT_CAIRN_PHRASE,
+      100,
+      oneillDefaulted.circumferenceM,
+    );
+    expect(directLog.queryVisible(oneillDefaulted, glassPos, 100, 12)).toHaveLength(0);
+
+    // 5. Overflow-safe wrapping on huge ts0 (exact safe-integer multiple of tilesPerRing) works across placement, query & stepCairns.
+    const tilesPerRing = oneillDefaulted.circumferenceM / TILE_BASE_M;
+    const hugeTs0Pos: RingPos = {
+      ts0: landPos.ts0 + tilesPerRing * 1_000_000,
+      s: landPos.s,
+      u: 0,
+      h: 0,
+    };
+    expect(wrapCairnAbsS(hugeTs0Pos, oneillDefaulted.circumferenceM)).toBeCloseTo(landAbsS, 3);
+    const normHuge = normaliseCairnPosSafe(hugeTs0Pos, oneillDefaulted.circumferenceM);
+    expect(normHuge.ts0).toBe(landPos.ts0);
+    world.clock.timeS = 5_000;
+    teleport(world, { ...hugeTs0Pos, h: 1.65 }, [0, 0]);
+    stepCairns(world);
+    expect(queryVisibleWorldCairns(world, 12)[0]?.patina).toBe(0);
+
+    // 6. Throwing waterAt fails closed as 'in-water'; throwing featureSource degrades safely without throwing.
+    setWorldWater(world, {
+      waterAt() {
+        throw new Error('water provider boom');
+      },
+    });
+    teleport(world, { ...landPos, h: 1.65 }, [0, 0]);
+    const throwingWaterRes = placeWorldCairn(world, {
+      kind: 'beacon',
+      pos: { ...landPos, s: landPos.s + 1 },
+      phrase: DEFAULT_CAIRN_PHRASE,
+      ignoreCooldown: true,
+    });
+    expect(throwingWaterRes.ok).toBe(false);
+    expect(throwingWaterRes.reason).toBe('in-water');
+    setWorldWater(world, null);
+    setWorldCairnsFeatureSource(world, {
+      featuresNear() {
+        throw new Error('worldgen boom');
+      },
+    });
+    const throwingFeatureRes = placeWorldCairn(world, {
+      kind: 'beacon',
+      pos: { ...landPos, s: landPos.s + 1 },
+      phrase: DEFAULT_CAIRN_PHRASE,
+      ignoreCooldown: true,
+    });
+    expect(throwingFeatureRes.ok).toBe(true);
+
+    // 7. NaN world.tick during ignoreCooldown placement does NOT poison cooldown; NaN lastTick is rejected as 'cooldown'.
+    const { world: coolWorld, ring: coolRing } = makeWorld(C, true);
+    coolWorld.tick = 100;
+    expect(
+      placeWorldCairn(coolWorld, {
+        kind: 'trail',
+        pos: { ts0: 0, s: 11, u: 0, h: 0 },
+        phrase: DEFAULT_CAIRN_PHRASE,
+      }).ok,
+    ).toBe(true);
+    coolWorld.tick = Number.NaN;
+    expect(
+      placeWorldCairn(coolWorld, {
+        kind: 'trail',
+        pos: { ts0: 0, s: 11.5, u: 0, h: 0 },
+        phrase: DEFAULT_CAIRN_PHRASE,
+        ignoreCooldown: true,
+      }).ok,
+    ).toBe(true);
+    coolWorld.tick = 150;
+    expect(
+      placeWorldCairn(coolWorld, {
+        kind: 'trail',
+        pos: { ts0: 0, s: 12, u: 0, h: 0 },
+        phrase: DEFAULT_CAIRN_PHRASE,
+      }).reason,
+    ).toBe('cooldown');
+
+    const nanLastTickReject = validateCairnPlacement(
+      new RingCairnLog('r:test'),
+      {
+        kind: 'trail',
+        pos: { ts0: 0, s: 11, u: 0, h: 0 },
+        phrase: DEFAULT_CAIRN_PHRASE,
+      },
+      {
+        spec: coolRing,
+        playerPos: { ts0: 0, s: 10, u: 0, h: 1.65 },
+        tick: 1000,
+        lastTrailTick: Number.NaN,
+        lastBeaconTick: Number.NEGATIVE_INFINITY,
+      },
+    );
+    expect(nanLastTickReject).toBe('cooldown');
+
+    // 8. Prototype-inherited phrase properties, nullish inputs, and array ops are safely rejected.
+    const inheritedPhrase = Object.create(DEFAULT_CAIRN_PHRASE);
+    expect(isValidCairnPhrase(inheritedPhrase)).toBe(false);
+    expect(isValidCairnPhrase([])).toBe(false);
+    expect(formatCairnPhrase(null as unknown as CairnPhrase)).toBe(
+      formatCairnPhrase(DEFAULT_CAIRN_PHRASE),
+    );
+    expect(() => encodeCairnPhraseCode(null as unknown as CairnPhrase)).toThrow(RangeError);
+    expect(computeCairnPatina(null, 500)).toBe(0);
+    expect(
+      placeWorldCairn(coolWorld, null as unknown as Parameters<typeof placeWorldCairn>[1]).reason,
+    ).toBe('invalid-kind');
+    expect(
+      replayCairnOps('r:test', null as unknown as Parameters<typeof replayCairnOps>[1], C).count,
+    ).toBe(0);
   });
 });

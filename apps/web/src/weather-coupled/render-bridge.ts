@@ -10,6 +10,33 @@ import { ringKey } from '@arcward/ringspec';
 import type { PrecipKind } from '@arcward/worldgen';
 
 export const WEATHER_COUPLED_PORT_FLAG = '__arcwardWeatherCoupledPort';
+export const MAX_WEATHER_COUPLED_RING_KEY_CHARS = 256;
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function ownProp(rec: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(rec, key) ? rec[key] : undefined;
+}
+
+function normalizeZero(value: number): number {
+  return value === 0 ? 0 : value;
+}
+
+function sanitizeRingKey(value: unknown): RingKey | null {
+  if (typeof value !== 'string') return null;
+  if (value.length === 0 || value.length > MAX_WEATHER_COUPLED_RING_KEY_CHARS) return null;
+  return value;
+}
+
+function safeObsError(err: unknown, context: Record<string, unknown>): void {
+  try {
+    obs.error(err, context);
+  } catch {
+    // Never let telemetry throw inside worker hooks.
+  }
+}
 
 const VALID_PRECIP_KINDS: Readonly<Record<PrecipKind, true>> = {
   none: true,
@@ -73,9 +100,9 @@ const takesCoupledWeather = (pass: RenderPass): pass is RenderPass & WeatherCoup
 
 function clampFinite(value: unknown, min: number, max: number, fallback: number): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
-  if (value <= min) return min;
-  if (value >= max) return max;
-  return value;
+  if (value <= min) return normalizeZero(min);
+  if (value >= max) return normalizeZero(max);
+  return normalizeZero(value);
 }
 
 function sanitizeDistanceM(value: unknown): number {
@@ -83,33 +110,31 @@ function sanitizeDistanceM(value: unknown): number {
   if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
     return Number.POSITIVE_INFINITY;
   }
-  return value;
+  return normalizeZero(value);
 }
 
 /** Validates and clamps an untrusted `WeatherCoupledSample` payload (`null` on malformed input). */
 export function sanitizeWeatherCoupledSample(value: unknown): WeatherCoupledSample | null {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
-  const rec = value as Record<string, unknown>;
-  const rawKind = rec.precipKind;
+  if (!isPlainRecord(value)) return null;
+  const rawKind = ownProp(value, 'precipKind');
   if (typeof rawKind !== 'string' || !Object.hasOwn(VALID_PRECIP_KINDS, rawKind)) {
     return null;
   }
+  const rawAz = ownProp(value, 'stormAzRad');
   const stormAzRad =
-    typeof rec.stormAzRad === 'number' && Number.isFinite(rec.stormAzRad)
-      ? rec.stormAzRad
-      : undefined;
-  const coupledStrength = clampFinite(rec.coupledStrength, 0, 1, 1);
+    typeof rawAz === 'number' && Number.isFinite(rawAz) ? normalizeZero(rawAz) : undefined;
+  const coupledStrength = clampFinite(ownProp(value, 'coupledStrength'), 0, 1, 1);
   return {
     precipKind: rawKind as PrecipKind,
-    precipRate: clampFinite(rec.precipRate, 0, 1, 0),
-    windS_mps: clampFinite(rec.windS_mps, -300, 300, 0),
-    windU_mps: clampFinite(rec.windU_mps, -300, 300, 0),
-    cloudCover: clampFinite(rec.cloudCover, 0, 1, 0),
-    visibilityM: sanitizeDistanceM(rec.visibilityM),
-    stormCellDistM: sanitizeDistanceM(rec.stormCellDistM),
-    seasonPhase: clampFinite(rec.seasonPhase, 0, 1, 0),
-    tempC: clampFinite(rec.tempC, -273.15, 1000, 15),
-    airDensity: clampFinite(rec.airDensity, 0, 20, 1),
+    precipRate: clampFinite(ownProp(value, 'precipRate'), 0, 1, 0),
+    windS_mps: clampFinite(ownProp(value, 'windS_mps'), -300, 300, 0),
+    windU_mps: clampFinite(ownProp(value, 'windU_mps'), -300, 300, 0),
+    cloudCover: clampFinite(ownProp(value, 'cloudCover'), 0, 1, 0),
+    visibilityM: sanitizeDistanceM(ownProp(value, 'visibilityM')),
+    stormCellDistM: sanitizeDistanceM(ownProp(value, 'stormCellDistM')),
+    seasonPhase: clampFinite(ownProp(value, 'seasonPhase'), 0, 1, 0),
+    tempC: clampFinite(ownProp(value, 'tempC'), -273.15, 1000, 15),
+    airDensity: clampFinite(ownProp(value, 'airDensity'), 0, 20, 1),
     coupledStrength,
     ...(stormAzRad !== undefined ? { stormAzRad } : {}),
   };
@@ -117,15 +142,15 @@ export function sanitizeWeatherCoupledSample(value: unknown): WeatherCoupledSamp
 
 /** Type guard for the private weather-coupled MessagePort handoff message. */
 export function isWeatherCoupledPortMessage(value: unknown): value is WeatherCoupledPortMessage {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
-  const rec = value as Record<string, unknown>;
-  if (!Object.hasOwn(rec, WEATHER_COUPLED_PORT_FLAG) || rec[WEATHER_COUPLED_PORT_FLAG] !== true) {
+  if (!isPlainRecord(value)) return false;
+  if (ownProp(value, WEATHER_COUPLED_PORT_FLAG) !== true) {
     return false;
   }
-  const port = rec.port;
+  const port = ownProp(value, 'port');
   return (
     typeof port === 'object' &&
     port !== null &&
+    !Array.isArray(port) &&
     typeof (port as Partial<MessagePort>).addEventListener === 'function'
   );
 }
@@ -143,16 +168,18 @@ export function createWeatherCoupledRenderSender(port: MessagePort): WeatherCoup
   };
   return {
     send(rk: RingKey, sample: WeatherCoupledSample): void {
-      if (typeof rk !== 'string' || rk.length === 0) return;
+      const cleanKey = sanitizeRingKey(rk);
+      if (!cleanKey) return;
       const clean = sanitizeWeatherCoupledSample(sample);
       if (!clean) return;
-      post({ type: 'setCoupledSample', ringKey: rk, sample: clean });
+      post({ type: 'setCoupledSample', ringKey: cleanKey, sample: clean });
     },
     setEnabled(enabled: boolean): void {
       post({ type: 'setCoupledEnabled', enabled: Boolean(enabled) });
     },
     clear(rk?: RingKey): void {
-      post(rk ? { type: 'clear', ringKey: rk } : { type: 'clear' });
+      const cleanKey = sanitizeRingKey(rk);
+      post(cleanKey ? { type: 'clear', ringKey: cleanKey } : { type: 'clear' });
     },
     close(): void {
       if (closed) return;
@@ -171,6 +198,9 @@ export function attachWeatherCoupledRenderBridge(
   scope: Pick<WorkerScope, 'addEventListener'>,
   baseHooks: RenderWorkerHooks = {},
 ): RenderWorkerHooks {
+  const safeBaseHooks: RenderWorkerHooks = isPlainRecord(baseHooks)
+    ? (baseHooks as RenderWorkerHooks)
+    : {};
   let activePasses: readonly RenderPass[] = [];
   let activeRingKey: RingKey | null = null;
   let coupledEnabled = false;
@@ -186,7 +216,7 @@ export function attachWeatherCoupledRenderBridge(
         pass.setCoupledStorms(enabled);
         pass.setWeatherSample(sample);
       } catch (err) {
-        obs.error(err, { kind: 'weather-coupled.render-bridge.apply' });
+        safeObsError(err, { kind: 'weather-coupled.render-bridge.apply' });
       }
     }
   };
@@ -197,7 +227,7 @@ export function attachWeatherCoupledRenderBridge(
       try {
         pass.setCoupledStorms(enabled);
       } catch (err) {
-        obs.error(err, { kind: 'weather-coupled.render-bridge.enable' });
+        safeObsError(err, { kind: 'weather-coupled.render-bridge.enable' });
       }
     }
   };
@@ -222,55 +252,70 @@ export function attachWeatherCoupledRenderBridge(
   };
 
   const onPortMessage = (ev: MessageEvent): void => {
-    const data = ev.data as Partial<WeatherCoupledPortPayload> | null | undefined;
-    if (!data || typeof data !== 'object') return;
-    if (data.type === 'setCoupledEnabled') {
-      coupledEnabled = Boolean(data.enabled);
+    const data = ev?.data;
+    if (!isPlainRecord(data)) return;
+    const type = ownProp(data, 'type');
+    if (type === 'setCoupledEnabled') {
+      coupledEnabled = Boolean(ownProp(data, 'enabled'));
       applyEnabledOnly(coupledEnabled);
       return;
     }
-    if (data.type === 'clear') {
-      if (!data.ringKey || data.ringKey === latestRingKey) {
+    if (type === 'clear') {
+      const rawKey = ownProp(data, 'ringKey');
+      if (rawKey !== undefined && typeof rawKey !== 'string') return;
+      if (!rawKey || rawKey === latestRingKey) {
         latestSample = null;
         latestRingKey = null;
         applyToPasses(coupledEnabled, null);
       }
       return;
     }
-    if (data.type === 'setCoupledSample' && typeof data.ringKey === 'string') {
-      const clean = sanitizeWeatherCoupledSample(data.sample);
+    if (type === 'setCoupledSample') {
+      const cleanKey = sanitizeRingKey(ownProp(data, 'ringKey'));
+      if (!cleanKey) return;
+      const clean = sanitizeWeatherCoupledSample(ownProp(data, 'sample'));
       if (!clean) return;
       coupledEnabled = true;
-      latestRingKey = data.ringKey;
+      latestRingKey = cleanKey;
       latestSample = clean;
-      if (activeRingKey === null || activeRingKey === data.ringKey) {
+      if (activeRingKey === null || activeRingKey === cleanKey) {
         applyToPasses(true, clean);
       }
     }
   };
 
-  scope.addEventListener('message', (ev: MessageEvent) => {
-    if (!isWeatherCoupledPortMessage(ev.data)) return;
-    detachPort();
-    activePort = ev.data.port;
-    activePortListener = onPortMessage;
-    activePort.addEventListener('message', onPortMessage);
-    if (typeof activePort.start === 'function') activePort.start();
-    coupledEnabled = true;
-    applyEnabledOnly(true);
-  });
+  if (scope && typeof scope.addEventListener === 'function') {
+    scope.addEventListener('message', (ev: MessageEvent) => {
+      const data = ev?.data;
+      if (!isWeatherCoupledPortMessage(data)) return;
+      detachPort();
+      activePort = data.port;
+      activePortListener = onPortMessage;
+      try {
+        activePort.addEventListener('message', onPortMessage);
+        if (typeof activePort.start === 'function') activePort.start();
+      } catch {
+        detachPort();
+        return;
+      }
+      coupledEnabled = true;
+      applyEnabledOnly(true);
+    });
+  }
 
   return {
-    ...baseHooks,
+    ...safeBaseHooks,
     onPasses(passes: readonly RenderPass[], ring: RingSpec) {
-      baseHooks.onPasses?.(passes, ring);
-      activePasses = passes;
-      if (activeRingKey === null) {
-        try {
-          activeRingKey = ringKey(ring);
-        } catch {
-          activeRingKey = null;
-        }
+      try {
+        safeBaseHooks.onPasses?.(passes, ring);
+      } catch (err) {
+        safeObsError(err, { kind: 'weather-coupled.render-bridge.base-on-passes' });
+      }
+      activePasses = Array.isArray(passes) ? passes : [];
+      try {
+        activeRingKey = ring ? ringKey(ring) : activeRingKey;
+      } catch {
+        activeRingKey = null;
       }
       if (coupledEnabled) {
         const matched =
@@ -281,10 +326,14 @@ export function attachWeatherCoupledRenderBridge(
       }
     },
     onRing(spec: RingSpec) {
-      baseHooks.onRing?.(spec);
+      try {
+        safeBaseHooks.onRing?.(spec);
+      } catch (err) {
+        safeObsError(err, { kind: 'weather-coupled.render-bridge.base-on-ring' });
+      }
       let nextKey: RingKey | null = null;
       try {
-        nextKey = ringKey(spec);
+        nextKey = spec ? ringKey(spec) : null;
       } catch {
         nextKey = null;
       }

@@ -69,11 +69,30 @@ export interface SurvivalCraftEnvelopeState {
 }
 
 export const SURVIVAL_PROGRESS_STORAGE_PREFIX = 'arcward.survival.progress.v1.';
+/** Maximum serialized byte size parsed from storage to prevent main-thread JSON.parse stalls. */
+export const MAX_SURVIVAL_STORAGE_BYTES = 262_144;
+/** Maximum O'Neill Option B strip count (`12` land+window pairs = `24` strips). */
+export const MAX_SURVIVAL_OPTION_B_STRIPS = 24;
 export const SURVIVAL_HARVEST_CELL_M = 120;
 export const SURVIVAL_RELAY_SECTOR_M = 2_000;
 export const SURVIVAL_MAX_CAMPS = 12;
 export const SURVIVAL_MAX_REPAIRED_RELAYS = 24;
 export const SURVIVAL_MAX_DEPLETED_CELLS = 256;
+
+const UTF8_ENCODER = typeof TextEncoder === 'function' ? new TextEncoder() : null;
+
+/** True when a raw storage string exceeds `MAX_SURVIVAL_STORAGE_BYTES` before `JSON.parse`. */
+export function exceedsSurvivalStorageLimit(raw: string): boolean {
+  if (raw.length > MAX_SURVIVAL_STORAGE_BYTES) return true;
+  if (UTF8_ENCODER && raw.length > Math.floor(MAX_SURVIVAL_STORAGE_BYTES / 3)) {
+    return UTF8_ENCODER.encode(raw).byteLength > MAX_SURVIVAL_STORAGE_BYTES;
+  }
+  return false;
+}
+
+function ownProp(obj: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
 
 export type SurvivalFieldActionKind =
   | 'forage'
@@ -391,9 +410,51 @@ const BIOME_PROFILES: Readonly<Record<string, SurvivalBiomeProfile>> = {
     salvagePool: ['conduit-cell', 'builder-alloy', 'resonator-shard'],
     climateHint: 'Windswept volcanic tablelands & cold tectonic rift lakes',
   },
+  'bioluminescent-fjords-v1': {
+    id: 'bioluminescent-fjords-v1',
+    label: 'Bioluminescent Glacial Fjords',
+    biomeHeatC: -4,
+    floraPool: ['moss-kelp', 'resin-wood', 'reed-fibre'],
+    terrainPool: ['basalt', 'stone', 'clay'],
+    salvagePool: ['resonator-shard', 'conduit-cell', 'builder-alloy'],
+    climateHint: 'Phosphorescent tidal fjords — watch cold spray along cliff ledges',
+  },
+  'redwood-calderas-v1': {
+    id: 'redwood-calderas-v1',
+    label: 'Redwood Mist Calderas',
+    biomeHeatC: 4,
+    floraPool: ['resin-wood', 'native-fruit', 'moss-kelp', 'reed-fibre'],
+    terrainPool: ['soil', 'stone', 'basalt'],
+    salvagePool: ['builder-alloy', 'resonator-shard', 'conduit-cell'],
+    climateHint: 'Towering coastal redwoods & warm caldera springs — rich timber & forage',
+  },
 };
 
-/** Resolves human-readable fallback title for future 22+ world generators cleanly. */
+/** Returns all curated generator IDs mapped in survival biome profiles (`26/26` live parity). */
+export function listSurvivalBiomeGeneratorIds(): readonly string[] {
+  return Object.keys(BIOME_PROFILES);
+}
+
+const MAX_SURVIVAL_GENERATOR_LEN = 128;
+
+function stripControlChars(raw: string): string {
+  let out = '';
+  for (let i = 0; i < raw.length; i++) {
+    const code = raw.charCodeAt(i);
+    if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) continue;
+    out += raw[i];
+  }
+  return out;
+}
+
+/** Prototype-key-safe check for whether a world generator ID has a curated survival biome profile. */
+export function hasCuratedSurvivalBiomeProfile(id: string | null | undefined): boolean {
+  if (typeof id !== 'string') return false;
+  const clean = stripControlChars(id).trim().toLowerCase();
+  return clean.length > 0 && Object.hasOwn(BIOME_PROFILES, clean);
+}
+
+/** Resolves human-readable fallback title for future 27+ world generators cleanly. */
 function titleCaseGeneratorId(id: string): string {
   const clean = id
     .replace(/-v\d+$/i, '')
@@ -407,10 +468,18 @@ function titleCaseGeneratorId(id: string): string {
 export function resolveSurvivalBiomeProfile(
   spec: RingSpec | null | undefined,
 ): SurvivalBiomeProfile {
-  const raw = typeof spec?.generator === 'string' ? spec.generator.trim().toLowerCase() : '';
+  const safeSpec = spec && typeof spec === 'object' && !Array.isArray(spec) ? spec : null;
+  const raw =
+    typeof safeSpec?.generator === 'string'
+      ? stripControlChars(safeSpec.generator)
+          .trim()
+          .slice(0, MAX_SURVIVAL_GENERATOR_LEN)
+          .toLowerCase()
+      : '';
   const id = raw || 'ring-v1';
-  const known = BIOME_PROFILES[id];
-  if (known) return known;
+  if (Object.hasOwn(BIOME_PROFILES, id)) {
+    return BIOME_PROFILES[id] as SurvivalBiomeProfile;
+  }
   return {
     ...DEFAULT_BIOME,
     id,
@@ -423,11 +492,12 @@ export function resolveSurvivalBiomeProfile(
  * `generator: 'oneill-banded-v1'` with omitted `bands` -> `6` strips = 3L+3W).
  */
 export function resolveSurvivalOptionBStripCount(spec: RingSpec | null | undefined): number {
-  if (spec?.ends !== 'caps') return 0;
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec) || spec.ends !== 'caps') return 0;
   if (typeof spec.bands === 'number' && Number.isFinite(spec.bands)) {
     const raw = Math.floor(spec.bands);
     if (raw < 2) return 0;
-    return raw % 2 === 0 ? raw : raw * 2;
+    const even = raw % 2 === 0 ? raw : raw * 2;
+    return Math.min(MAX_SURVIVAL_OPTION_B_STRIPS, even);
   }
   const gen = typeof spec.generator === 'string' ? spec.generator.trim().toLowerCase() : '';
   return gen === 'oneill-banded-v1' ? 6 : 0;
@@ -439,7 +509,7 @@ export function parseSurvivalBuildingEnclosure(
 ): SurvivalBuildingEnclosureState | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const d = raw as Record<string, unknown>;
-  const active = d.active !== false;
+  const active = ownProp(d, 'active') !== false;
   if (!active) {
     return {
       active: false,
@@ -450,20 +520,27 @@ export function parseSurvivalBuildingEnclosure(
       material: 'timber',
     };
   }
+  const rawEnclosure = ownProp(d, 'enclosure');
+  const rawSheltered = ownProp(d, 'sheltered');
+  const rawHearthWarmth = ownProp(d, 'hearthWarmth');
+  const rawHasBeacon = ownProp(d, 'hasBeacon');
+  const rawMaterial = ownProp(d, 'material');
   const enclosure =
-    typeof d.enclosure === 'number' && Number.isFinite(d.enclosure)
-      ? Math.max(0, Math.min(1, d.enclosure))
-      : d.sheltered === true
+    typeof rawEnclosure === 'number' && Number.isFinite(rawEnclosure)
+      ? Math.max(0, Math.min(1, rawEnclosure))
+      : rawSheltered === true
         ? 1
         : 0;
   const hearthWarmth =
-    typeof d.hearthWarmth === 'number' && Number.isFinite(d.hearthWarmth)
-      ? Math.max(0, Math.min(1, d.hearthWarmth))
+    typeof rawHearthWarmth === 'number' && Number.isFinite(rawHearthWarmth)
+      ? Math.max(0, Math.min(1, rawHearthWarmth))
       : 0;
-  const sheltered = d.sheltered === true || enclosure >= 0.5;
-  const hasBeacon = d.hasBeacon === true;
+  const sheltered = rawSheltered === true || enclosure >= 0.5;
+  const hasBeacon = rawHasBeacon === true;
   const material =
-    typeof d.material === 'string' && d.material.trim() ? d.material.trim().slice(0, 24) : 'timber';
+    typeof rawMaterial === 'string' && rawMaterial.trim()
+      ? rawMaterial.trim().slice(0, 24)
+      : 'timber';
   return { active: true, sheltered, enclosure, hearthWarmth, hasBeacon, material };
 }
 
@@ -518,21 +595,26 @@ function normalizeEcologySeasonQuarter(
 export function parseSurvivalEcologyEvent(raw: unknown): SurvivalEcologySeasonState | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const d = raw as Record<string, unknown>;
-  const rawKind = typeof d.seasonKind === 'string' ? d.seasonKind.trim().toLowerCase() : '';
+  const rawSeasonKind = ownProp(d, 'seasonKind');
+  const rawSeasonPhaseDeg = ownProp(d, 'seasonPhaseDeg');
+  const rawSeasonQuarter = ownProp(d, 'seasonQuarter');
+  const rawTempDeltaC = ownProp(d, 'tempDeltaC');
+  const rawWetnessScale = ownProp(d, 'wetnessScale');
+  const rawKind = typeof rawSeasonKind === 'string' ? rawSeasonKind.trim().toLowerCase() : '';
   const seasonKind: SurvivalEcologySeasonKind =
     rawKind === 'orbital' || rawKind === 'squares' || rawKind === 'artificial' ? rawKind : 'none';
   const seasonPhaseDeg =
-    typeof d.seasonPhaseDeg === 'number' && Number.isFinite(d.seasonPhaseDeg)
-      ? floorMod(d.seasonPhaseDeg, 360)
+    typeof rawSeasonPhaseDeg === 'number' && Number.isFinite(rawSeasonPhaseDeg)
+      ? floorMod(rawSeasonPhaseDeg, 360)
       : null;
-  const seasonQuarter = normalizeEcologySeasonQuarter(d.seasonQuarter, seasonPhaseDeg);
+  const seasonQuarter = normalizeEcologySeasonQuarter(rawSeasonQuarter, seasonPhaseDeg);
   const tempDeltaC =
-    typeof d.tempDeltaC === 'number' && Number.isFinite(d.tempDeltaC)
-      ? Math.max(-25, Math.min(25, d.tempDeltaC))
+    typeof rawTempDeltaC === 'number' && Number.isFinite(rawTempDeltaC)
+      ? Math.max(-25, Math.min(25, rawTempDeltaC))
       : 0;
   const wetnessScale =
-    typeof d.wetnessScale === 'number' && Number.isFinite(d.wetnessScale)
-      ? Math.max(0.25, Math.min(2.5, d.wetnessScale))
+    typeof rawWetnessScale === 'number' && Number.isFinite(rawWetnessScale)
+      ? Math.max(0.25, Math.min(2.5, rawWetnessScale))
       : 1;
   const seasonLabel = seasonQuarter
     ? ECOLOGY_QUARTER_LABELS[seasonQuarter]
@@ -573,10 +655,11 @@ const CRAFT_REGIME_LABELS: Record<SurvivalCraftEnvelopeRegime, string> = {
 export function parseSurvivalCraftEnvelope(raw: unknown): SurvivalCraftEnvelopeState | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const d = raw as Record<string, unknown>;
-  const rawRegime = typeof d.regime === 'string' ? d.regime.trim().toLowerCase() : '';
+  const rawRegimeVal = ownProp(d, 'regime');
+  const rawRegime = typeof rawRegimeVal === 'string' ? rawRegimeVal.trim().toLowerCase() : '';
   if (!VALID_CRAFT_REGIMES.has(rawRegime as SurvivalCraftEnvelopeRegime)) return null;
   const regime = rawRegime as SurvivalCraftEnvelopeRegime;
-  const mounted = d.mounted !== false;
+  const mounted = ownProp(d, 'mounted') !== false;
   const shielded = mounted && regime !== 'surface-aero';
   return {
     regime,
@@ -619,17 +702,33 @@ export function formatSurvivalHabitatLabel(
     : `O'Neill ${pairs}+${pairs} · Land Strip`;
 }
 
-/** Safe wrapped along-ring coordinate in `[0, circumferenceM)`. */
+/** Safe wrapped along-ring coordinate in `[0, circumferenceM)` without `f64` overflow/precision collapse. */
 export function resolveSafeAbsS(pos: RingPos, circumferenceM: number): number {
-  const raw = absS(pos);
-  if (Number.isFinite(raw) && circumferenceM > 0) return floorMod(raw, circumferenceM);
+  if (!(circumferenceM > 0) || !Number.isFinite(circumferenceM)) return 0;
   const tiles = circumferenceM / TILE_BASE_M;
-  if (!(tiles > 0) || !Number.isFinite(tiles)) return 0;
-  const wrapped = floorMod(
-    floorMod(pos.ts0, tiles) * TILE_BASE_M + floorMod(pos.s, circumferenceM),
-    circumferenceM,
-  );
-  return Number.isFinite(wrapped) ? wrapped : 0;
+  if (tiles > 0 && Number.isFinite(tiles)) {
+    const wrapped = floorMod(
+      floorMod(pos.ts0, tiles) * TILE_BASE_M + floorMod(pos.s, circumferenceM),
+      circumferenceM,
+    );
+    if (Number.isFinite(wrapped)) return wrapped;
+  }
+  const raw = absS(pos);
+  if (Number.isFinite(raw)) return floorMod(raw, circumferenceM);
+  return 0;
+}
+
+/** Overflow-safe signed shortest along-ring delta in `[-circumferenceM / 2, circumferenceM / 2)`. */
+export function resolveSafeDeltaS(a: RingPos, b: RingPos, circumferenceM: number): number {
+  if (!(circumferenceM > 0) || !Number.isFinite(circumferenceM)) return 0;
+  if (Math.abs(a.ts0) < 1e11 && Math.abs(b.ts0) < 1e11) {
+    const direct = deltaPosS(a, b, circumferenceM);
+    if (Number.isFinite(direct)) return direct;
+  }
+  const sa = resolveSafeAbsS(a, circumferenceM);
+  const sb = resolveSafeAbsS(b, circumferenceM);
+  const half = circumferenceM * 0.5;
+  return floorMod(sa - sb + half, circumferenceM) - half;
 }
 
 /** Deterministic 32-bit FNV-1a hash for cell-seeded foraging/salvage without `Math.random()`. */
@@ -693,77 +792,87 @@ export function loadSurvivalProgressState(
 ): SurvivalProgressState {
   const state = createSurvivalProgressState();
   const store = storage === undefined ? globalThis.localStorage : storage;
-  if (!ringKey || !store) return state;
+  if (typeof ringKey !== 'string' || !ringKey || !store) return state;
   try {
     const raw = store.getItem(`${SURVIVAL_PROGRESS_STORAGE_PREFIX}${ringKey}`);
-    if (!raw) return state;
+    if (typeof raw !== 'string' || !raw || exceedsSurvivalStorageLimit(raw)) return state;
     const parsed: unknown = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return state;
     const obj = parsed as Record<string, unknown>;
-    if (Array.isArray(obj.camps)) {
-      for (const c of obj.camps) {
+    const rawCamps = ownProp(obj, 'camps');
+    if (Array.isArray(rawCamps)) {
+      for (const c of rawCamps) {
         if (state.camps.length >= SURVIVAL_MAX_CAMPS) break;
-        if (!c || typeof c !== 'object') continue;
+        if (!c || typeof c !== 'object' || Array.isArray(c)) continue;
         const rec = c as Record<string, unknown>;
-        const p = rec.pos as Record<string, unknown> | undefined;
+        const idVal = ownProp(rec, 'id');
+        const labelVal = ownProp(rec, 'label');
+        const posVal = ownProp(rec, 'pos');
+        const placedAtVal = ownProp(rec, 'placedAt');
+        if (!posVal || typeof posVal !== 'object' || Array.isArray(posVal)) continue;
+        const p = posVal as Record<string, unknown>;
+        const ts0 = ownProp(p, 'ts0');
+        const s = ownProp(p, 's');
+        const u = ownProp(p, 'u');
+        const h = ownProp(p, 'h');
         if (
-          typeof rec.id === 'string' &&
-          typeof rec.label === 'string' &&
-          p &&
-          Number.isFinite(p.ts0) &&
-          Number.isFinite(p.s) &&
-          Number.isFinite(p.u) &&
-          Number.isFinite(p.h)
+          typeof idVal === 'string' &&
+          typeof labelVal === 'string' &&
+          typeof ts0 === 'number' &&
+          Number.isFinite(ts0) &&
+          typeof s === 'number' &&
+          Number.isFinite(s) &&
+          typeof u === 'number' &&
+          Number.isFinite(u) &&
+          typeof h === 'number' &&
+          Number.isFinite(h)
         ) {
           state.camps.push({
-            id: rec.id.slice(0, 48),
-            label: rec.label.slice(0, 48) || 'Shelter Camp',
-            pos: {
-              ts0: Number(p.ts0),
-              s: Number(p.s),
-              u: Number(p.u),
-              h: Number(p.h),
-            },
+            id: idVal.slice(0, 48),
+            label: labelVal.slice(0, 48) || 'Shelter Camp',
+            pos: { ts0, s, u, h },
             placedAt:
-              typeof rec.placedAt === 'number' && Number.isFinite(rec.placedAt) ? rec.placedAt : 0,
+              typeof placedAtVal === 'number' && Number.isFinite(placedAtVal) ? placedAtVal : 0,
           });
         }
       }
     }
-    if (Array.isArray(obj.repairedRelays)) {
+    const rawRelays = ownProp(obj, 'repairedRelays');
+    if (Array.isArray(rawRelays)) {
       const seen = new Set<string>();
-      for (const r of obj.repairedRelays) {
+      for (const r of rawRelays) {
         if (state.repairedRelays.length >= SURVIVAL_MAX_REPAIRED_RELAYS) break;
-        if (!r || typeof r !== 'object') continue;
+        if (!r || typeof r !== 'object' || Array.isArray(r)) continue;
         const rec = r as Record<string, unknown>;
-        if (typeof rec.sectorId !== 'string' || !rec.sectorId || seen.has(rec.sectorId)) continue;
-        seen.add(rec.sectorId);
+        const sectorId = ownProp(rec, 'sectorId');
+        if (typeof sectorId !== 'string' || !sectorId || seen.has(sectorId)) continue;
+        seen.add(sectorId);
+        const labelVal = ownProp(rec, 'label');
+        const sAbsMVal = ownProp(rec, 'sAbsM');
+        const uMVal = ownProp(rec, 'uM');
+        const repairedAtVal = ownProp(rec, 'repairedAt');
         state.repairedRelays.push({
-          sectorId: rec.sectorId.slice(0, 32),
-          label: typeof rec.label === 'string' && rec.label ? rec.label.slice(0, 48) : rec.sectorId,
-          sAbsM: typeof rec.sAbsM === 'number' && Number.isFinite(rec.sAbsM) ? rec.sAbsM : 0,
-          uM: typeof rec.uM === 'number' && Number.isFinite(rec.uM) ? rec.uM : 0,
+          sectorId: sectorId.slice(0, 32),
+          label: typeof labelVal === 'string' && labelVal ? labelVal.slice(0, 48) : sectorId,
+          sAbsM: typeof sAbsMVal === 'number' && Number.isFinite(sAbsMVal) ? sAbsMVal : 0,
+          uM: typeof uMVal === 'number' && Number.isFinite(uMVal) ? uMVal : 0,
           repairedAt:
-            typeof rec.repairedAt === 'number' && Number.isFinite(rec.repairedAt)
-              ? rec.repairedAt
-              : 0,
+            typeof repairedAtVal === 'number' && Number.isFinite(repairedAtVal) ? repairedAtVal : 0,
         });
       }
     }
-    if (Array.isArray(obj.depletedCells)) {
-      for (const k of obj.depletedCells) {
+    const rawDepleted = ownProp(obj, 'depletedCells');
+    if (Array.isArray(rawDepleted)) {
+      for (const k of rawDepleted) {
         if (state.depletedCells.length >= SURVIVAL_MAX_DEPLETED_CELLS) break;
         if (typeof k === 'string' && k.length > 0 && k.length <= 48) {
           state.depletedCells.push(k);
         }
       }
     }
-    if (
-      typeof obj.torchesLit === 'number' &&
-      Number.isFinite(obj.torchesLit) &&
-      obj.torchesLit > 0
-    ) {
-      state.torchesLit = Math.min(100_000, Math.floor(obj.torchesLit));
+    const rawTorches = ownProp(obj, 'torchesLit');
+    if (typeof rawTorches === 'number' && Number.isFinite(rawTorches) && rawTorches > 0) {
+      state.torchesLit = Math.min(100_000, Math.floor(rawTorches));
     }
   } catch {
     return createSurvivalProgressState();
@@ -778,7 +887,7 @@ export function saveSurvivalProgressState(
   storage?: Pick<Storage, 'setItem'> | null,
 ): void {
   const store = storage === undefined ? globalThis.localStorage : storage;
-  if (!ringKey || !store) return;
+  if (typeof ringKey !== 'string' || !ringKey || !store) return;
   try {
     store.setItem(
       `${SURVIVAL_PROGRESS_STORAGE_PREFIX}${ringKey}`,
@@ -830,7 +939,9 @@ export function performFieldHarvest(
       message: "Standing on O'Neill glass window strip — move onto a solid Land Strip to harvest.",
     };
   }
-  if (action === 'gather' && groundH < waterLevelM - 2) {
+  const safeGroundH = Number.isFinite(groundH) ? groundH : 0;
+  const safeWaterLevelM = Number.isFinite(waterLevelM) ? waterLevelM : 0;
+  if (action === 'gather' && safeGroundH < safeWaterLevelM - 2) {
     return {
       ok: false,
       action,
@@ -856,7 +967,7 @@ export function performFieldHarvest(
         ? profile.terrainPool
         : profile.salvagePool;
   let itemId = pool[hash % pool.length] ?? 'reed-fibre';
-  if (action === 'forage' && groundH <= waterLevelM + 2.5 && pool.includes('moss-kelp')) {
+  if (action === 'forage' && safeGroundH <= safeWaterLevelM + 2.5 && pool.includes('moss-kelp')) {
     itemId = 'moss-kelp';
   }
   const qty = action === 'salvage' ? 1 + ((hash >>> 8) % 2) : 2 + ((hash >>> 8) % 2);
@@ -923,7 +1034,9 @@ export function deployShelterBeacon(
       },
     };
   }
-  if (groundH < waterLevelM - 0.5) {
+  const safeGroundH = Number.isFinite(groundH) ? groundH : 0;
+  const safeWaterLevelM = Number.isFinite(waterLevelM) ? waterLevelM : 0;
+  if (safeGroundH < safeWaterLevelM - 0.5) {
     return {
       outcome: {
         ok: false,
@@ -956,12 +1069,17 @@ export function deployShelterBeacon(
 
   const profile = resolveSurvivalBiomeProfile(spec);
   const idx = progress.camps.length + 1;
-  const label = (customLabel?.trim() || `${profile.label} Camp ${idx}`).slice(0, 48);
+  const safeNowMs = Number.isFinite(nowMs) ? Math.max(0, Math.floor(nowMs)) : 0;
+  const label = (
+    typeof customLabel === 'string' && customLabel.trim()
+      ? customLabel.trim()
+      : `${profile.label} Camp ${idx}`
+  ).slice(0, 48);
   const camp: SurvivalCampBeacon = {
-    id: `camp-${nowMs.toString(36)}-${idx}`,
+    id: `camp-${safeNowMs.toString(36)}-${idx}`,
     label,
     pos: { ts0: pos.ts0, s: pos.s, u: pos.u, h: pos.h },
-    placedAt: nowMs,
+    placedAt: safeNowMs,
   };
   progress.camps.push(camp);
   if (progress.camps.length > SURVIVAL_MAX_CAMPS) {
@@ -1027,12 +1145,13 @@ export function repairTransitRelay(
   }
 
   const profile = resolveSurvivalBiomeProfile(spec);
+  const safeNowMs = Number.isFinite(nowMs) ? Math.max(0, Math.floor(nowMs)) : 0;
   progress.repairedRelays.push({
     sectorId,
     label: `${profile.label} Relay ${sectorId}`,
     sAbsM: Math.round(sAbs),
     uM: Math.round(Number.isFinite(pos.u) ? pos.u : 0),
-    repairedAt: nowMs,
+    repairedAt: safeNowMs,
   });
   if (progress.repairedRelays.length > SURVIVAL_MAX_REPAIRED_RELAYS) {
     progress.repairedRelays.splice(
@@ -1101,7 +1220,7 @@ export function computeShelterDistanceM(
     spec.circumferenceM > 0
       ? spec.circumferenceM
       : 262_144;
-  const ds = deltaPosS(pos, shelterPos, circ);
+  const ds = resolveSafeDeltaS(pos, shelterPos, circ);
   const du = pos.u - shelterPos.u;
   const dist = Math.hypot(ds, du);
   return Number.isFinite(dist) ? Math.max(0, Math.round(dist)) : 0;

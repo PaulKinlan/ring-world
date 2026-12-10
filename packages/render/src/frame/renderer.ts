@@ -56,6 +56,7 @@ import {
   type FrameHooks,
   findFrameHooks,
   type HifiFrameContext,
+  NO_INTERNAL_PIXEL_CAP_FLAG,
   needsHifiTargets,
   resolveInternalSize,
   sortPassesInOrder,
@@ -201,6 +202,7 @@ export class Renderer {
   #explicitFrameHooks: FrameHooks | null = null;
   #passFrameHooks: FrameHooks | null = null;
   #hifiActive = false;
+  readonly #capInternalPixels: boolean;
   #hasResolvePass = false;
   #postPassIndex = -1;
   #pendingHistoryReset = false;
@@ -242,6 +244,7 @@ export class Renderer {
     this.#height = opts.canvas ? 0 : Number.isFinite(rawH) && rawH >= 1 ? Math.floor(rawH) : 360;
     this.#allEntries = opts.passes ?? discoverPasses();
     this.#hifiActive = opts.flags.has('render-hifi');
+    this.#capInternalPixels = !opts.flags.has(NO_INTERNAL_PIXEL_CAP_FLAG);
     if (opts.artDials) this.setArtDials(opts.artDials);
     this.#hist = {
       read: obs.hist(renderPhaseMetric('read')),
@@ -456,6 +459,9 @@ export class Renderer {
     let staging: GPUBuffer | null = null;
     let mapped = false;
     this.#capturing = true;
+    const bufCopyDst = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.COPY_DST : 0x0008;
+    const bufMapRead = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.MAP_READ : 0x0001;
+    const mapRead = typeof GPUMapMode !== 'undefined' ? GPUMapMode.READ : 0x0001;
     const remove = this.addPostToneMapHook((encoder, _view, texture) => {
       width = texture.width;
       height = texture.height;
@@ -463,7 +469,7 @@ export class Renderer {
       staging = device.createBuffer({
         label: 'postcard-readback',
         size: bytesPerRow * height,
-        usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+        usage: bufCopyDst | bufMapRead,
       });
       encoder.copyTextureToBuffer({ texture }, { buffer: staging, bytesPerRow }, { width, height });
     });
@@ -479,7 +485,7 @@ export class Renderer {
       }
       const buf = staging as GPUBuffer | null;
       if (!buf || width <= 0 || height <= 0) throw new Error('capture frame did not execute');
-      await buf.mapAsync(GPUMapMode.READ);
+      await buf.mapAsync(mapRead);
       mapped = true;
       if (this.#destroyed || this.#gpu?.device !== device) {
         throw new Error('renderer destroyed during frame capture');
@@ -576,6 +582,7 @@ export class Renderer {
       rafDeltaMs,
       maxDim,
       this.#internalSize,
+      this.#capInternalPixels,
     );
     const width = this.#internalSize[0] as number;
     const height = this.#internalSize[1] as number;
@@ -909,10 +916,12 @@ export class Renderer {
         out = new TextureOutput(device, this.#width, this.#height);
       }
       const format = out.format;
+      const bufUniform = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.UNIFORM : 0x0040;
+      const bufCopyDst = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.COPY_DST : 0x0008;
       uniformBuffer = device.createBuffer({
         label: 'frame uniforms',
         size: FRAME_UNIFORMS_BYTES,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        usage: bufUniform | bufCopyDst,
       });
       toneMap = gpuErrorScope(
         device,

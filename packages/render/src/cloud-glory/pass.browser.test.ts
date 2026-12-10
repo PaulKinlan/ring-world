@@ -204,12 +204,13 @@ describe('CloudGloryPass (WebGPU, ?flags=cloud-glory)', () => {
     expect(rightHalf.total).toBeGreaterThan(leftHalf.total);
     pass.setDebugOverride({ sunDir, sunVisible: 1 });
 
-    // 4. Reduced motion freezes mist shimmer to exact 0-byte diff across +60 s.
+    // 4. Reduced motion freezes mist shimmer to exact 0-byte diff across +60 s and 0-byte GPU upload.
     pass.setReducedMotion(true);
     const redA = await captureFrame(r);
     view.set({ timeS: 70 }, true);
     const redB = await captureFrame(r);
     expect(maxByteDiff(redA.rgba, redB.rgba)).toBe(0);
+    expect(pass.lastUploadedBytes).toBe(0);
     pass.setReducedMotion(false);
     view.set({ timeS: 10 }, true);
 

@@ -43,7 +43,9 @@ export const WORLD_LAB_CSS = `
   backdrop-filter: none;
 }
 .aw-panel.aw-p-world-lab[hidden],
+.aw-clean .aw-panel.aw-p-world-lab,
 html.aw-clean .aw-panel.aw-p-world-lab,
+body.aw-clean .aw-panel.aw-p-world-lab,
 body:has(.aw-ui.aw-clean) .aw-panel.aw-p-world-lab,
 .aw-ui.aw-clean .aw-panel.aw-p-world-lab {
   display: none;
@@ -71,7 +73,7 @@ button.aw-worldlab-open:hover:not(:disabled) {
 }
 dialog.aw-worldlab-dialog {
   box-sizing: border-box;
-  width: min(38rem, calc(100vw - 2rem));
+  width: min(38rem, calc(100dvw - 2rem));
   max-height: calc(100dvh - 2.5rem);
   margin: auto;
   padding: 1rem 1.15rem;
@@ -806,12 +808,13 @@ const panel: Panel = {
 
     const isClean = (): boolean => {
       try {
-        if (el.closest?.('.aw-ui.aw-clean')) return true;
+        if (el.closest?.('.aw-clean')) return true;
       } catch {
         // Ignore selector errors on detached or mock nodes.
       }
       try {
         if (doc.documentElement?.classList?.contains('aw-clean')) return true;
+        if (doc.body?.classList?.contains('aw-clean')) return true;
       } catch {
         // Ignore classList errors on mock documents.
       }
@@ -1703,18 +1706,30 @@ const panel: Panel = {
       closeDialog();
     };
 
-    doc.addEventListener(WORLD_LAB_EVENT, onLabEvent);
-    doc.addEventListener('keydown', onCaptureEscape, true);
-    doc.addEventListener('keydown', onDocKeyDown);
-    doc.dispatchEvent(new CustomEvent(WORLD_LAB_READY_EVENT));
+    try {
+      doc.addEventListener(WORLD_LAB_EVENT, onLabEvent);
+      doc.addEventListener('keydown', onCaptureEscape, true);
+      doc.addEventListener('keydown', onDocKeyDown);
+    } catch {
+      // Ignore host document listener attachment failures.
+    }
+    try {
+      doc.dispatchEvent(new CustomEvent(WORLD_LAB_READY_EVENT));
+    } catch {
+      // Isolate ready handshake listener failures.
+    }
 
     return {
       destroy() {
         if (destroyed) return;
         destroyed = true;
-        doc.removeEventListener(WORLD_LAB_EVENT, onLabEvent);
-        doc.removeEventListener('keydown', onCaptureEscape, true);
-        doc.removeEventListener('keydown', onDocKeyDown);
+        try {
+          doc.removeEventListener(WORLD_LAB_EVENT, onLabEvent);
+          doc.removeEventListener('keydown', onCaptureEscape, true);
+          doc.removeEventListener('keydown', onDocKeyDown);
+        } catch {
+          // Ignore host document listener removal failures.
+        }
         teardownDom();
       },
     };

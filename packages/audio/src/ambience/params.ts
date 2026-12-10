@@ -234,11 +234,15 @@ export function computeAmbienceTargets(
   const waterTrim = clampFinite(src.waterGain, 0, 2, DEFAULT_AMBIENCE_PARAMS.waterGain);
   const mono = Boolean(src.mono);
 
+  const safeHeightM = Number.isFinite(heightM) ? heightM : 0;
+  const safeSpeedMps = Number.isFinite(speedMps) ? Math.max(0, speedMps) : 0;
   const hasOverride = Number.isFinite(windStrengthOverride) && windStrengthOverride >= 0;
-  const exposure = hasOverride ? clamp01(windStrengthOverride) : windStrength(heightM, speedMps);
-  const speedT = hasOverride ? exposure : clamp01(speedMps / SPEED_FULL_MPS);
+  const exposure = hasOverride
+    ? clamp01(windStrengthOverride)
+    : windStrength(safeHeightM, safeSpeedMps);
+  const speedT = hasOverride ? exposure : clamp01(safeSpeedMps / SPEED_FULL_MPS);
 
-  const airScale = airDensityScale(airDensity, heightM, airThicknessM);
+  const airScale = airDensityScale(airDensity, safeHeightM, airThicknessM);
   const shelterGain = 1 - 0.82 * shelter;
   const shelterFreq = 1 - 0.72 * shelter;
   const surfaceEnv = airScale * (1 - 0.88 * submerged);
@@ -269,8 +273,10 @@ export function computeAmbienceTargets(
     out.waterGainR = m;
   } else {
     const angle = (waterPan + 1) * QUARTER_PI;
-    out.waterGainL = waterLevel * Math.cos(angle);
-    out.waterGainR = waterLevel * Math.sin(angle);
+    const l = Math.cos(angle);
+    const r = Math.sin(angle);
+    out.waterGainL = l < 1e-7 ? 0 : waterLevel * l;
+    out.waterGainR = r < 1e-7 ? 0 : waterLevel * r;
   }
   out.waterCutoffHz = Math.max(
     220,

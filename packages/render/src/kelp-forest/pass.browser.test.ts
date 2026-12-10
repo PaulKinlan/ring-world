@@ -167,6 +167,8 @@ describe('KelpForestPass (WebGPU, ?flags=kelp-forest)', () => {
     expect(kelpTotals.r).toBeGreaterThan(kelpTotals.b);
     if (device?.features.has('shader-f16')) {
       expect(pass.stats.usedF16).toBe(true);
+      expect(pass.usingF16).toBe(true);
+      expect(pass.lastUsedF16).toBe(true);
     }
 
     // 3. Warm-frame 0-probe cache hit + live underwater sway across +2.2 s vs exact 0-px reducedMotion freeze across +60 s.
@@ -183,6 +185,7 @@ describe('KelpForestPass (WebGPU, ?flags=kelp-forest)', () => {
     const frozenB = await captureFrame(r);
     expect(rgbTotals(frozenA.rgba).lit).toBeGreaterThan(150);
     expect(diffRgbPixels(frozenA.rgba, frozenB.rgba)).toBe(0);
+    expect(pass.stats.lastUploadedBytes).toBe(0);
     pass.setReducedMotion(false);
 
     // 4. O'Neill Option B cylinder (ends === 'caps', bands === 3): strictly 0 kelp inside Window Strip 1
@@ -235,6 +238,20 @@ describe('KelpForestPass (WebGPU, ?flags=kelp-forest)', () => {
     expect(pass.stats.visibleCount).toBeGreaterThan(20);
     expect(pass.stats.drawCalls).toBe(1);
     expect(rgbTotals(landStripFrame.rgba).total).toBeGreaterThan(0);
+
+    // 4b. Defaulted O'Neill Option B (`ends === 'caps', bands === undefined, generator === 'oneill-banded-v1'`)
+    //     normalizes to 3 pairs and excludes Window Strip 1 with exact 0 kelp & 0 RGB!
+    const oneillDefaulted: RingSpec = {
+      ...oneillOptionB,
+      bands: undefined,
+      generator: 'oneill-banded-v1',
+    };
+    r.setRing(oneillDefaulted);
+    view.set({ ts0: 0, s: oneillOptionB.circumferenceM * (1.5 / 6) }, true);
+    const defWinFrame = await captureFrame(r);
+    expect(pass.stats.visibleCount).toBe(0);
+    expect(pass.stats.drawCalls).toBe(0);
+    expect(rgbTotals(defWinFrame.rgba).total).toBe(0);
 
     const validationErr = await device?.popErrorScope();
     expect(validationErr).toBeNull();
@@ -337,5 +354,9 @@ describe('KelpForestPass (WebGPU, ?flags=kelp-forest)', () => {
       );
       expect(p50).toBeLessThan(isSoftware ? 25.0 : 0.5);
     }
+
+    benchPass.destroy();
+    expect(benchPass.usingF16).toBe(false);
+    expect(benchPass.lastUsedF16).toBe(false);
   });
 });

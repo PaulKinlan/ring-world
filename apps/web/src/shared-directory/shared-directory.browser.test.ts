@@ -1,6 +1,7 @@
 // Real Chromium DOM, privacy-consent, retry, form & accessibility test for `?flags=shared-directory`.
 import { ringSpecFromSeed } from '@arcward/ringspec';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { page } from 'vitest/browser';
 import type { App } from '../app.ts';
 import { attachSharedDirectory, type SharedDirectoryController } from './boot.ts';
 import { JOIN_WORLD_FLAGS, SHARED_DIRECTORY_FLAG, SHARED_DIRECTORY_HOTKEY_CODE } from './model.ts';
@@ -325,5 +326,106 @@ describe('shared-directory Chromium modal, privacy consent & teardown (?flags=sh
     expect(fcCss).toContain('highlight');
     expect(fcCss).toContain('fieldtext');
     expect(fcCss).toContain('graytext');
+    expect(fcCss).toContain('forced-color-adjust');
+  });
+
+  it('v3: clears wide bare-/ Share/Help/Options/Live Presence with 0 px overlap at 1440x900, clamps dialog with 0 horizontal overflow on 390x844 mobile, and hides dialog on body.aw-clean', async () => {
+    await page.viewport(1440, 900);
+    const ctrl = attachSharedDirectory(makeApp(), {
+      doc: document,
+      win: window,
+      pathname: '/r/private-ring',
+    });
+    active.push(ctrl);
+
+    const host = document.querySelector<HTMLElement>('.aw-sd-host[data-panel="shared-directory"]');
+    const dialog = document.querySelector<HTMLDialogElement>('dialog.aw-sd-dialog');
+    expect(host).toBeTruthy();
+    expect(dialog).toBeTruthy();
+    if (!host || !dialog) return;
+
+    const overlaps = (a: DOMRect, b: DOMRect): boolean =>
+      a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+
+    // Co-mounted .aw-live-presence (top-center 60px) yields .aw-sd-host cleanly to 108px with 0 px overlap
+    // and clears wide 340px Share + ? Help + Options + Compass at 1440x900.
+    const stubs: HTMLElement[] = [];
+    const addStub = (cls: string, css: string): HTMLElement => {
+      const el = document.createElement('div');
+      el.className = cls;
+      el.style.cssText = css;
+      document.body.appendChild(el);
+      stubs.push(el);
+      return el;
+    };
+    const livePresence = addStub(
+      'aw-live-presence',
+      'position:fixed;top:60px;left:50%;transform:translateX(-50%);width:220px;height:36px;',
+    );
+    const wideShare = addStub(
+      'aw-panel aw-p-share',
+      'position:fixed;top:12px;right:12px;width:340px;height:38px;',
+    );
+    const helpBtn = addStub(
+      'aw-panel aw-p-help',
+      'position:fixed;top:58px;right:12px;width:84px;height:36px;',
+    );
+    const optBtn = addStub(
+      'aw-panel aw-p-options',
+      'position:fixed;top:102px;right:12px;width:96px;height:36px;',
+    );
+    const compass = addStub(
+      'aw-panel aw-p-compass',
+      'position:fixed;top:12px;left:50%;transform:translateX(-50%);width:260px;height:40px;',
+    );
+
+    try {
+      expect(getComputedStyle(host).top).toBe('108px');
+      const hr = host.getBoundingClientRect();
+      for (const peer of [livePresence, wideShare, helpBtn, optBtn, compass]) {
+        expect(overlaps(hr, peer.getBoundingClientRect())).toBe(false);
+      }
+
+      // Stacking .aw-oneill-pill + .aw-live-presence yields to 152px; all 3 (+ .aw-first-light) yield to 196px.
+      const oneillPill = addStub(
+        'aw-oneill-pill',
+        'position:fixed;top:108px;left:50%;transform:translateX(-50%);width:220px;height:36px;',
+      );
+      expect(getComputedStyle(host).top).toBe('152px');
+      expect(overlaps(host.getBoundingClientRect(), oneillPill.getBoundingClientRect())).toBe(
+        false,
+      );
+      const firstLight = addStub(
+        'aw-first-light',
+        'position:fixed;top:152px;left:50%;transform:translateX(-50%);width:220px;height:36px;',
+      );
+      expect(getComputedStyle(host).top).toBe('196px');
+      expect(overlaps(host.getBoundingClientRect(), firstLight.getBoundingClientRect())).toBe(
+        false,
+      );
+      oneillPill.hidden = true;
+      firstLight.hidden = true;
+
+      // Open dialog on 390x844 mobile: box-sizing: border-box + mobile clamp -> strictly within 8..382px (0 overflow).
+      await page.viewport(390, 844);
+      ctrl.setOpen(true);
+      expect(dialog.open).toBe(true);
+      const dr = dialog.getBoundingClientRect();
+      expect(dr.width).toBeGreaterThan(280);
+      expect(dr.left).toBeGreaterThanOrEqual(8);
+      expect(dr.right).toBeLessThanOrEqual(382);
+      expect(dr.top).toBeGreaterThanOrEqual(0);
+      expect(dr.bottom).toBeLessThanOrEqual(844);
+
+      // body.aw-clean hides BOTH host and open dialog cleanly.
+      document.body.classList.add('aw-clean');
+      expect(getComputedStyle(host).display).toBe('none');
+      expect(getComputedStyle(dialog).display).toBe('none');
+      document.body.classList.remove('aw-clean');
+    } finally {
+      for (const el of stubs) el.remove();
+      document.body.classList.remove('aw-clean');
+      await page.viewport(1440, 900);
+    }
   });
 });

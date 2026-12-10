@@ -81,6 +81,19 @@ fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
 
 const GG_INV_TWO_PI: f32 = 0.15915494309;
 
+// Metal 3 -ffast-math-safe hue-preserving HDR cap using ordered comparisons (no self-equality).
+fn clampGegenscheinHdr(rgb: vec3<f32>, maxHdr: f32) -> vec3<f32> {
+  let safeMax = select(0.16, clamp(maxHdr, 0.0, 0.5), maxHdr >= 0.0);
+  let safe = vec3<f32>(
+    select(0.0, min(rgb.r, 65504.0), rgb.r >= 0.0),
+    select(0.0, min(rgb.g, 65504.0), rgb.g >= 0.0),
+    select(0.0, min(rgb.b, 65504.0), rgb.b >= 0.0),
+  );
+  let peak = max(safe.r, max(safe.g, safe.b));
+  let scale = select(1.0, safeMax / max(peak, 1e-5), peak > safeMax);
+  return safe * scale;
+}
+
 // Analytic O(1) O'Neill Option B barrel Window Strip mask matching `gegenscheinWindowMask` in model.ts.
 fn gg_oneill_window_mask(ray: vec3<f32>) -> f32 {
   let u0OverR = gg.cyl.x;
@@ -129,7 +142,11 @@ fn gg_oneill_window_mask(ray: vec3<f32>) -> f32 {
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
   // Normalized camera ray in Arcward local frame (x=s, y=u, z=up) interpolated from VS.
-  let ray = normalize(in.rawRay);
+  let rayLenSq = dot(in.rawRay, in.rawRay);
+  if (!(rayLenSq > 1e-10)) {
+    return vec4<f32>(0.0, 0.0, 0.0, 0.0);
+  }
+  let ray = in.rawRay * inverseSqrt(rayLenSq);
 
   // 1) Fast antisolar-cone early-out strictly BEFORE `textureLoad(depthTex)`.
   let cosAnti = dot(ray, gg.antiDir.xyz);
@@ -197,9 +214,11 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 
   let glowRgb = coreCol * gg_f(coreWeight * 0.85) + haloCol * gg_f(haloWeight);
 
-  let strength = gg.antiDir.w;
-  let maxHdr = gg.eclPerp.w;
+  let rawStrength = gg.antiDir.w;
+  let strength = select(0.0, clamp(rawStrength, 0.0, 2.0), rawStrength >= 0.0);
+  let rawMaxHdr = gg.eclPerp.w;
+  let maxHdr = select(0.16, clamp(rawMaxHdr, 0.0, 0.5), rawMaxHdr >= 0.0);
   let scale = strength * habitatMask * coneFade * dustTex * maxHdr;
-  let rgb = min(vec3<f32>(glowRgb) * scale, vec3<f32>(maxHdr));
+  let rgb = clampGegenscheinHdr(vec3<f32>(glowRgb) * scale, maxHdr);
   return vec4<f32>(rgb, 0.0);
 }

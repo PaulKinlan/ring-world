@@ -39,7 +39,8 @@ function keyOf(data: unknown): string {
 }
 
 function baseName(file: string): string {
-  return (file.split('/').pop() ?? file).replace(/\.json$/, '');
+  if (typeof file !== 'string') return '';
+  return (file.split(/[/\\]/).pop() ?? file).replace(/\.json$/, '');
 }
 
 /** Loads globbed water-look JSON modules, sorted by ASCII key (determinism). Does not validate. */
@@ -80,13 +81,23 @@ export function loadWaterLooks(modules: JsonModules): LoadedWaterLooks {
 export function validateWaterLooks(loaded: LoadedWaterLooks, refs: WaterLookRefs): ContentIssue[] {
   const issues: ContentIssue[] = [];
   const add = (file: string, message: string) => issues.push({ file, message });
-  if (!loaded || typeof loaded !== 'object' || !Array.isArray(loaded.files)) {
+  if (
+    !loaded ||
+    typeof loaded !== 'object' ||
+    Array.isArray(loaded) ||
+    !Array.isArray(loaded.files)
+  ) {
     add('water/', 'loaded water looks missing');
     return issues;
   }
 
-  for (const { file, data } of loaded.files) {
-    for (const m of checkSchema(data, WATER_LOOK_SCHEMA)) add(file, m);
+  for (const entry of loaded.files) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+      add('water/', 'malformed loaded water look entry');
+      continue;
+    }
+    const file = typeof entry.file === 'string' ? entry.file : 'water/';
+    for (const m of checkSchema(entry.data, WATER_LOOK_SCHEMA)) add(file, m);
   }
   if (issues.length > 0) return issues;
 
@@ -99,16 +110,27 @@ export function validateWaterLooks(loaded: LoadedWaterLooks, refs: WaterLookRefs
       add(file, `file name must be "${data.key}.json" to match its key`);
   }
 
-  if (!loaded.byKey.has(DEFAULT_WATER_LOOK)) {
+  const hasKey = (k: string): boolean =>
+    loaded.byKey instanceof Map ? loaded.byKey.has(k) : seen.has(k);
+
+  if (!hasKey(DEFAULT_WATER_LOOK)) {
     add('water/', `there must be a "${DEFAULT_WATER_LOOK}" water look for styles that name none`);
   }
 
-  const refStyles = Array.isArray(refs?.provinceStyles) ? refs.provinceStyles : [];
+  const safeRefs = refs && typeof refs === 'object' && !Array.isArray(refs) ? refs : undefined;
+  const refStyles =
+    safeRefs && Object.hasOwn(safeRefs, 'provinceStyles') && Array.isArray(safeRefs.provinceStyles)
+      ? safeRefs.provinceStyles
+      : [];
   for (const ps of refStyles) {
     // A malformed style file (e.g. `null`) is reported by the province-style checks; skip it here.
     if (typeof ps !== 'object' || ps === null || Array.isArray(ps)) continue;
-    if (ps.waterLook !== undefined && !loaded.byKey.has(ps.waterLook)) {
-      add(`province-styles/${ps.id}.json`, `waterLook: no water look "${ps.waterLook}"`);
+    const waterLook = Object.hasOwn(ps, 'waterLook') ? ps.waterLook : undefined;
+    if (waterLook !== undefined && (typeof waterLook !== 'string' || !hasKey(waterLook))) {
+      add(
+        `province-styles/${typeof ps.id === 'string' ? ps.id : 'unknown'}.json`,
+        `waterLook: no water look "${String(waterLook)}"`,
+      );
     }
   }
   return issues;
@@ -123,8 +145,34 @@ export function resolveWaterLook(
   refs: WaterLookRefs,
   provinceStyleKey: string,
 ): WaterLook {
-  const refStyles = Array.isArray(refs?.provinceStyles) ? refs.provinceStyles : [];
-  const named = refStyles.find((p) => p?.id === provinceStyleKey)?.waterLook;
+  if (
+    !loaded ||
+    typeof loaded !== 'object' ||
+    Array.isArray(loaded) ||
+    !(loaded.byKey instanceof Map)
+  ) {
+    throw new Error(`no "${DEFAULT_WATER_LOOK}" water look`);
+  }
+  const safeRefs = refs && typeof refs === 'object' && !Array.isArray(refs) ? refs : undefined;
+  const refStyles =
+    safeRefs && Object.hasOwn(safeRefs, 'provinceStyles') && Array.isArray(safeRefs.provinceStyles)
+      ? safeRefs.provinceStyles
+      : [];
+  const match =
+    typeof provinceStyleKey === 'string'
+      ? refStyles.find(
+          (p) =>
+            p &&
+            typeof p === 'object' &&
+            !Array.isArray(p) &&
+            Object.hasOwn(p, 'id') &&
+            p.id === provinceStyleKey,
+        )
+      : undefined;
+  const named =
+    match && Object.hasOwn(match, 'waterLook') && typeof match.waterLook === 'string'
+      ? match.waterLook
+      : undefined;
   const look =
     (named !== undefined ? loaded.byKey.get(named) : undefined) ??
     loaded.byKey.get(DEFAULT_WATER_LOOK);

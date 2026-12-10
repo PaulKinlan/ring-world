@@ -6,6 +6,7 @@ import type { App } from '../app.ts';
 import { attachWeatherHud, shouldIgnoreWeatherHotkey } from './boot.ts';
 import { attachSynopticWeatherHud, buildSynopticWeatherDetail } from './hud.ts';
 import {
+  hasCuratedWeatherGenerator,
   isWeatherCleanViewActive,
   NO_ACTIVE_DOC,
   resolveWeatherHabitatContext,
@@ -239,5 +240,65 @@ describe('apps/web/src/weather/profiles (M3/M5 Weather HUD Bridge v3)', () => {
     expect(prof.onOneillWindow).toBe(true);
     expect(prof.habitatLabel).toBe("O'Neill 3+3 · Glass Skylight");
     synCtrl.stop();
+  });
+
+  it('v4: verifies 26/26 live generators (Object.hasOwn-safe + 27+ fallback), NaN/explicit-Option-A bands, wide-Share/Help/Options/Tools yields, and mobile clamp CSS', () => {
+    const liveIds = listWorldGenerators().map((g) => g.id);
+    expect(liveIds.length).toBeGreaterThanOrEqual(26);
+    for (const id of liveIds) {
+      expect(hasCuratedWeatherGenerator(id), `missing curated weather generator ${id}`).toBe(true);
+    }
+    expect(hasCuratedWeatherGenerator('toString')).toBe(false);
+    expect(hasCuratedWeatherGenerator('constructor')).toBe(false);
+    expect(hasCuratedWeatherGenerator('__proto__')).toBe(false);
+    expect(hasCuratedWeatherGenerator('future-storm-27-v1')).toBe(false);
+    expect(hasCuratedWeatherGenerator('  Bioluminescent-Fjords-V1  ')).toBe(true);
+
+    const glassPos: RingPos = { ts0: 0, s: 3_000, u: 0, h: 8 };
+    // Non-finite bands (`NaN`) on `oneill-banded-v1` defaults cleanly to 3 pairs; explicit Option A (`bands: 1`) stays 0.
+    const nanBanded = resolveWeatherHabitatContext(
+      makeSpec({
+        ends: 'caps',
+        bands: Number.NaN,
+        generator: 'oneill-banded-v1',
+        circumferenceM: 12_000,
+      }),
+      glassPos,
+    );
+    expect(nanBanded.oneillPairCount).toBe(3);
+    expect(nanBanded.onOneillWindow).toBe(true);
+
+    const explicitOptA = resolveWeatherHabitatContext(
+      makeSpec({
+        ends: 'caps',
+        bands: 1,
+        generator: 'oneill-banded-v1',
+        circumferenceM: 12_000,
+      }),
+      glassPos,
+    );
+    expect(explicitOptA.oneillPairCount).toBe(0);
+    expect(explicitOptA.onOneillWindow).toBe(false);
+    expect(explicitOptA.habitatLabel).toBe("O'Neill Solid");
+
+    // Wide bare-/ top-right stack yields + post-base mobile clamp CSS, zero !important.
+    expect(WEATHER_HUD_CSS).toContain('.aw-p-help:not([hidden])');
+    expect(WEATHER_HUD_CSS).toContain('.aw-p-options:not([hidden])');
+    expect(WEATHER_HUD_CSS).toContain('.aw-p-tool-dock:not([hidden])');
+    expect(WEATHER_HUD_CSS).toContain('@media (max-width: 600px)');
+    expect(WEATHER_HUD_CSS).toContain('width: calc(100dvw - 24px)');
+    expect(WEATHER_HUD_CSS).not.toContain('!important');
+
+    // Control-char stripping, extreme bands cap <= 12 pairs, and NaN pos safety.
+    expect(hasCuratedWeatherGenerator(' \x07Bioluminescent-Fjords-V1\x1b ')).toBe(true);
+    const hugeBands = resolveWeatherHabitatContext(
+      makeSpec({ ends: 'caps', bands: 1e6, generator: 'oneill-banded-v1', circumferenceM: 12_000 }),
+      { ts0: Number.NaN, s: 0, u: 0, h: 2 },
+    );
+    expect(hugeBands.oneillPairCount).toBeLessThanOrEqual(12);
+    expect(hugeBands.onOneillWindow).toBe(false);
+    expect(resolveWeatherHabitatContext([] as unknown as RingSpec, glassPos).oneillPairCount).toBe(
+      0,
+    );
   });
 });

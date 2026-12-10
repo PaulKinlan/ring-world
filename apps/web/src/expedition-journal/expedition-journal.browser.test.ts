@@ -392,15 +392,80 @@ describe('expedition-journal browser UI', () => {
       'M3 Fauna: Heard Sky Heron (chorus)',
     );
 
-    // Clean View (`body:has(.aw-ui.aw-clean)` and `body.aw-clean`) hides host cleanly.
+    // Wide bare-/ top-right stack (340px Share + ? Help + Options + Compass) clears host & dialog with 0 px overlap at 1440x900.
+    activeCtrl.setOpen(true);
+    expect(dialog?.open).toBe(true);
+    const wideChrome: HTMLElement[] = [];
+    const makeFixed = (cls: string, css: string): HTMLElement => {
+      const el = document.createElement('div');
+      el.className = cls;
+      el.style.cssText = css;
+      document.body.appendChild(el);
+      wideChrome.push(el);
+      return el;
+    };
+    const wideShare = makeFixed(
+      'aw-panel aw-p-share',
+      'position:fixed;top:12px;right:12px;width:340px;height:38px;',
+    );
+    const helpBtn = makeFixed(
+      'aw-panel aw-p-help',
+      'position:fixed;top:58px;right:12px;width:84px;height:36px;',
+    );
+    const optBtn = makeFixed(
+      'aw-panel aw-p-options',
+      'position:fixed;top:102px;right:12px;width:96px;height:36px;',
+    );
+    const compassEl = makeFixed(
+      'aw-panel aw-p-compass',
+      'position:fixed;top:12px;left:50%;transform:translateX(-50%);width:260px;height:40px;',
+    );
+    try {
+      if (host && dialog) {
+        const hr = host.getBoundingClientRect();
+        const dr = dialog.getBoundingClientRect();
+        expect(dr.width).toBeGreaterThan(200);
+        for (const peer of [wideShare, helpBtn, optBtn, compassEl]) {
+          const pr = peer.getBoundingClientRect();
+          expect(rectsOverlap(hr, pr)).toBe(false);
+          expect(rectsOverlap(dr, pr)).toBe(false);
+        }
+      }
+    } finally {
+      for (const el of wideChrome) el.remove();
+    }
+
+    // Mobile 390x844 clamp: host trigger (>= 36px touch target) and open dialog stay strictly on-screen with 0 horizontal overflow,
+    // even after rapid Escape -> synchronous setOpen(true) across an async macrotask (regression test for stale <dialog> 'close' flake).
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(activeCtrl.open).toBe(true);
+    expect(dialog?.open).toBe(true);
+    await page.viewport(390, 844);
+    if (host && trigger && dialog) {
+      const hr = host.getBoundingClientRect();
+      const tr = trigger.getBoundingClientRect();
+      const dr = dialog.getBoundingClientRect();
+      expect(hr.left).toBeGreaterThanOrEqual(8);
+      expect(hr.right).toBeLessThanOrEqual(382);
+      expect(tr.height).toBeGreaterThanOrEqual(35.5);
+      expect(dr.width).toBeGreaterThan(200);
+      expect(dr.left).toBeGreaterThanOrEqual(8);
+      expect(dr.right).toBeLessThanOrEqual(382);
+      expect(dr.top).toBeGreaterThanOrEqual(0);
+      expect(dr.bottom).toBeLessThanOrEqual(844);
+    }
+
+    // Clean View (`body:has(.aw-ui.aw-clean)` and `body.aw-clean`) hides BOTH host and open dialog cleanly.
     const hud = document.createElement('div');
     hud.className = 'aw-ui aw-clean';
     document.body.appendChild(hud);
     if (host) expect(getComputedStyle(host).display).toBe('none');
+    if (dialog) expect(getComputedStyle(dialog).display).toBe('none');
     hud.remove();
 
     document.body.classList.add('aw-clean');
     if (host) expect(getComputedStyle(host).display).toBe('none');
+    if (dialog) expect(getComputedStyle(dialog).display).toBe('none');
     document.body.classList.remove('aw-clean');
 
     // Full idempotent stop().

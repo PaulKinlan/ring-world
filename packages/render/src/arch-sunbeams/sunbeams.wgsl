@@ -50,18 +50,20 @@ fn sbShaftPalette(paletteId: f32, vFrac: f32) -> sbvec3 {
   return mix(groundCol, upperCol, sbf16(vFrac));
 }
 
-fn sbClampHdr(rgb: sbvec3) -> sbvec3 {
-  let peak = f32(max(rgb.r, max(rgb.g, rgb.b)));
-  if (peak > SB_HDR_CAP) {
-    return rgb * sbf16(SB_HDR_CAP / peak);
-  }
-  return rgb;
+fn sbClampHdr(rgb: vec3<f32>) -> vec3<f32> {
+  let safe = vec3<f32>(
+    select(0.0, rgb.x, rgb.x > 0.0 && rgb.x < 1e6),
+    select(0.0, rgb.y, rgb.y > 0.0 && rgb.y < 1e6),
+    select(0.0, rgb.z, rgb.z > 0.0 && rgb.z < 1e6),
+  );
+  let peak = max(safe.x, max(safe.y, safe.z));
+  return select(safe, safe * (SB_HDR_CAP / max(peak, 1e-6)), peak > SB_HDR_CAP);
 }
 
 @vertex
 fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOut {
   var out: VOut;
-  out.pos = vec4<f32>(0.0, 0.0, -1.0, 1.0);
+  out.pos = vec4<f32>(2.0, 2.0, 0.0, 1.0);
   out.uv = vec2<f32>(0.0);
   out.color = sbvec3(sbf16(0.0));
   out.phase = 0.0;
@@ -96,23 +98,23 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
     frame.cameraRing.z,
     frame.ring.x,
   );
-  let dirLen = length(sb.sunDir.xyz);
+  let dirLen2 = dot(sb.sunDir.xyz, sb.sunDir.xyz);
   var dir = vec3<f32>(0.2, 0.08, 0.976);
-  if (dirLen > 1e-4) {
-    dir = sb.sunDir.xyz / dirLen;
+  if (dirLen2 > 1e-8 && dirLen2 < 1e20) {
+    dir = sb.sunDir.xyz * inverseSqrt(dirLen2);
   }
 
   let topRel = baseRel + dir * lengthM;
   let midRel = 0.5 * (baseRel + topRel);
   let midLen2 = dot(midRel, midRel);
-  if (midLen2 <= 1e-8) {
+  if (!(midLen2 > 1e-8 && midLen2 < 1e20)) {
     return out;
   }
   let toCam = -midRel * inverseSqrt(midLen2);
   var side = cross(dir, toCam);
-  let sideLen = length(side);
-  if (sideLen > 1e-4) {
-    side = side / sideLen;
+  let sideLen2 = dot(side, side);
+  if (sideLen2 > 1e-8 && sideLen2 < 1e20) {
+    side = side * inverseSqrt(sideLen2);
   } else {
     side = vec3<f32>(0.0, 1.0, 0.0);
   }
@@ -123,16 +125,18 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
   let worldPos = mix(baseRel, topRel, vFrac) + side * (uCoord * spreadWidth);
 
   let clip = frame.viewProj * vec4<f32>(worldPos, 1.0);
-  if (clip.w <= 1e-4) {
+  if (!(clip.w > 1e-4 && clip.w < 1e12)) {
     return out;
   }
 
-  let dist = length(midRel);
+  let dist = sqrt(midLen2);
   let distFade = 1.0 - smoothstep(4200.0, 8200.0, dist);
   let shimmer = select(0.84 + 0.16 * sin(driftPhase * 0.8), 0.90, reducedMotion);
   let envScale = intensity * clamp(sb.sunDir.w + 0.35, 0.2, 1.5) * clamp(sb.tint.w, 0.1, 1.5);
-  let tintF = sbvec3(sbf16(sb.tint.r), sbf16(sb.tint.g), sbf16(sb.tint.b));
-  let shaftCol = sbShaftPalette(s.style.z, vFrac) * tintF * sbf16(envScale * distFade * shimmer * 0.65);
+  let tintClamped = clamp(sb.tint.rgb, vec3<f32>(0.0), vec3<f32>(4.0));
+  let tintF = sbvec3(sbf16(tintClamped.r), sbf16(tintClamped.g), sbf16(tintClamped.b));
+  let shaftScale = clamp(envScale * distFade * shimmer * 0.65, 0.0, 16.0);
+  let shaftCol = sbShaftPalette(s.style.z, vFrac) * tintF * sbf16(shaftScale);
 
   out.pos = clip;
   out.uv = vec2<f32>(uCoord, vFrac);
@@ -170,6 +174,6 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   // Subtle power-free Tyndall core mist glow along mid-altitude shaft interior.
   let tyndallCore = (1.0 - smoothstep(0.0, 0.42, absU)) * smoothstep(0.08, 0.42, v) * (1.0 - smoothstep(0.55, 0.98, v)) * 0.16;
   let energy = radial * bottomFade * (topTaper * topTaper) * beams + tyndallCore * bottomFade;
-  let rgb = sbClampHdr(in.color * sbf16(energy));
-  return vec4<f32>(f32(rgb.r), f32(rgb.g), f32(rgb.b), 0.0);
+  let rgb = sbClampHdr(vec3<f32>(in.color) * energy);
+  return vec4<f32>(rgb, 0.0);
 }

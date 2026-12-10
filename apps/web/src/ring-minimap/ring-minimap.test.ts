@@ -7,7 +7,7 @@ import type { App } from '../app.ts';
 import ringMinimapFlag, { RING_MINIMAP_FLAG } from '../flags/ring-minimap.ts';
 import { allFlags } from '../skeleton/flags.ts';
 import { SKELETON_DEFAULT_FLAGS } from '../skeleton/wire.ts';
-import { attachRingMinimap } from './boot.ts';
+import { attachRingMinimap, RING_MINIMAP_CSS } from './boot.ts';
 import {
   buildArcPathD,
   buildHeadingConePathD,
@@ -43,6 +43,7 @@ import {
   projectTacticalPinToSvg,
   pruneExpiredMinimapPins,
   upsertMinimapTacticalPin,
+  wrapMinimapPinAbsS,
 } from './pins.ts';
 
 function makeRingSpec(over: Partial<RingSpec> = {}): RingSpec {
@@ -1188,6 +1189,7 @@ describe('ring-minimap (?flags=ring-minimap, #3377)', () => {
     dom.setHasBodyClean(false);
     const styleNode = dom.createdNodes.find((n) => n.tag === 'style');
     expect(styleNode?.textContent).toContain('body.aw-clean .aw-rm-root');
+    expect(styleNode?.textContent).toContain('.aw-ui.aw-clean .aw-rm-root');
     expect(styleNode?.textContent).toContain('.aw-rm-trigger:disabled');
     expect(styleNode?.textContent).toContain('.aw-rm-zoom-btn:disabled');
     expect(styleNode?.textContent).toContain('.aw-rm-copy-btn:disabled');
@@ -1197,6 +1199,55 @@ describe('ring-minimap (?flags=ring-minimap, #3377)', () => {
     expect(styleNode?.textContent).toContain('color: inherit;');
     expect(styleNode?.textContent).not.toContain('!important');
 
+    // v5 responsive mobile/tablet 4-panel `.aw-top-right` clearance, bottom yields & Option A `bands: 1` guard.
+    expect(RING_MINIMAP_CSS).toContain('@media (max-width: 980px)');
+    expect(RING_MINIMAP_CSS).toContain(':where(body:has(.aw-p-help:not([hidden]))) .aw-rm-root');
+    expect(RING_MINIMAP_CSS).toContain(':where(body:has(.aw-p-options:not([hidden]))) .aw-rm-root');
+    expect(RING_MINIMAP_CSS).toContain(
+      ':where(body:has(.aw-p-tool-dock:not([hidden]))) .aw-rm-root',
+    );
+    expect(RING_MINIMAP_CSS).toContain('@media (max-width: 600px)');
+    expect(RING_MINIMAP_CSS.indexOf('@media (max-width: 600px)')).toBeGreaterThan(
+      RING_MINIMAP_CSS.indexOf('.aw-rm-card {'),
+    );
+    expect(RING_MINIMAP_CSS.indexOf('@media (max-width: 600px)')).toBeGreaterThan(
+      RING_MINIMAP_CSS.indexOf('.aw-p-tool-dock'),
+    );
+    expect(RING_MINIMAP_CSS.indexOf('.aw-p-audio-captions')).toBeGreaterThan(
+      RING_MINIMAP_CSS.indexOf('@media (max-width: 600px)'),
+    );
+    expect(
+      resolveCylinderBandPairs({
+        ends: 'caps',
+        bands: 1,
+        generator: 'oneill-banded-v1',
+      }),
+    ).toBe(0);
+    expect(
+      resolveCylinderBandPairs({
+        ends: 'caps',
+        bands: 0,
+        generator: 'oneill-banded-v1',
+      }),
+    ).toBe(0);
+    expect(
+      resolveCylinderBandPairs({
+        ends: 'caps',
+        bands: undefined as unknown as number,
+        generator: '  ONeill-Banded-V1  ',
+      }),
+    ).toBe(3);
+    expect(
+      resolveCylinderBandPairs({
+        ends: 'rim',
+        bands: undefined as unknown as number,
+        generator: 'oneill-banded-v1',
+      }),
+    ).toBe(0);
+    expect(resolveGeneratorDisplayName('  Redwood-Calderas-V1  ')).toBe(
+      resolveGeneratorDisplayName('redwood-calderas-v1'),
+    );
+
     // Full stop() detaches ALL tactical listeners from BOTH doc and win cleanly.
     ctrl.stop();
     for (const evType of MINIMAP_TACTICAL_EVENTS) {
@@ -1204,5 +1255,57 @@ describe('ring-minimap (?flags=ring-minimap, #3377)', () => {
       expect(dom.winListeners.get(evType)?.size ?? 0).toBe(0);
     }
     expect(ctrl.tacticalPins()).toHaveLength(0);
+  });
+
+  it('guards 100dvw/100dvh CSS, extreme ts0 pin projection overflow, prototype-inherited tactical fields, and non-array pins', () => {
+    expect(RING_MINIMAP_CSS).toContain('calc(100dvw - 24px)');
+    expect(RING_MINIMAP_CSS).toContain('calc(100dvh - 280px)');
+    expect(RING_MINIMAP_CSS).not.toContain('100vw');
+    expect(RING_MINIMAP_CSS).not.toContain('100vh');
+
+    // Exact modular wrap stays finite at ts0 = 1e305 with huge circumferenceM, and -0 -> 0.
+    const hugeCirc = 1e307;
+    const wrapped = wrapMinimapPinAbsS({ ts0: 1e305, s: 1e306 }, hugeCirc);
+    expect(Number.isFinite(wrapped)).toBe(true);
+    expect(wrapped).toBeGreaterThanOrEqual(0);
+    expect(wrapped).toBeLessThan(hugeCirc);
+    expect(Object.is(wrapMinimapPinAbsS({ ts0: -0, s: -0 }, 10_000), 0)).toBe(true);
+
+    const optB = makeRingSpec({
+      ends: 'caps',
+      bands: 6,
+      circumferenceM: 24_000,
+      radiusM: 3200,
+      widthM: 32_000,
+    });
+    const projExtreme = projectTacticalPinToSvg(optB, { ts0: 1e305, s: 123, u: 0, h: 100 });
+    expect(Number.isFinite(projExtreme.svgX)).toBe(true);
+    expect(Number.isFinite(projExtreme.svgY)).toBe(true);
+
+    // Prototype-inherited tactical event fields are rejected cleanly.
+    const inheritedShelter = Object.create({ enclosureFactor: 0.9, shelterId: 'spoof' });
+    expect(
+      parseMinimapTacticalEvent(
+        MINIMAP_SHELTER_EVENT,
+        inheritedShelter,
+        optB,
+        { ts0: 0, s: 0, u: 0, h: 0 },
+        1000,
+      ),
+    ).toBeNull();
+    const inheritedFauna = Object.create({ species: 'hawk', callKind: 'beckon' });
+    expect(
+      parseMinimapTacticalEvent(
+        MINIMAP_FAUNA_CALL_EVENT,
+        inheritedFauna,
+        optB,
+        { ts0: 0, s: 0, u: 0, h: 0 },
+        1000,
+      ),
+    ).toBeNull();
+
+    // Non-array pins are handled cleanly without throwing.
+    expect(pruneExpiredMinimapPins(null as unknown as [], 1000)).toEqual([]);
+    expect(formatMinimapPinsSummary(null as unknown as [])).toBe('');
   });
 });

@@ -15,6 +15,29 @@ export const SHARED_EDIT_CHUNK_EDGE_M = 32;
 /** Exact Level-5 terrain tile edge (`2,048 m`). */
 export const SHARED_EDIT_REGION_EDGE_M = 2048;
 
+/** Inclusive magnitude limit for chunk/region coordinates matching collector `WORLD_MAX_REGION_COORD`. */
+export const SHARED_EDIT_MAX_REGION_COORD = 1_000_000_000;
+
+const INT32_MIN = -0x80000000;
+const INT32_MAX = 0x7fffffff;
+
+function own(obj: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
+
+function normZero(n: number): number {
+  return Object.is(n, -0) ? 0 : n;
+}
+
+function isSafeBoundedCoord(n: unknown): n is number {
+  return (
+    typeof n === 'number' &&
+    Number.isSafeInteger(n) &&
+    n >= -SHARED_EDIT_MAX_REGION_COORD &&
+    n <= SHARED_EDIT_MAX_REGION_COORD
+  );
+}
+
 /** Allowed dig brush radius bounds in metres (`[0.2, 3.0] m`, matching collector validator). */
 export const SHARED_EDIT_MIN_DIG_RADIUS_M = 0.2;
 export const SHARED_EDIT_MAX_DIG_RADIUS_M = 3.0;
@@ -238,10 +261,8 @@ export function classifySharedEditCategory(
   if (ROUTE_ENTITY_RE.test(eid)) return 'routes';
   if (PIN_ENTITY_RE.test(eid)) return 'pins';
   if (entry.kind === 'dig') return 'routes';
-  const partKind =
-    entry.payload && typeof entry.payload === 'object' && 'partKind' in entry.payload
-      ? String((entry.payload as { partKind?: unknown }).partKind ?? '')
-      : '';
+  const payloadObj = isRecord(entry.payload) ? entry.payload : null;
+  const partKind = payloadObj ? String(own(payloadObj, 'partKind') ?? '') : '';
   if (partKind === 'beacon-mount' || partKind === 'pillar') return 'pins';
   if (
     partKind === 'ramp' ||
@@ -264,21 +285,18 @@ export function filterSharedEditEntries(
   category: SharedEditCategoryFilter = 'all',
   rawQuery = '',
 ): SharedEditOverlayEntry[] {
-  const q = rawQuery.trim().toLowerCase();
+  if (!Array.isArray(entries)) return [];
+  const q = typeof rawQuery === 'string' ? rawQuery.trim().toLowerCase() : '';
   const filtered = entries.filter((entry) => {
+    if (!entry || typeof entry !== 'object') return false;
     const attr = classifySharedEditAuthor(entry.authorId, entry.authorKind);
     if (filter !== 'all' && attr.kind !== filter) return false;
     const cat = classifySharedEditCategory(entry);
     if (category !== 'all' && cat !== category) return false;
     if (!q) return true;
-    const partKind =
-      entry.payload && typeof entry.payload === 'object' && 'partKind' in entry.payload
-        ? String((entry.payload as { partKind?: unknown }).partKind ?? '')
-        : '';
-    const material =
-      entry.payload && typeof entry.payload === 'object' && 'material' in entry.payload
-        ? String((entry.payload as { material?: unknown }).material ?? '')
-        : '';
+    const payloadObj = isRecord(entry.payload) ? entry.payload : null;
+    const partKind = payloadObj ? String(own(payloadObj, 'partKind') ?? '') : '';
+    const material = payloadObj ? String(own(payloadObj, 'material') ?? '') : '';
     const haystack =
       `${entry.entityId} ${entry.kind} ${entry.action} ${entry.authorId} ${attr.displayAuthor} ${attr.badgeLabel} ${cat} ${partKind} ${material}`.toLowerCase();
     return haystack.includes(q);
@@ -300,27 +318,38 @@ export function buildSharedEditsSummaryText(
     readonly query?: string;
   } = {},
 ): string {
-  const authorFilter = opts.authorFilter ?? 'all';
-  const categoryFilter = opts.categoryFilter ?? 'all';
-  const query = opts.query?.trim() ?? '';
-  const visible = filterSharedEditEntries(entries, authorFilter, categoryFilter, query);
+  const safeOpts = isRecord(opts) ? opts : {};
+  const safeEntries = Array.isArray(entries) ? entries : [];
+  const authorFilter =
+    safeOpts.authorFilter === 'agent' || safeOpts.authorFilter === 'human'
+      ? safeOpts.authorFilter
+      : 'all';
+  const categoryFilter =
+    safeOpts.categoryFilter === 'pins' ||
+    safeOpts.categoryFilter === 'notes' ||
+    safeOpts.categoryFilter === 'routes'
+      ? safeOpts.categoryFilter
+      : 'all';
+  const query = typeof safeOpts.query === 'string' ? safeOpts.query.trim() : '';
+  const visible = filterSharedEditEntries(safeEntries, authorFilter, categoryFilter, query);
   let pins = 0;
   let notes = 0;
   let routes = 0;
-  for (const op of entries) {
+  for (const op of safeEntries) {
+    if (!op || typeof op !== 'object') continue;
     const cat = classifySharedEditCategory(op);
     if (cat === 'pins') pins += 1;
     else if (cat === 'routes') routes += 1;
     else notes += 1;
   }
-  const ring = status.ringKey || 'ring-unknown';
-  const mode = status.sharedMode
+  const ring = status?.ringKey || 'ring-unknown';
+  const mode = status?.sharedMode
     ? `Shared /w/ (${status.online ? 'online' : 'offline'})`
     : 'Local /r/';
   const lines: string[] = [
     `# Arcward Shared Edits Summary — ${ring}`,
-    `Mode: ${mode} | Pending: ${status.pendingCount} | Synced: ${status.syncedCount} | Rolled back: ${status.rolledBackCount}`,
-    `Categories: ${pins} Pins · ${notes} Notes · ${routes} Routes | Showing: ${visible.length}/${entries.length} (author=${authorFilter}, category=${categoryFilter}${query ? `, q="${query}"` : ''})`,
+    `Mode: ${mode} | Pending: ${status?.pendingCount ?? 0} | Synced: ${status?.syncedCount ?? 0} | Rolled back: ${status?.rolledBackCount ?? 0}`,
+    `Categories: ${pins} Pins · ${notes} Notes · ${routes} Routes | Showing: ${visible.length}/${safeEntries.length} (author=${authorFilter}, category=${categoryFilter}${query ? `, q="${query}"` : ''})`,
   ];
   if (visible.length === 0) {
     lines.push('Edits: (none matching current filters)');
@@ -348,13 +377,14 @@ export function resolveOptionBStripCount(
 ): number {
   if (spec?.ends !== 'caps') return 0;
   const raw = spec.bands;
-  if (raw === undefined) {
-    return spec.generator === 'oneill-banded-v1' ? 6 : 0;
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    if (raw < 2) return 0;
+    const n = Math.floor(raw);
+    const pairs = n % 2 === 0 ? Math.min(12, n / 2) : Math.min(12, n);
+    return pairs * 2;
   }
-  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 2) return 0;
-  const n = Math.floor(raw);
-  const pairs = n % 2 === 0 ? Math.min(12, n / 2) : Math.min(12, n);
-  return pairs * 2;
+  const gen = typeof spec.generator === 'string' ? spec.generator.trim().toLowerCase() : '';
+  return gen === 'oneill-banded-v1' ? 6 : 0;
 }
 
 function nonNegInt(raw: unknown): number {
@@ -369,47 +399,47 @@ function nonNegInt(raw: unknown): number {
 export function parseSharedWorldSyncFeedback(detail: unknown): SharedWorldSyncFeedback | null {
   if (!isRecord(detail)) return null;
   const hasKnownField =
-    'handoffCount' in detail ||
-    'rejectedCount' in detail ||
-    'evictedCount' in detail ||
-    'retryCount' in detail ||
-    'activeRegions' in detail ||
-    'region' in detail ||
-    'sharedMode' in detail ||
-    'ringKey' in detail;
+    Object.hasOwn(detail, 'handoffCount') ||
+    Object.hasOwn(detail, 'rejectedCount') ||
+    Object.hasOwn(detail, 'evictedCount') ||
+    Object.hasOwn(detail, 'retryCount') ||
+    Object.hasOwn(detail, 'activeRegions') ||
+    Object.hasOwn(detail, 'region') ||
+    Object.hasOwn(detail, 'sharedMode') ||
+    Object.hasOwn(detail, 'ringKey');
   if (!hasKnownField) return null;
 
   let region: { readonly rs: number; readonly ru: number } | null = null;
-  if (
-    isRecord(detail.region) &&
-    typeof detail.region.rs === 'number' &&
-    Number.isSafeInteger(detail.region.rs) &&
-    typeof detail.region.ru === 'number' &&
-    Number.isSafeInteger(detail.region.ru)
-  ) {
-    region = { rs: detail.region.rs, ru: detail.region.ru };
+  const rawRegion = own(detail, 'region');
+  if (isRecord(rawRegion)) {
+    const rawRs = own(rawRegion, 'rs');
+    const rawRu = own(rawRegion, 'ru');
+    if (isSafeBoundedCoord(rawRs) && isSafeBoundedCoord(rawRu)) {
+      region = { rs: normZero(rawRs), ru: normZero(rawRu) };
+    }
   }
 
+  const rawLastError = own(detail, 'lastError');
   const lastError =
-    typeof detail.lastError === 'string' && detail.lastError.trim().length > 0
-      ? detail.lastError.trim()
-      : null;
+    typeof rawLastError === 'string' && rawLastError.trim().length > 0 ? rawLastError.trim() : null;
 
-  const activeRegions = Array.isArray(detail.activeRegions)
-    ? detail.activeRegions.length
-    : nonNegInt(detail.activeRegions);
+  const rawActiveRegions = own(detail, 'activeRegions');
+  const activeRegions = Array.isArray(rawActiveRegions)
+    ? rawActiveRegions.length
+    : nonNegInt(rawActiveRegions);
 
+  const rawRingKey = own(detail, 'ringKey');
   return {
-    active: detail.active !== false,
-    sharedMode: Boolean(detail.sharedMode),
-    ringKey: typeof detail.ringKey === 'string' ? detail.ringKey.trim().toLowerCase() : '',
+    active: own(detail, 'active') !== false,
+    sharedMode: Boolean(own(detail, 'sharedMode')),
+    ringKey: typeof rawRingKey === 'string' ? rawRingKey.trim().toLowerCase() : '',
     region,
     activeRegions,
-    handoffCount: nonNegInt(detail.handoffCount),
-    retryCount: nonNegInt(detail.retryCount),
-    rejectedCount: nonNegInt(detail.rejectedCount),
-    evictedCount: nonNegInt(detail.evictedCount),
-    online: detail.online !== false,
+    handoffCount: nonNegInt(own(detail, 'handoffCount')),
+    retryCount: nonNegInt(own(detail, 'retryCount')),
+    rejectedCount: nonNegInt(own(detail, 'rejectedCount')),
+    evictedCount: nonNegInt(own(detail, 'evictedCount')),
+    online: own(detail, 'online') !== false,
     lastError,
   };
 }
@@ -434,6 +464,39 @@ export function formatSharedWorldSyncLine(fb: SharedWorldSyncFeedback): string {
   return parts.join(' · ');
 }
 
+/** Overflow-safe absolute longitudinal metres wrapped into `[0, circumferenceM)`. */
+export function wrapSharedEditAbsS(pos: Readonly<RingPos>, circumferenceM: number): number {
+  if (
+    !pos ||
+    typeof pos !== 'object' ||
+    Array.isArray(pos) ||
+    typeof circumferenceM !== 'number' ||
+    !Number.isFinite(circumferenceM) ||
+    circumferenceM <= 0
+  ) {
+    return 0;
+  }
+  const ts0 = typeof pos.ts0 === 'number' && Number.isFinite(pos.ts0) ? pos.ts0 : 0;
+  const s = typeof pos.s === 'number' && Number.isFinite(pos.s) ? pos.s : 0;
+  if (Math.abs(ts0) <= 1e13 && Math.abs(s) <= 1e15) {
+    const direct = ts0 * TILE_BASE_M + s;
+    if (Number.isFinite(direct)) {
+      const w = floorMod(direct, circumferenceM);
+      return w >= circumferenceM ? 0 : normZero(w);
+    }
+  }
+  const tilesPerRing = circumferenceM / TILE_BASE_M;
+  const baseMod =
+    Number.isFinite(tilesPerRing) && tilesPerRing > 0 && Number.isInteger(tilesPerRing)
+      ? floorMod(floorMod(ts0, tilesPerRing) * TILE_BASE_M, circumferenceM)
+      : floorMod(floorMod(ts0, circumferenceM) * TILE_BASE_M, circumferenceM);
+  const sMod = floorMod(s, circumferenceM);
+  const combined = baseMod + sMod;
+  if (!Number.isFinite(combined)) return 0;
+  const wrapped = floorMod(combined, circumferenceM);
+  return wrapped >= circumferenceM ? 0 : normZero(wrapped);
+}
+
 /**
  * Checks whether a world coordinate `pos` falls on an O'Neill Option B glass window strip
  * (`ends === 'caps' && bands >= 2`) using exact wrap-safe `s = 0 / C` math.
@@ -447,11 +510,7 @@ export function isPosOnOneillWindowStrip(
   if (stripCount <= 0 || !Number.isFinite(circ) || circ <= 0) {
     return { onWindow: false, stripIndex: 0, pairCount: 0 };
   }
-  const tilesPerRing = circ / TILE_BASE_M;
-  const wrappedTs0 =
-    Number.isFinite(tilesPerRing) && tilesPerRing > 0 ? floorMod(pos.ts0, tilesPerRing) : 0;
-  const rawS = wrappedTs0 * TILE_BASE_M + (Number.isFinite(pos.s) ? pos.s : 0);
-  const wrappedS = Number.isFinite(rawS) ? floorMod(rawS, circ) : 0;
+  const wrappedS = wrapSharedEditAbsS(pos, circ);
   const stripIdx = floorMod(Math.floor((wrappedS / circ) * stripCount), stripCount);
   const pairCount = stripCount / 2;
   const stripIndex = Math.floor(stripIdx / 2) + 1;
@@ -475,27 +534,36 @@ export function chunkAndRegionForPos(
   pos: Readonly<RingPos>,
   circumferenceM: number,
 ): { chunk: SharedEditChunkCoord; rs: number; ru: number } {
-  const tilesPerRing = circumferenceM / TILE_BASE_M;
-  const wrappedTs0 =
-    Number.isFinite(tilesPerRing) && tilesPerRing > 0 ? floorMod(pos.ts0, tilesPerRing) : 0;
-  const rawS = wrappedTs0 * TILE_BASE_M + pos.s;
-  const absS =
-    Number.isFinite(rawS) && Number.isFinite(circumferenceM) && circumferenceM > 0
-      ? floorMod(rawS, circumferenceM)
+  const absS = wrapSharedEditAbsS(pos, circumferenceM);
+  const safeH =
+    pos &&
+    typeof pos === 'object' &&
+    !Array.isArray(pos) &&
+    typeof pos.h === 'number' &&
+    Number.isFinite(pos.h)
+      ? pos.h
+      : 0;
+  const safeU =
+    pos &&
+    typeof pos === 'object' &&
+    !Array.isArray(pos) &&
+    typeof pos.u === 'number' &&
+    Number.isFinite(pos.u)
+      ? pos.u
       : 0;
   const chunksAround =
-    Number.isFinite(circumferenceM) && circumferenceM > 0
+    typeof circumferenceM === 'number' && Number.isFinite(circumferenceM) && circumferenceM > 0
       ? Math.max(1, Math.round(circumferenceM / SHARED_EDIT_CHUNK_EDGE_M))
       : 1;
   const regionsAround =
-    Number.isFinite(circumferenceM) && circumferenceM > 0
+    typeof circumferenceM === 'number' && Number.isFinite(circumferenceM) && circumferenceM > 0
       ? Math.max(1, Math.round(circumferenceM / SHARED_EDIT_REGION_EDGE_M))
       : 1;
   const chunkX = floorMod(Math.floor(absS / SHARED_EDIT_CHUNK_EDGE_M), chunksAround);
-  const chunkY = Math.floor(pos.h / SHARED_EDIT_CHUNK_EDGE_M);
-  const chunkZ = Math.floor(pos.u / SHARED_EDIT_CHUNK_EDGE_M);
+  const chunkY = Math.floor(safeH / SHARED_EDIT_CHUNK_EDGE_M);
+  const chunkZ = Math.floor(safeU / SHARED_EDIT_CHUNK_EDGE_M);
   const rs = floorMod(Math.floor(absS / SHARED_EDIT_REGION_EDGE_M), regionsAround);
-  const ru = Math.floor(pos.u / SHARED_EDIT_REGION_EDGE_M);
+  const ru = Math.floor(safeU / SHARED_EDIT_REGION_EDGE_M);
   return {
     chunk: {
       chunkX: chunkX === 0 ? 0 : chunkX,
@@ -513,25 +581,34 @@ function isRecord(v: unknown): v is Record<string, unknown> {
 
 function parseRingPos(raw: unknown): RingPos | null {
   if (!isRecord(raw)) return null;
+  const ts0 = own(raw, 'ts0');
+  const s = own(raw, 's');
+  const u = own(raw, 'u');
+  const h = own(raw, 'h');
   if (
-    typeof raw.ts0 !== 'number' ||
-    !Number.isSafeInteger(raw.ts0) ||
-    typeof raw.s !== 'number' ||
-    !Number.isFinite(raw.s) ||
-    typeof raw.u !== 'number' ||
-    !Number.isFinite(raw.u) ||
-    typeof raw.h !== 'number' ||
-    !Number.isFinite(raw.h)
+    typeof ts0 !== 'number' ||
+    !Number.isSafeInteger(ts0) ||
+    ts0 < INT32_MIN ||
+    ts0 > INT32_MAX ||
+    typeof s !== 'number' ||
+    !Number.isFinite(s) ||
+    Math.abs(s) > 1e6 ||
+    typeof u !== 'number' ||
+    !Number.isFinite(u) ||
+    Math.abs(u) > 1e10 ||
+    typeof h !== 'number' ||
+    !Number.isFinite(h) ||
+    Math.abs(h) > 1e7
   ) {
     return null;
   }
-  return { ts0: raw.ts0, s: raw.s, u: raw.u, h: raw.h };
+  return { ts0: normZero(ts0), s: normZero(s), u: normZero(u), h: normZero(h) };
 }
 
 /**
  * Validates and canonicalizes a Phase-3 dig/build op client-side before optimistic apply
  * or network transmission (enforcing dig radius `[0.2, 3.0] m`, closed build catalogs,
- * and `agent:` anti-spoofing).
+ * `int32`/`WORLD_MAX_REGION_COORD` coordinate bounds, and `agent:` anti-spoofing).
  */
 export function validateClientSharedEditOp(
   raw: SharedEditOpInput,
@@ -546,11 +623,11 @@ export function validateClientSharedEditOp(
   },
 ): SharedEditValidationResult {
   if (!isRecord(raw)) return { ok: false, error: 'op must be an object' };
-  const kind = raw.kind;
+  const kind = own(raw, 'kind');
   if (kind !== 'dig' && kind !== 'build') {
     return { ok: false, error: 'kind must be "dig" or "build"' };
   }
-  const action = raw.action;
+  const action = own(raw, 'action');
   if (kind === 'dig') {
     if (typeof action !== 'string' || !DIG_ACTION_SET.has(action)) {
       return { ok: false, error: 'dig action must be carve, fill, or flatten' };
@@ -559,8 +636,10 @@ export function validateClientSharedEditOp(
     return { ok: false, error: 'build action must be place or remove' };
   }
 
-  const authorKind: SharedEditAuthorKind = raw.authorKind === 'agent' ? 'agent' : 'human';
-  const authorId = (typeof raw.authorId === 'string' ? raw.authorId : defaults.authorId).trim();
+  const rawAuthorKind = own(raw, 'authorKind');
+  const authorKind: SharedEditAuthorKind = rawAuthorKind === 'agent' ? 'agent' : 'human';
+  const rawAuthorId = own(raw, 'authorId');
+  const authorId = (typeof rawAuthorId === 'string' ? rawAuthorId : defaults.authorId).trim();
   if (!ID_RE.test(authorId)) return { ok: false, error: 'invalid authorId' };
   if (authorKind === 'agent') {
     if (!AGENT_ID_RE.test(authorId)) {
@@ -570,29 +649,32 @@ export function validateClientSharedEditOp(
     return { ok: false, error: 'human authorId cannot use reserved agent: prefix' };
   }
 
-  const entityId = typeof raw.entityId === 'string' ? raw.entityId.trim() : '';
+  const rawEntityId = own(raw, 'entityId');
+  const entityId = typeof rawEntityId === 'string' ? rawEntityId.trim() : '';
   if (!ID_RE.test(entityId)) return { ok: false, error: 'invalid entityId' };
 
+  const rawClientOpId = own(raw, 'clientOpId');
   const clientOpId = (
-    typeof raw.clientOpId === 'string' ? raw.clientOpId : defaults.clientOpId
+    typeof rawClientOpId === 'string' ? rawClientOpId : defaults.clientOpId
   ).trim();
   if (!ID_RE.test(clientOpId)) return { ok: false, error: 'invalid clientOpId' };
 
+  const rawSimTimeS = own(raw, 'simTimeS');
   const simTimeS =
-    typeof raw.simTimeS === 'number' && Number.isFinite(raw.simTimeS) && raw.simTimeS >= 0
-      ? raw.simTimeS
+    typeof rawSimTimeS === 'number' && Number.isFinite(rawSimTimeS) && rawSimTimeS >= 0
+      ? normZero(rawSimTimeS)
       : defaults.simTimeS;
 
-  const rawPayload = raw.payload;
+  const rawPayload = own(raw, 'payload');
   if (!isRecord(rawPayload)) return { ok: false, error: 'payload must be an object' };
 
   let payload: SharedEditPayload;
   let posForChunk: RingPos | null = null;
 
   if (kind === 'dig') {
-    const pos = parseRingPos(rawPayload.pos);
+    const pos = parseRingPos(own(rawPayload, 'pos'));
     if (!pos) return { ok: false, error: 'dig payload.pos must be a valid RingPos' };
-    const radiusM = rawPayload.radiusM;
+    const radiusM = own(rawPayload, 'radiusM');
     if (
       typeof radiusM !== 'number' ||
       !Number.isFinite(radiusM) ||
@@ -604,7 +686,7 @@ export function validateClientSharedEditOp(
         error: `dig radius must be between ${SHARED_EDIT_MIN_DIG_RADIUS_M} and ${SHARED_EDIT_MAX_DIG_RADIUS_M} m`,
       };
     }
-    const strengthRaw = rawPayload.strength ?? 1.0;
+    const strengthRaw = own(rawPayload, 'strength') ?? 1.0;
     if (
       typeof strengthRaw !== 'number' ||
       !Number.isFinite(strengthRaw) ||
@@ -620,17 +702,17 @@ export function validateClientSharedEditOp(
     };
     posForChunk = pos;
   } else if (action === 'place') {
-    const pos = parseRingPos(rawPayload.pos);
+    const pos = parseRingPos(own(rawPayload, 'pos'));
     if (!pos) return { ok: false, error: 'build place payload.pos must be a valid RingPos' };
-    const partKind = rawPayload.partKind;
+    const partKind = own(rawPayload, 'partKind');
     if (typeof partKind !== 'string' || !BUILD_PART_SET.has(partKind)) {
       return { ok: false, error: 'invalid build partKind' };
     }
-    const material = rawPayload.material;
+    const material = own(rawPayload, 'material');
     if (typeof material !== 'string' || !BUILD_MATERIAL_SET.has(material)) {
       return { ok: false, error: 'invalid build material' };
     }
-    const yawDeg = rawPayload.yawDeg ?? 0;
+    const yawDeg = own(rawPayload, 'yawDeg') ?? 0;
     if (typeof yawDeg !== 'number' || !Number.isFinite(yawDeg) || yawDeg < -360 || yawDeg > 360) {
       return { ok: false, error: 'build yawDeg must be finite within [-360, 360]' };
     }
@@ -648,24 +730,43 @@ export function validateClientSharedEditOp(
   let chunk: SharedEditChunkCoord;
   let rs: number;
   let ru: number;
+  const rawChunk = own(raw, 'chunk');
+  const rawRs = own(raw, 'rs');
+  const rawRu = own(raw, 'ru');
   if (posForChunk && Number.isFinite(circumferenceM) && circumferenceM > 0) {
     const derived = chunkAndRegionForPos(posForChunk, circumferenceM);
+    if (
+      !isSafeBoundedCoord(derived.chunk.chunkX) ||
+      !isSafeBoundedCoord(derived.chunk.chunkY) ||
+      !isSafeBoundedCoord(derived.chunk.chunkZ) ||
+      !isSafeBoundedCoord(derived.rs) ||
+      !isSafeBoundedCoord(derived.ru)
+    ) {
+      return { ok: false, error: 'pos resolves outside valid chunk or region integer bounds' };
+    }
     chunk = derived.chunk;
     rs = derived.rs;
     ru = derived.ru;
   } else if (
-    raw.chunk &&
-    Number.isSafeInteger(raw.chunk.chunkX) &&
-    Number.isSafeInteger(raw.chunk.chunkY) &&
-    Number.isSafeInteger(raw.chunk.chunkZ) &&
-    typeof raw.rs === 'number' &&
-    Number.isSafeInteger(raw.rs) &&
-    typeof raw.ru === 'number' &&
-    Number.isSafeInteger(raw.ru)
+    isRecord(rawChunk) &&
+    isSafeBoundedCoord(own(rawChunk, 'chunkX')) &&
+    isSafeBoundedCoord(own(rawChunk, 'chunkY')) &&
+    isSafeBoundedCoord(own(rawChunk, 'chunkZ')) &&
+    isSafeBoundedCoord(rawRs) &&
+    isSafeBoundedCoord(rawRu)
   ) {
-    chunk = { chunkX: raw.chunk.chunkX, chunkY: raw.chunk.chunkY, chunkZ: raw.chunk.chunkZ };
-    rs = raw.rs;
-    ru = raw.ru;
+    chunk = {
+      chunkX: normZero(own(rawChunk, 'chunkX') as number),
+      chunkY: normZero(own(rawChunk, 'chunkY') as number),
+      chunkZ: normZero(own(rawChunk, 'chunkZ') as number),
+    };
+    rs = normZero(rawRs);
+    ru = normZero(rawRu);
+  } else if (rawChunk !== undefined || rawRs !== undefined || rawRu !== undefined) {
+    return {
+      ok: false,
+      error: 'chunkX, chunkY, chunkZ, rs, ru must be within valid integer bounds',
+    };
   } else if (defaults.fallbackChunk) {
     chunk = defaults.fallbackChunk;
     rs = defaults.fallbackRs ?? 0;
@@ -786,7 +887,9 @@ export function isSharedEditsCleanViewActive(doc?: DocGuardLike | null): boolean
   }
   if (typeof doc.querySelector === 'function') {
     try {
-      if (doc.querySelector('.aw-ui.aw-clean') != null) return true;
+      if (doc.querySelector('.aw-ui.aw-clean') != null || doc.querySelector('.aw-clean') != null) {
+        return true;
+      }
     } catch {
       // Ignore querySelector errors on minimal stubs.
     }

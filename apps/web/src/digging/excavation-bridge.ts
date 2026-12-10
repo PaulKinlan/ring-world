@@ -8,11 +8,18 @@ import {
   floorMod,
   type RingPos,
   type RingSpec,
+  TILE_BASE_M,
 } from '@arcward/core';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 
 /** DOM event dispatched on `doc` whenever a player dig op yields salvageable materials. */
 export const DIG_SALVAGE_YIELD_EVENT = 'arcward:dig-salvage-yield';
+
+/** Crisp inline 1-line onboarding hint shown inside the Terrain Digging HUD (zero extra floating pills). */
+export const DIG_HOW_TO_HINT =
+  'Aim at ground & press Q (or Apply) to carve · switch Dig/Fill/Flatten/Smooth · -/+ size · Undo · Esc closes';
+
+const NO_ACTIVE_DOC = {} as Document;
 
 /** Excavation material stratum classification emitted for M5 survival & building consumers. */
 export type WebDigStratum = 'soil' | 'calcite' | 'basalt' | 'builder-alloy';
@@ -223,6 +230,22 @@ const GENERATOR_STRATA_PROFILES: Readonly<
     alloyDepthM: 17.0,
     yieldScale: { soil: 0.7, basalt: 1.45, calcite: 0.85, builderAlloy: 1.3 },
   },
+  'bioluminescent-fjords-v1': {
+    flavorLabel: 'Glacial Gneiss & Phosphor Silt',
+    soilDepthM: 2.1,
+    midStratum: 'basalt',
+    deepBasaltDepthM: 5.2,
+    alloyDepthM: 18.0,
+    yieldScale: { soil: 0.9, basalt: 1.25, calcite: 1.1, builderAlloy: 1.1 },
+  },
+  'redwood-calderas-v1': {
+    flavorLabel: 'Redwood Humus & Caldera Tuff',
+    soilDepthM: 4.1,
+    midStratum: 'soil',
+    deepBasaltDepthM: 7.2,
+    alloyDepthM: 17.5,
+    yieldScale: { soil: 1.4, basalt: 1.15, calcite: 0.9, builderAlloy: 1.1 },
+  },
   'oneill-habitat-v1': {
     flavorLabel: 'Engineered Cylinder Soil',
     soilDepthM: 3.5,
@@ -241,18 +264,47 @@ const GENERATOR_STRATA_PROFILES: Readonly<
   },
 };
 
-/** All 24 curated built-in generator strata profile IDs (future slugs fall back cleanly). */
+/** All 26 curated built-in generator strata profile IDs (future 27+ slugs fall back cleanly). */
 export const DIG_STRATA_GENERATORS: readonly string[] = Object.freeze(
   Object.keys(GENERATOR_STRATA_PROFILES),
 );
 
-/** Resolves generator-honest excavation strata profile for all 24 built-in & future slugs. */
+const MAX_GENERATOR_ID_LEN = 128;
+
+function stripControlChars(raw: string): string {
+  let out = '';
+  for (let i = 0; i < raw.length; i++) {
+    const code = raw.charCodeAt(i);
+    if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) continue;
+    out += raw[i];
+  }
+  return out;
+}
+
+/** Returns true when `generatorId` has a curated generator-honest excavation strata profile. */
+export function hasCuratedWebDigStrataProfile(generatorId?: string): boolean {
+  if (generatorId !== undefined && typeof generatorId !== 'string') return false;
+  const rawGen = stripControlChars(generatorId ?? DEFAULT_WORLD_GENERATOR)
+    .trim()
+    .toLowerCase();
+  return rawGen.length > 0 && Object.hasOwn(GENERATOR_STRATA_PROFILES, rawGen);
+}
+
+/** Resolves generator-honest excavation strata profile for all 26 built-in & future 27+ slugs. */
 export function resolveWebDigStrataProfile(
   spec: Pick<RingSpec, 'generator'> | null | undefined,
 ): DigGeneratorStrataProfile {
-  const rawGen = (spec?.generator ?? DEFAULT_WORLD_GENERATOR).trim().toLowerCase();
-  const found = GENERATOR_STRATA_PROFILES[rawGen];
-  if (found) return { generatorId: rawGen, ...found };
+  const safeSpec = spec && typeof spec === 'object' && !Array.isArray(spec) ? spec : null;
+  const rawGen = stripControlChars(
+    typeof safeSpec?.generator === 'string' ? safeSpec.generator : DEFAULT_WORLD_GENERATOR,
+  )
+    .trim()
+    .slice(0, MAX_GENERATOR_ID_LEN)
+    .toLowerCase();
+  if (Object.hasOwn(GENERATOR_STRATA_PROFILES, rawGen)) {
+    const found = GENERATOR_STRATA_PROFILES[rawGen];
+    if (found) return { generatorId: rawGen, ...found };
+  }
   return {
     generatorId: rawGen || DEFAULT_WORLD_GENERATOR,
     flavorLabel: 'Loam & Ring Basalt',
@@ -271,23 +323,39 @@ function clamp(v: number, lo: number, hi: number): number {
   return Math.max(lo, Math.min(hi, v));
 }
 
+function wrapDigAbsS(pos: Readonly<RingPos> | null | undefined, circ: number): number | null {
+  if (!pos || typeof pos !== 'object') return null;
+  const safeTs0 = Number.isFinite(pos.ts0) ? pos.ts0 : Number.NaN;
+  const safeS = Number.isFinite(pos.s) ? pos.s : Number.NaN;
+  if (!Number.isFinite(safeTs0) || !Number.isFinite(safeS)) return null;
+  const raw = absS(pos);
+  if (Number.isFinite(raw)) {
+    const wrapped = floorMod(raw, circ);
+    return Number.isFinite(wrapped) ? (wrapped === 0 ? 0 : wrapped) : null;
+  }
+  const tiles = circ / TILE_BASE_M;
+  if (!Number.isFinite(tiles) || tiles <= 0) return null;
+  const candidate = floorMod(floorMod(safeTs0, tiles) * TILE_BASE_M + floorMod(safeS, circ), circ);
+  return Number.isFinite(candidate) ? (candidate === 0 ? 0 : candidate) : null;
+}
+
 /**
  * Normalizes O'Neill Option B land/window pair count (`3` for even `bands: 6`, odd `bands: 3`,
- * AND defaulted `generator: 'oneill-banded-v1'` with omitted `bands`), returning `0` on open
- * Ringworlds and unbanded Option A cylinders.
+ * AND defaulted `generator: 'oneill-banded-v1'` with omitted/non-finite `bands` on `ends === 'caps'`),
+ * returning `0` on open Ringworlds (`ends !== 'caps'`) and explicit Option A cylinders (`bands < 2`).
  */
 export function resolveWebDigOptionBBandPairs(
   spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
 ): number {
-  if (!spec) return 0;
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec) || spec.ends !== 'caps') return 0;
   const isBandedGen =
     typeof spec.generator === 'string' &&
     spec.generator.trim().toLowerCase() === 'oneill-banded-v1';
-  if (spec.ends !== 'caps' && !isBandedGen) return 0;
   const raw = spec.bands;
-  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 2) {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) {
     return isBandedGen ? 3 : 0;
   }
+  if (raw < 2) return 0;
   const n = Math.floor(raw);
   return n % 2 === 0 ? Math.min(12, Math.floor(n / 2)) : Math.min(12, n);
 }
@@ -295,7 +363,7 @@ export function resolveWebDigOptionBBandPairs(
 /**
  * True when an excavation sphere `(pos, brushRadiusM)` intersects an O'Neill Option B
  * transparent window strip (`p >= 0.46` or `p < 0.04` plus angular brush clearance),
- * using multi-tile `absS(pos)` + `floorMod`. Strictly `false` on open rings & Option A cylinders.
+ * using overflow-safe multi-tile wrapping. Strictly `false` on open rings & Option A cylinders.
  */
 export function isWebDigPosOnOptionBWindow(
   spec: Pick<RingSpec, 'circumferenceM' | 'ends' | 'bands' | 'generator'> | null | undefined,
@@ -303,16 +371,19 @@ export function isWebDigPosOnOptionBWindow(
   brushRadiusM = 0,
   margin = OPTION_B_WINDOW_MARGIN,
 ): boolean {
-  if (!spec) return false;
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec) || !pos || typeof pos !== 'object') {
+    return false;
+  }
   const pairs = resolveWebDigOptionBBandPairs(spec);
   const C = spec.circumferenceM;
   if (pairs <= 0 || !Number.isFinite(C) || C <= 0) return false;
   const safeR = Number.isFinite(brushRadiusM) && brushRadiusM > 0 ? brushRadiusM : 0;
+  const safeMargin = Number.isFinite(margin) ? clamp(margin, 0, 0.25) : OPTION_B_WINDOW_MARGIN;
   const padPhase = clamp((safeR / C) * pairs, 0, 0.2);
-  const effMargin = margin + padPhase;
-  const rawAbsS = absS(pos);
-  if (!Number.isFinite(rawAbsS)) return false;
-  const f = floorMod(rawAbsS, C) / C;
+  const effMargin = safeMargin + padPhase;
+  const wrappedAbsS = wrapDigAbsS(pos, C);
+  if (wrappedAbsS === null) return false;
+  const f = wrappedAbsS / C;
   const p = floorMod(f * pairs, 1);
   return p >= 0.5 - effMargin || p < effMargin;
 }
@@ -344,17 +415,27 @@ export function evaluateWebDigSalvageYield(
   radiusM: number,
   strength: number,
 ): DigSalvageYieldDetail {
-  const safeSurf = Number.isFinite(surfaceHeightM) ? surfaceHeightM : pos.h;
-  const depthBelowSurfaceM = Math.max(0, safeSurf - pos.h);
-  const profile = resolveWebDigStrataProfile(spec);
-  const stratum = classifyWebDigStratum(spec, depthBelowSurfaceM);
+  const safeSpec = spec && typeof spec === 'object' && !Array.isArray(spec) ? spec : null;
+  const safePos: RingPos = {
+    ts0: pos && typeof pos === 'object' && Number.isFinite(pos.ts0) ? pos.ts0 : 0,
+    s: pos && typeof pos === 'object' && Number.isFinite(pos.s) ? pos.s : 0,
+    u: pos && typeof pos === 'object' && Number.isFinite(pos.u) ? pos.u : 0,
+    h: pos && typeof pos === 'object' && Number.isFinite(pos.h) ? pos.h : 0,
+  };
+  const safeSurf = Number.isFinite(surfaceHeightM) ? surfaceHeightM : safePos.h;
+  const depthBelowSurfaceM = Math.max(0, safeSurf - safePos.h);
+  const profile = resolveWebDigStrataProfile(safeSpec);
+  const stratum = classifyWebDigStratum(safeSpec, depthBelowSurfaceM);
   const safeR = clamp(Number.isFinite(radiusM) ? radiusM : 2, 0.5, 8);
   const safeS = clamp(Number.isFinite(strength) ? strength : 0.75, 0.05, 1);
-  const vol = Math.round(FOUR_THIRDS_PI * safeR * safeR * safeR * safeS * 0.25 * 10) / 10;
+  const round1 = (v: number) => {
+    const r = Math.round(v * 10) / 10;
+    return r === 0 ? 0 : r;
+  };
+  const vol = round1(FOUR_THIRDS_PI * safeR * safeR * safeR * safeS * 0.25);
 
   const salvageScale =
-    spec.condition === 'failing' ? 1.5 : spec.condition === 'weathered' ? 1.2 : 0.85;
-  const round1 = (v: number) => Math.round(v * 10) / 10;
+    safeSpec?.condition === 'failing' ? 1.5 : safeSpec?.condition === 'weathered' ? 1.2 : 0.85;
 
   let soil = 0;
   let basalt = 0;
@@ -384,7 +465,7 @@ export function evaluateWebDigSalvageYield(
   }
 
   return {
-    ringKey: ringKeyStr,
+    ringKey: typeof ringKeyStr === 'string' ? ringKeyStr : '',
     stratum,
     depthBelowSurfaceM: round1(depthBelowSurfaceM),
     excavatedVolumeM3: vol,
@@ -392,7 +473,7 @@ export function evaluateWebDigSalvageYield(
     basalt,
     calcite,
     builderAlloy,
-    pos: { ts0: pos.ts0, s: pos.s, u: pos.u, h: pos.h },
+    pos: safePos,
   };
 }
 
@@ -418,7 +499,10 @@ export function shouldCloseDiggingOnEscape(
       pathTarget = undefined;
     }
   }
-  if (isEditableKeyTarget(pathTarget ?? e.target) || isEditableKeyTarget(doc.activeElement)) {
+  if (
+    isEditableKeyTarget(pathTarget ?? e.target, NO_ACTIVE_DOC) ||
+    isEditableKeyTarget(doc.activeElement, NO_ACTIVE_DOC)
+  ) {
     return false;
   }
   if (hasOpenModalDialog(doc)) return false;

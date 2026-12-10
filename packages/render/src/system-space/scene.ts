@@ -2,7 +2,7 @@
 // seamless surface-to-space launch crossfade, and whole-ring parameter packer (`?flags=system-space`, #1394, M6).
 // Keeps 64-bit precision across 1 AU Great Rings (`radiusM ~ 1.5e11 m`) before normalising into
 // star-unit (`r = 1.0`) float32 GPU uniforms. Zero per-frame heap allocations.
-import { absS, type RingPos, type RingSpec, TILE_BASE_M, type ViewState } from '@arcward/core';
+import { floorMod, type RingPos, type RingSpec, TILE_BASE_M, type ViewState } from '@arcward/core';
 import { isCappedCylinder, windowBandPairCount } from '../sky/oneill.ts';
 import {
   MAX_SYSTEM_GATE_BEACONS,
@@ -38,7 +38,8 @@ function normalize3(
 }
 
 function breachStrengthForCondition(condition: RingSpec['condition']): number {
-  switch (condition) {
+  const norm = typeof condition === 'string' ? condition.trim().toLowerCase() : '';
+  switch (norm) {
     case 'pristine':
       return 0.0;
     case 'weathered':
@@ -62,22 +63,56 @@ function safeSeedNorm(seed: RingSpec['seed'] | number | undefined): number {
   return 0;
 }
 
+/**
+ * Overflow-safe modular `absS` wrap in `[0, circumferenceM)` reducing `ts0` modulo tiles-per-ring
+ * before multiplying by `TILE_BASE_M`, preserving sub-meter orbital phase precision at huge `ts0`.
+ */
+export function wrapSystemSpaceAbsS(ts0: number, s: number, circumferenceM: number): number {
+  if (!(circumferenceM > 0) || !Number.isFinite(circumferenceM)) {
+    return Number.isFinite(s) ? s : 0;
+  }
+  const safeS = Number.isFinite(s) ? floorMod(s, circumferenceM) : 0;
+  const tilesPerWrap = circumferenceM / TILE_BASE_M;
+  if (!Number.isFinite(ts0) || !(tilesPerWrap > 0) || !Number.isFinite(tilesPerWrap)) {
+    return safeS;
+  }
+  const wrappedTiles = floorMod(ts0, tilesPerWrap);
+  return floorMod(wrappedTiles * TILE_BASE_M + safeS, circumferenceM);
+}
+
 function safeThetaRad(pos: Readonly<RingPos>, radiusM: number, circumferenceM: number): number {
   const invR = 1 / radiusM;
-  const rawAbsS = absS(pos);
-  if (Number.isFinite(rawAbsS)) {
-    const t = rawAbsS * invR;
-    if (Number.isFinite(t)) return t;
-  }
   const circM =
     Number.isFinite(circumferenceM) && circumferenceM > 0 ? circumferenceM : 2 * Math.PI * radiusM;
-  const tilesAround = circM / TILE_BASE_M;
-  if (!Number.isFinite(tilesAround) || tilesAround <= 0) return 0;
-  const ts0 = Number.isFinite(pos?.ts0) ? pos.ts0 : 0;
-  const s = Number.isFinite(pos?.s) ? pos.s : 0;
-  const wrappedS = (ts0 % tilesAround) * TILE_BASE_M + (s % circM);
+  const wrappedS = wrapSystemSpaceAbsS(pos?.ts0 ?? 0, pos?.s ?? 0, circM);
   const t = wrappedS * invR;
   return Number.isFinite(t) ? t : 0;
+}
+
+/**
+ * Resolves O'Neill Option B alternating `(land + window)` strip pair count, normalizing even `6`,
+ * odd `3`, and defaulted `oneill-banded-v1` (omitted or non-finite `bands` -> `3` pairs) while
+ * preserving explicit Option A (`bands <= 1`) and open rings at `0`.
+ */
+export function systemSpaceBandPairCount(
+  ring:
+    | Pick<RingSpec, 'ends' | 'bands'>
+    | { readonly ends?: unknown; readonly bands?: unknown; readonly generator?: unknown }
+    | null
+    | undefined,
+): number {
+  if (!ring || !isCappedCylinder(ring)) return 0;
+  const explicit = windowBandPairCount(ring);
+  if (explicit > 0) return explicit;
+  const rawBands = 'bands' in ring ? ring.bands : undefined;
+  const bandsMissingOrNonFinite =
+    rawBands === undefined ||
+    rawBands === null ||
+    (typeof rawBands === 'number' && !Number.isFinite(rawBands));
+  const genRaw = 'generator' in ring ? ring.generator : undefined;
+  const isBandedGen =
+    typeof genRaw === 'string' && genRaw.trim().toLowerCase() === 'oneill-banded-v1';
+  return bandsMissingOrNonFinite && isBandedGen ? 3 : 0;
 }
 
 /**
@@ -85,13 +120,17 @@ function safeThetaRad(pos: Readonly<RingPos>, radiusM: number, circumferenceM: n
  * - `'open-ring'`: classic open Ringworld band (`ends !== 'caps'`).
  * - `'oneill-option-a'`: closed solid-hull O'Neill cylinder (`ends === 'caps'`, `bands <= 1`).
  * - `'oneill-option-b'`: closed banded O'Neill cylinder with alternating Land/Window strips and
- *   deployed 45° exterior solar mirror wings (`ends === 'caps'`, `windowBandPairCount(ring) >= 1`).
+ *   deployed 45° exterior solar mirror wings (`ends === 'caps'`, `systemSpaceBandPairCount(ring) >= 1`).
  */
 export function resolveSystemSpaceHabitatMode(
-  ring: Pick<RingSpec, 'ends' | 'bands'> | null | undefined,
+  ring:
+    | Pick<RingSpec, 'ends' | 'bands'>
+    | { readonly ends?: unknown; readonly bands?: unknown; readonly generator?: unknown }
+    | null
+    | undefined,
 ): SystemSpaceHabitatMode {
   if (!isCappedCylinder(ring)) return 'open-ring';
-  return windowBandPairCount(ring) >= 1 ? 'oneill-option-b' : 'oneill-option-a';
+  return systemSpaceBandPairCount(ring) >= 1 ? 'oneill-option-b' : 'oneill-option-a';
 }
 
 /**
@@ -152,7 +191,7 @@ export function buildSystemSpaceUniformsInto(
 
   const habitatMode = resolveSystemSpaceHabitatMode(ring);
   const isOneill = habitatMode !== 'open-ring';
-  const bandPairs = habitatMode === 'oneill-option-b' ? windowBandPairCount(ring) : 0;
+  const bandPairs = habitatMode === 'oneill-option-b' ? systemSpaceBandPairCount(ring) : 0;
 
   const pos: RingPos = snapshot.ringPos ?? view;
   const theta = safeThetaRad(pos, radiusM, ring.circumferenceM);
@@ -280,7 +319,8 @@ export function buildSystemSpaceUniformsInto(
     plates && shadowCount > 0
       ? clamp((plates.angularLength * shadowCount) / (Math.PI * 2), 0.05, 0.9)
       : 0.5;
-  const timeS = Number.isFinite(view.timeS) ? view.timeS : 0;
+  const rawTimeS = Number.isFinite(view.timeS) ? view.timeS : 0;
+  const timeS = reducedMotion ? 0 : rawTimeS;
   const rawShadowPhase =
     snapshot.shadowPhaseRad ??
     (plates

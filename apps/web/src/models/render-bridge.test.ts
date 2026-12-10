@@ -14,9 +14,18 @@ import { describe, expect, it, vi } from 'vitest';
 import type { App } from '../app.ts';
 import { attachModels } from './boot.ts';
 import {
+  appendCraftModelInstance,
+  indexModelManifest,
+  packModelInstancesInto,
+  safeModelSiteDeltaS,
+  selectModelIndexForSite,
+  wrapModelSiteAbsS,
+} from './packer.ts';
+import {
   attachModelsRenderBridge,
   type CraftExternalModelPassTaker,
   createModelsSender,
+  isModelsPortMessage,
   type ModelsPassTaker,
 } from './render-bridge.ts';
 import { ModelSiteTileCache } from './tile-cache.ts';
@@ -327,5 +336,78 @@ describe('apps/web/src/models/render-bridge, boot & tile-cache', () => {
     expect(() => cache.collectNear(spec, { ts0: 0, s: 0, u: 0, h: 0 })).not.toThrow();
     expect(query).toHaveBeenCalled();
     expect(cache.cachedTileCount).toBeGreaterThan(0);
+  });
+
+  it('guards ts0 overflow, prototype keys, NaN packer options, null passes, and array opts', () => {
+    const circM = 1_048_576;
+    const hugeA = { ts0: 1e305, s: 1e308, u: 0, h: 10 };
+    const hugeB = { ts0: -1e305, s: -1e308, u: 0, h: 10 };
+    expect(Number.isFinite(wrapModelSiteAbsS(hugeA, circM))).toBe(true);
+    expect(Number.isFinite(safeModelSiteDeltaS(hugeA, hugeB, circM))).toBe(true);
+
+    const manifest: ModelManifest = {
+      version: MODEL_MANIFEST_VERSION,
+      models: [
+        {
+          id: 'ruin/arch',
+          kind: 'ruin',
+          url: 'ruin.glb',
+          boundsRadiusM: 10,
+          lods: [100],
+        } as unknown as ModelManifest['models'][number],
+      ],
+    };
+    const idx = indexModelManifest(manifest);
+    expect(selectModelIndexForSite({ modelKind: 'toString' as never, seed: 1 }, idx)).toBe(-1);
+
+    const out = new Float32Array(MODEL_INSTANCE_STRIDE * 4);
+    expect(
+      appendCraftModelInstance(
+        out,
+        0,
+        { tier: 'toString' as never, mounted: true, yawRad: 0 },
+        manifest,
+      ),
+    ).toBe(0);
+    expect(appendCraftModelInstance(out, -5, null, manifest)).toBe(0);
+
+    // NaN maxDistM / maxInstances fall back safely instead of admitting infinite distances.
+    const farSite = {
+      pos: { ts0: 0, s: 5000, u: 0, h: 0 },
+      modelKind: 'ruin' as const,
+      seed: 1,
+      scale: 1,
+      yawRad: 0,
+    };
+    expect(
+      packModelInstancesInto(out, [farSite], { ts0: 0, s: 0, u: 0, h: 0 }, circM, manifest, {
+        maxDistM: Number.NaN,
+        maxInstances: Number.NaN,
+      }),
+    ).toBe(0);
+
+    // Prototype-inherited port message & null passes in render-bridge.
+    const protoPortMsg = Object.create({
+      __arcwardModelsPort: true,
+      port: { addEventListener() {} },
+    });
+    expect(isModelsPortMessage(protoPortMsg)).toBe(false);
+    expect(isModelsPortMessage([] as never)).toBe(false);
+    const hooks = attachModelsRenderBridge(
+      { addEventListener: () => {} } as unknown as Pick<WorkerScope, 'addEventListener'>,
+      {
+        onPasses() {
+          throw new Error('base hook boom');
+        },
+      },
+    );
+    expect(() => hooks.onPasses?.([null as never, undefined as never], {} as never)).not.toThrow();
+
+    // Array opts in ModelSiteTileCache & createModelsSender(null) fail closed.
+    const arrCache = new ModelSiteTileCache((_ctx, key) => ({ key, sites: [] }), [] as never);
+    expect(arrCache.collectNear([] as never, [] as never)).toEqual([]);
+    const nullSender = createModelsSender(null as never);
+    expect(() => nullSender.clear()).not.toThrow();
+    expect(() => nullSender.close()).not.toThrow();
   });
 });

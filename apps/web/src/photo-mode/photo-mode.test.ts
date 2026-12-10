@@ -1,6 +1,7 @@
 import type { MainToSim, SimToMain } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { ringSpecFromName } from '@arcward/ringspec';
+import { listWorldGenerators } from '@arcward/worldgen';
 import { describe, expect, it, vi } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
 import photoModeFlag, { PHOTO_MODE_FLAG } from '../flags/photo-mode.ts';
@@ -8,6 +9,15 @@ import { allFlags } from '../skeleton/flags.ts';
 import { SKELETON_DEFAULT_FLAGS } from '../skeleton/wire.ts';
 import { timeForT } from '../world.ts';
 import { attachPhotoMode, PHOTO_MODE_EVENT } from './boot.ts';
+import {
+  hasCuratedPhotoModeGenerator,
+  isPhotoModePosInOptionBWindow,
+  PHOTO_MODE_CURATED_GENERATORS,
+  PHOTO_MODE_FALLBACK_PROFILE,
+  resolvePhotoModeGeneratorId,
+  resolvePhotoModeOptionBBandPairs,
+  resolvePhotoModeSceneGuide,
+} from './flavor.ts';
 import { buildPhotoPostcardCaption } from './postcard.ts';
 import {
   clampTimelapseSpeed,
@@ -20,7 +30,7 @@ import {
   stepTimelapseFraction,
   wrapDayFraction,
 } from './state.ts';
-import { createPhotoModeUi } from './ui.ts';
+import { createPhotoModeUi, PHOTO_MODE_HUD_CSS } from './ui.ts';
 
 class StubDoc extends EventTarget {
   activeElement: Element | null = null;
@@ -28,6 +38,7 @@ class StubDoc extends EventTarget {
   ariaModal = false;
   uiClean = false;
   readonly classes = new Set<string>();
+  readonly bodyClasses = new Set<string>();
   readonly uiClasses = new Set<string>();
 
   readonly documentElement = {
@@ -35,6 +46,14 @@ class StubDoc extends EventTarget {
       add: (c: string) => this.classes.add(c),
       remove: (c: string) => this.classes.delete(c),
       contains: (c: string) => this.classes.has(c),
+    },
+  };
+
+  readonly body = {
+    classList: {
+      add: (c: string) => this.bodyClasses.add(c),
+      remove: (c: string) => this.bodyClasses.delete(c),
+      contains: (c: string) => this.bodyClasses.has(c),
     },
   };
 
@@ -552,5 +571,160 @@ describe('photo-mode state & #5106 keyboard guards', () => {
 
     ctrl.stop();
     expect(removed.some((entry) => entry.type === 'keydown' && entry.capture === true)).toBe(true);
+  });
+
+  it('covers 26/26 live world generators (Object.hasOwn-safe + 27+ fallback), defaulted Option B 3L+3W skylight framing, body.aw-clean, IME 229, and applyBestLight', () => {
+    const liveIds = listWorldGenerators().map((g) => g.id);
+    expect(liveIds.length).toBeGreaterThanOrEqual(26);
+    for (const id of liveIds) {
+      expect(hasCuratedPhotoModeGenerator(id), `missing curated photo guide for ${id}`).toBe(true);
+      const profile = PHOTO_MODE_CURATED_GENERATORS[id];
+      expect(profile).toBeTruthy();
+      expect(profile?.recommendedT).toBeGreaterThanOrEqual(0);
+      expect(profile?.recommendedT).toBeLessThan(1);
+    }
+
+    // Prototype safety & 27+ custom generator fallback.
+    expect(hasCuratedPhotoModeGenerator('toString')).toBe(false);
+    expect(hasCuratedPhotoModeGenerator('constructor')).toBe(false);
+    expect(hasCuratedPhotoModeGenerator('__proto__')).toBe(false);
+    expect(hasCuratedPhotoModeGenerator('future-biome-27-v1')).toBe(false);
+    expect(resolvePhotoModeGeneratorId({ generator: '  Bioluminescent-Fjords-V1  ' })).toBe(
+      'bioluminescent-fjords-v1',
+    );
+    const customGuide = resolvePhotoModeSceneGuide({
+      generator: 'future-biome-27-v1',
+      ends: 'rim',
+      circumferenceM: 120_000,
+    });
+    expect(customGuide.curated).toBe(false);
+    expect(customGuide.label).toBe(PHOTO_MODE_FALLBACK_PROFILE.label);
+    expect(customGuide.optionBBandPairs).toBe(0);
+
+    // Defaulted O'Neill Option B (`oneill-banded-v1` with omitted `bands`) -> 3 pairs (3L+3W),
+    // Option A (`bands: 1`) -> 0, open ring -> 0, multi-tile wrap-safe skylight check.
+    expect(resolvePhotoModeOptionBBandPairs({ ends: 'caps', generator: 'oneill-banded-v1' })).toBe(
+      3,
+    );
+    expect(
+      resolvePhotoModeOptionBBandPairs({ ends: 'caps', bands: 6, generator: 'oneill-banded-v1' }),
+    ).toBe(3);
+    expect(
+      resolvePhotoModeOptionBBandPairs({ ends: 'caps', bands: 1, generator: 'oneill-banded-v1' }),
+    ).toBe(0);
+    expect(
+      resolvePhotoModeOptionBBandPairs({ ends: 'rim', bands: 6, generator: 'oneill-banded-v1' }),
+    ).toBe(0);
+
+    const bandedSpec = {
+      generator: 'oneill-banded-v1',
+      ends: 'caps' as const,
+      circumferenceM: 25_132.74,
+    };
+    const landGuide = resolvePhotoModeSceneGuide(bandedSpec, { ts0: 0, s: 500 });
+    const winGuide = resolvePhotoModeSceneGuide(bandedSpec, { ts0: 0, s: 5_500 });
+    expect(landGuide.optionBBandPairs).toBe(3);
+    expect(landGuide.inOptionBWindow).toBe(false);
+    expect(landGuide.tip).toContain('3L+3W land strip');
+    expect(winGuide.inOptionBWindow).toBe(true);
+    expect(winGuide.tip).toContain('3L+3W skylight bay');
+    expect(isPhotoModePosInOptionBWindow(bandedSpec, { ts0: 0, s: 5_500 })).toBe(true);
+
+    // body.aw-clean & IME keyCode 229 guards.
+    const doc = new StubDoc();
+    const asDoc = doc as unknown as Document;
+    doc.bodyClasses.add('aw-clean');
+    expect(shouldIgnorePhotoModeHotkey(fakeKey(), asDoc, false)).toBe(true);
+    expect(shouldIgnorePhotoModeHotkey(fakeKey(), asDoc, true)).toBe(false);
+    doc.bodyClasses.delete('aw-clean');
+    expect(shouldIgnorePhotoModeHotkey(fakeKey({ keyCode: 229 }), asDoc, false)).toBe(true);
+    expect(
+      shouldIgnorePhotoModeEscape(
+        fakeKey({ code: 'Escape', shiftKey: false, keyCode: 229 }),
+        asDoc,
+      ),
+    ).toBe(true);
+
+    // applyBestLight snaps to the active generator's curated solar fraction & framing guide.
+    const { spec } = ringSpecFromName('amber-reach', {
+      ringClass: 'small',
+      generator: 'bioluminescent-fjords-v1',
+    });
+    const sent: MainToSim[] = [];
+    const app = {
+      spec,
+      address: { ring: 'amber-reach', overrides: {}, flags: [PHOTO_MODE_FLAG], t: 0.5 },
+      flags: [PHOTO_MODE_FLAG],
+      sim: { send: (m: MainToSim) => sent.push(m), on: () => () => {} },
+      readLiveView: () => ({ tick: 1, pos: { ts0: 0, s: 0, u: 0, h: 10 }, look: [0, 0] as const }),
+      readCurrentView: () => ({
+        pos: { ts0: 0, s: 0, u: 0, h: 10 },
+        look: [0, 0] as const,
+        timeS: timeForT(spec, { ts0: 0, s: 0, u: 0, h: 10 }, 0.5),
+        mode: 'fly' as const,
+      }),
+      onRingChange: () => () => {},
+    } as unknown as App;
+    const ctrl = attachPhotoMode(app, {
+      doc: asDoc,
+      win: new EventTarget() as unknown as Window,
+      mountUi: false,
+    });
+    expect(ctrl.state.sceneLabel).toBe('Bioluminescent Fjords');
+    ctrl.applyBestLight();
+    expect(ctrl.state.dayFraction).toBeCloseTo(0.06, 6);
+    expect(ctrl.state.guide).toBe('cinema-239');
+    expect(sent.some((m) => m.type === 'setTime')).toBe(true);
+    ctrl.stop();
+  });
+
+  it('caps Option B band pairs, wraps extreme ts0 without overflow, rejects non-http(s) postcard origins, and preserves mobile caption/toast CSS cascade order', () => {
+    // 1. Cap Option B pairs at 12
+    expect(resolvePhotoModeOptionBBandPairs({ ends: 'caps', bands: 1e9 })).toBe(12);
+    expect(
+      resolvePhotoModeSceneGuide({
+        ends: 'caps',
+        bands: 1e9,
+        circumferenceM: 25_132.74,
+      }).tip,
+    ).toContain('12L+12W');
+
+    // 2. Extreme ts0 = 1e16 precision & 1e305 overflow safety on Option B skylight check
+    const banded = {
+      generator: 'oneill-banded-v1',
+      ends: 'caps' as const,
+      circumferenceM: 20_480,
+    };
+    const tilesPerCirc = 20_480 / 256;
+    const hugeTs0 = Math.floor(1e16 / tilesPerCirc) * tilesPerCirc;
+    expect(isPhotoModePosInOptionBWindow(banded, { ts0: hugeTs0, s: 5_120 })).toBe(true);
+    expect(isPhotoModePosInOptionBWindow(banded, { ts0: hugeTs0, s: 1_000 })).toBe(false);
+    expect(typeof isPhotoModePosInOptionBWindow(banded, { ts0: 1e305, s: 5_120 })).toBe('boolean');
+
+    // 3. Reject javascript: / file: / data: origins in buildPhotoPostcardCaption
+    const { spec } = ringSpecFromName('amber-reach', { ringClass: 'small' });
+    for (const badOrigin of ['javascript:alert(1)', 'file:///etc/passwd', 'data:text/html,hi']) {
+      const cap = buildPhotoPostcardCaption({
+        spec,
+        baseAddress: { ring: 'amber-reach', overrides: {}, flags: [] },
+        pos: { ts0: 0, s: 0, u: 0, h: 10 },
+        look: [0, 0],
+        timeS: 0,
+        origin: badOrigin,
+      });
+      expect(cap.fullUrl.startsWith('https://arcward.app/')).toBe(true);
+    }
+
+    // 4. Mobile drawer clamp appears strictly BEFORE :where(body:has(...)) caption/toast yields
+    const mobileClampIdx = PHOTO_MODE_HUD_CSS.indexOf('max-height: calc(100dvh - 128px)');
+    const captionYieldIdx = PHOTO_MODE_HUD_CSS.indexOf(
+      ':where(body:has(.aw-p-audio-captions:not([hidden])',
+    );
+    const forcedIdx = PHOTO_MODE_HUD_CSS.indexOf('@media (forced-colors: active)');
+    expect(mobileClampIdx).toBeGreaterThan(-1);
+    expect(captionYieldIdx).toBeGreaterThan(mobileClampIdx);
+    expect(forcedIdx).toBeGreaterThan(captionYieldIdx);
+    expect(PHOTO_MODE_HUD_CSS).not.toContain('!important');
+    expect(PHOTO_MODE_HUD_CSS).toContain('.aw-toast.aw-show');
   });
 });

@@ -60,7 +60,12 @@ ${section('Other browser reports', reports?.results ?? [], ['received_at', 'type
 ${section('Slow frames (histograms)', hists?.results ?? [], ['received_at', 'thread', 'name', 'count', 'p50', 'p95', 'p99', 'max'])}
 ${section('Slow spans', spans?.results ?? [], ['received_at', 'thread', 'name', 'dur'])}`;
   return new Response(html, {
-    headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' },
+    headers: {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+      'X-Robots-Tag': 'noindex',
+    },
   });
 }
 
@@ -80,9 +85,10 @@ function section(title: string, rows: Record<string, unknown>[], cols: string[])
 }
 
 function stackCell(r: Record<string, unknown>): string {
-  const resolved =
-    typeof r.resolved_stack === 'string' && r.resolved_stack.length > 0 ? r.resolved_stack : null;
-  const raw = typeof r.stack === 'string' && r.stack.length > 0 ? r.stack : null;
+  const rawResolved = Object.hasOwn(r, 'resolved_stack') ? r.resolved_stack : undefined;
+  const rawStack = Object.hasOwn(r, 'stack') ? r.stack : undefined;
+  const resolved = typeof rawResolved === 'string' && rawResolved.length > 0 ? rawResolved : null;
+  const raw = typeof rawStack === 'string' && rawStack.length > 0 ? rawStack : null;
   if (resolved && raw && resolved !== raw) {
     return `<pre>${esc(resolved)}</pre><details><summary>raw stack</summary><pre>${esc(raw)}</pre></details>`;
   }

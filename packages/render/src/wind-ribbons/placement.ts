@@ -4,7 +4,7 @@
 // and fast `0`-draw skips for airless, wrecked, underground, or upper-core/stratosphere altitudes.
 import { floorMod, PASS_ORDER, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { deltaAlong } from '../frame/view.ts';
-import { isCappedCylinder, isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
+import { isCappedCylinder, windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightAt } from '../terrain/synthetic.ts';
 
 /** Feature flag gating 3D atmospheric wind-streamline ribbons (`?flags=wind-ribbons`). */
@@ -41,6 +41,8 @@ export const WIND_RIBBONS_OPEN_MAX_ALT_M = 12_000;
 export const WIND_RIBBONS_CYLINDER_MAX_R_FRAC = 0.55;
 /** Maximum HDR alpha cap to keep streamlines painterly and WCAG-calm. */
 export const WIND_RIBBONS_MAX_ALPHA = 0.34;
+/** Hue-preserving finite HDR luminance ceiling matching `WR_HDR_CAP` in WGSL. */
+export const WIND_RIBBONS_HDR_CAP = 2.4;
 
 export type WindRibbonsSkipReason =
   | 'ok'
@@ -64,9 +66,11 @@ export interface WindRibbonsPackScratch {
 export interface WindRibbonsPassStats {
   visibleCount: number;
   drawCalls: number;
+  lastCoalesced: boolean;
   lastSkipReason: WindRibbonsSkipReason;
   lastPackMs: number;
   usedF16: boolean;
+  lastUploadedBytes: number;
 }
 
 export interface WindRibbonsPackOptions {
@@ -176,8 +180,81 @@ export function resolveWindVector(
   return [dirS, dirU, speed];
 }
 
+/**
+ * Returns the O'Neill Option B `(land + window)` band pair count for `ring` (`0` for open rings
+ * and Option A continuous habitats). Matches `windowBandPairCount` for explicit even (`6` -> `3`)
+ * and odd (`3` -> `3`) `bands >= 2` (capped `<= 12`), and normalizes omitted/non-finite `bands`
+ * on capped trimmed lowercase `'oneill-banded-v1'` to `3` pairs (`3L+3W`).
+ */
+export function windRibbonsOneillBandPairCount(
+  ring:
+    | Pick<RingSpec, 'ends' | 'bands' | 'generator'>
+    | { readonly ends?: unknown; readonly bands?: unknown; readonly generator?: unknown }
+    | null
+    | undefined,
+): number {
+  if (ring?.ends !== 'caps') return 0;
+  const pairs = windowBandPairCount(ring);
+  if (pairs > 0) return pairs;
+  const rawBands = 'bands' in ring ? ring.bands : undefined;
+  const gen = typeof ring.generator === 'string' ? ring.generator.trim().toLowerCase() : '';
+  if (
+    gen === 'oneill-banded-v1' &&
+    (rawBands === undefined || typeof rawBands !== 'number' || !Number.isFinite(rawBands))
+  ) {
+    return 3;
+  }
+  return 0;
+}
+
+function isWindowStripPhase(sNorm: number, pairs: number): boolean {
+  if (pairs <= 0 || !Number.isFinite(sNorm)) return false;
+  return floorMod(floorMod(sNorm, 1) * pairs, 1) >= 0.5;
+}
+
+/**
+ * Overflow-safe modular circumferential coordinate for any `RingPos` (`ts0`, `s`) in `[0, circM)`,
+ * remaining finite even at extreme `ts0 = 1e305`.
+ */
+export function wrapWindRibbonsAbsS(
+  pos: Pick<RingPos, 'ts0' | 's'> | null | undefined,
+  circM: number,
+): number {
+  if (
+    !pos ||
+    !Number.isFinite(pos.ts0) ||
+    !Number.isFinite(pos.s) ||
+    !Number.isFinite(circM) ||
+    circM <= 0
+  ) {
+    return Number.NaN;
+  }
+  const tiles = circM / TILE_BASE_M;
+  const tileS = floorMod(pos.ts0, tiles) * TILE_BASE_M;
+  return floorMod(tileS + floorMod(pos.s, circM), circM);
+}
+
+/** Multi-tile overflow-safe O'Neill Option B glass-bay exclusion helper for any `RingPos`. */
+export function isWindRibbonsPosInOneillWindow(
+  ring: RingSpec | null | undefined,
+  pos: Pick<RingPos, 'ts0' | 's'> | null | undefined,
+  halfSpanS = 0,
+): boolean {
+  if (!ring || !pos) return false;
+  const pairs = windRibbonsOneillBandPairCount(ring);
+  if (pairs <= 0) return false;
+  const circM = ring.circumferenceM;
+  const absSM = wrapWindRibbonsAbsS(pos, circM);
+  if (!Number.isFinite(absSM)) return false;
+  return !isRibbonClearOfOneillWindows(
+    pairs,
+    circM,
+    absSM,
+    Number.isFinite(halfSpanS) ? Math.max(0, halfSpanS) : 0,
+  );
+}
+
 function isRibbonClearOfOneillWindows(
-  ring: RingSpec,
   bandPairs: number,
   circM: number,
   centerS: number,
@@ -187,9 +264,9 @@ function isRibbonClearOfOneillWindows(
   const marginS = halfSpanS + 28;
   const s0 = centerS - marginS;
   const s1 = centerS + marginS;
-  if (isOneillWindowStrip(ring, floorMod(centerS, circM) / circM)) return false;
-  if (isOneillWindowStrip(ring, floorMod(s0, circM) / circM)) return false;
-  if (isOneillWindowStrip(ring, floorMod(s1, circM) / circM)) return false;
+  if (isWindowStripPhase(floorMod(centerS, circM) / circM, bandPairs)) return false;
+  if (isWindowStripPhase(floorMod(s0, circM) / circM, bandPairs)) return false;
+  if (isWindowStripPhase(floorMod(s1, circM) / circM, bandPairs)) return false;
   return true;
 }
 
@@ -238,7 +315,7 @@ export function packWindRibbonsInto(
   const groundSampler = opts.groundSampler ?? defaultGroundSampler;
   const [baseDirS, baseDirU, baseSpeed] = resolveWindVector(ring, opts.windS, opts.windU);
   const seed32 = seedLow32(ring);
-  const bandPairs = windowBandPairCount(ring);
+  const bandPairs = windRibbonsOneillBandPairCount(ring);
   const isCyl = isCappedCylinder(ring);
   const cylMaxAltM = isCyl
     ? Math.max(
@@ -253,7 +330,8 @@ export function packWindRibbonsInto(
   const halfW = W * 0.5;
   const marginU = Math.min(80, halfW * 0.25);
 
-  const camAbsS = floorMod(cam.ts0 * TILE_BASE_M + cam.s, C);
+  const camAbsS = wrapWindRibbonsAbsS(cam, C);
+  if (!Number.isFinite(camAbsS)) return 0;
   const camCellS = Math.floor(camAbsS / actualCellS);
   const camCellU = Math.floor(cam.u / cellM);
   const cellRadius = Math.min(10, Math.ceil(maxDistM / cellM) + 1);
@@ -293,7 +371,7 @@ export function packWindRibbonsInto(
       const halfSpanS = Math.abs(dirS) * lengthM * 0.5;
 
       // Strict O'Neill Option B window-strip exclusion (center + both endpoints + 28 m pad).
-      if (!isRibbonClearOfOneillWindows(ring, bandPairs, C, worldS, halfSpanS)) continue;
+      if (!isRibbonClearOfOneillWindows(bandPairs, C, worldS, halfSpanS)) continue;
 
       const anchorTs0 = Math.floor(worldS / TILE_BASE_M);
       const anchorS = worldS - anchorTs0 * TILE_BASE_M;

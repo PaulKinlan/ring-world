@@ -28,6 +28,7 @@ import { type CalloutMountAdapter, createCalloutMountAdapter } from './html-in-c
 import {
   type CalloutRenderMode,
   MAX_SURVEY_CALLOUTS,
+  normalizeSurveyCalloutsDetail,
   SURVEY_CALLOUTS_DATASET_KEY,
   SURVEY_CALLOUTS_EVENT,
   SURVEY_CALLOUTS_READY_EVENT,
@@ -37,7 +38,7 @@ import {
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
-const CSS = `
+export const SURVEY_CALLOUTS_CSS = `
 .aw-panel.aw-p-survey-callouts {
   position: fixed;
   inset: 0;
@@ -54,10 +55,16 @@ const CSS = `
 }
 .aw-panel.aw-p-survey-callouts[hidden] { display: none; }
 .aw-panel.aw-p-survey-callouts:empty { display: none; }
-.aw-ui.aw-clean .aw-panel.aw-p-survey-callouts,
+.aw-clean .aw-panel.aw-p-survey-callouts,
 html.aw-clean .aw-panel.aw-p-survey-callouts,
-.aw-ui.aw-clean .aw-sc-root,
-html.aw-clean .aw-sc-root {
+body.aw-clean .aw-panel.aw-p-survey-callouts,
+body:has(.aw-ui.aw-clean) .aw-panel.aw-p-survey-callouts,
+.aw-ui.aw-clean .aw-panel.aw-p-survey-callouts,
+.aw-clean .aw-sc-root,
+html.aw-clean .aw-sc-root,
+body.aw-clean .aw-sc-root,
+body:has(.aw-ui.aw-clean) .aw-sc-root,
+.aw-ui.aw-clean .aw-sc-root {
   display: none;
 }
 .aw-sc-root {
@@ -210,6 +217,7 @@ html.aw-clean .aw-sc-root {
   }
 }
 `;
+const CSS = SURVEY_CALLOUTS_CSS;
 
 const ICON_PATHS: Readonly<Record<CalloutIconKind, string>> = {
   // Ground: horizon reticle diamond
@@ -342,21 +350,34 @@ const panel: Panel = {
       const host = el.closest('.aw-ui');
       if (host?.classList.contains('aw-clean')) return true;
       if (doc.documentElement?.classList.contains('aw-clean')) return true;
+      if (doc.body?.classList.contains('aw-clean')) return true;
       return false;
     };
 
     const hasViewReader = (): boolean => Boolean(api.readViewSnapshot || eventReadView);
 
     const readActiveView = (out: ViewState): boolean => {
-      if (api.readViewSnapshot?.(out)) return true;
-      if (eventReadView?.(out)) return true;
+      try {
+        if (api.readViewSnapshot?.(out)) return true;
+      } catch {
+        // Isolate host view reader errors from callout projection loop.
+      }
+      try {
+        if (eventReadView?.(out)) return true;
+      } catch {
+        // Isolate event view reader errors from callout projection loop.
+      }
       return false;
     };
 
     const recordModeTelemetry = (mode: CalloutRenderMode, fallback = false): void => {
       if (reportedMode === mode && !fallback) return;
       reportedMode = mode;
-      obs.event('ui.survey_callouts.mode', fallback ? { mode, fallback: true } : { mode });
+      try {
+        obs.event('ui.survey_callouts.mode', fallback ? { mode, fallback: true } : { mode });
+      } catch {
+        // Isolate telemetry emission failures from callout rendering.
+      }
     };
 
     const rebuildAdapter = (): void => {
@@ -474,12 +495,22 @@ const panel: Panel = {
             attributeFilter: ['class'],
           });
         }
+        if (doc.body) {
+          cleanObserver.observe(doc.body, {
+            attributes: true,
+            attributeFilter: ['class'],
+          });
+        }
       }
     };
 
     const stopLoop = (): void => {
       if (rafId !== 0 && win) {
-        win.cancelAnimationFrame(rafId);
+        try {
+          win.cancelAnimationFrame(rafId);
+        } catch {
+          // Ignore host cancelAnimationFrame errors during teardown.
+        }
         rafId = 0;
       }
     };
@@ -724,7 +755,11 @@ const panel: Panel = {
       }
       projectAll();
       if (shouldRunLoop() && win) {
-        rafId = win.requestAnimationFrame(frame);
+        try {
+          rafId = win.requestAnimationFrame(frame);
+        } catch {
+          rafId = 0;
+        }
       }
     };
 
@@ -734,7 +769,11 @@ const panel: Panel = {
         return;
       }
       if (rafId === 0 && win) {
-        rafId = win.requestAnimationFrame(frame);
+        try {
+          rafId = win.requestAnimationFrame(frame);
+        } catch {
+          rafId = 0;
+        }
       }
     };
 
@@ -793,11 +832,17 @@ const panel: Panel = {
     };
 
     const onCalloutsEvent = (evt: Event): void => {
-      const detail = (evt as CustomEvent<SurveyCalloutsDetail | undefined>).detail;
+      if (destroyed || !evt || typeof evt !== 'object') return;
+      const detail = normalizeSurveyCalloutsDetail((evt as CustomEvent<unknown>).detail);
+      if (!detail) return;
       applyDetail(detail);
     };
 
-    doc.addEventListener(SURVEY_CALLOUTS_EVENT, onCalloutsEvent);
+    try {
+      doc.addEventListener(SURVEY_CALLOUTS_EVENT, onCalloutsEvent);
+    } catch {
+      // Ignore host document listener attachment failures.
+    }
 
     // Seed activation if `apps/web` set the dataset key before lazy UI mount completed.
     if (isDatasetEnabled(doc)) {
@@ -808,7 +853,11 @@ const panel: Panel = {
     }
 
     // Notify any already-booted flag controller so it replays active state & pins synchronously.
-    doc.dispatchEvent(new CustomEvent(SURVEY_CALLOUTS_READY_EVENT));
+    try {
+      doc.dispatchEvent(new CustomEvent(SURVEY_CALLOUTS_READY_EVENT));
+    } catch {
+      // Isolate ready handshake listener failures.
+    }
 
     return {
       render(changed) {
@@ -818,20 +867,33 @@ const panel: Panel = {
         syncLoop();
       },
       destroy() {
+        if (destroyed) return;
         destroyed = true;
         enabled = false;
         visible = false;
+        mountedDom = false;
         pins = [];
         eventReadView = null;
         targetCanvas = null;
         stopLoop();
-        doc.removeEventListener(SURVEY_CALLOUTS_EVENT, onCalloutsEvent);
-        reducedMotionMq?.removeEventListener?.('change', onMediaChange);
-        forcedColorsMq?.removeEventListener?.('change', onMediaChange);
+        try {
+          doc.removeEventListener(SURVEY_CALLOUTS_EVENT, onCalloutsEvent);
+        } catch {
+          // Ignore host document listener removal failures.
+        }
+        try {
+          reducedMotionMq?.removeEventListener?.('change', onMediaChange);
+          forcedColorsMq?.removeEventListener?.('change', onMediaChange);
+        } catch {
+          // Ignore media query teardown errors.
+        }
         cleanObserver?.disconnect();
         cleanObserver = null;
         adapter?.destroy();
         adapter = null;
+        slots.length = 0;
+        el.replaceChildren();
+        el.hidden = true;
       },
     };
   },

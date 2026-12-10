@@ -28,7 +28,7 @@ export interface AttachBuildersGateOptions {
 }
 
 function safeRingKey(spec: RingSpec | null | undefined): RingKey {
-  if (!spec || typeof spec !== 'object') return '';
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return '';
   try {
     return ringKey(spec);
   } catch {
@@ -36,22 +36,40 @@ function safeRingKey(spec: RingSpec | null | undefined): RingKey {
   }
 }
 
+function own<T extends object>(obj: T, key: string): unknown {
+  return Object.hasOwn(obj, key) ? (obj as Record<string, unknown>)[key] : undefined;
+}
+
+function pickOwnPatch(raw: object): Partial<BuildersGateConfigInput> {
+  const next: Record<string, unknown> = {};
+  if (Object.hasOwn(raw, 'enabled')) next.enabled = own(raw, 'enabled');
+  if (Object.hasOwn(raw, 'charge')) next.charge = own(raw, 'charge');
+  if (Object.hasOwn(raw, 'jumpProgress')) next.jumpProgress = own(raw, 'jumpProgress');
+  if (Object.hasOwn(raw, 'targetStarRgb')) next.targetStarRgb = own(raw, 'targetStarRgb');
+  if (Object.hasOwn(raw, 'angularRadiusRad')) next.angularRadiusRad = own(raw, 'angularRadiusRad');
+  if (Object.hasOwn(raw, 'reducedMotion')) next.reducedMotion = own(raw, 'reducedMotion');
+  return next as Partial<BuildersGateConfigInput>;
+}
+
 export function attachBuildersGate(
   app: App,
-  opts: AttachBuildersGateOptions = {},
+  opts: AttachBuildersGateOptions | null | undefined = {},
 ): BuildersGateController {
+  const safeOpts: AttachBuildersGateOptions =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
   const win =
-    opts.win ??
+    safeOpts.win ??
     (typeof globalThis.window !== 'undefined'
       ? (globalThis.window as Pick<Window, 'matchMedia'>)
       : undefined);
   const doc =
-    opts.doc ??
+    safeOpts.doc ??
     (typeof globalThis.document !== 'undefined'
       ? (globalThis.document as Pick<Document, 'addEventListener' | 'removeEventListener'>)
       : undefined);
   const sender: BuildersGateSender | null =
-    opts.renderSender ?? (opts.renderPort ? createBuildersGateSender(opts.renderPort) : null);
+    safeOpts.renderSender ??
+    (safeOpts.renderPort ? createBuildersGateSender(safeOpts.renderPort) : null);
 
   let stopped = false;
   let activeKey = safeRingKey(app?.spec);
@@ -62,8 +80,12 @@ export function attachBuildersGate(
   let mql: MediaQueryList | null = null;
   const onMqlChange = (ev: MediaQueryListEvent): void => {
     if (stopped) return;
-    reducedMotion = Boolean(ev.matches);
-    sender?.setReducedMotion(reducedMotion);
+    reducedMotion = Boolean(ev?.matches);
+    try {
+      sender?.setReducedMotion(reducedMotion);
+    } catch {
+      // Isolate render-sender failures.
+    }
   };
 
   if (typeof win?.matchMedia === 'function') {
@@ -83,22 +105,26 @@ export function attachBuildersGate(
     }
     if (!activeKey) return;
     const effectiveCharge = gateConfig.charge ?? spaceChargeBoost;
-    sender.send(activeKey, {
-      ...gateConfig,
-      ...(effectiveCharge !== undefined ? { charge: effectiveCharge } : {}),
-      reducedMotion,
-    });
+    try {
+      sender.send(activeKey, {
+        ...gateConfig,
+        ...(effectiveCharge !== undefined ? { charge: effectiveCharge } : {}),
+        reducedMotion,
+      });
+    } catch {
+      // Isolate render-sender failures.
+    }
   };
 
   const onSystemSpaceRender = (ev: Event): void => {
     if (stopped) return;
     const detail = (ev as CustomEvent<{ active?: boolean; blendAlpha?: number }>)?.detail;
-    if (!detail || typeof detail !== 'object') return;
+    if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
+    const active = own(detail, 'active');
+    const blendAlpha = own(detail, 'blendAlpha');
     const blend =
-      detail.active === true &&
-      typeof detail.blendAlpha === 'number' &&
-      Number.isFinite(detail.blendAlpha)
-        ? Math.max(0, Math.min(1, detail.blendAlpha))
+      active === true && typeof blendAlpha === 'number' && Number.isFinite(blendAlpha)
+        ? Math.max(0, Math.min(1, blendAlpha))
         : 0;
     const nextBoost = blend > 0.01 ? 0.48 + 0.42 * blend : undefined;
     if (nextBoost !== spaceChargeBoost) {
@@ -111,26 +137,41 @@ export function attachBuildersGate(
     if (stopped) return;
     const detail = (ev as CustomEvent<Partial<BuildersGateConfigInput>>)?.detail;
     if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
-    gateConfig = sanitizeBuildersGateConfig({ ...gateConfig, ...detail });
+    const cleanPatch = pickOwnPatch(detail);
+    gateConfig = sanitizeBuildersGateConfig({ ...gateConfig, ...cleanPatch });
+    if (typeof cleanPatch.reducedMotion === 'boolean') {
+      reducedMotion = cleanPatch.reducedMotion;
+    }
     pushState();
   };
 
-  doc?.addEventListener(SYSTEM_SPACE_RENDER_EVENT_NAME, onSystemSpaceRender);
-  doc?.addEventListener(BUILDERS_GATE_STATE_EVENT, onGateStateEvent);
+  try {
+    doc?.addEventListener?.(SYSTEM_SPACE_RENDER_EVENT_NAME, onSystemSpaceRender);
+    doc?.addEventListener?.(BUILDERS_GATE_STATE_EVENT, onGateStateEvent);
+  } catch {
+    // Ignore detached or stubbed document targets.
+  }
 
-  const unsubRing = app?.onRingChange?.((next) => {
-    if (stopped) return;
-    activeKey = safeRingKey(next.spec);
-    spaceChargeBoost = undefined;
-    pushState();
-  });
-
-  if (!activeKey && app?.started) {
-    void app.started.then((ok) => {
-      if (stopped || !ok || !app.spec) return;
-      activeKey = safeRingKey(app.spec);
+  let unsubRing: (() => void) | undefined;
+  try {
+    unsubRing = app?.onRingChange?.((next) => {
+      if (stopped) return;
+      activeKey = safeRingKey(next?.spec);
+      spaceChargeBoost = undefined;
       pushState();
     });
+  } catch {
+    unsubRing = undefined;
+  }
+
+  if (!activeKey && app?.started) {
+    void Promise.resolve(app.started)
+      .then((ok) => {
+        if (stopped || !ok || !app?.spec) return;
+        activeKey = safeRingKey(app.spec);
+        pushState();
+      })
+      .catch(() => {});
   }
 
   pushState();
@@ -138,22 +179,43 @@ export function attachBuildersGate(
   return {
     refreshNow: pushState,
     setGateState(patch) {
-      if (stopped || !patch || typeof patch !== 'object') return;
-      gateConfig = sanitizeBuildersGateConfig({ ...gateConfig, ...patch });
-      if (typeof patch.reducedMotion === 'boolean') {
-        reducedMotion = patch.reducedMotion;
+      if (stopped || !patch || typeof patch !== 'object' || Array.isArray(patch)) return;
+      const cleanPatch = pickOwnPatch(patch);
+      gateConfig = sanitizeBuildersGateConfig({ ...gateConfig, ...cleanPatch });
+      if (typeof cleanPatch.reducedMotion === 'boolean') {
+        reducedMotion = cleanPatch.reducedMotion;
       }
       pushState();
     },
     stop() {
       if (stopped) return;
       stopped = true;
-      unsubRing?.();
-      mql?.removeEventListener?.('change', onMqlChange);
-      doc?.removeEventListener(SYSTEM_SPACE_RENDER_EVENT_NAME, onSystemSpaceRender);
-      doc?.removeEventListener(BUILDERS_GATE_STATE_EVENT, onGateStateEvent);
-      sender?.clear(activeKey || undefined);
-      sender?.close();
+      try {
+        unsubRing?.();
+      } catch {
+        // Ignore teardown errors.
+      }
+      try {
+        mql?.removeEventListener?.('change', onMqlChange);
+      } catch {
+        // Ignore teardown errors.
+      }
+      try {
+        doc?.removeEventListener?.(SYSTEM_SPACE_RENDER_EVENT_NAME, onSystemSpaceRender);
+        doc?.removeEventListener?.(BUILDERS_GATE_STATE_EVENT, onGateStateEvent);
+      } catch {
+        // Ignore teardown errors.
+      }
+      try {
+        sender?.clear(activeKey || undefined);
+      } catch {
+        // Ignore teardown errors.
+      }
+      try {
+        sender?.close();
+      } catch {
+        // Ignore teardown errors.
+      }
     },
   };
 }

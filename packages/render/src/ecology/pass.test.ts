@@ -31,6 +31,7 @@ import {
   isEcologyOnOneillWindow,
   packEcologyUniformsInto,
   seedToEcologyU32,
+  wrapEcologyAbsS,
 } from './types.ts';
 
 function stubWebGpuGlobals(): void {
@@ -514,6 +515,96 @@ describe('render-ecology CPU math, WGSL source, discovery, and pass lifecycle', 
     expect(() => pass.destroy()).not.toThrow();
   });
 
+  it('guards missing depthView, encoder, layout, and uncoalesced color targets before buffer writes or bindGroup rebuilds', async () => {
+    const mock = makeMockDevice();
+    const pass = createEcologyPass() as EcologyPass;
+    const ring = debugRing();
+    await pass.init(mock.device, ring);
+
+    // 1. Missing depthView / encoder skips immediately with zero writeBuffer or createBindGroup calls.
+    pass.encode(makeCtx(mock.rpEncoder, { depthView: undefined as unknown as GPUTextureView }));
+    expect(pass.lastActive).toBe(false);
+    expect(pass.lastSkipReason).toBe('uninitialized');
+
+    pass.encode(makeCtx(mock.rpEncoder, { encoder: undefined as unknown as GPUCommandEncoder }));
+    expect(pass.lastActive).toBe(false);
+    expect(pass.lastSkipReason).toBe('uninitialized');
+
+    // 2. Missing colorView + non-coalescible / missing sharedColorPass.encoder skips BEFORE writeBuffer & createBindGroup.
+    pass.encode(
+      makeCtx(mock.rpEncoder, {
+        colorView: undefined as unknown as GPUTextureView,
+        sharedColorPass: undefined,
+      }),
+    );
+    expect(pass.lastActive).toBe(false);
+    expect(pass.lastSkipReason).toBe('uninitialized');
+
+    pass.encode(
+      makeCtx(mock.rpEncoder, {
+        colorView: undefined as unknown as GPUTextureView,
+        sharedColorPass: { encoder: undefined as unknown as GPURenderPassEncoder, hasDepth: false },
+      }),
+    );
+    expect(pass.lastActive).toBe(false);
+    expect(pass.lastSkipReason).toBe('uninitialized');
+
+    pass.encode(
+      makeCtx(mock.rpEncoder, {
+        colorView: undefined as unknown as GPUTextureView,
+        sharedColorPass: {
+          encoder: mock.sharedEncoder as unknown as GPURenderPassEncoder,
+          hasDepth: true,
+          hasReadOnlyDepth: false,
+        },
+      }),
+    );
+    expect(pass.lastActive).toBe(false);
+    expect(pass.lastSkipReason).toBe('uninitialized');
+
+    pass.encode(
+      makeCtx(mock.rpEncoder, {
+        encoder: {} as unknown as GPUCommandEncoder,
+        sharedColorPass: undefined,
+      }),
+    );
+    expect(pass.lastActive).toBe(false);
+    expect(pass.lastSkipReason).toBe('uninitialized');
+
+    expect(mock.raw.queue.writeBuffer).not.toHaveBeenCalled();
+    expect(mock.raw.createBindGroup).not.toHaveBeenCalled();
+
+    // 3. Domain skip reasons ('vacuum', 'inactive') remain intact ahead of target checks.
+    pass.setRing({ ...ring, atmosphere: { ...ring.atmosphere, density: 0 } });
+    pass.encode(makeCtx(mock.rpEncoder, { colorView: undefined as unknown as GPUTextureView }));
+    expect(pass.lastSkipReason).toBe('vacuum');
+
+    pass.setRing(ring);
+    pass.setActive(false);
+    pass.encode(makeCtx(mock.rpEncoder, { colorView: undefined as unknown as GPUTextureView }));
+    expect(pass.lastSkipReason).toBe('inactive');
+
+    // 4. Re-activating with valid read-only-depth sharedColorPass draws & coalesces cleanly.
+    pass.setActive(true);
+    pass.encode(
+      makeCtx(mock.rpEncoder, {
+        colorView: undefined as unknown as GPUTextureView,
+        sharedColorPass: {
+          encoder: mock.sharedEncoder as unknown as GPURenderPassEncoder,
+          hasDepth: true,
+          hasReadOnlyDepth: true,
+        },
+      }),
+    );
+    expect(pass.lastActive).toBe(true);
+    expect(pass.lastCoalesced).toBe(true);
+    expect(pass.lastSkipReason).toBe('ok');
+    expect(mock.raw.queue.writeBuffer).toHaveBeenCalledTimes(1);
+    expect(mock.raw.createBindGroup).toHaveBeenCalledTimes(1);
+
+    pass.destroy();
+  });
+
   it('compiles hardware shader-f16 with hue-preserving HDR cap, freezes reducedMotion 0-byte, and skips Option B glass bays', async () => {
     expect(ECOLOGY_SHADER_WGSL).toBe(buildEcologyShaderWgsl(false));
     expect(ECOLOGY_SHADER_F16_WGSL).toBe(buildEcologyShaderWgsl(true));
@@ -673,5 +764,79 @@ describe('render-ecology CPU math, WGSL source, discovery, and pass lifecycle', 
     expect(pass.usingF16).toBe(false);
     expect(codes.at(-1)).toBe(ECOLOGY_SHADER_WGSL);
     pass.destroy();
+  });
+
+  it('handles extreme ts0 Option B wrap, falls back f16->f32, uploads 0 bytes steady-state under reducedMotion, coalesces without ctx.encoder, and uses Metal-3 ordered WGSL guards', async () => {
+    const hugeExactMultiple = 5 * 2 ** 1018;
+    const circ = 320 * TILE_BASE_M;
+    expect(wrapEcologyAbsS({ ts0: hugeExactMultiple, s: 17.5, u: 0, h: 0 }, circ)).toBeCloseTo(
+      17.5,
+      6,
+    );
+    const optB = {
+      ...debugRing(),
+      circumferenceM: circ,
+      ends: 'caps',
+      generator: '  ONEILL-BANDED-V1 ',
+    } as unknown as RingSpec;
+    expect(ecologyOneillBandPairCount(optB)).toBe(3);
+    expect(
+      isEcologyOnOneillWindow(optB, { ts0: hugeExactMultiple, s: circ * 0.25, u: 0, h: 4 }),
+    ).toBe(true);
+
+    // f16 -> f32 pipeline compile fallback
+    const mock = makeMockDevice();
+    let compileAttempts = 0;
+    const f16FallbackDev = {
+      ...mock.device,
+      features: { has: (f: string) => f === 'shader-f16' },
+      createRenderPipelineAsync: vi.fn(async () => {
+        compileAttempts++;
+        if (compileAttempts === 1) throw new Error('simulated f16 compile rejection');
+        return {} as GPURenderPipeline;
+      }),
+    } as unknown as GPUDevice;
+
+    const pass = createEcologyPass() as EcologyPass;
+    pass.setReducedMotion(true);
+    await pass.init(f16FallbackDev, debugRing());
+    expect(pass.usingF16).toBe(false);
+    expect(pass.lastUploadedBytes).toBe(0);
+
+    // Coalesced draw works without ctx.encoder and deduplicates steady-state uniform uploads under reducedMotion.
+    pass.encode(
+      makeCtx(mock.rpEncoder, {
+        encoder: undefined as unknown as GPUCommandEncoder,
+        colorView: undefined as unknown as GPUTextureView,
+        timeS: 10,
+        sharedColorPass: {
+          encoder: mock.sharedEncoder as unknown as GPURenderPassEncoder,
+          hasDepth: false,
+        },
+      }),
+    );
+    expect(pass.lastCoalesced).toBe(true);
+    expect(pass.lastUploadedBytes).toBe(ECOLOGY_UNIFORM_BYTES);
+
+    pass.encode(
+      makeCtx(mock.rpEncoder, {
+        encoder: undefined as unknown as GPUCommandEncoder,
+        colorView: undefined as unknown as GPUTextureView,
+        timeS: 99,
+        sharedColorPass: {
+          encoder: mock.sharedEncoder as unknown as GPURenderPassEncoder,
+          hasDepth: false,
+        },
+      }),
+    );
+    expect(pass.lastCoalesced).toBe(true);
+    expect(pass.lastUploadedBytes).toBe(0);
+
+    pass.destroy();
+    expect(pass.lastUploadedBytes).toBe(0);
+
+    expect(ECOLOGY_SHADER_WGSL).toContain('if (!(gain > 0.002) || !(gain <= 1e20))');
+    expect(ECOLOGY_SHADER_WGSL).toContain('(c32 >= vec3<f32>(0.0)) & (c32 <= vec3<f32>(1e20))');
+    expect(ECOLOGY_SHADER_WGSL).not.toMatch(/\b([A-Za-z0-9_.]+)\s*==\s*\1\b/);
   });
 });

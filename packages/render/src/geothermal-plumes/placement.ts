@@ -2,14 +2,23 @@
 // (`?flags=geothermal-plumes`, order 304). Zero per-frame allocations, wrap-safe across
 // s = 0 / C on both Ringworlds and O'Neill Cylinders, strictly excludes Option B window strips
 // (`isOneillWindowStrip`), and fast-skips with 0 draws on airless or wrecked worlds.
-import { floorMod, PASS_ORDER, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
+import {
+  absS,
+  floorMod,
+  PASS_ORDER,
+  type RingPos,
+  type RingSpec,
+  TILE_BASE_M,
+} from '@arcward/core';
 import { deltaAlong } from '../frame/view.ts';
-import { isOneillWindowStrip } from '../sky/oneill.ts';
+import { windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightAt } from '../terrain/synthetic.ts';
 
 export const GEOTHERMAL_PLUMES_FLAG = 'geothermal-plumes';
 /** Runs after atmosphere (300) and valley-mist (302), before waterfalls (305) & clouds (310). */
 export const GEOTHERMAL_PLUMES_PASS_ORDER = PASS_ORDER.atmosphere + 4; // 304
+/** Hue-preserving linear HDR radiance cap for backlit geothermal steam billows. */
+export const GEOTHERMAL_PLUMES_HDR_CAP = 1.85;
 
 export const GEOTHERMAL_CELL_M = 768;
 export const GEOTHERMAL_DEFAULT_DRAW_DIST_M = 4_000;
@@ -104,18 +113,65 @@ export function geothermalPlumesSkipReason(
   return 'none';
 }
 
-function isWindowStripWithMargin(ring: RingSpec, worldS: number, marginM = 60): boolean {
-  const C = ring.circumferenceM;
-  if (!Number.isFinite(C) || C <= 0) return true;
+/**
+ * Normalizes O'Neill Option B land+window pair count for geothermal plumes:
+ * - Open rings (`ends !== 'caps'`) and Option A (`bands <= 1`) -> `0`
+ * - Explicit Option B (`bands >= 2`, even `6` -> `3`, odd `3` -> `3`) -> `windowBandPairCount(ring)`
+ * - Defaulted Option B (`ends === 'caps'`, `generator === 'oneill-banded-v1'`, omitted/non-finite `bands`) -> `3` (`3L+3W`).
+ */
+export function geothermalPlumesOneillBandPairCount(ring: RingSpec | null | undefined): number {
+  if (ring?.ends !== 'caps') return 0;
+  const explicitPairs = windowBandPairCount(ring);
+  if (explicitPairs > 0) return explicitPairs;
+  if (
+    ring.generator === 'oneill-banded-v1' &&
+    (ring.bands === undefined || !Number.isFinite(ring.bands))
+  ) {
+    return 3;
+  }
+  return 0;
+}
+
+function isSNormInOptionBWindow(pairs: number, sNorm: number): boolean {
+  if (pairs <= 0 || !Number.isFinite(sNorm)) return false;
+  const f = floorMod(sNorm, 1);
+  return floorMod(f * pairs, 1) >= 0.5;
+}
+
+/**
+ * True when `worldS` falls inside an O'Neill Option B glass window strip (or within `marginM`
+ * of a window/land seam), including defaulted `oneill-banded-v1` rings with omitted `bands`.
+ */
+export function isGeothermalInOneillWindow(
+  ring: RingSpec | null | undefined,
+  worldS: number,
+  marginM = 60,
+): boolean {
+  const C = ring?.circumferenceM ?? 0;
+  if (!ring || !Number.isFinite(C) || C <= 0 || !Number.isFinite(worldS)) return true;
+  const pairs = geothermalPlumesOneillBandPairCount(ring);
+  if (pairs <= 0) return false;
   const sNorm = floorMod(worldS, C) / C;
-  if (isOneillWindowStrip(ring, sNorm)) return true;
-  if (marginM > 0 && ring.ends === 'caps' && (ring.bands ?? 1) >= 2) {
+  if (isSNormInOptionBWindow(pairs, sNorm)) return true;
+  if (Number.isFinite(marginM) && marginM > 0) {
     const dNorm = marginM / C;
-    if (isOneillWindowStrip(ring, sNorm + dNorm) || isOneillWindowStrip(ring, sNorm - dNorm)) {
+    if (
+      isSNormInOptionBWindow(pairs, sNorm + dNorm) ||
+      isSNormInOptionBWindow(pairs, sNorm - dNorm)
+    ) {
       return true;
     }
   }
   return false;
+}
+
+/** Multi-tile `RingPos` helper resolving `absS(pos)` across `ts0 * TILE_BASE_M + s`. */
+export function isGeothermalPosInOneillWindow(
+  ring: RingSpec | null | undefined,
+  pos: RingPos,
+  marginM = 60,
+): boolean {
+  return isGeothermalInOneillWindow(ring, absS(pos), marginM);
 }
 
 /**
@@ -197,7 +253,7 @@ export function packGeothermalPlumesInto(
       const ventS = floorMod((cs + 0.15 + jx * 0.7) * actualCellS, C);
       const ventU = (cu + 0.15 + jy * 0.7) * GEOTHERMAL_CELL_M;
       if (Math.abs(ventU) > halfSafeW) continue;
-      if (isWindowStripWithMargin(ring, ventS, 60)) continue;
+      if (isGeothermalInOneillWindow(ring, ventS, 60)) continue;
 
       const vTs0 = Math.floor(ventS / TILE_BASE_M);
       const vS = ventS - vTs0 * TILE_BASE_M;
@@ -244,7 +300,10 @@ export function packGeothermalPlumesInto(
         const lateralWiggle =
           Math.sin(age * Math.PI * 2 + swirlSeed * 6.2831853) * (2.5 + age * 4.5);
 
-        const puffDs = vDs + driftCos * driftDist - driftSin * lateralWiggle;
+        const puffOffsetS = driftCos * driftDist - driftSin * lateralWiggle;
+        const puffS = floorMod(ventS + puffOffsetS, C);
+        if (isGeothermalInOneillWindow(ring, puffS, 8)) continue;
+        const puffDs = vDs + puffOffsetS;
         const puffDu = vDu + driftSin * driftDist + driftCos * lateralWiggle;
         const puffH = groundH + riseH;
         // Expanding buoyant billow radius (physical metres, ZERO camera-distance shrinking!).

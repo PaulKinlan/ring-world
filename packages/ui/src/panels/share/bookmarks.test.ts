@@ -147,4 +147,81 @@ describe('vista bookmarks (#301)', () => {
     expect(md).not.toContain('\n');
     expect(md).toBe('- [Line1 Line2 tag](https://arcward.app/r/brightwater/kalo%281%29?t=0.5)');
   });
+
+  it('persists and reloads canonical /w/ shared-world bookmarks, guards surrogate pairs, storage size, prototype keys, and non-http origins', () => {
+    const store = memoryStorage();
+    const sharedState = fakeState({
+      address: {
+        ring: 'island-three',
+        shared: true,
+        sector: 'tavu-mirel',
+        x: 12.5,
+        y: -4,
+        t: 0.25,
+        overrides: { ends: 'caps', bands: 6 },
+        flags: ['live-presence'],
+      },
+    });
+    const sharedBm = createBookmark(sharedState, `${'a'.repeat(63)}🪐tail`, 7000);
+    expect(sharedBm.path).toBe(
+      '/w/island-three/tavu-mirel/12.5,-4?t=0.25&ends=caps&bands=6&flags=live-presence',
+    );
+    // Surrogate-safe 64-char truncation avoids leaving a lone high surrogate.
+    expect(sharedBm.label.length).toBe(63);
+    expect(saveBookmarks(store, [sharedBm])).toBe(true);
+    expect(loadBookmarks(store)).toEqual([sharedBm]);
+
+    // Rejects malformed optional fields, array items, prototype-inherited fields, and oversized storage payloads.
+    const badOptional = { ...sharedBm, id: 'bad-opt', sector: 123 };
+    const badT = { ...sharedBm, id: 'bad-t', t: '0.5' };
+    const inherited = Object.create(sharedBm);
+    store.data.set(
+      BOOKMARKS_STORAGE_KEY,
+      JSON.stringify([badOptional, badT, [], inherited, sharedBm]),
+    );
+    expect(loadBookmarks(store)).toEqual([sharedBm]);
+
+    store.data.set(BOOKMARKS_STORAGE_KEY, 'x'.repeat(70_000));
+    expect(loadBookmarks(store)).toEqual([]);
+
+    // Non-http(s) origin falls back to canonical relative path, and bracket-only label falls back to ring name.
+    const bracketOnly = { ...sharedBm, label: '[ ]' };
+    expect(formatBookmarksMarkdown('javascript:alert(1)', [bracketOnly])).toBe(
+      `- [${sharedBm.ring}](${sharedBm.path})`,
+    );
+    expect(JSON.parse(formatBookmarksJson('javascript:alert(1)', [sharedBm]))).toMatchObject([
+      { url: sharedBm.path },
+    ]);
+
+    // Non-array inputs degrade safely.
+    expect(saveBookmarks(store, null as never)).toBe(false);
+    expect(upsertBookmark(null as never, sharedBm)).toEqual([sharedBm]);
+    expect(upsertBookmark([sharedBm], null as never)).toEqual([sharedBm]);
+    expect(removeBookmark(null as never, 'x')).toEqual([]);
+    expect(formatBookmarksMarkdown('https://arcward.app', null as never)).toBe('');
+    expect(formatBookmarksJson('https://arcward.app', null as never)).toBe('[]');
+
+    // Strips C0/DEL/C1 control chars on create/export, rejects C1 paths on reload, and skips malformed export rows.
+    const dirtyBm = createBookmark(
+      sharedState,
+      '  \u0000Sky\u001b\u007f\u0085Bridge\u009f  ',
+      8000,
+    );
+    expect(dirtyBm.label).toBe('Sky Bridge');
+    const c1Path = { ...sharedBm, id: 'c1-path', path: '/r/brightwater/kalo\u0085bad' };
+    const c1Label = { ...sharedBm, id: 'c1-label', label: 'Bad\u009bLabel' };
+    store.data.set(BOOKMARKS_STORAGE_KEY, JSON.stringify([c1Path, c1Label, sharedBm]));
+    expect(loadBookmarks(store)).toEqual([sharedBm]);
+
+    const mdMixed = formatBookmarksMarkdown('https://arcward.app', [
+      null as never,
+      { ...sharedBm, label: 'A\u0000\u007f\u0085B', path: '/r/brightwater/kalo\u0007?t=0.5' },
+    ]);
+    expect(mdMixed).toBe('- [A B](https://arcward.app/r/brightwater/kalo?t=0.5)');
+    expect(
+      JSON.parse(
+        formatBookmarksJson('https://arcward.app', [null as never, [] as never, sharedBm]),
+      ),
+    ).toHaveLength(1);
+  });
 });

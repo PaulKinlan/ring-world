@@ -2,7 +2,7 @@
 // style tests for `packages/ui/src/panels/share/panel.ts` (#1908).
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { PanelContext, UiApi, UiState } from '../../types.ts';
-import panel, { SHARE_CSS, SHARE_STYLE_ID } from './panel.ts';
+import panel, { liveShareUrl, SHARE_CSS, SHARE_STYLE_ID, shareUrl } from './panel.ts';
 
 class FakeNode {
   readonly ownerDocument: FakeDocument;
@@ -152,13 +152,26 @@ class FakeEvent {
   readonly key: string;
   readonly code: string;
   readonly bubbles: boolean;
+  readonly isComposing: boolean;
+  readonly keyCode: number;
   defaultPrevented = false;
   propagationStopped = false;
-  constructor(type: string, init?: { key?: string; code?: string; bubbles?: boolean }) {
+  constructor(
+    type: string,
+    init?: {
+      key?: string;
+      code?: string;
+      bubbles?: boolean;
+      isComposing?: boolean;
+      keyCode?: number;
+    },
+  ) {
     this.type = type;
     this.key = init?.key ?? '';
     this.code = init?.code ?? '';
     this.bubbles = Boolean(init?.bubbles);
+    this.isComposing = Boolean(init?.isComposing);
+    this.keyCode = init?.keyCode ?? 0;
   }
   preventDefault(): void {
     this.defaultPrevented = true;
@@ -256,6 +269,7 @@ describe('share/panel (#1908)', () => {
     expect(SHARE_CSS).toContain('body.aw-clean .aw-panel.aw-p-share');
     expect(SHARE_CSS).toContain('body:has(.aw-ui.aw-clean) .aw-panel.aw-p-share');
     expect(SHARE_CSS).toContain('.aw-ui.aw-clean .aw-panel.aw-p-share');
+    expect(SHARE_CSS).toContain('.aw-clean .aw-panel.aw-p-share');
     expect(SHARE_CSS).toContain('calc(100dvh - 328px)');
     expect(SHARE_CSS).toContain('@media (forced-colors: active)');
     const fcBlock = SHARE_CSS.slice(SHARE_CSS.indexOf('@media (forced-colors: active)'));
@@ -270,6 +284,21 @@ describe('share/panel (#1908)', () => {
     expect(fcBlock).toContain('HighlightText');
     expect(fcBlock).toContain('color: GrayText;');
     expect(fcBlock).toContain('.aw-p-share input.aw-bm-note::placeholder');
+    expect(fcBlock).toContain('.aw-p-share .aw-share-live[aria-pressed="true"]');
+    expect(
+      liveShareUrl('https://arcward.test', {
+        ring: 'amber-hollow',
+        sector: 'kalo',
+        x: 1,
+        y: -2,
+        t: 0.38,
+        look: [90, 5],
+        overrides: {},
+        flags: [],
+      }),
+    ).toBe(
+      'https://arcward.test/w/amber-hollow/kalo/1,-2?t=0.38&look=90,5&flags=live-presence,shared-edits',
+    );
   });
 
   it('releases pointer lock/input on drawer & fallback-link open, restores focus on Escape, and ref-counts styles', async () => {
@@ -369,5 +398,87 @@ describe('share/panel (#1908)', () => {
     instB.destroy?.();
     expect(doc.docListeners.get('keydown')?.size ?? 0).toBe(0);
     expect(doc.getElementById(SHARE_STYLE_ID)).toBeNull();
+  });
+
+  it('ignores KeyB in body.aw-clean / aria-modal overlays and falls back cleanly on invalid shareUrl origins', () => {
+    const addr = makeTestState().address;
+    expect(shareUrl('not-a-url', addr)).toBe('/r/brightwater/kalo/1,2?t=0.25&look=90,5');
+    expect(shareUrl('javascript:alert(1)', addr)).toBe('/r/brightwater/kalo/1,2?t=0.25&look=90,5');
+    expect(liveShareUrl('not-a-url', addr)).toBe(
+      '/w/brightwater/kalo/1,2?t=0.25&look=90,5&flags=live-presence,shared-edits',
+    );
+
+    const doc = new FakeDocument();
+    vi.stubGlobal('document', doc as unknown as Document);
+    const state = makeTestState();
+    const store = new Map<string, string>();
+    const toasts: string[] = [];
+    const api: UiApi = {
+      presets: [],
+      initial: state,
+      dev: false,
+      origin: 'https://arcward.test',
+      storage: {
+        getItem: (k) => store.get(k) ?? null,
+        setItem: (k, v) => void store.set(k, v),
+      },
+      setTimeScale() {},
+      setTimeOfDay() {},
+      setMode() {},
+    };
+    const el = doc.createElement('section');
+    doc.body.append(el);
+    const inst = panel.mount({
+      api,
+      state,
+      el: el as unknown as HTMLElement,
+      set() {},
+      toast(msg: string) {
+        toasts.push(msg);
+      },
+    } as unknown as PanelContext);
+
+    // body.aw-clean blocks KeyB shortcut.
+    doc.body.className = 'aw-clean';
+    for (const fn of doc.docListeners.get('keydown') ?? []) {
+      fn(new FakeEvent('keydown', { key: 'b', code: 'KeyB', bubbles: true }));
+    }
+    expect(toasts).toEqual([]);
+
+    // Removing body.aw-clean allows KeyB when no modal is open.
+    doc.body.className = '';
+    // IME composition (isComposing or keyCode 229) must not trigger KeyB or Enter/Escape in noteInput.
+    for (const fn of doc.docListeners.get('keydown') ?? []) {
+      fn(new FakeEvent('keydown', { key: 'b', code: 'KeyB', bubbles: true, isComposing: true }));
+      fn(new FakeEvent('keydown', { key: 'b', code: 'KeyB', bubbles: true, keyCode: 229 }));
+    }
+    expect(toasts).toEqual([]);
+
+    const bmToggle = el.querySelector('.aw-bm-toggle');
+    const drawer = el.querySelector('.aw-bm-drawer');
+    const noteInput = el.querySelector('.aw-bm-note');
+    bmToggle?.click();
+    expect(drawer?.hidden).toBe(false);
+    if (noteInput) noteInput.value = 'IME draft';
+    noteInput?.dispatchEvent(
+      new FakeEvent('keydown', { key: 'Enter', bubbles: true, isComposing: true }),
+    );
+    expect(toasts).toEqual([]);
+    expect(noteInput?.value).toBe('IME draft');
+    noteInput?.dispatchEvent(
+      new FakeEvent('keydown', { key: 'Escape', bubbles: true, keyCode: 229 }),
+    );
+    expect(drawer?.hidden).toBe(false);
+
+    // Malformed address.flags (non-array) must not crash KeyB handler, and nullish addresses degrade safely.
+    state.address = { ...state.address, flags: null as unknown as string[] };
+    expect(shareUrl('https://arcward.test', null as never)).toBe('/');
+    expect(liveShareUrl('https://arcward.test', [] as never)).toBe('/');
+
+    for (const fn of doc.docListeners.get('keydown') ?? []) {
+      fn(new FakeEvent('keydown', { key: 'b', code: 'KeyB', bubbles: true }));
+    }
+    expect(toasts).toHaveLength(1);
+    inst.destroy?.();
   });
 });

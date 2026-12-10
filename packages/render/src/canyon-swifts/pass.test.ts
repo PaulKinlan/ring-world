@@ -15,8 +15,10 @@ import { discoverPasses, enabledPasses } from '../frame/passes.ts';
 import createCanyonSwiftsPass, {
   buildCanyonSwiftsShaderWgsl,
   CANYON_SWIFTS_HDR_CAP,
+  CANYON_SWIFTS_SHADER_F16_WGSL,
   CANYON_SWIFTS_SHADER_WGSL,
   CanyonSwiftsPass,
+  deviceHasShaderF16,
   flag,
 } from './pass.ts';
 import {
@@ -27,8 +29,11 @@ import {
   CANYON_SWIFTS_MAX_AGL_M,
   CANYON_SWIFTS_PASS_ORDER,
   type CanyonSwiftsHeightSampler,
+  canyonSwiftsOneillBandPairCount,
+  canyonSwiftsStaticSkipReason,
   createCanyonSwiftsScratch,
   isCanyonSwiftsInOneillWindow,
+  isCanyonSwiftsPosInOneillWindow,
   packCanyonSwiftsInto,
 } from './placement.ts';
 
@@ -119,6 +124,9 @@ function makeFrameCtx(
     camU?: number;
     sharedColorPass?: boolean;
     hasDepth?: boolean;
+    hasReadOnlyDepth?: boolean;
+    colorView?: GPUTextureView | null;
+    depthView?: GPUTextureView | null;
     frameUniforms?: GPUBuffer;
   } = {},
 ): HifiFrameContext {
@@ -162,8 +170,8 @@ function makeFrameCtx(
   const ctx: HifiFrameContext = {
     device: capture.device,
     encoder,
-    colorView: {} as GPUTextureView,
-    depthView: {} as GPUTextureView,
+    colorView: (opts.colorView === undefined ? {} : opts.colorView) as GPUTextureView,
+    depthView: (opts.depthView === undefined ? {} : opts.depthView) as GPUTextureView,
     frameUniforms: opts.frameUniforms ?? ({ label: 'fu-1' } as unknown as GPUBuffer),
     view,
     origin: { absS: absSVal, u: view.u, h: 0 },
@@ -183,6 +191,7 @@ function makeFrameCtx(
       ? {
           encoder: sharedEnc,
           hasDepth: opts.hasDepth ?? true,
+          hasReadOnlyDepth: opts.hasReadOnlyDepth,
         }
       : undefined,
   };
@@ -221,11 +230,15 @@ describe('CanyonSwiftsPass (?flags=canyon-swifts, order 376)', () => {
     const f16Code = buildCanyonSwiftsShaderWgsl(true);
 
     expect(f32Code).toBe(CANYON_SWIFTS_SHADER_WGSL);
+    expect(f16Code).toBe(CANYON_SWIFTS_SHADER_F16_WGSL);
     expect(f32Code).not.toContain('enable f16;');
     expect(f16Code).toContain('enable f16;');
 
     for (const code of [f32Code, f16Code]) {
       expect(code).toContain('cylinderCamRelPos(');
+      expect(code).toContain('clampCanyonSwiftsHdr(');
+      expect(code).not.toMatch(/\bdiscard\b/);
+      expect(code).not.toMatch(/\bnormalize\s*\(/);
       expect(code).not.toMatch(/\bpow\s*\(/);
       expect(code).not.toMatch(/\b(dpdx|dpdy|fwidth)\s*\(/);
       expect(code).not.toMatch(/\bmeta\b/);
@@ -391,6 +404,76 @@ describe('CanyonSwiftsPass (?flags=canyon-swifts, order 376)', () => {
       }
       expect(foundAnyLand).toBe(true);
     }
+
+    // Defaulted capped oneill-banded-v1 (omitted bands -> 3 pairs), Option A (bands=1 -> 0), open rim -> 0.
+    const defaultBanded: RingSpec = {
+      ...debugRing(),
+      circumferenceM: 20_480,
+      radiusM: 20_480 / (Math.PI * 2),
+      widthM: 32_000,
+      ends: 'caps',
+      bands: undefined,
+      generator: 'oneill-banded-v1',
+    };
+    const optionACyl: RingSpec = { ...defaultBanded, bands: 1, generator: 'oneill-habitat-v1' };
+    const openRim: RingSpec = { ...defaultBanded, ends: 'rim', bands: 6 };
+    expect(canyonSwiftsOneillBandPairCount(defaultBanded)).toBe(3);
+    expect(canyonSwiftsOneillBandPairCount(optionACyl)).toBe(0);
+    expect(canyonSwiftsOneillBandPairCount(openRim)).toBe(0);
+
+    const windowCenterS = (3 * defaultBanded.circumferenceM) / 12;
+    const windowTs0 = Math.floor(windowCenterS / TILE_BASE_M);
+    const windowLocalS = windowCenterS - windowTs0 * TILE_BASE_M;
+    expect(isCanyonSwiftsInOneillWindow(defaultBanded, windowCenterS)).toBe(true);
+    expect(
+      isCanyonSwiftsPosInOneillWindow(defaultBanded, { ts0: windowTs0, s: windowLocalS }),
+    ).toBe(true);
+    expect(isCanyonSwiftsPosInOneillWindow(optionACyl, { ts0: windowTs0, s: windowLocalS })).toBe(
+      false,
+    );
+
+    // Switching defaulted Option B -> Option A invalidates cell cache cleanly.
+    const optScratch = createCanyonSwiftsScratch();
+    const winRes = packCanyonSwiftsInto(
+      defaultBanded,
+      windowCenterS,
+      0,
+      50,
+      'high',
+      true,
+      optScratch,
+      STEEP_CLIFF_SAMPLER,
+    );
+    expect(winRes.visibleCount).toBe(0);
+    const landRes = packCanyonSwiftsInto(
+      optionACyl,
+      windowCenterS,
+      0,
+      50,
+      'high',
+      true,
+      optScratch,
+      STEEP_CLIFF_SAMPLER,
+    );
+    expect(landRes.cacheHit).toBe(false);
+    expect(landRes.visibleCount).toBeGreaterThan(20);
+
+    // Trimmed lowercase frozen generator & non-finite atmosphere/star guards.
+    expect(
+      canyonSwiftsStaticSkipReason({ ...karstRing, generator: '  GLACIAL-ICECAP-V1  ' }, true),
+    ).toBe('frozen-biome');
+    expect(
+      canyonSwiftsStaticSkipReason(
+        { ...karstRing, atmosphere: { ...karstRing.atmosphere, density: Number.NaN } },
+        true,
+      ),
+    ).toBe('airless');
+    expect(
+      canyonSwiftsStaticSkipReason(
+        { ...karstRing, star: { ...karstRing.star, luminositySun: Number.NaN } },
+        true,
+      ),
+    ).toBe('frozen-biome');
   });
 
   it('enforces strict 0-draw / 0-writeBuffer skips across all inactive, biome, altitude & night gates', async () => {
@@ -534,17 +617,55 @@ describe('CanyonSwiftsPass (?flags=canyon-swifts, order 376)', () => {
     expect(pass.stats.lastCoalesced).toBe(true);
     expect(pass.stats.lastDrawCalls).toBe(1);
 
-    // Exact reducedMotion freeze writes CANYON_SWIFTS_FROZEN_TIME_S regardless of ctx.timeS
+    // Exact reducedMotion freeze writes CANYON_SWIFTS_FROZEN_TIME_S on frame 1 and skips
+    // redundant buffer uploads (0 bytes) on unchanged subsequent frames.
     pass.setReducedMotion(true);
+    const writesBeforeFrozen = capture.writeCalls.length;
     pass.encode(makeFrameCtx(capture, ring, { sharedColorPass: true, timeS: 100.5 }));
-    const paramsA = capture.writeCalls[capture.writeCalls.length - 2]?.floats;
-    pass.encode(makeFrameCtx(capture, ring, { sharedColorPass: true, timeS: 999.75 }));
-    const paramsB = capture.writeCalls[capture.writeCalls.length - 2]?.floats;
+    expect(capture.writeCalls.length).toBe(writesBeforeFrozen + 1);
+    const paramsA = capture.writeCalls[capture.writeCalls.length - 1]?.floats;
     expect(paramsA?.[0]).toBe(Math.fround(CANYON_SWIFTS_FROZEN_TIME_S));
-    expect(paramsB?.[0]).toBe(Math.fround(CANYON_SWIFTS_FROZEN_TIME_S));
     expect(paramsA?.[2]).toBe(Math.fround(CANYON_SWIFTS_HDR_CAP));
+    expect(pass.stats.lastUploadedBytes).toBeGreaterThan(0);
 
+    const writesAfterFrozenA = capture.writeCalls.length;
+    pass.encode(makeFrameCtx(capture, ring, { sharedColorPass: true, timeS: 999.75 }));
+    expect(capture.writeCalls.length).toBe(writesAfterFrozenA);
+    expect(pass.stats.lastUploadedBytes).toBe(0);
+    expect(pass.stats.lastDrawCalls).toBe(1);
+
+    // Coalesces cleanly with hasReadOnlyDepth: true even when hasDepth is false.
+    pass.encode(
+      makeFrameCtx(capture, ring, {
+        sharedColorPass: true,
+        hasDepth: false,
+        hasReadOnlyDepth: true,
+        timeS: 999.75,
+      }),
+    );
+    expect(pass.stats.lastCoalesced).toBe(true);
+    expect(pass.stats.lastDrawCalls).toBe(1);
+
+    // Missing standalone views skip BEFORE packing or writeBuffer (0 writes, 0 draws).
+    const writesBeforeMissing = capture.writeCalls.length;
+    pass.encode(
+      makeFrameCtx(capture, ring, {
+        sharedColorPass: false,
+        colorView: null,
+        depthView: null,
+        timeS: 1234.5,
+      }),
+    );
+    expect(pass.stats.lastSkippedReason).toBe('inactive');
+    expect(pass.stats.lastDrawCalls).toBe(0);
+    expect(pass.stats.lastUploadedBytes).toBe(0);
+    expect(capture.writeCalls.length).toBe(writesBeforeMissing);
+
+    expect(deviceHasShaderF16(capture.device)).toBe(true);
+    expect(pass.stats.lastUsedF16).toBe(true);
     pass.destroy();
+    expect(pass.stats.lastUsedF16).toBe(false);
+    expect(pass.stats.lastUploadedBytes).toBe(0);
   });
 
   it('meets warm-frame CPU pack budget (< 0.15 ms/frame target, 10x CI guard)', async () => {

@@ -329,5 +329,34 @@ describe('world-probe spatial acoustics (#1131, #1132)', () => {
     expect(onWindow.foliageRustle).toBe(0);
     expect(onWindow.biomeChorus).toBe(0);
     expect(onWindow.surfaceMaterial).toBe('foundation');
+
+    // Case-insensitive defaulted `oneill-banded-v1` resolves to 3 pairs, and glass bays suppress coastal water & cliff echo.
+    expect(
+      resolveOneillOptionBWindowPairs({
+        ends: 'caps',
+        bands: undefined,
+        generator: ' ONEILL-BANDED-V1 ' as typeof bandedEven.generator,
+      }),
+    ).toBe(3);
+
+    const wetCanyonOnWindow = probeWorldAcoustics(
+      bandedEven,
+      { ts0: 0, s: 0.25 * bandedEven.circumferenceM, u: 0, h: 1.7 },
+      0,
+      {
+        heightAt: (_ts0, s, u) =>
+          Math.hypot(s - 0.25 * bandedEven.circumferenceM, u) > 5 ? 60 : 0,
+        waterAt: () => ({ kind: 'sea', surfaceM: 3, depthM: 3, flowS: 0, flowU: 0 }),
+        climateAt: () => ({ rainMm: 1400, tempC: 20, wetness: 0.9 }),
+        plantCover: () => 0.9,
+        materialAt: () => 'water',
+      },
+    );
+    expect(wetCanyonOnWindow.submerged).toBe(0);
+    expect(wetCanyonOnWindow.waterProximity).toBe(0);
+    expect(wetCanyonOnWindow.waterfallProximity).toBe(0);
+    expect(wetCanyonOnWindow.shelter).toBe(0);
+    expect(wetCanyonOnWindow.cliffEcho).toBe(0);
+    expect(wetCanyonOnWindow.surfaceMaterial).toBe('foundation');
   });
 });

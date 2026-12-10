@@ -1082,6 +1082,103 @@ describe('GroundCoverPass (WebGPU)', () => {
     expect(optAClumps).toBeGreaterThan(bandedClumps * 1.5);
     expect(landLitOptA).toBeGreaterThan(200);
     expect(windowLitOptA).toBeGreaterThan(200);
+
+    // Defaulted oneill-banded-v1 (omitted bands) must also fast-skip inside Window Strip 1
+    // and render finite hue-preserved f16 HDR blades under extreme 1e6 star radiance (zero NaN).
+    const defaultedBandedRing = {
+      ...debugRing(),
+      radiusM: 3_200,
+      widthM: 32_000,
+      circumferenceM: 20_480,
+      ends: 'caps' as const,
+      generator: 'oneill-banded-v1' as const,
+    };
+    r.setRing(defaultedBandedRing);
+    await cover.waitForPendingPipelines();
+    expect(cover.pendingSpecializedPipelineCount).toBe(0);
+    view.set(
+      {
+        ts0: 70,
+        s: 0,
+        u: 0,
+        h: 26.8,
+        yaw: Math.PI / 2,
+        pitch: -0.32,
+        fovRad: 1.1,
+        timeS: dayS,
+      },
+      true,
+    );
+    await captureFrame(r);
+    expect(cover.stats.drawnCells).toBe(0);
+
+    // Extreme [1e6, 1e5, 1e3] star radiance on Land Strip 0: previously overflowed f16 sunColH * sunColH -> NaN.
+    r.uniforms.lightFill = (_ring, v, sunDir, sunColor, light, time) => {
+      const inv = 1 / Math.hypot(0.5, 0.3, 0.8);
+      sunDir[0] = 0.5 * inv;
+      sunDir[1] = 0.3 * inv;
+      sunDir[2] = 0.8 * inv;
+      sunDir[3] = 1;
+      sunColor[0] = 1e6;
+      sunColor[1] = 1e5;
+      sunColor[2] = 1e3;
+      sunColor[3] = 0.0046;
+      light.fill(0);
+      time[0] = v.timeS;
+      time[1] = 0.5;
+    };
+    view.set(
+      {
+        ts0: 53,
+        s: 21.3333,
+        u: 0,
+        h: 26.8,
+        yaw: Math.PI / 2,
+        pitch: -0.32,
+        fovRad: 1.1,
+        timeS: dayS,
+      },
+      true,
+    );
+    loadGrassNeighborhood(defaultedBandedRing);
+    const hdrShot = await captureFrame(r);
+    let hdrLit = 0;
+    let sumR = 0;
+    let sumB = 0;
+    for (let y = Math.floor(hdrShot.height * 0.4); y < hdrShot.height - 4; y++) {
+      for (let x = 80; x < 122; x++) {
+        const i = (y * hdrShot.width + x) * 4;
+        const rr = hdrShot.rgba[i] ?? 0;
+        const gg = hdrShot.rgba[i + 1] ?? 0;
+        const bb = hdrShot.rgba[i + 2] ?? 0;
+        if (rr + gg + bb > 8) {
+          hdrLit++;
+          sumR += rr;
+          sumB += bb;
+        }
+      }
+    }
+    expect(hdrLit).toBeGreaterThan(200);
+    expect(sumR / hdrLit).toBeGreaterThan(sumB / hdrLit + 20);
+    expect(cover.lastUsedF16).toBe(cover.usingF16);
+
+    // Non-finite sunColor channels (NaN / +Inf) remain finite under Metal 3 -ffast-math ordered guards.
+    r.uniforms.lightFill = (_ring, v, sunDir, sunColor, light, time) => {
+      const inv = 1 / Math.hypot(0.5, 0.3, 0.8);
+      sunDir[0] = 0.5 * inv;
+      sunDir[1] = 0.3 * inv;
+      sunDir[2] = 0.8 * inv;
+      sunDir[3] = 1;
+      sunColor[0] = Number.NaN;
+      sunColor[1] = 1.0;
+      sunColor[2] = Number.POSITIVE_INFINITY;
+      sunColor[3] = 0.0046;
+      light.fill(0);
+      time[0] = v.timeS;
+      time[1] = 0.5;
+    };
+    const nanShot = await captureFrame(r);
+    expect(countLitHalf(nanShot.rgba, nanShot.width, nanShot.height, 80, 122)).toBeGreaterThan(200);
   });
 });
 

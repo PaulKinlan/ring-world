@@ -146,8 +146,15 @@ describe('WarpStreaksPass (WebGPU Metal 3, ?flags=warp-streaks)', () => {
     const activeFrame = await captureFrame(r);
     expect(pass.lastDrawCalls).toBe(1);
     expect(pass.lastSkipReason).toBe('ok');
+    expect(pass.lastUsedF16).toBe(pass.usingF16);
     expect(sumRgb(activeFrame.rgba)).toBeGreaterThan(1500);
     expect(sumCenterExclusionRgb(activeFrame.rgba, width, height)).toBe(0);
+
+    // Identical consecutive frame skips redundant uniform uploads (lastUploadedBytes === 0).
+    const activeRepeat = await captureFrame(r);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(diffBytes(activeFrame.rgba, activeRepeat.rgba)).toBe(0);
 
     // 8. Coalesces directly into a preceding depthless pass (Clouds order).
     const depthlessHost = (): RenderPass => ({
@@ -246,6 +253,7 @@ describe('WarpStreaksPass (WebGPU Metal 3, ?flags=warp-streaks)', () => {
 
       await pass.init(device, ring);
       expect(pass.usingF16).toBe(hasF16);
+      expect(pass.lastUsedF16).toBe(hasF16);
 
       const colorView = colorTex.createView();
       const viewState = emptyViewState();

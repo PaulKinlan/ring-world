@@ -1,6 +1,7 @@
 // Real Chromium DOM & accessibility test for `?flags=flight-autopilot` (#331, #2219).
 import type { RingSpec } from '@arcward/core';
 import { afterEach, describe, expect, it } from 'vitest';
+import { page } from 'vitest/browser';
 import type { App } from '../app.ts';
 import { FLIGHT_AUTOPILOT_FLAG } from '../flags/flight-autopilot.ts';
 import { attachFlightAutopilot, type FlightAutopilotController } from './boot.ts';
@@ -44,7 +45,8 @@ afterEach(() => {
 });
 
 describe('flight-autopilot browser DOM, 0-overlap dock, Alt+Shift+=, yield & Escape (#331)', () => {
-  it('docks at left: 14px; top: 374px, opens via Alt+Shift+=, shows O’Neill Option B switch, yields on WASD & cleans up', () => {
+  it('docks at left: 14px; top: 374px, opens via Alt+Shift+=, shows O’Neill Option B switch, yields on WASD & cleans up', async () => {
+    await page.viewport(1440, 900);
     const simSent: Array<Record<string, unknown>> = [];
     const app = {
       spec: makeOneillSpec(),
@@ -393,5 +395,47 @@ describe('flight-autopilot browser DOM, 0-overlap dock, Alt+Shift+=, yield & Esc
 
     // Zero extra floating HUD pills added to document.body
     expect(document.querySelectorAll('.aw-fa-host')).toHaveLength(1);
+
+    // [aria-modal="true"] blocks Escape from stealing focus from a foreign modal
+    const foreignModal = document.createElement('div');
+    foreignModal.setAttribute('aria-modal', 'true');
+    document.body.append(foreignModal);
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }),
+    );
+    expect(activeCtrl.open).toBe(true);
+    foreignModal.remove();
+
+    // Verify responsive mobile viewport (390×844) keeps BOTH open dialog (0 px horizontal overflow,
+    // captions+toast height yield, >= 36 px chip/close tap height) AND host fully on-screen
+    await page.viewport(390, 844);
+    const capWrap = document.createElement('div');
+    capWrap.className = 'aw-p-audio-captions';
+    const capPill = document.createElement('div');
+    capPill.className = 'aw-cap-pill';
+    capWrap.appendChild(capPill);
+    const toastEl = document.createElement('div');
+    toastEl.className = 'aw-toast aw-show';
+    document.body.append(capWrap, toastEl);
+    if (dialog) {
+      const dlg390 = dialog.getBoundingClientRect();
+      expect(dlg390.left).toBeGreaterThanOrEqual(0);
+      expect(dlg390.right).toBeLessThanOrEqual(390.5);
+      expect(dlg390.height).toBeLessThanOrEqual(844 - 248 + 2);
+      expect(dialog.scrollWidth).toBeLessThanOrEqual(dialog.clientWidth + 1);
+      const mobileChip = dialog.querySelector<HTMLButtonElement>('.aw-fa-chip');
+      if (mobileChip) {
+        expect(mobileChip.getBoundingClientRect().height).toBeGreaterThanOrEqual(36);
+      }
+    }
+    capWrap.remove();
+    toastEl.remove();
+
+    activeCtrl.setOpen(false);
+    const mobileHostRect = host.getBoundingClientRect();
+    expect(mobileHostRect.left).toBeGreaterThanOrEqual(0);
+    expect(mobileHostRect.right).toBeLessThanOrEqual(390);
+    expect(mobileHostRect.top).toBeGreaterThanOrEqual(0);
+    expect(mobileHostRect.bottom).toBeLessThanOrEqual(844);
   });
 });

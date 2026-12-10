@@ -25,6 +25,8 @@ const WORLD_QUERY_KEYS = new Set([
   'g',
   'ocean',
   'star',
+  'ends',
+  'bands',
   'flags',
 ]);
 
@@ -81,18 +83,18 @@ const URL_USERINFO = /^([a-z][a-z0-9+.-]*:\/\/)[^/?#@\s]+@/i;
 const URL_USERINFO_ANY = /([a-z][a-z0-9+.-]*:\/\/)[^/?#@\s()]+@/gi;
 const PROTO_REL_ORIGIN = /^\/\/[^/?#]+/;
 
+/** Truncates `s` to at most `max` UTF-16 code units without splitting a surrogate pair. */
+function truncateSafe(s: string, max: number): string {
+  if (s.length <= max) return s;
+  const end =
+    max > 0 && s.charCodeAt(max - 1) >= 0xd800 && s.charCodeAt(max - 1) <= 0xdbff ? max - 1 : max;
+  return `${s.slice(0, end)}…`;
+}
+
 /** Cleans an error message or other free text before it is recorded. */
 export function scrubText(s: string): string {
   if (typeof s !== 'string') return '';
-  let out = scrubEmails(s.replace(QUERY, '?<q>'));
-  if (out.length > MAX_MSG) {
-    const end =
-      out.charCodeAt(MAX_MSG - 1) >= 0xd800 && out.charCodeAt(MAX_MSG - 1) <= 0xdbff
-        ? MAX_MSG - 1
-        : MAX_MSG;
-    out = `${out.slice(0, end)}…`;
-  }
-  return out;
+  return truncateSafe(scrubEmails(s.replace(QUERY, '?<q>')), MAX_MSG);
 }
 
 /**
@@ -166,9 +168,7 @@ export function scrubStack(stack: string): string {
       const cleaned = scrubEmails(
         line.replace(URL_USERINFO_ANY, '$1').replace(STACK_QUERY, dropQuery),
       );
-      return cleaned.length > MAX_STACK_LINE_CHARS
-        ? `${cleaned.slice(0, MAX_STACK_LINE_CHARS)}…`
-        : cleaned;
+      return truncateSafe(cleaned, MAX_STACK_LINE_CHARS);
     })
     .join('\n');
 }

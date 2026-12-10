@@ -1,13 +1,55 @@
 // Pure caption/filename formatting and 2D canvas compositor for one-click postcard exports (#251).
 // Formatting helpers are zero-DOM so they execute and are tested directly under Node.
 import { formatAddress } from '@arcward/address';
-import type { RingClass, WorldAddress } from '@arcward/core';
+import {
+  floorMod,
+  type RingClass,
+  type RingPos,
+  type RingSpec,
+  TILE_BASE_M,
+  type WorldAddress,
+} from '@arcward/core';
 import { embedPostcardPngMetadata, type PostcardPngMetadata } from './png-meta.ts';
 
 /** Maximum output width or height (px) when scaling exports to prevent canvas allocation OOM. */
 export const MAX_POSTCARD_DIM_PX = 4096;
+export const MAX_POSTCARD_OPTION_B_PAIRS = 12;
 
 const MAX_DISPLAY_URL_CHARS = 96;
+
+function stripPostcardControlChars(raw: string): string {
+  let out = '';
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f || (code >= 0x80 && code <= 0x9f)) continue;
+    out += raw[i] ?? '';
+  }
+  return out;
+}
+
+/** Overflow-safe wrapped absolute arc coordinate in `[0, circ)` (finite even at `ts0 = 1e305`). */
+export function wrapPostcardAbsS(
+  pos: Pick<RingPos, 'ts0' | 's'> | null | undefined,
+  circumferenceM: number,
+): number {
+  if (!pos || typeof pos !== 'object' || Array.isArray(pos)) return 0;
+  if (
+    typeof circumferenceM !== 'number' ||
+    !Number.isFinite(circumferenceM) ||
+    circumferenceM <= 0
+  ) {
+    return 0;
+  }
+  const ts0 = typeof pos.ts0 === 'number' && Number.isFinite(pos.ts0) ? pos.ts0 : 0;
+  const s = typeof pos.s === 'number' && Number.isFinite(pos.s) ? pos.s : 0;
+  const tilesPerRing = circumferenceM / TILE_BASE_M;
+  const tsPart =
+    Number.isFinite(tilesPerRing) && tilesPerRing > 0
+      ? floorMod(ts0, tilesPerRing) * TILE_BASE_M
+      : 0;
+  const wrapped = floorMod(tsPart + floorMod(s, circumferenceM), circumferenceM);
+  return wrapped === 0 ? 0 : wrapped;
+}
 
 const RING_CLASS_LABELS: Record<RingClass, string> = {
   great: 'Great Ring',
@@ -17,11 +59,120 @@ const RING_CLASS_LABELS: Record<RingClass, string> = {
   bishop: 'Bishop Ring',
 };
 
+/** Curated postcard biome labels across all 26 live `@arcward/worldgen` generators (plus 27+ fallback). */
+const GENERATOR_POSTCARD_LABELS: Readonly<Record<string, string>> = {
+  'ring-v1': 'Classic Ring',
+  'oneill-habitat-v1': "O'Neill Cylinder",
+  'oneill-banded-v1': "O'Neill Banded",
+  'volcanic-caldera-v1': 'Volcanic Caldera',
+  'glacial-icecap-v1': 'Glacial Icecap',
+  'alpine-fjord-v1': 'Alpine Fjord',
+  'braided-delta-v1': 'Braided Delta',
+  'coral-atoll-v1': 'Coral Atoll',
+  'archipelago-v1': 'Archipelago',
+  'karst-towers-v1': 'Karst Towers',
+  'canyon-rift-v1': 'Canyon Rift',
+  'cloud-forest-v1': 'Cloud Forest',
+  'salt-flats-v1': 'Salt Flats',
+  'desert-dunes-v1': 'Desert Dunes',
+  'mesa-buttes-v1': 'Mesa Buttes',
+  'basalt-columns-v1': 'Basalt Columns',
+  'terraced-garden-v1': 'Terraced Garden',
+  'fist-of-god-v1': 'Fist of God',
+  'badlands-hoodoos-v1': 'Painted Badlands',
+  'glacial-lagoons-v1': 'Glacial Lagoons',
+  'sea-stacks-v1': 'Sea-Stack Headlands',
+  'limestone-cenotes-v1': 'Limestone Cenotes',
+  'mangrove-deltas-v1': 'Mangrove Deltas',
+  'obsidian-steppes-v1': 'Obsidian Steppes',
+  'bioluminescent-fjords-v1': 'Bioluminescent Fjords',
+  'redwood-calderas-v1': 'Redwood Calderas',
+};
+
+/** Returns all curated generator IDs mapped in postcard biome labels (`26/26` live parity). */
+export function listPostcardGeneratorIds(): readonly string[] {
+  return Object.keys(GENERATOR_POSTCARD_LABELS);
+}
+
+/** Prototype-key-safe check for whether a world generator ID has a curated postcard biome label. */
+export function hasCuratedPostcardGenerator(id: string | null | undefined): boolean {
+  if (typeof id !== 'string') return false;
+  const clean = id.trim().toLowerCase();
+  return clean.length > 0 && Object.hasOwn(GENERATOR_POSTCARD_LABELS, clean);
+}
+
+/** Formats any built-in (`26/26`) or future (`27+`) world generator ID as a concise postcard biome label. */
+export function formatPostcardGeneratorLabel(generator: string | null | undefined): string {
+  if (typeof generator !== 'string') return '';
+  const clean = generator.trim().toLowerCase();
+  if (!clean) return '';
+  if (Object.hasOwn(GENERATOR_POSTCARD_LABELS, clean)) {
+    return GENERATOR_POSTCARD_LABELS[clean] as string;
+  }
+  const stripped = clean
+    .replace(/-v\d+$/i, '')
+    .replace(/[-_]+/g, ' ')
+    .trim();
+  if (!stripped) return '';
+  return stripped.replace(/\b[a-z]/g, (ch) => ch.toUpperCase());
+}
+
+/**
+ * Normalizes O'Neill Option B land/window pair count (`even 6 -> 3`, `odd 3 -> 3`,
+ * omitted `bands` on `ends: 'caps'` + `generator: 'oneill-banded-v1'` -> `3`; explicit
+ * `bands: 1` Option A or open `ends !== 'caps'` rings -> `0`).
+ */
+export function resolvePostcardOptionBBandPairs(
+  spec: (Pick<RingSpec, 'ends' | 'bands'> & { readonly generator?: string }) | null | undefined,
+): number {
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec) || spec.ends !== 'caps') return 0;
+  if (typeof spec.bands === 'number' && Number.isFinite(spec.bands)) {
+    const n = Math.floor(spec.bands);
+    if (n < 2) return 0;
+    const pairs = n % 2 === 0 ? Math.floor(n / 2) : n;
+    return Math.min(MAX_POSTCARD_OPTION_B_PAIRS, Math.max(1, pairs));
+  }
+  const gen = typeof spec.generator === 'string' ? spec.generator.trim().toLowerCase() : '';
+  return gen === 'oneill-banded-v1' ? 3 : 0;
+}
+
+/** Formats an O'Neill Option B strip label (`Land Strip k/N` or `Glass Window Strip k/N`), or `''` on non-Option-B worlds. */
+export function resolvePostcardOptionBStripLabel(
+  spec:
+    | (Pick<RingSpec, 'ends' | 'bands' | 'circumferenceM'> & { readonly generator?: string })
+    | null
+    | undefined,
+  pos: Pick<RingPos, 'ts0' | 's'> | null | undefined,
+): string {
+  const pairs = resolvePostcardOptionBBandPairs(spec);
+  if (pairs <= 0 || !pos || typeof pos !== 'object' || Array.isArray(pos) || !spec) return '';
+  const circ = spec.circumferenceM;
+  if (typeof circ !== 'number' || !Number.isFinite(circ) || circ <= 0) return '';
+  if (
+    typeof pos.ts0 !== 'number' ||
+    !Number.isFinite(pos.ts0) ||
+    typeof pos.s !== 'number' ||
+    !Number.isFinite(pos.s)
+  ) {
+    return '';
+  }
+  const wrappedS = wrapPostcardAbsS(pos, circ);
+  const stripCount = pairs * 2;
+  const stripIdx = Math.floor((wrappedS / circ) * stripCount) % stripCount;
+  const isWindow = stripIdx % 2 === 1;
+  const stripNum = Math.floor(stripIdx / 2) + 1;
+  return isWindow ? `Glass Window Strip ${stripNum}/${pairs}` : `Land Strip ${stripNum}/${pairs}`;
+}
+
 export interface PostcardCaptionInput {
   readonly address: WorldAddress;
   readonly ringClass?: RingClass | string;
   readonly dayFraction?: number;
   readonly origin: string;
+  /** Optional world generator ID (`26/26` curated + `27+` fallback; `'ring-v1'` omitted for brevity). */
+  readonly generator?: string;
+  /** Optional O'Neill Option B strip label (`Land Strip k/N` / `Glass Window Strip k/N`). */
+  readonly optionBStrip?: string;
 }
 
 export interface PostcardCaption {
@@ -97,13 +248,19 @@ export function formatPostcardUrl(
   address: WorldAddress,
   origin: string,
 ): { fullUrl: string; displayUrl: string } {
-  const path = formatAddress(address);
-  let fullUrl: string;
-  try {
-    fullUrl = typeof origin === 'string' && origin.length > 0 ? new URL(path, origin).href : path;
-  } catch {
-    // Opaque origins (`'null'` in sandboxed iframes or `file://`) cannot serve as a URL base.
-    fullUrl = path;
+  const rawPath = formatAddress(address);
+  const path = rawPath.startsWith('/') && !rawPath.startsWith('//') ? rawPath : '/';
+  let fullUrl = path;
+  if (typeof origin === 'string' && origin.trim().length > 0 && origin.trim() !== 'null') {
+    try {
+      const parsedOrigin = new URL(origin.trim());
+      if (parsedOrigin.protocol === 'http:' || parsedOrigin.protocol === 'https:') {
+        fullUrl = new URL(path, parsedOrigin.origin).href;
+      }
+    } catch {
+      // Opaque origins (`'null'` in sandboxed iframes or `file://`) cannot serve as a URL base.
+      fullUrl = path;
+    }
   }
   const stripped = fullUrl.replace(/^https?:\/\//i, '').replace(/\/$/, '');
   const displayUrl =
@@ -115,12 +272,26 @@ export function formatPostcardUrl(
 
 /** Builds structured and single-line postcard metadata for the active world address. */
 export function formatPostcardCaption(input: PostcardCaptionInput): PostcardCaption {
-  const title = input.address.ring.trim() || 'arcward';
-  const classLabel = formatRingClassLabel(input.ringClass);
-  const sector = input.address.sector?.trim() ?? '';
+  const title = stripPostcardControlChars(input.address.ring).trim() || 'arcward';
+  const classLabel = stripPostcardControlChars(formatRingClassLabel(input.ringClass)).trim();
+  const rawGen =
+    typeof input.generator === 'string'
+      ? stripPostcardControlChars(input.generator).trim().toLowerCase()
+      : '';
+  const biomeLabel = rawGen && rawGen !== 'ring-v1' ? formatPostcardGeneratorLabel(rawGen) : '';
+  const stripLabel =
+    typeof input.optionBStrip === 'string'
+      ? stripPostcardControlChars(input.optionBStrip).trim()
+      : '';
+  const sector =
+    typeof input.address.sector === 'string'
+      ? stripPostcardControlChars(input.address.sector).trim()
+      : '';
   const clock = formatPostcardClock(input.dayFraction ?? input.address.t);
   const { fullUrl, displayUrl } = formatPostcardUrl(input.address, input.origin);
-  const metaParts = [classLabel, sector, clock].filter((part) => part.length > 0);
+  const metaParts = [classLabel, biomeLabel, stripLabel, sector, clock].filter(
+    (part) => part.length > 0,
+  );
   const subtitle = metaParts.join(' · ');
   const line = [title, ...metaParts, displayUrl].filter((part) => part.length > 0).join(' · ');
   return { title, subtitle, fullUrl, displayUrl, clock, line };

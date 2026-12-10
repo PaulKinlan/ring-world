@@ -324,4 +324,124 @@ describe('apps/web/artifacts/boot (#1933)', () => {
 
     ctrl.stop();
   });
+
+  it('guards body.aw-clean hotkey, prototype/array actions, silences chimes on airless vacuum rings, and copies /w/ permalinks', async () => {
+    const cleanBodyDoc = {
+      activeElement: null,
+      documentElement: { classList: { contains: () => false } },
+      body: { classList: { contains: (c: string) => c === 'aw-clean' } },
+      querySelector: () => null,
+    } as unknown as Document;
+    expect(
+      shouldIgnoreArtifactHotkey(
+        {
+          defaultPrevented: false,
+          repeat: false,
+          ctrlKey: false,
+          metaKey: false,
+          altKey: false,
+          shiftKey: false,
+          target: null,
+        },
+        cleanBodyDoc,
+      ),
+    ).toBe(true);
+
+    const base = ringSpecFromName('amber-reach', { ringClass: 'ringlet' }).spec;
+    const vacuumSpec: RingSpec = {
+      ...base,
+      atmosphere: { ...base.atmosphere, density: 0 },
+    };
+    const doc = makeEventDoc();
+    const win = makeEventWin();
+    let lastDetail: PhysicalArtifactsPanelDetail | null = null;
+    const cues: unknown[] = [];
+    doc.addEventListener(PHYSICAL_ARTIFACTS_EVENT, (ev) => {
+      lastDetail = (ev as CustomEvent<PhysicalArtifactsPanelDetail>).detail;
+    });
+    doc.addEventListener(AUDIO_SOUNDSCAPE_CUE_EVENT, (ev) => {
+      cues.push((ev as CustomEvent).detail);
+    });
+
+    const copied: string[] = [];
+    const origNav = globalThis.navigator;
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: {
+        clipboard: {
+          writeText: async (text: string) => {
+            copied.push(text);
+          },
+        },
+      },
+    });
+
+    const fakeApp = {
+      spec: vacuumSpec,
+      address: {
+        ring: vacuumSpec.name,
+        overrides: { ringClass: 'ringlet' },
+        flags: ['physical-artifacts'],
+        shared: true,
+      },
+      readLiveView: () => ({
+        tick: 1200,
+        pos: { ts0: 10, s: 12, u: 0, h: 2 },
+        look: [0, 0] as [number, number],
+      }),
+      readCurrentView: () => null,
+      onRingChange: () => () => {},
+      sim: { on: () => () => {}, send: () => {} },
+    } as unknown as App;
+
+    const ctrl = attachPhysicalArtifacts(fakeApp, {
+      doc,
+      win,
+      origin: 'https://arcward.app',
+      store: makeMemoryStore(null),
+      initialSpawnAnchor: { ts0: 0, s: 0, u: 0, h: 2 },
+      featureSourceFactory: () => ({ featuresNear: () => [] }),
+    });
+
+    try {
+      // Prototype-spoofed and array actions are ignored
+      doc.dispatchEvent(
+        new CustomEvent(PHYSICAL_ARTIFACTS_ACTION_EVENT, {
+          detail: Object.create({ type: 'place-chime', scale: 'lydian', material: 'glass' }),
+        }),
+      );
+      doc.dispatchEvent(
+        new CustomEvent(PHYSICAL_ARTIFACTS_ACTION_EVENT, {
+          detail: Object.assign([], { type: 'place-chime', scale: 'lydian', material: 'glass' }),
+        }),
+      );
+      expect((lastDetail as PhysicalArtifactsPanelDetail | null)?.counts?.chime).toBe(0);
+
+      // Valid chime placed on airless vacuum ring -> 0 audible chimes & 0 soundscape cues
+      doc.dispatchEvent(
+        new CustomEvent(PHYSICAL_ARTIFACTS_ACTION_EVENT, {
+          detail: { type: 'place-chime', scale: 'lydian', material: 'glass' },
+        }),
+      );
+      const detailAfterPlace = lastDetail as PhysicalArtifactsPanelDetail | null;
+      expect(detailAfterPlace?.counts?.chime).toBe(1);
+      expect(detailAfterPlace?.audibleChimeId).toBeNull();
+      expect(cues).toHaveLength(0);
+
+      // copy-permalink on shared /w/ world preserves /w/ and ringClass override
+      const id = detailAfterPlace?.artifacts?.[0]?.id;
+      expect(typeof id).toBe('string');
+      doc.dispatchEvent(
+        new CustomEvent(PHYSICAL_ARTIFACTS_ACTION_EVENT, {
+          detail: { type: 'copy-permalink', id },
+        }),
+      );
+      await vi.waitFor(() => expect(copied).toHaveLength(1));
+      expect(copied[0]).toMatch(/^https:\/\/arcward\.app\/w\/amber-reach\//);
+      expect(copied[0]).toContain('class=ringlet');
+    } finally {
+      ctrl.stop();
+      Object.defineProperty(globalThis, 'navigator', { configurable: true, value: origNav });
+    }
+  });
 });

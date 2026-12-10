@@ -444,4 +444,52 @@ describe('PrepassPass scheduling and dry-water guard (#794)', () => {
       expect(att?.view).toBeUndefined();
     }
   });
+
+  it('skips preparePrepass when encoder is invalid and preserves opaqueDrawer count if water throws (#794)', () => {
+    const prepass = new PrepassPass();
+    const prepareSpy = vi.fn();
+    const terrain: FrameHookPass = {
+      name: 'terrain',
+      order: PASS_ORDER.terrain,
+      init: async () => {},
+      setRing: () => {},
+      encode: () => {},
+      preparePrepass: prepareSpy,
+      prepass: () => {},
+      destroy: () => {},
+    };
+    const view = {} as GPUTextureView;
+
+    prepass.encode({
+      encoder: {} as GPUCommandEncoder,
+      depthView: view,
+      passes: [prepass, terrain],
+      targets: {
+        views: {
+          normalRoughness: view,
+          motion: view,
+        },
+      },
+    } as unknown as HifiFrameContext);
+    expect(prepareSpy).not.toHaveBeenCalled();
+
+    const throwingWater: FrameHookPass = {
+      name: 'water',
+      order: PASS_ORDER.water,
+      prepassKind: 'waterSurface',
+      init: async () => {},
+      setRing: () => {},
+      encode: () => {},
+      prepass: () => {
+        throw new Error('water boom');
+      },
+      destroy: () => {},
+    };
+    const { ctx } = makeContext([prepass, terrain, throwingWater]);
+    expect(() => prepass.encode(ctx)).toThrow('water boom');
+    expect(prepareSpy).toHaveBeenCalledTimes(1);
+    expect(prepass.stats.opaqueDrawers).toBe(1);
+    expect(prepass.stats.waterDrawers).toBe(0);
+    prepass.destroy();
+  });
 });

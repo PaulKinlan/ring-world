@@ -182,4 +182,77 @@ describe('skeleton/flags staggered multi-flag apply (#1578)', () => {
     expect(flagsOn(['o1'], null as unknown as FeatureFlag[])).toEqual([]);
     expect(allFlags(null as unknown as Record<string, FeatureFlag | undefined>)).toEqual([]);
   });
+
+  it('activates defaultEnabled flags automatically and honors no-<name> and -<name> opt-outs (#10443)', () => {
+    const flags: FeatureFlag[] = [
+      { name: 'core-audio', task: 't', turnsOn: 'c', defaultEnabled: true },
+      { name: 'core-other', task: 't', turnsOn: 'o', defaultEnabled: true },
+      { name: 'opt-in', task: 't', turnsOn: 'opt' },
+    ];
+
+    expect(flagsOn([], flags).map((f) => f.name)).toEqual(['core-audio', 'core-other']);
+    expect(flagsOn(['opt-in'], flags).map((f) => f.name)).toEqual([
+      'core-audio',
+      'core-other',
+      'opt-in',
+    ]);
+    expect(flagsOn(['no-core-audio'], flags).map((f) => f.name)).toEqual(['core-other']);
+    expect(flagsOn(['-core-other'], flags).map((f) => f.name)).toEqual(['core-audio']);
+    expect(flagsOn(['core-audio', 'no-core-audio'], flags).map((f) => f.name)).toEqual([
+      'core-other',
+    ]);
+  });
+
+  it('rejects missing/non-string flag names in allFlags, isolates throwing onError/isStopped, and survives throwing rAF in yieldAnimationFrame', async () => {
+    // Regression: NAME.test(undefined) coerced to "undefined" and falsely passed regex validation!
+    expect(() =>
+      allFlags({
+        './bad.ts': { name: undefined as unknown as string, task: 't', turnsOn: 'x' },
+      }),
+    ).toThrow(TypeError);
+    expect(allFlags([] as unknown as Record<string, FeatureFlag | undefined>)).toEqual([]);
+
+    const ran: string[] = [];
+    const flags: FeatureFlag[] = [
+      {
+        name: 'f-throw',
+        task: 't',
+        turnsOn: 'a',
+        apply() {
+          throw new Error('apply boom');
+        },
+      },
+      {
+        name: 'f-ok',
+        task: 't',
+        turnsOn: 'b',
+        apply() {
+          ran.push('f-ok');
+          return undefined;
+        },
+      },
+    ];
+    expect(
+      applyFlagsStaggered(flags, fakeApp(), {
+        isStopped: () => {
+          throw new Error('isStopped boom');
+        },
+        onError: () => {
+          throw new Error('onError boom');
+        },
+      }),
+    ).toBe(true);
+    expect(ran).toEqual(['f-ok']);
+
+    const { yieldAnimationFrame } = await import('./frame-yield.ts');
+    const savedRaf = globalThis.requestAnimationFrame;
+    try {
+      (globalThis as { requestAnimationFrame?: unknown }).requestAnimationFrame = () => {
+        throw new Error('detached frame');
+      };
+      await expect(yieldAnimationFrame()).resolves.toBeUndefined();
+    } finally {
+      (globalThis as { requestAnimationFrame?: unknown }).requestAnimationFrame = savedRaf;
+    }
+  });
 });

@@ -209,4 +209,63 @@ describe('WebSocketPort adapter', () => {
     ch.close();
     port.dispose();
   });
+
+  it('normalizes RFC 6455 close code/reason, guards throwing onError, and handles real MessageEvent/CloseEvent', () => {
+    const ws = new MockWebSocket(WS_READY_OPEN);
+    const closes: Array<{ code: number | undefined; reason: string | undefined }> = [];
+    const port = new WebSocketPort(ws, {
+      onClose: (code, reason) => closes.push({ code, reason }),
+    });
+    const ch = new Channel<ServerToClient, ClientToServer>(port);
+    const welcomes: string[] = [];
+    ch.on('welcome', (m) => welcomes.push(m.shard));
+
+    // Real WebIDL MessageEvent / CloseEvent carry data/code/reason on their prototypes.
+    ws.emit(
+      'message',
+      new MessageEvent('message', {
+        data: JSON.stringify({ v: PROTOCOL_VERSION, type: 'welcome', shard: 'webidl' }),
+      }),
+    );
+    expect(welcomes).toEqual(['webidl']);
+
+    if (typeof CloseEvent === 'function') {
+      ws.emit('close', new CloseEvent('close', { code: 1001, reason: 'peer done' }));
+    } else {
+      const protoEv = Object.create({ code: 1001, reason: 'peer done' });
+      ws.emit('close', protoEv);
+    }
+    expect(closes).toEqual([{ code: 1001, reason: 'peer done' }]);
+    ch.close();
+    port.dispose();
+
+    let closedCode: number | undefined;
+    let closedReason: string | undefined;
+    const rawWs = {
+      readyState: WS_READY_OPEN,
+      send() {},
+      close(code?: number, reason?: string) {
+        closedCode = code;
+        closedReason = reason;
+      },
+      addEventListener() {},
+      removeEventListener() {},
+    };
+    const throwingPort = new WebSocketPort(rawWs, {
+      maxMessageBytes: 16,
+      onError() {
+        throw new Error('onError boom');
+      },
+    });
+    // Throwing onError on oversized text (> maxMessageBytes fast-path) or malformed JSON must not throw.
+    expect(() => throwingPort.deliverMessage('x'.repeat(100))).not.toThrow();
+    expect(() => throwingPort.deliverMessage('{bad')).not.toThrow();
+    // Invalid close code (999) normalizes to 1000 and >123B emoji reason truncates without splitting surrogates.
+    throwingPort.dispose(true, 999, `a${'🚀'.repeat(40)}`);
+    expect(closedCode).toBe(1000);
+    expect(closedReason).toBeDefined();
+    expect(new TextEncoder().encode(closedReason ?? '').byteLength).toBeLessThanOrEqual(123);
+    const lastUnit = (closedReason ?? '').charCodeAt((closedReason ?? '').length - 1);
+    expect(lastUnit < 0xd800 || lastUnit > 0xdbff).toBe(true);
+  });
 });

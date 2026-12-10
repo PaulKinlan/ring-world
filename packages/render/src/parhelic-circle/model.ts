@@ -13,7 +13,7 @@
 // - Exact left-handed Arcward camera basis matching `frame/camera.ts`, tight vertical NDC band
 //   bounds (`draw(6)`), WCAG-calm HDR cap (`<= 0.24`), exact `0`-byte `reducedMotion` freeze,
 //   and zero per-frame allocations.
-import { absS, PASS_ORDER, type RingPos, type RingSpec } from '@arcward/core';
+import { floorMod, PASS_ORDER, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
 import { isCappedCylinder } from '../sky/oneill.ts';
 
@@ -102,6 +102,29 @@ export function createParhelicCirclePackScratch(): ParhelicCirclePackScratch {
   return {
     light: createLightSample(),
   };
+}
+
+/**
+ * Overflow-safe circumferential `s` wrap (stays finite even when `ts0 = 1e305` would overflow
+ * `ts0 * TILE_BASE_M`).
+ */
+export function wrapParhelicCircleAbsS(
+  pos: Readonly<{ ts0?: number; s?: number }>,
+  circM: number,
+): number {
+  if (!Number.isFinite(circM) || !(circM > 0)) return 0;
+  const ts0 = typeof pos.ts0 === 'number' && Number.isFinite(pos.ts0) ? pos.ts0 : 0;
+  const s = typeof pos.s === 'number' && Number.isFinite(pos.s) ? pos.s : 0;
+  const direct = ts0 * TILE_BASE_M + s;
+  if (Number.isFinite(direct)) {
+    const w = floorMod(direct, circM);
+    return Number.isFinite(w) ? w || 0 : 0;
+  }
+  const tileStep = floorMod(TILE_BASE_M, circM);
+  const tsMod = floorMod(ts0, circM);
+  const sMod = floorMod(s, circM);
+  const w = floorMod(tsMod * tileStep + sMod, circM);
+  return Number.isFinite(w) ? w || 0 : 0;
 }
 
 /**
@@ -225,9 +248,10 @@ export function packParhelicCircleUniformsInto(
         ? clamp01(override.sunVisible)
         : 1.0;
   } else {
-    const camS = absS(view);
+    const camS = wrapParhelicCircleAbsS(view, ring.circumferenceM);
     const camU = Number.isFinite(view.u) ? view.u : 0;
-    lightAtInto(ring, camS, camU, safeTime, scratch.light);
+    const lightTime = reducedMotion ? 0 : safeTime;
+    lightAtInto(ring, camS, camU, lightTime, scratch.light);
     const lx = scratch.light.sunDirLocal[0];
     const ly = scratch.light.sunDirLocal[1];
     const lz = scratch.light.sunDirLocal[2];
@@ -336,7 +360,7 @@ export function packParhelicCircleUniformsInto(
   const starB = override?.starColor?.[2] ?? ring.star.colorRGB[2];
 
   // Exact 0-byte reducedMotion freeze: animTimeS locked to 0.0 when reducedMotion is enabled.
-  const animTimeS = reducedMotion ? 0.0 : safeTime;
+  const animTimeS = reducedMotion ? 0.0 : floorMod(safeTime, 3_600);
 
   // Pack 7 x vec4<f32> = 112 bytes.
   // 0: camForward (fx, fy, fz, tanHalfY)

@@ -37,9 +37,9 @@ import {
   type WaterfallCandidate,
 } from './probe.ts';
 import {
-  getGeneratorFeatureProfile,
   isFeatureInOneillOptionBWindow,
   resolveFeatureOptionBBandPairs,
+  resolveFeatureProfileForSpec,
 } from './profiles.ts';
 import { fillSectorBaseHeightsWasm } from './wasm/runtime.ts';
 
@@ -221,7 +221,7 @@ export function sectorFeatures(ctx: RingContext, i: number, j: number): SectorFe
 
   const customGen = resolveNonDefaultGenerator(ctx.spec);
   const optionBBands = resolveFeatureOptionBBandPairs(ctx.spec);
-  const featureProfile = getGeneratorFeatureProfile(ctx.spec.generator);
+  const featureProfile = resolveFeatureProfileForSpec(ctx.spec);
   const shoreMaxHeightM = featureProfile ? featureProfile.shoreMaxHeightM : 240;
 
   if (customGen !== null) {

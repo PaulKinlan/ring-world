@@ -1,9 +1,8 @@
 // Pure CPU camera basis, fast-skip gates, and uniform packing for `?flags=axial-beams`.
 // Zero DOM dependencies, zero per-frame allocations in hot paths.
-import { absS, floorMod, type RingSpec, type ViewState } from '@arcward/core';
+import { floorMod, type RingSpec, TILE_BASE_M, type ViewState } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
 import { NEAR_M } from '../frame/camera.ts';
-import { ringFraction } from '../frame/view.ts';
 import { clampSkyBasinHeightM } from '../sky/geometry.ts';
 import { isCappedCylinder, windowBandPairCount } from '../sky/oneill.ts';
 import {
@@ -75,6 +74,38 @@ function isWreckedRing(ring: RingSpec): boolean {
 }
 
 /**
+ * Normalizes O'Neill cylinder band-pair count for `?flags=axial-beams`:
+ * - Open rings (`ends !== 'caps'`) -> `0`.
+ * - Explicit finite `bands < 2` -> `0` (Option A continuous land / axial light-tube).
+ * - Explicit finite `bands >= 2` -> `windowBandPairCount(ring)` (even `6` & odd `3` -> `3` pairs).
+ * - Omitted or non-finite `bands` on `'oneill-banded-v1'` -> `3` pairs (defaulted Option B).
+ */
+export function axialBeamsBandPairCount(ring: RingSpec | null | undefined): number {
+  if (!ring || !isCappedCylinder(ring)) return 0;
+  const rawBands = (ring as RingSpec & { bands?: unknown }).bands;
+  if (typeof rawBands === 'number' && Number.isFinite(rawBands)) {
+    return rawBands < 2 ? 0 : windowBandPairCount(ring);
+  }
+  const rawGen = (ring as RingSpec & { generator?: unknown }).generator;
+  if (typeof rawGen === 'string' && rawGen.trim().toLowerCase() === 'oneill-banded-v1') {
+    return 3;
+  }
+  return 0;
+}
+
+/** Overflow-safe modular circumferential coordinate `absS(view) mod circM` for huge `ts0`. */
+function wrapAxialBeamsAbsS(view: Readonly<ViewState>, circM: number): number {
+  const sMod = Number.isFinite(view.s) ? floorMod(view.s, circM) : 0;
+  const ts0 = Number.isFinite(view.ts0) ? view.ts0 : 0;
+  if (ts0 === 0) return sMod;
+  const tilesPerWrap = circM / TILE_BASE_M;
+  if (Number.isFinite(tilesPerWrap) && tilesPerWrap > 0) {
+    return floorMod(floorMod(ts0, tilesPerWrap) * TILE_BASE_M + sMod, circM);
+  }
+  return floorMod(floorMod(ts0, circM) * floorMod(TILE_BASE_M, circM) + sMod, circM);
+}
+
+/**
  * Pure fast-skip classifier + left-handed Arcward camera basis & uniform packer (`out.length >= 32`).
  * - Open Ringworlds (`ends !== 'caps'`), airless (`density <= 0.02`), `wrecked`, or night (`daylight <= 0.05`)
  *   return `active: false` so `AxialBeamsPass` issues strictly `0` GPU draws.
@@ -128,8 +159,7 @@ export function packAxialBeamsInto(
     return setResult(scratch, false, 'zero-viewport', null, 0, 0);
   }
 
-  const rawAbsS = absS(view);
-  const camAbsS = Number.isFinite(rawAbsS) ? floorMod(rawAbsS, ring.circumferenceM) : 0;
+  const camAbsS = wrapAxialBeamsAbsS(view, ring.circumferenceM);
   lightAtInto(ring, camAbsS, view.u, timeS, scratch.light);
   const sunVis = clamp01(finiteOr(scratch.light.sunVisible, 0));
   const skyLight = clamp01(finiteOr(scratch.light.skyLight, 0));
@@ -143,7 +173,7 @@ export function packAxialBeamsInto(
     return setResult(scratch, false, 'night', null, 0, 0);
   }
 
-  const bandPairs = windowBandPairCount(ring);
+  const bandPairs = axialBeamsBandPairCount(ring);
   const mode: AxialBeamsMode = bandPairs >= 1 ? 'option-b' : 'option-a';
   const airFactor = clamp01((density - AXIAL_BEAMS_VACUUM_DENSITY) / 0.85);
   const baseStrength = clamp01(daylight * (0.45 + 0.55 * airFactor));
@@ -159,7 +189,7 @@ export function packAxialBeamsInto(
   const safeH = clampSkyBasinHeightM(ring, view.u, view.h);
   const radiusM = ring.radiusM;
   const halfWM = 0.5 * ring.widthM;
-  const camSNorm = ringFraction(view.ts0, view.s, ring.circumferenceM);
+  const camSNorm = floorMod(camAbsS / ring.circumferenceM, 1);
   const eh = safeH / radiusM;
   const rc = 1 - eh;
   const cCyl = eh * (2 - eh);
@@ -196,7 +226,7 @@ export function packAxialBeamsInto(
   const jitterPhase = reducedMotion ? 0 : floorMod(finiteOr(frameIndex, 0), 64);
 
   // Warm sunlight tint blended with cylinder atmosphere scatter tint.
-  const tint = ring.atmosphere.tintRGB;
+  const tint = ring.atmosphere?.tintRGB;
   const tr = clamp01(finiteOr(tint?.[0], 0.48));
   const tg = clamp01(finiteOr(tint?.[1], 0.68));
   const tb = clamp01(finiteOr(tint?.[2], 0.92));

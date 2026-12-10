@@ -91,6 +91,8 @@ export class SolarCoronaPass implements RenderPass {
     dotSun: -1,
   };
   readonly #uniforms = new Float32Array(SOLAR_CORONA_UNIFORM_FLOATS);
+  readonly #lastUploadedUniforms = new Float32Array(SOLAR_CORONA_UNIFORM_FLOATS);
+  #hasUploadedUniforms = false;
   readonly #color: GPURenderPassColorAttachment = {
     view: undefined as unknown as GPUTextureView,
     loadOp: 'load',
@@ -105,6 +107,8 @@ export class SolarCoronaPass implements RenderPass {
   lastSunElevRad = 0;
   lastSunVisible = 1;
   lastSkipReason: SolarCoronaSkipReason = 'uninitialized';
+  lastUploadedBytes = 0;
+  lastUsedF16 = false;
 
   constructor(opts: SolarCoronaPassOptions = {}) {
     this.#active = opts.active ?? true;
@@ -144,98 +148,119 @@ export class SolarCoronaPass implements RenderPass {
     const token = ++this.#initToken;
     this.#ring = ring;
 
-    const useF16 = Boolean(device.features?.has?.('shader-f16'));
-    const module = device.createShaderModule({
-      label: useF16 ? 'solar-corona-f16' : 'solar-corona-f32',
-      code: buildSolarCoronaShaderWgsl(useF16),
-    });
-
-    const layout = device.createBindGroupLayout({
-      label: 'solar-corona',
-      entries: [
-        {
-          binding: 0,
-          visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
-          buffer: { type: 'uniform' },
-        },
-        {
-          binding: 1,
-          visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
-          texture: { sampleType: 'depth' },
-        },
-      ],
-    });
-
-    const pipelineDesc: GPURenderPipelineDescriptor = {
-      label: 'solar-corona',
-      layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
-      vertex: { module, entryPoint: 'vs' },
-      fragment: {
-        module,
-        entryPoint: 'fs',
-        targets: [
-          {
-            format: SCENE_COLOR_FORMAT,
-            blend: {
-              color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
-              alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
-            },
-          },
-        ],
-      },
-      primitive: { topology: 'triangle-list', cullMode: 'none' },
-    };
-
-    const createPipe = (desc: GPURenderPipelineDescriptor) =>
-      typeof device.createRenderPipelineAsync === 'function'
-        ? device.createRenderPipelineAsync(desc)
-        : Promise.resolve(device.createRenderPipeline(desc));
-
-    const depthless = await createPipe(pipelineDesc);
-    if (this.#initToken !== token) return;
-
-    const readOnlyDepth = await createPipe({
-      ...pipelineDesc,
-      label: 'solar-corona (ro-depth)',
-      fragment: pipelineDesc.fragment
-        ? {
-            ...pipelineDesc.fragment,
-            constants: { SC_HW_DEPTH: 1 },
-          }
-        : undefined,
-      depthStencil: {
-        format: SCENE_DEPTH_FORMAT,
-        depthWriteEnabled: false,
-        depthCompare: 'greater-equal',
-      },
-    });
-    if (this.#initToken !== token) return;
-
     let uniformBuffer: GPUBuffer | null = null;
     try {
+      const hasF16 = Boolean(device.features?.has?.('shader-f16'));
+      const layout = device.createBindGroupLayout({
+        label: 'solar-corona',
+        entries: [
+          {
+            binding: 0,
+            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
+            buffer: { type: 'uniform' },
+          },
+          {
+            binding: 1,
+            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
+            texture: { sampleType: 'depth' },
+          },
+        ],
+      });
+      const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
+      const createPipe = (desc: GPURenderPipelineDescriptor) =>
+        typeof device.createRenderPipelineAsync === 'function'
+          ? device.createRenderPipelineAsync(desc)
+          : Promise.resolve(device.createRenderPipeline(desc));
+
+      const compilePipelines = async (
+        useF16: boolean,
+      ): Promise<{ depthless: GPURenderPipeline; readOnlyDepth: GPURenderPipeline } | null> => {
+        const module = device.createShaderModule({
+          label: useF16 ? 'solar-corona-f16' : 'solar-corona-f32',
+          code: buildSolarCoronaShaderWgsl(useF16),
+        });
+        const pipelineDesc: GPURenderPipelineDescriptor = {
+          label: 'solar-corona',
+          layout: pipelineLayout,
+          vertex: { module, entryPoint: 'vs' },
+          fragment: {
+            module,
+            entryPoint: 'fs',
+            targets: [
+              {
+                format: SCENE_COLOR_FORMAT,
+                blend: {
+                  color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+                  alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+                },
+              },
+            ],
+          },
+          primitive: { topology: 'triangle-list', cullMode: 'none' },
+        };
+        const depthless = await createPipe(pipelineDesc);
+        if (this.#initToken !== token) return null;
+
+        const readOnlyDepth = await createPipe({
+          ...pipelineDesc,
+          label: 'solar-corona (ro-depth)',
+          fragment: pipelineDesc.fragment
+            ? {
+                ...pipelineDesc.fragment,
+                constants: { SC_HW_DEPTH: 1 },
+              }
+            : undefined,
+          depthStencil: {
+            format: SCENE_DEPTH_FORMAT,
+            depthWriteEnabled: false,
+            depthCompare: 'greater-equal',
+          },
+        });
+        if (this.#initToken !== token) return null;
+        return { depthless, readOnlyDepth };
+      };
+
+      let usedF16 = hasF16;
+      let compiled: { depthless: GPURenderPipeline; readOnlyDepth: GPURenderPipeline } | null;
+      if (hasF16) {
+        try {
+          compiled = await compilePipelines(true);
+        } catch {
+          if (this.#initToken !== token) return;
+          usedF16 = false;
+          compiled = await compilePipelines(false);
+        }
+      } else {
+        compiled = await compilePipelines(false);
+      }
+
+      if (!compiled || this.#initToken !== token) return;
+
       uniformBuffer = device.createBuffer({
         label: 'solar-corona-uniforms',
         size: SOLAR_CORONA_UNIFORM_BYTES,
         usage: GPU_USAGE_UNIFORM | GPU_USAGE_COPY_DST,
       });
+      if (this.#initToken !== token) {
+        safeDestroy(uniformBuffer);
+        return;
+      }
+
+      this.#device = device;
+      this.#layout = layout;
+      this.#uniformBuffer = uniformBuffer;
+      this.#pipeline = compiled.depthless;
+      this.#readOnlyDepthPipeline = compiled.readOnlyDepth;
+      this.#usedF16 = usedF16;
+      this.lastUsedF16 = usedF16;
+      this.lastSkipReason = 'ok';
     } catch (err) {
       safeDestroy(uniformBuffer);
-      this.destroy();
+      if (this.#initToken === token) {
+        this.destroy();
+      }
       throw err;
     }
-
-    if (this.#initToken !== token) {
-      safeDestroy(uniformBuffer);
-      return;
-    }
-
-    this.#device = device;
-    this.#layout = layout;
-    this.#uniformBuffer = uniformBuffer;
-    this.#pipeline = depthless;
-    this.#readOnlyDepthPipeline = readOnlyDepth;
-    this.#usedF16 = useF16;
-    this.lastSkipReason = 'ok';
   }
 
   setRing(ring: RingSpec): void {
@@ -249,26 +274,32 @@ export class SolarCoronaPass implements RenderPass {
     this.lastDiamondStrength = 0;
     this.lastSunElevRad = 0;
     this.lastSunVisible = 1;
+    this.lastUploadedBytes = 0;
 
     const device = this.#device;
     const pipeline = this.#pipeline;
+    const layout = this.#layout;
     const uniformBuffer = this.#uniformBuffer;
     const ring = (ctx as { ring?: RingSpec }).ring ?? this.#ring;
+    const hifi = ctx as HifiFrameContext;
+    const shared = hifi?.sharedColorPass;
+    const sharedPipe =
+      pipeline && resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
     if (
       !device ||
       !pipeline ||
+      !layout ||
       !uniformBuffer ||
       !ring ||
       !ctx?.view ||
-      !ctx.colorView ||
       !ctx.depthView ||
-      !ctx.encoder
+      (!sharedPipe &&
+        (!ctx.colorView || !ctx.encoder || typeof ctx.encoder.beginRenderPass !== 'function'))
     ) {
       this.lastSkipReason = 'uninitialized';
       return;
     }
 
-    const hifi = ctx as HifiFrameContext;
     const targets = hifi.targets;
     const targetW = targets?.internalWidth;
     const targetH = targets?.internalHeight;
@@ -299,11 +330,23 @@ export class SolarCoronaPass implements RenderPass {
       return;
     }
 
-    device.queue.writeBuffer(uniformBuffer, 0, this.#uniforms);
+    let dirty = !this.#hasUploadedUniforms;
+    if (!dirty) {
+      for (let i = 0; i < SOLAR_CORONA_UNIFORM_FLOATS; i++) {
+        if (this.#uniforms[i] !== this.#lastUploadedUniforms[i]) {
+          dirty = true;
+          break;
+        }
+      }
+    }
+    if (dirty) {
+      device.queue.writeBuffer(uniformBuffer, 0, this.#uniforms);
+      this.#lastUploadedUniforms.set(this.#uniforms);
+      this.#hasUploadedUniforms = true;
+      this.lastUploadedBytes = SOLAR_CORONA_UNIFORM_BYTES;
+    }
 
     if (!this.#bindGroup || this.#boundDepthView !== ctx.depthView) {
-      const layout = this.#layout;
-      if (!layout) return;
       this.#bindGroup = device.createBindGroup({
         label: 'solar-corona',
         layout,
@@ -315,8 +358,6 @@ export class SolarCoronaPass implements RenderPass {
       this.#boundDepthView = ctx.depthView;
     }
 
-    const shared = hifi.sharedColorPass;
-    const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
     if (shared && sharedPipe) {
       applySharedColorViewport(
         shared.encoder,
@@ -333,11 +374,6 @@ export class SolarCoronaPass implements RenderPass {
       this.lastTotalityStrength = packed.totalityStrength;
       this.lastDiamondStrength = packed.diamondStrength;
       this.lastSkipReason = 'ok';
-      return;
-    }
-
-    if (typeof ctx.encoder.beginRenderPass !== 'function') {
-      this.lastSkipReason = 'uninitialized';
       return;
     }
 
@@ -382,6 +418,7 @@ export class SolarCoronaPass implements RenderPass {
     this.#device = null;
     this.#ring = null;
     this.#usedF16 = false;
+    this.#hasUploadedUniforms = false;
     this.lastDrawCalls = 0;
     this.lastCoalesced = false;
     this.lastTotalityStrength = 0;
@@ -389,6 +426,8 @@ export class SolarCoronaPass implements RenderPass {
     this.lastSunElevRad = 0;
     this.lastSunVisible = 1;
     this.lastSkipReason = 'uninitialized';
+    this.lastUploadedBytes = 0;
+    this.lastUsedF16 = false;
     safeDestroy(uniformBuffer);
   }
 }

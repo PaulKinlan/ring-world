@@ -96,6 +96,7 @@ export interface ArtifactsPassStats {
   lastDrawCalls: number;
   lastCoalesced: boolean;
   lastBindGroupRebuilds: number;
+  lastUploadedBytes: number;
 }
 
 export interface ArtifactsPassOptions {
@@ -113,6 +114,7 @@ export class ArtifactsPass implements RenderPass {
     lastDrawCalls: 0,
     lastCoalesced: false,
     lastBindGroupRebuilds: 0,
+    lastUploadedBytes: 0,
   };
 
   #initToken = 0;
@@ -120,6 +122,8 @@ export class ArtifactsPass implements RenderPass {
   #device: GPUDevice | null = null;
   #ring: RingSpec | null = null;
   #usingF16 = false;
+  lastUsedF16 = false;
+  lastUploadedBytes = 0;
   #pipeline: GPURenderPipeline | null = null;
   #layout: GPUBindGroupLayout | null = null;
   #vertexBuffer: GPUBuffer | null = null;
@@ -143,6 +147,12 @@ export class ArtifactsPass implements RenderPass {
   readonly #scratch = createArtifactPackScratch(MAX_VISIBLE_ARTIFACTS);
   readonly #packResult = createArtifactPackResult();
   readonly #paramsData = new Float32Array(8);
+  readonly #lastUploadedParams = new Float32Array(8);
+  #hasUploadedParams = false;
+  readonly #lastUploadedInstances = new Float32Array(
+    MAX_VISIBLE_ARTIFACTS * ARTIFACT_INSTANCE_FLOATS,
+  );
+  #lastUploadedInstanceCount = -1;
   readonly #camPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
 
   readonly #colorAttachment: GPURenderPassColorAttachment = {
@@ -172,6 +182,11 @@ export class ArtifactsPass implements RenderPass {
   /** Whether the active GPU shader module compiled with hardware `shader-f16`. */
   get usingF16(): boolean {
     return this.#usingF16;
+  }
+
+  /** Whether `prefers-reduced-motion` freeze is currently enabled. */
+  get reducedMotion(): boolean {
+    return this.#reducedMotion;
   }
 
   /** Number of async pipeline compilations currently in flight. */
@@ -374,6 +389,11 @@ export class ArtifactsPass implements RenderPass {
 
       this.#device = device;
       this.#usingF16 = hasF16;
+      this.lastUsedF16 = hasF16;
+      this.#hasUploadedParams = false;
+      this.#lastUploadedInstanceCount = -1;
+      this.lastUploadedBytes = 0;
+      this.stats.lastUploadedBytes = 0;
       this.#layout = layout;
       this.#pipeline = pipeline;
       this.#vertexBuffer = vertexBuffer;
@@ -428,6 +448,8 @@ export class ArtifactsPass implements RenderPass {
     this.stats.lastFilteredOptionBCount = 0;
     this.stats.lastDrawCalls = 0;
     this.stats.lastCoalesced = false;
+    this.stats.lastUploadedBytes = 0;
+    this.lastUploadedBytes = 0;
 
     if (
       this.#destroyed ||
@@ -470,19 +492,50 @@ export class ArtifactsPass implements RenderPass {
 
     const hifi = ctx as HifiFrameContext;
     const shared =
-      !hifi.prepassRan && hifi.sharedColorPass?.hasDepth ? hifi.sharedColorPass : undefined;
-    if (!shared && (!ctx.encoder || !ctx.colorView || !ctx.depthView)) return;
+      !hifi.prepassRan &&
+      hifi.sharedColorPass?.hasDepth &&
+      hifi.sharedColorPass.hasReadOnlyDepth !== true
+        ? hifi.sharedColorPass
+        : undefined;
+    if (
+      !shared &&
+      (!ctx.encoder ||
+        typeof ctx.encoder.beginRenderPass !== 'function' ||
+        !ctx.colorView ||
+        !ctx.depthView)
+    ) {
+      return;
+    }
 
-    this.#device.queue.writeBuffer(
-      this.#instanceBuffer,
-      0,
-      this.#scratch.instanceData.buffer,
-      this.#scratch.instanceData.byteOffset,
-      visible * ARTIFACT_INSTANCE_FLOATS * 4,
-    );
+    let uploadedBytes = 0;
+    const instFloats = visible * ARTIFACT_INSTANCE_FLOATS;
+    let instChanged = visible !== this.#lastUploadedInstanceCount;
+    if (!instChanged) {
+      for (let i = 0; i < instFloats; i++) {
+        if (this.#scratch.instanceData[i] !== this.#lastUploadedInstances[i]) {
+          instChanged = true;
+          break;
+        }
+      }
+    }
+    if (instChanged) {
+      const instBytes = instFloats * 4;
+      this.#device.queue.writeBuffer(
+        this.#instanceBuffer,
+        0,
+        this.#scratch.instanceData.buffer,
+        this.#scratch.instanceData.byteOffset,
+        instBytes,
+      );
+      for (let i = 0; i < instFloats; i++) {
+        this.#lastUploadedInstances[i] = this.#scratch.instanceData[i] as number;
+      }
+      this.#lastUploadedInstanceCount = visible;
+      uploadedBytes += instBytes;
+    }
 
     const fadeStart = Math.min(ARTIFACT_FADE_START_M, this.#drawDistanceM * 0.85);
-    const safeTimeS = Number.isFinite(ctx.timeS) ? ctx.timeS : 0;
+    const safeTimeS = this.#reducedMotion ? 0 : Number.isFinite(ctx.timeS) ? ctx.timeS : 0;
     const motionScale = this.#reducedMotion ? 0 : 1;
 
     this.#paramsData[0] = this.#drawDistanceM;
@@ -493,7 +546,25 @@ export class ArtifactsPass implements RenderPass {
     this.#paramsData[5] = 0;
     this.#paramsData[6] = 0;
     this.#paramsData[7] = 0;
-    this.#device.queue.writeBuffer(this.#paramsBuffer, 0, this.#paramsData);
+    let paramsChanged = !this.#hasUploadedParams;
+    if (!paramsChanged) {
+      for (let i = 0; i < 8; i++) {
+        if (this.#paramsData[i] !== this.#lastUploadedParams[i]) {
+          paramsChanged = true;
+          break;
+        }
+      }
+    }
+    if (paramsChanged) {
+      this.#device.queue.writeBuffer(this.#paramsBuffer, 0, this.#paramsData);
+      for (let i = 0; i < 8; i++) {
+        this.#lastUploadedParams[i] = this.#paramsData[i] as number;
+      }
+      this.#hasUploadedParams = true;
+      uploadedBytes += ARTIFACT_PARAMS_BYTES;
+    }
+    this.lastUploadedBytes = uploadedBytes;
+    this.stats.lastUploadedBytes = uploadedBytes;
 
     this.#shadows.flush();
 
@@ -569,10 +640,22 @@ export class ArtifactsPass implements RenderPass {
     this.#depthAttachment.view = undefined as unknown as GPUTextureView;
     this.#device = null;
     this.#usingF16 = false;
+    this.lastUsedF16 = false;
+    this.#hasUploadedParams = false;
+    this.#lastUploadedInstanceCount = -1;
+    this.lastUploadedBytes = 0;
+    this.stats.lastVisibleCount = 0;
+    this.stats.lastFilteredOptionBCount = 0;
+    this.stats.lastDrawCalls = 0;
+    this.stats.lastCoalesced = false;
+    this.stats.lastUploadedBytes = 0;
     this.#notifyPipelineWaiters();
   }
 }
 
-export const createArtifactsPass: RenderPassFactory = () => new ArtifactsPass();
+export function createArtifactsPass(opts?: ArtifactsPassOptions): ArtifactsPass {
+  return new ArtifactsPass(opts);
+}
 
-export default createArtifactsPass;
+const artifactsPassFactory: RenderPassFactory = () => createArtifactsPass();
+export default artifactsPassFactory;

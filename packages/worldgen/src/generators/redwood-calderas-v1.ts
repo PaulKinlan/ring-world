@@ -31,6 +31,7 @@ import {
 import { overviewTexelCoords } from '../overview/overview.ts';
 import { assertTileLevel, octavesForLevel } from '../terrain/layers.ts';
 import { BAND_MULLION_HALF_PHASE, sampleWindowBand } from './oneill-banded-v1.ts';
+import { evalRedwoodCalderasTileWasm } from './redwood-calderas-wasm/runtime.ts';
 import type { WorldGenerator } from './types.ts';
 
 const TWO_PI = 2 * Math.PI;
@@ -313,6 +314,28 @@ function calderaGenerateTile(ctx: RingContext, key: TileKey): TileData {
   const basinCount = calderaBasinPeriodS(ctx);
   const baseLakeBedH = -clamp(amp * 0.036, 6.0, 16.0);
   const floorSeed = (ctx.builderSeed + 709) >>> 0;
+
+  const wasmRes = evalRedwoodCalderasTileWasm(
+    ctx,
+    step,
+    wrappedTs,
+    tu,
+    safeOct,
+    amp,
+    cPeriod,
+    basinCount,
+    baseLakeBedH,
+  );
+  if (wasmRes !== null) {
+    return {
+      key,
+      ringKey: ctx.ringKey,
+      heights: wasmRes.heights,
+      material: wasmRes.material,
+      minH: wasmRes.minH,
+      maxH: wasmRes.maxH,
+    };
+  }
 
   const localOct =
     safeOct > 0

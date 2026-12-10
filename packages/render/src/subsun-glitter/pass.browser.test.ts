@@ -165,6 +165,7 @@ describe('SubsunGlitterPass (WebGPU, ?flags=subsun-glitter)', () => {
     const rm0 = await captureFrame(r);
     view.set({ timeS: 70.0 }, true);
     const rm1 = await captureFrame(r);
+    expect(pass.getStats().lastUploadedBytes).toBe(0);
     expect(diffRgbPixels(rm0.rgba, rm1.rgba)).toBe(0);
     pass.setReducedMotion(false);
 

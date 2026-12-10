@@ -4,9 +4,17 @@ import { ringKey, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it, vi } from 'vitest';
 import { collectRenderWorkerBridgeAttachers } from '../workers/render-bridges.ts';
 import {
+  computeCaveAcousticCoupling,
+  isCavePosOnOptionBWindow,
+  probeCaveEnclosure,
+  resolveCaveOptionBPairs,
+  wrapCaveAbsS,
+} from './acoustics.ts';
+import {
   attachUndergroundCavesRenderBridge,
   createUndergroundCavesSender,
   isUndergroundCavesPortMessage,
+  MAX_UNDERGROUND_CAVES_RING_KEY_CHARS,
   sanitizeUndergroundCavesState,
   type UndergroundCavesPassTaker,
 } from './render-bridge.ts';
@@ -268,6 +276,26 @@ describe('underground-caves render bridge', () => {
         surfaceHeightM: 18,
         enclosure: 0.7,
       });
+
+      // Prototype-inherited state/port messages and malformed RingSpec hooks are guarded cleanly.
+      expect(
+        isUndergroundCavesPortMessage(
+          Object.create({ __arcwardUndergroundCavesPort: true, port: ch2.port2 }),
+        ),
+      ).toBe(false);
+      expect(isUndergroundCavesPortMessage([])).toBe(false);
+      expect(
+        sanitizeUndergroundCavesState(
+          Object.create({ surfaceHeightM: 25, enclosure: 0.9 }) as Partial<{
+            surfaceHeightM: number | null;
+            enclosure: number;
+          }>,
+        ),
+      ).toEqual({ surfaceHeightM: null, enclosure: 0 });
+      expect(() => hooks.onRing?.(null as unknown as RingSpec)).not.toThrow();
+      expect(() =>
+        hooks.onPasses?.(null as unknown as RenderPass[], null as unknown as RingSpec),
+      ).not.toThrow();
     } finally {
       errSpy.mockRestore();
       ch1.port1.close();
@@ -275,5 +303,143 @@ describe('underground-caves render bridge', () => {
       sender2.close();
       ch2.port2.close();
     }
+  });
+
+  it('excludes O’Neill Option B glass bays and silences wrecked hulks in cave acoustic coupling', () => {
+    expect(resolveCaveOptionBPairs({ ends: 'caps', bands: 6, generator: 'oneill-banded-v1' })).toBe(
+      3,
+    );
+    expect(resolveCaveOptionBPairs({ ends: 'caps', bands: 3, generator: 'oneill-banded-v1' })).toBe(
+      3,
+    );
+    expect(
+      resolveCaveOptionBPairs({
+        ends: 'caps',
+        bands: undefined,
+        generator: ' ONEILL-BANDED-V1 ',
+      }),
+    ).toBe(3);
+    expect(
+      resolveCaveOptionBPairs({ ends: 'caps', bands: Number.NaN, generator: 'oneill-banded-v1' }),
+    ).toBe(3);
+    expect(resolveCaveOptionBPairs({ ends: 'caps', bands: 1, generator: 'oneill-banded-v1' })).toBe(
+      0,
+    );
+    expect(resolveCaveOptionBPairs({ ends: 'rim', bands: 6, generator: 'oneill-banded-v1' })).toBe(
+      0,
+    );
+
+    const wrapped = wrapCaveAbsS({ ts0: 1e305, s: 12.5 }, 12_000);
+    expect(Number.isFinite(wrapped)).toBe(true);
+    expect(wrapped).toBeGreaterThanOrEqual(0);
+    expect(wrapped).toBeLessThan(12_000);
+
+    const base = ringSpecFromName('cave-optionb').spec;
+    const optionBSpec: RingSpec = {
+      ...base,
+      ends: 'caps',
+      bands: undefined,
+      generator: ' ONEILL-BANDED-V1 ',
+    };
+    const C = optionBSpec.circumferenceM;
+    const landPos = { ts0: 0, s: (C / 3) * 0.25, u: 0, h: -15 };
+    const glassPos = { ts0: 0, s: (C / 3) * 0.75, u: 0, h: -15 };
+    expect(isCavePosOnOptionBWindow(optionBSpec, landPos)).toBe(false);
+    expect(isCavePosOnOptionBWindow(optionBSpec, glassPos)).toBe(true);
+
+    // Glass skylight bay has zero subterranean cave reverb/enclosure and skylightFactor = 1.
+    const glassState = computeCaveAcousticCoupling({
+      spec: optionBSpec,
+      pos: glassPos,
+      groundH: 0,
+      probe: { enclosure: 0.9, ceilingCover: 1, wallCover: 1 },
+    });
+    expect(glassState.enclosure).toBe(0);
+    expect(glassState.caveGain).toBe(0);
+    expect(glassState.skylightFactor).toBe(1);
+
+    // Solid land strip subterranean cave still produces rich reverb/enclosure.
+    const landState = computeCaveAcousticCoupling({
+      spec: optionBSpec,
+      pos: landPos,
+      groundH: 0,
+      probe: { enclosure: 0.9, ceilingCover: 1, wallCover: 1 },
+    });
+    expect(landState.caveGain).toBeGreaterThan(0.5);
+    expect(landState.enclosure).toBeGreaterThan(0.8);
+
+    // Wrecked hulk stays acoustically silent even with default atmosphere density.
+    const wreckedState = computeCaveAcousticCoupling({
+      spec: { ...base, condition: 'wrecked' },
+      pos: landPos,
+      groundH: 0,
+      probe: { enclosure: 0.9, ceilingCover: 1, wallCover: 1 },
+    });
+    expect(wreckedState.caveGain).toBe(0);
+    expect(wreckedState.dripActivity).toBe(0);
+
+    // Nullish pos/input guards never throw.
+    expect(
+      probeCaveEnclosure(
+        () => 1,
+        null as unknown as { ts0: number; s: number; u: number; h: number },
+      ),
+    ).toEqual({
+      enclosure: 0,
+      ceilingCover: 0,
+      wallCover: 0,
+    });
+    expect(
+      computeCaveAcousticCoupling(
+        null as unknown as Parameters<typeof computeCaveAcousticCoupling>[0],
+      ).caveGain,
+    ).toBe(0);
+
+    // Mixed-case wrecked condition silences acoustics and array spec returns 0 Option B pairs.
+    const mixedCaseWrecked = computeCaveAcousticCoupling({
+      spec: { ...base, condition: ' WRECKED ' as RingSpec['condition'] },
+      pos: landPos,
+      groundH: 0,
+      probe: { enclosure: 0.9, ceilingCover: 1, wallCover: 1 },
+    });
+    expect(mixedCaseWrecked.caveGain).toBe(0);
+    expect(resolveCaveOptionBPairs([] as never)).toBe(0);
+    expect(Number.isFinite(wrapCaveAbsS({ ts0: 1e305, s: 1e308 }, 12_000))).toBe(true);
+    expect(wrapCaveAbsS(null, 12_000)).toBe(0);
+
+    // Null pass entries, throwing baseHooks, -0 normalization, and ringKey cap are isolated cleanly.
+    const negZero = sanitizeUndergroundCavesState({ surfaceHeightM: -0, enclosure: -0 });
+    expect(Object.is(negZero.surfaceHeightM, 0)).toBe(true);
+    expect(Object.is(negZero.enclosure, 0)).toBe(true);
+
+    const posted: unknown[] = [];
+    const cappedSender = createUndergroundCavesSender({
+      postMessage: (m: unknown) => posted.push(m),
+      close: () => {},
+    } as unknown as MessagePort);
+    cappedSender.send('u'.repeat(MAX_UNDERGROUND_CAVES_RING_KEY_CHARS + 1), {
+      surfaceHeightM: 10,
+      enclosure: 0.5,
+    });
+    expect(posted.length).toBe(0);
+    cappedSender.close();
+
+    const { scope } = createFakeScope();
+    const isolatedHooks = attachUndergroundCavesRenderBridge(scope, {
+      onInit: () => {
+        throw new Error('init boom');
+      },
+      onRing: () => {
+        throw new Error('ring boom');
+      },
+      onPasses: () => {
+        throw new Error('passes boom');
+      },
+    });
+    expect(() => isolatedHooks.onInit?.({} as never)).not.toThrow();
+    expect(() => isolatedHooks.onRing?.(base)).not.toThrow();
+    expect(() =>
+      isolatedHooks.onPasses?.([null as never, createFakeUndergroundPass()], base),
+    ).not.toThrow();
   });
 });

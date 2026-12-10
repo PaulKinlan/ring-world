@@ -115,9 +115,10 @@ function dispatchDocEvent(
 
 function shouldHandleBeActive(params: Readonly<SurvivalAudioParams>, flagActive: boolean): boolean {
   if (!flagActive) return false;
-  const hasAir = params.airDensity > SURVIVAL_VACUUM_DENSITY;
   if (params.pressurized) return true;
-  if (hasAir && params.shelterEnclosure > 0.05) return true;
+  const hasAir = params.airDensity > SURVIVAL_VACUUM_DENSITY;
+  if (!hasAir) return false;
+  if (params.shelterEnclosure > 0.05) return true;
   const coldStress =
     clamp01((0.45 - params.warmth) * 1.8) * 0.85 + clamp01((0.35 - params.oxygen) * 2.2) * 0.9;
   return coldStress > 0.25;
@@ -131,27 +132,31 @@ function shouldHandleBeActive(params: Readonly<SurvivalAudioParams>, flagActive:
 export function createSurvivalAudioBridge(
   opts: CreateSurvivalAudioBridgeOptions = {},
 ): SurvivalAudioBridge {
-  const doc = opts.doc !== undefined ? opts.doc : typeof document !== 'undefined' ? document : null;
-  const win = opts.win !== undefined ? opts.win : typeof window !== 'undefined' ? window : null;
+  const safeOpts: CreateSurvivalAudioBridgeOptions =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
+  const doc =
+    safeOpts.doc !== undefined ? safeOpts.doc : typeof document !== 'undefined' ? document : null;
+  const win =
+    safeOpts.win !== undefined ? safeOpts.win : typeof window !== 'undefined' ? window : null;
   const AudioCtxCtor =
     typeof AudioContext !== 'undefined'
       ? AudioContext
       : (globalThis as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
   const enableAudio =
-    opts.enableAudio ?? (typeof AudioCtxCtor === 'function' || Boolean(opts.createAudio));
+    safeOpts.enableAudio ?? (typeof AudioCtxCtor === 'function' || Boolean(safeOpts.createAudio));
   const baseVolume =
-    opts.volume === undefined
+    safeOpts.volume === undefined
       ? DEFAULT_SURVIVAL_VOLUME
-      : clampFinite(opts.volume, 0, 2, DEFAULT_SURVIVAL_VOLUME);
+      : clampFinite(safeOpts.volume, 0, 2, DEFAULT_SURVIVAL_VOLUME);
 
-  let activeSpec: RingSpec | undefined = opts.spec;
+  let activeSpec: RingSpec | undefined = safeOpts.spec;
   let stopped = false;
   let gestureUnlocked = false;
   let audioStarted = false;
   let resumeAfterSwap = false;
   let ownedCtx: AudioContext | null = null;
   let handle: SurvivalAudioHandle | null = null;
-  let a11y: AudioA11yPreferences = readStoredAudioA11yPreferences(opts.storage);
+  let a11y: AudioA11yPreferences = readStoredAudioA11yPreferences(safeOpts.storage);
 
   const currentParams: SurvivalAudioParams = emptySurvivalAudioParams();
   currentParams.mono = a11y.monoAudio;
@@ -224,9 +229,9 @@ export function createSurvivalAudioBridge(
       onCue: emitCueEvents,
     };
 
-    if (opts.createAudio) {
+    if (safeOpts.createAudio) {
       try {
-        handle = opts.createAudio(activeSpec, startOpts);
+        handle = safeOpts.createAudio(activeSpec, startOpts);
       } catch {
         handle = null;
       }
@@ -307,7 +312,7 @@ export function createSurvivalAudioBridge(
       currentParams.mono = prefs.monoAudio;
       syncHandleState();
     },
-    { doc, storage: opts.storage },
+    { doc, storage: safeOpts.storage },
   );
 
   const onUserGesture = (): void => {
@@ -317,8 +322,15 @@ export function createSurvivalAudioBridge(
   };
 
   const gestureTarget = win ?? doc;
-  gestureTarget?.addEventListener?.('pointerdown', onUserGesture, { capture: true, passive: true });
-  gestureTarget?.addEventListener?.('keydown', onUserGesture, { capture: true, passive: true });
+  safeCall(() =>
+    gestureTarget?.addEventListener?.('pointerdown', onUserGesture, {
+      capture: true,
+      passive: true,
+    }),
+  );
+  safeCall(() =>
+    gestureTarget?.addEventListener?.('keydown', onUserGesture, { capture: true, passive: true }),
+  );
 
   return {
     isStarted: () => audioStarted && handle !== null,

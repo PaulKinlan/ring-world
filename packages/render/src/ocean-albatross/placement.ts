@@ -4,14 +4,20 @@
 // open-ring ocean swells, fjords, lagoons & coastal archipelagos. Concentric outward
 // wrap-safe `96 m` open-ocean grid (`h <= -2.0 m`, `~660 m` radius) with warm-frame `0`-probe
 // cell & AGL caches, zero per-frame heap allocations, strict O'Neill Option B glass window-strip
-// exclusion (`windowBandPairCount` + `isOneillWindowStrip`, normalizing even `6` & odd `3` bands,
+// exclusion (explicit even/odd `bands >= 2` or defaulted `ends: 'caps'` + `oneill-banded-v1`,
 // `1.5%` margin checked at cell center, orbit center & `±glideSpanM` so recessed `-8 m` glass
 // strips never spawn seabirds), and strict `0`-draw / `0`-`writeBuffer` skips on inactive,
 // night (`sunElevRad < 0.08`), arid/volcanic (`desert-dunes-v1`, `salt-flats-v1`, `mesa-buttes-v1`,
 // `volcanic-caldera-v1`, or `luminositySun < 0.25`), airless (`<= 0.02`), wrecked, high-altitude
 // (`AGL > 320 m`), no-ocean, or zero-viewport.
-import { floorMod, PASS_ORDER, type RingSpec, TILE_BASE_M } from '@arcward/core';
-import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
+import {
+  absS,
+  floorMod,
+  PASS_ORDER,
+  type RingPos,
+  type RingSpec,
+  TILE_BASE_M,
+} from '@arcward/core';
 import { syntheticHeightRaw } from '../terrain/synthetic.ts';
 
 /** Feature flag gating dynamic-soaring pelagic albatross. */
@@ -59,6 +65,9 @@ export const OCEAN_ALBATROSS_MIN_LUMINOSITY_SUN = 0.25;
 /** Fixed simulation timestamp (s) used when `prefers-reduced-motion` is active. */
 export const OCEAN_ALBATROSS_FROZEN_TIME_S = 19.6;
 
+/** WCAG-calm HDR linear radiance ceiling (`OA_HDR_CAP <= 0.48`). */
+export const OCEAN_ALBATROSS_HDR_CAP = 0.48;
+
 /** Extra mullion margin on O'Neill Option B window strips (fraction of circumferential period). */
 const ONEILL_WINDOW_MARGIN_FRAC = 0.015;
 
@@ -75,8 +84,10 @@ const PELAGIC_RICH_GENERATORS = new Set<string>([
   'ring-v1',
   'coral-atoll-v1',
   'alpine-fjord-v1',
+  'bioluminescent-fjords-v1',
   'glacial-lagoons-v1',
   'braided-delta-v1',
+  'archipelago-v1',
 ]);
 
 export type OceanAlbatrossSkipReason =
@@ -97,6 +108,8 @@ export interface OceanAlbatrossPassStats {
   lastCacheHit: boolean;
   lastSkippedReason: OceanAlbatrossSkipReason;
   lastBindGroupRebuilds: number;
+  lastUsedF16: boolean;
+  lastUploadedBytes: number;
 }
 
 /** Injectable signed bathymetry/terrain height sampler `(ring, absS, u) -> signedHeightM`. */
@@ -142,22 +155,51 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
 }
 
 /**
- * Returns true if circumferential position `absSM` lies inside (or within the mullion margin of)
- * a transparent O'Neill Option B glass window strip (`ends === 'caps' && bands >= 2`).
- * Handles both even (`bands: 6`) and odd (`bands: 3`) band counts cleanly via `windowBandPairCount`.
+ * Returns the number of alternating `(land, window)` band pairs on an O'Neill Option B cylinder:
+ * - Open rings (`ends !== 'caps'`) and Option A (`bands <= 1`) return `0`.
+ * - Explicit even `bands` (`6 -> 3`, `4 -> 2`, `2 -> 1`) and odd `bands` (`3 -> 3`) normalize cleanly.
+ * - Defaulted Option B (`ends === 'caps'` with omitted/non-finite `bands` and
+ *   `generator === 'oneill-banded-v1'`) returns `3` (`3L + 3W`).
  */
-export function isOceanAlbatrossInOneillWindow(ring: RingSpec, absSM: number): boolean {
-  const pairs = windowBandPairCount(ring);
-  if (pairs <= 0) return false;
+export function oceanAlbatrossOneillBandPairCount(ring: RingSpec | null | undefined): number {
+  if (ring?.ends !== 'caps') return 0;
+  if (typeof ring.bands === 'number' && Number.isFinite(ring.bands)) {
+    const rounded = Math.round(ring.bands);
+    if (rounded <= 1) return 0;
+    return rounded % 2 === 0 ? rounded / 2 : rounded;
+  }
+  return (ring.generator ?? '').trim().toLowerCase() === 'oneill-banded-v1' ? 3 : 0;
+}
+
+/**
+ * Returns true if circumferential position `absSM` lies inside (or within the mullion margin of)
+ * a transparent O'Neill Option B glass window strip (`bands >= 2` or defaulted `oneill-banded-v1`).
+ */
+export function isOceanAlbatrossInOneillWindow(
+  ring: RingSpec | null | undefined,
+  absSM: number,
+): boolean {
+  const pairs = oceanAlbatrossOneillBandPairCount(ring);
+  if (pairs <= 0 || !ring) return false;
   const C = ring.circumferenceM;
-  if (!Number.isFinite(C) || C <= 0) return false;
+  if (!Number.isFinite(C) || C <= 0 || !Number.isFinite(absSM)) return false;
   const sNorm = floorMod(absSM, C) / C;
   const margin = ONEILL_WINDOW_MARGIN_FRAC / pairs;
-  return (
-    isOneillWindowStrip(ring, sNorm) ||
-    isOneillWindowStrip(ring, floorMod(sNorm - margin, 1)) ||
-    isOneillWindowStrip(ring, floorMod(sNorm + margin, 1))
-  );
+  const isStrip = (sn: number): boolean => floorMod(floorMod(sn, 1) * pairs, 1) >= 0.5;
+  return isStrip(sNorm) || isStrip(sNorm - margin) || isStrip(sNorm + margin);
+}
+
+/**
+ * Multi-tile overload checking whether a `RingPos` (`ts0 * TILE_BASE_M + s`) falls in an O'Neill
+ * Option B glass window strip.
+ */
+export function isOceanAlbatrossPosInOneillWindow(
+  ring: RingSpec | null | undefined,
+  pos: RingPos,
+): boolean {
+  const rawAbsS = absS(pos);
+  if (!Number.isFinite(rawAbsS)) return false;
+  return isOceanAlbatrossInOneillWindow(ring, rawAbsS);
 }
 
 /**
@@ -169,13 +211,14 @@ export function oceanAlbatrossStaticSkipReason(
 ): OceanAlbatrossSkipReason {
   if (!enabled) return 'inactive';
   if (ring.condition === 'wrecked') return 'wrecked';
-  const airDensity = ring.atmosphere?.density ?? 1;
+  const airDensity = Number.isFinite(ring.atmosphere?.density) ? ring.atmosphere.density : 1;
   if (airDensity <= OCEAN_ALBATROSS_MIN_AIR_DENSITY) return 'airless';
-  const generatorId = ring.generator ?? '';
+  const generatorId = (ring.generator ?? '').trim().toLowerCase();
   if (ARID_VOLCANIC_GENERATORS.has(generatorId)) return 'arid-biome';
-  const lum = ring.star?.luminositySun ?? 1;
+  const lum = Number.isFinite(ring.star?.luminositySun) ? ring.star.luminositySun : 1;
   if (lum < OCEAN_ALBATROSS_MIN_LUMINOSITY_SUN) return 'arid-biome';
-  if (ring.oceanFraction <= 0.005) return 'no-ocean';
+  const oceanFrac = Number.isFinite(ring.oceanFraction) ? ring.oceanFraction : 0;
+  if (oceanFrac <= 0.005) return 'no-ocean';
   return 'none';
 }
 
@@ -316,7 +359,7 @@ function matchesCellCacheRing(scratch: OceanAlbatrossScratch, ring: RingSpec): b
     scratch.cacheCircM === ring.circumferenceM &&
     scratch.cacheWidthM === ring.widthM &&
     scratch.cacheEnds === (ring.ends ?? '') &&
-    scratch.cacheBands === (ring.bands ?? 0) &&
+    scratch.cacheBands === oceanAlbatrossOneillBandPairCount(ring) &&
     scratch.cacheGen === (ring.generator ?? '') &&
     scratch.cacheCond === (ring.condition ?? '')
   );
@@ -328,7 +371,7 @@ function matchesGroundCacheRing(scratch: OceanAlbatrossScratch, ring: RingSpec):
     scratch.cacheGroundCircM === ring.circumferenceM &&
     scratch.cacheGroundWidthM === ring.widthM &&
     scratch.cacheGroundEnds === (ring.ends ?? '') &&
-    scratch.cacheGroundBands === (ring.bands ?? 0) &&
+    scratch.cacheGroundBands === oceanAlbatrossOneillBandPairCount(ring) &&
     scratch.cacheGroundGen === (ring.generator ?? '') &&
     scratch.cacheGroundCond === (ring.condition ?? '')
   );
@@ -364,7 +407,7 @@ export function resolveOceanAlbatrossAglM(
     scratch.cacheGroundCircM = ring.circumferenceM;
     scratch.cacheGroundWidthM = ring.widthM;
     scratch.cacheGroundEnds = ring.ends ?? '';
-    scratch.cacheGroundBands = ring.bands ?? 0;
+    scratch.cacheGroundBands = oceanAlbatrossOneillBandPairCount(ring);
     scratch.cacheGroundGen = ring.generator ?? '';
     scratch.cacheGroundCond = ring.condition ?? '';
     scratch.cacheCamGroundValid = true;
@@ -392,7 +435,16 @@ export function packOceanAlbatrossInto(
     return writeOceanAlbatrossResult(scratch.result, 0, false, staticSkip);
   }
 
-  const aglM = resolveOceanAlbatrossAglM(ring, camAbsS, camU, camHM, scratch, heightSampler);
+  const safeCamAbsS = Number.isFinite(camAbsS) ? camAbsS : 0;
+  const safeCamU = Number.isFinite(camU) ? camU : 0;
+  const aglM = resolveOceanAlbatrossAglM(
+    ring,
+    safeCamAbsS,
+    safeCamU,
+    camHM,
+    scratch,
+    heightSampler,
+  );
   if (!Number.isFinite(aglM) || aglM > OCEAN_ALBATROSS_MAX_AGL_M) {
     return writeOceanAlbatrossResult(scratch.result, 0, true, 'high-altitude');
   }
@@ -404,9 +456,9 @@ export function packOceanAlbatrossInto(
 
   const cellsAround = Math.max(1, Math.round(circumferenceM / OCEAN_ALBATROSS_CELL_M));
   const actualCellS = circumferenceM / cellsAround;
-  const wrappedCamS = floorMod(camAbsS, circumferenceM);
+  const wrappedCamS = floorMod(safeCamAbsS, circumferenceM);
   const camCellS = Math.floor(wrappedCamS / actualCellS);
-  const camCellU = Math.floor(camU / OCEAN_ALBATROSS_CELL_M);
+  const camCellU = Math.floor(safeCamU / OCEAN_ALBATROSS_CELL_M);
 
   const cacheHit =
     scratch.cacheValid &&
@@ -419,7 +471,7 @@ export function packOceanAlbatrossInto(
     scratch.cacheCircM = ring.circumferenceM;
     scratch.cacheWidthM = ring.widthM;
     scratch.cacheEnds = ring.ends ?? '';
-    scratch.cacheBands = ring.bands ?? 0;
+    scratch.cacheBands = oceanAlbatrossOneillBandPairCount(ring);
     scratch.cacheGen = ring.generator ?? '';
     scratch.cacheCond = ring.condition ?? '';
     scratch.cacheCellS = camCellS;
@@ -431,7 +483,7 @@ export function packOceanAlbatrossInto(
     const uLimit = Math.max(0, halfWidthM - 90);
     const seedBig = (BigInt.asUintN(64, ring.seed) * 0x9e3779b97f4a7c15n) & MASK64;
     const probeStep = 18.0;
-    const genId = ring.generator ?? 'ring-v1';
+    const genId = (ring.generator ?? 'ring-v1').trim().toLowerCase();
     const isPelagicRich = PELAGIC_RICH_GENERATORS.has(genId) || genId === '';
     const spawnThreshold = isPelagicRich ? 0.68 : 0.5;
     const maxPerCell = isPelagicRich ? 3 : 2;
@@ -568,8 +620,8 @@ export function packOceanAlbatrossInto(
   for (let i = 0; i < scratch.recordCount; i++) {
     const rec = scratch.records[i];
     if (!rec) continue;
-    const ds = wrapDeltaS(camAbsS, rec.absS, circumferenceM);
-    const du = rec.u - camU;
+    const ds = wrapDeltaS(safeCamAbsS, rec.absS, circumferenceM);
+    const du = rec.u - safeCamU;
     const dSq = ds * ds + du * du;
     if (dSq > maxRSq) continue;
     scratch.sortIdx[candidateCount] = i;
@@ -611,8 +663,8 @@ export function packOceanAlbatrossInto(
     const idx = scratch.sortIdx[i] ?? 0;
     const rec = scratch.records[idx];
     if (!rec) continue;
-    const ds = wrapDeltaS(camAbsS, rec.absS, circumferenceM);
-    const du = rec.u - camU;
+    const ds = wrapDeltaS(safeCamAbsS, rec.absS, circumferenceM);
+    const du = rec.u - safeCamU;
     const dist = Math.sqrt(scratch.sortDistSq[i] ?? ds * ds + du * du);
     const nearFade = smoothstep(8.0, 22.0, dist);
     const farFade = 1.0 - smoothstep(maxR * 0.68, maxR, dist);

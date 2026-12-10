@@ -6,6 +6,7 @@ import type { RenderWorkerHooks } from '@arcward/render';
 import { ringKey } from '@arcward/ringspec';
 
 export const THERMAL_PLUMES_MAX_BRIDGE_ITEMS = 12;
+export const MAX_THERMAL_PLUMES_RING_KEY_CHARS = 256;
 
 export type ThermalPlumeKind = 'spire' | 'cascade' | 'waterfall' | 'terminator';
 
@@ -71,58 +72,80 @@ function takesThermalPlumes(pass: RenderPass): pass is ThermalPlumesPassTaker {
   );
 }
 
+function own<T extends object>(obj: T, key: string): unknown {
+  return Object.hasOwn(obj, key) ? (obj as Record<string, unknown>)[key] : undefined;
+}
+
+function normalizeRingKey(raw: unknown): RingKey | null {
+  if (typeof raw !== 'string') return null;
+  if (raw.length === 0 || raw.length > MAX_THERMAL_PLUMES_RING_KEY_CHARS) return null;
+  return raw;
+}
+
 function clampFinite(value: unknown, lo: number, hi: number, fallback: number): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
   const clamped = Math.min(Math.max(value, lo), hi);
   return clamped === 0 ? 0 : clamped;
 }
 
-function safeRingKey(spec: RingSpec): RingKey | null {
+function safeRingKey(spec: RingSpec | null | undefined): RingKey | null {
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return null;
   try {
-    return ringKey(spec);
+    return normalizeRingKey(ringKey(spec));
   } catch {
     return null;
   }
 }
 
+export function isThermalPlumesPortMessage(raw: unknown): raw is ThermalPlumesPortMessage {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+  const port = own(raw, 'port');
+  return (
+    own(raw, '__arcwardThermalPlumesPort') === true &&
+    Boolean(port) &&
+    typeof (port as MessagePort).addEventListener === 'function'
+  );
+}
+
 export function sanitizeThermalPlumeItem(raw: unknown): ThermalPlumeRenderInput | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const item = raw as Partial<ThermalPlumeRenderInput>;
-  const p = item.pos;
+  const p = own(raw, 'pos');
+  if (!p || typeof p !== 'object' || Array.isArray(p)) return null;
+  const ts0 = own(p, 'ts0');
+  const s = own(p, 's');
+  const u = own(p, 'u');
+  const h = own(p, 'h');
   if (
-    !p ||
-    typeof p !== 'object' ||
-    Array.isArray(p) ||
-    typeof p.ts0 !== 'number' ||
-    typeof p.s !== 'number' ||
-    typeof p.u !== 'number' ||
-    typeof p.h !== 'number' ||
-    !Number.isFinite(p.ts0) ||
-    !Number.isFinite(p.s) ||
-    !Number.isFinite(p.u) ||
-    !Number.isFinite(p.h)
+    typeof ts0 !== 'number' ||
+    typeof s !== 'number' ||
+    typeof u !== 'number' ||
+    typeof h !== 'number' ||
+    !Number.isFinite(ts0) ||
+    !Number.isFinite(s) ||
+    !Number.isFinite(u) ||
+    !Number.isFinite(h)
   ) {
     return null;
   }
+  const kindRaw = own(raw, 'kind');
   const kind: ThermalPlumeKind =
-    typeof item.kind === 'string' && Object.hasOwn(VALID_KINDS, item.kind)
-      ? (item.kind as ThermalPlumeKind)
+    typeof kindRaw === 'string' && Object.hasOwn(VALID_KINDS, kindRaw)
+      ? (kindRaw as ThermalPlumeKind)
       : 'spire';
+  const phaseRaw = own(raw, 'phaseOffset');
 
   return {
     pos: {
-      ts0: p.ts0 === 0 ? 0 : p.ts0,
-      s: p.s === 0 ? 0 : p.s,
-      u: p.u === 0 ? 0 : p.u,
-      h: p.h === 0 ? 0 : p.h,
+      ts0: ts0 === 0 ? 0 : ts0,
+      s: s === 0 ? 0 : s,
+      u: u === 0 ? 0 : u,
+      h: h === 0 ? 0 : h,
     },
-    radiusM: clampFinite(item.radiusM, 4, 600, 28),
-    heightM: clampFinite(item.heightM, 12, 2400, 160),
-    peakLiftMps: clampFinite(item.peakLiftMps, 0, 20, 0),
+    radiusM: clampFinite(own(raw, 'radiusM'), 4, 600, 28),
+    heightM: clampFinite(own(raw, 'heightM'), 12, 2400, 160),
+    peakLiftMps: clampFinite(own(raw, 'peakLiftMps'), 0, 20, 0),
     kind,
-    ...(item.phaseOffset !== undefined
-      ? { phaseOffset: clampFinite(item.phaseOffset, 0, 1, 0) }
-      : {}),
+    ...(phaseRaw !== undefined ? { phaseOffset: clampFinite(phaseRaw, 0, 1, 0) } : {}),
   };
 }
 
@@ -141,6 +164,8 @@ export function attachThermalPlumesRenderBridge(
   scope: Pick<WorkerScope, 'addEventListener'>,
   baseHooks: RenderWorkerHooks = {},
 ): RenderWorkerHooks {
+  const safeBase: RenderWorkerHooks =
+    baseHooks && typeof baseHooks === 'object' && !Array.isArray(baseHooks) ? baseHooks : {};
   let activePort: MessagePort | null = null;
   let activeRingKey: RingKey | null = null;
   let latestReducedMotion = false;
@@ -164,7 +189,11 @@ export function attachThermalPlumesRenderBridge(
         taker.setActive?.(active);
         taker.setPlumes(plumes);
       } catch (err) {
-        obs.error(err, { kind: 'render.thermal-plumes.set' });
+        try {
+          obs.error(err, { kind: 'render.thermal-plumes.set' });
+        } catch {
+          // Isolate telemetry failures inside bridge callbacks.
+        }
       }
     }
   };
@@ -179,24 +208,28 @@ export function attachThermalPlumesRenderBridge(
   };
 
   const onPortMessage = (ev: MessageEvent): void => {
-    const data = ev?.data as Partial<ThermalPlumesPortPayload> | null | undefined;
+    const data = ev?.data;
     if (!data || typeof data !== 'object' || Array.isArray(data)) return;
-    if (data.type === 'clear') {
-      if (typeof data.ringKey !== 'string' || latestBatch?.ringKey === data.ringKey) {
+    const msgType = own(data, 'type');
+    if (msgType === 'clear') {
+      const rawKey = own(data, 'ringKey');
+      let clearKey: RingKey | null = null;
+      if (rawKey !== undefined) {
+        clearKey = normalizeRingKey(rawKey);
+        if (!clearKey) return;
+      }
+      if (clearKey === null || latestBatch?.ringKey === clearKey) {
         latestBatch = null;
       }
-      if (
-        typeof data.ringKey !== 'string' ||
-        activeRingKey === null ||
-        data.ringKey === activeRingKey
-      ) {
+      if (clearKey === null || activeRingKey === null || clearKey === activeRingKey) {
         pushToTakers([], false, latestReducedMotion);
       }
       return;
     }
-    if (data.type === 'setReducedMotion') {
-      if (typeof data.reducedMotion === 'boolean') {
-        latestReducedMotion = data.reducedMotion;
+    if (msgType === 'setReducedMotion') {
+      const rm = own(data, 'reducedMotion');
+      if (typeof rm === 'boolean') {
+        latestReducedMotion = rm;
         for (const taker of takers) {
           try {
             taker.setReducedMotion?.(latestReducedMotion);
@@ -207,20 +240,18 @@ export function attachThermalPlumesRenderBridge(
       }
       return;
     }
-    if (
-      data.type === 'setPlumes' &&
-      typeof data.ringKey === 'string' &&
-      data.ringKey.length > 0 &&
-      Array.isArray(data.plumes)
-    ) {
-      const cleanPlumes = sanitizeThermalPlumeItems(data.plumes);
-      const cleanActive = data.active !== false;
-      if (typeof data.reducedMotion === 'boolean') {
-        latestReducedMotion = data.reducedMotion;
+    const cleanKey = normalizeRingKey(own(data, 'ringKey'));
+    const plumesRaw = own(data, 'plumes');
+    if (msgType === 'setPlumes' && cleanKey && Array.isArray(plumesRaw)) {
+      const cleanPlumes = sanitizeThermalPlumeItems(plumesRaw);
+      const cleanActive = own(data, 'active') !== false;
+      const rm = own(data, 'reducedMotion');
+      if (typeof rm === 'boolean') {
+        latestReducedMotion = rm;
       }
-      if (activeRingKey !== null && data.ringKey !== activeRingKey) return;
+      if (activeRingKey !== null && cleanKey !== activeRingKey) return;
       latestBatch = {
-        ringKey: data.ringKey,
+        ringKey: cleanKey,
         plumes: cleanPlumes,
         active: cleanActive,
       };
@@ -247,38 +278,51 @@ export function attachThermalPlumesRenderBridge(
     }
   };
 
-  scope.addEventListener('message', (ev: MessageEvent) => {
-    const msg = ev?.data as Partial<ThermalPlumesPortMessage> | null | undefined;
-    if (
-      msg &&
-      typeof msg === 'object' &&
-      !Array.isArray(msg) &&
-      Object.hasOwn(msg, '__arcwardThermalPlumesPort') &&
-      msg.__arcwardThermalPlumesPort === true &&
-      msg.port &&
-      typeof (msg.port as MessagePort).addEventListener === 'function'
-    ) {
-      bindPort(msg.port);
-    }
-  });
+  try {
+    scope?.addEventListener?.('message', (ev: MessageEvent) => {
+      if (isThermalPlumesPortMessage(ev?.data)) {
+        bindPort(ev.data.port);
+      }
+    });
+  } catch {
+    // Ignore malformed or read-only worker scopes.
+  }
 
-  const baseOnInit = baseHooks.onInit;
-  const baseOnRing = baseHooks.onRing;
-  const baseOnPasses = baseHooks.onPasses;
+  const baseOnInit = safeBase.onInit;
+  const baseOnRing = safeBase.onRing;
+  const baseOnPasses = safeBase.onPasses;
 
   return {
-    ...baseHooks,
-    ...(baseOnInit ? { onInit: (init) => baseOnInit(init) } : {}),
+    ...safeBase,
+    ...(baseOnInit
+      ? {
+          onInit: (init) => {
+            try {
+              baseOnInit(init);
+            } catch {
+              // Isolate downstream hook errors.
+            }
+          },
+        }
+      : {}),
     onRing(spec: RingSpec) {
       activeRingKey = safeRingKey(spec);
       replayActive();
-      baseOnRing?.(spec);
+      try {
+        baseOnRing?.(spec);
+      } catch {
+        // Isolate downstream hook errors.
+      }
     },
     onPasses(passes: readonly RenderPass[], spec: RingSpec) {
       activeRingKey = safeRingKey(spec);
       takers = Array.isArray(passes) ? passes.filter(takesThermalPlumes) : [];
       replayActive();
-      baseOnPasses?.(passes, spec);
+      try {
+        baseOnPasses?.(passes, spec);
+      } catch {
+        // Isolate downstream hook errors.
+      }
     },
   };
 }
@@ -288,7 +332,7 @@ export function createThermalPlumesSender(
 ): ThermalPlumesSender {
   let closed = false;
   const post = (payload: ThermalPlumesPortPayload): void => {
-    if (closed || !port) return;
+    if (closed || !port || typeof port.postMessage !== 'function') return;
     try {
       port.postMessage(payload);
     } catch {
@@ -297,25 +341,31 @@ export function createThermalPlumesSender(
   };
   return {
     send(key, plumes, opts) {
+      const cleanKey = normalizeRingKey(key);
+      if (!cleanKey) return;
+      const safeOpts = opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : undefined;
       post({
         type: 'setPlumes',
-        ringKey: key,
-        plumes,
-        active: opts?.active ?? true,
-        ...(opts?.reducedMotion !== undefined ? { reducedMotion: opts.reducedMotion } : {}),
+        ringKey: cleanKey,
+        plumes: sanitizeThermalPlumeItems(plumes),
+        active: safeOpts?.active ?? true,
+        ...(typeof safeOpts?.reducedMotion === 'boolean'
+          ? { reducedMotion: safeOpts.reducedMotion }
+          : {}),
       });
     },
     setReducedMotion(reduced) {
-      post({ type: 'setReducedMotion', reducedMotion: reduced });
+      post({ type: 'setReducedMotion', reducedMotion: Boolean(reduced) });
     },
     clear(key) {
-      post({ type: 'clear', ...(key ? { ringKey: key } : {}) });
+      const cleanKey = normalizeRingKey(key);
+      post({ type: 'clear', ...(cleanKey ? { ringKey: cleanKey } : {}) });
     },
     close() {
       if (closed) return;
       closed = true;
       try {
-        port?.close();
+        port?.close?.();
       } catch {
         // Ignore already-closed ports.
       }

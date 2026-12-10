@@ -15,27 +15,51 @@ export interface CliHabitatOptionBSpec {
   readonly generator?: string;
 }
 
-/** Resolves effective band count for a habitat spec (`6` for defaulted `oneill-banded-v1`, `1` for Option A / open rings). */
+export const MAX_CLI_OPTION_B_BANDS = 12;
+
+function asPlainSpec(raw: unknown): Record<string, unknown> | null {
+  return typeof raw === 'object' && raw !== null && !Array.isArray(raw)
+    ? (raw as Record<string, unknown>)
+    : null;
+}
+
+function ownSpecField(spec: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(spec, key) ? spec[key] : undefined;
+}
+
+/** Resolves effective band count for a habitat spec (`6` for defaulted `oneill-banded-v1`, `1` for Option A / open rings, capped at `12`). */
 export function resolveCliOptionBBands(spec: Readonly<CliHabitatOptionBSpec>): number {
-  if (spec.ends !== 'caps') return 1;
-  if (typeof spec.bands === 'number' && Number.isFinite(spec.bands) && spec.bands >= 1) {
-    return Math.floor(spec.bands);
+  const safeSpec = asPlainSpec(spec);
+  if (!safeSpec || ownSpecField(safeSpec, 'ends') !== 'caps') return 1;
+  const rawBands = ownSpecField(safeSpec, 'bands');
+  if (typeof rawBands === 'number' && Number.isFinite(rawBands)) {
+    if (rawBands < 2) return 1;
+    return Math.min(MAX_CLI_OPTION_B_BANDS, Math.floor(rawBands));
   }
-  if (spec.generator === 'oneill-banded-v1') return 6;
+  const rawGen = ownSpecField(safeSpec, 'generator');
+  const gen = typeof rawGen === 'string' ? rawGen.trim().toLowerCase() : '';
+  if (gen === 'oneill-banded-v1') return 6;
   return 1;
 }
 
 /** Resolves normalized Option B Land/Window pair count (`3` for even `6`, odd `3`, or defaulted `oneill-banded-v1`; `0` for continuous). */
 export function resolveCliOptionBPairCount(spec: Readonly<CliHabitatOptionBSpec>): number {
-  if (spec.ends !== 'caps') return 0;
+  const safeSpec = asPlainSpec(spec);
+  if (!safeSpec || ownSpecField(safeSpec, 'ends') !== 'caps') return 0;
   const bands = resolveCliOptionBBands(spec);
   if (bands <= 1) return 0;
   return bands % 2 === 0 ? bands / 2 : bands;
 }
 
+/** True whenever the habitat spec resolves to an Option B alternating Land/Window cylinder (`3L+3W`, etc.). */
+export function shouldAutoAvoidOptionBWindows(spec: Readonly<CliHabitatOptionBSpec>): boolean {
+  return resolveCliOptionBPairCount(spec) > 0;
+}
+
 /** Formats a crisp single-line Option B habitat strip label matching Remote MCP v10. */
 export function formatCliOptionBStripLabel(spec: Readonly<CliHabitatOptionBSpec>): string {
-  if (spec.ends !== 'caps') return 'Open Ring (continuous)';
+  const safeSpec = asPlainSpec(spec);
+  if (!safeSpec || ownSpecField(safeSpec, 'ends') !== 'caps') return 'Open Ring (continuous)';
   const pairs = resolveCliOptionBPairCount(spec);
   if (pairs > 0) return `Option B (${pairs}L+${pairs}W)`;
   return 'Cylinder (continuous)';

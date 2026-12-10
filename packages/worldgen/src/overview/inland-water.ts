@@ -40,6 +40,7 @@ import {
   applyInlandWaterBandWasm,
   markInlandWaterDirtyFromJs,
 } from './preview/wasm/index.ts';
+import { resolveOverviewOptionBBandPairs } from './profiles.ts';
 
 /** Share of a texel that lakes and rivers must cover for it to show as water. */
 export const OVERVIEW_WATER_COVER = 0.5;
@@ -78,6 +79,8 @@ export interface OverviewInlandWater {
   readonly rgb: readonly [number, number, number];
   readonly texelS: number;
   readonly texelU: number;
+  /** Option B alternating land/window pair count (`> 0` keeps glass window bays dry). */
+  readonly optionBBandPairs?: number;
 }
 
 function provinceIdAtIndex(periodS: number, startCol: number, index: number): number {
@@ -216,6 +219,7 @@ function makeOverviewInlandWater(
   width: number,
   height: number,
   rgb: readonly [number, number, number],
+  optionBBandPairs = 0,
 ): OverviewInlandWater {
   assertPositiveFinite('overviewInlandWater', 'circumferenceM', circumferenceM);
   assertPositiveFinite('overviewInlandWater', 'widthM', widthM);
@@ -242,6 +246,7 @@ function makeOverviewInlandWater(
     rgb,
     texelS: circumferenceM / width,
     texelU: widthM / height,
+    optionBBandPairs,
   };
 }
 
@@ -264,6 +269,7 @@ export function createOverviewInlandWater(
       Math.round(clamp(c[1], 0, 1) * 255),
       Math.round(clamp(c[2], 0, 1) * 255),
     ],
+    resolveOverviewOptionBBandPairs(ctx.spec),
   );
 }
 
@@ -284,6 +290,7 @@ export function createOverviewInlandWaterForSpec(
     width,
     height,
     waterRgbBytesFromContent(),
+    resolveOverviewOptionBBandPairs(spec),
   );
 }
 
@@ -685,13 +692,25 @@ export function applyInlandWater(
   if (yEnd <= yStart) return false;
   const need = OVERVIEW_WATER_COVER * w.texelS * w.texelU;
   if (!Number.isFinite(need) || need <= 0) return false;
-  const wasmChanged = applyInlandWaterBandWasm(w, band, r0, yStart, yEnd, need);
-  if (wasmChanged !== undefined) {
-    return wasmChanged;
+  const optionBBandPairs =
+    typeof w.optionBBandPairs === 'number' &&
+    Number.isFinite(w.optionBBandPairs) &&
+    w.optionBBandPairs > 0
+      ? Math.floor(w.optionBBandPairs)
+      : 0;
+  if (optionBBandPairs === 0) {
+    const wasmChanged = applyInlandWaterBandWasm(w, band, r0, yStart, yEnd, need);
+    if (wasmChanged !== undefined) {
+      return wasmChanged;
+    }
   }
+  const invWidth = 1 / w.width;
   let changed = false;
   for (let y = yStart; y < yEnd; y++) {
     for (let x = 0; x < w.width; x++) {
+      if (optionBBandPairs > 0 && floorMod((x + 0.5) * invWidth * optionBBandPairs, 1) >= 0.5) {
+        continue;
+      }
       const t = y * w.width + x;
       const cover = w.coverM2[t] as number;
       if (!(cover >= need)) continue;

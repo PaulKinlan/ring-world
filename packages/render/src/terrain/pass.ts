@@ -955,6 +955,22 @@ export const TERRAIN_SHADER_WGSL = buildTerrainShaderWgsl(false);
 /** `shader-f16` bounded shading/albedo composed terrain render/prepass WGSL. */
 export const TERRAIN_SHADER_F16_WGSL = buildTerrainShaderWgsl(true);
 
+/**
+ * Resolves O'Neill cylinder Option B window band pair count for terrain clipping:
+ * defaults omitted/non-finite `bands` on `ends === 'caps'` + trimmed lowercase
+ * `'oneill-banded-v1'` to `3` pairs (`3L+3W`), while keeping explicit Option A
+ * (`bands < 2 -> 0`) and open rings (`0`).
+ */
+export function terrainBandPairCount(ring: RingSpec | null | undefined): number {
+  if (ring?.ends !== 'caps') return 0;
+  const raw = ring.bands;
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    return raw >= 2 ? windowBandPairCount(ring) : 0;
+  }
+  const gen = typeof ring.generator === 'string' ? ring.generator.trim().toLowerCase() : '';
+  return gen === 'oneill-banded-v1' ? 3 : 0;
+}
+
 const MAX_SUPPRESS_FLAT_WATER_M = 1e20;
 
 function sanitizeSuppressFlatWaterM(distanceM: number | undefined): number {
@@ -1041,6 +1057,10 @@ export class TerrainPass implements RenderPass {
   readonly #instanceF32 = new Float32Array(this.#instanceBufData);
   readonly #instanceU32 = new Uint32Array(this.#instanceBufData);
   readonly #paramsData = new Float32Array(TERRAIN_PARAMS_FLOATS);
+  readonly #paramsU32 = new Uint32Array(this.#paramsData.buffer);
+  readonly #lastUploadedParamsU32 = new Uint32Array(TERRAIN_PARAMS_FLOATS);
+  #hasUploadedParams = false;
+  #lastParamsUploadedBytes = 0;
   readonly #camPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
   readonly #prevCamPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
   readonly #lookAheadScratch = createSelectScratch(64);
@@ -1255,6 +1275,16 @@ export class TerrainPass implements RenderPass {
     return this.#useShaderF16;
   }
 
+  /** Telemetry mirror of `usingF16` (`false` before `init`, after `destroy`, or on `f16 -> f32` fallback). */
+  get lastUsedF16(): boolean {
+    return this.#useShaderF16;
+  }
+
+  /** Byte count uploaded by the most recent `#paramsBuffer` flush (`0` when bit-identical). */
+  get lastParamsUploadedBytes(): number {
+    return this.#lastParamsUploadedBytes;
+  }
+
   /** Number of specialized render pipelines currently compiling asynchronously. */
   get pendingSpecializedPipelineCount(): number {
     return this.#pendingSpecPromises.size;
@@ -1443,12 +1473,32 @@ export class TerrainPass implements RenderPass {
       });
 
       // Build shared 65 x 65 grid + skirt buffers once.
+      const bufVertexCopyDst =
+        typeof GPUBufferUsage !== 'undefined'
+          ? GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST
+          : 0x0020 | 0x0008;
+      const bufIndexCopyDst =
+        typeof GPUBufferUsage !== 'undefined'
+          ? GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST
+          : 0x0010 | 0x0008;
+      const bufStorageCopyDst =
+        typeof GPUBufferUsage !== 'undefined'
+          ? GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
+          : 0x0080 | 0x0008;
+      const bufUniformCopyDst =
+        typeof GPUBufferUsage !== 'undefined'
+          ? GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
+          : 0x0040 | 0x0008;
+      const stageVertex = typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.VERTEX : 0x1;
+      const stageFragment = typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.FRAGMENT : 0x2;
+      const stageVertFrag = stageVertex | stageFragment;
+
       const mesh = buildTerrainGridMesh(TILE_QUADS);
       this.#indexCount = mesh.indexCount;
       this.#vertexBuffer = device.createBuffer({
         label: 'terrain grid vertices',
         size: mesh.vertices.byteLength,
-        usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+        usage: bufVertexCopyDst,
       });
       device.queue.writeBuffer(this.#vertexBuffer, 0, mesh.vertices);
 
@@ -1457,7 +1507,7 @@ export class TerrainPass implements RenderPass {
       this.#indexBuffer = device.createBuffer({
         label: 'terrain grid indices',
         size: idxBytes,
-        usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
+        usage: bufIndexCopyDst,
       });
       device.queue.writeBuffer(this.#indexBuffer, 0, mesh.indices);
 
@@ -1467,21 +1517,23 @@ export class TerrainPass implements RenderPass {
       this.#coarseIndexBuffer = device.createBuffer({
         label: 'terrain coarse grid indices',
         size: coarseIdxBytes,
-        usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
+        usage: bufIndexCopyDst,
       });
       device.queue.writeBuffer(this.#coarseIndexBuffer, 0, coarseIndices);
 
       this.#instanceBuffer = device.createBuffer({
         label: 'terrain tile instances',
         size: MAX_DRAW_TILES * TILE_INSTANCE_BYTES,
-        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+        usage: bufStorageCopyDst,
       });
 
       this.#paramsBuffer = device.createBuffer({
         label: 'terrain params',
         size: TERRAIN_PARAMS_BYTES,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        usage: bufUniformCopyDst,
       });
+      this.#hasUploadedParams = false;
+      this.#lastParamsUploadedBytes = 0;
       this.#uploadParams(ring);
 
       this.#bindGroupLayout = device.createBindGroupLayout({
@@ -1489,47 +1541,42 @@ export class TerrainPass implements RenderPass {
         entries: [
           {
             binding: 0,
-            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            visibility: stageVertFrag,
             buffer: { type: 'uniform' },
           },
           {
             binding: 1,
-            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            visibility: stageVertFrag,
             buffer: { type: 'uniform' },
           },
           {
             binding: 2,
-            visibility: GPUShaderStage.VERTEX,
+            visibility: stageVertex,
             buffer: { type: 'read-only-storage' },
           },
           {
             binding: 3,
-            visibility: GPUShaderStage.VERTEX,
+            visibility: stageVertex,
             texture: { sampleType: 'unfilterable-float', viewDimension: '2d-array' },
           },
           {
             binding: 4,
-            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            visibility: stageVertFrag,
             texture: { sampleType: 'float', viewDimension: '2d-array' },
           },
           {
             binding: 5,
-            visibility: GPUShaderStage.FRAGMENT,
+            visibility: stageFragment,
             texture: { sampleType: 'float', viewDimension: '2d-array' },
           },
           {
             binding: 6,
-            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            visibility: stageVertFrag,
             sampler: { type: 'filtering' },
           },
         ],
       });
 
-      const useF16 = Boolean(device.features?.has('shader-f16'));
-      const module = device.createShaderModule({
-        label: 'terrain',
-        code: useF16 ? TERRAIN_SHADER_F16_WGSL : TERRAIN_SHADER_WGSL,
-      });
       const prevShadows = this.#shadows;
       const shadows = ShadowResources.acquire(device);
       this.#shadows = shadows;
@@ -1556,128 +1603,156 @@ export class TerrainPass implements RenderPass {
           surfaces.bindGroupLayout,
         ],
       });
-      const vertexState: GPUVertexState = {
-        module,
-        entryPoint: 'vs',
-        buffers: [
-          {
-            arrayStride: GRID_VERTEX_STRIDE_BYTES,
-            attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x4' }],
-          },
-        ],
-      };
-      const prepassVertexState: GPUVertexState = { ...vertexState, entryPoint: 'vsPrepass' };
-      const prepassFarVertexState: GPUVertexState = { ...vertexState, entryPoint: 'vsPrepassFar' };
       const primitiveState = TERRAIN_PRIMITIVE_STATE;
 
-      const [
-        pipeline,
-        pipelineEqual,
-        pipelineSurfaces,
-        pipelineSurfacesEqual,
-        pipelineSurfacesFar,
-        pipelineSurfacesFarEqual,
-        prepassPipeline,
-        prepassFarPipeline,
-      ] = await Promise.all([
-        device.createRenderPipelineAsync({
+      const compileTerrainPipelines = async (shaderF16: boolean) => {
+        const mod = device.createShaderModule({
           label: 'terrain',
-          layout: pipelineLayout,
-          vertex: vertexState,
-          fragment: {
-            module,
-            entryPoint: 'fsM1',
-            targets: TERRAIN_COLOR_TARGETS,
-          },
-          primitive: primitiveState,
-          depthStencil: TERRAIN_DEPTH_GREATER,
-        }),
-        device.createRenderPipelineAsync({
-          label: 'terrain.equal',
-          layout: pipelineLayout,
-          vertex: vertexState,
-          fragment: {
-            module,
-            entryPoint: 'fsM1',
-            targets: TERRAIN_COLOR_TARGETS,
-          },
-          primitive: primitiveState,
-          depthStencil: TERRAIN_DEPTH_EQUAL,
-        }),
-        device.createRenderPipelineAsync({
-          label: 'terrain.surfaces',
-          layout: pipelineLayout,
-          vertex: vertexState,
-          fragment: {
-            module,
-            entryPoint: 'fs',
-            targets: TERRAIN_COLOR_TARGETS,
-          },
-          primitive: primitiveState,
-          depthStencil: TERRAIN_DEPTH_GREATER,
-        }),
-        device.createRenderPipelineAsync({
-          label: 'terrain.surfaces.equal',
-          layout: pipelineLayout,
-          vertex: vertexState,
-          fragment: {
-            module,
-            entryPoint: 'fs',
-            targets: TERRAIN_COLOR_TARGETS,
-          },
-          primitive: primitiveState,
-          depthStencil: TERRAIN_DEPTH_EQUAL,
-        }),
-        device.createRenderPipelineAsync({
-          label: 'terrain.surfaces.far',
-          layout: pipelineLayout,
-          vertex: vertexState,
-          fragment: {
-            module,
-            entryPoint: 'fsSurfacesFar',
-            targets: TERRAIN_COLOR_TARGETS,
-          },
-          primitive: primitiveState,
-          depthStencil: TERRAIN_DEPTH_GREATER,
-        }),
-        device.createRenderPipelineAsync({
-          label: 'terrain.surfaces.far.equal',
-          layout: pipelineLayout,
-          vertex: vertexState,
-          fragment: {
-            module,
-            entryPoint: 'fsSurfacesFar',
-            targets: TERRAIN_COLOR_TARGETS,
-          },
-          primitive: primitiveState,
-          depthStencil: TERRAIN_DEPTH_EQUAL,
-        }),
-        device.createRenderPipelineAsync({
-          label: 'terrain.prepass',
-          layout: pipelineLayout,
-          vertex: prepassVertexState,
-          fragment: {
-            module,
-            entryPoint: 'fsPrepass',
-            targets: TERRAIN_PREPASS_TARGETS,
-          },
-          primitive: primitiveState,
-          depthStencil: TERRAIN_DEPTH_GREATER,
-        }),
-        device.createRenderPipelineAsync({
-          label: 'terrain.prepass.far',
-          layout: pipelineLayout,
-          vertex: prepassFarVertexState,
-          fragment: {
-            module,
-            entryPoint: 'fsPrepassFar',
-            targets: TERRAIN_PREPASS_TARGETS,
-          },
-          primitive: primitiveState,
-          depthStencil: TERRAIN_DEPTH_GREATER,
-        }),
-      ]);
+          code: shaderF16 ? TERRAIN_SHADER_F16_WGSL : TERRAIN_SHADER_WGSL,
+        });
+        const vState: GPUVertexState = {
+          module: mod,
+          entryPoint: 'vs',
+          buffers: [
+            {
+              arrayStride: GRID_VERTEX_STRIDE_BYTES,
+              attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x4' }],
+            },
+          ],
+        };
+        const preVState: GPUVertexState = { ...vState, entryPoint: 'vsPrepass' };
+        const preFarVState: GPUVertexState = { ...vState, entryPoint: 'vsPrepassFar' };
+        const pipes = await Promise.all([
+          device.createRenderPipelineAsync({
+            label: 'terrain',
+            layout: pipelineLayout,
+            vertex: vState,
+            fragment: {
+              module: mod,
+              entryPoint: 'fsM1',
+              targets: TERRAIN_COLOR_TARGETS,
+            },
+            primitive: primitiveState,
+            depthStencil: TERRAIN_DEPTH_GREATER,
+          }),
+          device.createRenderPipelineAsync({
+            label: 'terrain.equal',
+            layout: pipelineLayout,
+            vertex: vState,
+            fragment: {
+              module: mod,
+              entryPoint: 'fsM1',
+              targets: TERRAIN_COLOR_TARGETS,
+            },
+            primitive: primitiveState,
+            depthStencil: TERRAIN_DEPTH_EQUAL,
+          }),
+          device.createRenderPipelineAsync({
+            label: 'terrain.surfaces',
+            layout: pipelineLayout,
+            vertex: vState,
+            fragment: {
+              module: mod,
+              entryPoint: 'fs',
+              targets: TERRAIN_COLOR_TARGETS,
+            },
+            primitive: primitiveState,
+            depthStencil: TERRAIN_DEPTH_GREATER,
+          }),
+          device.createRenderPipelineAsync({
+            label: 'terrain.surfaces.equal',
+            layout: pipelineLayout,
+            vertex: vState,
+            fragment: {
+              module: mod,
+              entryPoint: 'fs',
+              targets: TERRAIN_COLOR_TARGETS,
+            },
+            primitive: primitiveState,
+            depthStencil: TERRAIN_DEPTH_EQUAL,
+          }),
+          device.createRenderPipelineAsync({
+            label: 'terrain.surfaces.far',
+            layout: pipelineLayout,
+            vertex: vState,
+            fragment: {
+              module: mod,
+              entryPoint: 'fsSurfacesFar',
+              targets: TERRAIN_COLOR_TARGETS,
+            },
+            primitive: primitiveState,
+            depthStencil: TERRAIN_DEPTH_GREATER,
+          }),
+          device.createRenderPipelineAsync({
+            label: 'terrain.surfaces.far.equal',
+            layout: pipelineLayout,
+            vertex: vState,
+            fragment: {
+              module: mod,
+              entryPoint: 'fsSurfacesFar',
+              targets: TERRAIN_COLOR_TARGETS,
+            },
+            primitive: primitiveState,
+            depthStencil: TERRAIN_DEPTH_EQUAL,
+          }),
+          device.createRenderPipelineAsync({
+            label: 'terrain.prepass',
+            layout: pipelineLayout,
+            vertex: preVState,
+            fragment: {
+              module: mod,
+              entryPoint: 'fsPrepass',
+              targets: TERRAIN_PREPASS_TARGETS,
+            },
+            primitive: primitiveState,
+            depthStencil: TERRAIN_DEPTH_GREATER,
+          }),
+          device.createRenderPipelineAsync({
+            label: 'terrain.prepass.far',
+            layout: pipelineLayout,
+            vertex: preFarVState,
+            fragment: {
+              module: mod,
+              entryPoint: 'fsPrepassFar',
+              targets: TERRAIN_PREPASS_TARGETS,
+            },
+            primitive: primitiveState,
+            depthStencil: TERRAIN_DEPTH_GREATER,
+          }),
+        ]);
+        return { mod, vState, preVState, preFarVState, pipes };
+      };
+
+      const requestedF16 = Boolean(device.features?.has('shader-f16'));
+      let useF16 = requestedF16;
+      let compiled: Awaited<ReturnType<typeof compileTerrainPipelines>>;
+      if (requestedF16) {
+        try {
+          compiled = await compileTerrainPipelines(true);
+        } catch {
+          useF16 = false;
+          compiled = await compileTerrainPipelines(false);
+        }
+      } else {
+        compiled = await compileTerrainPipelines(false);
+      }
       if (token !== this.#initToken) return;
+      const {
+        mod: module,
+        vState: vertexState,
+        preVState: prepassVertexState,
+        preFarVState: prepassFarVertexState,
+        pipes: [
+          pipeline,
+          pipelineEqual,
+          pipelineSurfaces,
+          pipelineSurfacesEqual,
+          pipelineSurfacesFar,
+          pipelineSurfacesFarEqual,
+          prepassPipeline,
+          prepassFarPipeline,
+        ],
+      } = compiled;
       this.#useShaderF16 = useF16;
       this.#shaderModule = module;
       this.#pipelineLayout = pipelineLayout;
@@ -2342,14 +2417,14 @@ export class TerrainPass implements RenderPass {
     // large absolute camera u in float32 (preserves sub-mm precision even at u = 4e8 m).
     if (this.#paramsBuffer) {
       const halfW = ctx.ring.widthM * 0.5;
-      const bandPairs = windowBandPairCount(ctx.ring);
+      const bandPairs = terrainBandPairCount(ctx.ring);
       this.#paramsData[0] = -halfW - ctx.view.u;
       this.#paramsData[1] = halfW - ctx.view.u;
       this.#paramsData[2] = ctx.ring.rimWallHeightM;
       this.#paramsData[3] = WATER_LEVEL_M;
       this.#paramsData[10] = bandPairs;
       this.#paramsData[11] = bandPairs > 0 && C > 0 ? bandPairs / C : 0;
-      device.queue.writeBuffer(this.#paramsBuffer, 0, this.#paramsData);
+      this.#flushParams(device);
     }
 
     // Sort front-to-back by distanceM (allocation-free once warm) and partition into fine
@@ -2597,6 +2672,8 @@ export class TerrainPass implements RenderPass {
     this.#prepassPipeline = null;
     this.#prepassFarPipeline = null;
     this.#useShaderF16 = false;
+    this.#hasUploadedParams = false;
+    this.#lastParamsUploadedBytes = 0;
     this.#shaderModule = null;
     this.#pipelineLayout = null;
     this.#vertexState = null;
@@ -2747,7 +2824,7 @@ export class TerrainPass implements RenderPass {
 
   #uploadParams(ring: RingSpec): void {
     const halfW = ring.widthM * 0.5;
-    const bandPairs = windowBandPairCount(ring);
+    const bandPairs = terrainBandPairCount(ring);
     const circ = ring.circumferenceM;
     this.#paramsData[0] = -halfW;
     this.#paramsData[1] = halfW;
@@ -2756,8 +2833,35 @@ export class TerrainPass implements RenderPass {
     this.#paramsData[10] = bandPairs;
     this.#paramsData[11] =
       bandPairs > 0 && Number.isFinite(circ) && circ > 0 ? bandPairs / circ : 0;
-    if (this.#device && this.#paramsBuffer) {
-      this.#device.queue.writeBuffer(this.#paramsBuffer, 0, this.#paramsData);
+    if (this.#device) {
+      this.#flushParams(this.#device);
+    }
+  }
+
+  #flushParams(device: GPUDevice): void {
+    const paramsBuf = this.#paramsBuffer;
+    if (!paramsBuf) {
+      this.#lastParamsUploadedBytes = 0;
+      return;
+    }
+    const cur = this.#paramsU32;
+    const prev = this.#lastUploadedParamsU32;
+    let changed = !this.#hasUploadedParams;
+    if (!changed) {
+      for (let i = 0; i < cur.length; i++) {
+        if (cur[i] !== prev[i]) {
+          changed = true;
+          break;
+        }
+      }
+    }
+    if (changed) {
+      prev.set(cur);
+      this.#hasUploadedParams = true;
+      this.#lastParamsUploadedBytes = TERRAIN_PARAMS_BYTES;
+      device.queue.writeBuffer(paramsBuf, 0, this.#paramsData);
+    } else {
+      this.#lastParamsUploadedBytes = 0;
     }
   }
 

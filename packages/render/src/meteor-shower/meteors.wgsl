@@ -60,16 +60,27 @@ fn msWakeSparkHash(p: vec2<f32>) -> f32 {
 
 fn msSafeNorm3(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
   let len2 = dot(v, v);
-  if (len2 <= 1e-8) {
+  if (!(len2 > 1e-8 && len2 < 1e20)) {
     return fallback;
   }
   return v * inverseSqrt(len2);
 }
 
+fn clampMeteorShowerHdr(rgb: vec3<f32>, maxHdr: f32) -> vec3<f32> {
+  let safeCap = select(1.65, clamp(maxHdr, 0.2, 4.0), maxHdr > 0.0 && maxHdr < 1e6);
+  let safe = vec3<f32>(
+    select(0.0, rgb.x, rgb.x > 0.0 && rgb.x < 1e6),
+    select(0.0, rgb.y, rgb.y > 0.0 && rgb.y < 1e6),
+    select(0.0, rgb.z, rgb.z > 0.0 && rgb.z < 1e6),
+  );
+  let peak = max(safe.x, max(safe.y, safe.z));
+  return select(safe, safe * (safeCap / max(peak, 1e-6)), peak > safeCap);
+}
+
 @vertex
 fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOut {
   var out: VOut;
-  out.pos = vec4<f32>(0.0, 0.0, -1.0, 1.0);
+  out.pos = vec4<f32>(2.0, 2.0, 0.0, 1.0);
   out.uv = vec2<f32>(0.0);
   out.color = msvec3(msf16(0.0));
   out.phaseSeed = 0.0;
@@ -93,14 +104,15 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
   }
 
   let trailLen2 = dot(n.trail.xyz, n.trail.xyz);
-  if (trailLen2 <= 1e-8) {
+  if (!(trailLen2 > 1e-8 && trailLen2 < 1e20)) {
     return out;
   }
   let trailLen = sqrt(trailLen2);
-  let fwdDir = n.trail.xyz / trailLen;
+  let fwdDir = n.trail.xyz * inverseSqrt(trailLen2);
 
   let headRel = cylinderCamRelPos(n.base.x, n.base.y, n.base.z, frame.cameraRing.z, frame.ring.x);
-  if (dot(headRel, headRel) <= 1e-8) {
+  let headLen2 = dot(headRel, headRel);
+  if (!(headLen2 > 1e-8 && headLen2 < 1e20)) {
     return out;
   }
 
@@ -120,7 +132,7 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
 
   let axialRel = cylinderCamRelPos(pDs, pDu, pH, frame.cameraRing.z, frame.ring.x);
   let axialLen2 = dot(axialRel, axialRel);
-  if (axialLen2 <= 1e-8) {
+  if (!(axialLen2 > 1e-8 && axialLen2 < 1e20)) {
     return out;
   }
   let toCam = -axialRel * inverseSqrt(axialLen2);
@@ -140,7 +152,7 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
   let halfW = max(n.base.w, 1.0) * 0.5 * headBulge * (1.0 - 0.68 * vCoord);
   let worldPos = axialRel + side * (uCoord * halfW);
   let clip = frame.viewProj * vec4<f32>(worldPos, 1.0);
-  if (clip.w <= 1e-4) {
+  if (!(clip.w > 1e-4 && clip.w < 1e12)) {
     return out;
   }
 
@@ -154,8 +166,10 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
 
   out.pos = clip;
   out.uv = vec2<f32>(uCoord, vCoord);
-  let tintF = msvec3(msf16(ms.tint.r), msf16(ms.tint.g), msf16(ms.tint.b));
-  out.color = msPalette(n.attrs.x, vCoord) * tintF * msf16(intensity * glide * n.attrs.w);
+  let tintClamped = clamp(ms.tint.rgb, vec3<f32>(0.0), vec3<f32>(4.0));
+  let tintF = msvec3(msf16(tintClamped.r), msf16(tintClamped.g), msf16(tintClamped.b));
+  let colScale = clamp(intensity * glide * n.attrs.w, 0.0, 16.0);
+  out.color = msPalette(n.attrs.x, vCoord) * tintF * msf16(colScale);
   out.phaseSeed = n.attrs.z;
   return out;
 }
@@ -199,14 +213,8 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   }
 
   let strength = (coreProfile * tailFade + coreProfile * headGlow + wakeSpark) * 0.95;
-  var rgb = in.color * msf16(strength);
+  let rgb = vec3<f32>(in.color) * strength;
 
   // Hue-preserving HDR ceiling so bright bolide/plasma cores keep rich chromatic hue.
-  let hdrCap = max(0.2, ms.atmosphere.z);
-  let peak = f32(max(rgb.r, max(rgb.g, rgb.b)));
-  if (peak > hdrCap) {
-    rgb = rgb * msf16(hdrCap / peak);
-  }
-
-  return vec4<f32>(f32(rgb.r), f32(rgb.g), f32(rgb.b), 0.0);
+  return vec4<f32>(clampMeteorShowerHdr(rgb, ms.atmosphere.z), 0.0);
 }

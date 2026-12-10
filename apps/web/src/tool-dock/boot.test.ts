@@ -6,9 +6,33 @@ import {
 } from '@arcward/ui';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App } from '../app.ts';
-import { attachToolDock, buildFlagEnableUrl, buildToolDockItems } from './boot.ts';
+import {
+  attachToolDock,
+  buildFlagEnableUrl,
+  buildToolDockItems,
+  DEFAULT_TOOL_DOCK_CATALOG,
+} from './boot.ts';
 
 describe('tool-dock web bridge helpers', () => {
+  it('exposes Autopilot, Craft, Dig, Draw Markings, and Build Shelter with actionable usage hints', () => {
+    const byId = new Map(DEFAULT_TOOL_DOCK_CATALOG.map((e) => [e.id, e]));
+    expect(byId.get('flight-autopilot')?.description).toMatch(/Cruise.*Tour.*Terrain-Follow/i);
+    expect(byId.get('craft')?.description).toMatch(/Suit.*Flycycle.*Ship/i);
+    expect(byId.get('digging')?.description).toMatch(/Q/i);
+    expect(byId.get('world-markings')?.description).toMatch(/X/i);
+    expect(byId.get('building')?.description).toMatch(/Shift\+B/i);
+
+    const lazyIds = new Set(['digging', 'world-markings', 'building']);
+    const loadedIds = new Set(['digging']);
+    const items = buildToolDockItems([], DEFAULT_TOOL_DOCK_CATALOG, lazyIds, loadedIds);
+    expect(items.find((i) => i.id === 'digging')).toMatchObject({ active: true, badge: 'Open' });
+    expect(items.find((i) => i.id === 'world-markings')).toMatchObject({
+      active: false,
+      badge: 'Launch',
+    });
+    expect(items.find((i) => i.id === 'cairns')).toMatchObject({ active: false, badge: 'Enable' });
+  });
+
   it('appends flags without duplicates and strips matching no-<flag> opt-outs', () => {
     expect(buildFlagEnableUrl('https://arcward.app/r/amber', 'photo-mode')).toBe(
       '/r/amber?flags=photo-mode',
@@ -105,5 +129,127 @@ describe('attachToolDock lifecycle & routing', () => {
     // Teardown publishes dormant { active: false } cleanly.
     detach();
     expect(published.at(-1)).toEqual({ active: false, items: [] });
+  });
+
+  it('invokes in-page lazyLaunchers without page reload and refreshes badge state', async () => {
+    const docTarget = new EventTarget();
+    const fakeDoc = Object.assign(docTarget, {
+      body: new EventTarget(),
+      querySelector: () => null,
+    });
+    const fakeWin = { location: { href: 'https://arcward.app/r/solace' } };
+    globalThis.document = fakeDoc as unknown as Document;
+    globalThis.window = fakeWin as unknown as Window & typeof globalThis;
+
+    const published: ToolDockDetail[] = [];
+    docTarget.addEventListener(TOOL_DOCK_EVENT, (e) => {
+      published.push((e as CustomEvent<ToolDockDetail>).detail);
+    });
+
+    const loaded = new Set<string>();
+    const navigate = vi.fn();
+    const launchDig = vi.fn(async () => {
+      loaded.add('digging');
+      return true;
+    });
+
+    const app = {
+      flags: [],
+      started: Promise.resolve(true),
+    } as unknown as App;
+
+    const detach = attachToolDock(app, {
+      navigate,
+      lazyLaunchers: { digging: launchDig },
+      isLazyLoaded: (id) => loaded.has(id),
+    });
+    await app.started;
+    await Promise.resolve();
+
+    expect(published[0]?.items.find((i) => i.id === 'digging')).toMatchObject({
+      active: false,
+      badge: 'Launch',
+    });
+
+    docTarget.dispatchEvent(
+      new CustomEvent(TOOL_DOCK_ACTION_EVENT, {
+        detail: { id: 'digging', flag: 'digging', active: false },
+      }),
+    );
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(launchDig).toHaveBeenCalledOnce();
+    expect(navigate).not.toHaveBeenCalled();
+    expect(published.at(-1)?.items.find((i) => i.id === 'digging')).toMatchObject({
+      active: true,
+      badge: 'Open',
+    });
+
+    detach();
+  });
+
+  it('rejects prototype-inherited action details & lazyLaunchers, guards control-char/external flag URLs & isolates throwing hooks', async () => {
+    // Control-char flags & unsafe external fallback hrefs never produce protocol-relative or external URLs.
+    expect(buildFlagEnableUrl('https://evil.example/r/x', 'bad\x00flag')).toBe('/');
+    expect(buildFlagEnableUrl('//evil.example/r/x', 'photo-mode')).toBe('/r/x?flags=photo-mode');
+
+    const docTarget = new EventTarget();
+    const fakeDoc = Object.assign(docTarget, {
+      body: new EventTarget(),
+      querySelector: () => {
+        throw new Error('querySelector error');
+      },
+    });
+    const fakeWin = {
+      location: {
+        href: 'https://arcward.app/r/solace',
+        assign: vi.fn(),
+      },
+    };
+    globalThis.document = fakeDoc as unknown as Document;
+    globalThis.window = fakeWin as unknown as Window & typeof globalThis;
+
+    const navigate = vi.fn(() => {
+      throw new Error('nav throw');
+    });
+    const app = {
+      flags: [],
+      started: Promise.resolve(true),
+    } as unknown as App;
+
+    const detach = attachToolDock(app, {
+      navigate,
+      catalog: [
+        {
+          id: 'toString',
+          label: 'Proto Probe',
+          description: 'Verifies Object.hasOwn on lazyLaunchers',
+          category: 'settings',
+          flag: 'cairns',
+        },
+      ],
+      lazyLaunchers: {},
+      isLazyLoaded: () => {
+        throw new Error('probe throw');
+      },
+    });
+    await app.started;
+    await Promise.resolve();
+
+    // Prototype-inherited detail.id is ignored cleanly.
+    const protoDetail = Object.create({ id: 'toString', active: false });
+    docTarget.dispatchEvent(new CustomEvent(TOOL_DOCK_ACTION_EVENT, { detail: protoDetail }));
+    expect(navigate).not.toHaveBeenCalled();
+
+    // Own id: 'toString' must NOT call Object.prototype.toString as a lazyLauncher; falls through to isolated navigate.
+    expect(() =>
+      docTarget.dispatchEvent(
+        new CustomEvent(TOOL_DOCK_ACTION_EVENT, { detail: { id: 'toString', active: false } }),
+      ),
+    ).not.toThrow();
+    expect(navigate).toHaveBeenCalledWith('/r/solace?flags=cairns');
+
+    detach();
   });
 });

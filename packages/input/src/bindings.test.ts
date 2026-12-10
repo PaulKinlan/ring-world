@@ -89,5 +89,12 @@ describe('bindings', () => {
       jump: 'Space' as unknown as string[],
     });
     expect(fromBadAction.get(VIRTUAL_CODES.jump)).toEqual([ACTIONS.indexOf('jump')]);
+
+    // Inherited prototype arrays must not leak into compiled bindings.
+    const proto = { jump: ['KeyZ'] };
+    const inherited = Object.create(proto) as typeof defaultBindings;
+    const fromInherited = compileBindings(inherited);
+    expect(fromInherited.has('KeyZ')).toBe(false);
+    expect(fromInherited.get(VIRTUAL_CODES.jump)).toEqual([ACTIONS.indexOf('jump')]);
   });
 });

@@ -20,6 +20,7 @@ import {
   extractDirectorTelemetry,
   formatSoundMixerSnapshotText,
   getSoundMixerPreset,
+  isSoundMixerCleanViewActive,
   loadSoundMixerState,
   normalizeSoundMixerState,
   resolveSoundMixerGeneratorSoundscape,
@@ -99,10 +100,11 @@ body:where(:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ 
   outline-offset: 2px;
 }
 .aw-sm-panel {
+  box-sizing: border-box;
   pointer-events: auto;
   width: 308px;
-  max-width: calc(100vw - 28px);
-  max-height: calc(100vh - 180px);
+  max-width: calc(100dvw - 28px);
+  max-height: calc(100dvh - 180px);
   overflow-y: auto;
   border: 1px solid rgba(176, 222, 255, 0.34);
   border-radius: 12px;
@@ -301,6 +303,9 @@ body:where(:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ 
   font-size: 10px;
   padding: 2px 6px;
 }
+.aw-sm-chip[hidden] {
+  display: none;
+}
 .aw-sm-chip[data-active="true"] {
   border-color: rgba(134, 239, 172, 0.55);
   background: rgba(22, 163, 74, 0.24);
@@ -351,9 +356,25 @@ body:where(:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ 
   flex-wrap: wrap;
 }
 html.aw-clean .aw-sm-root,
+body.aw-clean .aw-sm-root,
+html:has(.aw-ui.aw-clean) .aw-sm-root,
 body:has(.aw-ui.aw-clean) .aw-sm-root,
 .aw-clean .aw-sm-root {
   display: none;
+}
+@media (max-width: 720px) {
+  .aw-sm-root {
+    right: 12px;
+    max-width: calc(100dvw - 24px);
+  }
+  .aw-sm-panel {
+    width: min(308px, calc(100dvw - 24px));
+  }
+  .aw-sm-pill,
+  .aw-sm-btn,
+  .aw-sm-preset-btn {
+    min-height: 36px;
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   .aw-sm-pill,
@@ -363,6 +384,9 @@ body:has(.aw-ui.aw-clean) .aw-sm-root,
   }
 }
 @media (forced-colors: active) {
+  .aw-sm-root {
+    forced-color-adjust: auto;
+  }
   .aw-sm-panel,
   .aw-sm-badge,
   .aw-sm-chip,
@@ -395,24 +419,32 @@ body:has(.aw-ui.aw-clean) .aw-sm-root,
     color: CanvasText;
   }
   .aw-sm-pill,
-  .aw-sm-pill:hover,
+  .aw-sm-pill:hover:not(:disabled),
   .aw-sm-pill:focus-visible,
   .aw-sm-btn,
-  .aw-sm-btn:hover,
+  .aw-sm-btn:hover:not(:disabled),
   .aw-sm-btn:focus-visible,
   .aw-sm-preset-btn,
-  .aw-sm-preset-btn:hover,
+  .aw-sm-preset-btn:hover:not(:disabled),
   .aw-sm-preset-btn:focus-visible {
     background: ButtonFace;
     color: ButtonText;
     border-color: ButtonText;
   }
+  .aw-sm-pill:disabled,
+  .aw-sm-btn:disabled,
+  .aw-sm-preset-btn:disabled {
+    background: ButtonFace;
+    color: GrayText;
+    border-color: GrayText;
+    opacity: 1;
+  }
   .aw-sm-btn[aria-pressed="true"],
-  .aw-sm-btn[aria-pressed="true"]:hover,
+  .aw-sm-btn[aria-pressed="true"]:hover:not(:disabled),
   .aw-sm-btn[aria-checked="true"],
-  .aw-sm-btn[aria-checked="true"]:hover,
+  .aw-sm-btn[aria-checked="true"]:hover:not(:disabled),
   .aw-sm-preset-btn[aria-pressed="true"],
-  .aw-sm-preset-btn[aria-pressed="true"]:hover {
+  .aw-sm-preset-btn[aria-pressed="true"]:hover:not(:disabled) {
     background: Highlight;
     color: HighlightText;
     border-color: Highlight;
@@ -523,19 +555,40 @@ function defaultStorage(win: Window | null): StorageLike | null {
  */
 export function attachSoundMixer(
   app: App,
-  opts: AttachSoundMixerOptions = {},
+  opts: AttachSoundMixerOptions | null = {},
 ): SoundMixerController {
-  const doc = opts.doc !== undefined ? opts.doc : typeof document !== 'undefined' ? document : null;
-  const win = opts.win !== undefined ? opts.win : typeof window !== 'undefined' ? window : null;
-  const storage = opts.storage !== undefined ? opts.storage : defaultStorage(win);
+  const safeOpts: AttachSoundMixerOptions =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
+  const doc =
+    Object.hasOwn(safeOpts, 'doc') && safeOpts.doc !== undefined
+      ? safeOpts.doc
+      : typeof document !== 'undefined'
+        ? document
+        : null;
+  const win =
+    Object.hasOwn(safeOpts, 'win') && safeOpts.win !== undefined
+      ? safeOpts.win
+      : typeof window !== 'undefined'
+        ? window
+        : null;
+  const storage =
+    Object.hasOwn(safeOpts, 'storage') && safeOpts.storage !== undefined
+      ? safeOpts.storage
+      : defaultStorage(win);
   const resolveDirector =
-    opts.resolveDirector ??
-    (() => {
-      if (!win) return null;
-      const hook = (win as unknown as Record<string, unknown>)[AUDIO_DIRECTOR_GLOBAL_KEY];
-      return hook && typeof hook === 'object' ? (hook as AudioDirectorBridgeLike) : null;
-    });
-  const shouldMount = opts.mountHud !== false && doc != null;
+    Object.hasOwn(safeOpts, 'resolveDirector') && typeof safeOpts.resolveDirector === 'function'
+      ? safeOpts.resolveDirector
+      : () => {
+          if (!win) return null;
+          const hook = (win as unknown as Record<string, unknown>)[AUDIO_DIRECTOR_GLOBAL_KEY];
+          return hook && typeof hook === 'object' ? (hook as AudioDirectorBridgeLike) : null;
+        };
+  const copyTextOpt =
+    Object.hasOwn(safeOpts, 'copyText') && typeof safeOpts.copyText === 'function'
+      ? safeOpts.copyText
+      : undefined;
+  const shouldMount =
+    (Object.hasOwn(safeOpts, 'mountHud') ? safeOpts.mountHud !== false : true) && doc != null;
 
   let stopped = false;
   let expanded = false;
@@ -648,6 +701,19 @@ export function attachSoundMixer(
       const el = chipEls.get(chip.id);
       if (!el) continue;
       el.dataset.active = String(chip.active);
+      const isOptionalChip =
+        chip.id === 'builders-gate' ||
+        chip.id === 'transit' ||
+        chip.id === 'soaring' ||
+        chip.id === 'excavation' ||
+        chip.id === 'cave-drip' ||
+        chip.id === 'aurora-choir' ||
+        chip.id === 'tidal-estuary' ||
+        chip.id === 'redwood-canopy' ||
+        chip.id === 'obsidian-steppe' ||
+        chip.id === 'coral-lagoon' ||
+        chip.id === 'salar-saltflats';
+      el.hidden = isOptionalChip && !chip.active;
       el.textContent = chip.id === 'mute' ? chip.label : `${chip.label}: ${chip.detail}`;
     }
     for (const preset of SOUND_MIXER_PRESETS) {
@@ -730,9 +796,9 @@ export function attachSoundMixer(
     if (stopped) return false;
     const text = getMixSnapshotText();
     let copied = false;
-    if (typeof opts.copyText === 'function') {
+    if (typeof copyTextOpt === 'function') {
       try {
-        await opts.copyText(text);
+        await copyTextOpt(text);
         copied = true;
       } catch {
         copied = false;
@@ -779,6 +845,7 @@ export function attachSoundMixer(
             copySnapshotBtn.textContent = 'Copy Mix Snapshot';
           }
         }, 1_800);
+        (copyResetTimer as unknown as { unref?: () => void }).unref?.();
       }
     }
     return copied;
@@ -841,7 +908,7 @@ export function attachSoundMixer(
     closeBtn.textContent = 'Close';
     closeBtn.addEventListener('click', () => {
       setExpanded(false);
-      if (!isCleanViewActive(doc)) pillBtn?.focus?.();
+      if (!isCleanViewActive(doc) && !isSoundMixerCleanViewActive(doc)) pillBtn?.focus?.();
     });
     head.appendChild(title);
     head.appendChild(closeBtn);
@@ -1009,11 +1076,11 @@ export function attachSoundMixer(
   const onWindowKeyDown = (ev: Event): void => {
     if (stopped) return;
     const keyEv = ev as KeyboardEvent;
-    if (expanded && shouldCloseSoundMixerOnEscape(keyEv, doc)) {
+    if (expanded && shouldCloseSoundMixerOnEscape(keyEv, doc, rootEl)) {
       keyEv.preventDefault?.();
       keyEv.stopPropagation?.();
       setExpanded(false);
-      if (!isCleanViewActive(doc)) pillBtn?.focus?.();
+      if (!isCleanViewActive(doc) && !isSoundMixerCleanViewActive(doc)) pillBtn?.focus?.();
       return;
     }
     if (!shouldToggleSoundMixer(keyEv, doc)) return;
@@ -1022,29 +1089,41 @@ export function attachSoundMixer(
   };
   win?.addEventListener?.('keydown', onWindowKeyDown, true);
 
+  const seenA11yEvents = new WeakSet<Event>();
   const onA11ySettings = (ev: Event): void => {
-    if (stopped || emittingA11y) return;
-    const detail = (
-      ev as CustomEvent<{
-        preferences?: { monoAudio?: unknown };
-        monoAudio?: unknown;
-      }>
-    ).detail;
+    if (stopped || emittingA11y || seenA11yEvents.has(ev)) return;
+    seenA11yEvents.add(ev);
+    const rawDetail = (ev as CustomEvent<unknown> | undefined)?.detail;
+    if (!rawDetail || typeof rawDetail !== 'object' || Array.isArray(rawDetail)) return;
+    const detail = rawDetail as Record<string, unknown>;
+    const rawPrefs = Object.hasOwn(detail, 'preferences') ? detail.preferences : undefined;
+    const prefsObj =
+      rawPrefs && typeof rawPrefs === 'object' && !Array.isArray(rawPrefs)
+        ? (rawPrefs as Record<string, unknown>)
+        : null;
+    const nestedMono = prefsObj && Object.hasOwn(prefsObj, 'monoAudio') ? prefsObj.monoAudio : null;
+    const directMono = Object.hasOwn(detail, 'monoAudio') ? detail.monoAudio : null;
     const nextMono =
-      typeof detail?.preferences?.monoAudio === 'boolean'
-        ? detail.preferences.monoAudio
-        : typeof detail?.monoAudio === 'boolean'
-          ? detail.monoAudio
+      typeof nestedMono === 'boolean'
+        ? nestedMono
+        : typeof directMono === 'boolean'
+          ? directMono
           : null;
     if (nextMono !== null && nextMono !== state.mono) {
       commitState({ ...state, mono: nextMono }, false);
     }
   };
-  doc?.addEventListener?.(A11Y_SETTINGS_EVENT_NAME, onA11ySettings);
-  doc?.addEventListener?.(A11Y_SETTINGS_CHANGE_EVENT_NAME, onA11ySettings);
+  doc?.addEventListener?.(A11Y_SETTINGS_EVENT_NAME, onA11ySettings, { passive: true });
+  doc?.addEventListener?.(A11Y_SETTINGS_CHANGE_EVENT_NAME, onA11ySettings, { passive: true });
+  if (win && win !== (doc as unknown)) {
+    win.addEventListener?.(A11Y_SETTINGS_EVENT_NAME, onA11ySettings, { passive: true });
+    win.addEventListener?.(A11Y_SETTINGS_CHANGE_EVENT_NAME, onA11ySettings, { passive: true });
+  }
 
+  const seenStatusEvents = new WeakSet<Event>();
   const onDirectorStatus = (ev: Event): void => {
-    if (stopped) return;
+    if (stopped || seenStatusEvents.has(ev)) return;
+    seenStatusEvents.add(ev);
     const detail = (ev as CustomEvent<Record<string, unknown>> | undefined)?.detail;
     if (detail && typeof detail === 'object' && !Array.isArray(detail)) {
       lastDirectorStatus = detail;
@@ -1053,7 +1132,10 @@ export function attachSoundMixer(
     applyToDirector(true);
     render();
   };
-  doc?.addEventListener?.(AUDIO_DIRECTOR_STATUS_EVENT_NAME, onDirectorStatus);
+  doc?.addEventListener?.(AUDIO_DIRECTOR_STATUS_EVENT_NAME, onDirectorStatus, { passive: true });
+  if (win && win !== (doc as unknown)) {
+    win.addEventListener?.(AUDIO_DIRECTOR_STATUS_EVENT_NAME, onDirectorStatus, { passive: true });
+  }
 
   const refreshHabitatStatus = (emitOnChange: boolean): void => {
     const nextStatus = classifySoundMixerHabitatStatus(app.spec, lastPose);
@@ -1159,8 +1241,13 @@ export function attachSoundMixer(
       safeCall(() => win?.removeEventListener?.('keydown', onWindowKeyDown, true));
       safeCall(() => doc?.removeEventListener?.(A11Y_SETTINGS_EVENT_NAME, onA11ySettings));
       safeCall(() => doc?.removeEventListener?.(A11Y_SETTINGS_CHANGE_EVENT_NAME, onA11ySettings));
+      safeCall(() => win?.removeEventListener?.(A11Y_SETTINGS_EVENT_NAME, onA11ySettings));
+      safeCall(() => win?.removeEventListener?.(A11Y_SETTINGS_CHANGE_EVENT_NAME, onA11ySettings));
       safeCall(() =>
         doc?.removeEventListener?.(AUDIO_DIRECTOR_STATUS_EVENT_NAME, onDirectorStatus),
+      );
+      safeCall(() =>
+        win?.removeEventListener?.(AUDIO_DIRECTOR_STATUS_EVENT_NAME, onDirectorStatus),
       );
       safeCall(() => rootEl?.removeEventListener?.('keydown', onRootKeyDown));
       safeCall(() => rootEl?.remove?.());

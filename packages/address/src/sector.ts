@@ -52,10 +52,15 @@ export function encodeSector(i: number, j: number): string {
   return `${numberToWord(i)}-${numberToWord(n * CHECK_LIMIT + check(i, n))}`;
 }
 
+// Longest valid sector name is 4*3 + 1 + 3*3 = 22 chars; cap early to avoid oversized lowercasing.
+const MAX_SECTOR_NAME_LENGTH = 32;
+
 /** Sector name to grid index, or null if it is not a valid name (bad syllables, out of range, or a failed check). */
 export function decodeSector(name: string): [number, number] | null {
   if (typeof name !== 'string') return null;
-  const parts = name.trim().toLowerCase().split('-');
+  const trimmed = name.trim();
+  if (trimmed.length === 0 || trimmed.length > MAX_SECTOR_NAME_LENGTH) return null;
+  const parts = trimmed.toLowerCase().split('-');
   if (parts.length !== 2) return null;
   const i = wordToNumber(parts[0] ?? '', MAX_I_SYLLABLES);
   const jc = wordToNumber(parts[1] ?? '', MAX_J_SYLLABLES);

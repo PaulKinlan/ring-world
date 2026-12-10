@@ -8,12 +8,25 @@
 // alpha cap, exact `0`-px `reducedMotion` freeze.
 
 struct OceanSpoutsParams {
-  // x: animTimeS (frozen when reducedMotion), y: motionScale (0 or 1), z: daylight [0, 1], w: unused
+  // x: animTimeS (frozen when reducedMotion), y: motionScale (0 or 1), z: daylight [0, 1], w: hdrCap
   timing: vec4<f32>,
   // xyz: unit sun direction (local frame), w: unused
   sunDir: vec4<f32>,
   // xyz: sunlit radiance tint (linear), w: unused
   sunTint: vec4<f32>,
+}
+
+const OS_HDR_CAP: f32 = 1.45;
+
+fn clampOceanSpoutHdr(rgb: vec3<f32>, capIn: f32) -> vec3<f32> {
+  let cap = select(OS_HDR_CAP, capIn, capIn == capIn && capIn > 0.0);
+  let r = select(0.0, rgb.x, rgb.x == rgb.x && rgb.x > 0.0);
+  let g = select(0.0, rgb.y, rgb.y == rgb.y && rgb.y > 0.0);
+  let b = select(0.0, rgb.z, rgb.z == rgb.z && rgb.z > 0.0);
+  let clean = vec3<f32>(r, g, b);
+  let peak = max(clean.x, max(clean.y, clean.z));
+  let scale = select(1.0, cap / peak, peak > cap);
+  return clean * scale;
 }
 
 struct OceanSpoutInstance {
@@ -72,7 +85,12 @@ fn vsOceanSpout(
   let viewDir = midPos / dist;
 
   // Algebraic Henyey-Greenstein forward Mie scatter toward sun (`g = 0.58`, zero power calls).
-  let sunDir = normalize(osParams.sunDir.xyz);
+  let sunLenSq = dot(osParams.sunDir.xyz, osParams.sunDir.xyz);
+  let sunDir = select(
+    vec3<f32>(0.0, 0.0, 1.0),
+    osParams.sunDir.xyz * inverseSqrt(max(sunLenSq, 1e-12)),
+    sunLenSq > 1e-12,
+  );
   let cosTheta = clamp(dot(viewDir, sunDir), -1.0, 1.0);
   let g = 0.58;
   let denom = 1.0 + g * g - 2.0 * g * cosTheta;
@@ -137,9 +155,17 @@ fn vsOceanSpout(
   let wrappedPhase = rawPhase - floor(rawPhase * (1.0 / phasePeriod)) * phasePeriod;
 
   out.clipPos = frame.viewProj * vec4<f32>(worldPos, 1.0);
-  out.uv = osvec2(quadUv);
-  out.traits = osvec4(vec4<f32>(kind, lifeU, hueSeed, distFade));
-  out.optics = osvec3(vec3<f32>(mieBoost, windLean, flukeScale));
+  out.uv = osvec2(clamp(quadUv, vec2<f32>(-1.0), vec2<f32>(1.0)));
+  out.traits = osvec4(
+    clamp(vec4<f32>(kind, lifeU, hueSeed, distFade), vec4<f32>(0.0), vec4<f32>(1.0)),
+  );
+  out.optics = osvec3(
+    vec3<f32>(
+      clamp(mieBoost, 0.0, 4.0),
+      clamp(windLean, -2.0, 2.0),
+      clamp(flukeScale, 0.0, 4.0),
+    ),
+  );
   out.animPhase = wrappedPhase;
   return out;
 }
@@ -162,8 +188,8 @@ fn fsOceanSpout(in: VsOut) -> @location(0) vec4<f32> {
   let windLean = optics.y;
   let flukeScale = optics.z;
   let animPhase = in.animPhase;
-  let lightLevel = osf16(0.20 + 0.80 * osParams.timing.z);
-  let sunTint = osvec3(osParams.sunTint.xyz);
+  let lightLevel = osf16(clamp(0.20 + 0.80 * osParams.timing.z, 0.0, 4.0));
+  let sunTint = osvec3(clamp(osParams.sunTint.xyz, vec3<f32>(0.0), vec3<f32>(64.0)));
 
   if (kind >= 0.5) {
     // Horizontal expanding pale-turquoise splash & foam ring on the ocean surface.
@@ -199,7 +225,8 @@ fn fsOceanSpout(in: VsOut) -> @location(0) vec4<f32> {
       clamp(osf16(ring1) * osf16(0.75) + osf16(0.2) * mieBoost, osf16(0.0), osf16(0.92)),
     );
     let alpha = clamp(osf16(foamMask * distFade * 0.44), osf16(0.0), osf16(0.46));
-    return vec4<f32>(vec3<f32>(rgb * alpha), f32(alpha));
+    let cappedRgb = clampOceanSpoutHdr(vec3<f32>(rgb), osParams.timing.w);
+    return vec4<f32>(cappedRgb * f32(alpha), f32(alpha));
   }
 
   // Upright quad (kind 0): V-shaped sunlit blow-spout mist plume + dark surfacing whale fluke.
@@ -276,9 +303,11 @@ fn fsOceanSpout(in: VsOut) -> @location(0) vec4<f32> {
   ) * lightLevel;
 
   // Composite dark wet fluke cleanly over/through the mist base (premultiplied alpha).
-  let mA = osf16(mistAlpha);
-  let fA = osf16(flukeAlpha);
-  let outRgb = flukeCol * fA + mistCol * mA * (osf16(1.0) - fA);
-  let outA = clamp(fA + mA * (osf16(1.0) - fA), osf16(0.0), osf16(0.94));
-  return vec4<f32>(vec3<f32>(outRgb), f32(outA));
+  let mA = f32(mistAlpha);
+  let fA = f32(flukeAlpha);
+  let safeMist = clampOceanSpoutHdr(vec3<f32>(mistCol), osParams.timing.w);
+  let safeFluke = clampOceanSpoutHdr(vec3<f32>(flukeCol), osParams.timing.w);
+  let outRgb = safeFluke * fA + safeMist * mA * (1.0 - fA);
+  let outA = clamp(fA + mA * (1.0 - fA), 0.0, 0.94);
+  return vec4<f32>(clampOceanSpoutHdr(outRgb, osParams.timing.w), outA);
 }

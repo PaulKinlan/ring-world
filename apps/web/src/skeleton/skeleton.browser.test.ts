@@ -165,6 +165,10 @@ const PLUMBING = [
   'no-render-hifi',
   'no-render-terrain',
   'no-render-atmosphere',
+  // Opt out of default-on procedural soundscape so `sk.flags` stays exact for plumbing tests.
+  'no-audio-soundscape',
+  // Default-on page flag (task lighter-graphics-offer, #4569); left out for the same reason.
+  'no-lighter-graphics-offer',
   // The skeleton's own hint and status line are what these tests read.
   'no-ui-onboarding-and-privacy',
   // A page flag that only acts on touch devices; left out so `sk.flags` is the link's.
@@ -616,7 +620,8 @@ describe('defaults', () => {
     expect(SKELETON_DEFAULT_FLAGS).toContain('render-terrain');
     expect(SKELETON_DEFAULT_FLAGS).toContain('render-hifi');
     expect(SKELETON_DEFAULT_FLAGS).toContain('ui-onboarding-and-privacy');
-  });
+    // About 20 s alone on a software GPU; the full web run shares the machine, so allow 90 s.
+  }, 90_000);
 
   it('leaves out its hint and status line with hud: false (bench screenshots, #275)', async () => {
     const canvas = document.createElement('canvas');

@@ -12,6 +12,7 @@ import {
   submitSharedEditOp,
 } from './store.ts';
 import {
+  checkSharedEditOpInput,
   SHARED_EDIT_COMPACTION_THRESHOLD,
   SHARED_EDIT_HOURLY_LIMIT_AGENT,
   SHARED_EDIT_HOURLY_LIMIT_HUMAN,
@@ -417,5 +418,46 @@ describe('Phase-3 authoritative shared digging & building edits (D1 migration + 
     } finally {
       close();
     }
+  });
+
+  it('rejects out-of-range RingPos coordinates that would overflow D1 chunk/region integers', () => {
+    const baseOp = {
+      kind: 'dig',
+      action: 'carve',
+      entityId: 'overflow-dig',
+      clientOpId: 'op-overflow',
+      authorId: 'guest:alice',
+      authorKind: 'human',
+      simTimeS: 5,
+      payload: {
+        pos: { ts0: 0, s: 10, u: 60, h: 10 },
+        radiusM: 1.0,
+        strength: 0.5,
+      },
+    };
+    for (const badPos of [
+      { ts0: 0x80000000, s: 10, u: 60, h: 10 },
+      { ts0: 0, s: 1e300, u: 60, h: 10 },
+      { ts0: 0, s: 10, u: 1e300, h: 10 },
+      { ts0: 0, s: 10, u: 60, h: 1e300 },
+    ]) {
+      const checked = checkSharedEditOpInput(
+        { ...baseOp, payload: { ...baseOp.payload, pos: badPos } },
+        SMALL_CIRC_M,
+      );
+      expect(checked.ok).toBe(false);
+    }
+
+    // Explicit null strength/yawDeg must be rejected (only undefined defaults), and NaN limiter bounds must not bypass quotas.
+    expect(
+      checkSharedEditOpInput(
+        { ...baseOp, payload: { ...baseOp.payload, strength: null } },
+        SMALL_CIRC_M,
+      ).ok,
+    ).toBe(false);
+    const nanLimiter = new HourlyEditRateLimiter(Number.NaN, Number.NaN, Number.NaN);
+    expect(nanLimiter.limitFor('human')).toBeGreaterThan(0);
+    expect(nanLimiter.limitFor('agent')).toBeGreaterThan(0);
+    expect(nanLimiter.allow('guest:nan-clock', 'human', Number.NaN)).toBe(true);
   });
 });

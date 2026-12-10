@@ -41,7 +41,7 @@ const REFRESH_MS = 500;
 
 const styleRefCounts = new WeakMap<Document, number>();
 
-const CSS = `
+export const ONEILL_CYLINDER_CSS = `
 .aw-oneill-pill {
   position: fixed;
   top: 64px;
@@ -67,10 +67,14 @@ const CSS = `
   display: none;
 }
 html.aw-clean .aw-oneill-pill,
+body.aw-clean .aw-oneill-pill,
 .aw-clean .aw-oneill-pill,
+.aw-ui.aw-clean .aw-oneill-pill,
 body:has(.aw-ui.aw-clean) .aw-oneill-pill,
 html.aw-clean .aw-oneill-popover,
+body.aw-clean .aw-oneill-popover,
 .aw-clean .aw-oneill-popover,
+.aw-ui.aw-clean .aw-oneill-popover,
 body:has(.aw-ui.aw-clean) .aw-oneill-popover {
   display: none;
 }
@@ -116,8 +120,9 @@ body:has(.aw-ui.aw-clean) .aw-oneill-popover {
   left: 50%;
   transform: translateX(-50%);
   z-index: 44;
-  width: min(460px, calc(100vw - 24px));
-  max-height: min(72vh, calc(100vh - 128px));
+  width: min(460px, calc(100dvw - 24px));
+  max-height: min(72dvh, calc(100dvh - 128px));
+  box-sizing: border-box;
   overflow-y: auto;
   overscroll-behavior: contain;
   padding: 12px 14px;
@@ -295,6 +300,27 @@ body:has(.aw-ui.aw-clean) .aw-oneill-popover {
   font-size: 11px;
   color: #c4dcf2;
 }
+@media (max-width: 680px) {
+  .aw-oneill-pill {
+    max-width: calc(100dvw - 20px);
+    overflow-x: auto;
+    box-sizing: border-box;
+  }
+  .aw-oneill-popover {
+    left: 10px;
+    right: 10px;
+    transform: none;
+    width: auto;
+    max-width: calc(100dvw - 20px);
+    max-height: calc(100dvh - 120px);
+  }
+  .aw-oneill-btn,
+  .aw-oneill-action,
+  .aw-oneill-link,
+  .aw-oneill-close {
+    min-height: 36px;
+  }
+}
 @media (forced-colors: active) {
   .aw-oneill-pill,
   .aw-oneill-popover,
@@ -402,7 +428,7 @@ function acquireStyle(doc: Document): () => void {
     if (!existing) {
       const style = doc.createElement('style');
       style.id = STYLE_ID;
-      style.textContent = CSS;
+      style.textContent = ONEILL_CYLINDER_CSS;
       doc.head.appendChild(style);
     }
   } catch {
@@ -486,9 +512,14 @@ function isOneillCleanViewActive(doc: Document | null | undefined): boolean {
   } catch {
     // Ignore stub errors.
   }
+  try {
+    if (doc.body?.classList?.contains('aw-clean')) return true;
+  } catch {
+    // Ignore stub errors.
+  }
   if (typeof doc.querySelector === 'function') {
     try {
-      if (doc.querySelector('.aw-ui.aw-clean') != null) return true;
+      if (doc.querySelector('.aw-ui.aw-clean, .aw-clean') != null) return true;
     } catch {
       // Ignore stub errors.
     }
@@ -641,6 +672,14 @@ export function attachOneillCylinder(
     }
   };
 
+  const isDocHidden = (): boolean => {
+    try {
+      return Boolean(doc?.hidden);
+    } catch {
+      return false;
+    }
+  };
+
   const stopRefreshLoop = (): void => {
     if (refreshTimer !== null) {
       clearInterval(refreshTimer);
@@ -649,10 +688,11 @@ export function attachOneillCylinder(
   };
 
   const startRefreshLoop = (): void => {
-    if (stopped || refreshTimer !== null) return;
+    if (stopped || isDocHidden() || refreshTimer !== null) return;
     refreshTimer = setInterval(() => {
-      if (!stopped && inspectorOpen) syncTelemetryDom();
+      if (!stopped && inspectorOpen && !isDocHidden()) syncTelemetryDom();
     }, REFRESH_MS);
+    (refreshTimer as unknown as { unref?: () => void }).unref?.();
   };
 
   const syncButtons = (): void => {
@@ -682,6 +722,12 @@ export function attachOneillCylinder(
 
   const applySelection = (next: CylinderSelection): void => {
     if (stopped || !app || typeof app !== 'object') return;
+    if (
+      next !== 'open' &&
+      !(typeof next === 'string' && Object.hasOwn(ONEILL_CYLINDER_PRESETS, next))
+    ) {
+      return;
+    }
     selection = next;
     lastWarpedPos = null;
     syncButtons();
@@ -1042,13 +1088,42 @@ export function attachOneillCylinder(
     }
   }
 
+  const onVisibilityChange = (): void => {
+    if (stopped) return;
+    if (isDocHidden()) {
+      stopRefreshLoop();
+    } else if (inspectorOpen) {
+      syncTelemetryDom();
+      startRefreshLoop();
+    }
+  };
+  if (doc && typeof doc.addEventListener === 'function') {
+    try {
+      doc.addEventListener('visibilitychange', onVisibilityChange);
+      removers.push(() => {
+        try {
+          doc.removeEventListener('visibilitychange', onVisibilityChange);
+        } catch {
+          // Isolate teardown errors.
+        }
+      });
+    } catch {
+      // Isolate non-standard document mocks.
+    }
+  }
+
   const started = app?.started;
   if (started && typeof started.then === 'function') {
-    void started.then((ok) => {
-      if (stopped || !ok) return;
-      if (!baseSpec && app.spec) baseSpec = app.spec;
-      if (selection !== 'open') applySelection(selection);
-    });
+    void started.then(
+      (ok) => {
+        if (stopped || !ok) return;
+        if (!baseSpec && app.spec) baseSpec = app.spec;
+        if (selection !== 'open') applySelection(selection);
+      },
+      () => {
+        // Isolate rejected app.started so it never produces an unhandled rejection.
+      },
+    );
   } else if (baseSpec && selection !== 'open') {
     applySelection(selection);
   }

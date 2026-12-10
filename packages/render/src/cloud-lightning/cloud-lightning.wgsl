@@ -40,6 +40,24 @@ struct VOut {
 @group(0) @binding(2) var<storage, read> cells: array<CloudLightningCell>;
 
 const CL_TAU: f32 = 6.28318530718;
+const CL_HDR_CAP: f32 = 0.34;
+
+fn clampCloudLightningHdr(rgb: vec3<f32>, cap: f32) -> vec3<f32> {
+  // Metal-3-fast-math-safe ordered-comparison guard: maps NaN/negative -> 0, +Inf -> safeCap,
+  // and scales high luminance uniformly to preserve violet-amber thunderhead hue.
+  let safeCap = select(CL_HDR_CAP, clamp(cap, 0.0, CL_HDR_CAP), (cap >= 0.0) & (cap <= 1e20));
+  let ok = (rgb >= vec3<f32>(0.0)) & (rgb <= vec3<f32>(1e20));
+  let safeRgb = select(
+    select(vec3<f32>(0.0), vec3<f32>(safeCap), rgb > vec3<f32>(1e20)),
+    rgb,
+    ok,
+  );
+  let peak = max(safeRgb.x, max(safeRgb.y, safeRgb.z));
+  if (peak <= safeCap) {
+    return safeRgb;
+  }
+  return safeRgb * (safeCap / max(peak, 1e-5));
+}
 
 @vertex
 fn vs(
@@ -108,6 +126,14 @@ fn vs(
   let swell = 0.24 + 0.76 * (0.64 * smoothA + 0.36 * smoothB);
   let swellGain = intensity * distFade * swell * cl.params.z;
 
+  var out: VOut;
+  if (!(swellGain > 0.002) || !(swellGain <= 1e20)) {
+    out.pos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+    out.uvSwellWarm = clvec4(clf16(0.0), clf16(0.0), clf16(0.0), clf16(0.0));
+    out.cellMeta = clvec4(clf16(0.0), clf16(0.0), clf16(0.0), clf16(0.0));
+    return out;
+  }
+
   // Gentle internal glow drift across the cloud deck (frozen under reducedMotion).
   let driftPhase = animT * min(freqHz * 0.65, cl.rangeParams.w) * CL_TAU + phaseRad;
   let lobeShift = lobeSkew * 0.22 * sin(driftPhase);
@@ -120,19 +146,18 @@ fn vs(
   );
   let effectiveWarm = clamp(warmMix * 0.72 + distNorm * 0.38, 0.0, 1.0);
 
-  var out: VOut;
   out.pos = frame.viewProj * vec4<f32>(camRel, 1.0);
   out.uvSwellWarm = clvec4(
     clf16(u),
     clf16(v),
-    clf16(swellGain),
+    clf16(clamp(swellGain, 0.0, 64.0)),
     clf16(effectiveWarm),
   );
   out.cellMeta = clvec4(
-    clf16(anvilBias),
-    clf16(lobeShift),
-    clf16(phaseRad),
-    clf16(distFade),
+    clf16(clamp(anvilBias, 0.0, 1.0)),
+    clf16(clamp(lobeShift, -1.0, 1.0)),
+    clf16(clamp(phaseRad, 0.0, CL_TAU)),
+    clf16(clamp(distFade, 0.0, 1.0)),
   );
   return out;
 }
@@ -148,7 +173,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let phaseRad = f32(in.cellMeta.z);
 
   if (swellGain <= 0.002) {
-    discard;
+    return vec4<f32>(0.0);
   }
 
   // Smooth quad-edge fade so billboard corners are completely invisible.
@@ -156,7 +181,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let edgeV = smoothstep(0.0, 0.18, v) * (1.0 - smoothstep(0.82, 1.0, v));
   let edgeMask = edgeU * edgeV;
   if (edgeMask <= 0.003) {
-    discard;
+    return vec4<f32>(0.0);
   }
 
   // 1) Primary deep intra-cloud sheet discharge core (soft elliptical cumulus bloom).
@@ -186,22 +211,34 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   // Broad internal sheet scatter diffusion (smooth cloud-diffused glow, never sharp strobing lines).
   let totalBloom = (coreSheet * 0.92 + subSheet * 0.42 + anvilShelf * 0.58) * cloudVeil * edgeMask;
   if (totalBloom <= 0.004) {
-    discard;
+    return vec4<f32>(0.0);
   }
 
   // Blend electric violet-blue core with warm-amber anvil/horizon heat-lightning scatter.
   let coreRatio = clamp(coreSheet / max(coreSheet + anvilShelf + 0.05, 0.05), 0.0, 1.0);
-  let anvilTint = mix(cl.violetColor.rgb, cl.amberColor.rgb, warmMix);
-  let coreTint = mix(cl.violetColor.rgb, vec3<f32>(0.86, 0.88, 1.0), 0.38 * coreRatio);
+  let violetOk = (cl.violetColor.rgb >= vec3<f32>(0.0)) & (cl.violetColor.rgb <= vec3<f32>(1e20));
+  let amberOk = (cl.amberColor.rgb >= vec3<f32>(0.0)) & (cl.amberColor.rgb <= vec3<f32>(1e20));
+  let safeViolet = select(
+    vec3<f32>(0.56, 0.62, 1.0),
+    clamp(cl.violetColor.rgb, vec3<f32>(0.0), vec3<f32>(16.0)),
+    violetOk,
+  );
+  let safeAmber = select(
+    vec3<f32>(1.0, 0.68, 0.36),
+    clamp(cl.amberColor.rgb, vec3<f32>(0.0), vec3<f32>(16.0)),
+    amberOk,
+  );
+  let anvilTint = mix(safeViolet, safeAmber, warmMix);
+  let coreTint = mix(safeViolet, vec3<f32>(0.86, 0.88, 1.0), 0.38 * coreRatio);
   let baseRgb = mix(anvilTint, coreTint, coreRatio * 0.72);
 
-  // WCAG-calm additive HDR luminance strictly clamped <= hdrCap (0.34).
+  // WCAG-calm additive HDR luminance strictly clamped <= hdrCap (0.34), preserving hue.
   let rawRgb = baseRgb * totalBloom * swellGain * 0.68;
-  let clampedRgb = min(rawRgb, vec3<f32>(cl.params.y));
+  let clampedRgb = clampCloudLightningHdr(rawRgb, cl.params.y);
 
   let maxCh = max(clampedRgb.r, max(clampedRgb.g, clampedRgb.b));
   if (maxCh <= 0.0015) {
-    discard;
+    return vec4<f32>(0.0);
   }
 
   return vec4<f32>(clampedRgb, 0.0);

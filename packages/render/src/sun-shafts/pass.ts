@@ -52,6 +52,9 @@ export function buildSunShaftsShaderWgsl(useF16: boolean): string {
   return `enable f16;\n${SUN_SHAFTS_SHADER_WGSL.replace(SUN_SHAFTS_F32_ALIASES, SUN_SHAFTS_F16_ALIASES)}`;
 }
 
+/** Full composed `shader-f16` WGSL source for `SunShaftsPass`. */
+export const SUN_SHAFTS_SHADER_F16_WGSL = buildSunShaftsShaderWgsl(true);
+
 function safeDestroy(resource: { destroy(): void } | null | undefined): void {
   if (!resource) return;
   try {
@@ -86,9 +89,17 @@ export class SunShaftsPass implements RenderPass {
   #override: SunShaftsDebugOverride | null = null;
   #frameCounter = 0;
   #destroyed = false;
+  #usedF16 = false;
 
   // Pre-allocated CPU scratch (zero per-frame heap allocations).
   readonly #uniforms = new Float32Array(SUN_SHAFTS_UNIFORM_FLOATS);
+  readonly #uniformWords = new Uint32Array(
+    this.#uniforms.buffer,
+    this.#uniforms.byteOffset,
+    SUN_SHAFTS_UNIFORM_FLOATS,
+  );
+  readonly #lastUploadedUniformWords = new Uint32Array(SUN_SHAFTS_UNIFORM_FLOATS);
+  #hasUploadedUniforms = false;
   readonly #scratch = createSunShaftsScratch();
   readonly #colorAttachment: GPURenderPassColorAttachment = {
     view: undefined as unknown as GPUTextureView,
@@ -108,9 +119,23 @@ export class SunShaftsPass implements RenderPass {
   lastCoalesced = false;
   /** Whether the last active draw used the `SS_SUN_IN_BOUNDS` specialized pipeline. */
   lastSunInBounds = false;
+  /** Uniform bytes written to GPU on the last frame (`0` when bit-exact unchanged). */
+  lastUploadedBytes = 0;
 
   constructor(opts: SunShaftsPassOptions = {}) {
     this.#reducedMotion = Boolean(opts.reducedMotion);
+  }
+
+  get reducedMotion(): boolean {
+    return this.#reducedMotion;
+  }
+
+  get usedF16(): boolean {
+    return this.#usedF16;
+  }
+
+  get usingF16(): boolean {
+    return this.#usedF16;
   }
 
   /** Freezes temporal IGN dither phase when `true` (`0`-byte diff across frames). */
@@ -132,11 +157,6 @@ export class SunShaftsPass implements RenderPass {
 
     let paramsBuffer: GPUBuffer | null = null;
     try {
-      const useF16 = device.features?.has('shader-f16') ?? false;
-      const module = device.createShaderModule({
-        label: 'sun-shafts',
-        code: buildSunShaftsShaderWgsl(useF16),
-      });
       const layout = device.createBindGroupLayout({
         label: 'sun-shafts',
         entries: [
@@ -165,36 +185,60 @@ export class SunShaftsPass implements RenderPass {
           alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
         },
       };
-      const generalDesc: GPURenderPipelineDescriptor = {
-        label: 'sun-shafts',
-        layout: pipelineLayout,
-        vertex: { module, entryPoint: 'vs' },
-        fragment: {
-          module,
-          entryPoint: 'fs',
-          constants: { SS_SUN_IN_BOUNDS: 0 },
-          targets: [colorTarget],
-        },
-        primitive: { topology: 'triangle-list' },
-      };
-      const inBoundsDesc: GPURenderPipelineDescriptor = {
-        label: 'sun-shafts-in-bounds',
-        layout: pipelineLayout,
-        vertex: { module, entryPoint: 'vs' },
-        fragment: {
-          module,
-          entryPoint: 'fs',
-          constants: { SS_SUN_IN_BOUNDS: 1 },
-          targets: [colorTarget],
-        },
-        primitive: { topology: 'triangle-list' },
-      };
       const isCancelled = () => this.#initToken !== token || this.#destroyed;
-      const [pipelines, inBoundsPipelines] = await Promise.all([
-        createSharedColorPipelines(device, generalDesc, isCancelled),
-        createSharedColorPipelines(device, inBoundsDesc, isCancelled),
-      ]);
-      if (!pipelines || !inBoundsPipelines || isCancelled()) {
+      const compileAll = async (enableF16: boolean) => {
+        const module = device.createShaderModule({
+          label: enableF16 ? 'sun-shafts-f16' : 'sun-shafts',
+          code: buildSunShaftsShaderWgsl(enableF16),
+        });
+        const generalDesc: GPURenderPipelineDescriptor = {
+          label: 'sun-shafts',
+          layout: pipelineLayout,
+          vertex: { module, entryPoint: 'vs' },
+          fragment: {
+            module,
+            entryPoint: 'fs',
+            constants: { SS_SUN_IN_BOUNDS: 0 },
+            targets: [colorTarget],
+          },
+          primitive: { topology: 'triangle-list' },
+        };
+        const inBoundsDesc: GPURenderPipelineDescriptor = {
+          label: 'sun-shafts-in-bounds',
+          layout: pipelineLayout,
+          vertex: { module, entryPoint: 'vs' },
+          fragment: {
+            module,
+            entryPoint: 'fs',
+            constants: { SS_SUN_IN_BOUNDS: 1 },
+            targets: [colorTarget],
+          },
+          primitive: { topology: 'triangle-list' },
+        };
+        const [pipelines, inBoundsPipelines] = await Promise.all([
+          createSharedColorPipelines(device, generalDesc, isCancelled),
+          createSharedColorPipelines(device, inBoundsDesc, isCancelled),
+        ]);
+        if (!pipelines || !inBoundsPipelines || isCancelled()) {
+          return null;
+        }
+        return { pipelines, inBoundsPipelines };
+      };
+
+      let useF16 = device.features?.has?.('shader-f16') === true;
+      let compiled: Awaited<ReturnType<typeof compileAll>> = null;
+      if (useF16) {
+        try {
+          compiled = await compileAll(true);
+        } catch {
+          if (isCancelled()) return;
+          useF16 = false;
+          compiled = await compileAll(false);
+        }
+      } else {
+        compiled = await compileAll(false);
+      }
+      if (!compiled || isCancelled()) {
         return;
       }
 
@@ -203,14 +247,20 @@ export class SunShaftsPass implements RenderPass {
         size: SUN_SHAFTS_UNIFORM_BYTES,
         usage: BUFFER_USAGE_UNIFORM | BUFFER_USAGE_COPY_DST,
       });
+      if (isCancelled()) {
+        safeDestroy(paramsBuffer);
+        return;
+      }
 
       this.#device = device;
       this.#layout = layout;
-      this.#pipeline = pipelines.depthless;
-      this.#readOnlyDepthPipeline = pipelines.readOnlyDepth;
-      this.#inBoundsPipeline = inBoundsPipelines.depthless;
-      this.#inBoundsReadOnlyDepthPipeline = inBoundsPipelines.readOnlyDepth;
+      this.#pipeline = compiled.pipelines.depthless;
+      this.#readOnlyDepthPipeline = compiled.pipelines.readOnlyDepth;
+      this.#inBoundsPipeline = compiled.inBoundsPipelines.depthless;
+      this.#inBoundsReadOnlyDepthPipeline = compiled.inBoundsPipelines.readOnlyDepth;
       this.#paramsBuffer = paramsBuffer;
+      this.#usedF16 = useF16;
+      this.#hasUploadedUniforms = false;
     } catch (err) {
       safeDestroy(paramsBuffer);
       if (this.#initToken === token) {
@@ -228,27 +278,37 @@ export class SunShaftsPass implements RenderPass {
     this.lastDrawCalls = 0;
     this.lastCoalesced = false;
     this.lastSunInBounds = false;
+    this.lastUploadedBytes = 0;
     const device = this.#device;
     const pipeline = this.#pipeline;
+    const layout = this.#layout;
     const paramsBuffer = this.#paramsBuffer;
     const ring = this.#ring;
+    const hifiCtx = ctx as HifiFrameContext | undefined;
+    const shared = hifiCtx?.sharedColorPass;
+    const hasSharedCandidate = Boolean(shared?.encoder);
+    const hasStandalone = Boolean(
+      ctx?.colorView && ctx.encoder && typeof ctx.encoder.beginRenderPass === 'function',
+    );
     if (
       this.#destroyed ||
       !device ||
       !pipeline ||
+      !layout ||
       !paramsBuffer ||
       !ring ||
       !ctx?.view ||
       !ctx.frameUniforms ||
-      !ctx.colorView ||
       !ctx.depthView ||
-      !ctx.encoder
+      (!hasSharedCandidate && !hasStandalone)
     ) {
       this.lastSkipReason = 'uninitialized';
       return;
     }
 
-    const timeS = ctx.timeS ?? ctx.view.timeS;
+    const timeS = this.#reducedMotion
+      ? (ctx.view.timeS ?? ctx.timeS)
+      : (ctx.timeS ?? ctx.view.timeS);
     if (
       !Number.isFinite(timeS) ||
       !Number.isFinite(ctx.view.ts0) ||
@@ -270,9 +330,8 @@ export class SunShaftsPass implements RenderPass {
       return;
     }
 
-    const hifiCtx = ctx as HifiFrameContext;
-    const targetW = hifiCtx.targets?.internalWidth;
-    const targetH = hifiCtx.targets?.internalHeight;
+    const targetW = hifiCtx?.targets?.internalWidth;
+    const targetH = hifiCtx?.targets?.internalHeight;
     const rawW =
       targetW !== undefined && Number.isFinite(targetW) && targetW >= 1 ? targetW : ctx.width;
     const rawH =
@@ -307,23 +366,53 @@ export class SunShaftsPass implements RenderPass {
       return;
     }
 
-    device.queue.writeBuffer(
-      paramsBuffer,
-      0,
-      this.#uniforms.buffer,
-      this.#uniforms.byteOffset,
-      SUN_SHAFTS_UNIFORM_BYTES,
+    const useInBounds = packed.sunInBounds && this.#inBoundsPipeline !== null;
+    const activePipeline = useInBounds ? (this.#inBoundsPipeline as GPURenderPipeline) : pipeline;
+    const activeReadOnlyDepthPipeline =
+      useInBounds && this.#inBoundsReadOnlyDepthPipeline
+        ? this.#inBoundsReadOnlyDepthPipeline
+        : this.#readOnlyDepthPipeline;
+    const sharedPipe = resolveSharedColorPipeline(
+      shared,
+      activePipeline,
+      activeReadOnlyDepthPipeline,
     );
+    const canCoalesce = Boolean(shared?.encoder && sharedPipe);
+    if (!canCoalesce && !hasStandalone) {
+      this.lastSkipReason = 'uninitialized';
+      return;
+    }
+
+    let uniformsChanged = !this.#hasUploadedUniforms;
+    if (!uniformsChanged) {
+      for (let i = 0; i < SUN_SHAFTS_UNIFORM_FLOATS; i++) {
+        if (this.#uniformWords[i] !== this.#lastUploadedUniformWords[i]) {
+          uniformsChanged = true;
+          break;
+        }
+      }
+    }
+    if (uniformsChanged) {
+      device.queue.writeBuffer(
+        paramsBuffer,
+        0,
+        this.#uniforms.buffer,
+        this.#uniforms.byteOffset,
+        SUN_SHAFTS_UNIFORM_BYTES,
+      );
+      this.#lastUploadedUniformWords.set(this.#uniformWords);
+      this.#hasUploadedUniforms = true;
+      this.lastUploadedBytes = SUN_SHAFTS_UNIFORM_BYTES;
+    }
 
     if (
       !this.#bindGroup ||
       this.#boundFrameUniforms !== ctx.frameUniforms ||
       this.#boundDepthView !== ctx.depthView
     ) {
-      if (!this.#layout) return;
       this.#bindGroup = device.createBindGroup({
         label: 'sun-shafts',
-        layout: this.#layout,
+        layout,
         entries: [
           { binding: 0, resource: { buffer: ctx.frameUniforms } },
           { binding: 1, resource: { buffer: paramsBuffer } },
@@ -334,21 +423,9 @@ export class SunShaftsPass implements RenderPass {
       this.#boundDepthView = ctx.depthView;
     }
 
-    const useInBounds = packed.sunInBounds && this.#inBoundsPipeline !== null;
-    const activePipeline = useInBounds ? (this.#inBoundsPipeline as GPURenderPipeline) : pipeline;
-    const activeReadOnlyDepthPipeline =
-      useInBounds && this.#inBoundsReadOnlyDepthPipeline
-        ? this.#inBoundsReadOnlyDepthPipeline
-        : this.#readOnlyDepthPipeline;
     this.lastSunInBounds = useInBounds;
 
-    const shared = hifiCtx.sharedColorPass;
-    const sharedPipe = resolveSharedColorPipeline(
-      shared,
-      activePipeline,
-      activeReadOnlyDepthPipeline,
-    );
-    if (shared && sharedPipe) {
+    if (canCoalesce && shared && sharedPipe) {
       applySharedColorViewport(shared.encoder, targetW, targetH, ctx.width, ctx.height);
       shared.encoder.setPipeline(sharedPipe);
       shared.encoder.setBindGroup(0, this.#bindGroup);
@@ -394,6 +471,13 @@ export class SunShaftsPass implements RenderPass {
     this.#colorAttachment.view = undefined as unknown as GPUTextureView;
     this.#ring = null;
     this.#device = null;
+    this.#usedF16 = false;
+    this.#hasUploadedUniforms = false;
+    this.lastDrawCalls = 0;
+    this.lastCoalesced = false;
+    this.lastSunInBounds = false;
+    this.lastUploadedBytes = 0;
+    this.lastSkipReason = 'uninitialized';
   }
 }
 

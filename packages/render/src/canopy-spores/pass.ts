@@ -20,9 +20,12 @@ import canopySporesBodyWgsl from './canopy-spores.wgsl?raw';
 import {
   CANOPY_SPORES_FLAG,
   CANOPY_SPORES_INSTANCE_BYTES,
+  CANOPY_SPORES_INSTANCE_FLOATS,
   CANOPY_SPORES_PASS_ORDER,
   CANOPY_SPORES_STORAGE_BYTES,
+  CANOPY_SPORES_STORAGE_FLOATS,
   CANOPY_SPORES_UNIFORM_BYTES,
+  CANOPY_SPORES_UNIFORM_FLOATS,
   type CanopySporesBiomeMode,
   type CanopySporesDebugOverride,
   type CanopySporesHeightSampler,
@@ -108,8 +111,14 @@ export class CanopySporesPass implements RenderPass {
   #heightSampler: CanopySporesHeightSampler;
   #override: CanopySporesDebugOverride | null = null;
 
-  // Pre-allocated CPU scratch & pass descriptors (zero per-frame allocations).
+  // Pre-allocated CPU scratch, upload-dedup mirrors & pass descriptors (zero per-frame allocations).
   readonly #scratch = createCanopySporesScratch();
+  readonly #uniformU32: Uint32Array;
+  readonly #instanceU32: Uint32Array;
+  readonly #lastUniformU32 = new Uint32Array(CANOPY_SPORES_UNIFORM_FLOATS);
+  readonly #lastInstanceU32 = new Uint32Array(CANOPY_SPORES_STORAGE_FLOATS);
+  #hasUploadedUniforms = false;
+  #lastUploadedInstanceCount = -1;
   readonly #colorAttachment: GPURenderPassColorAttachment = {
     view: undefined as unknown as GPUTextureView,
     loadOp: 'load',
@@ -137,11 +146,23 @@ export class CanopySporesPass implements RenderPass {
   lastCacheHit = false;
   /** Number of terrain height probes executed on the last frame (`0` on warm cache hit). */
   lastProbes = 0;
+  /** Bytes uploaded via `queue.writeBuffer` on the last frame (`0` when steady-state deduplicated). */
+  lastUploadedBytes = 0;
 
   constructor(opts: CanopySporesPassOptions = {}) {
     this.#reducedMotion = Boolean(opts.reducedMotion);
     this.#active = opts.active !== false;
     this.#heightSampler = opts.heightSampler ?? syntheticHeightAt;
+    this.#uniformU32 = new Uint32Array(
+      this.#scratch.uniforms.buffer,
+      this.#scratch.uniforms.byteOffset,
+      CANOPY_SPORES_UNIFORM_FLOATS,
+    );
+    this.#instanceU32 = new Uint32Array(
+      this.#scratch.instances.buffer,
+      this.#scratch.instances.byteOffset,
+      CANOPY_SPORES_STORAGE_FLOATS,
+    );
     this.#passDesc = {
       label: 'canopy-spores',
       colorAttachments: [this.#colorAttachment],
@@ -191,13 +212,8 @@ export class CanopySporesPass implements RenderPass {
     let uniformBuffer: GPUBuffer | null = null;
     let storageBuffer: GPUBuffer | null = null;
     try {
-      const hasF16 =
+      const wantsF16 =
         typeof device.features?.has === 'function' && device.features.has('shader-f16');
-      const code = hasF16 ? CANOPY_SPORES_SHADER_F16_WGSL : CANOPY_SPORES_SHADER_WGSL;
-      const module = device.createShaderModule({
-        label: hasF16 ? 'canopy-spores.f16' : 'canopy-spores',
-        code,
-      });
       const layout = device.createBindGroupLayout({
         label: 'canopy-spores',
         entries: [
@@ -218,35 +234,59 @@ export class CanopySporesPass implements RenderPass {
           },
         ],
       });
-      const desc: GPURenderPipelineDescriptor = {
-        label: 'canopy-spores',
-        layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
-        vertex: { module, entryPoint: 'vs' },
-        fragment: {
-          module,
-          entryPoint: 'fs',
-          targets: [
-            {
-              format: SCENE_COLOR_FORMAT,
-              blend: {
-                color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
-                alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+      const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
+
+      const compilePipeline = async (useF16: boolean): Promise<GPURenderPipeline> => {
+        const module = device.createShaderModule({
+          label: useF16 ? 'canopy-spores.f16' : 'canopy-spores',
+          code: useF16 ? CANOPY_SPORES_SHADER_F16_WGSL : CANOPY_SPORES_SHADER_WGSL,
+        });
+        const desc: GPURenderPipelineDescriptor = {
+          label: 'canopy-spores',
+          layout: pipelineLayout,
+          vertex: { module, entryPoint: 'vs' },
+          fragment: {
+            module,
+            entryPoint: 'fs',
+            targets: [
+              {
+                format: SCENE_COLOR_FORMAT,
+                blend: {
+                  color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+                  alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+                },
               },
-            },
-          ],
-        },
-        primitive: { topology: 'triangle-list', cullMode: 'none' },
-        depthStencil: {
-          format: SCENE_DEPTH_FORMAT,
-          depthWriteEnabled: false,
-          depthCompare: 'greater-equal',
-        },
+            ],
+          },
+          primitive: { topology: 'triangle-list', cullMode: 'none' },
+          depthStencil: {
+            format: SCENE_DEPTH_FORMAT,
+            depthWriteEnabled: false,
+            depthCompare: 'greater-equal',
+          },
+        };
+        if (typeof device.createRenderPipelineAsync === 'function') {
+          try {
+            return await device.createRenderPipelineAsync(desc);
+          } catch (asyncErr) {
+            if (typeof device.createRenderPipeline === 'function') {
+              return device.createRenderPipeline(desc);
+            }
+            throw asyncErr;
+          }
+        }
+        return device.createRenderPipeline(desc);
       };
 
-      const pipeline =
-        typeof device.createRenderPipelineAsync === 'function'
-          ? await device.createRenderPipelineAsync(desc)
-          : device.createRenderPipeline(desc);
+      let usingF16 = wantsF16;
+      let pipeline: GPURenderPipeline;
+      try {
+        pipeline = await compilePipeline(wantsF16);
+      } catch (err) {
+        if (!wantsF16) throw err;
+        usingF16 = false;
+        pipeline = await compilePipeline(false);
+      }
       if (this.#initToken !== token || this.#destroyed) {
         return;
       }
@@ -272,7 +312,9 @@ export class CanopySporesPass implements RenderPass {
       this.#pipeline = pipeline;
       this.#uniformBuffer = uniformBuffer;
       this.#storageBuffer = storageBuffer;
-      this.#usingF16 = hasF16;
+      this.#usingF16 = usingF16;
+      this.#hasUploadedUniforms = false;
+      this.#lastUploadedInstanceCount = -1;
     } catch (err) {
       safeDestroy(uniformBuffer);
       safeDestroy(storageBuffer);
@@ -290,32 +332,41 @@ export class CanopySporesPass implements RenderPass {
     this.lastCoalesced = false;
     this.lastCacheHit = false;
     this.lastProbes = 0;
+    this.lastUploadedBytes = 0;
 
     const device = this.#device;
     const pipeline = this.#pipeline;
+    const layout = this.#layout;
     const uniformBuffer = this.#uniformBuffer;
     const storageBuffer = this.#storageBuffer;
     const ring = ctx?.ring ?? this.#ring;
+    const hifiCtx = ctx as HifiFrameContext | undefined;
+    const shared = hifiCtx?.sharedColorPass;
+    const canCoalesce = Boolean(shared?.encoder && (shared.hasDepth || shared.hasReadOnlyDepth));
+    const hasStandalone = Boolean(
+      ctx?.colorView &&
+        ctx.depthView &&
+        ctx.encoder &&
+        typeof ctx.encoder.beginRenderPass === 'function',
+    );
     if (
       this.#destroyed ||
       !device ||
       !pipeline ||
+      !layout ||
       !uniformBuffer ||
       !storageBuffer ||
       !ring ||
       !ctx?.view ||
-      !ctx.colorView ||
-      !ctx.depthView ||
       !ctx.frameUniforms ||
-      !ctx.encoder
+      (!canCoalesce && !hasStandalone)
     ) {
       this.lastSkipReason = 'uninitialized';
       return;
     }
 
-    const hifiCtx = ctx as HifiFrameContext;
-    const targetW = hifiCtx.targets?.internalWidth;
-    const targetH = hifiCtx.targets?.internalHeight;
+    const targetW = hifiCtx?.targets?.internalWidth;
+    const targetH = hifiCtx?.targets?.internalHeight;
     const rawW =
       targetW !== undefined && Number.isFinite(targetW) && targetW >= 1 ? targetW : ctx.width;
     const rawH =
@@ -351,28 +402,58 @@ export class CanopySporesPass implements RenderPass {
     this.lastSkipReason = 'active';
     this.lastSporeCount = packed.sporeCount;
 
-    device.queue.writeBuffer(
-      uniformBuffer,
-      0,
-      this.#scratch.uniforms.buffer,
-      this.#scratch.uniforms.byteOffset,
-      CANOPY_SPORES_UNIFORM_BYTES,
-    );
-    device.queue.writeBuffer(
-      storageBuffer,
-      0,
-      this.#scratch.instances.buffer,
-      this.#scratch.instances.byteOffset,
-      packed.sporeCount * CANOPY_SPORES_INSTANCE_BYTES,
-    );
+    let uniformsChanged = !this.#hasUploadedUniforms;
+    if (!uniformsChanged) {
+      for (let i = 0; i < CANOPY_SPORES_UNIFORM_FLOATS; i++) {
+        if (this.#uniformU32[i] !== this.#lastUniformU32[i]) {
+          uniformsChanged = true;
+          break;
+        }
+      }
+    }
+    if (uniformsChanged) {
+      device.queue.writeBuffer(
+        uniformBuffer,
+        0,
+        this.#scratch.uniforms.buffer,
+        this.#scratch.uniforms.byteOffset,
+        CANOPY_SPORES_UNIFORM_BYTES,
+      );
+      this.#lastUniformU32.set(this.#uniformU32);
+      this.#hasUploadedUniforms = true;
+      this.lastUploadedBytes += CANOPY_SPORES_UNIFORM_BYTES;
+    }
+
+    const instFloatCount = packed.sporeCount * CANOPY_SPORES_INSTANCE_FLOATS;
+    let instancesChanged = this.#lastUploadedInstanceCount !== packed.sporeCount;
+    if (!instancesChanged) {
+      for (let i = 0; i < instFloatCount; i++) {
+        if (this.#instanceU32[i] !== this.#lastInstanceU32[i]) {
+          instancesChanged = true;
+          break;
+        }
+      }
+    }
+    if (instancesChanged) {
+      const instBytes = packed.sporeCount * CANOPY_SPORES_INSTANCE_BYTES;
+      device.queue.writeBuffer(
+        storageBuffer,
+        0,
+        this.#scratch.instances.buffer,
+        this.#scratch.instances.byteOffset,
+        instBytes,
+      );
+      for (let i = 0; i < instFloatCount; i++) {
+        this.#lastInstanceU32[i] = this.#instanceU32[i] as number;
+      }
+      this.#lastUploadedInstanceCount = packed.sporeCount;
+      this.lastUploadedBytes += instBytes;
+    }
 
     if (!this.#bindGroup || this.#boundFrameUniforms !== ctx.frameUniforms) {
-      if (!this.#layout) {
-        return;
-      }
       this.#bindGroup = device.createBindGroup({
         label: 'canopy-spores',
-        layout: this.#layout,
+        layout,
         entries: [
           { binding: 0, resource: { buffer: ctx.frameUniforms } },
           { binding: 1, resource: { buffer: uniformBuffer } },
@@ -382,9 +463,8 @@ export class CanopySporesPass implements RenderPass {
       this.#boundFrameUniforms = ctx.frameUniforms;
     }
 
-    const shared = hifiCtx.sharedColorPass;
-    if (shared?.encoder && (shared.hasDepth || shared.hasReadOnlyDepth)) {
-      applySharedColorViewport(shared.encoder, w, h);
+    if (canCoalesce && shared) {
+      applySharedColorViewport(shared.encoder, targetW, targetH, ctx.width, ctx.height);
       shared.encoder.setPipeline(pipeline);
       shared.encoder.setBindGroup(0, this.#bindGroup);
       shared.encoder.draw(6, packed.sporeCount);
@@ -398,15 +478,18 @@ export class CanopySporesPass implements RenderPass {
       this.#colorAttachment.view = ctx.colorView;
       this.#depthAttachment.view = ctx.depthView;
       rp = ctx.encoder.beginRenderPass(this.#passDesc);
-      applySharedColorViewport(rp, w, h);
+      applySharedColorViewport(rp, targetW, targetH, ctx.width, ctx.height);
       rp.setPipeline(pipeline);
       rp.setBindGroup(0, this.#bindGroup);
       rp.draw(6, packed.sporeCount);
       this.lastDrawCalls = 1;
     } finally {
-      rp?.end();
-      this.#colorAttachment.view = undefined as unknown as GPUTextureView;
-      this.#depthAttachment.view = undefined as unknown as GPUTextureView;
+      try {
+        rp?.end();
+      } finally {
+        this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+        this.#depthAttachment.view = undefined as unknown as GPUTextureView;
+      }
     }
   }
 
@@ -421,10 +504,13 @@ export class CanopySporesPass implements RenderPass {
     this.#layout = null;
     this.#bindGroup = null;
     this.#boundFrameUniforms = null;
+    this.#hasUploadedUniforms = false;
+    this.#lastUploadedInstanceCount = -1;
     this.#colorAttachment.view = undefined as unknown as GPUTextureView;
     this.#depthAttachment.view = undefined as unknown as GPUTextureView;
     this.#device = null;
     this.#usingF16 = false;
+    this.lastUploadedBytes = 0;
   }
 }
 

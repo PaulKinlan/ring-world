@@ -3,13 +3,90 @@ import { collapsibleHeader, h, uid } from '../../dom.ts';
 import { formatDayClock, formatScale, scaleToSlider, sliderToScale } from '../../format.ts';
 import type { Panel, UiSpectacle } from '../../types.ts';
 
+/** Maximum number of spectacle jump buttons rendered in the Time panel. */
+export const MAX_TIME_SPECTACLES = 12;
+/** Maximum length of a spectacle `kind` data attribute. */
+export const MAX_TIME_SPECTACLE_KIND_LEN = 32;
+/** Maximum length of a spectacle button label. */
+export const MAX_TIME_SPECTACLE_LABEL_LEN = 64;
+
+const MIN_SPEED_SLIDER = 0;
+const MAX_SPEED_SLIDER = 5;
+
+function own(obj: unknown, key: string): unknown {
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return undefined;
+  return Object.hasOwn(obj, key) ? (obj as Record<string, unknown>)[key] : undefined;
+}
+
+function stripControlChars(text: string, maxLen: number): string {
+  let out = '';
+  let prevSpace = true;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code <= 0x20 || (code >= 0x7f && code <= 0x9f)) {
+      if (!prevSpace) {
+        out += ' ';
+        prevSpace = true;
+      }
+      continue;
+    }
+    out += text[i];
+    prevSpace = false;
+  }
+  const trimmed = out.trim();
+  if (trimmed.length <= maxLen) return trimmed;
+  const end =
+    maxLen > 0 &&
+    trimmed.charCodeAt(maxLen - 1) >= 0xd800 &&
+    trimmed.charCodeAt(maxLen - 1) <= 0xdbff
+      ? maxLen - 1
+      : maxLen;
+  return trimmed.slice(0, end);
+}
+
 function sanitizeTimeScale(x: number): number {
   return Number.isFinite(x) && x > 0 ? x : 0;
 }
 
 function wrapDayFraction(f: number): number {
   if (!Number.isFinite(f)) return 0;
-  return ((f % 1) + 1) % 1;
+  if (f >= 0 && f < 1) return f === 0 ? 0 : f;
+  const wrapped = ((f % 1) + 1) % 1;
+  return wrapped >= 1 || wrapped === 0 ? 0 : wrapped;
+}
+
+function filterValidSpectacles(items: readonly UiSpectacle[] | undefined): UiSpectacle[] {
+  if (!Array.isArray(items) || items.length === 0) return [];
+  const valid: UiSpectacle[] = [];
+  for (let i = 0; i < items.length && valid.length < MAX_TIME_SPECTACLES; i++) {
+    if (!Object.hasOwn(items, i)) continue;
+    const item = items[i];
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const rawKind = own(item, 'kind');
+    const rawLabel = own(item, 'label');
+    const rawDayFraction = own(item, 'dayFraction');
+    if (
+      typeof rawKind !== 'string' ||
+      typeof rawLabel !== 'string' ||
+      typeof rawDayFraction !== 'number' ||
+      !Number.isFinite(rawDayFraction)
+    ) {
+      continue;
+    }
+    const kind = stripControlChars(rawKind, MAX_TIME_SPECTACLE_KIND_LEN);
+    const label = stripControlChars(rawLabel, MAX_TIME_SPECTACLE_LABEL_LEN);
+    if (kind.length === 0 || label.length === 0) continue;
+    const rawLead = own(item, 'leadS');
+    const leadS =
+      typeof rawLead === 'number' && Number.isFinite(rawLead) && rawLead > 0 ? rawLead : undefined;
+    valid.push({
+      kind: kind as UiSpectacle['kind'],
+      label,
+      dayFraction: wrapDayFraction(rawDayFraction),
+      ...(leadS !== undefined ? { leadS } : {}),
+    });
+  }
+  return valid;
 }
 
 export const TIME_STYLE_ID = 'aw-time-style';
@@ -19,7 +96,8 @@ export const TIME_CSS = `
 html.aw-clean .aw-panel.aw-p-time,
 body.aw-clean .aw-panel.aw-p-time,
 body:has(.aw-ui.aw-clean) .aw-panel.aw-p-time,
-.aw-ui.aw-clean .aw-panel.aw-p-time {
+.aw-ui.aw-clean .aw-panel.aw-p-time,
+.aw-clean .aw-panel.aw-p-time {
   display: none;
 }
 .aw-p-time button:focus-visible,
@@ -117,8 +195,8 @@ function releaseStyle(doc: Document): void {
   styleUsersByDoc.set(doc, next);
 }
 
-function spectaclesKey(items: readonly UiSpectacle[] | undefined): string {
-  if (!items || items.length === 0) return '';
+function spectaclesKey(items: readonly UiSpectacle[]): string {
+  if (items.length === 0) return '';
   let out = '';
   for (let i = 0; i < items.length; i++) {
     const item = items[i];
@@ -209,16 +287,49 @@ const panel: Panel = {
     let lastSpectaclesKey = '';
     const spectacleButtons: HTMLButtonElement[] = [];
     const spectacleTargets: number[] = [];
+    const safeSetTimeOfDay = (f: number) => {
+      try {
+        api.setTimeOfDay(f);
+      } catch {
+        // ignore host time-of-day callback failures
+      }
+      try {
+        set({ dayFraction: f });
+      } catch {
+        // ignore state update callback failures
+      }
+    };
+    const safeSetTimeScale = (x: number) => {
+      try {
+        api.setTimeScale(x);
+      } catch {
+        // ignore host time-scale callback failures
+      }
+      try {
+        set({ timeScale: x });
+      } catch {
+        // ignore state update callback failures
+      }
+    };
+    const safeInvalidate = () => {
+      try {
+        invalidate();
+      } catch {
+        // ignore host invalidation callback failures
+      }
+    };
     const syncSpectacles = (items: readonly UiSpectacle[] | undefined) => {
       if (items === lastSpectaclesRef) return;
       lastSpectaclesRef = items;
-      const key = spectaclesKey(items);
+      const list = filterValidSpectacles(items);
+      const key = spectaclesKey(list);
       if (key === lastSpectaclesKey) return;
       lastSpectaclesKey = key;
-      const list = items && items.length > 0 ? items : [];
       if (list.length === 0) {
         spectacleGroup.hidden = true;
         spectacleGroup.style.display = 'none';
+        for (const extra of spectacleButtons) extra.hidden = true;
+        spectacleTargets.length = 0;
         return;
       }
       spectacleGroup.hidden = false;
@@ -240,8 +351,7 @@ const panel: Panel = {
             const target = spectacleTargets[slot];
             if (target === undefined) return;
             lastDayVal = '';
-            api.setTimeOfDay(target);
-            set({ dayFraction: target });
+            safeSetTimeOfDay(target);
           });
           spectacleButtons.push(btn);
           spectacleGroup.append(btn);
@@ -276,8 +386,12 @@ const panel: Panel = {
       if (dragging) endDrag(dragging, e.pointerId);
     };
     const detachGlobal = () => {
-      win?.removeEventListener('pointerup', onGlobalEnd);
-      win?.removeEventListener('pointercancel', onGlobalEnd);
+      try {
+        win?.removeEventListener('pointerup', onGlobalEnd);
+        win?.removeEventListener('pointercancel', onGlobalEnd);
+      } catch {
+        // ignore detached window listener errors
+      }
     };
     const endDrag = (s: HTMLInputElement, pointerId?: number) => {
       if (destroyed || dragging !== s) return;
@@ -294,7 +408,7 @@ const panel: Panel = {
       dragging = null;
       dragPointerId = null;
       detachGlobal();
-      invalidate();
+      safeInvalidate();
     };
     for (const s of [speed, day]) {
       s.addEventListener('pointerdown', (e) => {
@@ -309,8 +423,12 @@ const panel: Panel = {
             // Synthetic PointerEvents have no active pointer to capture; global listeners handle them.
           }
         }
-        win?.addEventListener('pointerup', onGlobalEnd);
-        win?.addEventListener('pointercancel', onGlobalEnd);
+        try {
+          win?.addEventListener('pointerup', onGlobalEnd);
+          win?.addEventListener('pointercancel', onGlobalEnd);
+        } catch {
+          // ignore detached window listener errors
+        }
       });
       s.addEventListener('pointerup', (e) => endDrag(s, e.pointerId));
       s.addEventListener('pointercancel', (e) => endDrag(s, e.pointerId));
@@ -321,8 +439,7 @@ const panel: Panel = {
     const setScale = (x: number) => {
       const safe = sanitizeTimeScale(x);
       if (safe > 0) resume = safe;
-      api.setTimeScale(safe);
-      set({ timeScale: safe });
+      safeSetTimeScale(safe);
     };
     pause.addEventListener('click', () => {
       if (destroyed) return;
@@ -335,8 +452,9 @@ const panel: Panel = {
       if (destroyed) return;
       const raw = Number(speed.value);
       if (!Number.isFinite(raw)) return;
+      const clamped = Math.min(MAX_SPEED_SLIDER, Math.max(MIN_SPEED_SLIDER, raw));
       lastSpeedVal = '';
-      setScale(sliderToScale(raw));
+      setScale(sliderToScale(clamped));
     });
     day.addEventListener('input', () => {
       if (destroyed) return;
@@ -344,14 +462,13 @@ const panel: Panel = {
       if (!Number.isFinite(f)) return;
       lastDayVal = '';
       const wrapped = wrapDayFraction(f);
-      api.setTimeOfDay(wrapped);
-      set({ dayFraction: wrapped });
+      safeSetTimeOfDay(wrapped);
     });
 
     return {
       render(changed) {
         if (destroyed) return;
-        const all = changed.size === 0;
+        const all = !changed || changed.size === 0;
         if (
           !all &&
           !changed.has('timeScale') &&
@@ -361,7 +478,7 @@ const panel: Panel = {
           return;
         }
         if (all || changed.has('ring')) {
-          syncSpectacles(state.ring.spectacles);
+          syncSpectacles(state.ring?.spectacles);
         }
         let summaryDirty = all;
         const safeScale = sanitizeTimeScale(state.timeScale);
@@ -418,6 +535,19 @@ const panel: Panel = {
       destroy() {
         if (destroyed) return;
         destroyed = true;
+        if (
+          dragging &&
+          dragPointerId !== null &&
+          typeof dragging.hasPointerCapture === 'function'
+        ) {
+          try {
+            if (dragging.hasPointerCapture(dragPointerId)) {
+              dragging.releasePointerCapture(dragPointerId);
+            }
+          } catch {
+            // Ignore if the browser already released capture.
+          }
+        }
         dragging = null;
         dragPointerId = null;
         detachGlobal();

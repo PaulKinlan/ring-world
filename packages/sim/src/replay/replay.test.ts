@@ -17,6 +17,7 @@ import { system as playerSystem, setPlayerGround } from '../player/system.ts';
 import {
   CRASH_REPLAY_FLAG,
   CRASH_REPLAY_FORMAT_VERSION,
+  CRASH_REPLAY_MAX_DECODE_CHARS,
   CRASH_REPLAY_MAX_ENCODED_BYTES,
   CRASH_REPLAY_TICKS,
   type CrashReplayTick,
@@ -25,6 +26,7 @@ import {
   decodeCrashReplay,
   encodeCrashReplay,
   InputRingBuffer,
+  MAX_REPLAY_BUFFER_CAPACITY,
   REPLAY_LOOK_QUANT,
   replayCrashTrace,
 } from './index.ts';
@@ -764,5 +766,77 @@ describe('sim-crash-replay (#181)', () => {
     expect(() => replayCrashTrace(null as unknown as CrashReplayTrace, () => [])).toThrow(
       TypeError,
     );
+  });
+
+  it('enforces decode/buffer/replay DoS caps, positive ring dimensions, partial-world anchor capture & array rejection', () => {
+    const spec = makeFullRingSpec();
+    const world = createWorld(['fly']);
+    setRing(world, spec, { ts0: 0, s: 10, u: 0, h: 5 }, [0, 0]);
+    const consumed: LookConsumed = { x: 0, y: 0 };
+    const anchor = captureCrashReplayAnchor(world, consumed, 0);
+
+    // 1. Pre-allocation DoS cap on decodeCrashReplay rejects oversized strings cleanly before Uint8Array alloc.
+    expect(() => decodeCrashReplay('A'.repeat(CRASH_REPLAY_MAX_DECODE_CHARS + 4))).toThrow(
+      RangeError,
+    );
+
+    // 2. OOM cap on InputRingBuffer capacity rejects > MAX_REPLAY_BUFFER_CAPACITY.
+    expect(() => new InputRingBuffer(MAX_REPLAY_BUFFER_CAPACITY + 1)).toThrow(RangeError);
+
+    // 3. encodeCrashReplay & replayCrashTrace reject arrays, and replayCrashTrace rejects non-positive ring dimensions.
+    expect(() => encodeCrashReplay([] as unknown as CrashReplayTrace)).toThrow(TypeError);
+    expect(() =>
+      encodeCrashReplay({
+        anchor: [] as unknown as typeof anchor,
+        ticks: [],
+      }),
+    ).toThrow(TypeError);
+    expect(() =>
+      replayCrashTrace(
+        {
+          anchor: { ...anchor, spec: { ...spec, widthM: -10 } },
+          ticks: [],
+        },
+        () => [],
+      ),
+    ).toThrow(RangeError);
+
+    // 4. replayCrashTrace rejects oversized tick arrays and tolerates non-array systems / huge dtS cleanly.
+    const fakeHugeTicks = new Array<CrashReplayTick>(MAX_REPLAY_BUFFER_CAPACITY + 1);
+    expect(() => replayCrashTrace({ anchor, ticks: fakeHugeTicks }, () => [])).toThrow(RangeError);
+
+    const safeReplay = replayCrashTrace(
+      {
+        anchor,
+        ticks: [
+          {
+            buttons: 0,
+            moveX: 0,
+            moveY: 60,
+            dLookX: 0,
+            dLookY: 0,
+            dWheel: 0,
+            dJumpPresses: 0,
+            dFlyTogglePresses: 0,
+            dSurveyPresses: 0,
+            dtS: 1e300,
+          },
+        ],
+      },
+      () => null as unknown as System[],
+      { onWorldInit: 'not-a-fn' as unknown as (w: typeof world) => void },
+    );
+    expect(safeReplay.ticksReplayed).toBe(1);
+    expect(Number.isFinite(safeReplay.finalPos.s)).toBe(true);
+
+    // 5. Partial world without view/clock/fly/input sub-objects does not crash captureCrashReplayAnchor or record().
+    const partialWorld = { ring: spec } as unknown as typeof world;
+    const partialAnchor = captureCrashReplayAnchor(partialWorld, consumed, 0);
+    expect(partialAnchor.spawn).toEqual({ ts0: 0, s: 0, u: 0, h: 0 });
+    expect(partialAnchor.timeScale).toBe(1);
+    const partialBuf = new InputRingBuffer(8);
+    partialBuf.reset(partialAnchor);
+    expect(() => partialBuf.record(partialWorld, emptyInputState(), 0, 0, 0)).not.toThrow();
+    expect(() => partialBuf.reset([] as unknown as typeof anchor)).toThrow(TypeError);
   });
 });

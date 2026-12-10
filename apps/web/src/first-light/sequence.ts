@@ -1,12 +1,13 @@
 // Pure deterministic state machine, spectacle timing, and nearby landmark vista framing for
 // `?flags=first-light` (docs/design/31-onboarding.md, Lens 1 #2). Zero DOM dependencies.
 import {
-  absS,
   deltaPosS,
   type Feature,
   type FeatureKind,
+  floorMod,
   type RingPos,
   type RingSpec,
+  TILE_BASE_M,
 } from '@arcward/core';
 import { ringSpectacles, type SpectacleDescriptor, timeForDayFraction } from '@arcward/light';
 import { featuresNear, type RingContext } from '@arcward/worldgen';
@@ -16,6 +17,12 @@ export const FIRST_LIGHT_SPECTACLE_LEAD_S = 24;
 
 /** Default search radius (metres) for a nearby visible landmark on arrival. */
 export const FIRST_LIGHT_SEARCH_RADIUS_M = 1_800;
+
+/** Conservative seam margin (fraction of one Option B pair) around glass window bays. */
+export const FIRST_LIGHT_OPTION_B_SEAM_MARGIN = 0.04;
+
+/** Maximum sanitized label length for arrival/survey/discovery text rendered in the 1-line pill. */
+export const MAX_FIRST_LIGHT_LABEL_LEN = 120;
 
 /** Minimum horizontal separation (metres) so the beacon target is distinct from spawn. */
 const MIN_TARGET_DIST_M = 45;
@@ -118,11 +125,151 @@ const LANDMARK_PRIORITY: Readonly<Record<FeatureKind, number>> = {
 function isFinitePos(pos: RingPos | null | undefined): pos is RingPos {
   return (
     pos != null &&
+    typeof pos === 'object' &&
+    !Array.isArray(pos) &&
     Number.isFinite(pos.ts0) &&
     Number.isFinite(pos.s) &&
     Number.isFinite(pos.u) &&
     Number.isFinite(pos.h)
   );
+}
+
+/**
+ * Resolves O'Neill Option B land/window pair count (`3` for `bands: 6`, odd `bands: 3`, or
+ * omitted/non-finite `bands` on `ends === 'caps'` + trimmed lowercase `oneill-banded-v1`),
+ * returning `0` on open rings (`ends !== 'caps'`) and explicit Option A (`bands < 2`).
+ */
+export function resolveFirstLightOptionBPairs(
+  spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
+): number {
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec) || spec.ends !== 'caps') return 0;
+  const raw = spec.bands;
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    if (raw < 2) return 0;
+    const n = Math.floor(raw);
+    return n % 2 === 0 ? Math.min(12, Math.floor(n / 2)) : Math.min(12, n);
+  }
+  const gen = typeof spec.generator === 'string' ? spec.generator.trim().toLowerCase() : '';
+  return gen === 'oneill-banded-v1' ? 3 : 0;
+}
+
+function mulModFinite(a: number, b: number, m: number): number {
+  if (!Number.isFinite(a) || !Number.isFinite(b) || !Number.isFinite(m) || m <= 0) return 0;
+  let x = a % m;
+  const y = b % m;
+  const direct = x * y;
+  if (Number.isFinite(direct)) {
+    const r = direct % m;
+    return r === 0 ? 0 : r;
+  }
+  const sign = x < 0 ? -1 : 1;
+  x = Math.abs(x);
+  let intPart = Math.floor(x);
+  const fracPart = x - intPart;
+  let acc = (fracPart * y) % m;
+  let add = y;
+  while (intPart > 0) {
+    if (intPart % 2 === 1) {
+      acc = (acc + add) % m;
+    }
+    add = (add + add) % m;
+    intPart = Math.floor(intPart / 2);
+  }
+  return acc === 0 ? 0 : sign * acc;
+}
+
+/** Overflow-safe multi-tile wrap of `pos` into `[0, circumferenceM)`. */
+export function wrapFirstLightAbsS(
+  pos: Pick<RingPos, 'ts0' | 's'> | null | undefined,
+  circumferenceM: number,
+): number {
+  if (
+    !pos ||
+    typeof pos !== 'object' ||
+    Array.isArray(pos) ||
+    !Number.isFinite(circumferenceM) ||
+    circumferenceM <= 0
+  ) {
+    return 0;
+  }
+  const ts0 = Number.isFinite(pos.ts0) ? pos.ts0 : 0;
+  const s = Number.isFinite(pos.s) ? pos.s : 0;
+  const raw = ts0 * TILE_BASE_M + s;
+  if (Number.isFinite(raw)) {
+    const w = floorMod(raw, circumferenceM);
+    return w === 0 ? 0 : w;
+  }
+  const tileMod = floorMod(TILE_BASE_M, circumferenceM);
+  const tsPart = mulModFinite(ts0 % circumferenceM, tileMod, circumferenceM);
+  const sPart = s % circumferenceM;
+  const w = floorMod(tsPart + sPart, circumferenceM);
+  return !Number.isFinite(w) || w === 0 ? 0 : w;
+}
+
+/** True when `pos` lies inside an O'Neill Option B glass window strip or seam margin. */
+export function isFirstLightPosInOptionBWindow(
+  spec: Pick<RingSpec, 'circumferenceM' | 'ends' | 'bands' | 'generator'> | null | undefined,
+  pos: Pick<RingPos, 'ts0' | 's'> | null | undefined,
+  margin = FIRST_LIGHT_OPTION_B_SEAM_MARGIN,
+): boolean {
+  const pairs = resolveFirstLightOptionBPairs(spec);
+  if (
+    pairs <= 0 ||
+    !spec ||
+    !pos ||
+    typeof pos !== 'object' ||
+    Array.isArray(pos) ||
+    !Number.isFinite(spec.circumferenceM) ||
+    spec.circumferenceM <= 0
+  ) {
+    return false;
+  }
+  const safeMargin = Number.isFinite(margin) ? Math.max(0, Math.min(0.2, margin)) : 0;
+  const sAbs = wrapFirstLightAbsS(pos, spec.circumferenceM);
+  const phase = floorMod((sAbs / spec.circumferenceM) * pairs, 1);
+  return phase >= 0.5 - safeMargin || phase < safeMargin;
+}
+
+function safeDeltaS(a: RingPos, b: RingPos, circ: number): number {
+  try {
+    const ds = deltaPosS(a, b, circ);
+    if (Number.isFinite(ds)) return ds;
+  } catch {
+    // Fall through to overflow-safe modular delta.
+  }
+  if (!Number.isFinite(circ) || circ <= 0) return Number.NaN;
+  const sa = wrapFirstLightAbsS(a, circ);
+  const sb = wrapFirstLightAbsS(b, circ);
+  let d = floorMod(sb - sa, circ);
+  if (d > circ * 0.5) d -= circ;
+  return d;
+}
+
+function sanitizeFirstLightLabel(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  let out = '';
+  let prevSpace = true;
+  for (let i = 0; i < raw.length && out.length < MAX_FIRST_LIGHT_LABEL_LEN; i++) {
+    const code = raw.charCodeAt(i);
+    if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) {
+      if (!prevSpace) {
+        out += ' ';
+        prevSpace = true;
+      }
+      continue;
+    }
+    const ch = raw[i] ?? '';
+    if (ch === ' ') {
+      if (!prevSpace) {
+        out += ' ';
+        prevSpace = true;
+      }
+    } else {
+      out += ch;
+      prevSpace = false;
+    }
+  }
+  return out.trim();
 }
 
 function wrapAngleDelta(a: number, b: number): number {
@@ -167,7 +314,7 @@ export function pickFirstLightSpectacle(
     spectacles[0];
   if (!chosen) return null;
 
-  const sAbs = absS(pos);
+  const sAbs = wrapFirstLightAbsS(pos, spec.circumferenceM);
   const rawTimeS = timeForDayFraction(spec, Number.isFinite(sAbs) ? sAbs : 0, chosen.dayFraction);
   const timeS = Number.isFinite(rawTimeS) ? rawTimeS : 0;
   return { spectacle: chosen, timeS };
@@ -201,7 +348,9 @@ export function pickFirstLightTarget(
   for (let i = 0; i < nearby.length; i++) {
     const f = nearby[i];
     if (!f || !isFinitePos(f.pos)) continue;
-    const ds = deltaPosS(pos, f.pos, circ);
+    // Never frame a First Light landmark sitting over an O'Neill Option B glass window bay.
+    if (isFirstLightPosInOptionBWindow(spec, f.pos)) continue;
+    const ds = safeDeltaS(pos, f.pos, circ);
     const du = f.pos.u - pos.u;
     if (!Number.isFinite(ds) || !Number.isFinite(du)) continue;
     const dist = Math.hypot(ds, du);
@@ -209,7 +358,7 @@ export function pickFirstLightTarget(
 
     // Prefer reachable, high-notability landmarks in the sweet spot (120 m .. 900 m).
     const sweetSpot = 1 - Math.min(1, Math.abs(dist - 360) / safeRadius);
-    const kindBonus = LANDMARK_PRIORITY[f.kind] ?? 0;
+    const kindBonus = Object.hasOwn(LANDMARK_PRIORITY, f.kind) ? LANDMARK_PRIORITY[f.kind] : 0;
     const score = Number.isFinite(f.score) ? f.score : 0.5;
     const rank = score * 0.7 + sweetSpot * 0.35 + kindBonus;
     if (rank > bestRank) {
@@ -221,7 +370,9 @@ export function pickFirstLightTarget(
       const pitchRad = Math.max(FIRST_LIGHT_ARCH_PITCH_RAD * 0.8, Math.min(0.32, elevPitch + 0.14));
       best = {
         kind: f.kind,
-        label: FEATURE_KIND_LABEL[f.kind] ?? 'nearby landmark',
+        label: Object.hasOwn(FEATURE_KIND_LABEL, f.kind)
+          ? FEATURE_KIND_LABEL[f.kind]
+          : 'nearby landmark',
         pos: f.pos,
         distanceM: dist,
         sizeM: Number.isFinite(f.sizeM) && f.sizeM > 0 ? f.sizeM : 55,
@@ -247,7 +398,7 @@ export function createFirstLightState(opts: {
   return {
     step: 'look_up',
     dismissed: false,
-    spectacleLabel: opts.spectacleLabel?.trim() || 'First Light',
+    spectacleLabel: sanitizeFirstLightLabel(opts.spectacleLabel) || 'First Light',
     spectacleLeadS:
       opts.spectacleLeadS !== undefined &&
       Number.isFinite(opts.spectacleLeadS) &&
@@ -310,10 +461,10 @@ export function advanceFirstLightOnView(
   view: FirstLightViewSample,
   circumferenceM: number,
 ): FirstLightTransition {
-  if (state.dismissed || state.step === 'complete') {
+  if (!state || state.dismissed || state.step === 'complete') {
     return { state, changed: false, newlyCompleted: [] };
   }
-  if (!isFinitePos(view.pos) || !Array.isArray(view.look)) {
+  if (!view || !isFinitePos(view.pos) || !Array.isArray(view.look)) {
     return { state, changed: false, newlyCompleted: [] };
   }
   const yaw = Number.isFinite(view.look[0]) ? view.look[0] : 0;
@@ -322,7 +473,7 @@ export function advanceFirstLightOnView(
   const originPos = state.originPos ?? view.pos;
   const initialYawRad = state.initialYawRad ?? yaw;
   const circ = Number.isFinite(circumferenceM) && circumferenceM > 0 ? circumferenceM : 1e9;
-  const ds = deltaPosS(originPos, view.pos, circ);
+  const ds = safeDeltaS(originPos, view.pos, circ);
   const du = view.pos.u - originPos.u;
   const travelledM =
     Number.isFinite(ds) && Number.isFinite(du)
@@ -337,7 +488,7 @@ export function advanceFirstLightOnView(
   // Check proximity to the arrival landmark (can satisfy move_toward or discover).
   let distToTarget = Number.POSITIVE_INFINITY;
   if (baseState.target) {
-    const tds = deltaPosS(view.pos, baseState.target.pos, circ);
+    const tds = safeDeltaS(view.pos, baseState.target.pos, circ);
     const tdu = baseState.target.pos.u - view.pos.u;
     if (Number.isFinite(tds) && Number.isFinite(tdu)) {
       distToTarget = Math.hypot(tds, tdu);
@@ -392,11 +543,12 @@ export function advanceFirstLightOnSurvey(
     survey.distanceM > 0
       ? formatDistanceCompact(survey.distanceM)
       : '';
+  const safeFeatureName = sanitizeFirstLightLabel(survey?.featureName);
   let note = 'Survey complete';
   if (survey?.kind === 'arch' && distStr) {
     note = `Ring arch · ${distStr} across`;
-  } else if (survey?.featureName && distStr) {
-    note = `${survey.featureName} · ${distStr}`;
+  } else if (safeFeatureName && distStr) {
+    note = `${safeFeatureName} · ${distStr}`;
   } else if (distStr) {
     note = `Surveyed · ${distStr}`;
   }
@@ -411,10 +563,8 @@ export function advanceFirstLightOnDiscovery(
   if (state.dismissed || state.step === 'complete') {
     return { state, changed: false, newlyCompleted: [] };
   }
-  const name =
-    typeof landmarkName === 'string' && landmarkName.trim().length > 0
-      ? landmarkName.trim()
-      : (state.target?.label ?? 'new landmark');
+  const safeName = sanitizeFirstLightLabel(landmarkName);
+  const name = safeName.length > 0 ? safeName : (state.target?.label ?? 'new landmark');
   return withCompletedUpTo(state, 'discover', { discoveredName: name });
 }
 

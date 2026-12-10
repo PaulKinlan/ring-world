@@ -1,5 +1,6 @@
 // Node unit tests for `?flags=shared-directory` — Shared-Worlds Active Directory & Join Modal.
 import { ringSpecFromSeed } from '@arcward/ringspec';
+import { listWorldGenerators } from '@arcward/worldgen';
 import { describe, expect, it, vi } from 'vitest';
 import type { App } from '../app.ts';
 import sharedDirectoryFlag, { SHARED_DIRECTORY_FLAG } from '../flags/shared-directory.ts';
@@ -11,14 +12,17 @@ import {
   filterSharedDirectoryEntries,
   formatRelativeActivity,
   hasBlockingModalDialog,
+  hasCuratedDirectoryGenerator,
   isCleanViewActive,
   isSafeRelativeUrl,
   isSharedWorldPath,
   JOIN_WORLD_FLAGS,
   parseDirectoryResponse,
   resolveDirectoryGeneratorLabel,
+  resolveDirectoryOptionBBandPairs,
   SHARED_DIRECTORY_FILTERS,
   SHARED_DIRECTORY_HOTKEY_CODE,
+  type SharedDirectoryEntry,
   sanitizeRingSlug,
   shouldHandleSharedDirectoryEscape,
   shouldToggleSharedDirectoryKey,
@@ -624,5 +628,97 @@ describe('shared-directory privacy discipline, Alt+Shift+7 guards & lazy flag', 
     ctrl.stop();
     expect(ctrl.open).toBe(false);
     expect(styles).toHaveLength(0);
+  });
+
+  it('v3: covers 26/26 live generators (Object.hasOwn-safe + specific slug tokens + 27+ fallback), Option B band pairs, and body.aw-clean guard', () => {
+    const liveIds = listWorldGenerators().map((g) => g.id);
+    expect(liveIds.length).toBeGreaterThanOrEqual(26);
+    for (const id of liveIds) {
+      expect(hasCuratedDirectoryGenerator(id), `missing curated directory generator ${id}`).toBe(
+        true,
+      );
+      const label = resolveDirectoryGeneratorLabel(id);
+      expect(typeof label).toBe('string');
+      expect(label.length).toBeGreaterThan(2);
+    }
+
+    // Prototype safety & deterministic 27+ fallback.
+    expect(hasCuratedDirectoryGenerator('toString')).toBe(false);
+    expect(hasCuratedDirectoryGenerator('constructor')).toBe(false);
+    expect(hasCuratedDirectoryGenerator('__proto__')).toBe(false);
+    expect(typeof resolveDirectoryGeneratorLabel('toString')).toBe('string');
+    expect(resolveDirectoryGeneratorLabel('toString')).toBe('Tostring');
+    expect(resolveDirectoryGeneratorLabel('future-glacier-arch-v1')).toBe('Future Glacier Arch');
+
+    // Specific slug inference picks bioluminescent-fjords-v1 & redwood-calderas-v1 over generic fjord/caldera.
+    const parsed = parseDirectoryResponse({
+      worlds: [
+        { ringKey: 'bioluminescent-fjord-bay', worldOpCount: 3, editOpCount: 1, regionCount: 1 },
+        { ringKey: 'redwood-caldera-camp', worldOpCount: 2, editOpCount: 0, regionCount: 1 },
+        { ringKey: 'sea-stack-cove', worldOpCount: 1, editOpCount: 0, regionCount: 1 },
+        { ringKey: 'cenote-sanctuary', worldOpCount: 1, editOpCount: 0, regionCount: 1 },
+        { ringKey: 'mangrove-estuary', worldOpCount: 1, editOpCount: 0, regionCount: 1 },
+        { ringKey: 'obsidian-ridge', worldOpCount: 1, editOpCount: 0, regionCount: 1 },
+      ],
+    });
+    expect(parsed.map((e) => e.generatorId).sort()).toEqual([
+      'bioluminescent-fjords-v1',
+      'limestone-cenotes-v1',
+      'mangrove-deltas-v1',
+      'obsidian-steppes-v1',
+      'redwood-calderas-v1',
+      'sea-stacks-v1',
+    ]);
+
+    // Option B band-pair normalization: defaulted oneill-banded-v1 -> 3, explicit bands:1 -> 0, open ring -> 0.
+    expect(resolveDirectoryOptionBBandPairs({ ends: 'caps', generator: 'oneill-banded-v1' })).toBe(
+      3,
+    );
+    expect(
+      resolveDirectoryOptionBBandPairs({ ends: 'caps', bands: 6, generator: 'oneill-banded-v1' }),
+    ).toBe(3);
+    expect(
+      resolveDirectoryOptionBBandPairs({ ends: 'caps', bands: 1, generator: 'oneill-banded-v1' }),
+    ).toBe(0);
+    expect(
+      resolveDirectoryOptionBBandPairs({ ends: 'rim', bands: 6, generator: 'oneill-banded-v1' }),
+    ).toBe(0);
+
+    // body.aw-clean Clean View detection.
+    const bodyCleanDoc = {
+      documentElement: { classList: { contains: () => false } },
+      body: { classList: { contains: (c: string) => c === 'aw-clean' } },
+      querySelector: () => null,
+    } as unknown as Document;
+    expect(isCleanViewActive(bodyCleanDoc)).toBe(true);
+  });
+
+  it('hardens directory prototype safety, C0/C1 URL controls, NaN limit/nowMs, and error body cancel', async () => {
+    const inheritedEntry = Object.create({ ringKey: 'proto-ring', worldOpCount: 5 });
+    expect(parseDirectoryResponse({ worlds: [inheritedEntry, ['array-entry']] })).toEqual([]);
+    expect(isSafeRelativeUrl('/w/dawn\u0007arc')).toBe(false);
+    expect(isSafeRelativeUrl('/w/dawn\u0085arc')).toBe(false);
+    expect(formatRelativeActivity(10_000, Number.NaN)).toBe('recently');
+    expect(
+      filterSharedDirectoryEntries(null as unknown as readonly SharedDirectoryEntry[]),
+    ).toEqual([]);
+
+    const cancelSpy = vi.fn(async () => {});
+    let fetchedUrl = '';
+    const res = await fetchSharedDirectory({
+      endpoint: 'javascript:alert(1)',
+      limit: Number.NaN,
+      fetchFn: (async (url: RequestInfo | URL) => {
+        fetchedUrl = String(url);
+        return {
+          ok: false,
+          status: 503,
+          body: { cancel: cancelSpy },
+        } as unknown as Response;
+      }) as unknown as typeof fetch,
+    });
+    expect(res.ok).toBe(false);
+    expect(fetchedUrl).toBe('/_/w/directory?limit=20');
+    expect(cancelSpy).toHaveBeenCalledTimes(1);
   });
 });

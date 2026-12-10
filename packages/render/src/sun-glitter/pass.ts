@@ -22,9 +22,12 @@ import {
   packSunGlitterInto,
   SUN_GLITTER_FLAG,
   SUN_GLITTER_INSTANCE_BYTES,
+  SUN_GLITTER_INSTANCE_FLOATS,
   SUN_GLITTER_PASS_ORDER,
   SUN_GLITTER_STORAGE_BYTES,
+  SUN_GLITTER_STORAGE_FLOATS,
   SUN_GLITTER_UNIFORM_BYTES,
+  SUN_GLITTER_UNIFORM_FLOATS,
   type SunGlitterDebugOverride,
   type SunGlitterHeightSampler,
   type SunGlitterSkipReason,
@@ -74,6 +77,7 @@ export function buildSunGlitterShaderWgsl(useF16 = false): string {
 export const flag = SUN_GLITTER_FLAG;
 export { SUN_GLITTER_PASS_ORDER };
 export const SUN_GLITTER_SHADER_WGSL = buildSunGlitterShaderWgsl(false);
+export const SUN_GLITTER_SHADER_F16_WGSL = buildSunGlitterShaderWgsl(true);
 
 export interface SunGlitterPassOptions {
   readonly reducedMotion?: boolean;
@@ -85,6 +89,7 @@ export class SunGlitterPass implements RenderPass {
   readonly order = SUN_GLITTER_PASS_ORDER;
 
   #initToken = 0;
+  #destroyed = false;
   #device: GPUDevice | null = null;
   #pipeline: GPURenderPipeline | null = null;
   #layout: GPUBindGroupLayout | null = null;
@@ -101,6 +106,12 @@ export class SunGlitterPass implements RenderPass {
   #override: SunGlitterDebugOverride | null = null;
 
   readonly #scratch = createSunGlitterScratch();
+  readonly #uniformU32 = new Uint32Array(this.#scratch.uniforms.buffer);
+  readonly #uploadedUniformU32 = new Uint32Array(SUN_GLITTER_UNIFORM_FLOATS);
+  #hasUploadedUniforms = false;
+  readonly #instancesU32 = new Uint32Array(this.#scratch.instances.buffer);
+  readonly #uploadedInstancesU32 = new Uint32Array(SUN_GLITTER_STORAGE_FLOATS);
+  #uploadedPatchCount = -1;
   readonly #packResult = {
     skip: true,
     reason: 'uninitialized' as SunGlitterSkipReason,
@@ -127,6 +138,7 @@ export class SunGlitterPass implements RenderPass {
   lastCacheHit = false;
   lastProbes = 0;
   lastStrength = 0;
+  lastUploadedBytes = 0;
   lastSkipReason: SunGlitterSkipReason = 'uninitialized';
 
   constructor(opts: SunGlitterPassOptions = {}) {
@@ -171,66 +183,91 @@ export class SunGlitterPass implements RenderPass {
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
     this.destroy();
     const token = ++this.#initToken;
+    this.#destroyed = false;
     this.#ring = ring;
     this.#scratch.hasCache = false;
-
-    const useF16 = Boolean(device.features?.has?.('shader-f16'));
-    const module = device.createShaderModule({
-      label: useF16 ? 'sun-glitter-f16' : 'sun-glitter-f32',
-      code: buildSunGlitterShaderWgsl(useF16),
-    });
-
-    const layout = device.createBindGroupLayout({
-      label: 'sun-glitter',
-      entries: [
-        {
-          binding: 0,
-          visibility: GPU_STAGE_VERTEX,
-          buffer: { type: 'uniform' },
-        },
-        {
-          binding: 1,
-          visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
-          buffer: { type: 'uniform' },
-        },
-        {
-          binding: 2,
-          visibility: GPU_STAGE_VERTEX,
-          buffer: { type: 'read-only-storage' },
-        },
-      ],
-    });
-
-    const pipeline = await device.createRenderPipelineAsync({
-      label: 'sun-glitter',
-      layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
-      vertex: { module, entryPoint: 'vs' },
-      fragment: {
-        module,
-        entryPoint: 'fs',
-        targets: [
-          {
-            format: SCENE_COLOR_FORMAT,
-            blend: {
-              color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
-              alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
-            },
-          },
-        ],
-      },
-      depthStencil: {
-        format: SCENE_DEPTH_FORMAT,
-        depthWriteEnabled: false,
-        depthCompare: 'greater-equal',
-      },
-      primitive: { topology: 'triangle-list', cullMode: 'none' },
-    });
-
-    if (this.#initToken !== token) return;
 
     let uniformBuffer: GPUBuffer | null = null;
     let storageBuffer: GPUBuffer | null = null;
     try {
+      const layout = device.createBindGroupLayout({
+        label: 'sun-glitter',
+        entries: [
+          {
+            binding: 0,
+            visibility: GPU_STAGE_VERTEX,
+            buffer: { type: 'uniform' },
+          },
+          {
+            binding: 1,
+            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
+            buffer: { type: 'uniform' },
+          },
+          {
+            binding: 2,
+            visibility: GPU_STAGE_VERTEX,
+            buffer: { type: 'read-only-storage' },
+          },
+        ],
+      });
+      const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
+
+      const compileVariant = async (f16: boolean): Promise<GPURenderPipeline | null> => {
+        const module = device.createShaderModule({
+          label: f16 ? 'sun-glitter-f16' : 'sun-glitter-f32',
+          code: f16 ? SUN_GLITTER_SHADER_F16_WGSL : SUN_GLITTER_SHADER_WGSL,
+        });
+        const desc: GPURenderPipelineDescriptor = {
+          label: f16 ? 'sun-glitter-f16' : 'sun-glitter-f32',
+          layout: pipelineLayout,
+          vertex: { module, entryPoint: 'vs' },
+          fragment: {
+            module,
+            entryPoint: 'fs',
+            targets: [
+              {
+                format: SCENE_COLOR_FORMAT,
+                blend: {
+                  color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+                  alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+                },
+              },
+            ],
+          },
+          depthStencil: {
+            format: SCENE_DEPTH_FORMAT,
+            depthWriteEnabled: false,
+            depthCompare: 'greater-equal',
+          },
+          primitive: { topology: 'triangle-list', cullMode: 'none' },
+        };
+        const pipe =
+          typeof device.createRenderPipelineAsync === 'function'
+            ? await device
+                .createRenderPipelineAsync(desc)
+                .catch(() => device.createRenderPipeline(desc))
+            : device.createRenderPipeline(desc);
+        if (this.#initToken !== token || this.#destroyed) return null;
+        return pipe;
+      };
+
+      const wantsF16 = Boolean(device.features?.has?.('shader-f16'));
+      let useF16 = wantsF16;
+      let pipeline: GPURenderPipeline | null = null;
+      if (wantsF16) {
+        try {
+          pipeline = await compileVariant(true);
+        } catch {
+          useF16 = false;
+        }
+      }
+      if (!pipeline && this.#initToken === token && !this.#destroyed) {
+        useF16 = false;
+        pipeline = await compileVariant(false);
+      }
+
+      if (!pipeline || this.#initToken !== token || this.#destroyed) return;
+
       uniformBuffer = device.createBuffer({
         label: 'sun-glitter-uniforms',
         size: SUN_GLITTER_UNIFORM_BYTES,
@@ -241,24 +278,72 @@ export class SunGlitterPass implements RenderPass {
         size: SUN_GLITTER_STORAGE_BYTES,
         usage: GPU_USAGE_STORAGE | GPU_USAGE_COPY_DST,
       });
+
+      if (this.#initToken !== token || this.#destroyed) {
+        safeDestroy(uniformBuffer);
+        safeDestroy(storageBuffer);
+        return;
+      }
+
+      this.#device = device;
+      this.#layout = layout;
+      this.#pipeline = pipeline;
+      this.#uniformBuffer = uniformBuffer;
+      this.#storageBuffer = storageBuffer;
+      this.#usedF16 = useF16;
+      this.#hasUploadedUniforms = false;
+      this.#uploadedPatchCount = -1;
     } catch (err) {
       safeDestroy(uniformBuffer);
       safeDestroy(storageBuffer);
-      this.destroy();
+      if (this.#initToken === token) {
+        this.destroy();
+      }
       throw err;
     }
-
-    this.#device = device;
-    this.#layout = layout;
-    this.#pipeline = pipeline;
-    this.#uniformBuffer = uniformBuffer;
-    this.#storageBuffer = storageBuffer;
-    this.#usedF16 = useF16;
   }
 
   setRing(ring: RingSpec): void {
     this.#ring = ring;
     this.#scratch.hasCache = false;
+  }
+
+  #syncUniformBuffer(device: GPUDevice, uniformBuffer: GPUBuffer): number {
+    let changed = !this.#hasUploadedUniforms;
+    if (!changed) {
+      for (let i = 0; i < SUN_GLITTER_UNIFORM_FLOATS; i++) {
+        if (this.#uniformU32[i] !== this.#uploadedUniformU32[i]) {
+          changed = true;
+          break;
+        }
+      }
+    }
+    if (!changed) return 0;
+    device.queue.writeBuffer(uniformBuffer, 0, this.#scratch.uniforms);
+    this.#uploadedUniformU32.set(this.#uniformU32);
+    this.#hasUploadedUniforms = true;
+    return SUN_GLITTER_UNIFORM_BYTES;
+  }
+
+  #syncInstancesBuffer(device: GPUDevice, storageBuffer: GPUBuffer, patchCount: number): number {
+    const floatCount = patchCount * SUN_GLITTER_INSTANCE_FLOATS;
+    let changed = patchCount !== this.#uploadedPatchCount;
+    if (!changed) {
+      for (let i = 0; i < floatCount; i++) {
+        if (this.#instancesU32[i] !== this.#uploadedInstancesU32[i]) {
+          changed = true;
+          break;
+        }
+      }
+    }
+    if (!changed) return 0;
+    const instBytes = patchCount * SUN_GLITTER_INSTANCE_BYTES;
+    device.queue.writeBuffer(storageBuffer, 0, this.#scratch.instances.buffer, 0, instBytes);
+    for (let i = 0; i < floatCount; i++) {
+      this.#uploadedInstancesU32[i] = this.#instancesU32[i] ?? 0;
+    }
+    this.#uploadedPatchCount = patchCount;
+    return instBytes;
   }
 
   encode(ctx: FrameContext): void {
@@ -268,23 +353,29 @@ export class SunGlitterPass implements RenderPass {
     this.lastCacheHit = false;
     this.lastProbes = 0;
     this.lastStrength = 0;
+    this.lastUploadedBytes = 0;
 
+    const hifiCtx = ctx as HifiFrameContext;
+    const shared = hifiCtx.sharedColorPass;
+    const useShared = Boolean(shared?.encoder && (shared.hasDepth || shared.hasReadOnlyDepth));
     const device = this.#device;
     const pipeline = this.#pipeline;
+    const layout = this.#layout;
     const uniformBuffer = this.#uniformBuffer;
     const storageBuffer = this.#storageBuffer;
     const ring = this.#ring;
     if (
+      this.#destroyed ||
       !device ||
       !pipeline ||
+      !layout ||
       !uniformBuffer ||
       !storageBuffer ||
       !ring ||
       !ctx?.view ||
-      !ctx.colorView ||
       !ctx.depthView ||
-      !ctx.encoder ||
-      !ctx.frameUniforms
+      !ctx.frameUniforms ||
+      (!useShared && (!ctx.colorView || typeof ctx.encoder?.beginRenderPass !== 'function'))
     ) {
       this.lastSkipReason = 'uninitialized';
       return;
@@ -295,7 +386,7 @@ export class SunGlitterPass implements RenderPass {
       return;
     }
 
-    const targets = (ctx as HifiFrameContext).targets;
+    const targets = hifiCtx.targets;
     const targetW = targets?.internalWidth;
     const targetH = targets?.internalHeight;
     const rawW =
@@ -329,13 +420,12 @@ export class SunGlitterPass implements RenderPass {
       return;
     }
 
-    device.queue.writeBuffer(uniformBuffer, 0, this.#scratch.uniforms);
-    const instBytes = packed.patchCount * SUN_GLITTER_INSTANCE_BYTES;
-    device.queue.writeBuffer(storageBuffer, 0, this.#scratch.instances.buffer, 0, instBytes);
+    let uploadedBytes = 0;
+    uploadedBytes += this.#syncUniformBuffer(device, uniformBuffer);
+    uploadedBytes += this.#syncInstancesBuffer(device, storageBuffer, packed.patchCount);
+    this.lastUploadedBytes = uploadedBytes;
 
     if (!this.#bindGroup || this.#boundFrameUniforms !== ctx.frameUniforms) {
-      const layout = this.#layout;
-      if (!layout) return;
       this.#bindGroup = device.createBindGroup({
         label: 'sun-glitter',
         layout,
@@ -348,9 +438,8 @@ export class SunGlitterPass implements RenderPass {
       this.#boundFrameUniforms = ctx.frameUniforms;
     }
 
-    const shared = (ctx as HifiFrameContext).sharedColorPass;
-    if (shared && (shared.hasDepth || shared.hasReadOnlyDepth)) {
-      applySharedColorViewport(shared.encoder, w, h);
+    if (useShared && shared) {
+      applySharedColorViewport(shared.encoder, targetW, targetH, ctx.width, ctx.height);
       shared.encoder.setPipeline(pipeline);
       shared.encoder.setBindGroup(0, this.#bindGroup);
       shared.encoder.draw(6, packed.patchCount);
@@ -367,6 +456,7 @@ export class SunGlitterPass implements RenderPass {
       this.#color.view = ctx.colorView;
       this.#depth.view = ctx.depthView;
       rp = ctx.encoder.beginRenderPass(this.#passDesc);
+      applySharedColorViewport(rp, targetW, targetH, ctx.width, ctx.height);
       rp.setPipeline(pipeline);
       rp.setBindGroup(0, this.#bindGroup);
       rp.draw(6, packed.patchCount);
@@ -389,12 +479,15 @@ export class SunGlitterPass implements RenderPass {
     const uniformBuffer = this.#uniformBuffer;
     const storageBuffer = this.#storageBuffer;
     this.#initToken++;
+    this.#destroyed = true;
     this.#uniformBuffer = null;
     this.#storageBuffer = null;
     this.#pipeline = null;
     this.#layout = null;
     this.#bindGroup = null;
     this.#boundFrameUniforms = null;
+    this.#hasUploadedUniforms = false;
+    this.#uploadedPatchCount = -1;
     this.#color.view = undefined as unknown as GPUTextureView;
     this.#depth.view = undefined as unknown as GPUTextureView;
     this.#device = null;
@@ -406,6 +499,7 @@ export class SunGlitterPass implements RenderPass {
     this.lastCacheHit = false;
     this.lastProbes = 0;
     this.lastStrength = 0;
+    this.lastUploadedBytes = 0;
     this.lastSkipReason = 'uninitialized';
     safeDestroy(uniformBuffer);
     safeDestroy(storageBuffer);

@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { TextureOutput } from './output.js';
+import { SceneTargets } from './targets.js';
 import { TONEMAP_WGSL, ToneMap } from './tonemap.js';
 
 function makeMockDevice() {
@@ -27,12 +29,12 @@ describe('TONEMAP_WGSL guards', () => {
     expect(TONEMAP_WGSL).not.toContain('pow(c, vec3<f32>(1.0 / 2.4))');
   });
 
-  it('guards zero-sized scene textures and +Inf HDR/exposure overflow before ACES', () => {
+  it('guards zero-sized scene textures and NaN/+Inf HDR & exposure under Metal 3 -ffast-math before ACES', () => {
     expect(TONEMAP_WGSL).toContain('if (dims.x <= 0 || dims.y <= 0)');
-    expect(TONEMAP_WGSL).toContain('min(frame.time.w, 65504.0)');
-    expect(TONEMAP_WGSL).toContain(
-      'aces(min(max(hdr, vec3<f32>(0.0)) * exposure, vec3<f32>(65504.0)))',
-    );
+    expect(TONEMAP_WGSL).not.toMatch(/\b([A-Za-z0-9_.]+)\s*==\s*\1\b/);
+    expect(TONEMAP_WGSL).toContain('(hdr >= vec3<f32>(0.0)) & (hdr <= vec3<f32>(65504.0))');
+    expect(TONEMAP_WGSL).toContain('rawExp > 0.0 && rawExp <= 65504.0');
+    expect(TONEMAP_WGSL).toContain('aces(min(safeHdr * exposure, vec3<f32>(65504.0)))');
   });
 });
 
@@ -127,6 +129,59 @@ describe('ToneMap.encode lifecycle', () => {
 
     expect(() => tonemap.encode(encoder, sceneView, canvasView)).toThrow('injected draw failure');
     expect(end).toHaveBeenCalledTimes(1);
+    const attAfter = capturedDesc ? Array.from(capturedDesc.colorAttachments)[0] : undefined;
+    expect(attAfter?.view).toBeUndefined();
+  });
+
+  it('clears #attachment.view even when pass.end() throws and initializes ToneMap/SceneTargets/TextureOutput without WebGPU globals', () => {
+    vi.stubGlobal('GPUShaderStage', undefined);
+    vi.stubGlobal('GPUBufferUsage', undefined);
+    vi.stubGlobal('GPUTextureUsage', undefined);
+    vi.stubGlobal('GPUMapMode', undefined);
+
+    const { device } = makeMockDevice();
+    (
+      device as unknown as {
+        createTexture: (desc: GPUTextureDescriptor) => GPUTexture;
+      }
+    ).createTexture = (desc) =>
+      ({
+        width: (desc.size as GPUExtent3DDict).width,
+        height: (desc.size as GPUExtent3DDict).height,
+        createView: () => ({}) as GPUTextureView,
+        destroy: () => {},
+      }) as unknown as GPUTexture;
+
+    const targets = new SceneTargets();
+    expect(targets.ensure(device, 640, 360)).toBe(true);
+    targets.destroy();
+
+    const output = new TextureOutput(device, 640, 360);
+    expect(output.current().width).toBe(640);
+    output.destroy();
+
+    const uniforms = { label: 'uniforms' } as unknown as GPUBuffer;
+    const tonemap = new ToneMap(device, 'bgra8unorm', uniforms);
+    const sceneView = { label: 'scene' } as unknown as GPUTextureView;
+    const canvasView = { label: 'canvas' } as unknown as GPUTextureView;
+    let capturedDesc: GPURenderPassDescriptor | undefined;
+    const encoder = {
+      beginRenderPass: vi.fn((desc: GPURenderPassDescriptor) => {
+        capturedDesc = desc;
+        return {
+          setPipeline: vi.fn(),
+          setBindGroup: vi.fn(),
+          draw: vi.fn(),
+          end: vi.fn(() => {
+            throw new Error('injected pass.end failure');
+          }),
+        } as unknown as GPURenderPassEncoder;
+      }),
+    } as unknown as GPUCommandEncoder;
+
+    expect(() => tonemap.encode(encoder, sceneView, canvasView)).toThrow(
+      'injected pass.end failure',
+    );
     const attAfter = capturedDesc ? Array.from(capturedDesc.colorAttachments)[0] : undefined;
     expect(attAfter?.view).toBeUndefined();
   });

@@ -5,6 +5,10 @@ import { hasOpenModalDialog, isCleanViewActive, isEditableKeyTarget } from '../k
 export const CONTROLS_GUIDE_FLAG = 'controls-guide';
 export const CONTROLS_A11Y_STORAGE_KEY = 'arcward.a11y.v1';
 export const CONTROLS_A11Y_CHANGE_EVENT = 'arcward:a11y-settings-change';
+/** Hard UTF-8 byte cap before `JSON.parse` when reading `arcward.a11y.v1` from storage. */
+export const MAX_CONTROLS_A11Y_BYTES = 16_384;
+
+const textEncoder = new TextEncoder();
 
 export type ControlsInputMode = 'keyboard' | 'touch' | 'gamepad';
 export type ControlsOneHandedPreset = 'standard' | 'left-hand' | 'right-hand';
@@ -81,17 +85,23 @@ export function readControlsA11ySnapshot(
   try {
     const raw = storage.getItem(CONTROLS_A11Y_STORAGE_KEY);
     if (!raw) return DEFAULT_CONTROLS_A11Y;
+    if (
+      raw.length > MAX_CONTROLS_A11Y_BYTES ||
+      textEncoder.encode(raw).byteLength > MAX_CONTROLS_A11Y_BYTES
+    ) {
+      return DEFAULT_CONTROLS_A11Y;
+    }
     const parsed: unknown = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       return DEFAULT_CONTROLS_A11Y;
     }
     const r = parsed as Record<string, unknown>;
+    const rawPreset = Object.hasOwn(r, 'oneHandedPreset') ? r.oneHandedPreset : undefined;
+    const rawToggle = Object.hasOwn(r, 'holdToToggleInput') ? r.holdToToggleInput : undefined;
     return {
-      oneHandedPreset: normalizePreset(r.oneHandedPreset, DEFAULT_CONTROLS_A11Y.oneHandedPreset),
+      oneHandedPreset: normalizePreset(rawPreset, DEFAULT_CONTROLS_A11Y.oneHandedPreset),
       holdToToggleInput:
-        typeof r.holdToToggleInput === 'boolean'
-          ? r.holdToToggleInput
-          : DEFAULT_CONTROLS_A11Y.holdToToggleInput,
+        typeof rawToggle === 'boolean' ? rawToggle : DEFAULT_CONTROLS_A11Y.holdToToggleInput,
     };
   } catch {
     return DEFAULT_CONTROLS_A11Y;
@@ -105,12 +115,13 @@ export function mergeControlsA11yDetail(
 ): ControlsA11ySnapshot {
   if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return prev;
   const r = detail as Record<string, unknown>;
+  const rawPreset = Object.hasOwn(r, 'oneHandedPreset') ? r.oneHandedPreset : undefined;
+  const rawToggle = Object.hasOwn(r, 'holdToToggleInput') ? r.holdToToggleInput : undefined;
   const oneHandedPreset =
-    r.oneHandedPreset !== undefined
-      ? normalizePreset(r.oneHandedPreset, prev.oneHandedPreset)
+    rawPreset !== undefined
+      ? normalizePreset(rawPreset, prev.oneHandedPreset)
       : prev.oneHandedPreset;
-  const holdToToggleInput =
-    typeof r.holdToToggleInput === 'boolean' ? r.holdToToggleInput : prev.holdToToggleInput;
+  const holdToToggleInput = typeof rawToggle === 'boolean' ? rawToggle : prev.holdToToggleInput;
   if (oneHandedPreset === prev.oneHandedPreset && holdToToggleInput === prev.holdToToggleInput) {
     return prev;
   }

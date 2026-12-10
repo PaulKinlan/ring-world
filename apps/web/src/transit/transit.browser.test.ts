@@ -189,10 +189,35 @@ describe('M4 Transit Ride v3 Chromium 1440x900 Verification (#5124)', () => {
     expect(strip?.textContent).toContain('Relay Online');
     expect(strip?.textContent).toContain('1.45×');
 
-    // Clean View body.aw-clean hides the strip cleanly
+    // v4 Mobile 390×844 clamp: dialog & in-dialog telemetry strip stay strictly on-screen (0 px overflow)
+    // alongside `.aw-p-tool-dock` and `.aw-toast.aw-show`.
+    const toolDockFixture = document.createElement('section');
+    toolDockFixture.className = 'aw-panel aw-p-tool-dock';
+    const toastFixture = document.createElement('div');
+    toastFixture.className = 'aw-toast aw-show';
+    document.body.append(toolDockFixture, toastFixture);
+    await page.viewport(390, 844);
+    if (dialog && strip) {
+      const dlgRect390 = dialog.getBoundingClientRect();
+      const stripRect390 = strip.getBoundingClientRect();
+      expect(dlgRect390.left).toBeGreaterThanOrEqual(0);
+      expect(dlgRect390.right).toBeLessThanOrEqual(390.5);
+      expect(dlgRect390.width).toBeGreaterThan(340);
+      expect(dlgRect390.bottom).toBeLessThanOrEqual(844.5);
+      expect(stripRect390.left).toBeGreaterThanOrEqual(dlgRect390.left - 0.5);
+      expect(stripRect390.right).toBeLessThanOrEqual(dlgRect390.right + 0.5);
+    }
+    toolDockFixture.remove();
+    toastFixture.remove();
+    await page.viewport(1440, 900);
+
+    // Clean View body.aw-clean hides both strip and dialog cleanly
     document.body.classList.add('aw-clean');
     if (strip) {
       expect(getComputedStyle(strip).display).toBe('none');
+    }
+    if (dialog) {
+      expect(getComputedStyle(dialog).display).toBe('none');
     }
     document.body.classList.remove('aw-clean');
 

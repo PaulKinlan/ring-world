@@ -13,6 +13,10 @@ import {
 } from '@arcward/core';
 import { octDecode } from '../wgsl/octahedral.ts';
 
+const GPU_TEX_COPY_DST = typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.COPY_DST : 0x02;
+const GPU_TEX_BINDING =
+  typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.TEXTURE_BINDING : 0x04;
+
 export type SyntheticWaterScenario = 'river-bend' | 'mirror-lake' | 'stormy-sea' | 'glow-marsh';
 
 interface SampleResult {
@@ -222,7 +226,7 @@ export function createFallbackSkyArchProbe(
     size: { width: baseSize, height: baseSize },
     mipLevelCount: mipCount,
     format: 'rgba8unorm',
-    usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+    usage: GPU_TEX_BINDING | GPU_TEX_COPY_DST,
   });
   for (let mip = 0; mip < mipCount; mip++) {
     const size = Math.max(1, baseSize >> mip);

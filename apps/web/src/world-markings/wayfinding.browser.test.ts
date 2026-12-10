@@ -147,9 +147,34 @@ describe('apps/web/src/world-markings v3 (Chromium 1440×900)', () => {
     expect(dialog?.open).toBe(false);
     document.body.classList.remove('aw-clean');
 
-    // Open Stamp Kit via KeyX
+    // Open Stamp Kit via KeyX -> inline "How to draw" guide renders inside dialog (zero floating pills)
     window.dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyX', bubbles: true }));
     expect(dialog?.open).toBe(true);
+    const guideEl = dialog?.querySelector<HTMLElement>('.aw-markings-draw-guide');
+    expect(guideEl).toBeTruthy();
+    expect(guideEl?.textContent).toContain('glass window');
+    const stripPill = guideEl?.querySelector<HTMLElement>('.aw-markings-strip-tag');
+    expect(stripPill?.dataset.glass).toBe('true');
+
+    // Clicking "Try Recommended" selects the live biome's stamp & pigment buttons inside the dialog
+    const recBtn = guideEl?.querySelector<HTMLButtonElement>('[data-markings-guide="recommended"]');
+    const undoBtn = guideEl?.querySelector<HTMLButtonElement>('[data-markings-guide="undo"]');
+    expect(undoBtn?.disabled).toBe(true);
+    recBtn?.click();
+    expect(
+      dialog
+        ?.querySelector<HTMLButtonElement>(
+          'button.aw-markings-stamp-btn[data-stamp-id="glyph-plates"]',
+        )
+        ?.getAttribute('aria-pressed'),
+    ).toBe('true');
+    expect(
+      dialog
+        ?.querySelector<HTMLButtonElement>(
+          'button.aw-markings-pigment-btn[data-pigment-id="chalk"]',
+        )
+        ?.getAttribute('aria-pressed'),
+    ).toBe('true');
 
     // On O'Neill Option B Glass Bay -> stamp rejected with clear status
     dialog?.querySelector<HTMLButtonElement>('button[data-action="stamp"]')?.click();
@@ -157,12 +182,47 @@ describe('apps/web/src/world-markings v3 (Chromium 1440×900)', () => {
     expect(status?.dataset.kind).toBe('error');
     expect(status?.textContent).toContain('glass window strip');
 
-    // Step onto solid Land Strip -> stamp succeeds with biome surface flavor
+    // Step onto solid Land Strip -> stamp succeeds with biome surface flavor & enables Undo Last
     curPos = { ts0: 0, s: 1_000, u: 0, h: 4 };
     dialog?.querySelector<HTMLButtonElement>('button[data-action="stamp"]')?.click();
     expect(status?.dataset.kind).toBe('info');
     expect(status?.textContent).toContain('land-strip parapet stone');
     expect(wayfindingEvents.at(-1)?.onOptionBGlassBay).toBe(false);
+    expect(stripPill?.dataset.glass).toBe('false');
+    expect(undoBtn?.disabled).toBe(false);
+
+    // Clicking Undo Last removes the stamped marking cleanly
+    undoBtn?.click();
+    expect(status?.textContent).toContain('Undid');
+    expect(undoBtn?.disabled).toBe(true);
+
+    // Mobile 390x844 clamp keeps open Stamp Kit dialog cleanly on-screen, preserves caption/toast yields & 44px tap targets
+    await page.viewport(390, 844);
+    if (dialog) {
+      const mRect = dialog.getBoundingClientRect();
+      expect(mRect.left).toBeGreaterThanOrEqual(0);
+      expect(mRect.right).toBeLessThanOrEqual(390.5);
+      const baseMaxH = Number.parseFloat(getComputedStyle(dialog).maxHeight);
+
+      // Simulate active audio caption + toast on 390x844 mobile -> yield must shrink max-height below mobile base!
+      const capWrap = document.createElement('div');
+      capWrap.className = 'aw-p-audio-captions';
+      const capPill = document.createElement('div');
+      capPill.className = 'aw-cap-pill';
+      capWrap.appendChild(capPill);
+      const toastEl = document.createElement('div');
+      toastEl.className = 'aw-toast aw-show';
+      document.body.append(capWrap, toastEl);
+      const yieldedMaxH = Number.parseFloat(getComputedStyle(dialog).maxHeight);
+      expect(yieldedMaxH).toBeLessThan(baseMaxH);
+      capWrap.remove();
+      toastEl.remove();
+
+      if (recBtn) {
+        expect(recBtn.getBoundingClientRect().height).toBeGreaterThanOrEqual(43.5);
+      }
+    }
+    await page.viewport(1440, 900);
 
     // body.aw-clean hides open dialog cleanly via hygiene stylesheet (zero !important)
     document.body.classList.add('aw-clean');
@@ -201,6 +261,7 @@ describe('apps/web/src/world-markings v3 (Chromium 1440×900)', () => {
     activeCtrl.stop();
     activeCtrl = null;
     expect(document.querySelector('style[data-aw-world-markings-hygiene]')).toBeNull();
+    expect(document.querySelector('.aw-markings-draw-guide')).toBeNull();
     document.removeEventListener(WORLD_MARKINGS_WAYFINDING_EVENT, onWayfinding);
     store.dispose();
   });

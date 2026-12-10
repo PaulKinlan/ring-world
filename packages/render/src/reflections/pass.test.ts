@@ -1,4 +1,10 @@
-import { GPU_PASS_BUDGETS_MS, PASS_ORDER, RENDER_TARGETS, renderTargetExtent } from '@arcward/core';
+import {
+  emptyViewState,
+  GPU_PASS_BUDGETS_MS,
+  PASS_ORDER,
+  RENDER_TARGETS,
+  renderTargetExtent,
+} from '@arcward/core';
 import { timeForDayFraction } from '@arcward/light';
 import { presets, ringSpecFromSeed } from '@arcward/ringspec';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -1577,5 +1583,364 @@ describe('ReflectionsPass contract', () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it('guards pre-writeBuffer encoder/target readiness in encode and encodeReflections without consuming pending probe bakes', async () => {
+    vi.stubGlobal('GPUShaderStage', { COMPUTE: 4, FRAGMENT: 2, VERTEX: 1 });
+    vi.stubGlobal('GPUBufferUsage', {
+      MAP_READ: 1,
+      COPY_SRC: 4,
+      COPY_DST: 8,
+      UNIFORM: 64,
+      STORAGE: 128,
+    });
+    vi.stubGlobal('GPUMapMode', { READ: 1 });
+    vi.stubGlobal('GPUTextureUsage', {
+      STORAGE_BINDING: 8,
+      TEXTURE_BINDING: 4,
+      COPY_SRC: 1,
+      COPY_DST: 2,
+    });
+
+    try {
+      let writeBufferCalls = 0;
+      let computePasses = 0;
+      const device = {
+        createSampler: () => ({}),
+        createBindGroupLayout: () => ({}),
+        createPipelineLayout: () => ({}),
+        createShaderModule: () => ({}),
+        createComputePipeline: () => ({}),
+        createRenderPipeline: () => ({}),
+        createBindGroup: () => ({}),
+        createTexture: (desc?: { size?: { width?: number; height?: number } }) => ({
+          width: desc?.size?.width ?? 64,
+          height: desc?.size?.height ?? 64,
+          destroy() {},
+          createView: () => ({}),
+        }),
+        createBuffer: () => ({ destroy() {} }),
+        queue: {
+          writeTexture() {},
+          writeBuffer() {
+            writeBufferCalls++;
+          },
+        },
+      } as unknown as GPUDevice;
+
+      const ring = ringSpecFromSeed(11n, 'refl-pre-write-guard', presets.orbital).spec;
+      const pass = new ReflectionsPass();
+      const fakeView = {} as GPUTextureView;
+      const fakeBuf = {} as GPUBuffer;
+      const validEncoder = {
+        clearBuffer() {},
+        copyTextureToTexture() {},
+        beginComputePass: () => {
+          computePasses++;
+          return {
+            setPipeline() {},
+            setBindGroup() {},
+            dispatchWorkgroups() {},
+            end() {},
+          };
+        },
+      } as unknown as GPUCommandEncoder;
+
+      const validTargets = {
+        internalWidth: 128,
+        internalHeight: 128,
+        outputWidth: 128,
+        outputHeight: 128,
+        views: { sceneCopy: fakeView, waterSurface: fakeView },
+      };
+      const validCtx: ReflectionFrameContext = {
+        device,
+        encoder: validEncoder,
+        frameUniforms: fakeBuf,
+        colorView: fakeView,
+        depthView: fakeView,
+        width: 128,
+        height: 128,
+        quality: 'high',
+        ring,
+        timeS: 100,
+        origin: { absS: 0, u: 0, h: 10 },
+        view: emptyViewState(),
+        targets: validTargets,
+      };
+
+      // Uninitialized encode() & encodeReflections() do nothing.
+      pass.encode(validCtx);
+      pass.encodeReflections({
+        encoder: validEncoder,
+        frameUniforms: fakeBuf,
+        sceneCopyView: fakeView,
+        depthView: fakeView,
+        waterSurfaceView: fakeView,
+        sceneWidth: 128,
+        sceneHeight: 128,
+        quality: 'high',
+        camUM: 0,
+        camHM: 2,
+        waterHeightCamRelM: -2,
+        sunDir: [0, 0, 1],
+        skyLight: 1,
+        warmth: 0.2,
+        frameIndex: 0,
+      });
+      expect(writeBufferCalls).toBe(0);
+      expect(computePasses).toBe(0);
+
+      await pass.init(device, ring);
+
+      // Invalid encode() contexts return before writeBuffer / beginComputePass.
+      pass.encode({ ...validCtx, encoder: {} as GPUCommandEncoder });
+      pass.encode({ ...validCtx, frameUniforms: undefined as unknown as GPUBuffer });
+      pass.encode({ ...validCtx, depthView: undefined as unknown as GPUTextureView });
+      pass.encode({
+        ...validCtx,
+        targets: { ...validTargets, internalWidth: 0 },
+      });
+      expect(writeBufferCalls).toBe(0);
+      expect(computePasses).toBe(0);
+      expect(pass.probeRebuildCount).toBe(0);
+
+      // Invalid encodeReflections() non-dry opts also return before probe.prepare writeBuffer.
+      pass.encodeReflections({
+        encoder: {} as GPUCommandEncoder,
+        frameUniforms: fakeBuf,
+        sceneCopyView: fakeView,
+        depthView: fakeView,
+        waterSurfaceView: fakeView,
+        sceneWidth: 128,
+        sceneHeight: 128,
+        quality: 'high',
+        camUM: 0,
+        camHM: 2,
+        waterHeightCamRelM: -2,
+        sunDir: [0, 0, 1],
+        skyLight: 1,
+        warmth: 0.2,
+        frameIndex: 0,
+      });
+      pass.encodeReflections({
+        encoder: validEncoder,
+        frameUniforms: undefined as unknown as GPUBuffer,
+        sceneCopyView: fakeView,
+        depthView: fakeView,
+        waterSurfaceView: fakeView,
+        sceneWidth: 128,
+        sceneHeight: 128,
+        quality: 'high',
+        camUM: 0,
+        camHM: 2,
+        waterHeightCamRelM: -2,
+        sunDir: [0, 0, 1],
+        skyLight: 1,
+        warmth: 0.2,
+        frameIndex: 0,
+      });
+      expect(writeBufferCalls).toBe(0);
+      expect(computePasses).toBe(0);
+      expect(pass.probeRebuildCount).toBe(0);
+
+      // First valid dry-frame encodeReflections() still bakes the pending probe cleanly.
+      pass.encodeReflections({
+        encoder: validEncoder,
+        frameUniforms: fakeBuf,
+        sceneCopyView: fakeView,
+        depthView: fakeView,
+        waterSurfaceView: fakeView,
+        sceneWidth: 128,
+        sceneHeight: 128,
+        quality: 'low',
+        camUM: 0,
+        camHM: 2,
+        waterHeightCamRelM: -2,
+        sunDir: [0, 0, 1],
+        skyLight: 1,
+        warmth: 0.2,
+        hasWaterSurface: false,
+        frameIndex: 0,
+      });
+      expect(pass.probeRebuildCount).toBe(1);
+      expect(computePasses).toBe(1);
+      expect(writeBufferCalls).toBeGreaterThan(0);
+
+      pass.destroy();
+      pass.destroy();
+      const writesAfterDestroy = writeBufferCalls;
+      pass.encode(validCtx);
+      expect(writeBufferCalls).toBe(writesAfterDestroy);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('runs ReflectionsPass with zero global WebGPU enums, freezes frameIndex under reducedMotion, deduplicates steady-state uploads, and falls back from shader-f16 to f32', async () => {
+    vi.unstubAllGlobals();
+    const ring = ringSpecFromSeed(1n, 'reflections-zero-stub', presets.orbital).spec;
+    const makeDevice = (hasF16: boolean, failF16Compile: boolean) => {
+      let ssrParamWrites = 0;
+      let resolveParamWrites = 0;
+      const lastSsrFrameIdx: number[] = [];
+      const device = {
+        features: new Set<string>(hasF16 ? ['shader-f16'] : []),
+        createSampler: () => ({}),
+        createShaderModule: (desc: GPUShaderModuleDescriptor) => ({
+          label: desc.label,
+          code: desc.code,
+        }),
+        createBindGroupLayout: () => ({}),
+        createPipelineLayout: () => ({}),
+        createComputePipeline: (desc: GPUComputePipelineDescriptor) => {
+          const mod = desc.compute.module as unknown as { code?: string };
+          if (failF16Compile && mod.code?.includes('enable f16;')) {
+            throw new Error('simulated driver rejection of shader-f16');
+          }
+          return { label: desc.label };
+        },
+        createRenderPipeline: () => ({}),
+        createBindGroup: () => ({}),
+        createTexture: (desc: GPUTextureDescriptor) => {
+          const sz = desc.size as GPUExtent3DDict;
+          return {
+            label: desc.label ?? '',
+            width: sz.width,
+            height: sz.height ?? 1,
+            createView: () => ({}),
+            destroy: () => {},
+          };
+        },
+        createBuffer: (desc: GPUBufferDescriptor) => ({
+          label: desc.label ?? '',
+          destroy: () => {},
+        }),
+        queue: {
+          writeTexture: () => {},
+          writeBuffer: (
+            buf: { label?: string },
+            _offset: number,
+            data: ArrayBufferLike | ArrayBufferView,
+            byteOffset?: number,
+            byteLength?: number,
+          ) => {
+            if (buf.label === 'reflections.ssr.params') {
+              ssrParamWrites++;
+              const f32 = ArrayBuffer.isView(data)
+                ? new Float32Array(data.buffer, data.byteOffset, data.byteLength / 4)
+                : new Float32Array(data, byteOffset ?? 0, (byteLength ?? data.byteLength) / 4);
+              lastSsrFrameIdx.push(f32[19] ?? -1);
+            } else if (buf.label === 'reflections.resolve.params') {
+              resolveParamWrites++;
+            }
+          },
+        },
+      } as unknown as GPUDevice;
+      return {
+        device,
+        get ssrParamWrites() {
+          return ssrParamWrites;
+        },
+        get resolveParamWrites() {
+          return resolveParamWrites;
+        },
+        lastSsrFrameIdx,
+      };
+    };
+
+    // 1. Working shader-f16 + zero global WebGPU stubs + reducedMotion 0-byte steady-state dedup.
+    const ok = makeDevice(true, false);
+    const pass = new ReflectionsPass({ reducedMotion: true });
+    expect(pass.reducedMotion).toBe(true);
+    expect(pass.usingF16).toBe(false);
+    expect(pass.lastUsedF16).toBe(false);
+    await pass.init(ok.device, ring);
+    expect(pass.usingF16).toBe(true);
+    expect(pass.lastUsedF16).toBe(true);
+
+    const enc = {
+      clearBuffer: () => {},
+      copyBufferToBuffer: () => {},
+      copyTextureToTexture: () => {},
+      beginComputePass: () => ({
+        setPipeline: () => {},
+        setBindGroup: () => {},
+        dispatchWorkgroups: () => {},
+        dispatchWorkgroupsIndirect: () => {},
+        end: () => {},
+      }),
+      beginRenderPass: () => ({
+        setPipeline: () => {},
+        setBindGroup: () => {},
+        setVertexBuffer: () => {},
+        draw: () => {},
+        drawIndirect: () => {},
+        end: () => {},
+      }),
+    } as unknown as GPUCommandEncoder;
+    const fakeView = {} as GPUTextureView;
+    const fakeBuf = {} as GPUBuffer;
+    const ctx = {
+      device: ok.device,
+      encoder: enc,
+      colorView: fakeView,
+      depthView: fakeView,
+      frameUniforms: fakeBuf,
+      view: emptyViewState(),
+      origin: { absS: 0, u: 0, h: 2 },
+      ring,
+      timeS: 0,
+      quality: 'high' as const,
+      width: 128,
+      height: 128,
+      sunDir: [0, 0, 1] as const,
+      skyLight: 1,
+      warmth: 0.2,
+      sunVisible: 1,
+      targets: {
+        internalWidth: 128,
+        internalHeight: 128,
+        outputWidth: 128,
+        outputHeight: 128,
+        views: {
+          sceneCopy: fakeView,
+          waterSurface: fakeView,
+          motion: fakeView,
+        },
+      },
+    } as unknown as ReflectionFrameContext;
+
+    // Frame 0 (historyValid=false) & Frame 1 (historyValid=true) write params with frameIdx frozen at 0.
+    pass.encode(ctx);
+    expect(pass.lastUploadedBytes).toBe(160);
+    pass.encode(ctx);
+    expect(pass.lastUploadedBytes).toBe(160);
+    expect(ok.lastSsrFrameIdx).toEqual([0, 0]);
+    // Frame 2 is bit-identical under reducedMotion -> 0 bytes uploaded!
+    pass.encode(ctx);
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(ok.ssrParamWrites).toBe(2);
+    expect(ok.resolveParamWrites).toBe(2);
+
+    // Disabling reducedMotion resets history and resumes advancing frameIndex.
+    pass.setReducedMotion(false);
+    expect(pass.reducedMotion).toBe(false);
+    pass.encode(ctx);
+    expect(pass.lastUploadedBytes).toBe(160);
+    expect(ok.lastSsrFrameIdx[2]).toBe(3);
+
+    pass.destroy();
+    expect(pass.usingF16).toBe(false);
+    expect(pass.lastUsedF16).toBe(false);
+    expect(pass.lastUploadedBytes).toBe(0);
+
+    // 2. Failing shader-f16 compile falls back cleanly to f32 without throwing.
+    const fb = makeDevice(true, true);
+    const fbPass = new ReflectionsPass();
+    await fbPass.init(fb.device, ring);
+    expect(fbPass.usingF16).toBe(false);
+    expect(fbPass.lastUsedF16).toBe(false);
+    fbPass.destroy();
   });
 });

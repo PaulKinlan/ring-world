@@ -11,14 +11,17 @@ import {
   PARHELIC_CIRCLE_FLAG,
   PARHELIC_CIRCLE_HDR_CAP,
   PARHELIC_CIRCLE_PASS_ORDER,
+  PARHELIC_CIRCLE_UNIFORM_BYTES,
   PARHELIC_CIRCLE_UNIFORM_FLOATS,
   type ParhelicCirclePackResult,
   type ParhelicCircleViewInput,
   packParhelicCircleUniformsInto,
+  wrapParhelicCircleAbsS,
 } from './model.ts';
 import createParhelicCirclePass, {
   buildParhelicCircleShaderWgsl,
   flag,
+  PARHELIC_CIRCLE_SHADER_F16_WGSL,
   PARHELIC_CIRCLE_SHADER_WGSL,
   ParhelicCirclePass,
 } from './pass.ts';
@@ -560,6 +563,79 @@ describe('ParhelicCirclePass', () => {
     expect(pass.lastDrawCalls).toBe(1);
     expect(dlUsed[0]).toBe(pipelines[0]);
 
+    pass.destroy();
+  });
+
+  it('enforces hue-preserving Metal-3 WGSL, overflow-safe wrap, floorMod animTime, f16->f32 fallback & 0-byte uniform dedup', async () => {
+    for (const src of [PARHELIC_CIRCLE_SHADER_WGSL, PARHELIC_CIRCLE_SHADER_F16_WGSL]) {
+      expect(src).not.toMatch(/\bdiscard\b/i);
+      expect(src).toContain('clampParhelicCircleHdr');
+      expect(src).not.toContain('select(0.0, 2.0, depthTexMissing)');
+    }
+
+    const ring = makeOpenRing();
+    const wrapped = wrapParhelicCircleAbsS({ ts0: 1e305, s: 17 }, ring.circumferenceM);
+    expect(Number.isFinite(wrapped)).toBe(true);
+    expect(wrapped).toBeGreaterThanOrEqual(0);
+    expect(wrapped).toBeLessThan(ring.circumferenceM);
+
+    // f16 -> f32 compile fallback + coalesced draw without standalone colorView/encoder + 0-byte uniform dedup.
+    let writeCalls = 0;
+    let firstPipeFail = true;
+    const fbDevice = {
+      features: { has: (name: string) => name === 'shader-f16' },
+      createShaderModule: () => ({}) as GPUShaderModule,
+      createBindGroupLayout: () => ({}) as GPUBindGroupLayout,
+      createPipelineLayout: () => ({}) as GPUPipelineLayout,
+      createRenderPipelineAsync: async (desc: GPURenderPipelineDescriptor) => {
+        if (firstPipeFail) {
+          firstPipeFail = false;
+          throw new Error('f16 fail');
+        }
+        return { label: desc.label } as unknown as GPURenderPipeline;
+      },
+      createBuffer: () => ({ destroy() {} }) as unknown as GPUBuffer,
+      createBindGroup: () => ({}) as GPUBindGroup,
+      queue: {
+        writeBuffer: () => {
+          writeCalls++;
+        },
+      },
+    } as unknown as GPUDevice;
+
+    const pass = new ParhelicCirclePass({ reducedMotion: true });
+    await pass.init(fbDevice, ring);
+    expect(pass.usedF16).toBe(false);
+    pass.setDebugOverride({ sunDir: [Math.cos(0.32), 0, Math.sin(0.32)], sunVisible: 1.0 });
+
+    const sharedEnc = {
+      setViewport: vi.fn(),
+      setScissorRect: vi.fn(),
+      setPipeline: vi.fn(),
+      setBindGroup: vi.fn(),
+      draw: vi.fn(),
+    } as unknown as GPURenderPassEncoder;
+    const v = makeView();
+    const coalescedOnlyCtx = {
+      ring,
+      width: 1280,
+      height: 720,
+      timeS: 10,
+      depthView: { id: 'depth' } as unknown as GPUTextureView,
+      view: { ...v, timeS: 10 },
+      sharedColorPass: { encoder: sharedEnc, hasDepth: false, hasReadOnlyDepth: false },
+    } as unknown as FrameContext;
+
+    pass.encode(coalescedOnlyCtx);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastCoalesced).toBe(true);
+    expect(pass.lastUploadedBytes).toBe(PARHELIC_CIRCLE_UNIFORM_BYTES);
+    expect(writeCalls).toBe(1);
+
+    pass.encode({ ...coalescedOnlyCtx, timeS: 90, view: { ...v, timeS: 90 } } as never);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(writeCalls).toBe(1);
     pass.destroy();
   });
 });

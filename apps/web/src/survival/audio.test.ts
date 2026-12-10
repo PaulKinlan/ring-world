@@ -122,14 +122,17 @@ describe('survival/audio (#1819)', () => {
     bridge.unlock();
     expect(created).toHaveLength(0);
 
-    // Enter hard unpressurized vacuum -> remains strictly dormant & suppresses external cues.
+    // Enter hard unpressurized vacuum -> remains strictly dormant & suppresses external cues,
+    // even under severe cold/hypoxia stress.
     bridge.sync({
       airDensity: 0,
       pressurized: false,
       sheltered: true,
-      warmth: 80,
-      oxygen: 100,
-      exertion: 0,
+      warmth: 5,
+      oxygen: 5,
+      exertion: 0.9,
+      chilled: true,
+      hypoxic: true,
       nowMs: 3_000,
     });
     expect(created).toHaveLength(0);
@@ -374,6 +377,12 @@ describe('survival/audio (#1819)', () => {
     expect(created2).toHaveLength(1);
     expect(() => bridge2.stop()).not.toThrow();
     expect(created2[0]?.stopped).toBe(true);
+
+    // Nullish/array bridge options never throw during creation or stop().
+    const nullOptsBridge = createSurvivalAudioBridge(
+      null as unknown as Parameters<typeof createSurvivalAudioBridge>[0],
+    );
+    expect(() => nullOptsBridge.stop()).not.toThrow();
 
     bridge.stop();
   });
