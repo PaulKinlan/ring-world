@@ -88,7 +88,15 @@ function clampScale(value: number | undefined): number {
 }
 
 function sanitizeRingPos(raw: unknown): RingPos | null {
-  if (typeof raw !== 'object' || raw === null) return null;
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
+  if (
+    !Object.hasOwn(raw, 'ts0') ||
+    !Object.hasOwn(raw, 's') ||
+    !Object.hasOwn(raw, 'u') ||
+    !Object.hasOwn(raw, 'h')
+  ) {
+    return null;
+  }
   const r = raw as Partial<RingPos>;
   if (
     typeof r.ts0 !== 'number' ||
@@ -172,7 +180,10 @@ export function sanitizeEchoStoneRenderItems(
 
 /** Type guard for the private pre/post-init Echo-Stones MessagePort handoff message. */
 export function isEchoStonesPortMessage(value: unknown): value is EchoStonesPortMessage {
-  if (typeof value !== 'object' || value === null) return false;
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  if (!Object.hasOwn(value, '__arcwardEchoStonesPort') || !Object.hasOwn(value, 'port')) {
+    return false;
+  }
   const rec = value as Record<string, unknown>;
   if (rec.__arcwardEchoStonesPort !== true) return false;
   const port = rec.port;
