@@ -135,6 +135,7 @@ describe('Renderer.resize and #setup() OOM rollback (#926)', () => {
   const prevTexUsage = globalThis.GPUTextureUsage;
 
   beforeEach(() => {
+    stopObs();
     (globalThis as { GPUShaderStage?: unknown }).GPUShaderStage = { FRAGMENT: 2 };
     (globalThis as { GPUBufferUsage?: unknown }).GPUBufferUsage = {
       MAP_READ: 0x0001,
@@ -150,6 +151,7 @@ describe('Renderer.resize and #setup() OOM rollback (#926)', () => {
   });
 
   afterEach(() => {
+    stopObs();
     (globalThis as { GPUShaderStage?: unknown }).GPUShaderStage = prevStage;
     (globalThis as { GPUBufferUsage?: unknown }).GPUBufferUsage = prevBufUsage;
     (globalThis as { GPUTextureUsage?: unknown }).GPUTextureUsage = prevTexUsage;
@@ -349,6 +351,7 @@ describe('Renderer lifecycle, captureOneShot, GpuTimer abort, and resolveInterna
   const prevMapMode = globalThis.GPUMapMode;
 
   beforeEach(() => {
+    stopObs();
     (globalThis as { GPUShaderStage?: unknown }).GPUShaderStage = { FRAGMENT: 2 };
     (globalThis as { GPUBufferUsage?: unknown }).GPUBufferUsage = {
       MAP_READ: 0x0001,
@@ -366,6 +369,7 @@ describe('Renderer lifecycle, captureOneShot, GpuTimer abort, and resolveInterna
   });
 
   afterEach(() => {
+    stopObs();
     (globalThis as { GPUShaderStage?: unknown }).GPUShaderStage = prevStage;
     (globalThis as { GPUBufferUsage?: unknown }).GPUBufferUsage = prevBufUsage;
     (globalThis as { GPUTextureUsage?: unknown }).GPUTextureUsage = prevTexUsage;
@@ -671,6 +675,7 @@ describe('Renderer lifecycle, captureOneShot, GpuTimer abort, and resolveInterna
 
   it('emits render.size obs events only when output size, internal size, or quality changes (#4575)', async () => {
     const events: Array<{ n: string; d?: Record<string, unknown> }> = [];
+    stopObs();
     initObs({
       thread: 'render',
       dev: true,
@@ -727,6 +732,64 @@ describe('Renderer lifecycle, captureOneShot, GpuTimer abort, and resolveInterna
       });
     } finally {
       r.destroy();
+      stopObs();
+    }
+  });
+
+  it('clears prior unflushed obs records via stopObs before isolating render.size telemetry (#4649)', async () => {
+    initObs({
+      thread: 'render',
+      dev: false,
+      port: { postMessage() {} } as unknown as MessagePort,
+    });
+    const staleGpu = makeFrameCapableFakeGpu();
+    const stale = new Renderer({
+      canvas: staleGpu.canvas,
+      flags: new Set(),
+      quality: 'low',
+      passes: [],
+      gpu: staleGpu.gpu,
+    });
+    const events: Array<{ n: string; d?: Record<string, unknown> }> = [];
+    const cleanGpu = makeFrameCapableFakeGpu();
+    const clean = new Renderer({
+      canvas: cleanGpu.canvas,
+      flags: new Set(),
+      quality: 'high',
+      passes: [],
+      gpu: cleanGpu.gpu,
+    });
+    try {
+      await stale.start();
+      stale.setRing(debugRing());
+      stale.frame(16);
+
+      stopObs();
+      initObs({
+        thread: 'render',
+        dev: true,
+        port: {
+          postMessage(batch: {
+            records?: Array<{ k: string; n: string; d?: Record<string, unknown> }>;
+          }) {
+            for (const rec of batch?.records ?? []) {
+              if (rec.k === 'event' && rec.n === 'render.size') {
+                events.push({ n: rec.n, d: rec.d });
+              }
+            }
+          },
+        } as unknown as MessagePort,
+      });
+
+      await clean.start();
+      clean.setRing(debugRing());
+      clean.frame(16);
+      flushObs();
+      expect(events).toHaveLength(1);
+      expect(events[0]?.d?.quality).toBe('hero');
+    } finally {
+      stale.destroy();
+      clean.destroy();
       stopObs();
     }
   });
