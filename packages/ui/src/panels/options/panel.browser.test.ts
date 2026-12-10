@@ -160,4 +160,43 @@ describe('options panel browser integration', () => {
     delete (window as unknown as Record<string, unknown>).__arcwardAudioDirector;
     expect(document.getElementById(OPTIONS_STYLE_ID)).toBeNull();
   });
+
+  it('keeps the header Close button unclipped and dialog strictly on-screen at 390x844 mobile', async () => {
+    try {
+      await page.viewport(390, 844);
+      const root = document.createElement('div');
+      document.body.append(root);
+      const mem = new Map<string, string>();
+      const api = fakeApi({
+        storage: { getItem: (k) => mem.get(k) ?? null, setItem: (k, v) => void mem.set(k, v) },
+        telemetry: true,
+        gpc: false,
+      });
+      const ui = mountUi(root, api);
+      try {
+        root.querySelector<HTMLButtonElement>('.aw-opt-trigger')?.click();
+        const dialog = root.querySelector<HTMLDialogElement>('dialog.aw-opt-dialog');
+        expect(dialog?.open).toBe(true);
+        const closeBtn = dialog?.querySelector<HTMLButtonElement>('.aw-opt-head button.aw-opt-btn');
+        expect(closeBtn).not.toBeNull();
+        const dlgRect = (dialog as HTMLDialogElement).getBoundingClientRect();
+        const closeRect = (closeBtn as HTMLButtonElement).getBoundingClientRect();
+        expect(dlgRect.left).toBeGreaterThanOrEqual(0);
+        expect(dlgRect.right).toBeLessThanOrEqual(390);
+        expect((dialog as HTMLDialogElement).scrollWidth).toBeLessThanOrEqual(
+          (dialog as HTMLDialogElement).clientWidth + 1,
+        );
+        expect(getComputedStyle(closeBtn as HTMLButtonElement).flexShrink).toBe('0');
+        expect((closeBtn as HTMLButtonElement).scrollWidth).toBeLessThanOrEqual(
+          (closeBtn as HTMLButtonElement).clientWidth + 1,
+        );
+        expect(closeRect.right).toBeLessThanOrEqual(dlgRect.right);
+      } finally {
+        ui.destroy();
+        root.remove();
+      }
+    } finally {
+      await page.viewport(1280, 720);
+    }
+  });
 });

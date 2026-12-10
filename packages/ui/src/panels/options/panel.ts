@@ -83,6 +83,7 @@ button.aw-opt-launcher:focus-visible,
 }
 dialog.aw-opt-dialog {
   pointer-events: auto;
+  box-sizing: border-box;
   width: min(44em, calc(100dvw - 24px));
   max-height: calc(100dvh - 36px);
   overflow-y: auto;
@@ -125,6 +126,9 @@ dialog.aw-opt-dialog::backdrop {
   gap: 0.75em;
   margin-bottom: 0.8em;
 }
+.aw-opt-head > div {
+  min-width: 0;
+}
 .aw-opt-title {
   margin: 0;
   font-size: 1.12em;
@@ -138,7 +142,7 @@ dialog.aw-opt-dialog::backdrop {
 }
 .aw-opt-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(18em, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(18em, 100%), 1fr));
   gap: 0.72em;
 }
 .aw-opt-section {
@@ -204,6 +208,8 @@ dialog.aw-opt-dialog::backdrop {
 button.aw-opt-btn,
 .aw-ui button.aw-opt-chip,
 button.aw-opt-chip {
+  flex-shrink: 0;
+  white-space: nowrap;
   min-width: 32px;
   min-height: 30px;
   padding: 0.26em 0.66em;
