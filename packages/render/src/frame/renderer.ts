@@ -21,13 +21,15 @@ import {
   type InputState,
   PASS_ORDER,
   QUALITY_LEVEL_OF,
-  QUALITY_TIERS,
+  QUALITY_PRESET_SETTINGS,
   type Quality,
+  type QualityPreset,
   type RenderPass,
   type RingSpec,
   readInput,
   readView,
   renderPhaseMetric,
+  resolveQualityPreset,
   type ShaderDebugMode,
   type ShaderDebugProbe,
   SIM_TICK_MS,
@@ -96,6 +98,8 @@ export interface RendererOptions {
   size?: { width: number; height: number };
   flags: ReadonlySet<string>;
   quality: Quality;
+  /** Optional 4-tier quality preset (`low | medium | high | ultra`, #4603). */
+  preset?: QualityPreset;
   /** Default: every `src/*\/pass.ts` found in this package, filtered by flags. */
   passes?: readonly PassEntry[];
   /** Let the canvas texture be copied (screenshots in tests and benches). Default false. */
@@ -227,6 +231,7 @@ export class Renderer {
   #passes: RenderPass[] = [];
   #ring: RingSpec | null = null;
   #quality: Quality;
+  #preset: QualityPreset;
   #lastTick = -1;
   #tickArrivalMs = 0;
   #startMs = 0;
@@ -244,6 +249,7 @@ export class Renderer {
   constructor(opts: RendererOptions) {
     this.#opts = opts;
     this.#quality = opts.quality;
+    this.#preset = resolveQualityPreset(opts.quality, opts.preset);
     // With a canvas, its own size until the first resize; without, `size`.
     const rawW = opts.size?.width ?? 640;
     const rawH = opts.size?.height ?? 360;
@@ -353,8 +359,14 @@ export class Renderer {
     this.#reconcilePassesForRing(ring, false);
   }
 
-  setQuality(q: Quality): void {
+  /** Active 4-tier quality preset (`low | medium | high | ultra`). */
+  get qualityPreset(): QualityPreset {
+    return this.#preset;
+  }
+
+  setQuality(q: Quality, preset?: QualityPreset): void {
     this.#quality = q;
+    this.#preset = resolveQualityPreset(q, preset);
   }
 
   /** Current art-dial multipliers `[hazeScale, archBrightness, bloom, grain]`. */
@@ -570,7 +582,10 @@ export class Renderer {
     // 2. Dynamic resolution, jitter, camera, origin, uniforms.
     const ring = this.#ring;
     const qualityLevel = QUALITY_LEVEL_OF[this.#quality];
+    const activePreset = this.#preset;
+    const tierSettings = QUALITY_PRESET_SETTINGS[activePreset];
     const activeHooks = this.#explicitFrameHooks ?? this.#passFrameHooks;
+    activeHooks?.setQualityPreset?.(activePreset);
     const gpuMs = this.#latestGpuTotalMs;
     if (gpuMs >= 0) {
       this.#latestGpuTotalMs = -1;
@@ -590,6 +605,7 @@ export class Renderer {
       maxDim,
       this.#internalSize,
       this.#capInternalPixels,
+      tierSettings,
     );
     const width = this.#internalSize[0] as number;
     const height = this.#internalSize[1] as number;
@@ -619,7 +635,7 @@ export class Renderer {
 
     let jitterX = 0;
     let jitterY = 0;
-    if (ring && activeHooks?.jitter && QUALITY_TIERS[qualityLevel].taa) {
+    if (ring && activeHooks?.jitter && tierSettings.taa) {
       this.#jitterScratch[0] = 0;
       this.#jitterScratch[1] = 0;
       activeHooks.jitter(this.stats.frames, width, height, qualityLevel, this.#jitterScratch);
@@ -707,6 +723,8 @@ export class Renderer {
     ctx.postToneMapHooks = undefined;
     ctx.postToneMapHooksRan = false;
     ctx.artDials = this.uniforms.artDials;
+    ctx.preset = activePreset;
+    ctx.tierSettings = tierSettings;
 
     if (this.#hifiActive) {
       this.hifiTargets.ensure(device, qualityLevel, width, height, outputWidth, outputHeight);

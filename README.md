@@ -177,6 +177,7 @@ pnpm logs             # local telemetry (--remote for production, see docs/ops/a
 | `flight-trials` | off | Flycycle & Ship time-trial courses with split gates, medals & PBs via Alt+Shift+T | page |
 | `fly` | off | Start in fly mode instead of walking on the ground | sim |
 | `fog-bow` | off | High-Altitude Pearlescent Cloudbow / White Fogbow (render pass) | render |
+| `four-tier-quality` | off | Smart integrated-GPU default (`medium` on Apple Silicon / laptops) and automatic `ultra -> high -> medium -> low` downshift on sustained GPU contention | page |
 | `galactic-band` | off | Galactic Dust-Lane, Nebula Wisps & Deep-Space Starfield (render pass) | render |
 | `galactic-rift` | off | Nocturnal Galactic Plane Star-Cloud Band & Dark Interstellar Dust Rift (render pass) | render |
 | `gear` | off | Survey lenses (Shift+V), pressurized rim suits, shelter beacons & relay repairs (Wave M5-C gear HUD) | page + render |
