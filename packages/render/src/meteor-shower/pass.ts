@@ -19,6 +19,7 @@ import {
 import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
 import { CYLINDER_MATH_WGSL } from '../wgsl/cylinder.ts';
 import {
+  METEOR_NODE_FLOATS,
   METEOR_SHOWER_FLAG,
   METEOR_SHOWER_PASS_ORDER,
   METEOR_STORAGE_BYTES,
@@ -266,7 +267,13 @@ export class MeteorShowerPass implements RenderPass {
     }
 
     device.queue.writeBuffer(uniformBuffer, 0, this.#uniforms);
-    device.queue.writeBuffer(storageBuffer, 0, this.#storage);
+    device.queue.writeBuffer(
+      storageBuffer,
+      0,
+      this.#storage,
+      0,
+      packed.instances * METEOR_NODE_FLOATS,
+    );
 
     if (
       !this.#bindGroup ||
@@ -292,7 +299,7 @@ export class MeteorShowerPass implements RenderPass {
     const shared = (ctx as HifiFrameContext).sharedColorPass;
     const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
     if (shared && sharedPipe) {
-      applySharedColorViewport(shared.encoder, w, h);
+      applySharedColorViewport(shared.encoder, targetW, targetH, ctx.width, ctx.height);
       shared.encoder.setPipeline(sharedPipe);
       shared.encoder.setBindGroup(0, this.#bindGroup);
       shared.encoder.draw(METEOR_VERTICES_PER_INSTANCE, packed.instances);
@@ -307,6 +314,7 @@ export class MeteorShowerPass implements RenderPass {
     try {
       this.#colorAttachment.view = ctx.colorView;
       rp = ctx.encoder.beginRenderPass(this.#passDesc);
+      applySharedColorViewport(rp, targetW, targetH, ctx.width, ctx.height);
       rp.setPipeline(pipeline);
       rp.setBindGroup(0, this.#bindGroup);
       rp.draw(METEOR_VERTICES_PER_INSTANCE, packed.instances);
