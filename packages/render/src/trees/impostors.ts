@@ -326,19 +326,25 @@ export class ImpostorAtlas {
   }
 
   static async create(device: GPUDevice, speciesPaletteBuffer: GPUBuffer): Promise<ImpostorAtlas> {
+    const bufUniform = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.UNIFORM : 0x0040;
+    const bufCopyDst = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.COPY_DST : 0x0008;
+    const stageVertex = typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.VERTEX : 0x1;
+    const stageFragment = typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.FRAGMENT : 0x2;
+    const texRenderAttachment =
+      typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.RENDER_ATTACHMENT : 0x10;
     const maxLayers = Math.min(MAX_TREE_VARIANTS, Math.max(1, device.limits.maxTextureArrayLayers));
     const capacity = Math.min(INITIAL_ATLAS_LAYERS, maxLayers);
     const uniformBuffer = device.createBuffer({
       label: 'impostor bake uniforms',
       size: IMPOSTOR_VIEWS_PER_VARIANT * BAKE_UNIFORM_STRIDE_BYTES,
-      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+      usage: bufUniform | bufCopyDst,
     });
     const bgl = device.createBindGroupLayout({
       label: 'impostor bake',
       entries: [
         {
           binding: 0,
-          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+          visibility: stageVertex | stageFragment,
           buffer: {
             type: 'uniform',
             hasDynamicOffset: true,
@@ -347,7 +353,7 @@ export class ImpostorAtlas {
         },
         {
           binding: 1,
-          visibility: GPUShaderStage.FRAGMENT,
+          visibility: stageFragment,
           buffer: { type: 'uniform' },
         },
       ],
@@ -407,7 +413,7 @@ export class ImpostorAtlas {
       label: 'impostor bake depth',
       size: [IMPOSTOR_ATLAS_WIDTH, IMPOSTOR_ATLAS_HEIGHT, 1],
       format: 'depth32float',
-      usage: GPUTextureUsage.RENDER_ATTACHMENT,
+      usage: texRenderAttachment,
     });
     return new ImpostorAtlas(
       device,
@@ -638,11 +644,13 @@ export class ImpostorAtlas {
   }
 
   #createLayerTextures(layers: number) {
-    const usage =
-      GPUTextureUsage.RENDER_ATTACHMENT |
-      GPUTextureUsage.TEXTURE_BINDING |
-      GPUTextureUsage.COPY_SRC |
-      GPUTextureUsage.COPY_DST;
+    const texRenderAttachment =
+      typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.RENDER_ATTACHMENT : 0x10;
+    const texBinding =
+      typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.TEXTURE_BINDING : 0x04;
+    const texCopySrc = typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.COPY_SRC : 0x01;
+    const texCopyDst = typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.COPY_DST : 0x02;
+    const usage = texRenderAttachment | texBinding | texCopySrc | texCopyDst;
     const albedoTex = this.#device.createTexture({
       label: `trees impostor albedo (${layers})`,
       size: [IMPOSTOR_ATLAS_WIDTH, IMPOSTOR_ATLAS_HEIGHT, layers],

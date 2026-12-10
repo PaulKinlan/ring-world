@@ -262,18 +262,22 @@ export class TreeMeshCache {
   #loadedCount = 0;
 
   constructor(device: GPUDevice, pool: TileJobClient | null, ringKey: RingKey) {
+    const bufVertex = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.VERTEX : 0x0020;
+    const bufIndex = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.INDEX : 0x0010;
+    const bufCopyDst = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.COPY_DST : 0x0008;
+    const bufCopySrc = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.COPY_SRC : 0x0004;
     this.#device = device;
     this.#pool = pool;
     this.#ringKey = ringKey;
     this.#vertexBuffer = device.createBuffer({
       label: 'trees shared vertices',
       size: this.atlas.vertexCapacity * TREE_VERTEX_STRIDE_BYTES,
-      usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC,
+      usage: bufVertex | bufCopyDst | bufCopySrc,
     });
     this.#indexBuffer = device.createBuffer({
       label: 'trees shared indices',
       size: this.atlas.indexCapacity * 4,
-      usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC,
+      usage: bufIndex | bufCopyDst | bufCopySrc,
     });
   }
 
@@ -417,11 +421,14 @@ export class TreeMeshCache {
   #uploadNow(slot: number, mesh: TreeMesh, encoder: GPUCommandEncoder): TreeVariantAllocation {
     this.retireSubmitted(encoder);
     const res = this.atlas.allocate(slot, mesh);
+    const bufCopyDst = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.COPY_DST : 0x0008;
+    const bufCopySrc = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.COPY_SRC : 0x0004;
     if (res.grewVertices) {
+      const bufVertex = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.VERTEX : 0x0020;
       const next = this.#device.createBuffer({
         label: 'trees shared vertices',
         size: this.atlas.vertexCapacity * TREE_VERTEX_STRIDE_BYTES,
-        usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC,
+        usage: bufVertex | bufCopyDst | bufCopySrc,
       });
       if (res.baseVertex > 0) {
         encoder.copyBufferToBuffer(
@@ -436,10 +443,11 @@ export class TreeMeshCache {
       this.#vertexBuffer = next;
     }
     if (res.grewIndices) {
+      const bufIndex = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.INDEX : 0x0010;
       const next = this.#device.createBuffer({
         label: 'trees shared indices',
         size: this.atlas.indexCapacity * 4,
-        usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC,
+        usage: bufIndex | bufCopyDst | bufCopySrc,
       });
       const baseIndex = res.lod0FirstIndex - mesh.lods[0].first;
       if (baseIndex > 0) {

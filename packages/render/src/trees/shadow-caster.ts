@@ -205,6 +205,13 @@ export class TreeShadowCaster implements ShadowCaster {
     this.#bucketUniformF32 = new Float32Array(this.#bucketUniformBuf);
     this.#bucketUniformU32 = new Uint32Array(this.#bucketUniformBuf);
 
+    const bufUniform = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.UNIFORM : 0x0040;
+    const bufCopyDst = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.COPY_DST : 0x0008;
+    const bufStorage = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.STORAGE : 0x0080;
+    const bufIndirect = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.INDIRECT : 0x0100;
+    const stageCompute = typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.COMPUTE : 0x4;
+    const stageVertex = typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.VERTEX : 0x1;
+
     const created: GPUBuffer[] = [];
     const makeBuf = (label: string, size: number, usage: GPUBufferUsageFlags): GPUBuffer => {
       const b = device.createBuffer({ label, size, usage });
@@ -215,64 +222,60 @@ export class TreeShadowCaster implements ShadowCaster {
       this.#configBuffer = makeBuf(
         'trees shadow cull config',
         SHADOW_CONFIG_BYTES,
-        GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        bufUniform | bufCopyDst,
       );
-      this.#drawParamsBuffer = makeBuf(
-        'trees shadow draw params',
-        16,
-        GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-      );
+      this.#drawParamsBuffer = makeBuf('trees shadow draw params', 16, bufUniform | bufCopyDst);
       this.#tilesBuffer = makeBuf(
         'trees shadow cull tiles',
         MAX_SHADOW_TILES * SHADOW_TILE_STRIDE_BYTES,
-        GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+        bufStorage | bufCopyDst,
       );
       this.#chunksBuffer = makeBuf(
         'trees shadow cull chunks',
         MAX_SHADOW_CHUNKS * 4,
-        GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+        bufStorage | bufCopyDst,
       );
       this.#countersBuffer = makeBuf(
         'trees shadow counters',
         (SHADOW_COUNTERS_U32S + SHADOW_CHUNK_MASK_U32S) * 4,
-        GPUBufferUsage.STORAGE,
+        bufStorage,
       );
       this.#indirectBuffer = makeBuf(
         'trees shadow indirect args',
         SHADOW_INDIRECT_BYTES,
-        GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT,
+        bufStorage | bufIndirect,
       );
       this.#visibleBuffer = makeBuf(
         'trees shadow visible instances',
         MAX_VISIBLE_SHADOW * VISIBLE_SHADOW_TREE_BYTES,
-        GPUBufferUsage.STORAGE,
+        bufStorage,
       );
       this.#bucketBuffer = makeBuf(
         'trees shadow buckets',
         SHADOW_BUCKET_COUNT * this.#bucketStrideBytes,
-        GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        bufUniform | bufCopyDst,
       );
 
       this.#cullBgl = device.createBindGroupLayout({
         label: 'trees shadow cull',
         entries: [
-          { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-          { binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-          { binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-          { binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-          { binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-          { binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-          { binding: 6, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-          { binding: 7, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-          { binding: 8, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+          { binding: 0, visibility: stageCompute, buffer: { type: 'uniform' } },
+          { binding: 1, visibility: stageCompute, buffer: { type: 'uniform' } },
+          { binding: 2, visibility: stageCompute, buffer: { type: 'uniform' } },
+          { binding: 3, visibility: stageCompute, buffer: { type: 'read-only-storage' } },
+          { binding: 4, visibility: stageCompute, buffer: { type: 'read-only-storage' } },
+          { binding: 5, visibility: stageCompute, buffer: { type: 'read-only-storage' } },
+          { binding: 6, visibility: stageCompute, buffer: { type: 'storage' } },
+          { binding: 7, visibility: stageCompute, buffer: { type: 'storage' } },
+          { binding: 8, visibility: stageCompute, buffer: { type: 'storage' } },
         ],
       });
       this.#meshBgl = device.createBindGroupLayout({
         label: 'trees shadow mesh',
         entries: [
-          { binding: 0, visibility: GPUShaderStage.VERTEX, buffer: { type: 'uniform' } },
-          { binding: 1, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
-          { binding: 2, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
+          { binding: 0, visibility: stageVertex, buffer: { type: 'uniform' } },
+          { binding: 1, visibility: stageVertex, buffer: { type: 'read-only-storage' } },
+          { binding: 2, visibility: stageVertex, buffer: { type: 'read-only-storage' } },
         ],
       });
       this.#meshBindGroup = device.createBindGroup({
@@ -289,7 +292,7 @@ export class TreeShadowCaster implements ShadowCaster {
         entries: [
           {
             binding: 0,
-            visibility: GPUShaderStage.VERTEX,
+            visibility: stageVertex,
             buffer: {
               type: 'uniform',
               hasDynamicOffset: true,

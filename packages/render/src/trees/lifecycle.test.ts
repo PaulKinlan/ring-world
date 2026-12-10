@@ -13,6 +13,8 @@ import { GroundCoverPass } from '../groundcover/pass.ts';
 import { shadowCasters } from '../shadows/casters.ts';
 import impostorDrawWgsl from './impostor-draw.wgsl?raw';
 import { ImpostorAtlas } from './impostors.ts';
+import { TREE_LIGHTING_WGSL } from './lighting.ts';
+import { TreeMeshCache } from './meshes.ts';
 import {
   TREE_CULL_SHADER_WGSL,
   TREE_HDR_CAP,
@@ -22,6 +24,7 @@ import {
   TREE_MESH_SHADER_WGSL,
   TreePass,
 } from './pass.ts';
+import { TreeShadowCaster } from './shadow-caster.ts';
 import { generateSyntheticTreeMesh } from './synthetic.ts';
 
 function stubGpuGlobals(): void {
@@ -1192,10 +1195,12 @@ describe('GroundCoverPass, TreePass, and ImpostorAtlas GPU lifecycle guards', ()
         }) as unknown as HifiFrameContext;
 
       // 1. Reduced motion freezes windTime and windStrength at 0 across advancing timeS,
+      //    deduplicates the identical 32-byte params upload on steady-state frames,
       //    and standalone render pass applies scaled internal viewport/scissor.
       pass.encode(makeCtx(12.5, 1));
       pass.encode(makeCtx(42.5, 2));
-      expect(paramWrites.length).toBeGreaterThanOrEqual(2);
+      expect(paramWrites.length).toBe(1);
+      expect(pass.lastParamsUploadedBytes).toBe(0);
       const frozen = paramWrites.at(-1);
       expect(frozen?.[0]).toBe(0);
       expect(frozen?.[1]).toBe(0);
@@ -1226,6 +1231,7 @@ describe('GroundCoverPass, TreePass, and ImpostorAtlas GPU lifecycle guards', ()
 
   it('guards f16 sunCol overflow, NaN/Inf treeHdrClamp, reducedMotion windOffset gating, and waitForPendingPipelines()', async () => {
     // 1. WGSL invariants across cull, mesh f16/f32, and impostor f16/f32 shaders.
+    expect(TREE_LIGHTING_WGSL).not.toMatch(/\b([A-Za-z0-9_.]+)\s*==\s*\1\b/);
     for (const wgsl of [
       TREE_MESH_SHADER_WGSL,
       TREE_MESH_SHADER_F16_WGSL,
@@ -1233,8 +1239,8 @@ describe('GroundCoverPass, TreePass, and ImpostorAtlas GPU lifecycle guards', ()
       TREE_IMPOSTOR_SHADER_F16_WGSL,
     ]) {
       expect(wgsl).not.toContain('pow(');
-      expect(wgsl).toContain('select(0.0, rgb.r, rgb.r == rgb.r)');
-      expect(wgsl).toContain('clamp(finite, vec3<f32>(0.0), vec3<f32>(1e20))');
+      expect(wgsl).toContain('(rgb >= vec3<f32>(0.0)) & (rgb <= vec3<f32>(1e20))');
+      expect(wgsl).toContain('(rawSun >= vec3<f32>(0.0)) & (rawSun <= vec3<f32>(1e12))');
       expect(wgsl).toContain('tvec3(min(sunCol, vec3<f32>(16.0)))');
     }
     expect(TREE_CULL_SHADER_WGSL).toContain('let sharedWindOn = treeParams.windOrigin.z > 0.5;');
@@ -1279,6 +1285,187 @@ describe('GroundCoverPass, TreePass, and ImpostorAtlas GPU lifecycle guards', ()
       expect(pass.pendingSpecializedPipelineCount).toBe(0);
       pass.destroy();
       expect(pass.pendingSpecializedPipelineCount).toBe(0);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('initializes tree helpers without WebGPU globals, falls back from f16 to f32, and deduplicates steady-state tree params uploads', async () => {
+    // 1. ImpostorAtlas and TreeMeshCache work with all WebGPU globals absent; TreeShadowCaster
+    //    allocates all buffers with GPUBufferUsage/GPUTextureUsage absent.
+    vi.stubGlobal('GPUBufferUsage', undefined);
+    vi.stubGlobal('GPUTextureUsage', undefined);
+    vi.stubGlobal('GPUShaderStage', undefined);
+    try {
+      const headless = makeMockDevice();
+      const paletteBuf = headless.device.createBuffer({
+        label: 'dummy palette',
+        size: 256,
+        usage: 0x0040,
+      });
+      const atlas = await ImpostorAtlas.create(headless.device, paletteBuf);
+      const meshes = new TreeMeshCache(headless.device, null, 'headless-ring');
+      atlas.destroy();
+      meshes.destroy();
+      vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
+      const caster = await TreeShadowCaster.create(headless.device, {
+        syncForShadow: () => null,
+      });
+      caster.destroy();
+      paletteBuf.destroy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+
+    // 2. TreePass shader-f16 -> f32 compile fallback + bit-exact #treeParamsBuffer upload dedup.
+    stubGpuGlobals();
+    try {
+      const mock = makeMockDevice();
+      const dev = mock.device as unknown as {
+        features: Set<string>;
+        createShaderModule: (desc: GPUShaderModuleDescriptor) => { label?: string };
+        createBuffer: (desc: GPUBufferDescriptor) => {
+          id: number;
+          label?: string;
+          mapAsync: () => Promise<void>;
+          getMappedRange: () => ArrayBuffer;
+          unmap: () => void;
+          destroy: () => void;
+        };
+        createRenderPipelineAsync: (
+          desc: GPURenderPipelineDescriptor,
+        ) => Promise<GPURenderPipeline>;
+        queue: {
+          writeBuffer: (buffer: GPUBuffer, offset: number, data: BufferSource) => void;
+          writeTexture: () => void;
+          submit: () => void;
+        };
+      };
+      dev.features = new Set(['shader-f16']);
+      const origCreateBuffer = mock.device.createBuffer.bind(mock.device);
+      dev.createBuffer = (desc) => {
+        const b = origCreateBuffer(desc) as unknown as {
+          id: number;
+          label?: string;
+          mapAsync: () => Promise<void>;
+          getMappedRange: () => ArrayBuffer;
+          unmap: () => void;
+          destroy: () => void;
+        };
+        b.label = desc.label;
+        return b;
+      };
+      const shaderLabels: string[] = [];
+      dev.createShaderModule = (desc) => {
+        shaderLabels.push(desc.label ?? '');
+        return { label: desc.label };
+      };
+      dev.createRenderPipelineAsync = (desc) => {
+        const modLabel = (desc.vertex?.module as unknown as { label?: string })?.label ?? '';
+        if (modLabel.endsWith('.f16')) {
+          return Promise.reject(new Error('simulated f16 compile rejection'));
+        }
+        return Promise.resolve({} as GPURenderPipeline);
+      };
+      let paramsWrites = 0;
+      dev.queue.writeBuffer = (buffer) => {
+        const lbl = (buffer as unknown as { label?: string })?.label;
+        if (lbl === 'trees params') paramsWrites++;
+      };
+
+      const ring = debugRing();
+      const rk = computeRingKey(ring);
+      const pass = new TreePass({ ringKey: rk, reducedMotion: true });
+      await pass.init(mock.device, ring);
+      expect(pass.usingF16).toBe(false);
+      expect(pass.lastUsedF16).toBe(false);
+      expect(shaderLabels).toContain('trees mesh.f16');
+      expect(shaderLabels).toContain('trees mesh');
+      expect(shaderLabels).toContain('trees impostor.f16');
+      expect(shaderLabels).toContain('trees impostor');
+
+      expect(pass.preloadMesh(generateSyntheticTreeMesh(ring.seed, 0, 0))).toBe(true);
+      const instances = new Float32Array(PLANT_INSTANCE_FLOATS);
+      instances[PLANT_FIELD.ds] = 24;
+      instances[PLANT_FIELD.du] = 24;
+      instances[PLANT_FIELD.h] = 0;
+      instances[PLANT_FIELD.yaw] = 0;
+      instances[PLANT_FIELD.scale] = 1;
+      instances[PLANT_FIELD.species] = 0;
+      instances[PLANT_FIELD.variant] = 0;
+      instances[PLANT_FIELD.tint] = 0.5;
+      expect(
+        pass.preloadTile({
+          key: { level: PLANT_TILE_LEVEL, ts: 0, tu: 0 },
+          ringKey: rk,
+          count: 1,
+          instances,
+        }),
+      ).toBe(true);
+
+      const encoder = {
+        beginComputePass: () => ({
+          setPipeline: () => {},
+          setBindGroup: () => {},
+          dispatchWorkgroups: () => {},
+          end: () => {},
+        }),
+        beginRenderPass: () => ({
+          setViewport: () => {},
+          setScissorRect: () => {},
+          setPipeline: () => {},
+          setBindGroup: () => {},
+          setVertexBuffer: () => {},
+          setIndexBuffer: () => {},
+          drawIndexed: () => {},
+          drawIndexedIndirect: () => {},
+          drawIndirect: () => {},
+          end: () => {},
+        }),
+        copyBufferToBuffer: () => {},
+        copyTextureToTexture: () => {},
+        clearBuffer: () => {},
+      } as unknown as GPUCommandEncoder;
+      const makeCtx = (timeS: number, frameSeq: number): HifiFrameContext =>
+        ({
+          device: mock.device,
+          encoder,
+          view: { ...emptyViewState(), ts0: 0, s: 12, u: 34, h: 10, yaw: 0, pitch: 0, fovRad: 1.0 },
+          camera: {
+            viewProj: new Float32Array(16),
+            invViewProj: new Float32Array(16),
+            planes: new Float32Array(24),
+          },
+          uniforms: {} as GPUBuffer,
+          colorView: {} as GPUTextureView,
+          depthView: {} as GPUTextureView,
+          width: 640,
+          height: 360,
+          quality: 'low',
+          ring,
+          frameSeq,
+          timeS,
+          origin: { absS: 12, u: 34, h: 10 },
+        }) as unknown as HifiFrameContext;
+
+      pass.encode(makeCtx(1.0, 1));
+      expect(paramsWrites).toBe(1);
+      expect(pass.lastParamsUploadedBytes).toBe(32);
+
+      // Identical steady-state frame under reducedMotion must skip writeBuffer cleanly.
+      pass.encode(makeCtx(4.5, 2));
+      expect(paramsWrites).toBe(1);
+      expect(pass.lastParamsUploadedBytes).toBe(0);
+
+      // Changing reducedMotion alters bit-exact params and triggers a fresh upload.
+      pass.setReducedMotion(false);
+      pass.encode(makeCtx(4.5, 3));
+      expect(paramsWrites).toBe(2);
+      expect(pass.lastParamsUploadedBytes).toBe(32);
+
+      pass.destroy();
+      expect(pass.lastParamsUploadedBytes).toBe(0);
+      expect(pass.lastUsedF16).toBe(false);
     } finally {
       vi.unstubAllGlobals();
     }
