@@ -220,7 +220,9 @@ function createFakeEnv(opts: { pathname?: string; storage?: Record<string, strin
 }
 
 function createFakeApp(flags: readonly string[] = []) {
-  const spec = ringSpecFromName('tessaly-dawn');
+  const specRes = ringSpecFromName('tessaly-dawn');
+  if (!specRes.ok) throw new Error(specRes.error);
+  const spec = specRes.value;
   const ringListeners = new Set<(u: AppRingUpdate) => void>();
   const simListeners = new Map<string, Set<(msg: unknown) => void>>();
 
@@ -334,7 +336,14 @@ describe('Slice #2c bare-/ cold-boot flag deferrals (#4765)', () => {
 
   it('defers shared-edits on /r/, renders resting .aw-se-root pill with .aw-clean CSS, wakes on click/Alt+Shift+X/op, and honors explicit opt-in', async () => {
     const env = createFakeEnv({ pathname: '/r/tessaly-dawn' });
-    const submitEditSpy = vi.fn(() => ({ ok: true, queuedForNetwork: false }));
+    const submitEditSpy = vi.fn(
+      () =>
+        ({
+          ok: true,
+          entry: {} as never,
+          queuedForNetwork: false,
+        }) as unknown as ReturnType<sharedEditsBoot.SharedEditsController['submitEdit']>,
+    );
     const stopCtrlSpy = vi.fn();
     const spy = vi.spyOn(sharedEditsBoot, 'attachSharedEdits').mockImplementation(() => ({
       client: { flushQueue: vi.fn() } as unknown as sharedEditsBoot.SharedEditsController['client'],
@@ -526,7 +535,7 @@ describe('Slice #2c bare-/ cold-boot flag deferrals (#4765)', () => {
       setFilterQuery: () => {},
       getCheatSheetMarkdown: () => '',
       copyCheatSheet: async () => false,
-      getA11ySnapshot: () => ({ oneHandedPreset: 'none', holdToToggleInput: false }),
+      getA11ySnapshot: () => ({ oneHandedPreset: 'standard', holdToToggleInput: false }),
       stop: stopCtrlSpy,
     }));
 

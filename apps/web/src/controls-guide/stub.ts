@@ -76,6 +76,15 @@ button.aw-cg-trigger:disabled {
     color: ButtonText;
     border-color: ButtonText;
   }
+  button.aw-cg-trigger:disabled,
+  button.aw-cg-trigger:disabled:hover {
+    forced-color-adjust: auto;
+    background: ButtonFace;
+    background-color: ButtonFace;
+    color: GrayText;
+    border-color: GrayText;
+    opacity: 1;
+  }
   button.aw-cg-trigger:focus-visible {
     outline: 2px solid Highlight;
     outline-offset: 2px;

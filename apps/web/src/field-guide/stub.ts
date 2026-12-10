@@ -83,11 +83,21 @@ const STUB_CSS = `
   cursor: wait;
 }
 @media (forced-colors: active) {
-  .aw-fg-pill {
+  .aw-fg-pill,
+  .aw-fg-pill:hover,
+  .aw-fg-pill:focus-visible {
     forced-color-adjust: auto;
     background: ButtonFace;
     color: ButtonText;
     border-color: ButtonText;
+  }
+  .aw-fg-pill:disabled,
+  .aw-fg-pill:disabled:hover {
+    forced-color-adjust: auto;
+    background: ButtonFace;
+    color: GrayText;
+    border-color: GrayText;
+    opacity: 1;
   }
   .aw-fg-pill:focus-visible {
     outline: 2px solid Highlight;
