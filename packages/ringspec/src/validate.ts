@@ -154,8 +154,12 @@ export function specProblems(s: RingSpec): string[] {
   if (s.oceanFraction < 0 || s.oceanFraction > 1) p.push('ocean fraction');
   if (!CONDITIONS.has(s.condition)) p.push('condition');
   if (s.atmosphere.density <= 0) p.push('atmosphere density');
+  const starRgb: unknown = s.star.colorRGB;
+  if (!Array.isArray(starRgb) || starRgb.length !== 3) {
+    p.push('missing star colorRGB');
+  }
   const tint: unknown = s.atmosphere.tintRGB;
-  if (!Array.isArray(tint) || tint.length === 0) {
+  if (!Array.isArray(tint) || tint.length !== 3) {
     p.push('missing atmosphere tintRGB');
   } else if (Math.max(...tint) !== 1) {
     p.push('tint not normalised');

@@ -105,7 +105,8 @@ export function quantiseCircumference(
 ): number {
   const q = Number.isFinite(quantumM) && quantumM > 0 ? quantumM : CIRC_QUANTUM_M;
   const circPerRadN = TWO_PI / q;
-  const maxQuantumN = Math.floor(Number.MAX_VALUE / q);
+  const rawMaxQuantumN = Math.floor(Number.MAX_VALUE / q);
+  const maxQuantumN = Number.isFinite(rawMaxQuantumN) ? rawMaxQuantumN : Number.MAX_SAFE_INTEGER;
   const loR = Array.isArray(range) ? range[0] : Number.NaN;
   const hiR = Array.isArray(range) ? range[1] : Number.NaN;
   const lo = Number.isFinite(loR)
@@ -217,7 +218,7 @@ export function ringSpecFromSeed(
   if (o.bands !== undefined) corrected.bands = bands;
   let generator: WorldGeneratorId = DEFAULT_WORLD_GENERATOR;
   if (o.generator !== undefined) {
-    const trimmed = typeof o.generator === 'string' ? o.generator.trim() : '';
+    const trimmed = typeof o.generator === 'string' ? o.generator.trim().toLowerCase() : '';
     generator = trimmed.length > 0 ? trimmed : DEFAULT_WORLD_GENERATOR;
     corrected.generator = generator;
   }
