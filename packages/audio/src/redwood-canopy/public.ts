@@ -25,3 +25,8 @@ export {
   type RedwoodCanopyStats,
   type RedwoodCanopyTargets,
 } from './types.ts';
+export {
+  isRedwoodCanopyWasmAvailable,
+  isRedwoodCanopyWasmEnabled,
+  setRedwoodCanopyWasmEnabled,
+} from './wasm/index.ts';
