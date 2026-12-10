@@ -13,6 +13,8 @@ import {
   ridged2Tile,
   value2,
   warp2,
+  warp2Batch,
+  warp2Tile,
 } from './index.ts';
 
 const SEED = 0x2468_ace0;
@@ -100,6 +102,14 @@ time('ridged2Tile 65x65', tileCount * 65 * 65, () => {
   }
   return acc;
 });
+time('warp2Tile 65x65 (8o)', tileCount * 65 * 65, () => {
+  let acc = 0;
+  for (let t = 0; t < tileCount; t++) {
+    warp2Tile(SEED, 4095.5, -32.25, 1 / 64, 1 / 64, 65, 65, O, 1, tileOut);
+    acc += tileOut[0] as number;
+  }
+  return acc;
+});
 
 const batchN = 4096;
 const batchReps = 100;
@@ -118,6 +128,14 @@ time('ridged2Batch 4096', batchN * batchReps, () => {
   let acc = 0;
   for (let r = 0; r < batchReps; r++) {
     ridged2Batch(SEED, bxs, bys, O, bout);
+    acc += bout[0] as number;
+  }
+  return acc;
+});
+time('warp2Batch 4096 (8o)', batchN * batchReps, () => {
+  let acc = 0;
+  for (let r = 0; r < batchReps; r++) {
+    warp2Batch(SEED, bxs, bys, O, 1, bout);
     acc += bout[0] as number;
   }
   return acc;

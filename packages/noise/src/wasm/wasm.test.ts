@@ -15,6 +15,7 @@ import {
   fbm2Wasm,
   getNoiseFractalWasmBytes,
   getNoiseTileWasmBytes,
+  getNoiseWarpWasmBytes,
   getNoiseWasmModules,
   isNoiseWasmAvailable,
   ridged2Batch,
@@ -73,6 +74,7 @@ describe('noise WebAssembly modules (node)', () => {
     const entries: [string, Uint8Array<ArrayBuffer>][] = [
       ['noise-fractal.wasm', getNoiseFractalWasmBytes()],
       ['noise-tile.wasm', getNoiseTileWasmBytes()],
+      ['noise-warp.wasm', getNoiseWarpWasmBytes()],
     ];
     for (const [file, bytes] of entries) {
       expect(WebAssembly.validate(bytes), file).toBe(true);
@@ -85,6 +87,7 @@ describe('noise WebAssembly modules (node)', () => {
     expect(mods).not.toBeNull();
     expect(mods?.fractal).toBeInstanceOf(WebAssembly.Module);
     expect(mods?.tile).toBeInstanceOf(WebAssembly.Module);
+    expect(mods?.warp).toBeInstanceOf(WebAssembly.Module);
     if (mods) seedNoiseWasmModules(mods);
     expect(isNoiseWasmAvailable()).toBe(true);
   });
