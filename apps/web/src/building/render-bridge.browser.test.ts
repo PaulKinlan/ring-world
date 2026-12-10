@@ -3,9 +3,11 @@ import { discoverPasses } from '@arcward/render';
 import { ringSpecFromName } from '@arcward/ringspec';
 import { BUILDING_ACTION_EVENT, type BuildingPanelHandle, mountBuildingPanel } from '@arcward/ui';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { page } from 'vitest/browser';
 import type { App } from '../app.ts';
 import buildingFlag from '../flags/building.ts';
 import { attachBuildingBridge, type BuildingBridgeController } from './boot.ts';
+import { BUILDING_ENCLOSURE_EVENT, type BuildingEnclosureDetail } from './enclosure.ts';
 import { attachBuildingRenderBridge, isBuildingRenderPortMessage } from './render-bridge.ts';
 
 let bridgeCtrl: BuildingBridgeController | null = null;
@@ -22,6 +24,7 @@ afterEach(() => {
 
 describe('building render-bridge end-to-end with UI panel & BuildingPass (Chromium)', () => {
   it('streams placed shelter parts over buildingFlag MessageChannel into discovered BuildingPass and clears on stop()', async () => {
+    await page.viewport(1440, 900);
     const spec: RingSpec = ringSpecFromName('amber-reach').spec;
     const passEntry = discoverPasses().find((p) => p.id === 'building');
     expect(passEntry).toBeDefined();
@@ -94,6 +97,12 @@ describe('building render-bridge end-to-end with UI panel & BuildingPass (Chromi
       onRingChange: () => () => {},
     } as unknown as App;
 
+    const encEvents: BuildingEnclosureDetail[] = [];
+    const onEnc = (ev: Event) => {
+      encEvents.push((ev as CustomEvent<BuildingEnclosureDetail>).detail);
+    };
+    document.addEventListener(BUILDING_ENCLOSURE_EVENT, onEnc);
+
     bridgeCtrl = attachBuildingBridge(app, {
       enableAudio: false,
       storage: null,
@@ -131,6 +140,18 @@ describe('building render-bridge end-to-end with UI panel & BuildingPass (Chromi
       }),
     );
 
+    // Live enclosure event updates cleanly for M5 survival & shelter-hearth audio
+    expect(encEvents.at(-1)?.enclosure).toBeGreaterThan(0.4);
+    expect(encEvents.at(-1)?.material).toBe('stone');
+
+    // Guarded capture-phase Escape closes panel cleanly (ignoring IME & Clean View)
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { code: 'Escape', isComposing: true, bubbles: true }),
+    );
+    expect(bridgeCtrl.panelOpen).toBe(true);
+    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape', bubbles: true }));
+    expect(bridgeCtrl.panelOpen).toBe(false);
+
     await vi.waitFor(
       () => {
         const lastArg = setBatchSpy.mock.calls.at(-1)?.[0] as { count?: number } | null | undefined;
@@ -142,6 +163,9 @@ describe('building render-bridge end-to-end with UI panel & BuildingPass (Chromi
 
     // Stopping bridge sends clear -> BuildingPass.setBuildingBatch(null) and hides UI panel.
     bridgeCtrl.stop();
+    document.removeEventListener(BUILDING_ENCLOSURE_EVENT, onEnc);
+    expect(encEvents.at(-1)?.active).toBe(false);
+    expect(encEvents.at(-1)?.enclosure).toBe(0);
     await vi.waitFor(
       () => {
         expect(setBatchSpy.mock.calls.at(-1)?.[0]).toBeNull();
