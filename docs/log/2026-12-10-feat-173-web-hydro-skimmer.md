@@ -25,12 +25,14 @@
 
 ## Verification
 
-- **Off-GPU checks:**
-  - `pnpm --filter @arcward/web run flags:doc`: updated `README.md` cleanly.
-  - `biome check`: `955` files clean (`0` warnings, `0` fixes).
-  - `vitest run --project node --repeats 10 src/hydro-skimmer/hydro-skimmer.test.ts`: `1/1` file, `5/5` tests x10 PASS in `385 ms` (`1.20 s`); Rule-9 node perf `raw=0.0009–0.0019ms norm=0.0009–0.0019ms` (`<= 0.05 ms` real budget, `< 0.50 ms` `10x` cap).
+- **Off-GPU checks (`263cd1623`):**
+  - `pnpm --filter @arcward/web run flags:doc`: updated `README.md` cleanly (`251 flags, 46 on by default`).
+  - `biome check`: `959` files clean (`0` warnings, `0` fixes).
+  - `vitest run --project node --repeats 10 src/hydro-skimmer/hydro-skimmer.test.ts`: `1/1` file, `5/5` tests x10 PASS in `374 ms`; Rule-9 node perf `raw=0.0010–0.0015ms norm=0.0010–0.0015ms` (`<= 0.05 ms` real budget, `< 0.50 ms` `10x` cap).
   - `bundle-diet.test.ts` (`3/3`) & `flags-doc.test.ts` (`4/4`): PASS.
   - `@arcward/web` `typecheck`: `0` errors; `node tools/check/src/cli.ts`: `17/17` repo checks PASS.
-  - `pnpm check --browser=none --no-shared-browser`: executed after commit/rebase.
+  - `pnpm check --browser=none --no-shared-browser`: `pnpm check passed on 263cd1623 in 11 s`.
 - **Chromium Browser & Full `pnpm check` (`[gpu-lock]`):**
-  - Pending `[gpu-lock]` turn (`vitest run --project chromium-isolated src/hydro-skimmer/hydro-skimmer.browser.test.ts` + full `pnpm install --frozen-lockfile --prefer-offline && pnpm check`, refreshing `README.md` `flags:doc` after merging latest `origin/main`).
+  - `vitest run --project chromium-isolated src/hydro-skimmer/hydro-skimmer.browser.test.ts`: **`1/1` file, `1/1` test PASS in `14 ms`** (`1.52 s` total; real `mountHydroSkimmerPanel` activation, `> 500 m` teleport reset, `Alt+Shift+Home` hide, `Alt+Shift+/` river-skim + rim-cascade launch preview -> `Foil-Borne` + `Cascade Launch`, `stop()` dormancy); Rule-9 browser DOM + bridge perf **`raw=0.0068ms norm=0.0068ms`** (`runner 1.00x`, real budget `<= 0.05 ms`, `10x` cap `0.50 ms`).
+  - Uncached full `pnpm install --frozen-lockfile --prefer-offline && pnpm check` on **`d22f4d845`** (merged `origin/main` `9ced9df79`, `0` runtime/flag/README edits beyond Part-1 PASS `263cd1623`; 1-line `.aw-hs-badge` selector fix in `hydro-skimmer.browser.test.ts`): **`pnpm check passed on d22f4d845 in 40 s`** (`17/17` repo checks `2.3 s`; `@arcward/web:lint` `959` clean, `typecheck` clean, `build` `2312` modules, `test:node` **`266/266` files / `1515/1515` tests** in `7.1 s`; `@arcward/web:test:browser` `chromium-isolated` **`94/94` files / `243/243` tests** + `vitest.copy.config.ts` **`22 passed | 1 skipped (23)` / `72 passed | 2 skipped (74)`** in `29.8 s`).
+  - Full `pnpm check` also re-verified on the final committed log SHA.
