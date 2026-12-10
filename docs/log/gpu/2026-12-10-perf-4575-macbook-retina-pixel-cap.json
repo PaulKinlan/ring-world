@@ -1,0 +1,6526 @@
+{
+  "v": 1,
+  "task": "#4575",
+  "viewport": {
+    "width": 1440,
+    "height": 900,
+    "deviceScaleFactor": 2,
+    "backing": "2880x1800"
+  },
+  "hostNote": "Fast Apple Metal 3 dev Mac; base M1/M2 Air 8 GB remains needs-gpu-check.",
+  "capped": {
+    "v": 1,
+    "timestamp": "2026-12-10T14:50:06.708Z",
+    "gitSha": "eb6e832d9d8f",
+    "branch": "antigravity/feat-4575-macbook-retina-bench-and-perf-report",
+    "platform": "darwin-arm64",
+    "chromeVersion": "159.0.8154.6",
+    "gpuMode": "hardware",
+    "scenes": [
+      {
+        "scene": "macbook-great-bare-low-capped",
+        "address": "/r/amber-hollow?class=great&t=0.5",
+        "quality": "low",
+        "durationS": 6,
+        "elapsedMs": 11212.665,
+        "firstFrameMs": 1448.23,
+        "adapter": {
+          "vendor": "apple",
+          "architecture": "metal-3",
+          "description": ""
+        },
+        "isSoftwareAdapter": false,
+        "timestamps": true,
+        "threads": {
+          "main.loaf": {
+            "count": 1,
+            "p50": 50.145,
+            "p95": 50.145,
+            "p99": 50.145,
+            "max": 50.145
+          },
+          "render.frame": {
+            "count": 600,
+            "p50": 0.997,
+            "p95": 1.947,
+            "p99": 3.138,
+            "max": 13.745
+          },
+          "render.interval": {
+            "count": 599,
+            "p50": 16.67,
+            "p95": 16.67,
+            "p99": 16.67,
+            "max": 16.67
+          },
+          "sim.tick": {
+            "count": 600,
+            "p50": 0.114,
+            "p95": 0.32,
+            "p99": 1.289,
+            "max": 11.46
+          },
+          "ui.update": {
+            "count": 20,
+            "p50": 0.113,
+            "p95": 0.98,
+            "p99": 0.98,
+            "max": 0.98
+          }
+        },
+        "passes": {
+          "gpu.ambient": {
+            "count": 123,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.atmo-hifi-apply": {
+            "count": 123,
+            "p50": 0,
+            "p95": 0.052,
+            "p99": 0.166,
+            "max": 0.167
+          },
+          "gpu.atmosphere-hifi": {
+            "count": 123,
+            "p50": 0.03,
+            "p95": 0.085,
+            "p99": 0.103,
+            "max": 0.103
+          },
+          "gpu.building": {
+            "count": 123,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.clouds": {
+            "count": 123,
+            "p50": 0.24,
+            "p95": 0.585,
+            "p99": 0.7,
+            "max": 0.7
+          },
+          "gpu.contact-shadows": {
+            "count": 123,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.craft": {
+            "count": 123,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.digging": {
+            "count": 123,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.groundcover": {
+            "count": 123,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.hifi-sky": {
+            "count": 123,
+            "p50": 0,
+            "p95": 0.052,
+            "p99": 0.669,
+            "max": 0.672
+          },
+          "gpu.horizon-skirt": {
+            "count": 123,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.micro-life": {
+            "count": 123,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.post": {
+            "count": 123,
+            "p50": 0.371,
+            "p95": 0.683,
+            "p99": 1.418,
+            "max": 1.418
+          },
+          "gpu.prepass": {
+            "count": 123,
+            "p50": 0.645,
+            "p95": 1.209,
+            "p99": 1.209,
+            "max": 1.209
+          },
+          "gpu.reflections": {
+            "count": 123,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.resolve": {
+            "count": 123,
+            "p50": 0.817,
+            "p95": 2.099,
+            "p99": 2.492,
+            "max": 2.568
+          },
+          "gpu.scene-copy": {
+            "count": 123,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.shadows": {
+            "count": 123,
+            "p50": 0,
+            "p95": 0.051,
+            "p99": 0.051,
+            "max": 0.051
+          },
+          "gpu.sky-delighters": {
+            "count": 123,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.surfaces": {
+            "count": 123,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.terrain": {
+            "count": 123,
+            "p50": 1.534,
+            "p95": 3.078,
+            "p99": 3.593,
+            "max": 3.764
+          },
+          "gpu.tonemap": {
+            "count": 27,
+            "p50": 0.335,
+            "p95": 0.465,
+            "p99": 0.521,
+            "max": 0.521
+          },
+          "gpu.trees": {
+            "count": 123,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.water": {
+            "count": 123,
+            "p50": 0.316,
+            "p95": 0.768,
+            "p99": 1.436,
+            "max": 1.436
+          },
+          "gpu.waterfalls": {
+            "count": 123,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.world-markings": {
+            "count": 123,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render.encode": {
+            "count": 600,
+            "p50": 0.916,
+            "p95": 1.826,
+            "p99": 3.138,
+            "max": 13.305
+          },
+          "render.read": {
+            "count": 600,
+            "p50": 0.027,
+            "p95": 0.051,
+            "p99": 0.054,
+            "max": 0.125
+          },
+          "render.submit": {
+            "count": 600,
+            "p50": 0.027,
+            "p95": 0.051,
+            "p99": 0.054,
+            "max": 0.055
+          },
+          "render.uniforms": {
+            "count": 600,
+            "p50": 0.062,
+            "p95": 0.096,
+            "p99": 0.172,
+            "max": 1.26
+          }
+        },
+        "hists": {
+          "main:main.loaf": {
+            "count": 1,
+            "p50": 50.145,
+            "p95": 50.145,
+            "p99": 50.145,
+            "max": 50.145
+          },
+          "main:resource.ms": {
+            "count": 780,
+            "p50": 34.731,
+            "p95": 125.076,
+            "p99": 132.413,
+            "max": 259.93
+          },
+          "main:ui.update": {
+            "count": 20,
+            "p50": 0.113,
+            "p95": 0.98,
+            "p99": 0.98,
+            "max": 0.98
+          },
+          "render:gpu.ambient": {
+            "count": 123,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.atmo-hifi-apply": {
+            "count": 123,
+            "p50": 0,
+            "p95": 0.052,
+            "p99": 0.166,
+            "max": 0.167
+          },
+          "render:gpu.atmosphere-hifi": {
+            "count": 123,
+            "p50": 0.03,
+            "p95": 0.085,
+            "p99": 0.103,
+            "max": 0.103
+          },
+          "render:gpu.building": {
+            "count": 123,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.clouds": {
+            "count": 123,
+            "p50": 0.24,
+            "p95": 0.585,
+            "p99": 0.7,
+            "max": 0.7
+          },
+          "render:gpu.contact-shadows": {
+            "count": 123,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.craft": {
+            "count": 123,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.digging": {
+            "count": 123,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.groundcover": {
+            "count": 123,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.hifi-sky": {
+            "count": 123,
+            "p50": 0,
+            "p95": 0.052,
+            "p99": 0.669,
+            "max": 0.672
+          },
+          "render:gpu.horizon-skirt": {
+            "count": 123,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.micro-life": {
+            "count": 123,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.post": {
+            "count": 123,
+            "p50": 0.371,
+            "p95": 0.683,
+            "p99": 1.418,
+            "max": 1.418
+          },
+          "render:gpu.prepass": {
+            "count": 123,
+            "p50": 0.645,
+            "p95": 1.209,
+            "p99": 1.209,
+            "max": 1.209
+          },
+          "render:gpu.reflections": {
+            "count": 123,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.resolve": {
+            "count": 123,
+            "p50": 0.817,
+            "p95": 2.099,
+            "p99": 2.492,
+            "max": 2.568
+          },
+          "render:gpu.scene-copy": {
+            "count": 123,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.shadows": {
+            "count": 123,
+            "p50": 0,
+            "p95": 0.051,
+            "p99": 0.051,
+            "max": 0.051
+          },
+          "render:gpu.sky-delighters": {
+            "count": 123,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.surfaces": {
+            "count": 123,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.terrain": {
+            "count": 123,
+            "p50": 1.534,
+            "p95": 3.078,
+            "p99": 3.593,
+            "max": 3.764
+          },
+          "render:gpu.tonemap": {
+            "count": 27,
+            "p50": 0.335,
+            "p95": 0.465,
+            "p99": 0.521,
+            "max": 0.521
+          },
+          "render:gpu.trees": {
+            "count": 123,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.water": {
+            "count": 123,
+            "p50": 0.316,
+            "p95": 0.768,
+            "p99": 1.436,
+            "max": 1.436
+          },
+          "render:gpu.waterfalls": {
+            "count": 123,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.world-markings": {
+            "count": 123,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:render.encode": {
+            "count": 600,
+            "p50": 0.916,
+            "p95": 1.826,
+            "p99": 3.138,
+            "max": 13.305
+          },
+          "render:render.frame": {
+            "count": 600,
+            "p50": 0.997,
+            "p95": 1.947,
+            "p99": 3.138,
+            "max": 13.745
+          },
+          "render:render.interval": {
+            "count": 599,
+            "p50": 16.67,
+            "p95": 16.67,
+            "p99": 16.67,
+            "max": 16.67
+          },
+          "render:render.read": {
+            "count": 600,
+            "p50": 0.027,
+            "p95": 0.051,
+            "p99": 0.054,
+            "max": 0.125
+          },
+          "render:render.submit": {
+            "count": 600,
+            "p50": 0.027,
+            "p95": 0.051,
+            "p99": 0.054,
+            "max": 0.055
+          },
+          "render:render.uniforms": {
+            "count": 600,
+            "p50": 0.062,
+            "p95": 0.096,
+            "p99": 0.172,
+            "max": 1.26
+          },
+          "sim:sim.tick": {
+            "count": 600,
+            "p50": 0.114,
+            "p95": 0.32,
+            "p99": 1.289,
+            "max": 11.46
+          }
+        },
+        "counts": {
+          "main:resource.bytes": 14226749,
+          "render:mem.gpu.est": 293918197,
+          "render:mem.terrain": 13249536,
+          "render:mem.trees": 60817408,
+          "render:tiles.queued": 42,
+          "render:tiles.resident": 1577,
+          "render:tiles.trees.queued": 50,
+          "render:tiles.trees.resident": 437,
+          "render:tiles.trees.uploaded": 56,
+          "render:tiles.uploaded": 204,
+          "sim:sim.water": 231
+        },
+        "errors": [],
+        "gpuSumP50Ms": 4.288,
+        "gpuSumP95Ms": 9.127,
+        "renderSize": {
+          "outputWidth": 2160,
+          "outputHeight": 1350,
+          "initialInternalWidth": 2880,
+          "initialInternalHeight": 1800,
+          "settledInternalWidth": 1367,
+          "settledInternalHeight": 854,
+          "capPixels": true,
+          "changes": 3
+        }
+      },
+      {
+        "scene": "macbook-great-bare-high-capped",
+        "address": "/r/amber-hollow?class=great&t=0.5",
+        "quality": "high",
+        "durationS": 6,
+        "elapsedMs": 11718.57,
+        "firstFrameMs": 837.315,
+        "adapter": {
+          "vendor": "apple",
+          "architecture": "metal-3",
+          "description": ""
+        },
+        "isSoftwareAdapter": false,
+        "timestamps": true,
+        "threads": {
+          "main.loaf": {
+            "count": 1,
+            "p50": 50.13,
+            "p95": 50.13,
+            "p99": 50.13,
+            "max": 50.13
+          },
+          "render.frame": {
+            "count": 651,
+            "p50": 1.601,
+            "p95": 2.933,
+            "p99": 5.221,
+            "max": 17.89
+          },
+          "render.interval": {
+            "count": 650,
+            "p50": 17.217,
+            "p95": 17.857,
+            "p99": 35.029,
+            "max": 50
+          },
+          "sim.tick": {
+            "count": 600,
+            "p50": 0.125,
+            "p95": 0.402,
+            "p99": 0.779,
+            "max": 15.265
+          },
+          "ui.update": {
+            "count": 22,
+            "p50": 0.13,
+            "p95": 0.92,
+            "p99": 0.92,
+            "max": 0.92
+          }
+        },
+        "passes": {
+          "gpu.ambient": {
+            "count": 155,
+            "p50": 0.091,
+            "p95": 0.178,
+            "p99": 0.475,
+            "max": 0.477
+          },
+          "gpu.atmo-hifi-apply": {
+            "count": 155,
+            "p50": 0,
+            "p95": 0.052,
+            "p99": 0.161,
+            "max": 0.161
+          },
+          "gpu.atmosphere-hifi": {
+            "count": 155,
+            "p50": 0.028,
+            "p95": 0.053,
+            "p99": 0.074,
+            "max": 0.078
+          },
+          "gpu.building": {
+            "count": 155,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.clouds": {
+            "count": 155,
+            "p50": 0.336,
+            "p95": 0.565,
+            "p99": 0.758,
+            "max": 0.758
+          },
+          "gpu.contact-shadows": {
+            "count": 155,
+            "p50": 0.091,
+            "p95": 0.172,
+            "p99": 0.44,
+            "max": 0.466
+          },
+          "gpu.craft": {
+            "count": 155,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.digging": {
+            "count": 155,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.groundcover": {
+            "count": 155,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.hifi-sky": {
+            "count": 155,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.horizon-skirt": {
+            "count": 155,
+            "p50": 0,
+            "p95": 0.052,
+            "p99": 0.478,
+            "max": 0.478
+          },
+          "gpu.micro-life": {
+            "count": 155,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.post": {
+            "count": 155,
+            "p50": 0.532,
+            "p95": 0.745,
+            "p99": 1.114,
+            "max": 1.137
+          },
+          "gpu.prepass": {
+            "count": 155,
+            "p50": 1.003,
+            "p95": 1.464,
+            "p99": 1.549,
+            "max": 1.569
+          },
+          "gpu.reflections": {
+            "count": 155,
+            "p50": 0.432,
+            "p95": 0.526,
+            "p99": 0.66,
+            "max": 0.678
+          },
+          "gpu.resolve": {
+            "count": 155,
+            "p50": 0.748,
+            "p95": 1.089,
+            "p99": 1.203,
+            "max": 1.239
+          },
+          "gpu.scene-copy": {
+            "count": 155,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.shadows": {
+            "count": 155,
+            "p50": 0,
+            "p95": 0.016,
+            "p99": 0.016,
+            "max": 0.016
+          },
+          "gpu.sky-delighters": {
+            "count": 155,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.surfaces": {
+            "count": 155,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.terrain": {
+            "count": 155,
+            "p50": 2.164,
+            "p95": 2.642,
+            "p99": 12.257,
+            "max": 12.871
+          },
+          "gpu.tonemap": {
+            "count": 7,
+            "p50": 0.396,
+            "p95": 0.669,
+            "p99": 0.669,
+            "max": 0.669
+          },
+          "gpu.trees": {
+            "count": 155,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.water": {
+            "count": 155,
+            "p50": 0.55,
+            "p95": 0.724,
+            "p99": 33.469,
+            "max": 33.469
+          },
+          "gpu.waterfalls": {
+            "count": 155,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.world-markings": {
+            "count": 155,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render.encode": {
+            "count": 651,
+            "p50": 1.538,
+            "p95": 2.816,
+            "p99": 5.221,
+            "max": 17.415
+          },
+          "render.read": {
+            "count": 651,
+            "p50": 0.02,
+            "p95": 0.051,
+            "p99": 0.054,
+            "max": 0.125
+          },
+          "render.submit": {
+            "count": 651,
+            "p50": 0.027,
+            "p95": 0.05,
+            "p99": 0.05,
+            "max": 0.05
+          },
+          "render.uniforms": {
+            "count": 651,
+            "p50": 0.06,
+            "p95": 0.11,
+            "p99": 0.348,
+            "max": 1.215
+          }
+        },
+        "hists": {
+          "main:main.loaf": {
+            "count": 1,
+            "p50": 50.13,
+            "p95": 50.13,
+            "p99": 50.13,
+            "max": 50.13
+          },
+          "main:resource.ms": {
+            "count": 779,
+            "p50": 11.11,
+            "p95": 34.94,
+            "p99": 35.808,
+            "max": 45.575
+          },
+          "main:ui.update": {
+            "count": 22,
+            "p50": 0.13,
+            "p95": 0.92,
+            "p99": 0.92,
+            "max": 0.92
+          },
+          "render:gpu.ambient": {
+            "count": 155,
+            "p50": 0.091,
+            "p95": 0.178,
+            "p99": 0.475,
+            "max": 0.477
+          },
+          "render:gpu.atmo-hifi-apply": {
+            "count": 155,
+            "p50": 0,
+            "p95": 0.052,
+            "p99": 0.161,
+            "max": 0.161
+          },
+          "render:gpu.atmosphere-hifi": {
+            "count": 155,
+            "p50": 0.028,
+            "p95": 0.053,
+            "p99": 0.074,
+            "max": 0.078
+          },
+          "render:gpu.building": {
+            "count": 155,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.clouds": {
+            "count": 155,
+            "p50": 0.336,
+            "p95": 0.565,
+            "p99": 0.758,
+            "max": 0.758
+          },
+          "render:gpu.contact-shadows": {
+            "count": 155,
+            "p50": 0.091,
+            "p95": 0.172,
+            "p99": 0.44,
+            "max": 0.466
+          },
+          "render:gpu.craft": {
+            "count": 155,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.digging": {
+            "count": 155,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.groundcover": {
+            "count": 155,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.hifi-sky": {
+            "count": 155,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.horizon-skirt": {
+            "count": 155,
+            "p50": 0,
+            "p95": 0.052,
+            "p99": 0.478,
+            "max": 0.478
+          },
+          "render:gpu.micro-life": {
+            "count": 155,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.post": {
+            "count": 155,
+            "p50": 0.532,
+            "p95": 0.745,
+            "p99": 1.114,
+            "max": 1.137
+          },
+          "render:gpu.prepass": {
+            "count": 155,
+            "p50": 1.003,
+            "p95": 1.464,
+            "p99": 1.549,
+            "max": 1.569
+          },
+          "render:gpu.reflections": {
+            "count": 155,
+            "p50": 0.432,
+            "p95": 0.526,
+            "p99": 0.66,
+            "max": 0.678
+          },
+          "render:gpu.resolve": {
+            "count": 155,
+            "p50": 0.748,
+            "p95": 1.089,
+            "p99": 1.203,
+            "max": 1.239
+          },
+          "render:gpu.scene-copy": {
+            "count": 155,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.shadows": {
+            "count": 155,
+            "p50": 0,
+            "p95": 0.016,
+            "p99": 0.016,
+            "max": 0.016
+          },
+          "render:gpu.sky-delighters": {
+            "count": 155,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.surfaces": {
+            "count": 155,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.terrain": {
+            "count": 155,
+            "p50": 2.164,
+            "p95": 2.642,
+            "p99": 12.257,
+            "max": 12.871
+          },
+          "render:gpu.tonemap": {
+            "count": 7,
+            "p50": 0.396,
+            "p95": 0.669,
+            "p99": 0.669,
+            "max": 0.669
+          },
+          "render:gpu.trees": {
+            "count": 155,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.water": {
+            "count": 155,
+            "p50": 0.55,
+            "p95": 0.724,
+            "p99": 33.469,
+            "max": 33.469
+          },
+          "render:gpu.waterfalls": {
+            "count": 155,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.world-markings": {
+            "count": 155,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:render.encode": {
+            "count": 651,
+            "p50": 1.538,
+            "p95": 2.816,
+            "p99": 5.221,
+            "max": 17.415
+          },
+          "render:render.frame": {
+            "count": 651,
+            "p50": 1.601,
+            "p95": 2.933,
+            "p99": 5.221,
+            "max": 17.89
+          },
+          "render:render.interval": {
+            "count": 650,
+            "p50": 17.217,
+            "p95": 17.857,
+            "p99": 35.029,
+            "max": 50
+          },
+          "render:render.read": {
+            "count": 651,
+            "p50": 0.02,
+            "p95": 0.051,
+            "p99": 0.054,
+            "max": 0.125
+          },
+          "render:render.submit": {
+            "count": 651,
+            "p50": 0.027,
+            "p95": 0.05,
+            "p99": 0.05,
+            "max": 0.05
+          },
+          "render:render.uniforms": {
+            "count": 651,
+            "p50": 0.06,
+            "p95": 0.11,
+            "p99": 0.348,
+            "max": 1.215
+          },
+          "sim:sim.tick": {
+            "count": 600,
+            "p50": 0.125,
+            "p95": 0.402,
+            "p99": 0.779,
+            "max": 15.265
+          }
+        },
+        "counts": {
+          "main:resource.bytes": 12796177,
+          "render:mem.ambient": 12037884,
+          "render:mem.gpu.est": 528,
+          "render:mem.terrain": 13249536,
+          "render:mem.trees": 79691776,
+          "render:render.rebase": 2,
+          "render:tiles.queued": 1,
+          "render:tiles.resident": 2796,
+          "render:tiles.trees.queued": 1,
+          "render:tiles.trees.resident": 1571,
+          "render:tiles.trees.uploaded": 147,
+          "render:tiles.uploaded": 335,
+          "sim:sim.water": 226
+        },
+        "errors": [],
+        "gpuSumP50Ms": 6.371,
+        "gpuSumP95Ms": 8.947,
+        "renderSize": {
+          "outputWidth": 2880,
+          "outputHeight": 1800,
+          "initialInternalWidth": 2160,
+          "initialInternalHeight": 1350,
+          "settledInternalWidth": 2429,
+          "settledInternalHeight": 1518,
+          "capPixels": true,
+          "changes": 3
+        }
+      },
+      {
+        "scene": "macbook-coastal-low-capped",
+        "address": "/r/tidewater-basin?class=bishop&t=0.5",
+        "quality": "low",
+        "durationS": 6,
+        "elapsedMs": 11566.805,
+        "firstFrameMs": 741.285,
+        "adapter": {
+          "vendor": "apple",
+          "architecture": "metal-3",
+          "description": ""
+        },
+        "isSoftwareAdapter": false,
+        "timestamps": true,
+        "threads": {
+          "main.loaf": {
+            "count": 1,
+            "p50": 54.645,
+            "p95": 54.645,
+            "p99": 54.645,
+            "max": 54.645
+          },
+          "render.frame": {
+            "count": 652,
+            "p50": 1.059,
+            "p95": 2.715,
+            "p99": 4.14,
+            "max": 15.035
+          },
+          "render.interval": {
+            "count": 651,
+            "p50": 16.67,
+            "p95": 17.857,
+            "p99": 33.335,
+            "max": 33.335
+          },
+          "sim.tick": {
+            "count": 600,
+            "p50": 0.3,
+            "p95": 1.595,
+            "p99": 1.898,
+            "max": 9.895
+          },
+          "ui.update": {
+            "count": 22,
+            "p50": 0.127,
+            "p95": 1.12,
+            "p99": 1.12,
+            "max": 1.12
+          }
+        },
+        "passes": {
+          "gpu.ambient": {
+            "count": 155,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.atmo-hifi-apply": {
+            "count": 155,
+            "p50": 0,
+            "p95": 0.053,
+            "p99": 0.072,
+            "max": 0.074
+          },
+          "gpu.atmosphere-hifi": {
+            "count": 155,
+            "p50": 0.03,
+            "p95": 0.134,
+            "p99": 0.448,
+            "max": 0.461
+          },
+          "gpu.building": {
+            "count": 155,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.clouds": {
+            "count": 155,
+            "p50": 0.156,
+            "p95": 0.356,
+            "p99": 0.647,
+            "max": 0.658
+          },
+          "gpu.contact-shadows": {
+            "count": 155,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.craft": {
+            "count": 155,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.digging": {
+            "count": 155,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.groundcover": {
+            "count": 155,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.hifi-sky": {
+            "count": 155,
+            "p50": 0,
+            "p95": 0.052,
+            "p99": 0.282,
+            "max": 0.286
+          },
+          "gpu.horizon-skirt": {
+            "count": 155,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.micro-life": {
+            "count": 155,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.post": {
+            "count": 155,
+            "p50": 0.343,
+            "p95": 0.901,
+            "p99": 1.467,
+            "max": 1.501
+          },
+          "gpu.prepass": {
+            "count": 155,
+            "p50": 1.036,
+            "p95": 2.08,
+            "p99": 2.17,
+            "max": 2.17
+          },
+          "gpu.reflections": {
+            "count": 155,
+            "p50": 0.03,
+            "p95": 0.142,
+            "p99": 0.202,
+            "max": 0.202
+          },
+          "gpu.resolve": {
+            "count": 155,
+            "p50": 0.81,
+            "p95": 1.985,
+            "p99": 2.657,
+            "max": 2.681
+          },
+          "gpu.scene-copy": {
+            "count": 155,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.shadows": {
+            "count": 155,
+            "p50": 0.111,
+            "p95": 0.545,
+            "p99": 1.05,
+            "max": 1.071
+          },
+          "gpu.sky-delighters": {
+            "count": 155,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.surfaces": {
+            "count": 155,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.terrain": {
+            "count": 155,
+            "p50": 2.565,
+            "p95": 4.711,
+            "p99": 5.06,
+            "max": 5.141
+          },
+          "gpu.tonemap": {
+            "count": 7,
+            "p50": 0.209,
+            "p95": 0.389,
+            "p99": 0.389,
+            "max": 0.389
+          },
+          "gpu.trees": {
+            "count": 155,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.water": {
+            "count": 155,
+            "p50": 0.512,
+            "p95": 1.152,
+            "p99": 3.351,
+            "max": 3.379
+          },
+          "gpu.waterfalls": {
+            "count": 155,
+            "p50": 0,
+            "p95": 0.043,
+            "p99": 0.043,
+            "max": 0.043
+          },
+          "gpu.world-markings": {
+            "count": 155,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render.encode": {
+            "count": 652,
+            "p50": 0.981,
+            "p95": 2.621,
+            "p99": 4.14,
+            "max": 14.575
+          },
+          "render.read": {
+            "count": 652,
+            "p50": 0.027,
+            "p95": 0.051,
+            "p99": 0.054,
+            "max": 0.12
+          },
+          "render.submit": {
+            "count": 652,
+            "p50": 0.027,
+            "p95": 0.051,
+            "p99": 0.054,
+            "max": 0.07
+          },
+          "render.uniforms": {
+            "count": 652,
+            "p50": 0.055,
+            "p95": 0.114,
+            "p99": 0.187,
+            "max": 1.14
+          }
+        },
+        "hists": {
+          "main:main.loaf": {
+            "count": 1,
+            "p50": 54.645,
+            "p95": 54.645,
+            "p99": 54.645,
+            "max": 54.645
+          },
+          "main:resource.ms": {
+            "count": 779,
+            "p50": 40.148,
+            "p95": 439.25,
+            "p99": 439.25,
+            "max": 439.25
+          },
+          "main:ui.update": {
+            "count": 22,
+            "p50": 0.127,
+            "p95": 1.12,
+            "p99": 1.12,
+            "max": 1.12
+          },
+          "render:gpu.ambient": {
+            "count": 155,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.atmo-hifi-apply": {
+            "count": 155,
+            "p50": 0,
+            "p95": 0.053,
+            "p99": 0.072,
+            "max": 0.074
+          },
+          "render:gpu.atmosphere-hifi": {
+            "count": 155,
+            "p50": 0.03,
+            "p95": 0.134,
+            "p99": 0.448,
+            "max": 0.461
+          },
+          "render:gpu.building": {
+            "count": 155,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.clouds": {
+            "count": 155,
+            "p50": 0.156,
+            "p95": 0.356,
+            "p99": 0.647,
+            "max": 0.658
+          },
+          "render:gpu.contact-shadows": {
+            "count": 155,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.craft": {
+            "count": 155,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.digging": {
+            "count": 155,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.groundcover": {
+            "count": 155,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.hifi-sky": {
+            "count": 155,
+            "p50": 0,
+            "p95": 0.052,
+            "p99": 0.282,
+            "max": 0.286
+          },
+          "render:gpu.horizon-skirt": {
+            "count": 155,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.micro-life": {
+            "count": 155,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.post": {
+            "count": 155,
+            "p50": 0.343,
+            "p95": 0.901,
+            "p99": 1.467,
+            "max": 1.501
+          },
+          "render:gpu.prepass": {
+            "count": 155,
+            "p50": 1.036,
+            "p95": 2.08,
+            "p99": 2.17,
+            "max": 2.17
+          },
+          "render:gpu.reflections": {
+            "count": 155,
+            "p50": 0.03,
+            "p95": 0.142,
+            "p99": 0.202,
+            "max": 0.202
+          },
+          "render:gpu.resolve": {
+            "count": 155,
+            "p50": 0.81,
+            "p95": 1.985,
+            "p99": 2.657,
+            "max": 2.681
+          },
+          "render:gpu.scene-copy": {
+            "count": 155,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.shadows": {
+            "count": 155,
+            "p50": 0.111,
+            "p95": 0.545,
+            "p99": 1.05,
+            "max": 1.071
+          },
+          "render:gpu.sky-delighters": {
+            "count": 155,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.surfaces": {
+            "count": 155,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.terrain": {
+            "count": 155,
+            "p50": 2.565,
+            "p95": 4.711,
+            "p99": 5.06,
+            "max": 5.141
+          },
+          "render:gpu.tonemap": {
+            "count": 7,
+            "p50": 0.209,
+            "p95": 0.389,
+            "p99": 0.389,
+            "max": 0.389
+          },
+          "render:gpu.trees": {
+            "count": 155,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.water": {
+            "count": 155,
+            "p50": 0.512,
+            "p95": 1.152,
+            "p99": 3.351,
+            "max": 3.379
+          },
+          "render:gpu.waterfalls": {
+            "count": 155,
+            "p50": 0,
+            "p95": 0.043,
+            "p99": 0.043,
+            "max": 0.043
+          },
+          "render:gpu.world-markings": {
+            "count": 155,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:render.encode": {
+            "count": 652,
+            "p50": 0.981,
+            "p95": 2.621,
+            "p99": 4.14,
+            "max": 14.575
+          },
+          "render:render.frame": {
+            "count": 652,
+            "p50": 1.059,
+            "p95": 2.715,
+            "p99": 4.14,
+            "max": 15.035
+          },
+          "render:render.interval": {
+            "count": 651,
+            "p50": 16.67,
+            "p95": 17.857,
+            "p99": 33.335,
+            "max": 33.335
+          },
+          "render:render.read": {
+            "count": 652,
+            "p50": 0.027,
+            "p95": 0.051,
+            "p99": 0.054,
+            "max": 0.12
+          },
+          "render:render.submit": {
+            "count": 652,
+            "p50": 0.027,
+            "p95": 0.051,
+            "p99": 0.054,
+            "max": 0.07
+          },
+          "render:render.uniforms": {
+            "count": 652,
+            "p50": 0.055,
+            "p95": 0.114,
+            "p99": 0.187,
+            "max": 1.14
+          },
+          "sim:sim.tick": {
+            "count": 600,
+            "p50": 0.3,
+            "p95": 1.595,
+            "p99": 1.898,
+            "max": 9.895
+          }
+        },
+        "counts": {
+          "main:resource.bytes": 13784619,
+          "render:mem.gpu.est": 528,
+          "render:mem.terrain": 13249536,
+          "render:mem.trees": 121634816,
+          "render:tiles.queued": 0,
+          "render:tiles.resident": 1797,
+          "render:tiles.trees.queued": 0,
+          "render:tiles.trees.resident": 546,
+          "render:tiles.trees.uploaded": 50,
+          "render:tiles.uploaded": 175
+        },
+        "errors": [],
+        "gpuSumP50Ms": 5.802,
+        "gpuSumP95Ms": 12.543,
+        "renderSize": {
+          "outputWidth": 2160,
+          "outputHeight": 1350,
+          "initialInternalWidth": 2880,
+          "initialInternalHeight": 1800,
+          "settledInternalWidth": 1367,
+          "settledInternalHeight": 854,
+          "capPixels": true,
+          "changes": 3
+        }
+      },
+      {
+        "scene": "macbook-coastal-high-capped",
+        "address": "/r/tidewater-basin?class=bishop&t=0.5",
+        "quality": "high",
+        "durationS": 6,
+        "elapsedMs": 11545.45,
+        "firstFrameMs": 632.545,
+        "adapter": {
+          "vendor": "apple",
+          "architecture": "metal-3",
+          "description": ""
+        },
+        "isSoftwareAdapter": false,
+        "timestamps": true,
+        "threads": {
+          "render.frame": {
+            "count": 591,
+            "p50": 1.783,
+            "p95": 4.382,
+            "p99": 6.078,
+            "max": 17
+          },
+          "render.interval": {
+            "count": 590,
+            "p50": 16.67,
+            "p95": 17.848,
+            "p99": 49.115,
+            "max": 66.66
+          },
+          "sim.tick": {
+            "count": 660,
+            "p50": 0.29,
+            "p95": 1.169,
+            "p99": 2.115,
+            "max": 9.83
+          },
+          "ui.update": {
+            "count": 22,
+            "p50": 0.137,
+            "p95": 1.005,
+            "p99": 1.005,
+            "max": 1.005
+          }
+        },
+        "passes": {
+          "gpu.ambient": {
+            "count": 140,
+            "p50": 0.289,
+            "p95": 0.624,
+            "p99": 0.708,
+            "max": 0.712
+          },
+          "gpu.atmo-hifi-apply": {
+            "count": 140,
+            "p50": 0,
+            "p95": 0.052,
+            "p99": 0.188,
+            "max": 0.188
+          },
+          "gpu.atmosphere-hifi": {
+            "count": 140,
+            "p50": 0.027,
+            "p95": 0.054,
+            "p99": 0.069,
+            "max": 0.069
+          },
+          "gpu.building": {
+            "count": 140,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.clouds": {
+            "count": 140,
+            "p50": 0.169,
+            "p95": 0.567,
+            "p99": 0.695,
+            "max": 0.695
+          },
+          "gpu.contact-shadows": {
+            "count": 140,
+            "p50": 0.584,
+            "p95": 0.859,
+            "p99": 0.895,
+            "max": 0.895
+          },
+          "gpu.craft": {
+            "count": 140,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.digging": {
+            "count": 140,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.groundcover": {
+            "count": 140,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.hifi-sky": {
+            "count": 140,
+            "p50": 0,
+            "p95": 0.052,
+            "p99": 1.05,
+            "max": 1.051
+          },
+          "gpu.horizon-skirt": {
+            "count": 140,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.micro-life": {
+            "count": 140,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.post": {
+            "count": 140,
+            "p50": 0.492,
+            "p95": 0.545,
+            "p99": 0.655,
+            "max": 0.655
+          },
+          "gpu.prepass": {
+            "count": 140,
+            "p50": 1.714,
+            "p95": 1.967,
+            "p99": 2.019,
+            "max": 2.019
+          },
+          "gpu.reflections": {
+            "count": 140,
+            "p50": 0.187,
+            "p95": 0.504,
+            "p99": 0.611,
+            "max": 0.615
+          },
+          "gpu.resolve": {
+            "count": 140,
+            "p50": 0.778,
+            "p95": 1.042,
+            "p99": 1.09,
+            "max": 1.093
+          },
+          "gpu.scene-copy": {
+            "count": 140,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.shadows": {
+            "count": 140,
+            "p50": 0.13,
+            "p95": 0.298,
+            "p99": 0.353,
+            "max": 0.368
+          },
+          "gpu.sky-delighters": {
+            "count": 140,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.surfaces": {
+            "count": 140,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.terrain": {
+            "count": 140,
+            "p50": 3.193,
+            "p95": 4.067,
+            "p99": 4.266,
+            "max": 4.266
+          },
+          "gpu.tonemap": {
+            "count": 7,
+            "p50": 0.396,
+            "p95": 1.352,
+            "p99": 1.352,
+            "max": 1.352
+          },
+          "gpu.trees": {
+            "count": 140,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.water": {
+            "count": 140,
+            "p50": 0.45,
+            "p95": 0.681,
+            "p99": 0.778,
+            "max": 0.778
+          },
+          "gpu.waterfalls": {
+            "count": 140,
+            "p50": 0,
+            "p95": 0.052,
+            "p99": 0.074,
+            "max": 0.074
+          },
+          "gpu.world-markings": {
+            "count": 140,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render.encode": {
+            "count": 591,
+            "p50": 1.673,
+            "p95": 4.382,
+            "p99": 6.078,
+            "max": 16.565
+          },
+          "render.read": {
+            "count": 591,
+            "p50": 0.027,
+            "p95": 0.051,
+            "p99": 0.054,
+            "max": 0.115
+          },
+          "render.submit": {
+            "count": 591,
+            "p50": 0.028,
+            "p95": 0.053,
+            "p99": 0.059,
+            "max": 0.2
+          },
+          "render.uniforms": {
+            "count": 591,
+            "p50": 0.07,
+            "p95": 0.1,
+            "p99": 0.276,
+            "max": 1.04
+          }
+        },
+        "hists": {
+          "main:resource.ms": {
+            "count": 779,
+            "p50": 12.879,
+            "p95": 31.283,
+            "p99": 32.994,
+            "max": 38.04
+          },
+          "main:ui.update": {
+            "count": 22,
+            "p50": 0.137,
+            "p95": 1.005,
+            "p99": 1.005,
+            "max": 1.005
+          },
+          "render:gpu.ambient": {
+            "count": 140,
+            "p50": 0.289,
+            "p95": 0.624,
+            "p99": 0.708,
+            "max": 0.712
+          },
+          "render:gpu.atmo-hifi-apply": {
+            "count": 140,
+            "p50": 0,
+            "p95": 0.052,
+            "p99": 0.188,
+            "max": 0.188
+          },
+          "render:gpu.atmosphere-hifi": {
+            "count": 140,
+            "p50": 0.027,
+            "p95": 0.054,
+            "p99": 0.069,
+            "max": 0.069
+          },
+          "render:gpu.building": {
+            "count": 140,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.clouds": {
+            "count": 140,
+            "p50": 0.169,
+            "p95": 0.567,
+            "p99": 0.695,
+            "max": 0.695
+          },
+          "render:gpu.contact-shadows": {
+            "count": 140,
+            "p50": 0.584,
+            "p95": 0.859,
+            "p99": 0.895,
+            "max": 0.895
+          },
+          "render:gpu.craft": {
+            "count": 140,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.digging": {
+            "count": 140,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.groundcover": {
+            "count": 140,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.hifi-sky": {
+            "count": 140,
+            "p50": 0,
+            "p95": 0.052,
+            "p99": 1.05,
+            "max": 1.051
+          },
+          "render:gpu.horizon-skirt": {
+            "count": 140,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.micro-life": {
+            "count": 140,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.post": {
+            "count": 140,
+            "p50": 0.492,
+            "p95": 0.545,
+            "p99": 0.655,
+            "max": 0.655
+          },
+          "render:gpu.prepass": {
+            "count": 140,
+            "p50": 1.714,
+            "p95": 1.967,
+            "p99": 2.019,
+            "max": 2.019
+          },
+          "render:gpu.reflections": {
+            "count": 140,
+            "p50": 0.187,
+            "p95": 0.504,
+            "p99": 0.611,
+            "max": 0.615
+          },
+          "render:gpu.resolve": {
+            "count": 140,
+            "p50": 0.778,
+            "p95": 1.042,
+            "p99": 1.09,
+            "max": 1.093
+          },
+          "render:gpu.scene-copy": {
+            "count": 140,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.shadows": {
+            "count": 140,
+            "p50": 0.13,
+            "p95": 0.298,
+            "p99": 0.353,
+            "max": 0.368
+          },
+          "render:gpu.sky-delighters": {
+            "count": 140,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.surfaces": {
+            "count": 140,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.terrain": {
+            "count": 140,
+            "p50": 3.193,
+            "p95": 4.067,
+            "p99": 4.266,
+            "max": 4.266
+          },
+          "render:gpu.tonemap": {
+            "count": 7,
+            "p50": 0.396,
+            "p95": 1.352,
+            "p99": 1.352,
+            "max": 1.352
+          },
+          "render:gpu.trees": {
+            "count": 140,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.water": {
+            "count": 140,
+            "p50": 0.45,
+            "p95": 0.681,
+            "p99": 0.778,
+            "max": 0.778
+          },
+          "render:gpu.waterfalls": {
+            "count": 140,
+            "p50": 0,
+            "p95": 0.052,
+            "p99": 0.074,
+            "max": 0.074
+          },
+          "render:gpu.world-markings": {
+            "count": 140,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:render.encode": {
+            "count": 591,
+            "p50": 1.673,
+            "p95": 4.382,
+            "p99": 6.078,
+            "max": 16.565
+          },
+          "render:render.frame": {
+            "count": 591,
+            "p50": 1.783,
+            "p95": 4.382,
+            "p99": 6.078,
+            "max": 17
+          },
+          "render:render.interval": {
+            "count": 590,
+            "p50": 16.67,
+            "p95": 17.848,
+            "p99": 49.115,
+            "max": 66.66
+          },
+          "render:render.read": {
+            "count": 591,
+            "p50": 0.027,
+            "p95": 0.051,
+            "p99": 0.054,
+            "max": 0.115
+          },
+          "render:render.submit": {
+            "count": 591,
+            "p50": 0.028,
+            "p95": 0.053,
+            "p99": 0.059,
+            "max": 0.2
+          },
+          "render:render.uniforms": {
+            "count": 591,
+            "p50": 0.07,
+            "p95": 0.1,
+            "p99": 0.276,
+            "max": 1.04
+          },
+          "sim:sim.tick": {
+            "count": 660,
+            "p50": 0.29,
+            "p95": 1.169,
+            "p99": 2.115,
+            "max": 9.83
+          }
+        },
+        "counts": {
+          "main:resource.bytes": 12796177,
+          "render:mem.ambient": 12037884,
+          "render:mem.gpu.est": 528,
+          "render:mem.terrain": 13249536,
+          "render:mem.trees": 159383552,
+          "render:render.rebase": 2,
+          "render:tiles.queued": 1,
+          "render:tiles.resident": 2729,
+          "render:tiles.trees.queued": 9,
+          "render:tiles.trees.resident": 1545,
+          "render:tiles.trees.uploaded": 143,
+          "render:tiles.uploaded": 394
+        },
+        "errors": [],
+        "gpuSumP50Ms": 8.409,
+        "gpuSumP95Ms": 12.716,
+        "renderSize": {
+          "outputWidth": 2880,
+          "outputHeight": 1800,
+          "initialInternalWidth": 2160,
+          "initialInternalHeight": 1350,
+          "settledInternalWidth": 2429,
+          "settledInternalHeight": 1518,
+          "capPixels": true,
+          "changes": 3
+        }
+      },
+      {
+        "scene": "macbook-into-the-ground-low-capped",
+        "address": "/r/amber-hollow/fes-du?class=tuned&t=0.35&alt=175&look=14,4",
+        "quality": "low",
+        "durationS": 6,
+        "elapsedMs": 12092.815,
+        "firstFrameMs": 1390.15,
+        "adapter": {
+          "vendor": "apple",
+          "architecture": "metal-3",
+          "description": ""
+        },
+        "isSoftwareAdapter": false,
+        "timestamps": true,
+        "threads": {
+          "main.loaf": {
+            "count": 1,
+            "p50": 54.946,
+            "p95": 56.892,
+            "p99": 56.9,
+            "max": 56.9
+          },
+          "render.frame": {
+            "count": 659,
+            "p50": 1.086,
+            "p95": 2.943,
+            "p99": 4.333,
+            "max": 14.755
+          },
+          "render.interval": {
+            "count": 658,
+            "p50": 16.67,
+            "p95": 16.67,
+            "p99": 16.67,
+            "max": 16.67
+          },
+          "sim.tick": {
+            "count": 600,
+            "p50": 0.033,
+            "p95": 0.072,
+            "p99": 0.172,
+            "max": 1.87
+          },
+          "ui.update": {
+            "count": 22,
+            "p50": 0.104,
+            "p95": 1.035,
+            "p99": 1.035,
+            "max": 1.035
+          }
+        },
+        "passes": {
+          "gpu.ambient": {
+            "count": 157,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.atmo-hifi-apply": {
+            "count": 157,
+            "p50": 0,
+            "p95": 0.052,
+            "p99": 0.07,
+            "max": 0.073
+          },
+          "gpu.atmosphere-hifi": {
+            "count": 157,
+            "p50": 0.035,
+            "p95": 0.072,
+            "p99": 0.103,
+            "max": 0.103
+          },
+          "gpu.building": {
+            "count": 157,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.clouds": {
+            "count": 157,
+            "p50": 0.103,
+            "p95": 0.21,
+            "p99": 0.355,
+            "max": 0.373
+          },
+          "gpu.contact-shadows": {
+            "count": 157,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.craft": {
+            "count": 157,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.digging": {
+            "count": 157,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.groundcover": {
+            "count": 157,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.hifi-sky": {
+            "count": 157,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.horizon-skirt": {
+            "count": 157,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.micro-life": {
+            "count": 157,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.post": {
+            "count": 157,
+            "p50": 0.404,
+            "p95": 0.8,
+            "p99": 1.345,
+            "max": 1.39
+          },
+          "gpu.prepass": {
+            "count": 157,
+            "p50": 1.01,
+            "p95": 1.887,
+            "p99": 1.949,
+            "max": 1.958
+          },
+          "gpu.reflections": {
+            "count": 157,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.resolve": {
+            "count": 157,
+            "p50": 1.34,
+            "p95": 2.273,
+            "p99": 2.328,
+            "max": 2.328
+          },
+          "gpu.scene-copy": {
+            "count": 157,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.shadows": {
+            "count": 157,
+            "p50": 0.296,
+            "p95": 0.638,
+            "p99": 0.97,
+            "max": 1.021
+          },
+          "gpu.sky-delighters": {
+            "count": 157,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.surfaces": {
+            "count": 157,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.terrain": {
+            "count": 157,
+            "p50": 3.674,
+            "p95": 6.321,
+            "p99": 6.698,
+            "max": 6.698
+          },
+          "gpu.tonemap": {
+            "count": 7,
+            "p50": 0.333,
+            "p95": 1.042,
+            "p99": 1.042,
+            "max": 1.042
+          },
+          "gpu.trees": {
+            "count": 157,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.water": {
+            "count": 157,
+            "p50": 0.691,
+            "p95": 1.46,
+            "p99": 1.923,
+            "max": 2.015
+          },
+          "gpu.waterfalls": {
+            "count": 157,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.world-markings": {
+            "count": 157,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render.encode": {
+            "count": 659,
+            "p50": 0.988,
+            "p95": 2.774,
+            "p99": 4.278,
+            "max": 14.27
+          },
+          "render.read": {
+            "count": 659,
+            "p50": 0.027,
+            "p95": 0.051,
+            "p99": 0.054,
+            "max": 0.105
+          },
+          "render.submit": {
+            "count": 659,
+            "p50": 0.027,
+            "p95": 0.04,
+            "p99": 0.04,
+            "max": 0.04
+          },
+          "render.uniforms": {
+            "count": 659,
+            "p50": 0.07,
+            "p95": 0.101,
+            "p99": 0.297,
+            "max": 1.125
+          }
+        },
+        "hists": {
+          "main:main.loaf": {
+            "count": 1,
+            "p50": 54.946,
+            "p95": 56.892,
+            "p99": 56.9,
+            "max": 56.9
+          },
+          "main:resource.ms": {
+            "count": 1240,
+            "p50": 114.965,
+            "p95": 209.824,
+            "p99": 225.545,
+            "max": 228.685
+          },
+          "main:ui.update": {
+            "count": 22,
+            "p50": 0.104,
+            "p95": 1.035,
+            "p99": 1.035,
+            "max": 1.035
+          },
+          "render:gpu.ambient": {
+            "count": 157,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.atmo-hifi-apply": {
+            "count": 157,
+            "p50": 0,
+            "p95": 0.052,
+            "p99": 0.07,
+            "max": 0.073
+          },
+          "render:gpu.atmosphere-hifi": {
+            "count": 157,
+            "p50": 0.035,
+            "p95": 0.072,
+            "p99": 0.103,
+            "max": 0.103
+          },
+          "render:gpu.building": {
+            "count": 157,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.clouds": {
+            "count": 157,
+            "p50": 0.103,
+            "p95": 0.21,
+            "p99": 0.355,
+            "max": 0.373
+          },
+          "render:gpu.contact-shadows": {
+            "count": 157,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.craft": {
+            "count": 157,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.digging": {
+            "count": 157,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.groundcover": {
+            "count": 157,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.hifi-sky": {
+            "count": 157,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.horizon-skirt": {
+            "count": 157,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.micro-life": {
+            "count": 157,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.post": {
+            "count": 157,
+            "p50": 0.404,
+            "p95": 0.8,
+            "p99": 1.345,
+            "max": 1.39
+          },
+          "render:gpu.prepass": {
+            "count": 157,
+            "p50": 1.01,
+            "p95": 1.887,
+            "p99": 1.949,
+            "max": 1.958
+          },
+          "render:gpu.reflections": {
+            "count": 157,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.resolve": {
+            "count": 157,
+            "p50": 1.34,
+            "p95": 2.273,
+            "p99": 2.328,
+            "max": 2.328
+          },
+          "render:gpu.scene-copy": {
+            "count": 157,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.shadows": {
+            "count": 157,
+            "p50": 0.296,
+            "p95": 0.638,
+            "p99": 0.97,
+            "max": 1.021
+          },
+          "render:gpu.sky-delighters": {
+            "count": 157,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.surfaces": {
+            "count": 157,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.terrain": {
+            "count": 157,
+            "p50": 3.674,
+            "p95": 6.321,
+            "p99": 6.698,
+            "max": 6.698
+          },
+          "render:gpu.tonemap": {
+            "count": 7,
+            "p50": 0.333,
+            "p95": 1.042,
+            "p99": 1.042,
+            "max": 1.042
+          },
+          "render:gpu.trees": {
+            "count": 157,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.water": {
+            "count": 157,
+            "p50": 0.691,
+            "p95": 1.46,
+            "p99": 1.923,
+            "max": 2.015
+          },
+          "render:gpu.waterfalls": {
+            "count": 157,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.world-markings": {
+            "count": 157,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:render.encode": {
+            "count": 659,
+            "p50": 0.988,
+            "p95": 2.774,
+            "p99": 4.278,
+            "max": 14.27
+          },
+          "render:render.frame": {
+            "count": 659,
+            "p50": 1.086,
+            "p95": 2.943,
+            "p99": 4.333,
+            "max": 14.755
+          },
+          "render:render.interval": {
+            "count": 658,
+            "p50": 16.67,
+            "p95": 16.67,
+            "p99": 16.67,
+            "max": 16.67
+          },
+          "render:render.read": {
+            "count": 659,
+            "p50": 0.027,
+            "p95": 0.051,
+            "p99": 0.054,
+            "max": 0.105
+          },
+          "render:render.submit": {
+            "count": 659,
+            "p50": 0.027,
+            "p95": 0.04,
+            "p99": 0.04,
+            "max": 0.04
+          },
+          "render:render.uniforms": {
+            "count": 659,
+            "p50": 0.07,
+            "p95": 0.101,
+            "p99": 0.297,
+            "max": 1.125
+          },
+          "sim:sim.tick": {
+            "count": 600,
+            "p50": 0.033,
+            "p95": 0.072,
+            "p99": 0.172,
+            "max": 1.87
+          }
+        },
+        "counts": {
+          "main:resource.bytes": 14431201,
+          "render:mem.gpu.est": 544119842,
+          "render:mem.terrain": 13249536,
+          "render:mem.trees": 60817408,
+          "render:render.rebase": 1,
+          "render:tiles.queued": 0,
+          "render:tiles.resident": 1792,
+          "render:tiles.trees.queued": 0,
+          "render:tiles.trees.resident": 814,
+          "render:tiles.trees.uploaded": 74,
+          "render:tiles.uploaded": 165
+        },
+        "errors": [],
+        "gpuSumP50Ms": 7.886,
+        "gpuSumP95Ms": 14.755,
+        "renderSize": {
+          "outputWidth": 2160,
+          "outputHeight": 1350,
+          "initialInternalWidth": 2880,
+          "initialInternalHeight": 1800,
+          "settledInternalWidth": 1093,
+          "settledInternalHeight": 684,
+          "capPixels": true,
+          "changes": 7
+        }
+      },
+      {
+        "scene": "macbook-into-the-ground-high-capped",
+        "address": "/r/amber-hollow/fes-du?class=tuned&t=0.35&alt=175&look=14,4",
+        "quality": "high",
+        "durationS": 6,
+        "elapsedMs": 10922.485,
+        "firstFrameMs": 1001.835,
+        "adapter": {
+          "vendor": "apple",
+          "architecture": "metal-3",
+          "description": ""
+        },
+        "isSoftwareAdapter": false,
+        "timestamps": true,
+        "threads": {
+          "main.loaf": {
+            "count": 1,
+            "p50": 50.855,
+            "p95": 52.415,
+            "p99": 52.415,
+            "max": 52.415
+          },
+          "render.frame": {
+            "count": 593,
+            "p50": 1.671,
+            "p95": 4.961,
+            "p99": 6.903,
+            "max": 18.225
+          },
+          "render.interval": {
+            "count": 592,
+            "p50": 16.67,
+            "p95": 17.848,
+            "p99": 35.061,
+            "max": 50
+          },
+          "sim.tick": {
+            "count": 600,
+            "p50": 0.042,
+            "p95": 0.096,
+            "p99": 0.32,
+            "max": 2.895
+          },
+          "ui.update": {
+            "count": 21,
+            "p50": 0.1,
+            "p95": 1.015,
+            "p99": 1.015,
+            "max": 1.015
+          }
+        },
+        "passes": {
+          "gpu.ambient": {
+            "count": 142,
+            "p50": 0.242,
+            "p95": 0.307,
+            "p99": 0.313,
+            "max": 0.313
+          },
+          "gpu.atmo-hifi-apply": {
+            "count": 142,
+            "p50": 0,
+            "p95": 0.052,
+            "p99": 0.383,
+            "max": 0.396
+          },
+          "gpu.atmosphere-hifi": {
+            "count": 142,
+            "p50": 0.028,
+            "p95": 0.053,
+            "p99": 0.483,
+            "max": 0.483
+          },
+          "gpu.building": {
+            "count": 142,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.clouds": {
+            "count": 142,
+            "p50": 0.089,
+            "p95": 0.355,
+            "p99": 1.429,
+            "max": 1.495
+          },
+          "gpu.contact-shadows": {
+            "count": 142,
+            "p50": 0.087,
+            "p95": 0.25,
+            "p99": 0.304,
+            "max": 0.316
+          },
+          "gpu.craft": {
+            "count": 142,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.digging": {
+            "count": 142,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.groundcover": {
+            "count": 142,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.hifi-sky": {
+            "count": 142,
+            "p50": 0,
+            "p95": 0.052,
+            "p99": 1.802,
+            "max": 1.897
+          },
+          "gpu.horizon-skirt": {
+            "count": 142,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.micro-life": {
+            "count": 142,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.post": {
+            "count": 142,
+            "p50": 0.506,
+            "p95": 0.63,
+            "p99": 1.133,
+            "max": 1.156
+          },
+          "gpu.prepass": {
+            "count": 142,
+            "p50": 1.806,
+            "p95": 2.318,
+            "p99": 2.318,
+            "max": 2.318
+          },
+          "gpu.reflections": {
+            "count": 142,
+            "p50": 0.187,
+            "p95": 0.269,
+            "p99": 0.424,
+            "max": 0.428
+          },
+          "gpu.resolve": {
+            "count": 142,
+            "p50": 0.744,
+            "p95": 1.058,
+            "p99": 1.764,
+            "max": 1.764
+          },
+          "gpu.scene-copy": {
+            "count": 142,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.shadows": {
+            "count": 142,
+            "p50": 0.11,
+            "p95": 0.281,
+            "p99": 0.947,
+            "max": 0.947
+          },
+          "gpu.sky-delighters": {
+            "count": 142,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.surfaces": {
+            "count": 142,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.terrain": {
+            "count": 142,
+            "p50": 4.717,
+            "p95": 6.317,
+            "p99": 7.209,
+            "max": 7.283
+          },
+          "gpu.tonemap": {
+            "count": 6,
+            "p50": 0.579,
+            "p95": 1.259,
+            "p99": 1.259,
+            "max": 1.259
+          },
+          "gpu.trees": {
+            "count": 142,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.water": {
+            "count": 142,
+            "p50": 0.48,
+            "p95": 0.706,
+            "p99": 0.754,
+            "max": 0.754
+          },
+          "gpu.waterfalls": {
+            "count": 142,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.world-markings": {
+            "count": 142,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render.encode": {
+            "count": 593,
+            "p50": 1.566,
+            "p95": 4.943,
+            "p99": 6.58,
+            "max": 17.775
+          },
+          "render.read": {
+            "count": 593,
+            "p50": 0.027,
+            "p95": 0.051,
+            "p99": 0.054,
+            "max": 0.115
+          },
+          "render.submit": {
+            "count": 593,
+            "p50": 0.028,
+            "p95": 0.053,
+            "p99": 0.062,
+            "max": 0.07
+          },
+          "render.uniforms": {
+            "count": 593,
+            "p50": 0.069,
+            "p95": 0.106,
+            "p99": 0.405,
+            "max": 1.16
+          }
+        },
+        "hists": {
+          "main:main.loaf": {
+            "count": 1,
+            "p50": 50.855,
+            "p95": 52.415,
+            "p99": 52.415,
+            "max": 52.415
+          },
+          "main:resource.ms": {
+            "count": 1240,
+            "p50": 70.862,
+            "p95": 388.777,
+            "p99": 465.39,
+            "max": 465.39
+          },
+          "main:ui.update": {
+            "count": 21,
+            "p50": 0.1,
+            "p95": 1.015,
+            "p99": 1.015,
+            "max": 1.015
+          },
+          "render:gpu.ambient": {
+            "count": 142,
+            "p50": 0.242,
+            "p95": 0.307,
+            "p99": 0.313,
+            "max": 0.313
+          },
+          "render:gpu.atmo-hifi-apply": {
+            "count": 142,
+            "p50": 0,
+            "p95": 0.052,
+            "p99": 0.383,
+            "max": 0.396
+          },
+          "render:gpu.atmosphere-hifi": {
+            "count": 142,
+            "p50": 0.028,
+            "p95": 0.053,
+            "p99": 0.483,
+            "max": 0.483
+          },
+          "render:gpu.building": {
+            "count": 142,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.clouds": {
+            "count": 142,
+            "p50": 0.089,
+            "p95": 0.355,
+            "p99": 1.429,
+            "max": 1.495
+          },
+          "render:gpu.contact-shadows": {
+            "count": 142,
+            "p50": 0.087,
+            "p95": 0.25,
+            "p99": 0.304,
+            "max": 0.316
+          },
+          "render:gpu.craft": {
+            "count": 142,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.digging": {
+            "count": 142,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.groundcover": {
+            "count": 142,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.hifi-sky": {
+            "count": 142,
+            "p50": 0,
+            "p95": 0.052,
+            "p99": 1.802,
+            "max": 1.897
+          },
+          "render:gpu.horizon-skirt": {
+            "count": 142,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.micro-life": {
+            "count": 142,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.post": {
+            "count": 142,
+            "p50": 0.506,
+            "p95": 0.63,
+            "p99": 1.133,
+            "max": 1.156
+          },
+          "render:gpu.prepass": {
+            "count": 142,
+            "p50": 1.806,
+            "p95": 2.318,
+            "p99": 2.318,
+            "max": 2.318
+          },
+          "render:gpu.reflections": {
+            "count": 142,
+            "p50": 0.187,
+            "p95": 0.269,
+            "p99": 0.424,
+            "max": 0.428
+          },
+          "render:gpu.resolve": {
+            "count": 142,
+            "p50": 0.744,
+            "p95": 1.058,
+            "p99": 1.764,
+            "max": 1.764
+          },
+          "render:gpu.scene-copy": {
+            "count": 142,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.shadows": {
+            "count": 142,
+            "p50": 0.11,
+            "p95": 0.281,
+            "p99": 0.947,
+            "max": 0.947
+          },
+          "render:gpu.sky-delighters": {
+            "count": 142,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.surfaces": {
+            "count": 142,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.terrain": {
+            "count": 142,
+            "p50": 4.717,
+            "p95": 6.317,
+            "p99": 7.209,
+            "max": 7.283
+          },
+          "render:gpu.tonemap": {
+            "count": 6,
+            "p50": 0.579,
+            "p95": 1.259,
+            "p99": 1.259,
+            "max": 1.259
+          },
+          "render:gpu.trees": {
+            "count": 142,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.water": {
+            "count": 142,
+            "p50": 0.48,
+            "p95": 0.706,
+            "p99": 0.754,
+            "max": 0.754
+          },
+          "render:gpu.waterfalls": {
+            "count": 142,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.world-markings": {
+            "count": 142,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:render.encode": {
+            "count": 593,
+            "p50": 1.566,
+            "p95": 4.943,
+            "p99": 6.58,
+            "max": 17.775
+          },
+          "render:render.frame": {
+            "count": 593,
+            "p50": 1.671,
+            "p95": 4.961,
+            "p99": 6.903,
+            "max": 18.225
+          },
+          "render:render.interval": {
+            "count": 592,
+            "p50": 16.67,
+            "p95": 17.848,
+            "p99": 35.061,
+            "max": 50
+          },
+          "render:render.read": {
+            "count": 593,
+            "p50": 0.027,
+            "p95": 0.051,
+            "p99": 0.054,
+            "max": 0.115
+          },
+          "render:render.submit": {
+            "count": 593,
+            "p50": 0.028,
+            "p95": 0.053,
+            "p99": 0.062,
+            "max": 0.07
+          },
+          "render:render.uniforms": {
+            "count": 593,
+            "p50": 0.069,
+            "p95": 0.106,
+            "p99": 0.405,
+            "max": 1.16
+          },
+          "sim:sim.tick": {
+            "count": 600,
+            "p50": 0.042,
+            "p95": 0.096,
+            "p99": 0.32,
+            "max": 2.895
+          }
+        },
+        "counts": {
+          "main:resource.bytes": 9075162,
+          "render:mem.ambient": 12037884,
+          "render:mem.gpu.est": 528,
+          "render:mem.terrain": 13249536,
+          "render:mem.trees": 159383552,
+          "render:render.rebase": 1,
+          "render:tiles.queued": 0,
+          "render:tiles.resident": 2443,
+          "render:tiles.trees.queued": 0,
+          "render:tiles.trees.resident": 1730,
+          "render:tiles.trees.uploaded": 173,
+          "render:tiles.uploaded": 245
+        },
+        "errors": [],
+        "gpuSumP50Ms": 9.575,
+        "gpuSumP95Ms": 13.907,
+        "renderSize": {
+          "outputWidth": 2880,
+          "outputHeight": 1800,
+          "initialInternalWidth": 2160,
+          "initialInternalHeight": 1350,
+          "settledInternalWidth": 2429,
+          "settledInternalHeight": 1518,
+          "capPixels": true,
+          "changes": 3
+        }
+      }
+    ]
+  },
+  "uncapped": {
+    "v": 1,
+    "timestamp": "2026-12-10T14:51:18.838Z",
+    "gitSha": "eb6e832d9d8f",
+    "branch": "antigravity/feat-4575-macbook-retina-bench-and-perf-report",
+    "platform": "darwin-arm64",
+    "chromeVersion": "159.0.8154.6",
+    "gpuMode": "hardware",
+    "scenes": [
+      {
+        "scene": "macbook-great-bare-low-uncapped",
+        "address": "/r/amber-hollow?class=great&t=0.5",
+        "quality": "low",
+        "durationS": 6,
+        "elapsedMs": 12655.495,
+        "firstFrameMs": 1745.805,
+        "adapter": {
+          "vendor": "apple",
+          "architecture": "metal-3",
+          "description": ""
+        },
+        "isSoftwareAdapter": false,
+        "timestamps": true,
+        "threads": {
+          "main.loaf": {
+            "count": 1,
+            "p50": 54.946,
+            "p95": 55.145,
+            "p99": 55.145,
+            "max": 55.145
+          },
+          "render.frame": {
+            "count": 657,
+            "p50": 1.093,
+            "p95": 2.054,
+            "p99": 3.666,
+            "max": 14.94
+          },
+          "render.interval": {
+            "count": 656,
+            "p50": 17.217,
+            "p95": 17.834,
+            "p99": 17.889,
+            "max": 33.335
+          },
+          "sim.tick": {
+            "count": 660,
+            "p50": 0.1,
+            "p95": 0.163,
+            "p99": 0.346,
+            "max": 10.69
+          },
+          "ui.update": {
+            "count": 21,
+            "p50": 0.127,
+            "p95": 1.054,
+            "p99": 1.094,
+            "max": 1.095
+          }
+        },
+        "passes": {
+          "gpu.ambient": {
+            "count": 157,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.atmo-hifi-apply": {
+            "count": 157,
+            "p50": 0,
+            "p95": 0.052,
+            "p99": 0.218,
+            "max": 0.218
+          },
+          "gpu.atmosphere-hifi": {
+            "count": 157,
+            "p50": 0.032,
+            "p95": 0.087,
+            "p99": 0.095,
+            "max": 0.099
+          },
+          "gpu.building": {
+            "count": 157,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.clouds": {
+            "count": 157,
+            "p50": 0.296,
+            "p95": 0.641,
+            "p99": 0.663,
+            "max": 0.672
+          },
+          "gpu.contact-shadows": {
+            "count": 157,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.craft": {
+            "count": 157,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.digging": {
+            "count": 157,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.groundcover": {
+            "count": 157,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.hifi-sky": {
+            "count": 157,
+            "p50": 0,
+            "p95": 0.052,
+            "p99": 0.898,
+            "max": 0.916
+          },
+          "gpu.horizon-skirt": {
+            "count": 157,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.micro-life": {
+            "count": 157,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.post": {
+            "count": 157,
+            "p50": 0.376,
+            "p95": 0.638,
+            "p99": 1.299,
+            "max": 1.38
+          },
+          "gpu.prepass": {
+            "count": 157,
+            "p50": 0.631,
+            "p95": 1.46,
+            "p99": 2.272,
+            "max": 2.272
+          },
+          "gpu.reflections": {
+            "count": 157,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.resolve": {
+            "count": 157,
+            "p50": 0.834,
+            "p95": 2.037,
+            "p99": 2.52,
+            "max": 2.55
+          },
+          "gpu.scene-copy": {
+            "count": 157,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.shadows": {
+            "count": 157,
+            "p50": 0.022,
+            "p95": 0.051,
+            "p99": 0.053,
+            "max": 0.053
+          },
+          "gpu.sky-delighters": {
+            "count": 157,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.surfaces": {
+            "count": 157,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.terrain": {
+            "count": 157,
+            "p50": 1.845,
+            "p95": 3.43,
+            "p99": 4.927,
+            "max": 5.033
+          },
+          "gpu.tonemap": {
+            "count": 7,
+            "p50": 0.333,
+            "p95": 0.73,
+            "p99": 0.746,
+            "max": 0.746
+          },
+          "gpu.trees": {
+            "count": 157,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.water": {
+            "count": 157,
+            "p50": 0.404,
+            "p95": 0.934,
+            "p99": 1.516,
+            "max": 1.61
+          },
+          "gpu.waterfalls": {
+            "count": 157,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.world-markings": {
+            "count": 157,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render.encode": {
+            "count": 657,
+            "p50": 1.016,
+            "p95": 1.961,
+            "p99": 3.53,
+            "max": 14.5
+          },
+          "render.read": {
+            "count": 657,
+            "p50": 0.025,
+            "p95": 0.051,
+            "p99": 0.054,
+            "max": 0.12
+          },
+          "render.submit": {
+            "count": 657,
+            "p50": 0.027,
+            "p95": 0.05,
+            "p99": 0.05,
+            "max": 0.05
+          },
+          "render.uniforms": {
+            "count": 657,
+            "p50": 0.055,
+            "p95": 0.109,
+            "p99": 0.404,
+            "max": 1.27
+          }
+        },
+        "hists": {
+          "main:main.loaf": {
+            "count": 1,
+            "p50": 54.946,
+            "p95": 55.145,
+            "p99": 55.145,
+            "max": 55.145
+          },
+          "main:resource.ms": {
+            "count": 780,
+            "p50": 82.251,
+            "p95": 386.558,
+            "p99": 564.573,
+            "max": 570.755
+          },
+          "main:ui.update": {
+            "count": 21,
+            "p50": 0.127,
+            "p95": 1.054,
+            "p99": 1.094,
+            "max": 1.095
+          },
+          "render:gpu.ambient": {
+            "count": 157,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.atmo-hifi-apply": {
+            "count": 157,
+            "p50": 0,
+            "p95": 0.052,
+            "p99": 0.218,
+            "max": 0.218
+          },
+          "render:gpu.atmosphere-hifi": {
+            "count": 157,
+            "p50": 0.032,
+            "p95": 0.087,
+            "p99": 0.095,
+            "max": 0.099
+          },
+          "render:gpu.building": {
+            "count": 157,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.clouds": {
+            "count": 157,
+            "p50": 0.296,
+            "p95": 0.641,
+            "p99": 0.663,
+            "max": 0.672
+          },
+          "render:gpu.contact-shadows": {
+            "count": 157,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.craft": {
+            "count": 157,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.digging": {
+            "count": 157,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.groundcover": {
+            "count": 157,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.hifi-sky": {
+            "count": 157,
+            "p50": 0,
+            "p95": 0.052,
+            "p99": 0.898,
+            "max": 0.916
+          },
+          "render:gpu.horizon-skirt": {
+            "count": 157,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.micro-life": {
+            "count": 157,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.post": {
+            "count": 157,
+            "p50": 0.376,
+            "p95": 0.638,
+            "p99": 1.299,
+            "max": 1.38
+          },
+          "render:gpu.prepass": {
+            "count": 157,
+            "p50": 0.631,
+            "p95": 1.46,
+            "p99": 2.272,
+            "max": 2.272
+          },
+          "render:gpu.reflections": {
+            "count": 157,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.resolve": {
+            "count": 157,
+            "p50": 0.834,
+            "p95": 2.037,
+            "p99": 2.52,
+            "max": 2.55
+          },
+          "render:gpu.scene-copy": {
+            "count": 157,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.shadows": {
+            "count": 157,
+            "p50": 0.022,
+            "p95": 0.051,
+            "p99": 0.053,
+            "max": 0.053
+          },
+          "render:gpu.sky-delighters": {
+            "count": 157,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.surfaces": {
+            "count": 157,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.terrain": {
+            "count": 157,
+            "p50": 1.845,
+            "p95": 3.43,
+            "p99": 4.927,
+            "max": 5.033
+          },
+          "render:gpu.tonemap": {
+            "count": 7,
+            "p50": 0.333,
+            "p95": 0.73,
+            "p99": 0.746,
+            "max": 0.746
+          },
+          "render:gpu.trees": {
+            "count": 157,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.water": {
+            "count": 157,
+            "p50": 0.404,
+            "p95": 0.934,
+            "p99": 1.516,
+            "max": 1.61
+          },
+          "render:gpu.waterfalls": {
+            "count": 157,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.world-markings": {
+            "count": 157,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:render.encode": {
+            "count": 657,
+            "p50": 1.016,
+            "p95": 1.961,
+            "p99": 3.53,
+            "max": 14.5
+          },
+          "render:render.frame": {
+            "count": 657,
+            "p50": 1.093,
+            "p95": 2.054,
+            "p99": 3.666,
+            "max": 14.94
+          },
+          "render:render.interval": {
+            "count": 656,
+            "p50": 17.217,
+            "p95": 17.834,
+            "p99": 17.889,
+            "max": 33.335
+          },
+          "render:render.read": {
+            "count": 657,
+            "p50": 0.025,
+            "p95": 0.051,
+            "p99": 0.054,
+            "max": 0.12
+          },
+          "render:render.submit": {
+            "count": 657,
+            "p50": 0.027,
+            "p95": 0.05,
+            "p99": 0.05,
+            "max": 0.05
+          },
+          "render:render.uniforms": {
+            "count": 657,
+            "p50": 0.055,
+            "p95": 0.109,
+            "p99": 0.404,
+            "max": 1.27
+          },
+          "sim:sim.tick": {
+            "count": 660,
+            "p50": 0.1,
+            "p95": 0.163,
+            "p99": 0.346,
+            "max": 10.69
+          }
+        },
+        "counts": {
+          "main:resource.bytes": 14036009,
+          "render:mem.gpu.est": 528,
+          "render:mem.terrain": 13249536,
+          "render:mem.trees": 60817408,
+          "render:render.rebase": 2,
+          "render:tiles.queued": 4,
+          "render:tiles.resident": 2666,
+          "render:tiles.trees.queued": 0,
+          "render:tiles.trees.resident": 594,
+          "render:tiles.trees.uploaded": 56,
+          "render:tiles.uploaded": 272,
+          "sim:sim.water": 286
+        },
+        "errors": [],
+        "gpuSumP50Ms": 4.773,
+        "gpuSumP95Ms": 10.112,
+        "renderSize": {
+          "outputWidth": 2160,
+          "outputHeight": 1350,
+          "initialInternalWidth": 2880,
+          "initialInternalHeight": 1800,
+          "settledInternalWidth": 1620,
+          "settledInternalHeight": 1013,
+          "capPixels": false,
+          "changes": 3
+        }
+      },
+      {
+        "scene": "macbook-great-bare-high-uncapped",
+        "address": "/r/amber-hollow?class=great&t=0.5",
+        "quality": "high",
+        "durationS": 6,
+        "elapsedMs": 11472.695,
+        "firstFrameMs": 569.15,
+        "adapter": {
+          "vendor": "apple",
+          "architecture": "metal-3",
+          "description": ""
+        },
+        "isSoftwareAdapter": false,
+        "timestamps": true,
+        "threads": {
+          "render.frame": {
+            "count": 650,
+            "p50": 1.583,
+            "p95": 2.776,
+            "p99": 4.638,
+            "max": 17.125
+          },
+          "render.interval": {
+            "count": 649,
+            "p50": 16.67,
+            "p95": 17.853,
+            "p99": 50.346,
+            "max": 66.665
+          },
+          "sim.tick": {
+            "count": 660,
+            "p50": 0.095,
+            "p95": 0.163,
+            "p99": 0.306,
+            "max": 10.16
+          },
+          "ui.update": {
+            "count": 23,
+            "p50": 0.116,
+            "p95": 0.87,
+            "p99": 0.87,
+            "max": 0.87
+          }
+        },
+        "passes": {
+          "gpu.ambient": {
+            "count": 156,
+            "p50": 0.141,
+            "p95": 0.261,
+            "p99": 0.29,
+            "max": 0.295
+          },
+          "gpu.atmo-hifi-apply": {
+            "count": 156,
+            "p50": 0,
+            "p95": 0.052,
+            "p99": 0.565,
+            "max": 0.572
+          },
+          "gpu.atmosphere-hifi": {
+            "count": 156,
+            "p50": 0.039,
+            "p95": 0.085,
+            "p99": 0.523,
+            "max": 0.545
+          },
+          "gpu.building": {
+            "count": 156,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.clouds": {
+            "count": 156,
+            "p50": 0.431,
+            "p95": 0.87,
+            "p99": 2.655,
+            "max": 2.731
+          },
+          "gpu.contact-shadows": {
+            "count": 156,
+            "p50": 0.128,
+            "p95": 0.261,
+            "p99": 0.407,
+            "max": 0.434
+          },
+          "gpu.craft": {
+            "count": 156,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.digging": {
+            "count": 156,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.groundcover": {
+            "count": 156,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.hifi-sky": {
+            "count": 156,
+            "p50": 0,
+            "p95": 0.052,
+            "p99": 2.63,
+            "max": 2.63
+          },
+          "gpu.horizon-skirt": {
+            "count": 156,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.micro-life": {
+            "count": 156,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.post": {
+            "count": 156,
+            "p50": 0.488,
+            "p95": 0.582,
+            "p99": 1.134,
+            "max": 1.156
+          },
+          "gpu.prepass": {
+            "count": 156,
+            "p50": 1.19,
+            "p95": 1.889,
+            "p99": 2.258,
+            "max": 2.393
+          },
+          "gpu.reflections": {
+            "count": 156,
+            "p50": 0.619,
+            "p95": 0.76,
+            "p99": 0.892,
+            "max": 0.892
+          },
+          "gpu.resolve": {
+            "count": 156,
+            "p50": 0.777,
+            "p95": 1.588,
+            "p99": 2.105,
+            "max": 2.109
+          },
+          "gpu.scene-copy": {
+            "count": 156,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.shadows": {
+            "count": 156,
+            "p50": 0,
+            "p95": 0.052,
+            "p99": 0.899,
+            "max": 0.927
+          },
+          "gpu.sky-delighters": {
+            "count": 156,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.surfaces": {
+            "count": 156,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.terrain": {
+            "count": 156,
+            "p50": 2.578,
+            "p95": 4.353,
+            "p99": 4.48,
+            "max": 4.601
+          },
+          "gpu.tonemap": {
+            "count": 6,
+            "p50": 0.32,
+            "p95": 0.564,
+            "p99": 0.564,
+            "max": 0.564
+          },
+          "gpu.trees": {
+            "count": 156,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.water": {
+            "count": 156,
+            "p50": 0.724,
+            "p95": 1.312,
+            "p99": 1.441,
+            "max": 1.467
+          },
+          "gpu.waterfalls": {
+            "count": 156,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.world-markings": {
+            "count": 156,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render.encode": {
+            "count": 650,
+            "p50": 1.51,
+            "p95": 2.718,
+            "p99": 4.343,
+            "max": 16.725
+          },
+          "render.read": {
+            "count": 650,
+            "p50": 0.027,
+            "p95": 0.052,
+            "p99": 0.054,
+            "max": 0.11
+          },
+          "render.submit": {
+            "count": 650,
+            "p50": 0.027,
+            "p95": 0.052,
+            "p99": 0.059,
+            "max": 0.065
+          },
+          "render.uniforms": {
+            "count": 650,
+            "p50": 0.048,
+            "p95": 0.099,
+            "p99": 0.174,
+            "max": 1.255
+          }
+        },
+        "hists": {
+          "main:resource.ms": {
+            "count": 779,
+            "p50": 8.918,
+            "p95": 20.217,
+            "p99": 25.123,
+            "max": 42.25
+          },
+          "main:ui.update": {
+            "count": 23,
+            "p50": 0.116,
+            "p95": 0.87,
+            "p99": 0.87,
+            "max": 0.87
+          },
+          "render:gpu.ambient": {
+            "count": 156,
+            "p50": 0.141,
+            "p95": 0.261,
+            "p99": 0.29,
+            "max": 0.295
+          },
+          "render:gpu.atmo-hifi-apply": {
+            "count": 156,
+            "p50": 0,
+            "p95": 0.052,
+            "p99": 0.565,
+            "max": 0.572
+          },
+          "render:gpu.atmosphere-hifi": {
+            "count": 156,
+            "p50": 0.039,
+            "p95": 0.085,
+            "p99": 0.523,
+            "max": 0.545
+          },
+          "render:gpu.building": {
+            "count": 156,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.clouds": {
+            "count": 156,
+            "p50": 0.431,
+            "p95": 0.87,
+            "p99": 2.655,
+            "max": 2.731
+          },
+          "render:gpu.contact-shadows": {
+            "count": 156,
+            "p50": 0.128,
+            "p95": 0.261,
+            "p99": 0.407,
+            "max": 0.434
+          },
+          "render:gpu.craft": {
+            "count": 156,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.digging": {
+            "count": 156,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.groundcover": {
+            "count": 156,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.hifi-sky": {
+            "count": 156,
+            "p50": 0,
+            "p95": 0.052,
+            "p99": 2.63,
+            "max": 2.63
+          },
+          "render:gpu.horizon-skirt": {
+            "count": 156,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.micro-life": {
+            "count": 156,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.post": {
+            "count": 156,
+            "p50": 0.488,
+            "p95": 0.582,
+            "p99": 1.134,
+            "max": 1.156
+          },
+          "render:gpu.prepass": {
+            "count": 156,
+            "p50": 1.19,
+            "p95": 1.889,
+            "p99": 2.258,
+            "max": 2.393
+          },
+          "render:gpu.reflections": {
+            "count": 156,
+            "p50": 0.619,
+            "p95": 0.76,
+            "p99": 0.892,
+            "max": 0.892
+          },
+          "render:gpu.resolve": {
+            "count": 156,
+            "p50": 0.777,
+            "p95": 1.588,
+            "p99": 2.105,
+            "max": 2.109
+          },
+          "render:gpu.scene-copy": {
+            "count": 156,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.shadows": {
+            "count": 156,
+            "p50": 0,
+            "p95": 0.052,
+            "p99": 0.899,
+            "max": 0.927
+          },
+          "render:gpu.sky-delighters": {
+            "count": 156,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.surfaces": {
+            "count": 156,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.terrain": {
+            "count": 156,
+            "p50": 2.578,
+            "p95": 4.353,
+            "p99": 4.48,
+            "max": 4.601
+          },
+          "render:gpu.tonemap": {
+            "count": 6,
+            "p50": 0.32,
+            "p95": 0.564,
+            "p99": 0.564,
+            "max": 0.564
+          },
+          "render:gpu.trees": {
+            "count": 156,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.water": {
+            "count": 156,
+            "p50": 0.724,
+            "p95": 1.312,
+            "p99": 1.441,
+            "max": 1.467
+          },
+          "render:gpu.waterfalls": {
+            "count": 156,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.world-markings": {
+            "count": 156,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:render.encode": {
+            "count": 650,
+            "p50": 1.51,
+            "p95": 2.718,
+            "p99": 4.343,
+            "max": 16.725
+          },
+          "render:render.frame": {
+            "count": 650,
+            "p50": 1.583,
+            "p95": 2.776,
+            "p99": 4.638,
+            "max": 17.125
+          },
+          "render:render.interval": {
+            "count": 649,
+            "p50": 16.67,
+            "p95": 17.853,
+            "p99": 50.346,
+            "max": 66.665
+          },
+          "render:render.read": {
+            "count": 650,
+            "p50": 0.027,
+            "p95": 0.052,
+            "p99": 0.054,
+            "max": 0.11
+          },
+          "render:render.submit": {
+            "count": 650,
+            "p50": 0.027,
+            "p95": 0.052,
+            "p99": 0.059,
+            "max": 0.065
+          },
+          "render:render.uniforms": {
+            "count": 650,
+            "p50": 0.048,
+            "p95": 0.099,
+            "p99": 0.174,
+            "max": 1.255
+          },
+          "sim:sim.tick": {
+            "count": 660,
+            "p50": 0.095,
+            "p95": 0.163,
+            "p99": 0.306,
+            "max": 10.16
+          }
+        },
+        "counts": {
+          "main:resource.bytes": 12796177,
+          "render:mem.ambient": 16934544,
+          "render:mem.gpu.est": 528,
+          "render:mem.terrain": 13249536,
+          "render:mem.trees": 79691776,
+          "render:render.rebase": 3,
+          "render:tiles.queued": 0,
+          "render:tiles.resident": 2750,
+          "render:tiles.trees.queued": 0,
+          "render:tiles.trees.resident": 1572,
+          "render:tiles.trees.uploaded": 147,
+          "render:tiles.uploaded": 334,
+          "sim:sim.water": 284
+        },
+        "errors": [],
+        "gpuSumP50Ms": 7.435,
+        "gpuSumP95Ms": 12.681,
+        "renderSize": {
+          "outputWidth": 2880,
+          "outputHeight": 1800,
+          "initialInternalWidth": 2160,
+          "initialInternalHeight": 1350,
+          "settledInternalWidth": 2880,
+          "settledInternalHeight": 1800,
+          "capPixels": false,
+          "changes": 2
+        }
+      },
+      {
+        "scene": "macbook-coastal-low-uncapped",
+        "address": "/r/tidewater-basin?class=bishop&t=0.5",
+        "quality": "low",
+        "durationS": 6,
+        "elapsedMs": 11497.915,
+        "firstFrameMs": 575.21,
+        "adapter": {
+          "vendor": "apple",
+          "architecture": "metal-3",
+          "description": ""
+        },
+        "isSoftwareAdapter": false,
+        "timestamps": true,
+        "threads": {
+          "main.loaf": {
+            "count": 1,
+            "p50": 54.565,
+            "p95": 54.565,
+            "p99": 54.565,
+            "max": 54.565
+          },
+          "render.frame": {
+            "count": 599,
+            "p50": 1.248,
+            "p95": 3.315,
+            "p99": 4.447,
+            "max": 15.205
+          },
+          "render.interval": {
+            "count": 598,
+            "p50": 16.67,
+            "p95": 17.829,
+            "p99": 17.885,
+            "max": 33.33
+          },
+          "sim.tick": {
+            "count": 660,
+            "p50": 0.435,
+            "p95": 1.436,
+            "p99": 1.805,
+            "max": 8.965
+          },
+          "ui.update": {
+            "count": 22,
+            "p50": 0.142,
+            "p95": 1.025,
+            "p99": 1.025,
+            "max": 1.025
+          }
+        },
+        "passes": {
+          "gpu.ambient": {
+            "count": 143,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.atmo-hifi-apply": {
+            "count": 143,
+            "p50": 0,
+            "p95": 0.053,
+            "p99": 0.223,
+            "max": 0.223
+          },
+          "gpu.atmosphere-hifi": {
+            "count": 143,
+            "p50": 0.029,
+            "p95": 0.06,
+            "p99": 0.082,
+            "max": 0.085
+          },
+          "gpu.building": {
+            "count": 143,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.clouds": {
+            "count": 143,
+            "p50": 0.185,
+            "p95": 0.318,
+            "p99": 1.132,
+            "max": 1.132
+          },
+          "gpu.contact-shadows": {
+            "count": 143,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.craft": {
+            "count": 143,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.digging": {
+            "count": 143,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.groundcover": {
+            "count": 143,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.hifi-sky": {
+            "count": 143,
+            "p50": 0,
+            "p95": 0.053,
+            "p99": 1.076,
+            "max": 1.103
+          },
+          "gpu.horizon-skirt": {
+            "count": 143,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.micro-life": {
+            "count": 143,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.post": {
+            "count": 143,
+            "p50": 0.335,
+            "p95": 0.512,
+            "p99": 0.71,
+            "max": 0.71
+          },
+          "gpu.prepass": {
+            "count": 143,
+            "p50": 0.997,
+            "p95": 1.351,
+            "p99": 1.424,
+            "max": 1.439
+          },
+          "gpu.reflections": {
+            "count": 143,
+            "p50": 0.03,
+            "p95": 0.129,
+            "p99": 0.19,
+            "max": 0.192
+          },
+          "gpu.resolve": {
+            "count": 143,
+            "p50": 0.705,
+            "p95": 1.007,
+            "p99": 1.711,
+            "max": 1.739
+          },
+          "gpu.scene-copy": {
+            "count": 143,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.shadows": {
+            "count": 143,
+            "p50": 0.101,
+            "p95": 0.256,
+            "p99": 0.383,
+            "max": 0.403
+          },
+          "gpu.sky-delighters": {
+            "count": 143,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.surfaces": {
+            "count": 143,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.terrain": {
+            "count": 143,
+            "p50": 2.79,
+            "p95": 3.611,
+            "p99": 3.882,
+            "max": 4.08
+          },
+          "gpu.tonemap": {
+            "count": 6,
+            "p50": 0.333,
+            "p95": 0.555,
+            "p99": 0.555,
+            "max": 0.555
+          },
+          "gpu.trees": {
+            "count": 143,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.water": {
+            "count": 143,
+            "p50": 0.505,
+            "p95": 0.881,
+            "p99": 1.037,
+            "max": 1.037
+          },
+          "gpu.waterfalls": {
+            "count": 143,
+            "p50": 0,
+            "p95": 0.052,
+            "p99": 0.07,
+            "max": 0.071
+          },
+          "gpu.world-markings": {
+            "count": 143,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render.encode": {
+            "count": 599,
+            "p50": 1.162,
+            "p95": 3.214,
+            "p99": 4.447,
+            "max": 14.825
+          },
+          "render.read": {
+            "count": 599,
+            "p50": 0.02,
+            "p95": 0.051,
+            "p99": 0.054,
+            "max": 0.12
+          },
+          "render.submit": {
+            "count": 599,
+            "p50": 0.027,
+            "p95": 0.05,
+            "p99": 0.05,
+            "max": 0.05
+          },
+          "render.uniforms": {
+            "count": 599,
+            "p50": 0.055,
+            "p95": 0.103,
+            "p99": 0.166,
+            "max": 1.165
+          }
+        },
+        "hists": {
+          "main:main.loaf": {
+            "count": 1,
+            "p50": 54.565,
+            "p95": 54.565,
+            "p99": 54.565,
+            "max": 54.565
+          },
+          "main:resource.ms": {
+            "count": 779,
+            "p50": 11.17,
+            "p95": 23.01,
+            "p99": 28.775,
+            "max": 63.18
+          },
+          "main:ui.update": {
+            "count": 22,
+            "p50": 0.142,
+            "p95": 1.025,
+            "p99": 1.025,
+            "max": 1.025
+          },
+          "render:gpu.ambient": {
+            "count": 143,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.atmo-hifi-apply": {
+            "count": 143,
+            "p50": 0,
+            "p95": 0.053,
+            "p99": 0.223,
+            "max": 0.223
+          },
+          "render:gpu.atmosphere-hifi": {
+            "count": 143,
+            "p50": 0.029,
+            "p95": 0.06,
+            "p99": 0.082,
+            "max": 0.085
+          },
+          "render:gpu.building": {
+            "count": 143,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.clouds": {
+            "count": 143,
+            "p50": 0.185,
+            "p95": 0.318,
+            "p99": 1.132,
+            "max": 1.132
+          },
+          "render:gpu.contact-shadows": {
+            "count": 143,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.craft": {
+            "count": 143,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.digging": {
+            "count": 143,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.groundcover": {
+            "count": 143,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.hifi-sky": {
+            "count": 143,
+            "p50": 0,
+            "p95": 0.053,
+            "p99": 1.076,
+            "max": 1.103
+          },
+          "render:gpu.horizon-skirt": {
+            "count": 143,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.micro-life": {
+            "count": 143,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.post": {
+            "count": 143,
+            "p50": 0.335,
+            "p95": 0.512,
+            "p99": 0.71,
+            "max": 0.71
+          },
+          "render:gpu.prepass": {
+            "count": 143,
+            "p50": 0.997,
+            "p95": 1.351,
+            "p99": 1.424,
+            "max": 1.439
+          },
+          "render:gpu.reflections": {
+            "count": 143,
+            "p50": 0.03,
+            "p95": 0.129,
+            "p99": 0.19,
+            "max": 0.192
+          },
+          "render:gpu.resolve": {
+            "count": 143,
+            "p50": 0.705,
+            "p95": 1.007,
+            "p99": 1.711,
+            "max": 1.739
+          },
+          "render:gpu.scene-copy": {
+            "count": 143,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.shadows": {
+            "count": 143,
+            "p50": 0.101,
+            "p95": 0.256,
+            "p99": 0.383,
+            "max": 0.403
+          },
+          "render:gpu.sky-delighters": {
+            "count": 143,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.surfaces": {
+            "count": 143,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.terrain": {
+            "count": 143,
+            "p50": 2.79,
+            "p95": 3.611,
+            "p99": 3.882,
+            "max": 4.08
+          },
+          "render:gpu.tonemap": {
+            "count": 6,
+            "p50": 0.333,
+            "p95": 0.555,
+            "p99": 0.555,
+            "max": 0.555
+          },
+          "render:gpu.trees": {
+            "count": 143,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.water": {
+            "count": 143,
+            "p50": 0.505,
+            "p95": 0.881,
+            "p99": 1.037,
+            "max": 1.037
+          },
+          "render:gpu.waterfalls": {
+            "count": 143,
+            "p50": 0,
+            "p95": 0.052,
+            "p99": 0.07,
+            "max": 0.071
+          },
+          "render:gpu.world-markings": {
+            "count": 143,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:render.encode": {
+            "count": 599,
+            "p50": 1.162,
+            "p95": 3.214,
+            "p99": 4.447,
+            "max": 14.825
+          },
+          "render:render.frame": {
+            "count": 599,
+            "p50": 1.248,
+            "p95": 3.315,
+            "p99": 4.447,
+            "max": 15.205
+          },
+          "render:render.interval": {
+            "count": 598,
+            "p50": 16.67,
+            "p95": 17.829,
+            "p99": 17.885,
+            "max": 33.33
+          },
+          "render:render.read": {
+            "count": 599,
+            "p50": 0.02,
+            "p95": 0.051,
+            "p99": 0.054,
+            "max": 0.12
+          },
+          "render:render.submit": {
+            "count": 599,
+            "p50": 0.027,
+            "p95": 0.05,
+            "p99": 0.05,
+            "max": 0.05
+          },
+          "render:render.uniforms": {
+            "count": 599,
+            "p50": 0.055,
+            "p95": 0.103,
+            "p99": 0.166,
+            "max": 1.165
+          },
+          "sim:sim.tick": {
+            "count": 660,
+            "p50": 0.435,
+            "p95": 1.436,
+            "p99": 1.805,
+            "max": 8.965
+          }
+        },
+        "counts": {
+          "main:resource.bytes": 13730491,
+          "render:mem.gpu.est": 528,
+          "render:mem.terrain": 13249536,
+          "render:mem.trees": 121634816,
+          "render:tiles.queued": 0,
+          "render:tiles.resident": 2513,
+          "render:tiles.trees.queued": 0,
+          "render:tiles.trees.resident": 546,
+          "render:tiles.trees.uploaded": 50,
+          "render:tiles.uploaded": 264
+        },
+        "errors": [],
+        "gpuSumP50Ms": 6.01,
+        "gpuSumP95Ms": 8.838,
+        "renderSize": {
+          "outputWidth": 2160,
+          "outputHeight": 1350,
+          "initialInternalWidth": 2880,
+          "initialInternalHeight": 1800,
+          "settledInternalWidth": 1620,
+          "settledInternalHeight": 1013,
+          "capPixels": false,
+          "changes": 3
+        }
+      },
+      {
+        "scene": "macbook-coastal-high-uncapped",
+        "address": "/r/tidewater-basin?class=bishop&t=0.5",
+        "quality": "high",
+        "durationS": 6,
+        "elapsedMs": 11472.455,
+        "firstFrameMs": 569.375,
+        "adapter": {
+          "vendor": "apple",
+          "architecture": "metal-3",
+          "description": ""
+        },
+        "isSoftwareAdapter": false,
+        "timestamps": true,
+        "threads": {
+          "render.frame": {
+            "count": 644,
+            "p50": 1.601,
+            "p95": 4.326,
+            "p99": 5.446,
+            "max": 17.745
+          },
+          "render.interval": {
+            "count": 643,
+            "p50": 17.223,
+            "p95": 17.867,
+            "p99": 49.089,
+            "max": 50
+          },
+          "sim.tick": {
+            "count": 600,
+            "p50": 0.289,
+            "p95": 1.626,
+            "p99": 1.826,
+            "max": 8.28
+          },
+          "ui.update": {
+            "count": 22,
+            "p50": 0.122,
+            "p95": 0.92,
+            "p99": 0.92,
+            "max": 0.92
+          }
+        },
+        "passes": {
+          "gpu.ambient": {
+            "count": 153,
+            "p50": 0.389,
+            "p95": 0.886,
+            "p99": 0.955,
+            "max": 0.955
+          },
+          "gpu.atmo-hifi-apply": {
+            "count": 153,
+            "p50": 0,
+            "p95": 0.053,
+            "p99": 0.282,
+            "max": 0.284
+          },
+          "gpu.atmosphere-hifi": {
+            "count": 153,
+            "p50": 0.027,
+            "p95": 0.053,
+            "p99": 0.07,
+            "max": 0.072
+          },
+          "gpu.building": {
+            "count": 153,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.clouds": {
+            "count": 153,
+            "p50": 0.179,
+            "p95": 0.545,
+            "p99": 0.713,
+            "max": 0.714
+          },
+          "gpu.contact-shadows": {
+            "count": 153,
+            "p50": 0.877,
+            "p95": 1.212,
+            "p99": 1.329,
+            "max": 1.329
+          },
+          "gpu.craft": {
+            "count": 153,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.digging": {
+            "count": 153,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.groundcover": {
+            "count": 153,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.hifi-sky": {
+            "count": 153,
+            "p50": 0,
+            "p95": 0.052,
+            "p99": 1.431,
+            "max": 1.504
+          },
+          "gpu.horizon-skirt": {
+            "count": 153,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.micro-life": {
+            "count": 153,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.post": {
+            "count": 153,
+            "p50": 0.43,
+            "p95": 0.519,
+            "p99": 0.66,
+            "max": 0.682
+          },
+          "gpu.prepass": {
+            "count": 153,
+            "p50": 2.116,
+            "p95": 2.25,
+            "p99": 2.61,
+            "max": 2.611
+          },
+          "gpu.reflections": {
+            "count": 153,
+            "p50": 0.192,
+            "p95": 0.624,
+            "p99": 0.649,
+            "max": 0.649
+          },
+          "gpu.resolve": {
+            "count": 153,
+            "p50": 0.726,
+            "p95": 0.893,
+            "p99": 1.117,
+            "max": 1.117
+          },
+          "gpu.scene-copy": {
+            "count": 153,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.shadows": {
+            "count": 153,
+            "p50": 0.132,
+            "p95": 0.304,
+            "p99": 0.322,
+            "max": 0.322
+          },
+          "gpu.sky-delighters": {
+            "count": 153,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.surfaces": {
+            "count": 153,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.terrain": {
+            "count": 153,
+            "p50": 4.023,
+            "p95": 4.406,
+            "p99": 4.486,
+            "max": 4.511
+          },
+          "gpu.tonemap": {
+            "count": 7,
+            "p50": 0.42,
+            "p95": 0.564,
+            "p99": 0.564,
+            "max": 0.564
+          },
+          "gpu.trees": {
+            "count": 153,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.water": {
+            "count": 153,
+            "p50": 0.507,
+            "p95": 0.694,
+            "p99": 0.899,
+            "max": 0.903
+          },
+          "gpu.waterfalls": {
+            "count": 153,
+            "p50": 0,
+            "p95": 0.052,
+            "p99": 0.111,
+            "max": 0.114
+          },
+          "gpu.world-markings": {
+            "count": 153,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render.encode": {
+            "count": 644,
+            "p50": 1.539,
+            "p95": 4.326,
+            "p99": 5.446,
+            "max": 17.31
+          },
+          "render.read": {
+            "count": 644,
+            "p50": 0.027,
+            "p95": 0.051,
+            "p99": 0.054,
+            "max": 0.1
+          },
+          "render.submit": {
+            "count": 644,
+            "p50": 0.027,
+            "p95": 0.045,
+            "p99": 0.045,
+            "max": 0.045
+          },
+          "render.uniforms": {
+            "count": 644,
+            "p50": 0.049,
+            "p95": 0.106,
+            "p99": 0.277,
+            "max": 1.03
+          }
+        },
+        "hists": {
+          "main:resource.ms": {
+            "count": 779,
+            "p50": 9.851,
+            "p95": 21.871,
+            "p99": 24.717,
+            "max": 27.94
+          },
+          "main:ui.update": {
+            "count": 22,
+            "p50": 0.122,
+            "p95": 0.92,
+            "p99": 0.92,
+            "max": 0.92
+          },
+          "render:gpu.ambient": {
+            "count": 153,
+            "p50": 0.389,
+            "p95": 0.886,
+            "p99": 0.955,
+            "max": 0.955
+          },
+          "render:gpu.atmo-hifi-apply": {
+            "count": 153,
+            "p50": 0,
+            "p95": 0.053,
+            "p99": 0.282,
+            "max": 0.284
+          },
+          "render:gpu.atmosphere-hifi": {
+            "count": 153,
+            "p50": 0.027,
+            "p95": 0.053,
+            "p99": 0.07,
+            "max": 0.072
+          },
+          "render:gpu.building": {
+            "count": 153,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.clouds": {
+            "count": 153,
+            "p50": 0.179,
+            "p95": 0.545,
+            "p99": 0.713,
+            "max": 0.714
+          },
+          "render:gpu.contact-shadows": {
+            "count": 153,
+            "p50": 0.877,
+            "p95": 1.212,
+            "p99": 1.329,
+            "max": 1.329
+          },
+          "render:gpu.craft": {
+            "count": 153,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.digging": {
+            "count": 153,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.groundcover": {
+            "count": 153,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.hifi-sky": {
+            "count": 153,
+            "p50": 0,
+            "p95": 0.052,
+            "p99": 1.431,
+            "max": 1.504
+          },
+          "render:gpu.horizon-skirt": {
+            "count": 153,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.micro-life": {
+            "count": 153,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.post": {
+            "count": 153,
+            "p50": 0.43,
+            "p95": 0.519,
+            "p99": 0.66,
+            "max": 0.682
+          },
+          "render:gpu.prepass": {
+            "count": 153,
+            "p50": 2.116,
+            "p95": 2.25,
+            "p99": 2.61,
+            "max": 2.611
+          },
+          "render:gpu.reflections": {
+            "count": 153,
+            "p50": 0.192,
+            "p95": 0.624,
+            "p99": 0.649,
+            "max": 0.649
+          },
+          "render:gpu.resolve": {
+            "count": 153,
+            "p50": 0.726,
+            "p95": 0.893,
+            "p99": 1.117,
+            "max": 1.117
+          },
+          "render:gpu.scene-copy": {
+            "count": 153,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.shadows": {
+            "count": 153,
+            "p50": 0.132,
+            "p95": 0.304,
+            "p99": 0.322,
+            "max": 0.322
+          },
+          "render:gpu.sky-delighters": {
+            "count": 153,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.surfaces": {
+            "count": 153,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.terrain": {
+            "count": 153,
+            "p50": 4.023,
+            "p95": 4.406,
+            "p99": 4.486,
+            "max": 4.511
+          },
+          "render:gpu.tonemap": {
+            "count": 7,
+            "p50": 0.42,
+            "p95": 0.564,
+            "p99": 0.564,
+            "max": 0.564
+          },
+          "render:gpu.trees": {
+            "count": 153,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.water": {
+            "count": 153,
+            "p50": 0.507,
+            "p95": 0.694,
+            "p99": 0.899,
+            "max": 0.903
+          },
+          "render:gpu.waterfalls": {
+            "count": 153,
+            "p50": 0,
+            "p95": 0.052,
+            "p99": 0.111,
+            "max": 0.114
+          },
+          "render:gpu.world-markings": {
+            "count": 153,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:render.encode": {
+            "count": 644,
+            "p50": 1.539,
+            "p95": 4.326,
+            "p99": 5.446,
+            "max": 17.31
+          },
+          "render:render.frame": {
+            "count": 644,
+            "p50": 1.601,
+            "p95": 4.326,
+            "p99": 5.446,
+            "max": 17.745
+          },
+          "render:render.interval": {
+            "count": 643,
+            "p50": 17.223,
+            "p95": 17.867,
+            "p99": 49.089,
+            "max": 50
+          },
+          "render:render.read": {
+            "count": 644,
+            "p50": 0.027,
+            "p95": 0.051,
+            "p99": 0.054,
+            "max": 0.1
+          },
+          "render:render.submit": {
+            "count": 644,
+            "p50": 0.027,
+            "p95": 0.045,
+            "p99": 0.045,
+            "max": 0.045
+          },
+          "render:render.uniforms": {
+            "count": 644,
+            "p50": 0.049,
+            "p95": 0.106,
+            "p99": 0.277,
+            "max": 1.03
+          },
+          "sim:sim.tick": {
+            "count": 600,
+            "p50": 0.289,
+            "p95": 1.626,
+            "p99": 1.826,
+            "max": 8.28
+          }
+        },
+        "counts": {
+          "main:resource.bytes": 12796177,
+          "render:mem.ambient": 16934544,
+          "render:mem.gpu.est": 528,
+          "render:mem.terrain": 13249536,
+          "render:mem.trees": 159383552,
+          "render:render.rebase": 3,
+          "render:tiles.queued": 0,
+          "render:tiles.resident": 2691,
+          "render:tiles.trees.queued": 87,
+          "render:tiles.trees.resident": 1467,
+          "render:tiles.trees.uploaded": 143,
+          "render:tiles.uploaded": 396
+        },
+        "errors": [],
+        "gpuSumP50Ms": 10.018,
+        "gpuSumP95Ms": 13.107,
+        "renderSize": {
+          "outputWidth": 2880,
+          "outputHeight": 1800,
+          "initialInternalWidth": 2160,
+          "initialInternalHeight": 1350,
+          "settledInternalWidth": 2880,
+          "settledInternalHeight": 1800,
+          "capPixels": false,
+          "changes": 2
+        }
+      },
+      {
+        "scene": "macbook-into-the-ground-low-uncapped",
+        "address": "/r/amber-hollow/fes-du?class=tuned&t=0.35&alt=175&look=14,4",
+        "quality": "low",
+        "durationS": 6,
+        "elapsedMs": 11593.145,
+        "firstFrameMs": 605.305,
+        "adapter": {
+          "vendor": "apple",
+          "architecture": "metal-3",
+          "description": ""
+        },
+        "isSoftwareAdapter": false,
+        "timestamps": true,
+        "threads": {
+          "main.loaf": {
+            "count": 1,
+            "p50": 50.855,
+            "p95": 52.1,
+            "p99": 52.1,
+            "max": 52.1
+          },
+          "render.frame": {
+            "count": 659,
+            "p50": 1.071,
+            "p95": 3.054,
+            "p99": 4.333,
+            "max": 15.095
+          },
+          "render.interval": {
+            "count": 658,
+            "p50": 16.67,
+            "p95": 17.829,
+            "p99": 17.885,
+            "max": 33.33
+          },
+          "sim.tick": {
+            "count": 660,
+            "p50": 0.03,
+            "p95": 0.084,
+            "p99": 0.148,
+            "max": 2.255
+          },
+          "ui.update": {
+            "count": 22,
+            "p50": 0.104,
+            "p95": 1.115,
+            "p99": 1.115,
+            "max": 1.115
+          }
+        },
+        "passes": {
+          "gpu.ambient": {
+            "count": 158,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.atmo-hifi-apply": {
+            "count": 158,
+            "p50": 0,
+            "p95": 0.052,
+            "p99": 0.204,
+            "max": 0.204
+          },
+          "gpu.atmosphere-hifi": {
+            "count": 158,
+            "p50": 0.027,
+            "p95": 0.052,
+            "p99": 0.087,
+            "max": 0.087
+          },
+          "gpu.building": {
+            "count": 158,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.clouds": {
+            "count": 158,
+            "p50": 0.118,
+            "p95": 0.244,
+            "p99": 0.518,
+            "max": 0.518
+          },
+          "gpu.contact-shadows": {
+            "count": 158,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.craft": {
+            "count": 158,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.digging": {
+            "count": 158,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.groundcover": {
+            "count": 158,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.hifi-sky": {
+            "count": 158,
+            "p50": 0,
+            "p95": 0.052,
+            "p99": 0.897,
+            "max": 0.912
+          },
+          "gpu.horizon-skirt": {
+            "count": 158,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.micro-life": {
+            "count": 158,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.post": {
+            "count": 158,
+            "p50": 0.305,
+            "p95": 0.428,
+            "p99": 0.709,
+            "max": 0.709
+          },
+          "gpu.prepass": {
+            "count": 158,
+            "p50": 1.049,
+            "p95": 1.192,
+            "p99": 1.23,
+            "max": 1.23
+          },
+          "gpu.reflections": {
+            "count": 158,
+            "p50": 0.027,
+            "p95": 0.052,
+            "p99": 0.074,
+            "max": 0.077
+          },
+          "gpu.resolve": {
+            "count": 158,
+            "p50": 0.654,
+            "p95": 0.842,
+            "p99": 1.666,
+            "max": 1.728
+          },
+          "gpu.scene-copy": {
+            "count": 158,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.shadows": {
+            "count": 158,
+            "p50": 0.191,
+            "p95": 0.245,
+            "p99": 0.267,
+            "max": 0.271
+          },
+          "gpu.sky-delighters": {
+            "count": 158,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.surfaces": {
+            "count": 158,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.terrain": {
+            "count": 158,
+            "p50": 4.348,
+            "p95": 5.455,
+            "p99": 5.455,
+            "max": 5.455
+          },
+          "gpu.tonemap": {
+            "count": 6,
+            "p50": 0.329,
+            "p95": 0.329,
+            "p99": 0.329,
+            "max": 0.329
+          },
+          "gpu.trees": {
+            "count": 158,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.water": {
+            "count": 158,
+            "p50": 0.536,
+            "p95": 0.914,
+            "p99": 0.919,
+            "max": 0.919
+          },
+          "gpu.waterfalls": {
+            "count": 158,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.world-markings": {
+            "count": 158,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render.encode": {
+            "count": 659,
+            "p50": 0.99,
+            "p95": 2.97,
+            "p99": 4.333,
+            "max": 14.715
+          },
+          "render.read": {
+            "count": 659,
+            "p50": 0.025,
+            "p95": 0.051,
+            "p99": 0.054,
+            "max": 0.115
+          },
+          "render.submit": {
+            "count": 659,
+            "p50": 0.027,
+            "p95": 0.04,
+            "p99": 0.04,
+            "max": 0.04
+          },
+          "render.uniforms": {
+            "count": 659,
+            "p50": 0.056,
+            "p95": 0.092,
+            "p99": 0.16,
+            "max": 1.165
+          }
+        },
+        "hists": {
+          "main:main.loaf": {
+            "count": 1,
+            "p50": 50.855,
+            "p95": 52.1,
+            "p99": 52.1,
+            "max": 52.1
+          },
+          "main:resource.ms": {
+            "count": 1240,
+            "p50": 37.803,
+            "p95": 95.95,
+            "p99": 102.42,
+            "max": 102.42
+          },
+          "main:ui.update": {
+            "count": 22,
+            "p50": 0.104,
+            "p95": 1.115,
+            "p99": 1.115,
+            "max": 1.115
+          },
+          "render:gpu.ambient": {
+            "count": 158,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.atmo-hifi-apply": {
+            "count": 158,
+            "p50": 0,
+            "p95": 0.052,
+            "p99": 0.204,
+            "max": 0.204
+          },
+          "render:gpu.atmosphere-hifi": {
+            "count": 158,
+            "p50": 0.027,
+            "p95": 0.052,
+            "p99": 0.087,
+            "max": 0.087
+          },
+          "render:gpu.building": {
+            "count": 158,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.clouds": {
+            "count": 158,
+            "p50": 0.118,
+            "p95": 0.244,
+            "p99": 0.518,
+            "max": 0.518
+          },
+          "render:gpu.contact-shadows": {
+            "count": 158,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.craft": {
+            "count": 158,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.digging": {
+            "count": 158,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.groundcover": {
+            "count": 158,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.hifi-sky": {
+            "count": 158,
+            "p50": 0,
+            "p95": 0.052,
+            "p99": 0.897,
+            "max": 0.912
+          },
+          "render:gpu.horizon-skirt": {
+            "count": 158,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.micro-life": {
+            "count": 158,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.post": {
+            "count": 158,
+            "p50": 0.305,
+            "p95": 0.428,
+            "p99": 0.709,
+            "max": 0.709
+          },
+          "render:gpu.prepass": {
+            "count": 158,
+            "p50": 1.049,
+            "p95": 1.192,
+            "p99": 1.23,
+            "max": 1.23
+          },
+          "render:gpu.reflections": {
+            "count": 158,
+            "p50": 0.027,
+            "p95": 0.052,
+            "p99": 0.074,
+            "max": 0.077
+          },
+          "render:gpu.resolve": {
+            "count": 158,
+            "p50": 0.654,
+            "p95": 0.842,
+            "p99": 1.666,
+            "max": 1.728
+          },
+          "render:gpu.scene-copy": {
+            "count": 158,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.shadows": {
+            "count": 158,
+            "p50": 0.191,
+            "p95": 0.245,
+            "p99": 0.267,
+            "max": 0.271
+          },
+          "render:gpu.sky-delighters": {
+            "count": 158,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.surfaces": {
+            "count": 158,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.terrain": {
+            "count": 158,
+            "p50": 4.348,
+            "p95": 5.455,
+            "p99": 5.455,
+            "max": 5.455
+          },
+          "render:gpu.tonemap": {
+            "count": 6,
+            "p50": 0.329,
+            "p95": 0.329,
+            "p99": 0.329,
+            "max": 0.329
+          },
+          "render:gpu.trees": {
+            "count": 158,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.water": {
+            "count": 158,
+            "p50": 0.536,
+            "p95": 0.914,
+            "p99": 0.919,
+            "max": 0.919
+          },
+          "render:gpu.waterfalls": {
+            "count": 158,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.world-markings": {
+            "count": 158,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:render.encode": {
+            "count": 659,
+            "p50": 0.99,
+            "p95": 2.97,
+            "p99": 4.333,
+            "max": 14.715
+          },
+          "render:render.frame": {
+            "count": 659,
+            "p50": 1.071,
+            "p95": 3.054,
+            "p99": 4.333,
+            "max": 15.095
+          },
+          "render:render.interval": {
+            "count": 658,
+            "p50": 16.67,
+            "p95": 17.829,
+            "p99": 17.885,
+            "max": 33.33
+          },
+          "render:render.read": {
+            "count": 659,
+            "p50": 0.025,
+            "p95": 0.051,
+            "p99": 0.054,
+            "max": 0.115
+          },
+          "render:render.submit": {
+            "count": 659,
+            "p50": 0.027,
+            "p95": 0.04,
+            "p99": 0.04,
+            "max": 0.04
+          },
+          "render:render.uniforms": {
+            "count": 659,
+            "p50": 0.056,
+            "p95": 0.092,
+            "p99": 0.16,
+            "max": 1.165
+          },
+          "sim:sim.tick": {
+            "count": 660,
+            "p50": 0.03,
+            "p95": 0.084,
+            "p99": 0.148,
+            "max": 2.255
+          }
+        },
+        "counts": {
+          "main:resource.bytes": 28088506,
+          "render:mem.gpu.est": 528,
+          "render:mem.terrain": 13249536,
+          "render:mem.trees": 121634816,
+          "render:render.rebase": 1,
+          "render:tiles.queued": 0,
+          "render:tiles.resident": 2460,
+          "render:tiles.trees.queued": 0,
+          "render:tiles.trees.resident": 792,
+          "render:tiles.trees.uploaded": 72,
+          "render:tiles.uploaded": 231
+        },
+        "errors": [],
+        "gpuSumP50Ms": 7.584,
+        "gpuSumP95Ms": 9.857,
+        "renderSize": {
+          "outputWidth": 2160,
+          "outputHeight": 1350,
+          "initialInternalWidth": 2880,
+          "initialInternalHeight": 1800,
+          "settledInternalWidth": 1620,
+          "settledInternalHeight": 1013,
+          "capPixels": false,
+          "changes": 3
+        }
+      },
+      {
+        "scene": "macbook-into-the-ground-high-uncapped",
+        "address": "/r/amber-hollow/fes-du?class=tuned&t=0.35&alt=175&look=14,4",
+        "quality": "high",
+        "durationS": 6,
+        "elapsedMs": 11668.335,
+        "firstFrameMs": 781.33,
+        "adapter": {
+          "vendor": "apple",
+          "architecture": "metal-3",
+          "description": ""
+        },
+        "isSoftwareAdapter": false,
+        "timestamps": true,
+        "threads": {
+          "main.loaf": {
+            "count": 1,
+            "p50": 57.435,
+            "p95": 57.435,
+            "p99": 57.435,
+            "max": 57.435
+          },
+          "render.frame": {
+            "count": 637,
+            "p50": 1.522,
+            "p95": 4.951,
+            "p99": 7.777,
+            "max": 18.445
+          },
+          "render.interval": {
+            "count": 636,
+            "p50": 16.67,
+            "p95": 34.025,
+            "p99": 35.778,
+            "max": 66.665
+          },
+          "sim.tick": {
+            "count": 600,
+            "p50": 0.036,
+            "p95": 0.098,
+            "p99": 0.235,
+            "max": 3.945
+          },
+          "ui.update": {
+            "count": 22,
+            "p50": 0.097,
+            "p95": 1.085,
+            "p99": 1.085,
+            "max": 1.085
+          }
+        },
+        "passes": {
+          "gpu.ambient": {
+            "count": 152,
+            "p50": 0.306,
+            "p95": 0.426,
+            "p99": 0.438,
+            "max": 0.438
+          },
+          "gpu.atmo-hifi-apply": {
+            "count": 152,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.atmosphere-hifi": {
+            "count": 152,
+            "p50": 0.028,
+            "p95": 0.058,
+            "p99": 0.322,
+            "max": 0.322
+          },
+          "gpu.building": {
+            "count": 152,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.clouds": {
+            "count": 152,
+            "p50": 0.099,
+            "p95": 0.308,
+            "p99": 0.834,
+            "max": 0.834
+          },
+          "gpu.contact-shadows": {
+            "count": 152,
+            "p50": 0.114,
+            "p95": 0.345,
+            "p99": 0.411,
+            "max": 0.411
+          },
+          "gpu.craft": {
+            "count": 152,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.digging": {
+            "count": 152,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.groundcover": {
+            "count": 152,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.hifi-sky": {
+            "count": 152,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.horizon-skirt": {
+            "count": 152,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.micro-life": {
+            "count": 152,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.post": {
+            "count": 152,
+            "p50": 0.425,
+            "p95": 0.541,
+            "p99": 0.541,
+            "max": 0.541
+          },
+          "gpu.prepass": {
+            "count": 152,
+            "p50": 2.182,
+            "p95": 2.73,
+            "p99": 3.264,
+            "max": 3.264
+          },
+          "gpu.reflections": {
+            "count": 152,
+            "p50": 0.13,
+            "p95": 0.383,
+            "p99": 0.484,
+            "max": 0.484
+          },
+          "gpu.resolve": {
+            "count": 152,
+            "p50": 0.683,
+            "p95": 0.778,
+            "p99": 0.882,
+            "max": 0.882
+          },
+          "gpu.scene-copy": {
+            "count": 152,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.shadows": {
+            "count": 152,
+            "p50": 0.103,
+            "p95": 0.387,
+            "p99": 0.537,
+            "max": 0.54
+          },
+          "gpu.sky-delighters": {
+            "count": 152,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.surfaces": {
+            "count": 152,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.terrain": {
+            "count": 152,
+            "p50": 5.522,
+            "p95": 6.759,
+            "p99": 7.126,
+            "max": 7.126
+          },
+          "gpu.tonemap": {
+            "count": 7,
+            "p50": 0.572,
+            "p95": 0.995,
+            "p99": 1.005,
+            "max": 1.005
+          },
+          "gpu.trees": {
+            "count": 152,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.water": {
+            "count": 152,
+            "p50": 0.5,
+            "p95": 0.591,
+            "p99": 0.713,
+            "max": 0.713
+          },
+          "gpu.waterfalls": {
+            "count": 152,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "gpu.world-markings": {
+            "count": 152,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render.encode": {
+            "count": 637,
+            "p50": 1.436,
+            "p95": 4.934,
+            "p99": 7.708,
+            "max": 18.04
+          },
+          "render.read": {
+            "count": 637,
+            "p50": 0.027,
+            "p95": 0.052,
+            "p99": 0.054,
+            "max": 0.125
+          },
+          "render.submit": {
+            "count": 637,
+            "p50": 0.027,
+            "p95": 0.052,
+            "p99": 0.056,
+            "max": 0.065
+          },
+          "render.uniforms": {
+            "count": 637,
+            "p50": 0.056,
+            "p95": 0.118,
+            "p99": 0.246,
+            "max": 1.29
+          }
+        },
+        "hists": {
+          "main:main.loaf": {
+            "count": 1,
+            "p50": 57.435,
+            "p95": 57.435,
+            "p99": 57.435,
+            "max": 57.435
+          },
+          "main:resource.ms": {
+            "count": 1240,
+            "p50": 48.434,
+            "p95": 140.593,
+            "p99": 148.96,
+            "max": 148.96
+          },
+          "main:ui.update": {
+            "count": 22,
+            "p50": 0.097,
+            "p95": 1.085,
+            "p99": 1.085,
+            "max": 1.085
+          },
+          "render:gpu.ambient": {
+            "count": 152,
+            "p50": 0.306,
+            "p95": 0.426,
+            "p99": 0.438,
+            "max": 0.438
+          },
+          "render:gpu.atmo-hifi-apply": {
+            "count": 152,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.atmosphere-hifi": {
+            "count": 152,
+            "p50": 0.028,
+            "p95": 0.058,
+            "p99": 0.322,
+            "max": 0.322
+          },
+          "render:gpu.building": {
+            "count": 152,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.clouds": {
+            "count": 152,
+            "p50": 0.099,
+            "p95": 0.308,
+            "p99": 0.834,
+            "max": 0.834
+          },
+          "render:gpu.contact-shadows": {
+            "count": 152,
+            "p50": 0.114,
+            "p95": 0.345,
+            "p99": 0.411,
+            "max": 0.411
+          },
+          "render:gpu.craft": {
+            "count": 152,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.digging": {
+            "count": 152,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.groundcover": {
+            "count": 152,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.hifi-sky": {
+            "count": 152,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.horizon-skirt": {
+            "count": 152,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.micro-life": {
+            "count": 152,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.post": {
+            "count": 152,
+            "p50": 0.425,
+            "p95": 0.541,
+            "p99": 0.541,
+            "max": 0.541
+          },
+          "render:gpu.prepass": {
+            "count": 152,
+            "p50": 2.182,
+            "p95": 2.73,
+            "p99": 3.264,
+            "max": 3.264
+          },
+          "render:gpu.reflections": {
+            "count": 152,
+            "p50": 0.13,
+            "p95": 0.383,
+            "p99": 0.484,
+            "max": 0.484
+          },
+          "render:gpu.resolve": {
+            "count": 152,
+            "p50": 0.683,
+            "p95": 0.778,
+            "p99": 0.882,
+            "max": 0.882
+          },
+          "render:gpu.scene-copy": {
+            "count": 152,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.shadows": {
+            "count": 152,
+            "p50": 0.103,
+            "p95": 0.387,
+            "p99": 0.537,
+            "max": 0.54
+          },
+          "render:gpu.sky-delighters": {
+            "count": 152,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.surfaces": {
+            "count": 152,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.terrain": {
+            "count": 152,
+            "p50": 5.522,
+            "p95": 6.759,
+            "p99": 7.126,
+            "max": 7.126
+          },
+          "render:gpu.tonemap": {
+            "count": 7,
+            "p50": 0.572,
+            "p95": 0.995,
+            "p99": 1.005,
+            "max": 1.005
+          },
+          "render:gpu.trees": {
+            "count": 152,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.water": {
+            "count": 152,
+            "p50": 0.5,
+            "p95": 0.591,
+            "p99": 0.713,
+            "max": 0.713
+          },
+          "render:gpu.waterfalls": {
+            "count": 152,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:gpu.world-markings": {
+            "count": 152,
+            "p50": 0,
+            "p95": 0,
+            "p99": 0,
+            "max": 0
+          },
+          "render:render.encode": {
+            "count": 637,
+            "p50": 1.436,
+            "p95": 4.934,
+            "p99": 7.708,
+            "max": 18.04
+          },
+          "render:render.frame": {
+            "count": 637,
+            "p50": 1.522,
+            "p95": 4.951,
+            "p99": 7.777,
+            "max": 18.445
+          },
+          "render:render.interval": {
+            "count": 636,
+            "p50": 16.67,
+            "p95": 34.025,
+            "p99": 35.778,
+            "max": 66.665
+          },
+          "render:render.read": {
+            "count": 637,
+            "p50": 0.027,
+            "p95": 0.052,
+            "p99": 0.054,
+            "max": 0.125
+          },
+          "render:render.submit": {
+            "count": 637,
+            "p50": 0.027,
+            "p95": 0.052,
+            "p99": 0.056,
+            "max": 0.065
+          },
+          "render:render.uniforms": {
+            "count": 637,
+            "p50": 0.056,
+            "p95": 0.118,
+            "p99": 0.246,
+            "max": 1.29
+          },
+          "sim:sim.tick": {
+            "count": 600,
+            "p50": 0.036,
+            "p95": 0.098,
+            "p99": 0.235,
+            "max": 3.945
+          }
+        },
+        "counts": {
+          "main:resource.bytes": 13754255,
+          "render:mem.ambient": 16934544,
+          "render:mem.gpu.est": 528,
+          "render:mem.terrain": 13249536,
+          "render:mem.trees": 159383552,
+          "render:render.rebase": 1,
+          "render:tiles.queued": 0,
+          "render:tiles.resident": 2630,
+          "render:tiles.trees.queued": 0,
+          "render:tiles.trees.resident": 1947,
+          "render:tiles.trees.uploaded": 177,
+          "render:tiles.uploaded": 245
+        },
+        "errors": [],
+        "gpuSumP50Ms": 10.664,
+        "gpuSumP95Ms": 14.301,
+        "renderSize": {
+          "outputWidth": 2880,
+          "outputHeight": 1800,
+          "initialInternalWidth": 2160,
+          "initialInternalHeight": 1350,
+          "settledInternalWidth": 2880,
+          "settledInternalHeight": 1800,
+          "capPixels": false,
+          "changes": 2
+        }
+      }
+    ]
+  }
+}

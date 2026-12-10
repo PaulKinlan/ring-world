@@ -1,4 +1,4 @@
-// Instanced Niven Ringworld cat-folk sky-riders on swept-wing luminescent ring-flycycles
+// Instanced Ring-Crested sky-riders on swept-wing luminescent ring-flycycles
 // with trailing plasma slipstream chevrons (`?flags=sky-riders`, order 236).
 // Prepended by `pass.ts` with f16/f32 type aliases (`sr_f16`, `sr_v2..sr_v4`), FRAME_UNIFORMS_WGSL,
 // and CYLINDER_MATH_WGSL.
@@ -70,7 +70,7 @@ fn srIgnDither(fragXY: vec2<f32>) -> f32 {
 }
 
 fn srCloakColor(slot: f32) -> vec3<f32> {
-  // 4 distinct Niven patrol-clan cloak banners (crimson, royal indigo, saffron-gold, sunlit ivory).
+  // 4 distinct patrol-wing cloak banners (crimson, royal indigo, saffron-gold, sunlit ivory).
   let c0 = vec3<f32>(0.58, 0.11, 0.12);
   let c1 = vec3<f32>(0.14, 0.18, 0.48);
   let c2 = vec3<f32>(0.64, 0.44, 0.12);
@@ -162,7 +162,7 @@ fn vsSkyRider(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   let worldDu = craft.posScale.y + lu;
   let worldH = craft.posScale.z + rz;
 
-  // Curved ringworld / O'Neill cylinder tangent transform (CYLINDER_MATH_WGSL).
+  // Curved ring habitat / O'Neill cylinder tangent transform (CYLINDER_MATH_WGSL).
   let invR = 1.0 / max(1000.0, frame.ring.x);
   let theta = worldDs * invR;
   let halfTheta = 0.5 * theta;
@@ -222,7 +222,7 @@ fn vsSkyRider(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
     albedo = srCloakColor(craft.glowCloak.w);
     metallic = 0.08;
   } else if (matBand > 0.3) {
-    // Warm Niven feline ochre-bronze fur (rider torso, muzzle, pointed upright ears).
+    // Warm ochre-bronze flight suit (rider torso, visor muzzle, pointed upright helm fins).
     albedo = vec3<f32>(0.56, 0.33, 0.15);
     metallic = 0.12;
   } else if (matBand > 0.14) {

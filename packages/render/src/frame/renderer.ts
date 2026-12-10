@@ -205,6 +205,12 @@ export class Renderer {
   #hifiActive = false;
   readonly #capInternalPixels: boolean;
   #hasResolvePass = false;
+  #obsOutW = -1;
+  #obsOutH = -1;
+  #obsIntW = -1;
+  #obsIntH = -1;
+  #obsQuality = '';
+  #obsCap = true;
   #postPassIndex = -1;
   #pendingHistoryReset = false;
   #frameSeq = 0;
@@ -587,6 +593,29 @@ export class Renderer {
     );
     const width = this.#internalSize[0] as number;
     const height = this.#internalSize[1] as number;
+    if (
+      outputWidth !== this.#obsOutW ||
+      outputHeight !== this.#obsOutH ||
+      width !== this.#obsIntW ||
+      height !== this.#obsIntH ||
+      qualityLevel !== this.#obsQuality ||
+      this.#capInternalPixels !== this.#obsCap
+    ) {
+      this.#obsOutW = outputWidth;
+      this.#obsOutH = outputHeight;
+      this.#obsIntW = width;
+      this.#obsIntH = height;
+      this.#obsQuality = qualityLevel;
+      this.#obsCap = this.#capInternalPixels;
+      obs.event('render.size', {
+        ow: outputWidth,
+        oh: outputHeight,
+        iw: width,
+        ih: height,
+        quality: qualityLevel,
+        cap: this.#capInternalPixels,
+      });
+    }
 
     let jitterX = 0;
     let jitterY = 0;
@@ -856,7 +885,65 @@ export class Renderer {
     this.stats.outputWidth = outputWidth;
     this.stats.outputHeight = outputHeight;
     this.stats.frames++;
+    if (this.stats.frames === 1 || this.stats.frames % 60 === 0) {
+      this.#publishSceneWorkloadGauges();
+    }
     if (this.#firstFrameMs < 0) this.#firstFrameMs = t4 - this.#startMs;
+  }
+
+  /**
+   * Publishes low-frequency zero-alloc scene workload gauges (`render.terrain.drawn`,
+   * `render.draws`, `render.triangles`) from mounted passes that expose read-only stats.
+   */
+  #publishSceneWorkloadGauges(): void {
+    const passes = this.#passes;
+    let drawnTiles = -1;
+    let drawCalls = 0;
+    let hasDrawCalls = false;
+    let triangles = 0;
+    let hasTriangles = false;
+    for (let i = 0; i < passes.length; i++) {
+      const p = passes[i] as RenderPass & {
+        readonly stats?: {
+          readonly drawnTiles?: number;
+          readonly drawCalls?: number;
+          readonly triangles?: number;
+        };
+        getStats?: () => {
+          readonly drawnTiles?: number;
+          readonly drawCalls?: number;
+          readonly triangles?: number;
+        };
+      };
+      if (!p) continue;
+      let s:
+        | { readonly drawnTiles?: number; readonly drawCalls?: number; readonly triangles?: number }
+        | undefined;
+      try {
+        s = typeof p.getStats === 'function' ? p.getStats() : p.stats;
+      } catch {
+        continue;
+      }
+      if (!s || typeof s !== 'object') continue;
+      if (
+        p.name === 'terrain' &&
+        typeof s.drawnTiles === 'number' &&
+        Number.isFinite(s.drawnTiles)
+      ) {
+        drawnTiles = Math.max(0, Math.round(s.drawnTiles));
+      }
+      if (typeof s.drawCalls === 'number' && Number.isFinite(s.drawCalls) && s.drawCalls >= 0) {
+        drawCalls += Math.round(s.drawCalls);
+        hasDrawCalls = true;
+      }
+      if (typeof s.triangles === 'number' && Number.isFinite(s.triangles) && s.triangles >= 0) {
+        triangles += Math.round(s.triangles);
+        hasTriangles = true;
+      }
+    }
+    if (drawnTiles >= 0) obs.gauge('render.terrain.drawn', drawnTiles);
+    if (hasDrawCalls) obs.gauge('render.draws', drawCalls);
+    if (hasTriangles) obs.gauge('render.triangles', triangles);
   }
 
   /** Releases everything. The renderer cannot be used again. */
@@ -1258,6 +1345,11 @@ export class Renderer {
     this.#hasResolvePass = false;
     this.#postPassIndex = -1;
     this.#latestGpuTotalMs = -1;
+    this.#obsOutW = -1;
+    this.#obsOutH = -1;
+    this.#obsIntW = -1;
+    this.#obsIntH = -1;
+    this.#obsQuality = '';
     const timer = this.#timer;
     this.#timer = null;
     try {
