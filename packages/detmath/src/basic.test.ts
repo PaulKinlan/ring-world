@@ -160,6 +160,14 @@ describe('smoothstep', () => {
     expect(smoothstep(2, 4, 3)).toBe(0.5);
     expect(smoothstep(0, 1, 0.25)).toBe(0.25 * 0.25 * (3 - 0.5));
   });
+  it('does not overflow when edge1 - edge0 exceeds f64 range', () => {
+    expect(smoothstep(-1e308, 1e308, -1e308)).toBe(0);
+    expect(smoothstep(-1e308, 1e308, 0)).toBe(0.5);
+    expect(smoothstep(-1e308, 1e308, 1e308)).toBe(1);
+    expect(smoothstep(-1e308, 1e308, 0.5e308)).toBe(smoothstep(-1, 1, 0.5));
+    expect(smoothstep(1e308, -1e308, 0)).toBe(0.5);
+    expect(Number.isNaN(smoothstep(-1e308, 1e308, Number.NaN))).toBe(true);
+  });
 });
 
 describe('fract', () => {
@@ -194,9 +202,13 @@ describe('floorMod', () => {
 });
 
 describe('scalbn guards', () => {
-  it('returns NaN for NaN exponents and preserves normal powers of two', () => {
+  it('returns NaN for NaN exponents, truncates finite non-integer exponents, and preserves normal powers of two', () => {
     expect(scalbn(1.5, 2)).toBe(6);
     expect(scalbn(1.5, -1)).toBe(0.75);
+    expect(scalbn(1.5, 2.5)).toBe(6);
+    expect(scalbn(1.5, -1.9)).toBe(0.75);
+    expect(scalbn(1, Number.POSITIVE_INFINITY)).toBe(Number.POSITIVE_INFINITY);
+    expect(scalbn(1, Number.NEGATIVE_INFINITY)).toBe(0);
     expect(Number.isNaN(scalbn(1, Number.NaN))).toBe(true);
     expect(Number.isNaN(scalbn(0, Number.NaN))).toBe(true);
   });
