@@ -13,6 +13,7 @@ import {
 import { SHOWCASE_TABS } from '../workbench/m3-m6.ts';
 import {
   normalizeChordDriveDetail,
+  normalizeCoriolisHopsDetail,
   normalizeFlightOverdriveDetail,
   normalizeThermalDetail,
   UI_MARKING_PIGMENT_IDS,
@@ -64,7 +65,7 @@ describe('@arcward/ui complete panel & workbench coverage', () => {
 
     expect(M1_PANEL_IDS.length).toBeGreaterThanOrEqual(17);
     expect(M3_M6_PANEL_IDS.length).toBe(12);
-    expect(EXTENDED_PANELS.length).toBe(14);
+    expect(EXTENDED_PANELS.length).toBe(15);
 
     const uniqueCovered = new Set(WORKBENCH_COVERED_PANEL_IDS);
     expect(uniqueCovered.size).toBe(WORKBENCH_COVERED_PANEL_IDS.length);
@@ -121,6 +122,11 @@ describe('@arcward/ui complete panel & workbench coverage', () => {
     expect(normalizedChord?.active).toBe(true);
     expect(normalizedChord?.phase).toBe('coast');
     expect(normalizedChord?.previewPoints?.length).toBeGreaterThanOrEqual(2);
+
+    const normalizedCoriolis = normalizeCoriolisHopsDetail(payloads.coriolisHops);
+    expect(normalizedCoriolis).not.toBeNull();
+    expect(normalizedCoriolis?.active).toBe(true);
+    expect(normalizedCoriolis?.antiSpinHop?.apexM).toBeGreaterThan(0);
 
     expect(payloads.craft.tier).toBe('flycycle');
     expect(payloads.craft.mounted).toBe(true);

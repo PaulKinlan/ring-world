@@ -390,6 +390,8 @@ describe('AtmosphereHifi (WebGPU)', () => {
 
     expect(errors).toEqual([]);
     const supportsF16 = Boolean(renderer.device?.features.has('shader-f16'));
+    expect(prepare.usingF16).toBe(supportsF16);
+    expect(prepare.lastUsedF16).toBe(supportsF16);
     expect(apply.usingF16).toBe(supportsF16);
     expect(apply.lastUsedF16).toBe(supportsF16);
     expect(hifiSky.usingF16).toBe(supportsF16);
