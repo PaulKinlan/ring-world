@@ -20,6 +20,7 @@ const NON_ENGINE_DIRS = new Set([
   'cylinder-resonance',
   'desert-canyon',
   'habitat-acoustics',
+  'shelter-hearth',
   'storm-audio',
   'traversal-audio',
   'unified-worklet',
