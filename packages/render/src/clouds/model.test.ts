@@ -547,7 +547,8 @@ describe('clouds lifecycle and non-finite guards (#705)', () => {
     expect(pass.stats.active).toBe(true);
     expect(pass.stats.quarterWidth).toBeGreaterThan(0);
     expect(clearCalls).toBe(2);
-    expect(scissorCalls).toBe(1);
+    // applySharedColorViewport full scissor + horizon clip scissor when pitch = 0 (< fullH).
+    expect(scissorCalls).toBe(2);
     expect(drawIndirectCalls).toBe(1);
     expect(drawDirectCalls).toBe(0);
 
@@ -725,7 +726,8 @@ describe('clouds lifecycle and non-finite guards (#705)', () => {
       expect(computePasses).toBe(computeAfterPre);
       expect(renderPasses).toBe(0);
       expect(sharedViewportCalls).toBe(1);
-      expect(sharedScissorCalls).toBe(2);
+      // applySharedColorViewport full scissor + horizon clip scissor + finally restore.
+      expect(sharedScissorCalls).toBe(3);
       expect(sharedDrawIndirectCalls).toBe(1);
 
       // Un-prepared frameSeq without sharedColorPass falls back to running compute + standalone pass.

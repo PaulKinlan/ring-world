@@ -38,6 +38,7 @@ import type { HifiAtmosphereResources } from '../atmosphere-hifi/tiers.ts';
 import { HIFI_ATMOS_UNIFORM_BYTES } from '../atmosphere-hifi/uniforms.ts';
 import { mat4, viewProjection } from '../frame/camera.ts';
 import {
+  applySharedColorViewport,
   type FrameHookPass,
   type HifiFrameContext,
   READ_ONLY_DEPTH_STENCIL,
@@ -78,6 +79,9 @@ const HIFI_SKYLIGHT_BYTES = 64; // 4 * vec4<f32>
 const TELEPORT_RESET_M = 5_000;
 const TIME_JUMP_RESET_S = 10;
 
+/** Hue-preserving linear HDR radiance ceiling for sunlit cloud forward-scatter & silver lining. */
+export const CLOUD_HDR_CAP = 6.0;
+
 const CLOUD_PASS_UNIFORMS_WGSL = /* wgsl */ `
 struct CloudPassUniforms {
   fallbackPrevViewProj: mat4x4<f32>,
@@ -108,13 +112,20 @@ struct CloudPassUniforms {
 };
 `;
 
-export const CLOUD_MARCH_WGSL = /* wgsl */ `
+function buildCloudMarchWgsl(useF16: boolean): string {
+  const f16Header = useF16
+    ? `enable f16;\nalias cf16 = f16;\nalias cvec3 = vec3<f16>;`
+    : `alias cf16 = f32;\nalias cvec3 = vec3<f32>;`;
+  return /* wgsl */ `
+${f16Header}
 ${FRAME_UNIFORMS_WGSL}
 ${SKY_ATMOS_WGSL}
 ${hifiAtmosCommonWgsl}
 ${HIFI_SKYLIGHT_WGSL}
 ${CLOUD_MATH_WGSL}
 ${CLOUD_PASS_UNIFORMS_WGSL}
+
+const CLOUD_HDR_CAP: f32 = ${CLOUD_HDR_CAP};
 
 override CLOUD_STEPS: i32 = 32;
 override CLOUD_LIGHT_STEPS: i32 = 3;
@@ -123,6 +134,29 @@ override CLOUD_MAX_EMPTY_STRIDE: i32 = 2;
 override CLOUD_USE_SUN: bool = true;
 override CLOUD_USE_DETAIL: bool = true;
 override CLOUD_USE_FAR_DISSOLVE: bool = true;
+
+fn clampCloudHdr(rgb: cvec3) -> cvec3 {
+  let clean = max(rgb, cvec3(cf16(0.0)));
+  let peak = max(clean.r, max(clean.g, clean.b));
+  let scale = select(
+    cf16(1.0),
+    cf16(CLOUD_HDR_CAP) / max(peak, cf16(1e-4)),
+    peak > cf16(CLOUD_HDR_CAP),
+  );
+  return clean * scale;
+}
+
+// Power-free forward-scatter silver-lining crest highlight along thin, sunlit upper cloud rims.
+// Peaks toward the star (mu -> 1) where light transmittance is high and drops smoothly to 0 away
+// from the star, deep inside shadowed cloud cores, or at night.
+fn cloudSilverLining(mu: f32, hf: f32, edgeDensity: f32, lightTr: f32) -> cf16 {
+  let fwd = smoothstep(0.62, 0.985, mu);
+  let fwd2 = fwd * fwd;
+  let fwdLobe = fwd2 * fwd2;
+  let crest = 0.35 + 0.65 * smoothstep(0.22, 0.92, hf);
+  let rim = smoothstep(0.02, 0.28, edgeDensity) * (1.0 - smoothstep(0.32, 0.92, edgeDensity));
+  return cf16(fwdLobe * crest * rim * lightTr * 0.42);
+}
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
 @group(0) @binding(1) var<uniform> cu: CloudPassUniforms;
@@ -622,9 +656,11 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
           // Apply powder edge contrast only to 1st-order direct scattering and preserve isotropic
           // deep water-droplet multiple scattering so sunlit cloud tops gleam bright white from
           // above and away from the star instead of crushing into dark purple-grey.
-          let directMs = ph0 * exp2(sOdL2) * powderTerm;
+          let lightTr = exp2(sOdL2);
+          let directMs = ph0 * lightTr * powderTerm;
+          let silver = cloudSilverLining(mu, hf, d, lightTr);
           let isoMs = (0.145 * (0.35 + 0.65 * hf)) * exp2(sOdL2 * 0.065);
-          let ms = directMs + ph1 * exp2(sOdL2 * msExt1) + ph2 * exp2(sOdL2 * msExt2) + isoMs;
+          let ms = directMs + ph1 * exp2(sOdL2 * msExt1) + ph2 * exp2(sOdL2 * msExt2) + isoMs + f32(silver);
           let sunRad = sunRadBase + dSunRad * hf;
           Ls = Ls + sunRad * ms;
         }
@@ -685,11 +721,17 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
   }
 
-  textureStore(outColor, vec2<i32>(gid.xy), vec4<f32>(outL, T));
+  let safeL = min(max(outL, vec3<f32>(0.0)), vec3<f32>(65000.0));
+  let cappedL = vec3<f32>(clampCloudHdr(cvec3(safeL)));
+  textureStore(outColor, vec2<i32>(gid.xy), vec4<f32>(cappedL, clamp(T, 0.0, 1.0)));
   // x: marchEndKm (for disocclusion), y: reprojDistKm, z: hasSegment, w: opaque tLimitKm
   textureStore(outDepth, vec2<i32>(gid.xy), vec4<f32>(t1 * 0.001, reprojDistM * 0.001, 1.0, limKm));
 }
 `;
+}
+
+export const CLOUD_MARCH_WGSL = buildCloudMarchWgsl(false);
+export const CLOUD_MARCH_F16_WGSL = buildCloudMarchWgsl(true);
 
 export const CLOUD_REPROJECT_WGSL = /* wgsl */ `
 ${FRAME_UNIFORMS_WGSL}
@@ -961,12 +1003,30 @@ fn main(
 }
 `;
 
-export const CLOUD_COMPOSITE_WGSL = /* wgsl */ `
+function buildCloudCompositeWgsl(useF16: boolean): string {
+  const f16Header = useF16
+    ? `enable f16;\nalias cf16 = f16;\nalias cvec3 = vec3<f16>;`
+    : `alias cf16 = f32;\nalias cvec3 = vec3<f32>;`;
+  return /* wgsl */ `
+${f16Header}
 ${FRAME_UNIFORMS_WGSL}
 ${CLOUD_MATH_WGSL}
 ${CLOUD_PASS_UNIFORMS_WGSL}
 
+const CLOUD_HDR_CAP: f32 = ${CLOUD_HDR_CAP};
+
 override CLOUD_SHADOW_OVERLAY: bool = false;
+
+fn clampCloudHdr(rgb: cvec3) -> cvec3 {
+  let clean = max(rgb, cvec3(cf16(0.0)));
+  let peak = max(clean.r, max(clean.g, clean.b));
+  let scale = select(
+    cf16(1.0),
+    cf16(CLOUD_HDR_CAP) / max(peak, cf16(1e-4)),
+    peak > cf16(CLOUD_HDR_CAP),
+  );
+  return clean * scale;
+}
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
 @group(0) @binding(1) var<uniform> cu: CloudPassUniforms;
@@ -1056,7 +1116,8 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let depth = textureLoad(depthTex, depthPx, 0);
   if (depth <= 0.0) {
     if (in.isMixed == 0u) {
-      return vec4<f32>(max(lin.rgb, vec3<f32>(0.0)), clamp(lin.a, 0.0, 1.0));
+      let linCapped = vec3<f32>(clampCloudHdr(cvec3(min(max(lin.rgb, vec3<f32>(0.0)), vec3<f32>(65000.0)))));
+      return vec4<f32>(linCapped, clamp(lin.a, 0.0, 1.0));
     }
     // Single hardware bilinear depth check reuses lin already in register on boundary/mixed tiles.
     let bd = textureSampleLevel(cloudDepthTex, clampSampler, uv, 0.0);
@@ -1064,7 +1125,8 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
       return vec4<f32>(0.0, 0.0, 0.0, 1.0);
     }
     if (bd.z >= 0.999 && bd.y >= maxDistM * 0.001 - 0.1) {
-      return vec4<f32>(max(lin.rgb, vec3<f32>(0.0)), clamp(lin.a, 0.0, 1.0));
+      let linCapped = vec3<f32>(clampCloudHdr(cvec3(min(max(lin.rgb, vec3<f32>(0.0)), vec3<f32>(65000.0)))));
+      return vec4<f32>(linCapped, clamp(lin.a, 0.0, 1.0));
     }
   }
 
@@ -1085,7 +1147,8 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     // Distant Ring Arch / far horizon (>= maxDistM) on interior sky tiles sits behind all clouds;
     // reuse hardware bilinear cloudColorTex directly, matching depth <= 0.0 sky pixels.
     if (in.isMixed == 0u && rawLimit >= maxDistM - 0.05) {
-      return vec4<f32>(max(lin.rgb, vec3<f32>(0.0)), clamp(lin.a, 0.0, 1.0));
+      let linCapped = vec3<f32>(clampCloudHdr(cvec3(min(max(lin.rgb, vec3<f32>(0.0)), vec3<f32>(65000.0)))));
+      return vec4<f32>(linCapped, clamp(lin.a, 0.0, 1.0));
     }
     tLimit = min(rawLimit, maxDistM);
     let invNear = 1.0 / max(nearLen, 1e-12);
@@ -1115,6 +1178,8 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let frac = fract(qCoord);
   let tLimitKm = tLimit * 0.001;
   let invTolKm = 1000.0 / max(0.08 * tLimit, 40.0);
+  // Keep 4-tap bilateral weight accumulation in f32 so steep depth edges (wSum in (1e-5, 1.53e-5))
+  // never underflow f16 normals or overflow 1.0 / wSum (> 65504) to +Inf/NaN before HDR clamping.
   var acc = vec4<f32>(0.0);
   var wSum: f32 = 0.0;
   var bestCol = vec4<f32>(0.0, 0.0, 0.0, 1.0);
@@ -1147,9 +1212,16 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   } else if (bestErr >= 1e29) {
     return vec4<f32>(0.0, 0.0, 0.0, 1.0);
   }
-  return vec4<f32>(max(result.rgb, vec3<f32>(0.0)), clamp(result.a, 0.0, 1.0));
+  let finalRgb = vec3<f32>(
+    clampCloudHdr(cvec3(min(max(result.rgb, vec3<f32>(0.0)), vec3<f32>(65000.0)))),
+  );
+  return vec4<f32>(finalRgb, clamp(result.a, 0.0, 1.0));
 }
 `;
+}
+
+export const CLOUD_COMPOSITE_WGSL = buildCloudCompositeWgsl(false);
+export const CLOUD_COMPOSITE_F16_WGSL = buildCloudCompositeWgsl(true);
 
 export interface HifiAtmosphereSource {
   readonly resources: HifiAtmosphereResources | null;
@@ -1171,6 +1243,8 @@ export interface CloudsPassOptions {
   shadowExtentM?: number;
   shadowSize?: number;
   layer?: Partial<CloudLayer>;
+  /** Freezes wind drift and temporal step jitter for motion-sensitive viewers. */
+  reducedMotion?: boolean;
 }
 
 /**
@@ -1266,6 +1340,11 @@ export class CloudsPass implements FrameHookPass {
   readonly #marchSpecPipes: (GPUComputePipeline | null)[] = Array(16).fill(null);
   #marchSpecPendingMask = 0;
   #marchSpecFailedMask = 0;
+  readonly #pendingSpecPromises = new Set<Promise<void>>();
+  #usingF16 = false;
+  #reducedMotion: boolean;
+  #frozenWindTimeS: number | null = null;
+  #frozenSunTimeS: number | null = null;
   #reprojPipe: GPUComputePipeline | null = null;
   #compPipe: GPURenderPipeline | null = null;
   #compPipeReadOnly: GPURenderPipeline | null = null;
@@ -1351,6 +1430,7 @@ export class CloudsPass implements FrameHookPass {
 
   constructor(opts: CloudsPassOptions = {}) {
     this.#opts = opts;
+    this.#reducedMotion = Boolean(opts.reducedMotion);
     this.layer = { ...STAND_IN_LAYER, ...opts.layer };
     this.#colorAttachment = {
       view: undefined as unknown as GPUTextureView,
@@ -1369,6 +1449,38 @@ export class CloudsPass implements FrameHookPass {
 
   get shadowMap(): CloudShadowMap | null {
     return this.#shadow;
+  }
+
+  /** True when the active GPU device compiled the `shader-f16` cloud march & composite shaders. */
+  get usingF16(): boolean {
+    return this.#usingF16;
+  }
+
+  /** True when wind drift and temporal step jitter are frozen for reduced-motion accessibility. */
+  get reducedMotion(): boolean {
+    return this.#reducedMotion;
+  }
+
+  /** Toggles reduced-motion mode, freezing cloud drift/jitter and resetting temporal history. */
+  setReducedMotion(reduced: boolean): void {
+    const next = Boolean(reduced);
+    if (next === this.#reducedMotion) return;
+    this.#reducedMotion = next;
+    this.#frozenWindTimeS = null;
+    this.#frozenSunTimeS = null;
+    this.resetHistory();
+  }
+
+  /** Number of in-flight asynchronous specialized march/composite pipeline compilations. */
+  get pendingSpecializedPipelineCount(): number {
+    return this.#pendingSpecPromises.size;
+  }
+
+  /** Awaits all currently queued asynchronous specialized pipeline compilations. */
+  async waitForPendingPipelines(): Promise<void> {
+    while (this.#pendingSpecPromises.size > 0) {
+      await Promise.all([...this.#pendingSpecPromises]);
+    }
   }
 
   /**
@@ -1489,14 +1601,18 @@ export class CloudsPass implements FrameHookPass {
       ],
     });
 
-    const marchMod = device.createShaderModule({ label: 'clouds march', code: CLOUD_MARCH_WGSL });
+    const useF16 = device.features?.has('shader-f16') === true;
+    const marchMod = device.createShaderModule({
+      label: useF16 ? 'clouds march (f16)' : 'clouds march',
+      code: useF16 ? CLOUD_MARCH_F16_WGSL : CLOUD_MARCH_WGSL,
+    });
     const reprojMod = device.createShaderModule({
       label: 'clouds reproject',
       code: CLOUD_REPROJECT_WGSL,
     });
     const compMod = device.createShaderModule({
-      label: 'clouds composite',
-      code: CLOUD_COMPOSITE_WGSL,
+      label: useF16 ? 'clouds composite (f16)' : 'clouds composite',
+      code: useF16 ? CLOUD_COMPOSITE_F16_WGSL : CLOUD_COMPOSITE_WGSL,
     });
     const atmoLayout = device.createBindGroupLayout({
       label: 'clouds hifi atmosphere layout',
@@ -1697,6 +1813,7 @@ export class CloudsPass implements FrameHookPass {
     this.#compPipeLayout = compPipeLayout;
     this.#marchMod = marchMod;
     this.#compMod = compMod;
+    this.#usingF16 = useF16;
     this.#fallbackAtmoParams = fallbackAtmoParams;
     this.#fallbackSkyLight = fallbackSkyLight;
     this.#fallbackTex2d = fallbackTex2d;
@@ -2229,7 +2346,8 @@ export class CloudsPass implements FrameHookPass {
       const module = this.#marchMod;
       this.#marchSpecPendingMask |= bit;
       try {
-        device
+        let pending!: Promise<void>;
+        pending = device
           .createComputePipelineAsync({
             label: isHero ? 'clouds march hero' : 'clouds march laptop',
             layout,
@@ -2259,7 +2377,11 @@ export class CloudsPass implements FrameHookPass {
                 this.#marchSpecFailedMask |= bit;
               }
             },
-          );
+          )
+          .finally(() => {
+            this.#pendingSpecPromises.delete(pending);
+          });
+        this.#pendingSpecPromises.add(pending);
       } catch {
         this.#marchSpecPendingMask &= ~bit;
         this.#marchSpecFailedMask |= bit;
@@ -2288,7 +2410,8 @@ export class CloudsPass implements FrameHookPass {
       const module = this.#compMod;
       this.#compOverlayPendingMask |= bit;
       try {
-        device
+        let pending!: Promise<void>;
+        pending = device
           .createRenderPipelineAsync({
             label: readOnlyDepth
               ? 'clouds composite (ro-depth, overlay)'
@@ -2335,7 +2458,11 @@ export class CloudsPass implements FrameHookPass {
                 this.#compOverlayFailedMask |= bit;
               }
             },
-          );
+          )
+          .finally(() => {
+            this.#pendingSpecPromises.delete(pending);
+          });
+        this.#pendingSpecPromises.add(pending);
       } catch {
         this.#compOverlayPendingMask &= ~bit;
         this.#compOverlayFailedMask |= bit;
@@ -2467,7 +2594,15 @@ export class CloudsPass implements FrameHookPass {
     const camUM = Number.isFinite(ctx.view.u) ? ctx.view.u : 0;
     const camHM = Number.isFinite(ctx.view.h) ? ctx.view.h : 0;
     const rawTimeS = this.windTimeOverrideS ?? ctx.timeS;
-    const windTimeS = Number.isFinite(rawTimeS) ? rawTimeS : 0;
+    const finiteWindTimeS = Number.isFinite(rawTimeS) ? rawTimeS : 0;
+    let windTimeS = finiteWindTimeS;
+    let sunTimeS = Number.isFinite(ctx.timeS) ? ctx.timeS : 0;
+    if (this.#reducedMotion) {
+      if (this.#frozenWindTimeS === null) this.#frozenWindTimeS = finiteWindTimeS;
+      if (this.#frozenSunTimeS === null) this.#frozenSunTimeS = sunTimeS;
+      windTimeS = this.#frozenWindTimeS;
+      sunTimeS = this.#frozenSunTimeS;
+    }
     const windMpsS = Number.isFinite(this.windMps[0]) ? this.windMps[0] : 0;
     const windMpsU = Number.isFinite(this.windMps[1]) ? this.windMps[1] : 0;
     const windWeatherS = windTimeS * (windMpsS * 0.6);
@@ -2502,7 +2637,7 @@ export class CloudsPass implements FrameHookPass {
       wrapPeriod(wrapPeriod(camUM, DETAIL_PERIOD_M) + windShapeU * 1.5, DETAIL_PERIOD_M) /
       DETAIL_PERIOD_M;
 
-    const sunDir = this.#resolveSunDir(ring, camAbsSM, camUM, ctx.timeS);
+    const sunDir = this.#resolveSunDir(ring, camAbsSM, camUM, sunTimeS);
     const si = this.#shadowInputScratch;
     si.noise = noise;
     si.layer = layer;
@@ -2648,13 +2783,13 @@ export class CloudsPass implements FrameHookPass {
     u[45] = ring.atmosphere.tintRGB[1];
     u[46] = ring.atmosphere.tintRGB[2];
     u[47] = 1 / (2 * Math.max(1, R - camHM));
-    u[48] = this.reprojectEnabled ? tier.cloudHistoryFrames : 1;
+    u[48] = this.#reducedMotion ? 1 : this.reprojectEnabled ? tier.cloudHistoryFrames : 1;
     u[49] = reset ? 1 : 0;
     u[50] = useFallback ? 1 : 0;
-    u[51] = this.#frameSlot;
+    u[51] = this.#reducedMotion ? 0 : this.#frameSlot;
     u[52] = this.shadowOverlay ? 1 : 0;
     u[53] = this.detailEnabled ? 1 : 0;
-    u[54] = this.jitterEnabled ? 1 : 0;
+    u[54] = this.#reducedMotion ? 0 : this.jitterEnabled ? 1 : 0;
     u[55] = Math.max(0, baseM - camHM);
     // Compute horizon clip row when camera is below the cloud base and shadowOverlay is off,
     // so below-horizon tiles (dir.z <= 0, guaranteed cloud-free on a concave ring) are never rasterized.
@@ -2687,7 +2822,9 @@ export class CloudsPass implements FrameHookPass {
     u[61] = horizon.fadeStartM;
     u[62] = horizon.fadeEndM;
     u[63] = horizon.horizonDissolve;
-    this.#frameSlot = (this.#frameSlot + 1) & 63;
+    if (!this.#reducedMotion) {
+      this.#frameSlot = (this.#frameSlot + 1) & 63;
+    }
 
     device.queue.writeBuffer(uBuf, 0, u.buffer, u.byteOffset, PASS_UNIFORM_BYTES);
 
@@ -2817,13 +2954,26 @@ export class CloudsPass implements FrameHookPass {
       }
       let compPass: GPURenderPassEncoder | null = null;
       try {
-        compPass = useShared
-          ? (shared as SharedColorPass).encoder
-          : ctx.encoder.beginRenderPass(this.#compPassDesc);
-        if (useShared && typeof compPass.setViewport === 'function') {
-          compPass.setViewport(0, 0, this.#fullW, this.#fullH, 0, 1);
+        if (useShared) {
+          compPass = (shared as SharedColorPass).encoder;
+          applySharedColorViewport(
+            compPass,
+            ctx.targets?.internalWidth,
+            ctx.targets?.internalHeight,
+            ctx.width,
+            ctx.height,
+          );
+        } else {
+          compPass = ctx.encoder.beginRenderPass(this.#compPassDesc);
+          applySharedColorViewport(
+            compPass,
+            ctx.targets?.internalWidth,
+            ctx.targets?.internalHeight,
+            ctx.width,
+            ctx.height,
+          );
         }
-        if (typeof compPass.setScissorRect === 'function') {
+        if (scissorH < this.#fullH && typeof compPass.setScissorRect === 'function') {
           compPass.setScissorRect(0, 0, this.#fullW, scissorH);
         }
         compPass.setPipeline(sharedPipe ?? baseCompPipe);
@@ -2837,12 +2987,15 @@ export class CloudsPass implements FrameHookPass {
         }
       } finally {
         if (useShared) {
-          if (compPass && typeof compPass.setScissorRect === 'function') {
+          if (compPass && scissorH < this.#fullH && typeof compPass.setScissorRect === 'function') {
             compPass.setScissorRect(0, 0, this.#fullW, this.#fullH);
           }
         } else {
-          compPass?.end();
-          this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+          try {
+            compPass?.end();
+          } finally {
+            this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+          }
         }
       }
     }
@@ -2894,6 +3047,10 @@ export class CloudsPass implements FrameHookPass {
     }
     this.#marchSpecPendingMask = 0;
     this.#marchSpecFailedMask = 0;
+    this.#pendingSpecPromises.clear();
+    this.#usingF16 = false;
+    this.#frozenWindTimeS = null;
+    this.#frozenSunTimeS = null;
     this.#marchPipeLayout = null;
     this.#compPipeLayout = null;
     this.#marchMod = null;
