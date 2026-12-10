@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { measureBudget } from '../../packages/perfkit/src/index.ts';
-import { mountKzintiGarage, renderEnvelopeSvg } from './main.ts';
+import { mountFlycycleGarage, renderEnvelopeSvg } from './main.ts';
 import {
   GARAGE_CRAFTS,
   GARAGE_RINGS,
@@ -13,7 +13,7 @@ import {
   normZero,
 } from './physics.ts';
 
-describe('kzinti-flycycle-garage physics & demo', () => {
+describe('flycycle-garage physics & demo', () => {
   it('derives Rule-7 v_spin = sqrt(g0*R) and exact antispinward zero-g crossover', () => {
     const great = computeEffectiveGravity(GARAGE_RINGS.great.radiusM, 1, 0);
     expect(great.spinVelocityMps).toBeCloseTo(1_224_915, -2); // ~1,225 km/s
@@ -152,7 +152,7 @@ describe('kzinti-flycycle-garage physics & demo', () => {
       createElementNS: (ns: string, tag: string) => makeStub(tag, ns),
     };
     const host = makeStub('main');
-    const dispose = mountKzintiGarage(host as unknown as HTMLElement, fakeDoc as unknown as Document);
+    const dispose = mountFlycycleGarage(host as unknown as HTMLElement, fakeDoc as unknown as Document);
     expect(host.children.length).toBe(4);
     expect(nodes.some((n) => n.ns === 'http://www.w3.org/2000/svg')).toBe(true);
     dispose();
@@ -160,7 +160,7 @@ describe('kzinti-flycycle-garage physics & demo', () => {
     expect(host.children.length).toBe(0);
 
     // Nullish mount inputs return safe no-op disposer.
-    const noop = mountKzintiGarage(
+    const noop = mountFlycycleGarage(
       null as unknown as HTMLElement,
       null as unknown as Document,
     );
