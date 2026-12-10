@@ -14,8 +14,11 @@ import {
   type SharedWorldOpRecord,
   type SharedWorldOpSubmission,
   type SharedWorldRegionCoord,
+  type SharedWorldRegionHandoffEvent,
   type SharedWorldRegionPage,
+  type SharedWorldRejectionKind,
   type SharedWorldSyncStatus,
+  type SharedWorldSyncTelemetry,
 } from './types.ts';
 
 const DEFAULT_POLL_INTERVAL_MS = 15_000;
@@ -27,11 +30,20 @@ const DEFAULT_MAX_PENDING_OPS = 128;
 const DEFAULT_MAX_ATTEMPTS = 8;
 const DEFAULT_BASE_BACKOFF_MS = 1_000;
 const MAX_BACKOFF_MS = 60_000;
+const DEFAULT_MAX_TRACKED_CURSORS = 64;
+const MAX_HANDOFF_RESYNC_PASSES = 2;
 
 export interface SharedWorldRejectedOp {
   readonly op: SharedWorldOpSubmission;
   readonly status: number;
   readonly reason: string;
+  readonly kind?: SharedWorldRejectionKind;
+}
+
+export interface SharedWorldAckOp {
+  readonly ringKey: string;
+  readonly op: SharedWorldOpSubmission;
+  readonly duplicate: boolean;
 }
 
 export interface SharedWorldSyncClientOptions {
@@ -59,6 +71,10 @@ export interface SharedWorldSyncClientOptions {
   readonly maxAttempts?: number;
   /** Base exponential backoff delay in ms for retries. Default `1000`. */
   readonly baseBackoffMs?: number;
+  /** Maximum tracked region cursors retained in memory (`4..512`, never evicting active regions). Default `64`. */
+  readonly maxTrackedCursors?: number;
+  /** When true (default), crossing into a new region or border margin immediately pulls new regions. */
+  readonly eagerHandoffSync?: boolean;
   /** Injectable `fetch` implementation (tests). Default `globalThis.fetch`. */
   readonly fetchFn?: typeof fetch;
   /** Injectable wall clock in ms (tests). Default `Date.now`. */
@@ -74,8 +90,12 @@ export interface SharedWorldSyncClientOptions {
   readonly nav?: Pick<Navigator, 'onLine'> | null;
   /** Optional position sampler invoked before each sync pass to keep active `(rs, ru)` current. */
   readonly readPos?: () => Readonly<RingPos> | null | undefined;
-  /** Called whenever a queued outgoing op is permanently rejected (`400`/`403`/`409`/`413`/`415`). */
+  /** Called whenever a queued outgoing op is permanently rejected, retry-exhausted, or evicted. */
   readonly onOpRejected?: (info: SharedWorldRejectedOp) => void;
+  /** Called whenever a queued outgoing op is acknowledged by the collector. */
+  readonly onOpAck?: (info: SharedWorldAckOp) => void;
+  /** Called whenever the explorer crosses into a new region or border-adjacent region. */
+  readonly onRegionHandoff?: (event: SharedWorldRegionHandoffEvent) => void;
   /** Called whenever client status changes. */
   readonly onStatusChange?: (status: SharedWorldSyncStatus) => void;
 }
@@ -120,6 +140,23 @@ function normalizeOrigin(raw: string | undefined): string {
   } catch {
     return '';
   }
+}
+
+function parseRetryAfterMs(headerVal: string | null, nowMs: number): number | null {
+  if (!headerVal) return null;
+  const trimmed = headerVal.trim();
+  if (!trimmed) return null;
+  if (/^\d+(\.\d+)?$/.test(trimmed)) {
+    const secs = Number(trimmed);
+    if (Number.isFinite(secs) && secs >= 0) {
+      return Math.min(MAX_BACKOFF_MS, Math.round(secs * 1_000));
+    }
+  }
+  const dateMs = Date.parse(trimmed);
+  if (Number.isFinite(dateMs)) {
+    return Math.max(0, Math.min(MAX_BACKOFF_MS, dateMs - nowMs));
+  }
+  return null;
 }
 
 function isPermanentRejection(status: number): boolean {
@@ -169,6 +206,9 @@ function isValidRemoteOp(raw: unknown): raw is SharedWorldOpRecord {
 }
 
 export type RemoteOpListener = (op: SharedWorldOpRecord) => void;
+export type OpAckListener = (info: SharedWorldAckOp) => void;
+export type OpRejectedListener = (info: SharedWorldRejectedOp) => void;
+export type RegionHandoffListener = (event: SharedWorldRegionHandoffEvent) => void;
 
 export class SharedWorldSyncClient {
   readonly #origin: string;
@@ -179,6 +219,8 @@ export class SharedWorldSyncClient {
   readonly #maxPendingOps: number;
   readonly #maxAttempts: number;
   readonly #baseBackoffMs: number;
+  readonly #maxTrackedCursors: number;
+  readonly #eagerHandoffSync: boolean;
   readonly #fetchFn: typeof fetch | null;
   readonly #now: () => number;
   readonly #doc: Pick<
@@ -189,6 +231,8 @@ export class SharedWorldSyncClient {
   readonly #nav: Pick<Navigator, 'onLine'> | null;
   readonly #readPos?: () => Readonly<RingPos> | null | undefined;
   readonly #onOpRejected?: (info: SharedWorldRejectedOp) => void;
+  readonly #onOpAck?: (info: SharedWorldAckOp) => void;
+  readonly #onRegionHandoff?: (event: SharedWorldRegionHandoffEvent) => void;
   readonly #onStatusChange?: (status: SharedWorldSyncStatus) => void;
 
   #ringKey: string;
@@ -202,7 +246,15 @@ export class SharedWorldSyncClient {
   #pollTimer: ReturnType<typeof setInterval> | null = null;
   #flushing = false;
   #pulling = false;
+  #pendingHandoffResync = false;
   #appliedCount = 0;
+  #sentCount = 0;
+  #handoffCount = 0;
+  #retryCount = 0;
+  #rejectedCount = 0;
+  #exhaustedCount = 0;
+  #evictedCount = 0;
+  #lastRetryDelayMs = 0;
   #lastError: string | null = null;
 
   readonly #cursors = new Map<string, number>();
@@ -210,6 +262,9 @@ export class SharedWorldSyncClient {
   readonly #seenSeqs = new Set<number>();
   readonly #pending: PendingOpEntry[] = [];
   readonly #listeners = new Set<RemoteOpListener>();
+  readonly #ackListeners = new Set<OpAckListener>();
+  readonly #rejectedListeners = new Set<OpRejectedListener>();
+  readonly #handoffListeners = new Set<RegionHandoffListener>();
 
   readonly #onVisibilityChange = (): void => {
     if (this.#stopped) return;
@@ -262,6 +317,13 @@ export class SharedWorldSyncClient {
       10,
       MAX_BACKOFF_MS,
     );
+    this.#maxTrackedCursors = clampInt(
+      safeOpts.maxTrackedCursors,
+      DEFAULT_MAX_TRACKED_CURSORS,
+      4,
+      512,
+    );
+    this.#eagerHandoffSync = safeOpts.eagerHandoffSync !== false;
     this.#fetchFn =
       typeof safeOpts.fetchFn === 'function'
         ? safeOpts.fetchFn
@@ -274,6 +336,10 @@ export class SharedWorldSyncClient {
     this.#nav = safeOpts.nav !== undefined ? safeOpts.nav : (globalThis.navigator ?? null);
     if (typeof safeOpts.readPos === 'function') this.#readPos = safeOpts.readPos;
     if (typeof safeOpts.onOpRejected === 'function') this.#onOpRejected = safeOpts.onOpRejected;
+    if (typeof safeOpts.onOpAck === 'function') this.#onOpAck = safeOpts.onOpAck;
+    if (typeof safeOpts.onRegionHandoff === 'function') {
+      this.#onRegionHandoff = safeOpts.onRegionHandoff;
+    }
     if (typeof safeOpts.onStatusChange === 'function')
       this.#onStatusChange = safeOpts.onStatusChange;
   }
@@ -297,11 +363,29 @@ export class SharedWorldSyncClient {
       sharedMode: this.#sharedMode,
       ringKey: this.#ringKey,
       region: this.#activeRegions[0] ?? null,
+      activeRegions: this.#activeRegions.map((r) => ({ rs: r.rs, ru: r.ru })),
       hideAgents: this.#hideAgents,
       pendingCount: this.#pending.length,
       appliedCount: this.#appliedCount,
+      handoffCount: this.#handoffCount,
+      retryCount: this.#retryCount,
+      rejectedCount: this.#rejectedCount,
+      evictedCount: this.#evictedCount,
       online: this.isOnline(),
       lastError: this.#lastError,
+    };
+  }
+
+  telemetry(): SharedWorldSyncTelemetry {
+    return {
+      handoffCount: this.#handoffCount,
+      sentCount: this.#sentCount,
+      retryCount: this.#retryCount,
+      rejectedCount: this.#rejectedCount,
+      exhaustedCount: this.#exhaustedCount,
+      evictedCount: this.#evictedCount,
+      lastRetryDelayMs: this.#lastRetryDelayMs,
+      trackedCursors: this.#cursors.size,
     };
   }
 
@@ -310,6 +394,30 @@ export class SharedWorldSyncClient {
     this.#listeners.add(listener);
     return () => {
       this.#listeners.delete(listener);
+    };
+  }
+
+  onOpAck(listener: OpAckListener): () => void {
+    if (typeof listener !== 'function') return () => {};
+    this.#ackListeners.add(listener);
+    return () => {
+      this.#ackListeners.delete(listener);
+    };
+  }
+
+  onOpRejected(listener: OpRejectedListener): () => void {
+    if (typeof listener !== 'function') return () => {};
+    this.#rejectedListeners.add(listener);
+    return () => {
+      this.#rejectedListeners.delete(listener);
+    };
+  }
+
+  onRegionHandoff(listener: RegionHandoffListener): () => void {
+    if (typeof listener !== 'function') return () => {};
+    this.#handoffListeners.add(listener);
+    return () => {
+      this.#handoffListeners.delete(listener);
     };
   }
 
@@ -341,13 +449,59 @@ export class SharedWorldSyncClient {
 
   /** Updates the player's world position to track active `(rs, ru)` and border neighbors. */
   setPosition(pos: Readonly<RingPos> | null | undefined): SharedWorldRegionCoord | null {
+    return this.#applyPosition(pos, true);
+  }
+
+  #applyPosition(
+    pos: Readonly<RingPos> | null | undefined,
+    allowEagerSync: boolean,
+  ): SharedWorldRegionCoord | null {
     if (this.#stopped || !pos || this.#circumferenceM <= 0) return null;
     this.#activePos = { ts0: pos.ts0, s: pos.s, u: pos.u, h: pos.h };
+    const prevRegions = this.#activeRegions;
+    const prevPrimary = prevRegions[0] ?? null;
+    const prevKeys = new Set(prevRegions.map((r) => regionKey(r)));
+
     const next = neighborRegionCoords(this.#activePos, this.#circumferenceM);
-    const prevPrimary = this.#activeRegions[0] ?? null;
     const nextPrimary = next[0] ?? null;
     this.#activeRegions = next;
-    if (prevPrimary?.rs !== nextPrimary?.rs || prevPrimary?.ru !== nextPrimary?.ru) {
+
+    const primaryChanged =
+      prevPrimary !== null &&
+      nextPrimary !== null &&
+      (prevPrimary.rs !== nextPrimary.rs || prevPrimary.ru !== nextPrimary.ru);
+    const enteredRegions =
+      prevRegions.length > 0 ? next.filter((r) => !prevKeys.has(regionKey(r))) : [];
+
+    if (primaryChanged || enteredRegions.length > 0) {
+      this.#handoffCount += 1;
+      safeObsCount('shared_world.region_handoff', 1);
+      if (nextPrimary) {
+        this.#notifyHandoff({
+          ringKey: this.#ringKey,
+          from: prevPrimary,
+          to: nextPrimary,
+          enteredRegions: enteredRegions.map((r) => ({ rs: r.rs, ru: r.ru })),
+          activeRegions: next.map((r) => ({ rs: r.rs, ru: r.ru })),
+          handoffCount: this.#handoffCount,
+        });
+      }
+      this.#emitStatus();
+      if (
+        allowEagerSync &&
+        this.#started &&
+        this.#eagerHandoffSync &&
+        this.isNetworkEnabled() &&
+        this.isOnline() &&
+        this.#doc?.visibilityState !== 'hidden'
+      ) {
+        if (this.#pulling) {
+          this.#pendingHandoffResync = true;
+        } else {
+          void this.syncNow();
+        }
+      }
+    } else if (prevPrimary === null && nextPrimary !== null) {
       this.#emitStatus();
     }
     return nextPrimary;
@@ -383,7 +537,18 @@ export class SharedWorldSyncClient {
       return false;
     }
     if (this.#pending.length >= this.#maxPendingOps) {
-      this.#pending.shift();
+      const evicted = this.#pending.shift();
+      if (evicted) {
+        this.#evictedCount += 1;
+        this.#rejectedCount += 1;
+        safeObsCount('shared_world.op_evicted', 1);
+        this.#notifyRejected({
+          op: evicted.op,
+          status: 0,
+          reason: 'queue-overflow',
+          kind: 'evicted',
+        });
+      }
     }
     this.#pending.push({
       ringKey: this.#ringKey,
@@ -424,11 +589,20 @@ export class SharedWorldSyncClient {
             body: JSON.stringify(entry.op),
           });
           if (res.ok) {
+            let duplicate = false;
+            try {
+              const ackJson = (await res.json()) as { duplicate?: unknown };
+              if (ackJson?.duplicate === true) duplicate = true;
+            } catch {
+              // Empty or non-JSON 2xx response still counts as acknowledged.
+            }
             this.#pending.splice(i, 1);
             this.#seenClientOpIds.add(entry.op.clientOpId);
             this.#lastError = null;
+            this.#sentCount += 1;
             sent++;
             safeObsCount('shared_world.op_sent', 1);
+            this.#notifyAck({ ringKey: entry.ringKey, op: entry.op, duplicate });
             continue;
           }
           let reason = `HTTP ${res.status}`;
@@ -441,21 +615,44 @@ export class SharedWorldSyncClient {
           if (isPermanentRejection(res.status)) {
             this.#pending.splice(i, 1);
             failed++;
+            this.#rejectedCount += 1;
             this.#lastError = reason;
             safeObsCount('shared_world.op_rejected', 1);
-            this.#notifyRejected({ op: entry.op, status: res.status, reason });
+            this.#notifyRejected({
+              op: entry.op,
+              status: res.status,
+              reason,
+              kind: 'permanent',
+            });
             continue;
           }
-          // Transient 429 / 5xx -> retry with capped exponential backoff.
+          // Transient 429 / 5xx -> retry with Retry-After or capped exponential backoff.
           entry.attempts += 1;
           failed++;
           this.#lastError = reason;
           if (entry.attempts >= this.#maxAttempts) {
             this.#pending.splice(i, 1);
-            this.#notifyRejected({ op: entry.op, status: res.status, reason });
+            this.#rejectedCount += 1;
+            this.#exhaustedCount += 1;
+            safeObsCount('shared_world.op_exhausted', 1);
+            this.#notifyRejected({
+              op: entry.op,
+              status: res.status,
+              reason,
+              kind: 'exhausted',
+            });
           } else {
-            const delay = Math.min(MAX_BACKOFF_MS, this.#baseBackoffMs * 2 ** (entry.attempts - 1));
-            entry.nextAttemptMs = this.#now() + delay;
+            const nowAfterMs = this.#now();
+            const retryAfterMs = parseRetryAfterMs(res.headers.get('retry-after'), nowAfterMs);
+            const expDelay = Math.min(
+              MAX_BACKOFF_MS,
+              this.#baseBackoffMs * 2 ** (entry.attempts - 1),
+            );
+            const delay = retryAfterMs !== null ? Math.max(expDelay, retryAfterMs) : expDelay;
+            entry.nextAttemptMs = nowAfterMs + delay;
+            this.#retryCount += 1;
+            this.#lastRetryDelayMs = delay;
+            safeObsCount('shared_world.op_retry', 1);
             i++;
           }
         } catch (err) {
@@ -465,10 +662,16 @@ export class SharedWorldSyncClient {
           this.#lastError = reason;
           if (entry.attempts >= this.#maxAttempts) {
             this.#pending.splice(i, 1);
-            this.#notifyRejected({ op: entry.op, status: 0, reason });
+            this.#rejectedCount += 1;
+            this.#exhaustedCount += 1;
+            safeObsCount('shared_world.op_exhausted', 1);
+            this.#notifyRejected({ op: entry.op, status: 0, reason, kind: 'exhausted' });
           } else {
             const delay = Math.min(MAX_BACKOFF_MS, this.#baseBackoffMs * 2 ** (entry.attempts - 1));
             entry.nextAttemptMs = this.#now() + delay;
+            this.#retryCount += 1;
+            this.#lastRetryDelayMs = delay;
+            safeObsCount('shared_world.op_retry', 1);
             i++;
           }
         }
@@ -563,7 +766,10 @@ export class SharedWorldSyncClient {
           ? data.nextSeq
           : pageMaxSeq;
       cursor = Math.max(cursor, nextSeq);
+      // Touch cursor entry for LRU ordering and prune distant regions cleanly.
+      this.#cursors.delete(coordKey);
       this.#cursors.set(coordKey, cursor);
+      this.#pruneCursors();
       this.#lastError = null;
       if (!data.hasMore || ops.length === 0) break;
     }
@@ -583,17 +789,22 @@ export class SharedWorldSyncClient {
     this.#pulling = true;
     let applied = 0;
     try {
-      const regions =
-        this.#activeRegions.length > 0
-          ? [...this.#activeRegions]
-          : [regionCoordForPos(this.#activePos, this.#circumferenceM)];
-      for (const coord of regions) {
-        if (this.#stopped) break;
-        const res = await this.pullRegion(coord.rs, coord.ru);
-        applied += res.applied;
+      for (let pass = 0; pass <= MAX_HANDOFF_RESYNC_PASSES && !this.#stopped; pass++) {
+        this.#pendingHandoffResync = false;
+        const regions =
+          this.#activeRegions.length > 0
+            ? [...this.#activeRegions]
+            : [regionCoordForPos(this.#activePos, this.#circumferenceM)];
+        for (const coord of regions) {
+          if (this.#stopped) break;
+          const res = await this.pullRegion(coord.rs, coord.ru);
+          applied += res.applied;
+        }
+        if (!this.#pendingHandoffResync) break;
       }
     } finally {
       this.#pulling = false;
+      this.#pendingHandoffResync = false;
     }
     return { sent: flushed.sent, applied };
   }
@@ -628,25 +839,81 @@ export class SharedWorldSyncClient {
     safeCall(() => this.#doc?.removeEventListener('visibilitychange', this.#onVisibilityChange));
     safeCall(() => this.#win?.removeEventListener('online', this.#onOnline));
     safeCall(() => this.#win?.removeEventListener('offline', this.#onOffline));
+    this.#pendingHandoffResync = false;
     this.#listeners.clear();
+    this.#ackListeners.clear();
+    this.#rejectedListeners.clear();
+    this.#handoffListeners.clear();
+  }
+
+  #pruneCursors(): void {
+    if (this.#cursors.size <= this.#maxTrackedCursors) return;
+    const pinned = new Set(this.#activeRegions.map((r) => regionKey(r)));
+    for (const k of this.#cursors.keys()) {
+      if (this.#cursors.size <= this.#maxTrackedCursors) break;
+      if (pinned.has(k)) continue;
+      this.#cursors.delete(k);
+    }
   }
 
   #samplePosition(): void {
     if (this.#stopped || !this.#readPos) return;
     try {
       const pos = this.#readPos();
-      if (pos) this.setPosition(pos);
+      if (pos) this.#applyPosition(pos, false);
     } catch {
       // Isolate position sampler throws.
     }
   }
 
+  #notifyAck(info: SharedWorldAckOp): void {
+    if (this.#onOpAck) {
+      try {
+        this.#onOpAck(info);
+      } catch {
+        // Isolate ack observer throws.
+      }
+    }
+    for (const listener of [...this.#ackListeners]) {
+      try {
+        listener(info);
+      } catch {
+        // Isolate subscriber throws.
+      }
+    }
+  }
+
   #notifyRejected(info: SharedWorldRejectedOp): void {
-    if (!this.#onOpRejected) return;
-    try {
-      this.#onOpRejected(info);
-    } catch {
-      // Isolate rejection observer throws.
+    if (this.#onOpRejected) {
+      try {
+        this.#onOpRejected(info);
+      } catch {
+        // Isolate rejection observer throws.
+      }
+    }
+    for (const listener of [...this.#rejectedListeners]) {
+      try {
+        listener(info);
+      } catch {
+        // Isolate subscriber throws.
+      }
+    }
+  }
+
+  #notifyHandoff(event: SharedWorldRegionHandoffEvent): void {
+    if (this.#onRegionHandoff) {
+      try {
+        this.#onRegionHandoff(event);
+      } catch {
+        // Isolate handoff observer throws.
+      }
+    }
+    for (const listener of [...this.#handoffListeners]) {
+      try {
+        listener(event);
+      } catch {
+        // Isolate subscriber throws.
+      }
     }
   }
 

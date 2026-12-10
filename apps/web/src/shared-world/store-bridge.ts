@@ -1,6 +1,7 @@
 // Bidirectional bridges translating `@arcward/sim` op-logs (`RingCairnLog`, `RingEchoStoneLog`,
 // `RingMarkingLog`) + `apps/web` stores to and from Phase-1 `/_/w/` collector ops.
 import type { RingPos } from '@arcward/core';
+import { obs } from '@arcward/obs';
 import {
   type CairnKind,
   type CairnOp,
@@ -19,13 +20,32 @@ import {
 import type { CairnStore } from '../cairns/store.ts';
 import type { EchoStoneStore } from '../echo-stones/store.ts';
 import type { WorldMarkingStore } from '../world-markings/store.ts';
-import type { SharedWorldSyncClient } from './client.ts';
+import type { SharedWorldRejectedOp, SharedWorldSyncClient } from './client.ts';
 import {
   regionCoordForPos,
   type SharedWorldAuthorKind,
   type SharedWorldOpRecord,
   type SharedWorldOpSubmission,
+  type SharedWorldRejectionKind,
 } from './types.ts';
+
+const MAX_TRACKED_OPTIMISTIC_OPS = 256;
+
+export interface SharedWorldOptimisticRollback {
+  readonly op: SharedWorldOpSubmission;
+  readonly status: number;
+  readonly reason: string;
+  readonly kind: SharedWorldRejectionKind;
+  readonly rolledBack: boolean;
+}
+
+function safeObsCount(name: string, value: number): void {
+  try {
+    obs.count(name, value);
+  } catch {
+    // Never let telemetry errors disrupt rollback handling.
+  }
+}
 
 function isValidPos(raw: unknown): raw is RingPos {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return false;
@@ -341,12 +361,16 @@ export interface SharedWorldStoreBridgeTargets {
     readonly store?: Pick<WorldMarkingStore, 'save'> | null;
   };
   readonly onApplied?: (op: SharedWorldOpRecord) => void;
+  /** Called whenever a rejected/exhausted/evicted optimistic local op is rolled back. */
+  readonly onRollback?: (info: SharedWorldOptimisticRollback) => void;
 }
 
 export interface SharedWorldStoreBridge {
   pushCairnOp(op: CairnOp, fallbackPos?: RingPos): boolean;
   pushEchoStoneOp(op: EchoStoneOp, fallbackPos?: RingPos): boolean;
   pushMarkingOp(op: WorldMarkingOp, fallbackPos?: RingPos): boolean;
+  rollbackCount(): number;
+  pendingOptimisticCount(): number;
   stop(): void;
 }
 
@@ -356,6 +380,22 @@ export function createSharedWorldStoreBridge(
   targets: SharedWorldStoreBridgeTargets,
 ): SharedWorldStoreBridge {
   const authorKind: SharedWorldAuthorKind = targets.authorKind ?? 'human';
+  const optimistic = new Map<string, SharedWorldOpSubmission>();
+  let rollbacks = 0;
+
+  const trackOptimistic = (submission: SharedWorldOpSubmission): void => {
+    if (
+      (submission.kind === 'cairn' && submission.action === 'place') ||
+      (submission.kind === 'echo-stone' && submission.action === 'place') ||
+      (submission.kind === 'marking' && submission.action === 'stamp')
+    ) {
+      if (optimistic.size >= MAX_TRACKED_OPTIMISTIC_OPS) {
+        const oldest = optimistic.keys().next().value;
+        if (oldest !== undefined) optimistic.delete(oldest);
+      }
+      optimistic.set(submission.clientOpId, submission);
+    }
+  };
 
   const unsub = client.onRemoteOp((remote) => {
     const circM = targets.circumferenceM();
@@ -386,24 +426,115 @@ export function createSharedWorldStoreBridge(
     }
   });
 
+  const unsubAck = client.onOpAck((ack) => {
+    optimistic.delete(ack.op.clientOpId);
+  });
+
+  const unsubRejected = client.onOpRejected((info: SharedWorldRejectedOp) => {
+    const tracked = optimistic.get(info.op.clientOpId);
+    if (!tracked) return;
+    optimistic.delete(info.op.clientOpId);
+
+    let rolledBack = false;
+    if (tracked.kind === 'cairn' && tracked.action === 'place' && targets.cairns) {
+      const removed = targets.cairns.log.applyRemove(
+        tracked.entityId,
+        tracked.simTimeS + 0.001,
+        tracked.authorId,
+        undefined,
+        false,
+      );
+      if (removed !== null) {
+        targets.cairns.store?.save(targets.cairns.log.exportSnapshot());
+        rolledBack = true;
+      }
+    } else if (tracked.kind === 'echo-stone' && tracked.action === 'place' && targets.echoStones) {
+      const removed = targets.echoStones.log.applyRemove(
+        tracked.entityId,
+        tracked.simTimeS + 0.001,
+        tracked.authorId,
+        undefined,
+        false,
+      );
+      if (removed !== null) {
+        targets.echoStones.store?.save(targets.echoStones.log.exportSnapshot());
+        rolledBack = true;
+      }
+    } else if (tracked.kind === 'marking' && tracked.action === 'stamp' && targets.markings) {
+      const erased = targets.markings.log.applyErase(
+        tracked.entityId,
+        tracked.simTimeS + 0.001,
+        tracked.authorId,
+      );
+      if (erased !== null) {
+        targets.markings.store?.save(targets.markings.log.exportSnapshot());
+        rolledBack = true;
+      }
+    }
+
+    if (rolledBack) {
+      rollbacks += 1;
+      safeObsCount('shared_world.op_rollback', 1);
+    }
+    if (typeof targets.onRollback === 'function') {
+      try {
+        targets.onRollback({
+          op: tracked,
+          status: info.status,
+          reason: info.reason,
+          kind: info.kind ?? 'permanent',
+          rolledBack,
+        });
+      } catch {
+        // Isolate rollback callback errors.
+      }
+    }
+  });
+
   return {
     pushCairnOp(op, fallbackPos) {
-      return client.enqueueOp(
-        encodeCairnOp(op, targets.circumferenceM(), targets.authorId, authorKind, fallbackPos),
+      const submission = encodeCairnOp(
+        op,
+        targets.circumferenceM(),
+        targets.authorId,
+        authorKind,
+        fallbackPos,
       );
+      const queued = client.enqueueOp(submission);
+      if (queued) trackOptimistic(submission);
+      return queued;
     },
     pushEchoStoneOp(op, fallbackPos) {
-      return client.enqueueOp(
-        encodeEchoStoneOp(op, targets.circumferenceM(), targets.authorId, authorKind, fallbackPos),
+      const submission = encodeEchoStoneOp(
+        op,
+        targets.circumferenceM(),
+        targets.authorId,
+        authorKind,
+        fallbackPos,
       );
+      const queued = client.enqueueOp(submission);
+      if (queued) trackOptimistic(submission);
+      return queued;
     },
     pushMarkingOp(op, fallbackPos) {
-      return client.enqueueOp(
-        encodeMarkingOp(op, targets.circumferenceM(), targets.authorId, authorKind, fallbackPos),
+      const submission = encodeMarkingOp(
+        op,
+        targets.circumferenceM(),
+        targets.authorId,
+        authorKind,
+        fallbackPos,
       );
+      const queued = client.enqueueOp(submission);
+      if (queued) trackOptimistic(submission);
+      return queued;
     },
+    rollbackCount: () => rollbacks,
+    pendingOptimisticCount: () => optimistic.size,
     stop() {
       unsub();
+      unsubAck();
+      unsubRejected();
+      optimistic.clear();
     },
   };
 }
