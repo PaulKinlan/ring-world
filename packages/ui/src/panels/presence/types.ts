@@ -52,6 +52,9 @@ export type SkyArchBeaconsActionDetail =
       readonly isOverheadArch: boolean;
     };
 
+/** Maximum display length for sanitized presence sector names and beacon ids. */
+export const MAX_PRESENCE_TEXT_LEN = 96;
+
 export function formatExplorerCount(count: number): string {
   const n = Number.isFinite(count) ? Math.max(1, Math.floor(count)) : 1;
   return n === 1 ? '1 explorer' : `${n} explorers`;
@@ -59,8 +62,10 @@ export function formatExplorerCount(count: number): string {
 
 export function formatAngularOffsetDeg(phiRad: number): string {
   if (!Number.isFinite(phiRad)) return '0°';
-  const deg = Math.round((phiRad * 180) / Math.PI);
-  if (deg === 0) return '0°';
+  const rawDeg = (phiRad * 180) / Math.PI;
+  if (!Number.isFinite(rawDeg)) return '0°';
+  const deg = Math.round(rawDeg);
+  if (!Number.isFinite(deg) || deg === 0) return '0°';
   return deg > 0 ? `+${deg}°` : `${deg}°`;
 }
 
@@ -70,12 +75,17 @@ export function formatAngularOffsetDeg(phiRad: number): string {
  */
 export function formatChordDistance(meters: number): string {
   if (!Number.isFinite(meters) || meters < 0) return '—';
-  if (meters < 1_000) return `${Math.round(meters)} m`;
+  if (meters < 1_000) {
+    const rounded = Math.round(meters);
+    return rounded < 1_000 ? `${rounded} m` : '1.0 km';
+  }
   const km = meters / 1_000;
   if (km < 10_000) return `${km < 100 ? km.toFixed(1) : Math.round(km)} km`;
   if (km < 1_000_000) return `${(km / 1_000).toFixed(1)}k km`;
   const exp = Math.floor(Math.log10(km));
-  const mantissa = km / 10 ** exp;
+  const pow = 10 ** exp;
+  const mantissa = Number.isFinite(pow) && pow > 0 ? km / pow : Number.NaN;
+  if (!Number.isFinite(mantissa)) return '—';
   const supDigits = ['⁰', '¹', '²', '³', '⁴', '⁵', '⁶', '⁷', '⁸', '⁹'];
   const expStr = String(exp)
     .split('')
@@ -94,6 +104,8 @@ export function formatActivityLabel(activity: UiPresenceActivity): string {
       return 'Camped';
     case 'rally':
       return 'Rally Beacon';
+    default:
+      return 'Exploring';
   }
 }
 
@@ -104,6 +116,8 @@ export function formatVisibilityLabel(visibility: UiPresenceVisibility): string 
     case 'friends':
       return 'Friends only';
     case 'stealth':
+      return 'Stealth (hidden)';
+    default:
       return 'Stealth (hidden)';
   }
 }
