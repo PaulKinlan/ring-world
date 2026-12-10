@@ -18,8 +18,11 @@ The rest of this file says exactly how.
 ## How to take and finish a task
 
 Tasks are specified in `docs/tasks/<task-id>.md` (the spec) and tracked as one GitHub
-issue each (the claim and the status). The plan behind them is
-`docs/plan/2026-12-08-implementation-plan.md`. `pnpm tasks` prints the board.
+issue each (the claim and the status). The plans behind them are in `docs/plan/`:
+`2026-12-08-implementation-plan.md` (M1 and the structure everything follows) and
+`2026-12-09-future-milestones.md` (M2 to M6). Milestone order is set by decision records
+(M3 "The Living Ring" before M4 "Shared Worlds": `2026-12-09-m3-living-ring-before-m4`).
+`pnpm tasks` prints the board; `docs/README.md` says how to find anything else.
 
 1. **Find one.** Open issues labelled `task`, lowest `wave-N` first, `critical-path`
    first within a wave. A task is ready when every issue in its "Depends on" list is
@@ -36,8 +39,8 @@ issue each (the claim and the status). The plan behind them is
    minutes is free to take. Every tool, Claude or not, works with Paul's GitHub login,
    so the comment is how anyone knows who holds a task. If a task is claimed, pick
    another. One task per agent at a time.
-3. **Read.** This file, the plan, the task file, the package's own `AGENTS.md`, and the
-   design sections the task lists.
+3. **Read.** This file, `docs/README.md`, the plan, the task file, the package's own
+   `AGENTS.md`, and the design sections the task lists.
 4. **Branch.** From the latest `main`, named `<tool>/<task-id>` with a short unique
    suffix if needed, for example `claude/noise-4821`. Never push to `main`.
 5. **Work inside your task.** Change only the files and folders under `owns` in the
@@ -203,7 +206,7 @@ these mechanisms whenever forward motion would otherwise stall (decision
    `@arcward/core` imports, and open/ready the PR.
 3. **Advance into the next planned milestone behind flags.** Once a milestone's core
    implementation is live on `main`, start the next approved milestone's independent
-   tasks (`docs/plan/2026-12-08-implementation-plan.md`) behind feature flags
+   tasks (`docs/plan/`, in the order the decision records set) behind feature flags
    (`?flags=<name>`) so `main` stays safe with flags off. Only pause to ask Paul before
    inventing a new unapproved milestone or making irreversible architectural/toolchain
    commitments.
@@ -276,8 +279,9 @@ record it as `proposed` and say so in your pull request.
 
 ## Rules
 
-1. **Read first.** Read `README.md`, `docs/design/README.md`, the open items in
-   `docs/design/06-open-decisions.md` and `docs/questions/` before you change anything.
+1. **Read first.** Read `README.md`, `docs/README.md`, `docs/design/README.md`, the open
+   items in `docs/design/06-open-decisions.md` and `docs/questions/` before you change
+   anything.
 2. **Design before implementation.** Paul reviews and edits plans before work starts.
    Do not invent an unapproved milestone without his go-ahead. Within the approved
    plan, take tasks as described above and advance into the next planned milestone

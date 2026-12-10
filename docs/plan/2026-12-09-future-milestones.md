@@ -3,6 +3,9 @@
 - **Status:** proposed, for Paul to review and edit (`AGENTS.md` Rule 2)
 - **Date:** 2026-12-09
 - **Author:** `[antigravity gemini-4-neon]` (swarm worker `markings-ui`)
+- **Order decided:** Paul chose M3 before M4 on 2026-12-09
+  (`docs/decisions/2026-12-09-m3-living-ring-before-m4.md`). The rest of this plan is still
+  proposed.
 - **Supersedes / extends:** Section 18 of [2026-12-08-implementation-plan.md](2026-12-08-implementation-plan.md)
 
 This document takes stock of everything shipped through M1, M1.5, M1.6, Mobile, and M2 Waves 8–14, inventories the exact remaining M2 work, and lays out concrete, parallel-safe waves for **M3 through M6** with dependency chains, hardware budgets, architectural seams, and clickable decisions for Paul in `docs/questions/2026-12-09-*.md`.
