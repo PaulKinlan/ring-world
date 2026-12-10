@@ -10,8 +10,8 @@ Hardened core `@arcward/transport` `WebSocketPort` and `Channel` runtime paths (
 1. **`WebSocketPort` (`packages/transport/src/ws-port.ts`)**
    - Hoisted a shared module-level `TextEncoder` instance (`SHARED_TEXT_ENCODER`) and added fast-path `string.length > maxMessageBytes` rejection BEFORE UTF-8 encoding on both inbound `deliverMessage()` and outbound `postMessage()` (eliminating per-frame `TextEncoder` allocations and preventing multi-MB `Uint8Array` allocations on oversized text frames).
    - Isolated every `onError` callback invocation inside `#reportError(...)` (`try/catch`) so throwing error handlers never break socket dispatch or teardown.
-   - Normalized RFC 6455 `dispose(true, code, reason)` close codes (`1000` or `3000..4999`, defaulting to `1000`) and truncated UTF-8 close reasons to `<= 123` bytes so `ws.close()` never fails with `InvalidAccessError`.
-   - Guarded nullish constructor `opts` and enforced `!Array.isArray` + `Object.hasOwn` on `#handleMessage` (`data`) and `#handleClose` (`code`, `reason`, finite `code`).
+   - Normalized RFC 6455 `dispose(true, code, reason)` close codes (`1000` or `3000..4999`, defaulting to `1000`) and truncated UTF-8 close reasons to `<= 123` bytes without splitting UTF-16 surrogate pairs so `ws.close()` never fails with `InvalidAccessError`.
+   - Guarded nullish constructor `opts` and isolated `!Array.isArray` property reads on `#handleMessage` (`data`) and `#handleClose` (`code`, `reason`, finite `code`) so real WebIDL `MessageEvent` / `CloseEvent` prototype getters work cleanly.
 2. **`Channel` (`packages/transport/src/channel.ts`)**
    - Enforced `!Array.isArray` + `Object.hasOwn` on `#onMessage` (`v`, `type`, `re`, `ok`, `value`, `error`) so arrays and prototype-inherited objects are ignored cleanly.
    - Sanitized non-string/empty remote error payloads (`'remote error'`) before constructing `RemoteError`.

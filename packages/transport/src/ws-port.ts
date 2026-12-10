@@ -87,6 +87,10 @@ function truncateCloseReason(reason: string): string {
   while (end > 0 && utf8ByteLength(reason.slice(0, end)) > MAX_WS_CLOSE_REASON_BYTES) {
     end -= 1;
   }
+  if (end > 0) {
+    const last = reason.charCodeAt(end - 1);
+    if (last >= 0xd800 && last <= 0xdbff) end -= 1;
+  }
   return reason.slice(0, end);
 }
 
@@ -405,10 +409,14 @@ export class WebSocketPort implements PortLike {
 
   readonly #handleMessage = (ev: unknown): void => {
     if (this.#disposed) return;
-    const data =
-      ev && typeof ev === 'object' && !Array.isArray(ev) && Object.hasOwn(ev, 'data')
-        ? (ev as { data?: unknown }).data
-        : undefined;
+    let data: unknown;
+    if (ev && typeof ev === 'object' && !Array.isArray(ev)) {
+      try {
+        data = (ev as { data?: unknown }).data;
+      } catch {
+        data = undefined;
+      }
+    }
     if (typeof data === 'string' || data instanceof ArrayBuffer || ArrayBuffer.isView(data)) {
       this.deliverMessage(data);
     } else {
@@ -422,11 +430,18 @@ export class WebSocketPort implements PortLike {
     if (this.#notifiedClose) return;
     this.#notifiedClose = true;
     const evObj = ev && typeof ev === 'object' && !Array.isArray(ev) ? ev : null;
-    const rawCode =
-      evObj && Object.hasOwn(evObj, 'code') ? (evObj as { code?: unknown }).code : undefined;
+    let rawCode: unknown;
+    let rawReason: unknown;
+    if (evObj) {
+      try {
+        rawCode = (evObj as { code?: unknown }).code;
+        rawReason = (evObj as { reason?: unknown }).reason;
+      } catch {
+        rawCode = undefined;
+        rawReason = undefined;
+      }
+    }
     const code = typeof rawCode === 'number' && Number.isFinite(rawCode) ? rawCode : undefined;
-    const rawReason =
-      evObj && Object.hasOwn(evObj, 'reason') ? (evObj as { reason?: unknown }).reason : undefined;
     const reason = typeof rawReason === 'string' ? rawReason : undefined;
     try {
       this.#onClose?.(code, reason);
