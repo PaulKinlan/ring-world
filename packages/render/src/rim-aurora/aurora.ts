@@ -1,8 +1,55 @@
 // Deterministic Ringworld magnetospheric rim-aurora ribbon geometry & zero-alloc GPU
 // data packing (`?flags=rim-aurora`, order 340, Refs #736). Zero GPU API dependencies.
-import { deltaPosS, PASS_ORDER, type RingPos, type RingSpec } from '@arcward/core';
-import { isCappedCylinder } from '../sky/oneill.ts';
+import {
+  absS,
+  deltaPosS,
+  floorMod,
+  PASS_ORDER,
+  type RingPos,
+  type RingSpec,
+  TILE_BASE_M,
+} from '@arcward/core';
+import { isCappedCylinder, windowBandPairCount } from '../sky/oneill.ts';
 import { sincSafe } from '../wgsl/cylinder.ts';
+
+const ONEILL_WINDOW_SEAM_MARGIN = 0.015;
+
+/**
+ * Returns the number of alternating Land/Window band pairs on an O'Neill Option B cylinder
+ * (normalizes explicit even/odd `bands >= 2` and omitted `bands` on `generator: 'oneill-banded-v1'`
+ * to `3` pairs; returns `0` for Option A `bands: 1` and open rings).
+ */
+export function rimAuroraOneillBandPairCount(ring: Readonly<RingSpec> | null | undefined): number {
+  if (!ring || !isCappedCylinder(ring)) return 0;
+  const pairs = windowBandPairCount(ring);
+  if (pairs > 0) return pairs;
+  if (ring.bands === undefined && ring.generator === 'oneill-banded-v1') return 3;
+  return 0;
+}
+
+/**
+ * Multi-tile wrap-safe `RingPos` helper (`absS(pos)` + `floorMod`) checking whether a position
+ * falls on an O'Neill Option B recessed glass window bay or retaining-wall seam.
+ */
+export function isRimAuroraPosInOneillWindow(
+  ring: Readonly<RingSpec> | null | undefined,
+  pos: Pick<RingPos, 'ts0' | 's'>,
+): boolean {
+  if (!ring || !Number.isFinite(pos.ts0) || !Number.isFinite(pos.s)) return false;
+  const pairs = rimAuroraOneillBandPairCount(ring);
+  if (pairs <= 0) return false;
+  const C = ring.circumferenceM;
+  if (!Number.isFinite(C) || C <= 0) return false;
+  const rawS = absS({ ts0: pos.ts0, s: pos.s, u: 0, h: 0 });
+  const worldS = Number.isFinite(rawS) ? rawS : pos.ts0 * TILE_BASE_M + pos.s;
+  const sNorm = floorMod(worldS, C) / C;
+  const phase = floorMod(sNorm * pairs, 1);
+  return (
+    phase >= 0.5 - ONEILL_WINDOW_SEAM_MARGIN ||
+    phase < ONEILL_WINDOW_SEAM_MARGIN ||
+    phase > 1 - ONEILL_WINDOW_SEAM_MARGIN
+  );
+}
 
 export const RIM_AURORA_FLAG = 'rim-aurora';
 export const RIM_AURORA_PASS_ORDER = PASS_ORDER.clouds + 30; // 340, < PASS_ORDER.resolve (800)
