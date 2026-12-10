@@ -13,11 +13,11 @@ import {
 const STYLE_ID = 'aw-postcard-style';
 const TOAST_MS = 4500;
 
-/** Scoped zero-`!important` stylesheet for `?flags=postcard` (desktop + 390×844 mobile + 4-selector Clean View + forced-colors). */
+/** Scoped zero-`!important` stylesheet for `?flags=postcard` (live 4-panel `.aw-top-right` clearance + 390×844 mobile + 4-selector Clean View + forced-colors). */
 export const POSTCARD_OVERLAY_CSS = `
 .aw-postcard-host {
   position: fixed;
-  top: 104px;
+  top: 60px;
   right: 12px;
   z-index: 15;
   display: flex;
@@ -70,6 +70,8 @@ body:has(.aw-ui.aw-clean) .aw-postcard-host {
 .aw-postcard-popover {
   width: min(272px, calc(100dvw - 24px));
   max-width: calc(100vw - 24px);
+  max-height: max(180px, calc(100vh - 280px));
+  overflow-y: auto;
   padding: 12px 14px;
   border-radius: 12px;
   background: rgb(10 13 20 / 0.92);
@@ -160,9 +162,23 @@ body:has(.aw-ui.aw-clean) .aw-postcard-host {
   flex-shrink: 0;
 }
 .aw-postcard-thumb[hidden] { display: none; }
+:where(body:has(.aw-p-help:not([hidden]))) .aw-postcard-host,
+:where(body:has(.aw-ac-host:not([hidden]))) .aw-postcard-host {
+  top: 108px;
+}
+:where(body:has(.aw-p-options:not([hidden]))) .aw-postcard-host,
+:where(body:has(.aw-ac-host:not([hidden])):has(.aw-p-help:not([hidden]))) .aw-postcard-host {
+  top: 156px;
+}
+:where(body:has(.aw-p-tool-dock:not([hidden]))) .aw-postcard-host,
+:where(body:has(.aw-ac-host:not([hidden])):has(.aw-p-options:not([hidden]))) .aw-postcard-host {
+  top: 204px;
+}
+:where(body:has(.aw-ac-host:not([hidden])):has(.aw-p-tool-dock:not([hidden]))) .aw-postcard-host {
+  top: 248px;
+}
 @media (max-width: 600px) {
   .aw-postcard-host {
-    top: 104px;
     right: 12px;
     left: 12px;
     max-width: calc(100vw - 24px);
@@ -171,6 +187,13 @@ body:has(.aw-ui.aw-clean) .aw-postcard-host {
     width: 100%;
     max-width: calc(100vw - 24px);
   }
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]):not(:empty))) .aw-postcard-popover {
+  max-height: max(180px, calc(100vh - 380px));
+}
+:where(body:has(.aw-toast.aw-show)) .aw-postcard-popover,
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) .aw-postcard-popover {
+  max-height: max(180px, calc(100vh - 448px));
 }
 @media (prefers-reduced-motion: reduce) {
   .aw-postcard-pill,
@@ -468,6 +491,7 @@ export function mountPostcardOverlay(options: PostcardOverlayOptions): PostcardO
     } else if (restoreFocus) {
       trigger.focus();
     }
+    if (!host.hidden) syncPosition();
   };
 
   const win = doc.defaultView;
@@ -499,35 +523,39 @@ export function mountPostcardOverlay(options: PostcardOverlayOptions): PostcardO
         shareResizeObserver.observe(shareEl);
       }
     }
-    // Find the leftmost edge of any visible top-right top-row controls (Share, Help, Options).
+    // Find the leftmost edge of any visible top-right controls (Share, Help, Options, Tool Dock)
+    // so both the pill and an open popover stay strictly clear of the full `.aw-top-right` stack.
     const topRightEls = doc.querySelectorAll<HTMLElement>(
-      '#arcward-ui .aw-p-share, #arcward-ui .aw-p-help, #arcward-ui .aw-p-options, [data-panel="share"], [data-panel="help"], [data-panel="options"]',
+      '#arcward-ui .aw-p-share, #arcward-ui .aw-p-help, #arcward-ui .aw-p-options, #arcward-ui .aw-p-tool-dock, .aw-p-share, .aw-p-help, .aw-p-options, .aw-p-tool-dock, [data-panel="share"], [data-panel="help"], [data-panel="options"], [data-panel="tool-dock"]',
     );
-    let topRowLeft = Number.POSITIVE_INFINITY;
+    let topStackLeft = Number.POSITIVE_INFINITY;
     for (const el of topRightEls) {
       if (el.hidden) continue;
       const r = el.getBoundingClientRect();
-      if (r.width > 0 && r.height > 0 && r.top < 52) {
-        topRowLeft = Math.min(topRowLeft, r.left);
+      if (r.width > 0 && r.height > 0 && r.top < 204) {
+        topStackLeft = Math.min(topStackLeft, r.left);
       }
     }
-    if (Number.isFinite(topRowLeft)) {
-      const rightPx = Math.max(12, Math.ceil(win.innerWidth - topRowLeft + 8));
+    if (Number.isFinite(topStackLeft)) {
+      const rightPx = Math.max(12, Math.ceil(win.innerWidth - topStackLeft + 8));
       const pillW = Math.max(112, Math.ceil(trigger.getBoundingClientRect().width));
-      const candidateLeft = win.innerWidth - rightPx - pillW;
+      const requiredW = open ? Math.max(pillW, 272) : pillW;
+      const candidateLeft = win.innerWidth - rightPx - requiredW;
       const compassEl =
         doc.querySelector<HTMLElement>('#arcward-ui .aw-p-compass') ??
+        doc.querySelector<HTMLElement>('.aw-p-compass') ??
         doc.querySelector<HTMLElement>('[data-panel="compass"]');
       const compassRect = compassEl && !compassEl.hidden ? compassEl.getBoundingClientRect() : null;
       const compassClear =
         !compassRect || compassRect.width <= 0 || candidateLeft >= compassRect.right + 8;
-      if (candidateLeft >= 12 && compassClear && topRowLeft >= win.innerWidth - 320) {
+      if (candidateLeft >= 12 && compassClear && topStackLeft >= win.innerWidth - 320) {
         host.style.top = '12px';
         host.style.right = `${rightPx}px`;
         return;
       }
     }
-    // Wide Share/Help/Options bar or tight Compass: drop cleanly below top-right Share + Tools stack.
+    // Wide Share/Help/Options/Tool-Dock stack or tight Compass: fall back to monotonic CSS clearance
+    // (`60px -> 108px -> 156px -> 204px`, `248px` with co-mounted `.aw-ac-host`).
     host.style.top = '';
     host.style.right = '';
   };
