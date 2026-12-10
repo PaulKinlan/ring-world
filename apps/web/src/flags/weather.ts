@@ -20,6 +20,10 @@ interface PendingRenderPort {
 
 const pendingPorts: PendingRenderPort[] = [];
 
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
 function closePortQuietly(port: MessagePort | null | undefined): void {
   if (!port) return;
   try {
@@ -35,9 +39,14 @@ const flag: FeatureFlag = {
   turnsOn:
     'Synoptic weather telemetry HUD (Shift+W), live weather render bridge, and procedural rainfall & delayed thunder audio',
   configure(boot) {
-    if (typeof MessageChannel !== 'function') return undefined;
-    const baseWorkers = boot.workers ?? defaultWorkers;
-    const channel = new MessageChannel();
+    if (!isPlainRecord(boot) || typeof MessageChannel !== 'function') return undefined;
+    let channel: MessageChannel;
+    try {
+      channel = new MessageChannel();
+    } catch {
+      return undefined;
+    }
+    const baseWorkers = typeof boot.workers === 'function' ? boot.workers : defaultWorkers;
     const entry: PendingRenderPort = {
       port1: channel.port1,
       port2: channel.port2,
@@ -50,17 +59,24 @@ const flag: FeatureFlag = {
       const worker = baseWorkers(kind, index);
       if (kind === 'render' && !entry.port2Transferred) {
         entry.port2Transferred = true;
-        try {
-          worker.postMessage({ [WEATHER_PORT_FLAG]: true, port: entry.port2 }, [entry.port2]);
-        } catch {
-          // Fallback cleanly if a test double worker does not support transferables.
+        if (worker && typeof worker.postMessage === 'function') {
+          try {
+            worker.postMessage({ [WEATHER_PORT_FLAG]: true, port: entry.port2 }, [entry.port2]);
+          } catch {
+            // Fallback cleanly if a test double worker does not support transferables.
+            closePortQuietly(entry.port2);
+          }
+        } else {
           closePortQuietly(entry.port2);
         }
       }
       return worker;
     };
 
+    let cleaned = false;
     return () => {
+      if (cleaned) return;
+      cleaned = true;
       const idx = pendingPorts.indexOf(entry);
       if (idx >= 0) pendingPorts.splice(idx, 1);
       if (!entry.claimed) {
@@ -79,7 +95,7 @@ const flag: FeatureFlag = {
       renderPort = pending.port1;
     }
 
-    if (!app.spec) {
+    if (!isPlainRecord(app) || !isPlainRecord(app.spec)) {
       closePortQuietly(renderPort);
       if (pending && !pending.port2Transferred) {
         closePortQuietly(pending.port2);
@@ -94,23 +110,52 @@ const flag: FeatureFlag = {
       ({ attachWeatherHud }) => {
         if (stopped) {
           closePortQuietly(renderPort);
+          renderPort = null;
           return;
         }
-        controller = attachWeatherHud(app, { renderPort });
+        try {
+          controller = attachWeatherHud(app, { renderPort });
+        } catch {
+          closePortQuietly(renderPort);
+          renderPort = null;
+          return;
+        }
+        if (stopped && controller) {
+          const active = controller;
+          controller = undefined;
+          const port = renderPort;
+          renderPort = null;
+          try {
+            active.stop();
+          } catch {
+            closePortQuietly(port);
+          }
+        }
       },
       () => {
         closePortQuietly(renderPort);
+        renderPort = null;
         // Optional feature flag: dynamic load failure never blocks the page.
       },
     );
 
+    let cleaned = false;
     return () => {
+      if (cleaned) return;
+      cleaned = true;
       stopped = true;
-      const hadController = controller !== undefined;
-      controller?.stop();
+      const active = controller;
       controller = undefined;
-      if (!hadController) {
-        closePortQuietly(renderPort);
+      const port = renderPort;
+      renderPort = null;
+      if (active) {
+        try {
+          active.stop();
+        } catch {
+          closePortQuietly(port);
+        }
+      } else {
+        closePortQuietly(port);
       }
     };
   },

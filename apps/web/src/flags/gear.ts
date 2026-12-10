@@ -15,7 +15,12 @@ interface PendingRenderPort {
 
 const pendingPorts: PendingRenderPort[] = [];
 
-function closePortQuietly(port: MessagePort): void {
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function closePortQuietly(port: MessagePort | null | undefined): void {
+  if (!port) return;
   try {
     port.close();
   } catch {
@@ -29,9 +34,14 @@ const gearFlag: FeatureFlag = {
   turnsOn:
     'Survey lenses (Shift+V), pressurized rim suits, shelter beacons & relay repairs (Wave M5-C gear HUD)',
   configure(boot) {
-    if (typeof MessageChannel !== 'function') return undefined;
-    const baseWorkers = boot.workers ?? defaultWorkers;
-    const channel = new MessageChannel();
+    if (!isPlainRecord(boot) || typeof MessageChannel !== 'function') return undefined;
+    let channel: MessageChannel;
+    try {
+      channel = new MessageChannel();
+    } catch {
+      return undefined;
+    }
+    const baseWorkers = typeof boot.workers === 'function' ? boot.workers : defaultWorkers;
     const entry: PendingRenderPort = {
       port1: channel.port1,
       port2: channel.port2,
@@ -44,16 +54,23 @@ const gearFlag: FeatureFlag = {
       const worker = baseWorkers(kind, index);
       if (kind === 'render' && !entry.port2Transferred) {
         entry.port2Transferred = true;
-        try {
-          worker.postMessage({ [GEAR_PORT_FLAG]: true, port: entry.port2 }, [entry.port2]);
-        } catch {
+        if (worker && typeof worker.postMessage === 'function') {
+          try {
+            worker.postMessage({ [GEAR_PORT_FLAG]: true, port: entry.port2 }, [entry.port2]);
+          } catch {
+            closePortQuietly(entry.port2);
+          }
+        } else {
           closePortQuietly(entry.port2);
         }
       }
       return worker;
     };
 
+    let cleaned = false;
     return () => {
+      if (cleaned) return;
+      cleaned = true;
       const idx = pendingPorts.indexOf(entry);
       if (idx >= 0) pendingPorts.splice(idx, 1);
       if (!entry.claimed) closePortQuietly(entry.port1);
@@ -68,29 +85,70 @@ const gearFlag: FeatureFlag = {
       renderPort = pending.port1;
     }
 
+    if (!isPlainRecord(app)) {
+      closePortQuietly(renderPort);
+      if (pending && !pending.port2Transferred) {
+        closePortQuietly(pending.port2);
+      }
+      return undefined;
+    }
+
     let stopped = false;
     let stopBridge: (() => void) | undefined;
 
     void import('../gear/index.ts').then(
       ({ startGearBridge }) => {
         if (stopped) {
-          if (renderPort) closePortQuietly(renderPort);
+          closePortQuietly(renderPort);
+          renderPort = null;
           return;
         }
-        const handle = startGearBridge(app, { renderPort });
-        stopBridge = () => handle.stop();
+        try {
+          const handle = startGearBridge(app, { renderPort });
+          stopBridge =
+            handle && typeof handle.stop === 'function' ? () => handle.stop() : undefined;
+        } catch {
+          closePortQuietly(renderPort);
+          renderPort = null;
+          return;
+        }
+        if (stopped && stopBridge) {
+          const stop = stopBridge;
+          stopBridge = undefined;
+          const port = renderPort;
+          renderPort = null;
+          try {
+            stop();
+          } catch {
+            closePortQuietly(port);
+          }
+        }
       },
       () => {
-        if (renderPort) closePortQuietly(renderPort);
+        closePortQuietly(renderPort);
+        renderPort = null;
         // Non-fatal fallback if dynamic chunk fails to load.
       },
     );
 
+    let cleaned = false;
     return () => {
+      if (cleaned) return;
+      cleaned = true;
       stopped = true;
-      if (!stopBridge && renderPort) closePortQuietly(renderPort);
-      stopBridge?.();
+      const stop = stopBridge;
       stopBridge = undefined;
+      const port = renderPort;
+      renderPort = null;
+      if (stop) {
+        try {
+          stop();
+        } catch {
+          closePortQuietly(port);
+        }
+      } else {
+        closePortQuietly(port);
+      }
     };
   },
 };

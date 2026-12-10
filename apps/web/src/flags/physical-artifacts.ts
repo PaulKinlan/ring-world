@@ -20,7 +20,11 @@ interface PendingPhysicalArtifactsRenderBoot {
 let initialSearch: string | undefined;
 const pendingRenderBoots: PendingPhysicalArtifactsRenderBoot[] = [];
 
-function closePortQuietly(port: MessagePort | null): void {
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function closePortQuietly(port: MessagePort | null | undefined): void {
   if (!port) return;
   try {
     port.close();
@@ -35,9 +39,23 @@ const flag: FeatureFlag = {
   turnsOn:
     'Deterministic river bottles and procedural wind chimes with OPFS persistence, 3D WebGPU pass, and spatial chime audio (KeyY)',
   configure(opts) {
+    if (!isPlainRecord(opts)) return undefined;
     // Capture query string before startApp() URL-sync replaceState strips ?artifact= tokens.
-    initialSearch = (opts.location ?? globalThis.location)?.search;
-    const channel = typeof MessageChannel === 'function' ? new MessageChannel() : null;
+    let loc: Location | undefined;
+    try {
+      loc = (opts.location ?? globalThis.location) as Location | undefined;
+    } catch {
+      loc = undefined;
+    }
+    initialSearch = typeof loc?.search === 'string' ? loc.search : undefined;
+    let channel: MessageChannel | null = null;
+    if (typeof MessageChannel === 'function') {
+      try {
+        channel = new MessageChannel();
+      } catch {
+        channel = null;
+      }
+    }
     const entry: PendingPhysicalArtifactsRenderBoot = {
       port1: channel ? channel.port1 : null,
       port2: channel ? channel.port2 : null,
@@ -47,16 +65,20 @@ const flag: FeatureFlag = {
     pendingRenderBoots.push(entry);
 
     if (channel) {
-      const baseWorkers = opts.workers ?? defaultWorkers;
+      const baseWorkers = typeof opts.workers === 'function' ? opts.workers : defaultWorkers;
       opts.workers = (kind, index) => {
         const worker = baseWorkers(kind, index);
         if (kind === 'render' && !entry.port2Transferred && entry.port2) {
           entry.port2Transferred = true;
-          try {
-            worker.postMessage({ __arcwardPhysicalArtifactsPort: true, port: entry.port2 }, [
-              entry.port2,
-            ]);
-          } catch {
+          if (worker && typeof worker.postMessage === 'function') {
+            try {
+              worker.postMessage({ __arcwardPhysicalArtifactsPort: true, port: entry.port2 }, [
+                entry.port2,
+              ]);
+            } catch {
+              closePortQuietly(entry.port2);
+            }
+          } else {
             closePortQuietly(entry.port2);
           }
         }
@@ -64,7 +86,10 @@ const flag: FeatureFlag = {
       };
     }
 
+    let cleaned = false;
     return () => {
+      if (cleaned) return;
+      cleaned = true;
       const idx = pendingRenderBoots.indexOf(entry);
       if (idx >= 0) pendingRenderBoots.splice(idx, 1);
       if (!entry.claimed) closePortQuietly(entry.port1);
@@ -80,9 +105,12 @@ const flag: FeatureFlag = {
       pending.claimed = true;
       renderPort = pending.port1;
     }
-    if (!app.spec) {
+    if (!isPlainRecord(app) || !isPlainRecord(app.spec)) {
       closePortQuietly(renderPort);
-      return;
+      if (pending && !pending.port2Transferred) {
+        closePortQuietly(pending.port2);
+      }
+      return undefined;
     }
     let stopped = false;
     let controller: PhysicalArtifactsController | undefined;
@@ -91,10 +119,23 @@ const flag: FeatureFlag = {
     void import('../artifacts/boot.ts').then(
       ({ attachPhysicalArtifacts }) => {
         if (stopped) return;
-        controller = attachPhysicalArtifacts(
-          app,
-          capturedSearch !== undefined ? { search: capturedSearch } : undefined,
-        );
+        try {
+          controller = attachPhysicalArtifacts(
+            app,
+            capturedSearch !== undefined ? { search: capturedSearch } : undefined,
+          );
+        } catch {
+          return;
+        }
+        if (stopped && controller) {
+          const active = controller;
+          controller = undefined;
+          try {
+            active.stop();
+          } catch {
+            // Ignore late re-entrant teardown failure.
+          }
+        }
       },
       () => {
         // Optional feature flag: dynamic load failure never blocks the game.
@@ -105,27 +146,61 @@ const flag: FeatureFlag = {
       .then(({ attachPhysicalArtifactsRenderSync }) => {
         if (stopped) {
           closePortQuietly(renderPort);
+          renderPort = null;
           return;
         }
         renderController = attachPhysicalArtifactsRenderSync(
           app,
           ...(renderPort ? [{ renderPort }] : []),
         );
+        if (stopped && renderController) {
+          const active = renderController;
+          renderController = undefined;
+          const port = renderPort;
+          renderPort = null;
+          try {
+            active.stop();
+          } catch {
+            closePortQuietly(port);
+          }
+        }
       })
       .catch((err) => {
-        obs.error(err, { kind: 'flags.physical-artifacts.render-sync' });
+        try {
+          obs.error(err, { kind: 'flags.physical-artifacts.render-sync' });
+        } catch {
+          // Telemetry failure must never suppress port cleanup.
+        }
         closePortQuietly(renderPort);
+        renderPort = null;
       });
 
+    let cleaned = false;
     return () => {
+      if (cleaned) return;
+      cleaned = true;
       stopped = true;
-      controller?.stop();
+      const active = controller;
       controller = undefined;
-      if (renderController) {
-        renderController.stop();
-        renderController = undefined;
+      if (active) {
+        try {
+          active.stop();
+        } catch {
+          // Never prevent renderController teardown or port cleanup.
+        }
+      }
+      const activeRender = renderController;
+      renderController = undefined;
+      const port = renderPort;
+      renderPort = null;
+      if (activeRender) {
+        try {
+          activeRender.stop();
+        } catch {
+          closePortQuietly(port);
+        }
       } else {
-        closePortQuietly(renderPort);
+        closePortQuietly(port);
       }
     };
   },
