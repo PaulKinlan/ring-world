@@ -153,11 +153,11 @@ describe('world-lab panel', () => {
     expect(band6Btn.disabled).toBe(true);
     expect(physicsSection.hidden).toBe(true);
 
-    // All 24 pluggable world generators are selectable in the grouped <select> with style badges.
+    // All 26 pluggable world generators are selectable in the grouped <select> with style badges.
     const genOptions = [
       ...dialog.querySelectorAll<HTMLOptionElement>('.aw-worldlab-select option'),
     ].map((o) => o.value);
-    expect(genOptions.length).toBeGreaterThanOrEqual(24);
+    expect(genOptions.length).toBeGreaterThanOrEqual(26);
     expect(genOptions).toEqual(
       expect.arrayContaining([
         'ring-v1',
@@ -184,6 +184,8 @@ describe('world-lab panel', () => {
         'limestone-cenotes-v1',
         'mangrove-deltas-v1',
         'obsidian-steppes-v1',
+        'bioluminescent-fjords-v1',
+        'redwood-calderas-v1',
       ]),
     );
     const optGroupLabels = [
@@ -191,7 +193,7 @@ describe('world-lab panel', () => {
     ].map((g) => g.label);
     expect(optGroupLabels).toEqual(['Classic', "O'Neill Habitat", 'Biomes']);
     const totalShowcases = dialog.querySelectorAll('button.aw-worldlab-showcase').length;
-    expect(totalShowcases).toBeGreaterThanOrEqual(24);
+    expect(totalShowcases).toBeGreaterThanOrEqual(26);
     expect(dialog.querySelectorAll('button.aw-worldlab-showcase-copy')).toHaveLength(
       totalShowcases,
     );
@@ -269,6 +271,7 @@ describe('world-lab panel', () => {
       'basalt-columns',
       'iceberg-glacial-lagoons',
       'sea-stack-headlands',
+      'bioluminescent-fjords',
     ]);
     const seaStacksShowcase = dialog.querySelector<HTMLButtonElement>(
       'button[data-showcase="sea-stack-headlands"]',
@@ -276,6 +279,12 @@ describe('world-lab panel', () => {
     seaStacksShowcase.click();
     expect(seaStacksShowcase.getAttribute('aria-pressed')).toBe('true');
     expect(genSelect.value).toBe('sea-stacks-v1');
+    const fjordsShowcase = dialog.querySelector<HTMLButtonElement>(
+      'button[data-showcase="bioluminescent-fjords"]',
+    ) as HTMLButtonElement;
+    fjordsShowcase.click();
+    expect(fjordsShowcase.getAttribute('aria-pressed')).toBe('true');
+    expect(genSelect.value).toBe('bioluminescent-fjords-v1');
 
     aridFilter.click();
     const visibleArid = [
@@ -304,6 +313,7 @@ describe('world-lab panel', () => {
       'tepui-cloud-forest',
       'turquoise-cenotes',
       'tidal-mangrove-deltas',
+      'redwood-mist-calderas',
     ]);
     const cenotesShowcase = dialog.querySelector<HTMLButtonElement>(
       'button[data-showcase="turquoise-cenotes"]',
@@ -315,6 +325,12 @@ describe('world-lab panel', () => {
     ) as HTMLButtonElement;
     mangroveShowcase.click();
     expect(genSelect.value).toBe('mangrove-deltas-v1');
+    const redwoodShowcase = dialog.querySelector<HTMLButtonElement>(
+      'button[data-showcase="redwood-mist-calderas"]',
+    ) as HTMLButtonElement;
+    redwoodShowcase.click();
+    expect(redwoodShowcase.getAttribute('aria-pressed')).toBe('true');
+    expect(genSelect.value).toBe('redwood-calderas-v1');
 
     allFilter.click();
     expect(showcaseCount.textContent).toBe(`${totalShowcases} showcases`);

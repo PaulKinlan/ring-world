@@ -73,14 +73,16 @@ describe('attachWorldLab lifecycle & navigation', () => {
     expect(published[0]?.generators?.map((g) => g.id)).toContain('limestone-cenotes-v1');
     expect(published[0]?.generators?.map((g) => g.id)).toContain('mangrove-deltas-v1');
     expect(published[0]?.generators?.map((g) => g.id)).toContain('obsidian-steppes-v1');
+    expect(published[0]?.generators?.map((g) => g.id)).toContain('bioluminescent-fjords-v1');
+    expect(published[0]?.generators?.map((g) => g.id)).toContain('redwood-calderas-v1');
     expect(published[0]?.generators?.length).toBe(listWorldGenerators().length);
-    expect(published[0]?.generators?.length).toBeGreaterThanOrEqual(24);
+    expect(published[0]?.generators?.length).toBeGreaterThanOrEqual(26);
     expect(resolveLiveWorldLabGenerators().map((g) => g.id)).toEqual(
       expect.arrayContaining(listWorldGenerators().map((g) => g.id)),
     );
     const liveIds = new Set(listWorldGenerators().map((g) => g.id));
     const showcaseGens = new Set(WORLD_LAB_SHOWCASE_CARDS.map((c) => c.generator));
-    expect(showcaseGens.size).toBeGreaterThanOrEqual(24);
+    expect(showcaseGens.size).toBeGreaterThanOrEqual(26);
     for (const genId of showcaseGens) {
       expect(liveIds.has(genId)).toBe(true);
     }
@@ -95,6 +97,8 @@ describe('attachWorldLab lifecycle & navigation', () => {
       'limestone-cenotes-v1',
       'mangrove-deltas-v1',
       'obsidian-steppes-v1',
+      'bioluminescent-fjords-v1',
+      'redwood-calderas-v1',
     ]) {
       expect(showcaseGens.has(added)).toBe(true);
     }
