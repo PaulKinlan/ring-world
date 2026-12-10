@@ -66,6 +66,7 @@ export const M1_PANEL_IDS = [
   'controls-hint',
   'discovery-toast',
   'errors',
+  'help',
   'mobile-menu',
   'mode',
   'perf-hud',
