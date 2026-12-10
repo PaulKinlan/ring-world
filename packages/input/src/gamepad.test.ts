@@ -50,6 +50,23 @@ describe('shapeStick', () => {
     expect(out.x).toBeCloseTo(0.5);
     expect(out.y).toBe(0);
   });
+
+  it('stays finite for subnormal stick vectors with fractional exponents, normalizes -0, and guards null out', () => {
+    shapeStick(1e-320, 0, 0, 0.001, out);
+    expect(Number.isFinite(out.x)).toBe(true);
+    expect(Number.isFinite(out.y)).toBe(true);
+    expect(out.x).toBeGreaterThan(0);
+    expect(out.x).toBeLessThanOrEqual(1);
+    expect(Object.is(out.y, 0)).toBe(true);
+
+    shapeStick(-0, 1, 0.15, 1, out);
+    expect(Object.is(out.x, 0)).toBe(true);
+    expect(out.y).toBeCloseTo(1);
+
+    expect(() =>
+      shapeStick(0.5, 0.5, 0.15, 1, null as unknown as { x: number; y: number }),
+    ).not.toThrow();
+  });
 });
 
 describe('padCode', () => {

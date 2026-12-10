@@ -39,7 +39,7 @@ export function createWheelLimiter(
       ? maxRatePxPerMs
       : WHEEL_MAX_RATE_PX_PER_MS;
   let net = 0;
-  let lastMs = -1;
+  let lastMs = Number.NaN;
 
   return {
     apply(deltaY: number, deltaMode: number, timeMs: number): number {
@@ -57,7 +57,7 @@ export function createWheelLimiter(
       if (raw === 0) return 0;
 
       if (Number.isFinite(timeMs)) {
-        if (lastMs >= 0 && timeMs > lastMs) {
+        if (!Number.isNaN(lastMs) && timeMs > lastMs) {
           if (ratePxPerMs > 0) {
             const elapsed = timeMs - lastMs;
             const decay = Number.isFinite(elapsed)
@@ -67,17 +67,17 @@ export function createWheelLimiter(
             else if (net < 0) net = Math.min(0, net + decay);
           }
         }
-        if (lastMs < 0 || timeMs > lastMs) lastMs = timeMs;
+        if (Number.isNaN(lastMs) || timeMs > lastMs) lastMs = timeMs;
       }
 
       const next = Math.min(burstPx, Math.max(-burstPx, net + raw));
       const applied = next - net;
       net = next;
-      return applied;
+      return applied === 0 ? 0 : applied;
     },
     reset(): void {
       net = 0;
-      lastMs = -1;
+      lastMs = Number.NaN;
     },
   };
 }

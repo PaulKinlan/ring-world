@@ -212,17 +212,22 @@ export function startInput(
   buffer: SharedArrayBuffer | ArrayBuffer,
   opts: InputOptions,
 ): InputHandle {
-  if (buffer.byteLength < INPUT_SNAPSHOT_BYTES) {
+  if (
+    !buffer ||
+    typeof buffer.byteLength !== 'number' ||
+    buffer.byteLength < INPUT_SNAPSHOT_BYTES
+  ) {
     throw new RangeError(
-      `input buffer needs ${INPUT_SNAPSHOT_BYTES} bytes, got ${buffer.byteLength}`,
+      `input buffer needs ${INPUT_SNAPSHOT_BYTES} bytes, got ${buffer?.byteLength ?? 0}`,
     );
   }
+  const safeOpts = opts && typeof opts === 'object' ? opts : ({} as InputOptions);
   const views = snapshotViews(buffer);
   const state: InputState = emptyInputState();
-  const onPublish = opts.onPublish;
-  const lockOnClick = opts.lockOnClick ?? true;
-  const lookRequiresLock = opts.lookRequiresLock ?? true;
-  const dragOpt = opts.dragLook === false ? null : (opts.dragLook ?? {});
+  const onPublish = safeOpts.onPublish;
+  const lockOnClick = safeOpts.lockOnClick ?? true;
+  const lookRequiresLock = safeOpts.lookRequiresLock ?? true;
+  const dragOpt = safeOpts.dragLook === false ? null : (safeOpts.dragLook ?? {});
   const dragLookEnabled = dragOpt !== null && (dragOpt.enabled ?? true);
   const dragThresholdPx = nonNegFiniteOr(dragOpt?.thresholdPx, 4);
   const dragSensitivity = nonNegFiniteOr(dragOpt?.sensitivity, 1);
@@ -230,7 +235,7 @@ export function startInput(
   const win = doc?.defaultView ?? window;
   const isTargetLocked = (): boolean => Boolean(doc && doc.pointerLockElement === target);
 
-  let map = compileBindings(opts.bindings);
+  let map = compileBindings(safeOpts.bindings);
   /** Codes currently down. A code counts once however many times keydown repeats. */
   const held = new Set<string>();
   /** How many held codes drive each action. */
@@ -247,7 +252,7 @@ export function startInput(
   let dragLastY = 0;
   let dragging = false;
 
-  const pad = opts.gamepad === false ? null : (opts.gamepad ?? {});
+  const pad = safeOpts.gamepad === false ? null : (safeOpts.gamepad ?? {});
   const deadZone = deadZoneOr(pad?.deadZone, 0.15);
   const lookSpeed = nonNegFiniteOr(pad?.lookSpeed, 1200);
   const lookCurve = positiveFiniteOr(pad?.lookCurve, 2);
@@ -262,7 +267,8 @@ export function startInput(
   const PAD_SPRINT_NEUTRAL_RELEASE_MS = 300;
   const nav = win.navigator;
   const getGamepads =
-    pad?.getGamepads ?? (() => (nav.getGamepads ? nav.getGamepads() : ([] as Gamepad[])));
+    pad?.getGamepads ??
+    (() => (typeof nav?.getGamepads === 'function' ? nav.getGamepads() : ([] as Gamepad[])));
   const readGamepads = (): ArrayLike<Gamepad | null> => {
     try {
       return getGamepads() ?? [];
@@ -283,7 +289,7 @@ export function startInput(
   let stopped = false;
 
   // Touch: one move thumb (left half) and one look thumb (right half), tracked by pointerId.
-  const touch = opts.touch === false ? null : (opts.touch ?? {});
+  const touch = safeOpts.touch === false ? null : (safeOpts.touch ?? {});
   const touchOn = touch !== null && (touch.enabled ?? true);
   const stickRadius =
     touch?.stickRadiusPx !== undefined && Number.isFinite(touch.stickRadiusPx)
@@ -320,7 +326,7 @@ export function startInput(
   const lookingListeners = new Set<(looking: boolean) => void>();
 
   // Keyboard look: integrated on animation frames only while a look key is held.
-  const keyLookSpeed = nonNegFiniteOr(opts.keyLookSpeed, 900);
+  const keyLookSpeed = nonNegFiniteOr(safeOpts.keyLookSpeed, 900);
   let keyLookRaf = 0;
   let keyLookLastMs = -1;
 
@@ -861,6 +867,10 @@ export function startInput(
   };
   const onDragMove = (e: PointerEvent): void => {
     if (stopped || e.pointerId !== dragPointerId || locked) return;
+    if (hasOpenDialog()) {
+      clearDrag(e.pointerId);
+      return;
+    }
     if (!Number.isFinite(e.clientX) || !Number.isFinite(e.clientY)) return;
     if (!dragging) {
       const totalX = e.clientX - dragStartX;
@@ -950,6 +960,15 @@ export function startInput(
     if (stopped) return;
     const id = e.pointerId;
     if (id !== leftId && id !== rightId) return;
+    if (hasOpenDialog()) {
+      if (id === leftId) {
+        endLeft();
+        publish(e.timeStamp);
+      } else {
+        endRight();
+      }
+      return;
+    }
     if (!Number.isFinite(e.clientX) || !Number.isFinite(e.clientY)) return;
     if (id === leftId) {
       updateStick(e.clientX, e.clientY);
@@ -1121,7 +1140,7 @@ export function startInput(
       }
     },
     setVirtualAction(action: VirtualAction, isDown: boolean, timeMs = performance.now()): void {
-      if (stopped) return;
+      if (stopped || typeof action !== 'string' || !Object.hasOwn(VIRTUAL_CODES, action)) return;
       const code = VIRTUAL_CODES[action];
       if (!code) return;
       if (isDown) press(code, timeMs);
