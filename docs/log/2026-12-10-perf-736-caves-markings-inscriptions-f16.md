@@ -29,6 +29,10 @@ Expanded Apple Metal 3 `shader-f16` coverage (with clean `f32` fallback, `0` lit
 - `node --experimental-strip-types tools/check/src/cli.ts`: `17/17` repo checks PASS (incl. `wgsl`).
 - `#8544` IP / `/Users/` scan: `0` hits across diff and log.
 
-## Real Apple Metal 3 Verification (`[gpu-lock]` pending)
+## Real Apple Metal 3 Verification (`apple · metal-3`, `shader-f16`)
 
-- Pending real Apple Metal 3 browser tests (`caves-lighting`, `world-markings`, `inscriptions`) + full `pnpm check` on `[gpu-lock]` turn.
+- Targeted real-WebGPU suites (`pnpm --filter @arcward/render exec vitest run --project chromium-isolated src/caves-lighting/pass.browser.test.ts src/world-markings/pass.browser.test.ts src/inscriptions/pass.browser.test.ts`): **`3/3` files, `7/7` tests PASS (`4.28 s`, `0` WebGPU validation errors):**
+  - `caves-lighting`: `f16=true, software=false`, `warm frame encode best=0.070 ms` (budget `<= 0.20 ms` laptop / `<= 0.35 ms` hero).
+  - `world-markings` (`64` visible decals, `adapter=hardware f16=true ts=true`): `1280x720(hifi)` **`p50=0.121 ms p95=0.126 ms`**, `1920x1080(hifi)` **`p50=0.188 ms p95=0.199 ms`**, `1280x720(m1)` **`p50=0.142 ms p95=0.147 ms`**, `1920x1080(m1)` **`p50=0.222 ms p95=0.230 ms`**.
+  - `inscriptions` (`64` glyph OBBs, `f16=true`): laptop `1920x1080` **`p50=0.1268 ms p95=0.1303 ms`**, hero `2560x1440` **`p50=0.1952 ms p95=0.2818 ms`**.
+- Merged latest `origin/main` (`8f401686a`) cleanly and verified full `pnpm install --frozen-lockfile --prefer-offline && pnpm check` on final pushed HEAD.
