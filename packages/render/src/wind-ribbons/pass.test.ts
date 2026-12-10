@@ -1,4 +1,5 @@
 // Node unit tests for 3D atmospheric wind-streamline & ridge-lift ribbons (`?flags=wind-ribbons`).
+import { readFileSync } from 'node:fs';
 import { type FrameContext, floorMod, PASS_ORDER, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it, vi } from 'vitest';
@@ -8,12 +9,14 @@ import { isOneillWindowStrip } from '../sky/oneill.ts';
 import {
   buildWindRibbonsShaderWgsl,
   createWindRibbonsPass,
+  WIND_RIBBONS_SHADER_F16_WGSL,
   WIND_RIBBONS_SHADER_WGSL,
   type WindRibbonsFrameContext,
   flag as windRibbonsFlag,
 } from './pass.ts';
 import {
   createWindRibbonsPackScratch,
+  isWindRibbonsPosInOneillWindow,
   packWindRibbonsInto,
   resolveWindVector,
   WIND_RIBBON_INSTANCE_FLOATS,
@@ -22,7 +25,9 @@ import {
   WIND_RIBBONS_FLAG,
   WIND_RIBBONS_MAX_VISIBLE,
   WIND_RIBBONS_PASS_ORDER,
+  windRibbonsOneillBandPairCount,
   windRibbonsSkipReason,
+  wrapWindRibbonsAbsS,
 } from './placement.ts';
 
 function makeBandedOneillRing(): RingSpec {
@@ -183,6 +188,11 @@ describe('WindRibbonsPass placement, skip gates, Option B exclusion & lifecycle 
 
   it('compiles clean WGSL (zero pow(), f16/f32 variants), coalesces into sharedColorPass, freezes reducedMotion, and guards stale init', async () => {
     expect(WIND_RIBBONS_SHADER_WGSL).not.toMatch(/\bpow\s*\(/);
+    expect(WIND_RIBBONS_SHADER_F16_WGSL).toBe(buildWindRibbonsShaderWgsl(true));
+    const rawWgsl = readFileSync(new URL('./wind-ribbons.wgsl', import.meta.url), 'utf8');
+    expect(rawWgsl).not.toMatch(/\bdiscard\b/);
+    expect(rawWgsl).toContain('fn clampWindRibbonsHdr(');
+    expect(rawWgsl).not.toMatch(/\b([a-zA-Z_]\w*)\s*==\s*\1\b/);
     expect(buildWindRibbonsShaderWgsl(false)).toContain('alias wrf16 = f32;');
     expect(buildWindRibbonsShaderWgsl(true)).toContain('enable f16;');
     expect(buildWindRibbonsShaderWgsl(true)).toContain('alias wrf16 = f16;');
@@ -330,6 +340,88 @@ describe('WindRibbonsPass placement, skip gates, Option B exclusion & lifecycle 
     expect(pass.stats.drawCalls).toBe(0);
     expect(pass.stats.lastSkipReason).toBe('uninitialized');
 
+    pass.destroy();
+  });
+
+  it('normalizes Option B pairs, wraps extreme ts0 = 1e305, falls back f16 -> f32, supports viewless read-only-depth coalescing, and deduplicates steady-state GPU uploads to 0 bytes', async () => {
+    expect(windRibbonsOneillBandPairCount({ ends: 'rim', bands: 6 })).toBe(0);
+    expect(windRibbonsOneillBandPairCount({ ends: 'caps', bands: 1 })).toBe(0);
+    expect(windRibbonsOneillBandPairCount({ ends: 'caps', bands: 3 })).toBe(3);
+    expect(windRibbonsOneillBandPairCount({ ends: 'caps', bands: 6 })).toBe(3);
+    expect(windRibbonsOneillBandPairCount({ ends: 'caps', bands: 100 })).toBe(12);
+    expect(windRibbonsOneillBandPairCount({ ends: 'caps', generator: '  Oneill-Banded-V1 ' })).toBe(
+      3,
+    );
+    expect(
+      windRibbonsOneillBandPairCount({ ends: 'caps', bands: 1, generator: 'oneill-banded-v1' }),
+    ).toBe(0);
+
+    const defaultedCyl: RingSpec = {
+      ...makeBandedOneillRing(),
+      bands: undefined,
+      generator: '  oneill-banded-v1 ',
+    };
+    const wrappedExtreme = wrapWindRibbonsAbsS({ ts0: 1e305, s: 12.5 }, 20_480);
+    expect(Number.isFinite(wrappedExtreme)).toBe(true);
+    expect(wrappedExtreme).toBeGreaterThanOrEqual(0);
+    expect(wrappedExtreme).toBeLessThan(20_480);
+    expect(isWindRibbonsPosInOneillWindow(defaultedCyl, { ts0: 80, s: 0 }, 50)).toBe(true);
+    expect(isWindRibbonsPosInOneillWindow(defaultedCyl, { ts0: 26, s: 42 }, 50)).toBe(false);
+
+    // shader-f16 -> f32 compile fallback when f16 pipeline compilation rejects.
+    const writeBuffer = vi.fn();
+    let attempts = 0;
+    const fallbackDevice = {
+      features: { has: (f: string) => f === 'shader-f16' },
+      createBindGroupLayout: vi.fn(() => ({}) as GPUBindGroupLayout),
+      createPipelineLayout: vi.fn(() => ({}) as GPUPipelineLayout),
+      createShaderModule: vi.fn(() => ({}) as GPUShaderModule),
+      createRenderPipelineAsync: vi.fn(async () => {
+        attempts++;
+        if (attempts === 1) throw new Error('f16 unsupported');
+        return {} as GPURenderPipeline;
+      }),
+      createBindGroup: vi.fn(() => ({}) as GPUBindGroup),
+      createBuffer: vi.fn(() => ({ destroy: vi.fn() })),
+      queue: { writeBuffer },
+    } as unknown as GPUDevice;
+
+    const ring = debugRing();
+    const pass = createWindRibbonsPass({ reducedMotion: true, groundSampler: () => 20 });
+    await pass.init(fallbackDevice, ring);
+    expect(pass.stats.usedF16).toBe(false);
+    expect(attempts).toBe(2);
+
+    // Coalesced draw with hasReadOnlyDepth: true works without colorView, depthView, or ctx.encoder.
+    const sharedEncoder = {
+      setViewport: vi.fn(),
+      setScissorRect: vi.fn(),
+      setPipeline: vi.fn(),
+      setBindGroup: vi.fn(),
+      draw: vi.fn(),
+    } as unknown as GPURenderPassEncoder;
+    const roCtx = {
+      frameUniforms: {} as GPUBuffer,
+      width: 1280,
+      height: 720,
+      timeS: 10,
+      quality: 'high',
+      ring,
+      view: { ts0: 2, s: 12, u: 0, h: 65, yaw: 0, pitch: -0.1, fovRad: 1.2, timeS: 10 },
+      sharedColorPass: { encoder: sharedEncoder, hasDepth: false, hasReadOnlyDepth: true },
+    } as unknown as FrameContext;
+
+    pass.encode(roCtx);
+    expect(pass.stats.drawCalls).toBe(1);
+    expect(pass.stats.lastCoalesced).toBe(true);
+    expect(pass.stats.lastUploadedBytes).toBeGreaterThan(0);
+    const writesAfterFirst = writeBuffer.mock.calls.length;
+
+    // Repeated steady-state reducedMotion frame uploads 0 bytes even across large timeS jump.
+    pass.encode({ ...roCtx, timeS: 999 } as unknown as FrameContext);
+    expect(pass.stats.drawCalls).toBe(1);
+    expect(pass.stats.lastUploadedBytes).toBe(0);
+    expect(writeBuffer.mock.calls.length).toBe(writesAfterFirst);
     pass.destroy();
   });
 });

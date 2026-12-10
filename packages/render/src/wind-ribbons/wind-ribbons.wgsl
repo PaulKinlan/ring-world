@@ -43,6 +43,23 @@ const WR_PI: f32 = 3.14159265359;
 const WR_TAU: f32 = 6.28318530718;
 const WR_SEGMENTS: u32 = 12u;
 const WR_INV_SEGMENTS: f32 = 1.0 / 12.0;
+const WR_HDR_CAP: f32 = 2.4;
+
+fn clampWindRibbonsHdr(rgb: vec3<f32>) -> vec3<f32> {
+  // Metal-3-fast-math-safe ordered-comparison guard: maps NaN/negative -> 0, +Inf -> WR_HDR_CAP,
+  // and scales high luminance uniformly to preserve atmospheric wind-ribbon hue.
+  let ok = (rgb >= vec3<f32>(0.0)) & (rgb <= vec3<f32>(1e20));
+  let safeRgb = select(
+    select(vec3<f32>(0.0), vec3<f32>(WR_HDR_CAP), rgb > vec3<f32>(1e20)),
+    rgb,
+    ok,
+  );
+  let peak = max(safeRgb.x, max(safeRgb.y, safeRgb.z));
+  if (peak <= WR_HDR_CAP) {
+    return safeRgb;
+  }
+  return safeRgb * (WR_HDR_CAP / max(peak, 1e-5));
+}
 
 fn safeNormalizeWR(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
   let len2 = dot(v, v);
@@ -75,6 +92,14 @@ fn vs(
   @builtin(instance_index) instIdx: u32,
 ) -> VOut {
   let inst = ribbons[instIdx];
+  let fadeAlpha = inst.style.w;
+  var out: VOut;
+  if (!(fadeAlpha > 0.003) || !(fadeAlpha <= 1e20)) {
+    out.pos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+    out.uvRidgeFade = wrvec4(wrf16(0.0), wrf16(0.0), wrf16(0.0), wrf16(0.0));
+    out.animInfo = wrvec4(wrf16(0.0), wrf16(0.0), wrf16(0.0), wrf16(0.0));
+    return out;
+  }
   let seg = min(vertIdx / 6u, WR_SEGMENTS - 1u);
   let corner = vertIdx - seg * 6u;
 
@@ -115,12 +140,21 @@ fn vs(
   let sunDir = safeNormalizeWR(frame.sunDir.xyz, vec3<f32>(0.0, 0.0, 1.0));
   let viewDir = -toCam;
   let forwardScatter = 0.55 + 0.45 * clamp(dot(viewDir, sunDir), 0.0, 1.0);
-  let pulseSpeed = inst.misc.x / max(32.0, inst.anchorAndLen.w);
+  let pulseSpeed = clamp(inst.misc.x / max(32.0, inst.anchorAndLen.w), 0.0, 32.0);
 
-  var out: VOut;
   out.pos = frame.viewProj * vec4<f32>(worldPos, 1.0);
-  out.uvRidgeFade = wrvec4(wrf16(t), wrf16(side), wrf16(inst.style.z), wrf16(inst.style.w));
-  out.animInfo = wrvec4(wrf16(inst.style.y), wrf16(pulseSpeed), wrf16(forwardScatter), wrf16(0.0));
+  out.uvRidgeFade = wrvec4(
+    wrf16(t),
+    wrf16(side),
+    wrf16(clamp(inst.style.z, 0.0, 1.0)),
+    wrf16(clamp(fadeAlpha, 0.0, 1.0)),
+  );
+  out.animInfo = wrvec4(
+    wrf16(clamp(inst.style.y, 0.0, 1.0)),
+    wrf16(pulseSpeed),
+    wrf16(clamp(forwardScatter, 0.0, 2.0)),
+    wrf16(0.0),
+  );
   return out;
 }
 
@@ -135,7 +169,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let across = clamp(1.0 - v * v, 0.0, 1.0);
   let acrossSoft = across * across;
   if (acrossSoft <= 0.005) {
-    discard;
+    return vec4<f32>(0.0);
   }
 
   // Tapered head/tail envelope + animated traveling airflow highlight pulse.
@@ -148,21 +182,48 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let pulseHead = smoothstep(0.18, 0.72, pulsePhase) * (1.0 - smoothstep(0.76, 0.98, pulsePhase));
   let filament = 0.28 + 0.72 * pulseHead;
 
+  let maxAlpha = clamp(wr.params.z, 0.0, 1.0);
+  let densityGain = clamp(wr.params.w, 0.0, 2.0);
   let alpha = clamp(
-    acrossSoft * ends * filament * fadeAlpha * wr.params.z * wr.params.w,
+    acrossSoft * ends * filament * fadeAlpha * maxAlpha * densityGain,
     0.0,
-    wr.params.z,
+    maxAlpha,
   );
   if (alpha <= 0.003) {
-    discard;
+    return vec4<f32>(0.0);
   }
 
-  let sunVis = wr.params.y;
+  let sunVis = clamp(wr.params.y, 0.0, 1.0);
   let forwardScatter = f32(in.animInfo.z);
-  let dayTint = mix(wr.laminarColor.rgb, wr.ridgeColor.rgb, ridgeMix);
-  let sunLit = dayTint * (frame.sunColor.rgb * (sunVis * (0.82 + 0.48 * forwardScatter)));
-  let ambient = mix(wr.nightColor.rgb, dayTint * wr.laminarColor.w, sunVis);
-  let col = sunLit + ambient;
+  let lamOk = (wr.laminarColor.rgb >= vec3<f32>(0.0)) & (wr.laminarColor.rgb <= vec3<f32>(1e20));
+  let ridOk = (wr.ridgeColor.rgb >= vec3<f32>(0.0)) & (wr.ridgeColor.rgb <= vec3<f32>(1e20));
+  let nightOk = (wr.nightColor.rgb >= vec3<f32>(0.0)) & (wr.nightColor.rgb <= vec3<f32>(1e20));
+  let sunOk = (frame.sunColor.rgb >= vec3<f32>(0.0)) & (frame.sunColor.rgb <= vec3<f32>(1e20));
+  let safeLam = select(
+    vec3<f32>(0.88, 0.94, 1.0),
+    clamp(wr.laminarColor.rgb, vec3<f32>(0.0), vec3<f32>(16.0)),
+    lamOk,
+  );
+  let safeRid = select(
+    vec3<f32>(1.0, 0.90, 0.68),
+    clamp(wr.ridgeColor.rgb, vec3<f32>(0.0), vec3<f32>(16.0)),
+    ridOk,
+  );
+  let safeNight = select(
+    vec3<f32>(0.11, 0.16, 0.24),
+    clamp(wr.nightColor.rgb, vec3<f32>(0.0), vec3<f32>(16.0)),
+    nightOk,
+  );
+  let safeSun = select(
+    vec3<f32>(1.0, 0.95, 0.88),
+    clamp(frame.sunColor.rgb, vec3<f32>(0.0), vec3<f32>(16.0)),
+    sunOk,
+  );
+  let ambFloor = clamp(wr.laminarColor.w, 0.0, 2.0);
+  let dayTint = mix(safeLam, safeRid, clamp(ridgeMix, 0.0, 1.0));
+  let sunLit = dayTint * (safeSun * (sunVis * (0.82 + 0.48 * forwardScatter)));
+  let ambient = mix(safeNight, dayTint * ambFloor, sunVis);
+  let col = clampWindRibbonsHdr(sunLit + ambient);
 
   return vec4<f32>(col, alpha);
 }

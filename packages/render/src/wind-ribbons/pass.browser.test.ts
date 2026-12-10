@@ -166,7 +166,7 @@ describe('WindRibbonsPass (WebGPU)', () => {
     const shotT1 = await captureFrame(r);
     expect(diffPixels(shotT0.rgba, shotT1.rgba)).toBeGreaterThan(30);
 
-    // 3. reducedMotion = true freezes animation to exact 0-pixel diff across +60 s.
+    // 3. reducedMotion = true freezes animation to exact 0-pixel diff & 0-byte upload dedup across +60 s.
     pass.setReducedMotion(true);
     view.set({ ts0: 10, s: 16, u: 0, h: 62, yaw: 0, pitch: -0.05, fovRad: 1.2, timeS: 20 }, true);
     const frozenA = await captureFrame(r);
@@ -174,6 +174,7 @@ describe('WindRibbonsPass (WebGPU)', () => {
     const frozenB = await captureFrame(r);
     expect(countLitPixels(frozenA.rgba)).toBeGreaterThan(80);
     expect(diffPixels(frozenA.rgba, frozenB.rgba)).toBe(0);
+    expect(pass.stats.lastUploadedBytes).toBe(0);
     pass.setReducedMotion(false);
 
     // 4. Reversed-Z foreground occluder at depth = 0.5 blocks all distant ribbons (0 leaked pixels).
