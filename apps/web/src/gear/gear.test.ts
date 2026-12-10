@@ -1,3 +1,4 @@
+import type { RingPos, RingSpec } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { ringKey, ringSpecFromName } from '@arcward/ringspec';
 import {
@@ -10,14 +11,24 @@ import {
   type GearSnapshot,
   INVENTORY_HUD_EVENT,
 } from '@arcward/sim';
+import { listWorldGenerators } from '@arcward/worldgen';
 import { describe, expect, it } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
 import gearFlag from '../flags/gear.ts';
 import { allFlags } from '../skeleton/flags.ts';
 import {
+  classifyGearBeaconAnchor,
   createGearBridge,
   GEAR_BEACON_DEPLOYED_EVENT,
+  GEAR_BIOME_TUNINGS,
+  GEAR_TUNING_GENERATORS,
+  GEAR_V3_CSS,
+  GEAR_V3_STYLE_ID,
   isGearPosOnOptionBWindow,
+  resolveGearBiomeTuning,
+  resolveGearOptionBPairCount,
+  resolveGearOptionBStripCount,
+  shouldCloseGearOnEscape,
   shouldIgnoreGearHotkey,
   shouldIgnoreVisorHotkey,
 } from './bridge.ts';
@@ -602,5 +613,192 @@ describe('web-gear-flag (#1472)', () => {
     expect(deployedEv).toBeTruthy();
 
     ctrl.stop();
+  });
+
+  it('enforces defaulted oneill-banded-v1 (omitted bands), multi-tile absS(pos) & seam guard on shelter beacons (#5220)', () => {
+    const base = ringSpecFromName('island-three').spec;
+    const { bands: _omit, ...withoutBands } = base;
+    const oneillDefaulted: RingSpec = {
+      ...withoutBands,
+      ends: 'caps',
+      circumferenceM: 20_480,
+      radiusM: 3_259,
+      widthM: 32_000,
+      generator: 'oneill-banded-v1',
+    };
+    const oneillOptionA: RingSpec = {
+      ...withoutBands,
+      ends: 'caps',
+      bands: 1,
+      circumferenceM: 20_480,
+      radiusM: 3_259,
+      widthM: 32_000,
+      generator: 'oneill-habitat-v1',
+    };
+
+    expect(resolveGearOptionBStripCount(oneillDefaulted)).toBe(6);
+    expect(resolveGearOptionBPairCount(oneillDefaulted)).toBe(3);
+    expect(resolveGearOptionBStripCount(oneillOptionA)).toBe(0);
+    expect(resolveGearOptionBPairCount(oneillOptionA)).toBe(0);
+
+    // Multi-tile ts0 > 100 glass window bay on pair #2
+    const glassAbsS = oneillDefaulted.circumferenceM * (1.72 / 3);
+    const glassPos: RingPos = {
+      ts0: Math.floor(glassAbsS / 64),
+      s: glassAbsS % 64,
+      u: 140,
+      h: -8,
+    };
+    expect(glassPos.ts0).toBeGreaterThan(100);
+    expect(isGearPosOnOptionBWindow(oneillDefaulted, glassPos)).toBe(true);
+    const glassAnchor = classifyGearBeaconAnchor(oneillDefaulted, glassPos);
+    expect(glassAnchor.optionBPairs).toBe(3);
+    expect(glassAnchor.onOptionBWindow).toBe(true);
+    expect(glassAnchor.anchorLabel).toContain('Glass Bay Protected (3L+3W)');
+
+    // Strip seam margin (1.5% near land-strip boundary) also protected
+    const stripW = oneillDefaulted.circumferenceM / 6;
+    const seamAbsS = stripW - stripW * 0.005;
+    const seamPos: RingPos = { ts0: Math.floor(seamAbsS / 64), s: seamAbsS % 64, u: 0, h: 10 };
+    expect(isGearPosOnOptionBWindow(oneillDefaulted, seamPos)).toBe(true);
+
+    // Solid Land Strip #2 center is safe
+    const landAbsS = oneillDefaulted.circumferenceM * (1.25 / 3);
+    const landPos: RingPos = { ts0: Math.floor(landAbsS / 64), s: landAbsS % 64, u: 140, h: 12 };
+    expect(isGearPosOnOptionBWindow(oneillDefaulted, landPos)).toBe(false);
+    const landAnchor = classifyGearBeaconAnchor(oneillDefaulted, landPos);
+    expect(landAnchor.onOptionBWindow).toBe(false);
+    expect(landAnchor.landStripIndex).toBe(2);
+    expect(landAnchor.anchorLabel).toContain('Land Strip 2/3 Beacon Ready');
+
+    // Option A cylinder is never blocked
+    expect(isGearPosOnOptionBWindow(oneillOptionA, glassPos)).toBe(false);
+    expect(classifyGearBeaconAnchor(oneillOptionA, glassPos).anchorLabel).toContain('Option A');
+  });
+
+  it('provides 26 curated generator cloak/torch/beacon tunings (>= 24 live + 2 upcoming) plus future fallback (#5220)', () => {
+    const live = listWorldGenerators();
+    expect(live.length).toBeGreaterThanOrEqual(24);
+    expect(GEAR_TUNING_GENERATORS.length).toBeGreaterThanOrEqual(26);
+
+    for (const gen of live) {
+      const tuning = resolveGearBiomeTuning({ generator: gen.id });
+      expect(tuning.generator).toBe(gen.id);
+      expect(tuning.biomeName.length).toBeGreaterThan(2);
+      expect(tuning.beaconWarmthRadiusM).toBeGreaterThanOrEqual(28);
+      expect(tuning.fieldNote.length).toBeGreaterThan(12);
+    }
+
+    for (const slug of [
+      'sea-stacks-v1',
+      'limestone-cenotes-v1',
+      'mangrove-deltas-v1',
+      'obsidian-steppes-v1',
+      'bioluminescent-fjords-v1',
+      'redwood-calderas-v1',
+      'oneill-banded-v1',
+    ]) {
+      expect(GEAR_BIOME_TUNINGS[slug]).toBeDefined();
+    }
+
+    const future = resolveGearBiomeTuning({ generator: 'crystal-caverns-v9' });
+    expect(future.generator).toBe('crystal-caverns-v9');
+    expect(future.biomeName).toBe('Crystal Caverns');
+    expect(future.fieldNote).toContain('Crystal Caverns');
+  });
+
+  it('guards Clean View (body.aw-clean), IME 229, NO_ACTIVE_DOC Escape, stacked modal & forced-colors CSS hygiene (#5220)', () => {
+    const cleanBodyDoc = {
+      activeElement: null,
+      documentElement: { classList: { contains: () => false } },
+      body: { classList: { contains: (c: string) => c === 'aw-clean' } },
+      querySelector: () => null,
+      querySelectorAll: () => [],
+    } as unknown as Document;
+
+    const normalDoc = {
+      activeElement: null,
+      documentElement: { classList: { contains: () => false } },
+      body: { classList: { contains: () => false } },
+      querySelector: () => null,
+      querySelectorAll: () => [],
+    } as unknown as Document;
+
+    const shiftG = {
+      code: 'KeyG',
+      key: 'G',
+      shiftKey: true,
+      ctrlKey: false,
+      metaKey: false,
+      altKey: false,
+      repeat: false,
+      defaultPrevented: false,
+      isComposing: false,
+      keyCode: 71,
+      target: null,
+    } as unknown as KeyboardEvent;
+
+    const escEv = {
+      code: 'Escape',
+      key: 'Escape',
+      shiftKey: false,
+      ctrlKey: false,
+      metaKey: false,
+      altKey: false,
+      repeat: false,
+      defaultPrevented: false,
+      isComposing: false,
+      keyCode: 27,
+      target: null,
+    } as unknown as KeyboardEvent;
+
+    expect(shouldIgnoreGearHotkey(shiftG, normalDoc)).toBe(false);
+    expect(shouldIgnoreGearHotkey(shiftG, cleanBodyDoc)).toBe(true);
+    expect(
+      shouldIgnoreVisorHotkey(
+        { ...shiftG, code: 'KeyV', key: 'V' } as unknown as KeyboardEvent,
+        cleanBodyDoc,
+      ),
+    ).toBe(true);
+
+    // Escape guards
+    expect(shouldCloseGearOnEscape(escEv, normalDoc, false)).toBe(false);
+    expect(shouldCloseGearOnEscape(escEv, normalDoc, true)).toBe(true);
+    expect(shouldCloseGearOnEscape(escEv, cleanBodyDoc, true)).toBe(false);
+    expect(
+      shouldCloseGearOnEscape(
+        { ...escEv, keyCode: 229 } as unknown as KeyboardEvent,
+        normalDoc,
+        true,
+      ),
+    ).toBe(false);
+    expect(
+      shouldCloseGearOnEscape(
+        { ...escEv, target: { tagName: 'INPUT', type: 'text' } } as unknown as KeyboardEvent,
+        normalDoc,
+        true,
+      ),
+    ).toBe(false);
+
+    // Higher stacked foreign <dialog open> blocks Escape from closing gear underneath
+    const ownDlg = { tagName: 'DIALOG' } as unknown as Element;
+    const foreignDlg = { tagName: 'DIALOG' } as unknown as Element;
+    const stackedDoc = {
+      activeElement: null,
+      documentElement: { classList: { contains: () => false } },
+      body: { classList: { contains: () => false } },
+      querySelector: (sel: string) => (sel === 'dialog.aw-gear-dialog[open]' ? ownDlg : null),
+      querySelectorAll: (sel: string) => (sel === 'dialog[open]' ? [ownDlg, foreignDlg] : []),
+    } as unknown as Document;
+    expect(shouldCloseGearOnEscape(escEv, stackedDoc, true)).toBe(false);
+
+    // CSS hygiene: zero !important, 4-selector Clean View, forced-colors Canvas/CanvasText/Highlight
+    expect(GEAR_V3_STYLE_ID).toBe('aw-gear-v3-styles');
+    expect(GEAR_V3_CSS).not.toContain('!important');
+    expect(GEAR_V3_CSS).toContain('html.aw-clean');
+    expect(GEAR_V3_CSS).toContain('body.aw-clean');
+    expect(GEAR_V3_CSS).toContain('@media (forced-colors: active)');
+    expect(GEAR_V3_CSS).toContain('CanvasText');
+    expect(GEAR_V3_CSS).toContain('Highlight');
   });
 });
