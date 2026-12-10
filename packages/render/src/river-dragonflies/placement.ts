@@ -13,6 +13,36 @@
 import { floorMod, PASS_ORDER, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightRaw } from '../terrain/synthetic.ts';
+import {
+  createRiverDragonfliesWasmViews,
+  isRiverDragonfliesTsFallbackForced,
+  RD_F64_ACTUAL_CELL_S,
+  RD_F64_CELL_M,
+  RD_F64_CIRC_M,
+  RD_F64_INV_TWO_STEP,
+  RD_F64_SPAWN_THRESH,
+  RD_F64_U_LIMIT,
+  RD_I32_CAM_CELL_S,
+  RD_I32_CAM_CELL_U,
+  RD_I32_CELLS_AROUND,
+  RD_I32_MAX_PER_CELL,
+  RD_I32_PAIRS,
+  RD_I32_SEED_HI,
+  RD_I32_SEED_LO,
+  RD_PROP_DART_DIR_S,
+  RD_PROP_DART_DIR_U,
+  RD_PROP_DART_FREQ_HZ,
+  RD_PROP_DART_SPAN,
+  RD_PROP_HOVER_H,
+  RD_PROP_PALETTE_MIX,
+  RD_PROP_PHASE,
+  RD_PROP_WINGSPAN,
+  RIVER_DRAGONFLIES_WASM_MAX_CANDIDATES,
+  RIVER_DRAGONFLIES_WASM_MAX_INSTANCES,
+  RIVER_DRAGONFLIES_WASM_MAX_RECORDS,
+  RIVER_DRAGONFLIES_WASM_PROP_F64S,
+  type RiverDragonfliesWasmViews,
+} from './wasm/runtime.ts';
 
 /** Feature flag gating sunlit wetland & riverbank iridescent dragonfly darters. */
 export const RIVER_DRAGONFLIES_FLAG = 'river-dragonflies';
@@ -227,6 +257,8 @@ export interface RiverDragonfliesScratch {
   /** Preallocated index arrays for zero-alloc distance selection. */
   readonly sortIdx: Int32Array;
   readonly sortDistSq: Float32Array;
+  /** WASM linear-memory / TS-fallback buffer views. */
+  readonly wasmViews: RiverDragonfliesWasmViews;
   /** Preallocated return slot so packRiverDragonfliesInto performs 0 heap allocations. */
   readonly result: PackRiverDragonfliesResult;
   cacheSeed: bigint | number;
@@ -245,7 +277,335 @@ export interface RiverDragonfliesScratch {
   cacheGroundCond: string;
 }
 
+function isWindowStripByPairs(circM: number, pairs: number, absSM: number): boolean {
+  if (pairs <= 0 || !Number.isFinite(circM) || circM <= 0) return false;
+  const sNorm = floorMod(absSM, circM) / circM;
+  const margin = ONEILL_WINDOW_MARGIN_FRAC / pairs;
+  const checkStrip = (sn: number): boolean => {
+    const f = floorMod(sn, 1);
+    const p = floorMod(f * pairs, 1);
+    return p >= 0.5;
+  };
+  return (
+    checkStrip(sNorm) ||
+    checkStrip(floorMod(sNorm - margin, 1)) ||
+    checkStrip(floorMod(sNorm + margin, 1))
+  );
+}
+
+function cosSmall(x: number): number {
+  const x2 = x * x;
+  return (
+    1.0 +
+    x2 *
+      (-0.5 +
+        x2 *
+          (0.041666666666666664 +
+            x2 *
+              (-0.001388888888888889 + x2 * (0.0000248015873015873 + x2 * -2.755731922398589e-7))))
+  );
+}
+
+function sinSmall(x: number): number {
+  const x2 = x * x;
+  return (
+    x *
+    (1.0 +
+      x2 *
+        (-0.16666666666666666 +
+          x2 *
+            (0.008333333333333333 +
+              x2 *
+                (-0.0001984126984126984 +
+                  x2 * (0.0000027557319223985893 + x2 * -2.505210838544172e-8)))))
+  );
+}
+
+function prepDragonflyCellsTs(v: RiverDragonfliesWasmViews): number {
+  const iv = v.cfgI32;
+  const fv = v.cfgF64;
+  const cellsAround = iv[RD_I32_CELLS_AROUND] ?? 0;
+  const camCellS = iv[RD_I32_CAM_CELL_S] ?? 0;
+  const camCellU = iv[RD_I32_CAM_CELL_U] ?? 0;
+  const seedLo = BigInt((iv[RD_I32_SEED_LO] ?? 0) >>> 0);
+  const seedHi = BigInt((iv[RD_I32_SEED_HI] ?? 0) >>> 0);
+  const pairs = iv[RD_I32_PAIRS] ?? 0;
+  const maxPerCell = iv[RD_I32_MAX_PER_CELL] ?? 0;
+
+  const actualCellS = fv[RD_F64_ACTUAL_CELL_S] ?? 0;
+  const cellM = fv[RD_F64_CELL_M] ?? 0;
+  const circM = fv[RD_F64_CIRC_M] ?? 0;
+  const uLimit = fv[RD_F64_U_LIMIT] ?? 0;
+  const spawnThreshold = fv[RD_F64_SPAWN_THRESH] ?? 0;
+
+  if (
+    cellsAround <= 0 ||
+    maxPerCell < 2 ||
+    !Number.isFinite(actualCellS) ||
+    actualCellS <= 0 ||
+    !Number.isFinite(cellM) ||
+    cellM <= 0 ||
+    !Number.isFinite(circM) ||
+    circM <= 0
+  ) {
+    return 0;
+  }
+
+  const seed64 = seedLo | (seedHi << 32n);
+  const seedBig = (seed64 * 0x5851f42d4c957f2dn) & MASK64;
+  const r = RIVER_DRAGONFLIES_CELL_RADIUS;
+  let candCount = 0;
+
+  for (let ringDist = 0; ringDist <= r; ringDist++) {
+    for (let dcu = -ringDist; dcu <= ringDist; dcu++) {
+      for (let dcs = -ringDist; dcs <= ringDist; dcs++) {
+        if (Math.max(Math.abs(dcs), Math.abs(dcu)) !== ringDist) continue;
+        if (dcs * dcs + dcu * dcu > (r + 0.5) * (r + 0.5)) continue;
+        if (candCount >= RIVER_DRAGONFLIES_WASM_MAX_CANDIDATES) continue;
+
+        const cu = camCellU + dcu;
+        const cellCenterU = (cu + 0.5) * cellM;
+        if (Math.abs(cellCenterU) > uLimit) continue;
+
+        const cs = floorMod(camCellS + dcs, cellsAround);
+        const cellCenterS = (cs + 0.5) * actualCellS;
+        if (isWindowStripByPairs(circM, pairs, cellCenterS)) continue;
+
+        const hCell = mix64(
+          seedBig ^
+            (BigInt(cs) * 0x9e3779b185ebca87n) ^
+            (BigInt(cu + 0x400000) * 0xc2b2ae3d27d4eb4fn),
+        );
+        if (u01(hCell) > spawnThreshold) continue;
+
+        v.candCellS[candCount] = cellCenterS;
+        v.candCellU[candCount] = cellCenterU;
+        v.candHCell[candCount] = hCell;
+        v.candCountIn[candCount] = 2 + Math.floor(u01(mix64(hCell ^ 0x41n)) * (maxPerCell - 1));
+        candCount++;
+      }
+    }
+  }
+  return candCount;
+}
+
+function evalDragonflyCellTs(
+  v: RiverDragonfliesWasmViews,
+  candIdx: number,
+  hC: number,
+  hSP: number,
+  hSM: number,
+  hUP: number,
+  hUM: number,
+  recordCount: number,
+): number {
+  let count = Math.max(0, Math.min(recordCount, RIVER_DRAGONFLIES_WASM_MAX_RECORDS));
+  if (count >= RIVER_DRAGONFLIES_WASM_MAX_RECORDS) return RIVER_DRAGONFLIES_WASM_MAX_RECORDS;
+  if (candIdx < 0 || candIdx >= RIVER_DRAGONFLIES_WASM_MAX_CANDIDATES) return count;
+
+  if (!Number.isFinite(hC) || hC < RIVER_DRAGONFLIES_MIN_H_M || hC > RIVER_DRAGONFLIES_MAX_H_M) {
+    return count;
+  }
+  if (
+    !Number.isFinite(hSP) ||
+    !Number.isFinite(hSM) ||
+    !Number.isFinite(hUP) ||
+    !Number.isFinite(hUM)
+  ) {
+    return count;
+  }
+
+  const minH = Math.min(hC, hSP, hSM, hUP, hUM);
+  const maxH = Math.max(hC, hSP, hSM, hUP, hUM);
+  if (minH > 0.35 || maxH < 0.0) return count;
+
+  const pairs = v.cfgI32[RD_I32_PAIRS] ?? 0;
+  const actualCellS = v.cfgF64[RD_F64_ACTUAL_CELL_S] ?? 0;
+  const cellM = v.cfgF64[RD_F64_CELL_M] ?? 0;
+  const circM = v.cfgF64[RD_F64_CIRC_M] ?? 0;
+  const uLimit = v.cfgF64[RD_F64_U_LIMIT] ?? 0;
+  const invTwoStep = v.cfgF64[RD_F64_INV_TWO_STEP] ?? 0;
+  if (!Number.isFinite(circM) || circM <= 0) return count;
+
+  const cellCenterS = v.candCellS[candIdx] ?? 0;
+  const cellCenterU = v.candCellU[candIdx] ?? 0;
+  const hCell = v.candHCell[candIdx] ?? 0n;
+  const countIn = v.candCountIn[candIdx] ?? 0;
+  if (countIn <= 0) return count;
+
+  const gradS = (hSP - hSM) * invTwoStep;
+  const gradU = (hUP - hUM) * invTwoStep;
+  const hi = Math.max(Math.abs(gradS), Math.abs(gradU));
+  const gradLen =
+    hi > 1e150
+      ? hi * Math.sqrt((gradS / hi) * (gradS / hi) + (gradU / hi) * (gradU / hi))
+      : Math.sqrt(gradS * gradS + gradU * gradU);
+  const baseTanS = gradLen > 1e-4 ? -gradU / gradLen : 1;
+  const baseTanU = gradLen > 1e-4 ? gradS / gradLen : 0;
+  const surfaceBase = Math.max(0, hC);
+
+  for (let b = 0; b < countIn && count < RIVER_DRAGONFLIES_WASM_MAX_RECORDS; b++) {
+    const hB = mix64(hCell ^ (BigInt(b + 1) * 0x94d049bb133111ebn));
+    const offS = (u01(mix64(hB ^ 0x01n)) - 0.5) * actualCellS * 0.78;
+    const offU = (u01(mix64(hB ^ 0x02n)) - 0.5) * cellM * 0.78;
+    const bugS = floorMod(cellCenterS + offS, circM);
+    const bugU = cellCenterU + offU;
+    if (Math.abs(bugU) > uLimit) continue;
+
+    const dartSpan = 2.0 + u01(mix64(hB ^ 0x03n)) * 3.2;
+    if (
+      isWindowStripByPairs(circM, pairs, bugS) ||
+      isWindowStripByPairs(circM, pairs, floorMod(bugS + dartSpan, circM)) ||
+      isWindowStripByPairs(circM, pairs, floorMod(bugS - dartSpan, circM))
+    ) {
+      continue;
+    }
+
+    const jitterAng = (u01(mix64(hB ^ 0x04n)) - 0.5) * 0.9;
+    const ca = cosSmall(jitterAng);
+    const sa = sinSmall(jitterAng);
+    const dirS = baseTanS * ca - baseTanU * sa;
+    const dirU = baseTanS * sa + baseTanU * ca;
+    const liftM = 0.45 + u01(mix64(hB ^ 0x05n)) * 3.75;
+
+    v.recAbsS[count] = bugS;
+    v.recU[count] = bugU;
+    const pOff = count * RIVER_DRAGONFLIES_WASM_PROP_F64S;
+    v.recProps[pOff + RD_PROP_HOVER_H] = surfaceBase + liftM;
+    v.recProps[pOff + RD_PROP_DART_SPAN] = dartSpan;
+    v.recProps[pOff + RD_PROP_DART_DIR_S] = dirS;
+    v.recProps[pOff + RD_PROP_DART_DIR_U] = dirU;
+    v.recProps[pOff + RD_PROP_WINGSPAN] = 0.24 + u01(mix64(hB ^ 0x06n)) * 0.14;
+    v.recProps[pOff + RD_PROP_PHASE] = u01(mix64(hB ^ 0x07n));
+    v.recProps[pOff + RD_PROP_DART_FREQ_HZ] = 0.26 + u01(mix64(hB ^ 0x08n)) * 0.16;
+    v.recProps[pOff + RD_PROP_PALETTE_MIX] = u01(mix64(hB ^ 0x09n));
+    count++;
+  }
+  return count;
+}
+
+function packDragonflyInstancesTs(
+  v: RiverDragonfliesWasmViews,
+  recordCount: number,
+  camAbsS: number,
+  camU: number,
+  circM: number,
+  cap: number,
+  maxR: number,
+): number {
+  const safeCount = Math.max(0, Math.min(recordCount, RIVER_DRAGONFLIES_WASM_MAX_RECORDS));
+  const safeCap = Math.max(0, Math.min(cap, RIVER_DRAGONFLIES_WASM_MAX_INSTANCES));
+  if (
+    safeCount <= 0 ||
+    safeCap <= 0 ||
+    !Number.isFinite(circM) ||
+    circM <= 0 ||
+    !Number.isFinite(camAbsS) ||
+    !Number.isFinite(camU)
+  ) {
+    return 0;
+  }
+
+  const maxRSq = maxR * maxR;
+  let candidateCount = 0;
+  const sortIdx = v.sortIdx;
+  const sortDistSq = v.sortDistSq;
+
+  for (let i = 0; i < safeCount; i++) {
+    const absS = v.recAbsS[i] ?? 0;
+    const u = v.recU[i] ?? 0;
+    const ds = wrapDeltaS(camAbsS, absS, circM);
+    const du = u - camU;
+    const dSq = ds * ds + du * du;
+    if (dSq > maxRSq) continue;
+    sortIdx[candidateCount] = i;
+    sortDistSq[candidateCount] = dSq;
+    candidateCount++;
+  }
+
+  if (candidateCount === 0) return 0;
+
+  const visibleCount = Math.min(candidateCount, safeCap);
+  if (candidateCount > safeCap) {
+    for (let i = 0; i < visibleCount; i++) {
+      let best = i;
+      let bestD = sortDistSq[i] ?? Number.POSITIVE_INFINITY;
+      for (let j = i + 1; j < candidateCount; j++) {
+        const d = sortDistSq[j] ?? Number.POSITIVE_INFINITY;
+        if (d < bestD) {
+          bestD = d;
+          best = j;
+        }
+      }
+      if (best !== i) {
+        const ti = sortIdx[i] ?? 0;
+        sortIdx[i] = sortIdx[best] ?? 0;
+        sortIdx[best] = ti;
+        const td = sortDistSq[i] ?? 0;
+        sortDistSq[i] = bestD;
+        sortDistSq[best] = td;
+      }
+    }
+  }
+
+  const packed = v.packed;
+  const recProps = v.recProps;
+  for (let i = 0; i < visibleCount; i++) {
+    const idx = sortIdx[i] ?? 0;
+    const absS = v.recAbsS[idx] ?? 0;
+    const u = v.recU[idx] ?? 0;
+    const ds = wrapDeltaS(camAbsS, absS, circM);
+    const du = u - camU;
+    const dist = Math.sqrt(sortDistSq[i] ?? ds * ds + du * du);
+    const nearFade = smoothstep(1.0, 4.0, dist);
+    const farFade = 1.0 - smoothstep(maxR * 0.65, maxR, dist);
+    const distFade = nearFade * farFade;
+
+    const pOff = idx * RIVER_DRAGONFLIES_WASM_PROP_F64S;
+    const base = i * RIVER_DRAGONFLIES_INSTANCE_FLOATS;
+    packed[base] = ds;
+    packed[base + 1] = du;
+    packed[base + 2] = recProps[pOff + RD_PROP_HOVER_H] ?? 0;
+    packed[base + 3] = recProps[pOff + RD_PROP_DART_SPAN] ?? 0;
+    packed[base + 4] = recProps[pOff + RD_PROP_DART_DIR_S] ?? 0;
+    packed[base + 5] = recProps[pOff + RD_PROP_DART_DIR_U] ?? 0;
+    packed[base + 6] = recProps[pOff + RD_PROP_WINGSPAN] ?? 0;
+    packed[base + 7] = recProps[pOff + RD_PROP_PHASE] ?? 0;
+    packed[base + 8] = recProps[pOff + RD_PROP_DART_FREQ_HZ] ?? 0;
+    packed[base + 9] = recProps[pOff + RD_PROP_PALETTE_MIX] ?? 0;
+    packed[base + 10] = distFade;
+    packed[base + 11] = 0;
+  }
+  return visibleCount;
+}
+
+function syncRecordsPool(
+  records: RiverDragonflyRecord[],
+  v: RiverDragonfliesWasmViews,
+  recordCount: number,
+): void {
+  const recAbsS = v.recAbsS;
+  const recU = v.recU;
+  const recProps = v.recProps;
+  for (let i = 0; i < recordCount; i++) {
+    const rec = records[i];
+    if (!rec) break;
+    const pOff = i * RIVER_DRAGONFLIES_WASM_PROP_F64S;
+    rec.absS = recAbsS[i] ?? 0;
+    rec.u = recU[i] ?? 0;
+    rec.hoverHM = recProps[pOff + RD_PROP_HOVER_H] ?? 0;
+    rec.dartSpanM = recProps[pOff + RD_PROP_DART_SPAN] ?? 0;
+    rec.dartDirS = recProps[pOff + RD_PROP_DART_DIR_S] ?? 0;
+    rec.dartDirU = recProps[pOff + RD_PROP_DART_DIR_U] ?? 0;
+    rec.wingspanM = recProps[pOff + RD_PROP_WINGSPAN] ?? 0;
+    rec.phase = recProps[pOff + RD_PROP_PHASE] ?? 0;
+    rec.dartFreqHz = recProps[pOff + RD_PROP_DART_FREQ_HZ] ?? 0;
+    rec.paletteMix = recProps[pOff + RD_PROP_PALETTE_MIX] ?? 0;
+  }
+}
+
 export function createRiverDragonfliesScratch(): RiverDragonfliesScratch {
+  const wasmViews = createRiverDragonfliesWasmViews();
   const records: RiverDragonflyRecord[] = new Array(MAX_CACHED_DRAGONFLIES);
   for (let i = 0; i < MAX_CACHED_DRAGONFLIES; i++) {
     records[i] = {
@@ -262,7 +622,7 @@ export function createRiverDragonfliesScratch(): RiverDragonfliesScratch {
     };
   }
   return {
-    packed: new Float32Array(RIVER_DRAGONFLIES_MAX_INSTANCES * RIVER_DRAGONFLIES_INSTANCE_FLOATS),
+    packed: wasmViews.packed,
     records,
     recordCount: 0,
     cacheKey: '',
@@ -273,8 +633,9 @@ export function createRiverDragonfliesScratch(): RiverDragonfliesScratch {
     cacheCamGroundH: 0,
     cacheCamGroundValid: false,
     cacheValid: false,
-    sortIdx: new Int32Array(MAX_CACHED_DRAGONFLIES),
-    sortDistSq: new Float32Array(MAX_CACHED_DRAGONFLIES),
+    sortIdx: wasmViews.sortIdx,
+    sortDistSq: wasmViews.sortDistSq,
+    wasmViews,
     result: { visibleCount: 0, cacheHit: false, skipReason: 'none' },
     cacheSeed: 0,
     cacheCirc: Number.NaN,
@@ -415,6 +776,9 @@ export function packRiverDragonfliesInto(
     scratch.cacheCellS === camCellS &&
     scratch.cacheCellU === camCellU;
 
+  const v = scratch.wasmViews;
+  const useWasm = !isRiverDragonfliesTsFallbackForced();
+
   if (!cacheHit) {
     scratch.cacheSeed = ring.seed;
     scratch.cacheCirc = ring.circumferenceM;
@@ -430,137 +794,77 @@ export function packRiverDragonfliesInto(
 
     const halfWidthM = ring.widthM * 0.5;
     const uLimit = Math.max(0, halfWidthM - 24);
-    const seedBig = (BigInt.asUintN(64, ring.seed) * 0x5851f42d4c957f2dn) & MASK64;
+    const rawSeed = typeof ring.seed === 'bigint' ? ring.seed : BigInt(Math.trunc(ring.seed ?? 0));
+    const seed64 = BigInt.asUintN(64, rawSeed);
+    const seedLo = Number(seed64 & 0xffffffffn) >>> 0;
+    const seedHi = Number((seed64 >> 32n) & 0xffffffffn) >>> 0;
     const probeStep = 12.0;
     const invTwoStep = 1 / (2 * probeStep);
     const genId = ring.generator ?? 'ring-v1';
     const isWetlandRich = WETLAND_RICH_GENERATORS.has(genId) || genId === '';
     const spawnThreshold = isWetlandRich ? 0.82 : 0.66;
     const maxPerCell = isWetlandRich ? 4 : 3;
+    const pairs = windowBandPairCount(ring);
 
-    const r = RIVER_DRAGONFLIES_CELL_RADIUS;
-    for (
-      let ringDist = 0;
-      ringDist <= r && scratch.recordCount < MAX_CACHED_DRAGONFLIES;
-      ringDist++
-    ) {
-      for (
-        let dcu = -ringDist;
-        dcu <= ringDist && scratch.recordCount < MAX_CACHED_DRAGONFLIES;
-        dcu++
+    const iv = v.cfgI32;
+    const fv = v.cfgF64;
+    iv[RD_I32_CELLS_AROUND] = cellsAround;
+    iv[RD_I32_CAM_CELL_S] = camCellS;
+    iv[RD_I32_CAM_CELL_U] = camCellU;
+    iv[RD_I32_SEED_LO] = seedLo | 0;
+    iv[RD_I32_SEED_HI] = seedHi | 0;
+    iv[RD_I32_PAIRS] = pairs;
+    iv[RD_I32_MAX_PER_CELL] = maxPerCell;
+
+    fv[RD_F64_ACTUAL_CELL_S] = actualCellS;
+    fv[RD_F64_CELL_M] = RIVER_DRAGONFLIES_CELL_M;
+    fv[RD_F64_CIRC_M] = circumferenceM;
+    fv[RD_F64_U_LIMIT] = uLimit;
+    fv[RD_F64_SPAWN_THRESH] = spawnThreshold;
+    fv[RD_F64_INV_TWO_STEP] = invTwoStep;
+
+    const prepWasm = useWasm ? v.prepDragonflyCells : null;
+    const evalWasm = useWasm ? v.evalDragonflyCell : null;
+    const candCount = prepWasm !== null ? prepWasm() : prepDragonflyCellsTs(v);
+
+    const candCellS = v.candCellS;
+    const candCellU = v.candCellU;
+    let recordCount = 0;
+
+    for (let k = 0; k < candCount && recordCount < MAX_CACHED_DRAGONFLIES; k++) {
+      const cellCenterS = candCellS[k] ?? 0;
+      const cellCenterU = candCellU[k] ?? 0;
+
+      const hC = heightSampler(ring, cellCenterS, cellCenterU);
+      if (
+        !Number.isFinite(hC) ||
+        hC < RIVER_DRAGONFLIES_MIN_H_M ||
+        hC > RIVER_DRAGONFLIES_MAX_H_M
       ) {
-        for (
-          let dcs = -ringDist;
-          dcs <= ringDist && scratch.recordCount < MAX_CACHED_DRAGONFLIES;
-          dcs++
-        ) {
-          if (Math.max(Math.abs(dcs), Math.abs(dcu)) !== ringDist) continue;
-          if (dcs * dcs + dcu * dcu > (r + 0.5) * (r + 0.5)) continue;
-
-          const cu = camCellU + dcu;
-          const cellCenterU = (cu + 0.5) * RIVER_DRAGONFLIES_CELL_M;
-          if (Math.abs(cellCenterU) > uLimit) continue;
-
-          const cs = floorMod(camCellS + dcs, cellsAround);
-          const cellCenterS = (cs + 0.5) * actualCellS;
-          if (isRiverDragonfliesInOneillWindow(ring, cellCenterS)) continue;
-
-          const hCell = mix64(
-            seedBig ^
-              (BigInt(cs) * 0x9e3779b185ebca87n) ^
-              (BigInt(cu + 0x400000) * 0xc2b2ae3d27d4eb4fn),
-          );
-          if (u01(hCell) > spawnThreshold) continue;
-
-          const hC = heightSampler(ring, cellCenterS, cellCenterU);
-          if (
-            !Number.isFinite(hC) ||
-            hC < RIVER_DRAGONFLIES_MIN_H_M ||
-            hC > RIVER_DRAGONFLIES_MAX_H_M
-          ) {
-            continue;
-          }
-
-          const hSP = heightSampler(
-            ring,
-            floorMod(cellCenterS + probeStep, circumferenceM),
-            cellCenterU,
-          );
-          const hSM = heightSampler(
-            ring,
-            floorMod(cellCenterS - probeStep, circumferenceM),
-            cellCenterU,
-          );
-          const hUP = heightSampler(ring, cellCenterS, cellCenterU + probeStep);
-          const hUM = heightSampler(ring, cellCenterS, cellCenterU - probeStep);
-          if (
-            !Number.isFinite(hSP) ||
-            !Number.isFinite(hSM) ||
-            !Number.isFinite(hUP) ||
-            !Number.isFinite(hUM)
-          ) {
-            continue;
-          }
-
-          // Require genuine shoreline / wetland margin: adjacent water AND emergent bank.
-          const minH = Math.min(hC, hSP, hSM, hUP, hUM);
-          const maxH = Math.max(hC, hSP, hSM, hUP, hUM);
-          if (minH > 0.35 || maxH < 0.0) continue;
-
-          // Align dart direction tangent to the local shoreline contour.
-          const gradS = (hSP - hSM) * invTwoStep;
-          const gradU = (hUP - hUM) * invTwoStep;
-          const gradLen = Math.hypot(gradS, gradU);
-          const baseTanS = gradLen > 1e-4 ? -gradU / gradLen : 1;
-          const baseTanU = gradLen > 1e-4 ? gradS / gradLen : 0;
-
-          const countInCell = 2 + Math.floor(u01(mix64(hCell ^ 0x41n)) * (maxPerCell - 1));
-          const surfaceBase = Math.max(0, hC);
-
-          for (let b = 0; b < countInCell && scratch.recordCount < MAX_CACHED_DRAGONFLIES; b++) {
-            const hB = mix64(hCell ^ (BigInt(b + 1) * 0x94d049bb133111ebn));
-            const offS = (u01(mix64(hB ^ 0x01n)) - 0.5) * actualCellS * 0.78;
-            const offU = (u01(mix64(hB ^ 0x02n)) - 0.5) * RIVER_DRAGONFLIES_CELL_M * 0.78;
-            const bugS = floorMod(cellCenterS + offS, circumferenceM);
-            const bugU = cellCenterU + offU;
-            if (Math.abs(bugU) > uLimit) continue;
-
-            const dartSpan = 2.0 + u01(mix64(hB ^ 0x03n)) * 3.2; // 2.0..5.2 m sharp dart span
-            // Keep anchor AND darting patrol span strictly clear of O'Neill Option B glass strips.
-            if (
-              isRiverDragonfliesInOneillWindow(ring, bugS) ||
-              isRiverDragonfliesInOneillWindow(ring, floorMod(bugS + dartSpan, circumferenceM)) ||
-              isRiverDragonfliesInOneillWindow(ring, floorMod(bugS - dartSpan, circumferenceM))
-            ) {
-              continue;
-            }
-
-            // Slight angle variation around shoreline tangent
-            const jitterAng = (u01(mix64(hB ^ 0x04n)) - 0.5) * 0.9;
-            const ca = Math.cos(jitterAng);
-            const sa = Math.sin(jitterAng);
-            const dirS = baseTanS * ca - baseTanU * sa;
-            const dirU = baseTanS * sa + baseTanU * ca;
-
-            // Hover strictly 0.45..4.20 m above water/bank (+-0.15 m poise -> 0.3..4.5 m)
-            const liftM = 0.45 + u01(mix64(hB ^ 0x05n)) * 3.75;
-
-            const rec = scratch.records[scratch.recordCount++];
-            if (!rec) break;
-            rec.absS = bugS;
-            rec.u = bugU;
-            rec.hoverHM = surfaceBase + liftM;
-            rec.dartSpanM = dartSpan;
-            rec.dartDirS = dirS;
-            rec.dartDirU = dirU;
-            rec.wingspanM = 0.24 + u01(mix64(hB ^ 0x06n)) * 0.14;
-            rec.phase = u01(mix64(hB ^ 0x07n));
-            rec.dartFreqHz = 0.26 + u01(mix64(hB ^ 0x08n)) * 0.16;
-            rec.paletteMix = u01(mix64(hB ^ 0x09n));
-          }
-        }
+        continue;
       }
+
+      const hSP = heightSampler(
+        ring,
+        floorMod(cellCenterS + probeStep, circumferenceM),
+        cellCenterU,
+      );
+      const hSM = heightSampler(
+        ring,
+        floorMod(cellCenterS - probeStep, circumferenceM),
+        cellCenterU,
+      );
+      const hUP = heightSampler(ring, cellCenterS, cellCenterU + probeStep);
+      const hUM = heightSampler(ring, cellCenterS, cellCenterU - probeStep);
+
+      recordCount =
+        evalWasm !== null
+          ? evalWasm(k, hC, hSP, hSM, hUP, hUM, recordCount)
+          : evalDragonflyCellTs(v, k, hC, hSP, hSM, hUP, hUM, recordCount);
     }
+
+    syncRecordsPool(scratch.records, v, recordCount);
+    scratch.recordCount = recordCount;
   }
 
   if (scratch.recordCount === 0) {
@@ -568,78 +872,15 @@ export function packRiverDragonfliesInto(
   }
 
   const maxR = RIVER_DRAGONFLIES_MAX_RADIUS_M;
-  const maxRSq = maxR * maxR;
-  let candidateCount = 0;
-
-  for (let i = 0; i < scratch.recordCount; i++) {
-    const rec = scratch.records[i];
-    if (!rec) continue;
-    const ds = wrapDeltaS(camAbsS, rec.absS, circumferenceM);
-    const du = rec.u - camU;
-    const dSq = ds * ds + du * du;
-    if (dSq > maxRSq) continue;
-    scratch.sortIdx[candidateCount] = i;
-    scratch.sortDistSq[candidateCount] = dSq;
-    candidateCount++;
-  }
-
-  if (candidateCount === 0) {
-    return writePackResult(scratch, 0, cacheHit, 'no-riverbanks');
-  }
-
   const cap = RIVER_DRAGONFLIES_CAPS[quality];
-  const visibleCount = Math.min(candidateCount, cap);
+  const packWasm = useWasm ? v.packDragonflyInstances : null;
+  const visibleCount =
+    packWasm !== null
+      ? packWasm(scratch.recordCount, camAbsS, camU, circumferenceM, cap, maxR)
+      : packDragonflyInstancesTs(v, scratch.recordCount, camAbsS, camU, circumferenceM, cap, maxR);
 
-  if (candidateCount > cap) {
-    for (let i = 0; i < visibleCount; i++) {
-      let best = i;
-      let bestD = scratch.sortDistSq[i] ?? Number.POSITIVE_INFINITY;
-      for (let j = i + 1; j < candidateCount; j++) {
-        const d = scratch.sortDistSq[j] ?? Number.POSITIVE_INFINITY;
-        if (d < bestD) {
-          bestD = d;
-          best = j;
-        }
-      }
-      if (best !== i) {
-        const ti = scratch.sortIdx[i] ?? 0;
-        scratch.sortIdx[i] = scratch.sortIdx[best] ?? 0;
-        scratch.sortIdx[best] = ti;
-        const td = scratch.sortDistSq[i] ?? 0;
-        scratch.sortDistSq[i] = bestD;
-        scratch.sortDistSq[best] = td;
-      }
-    }
-  }
-
-  const packed = scratch.packed;
-  for (let i = 0; i < visibleCount; i++) {
-    const idx = scratch.sortIdx[i] ?? 0;
-    const rec = scratch.records[idx];
-    if (!rec) continue;
-    const ds = wrapDeltaS(camAbsS, rec.absS, circumferenceM);
-    const du = rec.u - camU;
-    const dist = Math.sqrt(scratch.sortDistSq[i] ?? ds * ds + du * du);
-    const nearFade = smoothstep(1.0, 4.0, dist);
-    const farFade = 1.0 - smoothstep(maxR * 0.65, maxR, dist);
-    const distFade = nearFade * farFade;
-
-    const base = i * RIVER_DRAGONFLIES_INSTANCE_FLOATS;
-    // vec4 posSpan: ds, du, hoverHM, dartSpanM
-    packed[base] = ds;
-    packed[base + 1] = du;
-    packed[base + 2] = rec.hoverHM;
-    packed[base + 3] = rec.dartSpanM;
-    // vec4 dirWing: dartDirS, dartDirU, wingspanM, phase
-    packed[base + 4] = rec.dartDirS;
-    packed[base + 5] = rec.dartDirU;
-    packed[base + 6] = rec.wingspanM;
-    packed[base + 7] = rec.phase;
-    // vec4 style: dartFreqHz, paletteMix, distFade, unused
-    packed[base + 8] = rec.dartFreqHz;
-    packed[base + 9] = rec.paletteMix;
-    packed[base + 10] = distFade;
-    packed[base + 11] = 0;
+  if (visibleCount <= 0) {
+    return writePackResult(scratch, 0, cacheHit, 'no-riverbanks');
   }
 
   return writePackResult(scratch, visibleCount, cacheHit, 'none');
