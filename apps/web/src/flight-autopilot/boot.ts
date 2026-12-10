@@ -430,6 +430,8 @@ body:has(.aw-ui.aw-clean) .aw-fa-host {
   .aw-fa-close,
   .aw-fa-card,
   .aw-fa-contour-badge,
+  .aw-fa-contour-badge[data-enabled="true"],
+  .aw-fa-contour-badge[data-enabled="false"],
   .aw-fa-corridor,
   .aw-fa-strip-badge,
   .aw-fa-strip-row,
