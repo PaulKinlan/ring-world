@@ -25,6 +25,7 @@ export * from './maglev-transit/public.ts';
 export * from './music/public.ts';
 export * from './obsidian-steppe/public.ts';
 export * from './redwood-canopy/public.ts';
+export * from './salar-saltflats/public.ts';
 export * from './shelter-hearth/public.ts';
 export * from './soaring-wind/public.ts';
 export * from './soundscape/public.ts';
