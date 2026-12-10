@@ -4,14 +4,22 @@ import { describe, expect, it } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
 import {
   attachLivePresence,
+  BUILDING_ENCLOSURE_EVENT,
+  buildAgentCliJoinCommand,
   buildSharedWorldInviteUrl,
   buildWorldModeToggleUrl,
+  COEXPLORER_ACTIVITY_EVENTS,
+  CRAFT_FLIGHT_ENVELOPE_EVENT,
   EXPLORER_AVATARS_EVENT,
+  FAUNA_CALL_EVENT,
   formatCoExplorerRoster,
   formatLivePresenceHealth,
+  isStrictCliRingKey,
   LIVE_PRESENCE_CSS,
   LIVE_PRESENCE_EVENT,
+  resolveStrictCliRingKey,
   shouldToggleLivePresencePill,
+  TRANSIT_RELAY_REPAIRED_EVENT,
 } from './boot.ts';
 import {
   createLivePresenceClient,
@@ -1024,10 +1032,177 @@ describe('web/live-presence — connection health (LinkQualityTracker) & determi
       distanceLabel: '120 m',
     });
 
-    // CSS hygiene checks (#5106 + forced-colors + reduced-motion)
+    // CSS hygiene checks (#5106 + forced-colors hover/disabled/focus + reduced-motion + zero !important)
     expect(LIVE_PRESENCE_CSS).not.toMatch(/\.aw-ui\s*\[hidden\]/);
+    expect(LIVE_PRESENCE_CSS).not.toContain('!important');
     expect(LIVE_PRESENCE_CSS).toContain('body:has(.aw-ui.aw-clean)');
+    expect(LIVE_PRESENCE_CSS).toContain('body.aw-clean');
     expect(LIVE_PRESENCE_CSS).toContain('prefers-reduced-motion: reduce');
     expect(LIVE_PRESENCE_CSS).toContain('forced-colors: active');
+    expect(LIVE_PRESENCE_CSS).toContain(':hover:not(:disabled)');
+    expect(LIVE_PRESENCE_CSS).toContain('GrayText');
+  });
+
+  it('tracks passive M3/M5/M6 co-explorer activity with doc->win deduplication, resets on ring swap & stop, and validates strict AI Agent CLI join commands', () => {
+    expect(isStrictCliRingKey('amber-hollow')).toBe(true);
+    expect(isStrictCliRingKey('island-three-banded')).toBe(true);
+    expect(isStrictCliRingKey('bad..slug')).toBe(false);
+    expect(isStrictCliRingKey('foo:bar')).toBe(false);
+    expect(isStrictCliRingKey('a/b')).toBe(false);
+    expect(isStrictCliRingKey('')).toBe(false);
+
+    // Pathname containing .. or : is strictly rejected with zero fallback to ringName.
+    expect(resolveStrictCliRingKey('/w/bad..slug', 'amber-hollow')).toBeNull();
+    expect(resolveStrictCliRingKey('/w/bad:key', 'amber-hollow')).toBeNull();
+    expect(resolveStrictCliRingKey('/w/amber-hollow', 'other-ring')).toBe('amber-hollow');
+    expect(resolveStrictCliRingKey('/', 'Island-Three')).toBe('island-three');
+
+    const oneillCmd = buildAgentCliJoinCommand({
+      origin: 'https://preview.arcward.app/',
+      pathname: '/w/island-three',
+      search: '?ends=caps&bands=6&gen=oneill-banded-v1',
+      ends: 'caps',
+      bands: 6,
+      generator: 'oneill-banded-v1',
+    });
+    expect(oneillCmd).toBe(
+      'node tools/mcp-explorer/src/cli.ts explore --url https://preview.arcward.app/mcp --ring island-three --agent explorer --steps 6 --leave-beacon --generator oneill-banded-v1 --ends caps --bands 6 --avoid-windows',
+    );
+    expect(
+      buildAgentCliJoinCommand({
+        origin: 'https://arcward.app',
+        pathname: '/w/evil..traversal',
+        ringName: 'amber-hollow',
+      }),
+    ).toBeNull();
+    expect(
+      buildAgentCliJoinCommand({
+        origin: 'https://arcward.app',
+        pathname: '/w/colon:injected',
+        ringName: 'amber-hollow',
+      }),
+    ).toBeNull();
+
+    // Passive doc->win deduplicated listeners + ring-swap reset + full stop() teardown.
+    const docListeners = new Map<string, Set<EventListener>>();
+    const winListeners = new Map<string, Set<EventListener>>();
+    const ringChangeCbs: ((update: AppRingUpdate) => void)[] = [];
+    const spec = ringSpecFromName('amber-hollow', presets.small).spec;
+
+    const stubDoc = {
+      addEventListener: (t: string, fn: EventListener) => {
+        let s = docListeners.get(t);
+        if (!s) {
+          s = new Set();
+          docListeners.set(t, s);
+        }
+        s.add(fn);
+      },
+      removeEventListener: (t: string, fn: EventListener) => {
+        docListeners.get(t)?.delete(fn);
+      },
+      dispatchEvent: () => true,
+      documentElement: { classList: { contains: () => false } },
+      body: null,
+      querySelector: () => null,
+    } as unknown as Document;
+
+    const stubWin = {
+      addEventListener: (t: string, fn: EventListener) => {
+        let s = winListeners.get(t);
+        if (!s) {
+          s = new Set();
+          winListeners.set(t, s);
+        }
+        s.add(fn);
+      },
+      removeEventListener: (t: string, fn: EventListener) => {
+        winListeners.get(t)?.delete(fn);
+      },
+    } as unknown as Window;
+
+    const app = {
+      spec,
+      readLiveView: () => ({
+        pos: { ts0: 0, s: 0, u: 0, h: 10 },
+        look: [0, 0] as [number, number],
+      }),
+      readCurrentView: () => null,
+      onRingChange: (cb: (update: AppRingUpdate) => void) => {
+        ringChangeCbs.push(cb);
+        return () => {
+          const idx = ringChangeCbs.indexOf(cb);
+          if (idx >= 0) ringChangeCbs.splice(idx, 1);
+        };
+      },
+    } as unknown as Pick<App, 'spec' | 'readLiveView' | 'readCurrentView' | 'onRingChange'>;
+
+    const ctrl = attachLivePresence(app, {
+      pathname: '/w/amber-hollow',
+      origin: 'https://arcward.app',
+      doc: stubDoc,
+      win: stubWin,
+      manualTickOnly: true,
+      nowMs: () => 50_000,
+    });
+
+    expect(ctrl.getAgentCliJoinCommand()).toContain('--ring amber-hollow');
+    expect(ctrl.getActivity().badges).toHaveLength(0);
+
+    // Emit the exact same event instance to both doc & win (simulating bubbling) -> deduplicated cleanly.
+    const shelterEv = new CustomEvent(BUILDING_ENCLOSURE_EVENT, {
+      detail: { enclosed: true, hearthLit: true, enclosure: 0.86 },
+    });
+    for (const fn of docListeners.get(BUILDING_ENCLOSURE_EVENT) ?? []) fn(shelterEv);
+    for (const fn of winListeners.get(BUILDING_ENCLOSURE_EVENT) ?? []) fn(shelterEv);
+    expect(ctrl.getActivity().sheltered?.label).toBe('Sheltered');
+    expect(ctrl.getActivity().sheltered?.detail).toContain('Hearth lit');
+
+    const faunaEv = new CustomEvent(FAUNA_CALL_EVENT, {
+      detail: { species: 'Sky-heron', distanceM: 180 },
+    });
+    for (const fn of docListeners.get(FAUNA_CALL_EVENT) ?? []) fn(faunaEv);
+    expect(ctrl.getActivity().wildlifeCall?.label).toBe('Wildlife Call');
+    expect(ctrl.getActivity().wildlifeCall?.detail).toContain('Sky-heron');
+
+    const relayEv = new CustomEvent(TRANSIT_RELAY_REPAIRED_EVENT, {
+      detail: { stationId: 'hub-03', stage: 'online' },
+    });
+    for (const fn of docListeners.get(TRANSIT_RELAY_REPAIRED_EVENT) ?? []) fn(relayEv);
+    expect(ctrl.getActivity().transitRelay?.label).toBe('Transit Relay');
+    expect(ctrl.getActivity().transitRelay?.detail).toContain('hub-03');
+
+    const craftEv = new CustomEvent(CRAFT_FLIGHT_ENVELOPE_EVENT, {
+      detail: { orbitalHandoffReady: true, rcsAuthority: 0.92, altitudeM: 32_500 },
+    });
+    for (const fn of winListeners.get(CRAFT_FLIGHT_ENVELOPE_EVENT) ?? []) fn(craftEv);
+    expect(ctrl.getActivity().orbitalAscent?.label).toBe('Orbital Ascent');
+    expect(ctrl.getActivity().orbitalAscent?.detail).toContain('Handoff ready');
+    expect(ctrl.getActivity().badges).toHaveLength(4);
+
+    // Leaving shelter & returning to low atmospheric flight clears those two badges.
+    const unenclosedEv = new CustomEvent(BUILDING_ENCLOSURE_EVENT, {
+      detail: { enclosed: false, hearthLit: false, enclosure: 0.1 },
+    });
+    for (const fn of docListeners.get(BUILDING_ENCLOSURE_EVENT) ?? []) fn(unenclosedEv);
+    const aeroEv = new CustomEvent(CRAFT_FLIGHT_ENVELOPE_EVENT, {
+      detail: { orbitalHandoffReady: false, rcsAuthority: 0.05, regime: 'aero', altitudeM: 120 },
+    });
+    for (const fn of docListeners.get(CRAFT_FLIGHT_ENVELOPE_EVENT) ?? []) fn(aeroEv);
+    expect(ctrl.getActivity().sheltered).toBeNull();
+    expect(ctrl.getActivity().orbitalAscent).toBeNull();
+    expect(ctrl.getActivity().badges).toHaveLength(2);
+
+    // Ring swap clears all M3/M5/M6 activity state cleanly.
+    const nextSpec = ringSpecFromName('brightwater', presets.small).spec;
+    for (const cb of ringChangeCbs) cb({ spec: nextSpec } as unknown as AppRingUpdate);
+    expect(ctrl.getActivity().badges).toHaveLength(0);
+
+    // stop() detaches ALL passive activity listeners from both doc and win.
+    ctrl.stop();
+    for (const eventName of COEXPLORER_ACTIVITY_EVENTS) {
+      expect(docListeners.get(eventName)?.size ?? 0).toBe(0);
+      expect(winListeners.get(eventName)?.size ?? 0).toBe(0);
+    }
   });
 });

@@ -9,6 +9,17 @@ import type { App, AppRingUpdate } from '../app.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import { isSharedWorldPathname } from '../shared-world/types.ts';
 import {
+  BUILDING_ENCLOSURE_EVENT,
+  COEXPLORER_ACTIVITY_EVENTS,
+  type CoExplorerActivityBadge,
+  type CoExplorerActivityKind,
+  type CoExplorerActivityState,
+  CRAFT_FLIGHT_ENVELOPE_EVENT,
+  createCoExplorerActivityTracker,
+  FAUNA_CALL_EVENT,
+  TRANSIT_RELAY_REPAIRED_EVENT,
+} from './activity.ts';
+import {
   createLivePresenceClient,
   type ExplorerAvatarsPayload,
   type LivePresenceClient,
@@ -18,11 +29,14 @@ import {
   type LocalExplorerSample,
 } from './client.ts';
 import {
+  buildAgentCliJoinCommand,
   buildSharedWorldInviteUrl,
   buildWorldModeToggleUrl,
   type CoExplorerRosterEntry,
   formatCoExplorerRoster,
   isSafeRelativeWorldUrl,
+  isStrictCliRingKey,
+  resolveStrictCliRingKey,
 } from './coexplore.ts';
 import {
   formatLivePresenceHealth,
@@ -32,13 +46,24 @@ import {
 import type { PresenceMoveMode } from './wire.ts';
 
 export {
+  BUILDING_ENCLOSURE_EVENT,
+  buildAgentCliJoinCommand,
   buildSharedWorldInviteUrl,
   buildWorldModeToggleUrl,
+  COEXPLORER_ACTIVITY_EVENTS,
+  type CoExplorerActivityBadge,
+  type CoExplorerActivityKind,
+  type CoExplorerActivityState,
   type CoExplorerRosterEntry,
+  CRAFT_FLIGHT_ENVELOPE_EVENT,
+  FAUNA_CALL_EVENT,
   formatCoExplorerRoster,
   formatLivePresenceHealth,
+  isStrictCliRingKey,
   type LivePresenceHealthDisplay,
   type LivePresenceHealthTone,
+  resolveStrictCliRingKey,
+  TRANSIT_RELAY_REPAIRED_EVENT,
 };
 
 /** CustomEvent dispatched on `document` whenever live presence status updates. */
@@ -86,6 +111,7 @@ export const LIVE_PRESENCE_CSS = `
   }
 }
 .aw-live-presence[hidden],
+body.aw-clean .aw-live-presence,
 body:has(.aw-ui.aw-clean) .aw-live-presence,
 .aw-clean .aw-live-presence {
   display: none;
@@ -140,10 +166,14 @@ body:has(.aw-ui.aw-clean) .aw-live-presence,
   cursor: pointer;
   white-space: nowrap;
 }
-.aw-live-presence__btn:hover {
+.aw-live-presence__btn:hover:not(:disabled) {
   background: #213454;
   background-color: #213454;
   border-color: #a7d8ff;
+}
+.aw-live-presence__btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 .aw-live-presence__btn[aria-pressed="true"] {
   background: #164e3f;
@@ -151,13 +181,18 @@ body:has(.aw-ui.aw-clean) .aw-live-presence,
   border-color: #70e8b2;
   color: #f4fff9;
 }
+.aw-live-presence__btn[aria-pressed="true"]:hover:not(:disabled) {
+  background: #1c624f;
+  background-color: #1c624f;
+  border-color: #9bf3ca;
+}
 .aw-live-presence__btn--primary {
   background: #075985;
   background-color: #075985;
   border-color: #7dd3fc;
   color: #f8fafc;
 }
-.aw-live-presence__btn--primary:hover {
+.aw-live-presence__btn--primary:hover:not(:disabled) {
   background: #0c6b9e;
   background-color: #0c6b9e;
   border-color: #bae6fd;
@@ -207,6 +242,28 @@ body:has(.aw-ui.aw-clean) .aw-live-presence,
   margin: 0 0 8px;
   font-size: 11.5px;
   color: #cbd7ea;
+}
+.aw-live-presence__activity {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin: 0 0 8px;
+}
+.aw-live-presence__activity[hidden] {
+  display: none;
+}
+.aw-live-presence__activity-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid #4e7aa6;
+  background: #12233a;
+  background-color: #12233a;
+  color: #e6f4ff;
+  font-size: 11px;
+  font-weight: 600;
 }
 .aw-live-presence__roster {
   list-style: none;
@@ -296,6 +353,7 @@ body:has(.aw-ui.aw-clean) .aw-live-presence,
   .aw-live-presence,
   .aw-live-presence__drawer,
   .aw-live-presence__row,
+  .aw-live-presence__activity-chip,
   .aw-live-presence__badge,
   .aw-live-presence__badge--agent,
   .aw-live-presence__badge--human {
@@ -306,7 +364,7 @@ body:has(.aw-ui.aw-clean) .aw-live-presence,
     color: CanvasText;
   }
   .aw-live-presence__btn,
-  .aw-live-presence__btn:hover {
+  .aw-live-presence__btn:hover:not(:disabled) {
     forced-color-adjust: auto;
     border: 1px solid ButtonText;
     background: ButtonFace;
@@ -314,13 +372,23 @@ body:has(.aw-ui.aw-clean) .aw-live-presence,
     color: ButtonText;
   }
   .aw-live-presence__btn[aria-pressed="true"],
+  .aw-live-presence__btn[aria-pressed="true"]:hover:not(:disabled),
   .aw-live-presence__btn--primary,
-  .aw-live-presence__btn--primary:hover {
+  .aw-live-presence__btn--primary:hover:not(:disabled) {
     forced-color-adjust: auto;
     border: 1px solid Highlight;
     background: Highlight;
     background-color: Highlight;
     color: HighlightText;
+  }
+  .aw-live-presence__btn:disabled,
+  .aw-live-presence__btn--primary:disabled {
+    forced-color-adjust: auto;
+    border: 1px solid GrayText;
+    background: ButtonFace;
+    background-color: ButtonFace;
+    color: GrayText;
+    opacity: 1;
   }
   .aw-live-presence__health {
     border-left-color: ButtonText;
@@ -328,6 +396,7 @@ body:has(.aw-ui.aw-clean) .aw-live-presence,
   }
   .aw-live-presence__btn:focus-visible {
     outline: 2px solid Highlight;
+    outline-offset: 2px;
   }
 }
 `;
@@ -361,6 +430,8 @@ export interface LivePresenceController {
   toggleRoster(): boolean;
   getModeToggleUrl(): string | null;
   getInviteUrl(): string | null;
+  getAgentCliJoinCommand(): string | null;
+  getActivity(): CoExplorerActivityState;
   getRoster(): readonly CoExplorerRosterEntry[];
   handleWakeup(): void;
   tickNow(): void;
@@ -514,6 +585,7 @@ export function shouldToggleLivePresencePill(
   }
   if (hasOpenModalDialog(doc)) return false;
   if (doc?.documentElement?.classList?.contains('aw-clean')) return false;
+  if (doc?.body?.classList?.contains('aw-clean')) return false;
   if (typeof doc?.querySelector === 'function') {
     try {
       if (doc.querySelector('.aw-ui.aw-clean') != null) return false;
@@ -546,18 +618,24 @@ export function attachLivePresence(
   let rosterBtn: HTMLButtonElement | null = null;
   let drawerEl: HTMLElement | null = null;
   let drawerMetaEl: HTMLElement | null = null;
+  let activityStripEl: HTMLElement | null = null;
   let rosterListEl: HTMLUListElement | null = null;
   let emptyEl: HTMLElement | null = null;
   let copyInviteBtn: HTMLButtonElement | null = null;
+  let copyCliJoinBtn: HTMLButtonElement | null = null;
   let drawerModeBtn: HTMLButtonElement | null = null;
   let copyStatusEl: HTMLElement | null = null;
   let styleEl: HTMLStyleElement | null = null;
   let pillVisible = sharedMode;
   let rosterOpen = false;
   let copyResetTimer: ReturnType<typeof setTimeout> | null = null;
+  let currentSpec: RingSpec | null | undefined = app?.spec;
   let currentCircumferenceM = app?.spec?.circumferenceM ?? 0;
   let currentRingSlug = safeRingKey(app?.spec);
   let stopped = false;
+
+  const activityTracker = createCoExplorerActivityTracker();
+  const seenActivityEvents = new WeakSet<Event>();
 
   const dispatchCustom = (name: string, detail: unknown): void => {
     if (!doc || typeof CustomEvent !== 'function') return;
@@ -586,6 +664,19 @@ export function attachLivePresence(
       ringKey: currentRingSlug || app?.spec?.name || null,
     });
 
+  const getAgentCliJoinCommand = (): string | null =>
+    buildAgentCliJoinCommand({
+      origin: resolveOrigin(safeOpts.origin, win),
+      pathname,
+      search: resolveSearch(safeOpts.search, win),
+      ringName: currentSpec?.name ?? app?.spec?.name ?? null,
+      ends: currentSpec?.ends ?? null,
+      bands: currentSpec?.bands ?? null,
+      generator: currentSpec?.generator ?? null,
+    });
+
+  const getActivity = (): CoExplorerActivityState => activityTracker.snapshot();
+
   const getRoster = (): readonly CoExplorerRosterEntry[] => {
     const sample = readSampleFn();
     return formatCoExplorerRoster(
@@ -609,6 +700,30 @@ export function attachLivePresence(
       ? `Shared /w/ · Region ${reg} · ${st.connectedShards} shard(s) · Ring: ${st.ringHumans}H ${st.ringAgents}AI`
       : 'Solo /r/ (zero network) — switch to Shared /w/ to co-explore with humans & AI agents.';
     drawerMetaEl.textContent = modeSummary;
+
+    if (activityStripEl) {
+      const activity = activityTracker.snapshot();
+      clearElementChildren(activityStripEl);
+      if (activity.badges.length === 0) {
+        activityStripEl.hidden = true;
+      } else {
+        activityStripEl.hidden = false;
+        if (doc && typeof doc.createElement === 'function') {
+          for (const b of activity.badges) {
+            const chip = doc.createElement('span');
+            chip.className = 'aw-live-presence__activity-chip';
+            chip.setAttribute('data-activity-kind', b.kind);
+            chip.title = b.detail;
+            chip.textContent = `${b.label}: ${b.detail}`;
+            activityStripEl.appendChild(chip);
+          }
+        }
+      }
+    }
+
+    if (copyCliJoinBtn) {
+      copyCliJoinBtn.disabled = getAgentCliJoinCommand() === null;
+    }
 
     const roster = getRoster();
     clearElementChildren(rosterListEl);
@@ -790,6 +905,32 @@ export function attachLivePresence(
     }, 3_500);
   };
 
+  const onCopyCliJoinClick = async (): Promise<void> => {
+    if (stopped) return;
+    const cmd = getAgentCliJoinCommand();
+    if (!cmd) return;
+    const ok = safeOpts.copyText
+      ? await Promise.resolve(safeOpts.copyText(cmd))
+      : await copyTextWithFallback(win, doc, cmd);
+    if (stopped || !copyStatusEl) return;
+    copyStatusEl.textContent = ok
+      ? 'Copied AI Agent CLI join command to clipboard.'
+      : `Clipboard unavailable — run ${cmd}`;
+    if (copyResetTimer !== null) clearTimeout(copyResetTimer);
+    copyResetTimer = setTimeout(() => {
+      if (!stopped && copyStatusEl) copyStatusEl.textContent = '';
+    }, 3_500);
+  };
+
+  const onActivityEvent = (ev: Event): void => {
+    if (stopped || !ev || seenActivityEvents.has(ev)) return;
+    seenActivityEvents.add(ev);
+    const detail = (ev as CustomEvent<unknown>).detail;
+    if (activityTracker.applyEvent(ev.type, detail, nowFn())) {
+      if (rosterOpen) renderDrawer(client.status());
+    }
+  };
+
   // Mount accessible zero-innerHTML privacy, mode-toggle & co-explorer roster pill when DOM is available.
   if (doc && typeof doc.createElement === 'function' && doc.body) {
     if (!doc.getElementById?.(LIVE_PRESENCE_STYLE_ID) && doc.head) {
@@ -862,6 +1003,12 @@ export function attachLivePresence(
     drawerMetaEl.className = 'aw-live-presence__drawer-meta';
     drawerMetaEl.setAttribute('data-role', 'roster-meta');
 
+    activityStripEl = doc.createElement('div');
+    activityStripEl.className = 'aw-live-presence__activity';
+    activityStripEl.setAttribute('data-role', 'activity-strip');
+    activityStripEl.setAttribute('aria-label', 'Live M3/M5/M6 co-explorer activity');
+    activityStripEl.hidden = true;
+
     rosterListEl = doc.createElement('ul');
     rosterListEl.className = 'aw-live-presence__roster';
     rosterListEl.setAttribute('data-role', 'roster-list');
@@ -881,6 +1028,16 @@ export function attachLivePresence(
       void onCopyInviteClick();
     });
 
+    copyCliJoinBtn = doc.createElement('button');
+    copyCliJoinBtn.type = 'button';
+    copyCliJoinBtn.className = 'aw-live-presence__btn';
+    copyCliJoinBtn.setAttribute('data-role', 'copy-cli-join');
+    copyCliJoinBtn.textContent = 'Copy AI Agent CLI Join';
+    copyCliJoinBtn.disabled = getAgentCliJoinCommand() === null;
+    copyCliJoinBtn.addEventListener('click', () => {
+      void onCopyCliJoinClick();
+    });
+
     drawerModeBtn = doc.createElement('button');
     drawerModeBtn.type = 'button';
     drawerModeBtn.className = 'aw-live-presence__btn';
@@ -888,6 +1045,7 @@ export function attachLivePresence(
     drawerModeBtn.addEventListener('click', onModeToggleClick);
 
     drawerActions.appendChild(copyInviteBtn);
+    drawerActions.appendChild(copyCliJoinBtn);
     drawerActions.appendChild(drawerModeBtn);
 
     copyStatusEl = doc.createElement('p');
@@ -898,6 +1056,7 @@ export function attachLivePresence(
 
     drawerEl.appendChild(drawerHead);
     drawerEl.appendChild(drawerMetaEl);
+    drawerEl.appendChild(activityStripEl);
     drawerEl.appendChild(rosterListEl);
     drawerEl.appendChild(emptyEl);
     drawerEl.appendChild(drawerActions);
@@ -917,6 +1076,7 @@ export function attachLivePresence(
 
   const isCleanViewActive = (): boolean => {
     if (doc?.documentElement?.classList?.contains('aw-clean')) return true;
+    if (doc?.body?.classList?.contains('aw-clean')) return true;
     try {
       if (doc?.querySelector?.('.aw-ui.aw-clean') != null) return true;
     } catch {
@@ -989,13 +1149,19 @@ export function attachLivePresence(
   win?.addEventListener?.('online', onOnline);
   win?.addEventListener?.('offline', onOffline);
   doc?.addEventListener?.('visibilitychange', onVisibilityChange);
+  for (const eventName of COEXPLORER_ACTIVITY_EVENTS) {
+    doc?.addEventListener?.(eventName, onActivityEvent, { passive: true });
+    win?.addEventListener?.(eventName, onActivityEvent, { passive: true });
+  }
 
   let unsubRing: (() => void) | null = null;
   if (typeof app?.onRingChange === 'function') {
     unsubRing = app.onRingChange((update: AppRingUpdate) => {
       if (stopped) return;
+      currentSpec = update?.spec;
       currentRingSlug = safeRingKey(update?.spec);
       currentCircumferenceM = update?.spec?.circumferenceM ?? 0;
+      activityTracker.reset();
       client.setRing(currentRingSlug, currentCircumferenceM);
       renderPill(client.status());
     });
@@ -1018,12 +1184,15 @@ export function attachLivePresence(
     toggleRoster,
     getModeToggleUrl,
     getInviteUrl,
+    getAgentCliJoinCommand,
+    getActivity,
     getRoster,
     handleWakeup: () => client.handleWakeup(),
     tickNow: () => client.tick(),
     stop(): void {
       if (stopped) return;
       stopped = true;
+      activityTracker.reset();
       if (timerId !== null) {
         clearInterval(timerId);
         timerId = null;
@@ -1045,6 +1214,10 @@ export function attachLivePresence(
       win?.removeEventListener?.('online', onOnline);
       win?.removeEventListener?.('offline', onOffline);
       doc?.removeEventListener?.('visibilitychange', onVisibilityChange);
+      for (const eventName of COEXPLORER_ACTIVITY_EVENTS) {
+        doc?.removeEventListener?.(eventName, onActivityEvent);
+        win?.removeEventListener?.(eventName, onActivityEvent);
+      }
       visBtn?.removeEventListener('click', onVisClick);
       agentsBtn?.removeEventListener('click', onAgentsClick);
       modeToggleBtn?.removeEventListener('click', onModeToggleClick);
@@ -1062,9 +1235,11 @@ export function attachLivePresence(
       rosterBtn = null;
       drawerEl = null;
       drawerMetaEl = null;
+      activityStripEl = null;
       rosterListEl = null;
       emptyEl = null;
       copyInviteBtn = null;
+      copyCliJoinBtn = null;
       drawerModeBtn = null;
       copyStatusEl = null;
       styleEl = null;

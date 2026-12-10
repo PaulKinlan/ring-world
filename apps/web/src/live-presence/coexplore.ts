@@ -15,6 +15,8 @@ export const SHARED_WORLD_COEXPLORE_FLAGS = [
 ] as const;
 
 const VALID_RING_SLUG_RE = /^[a-z0-9][a-z0-9._:-]{0,63}$/i;
+const STRICT_CLI_RING_KEY_RE = /^[a-z0-9][a-z0-9-]{0,63}$/i;
+const STRICT_GENERATOR_ID_RE = /^[a-z0-9][a-z0-9-]{0,47}$/i;
 const CARDINALS = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'] as const;
 
 export interface WorldModeToggleInput {
@@ -133,6 +135,94 @@ export function buildSharedWorldInviteUrl(input: Readonly<SharedInviteUrlInput>)
   });
   if (!rel) return null;
   return `${sanitizeOrigin(input.origin)}${rel}`;
+}
+
+/**
+ * Returns true strictly for safe single-segment ring slugs with no path traversal (`..`),
+ * no colon (`:`), and no shell metacharacters.
+ */
+export function isStrictCliRingKey(raw: string | undefined | null): boolean {
+  if (typeof raw !== 'string') return false;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.includes('..') || trimmed.includes(':')) return false;
+  return STRICT_CLI_RING_KEY_RE.test(trimmed);
+}
+
+/**
+ * Resolves a strict-validated ring key for CLI/MCP `/w/<ringKey>` join commands.
+ * Rejects any pathname segment containing `..` or `:` without silently falling back.
+ */
+export function resolveStrictCliRingKey(
+  pathname: string | undefined | null,
+  fallbackRingName?: string | null,
+): string | null {
+  if (typeof pathname === 'string') {
+    const m = /^\/(?:r|w)\/([^/?#]+)/i.exec(pathname.trim());
+    if (m?.[1]) {
+      let decoded = m[1];
+      try {
+        decoded = decodeURIComponent(m[1]);
+      } catch {
+        return null;
+      }
+      const trimmed = decoded.trim();
+      return isStrictCliRingKey(trimmed) ? trimmed.toLowerCase() : null;
+    }
+  }
+  if (typeof fallbackRingName === 'string') {
+    const trimmed = fallbackRingName.trim();
+    return isStrictCliRingKey(trimmed) ? trimmed.toLowerCase() : null;
+  }
+  return null;
+}
+
+export interface AgentCliJoinInput {
+  readonly origin?: string | null;
+  readonly pathname?: string | null;
+  readonly search?: string | null;
+  readonly ringName?: string | null;
+  readonly ends?: string | null;
+  readonly bands?: number | null;
+  readonly generator?: string | null;
+}
+
+/**
+ * Builds a copy-ready, strict-ring-key-validated (`no .. or :`) `tools/mcp-explorer` CLI join
+ * command targeting the active `/w/<ringKey>` world via `${origin}/mcp`.
+ */
+export function buildAgentCliJoinCommand(input: Readonly<AgentCliJoinInput>): string | null {
+  const slug = resolveStrictCliRingKey(input.pathname, input.ringName);
+  if (!slug) return null;
+
+  const origin = sanitizeOrigin(input.origin);
+  const params = new URLSearchParams(input.search ?? '');
+  const rawGen = (input.generator ?? params.get('gen') ?? '').trim().toLowerCase();
+  const safeGen =
+    rawGen && rawGen !== 'ring-v1' && STRICT_GENERATOR_ID_RE.test(rawGen) ? rawGen : null;
+  const rawEnds = (input.ends ?? params.get('ends') ?? '').trim().toLowerCase();
+  const isCaps = rawEnds === 'caps';
+  const paramBands = Number(params.get('bands'));
+  const rawBands =
+    typeof input.bands === 'number' && Number.isFinite(input.bands)
+      ? Math.max(1, Math.min(12, Math.floor(input.bands)))
+      : Number.isFinite(paramBands) && paramBands >= 1
+        ? Math.max(1, Math.min(12, Math.floor(paramBands)))
+        : 1;
+
+  const parts = [
+    'node tools/mcp-explorer/src/cli.ts explore',
+    `--url ${origin}/mcp`,
+    `--ring ${slug}`,
+    '--agent explorer',
+    '--steps 6',
+    '--leave-beacon',
+  ];
+  if (safeGen) parts.push(`--generator ${safeGen}`);
+  if (isCaps) {
+    parts.push('--ends caps', `--bands ${rawBands}`);
+    if (rawBands >= 2) parts.push('--avoid-windows');
+  }
+  return parts.join(' ');
 }
 
 export function formatDistanceCompact(distanceM: number): string {

@@ -2,7 +2,15 @@ import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { afterEach, describe, expect, it } from 'vitest';
 import { page } from 'vitest/browser';
 import type { App } from '../app.ts';
-import { attachLivePresence, LIVE_PRESENCE_STYLE_ID, type LivePresenceController } from './boot.ts';
+import {
+  attachLivePresence,
+  BUILDING_ENCLOSURE_EVENT,
+  CRAFT_FLIGHT_ENVELOPE_EVENT,
+  FAUNA_CALL_EVENT,
+  LIVE_PRESENCE_STYLE_ID,
+  type LivePresenceController,
+  TRANSIT_RELAY_REPAIRED_EVENT,
+} from './boot.ts';
 import { encodePosePacket, type WebSocketLike } from './wire.ts';
 
 function parseRgb(color: string): [number, number, number] {
@@ -205,6 +213,44 @@ describe('live-presence M4 Chromium (1440x900)', () => {
     expect(rows?.[0]?.textContent).toContain('Explorer #12');
     expect(rows?.[1]?.textContent).toContain('AI Agent #88');
 
+    // Live M3/M5/M6 passive activity signals render inside existing roster drawer (0 new pills!)
+    // and pass WCAG 2.2 AA contrast.
+    document.dispatchEvent(
+      new CustomEvent(BUILDING_ENCLOSURE_EVENT, {
+        detail: { enclosed: true, hearthLit: true, enclosure: 0.9 },
+      }),
+    );
+    document.dispatchEvent(
+      new CustomEvent(FAUNA_CALL_EVENT, {
+        detail: { species: 'Sky-heron', distanceM: 120 },
+      }),
+    );
+    document.dispatchEvent(
+      new CustomEvent(TRANSIT_RELAY_REPAIRED_EVENT, {
+        detail: { stationId: 'hub-02', stage: 'online' },
+      }),
+    );
+    window.dispatchEvent(
+      new CustomEvent(CRAFT_FLIGHT_ENVELOPE_EVENT, {
+        detail: { orbitalHandoffReady: true, rcsAuthority: 0.88, altitudeM: 28_000 },
+      }),
+    );
+
+    const activityStrip = drawer?.querySelector<HTMLElement>('[data-role="activity-strip"]');
+    expect(activityStrip?.hidden).toBe(false);
+    const activityChips = activityStrip?.querySelectorAll<HTMLElement>(
+      '.aw-live-presence__activity-chip',
+    );
+    expect(activityChips?.length).toBe(4);
+    expect(activityStrip?.textContent).toContain('Sheltered');
+    expect(activityStrip?.textContent).toContain('Wildlife Call');
+    expect(activityStrip?.textContent).toContain('Transit Relay');
+    expect(activityStrip?.textContent).toContain('Orbital Ascent');
+    if (activityChips?.[0]) {
+      const st = getComputedStyle(activityChips[0]);
+      expect(contrastRatio(st.color, st.backgroundColor)).toBeGreaterThanOrEqual(4.5);
+    }
+
     // WCAG 2.2 AA contrast checks on pill, primary Copy Invite button, and AI/Human badges.
     const copyInviteBtn = drawer?.querySelector<HTMLButtonElement>(
       'button[data-role="copy-invite"]',
@@ -255,6 +301,22 @@ describe('live-presence M4 Chromium (1440x900)', () => {
     expect(copied[0]).toContain('gen=volcanic-caldera-v1');
     expect(copied[0]).toContain('live-presence');
     expect(drawer?.querySelector('[data-role="copy-status"]')?.textContent).toContain('Copied');
+
+    // 1-click Copy AI Agent CLI Join copies strict-ring-key-validated CLI command cleanly.
+    const copyCliJoinBtn = drawer?.querySelector<HTMLButtonElement>(
+      'button[data-role="copy-cli-join"]',
+    );
+    expect(copyCliJoinBtn).toBeTruthy();
+    expect(copyCliJoinBtn?.disabled).toBe(false);
+    copyCliJoinBtn?.click();
+    await Promise.resolve();
+    expect(copied[1]).toContain('node tools/mcp-explorer/src/cli.ts explore');
+    expect(copied[1]).toContain('--url https://arcward.app/mcp');
+    expect(copied[1]).toContain('--ring amber-hollow');
+    expect(copied[1]).toContain('--generator volcanic-caldera-v1');
+    expect(drawer?.querySelector('[data-role="copy-status"]')?.textContent).toContain(
+      'AI Agent CLI join command',
+    );
 
     // Seamless /w/ -> /r/ Solo toggle emits safe relative /r/ URL.
     pill?.querySelector<HTMLButtonElement>('button[data-role="mode-toggle"]')?.click();
