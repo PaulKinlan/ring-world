@@ -38,13 +38,22 @@ class WindProcessor extends AudioWorkletProcessor {
 
   constructor(options: AudioWorkletNodeOptions) {
     super(options);
-    const opts = (options?.processorOptions ?? {}) as Partial<WindOptions>;
+    const rawOpts = options?.processorOptions;
+    const opts = (
+      rawOpts !== null && rawOpts !== undefined && typeof rawOpts === 'object' ? rawOpts : {}
+    ) as Partial<WindOptions>;
     const rawFixed = opts.fixedStrength ?? FIXED_STRENGTH;
     this.#fixed = Number.isFinite(rawFixed) ? Math.min(1, Math.max(0, rawFixed)) : FIXED_STRENGTH;
     this.#target = this.#fixed;
-    this.#reader = opts.view
-      ? new SnapshotReader(opts.view, { name: 'view', bytes: VIEW_SNAPSHOT_BYTES })
-      : null;
+    let reader: SnapshotReader | null = null;
+    if (opts.view) {
+      try {
+        reader = new SnapshotReader(opts.view, { name: 'view', bytes: VIEW_SNAPSHOT_BYTES });
+      } catch {
+        reader = null;
+      }
+    }
+    this.#reader = reader;
     this.#voice = new WindVoice(sampleRate, this.#target);
     this.port.onmessage = (ev: MessageEvent<WindIn>) => this.#onMessage(ev?.data);
   }
