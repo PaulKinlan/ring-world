@@ -1,13 +1,13 @@
 // Tiny zero-dependency registry linking `?flags=craft` to `ui-onboarding-and-privacy`
 // without pulling craft controller wiring into the initial boot chunk (#331).
-import { type CraftTier, type MainToRender, PROTOCOL_VERSION } from '@arcward/core';
+import { CRAFT_FLAG, type CraftTier, type MainToRender, PROTOCOL_VERSION } from '@arcward/core';
 import type { UiCraftState } from '@arcward/ui';
 import type { App } from '../app.ts';
 
 export type { CraftTier };
 
 function isObjectRef(value: unknown): value is object {
-  return value !== null && typeof value === 'object';
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
 function isValidCraftTier(tier: unknown): tier is CraftTier {
@@ -53,6 +53,13 @@ type TelemetryListener = (craft: UiCraftState) => void;
 const handlers = new WeakMap<App, CraftBridgeHandler>();
 const listeners = new WeakMap<App, Set<TelemetryListener>>();
 const latestTelemetry = new WeakMap<App, UiCraftState>();
+const pendingTier = new WeakMap<App, CraftTier>();
+const pendingReducedMotion = new WeakMap<App, boolean>();
+const disposed = new WeakSet<App>();
+
+function isCraftFlagOn(app: App): boolean {
+  return Array.isArray(app.flags) && app.flags.includes(CRAFT_FLAG);
+}
 
 /** Registers synchronous UI callbacks while `?flags=craft` is active; returns a disposer. */
 export function registerCraftBridge(app: App, handler: CraftBridgeHandler): () => void {
@@ -64,11 +71,33 @@ export function registerCraftBridge(app: App, handler: CraftBridgeHandler): () =
   ) {
     return () => {};
   }
+  disposed.delete(app);
   handlers.set(app, handler);
+  if (pendingReducedMotion.has(app)) {
+    const queuedReducedMotion = Boolean(pendingReducedMotion.get(app));
+    pendingReducedMotion.delete(app);
+    try {
+      handler.setCraftReducedMotion(queuedReducedMotion);
+    } catch {
+      // Isolate pre-registration queue errors from flag registration.
+    }
+  }
+  const queuedTier = pendingTier.get(app);
+  if (queuedTier !== undefined) {
+    pendingTier.delete(app);
+    try {
+      handler.setCraftTier(queuedTier);
+    } catch {
+      // Isolate pre-registration queue errors from flag registration.
+    }
+  }
   return () => {
     if (handlers.get(app) === handler) {
       handlers.delete(app);
       latestTelemetry.delete(app);
+      pendingTier.delete(app);
+      pendingReducedMotion.delete(app);
+      disposed.add(app);
     }
   };
 }
@@ -165,20 +194,41 @@ export function subscribeCraftTelemetry(app: App, listener: TelemetryListener): 
   };
 }
 
-/** Returns craft UI callbacks only when `?flags=craft` has registered a bridge for `app`. */
+/**
+ * Returns craft UI callbacks whenever `?flags=craft` has registered a bridge OR `craft` is active
+ * in `app.flags` (queuing calls cleanly if `mountUi` finishes before `applyFlagsStaggered`).
+ */
 export function craftUiApi(app: App): {
   initialCraft?: UiCraftState;
   setCraftTier?: (tier: CraftTier) => void;
   setCraftReducedMotion?: (reducedMotion: boolean) => void;
 } {
-  if (!isObjectRef(app) || !handlers.has(app)) return {};
+  if (!isObjectRef(app)) return {};
+  const registered = handlers.get(app);
+  if (!registered && (disposed.has(app) || !isCraftFlagOn(app))) return {};
   return {
     ...(latestTelemetry.get(app) ? { initialCraft: latestTelemetry.get(app) } : {}),
     setCraftTier(tier) {
-      if (isValidCraftTier(tier)) handlers.get(app)?.setCraftTier(tier);
+      if (!isValidCraftTier(tier)) return;
+      const live = handlers.get(app);
+      if (live) {
+        live.setCraftTier(tier);
+        return;
+      }
+      if (!disposed.has(app) && isCraftFlagOn(app)) {
+        pendingTier.set(app, tier);
+      }
     },
     setCraftReducedMotion(reducedMotion) {
-      handlers.get(app)?.setCraftReducedMotion(Boolean(reducedMotion));
+      const safeReducedMotion = Boolean(reducedMotion);
+      const live = handlers.get(app);
+      if (live) {
+        live.setCraftReducedMotion(safeReducedMotion);
+        return;
+      }
+      if (!disposed.has(app) && isCraftFlagOn(app)) {
+        pendingReducedMotion.set(app, safeReducedMotion);
+      }
     },
   };
 }

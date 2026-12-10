@@ -9,6 +9,7 @@ export const RING_MINIMAP_FLAG = 'ring-minimap';
 const flag: FeatureFlag = {
   name: RING_MINIMAP_FLAG,
   task: 'feat-web-ring-minimap',
+  defaultEnabled: true,
   turnsOn:
     "Live SVG Ringworld Orbital & O'Neill Cylinder Cross-Section Mini-Map with terminator zones, Option B 3+3 strips, radial 0g altitude & rim/end-cap bar (Alt+Shift+5)",
   apply(app) {

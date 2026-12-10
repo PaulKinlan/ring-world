@@ -9,6 +9,7 @@ export const EXPEDITION_JOURNAL_FLAG = 'expedition-journal';
 const flag: FeatureFlag = {
   name: EXPEDITION_JOURNAL_FLAG,
   task: 'feat-web-expedition-journal',
+  defaultEnabled: true,
   turnsOn:
     'Live Explorer Odometer, per-ring Journey Milestones persisted in localStorage & 1-click Markdown Travelogue export (Alt+Shift+1)',
   apply(app) {
