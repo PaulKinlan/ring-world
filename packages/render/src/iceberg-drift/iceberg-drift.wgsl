@@ -97,6 +97,14 @@ fn vs(
   if (!(baseR > 0.0 && baseR <= 1e4) || !(freeboard > 0.0 && freeboard <= 1e4)) {
     return out;
   }
+  let centerRel = cylinderCamRelPos(ds0, du0, 0.0, frame.cameraRing.z, frame.ring.x);
+  let centerDist = length(centerRel);
+  if (
+    !(centerDist >= 0.0 && centerDist <= 1e6) ||
+    centerDist > 1280.0 + baseR * 1.6 + freeboard
+  ) {
+    return out;
+  }
   let yaw = b.shapeAndPhase.x;
   let shelfDepth = clamp(b.shapeAndPhase.y, 0.1, 20.0);
   let phase01 = b.shapeAndPhase.z;
@@ -233,9 +241,6 @@ fn vs(
   let camRel = cylinderCamRelPos(ds, du, worldZ, frame.cameraRing.z, frame.ring.x);
   let dist = length(camRel);
   let farFade = 1.0 - smoothstep(820.0, 1280.0, dist);
-  if (!(farFade > 0.01 && farFade <= 1.0)) {
-    return out;
-  }
 
   let sunGain = clamp(ib.params.y, 0.0, 1.0);
   let ambGain = clamp(ib.params.z, 0.0, 1.0);
