@@ -39,11 +39,21 @@ export function makeRng(seed: number): Rng {
     int: (lo, hi) => lo + Math.min(hi - lo, Math.floor(next() * (hi - lo + 1))),
     chance: (p) => next() < p,
     pick<T>(items: readonly T[], weights?: readonly number[]): T {
-      if (items.length === 0) throw new Error('pick from an empty list');
+      if (!Array.isArray(items) || items.length === 0) throw new Error('pick from an empty list');
       if (!weights)
         return items[Math.min(items.length - 1, Math.floor(next() * items.length))] as T;
+      if (!Array.isArray(weights)) throw new Error('pick weights must be an array');
       let total = 0;
-      for (const w of weights) total += w;
+      for (let i = 0; i < items.length; i++) {
+        const w = weights[i] ?? 0;
+        if (!Number.isFinite(w) || w < 0) {
+          throw new RangeError(`pick weight at ${i} must be a non-negative finite number`);
+        }
+        total += w;
+      }
+      if (!(total > 0)) {
+        throw new RangeError('pick weights must sum to a positive number');
+      }
       let r = next() * total;
       for (let i = 0; i < items.length; i++) {
         r -= weights[i] ?? 0;
@@ -58,6 +68,7 @@ export function makeRng(seed: number): Rng {
 
 /** Smooth 1D value noise in about [-1, 1], period-free, from a seed. */
 export function noise1(seed: number, x: number): number {
+  if (!Number.isFinite(x)) return 0;
   const i = Math.floor(x);
   const f = x - i;
   const a = (mixSeed(seed, i) / 4294967296) * 2 - 1;

@@ -64,7 +64,10 @@ export class MeshBuilder {
    * solid stays closed whatever the corners are.
    */
   hexa(c: readonly Vec3[], opt: HexaOptions): void {
-    if (c.length !== 8) throw new Error('hexa needs 8 corners');
+    if (!Array.isArray(c) || c.length !== 8) throw new Error('hexa needs 8 corners');
+    if (!opt || typeof opt !== 'object' || Array.isArray(opt)) {
+      throw new Error('hexa options must be an object');
+    }
     const len = (a: number, b: number): number => {
       const p = c[a] as Vec3;
       const q = c[b] as Vec3;
@@ -74,7 +77,9 @@ export class MeshBuilder {
     const ly = (len(0, 2) + len(1, 3) + len(4, 6) + len(5, 7)) / 4;
     const lz = (len(0, 4) + len(1, 5) + len(2, 6) + len(3, 7)) / 4;
     const minLen = Math.min(lx, ly, lz);
-    const bevel = Math.min(opt.bevel, minLen * 0.3);
+    if (!Number.isFinite(minLen) || minLen <= 0) return;
+    const rawBevel = Number.isFinite(opt.bevel) ? Math.max(0, opt.bevel) : 0;
+    const bevel = Math.min(rawBevel, minLen * 0.3);
     const b = bevel > 1e-3 ? [bevel / lx, bevel / ly, bevel / lz] : [0, 0, 0];
     const top = opt.top ?? opt.mat;
     // A mirrored corner layout would turn the solid inside out; flip the winding back.
@@ -179,6 +184,12 @@ export class MeshBuilder {
     mat: RuinMaterialId,
     topMat: RuinMaterialId,
   ): void {
+    if (!Array.isArray(ringIn) || ringIn.length < 3) {
+      throw new RangeError('prism ring needs at least 3 vertices');
+    }
+    if (!Array.isArray(topsIn) || topsIn.length !== ringIn.length) {
+      throw new RangeError('prism tops length must match ring length');
+    }
     let ring = ringIn;
     let tops = topsIn;
     const n = ring.length;
@@ -303,11 +314,11 @@ function finishMesh(pos: readonly number[], mats: readonly number[]): SourceMesh
   }
   maxE = Math.max(maxX - minX, maxY - minY, maxZ - minZ, 1e-6);
 
-  const unit = (n: Vec3): Vec3 => {
+  const unit = (n: Vec3, fallback: Vec3 = [0, 1, 0]): Vec3 => {
     const l = Math.hypot(n[0], n[1], n[2]);
-    return [n[0] / l, n[1] / l, n[2] / l];
+    return l > 0 && Number.isFinite(l) ? [n[0] / l, n[1] / l, n[2] / l] : fallback;
   };
-  const unitFace = faceN.map(unit);
+  const unitFace = faceN.map((n) => unit(n));
   const outPos: number[] = [];
   const outNrm: number[] = [];
   const outUv: number[] = [];
@@ -332,7 +343,7 @@ function finishMesh(pos: readonly number[], mats: readonly number[]): SourceMesh
         sy += n[1];
         sz += n[2];
       }
-      const n = unit([sx, sy, sz]);
+      const n = unit([sx, sy, sz], fn);
       const [x, y, z] = P(v);
       // Box projection by the face's main axis, one uniform scale over the whole model so
       // detail textures keep the same density everywhere (uv = metres / largest extent).

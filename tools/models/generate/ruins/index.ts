@@ -38,10 +38,14 @@ export function buildRuinPiece(
   seed: number,
   options: RuinPieceOptions = {},
 ): SourceMesh {
+  if (typeof kind !== 'string' || !Object.hasOwn(BUILDERS, kind)) {
+    throw new Error(`unknown ruin piece kind: ${String(kind)}`);
+  }
   const build = BUILDERS[kind];
-  if (!build) throw new Error(`unknown ruin piece kind: ${String(kind)}`);
+  const safeOpts = options && typeof options === 'object' && !Array.isArray(options) ? options : {};
+  const rubble = Object.hasOwn(safeOpts, 'rubble') && safeOpts.rubble === false ? false : undefined;
   const st = ruinStyle(seed >>> 0);
-  return build(options.rubble === false ? { ...st, rubble: false } : st).build();
+  return build(rubble === false ? { ...st, rubble: false } : st).build();
 }
 
 /** Footprint of a piece on the module grid, in modules along x and z. */
@@ -52,12 +56,14 @@ export function ruinFootprint(kind: RuinPieceKind, seed: number): { x: number; z
     case 'arch':
       return { x: 2, z: 1 };
     case 'tower': {
-      const m = ruinStyle(seed).towerModules;
+      const m = ruinStyle(seed >>> 0).towerModules;
       return { x: m, z: m };
     }
     case 'plinth': {
-      const m = ruinStyle(seed).plinthModules;
+      const m = ruinStyle(seed >>> 0).plinthModules;
       return { x: m, z: m };
     }
+    default:
+      throw new Error(`unknown ruin piece kind: ${String(kind)}`);
   }
 }
