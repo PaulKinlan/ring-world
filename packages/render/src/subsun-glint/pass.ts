@@ -11,11 +11,10 @@
 import type { FrameContext, RenderPass, RenderPassFactory, RingSpec } from '@arcward/core';
 import {
   applySharedColorViewport,
-  createSharedColorPipelines,
   type HifiFrameContext,
   resolveSharedColorPipeline,
 } from '../frame/hifi-hooks.ts';
-import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
+import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { composeWgsl } from '../wgsl/index.ts';
 import {
   createSubsunGlintPackScratch,
@@ -56,6 +55,8 @@ export function buildSubsunGlintShaderWgsl(useF16 = false): string {
 export const flag = SUBSUN_GLINT_FLAG;
 export { SUBSUN_GLINT_PASS_ORDER };
 export const SUBSUN_GLINT_SHADER_WGSL = buildSubsunGlintShaderWgsl(false);
+/** 16-gon projected cone-cap mesh (`16 * 3 = 48` vertices) enclosing the 16.6 deg subsun cone. */
+export const SUBSUN_GLINT_VERTEX_COUNT = 48;
 
 export interface SubsunGlintPassOptions {
   readonly active?: boolean;
@@ -157,38 +158,62 @@ export class SubsunGlintPass implements RenderPass {
         },
         {
           binding: 1,
-          visibility: GPU_STAGE_FRAGMENT,
+          visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
           texture: { sampleType: 'depth' },
         },
       ],
     });
 
-    const pipelineDesc: GPURenderPipelineDescriptor = {
+    const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
+    const targets: GPUColorTargetState[] = [
+      {
+        format: SCENE_COLOR_FORMAT,
+        blend: {
+          color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+          alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+        },
+      },
+    ];
+    const depthlessDesc: GPURenderPipelineDescriptor = {
       label: 'subsun-glint',
-      layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
-      vertex: { module, entryPoint: 'vs' },
+      layout: pipelineLayout,
+      vertex: { module, entryPoint: 'vs', constants: { SG_HW_DEPTH: 0 } },
       fragment: {
         module,
         entryPoint: 'fs',
-        targets: [
-          {
-            format: SCENE_COLOR_FORMAT,
-            blend: {
-              color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
-              alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
-            },
-          },
-        ],
+        constants: { SG_HW_DEPTH: 0 },
+        targets,
       },
       primitive: { topology: 'triangle-list', cullMode: 'none' },
     };
+    const roDepthDesc: GPURenderPipelineDescriptor = {
+      label: 'subsun-glint (ro-depth)',
+      layout: pipelineLayout,
+      vertex: { module, entryPoint: 'vs', constants: { SG_HW_DEPTH: 1 } },
+      fragment: {
+        module,
+        entryPoint: 'fs',
+        constants: { SG_HW_DEPTH: 1 },
+        targets,
+      },
+      primitive: { topology: 'triangle-list', cullMode: 'none' },
+      depthStencil: {
+        format: SCENE_DEPTH_FORMAT,
+        depthWriteEnabled: false,
+        depthCompare: 'greater',
+      },
+    };
 
-    const pipes = await createSharedColorPipelines(
-      device,
-      pipelineDesc,
-      () => this.#initToken !== token,
-    );
-    if (!pipes) return;
+    const depthlessPipe =
+      typeof device.createRenderPipelineAsync === 'function'
+        ? await device.createRenderPipelineAsync(depthlessDesc)
+        : device.createRenderPipeline(depthlessDesc);
+    if (this.#initToken !== token) return;
+    const readOnlyDepthPipe =
+      typeof device.createRenderPipelineAsync === 'function'
+        ? await device.createRenderPipelineAsync(roDepthDesc)
+        : device.createRenderPipeline(roDepthDesc);
+    if (this.#initToken !== token) return;
 
     let uniformBuffer: GPUBuffer | null = null;
     try {
@@ -211,8 +236,8 @@ export class SubsunGlintPass implements RenderPass {
     this.#device = device;
     this.#layout = layout;
     this.#uniformBuffer = uniformBuffer;
-    this.#pipeline = pipes.depthless;
-    this.#readOnlyDepthPipeline = pipes.readOnlyDepth;
+    this.#pipeline = depthlessPipe;
+    this.#readOnlyDepthPipeline = readOnlyDepthPipe;
     this.#usedF16 = useF16;
     this.lastSkipReason = 'ok';
   }
@@ -297,11 +322,16 @@ export class SubsunGlintPass implements RenderPass {
       applySharedColorViewport(shared.encoder, targetW, targetH, ctx.width, ctx.height);
       shared.encoder.setPipeline(sharedPipe);
       shared.encoder.setBindGroup(0, this.#bindGroup);
-      shared.encoder.draw(6);
+      shared.encoder.draw(SUBSUN_GLINT_VERTEX_COUNT);
       this.lastDrawCalls = 1;
       this.lastCoalesced = true;
       this.lastStrength = packed.strength;
       this.lastSkipReason = 'ok';
+      return;
+    }
+
+    if (typeof ctx.encoder.beginRenderPass !== 'function') {
+      this.lastSkipReason = 'uninitialized';
       return;
     }
 
@@ -312,7 +342,7 @@ export class SubsunGlintPass implements RenderPass {
       applySharedColorViewport(rp, targetW, targetH, ctx.width, ctx.height);
       rp.setPipeline(pipeline);
       rp.setBindGroup(0, this.#bindGroup);
-      rp.draw(6);
+      rp.draw(SUBSUN_GLINT_VERTEX_COUNT);
     } finally {
       try {
         rp?.end();

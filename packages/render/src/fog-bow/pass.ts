@@ -13,11 +13,10 @@ import {
 } from '@arcward/core';
 import {
   applySharedColorViewport,
-  createSharedColorPipelines,
   type HifiFrameContext,
   resolveSharedColorPipeline,
 } from '../frame/hifi-hooks.ts';
-import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
+import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { composeWgsl } from '../wgsl/index.ts';
 import fogBowBodyWgsl from './fog-bow.wgsl?raw';
 import { createFogBowScratch, packFogBowInto } from './model.ts';
@@ -40,6 +39,8 @@ const BUFFER_USAGE_UNIFORM = 0x40;
 /** Feature flag gating this pass (`?flags=fog-bow`). */
 export const flag = FOG_BOW_FLAG;
 export { FOG_BOW_PASS_ORDER };
+/** 48-quad projected 3D anti-solar annular ring mesh (`48 * 6 = 288` vertices). */
+export const FOG_BOW_VERTEX_COUNT = 288;
 
 const F32_ALIAS_WGSL = 'alias fb_f = f32;\nalias fb_vec3 = vec3<f32>;';
 const F16_ALIAS_WGSL = 'enable f16;\nalias fb_f = f16;\nalias fb_vec3 = vec3<f16>;';
@@ -148,44 +149,66 @@ export class FogBowPass implements RenderPass {
           },
           {
             binding: 1,
-            visibility: SHADER_STAGE_FRAGMENT,
+            visibility: SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT,
             buffer: { type: 'uniform' },
           },
           {
             binding: 2,
-            visibility: SHADER_STAGE_FRAGMENT,
+            visibility: SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT,
             texture: { sampleType: 'depth' },
           },
         ],
       });
-      const baseDesc: GPURenderPipelineDescriptor = {
+      const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
+      const targets: GPUColorTargetState[] = [
+        {
+          format: SCENE_COLOR_FORMAT,
+          blend: {
+            color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+            alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+          },
+        },
+      ];
+      const depthlessDesc: GPURenderPipelineDescriptor = {
         label: 'fog-bow',
-        layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
-        vertex: { module, entryPoint: 'vs' },
+        layout: pipelineLayout,
+        vertex: { module, entryPoint: 'vs', constants: { FB_HW_DEPTH: 0 } },
         fragment: {
           module,
           entryPoint: 'fs',
-          targets: [
-            {
-              format: SCENE_COLOR_FORMAT,
-              blend: {
-                color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
-                alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
-              },
-            },
-          ],
+          constants: { FB_HW_DEPTH: 0 },
+          targets,
         },
         primitive: { topology: 'triangle-list', cullMode: 'none' },
       };
+      const roDepthDesc: GPURenderPipelineDescriptor = {
+        label: 'fog-bow (ro-depth)',
+        layout: pipelineLayout,
+        vertex: { module, entryPoint: 'vs', constants: { FB_HW_DEPTH: 1 } },
+        fragment: {
+          module,
+          entryPoint: 'fs',
+          constants: { FB_HW_DEPTH: 1 },
+          targets,
+        },
+        primitive: { topology: 'triangle-list', cullMode: 'none' },
+        depthStencil: {
+          format: SCENE_DEPTH_FORMAT,
+          depthWriteEnabled: false,
+          depthCompare: 'less',
+        },
+      };
 
-      const pipelines = await createSharedColorPipelines(
-        device,
-        baseDesc,
-        () => this.#initToken !== token || this.#destroyed,
-      );
-      if (!pipelines || this.#initToken !== token || this.#destroyed) {
-        return;
-      }
+      const depthlessPipe =
+        typeof device.createRenderPipelineAsync === 'function'
+          ? await device.createRenderPipelineAsync(depthlessDesc)
+          : device.createRenderPipeline(depthlessDesc);
+      if (this.#initToken !== token || this.#destroyed) return;
+      const readOnlyDepthPipe =
+        typeof device.createRenderPipelineAsync === 'function'
+          ? await device.createRenderPipelineAsync(roDepthDesc)
+          : device.createRenderPipeline(roDepthDesc);
+      if (this.#initToken !== token || this.#destroyed) return;
 
       paramsBuffer = device.createBuffer({
         label: 'fog-bow-uniforms',
@@ -195,8 +218,8 @@ export class FogBowPass implements RenderPass {
 
       this.#device = device;
       this.#layout = layout;
-      this.#pipeline = pipelines.depthless;
-      this.#readOnlyDepthPipeline = pipelines.readOnlyDepth;
+      this.#pipeline = depthlessPipe;
+      this.#readOnlyDepthPipeline = readOnlyDepthPipe;
       this.#paramsBuffer = paramsBuffer;
       this.#usingF16 = hasF16;
     } catch (err) {
@@ -300,9 +323,14 @@ export class FogBowPass implements RenderPass {
       applySharedColorViewport(shared.encoder, targetW, targetH, ctx.width, ctx.height);
       shared.encoder.setPipeline(sharedPipe);
       shared.encoder.setBindGroup(0, this.#bindGroup);
-      shared.encoder.draw(3, 1);
+      shared.encoder.draw(FOG_BOW_VERTEX_COUNT, 1);
       this.lastDrawCalls = 1;
       this.lastCoalesced = true;
+      return;
+    }
+
+    if (typeof ctx.encoder.beginRenderPass !== 'function') {
+      this.lastSkipReason = 'uninitialized';
       return;
     }
 
@@ -313,7 +341,7 @@ export class FogBowPass implements RenderPass {
       applySharedColorViewport(rp, targetW, targetH, ctx.width, ctx.height);
       rp.setPipeline(pipeline);
       rp.setBindGroup(0, this.#bindGroup);
-      rp.draw(3, 1);
+      rp.draw(FOG_BOW_VERTEX_COUNT, 1);
       this.lastDrawCalls = 1;
     } finally {
       try {
