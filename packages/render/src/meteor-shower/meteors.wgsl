@@ -6,6 +6,8 @@
 
 const MS_TWO_PI: f32 = 6.283185307179586;
 
+override MS_HW_DEPTH: bool = false;
+
 struct MeteorUniforms {
   // x: active node count, y: timeS (0 when reducedMotion), z: reducedMotion (0 or 1), w: glideRateHz (<= 0.25 Hz)
   info: vec4<f32>,
@@ -77,9 +79,11 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
     return out;
   }
 
-  let depthDims = vec2<i32>(textureDimensions(depthTex, 0));
-  if (depthDims.x <= 0 || depthDims.y <= 0) {
-    return out;
+  if (!MS_HW_DEPTH) {
+    let depthDims = vec2<i32>(textureDimensions(depthTex, 0));
+    if (depthDims.x <= 0 || depthDims.y <= 0) {
+      return out;
+    }
   }
 
   let n = nodes[iid];
@@ -158,14 +162,16 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
 
 @fragment
 fn fs(in: VOut) -> @location(0) vec4<f32> {
-  let dims = vec2<i32>(textureDimensions(depthTex, 0));
-  if (dims.x <= 0 || dims.y <= 0) {
-    return vec4<f32>(0.0);
-  }
-  let px = clamp(vec2<i32>(in.pos.xy), vec2<i32>(0), dims - vec2<i32>(1));
-  let sceneDepth = textureLoad(depthTex, px, 0);
-  if (in.pos.z < sceneDepth) {
-    return vec4<f32>(0.0);
+  if (!MS_HW_DEPTH) {
+    let dims = vec2<i32>(textureDimensions(depthTex, 0));
+    if (dims.x <= 0 || dims.y <= 0) {
+      return vec4<f32>(0.0);
+    }
+    let px = clamp(vec2<i32>(in.pos.xy), vec2<i32>(0), dims - vec2<i32>(1));
+    let sceneDepth = textureLoad(depthTex, px, 0);
+    if (in.pos.z < sceneDepth) {
+      return vec4<f32>(0.0);
+    }
   }
 
   let absU = abs(in.uv.x);

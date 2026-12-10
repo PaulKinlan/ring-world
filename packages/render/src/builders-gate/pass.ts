@@ -3,7 +3,7 @@
 // docs/design/29-leaving-the-ring.md, Refs #1394, Refs #2219).
 // Coalesces cleanly into depthless & `hasReadOnlyDepth` `ctx.sharedColorPass` via
 // `createSharedColorPipelines`/`resolveSharedColorPipeline`, pairs standalone `beginRenderPass`
-// with `applySharedColorViewport(rp, w, h)`, uses automatic `shader-f16` + `f32` fallback,
+// with 5-arg `applySharedColorViewport`, uses automatic `shader-f16` + `f32` fallback,
 // fast angular-cone & O'Neill Option B barrel early-outs strictly before `textureLoad(depthTex)`,
 // CPU frustum culling (exact 0 draws when looking away), zero per-frame allocations,
 // zero raw `performance.now()` in `encode()`, and exact 0-byte `reducedMotion` freeze.
@@ -18,6 +18,7 @@ import {
   applySharedColorViewport,
   createSharedColorPipelines,
   type HifiFrameContext,
+  READ_ONLY_DEPTH_STENCIL,
   resolveSharedColorPipeline,
 } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
@@ -66,6 +67,16 @@ export const BUILDERS_GATE_SHADER_F16_WGSL = composeWgsl(
   buildersGateBodyWgsl,
 );
 
+function createPipeline(
+  device: GPUDevice,
+  desc: GPURenderPipelineDescriptor,
+): Promise<GPURenderPipeline> {
+  if (typeof device.createRenderPipelineAsync === 'function') {
+    return device.createRenderPipelineAsync(desc);
+  }
+  return Promise.resolve(device.createRenderPipeline(desc));
+}
+
 function safeDestroy(resource: { destroy(): void } | null | undefined): void {
   if (!resource) return;
   try {
@@ -83,6 +94,7 @@ export class BuildersGatePass implements RenderPass {
   #device: GPUDevice | null = null;
   #pipeline: GPURenderPipeline | null = null;
   #readOnlyDepthPipeline: GPURenderPipeline | null = null;
+  #readOnlyHwDepthPipeline: GPURenderPipeline | null = null;
   #layout: GPUBindGroupLayout | null = null;
   #paramsBuffer: GPUBuffer | null = null;
   #bindGroup: GPUBindGroup | null = null;
@@ -141,6 +153,7 @@ export class BuildersGatePass implements RenderPass {
     this.#device = null;
     this.#pipeline = null;
     this.#readOnlyDepthPipeline = null;
+    this.#readOnlyHwDepthPipeline = null;
     this.#layout = null;
     this.#bindGroup = null;
     this.#boundFrameUniforms = null;
@@ -208,6 +221,19 @@ export class BuildersGatePass implements RenderPass {
         return;
       }
 
+      const readOnlyHwDepth = await createPipeline(device, {
+        ...baseDesc,
+        label: 'builders-gate (ro-depth hw-z)',
+        fragment: baseDesc.fragment
+          ? { ...baseDesc.fragment, constants: { BG_HW_DEPTH: 1 } }
+          : undefined,
+        depthStencil: { ...READ_ONLY_DEPTH_STENCIL, depthCompare: 'greater-equal' },
+      });
+
+      if (this.#destroyed || token !== this.#initToken) {
+        return;
+      }
+
       paramsBuffer = device.createBuffer({
         label: 'builders-gate-params',
         size: BUILDERS_GATE_UNIFORM_BYTES,
@@ -218,6 +244,7 @@ export class BuildersGatePass implements RenderPass {
       this.#layout = layout;
       this.#pipeline = pipelines.depthless;
       this.#readOnlyDepthPipeline = pipelines.readOnlyDepth;
+      this.#readOnlyHwDepthPipeline = readOnlyHwDepth;
       this.#paramsBuffer = paramsBuffer;
       this.#usingF16 = hasF16;
       paramsBuffer = null;
@@ -238,7 +265,7 @@ export class BuildersGatePass implements RenderPass {
     const layout = this.#layout;
     const paramsBuffer = this.#paramsBuffer;
     const pipeline = this.#pipeline;
-    if (!device || !layout || !paramsBuffer || !pipeline) {
+    if (!device || !layout || !paramsBuffer || !pipeline || !ctx?.view) {
       this.lastSkipReason = 'uninitialized';
       return;
     }
@@ -250,8 +277,14 @@ export class BuildersGatePass implements RenderPass {
     }
 
     const hifi = ctx as HifiFrameContext;
-    const w = hifi.targets?.internalWidth ?? ctx.width;
-    const h = hifi.targets?.internalHeight ?? ctx.height;
+    const targetW = hifi.targets?.internalWidth;
+    const targetH = hifi.targets?.internalHeight;
+    const rawW =
+      targetW !== undefined && Number.isFinite(targetW) && targetW >= 1 ? targetW : ctx.width;
+    const rawH =
+      targetH !== undefined && Number.isFinite(targetH) && targetH >= 1 ? targetH : ctx.height;
+    const w = Number.isFinite(rawW) && rawW >= 1 ? Math.floor(rawW) : 0;
+    const h = Number.isFinite(rawH) && rawH >= 1 ? Math.floor(rawH) : 0;
     const lightTimeS = Number.isFinite(ctx.view.timeS) ? ctx.view.timeS : ctx.timeS;
 
     const pack = packBuildersGateInto(
@@ -278,7 +311,19 @@ export class BuildersGatePass implements RenderPass {
     }
 
     const depthView = ctx.depthView;
-    if (!depthView || !ctx.frameUniforms || !ctx.colorView || !ctx.encoder) {
+    const shared = hifi.sharedColorPass;
+    const roPipe =
+      (this.#uniforms[23] ?? 1) < 0.65 && this.#readOnlyHwDepthPipeline
+        ? this.#readOnlyHwDepthPipeline
+        : this.#readOnlyDepthPipeline;
+    const sharedPipe = resolveSharedColorPipeline(shared, pipeline, roPipe);
+    if (
+      !depthView ||
+      !ctx.frameUniforms ||
+      !ctx.colorView ||
+      !ctx.encoder ||
+      (!(shared && sharedPipe) && typeof ctx.encoder.beginRenderPass !== 'function')
+    ) {
       this.lastSkipReason = 'uninitialized';
       return;
     }
@@ -309,13 +354,11 @@ export class BuildersGatePass implements RenderPass {
       this.#boundDepthView = depthView;
     }
 
-    const shared = hifi.sharedColorPass;
-    const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
     if (shared && sharedPipe) {
-      applySharedColorViewport(shared.encoder, w, h);
+      applySharedColorViewport(shared.encoder, targetW, targetH, ctx.width, ctx.height);
       shared.encoder.setPipeline(sharedPipe);
       shared.encoder.setBindGroup(0, this.#bindGroup);
-      shared.encoder.draw(3, 1, 0, 0);
+      shared.encoder.draw(6, 1, 0, 0);
       this.lastCoalesced = true;
       this.lastDrawCalls = 1;
       return;
@@ -325,10 +368,10 @@ export class BuildersGatePass implements RenderPass {
     try {
       this.#colorAttachment.view = ctx.colorView;
       rp = ctx.encoder.beginRenderPass(this.#passDesc);
-      applySharedColorViewport(rp, w, h);
+      applySharedColorViewport(rp, targetW, targetH, ctx.width, ctx.height);
       rp.setPipeline(pipeline);
       rp.setBindGroup(0, this.#bindGroup);
-      rp.draw(3, 1, 0, 0);
+      rp.draw(6, 1, 0, 0);
       this.lastDrawCalls = 1;
     } finally {
       try {
@@ -346,6 +389,7 @@ export class BuildersGatePass implements RenderPass {
     this.#paramsBuffer = null;
     this.#pipeline = null;
     this.#readOnlyDepthPipeline = null;
+    this.#readOnlyHwDepthPipeline = null;
     this.#layout = null;
     this.#bindGroup = null;
     this.#boundFrameUniforms = null;
