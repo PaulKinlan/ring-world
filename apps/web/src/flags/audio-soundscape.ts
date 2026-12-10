@@ -6,19 +6,16 @@
 // user gesture (`docs/design/31-onboarding.md`) while keeping captions active regardless of mute.
 import { obs } from '@arcward/obs';
 import type { App, AppRingUpdate } from '../app.ts';
-import {
-  AUDIO_SOUNDSCAPE_ACTIVE_ATTR,
-  AUDIO_SOUNDSCAPE_STATE_EVENT,
-} from '../audio/a11y-bridge.ts';
 import { createAudioGestureUnlock } from '../audio/gesture-unlock.ts';
 import type { SoundscapeBootHandle } from '../audio/soundscape-boot.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
 
-export {
-  computeSoundscapeSnapshotParams,
-  type SoundscapeAudioMath,
-  type SoundscapePoseInput,
-} from '../audio/soundscape-params.ts';
+export type { SoundscapeAudioMath, SoundscapePoseInput } from '../audio/soundscape-params.ts';
+
+/** Matches `AUDIO_SOUNDSCAPE_STATE_EVENT` in `audio/a11y-bridge.ts` (inlined for cold-boot diet, Refs #4765). */
+export const SOUNDSCAPE_FLAG_STATE_EVENT = 'arcward:audio-soundscape-state';
+/** Matches `AUDIO_SOUNDSCAPE_ACTIVE_ATTR` in `audio/a11y-bridge.ts` (inlined for cold-boot diet, Refs #4765). */
+export const SOUNDSCAPE_FLAG_ACTIVE_ATTR = 'data-arcward-audio-soundscape';
 
 let activeSoundscapeCount = 0;
 
@@ -43,12 +40,12 @@ function publishSoundscapeState(active: boolean): void {
   if (typeof document === 'undefined') return;
   try {
     if (active) {
-      document.documentElement?.setAttribute(AUDIO_SOUNDSCAPE_ACTIVE_ATTR, 'on');
+      document.documentElement?.setAttribute(SOUNDSCAPE_FLAG_ACTIVE_ATTR, 'on');
     } else {
-      document.documentElement?.removeAttribute(AUDIO_SOUNDSCAPE_ACTIVE_ATTR);
+      document.documentElement?.removeAttribute(SOUNDSCAPE_FLAG_ACTIVE_ATTR);
     }
     if (typeof CustomEvent === 'function') {
-      document.dispatchEvent(new CustomEvent(AUDIO_SOUNDSCAPE_STATE_EVENT, { detail: { active } }));
+      document.dispatchEvent(new CustomEvent(SOUNDSCAPE_FLAG_STATE_EVENT, { detail: { active } }));
     }
   } catch {
     // Ignore restricted/partial document environments cleanly.

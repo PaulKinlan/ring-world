@@ -18,86 +18,25 @@
 // Never offered: with `?q=` in the link (an explicit choice), `?scale=fixed` or `?bench=`
 // (measurements), or when the page is already on `low`.
 import { FRAME_INTERVAL_METRIC, type ObsRecord } from '@arcward/core';
-import { obs, type Sink } from '@arcward/obs';
-import type { App, AppOptions } from '../app.ts';
-import { refreshFromIntervals } from '../mobile/quality/tier.ts';
+import type { Sink } from '@arcward/obs';
+import type { App } from '../app.ts';
+import { refreshFromIntervals } from '../mobile/quality/configure.ts';
 import { parseTierHeavyRecord, type TierHeavySignal } from '../quality.ts';
 import { showOfferCard } from './card.ts';
-import { createSlowFrameDetector, type SlowFrameDetector } from './detector.ts';
 import {
-  loadOfferMemory,
-  type OfferChoice,
-  type OfferMemory,
-  rememberedStartQuality,
-  saveOfferMemory,
-} from './memory.ts';
+  browserOfferEnv,
+  configureOffer,
+  offerObsEvent as event,
+  type OfferEnv,
+  type OfferState,
+} from './configure.ts';
+import { createSlowFrameDetector, type SlowFrameDetector } from './detector.ts';
+import { type OfferChoice, saveOfferMemory } from './memory.ts';
+
+export { browserOfferEnv, configureOffer, type OfferEnv, type OfferState };
 
 /** Frames timed on the main thread to learn the display's refresh interval. */
 const REFRESH_PROBE_FRAMES = 30;
-
-export interface OfferEnv {
-  readonly search: string;
-  readonly doc: Document;
-  readonly storage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> | null;
-  /** Epoch ms. */
-  now(): number;
-  /** Runs `fn` after the current task (default queueMicrotask): obs is live by then. */
-  later?(fn: () => void): void;
-  /** requestAnimationFrame, for the refresh probe; leave out to assume 60 Hz. */
-  readonly raf?: (cb: (t: number) => void) => number;
-  readonly cancelRaf?: (id: number) => void;
-}
-
-export interface OfferState {
-  readonly env: OfferEnv;
-  memory: OfferMemory | undefined;
-  /** False when the link rules the offer out (`?q=`, `?scale=fixed`, `?bench=`). */
-  readonly mayOffer: boolean;
-  /** True when this visit started at `low` because of a remembered answer. */
-  readonly startedLow: boolean;
-}
-
-function event(name: string, fields: Record<string, unknown>): void {
-  try {
-    obs.event(name, fields);
-  } catch {
-    // Telemetry must never break the page.
-  }
-}
-
-/** Reads the environment from the browser. */
-export function browserOfferEnv(search: string): OfferEnv {
-  let storage: Storage | null = null;
-  try {
-    storage = globalThis.localStorage ?? null;
-  } catch {
-    storage = null;
-  }
-  const raf = globalThis.requestAnimationFrame;
-  const cancelRaf = globalThis.cancelAnimationFrame;
-  return {
-    search: typeof search === 'string' ? search : '',
-    doc: document,
-    storage,
-    now: () => Date.now(),
-    ...(typeof raf === 'function' ? { raf: (cb) => raf(cb) } : {}),
-    ...(typeof cancelRaf === 'function' ? { cancelRaf: (id) => cancelRaf(id) } : {}),
-  };
-}
-
-/** Before boot: applies a remembered "use lighter graphics" to the start quality. */
-export function configureOffer(boot: AppOptions, env: OfferEnv): OfferState {
-  const params = new URLSearchParams(env.search);
-  const mayOffer = !params.has('q') && params.get('scale') !== 'fixed' && !params.has('bench');
-  const memory = loadOfferMemory(env.storage, env.now());
-  let startedLow = false;
-  if (boot.quality === undefined && rememberedStartQuality(memory, env.search) === 'low') {
-    boot.quality = 'low';
-    startedLow = true;
-    (env.later ?? queueMicrotask)(() => event('quality.offer', { action: 'remembered' }));
-  }
-  return { env, memory, mayOffer, startedLow };
-}
 
 function ownNumber(r: object, key: string): number | undefined {
   const v = Object.hasOwn(r, key) ? (r as Record<string, unknown>)[key] : undefined;
