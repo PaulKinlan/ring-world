@@ -248,17 +248,28 @@ describe('share/panel (#1908)', () => {
     vi.unstubAllGlobals();
   });
 
-  it('includes focus-visible, prefers-reduced-motion, and complete forced-colors CSS rules', () => {
+  it('includes zero-!important focus-visible, Clean View, HUD-yield, prefers-reduced-motion, and complete forced-colors CSS rules', () => {
+    expect(SHARE_CSS).not.toContain('!important');
     expect(SHARE_CSS).toContain(':focus-visible');
     expect(SHARE_CSS).toContain('@media (prefers-reduced-motion: reduce)');
+    expect(SHARE_CSS).toContain('html.aw-clean .aw-panel.aw-p-share');
+    expect(SHARE_CSS).toContain('body.aw-clean .aw-panel.aw-p-share');
+    expect(SHARE_CSS).toContain('body:has(.aw-ui.aw-clean) .aw-panel.aw-p-share');
+    expect(SHARE_CSS).toContain('.aw-ui.aw-clean .aw-panel.aw-p-share');
+    expect(SHARE_CSS).toContain('calc(100dvh - 328px)');
     expect(SHARE_CSS).toContain('@media (forced-colors: active)');
-    expect(SHARE_CSS).toContain('forced-color-adjust: auto');
-    expect(SHARE_CSS).toContain('Canvas');
-    expect(SHARE_CSS).toContain('CanvasText');
-    expect(SHARE_CSS).toContain('ButtonFace');
-    expect(SHARE_CSS).toContain('ButtonText');
-    expect(SHARE_CSS).toContain('Highlight');
-    expect(SHARE_CSS).toContain('HighlightText');
+    const fcBlock = SHARE_CSS.slice(SHARE_CSS.indexOf('@media (forced-colors: active)'));
+    expect(fcBlock).toContain('forced-color-adjust: auto');
+    expect(fcBlock).toContain('Canvas');
+    expect(fcBlock).toContain('CanvasText');
+    expect(fcBlock).toContain('Field');
+    expect(fcBlock).toContain('FieldText');
+    expect(fcBlock).toContain('ButtonFace');
+    expect(fcBlock).toContain('ButtonText');
+    expect(fcBlock).toContain('Highlight');
+    expect(fcBlock).toContain('HighlightText');
+    expect(fcBlock).toContain('color: GrayText;');
+    expect(fcBlock).toContain('.aw-p-share input.aw-bm-note::placeholder');
   });
 
   it('releases pointer lock/input on drawer & fallback-link open, restores focus on Escape, and ref-counts styles', async () => {

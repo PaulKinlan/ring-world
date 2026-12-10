@@ -25,6 +25,13 @@ export function shareUrl(origin: string, address: Parameters<typeof formatAddres
 export const SHARE_STYLE_ID = 'aw-share-style';
 
 export const SHARE_CSS = `
+.aw-panel.aw-p-share[hidden],
+html.aw-clean .aw-panel.aw-p-share,
+body.aw-clean .aw-panel.aw-p-share,
+body:has(.aw-ui.aw-clean) .aw-panel.aw-p-share,
+.aw-ui.aw-clean .aw-panel.aw-p-share {
+  display: none;
+}
 .aw-panel.aw-p-share:has(.aw-bm-drawer:not([hidden])) {
   padding: 0.65em 0.8em;
   border-radius: var(--aw-radius);
@@ -59,9 +66,32 @@ export const SHARE_CSS = `
   border-top: 1px solid var(--aw-line);
   width: min(21em, calc(100dvw - 44px));
   max-width: 100%;
+  max-height: calc(100dvh - 140px);
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: 0.4em;
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) .aw-p-share .aw-bm-drawer,
+:where(body:has(.aw-toast.aw-show)) .aw-p-share .aw-bm-drawer {
+  max-height: calc(100dvh - 196px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden]))) .aw-p-share .aw-bm-drawer,
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) .aw-p-share .aw-bm-drawer {
+  max-height: calc(100dvh - 248px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) .aw-p-share .aw-bm-drawer {
+  max-height: calc(100dvh - 300px);
+}
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden]))) .aw-p-share .aw-bm-drawer {
+  max-height: calc(100dvh - 220px);
+}
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) .aw-p-share .aw-bm-drawer,
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-toast.aw-show)) .aw-p-share .aw-bm-drawer {
+  max-height: calc(100dvh - 276px);
+}
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) .aw-p-share .aw-bm-drawer {
+  max-height: calc(100dvh - 328px);
 }
 .aw-p-share .aw-bm-drawer[hidden] { display: none; }
 .aw-p-share .aw-bm-head {
@@ -137,35 +167,52 @@ export const SHARE_CSS = `
 @media (prefers-reduced-motion: reduce) {
   .aw-p-share,
   .aw-p-share * {
-    transition: none !important;
-    animation: none !important;
-    scroll-behavior: auto !important;
+    transition: none;
+    animation: none;
+    scroll-behavior: auto;
   }
 }
 @media (forced-colors: active) {
   .aw-panel.aw-p-share:has(.aw-bm-drawer:not([hidden])),
   .aw-p-share .aw-bm-drawer {
+    forced-color-adjust: auto;
     background: Canvas;
     color: CanvasText;
     border-color: CanvasText;
   }
-  .aw-p-share button {
+  .aw-p-share button,
+  .aw-p-share button:hover:not(:disabled),
+  .aw-panel.aw-p-share:has(.aw-bm-drawer:not([hidden])) .aw-share-btn,
+  .aw-panel.aw-p-share:has(.aw-bm-drawer:not([hidden])) .aw-share-btn:hover:not(:disabled) {
     forced-color-adjust: auto;
     border: 1px solid ButtonText;
     background: ButtonFace;
     color: ButtonText;
   }
-  .aw-p-share .aw-bm-toggle[aria-expanded="true"] {
+  .aw-p-share .aw-bm-toggle[aria-expanded="true"],
+  .aw-p-share .aw-bm-toggle[aria-expanded="true"]:hover:not(:disabled),
+  .aw-panel.aw-p-share:has(.aw-bm-drawer:not([hidden])) .aw-share-btn.aw-bm-toggle[aria-expanded="true"] {
     border: 2px solid Highlight;
     background: Highlight;
     color: HighlightText;
   }
+  .aw-p-share button:disabled {
+    background: ButtonFace;
+    color: GrayText;
+    border-color: GrayText;
+    opacity: 1;
+  }
   .aw-p-share input.aw-link,
   .aw-p-share input.aw-bm-note {
     forced-color-adjust: auto;
-    background: Canvas;
-    color: CanvasText;
-    border: 1px solid ButtonText;
+    background: Field;
+    color: FieldText;
+    border: 1px solid FieldText;
+  }
+  .aw-p-share input.aw-link::placeholder,
+  .aw-p-share input.aw-bm-note::placeholder {
+    color: GrayText;
+    opacity: 1;
   }
   .aw-p-share button:focus-visible,
   .aw-p-share input:focus-visible {
