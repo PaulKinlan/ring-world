@@ -29,6 +29,7 @@ export type {
   FlyState,
   PathState,
   SimOutMessage,
+  SpinState,
   System,
   TickInput,
   View,
@@ -36,9 +37,11 @@ export type {
   World,
 } from './types.ts';
 export {
+  activeSpinRing,
   createWorld,
   DEFAULT_FOV_RAD,
   setMode,
   setRing,
+  setSpin,
   teleport,
 } from './world.ts';

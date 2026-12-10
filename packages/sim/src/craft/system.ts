@@ -7,7 +7,7 @@ import { obs } from '@arcward/obs';
 import { discretePressCount } from '../core/input.ts';
 import { wrapPos } from '../core/pos.ts';
 import type { System, World } from '../core/types.ts';
-import { copyPos, DEFAULT_FOV_RAD } from '../core/world.ts';
+import { activeSpinRing, copyPos, DEFAULT_FOV_RAD } from '../core/world.ts';
 import { EYE_HEIGHT_M, STANDARD_GRAVITY_MPS2 } from '../player/capsule.ts';
 import { getPlayerState } from '../player/system.ts';
 import {
@@ -236,6 +236,7 @@ export const system: System = {
       resetOnDisabledOrCleared(rt, world);
       return;
     }
+    const physRing = activeSpinRing(world) ?? ring;
     const ground = resolveCraftGround(rt, world, ring);
     const water = resolveCraftWater(world, ring);
     const cur = input.cur;
@@ -285,7 +286,8 @@ export const system: System = {
         scratchControls.pitch = view.pitch;
         scratchControls.reducedMotion = rt.reducedMotion;
 
-        stepCraft(state, ring, ground, water, scratchControls, dtS);
+        stepCraft(state, physRing, ground, water, scratchControls, dtS);
+        world.spin.effectiveG = state.effectiveG;
         if (chainDash && state.energy < preEnergy) {
           state.discontinuity = true;
           safeObsEvent('craft.boost.start', { tier: 'suit', energy: state.energy });
@@ -400,7 +402,7 @@ export const system: System = {
         scratchControls.pitch = view.pitch;
         scratchControls.reducedMotion = rt.reducedMotion;
 
-        stepCraft(state, ring, ground, water, scratchControls, dtS);
+        stepCraft(state, physRing, ground, water, scratchControls, dtS);
         state.discontinuity = true;
         const keepDash = !state.grounded && !plungedIntoDeepWater(state.pos, state.velH, water);
         rt.suitDashActive = keepDash;
@@ -414,6 +416,9 @@ export const system: System = {
         rt.hasLastEye = keepDash;
         rt.lastRing = ring;
         setCraftControllingView(world, keepDash);
+        if (keepDash) {
+          world.spin.effectiveG = state.effectiveG;
+        }
 
         if (!keepDash) endSuitDash(rt, world);
         if (feelEnabled) {
@@ -446,10 +451,10 @@ export const system: System = {
       state.overWater = sup.overWater;
       const rawAgl = state.pos.h - sup.supportH;
       state.altAglM = Number.isFinite(rawAgl) ? Math.max(0, rawAgl) : 0;
-      state.airDensity = airDensityAt(ring, state.pos.h);
-      const omega = ringOmegaRadS(ring);
+      state.airDensity = airDensityAt(physRing, state.pos.h);
+      const omega = ringOmegaRadS(physRing);
       const rot = rotatingFrameAccel(
-        ring.radiusM,
+        physRing.radiusM,
         omega,
         state.pos.h,
         state.velS,
@@ -510,7 +515,7 @@ export const system: System = {
     scratchControls.reducedMotion = rt.reducedMotion;
 
     const preStepEnergy = state.energy;
-    stepCraft(state, ring, ground, water, scratchControls, dtS);
+    stepCraft(state, physRing, ground, water, scratchControls, dtS);
 
     // Apply smooth curved boost capacitor regeneration (deep-reserve recovery kick + exosphere
     // trickle + top-off taper) outside `stepCraft` so TS/WASM kernel bit-parity stays exact.
@@ -557,7 +562,7 @@ export const system: System = {
 
       const hasManualHoriz = Math.abs(cur.moveX) > 1e-4 || Math.abs(cur.moveY) > 1e-4;
       evaluateCraftCruiseSafetyInto(
-        ring,
+        physRing,
         state.pos,
         state.velS,
         state.velU,
@@ -618,6 +623,7 @@ export const system: System = {
       const rawAgl = state.pos.h - supNow.supportH;
       state.altAglM = Number.isFinite(rawAgl) ? Math.max(0, rawAgl) : 0;
     }
+    world.spin.effectiveG = state.effectiveG;
 
     if (forcedDiscontinuity) state.discontinuity = true;
     sanitisePos(state.pos);

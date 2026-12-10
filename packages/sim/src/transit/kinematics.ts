@@ -1,6 +1,14 @@
 // Pure float64 compressed-ride kinematics, anti-spinward rim-wall weightless lift timing,
 // and `@arcward/light` shadow-square flicker band sampling (docs/design/01, 13, 30).
-import { absS, deltaPosS, floorMod, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
+import {
+  absS,
+  deltaPosS,
+  floorMod,
+  isZeroSpinRing,
+  type RingPos,
+  type RingSpec,
+  TILE_BASE_M,
+} from '@arcward/core';
 import { createLightSample, dayFractionAt, dayLengthS, lightAtInto } from '@arcward/light';
 import { clampPitch, wrapAngle } from '../core/look.ts';
 import { wrapPos } from '../core/pos.ts';
@@ -64,9 +72,13 @@ function lerp(a: number, b: number, t: number): number {
   return a + (b - a) * t;
 }
 
-/** Safe ring gravity in `g` units, defaulting cleanly to `1` on invalid specs. */
-function safeGravityG(ring: Pick<RingSpec, 'gravityG'> | null | undefined): number {
-  return ring && Number.isFinite(ring.gravityG) && ring.gravityG > 0 ? ring.gravityG : 1;
+/** Safe ring gravity in `g` units, returning `0` on explicit zero-spin and defaulting cleanly to `1` on invalid specs. */
+function safeGravityG(
+  ring: (Pick<RingSpec, 'gravityG'> & Partial<Pick<RingSpec, 'spinMps'>>) | null | undefined,
+): number {
+  if (!ring || typeof ring !== 'object') return 1;
+  if (isZeroSpinRing(ring)) return 0;
+  return Number.isFinite(ring.gravityG) && ring.gravityG > 0 ? ring.gravityG : 1;
 }
 
 function safeAbsSOnRing(pos: RingPos, circumferenceM: number): number {
@@ -82,14 +94,15 @@ function safeAbsSOnRing(pos: RingPos, circumferenceM: number): number {
 
 /**
  * Angular spin rate `omega` of `ring`, rad/s (`spinMps / radiusM` if provided, else
- * `sqrt(g / R)` per `docs/design/01-physics-and-scale.md`).
+ * `sqrt(g / R)` per `docs/design/01-physics-and-scale.md`). Returns `0` when explicit zero-spin is active.
  */
 export function transitSpinOmegaRadS(
-  ring: Pick<RingSpec, 'radiusM' | 'gravityG' | 'spinMps'>,
+  ring: Pick<RingSpec, 'radiusM' | 'gravityG' | 'spinMps'> | null | undefined,
 ): number {
   if (!ring || typeof ring !== 'object' || !Number.isFinite(ring.radiusM) || ring.radiusM <= 0) {
     return 0;
   }
+  if (isZeroSpinRing(ring)) return 0;
   if (Number.isFinite(ring.spinMps) && ring.spinMps > 0) {
     const omega = ring.spinMps / ring.radiusM;
     return Number.isFinite(omega) ? omega : 0;
