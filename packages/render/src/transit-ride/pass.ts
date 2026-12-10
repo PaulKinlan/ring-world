@@ -28,8 +28,23 @@ import {
 /** Feature flag gating transit visuals (`?flags=transit`, OFF by default). */
 export const flag = TRANSIT_RIDE_FLAG;
 
-/** Full composed WGSL source for static inspection and WebGPU pipeline compilation. */
-export const TRANSIT_RIDE_SHADER_WGSL = `${FRAME_UNIFORMS_WGSL}\n${transitRideBodyWgsl}`;
+/** Builds composed f32 or shader-f16 WGSL source for static inspection and WebGPU compilation. */
+export function buildTransitRideShaderWgsl(useF16: boolean): string {
+  const f16Header = useF16 ? 'enable f16;\n' : '';
+  const aliases = useF16
+    ? 'alias tr_f = f16;\nalias tr_v2 = vec2<f16>;\nalias tr_v3 = vec3<f16>;\n'
+    : 'alias tr_f = f32;\nalias tr_v2 = vec2<f32>;\nalias tr_v3 = vec3<f32>;\n';
+  return `${f16Header}${FRAME_UNIFORMS_WGSL}\n${aliases}${transitRideBodyWgsl}`;
+}
+
+/** Full composed f32 WGSL source for static inspection and WebGPU pipeline compilation. */
+export const TRANSIT_RIDE_SHADER_WGSL = buildTransitRideShaderWgsl(false);
+
+/** Full composed shader-f16 WGSL source for Apple Metal 3 / f16-capable GPUs. */
+export const TRANSIT_RIDE_SHADER_F16_WGSL = buildTransitRideShaderWgsl(true);
+
+/** Hue-preserving HDR radiance ceiling (matches WGSL `TR_HDR_CAP`). */
+export const TRANSIT_RIDE_HDR_CAP = 0.42;
 
 export { TRANSIT_RIDE_PASS_ORDER };
 
@@ -102,6 +117,8 @@ export class TransitRidePass implements RenderPass {
   lastCoalesced = false;
   lastSpeedNorm = 0;
   lastClampedFlickerHz = 0;
+  /** True when the active pipeline compiled with `shader-f16`. */
+  usingF16 = false;
 
   constructor() {
     this.#passDesc = {
@@ -125,9 +142,10 @@ export class TransitRidePass implements RenderPass {
     const gen = ++this.#initGen;
     this.#ring = ring;
 
+    const useF16 = Boolean(device.features?.has?.('shader-f16'));
     const module = device.createShaderModule({
-      label: 'transit-ride',
-      code: TRANSIT_RIDE_SHADER_WGSL,
+      label: useF16 ? 'transit-ride.f16' : 'transit-ride',
+      code: useF16 ? TRANSIT_RIDE_SHADER_F16_WGSL : TRANSIT_RIDE_SHADER_WGSL,
     });
     const layout = device.createBindGroupLayout({
       label: 'transit-ride',
@@ -177,6 +195,7 @@ export class TransitRidePass implements RenderPass {
     this.#paramsBuffer = paramsBuffer;
     this.#pipeline = pipes.depthless;
     this.#readOnlyDepthPipeline = pipes.readOnlyDepth;
+    this.usingF16 = useF16;
   }
 
   #warmSpecialized(device: GPUDevice, key: number, gen: number): void {
@@ -220,7 +239,8 @@ export class TransitRidePass implements RenderPass {
     const device = this.#device;
     const pipeline = this.#pipeline;
     const paramsBuffer = this.#paramsBuffer;
-    if (!device || !pipeline || !paramsBuffer || !this.#ring) return;
+    const ring = ctx.ring ?? this.#ring;
+    if (!device || !pipeline || !paramsBuffer || !ring || !ctx.frameUniforms) return;
 
     const hifiCtx = ctx as HifiFrameContext;
     const targets = hifiCtx.targets;
@@ -241,7 +261,8 @@ export class TransitRidePass implements RenderPass {
     const speedNorm = u[0] ?? 0;
     const isRim = (u[1] ?? 0) > 0.5;
     const sunVis = u[8] ?? 0;
-    const streakScale = (u[9] ?? 0) > 0.5 ? 0.35 : 1.0;
+    const isReducedMotion = (u[9] ?? 0) > 0.5;
+    const streakScale = isReducedMotion ? 0.35 : 1.0;
     const trR = u[12] ?? 0;
     const trG = u[13] ?? 0;
     const trB = u[14] ?? 0;
@@ -250,23 +271,27 @@ export class TransitRidePass implements RenderPass {
     u[20] = (0.18 + (0.92 - 0.18) * sunVis) * bandFactor;
     u[21] = (0.28 + (0.86 - 0.28) * sunVis) * bandFactor;
     u[22] = (0.52 + (0.72 - 0.52) * sunVis) * bandFactor;
-    u[23] = 0;
+    // bandCol.w: overhead under-floor skylight dome illumination gain
+    u[23] = !isRim ? speedNorm * (isReducedMotion ? 0.14 : 0.3) : 0;
     const invW = 1 / rw;
     const invH = 1 / rh;
     u[24] = invW;
     u[25] = invH;
     u[26] = rw * invH;
-    u[27] = 0;
+    // screenScale.w: closed O'Neill cylinder flag
+    u[27] = ring.ends === 'caps' ? 1 : 0;
     const rimTubeGain = (u[15] ?? 0) * speedNorm * 0.35;
     u[28] = trR * rimTubeGain;
     u[29] = trG * rimTubeGain;
     u[30] = trB * rimTubeGain;
-    u[31] = 0;
+    // rimTubeRgb.w: structural bulkhead rib / floor maglev rail / rim track pylon gain
+    u[31] = speedNorm * (isReducedMotion ? 0.12 : 0.28);
     const streakGain = speedNorm * streakScale;
     u[32] = trR * streakGain;
     u[33] = trG * streakGain;
     u[34] = trB * streakGain;
-    u[35] = 0;
+    // streakTubeRgb.w: frozen 0-motion animation clock under reducedMotion
+    u[35] = isReducedMotion ? 0 : (u[7] ?? 0);
 
     device.queue.writeBuffer(paramsBuffer, 0, u);
 
@@ -329,6 +354,13 @@ export class TransitRidePass implements RenderPass {
     try {
       this.#colorAttachment.view = ctx.colorView;
       rp = ctx.encoder.beginRenderPass(this.#passDesc);
+      applySharedColorViewport(
+        rp,
+        targets?.internalWidth,
+        targets?.internalHeight,
+        ctx.width,
+        ctx.height,
+      );
       rp.setPipeline(depthless);
       rp.setBindGroup(0, this.#bindGroup);
       rp.draw(3);
@@ -367,6 +399,7 @@ export class TransitRidePass implements RenderPass {
     this.lastCoalesced = false;
     this.lastSpeedNorm = 0;
     this.lastClampedFlickerHz = 0;
+    this.usingF16 = false;
   }
 }
 
