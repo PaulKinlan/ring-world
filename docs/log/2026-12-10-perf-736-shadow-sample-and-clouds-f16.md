@@ -35,7 +35,13 @@
   - `pnpm --filter @arcward/render run typecheck`: passed (`0` errors).
   - `pnpm --filter @arcward/render exec vitest run --project node --repeats 5 src/shadows/producers.test.ts src/shadows/lifecycle.test.ts src/clouds/lifecycle.test.ts`: passed (`3/3` files, `43/43` tests x5 in `2.33 s`).
   - `pnpm check --browser=none --no-shared-browser`: passed in `22 s` (`17/17` repo checks, `7/7` turbo tasks incl. `@arcward/render:lint` `1136` files, `@arcward/render:test:node`, `@arcward/web:test:node` `262/262` `1498/1498`, `@arcward/web:build`).
-- **On-GPU checks & paired Apple Metal 3 benchmark (`pending [gpu-lock]`):**
-  - `src/shadows/pass.browser.test.ts` & `src/clouds/pass.browser.test.ts`: pending `[gpu-lock]`.
-  - Paired ABA Apple Metal 3 `pnpm bench` (`gpu.clouds`, `gpu.terrain`, `gpu.frame`): pending `[gpu-lock]`.
-  - Full `pnpm check`: pending `[gpu-lock]`.
+- **On-GPU checks & paired Apple Metal 3 benchmark (`apple · metal-3`, Chrome `159.0.8154.6`, `0` WebGPU/console errors):**
+  - Targeted `--project chromium-isolated` (`shadows/{pass,heightfield,contact}.browser.test.ts` & `clouds/pass.browser.test.ts`): **`4/4` files, `18/18` tests passed in `4.81 s`**:
+    - `shadows/pass.browser.test.ts` (`3/3`, `792 ms`): compiles both `shadowAtWgsl(1)` (`f32`) and `enable f16; shadowAtWgsl(1, true)` (`f16`) with `0` compilation/validation errors.
+    - `shadows/heightfield.browser.test.ts` (`7/7`, `1324 ms`): `248/248` texels match mirror (`worst 0.013`); `shadowAt` matches map bit-identically (`1.00, 1.00, 1.00, 1.00, 0.06, 0.00, 0.00, 0.00, 1.00, 1.00`).
+    - `shadows/contact.browser.test.ts` (`2/2`, `842 ms`) & `clouds/pass.browser.test.ts` (`6/6`, `3275 ms`): `shadowRelErr=0.17%`, `f16=true`, `sw=false`, `maxChan=5.371 <= 6.0`, `frozenDiffs=0`, `encodeMs=0.030`.
+  - Paired ABA `pnpm bench` (`--headless --duration 4`, `after1 -> before [origin/main] -> after2`, `2880x1800 -> 2429x1518`, `0` errors across all runs):
+    - `macbook-into-the-ground-high` (steady DVFS): `gpu.clouds` p95 `0.3140 -> 0.1865 ms` (`-40.6%`, DVFS-norm `/resolve` `-2.1%`), `gpu.terrain` p95 `5.4150 -> 4.5985 ms` (`-15.1%`, `/resolve` `-2.5%`), `gpu.water` p95 `0.5470 -> 0.4825 ms` (`-11.8%`, `/resolve` `-2.3%`), `gpu.frame` p95 `9.9900 -> 8.7290 ms` (`-12.6%`, `/resolve` `-2.5%`).
+    - `macbook-coastal-high`: `gpu.frame/resolve` `-2.2%` (`9.4024 -> 9.1967`), `gpu.water/resolve` `-0.3%`, `gpu.clouds/resolve` `+0.6%` (`a1=0.2720 < b=0.2890`, `a2=0.3430`).
+    - `macbook-great-bare-high`: `gpu.water` p95 `-8.5%`, `gpu.frame` p95 `9.4150 -> 9.1745 ms` (`-2.6%`; warm `a2` vs `b`: `gpu.clouds` `0.3440 -> 0.3340 ms` `-2.9%`, `gpu.terrain` `1.7680 -> 1.7270 ms` `-2.3%`, `gpu.frame` `5.4710 -> 5.1510 ms` `-5.8%`).
+  - Full `pnpm check`: verified on the exact final commit after recording these results (see PR `#4695` check comment).
