@@ -13,11 +13,10 @@ import {
 } from '@arcward/core';
 import {
   applySharedColorViewport,
-  createSharedColorPipelines,
   type HifiFrameContext,
   resolveSharedColorPipeline,
 } from '../frame/hifi-hooks.ts';
-import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
+import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { composeWgsl } from '../wgsl/index.ts';
 import greenFlashBodyWgsl from './green-flash.wgsl?raw';
 import { createGreenFlashScratch, packGreenFlashInto } from './model.ts';
@@ -94,10 +93,15 @@ export class GreenFlashPass implements RenderPass {
     loadOp: 'load',
     storeOp: 'store',
   };
+  readonly #depthAttachment: GPURenderPassDepthStencilAttachment = {
+    view: undefined as unknown as GPUTextureView,
+    depthReadOnly: true,
+  };
 
   readonly #passDesc: GPURenderPassDescriptor = {
     label: 'green-flash',
     colorAttachments: [this.#colorAttachment],
+    depthStencilAttachment: this.#depthAttachment,
   };
 
   lastDrawCalls = 0;
@@ -156,37 +160,60 @@ export class GreenFlashPass implements RenderPass {
           },
           {
             binding: 2,
-            visibility: SHADER_STAGE_FRAGMENT,
+            visibility: SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT,
             texture: { sampleType: 'depth' },
           },
         ],
       });
-      const baseDesc: GPURenderPipelineDescriptor = {
+      const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
+      const additiveTargets: GPUColorTargetState[] = [
+        {
+          format: SCENE_COLOR_FORMAT,
+          blend: {
+            color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+            alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+          },
+        },
+      ];
+      const createPipe = (desc: GPURenderPipelineDescriptor) =>
+        typeof device.createRenderPipelineAsync === 'function'
+          ? device.createRenderPipelineAsync(desc)
+          : Promise.resolve(device.createRenderPipeline(desc));
+
+      const depthless = await createPipe({
         label: 'green-flash',
-        layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
-        vertex: { module, entryPoint: 'vs_main' },
+        layout: pipelineLayout,
+        vertex: { module, entryPoint: 'vs_main', constants: { GF_HW_DEPTH: 0 } },
         fragment: {
           module,
           entryPoint: 'fs_main',
-          targets: [
-            {
-              format: SCENE_COLOR_FORMAT,
-              blend: {
-                color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
-                alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
-              },
-            },
-          ],
+          constants: { GF_HW_DEPTH: 0 },
+          targets: additiveTargets,
         },
         primitive: { topology: 'triangle-list', cullMode: 'none' },
-      };
+      });
+      if (this.#initToken !== token || this.#destroyed) {
+        return;
+      }
 
-      const pipelines = await createSharedColorPipelines(
-        device,
-        baseDesc,
-        () => this.#initToken !== token || this.#destroyed,
-      );
-      if (!pipelines || this.#initToken !== token || this.#destroyed) {
+      const readOnlyDepth = await createPipe({
+        label: 'green-flash (ro-depth)',
+        layout: pipelineLayout,
+        vertex: { module, entryPoint: 'vs_main', constants: { GF_HW_DEPTH: 1 } },
+        fragment: {
+          module,
+          entryPoint: 'fs_main',
+          constants: { GF_HW_DEPTH: 1 },
+          targets: additiveTargets,
+        },
+        primitive: { topology: 'triangle-list', cullMode: 'none' },
+        depthStencil: {
+          format: SCENE_DEPTH_FORMAT,
+          depthWriteEnabled: false,
+          depthCompare: 'greater-equal',
+        },
+      });
+      if (this.#initToken !== token || this.#destroyed) {
         return;
       }
 
@@ -198,8 +225,8 @@ export class GreenFlashPass implements RenderPass {
 
       this.#device = device;
       this.#layout = layout;
-      this.#pipeline = pipelines.depthless;
-      this.#readOnlyDepthPipeline = pipelines.readOnlyDepth;
+      this.#pipeline = depthless;
+      this.#readOnlyDepthPipeline = readOnlyDepth;
       this.#paramsBuffer = paramsBuffer;
       this.#usingF16 = hasF16;
     } catch (err) {
@@ -223,6 +250,10 @@ export class GreenFlashPass implements RenderPass {
     const pipeline = this.#pipeline;
     const paramsBuffer = this.#paramsBuffer;
     const ring = ctx?.ring ?? this.#ring;
+    const hifiCtx = ctx as HifiFrameContext;
+    const shared = hifiCtx?.sharedColorPass;
+    const sharedPipe =
+      pipeline && resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
     if (
       this.#destroyed ||
       !device ||
@@ -231,15 +262,14 @@ export class GreenFlashPass implements RenderPass {
       !ring ||
       !ctx?.view ||
       !ctx.frameUniforms ||
-      !ctx.colorView ||
       !ctx.depthView ||
-      !ctx.encoder
+      (!sharedPipe &&
+        (!ctx.colorView || !ctx.encoder || typeof ctx.encoder.beginRenderPass !== 'function'))
     ) {
       this.lastSkipReason = 'uninitialized';
       return;
     }
 
-    const hifiCtx = ctx as HifiFrameContext;
     const targetW = hifiCtx.targets?.internalWidth;
     const targetH = hifiCtx.targets?.internalHeight;
     const rawW =
@@ -298,8 +328,6 @@ export class GreenFlashPass implements RenderPass {
       this.#boundDepthView = ctx.depthView;
     }
 
-    const shared = hifiCtx.sharedColorPass;
-    const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
     if (shared && sharedPipe) {
       applySharedColorViewport(shared.encoder, targetW, targetH, ctx.width, ctx.height);
       shared.encoder.setPipeline(sharedPipe);
@@ -310,12 +338,14 @@ export class GreenFlashPass implements RenderPass {
       return;
     }
 
+    const standalonePipe = this.#readOnlyDepthPipeline ?? pipeline;
     let rp: GPURenderPassEncoder | null = null;
     try {
       this.#colorAttachment.view = ctx.colorView;
+      this.#depthAttachment.view = ctx.depthView;
       rp = ctx.encoder.beginRenderPass(this.#passDesc);
       applySharedColorViewport(rp, targetW, targetH, ctx.width, ctx.height);
-      rp.setPipeline(pipeline);
+      rp.setPipeline(standalonePipe);
       rp.setBindGroup(0, this.#bindGroup);
       rp.draw(3, 1);
       this.lastDrawCalls = 1;
@@ -324,6 +354,7 @@ export class GreenFlashPass implements RenderPass {
         rp?.end();
       } finally {
         this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+        this.#depthAttachment.view = undefined as unknown as GPUTextureView;
       }
     }
   }
@@ -340,6 +371,7 @@ export class GreenFlashPass implements RenderPass {
     this.#boundFrameUniforms = null;
     this.#boundDepthView = null;
     this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+    this.#depthAttachment.view = undefined as unknown as GPUTextureView;
     this.#device = null;
     this.#usingF16 = false;
   }
