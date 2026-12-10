@@ -4,12 +4,16 @@
 // Zero DOM dependencies, zero allocations in hot paths.
 import { LIGHT_BLOCK_FLOATS, type RingSpec, type Seed } from '@arcward/core';
 import { lightUniforms } from '@arcward/light';
+import { isCappedCylinder } from '../sky/oneill.ts';
 
 /** Feature flag gating this pass (`?flags=arch-optics`). */
 export const ARCH_OPTICS_FLAG = 'arch-optics';
 
 /** Runs right after `SkyPass`/`HifiSkyPass` (260) and before `SkyDelightersPass` (265). */
 export const ARCH_OPTICS_PASS_ORDER = 262;
+
+/** Hue-preserving HDR radiance ceiling for arch glint, terminator warmth, and cloud bands. */
+export const ARCH_OPTICS_HDR_CAP = 2.4;
 
 /** Number of `vec4<f32>` slots in `ArchOpticsUniforms` (5 header + 4 light = 9 * 16 = 144 bytes). */
 export const ARCH_OPTICS_UNIFORM_VEC4S = 9;
@@ -66,7 +70,7 @@ export function shouldSkipArchOptics(
   override?: ArchOpticsDebugOverride | null,
 ): boolean {
   if (!ring || typeof ring !== 'object') return true;
-  if (ring.ends === 'caps') return true;
+  if (isCappedCylinder(ring)) return true;
   if (
     !(ring.radiusM > 0) ||
     !Number.isFinite(ring.radiusM) ||
@@ -195,11 +199,11 @@ export function packArchOpticsUniforms(
   out[13] = tg;
   out[14] = tb;
   out[15] = reducedMotion ? 1 : 0;
-  // vec4 4: gains (glintGain, terminatorGain, cloudGain, reserved)
+  // vec4 4: gains (glintGain, terminatorGain, cloudGain, hdrCap)
   out[16] = glintGain;
   out[17] = termGain;
   out[18] = cloudGain;
-  out[19] = 0;
+  out[19] = ARCH_OPTICS_HDR_CAP;
   // vec4 5..8: live @arcward/light uniform block (self-contained even without Renderer light hook)
   lightUniforms(ring, safeTime, lightView ?? out.subarray(20, 20 + LIGHT_BLOCK_FLOATS));
   return true;

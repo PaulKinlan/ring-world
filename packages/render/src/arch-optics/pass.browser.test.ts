@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
+import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
 import createArchOptics, { type ArchOpticsPass, flag } from './pass.ts';
 
 function squaresRing(): RingSpec {
@@ -84,6 +85,9 @@ describe('ArchOpticsPass (WebGPU, ?flags=arch-optics)', () => {
     renderers.push(r);
     r.setRing(ring);
     await r.start();
+    const device = r.device;
+    if (!device) throw new Error('expected WebGPU device');
+    device.pushErrorScope('validation');
 
     // 1. Combined arch optics render cleanly onto open overhead arch (including below-datum basins).
     const fullFrame = await captureFrame(r);
@@ -152,7 +156,9 @@ describe('ArchOpticsPass (WebGPU, ?flags=arch-optics)', () => {
     }
     expect(animDiff).toBeGreaterThan(20);
 
-    // 4. Warm CPU encode stays well under budget (10x rule-9 guard).
+    // 4. Warm CPU encode stays well under budget (10x rule-9 guard, isSoftwareWebGpuAdapter-guarded).
+    const adapter = await navigator.gpu?.requestAdapter();
+    const isSoftware = isSoftwareWebGpuAdapter(adapter ?? null);
     r.setRing(ring);
     pass.setReducedMotion(false);
     pass.setDebugOverride(null);
@@ -164,15 +170,42 @@ describe('ArchOpticsPass (WebGPU, ?flags=arch-optics)', () => {
     await r.device?.queue.onSubmittedWorkDone();
     const frameMs = m.normalisedMs / n;
     console.log(
-      `[arch-optics] warm frame CPU ${frameMs.toFixed(3)} ms (raw=${(m.ms / n).toFixed(3)} ms, fullTotal=${fullSums.total}, termRGB=${termSums.r}/${termSums.g}/${termSums.b})`,
+      `[arch-optics] warm frame CPU ${frameMs.toFixed(3)} ms (raw=${(m.ms / n).toFixed(3)} ms, fullTotal=${fullSums.total}, termRGB=${termSums.r}/${termSums.g}/${termSums.b}, f16=${pass.usingF16}, sw=${isSoftware})`,
     );
-    expect(frameMs).toBeLessThan(50);
+    expect(frameMs).toBeLessThan(isSoftware ? 250 : 50);
 
-    // 5. O'Neill Cylinder (`ends === 'caps'`) fast-skips with 0 draw calls and 0 added energy.
-    r.setRing({ ...ring, ends: 'caps' });
-    const cylFrame = await captureFrame(r);
-    expect(pass.lastDrawCalls).toBe(0);
-    expect(sumChannels(cylFrame.rgba).total).toBe(0);
+    // 5. O'Neill Cylinder (Option A & Option B even 6 / odd 3) fast-skips with 0 draw calls and 0 added energy.
+    for (const bands of [1, 6, 3]) {
+      r.setRing({ ...ring, ends: 'caps', bands });
+      const cylFrame = await captureFrame(r);
+      expect(pass.lastDrawCalls).toBe(0);
+      expect(sumChannels(cylFrame.rgba).total).toBe(0);
+    }
+
+    const validationErr = await device.popErrorScope();
+    expect(validationErr).toBeNull();
+
+    // 5b. 1080p high warm encode budget check (isSoftwareWebGpuAdapter-guarded).
+    const benchPass = createArchOptics() as ArchOpticsPass;
+    const rBench = new Renderer({
+      size: { width: 1920, height: 1080 },
+      view,
+      flags: new Set([flag]),
+      passes: [{ id: 'arch-optics', module: { default: () => benchPass, flag } }],
+      quality: 'high',
+    });
+    renderers.push(rBench);
+    rBench.setRing(ring);
+    await rBench.start();
+    const benchM = await measureBudget(() => rBench.frame(), {
+      rounds: 5,
+      warmups: 1,
+      pauseMs: 10,
+    });
+    console.log(
+      `[arch-optics 1080p] ms=${benchM.ms.toFixed(4)} normalised=${benchM.normalisedMs.toFixed(4)} factor=${benchM.runnerFactor.toFixed(2)} f16=${benchPass.usingF16} sw=${isSoftware}`,
+    );
+    expect(benchM.normalisedMs).toBeLessThan(isSoftware ? 250 : 50);
 
     // 6. Early-Z occlusion: opaque depth = 0.5 blocks ArchOpticsPass completely (`sumRgb === 0`).
     const occPass = createArchOptics() as ArchOpticsPass;
