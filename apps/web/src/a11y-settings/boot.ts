@@ -25,7 +25,23 @@ export interface A11ySettingsController {
   getPreferences(): A11yPreferences;
 }
 
+/** Maximum serialized `arcward.a11y.v1` payload size accepted before `JSON.parse` (16 KiB). */
+export const MAX_A11Y_PREFERENCES_BYTES = 16_384;
+
 const FORBIDDEN_PATCH_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function own(obj: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
+
+function sanitizeOwnRecord(raw: Record<string, unknown>): Record<string, unknown> {
+  const clean: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(raw)) {
+    if (FORBIDDEN_PATCH_KEYS.has(key)) continue;
+    clean[key] = value;
+  }
+  return clean;
+}
 
 function getReducedMotionQuery(win: Window | undefined): MediaQueryList | null {
   if (typeof win?.matchMedia !== 'function') return null;
@@ -49,12 +65,13 @@ function parsePreferencesRawWithOverride(
   win: Window | undefined,
 ): { prefs: A11yPreferences; explicitReducedMotion: boolean } {
   const osReduced = prefersReducedMotion(win);
-  if (typeof raw === 'string' && raw.length > 0) {
+  if (typeof raw === 'string' && raw.length > 0 && raw.length <= MAX_A11Y_PREFERENCES_BYTES) {
     try {
       const parsed: unknown = JSON.parse(raw);
       if (isPlainRecord(parsed)) {
-        const normalized = normalizeA11yPreferences(parsed);
-        const explicitReducedMotion = typeof parsed.reducedMotion === 'boolean';
+        const clean = sanitizeOwnRecord(parsed);
+        const normalized = normalizeA11yPreferences(clean);
+        const explicitReducedMotion = typeof own(clean, 'reducedMotion') === 'boolean';
         if (!explicitReducedMotion && osReduced) {
           return { prefs: { ...normalized, reducedMotion: true }, explicitReducedMotion };
         }
@@ -138,7 +155,9 @@ function safeCall(fn: (() => void) | undefined | null): void {
 function applyDocumentAccessibilityTokens(doc: Document | undefined, prefs: A11yPreferences): void {
   const rootEl = doc?.documentElement;
   if (!rootEl) return;
-  safeCall(() => rootEl.style?.setProperty?.('--aw-caption-scale', String(prefs.captionScale)));
+  if (typeof prefs.captionScale === 'number' && Number.isFinite(prefs.captionScale)) {
+    safeCall(() => rootEl.style?.setProperty?.('--aw-caption-scale', String(prefs.captionScale)));
+  }
   if (prefs.softenFlashes) {
     safeCall(() => rootEl.setAttribute?.('data-aw-soften-flashes', 'true'));
   } else {
@@ -228,7 +247,7 @@ export function attachA11ySettings(
     if (stopped) return;
     const detail = (ev as CustomEvent<unknown> | undefined)?.detail;
     if (!isPlainRecord(detail)) return;
-    if (typeof detail.reducedMotion === 'boolean') {
+    if (typeof own(detail, 'reducedMotion') === 'boolean') {
       explicitReducedMotion = true;
     }
     applyPrefs(mergePreferencesPatch(prefs, detail));
@@ -237,6 +256,9 @@ export function attachA11ySettings(
   function onStorage(ev: Event): void {
     if (stopped) return;
     const storageEvent = ev as Partial<StorageEvent> | undefined;
+    if (storageEvent?.storageArea && storage && storageEvent.storageArea !== storage) {
+      return;
+    }
     if (
       storageEvent?.key !== null &&
       storageEvent?.key !== undefined &&
@@ -259,20 +281,23 @@ export function attachA11ySettings(
   const reducedMotionQuery = getReducedMotionQuery(win);
   function onMediaChange(ev: MediaQueryListEvent): void {
     if (stopped || explicitReducedMotion) return;
-    const next = { ...prefs, reducedMotion: Boolean(ev.matches) };
+    const next = { ...prefs, reducedMotion: Boolean(ev?.matches) };
     if (preferencesEqual(prefs, next)) return;
     applyPrefs(next);
     broadcastActivate();
   }
-  reducedMotionQuery?.addEventListener?.('change', onMediaChange);
+  safeCall(() => reducedMotionQuery?.addEventListener?.('change', onMediaChange));
 
-  const unsubRing = app?.onRingChange?.((next) => {
-    if (stopped) return;
-    const nextRing = next?.spec?.name;
-    if (nextRing && nextRing !== lastRing) {
-      lastRing = nextRing;
-      broadcastActivate();
-    }
+  let unsubRing: (() => void) | undefined;
+  safeCall(() => {
+    unsubRing = app?.onRingChange?.((next) => {
+      if (stopped) return;
+      const nextRing = next?.spec?.name;
+      if (nextRing && nextRing !== lastRing) {
+        lastRing = nextRing;
+        broadcastActivate();
+      }
+    });
   });
 
   safeCall(() => doc?.addEventListener?.(A11Y_SETTINGS_READY_EVENT, onReady));

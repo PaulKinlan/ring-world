@@ -15,7 +15,7 @@ import { describe, expect, it } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
 import { allFlags, flagsOn } from '../skeleton/flags.ts';
 import { resolveSkeletonDefaultFlags, SKELETON_DEFAULT_FLAGS } from '../skeleton/wire.ts';
-import { attachA11ySettings } from './boot.ts';
+import { attachA11ySettings, MAX_A11Y_PREFERENCES_BYTES } from './boot.ts';
 
 function createFakeDomEnv(opts?: { reducedMotion?: boolean; throwMatchMedia?: boolean }) {
   const props = new Map<string, string>();
@@ -496,5 +496,67 @@ describe('a11y-settings/boot (#1364, #1890)', () => {
     expect(env.docListeners.get(A11Y_SETTINGS_CHANGE_EVENT)?.size ?? 0).toBe(0);
     expect(env.winListeners.get('storage')?.size ?? 0).toBe(0);
     expect(env.props.has('--aw-caption-scale')).toBe(false);
+  });
+
+  it('caps oversized storage payloads before JSON.parse, enforces own-property reducedMotion, filters storageArea, and isolates throwing addEventListener/onRingChange', () => {
+    const env = createFakeDomEnv({ reducedMotion: true });
+    let mediaHandler: ((ev: MediaQueryListEvent) => void) | null = null;
+    let throwMediaAdd = true;
+    env.win.matchMedia = ((query: string) =>
+      ({
+        matches: true,
+        media: query,
+        addEventListener: (_type: string, fn: (ev: MediaQueryListEvent) => void) => {
+          if (throwMediaAdd) throw new Error('media add boom');
+          mediaHandler = fn;
+        },
+        removeEventListener: () => {},
+      }) as unknown as MediaQueryList) as typeof env.win.matchMedia;
+
+    const throwingRingApp = {
+      spec: { name: 'amber-reach' },
+      onRingChange() {
+        throw new Error('onRingChange boom');
+      },
+    } as unknown as App;
+
+    const myStorage = {
+      getItem: () => 'x'.repeat(MAX_A11Y_PREFERENCES_BYTES + 1),
+    };
+    const otherStorage = { getItem: () => null } as unknown as Storage;
+
+    // Oversized storage payload falls back cleanly to defaults + OS reducedMotion; throwing media/ring setup isolated.
+    const ctrl = attachA11ySettings(throwingRingApp, {
+      doc: env.doc,
+      win: env.win as unknown as Window,
+      storage: myStorage,
+    });
+    expect(ctrl.getPreferences().reducedMotion).toBe(true);
+
+    // Storage event from a different storageArea (e.g. sessionStorage) is ignored.
+    env.win.dispatchStorage({
+      key: A11Y_SETTINGS_STORAGE_KEY,
+      newValue: JSON.stringify({ uiScale: 1.75 }),
+      storageArea: otherStorage,
+    });
+    expect(ctrl.getPreferences().uiScale).toBe(DEFAULT_A11Y_PREFERENCES.uiScale);
+
+    // Inherited reducedMotion on change event detail does NOT set explicitReducedMotion override.
+    ctrl.stop();
+    throwMediaAdd = false;
+    const ctrl2 = attachA11ySettings(makeStubApp().app, {
+      doc: env.doc,
+      win: env.win as unknown as Window,
+      storage: null,
+    });
+    const inheritedDetail = Object.create({ reducedMotion: false }) as Record<string, unknown>;
+    inheritedDetail.highContrast = true;
+    env.doc.dispatchEvent(new CustomEvent(A11Y_SETTINGS_CHANGE_EVENT, { detail: inheritedDetail }));
+    expect(ctrl2.getPreferences().highContrast).toBe(true);
+    // OS media change still takes effect (and nullish media event never throws).
+    const handler = mediaHandler as ((ev: MediaQueryListEvent) => void) | null;
+    expect(() => handler?.(null as unknown as MediaQueryListEvent)).not.toThrow();
+    expect(ctrl2.getPreferences().reducedMotion).toBe(false);
+    ctrl2.stop();
   });
 });
