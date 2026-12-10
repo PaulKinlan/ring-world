@@ -6,9 +6,17 @@
 // its work on once the workers have started.
 import { deltaPosS, floorMod, parseFlags, type RingPos, TILE_BASE_M } from '@arcward/core';
 import { obs } from '@arcward/obs';
-import { type App, type AppOptions, startApp } from '../app.ts';
+import { type App, type AppOptions, defaultWorkers, startApp } from '../app.ts';
 import { addressFromView } from '../world.ts';
+import {
+  attachBareRootLaunchers,
+  BARE_ROOT_LAZY_WORKER_FLAGS,
+  type BareLauncherId,
+  type BareRenderPortToken,
+} from './bare-launchers.ts';
 import { allFlags, applyFlagsStaggered, type FeatureFlag, flagsOn } from './flags.ts';
+
+export { BARE_ROOT_LAZY_WORKER_FLAGS };
 
 /**
  * The verified 16-pass M1.5 visual stack (decision `2026-12-08-default-m15-visual-stack`).
@@ -105,6 +113,16 @@ export function resolveSkeletonDefaultFlags(requested: ReadonlySet<string>): str
   return out;
 }
 
+/**
+ * Resolves worker-only lazy-launcher flags (`craft`, `digging`, `world-markings`, `building`)
+ * enabled on bare `/` so clicking a launcher activates live 0-draw worker passes without
+ * reloading the page or eagerly importing main-thread feature code.
+ */
+export function resolveBareRootWorkerFlags(requested: ReadonlySet<string>, hud = true): string[] {
+  if (hud === false || isFlagDisabled(requested, 'ui-onboarding-and-privacy')) return [];
+  return BARE_ROOT_LAZY_WORKER_FLAGS.filter((f) => !isFlagDisabled(requested, f));
+}
+
 /** Shown once the first frame is drawn, until the player presses something. */
 export const SKELETON_HINT =
   'Click to look around, W A S D walk, F flies (then Space goes up, C goes down and scrolling changes speed). The line at the bottom shows your mode and speed.';
@@ -139,10 +157,19 @@ export function startSkeleton(
   const loc = opts.location ?? globalThis.location;
   const requested = parseFlags(loc.search);
   const defaults = resolveSkeletonDefaultFlags(requested);
+  const lazyWorkerFlags = resolveBareRootWorkerFlags(requested, opts.hud);
   const on = flagsOn([...requested, ...defaults], flags);
+  const combinedWorkerFlags: string[] = [];
+  const seenWorkerFlags = new Set<string>();
+  for (const f of [...(opts.workerFlags ?? []), ...defaults, ...lazyWorkerFlags]) {
+    if (!seenWorkerFlags.has(f)) {
+      seenWorkerFlags.add(f);
+      combinedWorkerFlags.push(f);
+    }
+  }
   const boot: AppOptions = {
     ...opts,
-    workerFlags: [...(opts.workerFlags ?? []), ...defaults],
+    workerFlags: combinedWorkerFlags,
   };
   const stops: Array<() => void> = [];
   let stopped = false;
@@ -154,6 +181,35 @@ export function startSkeleton(
       obs.error(e, { kind: 'flag.configure', flag: f.name });
     }
   }
+  let renderWorker: Worker | null = null;
+  if (lazyWorkerFlags.length > 0) {
+    const configuredWorkers = boot.workers ?? defaultWorkers;
+    boot.workers = (kind, index) => {
+      const worker = configuredWorkers(kind, index);
+      if (kind === 'render' && !renderWorker) renderWorker = worker;
+      return worker;
+    };
+  }
+  const openRenderPort = (token: BareRenderPortToken): MessagePort | null => {
+    if (stopped || !renderWorker || typeof MessageChannel !== 'function') return null;
+    const channel = new MessageChannel();
+    try {
+      renderWorker.postMessage({ [token]: true, port: channel.port2 }, [channel.port2]);
+      return channel.port1;
+    } catch {
+      try {
+        channel.port1.close();
+      } catch {
+        // Ignore port close errors.
+      }
+      try {
+        channel.port2.close();
+      } catch {
+        // Ignore port close errors.
+      }
+      return null;
+    }
+  };
   let app: App;
   try {
     app = startApp(boot);
@@ -171,6 +227,9 @@ export function startSkeleton(
   if (on.length > 0) obs.event('skeleton.flags', { on: on.map((f) => f.name).join(',') });
 
   const hideSkeletonHud = opts.hud === false || on.some((f) => f.replacesSkeletonHud);
+  const enableBareLaunchers =
+    opts.hud !== false && on.some((f) => f.name === 'ui-onboarding-and-privacy');
+  const activeFlagNames = new Set(on.map((f) => f.name));
   const applied = app.started.then(
     (ok) => {
       if (!ok || stopped) return false;
@@ -179,6 +238,38 @@ export function startSkeleton(
         stops.push(
           statusLine(app, opts.statusParent ?? opts.canvas.parentElement ?? document.body),
         );
+      }
+      if (enableBareLaunchers) {
+        const launchers = attachBareRootLaunchers(app, {
+          openRenderPort,
+          activeFlagNames,
+        });
+        stops.push(() => launchers.stop());
+        if (!isFlagDisabled(requested, 'ui-tool-dock') && !activeFlagNames.has('ui-tool-dock')) {
+          const lazyIds: readonly BareLauncherId[] = [
+            'flight-autopilot',
+            'craft',
+            'digging',
+            'world-markings',
+            'building',
+          ];
+          const lazyLaunchers = Object.fromEntries(
+            lazyIds.map((id) => [id, () => launchers.launch(id)]),
+          );
+          void import('../tool-dock/boot.ts').then(
+            ({ attachToolDock }) => {
+              if (stopped) return;
+              const detachDock = attachToolDock(app, {
+                lazyLaunchers,
+                isLazyLoaded: (id) => launchers.isLoaded(id as BareLauncherId),
+              });
+              stops.push(detachDock);
+            },
+            (err: unknown) => {
+              obs.error(err, { kind: 'bare-launcher.tool-dock' });
+            },
+          );
+        }
       }
       return applyFlagsStaggered(on, app, {
         immediateNames: new Set(defaults),

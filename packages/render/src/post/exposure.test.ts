@@ -12,6 +12,8 @@ import {
   EXPOSURE_REDUCE_WGSL,
   exposureRangeForRing,
   HISTOGRAM_BINS,
+  HISTOGRAM_WORKGROUP_X,
+  HISTOGRAM_WORKGROUP_Y,
   histogramStrideForQuality,
   isInsideStarDisc,
   luminanceToBin,
@@ -357,5 +359,53 @@ describe('exposure adaptation speed (1 s up / 3 s down)', () => {
     const fallbackTarget = computeHistogramTarget(null as never, null as never);
     expect(Number.isFinite(fallbackTarget.targetExposure)).toBe(true);
     expect(fallbackTarget.totalCount).toBe(0);
+  });
+
+  it('uses (16, 2, 1) x 1x8 tiled histogram layout preserving 16x16 tile coverage and odd-size sampling', () => {
+    expect(HISTOGRAM_BINS).toBe(64);
+    expect(HISTOGRAM_WORKGROUP_X).toBe(16);
+    expect(HISTOGRAM_WORKGROUP_Y).toBe(16);
+    expect(EXPOSURE_HISTOGRAM_WGSL).toContain('@workgroup_size(16, 2, 1)');
+    expect(EXPOSURE_HISTOGRAM_WGSL).toContain('atomicStore(&localHist[li + 32u], 0u);');
+    expect(EXPOSURE_HISTOGRAM_WGSL).toContain('atomicAdd(&histogram[li + 32u], c1);');
+    expect(EXPOSURE_HISTOGRAM_WGSL).toContain('for (var oy: u32 = 0u; oy < 8u; oy = oy + 1u)');
+    expect(EXPOSURE_HISTOGRAM_WGSL).toContain('atomicAdd(&localHist[lastBin], lastCnt);');
+
+    // Every sample coordinate covered by the tiled (16, 2, 1) x (1, 8) dispatch must match
+    // the full-grid sample coordinates (x = sx * stride, y = sy * stride) 1-for-1.
+    for (const [w, h, stride] of [
+      [1279, 721, 1],
+      [1279, 721, 3],
+      [2560, 1440, 2],
+    ] as const) {
+      const sampleW = Math.ceil(w / stride);
+      const sampleH = Math.ceil(h / stride);
+      const wgX = Math.ceil(sampleW / HISTOGRAM_WORKGROUP_X);
+      const wgY = Math.ceil(sampleH / HISTOGRAM_WORKGROUP_Y);
+      const seen = new Uint8Array(w * h);
+      let covered = 0;
+      let duplicates = 0;
+      for (let wy = 0; wy < wgY; wy++) {
+        for (let wx = 0; wx < wgX; wx++) {
+          for (let ly = 0; ly < 2; ly++) {
+            for (let lx = 0; lx < 16; lx++) {
+              const pxX = (wx * 16 + lx) * stride;
+              const basePy = (wy * 2 + ly) * (8 * stride);
+              if (pxX >= w) continue;
+              for (let oy = 0; oy < 8; oy++) {
+                const py = basePy + oy * stride;
+                if (py >= h) break;
+                const idx = py * w + pxX;
+                if (seen[idx] !== 0) duplicates++;
+                seen[idx] = 1;
+                covered++;
+              }
+            }
+          }
+        }
+      }
+      expect(duplicates).toBe(0);
+      expect(covered).toBe(sampleW * sampleH);
+    }
   });
 });

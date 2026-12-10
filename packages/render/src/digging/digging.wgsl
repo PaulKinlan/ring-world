@@ -9,6 +9,20 @@
 
 alias hf = f32;
 
+const DIGGING_HDR_CAP: f32 = 8.0;
+
+// Hue-preserving finite HDR radiance cap blocking NaN / +Inf fireflies into rgba16float Bloom/ACES
+// while staying bit-identical for normal [0, DIGGING_HDR_CAP] excavation surface pixels.
+fn clampDigHdr(rawRgb: vec3<f32>) -> vec3<f32> {
+  let clean = clamp(rawRgb, vec3<f32>(0.0), vec3<f32>(65000.0));
+  let peak = max(clean.r, max(clean.g, clean.b));
+  if (!(peak <= 65000.0)) {
+    return vec3<f32>(0.0);
+  }
+  let scale = select(1.0, DIGGING_HDR_CAP / max(peak, 1e-6), peak > DIGGING_HDR_CAP);
+  return clean * scale;
+}
+
 override DIG_HAS_FOUNDATION: bool = true;
 override DIG_HAS_ROCK: bool = true;
 override DIG_DETAIL_TIER: u32 = 2u;
@@ -533,7 +547,8 @@ fn shadeDigFragment(in: VOut) -> vec3<f32> {
     );
     let ndlH = max(dot(Nh, vec3<hf>(L)), hf(0.0));
     if (ndlH > 0.0) {
-      let sunRadH = vec3<hf>(frame.sunColor.rgb * frame.sunDir.w);
+      let sunRadF = clamp(frame.sunColor.rgb * frame.sunDir.w, vec3<f32>(0.0), vec3<f32>(65000.0));
+      let sunRadH = vec3<hf>(sunRadF);
       let V = -in.camRelPos * invDist;
       let Hsum = L + V;
       let Hlen2 = dot(Hsum, Hsum);
@@ -541,7 +556,7 @@ fn shadeDigFragment(in: VOut) -> vec3<f32> {
       let ndhH = max(dot(Nh, vec3<hf>(H)), hf(0.0));
       let shininessH = mix(hf(64.0), hf(4.0), roughnessH * roughnessH);
       let specDenomH = shininessH - shininessH * ndhH + 1.0;
-      let specLobeH = ndhH / (specDenomH * specDenomH);
+      let specLobeH = ndhH / max(specDenomH * specDenomH, hf(1e-4));
       let specNormH = (shininessH + 2.0) * hf(1.0 / 25.132741);
       let shadowH = hf(shadowAt(in.camRelPos, baseWorldN));
       directH = (albedoH * ndlH + vec3<hf>(f0H * specLobeH * specNormH)) * sunRadH * shadowH;
@@ -565,7 +580,7 @@ fn shadeDigFragment(in: VOut) -> vec3<f32> {
     aoH *= hf(ambientAt(screenUv, 1.0, distM));
   }
 
-  return vec3<f32>(albedoH * hemiH * aoH + directH);
+  return clampDigHdr(vec3<f32>(albedoH * hemiH * aoH + directH));
 }
 
 @fragment

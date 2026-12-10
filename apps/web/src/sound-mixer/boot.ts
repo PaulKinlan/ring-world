@@ -20,6 +20,7 @@ import {
   extractDirectorTelemetry,
   formatSoundMixerSnapshotText,
   getSoundMixerPreset,
+  isSoundMixerCleanViewActive,
   loadSoundMixerState,
   normalizeSoundMixerState,
   resolveSoundMixerGeneratorSoundscape,
@@ -301,6 +302,9 @@ body:where(:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ 
   font-size: 10px;
   padding: 2px 6px;
 }
+.aw-sm-chip[hidden] {
+  display: none;
+}
 .aw-sm-chip[data-active="true"] {
   border-color: rgba(134, 239, 172, 0.55);
   background: rgba(22, 163, 74, 0.24);
@@ -351,6 +355,7 @@ body:where(:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ 
   flex-wrap: wrap;
 }
 html.aw-clean .aw-sm-root,
+body.aw-clean .aw-sm-root,
 body:has(.aw-ui.aw-clean) .aw-sm-root,
 .aw-clean .aw-sm-root {
   display: none;
@@ -363,6 +368,9 @@ body:has(.aw-ui.aw-clean) .aw-sm-root,
   }
 }
 @media (forced-colors: active) {
+  .aw-sm-root {
+    forced-color-adjust: auto;
+  }
   .aw-sm-panel,
   .aw-sm-badge,
   .aw-sm-chip,
@@ -395,24 +403,32 @@ body:has(.aw-ui.aw-clean) .aw-sm-root,
     color: CanvasText;
   }
   .aw-sm-pill,
-  .aw-sm-pill:hover,
+  .aw-sm-pill:hover:not(:disabled),
   .aw-sm-pill:focus-visible,
   .aw-sm-btn,
-  .aw-sm-btn:hover,
+  .aw-sm-btn:hover:not(:disabled),
   .aw-sm-btn:focus-visible,
   .aw-sm-preset-btn,
-  .aw-sm-preset-btn:hover,
+  .aw-sm-preset-btn:hover:not(:disabled),
   .aw-sm-preset-btn:focus-visible {
     background: ButtonFace;
     color: ButtonText;
     border-color: ButtonText;
   }
+  .aw-sm-pill:disabled,
+  .aw-sm-btn:disabled,
+  .aw-sm-preset-btn:disabled {
+    background: ButtonFace;
+    color: GrayText;
+    border-color: GrayText;
+    opacity: 1;
+  }
   .aw-sm-btn[aria-pressed="true"],
-  .aw-sm-btn[aria-pressed="true"]:hover,
+  .aw-sm-btn[aria-pressed="true"]:hover:not(:disabled),
   .aw-sm-btn[aria-checked="true"],
-  .aw-sm-btn[aria-checked="true"]:hover,
+  .aw-sm-btn[aria-checked="true"]:hover:not(:disabled),
   .aw-sm-preset-btn[aria-pressed="true"],
-  .aw-sm-preset-btn[aria-pressed="true"]:hover {
+  .aw-sm-preset-btn[aria-pressed="true"]:hover:not(:disabled) {
     background: Highlight;
     color: HighlightText;
     border-color: Highlight;
@@ -648,6 +664,12 @@ export function attachSoundMixer(
       const el = chipEls.get(chip.id);
       if (!el) continue;
       el.dataset.active = String(chip.active);
+      const isOptionalChip =
+        chip.id === 'builders-gate' ||
+        chip.id === 'transit' ||
+        chip.id === 'soaring' ||
+        chip.id === 'excavation';
+      el.hidden = isOptionalChip && !chip.active;
       el.textContent = chip.id === 'mute' ? chip.label : `${chip.label}: ${chip.detail}`;
     }
     for (const preset of SOUND_MIXER_PRESETS) {
@@ -841,7 +863,7 @@ export function attachSoundMixer(
     closeBtn.textContent = 'Close';
     closeBtn.addEventListener('click', () => {
       setExpanded(false);
-      if (!isCleanViewActive(doc)) pillBtn?.focus?.();
+      if (!isCleanViewActive(doc) && !isSoundMixerCleanViewActive(doc)) pillBtn?.focus?.();
     });
     head.appendChild(title);
     head.appendChild(closeBtn);
@@ -1009,11 +1031,11 @@ export function attachSoundMixer(
   const onWindowKeyDown = (ev: Event): void => {
     if (stopped) return;
     const keyEv = ev as KeyboardEvent;
-    if (expanded && shouldCloseSoundMixerOnEscape(keyEv, doc)) {
+    if (expanded && shouldCloseSoundMixerOnEscape(keyEv, doc, rootEl)) {
       keyEv.preventDefault?.();
       keyEv.stopPropagation?.();
       setExpanded(false);
-      if (!isCleanViewActive(doc)) pillBtn?.focus?.();
+      if (!isCleanViewActive(doc) && !isSoundMixerCleanViewActive(doc)) pillBtn?.focus?.();
       return;
     }
     if (!shouldToggleSoundMixer(keyEv, doc)) return;
@@ -1022,8 +1044,10 @@ export function attachSoundMixer(
   };
   win?.addEventListener?.('keydown', onWindowKeyDown, true);
 
+  const seenA11yEvents = new WeakSet<Event>();
   const onA11ySettings = (ev: Event): void => {
-    if (stopped || emittingA11y) return;
+    if (stopped || emittingA11y || seenA11yEvents.has(ev)) return;
+    seenA11yEvents.add(ev);
     const detail = (
       ev as CustomEvent<{
         preferences?: { monoAudio?: unknown };
@@ -1040,11 +1064,17 @@ export function attachSoundMixer(
       commitState({ ...state, mono: nextMono }, false);
     }
   };
-  doc?.addEventListener?.(A11Y_SETTINGS_EVENT_NAME, onA11ySettings);
-  doc?.addEventListener?.(A11Y_SETTINGS_CHANGE_EVENT_NAME, onA11ySettings);
+  doc?.addEventListener?.(A11Y_SETTINGS_EVENT_NAME, onA11ySettings, { passive: true });
+  doc?.addEventListener?.(A11Y_SETTINGS_CHANGE_EVENT_NAME, onA11ySettings, { passive: true });
+  if (win && win !== (doc as unknown)) {
+    win.addEventListener?.(A11Y_SETTINGS_EVENT_NAME, onA11ySettings, { passive: true });
+    win.addEventListener?.(A11Y_SETTINGS_CHANGE_EVENT_NAME, onA11ySettings, { passive: true });
+  }
 
+  const seenStatusEvents = new WeakSet<Event>();
   const onDirectorStatus = (ev: Event): void => {
-    if (stopped) return;
+    if (stopped || seenStatusEvents.has(ev)) return;
+    seenStatusEvents.add(ev);
     const detail = (ev as CustomEvent<Record<string, unknown>> | undefined)?.detail;
     if (detail && typeof detail === 'object' && !Array.isArray(detail)) {
       lastDirectorStatus = detail;
@@ -1053,7 +1083,10 @@ export function attachSoundMixer(
     applyToDirector(true);
     render();
   };
-  doc?.addEventListener?.(AUDIO_DIRECTOR_STATUS_EVENT_NAME, onDirectorStatus);
+  doc?.addEventListener?.(AUDIO_DIRECTOR_STATUS_EVENT_NAME, onDirectorStatus, { passive: true });
+  if (win && win !== (doc as unknown)) {
+    win.addEventListener?.(AUDIO_DIRECTOR_STATUS_EVENT_NAME, onDirectorStatus, { passive: true });
+  }
 
   const refreshHabitatStatus = (emitOnChange: boolean): void => {
     const nextStatus = classifySoundMixerHabitatStatus(app.spec, lastPose);
@@ -1159,8 +1192,13 @@ export function attachSoundMixer(
       safeCall(() => win?.removeEventListener?.('keydown', onWindowKeyDown, true));
       safeCall(() => doc?.removeEventListener?.(A11Y_SETTINGS_EVENT_NAME, onA11ySettings));
       safeCall(() => doc?.removeEventListener?.(A11Y_SETTINGS_CHANGE_EVENT_NAME, onA11ySettings));
+      safeCall(() => win?.removeEventListener?.(A11Y_SETTINGS_EVENT_NAME, onA11ySettings));
+      safeCall(() => win?.removeEventListener?.(A11Y_SETTINGS_CHANGE_EVENT_NAME, onA11ySettings));
       safeCall(() =>
         doc?.removeEventListener?.(AUDIO_DIRECTOR_STATUS_EVENT_NAME, onDirectorStatus),
+      );
+      safeCall(() =>
+        win?.removeEventListener?.(AUDIO_DIRECTOR_STATUS_EVENT_NAME, onDirectorStatus),
       );
       safeCall(() => rootEl?.removeEventListener?.('keydown', onRootKeyDown));
       safeCall(() => rootEl?.remove?.());

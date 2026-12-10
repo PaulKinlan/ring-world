@@ -6,6 +6,7 @@
 
 override CS_HAS_NR: bool = true;
 override CS_SAME_DIMS: bool = false;
+override CS_REDUCED_MOTION: bool = false;
 alias hf = f32;
 
 const CONTACT_STEPS: i32 = 12;
@@ -305,7 +306,8 @@ fn traceContactShadow(
     return 1.0;
   }
   let dist = sqrt(dist2);
-  let jitter = clamp(contactIgn(pxCoord, frame.time.z), 0.02, 0.98);
+  let jitterFrame = select(frame.time.z, 0.0, CS_REDUCED_MOTION);
+  let jitter = clamp(contactIgn(pxCoord, jitterFrame), 0.02, 0.98);
 
   let marchLen = clamp(dist * CONTACT_MARCH_DIST_SCALE, CONTACT_MIN_MARCH_M, CONTACT_MAX_MARCH_M);
   let normalBias = max(0.015, dist * (1.0 / max(1.0, f32(depthDims.y))) * 1.5);

@@ -1,6 +1,6 @@
 # How should M5 Survival and Lore coexist with Explore mode (S1–S5, LO1)?
 
-- Status: open
+- Status: answered (see `docs/decisions/2026-12-09-survival-opt-in-with-lore.md`)
 - Asked: 2026-12-09 by antigravity gemini-4-neon, for design 27-survival.md, 28-lore-and-discovery.md, and M4-D/M5
 - Blocks: M4-D authored lore scope and M5 survival contracts (`sim-survival`, `contract-inventory`)
 

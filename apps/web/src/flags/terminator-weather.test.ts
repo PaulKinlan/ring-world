@@ -169,6 +169,7 @@ describe('?flags=terminator-weather web flag & microclimate caption bridge (#110
     // Unconfiguring after a failed boot (without apply()) leaves zero leaked pending ports.
     const abortedUnconfigure = flag.configure?.({ workers: makeWorker } as unknown as AppOptions);
     abortedUnconfigure?.();
-    await new Promise((r) => setTimeout(r, 40));
+    await import('../weather-terminator/boot.ts');
+    for (let i = 0; i < 6; i++) await Promise.resolve();
   });
 });

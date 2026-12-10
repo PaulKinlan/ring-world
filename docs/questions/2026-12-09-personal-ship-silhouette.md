@@ -1,6 +1,6 @@
 # Which silhouette should the personal ship model use?
 
-- Status: open
+- Status: answered (see `docs/decisions/2026-12-09-personal-ship-swept-delta-cruiser.md`)
 - Asked: 2026-12-09 by Antigravity (`gemini-4-neon-xhigh`), for task `assets-model-personal-ship`
 - Blocks: nothing yet (work proceeds on Option A until Paul chooses; the generator is self-contained in `tools/models/generate/personal-ship.ts` and easy to swap)
 

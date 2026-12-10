@@ -40,8 +40,8 @@ import {
 } from '../wasm/runtime.ts';
 import {
   type GeneratorCanopyProfile,
-  getGeneratorCanopyProfile,
   isOptionBPhaseInWindow,
+  resolveGeneratorCanopyProfileForSpec,
   resolvePlantOptionBBandPairs,
 } from './profiles.ts';
 import type { PlacementNoiseKernel } from './wasm/runtime.ts';
@@ -394,7 +394,7 @@ export function getPlantContext(ctx: RingContext): PlantContext {
           : 0.45;
 
   const optionBBandPairs = resolvePlantOptionBBandPairs(ctx.spec);
-  const generatorProfile = getGeneratorCanopyProfile(ctx.spec.generator);
+  const generatorProfile = resolveGeneratorCanopyProfileForSpec(ctx.spec);
 
   const provinceCoverFactor = new Float64Array(ctx.provinceStyles.length);
   for (let i = 0; i < ctx.provinceStyles.length; i++) {

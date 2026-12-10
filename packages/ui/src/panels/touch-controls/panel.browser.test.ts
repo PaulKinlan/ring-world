@@ -99,11 +99,19 @@ describe('touch-controls', () => {
     ]);
   });
 
-  it('Fly switches mode, and flying shows Up and Down', () => {
-    const { btn, api, ui } = wired();
+  it('Fly switches mode, toggling Walk Run vs Fly Up and Down', () => {
+    const { btn, api, ui, sent } = wired();
     touchSeen();
     expect(btn('crouch').hidden).toBe(true);
+    expect(btn('run').hidden).toBe(false);
+    expect(btn('run').getAttribute('aria-pressed')).toBe('false');
     expect(btn('jump').textContent).toBe('Jump');
+
+    // Toggle Sprint on while walking -> emits run=true, updates aria-pressed, and disengages on Fly!
+    btn('run').click();
+    expect(btn('run').getAttribute('aria-pressed')).toBe('true');
+    expect(sent).toEqual([['run', true]]);
+
     btn('fly').click();
     expect(api.callsOf('setMode')).toEqual([['fly']]);
     ui.flush();
@@ -111,25 +119,61 @@ describe('touch-controls', () => {
     expect(btn('fly').textContent).toBe('Walk');
     expect(btn('jump').textContent).toBe('Up');
     expect(btn('crouch').hidden).toBe(false);
+    expect(btn('run').hidden).toBe(true);
+    expect(btn('run').getAttribute('aria-pressed')).toBe('false');
+    expect(sent).toEqual([
+      ['run', true],
+      ['run', false],
+    ]);
   });
 
-  it('buttons are at least 44 px, labelled and high contrast', () => {
+  it('toggles Sprint cleanly on tap and releases on second tap, blur, and destroy', () => {
+    const a = wired();
+    touchSeen();
+    const runBtn = a.btn('run');
+    runBtn.click();
+    expect(runBtn.getAttribute('aria-pressed')).toBe('true');
+    runBtn.click();
+    expect(runBtn.getAttribute('aria-pressed')).toBe('false');
+    expect(a.sent).toEqual([
+      ['run', true],
+      ['run', false],
+    ]);
+
+    // Window blur releases latched sprint.
+    runBtn.click();
+    expect(runBtn.getAttribute('aria-pressed')).toBe('true');
+    window.dispatchEvent(new Event('blur'));
+    expect(runBtn.getAttribute('aria-pressed')).toBe('false');
+    expect(a.sent.at(-1)).toEqual(['run', false]);
+
+    // Destroy releases latched sprint.
+    runBtn.click();
+    a.ui.destroy();
+    expect(a.sent.at(-1)).toEqual(['run', false]);
+  });
+
+  it('visible buttons are at least 44 px, labelled and high contrast in both Walk and Fly modes', () => {
     const { el, btn, ui } = wired();
     touchSeen();
-    btn('fly').click();
-    ui.flush();
-    const buttons = [...el.querySelectorAll<HTMLButtonElement>('button')];
-    expect(buttons.length).toBe(4);
-    for (const b of buttons) {
-      const r = b.getBoundingClientRect();
-      expect(r.width).toBeGreaterThanOrEqual(44);
-      expect(r.height).toBeGreaterThanOrEqual(44);
-      expect(b.getAttribute('aria-label')).toBeTruthy();
-      const cs = getComputedStyle(b);
-      // Text over the button's own near-opaque fill (dark, or amber when pressed).
-      const [a, b2] = [luminance(cs.color), luminance(cs.backgroundColor)];
-      const ratio = (Math.max(a, b2) + 0.05) / (Math.min(a, b2) + 0.05);
-      expect(ratio).toBeGreaterThanOrEqual(4.5);
+    for (const mode of ['walk', 'fly'] as const) {
+      if (mode === 'fly') {
+        btn('fly').click();
+        ui.flush();
+      }
+      const buttons = [...el.querySelectorAll<HTMLButtonElement>('button:not([hidden])')];
+      expect(buttons.length).toBe(4);
+      for (const b of buttons) {
+        const r = b.getBoundingClientRect();
+        expect(r.width).toBeGreaterThanOrEqual(44);
+        expect(r.height).toBeGreaterThanOrEqual(44);
+        expect(b.getAttribute('aria-label')).toBeTruthy();
+        const cs = getComputedStyle(b);
+        // Text over the button's own near-opaque fill (dark, or amber when pressed).
+        const [a, b2] = [luminance(cs.color), luminance(cs.backgroundColor)];
+        const ratio = (Math.max(a, b2) + 0.05) / (Math.min(a, b2) + 0.05);
+        expect(ratio).toBeGreaterThanOrEqual(4.5);
+      }
     }
   });
 
@@ -356,7 +400,7 @@ describe('touch-controls', () => {
     flyBtn.click();
     m.ui.flush();
     expect(speedWrap.hidden).toBe(false);
-    expect(el.querySelectorAll('button').length).toBe(4);
+    expect(el.querySelectorAll('button:not([hidden])').length).toBe(4);
     expect(speedVal.textContent).toBe('10 m/s');
 
     speedInput.value = '3';

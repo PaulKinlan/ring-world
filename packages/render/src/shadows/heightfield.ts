@@ -62,6 +62,22 @@ const BLIT_FLOATS = 8;
 const PARAM_FLOATS = 8 + MAX_HF_LEVELS * 4;
 const MAX_H_FLOATS = 16;
 
+/**
+ * Builds the HeightfieldPart compute march WGSL, enabling `shader-f16` for `[0, 1]`
+ * visibility accumulation when supported while keeping all heights, ray coordinates,
+ * and umbra/penumbra height ceilings strictly `f32`.
+ */
+export function buildHeightfieldMarchWgsl(useShaderF16 = false): string {
+  const body = useShaderF16 ? marchWgsl.replace('alias hf = f32;', 'alias hf = f16;') : marchWgsl;
+  return `${useShaderF16 ? 'enable f16;\n' : ''}${body}`;
+}
+
+/** Standard `f32` height-field shadow march WGSL. */
+export const HEIGHTFIELD_MARCH_WGSL = buildHeightfieldMarchWgsl(false);
+
+/** `shader-f16` visibility-accumulation height-field shadow march WGSL. */
+export const HEIGHTFIELD_MARCH_F16_WGSL = buildHeightfieldMarchWgsl(true);
+
 // Single-workgroup exact maximum-height & hole-presence reduction over `newHeights` (256x256 -> levelMaxH[8..9]).
 // Runs once per level job inside the blit encoder so `heightfield-march.wgsl` can use the exact
 // local `newHeights` max height whenever a ray stays within `newHeights` and there are no holes.
@@ -190,6 +206,7 @@ export class HeightfieldPart implements ShadowPart {
   #maxBind: GPUBindGroup | null = null;
   #maxHBuffer: GPUBuffer | null = null;
   #newMaxHBuffer: GPUBuffer | null = null;
+  #usingF16 = false;
   readonly #copySrc: GPUTexelCopyTextureInfo = { texture: undefined as unknown as GPUTexture };
   readonly #copyDst: GPUTexelCopyTextureInfo = {
     texture: undefined as unknown as GPUTexture,
@@ -218,6 +235,11 @@ export class HeightfieldPart implements ShadowPart {
     return this.#source;
   }
 
+  /** True when the active march compute shader uses WebGPU `shader-f16` visibility math. */
+  get usingF16(): boolean {
+    return this.#usingF16;
+  }
+
   /** Hands in the terrain heights, or null to stop. Call again if the source object changes. */
   setTerrainSource(source: ShadowTerrainSource | null): void {
     this.#source = source;
@@ -231,6 +253,7 @@ export class HeightfieldPart implements ShadowPart {
     this.destroy();
     this.#device = device;
     this.#ring = ring;
+    const useShaderF16 = Boolean(device.features?.has('shader-f16'));
     try {
       const size = { width: HF_TEXELS, height: HF_TEXELS, depthOrArrayLayers: MAX_HF_LEVELS };
       this.#heights = device.createTexture({
@@ -325,7 +348,10 @@ export class HeightfieldPart implements ShadowPart {
         ],
       };
 
-      const marchModule = device.createShaderModule({ label: 'hf march', code: marchWgsl });
+      const marchModule = device.createShaderModule({
+        label: 'hf march',
+        code: useShaderF16 ? HEIGHTFIELD_MARCH_F16_WGSL : HEIGHTFIELD_MARCH_WGSL,
+      });
       const marchLayout = device.createBindGroupLayout({
         label: 'hf march',
         entries: [
@@ -443,6 +469,7 @@ export class HeightfieldPart implements ShadowPart {
           { binding: 8, resource: { buffer: this.#maxHBuffer } },
         ],
       });
+      this.#usingF16 = useShaderF16;
     } catch (err) {
       this.destroy();
       throw err;
@@ -571,6 +598,7 @@ export class HeightfieldPart implements ShadowPart {
     this.#marchBind = null;
     this.#maxBind = null;
     this.#sourceGeneration = -1;
+    this.#usingF16 = false;
     this.#device = null;
     this.#job = -1;
     this.#copySrc.texture = undefined as unknown as GPUTexture;

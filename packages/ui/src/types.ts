@@ -96,6 +96,19 @@ export interface UiBuildInfo {
   readonly builtAt?: string;
 }
 
+export interface ShareScreenshotResult {
+  readonly outcome: 'shared-file' | 'shared-link' | 'downloaded' | 'cancelled';
+  readonly filename: string;
+  readonly url: string;
+  readonly copiedUrl?: boolean;
+}
+
+export interface ShareLiveLocationResult {
+  readonly outcome: 'shared' | 'copied' | 'fallback' | 'cancelled';
+  readonly url: string;
+  readonly liveSyncActivated: boolean;
+}
+
 /**
  * Everything the overlay needs from the game. The overlay never talks to workers: every
  * action is a callback that `app-shell` turns into a message (sim `setTimeScale`,
@@ -129,6 +142,10 @@ export interface UiApi {
   random?(): number;
   /** Writes the share link. Default: `navigator.clipboard.writeText`. */
   copyText?(text: string): Promise<void>;
+  /** Captures a PNG screenshot from the live WebGPU canvas and invokes Web Share / download fallback. */
+  shareScreenshot?(address: WorldAddress): Promise<ShareScreenshotResult>;
+  /** Activates live `/w/` multiplayer sync at the exact current location and shares/copies the join URL. */
+  shareLiveLocation?(address: WorldAddress): Promise<ShareLiveLocationResult>;
   /** Origin for share links. Default: `location.origin`. */
   origin?: string;
   /** Whether telemetry is currently on. Default: `@arcward/obs` `telemetryEnabled()`. */

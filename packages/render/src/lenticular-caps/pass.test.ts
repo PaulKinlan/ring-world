@@ -378,4 +378,60 @@ describe('LenticularCapsPass (?flags=lenticular-caps)', () => {
     pass.destroy();
     expect(pass.usedF16).toBe(false);
   });
+
+  it('configures dynres 5-arg applySharedColorViewport on standalone fallback, coalesces readonly-depth, and guards missing beginRenderPass', async () => {
+    const ring = debugRing();
+    const { device } = makeMockDevice(true);
+    const pass = new LenticularCapsPass({ heightSampler: alpinePeaksSampler });
+    await pass.init(device, ring);
+    pass.setDebugOverride({ sunDir: [0.3, 0.2, 0.9], sunVisible: 1 });
+
+    const ro = makeFrameCtx(makeView(), {
+      width: 1920,
+      height: 1080,
+      internalWidth: 1280,
+      internalHeight: 720,
+      sharedMode: 'readonly-depth',
+    });
+    pass.encode(ro.ctx);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastCoalesced).toBe(true);
+    expect(ro.sharedSetViewport).toHaveBeenCalledWith(0, 0, 1280, 720, 0, 1);
+
+    const standaloneViewport = vi.fn();
+    const standaloneScissor = vi.fn();
+    const standalone = makeFrameCtx(makeView(), {
+      width: 1920,
+      height: 1080,
+      internalWidth: 960,
+      internalHeight: 540,
+      sharedMode: 'none',
+    });
+    pass.encode({
+      ...standalone.ctx,
+      encoder: {
+        beginRenderPass: () => ({
+          setViewport: standaloneViewport,
+          setScissorRect: standaloneScissor,
+          setPipeline: vi.fn(),
+          setBindGroup: vi.fn(),
+          draw: vi.fn(),
+          end: vi.fn(),
+        }),
+      } as unknown as GPUCommandEncoder,
+    } as unknown as FrameContext);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastCoalesced).toBe(false);
+    expect(standaloneViewport).toHaveBeenCalledWith(0, 0, 960, 540, 0, 1);
+    expect(standaloneScissor).toHaveBeenCalledWith(0, 0, 960, 540);
+
+    pass.encode({
+      ...standalone.ctx,
+      encoder: {} as unknown as GPUCommandEncoder,
+    } as unknown as FrameContext);
+    expect(pass.lastDrawCalls).toBe(0);
+    expect(pass.lastSkipReason).toBe('uninitialized');
+
+    pass.destroy();
+  });
 });

@@ -1,6 +1,15 @@
 // Constants, uniform packing, seasonal blend math, and reduced-motion guards for `EcologyPass`
 // (`?flags=ecology`, docs/tasks/render-ecology.md). Allocates zero objects in the per-frame path.
-import { PASS_ORDER, QUALITY_LEVEL_OF, type Quality, type RingSpec } from '@arcward/core';
+import {
+  absS,
+  floorMod,
+  PASS_ORDER,
+  QUALITY_LEVEL_OF,
+  type Quality,
+  type RingPos,
+  type RingSpec,
+} from '@arcward/core';
+import { isCappedCylinder, isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 
 /** Feature flag gating the M3 ecological vitality & pollen/spore pass (`?flags=ecology`). */
 export const ECOLOGY_FLAG = 'ecology';
@@ -21,6 +30,9 @@ export const ECOLOGY_ALTITUDE_FADE_END_M = 140;
 
 /** Strict WCAG 2.2 SC 2.3.1 animation ceiling (<= 0.25 Hz << 3 Hz). */
 export const ECOLOGY_WCAG_MAX_PULSE_HZ = 0.25;
+
+/** Hue-preserving peak additive HDR cap applied in `ecoClampHdr`. */
+export const ECOLOGY_HDR_CAP = 2.2;
 
 export const ECOLOGY_UNIFORM_VEC4S = 8;
 export const ECOLOGY_UNIFORM_FLOATS = ECOLOGY_UNIFORM_VEC4S * 4;
@@ -227,6 +239,57 @@ function writeNormalizedBasisVec(
   out[offset + 3] = Number.isFinite(wValue) ? wValue : 0;
 }
 
+/**
+ * Returns the number of alternating `(land + window)` strip pairs for an O'Neill Option B cylinder
+ * (`0` on open rings and Option A continuous-land cylinders). Normalizes even `bands: 6`, odd
+ * `bands: 3`, and omitted `bands` on `oneill-banded-v1` -> `3` pairs (`3L+3W`).
+ */
+export function ecologyOneillBandPairCount(
+  ring:
+    | Partial<Pick<RingSpec, 'ends' | 'bands' | 'generator'>>
+    | { readonly ends?: unknown; readonly bands?: unknown; readonly generator?: unknown }
+    | null
+    | undefined,
+): number {
+  if (!ring || !isCappedCylinder(ring)) return 0;
+  const pairs = windowBandPairCount(ring);
+  if (pairs > 0) return pairs;
+  if ('generator' in ring && ring.generator === 'oneill-banded-v1') {
+    return 3;
+  }
+  return 0;
+}
+
+/**
+ * Returns `true` when `pos` lies over an O'Neill Option B (`ends === 'caps'`, `3L+3W`) structural
+ * Glass Window Strip where biological canopy pollen, seed drift, and damp spores do not accumulate.
+ * Always `false` on open Ringworlds and Option A continuous-land cylinders.
+ */
+export function isEcologyOnOneillWindow(
+  ring:
+    | Partial<Pick<RingSpec, 'ends' | 'bands' | 'circumferenceM' | 'generator'>>
+    | {
+        readonly ends?: unknown;
+        readonly bands?: unknown;
+        readonly circumferenceM?: number;
+        readonly generator?: unknown;
+      }
+    | null
+    | undefined,
+  pos: Readonly<RingPos> | null | undefined,
+): boolean {
+  if (!ring || !pos) return false;
+  const pairs = ecologyOneillBandPairCount(ring);
+  if (pairs <= 0) return false;
+  const circ = ring.circumferenceM;
+  if (!(typeof circ === 'number' && Number.isFinite(circ) && circ > 0)) return false;
+  if (!Number.isFinite(pos.ts0) || !Number.isFinite(pos.s)) return false;
+  const sNorm = floorMod(absS(pos) / circ, 1);
+  const stripRing =
+    windowBandPairCount(ring) > 0 ? ring : ({ ends: 'caps', bands: pairs * 2 } as const);
+  return isOneillWindowStrip(stripRing, sNorm);
+}
+
 /** Packs 8 `vec4<f32>` uniform slots cleanly without heap allocation. */
 export function packEcologyUniformsInto(
   out: Float32Array,
@@ -242,7 +305,8 @@ export function packEcologyUniformsInto(
 ): Float32Array {
   const safeYaw = Number.isFinite(yaw) ? yaw : 0;
   const safePitch = Number.isFinite(pitch) ? pitch : 0;
-  const safeTime = Number.isFinite(timeS) ? timeS : 0;
+  // Freeze uniform time to 0 under reducedMotion so frames are exact 0-byte identical across timeS.
+  const safeTime = reducedMotion ? 0 : Number.isFinite(timeS) ? timeS : 0;
 
   const cy = Math.cos(safeYaw);
   const sy = Math.sin(safeYaw);

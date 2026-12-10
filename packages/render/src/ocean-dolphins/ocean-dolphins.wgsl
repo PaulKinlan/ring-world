@@ -106,8 +106,15 @@ fn vsMain(
   let camRel = centerCamRel + worldOffset;
   out.clipPos = frame.viewProj * vec4<f32>(camRel, 1.0);
 
-  let pitchSlope = (1.0 - 2.0 * leapU) * 0.62;
   let gain = params.anim.y * inst.style.z * max(airFade, splashBurst * 0.75);
+  if (gain <= 0.005) {
+    out.clipPos = vec4<f32>(0.0, 0.0, 2.0, 1.0);
+    out.leapUv = odvec4(odf16(0.0), odf16(0.0), odf16(0.0), odf16(0.0));
+    out.splashInfo = odvec4(odf16(0.0), odf16(0.0), odf16(0.0), odf16(0.0));
+    return out;
+  }
+
+  let pitchSlope = (1.0 - 2.0 * leapU) * 0.62;
 
   out.leapUv = odvec4(odf16(corner.x), odf16(corner.y), odf16(leapU), odf16(phase));
   out.splashInfo = odvec4(
@@ -146,35 +153,49 @@ fn fsMain(in: VsOut) -> @location(0) vec4<f32> {
   let spineY = 0.10 - 0.24 * bx * bx;
   let dy = by - spineY;
 
-  // Streamlined spindle thickness: tapered rostrum at +0.62, full torso at +0.05, slender peduncle to -0.68
-  let bodyMaskX = smoothstep(-0.74, -0.58, bx) * (1.0 - smoothstep(0.50, 0.70, bx));
-  let thickness = mix(0.045, 0.165, smoothstep(-0.68, 0.08, bx) * (1.0 - smoothstep(0.24, 0.64, bx)));
-  let torso = (1.0 - smoothstep(thickness * 0.65, thickness + 0.045, abs(dy))) * bodyMaskX;
+  // Bounding-gated body torso, dorsal fin, and tail fluke silhouettes
+  var torso = 0.0;
+  if (bx > -0.74 && bx < 0.70 && abs(dy) < 0.22) {
+    let bodyMaskX = smoothstep(-0.74, -0.58, bx) * (1.0 - smoothstep(0.50, 0.70, bx));
+    let thickness = mix(0.045, 0.165, smoothstep(-0.68, 0.08, bx) * (1.0 - smoothstep(0.24, 0.64, bx)));
+    torso = (1.0 - smoothstep(thickness * 0.65, thickness + 0.045, abs(dy))) * bodyMaskX;
+  }
 
   // Swept falcate dorsal fin at bx in [-0.14, +0.06], above spine
-  let finDx = (bx + 0.04) + dy * 0.35;
-  let dorsalFin =
-    (1.0 - smoothstep(0.03, 0.11, abs(finDx))) *
-    smoothstep(0.06, 0.13, dy) *
-    (1.0 - smoothstep(0.22, 0.34, dy));
+  var dorsalFin = 0.0;
+  if (dy > 0.06 && dy < 0.34) {
+    let finDx = (bx + 0.04) + dy * 0.35;
+    if (abs(finDx) < 0.115) {
+      dorsalFin =
+        (1.0 - smoothstep(0.03, 0.11, abs(finDx))) *
+        smoothstep(0.06, 0.13, dy) *
+        (1.0 - smoothstep(0.22, 0.34, dy));
+    }
+  }
 
   // Forked tail fluke at bx in [-0.84, -0.58]
-  let tailX = smoothstep(-0.86, -0.72, bx) * (1.0 - smoothstep(-0.60, -0.50, bx));
-  let tailSpread = 0.09 + 0.16 * clamp((-bx - 0.56) * 3.5, 0.0, 1.0);
-  let tailFluke = (1.0 - smoothstep(tailSpread * 0.5, tailSpread + 0.04, abs(dy))) * tailX;
+  var tailFluke = 0.0;
+  if (bx > -0.86 && bx < -0.50 && abs(dy) < 0.295) {
+    let tailX = smoothstep(-0.86, -0.72, bx) * (1.0 - smoothstep(-0.60, -0.50, bx));
+    let tailSpread = 0.09 + 0.16 * clamp((-bx - 0.56) * 3.5, 0.0, 1.0);
+    tailFluke = (1.0 - smoothstep(tailSpread * 0.5, tailSpread + 0.04, abs(dy))) * tailX;
+  }
 
   let dolphinMask = clamp(max(torso, max(dorsalFin * 0.92, tailFluke * 0.88)), 0.0, 1.0);
 
   // Sunlit silver-white trailing water-spray crescent & splash plume behind/below the leaping body
-  let arcTrailY = -0.06 - 0.30 * (ux + 0.25) * (ux + 0.25);
-  let trailDist = abs(uy - arcTrailY);
+  let uxp = ux + 0.25;
+  let trailDist = abs(uy - (-0.06 - 0.30 * uxp * uxp));
   let trailSpan = smoothstep(-0.96, -0.52, ux) * (1.0 - smoothstep(0.05, 0.58, ux));
-  let sprayRipple = 0.55 + 0.45 * sin(ux * 14.0 - leapU * 12.0 + phase * 6.2831853);
-  let sprayCrescent =
-    (1.0 - smoothstep(0.04, 0.34, trailDist)) *
-    trailSpan *
-    sprayRipple *
-    (0.45 + 0.55 * splashBurst);
+  var sprayCrescent = 0.0;
+  if (trailSpan > 0.0 && trailDist < 0.345) {
+    let sprayRipple = 0.55 + 0.45 * sin(ux * 14.0 - leapU * 12.0 + phase * 6.2831853);
+    sprayCrescent =
+      (1.0 - smoothstep(0.04, 0.34, trailDist)) *
+      trailSpan *
+      sprayRipple *
+      (0.45 + 0.55 * splashBurst);
+  }
 
   // Base water-surface foam crown near lower quad edge during emergence/entry
   let crownDist = length(vec2<f32>(ux * 0.85, (uy + 0.58) * 1.55));
@@ -188,23 +209,25 @@ fn fsMain(in: VsOut) -> @location(0) vec4<f32> {
   }
 
   // Sleek wet slate-blue dorsal body with pale silver belly & sunlit wet specular glint
-  let dorsalBlue = vec3<f32>(0.09, 0.16, 0.25);
-  let silverBelly = vec3<f32>(0.42, 0.54, 0.64);
-  let sunGlint = vec3<f32>(0.78, 0.88, 0.96) * params.starRgb.xyz;
+  let dorsalBlue = odvec3(odf16(0.09), odf16(0.16), odf16(0.25));
+  let silverBelly = odvec3(odf16(0.42), odf16(0.54), odf16(0.64));
+  let starRgb = odvec3(params.starRgb.xyz);
+  let sunGlint = odvec3(odf16(0.78), odf16(0.88), odf16(0.96)) * starRgb;
 
-  let bellyGrad = 1.0 - smoothstep(-0.08, 0.10, dy);
-  let backGlint = smoothstep(0.03, 0.14, dy) * smoothstep(-0.35, 0.35, bx);
-  var dolphinRgb = mix(dorsalBlue, silverBelly, bellyGrad * 0.55);
-  dolphinRgb = mix(dolphinRgb, sunGlint, clamp(backGlint * 0.65, 0.0, 0.65));
+  let bellyGrad = odf16(1.0) - smoothstep(odf16(-0.08), odf16(0.10), odf16(dy));
+  let backGlint = smoothstep(odf16(0.03), odf16(0.14), odf16(dy)) * smoothstep(odf16(-0.35), odf16(0.35), odf16(bx));
+  var dolphinRgb = mix(dorsalBlue, silverBelly, bellyGrad * odf16(0.55));
+  dolphinRgb = mix(dolphinRgb, sunGlint, clamp(backGlint * odf16(0.65), odf16(0.0), odf16(0.65)));
 
   // Sunlit silver-white coastal spray mist
-  let sprayRgb = vec3<f32>(0.84, 0.94, 0.98) * params.starRgb.xyz;
+  let sprayRgb = odvec3(odf16(0.84), odf16(0.94), odf16(0.98)) * starRgb;
 
   // Composite dolphin over trailing spray crescent
-  let bodyBlend = smoothstep(0.15, 0.65, dolphinMask);
+  let bodyBlend = smoothstep(odf16(0.15), odf16(0.65), odf16(dolphinMask));
   let outRgb = mix(sprayRgb, dolphinRgb, bodyBlend);
 
   // Premultiplied alpha with WCAG-calm HDR ceiling (<= 0.42)
-  let premul = min(outRgb * combinedAlpha, vec3<f32>(hdrCap, hdrCap, hdrCap));
-  return vec4<f32>(premul, combinedAlpha);
+  let a16 = odf16(combinedAlpha);
+  let premul = min(outRgb * a16, odvec3(odf16(hdrCap), odf16(hdrCap), odf16(hdrCap)));
+  return vec4<f32>(vec3<f32>(premul), f32(a16));
 }

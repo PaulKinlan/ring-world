@@ -348,6 +348,9 @@ describe('NacreousCloudsPass (Node unit & contract tests)', () => {
       ['f32', NACREOUS_CLOUDS_SHADER_WGSL],
       ['f16', NACREOUS_CLOUDS_SHADER_F16_WGSL],
     ] as const) {
+      expect(wgsl).toContain('override NC_HW_DEPTH: bool = false;');
+      expect(wgsl).toContain('NC_TAN_12');
+      expect(wgsl).toContain('textureDimensions(depthTex, 0)');
       expect(wgsl).toContain('sceneDepth > 1e-6');
       expect(wgsl).not.toContain('pow(');
       expect(wgsl).not.toContain('dpdx(');
@@ -452,5 +455,109 @@ describe('NacreousCloudsPass (Node unit & contract tests)', () => {
       `[nacreous-clouds] packNacreousCloudsInto normalised=${(perFrameMs * 1e6).toFixed(1)} ns/frame (${perFrameMs.toFixed(5)} ms)`,
     );
     expect(perFrameMs).toBeLessThan(0.5);
+  });
+
+  it('compiles NC_HW_DEPTH greater-equal Early-Z pipeline, guards pre-writeBuffer standalone encoders, and clears attachments on throw', async () => {
+    const ring = openRing();
+    const view = baseView();
+    const bglEntriesSeen: GPUBindGroupLayoutEntry[][] = [];
+    const pipeDescs: GPURenderPipelineDescriptor[] = [];
+    let writeCount = 0;
+
+    const syncDevice = {
+      features: new Set(['shader-f16']),
+      createShaderModule: () => ({}) as GPUShaderModule,
+      createBindGroupLayout: (desc: GPUBindGroupLayoutDescriptor) => {
+        bglEntriesSeen.push(Array.from(desc.entries));
+        return {} as GPUBindGroupLayout;
+      },
+      createPipelineLayout: () => ({}) as GPUPipelineLayout,
+      createRenderPipeline: (desc: GPURenderPipelineDescriptor) => {
+        pipeDescs.push(desc);
+        return { label: desc.label } as unknown as GPURenderPipeline;
+      },
+      createBuffer: () => ({ destroy: () => {} }) as unknown as GPUBuffer,
+      createBindGroup: () => ({}) as GPUBindGroup,
+      queue: {
+        writeBuffer: () => {
+          writeCount++;
+        },
+      },
+    } as unknown as GPUDevice;
+
+    const pass = createNacreousCloudsPass();
+    await pass.init(syncDevice, ring);
+    pass.setDebugOverride({ sunElevRad: 0.04, sunAzRad: 0 });
+
+    expect(pipeDescs).toHaveLength(2);
+    expect(pipeDescs[0]?.vertex.constants).toEqual({ NC_HW_DEPTH: 0 });
+    expect(pipeDescs[0]?.fragment?.constants).toEqual({ NC_HW_DEPTH: 0 });
+    expect(pipeDescs[0]?.depthStencil).toBeUndefined();
+    expect(pipeDescs[1]?.vertex.constants).toEqual({ NC_HW_DEPTH: 1 });
+    expect(pipeDescs[1]?.fragment?.constants).toEqual({ NC_HW_DEPTH: 1 });
+    expect(pipeDescs[1]?.depthStencil).toMatchObject({
+      depthWriteEnabled: false,
+      depthCompare: 'greater-equal',
+    });
+    expect(bglEntriesSeen[0]?.map((e) => e.visibility)).toEqual([0x1, 0x2, 0x3]);
+
+    // Missing colorView or bad encoder in standalone mode must bail before queue.writeBuffer.
+    const missingColorCtx = {
+      ring,
+      view,
+      timeS: view.timeS,
+      width: 1280,
+      height: 720,
+      frameUniforms: {} as GPUBuffer,
+      depthView: {} as GPUTextureView,
+      encoder: { beginRenderPass: () => ({}) } as unknown as GPUCommandEncoder,
+    } as unknown as FrameContext;
+    pass.encode(missingColorCtx);
+    expect(pass.lastSkipReason).toBe('uninitialized');
+    expect(writeCount).toBe(0);
+
+    const badEncoderCtx = {
+      ...missingColorCtx,
+      colorView: {} as GPUTextureView,
+      encoder: {} as unknown as GPUCommandEncoder,
+    } as unknown as FrameContext;
+    pass.encode(badEncoderCtx);
+    expect(pass.lastSkipReason).toBe('uninitialized');
+    expect(writeCount).toBe(0);
+
+    // Standalone applies 5-arg viewport, attaches depthReadOnly: true, and clears views even when end() throws.
+    let capturedDesc: GPURenderPassDescriptor | undefined;
+    const viewports: number[][] = [];
+    const boundPipes: unknown[] = [];
+    const throwCtx = {
+      ...missingColorCtx,
+      colorView: { id: 'c' } as unknown as GPUTextureView,
+      depthView: { id: 'd' } as unknown as GPUTextureView,
+      targets: { internalWidth: 960, internalHeight: 540 },
+      encoder: {
+        beginRenderPass: (desc: GPURenderPassDescriptor) => {
+          capturedDesc = desc;
+          return {
+            setViewport: (...args: number[]) => viewports.push(args),
+            setScissorRect: () => {},
+            setPipeline: (p: unknown) => boundPipes.push(p),
+            setBindGroup: () => {},
+            draw: () => {},
+            end: () => {
+              throw new Error('simulated nc end throw');
+            },
+          } as unknown as GPURenderPassEncoder;
+        },
+      } as unknown as GPUCommandEncoder,
+    } as unknown as FrameContext;
+
+    expect(() => pass.encode(throwCtx)).toThrow(/simulated nc end throw/);
+    expect(writeCount).toBe(1);
+    expect(viewports).toEqual([[0, 0, 960, 540, 0, 1]]);
+    expect((boundPipes[0] as { label?: string } | undefined)?.label).toContain('ro-depth');
+    expect(capturedDesc?.depthStencilAttachment?.depthReadOnly).toBe(true);
+    expect(Array.from(capturedDesc?.colorAttachments ?? [])[0]?.view).toBeUndefined();
+    expect(capturedDesc?.depthStencilAttachment?.view).toBeUndefined();
+    pass.destroy();
   });
 });

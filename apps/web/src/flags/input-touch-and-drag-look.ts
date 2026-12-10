@@ -20,13 +20,22 @@ const flag: FeatureFlag = {
     'Touch controls (left thumb moves, right thumb looks, buttons), mouse drag-to-look, keyboard look',
   configure(opts) {
     const search = (opts.location ?? globalThis.location)?.search ?? '';
-    const keyboardLook = parseFlags(search).has(KEYBOARD_LOOK_FLAG);
+    const requested = parseFlags(search);
+    const keyboardLook = requested.has(KEYBOARD_LOOK_FLAG);
     opts.inputOptions = {
       ...opts.inputOptions,
       bindings: keyboardLook ? keyboardLookBindings : defaultBindings,
       dragLook: {},
       touch: {},
     };
+    const disableTraversalFeel =
+      requested.has('no-traversal-feel') || requested.has('-traversal-feel');
+    if (!disableTraversalFeel) {
+      const existing = opts.workerFlags ?? [];
+      if (!existing.includes('traversal-feel')) {
+        opts.workerFlags = [...existing, 'traversal-feel'];
+      }
+    }
   },
 };
 

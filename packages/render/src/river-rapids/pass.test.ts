@@ -356,5 +356,48 @@ describe('RiverRapidsPass (?flags=river-rapids, order 369)', () => {
     await initPromise;
     expect(pass2.stats.lastSkipReason).toBe('uninitialized');
     expect(slowDevice.buffers.length).toBe(0);
+
+    // 5. Coalesced hasReadOnlyDepth without standalone views succeeds; malformed standalone skips with 0 writes.
+    const pass3 = createRiverRapidsPass({
+      heightSampler: riverChannelSampler,
+      packOptions: { spawnChance: 1 },
+    });
+    const m3 = makeMockDevice(true);
+    await pass3.init(m3.device, ring);
+    const sharedRoEnc = makeMockPassEncoder();
+    const cmdEnc3 = { beginRenderPass: vi.fn() };
+    pass3.encode({
+      encoder: cmdEnc3 as unknown as GPUCommandEncoder,
+      frameUniforms,
+      width: 1280,
+      height: 720,
+      timeS: 12,
+      ring,
+      view: baseView(),
+      sharedColorPass: {
+        encoder: sharedRoEnc as unknown as GPURenderPassEncoder,
+        hasDepth: false,
+        hasReadOnlyDepth: true,
+      },
+    } as unknown as HifiFrameContext);
+    expect(pass3.stats.lastCoalesced).toBe(true);
+    expect(pass3.stats.drawCalls).toBe(1);
+    expect(cmdEnc3.beginRenderPass).not.toHaveBeenCalled();
+
+    m3.writeBuffer.mockClear();
+    pass3.encode({
+      encoder: {} as unknown as GPUCommandEncoder,
+      frameUniforms,
+      colorView,
+      depthView,
+      width: 1280,
+      height: 720,
+      timeS: 12,
+      ring,
+      view: baseView(),
+    } as unknown as HifiFrameContext);
+    expect(pass3.stats.lastSkipReason).toBe('uninitialized');
+    expect(m3.writeBuffer).not.toHaveBeenCalled();
+    pass3.destroy();
   });
 });

@@ -57,6 +57,21 @@ export class ShadowsPass implements RenderPass {
     return this.#resources;
   }
 
+  /** True when the height-field shadow march uses WebGPU `shader-f16` visibility math. */
+  get usingF16(): boolean {
+    return this.heightfield.usingF16;
+  }
+
+  /** True when stationary far cascades stay locked without cadence re-draws (`prefers-reduced-motion`). */
+  get reducedMotion(): boolean {
+    return this.cascades.reducedMotion;
+  }
+
+  /** Toggles stationary far-cascade temporal lock (`prefers-reduced-motion`). */
+  setReducedMotion(enabled: boolean): void {
+    this.cascades.setReducedMotion(enabled);
+  }
+
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
     const token = ++this.#initToken;
     this.#destroyed = false;

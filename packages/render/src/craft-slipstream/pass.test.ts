@@ -282,4 +282,56 @@ describe('CraftSlipstreamPass (Node unit)', () => {
     expect(attachment?.view).toBeUndefined();
     pass.destroy();
   });
+
+  it('guards standalone missing colorView/beginRenderPass before queue.writeBuffer', async () => {
+    const writeMock = vi.fn();
+    const device = {
+      createShaderModule: () => ({}),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createBindGroup: () => ({}),
+      createRenderPipeline: (desc: GPURenderPipelineDescriptor) =>
+        ({ label: desc.label }) as unknown as GPURenderPipeline,
+      createBuffer: () => ({ destroy: () => {} }),
+      queue: { writeBuffer: writeMock },
+    } as unknown as GPUDevice;
+
+    const ring = debugRing();
+    const pass = createCraftSlipstreamPass() as CraftSlipstreamPass;
+    await pass.init(device, ring);
+    pass.setCraftState({ tier: 'ship', speedMps: 300, boostActive: true });
+    pass.setNodes([
+      {
+        pos: { ts0: 0, s: 40, u: 0, h: 55 },
+        velS: 120,
+        velU: 4,
+        velH: 0,
+        rollRad: 0.1,
+        widthM: 8,
+        lengthM: 60,
+        intensity: 1,
+        boostFactor: 1,
+      },
+    ]);
+
+    const baseCtx = {
+      device,
+      encoder: { beginRenderPass: vi.fn() },
+      depthView: {} as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      width: 1280,
+      height: 720,
+      timeS: 4,
+      view: { ts0: 0, s: 0, u: 0, h: 50, yaw: 0, pitch: 0, fovRad: 1.1, mode: 'fly' },
+    };
+
+    pass.encode(baseCtx as never);
+    expect(pass.lastSkipReason).toBe('uninitialized');
+    expect(writeMock).not.toHaveBeenCalled();
+
+    pass.encode({ ...baseCtx, colorView: {} as GPUTextureView, encoder: {} } as never);
+    expect(pass.lastSkipReason).toBe('uninitialized');
+    expect(writeMock).not.toHaveBeenCalled();
+    pass.destroy();
+  });
 });

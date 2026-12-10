@@ -272,10 +272,16 @@ export class NoctilucentPass implements RenderPass {
       return;
     }
 
+    const shared = (ctx as HifiFrameContext).sharedColorPass;
+    const hasShared = Boolean(shared?.encoder && (shared.hasDepth || shared.hasReadOnlyDepth));
+    if (!hasShared && typeof ctx.encoder.beginRenderPass !== 'function') {
+      this.lastSkipReason = 'uninitialized';
+      return;
+    }
+
     device.queue.writeBuffer(uniformBuffer, 0, this.#uniforms);
 
-    const shared = (ctx as HifiFrameContext).sharedColorPass;
-    if (shared?.encoder && shared.hasDepth) {
+    if (hasShared && shared) {
       applySharedColorViewport(shared.encoder, targetW, targetH, ctx.width, ctx.height);
       shared.encoder.setPipeline(pipeline);
       shared.encoder.setBindGroup(0, bindGroup);

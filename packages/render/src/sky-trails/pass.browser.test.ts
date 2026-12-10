@@ -5,6 +5,7 @@ import { debugRing } from '../debug/ring.ts';
 import { discoverPasses, enabledPasses } from '../frame/passes.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
+import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
 import createSkyTrailsPass, { flag, SKY_TRAILS_PASS_ORDER, type SkyTrailsPass } from './pass.ts';
 
 function sumRgb(rgba: Uint8Array): number {
@@ -13,6 +14,15 @@ function sumRgb(rgba: Uint8Array): number {
     total += (rgba[i] ?? 0) + (rgba[i + 1] ?? 0) + (rgba[i + 2] ?? 0);
   }
   return total;
+}
+
+function diffBytes(a: Uint8Array, b: Uint8Array): number {
+  let diffs = 0;
+  const n = Math.min(a.length, b.length);
+  for (let i = 0; i < n; i++) {
+    if (a[i] !== b[i]) diffs++;
+  }
+  return diffs + Math.abs(a.length - b.length);
 }
 
 function nearDepthOccluderPass(): RenderPass {
@@ -108,25 +118,60 @@ describe('SkyTrailsPass (WebGPU, ?flags=sky-trails)', () => {
     r.setRing(ring);
     await r.start();
 
+    const adapter = await navigator.gpu?.requestAdapter();
+    const sw = isSoftwareWebGpuAdapter(adapter);
+    const adapterHasF16 = Boolean(adapter?.features?.has('shader-f16'));
+    expect(pass.usingF16).toBe(adapterHasF16);
+
     // 1. Dormant pass skips with zero draws and zero pixels.
     const dormantFrame = await captureFrame(r);
     expect(pass.lastInstanceCount).toBe(0);
     expect(pass.lastSkipReason).toBe('inactive');
+    expect(pass.lastUsedF16).toBe(false);
     expect(sumRgb(dormantFrame.rgba)).toBe(0);
 
-    // 2. Active sky trails render visibly.
+    // 2. Active sky trails render visibly with shader-f16 on hardware GPUs.
     pass.setActive(true);
     const activeFrame = await captureFrame(r);
     expect(pass.lastInstanceCount).toBe(2);
     expect(pass.lastSkipReason).toBe('ok');
+    expect(pass.lastUsedF16).toBe(adapterHasF16);
     expect(sumRgb(activeFrame.rgba)).toBeGreaterThan(200);
 
-    // 3. Reduced motion freezes shimmer cleanly without dropping visible trails.
+    // 3. Reduced motion produces an exact 0-byte pixel freeze across a +40 s time jump.
     pass.setReducedMotion(true);
-    const calmFrame = await captureFrame(r);
+    const calmFrameA = await captureFrame(r);
     expect(pass.lastInstanceCount).toBe(2);
-    expect(sumRgb(calmFrame.rgba)).toBeGreaterThan(200);
+    expect(sumRgb(calmFrameA.rgba)).toBeGreaterThan(200);
+    view.set(
+      {
+        ts0: 0,
+        s: 0,
+        u: 0,
+        h: 40,
+        yaw: 0,
+        pitch: 0.14,
+        fovRad: 1.15,
+        timeS: 48.5,
+      },
+      true,
+    );
+    const calmFrameB = await captureFrame(r);
+    expect(diffBytes(calmFrameA.rgba, calmFrameB.rgba)).toBe(0);
     pass.setReducedMotion(false);
+    view.set(
+      {
+        ts0: 0,
+        s: 0,
+        u: 0,
+        h: 40,
+        yaw: 0,
+        pitch: 0.14,
+        fovRad: 1.15,
+        timeS: 8.5,
+      },
+      true,
+    );
 
     // 4. Out-of-range trails (> 220 km) are skipped cleanly with zero GPU draws.
     pass.setNodes([
@@ -201,14 +246,95 @@ describe('SkyTrailsPass (WebGPU, ?flags=sky-trails)', () => {
 
     const coalFrame = await captureFrame(rCoal);
     expect(coalPass.lastCoalesced).toBe(true);
+    expect(coalPass.lastUsedF16).toBe(adapterHasF16);
     expect(sumRgb(coalFrame.rgba)).toBeGreaterThan(100);
 
+    // 7. O'Neill Option B (3L+3W, defaulted/omitted bands on oneill-banded-v1) skips glass-bay trails and draws land trails.
+    const oneillRing = {
+      ...debugRing(),
+      seed: 736889n,
+      ends: 'caps' as const,
+      bands: undefined,
+      generator: 'oneill-banded-v1',
+      circumferenceM: 24_000,
+    };
+    const oneillPass = createSkyTrailsPass() as SkyTrailsPass;
+    const oneillView = new FakeView();
+    oneillView.set(
+      {
+        ts0: 0,
+        s: 500,
+        u: 0,
+        h: 40,
+        yaw: 0,
+        pitch: 0.18,
+        fovRad: 1.15,
+        timeS: 10,
+      },
+      true,
+    );
+    const rOneill = new Renderer({
+      size: { width: 128, height: 72 },
+      view: oneillView,
+      flags: new Set([flag]),
+      passes: [{ id: 'sky-trails', module: { default: () => oneillPass, flag } }],
+      quality: 'high',
+    });
+    renderers.push(rOneill);
+    rOneill.setRing(oneillRing);
+    await rOneill.start();
+
+    // s = 6_000 on 24_000 m circumference with 3 pairs -> phase 0.75 (window bay) -> skipped
+    oneillPass.setNodes([
+      {
+        pos: { ts0: 0, s: 6_000, u: 0, h: 1_800 },
+        tanS: 1,
+        tanU: 0,
+        tanH: 0,
+        lengthM: 3_500,
+        widthM: 80,
+        curveU: 150,
+        intensity: 1.6,
+        kind: 'glider',
+      },
+    ]);
+    const windowFrame = await captureFrame(rOneill);
+    expect(oneillPass.lastInstanceCount).toBe(0);
+    expect(oneillPass.lastSkipReason).toBe('oneill-window');
+    expect(sumRgb(windowFrame.rgba)).toBe(0);
+
+    // s = 2_600 -> phase 0.325 (land strip) + extreme HDR intensity 2.0 -> draws cleanly & finitely
+    oneillPass.setNodes([
+      {
+        pos: { ts0: 0, s: 2_600, u: 0, h: 900 },
+        tanS: 0.92,
+        tanU: 0.39,
+        tanH: 0,
+        lengthM: 3_200,
+        widthM: 120,
+        curveU: 200,
+        intensity: 2.0,
+        kind: 'cargo',
+      },
+    ]);
+    const landFrame = await captureFrame(rOneill);
+    expect(oneillPass.lastInstanceCount).toBe(1);
+    expect(oneillPass.lastSkipReason).toBe('ok');
+    expect(sumRgb(landFrame.rgba)).toBeGreaterThan(50);
+
     const m = await measureBudget(() => rCoal.frame(), { rounds: 5, warmups: 1, pauseMs: 10 });
-    expect(m.normalisedMs).toBeLessThan(50);
+    const budgetMs = sw ? 80 : 12;
+    console.info(
+      `[sky-trails] warm frame CPU=${m.normalisedMs.toFixed(3)}ms (budget=${budgetMs}ms, f16=${coalPass.usingF16}, sw=${sw})`,
+    );
+    expect(m.normalisedMs).toBeLessThan(budgetMs);
 
     pass.destroy();
     pass.destroy();
+    expect(pass.usingF16).toBe(false);
+    expect(pass.lastUsedF16).toBe(false);
     occludedPass.destroy();
     coalPass.destroy();
+    oneillPass.destroy();
   });
 });

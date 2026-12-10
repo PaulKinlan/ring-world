@@ -1038,4 +1038,187 @@ describe('expedition-journal (?flags=expedition-journal, #3540)', () => {
       expect(winListeners.get(evType)?.size ?? 0).toBe(0);
     }
   });
+
+  it('#2972/#2762: syncs state, aria-expanded, and Clean View focus guard when native dialog closes externally via close event', () => {
+    interface FakeNode {
+      tag: string;
+      id: string;
+      className: string;
+      dataset: Record<string, string>;
+      style: Record<string, string>;
+      attributes: Map<string, string>;
+      listeners: Map<string, Set<(ev: unknown) => void>>;
+      children: FakeNode[];
+      hidden: boolean;
+      open: boolean;
+      disabled: boolean;
+      value: string;
+      type: string;
+      placeholder: string;
+      textContent: string;
+      focusCalls: number;
+      setAttribute: (k: string, v: string) => void;
+      getAttribute: (k: string) => string | null;
+      removeAttribute: (k: string) => void;
+      addEventListener: (t: string, fn: (ev: unknown) => void) => void;
+      removeEventListener: (t: string, fn: (ev: unknown) => void) => void;
+      dispatch: (t: string) => void;
+      appendChild: (c: FakeNode) => FakeNode;
+      replaceChildren: (...c: FakeNode[]) => void;
+      remove: () => void;
+      showModal: () => void;
+      close: () => void;
+      focus: () => void;
+      contains: () => boolean;
+      closest: () => null;
+      classList: { contains: (c: string) => boolean };
+    }
+
+    const createdByTag = new Map<string, FakeNode[]>();
+    const makeNode = (tag: string): FakeNode => {
+      const node: FakeNode = {
+        tag,
+        id: '',
+        className: '',
+        dataset: {},
+        style: {},
+        attributes: new Map(),
+        listeners: new Map(),
+        children: [],
+        hidden: false,
+        open: false,
+        disabled: false,
+        value: '',
+        type: '',
+        placeholder: '',
+        textContent: '',
+        focusCalls: 0,
+        setAttribute(k: string, v: string) {
+          this.attributes.set(k, v);
+        },
+        getAttribute(k: string) {
+          return this.attributes.get(k) ?? null;
+        },
+        removeAttribute(k: string) {
+          this.attributes.delete(k);
+        },
+        addEventListener(t: string, fn: (ev: unknown) => void) {
+          let s = this.listeners.get(t);
+          if (!s) {
+            s = new Set();
+            this.listeners.set(t, s);
+          }
+          s.add(fn);
+        },
+        removeEventListener(t: string, fn: (ev: unknown) => void) {
+          this.listeners.get(t)?.delete(fn);
+        },
+        dispatch(t: string) {
+          for (const fn of this.listeners.get(t) ?? []) {
+            fn({ type: t, target: this, preventDefault: () => undefined });
+          }
+        },
+        appendChild(c: FakeNode) {
+          this.children.push(c);
+          return c;
+        },
+        replaceChildren(...c: FakeNode[]) {
+          this.children = c;
+        },
+        remove() {},
+        showModal() {
+          this.open = true;
+        },
+        close() {
+          this.open = false;
+          this.dispatch('close');
+        },
+        focus() {
+          this.focusCalls += 1;
+        },
+        contains: () => false,
+        closest: () => null,
+        classList: { contains: () => false },
+      };
+      const list = createdByTag.get(tag) ?? [];
+      list.push(node);
+      createdByTag.set(tag, list);
+      return node;
+    };
+
+    let cleanView = false;
+    const head = makeNode('head');
+    const body = makeNode('body');
+    body.classList = { contains: (c: string) => c === 'aw-clean' && cleanView };
+    const docStub = {
+      head,
+      body,
+      documentElement: { classList: { contains: () => false } },
+      activeElement: null,
+      createElement: (tag: string) => makeNode(tag),
+      getElementById: () => null,
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+      dispatchEvent: () => true,
+    };
+    const winStub = {
+      location: { origin: 'https://arcward.app', pathname: '/r/amber-hollow', search: '' },
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+    };
+    const spec = makeRingSpec();
+    const app = {
+      spec,
+      address: { ring: 'amber-hollow', overrides: {}, flags: [EXPEDITION_JOURNAL_FLAG] },
+      flags: [EXPEDITION_JOURNAL_FLAG],
+      readLiveView: () => ({
+        tick: 1,
+        pos: { ts0: 0, s: 100, u: 0, h: 12 },
+        look: [0, 0] as const,
+      }),
+      readCurrentView: () => ({
+        pos: { ts0: 0, s: 100, u: 0, h: 12 },
+        look: [0, 0] as const,
+        timeS: 0,
+        mode: 'walk' as const,
+      }),
+      onRingChange: () => () => undefined,
+    } as unknown as App;
+
+    const ctrl = attachExpeditionJournal(app, {
+      doc: docStub as unknown as Document,
+      win: winStub as unknown as Window,
+      storage: makeMemoryStorage(),
+      sampleMs: 60_000,
+    });
+
+    const dialog = createdByTag.get('dialog')?.[0];
+    const trigger = createdByTag.get('button')?.find((b) => b.className === 'aw-ej-trigger');
+    expect(dialog).toBeDefined();
+    expect(trigger).toBeDefined();
+    if (!dialog || !trigger) return;
+
+    ctrl.setOpen(true);
+    expect(ctrl.open).toBe(true);
+    expect(dialog.open).toBe(true);
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+
+    // External/native dialog.close() syncs open state, aria-expanded, and restores focus.
+    dialog.close();
+    expect(ctrl.open).toBe(false);
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    expect(trigger.focusCalls).toBe(1);
+
+    // Clean View active while native dialog.close() fires must not focus hidden trigger.
+    ctrl.setOpen(true);
+    expect(ctrl.open).toBe(true);
+    cleanView = true;
+    dialog.close();
+    expect(ctrl.open).toBe(false);
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    expect(trigger.focusCalls).toBe(1);
+
+    ctrl.stop();
+    expect(dialog.listeners.get('close')?.size ?? 0).toBe(0);
+  });
 });

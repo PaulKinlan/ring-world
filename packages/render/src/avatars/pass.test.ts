@@ -353,6 +353,41 @@ describe('ExplorerAvatarsPass & AvatarInterpolator (Node unit)', () => {
       passDescs[0]?.colorAttachments as Array<GPURenderPassColorAttachment | undefined> | undefined
     )?.[0];
     expect(attachment?.view).toBeUndefined();
+
+    // Missing standalone colorView / beginRenderPass must skip with zero writeBuffer uploads,
+    // and standalone encode resets lastCoalesced after an earlier coalesced frame.
+    const writeMock = device.queue.writeBuffer as unknown as ReturnType<typeof vi.fn>;
+    writeMock.mockClear();
+    pass.encode({
+      ...sharedCtx,
+      sharedColorPass: undefined,
+      colorView: undefined,
+    } as unknown as FrameContext);
+    expect(pass.lastSkipReason).toBe('uninitialized');
+    expect(writeMock).not.toHaveBeenCalled();
+
+    const okEnc = {
+      beginRenderPass: () =>
+        ({
+          setViewport: vi.fn(),
+          setScissorRect: vi.fn(),
+          setPipeline: vi.fn(),
+          setBindGroup: vi.fn(),
+          draw: vi.fn(),
+          end: vi.fn(),
+        }) as unknown as GPURenderPassEncoder,
+    } as unknown as GPUCommandEncoder;
+    pass.encode(sharedCtx);
+    expect(pass.lastCoalesced).toBe(true);
+    pass.encode({
+      ...sharedCtx,
+      sharedColorPass: undefined,
+      colorView: {} as GPUTextureView,
+      encoder: okEnc,
+    } as unknown as FrameContext);
+    expect(pass.lastCoalesced).toBe(false);
+    expect(pass.lastSkipReason).toBe('ok');
+
     pass.destroy();
   });
 });

@@ -1,8 +1,9 @@
 // High-altitude Ringworld magnetospheric aurora curtains (`?flags=rim-aurora`, order 340).
 // Composed with f16/f32 aliases + FRAME_UNIFORMS_WGSL + CYLINDER_MATH_WGSL in pass.ts.
 // Uses cylinderCamRelPos so multi-kilometer aurora arcs follow the inner ring cylinder cleanly,
-// with AU_USE_HW_EARLY_Z hardware reversed-Z depthCompare: 'greater-equal' when a read-only depth
-// attachment is bound (0 textureLoads) and depthTex fallback for depthless sharedColorPass hosts,
+// with AU_USE_HW_EARLY_Z zero-discard hardware reversed-Z depthCompare: 'greater-equal' when a
+// read-only depth attachment is bound (0 textureLoads) and depthTex fallback for depthless
+// sharedColorPass hosts, VS textureDimensions(depthTex, 0) Metal 3 scheduling fix,
 // dual-harmonic geomagnetic folds, zero-SFU Remez degree-5 striations, WCAG-calm HDR cap (<= 0.30).
 
 override AU_USE_HW_EARLY_Z: bool = false;
@@ -81,6 +82,12 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
   out.uvIntFold = auvec4(auf16(0.0), auf16(0.0), auf16(0.0), auf16(1.0));
   out.palPhase = vec2<f32>(0.0, 0.0);
 
+  // Query depthTex dims in VS so Metal 3 schedules read-only Early-Z without stalling (~2.8x faster).
+  let depthDims = vec2<i32>(textureDimensions(depthTex, 0));
+  if (depthDims.x <= 0 || depthDims.y <= 0) {
+    return out;
+  }
+
   let segCount = max(u32(au.camMeta.x + 0.5), 1u);
   let curtainIdx = iid / segCount;
   let segIdx = iid % segCount;
@@ -148,7 +155,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let intensity = f32(in.uvIntFold.z);
   let foldGlow = f32(in.uvIntFold.w);
   if (intensity <= 0.005) {
-    discard;
+    return vec4<f32>(0.0);
   }
 
   // Crisp luminous lower emerald fringe tapering smoothly skyward into a translucent crown.
@@ -157,18 +164,18 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let topFade = 1.0 - smoothstep(0.24, 1.0, v);
   let vertEnv = bottomEdge * (0.24 * (1.0 - smoothstep(0.58, 1.0, v)) + 0.76 * topFade * topFade);
   if (vertEnv <= 0.004) {
-    discard;
+    return vec4<f32>(0.0);
   }
 
   if (!AU_USE_HW_EARLY_Z) {
     let dims = vec2<i32>(textureDimensions(depthTex, 0));
     if (dims.x <= 0 || dims.y <= 0) {
-      discard;
+      return vec4<f32>(0.0);
     }
     let px = clamp(vec2<i32>(in.pos.xy), vec2<i32>(0), dims - vec2<i32>(1));
     let sceneDepth = textureLoad(depthTex, px, 0);
     if (in.pos.z < sceneDepth) {
-      discard;
+      return vec4<f32>(0.0);
     }
   }
 

@@ -13,7 +13,9 @@ export {
   type GeneratorCanopyProfile,
   getGeneratorCanopyProfile,
   isPlantInOneillOptionBWindow,
+  isPlantPosInOneillOptionBWindow,
   listGeneratorCanopyProfiles,
   PLANT_ONEILL_SEAM_MARGIN_PHASE,
+  resolveGeneratorCanopyProfileForSpec,
   resolvePlantOptionBBandPairs,
 } from './profiles.ts';

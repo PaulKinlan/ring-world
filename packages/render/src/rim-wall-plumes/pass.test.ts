@@ -73,6 +73,7 @@ describe('RimWallPlumesPass (?flags=rim-wall-plumes, order 313)', () => {
     for (const src of [f32Code, f16Code]) {
       expect(src).not.toMatch(/\bpow\s*\(/);
       expect(src).not.toMatch(/\b(dpdx|dpdy|fwidth)\w*\s*\(/);
+      expect(src).not.toMatch(/\bdiscard\s*;/);
       expect(src).not.toMatch(/\bmeta\s*:/);
       const matches = src.matchAll(/smoothstep\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,/g);
       let checked = 0;
@@ -348,5 +349,86 @@ describe('RimWallPlumesPass (?flags=rim-wall-plumes, order 313)', () => {
       expect(destroyed).toContain('rim-wall-plumes.uniforms');
       expect(destroyed).toContain('rim-wall-plumes.instances');
     }
+  });
+
+  it('falls back to sync createRenderPipeline on async rejection, coalesces without standalone views, and skips before writeBuffer on incomplete standalone frames', async () => {
+    const ring: RingSpec = { ...debugRing(), widthM: 40_000 };
+    const { device } = makeMockDevice(true);
+    const writeBuffer = device.queue.writeBuffer as ReturnType<typeof vi.fn>;
+    (device as unknown as { createRenderPipelineAsync: unknown }).createRenderPipelineAsync = vi.fn(
+      async () => {
+        throw new Error('async compile rejected');
+      },
+    );
+    (device as unknown as { createRenderPipeline: unknown }).createRenderPipeline = vi.fn(() => ({
+      label: 'sync-fallback',
+    }));
+
+    const pass = createRimWallPlumesPass();
+    await pass.init(device, ring);
+    expect(pass.usingF16).toBe(true);
+
+    const sharedEncoder = {
+      setViewport: vi.fn(),
+      setScissorRect: vi.fn(),
+      setPipeline: vi.fn(),
+      setBindGroup: vi.fn(),
+      draw: vi.fn(),
+    };
+    const baseCtx: HifiFrameContext = {
+      device,
+      encoder: undefined as unknown as GPUCommandEncoder,
+      colorView: undefined as unknown as GPUTextureView,
+      depthView: undefined as unknown as GPUTextureView,
+      frameUniforms: { label: 'frame' } as unknown as GPUBuffer,
+      width: 1280,
+      height: 720,
+      timeS: 10,
+      dtS: 0.016,
+      quality: 'high',
+      origin: { absS: 1000, u: 15000, h: 600 },
+      ring,
+      view: {
+        ts0: 0,
+        s: 1000,
+        u: 15000,
+        h: 600,
+        yaw: Math.PI * 0.5,
+        pitch: 0.06,
+        fovRad: 1.15,
+        timeS: 10,
+      } as unknown as HifiFrameContext['view'],
+    };
+
+    // Missing standalone colorView/depthView/beginRenderPass -> 0 writeBuffer calls.
+    pass.encode(baseCtx);
+    expect(pass.getStats().lastSkipReason).toBe('uninitialized');
+    expect(writeBuffer).not.toHaveBeenCalled();
+
+    pass.encode({
+      ...baseCtx,
+      colorView: { label: 'c' } as unknown as GPUTextureView,
+      depthView: { label: 'd' } as unknown as GPUTextureView,
+      encoder: {} as unknown as GPUCommandEncoder,
+    });
+    expect(pass.getStats().lastSkipReason).toBe('uninitialized');
+    expect(writeBuffer).not.toHaveBeenCalled();
+
+    // Depth-attached sharedColorPass coalesces without standalone colorView/depthView/encoder.
+    const coalescedCtx: HifiFrameContext = {
+      ...baseCtx,
+      sharedColorPass: {
+        encoder: sharedEncoder as unknown as GPURenderPassEncoder,
+        hasDepth: true,
+        hasReadOnlyDepth: true,
+      },
+    };
+    pass.encode(coalescedCtx);
+    expect(pass.getStats().drawCalls).toBe(1);
+    expect(pass.getStats().lastCoalesced).toBe(true);
+    expect(writeBuffer).toHaveBeenCalled();
+    expect(sharedEncoder.draw).toHaveBeenCalledTimes(1);
+
+    pass.destroy();
   });
 });

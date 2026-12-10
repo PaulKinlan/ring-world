@@ -45,6 +45,16 @@ import {
   prefersReducedMotion,
 } from './hud.ts';
 import {
+  CAVE_MINERALOGY_GENERATORS,
+  CAVE_MINERALOGY_PROFILES,
+  type CaveMineralogyProfile,
+  type CaveOptionBHabitatInfo,
+  classifyCaveOptionBHabitat,
+  isCavePosOnOptionBWindow,
+  resolveCaveMineralogy,
+  resolveCavesOptionBPairCount,
+} from './mineralogy.ts';
+import {
   type CavePointLightRenderItem,
   type CaveShaftRenderItem,
   type CavesLightingRenderState,
@@ -52,6 +62,115 @@ import {
   createCavesLightingSender,
   type SuitHeadlampRenderState,
 } from './render-bridge.ts';
+
+export {
+  CAVE_MINERALOGY_GENERATORS,
+  CAVE_MINERALOGY_PROFILES,
+  type CaveMineralogyProfile,
+  type CaveOptionBHabitatInfo,
+  classifyCaveOptionBHabitat,
+  isCavePosOnOptionBWindow,
+  resolveCaveMineralogy,
+  resolveCavesOptionBPairCount,
+};
+
+/** Style element id for the in-panel Caves v3 mineralogy & Option B strip. */
+export const CAVES_V3_STYLE_ID = 'aw-caves-v3-styles';
+
+/** Ref-counted in-panel CSS (zero floating HUD pills, zero `!important`, 4-selector Clean View & forced-colors parity). */
+export const CAVES_V3_CSS = `
+.aw-ch-v3-mineral {
+  display: flex;
+  flex-direction: column;
+  gap: 0.16rem;
+  margin-top: 0.36rem;
+  padding: 0.28rem 0.46rem;
+  border-radius: 0.4rem;
+  border: 1px solid #3c5476;
+  background: #131c2e;
+  color: #e6eefb;
+  font-size: 0.72em;
+  line-height: 1.32;
+}
+.aw-ch-v3-mineral[hidden],
+html.aw-clean .aw-ch-v3-mineral,
+body.aw-clean .aw-ch-v3-mineral,
+.aw-ui.aw-clean .aw-ch-v3-mineral,
+body:has(.aw-ui.aw-clean) .aw-ch-v3-mineral {
+  display: none;
+}
+.aw-ch-v3-mineral[data-glass-blocked="true"] {
+  border-color: #67e8f9;
+  background: #0f2536;
+  color: #e9fbff;
+}
+.aw-ch-v3-label {
+  font-weight: 700;
+  color: #93e5ff;
+}
+.aw-ch-v3-anchor {
+  color: #cbd7ea;
+}
+.aw-ch-v3-mineral[data-glass-blocked="true"] .aw-ch-v3-anchor {
+  color: #b8f3ff;
+}
+@media (forced-colors: active) {
+  .aw-ch-v3-mineral,
+  .aw-ch-v3-mineral[data-glass-blocked="true"] {
+    background: Canvas;
+    color: CanvasText;
+    border: 1px solid CanvasText;
+    forced-color-adjust: auto;
+  }
+  .aw-ch-v3-label,
+  .aw-ch-v3-anchor {
+    color: CanvasText;
+  }
+  .aw-ch-v3-mineral[data-glass-blocked="true"] .aw-ch-v3-anchor {
+    color: Highlight;
+  }
+}
+`;
+
+const cavesV3StyleRefCount = new WeakMap<Document, number>();
+
+function acquireCavesV3Styles(doc: Document | undefined): void {
+  if (!doc) return;
+  const prev = cavesV3StyleRefCount.get(doc) ?? 0;
+  cavesV3StyleRefCount.set(doc, prev + 1);
+  if (prev > 0) return;
+  if (typeof doc.getElementById !== 'function' || typeof doc.createElement !== 'function') return;
+  try {
+    if (doc.getElementById(CAVES_V3_STYLE_ID)) return;
+    const style = doc.createElement('style');
+    style.id = CAVES_V3_STYLE_ID;
+    style.textContent = CAVES_V3_CSS;
+    const host = doc.head ?? doc.documentElement;
+    host?.appendChild?.(style);
+  } catch {
+    // Isolate style injection errors on stub documents.
+  }
+}
+
+function releaseCavesV3Styles(doc: Document | undefined): void {
+  if (!doc) return;
+  const count = cavesV3StyleRefCount.get(doc) ?? 0;
+  if (count <= 0) return;
+  const next = count - 1;
+  if (next > 0) {
+    cavesV3StyleRefCount.set(doc, next);
+    return;
+  }
+  cavesV3StyleRefCount.delete(doc);
+  if (typeof doc.getElementById !== 'function') return;
+  try {
+    doc.getElementById(CAVES_V3_STYLE_ID)?.remove?.();
+  } catch {
+    // Isolate teardown errors on stub documents.
+  }
+}
+
+const NO_ACTIVE_DOC = { activeElement: null } as const;
 
 /** Collision-free shortcut toggling the player's suit headlamp (`Shift+C`). */
 export const CAVE_HEADLAMP_TOGGLE_CODE = 'KeyC';
@@ -98,6 +217,8 @@ export interface CavesLightingBootHandle {
   placeLampAtPlayer(colorRgb?: readonly [number, number, number]): boolean;
   clearPointLights(): void;
   getSnapshot(): CavesLightingSnapshot;
+  getMineralogy(): CaveMineralogyProfile;
+  getHabitatInfo(): CaveOptionBHabitatInfo;
 }
 
 export interface AttachCavesLightingOptions {
@@ -184,27 +305,83 @@ function safeCall(fn: (() => void) | undefined): void {
 
 /**
  * Guards `Shift+C` so headlamp toggle never clobbers plain `KeyC` crouch, `Shift+F` flag-hub,
- * modifiers (`Ctrl`/`Meta`/`Alt`), repeat, typing inputs, open `<dialog>`, or `.aw-clean`.
+ * IME (`isComposing`/`keyCode === 229`), modifiers, repeat, typing inputs (`NO_ACTIVE_DOC`),
+ * open `<dialog>`, or `.aw-clean` (`html`/`body`/`.aw-ui`).
  */
 export function shouldIgnoreCavesHotkey(
   e: KeyboardEvent | null | undefined,
   doc: Document | null | undefined,
 ): boolean {
   if (!e || !doc) return true;
-  if (e.defaultPrevented || e.repeat) return true;
+  if (e.defaultPrevented || e.repeat || e.isComposing || e.keyCode === 229) return true;
   if (!e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return true;
   if (e.code !== CAVE_HEADLAMP_TOGGLE_CODE) return true;
-  if (isEditableKeyTarget(e.target) || isEditableKeyTarget(doc.activeElement)) return true;
-  if (hasOpenModalDialog(doc)) return true;
+  let composedFirst: EventTarget | null = null;
+  if (typeof e.composedPath === 'function') {
+    try {
+      composedFirst = e.composedPath()[0] ?? null;
+    } catch {
+      composedFirst = null;
+    }
+  }
   if (
-    doc.documentElement?.classList?.contains?.('aw-clean') ||
-    (typeof doc.querySelector === 'function' &&
-      (doc.querySelector('.aw-ui.aw-clean') != null ||
-        doc.querySelector('[aria-modal="true"]:not([hidden])') != null))
+    isEditableKeyTarget(e.target, NO_ACTIVE_DOC) ||
+    isEditableKeyTarget(composedFirst, NO_ACTIVE_DOC) ||
+    isEditableKeyTarget(doc.activeElement, NO_ACTIVE_DOC)
   ) {
     return true;
   }
+  if (hasOpenModalDialog(doc)) return true;
+  if (isCavesCleanViewActive(doc)) return true;
+  if (typeof doc.querySelector === 'function') {
+    try {
+      if (doc.querySelector('[aria-modal="true"]:not([hidden])') != null) return true;
+    } catch {
+      return false;
+    }
+  }
   return false;
+}
+
+/**
+ * Capture-phase `Escape` guard for dismissing the manual surface Caves HUD / headlamp override.
+ * Guards IME (`isComposing`/`keyCode === 229`), `defaultPrevented`, `repeat`, modifiers,
+ * editable targets (`NO_ACTIVE_DOC`), Clean View (`html`/`body`/`.aw-ui`), and open modal dialogs.
+ */
+export function shouldCloseCavesHudOnEscape(
+  e: KeyboardEvent | null | undefined,
+  doc: Document | null | undefined,
+  canDismiss: boolean,
+): boolean {
+  if (!canDismiss || !e || !doc) return false;
+  if (e.key !== 'Escape' && e.code !== 'Escape') return false;
+  if (e.defaultPrevented || e.repeat || e.isComposing || e.keyCode === 229) return false;
+  if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return false;
+  let composedFirst: EventTarget | null = null;
+  if (typeof e.composedPath === 'function') {
+    try {
+      composedFirst = e.composedPath()[0] ?? null;
+    } catch {
+      composedFirst = null;
+    }
+  }
+  if (
+    isEditableKeyTarget(e.target, NO_ACTIVE_DOC) ||
+    isEditableKeyTarget(composedFirst, NO_ACTIVE_DOC) ||
+    isEditableKeyTarget(doc.activeElement, NO_ACTIVE_DOC)
+  ) {
+    return false;
+  }
+  if (hasOpenModalDialog(doc)) return false;
+  if (isCavesCleanViewActive(doc)) return false;
+  if (typeof doc.querySelector === 'function') {
+    try {
+      if (doc.querySelector('[aria-modal="true"]:not([hidden])') != null) return false;
+    } catch {
+      return false;
+    }
+  }
+  return true;
 }
 
 function toShaftItem(ent: CaveEntrance, circumferenceM: number): CaveShaftRenderItem {
@@ -259,8 +436,12 @@ export function attachCavesLightingBoot(
         headlamp: { enabled: false, radiusM: 28, intensity: 1.4, colorRgb: [1, 0.94, 0.85] },
         headlampMode: 'auto',
       }),
+      getMineralogy: () => resolveCaveMineralogy(undefined),
+      getHabitatInfo: () => classifyCaveOptionBHabitat(undefined, undefined),
     };
   }
+
+  acquireCavesV3Styles(doc);
 
   let stopped = false;
   let ctx: RingContext | null = null;
@@ -280,6 +461,11 @@ export function attachCavesLightingBoot(
   };
   let lastHudDetail: CavesHudDetail = DORMANT_CAVES_HUD_DETAIL;
   let lastEmittedVisible: boolean | null = null;
+  let lastMineralogy: CaveMineralogyProfile = resolveCaveMineralogy(activeSpec);
+  let lastHabitatInfo: CaveOptionBHabitatInfo = classifyCaveOptionBHabitat(activeSpec, undefined);
+  let mineralStripEl: HTMLDivElement | null = null;
+  let mineralLabelEl: HTMLSpanElement | null = null;
+  let mineralAnchorEl: HTMLSpanElement | null = null;
   const placedLights: CavePointLightRenderItem[] = [];
   const sampleScratch: CaveSample = createCaveSample();
 
@@ -362,7 +548,10 @@ export function attachCavesLightingBoot(
     if (opts.entrancesOverride !== undefined && opts.entrancesOverride !== null) {
       cachedShafts = Array.isArray(opts.entrancesOverride)
         ? opts.entrancesOverride
-            .filter((e): e is CaveEntrance => !!e && isFinitePos(e.pos))
+            .filter(
+              (e): e is CaveEntrance =>
+                !!e && isFinitePos(e.pos) && !isCavePosOnOptionBWindow(spec, e.pos),
+            )
             .slice(0, MAX_CAVE_SHAFTS)
             .map((e) => toShaftItem(e, spec.circumferenceM))
         : [];
@@ -384,6 +573,7 @@ export function attachCavesLightingBoot(
       const c = getCtx(spec);
       const nearby = caveEntrancesNear(c, pos, CAVE_ENTRANCE_SCAN_RADIUS_M);
       cachedShafts = nearby
+        .filter((e) => !isCavePosOnOptionBWindow(spec, e.pos))
         .slice(0, MAX_CAVE_SHAFTS)
         .map((e) => toShaftItem(e, spec.circumferenceM));
       lastEntranceScanPos = { ...pos };
@@ -408,6 +598,62 @@ export function attachCavesLightingBoot(
     }
   };
 
+  const removeMineralStrip = (): void => {
+    try {
+      mineralStripEl?.remove?.();
+    } catch {
+      // Isolate DOM removal errors on stub documents.
+    }
+    mineralStripEl = null;
+    mineralLabelEl = null;
+    mineralAnchorEl = null;
+  };
+
+  const syncMineralStrip = (visible: boolean): void => {
+    if (stopped || !doc || !visible) {
+      if (mineralStripEl) mineralStripEl.hidden = true;
+      return;
+    }
+    if (typeof doc.querySelector !== 'function' || typeof doc.createElement !== 'function') return;
+    let panelEl: Element | null = null;
+    try {
+      panelEl = doc.querySelector('.aw-panel.aw-p-caves-hud');
+    } catch {
+      return;
+    }
+    if (!panelEl) return;
+
+    if (!mineralStripEl || mineralStripEl.parentNode !== panelEl) {
+      try {
+        const root = doc.createElement('div');
+        root.className = 'aw-ch-v3-mineral';
+        root.setAttribute('data-caves-v3-mineral', 'true');
+        const label = doc.createElement('span');
+        label.className = 'aw-ch-v3-label';
+        const anchor = doc.createElement('span');
+        anchor.className = 'aw-ch-v3-anchor';
+        root.appendChild(label);
+        root.appendChild(anchor);
+        panelEl.appendChild(root);
+        mineralStripEl = root;
+        mineralLabelEl = label;
+        mineralAnchorEl = anchor;
+      } catch {
+        return;
+      }
+    }
+
+    if (!mineralStripEl || !mineralLabelEl || !mineralAnchorEl) return;
+    mineralStripEl.hidden = false;
+    mineralStripEl.setAttribute('data-generator', lastMineralogy.generator);
+    mineralStripEl.setAttribute(
+      'data-glass-blocked',
+      lastHabitatInfo.onOptionBWindow ? 'true' : 'false',
+    );
+    mineralLabelEl.textContent = lastMineralogy.mineralLabel;
+    mineralAnchorEl.textContent = lastHabitatInfo.anchorLabel;
+  };
+
   const emitHud = (detail: CavesHudDetail, forceDispatch = false): void => {
     lastHudDetail = detail;
     if (!forceDispatch && !detail.visible && lastEmittedVisible === false) {
@@ -420,14 +666,18 @@ export function attachCavesLightingBoot(
         doc.dispatchEvent(new CustomEvent<CavesHudDetail>(CAVES_HUD_EVENT, { detail })),
       );
     }
+    syncMineralStrip(Boolean(detail.visible));
   };
 
   const sampleNow = (forceShaftScan = false): CavesLightingSnapshot | null => {
     if (stopped || !activeSpec) return null;
     const spec = activeSpec;
     const pos = readPos();
+    lastMineralogy = resolveCaveMineralogy(spec);
+    lastHabitatInfo = classifyCaveOptionBHabitat(spec, pos);
+    const onOptionBWindow = lastHabitatInfo.onOptionBWindow;
     const surfaceH = evalGroundH(spec, pos);
-    const depthBelowM = Math.max(0, surfaceH - pos.h);
+    const depthBelowM = onOptionBWindow ? 0 : Math.max(0, surfaceH - pos.h);
 
     refreshShafts(spec, pos, forceShaftScan);
 
@@ -437,11 +687,11 @@ export function attachCavesLightingBoot(
     }
     const foundationH = Math.min(-64, minFloorH);
 
-    let skylightFactor = 0;
+    let skylightFactor = onOptionBWindow ? 1 : 0;
     let rawEnclosure = 0;
     let flooded = false;
     let waterDepthM = 0;
-    if (depthBelowM > 1.0) {
+    if (!onOptionBWindow && depthBelowM > 1.0) {
       try {
         const c = getCtx(spec);
         caveSampleInto(c, pos.ts0, pos.s, pos.u, pos.h, surfaceH, foundationH, sampleScratch);
@@ -486,7 +736,7 @@ export function attachCavesLightingBoot(
       enabled: lampEnabled,
       radiusM: 28,
       intensity: headlampCharge < 0.15 ? 0.85 : 1.4,
-      colorRgb: [1.0, 0.94, 0.85],
+      colorRgb: lastMineralogy.headlampTintRgb,
       focus: 0.4,
     };
 
@@ -592,6 +842,10 @@ export function attachCavesLightingBoot(
   ): boolean => {
     if (stopped || !activeSpec) return false;
     const pos = readPos();
+    if (isCavePosOnOptionBWindow(activeSpec, pos)) {
+      obs.event('caves_lighting.lamp.blocked', { reason: 'option-b-glass-bay' });
+      return false;
+    }
     const safeColor = sanitizeRgb(colorRgb, DEFAULT_PLACED_LAMP_RGB);
     if (placedLights.length >= MAX_CAVE_POINT_LIGHTS) {
       placedLights.shift();
@@ -619,6 +873,14 @@ export function attachCavesLightingBoot(
   const onKeyDown = (ev: Event): void => {
     if (stopped || !doc) return;
     const ke = ev as KeyboardEvent;
+    const canDismissHud = headlampMode === 'on' && Boolean(lastHudDetail.visible);
+    if (shouldCloseCavesHudOnEscape(ke, doc, canDismissHud)) {
+      ke.preventDefault();
+      ke.stopPropagation?.();
+      headlampMode = 'auto';
+      sampleNow(false);
+      return;
+    }
     if (shouldIgnoreCavesHotkey(ke, doc)) return;
     ke.preventDefault();
     toggleHeadlamp();
@@ -698,9 +960,13 @@ export function attachCavesLightingBoot(
     placeLampAtPlayer,
     clearPointLights,
     getSnapshot: () => lastSnapshot,
+    getMineralogy: () => lastMineralogy,
+    getHabitatInfo: () => lastHabitatInfo,
     stop(): void {
       if (stopped) return;
       stopped = true;
+      removeMineralStrip();
+      releaseCavesV3Styles(doc);
       if (timerId !== undefined && win) {
         safeCall(() => win.clearInterval(timerId));
       }

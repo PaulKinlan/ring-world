@@ -26,6 +26,7 @@ describe('flags/ring-thermals', () => {
     expect(typeof stop).toBe('function');
     // Stop immediately before the dynamic import resolves — must not throw or leak a timer.
     stop?.();
-    await new Promise((r) => setTimeout(r, 10));
+    await import('../thermals/boot.ts');
+    for (let i = 0; i < 6; i++) await Promise.resolve();
   });
 });
