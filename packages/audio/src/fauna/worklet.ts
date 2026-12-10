@@ -25,12 +25,17 @@ class FaunaProcessor extends AudioWorkletProcessor {
   #stopped = false;
   #blocks = 0;
 
-  constructor(options: AudioWorkletNodeOptions) {
+  constructor(options?: AudioWorkletNodeOptions) {
     super(options);
-    const opts = (options?.processorOptions ?? {}) as Partial<FaunaWorkletOptions>;
+    const rawOpts = options?.processorOptions;
+    const opts =
+      rawOpts && typeof rawOpts === 'object' ? (rawOpts as Partial<FaunaWorkletOptions>) : {};
     if (opts.initialParams) sanitizeFaunaAudioParams(opts.initialParams, this.#params);
-    this.#voice = new FaunaVoice(sampleRate, opts.seed ?? 0x9e37_79b9, this.#params);
-    this.port.onmessage = (ev: MessageEvent<FaunaWorkletIn>) => this.#onMessage(ev?.data);
+    const sr = typeof sampleRate === 'number' && Number.isFinite(sampleRate) ? sampleRate : 48_000;
+    this.#voice = new FaunaVoice(sr, opts.seed ?? 0x9e37_79b9, this.#params);
+    if (this.port) {
+      this.port.onmessage = (ev: MessageEvent<FaunaWorkletIn>) => this.#onMessage(ev?.data);
+    }
   }
 
   #onMessage(m: FaunaWorkletIn | null | undefined): void {
@@ -65,6 +70,7 @@ class FaunaProcessor extends AudioWorkletProcessor {
 
   process(_inputs: Float32Array[][], outputs: Float32Array[][]): boolean {
     if (this.#stopped) return false;
+    if (!Array.isArray(outputs) || outputs.length === 0) return true;
     const out = outputs[0];
     const left = out?.[0];
     if (!left) return true;
@@ -84,4 +90,6 @@ class FaunaProcessor extends AudioWorkletProcessor {
   }
 }
 
-registerProcessor(FAUNA_PROCESSOR, FaunaProcessor);
+if (typeof registerProcessor === 'function') {
+  registerProcessor(FAUNA_PROCESSOR, FaunaProcessor);
+}
