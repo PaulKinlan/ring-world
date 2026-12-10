@@ -230,4 +230,27 @@ describe('places from addresses and back', () => {
     expect(Number.isFinite(aHuge.look?.[1])).toBe(true);
     expect(Number.isFinite(aHuge.t)).toBe(true);
   });
+
+  it('flows ?ends=caps&bands=6 from parseAddress through buildRing and keeps ?ends=rim&bands=1 identical to default (#2219)', () => {
+    const bandedAddr = addr(
+      '/r/cyl-habitat?class=bishop&radius=3.259&width=32&light=artificial&day=24h&g=1&ocean=0.25&ends=caps&bands=6',
+    );
+    const { spec: bandedSpec, corrected } = buildRing(bandedAddr.ring, bandedAddr.overrides);
+    expect(bandedSpec.ends).toBe('caps');
+    expect(bandedSpec.bands).toBe(6);
+    expect(bandedSpec.circumferenceM).toBe(20_480);
+    expect(bandedSpec.widthM).toBe(32_000);
+    expect(corrected.ends).toBe('caps');
+    expect(corrected.bands).toBe(6);
+    expect(formatAddress({ ...bandedAddr, overrides: corrected })).toBe(
+      '/r/cyl-habitat?class=bishop&radius=3.259&width=32&light=artificial&day=1d&g=1&ocean=0.25&ends=caps&bands=6',
+    );
+
+    const openDefault = buildRing(
+      'amber-hollow',
+      addr('/r/amber-hollow?ends=rim&bands=1').overrides,
+    );
+    expect(openDefault.spec).toEqual(spec);
+    expect(openDefault.corrected).toEqual({});
+  });
 });

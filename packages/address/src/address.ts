@@ -1,8 +1,17 @@
-import type { LightKind, RingOverrides, WorldAddress } from '@arcward/core';
+import {
+  DEFAULT_RING_BANDS,
+  DEFAULT_RING_ENDS,
+  type LightKind,
+  type RingEnds,
+  type RingOverrides,
+  type WorldAddress,
+} from '@arcward/core';
 import { normaliseRingName } from './names.ts';
 import { decodeSector } from './sector.ts';
 
 const LIGHT_KINDS: readonly LightKind[] = ['squares', 'orbital', 'artificial'];
+const RING_ENDS: readonly RingEnds[] = ['rim', 'caps'];
+const MAX_CYLINDER_BANDS = 12;
 
 const NUMBER = /^[+-]?(\d+(\.\d*)?|\.\d+)$/;
 const GEN = /^[a-z0-9][a-z0-9.-]*$/;
@@ -96,6 +105,23 @@ function parseDay(s: string | null): number | undefined {
   const unit = (m[2] ?? 'h') as keyof typeof UNIT_S;
   const v = Math.round(Number(m[1]) * UNIT_S[unit]);
   return Number.isFinite(v) && v > 0 && v <= MAX_ABS ? v : undefined;
+}
+
+/**
+ * Parses `bands` override: `1` (continuous land, default) or an even integer in `[2, MAX_CYLINDER_BANDS]`
+ * (alternating land and window strips). Invalid or out-of-range values return `undefined`.
+ */
+function parseBands(s: string | null): number | undefined {
+  const n = parseNum(s);
+  if (
+    n === undefined ||
+    !Number.isInteger(n) ||
+    n < 1 ||
+    (n > 1 && (n % 2 !== 0 || n > MAX_CYLINDER_BANDS))
+  ) {
+    return undefined;
+  }
+  return n;
 }
 
 /** The largest unit that divides the day length exactly. */
@@ -213,6 +239,10 @@ export function parseAddress(pathAndQuery: string): WorldAddress | { error: stri
   if (ocean !== undefined && ocean >= 0 && ocean <= 1) o.oceanFraction = round(ocean, 3);
   const star = className(query.get('star'));
   if (star) o.starClass = star;
+  const ends = oneOf(RING_ENDS, query.get('ends'));
+  if (ends && ends !== DEFAULT_RING_ENDS) o.ends = ends;
+  const bands = parseBands(query.get('bands'));
+  if (bands !== undefined && bands !== DEFAULT_RING_BANDS) o.bands = bands;
 
   const flagTokens: string[] = [];
   for (const rawParam of query.getAll('flags')) {
@@ -242,8 +272,9 @@ function formatPositiveOverride(v: number | undefined, dp: number, scale = 1): s
 /**
  * The canonical link for an address: path, then only the parameters that are present, in
  * the fixed order t, look, alt, gen, then overrides (class, radius, width, light, day, g,
- * ocean, star), then flags (sorted). Leaving a field out is how a caller says "default":
- * for example the app shell omits `gen` when it is the latest version.
+ * ocean, star, ends, bands), then flags (sorted). Leaving a field out is how a caller says
+ * "default": for example the app shell omits `gen` when it is the latest version, and
+ * `ends: 'rim'` / `bands: 1` are omitted when equal to their defaults.
  */
 export function formatAddress(a: WorldAddress): string {
   if (!a || typeof a !== 'object') {
@@ -314,6 +345,17 @@ export function formatAddress(a: WorldAddress): string {
   }
   const starClass = className(o.starClass ?? null);
   if (starClass) q.push(`star=${starClass}`);
+  const ends = oneOf(RING_ENDS, o.ends ?? null);
+  if (ends && ends !== DEFAULT_RING_ENDS) q.push(`ends=${ends}`);
+  if (
+    typeof o.bands === 'number' &&
+    Number.isInteger(o.bands) &&
+    o.bands >= 2 &&
+    o.bands <= MAX_CYLINDER_BANDS &&
+    o.bands % 2 === 0
+  ) {
+    q.push(`bands=${o.bands}`);
+  }
   const flags = normaliseFlags(a.flags);
   if (flags.length > 0) q.push(`flags=${flags.join(',')}`);
 
