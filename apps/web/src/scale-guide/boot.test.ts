@@ -160,6 +160,8 @@ describe('apps/web/scale-guide/boot (#2022)', () => {
     expect(SCALE_GUIDE_CSS).toContain('top: 108px;');
     expect(SCALE_GUIDE_CSS).toContain('top: 152px;');
     expect(SCALE_GUIDE_CSS).toContain('top: 196px;');
+    expect(SCALE_GUIDE_CSS).toContain('body:has(.aw-ht-pill:not([hidden])) .aw-scale-guide-bar');
+    expect(SCALE_GUIDE_CSS).toContain('body:has(.aw-ra-pill:not([hidden])) .aw-scale-guide-bar');
     expect(SCALE_GUIDE_CSS).toContain('body.aw-clean .aw-scale-guide-bar');
     expect(SCALE_GUIDE_CSS).toContain('@media (max-width: 600px)');
     expect(SCALE_GUIDE_CSS).toContain('100dvw');
