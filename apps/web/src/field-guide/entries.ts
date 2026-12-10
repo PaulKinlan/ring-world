@@ -647,7 +647,11 @@ interface GuardDocLike {
  * `Shift+3`, other modifiers, IME (`isComposing` / `keyCode === 229`), repeat, editable inputs
  * (including ARIA textbox/searchbox/combobox & Shadow DOM), open modals, and Clean View.
  */
-export function shouldToggleFieldGuide(ev: GuardKeyLike, doc?: GuardDocLike | null): boolean {
+export function shouldToggleFieldGuide(
+  ev: GuardKeyLike,
+  doc?: (GuardDocLike & { querySelectorAll?(selector: string): Iterable<unknown> }) | null,
+  ownDialog?: unknown,
+): boolean {
   if (!ev || ev.defaultPrevented || ev.repeat || ev.isComposing || ev.keyCode === 229) return false;
   if (!ev.altKey || !ev.shiftKey || ev.ctrlKey || ev.metaKey) return false;
   if (ev.code !== 'Digit3') return false;
@@ -655,6 +659,17 @@ export function shouldToggleFieldGuide(ev: GuardKeyLike, doc?: GuardDocLike | nu
   const kDoc = doc as unknown as KeyboardGuardDocumentLike | null | undefined;
   if (isEditableKeyTarget(kEv, kDoc)) return false;
   if (isCleanViewActive(kDoc)) return false;
+  if (ownDialog != null && typeof doc?.querySelectorAll === 'function') {
+    try {
+      const openDialogs = Array.from(doc.querySelectorAll('dialog[open]'));
+      if (openDialogs.some((d) => d !== ownDialog)) return false;
+      const ariaModals = Array.from(doc.querySelectorAll('[aria-modal="true"]:not([hidden])'));
+      if (ariaModals.some((m) => m !== ownDialog)) return false;
+      return true;
+    } catch {
+      // Fall through to standard modal guard on stub documents.
+    }
+  }
   if (hasOpenModalDialog(kDoc)) return false;
   return true;
 }

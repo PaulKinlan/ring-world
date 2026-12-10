@@ -68,6 +68,7 @@ describe('field-guide (Chromium)', () => {
       expect(pill).not.toBeNull();
       expect(dialog).not.toBeNull();
       expect(dialog?.open).toBe(false);
+      expect(dialog?.getAttribute('aria-modal')).toBeNull();
 
       const pillStyle = getComputedStyle(pill as HTMLElement);
       expect(contrastRatio(pillStyle.color, pillStyle.backgroundColor)).toBeGreaterThanOrEqual(4.5);
@@ -84,6 +85,7 @@ describe('field-guide (Chromium)', () => {
       );
       expect(ctrl.open).toBe(true);
       expect(dialog?.open).toBe(true);
+      expect(dialog?.getAttribute('aria-modal')).toBe('true');
       expect(dialog?.textContent).toContain("O'Neill Centrifugal Gravity");
       expect(dialog?.textContent).toContain('Land Strip 1/3');
 
@@ -214,11 +216,13 @@ describe('field-guide (Chromium)', () => {
         expect(ctrl.open).toBe(false);
       }
 
-      // Native <dialog> close event syncs ctrl.open cleanly.
+      // Native <dialog> close event syncs ctrl.open and clears aria-modal cleanly.
       ctrl.setOpen(true);
       expect(ctrl.open).toBe(true);
+      expect(dialog?.getAttribute('aria-modal')).toBe('true');
       dialog?.close();
       expect(ctrl.open).toBe(false);
+      expect(dialog?.getAttribute('aria-modal')).toBeNull();
 
       // Capture-phase Escape closes dialog when not inside an editable input.
       ctrl.setOpen(true);

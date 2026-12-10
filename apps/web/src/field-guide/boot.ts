@@ -4,7 +4,7 @@
 // capture-phase `Escape`, cross-tab `localStorage` sync, and full idempotent `stop()`.
 import { floorMod, type RingPos } from '@arcward/core';
 import type { App } from '../app.ts';
-import { hasOpenModalDialog, isCleanViewActive, isEditableKeyTarget } from '../keyboard-guards.ts';
+import { isCleanViewActive, isEditableKeyTarget } from '../keyboard-guards.ts';
 import { tAt } from '../world.ts';
 import {
   buildFieldGuideNoteText,
@@ -981,6 +981,7 @@ export function attachFieldGuide(
     open = target;
     if (dialogEl) {
       if (open) {
+        dialogEl.setAttribute('aria-modal', 'true');
         try {
           if (typeof dialogEl.showModal === 'function') {
             if (!dialogEl.open) dialogEl.showModal();
@@ -991,6 +992,7 @@ export function attachFieldGuide(
           dialogEl.setAttribute('open', '');
         }
       } else {
+        dialogEl.removeAttribute('aria-modal');
         try {
           if (typeof dialogEl.close === 'function' && dialogEl.open) {
             dialogEl.close();
@@ -1052,6 +1054,7 @@ export function attachFieldGuide(
   };
 
   const onDialogClose = (): void => {
+    dialogEl?.removeAttribute('aria-modal');
     if (stopped || !open) return;
     open = false;
     render();
@@ -1088,7 +1091,6 @@ export function attachFieldGuide(
     dialogEl = doc.createElement('dialog');
     dialogEl.className = 'aw-fg-dialog';
     dialogEl.setAttribute('aria-label', 'Naturalist and Astrophysics Field Guide');
-    dialogEl.setAttribute('aria-modal', 'true');
     dialogEl.addEventListener('click', onDialogClick);
     dialogEl.addEventListener('cancel', onDialogCancel);
     dialogEl.addEventListener('close', onDialogClose);
@@ -1347,8 +1349,7 @@ export function attachFieldGuide(
       setOpen(false);
       return;
     }
-    if (!shouldToggleFieldGuide(keyEv, doc)) return;
-    if (hasOpenModalDialog(doc ?? undefined)) return;
+    if (!shouldToggleFieldGuide(keyEv, doc, dialogEl)) return;
     keyEv.preventDefault?.();
     toggleOpen();
   };
