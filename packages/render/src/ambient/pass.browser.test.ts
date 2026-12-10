@@ -779,6 +779,23 @@ describe('AmbientPass (WebGPU)', () => {
         maxByteDiff = Math.max(maxByteDiff, Math.abs((fastBytes[i] ?? 0) - (blitBytes[i] ?? 0)));
       }
       expect(maxByteDiff).toBeLessThanOrEqual(1);
+      await passFast.waitForPendingPipelines();
+      expect(passFast.pendingSpecializedPipelineCount).toBe(0);
+      expect(passFast.usingF16).toBe(device.features.has('shader-f16'));
+
+      // reducedMotion freezes temporal R2 sampling rotation cleanly with zero GPU errors and
+      // identical steady-state output across consecutive static frames.
+      passBlit.setReducedMotion(true);
+      expect(passBlit.reducedMotion).toBe(true);
+      await runFrames(device, passBlit, gb, 'high', 2);
+      const rmA = await readR8Texture(device, gb.ambientTex, halfW, halfH);
+      await runFrames(device, passBlit, gb, 'high', 2);
+      const rmB = await readR8Texture(device, gb.ambientTex, halfW, halfH);
+      let rmDiff = 0;
+      for (let i = 0; i < rmA.length; i++) {
+        if (rmA[i] !== rmB[i]) rmDiff++;
+      }
+      expect(rmDiff).toBe(0);
     } finally {
       passFast.destroy();
       passBlit.destroy();
