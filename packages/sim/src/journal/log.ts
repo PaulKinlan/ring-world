@@ -1,20 +1,14 @@
 // Deterministic per-ring Expedition Field Journal log with seam-safe proximity queries,
 // province odometer, builder-script decoding progression, and atomic snapshot validation
 // (docs/tasks/field-journal.md, #1109). Zero `Date.now()` calls.
-import {
-  deltaPosS,
-  normalisePos,
-  type RingKey,
-  type RingPos,
-  type RingSpec,
-  TILE_BASE_M,
-} from '@arcward/core';
+import { deltaPosS, type RingKey, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import {
   isValidJournalBuilderGlyph,
   isValidJournalEntryKind,
   sanitizeJournalSectorCode,
   sanitizeJournalTags,
 } from './catalog.ts';
+import { normaliseJournalPosSafe } from './option-b.ts';
 import {
   FIELD_JOURNAL_SNAPSHOT_VERSION,
   type FieldJournalEntry,
@@ -74,11 +68,22 @@ function sanitizeProvinceId(raw: unknown): number {
   return raw;
 }
 
+const FORBIDDEN_AUTHORS = new Set(['__proto__', 'constructor', 'prototype']);
+
 function sanitizeAuthor(raw: unknown): string {
   if (typeof raw !== 'string') return JOURNAL_AUTHOR_LOCAL;
   const trimmed = raw.trim();
   if (trimmed.length === 0 || trimmed.length > 32) return JOURNAL_AUTHOR_LOCAL;
+  if (FORBIDDEN_AUTHORS.has(trimmed.toLowerCase())) return JOURNAL_AUTHOR_LOCAL;
   return /^[a-z0-9_-]+$/i.test(trimmed) ? trimmed : JOURNAL_AUTHOR_LOCAL;
+}
+
+function hasControlChars(text: string): boolean {
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) return true;
+  }
+  return false;
 }
 
 function isValidEntryId(id: unknown): id is string {
@@ -88,7 +93,8 @@ function isValidEntryId(id: unknown): id is string {
     id.length <= 64 &&
     id !== '__proto__' &&
     id !== 'constructor' &&
-    id !== 'prototype'
+    id !== 'prototype' &&
+    !hasControlChars(id)
   );
 }
 
@@ -111,7 +117,7 @@ function cloneEntry(e: FieldJournalEntry): FieldJournalEntry {
 
 function clonePos(pos: RingPos, circumferenceM?: number): RingPos {
   if (circumferenceM !== undefined && Number.isFinite(circumferenceM) && circumferenceM > 0) {
-    const norm = normalisePos({ ts0: pos.ts0, s: pos.s, u: pos.u, h: pos.h }, circumferenceM);
+    const norm = normaliseJournalPosSafe(pos, circumferenceM);
     if (isFinitePos(norm)) return norm;
   }
   return { ts0: pos.ts0, s: pos.s, u: pos.u, h: pos.h };
@@ -196,7 +202,7 @@ export class FieldJournalLog {
 
   /** Records a structured entry; evicts oldest unpinned entry if at capacity. */
   recordEntry(req: RecordJournalEntryRequest): RecordJournalEntryOutcome {
-    if (!isValidJournalEntryKind(req.kind)) {
+    if (!req || typeof req !== 'object' || !isValidJournalEntryKind(req.kind)) {
       return { ok: false, reason: 'invalid-kind' };
     }
     if (!isFinitePos(req.pos)) {
@@ -314,35 +320,37 @@ export class FieldJournalLog {
 
   /** Queries entries with deterministic filtering and `newest` or seam-safe `nearest` ordering. */
   queryEntries(
-    filter: FieldJournalQuery = {},
+    filter: FieldJournalQuery | null = {},
     spec?: Pick<RingSpec, 'circumferenceM'> | null,
     origin?: RingPos | null,
   ): readonly FieldJournalQueryResult[] {
+    const safeFilter: FieldJournalQuery = filter && typeof filter === 'object' ? filter : {};
     const specC = spec?.circumferenceM;
     const circ =
       specC !== undefined && Number.isFinite(specC) && specC > 0 ? specC : this.#circumferenceM;
     const hasOrigin = origin !== undefined && origin !== null && isFinitePos(origin);
     const maxDistM =
-      typeof filter.maxDistM === 'number' &&
-      Number.isFinite(filter.maxDistM) &&
-      filter.maxDistM >= 0
-        ? filter.maxDistM
+      typeof safeFilter.maxDistM === 'number' &&
+      Number.isFinite(safeFilter.maxDistM) &&
+      safeFilter.maxDistM >= 0
+        ? safeFilter.maxDistM
         : null;
 
     const results: FieldJournalQueryResult[] = [];
     for (const entry of this.#entries) {
-      if (filter.kind !== undefined && entry.kind !== filter.kind) continue;
-      if (filter.provinceId !== undefined && entry.provinceId !== filter.provinceId) continue;
-      if (filter.pinnedOnly && !entry.pinned) continue;
-      if (filter.tag !== undefined && !entry.tags.includes(filter.tag)) continue;
-      if (filter.glyph !== undefined && entry.glyph !== filter.glyph) continue;
+      if (safeFilter.kind !== undefined && entry.kind !== safeFilter.kind) continue;
+      if (safeFilter.provinceId !== undefined && entry.provinceId !== safeFilter.provinceId)
+        continue;
+      if (safeFilter.pinnedOnly && !entry.pinned) continue;
+      if (safeFilter.tag !== undefined && !entry.tags.includes(safeFilter.tag)) continue;
+      if (safeFilter.glyph !== undefined && entry.glyph !== safeFilter.glyph) continue;
 
       const dist = hasOrigin ? distanceBetween(origin, entry.pos, circ) : 0;
       if (maxDistM !== null && hasOrigin && dist > maxDistM) continue;
       results.push({ entry: cloneEntry(entry), distanceM: dist });
     }
 
-    if (filter.sort === 'nearest' && hasOrigin) {
+    if (safeFilter.sort === 'nearest' && hasOrigin) {
       results.sort((a, b) => {
         if (a.distanceM !== b.distanceM) return a.distanceM - b.distanceM;
         return b.entry.seq - a.entry.seq;
@@ -352,11 +360,11 @@ export class FieldJournalLog {
     }
 
     if (
-      typeof filter.limit === 'number' &&
-      Number.isSafeInteger(filter.limit) &&
-      filter.limit >= 0
+      typeof safeFilter.limit === 'number' &&
+      Number.isSafeInteger(safeFilter.limit) &&
+      safeFilter.limit >= 0
     ) {
-      return results.slice(0, filter.limit);
+      return results.slice(0, safeFilter.limit);
     }
     return results;
   }
@@ -427,6 +435,16 @@ export class FieldJournalLog {
    */
   importSnapshot(raw: unknown): boolean {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+    if (
+      !Object.hasOwn(raw, 'version') ||
+      !Object.hasOwn(raw, 'ringKey') ||
+      !Object.hasOwn(raw, 'nextSeq') ||
+      !Object.hasOwn(raw, 'distanceTraveledM') ||
+      !Object.hasOwn(raw, 'visitedProvinces') ||
+      !Object.hasOwn(raw, 'entries')
+    ) {
+      return false;
+    }
     const snap = raw as Partial<FieldJournalSnapshot>;
     if (snap.version !== FIELD_JOURNAL_SNAPSHOT_VERSION) return false;
     if (snap.ringKey !== this.ringKey) return false;
@@ -468,6 +486,16 @@ export class FieldJournalLog {
 
     for (const item of snap.entries) {
       if (!item || typeof item !== 'object' || Array.isArray(item)) return false;
+      if (
+        !Object.hasOwn(item, 'id') ||
+        !Object.hasOwn(item, 'seq') ||
+        !Object.hasOwn(item, 'kind') ||
+        !Object.hasOwn(item, 'pos') ||
+        !Object.hasOwn(item, 'simTimeS') ||
+        !Object.hasOwn(item, 'pinned')
+      ) {
+        return false;
+      }
       const e = item as Partial<FieldJournalEntry>;
       if (!isValidEntryId(e.id)) return false;
       if (nextById.has(e.id)) return false;
