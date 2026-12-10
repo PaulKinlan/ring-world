@@ -123,7 +123,7 @@ pnpm logs             # local telemetry (--remote for production, see docs/ops/a
 | `banner-clouds` | off | Summit Lee-Side Orographic Banner Cloud Plumes (render pass) | render |
 | `blossom-drift` | off | Wind-swept forest blossom petals & golden leaf drift (render pass) | render |
 | `boost-overdrive` | off | Flight boost overdrive capacitor, Mach telemetry, Q/E barrel-roll evade, R Split-S reversal & overdrive HUD | page |
-| `boost-router` | off | Ship & Kzinti Flycycle Power/Boost Pip Router HUD (Alt+Shift+J) | page |
+| `boost-router` | off | Pulse-Boost Ship & Arcward Flycycle Power/Boost Pip Router HUD (Alt+Shift+J) | page |
 | `brash-ice` | off | Proglacial lagoon & fjord floating brash-ice & ice-pancake floes (render pass) | render |
 | `builders-gate` | off | M6 Builders' Inter-Ring Jump Gate & gravitational-lensed wormhole portal overhead | page + render |
 | `building` | off | Modular snap-grid shelter construction, enclosed shelter detection, and live GPU BuildingPass sync (Shift+B) | page + render |
@@ -255,12 +255,12 @@ pnpm logs             # local telemetry (--remote for production, see docs/ops/a
 | `rim-lightning` | off | Rimwall atmospheric sheet-lightning & calm storm swells behind WCAG 2.3.1 rate ceiling (Alt+Shift+E) | page + render |
 | `rim-meteors` | off | Upper-atmosphere grazing rim meteors & ionized twilight bolides (render pass) | render |
 | `rim-scanner` | off | Forward Topographic Cross-Section & Upward-Curvature Horizon Profiler (Alt+Shift+I) | page |
-| `rim-spires` | off | Niven Ringworld 1,600 km rim-wall containment buttresses, dredged spill-mountain spires & cloud caps | page + render |
+| `rim-spires` | off | Great Ring 1,600 km rim-wall containment buttresses, dredged spill-mountain spires & cloud caps | page + render |
 | `rim-wall-plumes` | off | M4/M6 rim-wall orographic condensation plumes & end-cap vapor cascades | page + render |
 | `ring-atlas` | off | Arcward World Atlas Featured Worlds launcher (Ringworld, O'Neill Option A/B, Rama, Shared /w/) & personal waypoint bookmarks (Alt+Shift+Z) | page |
 | `ring-minimap` | off | Live SVG Ringworld Orbital & O'Neill Cylinder Cross-Section Mini-Map with terminator zones, Option B 3+3 strips, radial 0g altitude & rim/end-cap bar (Alt+Shift+5) | page |
 | `ring-thermals` | off | Ringworld thermal physics (terminator surfing, spire uplifts, rim cascades) and lift-variometer HUD (KeyL) | page |
-| `ringworld-flight` | off | Niven Ringworld & No Man’s Sky flight showcase (Sky Riders, sonic cone, warp streaks, rim spires, space tethers, shadow squares, starship docks & flight HUDs) | page |
+| `ringworld-flight` | off | Great Ring & Pulse-Boost Ship flight showcase (Sky Riders, sonic cone, warp streaks, rim spires, space tethers, shadow squares, starship docks & flight HUDs) | page |
 | `river-dragonflies` | off | Sunlit wetland & riverbank iridescent dragonfly darters (render pass) | render |
 | `river-rapids` | off | Sunlit whitewater river-rapids foam & braided-delta current streaks (render pass) | render |
 | `salt-mirage` | off | Sunlit salar & desert inferior heat-mirage sky-reflection pools (render pass) | render |
@@ -274,7 +274,7 @@ pnpm logs             # local telemetry (--remote for production, see docs/ops/a
 | `shader-debug-depth` | off | URL-flag entry point for `?flags=shader-debug-depth` (render pass) | render |
 | `shader-debug-distance` | off | URL-flag entry point for `?flags=shader-debug-distance` (render pass) | render |
 | `shader-debug-normals` | off | URL-flag entry point for `?flags=shader-debug-normals` (render pass) | render |
-| `shadow-squares` | off | Niven's Ringworld Orbiting Shadow-Square Eclipse Curtain, Tether Filaments & Rim Twilight Glow (render pass) | render |
+| `shadow-squares` | off | Great Ring Orbiting Shadow-Square Eclipse Curtain, Tether Filaments & Rim Twilight Glow (render pass) | render |
 | `shared-directory` | off | Privacy-first active /w/ shared-worlds directory modal, AI Explorers badges & 1-click Join World (Alt+Shift+7) | page |
 | `shared-edits` | off | Phase-3 shared-world digging & building optimistic delta sync, server rollback & AI edit filter (Alt+Shift+X, /w/ only) | page |
 | `shared-world-sync` | off | Phase-1 shared-world async sync (/w/<ring>) for Cairns, Echo-Stones, World Markings, and Craft Ghosts with hideAgents toggle (silent on /r/) | page |
@@ -285,10 +285,10 @@ pnpm logs             # local telemetry (--remote for production, see docs/ops/a
 | `sky-delighters` | **on** | Night-sky spectacles: sister rings, seeded shooting stars, and eclipse corona | page + render |
 | `sky-flocks` | off | High-altitude soaring thermal bird flocks (render pass) | render |
 | `sky-living-artefact-signals` | off | Living-artefact sky macro-signals on weathered, failing, and wrecked rings (station-keeping thrusters, rim vents, arch beacons, and artificial fault arcs) | page + render |
-| `sky-patrol` | off | Soaring ring-sky flocks riding thermal updrafts, distant Kzinti sky-patrol traffic & glint telemetry (Shift+Y) | page |
+| `sky-patrol` | off | Soaring ring-sky flocks riding thermal updrafts, distant Ringwing sky-patrol traffic & glint telemetry (Shift+Y) | page |
 | `sky-rainbow` | off | Physical 42-degree primary & 51-degree secondary double rainbow with supernumerary interference fringes (render pass) | render |
-| `sky-riders` | off | Niven Ringworld Cat-Folk Sky-Rider flycycle patrols banking across habitable skies | page + render |
-| `sky-trails` | off | Orbital cargo contrails & Kzinti glider vapor arcs curving along the Arch (Alt+Shift+L) | page + render |
+| `sky-riders` | off | Ring-Crested Sky-Rider flycycle patrols banking across habitable skies | page + render |
+| `sky-trails` | off | Orbital cargo contrails & Sky-Glider vapor arcs curving along the Arch (Alt+Shift+L) | page + render |
 | `snow-squalls` | off | Alpine & Glacial Wind-Sheared Snowfall Squall Curtains (render pass) | render |
 | `soaring-hud` | off | Sailplane Total-Energy variometer bar, thermal-core centering hint, O’Neill low-g L/D ratio & cross-country best distance (Alt+Shift+6) | page |
 | `solar-corona` | off | Arcward Shadow-Square Eclipse Solar Corona Helmet-Streamers & Diamond-Ring Chromosphere (render pass) | render |
