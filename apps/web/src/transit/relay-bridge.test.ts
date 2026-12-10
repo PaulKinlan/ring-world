@@ -1,0 +1,241 @@
+// Unit & performance tests for M4/M5 Web Transit Relay Bridge, Option B Land-Strip
+// disembarkation safety, and zero-allocation live corridor timetable telemetry (#4669).
+import { absS, type RingPos, type RingSpec } from '@arcward/core';
+import { measureBudget } from '@arcward/perfkit';
+import { ringSpecFromName } from '@arcward/ringspec';
+import { describe, expect, it } from 'vitest';
+import type { App, AppRingUpdate } from '../app.ts';
+import { attachTransitBoot, TRANSIT_RELAY_REPAIRED_EVENT } from './boot.ts';
+import {
+  applyRelaySpeedToRideS,
+  createWebTransitTimetableSample,
+  defaultRelayStageForSpec,
+  isWebTransitPosOnOptionBWindow,
+  resolveWebTransitOptionBBandPairs,
+  sampleWebTransitTimetableInto,
+  snapTransitArrivalToSafeLandStrip,
+  type TransitRelayRepairedDetail,
+  WEB_TRANSIT_RELAY_SPEED_BOOST,
+  WEB_TRANSIT_TIMETABLE_CADENCE,
+} from './relay-bridge.ts';
+
+function makeEventTarget(): EventTarget {
+  return new EventTarget();
+}
+
+function createFakeApp(initialSpec: RingSpec, timeSRef = { value: 0 }) {
+  let spec = initialSpec;
+  let ringListener: ((next: AppRingUpdate) => void) | undefined;
+  const pos: RingPos = { ts0: 0, s: 12, u: 0, h: 12 };
+  const sentSim: unknown[] = [];
+
+  const app: Pick<
+    App,
+    'spec' | 'readLiveView' | 'readCurrentView' | 'onRingChange' | 'exitPointerLock'
+  > &
+    Partial<Pick<App, 'sim'>> = {
+    get spec() {
+      return spec;
+    },
+    readLiveView: () => ({ pos, look: [0, 0] as [number, number], tick: 0 }),
+    readCurrentView: () => ({
+      pos,
+      look: [0, 0] as [number, number],
+      mode: 'walk' as const,
+      timeS: timeSRef.value,
+      fov: 1.0,
+      groundH: 10,
+      underwater: false,
+      inCave: false,
+    }),
+    onRingChange: (fn) => {
+      ringListener = fn;
+      return () => {
+        ringListener = undefined;
+      };
+    },
+    exitPointerLock: () => {},
+    sim: {
+      send: (msg: unknown) => {
+        sentSim.push(msg);
+      },
+    } as unknown as App['sim'],
+  };
+
+  return {
+    app,
+    sentSim,
+    triggerRingChange(nextSpec: RingSpec) {
+      spec = nextSpec;
+      ringListener?.({
+        spec: nextSpec,
+        address: { name: nextSpec.name } as unknown as AppRingUpdate['address'],
+        spawn: { ts0: 0, s: 0, u: 0, h: 12 },
+        look: [0, 0],
+        timeS: timeSRef.value,
+        mode: 'walk',
+        fromClass: 'bishop',
+        toClass: 'bishop',
+        keepView: false,
+      });
+    },
+  };
+}
+
+describe('web-transit M4/M5 Relay Bridge, Option B Disembarkation & Live Timetable (#4669)', () => {
+  it("keeps O'Neill Option B transit disembarkation strictly off glass strips for even bands=6 and odd bands=3", () => {
+    const base = ringSpecFromName('island-three', { ringClass: 'bishop' }).spec;
+    const oneillEven: RingSpec = {
+      ...base,
+      ends: 'caps',
+      bands: 6,
+      circumferenceM: 20_480,
+      radiusM: 3_259,
+      widthM: 32_000,
+      generator: 'oneill-banded-v1',
+    };
+    const oneillOdd: RingSpec = { ...oneillEven, bands: 3 };
+    const oneillOptionA: RingSpec = { ...oneillEven, bands: 1, generator: 'oneill-habitat-v1' };
+
+    expect(resolveWebTransitOptionBBandPairs(base)).toBe(0);
+    expect(resolveWebTransitOptionBBandPairs(oneillOptionA)).toBe(0);
+    expect(resolveWebTransitOptionBBandPairs(oneillEven)).toBe(3);
+    expect(resolveWebTransitOptionBBandPairs(oneillOdd)).toBe(3);
+
+    const glassAbsS = oneillEven.circumferenceM * (0.72 / 3);
+    const glassPos: RingPos = {
+      ts0: Math.floor(glassAbsS / 64),
+      s: glassAbsS % 64,
+      u: 250,
+      h: 22,
+    };
+    const out: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+
+    for (const cyl of [oneillEven, oneillOdd]) {
+      expect(isWebTransitPosOnOptionBWindow(cyl, glassPos)).toBe(true);
+      expect(snapTransitArrivalToSafeLandStrip(cyl, glassPos, out)).toBe(true);
+      expect(isWebTransitPosOnOptionBWindow(cyl, out)).toBe(false);
+      const phase = ((absS(out) / cyl.circumferenceM) * 3) % 1;
+      expect(phase).toBeCloseTo(0.25, 2);
+      const out2: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+      expect(snapTransitArrivalToSafeLandStrip(cyl, out, out2)).toBe(false);
+    }
+
+    // Open ring is untouched
+    expect(snapTransitArrivalToSafeLandStrip(base, glassPos, out)).toBe(false);
+    expect(out.ts0).toBe(glassPos.ts0);
+  });
+
+  it('restores M5 transit relays via DOM event & handle, boosts ride duration/headway, and resets on ring swap', () => {
+    const failingSpec: RingSpec = {
+      ...ringSpecFromName('amber-hollow', { ringClass: 'bishop' }).spec,
+      condition: 'failing',
+    };
+    expect(defaultRelayStageForSpec(failingSpec)).toBe('damaged');
+
+    const timeSRef = { value: 10 };
+    const { app, triggerRingChange } = createFakeApp(failingSpec, timeSRef);
+    const doc = makeEventTarget() as unknown as Document;
+    const win = makeEventTarget() as unknown as Window;
+
+    const handle = attachTransitBoot(app, {
+      doc,
+      win,
+      intervalMs: 0,
+      enableAudio: false,
+    });
+
+    const initialSnap = handle.getSnapshot();
+    const originId = initialSnap.currentStationId;
+    expect(originId).toBeTruthy();
+    if (!originId) throw new Error('expected origin station');
+
+    expect(handle.getRelayStage(originId)).toBe('damaged');
+    const initialTimetable = handle.getTimetable();
+    expect(initialTimetable).not.toBeNull();
+    expect(initialTimetable?.relayStage).toBe('damaged');
+    const baseHeadway = initialTimetable?.headwayS ?? 0;
+    expect(baseHeadway).toBeGreaterThanOrEqual(WEB_TRANSIT_TIMETABLE_CADENCE.tube.baseHeadwayS);
+
+    // Step 1 via DOM CustomEvent from ?flags=survival -> damaged -> salvaged
+    doc.dispatchEvent(
+      new CustomEvent<TransitRelayRepairedDetail>(TRANSIT_RELAY_REPAIRED_EVENT, {
+        detail: { stationId: originId },
+      }),
+    );
+    expect(handle.getRelayStage(originId)).toBe('salvaged');
+    expect(handle.getSnapshot().statusMessage).toContain('salvaged');
+    expect(handle.getTimetable()?.relayStage).toBe('salvaged');
+    expect(handle.getTimetable()?.headwayS).toBeLessThan(baseHeadway);
+
+    // Step 2 via controller hook -> salvaged -> online
+    const resOnline = handle.restoreRelay(originId);
+    expect(resOnline.ok).toBe(true);
+    expect(resOnline.changed).toBe(true);
+    expect(resOnline.stage).toBe('online');
+    expect(resOnline.speedBoostFactor).toBe(WEB_TRANSIT_RELAY_SPEED_BOOST.online);
+    expect(handle.getTimetable()?.headwayS).toBeCloseTo(baseHeadway / 2, 4);
+
+    // Monotonic guard: requesting 'damaged' cannot regress an 'online' relay
+    const noRegress = handle.restoreRelay(originId, 'damaged');
+    expect(noRegress.changed).toBe(false);
+    expect(noRegress.stage).toBe('online');
+
+    // Speed boost shortens compressed ride duration cleanly while respecting 5.5 s floor
+    expect(applyRelaySpeedToRideS(16, 'online', 'online')).toBeCloseTo(16 / 1.45, 4);
+    expect(applyRelaySpeedToRideS(6, 'online', 'online')).toBe(5.5);
+
+    // Ring swap resets relay state cleanly
+    triggerRingChange({
+      ...ringSpecFromName('birch-hollow', { ringClass: 'bishop' }).spec,
+      condition: 'failing',
+    });
+    expect(handle.getRelayStage(originId)).toBe('damaged');
+
+    handle.stop();
+    expect(handle.getTimetable()).toBeNull();
+  });
+
+  it('samples all 5 live boarding phases across tube & rim-wall cadence within < 0.05 ms budget', async () => {
+    const spec = ringSpecFromName('amber-hollow', { ringClass: 'bishop' }).spec;
+    const station = {
+      id: 'st:4:0',
+      kind: 'surface-hub' as const,
+      surfacePos: { ts0: 20, s: 0, u: 0, h: 15 },
+    };
+    const sample = createWebTransitTimetableSample();
+
+    const phases = new Set<string>();
+    let sawDoorsOpen = false;
+    for (let t = 0; t < 100; t += 2) {
+      sampleWebTransitTimetableInto(spec, station, 'damaged', 'tube', t, sample);
+      phases.add(sample.boardingPhase);
+      if (sample.doorsOpen) sawDoorsOpen = true;
+    }
+    expect(sawDoorsOpen).toBe(true);
+    expect(phases.has('approaching')).toBe(true);
+    expect(phases.has('alighting')).toBe(true);
+    expect(phases.has('boarding')).toBe(true);
+    expect(phases.has('departing')).toBe(true);
+    expect(phases.has('in-transit')).toBe(true);
+
+    sampleWebTransitTimetableInto(spec, station, 'damaged', 'rim-wall', 0, sample);
+    expect(sample.headwayS).toBe(WEB_TRANSIT_TIMETABLE_CADENCE['rim-wall'].baseHeadwayS);
+
+    const n = 2_000;
+    const budget = await measureBudget(
+      () => {
+        for (let i = 0; i < n; i++) {
+          sampleWebTransitTimetableInto(spec, station, 'online', 'tube', i * 0.5, sample);
+        }
+      },
+      { rounds: 5, warmups: 1, pauseMs: 5 },
+    );
+    const perCallMs = budget.normalisedMs / n;
+    console.log(
+      `[web-transit-timetable] sampleWebTransitTimetableInto=${(perCallMs * 1000).toFixed(3)}us/call (factor=${budget.runnerFactor.toFixed(2)}, budget=50us)`,
+    );
+    // Real budget < 0.05 ms/call; Rule-9 10x CI threshold = 0.50 ms/call
+    expect(perCallMs).toBeLessThan(0.5);
+  });
+});

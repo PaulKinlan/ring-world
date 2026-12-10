@@ -11,6 +11,7 @@ import {
 import { FOUNDATION_SHELL_MARGIN_M } from '../volume/foundation.ts';
 import { VOLUME_BAND_M } from '../volume/types.ts';
 import { type EntranceHit, sampleEntranceCylinderAt } from './entrances.ts';
+import { isOneillOptionBCaveWindow } from './profiles.ts';
 import {
   CAVE_MOD_CELL_M,
   CAVERN_CELL_M,
@@ -75,6 +76,7 @@ let lastColCavFx = 0;
 let lastColCavIy = 0;
 let lastColCavFy = 0;
 let lastColHasProvince = false;
+let lastColInGlass = false;
 let lastColTunnelGain = 1;
 let lastColCavernGain = 1;
 let lastColVertStretch = 1;
@@ -253,10 +255,15 @@ function ensureColumnProvince(
       domTheme = prof.theme;
     }
   }
-  lastColTunnelGain = tunnelG > 0 ? tunnelG : 1;
-  lastColCavernGain = cavernG > 0 ? cavernG : 1;
-  lastColVertStretch = vStretch > 0.25 ? vStretch : 1;
-  lastColTheme = domTheme;
+  const genProf = cctx.generatorProfile;
+  const baseTunnel = tunnelG > 0 ? tunnelG : 1;
+  const baseCavern = cavernG > 0 ? cavernG : 1;
+  const baseStretch = vStretch > 0.25 ? vStretch : 1;
+  lastColTunnelGain = genProf.tunnelScale === 1 ? baseTunnel : baseTunnel * genProf.tunnelScale;
+  lastColCavernGain = genProf.cavernScale === 1 ? baseCavern : baseCavern * genProf.cavernScale;
+  lastColVertStretch =
+    genProf.verticalStretchScale === 1 ? baseStretch : baseStretch * genProf.verticalStretchScale;
+  lastColTheme = genProf.themeOverride ?? domTheme;
   lastColHasProvince = true;
   wasmColHeader.hasProvince = true;
   wasmColHeader.tunnelGain = lastColTunnelGain;
@@ -328,12 +335,16 @@ function resolveColumnState(ctx: RingContext, ts0: number, s: number, u: number)
   const nS = scratchTS[1];
 
   if (lastColCtx !== ctx || lastColTs0 !== nTs0 || lastColS !== nS || lastColU !== u) {
-    const ent = sampleEntranceCylinderAt(ctx, cctx, nTs0, nS, u);
+    let sNormCol = (nTs0 + nS * INV_TILE_BASE) * ctx.invTilesAround0;
+    if (sNormCol >= 1) sNormCol = 0;
+    const inGlass = isOneillOptionBCaveWindow(ctx.spec, sNormCol);
+    const ent = inGlass ? null : sampleEntranceCylinderAt(ctx, cctx, nTs0, nS, u);
     lastColCtx = ctx;
     lastColCctx = cctx;
     lastColTs0 = nTs0;
     lastColS = nS;
     lastColU = u;
+    lastColInGlass = inGlass;
     lastColEnt = ent;
     lastColHasProvince = false;
 
@@ -438,6 +449,10 @@ export function caveSampleIntoWithWasm(
     return;
   }
   resolveColumnState(ctx, ts0, s, u);
+  if (lastColInGlass) {
+    resetCaveSample(out);
+    return;
+  }
   if (!caveSampleIntoWasm(wasmColHeader, h, surfaceH, foundationH, ensureWasmColumnProvince, out)) {
     caveSampleIntoTs(ctx, ts0, s, u, h, surfaceH, foundationH, out);
   }
@@ -476,6 +491,10 @@ export function caveSampleIntoTs(
   }
 
   resolveColumnState(ctx, ts0, s, u);
+  if (lastColInGlass) {
+    resetCaveSample(out);
+    return;
+  }
   const cctx = lastColCctx as CaveContext;
   const nTs0 = lastColTs0;
   const nS = lastColS;
@@ -697,6 +716,12 @@ export function evalCaveColumnDensitiesInto(
     return;
   }
   resolveColumnState(ctx, ts0, s, u);
+  if (lastColInGlass) {
+    for (let lh = 0; lh < count; lh++) {
+      outDensity[outOffset + lh] = clamp(surfaceH - (hStart + lh), -VOLUME_BAND_M, VOLUME_BAND_M);
+    }
+    return;
+  }
   if (
     evalCaveColumnDensitiesWasm(
       wasmColHeader,

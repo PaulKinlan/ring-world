@@ -226,3 +226,132 @@ export function smootherstep01(t: number): number {
   const x = !Number.isFinite(t) || t <= 0 ? 0 : Math.min(t, 1);
   return x * x * x * (x * (x * 6 - 15) + 10);
 }
+
+/** Right-handed star-centered orbital camera basis (`forward`, `right`, `up`, unit length). */
+export interface OrbitalCameraBasis {
+  readonly forward: StarVec3;
+  readonly right: StarVec3;
+  readonly up: StarVec3;
+}
+
+export function createOrbitalCameraBasis(): OrbitalCameraBasis {
+  return {
+    forward: { x: 0, y: 0, z: -1 },
+    right: { x: 1, y: 0, z: 0 },
+    up: { x: 0, y: 1, z: 0 },
+  };
+}
+
+/**
+ * Computes a zero-allocation right-handed Float64 orbital camera basis in star-centered space.
+ * Default look (`yaw = 0, pitch = 0`) points from the ship directly toward the ring center with
+ * `up` aligned to the ring's spin axis (`ringAxisDir`), with pole-safe fallback when looking
+ * directly along the spin axis.
+ */
+export function computeOrbitalCameraBasisInto(
+  shipStarPos: Readonly<StarVec3>,
+  ringCenter: Readonly<StarVec3>,
+  ringAxisDir: Readonly<StarVec3>,
+  lookYawRad: number,
+  lookPitchRad: number,
+  out: OrbitalCameraBasis,
+): void {
+  const sx = Number.isFinite(shipStarPos.x) ? shipStarPos.x : 0;
+  const sy = Number.isFinite(shipStarPos.y) ? shipStarPos.y : 0;
+  const sz = Number.isFinite(shipStarPos.z) ? shipStarPos.z : 0;
+  const cx = Number.isFinite(ringCenter.x) ? ringCenter.x : 0;
+  const cy = Number.isFinite(ringCenter.y) ? ringCenter.y : 0;
+  const cz = Number.isFinite(ringCenter.z) ? ringCenter.z : 0;
+
+  let ax = Number.isFinite(ringAxisDir.x) ? ringAxisDir.x : 0;
+  let ay = Number.isFinite(ringAxisDir.y) ? ringAxisDir.y : 1;
+  let az = Number.isFinite(ringAxisDir.z) ? ringAxisDir.z : 0;
+  const aLen = Math.hypot(ax, ay, az);
+  if (aLen > 1e-9) {
+    ax /= aLen;
+    ay /= aLen;
+    az /= aLen;
+  } else {
+    ax = 0;
+    ay = 1;
+    az = 0;
+  }
+
+  let fx = cx - sx;
+  let fy = cy - sy;
+  let fz = cz - sz;
+  const fLen = Math.hypot(fx, fy, fz);
+  if (fLen > 1e-6) {
+    fx /= fLen;
+    fy /= fLen;
+    fz /= fLen;
+  } else {
+    fx = -1;
+    fy = 0;
+    fz = 0;
+  }
+
+  // Pole-safe reference up when ship sits almost directly on the spin axis.
+  let refUx = ax;
+  let refUy = ay;
+  let refUz = az;
+  if (Math.abs(fx * refUx + fy * refUy + fz * refUz) > 0.99) {
+    refUx = Math.abs(fx) < 0.9 ? 1 : 0;
+    refUy = 0;
+    refUz = Math.abs(fx) < 0.9 ? 0 : 1;
+  }
+
+  // right0 = normalize(cross(forward0, refUp))
+  let rx = fy * refUz - fz * refUy;
+  let ry = fz * refUx - fx * refUz;
+  let rz = fx * refUy - fy * refUx;
+  const rLen = Math.hypot(rx, ry, rz) || 1;
+  rx /= rLen;
+  ry /= rLen;
+  rz /= rLen;
+
+  // up0 = cross(right0, forward0)
+  const ux = ry * fz - rz * fy;
+  const uy = rz * fx - rx * fz;
+  const uz = rx * fy - ry * fx;
+
+  const yaw = Number.isFinite(lookYawRad) ? lookYawRad : 0;
+  const rawPitch = Number.isFinite(lookPitchRad) ? lookPitchRad : 0;
+  const pitch = Math.max(-1.45, Math.min(1.45, rawPitch));
+  const cyaw = Math.cos(yaw);
+  const syaw = Math.sin(yaw);
+  const cpitch = Math.cos(pitch);
+  const spitch = Math.sin(pitch);
+
+  // Yaw around up0, then pitch around yawed right axis.
+  const yFx = cyaw * fx + syaw * rx;
+  const yFy = cyaw * fy + syaw * ry;
+  const yFz = cyaw * fz + syaw * rz;
+
+  const yRx = -syaw * fx + cyaw * rx;
+  const yRy = -syaw * fy + cyaw * ry;
+  const yRz = -syaw * fz + cyaw * rz;
+
+  let outFx = cpitch * yFx + spitch * ux;
+  let outFy = cpitch * yFy + spitch * uy;
+  let outFz = cpitch * yFz + spitch * uz;
+  const outFLen = Math.hypot(outFx, outFy, outFz) || 1;
+  outFx /= outFLen;
+  outFy /= outFLen;
+  outFz /= outFLen;
+
+  const outUx = yRy * outFz - yRz * outFy;
+  const outUy = yRz * outFx - yRx * outFz;
+  const outUz = yRx * outFy - yRy * outFx;
+  const outULen = Math.hypot(outUx, outUy, outUz) || 1;
+
+  out.forward.x = outFx;
+  out.forward.y = outFy;
+  out.forward.z = outFz;
+  out.right.x = yRx;
+  out.right.y = yRy;
+  out.right.z = yRz;
+  out.up.x = outUx / outULen;
+  out.up.y = outUy / outULen;
+  out.up.z = outUz / outULen;
+}

@@ -118,25 +118,40 @@ function makeMockCtx(
     sharedMode?: 'none' | 'depthless' | 'readonly-depth' | 'writable-depth';
     internalWidth?: number;
     internalHeight?: number;
+    missingFrameUniforms?: boolean;
+    throwOnStandaloneDraw?: boolean;
   } = {},
 ) {
   let standaloneDraws = 0;
+  let standaloneEnds = 0;
   let sharedDraws = 0;
   let viewportArgs: number[] | null = null;
+  let standaloneViewportArgs: number[] | null = null;
+  let standaloneScissorArgs: number[] | null = null;
 
   const standaloneEncoder = {
+    setViewport(x: number, y: number, w: number, h: number) {
+      standaloneViewportArgs = [x, y, w, h];
+    },
+    setScissorRect(x: number, y: number, w: number, h: number) {
+      standaloneScissorArgs = [x, y, w, h];
+    },
     setPipeline() {},
     setBindGroup() {},
     draw() {
       standaloneDraws++;
+      if (extra.throwOnStandaloneDraw) throw new Error('synthetic draw failure');
     },
-    end() {},
+    end() {
+      standaloneEnds++;
+    },
   };
 
   const sharedEncoder = {
     setViewport(x: number, y: number, w: number, h: number) {
       viewportArgs = [x, y, w, h];
     },
+    setScissorRect() {},
     setPipeline() {},
     setBindGroup() {},
     draw() {
@@ -159,7 +174,9 @@ function makeMockCtx(
     timeS: view.timeS,
     width: 1920,
     height: 1080,
-    frameUniforms: { id: 'frame-u' } as unknown as GPUBuffer,
+    frameUniforms: extra.missingFrameUniforms
+      ? undefined
+      : ({ id: 'frame-u' } as unknown as GPUBuffer),
     colorView: { id: 'color-v' } as unknown as GPUTextureView,
     depthView: { id: 'depth-v' } as unknown as GPUTextureView,
     encoder: {
@@ -176,7 +193,14 @@ function makeMockCtx(
 
   return {
     ctx,
-    stats: () => ({ standaloneDraws, sharedDraws, viewportArgs }),
+    stats: () => ({
+      standaloneDraws,
+      standaloneEnds,
+      sharedDraws,
+      viewportArgs,
+      standaloneViewportArgs,
+      standaloneScissorArgs,
+    }),
   };
 }
 
@@ -265,6 +289,9 @@ describe('ZodiacalBandPass (Node unit & contract tests)', () => {
       scratch,
       out,
     );
+    expect(vac).toBe(scratch.result);
+    const vacActive = vac.active;
+    const vacStrength = vac.strength;
     const dense = packZodiacalBandInto(
       openNightRing({ atmosphere: { ...debugRing().atmosphere, density: 1.8 } }),
       view,
@@ -276,9 +303,10 @@ describe('ZodiacalBandPass (Node unit & contract tests)', () => {
       scratch,
       out,
     );
-    expect(vac.active).toBe(true);
+    expect(dense).toBe(scratch.result);
+    expect(vacActive).toBe(true);
     expect(dense.active).toBe(true);
-    expect(vac.strength).toBeGreaterThan(dense.strength);
+    expect(vacStrength).toBeGreaterThan(dense.strength);
   });
 
   it('activates cleanly at night with orthonormal ecliptic basis, left-handed camera basis, 0.18 HDR cap, and reducedMotion freeze', () => {
@@ -391,12 +419,34 @@ describe('ZodiacalBandPass (Node unit & contract tests)', () => {
     expect(pass.lastCoalesced).toBe(true);
     expect(roDepth.stats().sharedDraws).toBe(1);
 
-    const rwDepth = makeMockCtx(ring, view, { sharedMode: 'writable-depth' });
+    const rwDepth = makeMockCtx(ring, view, {
+      sharedMode: 'writable-depth',
+      internalWidth: 1280,
+      internalHeight: 720,
+    });
     pass.encode(rwDepth.ctx);
     expect(pass.lastDrawCalls).toBe(1);
     expect(pass.lastCoalesced).toBe(false);
     expect(rwDepth.stats().sharedDraws).toBe(0);
     expect(rwDepth.stats().standaloneDraws).toBe(1);
+    expect(rwDepth.stats().standaloneEnds).toBe(1);
+    expect(rwDepth.stats().standaloneViewportArgs).toEqual([0, 0, 1280, 720]);
+    expect(rwDepth.stats().standaloneScissorArgs).toEqual([0, 0, 1280, 720]);
+
+    const throwingStandalone = makeMockCtx(ring, view, {
+      sharedMode: 'none',
+      throwOnStandaloneDraw: true,
+    });
+    expect(() => pass.encode(throwingStandalone.ctx)).toThrow('synthetic draw failure');
+    expect(throwingStandalone.stats().standaloneEnds).toBe(1);
+
+    const noUniforms = makeMockCtx(ring, view, {
+      sharedMode: 'depthless',
+      missingFrameUniforms: true,
+    });
+    pass.encode(noUniforms.ctx);
+    expect(pass.lastDrawCalls).toBe(0);
+    expect(pass.lastSkipReason).toBe('uninitialized');
 
     const cylCtx = makeMockCtx(cylinderRing(), view, { sharedMode: 'depthless' });
     pass.encode(cylCtx.ctx);
