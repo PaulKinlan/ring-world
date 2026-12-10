@@ -770,6 +770,7 @@ export function importBookmarksJson(
 
 interface KeyLikeEvent {
   readonly code?: string;
+  readonly key?: string;
   readonly altKey?: boolean;
   readonly shiftKey?: boolean;
   readonly ctrlKey?: boolean;
@@ -803,10 +804,67 @@ function isEditableNode(node: unknown): boolean {
 
 export interface AtlasKeyDocLike {
   querySelector?: (selectors: string) => Element | null;
+  querySelectorAll?: (selectors: string) => ArrayLike<Element>;
   readonly activeElement?: unknown;
+  readonly body?: {
+    readonly classList?: { contains?: (cls: string) => boolean };
+  } | null;
   readonly documentElement?: {
     readonly classList?: { contains?: (cls: string) => boolean };
   } | null;
+}
+
+/** True when Arcward Clean View (`html.aw-clean`, `body.aw-clean`, or `.aw-ui.aw-clean`) is active. */
+export function isAtlasCleanView(doc?: AtlasKeyDocLike | null): boolean {
+  if (!doc) return false;
+  try {
+    if (doc.documentElement?.classList?.contains?.('aw-clean')) return true;
+    if (doc.body?.classList?.contains?.('aw-clean')) return true;
+    if (typeof doc.querySelector === 'function' && doc.querySelector('.aw-ui.aw-clean') !== null) {
+      return true;
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
+/**
+ * Guards capture-phase `Escape` close against IME composition (`isComposing` / `keyCode === 229`),
+ * modifier combos, key repeat, Clean View, and higher-stacked foreign modal dialogs.
+ */
+export function shouldCloseRingAtlasOnEscape(
+  ev: KeyLikeEvent,
+  doc?: AtlasKeyDocLike | null,
+  ownDialog?: Element | null,
+): boolean {
+  if (!ev || ev.defaultPrevented || ev.repeat || ev.isComposing || ev.keyCode === 229) {
+    return false;
+  }
+  if (ev.code !== 'Escape' && ev.key !== 'Escape') return false;
+  if (ev.altKey || ev.shiftKey || ev.ctrlKey || ev.metaKey) return false;
+  if (isAtlasCleanView(doc)) return false;
+
+  if (doc) {
+    try {
+      if (typeof doc.querySelectorAll === 'function') {
+        const modals = Array.from(
+          doc.querySelectorAll('dialog[open], [aria-modal="true"]:not([hidden])'),
+        );
+        if (modals.length > 0 && ownDialog) {
+          const ownIdx = modals.indexOf(ownDialog);
+          if (ownIdx >= 0 && ownIdx < modals.length - 1) return false;
+          if (ownIdx < 0) return false;
+        }
+      } else if (typeof doc.querySelector === 'function') {
+        const openModal = doc.querySelector('dialog[open], [aria-modal="true"]:not([hidden])');
+        if (openModal !== null && ownDialog && openModal !== ownDialog) return false;
+      }
+    } catch {
+      return false;
+    }
+  }
+  return true;
 }
 
 /**
@@ -840,9 +898,8 @@ export function shouldToggleRingAtlas(
   if (doc) {
     try {
       if (isEditableNode(doc.activeElement)) return false;
-      if (doc.documentElement?.classList?.contains?.('aw-clean')) return false;
+      if (isAtlasCleanView(doc)) return false;
       if (typeof doc.querySelector === 'function') {
-        if (doc.querySelector('.aw-ui.aw-clean') !== null) return false;
         const openModal = doc.querySelector('dialog[open], [aria-modal="true"]:not([hidden])');
         if (openModal !== null && openModal !== ownDialog) return false;
       }

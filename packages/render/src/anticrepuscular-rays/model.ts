@@ -14,18 +14,38 @@ import {
 
 export interface AnticrepuscularRaysScratch {
   readonly light: ReturnType<typeof createLightSample>;
-}
-
-export function createAnticrepuscularRaysScratch(): AnticrepuscularRaysScratch {
-  return { light: createLightSample() };
+  readonly result: AnticrepuscularRaysPackResult;
 }
 
 export interface AnticrepuscularRaysPackResult {
-  readonly active: boolean;
-  readonly reason: AnticrepuscularRaysSkipReason;
-  readonly sunElevRad: number;
-  readonly sunAzRad: number;
-  readonly strength: number;
+  active: boolean;
+  reason: AnticrepuscularRaysSkipReason;
+  sunElevRad: number;
+  sunAzRad: number;
+  strength: number;
+}
+
+export function createAnticrepuscularRaysScratch(): AnticrepuscularRaysScratch {
+  return {
+    light: createLightSample(),
+    result: { active: false, reason: 'uninitialized', sunElevRad: 0, sunAzRad: 0, strength: 0 },
+  };
+}
+
+function writeAnticrepuscularResult(
+  dst: AnticrepuscularRaysPackResult,
+  active: boolean,
+  reason: AnticrepuscularRaysSkipReason,
+  sunElevRad: number,
+  sunAzRad: number,
+  strength: number,
+): AnticrepuscularRaysPackResult {
+  dst.active = active;
+  dst.reason = reason;
+  dst.sunElevRad = sunElevRad;
+  dst.sunAzRad = sunAzRad;
+  dst.strength = strength;
+  return dst;
 }
 
 function finiteOr(v: number | undefined, fallback: number): number {
@@ -71,17 +91,17 @@ export function packAnticrepuscularRaysInto(
   out: Float32Array,
 ): AnticrepuscularRaysPackResult {
   if (!ring || typeof ring !== 'object') {
-    return { active: false, reason: 'uninitialized', sunElevRad: 0, sunAzRad: 0, strength: 0 };
+    return writeAnticrepuscularResult(scratch.result, false, 'uninitialized', 0, 0, 0);
   }
   if (isCappedCylinder(ring)) {
-    return { active: false, reason: 'cylinder', sunElevRad: 0, sunAzRad: 0, strength: 0 };
+    return writeAnticrepuscularResult(scratch.result, false, 'cylinder', 0, 0, 0);
   }
   if (isWreckedRing(ring)) {
-    return { active: false, reason: 'wrecked', sunElevRad: 0, sunAzRad: 0, strength: 0 };
+    return writeAnticrepuscularResult(scratch.result, false, 'wrecked', 0, 0, 0);
   }
   const density = finiteOr(ring.atmosphere?.density, 0);
   if (density <= ANTICREPUSCULAR_RAYS_VACUUM_DENSITY) {
-    return { active: false, reason: 'vacuum', sunElevRad: 0, sunAzRad: 0, strength: 0 };
+    return writeAnticrepuscularResult(scratch.result, false, 'vacuum', 0, 0, 0);
   }
   if (
     !Number.isFinite(ring.radiusM) ||
@@ -98,10 +118,10 @@ export function packAnticrepuscularRaysInto(
     !(view.fovRad > 0) ||
     !Number.isFinite(timeS)
   ) {
-    return { active: false, reason: 'invalid-view', sunElevRad: 0, sunAzRad: 0, strength: 0 };
+    return writeAnticrepuscularResult(scratch.result, false, 'invalid-view', 0, 0, 0);
   }
   if (!Number.isFinite(widthPx) || widthPx < 1 || !Number.isFinite(heightPx) || heightPx < 1) {
-    return { active: false, reason: 'zero-viewport', sunElevRad: 0, sunAzRad: 0, strength: 0 };
+    return writeAnticrepuscularResult(scratch.result, false, 'zero-viewport', 0, 0, 0);
   }
 
   const rawAbsS = absS(view);
@@ -130,10 +150,10 @@ export function packAnticrepuscularRaysInto(
       : computedSunAz;
 
   if (sunElevRad < ANTICREPUSCULAR_RAYS_MIN_SUN_ELEV_RAD) {
-    return { active: false, reason: 'deep-night', sunElevRad, sunAzRad, strength: 0 };
+    return writeAnticrepuscularResult(scratch.result, false, 'deep-night', sunElevRad, sunAzRad, 0);
   }
   if (sunElevRad > ANTICREPUSCULAR_RAYS_MAX_SUN_ELEV_RAD) {
-    return { active: false, reason: 'high-sun', sunElevRad, sunAzRad, strength: 0 };
+    return writeAnticrepuscularResult(scratch.result, false, 'high-sun', sunElevRad, sunAzRad, 0);
   }
 
   // Orthonormal anti-solar fan basis:
@@ -178,7 +198,14 @@ export function packAnticrepuscularRaysInto(
   const cosCamToAnti = Math.max(-1, Math.min(1, fx * asx + fy * asy + fz * asz));
   const camAngleToAnti = Math.acos(cosCamToAnti);
   if (camAngleToAnti > 1.38 + halfDiagFov) {
-    return { active: false, reason: 'away-from-antisolar', sunElevRad, sunAzRad, strength: 0 };
+    return writeAnticrepuscularResult(
+      scratch.result,
+      false,
+      'away-from-antisolar',
+      sunElevRad,
+      sunAzRad,
+      0,
+    );
   }
 
   // Twilight envelope: peaks around sunset/golden twilight (-0.01..+0.09 rad).
@@ -194,7 +221,7 @@ export function packAnticrepuscularRaysInto(
   const strength = clamp01(twilightBell * (0.55 + 0.45 * airFactor) * eclipseGate * strengthScale);
 
   if (strength <= 1e-4) {
-    return { active: false, reason: 'disabled', sunElevRad, sunAzRad, strength: 0 };
+    return writeAnticrepuscularResult(scratch.result, false, 'disabled', sunElevRad, sunAzRad, 0);
   }
 
   const rawAnimTimeS =
@@ -240,5 +267,5 @@ export function packAnticrepuscularRaysInto(
     out[27] = 0;
   }
 
-  return { active: true, reason: 'active', sunElevRad, sunAzRad, strength };
+  return writeAnticrepuscularResult(scratch.result, true, 'active', sunElevRad, sunAzRad, strength);
 }
