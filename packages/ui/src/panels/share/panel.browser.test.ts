@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { userEvent } from 'vitest/browser';
+import { page, userEvent } from 'vitest/browser';
 import { mountFake } from '../../test-mount.ts';
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
@@ -238,5 +238,72 @@ describe('share', () => {
     saveBtn.click();
     expect(navigate).not.toHaveBeenCalled();
     expect(storeMap.get('arcward:bookmarks:v1')).toBe(savedBeforeDestroy);
+  });
+
+  it('captures & shares screenshots via Photo button and activates live /w/ location via Live button with 0px overlap at 1440x900 & mobile', async () => {
+    await page.viewport(1440, 900);
+    const shareScreenshot = vi.fn(async () => ({
+      outcome: 'shared-file' as const,
+      filename: 'arcward-brightwater.png',
+      url: 'https://arcward.test/r/brightwater/kalo/1.5,-2?t=0.25&look=90,5&flags=hud',
+    }));
+    const shareLiveLocation = vi.fn(async () => ({
+      outcome: 'copied' as const,
+      url: 'https://arcward.test/w/brightwater/kalo/1.5,-2?t=0.25&look=90,5&flags=hud,live-presence,shared-edits',
+      liveSyncActivated: true,
+    }));
+
+    const { panel, root } = mountFake({ shareScreenshot, shareLiveLocation });
+    const shareEl = panel('share');
+    const photoBtn = shareEl.querySelector<HTMLButtonElement>('.aw-share-photo');
+    const liveBtn = shareEl.querySelector<HTMLButtonElement>('.aw-share-live');
+    expect(photoBtn).not.toBeNull();
+    expect(liveBtn).not.toBeNull();
+    expect(liveBtn?.getAttribute('aria-pressed')).toBe('false');
+
+    // Verify 0px horizontal overlap between top-right Share pill and center compass / top-left panels at 1440x900.
+    const shareRect = shareEl.getBoundingClientRect();
+    expect(shareRect.right).toBeLessThanOrEqual(1440);
+    expect(shareRect.width).toBeGreaterThan(100);
+    for (const peer of root.querySelectorAll<HTMLElement>('.aw-panel')) {
+      if (peer === shareEl || peer.hidden) continue;
+      const r = peer.getBoundingClientRect();
+      if (r.width === 0 || r.height === 0) continue;
+      const overlapX = Math.max(
+        0,
+        Math.min(shareRect.right, r.right) - Math.max(shareRect.left, r.left),
+      );
+      const overlapY = Math.max(
+        0,
+        Math.min(shareRect.bottom, r.bottom) - Math.max(shareRect.top, r.top),
+      );
+      expect(overlapX * overlapY).toBe(0);
+    }
+
+    // 1-click Photo invokes shareScreenshot and shows toast.
+    photoBtn?.click();
+    await vi.waitFor(() => {
+      expect(shareScreenshot).toHaveBeenCalledOnce();
+      expect(root.querySelector('.aw-toast')?.textContent).toBe('Screenshot shared');
+    });
+
+    // 1-click Live invokes shareLiveLocation, flips aria-pressed="true", and shows toast.
+    liveBtn?.click();
+    await vi.waitFor(() => {
+      expect(shareLiveLocation).toHaveBeenCalledOnce();
+      expect(liveBtn?.getAttribute('aria-pressed')).toBe('true');
+      expect(root.querySelector('.aw-toast')?.textContent).toBe('Live /w/ link copied');
+    });
+
+    // Mobile 390x844 viewport collapses compact labels and stays inside viewport bounds.
+    await page.viewport(390, 844);
+    root.style.width = '390px';
+    root.style.height = '844px';
+    const mobileRect = shareEl.getBoundingClientRect();
+    expect(mobileRect.right).toBeLessThanOrEqual(390);
+    expect(mobileRect.left).toBeGreaterThanOrEqual(0);
+    const compactLabel = photoBtn?.querySelector<HTMLElement>('.aw-share-compact-label');
+    expect(compactLabel ? getComputedStyle(compactLabel).display : '').toBe('none');
+    await page.viewport(1440, 900);
   });
 });

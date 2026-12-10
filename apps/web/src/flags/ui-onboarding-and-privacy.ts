@@ -13,6 +13,7 @@ import { mobileLayoutUiApi } from '../integration/mobile-layout-api.ts';
 import { qualityUiApi } from '../integration/quality-api.ts';
 import { touchUiApi } from '../integration/touch-api.ts';
 import { parseQualityParam } from '../quality.ts';
+import { createShareActionsUiApi } from '../share/api.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
 import { addressFromView, placeFromAddress } from '../world.ts';
 
@@ -146,6 +147,8 @@ const flag: FeatureFlag = {
           }));
 
           const craftBridge = craftUiApi(app);
+          const shareActions = createShareActionsUiApi(app);
+          cleanups.push(() => shareActions.dispose());
           const ui = uiPkg.mountUi(root, {
             // Live 1-9 / Keep view ring preset hot-swap, when ?flags=instant-class-switch (#179).
             ...instantClassSwitchUiApi(app),
@@ -159,6 +162,8 @@ const flag: FeatureFlag = {
             ...qualityUiApi(app),
             // Explore HUD (named survey + Mark, waypoints, discovery toast, atlas) with ?flags=ui-atlas-and-waypoints (#473).
             ...explore.api,
+            // 1-click Screenshot + navigator.share & Live /w/ Location sharing (lazy-loaded on click).
+            ...shareActions.api,
             presets,
             dev: app.dev ?? import.meta.env.DEV,
             telemetry: app.hub.telemetry,

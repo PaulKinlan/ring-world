@@ -22,6 +22,8 @@ export type {
   PanelArea,
   PanelContext,
   PanelInstance,
+  ShareLiveLocationResult,
+  ShareScreenshotResult,
   UiApi,
   UiCraftState,
   UiHandle,

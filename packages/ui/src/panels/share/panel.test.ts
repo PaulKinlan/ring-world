@@ -2,7 +2,7 @@
 // style tests for `packages/ui/src/panels/share/panel.ts` (#1908).
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { PanelContext, UiApi, UiState } from '../../types.ts';
-import panel, { SHARE_CSS, SHARE_STYLE_ID } from './panel.ts';
+import panel, { liveShareUrl, SHARE_CSS, SHARE_STYLE_ID } from './panel.ts';
 
 class FakeNode {
   readonly ownerDocument: FakeDocument;
@@ -270,6 +270,21 @@ describe('share/panel (#1908)', () => {
     expect(fcBlock).toContain('HighlightText');
     expect(fcBlock).toContain('color: GrayText;');
     expect(fcBlock).toContain('.aw-p-share input.aw-bm-note::placeholder');
+    expect(fcBlock).toContain('.aw-p-share .aw-share-live[aria-pressed="true"]');
+    expect(
+      liveShareUrl('https://arcward.test', {
+        ring: 'amber-hollow',
+        sector: 'kalo',
+        x: 1,
+        y: -2,
+        t: 0.38,
+        look: [90, 5],
+        overrides: {},
+        flags: [],
+      }),
+    ).toBe(
+      'https://arcward.test/w/amber-hollow/kalo/1,-2?t=0.38&look=90,5&flags=live-presence,shared-edits',
+    );
   });
 
   it('releases pointer lock/input on drawer & fallback-link open, restores focus on Escape, and ref-counts styles', async () => {
