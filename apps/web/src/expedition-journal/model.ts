@@ -129,6 +129,7 @@ export const JOURNAL_FILTER_MODES: readonly JournalFilterMode[] = [
 export const JOURNAL_GENERATOR_LABELS: Readonly<Record<string, string>> = {
   'ring-v1': 'Classic Ringworld',
   'oneill-habitat-v1': "O'Neill Valley",
+  'topopolis-v1': 'Topopolis',
   'oneill-banded-v1': "O'Neill Banded",
   'archipelago-v1': 'Tropical Archipelago',
   'canyon-rift-v1': 'Canyon Rift',

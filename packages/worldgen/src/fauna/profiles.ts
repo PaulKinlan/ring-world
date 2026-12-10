@@ -3,6 +3,7 @@
 // Pure @arcward/core arithmetic (zero host Math.sin/cos/atan2/sqrt), zero per-call allocations
 // on hot paths, and 100% neutral passthrough on canonical open `'ring-v1'`.
 import { floorMod, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
+import { resolveByLineage } from '../generators/lineage.ts';
 
 /**
  * Default fractional buffer margin around O'Neill Option B recessed glass window bays
@@ -38,6 +39,13 @@ const GENERATOR_FAUNA_PROFILES: Readonly<Record<string, GeneratorFaunaProfile>> 
   'ring-v1': NEUTRAL_FAUNA_PROFILE,
   'oneill-habitat-v1': Object.freeze({
     generatorId: 'oneill-habitat-v1',
+    landScale: 1.12,
+    seaScale: 0.9,
+    airScale: 1.05,
+    constructScale: 1.25,
+  }),
+  'topopolis-v1': Object.freeze({
+    generatorId: 'topopolis-v1',
     landScale: 1.12,
     seaScale: 0.9,
     airScale: 1.05,
@@ -346,10 +354,8 @@ export function resolveGeneratorFaunaProfile(
   const key = generatorId.trim();
   if (key.length === 0) return NEUTRAL_FAUNA_PROFILE;
   const lower = key.toLowerCase();
-  if (Object.hasOwn(GENERATOR_FAUNA_PROFILES, lower)) {
-    const found = GENERATOR_FAUNA_PROFILES[lower];
-    if (found) return found;
-  }
+  const found = resolveByLineage(GENERATOR_FAUNA_PROFILES, lower, 'generatorId');
+  if (found) return found;
   return Object.freeze({
     generatorId: key,
     landScale: 1,

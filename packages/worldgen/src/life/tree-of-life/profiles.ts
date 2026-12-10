@@ -9,6 +9,7 @@ import {
   TILE_BASE_M,
   type WorldGeneratorId,
 } from '@arcward/core';
+import { hasByLineage, lineageKeys, resolveByLineage } from '../../generators/lineage.ts';
 
 /** Classic Island Three alternating land/window pair count (`6` strips = `3` land + `3` window). */
 export const DEFAULT_BIOSPHERE_OPTION_B_BAND_PAIRS = 3;
@@ -77,6 +78,16 @@ export const GENERATOR_BIOSPHERE_PROFILES: Readonly<
   'ring-v1': NEUTRAL_BIOSPHERE_PROFILE,
   'oneill-habitat-v1': profile(
     'oneill-habitat-v1',
+    'Curated Cylindrical Pastoral Biosphere',
+    'Orchard Groves & Axial River Willows',
+    'Low-Spin Pollinators & Meadow Grazers',
+    1.1,
+    0.85,
+    0.55,
+    false,
+  ),
+  'topopolis-v1': profile(
+    'topopolis-v1',
     'Curated Cylindrical Pastoral Biosphere',
     'Orchard Groves & Axial River Willows',
     'Low-Spin Pollinators & Meadow Grazers',
@@ -329,7 +340,7 @@ export const GENERATOR_BIOSPHERE_PROFILES: Readonly<
 
 /** Sorted list of all curated world generator ids with biosphere profiles (`26/26`). */
 export const BIOSPHERE_PROFILE_GENERATORS: readonly WorldGeneratorId[] = Object.freeze(
-  Object.keys(GENERATOR_BIOSPHERE_PROFILES).sort() as WorldGeneratorId[],
+  lineageKeys(GENERATOR_BIOSPHERE_PROFILES).sort() as WorldGeneratorId[],
 );
 
 /** Maximum alternating O'Neill Option B land/window pair count honored by biosphere profiles. */
@@ -428,7 +439,7 @@ export function isBiospherePosInOneillOptionBWindow(
 export function hasCuratedBiosphereProfile(generatorId: string | null | undefined): boolean {
   if (typeof generatorId !== 'string') return false;
   const lower = generatorId.trim().toLowerCase();
-  return lower.length > 0 && Object.hasOwn(GENERATOR_BIOSPHERE_PROFILES, lower);
+  return lower.length > 0 && hasByLineage(GENERATOR_BIOSPHERE_PROFILES, lower);
 }
 
 /**
@@ -442,10 +453,8 @@ export function resolveBiosphereProfile(
   const trimmed = generatorId.trim();
   if (trimmed.length === 0) return NEUTRAL_BIOSPHERE_PROFILE;
   const lower = trimmed.toLowerCase();
-  if (Object.hasOwn(GENERATOR_BIOSPHERE_PROFILES, lower)) {
-    const found = GENERATOR_BIOSPHERE_PROFILES[lower as WorldGeneratorId];
-    if (found !== undefined) return found;
-  }
+  const found = resolveByLineage(GENERATOR_BIOSPHERE_PROFILES, lower, 'generatorId');
+  if (found !== undefined) return found;
   return Object.freeze({
     ...NEUTRAL_BIOSPHERE_PROFILE,
     generatorId: trimmed,

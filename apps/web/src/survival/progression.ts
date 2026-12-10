@@ -212,6 +212,15 @@ const BIOME_PROFILES: Readonly<Record<string, SurvivalBiomeProfile>> = {
     salvagePool: ['builder-alloy', 'conduit-cell', 'resonator-shard'],
     climateHint: 'Regulated pressurized habitat valley',
   },
+  'topopolis-v1': {
+    id: 'topopolis-v1',
+    label: 'Topopolis',
+    biomeHeatC: 1,
+    floraPool: ['reed-fibre', 'native-fruit', 'resin-wood'],
+    terrainPool: ['soil', 'clay', 'stone'],
+    salvagePool: ['builder-alloy', 'conduit-cell', 'resonator-shard'],
+    climateHint: 'Regulated pressurized habitat valley',
+  },
   'oneill-banded-v1': {
     id: 'oneill-banded-v1',
     label: "O'Neill 3+3 Banded",

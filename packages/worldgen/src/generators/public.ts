@@ -42,5 +42,6 @@ export { ringV1Generator } from './ring-v1.ts';
 export { saltFlatsV1Generator } from './salt-flats-v1.ts';
 export { seaStacksV1Generator } from './sea-stacks-v1.ts';
 export { terracedGardenV1Generator } from './terraced-garden-v1.ts';
+export { topopolisV1Generator } from './topopolis-v1.ts';
 export type { WorldGenerator } from './types.ts';
 export { volcanicCalderaV1Generator } from './volcanic-caldera-v1.ts';

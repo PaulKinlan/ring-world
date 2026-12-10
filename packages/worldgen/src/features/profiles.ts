@@ -10,6 +10,7 @@ import {
   TILE_BASE_M,
 } from '@arcward/core';
 import { clamp } from '@arcward/detmath';
+import { lineageValues, resolveByLineage } from '../generators/lineage.ts';
 
 /** Classic Island Three Option B alternating land/window pair count (`6` strips -> `3L+3W`). */
 const DEFAULT_OPTION_B_BAND_PAIRS = 3;
@@ -313,10 +314,16 @@ const GENERATOR_FEATURE_PROFILES: Readonly<Record<string, GeneratorFeatureProfil
     kindBias: { vista: 0.09, ridge: 0.06, basin: 0.06, shore: 0.05 },
     shoreMaxHeightM: 220,
   },
+  'topopolis-v1': {
+    id: 'topopolis-v1',
+    kindBias: { vista: 0.09, ridge: 0.06, basin: 0.06, shore: 0.05 },
+    shoreMaxHeightM: 220,
+  },
 };
 
-const FEATURE_PROFILE_LIST: readonly GeneratorFeatureProfile[] = Object.values(
+const FEATURE_PROFILE_LIST: readonly GeneratorFeatureProfile[] = lineageValues(
   GENERATOR_FEATURE_PROFILES,
+  'id',
 ).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 
 /**
@@ -329,8 +336,7 @@ export function getGeneratorFeatureProfile(
   if (typeof generatorId !== 'string') return null;
   const lower = generatorId.trim().toLowerCase();
   if (lower.length === 0 || lower === 'ring-v1') return null;
-  if (!Object.hasOwn(GENERATOR_FEATURE_PROFILES, lower)) return null;
-  return GENERATOR_FEATURE_PROFILES[lower] ?? null;
+  return resolveByLineage(GENERATOR_FEATURE_PROFILES, lower, 'id') ?? null;
 }
 
 /** Lists all registered tailored non-`'ring-v1'` generator feature profiles in sorted id order. */

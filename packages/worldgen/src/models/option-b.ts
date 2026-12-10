@@ -2,6 +2,7 @@
 // exclusion plus tailored settlement profiles across all 24+ built-in pluggable world generators.
 // Pure deterministic arithmetic via @arcward/core (zero Math.sin/cos/exp/pow).
 import { floorMod, type RingSpec, TILE_BASE_M } from '@arcward/core';
+import { resolveByLineage } from '../generators/lineage.ts';
 
 /** Default normalized circumferential safety margin clearing Option B glass + 2.5% mullion beams. */
 export const ONEILL_MODEL_SITE_WINDOW_MARGIN_FRAC = 0.025;
@@ -37,6 +38,12 @@ const GENERATOR_MODEL_SITE_PROFILES: Readonly<Record<string, GeneratorModelSiteP
   },
   'oneill-habitat-v1': {
     generatorId: 'oneill-habitat-v1',
+    densityScale: 1.24,
+    stationBias: 1.3,
+    flavor: 'Closed-Cylinder Habitat Terraces & Engineering Stations',
+  },
+  'topopolis-v1': {
+    generatorId: 'topopolis-v1',
     densityScale: 1.24,
     stationBias: 1.3,
     flavor: 'Closed-Cylinder Habitat Terraces & Engineering Stations',
@@ -192,10 +199,8 @@ export function resolveGeneratorModelSiteProfile(generatorId?: string): Generato
   if (trimmed.length === 0) return NEUTRAL_MODEL_SITE_PROFILE;
   const lower = trimmed.toLowerCase();
   if (lower === 'ring-v1') return NEUTRAL_MODEL_SITE_PROFILE;
-  if (Object.hasOwn(GENERATOR_MODEL_SITE_PROFILES, lower)) {
-    const known = GENERATOR_MODEL_SITE_PROFILES[lower];
-    if (known) return known;
-  }
+  const known = resolveByLineage(GENERATOR_MODEL_SITE_PROFILES, lower, 'generatorId');
+  if (known) return known;
   return Object.freeze({
     ...NEUTRAL_MODEL_SITE_PROFILE,
     generatorId: trimmed,

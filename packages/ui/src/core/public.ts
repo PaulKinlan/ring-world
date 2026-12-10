@@ -1,6 +1,6 @@
 // Public exports for packages/ui/src/core (#1495, #2049).
+export { discoverPanels } from '../discover.ts';
 export {
-  discoverPanels,
   type MountOptions,
   mountUi,
   UI_UPDATE_MS,
@@ -26,6 +26,8 @@ export type {
   ShareScreenshotResult,
   UiApi,
   UiCraftState,
+  UiHabitatChoice,
+  UiHabitats,
   UiHandle,
   UiPreset,
   UiQualityInfo,
