@@ -4,7 +4,7 @@
 import type { FrameContext, RenderPass, RenderPassFactory, RingSpec } from '@arcward/core';
 import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
-import { buildSystemSpaceUniformsInto } from './scene.ts';
+import { buildSystemSpaceUniformsInto, resolveSystemSpaceHabitatMode } from './scene.ts';
 import systemSpaceBodyWgsl from './system-space.wgsl?raw';
 import {
   SYSTEM_SPACE_FLAG,
@@ -62,7 +62,7 @@ const SYSTEM_SPACE_DEPTH_STENCIL: GPUDepthStencilState = {
 
 const SPEC_KEY_COLOR_BASE = 15; // hasShadows | hasBreaches | hasGates | hasArc
 const SPEC_KEY_DEPTH_BASE = 47; // hasDepth | hasShadows | hasBreaches | hasGates | hasArc
-const SPEC_SLOT_COUNT = 64;
+const SPEC_SLOT_COUNT = 128; // +64 bit for SS_IS_ONEILL (O'Neill Option A/B exterior)
 const BEACON_SLOT_COUNT = 4;
 
 export class SystemSpacePass implements RenderPass {
@@ -74,6 +74,7 @@ export class SystemSpacePass implements RenderPass {
     lastDrawCalls: 0,
     lastCoalesced: false,
     lastBindGroupRebuilds: 0,
+    lastHabitatMode: null,
   };
 
   #initToken = 0;
@@ -85,6 +86,7 @@ export class SystemSpacePass implements RenderPass {
   #pipelineLayout: GPUPipelineLayout | null = null;
   #pipelineColorOnly: GPURenderPipeline | null = null;
   #pipelineWithDepth: GPURenderPipeline | null = null;
+  #baseIsOneill = false;
   readonly #specPipes: Array<GPURenderPipeline | null> = new Array<GPURenderPipeline | null>(
     SPEC_SLOT_COUNT,
   ).fill(null);
@@ -153,6 +155,8 @@ export class SystemSpacePass implements RenderPass {
         bindGroupLayouts: [layout],
       });
 
+      const initIsOneill = resolveSystemSpaceHabitatMode(ring) !== 'open-ring';
+      const baseConstants = initIsOneill ? { SS_IS_ONEILL: 1, SS_HAS_SHADOWS: 0 } : undefined;
       const colorDesc: GPURenderPipelineDescriptor = {
         label: 'system-space-color',
         layout: pipelineLayout,
@@ -160,6 +164,7 @@ export class SystemSpacePass implements RenderPass {
         fragment: {
           module: mod,
           entryPoint: 'fs',
+          ...(baseConstants ? { constants: baseConstants } : {}),
           targets: SYSTEM_SPACE_TARGETS_BLEND,
         },
         primitive: { topology: 'triangle-list' },
@@ -171,6 +176,7 @@ export class SystemSpacePass implements RenderPass {
         fragment: {
           module: mod,
           entryPoint: 'fs',
+          ...(baseConstants ? { constants: baseConstants } : {}),
           targets: SYSTEM_SPACE_TARGETS_BLEND,
         },
         depthStencil: SYSTEM_SPACE_DEPTH_STENCIL,
@@ -207,8 +213,10 @@ export class SystemSpacePass implements RenderPass {
       this.#pipelineLayout = pipelineLayout;
       this.#pipelineColorOnly = pipelineColorOnly;
       this.#pipelineWithDepth = pipelineWithDepth;
-      this.#specPipes[SPEC_KEY_COLOR_BASE] = pipelineColorOnly;
-      this.#specPipes[SPEC_KEY_DEPTH_BASE] = pipelineWithDepth;
+      this.#baseIsOneill = initIsOneill;
+      const oneillBit = initIsOneill ? 64 : 0;
+      this.#specPipes[oneillBit | SPEC_KEY_COLOR_BASE] = pipelineColorOnly;
+      this.#specPipes[oneillBit | SPEC_KEY_DEPTH_BASE] = pipelineWithDepth;
       this.#uniformBuffer = uniformBuffer;
       this.#bindGroup = bindGroup;
       this.stats.lastBindGroupRebuilds++;
@@ -222,6 +230,14 @@ export class SystemSpacePass implements RenderPass {
 
   setRing(ring: RingSpec): void {
     this.#ring = ring;
+    if (this.#device && !this.#destroyed) {
+      const wantOneill = resolveSystemSpaceHabitatMode(ring) !== 'open-ring';
+      if (wantOneill !== this.#baseIsOneill) {
+        const bit = wantOneill ? 64 : 0;
+        this.#requestSpecPipeline(bit | 16, this.#initToken);
+        this.#requestSpecPipeline(bit | 32 | 16, this.#initToken);
+      }
+    }
   }
 
   encode(ctx: FrameContext): void {
@@ -259,7 +275,11 @@ export class SystemSpacePass implements RenderPass {
       this.#reducedMotion,
       this.#uniformData,
     );
-    if (!active) return;
+    if (!active) {
+      this.stats.lastHabitatMode = null;
+      return;
+    }
+    this.stats.lastHabitatMode = resolveSystemSpaceHabitatMode(this.#ring);
 
     this.#device.queue.writeBuffer(
       this.#uniformBuffer,
@@ -274,12 +294,17 @@ export class SystemSpacePass implements RenderPass {
     const hasDepth = Boolean(shared?.hasDepth);
     const d = this.#uniformData;
     const opaqueAlpha = (d[3] ?? 0) >= 0.9999;
-    const hasShadows = (d[25] ?? 0) >= 0.5;
+    const isOneill = (d[64] ?? 0) >= 0.5;
+    const hasShadows = !isOneill && (d[25] ?? 0) >= 0.5;
     const hasBreaches = (d[22] ?? 0) > 0.009;
     const hasGates = this.#anyConeInFrustum(32, 4, 0.5, 0.06);
     const hasArc = this.#anyConeInFrustum(48, 4, 0.01, 0.06);
     const baseSpecKey =
-      (hasDepth ? 32 : 0) | (opaqueAlpha ? 16 : 0) | (hasShadows ? 8 : 0) | (hasBreaches ? 4 : 0);
+      (isOneill ? 64 : 0) |
+      (hasDepth ? 32 : 0) |
+      (opaqueAlpha ? 16 : 0) |
+      (hasShadows ? 8 : 0) |
+      (hasBreaches ? 4 : 0);
 
     // Offload per-pixel gate/arc rayPointGlow checks from the fullscreen triangle into a tiny
     // instanced additive quad draw (`vsBeacon`/`fsBeacon`) inside the same render pass.
@@ -525,6 +550,7 @@ export class SystemSpacePass implements RenderPass {
       return;
     }
     this.#specPending[key] = true;
+    const isOneill = (key & 64) !== 0;
     const hasDepth = (key & 32) !== 0;
     const opaqueAlpha = (key & 16) !== 0;
     const desc: GPURenderPipelineDescriptor = {
@@ -535,6 +561,7 @@ export class SystemSpacePass implements RenderPass {
         module: mod,
         entryPoint: 'fs',
         constants: {
+          SS_IS_ONEILL: isOneill ? 1 : 0,
           SS_HAS_SHADOWS: (key & 8) !== 0 ? 1 : 0,
           SS_HAS_BREACHES: (key & 4) !== 0 ? 1 : 0,
           SS_HAS_GATES: (key & 2) !== 0 ? 1 : 0,
