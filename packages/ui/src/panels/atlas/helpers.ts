@@ -28,13 +28,38 @@ export const FEATURE_KIND_LABELS: Readonly<Record<FeatureKind, string>> = {
   waterfall: 'Waterfall',
 };
 
+/** Maximum display length for sanitized unknown feature kind strings. */
+export const MAX_FEATURE_KIND_LEN = 48;
+
+/** Hard cap on scanned gamepad slots per poll tick to prevent runaway loops on host stubs. */
+export const MAX_GAMEPADS = 32;
+
+function sanitizeFeatureKindText(raw: string): string {
+  let out = '';
+  let prevSpace = true;
+  for (let i = 0; i < raw.length && out.length < MAX_FEATURE_KIND_LEN; i++) {
+    const code = raw.charCodeAt(i);
+    if (code === 0x09 || code === 0x0a || code === 0x0d || code === 0x20) {
+      if (!prevSpace) {
+        out += ' ';
+        prevSpace = true;
+      }
+      continue;
+    }
+    if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) continue;
+    out += raw.charAt(i);
+    prevSpace = false;
+  }
+  return out.trim();
+}
+
 /** Safe human-readable label for a feature kind (capitalizes future unknown kinds cleanly). */
 export function formatFeatureKind(kind: string): string {
   if (typeof kind !== 'string') return 'Feature';
   if (Object.hasOwn(FEATURE_KIND_LABELS, kind)) {
     return FEATURE_KIND_LABELS[kind as FeatureKind];
   }
-  const trimmed = kind.trim();
+  const trimmed = sanitizeFeatureKindText(kind);
   const first = trimmed[0];
   return first ? first.toUpperCase() + trimmed.slice(1) : 'Feature';
 }
@@ -44,7 +69,7 @@ export function formatFeatureKind(kind: string): string {
  * persisted or malformed entry carries non-safe-integer coordinates.
  */
 export function safeFeatureRefKey(ref: FeatureRef): string {
-  if (!ref || typeof ref !== 'object') return '0/0/0';
+  if (!ref || typeof ref !== 'object' || Array.isArray(ref)) return '0/0/0';
   if (Number.isSafeInteger(ref.i) && Number.isSafeInteger(ref.j) && Number.isSafeInteger(ref.id)) {
     return featureRefKey(ref);
   }
@@ -66,7 +91,7 @@ export function isExploreEnabled(
   return Array.isArray(flags) && flags.includes(EXPLORE_FLAG);
 }
 
-const EDITABLE_ROLES = new Set(['textbox', 'searchbox', 'combobox']);
+const EDITABLE_ROLES = new Set(['textbox', 'searchbox', 'combobox', 'spinbutton']);
 const NON_TEXT_INPUTS = new Set(['range', 'button', 'checkbox', 'radio', 'submit', 'reset']);
 
 interface EditableLike {
@@ -74,13 +99,18 @@ interface EditableLike {
   tagName?: unknown;
   type?: unknown;
   getAttribute?(name: string): unknown;
+  closest?(selector: string): unknown;
 }
 
 /** Resolves deepest Shadow DOM target via `composedPath()` when available. */
 export function atlasEventTarget(e: Event): EventTarget | null {
   if (e && typeof e.composedPath === 'function') {
-    const path = e.composedPath();
-    if (Array.isArray(path) && path.length > 0) return path[0] ?? e.target ?? null;
+    try {
+      const path = e.composedPath();
+      if (Array.isArray(path) && path.length > 0) return path[0] ?? e.target ?? null;
+    } catch {
+      // ignore synthetic or cross-origin composedPath() throws
+    }
   }
   return e?.target ?? null;
 }
@@ -96,14 +126,26 @@ export function isEditableTarget(target: EventTarget | null): boolean {
     const type = typeof t.type === 'string' ? t.type.toLowerCase() : '';
     return !NON_TEXT_INPUTS.has(type);
   }
-  if (typeof t.getAttribute === 'function') {
-    const ce = t.getAttribute('contenteditable');
-    if (typeof ce === 'string') {
-      const norm = ce.trim().toLowerCase();
-      if (norm === '' || norm === 'true' || norm === 'plaintext-only') return true;
+  try {
+    if (
+      typeof t.closest === 'function' &&
+      t.closest(
+        '[contenteditable=""], [contenteditable="true"], [contenteditable="plaintext-only"]',
+      ) != null
+    ) {
+      return true;
     }
-    const role = t.getAttribute('role');
-    if (typeof role === 'string' && EDITABLE_ROLES.has(role.trim().toLowerCase())) return true;
+    if (typeof t.getAttribute === 'function') {
+      const ce = t.getAttribute('contenteditable');
+      if (typeof ce === 'string') {
+        const norm = ce.trim().toLowerCase();
+        if (norm === '' || norm === 'true' || norm === 'plaintext-only') return true;
+      }
+      const role = t.getAttribute('role');
+      if (typeof role === 'string' && EDITABLE_ROLES.has(role.trim().toLowerCase())) return true;
+    }
+  } catch {
+    // ignore foreign/disconnected DOM probe failures
   }
   return false;
 }
@@ -135,6 +177,14 @@ export function watchGamepadButton(
   let wasDown = false;
   let destroyed = false;
 
+  const safeActive = (): boolean => {
+    try {
+      return Boolean(isActive());
+    } catch {
+      return false;
+    }
+  };
+
   const readState = (): { connected: boolean; down: boolean } => {
     let pads: readonly (Gamepad | null)[];
     try {
@@ -142,28 +192,55 @@ export function watchGamepadButton(
     } catch {
       return { connected: false, down: false };
     }
+    let len = 0;
+    try {
+      len =
+        typeof pads.length === 'number' && Number.isFinite(pads.length)
+          ? Math.floor(pads.length)
+          : 0;
+    } catch {
+      return { connected: false, down: false };
+    }
+    const count = Math.max(0, Math.min(MAX_GAMEPADS, len));
     let connected = false;
     let down = false;
-    for (let i = 0; i < pads.length; i++) {
-      const p = pads[i];
-      if (!p?.connected || p.mapping !== 'standard') continue;
-      connected = true;
-      if (p.buttons?.[buttonIndex]?.pressed) down = true;
+    for (let i = 0; i < count; i++) {
+      try {
+        const p = pads[i];
+        if (!p?.connected || p.mapping !== 'standard') continue;
+        connected = true;
+        if (p.buttons?.[buttonIndex]?.pressed) down = true;
+      } catch {
+        // ignore WebIDL Gamepad proxy access errors
+      }
     }
     return { connected, down };
   };
 
+  const scheduleTick = () => {
+    try {
+      rafId = win.requestAnimationFrame(tick);
+    } catch {
+      rafId = 0;
+    }
+  };
+
   const stop = () => {
     if (rafId !== 0) {
-      win.cancelAnimationFrame(rafId);
+      const id = rafId;
       rafId = 0;
+      try {
+        win.cancelAnimationFrame(id);
+      } catch {
+        // ignore host cancelAnimationFrame errors
+      }
     }
     wasDown = false;
   };
 
   const tick = () => {
     rafId = 0;
-    if (destroyed || !isActive()) {
+    if (destroyed || !safeActive()) {
       wasDown = false;
       return;
     }
@@ -172,15 +249,21 @@ export function watchGamepadButton(
       wasDown = false;
       return;
     }
-    if (down && !wasDown) onPress();
+    if (down && !wasDown) {
+      try {
+        onPress();
+      } catch {
+        // isolate press callback errors from gamepad poll loop
+      }
+    }
     wasDown = down;
-    if (!destroyed && isActive()) {
-      rafId = win.requestAnimationFrame(tick);
+    if (!destroyed && safeActive()) {
+      scheduleTick();
     }
   };
 
   const sync = () => {
-    if (destroyed || !isActive()) {
+    if (destroyed || !safeActive()) {
       stop();
       return;
     }
@@ -191,7 +274,7 @@ export function watchGamepadButton(
     }
     if (rafId === 0) {
       wasDown = down;
-      rafId = win.requestAnimationFrame(tick);
+      scheduleTick();
     }
   };
 
@@ -201,6 +284,7 @@ export function watchGamepadButton(
   return {
     sync,
     destroy() {
+      if (destroyed) return;
       destroyed = true;
       stop();
       win.removeEventListener('gamepadconnected', sync);
