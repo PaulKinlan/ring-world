@@ -23,8 +23,11 @@
 
 ## Checks & measurements
 
-- `biome check --write` on all 10 touched files: `0` issues.
-- `pnpm --filter @arcward/ui exec tsc --noEmit` & `pnpm --filter @arcward/web exec tsc --noEmit`: PASS.
-- Targeted 10x Node Vitest (`options/panel.test.ts`, `perf-profiler.test.ts`, `bundle-diet.test.ts`): PASS (`5/5` + `9/9`).
-- Full `@arcward/ui` `test:node` (`62/62` files, `299/299` tests), `@arcward/web` `test:node` (`248/248` files, `1439/1439` tests), & `pnpm --filter @arcward/web build` (`1.60 s`): PASS.
-- Pending `[gpu-lock]` turn for full `pnpm check` (Chromium/WebGPU browser suite).
+- `biome check --write` on touched files (`0` issues), `tsc --noEmit` (`@arcward/ui`, `@arcward/web`), targeted `vitest run --project node --repeats 10` (`options/panel.test.ts` `5/5`, `perf-profiler.test.ts` + `bundle-diet.test.ts` `9/9`, plus post-`#4658`-merge `--repeats 5` `12/12`), and `pnpm --filter @arcward/web build`: PASS.
+- Uncached CI-gate **`pnpm check passed on 489a1040f in 50 s`** (merged latest `origin/main` `717425863` incl. `#4658` perf-profiler v2 & `#4643` core contract):
+  - `repo checks`: `17/17` passed in `3.0 s`
+  - `typecheck, lint, Node tests, and build (affected)`: `@arcward/ui:test:node` **`62/62` files / `300/300` tests**, `@arcward/web:test:node` **`249/249` files / `1445/1445` tests**, `@arcward/web:build` PASS
+  - `browser tests (@arcward/ui, @arcward/web)` (`34.9 s`):
+    - `@arcward/ui:test:browser`: **`50/50` files / `273/273` tests** (incl. `options/panel.browser.test.ts`, `mount.browser.test.ts`, `a11y.browser.test.ts`)
+    - `@arcward/web:test:browser`: `chromium-isolated` **`91/91` files / `239/239` tests** (incl. `perf-profiler.browser.test.ts`), `chromium` (`vitest.copy.config.ts`) **`22 passed | 1 skipped (23)` files / `71 passed | 2 skipped (73)` tests** (`skeleton-shared.browser.test.ts` pre-existing copy-fallback skip).
+- Cached re-run on final log commit: verified via `pnpm check` before pushing (`.git/arcward-check-receipt.json` verified by pre-push hook).
