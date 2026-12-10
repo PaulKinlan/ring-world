@@ -8,7 +8,7 @@ import {
   WEATHER_PRECIP_HUD_EVENT,
   WEATHER_PRECIP_HUD_READY_EVENT,
 } from '@arcward/ui';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
 import contextualHudFlag, { CONTEXTUAL_HUD_FLAG } from '../flags/contextual-hud.ts';
 import {
@@ -25,6 +25,11 @@ import {
   isContextualHudCleanViewActive,
   shouldToggleContextualHudPeek,
 } from './rules.ts';
+
+// Flush lazy flag import() calls before Vitest tears down this worker (#4662, #4723).
+afterEach(async () => {
+  await vi.dynamicImportSettled();
+});
 
 interface StubEl {
   tagName: string;

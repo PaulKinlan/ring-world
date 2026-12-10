@@ -1,6 +1,6 @@
 import { type Feature, fromAbsS, type WorkerScope } from '@arcward/core';
 import { ringKey, ringSpecFromName } from '@arcward/ringspec';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App } from '../app.ts';
 import thermalPlumesFlag from '../flags/thermal-plumes.ts';
 import {
@@ -20,6 +20,11 @@ import {
   type ThermalPlumesSender,
 } from './render-bridge.ts';
 import { safeThermalPlumeDeltaS, sampleNearbyThermalPlumes } from './sampler.ts';
+
+// Flush lazy flag import() calls before Vitest tears down this worker (#4662, #4723).
+afterEach(async () => {
+  await vi.dynamicImportSettled();
+});
 
 describe('thermal-plumes sampler, render-bridge, and HUD (#5106)', () => {
   it('samples deterministic sorted spire/waterfall plumes across the s = 0 seam and detects updraft core', () => {
