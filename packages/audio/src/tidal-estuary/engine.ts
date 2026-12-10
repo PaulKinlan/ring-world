@@ -21,6 +21,11 @@ import {
   type TidalEstuaryStats,
   type TidalEstuaryTargets,
 } from './types.ts';
+import {
+  getTidalEstuaryWasmKernel,
+  TIDAL_ESTUARY_WASM_MAX_FRAMES,
+  type TidalEstuaryWasmKernel,
+} from './wasm/index.ts';
 
 function softClip(x: number): number {
   const a = x < 0 ? -x : x;
@@ -31,6 +36,12 @@ function softClip(x: number): number {
 export class TidalEstuaryEngine {
   readonly #sr: number;
   readonly #invSr: number;
+  readonly #smooth: number;
+  readonly #lfoInc: number;
+  readonly #bubbleSweep: number;
+  readonly #bubbleDecay: number;
+  readonly #callSweep: number;
+  readonly #callDecay: number;
   readonly #sample: TidalEstuarySample;
   #targets: TidalEstuaryTargets;
   #rng: XorShift32;
@@ -73,6 +84,12 @@ export class TidalEstuaryEngine {
   constructor(sampleRate = 48_000, initialSample?: Readonly<TidalEstuarySampleInput>) {
     this.#sr = Number.isFinite(sampleRate) && sampleRate >= 8_000 ? sampleRate : 48_000;
     this.#invSr = 1 / this.#sr;
+    this.#smooth = 1 - Math.exp(-1 / (0.045 * this.#sr));
+    this.#lfoInc = TWO_PI * 0.11 * this.#invSr;
+    this.#bubbleSweep = Math.exp(Math.log(1.65) / (0.045 * this.#sr));
+    this.#bubbleDecay = Math.exp(-1 / (0.036 * this.#sr));
+    this.#callSweep = Math.exp(Math.log(0.92) / (0.24 * this.#sr));
+    this.#callDecay = Math.exp(-1 / (0.14 * this.#sr));
     this.#sample = mergeTidalEstuarySample(emptyTidalEstuarySample(), initialSample);
     this.#targets = computeTidalEstuaryTargets(this.#sample);
     this.#rng = new XorShift32(this.#sample.seed || 0x4e8c_19a5);
@@ -181,13 +198,14 @@ export class TidalEstuaryEngine {
   }
 
   process(outL: Float32Array, outR: Float32Array): void {
-    const frames = outL.length;
+    const frames = Math.min(outL.length, outR.length);
     this.#blocks += 1;
+    if (frames <= 0) return;
     const t = this.#targets;
 
     if (t.vacuumSilent || t.optionBSilent) {
-      outL.fill(0);
-      if (outR !== outL) outR.fill(0);
+      outL.fill(0, 0, frames);
+      if (outR !== outL) outR.fill(0, 0, frames);
       this.#reedEnv = 0;
       this.#tideEnv = 0;
       this.#masterGain = 0;
@@ -211,8 +229,8 @@ export class TidalEstuaryEngine {
       this.#tideEnv < 1e-5 &&
       this.#masterGain < 1e-5
     ) {
-      outL.fill(0);
-      if (outR !== outL) outR.fill(0);
+      outL.fill(0, 0, frames);
+      if (outR !== outL) outR.fill(0, 0, frames);
       this.#reedEnv = 0;
       this.#tideEnv = 0;
       this.#masterGain = 0;
@@ -220,8 +238,149 @@ export class TidalEstuaryEngine {
     }
 
     const mono = this.#sample.monoAudio || outR === outL;
-    const smooth = 1 - Math.exp(-1 / (0.045 * this.#sr));
-    const lfoInc = TWO_PI * 0.11 * this.#invSr;
+    const kernel = getTidalEstuaryWasmKernel();
+    if (kernel !== null) {
+      this.#processWasm(kernel, outL, outR, frames, t, mono);
+      return;
+    }
+    this.#processTs(outL, outR, frames, t, mono);
+  }
+
+  #processWasm(
+    kernel: TidalEstuaryWasmKernel,
+    outL: Float32Array,
+    outR: Float32Array,
+    frames: number,
+    t: TidalEstuaryTargets,
+    mono: boolean,
+  ): void {
+    const s = kernel.stateF64;
+    const si = kernel.stateI32;
+    const profile = TIDAL_ESTUARY_MODE_PROFILES[this.#sample.mode];
+
+    s[0] = t.reedLevel;
+    s[1] = t.tideLevel;
+    s[2] = t.masterGain;
+    s[3] = this.#smooth;
+    s[4] = this.#lfoInc;
+    s[5] = t.tideLfoDepth;
+    s[6] = this.#invSr;
+    s[7] = this.#sr;
+    s[8] = t.bubbleRateHz;
+    s[9] = t.callRateHz;
+    s[10] = profile.bubbleBaseHz;
+    s[11] = profile.callBaseHz;
+    s[12] = this.#bubbleSweep;
+    s[13] = this.#bubbleDecay;
+    s[14] = this.#callSweep;
+    s[15] = this.#callDecay;
+
+    s[16] = this.#reedSvfL.a1;
+    s[17] = this.#reedSvfL.a2;
+    s[18] = this.#reedSvfL.a3;
+    s[19] = this.#reedSvfR.a1;
+    s[20] = this.#reedSvfR.a2;
+    s[21] = this.#reedSvfR.a3;
+    s[22] = this.#tideSvfL.a1;
+    s[23] = this.#tideSvfL.a2;
+    s[24] = this.#tideSvfL.a3;
+    s[25] = this.#tideSvfR.a1;
+    s[26] = this.#tideSvfR.a2;
+    s[27] = this.#tideSvfR.a3;
+
+    s[28] = this.#reedEnv;
+    s[29] = this.#tideEnv;
+    s[30] = this.#masterGain;
+    s[31] = this.#tideLfoPhase;
+    s[32] = this.#reedSvfL.ic1;
+    s[33] = this.#reedSvfL.ic2;
+    s[34] = this.#reedSvfR.ic1;
+    s[35] = this.#reedSvfR.ic2;
+    s[36] = this.#tideSvfL.ic1;
+    s[37] = this.#tideSvfL.ic2;
+    s[38] = this.#tideSvfR.ic1;
+    s[39] = this.#tideSvfR.ic2;
+    s[40] = this.#peakAbs;
+
+    si[0] = this.#rng.rng | 0;
+    si[1] = mono ? 1 : 0;
+    si[2] = this.#sample.reducedMotion ? 1 : 0;
+    si[3] = t.active ? 1 : 0;
+    si[4] = !t.vacuumSilent && !t.optionBSilent && this.#sample.gain > 1e-4 ? 1 : 0;
+    si[5] = this.#samplesUntilBubble | 0;
+    si[6] = this.#samplesUntilCall | 0;
+    si[7] = this.#nextVoice | 0;
+    si[8] = this.#bubbleCount | 0;
+    si[9] = this.#callCount | 0;
+
+    for (let v = 0; v < TIDAL_ESTUARY_MAX_VOICES; v++) {
+      kernel.vActive[v] = this.#vActive[v] ?? 0;
+      kernel.vKind[v] = this.#vKind[v] ?? 0;
+      kernel.vPhase[v] = this.#vPhase[v] ?? 0;
+      kernel.vFreq[v] = this.#vFreq[v] ?? 0;
+      kernel.vSweep[v] = this.#vSweep[v] ?? 0;
+      kernel.vEnv[v] = this.#vEnv[v] ?? 0;
+      kernel.vDecay[v] = this.#vDecay[v] ?? 0;
+      kernel.vGainL[v] = this.#vGainL[v] ?? 0;
+      kernel.vGainR[v] = this.#vGainR[v] ?? 0;
+      kernel.vModPhase[v] = this.#vModPhase[v] ?? 0;
+      kernel.vModRate[v] = this.#vModRate[v] ?? 0;
+    }
+
+    let offset = 0;
+    while (offset < frames) {
+      const chunk = Math.min(TIDAL_ESTUARY_WASM_MAX_FRAMES, frames - offset);
+      const isLast = offset + chunk >= frames ? 1 : 0;
+      kernel.renderBlock(chunk, isLast);
+      kernel.copyOutputs(outL, outR, offset, chunk);
+      offset += chunk;
+    }
+
+    this.#rng.rng = (si[0] ?? 1) >>> 0 || 1;
+    this.#samplesUntilBubble = si[5] ?? 0;
+    this.#samplesUntilCall = si[6] ?? 0;
+    this.#nextVoice = si[7] ?? 0;
+    this.#bubbleCount = si[8] ?? 0;
+    this.#callCount = si[9] ?? 0;
+
+    this.#reedEnv = s[28] ?? 0;
+    this.#tideEnv = s[29] ?? 0;
+    this.#masterGain = s[30] ?? 0;
+    this.#tideLfoPhase = s[31] ?? 0;
+    this.#reedSvfL.ic1 = s[32] ?? 0;
+    this.#reedSvfL.ic2 = s[33] ?? 0;
+    this.#reedSvfR.ic1 = s[34] ?? 0;
+    this.#reedSvfR.ic2 = s[35] ?? 0;
+    this.#tideSvfL.ic1 = s[36] ?? 0;
+    this.#tideSvfL.ic2 = s[37] ?? 0;
+    this.#tideSvfR.ic1 = s[38] ?? 0;
+    this.#tideSvfR.ic2 = s[39] ?? 0;
+    this.#peakAbs = s[40] ?? 0;
+
+    for (let v = 0; v < TIDAL_ESTUARY_MAX_VOICES; v++) {
+      this.#vActive[v] = kernel.vActive[v] ?? 0;
+      this.#vKind[v] = kernel.vKind[v] ?? 0;
+      this.#vPhase[v] = kernel.vPhase[v] ?? 0;
+      this.#vFreq[v] = kernel.vFreq[v] ?? 0;
+      this.#vSweep[v] = kernel.vSweep[v] ?? 0;
+      this.#vEnv[v] = kernel.vEnv[v] ?? 0;
+      this.#vDecay[v] = kernel.vDecay[v] ?? 0;
+      this.#vGainL[v] = kernel.vGainL[v] ?? 0;
+      this.#vGainR[v] = kernel.vGainR[v] ?? 0;
+      this.#vModPhase[v] = kernel.vModPhase[v] ?? 0;
+      this.#vModRate[v] = kernel.vModRate[v] ?? 0;
+    }
+  }
+
+  #processTs(
+    outL: Float32Array,
+    outR: Float32Array,
+    frames: number,
+    t: TidalEstuaryTargets,
+    mono: boolean,
+  ): void {
+    const smooth = this.#smooth;
+    const lfoInc = this.#lfoInc;
     const lfoDepth = t.tideLfoDepth;
     let peak = this.#peakAbs;
 
@@ -327,6 +486,10 @@ export class TidalEstuaryEngine {
     this.#reedEnv = flushDenormal(this.#reedEnv);
     this.#tideEnv = flushDenormal(this.#tideEnv);
     this.#masterGain = flushDenormal(this.#masterGain);
+    this.#reedSvfL.flush();
+    this.#reedSvfR.flush();
+    this.#tideSvfL.flush();
+    this.#tideSvfR.flush();
     this.#peakAbs = peak;
   }
 
