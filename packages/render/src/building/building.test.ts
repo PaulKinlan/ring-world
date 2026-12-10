@@ -637,4 +637,68 @@ describe('BuildingPass depthReadOnly safety, TAA dynres viewport, re-init, and W
     expect(lastPipe(f5.rp)).toMatchObject({ label: 'building' });
     pass.destroy();
   });
+
+  it('anchors weathering to world-locked object coordinates (zero camRel swimming), enables shader-f16, settles waitForPendingPipelines, and sets standalone viewport', async () => {
+    stubWebGpuGlobals();
+    // Static shader contract: object-space localMeta weathering, zero camRel swimming, warm sheltered bounce.
+    expect(BUILDING_SHADER_WGSL).toContain('in.localMeta.xyz');
+    expect(BUILDING_SHADER_WGSL).not.toContain('floor(camRel.xy');
+    expect(BUILDING_SHADER_WGSL).toContain('shelterWarmth');
+
+    const ring = debugRing();
+    const { device } = makeMockDevice();
+    const shaderCodes: string[] = [];
+    (device as unknown as { features: Set<string> }).features = new Set(['shader-f16']);
+    const origCreateShader = device.createShaderModule;
+    (device as unknown as Record<string, unknown>).createShaderModule = vi.fn(
+      (desc: { code: string }) => {
+        shaderCodes.push(desc.code);
+        return origCreateShader(desc as GPUShaderModuleDescriptor);
+      },
+    );
+
+    const pass = new BuildingPass();
+    await pass.init(device, ring);
+    expect(pass.usingF16).toBe(true);
+    expect(shaderCodes[0]?.startsWith('enable f16;\n')).toBe(true);
+
+    pass.setBuildingBatch(
+      buildBuildingBatchFromItems('debug-ring', [
+        {
+          kind: 'stone-wall',
+          ts0: 0,
+          s: 112,
+          u: 0,
+          h: 2.0,
+          yawRad: 0,
+          weathering: 0.75,
+          sheltered: true,
+        },
+      ]),
+    );
+
+    const rp = makePassEncoder();
+    const encoder = { beginRenderPass: vi.fn(() => rp) } as unknown as GPUCommandEncoder;
+    const ctx = {
+      encoder,
+      frameUniforms: {} as GPUBuffer,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      width: 1920,
+      height: 1080,
+      targets: { internalWidth: 960, internalHeight: 540 },
+      quality: 'high',
+      timeS: 0,
+      ring,
+      origin: { absS: 0, u: 0, h: 0 },
+      view: { ts0: 0, s: 100, u: 0, h: 2.5, yaw: 0, pitch: 0, fovRad: 1.1 },
+    } as unknown as HifiFrameContext;
+
+    pass.encode(ctx);
+    await pass.waitForPendingPipelines();
+    expect(rp.setViewport).toHaveBeenCalledWith(0, 0, 960, 540, 0, 1);
+    expect(rp.setScissorRect).toHaveBeenCalledWith(0, 0, 960, 540);
+    pass.destroy();
+    expect(pass.usingF16).toBe(false);
+  });
 });

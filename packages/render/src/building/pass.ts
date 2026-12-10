@@ -9,7 +9,7 @@ import {
   type RingSpec,
 } from '@arcward/core';
 import { AmbientResources, ambientSampleWgsl } from '../ambient/resources.ts';
-import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
+import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { ShadowResources } from '../shadows/resources.ts';
 import { shadowAtWgsl } from '../shadows/shadow-at.ts';
@@ -35,13 +35,23 @@ import {
 /** Feature flag gating modular building structures (`?flags=building`). */
 export const flag = BUILDING_FLAG;
 
-export const BUILDING_SHADER_WGSL = composeWgsl(
-  FRAME_UNIFORMS_WGSL,
-  CYLINDER_MATH_WGSL,
-  shadowAtWgsl(1),
-  ambientSampleWgsl(2),
-  buildingBodyWgsl,
-);
+const BLDG_F32_ALIASES = ['alias b_f = f32;', 'alias b_v3 = vec3<f32>;'].join('\n');
+const BLDG_F16_ALIASES = ['enable f16;', 'alias b_f = f16;', 'alias b_v3 = vec3<f16>;'].join('\n');
+
+/** Builds `BuildingPass` WGSL source with optional `shader-f16` color-ALU precision. */
+export function buildBuildingShaderWgsl(useF16 = false): string {
+  return composeWgsl(
+    useF16 ? BLDG_F16_ALIASES : BLDG_F32_ALIASES,
+    FRAME_UNIFORMS_WGSL,
+    CYLINDER_MATH_WGSL,
+    shadowAtWgsl(1),
+    ambientSampleWgsl(2),
+    buildingBodyWgsl,
+  );
+}
+
+export const BUILDING_SHADER_WGSL = buildBuildingShaderWgsl(false);
+export const BUILDING_SHADER_F16_WGSL = buildBuildingShaderWgsl(true);
 
 const BUILDING_PARAMS_BYTES = 16;
 const SPEC_SLOT_COUNT = 64;
@@ -95,7 +105,11 @@ export class BuildingPass implements RenderPass {
     SPEC_SLOT_COUNT,
   ).fill(null);
   #specPending = new Uint8Array(SPEC_SLOT_COUNT);
+  readonly #pendingSpecPromises = new Set<Promise<void>>();
+  #destroyWaiter: Promise<void> | null = null;
+  #resolveDestroyWaiter: (() => void) | null = null;
   #supportsAsyncPipeline = false;
+  #usingF16 = false;
   #layout: GPUBindGroupLayout | null = null;
   #vertexBuffer: GPUBuffer | null = null;
   #indexBuffer: GPUBuffer | null = null;
@@ -153,6 +167,23 @@ export class BuildingPass implements RenderPass {
     this.#drawDistanceM = Math.max(60, Math.min(800, distM));
   }
 
+  get usingF16(): boolean {
+    return this.#usingF16;
+  }
+
+  /** Waits for any in-flight specialized building pipeline compilations to settle cleanly. */
+  async waitForPendingPipelines(): Promise<void> {
+    const token = this.#initToken;
+    while (this.#pendingSpecPromises.size > 0 && token === this.#initToken) {
+      if (!this.#destroyWaiter) {
+        this.#destroyWaiter = new Promise<void>((resolve) => {
+          this.#resolveDestroyWaiter = resolve;
+        });
+      }
+      await Promise.race([Promise.all([...this.#pendingSpecPromises]), this.#destroyWaiter]);
+    }
+  }
+
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
     this.destroy();
     this.#destroyed = false;
@@ -187,9 +218,11 @@ export class BuildingPass implements RenderPass {
         ],
       });
 
+      const hasF16 =
+        typeof device.features?.has === 'function' && device.features.has('shader-f16');
       const mod = device.createShaderModule({
-        label: 'building',
-        code: BUILDING_SHADER_WGSL,
+        label: hasF16 ? 'building.f16' : 'building',
+        code: hasF16 ? BUILDING_SHADER_F16_WGSL : BUILDING_SHADER_WGSL,
       });
 
       const pipeLayout = device.createPipelineLayout({
@@ -284,6 +317,7 @@ export class BuildingPass implements RenderPass {
       this.#specPending.fill(0);
       this.#specPipes[DEFAULT_SPEC_KEY] = pipeline;
       this.#supportsAsyncPipeline = typeof device.createRenderPipelineAsync === 'function';
+      this.#usingF16 = hasF16;
       this.#vertexBuffer = vertexBuffer;
       this.#indexBuffer = indexBuffer;
       this.#instanceBuffer = instanceBuffer;
@@ -422,6 +456,19 @@ export class BuildingPass implements RenderPass {
     const activePipeline = this.#resolvePipeline(visible, this.#pipeline);
 
     const hifi = ctx as HifiFrameContext;
+    const rawW =
+      hifi.targets && Number.isFinite(hifi.targets.internalWidth) && hifi.targets.internalWidth >= 1
+        ? hifi.targets.internalWidth
+        : ctx.width;
+    const rawH =
+      hifi.targets &&
+      Number.isFinite(hifi.targets.internalHeight) &&
+      hifi.targets.internalHeight >= 1
+        ? hifi.targets.internalHeight
+        : ctx.height;
+    const fbW = Number.isFinite(rawW) && rawW >= 1 ? Math.floor(rawW) : 0;
+    const fbH = Number.isFinite(rawH) && rawH >= 1 ? Math.floor(rawH) : 0;
+
     // BuildingPass writes depth (depthWriteEnabled: true) and does not run in PrepassPass, so
     // it must not coalesce into TerrainPass's depthReadOnly sharedColorPass when prepassRan is
     // true (WebGPU validation error). Writable non-prepass depth passes still coalesce (#1463).
@@ -433,32 +480,12 @@ export class BuildingPass implements RenderPass {
       if (shared) {
         pass = shared.encoder;
         this.stats.lastCoalesced = true;
-        const rawW =
-          hifi.targets &&
-          Number.isFinite(hifi.targets.internalWidth) &&
-          hifi.targets.internalWidth >= 1
-            ? hifi.targets.internalWidth
-            : ctx.width;
-        const rawH =
-          hifi.targets &&
-          Number.isFinite(hifi.targets.internalHeight) &&
-          hifi.targets.internalHeight >= 1
-            ? hifi.targets.internalHeight
-            : ctx.height;
-        const fbW = Number.isFinite(rawW) ? Math.floor(rawW) : 0;
-        const fbH = Number.isFinite(rawH) ? Math.floor(rawH) : 0;
-        if (fbW > 0 && fbH > 0) {
-          if (typeof pass.setViewport === 'function') {
-            pass.setViewport(0, 0, fbW, fbH, 0, 1);
-          }
-          if (typeof pass.setScissorRect === 'function') {
-            pass.setScissorRect(0, 0, fbW, fbH);
-          }
-        }
+        applySharedColorViewport(pass, fbW, fbH);
       } else {
         this.#colorAttachment.view = ctx.colorView;
         this.#depthAttachment.view = ctx.depthView;
         pass = ctx.encoder.beginRenderPass(this.#passDesc);
+        applySharedColorViewport(pass, fbW, fbH);
       }
 
       pass.setPipeline(activePipeline);
@@ -609,20 +636,27 @@ export class BuildingPass implements RenderPass {
       depthStencil: DEPTH_STENCIL_STATE,
     };
 
-    device
-      .createRenderPipelineAsync(desc)
-      .then((pipe) => {
+    const specPromise: Promise<void> = device.createRenderPipelineAsync(desc).then(
+      (pipe) => {
+        this.#pendingSpecPromises.delete(specPromise);
         if (this.#destroyed || this.#initToken !== token) return;
         this.#specPipes[specKey] = pipe;
-      })
-      .catch(() => {
+      },
+      () => {
+        this.#pendingSpecPromises.delete(specPromise);
         // Ignore background specialization failure; base pipeline remains active.
-      });
+      },
+    );
+    this.#pendingSpecPromises.add(specPromise);
   }
 
   destroy(): void {
     this.#initToken++;
     this.#destroyed = true;
+    this.#pendingSpecPromises.clear();
+    this.#resolveDestroyWaiter?.();
+    this.#resolveDestroyWaiter = null;
+    this.#destroyWaiter = null;
     try {
       this.#vertexBuffer?.destroy();
     } catch {}
@@ -656,6 +690,7 @@ export class BuildingPass implements RenderPass {
     this.#specPipes.fill(null);
     this.#specPending.fill(0);
     this.#supportsAsyncPipeline = false;
+    this.#usingF16 = false;
     this.#layout = null;
     this.#device = null;
     this.#colorAttachment.view = undefined as unknown as GPUTextureView;
