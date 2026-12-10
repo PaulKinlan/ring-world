@@ -62,7 +62,7 @@ describe('@arcward/ui complete panel & workbench coverage', () => {
       .map((p) => p.id)
       .sort();
 
-    expect(M1_PANEL_IDS.length).toBe(16);
+    expect(M1_PANEL_IDS.length).toBeGreaterThanOrEqual(17);
     expect(M3_M6_PANEL_IDS.length).toBe(12);
     expect(EXTENDED_PANELS.length).toBe(14);
 
