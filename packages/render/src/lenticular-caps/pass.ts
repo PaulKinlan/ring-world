@@ -356,8 +356,8 @@ export class LenticularCapsPass implements RenderPass {
     }
 
     const shared = (ctx as HifiFrameContext).sharedColorPass;
-    if (shared && (shared.hasDepth || shared.hasReadOnlyDepth)) {
-      applySharedColorViewport(shared.encoder, w, h);
+    if (shared?.encoder && (shared.hasDepth || shared.hasReadOnlyDepth)) {
+      applySharedColorViewport(shared.encoder, targetW, targetH, ctx.width, ctx.height);
       shared.encoder.setPipeline(pipeline);
       shared.encoder.setBindGroup(0, this.#bindGroup);
       shared.encoder.draw(LENTICULAR_VERTS_PER_TIER, packed.tierCount);
@@ -369,11 +369,17 @@ export class LenticularCapsPass implements RenderPass {
       return;
     }
 
+    if (typeof ctx.encoder.beginRenderPass !== 'function') {
+      this.lastSkipReason = 'uninitialized';
+      return;
+    }
+
     let rp: GPURenderPassEncoder | null = null;
     try {
       this.#color.view = ctx.colorView;
       this.#depth.view = ctx.depthView;
       rp = ctx.encoder.beginRenderPass(this.#passDesc);
+      applySharedColorViewport(rp, targetW, targetH, ctx.width, ctx.height);
       rp.setPipeline(pipeline);
       rp.setBindGroup(0, this.#bindGroup);
       rp.draw(LENTICULAR_VERTS_PER_TIER, packed.tierCount);

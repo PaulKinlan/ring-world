@@ -267,5 +267,69 @@ describe('WindRibbonsPass placement, skip gates, Option B exclusion & lifecycle 
     pass.destroy();
     expect(destroyed).toContain('wind-ribbons.uniforms');
     expect(destroyed).toContain('wind-ribbons.instances');
+    expect(pass.stats.drawCalls).toBe(0);
+    expect(pass.stats.lastSkipReason).toBe('uninitialized');
+    expect(pass.stats.usedF16).toBe(false);
+  });
+
+  it('applies scaled 5-arg applySharedColorViewport on standalone fallback and guards missing frameUniforms / depthView / beginRenderPass', async () => {
+    const device = {
+      features: { has: (f: string) => f === 'shader-f16' },
+      createBindGroupLayout: vi.fn(() => ({}) as GPUBindGroupLayout),
+      createPipelineLayout: vi.fn(() => ({}) as GPUPipelineLayout),
+      createShaderModule: vi.fn(() => ({}) as GPUShaderModule),
+      createRenderPipelineAsync: vi.fn(async () => ({}) as GPURenderPipeline),
+      createBindGroup: vi.fn(() => ({}) as GPUBindGroup),
+      createBuffer: vi.fn(() => ({ destroy: vi.fn() })),
+      queue: { writeBuffer: vi.fn() },
+    } as unknown as GPUDevice;
+
+    const ring = debugRing();
+    const pass = createWindRibbonsPass({ groundSampler: () => 20 });
+    await pass.init(device, ring);
+
+    const setViewport = vi.fn();
+    const setScissorRect = vi.fn();
+    const draw = vi.fn();
+    const baseCtx = {
+      device,
+      encoder: {
+        beginRenderPass: vi.fn(() => ({
+          setViewport,
+          setScissorRect,
+          setPipeline: vi.fn(),
+          setBindGroup: vi.fn(),
+          draw,
+          end: vi.fn(),
+        })),
+      } as unknown as GPUCommandEncoder,
+      frameUniforms: {} as GPUBuffer,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      width: 1280,
+      height: 720,
+      targets: { internalWidth: 640, internalHeight: 360 },
+      timeS: 12.5,
+      quality: 'high',
+      ring,
+      origin: { absS: 0, u: 0 },
+      view: { ts0: 2, s: 12, u: 0, h: 65, yaw: 0, pitch: -0.1, fovRad: 1.2, timeS: 12.5 },
+    } as unknown as FrameContext;
+
+    pass.encode(baseCtx);
+    expect(pass.stats.drawCalls).toBe(1);
+    expect(setViewport).toHaveBeenCalledWith(0, 0, 640, 360, 0, 1);
+    expect(setScissorRect).toHaveBeenCalledWith(0, 0, 640, 360);
+    expect(draw).toHaveBeenCalledTimes(1);
+
+    pass.encode({ ...baseCtx, frameUniforms: undefined } as unknown as FrameContext);
+    expect(pass.stats.drawCalls).toBe(0);
+    expect(pass.stats.lastSkipReason).toBe('uninitialized');
+
+    pass.encode({ ...baseCtx, encoder: {} } as unknown as FrameContext);
+    expect(pass.stats.drawCalls).toBe(0);
+    expect(pass.stats.lastSkipReason).toBe('uninitialized');
+
+    pass.destroy();
   });
 });

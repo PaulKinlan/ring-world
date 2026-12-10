@@ -454,6 +454,11 @@ export class BannerCloudsPass implements RenderPass {
       return;
     }
 
+    if (typeof ctx.encoder.beginRenderPass !== 'function') {
+      this.#recordSkip('uninitialized', false, 0);
+      return;
+    }
+
     let rp: GPURenderPassEncoder | null = null;
     try {
       this.#colorAttachment.view = ctx.colorView;

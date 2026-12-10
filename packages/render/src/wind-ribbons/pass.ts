@@ -309,7 +309,18 @@ export class WindRibbonsPass implements RenderPass {
     const pipeline = this.#pipeline;
     const uniformBuf = this.#uniformBuffer;
     const storageBuf = this.#storageBuffer;
-    if (!device || !pipeline || !uniformBuf || !storageBuf || !this.#layout) {
+    if (
+      !device ||
+      !pipeline ||
+      !uniformBuf ||
+      !storageBuf ||
+      !this.#layout ||
+      !ctx?.view ||
+      !ctx.colorView ||
+      !ctx.depthView ||
+      !ctx.frameUniforms ||
+      !ctx.encoder
+    ) {
       this.#recordSkip('uninitialized');
       return;
     }
@@ -412,7 +423,7 @@ export class WindRibbonsPass implements RenderPass {
     }
 
     const shared = ctx.sharedColorPass;
-    if (shared?.hasDepth) {
+    if (shared?.encoder && shared.hasDepth) {
       applySharedColorViewport(
         shared.encoder,
         ctx.targets?.internalWidth,
@@ -424,11 +435,22 @@ export class WindRibbonsPass implements RenderPass {
       shared.encoder.setBindGroup(0, this.#bindGroup);
       shared.encoder.draw(WIND_RIBBON_VERTS_PER_INSTANCE, visible, 0, 0);
     } else {
+      if (typeof ctx.encoder.beginRenderPass !== 'function') {
+        this.#recordSkip('uninitialized');
+        return;
+      }
       let pass: GPURenderPassEncoder | null = null;
       try {
         this.#colorAttachment.view = ctx.colorView;
         this.#depthAttachment.view = ctx.depthView;
         pass = ctx.encoder.beginRenderPass(this.#passDesc);
+        applySharedColorViewport(
+          pass,
+          ctx.targets?.internalWidth,
+          ctx.targets?.internalHeight,
+          ctx.width,
+          ctx.height,
+        );
         pass.setPipeline(pipeline);
         pass.setBindGroup(0, this.#bindGroup);
         pass.draw(WIND_RIBBON_VERTS_PER_INSTANCE, visible, 0, 0);
@@ -450,9 +472,14 @@ export class WindRibbonsPass implements RenderPass {
 
   destroy(): void {
     this.#initToken++;
+    this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+    this.#depthAttachment.view = undefined as unknown as GPUTextureView;
     this.#destroyResources();
     this.#device = null;
     this.#ring = null;
+    this.#usedF16 = false;
+    this.#stats.usedF16 = false;
+    this.#recordSkip('uninitialized');
   }
 
   #recordSkip(reason: WindRibbonsSkipReason): void {

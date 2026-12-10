@@ -481,4 +481,45 @@ describe('CoastalSurfPass (Node unit)', () => {
     expect(res.reason).toBe('no-coastline');
     expect(res.anchorCount).toBe(0);
   });
+
+  it('applies scaled 5-arg applySharedColorViewport on both coalesced & standalone paths and guards missing beginRenderPass', async () => {
+    const ring = debugRing();
+    const harness = makeMockGpuHarness();
+    const pass = createCoastalSurfPass() as CoastalSurfPass;
+    pass.setHeightSampler((_r, _ts0, _s, u) => u * 0.12);
+    await pass.init(harness.fakeDevice, ring);
+
+    const standaloneViewports: Array<[number, number, number, number, number, number]> = [];
+    const standaloneScissors: Array<[number, number, number, number]> = [];
+    const baseCtx = harness.makeCtx({ sharedHasDepth: false });
+    pass.encode({
+      ...baseCtx,
+      targets: { internalWidth: 960, internalHeight: 540 },
+      encoder: {
+        beginRenderPass: () => ({
+          setViewport: (x: number, y: number, w: number, h: number, minD: number, maxD: number) =>
+            standaloneViewports.push([x, y, w, h, minD, maxD]),
+          setScissorRect: (x: number, y: number, w: number, h: number) =>
+            standaloneScissors.push([x, y, w, h]),
+          setPipeline: () => {},
+          setBindGroup: () => {},
+          draw: () => {},
+          end: () => {},
+        }),
+      },
+    } as unknown as Parameters<CoastalSurfPass['encode']>[0]);
+    expect(pass.lastCoalesced).toBe(false);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(standaloneViewports[0]).toEqual([0, 0, 960, 540, 0, 1]);
+    expect(standaloneScissors[0]).toEqual([0, 0, 960, 540]);
+
+    pass.encode({
+      ...baseCtx,
+      encoder: {},
+    } as unknown as Parameters<CoastalSurfPass['encode']>[0]);
+    expect(pass.lastDrawCalls).toBe(0);
+    expect(pass.lastSkipReason).toBe('uninitialized');
+
+    pass.destroy();
+  });
 });
