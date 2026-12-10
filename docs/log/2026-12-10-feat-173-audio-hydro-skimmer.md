@@ -32,6 +32,11 @@
 - `pnpm check --browser=none`: PASS (`13 s`: `17/17` repo checks; `@arcward/audio:lint`, `@arcward/audio:typecheck`, `@arcward/audio:test:node` `91/91` files / `529/529` tests; `@arcward/web:typecheck`, `@arcward/web:build`, `@arcward/web:test:node` `262/262` files / `1498/1498` tests)
 - `#8544` IP & absolute host path scan: `0` hits across all owned files
 
-## Pending `[gpu-lock]` Check
+## GPU Verification (`[gpu-lock]`)
 
-- Merge latest `origin/main` and run full `pnpm install --frozen-lockfile --prefer-offline && pnpm check` under `[gpu-lock]` (includes `@arcward/audio:test:browser`).
+- Merged latest `origin/main` (`0c66456e4`) cleanly (`0` `.ts`/`.wat`/`.wasm` edits beyond Part-1 PASS `745fd6ac3`).
+- Ran `pnpm install --frozen-lockfile --prefer-offline && pnpm check` on `0afbee6a5` (identical code to final pushed commit):
+  - **`pnpm check passed on 0afbee6a5 in 18 s`**
+  - `repo checks`: `17/17` passed in `2.7 s` (incl. `wasm-budget`, `exports`, `test-hygiene`)
+  - `typecheck, lint, Node tests, and build (affected)`: passed in `8.0 s` (`@arcward/audio:lint` `437` clean, `@arcward/audio:typecheck`, `@arcward/audio:test:node` `91/91` files / `529/529` tests, `@arcward/web:typecheck`, `@arcward/web:build`, `@arcward/web:test:node` `264/264` files / `1505/1505` tests)
+  - `browser tests (@arcward/audio)`: **`14 passed (14)` files / `32 passed (32)` tests in `5.37 s`** (`6.3 s` incl. turbo)
