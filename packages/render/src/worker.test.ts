@@ -1,8 +1,21 @@
-import { PROTOCOL_VERSION, type RenderPass, type RingSpec, type WorkerScope } from '@arcward/core';
+import {
+  type ObsPortMessage,
+  type ObsRecord,
+  PROTOCOL_VERSION,
+  type RenderPass,
+  type RingSpec,
+  type WorkerScope,
+} from '@arcward/core';
+import { flushObs, initObs, stopObs } from '@arcward/obs';
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from './debug/ring.ts';
 import { Renderer } from './frame/renderer.ts';
-import { startRenderWorker, wireTerrainGroundSamplers } from './worker.ts';
+import { RENDER_DYNRES_EVENT, RENDER_TIER_HEAVY_EVENT, ResolvePass } from './resolve/pass.ts';
+import {
+  startRenderWorker,
+  wireResolveTierTelemetry,
+  wireTerrainGroundSamplers,
+} from './worker.ts';
 
 function makeFakeScope() {
   const listeners = new Map<string, Set<(ev: unknown) => void>>();
@@ -660,6 +673,60 @@ describe('startRenderWorker lifecycle and double-init guards (#724)', () => {
       obsCh.port2.close();
       snapCh.port1.close();
       snapCh.port2.close();
+    }
+  });
+
+  it('wires ResolvePass tier-heavy hook to flush render.dynres and render.tier-heavy events over obs port (#4573)', async () => {
+    const ch = new MessageChannel();
+    const received: ObsRecord[] = [];
+    let resolveBarrier: (() => void) | undefined;
+    ch.port2.onmessage = (ev: MessageEvent<ObsPortMessage | { __barrier?: boolean }>) => {
+      if (ev.data && typeof ev.data === 'object' && '__barrier' in ev.data) {
+        resolveBarrier?.();
+        return;
+      }
+      if (ev.data && typeof ev.data === 'object' && 'records' in ev.data) {
+        received.push(...ev.data.records);
+      }
+    };
+    initObs({ thread: 'render', port: ch.port1, dev: false });
+    try {
+      const resolvePass = new ResolvePass();
+      wireResolveTierTelemetry([resolvePass as unknown as RenderPass], () => flushObs());
+      // Drive hero dynres over budget (20 ms > 12 ms) through 5 steps to floor (0.75) + 2 floor checks.
+      for (let f = 0; f < 220; f++) {
+        resolvePass.frameHooks.gpuSample(20);
+        resolvePass.frameHooks.internalScale('hero', 16.7);
+      }
+      // Flush any trailing barrier over the same MessagePort to observe delivery without sleeps.
+      await new Promise<void>((resolve) => {
+        resolveBarrier = resolve;
+        ch.port1.postMessage({ __barrier: true });
+      });
+
+      const dynresEvents = received.filter((r) => r.k === 'event' && r.n === RENDER_DYNRES_EVENT);
+      const heavyEvents = received.filter(
+        (r) => r.k === 'event' && r.n === RENDER_TIER_HEAVY_EVENT,
+      );
+      expect(dynresEvents).toHaveLength(5);
+      expect(heavyEvents).toHaveLength(1);
+      expect(heavyEvents[0]).toMatchObject({
+        k: 'event',
+        n: 'render.tier-heavy',
+        th: 'render',
+        d: {
+          tier: 'hero',
+          scale: 0.75,
+          gpuMs: 20,
+          budgetMs: 12,
+          usesGpuTime: true,
+          streak: 2,
+        },
+      });
+    } finally {
+      stopObs();
+      ch.port1.close();
+      ch.port2.close();
     }
   });
 });
