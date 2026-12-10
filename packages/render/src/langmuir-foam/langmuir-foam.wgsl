@@ -30,10 +30,12 @@ struct LangmuirFoamInstance {
 
 struct VsOut {
   @builtin(position) pos: vec4<f32>,
-  // (along in [-1, 1], across in [-1, 1], distFade, streakFreq)
-  @location(0) uvFade: lfvec4,
-  // (intensity, phase01, depthWeight, seed01)
-  @location(1) attrib: lfvec4,
+  // (along in [-1, 1], across in [-1, 1], alphaGain, streakFreq)
+  @location(0) uvAlphaFreq: vec4<f32>,
+  @location(1) @interpolate(flat) phases03: vec4<f32>,
+  @location(2) @interpolate(flat) phaseCrestMisc: vec4<f32>,
+  @location(3) @interpolate(flat) foamLit: lfvec4,
+  @location(4) @interpolate(flat) specLit: lfvec4,
 }
 
 @vertex
@@ -55,6 +57,21 @@ fn vsMain(
     default: { along = -1.0; across =  1.0; }
   }
 
+  let horizDist = length(vec2<f32>(inst.posSpan.x, inst.posSpan.y));
+  let farFadeM = max(160.0, u.params.z);
+  let nearFade = smoothstep(2.0, 12.0, horizDist);
+  let farFade = 1.0 - smoothstep(farFadeM * 0.62, farFadeM, horizDist);
+  let distFade = nearFade * farFade * u.motion.z;
+  let windSpeed = u.motion.y;
+  let windBoost = smoothstep(3.0, 12.0, windSpeed);
+  let alphaGain = inst.attrib.x * distFade * (0.45 + 0.55 * windBoost) * 0.58;
+
+  var out: VsOut;
+  if (alphaGain <= 0.004) {
+    out.pos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+    return out;
+  }
+
   let halfLen = inst.posSpan.w;
   let halfWid = inst.shape.x;
   let dirS = inst.shape.y;
@@ -70,99 +87,79 @@ fn vsMain(
   let camZ = u.params.x;
   let ringR = u.params.y;
   let camRel = cylinderCamRelPos(deltaS, deltaU, zM, camZ, ringR);
-
-  let horizDist = length(vec2<f32>(inst.posSpan.x, inst.posSpan.y));
-  let farFadeM = max(160.0, u.params.z);
-  let nearFade = smoothstep(2.0, 12.0, horizDist);
-  let farFade = 1.0 - smoothstep(farFadeM * 0.62, farFadeM, horizDist);
-  let distFade = nearFade * farFade * u.motion.z;
-
-  var out: VsOut;
   out.pos = frame.viewProj * vec4<f32>(camRel, 1.0);
-  out.uvFade = lfvec4(
-    lff16(along),
-    lff16(across),
-    lff16(distFade),
-    lff16(inst.shape.w),
+
+  let phaseTau = inst.attrib.y * 6.2831853;
+  let seedTau = inst.attrib.w * 6.2831853;
+  let drift = u.motion.x * clamp(windSpeed, 3.5, 18.0) * 0.085;
+
+  let skyLight = clamp(u.skyStar.x, 0.08, 1.35);
+  let sunFactor =
+    clamp(u.sunDirVis.w, 0.0, 1.0) * smoothstep(0.02, 0.35, clamp(u.sunDirVis.z, 0.0, 1.0));
+  let litMul = 0.44 + 0.24 * sunFactor;
+  let baseFoam =
+    mix(vec3<f32>(0.18, 0.28, 0.38), vec3<f32>(0.48, 0.66, 0.76), clamp(skyLight, 0.0, 1.0)) *
+    (0.76 + 0.24 * inst.attrib.z);
+  let crestSpec = vec3<f32>(0.88, 0.92, 0.94) * u.skyStar.yzw * (0.28 * skyLight + 0.72 * sunFactor);
+
+  out.uvAlphaFreq = vec4<f32>(along, across, alphaGain, inst.shape.w);
+  out.phases03 = vec4<f32>(
+    phaseTau - drift * 0.7,
+    seedTau - drift * 1.15,
+    phaseTau - drift * 1.6,
+    seedTau - drift * 2.3,
   );
-  out.attrib = lfvec4(
-    lff16(inst.attrib.x),
-    lff16(inst.attrib.y),
-    lff16(inst.attrib.z),
-    lff16(inst.attrib.w),
-  );
+  out.phaseCrestMisc = vec4<f32>(seedTau - drift * 1.9, u.motion.w, 0.0, 0.0);
+  out.foamLit = lfvec4(lfvec3(baseFoam * litMul), lff16(0.0));
+  out.specLit = lfvec4(lfvec3(crestSpec * litMul), lff16(0.0));
   return out;
 }
 
 @fragment
 fn fsMain(in: VsOut) -> @location(0) vec4<f32> {
-  let along = f32(in.uvFade.x);
-  let across = f32(in.uvFade.y);
-  let distFade = f32(in.uvFade.z);
-  let streakFreq = f32(in.uvFade.w);
+  let along = in.uvAlphaFreq.x;
+  let across = in.uvAlphaFreq.y;
+  let alphaGain = lff16(in.uvAlphaFreq.z);
+  let alongSf = along * in.uvAlphaFreq.w;
 
-  let intensity = f32(in.attrib.x);
-  let phaseTau = f32(in.attrib.y) * 6.2831853;
-  let depthWeight = f32(in.attrib.z);
-  let seedTau = f32(in.attrib.w) * 6.2831853;
-
-  let t = u.motion.x;
-  let windSpeed = u.motion.y;
-  let hdrCap = u.motion.w;
-
-  // Downwind advection along the windrow spine (strictly 0 motion when t == 0).
-  let drift = t * clamp(windSpeed, 3.5, 18.0) * 0.085;
+  // Downwind advection along the windrow spine (strictly 0 motion when animTimeS == 0).
   let meander =
-    0.14 * sin(along * 4.2 * streakFreq + phaseTau - drift * 0.7) +
-    0.07 * cos(along * 8.5 * streakFreq + seedTau - drift * 1.15);
-  let wAcross = across - meander;
+    0.14 * sin(alongSf * 4.2 + in.phases03.x) +
+    0.07 * cos(alongSf * 8.5 + in.phases03.y);
+  let wAcrossF = across - meander;
+  let absWAF = abs(wAcrossF);
 
   // Parallel wind-aligned Langmuir convergence filaments (central spine + flanking secondary lanes).
-  let laneCenter = 1.0 - smoothstep(0.05, 0.26, abs(wAcross));
-  let laneLeft = 1.0 - smoothstep(0.04, 0.20, abs(wAcross + 0.52));
-  let laneRight = 1.0 - smoothstep(0.04, 0.20, abs(wAcross - 0.50));
+  let laneCenter = lff16(1.0 - smoothstep(0.05, 0.26, absWAF));
+  let laneLeft = lff16(1.0 - smoothstep(0.04, 0.20, abs(wAcrossF + 0.52)));
+  let laneRight = lff16(1.0 - smoothstep(0.04, 0.20, abs(wAcrossF - 0.50)));
   let lanes = max(laneCenter, max(laneLeft * 0.72, laneRight * 0.68));
 
   // Lacy aerated cellular foam break-up streaming downwind.
-  let cell1 = 0.5 + 0.5 * sin(along * 11.0 * streakFreq - drift * 1.6 + phaseTau + wAcross * 3.2);
-  let cell2 = 0.5 + 0.5 * cos(along * 18.5 * streakFreq - drift * 2.3 + seedTau - wAcross * 5.0);
+  let cell1 = lff16(0.5 + 0.5 * sin(alongSf * 11.0 + wAcrossF * 3.2 + in.phases03.z));
+  let cell2 = lff16(0.5 + 0.5 * cos(alongSf * 18.5 - wAcrossF * 5.0 + in.phases03.w));
   let lace = 0.42 + 0.58 * (0.58 * cell1 + 0.42 * cell2);
 
   // Localized breaking whitecap crests along the windrow spine.
-  let crestWave = sin(along * 5.2 - drift * 1.9 + seedTau);
+  let crestWave = lff16(sin(along * 5.2 + in.phaseCrestMisc.x));
   let crestPulse = smoothstep(0.42, 0.94, crestWave);
-  let crestMask = (1.0 - smoothstep(0.08, 0.44, abs(wAcross))) * crestPulse;
+  let crestMask = lff16(1.0 - smoothstep(0.08, 0.44, absWAF)) * crestPulse;
 
   // Soft tapered ribbon ends and cross-wind margins so individual quads blend seamlessly.
-  let endFade = 1.0 - smoothstep(0.55, 1.0, abs(along));
-  let sideFade = 1.0 - smoothstep(0.62, 1.0, abs(across));
-  let envelope = endFade * sideFade;
-
-  let foamShape = max(lanes * lace * 0.85, crestMask * 1.12) * envelope;
-  let windBoost = smoothstep(3.0, 12.0, windSpeed);
-  let alpha = clamp(foamShape * intensity * distFade * (0.45 + 0.55 * windBoost) * 0.58, 0.0, 0.56);
+  let endFade = 1.0 - smoothstep(0.55, 1.0, lff16(abs(along)));
+  let sideFade = 1.0 - smoothstep(0.62, 1.0, lff16(abs(across)));
+  let foamShape = max(lanes * lace * 0.85, crestMask * 1.12) * (endFade * sideFade);
+  let alpha = clamp(foamShape * alphaGain, 0.0, 0.56);
 
   if alpha <= 0.002 {
     discard;
   }
 
-  // Sunlit aerated foam & whitecap lighting modulated by sky light, sun elevation & star tint.
-  let skyLight = clamp(u.skyStar.x, 0.08, 1.35);
-  let starRgb = u.skyStar.yzw;
-  let sunElev = clamp(u.sunDirVis.z, 0.0, 1.0);
-  let sunVis = clamp(u.sunDirVis.w, 0.0, 1.0);
-  let sunFactor = sunVis * smoothstep(0.02, 0.35, sunElev);
-
-  let twilightFoam = vec3<f32>(0.18, 0.28, 0.38);
-  let dayFoam = vec3<f32>(0.48, 0.66, 0.76);
-  let baseFoam = mix(twilightFoam, dayFoam, clamp(skyLight, 0.0, 1.0)) * (0.76 + 0.24 * depthWeight);
-
-  // Bright aerated whitecap glint on breaking crests.
-  let crestSpec = vec3<f32>(0.88, 0.92, 0.94) * starRgb * (0.28 * skyLight + 0.72 * sunFactor);
+  let hdrCap = lff16(in.phaseCrestMisc.y);
   let crestWeight = clamp(crestMask * 0.85, 0.0, 1.0);
-  let rawRgb = mix(baseFoam, crestSpec, crestWeight) * (0.44 + 0.24 * sunFactor);
-  let rgb = min(rawRgb, vec3<f32>(hdrCap, hdrCap, hdrCap));
+  let rawRgb = mix(in.foamLit.rgb, in.specLit.rgb, crestWeight);
+  let rgb = min(rawRgb, lfvec3(hdrCap));
 
   // Premultiplied alpha output for `one` / `one-minus-src-alpha` compositing.
-  return vec4<f32>(rgb * alpha, alpha);
+  return vec4<f32>(vec3<f32>(rgb * alpha), f32(alpha));
 }

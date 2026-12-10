@@ -51,8 +51,20 @@ struct VOut {
   @location(4) localRough: hlvec4,
 };
 
+const HERO_LANDMARKS_HDR_CAP: f32 = 8.0;
+
 fn ignDither(fragXY: vec2<f32>) -> f32 {
   return fract(52.9829189 * fract(dot(fragXY, vec2<f32>(0.06711056, 0.00583715))));
+}
+
+// Hue-preserving NaN-safe HDR clamp at the single opaque landmark fragment exit.
+fn clampLandmarkHdr(rgb: vec3<f32>) -> vec3<f32> {
+  let finite = select(vec3<f32>(0.0), rgb, rgb >= vec3<f32>(0.0));
+  let peak = max(finite.x, max(finite.y, finite.z));
+  if (peak <= HERO_LANDMARKS_HDR_CAP) {
+    return finite;
+  }
+  return finite * (HERO_LANDMARKS_HDR_CAP / peak);
 }
 
 @vertex
@@ -140,8 +152,14 @@ fn vsHeroLandmark(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   out.clipPos = frame.viewProj * vec4<f32>(camRelPos, 1.0);
   out.normMat = hlvec4(hlvec3(worldNormal), hlf16(clamp(in.posMat.w, 0.0, 1.0)));
   out.camRelPos = camRelPos;
-  out.stoneEmit = hlvec4(hlvec3(inst.stoneCol.rgb), hlf16(clamp(in.normEmit.w, 0.0, 1.0)));
-  out.beaconFade = hlvec4(hlvec3(preBeacon), hlf16(distFade));
+  out.stoneEmit = hlvec4(
+    hlvec3(clamp(inst.stoneCol.rgb, vec3<f32>(0.0), vec3<f32>(64.0))),
+    hlf16(clamp(in.normEmit.w, 0.0, 1.0)),
+  );
+  out.beaconFade = hlvec4(
+    hlvec3(clamp(preBeacon, vec3<f32>(0.0), vec3<f32>(64.0))),
+    hlf16(distFade),
+  );
   out.localRough = hlvec4(
     hlvec3(clamp(in.posMat.xyz * 0.1, vec3<f32>(-20.0), vec3<f32>(20.0))),
     hlf16(clamp(inst.stoneCol.w, 0.15, 0.95)),
@@ -267,5 +285,5 @@ fn fsHeroLandmark(in: VOut) -> @location(0) vec4<f32> {
   let emissive = select(vec3<f32>(0.0), vec3<f32>(in.beaconFade.rgb) * beaconEmit, beaconEmit > 0.02);
 
   let color = direct + indirectDiff + indirectSpec + emissive;
-  return vec4<f32>(max(color, vec3<f32>(0.0)), 1.0);
+  return vec4<f32>(clampLandmarkHdr(color), 1.0);
 }

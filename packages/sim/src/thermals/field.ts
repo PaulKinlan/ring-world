@@ -103,6 +103,79 @@ const SOURCE_ACTIVE_THRESHOLD_MPS = 0.15;
 const TERMINATOR_PENUMBRA_EPS = 1e-4;
 const TERMINATOR_RATE_EPS = 1e-4;
 const MAX_CASCADE_SCAN_SPAN_CELLS = 16_384;
+const DEFAULT_OPTION_B_PAIR_COUNT = 3;
+
+/** Seam margin fraction around O'Neill Option B alternating glass strips (`1.5%`). */
+export const THERMAL_OPTION_B_WINDOW_MARGIN_FRAC = 0.015;
+
+/**
+ * Normalizes O'Neill Option B land/window pair count (`3` for `3L+3W` on explicit `bands: 6`,
+ * odd `bands: 3`, or omitted/non-finite `bands` on `generator === 'oneill-banded-v1'`;
+ * `0` on solid Option A cylinders `bands < 2` and open rings).
+ */
+export function resolveThermalOptionBBandPairs(
+  spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
+): number {
+  if (spec?.ends !== 'caps') return 0;
+  if (spec.bands === undefined || spec.bands === null) {
+    return spec.generator === 'oneill-banded-v1' ? DEFAULT_OPTION_B_PAIR_COUNT : 0;
+  }
+  if (typeof spec.bands !== 'number' || !Number.isFinite(spec.bands)) {
+    return spec.generator === 'oneill-banded-v1' ? DEFAULT_OPTION_B_PAIR_COUNT : 0;
+  }
+  const raw = Math.floor(spec.bands);
+  if (raw < 2) return 0;
+  return raw % 2 === 0 ? Math.floor(raw / 2) : raw;
+}
+
+/**
+ * Zero-alloc multi-tile wrap-safe check returning `true` when `pos` sits over (or within
+ * `THERMAL_OPTION_B_WINDOW_MARGIN_FRAC` of) an O'Neill Option B transparent glass skylight bay.
+ */
+export function isThermalPosInOneillWindow(
+  spec: Pick<RingSpec, 'circumferenceM' | 'ends' | 'bands' | 'generator'> | null | undefined,
+  pos: Readonly<RingPos> | null | undefined,
+): boolean {
+  const pairs = resolveThermalOptionBBandPairs(spec);
+  if (pairs <= 0 || !spec || !pos || !isFiniteRingPos(pos)) return false;
+  const C = spec.circumferenceM;
+  if (!Number.isFinite(C) || C <= 0) return false;
+  const stripCount = pairs * 2;
+  const phase = (wrapTileAbsS(pos, C) / C) * stripCount;
+  const idx = Math.floor(phase) % stripCount;
+  if (idx % 2 === 1) return true;
+  const localFrac = phase - Math.floor(phase);
+  return (
+    localFrac < THERMAL_OPTION_B_WINDOW_MARGIN_FRAC ||
+    localFrac > 1 - THERMAL_OPTION_B_WINDOW_MARGIN_FRAC
+  );
+}
+
+/**
+ * Returns circumferential guidance direction (`+1` spinward, `-1` anti-spinward) toward the
+ * nearest solid O'Neill Option B Land Strip when `pos` is over a glass skylight bay, or `0`
+ * when already safely over solid land or on a non-Option-B ring.
+ */
+export function resolveThermalOptionBLandNudgeDir(
+  spec: Pick<RingSpec, 'circumferenceM' | 'ends' | 'bands' | 'generator'> | null | undefined,
+  pos: Readonly<RingPos> | null | undefined,
+): -1 | 0 | 1 {
+  const pairs = resolveThermalOptionBBandPairs(spec);
+  if (pairs <= 0 || !spec || !pos || !isFiniteRingPos(pos)) return 0;
+  const C = spec.circumferenceM;
+  if (!Number.isFinite(C) || C <= 0) return 0;
+  const stripCount = pairs * 2;
+  const phase = (wrapTileAbsS(pos, C) / C) * stripCount;
+  const idx = Math.floor(phase) % stripCount;
+  const localFrac = phase - Math.floor(phase);
+  if (idx % 2 === 1) {
+    // Inside glass strip: nudge toward the closer adjacent land strip.
+    return localFrac >= 0.5 ? 1 : -1;
+  }
+  if (localFrac < THERMAL_OPTION_B_WINDOW_MARGIN_FRAC) return 1;
+  if (localFrac > 1 - THERMAL_OPTION_B_WINDOW_MARGIN_FRAC) return -1;
+  return 0;
+}
 
 function clamp(v: number, lo: number, hi: number): number {
   if (!Number.isFinite(v)) return lo;
@@ -517,6 +590,7 @@ export function collectThermalColumns(
   }
 
   // 2. Periodic deterministic Rim-Cascade Mist plumes along the +/-widthM/2 rim walls.
+  // Closed O'Neill cylinders (`ends === 'caps'`) have sealed end-caps rather than open spill-over rims.
   const oceanFrac = Number.isFinite(spec.oceanFraction) ? spec.oceanFraction : 0;
   const cascBandM = finiteOr(cfg.rimCascadeBandM, DEFAULT_THERMAL_TUNING.rimCascadeBandM);
   const cascMaxBandFrac = finiteOr(
@@ -543,6 +617,7 @@ export function collectThermalColumns(
 
   const rimBandM = Math.min(cascBandM, W * cascMaxBandFrac);
   if (
+    spec.ends !== 'caps' &&
     oceanFrac >= cascMinOcean &&
     Number.isFinite(rimBandM) &&
     rimBandM > 0 &&
@@ -647,6 +722,18 @@ export function collectThermalColumns(
     }
   }
 
+  // Exclude columns over O'Neill Option B transparent glass skylight bays in place (zero alloc).
+  if (resolveThermalOptionBBandPairs(spec) > 0 && target.length > 0) {
+    let write = 0;
+    for (let i = 0; i < target.length; i++) {
+      const col = target[i];
+      if (col && !isThermalPosInOneillWindow(spec, col.pos)) {
+        target[write++] = col;
+      }
+    }
+    target.length = write;
+  }
+
   markThermalColumnsUpdated(target);
   return target;
 }
@@ -695,6 +782,12 @@ export function evaluateThermalField(
   const topM = craftAirThicknessM(spec);
   target.airDensity = rho;
   if (!(rho > 0) || !(topM > 0) || pos.h >= topM) {
+    return target;
+  }
+
+  // O'Neill Option B transparent glass skylight bays have no sunlit soil/rock boundary layer,
+  // so surface thermal plumes & terminator heating stay calm (preserving exact airDensity & effectiveG).
+  if (isThermalPosInOneillWindow(spec, pos)) {
     return target;
   }
 

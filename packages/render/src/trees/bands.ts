@@ -26,6 +26,14 @@ export const BAND_FADE_FRACTION = 0.2;
 export const FLY_ALTITUDE_START_M = 25;
 /** AGL (m) where flying tree draw-distance extension reaches 100%. */
 export const FLY_ALTITUDE_FULL_M = 300;
+/** Upward altitude jump (m) treated as a teleport / instant climb into aerial mode. */
+export const AGL_ASCEND_SNAP_M = 250;
+/** Downward altitude drop (m) required before snapping downward (normal ridge/valley crossings settle smoothly). */
+export const AGL_DESCEND_SNAP_M = 600;
+/** Smooth ascent blend factor per frame so aerial bands expand ahead of climbing cameras. */
+export const AGL_ASCEND_ALPHA = 0.22;
+/** Gentle descent blend factor per frame so crossing ridges, valleys, or lakes never snaps canopies. */
+export const AGL_DESCEND_ALPHA = 0.08;
 /** High-quality end distance for the full-detail mesh band (m). */
 export const FULL_BAND_END_HIGH_M = 120;
 /** High-quality end distance for the simplified LOD-1 mesh band on the ground (m). */
@@ -103,6 +111,26 @@ export function altitudeBandFactor(aglM: number): number {
   if (aglM >= FLY_ALTITUDE_FULL_M) return 1;
   const t = (aglM - FLY_ALTITUDE_START_M) / (FLY_ALTITUDE_FULL_M - FLY_ALTITUDE_START_M);
   return Math.sqrt(t);
+}
+
+/**
+ * Advances the smoothed camera AGL (m) with asymmetric hysteresis:
+ * - snaps immediately on the first frame, large upward teleports (`> AGL_ASCEND_SNAP_M`),
+ *   or massive downward teleports (`> AGL_DESCEND_SNAP_M`),
+ * - climbs quickly (`AGL_ASCEND_ALPHA`) so distant canopies fill in smoothly during ascent,
+ * - settles gently (`AGL_DESCEND_ALPHA`) so flying across ridges, valleys, or lakes never snaps
+ *   tree LOD bands back in a single frame.
+ */
+export function advanceSmoothedAglM(prevAglM: number, hasPrev: boolean, rawAglM: number): number {
+  const safeRaw = Number.isFinite(rawAglM) && rawAglM > 0 ? rawAglM : 0;
+  const safePrev = Number.isFinite(prevAglM) && prevAglM > 0 ? prevAglM : 0;
+  if (!hasPrev) return safeRaw;
+  const delta = safeRaw - safePrev;
+  if (delta > AGL_ASCEND_SNAP_M || -delta > AGL_DESCEND_SNAP_M) {
+    return safeRaw;
+  }
+  const alpha = delta >= 0 ? AGL_ASCEND_ALPHA : AGL_DESCEND_ALPHA;
+  return safePrev + delta * alpha;
 }
 
 function writeBands(

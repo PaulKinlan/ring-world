@@ -4,7 +4,11 @@ import { listWorldGenerators } from '@arcward/worldgen';
 import { describe, expect, it } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
 import flightAutopilotFlag, { FLIGHT_AUTOPILOT_FLAG } from '../flags/flight-autopilot.ts';
-import { attachFlightAutopilot, FLIGHT_AUTOPILOT_CSS } from './boot.ts';
+import {
+  attachFlightAutopilot,
+  FLIGHT_AUTOPILOT_CSS,
+  isFlightAutopilotCleanViewActive,
+} from './boot.ts';
 import {
   applyAutopilotAltitudePreset,
   applyAutopilotHeadingSnap,
@@ -22,13 +26,16 @@ import {
   FLIGHT_AUTOPILOT_CYLINDER_ALT_CAP_FRAC,
   FLIGHT_AUTOPILOT_HEADING_SNAPS,
   FLIGHT_AUTOPILOT_HOTKEY_CODE,
+  FLIGHT_AUTOPILOT_MIN_CLEARANCE_M,
   FLIGHT_AUTOPILOT_ORBITAL_TARGET_ALT_M,
   FLIGHT_AUTOPILOT_PRESETS,
   formatCraftRegimeLabel,
   getVisibleAltitudePresets,
+  hasCuratedAutopilotGenerator,
   isAutopilotManualOverrideKey,
   isPointerDragOverThreshold,
   resolveAutopilotAltitudePresetM,
+  resolveAutopilotGeneratorDefaults,
   resolveOneillBandPairs,
   resolveOneillStripCorridor,
   resolveOrbitalClimbStatus,
@@ -810,6 +817,82 @@ describe('flight-autopilot model & guards (#331, #2219)', () => {
     ctrl.stop();
     expect(docListeners.get(FLIGHT_AUTOPILOT_CRAFT_ENVELOPE_EVENT)?.size ?? 0).toBe(0);
     expect(winListeners.get(FLIGHT_AUTOPILOT_CRAFT_ENVELOPE_EVENT)?.size ?? 0).toBe(0);
+  });
+
+  it('Flight Autopilot v6 delivers 26/26 live generator parity (+ 27+ fallback), defaulted Option B 3L+3W guard, lookahead terrain-clearance floor, and Clean View / forced-colors hygiene', () => {
+    // 1. All 26 live worldgen generators resolve to curated autopilot defaults & circuits.
+    const liveGens = listWorldGenerators();
+    expect(liveGens.length).toBeGreaterThanOrEqual(26);
+    expect(FLIGHT_AUTOPILOT_CIRCUIT_GENERATORS.length).toBe(26);
+    for (const g of liveGens) {
+      expect(hasCuratedAutopilotGenerator(g.id)).toBe(true);
+      const defs = resolveAutopilotGeneratorDefaults({ generator: g.id });
+      expect(defs.curated).toBe(true);
+      expect(defs.defaultAglM).toBeGreaterThanOrEqual(100);
+      expect(defs.speedMps).toBeGreaterThanOrEqual(70);
+    }
+    for (const id of [
+      'mangrove-deltas-v1',
+      'obsidian-steppes-v1',
+      'bioluminescent-fjords-v1',
+      'redwood-calderas-v1',
+    ]) {
+      expect(FLIGHT_AUTOPILOT_CIRCUIT_GENERATORS).toContain(id);
+    }
+    const futureDefs = resolveAutopilotGeneratorDefaults({ generator: 'aurora-glaciers-v1' });
+    expect(futureDefs.curated).toBe(false);
+    expect(futureDefs.title).toBe('Aurora Glaciers Scenic Circuit');
+
+    // 2. Defaulted oneill-banded-v1 (omitted bands) normalizes to 3 pairs (3L+3W) and activates Land-Strip guard.
+    const baseCyl = makeOneillBandedSpec();
+    const defaultedBanded: RingSpec = {
+      ...baseCyl,
+      generator: 'oneill-banded-v1',
+      bands: undefined as unknown as number,
+    };
+    const explicitOptionA: RingSpec = { ...baseCyl, generator: 'oneill-habitat-v1', bands: 1 };
+    expect(resolveOneillBandPairs(defaultedBanded)).toBe(3);
+    expect(supportsLandStripGuard(defaultedBanded)).toBe(true);
+    expect(resolveOneillBandPairs(explicitOptionA)).toBe(0);
+    expect(supportsLandStripGuard(explicitOptionA)).toBe(false);
+
+    const winS = defaultedBanded.circumferenceM * (0.72 / 3);
+    const corridor = resolveOneillStripCorridor(
+      defaultedBanded,
+      { ts0: Math.floor(winS / 64), s: winS % 64, u: 0, h: 180 },
+      true,
+      true,
+    );
+    expect(corridor.supported).toBe(true);
+    expect(corridor.bandPairs).toBe(3);
+    expect(corridor.stripKind).toBe('window');
+    expect(corridor.layoutLabel).toBe('3L+3W');
+
+    // 3. Lookahead terrain-clearance floor keeps aircraft >= peakGroundH + 18 m above steep ridges & water.
+    const openSpec = makeOpenRingSpec();
+    const session = createFlightAutopilotSession();
+    engageAutopilotPreset(session, 'low-skim', openSpec, {
+      pos: { ts0: 10, s: 0, u: 0, h: 35 },
+      look: [0, 0],
+    });
+    const cliffAhead: (ts0: number, s: number, u: number) => number = (ts0, s) => {
+      const dist = ts0 * 64 + s - 640;
+      return dist > 40 ? 220 : 12;
+    };
+    const pose = stepAutopilotSession(session, openSpec, 0.1, cliffAhead, false);
+    expect(pose).not.toBeNull();
+    expect(pose?.pos.h).toBeGreaterThanOrEqual(220 + FLIGHT_AUTOPILOT_MIN_CLEARANCE_M);
+
+    // 4. Clean View helper & CSS hygiene (4 selectors, zero !important, forced-colors :hover:not(:disabled) & opacity: 1).
+    expect(isFlightAutopilotCleanViewActive(undefined)).toBe(false);
+    expect(FLIGHT_AUTOPILOT_CSS).not.toMatch(/!important/i);
+    expect(FLIGHT_AUTOPILOT_CSS).toContain('.aw-ui.aw-clean .aw-fa-host');
+    expect(FLIGHT_AUTOPILOT_CSS).toContain('body.aw-clean dialog.aw-fa-dialog');
+    expect(FLIGHT_AUTOPILOT_CSS).toContain('forced-color-adjust: auto');
+    expect(FLIGHT_AUTOPILOT_CSS).toContain('.aw-fa-btn:hover:not(:disabled)');
+    expect(FLIGHT_AUTOPILOT_CSS).toContain('.aw-fa-btn[aria-pressed="true"]:hover:not(:disabled)');
+    expect(FLIGHT_AUTOPILOT_CSS).toContain('opacity: 1');
+    expect(FLIGHT_AUTOPILOT_CSS).toContain('color: inherit');
   });
 
   it('guards capture Escape (editable, modifiers, Clean View, aria-modal), syncs dialog close, skips Clean View focus, ignores padding clicks, and covers forced-colors (#2890, #3023)', () => {

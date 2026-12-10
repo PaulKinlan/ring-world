@@ -25,7 +25,7 @@ import { obs } from '@arcward/obs';
 import { CancelledError } from '@arcward/transport';
 import { NEAR_M } from '../frame/camera.ts';
 import { deltaAlong } from '../frame/view.ts';
-import { windowBandPairCount } from '../sky/oneill.ts';
+import { isCappedCylinder, isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import { UploadBudget } from '../terrain/cache.ts';
 import type { TileJobClient } from '../terrain/stream.ts';
 import { packPlantTileWasm, selectPlantTilesWasm } from './wasm.ts';
@@ -74,6 +74,56 @@ export interface PackedTileMeta {
   maxH: number;
   variantMaskLo: number;
   variantMaskHi: number;
+}
+
+const DEFAULT_BANDED_STRIP = { ends: 'caps', bands: 6 } as const;
+
+/**
+ * Number of O'Neill Option B `(land + window)` strip pairs for tree placement and culling.
+ * Handles explicit `bands` (`6` -> `3` pairs, odd `3` -> `3` pairs) as well as defaulted
+ * `ends: 'caps'` + `generator: 'oneill-banded-v1'` specs where `bands` is omitted (`3` pairs).
+ * Returns `0` for open rings and Option A continuous-land cylinders.
+ */
+export function treeOneillBandPairCount(
+  ring:
+    | Pick<RingSpec, 'ends' | 'bands' | 'generator'>
+    | { readonly ends?: unknown; readonly bands?: unknown; readonly generator?: unknown }
+    | null
+    | undefined,
+): number {
+  if (!isCappedCylinder(ring)) return 0;
+  const rawBands = ring && 'bands' in ring ? ring.bands : undefined;
+  if (
+    rawBands === undefined &&
+    ring &&
+    'generator' in ring &&
+    ring.generator === 'oneill-banded-v1'
+  ) {
+    return windowBandPairCount(DEFAULT_BANDED_STRIP);
+  }
+  return windowBandPairCount(ring);
+}
+
+/**
+ * Multi-tile wrap-safe O'Neill Option B glass-bay predicate matching `oneill-banded-v1`
+ * (`absS = pos.ts0 * TILE_BASE_M + pos.s`, wrapped over `ring.circumferenceM`).
+ */
+export function isTreePosInOneillWindow(
+  ring: Pick<RingSpec, 'ends' | 'bands' | 'generator' | 'circumferenceM'> | null | undefined,
+  pos: Pick<RingPos, 'ts0' | 's'>,
+): boolean {
+  const pairs = treeOneillBandPairCount(ring);
+  if (pairs <= 0 || !ring) return false;
+  const C = ring.circumferenceM;
+  if (!Number.isFinite(C) || C <= 0 || !Number.isFinite(pos.ts0) || !Number.isFinite(pos.s)) {
+    return false;
+  }
+  const absS = pos.ts0 * TILE_BASE_M + pos.s;
+  const sNorm = floorMod(absS, C) / C;
+  if (ring.bands === undefined && ring.generator === 'oneill-banded-v1') {
+    return isOneillWindowStrip(DEFAULT_BANDED_STRIP, sNorm);
+  }
+  return isOneillWindowStrip(ring, sNorm);
 }
 
 /** Optional O'Neill Option B window-strip exclusion parameters for `packPlantTile`. */
@@ -456,7 +506,7 @@ export function selectPlantTilesInto(
     return 0;
   }
 
-  const bandPairs = windowBandPairCount(ring);
+  const bandPairs = treeOneillBandPairCount(ring);
   if (bandPairs === 0 && maxDistM <= 1e6 && Number.isFinite(maxDistSq)) {
     const wasmCount = selectPlantTilesWasm(
       {
@@ -546,7 +596,7 @@ export function selectPlantTilesTs(params: PlantSelectParams, scratch: PlantSele
 
   const padM = 36;
   const maxDistSq = maxDistM * maxDistM;
-  const bandPairs = windowBandPairCount(ring);
+  const bandPairs = treeOneillBandPairCount(ring);
 
   let count = 0;
   const visit = (ts: number, tu: number): void => {

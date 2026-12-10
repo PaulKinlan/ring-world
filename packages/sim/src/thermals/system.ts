@@ -249,6 +249,27 @@ function resetRuntimeState(existing: ThermalRuntime, nextRing: World['ring']): v
   existing.lastRing = nextRing;
 }
 
+function clearStalePlayerVelocityOnGlideEnd(world: World, reason: 'touchdown' | 'water'): void {
+  const playerState = getPlayerState(world) as {
+    velS: number;
+    velU: number;
+    velH: number;
+    grounded: boolean;
+  } | null;
+  if (!playerState) return;
+  playerState.velS = 0;
+  playerState.velU = 0;
+  playerState.velH = 0;
+  playerState.grounded = reason === 'touchdown';
+}
+
+function resetGlideFovIfNeeded(world: World, yieldToCraft = false): void {
+  if (yieldToCraft || !world.view) return;
+  if (isTraversalFeelEnabled(world)) {
+    world.view.fovRad = DEFAULT_FOV_RAD;
+  }
+}
+
 /** Ringworld thermal field & MV2 glider system (`order: 125`). */
 export const system: System = {
   name: 'thermals',
@@ -257,7 +278,9 @@ export const system: System = {
     if (!world || typeof world !== 'object') return;
     if (!world.flags?.has(RING_THERMALS_FLAG) || !world.ring || !world.view?.pos) {
       const existing = peekThermalRuntime(world);
+      const wasActive = Boolean(existing?.glider.active);
       if (existing) resetRuntimeState(existing, world.ring ?? null);
+      if (wasActive) resetGlideFovIfNeeded(world, isCraftControllingView(world));
       setGliderControllingView(world, false);
       return;
     }
@@ -273,7 +296,10 @@ export const system: System = {
       ring.widthM <= 0
     ) {
       const existing = peekThermalRuntime(world);
+      const wasActive = Boolean(existing?.glider.active);
       if (existing) resetRuntimeState(existing, null);
+      if (wasActive) resetGlideFovIfNeeded(world, isCraftControllingView(world));
+      setGliderControllingView(world, false);
       return;
     }
 
@@ -300,6 +326,7 @@ export const system: System = {
 
     if (rt.glider.active && (yieldToOther || gliderTeleported)) {
       endGlide(rt, yieldToOther ? 'yield' : 'teleport');
+      resetGlideFovIfNeeded(world, isCraftControllingView(world));
       setGliderControllingView(world, false);
     }
 
@@ -364,10 +391,14 @@ export const system: System = {
 
       if (rt.glider.active && plungedIntoDeepWater(rt.glider.pos, rt.glider.velH, water)) {
         endGlide(rt, 'water');
+        clearStalePlayerVelocityOnGlideEnd(world, 'water');
+        resetGlideFovIfNeeded(world);
       } else if (!rt.glider.active) {
         const reason = touchedDeepWater(rt.glider.pos, water) ? 'water' : 'touchdown';
         rt.wasAirborne = false;
         rt.hasLastEye = false;
+        clearStalePlayerVelocityOnGlideEnd(world, reason);
+        resetGlideFovIfNeeded(world);
         safeObsEvent('thermals.glide.end', { reason });
       }
 
@@ -375,7 +406,7 @@ export const system: System = {
       view.pos.s = rt.glider.pos.s;
       view.pos.u = rt.glider.pos.u;
       view.pos.h = rt.glider.pos.h + EYE_HEIGHT_M;
-      if (feelEnabled) {
+      if (feelEnabled && rt.glider.active) {
         const speedMps = Math.hypot(rt.glider.velS, rt.glider.velU, rt.glider.velH);
         stepDynamicFov(view, speedMps, dtS, feelReducedMotion);
       }
@@ -456,7 +487,7 @@ export const system: System = {
       view.pos.s = rt.glider.pos.s;
       view.pos.u = rt.glider.pos.u;
       view.pos.h = rt.glider.pos.h + EYE_HEIGHT_M;
-      if (feelEnabled) {
+      if (feelEnabled && rt.glider.active) {
         const speedMps = Math.hypot(rt.glider.velS, rt.glider.velU, rt.glider.velH);
         stepDynamicFov(view, speedMps, dtS, feelReducedMotion);
       }
@@ -472,6 +503,8 @@ export const system: System = {
       if (!rt.glider.active) {
         const reason = touchedDeepWater(rt.glider.pos, water) ? 'water' : 'touchdown';
         rt.wasAirborne = false;
+        clearStalePlayerVelocityOnGlideEnd(world, reason);
+        resetGlideFovIfNeeded(world);
         safeObsEvent('thermals.glide.end', { reason });
       }
       return;

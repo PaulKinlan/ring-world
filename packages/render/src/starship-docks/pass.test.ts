@@ -16,14 +16,18 @@ import { discoverPasses, enabledPasses } from '../frame/passes.ts';
 import { isOneillWindowStrip } from '../sky/oneill.ts';
 import { syntheticHeightRaw } from '../terrain/synthetic.ts';
 import { buildStarshipDockMesh } from './mesh.ts';
-import createStarshipDocksPass, {
+import defaultCreateStarshipDocksPass, {
   buildStarshipDocksShaderWgsl,
+  createStarshipDocksPass,
   flag,
+  STARSHIP_DOCKS_HDR_CAP,
+  STARSHIP_DOCKS_SHADER_F16_WGSL,
   STARSHIP_DOCKS_SHADER_WGSL,
   StarshipDocksPass,
 } from './pass.ts';
 import {
   createStarshipDocksPackScratch,
+  isStarshipDockPosInOneillWindow,
   packStarshipDocksInto,
   STARSHIP_DOCK_INSTANCE_BYTES,
   STARSHIP_DOCK_INSTANCE_FLOATS,
@@ -33,6 +37,7 @@ import {
   STARSHIP_DOCKS_MAX_DOCKS,
   STARSHIP_DOCKS_PASS_ORDER,
   type StarshipDocksPackResult,
+  starshipDocksOneillBandPairCount,
   starshipDocksSkipReason,
 } from './placement.ts';
 
@@ -53,6 +58,9 @@ function cylinderRing(): RingSpec {
 
 function makeFakeDevice(opts?: { hasF16?: boolean; throwOnBufferIndex?: number }) {
   const draws: Array<{ indexCount: number; instanceCount: number }> = [];
+  const viewports: Array<[number, number, number, number, number, number]> = [];
+  const scissors: Array<[number, number, number, number]> = [];
+  const shaderCodes: string[] = [];
   let beginPassCount = 0;
   let createdBuffers = 0;
   let destroyedBuffers = 0;
@@ -62,8 +70,12 @@ function makeFakeDevice(opts?: { hasF16?: boolean; throwOnBufferIndex?: number }
     setBindGroup() {},
     setVertexBuffer() {},
     setIndexBuffer() {},
-    setViewport() {},
-    setScissorRect() {},
+    setViewport(x: number, y: number, w: number, h: number, minD: number, maxD: number) {
+      viewports.push([x, y, w, h, minD, maxD]);
+    },
+    setScissorRect(x: number, y: number, w: number, h: number) {
+      scissors.push([x, y, w, h]);
+    },
     drawIndexed(indexCount: number, instanceCount: number) {
       draws.push({ indexCount, instanceCount });
     },
@@ -72,7 +84,10 @@ function makeFakeDevice(opts?: { hasF16?: boolean; throwOnBufferIndex?: number }
 
   const device = {
     features: { has: (f: string) => Boolean(opts?.hasF16 && f === 'shader-f16') },
-    createShaderModule: () => ({}),
+    createShaderModule: (desc: { code: string }) => {
+      shaderCodes.push(desc.code);
+      return {};
+    },
     createBindGroupLayout: () => ({}),
     createPipelineLayout: () => ({}),
     createRenderPipeline: () => ({}),
@@ -104,6 +119,9 @@ function makeFakeDevice(opts?: { hasF16?: boolean; throwOnBufferIndex?: number }
     device,
     encoder,
     draws,
+    viewports,
+    scissors,
+    shaderCodes,
     makePassEncoder,
     get beginPassCount() {
       return beginPassCount;
@@ -483,5 +501,106 @@ describe('StarshipDocksPass (Node)', () => {
       `[starship-docks] CPU pack: ms=${bench.ms.toFixed(4)} normalised=${bench.normalisedMs.toFixed(4)} (factor=${bench.runnerFactor.toFixed(2)})`,
     );
     expect(bench.normalisedMs).toBeLessThan(2.5);
+  });
+
+  it('enforces HDR cap/f16 clamps, defaulted Option B oneill-banded-v1 exclusion, safe bitflags without globals, and standalone dynres viewport', async () => {
+    // 1. WGSL HDR cap + f16 pre-cast clamps + prebuilt F16 export.
+    expect(STARSHIP_DOCKS_HDR_CAP).toBe(8);
+    expect(STARSHIP_DOCKS_SHADER_F16_WGSL).toBe(buildStarshipDocksShaderWgsl(true));
+    expect(STARSHIP_DOCKS_SHADER_WGSL).toContain('fn clampStarshipDockHdr(');
+    expect(STARSHIP_DOCKS_SHADER_WGSL).toContain(
+      'clamp(emissive, vec3<f32>(0.0), vec3<f32>(64.0))',
+    );
+
+    // 2. Defaulted oneill-banded-v1 (omitted bands) -> 3 pairs & multi-tile Option B exclusion.
+    const cylBase = cylinderRing();
+    const defaultedOptionB: RingSpec = {
+      ...cylBase,
+      bands: undefined,
+      generator: 'oneill-banded-v1',
+    };
+    const optionA: RingSpec = { ...cylBase, bands: 1 };
+    expect(starshipDocksOneillBandPairCount(defaultedOptionB)).toBe(3);
+    expect(starshipDocksOneillBandPairCount(optionA)).toBe(0);
+    expect(starshipDocksOneillBandPairCount(debugRing())).toBe(0);
+
+    const pairM = defaultedOptionB.circumferenceM / 3;
+    const landS = pairM * 0.25;
+    const winS = pairM * 0.75;
+    expect(
+      isStarshipDockPosInOneillWindow(defaultedOptionB, {
+        ts0: Math.floor(landS / TILE_BASE_M),
+        s: landS % TILE_BASE_M,
+      }),
+    ).toBe(false);
+    expect(
+      isStarshipDockPosInOneillWindow(defaultedOptionB, {
+        ts0: Math.floor(winS / TILE_BASE_M),
+        s: winS % TILE_BASE_M,
+      }),
+    ).toBe(true);
+
+    // Zero docks placed inside defaulted Option B window strips.
+    const scratch = createStarshipDocksPackScratch();
+    const winCount = packStarshipDocksInto(
+      defaultedOptionB,
+      { ts0: Math.floor(winS / TILE_BASE_M), s: winS % TILE_BASE_M, u: 0, h: 40 },
+      0,
+      1.2,
+      800,
+      scratch,
+      () => 30.0,
+    );
+    expect(winCount).toBe(0);
+
+    // 3. Works without stubbed GPUShaderStage / GPUBufferUsage globals, tracks usingF16, and sizes standalone dynres viewport.
+    vi.unstubAllGlobals();
+    const fake = makeFakeDevice({ hasF16: true });
+    const pass = createStarshipDocksPass({ reducedMotion: true, drawDistanceM: 2_200 });
+    expect(defaultCreateStarshipDocksPass()).toBeInstanceOf(StarshipDocksPass);
+    expect(pass.enabled).toBe(true);
+    expect(pass.reducedMotion).toBe(true);
+    expect(pass.usingF16).toBe(false);
+
+    const ring = debugRing();
+    pass.setGroundSampler(() => 28.0);
+    await pass.init(fake.device, ring);
+    expect(pass.usingF16).toBe(true);
+    expect(pass.usesShaderF16).toBe(true);
+    expect(fake.shaderCodes[0]).toContain('enable f16;');
+
+    const view = emptyViewState();
+    view.s = 140;
+    view.h = 90;
+    view.fovRad = 1.2;
+    const standaloneDynCtx: HifiFrameContext = {
+      device: fake.device,
+      encoder: fake.encoder,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      view,
+      origin: { absS: 0, u: 0, h: 0 },
+      ring,
+      timeS: 12,
+      dtS: 1 / 60,
+      quality: 'high',
+      width: 1920,
+      height: 1080,
+      targets: {
+        internalWidth: 960,
+        internalHeight: 540,
+      } as HifiFrameContext['targets'],
+      prepassRan: true,
+    };
+    pass.encode(standaloneDynCtx);
+    expect(pass.stats.lastCoalesced).toBe(false);
+    expect(pass.stats.lastDrawCalls).toBe(1);
+    expect(fake.viewports).toEqual([[0, 0, 960, 540, 0, 1]]);
+    expect(fake.scissors).toEqual([[0, 0, 960, 540]]);
+
+    pass.destroy();
+    expect(pass.usingF16).toBe(false);
+    expect(pass.usesShaderF16).toBe(false);
   });
 });

@@ -7,10 +7,18 @@ export {
   type GroundedLoreSite,
   groundLoreSitePos,
   isLorePosInOneillOptionBWindow,
+  isLoreRingPosInOneillOptionBWindow,
   LORE_ONEILL_SEAM_MARGIN_PHASE,
   resolveLoreOptionBBandPairs,
   snapLoreAbsSToOneillLandStrip,
 } from './option-b.ts';
+export {
+  type GeneratorLoreProfile,
+  hasCuratedLoreProfile,
+  listGeneratorLoreProfiles,
+  resolveGeneratorLoreProfile,
+  resolveLoreProfileForSpec,
+} from './profiles.ts';
 export {
   type AffectedRingSystem,
   BUILDER_STYLE_FAMILIES,

@@ -8,10 +8,13 @@ import {
   attachBuildingBridge,
   BUILDING_BIOME_HINTS,
   BUILDING_HINT_GENERATORS,
+  BUILDING_HOWTO_HINT,
   BUILDING_V3_CSS,
   BUILDING_V3_STYLE_ID,
   classifyBuildingOptionBStrip,
+  hasCuratedBuildingBiomeHint,
   resolveBuildingBiomeMaterialHint,
+  resolveBuildingPanelKeyAction,
   shouldCloseBuildingOnEscape,
   shouldIgnoreBuildingHotkey,
 } from './boot.ts';
@@ -314,15 +317,19 @@ describe('apps/web/src/building/enclosure (M5 Modular Shelter v2)', () => {
     expect(classifyBuildingOptionBStrip(oneillOptionA, glassPos).anchorLabel).toContain('Option A');
   });
 
-  it('provides curated biome material hints across >= 24 live + upcoming generators plus future fallback (#5185)', () => {
+  it('provides curated 26/26 architectural biome palettes, prototype safety, omitted-generator O’Neill inference & 27+ fallback (#5185, #5486)', () => {
     const live = listWorldGenerators();
-    expect(live.length).toBeGreaterThanOrEqual(24);
-    expect(BUILDING_HINT_GENERATORS.length).toBeGreaterThanOrEqual(26);
+    expect(live.length).toBe(26);
+    expect(BUILDING_HINT_GENERATORS.length).toBe(26);
 
     for (const gen of live) {
+      expect(hasCuratedBuildingBiomeHint(gen.id)).toBe(true);
       const hint = resolveBuildingBiomeMaterialHint({ generator: gen.id });
       expect(hint.generator).toBe(gen.id);
       expect(hint.biomeName.length).toBeGreaterThan(2);
+      expect(hint.paletteName.length).toBeGreaterThan(4);
+      expect(hint.starterKit.length).toBe(3);
+      expect([0, 90, 180, 270]).toContain(hint.recommendedYawDeg);
       expect(hint.materialHint.length).toBeGreaterThan(12);
     }
 
@@ -335,65 +342,207 @@ describe('apps/web/src/building/enclosure (M5 Modular Shelter v2)', () => {
       'redwood-calderas-v1',
       'oneill-banded-v1',
     ]) {
-      expect(BUILDING_BIOME_HINTS[slug]).toBeDefined();
+      expect(Object.hasOwn(BUILDING_BIOME_HINTS, slug)).toBe(true);
     }
 
+    // Prototype-pollution safety: inherited Object.prototype keys never match curated table.
+    for (const protoKey of ['toString', 'constructor', '__proto__', 'valueOf']) {
+      expect(hasCuratedBuildingBiomeHint(protoKey)).toBe(false);
+      const fallback = resolveBuildingBiomeMaterialHint({ generator: protoKey });
+      expect(fallback.generator).toBe(protoKey);
+      expect(fallback.recommendedPart).toBe('stone-wall');
+    }
+
+    // Omitted-generator closed O'Neill cylinder inference (Option B vs Option A).
+    expect(
+      resolveBuildingBiomeMaterialHint({ generator: undefined, ends: 'caps', bands: 6 }).generator,
+    ).toBe('oneill-banded-v1');
+    expect(
+      resolveBuildingBiomeMaterialHint({ generator: undefined, ends: 'caps', bands: 1 }).generator,
+    ).toBe('oneill-habitat-v1');
+
+    // Deterministic future 27+ generator fallback.
     const future = resolveBuildingBiomeMaterialHint({ generator: 'amber-glacier-v9' });
     expect(future.generator).toBe('amber-glacier-v9');
     expect(future.biomeName).toBe('Amber Glacier');
+    expect(future.paletteName).toBe('Amber Glacier Field Kit');
+    expect(future.starterKit.length).toBe(3);
     expect(future.materialHint).toContain('Amber Glacier');
   });
 
-  it('guards Shift+B with body.aw-clean, NO_ACTIVE_DOC Escape, and forced-colors CSS hygiene (#5185)', () => {
+  it('resolves tactile open-panel keyboard actions (B/R/[/]/Ctrl+Z/Backspace), LIFO undo, biome preset, and CSS hygiene (#5185, #5486)', () => {
     const cleanBodyDoc = new MockDoc();
     cleanBodyDoc.body = { classList: { contains: (cls: string) => cls === 'aw-clean' } };
+    const normalDoc = new MockDoc();
 
-    const shiftB = {
-      code: 'KeyB',
-      key: 'B',
-      shiftKey: true,
-      ctrlKey: false,
-      metaKey: false,
-      altKey: false,
-      repeat: false,
-      defaultPrevented: false,
-      isComposing: false,
-      keyCode: 66,
-      target: null,
-    } as unknown as KeyboardEvent;
+    const mkKey = (over: Record<string, unknown> = {}) =>
+      ({
+        code: 'KeyB',
+        key: 'b',
+        shiftKey: false,
+        ctrlKey: false,
+        metaKey: false,
+        altKey: false,
+        repeat: false,
+        defaultPrevented: false,
+        isComposing: false,
+        keyCode: 66,
+        target: null,
+        ...over,
+      }) as unknown as KeyboardEvent;
 
-    expect(shouldIgnoreBuildingHotkey(shiftB, new MockDoc() as unknown as Document)).toBe(false);
+    const shiftB = mkKey({ shiftKey: true, key: 'B' });
+    expect(shouldIgnoreBuildingHotkey(shiftB, normalDoc as unknown as Document)).toBe(false);
     expect(shouldIgnoreBuildingHotkey(shiftB, cleanBodyDoc as unknown as Document)).toBe(true);
     expect(
       shouldIgnoreBuildingHotkey(
-        { ...shiftB, keyCode: 229 } as unknown as KeyboardEvent,
-        new MockDoc() as unknown as Document,
+        mkKey({ shiftKey: true, keyCode: 229 }),
+        normalDoc as unknown as Document,
       ),
     ).toBe(true);
 
-    // NO_ACTIVE_DOC editable guard on Escape
-    const escInput = {
-      code: 'Escape',
-      key: 'Escape',
-      shiftKey: false,
-      ctrlKey: false,
-      metaKey: false,
-      altKey: false,
-      repeat: false,
-      defaultPrevented: false,
-      isComposing: false,
-      keyCode: 27,
-      target: { tagName: 'INPUT', type: 'text' },
-    } as unknown as KeyboardEvent;
-    expect(shouldCloseBuildingOnEscape(escInput, new MockDoc() as unknown as Document)).toBe(false);
+    // Open-panel actions: B place, R rotate, [ / ] cycle, Ctrl/Cmd+Z or Backspace undo.
+    expect(
+      resolveBuildingPanelKeyAction(mkKey({ code: 'KeyB' }), normalDoc as unknown as Document),
+    ).toBe('place');
+    expect(
+      resolveBuildingPanelKeyAction(mkKey({ code: 'KeyR' }), normalDoc as unknown as Document),
+    ).toBe('rotate');
+    expect(
+      resolveBuildingPanelKeyAction(
+        mkKey({ code: 'BracketLeft' }),
+        normalDoc as unknown as Document,
+      ),
+    ).toBe('prev-part');
+    expect(
+      resolveBuildingPanelKeyAction(
+        mkKey({ code: 'BracketRight' }),
+        normalDoc as unknown as Document,
+      ),
+    ).toBe('next-part');
+    expect(
+      resolveBuildingPanelKeyAction(
+        mkKey({ code: 'KeyZ', ctrlKey: true }),
+        normalDoc as unknown as Document,
+      ),
+    ).toBe('undo');
+    expect(
+      resolveBuildingPanelKeyAction(
+        mkKey({ code: 'KeyZ', metaKey: true }),
+        normalDoc as unknown as Document,
+      ),
+    ).toBe('undo');
+    expect(
+      resolveBuildingPanelKeyAction(mkKey({ code: 'Backspace' }), normalDoc as unknown as Document),
+    ).toBe('undo');
 
-    // CSS hygiene: zero !important, 4-selector Clean View, forced-colors Canvas/CanvasText/Highlight
+    // Guarded against Clean View, IME 229, shadow-DOM editable target, and Shift+R.
+    expect(
+      resolveBuildingPanelKeyAction(mkKey({ code: 'KeyB' }), cleanBodyDoc as unknown as Document),
+    ).toBeNull();
+    expect(
+      resolveBuildingPanelKeyAction(
+        mkKey({ code: 'KeyR', isComposing: true }),
+        normalDoc as unknown as Document,
+      ),
+    ).toBeNull();
+    expect(
+      resolveBuildingPanelKeyAction(
+        mkKey({ code: 'KeyR', shiftKey: true }),
+        normalDoc as unknown as Document,
+      ),
+    ).toBeNull();
+    expect(
+      resolveBuildingPanelKeyAction(
+        mkKey({ code: 'KeyB', composedPath: () => [{ tagName: 'INPUT', type: 'text' }] }),
+        normalDoc as unknown as Document,
+      ),
+    ).toBeNull();
+
+    // NO_ACTIVE_DOC editable guard on Escape (including composedPath shadow-DOM inputs).
+    expect(
+      shouldCloseBuildingOnEscape(
+        mkKey({
+          code: 'Escape',
+          key: 'Escape',
+          keyCode: 27,
+          target: { tagName: 'INPUT', type: 'text' },
+        }),
+        normalDoc as unknown as Document,
+      ),
+    ).toBe(false);
+    expect(
+      shouldCloseBuildingOnEscape(
+        mkKey({
+          code: 'Escape',
+          key: 'Escape',
+          keyCode: 27,
+          composedPath: () => [{ tagName: 'TEXTAREA' }],
+        }),
+        normalDoc as unknown as Document,
+      ),
+    ).toBe(false);
+
+    // Bridge integration: unshifted B ignored when panel closed, active when open; R / ] / Ctrl+Z / applyBiomePreset work.
+    const doc = new MockDoc();
+    const spec: RingSpec = {
+      ...ringSpecFromName('amber-reach').spec,
+      generator: 'redwood-calderas-v1',
+    };
+    const pos: RingPos = { ts0: 0, s: 20, u: 4, h: 10 };
+    const app = {
+      spec,
+      readLiveView: () => ({ tick: 1, pos, look: [0, 0] as const }),
+      readCurrentView: () => ({ pos, look: [0, 0] as const, timeS: 0, mode: 'walk' as const }),
+      onRingChange: () => () => {},
+    } as unknown as App;
+    const hudEvents: BuildingHudDetail[] = [];
+    doc.addEventListener('arcward:building', (ev) => {
+      hudEvents.push((ev as CustomEvent<BuildingHudDetail>).detail);
+    });
+    const ctrl = attachBuildingBridge(app, {
+      doc: doc as unknown as Document,
+      win: doc as unknown as Window,
+      store: makeMemoryStore(),
+      enableAudio: false,
+      storage: null,
+    });
+    // Closed panel: pressing unshifted B does NOT place a part (passes through to cairns/share).
+    doc.dispatchEvent(Object.assign(new Event('keydown'), { code: 'KeyB', key: 'b' }));
+    expect(ctrl.getState().count).toBe(0);
+
+    // Open panel -> apply biome preset (redwood-calderas-v1 -> timber-beam), press R, press B, press Ctrl+Z.
+    ctrl.setPanelOpen(true);
+    expect(ctrl.applyBiomePreset()).toBe('timber-beam');
+    expect(hudEvents.at(-1)?.selectedPart).toBe('timber-beam');
+    doc.dispatchEvent(Object.assign(new Event('keydown'), { code: 'KeyR', key: 'r' }));
+    expect(hudEvents.at(-1)?.yawDeg).toBe(90);
+    doc.dispatchEvent(Object.assign(new Event('keydown'), { code: 'BracketRight', key: ']' }));
+    expect(hudEvents.at(-1)?.selectedPart).toBe('stone-wall');
+    doc.dispatchEvent(Object.assign(new Event('keydown'), { code: 'BracketLeft', key: '[' }));
+    expect(hudEvents.at(-1)?.selectedPart).toBe('timber-beam');
+    doc.dispatchEvent(Object.assign(new Event('keydown'), { code: 'KeyB', key: 'b' }));
+    expect(ctrl.getState().count).toBe(1);
+    doc.dispatchEvent(
+      Object.assign(new Event('keydown'), { code: 'KeyZ', key: 'z', ctrlKey: true }),
+    );
+    expect(ctrl.getState().count).toBe(0);
+    expect(hudEvents.at(-1)?.statusMessage).toContain('Undid');
+    ctrl.stop();
+
+    // Onboarding & CSS hygiene: zero !important, 4-selector Clean View, mobile clamp, reduced-motion, forced-colors.
+    expect(BUILDING_HOWTO_HINT).toContain('Esc');
     expect(BUILDING_V3_STYLE_ID).toBe('aw-building-v3-styles');
     expect(BUILDING_V3_CSS).not.toContain('!important');
     expect(BUILDING_V3_CSS).toContain('html.aw-clean');
     expect(BUILDING_V3_CSS).toContain('body.aw-clean');
+    expect(BUILDING_V3_CSS).toContain('.aw-ui.aw-clean');
+    expect(BUILDING_V3_CSS).toContain('body:has(.aw-ui.aw-clean)');
+    expect(BUILDING_V3_CSS).toContain('@media (max-width: 640px)');
+    expect(BUILDING_V3_CSS).toContain('@media (prefers-reduced-motion: reduce)');
     expect(BUILDING_V3_CSS).toContain('@media (forced-colors: active)');
     expect(BUILDING_V3_CSS).toContain('CanvasText');
+    expect(BUILDING_V3_CSS).toContain('ButtonFace');
     expect(BUILDING_V3_CSS).toContain('Highlight');
   });
 });

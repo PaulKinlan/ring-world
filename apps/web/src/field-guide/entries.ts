@@ -374,11 +374,38 @@ export const FIELD_GUIDE_BIOME_PROFILES: readonly FieldGuideBiomeProfile[] = Obj
     elevationZones:
       'Rift lakes (-12..0 m) · Basalt benches (30–240 m) · Obsidian escarpments (260–680 m)',
   },
+  {
+    id: 'bioluminescent-fjords-v1',
+    name: 'Bioluminescent Fjords',
+    geology:
+      'Glacier-carved dark gneiss sea cliffs, submerged deep-water troughs & glowing shoreline coves.',
+    floraAndPhenomena:
+      'Nocturnal dinoflagellate surf glow, aurora reflections, sea-cave echo & cold katabatic winds.',
+    elevationZones:
+      'Glowing inlets (-28..0 m) · Basalt ledges (10–140 m) · Ice-scoured ridges (150–640 m)',
+  },
+  {
+    id: 'redwood-calderas-v1',
+    name: 'Redwood Calderas',
+    geology:
+      'Ancient sunken volcanic caldera rim filled with deep humus benches, mist basins & basalt springs.',
+    floraAndPhenomena:
+      'Towering coastal redwoods, drifting canopy mist, sunbeam cathedral shafts & humid forest chorus.',
+    elevationZones:
+      'Caldera springs (-10..0 m) · Redwood benches (12–190 m) · Caldera rim walls (220–720 m)',
+  },
 ]);
 
 const BIOME_PROFILE_MAP = new Map<string, FieldGuideBiomeProfile>(
   FIELD_GUIDE_BIOME_PROFILES.map((p) => [p.id, p]),
 );
+
+/** True when `rawId` has a bespoke curated ecology profile (Map-backed, prototype-safe). */
+export function hasCuratedFieldGuideBiomeProfile(rawId: unknown): boolean {
+  if (typeof rawId !== 'string') return false;
+  const clean = rawId.trim().toLowerCase();
+  return clean.length > 0 && BIOME_PROFILE_MAP.has(clean);
+}
 
 /** Filters biome ecology profiles by case-insensitive substring across id, name, geology, flora & zones. */
 export function filterFieldGuideBiomeProfiles(
@@ -439,9 +466,10 @@ export function resolveFieldGuideStrip(
     return { kind: 'continuous', index: 0, total: 0, label: 'Continuous Land', isOptionB: false };
   }
   const hasExplicitBands = typeof spec.bands === 'number' && Number.isFinite(spec.bands);
+  const gen = typeof spec.generator === 'string' ? spec.generator.trim().toLowerCase() : '';
   const rawBands = hasExplicitBands
     ? Math.floor(spec.bands as number)
-    : spec.generator === 'oneill-banded-v1'
+    : gen === 'oneill-banded-v1'
       ? 6
       : 1;
   if (rawBands < 2 || !Number.isFinite(spec.circumferenceM) || spec.circumferenceM <= 0) {

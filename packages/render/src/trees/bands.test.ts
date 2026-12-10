@@ -1,6 +1,11 @@
 // CPU unit tests for tree LOD band selection, rank-sorted prefix thinning, and cover-preserving cross-fades.
 import { describe, expect, it } from 'vitest';
 import {
+  AGL_ASCEND_ALPHA,
+  AGL_ASCEND_SNAP_M,
+  AGL_DESCEND_ALPHA,
+  AGL_DESCEND_SNAP_M,
+  advanceSmoothedAglM,
   altitudeBandFactor,
   BAND_FADE_FRACTION,
   evaluateTreeBands,
@@ -232,5 +237,26 @@ describe('evaluateTreeBands cross-fade and area conservation', () => {
     const midFadeDist = 0.5 * (fly.impostorFadeStartM + fly.impostorEndM);
     expect(evaluateTreeBands(midFadeDist, 0.05, fly).impostorWeight).toBeCloseTo(0.5, 5);
     expect(evaluateTreeBands(fly.impostorEndM, 0.05, fly).impostorWeight).toBe(0);
+  });
+
+  it('smooths camera AGL with asymmetric hysteresis so flying over ridges, valleys, or lakes never snaps canopies', () => {
+    // First frame initializes directly, clamping negative / NaN to 0.
+    expect(advanceSmoothedAglM(0, false, 180)).toBe(180);
+    expect(advanceSmoothedAglM(100, false, Number.NaN)).toBe(0);
+    expect(advanceSmoothedAglM(100, false, -20)).toBe(0);
+
+    // Moderate ascent (<= AGL_ASCEND_SNAP_M) climbs smoothly via AGL_ASCEND_ALPHA.
+    expect(advanceSmoothedAglM(100, true, 200)).toBeCloseTo(100 + 100 * AGL_ASCEND_ALPHA, 6);
+    // Large upward teleport (> AGL_ASCEND_SNAP_M) snaps immediately so aerial forests appear right away.
+    expect(advanceSmoothedAglM(0, true, AGL_ASCEND_SNAP_M + 50)).toBe(AGL_ASCEND_SNAP_M + 50);
+
+    // Moderate downward drop (e.g. crossing a 220 m ridge or valley floor, <= AGL_DESCEND_SNAP_M)
+    // settles gently via AGL_DESCEND_ALPHA rather than collapsing draw distance in 1 frame.
+    const descended = advanceSmoothedAglM(300, true, 80);
+    expect(descended).toBeCloseTo(300 + (80 - 300) * AGL_DESCEND_ALPHA, 6);
+    expect(descended).toBeGreaterThan(280);
+
+    // Massive downward teleport (> AGL_DESCEND_SNAP_M) snaps cleanly.
+    expect(advanceSmoothedAglM(AGL_DESCEND_SNAP_M + 100, true, 0)).toBe(0);
   });
 });
