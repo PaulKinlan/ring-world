@@ -13,14 +13,14 @@
 //   pnpm check --browser=all   browser tests in every affected package
 //   pnpm check --browser=none  Node tests only
 //
-// Slow test files: a test file not listed in slow-tests.json that takes over
-// SLOW_FILE_LIMIT_S fails the check; the listed ones are printed so they get faster.
+// At the end it prints the slowest test files, so whoever touches one can make it faster.
+// Wall-clock time depends on the machine and its load, so it never fails the check
+// (AGENTS.md rule 9).
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-export const SLOW_FILE_LIMIT_S = 20;
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '../../..');
 const WORKSPACE_DIRS = ['packages', 'apps', 'tools'];
 // A change to one of these can affect every package, so every package's Node tests run.
@@ -127,6 +127,9 @@ function main() {
   const scope = base ? ['--affected'] : [];
   const turbo = ['exec', 'turbo', 'run'];
   const quiet = ['--output-logs=new-only'];
+  // Each package's Vitest already uses every core; running many packages at once on top
+  // of that oversubscribes the machine and tests time out. Half the cores is faster.
+  const tests = [...quiet, '--concurrency=50%'];
 
   let ok = run('repo checks', 'node', ['tools/check/src/cli.ts']).ok;
   ok =
@@ -136,7 +139,7 @@ function main() {
   const outputs: string[] = [];
   if (browser === 'all' || !base) {
     const nodeOnly = browser === 'none' ? { ARCWARD_NODE_ONLY: '1' } : {};
-    const r = run('tests', 'pnpm', [...turbo, 'test', ...scope, ...quiet], { ...env, ...nodeOnly });
+    const r = run('tests', 'pnpm', [...turbo, 'test', ...scope, ...tests], { ...env, ...nodeOnly });
     ok = r.ok && ok;
     outputs.push(r.output);
   } else {
@@ -154,7 +157,7 @@ function main() {
       const r = run(
         'tests with browser (changed packages)',
         'pnpm',
-        [...turbo, 'test', ...filters, ...quiet],
+        [...turbo, 'test', ...filters, ...tests],
         env,
       );
       ok = r.ok && ok;
@@ -169,7 +172,7 @@ function main() {
         'test',
         rootChanged ? '--filter=*' : `--filter=...[${base}]`,
         ...exclude,
-        ...quiet,
+        ...tests,
       ],
       { ...env, ARCWARD_NODE_ONLY: '1' },
     );
@@ -177,24 +180,12 @@ function main() {
     outputs.push(r.output);
   }
 
-  const allowed = new Set<string>(
-    JSON.parse(readFileSync(join(ROOT, 'tools/check/slow-tests.json'), 'utf8')).files,
-  );
   const times = outputs.flatMap(parseFileTimes).sort((a, b) => b.seconds - a.seconds);
-  const tooSlow = times.filter(
-    (t) => t.seconds > SLOW_FILE_LIMIT_S && !allowed.has(`${t.pkg}/${t.file}`),
-  );
   if (times.length > 0) {
-    console.log('\nSlowest test files this run:');
+    console.log('\nSlowest test files this run (if you touch one, make it faster):');
     for (const t of times.slice(0, 8))
       console.log(`  ${t.seconds.toFixed(1)} s  ${t.pkg} ${t.file}`);
   }
-  for (const t of tooSlow) {
-    console.error(
-      `✗ ${t.pkg} ${t.file} took ${t.seconds.toFixed(1)} s (limit ${SLOW_FILE_LIMIT_S} s): make it faster or split it.`,
-    );
-  }
-  ok = tooSlow.length === 0 && ok;
 
   const total = (performance.now() - start) / 1000;
   const head = git(['rev-parse', '--short', 'HEAD']);
