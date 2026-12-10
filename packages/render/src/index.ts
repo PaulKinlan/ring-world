@@ -1,6 +1,30 @@
 // @arcward/render: WebGPU in the render worker: device, frame loop, passes (sky, terrain, atmosphere, debug).
 // Public entry point. Other packages may import only from here.
 export {
+  ARTIFACTS_SHADER_F16_WGSL,
+  ARTIFACTS_SHADER_WGSL,
+  ArtifactsPass,
+  type ArtifactsPassOptions,
+  type ArtifactsPassStats,
+  buildArtifactsShaderWgsl,
+  createArtifactsPass,
+} from './artifacts/pass.ts';
+export {
+  ARTIFACT_DRAW_DISTANCE_M,
+  ARTIFACT_FADE_START_M,
+  ARTIFACT_MATERIALS,
+  ARTIFACT_SCALES,
+  ARTIFACT_VISUAL_KINDS,
+  ARTIFACTS_HDR_CAP,
+  ARTIFACTS_PASS_ORDER,
+  type ArtifactMaterial,
+  type ArtifactRenderItem,
+  type ArtifactScale,
+  type ArtifactVisualKind,
+  MAX_VISIBLE_ARTIFACTS,
+  PHYSICAL_ARTIFACTS_FLAG,
+} from './artifacts/types.ts';
+export {
   BUILDERS_GATE_SHADER_F16_WGSL,
   BUILDERS_GATE_SHADER_WGSL,
   BuildersGatePass,
@@ -136,6 +160,25 @@ export {
 } from './rim-wall-plumes/types.ts';
 export * from './shadow-squares/public.ts';
 export {
+  buildShelterHearthShaderWgsl,
+  createShelterHearthPass,
+  SHELTER_HEARTH_SHADER_F16_WGSL,
+  SHELTER_HEARTH_SHADER_WGSL,
+  type ShelterHearthDebugOverride,
+  ShelterHearthPass,
+  type ShelterHearthPassOptions,
+} from './shelter-hearth/pass.ts';
+export {
+  SHELTER_HEARTH_FLAG,
+  SHELTER_HEARTH_HDR_CAP,
+  SHELTER_HEARTH_PASS_ORDER,
+  type ShelterHearthHeightSampler,
+  type ShelterHearthPackOptions,
+  type ShelterHearthPassStats,
+  type ShelterHearthSkipReason,
+  type ShelterHearthSource,
+} from './shelter-hearth/types.ts';
+export {
   type BuildOneillCylinderOptions,
   buildOneillCylinderRingSpec,
   type EndCapHit,
@@ -153,6 +196,23 @@ export {
   SKY_ENDCAP_SENTINEL,
   windowBandPairCount,
 } from './sky/oneill.ts';
+export {
+  buildSubsunGlitterShaderWgsl,
+  createSubsunGlitterPass,
+  SUBSUN_GLITTER_SHADER_F16_WGSL,
+  SUBSUN_GLITTER_SHADER_WGSL,
+  SubsunGlitterPass,
+  type SubsunGlitterPassOptions,
+} from './subsun-glitter/pass.ts';
+export {
+  SUBSUN_GLITTER_FLAG,
+  SUBSUN_GLITTER_HDR_CAP,
+  SUBSUN_GLITTER_PASS_ORDER,
+  type SubsunGlitterDebugOverride,
+  type SubsunGlitterHabitatMode,
+  type SubsunGlitterPassStats,
+  type SubsunGlitterSkipReason,
+} from './subsun-glitter/types.ts';
 export type { TileSlot } from './terrain/cache.ts';
 export type { TerrainTileSource } from './terrain/pass.ts';
 export { type RenderWorker, type RenderWorkerHooks, startRenderWorker } from './worker.ts';
