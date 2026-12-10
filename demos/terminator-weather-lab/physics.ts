@@ -77,16 +77,40 @@ function finiteOr(v: number | undefined, fallback: number): number {
   return typeof v === 'number' && Number.isFinite(v) ? v : fallback;
 }
 
+function isPlainRecord(raw: unknown): raw is Record<string, unknown> {
+  return typeof raw === 'object' && raw !== null && !Array.isArray(raw);
+}
+
+function ownProp(obj: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
+
+function resolveLabRingId(rawId: unknown): LabRingId {
+  return typeof rawId === 'string' && Object.hasOwn(LAB_RINGS, rawId)
+    ? (rawId as LabRingId)
+    : 'great';
+}
+
 /**
  * Evaluates Ringworld shadow-square terminator temperature drop & storm-shear wave
  * across the ring using the 535 B WASM kernel or exact TypeScript parity fallback.
  */
 export function runTerminatorWeather(input: TerminatorLabInput): TerminatorLabResult {
-  const ring = LAB_RINGS[input.ringId] ?? LAB_RINGS.great;
-  const squareCount = Math.trunc(clamp(finiteOr(input.squareCount, ring.defaultSquares), 1, 40));
-  const thermalInertia = normZero(clamp(finiteOr(input.thermalInertia, 0.35), 0.05, 1.0));
-  const dayFrac = normZero(clamp(finiteOr(input.dayFrac, 0), 0, 1));
-  const n = Math.trunc(clamp(finiteOr(input.sampleCount, 128), 8, 8192));
+  const safeInput = isPlainRecord(input) ? input : {};
+  const ringId = resolveLabRingId(ownProp(safeInput, 'ringId'));
+  const ring = LAB_RINGS[ringId];
+  const squareCount = Math.trunc(
+    clamp(finiteOr(ownProp(safeInput, 'squareCount') as number | undefined, ring.defaultSquares), 1, 40),
+  );
+  const thermalInertia = normZero(
+    clamp(finiteOr(ownProp(safeInput, 'thermalInertia') as number | undefined, 0.35), 0.05, 1.0),
+  );
+  const dayFrac = normZero(
+    clamp(finiteOr(ownProp(safeInput, 'dayFrac') as number | undefined, 0), 0, 1),
+  );
+  const n = Math.trunc(
+    clamp(finiteOr(ownProp(safeInput, 'sampleCount') as number | undefined, 128), 8, 8192),
+  );
 
   const spinVelocityMps = normZero(dsqrt(ring.gravityG * EARTH_G_MS2 * ring.radiusM));
   // Mild orbital modulation factor via @arcward/detmath
@@ -95,7 +119,7 @@ export function runTerminatorWeather(input: TerminatorLabInput): TerminatorLabRe
 
   const tempsC = new Float64Array(n);
   const shearsMps = new Float64Array(n);
-  const reqEngine: ComputeEngine = input.engine === 'ts' ? 'ts' : 'wasm';
+  const reqEngine: ComputeEngine = ownProp(safeInput, 'engine') === 'ts' ? 'ts' : 'wasm';
 
   let engineUsed: ComputeEngine = 'ts';
   if (reqEngine === 'wasm') {
@@ -134,7 +158,7 @@ export function runTerminatorWeather(input: TerminatorLabInput): TerminatorLabRe
   }
 
   return {
-    ringId: input.ringId in LAB_RINGS ? input.ringId : 'great',
+    ringId,
     ringLabel: ring.label,
     radiusM: ring.radiusM,
     spinVelocityMps,

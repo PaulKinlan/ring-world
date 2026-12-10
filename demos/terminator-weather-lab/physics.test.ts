@@ -3,14 +3,22 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { measureBudget } from '../../packages/perfkit/src/index.ts';
-import { mountTerminatorWeatherLab } from './main.ts';
-import { normZero, runTerminatorWeather } from './physics.ts';
+import { mountTerminatorWeatherLab, renderTerminatorChartSvg } from './main.ts';
+import {
+  type LabRingId,
+  type TerminatorLabInput,
+  type TerminatorLabResult,
+  normZero,
+  runTerminatorWeather,
+} from './physics.ts';
 import {
   TERMINATOR_WASM_B64,
   TERMINATOR_WASM_BYTES,
   decodeBase64Bytes,
   isTerminatorWasmAvailable,
   setForceTsTerminator,
+  stepTerminatorFieldTs,
+  stepTerminatorFieldWasm,
 } from './wasm.ts';
 
 describe('terminator-weather-lab WAT/WASM & physics', () => {
@@ -154,6 +162,87 @@ describe('terminator-weather-lab WAT/WASM & physics', () => {
     expect(host.children.length).toBe(3);
     expect(nodes.some((n) => n.ns === 'http://www.w3.org/2000/svg')).toBe(true);
     dispose();
+    dispose();
     expect(host.children.length).toBe(0);
+
+    const noop = mountTerminatorWeatherLab(
+      null as unknown as HTMLElement,
+      null as unknown as Document,
+    );
+    expect(() => noop()).not.toThrow();
+  });
+
+  it('guards prototype-polluted ringId, nullish/non-finite kernel inputs, and non-finite SVG paths', () => {
+    const protoRes = runTerminatorWeather({
+      ringId: 'toString' as LabRingId,
+      squareCount: 10,
+      thermalInertia: 0.35,
+      sampleCount: 32,
+    });
+    expect(protoRes.ringId).toBe('great');
+    expect(protoRes.ringLabel).toBe('Great Ring');
+
+    const nullRes = runTerminatorWeather(null as unknown as TerminatorLabInput);
+    expect(nullRes.ringId).toBe('great');
+
+    expect(decodeBase64Bytes(null as unknown as string).length).toBe(0);
+    expect(
+      stepTerminatorFieldWasm(
+        Number.NaN,
+        0,
+        2,
+        0.5,
+        0.35,
+        10,
+        new Float64Array(4),
+        new Float64Array(4),
+      ),
+    ).toBe('ts');
+    expect(
+      stepTerminatorFieldWasm(
+        4,
+        0,
+        2,
+        0.5,
+        0.35,
+        10,
+        null as unknown as Float64Array,
+        new Float64Array(4),
+      ),
+    ).toBe('ts');
+    const outT = new Float64Array(4);
+    const outS = new Float64Array(4);
+    stepTerminatorFieldTs(4, Number.NaN, Number.NaN, Number.NaN, Number.NaN, Number.NaN, outT, outS);
+    for (let i = 0; i < 4; i += 1) {
+      expect(Number.isFinite(outT[i])).toBe(true);
+      expect(Number.isFinite(outS[i])).toBe(true);
+    }
+
+    const pathD: string[] = [];
+    const fakeDoc = {
+      createElementNS: (_ns: string, tag: string) => ({
+        tagName: tag.toUpperCase(),
+        children: [] as unknown[],
+        setAttribute(k: string, v: string) {
+          if (tag === 'path' && k === 'd') pathD.push(v);
+        },
+        appendChild(c: unknown) {
+          this.children.push(c);
+          return c;
+        },
+      }),
+    };
+    const badRes = {
+      ...protoRes,
+      peakShearMps: Number.NaN,
+      tempsC: new Float64Array([Number.NaN, Number.POSITIVE_INFINITY]),
+      shearsMps: new Float64Array([Number.NaN, Number.NEGATIVE_INFINITY]),
+    } as unknown as TerminatorLabResult;
+    renderTerminatorChartSvg(fakeDoc as unknown as Document, badRes);
+    expect(pathD.length).toBe(2);
+    for (const d of pathD) {
+      expect(d).not.toContain('NaN');
+      expect(d).not.toContain('Infinity');
+    }
   });
 });
