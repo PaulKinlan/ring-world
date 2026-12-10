@@ -2,8 +2,8 @@
 // order 319 = PASS_ORDER.clouds + 9). Zero per-frame heap allocations on warm frames (cached per
 // 18 m camera cell; wrap-safe across s = 0 / C via `floorMod`/`wrapDeltaS`), strictly excludes
 // ocean, bare high snow, high altitude (> 110 m AGL), and O'Neill Option B glass window strips.
-import { floorMod, PASS_ORDER, type RingSpec, TILE_BASE_M } from '@arcward/core';
-import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
+import { floorMod, PASS_ORDER, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
+import { windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightAt } from '../terrain/synthetic.ts';
 
 /** Feature flag gating wind-swept forest blossom petals & golden leaf drift. */
@@ -43,6 +43,9 @@ export const BLOSSOM_DRIFT_MIN_AIR_DENSITY = 0.02;
 /** Fixed simulation timestamp (s) used when `prefers-reduced-motion` is active. */
 export const BLOSSOM_DRIFT_FROZEN_TIME_S = 19.75;
 
+/** WCAG-calm HDR per-channel ceiling (`<= 0.85`). */
+export const BLOSSOM_DRIFT_HDR_CAP = 0.85;
+
 /** Extra mullion margin on O'Neill Option B window strips (fraction of circumferential period). */
 const ONEILL_WINDOW_MARGIN_FRAC = 0.015;
 
@@ -62,6 +65,8 @@ export interface BlossomDriftPassStats {
   lastDaylight: number;
   lastSkippedReason: BlossomDriftSkipReason;
   lastBindGroupRebuilds: number;
+  lastUsedF16: boolean;
+  lastUploadedBytes: number;
 }
 
 /** Injectable terrain height sampler `(ring, absS, u) -> heightM` (zero allocations). */
@@ -121,20 +126,63 @@ export function computeBlossomCeilingM(ring: RingSpec): number {
 }
 
 /**
+ * Returns the number of O'Neill Option B alternating `(land + window)` strip pairs for `ring`:
+ * explicit `bands >= 2` (even or odd) via `windowBandPairCount`, or `3` for defaulted capped
+ * `oneill-banded-v1` cylinders with omitted/non-finite `bands`; `0` for Option A (`bands <= 1`)
+ * or open rings.
+ */
+export function blossomDriftOneillBandPairCount(ring: RingSpec): number {
+  if (ring?.ends !== 'caps') return 0;
+  const explicit = windowBandPairCount(ring);
+  if (explicit > 0) return explicit;
+  const gen = (ring.generator ?? '').trim().toLowerCase();
+  if (gen === 'oneill-banded-v1' && (ring.bands === undefined || !Number.isFinite(ring.bands))) {
+    return 3;
+  }
+  return 0;
+}
+
+function isWindowStripPhase(sNorm: number, pairs: number): boolean {
+  const f = floorMod(sNorm, 1);
+  return floorMod(f * pairs, 1) >= 0.5;
+}
+
+/**
  * Returns true if circumferential position `absSM` lies inside (or within the mullion margin of)
- * a transparent O'Neill Option B glass window strip (`bands >= 2`).
+ * a transparent O'Neill Option B glass window strip (`ends === 'caps'` with explicit `bands >= 2`
+ * or defaulted `oneill-banded-v1`).
  */
 export function isBlossomInOneillWindow(ring: RingSpec, absSM: number): boolean {
-  if (windowBandPairCount(ring) <= 0) return false;
+  const pairs = blossomDriftOneillBandPairCount(ring);
+  if (pairs <= 0 || !Number.isFinite(absSM)) return false;
   const C = ring.circumferenceM;
   if (!Number.isFinite(C) || C <= 0) return false;
   const sNorm = floorMod(absSM, C) / C;
-  const margin = ONEILL_WINDOW_MARGIN_FRAC / windowBandPairCount(ring);
+  const margin = ONEILL_WINDOW_MARGIN_FRAC / pairs;
   return (
-    isOneillWindowStrip(ring, sNorm) ||
-    isOneillWindowStrip(ring, floorMod(sNorm - margin, 1)) ||
-    isOneillWindowStrip(ring, floorMod(sNorm + margin, 1))
+    isWindowStripPhase(sNorm, pairs) ||
+    isWindowStripPhase(floorMod(sNorm - margin, 1), pairs) ||
+    isWindowStripPhase(floorMod(sNorm + margin, 1), pairs)
   );
+}
+
+/**
+ * Zero-allocation multi-tile wrapper around `isBlossomInOneillWindow` accepting any
+ * `RingPos`-like `{ ts0, s }` coordinate.
+ */
+export function isBlossomPosInOneillWindow(
+  ring: RingSpec,
+  pos: Pick<RingPos, 'ts0' | 's'>,
+): boolean {
+  const pairs = blossomDriftOneillBandPairCount(ring);
+  if (pairs <= 0) return false;
+  const C = ring.circumferenceM;
+  if (!Number.isFinite(C) || C <= 0) return false;
+  const safeTs0 = Number.isFinite(pos.ts0) ? pos.ts0 : 0;
+  const safeS = Number.isFinite(pos.s) ? pos.s : 0;
+  const rawAbsS = safeTs0 * TILE_BASE_M + safeS;
+  if (!Number.isFinite(rawAbsS)) return false;
+  return isBlossomInOneillWindow(ring, rawAbsS);
 }
 
 /**
@@ -187,8 +235,11 @@ export interface BlossomDriftScratch {
   cachedRing: RingSpec | null;
   cachedSeed: bigint;
   cachedC: number;
+  cachedWidthM: number;
+  cachedCeilingM: number;
   cachedBands: number;
   cachedEnds: string;
+  cachedGenerator: string;
   cachedSampler: BlossomHeightSampler | null;
   cachedCellS: number;
   cachedCellU: number;
@@ -220,8 +271,11 @@ export function createBlossomDriftScratch(
     cachedRing: null,
     cachedSeed: 0n,
     cachedC: 0,
+    cachedWidthM: 0,
+    cachedCeilingM: 0,
     cachedBands: -1,
     cachedEnds: '',
+    cachedGenerator: '',
     cachedSampler: null,
     cachedCellS: Number.NaN,
     cachedCellU: Number.NaN,
@@ -245,7 +299,7 @@ export function packBlossomDriftInto(
 ): number {
   const C =
     Number.isFinite(ring.circumferenceM) && ring.circumferenceM > 0 ? ring.circumferenceM : 0;
-  if (C <= 0) {
+  if (C <= 0 || !Number.isFinite(camAbsS) || !Number.isFinite(camU)) {
     scratch.lastCacheHit = false;
     scratch.lastProbeCount = 0;
     return 0;
@@ -256,15 +310,21 @@ export function packBlossomDriftInto(
   const wrappedCamS = floorMod(camAbsS, C);
   const centerCellS = Math.floor(wrappedCamS / cellStepS) % totalCellsS;
   const centerCellU = Math.floor(camU / BLOSSOM_DRIFT_CELL_M);
-  const bands = typeof ring.bands === 'number' ? ring.bands : 0;
+  const bands = blossomDriftOneillBandPairCount(ring);
   const ends = ring.ends ?? 'rim';
+  const normGen = (ring.generator ?? '').trim().toLowerCase();
+  const widthM = Number.isFinite(ring.widthM) && ring.widthM > 0 ? ring.widthM : 0;
+  const ceilingM = computeBlossomCeilingM(ring);
 
   const cacheHit =
     scratch.cachedRing === ring &&
     scratch.cachedSeed === ring.seed &&
     scratch.cachedC === C &&
+    scratch.cachedWidthM === widthM &&
+    scratch.cachedCeilingM === ceilingM &&
     scratch.cachedBands === bands &&
     scratch.cachedEnds === ends &&
+    scratch.cachedGenerator === normGen &&
     scratch.cachedSampler === sampler &&
     scratch.cachedCellS === centerCellS &&
     scratch.cachedCellU === centerCellU;
@@ -275,14 +335,16 @@ export function packBlossomDriftInto(
     scratch.cachedRing = ring;
     scratch.cachedSeed = ring.seed;
     scratch.cachedC = C;
+    scratch.cachedWidthM = widthM;
+    scratch.cachedCeilingM = ceilingM;
     scratch.cachedBands = bands;
     scratch.cachedEnds = ends;
+    scratch.cachedGenerator = normGen;
     scratch.cachedSampler = sampler;
     scratch.cachedCellS = centerCellS;
     scratch.cachedCellU = centerCellU;
 
-    const halfW = Number.isFinite(ring.widthM) && ring.widthM > 0 ? ring.widthM * 0.5 : 0;
-    const ceilingM = computeBlossomCeilingM(ring);
+    const halfW = widthM * 0.5;
     const seed = ring.seed;
     const R = BLOSSOM_DRIFT_CELL_RADIUS;
     const cap = scratch.capacity;

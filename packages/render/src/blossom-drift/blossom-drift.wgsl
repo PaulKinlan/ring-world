@@ -2,11 +2,26 @@
 // Single instanced draw call (`draw(6, visible)`) of 3D-tumbling camera-facing petal/leaf quads
 // spiralling along the Coriolis/spinward breeze at 1..26 m AGL using exact `CYLINDER_MATH_WGSL`
 // (`cylinderCamRelPos`). Premultiplied alpha blending, reversed-Z `depthCompare: 'greater-equal'`
-// (`depthWriteEnabled: false`), `shader-f16` + `f32`, zero exponential power calls, zero fragment
-// derivatives, all `smoothstep(lo < hi)`, exact `0`-px `reducedMotion` freeze.
+// (`depthWriteEnabled: false`), `shader-f16` + `f32`, Early-Z-preserving premultiplied cutoff,
+// hue-preserving WCAG-calm HDR clamp <= 0.85, zero exponential calls, zero fragment derivatives,
+// all `smoothstep(lo < hi)`, exact `0`-px `reducedMotion` freeze.
+
+const BD_HDR_CAP: f32 = 0.85;
+
+fn clampBlossomDriftHdr(rgbIn: vec3<f32>, capIn: f32) -> vec3<f32> {
+  let cap = select(BD_HDR_CAP, clamp(capIn, 0.0, BD_HDR_CAP), capIn >= 0.0);
+  let safeRgb = vec3<f32>(
+    select(0.0, max(0.0, rgbIn.x), rgbIn.x >= 0.0),
+    select(0.0, max(0.0, rgbIn.y), rgbIn.y >= 0.0),
+    select(0.0, max(0.0, rgbIn.z), rgbIn.z >= 0.0),
+  );
+  let peak = max(safeRgb.x, max(safeRgb.y, safeRgb.z));
+  let scale = select(1.0, cap / max(peak, 1e-6), peak > cap);
+  return min(safeRgb * scale, vec3<f32>(cap));
+}
 
 struct BlossomParams {
-  // x: animTimeS (frozen when reducedMotion), y: motionScale (0 or 1), z: daylight [0, 1], w: unused
+  // x: animTimeS (frozen when reducedMotion), y: motionScale (0 or 1), z: daylight [0, 1], w: hdrCap (0.85)
   timing: vec4<f32>,
   // xyz: sunlit radiance tint (linear), w: unused
   lighting: vec4<f32>,
@@ -67,7 +82,14 @@ fn vsBlossomDrift(
   let dist = length(centerCamRel);
   let nearFade = smoothstep(0.7, 2.4, dist);
   let farFade = 1.0 - smoothstep(64.0, 90.0, dist);
-  let vis = lifeFade * nearFade * farFade;
+  let vis = clamp(lifeFade * nearFade * farFade, 0.0, 1.0);
+
+  if (vis <= 0.005) {
+    out.clipPos = vec4<f32>(0.0, 0.0, 2.0, 1.0);
+    out.uv = bdvec2(bdf16(0.0), bdf16(0.0));
+    out.traits = bdvec4(bdf16(0.0), bdf16(0.0), bdf16(0.0), bdf16(0.0));
+    return out;
+  }
 
   // Camera right & up extracted directly from rows 0 & 1 of `frame.viewProj`.
   let vp = frame.viewProj;
@@ -109,7 +131,14 @@ fn vsBlossomDrift(
     (axisR * (quadUv.x * aspect) + axisU * (quadUv.y * tiltScale)) * sizeM;
   out.clipPos = frame.viewProj * vec4<f32>(worldPos, 1.0);
   out.uv = bdvec2(quadUv);
-  out.traits = bdvec4(vec4<f32>(kind, hueSeed, sunGlint, vis));
+  out.traits = bdvec4(
+    vec4<f32>(
+      clamp(kind, 0.0, 1.0),
+      clamp(hueSeed, 0.0, 1.0),
+      clamp(sunGlint, 0.0, 1.0),
+      vis,
+    ),
+  );
   return out;
 }
 
@@ -123,11 +152,12 @@ fn fsBlossomDrift(in: VsOut) -> @location(0) vec4<f32> {
   let vis = traits.w;
 
   if (vis <= 0.005) {
-    discard;
+    return vec4<f32>(0.0);
   }
 
-  let daylight = bdParams.timing.z;
-  let sunTint = bdParams.lighting.xyz;
+  let daylight = clamp(bdParams.timing.z, 0.0, 1.0);
+  let hdrCap = bdParams.timing.w;
+  let sunTint = clamp(bdParams.lighting.xyz, vec3<f32>(0.0), vec3<f32>(64.0));
   let lightLevel = 0.24 + 0.76 * daylight;
 
   if (kind < 0.5) {
@@ -139,7 +169,7 @@ fn fsBlossomDrift(in: VsOut) -> @location(0) vec4<f32> {
     let py = (y + notch) * 1.04;
     let r2 = px * px + py * py;
     if (r2 >= 1.0) {
-      discard;
+      return vec4<f32>(0.0);
     }
 
     let edge = 1.0 - smoothstep(0.58, 0.98, r2);
@@ -148,7 +178,8 @@ fn fsBlossomDrift(in: VsOut) -> @location(0) vec4<f32> {
     let sakuraPink = vec3<f32>(0.98, 0.66, 0.74);
     let rosePetal = vec3<f32>(0.94, 0.54, 0.64);
     let baseCol = mix(mix(blushWhite, sakuraPink, hueSeed), rosePetal, smoothstep(-0.6, 0.6, -y) * 0.38);
-    let litCol = baseCol * sunTint * lightLevel * (1.0 + 0.28 * sunGlint * daylight);
+    let rawLit = baseCol * sunTint * lightLevel * (1.0 + 0.28 * sunGlint * daylight);
+    let litCol = clampBlossomDriftHdr(rawLit, hdrCap);
     let alpha = clamp(edge * vis * 0.90, 0.0, 0.92);
     return vec4<f32>(litCol * alpha, alpha);
   }
@@ -160,7 +191,7 @@ fn fsBlossomDrift(in: VsOut) -> @location(0) vec4<f32> {
   let lx = ax / max(0.18, taper);
   let r2 = lx * lx + y * y;
   if (r2 >= 1.0) {
-    discard;
+    return vec4<f32>(0.0);
   }
 
   let edge = 1.0 - smoothstep(0.55, 0.98, r2);
@@ -174,7 +205,8 @@ fn fsBlossomDrift(in: VsOut) -> @location(0) vec4<f32> {
     hueSeed < 0.55,
   );
   let veinHighlight = mix(baseLeaf, vec3<f32>(1.0, 0.90, 0.50), vein * 0.28);
-  let litLeaf = veinHighlight * sunTint * lightLevel * (1.0 + 0.32 * sunGlint * daylight);
+  let rawLeaf = veinHighlight * sunTint * lightLevel * (1.0 + 0.32 * sunGlint * daylight);
+  let litLeaf = clampBlossomDriftHdr(rawLeaf, hdrCap);
   let alpha = clamp(edge * vis * 0.92, 0.0, 0.94);
   return vec4<f32>(litLeaf * alpha, alpha);
 }

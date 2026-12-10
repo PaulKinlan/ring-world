@@ -10,6 +10,7 @@ import {
   absS,
   FRAME_UNIFORMS_WGSL,
   type FrameContext,
+  floorMod,
   type RenderPass,
   type RenderPassFactory,
   type RingSpec,
@@ -24,6 +25,7 @@ import blossomDriftBodyWgsl from './blossom-drift.wgsl?raw';
 import {
   BLOSSOM_DRIFT_FLAG,
   BLOSSOM_DRIFT_FROZEN_TIME_S,
+  BLOSSOM_DRIFT_HDR_CAP,
   BLOSSOM_DRIFT_INSTANCE_BYTES,
   BLOSSOM_DRIFT_INSTANCE_FLOATS,
   BLOSSOM_DRIFT_MAX_INSTANCES,
@@ -71,8 +73,21 @@ export function buildBlossomDriftShaderWgsl(useF16 = false): string {
 /** Full composed WGSL shader source (`f32` fallback exported for unit/browser inspection). */
 export const BLOSSOM_DRIFT_SHADER_WGSL = buildBlossomDriftShaderWgsl(false);
 
+/** Prebuilt `shader-f16` WGSL shader source exported for unit/browser inspection. */
+export const BLOSSOM_DRIFT_SHADER_F16_WGSL = buildBlossomDriftShaderWgsl(true);
+
+/** Returns true when `device` advertises `shader-f16` support without throwing on mocks. */
+export function deviceHasShaderF16(device: GPUDevice | null | undefined): boolean {
+  try {
+    return Boolean(device?.features?.has('shader-f16'));
+  } catch {
+    return false;
+  }
+}
+
 const BD_PARAMS_FLOATS = 8;
 const BD_PARAMS_BYTES = BD_PARAMS_FLOATS * 4;
+const BD_TIME_WRAP_S = 4096;
 // Numeric WebGPU bitflag constants so Node mock-device tests need no WebGPU globals.
 const SHADER_STAGE_VERTEX = 0x1;
 const SHADER_STAGE_FRAGMENT = 0x2;
@@ -83,6 +98,13 @@ const BUFFER_USAGE_STORAGE = 0x0080;
 export interface BlossomDriftDebugOverride {
   readonly sunVisible?: number;
   readonly sunDirZ?: number;
+}
+
+export interface BlossomDriftPassOptions {
+  readonly enabled?: boolean;
+  readonly reducedMotion?: boolean;
+  readonly heightSampler?: BlossomHeightSampler | null;
+  readonly debugOverride?: BlossomDriftDebugOverride | null;
 }
 
 export class BlossomDriftPass implements RenderPass {
@@ -97,10 +119,13 @@ export class BlossomDriftPass implements RenderPass {
     lastDaylight: 0,
     lastSkippedReason: 'no-woodland',
     lastBindGroupRebuilds: 0,
+    lastUsedF16: false,
+    lastUploadedBytes: 0,
   };
 
   #initToken = 0;
   #destroyed = false;
+  #usingF16 = false;
   #device: GPUDevice | null = null;
   #ring: RingSpec | null = null;
   #pipeline: GPURenderPipeline | null = null;
@@ -118,6 +143,10 @@ export class BlossomDriftPass implements RenderPass {
   // Pre-allocated CPU scratch (zero per-frame heap allocations in encode()).
   readonly #scratch = createBlossomDriftScratch(BLOSSOM_DRIFT_MAX_INSTANCES);
   readonly #paramsData = new Float32Array(BD_PARAMS_FLOATS);
+  readonly #uploadedInstances = new Float32Array(
+    BLOSSOM_DRIFT_MAX_INSTANCES * BLOSSOM_DRIFT_INSTANCE_FLOATS,
+  );
+  #uploadedInstancesCount = -1;
   readonly #lightSample = createLightSample();
   readonly #colorAttachment: GPURenderPassColorAttachment = {
     view: undefined as unknown as GPUTextureView,
@@ -130,7 +159,15 @@ export class BlossomDriftPass implements RenderPass {
   };
   readonly #passDesc: GPURenderPassDescriptor;
 
-  constructor() {
+  constructor(opts?: BlossomDriftPassOptions) {
+    if (opts?.enabled !== undefined) this.#enabled = Boolean(opts.enabled);
+    if (opts?.reducedMotion !== undefined) this.#reducedMotion = Boolean(opts.reducedMotion);
+    if (opts?.heightSampler !== undefined) {
+      this.#heightSampler = opts.heightSampler ?? defaultBlossomHeightSampler;
+    }
+    if (opts?.debugOverride !== undefined) {
+      this.#debugOverride = opts.debugOverride ?? null;
+    }
     this.#passDesc = {
       label: 'blossom-drift',
       colorAttachments: [this.#colorAttachment],
@@ -172,13 +209,6 @@ export class BlossomDriftPass implements RenderPass {
     let paramsBuffer: GPUBuffer | null = null;
 
     try {
-      const hasF16 =
-        typeof device.features?.has === 'function' && device.features.has('shader-f16');
-      const module = device.createShaderModule({
-        label: 'blossom-drift',
-        code: hasF16 ? buildBlossomDriftShaderWgsl(true) : BLOSSOM_DRIFT_SHADER_WGSL,
-      });
-
       const layout = device.createBindGroupLayout({
         label: 'blossom-drift',
         entries: [
@@ -205,49 +235,72 @@ export class BlossomDriftPass implements RenderPass {
         bindGroupLayouts: [layout],
       });
 
-      const pipelineDesc: GPURenderPipelineDescriptor = {
-        label: 'blossom-drift',
-        layout: pipelineLayout,
-        vertex: {
-          module,
-          entryPoint: 'vsBlossomDrift',
-        },
-        fragment: {
-          module,
-          entryPoint: 'fsBlossomDrift',
-          targets: [
-            {
-              format: SCENE_COLOR_FORMAT,
-              blend: {
-                color: {
-                  srcFactor: 'one',
-                  dstFactor: 'one-minus-src-alpha',
-                  operation: 'add',
-                },
-                alpha: {
-                  srcFactor: 'one',
-                  dstFactor: 'one-minus-src-alpha',
-                  operation: 'add',
+      const buildPipeline = async (useF16: boolean): Promise<GPURenderPipeline> => {
+        const module = device.createShaderModule({
+          label: useF16 ? 'blossom-drift-f16' : 'blossom-drift',
+          code: useF16 ? BLOSSOM_DRIFT_SHADER_F16_WGSL : BLOSSOM_DRIFT_SHADER_WGSL,
+        });
+        const pipelineDesc: GPURenderPipelineDescriptor = {
+          label: 'blossom-drift',
+          layout: pipelineLayout,
+          vertex: {
+            module,
+            entryPoint: 'vsBlossomDrift',
+          },
+          fragment: {
+            module,
+            entryPoint: 'fsBlossomDrift',
+            targets: [
+              {
+                format: SCENE_COLOR_FORMAT,
+                blend: {
+                  color: {
+                    srcFactor: 'one',
+                    dstFactor: 'one-minus-src-alpha',
+                    operation: 'add',
+                  },
+                  alpha: {
+                    srcFactor: 'one',
+                    dstFactor: 'one-minus-src-alpha',
+                    operation: 'add',
+                  },
                 },
               },
-            },
-          ],
-        },
-        depthStencil: {
-          format: SCENE_DEPTH_FORMAT,
-          depthWriteEnabled: false,
-          depthCompare: 'greater-equal',
-        },
-        primitive: {
-          topology: 'triangle-list',
-          cullMode: 'none',
-        },
+            ],
+          },
+          depthStencil: {
+            format: SCENE_DEPTH_FORMAT,
+            depthWriteEnabled: false,
+            depthCompare: 'greater-equal',
+          },
+          primitive: {
+            topology: 'triangle-list',
+            cullMode: 'none',
+          },
+        };
+        if (typeof device.createRenderPipelineAsync === 'function') {
+          return device.createRenderPipelineAsync(pipelineDesc).catch((err) => {
+            if (typeof device.createRenderPipeline === 'function') {
+              return device.createRenderPipeline(pipelineDesc);
+            }
+            throw err;
+          });
+        }
+        return device.createRenderPipeline(pipelineDesc);
       };
 
-      const pipeline =
-        typeof device.createRenderPipelineAsync === 'function'
-          ? await device.createRenderPipelineAsync(pipelineDesc)
-          : device.createRenderPipeline(pipelineDesc);
+      let usingF16 = deviceHasShaderF16(device);
+      let pipeline: GPURenderPipeline;
+      if (usingF16) {
+        try {
+          pipeline = await buildPipeline(true);
+        } catch {
+          usingF16 = false;
+          pipeline = await buildPipeline(false);
+        }
+      } else {
+        pipeline = await buildPipeline(false);
+      }
 
       if (this.#destroyed || token !== this.#initToken) {
         return;
@@ -266,8 +319,12 @@ export class BlossomDriftPass implements RenderPass {
       });
 
       if (this.#destroyed || token !== this.#initToken) {
-        instanceBuffer.destroy();
-        paramsBuffer.destroy();
+        try {
+          instanceBuffer.destroy();
+        } catch {}
+        try {
+          paramsBuffer.destroy();
+        } catch {}
         return;
       }
 
@@ -278,7 +335,10 @@ export class BlossomDriftPass implements RenderPass {
       this.#paramsBuffer = paramsBuffer;
       this.#bindGroup = null;
       this.#boundFrameUniforms = null;
+      this.#usingF16 = usingF16;
+      this.stats.lastUsedF16 = usingF16;
       this.#paramsData.fill(Number.NaN);
+      this.#uploadedInstancesCount = -1;
     } catch (err) {
       try {
         instanceBuffer?.destroy();
@@ -295,12 +355,17 @@ export class BlossomDriftPass implements RenderPass {
     this.stats.lastDrawCalls = 0;
     this.stats.lastCoalesced = false;
     this.stats.lastCacheHit = false;
+    this.stats.lastUploadedBytes = 0;
+    this.stats.lastUsedF16 = this.#usingF16;
 
     if (!this.#enabled) {
       this.stats.lastSkippedReason = 'inactive';
       return;
     }
 
+    const hifiCtx = ctx as HifiFrameContext | undefined;
+    const shared = hifiCtx?.sharedColorPass;
+    const coalesced = Boolean(shared?.encoder && (shared.hasDepth || shared.hasReadOnlyDepth));
     const ring = this.#ring ?? ctx?.ring;
     if (
       this.#destroyed ||
@@ -311,19 +376,13 @@ export class BlossomDriftPass implements RenderPass {
       !this.#paramsBuffer ||
       !ring ||
       !ctx?.view ||
-      !ctx.colorView ||
-      !ctx.depthView ||
       !ctx.frameUniforms ||
-      !ctx.encoder
+      (!coalesced &&
+        (!ctx.colorView ||
+          !ctx.depthView ||
+          !ctx.encoder ||
+          typeof ctx.encoder.beginRenderPass !== 'function'))
     ) {
-      this.stats.lastSkippedReason = 'no-woodland';
-      return;
-    }
-
-    const hifiCtx = ctx as HifiFrameContext;
-    const shared = hifiCtx.sharedColorPass;
-    const coalesced = Boolean(shared?.encoder && shared.hasDepth);
-    if (!coalesced && typeof ctx.encoder.beginRenderPass !== 'function') {
       this.stats.lastSkippedReason = 'no-woodland';
       return;
     }
@@ -364,6 +423,7 @@ export class BlossomDriftPass implements RenderPass {
     }
 
     const safeTimeS = Number.isFinite(ctx.timeS) ? ctx.timeS : 0;
+    const lightTimeS = this.#reducedMotion ? BLOSSOM_DRIFT_FROZEN_TIME_S : safeTimeS;
     let sunVis: number;
     let sunDirZ: number;
     if (
@@ -373,7 +433,7 @@ export class BlossomDriftPass implements RenderPass {
       sunVis = this.#debugOverride.sunVisible;
       sunDirZ = this.#debugOverride.sunDirZ;
     } else {
-      lightAtInto(ring, camAbsS, camU, safeTimeS, this.#lightSample);
+      lightAtInto(ring, camAbsS, camU, lightTimeS, this.#lightSample);
       sunVis = this.#debugOverride?.sunVisible ?? this.#lightSample.sunVisible;
       sunDirZ = this.#debugOverride?.sunDirZ ?? this.#lightSample.sunDirLocal[2];
     }
@@ -386,14 +446,18 @@ export class BlossomDriftPass implements RenderPass {
     const sunG = Number.isFinite(starRgb?.[1]) ? (starRgb?.[1] ?? 0.96) : 0.96;
     const sunB = Number.isFinite(starRgb?.[2]) ? (starRgb?.[2] ?? 0.9) : 0.9;
 
-    const p0 = Math.fround(this.#reducedMotion ? BLOSSOM_DRIFT_FROZEN_TIME_S : safeTimeS % 4096);
+    const p0 = Math.fround(
+      this.#reducedMotion ? BLOSSOM_DRIFT_FROZEN_TIME_S : floorMod(safeTimeS, BD_TIME_WRAP_S),
+    );
     const p1 = this.#reducedMotion ? 0 : 1;
     const p2 = Math.fround(daylight);
-    const p3 = 0;
+    const p3 = Math.fround(BLOSSOM_DRIFT_HDR_CAP);
     const p4 = Math.fround(Math.min(1.2, Math.max(0.4, sunR)));
     const p5 = Math.fround(Math.min(1.2, Math.max(0.4, sunG)));
     const p6 = Math.fround(Math.min(1.2, Math.max(0.4, sunB)));
     const p7 = 0;
+
+    let uploadedBytes = 0;
 
     if (
       this.#paramsData[0] !== p0 ||
@@ -414,15 +478,34 @@ export class BlossomDriftPass implements RenderPass {
       this.#paramsData[6] = p6;
       this.#paramsData[7] = p7;
       this.#device.queue.writeBuffer(this.#paramsBuffer, 0, this.#paramsData);
+      uploadedBytes += BD_PARAMS_BYTES;
     }
 
-    this.#device.queue.writeBuffer(
-      this.#instanceBuffer,
-      0,
-      this.#scratch.instances,
-      0,
-      visible * BLOSSOM_DRIFT_INSTANCE_FLOATS,
-    );
+    const floatCount = visible * BLOSSOM_DRIFT_INSTANCE_FLOATS;
+    let instancesDirty = this.#uploadedInstancesCount !== visible;
+    if (!instancesDirty) {
+      const src = this.#scratch.instances;
+      const dst = this.#uploadedInstances;
+      for (let i = 0; i < floatCount; i++) {
+        if (dst[i] !== src[i]) {
+          instancesDirty = true;
+          break;
+        }
+      }
+    }
+    if (instancesDirty) {
+      this.#device.queue.writeBuffer(
+        this.#instanceBuffer,
+        0,
+        this.#scratch.instances,
+        0,
+        floatCount,
+      );
+      this.#uploadedInstances.set(this.#scratch.instances.subarray(0, floatCount), 0);
+      this.#uploadedInstancesCount = visible;
+      uploadedBytes += visible * BLOSSOM_DRIFT_INSTANCE_BYTES;
+    }
+    this.stats.lastUploadedBytes = uploadedBytes;
 
     if (!this.#bindGroup || this.#boundFrameUniforms !== ctx.frameUniforms) {
       this.#bindGroup = this.#device.createBindGroup({
@@ -449,8 +532,8 @@ export class BlossomDriftPass implements RenderPass {
       }
       applySharedColorViewport(
         pass,
-        hifiCtx.targets?.internalWidth,
-        hifiCtx.targets?.internalHeight,
+        hifiCtx?.targets?.internalWidth,
+        hifiCtx?.targets?.internalHeight,
         ctx.width,
         ctx.height,
       );
@@ -478,10 +561,15 @@ export class BlossomDriftPass implements RenderPass {
     this.#initToken++;
     this.#destroyed = true;
     this.#device = null;
+    this.#ring = null;
     this.#pipeline = null;
     this.#layout = null;
     this.#bindGroup = null;
     this.#boundFrameUniforms = null;
+    this.#usingF16 = false;
+    this.#paramsData.fill(Number.NaN);
+    this.#uploadedInstancesCount = -1;
+    this.#scratch.cachedRing = null;
 
     try {
       this.#instanceBuffer?.destroy();
@@ -494,8 +582,13 @@ export class BlossomDriftPass implements RenderPass {
 
     this.#colorAttachment.view = undefined as unknown as GPUTextureView;
     this.#depthAttachment.view = undefined as unknown as GPUTextureView;
+    this.stats.lastUsedF16 = false;
+    this.stats.lastUploadedBytes = 0;
   }
 }
 
-const factory: RenderPassFactory = () => new BlossomDriftPass();
-export default factory;
+export const createBlossomDriftPass: RenderPassFactory = (opts?: BlossomDriftPassOptions) =>
+  new BlossomDriftPass(opts);
+
+export default createBlossomDriftPass;
+export { BLOSSOM_DRIFT_HDR_CAP, BLOSSOM_DRIFT_PASS_ORDER, TILE_BASE_M };

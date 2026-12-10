@@ -4,26 +4,31 @@
 // `[3 m, ceilingM]` vs ocean & alpine snowline exclusion, wrap-safety across `s = 0 / C`,
 // O'Neill Option B window-strip exclusion, HiFi-TAA `640×360` coalesced viewport, warm-frame
 // `0`-probe per-cell cache, and Rule-9 CPU pack budget.
-import { emptyViewState, PASS_ORDER, type RingSpec } from '@arcward/core';
+import { emptyViewState, PASS_ORDER, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import createBlossomDriftPass, {
+  BLOSSOM_DRIFT_HDR_CAP,
+  BLOSSOM_DRIFT_SHADER_F16_WGSL,
   BLOSSOM_DRIFT_SHADER_WGSL,
   BlossomDriftPass,
   buildBlossomDriftShaderWgsl,
+  deviceHasShaderF16,
   flag,
 } from './pass.ts';
 import {
   BLOSSOM_DRIFT_FLAG,
   BLOSSOM_DRIFT_INSTANCE_FLOATS,
   BLOSSOM_DRIFT_PASS_ORDER,
+  blossomDriftOneillBandPairCount,
   blossomDriftSkipReason,
   computeBlossomCeilingM,
   computeBlossomDaylight,
   createBlossomDriftScratch,
   isBlossomInOneillWindow,
+  isBlossomPosInOneillWindow,
   packBlossomDriftInto,
 } from './placement.ts';
 
@@ -99,11 +104,17 @@ describe('BlossomDriftPass (Node)', () => {
 
     const f32Wgsl = BLOSSOM_DRIFT_SHADER_WGSL;
     const f16Wgsl = buildBlossomDriftShaderWgsl(true);
+    expect(f16Wgsl).toBe(BLOSSOM_DRIFT_SHADER_F16_WGSL);
+    expect(BLOSSOM_DRIFT_HDR_CAP).toBe(0.85);
     expect(f32Wgsl).not.toContain('enable f16;');
     expect(f16Wgsl).toContain('enable f16;');
-    expect(f32Wgsl).toContain('cylinderCamRelPos(');
-    expect(f32Wgsl).not.toMatch(/\bpow\s*\(/);
-    expect(f32Wgsl).not.toMatch(/\b(dpdx|dpdy|fwidth)\w*\s*\(/);
+    for (const code of [f32Wgsl, f16Wgsl]) {
+      expect(code).toContain('cylinderCamRelPos(');
+      expect(code).toContain('clampBlossomDriftHdr(');
+      expect(code).not.toMatch(/\bdiscard\b/);
+      expect(code).not.toMatch(/\bpow\s*\(/);
+      expect(code).not.toMatch(/\b(dpdx|dpdy|fwidth)\w*\s*\(/);
+    }
   });
 
   it('fast-skips inactive, airless, wrecked, and high-altitude (>110 m AGL) states with 0 draws', () => {
@@ -176,6 +187,28 @@ describe('BlossomDriftPass (Node)', () => {
     expect(isBlossomInOneillWindow(cyl, windowCenterS)).toBe(true);
     expect(packBlossomDriftInto(cyl, windowCenterS, 0, woodland, scratch)).toBe(0);
     expect(packBlossomDriftInto(cyl, landCenterS, 0, woodland, scratch)).toBeGreaterThan(40);
+
+    // Defaulted capped oneill-banded-v1 (omitted bands -> 3 pairs), Option A (bands=1 -> 0), open rim -> 0.
+    const defaultBanded: RingSpec = {
+      ...cyl,
+      bands: undefined,
+      generator: 'oneill-banded-v1',
+    };
+    const optionACyl: RingSpec = { ...cyl, bands: 1, generator: 'oneill-habitat-v1' };
+    const openRim: RingSpec = { ...cyl, ends: 'rim', bands: 6 };
+    expect(blossomDriftOneillBandPairCount(defaultBanded)).toBe(3);
+    expect(blossomDriftOneillBandPairCount(optionACyl)).toBe(0);
+    expect(blossomDriftOneillBandPairCount(openRim)).toBe(0);
+
+    const winTs0 = Math.floor(windowCenterS / TILE_BASE_M);
+    const winLocalS = windowCenterS - winTs0 * TILE_BASE_M;
+    expect(isBlossomInOneillWindow(defaultBanded, windowCenterS)).toBe(true);
+    expect(isBlossomPosInOneillWindow(defaultBanded, { ts0: winTs0, s: winLocalS })).toBe(true);
+    expect(isBlossomPosInOneillWindow(optionACyl, { ts0: winTs0, s: winLocalS })).toBe(false);
+    expect(packBlossomDriftInto(defaultBanded, windowCenterS, 0, woodland, scratch)).toBe(0);
+    expect(packBlossomDriftInto(optionACyl, windowCenterS, 0, woodland, scratch)).toBeGreaterThan(
+      40,
+    );
   });
 
   it('coalesces into sharedColorPass with HiFi-TAA internal viewport and meets CPU pack budget', async () => {
@@ -229,11 +262,35 @@ describe('BlossomDriftPass (Node)', () => {
     expect(mock.getViewports()).toEqual([[0, 0, 640, 360, 0, 1]]);
     expect(mock.getScissors()).toEqual([[0, 0, 640, 360]]);
 
-    // Second frame hits per-cell cache
+    // Second frame hits per-cell cache and skips redundant uploads on reducedMotion steady state
+    pass.setReducedMotion(true);
     mock.reset();
     pass.encode(ctx);
     expect(pass.stats.lastCacheHit).toBe(true);
     expect(pass.stats.lastBindGroupRebuilds).toBe(1);
+    expect(pass.stats.lastUploadedBytes).toBeGreaterThan(0);
+
+    pass.encode({ ...ctx, timeS: 999.5 });
+    expect(pass.stats.lastUploadedBytes).toBe(0);
+    expect(pass.stats.lastDrawCalls).toBe(1);
+
+    // Coalesces cleanly with hasReadOnlyDepth: true even without standalone colorView/depthView
+    const roCtx: HifiFrameContext = {
+      ...ctx,
+      colorView: undefined as unknown as GPUTextureView,
+      depthView: undefined as unknown as GPUTextureView,
+      encoder: undefined as unknown as GPUCommandEncoder,
+      sharedColorPass: {
+        encoder: mock.passEnc,
+        hasDepth: false,
+        hasReadOnlyDepth: true,
+      },
+    };
+    pass.encode(roCtx);
+    expect(pass.stats.lastCoalesced).toBe(true);
+    expect(pass.stats.lastDrawCalls).toBe(1);
+    expect(deviceHasShaderF16(mock.device)).toBe(true);
+    expect(pass.stats.lastUsedF16).toBe(true);
 
     // High-altitude fast-skip (> 110 m AGL) -> 0 draws
     mock.reset();
@@ -254,6 +311,8 @@ describe('BlossomDriftPass (Node)', () => {
     expect(bench.normalisedMs).toBeLessThan(2.5);
 
     pass.destroy();
+    expect(pass.stats.lastUsedF16).toBe(false);
+    expect(pass.stats.lastUploadedBytes).toBe(0);
   });
 
   it('guards missing ctx/beginRenderPass before writeBuffer, applies 5-arg standalone viewport, and falls back to sync createRenderPipeline', async () => {
