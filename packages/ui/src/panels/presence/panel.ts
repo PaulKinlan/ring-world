@@ -38,11 +38,16 @@ export const PRESENCE_CSS = `
   gap: 0.45em;
   background: var(--aw-bg, rgb(10 13 20 / var(--aw-bg-alpha, 0.78)));
 }
-.aw-ui.aw-clean .aw-p-presence,
+.aw-panel.aw-p-presence[hidden],
+.aw-ui.aw-clean .aw-panel.aw-p-presence,
 .aw-ui.aw-clean .aw-presence-layer,
-html.aw-clean .aw-p-presence,
-html.aw-clean .aw-presence-layer {
-  display: none !important;
+html.aw-clean .aw-panel.aw-p-presence,
+html.aw-clean .aw-presence-layer,
+body.aw-clean .aw-panel.aw-p-presence,
+body.aw-clean .aw-presence-layer,
+body:has(.aw-ui.aw-clean) .aw-panel.aw-p-presence,
+body:has(.aw-ui.aw-clean) .aw-presence-layer {
+  display: none;
 }
 .aw-presence-flyout {
   display: flex;
@@ -75,6 +80,8 @@ html.aw-clean .aw-presence-layer {
   flex-direction: column;
   gap: 0.58em;
   width: min(21.5em, calc(100dvw - 32px));
+  max-height: calc(100dvh - 140px);
+  overflow-y: auto;
   padding: 0.68em 0.78em;
   border-radius: var(--aw-radius);
   background: var(--aw-bg-strong, rgb(10 13 20 / 0.94));
@@ -188,11 +195,43 @@ html.aw-clean .aw-presence-layer {
   flex-direction: column;
   gap: 0.36em;
   width: min(21.5em, calc(100dvw - 32px));
+  max-height: calc(100dvh - 140px);
+  overflow-y: auto;
   padding: 0.6em 0.72em;
   border-radius: var(--aw-radius);
   background: var(--aw-bg-strong, rgb(10 13 20 / 0.94));
   border: 1px solid var(--aw-control-line);
   color: var(--aw-text);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) .aw-presence-popover,
+:where(body:has(.aw-toast.aw-show)) .aw-presence-popover,
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) .aw-presence-card,
+:where(body:has(.aw-toast.aw-show)) .aw-presence-card {
+  max-height: calc(100dvh - 196px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden]))) .aw-presence-popover,
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) .aw-presence-popover,
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden]))) .aw-presence-card,
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) .aw-presence-card {
+  max-height: calc(100dvh - 248px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) .aw-presence-popover,
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) .aw-presence-card {
+  max-height: calc(100dvh - 300px);
+}
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden]))) .aw-presence-popover,
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden]))) .aw-presence-card {
+  max-height: calc(100dvh - 220px);
+}
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) .aw-presence-popover,
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-toast.aw-show)) .aw-presence-popover,
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) .aw-presence-card,
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-toast.aw-show)) .aw-presence-card {
+  max-height: calc(100dvh - 276px);
+}
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) .aw-presence-popover,
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) .aw-presence-card {
+  max-height: calc(100dvh - 328px);
 }
 .aw-presence-card[hidden] { display: none; }
 .aw-presence-card-head {
@@ -241,12 +280,13 @@ html.aw-clean .aw-presence-layer {
   .aw-presence-layer *,
   .aw-presence-glint,
   .aw-presence-beacon {
-    animation: none !important;
-    transition: none !important;
-    scroll-behavior: auto !important;
+    animation: none;
+    transition: none;
+    scroll-behavior: auto;
   }
 }
 @media (forced-colors: active) {
+  .aw-panel.aw-p-presence,
   .aw-presence-popover,
   .aw-presence-card {
     forced-color-adjust: auto;
@@ -255,20 +295,42 @@ html.aw-clean .aw-presence-layer {
     border: 2px solid Highlight;
   }
   .aw-ui button.aw-presence-toggle,
+  .aw-ui button.aw-presence-toggle:hover:not(:disabled),
   .aw-ui button.aw-presence-chip,
+  .aw-ui button.aw-presence-chip:hover:not(:disabled),
   .aw-ui button.aw-presence-jump,
-  .aw-presence-card button {
+  .aw-ui button.aw-presence-jump:hover:not(:disabled),
+  .aw-presence-card button,
+  .aw-presence-card button:hover:not(:disabled) {
     forced-color-adjust: auto;
     background: ButtonFace;
     color: ButtonText;
     border: 1px solid ButtonText;
   }
-  .aw-ui button.aw-presence-chip[aria-pressed="true"] {
+  .aw-ui button.aw-presence-chip[aria-pressed="true"],
+  .aw-ui button.aw-presence-chip[aria-pressed="true"]:hover:not(:disabled) {
     background: Highlight;
     color: HighlightText;
     border: 2px solid Highlight;
   }
-  .aw-presence-glint {
+  .aw-ui button.aw-presence-toggle:disabled,
+  .aw-ui button.aw-presence-chip:disabled,
+  .aw-ui button.aw-presence-jump:disabled,
+  .aw-presence-card button:disabled {
+    background: ButtonFace;
+    color: GrayText;
+    border-color: GrayText;
+    opacity: 1;
+  }
+  .aw-presence-count {
+    color: inherit;
+  }
+  .aw-ui button.aw-presence-beacon:hover {
+    background: Highlight;
+    border: 1px solid Highlight;
+  }
+  .aw-presence-glint,
+  .aw-presence-beacon[data-arch="false"] .aw-presence-glint {
     background: Highlight;
     box-shadow: none;
   }
