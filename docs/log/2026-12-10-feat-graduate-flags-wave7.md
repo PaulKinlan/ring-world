@@ -40,9 +40,17 @@ The 10 Hz sampling loop still runs on default boots (`sampleNow` measures `0.000
   - zero `/r/` fetches, with `vi.dynamicImportSettled()` in `afterEach` and before the assertion (`#4723` pattern).
 - `README.md`: regenerated with `pnpm --filter @arcward/web run flags:doc` (`251 flags, 54 on by default.`)
 
-## Pending
+## Options Drawer sync (after `PR #4728`)
 
-- **Options Drawer (`PR #4728`):** after `#4728` lands, its anti-drift test requires `defaultOn: true` for these three entries in `apps/web/src/options-drawer/preferences.ts` (`L317-340`). I will merge `origin/main` and flip them on my `[gpu-lock]` turn.
+- `apps/web/src/options-drawer/preferences.ts`: `coriolis-hops`, `rim-ascender` and `hydro-skimmer` are now `defaultOn: true`, which satisfies the `#4728` anti-drift test.
+- `apps/web/src/options-drawer/options-drawer.test.ts`: all 6 Ring Travel Pack flags are now core defaults, so the pack starts pressed at `6/6` (it was `3/6`) and Reset restores `6/6`. I rewrote the pack section around that. It still checks:
+  - click-all-off (`0/6`, `craft` queues 1 reload);
+  - click-all-on (`6/6`; live flags applied);
+  - single opt-out (`5/6`; `coriolis-hops` stopped);
+  - all-off stopping the live ones (`rim-ascender`, `chord-drive`);
+  - `toggleRingTravelPack`;
+  - Reset.
+  The helper assertions now check that the default count is `6`, plus a new `setRingTravelPackEnabled(defaults, false)` → `0` case.
 
 ## Checks
 
