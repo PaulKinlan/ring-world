@@ -678,11 +678,20 @@ describe('expedition-journal (?flags=expedition-journal, #3540)', () => {
       },
     });
     expect(
-      parseJournalLiveEvent(JOURNAL_ECOLOGY_EVENT, { season: 'spring', migrationActive: true }),
+      parseJournalLiveEvent(JOURNAL_ECOLOGY_EVENT, {
+        seasonKind: 'monsoon',
+        migrationActive: true,
+      }),
     ).toMatchObject({
       action: 'log',
-      milestone: { category: 'M3', note: 'M3 Ecology: Spring · Seasonal Migration' },
+      milestone: { category: 'M3', note: 'M3 Ecology: Monsoon · Seasonal Migration' },
     });
+    expect(
+      parseJournalLiveEvent(JOURNAL_TRANSIT_RELAY_EVENT, {
+        stationId: 'rim-north',
+        stage: 'damaged',
+      }),
+    ).toBeNull();
     expect(
       parseJournalLiveEvent(JOURNAL_TRANSIT_RELAY_EVENT, {
         stationId: 'rim-north',
@@ -707,6 +716,23 @@ describe('expedition-journal (?flags=expedition-journal, #3540)', () => {
     ).toMatchObject({
       action: 'log',
       milestone: { category: 'M5', key: 'beacon:camp-1', oncePerRing: true },
+    });
+    expect(
+      parseJournalLiveEvent(JOURNAL_DIG_SALVAGE_EVENT, {
+        stratum: 'basalt',
+        excavatedVolumeM3: 4.2,
+        soil: 0,
+        basalt: 3,
+        calcite: 0,
+        builderAlloy: 2,
+      }),
+    ).toMatchObject({
+      action: 'log',
+      milestone: {
+        category: 'M5',
+        key: 'salvage:basalt',
+        note: 'M5 Salvage: Excavated Basalt (+2 Builder Alloy)',
+      },
     });
     expect(
       parseJournalLiveEvent(JOURNAL_DIG_SALVAGE_EVENT, { resource: 'builder-alloy', amount: 4 }),
@@ -934,6 +960,25 @@ describe('expedition-journal (?flags=expedition-journal, #3540)', () => {
         stubDoc as unknown as Document,
       ),
     ).toBe(false);
+    // Escape inside ownDialog's search/note input closes the modal dialog, while external inputs stay blocked.
+    const innerInput = { tagName: 'INPUT', type: 'search' };
+    const ownDlgStub = {
+      contains: (node: unknown) => node === innerInput,
+    } as unknown as HTMLDialogElement;
+    expect(
+      shouldHandleExpeditionJournalEscape(
+        {
+          code: 'Escape',
+          defaultPrevented: false,
+          repeat: false,
+          isComposing: false,
+          keyCode: 27,
+          target: innerInput,
+        } as unknown as KeyboardEvent,
+        stubDoc as unknown as Document,
+        ownDlgStub,
+      ),
+    ).toBe(true);
     expect(
       shouldHandleExpeditionJournalEscape(
         {
@@ -945,6 +990,7 @@ describe('expedition-journal (?flags=expedition-journal, #3540)', () => {
           target: { tagName: 'INPUT', type: 'text' },
         } as unknown as KeyboardEvent,
         stubDoc as unknown as Document,
+        ownDlgStub,
       ),
     ).toBe(false);
     expect(

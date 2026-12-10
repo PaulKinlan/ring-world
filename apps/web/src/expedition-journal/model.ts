@@ -847,10 +847,19 @@ export function shouldHandleExpeditionJournalEscape(
   } catch {
     rawTarget = null;
   }
+  const isOutsideOwnDialog = (node: unknown): boolean => {
+    if (!ownDialog || !node || typeof ownDialog.contains !== 'function') return true;
+    try {
+      return !ownDialog.contains(node as Node);
+    } catch {
+      return true;
+    }
+  };
   try {
     if (
-      isEditableKeyTarget(rawTarget as EventTarget | null | undefined) ||
-      isEditableKeyTarget(doc.activeElement)
+      (isEditableKeyTarget(rawTarget as EventTarget | null | undefined) &&
+        isOutsideOwnDialog(rawTarget)) ||
+      (isEditableKeyTarget(doc.activeElement) && isOutsideOwnDialog(doc.activeElement))
     ) {
       return false;
     }

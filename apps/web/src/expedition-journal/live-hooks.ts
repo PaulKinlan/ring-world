@@ -102,7 +102,7 @@ export function parseJournalLiveEvent(
   }
 
   if (eventType === JOURNAL_ECOLOGY_EVENT) {
-    const season = readString(rec.season) ?? readString(rec.phase);
+    const season = readString(rec.seasonKind) ?? readString(rec.season) ?? readString(rec.phase);
     const migration =
       readString(rec.migrationCorridor) ??
       readString(rec.corridor) ??
@@ -133,6 +133,7 @@ export function parseJournalLiveEvent(
       readString(rec.relayId) ??
       readString(rec.label);
     const stage = readString(rec.stage) ?? 'online';
+    if (stage.toLowerCase() === 'damaged') return null;
     if (!rawStation && !readString(rec.stage)) return null;
     const stationLabel = rawStation ? formatSlug(rawStation) : 'Transit Relay';
     const keySlug = (
@@ -195,17 +196,58 @@ export function parseJournalLiveEvent(
       readString(rec.resource) ??
       readString(rec.material) ??
       readString(rec.item) ??
-      readString(rec.yieldType);
-    const rawAmount = readFinite(rec.amount) ?? readFinite(rec.quantity) ?? readFinite(rec.count);
+      readString(rec.yieldType) ??
+      readString(rec.stratum);
+    const builderAlloy = readFinite(rec.builderAlloy) ?? 0;
+    const calcite = readFinite(rec.calcite) ?? 0;
+    const basalt = readFinite(rec.basalt) ?? 0;
+    const soil = readFinite(rec.soil) ?? 0;
+    const excavatedVol = readFinite(rec.excavatedVolumeM3) ?? 0;
+    const rawAmount =
+      readFinite(rec.amount) ??
+      readFinite(rec.quantity) ??
+      readFinite(rec.count) ??
+      (builderAlloy > 0
+        ? builderAlloy
+        : calcite > 0
+          ? calcite
+          : basalt > 0
+            ? basalt
+            : soil > 0
+              ? soil
+              : excavatedVol > 0
+                ? excavatedVol
+                : null);
     if (!rawResource && (rawAmount === null || rawAmount <= 0)) return null;
-    const resLabel = rawResource ? formatSlug(rawResource) : 'Salvage';
-    const countPart = rawAmount !== null && rawAmount > 0 ? `${Math.round(rawAmount)} ` : '';
+    const fallbackYieldName =
+      builderAlloy > 0
+        ? 'Builder Alloy'
+        : calcite > 0
+          ? 'Calcite'
+          : basalt > 0
+            ? 'Basalt'
+            : soil > 0
+              ? 'Soil'
+              : 'Salvage';
+    const resLabel = rawResource ? formatSlug(rawResource) : fallbackYieldName;
+    const countPart =
+      rawAmount !== null && rawAmount > 0
+        ? rawAmount < 10 && !Number.isInteger(rawAmount)
+          ? `${rawAmount.toFixed(1)} `
+          : `${Math.round(rawAmount)} `
+        : '';
+    const extraAlloy =
+      rawResource && builderAlloy > 0 && readFinite(rec.amount) === null
+        ? ` (+${Math.round(builderAlloy)} Builder Alloy)`
+        : '';
     return {
       action: 'log',
       milestone: {
-        key: `salvage:${(rawResource ?? 'yield').toLowerCase()}`,
+        key: `salvage:${(rawResource ?? fallbackYieldName).toLowerCase()}`,
         category: 'M5',
-        note: `M5 Salvage: Recovered ${countPart}${resLabel}`,
+        note: extraAlloy
+          ? `M5 Salvage: Excavated ${resLabel}${extraAlloy}`
+          : `M5 Salvage: Recovered ${countPart}${resLabel}`,
         cooldownMs: JOURNAL_DEFAULT_LIVE_COOLDOWN_MS,
       },
     };
