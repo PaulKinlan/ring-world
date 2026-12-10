@@ -13,6 +13,14 @@ export {
 } from './catalog.ts';
 export { FieldJournalLog } from './log.ts';
 export {
+  isJournalPosOnOptionBWindow,
+  JOURNAL_OPTION_B_WINDOW_MARGIN,
+  normaliseJournalPosSafe,
+  resolveJournalOptionBBandPairs,
+  snapJournalPosToLandStripInto,
+  wrapJournalAbsS,
+} from './option-b.ts';
+export {
   exportWorldJournalSnapshot,
   fieldJournalEnabled,
   getWorldFieldJournal,
