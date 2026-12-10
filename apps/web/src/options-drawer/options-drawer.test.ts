@@ -697,6 +697,58 @@ describe('options-drawer & Wave 1 Flag Graduation (#10443, Refs #2219)', () => {
     }
   });
 
+  it('keeps every catalog defaultOn in exact parity with the real core default (anti-drift across Flag Graduation Waves)', () => {
+    // "Reset to Core Defaults" and `buildOptionsReloadFlagList` (`no-<flag>` opt-outs) both read
+    // `defaultOn`, so it must match what a bare page actually boots. A flag is on by default when
+    // its flag file says `defaultEnabled: true`, when the skeleton boots it (`SKELETON_DEFAULT_FLAGS`,
+    // e.g. the M1.5 hi-fi visual stack), or when this drawer hydrates it (`GRADUATED_CORE_FLAGS`,
+    // e.g. Wave 1 `ui-survey-callouts` / `a11y-settings`).
+    const registeredMap = new Map(allFlags().map((f) => [f.name, f]));
+    const skeletonDefaults = new Set<string>(SKELETON_DEFAULT_FLAGS);
+    const drawerGraduated = new Set<string>(GRADUATED_CORE_FLAGS);
+    const mismatches: string[] = [];
+    let flagFileDefaults = 0;
+
+    for (const item of OPTION_TOGGLE_CATALOG) {
+      const registered = registeredMap.get(item.flag);
+      const flagFileDefault = registered?.defaultEnabled === true;
+      if (flagFileDefault) flagFileDefaults++;
+      const coreDefault =
+        flagFileDefault || skeletonDefaults.has(item.flag) || drawerGraduated.has(item.flag);
+      if (item.defaultOn !== coreDefault) {
+        mismatches.push(`${item.flag}: catalog defaultOn=${item.defaultOn}, core=${coreDefault}`);
+      }
+      // A graduated flag file must never be shown as off-by-default in the drawer.
+      if (flagFileDefault) expect(item.defaultOn, item.flag).toBe(true);
+      // Every catalog entry is either a registered flag file or a skeleton/package default.
+      expect(registered !== undefined || skeletonDefaults.has(item.flag), item.flag).toBe(true);
+    }
+    expect(mismatches).toEqual([]);
+    expect(flagFileDefaults).toBeGreaterThanOrEqual(20);
+
+    // Waves 4–6 graduations that previously drifted (#11657).
+    const byFlag = new Map(OPTION_TOGGLE_CATALOG.map((item) => [item.flag, item]));
+    for (const f of [
+      'world-lab',
+      'sky-arch-beacons',
+      'photo-mode',
+      'audio-director',
+      'sound-mixer',
+    ]) {
+      expect(registeredMap.get(f)?.defaultEnabled, f).toBe(true);
+      expect(byFlag.get(f)?.defaultOn, f).toBe(true);
+    }
+
+    // Disabling a default-on live flag now persists a `no-<flag>` opt-out across reloads.
+    expect(
+      buildOptionsReloadFlagList('', [], {
+        version: 1,
+        flagOverrides: { 'sound-mixer': false, 'photo-mode': false },
+        audioMuted: false,
+      }),
+    ).toEqual(['no-photo-mode', 'no-sound-mixer']);
+  });
+
   it('enforces Wave 2/3 & Field Pack (#2330) catalog uniqueness, immutability, live-vs-reload fidelity, and IP cleanliness (#8544)', () => {
     expect(Object.isFrozen(OPTION_CATEGORIES)).toBe(true);
     expect(Object.isFrozen(OPTION_TOGGLE_CATALOG)).toBe(true);
