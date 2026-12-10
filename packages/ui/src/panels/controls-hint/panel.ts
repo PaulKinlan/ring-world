@@ -5,6 +5,7 @@ import { phoneLayoutApplies } from '../../mobile-layout.ts';
 import type { Panel } from '../../types.ts';
 
 export const HINTS_DISMISSED_KEY = 'arcward.ui.dismissedHints';
+export const MAX_DISMISSED_STORAGE_CHARS = 4096;
 
 interface Hint {
   readonly id: string;
@@ -56,6 +57,13 @@ const TOUCH_SHARED_HINTS: readonly Hint[] = [
   },
 ];
 
+export const KNOWN_HINT_IDS: ReadonlySet<string> = new Set([
+  ...FRESH_HINTS.map((h) => h.id),
+  ...SHARED_HINTS.map((h) => h.id),
+  ...TOUCH_FRESH_HINTS.map((h) => h.id),
+  ...TOUCH_SHARED_HINTS.map((h) => h.id),
+]);
+
 export const CONTROLS_HINT_STYLE_ID = 'aw-controls-hint-style';
 
 export const CONTROLS_HINT_CSS = `
@@ -66,13 +74,15 @@ export const CONTROLS_HINT_CSS = `
 html.aw-clean .aw-panel.aw-p-controls-hint,
 body.aw-clean .aw-panel.aw-p-controls-hint,
 body:has(.aw-ui.aw-clean) .aw-panel.aw-p-controls-hint,
-.aw-ui.aw-clean .aw-panel.aw-p-controls-hint {
+.aw-ui.aw-clean .aw-panel.aw-p-controls-hint,
+.aw-clean .aw-panel.aw-p-controls-hint {
   display: none;
 }
 .aw-hint-text {
   margin: 0 0 0.5em;
   color: var(--aw-text);
   line-height: 1.4;
+  overflow-wrap: anywhere;
 }
 .aw-p-controls-hint .aw-row {
   justify-content: flex-end;
@@ -164,14 +174,25 @@ function safeStorage(
   };
 }
 
+export function parseDismissedHints(raw: string | null | undefined): Set<string> {
+  if (typeof raw !== 'string' || !raw || raw.length > MAX_DISMISSED_STORAGE_CHARS) {
+    return new Set();
+  }
+  const out = new Set<string>();
+  for (const part of raw.split(',')) {
+    const id = part.trim();
+    if (id && KNOWN_HINT_IDS.has(id)) out.add(id);
+  }
+  return out;
+}
+
 function loadDismissed(store: Pick<Storage, 'getItem'>): Set<string> {
-  const raw = store.getItem(HINTS_DISMISSED_KEY);
-  if (!raw) return new Set();
-  return new Set(raw.split(',').filter(Boolean));
+  return parseDismissedHints(store.getItem(HINTS_DISMISSED_KEY));
 }
 
 function saveDismissed(store: Pick<Storage, 'setItem'>, ids: ReadonlySet<string>): void {
-  store.setItem(HINTS_DISMISSED_KEY, [...ids].sort().join(','));
+  const valid = [...ids].filter((id) => KNOWN_HINT_IDS.has(id)).sort();
+  store.setItem(HINTS_DISMISSED_KEY, valid.join(','));
 }
 
 const panel: Panel = {
@@ -256,7 +277,12 @@ const panel: Panel = {
         },
       };
     }
-    const coarse = win.matchMedia?.('(pointer: coarse)');
+    let coarse: MediaQueryList | undefined;
+    try {
+      coarse = win.matchMedia?.('(pointer: coarse)');
+    } catch {
+      coarse = undefined;
+    }
     const onLayout = () => {
       if (destroyed) return;
       const next = currentList();
@@ -264,14 +290,22 @@ const panel: Panel = {
       list = next;
       draw();
     };
-    win.addEventListener('resize', onLayout);
-    coarse?.addEventListener?.('change', onLayout);
+    win.addEventListener?.('resize', onLayout);
+    try {
+      coarse?.addEventListener?.('change', onLayout);
+    } catch {
+      // Ignore non-standard MediaQueryList implementations.
+    }
     return {
       destroy() {
         if (destroyed) return;
         destroyed = true;
-        win.removeEventListener('resize', onLayout);
-        coarse?.removeEventListener?.('change', onLayout);
+        win.removeEventListener?.('resize', onLayout);
+        try {
+          coarse?.removeEventListener?.('change', onLayout);
+        } catch {
+          // Ignore teardown errors on custom MediaQueryList implementations.
+        }
         setStyleActive(false);
       },
     };
