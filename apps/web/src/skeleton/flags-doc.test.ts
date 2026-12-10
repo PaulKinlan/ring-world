@@ -1,6 +1,5 @@
 import { discoverPasses } from '@arcward/render';
 import { describe, expect, it } from 'vitest';
-import readme from '../../../../README.md?raw';
 import { allFlags } from './flags.ts';
 import {
   collectFlagRows,
@@ -12,6 +11,18 @@ import {
   spliceFlagsDoc,
 } from './flags-doc.ts';
 import { resolveSkeletonDefaultFlags } from './wire.ts';
+
+// Raw text, not code: the repo README this test keeps in sync (a glob, so the import rule
+// that keeps packages apart does not apply to a documentation file).
+const README_PATH = '../../../../README.md';
+const readme =
+  Object.values(
+    import.meta.glob<string>('../../../../README.md', {
+      eager: true,
+      query: '?raw',
+      import: 'default',
+    }),
+  )[0] ?? '';
 
 /** Render pass sources keyed by folder name, for their header comments. */
 const passSources: Record<string, string> = Object.fromEntries(
@@ -44,7 +55,8 @@ describe('README flags table', () => {
   // `pnpm --filter @arcward/web flags:doc` (vitest -u on this file) rewrites it.
   it('matches the flags in the code (fix: pnpm --filter @arcward/web flags:doc)', async () => {
     expect(Object.keys(passSources).length).toBeGreaterThan(20);
-    await expect(spliceFlagsDoc(readme, buildBlock())).toMatchFileSnapshot('../../../../README.md');
+    expect(readme).toContain('# Arcward');
+    await expect(spliceFlagsDoc(readme, buildBlock())).toMatchFileSnapshot(README_PATH);
   });
 });
 
