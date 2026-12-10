@@ -40,19 +40,54 @@ export type FieldGuideDiscoveryUpdate =
   | { readonly action: 'set'; readonly highlight: FieldGuideLiveHighlight }
   | { readonly action: 'clear'; readonly kind: FieldGuideDiscoveryKind };
 
+/** Maximum sanitized character length for dynamic labels extracted from live discovery events. */
+export const MAX_FIELD_GUIDE_LIVE_LABEL_CHARS = 80;
+
 function asRecord(raw: unknown): Record<string, unknown> | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   return raw as Record<string, unknown>;
 }
 
-function readFinite(v: unknown): number | null {
+function readOwn(rec: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(rec, key) ? rec[key] : undefined;
+}
+
+function readOwnBool(rec: Record<string, unknown>, key: string): boolean | null {
+  const v = readOwn(rec, key);
+  return typeof v === 'boolean' ? v : null;
+}
+
+function readOwnFinite(rec: Record<string, unknown>, key: string): number | null {
+  const v = readOwn(rec, key);
   return typeof v === 'number' && Number.isFinite(v) ? v : null;
 }
 
-function readString(v: unknown): string | null {
+/** Strips C0/DEL/C1 control characters, collapses whitespace, and caps length for safe display. */
+export function sanitizeFieldGuideLiveLabel(
+  v: unknown,
+  maxLen: number = MAX_FIELD_GUIDE_LIVE_LABEL_CHARS,
+): string | null {
   if (typeof v !== 'string') return null;
-  const trimmed = v.trim();
-  return trimmed.length > 0 ? trimmed : null;
+  let cleaned = '';
+  for (let i = 0; i < v.length; i++) {
+    const code = v.charCodeAt(i);
+    if ((code >= 0 && code <= 0x1f) || (code >= 0x7f && code <= 0x9f)) {
+      cleaned += ' ';
+    } else {
+      cleaned += v[i];
+    }
+  }
+  const normalized = cleaned.replace(/\s+/g, ' ').trim();
+  if (normalized.length === 0) return null;
+  return normalized.length > maxLen ? normalized.slice(0, maxLen).trimEnd() : normalized;
+}
+
+function readOwnString(
+  rec: Record<string, unknown>,
+  key: string,
+  maxLen: number = MAX_FIELD_GUIDE_LIVE_LABEL_CHARS,
+): string | null {
+  return sanitizeFieldGuideLiveLabel(readOwn(rec, key), maxLen);
 }
 
 function formatSlug(slug: string): string {
@@ -91,15 +126,17 @@ export function parseFieldGuideLiveDiscovery(
 
   if (eventType === FIELD_GUIDE_FAUNA_EVENT) {
     const rawSpecies =
-      readString(rec.speciesName) ??
-      readString(rec.species) ??
-      readString(rec.speciesId) ??
-      readString(rec.label);
+      readOwnString(rec, 'speciesName') ??
+      readOwnString(rec, 'species') ??
+      readOwnString(rec, 'speciesId') ??
+      readOwnString(rec, 'label');
     const callKind =
-      readString(rec.callKind) ?? readString(rec.kind) ?? readString(rec.vocalisation);
-    const affectedCount = readFinite(rec.affectedCount);
-    const direction = readString(rec.direction);
-    if (rec.cooledDown === true && !rawSpecies) return null;
+      readOwnString(rec, 'callKind') ??
+      readOwnString(rec, 'kind') ??
+      readOwnString(rec, 'vocalisation');
+    const affectedCount = readOwnFinite(rec, 'affectedCount');
+    const direction = readOwnString(rec, 'direction');
+    if (readOwnBool(rec, 'cooledDown') === true && !rawSpecies) return null;
     if (!rawSpecies && !callKind) return null;
     if (rawSpecies) {
       const speciesLabel = formatSlug(rawSpecies);
@@ -133,25 +170,25 @@ export function parseFieldGuideLiveDiscovery(
   }
 
   if (eventType === FIELD_GUIDE_ECOLOGY_EVENT) {
-    const phaseDeg = readFinite(rec.seasonPhaseDeg);
+    const phaseDeg = readOwnFinite(rec, 'seasonPhaseDeg');
     const quarter =
-      readString(rec.seasonQuarter) ??
+      readOwnString(rec, 'seasonQuarter') ??
       (phaseDeg !== null ? seasonQuarterFromPhaseDeg(phaseDeg) : null) ??
-      readString(rec.season) ??
-      readString(rec.phase);
-    const cycleKind = readString(rec.seasonKind);
-    const migrationIntensity = readFinite(rec.migrationIntensity) ?? 0;
-    const migrationSpecies = readString(rec.migrationSpeciesId);
-    const migrationHeading = readString(rec.migrationHeadingLabel);
+      readOwnString(rec, 'season') ??
+      readOwnString(rec, 'phase');
+    const cycleKind = readOwnString(rec, 'seasonKind');
+    const migrationIntensity = readOwnFinite(rec, 'migrationIntensity') ?? 0;
+    const migrationSpecies = readOwnString(rec, 'migrationSpeciesId');
+    const migrationHeading = readOwnString(rec, 'migrationHeadingLabel');
     const migration =
-      readString(rec.migrationCorridor) ??
-      readString(rec.corridor) ??
-      (rec.migrationActive === true || migrationIntensity >= 0.15
+      readOwnString(rec, 'migrationCorridor') ??
+      readOwnString(rec, 'corridor') ??
+      (readOwnBool(rec, 'migrationActive') === true || migrationIntensity >= 0.15
         ? migrationSpecies
           ? `${migrationSpecies} migration${migrationHeading ? ` ${migrationHeading}` : ''}`
           : `seasonal migration${migrationHeading ? ` ${migrationHeading}` : ''}`
         : null);
-    const biome = readString(rec.biome) ?? readString(rec.zone);
+    const biome = readOwnString(rec, 'biome') ?? readOwnString(rec, 'zone');
     if (!quarter && !cycleKind && !migration && !biome) return null;
     const parts = [
       quarter ? formatSlug(quarter) : null,
@@ -172,13 +209,14 @@ export function parseFieldGuideLiveDiscovery(
 
   if (eventType === FIELD_GUIDE_TRANSIT_EVENT) {
     const rawStation =
-      readString(rec.stationName) ??
-      readString(rec.stationId) ??
-      readString(rec.relayId) ??
-      readString(rec.label);
-    const stage = readString(rec.stage) ?? 'online';
+      readOwnString(rec, 'stationName') ??
+      readOwnString(rec, 'stationId') ??
+      readOwnString(rec, 'relayId') ??
+      readOwnString(rec, 'label');
+    const explicitStage = readOwnString(rec, 'stage');
+    const stage = explicitStage ?? 'online';
     if (stage.toLowerCase() === 'damaged') return null;
-    if (!rawStation && !readString(rec.stage)) return null;
+    if (!rawStation && !explicitStage) return null;
     const stationLabel = rawStation ? formatSlug(rawStation) : 'Transit Relay';
     return {
       action: 'set',
@@ -192,27 +230,24 @@ export function parseFieldGuideLiveDiscovery(
   }
 
   if (eventType === FIELD_GUIDE_SHELTER_EVENT) {
-    if (rec.active === false) {
+    if (readOwnBool(rec, 'active') === false) {
       return { action: 'clear', kind: 'shelter' };
     }
-    const boolSheltered =
-      typeof rec.sheltered === 'boolean'
-        ? rec.sheltered
-        : typeof rec.enclosed === 'boolean'
-          ? rec.enclosed
-          : null;
+    const boolSheltered = readOwnBool(rec, 'sheltered') ?? readOwnBool(rec, 'enclosed');
     const rawFactor =
-      readFinite(rec.enclosureFactor) ??
-      readFinite(rec.enclosure) ??
+      readOwnFinite(rec, 'enclosureFactor') ??
+      readOwnFinite(rec, 'enclosure') ??
       (boolSheltered !== null ? (boolSheltered ? 1 : 0) : null);
-    const warm = (readFinite(rec.hearthWarmth) ?? 0) >= 0.25 || rec.hearthActive === true;
+    const warm =
+      (readOwnFinite(rec, 'hearthWarmth') ?? 0) >= 0.25 ||
+      readOwnBool(rec, 'hearthActive') === true;
     if (rawFactor === null && !warm && boolSheltered === null) return null;
     const enclosed = boolSheltered === true || (rawFactor ?? 0) >= 0.4;
     if (!enclosed && !warm) {
       return { action: 'clear', kind: 'shelter' };
     }
     const pct = Math.round(Math.max(0, Math.min(1, rawFactor ?? (enclosed ? 1 : 0))) * 100);
-    const material = readString(rec.material);
+    const material = readOwnString(rec, 'material');
     const matPrefix = material ? `${formatSlug(material)} ` : '';
     return {
       action: 'set',
@@ -229,17 +264,21 @@ export function parseFieldGuideLiveDiscovery(
 
   if (eventType === FIELD_GUIDE_SALVAGE_EVENT) {
     const rawStratum =
-      readString(rec.stratum) ??
-      readString(rec.resource) ??
-      readString(rec.material) ??
-      readString(rec.item) ??
-      readString(rec.yieldType);
-    const builderAlloy = readFinite(rec.builderAlloy) ?? 0;
-    const calcite = readFinite(rec.calcite) ?? 0;
-    const basalt = readFinite(rec.basalt) ?? 0;
-    const soil = readFinite(rec.soil) ?? 0;
-    const vol = readFinite(rec.excavatedVolumeM3) ?? 0;
-    const amount = readFinite(rec.amount) ?? readFinite(rec.quantity) ?? readFinite(rec.count) ?? 0;
+      readOwnString(rec, 'stratum') ??
+      readOwnString(rec, 'resource') ??
+      readOwnString(rec, 'material') ??
+      readOwnString(rec, 'item') ??
+      readOwnString(rec, 'yieldType');
+    const builderAlloy = readOwnFinite(rec, 'builderAlloy') ?? 0;
+    const calcite = readOwnFinite(rec, 'calcite') ?? 0;
+    const basalt = readOwnFinite(rec, 'basalt') ?? 0;
+    const soil = readOwnFinite(rec, 'soil') ?? 0;
+    const vol = readOwnFinite(rec, 'excavatedVolumeM3') ?? 0;
+    const amount =
+      readOwnFinite(rec, 'amount') ??
+      readOwnFinite(rec, 'quantity') ??
+      readOwnFinite(rec, 'count') ??
+      0;
     const hasYield =
       builderAlloy > 0 || calcite > 0 || basalt > 0 || soil > 0 || vol > 0 || amount > 0;
     if (!rawStratum && !hasYield) return null;
@@ -271,8 +310,8 @@ export function parseFieldGuideLiveDiscovery(
   }
 
   if (eventType === FIELD_GUIDE_FLIGHT_ENVELOPE_EVENT) {
-    const regime = (readString(rec.regime) ?? '').toLowerCase();
-    const handoffReady = rec.orbitalHandoffReady === true;
+    const regime = (readOwnString(rec, 'regime') ?? '').toLowerCase();
+    const handoffReady = readOwnBool(rec, 'orbitalHandoffReady') === true;
     if (regime === 'surface-aero') {
       return { action: 'clear', kind: 'flight' };
     }
@@ -325,18 +364,20 @@ export function parseFieldGuideLiveDiscovery(
   }
 
   if (eventType === FIELD_GUIDE_SYSTEM_SPACE_EVENT) {
+    const rawActive = readOwnBool(rec, 'active');
+    const rawVisible = readOwnBool(rec, 'visible');
     const active =
-      rec.active === true || rec.visible === true || (readFinite(rec.altitudeKm) ?? 0) >= 40;
+      rawActive === true || rawVisible === true || (readOwnFinite(rec, 'altitudeKm') ?? 0) >= 40;
     if (!active) {
-      if (rec.active === false || rec.visible === false) {
+      if (rawActive === false || rawVisible === false) {
         return { action: 'clear', kind: 'space' };
       }
       return null;
     }
     const landmark =
-      readString(rec.landmark) ??
-      readString(rec.target) ??
-      readString(rec.phase) ??
+      readOwnString(rec, 'landmark') ??
+      readOwnString(rec, 'target') ??
+      readOwnString(rec, 'phase') ??
       'Ringworld Orbital View';
     return {
       action: 'set',
@@ -372,6 +413,10 @@ export function applyFieldGuideDiscoveryUpdate(
   if (update.action === 'set') {
     next.push(update.highlight);
   }
-  next.sort((a, b) => DISCOVERY_ORDER[a.kind] - DISCOVERY_ORDER[b.kind]);
+  next.sort((a, b) => {
+    const orderA = Object.hasOwn(DISCOVERY_ORDER, a.kind) ? DISCOVERY_ORDER[a.kind] : 99;
+    const orderB = Object.hasOwn(DISCOVERY_ORDER, b.kind) ? DISCOVERY_ORDER[b.kind] : 99;
+    return orderA - orderB;
+  });
   return next;
 }

@@ -127,6 +127,7 @@ describe('field-guide (Chromium)', () => {
       const biomeCount = biomesPanel?.querySelector<HTMLElement>('[data-fg-biome-count]');
       const biomeEmpty = biomesPanel?.querySelector<HTMLElement>('[data-fg-biome-empty="true"]');
       expect(biomeSearch?.getAttribute('role')).toBe('searchbox');
+      expect(biomeSearch?.placeholder).toContain('26 biome profiles');
       expect(biomeCount?.getAttribute('aria-live')).toBe('polite');
       expect(biomeCount?.textContent).toBe('26 biome profiles');
       expect(biomeClear?.hidden).toBe(true);
@@ -267,13 +268,30 @@ describe('field-guide (Chromium)', () => {
         { timeout: 3000 },
       );
 
-      // Mobile 390x844 clamp keeps open Field Guide dialog strictly on-screen.
+      // Mobile 390x844 clamp keeps open Field Guide dialog strictly on-screen with 0px horizontal
+      // overflow, >= 36px touch targets, and dynamic max-height yield when audio captions show.
       ctrl.setOpen(true);
       await page.viewport(390, 844);
       if (dialog) {
         const mRect = dialog.getBoundingClientRect();
         expect(mRect.left).toBeGreaterThanOrEqual(0);
         expect(mRect.right).toBeLessThanOrEqual(390.5);
+        expect(dialog.scrollWidth).toBeLessThanOrEqual(dialog.clientWidth + 1);
+        const mobileBtn = dialog.querySelector<HTMLButtonElement>('.aw-fg-btn');
+        const mobileTab = dialog.querySelector<HTMLButtonElement>('.aw-fg-tab');
+        expect(mobileBtn?.getBoundingClientRect().height ?? 0).toBeGreaterThanOrEqual(36);
+        expect(mobileTab?.getBoundingClientRect().height ?? 0).toBeGreaterThanOrEqual(36);
+
+        const baseMaxH = Number.parseFloat(getComputedStyle(dialog).maxHeight);
+        const fakeCaptions = document.createElement('div');
+        fakeCaptions.className = 'aw-p-audio-captions';
+        document.body.appendChild(fakeCaptions);
+        try {
+          const yieldedMaxH = Number.parseFloat(getComputedStyle(dialog).maxHeight);
+          expect(yieldedMaxH).toBeLessThan(baseMaxH);
+        } finally {
+          fakeCaptions.remove();
+        }
       }
       await page.viewport(1440, 900);
       ctrl.setOpen(false);
