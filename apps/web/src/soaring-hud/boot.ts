@@ -4,6 +4,7 @@
 import type { RingPos } from '@arcward/core';
 import type { App } from '../app.ts';
 import {
+  hasCuratedSoaringBiomeGenerator,
   resolveSoaringBiomeThermalContext,
   SOARING_BIOME_GENERATORS,
   SOARING_BIOME_THERMALS,
@@ -38,6 +39,7 @@ import {
 
 export {
   formatSystemSpaceBadge,
+  hasCuratedSoaringBiomeGenerator,
   parseSystemSpaceRenderDetail,
   resolveSoaringBiomeThermalContext,
   SOARING_BIOME_GENERATORS,
@@ -55,6 +57,7 @@ const styleRefCounts = new WeakMap<Document, number>();
 
 export const SOARING_HUD_CSS = `
 .aw-sh-root {
+  box-sizing: border-box;
   position: fixed;
   left: 50%;
   bottom: 14px;
@@ -64,6 +67,7 @@ export const SOARING_HUD_CSS = `
   flex-direction: column-reverse;
   align-items: center;
   gap: 6px;
+  max-width: calc(100vw - 24px);
   pointer-events: none;
   font: 500 12px/1.35 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   color: #f0f6ff;
@@ -71,10 +75,14 @@ export const SOARING_HUD_CSS = `
 body:where(:has(.aw-p-audio-captions:not([hidden]):not(:empty))) .aw-sh-root {
   bottom: 64px;
 }
-body:where(:has(.aw-toast.aw-show)) .aw-sh-root {
+body:where(:has(.aw-toast.aw-show), :has(.aw-p-tool-dock:not([hidden]))) .aw-sh-root {
   bottom: 68px;
 }
-body:where(:has(.aw-toast.aw-show):has(.aw-p-audio-captions:not([hidden]):not(:empty))) .aw-sh-root {
+body:where(
+  :has(.aw-toast.aw-show):has(.aw-p-audio-captions:not([hidden]):not(:empty)),
+  :has(.aw-p-tool-dock:not([hidden])):has(.aw-toast.aw-show),
+  :has(.aw-p-tool-dock:not([hidden])):has(.aw-p-audio-captions:not([hidden]):not(:empty))
+) .aw-sh-root {
   bottom: 112px;
 }
 body:where(:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) .aw-sh-root {
@@ -83,15 +91,28 @@ body:where(:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) 
 body:where(:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden]))) .aw-sh-root {
   bottom: 152px;
 }
-body:where(:has(.aw-toast.aw-show):has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) .aw-sh-root {
+body:where(
+  :has(.aw-toast.aw-show):has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden])),
+  :has(.aw-p-tool-dock:not([hidden])):has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))
+) .aw-sh-root {
   bottom: 162px;
 }
-body:where(:has(.aw-toast.aw-show):has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden]))) .aw-sh-root {
+body:where(
+  :has(.aw-toast.aw-show):has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])),
+  :has(.aw-p-tool-dock:not([hidden])):has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden]))
+) .aw-sh-root {
   bottom: 198px;
 }
+body:where(:has(.aw-p-tool-dock:not([hidden])):has(.aw-toast.aw-show):has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden]))) .aw-sh-root {
+  bottom: 242px;
+}
 .aw-sh-pill {
+  box-sizing: border-box;
   pointer-events: auto;
   appearance: none;
+  max-width: calc(100vw - 24px);
+  overflow: hidden;
+  text-overflow: ellipsis;
   border: 1px solid rgba(176, 222, 255, 0.36);
   border-radius: 999px;
   background: rgba(10, 16, 26, 0.88);
@@ -110,11 +131,13 @@ body:where(:has(.aw-toast.aw-show):has(.aw-p-audio-captions:not([hidden]) .aw-ca
   outline-offset: 2px;
 }
 .aw-sh-panel {
+  box-sizing: border-box;
   pointer-events: auto;
   width: 262px;
   max-width: calc(100vw - 28px);
-  max-height: calc(100vh - 220px);
+  max-height: calc(100dvh - 220px);
   overflow-y: auto;
+  overflow-wrap: anywhere;
   border: 1px solid rgba(176, 222, 255, 0.34);
   border-radius: 12px;
   background: rgba(10, 16, 26, 0.92);
@@ -484,10 +507,28 @@ body:where(:has(.aw-toast.aw-show):has(.aw-p-audio-captions:not([hidden]) .aw-ca
   font-size: 11px;
   color: #c8def5;
 }
+@media (max-width: 600px) {
+  .aw-sh-panel {
+    width: calc(100vw - 24px);
+    max-width: calc(100vw - 24px);
+    max-height: calc(100dvh - 180px);
+    padding: 9px 10px;
+  }
+  .aw-sh-pill {
+    max-width: calc(100vw - 24px);
+  }
+}
 @media (prefers-reduced-motion: reduce) {
   .aw-sh-bar-fill {
     transition: none;
   }
+}
+html.aw-clean .aw-sh-root,
+body.aw-clean .aw-sh-root,
+.aw-ui.aw-clean .aw-sh-root,
+body:has(.aw-ui.aw-clean) .aw-sh-root,
+.aw-clean .aw-sh-root {
+  display: none;
 }
 @media (forced-colors: active) {
   .aw-sh-panel,
@@ -554,13 +595,6 @@ body:where(:has(.aw-toast.aw-show):has(.aw-p-audio-captions:not([hidden]) .aw-ca
     color: HighlightText;
     border-color: Highlight;
   }
-}
-html.aw-clean .aw-sh-root,
-body.aw-clean .aw-sh-root,
-.aw-ui.aw-clean .aw-sh-root,
-body:has(.aw-ui.aw-clean) .aw-sh-root,
-.aw-clean .aw-sh-root {
-  display: none;
 }
 `;
 
