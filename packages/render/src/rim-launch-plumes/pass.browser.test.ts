@@ -8,19 +8,24 @@ import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
+import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
 import { RimLaunchPlumesPass } from './pass.ts';
 import type { RimLaunchOverride } from './types.ts';
 
 const W = 256;
 const H = 192;
 
-async function requestGpuDevice(): Promise<GPUDevice | null> {
+async function requestGpuDevice(): Promise<{
+  readonly adapter: GPUAdapter;
+  readonly device: GPUDevice;
+} | null> {
   if (typeof navigator === 'undefined' || !('gpu' in navigator)) return null;
   const adapter = await navigator.gpu.requestAdapter();
   if (!adapter) return null;
   const requiredFeatures: GPUFeatureName[] = [];
   if (adapter.features.has('shader-f16')) requiredFeatures.push('shader-f16');
-  return adapter.requestDevice({ requiredFeatures });
+  const device = await adapter.requestDevice({ requiredFeatures });
+  return { adapter, device };
 }
 
 function makeOpenRing(density = 1.0): RingSpec {
@@ -159,8 +164,10 @@ function countDiffPixels(a: Uint16Array, b: Uint16Array): number {
 
 describe('RimLaunchPlumesPass WebGPU hardware verification', () => {
   it('renders spinward launch contrails & ion ribbons, depth-occludes cleanly, and freezes 0-byte under reducedMotion', async () => {
-    const device = await requestGpuDevice();
-    if (!device) return;
+    const gpu = await requestGpuDevice();
+    if (!gpu) return;
+    const { adapter, device } = gpu;
+    const isSoftware = isSoftwareWebGpuAdapter(adapter);
 
     device.pushErrorScope('validation');
     const pass = new RimLaunchPlumesPass();
@@ -255,9 +262,9 @@ describe('RimLaunchPlumesPass WebGPU hardware verification', () => {
           await device.queue.onSubmittedWorkDone();
         });
         console.info(
-          `gpu.rim-launch-plumes.encode normalised = ${m.normalisedMs.toFixed(4)} ms/frame`,
+          `gpu.rim-launch-plumes.encode normalised = ${m.normalisedMs.toFixed(4)} ms/frame (sw=${isSoftware})`,
         );
-        expect(m.normalisedMs).toBeLessThan(5.0);
+        expect(m.normalisedMs).toBeLessThan(isSoftware ? 50.0 : 5.0);
       } finally {
         colorTex.destroy();
         depthTex.destroy();
