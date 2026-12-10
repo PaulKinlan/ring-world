@@ -1,0 +1,293 @@
+// M3-D generator-aware cave & Builders' Undercroft profiles and O'Neill Option B glass-window
+// exclusion (`packages/worldgen/src/caves/profiles.ts`). Pure exact arithmetic only.
+import { floorMod, type RingSpec } from '@arcward/core';
+import type { CaveTheme } from './types.ts';
+
+const ONEILL_WINDOW_MARGIN_FRAC = 0.015;
+
+/** Generator-specific cave density, starwell scale, and geological theme profile. */
+export interface GeneratorCaveProfile {
+  readonly generatorId: string;
+  /** Optional geological theme override (`null` preserves canonical province themes on `ring-v1`). */
+  readonly themeOverride: CaveTheme | null;
+  /** Multiplier on winding tunnel threshold (`1.0` = canonical `ring-v1`). */
+  readonly tunnelScale: number;
+  /** Multiplier on deep cavern amplitude (`1.0` = canonical `ring-v1`). */
+  readonly cavernScale: number;
+  /** Multiplier on surface sinkhole / cave-mouth frequency (`1.0` = canonical `ring-v1`). */
+  readonly sinkholeScale: number;
+  /** Multiplier on starwell shaft radius (`1.0` = canonical `ring-v1`). */
+  readonly starwellRadiusScale: number;
+  /** Multiplier on vertical stretch (`> 1` produces tall slot-canyon vaults). */
+  readonly verticalStretchScale: number;
+  /** Short geological flavor label for field guides & telemetry. */
+  readonly flavor: string;
+}
+
+const NEUTRAL_GENERATOR_PROFILE: GeneratorCaveProfile = Object.freeze({
+  generatorId: 'ring-v1',
+  themeOverride: null,
+  tunnelScale: 1.0,
+  cavernScale: 1.0,
+  sinkholeScale: 1.0,
+  starwellRadiusScale: 1.0,
+  verticalStretchScale: 1.0,
+  flavor: 'Multi-Province Natural Caverns & Undercroft',
+});
+
+const GENERATOR_CAVE_PROFILES: Readonly<Record<string, GeneratorCaveProfile>> = {
+  'ring-v1': NEUTRAL_GENERATOR_PROFILE,
+  'karst-towers-v1': {
+    generatorId: 'karst-towers-v1',
+    themeOverride: 'root-hall',
+    tunnelScale: 1.18,
+    cavernScale: 1.28,
+    sinkholeScale: 1.65,
+    starwellRadiusScale: 1.15,
+    verticalStretchScale: 1.05,
+    flavor: 'Limestone Karst Sinkholes & Root-Vault Caverns',
+  },
+  'limestone-cenotes-v1': {
+    generatorId: 'limestone-cenotes-v1',
+    themeOverride: 'sea-cave',
+    tunnelScale: 1.2,
+    cavernScale: 1.32,
+    sinkholeScale: 1.75,
+    starwellRadiusScale: 1.18,
+    verticalStretchScale: 0.92,
+    flavor: 'Flooded Turquoise Cenotes & Limestone Phreatic Tunnels',
+  },
+  'volcanic-caldera-v1': {
+    generatorId: 'volcanic-caldera-v1',
+    themeOverride: 'ember-tube',
+    tunnelScale: 1.25,
+    cavernScale: 1.18,
+    sinkholeScale: 1.12,
+    starwellRadiusScale: 1.08,
+    verticalStretchScale: 0.85,
+    flavor: 'Winding Basalt Lava-Tube Caverns & Magma Vents',
+  },
+  'basalt-columns-v1': {
+    generatorId: 'basalt-columns-v1',
+    themeOverride: 'ember-tube',
+    tunnelScale: 1.16,
+    cavernScale: 1.1,
+    sinkholeScale: 1.05,
+    starwellRadiusScale: 1.0,
+    verticalStretchScale: 0.95,
+    flavor: 'Columnar Basalt Sea-Vaults & Cooling Lava Tubes',
+  },
+  'glacial-icecap-v1': {
+    generatorId: 'glacial-icecap-v1',
+    themeOverride: 'ice-hollow',
+    tunnelScale: 1.05,
+    cavernScale: 1.22,
+    sinkholeScale: 1.25,
+    starwellRadiusScale: 1.12,
+    verticalStretchScale: 1.0,
+    flavor: 'Blue Glacial Ice-Caves & Meltwater Moulins',
+  },
+  'glacial-lagoons-v1': {
+    generatorId: 'glacial-lagoons-v1',
+    themeOverride: 'ice-hollow',
+    tunnelScale: 1.08,
+    cavernScale: 1.18,
+    sinkholeScale: 1.2,
+    starwellRadiusScale: 1.06,
+    verticalStretchScale: 0.96,
+    flavor: 'Subglacial Meltwater Grottoes & Ice Vaults',
+  },
+  'alpine-fjord-v1': {
+    generatorId: 'alpine-fjord-v1',
+    themeOverride: 'ice-hollow',
+    tunnelScale: 1.06,
+    cavernScale: 1.12,
+    sinkholeScale: 1.1,
+    starwellRadiusScale: 1.05,
+    verticalStretchScale: 1.15,
+    flavor: 'High-Granite Cirque Galleries & Glacial Hollows',
+  },
+  'canyon-rift-v1': {
+    generatorId: 'canyon-rift-v1',
+    themeOverride: 'slot-cave',
+    tunnelScale: 1.15,
+    cavernScale: 0.94,
+    sinkholeScale: 0.92,
+    starwellRadiusScale: 1.0,
+    verticalStretchScale: 1.45,
+    flavor: 'Deep Sandstone Slot Canyons & Alcove Galleries',
+  },
+  'badlands-hoodoos-v1': {
+    generatorId: 'badlands-hoodoos-v1',
+    themeOverride: 'slot-cave',
+    tunnelScale: 1.12,
+    cavernScale: 0.9,
+    sinkholeScale: 0.88,
+    starwellRadiusScale: 0.95,
+    verticalStretchScale: 1.4,
+    flavor: 'Stratified Red-Rock Slot Passages & Hoodoo Overhangs',
+  },
+  'mesa-buttes-v1': {
+    generatorId: 'mesa-buttes-v1',
+    themeOverride: 'slot-cave',
+    tunnelScale: 1.08,
+    cavernScale: 0.92,
+    sinkholeScale: 0.85,
+    starwellRadiusScale: 0.96,
+    verticalStretchScale: 1.32,
+    flavor: 'Butte-Core Wind Caves & Rimrock Fault Slots',
+  },
+  'coral-atoll-v1': {
+    generatorId: 'coral-atoll-v1',
+    themeOverride: 'sea-cave',
+    tunnelScale: 1.04,
+    cavernScale: 1.0,
+    sinkholeScale: 1.3,
+    starwellRadiusScale: 0.96,
+    verticalStretchScale: 0.8,
+    flavor: 'Reef-Shelf Blue Holes & Tidal Sea Grottoes',
+  },
+  'archipelago-v1': {
+    generatorId: 'archipelago-v1',
+    themeOverride: 'sea-cave',
+    tunnelScale: 1.06,
+    cavernScale: 1.02,
+    sinkholeScale: 1.24,
+    starwellRadiusScale: 1.0,
+    verticalStretchScale: 0.86,
+    flavor: 'Volcanic Island Sea-Arches & Coastal Grottoes',
+  },
+  'sea-stacks-v1': {
+    generatorId: 'sea-stacks-v1',
+    themeOverride: 'sea-cave',
+    tunnelScale: 1.1,
+    cavernScale: 1.04,
+    sinkholeScale: 1.26,
+    starwellRadiusScale: 1.0,
+    verticalStretchScale: 1.12,
+    flavor: 'Headland Tide-Caves & Hollowed Sea-Stack Vaults',
+  },
+  'braided-delta-v1': {
+    generatorId: 'braided-delta-v1',
+    themeOverride: 'sea-cave',
+    tunnelScale: 0.92,
+    cavernScale: 0.86,
+    sinkholeScale: 1.18,
+    starwellRadiusScale: 0.92,
+    verticalStretchScale: 0.78,
+    flavor: 'Alluvial Seepage Tunnels & Flooded Delta Channels',
+  },
+  'cloud-forest-v1': {
+    generatorId: 'cloud-forest-v1',
+    themeOverride: 'root-hall',
+    tunnelScale: 1.12,
+    cavernScale: 1.14,
+    sinkholeScale: 1.38,
+    starwellRadiusScale: 1.08,
+    verticalStretchScale: 1.05,
+    flavor: 'Tepui Summit Chasms & Root-Draped Limestone Halls',
+  },
+  'terraced-garden-v1': {
+    generatorId: 'terraced-garden-v1',
+    themeOverride: 'root-hall',
+    tunnelScale: 0.96,
+    cavernScale: 0.92,
+    sinkholeScale: 1.15,
+    starwellRadiusScale: 1.0,
+    verticalStretchScale: 0.9,
+    flavor: 'Subterranean Cisterns & Terraced Root Galleries',
+  },
+  'desert-dunes-v1': {
+    generatorId: 'desert-dunes-v1',
+    themeOverride: 'undercroft',
+    tunnelScale: 0.74,
+    cavernScale: 0.8,
+    sinkholeScale: 0.68,
+    starwellRadiusScale: 0.95,
+    verticalStretchScale: 1.0,
+    flavor: 'Sand-Buried Builders’ Undercroft Vaults & Oasis Cisterns',
+  },
+  'salt-flats-v1': {
+    generatorId: 'salt-flats-v1',
+    themeOverride: 'undercroft',
+    tunnelScale: 0.76,
+    cavernScale: 0.82,
+    sinkholeScale: 0.72,
+    starwellRadiusScale: 0.94,
+    verticalStretchScale: 0.82,
+    flavor: 'Crystalline Halite Chambers & Sub-Crust Undercroft',
+  },
+  'fist-of-god-v1': {
+    generatorId: 'fist-of-god-v1',
+    themeOverride: 'undercroft',
+    tunnelScale: 1.14,
+    cavernScale: 1.25,
+    sinkholeScale: 1.15,
+    starwellRadiusScale: 1.16,
+    verticalStretchScale: 1.25,
+    flavor: 'Impact-Fractured Foundation Vaults & Deep Starwells',
+  },
+  'oneill-banded-v1': {
+    generatorId: 'oneill-banded-v1',
+    themeOverride: 'undercroft',
+    tunnelScale: 0.88,
+    cavernScale: 0.84,
+    sinkholeScale: 0.82,
+    starwellRadiusScale: 0.88,
+    verticalStretchScale: 0.92,
+    flavor: 'O’Neill Land-Strip Hull Undercroft & Service Galleries',
+  },
+  'oneill-habitat-v1': {
+    generatorId: 'oneill-habitat-v1',
+    themeOverride: 'undercroft',
+    tunnelScale: 0.9,
+    cavernScale: 0.86,
+    sinkholeScale: 0.84,
+    starwellRadiusScale: 0.9,
+    verticalStretchScale: 0.95,
+    flavor: 'Closed-Cylinder Hull Undercroft & Structural Conduits',
+  },
+};
+
+/**
+ * Resolves the geological cave & undercroft profile for any built-in or future generator ID.
+ * Always returns neutral `1.0` multipliers for `'ring-v1'` / `undefined` so canonical `ring-v1`
+ * golden hashes and WASM parity stay bit-exact.
+ */
+export function resolveGeneratorCaveProfile(generatorId?: string): GeneratorCaveProfile {
+  if (!generatorId || generatorId === 'ring-v1') return NEUTRAL_GENERATOR_PROFILE;
+  const known = GENERATOR_CAVE_PROFILES[generatorId];
+  if (known) return known;
+  return {
+    ...NEUTRAL_GENERATOR_PROFILE,
+    generatorId,
+  };
+}
+
+/**
+ * Normalizes O'Neill Option B band pairs (`even 6 -> 3 pairs`, `odd 3 -> 3 pairs`; `0` for
+ * open rings and Option A cylinders).
+ */
+export function optionBCaveWindowPairCount(spec: RingSpec | undefined): number {
+  if (spec?.ends !== 'caps') return 0;
+  const rawBands = spec.bands ?? 0;
+  if (!Number.isFinite(rawBands) || rawBands < 2) return 0;
+  const b = Math.floor(rawBands);
+  return b % 2 === 0 ? b / 2 : b;
+}
+
+/**
+ * Returns `true` when normalized circumferential position `sNorm` (plus `±marginFrac`, defaulting
+ * to `1.5%`) sits inside an O'Neill Option B recessed `-8 m` glass window strip.
+ */
+export function isOneillOptionBCaveWindow(
+  spec: RingSpec | undefined,
+  sNorm: number,
+  marginFrac = ONEILL_WINDOW_MARGIN_FRAC,
+): boolean {
+  const pairs = optionBCaveWindowPairCount(spec);
+  if (pairs <= 0 || !Number.isFinite(sNorm)) return false;
+  const m = Number.isFinite(marginFrac) && marginFrac > 0 ? Math.min(0.2, marginFrac) : 0;
+  const check = (u: number): boolean => floorMod(floorMod(u, 1) * pairs, 1) >= 0.5;
+  return check(sNorm) || check(sNorm - m) || check(sNorm + m);
+}

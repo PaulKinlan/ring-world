@@ -1,16 +1,18 @@
 // Parent-owned surface cave entrances (sinkholes, hillside mouths) and builder starwell shafts.
 // Uses bounded two-tier spatial cells (512 m entrances, 16,384 m starwells) with pure arithmetic
 // pre-filtering so non-entrance terrain queries incur zero heap allocations and zero terrain probes.
-import { deltaPosS, floorMod, type RingPos, TILE_BASE_M } from '@arcward/core';
-import { clamp, dsqrt } from '@arcward/detmath';
+import { deltaPosS, floorMod, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
+import { clamp, datan2, dhypot, dsqrt } from '@arcward/detmath';
 import { hash2, toUnit } from '@arcward/rng';
 import {
   createProvinceBlend,
   type RingContext,
+  ringContext,
   sampleProvinceInto,
 } from '../context/ring-context.ts';
 import { heightAt } from '../terrain/layers.ts';
 import { baseFoundationHeightAt, FOUNDATION_SHELL_MARGIN_M } from '../volume/foundation.ts';
+import { isOneillOptionBCaveWindow } from './profiles.ts';
 import {
   type CaveContext,
   type CaveEntrance,
@@ -135,6 +137,15 @@ function evaluateSinkholeCell(
 
   let sNorm = (ts0 + localS * INV_TILE_BASE) * ctx.invTilesAround0;
   if (sNorm >= 1) sNorm = 0;
+
+  // Never carve sinkholes or cave mouths into O'Neill Option B recessed -8 m glass window strips.
+  const winMargin =
+    0.015 + Math.min(0.1, (MAX_ENTRANCE_RADIUS_M + 4) / Math.max(1, ctx.spec.circumferenceM));
+  if (isOneillOptionBCaveWindow(ctx.spec, sNorm, winMargin)) {
+    cacheSetBounded(cctx.entranceCache, key, null);
+    return null;
+  }
+
   sampleProvinceInto(ctx, sNorm, u * ctx.invHalfWidthM, scratchBlend);
 
   let sinkBias = 0;
@@ -152,7 +163,11 @@ function evaluateSinkholeCell(
     }
   }
 
-  const probThreshold = Math.min(1, 0.24 * sinkBias);
+  const genProf = cctx.generatorProfile;
+  if (genProf.themeOverride !== null) {
+    theme = genProf.themeOverride;
+  }
+  const probThreshold = Math.min(1, 0.24 * sinkBias * genProf.sinkholeScale);
   if (toUnit(hProb) >= probThreshold) {
     cacheSetBounded(cctx.entranceCache, key, null);
     return null;
@@ -212,6 +227,15 @@ function evaluateStarwellCell(
   const localS = scratchNextTS[1];
   const u = (iu + cuNorm) * STARWELL_CELL_M;
 
+  let sNorm = (ts0 + localS * INV_TILE_BASE) * ctx.invTilesAround0;
+  if (sNorm >= 1) sNorm = 0;
+  const winMargin =
+    0.015 + Math.min(0.1, (MAX_ENTRANCE_RADIUS_M + 4) / Math.max(1, ctx.spec.circumferenceM));
+  if (isOneillOptionBCaveWindow(ctx.spec, sNorm, winMargin)) {
+    cacheSetBounded(cctx.starwellCache, key, null);
+    return null;
+  }
+
   const surfH = heightAt(ctx, ts0, localS, u);
   const foundH = baseFoundationHeightAt(ctx, ts0, localS, u, surfH);
   const floorH = foundH + FOUNDATION_SHELL_MARGIN_M;
@@ -221,7 +245,13 @@ function evaluateStarwellCell(
   }
 
   const rRand = toUnit(hashCell2U32(cctx.starwellSeed, ix, iu, 0x2b8d_9c17));
-  const radiusM = STARWELL_MIN_RADIUS_M + (STARWELL_MAX_RADIUS_M - STARWELL_MIN_RADIUS_M) * rRand;
+  const rawRadiusM =
+    STARWELL_MIN_RADIUS_M + (STARWELL_MAX_RADIUS_M - STARWELL_MIN_RADIUS_M) * rRand;
+  const rScale = cctx.generatorProfile.starwellRadiusScale;
+  const radiusM =
+    rScale === 1
+      ? rawRadiusM
+      : clamp(rawRadiusM * rScale, STARWELL_MIN_RADIUS_M * 0.8, MAX_ENTRANCE_RADIUS_M);
   const topHM = surfH + 1.5;
   const bottomHM = floorH;
   const built: CaveEntrance = {
@@ -414,4 +444,125 @@ export function caveEntrancesNear(
 
   hits.sort((a, b) => a.distSq - b.distSq || a.entrance.id - b.entrance.id);
   return hits.map((h) => h.entrance);
+}
+
+/** Compact wrap-safe discovery hit returned by `queryNearbyCaveEntrances`. */
+export interface NearbyCaveEntrance {
+  entrance: CaveEntrance;
+  /** Horizontal distance from queried `pos` wrapped cleanly across `s = 0 / C`, metres. */
+  distanceM: number;
+  /** Compass bearing from `pos` toward entrance in `[-pi, pi)` (`0 = +s`, `+pi/2 = +u`). */
+  bearingRad: number;
+  /** Vertical delta `entrance.pos.h - pos.h`, metres. */
+  verticalDeltaM: number;
+}
+
+const ringContextBySpec = new WeakMap<RingSpec, RingContext>();
+const scratchQueryHits: Array<{ entrance: CaveEntrance; distSq: number }> = [];
+
+function isRingContextObj(v: RingSpec | RingContext): v is RingContext {
+  return typeof v === 'object' && v !== null && 'spec' in v && 'tilesAround0' in v;
+}
+
+function resolveCaveQueryContext(ring: RingSpec | RingContext): RingContext {
+  if (isRingContextObj(ring)) return ring;
+  let ctx = ringContextBySpec.get(ring);
+  if (!ctx) {
+    ctx = ringContext(ring);
+    ringContextBySpec.set(ring, ctx);
+  }
+  return ctx;
+}
+
+/**
+ * Fast wrap-safe discovery of nearby sinkholes, cave mouths, and Builders' Starwells around `pos`
+ * within `radiusM`. Accepts either a `RingSpec` (cached internally) or a `RingContext`, reuses
+ * optional `out` array & slot objects in place for zero-allocation warm-frame hot paths, and uses
+ * `@arcward/detmath` exclusively (`dhypot`, `datan2`).
+ */
+export function queryNearbyCaveEntrances(
+  ring: RingSpec | RingContext,
+  pos: Readonly<RingPos>,
+  radiusM: number,
+  out?: NearbyCaveEntrance[],
+): NearbyCaveEntrance[] {
+  const target: NearbyCaveEntrance[] = out ?? [];
+  if (
+    !ring ||
+    !pos ||
+    !Number.isFinite(pos.ts0) ||
+    !Number.isFinite(pos.s) ||
+    !Number.isFinite(pos.u) ||
+    !Number.isFinite(pos.h) ||
+    !Number.isFinite(radiusM) ||
+    radiusM <= 0
+  ) {
+    target.length = 0;
+    return target;
+  }
+
+  const ctx = resolveCaveQueryContext(ring);
+  const circM = ctx.spec.circumferenceM;
+  if (!Number.isFinite(circM) || circM <= 0) {
+    target.length = 0;
+    return target;
+  }
+
+  const cctx = getCaveContext(ctx);
+  normaliseCaveTS(ctx.tilesAround0, pos.ts0, pos.s, scratchTS);
+  const nTs0 = scratchTS[0];
+  const nS = scratchTS[1];
+  const effectiveR = clamp(radiusM, 0, Math.min(circM * 0.45, 100_000));
+
+  scratchQueryHits.length = 0;
+  collectGridEntrances(
+    ctx,
+    cctx,
+    pos,
+    nTs0,
+    nS,
+    effectiveR,
+    ENTRANCE_CELL_M,
+    INV_ENTRANCE_CELL,
+    cctx.entrancePeriodS,
+    evaluateSinkholeCell,
+    scratchQueryHits,
+  );
+  collectGridEntrances(
+    ctx,
+    cctx,
+    pos,
+    nTs0,
+    nS,
+    effectiveR,
+    STARWELL_CELL_M,
+    INV_STARWELL_CELL,
+    cctx.starwellPeriodS,
+    evaluateStarwellCell,
+    scratchQueryHits,
+  );
+
+  scratchQueryHits.sort((a, b) => a.distSq - b.distSq || a.entrance.id - b.entrance.id);
+  const count = scratchQueryHits.length;
+  for (let i = 0; i < count; i++) {
+    const hit = scratchQueryHits[i];
+    if (!hit) continue;
+    const entrance = hit.entrance;
+    const ds = deltaPosS(pos, entrance.pos, circM);
+    const du = entrance.pos.u - pos.u;
+    const distM = dhypot(ds, du);
+    const bearingRad = datan2(du, ds);
+    const verticalDeltaM = entrance.pos.h - pos.h;
+    const existing = target[i];
+    if (existing) {
+      existing.entrance = entrance;
+      existing.distanceM = distM;
+      existing.bearingRad = bearingRad;
+      existing.verticalDeltaM = verticalDeltaM;
+    } else {
+      target.push({ entrance, distanceM: distM, bearingRad, verticalDeltaM });
+    }
+  }
+  target.length = count;
+  return target;
 }
