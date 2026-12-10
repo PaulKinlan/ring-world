@@ -23,6 +23,7 @@ const PREFIXES = [
 ] as const;
 
 const SUFFIXES = ['Spire', 'Gate', 'Quay', 'Gantry', 'Anchor', 'Rail'] as const;
+const ONEILL_HUB_SUFFIXES = ['End-Cap Hub', 'Axial Dock', 'Zero-G Quay', 'Cap Gate'] as const;
 
 const CONDITION_FACTOR = {
   pristine: 1,
@@ -30,6 +31,35 @@ const CONDITION_FACTOR = {
   failing: 0.65,
   wrecked: 0.4,
 } as const;
+
+/**
+ * Returns O'Neill Option B land/window pair count (`3` for `bands: 6` or `bands: 3`),
+ * or `0` on open rings and unbanded Option A cylinders.
+ */
+export function resolveSystemSpaceBandPairs(
+  ring: Pick<RingSpec, 'ends' | 'bands'> | null | undefined,
+): number {
+  if (ring?.ends !== 'caps') return 0;
+  const raw = ring.bands;
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 2) return 0;
+  const n = Math.floor(raw);
+  return n % 2 === 0 ? Math.min(12, Math.floor(n / 2)) : Math.min(12, n);
+}
+
+/**
+ * Projects a normalized circumferential fraction `sNorm` in `[0, 1)` onto a safe interior
+ * Land Strip phase `[0.06, 0.44]` when `bandPairs > 0`, keeping ports off Option B glass strips.
+ */
+export function snapPortSNormToLandStrip(sNorm: number, bandPairs: number): number {
+  const wrapped = ((sNorm % 1) + 1) % 1;
+  if (!Number.isFinite(bandPairs) || bandPairs <= 0) return wrapped;
+  const scaled = wrapped * bandPairs;
+  const pairIdx = Math.floor(scaled);
+  const phase = scaled - pairIdx;
+  if (phase >= 0.06 && phase <= 0.44) return wrapped;
+  const targetPair = phase > 0.75 ? (pairIdx + 1) % bandPairs : pairIdx;
+  return ((((targetPair + 0.25) / bandPairs) % 1) + 1) % 1;
+}
 
 const portsCache = new WeakMap<RingSpec, readonly RimLaunchPort[]>();
 
@@ -80,9 +110,19 @@ export function rimPortsForRing(ring: RingSpec): readonly RimLaunchPort[] {
   const count = portCountForRing(ring.circumferenceM);
   const halfWidthM = Math.max(0, ring.widthM * 0.5);
   const portU = Math.max(0, halfWidthM - Math.min(500, halfWidthM * 0.05));
+  const safeRadiusM = Number.isFinite(ring.radiusM) && ring.radiusM > 0 ? ring.radiusM : 1;
+  const isClosedCylinder = ring.ends === 'caps';
+  const bandPairs = resolveSystemSpaceBandPairs(ring);
   const rimWallH = Number.isFinite(ring.rimWallHeightM) ? Math.max(0, ring.rimWallHeightM) : 0;
-  const rimTopH = rimWallH + SYSTEM_SPACE_PORT_ABOVE_RIM_M;
-  const dockH = rimTopH + 400;
+  // On closed O'Neill cylinders (`ends === 'caps'`), clamp axial docking hub altitude strictly
+  // `<= 0.85 * R` so compact cylinders never overshoot past the zero-g spin axis (`rLocal < 0`).
+  const rawRimTopH = rimWallH + SYSTEM_SPACE_PORT_ABOVE_RIM_M;
+  const rimTopH = isClosedCylinder
+    ? Math.min(rawRimTopH, Math.max(80, Math.floor(safeRadiusM * 0.8)))
+    : rawRimTopH;
+  const dockH = isClosedCylinder
+    ? Math.min(rimTopH + 200, Math.max(100, Math.floor(safeRadiusM * 0.85)))
+    : rimTopH + 400;
   const condFactor = CONDITION_FACTOR[ring.condition] ?? 0.9;
   const spinMps = Number.isFinite(ring.spinMps) ? ring.spinMps : 0;
   const ports: RimLaunchPort[] = [];
@@ -91,7 +131,8 @@ export function rimPortsForRing(ring: RingSpec): readonly RimLaunchPort[] {
     const u32 = hashSeedU32(ring.seed, i + 1);
     const jitter = ((u32 & 0xffff) / 0xffff - 0.5) * (0.28 / count);
     const baseSNorm = (i + 0.5) / count;
-    const sNorm = (((baseSNorm + jitter) % 1) + 1) % 1;
+    const rawSNorm = (((baseSNorm + jitter) % 1) + 1) % 1;
+    const sNorm = bandPairs > 0 ? snapPortSNormToLandStrip(rawSNorm, bandPairs) : rawSNorm;
     const absS = sNorm * ring.circumferenceM;
     const ts = fromAbsS(absS, ring.circumferenceM);
     const rimSide: 'south' | 'north' = i % 2 === 0 ? 'north' : 'south';
@@ -99,7 +140,9 @@ export function rimPortsForRing(ring: RingSpec): readonly RimLaunchPort[] {
     const pos: RingPos = { ts0: ts.ts0, s: ts.s, u, h: rimTopH };
     const dockPos: RingPos = { ts0: ts.ts0, s: ts.s, u, h: dockH };
     const prefix = PREFIXES[(u32 >>> 16) % PREFIXES.length] ?? 'Rimwatch';
-    const suffix = SUFFIXES[(u32 >>> 24) % SUFFIXES.length] ?? 'Gate';
+    const suffix = isClosedCylinder
+      ? (ONEILL_HUB_SUFFIXES[(u32 >>> 24) % ONEILL_HUB_SUFFIXES.length] ?? 'End-Cap Hub')
+      : (SUFFIXES[(u32 >>> 24) % SUFFIXES.length] ?? 'Gate');
     const hasBuildersGate = i % 2 === 0;
     ports.push({
       id: `rp:${i}:${rimSide}`,
