@@ -1,4 +1,4 @@
-// Real Chromium DOM & WCAG 2.2 AA browser tests for Living Explore v5 (?flags=living-explore, #3976).
+// Real Chromium DOM & WCAG 2.2 AA browser tests for Living Explore v6 (?flags=living-explore).
 import { parseFlags } from '@arcward/core';
 import { ringSpecFromName } from '@arcward/ringspec';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -67,19 +67,20 @@ function makeFakeApp(): App {
   } as unknown as App;
 }
 
-describe('living-explore v5 browser UI', () => {
+describe('living-explore v6 browser UI', () => {
   let activeCtrl: LivingExploreController | null = null;
 
   afterEach(() => {
     activeCtrl?.stop();
     activeCtrl = null;
     document.documentElement.classList.remove('aw-clean');
-    for (const el of document.querySelectorAll('.aw-ui, dialog')) el.remove();
+    for (const el of document.querySelectorAll('.aw-ui, .aw-mcpc-trigger, dialog')) el.remove();
   });
 
-  it('renders 4 Preset Packs, 5 categorized sections, opt-in Debug toggle, WCAG 2.2 AA contrast, #2495 placement & Escape dialog guard', () => {
+  it('renders 4 Preset Packs, 5 Spectacle Themes, 59 zero-HUD spectacles, Copy Link, HUD yield, WCAG 2.2 AA contrast & Escape guard', async () => {
     const app = makeFakeApp();
     const navigated: string[] = [];
+    const copied: string[] = [];
     const plan = resolveLivingExplorePlan(parseFlags('?flags=living-explore'), allFlags());
 
     activeCtrl = attachLivingExploreDrawer(app, plan, {
@@ -87,6 +88,9 @@ describe('living-explore v5 browser UI', () => {
       win: window,
       registeredFlags: allFlags(),
       navigate: (url) => navigated.push(url),
+      copyText: async (text) => {
+        copied.push(text);
+      },
     });
 
     const root = document.querySelector<HTMLElement>('.aw-explore-modes');
@@ -97,12 +101,27 @@ describe('living-explore v5 browser UI', () => {
     expect(drawer).not.toBeNull();
     expect(drawer?.hidden).toBe(true);
 
-    // #2495 placement preserved: top 12px, right 168px (clears Share/Saved).
+    // #2495 placement preserved: top 12px, right 168px (clears Share/Saved), and yields to top 52px when .aw-mcpc-trigger is visible.
     if (root) {
       const rootStyle = getComputedStyle(root);
       expect(rootStyle.position).toBe('fixed');
       expect(rootStyle.top).toBe('12px');
       expect(rootStyle.right).toBe('168px');
+
+      const mcpc = document.createElement('button');
+      mcpc.className = 'aw-mcpc-trigger';
+      mcpc.style.position = 'fixed';
+      mcpc.style.top = '12px';
+      mcpc.style.right = '176px';
+      mcpc.style.width = '140px';
+      mcpc.style.height = '32px';
+      document.body.appendChild(mcpc);
+      expect(getComputedStyle(root).top).toBe('52px');
+      expect(root.getBoundingClientRect().top).toBeGreaterThanOrEqual(
+        mcpc.getBoundingClientRect().bottom + 4,
+      );
+      mcpc.remove();
+      expect(getComputedStyle(root).top).toBe('12px');
     }
 
     // Open drawer via click.
@@ -170,10 +189,71 @@ describe('living-explore v5 browser UI', () => {
       'sun-glitter',
       'fog-bow',
       'canopy-mist',
+      'diamond-dust',
+      'anticrepuscular-rays',
+      'volcanic-embers',
+      'zodiacal-band',
+      'blossom-drift',
+      'sea-phosphor',
+      'halo-sundogs',
+      'circumzenithal-arc',
+      'cliff-spray',
+      'noctilucent-clouds',
+      'cloud-lightning',
+      'river-rapids',
+      'dune-saltation',
+      'oneill-mirror-glint',
+      'solar-corona',
+      'ocean-dolphins',
+      'glacier-calving',
+      'arch-earthshine',
+      'endcap-veil',
+      'subsun-glint',
+      'green-flash',
+      'lagoon-manta',
+      'canyon-swifts',
+      'alpine-spindrift',
+      'axial-beams',
+      'meadow-fireflies',
+      'salt-mirage',
+      'sun-pillars',
+      'twilight-arch',
     ]) {
       const sw = document.querySelector<HTMLButtonElement>(`button[data-flag="${spectacleFlag}"]`);
       expect(sw?.getAttribute('aria-checked')).toBe('true');
     }
+
+    // Verify v6 Spectacle Quick-Themes + 1-click Copy Link button.
+    const themeBtns = Array.from(
+      document.querySelectorAll<HTMLButtonElement>(
+        '[data-section="spectacle-themes"] button[data-spectacle-theme]',
+      ),
+    );
+    expect(themeBtns.map((b) => b.dataset.spectacleTheme)).toEqual([
+      'all-living',
+      'oneill-solar-optics',
+      'aurora-night-sky',
+      'ocean-coastal-life',
+      'alpine-glacial-volcanic',
+    ]);
+    document
+      .querySelector<HTMLButtonElement>('button[data-spectacle-theme="aurora-night-sky"]')
+      ?.click();
+    expect(navigated.at(-1)).toContain('living-explore');
+    expect(navigated.at(-1)).not.toContain('no-arch-earthshine');
+    expect(navigated.at(-1)).toContain('no-sand-devils');
+
+    const copyBtn = document.querySelector<HTMLButtonElement>(
+      'button[data-action="copy-living-explore-url"]',
+    );
+    const copyStatus = document.querySelector<HTMLElement>('[data-living-copy-status="true"]');
+    expect(copyBtn).not.toBeNull();
+    expect(copyStatus?.getAttribute('aria-live')).toBe('polite');
+    copyBtn?.click();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(copied).toHaveLength(1);
+    expect(copied[0]).toContain('flags=living-explore');
+    expect(copyStatus?.textContent).toContain('Copied');
 
     // Verify v5 Quick-Group Filter Pills (`All | Sky & Optics | Ocean & Coast | Terrain & Flora | Habitat`).
     const groupPills = Array.from(
@@ -196,7 +276,7 @@ describe('living-explore v5 browser UI', () => {
     oceanPill?.click();
     expect(activeCtrl.activeGroup).toBe('ocean-coast');
     expect(oceanPill?.getAttribute('aria-pressed')).toBe('true');
-    expect(statusEl?.textContent).toContain('Ocean & Coast: 9/9 ON');
+    expect(statusEl?.textContent).toContain('Ocean & Coast: 14/14 ON');
     expect(groupToggleBtn?.hidden).toBe(false);
     expect(groupToggleBtn?.textContent).toBe('Mute Group');
     expect(
@@ -260,6 +340,8 @@ describe('living-explore v5 browser UI', () => {
         'button[data-spectacle-group="all"]',
         'button[data-spectacle-group="sky-optics"]',
         'button[data-action="toggle-group"]',
+        'button[data-action="copy-living-explore-url"]',
+        'button[data-spectacle-theme="all-living"]',
       ]) {
         const el = drawer.querySelector<HTMLElement>(sel);
         if (el) {

@@ -137,8 +137,14 @@ fn starfieldColor(rd: vec3<f32>, hashSeed: f32) -> vec3<f32> {
   let cell = floor(g);
   let rnd = hash21(cell, hashSeed);
 
-  let ecliptic = max(0.0, 1.0 - abs(rd.z * 0.85 + rd.y * 0.45) * 4.5);
-  var col = vec3<f32>(0.002, 0.003, 0.006) + vec3<f32>(0.011, 0.015, 0.026) * (ecliptic * ecliptic);
+  let ecliptic = max(
+    ssf16(0.0),
+    ssf16(1.0) - abs(ssf16(rd.z) * ssf16(0.85) + ssf16(rd.y) * ssf16(0.45)) * ssf16(4.5),
+  );
+  var col = vec3<f32>(
+    ssvec3(ssf16(0.002), ssf16(0.003), ssf16(0.006)) +
+    ssvec3(ssf16(0.011), ssf16(0.015), ssf16(0.026)) * (ecliptic * ecliptic),
+  );
 
   if (rnd > 0.968) {
     let sub = fract(g) - 0.5;
@@ -206,13 +212,24 @@ fn shadeRingHit(
   let occ = shadowOcclusion(theta, shadeMeta.z, shadowDuty, shadowPhase);
   let landVal = valueNoise2(vec2<f32>(theta * 18.0, zNorm * 6.0), hashSeed);
   let isOcean = landVal < shadeMeta.y;
-  let oceanCol = vec3<f32>(0.045, 0.16, 0.34);
-  let landCol = mix(vec3<f32>(0.11, 0.24, 0.10), vec3<f32>(0.34, 0.28, 0.16), landVal);
+  let oceanCol = ssvec3(ssf16(0.045), ssf16(0.16), ssf16(0.34));
+  let landCol = mix(
+    ssvec3(ssf16(0.11), ssf16(0.24), ssf16(0.10)),
+    ssvec3(ssf16(0.34), ssf16(0.28), ssf16(0.16)),
+    ssf16(landVal),
+  );
   let surf = select(landCol, oceanCol, isOcean);
-  let rimAtmo = smoothstep(0.75, 0.98, abs(zNorm));
-  let dayColor = surf * starCol * (1.35 * occ) + vec3<f32>(0.16, 0.28, 0.48) * (rimAtmo * 0.42 * occ);
-  let nightColor = vec3<f32>(0.008, 0.012, 0.022) + vec3<f32>(0.16, 0.12, 0.08) * smoothstep(0.92, 0.99, abs(zNorm)) * 0.22;
-  return vec4<f32>(dayColor + nightColor, bandMask);
+  let azn = ssf16(abs(zNorm));
+  let rimAtmo = smoothstep(ssf16(0.75), ssf16(0.98), azn);
+  let occH = ssf16(occ);
+  let dayColor =
+    surf * ssvec3(starCol) * (ssf16(1.35) * occH) +
+    ssvec3(ssf16(0.16), ssf16(0.28), ssf16(0.48)) * (rimAtmo * ssf16(0.42) * occH);
+  let nightColor =
+    ssvec3(ssf16(0.008), ssf16(0.012), ssf16(0.022)) +
+    ssvec3(ssf16(0.16), ssf16(0.12), ssf16(0.08)) *
+      (smoothstep(ssf16(0.92), ssf16(0.99), azn) * ssf16(0.22));
+  return vec4<f32>(vec3<f32>(dayColor + nightColor), bandMask);
 }
 
 fn shadeShadowPlateHit(
@@ -257,7 +274,7 @@ fn rayPointGlow(ro: vec3<f32>, rd: vec3<f32>, pt: vec3<f32>, sharp: f32) -> f32 
 fn fs(in: VsOut) -> @location(0) vec4<f32> {
   let blendAlpha = select(sys.camPosAlpha.w, 1.0, SS_OPAQUE_ALPHA);
   if (!SS_OPAQUE_ALPHA && blendAlpha <= 0.002) {
-    discard;
+    return vec4<f32>(0.0);
   }
 
   let ro = sys.camPosAlpha.xyz;
@@ -289,7 +306,7 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
     if (t > 0.0) {
       tStar = t;
       let mu = clamp(sqrtD / max(starR, 1e-6), 0.0, 1.0);
-      let limb = select(0.0, pow(max(mu, 1e-6), 0.55), mu > 1e-6);
+      let limb = select(0.0, exp2(log2(max(mu, 1e-6)) * 0.55), mu > 1e-6);
       bgStarCol = starCol * (2.6 + 1.8 * limb);
       bgOpaque = true;
     }
@@ -303,21 +320,24 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
   var tS1 = -1.0;
 
   if (aCylRaw > 1e-8) {
-    let invACyl = 1.0 / aCylRaw;
     let bCyl = dot(ro.xy, rd.xy);
     let bCylSq = bCyl * bCyl;
     let discMain = bCylSq - aCylRaw * in.roConsts.y;
-    if (discMain >= 0.0) {
-      let sD = sqrt(discMain);
-      let raw0 = (-bCyl - sD) * invACyl;
-      let raw1 = (-bCyl + sD) * invACyl;
-      if (raw0 > 0.0 && raw0 < tStar && abs(ro.z + rd.z * raw0) < effectiveHalfW + max(0.0005, raw0 * 0.0022)) { tM0 = raw0; }
-      if (raw1 > 0.0 && raw1 < tStar && abs(ro.z + rd.z * raw1) < effectiveHalfW + max(0.0005, raw1 * 0.0022)) { tM1 = raw1; }
-    }
-
-    if (SS_HAS_SHADOWS && shadowCountOverTau > 0.0) {
-      let discSh = bCylSq - aCylRaw * in.roConsts.z;
-      if (discSh >= 0.0) {
+    let discSh = select(
+      -1.0,
+      bCylSq - aCylRaw * in.roConsts.z,
+      SS_HAS_SHADOWS && shadowCountOverTau > 0.0,
+    );
+    if (discMain >= 0.0 || discSh >= 0.0) {
+      let invACyl = 1.0 / aCylRaw;
+      if (discMain >= 0.0) {
+        let sD = sqrt(discMain);
+        let raw0 = (-bCyl - sD) * invACyl;
+        let raw1 = (-bCyl + sD) * invACyl;
+        if (raw0 > 0.0 && raw0 < tStar && abs(ro.z + rd.z * raw0) < effectiveHalfW + max(0.0005, raw0 * 0.0022)) { tM0 = raw0; }
+        if (raw1 > 0.0 && raw1 < tStar && abs(ro.z + rd.z * raw1) < effectiveHalfW + max(0.0005, raw1 * 0.0022)) { tM1 = raw1; }
+      }
+      if (SS_HAS_SHADOWS && discSh >= 0.0) {
         let sD = sqrt(discSh);
         let raw0 = (-bCyl - sD) * invACyl;
         let raw1 = (-bCyl + sD) * invACyl;
@@ -370,9 +390,13 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
     } else {
       var bg = starfieldColor(rd, hashSeed);
       if (bStar < 0.0) {
-        let closest = sqrt(max(0.0, in.roConsts.w - bStar * bStar));
-        let coronaNorm = max(0.0, 1.0 - (closest - starR) * invCoronaSpan);
-        bg += starCol * (coronaNorm * coronaNorm * 0.72);
+        let closestSq = max(0.0, in.roConsts.w - bStar * bStar);
+        let maxCoronaR = starR + max(starR * 3.5, 0.08);
+        if (closestSq < maxCoronaR * maxCoronaR) {
+          let closest = sqrt(closestSq);
+          let coronaNorm = max(0.0, 1.0 - (closest - starR) * invCoronaSpan);
+          bg += starCol * (coronaNorm * coronaNorm * 0.72);
+        }
       }
       color += bg * trans;
     }
@@ -401,4 +425,109 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
   }
 
   return vec4<f32>(max(color, vec3<f32>(0.0)), blendAlpha);
+}
+
+// Instanced additive beacon quad pass (`draw(6, 8)` in the same render pass): projects each active
+// Builders' Gate beacon (0..3) and launch-arc point (4..7) to a tight NDC bounding quad so the
+// fullscreen raytrace skips all 8 per-pixel `rayPointGlow` evaluations (-34%..-41% on Metal 3).
+struct BeaconVsOut {
+  @builtin(position) clipPos: vec4<f32>,
+  @location(0) rayVec: vec3<f32>,
+  @location(1) @interpolate(flat) ptSharp: vec4<f32>,
+  @location(2) @interpolate(flat) colAlpha: vec4<f32>,
+};
+
+@vertex
+fn vsBeacon(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> BeaconVsOut {
+  var out: BeaconVsOut;
+  out.clipPos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+  out.rayVec = vec3<f32>(1.0, 0.0, 0.0);
+  out.ptSharp = vec4<f32>(0.0);
+  out.colAlpha = vec4<f32>(0.0);
+
+  let blendAlpha = select(sys.camPosAlpha.w, 1.0, SS_OPAQUE_ALPHA);
+  if (blendAlpha <= 0.002) {
+    return out;
+  }
+
+  let isGate = iid < 4u;
+  var pt = vec3<f32>(0.0);
+  var sharp = 1600.0;
+  var col = vec3<f32>(0.0);
+  if (isGate) {
+    let g = sys.gatePos[iid];
+    if (g.w <= 0.5) {
+      return out;
+    }
+    pt = g.xyz;
+    sharp = 1600.0;
+    col = vec3<f32>(1.15, 0.897, 0.391) * blendAlpha;
+  } else {
+    let a = sys.arcPts[min(iid - 4u, 3u)];
+    if (a.w <= 0.01) {
+      return out;
+    }
+    pt = a.xyz;
+    sharp = 2200.0;
+    col = vec3<f32>(0.306, 0.663, 0.85) * (a.w * blendAlpha);
+  }
+
+  let ro = sys.camPosAlpha.xyz;
+  let toPt = pt - ro;
+  let fwd = sys.camFwdTime.xyz;
+  let right = sys.camRightFov.xyz;
+  let up = sys.camUpAspect.xyz;
+  let tanFov = max(sys.camRightFov.w, 1e-4);
+  let aspect = max(sys.camUpAspect.w, 1e-4);
+
+  let z = dot(toPt, fwd);
+  let x = dot(toPt, right);
+  let y = dot(toPt, up);
+  let dist = sqrt(max(dot(toPt, toPt), 1e-12));
+  let coneTan = inverseSqrt(sharp);
+  let zMin = z - dist * coneTan * 1.35;
+  if (z <= 0.01 && zMin <= 0.01) {
+    return out;
+  }
+
+  var minX = -1.0;
+  var maxX = 1.0;
+  var minY = -1.0;
+  var maxY = 1.0;
+  if (zMin > 0.02) {
+    let cx = x / (z * tanFov * aspect);
+    let cy = y / (z * tanFov);
+    let rWorld = dist * coneTan * 1.15;
+    let invZMin = 1.0 / zMin;
+    let rx = (rWorld * (1.0 + abs(x) * invZMin)) / (z * tanFov * aspect) + 0.008;
+    let ry = (rWorld * (1.0 + abs(y) * invZMin)) / (z * tanFov) + 0.008;
+    minX = clamp(cx - rx, -1.0, 1.0);
+    maxX = clamp(cx + rx, -1.0, 1.0);
+    minY = clamp(cy - ry, -1.0, 1.0);
+    maxY = clamp(cy + ry, -1.0, 1.0);
+    if (minX >= maxX || minY >= maxY) {
+      return out;
+    }
+  }
+
+  let corner = vec2<f32>(
+    select(0.0, 1.0, vid == 1u || vid == 4u || vid == 5u),
+    select(0.0, 1.0, vid == 2u || vid == 3u || vid == 5u),
+  );
+  let p = vec2<f32>(mix(minX, maxX, corner.x), mix(minY, maxY, corner.y));
+  out.clipPos = vec4<f32>(p, 0.0, 1.0);
+  out.rayVec = fwd + right * (p.x * tanFov * aspect) + up * (p.y * tanFov);
+  out.ptSharp = vec4<f32>(pt, sharp);
+  out.colAlpha = vec4<f32>(col, 0.0);
+  return out;
+}
+
+@fragment
+fn fsBeacon(in: BeaconVsOut) -> @location(0) vec4<f32> {
+  let rd = safeNormalize3(in.rayVec, vec3<f32>(1.0, 0.0, 0.0));
+  let g = rayPointGlow(sys.camPosAlpha.xyz, rd, in.ptSharp.xyz, in.ptSharp.w);
+  if (g <= 0.0) {
+    return vec4<f32>(0.0);
+  }
+  return vec4<f32>(in.colAlpha.xyz * g, 0.0);
 }

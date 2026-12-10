@@ -1,6 +1,7 @@
 // Lazy runtime boot for `?flags=ringworld-flight`: dynamically resolves live flag modules via
-// `allFlags()`, delegates non-default web child flags via staggered animation slices, emits
-// showcase status telemetry + `arcward:ringworld-flight`, and cleanly tears down on `stop()`.
+// `allFlags()`, delegates non-default web child flags via staggered animation slices, coordinates
+// zero-overlap flight HUD layout + collapsed `Flight Tools` dock (#3050), emits showcase status
+// telemetry + `arcward:ringworld-flight`, and cleanly tears down on `stop()`.
 import { parseFlags } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import type { App } from '../app.ts';
@@ -11,14 +12,22 @@ import {
   type RingworldFlightPlan,
   resolveRingworldFlightPlan,
 } from './compose.ts';
+import { mountRingworldFlightHud, type RingworldFlightHudHandle } from './tools-dock.ts';
 
 export interface RingworldFlightBootOptions {
   /** Override search string (defaults to `globalThis.location?.search`). */
   readonly search?: string;
+  /** Override pathname string for Flight Tools toggle URLs (defaults to `location.pathname`). */
+  readonly pathname?: string;
   /** Override discovered `FeatureFlag` modules (defaults to dynamic `allFlags()`). */
   readonly registeredFlags?: readonly FeatureFlag[];
   /** Override frame yield hook for deterministic Node tests. */
   readonly yieldFrame?: () => Promise<void>;
+  /** Override document/window for browser tests. */
+  readonly doc?: Document;
+  readonly win?: Window;
+  /** Set `false` to skip mounting the HUD style & collapsed `Flight Tools` dock in headless tests. */
+  readonly mountHud?: boolean;
 }
 
 export interface RingworldFlightEventDetail {
@@ -32,6 +41,7 @@ export interface RingworldFlightEventDetail {
 export interface RingworldFlightController {
   readonly plan: RingworldFlightPlan;
   readonly applied: Promise<boolean>;
+  readonly hud?: RingworldFlightHudHandle;
   stop(): void;
 }
 
@@ -64,7 +74,8 @@ function dispatchShowcaseEvent(detail: RingworldFlightEventDetail): void {
 /**
  * Attaches `?flags=ringworld-flight` dynamically against `allFlags()` so new showcase flags
  * (`sky-riders`, `craft-sonic-cone`, `warp-streaks`, `rim-spires`, `space-tethers`,
- * `shadow-squares`, `starship-docks`, `boost-overdrive`, etc.) wire automatically as they land.
+ * `shadow-squares`, `starship-docks`, `boost-overdrive`, etc.) wire automatically as they land,
+ * while mounting zero-overlap HUD layout rules & the collapsed `Flight Tools` dock (#3050).
  */
 export function attachRingworldFlight(
   app: App,
@@ -73,10 +84,32 @@ export function attachRingworldFlight(
   let stopped = false;
   const stops: Array<() => void> = [];
 
-  const requested = collectRequestedFlags(app, opts.search);
+  const currentSearch =
+    opts.search ??
+    (typeof globalThis.location?.search === 'string' ? globalThis.location.search : '');
+  const requested = collectRequestedFlags(app, currentSearch);
   const defaultFlags = new Set<string>(resolveSkeletonDefaultFlags(requested));
   const registeredFlags = opts.registeredFlags ?? allFlags();
   const plan = resolveRingworldFlightPlan(requested, registeredFlags, [], defaultFlags);
+
+  let hud: RingworldFlightHudHandle | undefined;
+  const doc = opts.doc ?? (typeof document !== 'undefined' ? document : undefined);
+  if (opts.mountHud !== false && doc?.body) {
+    try {
+      hud = mountRingworldFlightHud({
+        doc,
+        ...(opts.win ? { win: opts.win } : {}),
+        activeCoreCount: plan.activeNames.length,
+        requestedFlags: requested,
+        currentSearch,
+        ...(opts.pathname ? { currentPathname: opts.pathname } : {}),
+      });
+      const mountedHud = hud;
+      stops.push(() => mountedHud.stop());
+    } catch (err) {
+      obs.error(err, { kind: 'ringworld-flight.hud' });
+    }
+  }
 
   const staggerResult = applyFlagsStaggered(plan.delegatedWebFlags, app, {
     maxSyncOptIn: 2,
@@ -112,6 +145,7 @@ export function attachRingworldFlight(
   return {
     plan,
     applied,
+    ...(hud ? { hud } : {}),
     stop() {
       if (stopped) return;
       stopped = true;

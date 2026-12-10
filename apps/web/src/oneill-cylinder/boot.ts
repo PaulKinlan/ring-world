@@ -299,24 +299,77 @@ body:has(.aw-ui.aw-clean) .aw-oneill-popover {
   .aw-oneill-pill,
   .aw-oneill-popover,
   .aw-oneill-stat,
-  .aw-oneill-btn,
-  .aw-oneill-action,
-  .aw-oneill-link,
-  .aw-oneill-close,
   .aw-oneill-strip-badge,
+  .aw-oneill-strip-badge[data-strip-kind="land"],
+  .aw-oneill-strip-badge[data-strip-kind="window"],
+  .aw-oneill-strip-badge[data-strip-kind="continuous"],
   .aw-oneill-habitat-badge {
     forced-color-adjust: auto;
     background: Canvas;
     color: CanvasText;
     border: 1px solid CanvasText;
+    box-shadow: none;
+  }
+  .aw-oneill-label,
+  .aw-oneill-pop-title,
+  .aw-oneill-stat-k,
+  .aw-oneill-stat-v,
+  .aw-oneill-section-label,
+  .aw-oneill-note,
+  .aw-oneill-status {
+    forced-color-adjust: auto;
+    color: CanvasText;
+  }
+  .aw-oneill-btn,
+  .aw-oneill-btn:hover:not(:disabled),
+  .aw-oneill-btn:focus-visible,
+  .aw-oneill-action,
+  .aw-oneill-action:hover:not(:disabled),
+  .aw-oneill-action:focus-visible,
+  .aw-oneill-link,
+  .aw-oneill-link:hover,
+  .aw-oneill-link:focus-visible,
+  .aw-oneill-close,
+  .aw-oneill-close:hover,
+  .aw-oneill-close:focus-visible {
+    forced-color-adjust: auto;
+    background: ButtonFace;
+    color: ButtonText;
+    border: 1px solid ButtonText;
   }
   .aw-oneill-btn[aria-pressed="true"],
+  .aw-oneill-btn[aria-pressed="true"]:hover:not(:disabled),
+  .aw-oneill-btn[aria-pressed="true"]:focus-visible,
   .aw-oneill-inspect-btn[aria-expanded="true"],
+  .aw-oneill-inspect-btn[aria-expanded="true"]:hover:not(:disabled),
+  .aw-oneill-inspect-btn[aria-expanded="true"]:focus-visible,
   .aw-oneill-link[aria-current="page"],
-  .aw-oneill-action--accent {
+  .aw-oneill-link[aria-current="page"]:hover,
+  .aw-oneill-link[aria-current="page"]:focus-visible,
+  .aw-oneill-action--accent,
+  .aw-oneill-action--accent:hover:not(:disabled),
+  .aw-oneill-action--accent:focus-visible {
     background: Highlight;
     color: HighlightText;
     border-color: Highlight;
+  }
+  .aw-oneill-btn:disabled,
+  .aw-oneill-btn:disabled:hover,
+  .aw-oneill-action:disabled,
+  .aw-oneill-action:disabled:hover,
+  .aw-oneill-action.aw-oneill-action--accent:disabled,
+  .aw-oneill-action.aw-oneill-action--accent:disabled:hover {
+    background: ButtonFace;
+    color: GrayText;
+    border-color: GrayText;
+    opacity: 1;
+  }
+  .aw-oneill-btn:focus-visible,
+  .aw-oneill-action:focus-visible,
+  .aw-oneill-link:focus-visible,
+  .aw-oneill-close:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
   }
 }
 @media (prefers-reduced-motion: reduce) {

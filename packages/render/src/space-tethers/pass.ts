@@ -511,21 +511,31 @@ export class SpaceTethersPass implements RenderPass {
       return;
     }
 
-    let rp: GPURenderPassEncoder | null = null;
     try {
       this.#colorAttachment.view = ctx.colorView;
       this.#depthAttachment.view = ctx.depthView;
-      rp = ctx.encoder.beginRenderPass(this.#passDesc);
-      rp.setPipeline(pipeline);
-      rp.setBindGroup(0, this.#bindGroup);
-      rp.setVertexBuffer(0, vertexBuffer);
-      rp.setIndexBuffer(indexBuffer, 'uint16');
-      rp.drawIndexed(this.#indexCount, count);
-      this.lastVisibleCount = count;
-      this.lastDrawCalls = 1;
-      this.lastSkippedReason = 'none';
+      let rp: GPURenderPassEncoder | null = null;
+      try {
+        rp = ctx.encoder.beginRenderPass(this.#passDesc);
+        applySharedColorViewport(
+          rp,
+          ctx.targets?.internalWidth,
+          ctx.targets?.internalHeight,
+          ctx.width,
+          ctx.height,
+        );
+        rp.setPipeline(pipeline);
+        rp.setBindGroup(0, this.#bindGroup);
+        rp.setVertexBuffer(0, vertexBuffer);
+        rp.setIndexBuffer(indexBuffer, 'uint16');
+        rp.drawIndexed(this.#indexCount, count);
+        this.lastVisibleCount = count;
+        this.lastDrawCalls = 1;
+        this.lastSkippedReason = 'none';
+      } finally {
+        rp?.end();
+      }
     } finally {
-      rp?.end();
       this.#colorAttachment.view = undefined as unknown as GPUTextureView;
       this.#depthAttachment.view = undefined as unknown as GPUTextureView;
     }

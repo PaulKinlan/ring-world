@@ -9,7 +9,7 @@ export const DEFAULT_DIRECTORY_LIMIT = 20;
 export const MAX_DIRECTORY_LIMIT = 50;
 export const JOIN_WORLD_FLAGS = 'live-presence,explorer-avatars,shared-edits';
 
-export type SharedDirectoryHabitatClass = 'Ringworld' | 'Island Three' | 'Rama';
+export type SharedDirectoryHabitatClass = 'Open Ring' | 'Island Three' | 'Deep Cylinder';
 export type SharedDirectoryFilterId = 'all' | 'open-rings' | 'oneill-cylinders' | 'with-activity';
 
 export const SHARED_DIRECTORY_FILTERS: readonly {
@@ -37,7 +37,7 @@ export interface SharedDirectoryEntry {
 }
 
 const GENERATOR_LABELS: Readonly<Record<string, string>> = {
-  'ring-v1': 'Classic Ringworld',
+  'ring-v1': 'Standard Open Ring',
   'oneill-habitat-v1': "O'Neill Habitat",
   'oneill-banded-v1': "O'Neill Island Three",
   'archipelago-v1': 'Archipelago',
@@ -48,10 +48,15 @@ const GENERATOR_LABELS: Readonly<Record<string, string>> = {
   'coral-atoll-v1': 'Coral Atoll',
   'desert-dunes-v1': 'Desert Dunes',
   'glacial-icecap-v1': 'Glacial Icecap',
+  'glacial-lagoons-v1': 'Glacial Lagoons',
   'karst-towers-v1': 'Karst Towers',
   'braided-delta-v1': 'Braided Delta',
+  'fist-of-god-v1': 'Fist-of-God Spire',
   'mesa-buttes-v1': 'Mesa Buttes',
+  'badlands-hoodoos-v1': 'Badlands Hoodoos',
   'basalt-columns-v1': 'Basalt Columns',
+  'salt-flats-v1': 'Mirror Salt Flats',
+  'cloud-forest-v1': 'Cloud Forest',
 };
 
 const GENERATOR_SLUGS: readonly { readonly token: string; readonly id: string }[] = [
@@ -65,12 +70,20 @@ const GENERATOR_SLUGS: readonly { readonly token: string; readonly id: string }[
   { token: 'atoll', id: 'coral-atoll-v1' },
   { token: 'caldera', id: 'volcanic-caldera-v1' },
   { token: 'dune', id: 'desert-dunes-v1' },
+  { token: 'lagoon', id: 'glacial-lagoons-v1' },
   { token: 'glacial', id: 'glacial-icecap-v1' },
   { token: 'icecap', id: 'glacial-icecap-v1' },
   { token: 'terrace', id: 'terraced-garden-v1' },
   { token: 'archipelago', id: 'archipelago-v1' },
+  { token: 'fist-of-god', id: 'fist-of-god-v1' },
+  { token: 'fist', id: 'fist-of-god-v1' },
+  { token: 'hoodoo', id: 'badlands-hoodoos-v1' },
+  { token: 'badlands', id: 'badlands-hoodoos-v1' },
   { token: 'mesa', id: 'mesa-buttes-v1' },
   { token: 'basalt', id: 'basalt-columns-v1' },
+  { token: 'salt', id: 'salt-flats-v1' },
+  { token: 'tepui', id: 'cloud-forest-v1' },
+  { token: 'cloud-forest', id: 'cloud-forest-v1' },
 ];
 
 export function resolveDirectoryGeneratorLabel(rawId?: string | null): string {
@@ -111,19 +124,21 @@ function inferHabitatAndGenerator(
         ? rec.radius_m
         : null;
   const rawHab = rec.habitatClass ?? rec.habitat_class;
-  const explicitHab =
-    rawHab === 'Ringworld' || rawHab === 'Island Three' || rawHab === 'Rama' ? rawHab : null;
+  const explicitHab: SharedDirectoryHabitatClass | null =
+    rawHab === 'Open Ring' || rawHab === 'Island Three' || rawHab === 'Deep Cylinder'
+      ? rawHab
+      : null;
 
   let isCylinder =
     rawEnds === 'caps' ||
     explicitHab === 'Island Three' ||
-    explicitHab === 'Rama' ||
+    explicitHab === 'Deep Cylinder' ||
     explicitGen === 'oneill-habitat-v1' ||
     explicitGen === 'oneill-banded-v1';
 
   let inferredGen = explicitGen;
   if (!inferredGen) {
-    if (/(?:^|-)rama(?:-|$)/.test(slug)) {
+    if (/(?:^|-)deep-cylinder(?:-|$)/.test(slug)) {
       isCylinder = true;
       inferredGen = 'oneill-habitat-v1';
     } else if (/(?:^|-)(?:island-three-banded|oneill-banded)(?:-|$)/.test(slug)) {
@@ -142,15 +157,18 @@ function inferHabitatAndGenerator(
   if (explicitHab) {
     habitatClass = explicitHab;
   } else if (!isCylinder) {
-    habitatClass = 'Ringworld';
+    habitatClass = 'Open Ring';
   } else if (
     (rawBands !== null && rawBands > 1) ||
     inferredGen === 'oneill-banded-v1' ||
     slug.includes('island-three')
   ) {
     habitatClass = 'Island Three';
-  } else if ((rawRadius !== null && rawRadius >= 6_000) || /(?:^|-)rama(?:-|$)/.test(slug)) {
-    habitatClass = 'Rama';
+  } else if (
+    (rawRadius !== null && rawRadius >= 6_000) ||
+    /(?:^|-)deep-cylinder(?:-|$)/.test(slug)
+  ) {
+    habitatClass = 'Deep Cylinder';
   } else {
     habitatClass = 'Island Three';
   }
@@ -159,7 +177,7 @@ function inferHabitatAndGenerator(
     habitatClass,
     generatorId: inferredGen,
     generatorLabel: resolveDirectoryGeneratorLabel(inferredGen),
-    isCylinder: habitatClass !== 'Ringworld',
+    isCylinder: habitatClass !== 'Open Ring',
   };
 }
 
