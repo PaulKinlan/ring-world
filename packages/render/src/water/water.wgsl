@@ -521,7 +521,18 @@ override W_HAS_ONEILL_PREPASS: bool = true;
 override W_HAS_FAR_PREPASS: bool = true;
 override W_PREPASS_DISCARD: bool = true;
 
-fn evaluatePrepassWaterNormal(in: PrepassVOut, distSq: f32) -> vec3<f32> {
+fn octEncodeWater16(n: wvec3) -> wvec2 {
+  let invL1 = wf16(1.0) / max(abs(n.x) + abs(n.y) + abs(n.z), wf16(1e-4));
+  var p = n.xy * invL1;
+  if (n.z < wf16(0.0)) {
+    let sx = select(wf16(-1.0), wf16(1.0), p.x >= wf16(0.0));
+    let sy = select(wf16(-1.0), wf16(1.0), p.y >= wf16(0.0));
+    p = (wvec2(wf16(1.0)) - abs(p.yx)) * wvec2(sx, sy);
+  }
+  return clamp(p * wf16(0.5) + wf16(0.5), wvec2(wf16(0.0)), wvec2(wf16(1.0)));
+}
+
+fn evaluatePrepassWaterNormal(in: PrepassVOut, distSq: f32) -> wvec3 {
   let flow = in.flowDepthCov.xy;
   let speed = in.worldCoordInfo.z;
   let worldCoord = in.worldCoordInfo.xy;
@@ -565,10 +576,10 @@ fn evaluatePrepassWaterNormal(in: PrepassVOut, distSq: f32) -> vec3<f32> {
     nXY -= grB * macroAmp;
   }
 
-  return vec3<f32>(safeNormalizeWater16(
+  return safeNormalizeWater16(
     wvec3(nXY.x, nXY.y, wf16(in.worldNormal.z)),
     wvec3(wf16(0.0), wf16(0.0), wf16(1.0)),
-  ));
+  );
 }
 
 struct WaterPrepassOut {
@@ -595,6 +606,9 @@ fn fsPrepass(in: PrepassVOut) -> WaterPrepassOut {
     let farDistSq = dot(camRelPos.xy, camRelPos.xy);
     let farStart = max(water.tuning.x, 0.0);
     let farEnd = max(water.tuning.y, farStart + 1.0);
+    if (farDistSq >= farEnd * farEnd) {
+      discard;
+    }
     if (water.tuning.x <= 0.0 || farDistSq > farStart * farStart) {
       let farAlpha = 1.0 - smoothstep(farStart, farEnd, sqrt(farDistSq));
       if (farAlpha <= 0.01) {
@@ -607,7 +621,7 @@ fn fsPrepass(in: PrepassVOut) -> WaterPrepassOut {
   var out: WaterPrepassOut;
   out.waterDepth = in.pos.z;
   out.waterSurface = vec4<f32>(
-    octEncode(worldN),
+    vec2<f32>(octEncodeWater16(worldN)),
     clamp(water.absorptionAndRoughness.w, 0.0, 1.0),
     (kindByte + 0.5) / 16.0,
   );

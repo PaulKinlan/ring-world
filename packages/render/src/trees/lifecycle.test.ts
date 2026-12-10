@@ -1470,4 +1470,26 @@ describe('GroundCoverPass, TreePass, and ImpostorAtlas GPU lifecycle guards', ()
       vi.unstubAllGlobals();
     }
   });
+
+  it('bakes jitter bias into tree mesh and impostor vsPrepass and uses tf16 prepass octEncode (#736, #794)', () => {
+    expect(TREE_MESH_SHADER_WGSL).not.toContain('enable f16;');
+    expect(TREE_MESH_SHADER_F16_WGSL).toContain('enable f16;');
+    expect(TREE_IMPOSTOR_SHADER_WGSL).not.toContain('enable f16;');
+    expect(TREE_IMPOSTOR_SHADER_F16_WGSL).toContain('enable f16;');
+
+    for (const wgsl of [TREE_MESH_SHADER_WGSL, TREE_MESH_SHADER_F16_WGSL]) {
+      expect(wgsl).toContain('fn octEncodeTreeMeshH(n: tvec3) -> vec2<tf16>');
+      expect(wgsl).toContain('tf16(1e-4)');
+      expect(wgsl).toContain(
+        'let pBias = vec2<f32>(0.5 + frame.jitter.x * 0.5, 0.5 - frame.jitter.y * 0.5);',
+      );
+    }
+    for (const wgsl of [TREE_IMPOSTOR_SHADER_WGSL, TREE_IMPOSTOR_SHADER_F16_WGSL]) {
+      expect(wgsl).toContain('fn octEncodeTreeImpH(n: tvec3) -> vec2<tf16>');
+      expect(wgsl).toContain('tf16(1e-4)');
+      expect(wgsl).toContain(
+        'let pBias = vec2<f32>(0.5 + frame.jitter.x * 0.5, 0.5 - frame.jitter.y * 0.5);',
+      );
+    }
+  });
 });

@@ -215,7 +215,12 @@ fn vsPrepass(@builtin(vertex_index) vid: u32) -> PrepassVOut {
   out.distNorm = base.distNorm;
   out.cylCosSin = base.cylCosSin;
   let pc = frame.prevViewProj * vec4<f32>(base.camRelPos, 1.0);
-  out.prevUvW = vec3<f32>(0.5 * (pc.w + pc.x), 0.5 * (pc.w - pc.y), pc.w);
+  let pBias = vec2<f32>(0.5 + frame.jitter.x * 0.5, 0.5 - frame.jitter.y * 0.5);
+  out.prevUvW = vec3<f32>(
+    pc.x * 0.5 + pc.w * pBias.x,
+    pc.w * pBias.y - pc.y * 0.5,
+    pc.w,
+  );
   out.sBandCoord = base.sBandCoord;
   return out;
 }
@@ -241,12 +246,10 @@ fn fsPrepass(in: PrepassVOut) -> SkirtPrepassOut {
   let n = vec3<f32>(-in.cylCosSin.y, 0.0, in.cylCosSin.x);
   let roughness = mix(0.88, 0.20, waterWeight);
 
-  // Unjittered screen UV (viewProj bakes clip.xy += frame.jitter.xy * clip.w).
-  let curUv =
-    in.pos.xy * frame.internalSize.zw - vec2<f32>(frame.jitter.x * 0.5, -frame.jitter.y * 0.5);
+  // Unjittered screen UV (jitter bias is baked into prevUvW.xy in vsPrepass).
   var motionUv = vec2<f32>(2.0, 2.0);
   if (in.prevUvW.z > 1e-6) {
-    motionUv = curUv - in.prevUvW.xy * (1.0 / in.prevUvW.z);
+    motionUv = in.pos.xy * frame.internalSize.zw - in.prevUvW.xy * (1.0 / in.prevUvW.z);
   }
 
   var out: SkirtPrepassOut;

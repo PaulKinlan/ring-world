@@ -343,30 +343,41 @@ fn vsPrepass(in: VIn, @builtin(instance_index) instIdx: u32) -> TreeMeshPrepassV
     );
   }
   let prevClip = frame.prevViewProj * vec4<f32>(prevCamRelPos, 1.0);
+  let pBias = vec2<f32>(0.5 + frame.jitter.x * 0.5, 0.5 - frame.jitter.y * 0.5);
   var out: TreeMeshPrepassVOut;
   out.clipPos = frame.viewProj * vec4<f32>(g.camRelPos, 1.0);
   out.worldNormal = g.worldNormal;
   out.prevUvNum = vec3<f32>(
-    prevClip.x * 0.5 + prevClip.w * 0.5,
-    prevClip.w * 0.5 - prevClip.y * 0.5,
+    prevClip.x * 0.5 + prevClip.w * pBias.x,
+    prevClip.w * pBias.y - prevClip.y * 0.5,
     prevClip.w,
   );
   out.prepassMeta = vec2<f32>(g.inst.yawTintFadePhase.z, clamp(in.attrs.x, 0.0, 1.0));
   return out;
 }
 
+fn octEncodeTreeMeshH(n: tvec3) -> vec2<tf16> {
+  let invL1 = tf16(1.0) / max(abs(n.x) + abs(n.y) + abs(n.z), tf16(1e-4));
+  var p = n.xy * invL1;
+  if (n.z < tf16(0.0)) {
+    let sx = select(tf16(-1.0), tf16(1.0), p.x >= tf16(0.0));
+    let sy = select(tf16(-1.0), tf16(1.0), p.y >= tf16(0.0));
+    p = (vec2<tf16>(tf16(1.0)) - abs(p.yx)) * vec2<tf16>(sx, sy);
+  }
+  return clamp(p * tf16(0.5) + tf16(0.5), vec2<tf16>(tf16(0.0)), vec2<tf16>(tf16(1.0)));
+}
+
 fn buildTreeMeshPrepass(in: TreeMeshPrepassVOut) -> TreePrepassOut {
-  let N = normalize(in.worldNormal);
-  let roughness = mix(0.88, 0.72, in.prepassMeta.y);
-  let curUv =
-    in.clipPos.xy * frame.internalSize.zw - vec2<f32>(frame.jitter.x * 0.5, -frame.jitter.y * 0.5);
+  let rawN = tvec3(in.worldNormal);
+  let N = rawN * inverseSqrt(max(dot(rawN, rawN), tf16(1e-4)));
+  let roughness = mix(tf16(0.88), tf16(0.72), tf16(in.prepassMeta.y));
   var motionUv = vec2<f32>(2.0, 2.0);
   if (in.prevUvNum.z > 1e-6) {
-    motionUv = curUv - (in.prevUvNum.xy / in.prevUvNum.z);
+    motionUv = in.clipPos.xy * frame.internalSize.zw - (in.prevUvNum.xy / in.prevUvNum.z);
   }
   // Flag byte 3 = opaque/foliage vegetation.
   var out: TreePrepassOut;
-  out.normalRoughness = vec4<f32>(octEncode(N), roughness, 3.0 / 255.0);
+  out.normalRoughness = vec4<f32>(vec2<f32>(octEncodeTreeMeshH(N)), f32(roughness), 3.0 / 255.0);
   out.motion = motionUv;
   return out;
 }
@@ -423,12 +434,13 @@ fn vsPrepass(@builtin(vertex_index) vertIdx: u32, @builtin(instance_index) instI
     prevCamRelPos = g.camRelPos + prevWindDelta;
   }
   let prevClip = frame.prevViewProj * vec4<f32>(prevCamRelPos, 1.0);
+  let pBias = vec2<f32>(0.5 + frame.jitter.x * 0.5, 0.5 - frame.jitter.y * 0.5);
   var out: TreeImpPrepassVOut;
   out.clipPos = frame.viewProj * vec4<f32>(g.camRelPos, 1.0);
   out.quadUv = g.quadUv;
   out.prevUvNum = vec3<f32>(
-    prevClip.x * 0.5 + prevClip.w * 0.5,
-    prevClip.w * 0.5 - prevClip.y * 0.5,
+    prevClip.x * 0.5 + prevClip.w * pBias.x,
+    prevClip.w * pBias.y - prevClip.y * 0.5,
     prevClip.w,
   );
   out.rotTrig = g.rotTrig;
@@ -438,6 +450,17 @@ fn vsPrepass(@builtin(vertex_index) vertIdx: u32, @builtin(instance_index) instI
 }
 
 override IMP_ALLOW_CLOSE_NORMAL: bool = true;
+
+fn octEncodeTreeImpH(n: tvec3) -> vec2<tf16> {
+  let invL1 = tf16(1.0) / max(abs(n.x) + abs(n.y) + abs(n.z), tf16(1e-4));
+  var p = n.xy * invL1;
+  if (n.z < tf16(0.0)) {
+    let sx = select(tf16(-1.0), tf16(1.0), p.x >= tf16(0.0));
+    let sy = select(tf16(-1.0), tf16(1.0), p.y >= tf16(0.0));
+    p = (vec2<tf16>(tf16(1.0)) - abs(p.yx)) * vec2<tf16>(sx, sy);
+  }
+  return clamp(p * tf16(0.5) + tf16(0.5), vec2<tf16>(tf16(0.0)), vec2<tf16>(tf16(1.0)));
+}
 
 @fragment
 fn fsPrepass(in: TreeImpPrepassVOut) -> TreeImpPrepassOut {
@@ -466,25 +489,24 @@ fn fsPrepass(in: TreeImpPrepassVOut) -> TreeImpPrepassOut {
   // On high quality (simpleFadeStartM > 240 m), pipeline specialization folds this branch away completely.
   if (IMP_ALLOW_CLOSE_NORMAL && in.impMeta.w <= 240.0) {
     let ndSample = textureSampleLevel(normalDepthAtlas, linearSampler, atlasUv, layer, 0.0);
-    let nLocal = ndSample.rgb * 2.0 - 1.0;
-    let cy = in.rotTrig.x;
-    let sy = in.rotTrig.y;
-    let sinTheta = in.rotTrig.z;
-    let cosTheta = in.rotTrig.w;
+    let nLocal = tvec3(ndSample.rgb) * tf16(2.0) - tf16(1.0);
+    let cy = tf16(in.rotTrig.x);
+    let sy = tf16(in.rotTrig.y);
+    let sinTheta = tf16(in.rotTrig.z);
+    let cosTheta = tf16(in.rotTrig.w);
     let nTanX = nLocal.x * cy - nLocal.y * sy;
     let nTanY = nLocal.x * sy + nLocal.y * cy;
-    let worldN = normalize(vec3<f32>(
+    let rawWorldN = tvec3(
       nTanX * cosTheta - nLocal.z * sinTheta,
       nTanY,
       nTanX * sinTheta + nLocal.z * cosTheta,
-    ));
-    encN = octEncode(worldN);
+    );
+    let worldN = rawWorldN * inverseSqrt(max(dot(rawWorldN, rawWorldN), tf16(1e-4)));
+    encN = vec2<f32>(octEncodeTreeImpH(worldN));
   }
-  let curUv =
-    in.clipPos.xy * frame.internalSize.zw - vec2<f32>(frame.jitter.x * 0.5, -frame.jitter.y * 0.5);
   var motionUv = vec2<f32>(2.0, 2.0);
   if (in.prevUvNum.z > 1e-6) {
-    motionUv = curUv - (in.prevUvNum.xy / in.prevUvNum.z);
+    motionUv = in.clipPos.xy * frame.internalSize.zw - (in.prevUvNum.xy / in.prevUvNum.z);
   }
   var out: TreeImpPrepassOut;
   out.normalRoughness = vec4<f32>(encN, 0.76, 3.0 / 255.0);

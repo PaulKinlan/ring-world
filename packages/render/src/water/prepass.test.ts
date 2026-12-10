@@ -4,6 +4,7 @@ import { debugRing } from '../debug/ring.ts';
 import { buildTerrainCoarseIndices, buildTerrainGridMesh } from '../terrain/mesh.ts';
 import { createWaterPass, PREPASS_WATER_MAX_DIST_M, type WaterFrameContext } from './pass.ts';
 import { generateSyntheticWaterTile } from './synthetic.ts';
+import waterWgsl from './water.wgsl?raw';
 
 describe('WaterPass prepass scheduling and stride-2 mid-range mesh (#794)', () => {
   it('skips prepass.waterSurface on laptop tier or when ReflectionsPass is absent, and uses stride-2 (32x32) for >= 260 m mixed tiles in prepass only', async () => {
@@ -482,5 +483,11 @@ describe('WaterPass prepass scheduling and stride-2 mid-range mesh (#794)', () =
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it('encodes water prepass normals directly in wf16 and discards beyond farEnd^2 before sqrt (#736)', () => {
+    expect(waterWgsl).toContain('fn octEncodeWater16(n: wvec3) -> wvec2');
+    expect(waterWgsl).toContain('wf16(1e-4)');
+    expect(waterWgsl).toContain('if (farDistSq >= farEnd * farEnd)');
   });
 });

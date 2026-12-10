@@ -9,6 +9,10 @@ import {
   buildGroundCoverRockShaderWgsl,
   buildGroundCoverShaderWgsl,
   GROUNDCOVER_HDR_CAP,
+  GROUNDCOVER_PREPASS_SHADER_F16_WGSL,
+  GROUNDCOVER_PREPASS_SHADER_WGSL,
+  GROUNDCOVER_ROCK_PREPASS_SHADER_F16_WGSL,
+  GROUNDCOVER_ROCK_PREPASS_SHADER_WGSL,
   GROUNDCOVER_ROCK_SHADER_F16_WGSL,
   GROUNDCOVER_ROCK_SHADER_WGSL,
   GROUNDCOVER_SHADER_F16_WGSL,
@@ -482,9 +486,16 @@ describe('GroundCoverPass non-finite timeS, view, and viewport guards (#977)', (
     expect(prepassWgsl).not.toContain('= windBladeDisplacementFromSample(');
     expect(prepassWgsl).toContain('let invR = 1.0 / max(1000.0, frame.ring.x);');
     expect(prepassWgsl).toContain(
-      'let octP = N.xy * (0.5 / max(abs(N.x) + abs(N.y) + N.z, 1e-12)) + 0.5;',
+      'let octP = N.xy * (gcf16(0.5) / max(abs(N.x) + abs(N.y) + N.z, gcf16(1e-4))) + gcf16(0.5);',
     );
     expect(prepassWgsl).not.toContain('octEncode(N)');
+    expect(GROUNDCOVER_PREPASS_SHADER_WGSL).not.toContain('enable f16;');
+    expect(GROUNDCOVER_PREPASS_SHADER_F16_WGSL).toContain('enable f16;');
+    expect(GROUNDCOVER_PREPASS_SHADER_F16_WGSL).toContain('alias gcf16 = f16;');
+    expect(GROUNDCOVER_ROCK_PREPASS_SHADER_WGSL).not.toContain('enable f16;');
+    expect(GROUNDCOVER_ROCK_PREPASS_SHADER_F16_WGSL).toContain('enable f16;');
+    expect(GROUNDCOVER_ROCK_PREPASS_SHADER_F16_WGSL).toContain('fn rockOctEncodeH(');
+    expect(GROUNDCOVER_ROCK_PREPASS_SHADER_F16_WGSL).toContain('prevUvW: vec3<f32>');
   });
 
   it('packs near-field (< 25 m) micro-dressing shaders and freezes motion under reducedMotion', async () => {

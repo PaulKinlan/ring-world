@@ -561,23 +561,23 @@ struct PrepassOut {
 fn fsPrepass(in: PrepassVOut) -> PrepassOut {
   // octEncode is scale-invariant and worldN is unit at all 3 vertices; defer inverseSqrt to
   // back-facing flips only (N.z >= 0.28 guarantees the n.z < 0 fold branch never triggers).
-  var N = in.nrm;
-  let v = -in.camRelPos;
+  var N = gcvec3(in.nrm);
+  let v = gcvec3(-in.camRelPos);
   let nDotV = dot(N, v);
-  if (nDotV < 0.0) {
+  if (nDotV < gcf16(0.0)) {
     let nLen2 = dot(N, N);
-    if (nLen2 > 1e-8) {
+    if (nLen2 > gcf16(1e-4)) {
       N = N * inverseSqrt(nLen2);
       let nDotVNorm = dot(N, v);
-      let invVLen2 = 1.0 / max(dot(v, v), 1e-8);
-      N = N - (1.4 * nDotVNorm * invVLen2) * v;
-      N = N * inverseSqrt(max(dot(N, N), 1e-8));
+      let invVLen2 = gcf16(1.0) / max(dot(v, v), gcf16(1e-4));
+      N = N - (gcf16(1.4) * nDotVNorm * invVLen2) * v;
+      N = N * inverseSqrt(max(dot(N, N), gcf16(1e-4)));
     }
   }
-  if (N.z < 0.28) {
-    N.z = 0.28;
+  if (N.z < gcf16(0.28)) {
+    N.z = gcf16(0.28);
   }
-  let octP = N.xy * (0.5 / max(abs(N.x) + abs(N.y) + N.z, 1e-12)) + 0.5;
+  let octP = N.xy * (gcf16(0.5) / max(abs(N.x) + abs(N.y) + N.z, gcf16(1e-4))) + gcf16(0.5);
 
   var motionUv = vec2<f32>(2.0, 2.0);
   if (in.prevUvW.z > 1e-6) {
@@ -586,7 +586,7 @@ fn fsPrepass(in: PrepassVOut) -> PrepassOut {
 
   // Flag byte 3 = opaque procedural groundcover foliage.
   var out: PrepassOut;
-  out.normalRoughness = vec4<f32>(octP, 0.62, 3.0 / 255.0);
+  out.normalRoughness = vec4<f32>(vec2<f32>(octP), 0.62, 3.0 / 255.0);
   out.motion = motionUv;
   return out;
 }
@@ -629,13 +629,14 @@ export function buildGroundCoverShaderWgsl(useF16 = false): string {
 }
 
 /** Slim prepass-only WGSL for grass (`vsPrepass` + `fsPrepass`), omitting shadowAt/ambientAt/foliageWgsl. */
-export function buildGroundCoverPrepassShaderWgsl(): string {
+export function buildGroundCoverPrepassShaderWgsl(useF16 = false): string {
   const vsIdx = groundcoverWgsl.indexOf('@vertex');
   if (vsIdx < 0) {
     throw new Error('groundcover.wgsl @vertex anchor not found');
   }
   const prepassPrelude = groundcoverWgsl.slice(0, vsIdx);
   return composeWgsl(
+    useF16 ? GROUNDCOVER_F16_ALIASES_WGSL : GROUNDCOVER_F32_ALIASES_WGSL,
     FRAME_UNIFORMS_WGSL,
     OCTAHEDRAL_WGSL,
     windWgsl,
@@ -663,11 +664,13 @@ export function buildGroundCoverRockShaderWgsl(useF16 = false): string {
 
 export const GROUNDCOVER_SHADER_WGSL = buildGroundCoverShaderWgsl(false);
 export const GROUNDCOVER_SHADER_F16_WGSL = buildGroundCoverShaderWgsl(true);
+export const GROUNDCOVER_PREPASS_SHADER_WGSL = buildGroundCoverPrepassShaderWgsl(false);
+export const GROUNDCOVER_PREPASS_SHADER_F16_WGSL = buildGroundCoverPrepassShaderWgsl(true);
 export const GROUNDCOVER_ROCK_SHADER_WGSL = buildGroundCoverRockShaderWgsl(false);
 export const GROUNDCOVER_ROCK_SHADER_F16_WGSL = buildGroundCoverRockShaderWgsl(true);
 
 /** Slim prepass-only WGSL for procedural rocks (`vsRockPrepass` + `fsRockPrepass`). */
-export function buildGroundCoverRockPrepassShaderWgsl(): string {
+export function buildGroundCoverRockPrepassShaderWgsl(useF16 = false): string {
   const litStart = rockWgsl.indexOf('// @rock-lit-begin');
   const litEnd = rockWgsl.indexOf('// @rock-lit-end');
   if (litStart < 0 || litEnd < litStart) {
@@ -675,8 +678,16 @@ export function buildGroundCoverRockPrepassShaderWgsl(): string {
   }
   const rockPrepassOnly =
     rockWgsl.slice(0, litStart) + rockWgsl.slice(litEnd + '// @rock-lit-end'.length);
-  return composeWgsl(FRAME_UNIFORMS_WGSL, OCTAHEDRAL_WGSL, rockPrepassOnly);
+  return composeWgsl(
+    useF16 ? GROUNDCOVER_F16_ALIASES_WGSL : GROUNDCOVER_F32_ALIASES_WGSL,
+    FRAME_UNIFORMS_WGSL,
+    OCTAHEDRAL_WGSL,
+    rockPrepassOnly,
+  );
 }
+
+export const GROUNDCOVER_ROCK_PREPASS_SHADER_WGSL = buildGroundCoverRockPrepassShaderWgsl(false);
+export const GROUNDCOVER_ROCK_PREPASS_SHADER_F16_WGSL = buildGroundCoverRockPrepassShaderWgsl(true);
 
 export interface GroundCoverPassOptions {
   /** Shared terrain texture/lookup source (from TerrainPass via #309 once wired). */
@@ -1182,14 +1193,6 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
         label: 'groundcover cull',
         code: `${FRAME_UNIFORMS_WGSL}\n${scatterWgsl}`,
       });
-      const prepassModule = device.createShaderModule({
-        label: 'groundcover prepass',
-        code: buildGroundCoverPrepassShaderWgsl(),
-      });
-      const rockPrepassModule = device.createShaderModule({
-        label: 'groundcover rock prepass',
-        code: buildGroundCoverRockPrepassShaderWgsl(),
-      });
       this.#shadows?.release();
       const shadows = ShadowResources.acquire(device);
       this.#shadows = shadows;
@@ -1232,7 +1235,7 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
         frontFace: 'cw',
       };
 
-      const buildLitPipelines = (useF16: boolean) => {
+      const buildDrawPipelines = (useF16: boolean) => {
         const renderModule = device.createShaderModule({
           label: useF16 ? 'groundcover render.f16' : 'groundcover render',
           code: useF16 ? GROUNDCOVER_SHADER_F16_WGSL : GROUNDCOVER_SHADER_WGSL,
@@ -1240,6 +1243,16 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
         const rockRenderModule = device.createShaderModule({
           label: useF16 ? 'groundcover rock render.f16' : 'groundcover rock render',
           code: useF16 ? GROUNDCOVER_ROCK_SHADER_F16_WGSL : GROUNDCOVER_ROCK_SHADER_WGSL,
+        });
+        const prepassModule = device.createShaderModule({
+          label: useF16 ? 'groundcover prepass.f16' : 'groundcover prepass',
+          code: useF16 ? GROUNDCOVER_PREPASS_SHADER_F16_WGSL : GROUNDCOVER_PREPASS_SHADER_WGSL,
+        });
+        const rockPrepassModule = device.createShaderModule({
+          label: useF16 ? 'groundcover rock prepass.f16' : 'groundcover rock prepass',
+          code: useF16
+            ? GROUNDCOVER_ROCK_PREPASS_SHADER_F16_WGSL
+            : GROUNDCOVER_ROCK_PREPASS_SHADER_WGSL,
         });
         const vertexState: GPUVertexState = {
           module: renderModule,
@@ -1316,78 +1329,84 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
               depthCompare: 'equal',
             },
           }),
+          device.createRenderPipelineAsync({
+            label: 'groundcover.prepass',
+            layout: prepassLayout,
+            vertex: { module: prepassModule, entryPoint: 'vsPrepass', buffers: bladeVertexBuffers },
+            fragment: {
+              module: prepassModule,
+              entryPoint: 'fsPrepass',
+              targets: [
+                { format: RENDER_TARGETS.normalRoughness.format },
+                { format: RENDER_TARGETS.motion.format },
+              ],
+            },
+            primitive: primitiveState,
+            depthStencil: {
+              format: 'depth32float',
+              depthWriteEnabled: true,
+              depthCompare: 'greater',
+            },
+          }),
+          device.createRenderPipelineAsync({
+            label: 'groundcover rock.prepass',
+            layout: rockPrepassLayout,
+            vertex: {
+              module: rockPrepassModule,
+              entryPoint: 'vsRockPrepass',
+              buffers: rockVertexBuffers,
+            },
+            fragment: {
+              module: rockPrepassModule,
+              entryPoint: 'fsRockPrepass',
+              targets: [
+                { format: RENDER_TARGETS.normalRoughness.format },
+                { format: RENDER_TARGETS.motion.format },
+              ],
+            },
+            primitive: rockPrimitiveState,
+            depthStencil: {
+              format: 'depth32float',
+              depthWriteEnabled: true,
+              depthCompare: 'greater',
+            },
+          }),
         ]);
       };
 
-      const compileLitPipelines = async (): Promise<{
+      const compileDrawPipelines = async (): Promise<{
         usedF16: boolean;
-        pipelines: Awaited<ReturnType<typeof buildLitPipelines>>;
+        pipelines: Awaited<ReturnType<typeof buildDrawPipelines>>;
       }> => {
         if (!hasF16) {
-          return { usedF16: false, pipelines: await buildLitPipelines(false) };
+          return { usedF16: false, pipelines: await buildDrawPipelines(false) };
         }
         try {
-          return { usedF16: true, pipelines: await buildLitPipelines(true) };
+          return { usedF16: true, pipelines: await buildDrawPipelines(true) };
         } catch (err) {
           if (gen !== this.#initGen) throw err;
-          return { usedF16: false, pipelines: await buildLitPipelines(false) };
+          return { usedF16: false, pipelines: await buildDrawPipelines(false) };
         }
       };
 
-      const [computePipeline, prepassPipeline, rockPrepassPipeline, litRes] = await Promise.all([
+      const [computePipeline, drawRes] = await Promise.all([
         device.createComputePipelineAsync({
           label: 'groundcover cull',
           layout: device.createPipelineLayout({ bindGroupLayouts: [this.#computeLayout] }),
           compute: { module: computeModule, entryPoint: 'cs' },
         }),
-        device.createRenderPipelineAsync({
-          label: 'groundcover.prepass',
-          layout: prepassLayout,
-          vertex: { module: prepassModule, entryPoint: 'vsPrepass', buffers: bladeVertexBuffers },
-          fragment: {
-            module: prepassModule,
-            entryPoint: 'fsPrepass',
-            targets: [
-              { format: RENDER_TARGETS.normalRoughness.format },
-              { format: RENDER_TARGETS.motion.format },
-            ],
-          },
-          primitive: primitiveState,
-          depthStencil: {
-            format: 'depth32float',
-            depthWriteEnabled: true,
-            depthCompare: 'greater',
-          },
-        }),
-        device.createRenderPipelineAsync({
-          label: 'groundcover rock.prepass',
-          layout: rockPrepassLayout,
-          vertex: {
-            module: rockPrepassModule,
-            entryPoint: 'vsRockPrepass',
-            buffers: rockVertexBuffers,
-          },
-          fragment: {
-            module: rockPrepassModule,
-            entryPoint: 'fsRockPrepass',
-            targets: [
-              { format: RENDER_TARGETS.normalRoughness.format },
-              { format: RENDER_TARGETS.motion.format },
-            ],
-          },
-          primitive: rockPrimitiveState,
-          depthStencil: {
-            format: 'depth32float',
-            depthWriteEnabled: true,
-            depthCompare: 'greater',
-          },
-        }),
-        compileLitPipelines(),
+        compileDrawPipelines(),
       ]);
 
       if (gen !== this.#initGen) return;
-      const [renderPipeline, renderPipelineEqual, rockRenderPipeline, rockRenderPipelineEqual] =
-        litRes.pipelines;
+      const [
+        renderPipeline,
+        renderPipelineEqual,
+        rockRenderPipeline,
+        rockRenderPipelineEqual,
+        prepassPipeline,
+        rockPrepassPipeline,
+      ] = drawRes.pipelines;
       this.#computePipeline = computePipeline;
       this.#renderPipeline = renderPipeline;
       this.#renderPipelineEqual = renderPipelineEqual;
@@ -1395,7 +1414,7 @@ export class GroundCoverPass implements RenderPass, FrameHookPass {
       this.#rockRenderPipeline = rockRenderPipeline;
       this.#rockRenderPipelineEqual = rockRenderPipelineEqual;
       this.#rockPrepassPipeline = rockPrepassPipeline;
-      this.#usingF16 = litRes.usedF16;
+      this.#usingF16 = drawRes.usedF16;
     } catch (err) {
       if (gen === this.#initGen) this.#destroyGpuResources();
       throw err;

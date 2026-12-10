@@ -621,6 +621,22 @@ fn vsPrepassFar(in: VIn, @builtin(instance_index) instIdx: u32) -> PrepassFarVOu
   return out;
 }
 
+fn terrainOctSignH(v: tv2) -> tv2 {
+  return tv2(
+    select(tf(-1.0), tf(1.0), v.x >= tf(0.0)),
+    select(tf(-1.0), tf(1.0), v.y >= tf(0.0)),
+  );
+}
+
+fn terrainOctEncodeH(n: tv3) -> tv2 {
+  let invL1 = tf(1.0) / max(abs(n.x) + abs(n.y) + abs(n.z), tf(1e-4));
+  var p = n.xy * invL1;
+  if (n.z < tf(0.0)) {
+    p = (tv2(tf(1.0)) - abs(p.yx)) * terrainOctSignH(p);
+  }
+  return clamp(p * tf(0.5) + tf(0.5), tv2(tf(0.0)), tv2(tf(1.0)));
+}
+
 @fragment
 fn fsPrepassFar(in: PrepassFarVOut) -> PrepassOut {
   if (TER_HAS_WINDOW_CUTOUT && terrain.detail.z > 0.0) {
@@ -637,9 +653,9 @@ fn fsPrepassFar(in: PrepassFarVOut) -> PrepassOut {
     let prevUv = vec2<f32>(prevNdc.x * 0.5 + 0.5, 0.5 - prevNdc.y * 0.5);
     motionUv = curUv - prevUv;
   }
-  let cylUp = vec3<f32>(-in.cylCosSin.y, 0.0, in.cylCosSin.x);
+  let cylUp = tv3(-tf(in.cylCosSin.y), tf(0.0), tf(in.cylCosSin.x));
   var out: PrepassOut;
-  out.normalRoughness = vec4<f32>(octEncode(cylUp), 0.85, 1.0 / 255.0);
+  out.normalRoughness = vec4<f32>(vec2<f32>(terrainOctEncodeH(cylUp)), 0.85, 1.0 / 255.0);
   out.motion = motionUv;
   return out;
 }
@@ -683,8 +699,8 @@ fn fsPrepass(in: PrepassVOut) -> PrepassOut {
   if (dist2 >= 225.0 * 225.0) {
     let farWater = in.waterState.y > 0.5 && in.waterState.x < 0.15;
     let flags = select(1.0 / 255.0, 2.0 / 255.0, farWater);
-    let cylUp = vec3<f32>(-sinTheta, 0.0, cosTheta);
-    out.normalRoughness = vec4<f32>(octEncode(cylUp), 0.85, flags);
+    let cylUp = tv3(-tf(sinTheta), tf(0.0), tf(cosTheta));
+    out.normalRoughness = vec4<f32>(vec2<f32>(terrainOctEncodeH(cylUp)), 0.85, flags);
     return out;
   }
 
@@ -703,21 +719,24 @@ fn fsPrepass(in: PrepassVOut) -> PrepassOut {
   let shoreWater = waterMask * (1.0 - smoothstep(0.01, 0.15, waterClearanceM));
 
   if (!surfacesOn) {
+    var slopeH = tv2(slope);
     if (morph > 0.002 && (packedParent & 0x80000000u) != 0u) {
       let pMatUv = clamp((in.parentUv * 64.0 + 0.5) * (1.0 / 65.0), minUv, maxUv);
       let parentLayer = (packedParent >> 2u) & 0x03ffffffu;
       let pSlope = textureSampleLevel(slopeTex, linearSampler, pMatUv, i32(parentLayer), 0.0).rg;
-      slope = mix(slope, pSlope, morph);
+      slopeH = mix(slopeH, tv2(pSlope), tf(morph));
     }
-    slope = slope * (1.0 - shoreWater);
-    let localN = normalize(vec3<f32>(-slope.x, -slope.y, 1.0));
-    let N = vec3<f32>(
-      localN.x * cosTheta - localN.z * sinTheta,
-      localN.y,
-      localN.x * sinTheta + localN.z * cosTheta,
+    slopeH = slopeH * tf(1.0 - shoreWater);
+    let localNH = normalize(tv3(-slopeH.x, -slopeH.y, tf(1.0)));
+    let cH = tf(cosTheta);
+    let sH = tf(sinTheta);
+    let NH = tv3(
+      localNH.x * cH - localNH.z * sH,
+      localNH.y,
+      localNH.x * sH + localNH.z * cH,
     );
     let flags = select(1.0 / 255.0, 2.0 / 255.0, shoreWater > 0.5);
-    out.normalRoughness = vec4<f32>(octEncode(N), 0.85, flags);
+    out.normalRoughness = vec4<f32>(vec2<f32>(terrainOctEncodeH(NH)), 0.85, flags);
     return out;
   }
 
@@ -741,10 +760,12 @@ fn fsPrepass(in: PrepassVOut) -> PrepassOut {
   roughness = mix(roughness, terrain.waterMaterial.a, shoreWater);
   slope = slope * (1.0 - shoreWater);
 
-  let localN = normalize(vec3<f32>(-slope.x, -slope.y, 1.0));
+  // evaluateTerrainSurfacePrepassGrad normalizes macroNormal internally via surfaceSafeNormalize (#736).
+  let localN = vec3<f32>(-slope.x, -slope.y, 1.0);
+  let rawNormZ = inverseSqrt(1.0 + dot(slope, slope));
   let surfDetailPos = vec3<f32>(in.detailCoord, waterClearanceM);
-  let surfMatId = classifyTerrainSurfaceId(shoreWater, albedo, roughness, localN.z);
-  let surfMoisture = terrainSurfaceMoisture(waterClearanceM, localN.z);
+  let surfMatId = classifyTerrainSurfaceId(shoreWater, albedo, roughness, rawNormZ);
+  let surfMoisture = terrainSurfaceMoisture(waterClearanceM, rawNormZ);
   out.normalRoughness = evaluateTerrainSurfacePrepassGrad(
     surfDetailPos,
     vec3<f32>(surfDx, 0.0),

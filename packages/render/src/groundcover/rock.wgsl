@@ -33,7 +33,7 @@ struct RockPrepassVOut {
   @invariant @builtin(position) pos: vec4<f32>,
   @location(0) camRelPos: vec3<f32>,
   @location(1) nrm: vec3<f32>,
-  @location(2) prevClip: vec4<f32>,
+  @location(2) prevUvW: vec3<f32>,
 };
 
 struct RockPrepassOut {
@@ -320,30 +320,43 @@ fn fsRock(in: RockVOut) -> @location(0) vec4<f32> {
 fn vsRockPrepass(in: RockVIn, @builtin(instance_index) instIdx: u32) -> RockPrepassVOut {
   let inst = rocks[instIdx];
   let ev = evalRockVertex(in.rockVert, inst);
+  let pClip = frame.prevViewProj * vec4<f32>(ev.camRelPos, 1.0);
+  let pBias = vec2<f32>(0.5 + frame.jitter.x * 0.5, 0.5 - frame.jitter.y * 0.5);
 
   var out: RockPrepassVOut;
   out.pos = frame.viewProj * vec4<f32>(ev.camRelPos, 1.0);
   out.camRelPos = ev.camRelPos;
   out.nrm = ev.worldN;
-  out.prevClip = frame.prevViewProj * vec4<f32>(ev.camRelPos, 1.0);
+  out.prevUvW = vec3<f32>(
+    pClip.x * 0.5 + pClip.w * pBias.x,
+    -pClip.y * 0.5 + pClip.w * pBias.y,
+    pClip.w,
+  );
   return out;
+}
+
+fn rockOctEncodeH(n: gcvec3) -> vec2<gcf16> {
+  let invL1 = gcf16(1.0) / max(abs(n.x) + abs(n.y) + abs(n.z), gcf16(1e-4));
+  var p = n.xy * invL1;
+  if (n.z < gcf16(0.0)) {
+    let sx = select(gcf16(-1.0), gcf16(1.0), p.x >= gcf16(0.0));
+    let sy = select(gcf16(-1.0), gcf16(1.0), p.y >= gcf16(0.0));
+    p = (vec2<gcf16>(gcf16(1.0)) - abs(p.yx)) * vec2<gcf16>(sx, sy);
+  }
+  return clamp(p * gcf16(0.5) + gcf16(0.5), vec2<gcf16>(gcf16(0.0)), vec2<gcf16>(gcf16(1.0)));
 }
 
 @fragment
 fn fsRockPrepass(in: RockPrepassVOut) -> RockPrepassOut {
-  let N = rockFacetNormal(in.camRelPos, in.nrm);
-  let curUv =
-    in.pos.xy * frame.internalSize.zw - vec2<f32>(frame.jitter.x * 0.5, -frame.jitter.y * 0.5);
+  let N = gcvec3(rockFacetNormal(in.camRelPos, in.nrm));
   var motionUv = vec2<f32>(2.0, 2.0);
-  if (in.prevClip.w > 1e-6) {
-    let prevNdc = in.prevClip.xy / in.prevClip.w;
-    let prevUv = vec2<f32>(prevNdc.x * 0.5 + 0.5, 0.5 - prevNdc.y * 0.5);
-    motionUv = curUv - prevUv;
+  if (in.prevUvW.z > 1e-6) {
+    motionUv = in.pos.xy * frame.internalSize.zw - in.prevUvW.xy / in.prevUvW.z;
   }
 
   // Flag byte 4 = opaque procedural groundcover rock/boulder.
   var out: RockPrepassOut;
-  out.normalRoughness = vec4<f32>(octEncode(N), 0.78, 4.0 / 255.0);
+  out.normalRoughness = vec4<f32>(vec2<f32>(rockOctEncodeH(N)), 0.78, 4.0 / 255.0);
   out.motion = motionUv;
   return out;
 }
