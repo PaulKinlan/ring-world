@@ -2,6 +2,7 @@
 // Option B strips, auto-discovery persistence, cross-tab sync, and Alt+Shift+3 hotkey guards).
 import type { RingPos, RingSpec } from '@arcward/core';
 import { cylinderPresets, ringSpecFromName } from '@arcward/ringspec';
+import { listWorldGenerators } from '@arcward/worldgen';
 import { describe, expect, it } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
 import flag, { FIELD_GUIDE_FLAG } from '../flags/field-guide.ts';
@@ -18,6 +19,7 @@ import {
   FIELD_GUIDE_STORAGE_KEY,
   FIELD_GUIDE_WEATHER_EVENT,
   filterFieldGuideBiomeProfiles,
+  isFieldGuideCleanViewActive,
   loadDiscoveredMilestones,
   resolveFieldGuideStrip,
   resolveGeneratorEcologyProfile,
@@ -26,6 +28,18 @@ import {
   shouldCloseFieldGuideOnEscape,
   shouldToggleFieldGuide,
 } from './entries.ts';
+import {
+  applyFieldGuideDiscoveryUpdate,
+  FIELD_GUIDE_ECOLOGY_EVENT,
+  FIELD_GUIDE_FAUNA_EVENT,
+  FIELD_GUIDE_FLIGHT_ENVELOPE_EVENT,
+  FIELD_GUIDE_LIVE_DISCOVERY_EVENTS,
+  FIELD_GUIDE_SALVAGE_EVENT,
+  FIELD_GUIDE_SHELTER_EVENT,
+  FIELD_GUIDE_SYSTEM_SPACE_EVENT,
+  FIELD_GUIDE_TRANSIT_EVENT,
+  parseFieldGuideLiveDiscovery,
+} from './live-discoveries.ts';
 
 function makeMemoryStorage(): StorageLike & { readonly map: Map<string, string> } {
   const map = new Map<string, string>();
@@ -238,7 +252,7 @@ describe('field-guide (?flags=field-guide)', () => {
     expect(winListeners.get(FIELD_GUIDE_WEATHER_EVENT)?.size ?? 0).toBe(0);
   });
 
-  it('resolves all 18 pluggable generator ecology profiles, search filter, field note builder, habitat geometry classes, even/odd Option B strips, and #5106/forced-colors CSS', async () => {
+  it('resolves all 24 curated pluggable generator ecology profiles, search filter, field note builder, habitat geometry classes, even/odd Option B strips, and #5106/forced-colors CSS', async () => {
     const requiredIds = [
       'ring-v1',
       'oneill-habitat-v1',
@@ -258,8 +272,14 @@ describe('field-guide (?flags=field-guide)', () => {
       'basalt-columns-v1',
       'salt-flats-v1',
       'cloud-forest-v1',
+      'badlands-hoodoos-v1',
+      'glacial-lagoons-v1',
+      'sea-stacks-v1',
+      'limestone-cenotes-v1',
+      'mangrove-deltas-v1',
+      'obsidian-steppes-v1',
     ];
-    expect(FIELD_GUIDE_BIOME_PROFILES).toHaveLength(18);
+    expect(FIELD_GUIDE_BIOME_PROFILES.length).toBeGreaterThanOrEqual(24);
     for (const id of requiredIds) {
       const profile = resolveGeneratorEcologyProfile(id);
       expect(profile.id).toBe(id);
@@ -269,7 +289,9 @@ describe('field-guide (?flags=field-guide)', () => {
     }
 
     // Case-insensitive search across id, name, geology, flora & zones
-    expect(filterFieldGuideBiomeProfiles(FIELD_GUIDE_BIOME_PROFILES, '')).toHaveLength(18);
+    expect(filterFieldGuideBiomeProfiles(FIELD_GUIDE_BIOME_PROFILES, '')).toHaveLength(
+      FIELD_GUIDE_BIOME_PROFILES.length,
+    );
     expect(
       filterFieldGuideBiomeProfiles(FIELD_GUIDE_BIOME_PROFILES, 'TEPUI').map((p) => p.id),
     ).toEqual(['cloud-forest-v1']);
@@ -447,5 +469,260 @@ describe('field-guide (?flags=field-guide)', () => {
     expect(FIELD_GUIDE_CSS).toContain('.aw-fg-search::placeholder');
     expect(FIELD_GUIDE_CSS).toContain('outline: 2px solid Highlight;');
     expect(FIELD_GUIDE_CSS).toContain('@media (max-width: 1280px)');
+  });
+
+  it('v3: covers >=24 live generators, defaulted oneill-banded-v1 Option B 3L+3W, all 7 live M3-M6 discovery hooks, doc->win dedup, ring-swap reset & Clean View/forced-colors hygiene', () => {
+    // >= 24 live built-in generators all resolve cleanly + synthetic unknown-slug fallback.
+    const liveGens = listWorldGenerators();
+    expect(liveGens.length).toBeGreaterThanOrEqual(24);
+    for (const g of liveGens) {
+      const profile = resolveGeneratorEcologyProfile(g.id);
+      expect(profile.id).toBe(g.id);
+      expect(profile.name.length).toBeGreaterThan(2);
+      expect(profile.geology.length).toBeGreaterThan(10);
+    }
+    expect(resolveGeneratorEcologyProfile('sea-stacks-v1').name).toBe('Sea-Stack Headland Coast');
+    expect(resolveGeneratorEcologyProfile('limestone-cenotes-v1').name).toBe(
+      'Limestone Cenotes & Sinkholes',
+    );
+    expect(resolveGeneratorEcologyProfile('mangrove-deltas-v1').name).toBe('Tidal Mangrove Deltas');
+    expect(resolveGeneratorEcologyProfile('obsidian-steppes-v1').name).toBe(
+      'Obsidian Basalt Steppes',
+    );
+    const future = resolveGeneratorEcologyProfile('unregistered-future-biome-v9');
+    expect(future.name).toBe('Unregistered Future Biome');
+    expect(future.geology).toContain('unregistered-future-biome-v9');
+
+    // Option B normalization covers even bands=6, odd bands=3, AND omitted bands on oneill-banded-v1 -> 3L+3W.
+    const banded = ringSpecFromName('island-three-banded', cylinderPresets.islandThreeBanded).spec;
+    const omittedBandsSpec: RingSpec = {
+      ...banded,
+      bands: undefined,
+      generator: 'oneill-banded-v1',
+    };
+    expect(resolveFieldGuideStrip(omittedBandsSpec, { ts0: 0, s: 4_500, u: 0, h: 10 })).toEqual({
+      kind: 'window',
+      index: 1,
+      total: 3,
+      label: 'Window Strip 1/3',
+      isOptionB: true,
+    });
+    const omittedCtx = evaluateFieldGuideContext({
+      spec: omittedBandsSpec,
+      pos: { ts0: 0, s: 4_500, u: 0, h: 10 },
+    });
+    expect(omittedCtx.activeEntryIds).toContain('oneill-mirrors');
+    expect(omittedCtx.liveNotes['oneill-mirrors']).toContain('3L+3W · 45° solar mirrors');
+
+    // Pure live discovery parsers across all 7 M3/M4/M5/M6 schemas + all 5 #3410 flight regimes.
+    expect(
+      parseFieldGuideLiveDiscovery(FIELD_GUIDE_FAUNA_EVENT, {
+        speciesId: 'sky-heron',
+        callKind: 'chorus',
+      }),
+    ).toMatchObject({
+      action: 'set',
+      highlight: { kind: 'fauna', tier: 'M3', title: 'Wildlife Sighting · Sky Heron' },
+    });
+    expect(
+      parseFieldGuideLiveDiscovery(FIELD_GUIDE_ECOLOGY_EVENT, {
+        seasonKind: 'monsoon',
+        migrationActive: true,
+      }),
+    ).toMatchObject({
+      action: 'set',
+      highlight: {
+        kind: 'ecology',
+        tier: 'M3',
+        summary: 'Active phase: Monsoon · Seasonal Migration.',
+      },
+    });
+    expect(
+      parseFieldGuideLiveDiscovery(FIELD_GUIDE_TRANSIT_EVENT, {
+        stationId: 'rim-north',
+        stage: 'damaged',
+      }),
+    ).toBeNull();
+    expect(
+      parseFieldGuideLiveDiscovery(FIELD_GUIDE_TRANSIT_EVENT, {
+        stationId: 'rim-north',
+        stage: 'online',
+      }),
+    ).toMatchObject({
+      action: 'set',
+      highlight: { kind: 'transit', tier: 'M4', title: 'Transit Relay Online · Rim North' },
+    });
+    expect(
+      parseFieldGuideLiveDiscovery(FIELD_GUIDE_SHELTER_EVENT, {
+        enclosureFactor: 0.9,
+        hearthActive: true,
+      }),
+    ).toMatchObject({
+      action: 'set',
+      highlight: { kind: 'shelter', tier: 'M5', title: 'Pressurized Hearth Shelter' },
+    });
+    expect(
+      parseFieldGuideLiveDiscovery(FIELD_GUIDE_SHELTER_EVENT, {
+        enclosed: false,
+        enclosureFactor: 0,
+      }),
+    ).toEqual({ action: 'clear', kind: 'shelter' });
+    expect(
+      parseFieldGuideLiveDiscovery(FIELD_GUIDE_SALVAGE_EVENT, {
+        stratum: 'basalt',
+        excavatedVolumeM3: 3.4,
+        soil: 0,
+        basalt: 2,
+        calcite: 0,
+        builderAlloy: 1,
+      }),
+    ).toMatchObject({
+      action: 'set',
+      highlight: {
+        kind: 'salvage',
+        tier: 'M5',
+        title: 'Strata Survey · Basalt',
+        summary: 'Sampled 1 Builder Alloy, 2 Basalt.',
+      },
+    });
+    expect(
+      parseFieldGuideLiveDiscovery(FIELD_GUIDE_FLIGHT_ENVELOPE_EVENT, { regime: 'surface-aero' }),
+    ).toEqual({ action: 'clear', kind: 'flight' });
+    for (const [regime, expectedTitle] of [
+      ['stratosphere-blend', 'Stratosphere Aero/RCS Blend'],
+      ['exosphere-rcs', 'Exosphere RCS Flight'],
+      ['orbital-handoff', 'Orbital Handoff Envelope'],
+      ['oneill-axial-lowg', "O'Neill Axial Low-G Corridor"],
+    ] as const) {
+      expect(
+        parseFieldGuideLiveDiscovery(FIELD_GUIDE_FLIGHT_ENVELOPE_EVENT, { regime }),
+      ).toMatchObject({
+        action: 'set',
+        highlight: { kind: 'flight', tier: 'M6', title: expectedTitle },
+      });
+    }
+    expect(
+      parseFieldGuideLiveDiscovery(FIELD_GUIDE_SYSTEM_SPACE_EVENT, {
+        active: true,
+        landmark: 'builders-gate',
+      }),
+    ).toMatchObject({
+      action: 'set',
+      highlight: { kind: 'space', tier: 'M6', title: 'System Space · Builders Gate' },
+    });
+    expect(parseFieldGuideLiveDiscovery(FIELD_GUIDE_SYSTEM_SPACE_EVENT, { active: false })).toEqual(
+      { action: 'clear', kind: 'space' },
+    );
+
+    const u1 = parseFieldGuideLiveDiscovery(FIELD_GUIDE_FLIGHT_ENVELOPE_EVENT, {
+      regime: 'orbital-handoff',
+    });
+    const u2 = parseFieldGuideLiveDiscovery(FIELD_GUIDE_FAUNA_EVENT, { speciesId: 'heron' });
+    expect(u1 && u2).toBeTruthy();
+    if (u1 && u2) {
+      let list = applyFieldGuideDiscoveryUpdate([], u1);
+      list = applyFieldGuideDiscoveryUpdate(list, u2);
+      expect(list.map((x) => x.kind)).toEqual(['fauna', 'flight']);
+    }
+
+    // Live controller integration: passive doc -> win WeakSet dedup, field note export, ring-swap reset & stop() detach.
+    const docListeners = new Map<string, Set<EventListener>>();
+    const winListeners = new Map<string, Set<EventListener>>();
+    let bodyClean = false;
+    const stubDoc = {
+      documentElement: { classList: { contains: () => false } },
+      body: { classList: { contains: (c: string) => c === 'aw-clean' && bodyClean } },
+      activeElement: null as unknown,
+      addEventListener: (type: string, fn: EventListener) => {
+        let s = docListeners.get(type);
+        if (!s) {
+          s = new Set();
+          docListeners.set(type, s);
+        }
+        s.add(fn);
+      },
+      removeEventListener: (type: string, fn: EventListener) => {
+        docListeners.get(type)?.delete(fn);
+      },
+      dispatchEvent: () => true,
+    } as unknown as Document;
+    const stubWin = {
+      addEventListener: (type: string, fn: EventListener) => {
+        let s = winListeners.get(type);
+        if (!s) {
+          s = new Set();
+          winListeners.set(type, s);
+        }
+        s.add(fn);
+      },
+      removeEventListener: (type: string, fn: EventListener) => {
+        winListeners.get(type)?.delete(fn);
+      },
+    } as unknown as Window;
+    const dispatchBubbling = (type: string, detail: unknown) => {
+      const ev = { type, detail } as unknown as Event;
+      for (const fn of docListeners.get(type) ?? []) fn(ev);
+      for (const fn of winListeners.get(type) ?? []) fn(ev);
+    };
+
+    const ringListeners = new Set<(next: AppRingUpdate) => void>();
+    const app = {
+      spec: omittedBandsSpec,
+      readLiveView: () => ({
+        tick: 1,
+        pos: { ts0: 0, s: 1_000, u: 0, h: 10 },
+        look: [0, 0] as [number, number],
+      }),
+      onRingChange: (fn: (next: AppRingUpdate) => void) => {
+        ringListeners.add(fn);
+        return () => ringListeners.delete(fn);
+      },
+    } as unknown as App;
+
+    const ctrl = attachFieldGuide(app, {
+      doc: stubDoc,
+      win: stubWin,
+      storage: makeMemoryStorage(),
+      sampleMs: 0,
+      mountHud: false,
+    });
+
+    dispatchBubbling(FIELD_GUIDE_FAUNA_EVENT, { speciesId: 'sky-heron', callKind: 'call' });
+    dispatchBubbling(FIELD_GUIDE_TRANSIT_EVENT, { stationId: 'r1', stage: 'damaged' });
+    dispatchBubbling(FIELD_GUIDE_TRANSIT_EVENT, { stationId: 'r1', stage: 'online' });
+    dispatchBubbling(FIELD_GUIDE_FLIGHT_ENVELOPE_EVENT, { regime: 'orbital-handoff' });
+    expect(ctrl.getLiveDiscoveries().map((d) => d.kind)).toEqual(['fauna', 'transit', 'flight']);
+    expect(ctrl.getFieldNoteText()).toContain('Live Field Observations:');
+    expect(ctrl.getFieldNoteText()).toContain('[M6] Orbital Handoff Envelope');
+
+    // Descending to surface-aero clears flight highlight cleanly.
+    dispatchBubbling(FIELD_GUIDE_FLIGHT_ENVELOPE_EVENT, { regime: 'surface-aero' });
+    expect(ctrl.getLiveDiscoveries().map((d) => d.kind)).toEqual(['fauna', 'transit']);
+
+    // Ring swap clears live discoveries cleanly.
+    for (const fn of ringListeners) fn({ spec: omittedBandsSpec } as unknown as AppRingUpdate);
+    expect(ctrl.getLiveDiscoveries()).toEqual([]);
+
+    // Clean View `body.aw-clean` + forced-colors parity CSS checks.
+    bodyClean = true;
+    expect(isFieldGuideCleanViewActive(stubDoc)).toBe(true);
+    expect(shouldCloseFieldGuideOnEscape({ code: 'Escape' }, stubDoc, null)).toBe(false);
+    bodyClean = false;
+
+    expect(FIELD_GUIDE_CSS).toContain('body.aw-clean .aw-fg-host');
+    expect(FIELD_GUIDE_CSS).toContain('.aw-fg-pill:disabled');
+    expect(FIELD_GUIDE_CSS).toContain('.aw-fg-tab:disabled');
+    expect(FIELD_GUIDE_CSS).toContain('GrayText');
+    expect(FIELD_GUIDE_CSS).toContain('opacity: 1;');
+    expect(FIELD_GUIDE_CSS).toContain('.aw-fg-tab[aria-selected="true"]:focus-visible');
+    expect(FIELD_GUIDE_CSS).toContain('color: inherit;');
+    expect(FIELD_GUIDE_CSS).not.toContain('!important');
+
+    // Full stop() detaches ALL 7 live discovery listeners from BOTH doc and win cleanly.
+    ctrl.stop();
+    for (const evType of FIELD_GUIDE_LIVE_DISCOVERY_EVENTS) {
+      expect(docListeners.get(evType)?.size ?? 0).toBe(0);
+      expect(winListeners.get(evType)?.size ?? 0).toBe(0);
+    }
   });
 });

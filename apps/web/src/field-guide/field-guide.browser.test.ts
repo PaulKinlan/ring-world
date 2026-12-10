@@ -45,7 +45,7 @@ function contrastRatio(fgCss: string, bgCss: string): number {
 }
 
 describe('field-guide (Chromium)', () => {
-  it('renders WCAG AA pill & modal dialog, toggles via Alt+Shift+3, filters all 18 biome profiles, copies field note, closes via capture-phase Escape, and cleans up on stop()', async () => {
+  it('renders WCAG AA pill & modal dialog, toggles via Alt+Shift+3, filters all 24 biome profiles, copies field note, closes via capture-phase Escape, and cleans up on stop()', async () => {
     await page.viewport(1440, 900);
     localStorage.removeItem(FIELD_GUIDE_STORAGE_KEY);
     const spec = ringSpecFromName('island-three-banded', cylinderPresets.islandThreeBanded).spec;
@@ -107,14 +107,14 @@ describe('field-guide (Chromium)', () => {
       expect(herePanel?.hidden).toBe(false);
       expect(biomesPanel?.hidden).toBe(true);
 
-      // Switch to Biomes tab -> shows active generator ecology, all 18 profiles & searchbox
+      // Switch to Biomes tab -> shows active generator ecology, all 24 profiles & searchbox
       biomesTab?.click();
       expect(ctrl.getTab()).toBe('biomes');
       expect(biomesTab?.getAttribute('aria-selected')).toBe('true');
       expect(biomesPanel?.hidden).toBe(false);
       expect(herePanel?.hidden).toBe(true);
       expect(biomesPanel?.querySelector('[data-fg-active-biome="true"]')).not.toBeNull();
-      expect(biomesPanel?.querySelectorAll('[data-biome-id]').length).toBe(18);
+      expect(biomesPanel?.querySelectorAll('[data-biome-id]').length).toBe(24);
       if (biomesTab) {
         const st = getComputedStyle(biomesTab);
         expect(contrastRatio(st.color, st.backgroundColor)).toBeGreaterThanOrEqual(4.5);
@@ -128,7 +128,7 @@ describe('field-guide (Chromium)', () => {
       const biomeEmpty = biomesPanel?.querySelector<HTMLElement>('[data-fg-biome-empty="true"]');
       expect(biomeSearch?.getAttribute('role')).toBe('searchbox');
       expect(biomeCount?.getAttribute('aria-live')).toBe('polite');
-      expect(biomeCount?.textContent).toBe('18 biome profiles');
+      expect(biomeCount?.textContent).toBe('24 biome profiles');
       expect(biomeClear?.hidden).toBe(true);
       expect(biomeEmpty?.hidden).toBe(true);
       if (biomeSearch) {
@@ -138,7 +138,7 @@ describe('field-guide (Chromium)', () => {
         biomeSearch.dispatchEvent(new Event('input', { bubbles: true }));
       }
       expect(biomeClear?.hidden).toBe(false);
-      expect(biomeCount?.textContent).toBe('1 of 18 matching');
+      expect(biomeCount?.textContent).toBe('1 of 24 matching');
       expect(
         [...(biomesPanel?.querySelectorAll<HTMLElement>('[data-biome-id]') ?? [])].map((n) =>
           n.getAttribute('data-biome-id'),
@@ -150,16 +150,40 @@ describe('field-guide (Chromium)', () => {
         biomeSearch.dispatchEvent(new Event('input', { bubbles: true }));
       }
       expect(biomeEmpty?.hidden).toBe(false);
-      expect(biomeCount?.textContent).toBe('0 of 18 matching');
+      expect(biomeCount?.textContent).toBe('0 of 24 matching');
 
       biomeClear?.click();
       expect(biomeSearch?.value).toBe('');
       expect(biomeClear?.hidden).toBe(true);
       expect(biomeEmpty?.hidden).toBe(true);
-      expect(biomeCount?.textContent).toBe('18 biome profiles');
-      expect(biomesPanel?.querySelectorAll('[data-biome-id]').length).toBe(18);
+      expect(biomeCount?.textContent).toBe('24 biome profiles');
+      expect(biomesPanel?.querySelectorAll('[data-biome-id]').length).toBe(24);
 
-      // 1-Click Copy Field Note button meets WCAG AA contrast and copies ecology + Option B strip summary
+      // v3: Live passive M3/M4/M5/M6 discoveries rendered in Here tab + Solar Mirrors card in Habitat tab.
+      document.dispatchEvent(
+        new CustomEvent('arcward:fauna-call', {
+          bubbles: true,
+          detail: { speciesId: 'sky-heron', callKind: 'chorus' },
+        }),
+      );
+      document.dispatchEvent(
+        new CustomEvent('arcward:transit-relay-repaired', {
+          bubbles: true,
+          detail: { stationId: 'rim-north', stage: 'damaged' },
+        }),
+      );
+      document.dispatchEvent(
+        new CustomEvent('arcward:craft-flight-envelope', {
+          bubbles: true,
+          detail: { regime: 'orbital-handoff', orbitalHandoffReady: true },
+        }),
+      );
+      expect(ctrl.getLiveDiscoveries().map((d) => d.kind)).toEqual(['fauna', 'flight']);
+      const liveDisc = herePanel?.querySelector<HTMLElement>('[data-fg-live-discoveries="true"]');
+      expect(liveDisc?.hidden).toBe(false);
+      expect(liveDisc?.querySelectorAll('[data-fg-discovery-kind]').length).toBe(2);
+
+      // 1-Click Copy Field Note button meets WCAG AA contrast and copies ecology + Option B strip + live discoveries
       const copyBtn = dialog?.querySelector<HTMLButtonElement>(
         'button[data-action="copy-field-note"]',
       );
@@ -177,8 +201,10 @@ describe('field-guide (Chromium)', () => {
       });
       expect(copyText.mock.calls[0]?.[0]).toContain('Habitat: Island Three');
       expect(copyText.mock.calls[0]?.[0]).toContain('Strip Sensor: Land Strip 1/3');
+      expect(copyText.mock.calls[0]?.[0]).toContain('Live Field Observations:');
+      expect(copyText.mock.calls[0]?.[0]).toContain('[M6] Orbital Handoff Envelope');
 
-      // Keyboard ArrowRight from Biomes switches to Habitat tab cleanly
+      // Keyboard ArrowRight from Biomes switches to Habitat tab cleanly (incl. Option B 45° Solar Mirrors card)
       biomesTab?.dispatchEvent(
         new KeyboardEvent('keydown', { code: 'ArrowRight', bubbles: true, cancelable: true }),
       );
@@ -187,6 +213,7 @@ describe('field-guide (Chromium)', () => {
       expect(habitatPanel?.hidden).toBe(false);
       expect(habitatPanel?.textContent).toContain('Island Three');
       expect(habitatPanel?.textContent).toContain('Land Strip 1/3');
+      expect(habitatPanel?.textContent).toContain('3L+3W · 45° mirror banks');
 
       // Capture-phase Escape ignores editable searchbox focus, then closes when unfocused.
       biomesTab?.click();
@@ -233,7 +260,7 @@ describe('field-guide (Chromium)', () => {
       expect(ctrl.open).toBe(false);
       expect(dialog?.open).toBe(false);
 
-      // Clean View hides trigger pill and suppresses focus() on setOpen(false).
+      // Clean View (`html.aw-clean` and `body.aw-clean`) hides trigger pill and suppresses focus() on setOpen(false).
       ctrl.setOpen(true);
       document.documentElement.classList.add('aw-clean');
       expect(getComputedStyle(host as HTMLElement).display).toBe('none');
@@ -241,12 +268,18 @@ describe('field-guide (Chromium)', () => {
       expect(document.activeElement).not.toBe(pill);
       document.documentElement.classList.remove('aw-clean');
 
+      document.body.classList.add('aw-clean');
+      expect(getComputedStyle(host as HTMLElement).display).toBe('none');
+      document.body.classList.remove('aw-clean');
+
       // <= 1280px viewport shifts pill below top-center COMPASS (`top: 60px; left: 252px;`).
       await page.viewport(1100, 800);
       expect(getComputedStyle(host as HTMLElement).top).toBe('60px');
       expect(getComputedStyle(host as HTMLElement).left).toBe('252px');
       await page.viewport(1440, 900);
     } finally {
+      document.documentElement.classList.remove('aw-clean');
+      document.body.classList.remove('aw-clean');
       ctrl.stop();
       localStorage.removeItem(FIELD_GUIDE_STORAGE_KEY);
     }
