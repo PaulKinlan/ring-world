@@ -496,4 +496,70 @@ describe('noise WebAssembly modules (node)', () => {
     expect(() => seedNoiseWasmModules([] as never)).not.toThrow();
     expect(getNoiseWasmModules()).not.toBeNull();
   });
+
+  it('prevents i64.shl bit-63 overflow for periods in [2^63, 2^64) across scalar, batch, and tile entry points', () => {
+    const seed = 0x51a7_c3e1;
+    // Period in [2^63, 2^64) with non-zero low 32 bits: i64.shl(rem, 1) would drop bit 63 in WASM.
+    const period63: Octaves = {
+      octaves: 1,
+      lacunarity: 2,
+      gain: 0.5,
+      firstPeriodX: 1.5 * 2 ** 63 + 2 ** 12,
+      firstPeriodY: 0,
+    };
+    // Octave-scaled period crossing 2^63 on higher octaves: 2^61 * 2^3 = 2^64 >= 2^63.
+    const scaledPeriod63: Octaves = {
+      octaves: 4,
+      lacunarity: 2,
+      gain: 0.5,
+      firstPeriodX: 2 ** 61 + 2 ** 10,
+      firstPeriodY: 0,
+    };
+    // Period strictly below 2^63 (stays on WASM fast path and must also stay 0-ULP bit-exact).
+    const periodBelow63: Octaves = {
+      octaves: 1,
+      lacunarity: 2,
+      gain: 0.5,
+      firstPeriodX: 2 ** 62 + 2 ** 12,
+      firstPeriodY: 0,
+    };
+    const xs = new Float64Array([
+      1.25 * 2 ** 64 + 2 ** 13,
+      -(1.25 * 2 ** 64 + 2 ** 13),
+      3.75 * 2 ** 64 + 2 ** 14,
+      2 ** 52 + 7,
+    ]);
+    const ys = new Float64Array([0.5, -1.25, 2.75, -0.375]);
+
+    for (const o of [period63, scaledPeriod63, periodBelow63]) {
+      const fBatch = fbm2Batch(seed, xs, ys, o);
+      const rBatch = ridged2Batch(seed, xs, ys, o);
+      for (let i = 0; i < xs.length; i++) {
+        const x = xs[i] as number;
+        const y = ys[i] as number;
+        const tf = fbm2(seed, x, y, o);
+        const tr = ridged2(seed, x, y, o);
+        expect(sameBits(fbm2Wasm(seed, x, y, o), tf), `fbm2Wasm i=${i}`).toBe(true);
+        expect(sameBits(ridged2Wasm(seed, x, y, o), tr), `ridged2Wasm i=${i}`).toBe(true);
+        expect(sameBits(fBatch[i] as number, tf), `fbm2Batch i=${i}`).toBe(true);
+        expect(sameBits(rBatch[i] as number, tr), `ridged2Batch i=${i}`).toBe(true);
+      }
+
+      const x0 = xs[0] as number;
+      const fTile = fbm2Tile(seed, x0, 0.5, 2 ** 13, 0.25, 3, 2, o);
+      const rTile = ridged2Tile(seed, x0, 0.5, 2 ** 13, 0.25, 3, 2, o);
+      let idx = 0;
+      for (let iy = 0; iy < 2; iy++) {
+        for (let ix = 0; ix < 3; ix++) {
+          const x = x0 + ix * 2 ** 13;
+          const y = 0.5 + iy * 0.25;
+          expect(sameBits(fTile[idx] as number, fbm2(seed, x, y, o)), `fbm2Tile ${idx}`).toBe(true);
+          expect(sameBits(rTile[idx] as number, ridged2(seed, x, y, o)), `ridged2Tile ${idx}`).toBe(
+            true,
+          );
+          idx++;
+        }
+      }
+    }
+  });
 });
