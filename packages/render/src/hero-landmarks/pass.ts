@@ -12,7 +12,7 @@ import {
   type RingSpec,
 } from '@arcward/core';
 import { AmbientResources, ambientSampleWgsl } from '../ambient/resources.ts';
-import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
+import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { ShadowResources } from '../shadows/resources.ts';
 import { shadowAtWgsl } from '../shadows/shadow-at.ts';
@@ -72,7 +72,31 @@ export function buildHeroLandmarksShaderWgsl(useF16 = false): string {
 /** Full composed WGSL shader source (`f32` fallback exported for unit/browser inspection). */
 export const HERO_LANDMARKS_SHADER_WGSL = buildHeroLandmarksShaderWgsl(false);
 
+/** Full composed `shader-f16` WGSL shader source for hardware `shader-f16` devices. */
+export const HERO_LANDMARKS_SHADER_F16_WGSL = buildHeroLandmarksShaderWgsl(true);
+
+/** Hue-preserving HDR ceiling enforced in `landmarks.wgsl` (`clampLandmarkHdr`). */
+export const HERO_LANDMARKS_HDR_CAP = 8.0;
+
+// Safe numeric WebGPU bitflags so Node unit tests run cleanly without DOM/WebGPU globals.
+const GPU_STAGE_VERTEX = 0x1;
+const GPU_STAGE_FRAGMENT = 0x2;
+const GPU_USAGE_COPY_DST = 0x08;
+const GPU_USAGE_INDEX = 0x10;
+const GPU_USAGE_VERTEX = 0x20;
+const GPU_USAGE_UNIFORM = 0x40;
+const GPU_USAGE_STORAGE = 0x80;
+
 const HL_PARAMS_BYTES = 16;
+
+export interface HeroLandmarksPassOptions {
+  /** Initial enabled state (default `true`). */
+  readonly enabled?: boolean;
+  /** Freezes twilight beacon shimmer for WCAG `prefers-reduced-motion` (default `false`). */
+  readonly reducedMotion?: boolean;
+  /** Initial draw distance in metres, clamped to `[200, 8000]`. */
+  readonly drawDistanceM?: number;
+}
 
 export class HeroLandmarksPass implements RenderPass {
   readonly name = 'hero-landmarks';
@@ -104,6 +128,7 @@ export class HeroLandmarksPass implements RenderPass {
 
   #enabled = true;
   #reducedMotion = false;
+  #usingF16 = false;
   #drawDistanceM = HERO_LANDMARK_DEFAULT_DRAW_DIST_M;
   #groundSampler: GroundHeightSampler = syntheticHeightAt;
 
@@ -123,12 +148,27 @@ export class HeroLandmarksPass implements RenderPass {
   };
   readonly #passDesc: GPURenderPassDescriptor;
 
-  constructor() {
+  constructor(options: HeroLandmarksPassOptions = {}) {
+    if (options.enabled !== undefined) this.#enabled = Boolean(options.enabled);
+    if (options.reducedMotion !== undefined) this.#reducedMotion = Boolean(options.reducedMotion);
+    if (options.drawDistanceM !== undefined && Number.isFinite(options.drawDistanceM)) {
+      this.#drawDistanceM = Math.max(200, Math.min(8_000, options.drawDistanceM));
+    }
     this.#passDesc = {
       label: 'hero-landmarks',
       colorAttachments: [this.#colorAttachment],
       depthStencilAttachment: this.#depthAttachment,
     };
+  }
+
+  /** True when the active pipeline was compiled with hardware `shader-f16`. */
+  get usingF16(): boolean {
+    return this.#usingF16;
+  }
+
+  /** True when twilight beacon shimmer is frozen for WCAG `prefers-reduced-motion`. */
+  get reducedMotion(): boolean {
+    return this.#reducedMotion;
   }
 
   /** Enables or disables rendering cleanly (0-draw fast-skip when disabled). */
@@ -181,7 +221,7 @@ export class HeroLandmarksPass implements RenderPass {
         typeof device.features?.has === 'function' && device.features.has('shader-f16');
       const module = device.createShaderModule({
         label: 'hero-landmarks',
-        code: hasF16 ? buildHeroLandmarksShaderWgsl(true) : HERO_LANDMARKS_SHADER_WGSL,
+        code: hasF16 ? HERO_LANDMARKS_SHADER_F16_WGSL : HERO_LANDMARKS_SHADER_WGSL,
       });
 
       const layout = device.createBindGroupLayout({
@@ -189,17 +229,17 @@ export class HeroLandmarksPass implements RenderPass {
         entries: [
           {
             binding: 0,
-            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
             buffer: { type: 'uniform' },
           },
           {
             binding: 1,
-            visibility: GPUShaderStage.VERTEX,
+            visibility: GPU_STAGE_VERTEX,
             buffer: { type: 'uniform' },
           },
           {
             binding: 2,
-            visibility: GPUShaderStage.VERTEX,
+            visibility: GPU_STAGE_VERTEX,
             buffer: { type: 'read-only-storage' },
           },
         ],
@@ -258,27 +298,27 @@ export class HeroLandmarksPass implements RenderPass {
       vertexBuffer = device.createBuffer({
         label: 'hero-landmarks-vertices',
         size: atlas.vertices.byteLength,
-        usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+        usage: GPU_USAGE_VERTEX | GPU_USAGE_COPY_DST,
       });
       device.queue.writeBuffer(vertexBuffer, 0, atlas.vertices as Float32Array<ArrayBuffer>);
 
       indexBuffer = device.createBuffer({
         label: 'hero-landmarks-indices',
         size: atlas.indices.byteLength,
-        usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
+        usage: GPU_USAGE_INDEX | GPU_USAGE_COPY_DST,
       });
       device.queue.writeBuffer(indexBuffer, 0, atlas.indices as Uint32Array<ArrayBuffer>);
 
       instanceBuffer = device.createBuffer({
         label: 'hero-landmarks-instances',
         size: HERO_LANDMARK_MAX_VISIBLE * HERO_LANDMARK_INSTANCE_BYTES,
-        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+        usage: GPU_USAGE_STORAGE | GPU_USAGE_COPY_DST,
       });
 
       paramsBuffer = device.createBuffer({
         label: 'hero-landmarks-params',
         size: HL_PARAMS_BYTES,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        usage: GPU_USAGE_UNIFORM | GPU_USAGE_COPY_DST,
       });
 
       if (this.#destroyed || token !== this.#initToken) {
@@ -301,6 +341,7 @@ export class HeroLandmarksPass implements RenderPass {
       this.#meshRanges = atlas.ranges;
       this.#shadows = shadows;
       this.#ambient = ambient;
+      this.#usingF16 = hasF16;
       this.#bindGroup = null;
       this.#boundFrameUniforms = null;
       this.#paramsData.fill(Number.NaN);
@@ -415,36 +456,25 @@ export class HeroLandmarksPass implements RenderPass {
     // Coalesce into sharedColorPass when depth is writable (prepassRan !== true); otherwise open
     // a standalone writable-depth pass so landmarks self-occlude and write depth for water/SSR.
     const coalesced = Boolean(shared?.hasDepth && hifiCtx.prepassRan !== true);
+    const targets = hifiCtx.targets;
     this.#shadows.flush();
     let pass: GPURenderPassEncoder | null = null;
     let draws = 0;
     try {
       if (coalesced && shared) {
         pass = shared.encoder;
-        const targets = hifiCtx.targets;
-        const rawW =
-          targets && Number.isFinite(targets.internalWidth) && targets.internalWidth >= 1
-            ? targets.internalWidth
-            : ctx.width;
-        const rawH =
-          targets && Number.isFinite(targets.internalHeight) && targets.internalHeight >= 1
-            ? targets.internalHeight
-            : ctx.height;
-        const fbW = Number.isFinite(rawW) && rawW >= 1 ? Math.floor(rawW) : 0;
-        const fbH = Number.isFinite(rawH) && rawH >= 1 ? Math.floor(rawH) : 0;
-        if (fbW > 0 && fbH > 0) {
-          if (typeof pass.setViewport === 'function') {
-            pass.setViewport(0, 0, fbW, fbH, 0, 1);
-          }
-          if (typeof pass.setScissorRect === 'function') {
-            pass.setScissorRect(0, 0, fbW, fbH);
-          }
-        }
       } else {
         this.#colorAttachment.view = ctx.colorView;
         this.#depthAttachment.view = ctx.depthView;
         pass = ctx.encoder.beginRenderPass(this.#passDesc);
       }
+      applySharedColorViewport(
+        pass,
+        targets?.internalWidth,
+        targets?.internalHeight,
+        ctx.width,
+        ctx.height,
+      );
 
       pass.setPipeline(this.#pipeline);
       pass.setBindGroup(0, this.#bindGroup);
@@ -486,6 +516,7 @@ export class HeroLandmarksPass implements RenderPass {
   destroy(): void {
     this.#initToken++;
     this.#destroyed = true;
+    this.#usingF16 = false;
     this.#device = null;
     this.#pipeline = null;
     this.#layout = null;
@@ -523,5 +554,10 @@ export class HeroLandmarksPass implements RenderPass {
   }
 }
 
-const factory: RenderPassFactory = () => new HeroLandmarksPass();
+/** Named factory for `HeroLandmarksPass` supporting optional WCAG reduced-motion & draw-distance config. */
+export function createHeroLandmarksPass(options?: HeroLandmarksPassOptions): HeroLandmarksPass {
+  return new HeroLandmarksPass(options);
+}
+
+const factory: RenderPassFactory = () => createHeroLandmarksPass();
 export default factory;

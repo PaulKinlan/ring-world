@@ -119,11 +119,15 @@ export function hashToUnit(h: number): number {
 
 /**
  * Number of alternating Land/Window band pairs on an O'Neill Option B cylinder
- * (normalizes even `bands: 6` -> 3 pairs and odd `bands: 3` -> 3 pairs).
+ * (normalizes even `bands: 6` -> 3 pairs, odd `bands: 3` -> 3 pairs, and omitted `bands`
+ * on `generator: 'oneill-banded-v1'` -> 3 pairs; Option A `bands: 1` and open rings -> 0).
  */
 export function resolveOneillBandPairs(ring: RingSpec): number {
   if (ring.ends !== 'caps') return 0;
-  const bands = ring.bands ?? 0;
+  if (ring.bands === undefined) {
+    return ring.generator === 'oneill-banded-v1' ? 3 : 0;
+  }
+  const bands = ring.bands;
   if (!Number.isFinite(bands) || bands < 2) return 0;
   const rounded = Math.round(bands);
   return rounded % 2 === 0 ? rounded / 2 : rounded;
@@ -137,11 +141,24 @@ export function isOneillWindowStrip(ring: RingSpec, worldS: number, marginM = 32
   const bandPairs = resolveOneillBandPairs(ring);
   if (bandPairs <= 0) return false;
   const C = ring.circumferenceM;
-  if (!Number.isFinite(C) || C <= 0) return false;
+  if (!Number.isFinite(C) || C <= 0 || !Number.isFinite(worldS)) return false;
   const phasePad = 0.015 + (Math.max(0, marginM) / C) * bandPairs;
   const sNorm = floorMod(worldS, C) / C;
   const phase = floorMod(sNorm * bandPairs, 1);
-  return phase >= 0.5 - phasePad || phase < phasePad;
+  return phase >= 0.5 - phasePad || phase < phasePad || phase > 1 - phasePad;
+}
+
+/**
+ * Multi-tile wrap-safe `RingPos` helper (`ts0 * TILE_BASE_M + s`) checking whether a monument
+ * position sits on an O'Neill Option B recessed glass window bay or retaining-wall seam.
+ */
+export function isHeroLandmarkPosInOneillWindow(
+  ring: RingSpec,
+  pos: Pick<RingPos, 'ts0' | 's'>,
+  marginM = 32,
+): boolean {
+  if (!Number.isFinite(pos.ts0) || !Number.isFinite(pos.s)) return false;
+  return isOneillWindowStrip(ring, pos.ts0 * TILE_BASE_M + pos.s, marginM);
 }
 
 /** Smooth cubic Hermite step matching WGSL smoothstep(edge0 < edge1). */
