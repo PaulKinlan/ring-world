@@ -16,6 +16,13 @@ import {
   sanitizeHabitatAcousticsParams,
   sanitizeHabitatProfile,
 } from './types.ts';
+import {
+  createHabitatAcousticsWasmViews,
+  HABITAT_ACOUSTICS_CHUNK_FRAMES,
+  HABITAT_ACOUSTICS_WORKLET_FRAMES,
+  type HabitatAcousticsWasmViews,
+  isHabitatAcousticsWasmDisabledForTest,
+} from './wasm/runtime.ts';
 
 const TWO_PI = Math.PI * 2;
 const DENORMAL_FLOOR = 1e-18;
@@ -74,101 +81,26 @@ export interface HabitatAcousticsEngineOptions {
   readonly initialParams?: Readonly<Partial<HabitatAcousticsParams>>;
 }
 
-interface BirdChirpSlot {
-  active: boolean;
-  phase: number;
-  progress: number;
-  step: number;
-  startHz: number;
-  endHz: number;
-  gainL: number;
-  gainR: number;
-}
-
 export class HabitatAcousticsEngine {
   readonly #sr: number;
   readonly #invSr: number;
   readonly #smoothAlpha: number;
+  readonly #pebbleDecay: number;
 
   #profile: HabitatAcousticProfile;
   #params: HabitatAcousticsParams;
-  #rng: number;
-
-  // Smoothed parameters.
-  #sGain: number;
-  #sAir: number;
-  #sStormDuck: number;
-  #sCanopy: number;
-  #sCoast: number;
-  #sHighWhistle: number;
-  #sChorusEnv: number;
-  #sReverbWet: number;
-
-  // Micro-ambience filter & oscillator states.
-  #pink0 = 0;
-  #pink1 = 0;
-  #pink2 = 0;
-  #leafLpL = 0;
-  #leafHpL = 0;
-  #leafLpR = 0;
-  #leafHpR = 0;
-  #breezePhase = 0;
-
-  #chorusPhaseA = 0;
-  #chorusPhaseB = 0;
-  #chorusPulsePhase = 0;
-
-  #whistleZ1 = 0;
-  #whistleZ2 = 0;
-  #whistleDriftPhase = 0;
-
-  #surfWavePhase = 0;
-  #surfLp = 0;
-  #surfHp = 0;
-  #pebbleEnv = 0;
-  #pebblePhase = 0;
-  #pebbleFreq = 1800;
-
-  // 2-slot pre-allocated procedural birdsong chirps (0 heap allocations).
-  readonly #chirps: readonly [BirdChirpSlot, BirdChirpSlot] = [
-    {
-      active: false,
-      phase: 0,
-      progress: 0,
-      step: 0,
-      startHz: 2400,
-      endHz: 3200,
-      gainL: 0,
-      gainR: 0,
-    },
-    {
-      active: false,
-      phase: 0,
-      progress: 0,
-      step: 0,
-      startHz: 2800,
-      endHz: 2100,
-      gainL: 0,
-      gainR: 0,
-    },
-  ];
-  #nextChirpSamples: number;
-
-  // 4-channel Hadamard FDN for enclosed O'Neill cylinder early reflections & tail.
-  readonly #fdnLines: readonly [Float32Array, Float32Array, Float32Array, Float32Array];
+  readonly #views: HabitatAcousticsWasmViews;
   readonly #fdnLens: readonly [number, number, number, number];
-  readonly #fdnIdx = new Int32Array(4);
-  readonly #fdnLp = new Float32Array(4);
   #fdnFeedback = 0;
   #fdnDampAlpha = 0.25;
-
-  #peakAbs = 0;
+  #targetsDirty = true;
 
   constructor(opts: HabitatAcousticsEngineOptions = {}) {
     const rawSr = opts.sampleRate ?? 48_000;
     this.#sr = Number.isFinite(rawSr) && rawSr >= 8_000 && rawSr <= 192_000 ? rawSr : 48_000;
     this.#invSr = 1 / this.#sr;
     this.#smoothAlpha = 1 - Math.exp(-1 / (0.025 * this.#sr));
+    this.#pebbleDecay = Math.exp(-1 / (0.018 * this.#sr));
 
     this.#profile = opts.profile
       ? sanitizeHabitatProfile(opts.profile)
@@ -177,32 +109,34 @@ export class HabitatAcousticsEngine {
       opts.initialParams,
       emptyHabitatAcousticsParams(),
     );
-    this.#rng = this.#profile.seed === 0 ? 0x6d2b_79f5 : this.#profile.seed >>> 0;
 
-    // Allocate sample-rate-scaled prime FDN delay buffers once in constructor.
+    // Allocate sample-rate-scaled prime FDN delay buffers inside shared 1-page backing once in constructor.
     const srScale = this.#sr / 48_000;
     const l0 = Math.max(32, Math.round(FDN_BASE_DELAYS_48K[0] * srScale));
     const l1 = Math.max(41, Math.round(FDN_BASE_DELAYS_48K[1] * srScale));
     const l2 = Math.max(53, Math.round(FDN_BASE_DELAYS_48K[2] * srScale));
     const l3 = Math.max(67, Math.round(FDN_BASE_DELAYS_48K[3] * srScale));
     this.#fdnLens = [l0, l1, l2, l3];
-    this.#fdnLines = [
-      new Float32Array(l0),
-      new Float32Array(l1),
-      new Float32Array(l2),
-      new Float32Array(l3),
-    ];
+    this.#views = createHabitatAcousticsWasmViews(this.#fdnLens);
+
+    const { S, I } = this.#views;
+    S[0] = this.#invSr;
+    S[1] = this.#smoothAlpha;
+    S[19] = this.#pebbleDecay;
+    S[22] = this.#sr;
+    S[52] = 1800; // pebbleFreq initial
+    I[0] = (this.#profile.seed === 0 ? 0x6d2b_79f5 : this.#profile.seed >>> 0) | 0;
+    I[1] = Math.floor(0.22 * this.#sr);
 
     this.#recomputeFdnCoeffs();
-    this.#sGain = this.#params.gain;
-    this.#sAir = this.#targetAirScale();
-    this.#sStormDuck = 1 - 0.85 * this.#params.stormIntensity;
-    this.#sCanopy = this.#targetCanopyLevel();
-    this.#sCoast = this.#targetCoastLevel();
-    this.#sHighWhistle = this.#targetWhistleLevel();
-    this.#sChorusEnv = this.#targetChorusLevel();
-    this.#sReverbWet = this.#targetReverbWet();
-    this.#nextChirpSamples = Math.floor(0.22 * this.#sr);
+    S[25] = this.#params.gain;
+    S[26] = this.#targetAirScale();
+    S[27] = 1 - 0.85 * this.#params.stormIntensity;
+    S[28] = this.#targetCanopyLevel();
+    S[29] = this.#targetCoastLevel();
+    S[30] = this.#targetWhistleLevel();
+    S[31] = this.#targetChorusLevel();
+    S[32] = this.#targetReverbWet();
   }
 
   get profile(): Readonly<HabitatAcousticProfile> {
@@ -214,20 +148,23 @@ export class HabitatAcousticsEngine {
   }
 
   get peakAbs(): number {
-    return this.#peakAbs;
+    return this.#views.S[57] ?? 0;
   }
 
   get activeChirps(): number {
-    return (this.#chirps[0].active ? 1 : 0) + (this.#chirps[1].active ? 1 : 0);
+    const { I } = this.#views;
+    return (I[2] !== 0 ? 1 : 0) + (I[3] !== 0 ? 1 : 0);
   }
 
   setParams(patch: Readonly<Partial<HabitatAcousticsParams>> | null | undefined): void {
     this.#params = sanitizeHabitatAcousticsParams(patch, this.#params);
+    this.#targetsDirty = true;
   }
 
   setProfile(profile: Readonly<Partial<HabitatAcousticProfile>> | null | undefined): void {
     this.#profile = sanitizeHabitatProfile(profile, this.#profile);
     this.#recomputeFdnCoeffs();
+    this.#targetsDirty = true;
     if (!this.#profile.isEnclosedCylinder || this.#profile.rt60S <= 0) {
       this.#clearFdn();
     }
@@ -240,22 +177,17 @@ export class HabitatAcousticsEngine {
   }
 
   reset(): void {
-    this.#pink0 = 0;
-    this.#pink1 = 0;
-    this.#pink2 = 0;
-    this.#leafLpL = 0;
-    this.#leafHpL = 0;
-    this.#leafLpR = 0;
-    this.#leafHpR = 0;
-    this.#whistleZ1 = 0;
-    this.#whistleZ2 = 0;
-    this.#surfLp = 0;
-    this.#surfHp = 0;
-    this.#pebbleEnv = 0;
-    this.#chirps[0].active = false;
-    this.#chirps[1].active = false;
+    const { S, I } = this.#views;
+    for (let k = 33; k <= 39; k++) S[k] = 0; // pink0..2, leafLp/Hp
+    S[44] = 0; // whistleZ1
+    S[45] = 0; // whistleZ2
+    S[48] = 0; // surfLp
+    S[49] = 0; // surfHp
+    S[50] = 0; // pebbleEnv
+    I[2] = 0; // c0.active
+    I[3] = 0; // c1.active
     this.#clearFdn();
-    this.#peakAbs = 0;
+    S[57] = 0; // peakAbs
   }
 
   /**
@@ -282,24 +214,67 @@ export class HabitatAcousticsEngine {
       return;
     }
 
+    const v = this.#views;
+    const { S, I, fdnLines } = v;
+    S[9] = wet;
+    S[23] = this.#fdnFeedback;
+    S[24] = this.#fdnDampAlpha;
+
+    if (!isHabitatAcousticsWasmDisabledForTest() && v.isWasm && v.processCylinderTail) {
+      const { inL256, inR256, outL256, outR256 } = v;
+      for (let off = 0; off < n; off += HABITAT_ACOUSTICS_CHUNK_FRAMES) {
+        const chunk = Math.min(HABITAT_ACOUSTICS_CHUNK_FRAMES, n - off);
+        if (
+          off === 0 &&
+          chunk === HABITAT_ACOUSTICS_WORKLET_FRAMES &&
+          inL.length === HABITAT_ACOUSTICS_WORKLET_FRAMES &&
+          inR.length === HABITAT_ACOUSTICS_WORKLET_FRAMES
+        ) {
+          v.inL128.set(inL);
+          v.inR128.set(inR);
+        } else {
+          for (let k = 0; k < chunk; k++) {
+            inL256[k] = inL[off + k] ?? 0;
+            inR256[k] = inR[off + k] ?? 0;
+          }
+        }
+        v.processCylinderTail(chunk);
+        if (
+          off === 0 &&
+          chunk === HABITAT_ACOUSTICS_WORKLET_FRAMES &&
+          outL.length === HABITAT_ACOUSTICS_WORKLET_FRAMES &&
+          outR.length === HABITAT_ACOUSTICS_WORKLET_FRAMES
+        ) {
+          outL.set(v.outL128);
+          outR.set(v.outR128);
+        } else {
+          for (let k = 0; k < chunk; k++) {
+            outL[off + k] = outL256[k] ?? 0;
+            outR[off + k] = outR256[k] ?? 0;
+          }
+        }
+      }
+      return;
+    }
+
     const fb = this.#fdnFeedback;
     const damp = this.#fdnDampAlpha;
-    const d0 = this.#fdnLines[0];
-    const d1 = this.#fdnLines[1];
-    const d2 = this.#fdnLines[2];
-    const d3 = this.#fdnLines[3];
+    const d0 = fdnLines[0];
+    const d1 = fdnLines[1];
+    const d2 = fdnLines[2];
+    const d3 = fdnLines[3];
     const l0 = this.#fdnLens[0];
     const l1 = this.#fdnLens[1];
     const l2 = this.#fdnLens[2];
     const l3 = this.#fdnLens[3];
-    let i0 = this.#fdnIdx[0] ?? 0;
-    let i1 = this.#fdnIdx[1] ?? 0;
-    let i2 = this.#fdnIdx[2] ?? 0;
-    let i3 = this.#fdnIdx[3] ?? 0;
-    let lp0 = this.#fdnLp[0] ?? 0;
-    let lp1 = this.#fdnLp[1] ?? 0;
-    let lp2 = this.#fdnLp[2] ?? 0;
-    let lp3 = this.#fdnLp[3] ?? 0;
+    let i0 = I[4] ?? 0;
+    let i1 = I[5] ?? 0;
+    let i2 = I[6] ?? 0;
+    let i3 = I[7] ?? 0;
+    let lp0 = S[53] ?? 0;
+    let lp1 = S[54] ?? 0;
+    let lp2 = S[55] ?? 0;
+    let lp3 = S[56] ?? 0;
 
     for (let i = 0; i < n; i++) {
       const xL = sanitizeSample(inL[i] ?? 0);
@@ -335,14 +310,14 @@ export class HabitatAcousticsEngine {
       outR[i] = softLimit((lp1 + lp3) * 0.5 * wet);
     }
 
-    this.#fdnIdx[0] = i0;
-    this.#fdnIdx[1] = i1;
-    this.#fdnIdx[2] = i2;
-    this.#fdnIdx[3] = i3;
-    this.#fdnLp[0] = sanitizeSample(lp0);
-    this.#fdnLp[1] = sanitizeSample(lp1);
-    this.#fdnLp[2] = sanitizeSample(lp2);
-    this.#fdnLp[3] = sanitizeSample(lp3);
+    I[4] = i0;
+    I[5] = i1;
+    I[6] = i2;
+    I[7] = i3;
+    S[53] = sanitizeSample(lp0);
+    S[54] = sanitizeSample(lp1);
+    S[55] = sanitizeSample(lp2);
+    S[56] = sanitizeSample(lp3);
   }
 
   /** Renders `frames` stereo samples of full biome micro-soundscape + cylinder acoustics (0 allocs). */
@@ -350,10 +325,72 @@ export class HabitatAcousticsEngine {
     const n = Math.min(frames, outL.length, outR.length);
     if (n <= 0) return;
 
-    const alpha = this.#smoothAlpha;
-    const invSr = this.#invSr;
+    const v = this.#views;
+    const { S, I, chirps, fdnLines } = v;
     const p = this.#params;
     const prof = this.#profile;
+
+    if (!isHabitatAcousticsWasmDisabledForTest() && v.isWasm && v.processBlock) {
+      if (this.#targetsDirty) {
+        const invSr = this.#invSr;
+        const weights = biomeWeights(p.biome);
+        const motionScale = p.reducedMotion ? 0.45 : 1.0;
+        const birdDay = smoothstep(0.28, 0.55, p.daylight);
+        const birdAlt = 1 - smoothstep(250, 900, p.aglM);
+        S[2] = p.gain;
+        S[3] = this.#targetAirScale();
+        S[4] = 1 - 0.85 * p.stormIntensity;
+        S[5] = this.#targetCanopyLevel();
+        S[6] = this.#targetCoastLevel();
+        S[7] = this.#targetWhistleLevel();
+        S[8] = this.#targetChorusLevel();
+        S[9] = this.#targetReverbWet();
+        S[10] = weights[0];
+        S[11] = weights[3];
+        S[12] =
+          weights[0] * birdDay * birdAlt * clamp01(p.forestCanopy * 0.75 + p.meadowOpenness * 0.65);
+        S[13] = TWO_PI * (0.16 * motionScale) * invSr;
+        S[14] = TWO_PI * prof.chorusPitchHz * invSr;
+        S[15] = TWO_PI * prof.chorusPitchHz * 1.118 * invSr;
+        S[16] = TWO_PI * (p.reducedMotion ? 2.2 : 4.6) * invSr;
+        S[17] = TWO_PI * (0.11 * motionScale) * invSr;
+        S[18] = TWO_PI * (p.reducedMotion ? 0.07 : 0.14) * invSr;
+        S[19] = this.#pebbleDecay;
+        S[20] = 680 + Math.min(500, Math.max(0, p.aglM - 600) * 0.16);
+        S[21] = prof.birdPitchScale;
+        S[23] = this.#fdnFeedback;
+        S[24] = this.#fdnDampAlpha;
+        this.#targetsDirty = false;
+      }
+
+      const useFdn = ((S[9] ?? 0) > 1e-5 || (S[32] ?? 0) > 1e-5) && this.#fdnFeedback > 1e-5;
+      I[16] = (useFdn ? 1 : 0) | (p.mono ? 2 : 0) | (p.reducedMotion ? 4 : 0);
+
+      if (
+        n === HABITAT_ACOUSTICS_WORKLET_FRAMES &&
+        outL.length === HABITAT_ACOUSTICS_WORKLET_FRAMES &&
+        outR.length === HABITAT_ACOUSTICS_WORKLET_FRAMES
+      ) {
+        v.processBlock(HABITAT_ACOUSTICS_WORKLET_FRAMES);
+        outL.set(v.outL128);
+        outR.set(v.outR128);
+        return;
+      }
+
+      const { outL256, outR256 } = v;
+      for (let off = 0; off < n; off += HABITAT_ACOUSTICS_CHUNK_FRAMES) {
+        const chunk = Math.min(HABITAT_ACOUSTICS_CHUNK_FRAMES, n - off);
+        v.processBlock(chunk);
+        for (let k = 0; k < chunk; k++) {
+          outL[off + k] = outL256[k] ?? 0;
+          outR[off + k] = outR256[k] ?? 0;
+        }
+      }
+      return;
+    }
+
+    const alpha = this.#smoothAlpha;
+    const invSr = this.#invSr;
     const weights = biomeWeights(p.biome);
     const bBird = weights[0];
     const bCoast = weights[3];
@@ -380,62 +417,62 @@ export class HabitatAcousticsEngine {
     const chorusPulseInc = TWO_PI * (p.reducedMotion ? 2.2 : 4.6) * invSr;
     const whistleDriftInc = TWO_PI * (0.11 * motionScale) * invSr;
     const surfWaveInc = TWO_PI * (p.reducedMotion ? 0.07 : 0.14) * invSr;
-    const pebbleDecay = Math.exp(-1 / (0.018 * this.#sr));
+    const pebbleDecay = this.#pebbleDecay;
     const whistleFreqBase = 680 + Math.min(500, Math.max(0, p.aglM - 600) * 0.16);
+    const useFdn = (targetReverbWet > 1e-5 || (S[32] ?? 0) > 1e-5) && this.#fdnFeedback > 1e-5;
 
-    let rng = this.#rng;
-    let pink0 = this.#pink0;
-    let pink1 = this.#pink1;
-    let pink2 = this.#pink2;
-    let leafLpL = this.#leafLpL;
-    let leafHpL = this.#leafHpL;
-    let leafLpR = this.#leafLpR;
-    let leafHpR = this.#leafHpR;
-    let breezePhase = this.#breezePhase;
-    let chorusPhaseA = this.#chorusPhaseA;
-    let chorusPhaseB = this.#chorusPhaseB;
-    let chorusPulsePhase = this.#chorusPulsePhase;
-    let whistleZ1 = this.#whistleZ1;
-    let whistleZ2 = this.#whistleZ2;
-    let whistleDriftPhase = this.#whistleDriftPhase;
-    let surfWavePhase = this.#surfWavePhase;
-    let surfLp = this.#surfLp;
-    let surfHp = this.#surfHp;
-    let pebbleEnv = this.#pebbleEnv;
-    let pebblePhase = this.#pebblePhase;
-    let pebbleFreq = this.#pebbleFreq;
-    let nextChirpSamples = this.#nextChirpSamples;
+    let rng = (I[0] ?? 0) >>> 0;
+    let pink0 = S[33] ?? 0;
+    let pink1 = S[34] ?? 0;
+    let pink2 = S[35] ?? 0;
+    let leafLpL = S[36] ?? 0;
+    let leafHpL = S[37] ?? 0;
+    let leafLpR = S[38] ?? 0;
+    let leafHpR = S[39] ?? 0;
+    let breezePhase = S[40] ?? 0;
+    let chorusPhaseA = S[41] ?? 0;
+    let chorusPhaseB = S[42] ?? 0;
+    let chorusPulsePhase = S[43] ?? 0;
+    let whistleZ1 = S[44] ?? 0;
+    let whistleZ2 = S[45] ?? 0;
+    let whistleDriftPhase = S[46] ?? 0;
+    let surfWavePhase = S[47] ?? 0;
+    let surfLp = S[48] ?? 0;
+    let surfHp = S[49] ?? 0;
+    let pebbleEnv = S[50] ?? 0;
+    let pebblePhase = S[51] ?? 0;
+    let pebbleFreq = S[52] ?? 1800;
+    let nextChirpSamples = I[1] ?? 0;
 
-    let sGain = this.#sGain;
-    let sAir = this.#sAir;
-    let sStormDuck = this.#sStormDuck;
-    let sCanopy = this.#sCanopy;
-    let sCoast = this.#sCoast;
-    let sHighWhistle = this.#sHighWhistle;
-    let sChorusEnv = this.#sChorusEnv;
-    let sReverbWet = this.#sReverbWet;
+    let sGain = S[25] ?? 0;
+    let sAir = S[26] ?? 0;
+    let sStormDuck = S[27] ?? 0;
+    let sCanopy = S[28] ?? 0;
+    let sCoast = S[29] ?? 0;
+    let sHighWhistle = S[30] ?? 0;
+    let sChorusEnv = S[31] ?? 0;
+    let sReverbWet = S[32] ?? 0;
 
-    const c0 = this.#chirps[0];
-    const c1 = this.#chirps[1];
-    const useFdn = (targetReverbWet > 1e-5 || sReverbWet > 1e-5) && this.#fdnFeedback > 1e-5;
+    let c0Active = I[2] !== 0;
+    let c1Active = I[3] !== 0;
     const fb = this.#fdnFeedback;
     const damp = this.#fdnDampAlpha;
-    const d0 = this.#fdnLines[0];
-    const d1 = this.#fdnLines[1];
-    const d2 = this.#fdnLines[2];
-    const d3 = this.#fdnLines[3];
+    const d0 = fdnLines[0];
+    const d1 = fdnLines[1];
+    const d2 = fdnLines[2];
+    const d3 = fdnLines[3];
     const l0 = this.#fdnLens[0];
     const l1 = this.#fdnLens[1];
     const l2 = this.#fdnLens[2];
     const l3 = this.#fdnLens[3];
-    let i0 = this.#fdnIdx[0] ?? 0;
-    let i1 = this.#fdnIdx[1] ?? 0;
-    let i2 = this.#fdnIdx[2] ?? 0;
-    let i3 = this.#fdnIdx[3] ?? 0;
-    let lp0 = this.#fdnLp[0] ?? 0;
-    let lp1 = this.#fdnLp[1] ?? 0;
-    let lp2 = this.#fdnLp[2] ?? 0;
-    let lp3 = this.#fdnLp[3] ?? 0;
+    let i0 = I[4] ?? 0;
+    let i1 = I[5] ?? 0;
+    let i2 = I[6] ?? 0;
+    let i3 = I[7] ?? 0;
+    let lp0 = S[53] ?? 0;
+    let lp1 = S[54] ?? 0;
+    let lp2 = S[55] ?? 0;
+    let lp3 = S[56] ?? 0;
 
     let blockPeak = 0;
 
@@ -477,8 +514,8 @@ export class HabitatAcousticsEngine {
       if (birdActivity > 0.04 && sAir > 0.02) {
         nextChirpSamples--;
         if (nextChirpSamples <= 0) {
-          const targetSlot = !c0.active ? c0 : !c1.active ? c1 : null;
-          if (targetSlot) {
+          const cOff = !c0Active ? 0 : !c1Active ? 8 : -1;
+          if (cOff >= 0) {
             rng ^= rng << 13;
             rng ^= rng >>> 17;
             rng ^= rng << 5;
@@ -490,45 +527,55 @@ export class HabitatAcousticsEngine {
             const durS = 0.09 + r1 * 0.16;
             const baseHz = (1_950 + r2 * 1_650) * prof.birdPitchScale;
             const up = (rng & 1) === 0;
-            targetSlot.active = true;
-            targetSlot.phase = 0;
-            targetSlot.progress = 0;
-            targetSlot.step = 1 / (durS * this.#sr);
-            targetSlot.startHz = up ? baseHz * 0.84 : baseHz * 1.18;
-            targetSlot.endHz = up ? baseHz * 1.24 : baseHz * 0.76;
+            if (cOff === 0) c0Active = true;
+            else c1Active = true;
+            chirps[cOff + 0] = 0;
+            chirps[cOff + 1] = 0;
+            chirps[cOff + 2] = 1 / (durS * this.#sr);
+            chirps[cOff + 3] = up ? baseHz * 0.84 : baseHz * 1.18;
+            chirps[cOff + 4] = up ? baseHz * 1.24 : baseHz * 0.76;
             const pan = (r1 * 2 - 1) * (p.reducedMotion ? 0.35 : 0.8);
             const ang = (pan + 1) * (Math.PI * 0.25);
             const vel = (0.045 + r2 * 0.055) * birdActivity;
-            targetSlot.gainL = vel * Math.cos(ang);
-            targetSlot.gainR = vel * Math.sin(ang);
+            chirps[cOff + 5] = vel * Math.cos(ang);
+            chirps[cOff + 6] = vel * Math.sin(ang);
           }
-          // Deterministic inter-chirp spacing (0.35..1.6 s scaled by activity).
           const uWait = ((rng >>> 8) & 0xffff) / 65535;
           const waitS = (0.35 + uWait * 1.25) / Math.max(0.35, birdActivity);
           nextChirpSamples = Math.max(256, Math.floor(waitS * this.#sr));
         }
       }
-      if (c0.active) {
-        const env = Math.sin(c0.progress * Math.PI);
-        const hz = c0.startHz + (c0.endHz - c0.startHz) * c0.progress;
-        c0.phase += TWO_PI * hz * invSr;
-        if (c0.phase >= TWO_PI) c0.phase -= TWO_PI;
-        const s = Math.sin(c0.phase) * env * env * sStormDuck;
-        mixL += s * c0.gainL;
-        mixR += s * c0.gainR;
-        c0.progress += c0.step;
-        if (c0.progress >= 1) c0.active = false;
+      if (c0Active) {
+        const prog = chirps[1] ?? 0;
+        const env = Math.sin(prog * Math.PI);
+        const startHz = chirps[3] ?? 0;
+        const endHz = chirps[4] ?? 0;
+        const hz = startHz + (endHz - startHz) * prog;
+        let phase = (chirps[0] ?? 0) + TWO_PI * hz * invSr;
+        if (phase >= TWO_PI) phase -= TWO_PI;
+        chirps[0] = phase;
+        const s = Math.sin(phase) * env * env * sStormDuck;
+        mixL += s * (chirps[5] ?? 0);
+        mixR += s * (chirps[6] ?? 0);
+        const nextProg = prog + (chirps[2] ?? 0);
+        chirps[1] = nextProg;
+        if (nextProg >= 1) c0Active = false;
       }
-      if (c1.active) {
-        const env = Math.sin(c1.progress * Math.PI);
-        const hz = c1.startHz + (c1.endHz - c1.startHz) * c1.progress;
-        c1.phase += TWO_PI * hz * invSr;
-        if (c1.phase >= TWO_PI) c1.phase -= TWO_PI;
-        const s = Math.sin(c1.phase) * env * env * sStormDuck;
-        mixL += s * c1.gainL;
-        mixR += s * c1.gainR;
-        c1.progress += c1.step;
-        if (c1.progress >= 1) c1.active = false;
+      if (c1Active) {
+        const prog = chirps[9] ?? 0;
+        const env = Math.sin(prog * Math.PI);
+        const startHz = chirps[11] ?? 0;
+        const endHz = chirps[12] ?? 0;
+        const hz = startHz + (endHz - startHz) * prog;
+        let phase = (chirps[8] ?? 0) + TWO_PI * hz * invSr;
+        if (phase >= TWO_PI) phase -= TWO_PI;
+        chirps[8] = phase;
+        const s = Math.sin(phase) * env * env * sStormDuck;
+        mixL += s * (chirps[13] ?? 0);
+        mixR += s * (chirps[14] ?? 0);
+        const nextProg = prog + (chirps[10] ?? 0);
+        chirps[9] = nextProg;
+        if (nextProg >= 1) c1Active = false;
       }
 
       // 3. Twilight cicada / cricket dusk chorus.
@@ -569,7 +616,6 @@ export class HabitatAcousticsEngine {
         surfLp += (white * 0.5 - surfLp) * (0.06 + 0.14 * wave);
         surfHp += (surfLp - surfHp) * 0.02;
         const surfSig = (surfLp - surfHp) * wave * sCoast * (0.3 + 0.7 * bCoast) * 0.26;
-        // Sparse pebble-roll click on receding trough.
         if (wave < 0.35 && pebbleEnv < 0.01 && (rng & 0x3ff) === 0) {
           pebbleEnv = 0.12 * sCoast;
           pebbleFreq = 1_100 + ((rng >>> 10) & 0x3ff) * 1.4;
@@ -638,45 +684,47 @@ export class HabitatAcousticsEngine {
       if (aR > blockPeak) blockPeak = aR;
     }
 
-    this.#rng = rng === 0 ? 0x6d2b_79f5 : rng >>> 0;
-    this.#pink0 = sanitizeSample(pink0);
-    this.#pink1 = sanitizeSample(pink1);
-    this.#pink2 = sanitizeSample(pink2);
-    this.#leafLpL = sanitizeSample(leafLpL);
-    this.#leafHpL = sanitizeSample(leafHpL);
-    this.#leafLpR = sanitizeSample(leafLpR);
-    this.#leafHpR = sanitizeSample(leafHpR);
-    this.#breezePhase = breezePhase;
-    this.#chorusPhaseA = chorusPhaseA;
-    this.#chorusPhaseB = chorusPhaseB;
-    this.#chorusPulsePhase = chorusPulsePhase;
-    this.#whistleZ1 = sanitizeSample(whistleZ1);
-    this.#whistleZ2 = sanitizeSample(whistleZ2);
-    this.#whistleDriftPhase = whistleDriftPhase;
-    this.#surfWavePhase = surfWavePhase;
-    this.#surfLp = sanitizeSample(surfLp);
-    this.#surfHp = sanitizeSample(surfHp);
-    this.#pebbleEnv = sanitizeSample(pebbleEnv);
-    this.#pebblePhase = pebblePhase;
-    this.#pebbleFreq = pebbleFreq;
-    this.#nextChirpSamples = nextChirpSamples;
-    this.#sGain = sGain;
-    this.#sAir = sAir;
-    this.#sStormDuck = sStormDuck;
-    this.#sCanopy = sCanopy;
-    this.#sCoast = sCoast;
-    this.#sHighWhistle = sHighWhistle;
-    this.#sChorusEnv = sChorusEnv;
-    this.#sReverbWet = sReverbWet;
-    this.#fdnIdx[0] = i0;
-    this.#fdnIdx[1] = i1;
-    this.#fdnIdx[2] = i2;
-    this.#fdnIdx[3] = i3;
-    this.#fdnLp[0] = sanitizeSample(lp0);
-    this.#fdnLp[1] = sanitizeSample(lp1);
-    this.#fdnLp[2] = sanitizeSample(lp2);
-    this.#fdnLp[3] = sanitizeSample(lp3);
-    if (blockPeak > this.#peakAbs) this.#peakAbs = blockPeak;
+    I[0] = (rng === 0 ? 0x6d2b_79f5 : rng >>> 0) | 0;
+    I[1] = nextChirpSamples;
+    I[2] = c0Active ? 1 : 0;
+    I[3] = c1Active ? 1 : 0;
+    S[33] = sanitizeSample(pink0);
+    S[34] = sanitizeSample(pink1);
+    S[35] = sanitizeSample(pink2);
+    S[36] = sanitizeSample(leafLpL);
+    S[37] = sanitizeSample(leafHpL);
+    S[38] = sanitizeSample(leafLpR);
+    S[39] = sanitizeSample(leafHpR);
+    S[40] = breezePhase;
+    S[41] = chorusPhaseA;
+    S[42] = chorusPhaseB;
+    S[43] = chorusPulsePhase;
+    S[44] = sanitizeSample(whistleZ1);
+    S[45] = sanitizeSample(whistleZ2);
+    S[46] = whistleDriftPhase;
+    S[47] = surfWavePhase;
+    S[48] = sanitizeSample(surfLp);
+    S[49] = sanitizeSample(surfHp);
+    S[50] = sanitizeSample(pebbleEnv);
+    S[51] = pebblePhase;
+    S[52] = pebbleFreq;
+    S[25] = sGain;
+    S[26] = sAir;
+    S[27] = sStormDuck;
+    S[28] = sCanopy;
+    S[29] = sCoast;
+    S[30] = sHighWhistle;
+    S[31] = sChorusEnv;
+    S[32] = sReverbWet;
+    I[4] = i0;
+    I[5] = i1;
+    I[6] = i2;
+    I[7] = i3;
+    S[53] = sanitizeSample(lp0);
+    S[54] = sanitizeSample(lp1);
+    S[55] = sanitizeSample(lp2);
+    S[56] = sanitizeSample(lp3);
+    if (blockPeak > (S[57] ?? 0)) S[57] = blockPeak;
   }
 
   #recomputeFdnCoeffs(): void {
@@ -697,9 +745,16 @@ export class HabitatAcousticsEngine {
   }
 
   #clearFdn(): void {
-    for (const line of this.#fdnLines) line.fill(0);
-    this.#fdnLp.fill(0);
-    this.#fdnIdx.fill(0);
+    const { S, I, fdnLines } = this.#views;
+    for (const line of fdnLines) line.fill(0);
+    S[53] = 0;
+    S[54] = 0;
+    S[55] = 0;
+    S[56] = 0;
+    I[4] = 0;
+    I[5] = 0;
+    I[6] = 0;
+    I[7] = 0;
   }
 
   #targetAirScale(): number {
