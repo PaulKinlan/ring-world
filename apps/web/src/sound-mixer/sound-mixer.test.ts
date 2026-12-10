@@ -21,6 +21,8 @@ import {
   detectSoundMixerPreset,
   extractDirectorTelemetry,
   formatSoundMixerSnapshotText,
+  hasCuratedSoundscapeProfile,
+  isSoundMixerCleanViewActive,
   loadSoundMixerState,
   normalizeSoundMixerState,
   resolveSoundMixerBandPairs,
@@ -316,12 +318,15 @@ describe('sound-mixer (?flags=sound-mixer)', () => {
       false,
     );
 
-    // Clean View (`html.aw-clean` and `.aw-ui.aw-clean`) and modals (`dialog[open]` and `[aria-modal="true"]`) block both.
+    // Clean View (`html.aw-clean`, `body.aw-clean`, and `.aw-ui.aw-clean`) and modals (`dialog[open]` and `[aria-modal="true"]`) block both.
     const cleanHudDoc = {
       querySelector: (sel: string) => (sel === '.aw-ui.aw-clean' ? ({} as Element) : null),
     };
     const cleanRootDoc = {
       documentElement: { classList: { contains: (c: string) => c === 'aw-clean' } },
+    };
+    const cleanBodyDoc = {
+      body: { classList: { contains: (c: string) => c === 'aw-clean' } },
     };
     const ariaModalDoc = {
       querySelector: (sel: string) =>
@@ -330,12 +335,31 @@ describe('sound-mixer (?flags=sound-mixer)', () => {
     const dialogModalDoc = {
       querySelector: (sel: string) => (sel === 'dialog[open]' ? ({} as Element) : null),
     };
-    for (const guardedDoc of [cleanHudDoc, cleanRootDoc, ariaModalDoc, dialogModalDoc]) {
+    expect(isSoundMixerCleanViewActive(cleanBodyDoc)).toBe(true);
+    for (const guardedDoc of [
+      cleanHudDoc,
+      cleanRootDoc,
+      cleanBodyDoc,
+      ariaModalDoc,
+      dialogModalDoc,
+    ]) {
       expect(
         shouldToggleSoundMixer({ code: 'Digit4', altKey: true, shiftKey: true }, guardedDoc),
       ).toBe(false);
       expect(shouldCloseSoundMixerOnEscape({ code: 'Escape' }, guardedDoc)).toBe(false);
     }
+
+    // NO_ACTIVE_DOC isolation: background text input outside ownRoot does NOT trap Escape,
+    // whereas an input inside ownRoot still blocks Escape.
+    const bgInput = { tagName: 'INPUT', type: 'text' };
+    const ownInput = { tagName: 'INPUT', type: 'text' };
+    const ownRoot = { contains: (node: unknown) => node === ownInput };
+    expect(
+      shouldCloseSoundMixerOnEscape({ code: 'Escape' }, { activeElement: bgInput }, ownRoot),
+    ).toBe(true);
+    expect(
+      shouldCloseSoundMixerOnEscape({ code: 'Escape' }, { activeElement: ownInput }, ownRoot),
+    ).toBe(false);
 
     // Bare Escape checks: defaultPrevented, repeat, modifiers, IME/229.
     expect(shouldCloseSoundMixerOnEscape({ code: 'Escape' })).toBe(true);
@@ -879,5 +903,101 @@ describe('sound-mixer (?flags=sound-mixer)', () => {
     expect(copied).toHaveLength(1);
     expect(copied[0]).toBe(ctrl.getMixSnapshotText());
     ctrl.stop();
+  });
+
+  it('Sound Mixer v6: normalizes defaulted oneill-banded-v1 (3L+3W), covers 100% of 26+ live generators, and surfaces live M4/M5/M6 AudioDirector telemetry chips', () => {
+    const baseOpen = ringSpecFromName('amber-hollow', { ringClass: 'tuned' }).spec;
+    const circM = 20_480;
+    const stripLen = circM / 6;
+
+    // 1. Defaulted O'Neill Option B (`ends: 'caps'`, `generator: 'oneill-banded-v1'`, omitted `bands`) -> 3 pairs (3L+3W),
+    // while explicit `bands: 1` remains Option A Continuous Land (0 pairs).
+    const defaultedBanded = {
+      ...baseOpen,
+      ends: 'caps' as const,
+      bands: undefined,
+      circumferenceM: circM,
+      generator: 'oneill-banded-v1',
+    };
+    expect(resolveSoundMixerBandPairs(defaultedBanded)).toBe(3);
+    const defaultedWin = classifySoundMixerHabitatStatus(defaultedBanded, {
+      ts0: 0,
+      s: stripLen * 1.5,
+    });
+    expect(defaultedWin.inOptionBWindow).toBe(true);
+    expect(defaultedWin.stripLabel).toBe('Glass Window Strip 1/3');
+
+    const explicitOptionA = {
+      ...baseOpen,
+      ends: 'caps' as const,
+      bands: 1,
+      circumferenceM: circM,
+      generator: 'oneill-banded-v1',
+    };
+    expect(resolveSoundMixerBandPairs(explicitOptionA)).toBe(0);
+    expect(classifySoundMixerHabitatStatus(explicitOptionA).stripKind).toBe('continuous-land');
+
+    // 2. 100% of live @arcward/worldgen generators (26+) resolve to curated non-fallback soundscape profiles.
+    const liveIds = listWorldGenerators().map((g) => g.id);
+    expect(liveIds.length).toBeGreaterThanOrEqual(26);
+    for (const id of liveIds) {
+      expect(hasCuratedSoundscapeProfile(id)).toBe(true);
+      const sc = resolveSoundMixerGeneratorSoundscape({ ...baseOpen, generator: id });
+      expect(sc.generatorId).toBe(id);
+      expect(sc.layers.length).toBeGreaterThanOrEqual(3);
+    }
+    expect(
+      resolveSoundMixerGeneratorSoundscape({ ...baseOpen, generator: 'bioluminescent-fjords-v1' })
+        .profileLabel,
+    ).toBe('Bioluminescent Fjord Surf');
+    expect(
+      resolveSoundMixerGeneratorSoundscape({ ...baseOpen, generator: 'redwood-calderas-v1' })
+        .profileLabel,
+    ).toBe('Redwood Caldera Canopy');
+
+    // 3. Live M4/M5/M6 AudioDirector telemetry chips (builders-gate, transit, soaring, excavation).
+    const chips = extractDirectorTelemetry(
+      {
+        muted: false,
+        habitat: { active: true, isEnclosedCylinder: false, rt60S: 0 },
+        traversal: { active: true, mode: 'glider' },
+        storm: { active: false, precipitation: 'rain', intensity: 0 },
+        shelter: { active: false, enclosure: 0, hearthLit: false, pressurized: false },
+        buildersGate: { active: true, proximity: 0.82, orbitalHush: 0.4, phase: 'docking' },
+        maglev: { active: true, speedMps: 142.4 },
+        soaringWind: { active: true, speedMps: 48, inThermal: true, inCloud: false },
+        excavation: { active: true, stratum: 'builder-alloy', digIntensity: 0.78 },
+      },
+      false,
+    );
+    expect(chips.find((c) => c.id === 'builders-gate')).toEqual({
+      id: 'builders-gate',
+      label: 'Builders Gate',
+      active: true,
+      detail: 'Gate docking',
+    });
+    expect(chips.find((c) => c.id === 'transit')).toEqual({
+      id: 'transit',
+      label: 'Maglev Transit',
+      active: true,
+      detail: '142 m/s',
+    });
+    expect(chips.find((c) => c.id === 'soaring')).toEqual({
+      id: 'soaring',
+      label: 'Soaring Wind',
+      active: true,
+      detail: 'Thermal',
+    });
+    expect(chips.find((c) => c.id === 'excavation')).toEqual({
+      id: 'excavation',
+      label: 'Excavation',
+      active: true,
+      detail: 'Alloy 78%',
+    });
+
+    // 4. 4-selector Clean View (`body.aw-clean`) + forced-colors `:disabled`/`forced-color-adjust` in CSS.
+    expect(SOUND_MIXER_CSS).toContain('body.aw-clean .aw-sm-root');
+    expect(SOUND_MIXER_CSS).toContain('forced-color-adjust: auto');
+    expect(SOUND_MIXER_CSS).toContain('GrayText');
   });
 });
