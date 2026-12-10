@@ -225,6 +225,7 @@ pnpm logs             # local telemetry (--remote for production, see docs/ops/a
 | `offline-cache` | off | Bounded 32 MiB static-asset pre-warm cache (arcward-assets-v1) & tab-discard spot resume toast (Alt+Shift+Q) | page |
 | `oneill-cylinder` | off | O’Neill cylinder Option A closed end-cap renderer & preset switcher (Island Three, Rama) | page |
 | `oneill-mirror-glint` | off | O'Neill Cylinder 45° External Solar Mirror Specular Sky-Glint & Window-Mullion Light Bands (render pass) | render |
+| `options-drawer` | off | Unified Options & Settings drawer (World & Visuals, Craft & Exploration, Audio & Captions, HUD & Comfort) plus Wave 1 core defaults | page |
 | `orbital-relays` | off | M6 Orbital Relay Constellation, high-orbit traffic lanes & solar-mirror glints | page + render |
 | `outpost-radio` | off | Procedural 118.0–136.0 MHz Ring relay/beacon receiver & SVG spectrum meter (Alt+Shift+R) | page |
 | `overview-plants` | off | Living-world forest and biosphere colour cover on the sky arch (Tree of Life & Ecology) | page |
