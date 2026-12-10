@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { LIGHT_BLOCK_FLOATS, type RingSpec } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { artificialFlickerInto, artificialSegmentMasksInto } from '../artificial/artificial.ts';
 import { createLightSample, lightAtInto, lightUniforms } from '../light.ts';
 import { lightAtBatchInto } from './batch.ts';
@@ -354,5 +354,129 @@ describe('light WAT/WASM kernel (#1599)', () => {
     expect(evalSquaresLightWasmInto(great, 0, 0, 0, null as never, sample)).toBe(false);
     expect(evalOrbitalLightWasmInto(null as never, 0, 0, dir, sample)).toBe(false);
     expect(evalArtificialLightWasmInto(0, null as never, 0, 0, 0, 0, dir, sample)).toBe(false);
+    expect(evalSquaresLightWasmInto(great, 1e9, 0, 0, dir, sample)).toBe(false);
+    expect(
+      evalArtificialLightWasmInto(0, makeArtificial('axis-line', 0.5), 1e9, 0, 0, 0, dir, sample),
+    ).toBe(false);
+
+    // Non-Float64Array buffers reject cleanly with RangeError instead of TypeError.
+    expect(() =>
+      lightAtBatchInto(
+        great,
+        [0, 1, 2, 3] as unknown as Float64Array,
+        uArr,
+        100,
+        dx,
+        dy,
+        dz,
+        vis,
+        sky,
+        4,
+      ),
+    ).toThrow(RangeError);
+    expect(() =>
+      lightAtBatchInto(
+        great,
+        absS,
+        uArr,
+        100,
+        new Float32Array(4) as unknown as Float64Array,
+        dy,
+        dz,
+        vis,
+        sky,
+        4,
+      ),
+    ).toThrow(RangeError);
+  });
+
+  it('maintains 0-ULP WASM/TS parity on frozen shadow plates (periodS <= 0), overflowing pOverR, large orbital/squares timeS, and missing globalThis.atob', async () => {
+    const great = ringSpecFromName('frozen-great', presets.great).spec;
+    const orbital = ringSpecFromName('large-t-orbital', presets.orbital).spec;
+    if (great.light.kind !== 'squares') throw new Error('expected squares');
+
+    // 1. Frozen / degenerate shadow-plate rings (dayS <= 0) must match TS bit-for-bit at non-zero sNorm.
+    const frozenSpecs: RingSpec[] = [
+      { ...great, light: { kind: 'squares', plates: { ...great.light.plates, periodS: 0 } } },
+      { ...great, light: { kind: 'squares', plates: { ...great.light.plates, periodS: -100 } } },
+      {
+        ...great,
+        radiusM: 1e-10,
+        light: { kind: 'squares', plates: { ...great.light.plates, plateRadiusM: 1e308 } },
+      },
+    ];
+    const sW = createLightSample();
+    const sT = createLightSample();
+    const absS = new Float64Array([
+      0,
+      great.circumferenceM * 0.37,
+      great.circumferenceM * 0.71,
+      -great.circumferenceM * 0.19,
+    ]);
+    const uArr = new Float64Array([0, 1000, -2500, 5000]);
+    const dxW = new Float64Array(4);
+    const dyW = new Float64Array(4);
+    const dzW = new Float64Array(4);
+    const visW = new Float64Array(4);
+    const skyW = new Float64Array(4);
+    const dxT = new Float64Array(4);
+    const dyT = new Float64Array(4);
+    const dzT = new Float64Array(4);
+    const visT = new Float64Array(4);
+    const skyT = new Float64Array(4);
+
+    for (const spec of frozenSpecs) {
+      for (let i = 0; i < absS.length; i++) {
+        setForceLightTsFallback(false);
+        lightAtInto(spec, absS[i] as number, uArr[i] as number, 0, sW);
+        setForceLightTsFallback(true);
+        lightAtInto(spec, absS[i] as number, uArr[i] as number, 0, sT);
+        expectBitEqual(sW.sunVisible, sT.sunVisible, `frozen scalar[${i}].vis`);
+        expectBitEqual(sW.skyLight, sT.skyLight, `frozen scalar[${i}].sky`);
+        expectBitEqual(sW.sunDirLocal[0], sT.sunDirLocal[0], `frozen scalar[${i}].x`);
+        expectBitEqual(sW.sunDirLocal[1], sT.sunDirLocal[1], `frozen scalar[${i}].y`);
+        expectBitEqual(sW.sunDirLocal[2], sT.sunDirLocal[2], `frozen scalar[${i}].z`);
+      }
+
+      setForceLightTsFallback(false);
+      lightAtBatchInto(spec, absS, uArr, 0, dxW, dyW, dzW, visW, skyW, 4);
+      setForceLightTsFallback(true);
+      lightAtBatchInto(spec, absS, uArr, 0, dxT, dyT, dzT, visT, skyT, 4);
+      for (let i = 0; i < 4; i++) {
+        expectBitEqual(visW[i] as number, visT[i] as number, `frozen batch[${i}].vis`);
+        expectBitEqual(skyW[i] as number, skyT[i] as number, `frozen batch[${i}].sky`);
+      }
+    }
+
+    // 2. Large |timeS| > 1e9 on squares & orbital (plus huge uArr ignored by orbital) stays bit-exact.
+    const hugeU = new Float64Array([1e200, -1e200, 1e308, Number.NaN]);
+    for (const [spec, uInput] of [
+      [great, uArr],
+      [orbital, hugeU],
+    ] as const) {
+      setForceLightTsFallback(false);
+      lightAtBatchInto(spec, absS, uInput, 2e11, dxW, dyW, dzW, visW, skyW, 4);
+      setForceLightTsFallback(true);
+      lightAtBatchInto(spec, absS, uInput, 2e11, dxT, dyT, dzT, visT, skyT, 4);
+      for (let i = 0; i < 4; i++) {
+        expectBitEqual(dxW[i] as number, dxT[i] as number, `largeT[${i}].x`);
+        expectBitEqual(dyW[i] as number, dyT[i] as number, `largeT[${i}].y`);
+        expectBitEqual(dzW[i] as number, dzT[i] as number, `largeT[${i}].z`);
+        expectBitEqual(visW[i] as number, visT[i] as number, `largeT[${i}].vis`);
+        expectBitEqual(skyW[i] as number, skyT[i] as number, `largeT[${i}].sky`);
+      }
+    }
+
+    // 3. Pure-JS B64_LUT decode compiles light-kernel.wasm cleanly even when globalThis.atob is absent.
+    const origAtob = globalThis.atob;
+    (globalThis as { atob?: typeof atob }).atob = undefined;
+    try {
+      vi.resetModules();
+      const freshRt = await import('./runtime.ts');
+      expect(freshRt.hasLightWasmRuntime()).toBe(true);
+    } finally {
+      globalThis.atob = origAtob;
+      vi.resetModules();
+    }
   });
 });
