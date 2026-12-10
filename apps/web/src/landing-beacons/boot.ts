@@ -27,28 +27,31 @@ export interface LandingBeaconsController {
   stop(): void;
 }
 
-const STYLE_ID = 'aw-landing-beacons-styles';
+export const LANDING_BEACONS_STYLE_ID = 'aw-landing-beacons-styles';
 
-function ensureStyles(doc: Document): void {
-  if (doc.getElementById(STYLE_ID)) return;
-  const style = doc.createElement('style');
-  style.id = STYLE_ID;
-  style.textContent = `
+const styleRefCounts = new WeakMap<Document, number>();
+
+export const LANDING_BEACONS_CSS = `
 .aw-lb-hud {
+  box-sizing: border-box;
   position: fixed;
   top: 132px;
   left: 50%;
   transform: translateX(-50%);
   z-index: 40;
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
+  justify-content: center;
+  gap: 8px 10px;
+  max-width: calc(100vw - 24px);
   padding: 5px 12px;
   border-radius: 999px;
   border: 1px solid rgba(52, 245, 168, 0.35);
   background: rgba(9, 18, 22, 0.84);
   color: #e9fff7;
   font: 500 12px/1.35 system-ui, -apple-system, sans-serif;
+  overflow-wrap: anywhere;
   pointer-events: auto;
   transition: opacity 160ms ease;
 }
@@ -60,6 +63,7 @@ function ensureStyles(doc: Document): void {
 }
 .aw-lb-btn {
   appearance: none;
+  box-sizing: border-box;
   border: 1px solid rgba(255, 255, 255, 0.28);
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.08);
@@ -72,7 +76,20 @@ function ensureStyles(doc: Document): void {
   outline: 2px solid #34f5a8;
   outline-offset: 2px;
 }
+@media (max-width: 600px) {
+  .aw-lb-hud {
+    border-radius: 14px;
+    padding: 6px 10px;
+  }
+  .aw-lb-btn {
+    min-height: 36px;
+    padding: 6px 12px;
+  }
+}
 html.aw-clean .aw-lb-hud,
+body.aw-clean .aw-lb-hud,
+.aw-ui.aw-clean .aw-lb-hud,
+.aw-clean .aw-lb-hud,
 body:has(.aw-ui.aw-clean) .aw-lb-hud {
   display: none;
 }
@@ -82,6 +99,10 @@ body:has(.aw-ui.aw-clean) .aw-lb-hud {
   }
 }
 @media (forced-colors: active) {
+  .aw-lb-hud,
+  .aw-lb-btn {
+    forced-color-adjust: auto;
+  }
   .aw-lb-hud {
     border: 2px solid CanvasText;
     background: Canvas;
@@ -97,14 +118,62 @@ body:has(.aw-ui.aw-clean) .aw-lb-hud {
   }
 }
 `;
-  (doc.head ?? doc.documentElement)?.appendChild(style);
+
+function acquireStyle(doc: Document): () => void {
+  if (!doc || typeof doc.createElement !== 'function') return () => {};
+  let owned = false;
+  try {
+    const prev = styleRefCounts.get(doc) ?? 0;
+    styleRefCounts.set(doc, prev + 1);
+    owned = true;
+    const existing =
+      typeof doc.getElementById === 'function'
+        ? doc.getElementById(LANDING_BEACONS_STYLE_ID)
+        : null;
+    if (!existing) {
+      const style = doc.createElement('style');
+      style.id = LANDING_BEACONS_STYLE_ID;
+      style.textContent = LANDING_BEACONS_CSS;
+      (doc.head ?? doc.documentElement)?.appendChild(style);
+    }
+  } catch {
+    // Ignore style injection errors on minimal stubs.
+  }
+  return () => {
+    if (!owned) return;
+    owned = false;
+    try {
+      const next = Math.max(0, (styleRefCounts.get(doc) ?? 1) - 1);
+      if (next === 0) {
+        styleRefCounts.delete(doc);
+        if (typeof doc.querySelector !== 'function' || !doc.querySelector('.aw-lb-hud')) {
+          doc.getElementById?.(LANDING_BEACONS_STYLE_ID)?.remove?.();
+        }
+      } else {
+        styleRefCounts.set(doc, next);
+      }
+    } catch {
+      // Ignore detached style cleanup errors.
+    }
+  };
 }
 
-function isCleanViewActive(doc: Document): boolean {
+function safeCall(fn: (() => void) | undefined): void {
+  if (typeof fn !== 'function') return;
+  try {
+    fn();
+  } catch {
+    // Isolate teardown and telemetry errors so cleanup completes cleanly.
+  }
+}
+
+export function isLandingBeaconsCleanViewActive(doc: Document | null | undefined): boolean {
+  if (!doc) return false;
   if (doc.documentElement?.classList?.contains('aw-clean')) return true;
+  if (doc.body?.classList?.contains('aw-clean')) return true;
   if (typeof doc.querySelector !== 'function') return false;
   try {
-    return doc.querySelector('.aw-ui.aw-clean') != null;
+    return doc.querySelector('.aw-ui.aw-clean') != null || doc.querySelector('.aw-clean') != null;
   } catch {
     return false;
   }
@@ -115,7 +184,7 @@ export function shouldIgnoreBeaconKeyEvent(e: KeyboardEvent, doc: Document): boo
   if (e.isComposing || e.keyCode === 229 || e.defaultPrevented || e.repeat) return true;
   if (e.code !== LANDING_BEACON_HOTKEY_CODE) return true;
   if (!e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return true;
-  if (isCleanViewActive(doc)) return true;
+  if (isLandingBeaconsCleanViewActive(doc)) return true;
   if (hasOpenModalDialog(doc)) return true;
   if (typeof doc.querySelector === 'function') {
     try {
@@ -124,8 +193,16 @@ export function shouldIgnoreBeaconKeyEvent(e: KeyboardEvent, doc: Document): boo
       // Ignore partial stub querySelector errors and continue to editable target checks.
     }
   }
-  const path = typeof e.composedPath === 'function' ? e.composedPath() : undefined;
-  const target = Array.isArray(path) && path.length > 0 ? path[0] : e.target;
+  let path: readonly EventTarget[] | undefined;
+  if (typeof e.composedPath === 'function') {
+    try {
+      const rawPath = e.composedPath();
+      if (Array.isArray(rawPath)) path = rawPath;
+    } catch {
+      path = undefined;
+    }
+  }
+  const target = path && path.length > 0 ? path[0] : e.target;
   if (isEditableKeyTarget(target) || (target !== e.target && isEditableKeyTarget(e.target))) {
     return true;
   }
@@ -144,10 +221,13 @@ export function attachLandingBeacons(
   app: App,
   opts: AttachLandingBeaconsOptions = {},
 ): LandingBeaconsController {
-  const doc = opts.doc ?? globalThis.document;
-  const win = opts.win ?? globalThis.window;
+  const safeOpts: AttachLandingBeaconsOptions =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
+  const doc = safeOpts.doc ?? globalThis.document;
+  const win = safeOpts.win ?? globalThis.window;
   const sender: LandingBeaconsSender | null =
-    opts.renderSender ?? (opts.renderPort ? createLandingBeaconsSender(opts.renderPort) : null);
+    safeOpts.renderSender ??
+    (safeOpts.renderPort ? createLandingBeaconsSender(safeOpts.renderPort) : null);
 
   let stopped = false;
   let activeSpec: RingSpec | null = null;
@@ -162,7 +242,7 @@ export function attachLandingBeacons(
   let reducedMotion = false;
   let lastHudMs = -1000;
 
-  ensureStyles(doc);
+  const releaseStyle = acquireStyle(doc);
   const host = doc.createElement('div');
   host.className = 'aw-lb-hud';
 
@@ -179,10 +259,12 @@ export function attachLandingBeacons(
 
   const pushBeacons = (): void => {
     if (!sender || !activeKey) return;
-    sender.send(activeKey, toRenderBeacons(pads, lockedIndex), {
-      active: true,
-      reducedMotion,
-    });
+    safeCall(() =>
+      sender.send(activeKey, toRenderBeacons(pads, lockedIndex), {
+        active: true,
+        reducedMotion,
+      }),
+    );
   };
 
   const renderHud = (text: string, status: ApproachStatus): void => {
@@ -192,10 +274,23 @@ export function attachLandingBeacons(
 
   const rescanFor = (spec: RingSpec): void => {
     activeSpec = spec;
-    activeKey = ringKey(spec);
-    cachedCtx = sharedMainRingContext(spec);
-    const view = app.readCurrentView?.();
-    const origin: RingPos = view?.pos ?? { ts0: 0, s: 0, u: 0, h: 40 };
+    try {
+      activeKey = ringKey(spec);
+    } catch {
+      activeKey = '';
+    }
+    try {
+      cachedCtx = sharedMainRingContext(spec);
+    } catch {
+      cachedCtx = null;
+    }
+    let origin: RingPos = { ts0: 0, s: 0, u: 0, h: 40 };
+    try {
+      const view = app?.readCurrentView?.();
+      if (view?.pos) origin = view.pos;
+    } catch {
+      // Fall back to default origin if live view reader throws.
+    }
     const ctx = cachedCtx;
     pads = scanLandingPads(spec, origin, ctx ? (p) => heightAt(ctx, p.ts0, p.s, p.u) : () => 0);
     lockedIndex = 0;
@@ -213,11 +308,13 @@ export function attachLandingBeacons(
     pushBeacons();
     const locked = pads[lockedIndex];
     if (locked) {
-      obs.event('craft.landing_beacon.lock', {
-        padId: locked.id,
-        slopeDeg: locked.slopeDeg,
-        clear: locked.clearanceClear,
-      });
+      safeCall(() =>
+        obs.event('craft.landing_beacon.lock', {
+          padId: locked.id,
+          slopeDeg: locked.slopeDeg,
+          clear: locked.clearanceClear,
+        }),
+      );
     }
     lastHudMs = -1000;
   };
@@ -259,24 +356,32 @@ export function attachLandingBeacons(
     const nowMs = Number.isFinite(frameMs) ? frameMs : 0;
     if (activeSpec && pads.length > 0 && nowMs - lastHudMs >= 200) {
       lastHudMs = nowMs;
-      const view = app.readCurrentView?.();
+      let viewPos: RingPos | undefined;
+      try {
+        viewPos = app?.readCurrentView?.()?.pos;
+      } catch {
+        viewPos = undefined;
+      }
       const locked = pads[lockedIndex];
-      if (view?.pos && locked) {
-        const craft = readLatestCraftTelemetry(app);
-        const guidance = classifyApproach(
-          view.pos,
-          craft?.speedMps ?? 0,
-          locked,
-          activeSpec.circumferenceM,
-        );
+      if (viewPos && locked) {
+        let speedMps = 0;
+        try {
+          const craft = readLatestCraftTelemetry(app);
+          speedMps = craft?.speedMps ?? 0;
+        } catch {
+          speedMps = 0;
+        }
+        const guidance = classifyApproach(viewPos, speedMps, locked, activeSpec.circumferenceM);
         if (guidance.status !== lastStatus) {
           lastStatus = guidance.status;
-          obs.event('craft.landing_beacon.status', {
-            padId: guidance.padId,
-            status: guidance.status,
-            distanceM: guidance.distanceM,
-            glideSlopeDeg: guidance.glideSlopeDeg,
-          });
+          safeCall(() =>
+            obs.event('craft.landing_beacon.status', {
+              padId: guidance.padId,
+              status: guidance.status,
+              distanceM: guidance.distanceM,
+              glideSlopeDeg: guidance.glideSlopeDeg,
+            }),
+          );
         }
         renderHud(
           `Pad #${locked.id + 1} · ${guidance.status} · ${guidance.distanceM}m · ${guidance.aglM}m AGL (${guidance.glideSlopeDeg}°)`,
@@ -285,22 +390,34 @@ export function attachLandingBeacons(
       }
     }
     if (!stopped && typeof win?.requestAnimationFrame === 'function') {
-      rafId = win.requestAnimationFrame(tick);
+      try {
+        rafId = win.requestAnimationFrame(tick);
+      } catch {
+        rafId = null;
+      }
     }
   };
 
-  if (app.spec) {
+  if (app?.spec) {
     rescanFor(app.spec);
   } else {
     renderHud('Scanning landing zones...', 'CRUISE');
   }
 
-  unsubRing = app.onRingChange?.((next) => {
-    if (!stopped && next?.spec) rescanFor(next.spec);
-  });
+  try {
+    unsubRing = app?.onRingChange?.((next) => {
+      if (!stopped && next?.spec) rescanFor(next.spec);
+    });
+  } catch {
+    unsubRing = undefined;
+  }
 
   if (typeof win?.requestAnimationFrame === 'function') {
-    rafId = win.requestAnimationFrame(tick);
+    try {
+      rafId = win.requestAnimationFrame(tick);
+    } catch {
+      rafId = null;
+    }
   }
 
   return {
@@ -318,32 +435,21 @@ export function attachLandingBeacons(
       if (stopped) return;
       stopped = true;
       if (rafId !== null && typeof win?.cancelAnimationFrame === 'function') {
-        try {
-          win.cancelAnimationFrame(rafId);
-        } catch {
-          // Ignore teardown errors.
-        }
+        safeCall(() => {
+          if (rafId !== null) win.cancelAnimationFrame(rafId);
+        });
         rafId = null;
       }
-      unsubRing?.();
-      win?.removeEventListener('keydown', onKeyDown);
-      host.removeEventListener('keydown', onHostKeyDown);
-      mql?.removeEventListener?.('change', onReducedMotionChange);
-      cycleBtn.removeEventListener('click', cycleLock);
-      sender?.clear(activeKey || undefined);
-      sender?.close();
-      try {
-        host.remove();
-      } catch {
-        // Ignore detached DOM errors.
-      }
-      try {
-        if (typeof doc.querySelector !== 'function' || !doc.querySelector('.aw-lb-hud')) {
-          doc.getElementById(STYLE_ID)?.remove();
-        }
-      } catch {
-        // Ignore detached style errors.
-      }
+      safeCall(unsubRing);
+      unsubRing = undefined;
+      safeCall(() => win?.removeEventListener('keydown', onKeyDown));
+      safeCall(() => host.removeEventListener('keydown', onHostKeyDown));
+      safeCall(() => mql?.removeEventListener?.('change', onReducedMotionChange));
+      safeCall(() => cycleBtn.removeEventListener('click', cycleLock));
+      safeCall(() => sender?.clear(activeKey || undefined));
+      safeCall(() => sender?.close());
+      safeCall(() => host.remove());
+      releaseStyle();
       pads = [];
       cachedCtx = null;
     },

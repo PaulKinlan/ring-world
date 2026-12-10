@@ -17,6 +17,7 @@ export interface LandingBeaconRenderInput {
 }
 
 export const LANDING_BEACONS_MAX_BRIDGE_ITEMS = 16;
+export const LANDING_BEACONS_MAX_RING_KEY_CHARS = 256;
 
 export interface LandingBeaconsPortMessage {
   readonly __arcwardLandingBeaconsPort: true;
@@ -67,10 +68,15 @@ function clampFinite(v: unknown, lo: number, hi: number, fallback: number): numb
 
 export function sanitizeLandingBeaconItem(raw: unknown): LandingBeaconRenderInput | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  if (!Object.hasOwn(raw, 'pos')) return null;
   const r = raw as Record<string, unknown>;
   const rawPos = r.pos as Record<string, unknown> | null | undefined;
   if (!rawPos || typeof rawPos !== 'object' || Array.isArray(rawPos)) return null;
   if (
+    !Object.hasOwn(rawPos, 'ts0') ||
+    !Object.hasOwn(rawPos, 's') ||
+    !Object.hasOwn(rawPos, 'u') ||
+    !Object.hasOwn(rawPos, 'h') ||
     typeof rawPos.ts0 !== 'number' ||
     !Number.isFinite(rawPos.ts0) ||
     typeof rawPos.s !== 'number' ||
@@ -82,13 +88,18 @@ export function sanitizeLandingBeaconItem(raw: unknown): LandingBeaconRenderInpu
   ) {
     return null;
   }
-  const state: LandingBeaconState = r.state === 'steep' || r.state === 'locked' ? r.state : 'clear';
-  const id = typeof r.id === 'number' && Number.isInteger(r.id) ? r.id : undefined;
+  const rawState = Object.hasOwn(raw, 'state') ? r.state : undefined;
+  const state: LandingBeaconState =
+    rawState === 'steep' || rawState === 'locked' ? rawState : 'clear';
+  const rawId = Object.hasOwn(raw, 'id') ? r.id : undefined;
+  const id = typeof rawId === 'number' && Number.isInteger(rawId) ? rawId : undefined;
+  const rawRadius = Object.hasOwn(raw, 'radiusM') ? r.radiusM : undefined;
+  const rawSlope = Object.hasOwn(raw, 'slopeDeg') ? r.slopeDeg : undefined;
   return {
     ...(id !== undefined ? { id } : {}),
     pos: { ts0: rawPos.ts0, s: rawPos.s, u: rawPos.u, h: rawPos.h },
-    radiusM: clampFinite(r.radiusM, 4, 48, 12),
-    slopeDeg: clampFinite(r.slopeDeg, 0, 89, 2),
+    radiusM: clampFinite(rawRadius, 4, 48, 12),
+    slopeDeg: clampFinite(rawSlope, 0, 89, 2),
     state,
   };
 }
@@ -139,7 +150,11 @@ export function attachLandingBeaconsRenderBridge(
         taker.setActive?.(active);
         taker.setBeacons(beacons);
       } catch (err) {
-        obs.error(err, { kind: 'render.landing-beacons.set' });
+        try {
+          obs.error(err, { kind: 'render.landing-beacons.set' });
+        } catch {
+          // Isolate telemetry errors inside worker hook.
+        }
       }
     }
   };
@@ -156,22 +171,30 @@ export function attachLandingBeaconsRenderBridge(
   const onPortMessage = (ev: MessageEvent): void => {
     const data = ev?.data as Partial<LandingBeaconsPortPayload> | null | undefined;
     if (!data || typeof data !== 'object' || Array.isArray(data)) return;
-    if (data.type === 'clear') {
-      if (typeof data.ringKey !== 'string' || latestBatch?.ringKey === data.ringKey) {
+    if (!Object.hasOwn(data, 'type')) return;
+    const msgType = data.type;
+    if (msgType === 'clear') {
+      const rawKey = Object.hasOwn(data, 'ringKey')
+        ? (data as { ringKey?: unknown }).ringKey
+        : undefined;
+      const validKey =
+        typeof rawKey === 'string' && rawKey.length <= LANDING_BEACONS_MAX_RING_KEY_CHARS
+          ? rawKey
+          : undefined;
+      if (validKey === undefined || latestBatch?.ringKey === validKey) {
         latestBatch = null;
       }
-      if (
-        typeof data.ringKey !== 'string' ||
-        activeRingKey === null ||
-        data.ringKey === activeRingKey
-      ) {
+      if (validKey === undefined || activeRingKey === null || validKey === activeRingKey) {
         pushToTakers([], false, latestReducedMotion);
       }
       return;
     }
-    if (data.type === 'setReducedMotion') {
-      if (typeof data.reducedMotion === 'boolean') {
-        latestReducedMotion = data.reducedMotion;
+    if (msgType === 'setReducedMotion') {
+      const rawRm = Object.hasOwn(data, 'reducedMotion')
+        ? (data as { reducedMotion?: unknown }).reducedMotion
+        : undefined;
+      if (typeof rawRm === 'boolean') {
+        latestReducedMotion = rawRm;
         for (const taker of takers) {
           try {
             taker.setReducedMotion?.(latestReducedMotion);
@@ -182,24 +205,38 @@ export function attachLandingBeaconsRenderBridge(
       }
       return;
     }
-    if (
-      data.type === 'setBeacons' &&
-      typeof data.ringKey === 'string' &&
-      data.ringKey.length > 0 &&
-      Array.isArray(data.beacons)
-    ) {
-      const cleanBeacons = sanitizeLandingBeaconItems(data.beacons);
-      const cleanActive = data.active !== false;
-      if (typeof data.reducedMotion === 'boolean') {
-        latestReducedMotion = data.reducedMotion;
-      }
-      latestBatch = {
-        ringKey: data.ringKey,
-        beacons: cleanBeacons,
-        active: cleanActive,
-      };
-      if (activeRingKey === null || data.ringKey === activeRingKey) {
-        pushToTakers(cleanBeacons, cleanActive, latestReducedMotion);
+    if (msgType === 'setBeacons') {
+      const rawKey = Object.hasOwn(data, 'ringKey')
+        ? (data as { ringKey?: unknown }).ringKey
+        : undefined;
+      const rawBeacons = Object.hasOwn(data, 'beacons')
+        ? (data as { beacons?: unknown }).beacons
+        : undefined;
+      if (
+        typeof rawKey === 'string' &&
+        rawKey.length > 0 &&
+        rawKey.length <= LANDING_BEACONS_MAX_RING_KEY_CHARS &&
+        Array.isArray(rawBeacons)
+      ) {
+        const cleanBeacons = sanitizeLandingBeaconItems(rawBeacons);
+        const rawActive = Object.hasOwn(data, 'active')
+          ? (data as { active?: unknown }).active
+          : undefined;
+        const cleanActive = rawActive !== false;
+        const rawRm = Object.hasOwn(data, 'reducedMotion')
+          ? (data as { reducedMotion?: unknown }).reducedMotion
+          : undefined;
+        if (typeof rawRm === 'boolean') {
+          latestReducedMotion = rawRm;
+        }
+        latestBatch = {
+          ringKey: rawKey,
+          beacons: cleanBeacons,
+          active: cleanActive,
+        };
+        if (activeRingKey === null || rawKey === activeRingKey) {
+          pushToTakers(cleanBeacons, cleanActive, latestReducedMotion);
+        }
       }
     }
   };
@@ -228,7 +265,9 @@ export function attachLandingBeaconsRenderBridge(
       msg &&
       typeof msg === 'object' &&
       !Array.isArray(msg) &&
+      Object.hasOwn(msg, '__arcwardLandingBeaconsPort') &&
       msg.__arcwardLandingBeaconsPort === true &&
+      Object.hasOwn(msg, 'port') &&
       msg.port &&
       typeof (msg.port as MessagePort).addEventListener === 'function'
     ) {

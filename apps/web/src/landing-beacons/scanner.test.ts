@@ -5,18 +5,30 @@ import type { App } from '../app.ts';
 import landingBeaconsFlag from '../flags/landing-beacons.ts';
 import {
   attachLandingBeacons,
+  isLandingBeaconsCleanViewActive,
   LANDING_BEACON_HOTKEY_CODE,
+  LANDING_BEACONS_CSS,
+  LANDING_BEACONS_STYLE_ID,
   shouldIgnoreBeaconKeyEvent,
 } from './boot.ts';
 import {
   attachLandingBeaconsRenderBridge,
   createLandingBeaconsSender,
   LANDING_BEACONS_MAX_BRIDGE_ITEMS,
+  LANDING_BEACONS_MAX_RING_KEY_CHARS,
   type LandingBeaconsSender,
   sanitizeLandingBeaconItem,
   sanitizeLandingBeaconItems,
 } from './render-bridge.ts';
-import { classifyApproach, scanLandingPads, toRenderBeacons } from './scanner.ts';
+import {
+  classifyApproach,
+  isLandingBeaconSInOptionBWindow,
+  resolveLandingBeaconOptionBBandPairs,
+  safeLandingBeaconDeltaS,
+  scanLandingPads,
+  toRenderBeacons,
+  wrapLandingBeaconAbsS,
+} from './scanner.ts';
 
 describe('landing-beacons scanner & render-bridge', () => {
   it('scans deterministic landing pads and classifies approach status across the s = 0 seam', () => {
@@ -445,5 +457,173 @@ describe('landing-beacons scanner & render-bridge', () => {
       target: { tagName: 'DIV' },
     } as unknown as KeyboardEvent;
     expect(shouldIgnoreBeaconKeyEvent(shiftDDiv, throwingDoc)).toBe(false);
+  });
+
+  it('excludes O’Neill Option B glass bays, wraps extreme ts0/non-quantized rings, and enforces v2 bridge/clean/style guards', async () => {
+    const baseSpec = ringSpecFromName('amber-hollow', {}).spec;
+    const oneillOptionB = {
+      ...baseSpec,
+      ends: 'caps' as const,
+      generator: '  ONEILL-BANDED-V1 ',
+      bands: undefined,
+      circumferenceM: 24_576,
+      widthM: 4_096,
+    };
+    const oneillOptionA = {
+      ...oneillOptionB,
+      bands: 1,
+    };
+
+    expect(resolveLandingBeaconOptionBBandPairs(oneillOptionB)).toBe(3);
+    expect(resolveLandingBeaconOptionBBandPairs(oneillOptionA)).toBe(0);
+    expect(resolveLandingBeaconOptionBBandPairs(baseSpec)).toBe(0);
+
+    // Scanning straight into a glass bay returns 0 pads; scanning along a land strip returns only land-safe pads.
+    const glassBayPads = scanLandingPads(
+      oneillOptionB,
+      fromAbsS(4_000, oneillOptionB.circumferenceM, 0, 40),
+      () => 18,
+    );
+    expect(glassBayPads.length).toBe(0);
+
+    const optionBPads = scanLandingPads(
+      oneillOptionB,
+      fromAbsS(1_000, oneillOptionB.circumferenceM, 0, 40),
+      () => 18,
+    );
+    expect(optionBPads.length).toBeGreaterThan(0);
+    for (const pad of optionBPads) {
+      const sAbs = wrapLandingBeaconAbsS(pad.pos, oneillOptionB.circumferenceM);
+      expect(isLandingBeaconSInOptionBWindow(oneillOptionB, sAbs)).toBe(false);
+    }
+
+    // Overflow-safe ts0 = 1e305 and non-quantized circumference stay finite without throwing.
+    const nonQuantCirc = 12_345;
+    const hugeWrapped = wrapLandingBeaconAbsS({ ts0: 1e305, s: 12, u: 0, h: 0 }, nonQuantCirc);
+    expect(Number.isFinite(hugeWrapped)).toBe(true);
+    expect(hugeWrapped).toBeGreaterThanOrEqual(0);
+    expect(hugeWrapped).toBeLessThan(nonQuantCirc);
+
+    const deltaNonQuant = safeLandingBeaconDeltaS(
+      { ts0: 0, s: 12_300, u: 0, h: 10 },
+      { ts0: 0, s: 55, u: 0, h: 10 },
+      nonQuantCirc,
+    );
+    expect(deltaNonQuant).toBeCloseTo(100, 6);
+    const pad0 = optionBPads[0];
+    if (!pad0) throw new Error('expected optionB pad');
+    const hugeApproach = classifyApproach(
+      { ts0: 1e305, s: 10, u: 0, h: 30 },
+      15,
+      pad0,
+      nonQuantCirc,
+    );
+    expect(Number.isFinite(hugeApproach.distanceM)).toBe(true);
+    expect(Number.isFinite(hugeApproach.forwardS)).toBe(true);
+
+    // Prototype-inherited pos/fields are rejected by sanitizeLandingBeaconItem & render-bridge.
+    const protoItem = Object.create({ pos: { ts0: 0, s: 10, u: 0, h: 10 }, state: 'locked' });
+    expect(sanitizeLandingBeaconItem(protoItem)).toBeNull();
+    const protoPosItem = { pos: Object.create({ ts0: 0, s: 10, u: 0, h: 10 }) };
+    expect(sanitizeLandingBeaconItem(protoPosItem)).toBeNull();
+    expect(toRenderBeacons(null as never, 0)).toEqual([]);
+    expect(scanLandingPads(baseSpec, null, null as never)).toEqual([]);
+
+    // Bridge ignores prototype-inherited payload properties and oversized ringKeys.
+    const scopeListeners = new Map<string, Set<(ev: MessageEvent) => void>>();
+    const portListeners = new Set<(ev: MessageEvent) => void>();
+    const fakePort = {
+      addEventListener: (_t: string, fn: (ev: MessageEvent) => void) => portListeners.add(fn),
+      removeEventListener: (_t: string, fn: (ev: MessageEvent) => void) => portListeners.delete(fn),
+      start: () => {},
+      close: () => {},
+    } as unknown as MessagePort;
+    const setBeacons = vi.fn();
+    const hooks = attachLandingBeaconsRenderBridge({
+      addEventListener(type: string, fn: (ev: MessageEvent) => void) {
+        let s = scopeListeners.get(type);
+        if (!s) {
+          s = new Set();
+          scopeListeners.set(type, s);
+        }
+        s.add(fn);
+      },
+    } as unknown as Pick<WorkerScope, 'addEventListener'>);
+    hooks.onPasses?.(
+      [
+        {
+          name: 'landing-beacons',
+          order: 336,
+          init: async () => {},
+          setRing: () => {},
+          encode: () => {},
+          destroy: () => {},
+          setBeacons,
+        } as never,
+      ],
+      baseSpec,
+    );
+    setBeacons.mockClear();
+    // Prototype-inherited __arcwardLandingBeaconsPort must not bind the port.
+    for (const fn of scopeListeners.get('message') ?? []) {
+      fn({
+        data: Object.create({ __arcwardLandingBeaconsPort: true, port: fakePort }),
+      } as MessageEvent);
+    }
+    expect(portListeners.size).toBe(0);
+    // Own properties bind cleanly; prototype payload & oversized ringKey are ignored.
+    for (const fn of scopeListeners.get('message') ?? []) {
+      fn({ data: { __arcwardLandingBeaconsPort: true, port: fakePort } } as MessageEvent);
+    }
+    for (const fn of portListeners) {
+      fn({ data: Object.create({ type: 'clear' }) } as MessageEvent);
+      fn({
+        data: {
+          type: 'setBeacons',
+          ringKey: 'r'.repeat(LANDING_BEACONS_MAX_RING_KEY_CHARS + 1),
+          beacons: [{ pos: { ts0: 0, s: 10, u: 0, h: 10 } }],
+        },
+      } as MessageEvent);
+    }
+    expect(setBeacons).not.toHaveBeenCalled();
+
+    // Clean View (body.aw-clean / .aw-clean), throwing composedPath(), and CSS contract checks.
+    const bodyCleanDoc = {
+      body: { classList: { contains: (c: string) => c === 'aw-clean' } },
+      documentElement: { classList: { contains: () => false } },
+    } as unknown as Document;
+    const bareCleanDoc = {
+      documentElement: { classList: { contains: () => false } },
+      querySelector: (s: string) => (s === '.aw-clean' ? {} : null),
+    } as unknown as Document;
+    const throwingComposedEv = {
+      code: LANDING_BEACON_HOTKEY_CODE,
+      shiftKey: true,
+      ctrlKey: false,
+      metaKey: false,
+      altKey: false,
+      repeat: false,
+      defaultPrevented: false,
+      isComposing: false,
+      keyCode: 68,
+      target: null,
+      composedPath() {
+        throw new Error('composedPath boom');
+      },
+    } as unknown as KeyboardEvent;
+    expect(isLandingBeaconsCleanViewActive(bodyCleanDoc)).toBe(true);
+    expect(isLandingBeaconsCleanViewActive(bareCleanDoc)).toBe(true);
+    expect(shouldIgnoreBeaconKeyEvent(throwingComposedEv, bodyCleanDoc)).toBe(true);
+    expect(
+      shouldIgnoreBeaconKeyEvent(throwingComposedEv, {
+        documentElement: { classList: { contains: () => false } },
+      } as unknown as Document),
+    ).toBe(false);
+
+    expect(LANDING_BEACONS_STYLE_ID).toBe('aw-landing-beacons-styles');
+    expect(LANDING_BEACONS_CSS).toContain('body.aw-clean .aw-lb-hud');
+    expect(LANDING_BEACONS_CSS).toContain('.aw-clean .aw-lb-hud');
+    expect(LANDING_BEACONS_CSS).toContain('min-height: 36px');
+    expect(LANDING_BEACONS_CSS).toContain('forced-color-adjust: auto');
   });
 });
