@@ -14,8 +14,10 @@ import {
   effectiveCellDensity,
   evalCellSample,
   GROUNDCOVER_RANGE_M,
+  groundCoverOneillBandPairCount,
   hashCell2D,
   hashToUnit,
+  isGroundCoverPosInOneillWindow,
   isGroundCoverSpanStrictlyInOneillWindow,
   MAX_GROUNDCOVER_SPEED_MPS,
   TILE_WINDOW_SIDE,
@@ -280,5 +282,27 @@ describe('groundcover cell hash, invariance, fade, and density', () => {
     expect(isGroundCoverSpanStrictlyInOneillWindow(3_350, 3_530, C, 3)).toBe(false);
     expect(isGroundCoverSpanStrictlyInOneillWindow(6_750, 6_930, C, 3)).toBe(false);
     expect(isGroundCoverSpanStrictlyInOneillWindow(Number.NaN, 4_180, C, 3)).toBe(false);
+
+    // Defaulted oneill-banded-v1 (ends: 'caps', omitted bands) resolves to 3 pairs (3L+3W),
+    // while open rings & Option A stay 0; multi-tile RingPos wraps across circumferenceM cleanly.
+    const defaultedOptionB = {
+      ...debugRing(),
+      radiusM: 3_200,
+      widthM: 32_000,
+      circumferenceM: C,
+      ends: 'caps' as const,
+      generator: 'oneill-banded-v1' as const,
+    };
+    const optionA = { ...defaultedOptionB, bands: 1, generator: 'oneill-habitat-v1' as const };
+    expect(groundCoverOneillBandPairCount(debugRing())).toBe(0);
+    expect(groundCoverOneillBandPairCount(optionA)).toBe(0);
+    expect(groundCoverOneillBandPairCount({ ...defaultedOptionB, bands: 6 })).toBe(3);
+    expect(groundCoverOneillBandPairCount({ ...defaultedOptionB, bands: 3 })).toBe(3);
+    expect(groundCoverOneillBandPairCount(defaultedOptionB)).toBe(3);
+
+    expect(isGroundCoverPosInOneillWindow(defaultedOptionB, { ts0: 16, s: 0 })).toBe(false);
+    expect(isGroundCoverPosInOneillWindow(defaultedOptionB, { ts0: 64, s: 0 })).toBe(true);
+    expect(isGroundCoverPosInOneillWindow(defaultedOptionB, { ts0: 384, s: 0 })).toBe(true);
+    expect(isGroundCoverPosInOneillWindow(optionA, { ts0: 64, s: 0 })).toBe(false);
   });
 });

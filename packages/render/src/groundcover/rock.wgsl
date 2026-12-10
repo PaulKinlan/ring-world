@@ -188,10 +188,16 @@ fn rockFacetNormal(camRelPos: vec3<f32>, smoothN: vec3<f32>) -> vec3<f32> {
 }
 
 // @rock-lit-begin
+// NaN- and +Inf-safe hue-preserving HDR headroom clamp (GROUNDCOVER_HDR_CAP = 3.2).
 fn rockHdrClamp(rgb: vec3<f32>) -> vec3<f32> {
-  let clean = max(rgb, vec3<f32>(0.0));
+  let finite = vec3<f32>(
+    select(0.0, rgb.r, rgb.r == rgb.r),
+    select(0.0, rgb.g, rgb.g == rgb.g),
+    select(0.0, rgb.b, rgb.b == rgb.b),
+  );
+  let clean = clamp(finite, vec3<f32>(0.0), vec3<f32>(1e20));
   let peak = max(clean.r, max(clean.g, clean.b));
-  let scale = select(1.0, 3.2 / peak, peak > 3.2);
+  let scale = select(1.0, 3.2 / max(peak, 3.2), peak > 3.2);
   return clean * scale;
 }
 
@@ -224,8 +230,14 @@ fn fsRock(in: RockVOut) -> @location(0) vec4<f32> {
   let N = rockFacetNormal(in.camRelPos, in.nrm);
   let sunLen2 = dot(frame.sunDir.xyz, frame.sunDir.xyz);
   let L = select(vec3<f32>(0.0, 0.0, 1.0), frame.sunDir.xyz * inverseSqrt(max(sunLen2, 1e-8)), sunLen2 > 1e-8);
-  let sunVis = clamp(frame.sunDir.w, 0.0, 1.0);
-  let sunCol = frame.sunColor.rgb;
+  let sunVis = clamp(select(0.0, frame.sunDir.w, frame.sunDir.w == frame.sunDir.w), 0.0, 1.0);
+  let rawSun = frame.sunColor.rgb;
+  let finiteSun = vec3<f32>(
+    select(0.0, rawSun.r, rawSun.r == rawSun.r),
+    select(0.0, rawSun.g, rawSun.g == rawSun.g),
+    select(0.0, rawSun.b, rawSun.b == rawSun.b),
+  );
+  let sunCol = clamp(finiteSun, vec3<f32>(0.0), vec3<f32>(1e12));
 
   let localZ = in.shading.x;
   let dustStrength = in.shading.y;
@@ -252,7 +264,7 @@ fn fsRock(in: RockVOut) -> @location(0) vec4<f32> {
   let baseAo = mix(0.46, 1.0, smoothstep(-0.45, 0.55, localZ));
 
   let sunVisH = gcf16(sunVis);
-  let sunColH = gcvec3(sunCol);
+  let sunColH = gcvec3(min(sunCol, vec3<f32>(16.0)));
   let sunWarmth = clamp(sunColH, gcvec3(gcf16(0.5)), gcvec3(gcf16(1.5)));
   let skyFill = gcvec3(gcf16(0.15), gcf16(0.21), gcf16(0.32)) * (gcf16(0.12) + gcf16(0.88) * sunVisH);
   let groundFill =
