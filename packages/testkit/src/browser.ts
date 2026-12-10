@@ -113,6 +113,8 @@ export function browserTest(options: BrowserTestOptions = {}): ViteUserConfig {
       // rule 9), so a slow machine never turns `main` red; speed is held by `pnpm bench`.
       testTimeout: TEST_TIMEOUT_MS,
       hookTimeout: TEST_TIMEOUT_MS,
+      // A browser-only config has no Node tests left when its Chromium project is dropped.
+      ...(nodeOnly ? { passWithNoTests: true } : {}),
       projects: [
         {
           extends: true,
