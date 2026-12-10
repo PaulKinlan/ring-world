@@ -11,6 +11,7 @@ export * from './building/public.ts';
 export * from './bus/public.ts';
 export * from './cave-drip/public.ts';
 export * from './chimes/public.ts';
+export * from './coral-lagoon/public.ts';
 export * from './core/public.ts';
 export * from './craft/public.ts';
 export * from './cylinder-resonance/public.ts';
