@@ -312,7 +312,11 @@ const scratchFeelStep: TraversalFeelStepOut = {
   gravityMultiplier: 1,
   stepHeightM: 0,
 };
-const scratchSpin: { radiusM: number; omegaRadS: number } = { radiusM: 1, omegaRadS: 0 };
+const scratchSpin: { radiusM: number; omegaRadS: number; gravityScale: number } = {
+  radiusM: 1,
+  omegaRadS: 0,
+  gravityScale: 1,
+};
 
 /** Keeps the capsule's feet at least `SPIN_AXIS_CLEARANCE_M` from the rotation axis, where a weightless player would otherwise coast out of the habitat. */
 function keepClearOfSpinAxis(capsule: CapsuleState, radiusM: number, circumferenceM: number): void {
@@ -527,6 +531,7 @@ export const system: System = {
         rt.capsule.grounded = true;
       }
       const stepGravityG = gravityG * feelGravityMult;
+      scratchSpin.gravityScale = feelGravityMult;
       stepCapsule(
         rt.capsule,
         ground,

@@ -4,12 +4,7 @@ import type { Ground, RingPos, RingSpec, Water } from '@arcward/core';
 import { wrapPos } from '../core/pos.ts';
 import { airDensityAt, ringOmegaRadS, rotatingFrameAccel, safeGravityG } from '../craft/physics.ts';
 import { MIN_AXIS_CLEARANCE_M, RIM_MARGIN_M } from '../craft/tuning.ts';
-import {
-  CYLINDER_G0_MPS2,
-  coriolisAcceleration,
-  effectiveGravityAt,
-  isClosedCylinderPhysics,
-} from '../cylinder-physics/physics.ts';
+import { isClosedCylinderPhysics } from '../cylinder-physics/physics.ts';
 import {
   CAPSULE_HEIGHT_M,
   CAPSULE_RADIUS_M,
@@ -176,13 +171,9 @@ export function stepThermalGlide(
   const closedCylinder = isClosedCylinderPhysics(ring);
 
   if (!state.active) {
-    if (closedCylinder) {
-      state.effectiveG = effectiveGravityAt(ring, state.pos.h, 0) / CYLINDER_G0_MPS2;
-    } else {
-      rotatingFrameAccel(ring.radiusM, omega, state.pos.h, 0, 0, rotScratch);
-      const tdAH = Number.isFinite(rotScratch.aH) ? rotScratch.aH : -gNom * STANDARD_GRAVITY_MPS2;
-      state.effectiveG = -tdAH / STANDARD_GRAVITY_MPS2;
-    }
+    rotatingFrameAccel(ring.radiusM, omega, state.pos.h, 0, 0, rotScratch);
+    const tdAH = Number.isFinite(rotScratch.aH) ? rotScratch.aH : -gNom * STANDARD_GRAVITY_MPS2;
+    state.effectiveG = -tdAH / STANDARD_GRAVITY_MPS2;
     const gH = safeGroundHeight(ground, state.pos);
     const wH = safeWaterSurface(water, state.pos);
     state.altAglM = safeAgl(state.pos.h, Math.max(gH, wH));
@@ -222,24 +213,11 @@ export function stepThermalGlide(
   let safeRotAH: number;
   let safeRotAS: number;
   let currentEffectiveG: number;
-  if (closedCylinder) {
-    // Closed O'Neill cylinder interior physics (#2219): smooth altitude taper to exact 0g near
-    // the central axis + comfort-scaled Coriolis deflection (spinwardSpeedMps = 0 avoids double-counting).
-    const baseDownMps2 = effectiveGravityAt(ring, state.pos.h, 0);
-    const cor = coriolisAcceleration(ring, {
-      vs: state.velS,
-      vu: state.velU,
-      vh: state.velH,
-    });
-    safeRotAS = cor.as;
-    safeRotAH = -baseDownMps2 + cor.ah;
-    currentEffectiveG = Math.max(0, -safeRotAH / CYLINDER_G0_MPS2);
-  } else {
-    rotatingFrameAccel(ring.radiusM, omega, state.pos.h, state.velS, state.velH, rotScratch);
-    safeRotAH = Number.isFinite(rotScratch.aH) ? rotScratch.aH : -gNom * STANDARD_GRAVITY_MPS2;
-    safeRotAS = Number.isFinite(rotScratch.aS) ? rotScratch.aS : 0;
-    currentEffectiveG = -safeRotAH / STANDARD_GRAVITY_MPS2;
-  }
+  // The exact rotating frame on every ring and cylinder: Coriolis deflection emerges from it.
+  rotatingFrameAccel(ring.radiusM, omega, state.pos.h, state.velS, state.velH, rotScratch);
+  safeRotAH = Number.isFinite(rotScratch.aH) ? rotScratch.aH : -gNom * STANDARD_GRAVITY_MPS2;
+  safeRotAS = Number.isFinite(rotScratch.aS) ? rotScratch.aS : 0;
+  currentEffectiveG = -safeRotAH / STANDARD_GRAVITY_MPS2;
 
   if (rhoFactor > 0) {
     // Desired air-relative horizontal velocity along heading with gentle lateral bank slip.
@@ -395,13 +373,9 @@ export function stepThermalGlide(
     state.active = false;
     state.discontinuity = true;
     state.altAglM = safeAgl(state.pos.h, surfaceH);
-    if (closedCylinder) {
-      state.effectiveG = effectiveGravityAt(ring, state.pos.h, 0) / CYLINDER_G0_MPS2;
-    } else {
-      rotatingFrameAccel(ring.radiusM, omega, state.pos.h, 0, 0, rotScratch);
-      const tdAH = Number.isFinite(rotScratch.aH) ? rotScratch.aH : -gNom * STANDARD_GRAVITY_MPS2;
-      state.effectiveG = -tdAH / STANDARD_GRAVITY_MPS2;
-    }
+    rotatingFrameAccel(ring.radiusM, omega, state.pos.h, 0, 0, rotScratch);
+    const landAH = Number.isFinite(rotScratch.aH) ? rotScratch.aH : -gNom * STANDARD_GRAVITY_MPS2;
+    state.effectiveG = -landAH / STANDARD_GRAVITY_MPS2;
     state.liftMps = safeFinite(liftSample);
     state.dominantSource = dominantSource;
     return;
@@ -413,19 +387,9 @@ export function stepThermalGlide(
   state.pos.h = nextPos.h;
   wrapPos(state.pos, C);
 
-  if (closedCylinder) {
-    const finalDownMps2 = effectiveGravityAt(ring, state.pos.h, 0);
-    const finalCor = coriolisAcceleration(ring, {
-      vs: state.velS,
-      vu: state.velU,
-      vh: state.velH,
-    });
-    state.effectiveG = Math.max(0, (finalDownMps2 - finalCor.ah) / CYLINDER_G0_MPS2);
-  } else {
-    rotatingFrameAccel(ring.radiusM, omega, state.pos.h, state.velS, state.velH, rotScratch);
-    const finalAH = Number.isFinite(rotScratch.aH) ? rotScratch.aH : -gNom * STANDARD_GRAVITY_MPS2;
-    state.effectiveG = -finalAH / STANDARD_GRAVITY_MPS2;
-  }
+  rotatingFrameAccel(ring.radiusM, omega, state.pos.h, state.velS, state.velH, rotScratch);
+  const finalAH = Number.isFinite(rotScratch.aH) ? rotScratch.aH : -gNom * STANDARD_GRAVITY_MPS2;
+  state.effectiveG = -finalAH / STANDARD_GRAVITY_MPS2;
   const finalAirspeed = Math.hypot(state.velS - windS, state.velU - windU);
   state.airspeedMps = Number.isFinite(finalAirspeed) ? finalAirspeed : 0;
   state.altAglM = safeAgl(state.pos.h, surfaceH);

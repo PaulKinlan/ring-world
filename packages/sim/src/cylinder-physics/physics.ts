@@ -88,11 +88,9 @@ export interface AxialMicrogravityState {
   readonly angularVelocityRadS: number;
   /** Local tangential spin speed `omega * (R - h)` at `altitudeM`, m/s. */
   readonly localSpinSpeedMps: number;
-  /** Comfort-scaled Coriolis deflection summary for craft/glider assist and HUD hints. */
+  /** Coriolis deflection summary for craft/glider assist and HUD hints. */
   readonly coriolisDeflectionHint: CoriolisDeflectionHint;
 }
-
-const MAX_SPIN_RATIO_MAG = 1e6;
 
 function clamp01(v: number): number {
   if (!Number.isFinite(v) || v <= 0) return 0;
