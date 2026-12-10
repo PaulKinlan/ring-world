@@ -1,10 +1,15 @@
 import { discoverPasses } from '@arcward/render';
 import { ringSpecFromName } from '@arcward/ringspec';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App } from '../app.ts';
 import { allFlags, flagsOn } from '../skeleton/flags.ts';
 import { resolveSkeletonDefaultFlags, SKELETON_DEFAULT_FLAGS } from '../skeleton/wire.ts';
 import weatherPrecipFlag, { WEATHER_PRECIP_FLAG } from './weather-precip.ts';
+
+// Flush lazy flag import() calls before Vitest tears down this worker (#4662, #4723).
+afterEach(async () => {
+  await vi.dynamicImportSettled();
+});
 
 describe('?flags=weather-precip (#1298, #1827)', () => {
   it('registers uniquely in allFlags(), gates WeatherPass, and stays strictly off bare `/` defaults', () => {

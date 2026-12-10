@@ -1,6 +1,6 @@
 import { fromAbsS, TILE_BASE_M, type WorkerScope } from '@arcward/core';
 import { ringSpecFromName } from '@arcward/ringspec';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App } from '../app.ts';
 import landingBeaconsFlag from '../flags/landing-beacons.ts';
 import {
@@ -29,6 +29,11 @@ import {
   toRenderBeacons,
   wrapLandingBeaconAbsS,
 } from './scanner.ts';
+
+// Flush lazy flag import() calls before Vitest tears down this worker (#4662, #4723).
+afterEach(async () => {
+  await vi.dynamicImportSettled();
+});
 
 describe('landing-beacons scanner & render-bridge', () => {
   it('scans deterministic landing pads and classifies approach status across the s = 0 seam', () => {

@@ -6,11 +6,24 @@ import { obs } from '@arcward/obs';
 import type { CoriolisHopsController } from '../coriolis-hops/boot.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
 
+/**
+ * Core default boots (Flag Graduation Wave 7) keep the gauge hidden until its hotkey; an explicit
+ * `?flags=<name>` link shows it straight away, as before graduation.
+ */
+function isExplicitFlag(
+  app: { readonly address?: { readonly flags?: readonly string[] } },
+  name: string,
+): boolean {
+  const explicit = app.address?.flags;
+  return Array.isArray(explicit) && explicit.includes(name);
+}
+
 export const CORIOLIS_HOPS_FLAG = 'coriolis-hops';
 
 const flag: FeatureFlag = {
   name: CORIOLIS_HOPS_FLAG,
   task: 'sim-coriolis-hops',
+  defaultEnabled: true,
   turnsOn:
     'Coriolis hop physics preview & rotating-frame effective-gravity gauge (Alt+Shift+\\ toggle, Alt+Shift+- hop preview)',
   apply(app) {
@@ -21,7 +34,9 @@ const flag: FeatureFlag = {
     void import('../coriolis-hops/boot.ts').then(
       ({ attachCoriolisHops }) => {
         if (stopped) return;
-        controller = attachCoriolisHops(app);
+        controller = attachCoriolisHops(app, {
+          initialVisible: isExplicitFlag(app, CORIOLIS_HOPS_FLAG),
+        });
       },
       (err: unknown) => {
         if (!stopped) {
