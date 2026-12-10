@@ -1,24 +1,28 @@
 // Lazy runtime for `?flags=perf-profiler`: rolling 300-frame sparkline + live `@arcward/obs`
 // GPU pass profiler HUD (`Alt+Shift+O`, capture-phase `Escape` close, WCAG 2.2 AA, zero `innerHTML`,
 // `#5106`-compliant CSS, one-click Copy JSON Snapshot, and `window.__arcwardPerfProfiler` hook).
-import type { ObsRecord } from '@arcward/core';
+import { absS, deltaPosS, type ObsRecord, type RingPos } from '@arcward/core';
+import { createLightSample, dayFractionAt, lightAtInto } from '@arcward/light';
 import type { Sink } from '@arcward/obs';
+import type { UiCraftState } from '@arcward/ui';
 import type { App } from '../app.ts';
-import {
-  hasOpenModalDialog,
-  isCleanViewActive,
-  isEditableKeyTarget,
-  shouldHandlePanelEscape,
-} from '../keyboard-guards.ts';
-import { buildPerfDeviceInfo, type PerfDeviceInfo } from './device.ts';
+import { subscribeCraftTelemetry } from '../craft/bridge.ts';
+import { isCleanViewActive, shouldHandlePanelEscape } from '../keyboard-guards.ts';
+import { buildPerfDeviceInfo, getRecordedAppDeviceState, type PerfDeviceInfo } from './device.ts';
 import {
   buildSparklinePoints,
   FrameProfilerRing,
   formatPerfSnapshotJson,
   PERF_HITCH_THRESHOLD_MS,
   PERF_PROFILER_HOTKEY_CODE,
+  type PerfCameraMode,
   type PerfProfilerSnapshot,
+  type PerfSnapshotEnvironmentInput,
+  type PerfSnapshotSceneInput,
 } from './model.ts';
+import { shouldIgnorePerfProfilerHotkey } from './toggle.ts';
+
+export { shouldIgnorePerfProfilerHotkey };
 
 const STYLE_ID = 'aw-perf-profiler-style';
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -31,9 +35,8 @@ const MAX_PASS_BARS = 6;
 export const PERF_PROFILER_CSS = `
 .aw-pp-root {
   position: fixed;
-  left: 50%;
-  bottom: 14px;
-  transform: translateX(-50%);
+  right: 12px;
+  bottom: 12px;
   z-index: 12;
   max-width: calc(100dvw - 16px);
   box-sizing: border-box;
@@ -42,7 +45,7 @@ export const PERF_PROFILER_CSS = `
   pointer-events: auto;
   display: flex;
   flex-direction: column;
-  align-items: center;
+  align-items: flex-end;
   gap: 6px;
 }
 html.aw-clean .aw-pp-root,
@@ -170,6 +173,14 @@ body:has(.aw-ui.aw-clean) .aw-pp-root {
     min-height: 36px;
   }
 }
+@media (prefers-reduced-motion: reduce) {
+  .aw-pp-pill,
+  .aw-pp-btn,
+  .aw-pp-bar-fill {
+    transition: none;
+    animation: none;
+  }
+}
 @media (forced-colors: active) {
   .aw-pp-card,
   .aw-pp-spark,
@@ -246,16 +257,6 @@ function acquireStyle(doc: Document): () => void {
   };
 }
 
-/** Guards `Alt+Shift+O` against IME (`isComposing`/`keyCode === 229`), repeats, wrong modifiers, editable targets/composedPath/activeElement, open modals (`dialog[open]`/`[aria-modal="true"]:not([hidden])`), and Clean View (`html.aw-clean`/`.aw-ui.aw-clean`). */
-export function shouldIgnorePerfProfilerHotkey(ev: KeyboardEvent, doc: Document): boolean {
-  if (!ev || ev.defaultPrevented || ev.repeat || ev.isComposing || ev.keyCode === 229) return true;
-  if (!ev.altKey || !ev.shiftKey || ev.ctrlKey || ev.metaKey) return true;
-  if (ev.code !== PERF_PROFILER_HOTKEY_CODE) return true;
-  if (hasOpenModalDialog(doc) || isEditableKeyTarget(ev, doc)) return true;
-  if (isCleanViewActive(doc)) return true;
-  return false;
-}
-
 export interface PerfProfilerGlobalApi {
   snapshot(): PerfProfilerSnapshot;
   json(): string;
@@ -275,6 +276,7 @@ export interface AttachPerfProfilerOptions {
   readonly win?: Window;
   readonly copyText?: (text: string) => Promise<void>;
   readonly nowMs?: () => number;
+  readonly defaultOpen?: boolean;
 }
 
 export function attachPerfProfiler(
@@ -295,18 +297,136 @@ export function attachPerfProfiler(
 
   const ring = new FrameProfilerRing();
   const currentRingName = () => app?.address?.ring ?? 'unknown';
+  const lightScratch = createLightSample();
+  let latestCraft: UiCraftState | null = null;
+  let lastSpeedPos: RingPos | null = null;
+  let lastSpeedMs = -1;
+  let measuredSpeedMps: number | null = null;
+
+  const sampleSpeed = (tMs: number): void => {
+    if (latestCraft?.mounted && Number.isFinite(latestCraft.speedMps)) {
+      measuredSpeedMps = Math.max(0, latestCraft.speedMps);
+      lastSpeedPos = null;
+      lastSpeedMs = tMs;
+      return;
+    }
+    const spec = app?.spec;
+    let pos: RingPos | null = null;
+    try {
+      pos = app?.readLiveView?.()?.pos ?? app?.readCurrentView?.()?.pos ?? null;
+    } catch {
+      pos = null;
+    }
+    if (!pos || !spec || !Number.isFinite(spec.circumferenceM) || spec.circumferenceM <= 0) return;
+    if (lastSpeedPos !== null && lastSpeedMs >= 0) {
+      const dtS = (tMs - lastSpeedMs) / 1000;
+      if (dtS >= 0.05 && dtS <= 5.0) {
+        const ds = deltaPosS(lastSpeedPos, pos, spec.circumferenceM);
+        const du = pos.u - lastSpeedPos.u;
+        const dh = pos.h - lastSpeedPos.h;
+        if (Number.isFinite(ds) && Number.isFinite(du) && Number.isFinite(dh)) {
+          const dist = Math.hypot(ds, du, dh);
+          if (Number.isFinite(dist) && dist < 500) {
+            measuredSpeedMps = dist / dtS;
+          }
+        }
+      }
+    }
+    lastSpeedPos = { ts0: pos.ts0, s: pos.s, u: pos.u, h: pos.h };
+    lastSpeedMs = tMs;
+  };
+
+  const buildEnvironmentInput = (): PerfSnapshotEnvironmentInput => {
+    const recorded = getRecordedAppDeviceState(app as object | undefined);
+    const overrides = ring.deviceOverrides();
+    const activeFlags = Array.isArray(app?.flags)
+      ? app.flags.filter((f): f is string => typeof f === 'string' && f.length > 0)
+      : Array.isArray(app?.address?.flags)
+        ? app.address.flags.filter((f): f is string => typeof f === 'string' && f.length > 0)
+        : [];
+    const hasShaderF16 = overrides.hasShaderF16 ?? recorded?.hasShaderF16;
+    const hasTimestampQuery = overrides.hasTimestampQuery ?? recorded?.hasTimestampQuery;
+    const isFallbackAdapter = overrides.isFallbackAdapter ?? recorded?.isFallbackAdapter;
+    return {
+      flags: activeFlags,
+      ...(hasShaderF16 !== undefined ? { hasShaderF16 } : {}),
+      ...(hasTimestampQuery !== undefined ? { hasTimestampQuery } : {}),
+      ...(isFallbackAdapter !== undefined ? { isFallbackAdapter } : {}),
+    };
+  };
+
+  const buildSceneInput = (): PerfSnapshotSceneInput => {
+    const spec = app?.spec;
+    const ringClass = spec?.ringClass ?? app?.address?.overrides?.ringClass ?? null;
+    let currentView: ReturnType<NonNullable<App['readCurrentView']>> = null;
+    let liveView: ReturnType<App['readLiveView']> = null;
+    try {
+      currentView = app?.readCurrentView?.() ?? null;
+    } catch {
+      currentView = null;
+    }
+    try {
+      liveView = app?.readLiveView?.() ?? null;
+    } catch {
+      liveView = null;
+    }
+    const pos = liveView?.pos ?? currentView?.pos ?? null;
+    const cameraMode: PerfCameraMode | null = latestCraft?.mounted
+      ? 'craft'
+      : (currentView?.mode ?? null);
+    const altitudeM = pos && Number.isFinite(pos.h) ? pos.h : null;
+    const speedMps =
+      latestCraft?.mounted && Number.isFinite(latestCraft.speedMps)
+        ? Math.max(0, latestCraft.speedMps)
+        : measuredSpeedMps;
+    let sunElevationDeg: number | null = null;
+    let timeOfDay: number | null = null;
+    if (spec && pos && currentView && Number.isFinite(currentView.timeS)) {
+      try {
+        const sAbs = absS(pos);
+        if (Number.isFinite(sAbs)) {
+          const frac = dayFractionAt(spec, sAbs, currentView.timeS);
+          if (Number.isFinite(frac)) timeOfDay = frac;
+          lightAtInto(spec, sAbs, pos.u, currentView.timeS, lightScratch);
+          const sz = lightScratch.sunDirLocal[2];
+          if (typeof sz === 'number' && Number.isFinite(sz)) {
+            const clamped = Math.max(-1, Math.min(1, sz));
+            sunElevationDeg = (Math.asin(clamped) * 180) / Math.PI;
+          }
+        }
+      } catch {
+        // Isolate malformed spec/light inputs in synthetic test harnesses.
+      }
+    }
+    return {
+      ringClass,
+      cameraMode,
+      altitudeM,
+      speedMps,
+      sunElevationDeg,
+      timeOfDay,
+    };
+  };
+
+  const buildSnapshot = (): PerfProfilerSnapshot =>
+    ring.snapshot({
+      ring: currentRingName(),
+      device: buildPerfDeviceInfo(app, ring.deviceOverrides()),
+      environment: buildEnvironmentInput(),
+      scene: buildSceneInput(),
+    });
 
   if (!doc || typeof doc.createElement !== 'function') {
     return {
       ring,
-      snapshot: () => ring.snapshot({ ring: currentRingName() }),
+      snapshot: () => buildSnapshot(),
       setOpen() {},
       stop() {},
     };
   }
 
   let stopped = false;
-  let open = false;
+  let open = Boolean(safeOpts.defaultOpen);
   let rafId = 0;
   let lastFrameMs = -1;
   let lastPaintMs = 0;
@@ -337,6 +457,9 @@ export function attachPerfProfiler(
   } catch {
     // Isolate hub sink registration errors.
   }
+  const stopCraftSub = subscribeCraftTelemetry(app, (craft) => {
+    if (!stopped) latestCraft = craft;
+  });
 
   // Optional PerformanceObserver('longtask') fallback when supported by the browser.
   if (typeof PerformanceObserver === 'function') {
@@ -362,7 +485,7 @@ export function attachPerfProfiler(
 
   const card = doc.createElement('div');
   card.className = 'aw-pp-card';
-  card.hidden = true;
+  card.hidden = !open;
 
   const head = doc.createElement('div');
   head.className = 'aw-pp-head';
@@ -447,33 +570,40 @@ export function attachPerfProfiler(
   const pill = doc.createElement('button');
   pill.type = 'button';
   pill.className = 'aw-pp-pill';
-  pill.setAttribute('aria-expanded', 'false');
-  pill.textContent = 'Perf · -- fps · Alt+Shift+O';
+  pill.setAttribute('aria-expanded', open ? 'true' : 'false');
+  pill.setAttribute('aria-label', 'Toggle FPS & GPU Profiler HUD (Alt+Shift+O)');
+  pill.title = 'FPS & frame-time profiler (click to expand, Alt+Shift+O)';
+  pill.textContent = '-- fps · -- ms';
 
   root.append(card, pill);
   doc.body?.append(root);
 
-  const formatDeviceLine = (dev: PerfDeviceInfo): string => {
+  const formatDeviceLine = (snap: PerfProfilerSnapshot, dev: PerfDeviceInfo): string => {
     const back = `${dev.backingSize.width}x${dev.backingSize.height}@${dev.backingSize.dpr}`;
     const internal = dev.internalSize
       ? `${dev.internalSize.width}x${dev.internalSize.height}${dev.internalSize.capPixels ? '' : ' (uncapped)'}`
       : 'auto';
+    const scaleTag =
+      snap.environment.dynresScale !== null && snap.environment.dynresScale < 0.995
+        ? ` · ${Math.round(snap.environment.dynresScale * 100)}%${snap.environment.dynresAtFloor ? ' floor' : ''}`
+        : '';
+    const diagTag =
+      snap.diagnosis.bottleneck !== 'balanced' ? ` · ${snap.diagnosis.bottleneck}` : '';
     const cores = dev.hardwareConcurrency !== null ? ` · ${dev.hardwareConcurrency}c` : '';
     const mem = dev.deviceMemory !== null ? ` · ${dev.deviceMemory}GB` : '';
-    return `${dev.tier} · ${back} -> ${internal}${cores}${mem}`;
+    return `${dev.tier} · ${back} -> ${internal}${scaleTag}${diagTag}${cores}${mem}`;
   };
 
-  const snapshotWithDevice = (): PerfProfilerSnapshot =>
-    ring.snapshot({
-      ring: currentRingName(),
-      device: buildPerfDeviceInfo(app, ring.deviceOverrides()),
-    });
+  const snapshotWithDevice = (): PerfProfilerSnapshot => buildSnapshot();
 
   const renderUi = () => {
     if (stopped) return;
     const snap = snapshotWithDevice();
-    const fpsTxt = snap.sampleCount > 0 ? `${Math.round(snap.fpsEst)} fps` : '-- fps';
-    pill.textContent = `Perf · ${fpsTxt} · Alt+Shift+O`;
+    const fpsTxt =
+      snap.sampleCount > 0
+        ? `${Math.round(snap.fpsEst)} fps · ${snap.p50Ms.toFixed(1)} ms`
+        : '-- fps · -- ms';
+    pill.textContent = fpsTxt;
     if (!open) return;
 
     statP50.textContent = `p50 ${snap.p50Ms.toFixed(1)}ms`;
@@ -481,9 +611,9 @@ export function attachPerfProfiler(
     statP99.textContent = `p99 ${snap.p99Ms.toFixed(1)}ms`;
     statWorst.textContent = `max ${snap.worstMs.toFixed(1)}ms`;
     statHitches.textContent = `>20ms ${snap.hitchCount}`;
-    statGpu.textContent =
-      snap.passes.length > 0 ? `gpu ${snap.gpuSumP50Ms.toFixed(2)}ms` : 'gpu n/a';
-    deviceLine.textContent = snap.device ? formatDeviceLine(snap.device) : '';
+    const gpuDispMs = snap.gpuFrameP50Ms ?? (snap.passes.length > 0 ? snap.gpuSumP50Ms : null);
+    statGpu.textContent = gpuDispMs !== null ? `gpu ${gpuDispMs.toFixed(2)}ms` : 'gpu n/a';
+    deviceLine.textContent = snap.device ? formatDeviceLine(snap, snap.device) : '';
 
     sparkLine.setAttribute(
       'points',
@@ -526,6 +656,7 @@ export function attachPerfProfiler(
     pill.setAttribute('aria-expanded', open ? 'true' : 'false');
     if (open) renderUi();
   };
+  if (open) renderUi();
 
   pill.addEventListener('click', () => setOpen(!open));
   closeBtn.addEventListener('click', () => {
@@ -603,11 +734,12 @@ export function attachPerfProfiler(
     if (stopped || isDocHidden()) return;
     const t = Number.isFinite(ts) ? ts : nowMs();
     if (lastFrameMs >= 0) {
-      ring.pushFrame(t - lastFrameMs);
+      ring.pushFrame(t - lastFrameMs, t);
     }
     lastFrameMs = t;
     if (t - lastPaintMs >= UI_REFRESH_MS) {
       lastPaintMs = t;
+      sampleSpeed(t);
       renderUi();
     }
     if (!stopped && !isDocHidden() && typeof win?.requestAnimationFrame === 'function') {
@@ -667,6 +799,7 @@ export function attachPerfProfiler(
       stopped = true;
       cancelLoop();
       for (const cleanup of [
+        () => stopCraftSub(),
         () => doc.removeEventListener?.('visibilitychange', onVisibilityChange),
         () => longTaskObs?.disconnect(),
         () => app?.hub?.removeSink?.(obsSink),

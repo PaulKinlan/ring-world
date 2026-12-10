@@ -30,6 +30,7 @@ import shadowAtWgsl from '../shadows/shadow-at.wgsl?raw';
 import { buildTerrainShaderWgsl, TerrainPass } from '../terrain/pass.ts';
 import { selectTiles } from '../terrain/select.ts';
 import { generateSyntheticTile, syntheticHeightAt } from '../terrain/synthetic.ts';
+import { isSoftwareWebGpuAdapter, tierForAdapter } from '../testing/software-adapter.ts';
 import { buildTreeImpostorShaderWgsl, buildTreeMeshShaderWgsl } from '../trees/pass.ts';
 import foliageWgsl from '../vegetation-look/foliage.wgsl?raw';
 import windWgsl from '../vegetation-look/wind.wgsl?raw';
@@ -44,8 +45,12 @@ afterEach(() => {
   for (const fn of cleanups.splice(0)) fn();
 });
 
-async function hasWebGpu(): Promise<boolean> {
-  return !!(await navigator.gpu?.requestAdapter());
+let cachedAdapter: GPUAdapter | null | undefined;
+async function getWebGpuAdapter(): Promise<GPUAdapter | null> {
+  if (cachedAdapter === undefined) {
+    cachedAdapter = (await navigator.gpu?.requestAdapter()) ?? null;
+  }
+  return cachedAdapter;
 }
 
 async function waitFor(cond: () => boolean, ms = 20_000): Promise<void> {
@@ -70,6 +75,8 @@ function preloadVisibleTiles(
   ring: RingSpec,
   cam: { ts0: number; s: number; u: number; h: number; yaw: number; pitch: number; fovRad: number },
   refH: number,
+  width: number,
+  height: number,
 ): void {
   const rk = computeRingKey(ring);
   const selected = selectTiles({
@@ -78,8 +85,8 @@ function preloadVisibleTiles(
     yaw: cam.yaw,
     pitch: cam.pitch,
     fovRad: cam.fovRad,
-    aspect: 128 / 72,
-    viewportHeight: 72,
+    aspect: width / height,
+    viewportHeight: height,
     quality: 'low',
     refH,
     frustumCull: true,
@@ -92,7 +99,7 @@ function preloadVisibleTiles(
 
 describe('render-hifi-integration (WebGPU)', () => {
   it('compiles all 5 neutral WGSL stub hooks and the hooked terrain shader module', async (t) => {
-    if (!(await hasWebGpu())) return t.skip();
+    if (!(await getWebGpuAdapter())) return t.skip();
     const gpu = await createGpu();
     cleanups.push(() => gpu.device.destroy());
 
@@ -138,7 +145,12 @@ fn fs() -> @location(0) vec4<f32> {
   });
 
   it('wires prepass motion clear (2, 2), waterSurface subpass, resolve hooks, and order-850 output hand-over', async (t) => {
-    if (!(await hasWebGpu())) return t.skip();
+    const adapter = await getWebGpuAdapter();
+    if (!adapter) return t.skip();
+    const tier = tierForAdapter(adapter, {
+      software: { width: 50, height: 40 },
+      hardware: { laptop: { width: 100, height: 80 } },
+    });
     const events: string[] = [];
     let scale = 0.7;
     let historyBeforeSwap: GPUTextureView | undefined;
@@ -227,7 +239,7 @@ fn fs() -> @location(0) vec4<f32> {
       { id: 'prepass', module: { default: () => new PrepassPass() } },
     ];
     const r = new Renderer({
-      size: { width: 100, height: 80 },
+      size: { width: tier.width, height: tier.height },
       flags: new Set([HIFI_FLAG]),
       quality: 'low',
       passes,
@@ -250,12 +262,14 @@ fn fs() -> @location(0) vec4<f32> {
       'post-mock',
     ]);
 
+    const w0 = Math.round(tier.width * 0.7);
+    const h0 = Math.round(tier.height * 0.7);
     const shot = await captureFrame(r);
-    expect(events).toEqual(['water.prepass', 'water.encode', 'resolve:70x56', 'post']);
+    expect(events).toEqual(['water.prepass', 'water.encode', `resolve:${w0}x${h0}`, 'post']);
     expect(resolvedFlagAtPost).toBe(true);
     expect(hookCalls).toBe(1);
     expect(r.hifiTargets.frame.views.ambient).toBeUndefined();
-    expect(r.hifiTargets.extentOf('history')).toEqual({ width: 100, height: 80 });
+    expect(r.hifiTargets.extentOf('history')).toEqual({ width: tier.width, height: tier.height });
     expect(r.hifiTargets.frame.views.history).toBe(historyWriteSeen);
     expect(r.hifiTargets.frame.historyWrite).toBe(historyBeforeSwap);
     // Output pixel is green (G = 255), confirming M1 ToneMap did not overwrite it with black.
@@ -294,14 +308,22 @@ fn fs() -> @location(0) vec4<f32> {
     scale = 0.6;
     postHooksHandledSelf = true;
     events.length = 0;
+    const w1 = Math.round(tier.width * 0.6);
+    const h1 = Math.round(tier.height * 0.6);
     r.frame();
-    expect(events).toEqual(['water.prepass', 'water.encode', 'resolve:60x48', 'post']);
+    expect(events).toEqual(['water.prepass', 'water.encode', `resolve:${w1}x${h1}`, 'post']);
     expect(hookCalls).toBe(2);
     expect(r.hifiTargets.frame.historyWriteTexture).toBe(histTexAfterF0);
   });
 
   it('produces a pixel-identical terrain capture with prepass + neutral stubs vs M1 terrain alone', async (t) => {
-    if (!(await hasWebGpu())) return t.skip();
+    const adapter = await getWebGpuAdapter();
+    if (!adapter) return t.skip();
+    const software = isSoftwareWebGpuAdapter(adapter);
+    const tier = tierForAdapter(adapter, {
+      software: { width: 96, height: 54 },
+      hardware: { laptop: { width: 128, height: 72 } },
+    });
     const ring = debugRing();
     const groundH = syntheticHeightAt(ring, 0, 12, 0);
     const cam = { ts0: 0, s: 12, u: 0, h: groundH + 25, yaw: 0.25, pitch: -0.35, fovRad: 1.2 };
@@ -316,7 +338,7 @@ fn fs() -> @location(0) vec4<f32> {
       const view = new FakeView();
       view.set(cam, true);
       const r = new Renderer({
-        size: { width: 128, height: 72 },
+        size: { width: tier.width, height: tier.height },
         flags: new Set(withHifi ? [HIFI_FLAG] : []),
         quality: 'low',
         passes,
@@ -327,7 +349,7 @@ fn fs() -> @location(0) vec4<f32> {
         await r.start();
         r.setRing(ring);
         await waitFor(() => r.stats.passes.length === passes.length);
-        preloadVisibleTiles(terrain, ring, cam, groundH);
+        preloadVisibleTiles(terrain, ring, cam, groundH, tier.width, tier.height);
         const shot = await captureFrame(r);
         expect(terrain.stats.drawnTiles).toBeGreaterThan(0);
         return shot.rgba;
@@ -357,13 +379,16 @@ fn fs() -> @location(0) vec4<f32> {
       if (maxDelta > 0) {
         if (!firstDiff) {
           const px = i / 4;
-          firstDiff = `px=(${px % 128},${Math.floor(px / 128)}) m1=[${m1[i]},${m1[i + 1]},${m1[i + 2]},${m1[i + 3]}] hifi=[${hifi[i]},${hifi[i + 1]},${hifi[i + 2]},${hifi[i + 3]}]`;
+          firstDiff = `px=(${px % tier.width},${Math.floor(px / tier.width)}) m1=[${m1[i]},${m1[i + 1]},${m1[i + 2]},${m1[i + 3]}] hifi=[${hifi[i]},${hifi[i + 1]},${hifi[i + 2]},${hifi[i + 3]}]`;
         }
         differ++;
         if (maxDelta > 2) differOver2++;
       }
     }
-    expect(nonBlack).toBeGreaterThan(1000);
+    const minNonBlack = software
+      ? Math.round((1000 * tier.width * tier.height) / (128 * 72))
+      : 1000;
+    expect(nonBlack).toBeGreaterThan(minNonBlack);
     // Zero depth-equal dropout pixels; allow rare +/-2 LSB tie-breaks at exact reversed-Z depth
     // ties between coplanar distant tiles ('greater' keeps the first draw, 'equal' keeps the last;
     // observed 0/9216 on Apple Metal 3 and 1/9216 at (28,16) [181,179,170] vs [182,179,172] on SwiftShader).
@@ -375,7 +400,12 @@ fn fs() -> @location(0) vec4<f32> {
   }, 120_000);
 
   it('forwards reused CPU artDials onto HifiFrameContext so bloom-off skips frame-0 allocation (#486)', async (t) => {
-    if (!(await hasWebGpu())) return t.skip();
+    const adapter = await getWebGpuAdapter();
+    if (!adapter) return t.skip();
+    const tier = tierForAdapter(adapter, {
+      software: { width: 32, height: 18 },
+      hardware: { laptop: { width: 64, height: 36 } },
+    });
     const seenRefs: Array<readonly [number, number, number, number] | undefined> = [];
     const seenValues: Array<number[]> = [];
     let bloomAllocations = 0;
@@ -411,7 +441,7 @@ fn fs() -> @location(0) vec4<f32> {
     view.set({ ts0: 0, s: 10, u: 0, h: 10, yaw: 0, pitch: -0.2, fovRad: 1.2 }, true);
     const callerTuple: [number, number, number, number] = [0.8, 1.25, 0, 0.5];
     const r = new Renderer({
-      size: { width: 64, height: 36 },
+      size: { width: tier.width, height: tier.height },
       flags: new Set([HIFI_FLAG]),
       quality: 'low',
       passes: [{ id: 'post-art-dials-mock', module: { default: () => postMock } }],
