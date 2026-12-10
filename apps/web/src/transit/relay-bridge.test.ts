@@ -18,6 +18,7 @@ import {
   TRANSIT_V3_CSS,
   TRANSIT_V3_STYLE_ID,
 } from './boot.ts';
+import { hasCuratedTransitGenerator } from './flavor.ts';
 import {
   applyRelaySpeedToRideS,
   createWebTransitCorridorContext,
@@ -450,13 +451,66 @@ describe('web-transit M4/M5 Relay Bridge, Option B Disembarkation & Live Timetab
     } as unknown as Document;
     expect(shouldCloseTransitOnEscape(escEv, stackedDoc, true)).toBe(false);
 
-    // CSS hygiene: zero !important, Clean View selectors, forced-colors Canvas/CanvasText/Highlight
+    // CSS hygiene: zero !important, 5-selector Clean View, mobile 600px clamp, tool-dock/live-presence yields, forced-colors
     expect(TRANSIT_V3_STYLE_ID).toBe('aw-transit-v3-styles');
     expect(TRANSIT_V3_CSS).not.toContain('!important');
     expect(TRANSIT_V3_CSS).toContain('html.aw-clean');
     expect(TRANSIT_V3_CSS).toContain('body.aw-clean');
+    expect(TRANSIT_V3_CSS).toContain('.aw-clean .aw-tr-v3-strip');
+    expect(TRANSIT_V3_CSS).toContain('body.aw-clean dialog.aw-transit-dialog');
+    expect(TRANSIT_V3_CSS).toContain('.aw-ui.aw-clean dialog.aw-transit-dialog');
+    expect(TRANSIT_V3_CSS).toContain('@media (max-width: 600px)');
+    expect(TRANSIT_V3_CSS).toContain(
+      ':where(body:has(.aw-p-tool-dock:not([hidden]))) dialog.aw-transit-dialog',
+    );
+    expect(TRANSIT_V3_CSS).toContain(
+      ':where(body:has(.aw-live-presence:not([hidden]))) dialog.aw-transit-dialog',
+    );
     expect(TRANSIT_V3_CSS).toContain('@media (forced-colors: active)');
     expect(TRANSIT_V3_CSS).toContain('CanvasText');
     expect(TRANSIT_V3_CSS).toContain('Highlight');
+
+    // v4: prototype-key safety + case-insensitive generator lookup + NaN bands + huge ts0 overflow wrap
+    expect(hasCuratedTransitGenerator('redwood-calderas-v1')).toBe(true);
+    expect(hasCuratedTransitGenerator('  Redwood-Calderas-V1  ')).toBe(true);
+    expect(hasCuratedTransitGenerator('toString')).toBe(false);
+    expect(hasCuratedTransitGenerator('constructor')).toBe(false);
+    expect(hasCuratedTransitGenerator('__proto__')).toBe(false);
+    expect(resolveWebTransitGeneratorFlavor({ generator: 'toString' }).corridorTitle).toBe(
+      'Tostring Corridor',
+    );
+    expect(
+      resolveWebTransitGeneratorFlavor({ generator: '  Redwood-Calderas-V1  ' }).corridorTitle,
+    ).toBe('Redwood Caldera Spine');
+    expect(
+      resolveWebTransitOptionBBandPairs({
+        ends: 'caps',
+        bands: Number.NaN,
+        generator: '  ONeill-Banded-V1  ',
+      }),
+    ).toBe(3);
+    expect(
+      resolveWebTransitOptionBBandPairs({
+        ends: 'caps',
+        bands: 1,
+        generator: 'oneill-banded-v1',
+      }),
+    ).toBe(0);
+    const hugeTs0Spec = {
+      ends: 'caps' as const,
+      bands: undefined as unknown as number,
+      circumferenceM: 20_480,
+      generator: 'oneill-banded-v1',
+    };
+    const hugeGlassPos: RingPos = {
+      ts0: 1e305,
+      s: 20_480 * (1.72 / 3),
+      u: 0,
+      h: 10,
+    };
+    const snappedHuge: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+    expect(isWebTransitPosOnOptionBWindow(hugeTs0Spec, hugeGlassPos)).toBe(true);
+    expect(snapTransitArrivalToSafeLandStrip(hugeTs0Spec, hugeGlassPos, snappedHuge)).toBe(true);
+    expect(isWebTransitPosOnOptionBWindow(hugeTs0Spec, snappedHuge)).toBe(false);
   });
 });
