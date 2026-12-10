@@ -262,3 +262,12 @@ describe('RepoSnapshot & O(N) import scanning', () => {
     );
   });
 });
+
+describe('run-check browser test serialization (#4620)', () => {
+  it('runs browser tests with --concurrency=1 after the Node DAG instead of overlapping --concurrency=2', () => {
+    const src = readFileSync(join(REPO_ROOT, 'tools/check/src/run-check.ts'), 'utf8');
+    expect(src).toContain("'--concurrency=1'");
+    expect(src).not.toContain("'--concurrency=2'");
+    expect(src).not.toContain('Promise.all([');
+  });
+});

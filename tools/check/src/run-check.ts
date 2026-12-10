@@ -2,8 +2,8 @@
 //
 // It does only what the change needs, as fast as possible:
 //   1. Repo checks (`tools/check/src/cli.ts`) using a shared file snapshot;
-//   2. Overlapped Turbo DAG: `typecheck`, `lint`, `test:node`, and `build` (`apps/web` Vite build
-//      + `apps/collector` Wrangler dry-run) for affected packages, overlapped with `test:browser`
+//   2. Turbo DAG (`typecheck`, `lint`, `test:node`, `build`) for affected packages, followed by
+//      serialized `test:browser` (`--concurrency=1`, #4620)
 //      for packages whose own files changed (using one shared Playwright Chromium server when
 //      available via `ARCWARD_BROWSER_WS_ENDPOINT`);
 //   3. Writes a SHA-bound `.git/arcward-check-receipt.json` on pass so `.githooks/pre-push` and
@@ -308,42 +308,38 @@ async function main() {
       : env;
     const coreScope = !base || rootChanged ? [] : ['--affected'];
 
-    if (runAllBrowser || !willRunBrowser) {
-      // Single overlapped Turbo DAG covering typecheck, lint, test:node, build, and (if runAllBrowser) test:browser.
-      const dagTasks = runAllBrowser ? [...coreTasks, 'test:browser'] : coreTasks;
-      const label = runAllBrowser
-        ? 'typecheck, lint, Node + Browser tests, and build'
-        : 'typecheck, lint, Node tests, and build';
-      const r = await runStreaming(
-        label,
+    // Phase 2a: run the Node DAG (typecheck, lint, test:node, build) first so heavy Vitest
+    // Node worker pools and Vite builds never CPU-starve Playwright browser Vite servers (#4620).
+    const mainLabel =
+      !base || rootChanged || all
+        ? 'typecheck, lint, Node tests, and build (all packages)'
+        : 'typecheck, lint, Node tests, and build (affected)';
+    const mainRes = await runStreaming(
+      mainLabel,
+      'pnpm',
+      [...turboPrefix, ...coreTasks, ...coreScope, ...quiet, `--concurrency=${dagConcurrency}`],
+      env,
+    );
+    ok = mainRes.ok && ok;
+    outputs.push(mainRes.output);
+
+    // Phase 2b: run browser tests strictly one package at a time (`--concurrency=1`) so
+    // `@arcward/render` and `@arcward/web` never contend on one Chromium GPU process (#4620).
+    if (willRunBrowser) {
+      const browserFilters = runAllBrowser
+        ? coreScope
+        : changedBrowserNames.map((n) => `--filter=${n}`);
+      const browserLabel = runAllBrowser
+        ? 'browser tests (all affected)'
+        : `browser tests (${changedBrowserNames.join(', ')})`;
+      const browserRes = await runStreaming(
+        browserLabel,
         'pnpm',
-        [...turboPrefix, ...dagTasks, ...coreScope, ...quiet, `--concurrency=${dagConcurrency}`],
+        [...turboPrefix, 'test:browser', ...browserFilters, ...quiet, '--concurrency=1'],
         turboEnv,
       );
-      ok = r.ok && ok;
-      outputs.push(r.output);
-    } else {
-      // Overlap the main DAG (typecheck + lint + test:node + build) with `test:browser`
-      // strictly for the packages whose own files (or global assets) changed.
-      const browserFilters = changedBrowserNames.map((n) => `--filter=${n}`);
-      const [mainRes, browserRes] = await Promise.all([
-        runStreaming(
-          rootChanged
-            ? 'typecheck, lint, Node tests, and build (all packages)'
-            : 'typecheck, lint, Node tests, and build (affected)',
-          'pnpm',
-          [...turboPrefix, ...coreTasks, ...coreScope, ...quiet, `--concurrency=${dagConcurrency}`],
-          env,
-        ),
-        runStreaming(
-          `browser tests (${changedBrowserNames.join(', ')})`,
-          'pnpm',
-          [...turboPrefix, 'test:browser', ...browserFilters, ...quiet, '--concurrency=2'],
-          turboEnv,
-        ),
-      ]);
-      ok = mainRes.ok && browserRes.ok && ok;
-      outputs.push(mainRes.output, browserRes.output);
+      ok = browserRes.ok && ok;
+      outputs.push(browserRes.output);
     }
   } finally {
     process.off('SIGINT', onSignal);
