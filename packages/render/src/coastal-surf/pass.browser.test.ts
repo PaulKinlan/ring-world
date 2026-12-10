@@ -5,6 +5,7 @@ import { debugRing } from '../debug/ring.ts';
 import { discoverPasses, enabledPasses } from '../frame/passes.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
+import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
 import createCoastalSurfPass, {
   COASTAL_SURF_PASS_ORDER,
   type CoastalSurfPass,
@@ -109,10 +110,16 @@ describe('CoastalSurfPass (WebGPU, ?flags=coastal-surf)', () => {
     r.setRing(ring);
     await r.start();
 
-    // 1. Active shoreline renders luminous breaking whitewater surf & sea-spray mist!
+    const adapter = await navigator.gpu?.requestAdapter();
+    const isSoftware = isSoftwareWebGpuAdapter(adapter);
+    const adapterHasF16 = Boolean(adapter?.features?.has('shader-f16'));
+
+    // 1. Active shoreline renders luminous breaking whitewater surf & sea-spray mist with shader-f16!
     const surfFrame = await captureFrame(r);
     expect(pass.lastDrawCalls).toBe(1);
     expect(pass.lastSkipReason).toBe('ok');
+    expect(pass.usingF16).toBe(adapterHasF16);
+    expect(pass.lastUsedF16).toBe(adapterHasF16);
     expect(pass.lastInstanceCount).toBeGreaterThanOrEqual(8);
     expect(sumRgb(surfFrame.rgba)).toBeGreaterThan(2_000);
 
@@ -145,6 +152,20 @@ describe('CoastalSurfPass (WebGPU, ?flags=coastal-surf)', () => {
     expect(pass.lastDrawCalls).toBe(1);
     expect(pass.lastSkipReason).toBe('ok');
     expect(sumRgb(landFrame.rgba)).toBeGreaterThan(1_000);
+
+    // 3b. Defaulted O'Neill Option B (`ends: 'caps', bands: undefined, generator: 'oneill-banded-v1'`)
+    //     normalizes to 3 pairs and excludes window strips with exact 0 px!
+    const oneillDefaulted: RingSpec = {
+      ...oneillBanded,
+      bands: undefined,
+      generator: 'oneill-banded-v1',
+    };
+    r.setRing(oneillDefaulted);
+    view.set({ ts0: Math.floor(windowS / TILE_BASE_M), s: windowS % TILE_BASE_M, u: -35 }, true);
+    const defWinFrame = await captureFrame(r);
+    expect(pass.lastDrawCalls).toBe(0);
+    expect(pass.lastInstanceCount).toBe(0);
+    expect(sumRgb(defWinFrame.rgba)).toBe(0);
 
     // 4. Fast-skips: high altitude, dry inland, vacuum.
     r.setRing(ring);
@@ -204,20 +225,23 @@ describe('CoastalSurfPass (WebGPU, ?flags=coastal-surf)', () => {
     r1080.setRing(ring);
     await r1080.start();
 
-    const adapter = await navigator.gpu?.requestAdapter();
-    const isSoftware = Boolean(adapter?.info?.isFallbackAdapter);
     const budget = await measureBudget(() => r1080.frame(), {
       rounds: 8,
       warmups: 2,
       pauseMs: 5,
     });
+    const budgetMs = isSoftware ? 80 : 12;
     console.info(
-      `[coastal-surf 1080p high] warm frame CPU=${budget.normalisedMs.toFixed(3)} ms, f16=${perfPass.useF16}, instances=${perfPass.lastInstanceCount}, cacheHit=${perfPass.lastCacheHit}, software=${isSoftware}`,
+      `[coastal-surf 1080p high] warm frame CPU=${budget.normalisedMs.toFixed(3)} ms (budget=${budgetMs} ms), f16=${perfPass.usingF16}, instances=${perfPass.lastInstanceCount}, cacheHit=${perfPass.lastCacheHit}, sw=${isSoftware}`,
     );
     expect(perfPass.lastDrawCalls).toBe(1);
     expect(perfPass.lastCacheHit).toBe(true);
-    if (!isSoftware) {
-      expect(budget.normalisedMs).toBeLessThan(50);
-    }
+    expect(perfPass.usingF16).toBe(adapterHasF16);
+    expect(perfPass.lastUsedF16).toBe(adapterHasF16);
+    expect(budget.normalisedMs).toBeLessThan(budgetMs);
+
+    perfPass.destroy();
+    expect(perfPass.usingF16).toBe(false);
+    expect(perfPass.lastUsedF16).toBe(false);
   });
 });

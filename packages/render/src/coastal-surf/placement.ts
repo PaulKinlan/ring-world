@@ -12,11 +12,12 @@ import {
   TILE_BASE_M,
 } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
-import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
+import { windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightRaw } from '../terrain/synthetic.ts';
 
 export const COASTAL_SURF_FLAG = 'coastal-surf';
 export const COASTAL_SURF_PASS_ORDER = PASS_ORDER.water + 4; // 284: after water (280), before sea-traffic (286) & shore-glow (290)
+export const COASTAL_SURF_HDR_CAP = 2.4;
 
 export const COASTAL_SURF_CELL_M = 48;
 export const COASTAL_SURF_GRID_RADIUS = 15; // 31x31 cells => +-720 m range
@@ -186,19 +187,59 @@ function sampleWorldHeight(
   return Number.isFinite(h) ? h : Number.NaN;
 }
 
-/** True when `worldS` lies inside (or on the glazing margin of) an O'Neill Option B window strip. */
+/**
+ * Returns the O'Neill Option B `(land + window)` band pair count for `ring` (`0` for open rings
+ * and Option A continuous land). Normalizes even (`bands: 6` -> 3), odd (`bands: 3` -> 3), and
+ * omitted/defaulted `bands` on `ends: 'caps'` + `generator: 'oneill-banded-v1'` (-> 3 pairs).
+ */
+export function coastalSurfOneillBandPairCount(
+  ring:
+    | Pick<RingSpec, 'ends' | 'bands' | 'generator'>
+    | { readonly ends?: unknown; readonly bands?: unknown; readonly generator?: unknown }
+    | null
+    | undefined,
+): number {
+  if (ring?.ends !== 'caps') return 0;
+  const pairs = windowBandPairCount(ring);
+  if (pairs > 0) return pairs;
+  const rawBands = 'bands' in ring ? ring.bands : undefined;
+  if (
+    ring.generator === 'oneill-banded-v1' &&
+    (rawBands === undefined || typeof rawBands !== 'number' || !Number.isFinite(rawBands))
+  ) {
+    return 3;
+  }
+  return 0;
+}
+
+/** True when `worldS` lies inside (or on the 1.5% glazing margin of) an O'Neill Option B window strip. */
 export function isInOneillWindowExclusion(
   ring: Readonly<RingSpec>,
   worldS: number,
   circumferenceM: number,
 ): boolean {
-  const pairs = windowBandPairCount(ring);
-  if (pairs <= 0 || !(circumferenceM > 0)) return false;
+  const pairs = coastalSurfOneillBandPairCount(ring);
+  if (pairs <= 0 || !(circumferenceM > 0) || !Number.isFinite(worldS)) return false;
   const sNorm = floorMod(worldS, circumferenceM) / circumferenceM;
-  if (isOneillWindowStrip(ring, sNorm)) return true;
-  // Also guard 1.5% strip margin so surf ribbons never overhang transparent glazing mullions.
   const phase = floorMod(sNorm * pairs, 1);
+  // phase >= 0.5 is Window Strip; +/- 1.5% margin guards glazing mullions cleanly.
   return phase >= 0.485 || phase <= 0.015;
+}
+
+/**
+ * Multi-tile `absS(pos)` O'Neill Option B window-exclusion check for any `RingPos`,
+ * consistent with `isInOneillWindowExclusion` across tile-seam wraps.
+ */
+export function isCoastalSurfPosInOneillWindow(
+  ring: Readonly<RingSpec> | null | undefined,
+  pos: RingPos | null | undefined,
+): boolean {
+  if (!ring || !pos) return false;
+  const C = ring.circumferenceM;
+  if (!Number.isFinite(C) || C <= 0) return false;
+  const sAbs = absS(pos);
+  if (!Number.isFinite(sAbs)) return false;
+  return isInOneillWindowExclusion(ring, sAbs, C);
 }
 
 function rebuildShorelineCache(
@@ -219,7 +260,7 @@ function rebuildShorelineCache(
   const seed32 = mixSeed32(ring.seed);
   const halfStepS = cellSizeS * 0.52;
   const halfStepU = cellSizeU * 0.52;
-  const hasOneillWindows = windowBandPairCount(ring) > 0;
+  const hasOneillWindows = coastalSurfOneillBandPairCount(ring) > 0;
 
   let count = 0;
 
@@ -335,7 +376,7 @@ function rebuildShorelineCache(
   scratch.cachedRing = ring;
   scratch.cachedRingSeed = typeof ring.seed === 'bigint' ? ring.seed : 0n;
   scratch.cachedRingCirc = C;
-  scratch.cachedRingBands = windowBandPairCount(ring);
+  scratch.cachedRingBands = coastalSurfOneillBandPairCount(ring);
   scratch.cachedSampler = sampler;
   scratch.cachedCenterCellS = centerCellS;
   scratch.cachedCenterCellU = centerCellU;
@@ -404,7 +445,7 @@ export function packCoastalSurfInto(
   const centerCellS = floorMod(Math.floor(camS / cellSizeS), cellCountS);
   const centerCellU = Math.floor(camU / COASTAL_SURF_CELL_M);
   const safeSampler = sampler ?? syntheticHeightRaw;
-  const bandPairs = windowBandPairCount(ring);
+  const bandPairs = coastalSurfOneillBandPairCount(ring);
   const ringSeed = typeof ring.seed === 'bigint' ? ring.seed : 0n;
 
   const isHit =

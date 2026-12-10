@@ -19,6 +19,7 @@ import { CYLINDER_MATH_WGSL } from '../wgsl/cylinder.ts';
 import coastalSurfBodyWgsl from './coastal-surf.wgsl?raw';
 import {
   COASTAL_SURF_FLAG,
+  COASTAL_SURF_HDR_CAP,
   COASTAL_SURF_INSTANCE_BYTES,
   COASTAL_SURF_PASS_ORDER,
   COASTAL_SURF_STORAGE_BYTES,
@@ -61,7 +62,12 @@ function safeDestroy(resource: { destroy(): void } | null | undefined): void {
 }
 
 export const flag = COASTAL_SURF_FLAG;
-export { COASTAL_SURF_PASS_ORDER };
+export { COASTAL_SURF_HDR_CAP, COASTAL_SURF_PASS_ORDER };
+
+export function deviceHasShaderF16(device: GPUDevice | null | undefined): boolean {
+  const features = device?.features;
+  return Boolean(features && typeof features.has === 'function' && features.has('shader-f16'));
+}
 
 /** Composes WGSL for `CoastalSurfPass`, enabling `shader-f16` packed varyings when supported. */
 export function composeCoastalSurfWgsl(useF16: boolean): string {
@@ -70,6 +76,7 @@ export function composeCoastalSurfWgsl(useF16: boolean): string {
 }
 
 export const COASTAL_SURF_SHADER_WGSL = composeCoastalSurfWgsl(false);
+export const COASTAL_SURF_SHADER_F16_WGSL = composeCoastalSurfWgsl(true);
 
 export interface CoastalSurfPassOptions {
   readonly reducedMotion?: boolean;
@@ -120,6 +127,7 @@ export class CoastalSurfPass implements RenderPass {
   lastAnchorCount = 0;
   lastCoalesced = false;
   lastCacheHit = false;
+  lastUsedF16 = false;
   lastSkipReason: CoastalSurfSkipReason = 'uninitialized';
 
   constructor(opts: CoastalSurfPassOptions = {}) {
@@ -144,6 +152,10 @@ export class CoastalSurfPass implements RenderPass {
     return this.#useF16;
   }
 
+  get usingF16(): boolean {
+    return this.#useF16;
+  }
+
   setActive(active: boolean): void {
     this.#active = Boolean(active);
   }
@@ -165,10 +177,10 @@ export class CoastalSurfPass implements RenderPass {
     this.destroy();
     const token = ++this.#initToken;
     this.#ring = ring;
-    const useF16 = Boolean(device.features?.has?.('shader-f16'));
+    const useF16 = deviceHasShaderF16(device);
 
     const module = device.createShaderModule({
-      label: 'coastal-surf',
+      label: useF16 ? 'coastal-surf-f16' : 'coastal-surf',
       code: composeCoastalSurfWgsl(useF16),
     });
     const layout = device.createBindGroupLayout({
@@ -258,12 +270,13 @@ export class CoastalSurfPass implements RenderPass {
     this.lastAnchorCount = 0;
     this.lastCoalesced = false;
     this.lastCacheHit = false;
+    this.lastUsedF16 = false;
 
     const device = this.#device;
     const pipeline = this.#pipeline;
     const uniformBuffer = this.#uniformBuffer;
     const storageBuffer = this.#storageBuffer;
-    const ring = this.#ring;
+    const ring = ctx?.ring ?? this.#ring;
     if (
       !device ||
       !pipeline ||
@@ -316,6 +329,13 @@ export class CoastalSurfPass implements RenderPass {
       return;
     }
 
+    const shared = (ctx as HifiFrameContext).sharedColorPass;
+    const canCoalesce = Boolean(shared?.encoder && shared.hasDepth);
+    if (!canCoalesce && typeof ctx.encoder.beginRenderPass !== 'function') {
+      this.lastSkipReason = 'uninitialized';
+      return;
+    }
+
     device.queue.writeBuffer(uniformBuffer, 0, this.#scratch.uniforms);
     device.queue.writeBuffer(
       storageBuffer,
@@ -340,8 +360,7 @@ export class CoastalSurfPass implements RenderPass {
       this.#boundFrameUniforms = ctx.frameUniforms;
     }
 
-    const shared = (ctx as HifiFrameContext).sharedColorPass;
-    if (shared?.encoder && shared.hasDepth) {
+    if (canCoalesce && shared?.encoder) {
       applySharedColorViewport(shared.encoder, targetW, targetH, ctx.width, ctx.height);
       shared.encoder.setPipeline(pipeline);
       shared.encoder.setBindGroup(0, this.#bindGroup);
@@ -349,12 +368,8 @@ export class CoastalSurfPass implements RenderPass {
       this.lastDrawCalls = 1;
       this.lastInstanceCount = packed.instanceCount;
       this.lastCoalesced = true;
+      this.lastUsedF16 = this.#useF16;
       this.lastSkipReason = 'ok';
-      return;
-    }
-
-    if (typeof ctx.encoder.beginRenderPass !== 'function') {
-      this.lastSkipReason = 'uninitialized';
       return;
     }
 
@@ -378,6 +393,7 @@ export class CoastalSurfPass implements RenderPass {
 
     this.lastDrawCalls = 1;
     this.lastInstanceCount = packed.instanceCount;
+    this.lastUsedF16 = this.#useF16;
     this.lastSkipReason = 'ok';
   }
 
@@ -401,11 +417,17 @@ export class CoastalSurfPass implements RenderPass {
     this.lastAnchorCount = 0;
     this.lastCoalesced = false;
     this.lastCacheHit = false;
+    this.lastUsedF16 = false;
     this.lastSkipReason = 'uninitialized';
     safeDestroy(uniformBuffer);
     safeDestroy(storageBuffer);
   }
 }
 
-const createCoastalSurfPass: RenderPassFactory = () => new CoastalSurfPass();
+export function createCoastalSurfPass(opts?: CoastalSurfPassOptions): CoastalSurfPass {
+  return new CoastalSurfPass(opts);
+}
+
+const _factoryCheck: RenderPassFactory = createCoastalSurfPass;
+void _factoryCheck;
 export default createCoastalSurfPass;
