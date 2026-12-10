@@ -395,4 +395,58 @@ describe('schema-check and loader hardening (#1977)', () => {
     expect(loadContent(null as never).ringClasses).toEqual([]);
     expect(validateContent(null as never).length).toBeGreaterThan(0);
   });
+
+  it('guards invalid regex patterns, non-serialisable enums, cyclic values, Windows paths, and malformed entries', () => {
+    // Invalid pattern reports an issue instead of throwing SyntaxError.
+    const badPat = checkSchema('abc', { type: 'string', pattern: '[' });
+    expect(badPat).toHaveLength(1);
+    expect(badPat[0]).toContain('invalid schema pattern');
+
+    // Non-JSON-serialisable enum (BigInt) formats safely instead of throwing TypeError.
+    const bigEnum = checkSchema('x', { enum: [1n as unknown] });
+    expect(bigEnum).toHaveLength(1);
+    expect(bigEnum[0]).toContain('is not one of');
+
+    // Cyclic object & array values report a cycle issue instead of stack overflow; DAG-shared refs pass.
+    const cyclicObj: Record<string, unknown> = {};
+    cyclicObj.self = cyclicObj;
+    const recObjSchema: Schema = { type: 'object', additionalProperties: { $ref: '#/$defs/node' } };
+    recObjSchema.$defs = { node: recObjSchema };
+    expect(checkSchema(cyclicObj, recObjSchema).some((e) => e.includes('cyclic value'))).toBe(true);
+
+    const cyclicArr: unknown[] = [];
+    cyclicArr.push(cyclicArr);
+    const recArrSchema: Schema = { type: 'array', items: { $ref: '#/$defs/arr' } };
+    recArrSchema.$defs = { arr: recArrSchema };
+    expect(checkSchema(cyclicArr, recArrSchema).some((e) => e.includes('cyclic value'))).toBe(true);
+
+    const sharedLeaf = { leaf: 1 };
+    const dagSchema: Schema = {
+      type: 'object',
+      properties: {
+        a: { type: 'object', properties: { leaf: { type: 'number' } } },
+        b: { type: 'object', properties: { leaf: { type: 'number' } } },
+      },
+    };
+    expect(checkSchema({ a: sharedLeaf, b: sharedLeaf }, dagSchema)).toEqual([]);
+
+    // Windows backslash paths match file names cleanly and malformed entries/issues do not crash.
+    const winLoaded = loadContent({
+      ringClasses: Object.fromEntries(
+        Object.entries(real.ringClasses).map(([k, v]) => [k.replace(/\//g, '\\'), v]),
+      ),
+      starClasses: real.starClasses,
+      materials: real.materials,
+      provinceStyles: real.provinceStyles,
+    });
+    expect(validateContent(winLoaded)).toEqual([]);
+
+    const malformed = {
+      ...winLoaded,
+      materials: undefined as unknown as typeof winLoaded.materials,
+      files: { ...winLoaded.files, materials: [null as never] },
+    };
+    expect(formatIssues(validateContent(malformed))).toContain('malformed loaded entry');
+    expect(formatIssues(null as never)).toBe('');
+  });
 });

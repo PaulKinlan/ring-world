@@ -123,7 +123,8 @@ export function loadContent(modules: ContentModules): LoadedContent {
 }
 
 function baseName(file: string): string {
-  return (file.split('/').pop() ?? file).replace(/\.json$/, '');
+  if (typeof file !== 'string') return '';
+  return (file.split(/[/\\]/).pop() ?? file).replace(/\.json$/, '');
 }
 
 function rel(a: number, b: number): number {
@@ -162,8 +163,13 @@ export function validateContent(content: LoadedContent): ContentIssue[] {
       add(folder, `missing loaded entries for ${folder}`);
       continue;
     }
-    for (const { file, data } of entries) {
-      for (const m of checkSchema(data, SCHEMAS[folder])) add(file, m);
+    for (const entry of entries) {
+      if (!entry || typeof entry !== 'object') {
+        add(folder, `malformed loaded entry in ${folder}`);
+        continue;
+      }
+      const file = typeof entry.file === 'string' ? entry.file : folder;
+      for (const m of checkSchema(entry.data, SCHEMAS[folder])) add(file, m);
     }
   }
   if (issues.length > 0) return issues; // Later rules assume well-formed records.
@@ -184,8 +190,8 @@ export function validateContent(content: LoadedContent): ContentIssue[] {
   }
 
   // 3. Ring classes.
-  const materialKeys = new Set(content.materials.map((m) => m.key));
-  const starClassIds = new Set(content.starClasses.map((s) => s.id));
+  const materialKeys = new Set(content.files.materials.map((m) => m.data.key));
+  const starClassIds = new Set(content.files.starClasses.map((s) => s.data.id));
   for (const { file, data: rc } of content.files.ringClasses) {
     for (const k of ['radiusM', 'widthM', 'gravityG', 'rimWallHeightM'] as const) {
       if (!rangeOk(rc[k])) add(file, `${k} is [min, max] but min > max`);
@@ -303,5 +309,9 @@ export function validateContent(content: LoadedContent): ContentIssue[] {
 
 /** Formats issues as one readable block, for thrown errors and CI logs. */
 export function formatIssues(issues: readonly ContentIssue[]): string {
-  return issues.map((i) => `${i.file}: ${i.message}`).join('\n');
+  if (!Array.isArray(issues)) return '';
+  return issues
+    .filter((i): i is ContentIssue => Boolean(i && typeof i === 'object'))
+    .map((i) => `${i.file}: ${i.message}`)
+    .join('\n');
 }

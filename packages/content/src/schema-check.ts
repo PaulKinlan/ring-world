@@ -66,6 +66,24 @@ export function assertSupported(schema: unknown, path = '#', seen = new Set<unkn
   }
 }
 
+const PATTERN_CACHE = new Map<string, RegExp | null>();
+const MAX_PATTERN_CACHE = 256;
+
+function compilePattern(pattern: unknown): RegExp | null {
+  if (typeof pattern !== 'string') return null;
+  const cached = PATTERN_CACHE.get(pattern);
+  if (cached !== undefined) return cached;
+  let re: RegExp | null;
+  try {
+    re = new RegExp(pattern);
+  } catch {
+    re = null;
+  }
+  if (PATTERN_CACHE.size >= MAX_PATTERN_CACHE) PATTERN_CACHE.clear();
+  PATTERN_CACHE.set(pattern, re);
+  return re;
+}
+
 function safeFormatValue(value: unknown): string {
   try {
     const out = JSON.stringify(value);
@@ -82,6 +100,7 @@ export function checkSchema(
   root: Schema = schema,
   path = '',
   seenRefs?: ReadonlySet<string>,
+  seenValues?: Set<object>,
 ): string[] {
   if (!schema || typeof schema !== 'object' || Array.isArray(schema)) {
     return [];
@@ -99,36 +118,57 @@ export function checkSchema(
     if (!target) return [`${path || '/'}: schema $ref ${ref} not found`];
     const nextSeen = new Set(seenRefs);
     nextSeen.add(ref);
-    return checkSchema(value, target, root, path, nextSeen);
+    return checkSchema(value, target, root, path, nextSeen, seenValues);
   }
   const at = path || '/';
   const errors: string[] = [];
-  if (schema.enum && !schema.enum.includes(value)) {
-    errors.push(`${at}: ${safeFormatValue(value)} is not one of ${JSON.stringify(schema.enum)}`);
+  if (Array.isArray(schema.enum) && !schema.enum.includes(value)) {
+    errors.push(`${at}: ${safeFormatValue(value)} is not one of ${safeFormatValue(schema.enum)}`);
   }
   switch (schema.type) {
     case 'object': {
       if (typeof value !== 'object' || value === null || Array.isArray(value)) {
         return [...errors, `${at}: expected an object`];
       }
-      const obj = value as Record<string, unknown>;
-      for (const key of schema.required ?? []) {
-        if (!Object.hasOwn(obj, key)) errors.push(`${at}: missing required property "${key}"`);
+      const activeValues = seenValues ?? new Set<object>();
+      if (activeValues.has(value)) {
+        return [...errors, `${at}: cyclic value`];
       }
-      for (const [key, v] of Object.entries(obj)) {
-        const sub =
-          schema.properties && Object.hasOwn(schema.properties, key)
-            ? schema.properties[key]
-            : undefined;
-        if (sub) errors.push(...checkSchema(v, sub, root, `${path}/${key}`));
-        else if (schema.additionalProperties === false) {
-          errors.push(`${at}: unknown property "${key}"`);
-        } else if (
-          typeof schema.additionalProperties === 'object' &&
-          schema.additionalProperties !== null
-        ) {
-          errors.push(...checkSchema(v, schema.additionalProperties, root, `${path}/${key}`));
+      activeValues.add(value);
+      try {
+        const obj = value as Record<string, unknown>;
+        if (Array.isArray(schema.required)) {
+          for (const key of schema.required) {
+            if (!Object.hasOwn(obj, key)) errors.push(`${at}: missing required property "${key}"`);
+          }
         }
+        for (const [key, v] of Object.entries(obj)) {
+          const sub =
+            schema.properties && Object.hasOwn(schema.properties, key)
+              ? schema.properties[key]
+              : undefined;
+          if (sub) {
+            errors.push(...checkSchema(v, sub, root, `${path}/${key}`, undefined, activeValues));
+          } else if (schema.additionalProperties === false) {
+            errors.push(`${at}: unknown property "${key}"`);
+          } else if (
+            typeof schema.additionalProperties === 'object' &&
+            schema.additionalProperties !== null
+          ) {
+            errors.push(
+              ...checkSchema(
+                v,
+                schema.additionalProperties,
+                root,
+                `${path}/${key}`,
+                undefined,
+                activeValues,
+              ),
+            );
+          }
+        }
+      } finally {
+        activeValues.delete(value);
       }
       break;
     }
@@ -141,9 +181,20 @@ export function checkSchema(
         errors.push(`${at}: expected at most ${schema.maxItems} items, got ${value.length}`);
       }
       if (schema.items) {
-        const items = schema.items;
-        for (let i = 0; i < value.length; i++) {
-          errors.push(...checkSchema(value[i], items, root, `${path}/${i}`));
+        const activeValues = seenValues ?? new Set<object>();
+        if (activeValues.has(value)) {
+          return [...errors, `${at}: cyclic value`];
+        }
+        activeValues.add(value);
+        try {
+          const items = schema.items;
+          for (let i = 0; i < value.length; i++) {
+            errors.push(
+              ...checkSchema(value[i], items, root, `${path}/${i}`, undefined, activeValues),
+            );
+          }
+        } finally {
+          activeValues.delete(value);
         }
       }
       break;
@@ -172,8 +223,13 @@ export function checkSchema(
       if (schema.minLength !== undefined && value.length < schema.minLength) {
         errors.push(`${at}: expected at least ${schema.minLength} characters`);
       }
-      if (schema.pattern !== undefined && !new RegExp(schema.pattern).test(value)) {
-        errors.push(`${at}: "${value}" does not match ${schema.pattern}`);
+      if (schema.pattern !== undefined) {
+        const re = compilePattern(schema.pattern);
+        if (!re) {
+          errors.push(`${at}: invalid schema pattern ${safeFormatValue(schema.pattern)}`);
+        } else if (!re.test(value)) {
+          errors.push(`${at}: "${value}" does not match ${schema.pattern}`);
+        }
       }
       break;
     }
