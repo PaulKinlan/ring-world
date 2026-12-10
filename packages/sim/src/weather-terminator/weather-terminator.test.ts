@@ -9,7 +9,16 @@ import { stepWorld } from '../core/sim.ts';
 import { discoverSystems } from '../core/systems.ts';
 import { input } from '../core/test-fixtures.ts';
 import { createWorld, setRing, teleport } from '../core/world.ts';
-import { createTerminatorMicroclimateSample, evaluateTerminatorMicroclimateInto } from './field.ts';
+import {
+  createTerminatorMicroclimateSample,
+  evaluateTerminatorMicroclimateInto,
+  evaluateTerminatorMicroclimateIntoTs,
+} from './field.ts';
+import {
+  isTerminatorPosInOptionBWindow,
+  isTerminatorRingVacuumOrWrecked,
+  resolveTerminatorOptionBBandPairs,
+} from './option-b.ts';
 import {
   getTerminatorWeatherState,
   setTerminatorWeatherClimateProvider,
@@ -627,5 +636,123 @@ describe('terminator-microclimate PR 1/2 — system discovery, flag dormancy & m
     setRing(cacheW, baseSpec, { ts0: 10, s: 12, u: 1e160, h: 10 }, [0, 0]);
     stepTerminatorWeather(cacheW);
     expect(providerCalls).toBe(4);
+  });
+
+  it("enforces defaulted O'Neill Option B glass-bay surface condensation suppression and vacuum/wrecked honesty with exact WASM/TS parity", () => {
+    const base = ringSpecFromName('island-three-terminator', { ringClass: 'small' }).spec;
+    const oneillDefaulted: RingSpec = {
+      ...cloneSpec(base),
+      ends: 'caps',
+      bands: undefined,
+      circumferenceM: 20_480,
+      radiusM: 3_259,
+      widthM: 32_000,
+      condition: 'weathered',
+      generator: 'oneill-banded-v1',
+    };
+    expect(resolveTerminatorOptionBBandPairs(base)).toBe(0);
+    expect(resolveTerminatorOptionBBandPairs({ ...oneillDefaulted, bands: 1 })).toBe(0);
+    expect(resolveTerminatorOptionBBandPairs({ ...oneillDefaulted, bands: 6 })).toBe(3);
+    expect(resolveTerminatorOptionBBandPairs({ ...oneillDefaulted, bands: 3 })).toBe(3);
+    expect(resolveTerminatorOptionBBandPairs(oneillDefaulted)).toBe(3);
+    expect(resolveTerminatorOptionBBandPairs({ ...oneillDefaulted, bands: Number.NaN })).toBe(3);
+
+    const C = oneillDefaulted.circumferenceM;
+    const glassAbsS = C * (0.72 / 3);
+    const landAbsS = C * (0.25 / 3);
+    const glassPos = { ts0: Math.floor(glassAbsS / 64), s: glassAbsS % 64, u: 0, h: 12 };
+    const landPos = { ts0: Math.floor(landAbsS / 64), s: landAbsS % 64, u: 0, h: 12 };
+    const hugeTs0GlassPos = { ts0: (C / 64) * 1e12 + glassPos.ts0, s: glassPos.s, u: 0, h: 12 };
+
+    expect(isTerminatorPosInOptionBWindow(oneillDefaulted, glassPos)).toBe(true);
+    expect(isTerminatorPosInOptionBWindow(oneillDefaulted, hugeTs0GlassPos)).toBe(true);
+    expect(isTerminatorPosInOptionBWindow(oneillDefaulted, landPos)).toBe(false);
+    expect(
+      isTerminatorPosInOptionBWindow(oneillDefaulted, { ts0: Number.NaN, s: 0, u: 0, h: 0 }),
+    ).toBe(false);
+
+    // At dawn over a defaulted Option B glass bay, ground mist & dew glint are suppressed to 0
+    // while interior phase & wind gusts stay intact, matching pure-TS reference identically.
+    const glassDawnT = timeForDayFraction(oneillDefaulted, glassAbsS, 0.25);
+    const landDawnT = timeForDayFraction(oneillDefaulted, landAbsS, 0.25);
+    const dampOpts = { wetness: 0.8, tempC: 12 };
+
+    const glassWasm = evaluateTerminatorMicroclimateInto(
+      oneillDefaulted,
+      glassAbsS,
+      0,
+      12,
+      2,
+      glassDawnT,
+      dampOpts,
+      createTerminatorMicroclimateSample(),
+    );
+    const glassTs = evaluateTerminatorMicroclimateIntoTs(
+      oneillDefaulted,
+      glassAbsS,
+      0,
+      12,
+      2,
+      glassDawnT,
+      dampOpts,
+      createTerminatorMicroclimateSample(),
+    );
+    const landWasm = evaluateTerminatorMicroclimateInto(
+      oneillDefaulted,
+      landAbsS,
+      0,
+      12,
+      2,
+      landDawnT,
+      dampOpts,
+      createTerminatorMicroclimateSample(),
+    );
+
+    expect(glassWasm.phase).toBe('dawn');
+    expect(glassWasm.mistDensity).toBe(0);
+    expect(glassWasm.mistHeightM).toBe(0);
+    expect(glassWasm.dewGlint).toBe(0);
+    expect(glassWasm.gustMps).toBeGreaterThan(0);
+    expect(glassTs.phase).toBe('dawn');
+    expect(glassTs.mistDensity).toBe(0);
+    expect(glassTs.dewGlint).toBe(0);
+    expect(glassWasm.gustMps).toBeCloseTo(glassTs.gustMps, 5);
+
+    expect(landWasm.phase).toBe('dawn');
+    expect(landWasm.mistDensity).toBeGreaterThan(0.2);
+    expect(landWasm.dewGlint).toBeGreaterThan(0.2);
+
+    // Airless near-vacuum (density < 0.08) and wrecked hulks report exact zero in both WASM & TS.
+    const thinVac = { ...cloneSpec(base), atmosphere: { ...base.atmosphere, density: 0.04 } };
+    const wrecked = { ...cloneSpec(base), condition: 'wrecked' as const };
+    expect(isTerminatorRingVacuumOrWrecked(base)).toBe(false);
+    expect(isTerminatorRingVacuumOrWrecked(thinVac)).toBe(true);
+    expect(isTerminatorRingVacuumOrWrecked(wrecked)).toBe(true);
+    const baseDawnT = timeForDayFraction(base, 1_000, 0.25);
+    for (const deadSpec of [thinVac, wrecked]) {
+      const wRes = evaluateTerminatorMicroclimateInto(
+        deadSpec,
+        1_000,
+        0,
+        10,
+        2,
+        baseDawnT,
+        dampOpts,
+      );
+      const tRes = evaluateTerminatorMicroclimateIntoTs(
+        deadSpec,
+        1_000,
+        0,
+        10,
+        2,
+        baseDawnT,
+        dampOpts,
+      );
+      expect(wRes.phase).toBe('none');
+      expect(wRes.mistDensity).toBe(0);
+      expect(wRes.gustMps).toBe(0);
+      expect(tRes.phase).toBe('none');
+      expect(tRes.gustMps).toBe(0);
+    }
   });
 });

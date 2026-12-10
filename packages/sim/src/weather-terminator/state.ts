@@ -239,7 +239,10 @@ export function stepTerminatorWeather(world: World): void {
       try {
         const ctx = sharedRingContext(ring);
         climateInto(ctx, sNorm, uNorm, rt.climate);
-        const groundH = defaultGroundForRing(ring).heightAt(pos.ts0, pos.s, pos.u);
+        const groundTs0 = Math.floor(absSM / TILE_BASE_M);
+        const groundS = absSM - groundTs0 * TILE_BASE_M;
+        const safeU = uNorm * (W * 0.5);
+        const groundH = defaultGroundForRing(ring).heightAt(groundTs0, groundS, safeU);
         rt.surfaceH = Number.isFinite(groundH) ? groundH : 0;
       } catch {
         setFallbackClimate();
@@ -254,7 +257,8 @@ export function stepTerminatorWeather(world: World): void {
     rt.hasClimate = true;
   }
 
-  const sampleH = world.view?.mode === 'walk' ? pos.h - EYE_HEIGHT_M : pos.h;
+  const rawSampleH = world.view?.mode === 'walk' ? pos.h - EYE_HEIGHT_M : pos.h;
+  const sampleH = Number.isFinite(rawSampleH) ? rawSampleH : pos.h;
   const rawAglM = sampleH - rt.surfaceH;
   const aglM = Number.isFinite(rawAglM) ? Math.max(0, rawAglM) : 0;
 

@@ -1,6 +1,13 @@
 // Public exports for packages/sim/src/weather-terminator (#1495, #2049).
 export { createTerminatorMicroclimateSample, evaluateTerminatorMicroclimateInto } from './field.ts';
 export {
+  isTerminatorPosInOptionBWindow,
+  isTerminatorRingVacuumOrWrecked,
+  isTerminatorWindowStripS,
+  resolveTerminatorOptionBBandPairs,
+  TERMINATOR_ONEILL_WINDOW_MARGIN_FRAC,
+} from './option-b.ts';
+export {
   getTerminatorWeatherState,
   setTerminatorWeatherClimateProvider,
   stepTerminatorWeather,
