@@ -1,6 +1,7 @@
 // W3C WebMCP tool implementations for `?flags=webmcp` (Lens 4 Phase 1B).
 // Enforces rate limits, closed schemas, human pause/take-over sovereignty, and real sim physics.
 import {
+  fromAbsS,
   type PathKeyframe,
   PROTOCOL_VERSION,
   type RingEnds,
@@ -771,9 +772,13 @@ export function createWebMcpTools(rt: WebMcpToolsRuntime): WebMcpToolBundle {
             const targetU = readFiniteNumber(safeArgs, 'targetU');
             if (targetS !== undefined && targetU !== undefined) {
               const origin = synced.world.view.pos;
+              const circumferenceM = synced.spec.circumferenceM;
               target = {
                 kind: 'pos',
-                pos: { ts0: origin.ts0, s: targetS, u: targetU, h: origin.h },
+                pos:
+                  Number.isFinite(circumferenceM) && circumferenceM > 0
+                    ? fromAbsS(targetS, circumferenceM, targetU, origin.h)
+                    : { ts0: 0, s: targetS, u: targetU, h: origin.h },
               };
             } else {
               const bearingDeg = readFiniteNumber(safeArgs, 'bearingDeg');

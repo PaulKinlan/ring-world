@@ -501,6 +501,25 @@ body:has(.aw-ui.aw-clean) .aw-fa-host {
     color: CanvasText;
     border-color: CanvasText;
   }
+  .aw-fa-title,
+  .aw-fa-sub,
+  .aw-fa-section-label,
+  .aw-fa-circuit-readout,
+  .aw-fa-corridor-layout,
+  .aw-fa-guard-text,
+  .aw-fa-guard-text[data-guard-state="steering"],
+  .aw-fa-envelope-meta,
+  .aw-fa-envelope-detail,
+  .aw-fa-envelope-detail[data-warn="true"],
+  .aw-fa-hint,
+  .aw-fa-status {
+    color: CanvasText;
+  }
+  .aw-fa-kbd {
+    background: ButtonFace;
+    color: ButtonText;
+    border: 1px solid ButtonText;
+  }
   .aw-fa-pill,
   .aw-fa-pill:hover,
   .aw-fa-pill[data-active="true"],
@@ -518,6 +537,9 @@ body:has(.aw-ui.aw-clean) .aw-fa-host {
     color: ButtonText;
     border-color: ButtonText;
   }
+  .aw-fa-btn-desc {
+    color: ButtonText;
+  }
   .aw-fa-btn[aria-pressed="true"],
   .aw-fa-btn[aria-pressed="true"]:hover,
   .aw-fa-chip[aria-pressed="true"],
@@ -528,8 +550,12 @@ body:has(.aw-ui.aw-clean) .aw-fa-host {
     color: HighlightText;
     border-color: Highlight;
   }
+  .aw-fa-btn[aria-pressed="true"] .aw-fa-btn-desc {
+    color: HighlightText;
+  }
   .aw-fa-chip:disabled,
-  .aw-fa-btn:disabled {
+  .aw-fa-btn:disabled,
+  .aw-fa-copy-btn:disabled {
     background: ButtonFace;
     color: GrayText;
     border-color: GrayText;
@@ -537,6 +563,7 @@ body:has(.aw-ui.aw-clean) .aw-fa-host {
   .aw-fa-pill:focus-visible,
   .aw-fa-btn:focus-visible,
   .aw-fa-chip:focus-visible,
+  .aw-fa-copy-btn:focus-visible,
   .aw-fa-quick-off:focus-visible,
   .aw-fa-switch:focus-visible,
   .aw-fa-close:focus-visible {
@@ -570,14 +597,31 @@ function releaseStyles(doc: Document): void {
 }
 
 function hasOtherOpenDialog(doc: Document | undefined, self: HTMLDialogElement | null): boolean {
-  if (!doc || typeof doc.querySelectorAll !== 'function') return false;
-  try {
-    const dialogs = doc.querySelectorAll('dialog[open]');
-    for (let i = 0; i < dialogs.length; i++) {
-      if (dialogs[i] !== self) return true;
+  if (!doc) return false;
+  if (typeof doc.querySelectorAll === 'function') {
+    try {
+      const modals = doc.querySelectorAll('dialog[open], [aria-modal="true"]:not([hidden])');
+      for (let i = 0; i < modals.length; i++) {
+        if (modals[i] !== self) return true;
+      }
+      return false;
+    } catch {
+      // Fall through to querySelector for minimal fake DOM implementations.
     }
-  } catch {
-    // Ignore non-standard fake DOM querySelectorAll implementations.
+  }
+  if (typeof doc.querySelector === 'function') {
+    try {
+      const dlg = doc.querySelector('dialog[open]');
+      if (dlg != null && dlg !== self) return true;
+    } catch {
+      // Ignore non-standard fake DOM querySelector errors.
+    }
+    try {
+      const aria = doc.querySelector('[aria-modal="true"]:not([hidden])');
+      if (aria != null && aria !== self) return true;
+    } catch {
+      // Ignore non-standard fake DOM querySelector errors.
+    }
   }
   return false;
 }
@@ -1169,46 +1213,72 @@ export function attachFlightAutopilot(
           dialogEl.setAttribute('open', '');
         }
       } else {
+        open = false;
         if (typeof dialogEl.close === 'function' && dialogEl.open) {
           dialogEl.close();
         } else {
           dialogEl.removeAttribute('open');
         }
-        pillBtn?.focus?.();
+        if (!isCleanViewActive(doc)) pillBtn?.focus?.();
       }
     }
   };
 
   // Event handlers
   const onDialogClick = (e: MouseEvent): void => {
-    if (e.target === dialogEl) setOpen(false);
+    if (e.target !== dialogEl || !dialogEl) return;
+    if (
+      typeof dialogEl.getBoundingClientRect === 'function' &&
+      typeof e.clientX === 'number' &&
+      typeof e.clientY === 'number' &&
+      (e.clientX !== 0 || e.clientY !== 0)
+    ) {
+      const rect = dialogEl.getBoundingClientRect();
+      if (
+        rect.width > 0 &&
+        rect.height > 0 &&
+        e.clientX >= rect.left &&
+        e.clientX <= rect.right &&
+        e.clientY >= rect.top &&
+        e.clientY <= rect.bottom
+      ) {
+        return;
+      }
+    }
+    setOpen(false);
   };
   const onDialogCancel = (e: Event): void => {
     e.preventDefault();
     setOpen(false);
   };
+  const onDialogClose = (): void => {
+    if (stopped || !open) return;
+    open = false;
+    pillBtn?.setAttribute('aria-expanded', 'false');
+    if (!isCleanViewActive(doc)) pillBtn?.focus?.();
+  };
 
   const onKeyDown = (e: KeyboardEvent): void => {
     if (stopped) return;
-    if (e.code === 'Escape') {
+    if (isEditableKeyTarget(e, doc)) return;
+    if (e.key === 'Escape' || e.code === 'Escape') {
       if (e.defaultPrevented || e.repeat || e.isComposing || e.keyCode === 229) return;
+      if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+      if (isCleanViewActive(doc) || hasOtherOpenDialog(doc, dialogEl)) return;
       if (open) {
-        if (hasOtherOpenDialog(doc, dialogEl)) return;
         e.preventDefault();
         e.stopPropagation();
         setOpen(false);
         return;
       }
       if (session.preset !== 'off') {
-        if (hasOtherOpenDialog(doc, dialogEl)) return;
         e.preventDefault();
         e.stopPropagation();
         disengage('escape');
         return;
       }
+      return;
     }
-
-    if (isEditableKeyTarget(e, doc)) return;
 
     if (shouldToggleFlightAutopilotKey(e)) {
       if (isCleanViewActive(doc)) return;
@@ -1575,6 +1645,7 @@ export function attachFlightAutopilot(
     );
     dialog.addEventListener('click', onDialogClick);
     dialog.addEventListener('cancel', onDialogCancel);
+    dialog.addEventListener('close', onDialogClose);
 
     doc.body.append(host, dialog);
     hostEl = host;
@@ -1699,6 +1770,7 @@ export function attachFlightAutopilot(
       if (dialogEl) {
         dialogEl.removeEventListener('click', onDialogClick);
         dialogEl.removeEventListener('cancel', onDialogCancel);
+        dialogEl.removeEventListener('close', onDialogClose);
         if (typeof dialogEl.close === 'function' && dialogEl.open) {
           dialogEl.close();
         }

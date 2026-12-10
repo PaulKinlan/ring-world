@@ -9,6 +9,19 @@ export const CRAFT_ONEILL_INTERIOR_CEILING_FRAC = 0.85;
 /** Default open-ring altitude ceiling bridging smoothly into M6 System Space handoff, metres. */
 export const CRAFT_ORBITAL_HANDOFF_MAX_ALT_M = 50_000;
 
+/** Smooth Personal Ship summon hover-settle clearance above ground/water when mounting from foot, metres. */
+export const SHIP_SUMMON_CLEARANCE_M = 4.5;
+
+/** Automatic atmospheric terrain-clearance floor for Personal Ship cruise (inactive when descending or in vacuum), metres. */
+export const SHIP_CRUISE_CLEARANCE_FLOOR_M = 6.0;
+
+/** Minimum safety clearance floor maintained over O'Neill Option B glass bays during non-descending cruise, metres. */
+export const CRAFT_OPTION_B_WINDOW_FLOOR_FLYCYCLE_M = 3.5;
+export const CRAFT_OPTION_B_WINDOW_FLOOR_SHIP_M = 12.0;
+
+/** Gentle comfort-bounded lateral acceleration guiding hands-off craft off O'Neill Option B glass bays, m/s^2. */
+export const CRAFT_OPTION_B_WINDOW_NUDGE_ACCEL_MPS2 = 14.0;
+
 /** Valid ring-gravity clamp bounds for variable-G craft load scaling (`0.2g..2.5g`). */
 export const CRAFT_MIN_GRAVITY_G = 0.2;
 export const CRAFT_MAX_GRAVITY_G = 2.5;
@@ -60,6 +73,20 @@ export interface CraftLandingZoneAdvice {
   readonly safeTouchdownPos: RingPos;
 }
 
+/** Zero-allocation output for `evaluateCraftCruiseSafetyInto`. */
+export interface CraftCruiseSafetySample {
+  /** Active terrain/glass-bay clearance floor above support (metres), or `0` when inactive. */
+  clearanceFloorM: number;
+  /** Smooth upward terrain/glass-bay clearance assist acceleration (m/s^2, `>= 0`). */
+  climbAssistMps2: number;
+  /** Gentle circumferential avoidance acceleration toward nearest Option B Land Strip (m/s^2). */
+  windowAvoidanceAccelS: number;
+  /** Hard interior altitude clamp (`0.85 * R` on O'Neill cylinders, `Infinity` on open rings). */
+  ceilingClampH: number;
+  /** True when the craft currently sits over an O'Neill Option B transparent window bay. */
+  overOptionBWindow: boolean;
+}
+
 const OPTION_B_WINDOW_MARGIN = 0.04;
 const INV_TILE_BASE = 1 / TILE_BASE_M;
 
@@ -73,14 +100,18 @@ function smoothstep01(t: number): number {
 }
 
 /**
- * Normalizes O'Neill Option B land/window pair count (`3` for both even `bands: 6` and odd
- * `bands: 3`), returning `0` on open Ringworlds and unbanded Option A cylinders.
+ * Normalizes O'Neill Option B land/window pair count (`3` for even `bands: 6`, odd `bands: 3`,
+ * and defaulted/omitted `bands` on `generator === 'oneill-banded-v1'`), returning `0` on open
+ * Ringworlds and unbanded Option A cylinders.
  */
 export function resolveCraftOptionBBandPairs(
-  ring: Pick<RingSpec, 'ends' | 'bands'> | null | undefined,
+  ring: (Pick<RingSpec, 'ends' | 'bands'> & { generator?: string }) | null | undefined,
 ): number {
   if (ring?.ends !== 'caps') return 0;
   const raw = ring.bands;
+  if (raw === undefined) {
+    return ring.generator === 'oneill-banded-v1' ? 3 : 0;
+  }
   if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 2) return 0;
   const n = Math.floor(raw);
   return n % 2 === 0 ? Math.min(12, Math.floor(n / 2)) : Math.min(12, n);
@@ -91,7 +122,10 @@ export function resolveCraftOptionBBandPairs(
  * `p < 0.04` retaining-wall seam margin). Strictly `false` on open rings and Option A cylinders.
  */
 export function isCraftPosOverOptionBWindow(
-  ring: Pick<RingSpec, 'circumferenceM' | 'ends' | 'bands'> | null | undefined,
+  ring:
+    | (Pick<RingSpec, 'circumferenceM' | 'ends' | 'bands'> & { generator?: string })
+    | null
+    | undefined,
   pos: Readonly<RingPos>,
   margin = OPTION_B_WINDOW_MARGIN,
 ): boolean {
@@ -203,7 +237,10 @@ export function evaluateCraftFlightEnvelopeInto(
  * signed shortest circumferential nudge (`lateralNudgeSM`) + safe Land Strip touchdown `RingPos`.
  */
 export function evaluateCraftLandingZone(
-  ring: Pick<RingSpec, 'circumferenceM' | 'radiusM' | 'ends' | 'bands'> | null | undefined,
+  ring:
+    | (Pick<RingSpec, 'circumferenceM' | 'radiusM' | 'ends' | 'bands'> & { generator?: string })
+    | null
+    | undefined,
   pos: Readonly<RingPos>,
   outSafeTouchdownPos?: RingPos,
 ): CraftLandingZoneAdvice {
@@ -286,4 +323,122 @@ export function evaluateCraftLandingZone(
     lateralNudgeSM,
     safeTouchdownPos: safeTarget,
   };
+}
+
+/** Allocates one reusable `CraftCruiseSafetySample` struct for zero-alloc hot-path ticks. */
+export function createCraftCruiseSafetySample(): CraftCruiseSafetySample {
+  return {
+    clearanceFloorM: 0,
+    climbAssistMps2: 0,
+    windowAvoidanceAccelS: 0,
+    ceilingClampH: Number.POSITIVE_INFINITY,
+    overOptionBWindow: false,
+  };
+}
+
+/**
+ * Zero-allocation mounted craft cruise safety solver:
+ * - Computes automatic atmospheric terrain-clearance lift for `ship` over rising hills/ridges
+ *   (strictly skipped when `descending` is true or in vacuum `rho <= 0.05` so landings and
+ *   ballistic arcs stay 100% pure).
+ * - Enforces O'Neill Option B (`3L+3W`) glass-bay safety floor & gentle hands-off Land Strip
+ *   guidance, plus closed-cylinder `<= 0.85 * R` interior ceiling.
+ */
+export function evaluateCraftCruiseSafetyInto(
+  ring:
+    | (Pick<
+        RingSpec,
+        | 'atmosphere'
+        | 'gravityG'
+        | 'rimWallHeightM'
+        | 'radiusM'
+        | 'circumferenceM'
+        | 'ends'
+        | 'bands'
+      > & { generator?: string })
+    | null
+    | undefined,
+  pos: Readonly<RingPos>,
+  velS: number,
+  velU: number,
+  velH: number,
+  tier: 'flycycle' | 'ship',
+  supportH: number,
+  aheadSupportH: number,
+  descending: boolean,
+  hasManualHoriz: boolean,
+  out: CraftCruiseSafetySample,
+): void {
+  out.clearanceFloorM = 0;
+  out.climbAssistMps2 = 0;
+  out.windowAvoidanceAccelS = 0;
+  out.ceilingClampH = Number.POSITIVE_INFINITY;
+  out.overOptionBWindow = false;
+  if (!ring) return;
+
+  const safeH = Number.isFinite(pos.h) ? pos.h : 0;
+  const safeSupH = Number.isFinite(supportH) ? supportH : 0;
+  const safeAheadH = Number.isFinite(aheadSupportH) ? Math.max(safeSupH, aheadSupportH) : safeSupH;
+  const safeVelH = Number.isFinite(velH) ? velH : 0;
+
+  const isOneill = ring.ends === 'caps';
+  if (isOneill && Number.isFinite(ring.radiusM) && ring.radiusM > 0) {
+    out.ceilingClampH = ring.radiusM * CRAFT_ONEILL_INTERIOR_CEILING_FRAC;
+  }
+
+  const pairs = resolveCraftOptionBBandPairs(ring);
+  const C = ring.circumferenceM;
+  const overWindow =
+    pairs > 0 && Number.isFinite(C) && C > 0 && isCraftPosOverOptionBWindow(ring, pos);
+  out.overOptionBWindow = overWindow;
+
+  const rho = airDensityAt(ring, safeH);
+  let floorM = 0;
+  if (!descending) {
+    if (tier === 'ship' && rho > 0.05) {
+      floorM = SHIP_CRUISE_CLEARANCE_FLOOR_M;
+    }
+    if (overWindow) {
+      const winFloor =
+        tier === 'ship'
+          ? CRAFT_OPTION_B_WINDOW_FLOOR_SHIP_M
+          : CRAFT_OPTION_B_WINDOW_FLOOR_FLYCYCLE_M;
+      if (winFloor > floorM) floorM = winFloor;
+    }
+  }
+  out.clearanceFloorM = floorM;
+
+  if (floorM > 0) {
+    const targetH = Math.min(out.ceilingClampH, safeAheadH + floorM);
+    const deficitM = targetH - safeH;
+    if (deficitM > 0) {
+      // Smooth critically damped spring-damper lift: crisp clearance without launching skyward.
+      const omega = tier === 'ship' ? 3.2 : 4.5;
+      const rawAssist = omega * omega * deficitM - 2 * omega * Math.min(safeVelH, 12);
+      const maxAssist = tier === 'ship' ? 42 : 28;
+      out.climbAssistMps2 = clamp(rawAssist, 0, maxAssist);
+    }
+  }
+
+  // Gentle hands-off lateral guidance back toward the nearest Land Strip over Option B glass bays.
+  if (overWindow && !hasManualHoriz && pairs > 0 && Number.isFinite(C) && C > 0) {
+    const wrapped = floorMod(pos.ts0 * TILE_BASE_M + pos.s, C);
+    const scaled = (wrapped / C) * pairs;
+    const pairIdx = Math.floor(scaled);
+    const phase = scaled - pairIdx;
+    const targetPair = phase > 0.75 ? (pairIdx + 1) % pairs : pairIdx;
+    const safeAbsS = floorMod(((targetPair + 0.25) / pairs) * C, C);
+    const halfC = C * 0.5;
+    const nudgeS = floorMod(safeAbsS - wrapped + halfC, C) - halfC;
+    const hSpd = Math.hypot(Number.isFinite(velS) ? velS : 0, Number.isFinite(velU) ? velU : 0);
+    if (Math.abs(nudgeS) > 1 && hSpd < 45) {
+      const desiredVelS = Math.sign(nudgeS) * Math.min(18, Math.abs(nudgeS) * 0.25);
+      const safeVelS = Number.isFinite(velS) ? velS : 0;
+      out.windowAvoidanceAccelS = clamp(
+        (desiredVelS - safeVelS) * 1.4,
+        -CRAFT_OPTION_B_WINDOW_NUDGE_ACCEL_MPS2,
+        CRAFT_OPTION_B_WINDOW_NUDGE_ACCEL_MPS2,
+      );
+    }
+  }
 }

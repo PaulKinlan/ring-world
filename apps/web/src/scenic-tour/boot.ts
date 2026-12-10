@@ -89,7 +89,9 @@ export function isSharedWorldPath(pathname: string | null | undefined): boolean 
   return pathname === '/w' || pathname.startsWith('/w/');
 }
 
-function isCleanViewActive(doc: Document | undefined): boolean {
+const NO_ACTIVE_DOC = {} as Document;
+
+export function isScenicCleanViewActive(doc: Document | undefined): boolean {
   if (!doc) return false;
   try {
     if (doc.documentElement?.classList?.contains?.('aw-clean')) return true;
@@ -104,6 +106,8 @@ function isCleanViewActive(doc: Document | undefined): boolean {
     return false;
   }
 }
+
+const isCleanViewActive = isScenicCleanViewActive;
 
 function hasOpenModalOrAriaDialog(doc: Document | undefined): boolean {
   if (!doc) return false;
@@ -131,10 +135,13 @@ function isEditableRoleElement(target: EventTarget | null | undefined): boolean 
 }
 
 function isAnyEditableTarget(e: KeyboardEvent, doc?: Document): boolean {
-  if (isEditableKeyTarget(e.target) || isEditableRoleElement(e.target)) return true;
+  if (isEditableKeyTarget(e.target, NO_ACTIVE_DOC) || isEditableRoleElement(e.target)) return true;
   try {
     const composed = typeof e.composedPath === 'function' ? e.composedPath()[0] : undefined;
-    if (composed && (isEditableKeyTarget(composed) || isEditableRoleElement(composed))) {
+    if (
+      composed &&
+      (isEditableKeyTarget(composed, NO_ACTIVE_DOC) || isEditableRoleElement(composed))
+    ) {
       return true;
     }
   } catch {
@@ -142,7 +149,10 @@ function isAnyEditableTarget(e: KeyboardEvent, doc?: Document): boolean {
   }
   try {
     const activeEl = doc?.activeElement;
-    if (activeEl && (isEditableKeyTarget(activeEl) || isEditableRoleElement(activeEl))) {
+    if (
+      activeEl &&
+      (isEditableKeyTarget(activeEl, NO_ACTIVE_DOC) || isEditableRoleElement(activeEl))
+    ) {
       return true;
     }
   } catch {
@@ -162,7 +172,7 @@ export function shouldToggleScenicTourKey(e: KeyboardEvent, doc?: Document): boo
 
 export function isPlayerTakeoverKey(e: KeyboardEvent): boolean {
   if (e.isComposing || e.keyCode === 229 || e.altKey || e.ctrlKey || e.metaKey) return false;
-  if (isEditableKeyTarget(e.target) || isEditableRoleElement(e.target)) return false;
+  if (isEditableKeyTarget(e.target, NO_ACTIVE_DOC) || isEditableRoleElement(e.target)) return false;
   return TAKEOVER_CODES.has(e.code);
 }
 
@@ -218,7 +228,8 @@ body:where(:has(.aw-toast.aw-show):has(.aw-p-audio-captions:not([hidden]) .aw-ca
 }
 html.aw-clean .aw-st-root,
 body.aw-clean .aw-st-root,
-body:has(.aw-ui.aw-clean) .aw-st-root {
+body:has(.aw-ui.aw-clean) .aw-st-root,
+.aw-ui.aw-clean .aw-st-root {
   display: none;
 }
 .aw-st-bar,
@@ -385,20 +396,20 @@ body:has(.aw-ui.aw-clean) .aw-st-root {
   .aw-st-alt,
   .aw-st-sub {
     forced-color-adjust: auto;
-    border: 1px solid ButtonBorder;
+    border: 1px solid CanvasText;
     background: Canvas;
     color: CanvasText;
   }
   .aw-st-pill,
-  .aw-st-pill:hover,
+  .aw-st-pill:hover:not(:disabled),
   .aw-st-btn,
-  .aw-st-btn:hover,
+  .aw-st-btn:hover:not(:disabled),
   .aw-st-copy-btn,
-  .aw-st-copy-btn:hover,
+  .aw-st-copy-btn:hover:not(:disabled),
   .aw-st-pace-btn,
-  .aw-st-pace-btn:hover,
+  .aw-st-pace-btn:hover:not(:disabled),
   .aw-st-alt-btn,
-  .aw-st-alt-btn:hover {
+  .aw-st-alt-btn:hover:not(:disabled) {
     forced-color-adjust: auto;
     border: 1px solid ButtonText;
     background: ButtonFace;
@@ -418,13 +429,13 @@ body:has(.aw-ui.aw-clean) .aw-st-root {
     opacity: 1;
   }
   .aw-st-btn[aria-pressed="true"],
-  .aw-st-btn[aria-pressed="true"]:hover,
+  .aw-st-btn[aria-pressed="true"]:hover:not(:disabled),
   .aw-st-btn[aria-pressed="true"]:focus-visible,
   .aw-st-pace-btn[aria-pressed="true"],
-  .aw-st-pace-btn[aria-pressed="true"]:hover,
+  .aw-st-pace-btn[aria-pressed="true"]:hover:not(:disabled),
   .aw-st-pace-btn[aria-pressed="true"]:focus-visible,
   .aw-st-alt-btn[aria-pressed="true"],
-  .aw-st-alt-btn[aria-pressed="true"]:hover,
+  .aw-st-alt-btn[aria-pressed="true"]:hover:not(:disabled),
   .aw-st-alt-btn[aria-pressed="true"]:focus-visible {
     background: Highlight;
     color: HighlightText;

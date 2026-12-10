@@ -106,25 +106,36 @@ function decodeBase64(b64: string): Uint8Array<ArrayBuffer> {
 
 function instantiateKernel<TExports extends { readonly mem: WebAssembly.Memory }>(
   b64: string,
-): KernelViews<TExports> {
-  const bytes = decodeBase64(b64);
-  const module = new WebAssembly.Module(bytes);
-  const instance = new WebAssembly.Instance(module);
-  const exports = instance.exports as unknown as TExports;
-  const buf = exports.mem.buffer;
-  return {
-    module,
-    exports,
-    countsI32: new Int32Array(buf, 0, OFF_COUNTS_I32 + 2),
-    entriesF64: new Float64Array(buf, OFF_ENTRIES, MAX_CHUNK * 16),
-    fCosF64: new Float64Array(buf, OFF_FOLIAGE_COS, MAX_CHUNK * 8),
-    fSinF64: new Float64Array(buf, OFF_FOLIAGE_SIN, MAX_CHUNK * 8),
-    scalarsF64: new Float64Array(buf, OFF_SCALARS, MAX_CHUNK * 5),
-    outPosF32: new Float32Array(buf, OFF_OUT_POS, MAX_OUT_VERTS * 3),
-    outNormF32: new Float32Array(buf, OFF_OUT_NORM, MAX_OUT_VERTS * 3),
-    outAttrF32: new Float32Array(buf, OFF_OUT_ATTR, MAX_OUT_VERTS * 2),
-    outIdxU32: new Uint32Array(buf, OFF_OUT_IDX, MAX_OUT_INDICES),
-  };
+): KernelViews<TExports> | null {
+  if (
+    typeof WebAssembly === 'undefined' ||
+    typeof WebAssembly.Module !== 'function' ||
+    typeof WebAssembly.Instance !== 'function'
+  ) {
+    return null;
+  }
+  try {
+    const bytes = decodeBase64(b64);
+    const module = new WebAssembly.Module(bytes);
+    const instance = new WebAssembly.Instance(module);
+    const exports = instance.exports as unknown as TExports;
+    const buf = exports.mem.buffer;
+    return {
+      module,
+      exports,
+      countsI32: new Int32Array(buf, 0, OFF_COUNTS_I32 + 2),
+      entriesF64: new Float64Array(buf, OFF_ENTRIES, MAX_CHUNK * 16),
+      fCosF64: new Float64Array(buf, OFF_FOLIAGE_COS, MAX_CHUNK * 8),
+      fSinF64: new Float64Array(buf, OFF_FOLIAGE_SIN, MAX_CHUNK * 8),
+      scalarsF64: new Float64Array(buf, OFF_SCALARS, MAX_CHUNK * 5),
+      outPosF32: new Float32Array(buf, OFF_OUT_POS, MAX_OUT_VERTS * 3),
+      outNormF32: new Float32Array(buf, OFF_OUT_NORM, MAX_OUT_VERTS * 3),
+      outAttrF32: new Float32Array(buf, OFF_OUT_ATTR, MAX_OUT_VERTS * 2),
+      outIdxU32: new Uint32Array(buf, OFF_OUT_IDX, MAX_OUT_INDICES),
+    };
+  } catch {
+    return null;
+  }
 }
 
 function getRuntimeState(): ShapesRuntimeState | null {
@@ -133,7 +144,15 @@ function getRuntimeState(): ShapesRuntimeState | null {
     initialized = true;
     try {
       const shapes = instantiateKernel<ShapesExports>(SHAPES_KERNEL_WASM_B64);
+      if (!shapes) {
+        stateCache = null;
+        return null;
+      }
       const frond = instantiateKernel<FrondExports>(FROND_KERNEL_WASM_B64);
+      if (!frond) {
+        stateCache = null;
+        return null;
+      }
       const sBuf = shapes.exports.mem.buffer;
       stateCache = {
         shapes,
