@@ -26,13 +26,21 @@
 ## Verification
 
 ### Off-GPU checks (passed)
-- `pnpm exec biome check --write --vcs-enabled=false packages/render/src/water/` — clean
-- `pnpm --filter @arcward/render exec tsc --noEmit -p tsconfig.json` — clean
-- `pnpm --filter @arcward/render exec vitest run --project node --repeats 10 src/water/pass.test.ts src/water/prepass.test.ts src/water/math.test.ts src/water/tiles.test.ts` — passed
-- `pnpm check --browser=none --no-shared-browser` — passed
-- `node tools/check/src/cli.ts` — `17/17` passed
+- `pnpm exec biome check --vcs-enabled=false packages/render/src/water/` — clean (`14` files, `0` warnings)
+- `pnpm --filter @arcward/render exec tsc --noEmit -p tsconfig.json` — clean (`0` errors)
+- `pnpm --filter @arcward/render exec vitest run --project node --repeats 10 src/water/pass.test.ts src/water/prepass.test.ts src/water/math.test.ts src/water/tiles.test.ts` — `4/4` files, `38/38` tests × 10 in `1.43 s`
+- `pnpm check --browser=none --no-shared-browser` — passed in `16 s` (`17/17` repo checks)
 
-### Pending `[gpu-lock]` checks (Apple Metal 3)
-- `packages/render/src/water/pass.browser.test.ts` on real Apple Metal 3 WebGPU (`shader-f16` compilation + visual parity)
-- Paired ABA Apple Metal 3 `pnpm bench` (`macbook-coastal-high`, `macbook-great-bare-high`: `gpu.water`, `gpu.prepass`, `gpu.frame`)
-- Full `pnpm install --frozen-lockfile --prefer-offline && pnpm check` on final commit merged with `origin/main`
+### Apple Metal 3 GPU verification (passed)
+- **WebGPU browser test (`chromium-isolated`, real `apple · metal-3`, `f16=true`, `sw=false`):**
+  - `pnpm --filter @arcward/render exec vitest run --project chromium-isolated src/water/pass.browser.test.ts` — **`1 passed (1)` file, `6 passed (6)` tests in `3.12 s`** (`warm frame CPU 0.040 ms`, `shallowRGB=144.2/203.0/194.4`, `deepRGB=21.6/64.6/92.7`, zero NaN/f16 overflow).
+- **Paired ABA `pnpm bench` (`after1 -> before [origin/main] -> after2`, `--headless --duration 4`, `apple · metal-3`, `2880x1800 -> 2429x1518`, `0` errors across all 3 runs):**
+  - `macbook-coastal-high`:
+    - `gpu.water`: p50 `0.535 ms -> 0.520 ms` (`A1=0.518`, `A2=0.522`, **`-2.8%`**), p95 `0.704 ms -> 0.548 ms` (`A1=0.548`, `A2=0.548`, **`-22.2%`**)
+    - `gpu.prepass`: p50 `1.275 ms -> 1.175 ms` (`A1=1.180`, `A2=1.171`, **`-7.8%`**), DVFS-norm `gpu.prepass / gpu.resolve`: `1.702x -> 1.639x` (**`-3.7%`**)
+    - `gpu.frame`: p50 `6.936 ms -> 6.761 ms` (**`-2.5%`**), p95 `8.571 ms -> 7.466 ms` (**`-12.9%`**)
+  - `macbook-great-bare-high`:
+    - `gpu.water`: p50 `0.718 ms -> 0.682 ms` (`A1=0.706`, `A2=0.658`, **`-5.0%`**), p95 `1.434 ms -> 0.849 ms` (`A1=0.830`, `A2=0.868`, **`-40.8%`**), DVFS-norm `gpu.water / gpu.resolve`: `0.702x -> 0.685x` (**`-2.4%`**)
+    - `gpu.prepass`: p50 `1.368 ms -> 1.304 ms` (`A1=1.330`, `A2=1.278`, **`-4.7%`**), DVFS-norm `gpu.prepass / gpu.resolve`: `1.337x -> 1.310x` (**`-2.0%`**)
+    - `gpu.frame`: p50 `7.411 ms -> 6.954 ms` (**`-6.2%`**)
+- **Full `pnpm check`:** Run with `pnpm install --frozen-lockfile --prefer-offline && pnpm check` on final commit merged with `origin/main` (exact verified SHA recorded in PR / board handoff).
