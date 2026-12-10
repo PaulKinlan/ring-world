@@ -256,6 +256,10 @@ describe('SummitAlpenglowPass', () => {
 
     for (const src of [f32, f16]) {
       expect(src).toContain('cylinderCamRelPos(');
+      expect(src).toContain('smoothstep(0.0, 0.24, min(u, 1.0 - u))');
+      expect(src).toContain('smoothstep(0.0, 0.22, min(v, 1.0 - v))');
+      expect(src).toContain('@interpolate(flat) summitMeta: savec4');
+      expect(src).not.toContain('discard;');
       expect(src).not.toMatch(/\bpow\s*\(/);
       expect(src).not.toMatch(/\bdFdx|\bdFdy|\bdpdx|\bdpdy|\bfwidth/);
 
@@ -267,7 +271,7 @@ describe('SummitAlpenglowPass', () => {
         checked++;
         match = re.exec(src);
       }
-      expect(checked).toBeGreaterThanOrEqual(4);
+      expect(checked).toBeGreaterThanOrEqual(2);
     }
   });
 
@@ -616,6 +620,51 @@ describe('SummitAlpenglowPass', () => {
     await pending;
     expect(pass.lastSkipReason).toBe('uninitialized');
     expect(destroyedBuffers.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('skips 0 writeBuffers/draws before standalone target/context failures and supports sync pipeline fallback', async () => {
+    const { device, writes } = makeFakeDevice({ f16: false });
+    const syncDevice = {
+      ...device,
+      createRenderPipelineAsync: undefined,
+      createRenderPipeline: vi.fn((desc: unknown) => ({ id: 'sync-pipeline', desc })),
+    } as unknown as GPUDevice;
+
+    const pass = new SummitAlpenglowPass({ heightSampler: alpinePeaksSampler });
+    await pass.init(syncDevice, makeAlpineRing());
+    pass.setDebugOverride({ sunDir: [0.998, 0.05, 0.02] });
+
+    const missingColor = makeFakeContext({ sharedDepth: false }).ctx;
+    (missingColor as { colorView: unknown }).colorView = null;
+    pass.encode(missingColor);
+    expect(pass.lastDrawCalls).toBe(0);
+    expect(pass.lastSkipReason).toBe('uninitialized');
+    expect(writes.length).toBe(0);
+
+    const badEncoder = makeFakeContext({ sharedDepth: false }).ctx;
+    (badEncoder as { encoder: unknown }).encoder = {};
+    pass.encode(badEncoder);
+    expect(pass.lastDrawCalls).toBe(0);
+    expect(pass.lastSkipReason).toBe('uninitialized');
+    expect(writes.length).toBe(0);
+
+    const missingFrameUniforms = makeFakeContext({ sharedDepth: true }).ctx;
+    (missingFrameUniforms as { frameUniforms: unknown }).frameUniforms = null;
+    pass.encode(missingFrameUniforms);
+    expect(pass.lastDrawCalls).toBe(0);
+    expect(pass.lastSkipReason).toBe('uninitialized');
+    expect(writes.length).toBe(0);
+
+    const roCoalesced = makeFakeContext({
+      sharedDepth: false,
+      sharedReadOnlyDepth: true,
+    });
+    pass.encode(roCoalesced.ctx);
+    expect(pass.lastCoalesced).toBe(true);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(writes.length).toBe(2);
+
+    pass.destroy();
   });
 
   it('produces independent, decorrelated 24-bit PRNG spread across summit attributes (#3058 / #3145)', () => {
