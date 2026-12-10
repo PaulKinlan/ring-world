@@ -382,6 +382,34 @@ describe('flag-hub v2 browser UI (#3598)', () => {
     expect(activeCtrl.open).toBe(true);
     ariaModal.remove();
 
+    // v4 Mobile 390×844 clamp: dialog, search bar & touch targets stay strictly on-screen with 0 px overflow.
+    const toolDockFixture = document.createElement('section');
+    toolDockFixture.className = 'aw-panel aw-p-tool-dock';
+    const toastFixture = document.createElement('div');
+    toastFixture.className = 'aw-toast aw-show';
+    document.body.append(toolDockFixture, toastFixture);
+    await page.viewport(390, 844);
+    const dlgRect390 = (dialog as HTMLElement).getBoundingClientRect();
+    const searchRect390 = (
+      document.querySelector('.aw-flaghub-search') as HTMLElement
+    ).getBoundingClientRect();
+    const inputRect390 = (
+      document.querySelector('.aw-flaghub-search-input') as HTMLElement
+    ).getBoundingClientRect();
+    const copyBtnRect390 = (
+      document.querySelector('.aw-flaghub-copy-url') as HTMLElement
+    ).getBoundingClientRect();
+    expect(dlgRect390.left).toBeGreaterThanOrEqual(0);
+    expect(dlgRect390.right).toBeLessThanOrEqual(390.5);
+    expect(dlgRect390.width).toBeGreaterThan(340);
+    expect(dlgRect390.bottom).toBeLessThanOrEqual(844.5);
+    expect(searchRect390.right).toBeLessThanOrEqual(dlgRect390.right + 0.5);
+    expect(inputRect390.right).toBeLessThanOrEqual(searchRect390.right + 0.5);
+    expect(copyBtnRect390.height).toBeGreaterThanOrEqual(36);
+    toolDockFixture.remove();
+    toastFixture.remove();
+    await page.viewport(1440, 900);
+
     // Clean View (`html.aw-clean` and `body.aw-clean`) hides dialog and blocks capture Escape.
     document.documentElement.classList.add('aw-clean');
     const cleanEsc = new KeyboardEvent('keydown', { code: 'Escape', cancelable: true });
