@@ -41,9 +41,11 @@ const SUN: V3 = [1.5, 1.36, 1.12];
 const SKY_TOP: V3 = [0.32, 0.45, 0.68];
 const SKY_HORIZON: V3 = [0.78, 0.8, 0.82];
 
-function norm(v: V3): V3 {
+const DEFAULT_ALBEDO: V3 = [0.42, 0.37, 0.31];
+
+function norm(v: V3, fallback: V3 = [0, 1, 0]): V3 {
   const l = Math.hypot(v[0], v[1], v[2]);
-  return [v[0] / l, v[1] / l, v[2] / l];
+  return l > 0 && Number.isFinite(l) ? [v[0] / l, v[1] / l, v[2] / l] : fallback;
 }
 function crossV(a: V3, b: V3): V3 {
   return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
@@ -206,22 +208,51 @@ function boundsOf(scene: readonly Placed[]): { min: V3; max: V3 } {
 
 /** Renders a scene to RGBA bytes. */
 export function render(scene: readonly Placed[], opt: ViewOptions): Uint8Array {
+  if (!Array.isArray(scene)) throw new RangeError('render: scene must be an array');
+  if (!opt || typeof opt !== 'object' || Array.isArray(opt)) {
+    throw new RangeError('render: options must be an object');
+  }
+  if (
+    !Number.isInteger(opt.width) ||
+    opt.width <= 0 ||
+    !Number.isInteger(opt.height) ||
+    opt.height <= 0
+  ) {
+    throw new RangeError(`render: invalid image dimensions ${opt.width}x${opt.height}`);
+  }
   const ss = opt.supersample ?? 3;
+  if (!Number.isInteger(ss) || ss <= 0 || ss > 8) {
+    throw new RangeError(`render: supersample must be an integer in 1..8, got ${ss}`);
+  }
   const W = opt.width * ss;
   const H = opt.height * ss;
   const { min, max } = boundsOf(scene);
-  const centre: V3 = [(min[0] + max[0]) / 2, (min[1] + max[1]) * 0.45, (min[2] + max[2]) / 2];
-  const radius = Math.hypot(max[0] - min[0], max[1] - min[1], max[2] - min[2]) / 2;
+  const hasGeometry =
+    Number.isFinite(min[0]) &&
+    Number.isFinite(max[0]) &&
+    Number.isFinite(min[1]) &&
+    Number.isFinite(max[1]) &&
+    Number.isFinite(min[2]) &&
+    Number.isFinite(max[2]);
+  const centre: V3 = hasGeometry
+    ? [(min[0] + max[0]) / 2, (min[1] + max[1]) * 0.45, (min[2] + max[2]) / 2]
+    : [0, 0, 0];
+  const rawRadius = hasGeometry
+    ? Math.hypot(max[0] - min[0], max[1] - min[1], max[2] - min[2]) / 2
+    : 4;
+  const radius = rawRadius > 1e-3 && Number.isFinite(rawRadius) ? rawRadius : 4;
   const fov = (32 * Math.PI) / 180;
-  const dist = (radius / Math.sin(fov / 2)) * (opt.zoom ?? 0.95);
-  const dir: V3 = [
-    Math.cos(opt.elevation) * Math.sin(opt.azimuth),
-    Math.sin(opt.elevation),
-    Math.cos(opt.elevation) * Math.cos(opt.azimuth),
-  ];
+  const zoom =
+    typeof opt.zoom === 'number' && Number.isFinite(opt.zoom) && opt.zoom > 0 ? opt.zoom : 0.95;
+  const dist = (radius / Math.sin(fov / 2)) * zoom;
+  const az = Number.isFinite(opt.azimuth) ? opt.azimuth : 0;
+  const el = Number.isFinite(opt.elevation)
+    ? Math.max(-Math.PI * 0.495, Math.min(Math.PI * 0.495, opt.elevation))
+    : 0.3;
+  const dir: V3 = [Math.cos(el) * Math.sin(az), Math.sin(el), Math.cos(el) * Math.cos(az)];
   const eye: V3 = [centre[0] + dir[0] * dist, centre[1] + dir[1] * dist, centre[2] + dir[2] * dist];
-  const fwd = norm([-dir[0], -dir[1], -dir[2]]);
-  const right = norm(crossV(fwd, [0, 1, 0]));
+  const fwd = norm([-dir[0], -dir[1], -dir[2]], [0, 0, -1]);
+  const right = norm(crossV(fwd, [0, 1, 0]), [1, 0, 0]);
   const up = crossV(right, fwd);
   const cam: Camera = { eye, right, up, fwd, focal: H / 2 / Math.tan(fov / 2) };
   const tris = gather(scene, Math.max(radius * 4, 30));
@@ -288,7 +319,12 @@ export function render(scene: readonly Placed[], opt: ViewOptions): Uint8Array {
       ];
       const p = mix(tri.p);
       const n = norm(mix(tri.n));
-      let albedo = tri.mat < 0 ? GROUND : (ALBEDO[tri.mat] as V3);
+      let albedo =
+        tri.mat < 0
+          ? GROUND
+          : Object.hasOwn(ALBEDO, tri.mat)
+            ? (ALBEDO[tri.mat] as V3)
+            : DEFAULT_ALBEDO;
       if (tri.mat < 0) {
         // A little ground variation so the floor is not flat colour.
         const v = 0.9 + 0.1 * Math.sin(p[0] * 1.7) * Math.sin(p[2] * 1.3);
@@ -355,6 +391,25 @@ export function render(scene: readonly Placed[], opt: ViewOptions): Uint8Array {
 
 /** Places images side by side with a gap. */
 export function sheet(images: readonly Uint8Array[], w: number, h: number, cols: number, gap = 6) {
+  if (!Array.isArray(images) || images.length === 0) {
+    throw new RangeError('sheet: images must be a non-empty array');
+  }
+  if (!Number.isInteger(w) || w <= 0 || !Number.isInteger(h) || h <= 0) {
+    throw new RangeError(`sheet: invalid cell dimensions ${w}x${h}`);
+  }
+  if (!Number.isInteger(cols) || cols <= 0) {
+    throw new RangeError(`sheet: cols must be a positive integer, got ${cols}`);
+  }
+  if (!Number.isInteger(gap) || gap < 0) {
+    throw new RangeError(`sheet: gap must be a non-negative integer, got ${gap}`);
+  }
+  const expectedBytes = w * h * 4;
+  for (let i = 0; i < images.length; i++) {
+    const img = images[i];
+    if (!(img instanceof Uint8Array) || img.length < expectedBytes) {
+      throw new RangeError(`sheet: image ${i} is shorter than ${expectedBytes} RGBA bytes`);
+    }
+  }
   const rows = Math.ceil(images.length / cols);
   const W = cols * w + (cols + 1) * gap;
   const H = rows * h + (rows + 1) * gap;
@@ -387,6 +442,16 @@ function crc32(bytes: Uint8Array): number {
 
 /** Encodes RGBA bytes as a PNG (RGB, 8 bit). */
 export function encodePng(rgba: Uint8Array, width: number, height: number): Uint8Array {
+  if (!(rgba instanceof Uint8Array)) {
+    throw new RangeError('encodePng: rgba must be a Uint8Array');
+  }
+  if (!Number.isInteger(width) || width <= 0 || !Number.isInteger(height) || height <= 0) {
+    throw new RangeError(`encodePng: invalid PNG dimensions ${width}x${height}`);
+  }
+  const expected = width * height * 4;
+  if (rgba.length < expected) {
+    throw new RangeError(`encodePng: expected at least ${expected} RGBA bytes, got ${rgba.length}`);
+  }
   const raw = new Uint8Array((width * 3 + 1) * height);
   for (let y = 0; y < height; y++) {
     raw[y * (width * 3 + 1)] = 0;
