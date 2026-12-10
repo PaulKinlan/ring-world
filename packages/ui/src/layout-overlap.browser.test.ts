@@ -428,4 +428,73 @@ describe('HUD layout non-overlap invariants (#936)', () => {
       await page.viewport(1280, 720);
     }
   });
+
+  it('keeps expanded Performance HUD clear of Privacy when Saved Vistas drawer opens in Share at 1440x900', async () => {
+    await page.viewport(1440, 900);
+    try {
+      const { root, panel, ui } = mountFake({ telemetry: true });
+      root.style.width = '1440px';
+      root.style.height = '900px';
+
+      const toolDock = panel('tool-dock');
+      toolDock.hidden = false;
+      if (toolDock.childElementCount === 0) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.textContent = 'Tools /';
+        btn.style.height = '38px';
+        toolDock.append(btn);
+      }
+
+      ui.toggleHud(true);
+      const now = Date.now();
+      ui.sink.write(
+        [
+          'gpu.ambient',
+          'gpu.atmo-hifi',
+          'gpu.clouds',
+          'gpu.contact',
+          'gpu.post',
+          'gpu.prepass',
+          'gpu.reflections',
+          'gpu.resolve',
+          'gpu.shadows',
+          'gpu.terrain',
+          'gpu.tonemap',
+          'gpu.water',
+        ].map((name) => ({
+          k: 'hist' as const,
+          n: name,
+          th: 'render' as const,
+          t: now,
+          count: 60,
+          p50: 0.4,
+          p95: 0.8,
+          p99: 1.0,
+          max: 1.2,
+        })),
+      );
+      ui.flush();
+
+      // Open Saved Vistas drawer and save two vistas so the top-right share card expands.
+      const bmToggle = root.querySelector<HTMLButtonElement>('[data-panel="share"] .aw-bm-toggle');
+      const bmSave = root.querySelector<HTMLButtonElement>('[data-panel="share"] .aw-bm-save');
+      expect(bmToggle).not.toBeNull();
+      expect(bmSave).not.toBeNull();
+      bmToggle?.click();
+      bmSave?.click();
+      ui.update({ dayFraction: 0.62 });
+      ui.flush();
+      bmSave?.click();
+
+      const perfEl = panel('perf-hud');
+      const privacyEl = panel('telemetry-notice');
+      const perfRect = perfEl.getBoundingClientRect();
+      const privacyRect = privacyEl.getBoundingClientRect();
+      expect(getComputedStyle(perfEl).overflowY).toBe('auto');
+      expect(perfRect.bottom).toBeLessThanOrEqual(privacyRect.top + 1);
+    } finally {
+      await page.viewport(1280, 720);
+    }
+  });
 });
