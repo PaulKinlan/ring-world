@@ -35,5 +35,8 @@ Remaining `gpu.prepass` cost in full-scene captures comes from participant `.pre
   - `pnpm --filter @arcward/render exec vitest run --project node --repeats 25 src/sky-delighters/pass.test.ts src/sky-delighters/bounds.test.ts src/sky-delighters/schedule.test.ts src/prepass/pass.test.ts`: 4/4 files, 31/31 tests x25 repeats pass
   - `pnpm --filter @arcward/render test:node`: 292/292 files, 2025/2025 tests pass
   - `node tools/check/src/cli.ts`: all 17 repo checks pass
-- **Metal 3 WebGPU (`pass.browser.test.ts`):** pending `[gpu-lock]`
-- **`pnpm check`:** pending `[gpu-lock]`
+- **Metal 3 WebGPU (`pass.browser.test.ts`, `chromium-isolated`, `6/6` pass in `222 ms`):**
+  - `[sky-delighters] warm frame CPU 0.117 ms (raw=0.117 ms, factor=1.00x)`
+  - `[sky-delighters-polish] f16=true sw=false frozenDiffBytes=0 draws=1`
+  - `[sky-delighters-dusk] f16=true sw=false size=1920x1080 frames=24 draws=2 frameRawMs=0.119 frameNormMs=0.119 factor=1.00x`
+- **`pnpm check`:** pending final check run
