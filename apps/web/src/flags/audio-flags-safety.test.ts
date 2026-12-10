@@ -9,7 +9,8 @@ import audioStingsFlag from './audio-stings.ts';
 import soundMixerFlag from './sound-mixer.ts';
 
 describe('apps/web/src/flags audio flag lifecycle isolation', () => {
-  afterEach(() => {
+  afterEach(async () => {
+    await vi.dynamicImportSettled();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
@@ -57,7 +58,7 @@ describe('apps/web/src/flags audio flag lifecycle isolation', () => {
     expect(winListeners.get('keydown')?.size ?? 0).toBe(0);
   });
 
-  it('isolates throwing window listener hooks on audio-director, non-function AudioContext on audio-ambience, and idempotent teardown on sound-mixer', () => {
+  it('isolates throwing window listener hooks on audio-director, non-function AudioContext on audio-ambience, and idempotent teardown on sound-mixer', async () => {
     vi.stubGlobal('window', {
       addEventListener: () => {
         throw new Error('attach blocked');
@@ -78,5 +79,8 @@ describe('apps/web/src/flags audio flag lifecycle isolation', () => {
     const stopMixer = soundMixerFlag.apply?.(fakeApp);
     expect(() => stopMixer?.()).not.toThrow();
     expect(() => stopMixer?.()).not.toThrow();
+
+    // Drain lazy boot imports before environment teardown under nodeIsolate: false (#4662).
+    await expect(vi.dynamicImportSettled()).resolves.toBeUndefined();
   });
 });
