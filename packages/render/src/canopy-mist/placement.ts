@@ -4,7 +4,6 @@
 // sampler (`h in [14 m, 420 m]` below climate snowline), strict O'Neill Option B window-strip
 // exclusion, and zero per-frame heap allocations.
 import {
-  absS,
   floorMod,
   PASS_ORDER,
   type RingPos,
@@ -67,6 +66,7 @@ export interface CanopyMistPassStats {
   usedF16: boolean;
   cacheHit: boolean;
   probesThisFrame: number;
+  lastUploadedBytes: number;
 }
 
 /** Injectable terrain height sampler (`>= 0` land elevation in metres). */
@@ -163,13 +163,36 @@ export function canopyMistOneillBandPairCount(
   const pairs = windowBandPairCount(ring);
   if (pairs > 0) return pairs;
   const rawBands = 'bands' in ring ? ring.bands : undefined;
+  const gen = typeof ring.generator === 'string' ? ring.generator.trim().toLowerCase() : '';
   if (
-    ring.generator === 'oneill-banded-v1' &&
+    gen === 'oneill-banded-v1' &&
     (rawBands === undefined || typeof rawBands !== 'number' || !Number.isFinite(rawBands))
   ) {
     return 3;
   }
   return 0;
+}
+
+/**
+ * Overflow-safe modular circumferential coordinate for any `RingPos` (`ts0`, `s`) in `[0, circM)`,
+ * remaining finite even at extreme `ts0 = 1e305`.
+ */
+export function wrapCanopyMistAbsS(
+  pos: Pick<RingPos, 'ts0' | 's'> | null | undefined,
+  circM: number,
+): number {
+  if (
+    !pos ||
+    !Number.isFinite(pos.ts0) ||
+    !Number.isFinite(pos.s) ||
+    !Number.isFinite(circM) ||
+    circM <= 0
+  ) {
+    return Number.NaN;
+  }
+  const tiles = circM / TILE_BASE_M;
+  const tileS = floorMod(pos.ts0, tiles) * TILE_BASE_M;
+  return floorMod(tileS + floorMod(pos.s, circM), circM);
 }
 
 function isSNormOnOneillWindowPair(sNorm: number, pairs: number): boolean {
@@ -202,14 +225,14 @@ export function isCanopyMistInOneillWindow(
   return false;
 }
 
-/** Multi-tile `absS(pos)` O'Neill Option B glass-bay exclusion helper for any `RingPos`. */
+/** Multi-tile overflow-safe O'Neill Option B glass-bay exclusion helper for any `RingPos`. */
 export function isCanopyMistPosInOneillWindow(
   ring: RingSpec | null | undefined,
-  pos: RingPos | null | undefined,
+  pos: Pick<RingPos, 'ts0' | 's'> | null | undefined,
   halfWidthM = 36,
 ): boolean {
   if (!ring || !pos) return false;
-  const sAbs = absS(pos);
+  const sAbs = wrapCanopyMistAbsS(pos, ring.circumferenceM);
   if (!Number.isFinite(sAbs)) return false;
   return isCanopyMistInOneillWindow(ring, sAbs, halfWidthM);
 }
@@ -227,7 +250,7 @@ export function canopyMistSkipReason(
   if (ring.condition === 'wrecked') return 'wrecked';
   const density = ring.atmosphere?.density ?? 0;
   if (!Number.isFinite(density) || density <= CANOPY_MIST_MIN_DENSITY) return 'vacuum';
-  if (Number.isFinite(camH) && camH > CANOPY_MIST_MAX_CAM_H_M) return 'high-altitude';
+  if (!Number.isFinite(camH) || camH > CANOPY_MIST_MAX_CAM_H_M) return 'high-altitude';
   return 'ok';
 }
 
@@ -325,7 +348,8 @@ export function packCanopyMistInto(
   const cellS = circM / cellsAround;
   const cellU = CANOPY_MIST_CELL_M;
 
-  const camAbsS = floorMod(absS(view), circM);
+  const camAbsS = wrapCanopyMistAbsS(view, circM);
+  if (!Number.isFinite(camAbsS)) return 0;
   const camU = Number.isFinite(view.u) ? view.u : 0;
   const camCellS = Math.floor(camAbsS / cellS);
   const camCellU = Math.floor(camU / cellU);
