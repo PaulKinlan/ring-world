@@ -131,7 +131,18 @@ describe('flag-hub v2 browser UI (#3598)', () => {
       'ai-agent-multiplayer',
     ]);
 
-    // Clicking O'Neill Showcase & AI Agent & Multiplayer presets apply their verified merged flags cleanly.
+    // All rendered Showcase Bundle preset titles are strictly unique (no duplicate AI Agents titles).
+    const renderedTitles = Array.from(
+      document.querySelectorAll<HTMLElement>(
+        '.aw-flaghub-preset[data-flaghub-preset] .aw-flaghub-preset-name',
+      ),
+    ).map((el) => (el.textContent ?? '').trim().toLowerCase());
+    expect(renderedTitles.length).toBeGreaterThanOrEqual(6);
+    expect(new Set(renderedTitles).size).toBe(renderedTitles.length);
+    expect(renderedTitles).toContain('shared worlds & ai party');
+    expect(renderedTitles).toContain('ai agents & mcp lab');
+
+    // Clicking O'Neill Showcase & AI Agents & MCP Lab presets apply their verified merged flags cleanly.
     document
       .querySelector<HTMLButtonElement>('.aw-flaghub-preset[data-flaghub-preset="oneill-showcase"]')
       ?.click();
