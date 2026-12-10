@@ -8,6 +8,7 @@
 // WCAG-calm 0.24 HDR additive cap, and exact 0-byte reducedMotion freeze.
 
 const CG_INV_TWO_PI: f32 = 0.15915494309;
+const CG_LOG2E: f32 = 1.4426950408889634;
 
 struct CylinderCityglowUniforms {
   // xyz: camFwd, w: tanHalfY
@@ -34,7 +35,7 @@ struct CylinderCityglowUniforms {
 
 struct VOut {
   @builtin(position) pos: vec4<f32>,
-  @location(0) ndc: vec2<f32>,
+  @location(0) rawDir: vec3<f32>,
 };
 
 @vertex
@@ -43,7 +44,10 @@ fn vs(@builtin(vertex_index) vid: u32) -> VOut {
   let ndc = p * 2.0 - 1.0;
   var out: VOut;
   out.pos = vec4<f32>(ndc, 0.0, 1.0);
-  out.ndc = ndc;
+  out.rawDir =
+    cg.camFwd.xyz +
+    cg.camRight.xyz * (ndc.x * cg.camRight.w) +
+    cg.camUp.xyz * (ndc.y * cg.camFwd.w);
   return out;
 }
 
@@ -61,10 +65,12 @@ struct CylHit {
   tHull: f32,
   tCap: f32,
   tMax: f32,
+  a: f32,
+  b: f32,
   hitCap: bool,
 };
 
-// Exact analytic ray intersection with the closed cylinder barrel (tHull) and end-caps (tCap) in units of R.
+// Exact analytic ray intersection with the closed cylinder barrel (tHull) and end-caps (tCap) in units of R/len(dir).
 fn cgCylinderHit(dir: vec3<f32>) -> CylHit {
   let rc = cg.cyl0.x;
   let cCyl = cg.cyl0.y;
@@ -100,8 +106,8 @@ fn cgCylinderHit(dir: vec3<f32>) -> CylHit {
   }
 
   let hitCap = tCap < tHull;
-  let tMax = clamp(min(tHull, tCap), 0.0, 16.0);
-  return CylHit(tHull, tCap, tMax, hitCap);
+  let tMax = min(tHull, tCap);
+  return CylHit(tHull, tCap, tMax, a, b, hitCap);
 }
 
 @fragment
@@ -111,18 +117,22 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     return vec4<f32>(0.0);
   }
 
-  // Left-handed Arcward camera ray reconstruction matching frame/camera.ts verbatim.
-  let rawDir =
-    cg.camFwd.xyz +
-    cg.camRight.xyz * (in.ndc.x * cg.camRight.w) +
-    cg.camUp.xyz * (in.ndc.y * cg.camFwd.w);
-  let dirLen2 = dot(rawDir, rawDir);
+  // Evaluate analytic cylinder ray hit directly in unnormalized rawDir space (scale-invariant intersections).
+  let dir = in.rawDir;
+  let dirLen2 = dot(dir, dir);
   if (dirLen2 <= 1e-12) {
     return vec4<f32>(0.0);
   }
-  let dir = rawDir * inverseSqrt(dirLen2);
-
-  let hit = cgCylinderHit(dir);
+  let dirLen = sqrt(dirLen2);
+  let hitRaw = cgCylinderHit(dir);
+  let hit = CylHit(
+    hitRaw.tHull * dirLen,
+    hitRaw.tCap * dirLen,
+    clamp(hitRaw.tMax * dirLen, 0.0, 16.0),
+    hitRaw.a,
+    hitRaw.b,
+    hitRaw.hitCap,
+  );
   if (hit.tMax <= 0.002) {
     return vec4<f32>(0.0);
   }
@@ -136,7 +146,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     let sceneDepth = textureLoad(depthTex, px, 0);
     if (sceneDepth > 1e-6) {
       hasDepth = true;
-      let cosView = max(dot(dir, cg.camFwd.xyz), 0.15);
+      let cosView = max(dot(dir, cg.camFwd.xyz) / dirLen, 0.15);
       let tScene = cg.camUp.w / (sceneDepth * cosView);
       tEnd = min(tEnd, tScene);
     }
@@ -164,30 +174,33 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   //    Strictly masked to exact 0 inside Option B glass window strips!
   // -------------------------------------------------------------------------
   if (!hit.hitCap && hit.tHull > 0.22 && hit.tHull < 14.0 && (!hasDepth || tEnd >= hit.tHull * 0.72)) {
-    let qx = hit.tHull * dir.x;
-    let qz = hit.tHull * dir.z - rc;
+    let qx = hitRaw.tHull * dir.x;
+    let qz = hitRaw.tHull * dir.z - rc;
     let phi = atan2(qx, -qz);
     let sNorm = fract(camSNorm + phi * CG_INV_TWO_PI);
     let landMask = cgLandMask(sNorm, bandPairs);
 
     if (landMask > 1e-4) {
-      let uHull = u0Norm + hit.tHull * dir.y * rOverHalfW;
+      let uHull = u0Norm + hitRaw.tHull * dir.y * rOverHalfW;
       let capFade = 1.0 - smoothstep(0.84, 0.98, abs(uHull));
       let distFade = smoothstep(0.24, 0.75, hit.tHull) * (1.0 - smoothstep(6.0, 12.5, hit.tHull));
 
       // Seamless integer-harmonic settlement nodes & luminous urban avenues across the curved opposite strip.
       let angleS = sNorm * 6.2831853;
       let clusterA =
-        0.5 + 0.5 * sin(angleS * 6.0 + phase) * cos(uHull * 11.0 - phase * 0.6);
+        cg_f(0.5 + 0.5 * sin(angleS * 6.0 + phase) * cos(uHull * 11.0 - phase * 0.6));
       let clusterB =
-        0.5 + 0.5 * cos(angleS * 12.0 - uHull * 7.0 + phase * 1.3) * sin(uHull * 19.0 + phase);
-      let avenue = 0.5 + 0.5 * cos(angleS * 18.0 + sin(uHull * 5.0 + phase) * 0.8);
+        cg_f(0.5 + 0.5 * cos(angleS * 12.0 - uHull * 7.0 + phase * 1.3) * sin(uHull * 19.0 + phase));
+      let avenue = cg_f(0.5 + 0.5 * cos(angleS * 18.0 + sin(uHull * 5.0 + phase) * 0.8));
 
-      let cityCore = smoothstep(0.56, 0.88, clusterA * 0.65 + clusterB * 0.35);
-      let cityHaze = smoothstep(0.32, 0.78, clusterA * 0.7 + avenue * 0.3) * (0.34 + 0.24 * airFactor);
-      let glowWeight = landMask * capFade * distFade * (cityCore * 0.52 + cityHaze * 0.48);
+      let cityCore = smoothstep(cg_f(0.56), cg_f(0.88), clusterA * cg_f(0.65) + clusterB * cg_f(0.35));
+      let cityHaze =
+        smoothstep(cg_f(0.32), cg_f(0.78), clusterA * cg_f(0.7) + avenue * cg_f(0.3)) *
+        cg_f(0.34 + 0.24 * airFactor);
+      let glowWeight =
+        cg_f(landMask * capFade * distFade) * (cityCore * cg_f(0.52) + cityHaze * cg_f(0.48));
 
-      accum += warmAmber * cg_f(glowWeight * 0.58);
+      accum += warmAmber * (glowWeight * cg_f(0.58));
     }
   }
 
@@ -195,32 +208,34 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   // 2. Analytic Zero-G Axial Spine Navigation Beacons (h = R, qx = 0, qz = 0)
   //    Strictly occluded when foreground terrain sits in front (tAxis < tEnd).
   // -------------------------------------------------------------------------
-  let a = dir.x * dir.x + dir.z * dir.z;
-  if (a > 1e-7) {
-    let tAxis = (rc * dir.z) / a;
-    if (tAxis > 0.04 && tAxis < tEnd) {
-      let uAxis = u0Norm + tAxis * dir.y * rOverHalfW;
+  let a = hitRaw.a;
+  let xRc = dir.x * rc;
+  if (a > 1e-7 && hitRaw.b > (0.04 / dirLen) * a && xRc * xRc < 0.0196 * a) {
+    let tAxisRaw = hitRaw.b / a;
+    let tAxis = tAxisRaw * dirLen;
+    if (tAxis < tEnd) {
+      let uAxis = u0Norm + tAxisRaw * dir.y * rOverHalfW;
       if (abs(uAxis) < 0.96) {
-        let invSqrtA = inverseSqrt(a);
-        let dAxis = abs(dir.x * rc) * invSqrtA;
-        if (dAxis < 0.14) {
+        let dAxis = sqrt((xRc * xRc) / a);
+        {
           let uScaled = uAxis * 7.5;
           let nodeIdx = floor(uScaled + 0.5);
           let duNorm = (uScaled - nodeIdx) / 7.5;
           let duR = duNorm * halfWOverR;
           let d2 = dAxis * dAxis + duR * duR;
 
-          // Delicate twinkling point core + atmospheric micro-halo (0-byte frozen under reducedMotion).
-          let pulse = 0.76 + 0.24 * sin(animT * 1.15 + nodeIdx * 1.73 + phase);
-          let beaconCore = exp(-d2 * 4800.0);
-          let beaconHalo = exp(-d2 * 360.0) * (0.18 + 0.14 * airFactor);
-          let spineGuide = exp(-dAxis * dAxis * 1600.0) * 0.055;
+          // Delicate twinkling point core + atmospheric haze (0-byte frozen under reducedMotion).
+          let pulse = cg_f(0.76 + 0.24 * sin(animT * 1.15 + nodeIdx * 1.73 + phase));
+          let d2Log = cg_f(d2 * CG_LOG2E);
+          let beaconCore = exp2(-min(d2Log * cg_f(4800.0), cg_f(40.0)));
+          let beaconHaze = exp2(-min(d2Log * cg_f(360.0), cg_f(40.0))) * cg_f(0.18 + 0.14 * airFactor);
+          let spineGuide = exp2(-min(cg_f(dAxis * dAxis * (1600.0 * CG_LOG2E)), cg_f(40.0))) * cg_f(0.055);
 
           let isCyan = fract(nodeIdx * 0.5) > 0.25;
           let bCol = select(warmAmber, coolCyan, isCyan);
-          let axisFade = (1.0 - smoothstep(0.86, 0.96, abs(uAxis))) * smoothstep(0.05, 0.18, tAxis);
-          accum += bCol * cg_f((beaconCore * 0.95 + beaconHalo) * pulse * axisFade);
-          accum += coolCyan * cg_f(spineGuide * axisFade);
+          let axisFade = cg_f((1.0 - smoothstep(0.86, 0.96, abs(uAxis))) * smoothstep(0.05, 0.18, tAxis));
+          accum += bCol * ((beaconCore * cg_f(0.95) + beaconHaze) * pulse * axisFade);
+          accum += coolCyan * (spineGuide * axisFade);
         }
       }
     }
@@ -230,23 +245,25 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   // 3. End-Cap Zero-G Docking Hub Beacons (u = +/-W/2, rho ~ 0.06 R)
   // -------------------------------------------------------------------------
   if (hit.hitCap && hit.tCap > 0.06 && (!hasDepth || tEnd >= hit.tCap * 0.95)) {
-    let qx = hit.tCap * dir.x;
-    let qz = hit.tCap * dir.z - rc;
+    let qx = hitRaw.tCap * dir.x;
+    let qz = hitRaw.tCap * dir.z - rc;
     let rho2 = qx * qx + qz * qz;
     if (rho2 < 0.09) {
       let rho = sqrt(max(rho2, 1e-8));
-      let hubPulse = 0.80 + 0.20 * sin(animT * 0.95 + phase);
+      let hubPulse = cg_f(0.80 + 0.20 * sin(animT * 0.95 + phase));
       // Central zero-G airlock beacon
-      let centerCore = exp(-rho2 * 2400.0) * 0.75;
+      let centerCore = exp2(-min(cg_f(rho2 * (2400.0 * CG_LOG2E)), cg_f(40.0))) * cg_f(0.75);
       // 6 radial docking-ring approach beacons at rho = 0.075 R
       let ringD = rho - 0.075;
       let az = atan2(qz, qx);
-      let spoke = 0.5 + 0.5 * cos(az * 6.0);
-      let spokeSharp = smoothstep(0.75, 0.98, spoke);
-      let ringBeacons = exp(-ringD * ringD * 2200.0) * (0.16 + 0.68 * spokeSharp);
+      let spoke = cg_f(0.5) + cg_f(0.5) * cos(cg_f(az * 6.0));
+      let spokeSharp = smoothstep(cg_f(0.75), cg_f(0.98), spoke);
+      let ringBeacons =
+        exp2(-min(cg_f(ringD * ringD * (2200.0 * CG_LOG2E)), cg_f(40.0))) *
+        (cg_f(0.16) + cg_f(0.68) * spokeSharp);
 
-      accum += warmAmber * cg_f(centerCore * hubPulse);
-      accum += coolCyan * cg_f(ringBeacons * hubPulse);
+      accum += warmAmber * (centerCore * hubPulse);
+      accum += coolCyan * (ringBeacons * hubPulse);
     }
   }
 
