@@ -68,6 +68,31 @@ const SPEC_SLOT_COUNT = 64;
 // WGSL defaults: hasAmbient=1, hasWeathering=2, hasBeacon=4, hasPitch=8, uniformScale=0, largeRing=0.
 const DEFAULT_SPEC_KEY = 15;
 
+// Numeric WebGPU bitflags so Node unit tests run without DOM/WebGPU globals.
+const GPU_STAGE_VERTEX = 0x1;
+const GPU_STAGE_FRAGMENT = 0x2;
+const GPU_USAGE_COPY_DST = 0x08;
+const GPU_USAGE_INDEX = 0x10;
+const GPU_USAGE_VERTEX = 0x20;
+const GPU_USAGE_UNIFORM = 0x40;
+const GPU_USAGE_STORAGE = 0x80;
+
+function safeDestroy(resource: { destroy(): void } | null | undefined): void {
+  try {
+    resource?.destroy();
+  } catch {
+    // Ignore device-lost / double-destroy errors during teardown.
+  }
+}
+
+function safeRelease(resource: { release(): void } | null | undefined): void {
+  try {
+    resource?.release();
+  } catch {
+    // Ignore teardown errors on already-released shared GPU resources.
+  }
+}
+
 const VERTEX_BUFFERS: GPUVertexBufferLayout[] = [
   {
     arrayStride: BUILDING_VERTEX_BYTES,
@@ -232,15 +257,15 @@ export class BuildingPass implements RenderPass {
         entries: [
           {
             binding: 0,
-            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
             buffer: { type: 'uniform' },
           },
           {
             binding: 1,
-            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
             buffer: { type: 'uniform' },
           },
-          { binding: 2, visibility: GPUShaderStage.VERTEX, buffer: { type: 'read-only-storage' } },
+          { binding: 2, visibility: GPU_STAGE_VERTEX, buffer: { type: 'read-only-storage' } },
         ],
       });
 
@@ -289,7 +314,7 @@ export class BuildingPass implements RenderPass {
       vertexBuffer = device.createBuffer({
         label: 'building-vertices',
         size: vBytes,
-        usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+        usage: GPU_USAGE_VERTEX | GPU_USAGE_COPY_DST,
       });
       device.queue.writeBuffer(
         vertexBuffer,
@@ -302,7 +327,7 @@ export class BuildingPass implements RenderPass {
       indexBuffer = device.createBuffer({
         label: 'building-indices',
         size: iBytes,
-        usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
+        usage: GPU_USAGE_INDEX | GPU_USAGE_COPY_DST,
       });
       device.queue.writeBuffer(
         indexBuffer,
@@ -315,22 +340,22 @@ export class BuildingPass implements RenderPass {
       instanceBuffer = device.createBuffer({
         label: 'building-instances',
         size: MAX_VISIBLE_BUILDINGS * BUILDING_INSTANCE_BYTES,
-        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+        usage: GPU_USAGE_STORAGE | GPU_USAGE_COPY_DST,
       });
 
       paramsBuffer = device.createBuffer({
         label: 'building-params',
         size: BUILDING_PARAMS_BYTES,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        usage: GPU_USAGE_UNIFORM | GPU_USAGE_COPY_DST,
       });
 
       if (this.#initToken !== token || this.#destroyed) {
-        vertexBuffer.destroy();
-        indexBuffer.destroy();
-        instanceBuffer.destroy();
-        paramsBuffer.destroy();
-        shadows.release();
-        ambient.release();
+        safeDestroy(vertexBuffer);
+        safeDestroy(indexBuffer);
+        safeDestroy(instanceBuffer);
+        safeDestroy(paramsBuffer);
+        safeRelease(shadows);
+        safeRelease(ambient);
         return;
       }
 
@@ -355,24 +380,12 @@ export class BuildingPass implements RenderPass {
       this.#boundFrameUniforms = null;
       this.#paramsData.fill(Number.NaN);
     } catch (err) {
-      try {
-        vertexBuffer?.destroy();
-      } catch {}
-      try {
-        indexBuffer?.destroy();
-      } catch {}
-      try {
-        instanceBuffer?.destroy();
-      } catch {}
-      try {
-        paramsBuffer?.destroy();
-      } catch {}
-      try {
-        shadows?.release();
-      } catch {}
-      try {
-        ambient?.release();
-      } catch {}
+      safeDestroy(vertexBuffer);
+      safeDestroy(indexBuffer);
+      safeDestroy(instanceBuffer);
+      safeDestroy(paramsBuffer);
+      safeRelease(shadows);
+      safeRelease(ambient);
       throw err;
     }
   }
@@ -428,10 +441,30 @@ export class BuildingPass implements RenderPass {
     }
 
     if (
+      !ctx?.view ||
+      !ctx.frameUniforms ||
       !Number.isFinite(ctx.width) ||
       !Number.isFinite(ctx.height) ||
       ctx.width < 1 ||
       ctx.height < 1
+    ) {
+      return;
+    }
+
+    const hifi = ctx as HifiFrameContext;
+    // BuildingPass writes depth (depthWriteEnabled: true) and does not run in PrepassPass, so
+    // it must not coalesce into TerrainPass's depthReadOnly sharedColorPass when prepassRan is
+    // true (WebGPU validation error). Writable non-prepass depth passes still coalesce (#1463).
+    const shared =
+      !hifi.prepassRan && hifi.sharedColorPass?.hasDepth && hifi.sharedColorPass.encoder
+        ? hifi.sharedColorPass
+        : undefined;
+    if (
+      !shared &&
+      (!ctx.encoder ||
+        typeof ctx.encoder.beginRenderPass !== 'function' ||
+        !ctx.colorView ||
+        !ctx.depthView)
     ) {
       return;
     }
@@ -482,13 +515,6 @@ export class BuildingPass implements RenderPass {
     this.#shadows.flush();
     const activePipeline = this.#resolvePipeline(visible, this.#pipeline);
 
-    const hifi = ctx as HifiFrameContext;
-
-    // BuildingPass writes depth (depthWriteEnabled: true) and does not run in PrepassPass, so
-    // it must not coalesce into TerrainPass's depthReadOnly sharedColorPass when prepassRan is
-    // true (WebGPU validation error). Writable non-prepass depth passes still coalesce (#1463).
-    const shared =
-      !hifi.prepassRan && hifi.sharedColorPass?.hasDepth ? hifi.sharedColorPass : undefined;
     let pass: GPURenderPassEncoder | null = null;
     let drawCalls = 0;
     try {
@@ -684,24 +710,12 @@ export class BuildingPass implements RenderPass {
     this.#resolveDestroyWaiter?.();
     this.#resolveDestroyWaiter = null;
     this.#destroyWaiter = null;
-    try {
-      this.#vertexBuffer?.destroy();
-    } catch {}
-    try {
-      this.#indexBuffer?.destroy();
-    } catch {}
-    try {
-      this.#instanceBuffer?.destroy();
-    } catch {}
-    try {
-      this.#paramsBuffer?.destroy();
-    } catch {}
-    try {
-      this.#shadows?.release();
-    } catch {}
-    try {
-      this.#ambient?.release();
-    } catch {}
+    safeDestroy(this.#vertexBuffer);
+    safeDestroy(this.#indexBuffer);
+    safeDestroy(this.#instanceBuffer);
+    safeDestroy(this.#paramsBuffer);
+    safeRelease(this.#shadows);
+    safeRelease(this.#ambient);
     this.#paramsData.fill(Number.NaN);
     this.#vertexBuffer = null;
     this.#indexBuffer = null;

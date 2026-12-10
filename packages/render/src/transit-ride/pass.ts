@@ -54,6 +54,20 @@ const PASS_UNIFORM_FLOATS = 36;
 const PASS_UNIFORM_BYTES = PASS_UNIFORM_FLOATS * Float32Array.BYTES_PER_ELEMENT;
 const SPEC_COUNT = 16;
 
+// Numeric WebGPU bitflags so Node unit tests run without DOM/WebGPU globals.
+const GPU_STAGE_VERTEX = 0x1;
+const GPU_STAGE_FRAGMENT = 0x2;
+const GPU_USAGE_COPY_DST = 0x08;
+const GPU_USAGE_UNIFORM = 0x40;
+
+function safeDestroy(resource: { destroy(): void } | null | undefined): void {
+  try {
+    resource?.destroy();
+  } catch {
+    // Ignore lost-device destroy errors during teardown.
+  }
+}
+
 const TRANSIT_RIDE_COLOR_TARGETS: GPUColorTargetState[] = [
   {
     format: SCENE_COLOR_FORMAT,
@@ -152,13 +166,13 @@ export class TransitRidePass implements RenderPass {
     const layout = device.createBindGroupLayout({
       label: 'transit-ride',
       entries: [
-        { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+        { binding: 0, visibility: GPU_STAGE_FRAGMENT, buffer: { type: 'uniform' } },
         {
           binding: 1,
-          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+          visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
           buffer: { type: 'uniform' },
         },
-        { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } },
+        { binding: 2, visibility: GPU_STAGE_FRAGMENT, texture: { sampleType: 'depth' } },
       ],
     });
     const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
@@ -186,10 +200,10 @@ export class TransitRidePass implements RenderPass {
       paramsBuffer = device.createBuffer({
         label: 'transit-ride-uniforms',
         size: PASS_UNIFORM_BYTES,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        usage: GPU_USAGE_UNIFORM | GPU_USAGE_COPY_DST,
       });
     } catch (err) {
-      paramsBuffer?.destroy();
+      safeDestroy(paramsBuffer);
       this.destroy();
       throw err;
     }
@@ -255,6 +269,17 @@ export class TransitRidePass implements RenderPass {
     const rw = pickRenderExtent(targets?.internalWidth, ctx.width);
     const rh = pickRenderExtent(targets?.internalHeight, ctx.height);
     if (rw <= 0 || rh <= 0) return;
+
+    const shared = hifiCtx.sharedColorPass;
+    const canCoalesce = Boolean(
+      shared?.encoder && resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline),
+    );
+    if (
+      !canCoalesce &&
+      (!ctx.colorView || !ctx.encoder || typeof ctx.encoder.beginRenderPass !== 'function')
+    ) {
+      return;
+    }
 
     const packed = computeTransitRideUniformsInto(
       this.#uniformsView,
@@ -338,9 +363,8 @@ export class TransitRidePass implements RenderPass {
       readOnlyDepth = this.#readOnlyDepthPipeline;
     }
 
-    const shared = hifiCtx.sharedColorPass;
     const sharedPipe = resolveSharedColorPipeline(shared, depthless, readOnlyDepth);
-    if (shared && sharedPipe) {
+    if (shared?.encoder && sharedPipe) {
       applySharedColorViewport(
         shared.encoder,
         targets?.internalWidth,
@@ -387,9 +411,7 @@ export class TransitRidePass implements RenderPass {
 
   destroy(): void {
     this.#initGen++;
-    try {
-      this.#paramsBuffer?.destroy();
-    } catch {}
+    safeDestroy(this.#paramsBuffer);
     this.#paramsBuffer = null;
     this.#module = null;
     this.#pipelineLayout = null;
