@@ -9,7 +9,10 @@ const repo = resolve(import.meta.dirname, '../..');
 // browser tests again without isolation (the copy fallback).
 // Mount `surfaces(repo)` and `models(repo)` so default-on `surfaces` (#1080) and `?flags=models`
 // (#1416) fetch real JSON/binary assets instead of Vite's HTML fallback (#1178).
-const config = browserTest({ nodeInclude: ['src/**/*.test.ts', 'dev/**/*.test.ts'] });
+const config = browserTest({
+  nodeInclude: ['src/**/*.test.ts', 'dev/**/*.test.ts'],
+  nodeIsolate: false,
+});
 export default {
   ...config,
   plugins: [...(config.plugins ?? []), surfaces(repo), models(repo)],
