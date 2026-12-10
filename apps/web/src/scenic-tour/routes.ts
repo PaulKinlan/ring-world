@@ -3,10 +3,12 @@
 // using WeakMap-cached `@arcward/worldgen` terrain heights and wrap-safe ring coordinates.
 import {
   DEFAULT_WORLD_GENERATOR,
+  floorMod,
   type Ground,
   normalisePos,
   type RingPos,
   type RingSpec,
+  TILE_BASE_M,
 } from '@arcward/core';
 import { groundFor, ringContext } from '@arcward/worldgen';
 
@@ -122,9 +124,10 @@ function clampU(u: number, spec: RingSpec): number {
 }
 
 function clampCylinderH(h: number, radiusM: number): number {
-  const maxH = Math.max(40, radiusM * CYLINDER_MAX_H_FRAC);
-  if (!Number.isFinite(h)) return 24;
-  return Math.max(12, Math.min(maxH, h));
+  const safeR = Number.isFinite(radiusM) && radiusM > 0 ? radiusM : 1_000;
+  const maxH = safeR * CYLINDER_MAX_H_FRAC;
+  if (!Number.isFinite(h)) return Math.min(24, maxH);
+  return Math.max(Math.min(12, maxH), Math.min(maxH, h));
 }
 
 function wrapAt(spec: RingSpec, base: RingPos, ds: number, du: number, h: number): RingPos {
@@ -149,10 +152,43 @@ function safeGroundH(ground: Ground, pos: Readonly<RingPos>): number {
   }
 }
 
+/** Normalizes Option B O'Neill cylinder band counts (even `6` & odd `3` -> `3` land/window pairs). */
+export function normalizeOptionBBandPairs(
+  spec: Pick<RingSpec, 'ends' | 'bands'> & { readonly generator?: string },
+): number {
+  if (spec.ends !== 'caps') return 0;
+  const fallbackBands =
+    typeof spec.generator === 'string' && spec.generator.trim().toLowerCase() === 'oneill-banded-v1'
+      ? 6
+      : 1;
+  const raw = Math.floor(
+    typeof spec.bands === 'number' && Number.isFinite(spec.bands) ? spec.bands : fallbackBands,
+  );
+  if (!Number.isFinite(raw) || raw < 2) return 0;
+  return raw % 2 === 0 ? Math.min(12, Math.floor(raw / 2)) : Math.min(12, raw);
+}
+
+/** True when `pos` lies over an Option B O'Neill transparent glass window strip (odd strip index). */
+export function isScenicPosOnOptionBWindow(
+  spec: Pick<RingSpec, 'circumferenceM' | 'ends' | 'bands'> & { readonly generator?: string },
+  pos: Readonly<RingPos>,
+): boolean {
+  const pairs = normalizeOptionBBandPairs(spec);
+  if (pairs <= 0 || !Number.isFinite(spec.circumferenceM) || spec.circumferenceM <= 0) {
+    return false;
+  }
+  const stripCount = pairs * 2;
+  const absS = floorMod(
+    (Number.isFinite(pos.ts0) ? pos.ts0 : 0) * TILE_BASE_M + (Number.isFinite(pos.s) ? pos.s : 0),
+    spec.circumferenceM,
+  );
+  const stripIdx = Math.floor((absS / spec.circumferenceM) * stripCount) % stripCount;
+  return stripIdx % 2 === 1;
+}
+
 export function classifyScenicWorldKind(spec: RingSpec): ScenicTourWorldKind {
   if (spec.ends !== 'caps') return 'ringworld';
-  const bands = spec.bands ?? 1;
-  return Number.isFinite(bands) && Math.floor(bands) >= 2 ? 'oneill-banded' : 'oneill-continuous';
+  return normalizeOptionBBandPairs(spec) > 0 ? 'oneill-banded' : 'oneill-continuous';
 }
 
 function formatGeneratorDisplayName(generatorId: string): string {
@@ -695,6 +731,99 @@ const GENERATOR_TOUR_PROFILES: Readonly<Record<string, ScenicGeneratorTourProfil
       },
     ],
   },
+  'glacial-lagoons-v1': {
+    generatorId: 'glacial-lagoons-v1',
+    title: 'Glacial Lagoons & Iceberg Sweep',
+    stops: [
+      {
+        label: 'Turquoise Brash-Ice Skim',
+        subtitle: 'Low pass across milky proglacial meltwater lagoons and drifting brash ice',
+        aglM: 30,
+      },
+      {
+        label: 'Calving Tidewater Face',
+        subtitle: 'Skimming sheer crevassed glacier cliffs spilling into deep fjord basins',
+        aglM: 62,
+      },
+      {
+        label: 'Basalt Moraine Spit',
+        subtitle: 'Tracing dark volcanic moraine bars and braided glacial outwash streams',
+        aglM: 44,
+      },
+      {
+        label: 'Iceberg Lagoon Arch Vista',
+        subtitle: 'Framing pale blue tabular bergs beneath the sunlit overhead Ringworld arch',
+        aglM: 175,
+      },
+      {
+        label: 'Glacial Outwash Horizon Cruise',
+        subtitle: '640 m AGL panorama over calving ice tongues, lagoons, and dark coastal spits',
+        aglM: 640,
+      },
+    ],
+  },
+  'sea-stacks-v1': {
+    generatorId: 'sea-stacks-v1',
+    title: 'Sea-Stack Headland & Arch Tour',
+    stops: [
+      {
+        label: 'Surf-Carved Sea-Stack Skim',
+        subtitle: 'Low coastal glide threading towering limestone stacks and foaming surge pools',
+        aglM: 32,
+      },
+      {
+        label: 'Headland Cliff Promontory',
+        subtitle: 'Cresting windswept coastal headlands and sculpted natural sea arches',
+        aglM: 58,
+      },
+      {
+        label: 'Emerald Tidal Cove',
+        subtitle: 'Sweeping across sheltered turquoise coves, sea caves, and bright reef ledges',
+        aglM: 40,
+      },
+      {
+        label: 'Headland Arch Horizon',
+        subtitle: 'Framing jagged sea-stack silhouettes against the illuminated Ringworld arch',
+        aglM: 165,
+      },
+      {
+        label: 'Coastal Stacks Horizon Cruise',
+        subtitle: '580 m AGL sweep over dramatic limestone headlands, arches, and cobalt straits',
+        aglM: 580,
+      },
+    ],
+  },
+  'limestone-cenotes-v1': {
+    generatorId: 'limestone-cenotes-v1',
+    title: 'Limestone Cenotes & Karst Sinkholes Tour',
+    stops: [
+      {
+        label: 'Emerald Cenote Rim Glide',
+        subtitle: 'Low canopy pass peering down into glowing turquoise karst sinkhole pools',
+        aglM: 30,
+      },
+      {
+        label: 'Karst Limestone Shelf',
+        subtitle: 'Skimming mossy plateau ridges linking sunlit jungle-ringed cenote bowls',
+        aglM: 54,
+      },
+      {
+        label: 'Subterranean Spring Cascade',
+        subtitle: 'Tracing crystal-clear mineral streams connecting sunken limestone basins',
+        aglM: 42,
+      },
+      {
+        label: 'Cenote Canopy Arch Vista',
+        subtitle: 'Framing luminous sinkhole mirrors beneath the sweeping overhead Ringworld arch',
+        aglM: 160,
+      },
+      {
+        label: 'Karst Plateau Horizon Cruise',
+        subtitle: '560 m AGL panorama across emerald cenote clusters and lush limestone flats',
+        aglM: 560,
+      },
+    ],
+  },
   'oneill-habitat-v1': {
     generatorId: 'oneill-habitat-v1',
     title: "O'Neill Continuous Habitat Flythrough",
@@ -759,6 +888,73 @@ const GENERATOR_TOUR_PROFILES: Readonly<Record<string, ScenicGeneratorTourProfil
   },
 };
 
+/** Forward-compatible bespoke itineraries for incoming Wave 700+ generators (`mangrove-deltas-v1`, `obsidian-steppes-v1`). */
+const UPCOMING_GENERATOR_TOUR_PROFILES: Readonly<Record<string, ScenicGeneratorTourProfile>> = {
+  'mangrove-deltas-v1': {
+    generatorId: 'mangrove-deltas-v1',
+    title: 'Mangrove Deltas & Tidal Canopy Sweep',
+    stops: [
+      {
+        label: 'Tidal Root-Channel Skim',
+        subtitle: 'Low glide threading warm estuary channels and braided mangrove root islands',
+        aglM: 26,
+      },
+      {
+        label: 'Elevated Delta Levee',
+        subtitle: 'Cresting lush coastal hammock ridges rising above flooded tidal flats',
+        aglM: 44,
+      },
+      {
+        label: 'Bioluminescent Backwater Cove',
+        subtitle: 'Sweeping over calm sheltered lagoons tucked deep inside the mangrove fan',
+        aglM: 34,
+      },
+      {
+        label: 'Estuary Canopy Arch Vista',
+        subtitle: 'Framing woven emerald delta waterways beneath the glowing Ringworld arch',
+        aglM: 150,
+      },
+      {
+        label: 'Mangrove Archipelago Horizon Cruise',
+        subtitle: '520 m AGL panorama across tidal sandbars, root islands, and sunlit shoals',
+        aglM: 520,
+      },
+    ],
+  },
+  'obsidian-steppes-v1': {
+    generatorId: 'obsidian-steppes-v1',
+    title: 'Obsidian Steppes & Volcanic Rift Tour',
+    stops: [
+      {
+        label: 'Black-Glass Terrace Skim',
+        subtitle:
+          'Low pass across gleaming volcanic obsidian shelves and wind-scoured basalt flats',
+        aglM: 36,
+      },
+      {
+        label: 'Fractured Basalt Escarpment',
+        subtitle: 'Cresting stepped obsidian ridges and jagged dark-glass rift scarps',
+        aglM: 64,
+      },
+      {
+        label: 'Geothermal Rift Basin',
+        subtitle: 'Gliding over steaming mineral pools tucked along glowing volcanic fissures',
+        aglM: 48,
+      },
+      {
+        label: 'Obsidian Horizon Arch Vista',
+        subtitle: 'Framing reflective volcanic plains beneath the sunlit overhead Ringworld arch',
+        aglM: 175,
+      },
+      {
+        label: 'Volcanic Steppe Horizon Cruise',
+        subtitle: '640 m AGL sweep across dark obsidian plateaus, rifts, and distant ridges',
+        aglM: 640,
+      },
+    ],
+  },
+};
+
 /** Generator ids with a hand-written Scenic Tour itinerary. Any other generator gets a derived one. */
 export const SCENIC_TOUR_CURATED_GENERATORS: readonly string[] = Object.freeze(
   Object.keys(GENERATOR_TOUR_PROFILES),
@@ -769,12 +965,6 @@ function normalizeAltitudeProfile(profile?: ScenicAltitudeProfile): ScenicAltitu
     return profile;
   }
   return 'vista-cruise';
-}
-
-function normalizeBandPairs(bands: number | undefined): number {
-  const raw = Math.floor(bands ?? 1);
-  if (!Number.isFinite(raw) || raw < 2) return 0;
-  return raw % 2 === 0 ? Math.min(12, Math.floor(raw / 2)) : Math.min(12, raw);
 }
 
 function scaleAgl(baseAglM: number, profile: ScenicAltitudeProfile): number {
@@ -788,7 +978,7 @@ export function getScenicGeneratorProfile(generatorId?: string): ScenicGenerator
     typeof generatorId === 'string' && generatorId.trim().length > 0
       ? generatorId.trim().toLowerCase()
       : DEFAULT_WORLD_GENERATOR;
-  const known = GENERATOR_TOUR_PROFILES[normalized];
+  const known = GENERATOR_TOUR_PROFILES[normalized] ?? UPCOMING_GENERATOR_TOUR_PROFILES[normalized];
   if (known) return known;
 
   const displayName = formatGeneratorDisplayName(normalized);
@@ -817,11 +1007,11 @@ function buildOneillRoute(
   const C = spec.circumferenceM;
   const R = Math.max(200, spec.radiusM);
   const halfW = Math.max(400, spec.widthM * 0.5);
-  const bandPairs = normalizeBandPairs(spec.bands);
+  const bandPairs = normalizeOptionBBandPairs(spec);
   const altScale = SCENIC_ALTITUDE_PROFILE_SCALES[altitudeProfile];
 
   // Stop 1: Land-Strip Overlook (centered safely in Land Strip 1 at phase 0.25 when banded).
-  const landStripS = bandPairs > 0 ? C / (4 * bandPairs) : origin.ts0 * 64 + origin.s;
+  const landStripS = bandPairs > 0 ? C / (4 * bandPairs) : origin.ts0 * TILE_BASE_M + origin.s;
   const valleyBase = normalisePos({ ts0: 0, s: landStripS, u: 0, h: 0 }, C);
   const valleyH = clampCylinderH(
     Math.max(0, safeGroundH(ground, valleyBase)) + scaleAgl(26, altitudeProfile),

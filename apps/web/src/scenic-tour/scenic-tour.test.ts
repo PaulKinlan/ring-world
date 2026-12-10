@@ -33,6 +33,8 @@ import {
   computeScenicLegMetrics,
   formatScenicLegDistance,
   getScenicGeneratorProfile,
+  isScenicPosOnOptionBWindow,
+  normalizeOptionBBandPairs,
   SCENIC_ALTITUDE_PROFILE_SCALES,
   SCENIC_ALTITUDE_PROFILES,
   SCENIC_TOUR_CURATED_GENERATORS,
@@ -564,5 +566,144 @@ describe('scenic-tour hotkey guards, AG3 /w/ lock, ring hot-swap & lazy flag', (
     expect(SCENIC_TOUR_CSS).toContain('.aw-st-copy-btn:hover');
     expect(SCENIC_TOUR_CSS).toContain('outline: 2px solid Highlight;');
     ctrl.stop();
+  });
+
+  it('supports v5 24 curated generator itineraries (>= 22 live future-proof), Option B even/odd/defaulted Land-Strip & <=0.85*R safety, and Clean View / IME / modal / forced-colors parity', () => {
+    // 1. Future-proof >= 22 live generators plus all 6 newest pluggable worlds have bespoke 5-stop itineraries.
+    const liveGens = listWorldGenerators();
+    expect(liveGens.length).toBeGreaterThanOrEqual(22);
+    for (const g of liveGens) {
+      const profile = getScenicGeneratorProfile(g.id);
+      expect(profile.generatorId).toBe(g.id);
+      expect(profile.title.length).toBeGreaterThan(0);
+      expect(profile.stops).toHaveLength(5);
+    }
+    for (const id of [
+      'badlands-hoodoos-v1',
+      'glacial-lagoons-v1',
+      'sea-stacks-v1',
+      'limestone-cenotes-v1',
+    ]) {
+      expect(SCENIC_TOUR_CURATED_GENERATORS).toContain(id);
+      const profile = getScenicGeneratorProfile(id);
+      expect(profile.title).not.toMatch(/Scenic Flyover$/);
+      expect(profile.stops).toHaveLength(5);
+    }
+    for (const upcomingId of ['mangrove-deltas-v1', 'obsidian-steppes-v1']) {
+      const profile = getScenicGeneratorProfile(upcomingId);
+      expect(profile.title).not.toMatch(/Scenic Flyover$/);
+      expect(profile.stops).toHaveLength(5);
+    }
+    expect(SCENIC_TOUR_CURATED_GENERATORS.length).toBeGreaterThanOrEqual(22);
+
+    // 2. Option B even (6), odd (3), and defaulted oneill-banded-v1 normalize to 3L+3W; every stop stays on Land Strips & <= 0.85*R across all 3 altitude profiles.
+    const baseCyl = ringSpecFromSeed(404n, 'small', cylinderPresets.islandThreeBanded).spec;
+    const defaultedBanded: RingSpec = {
+      ...baseCyl,
+      generator: 'oneill-banded-v1',
+      bands: undefined as unknown as number,
+    };
+    expect(normalizeOptionBBandPairs({ ...baseCyl, bands: 6 })).toBe(3);
+    expect(normalizeOptionBBandPairs({ ...baseCyl, bands: 3 })).toBe(3);
+    expect(normalizeOptionBBandPairs(defaultedBanded)).toBe(3);
+    expect(classifyScenicWorldKind(defaultedBanded)).toBe('oneill-banded');
+    expect(normalizeOptionBBandPairs(makeOpenRing(707))).toBe(0);
+
+    for (const spec of [{ ...baseCyl, bands: 6 }, { ...baseCyl, bands: 3 }, defaultedBanded]) {
+      // Confirm window detector catches a glass-strip coordinate and accepts land-strip stops.
+      expect(
+        isScenicPosOnOptionBWindow(spec, {
+          ts0: 0,
+          s: (spec.circumferenceM * 0.75) / 3,
+          u: 0,
+          h: 40,
+        }),
+      ).toBe(true);
+      for (const altitudeProfile of SCENIC_ALTITUDE_PROFILES) {
+        const route = buildScenicTourRoute(spec, ORIGIN, { ground: FLAT_GROUND, altitudeProfile });
+        expect(route.kind).toBe('oneill-banded');
+        expect(route.stops).toHaveLength(5);
+        for (const stop of route.stops) {
+          expect(isScenicPosOnOptionBWindow(spec, stop.pos)).toBe(false);
+          expect(stop.pos.h).toBeLessThanOrEqual(spec.radiusM * CYLINDER_MAX_H_FRAC + 1e-6);
+          expect(Math.abs(stop.pos.u)).toBeLessThanOrEqual(spec.widthM * 0.42 + 1e-6);
+        }
+      }
+    }
+
+    // 3. Hotkey & takeover guards reject IME keyCode 229, defaultPrevented, ARIA textbox, [aria-modal="true"], html.aw-clean & body.aw-clean.
+    expect(
+      shouldToggleScenicTourKey({
+        altKey: true,
+        shiftKey: true,
+        ctrlKey: false,
+        metaKey: false,
+        repeat: false,
+        isComposing: false,
+        keyCode: 229,
+        defaultPrevented: false,
+        code: SCENIC_TOUR_HOTKEY_CODE,
+        target: {},
+      } as unknown as KeyboardEvent),
+    ).toBe(false);
+    expect(
+      shouldToggleScenicTourKey(
+        {
+          altKey: true,
+          shiftKey: true,
+          ctrlKey: false,
+          metaKey: false,
+          repeat: false,
+          isComposing: false,
+          defaultPrevented: false,
+          code: SCENIC_TOUR_HOTKEY_CODE,
+          target: {},
+        } as unknown as KeyboardEvent,
+        {
+          documentElement: { classList: { contains: () => false } },
+          body: { classList: { contains: (c: string) => c === 'aw-clean' } },
+          querySelector: () => null,
+        } as unknown as Document,
+      ),
+    ).toBe(false);
+    expect(
+      shouldToggleScenicTourKey(
+        {
+          altKey: true,
+          shiftKey: true,
+          ctrlKey: false,
+          metaKey: false,
+          repeat: false,
+          isComposing: false,
+          defaultPrevented: false,
+          code: SCENIC_TOUR_HOTKEY_CODE,
+          target: {},
+        } as unknown as KeyboardEvent,
+        {
+          documentElement: { classList: { contains: () => false } },
+          body: { classList: { contains: () => false } },
+          querySelector: (sel: string) => (sel === '[aria-modal="true"]:not([hidden])' ? {} : null),
+        } as unknown as Document,
+      ),
+    ).toBe(false);
+    expect(
+      isPlayerTakeoverKey({
+        code: 'KeyW',
+        isComposing: false,
+        keyCode: 229,
+        altKey: false,
+        ctrlKey: false,
+        metaKey: false,
+        target: {},
+      } as unknown as KeyboardEvent),
+    ).toBe(false);
+
+    // 4. Clean View & forced-colors CSS parity assertions.
+    expect(SCENIC_TOUR_CSS).toContain('html.aw-clean .aw-st-root');
+    expect(SCENIC_TOUR_CSS).toContain('body.aw-clean .aw-st-root');
+    expect(SCENIC_TOUR_CSS).toContain('.aw-st-btn:disabled');
+    expect(SCENIC_TOUR_CSS).toContain('color: GrayText;');
+    expect(SCENIC_TOUR_CSS).toContain('opacity: 1;');
+    expect(SCENIC_TOUR_CSS).toContain('.aw-st-btn[aria-pressed="true"]:focus-visible');
   });
 });
