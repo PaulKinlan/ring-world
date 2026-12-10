@@ -2,10 +2,19 @@
 // Covers pass discovery behind ?flags=craft, pure uniform/particle math, vacuum Mach fade,
 // overWater spray tint, reducedMotion clamping, <= 3 Hz monotonic boost ramp, non-finite guards,
 // CraftPass lifecycle/OOM rollback, and sharedColorPass coalescing.
-import { CRAFT_FLAG, type CraftTelemetry, PASS_ORDER, type RingSpec } from '@arcward/core';
+import {
+  CRAFT_FLAG,
+  type CraftTelemetry,
+  PASS_ORDER,
+  type RingPos,
+  type RingSpec,
+  TILE_BASE_M,
+} from '@arcward/core';
 import { describe, expect, it, vi } from 'vitest';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { buildOneillCylinderRingSpec } from '../sky/oneill.ts';
+import { skyPresetById } from '../sky/presets.ts';
 import {
   CRAFT_PASS_ORDER,
   CRAFT_UNIFORM_FLOATS,
@@ -15,12 +24,16 @@ import {
   REDUCED_MOTION_MAX_ROLL_RAD,
   TRAIL_INSTANCE_FLOATS,
 } from './particles.ts';
-import createCraftPass, {
+import {
   CRAFT_HDR_CAP,
+  CRAFT_ONEILL_SEAM_MARGIN,
   CRAFT_SHADER_F16_WGSL,
   CRAFT_SHADER_WGSL,
   CraftPass,
+  craftOneillBandPairCount,
+  createCraftPass,
   flag,
+  isCraftPosInOneillWindow,
 } from './pass.ts';
 
 const ring = {
@@ -1247,18 +1260,30 @@ describe('CraftPass lifecycle, OOM safety, and sharedColorPass coalescing (#331)
   });
 
   it('supports shader-f16 power-free metallic catchlights & hue-safe HDR cap, freezes reducedMotion uniforms 0-byte, and awaits pending async pipelines cleanly', async () => {
-    // 1. WGSL f16/f32 polish invariants (zero pow(), zero derivatives, star-tinted canopy rim, hue-safe HDR cap).
+    // 1. WGSL f16/f32 polish invariants (zero pow(), zero derivatives, NaN/+Inf-safe HDR cap, [0, 64] pre-cast clamps).
     expect(CRAFT_HDR_CAP).toBe(2.6);
     expect(CRAFT_SHADER_F16_WGSL).toContain('enable f16;');
     expect(CRAFT_SHADER_F16_WGSL).toContain('alias cf16 = f16;');
-    expect(CRAFT_SHADER_F16_WGSL).toContain('fn hdrClampCraft(');
+    expect(CRAFT_SHADER_F16_WGSL).toContain('const CRAFT_HDR_CAP: f32 = 2.6;');
+    expect(CRAFT_SHADER_F16_WGSL).toContain('fn hdrClampCraft(rgb: vec3<f32>) -> vec3<f32>');
+    expect(CRAFT_SHADER_F16_WGSL).toContain(
+      'let sunKeyH = cvec3(clamp(sunKey, vec3<f32>(0.0), vec3<f32>(64.0)));',
+    );
     expect(CRAFT_SHADER_F16_WGSL).toContain('let starCanopyGlint =');
-    expect(CRAFT_SHADER_F16_WGSL).not.toMatch(/\bpow\s*\(/);
-    expect(CRAFT_SHADER_F16_WGSL).not.toMatch(/\b(dpdx|dpdy|fwidth)\w*\s*\(/);
+    for (const src of [CRAFT_SHADER_WGSL, CRAFT_SHADER_F16_WGSL]) {
+      const noComments = src.replace(/\/\/[^\n]*/g, '');
+      expect(noComments).not.toMatch(/\bpow\s*\(/);
+      expect(noComments).not.toMatch(/\b(dpdx|dpdy|fwidth)\w*\s*\(/);
+      for (const m of noComments.matchAll(
+        /smoothstep\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,/g,
+      )) {
+        expect(Number(m[1])).toBeLessThan(Number(m[2]));
+      }
+    }
     expect(CRAFT_SHADER_WGSL).not.toContain('enable f16;');
 
-    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
-    vi.stubGlobal('GPUBufferUsage', { UNIFORM: 64, STORAGE: 128, COPY_DST: 8 });
+    // Runs cleanly with ZERO global WebGPU enum stubs (safe numeric bitflag fallbacks).
+    vi.unstubAllGlobals();
     try {
       const writes: Float32Array[] = [];
       const shaderCodes: string[] = [];
@@ -1293,11 +1318,13 @@ describe('CraftPass lifecycle, OOM safety, and sharedColorPass coalescing (#331)
         }) as unknown as GPUDevice;
 
       const devF16 = makeDevice(true);
-      const pass = new CraftPass({ reducedMotion: true });
+      const pass = createCraftPass({ reducedMotion: true });
       expect(pass.reducedMotion).toBe(true);
       expect(pass.usingF16).toBe(false);
+      expect(pass.lastUsedF16).toBe(false);
       await pass.init(devF16, ring);
       expect(pass.usingF16).toBe(true);
+      expect(pass.lastUsedF16).toBe(true);
       expect(shaderCodes[0]).toContain('enable f16;');
 
       const rpEnc = {
@@ -1337,13 +1364,15 @@ describe('CraftPass lifecycle, OOM safety, and sharedColorPass coalescing (#331)
       );
       // Warm up ramps to steady state.
       for (let i = 0; i < 240; i++) pass.encode(mkCtx(1 + i / 60));
+      const lastWarm = writes[writes.length - 1];
+      expect(lastWarm?.[10]).toBe(1);
+      expect(lastWarm?.[11]).toBe(0);
       writes.length = 0;
       pass.encode(mkCtx(10));
+      expect(pass.lastUploadedBytes).toBe(0);
       pass.encode(mkCtx(610));
-      expect(writes).toHaveLength(2);
-      expect(writes[0]?.[10]).toBe(1);
-      expect(writes[0]?.[11]).toBe(0);
-      expect(Array.from(writes[0] ?? [])).toEqual(Array.from(writes[1] ?? []));
+      expect(pass.lastUploadedBytes).toBe(0);
+      expect(writes).toHaveLength(0);
 
       // Pending specialized pipeline tracking & waitForPendingPipelines() across resolve & destroy().
       expect(pass.pendingSpecializedPipelineCount).toBe(1);
@@ -1367,9 +1396,171 @@ describe('CraftPass lifecycle, OOM safety, and sharedColorPass coalescing (#331)
       pass.destroy();
       await destroyWait;
       expect(pass.usingF16).toBe(false);
+      expect(pass.lastUsedF16).toBe(false);
+      expect(pass.lastUploadedBytes).toBe(0);
       expect(pass.pendingSpecializedPipelineCount).toBe(0);
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it('suppresses phantom ground-wash dust & water spray over O’Neill Option B glass bays (explicit & defaulted oneill-banded-v1, multi-tile)', async () => {
+    expect(CRAFT_ONEILL_SEAM_MARGIN).toBe(0.015);
+    const openRing = skyPresetById('tuned').spec;
+    const cylEven = buildOneillCylinderRingSpec(openRing, 'island-three-banded', { bands: 6 });
+    const cylOdd = buildOneillCylinderRingSpec(openRing, 'island-three-banded', { bands: 3 });
+    const cylDefaultBanded: RingSpec = {
+      ...cylEven,
+      generator: 'oneill-banded-v1',
+      bands: undefined,
+    };
+    const cylNanBanded: RingSpec = {
+      ...cylEven,
+      generator: 'oneill-banded-v1',
+      bands: Number.NaN,
+    };
+    const cylOptionA: RingSpec = {
+      ...cylEven,
+      generator: 'oneill-solid-v1',
+      bands: 1,
+    };
+
+    expect(craftOneillBandPairCount(openRing)).toBe(0);
+    expect(craftOneillBandPairCount(null)).toBe(0);
+    expect(craftOneillBandPairCount(cylOptionA)).toBe(0);
+    expect(craftOneillBandPairCount(cylEven)).toBe(3);
+    expect(craftOneillBandPairCount(cylOdd)).toBe(3);
+    expect(craftOneillBandPairCount(cylDefaultBanded)).toBe(3);
+    expect(craftOneillBandPairCount(cylNanBanded)).toBe(3);
+
+    for (const cyl of [cylEven, cylOdd, cylDefaultBanded, cylNanBanded]) {
+      const c = cyl.circumferenceM;
+      const landPos: RingPos = { ts0: 0, s: c * 0.08, u: 0, h: 4 };
+      const glassPos: RingPos = { ts0: 0, s: c * 0.25, u: 0, h: 4 };
+      const seamPos: RingPos = { ts0: 0, s: c * (1 / 6 - 0.005), u: 0, h: 4 };
+      const glassAbsS = c * 0.25;
+      const glassTs0 = Math.floor(glassAbsS / TILE_BASE_M);
+      const multiTileGlass: RingPos = {
+        ts0: glassTs0,
+        s: glassAbsS - glassTs0 * TILE_BASE_M,
+        u: 0,
+        h: 4,
+      };
+      expect(glassTs0).toBeGreaterThan(0);
+      expect(isCraftPosInOneillWindow(cyl, landPos)).toBe(false);
+      expect(isCraftPosInOneillWindow(cyl, glassPos)).toBe(true);
+      expect(isCraftPosInOneillWindow(cyl, seamPos)).toBe(true);
+      expect(isCraftPosInOneillWindow(cyl, multiTileGlass)).toBe(true);
+    }
+
+    // Encode low-flight over-water flycycle over Land Strip vs defaulted Option B glass bay:
+    // Land Strip emits dust/spray (alpha > 0); glass bay drops ALL dust/spray while preserving canopy & air slipstream (alpha < 0).
+    vi.unstubAllGlobals();
+    let latestUniforms: Float32Array | null = null;
+    let latestTrails: Float32Array = new Float32Array(0);
+    const device = {
+      features: new Set<string>(),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createShaderModule: () => ({}),
+      createRenderPipelineAsync: () => Promise.resolve({} as GPURenderPipeline),
+      createBuffer: () => ({ destroy: () => {} }),
+      createBindGroup: () => ({}),
+      queue: {
+        writeBuffer: (
+          _buf: unknown,
+          _off: number,
+          data: ArrayBufferView | ArrayBuffer,
+          dataOff = 0,
+          size?: number,
+        ) => {
+          if (data instanceof Float32Array && data.length === CRAFT_UNIFORM_FLOATS) {
+            latestUniforms = new Float32Array(data);
+          } else if (data instanceof ArrayBuffer && typeof size === 'number' && size > 0) {
+            latestTrails = new Float32Array(data.slice(dataOff, dataOff + size));
+          }
+        },
+      },
+    } as unknown as GPUDevice;
+    const rpEnc = {
+      setViewport: () => {},
+      setScissorRect: () => {},
+      setPipeline: () => {},
+      setBindGroup: () => {},
+      draw: () => {},
+      end: () => {},
+    } as unknown as GPURenderPassEncoder;
+
+    const pass = new CraftPass();
+    await pass.init(device, cylDefaultBanded);
+    pass.setCraftState(
+      makeTelemetry({
+        tier: 'flycycle',
+        mounted: true,
+        speedMps: 110,
+        altAglM: 3,
+        airDensity: 1,
+        boostActive: false,
+        overWater: true,
+      }),
+    );
+
+    const countDustTrails = (arr: Float32Array): number => {
+      let n = 0;
+      for (let i = 7; i < arr.length; i += TRAIL_INSTANCE_FLOATS) {
+        if ((arr[i] ?? 0) > 0) n++;
+      }
+      return n;
+    };
+
+    const landAbsS = cylDefaultBanded.circumferenceM * 0.08;
+    const landTs0 = Math.floor(landAbsS / TILE_BASE_M);
+    const landS = landAbsS - landTs0 * TILE_BASE_M;
+    for (let i = 1; i <= 10; i++) {
+      pass.encode({
+        device,
+        encoder: { beginRenderPass: () => rpEnc } as unknown as GPUCommandEncoder,
+        colorView: {} as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        frameUniforms: {} as GPUBuffer,
+        width: 1280,
+        height: 720,
+        view: { ts0: landTs0, s: landS, u: 0, h: 3, yaw: 0, pitch: 0, fovRad: 1.1 },
+        origin: { absS: landAbsS, u: 0, h: 0 },
+        ring: cylDefaultBanded,
+        quality: 'high',
+        timeS: i / 60,
+      } as unknown as HifiFrameContext);
+    }
+    expect(latestUniforms?.[7]).toBeGreaterThan(0);
+    expect(countDustTrails(latestTrails)).toBeGreaterThan(0);
+
+    const glassAbsS = cylDefaultBanded.circumferenceM * 0.25;
+    const glassTs0 = Math.floor(glassAbsS / TILE_BASE_M);
+    const glassS = glassAbsS - glassTs0 * TILE_BASE_M;
+    for (let i = 11; i <= 25; i++) {
+      pass.encode({
+        device,
+        encoder: { beginRenderPass: () => rpEnc } as unknown as GPUCommandEncoder,
+        colorView: {} as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        frameUniforms: {} as GPUBuffer,
+        width: 1280,
+        height: 720,
+        view: { ts0: glassTs0, s: glassS, u: 0, h: 3, yaw: 0, pitch: 0, fovRad: 1.1 },
+        origin: { absS: glassAbsS, u: 0, h: 0 },
+        ring: cylDefaultBanded,
+        quality: 'high',
+        timeS: i / 60,
+      } as unknown as HifiFrameContext);
+    }
+    expect(latestUniforms).not.toBeNull();
+    expect(latestUniforms?.[7]).toBe(0);
+    expect(latestUniforms?.[19]).toBe(0);
+    expect(latestUniforms?.[24]).toBe(0);
+    expect(countDustTrails(latestTrails)).toBe(0);
+    expect(pass.stats.drawnFrameVerts).toBeGreaterThan(0);
+    expect(pass.stats.drawnTrails).toBeGreaterThan(0);
+    pass.destroy();
   });
 });
