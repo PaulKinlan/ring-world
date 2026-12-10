@@ -21,6 +21,7 @@ export * from './excavation-bed/public.ts';
 export * from './fauna/public.ts';
 export * from './footsteps/public.ts';
 export * from './habitat-acoustics/public.ts';
+export * from './hydro-skimmer/public.ts';
 export * from './maglev-transit/public.ts';
 export * from './music/public.ts';
 export * from './obsidian-steppe/public.ts';
