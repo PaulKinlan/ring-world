@@ -14,6 +14,7 @@ import {
 import { createLightSample, lightAtInto } from '@arcward/light';
 import { isCappedCylinder, isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightAt } from '../terrain/synthetic.ts';
+import { DIAMOND_DUST_WASM_CRYSTAL_STRIDE, getDiamondDustWasmRuntime } from './wasm/runtime.ts';
 
 export const DIAMOND_DUST_FLAG = 'diamond-dust';
 export const DIAMOND_DUST_PASS_ORDER = PASS_ORDER.clouds + 48; // 358: strictly after fog-bow (357), before post
@@ -83,6 +84,7 @@ export interface DiamondDustScratch {
   readonly instances: Float32Array;
   readonly light: ReturnType<typeof createLightSample>;
   readonly crystals: CachedCrystal[];
+  readonly crystalF64?: Float64Array;
   crystalCount: number;
   cachedGroundH: number;
   cachedRing: Readonly<RingSpec> | null;
@@ -124,6 +126,7 @@ export function createDiamondDustScratch(): DiamondDustScratch {
     instances: new Float32Array(DIAMOND_DUST_STORAGE_FLOATS),
     light: createLightSample(),
     crystals,
+    crystalF64: new Float64Array(DIAMOND_DUST_MAX_CRYSTALS * DIAMOND_DUST_WASM_CRYSTAL_STRIDE),
     crystalCount: 0,
     cachedGroundH: 0,
     cachedRing: null,
@@ -295,11 +298,98 @@ function rebuildAlpineVolumeCache(
     }
   }
 
+  if (scratch.crystalF64) {
+    for (let i = 0; i < count; i++) {
+      const c = crystals[i];
+      if (!c) continue;
+      const base = i * DIAMOND_DUST_WASM_CRYSTAL_STRIDE;
+      scratch.crystalF64[base] = c.worldS;
+      scratch.crystalF64[base + 1] = c.worldU;
+      scratch.crystalF64[base + 2] = c.worldH;
+      scratch.crystalF64[base + 3] = c.sizeM;
+      scratch.crystalF64[base + 4] = c.phase;
+      scratch.crystalF64[base + 5] = c.twinkleHz;
+      scratch.crystalF64[base + 6] = c.hueBias;
+      scratch.crystalF64[base + 7] = c.coldGain;
+    }
+  }
+
   scratch.crystalCount = count;
   scratch.cachedRing = ring;
   scratch.cachedRingSeed = ring.seed ?? 0n;
   scratch.cachedRingCirc = circ;
   scratch.cachedRingBands = windowBandPairCount(ring);
+  scratch.cachedSampler = sampler;
+  scratch.cachedCellS = cellS;
+  scratch.cachedCellU = cellU;
+  scratch.hasCache = true;
+  return probes;
+}
+
+function rebuildAlpineVolumeCacheWasm(
+  scratch: DiamondDustScratch,
+  ring: RingSpec,
+  camS: number,
+  camU: number,
+  cellS: number,
+  cellU: number,
+  snowlineM: number,
+  bands: number,
+  sampler: DiamondDustHeightSampler,
+  rt: NonNullable<ReturnType<typeof getDiamondDustWasmRuntime>>,
+): number {
+  const circ = ring.circumferenceM;
+  const halfW = ring.widthM * 0.5;
+  const maxU = Math.max(0, halfW - 12);
+  const seedLo = Number(BigInt.asUintN(32, ring.seed ?? 0n));
+  const totalCellsS = circ > 0 ? Math.max(1, Math.round(circ / DIAMOND_DUST_CELL_M)) : 0;
+
+  const pf = rt.paramsF64;
+  pf[0] = camS;
+  pf[1] = camU;
+  pf[2] = circ;
+  pf[3] = maxU;
+  pf[4] = halfW;
+  pf[5] = Math.min(ring.rimWallHeightM * 0.5, 2200);
+  pf[6] = snowlineM;
+
+  const pi = rt.paramsI32;
+  pi[0] = cellS;
+  pi[1] = cellU;
+  pi[2] = totalCellsS;
+  pi[3] = bands;
+  pi[4] = seedLo | 0;
+
+  const count = rt.exports.scanSyntheticVolume();
+  const probes = pi[5] ?? 0;
+  scratch.cachedGroundH = pf[7] ?? 0;
+  if (count > 0) {
+    if (scratch.crystalF64) {
+      scratch.crystalF64.set(rt.crystalsF64.subarray(0, count * DIAMOND_DUST_WASM_CRYSTAL_STRIDE));
+    }
+    const cF64 = rt.crystalsF64;
+    const crystals = scratch.crystals;
+    for (let i = 0; i < count; i++) {
+      const slot = crystals[i];
+      if (!slot) continue;
+      const base = i * DIAMOND_DUST_WASM_CRYSTAL_STRIDE;
+      slot.worldS = cF64[base] ?? 0;
+      slot.worldU = cF64[base + 1] ?? 0;
+      slot.worldH = cF64[base + 2] ?? 0;
+      slot.sizeM = cF64[base + 3] ?? 0.28;
+      slot.phase = cF64[base + 4] ?? 0;
+      slot.twinkleHz = cF64[base + 5] ?? 2.0;
+      slot.hueBias = cF64[base + 6] ?? 0;
+      slot.coldGain = cF64[base + 7] ?? 1;
+    }
+  }
+  rt.ownerScratch = scratch;
+
+  scratch.crystalCount = count;
+  scratch.cachedRing = ring;
+  scratch.cachedRingSeed = ring.seed ?? 0n;
+  scratch.cachedRingCirc = circ;
+  scratch.cachedRingBands = bands;
   scratch.cachedSampler = sampler;
   scratch.cachedCellS = cellS;
   scratch.cachedCellU = cellU;
@@ -411,18 +501,37 @@ export function packDiamondDustInto(
     scratch.cachedCellS === cellS &&
     scratch.cachedCellU === cellU;
 
+  const rt = getDiamondDustWasmRuntime();
   let probes = 0;
   if (!cacheHit) {
-    probes = rebuildAlpineVolumeCache(
-      scratch,
-      ring as RingSpec,
-      wrappedCamS,
-      camU,
-      cellS,
-      cellU,
-      snowlineM,
-      activeSampler,
-    );
+    if (rt !== null && activeSampler === syntheticHeightAt) {
+      probes = rebuildAlpineVolumeCacheWasm(
+        scratch,
+        ring as RingSpec,
+        wrappedCamS,
+        camU,
+        cellS,
+        cellU,
+        snowlineM,
+        bands,
+        activeSampler,
+        rt,
+      );
+    } else {
+      probes = rebuildAlpineVolumeCache(
+        scratch,
+        ring as RingSpec,
+        wrappedCamS,
+        camU,
+        cellS,
+        cellU,
+        snowlineM,
+        activeSampler,
+      );
+      if (rt !== null) {
+        rt.ownerScratch = null;
+      }
+    }
   }
 
   resultOut.cacheHit = cacheHit;
@@ -472,30 +581,47 @@ export function packDiamondDustInto(
   const inst = scratch.instances;
   const crystals = scratch.crystals;
   let visible = 0;
-  for (let i = 0; i < crystalCount; i++) {
-    const c = crystals[i];
-    if (!c) continue;
-    const ds = wrapDeltaS(wrappedCamS, c.worldS, circ);
-    const du = c.worldU - camU;
-    const dist = Math.hypot(ds, du);
-    if (dist > DIAMOND_DUST_MAX_RANGE_M) continue;
-    const distFade =
-      smoothstep(1.2, 4.5, dist) *
-      (1 - smoothstep(DIAMOND_DUST_MAX_RANGE_M * 0.65, DIAMOND_DUST_MAX_RANGE_M, dist));
-    if (distFade <= 0.01) continue;
+  if (rt !== null && scratch.crystalF64) {
+    if (rt.ownerScratch !== scratch) {
+      rt.crystalsF64.set(
+        scratch.crystalF64.subarray(0, crystalCount * DIAMOND_DUST_WASM_CRYSTAL_STRIDE),
+      );
+      rt.ownerScratch = scratch;
+    }
+    const pf = rt.paramsF64;
+    pf[0] = wrappedCamS;
+    pf[1] = camU;
+    pf[2] = circ;
+    visible = rt.exports.packInstances(crystalCount);
+    if (visible > 0) {
+      inst.set(rt.outInstancesF32.subarray(0, visible * DIAMOND_DUST_INSTANCE_FLOATS));
+    }
+  } else {
+    for (let i = 0; i < crystalCount; i++) {
+      const c = crystals[i];
+      if (!c) continue;
+      const ds = wrapDeltaS(wrappedCamS, c.worldS, circ);
+      const du = c.worldU - camU;
+      const dist = Math.hypot(ds, du);
+      if (dist > DIAMOND_DUST_MAX_RANGE_M) continue;
+      const distFade =
+        smoothstep(1.2, 4.5, dist) *
+        (1 - smoothstep(DIAMOND_DUST_MAX_RANGE_M * 0.65, DIAMOND_DUST_MAX_RANGE_M, dist));
+      if (distFade <= 0.01) continue;
 
-    const base = visible * DIAMOND_DUST_INSTANCE_FLOATS;
-    // vec4[0]: cam-rel ds, du, worldH, sizeM
-    inst[base + 0] = ds;
-    inst[base + 1] = du;
-    inst[base + 2] = c.worldH;
-    inst[base + 3] = c.sizeM;
-    // vec4[1]: phase, twinkleHz, hueBias (-1..+1), weight
-    inst[base + 4] = c.phase;
-    inst[base + 5] = c.twinkleHz;
-    inst[base + 6] = c.hueBias;
-    inst[base + 7] = c.coldGain * distFade;
-    visible++;
+      const base = visible * DIAMOND_DUST_INSTANCE_FLOATS;
+      // vec4[0]: cam-rel ds, du, worldH, sizeM
+      inst[base + 0] = ds;
+      inst[base + 1] = du;
+      inst[base + 2] = c.worldH;
+      inst[base + 3] = c.sizeM;
+      // vec4[1]: phase, twinkleHz, hueBias (-1..+1), weight
+      inst[base + 4] = c.phase;
+      inst[base + 5] = c.twinkleHz;
+      inst[base + 6] = c.hueBias;
+      inst[base + 7] = c.coldGain * distFade;
+      visible++;
+    }
   }
 
   if (visible <= 0) {
