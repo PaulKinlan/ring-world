@@ -42,4 +42,5 @@
   - **Pure TS fallback:** **`0.0134–0.0144 ms`** raw (`norm = 0.0134–0.0144 ms`).
   - **Measured WASM vs TS speedup:** **`2.15×–2.33×`** steady-state (`3.34×` peak).
 - **Node test suite (`--project node --repeats 10`):** `3/3` files (`rim-ascender.test.ts`, `wasm.test.ts`, `workbench.test.ts`), `16/16` tests × `10` repeats PASS in `1.53 s`.
-- **Full GPU / browser `pnpm check`:** Pending `[gpu-lock]` FIFO turn.
+- **Full GPU / browser `pnpm check` (`pnpm install --frozen-lockfile --prefer-offline`):**
+  - Uncached on merge commit **`6b8919bda`** (merged latest `origin/main` `61f5bf8e1`, `0` edits in `packages/audio/` beyond Part-1 PASS `c133a7ef5`): **`pnpm check passed on 6b8919bda in 22 s`** (`17/17` repo checks `2.8 s`, affected `@arcward/audio` + `@arcward/web` tasks PASS, uncached `@arcward/audio:test:browser` **`14 passed (14)` files / `32 passed (32)` tests in `6.51 s`**).
