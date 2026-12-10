@@ -125,9 +125,28 @@ describe('AxialBeamsPass (WebGPU, ?flags=axial-beams)', () => {
     const frameB = await captureFrame(r);
     expect(pass.lastDrawCalls).toBe(1);
     expect(pass.lastMode).toBe('option-b');
+    expect(pass.lastUsedF16).toBe(pass.usingF16);
     const statsB = sumFrame(frameB.rgba);
     expect(statsB.total).toBeGreaterThan(200);
     expect(statsB.lit).toBeGreaterThan(100);
+
+    // 1b. Defaulted Option B (`generator: 'oneill-banded-v1'` with omitted `bands`) renders identically to bands=6.
+    const optBDefaulted: RingSpec = {
+      ...optA,
+      bands: undefined,
+      generator: 'oneill-banded-v1',
+    };
+    r.setRing(optBDefaulted);
+    pass.setReducedMotion(true);
+    pass.setDebugOverride({ timeS: 0 });
+    const frameBDef = await captureFrame(r);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastMode).toBe('option-b');
+    r.setRing(optB);
+    const frameBRef = await captureFrame(r);
+    expect(maxByteDiff(frameBDef.rgba, frameBRef.rgba)).toBe(0);
+    pass.setReducedMotion(false);
+    pass.setDebugOverride(null);
 
     // 2. Option A Continuous O'Neill Cylinder: warm central axial solar-tube filament (distinct from Option B).
     r.setRing(optA);
@@ -138,13 +157,14 @@ describe('AxialBeamsPass (WebGPU, ?flags=axial-beams)', () => {
     expect(statsA.total).toBeGreaterThan(150);
     expect(maxByteDiff(frameA.rgba, frameB.rgba)).toBeGreaterThan(2);
 
-    // 3. Reduced motion freezes frames to exact 0-byte diff across +60 s.
+    // 3. Reduced motion freezes frames to exact 0-byte diff across +60 s and skips writeBuffer.
     r.setRing(optB);
     pass.setReducedMotion(true);
     pass.setDebugOverride({ timeS: 0 });
     const frozen1 = await captureFrame(r);
     pass.setDebugOverride({ timeS: 60 });
     const frozen2 = await captureFrame(r);
+    expect(pass.lastUploadedBytes).toBe(0);
     expect(maxByteDiff(frozen1.rgba, frozen2.rgba)).toBe(0);
 
     // 4. Open Ringworld, airless cylinder, and night fast-skip with strict 0 draws and 0 pixels.

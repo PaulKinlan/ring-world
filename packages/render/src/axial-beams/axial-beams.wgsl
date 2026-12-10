@@ -70,6 +70,16 @@ fn abWrapPhase(angle: f32) -> f32 {
   return fract(angle * AB_INV_TWO_PI) * AB_TWO_PI;
 }
 
+// Metal-3-fast-math-safe ordered-comparison NaN/Inf stripping + hue-preserving HDR peak cap.
+fn clampAxialBeamsHdr(rgb: vec3<f32>, maxHdr: f32) -> vec3<f32> {
+  let cap = select(0.0, min(maxHdr, 64.0), maxHdr >= 0.0);
+  let nonNeg = select(vec3<f32>(0.0), rgb, rgb >= vec3<f32>(0.0));
+  let safe = min(nonNeg, vec3<f32>(1e20));
+  let peak = max(safe.r, max(safe.g, safe.b));
+  let scale = select(1.0, cap / max(peak, 1e-6), peak > cap);
+  return safe * scale;
+}
+
 // Computes exact maximum ray length inside the closed cylinder (hull + end-caps) in units of R.
 fn abCylinderMaxT(dir: vec3<f32>) -> f32 {
   let rc = ab.cyl0.x;
@@ -175,8 +185,9 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
         let sampleW = capFade * nearFade * ab_f(stepT);
 
         // Delicate zero-G atmospheric mist core concentrated along the central spin axis (rho -> 0).
-        let axialMist = exp2(ab_f(-rho2 * 8.0790922));
-        let wisp = ab_f(0.78) + ab_f(0.22) * ab_f(sin(ab_f(uNorm * 14.0 + qx * 4.5 + anim22)));
+        let axialMist = exp2(ab_f(-min(rho2 * 8.0790922, 40.0)));
+        let wispPhase = ab_f(abWrapPhase(uNorm * 14.0 + qx * 4.5 + anim22));
+        let wisp = ab_f(0.78) + ab_f(0.22) * ab_f(sin(wispPhase));
         mistAccum += ab_f(axialMist * wisp * sampleW);
 
         if (AB_OPTION_B) {
@@ -184,21 +195,23 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
           // inward across the barrel toward opposite land strips.
           let phi = atan2(qx, -qz);
           let sNorm = fract(camSNorm + phi * AB_INV_TWO_PI);
-          let shear = (1.0 - clamp(rho2, 0.0, 1.0)) * 0.045 * f32(sin(ab_f(uNorm * 3.14159265)));
+          let shearPhase = ab_f(abWrapPhase(uNorm * 3.14159265));
+          let shear = (1.0 - clamp(rho2, 0.0, 1.0)) * 0.045 * f32(sin(shearPhase));
           let directWin = ab_f(abWindowGate(sNorm + shear, bandPairs));
           let oppositeWin = ab_f(abWindowGate(sNorm + halfInvBand - shear, bandPairs));
           let rho = ab_f(sqrt(max(ab_f(rho2), ab_f(0.0))));
           let inwardCurtain = directWin * (ab_f(0.42) + ab_f(0.58) * smoothstep(ab_f(0.08), ab_f(0.95), rho));
-          let crossCurtain = oppositeWin * (ab_f(0.28) + ab_f(0.52) * exp2(ab_f(-rho2 * 3.1739289)));
+          let crossCurtain = oppositeWin * (ab_f(0.28) + ab_f(0.52) * exp2(ab_f(-min(rho2 * 3.1739289, 40.0))));
           let a1 = ab_f(abWrapPhase(uNorm * 22.0 - f32(rho) * 5.0 + anim18));
           let a2 = ab_f(abWrapPhase(phi * phiMul + anim11));
           let rayMod = ab_f(0.72) + ab_f(0.28) * ab_f(sin(a1)) * ab_f(cos(a2));
           beamAccum += ab_f((inwardCurtain + crossCurtain) * rayMod * sampleW);
         } else {
           // Option A: continuous-land O'Neill / Island Three central axial solar light-tube filament.
-          let tubeCore = exp2(ab_f(-rho2 * 60.5931914));
-          let tubeHalo = exp2(ab_f(-rho2 * 13.7056028)) * ab_f(0.32);
-          let shimmer = ab_f(0.92) + ab_f(0.08) * ab_f(sin(ab_f(uNorm * 18.0 + anim25)));
+          let tubeCore = exp2(ab_f(-min(rho2 * 60.5931914, 40.0)));
+          let tubeHalo = exp2(ab_f(-min(rho2 * 13.7056028, 40.0))) * ab_f(0.32);
+          let shimmerPhase = ab_f(abWrapPhase(uNorm * 18.0 + anim25));
+          let shimmer = ab_f(0.92) + ab_f(0.08) * ab_f(sin(shimmerPhase));
           beamAccum += ab_f((tubeCore + tubeHalo) * shimmer * sampleW);
         }
       }
@@ -209,9 +222,13 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     uNorm += duNorm;
   }
 
-  let beamTerm = ab_vec3(ab.beamCol.rgb) * (beamAccum * ab_f(0.46));
-  let mistTerm = ab_vec3(ab.mistCol.rgb) * (mistAccum * ab_f(0.18 * ab.anim0.w));
+  let safeBeamCol = min(select(vec3<f32>(0.0), ab.beamCol.rgb, ab.beamCol.rgb >= vec3<f32>(0.0)), vec3<f32>(64.0));
+  let safeMistCol = min(select(vec3<f32>(0.0), ab.mistCol.rgb, ab.mistCol.rgb >= vec3<f32>(0.0)), vec3<f32>(64.0));
+  let safeAir = clamp(select(0.0, ab.anim0.w, ab.anim0.w >= 0.0), 0.0, 4.0);
+  let safeStrength = clamp(select(0.0, strength, strength >= 0.0), 0.0, 4.0);
+  let beamTerm = ab_vec3(safeBeamCol) * (beamAccum * ab_f(0.46));
+  let mistTerm = ab_vec3(safeMistCol) * (mistAccum * ab_f(0.18 * safeAir));
   let maxHdr = ab.beamCol.a;
-  let rgb = min((vec3<f32>(beamTerm) + vec3<f32>(mistTerm)) * strength, vec3<f32>(maxHdr));
+  let rgb = clampAxialBeamsHdr((vec3<f32>(beamTerm) + vec3<f32>(mistTerm)) * safeStrength, maxHdr);
   return vec4<f32>(rgb, 0.0);
 }
