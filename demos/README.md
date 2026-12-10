@@ -1,8 +1,8 @@
 # Demos
 
-- [`m1-stand-on-the-ring`](m1-stand-on-the-ring/README.md): the scale prototype (step 3 of
-  the roadmap, milestone M1). Stand on each ring preset at arcward.app and choose the first
-  ring a player sees.
+- [`m1-stand-on-the-ring`](m1-stand-on-the-ring/README.md): the scale prototype (milestone
+  M1). Stand on each ring preset at arcward.app; Paul chose the small ring as the first ring a
+  player sees.
 - [`proof-of-look`](proof-of-look/README.md): the visual target for M1.5.
 - [`mobile-first-slice`](mobile-first-slice/README.md): touch controls and phone layout on
   arcward.app (decision `2026-12-08-mobile-first-slice`).
@@ -11,6 +11,12 @@
 - [`m2-m6-showcase`](m2-m6-showcase/README.md): unified M2–M6 interactive feature showcase with
   curated `?flags=*` bundles, Apple Metal 3 & WAT/WASM verified numbers, runtime hotkeys, and
   all 6 package `/wb/` workbenches.
+- [`kzinti-flycycle-garage`](kzinti-flycycle-garage/README.md): craft thrust, boost heat and
+  gravity envelopes compared across ring classes.
+- [`terminator-weather-lab`](terminator-weather-lab/README.md): a small WebAssembly kernel for
+  temperature drop and storm shear at the shadow-square terminator, checked against TypeScript.
+- [`wasm-and-audio-lab`](wasm-and-audio-lab/README.md): every WebAssembly kernel against its
+  size budget and TypeScript parity, plus generated sound with no audio files.
 
 Each demo lives in its own folder, runs by itself, and has a README with:
 the question it answers, how to run it, and what we learned.
