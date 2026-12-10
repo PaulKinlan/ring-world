@@ -8,6 +8,11 @@ import {
   effectiveGravityAt,
   isClosedCylinderPhysics,
 } from '../cylinder-physics/physics.ts';
+import {
+  isSoaringPosOnOptionBWindow,
+  isSoaringRingVacuum,
+  wrapSoaringPosInto,
+} from './option-b.ts';
 import { hypot2, wrapDeltaAngle } from './wasm/runtime.ts';
 
 /** Default sailplane nominal lift-to-drag ratio (matches `DEFAULT_THERMAL_TUNING.gliderNominalLD`). */
@@ -109,6 +114,8 @@ export interface GlideReachResult {
   readonly maxReachM: number;
   /** Estimated arrival time at groundspeed along track, seconds. */
   readonly etaSeconds: number;
+  /** True when the target landing coordinate sits over an O'Neill Option B recessed glass bay. */
+  readonly targetOnOptionBWindow?: boolean;
 }
 
 /** Mutable cross-country unpowered flight session statistics. */
@@ -195,11 +202,11 @@ export function resetVariometerState(state: VariometerState): void {
  */
 export function stepVariometer(
   state: VariometerState,
-  spec: CylinderPhysicsSpec | null | undefined,
+  spec: (CylinderPhysicsSpec & Partial<Pick<RingSpec, 'atmosphere'>>) | null | undefined,
   input: Readonly<VariometerInput>,
   dtS: number,
 ): VariometerState {
-  if (!Number.isFinite(dtS) || dtS <= 0) return state;
+  if (!state || !input || !Number.isFinite(dtS) || dtS <= 0) return state;
 
   const altM = safeFinite(input.altitudeM, 0);
   const velH = safeFinite(input.velHMps, 0);
@@ -207,15 +214,37 @@ export function stepVariometer(
   const yaw = safeFinite(input.yawRad, 0);
   const reducedMotion = Boolean(input.reducedMotion);
 
+  if (isSoaringRingVacuum(spec)) {
+    state.initialized = true;
+    state.prevAirspeedMps = airspeed;
+    state.prevYawRad = yaw;
+    state.prevTeClimbMps = 0;
+    state.rawClimbMps = velH;
+    state.teClimbMps = 0;
+    state.yawRateRadS = 0;
+    state.beepPhase = 0;
+    state.centeringHint = 'search';
+    state.cue.mode = 'zero';
+    state.cue.pitchHz = 0;
+    state.cue.cadenceHz = 0;
+    state.cue.dutyCycle = 0.5;
+    state.cue.beepOn = false;
+    return state;
+  }
+
   const localGMps2 = Math.max(VARIO_MIN_G_MPS2, effectiveGravityAt(spec, altM, 0));
 
   let dvAirDt = 0;
   let yawRate = 0;
   if (state.initialized) {
-    dvAirDt = clamp((airspeed - state.prevAirspeedMps) / dtS, -30, 30);
-    yawRate = clamp(wrapDeltaAngle(yaw, state.prevYawRad) / dtS, -6, 6);
+    const prevAir = safeFinite(state.prevAirspeedMps, airspeed);
+    const prevYaw = safeFinite(state.prevYawRad, yaw);
+    dvAirDt = clamp((airspeed - prevAir) / dtS, -30, 30);
+    yawRate = clamp(wrapDeltaAngle(yaw, prevYaw) / dtS, -6, 6);
+    state.prevAirspeedMps = prevAir;
   } else {
     state.initialized = true;
+    state.prevAirspeedMps = airspeed;
     state.teClimbMps = velH;
     state.prevTeClimbMps = velH;
   }
@@ -225,16 +254,17 @@ export function stepVariometer(
   const teInstant = velH + (avgAirspeed * dvAirDt) / localGMps2;
 
   const alpha = 1 - Math.exp(-dtS / VARIO_SMOOTH_TAU_S);
-  const prevTe = state.teClimbMps;
+  const prevTe = safeFinite(state.teClimbMps, velH);
   const nextTe = prevTe + (teInstant - prevTe) * alpha;
   const dTeDt = (nextTe - prevTe) / dtS;
+  const prevYawRate = safeFinite(state.yawRateRadS, 0);
 
   state.prevAirspeedMps = airspeed;
   state.prevYawRad = yaw;
   state.prevTeClimbMps = prevTe;
   state.rawClimbMps = velH;
   state.teClimbMps = nextTe;
-  state.yawRateRadS = state.yawRateRadS + (yawRate - state.yawRateRadS) * alpha;
+  state.yawRateRadS = prevYawRate + (yawRate - prevYawRate) * alpha;
 
   // Thermal-core centering guidance.
   if (nextTe < VARIO_LIFT_THRESHOLD_MPS) {
@@ -266,7 +296,8 @@ export function stepVariometer(
     } else {
       const cadence = 1.4 + t * 3.8;
       cue.cadenceHz = cadence;
-      state.beepPhase = (state.beepPhase + cadence * dtS) % 1;
+      const curPhase = safeFinite(state.beepPhase, 0);
+      state.beepPhase = (curPhase + cadence * dtS) % 1;
       cue.beepOn = state.beepPhase < cue.dutyCycle;
     }
   } else if (nextTe <= VARIO_SINK_THRESHOLD_MPS) {
@@ -293,40 +324,75 @@ export function stepVariometer(
   return state;
 }
 
+const reachFromScratch: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+const reachTargetScratch: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+
 /**
  * Computes final-glide arrival margin, effective L/D ratio (including O'Neill Cylinder low-g
  * glide-ratio boost), maximum horizontal reach, and ETA across wrap-safe ring coordinates.
  */
 export function computeGlideReach(
-  spec: Pick<RingSpec, 'circumferenceM' | 'radiusM' | 'gravityG'> & Partial<Pick<RingSpec, 'ends'>>,
+  spec:
+    | (Pick<RingSpec, 'circumferenceM' | 'radiusM' | 'gravityG'> &
+        Partial<Pick<RingSpec, 'ends' | 'bands' | 'generator' | 'atmosphere'>>)
+    | null
+    | undefined,
   query: Readonly<GlideReachQuery>,
 ): GlideReachResult {
   const C =
-    Number.isFinite(spec.circumferenceM) && spec.circumferenceM > 0 ? spec.circumferenceM : 1;
-  const ds = deltaPosS(query.from, query.target, C);
-  const du = safeFinite(query.target.u, 0) - safeFinite(query.from.u, 0);
+    spec && Number.isFinite(spec.circumferenceM) && spec.circumferenceM > 0
+      ? spec.circumferenceM
+      : 1;
+  let ds = query?.from && query?.target ? deltaPosS(query.from, query.target, C) : 0;
+  if (!Number.isFinite(ds)) {
+    wrapSoaringPosInto(query?.from, C, reachFromScratch);
+    wrapSoaringPosInto(query?.target, C, reachTargetScratch);
+    const wrappedDs = deltaPosS(reachFromScratch, reachTargetScratch, C);
+    ds = Number.isFinite(wrappedDs) ? wrappedDs : 0;
+  }
+  const du = safeFinite(query?.target?.u ?? 0, 0) - safeFinite(query?.from?.u ?? 0, 0);
   const distanceM = hypot2(ds, du);
 
   const nominalLD = Math.max(
     1,
-    safeFinite(query.nominalLD ?? DEFAULT_GLIDER_NOMINAL_LD, DEFAULT_GLIDER_NOMINAL_LD),
+    safeFinite(query?.nominalLD ?? DEFAULT_GLIDER_NOMINAL_LD, DEFAULT_GLIDER_NOMINAL_LD),
   );
   const cruiseMps = Math.max(
     2,
-    safeFinite(query.cruiseSpeedMps ?? DEFAULT_GLIDER_CRUISE_MPS, DEFAULT_GLIDER_CRUISE_MPS),
+    safeFinite(query?.cruiseSpeedMps ?? DEFAULT_GLIDER_CRUISE_MPS, DEFAULT_GLIDER_CRUISE_MPS),
   );
-  const headwindMps = safeFinite(query.headwindMps ?? 0, 0);
-  const safetyMarginM = Math.max(0, safeFinite(query.safetyMarginM ?? 30, 30));
+  const headwindMps = safeFinite(query?.headwindMps ?? 0, 0);
+  const safetyMarginM = Math.max(0, safeFinite(query?.safetyMarginM ?? 30, 30));
 
   const gSurface =
-    (Number.isFinite(spec.gravityG) && spec.gravityG > 0 ? spec.gravityG : 1) * CYLINDER_G0_MPS2;
-  const fromH = safeFinite(query.from.h, 0);
-  const targetH = safeFinite(query.target.h, 0);
+    (spec && Number.isFinite(spec.gravityG) && spec.gravityG > 0 ? spec.gravityG : 1) *
+    CYLINDER_G0_MPS2;
+  const fromH = safeFinite(query?.from?.h ?? 0, 0);
+  const targetH = safeFinite(query?.target?.h ?? 0, 0);
 
   let gravityRatio = 1;
-  if (isClosedCylinderPhysics(spec) && gSurface > 0) {
+  if (spec && isClosedCylinderPhysics(spec) && gSurface > 0) {
     const localG = effectiveGravityAt(spec, fromH, 0);
     gravityRatio = clamp(localG / gSurface, 0.05, 1);
+  }
+
+  const targetOnOptionBWindow = isSoaringPosOnOptionBWindow(spec, query?.target);
+
+  if (isSoaringRingVacuum(spec)) {
+    const requiredAltitudeM = distanceM > 0 ? Number.POSITIVE_INFINITY : targetH + safetyMarginM;
+    const altitudeMarginM = fromH - requiredAltitudeM;
+    return {
+      distanceM,
+      gravityRatio,
+      effectiveLD: 0,
+      trackLD: 0,
+      requiredAltitudeM,
+      altitudeMarginM,
+      reachable: distanceM === 0 && altitudeMarginM >= 0,
+      maxReachM: 0,
+      etaSeconds: distanceM > 0 ? Number.POSITIVE_INFINITY : 0,
+      targetOnOptionBWindow,
+    };
   }
 
   const effectiveLD = Math.min(MAX_EFFECTIVE_GLIDE_LD, nominalLD / gravityRatio);
@@ -349,6 +415,7 @@ export function computeGlideReach(
     reachable: altitudeMarginM >= 0,
     maxReachM,
     etaSeconds,
+    targetOnOptionBWindow,
   };
 }
 
@@ -372,10 +439,11 @@ export function createCrossCountryState(): CrossCountryState {
 }
 
 const prevPosScratch: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+const curPosScratch: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
 
 /**
  * Updates unpowered cross-country distance & altitude session stats in place (wrap-safe via
- * `deltaPosS`, teleport-guarded against jumps > 2 km per tick).
+ * `deltaPosS`, overflow-safe for huge `ts0`, teleport-guarded against jumps > 2 km per tick).
  */
 export function stepCrossCountrySession(
   state: CrossCountryState,
@@ -386,6 +454,7 @@ export function stepCrossCountrySession(
   teClimbMps: number,
   dtS: number,
 ): CrossCountryState {
+  if (!state) return state;
   if (!gliderActive) {
     state.activeFlight = false;
     state.hasLastPos = false;
@@ -393,10 +462,26 @@ export function stepCrossCountrySession(
     return state;
   }
 
-  const ts0 = safeFinite(pos.ts0, 0);
-  const s = safeFinite(pos.s, 0);
-  const u = safeFinite(pos.u, 0);
-  const h = safeFinite(pos.h, 0);
+  const validC = Number.isFinite(circumferenceM) && circumferenceM > 0;
+  if (validC) {
+    wrapSoaringPosInto(pos, circumferenceM, curPosScratch);
+  } else {
+    curPosScratch.ts0 = safeFinite(pos?.ts0 ?? 0, 0);
+    curPosScratch.s = safeFinite(pos?.s ?? 0, 0);
+    curPosScratch.u = safeFinite(pos?.u ?? 0, 0);
+    curPosScratch.h = safeFinite(pos?.h ?? 0, 0);
+  }
+  const ts0 = curPosScratch.ts0;
+  const s = curPosScratch.s;
+  const u = curPosScratch.u;
+  const h = curPosScratch.h;
+
+  if (!Number.isFinite(state.currentFlightDistanceM)) state.currentFlightDistanceM = 0;
+  if (!Number.isFinite(state.longestFlightDistanceM)) state.longestFlightDistanceM = 0;
+  if (!Number.isFinite(state.totalDistanceM)) state.totalDistanceM = 0;
+  if (!Number.isFinite(state.totalGlideTimeS)) state.totalGlideTimeS = 0;
+  if (!Number.isFinite(state.maxAglM)) state.maxAglM = 0;
+  if (!Number.isFinite(state.peakClimbMps)) state.peakClimbMps = 0;
 
   if (!state.activeFlight) {
     state.activeFlight = true;
@@ -406,13 +491,13 @@ export function stepCrossCountrySession(
     state.lastTs0 = ts0;
     state.lastS = s;
     state.lastU = u;
-  } else if (state.hasLastPos && Number.isFinite(circumferenceM) && circumferenceM > 0) {
-    prevPosScratch.ts0 = state.lastTs0;
-    prevPosScratch.s = state.lastS;
-    prevPosScratch.u = state.lastU;
+  } else if (state.hasLastPos && validC) {
+    prevPosScratch.ts0 = safeFinite(state.lastTs0, ts0);
+    prevPosScratch.s = safeFinite(state.lastS, s);
+    prevPosScratch.u = safeFinite(state.lastU, u);
     prevPosScratch.h = h;
-    const ds = deltaPosS(prevPosScratch, pos, circumferenceM);
-    const du = u - state.lastU;
+    const ds = deltaPosS(prevPosScratch, curPosScratch, circumferenceM);
+    const du = u - prevPosScratch.u;
     const stepDist = hypot2(ds, du);
     if (Number.isFinite(stepDist) && stepDist <= MAX_STEP_JUMP_M) {
       state.currentFlightDistanceM += stepDist;

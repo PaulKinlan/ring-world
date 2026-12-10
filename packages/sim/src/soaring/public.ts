@@ -18,3 +18,12 @@ export {
   type VariometerInput,
   type VariometerState,
 } from './computer.ts';
+export {
+  isSoaringPosOnOptionBWindow,
+  isSoaringRingVacuum,
+  resolveSoaringOptionBBandPairs,
+  SOARING_OPTION_B_WINDOW_MARGIN,
+  snapSoaringTargetToLandStripInto,
+  wrapSoaringAbsS,
+  wrapSoaringPosInto,
+} from './option-b.ts';
