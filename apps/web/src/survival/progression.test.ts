@@ -1,0 +1,209 @@
+import type { RingSpec } from '@arcward/core';
+import { createInventoryPack, grantPackItem } from '@arcward/sim';
+import { listWorldGenerators } from '@arcward/worldgen';
+import { describe, expect, it } from 'vitest';
+import type { App, AppRingUpdate } from '../app.ts';
+import { attachSurvivalBridge } from './boot.ts';
+import { SURVIVAL_FIELD_HUD_CSS } from './field-hud.ts';
+import {
+  computeInsulatedCloakBonusC,
+  computeRelaySectorId,
+  createSurvivalProgressState,
+  deployShelterBeacon,
+  evaluateSurvivalMilestones,
+  formatSurvivalHabitatLabel,
+  isSurvivalOnOptionBWindow,
+  loadSurvivalProgressState,
+  performFieldHarvest,
+  repairTransitRelay,
+  resolveSurvivalBiomeProfile,
+  resolveSurvivalOptionBStripCount,
+  SURVIVAL_PROGRESSION_EVENT,
+  type SurvivalProgressionSnapshot,
+  saveSurvivalProgressState,
+} from './progression.ts';
+
+class MemoryStorage {
+  readonly map = new Map<string, string>();
+  getItem(k: string): string | null {
+    return this.map.get(k) ?? null;
+  }
+  setItem(k: string, v: string): void {
+    this.map.set(k, v);
+  }
+}
+
+class MockDoc extends EventTarget {
+  readonly documentElement = { classList: { contains: () => false } };
+  readonly activeElement = null;
+  querySelector(): null {
+    return null;
+  }
+}
+
+function makeSpec(overrides: Partial<RingSpec> = {}): RingSpec {
+  return {
+    name: 'ember-mesa',
+    ends: 'rim',
+    bands: 1,
+    circumferenceM: 262_144,
+    widthM: 64_000,
+    radiusM: 41_721,
+    gravityG: 1,
+    atmosphere: { density: 1, composition: 'earthlike' },
+    generator: 'badlands-hoodoos-v1',
+    ...overrides,
+  } as unknown as RingSpec;
+}
+
+describe('apps/web/src/survival/progression (M5 Playable Survival Loop)', () => {
+  it('resolves climate & harvest profiles for all 20+ live world generators and future-proof fallbacks', () => {
+    const live = listWorldGenerators();
+    expect(live.length).toBeGreaterThanOrEqual(20);
+    for (const g of live) {
+      const profile = resolveSurvivalBiomeProfile(makeSpec({ generator: g.id }));
+      expect(profile.label.length).toBeGreaterThan(2);
+      expect(profile.floraPool.length).toBeGreaterThan(0);
+      expect(profile.terrainPool.length).toBeGreaterThan(0);
+      expect(profile.salvagePool.length).toBeGreaterThan(0);
+    }
+
+    const glacial = resolveSurvivalBiomeProfile(makeSpec({ generator: 'glacial-lagoons-v1' }));
+    const badlands = resolveSurvivalBiomeProfile(makeSpec({ generator: 'badlands-hoodoos-v1' }));
+    expect(glacial.biomeHeatC).toBeLessThan(0);
+    expect(badlands.biomeHeatC).toBeGreaterThan(5);
+
+    const future = resolveSurvivalBiomeProfile(makeSpec({ generator: 'crystal-caverns-v1' }));
+    expect(future.label).toBe('Crystal Caverns');
+  });
+
+  it('normalizes O’Neill Option B even (6) and odd (3) glass strips and blocks harvesting/beacons on glass', () => {
+    const bandedEven = makeSpec({ ends: 'caps', bands: 6, circumferenceM: 12_000 });
+    const bandedOdd = makeSpec({ ends: 'caps', bands: 3, circumferenceM: 12_000 });
+    expect(resolveSurvivalOptionBStripCount(bandedEven)).toBe(6);
+    expect(resolveSurvivalOptionBStripCount(bandedOdd)).toBe(6);
+
+    // Land strip 1: [0, 2000), Glass strip 1: [2000, 4000)
+    expect(isSurvivalOnOptionBWindow(bandedEven, 1_000)).toBe(false);
+    expect(isSurvivalOnOptionBWindow(bandedEven, 3_000)).toBe(true);
+    expect(isSurvivalOnOptionBWindow(bandedOdd, 3_000)).toBe(true);
+    expect(formatSurvivalHabitatLabel(bandedEven, 3_000)).toContain('Glass Window');
+    expect(formatSurvivalHabitatLabel(bandedEven, 1_000)).toContain('Land Strip');
+
+    const pack = createInventoryPack();
+    const prog = createSurvivalProgressState();
+    grantPackItem(pack, 'shelter-beacon', 1, true);
+    grantPackItem(pack, 'transit-relay-kit', 1, true);
+
+    const glassPos = { ts0: 0, s: 3_000, u: 0, h: -8 };
+    expect(performFieldHarvest('forage', bandedEven, glassPos, -8, 0, pack, prog).ok).toBe(false);
+    expect(performFieldHarvest('gather', bandedEven, glassPos, -8, 0, pack, prog).ok).toBe(false);
+    expect(deployShelterBeacon(bandedEven, glassPos, -8, 0, pack, prog, 1000).outcome.ok).toBe(
+      false,
+    );
+    expect(repairTransitRelay(bandedEven, glassPos, pack, prog, 1000).ok).toBe(false);
+  });
+
+  it('runs deterministic cell-seeded Forage -> Gather -> Salvage -> Beacon -> Relay progression & persistence', () => {
+    const spec = makeSpec({ generator: 'glacial-icecap-v1' });
+    const pack = createInventoryPack();
+    const prog = createSurvivalProgressState();
+    const posA = { ts0: 10, s: 10, u: 0, h: 12 };
+    const posB = { ts0: 20, s: 10, u: 0, h: 12 };
+
+    // Forage cell A succeeds, repeat at cell A reports depleted, cell B succeeds
+    const f1 = performFieldHarvest('forage', spec, posA, 12, 0, pack, prog);
+    expect(f1.ok).toBe(true);
+    expect(pack.harvestedCount).toBeGreaterThanOrEqual(2);
+    expect(performFieldHarvest('forage', spec, posA, 12, 0, pack, prog).ok).toBe(false);
+    expect(performFieldHarvest('gather', spec, posA, 12, 0, pack, prog).ok).toBe(true);
+    expect(performFieldHarvest('salvage', spec, posA, 12, 0, pack, prog).ok).toBe(true);
+    expect(performFieldHarvest('salvage', spec, posB, 12, 0, pack, prog).ok).toBe(true);
+    expect(pack.salvagedCount).toBeGreaterThanOrEqual(2);
+
+    // Passive Insulated Rim Cloak thermal boost in cold biome
+    expect(computeInsulatedCloakBonusC(pack, -16)).toBe(0);
+    grantPackItem(pack, 'insulated-wrap', 1, true);
+    expect(computeInsulatedCloakBonusC(pack, -16)).toBeGreaterThan(0);
+    expect(computeInsulatedCloakBonusC(pack, 14)).toBe(0);
+
+    // Deploy Shelter Beacon & Repair Transit Relay
+    grantPackItem(pack, 'shelter-beacon', 1, true);
+    grantPackItem(pack, 'transit-relay-kit', 1, true);
+    const campRes = deployShelterBeacon(spec, posB, 12, 0, pack, prog, 42_000, 'Polar Camp Alpha');
+    expect(campRes.outcome.ok).toBe(true);
+    expect(campRes.camp?.label).toBe('Polar Camp Alpha');
+
+    const relayRes = repairTransitRelay(spec, posB, pack, prog, 43_000);
+    expect(relayRes.ok).toBe(true);
+    // Duplicate repair in same 2 km sector rejected cleanly
+    grantPackItem(pack, 'transit-relay-kit', 1, true);
+    expect(repairTransitRelay(spec, posB, pack, prog, 44_000).ok).toBe(false);
+    expect(computeRelaySectorId(spec, posB)).toBeTruthy();
+
+    pack.craftedCount = 1;
+    const miles = evaluateSurvivalMilestones(pack, prog);
+    expect(miles.every((m) => m.done)).toBe(true);
+
+    // Round-trip persistence
+    const store = new MemoryStorage();
+    saveSurvivalProgressState('polar-ring', prog, store);
+    const loaded = loadSurvivalProgressState('polar-ring', store);
+    expect(loaded.camps[0]?.label).toBe('Polar Camp Alpha');
+    expect(loaded.repairedRelays.length).toBe(1);
+    expect(loaded.depletedCells.length).toBe(4);
+  });
+
+  it('couples live weather, field actions, camp relocation & CSS hygiene inside attachSurvivalBridge', () => {
+    const doc = new MockDoc();
+    const store = new MemoryStorage();
+    let pos = { ts0: 10, s: 10, u: 0, h: 15 };
+    let timeS = 0;
+    const spec = makeSpec({ generator: 'glacial-lagoons-v1' });
+    const app = {
+      spec,
+      readLiveView: () => ({ tick: 1, pos, look: [0, 0] as const }),
+      readCurrentView: () => ({ pos, look: [0, 0] as const, timeS, mode: 'walk' as const }),
+      onRingChange: (_fn: (next: AppRingUpdate) => void) => () => {},
+    } as unknown as App;
+
+    const snaps: SurvivalProgressionSnapshot[] = [];
+    doc.addEventListener(SURVIVAL_PROGRESSION_EVENT, (ev) => {
+      snaps.push((ev as CustomEvent<SurvivalProgressionSnapshot>).detail);
+    });
+
+    const ctrl = attachSurvivalBridge(app, {
+      doc: doc as unknown as Document,
+      win: doc as unknown as Window,
+      intervalMs: 0,
+      audio: null,
+      mountFieldHud: false,
+      storage: store,
+      now: () => 50_000,
+      getGroundHeightM: () => 15,
+    });
+
+    // Live weather cooling couples cleanly into ambient temperature
+    doc.dispatchEvent(
+      new CustomEvent('arcward:weather', { detail: { rain: 0.8, snow: 0.5, windMps: 14 } }),
+    );
+    pos = { ts0: 200, s: 10, u: 0, h: 15 };
+    timeS = 1800;
+    const coldSnap = ctrl.sampleNow();
+    expect(coldSnap.survival.sheltered).toBe(false);
+    expect(coldSnap.progression.biomeId).toBe('glacial-lagoons-v1');
+    expect(coldSnap.progression.shelterDistanceM).toBeGreaterThan(100);
+
+    // Forage & Gather field actions update harvestedCount & emit progression event
+    const out = ctrl.performFieldAction('forage');
+    expect(out.ok).toBe(true);
+    expect(snaps.at(-1)?.harvestedCount).toBeGreaterThanOrEqual(2);
+
+    // pr-quality-guards stylesheet hygiene
+    expect(SURVIVAL_FIELD_HUD_CSS).not.toContain('!important');
+    expect(SURVIVAL_FIELD_HUD_CSS).toContain('background: ButtonFace;');
+    expect(SURVIVAL_FIELD_HUD_CSS).toContain('outline: 2px solid Highlight;');
+
+    ctrl.stop();
+  });
+});

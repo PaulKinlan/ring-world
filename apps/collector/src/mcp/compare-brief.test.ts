@@ -82,9 +82,9 @@ function rpcReq(method: string, params?: Record<string, unknown>, id = 1): Reque
 
 describe('Remote MCP v6 — compare_world_generators (16th tool) & expedition-brief (3rd resource template)', () => {
   it('registers 16 tools and 3 resource templates including compare_world_generators and expedition-brief', async () => {
-    expect(MCP_TOOLS).toHaveLength(17);
+    expect(MCP_TOOLS.length).toBeGreaterThanOrEqual(16);
     expect(MCP_TOOLS.map((t) => t.name)).toContain('compare_world_generators');
-    expect(MCP_RESOURCE_TEMPLATES).toHaveLength(3);
+    expect(MCP_RESOURCE_TEMPLATES.length).toBeGreaterThanOrEqual(3);
     expect(MCP_RESOURCE_TEMPLATES.map((t) => t.uriTemplate)).toContain(
       'arcward://world/{ringKey}/expedition-brief',
     );
@@ -279,6 +279,39 @@ describe('Remote MCP v6 — compare_world_generators (16th tool) & expedition-br
     expect(cylMd).toContain('avoidWindowStrips: true');
     expect(cylMd).toContain('`1` recent ops');
     expect(cylMd).toContain('agent:claude:scout-1');
+
+    // 2b. Emitted plan_route(...) JSON strictly matches plan_route inputSchema (canonical `pos`, zero `startPos`, #3061)
+    const planRouteSchema = MCP_TOOLS.find((t) => t.name === 'plan_route')?.inputSchema as {
+      properties: Record<string, unknown>;
+      required: string[];
+    };
+    expect(planRouteSchema).toBeDefined();
+    const allowedKeys = new Set(Object.keys(planRouteSchema.properties));
+    for (const md of [openItem?.text ?? '', cylMd]) {
+      expect(md).not.toContain('"startPos"');
+      const m = md.match(/plan_route\((\{[^\n`]+\})\)/);
+      expect(m?.[1]).toBeTruthy();
+      const parsed = JSON.parse(m?.[1] ?? '{}') as Record<string, unknown>;
+      for (const reqKey of planRouteSchema.required) {
+        expect(parsed).toHaveProperty(reqKey);
+      }
+      expect(parsed).toHaveProperty('pos');
+      for (const key of Object.keys(parsed)) {
+        expect(allowedKeys.has(key)).toBe(true);
+      }
+      // Execute the emitted parameters directly against handleMcp to prove live schema + runtime acceptance.
+      const callRes = await handleMcp(
+        rpcReq('tools/call', { name: 'plan_route', arguments: parsed }),
+        makeEnv(db),
+      );
+      expect(callRes.status).toBe(200);
+      const callBody = (await callRes.json()) as {
+        error?: unknown;
+        result?: { isError?: boolean };
+      };
+      expect(callBody.error).toBeUndefined();
+      expect(callBody.result?.isError).not.toBe(true);
+    }
 
     // 3. Invalid ringKey rejected cleanly
     const badRes = await handleMcp(

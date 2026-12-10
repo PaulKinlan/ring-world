@@ -241,6 +241,38 @@ describe('SandDevilsPass (Node)', () => {
     expect(pass.stats.lastCacheHit).toBe(true);
     expect(pass.stats.lastBindGroupRebuilds).toBe(1);
 
+    // Coalesced path also accepts hasReadOnlyDepth: true
+    mock.reset();
+    pass.setDebugOverride({ sunVisible: 1, sunDirLocal: [0.6, 0.2, 0.75] });
+    pass.encode({
+      ...ctx,
+      sharedColorPass: { encoder: mock.passEnc, hasDepth: false, hasReadOnlyDepth: true },
+    } as HifiFrameContext);
+    expect(pass.stats.lastDrawCalls).toBe(1);
+    expect(pass.stats.lastCoalesced).toBe(true);
+    expect(mock.getViewports()).toEqual([[0, 0, 640, 360, 0, 1]]);
+    expect(mock.getScissors()).toEqual([[0, 0, 640, 360]]);
+
+    // Standalone fallback applies HiFi-TAA internal 640x360 viewport & scissor
+    mock.reset();
+    pass.encode({ ...ctx, sharedColorPass: undefined } as HifiFrameContext);
+    expect(pass.stats.lastDrawCalls).toBe(1);
+    expect(pass.stats.lastCoalesced).toBe(false);
+    expect(mock.calls).toContain('beginRenderPass');
+    expect(mock.getViewports()).toEqual([[0, 0, 640, 360, 0, 1]]);
+    expect(mock.getScissors()).toEqual([[0, 0, 640, 360]]);
+
+    // Missing frameUniforms / colorView fast-skips safely without throwing
+    mock.reset();
+    pass.encode({ ...ctx, frameUniforms: undefined as unknown as GPUBuffer });
+    expect(pass.stats.lastDrawCalls).toBe(0);
+    pass.encode({
+      ...ctx,
+      sharedColorPass: undefined,
+      colorView: undefined as unknown as GPUTextureView,
+    } as HifiFrameContext);
+    expect(pass.stats.lastDrawCalls).toBe(0);
+
     // Nighttime (daylight < 0.30) -> 0 draws
     mock.reset();
     pass.setDebugOverride({ sunVisible: 0, sunDirLocal: [0.6, 0.2, -0.3] });

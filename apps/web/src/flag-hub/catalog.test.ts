@@ -17,6 +17,8 @@ import { attachFlagHub } from './boot.ts';
 import {
   buildWebEntries,
   EXPERIENCE_BUNDLE_PRESETS,
+  MILESTONE_SHOWCASE_BUNDLES,
+  WAVE_600_700_RENDER_SPECTACLE_ENTRIES,
   WEB_FLAG_HUB_CONTROLS,
   WEB_FLAG_HUB_ENTRIES,
   WEB_FLAG_HUB_PRESETS,
@@ -352,5 +354,123 @@ describe('flag-hub catalog & default-off guard (#1793)', () => {
     expect(FLAG_HUB_SEARCH_CSS).not.toContain('!important');
     expect(FLAG_HUB_SEARCH_CSS).not.toContain('.aw-ui[hidden]');
     expect(FLAG_HUB_SEARCH_CSS).toContain('@media (forced-colors: active)');
+  });
+
+  it('guarantees strictly unique Showcase Bundle titles and curates live Wave 600-700 render spectacles (#4325)', () => {
+    const seenIds = new Set<string>();
+    const seenLabels = new Set<string>();
+    const normalizeTitle = (s: string) => s.trim().toLowerCase().replace(/\s+/g, ' ');
+    for (const preset of WEB_FLAG_HUB_PRESETS) {
+      expect(seenIds.has(preset.id), `duplicate preset id: ${preset.id}`).toBe(false);
+      seenIds.add(preset.id);
+      const norm = normalizeTitle(preset.label);
+      expect(seenLabels.has(norm), `duplicate preset title: ${preset.label}`).toBe(false);
+      seenLabels.add(norm);
+    }
+
+    // Disambiguated AI & Shared Worlds Experience Bundle titles.
+    const partyBundle = EXPERIENCE_BUNDLE_PRESETS.find((p) => p.id === 'ai-agents-multiplayer');
+    const mcpLabBundle = EXPERIENCE_BUNDLE_PRESETS.find((p) => p.id === 'ai-agent-multiplayer');
+    expect(partyBundle?.label).toBe('Shared Worlds & AI Party');
+    expect(mcpLabBundle?.label).toBe('AI Agents & MCP Lab');
+
+    // Verified live Wave 600-700 render spectacles & flight flags are curated and searchable.
+    const liveEntries = buildWebEntries(allFlags());
+    const byId = new Map(liveEntries.map((e) => [e.id, e]));
+    expect(WAVE_600_700_RENDER_SPECTACLE_ENTRIES.length).toBeGreaterThanOrEqual(15);
+    for (const id of [
+      'arch-earthshine',
+      'endcap-veil',
+      'green-flash',
+      'subsun-glint',
+      'glacier-calving',
+      'solar-corona',
+      'lagoon-manta',
+      'ocean-dolphins',
+      'canyon-swifts',
+      'oneill-mirror-glint',
+      'ringworld-flight',
+      'warp-streaks',
+      'rim-spires',
+      'space-tethers',
+    ]) {
+      const entry = byId.get(id);
+      expect(entry, `missing Wave 600-700 catalog entry for ${id}`).toBeDefined();
+      expect(entry?.label.trim().length).toBeGreaterThan(3);
+      expect(entry?.description.trim().length).toBeGreaterThan(20);
+    }
+    expect(
+      filterFlagHubEntries(liveEntries, 'dolphin').some((e) => e.id === 'ocean-dolphins'),
+    ).toBe(true);
+    expect(
+      filterFlagHubEntries(liveEntries, 'earthshine').some((e) => e.id === 'arch-earthshine'),
+    ).toBe(true);
+  });
+
+  it('ships 4 curated 1-click M3–M6 Milestone Showcase Bundles referencing only verified live flags', () => {
+    const registered = allFlags();
+    const registeredNames = new Set(registered.map((f) => f.name));
+    const liveEntries = buildWebEntries(registered);
+    const entryIds = new Set(liveEntries.map((e) => e.id));
+
+    expect(MILESTONE_SHOWCASE_BUNDLES.map((p) => p.id)).toEqual([
+      'm3-living-ring-showcase',
+      'm4-shared-transit-showcase',
+      'm5-survival-shelter-showcase',
+      'm6-beyond-ring-showcase',
+    ]);
+    expect(WEB_FLAG_HUB_PRESETS.slice(6, 10).map((p) => p.id)).toEqual([
+      'm3-living-ring-showcase',
+      'm4-shared-transit-showcase',
+      'm5-survival-shelter-showcase',
+      'm6-beyond-ring-showcase',
+    ]);
+
+    for (const bundle of MILESTONE_SHOWCASE_BUNDLES) {
+      expect(bundle.flags.length).toBeGreaterThanOrEqual(4);
+      expect(bundle.summary.trim().length).toBeGreaterThan(20);
+      for (const flagName of bundle.flags) {
+        expect(
+          registeredNames.has(flagName),
+          `milestone bundle ${bundle.id} flag "${flagName}" must be registered in allFlags()`,
+        ).toBe(true);
+        expect(entryIds.has(flagName)).toBe(true);
+      }
+      const applied = applyPresetToFlags([FLAG_HUB_FLAG], bundle, {
+        keepHubFlag: true,
+        catalog: liveEntries,
+      });
+      expect(matchingPresetId(applied, WEB_FLAG_HUB_PRESETS)).toBe(bundle.id);
+    }
+
+    const byId = new Map(MILESTONE_SHOWCASE_BUNDLES.map((b) => [b.id, b]));
+    expect(byId.get('m3-living-ring-showcase')?.flags).toEqual([
+      'ecology',
+      'fauna',
+      'underground-caves',
+      'caves-lighting',
+      'starwell-beams',
+      'living-explore',
+    ]);
+    expect(byId.get('m4-shared-transit-showcase')?.flags).toEqual([
+      'shared-edits',
+      'live-presence',
+      'transit',
+      'webmcp',
+      'agent-explorer',
+    ]);
+    expect(byId.get('m5-survival-shelter-showcase')?.flags).toEqual([
+      'survival',
+      'building',
+      'digging',
+      'gear',
+      'audio-director',
+    ]);
+    expect(byId.get('m6-beyond-ring-showcase')?.flags).toEqual([
+      'system-space',
+      'ringworld-flight',
+      'soaring-hud',
+      'ring-minimap',
+    ]);
   });
 });

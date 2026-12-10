@@ -2,6 +2,7 @@
 import { ringSpecFromName } from '@arcward/ringspec';
 import { mountUi } from '@arcward/ui';
 import { afterEach, describe, expect, it } from 'vitest';
+import { page } from 'vitest/browser';
 import type { App } from '../app.ts';
 import { allFlags } from '../skeleton/flags.ts';
 import { attachFlagHub, type FlagHubController } from './boot.ts';
@@ -65,7 +66,8 @@ describe('flag-hub v2 browser UI (#3598)', () => {
     container = null;
   });
 
-  it('renders 6 Experience Bundles, active-count summary, Copy Flags URL, live searchbox filtering, empty-state + Clear, WCAG AA contrast, Escape & clean teardown', async () => {
+  it('renders 6 Experience Bundles, 4 M3-M6 Milestone Showcase Bundles, active-count summary, Copy Flags URL, live searchbox filtering, empty-state + Clear, WCAG AA contrast, Escape & clean teardown', async () => {
+    await page.viewport(1440, 900);
     container = document.createElement('div');
     document.body.appendChild(container);
     const ui = mountUi(container, {
@@ -131,7 +133,18 @@ describe('flag-hub v2 browser UI (#3598)', () => {
       'ai-agent-multiplayer',
     ]);
 
-    // Clicking O'Neill Showcase & AI Agent & Multiplayer presets apply their verified merged flags cleanly.
+    // All rendered Showcase Bundle preset titles are strictly unique (no duplicate AI Agents titles).
+    const renderedTitles = Array.from(
+      document.querySelectorAll<HTMLElement>(
+        '.aw-flaghub-preset[data-flaghub-preset] .aw-flaghub-preset-name',
+      ),
+    ).map((el) => (el.textContent ?? '').trim().toLowerCase());
+    expect(renderedTitles.length).toBeGreaterThanOrEqual(6);
+    expect(new Set(renderedTitles).size).toBe(renderedTitles.length);
+    expect(renderedTitles).toContain('shared worlds & ai party');
+    expect(renderedTitles).toContain('ai agents & mcp lab');
+
+    // Clicking O'Neill Showcase & AI Agents & MCP Lab presets apply their verified merged flags cleanly.
     document
       .querySelector<HTMLButtonElement>('.aw-flaghub-preset[data-flaghub-preset="oneill-showcase"]')
       ?.click();
@@ -149,6 +162,69 @@ describe('flag-hub v2 browser UI (#3598)', () => {
     expect(navigated.at(-1)).toContain('agent-explorer');
     expect(navigated.at(-1)).toContain('live-presence');
     expect(navigated.at(-1)).toContain('shared-edits');
+
+    // 4 curated M3–M6 Milestone Showcase Bundles render right after Experience Bundles with 0px overlap and apply verified flags.
+    const milestoneChecks: readonly {
+      readonly id: string;
+      readonly expectedFlags: readonly string[];
+    }[] = [
+      {
+        id: 'm3-living-ring-showcase',
+        expectedFlags: [
+          'ecology',
+          'fauna',
+          'underground-caves',
+          'caves-lighting',
+          'starwell-beams',
+        ],
+      },
+      {
+        id: 'm4-shared-transit-showcase',
+        expectedFlags: ['shared-edits', 'live-presence', 'transit', 'webmcp', 'agent-explorer'],
+      },
+      {
+        id: 'm5-survival-shelter-showcase',
+        expectedFlags: ['survival', 'building', 'digging', 'gear', 'audio-director'],
+      },
+      {
+        id: 'm6-beyond-ring-showcase',
+        expectedFlags: ['system-space', 'ringworld-flight', 'soaring-hud', 'ring-minimap'],
+      },
+    ];
+    const milestoneButtons: Array<{
+      readonly btn: HTMLButtonElement;
+      readonly expectedFlags: readonly string[];
+    }> = [];
+    const milestoneRects: DOMRect[] = [];
+    // Measure all 4 milestone buttons in one pre-click snapshot pass before clicking triggers DOM re-render/reflow.
+    for (const check of milestoneChecks) {
+      const btn = document.querySelector<HTMLButtonElement>(
+        `.aw-flaghub-preset[data-flaghub-preset="${check.id}"]`,
+      );
+      expect(btn, `missing milestone bundle button ${check.id}`).not.toBeNull();
+      if (btn) {
+        const r = btn.getBoundingClientRect();
+        expect(r.width).toBeGreaterThan(40);
+        expect(r.height).toBeGreaterThan(20);
+        for (const prev of milestoneRects) {
+          const overlaps =
+            r.left < prev.right - 1 &&
+            r.right > prev.left + 1 &&
+            r.top < prev.bottom - 1 &&
+            r.bottom > prev.top + 1;
+          expect(overlaps).toBe(false);
+        }
+        milestoneRects.push(r);
+        milestoneButtons.push({ btn, expectedFlags: check.expectedFlags });
+      }
+    }
+    for (const { btn, expectedFlags } of milestoneButtons) {
+      btn.click();
+      const latestNav = navigated.at(-1) ?? '';
+      for (const f of expectedFlags) {
+        expect(latestNav).toContain(f);
+      }
+    }
 
     // Active-count summary & 1-click Copy Flags URL button with WCAG AA contrast & aria-live status.
     const activeSummary = document.querySelector<HTMLElement>('[data-flaghub-active-summary]');

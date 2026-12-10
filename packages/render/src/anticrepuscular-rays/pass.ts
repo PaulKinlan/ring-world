@@ -101,8 +101,6 @@ export class AnticrepuscularRaysPass implements RenderPass {
   lastSkipReason: AnticrepuscularRaysSkipReason = 'uninitialized';
   /** True when the last active draw coalesced into `ctx.sharedColorPass`. */
   lastCoalesced = false;
-  /** Last CPU encode duration in milliseconds. */
-  lastEncodeCpuMs = 0;
 
   constructor(opts: AnticrepuscularRaysOptions = {}) {
     this.#reducedMotion = Boolean(opts.reducedMotion);
@@ -219,7 +217,6 @@ export class AnticrepuscularRaysPass implements RenderPass {
   }
 
   encode(ctx: FrameContext): void {
-    const t0 = performance.now();
     this.lastDrawCalls = 0;
     this.lastCoalesced = false;
 
@@ -236,10 +233,10 @@ export class AnticrepuscularRaysPass implements RenderPass {
       !ctx?.view ||
       !ctx.colorView ||
       !ctx.depthView ||
+      !ctx.frameUniforms ||
       !ctx.encoder
     ) {
       this.lastSkipReason = 'uninitialized';
-      this.lastEncodeCpuMs = performance.now() - t0;
       return;
     }
 
@@ -267,7 +264,6 @@ export class AnticrepuscularRaysPass implements RenderPass {
     );
     if (!packed.active) {
       this.lastSkipReason = packed.reason;
-      this.lastEncodeCpuMs = performance.now() - t0;
       return;
     }
 
@@ -287,7 +283,6 @@ export class AnticrepuscularRaysPass implements RenderPass {
       this.#boundDepthView !== ctx.depthView
     ) {
       if (!this.#layout) {
-        this.lastEncodeCpuMs = performance.now() - t0;
         return;
       }
       this.#bindGroup = device.createBindGroup({
@@ -306,13 +301,12 @@ export class AnticrepuscularRaysPass implements RenderPass {
     const shared = hifiCtx.sharedColorPass;
     const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
     if (shared && sharedPipe) {
-      applySharedColorViewport(shared.encoder, w, h);
+      applySharedColorViewport(shared.encoder, targetW, targetH, ctx.width, ctx.height);
       shared.encoder.setPipeline(sharedPipe);
       shared.encoder.setBindGroup(0, this.#bindGroup);
       shared.encoder.draw(3, 1);
       this.lastDrawCalls = 1;
       this.lastCoalesced = true;
-      this.lastEncodeCpuMs = performance.now() - t0;
       return;
     }
 
@@ -320,15 +314,18 @@ export class AnticrepuscularRaysPass implements RenderPass {
     try {
       this.#colorAttachment.view = ctx.colorView;
       rp = ctx.encoder.beginRenderPass(this.#passDesc);
+      applySharedColorViewport(rp, targetW, targetH, ctx.width, ctx.height);
       rp.setPipeline(pipeline);
       rp.setBindGroup(0, this.#bindGroup);
       rp.draw(3, 1);
       this.lastDrawCalls = 1;
     } finally {
-      rp?.end();
-      this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+      try {
+        rp?.end();
+      } finally {
+        this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+      }
     }
-    this.lastEncodeCpuMs = performance.now() - t0;
   }
 
   destroy(): void {

@@ -58,10 +58,35 @@ import {
   worstSegmentState,
 } from './contract.ts';
 import {
+  applyRelaySpeedToRideS,
+  createWebTransitTimetableSample,
+  defaultRelayStageForSpec,
+  nextMonotonicRelayStage,
+  parseRelayStage,
+  resolveStationLineClass,
+  sampleWebTransitTimetableInto,
+  snapTransitArrivalToSafeLandStrip,
+  TRANSIT_RELAY_REPAIRED_EVENT,
+  type TransitRelayRepairedDetail,
+  type TransitRelayRestoreResult,
+  WEB_TRANSIT_RELAY_FREQUENCY_BOOST,
+  WEB_TRANSIT_RELAY_SPEED_BOOST,
+  type WebTransitRelayStage,
+  type WebTransitTimetableSample,
+} from './relay-bridge.ts';
+import {
   createTransitRideSender,
   type TransitRideRenderTelemetry,
   type TransitRideSender,
 } from './render-bridge.ts';
+
+export {
+  TRANSIT_RELAY_REPAIRED_EVENT,
+  type TransitRelayRepairedDetail,
+  type TransitRelayRestoreResult,
+  type WebTransitRelayStage,
+  type WebTransitTimetableSample,
+};
 
 /** Collision-free keyboard shortcut toggling the Transit Network selector `<dialog>`. */
 export const TRANSIT_HOTKEY_CODE = 'KeyZ';
@@ -111,6 +136,12 @@ export interface TransitBootHandle {
   tick(dtS: number): void;
   /** Returns the most recently dispatched `TransitRidePanelDetail` snapshot. */
   getSnapshot(): TransitRidePanelDetail;
+  /** Restores/advances a transit relay hub (`damaged -> salvaged -> online`), boosting speed & headway. */
+  restoreRelay(stationId?: string, stage?: WebTransitRelayStage): TransitRelayRestoreResult;
+  /** Returns the current M5 relay stage for `stationId`. */
+  getRelayStage(stationId: string): WebTransitRelayStage;
+  /** Returns the latest zero-allocation live corridor timetable sample for the active origin station. */
+  getTimetable(): Readonly<WebTransitTimetableSample> | null;
 }
 
 export interface AttachTransitBootOptions {
@@ -235,6 +266,23 @@ export function attachTransitBoot(
       getSnapshot(): TransitRidePanelDetail {
         return { active: false };
       },
+      restoreRelay(): TransitRelayRestoreResult {
+        return {
+          ok: false,
+          changed: false,
+          stationId: null,
+          previousStage: 'damaged',
+          stage: 'damaged',
+          speedBoostFactor: WEB_TRANSIT_RELAY_SPEED_BOOST.damaged,
+          frequencyBoostFactor: WEB_TRANSIT_RELAY_FREQUENCY_BOOST.damaged,
+        };
+      },
+      getRelayStage(): WebTransitRelayStage {
+        return defaultRelayStageForSpec(activeSpec);
+      },
+      getTimetable(): Readonly<WebTransitTimetableSample> | null {
+        return null;
+      },
     };
   }
 
@@ -248,11 +296,14 @@ export function attachTransitBoot(
   const discoveredIds = new Set<string>();
   const discoveredStations = new Map<string, TransitStation>();
   const repairedKeys = new Set<string>();
+  const relayStages = new Map<string, WebTransitRelayStage>();
   let currentStationId: string | undefined;
   let selectedStationId: string | undefined;
   let statusMessage: string | undefined;
   let ride: ActiveRideState | null = null;
   let lastSnapshot: TransitRidePanelDetail = { active: true, openDialog: false };
+  const timetableScratch = createWebTransitTimetableSample();
+  let hasTimetable = false;
 
   const ridePosScratch: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
   const rideLookScratch = { yaw: 0, pitch: 0 };
@@ -433,6 +484,11 @@ export function attachTransitBoot(
     }
   };
 
+  const getRelayStage = (stationId: string): WebTransitRelayStage => {
+    if (!stationId) return defaultRelayStageForSpec(activeSpec);
+    return relayStages.get(stationId) ?? defaultRelayStageForSpec(activeSpec);
+  };
+
   const buildSnapshot = (spec: RingSpec, pos: RingPos): TransitRidePanelDetail => {
     const c = getCtx(spec);
     const reducedMotion = isReducedMotionPreferred(win);
@@ -443,6 +499,21 @@ export function attachTransitBoot(
       cachedNearby[0] ??
       null;
     const originPos = originStation?.surfacePos ?? pos;
+
+    if (originStation) {
+      const clockS = app.readCurrentView?.()?.timeS ?? 0;
+      sampleWebTransitTimetableInto(
+        spec,
+        originStation,
+        getRelayStage(originStation.id),
+        resolveStationLineClass(originStation),
+        clockS,
+        timetableScratch,
+      );
+      hasTimetable = true;
+    } else {
+      hasTimetable = false;
+    }
 
     if (stationListDirty) {
       const mergedStations = new Map<string, TransitStation>();
@@ -464,7 +535,13 @@ export function attachTransitBoot(
         const segStates = route ? resolveEffectiveSegmentStates(route, repairedKeys) : [];
         const segState = route ? worstSegmentState(segStates) : 'intact';
         const brokenHops = segStates.filter((s) => s === 'broken').length;
-        const estRideS = route ? normalizeCompressedRideS(route) : 0;
+        const estRideS = route
+          ? applyRelaySpeedToRideS(
+              normalizeCompressedRideS(route),
+              originStation ? getRelayStage(originStation.id) : defaultRelayStageForSpec(spec),
+              getRelayStage(st.id),
+            )
+          : 0;
 
         nextStations.push({
           id: st.id,
@@ -500,7 +577,11 @@ export function attachTransitBoot(
           toId: selected.id,
           direction: computeTransitDirection(spec, originStation.surfacePos, selected.surfacePos),
           distanceKm: route.distanceM / 1000,
-          compressedRideS: normalizeCompressedRideS(route),
+          compressedRideS: applyRelaySpeedToRideS(
+            normalizeCompressedRideS(route),
+            getRelayStage(originStation.id),
+            getRelayStage(selected.id),
+          ),
           brokenHops,
           rimTerminal: originStation.kind === 'rim-terminal' || selected.kind === 'rim-terminal',
           segmentStates: segStates,
@@ -558,6 +639,7 @@ export function attachTransitBoot(
       u: activeRide.to.surfacePos.u,
       h: activeRide.to.surfacePos.h + TRANSIT_DEFAULT_EYE_HEIGHT_M,
     };
+    snapTransitArrivalToSafeLandStrip(spec, landPos, landPos);
     const finalMode = activeRide.to.kind === 'rim-terminal' ? 'fly' : 'walk';
     app.sim?.send({ v: PROTOCOL_VERSION, type: 'setMode', mode: finalMode });
     app.sim?.send({
@@ -764,7 +846,14 @@ export function attachTransitBoot(
           break;
         }
 
-        const totalDurationS = Math.max(1, normalizeCompressedRideS(route));
+        const totalDurationS = Math.max(
+          1,
+          applyRelaySpeedToRideS(
+            normalizeCompressedRideS(route),
+            getRelayStage(fromSt.id),
+            getRelayStage(toSt.id),
+          ),
+        );
         const isRimExpress = fromSt.kind === 'rim-terminal' || toSt.kind === 'rim-terminal';
         const preRideMode = app.readCurrentView?.()?.mode === 'fly' ? 'fly' : 'walk';
         const direction =
@@ -819,6 +908,108 @@ export function attachTransitBoot(
     }
   };
 
+  const restoreRelayInternal = (
+    stationId?: string,
+    requestedStage?: WebTransitRelayStage,
+    worldPos?: RingPos,
+    radiusM?: number,
+  ): TransitRelayRestoreResult => {
+    const fallbackStage = defaultRelayStageForSpec(activeSpec);
+    if (stopped || !activeSpec) {
+      return {
+        ok: false,
+        changed: false,
+        stationId: null,
+        previousStage: fallbackStage,
+        stage: fallbackStage,
+        speedBoostFactor: WEB_TRANSIT_RELAY_SPEED_BOOST[fallbackStage],
+        frequencyBoostFactor: WEB_TRANSIT_RELAY_FREQUENCY_BOOST[fallbackStage],
+      };
+    }
+
+    const c = getCtx(activeSpec);
+    let targetStation: TransitStation | null = null;
+    if (typeof stationId === 'string' && stationId.length > 0) {
+      targetStation =
+        stationById(c, stationId) ??
+        cachedNearby.find((s) => s.id === stationId) ??
+        discoveredStations.get(stationId) ??
+        null;
+    }
+    if (!targetStation && worldPos && isFinitePos(worldPos)) {
+      const limitM =
+        typeof radiusM === 'number' && Number.isFinite(radiusM) && radiusM > 0 ? radiusM : 2_000;
+      let bestDist = limitM;
+      for (const st of cachedNearby) {
+        const d = posDistance3dM(activeSpec.circumferenceM, worldPos, st.surfacePos);
+        if (d <= bestDist) {
+          bestDist = d;
+          targetStation = st;
+        }
+      }
+    }
+    if (!targetStation) {
+      const fallbackId = currentStationId ?? cachedNearby[0]?.id;
+      if (fallbackId) {
+        targetStation =
+          stationById(c, fallbackId) ??
+          cachedNearby.find((s) => s.id === fallbackId) ??
+          discoveredStations.get(fallbackId) ??
+          null;
+      }
+    }
+
+    const resolvedId =
+      targetStation?.id ??
+      (typeof stationId === 'string' && stationId.length > 0 ? stationId : null);
+    if (!resolvedId) {
+      return {
+        ok: false,
+        changed: false,
+        stationId: null,
+        previousStage: fallbackStage,
+        stage: fallbackStage,
+        speedBoostFactor: WEB_TRANSIT_RELAY_SPEED_BOOST[fallbackStage],
+        frequencyBoostFactor: WEB_TRANSIT_RELAY_FREQUENCY_BOOST[fallbackStage],
+      };
+    }
+
+    const previousStage = getRelayStage(resolvedId);
+    const nextStage = nextMonotonicRelayStage(previousStage, requestedStage);
+    const changed = nextStage !== previousStage;
+    relayStages.set(resolvedId, nextStage);
+
+    if (nextStage === 'online') {
+      discoveredIds.add(resolvedId);
+      if (targetStation) discoveredStations.set(resolvedId, targetStation);
+    }
+
+    if (changed) {
+      stationListDirty = true;
+      const label = targetStation ? formatStationName(activeSpec, targetStation) : resolvedId;
+      statusMessage =
+        nextStage === 'online'
+          ? `Transit relay online at ${label} (2x frequency, 1.45x corridor speed).`
+          : `Transit relay salvaged at ${label} (1.35x frequency, 1.18x corridor speed).`;
+      obs.event('transit.relay.repaired', {
+        stationId: resolvedId,
+        previousStage,
+        stage: nextStage,
+      });
+      refreshAndPublish(false);
+    }
+
+    return {
+      ok: true,
+      changed,
+      stationId: resolvedId,
+      previousStage,
+      stage: nextStage,
+      speedBoostFactor: WEB_TRANSIT_RELAY_SPEED_BOOST[nextStage],
+      frequencyBoostFactor: WEB_TRANSIT_RELAY_FREQUENCY_BOOST[nextStage],
+    };
+  };
+
   const onReady = (): void => {
     if (stopped) return;
     refreshAndPublish(false);
@@ -828,6 +1019,21 @@ export function attachTransitBoot(
     if (stopped || !ev || typeof ev !== 'object') return;
     const custom = ev as CustomEvent<TransitRideActionDetail>;
     handleAction(custom.detail);
+  };
+
+  const onRelayRepaired = (ev: Event): void => {
+    if (stopped || !ev || typeof ev !== 'object') return;
+    const detail = (ev as CustomEvent<TransitRelayRepairedDetail>).detail;
+    if (!detail || typeof detail !== 'object' || Array.isArray(detail)) {
+      restoreRelayInternal();
+      return;
+    }
+    const stationId =
+      typeof detail.stationId === 'string' && detail.stationId.length > 0
+        ? detail.stationId
+        : undefined;
+    const stage = parseRelayStage(detail.stage);
+    restoreRelayInternal(stationId, stage, detail.worldPos, detail.radiusM);
   };
 
   const onKeyDown = (ev: Event): void => {
@@ -874,6 +1080,7 @@ export function attachTransitBoot(
 
   doc.addEventListener(TRANSIT_RIDE_READY_EVENT, onReady);
   doc.addEventListener(TRANSIT_RIDE_ACTION_EVENT, onAction);
+  doc.addEventListener(TRANSIT_RELAY_REPAIRED_EVENT, onRelayRepaired);
   win?.addEventListener('keydown', onKeyDown, true);
 
   const removeRingChange = app.onRingChange?.((next: AppRingUpdate) => {
@@ -894,6 +1101,8 @@ export function attachTransitBoot(
     discoveredIds.clear();
     discoveredStations.clear();
     repairedKeys.clear();
+    relayStages.clear();
+    hasTimetable = false;
     currentStationId = undefined;
     selectedStationId = undefined;
     openDialog = false;
@@ -946,6 +1155,10 @@ export function attachTransitBoot(
   return {
     tick,
     getSnapshot: () => lastSnapshot,
+    restoreRelay: (stationId?: string, stage?: WebTransitRelayStage) =>
+      restoreRelayInternal(stationId, stage),
+    getRelayStage,
+    getTimetable: () => (hasTimetable ? timetableScratch : null),
     stop(): void {
       if (stopped) return;
       stopped = true;
@@ -967,6 +1180,7 @@ export function attachTransitBoot(
       try {
         doc.removeEventListener(TRANSIT_RIDE_READY_EVENT, onReady);
         doc.removeEventListener(TRANSIT_RIDE_ACTION_EVENT, onAction);
+        doc.removeEventListener(TRANSIT_RELAY_REPAIRED_EVENT, onRelayRepaired);
         win?.removeEventListener('keydown', onKeyDown, true);
       } catch {
         // Isolate teardown errors.
@@ -998,6 +1212,8 @@ export function attachTransitBoot(
       discoveredIds.clear();
       discoveredStations.clear();
       repairedKeys.clear();
+      relayStages.clear();
+      hasTimetable = false;
       cachedNearby = [];
       cachedUiStations = [];
       ctx = null;

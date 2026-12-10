@@ -74,14 +74,14 @@ export const EXPERIENCE_BUNDLE_PRESETS: readonly FlagHubPreset[] = [
     id: 'oneill-habitat',
     label: "O'Neill Habitat",
     summary:
-      'Closed O’Neill cylinder end-caps & 3+3 windows, 11-generator World Lab switcher & live microgravity g(h) telemetry.',
+      'Closed O’Neill cylinder end-caps & 3+3 windows, 18-generator World Lab switcher & live microgravity g(h) telemetry.',
     flags: ['oneill-cylinder', 'world-lab', 'habitat-telemetry'],
   },
   {
     id: 'ai-agents-multiplayer',
-    label: 'AI Agents & Multiplayer',
+    label: 'Shared Worlds & AI Party',
     summary:
-      'WebMCP agent bridge, autonomous AI companions, Invite AI Agent, Shared Worlds directory, live beacons & synced edits.',
+      'Full multiplayer & AI party suite: Shared Worlds Directory, live /w/ presence beacons, synced edits, autonomous companions & MCP bridge.',
     flags: [
       'webmcp',
       'agent-explorer',
@@ -109,10 +109,49 @@ export const EXPERIENCE_BUNDLE_PRESETS: readonly FlagHubPreset[] = [
   },
   {
     id: 'ai-agent-multiplayer',
-    label: 'AI Agent & Multiplayer',
+    label: 'AI Agents & MCP Lab',
     summary:
-      'Core AI & multiplayer suite: WebMCP v3 in-browser tools, MCP Connect v2 snippets, autonomous AI companions, live /w/ presence & collaborative shared edits.',
+      'WebMCP in-browser agent tools, Remote MCP CLI snippets, autonomous AI companions, live /w/ presence & collaborative shared edits.',
     flags: ['webmcp', 'mcp-connect', 'agent-explorer', 'live-presence', 'shared-edits'],
+  },
+];
+
+/** Curated 1-click M3–M6 Milestone Showcase Bundles referencing verified live flags on `main`. */
+export const MILESTONE_SHOWCASE_BUNDLES: readonly FlagHubPreset[] = [
+  {
+    id: 'm3-living-ring-showcase',
+    label: 'M3 Living Ring Showcase',
+    summary:
+      'M3 Living Ring expedition: live ecology, interactive fauna, underground caves, focused headlamp lighting, starwell beams & Living Explore spectacles.',
+    flags: [
+      'ecology',
+      'fauna',
+      'underground-caves',
+      'caves-lighting',
+      'starwell-beams',
+      'living-explore',
+    ],
+  },
+  {
+    id: 'm4-shared-transit-showcase',
+    label: 'M4 Shared Worlds & Transit Showcase',
+    summary:
+      'M4 collaborative /w/ exploration: synced shared edits, live multiplayer presence, tube & rim-wall transit, WebMCP agent tools & AI Explorer.',
+    flags: ['shared-edits', 'live-presence', 'transit', 'webmcp', 'agent-explorer'],
+  },
+  {
+    id: 'm5-survival-shelter-showcase',
+    label: 'M5 Survival & Shelter Showcase',
+    summary:
+      'M5 playable survival & shelter loop: climate & crafting vitals, modular shelter building, Surface Nets digging, expedition gear & Audio Director.',
+    flags: ['survival', 'building', 'digging', 'gear', 'audio-director'],
+  },
+  {
+    id: 'm6-beyond-ring-showcase',
+    label: 'M6 Beyond the Ring Showcase',
+    summary:
+      'M6 orbital departure & high-altitude flight: whole-ring System Space, Ringworld Flight megastructures, Soaring HUD & orbital mini-map.',
+    flags: ['system-space', 'ringworld-flight', 'soaring-hud', 'ring-minimap'],
   },
 ];
 
@@ -139,37 +178,37 @@ const ENTRY_DESCRIPTION_OVERRIDES: Readonly<Record<string, string>> = {
   digging:
     'Smooth Surface Nets terrain excavation, core sampling & OPFS edit persistence (Q carve/apply, Shift+Q HUD).',
   'living-explore':
-    'Flagship Living Explore v4 bundle: 14 zero-HUD optical & living-world spectacles, living weather, Audio Director, Controls Guide & 4 Preset Packs (Alt+Shift+L).',
+    'Flagship Living Explore v5 bundle: 30+ zero-HUD optical & living-world spectacles, living weather, Audio Director, Controls Guide & 4 Preset Packs (Alt+Shift+L).',
   'world-lab':
-    'World Lab v5 switcher for Open Ringworlds, Island Three, Rama O’Neill cylinders, all 11 pluggable world generators, 9 showcase cards & seed roller (Alt+Shift+0).',
+    'World Lab v8 switcher for Open Ringworlds, Island Three, Rama O’Neill cylinders, 20+ pluggable world generators, category chips, search & Copy Link (Alt+Shift+0).',
   'oneill-cylinder':
     'Closed O’Neill habitat cylinder end-caps, Option B 3+3 window bands, axial microgravity & mirrored solar vistas.',
   'habitat-telemetry':
-    'Habitat Telemetry v2: active generator badge, Option B strip sensor, live tAt() solar clock, weather row & Copy Physics Card (Alt+Shift+Y).',
+    'Habitat Telemetry v3: generator physics profile, Option B seam proximity, live tAt() solar clock & Copy Telemetry Snapshot (Alt+Shift+Y).',
   'soaring-hud':
-    'Glider Total-Energy variometer, thermal-core turn cues, cross-country glide reach & acoustic lift tones (Alt+Shift+6).',
+    'Soaring HUD v2: Total-Energy variometer, O’Neill gravity & ceiling envelope, m/s|km/h toggle & Option B strip banner (Alt+Shift+6).',
   'ring-minimap':
     'Live SVG Ringworld orbital terminator map & O’Neill 3+3 cross-section with radial 0g altitude dot (Alt+Shift+5).',
   'sound-mixer':
-    'Interactive audio category mixer with curated acoustic presets & live engine telemetry (Alt+Shift+4).',
+    'Sound Mixer v3: interactive category mixer, 5 acoustic presets & live habitat/Option B acoustic status (Alt+Shift+4).',
   'audio-compass':
-    'Directional spatial audio compass & WCAG acoustic cue indicator for surrounding world soundscapes (Alt+Shift+8).',
+    'Audio Compass v3: directional spatial sound radar, 18-generator soundscape profiles & Copy Acoustic Snapshot (Alt+Shift+8).',
   'shared-directory':
-    'Browse active public /w/ shared worlds with live human & AI explorer counts and 1-click warp (Alt+Shift+7).',
+    'Shared Worlds Directory v2: browse active /w/ worlds with habitat/generator filters, live counts & MCP join CLI copy (Alt+Shift+7).',
   'photo-studio':
-    'Photo Studio v2: 4-mode composition grids incl. Horizon Crosshair, 5 solar lighting presets & optional rich metadata stamp PNG export (Alt+Shift+9).',
+    'Photo Studio v4: 20+ generator postcard stamps, 4:3 framing, live compass bearing, WCAG AAA copy & PNG export (Alt+Shift+9).',
   'scenic-tour':
-    'Scenic Tour v2: O’Neill cylinder interior flythrough & pluggable world-generator spline tours with instant player take-over (Alt+Shift+U).',
+    'Scenic Tour v3: O’Neill cylinder interior flythrough & pluggable world-generator spline tours with instant player take-over (Alt+Shift+U).',
   'ring-atlas':
-    'Visual Ring Atlas & bookmark warp launcher across landmarks and saved coordinates (Alt+Shift+Z).',
+    'Ring Atlas v3: visual landmark search/filter, Option B 3+3 sector overlay, bookmarks & 1-click Copy Pin Link (Alt+Shift+Z).',
   'offline-cache':
     'Bounded 32 MiB static asset pre-warm cache & instant last-spot session resume (Alt+Shift+Q).',
   'agent-explorer':
-    'Autonomous AI Explorer v2 with O’Neill Option B safe pathing, smooth Follow Agent & live 17×17 terrain perception log (Alt+Shift+G).',
+    'Autonomous AI Explorer v3 with 4 exploration personas, O’Neill Option B safe pathing, live perception readout & MCP prompt copy (Alt+Shift+G).',
   'mcp-connect':
-    'MCP Connect v2: WebMCP v3 (11 tools) & Remote MCP v4 (14 tools) directories, habitat-aware tools/mcp-explorer CLI snippets & 1-click Copy (Alt+Shift+N).',
+    'MCP Connect v5: WebMCP v7 (18 tools) & Remote MCP v8 (18 tools / 6 resources) directories, habitat-aware CLI snippets & 1-click Copy (Alt+Shift+N).',
   'controls-guide':
-    'Controls Guide v2: 4 categorized hotkey sections (Alt+Shift+0..9 + Alt+Shift+N) & live search filter (?).',
+    'Controls Guide v3: Wave 600+ hotkey reference, input-device filter & 1-click Markdown Cheat Sheet copy (?).',
   'contextual-hud':
     'Quietly fades idle HUD chrome during exploration; hover edges or press Alt+Shift+K to reveal.',
   'weather-coupled':
@@ -181,11 +220,11 @@ const ENTRY_DESCRIPTION_OVERRIDES: Readonly<Record<string, string>> = {
   'shared-edits':
     'Phase-3 collaborative synced digging & building on /w/ shared worlds with optimistic rollback (Alt+Shift+X).',
   'live-presence':
-    'Real-time multiplayer presence beacons on /w/ shared worlds with link health, stealth default & AI filter (Alt+Shift+P).',
+    'Live Presence v2: /r/ <-> /w/ mode toggle, Human+AI co-explorer roster drawer, 1-click /w/ invite & stealth default (Alt+Shift+P).',
   'perf-profiler':
     'Live 300-frame sparkline, p50/p95/p99 frame times, GPU pass bars & JSON snapshot copy (Alt+Shift+O).',
   'expedition-journal':
-    'Personal Expedition Journal logging discovered biomes, habitats, landmarks & session progress (Alt+Shift+1).',
+    'Expedition Journal v3: searchbox, habitat/bookmark filters, 20+-generator Markdown log & discovered landmark milestones (Alt+Shift+1).',
   'fast-travel':
     'Scenic Waypoint Warp launcher for 1-click leaps across ring sectors & curated overlooks (Alt+Shift+2).',
   'field-guide':
@@ -207,7 +246,131 @@ const ENTRY_DESCRIPTION_OVERRIDES: Readonly<Record<string, string>> = {
   'craft-slipstream':
     'Aerodynamic wingtip & fuselage slipstream ribbons trailing high-speed flight craft.',
   'flight-trials': 'Timed aerial checkpoint courses & precision glider/flycycle soaring trials.',
+  'ringworld-flight':
+    'Curated Niven Ringworld & high-speed aerial flight showcase combining 3D craft, orbital megastructures & flight spectacles.',
+  'warp-streaks':
+    'Relativistic high-speed flight warp streaks radiating across the sky during boost climbs & chord dives.',
+  'rim-spires':
+    'Colossal Ringworld rim-wall structural spires & atmospheric tether towers rising along distant horizon flanks.',
+  'space-tethers':
+    'Orbital elevator cables & illuminated space-tether ribbons anchoring habitat rims toward zenith.',
+  'sky-riders':
+    'Distant high-altitude patrol gliders and orbital skiffs cruising along sunlit ring corridors.',
+  'craft-sonic-cone':
+    'Transonic vapor condensation cone & shock shimmer forming around craft approaching Mach 1.',
+  'boost-overdrive':
+    'High-energy craft overdrive thruster plumes & peak-Mach surge visual feedback.',
+  'starship-docks':
+    'Illuminated orbital starship dock silhouettes and beacon pylons poised above ring ports.',
 };
+
+/** Verified live Wave 600–700 render-worker spectacle passes on `main` selectable via `?flags=<id>`. */
+export const WAVE_600_700_RENDER_SPECTACLE_ENTRIES: readonly FlagHubEntry[] = [
+  {
+    id: 'arch-earthshine',
+    label: 'Arch Earthshine',
+    milestone: 'm6-beyond-ring',
+    description:
+      'Opposite-wall nocturnal archlight sky bounce illuminating Ringworld night horizons.',
+  },
+  {
+    id: 'endcap-veil',
+    label: 'O’Neill End-Cap Veil',
+    milestone: 'm6-beyond-ring',
+    description:
+      'O’Neill cylinder hemispherical end-cap atmospheric veil & luminous zero-G axial hub halo.',
+  },
+  {
+    id: 'oneill-mirror-glint',
+    label: 'O’Neill Mirror Glint',
+    milestone: 'm6-beyond-ring',
+    description:
+      '45-degree O’Neill solar mirror sky-glint & sunlit structural mullion bands across Option B windows.',
+  },
+  {
+    id: 'green-flash',
+    label: 'Emerald Green Flash',
+    milestone: 'm3-living-ring',
+    description:
+      'Grazing-horizon sunset and sunrise refractive atmospheric emerald-cyan dispersion flash.',
+  },
+  {
+    id: 'subsun-glint',
+    label: 'Aviator Subsun Glint',
+    milestone: 'm3-living-ring',
+    description:
+      'High-altitude aviator subsun ice-plate mirror reflection shimmering beneath cloud decks.',
+  },
+  {
+    id: 'solar-corona',
+    label: 'Eclipse Solar Corona',
+    milestone: 'm6-beyond-ring',
+    description:
+      'Shadow-square eclipse solar corona helmet streamers and luminous diamond-ring flare.',
+  },
+  {
+    id: 'circumzenithal-arc',
+    label: 'Circumzenithal Arc',
+    milestone: 'm3-living-ring',
+    description:
+      'High-altitude prismatic overhead ice-crystal circumzenithal rainbow arc in crisp skies.',
+  },
+  {
+    id: 'noctilucent-clouds',
+    label: 'Noctilucent Clouds',
+    milestone: 'm3-living-ring',
+    description:
+      'Electric-blue twilight mesospheric noctilucent cloud billows glowing after sunset.',
+  },
+  {
+    id: 'glacier-calving',
+    label: 'Glacier Calving Plumes',
+    milestone: 'm3-living-ring',
+    description:
+      'Tidewater glacier ice-cliff calving mist clouds and drifting brash-ice sea plumes.',
+  },
+  {
+    id: 'lagoon-manta',
+    label: 'Lagoon Manta Rays',
+    milestone: 'm3-living-ring',
+    description:
+      'Gliding subsurface shallow-lagoon manta ray squadrons and sunlit turquoise reef schools.',
+  },
+  {
+    id: 'ocean-dolphins',
+    label: 'Coastal Dolphin Pods',
+    milestone: 'm3-living-ring',
+    description:
+      'Breaching coastal dolphin pods leaping in sunlit silver splash arcs across open swells.',
+  },
+  {
+    id: 'canyon-swifts',
+    label: 'Canyon Swift Flocks',
+    milestone: 'm3-living-ring',
+    description:
+      'Wheeling sheer-cliff, karst-spire & canyon swift flocks banking along sunlit rock faces.',
+  },
+  {
+    id: 'dune-saltation',
+    label: 'Dune Sand Saltation',
+    milestone: 'm3-living-ring',
+    description:
+      'Wind-driven golden sand saltation streamers skimming across sunlit desert dune crests.',
+  },
+  {
+    id: 'river-rapids',
+    label: 'River Rapids & Foam',
+    milestone: 'm3-living-ring',
+    description: 'Cascading whitewater river rapids, standing foam ribbons and sunlit creek spray.',
+  },
+  {
+    id: 'salt-mirage',
+    label: 'Salar Heat Mirage',
+    milestone: 'm3-living-ring',
+    description:
+      'Sunlit salar salt-flat & desert inferior heat-mirage sky-reflection pools receding as you approach.',
+  },
+];
 
 const EXTRA_WEB_CONTROLS: readonly FlagHubControlItem[] = [
   {
@@ -245,7 +408,7 @@ const EXTRA_WEB_CONTROLS: readonly FlagHubControlItem[] = [
     id: 'flag-world-lab',
     keys: 'Alt+Shift+0',
     action: 'World Lab',
-    summary: 'Open World Lab geometry, 11-generator & seed roller switcher.',
+    summary: 'Open World Lab geometry, 18-generator & seed roller switcher.',
     flag: 'world-lab',
   },
   {
@@ -317,6 +480,11 @@ export function buildWebEntries(
     });
     seen.add(FLAG_HUB_FLAG);
   }
+  for (const spectacle of WAVE_600_700_RENDER_SPECTACLE_ENTRIES) {
+    if (seen.has(spectacle.id)) continue;
+    out.push(spectacle);
+    seen.add(spectacle.id);
+  }
   for (const flag of discoveredFlags) {
     if (seen.has(flag.name)) continue;
     const curatedDesc = ENTRY_DESCRIPTION_OVERRIDES[flag.name];
@@ -343,8 +511,8 @@ function buildWebPresets(): readonly FlagHubPreset[] {
         }
       : preset,
   );
-  // Place the 4 Wave 500+ Experience Bundles first, followed by all upstream preset IDs + flycycle-flight.
-  const out: FlagHubPreset[] = [...EXPERIENCE_BUNDLE_PRESETS];
+  // Place Experience Bundles + M3–M6 Milestone Showcase Bundles first, followed by all upstream preset IDs + flycycle-flight.
+  const out: FlagHubPreset[] = [...EXPERIENCE_BUNDLE_PRESETS, ...MILESTONE_SHOWCASE_BUNDLES];
   const seen = new Set(out.map((p) => p.id));
   for (const preset of base) {
     if (!seen.has(preset.id)) {

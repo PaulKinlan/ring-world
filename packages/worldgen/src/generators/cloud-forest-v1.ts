@@ -29,6 +29,7 @@ import {
 } from '../context/ring-context.ts';
 import { overviewTexelCoords } from '../overview/overview.ts';
 import { assertTileLevel, octavesForLevel } from '../terrain/layers.ts';
+import { evalCloudForestTileWasm } from './cloud-forest-wasm/runtime.ts';
 import type { WorldGenerator } from './types.ts';
 
 const TWO_PI = 2 * Math.PI;
@@ -251,6 +252,26 @@ function tepuiGenerateTile(ctx: RingContext, key: TileKey): TileData {
   const tepuiPeriod = tepuiCellPeriodS(ctx);
   const tepuiScaleU = tepuiPeriod * invC;
   const riverCount = riverPeriodS(ctx);
+  const wasmResult = evalCloudForestTileWasm(
+    ctx,
+    step,
+    baseSM,
+    baseUM,
+    safeOct,
+    amp,
+    tepuiPeriod,
+    riverCount,
+  );
+  if (wasmResult !== null) {
+    return {
+      key,
+      ringKey: ctx.ringKey,
+      heights: wasmResult.heights,
+      material: wasmResult.material,
+      minH: wasmResult.minH,
+      maxH: wasmResult.maxH,
+    };
+  }
   const riverBedH = -clamp(amp * 0.014, 2.5, 6.5);
   const plungeBedH = -clamp(amp * 0.022, 4.5, 10.5);
   const tepuiFbmSeed = (ctx.builderSeed + 173) >>> 0;

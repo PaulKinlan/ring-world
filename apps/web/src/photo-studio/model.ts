@@ -1,7 +1,8 @@
 // Pure composition geometry, lighting presets, aspect-ratio letterbox math, postcard Canvas2D
-// composer, O'Neill Option B strip metadata, shot-card export, and collision-free `Alt+Shift+9`
-// hotkey guards for `?flags=photo-studio` (v3, #4028).
+// composer, 20+ dynamic generator & O'Neill Option B strip metadata, live bearing stamp, shot-card
+// export, and collision-free `Alt+Shift+9` hotkey guards for `?flags=photo-studio` (v4).
 import { absS, floorMod, type RingPos, type RingSpec } from '@arcward/core';
+import { listWorldGenerators } from '@arcward/worldgen';
 import type { App } from '../app.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import { tAt } from '../world.ts';
@@ -13,7 +14,7 @@ export const PHOTO_STUDIO_HOTKEY = 'Alt+Shift+9';
 export const PHOTO_STUDIO_EVENT = 'arcward:photo-studio';
 
 export type PhotoStudioGuide = 'off' | 'thirds' | 'golden-spiral' | 'horizon-crosshair';
-export type PhotoStudioAspect = 'full' | '16:9' | '21:9' | '1:1';
+export type PhotoStudioAspect = 'full' | '16:9' | '21:9' | '4:3' | '1:1';
 export type PhotoStudioLightingId =
   | 'golden-dawn'
   | 'high-noon'
@@ -63,6 +64,7 @@ export const PHOTO_STUDIO_ASPECTS: readonly PhotoStudioAspectOption[] = [
   { id: 'full', label: 'Full', ratio: null, slug: 'full' },
   { id: '16:9', label: '16:9', ratio: 16 / 9, slug: '16x9' },
   { id: '21:9', label: '21:9 Cinema', ratio: 21 / 9, slug: '21x9' },
+  { id: '4:3', label: '4:3 Classic', ratio: 4 / 3, slug: '4x3' },
   { id: '1:1', label: '1:1 Square', ratio: 1, slug: '1x1' },
 ];
 
@@ -262,6 +264,8 @@ export interface PostcardStampMeta {
   readonly generatorLabel: string;
   readonly stripLabel: string | null;
   readonly altitudeLabel: string;
+  readonly bearingDeg: number;
+  readonly bearingLabel: string;
   readonly gravityLabel: string | null;
   readonly localTimeLabel: string;
   readonly posS: number;
@@ -280,15 +284,36 @@ const KNOWN_GENERATOR_LABELS: Record<string, string> = {
   'coral-atoll-v1': 'Coral Atoll',
   'desert-dunes-v1': 'Desert Dunes',
   'glacial-icecap-v1': 'Glacial Icecap',
+  'fist-of-god-v1': 'Fist of God',
   'karst-towers-v1': 'Karst Towers',
   'braided-delta-v1': 'Braided Delta',
   'mesa-buttes-v1': 'Mesa Buttes',
   'basalt-columns-v1': 'Basalt Columns',
+  'salt-flats-v1': 'Mirror Salt Flats',
+  'cloud-forest-v1': 'Cloud Forest',
+  'badlands-hoodoos-v1': 'Painted Badlands & Hoodoos',
+  'glacial-lagoons-v1': 'Iceberg Glacial Lagoons',
   'oneill-habitat-v1': "O'Neill Habitat",
   'oneill-banded-v1': "O'Neill Banded 3+3",
   'oneill-valley-v1': "O'Neill Valley",
   'rama-sea-v1': 'Rama Sea',
 };
+
+const COMPASS_8 = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'] as const;
+
+/** Formats camera yaw in radians to a 000°–359° compass bearing with 8-point cardinal label. */
+export function formatBearingLabel(yawRad: number | undefined): {
+  readonly bearingDeg: number;
+  readonly bearingLabel: string;
+} {
+  const safeYaw = typeof yawRad === 'number' && Number.isFinite(yawRad) ? yawRad : 0;
+  const deg = Math.round(floorMod((safeYaw * 180) / Math.PI, 360)) % 360;
+  const cardinal = COMPASS_8[Math.round(deg / 45) % 8] ?? 'N';
+  return {
+    bearingDeg: deg,
+    bearingLabel: `${String(deg).padStart(3, '0')}° ${cardinal}`,
+  };
+}
 
 /**
  * Resolves O'Neill Option B band-pair count normalizing both even (`bands: 6`) and odd (`bands: 3`)
@@ -355,11 +380,17 @@ export function formatGeneratorLabel(raw: string | undefined): string {
   const clean = (raw ?? '').trim().toLowerCase();
   if (!clean) return 'Ring Continents';
   if (KNOWN_GENERATOR_LABELS[clean]) return KNOWN_GENERATOR_LABELS[clean];
+  try {
+    const live = listWorldGenerators().find((g) => g.id.toLowerCase() === clean);
+    if (live?.label && live.label.trim().length > 0) return live.label.trim();
+  } catch {
+    // Fall through cleanly if registry lookup is unavailable.
+  }
   return clean
     .replace(/-v\d+$/, '')
     .split(/[-_\s]+/)
     .filter(Boolean)
-    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .map((part) => (part === 'oneill' ? "O'Neill" : part.charAt(0).toUpperCase() + part.slice(1)))
     .join(' ');
 }
 
@@ -442,12 +473,17 @@ export function buildPostcardStamp(
   let altitudeM = 0;
   let posS = 0;
   let posU = 0;
+  let yawRad = 0;
   let livePos: RingPos | undefined;
   let dayFraction: number | undefined = fallbackDayFraction;
   try {
     const live = app?.readLiveView?.();
     const cur = app?.readCurrentView?.();
     const pos = live?.pos ?? cur?.pos;
+    const rawLook = live?.look ?? cur?.look;
+    if (Array.isArray(rawLook) && typeof rawLook[0] === 'number' && Number.isFinite(rawLook[0])) {
+      yawRad = rawLook[0];
+    }
     if (pos) {
       livePos = pos;
       if (typeof pos.h === 'number' && Number.isFinite(pos.h)) {
@@ -477,6 +513,7 @@ export function buildPostcardStamp(
   }
   const stripLabel = resolvePhotoStudioStripLabel(app?.spec, livePos);
   const altitudeLabel = formatAltitudeLabel(altitudeM);
+  const { bearingDeg, bearingLabel } = formatBearingLabel(yawRad);
   const gravityLabel = formatOneillGravityLabel(app?.spec, altitudeM);
   const localTimeLabel = formatLocalSolarTime(dayFraction);
   const altAndG = gravityLabel ? `${altitudeLabel} · ${gravityLabel}` : altitudeLabel;
@@ -496,6 +533,8 @@ export function buildPostcardStamp(
     generatorLabel,
     stripLabel,
     altitudeLabel,
+    bearingDeg,
+    bearingLabel,
     gravityLabel,
     localTimeLabel,
     posS,
@@ -524,7 +563,7 @@ export function formatShotMetadataCard(input: ShotMetadataCardInput): string {
   return [
     `Arcward Shot Card — ${stamp.worldName} (${stamp.ringKey})`,
     `World: ${stamp.generatorId} (${stamp.generatorLabel}) · ${stamp.habitatClass}${stripPart}`,
-    `Pose: s=${Math.round(stamp.posS)} m, u=${Math.round(stamp.posU)} m · ${stamp.altitudeLabel}${gravPart} · ${stamp.localTimeLabel}`,
+    `Pose: s=${Math.round(stamp.posS)} m, u=${Math.round(stamp.posU)} m · ${stamp.altitudeLabel}${gravPart} · Hdg ${stamp.bearingLabel} · ${stamp.localTimeLabel}`,
     `Frame: ${aspectLabel} · Lighting: ${lightingLabel}`,
     `Link: ${deepLinkUrl}`,
   ].join('\n');
@@ -565,8 +604,11 @@ export function composeStudioPostcardCanvas(input: ComposeStudioPostcardInput): 
     const gap = Math.round(4 * scale);
 
     const titleText = input.stamp.worldName;
-    const subText =
+    const baseSub =
       input.stamp.captionLine || `${input.stamp.habitatPreset} · ${input.stamp.altitudeLabel}`;
+    const subText = input.stamp.bearingLabel
+      ? `${baseSub} · Hdg ${input.stamp.bearingLabel}`
+      : baseSub;
 
     ctx.save();
     ctx.font = `600 ${titlePx}px system-ui, -apple-system, sans-serif`;

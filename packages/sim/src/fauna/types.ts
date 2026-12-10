@@ -1,6 +1,6 @@
 // Constants and zero-allocation typed SoA buffer shapes for `sim-fauna` (docs/tasks/sim-fauna.md).
 import type { RingKey } from '@arcward/core';
-import type { FaunaCatalog } from '@arcward/worldgen';
+import type { FaunaBodyPlan, FaunaCatalog, FaunaSurface } from '@arcward/worldgen';
 
 /** Runtime URL flag enabling local fauna simulation behind `?flags=fauna`. */
 export const SIM_FAUNA_FLAG = 'fauna';
@@ -16,6 +16,21 @@ export const FAUNA_MAX_CREATURES = 192;
 
 /** Maximum baseline herds kept resident across the local 3×3 cell window. */
 export const FAUNA_MAX_ACTIVE_HERDS = 72;
+
+/** Minimum standoff radius (m) kept by beckoned herds so wildlife approaches respectfully without colliding. */
+export const FAUNA_BECKON_STANDOFF_M = 12;
+
+/** Default acoustic beckon radius (m) for non-combat wildlife calls. */
+export const FAUNA_DEFAULT_BECKON_RADIUS_M = 120;
+
+/** Default calm soothe radius (m) for quieting startled herds. */
+export const FAUNA_DEFAULT_SOOTHE_RADIUS_M = 140;
+
+/** Non-combat wildlife interaction call kinds supported by `triggerFaunaCall`. */
+export type FaunaCallKind = 'beckon' | 'soothe' | 'scatter';
+
+/** Canonical seasonal quarter aligned with `@arcward/worldgen`'s ecology `SeasonCycle`. */
+export type FaunaSeasonQuarter = 'spring-bloom' | 'summer-peak' | 'autumn-drift' | 'winter-refuge';
 
 export type FaunaBehaviorState =
   | 'graze'
@@ -91,6 +106,25 @@ export interface ActiveHerdBuffer {
   readonly materialized: Uint8Array;
   /** Non-negative cooldown (seconds) while the herd is startled/dispersing before re-forming. */
   readonly fleeTimerS: Float32Array;
+  /** Non-negative cooldown (seconds) while the herd gently approaches a non-combat beckon call. */
+  readonly beckonTimerS?: Float32Array;
+}
+
+/** Compact observation summary of a nearby active herd/flock returned by `queryNearbyFauna`. */
+export interface NearbyFaunaHerd {
+  readonly herdIndex: number;
+  readonly speciesId: number;
+  readonly speciesKey: string;
+  readonly bodyPlan: FaunaBodyPlan;
+  readonly surface: FaunaSurface;
+  readonly distanceM: number;
+  readonly bearingRad: number;
+  readonly altitudeM: number;
+  readonly headingRad: number;
+  readonly creatureCount: number;
+  readonly dominantBehavior: FaunaBehaviorState;
+  readonly startled: boolean;
+  readonly beckoned: boolean;
 }
 
 /** Read-only snapshot exposing active local fauna state for diagnostics, HUD, or render wiring. */
@@ -102,6 +136,11 @@ export interface FaunaStateSnapshot {
   readonly activeHerdCount: number;
   readonly creatureCount: number;
   readonly scatterCount: number;
+  readonly beckonCount: number;
+  readonly sootheCount: number;
+  readonly seasonPhase: number;
+  readonly seasonQuarter: FaunaSeasonQuarter;
+  readonly ecologyLinked: boolean;
   readonly sunDotUp: number;
   readonly catalog: FaunaCatalog | null;
   readonly creatures: Readonly<FaunaCreatureBuffer>;

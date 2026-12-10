@@ -1,5 +1,11 @@
 // `pnpm logs` arguments.
-import { type ActivityAuthorFilter, MAX_ACTIVITY_LIMIT } from './activity.ts';
+import {
+  ACTIVITY_HABITAT_TYPES,
+  type ActivityAuthorFilter,
+  type ActivityHabitatType,
+  isValidActivityRingKey,
+  MAX_ACTIVITY_LIMIT,
+} from './activity.ts';
 
 export const COMMANDS = [
   'errors',
@@ -39,6 +45,10 @@ export interface LogsArgs {
   ring?: string;
   /** `activity` only: author filter (`all` | `agent` | `human`). */
   author?: ActivityAuthorFilter;
+  /** `activity` only: optional world generator ID filter (e.g. `oneill-banded-v1`). */
+  generator?: string;
+  /** `activity` only: optional habitat type filter (`open` | `oneill-option-a` | `oneill-option-b`). */
+  habitat?: ActivityHabitatType;
   /** `slow` only: a frame slower than this is over budget (ms). */
   budget: number;
   /** `--follow` only: how often to read the database (ms). */
@@ -86,6 +96,8 @@ options
   --type t         reports: this type (crash, deprecation, ...)
   --ring key       activity: only this shared-world ring key (e.g. island-three-banded)
   --author who     activity: filter by actor type: all | agent | human (default all)
+  --generator id   activity: filter by world generator ID (e.g. oneill-banded-v1)
+  --habitat type   activity: filter by habitat: open | oneill-option-a | oneill-option-b
   --budget ms      slow: frame budget (default ${DEFAULT_BUDGET_MS})
   --raw-stack      errors: print the raw stack instead of resolved_stack
   --db file        read this D1 .sqlite file (default: $ARCWARD_LOGS_DB, else the
@@ -102,7 +114,7 @@ options
   -h, --help       this text`;
 
 const UNITS: Record<string, number> = { s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000 };
-const VALID_RING_KEY_RE = /^[a-z0-9][a-z0-9._:-]{0,63}$/i;
+const VALID_GENERATOR_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
 /** Node.js `setTimeout` caps signed 32-bit delays at 2^31 - 1 ms (~24.8 days); larger values wrap to 1 ms. */
 export const MAX_INTERVAL_MS = 2_147_483_647;
 
@@ -257,7 +269,7 @@ export function parseArgs(
         break;
       case '--ring': {
         const ringVal = value(a).trim();
-        if (!VALID_RING_KEY_RE.test(ringVal)) {
+        if (!isValidActivityRingKey(ringVal)) {
           throw new ArgError(`--ring: invalid ring key "${ringVal}"`);
         }
         args.ring = ringVal;
@@ -269,6 +281,24 @@ export function parseArgs(
           throw new ArgError(`--author: expected all, agent, or human, got "${authorVal}"`);
         }
         args.author = authorVal;
+        break;
+      }
+      case '--generator': {
+        const genVal = value(a).trim();
+        if (!VALID_GENERATOR_ID_RE.test(genVal)) {
+          throw new ArgError(`--generator: invalid generator id "${genVal}"`);
+        }
+        args.generator = genVal;
+        break;
+      }
+      case '--habitat': {
+        const habVal = value(a).trim().toLowerCase();
+        if (!(ACTIVITY_HABITAT_TYPES as readonly string[]).includes(habVal)) {
+          throw new ArgError(
+            `--habitat: expected ${ACTIVITY_HABITAT_TYPES.join(', ')}, got "${habVal}"`,
+          );
+        }
+        args.habitat = habVal as ActivityHabitatType;
         break;
       }
       case '--raw-stack':

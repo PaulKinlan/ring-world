@@ -55,6 +55,12 @@ export function buildInscriptionsShaderWgsl(useShaderF16 = false): string {
 /** Full composed pure-`f32` WGSL shader source. */
 export const INSCRIPTIONS_SHADER_WGSL = buildInscriptionsShaderWgsl(false);
 
+/** Full composed `shader-f16` WGSL shader source for Apple Metal 3 / f16-capable GPUs. */
+export const INSCRIPTIONS_SHADER_F16_WGSL = buildInscriptionsShaderWgsl(true);
+
+/** Hue-preserving HDR radiance cap (matches WGSL `INSC_HDR_CAP`). */
+export const INSCRIPTIONS_HDR_CAP = 1.65;
+
 const CUBE_VERTEX_COUNT = 36;
 const PARAMS_BYTES = 32;
 const STORAGE_BYTES = MAX_VISIBLE_INSCRIPTIONS * INSCRIPTION_INSTANCE_BYTES;
@@ -115,6 +121,11 @@ export class InscriptionPass implements RenderPass {
     SPEC_COUNT,
   ).fill(null);
   readonly #specPending = new Uint8Array(SPEC_COUNT);
+  readonly #pendingSpecPromises = new Set<Promise<void>>();
+  #destroyWaiter: Promise<void> | null = null;
+  #resolveDestroyWaiter: (() => void) | null = null;
+  /** True when the active pipeline compiled with `shader-f16`. */
+  usingF16 = false;
   #layout: GPUBindGroupLayout | null = null;
   #decalBuffer: GPUBuffer | null = null;
   #paramsBuffer: GPUBuffer | null = null;
@@ -330,6 +341,7 @@ export class InscriptionPass implements RenderPass {
       this.#lastHasNr = -1;
       this.#lastVisible = -1;
       this.#lastTrigWt = Number.NaN;
+      this.usingF16 = useF16;
     } catch (err) {
       try {
         decalBuffer?.destroy();
@@ -368,6 +380,24 @@ export class InscriptionPass implements RenderPass {
     this.stats.lastAtlasBakes++;
   }
 
+  /** Number of background async specialized pipelines currently compiling. */
+  get pendingSpecializedPipelineCount(): number {
+    return this.#pendingSpecPromises.size;
+  }
+
+  /** Resolves once all in-flight specialized pipeline compilations settle (or if destroyed). */
+  async waitForPendingPipelines(): Promise<void> {
+    while (this.#pendingSpecPromises.size > 0) {
+      if (!this.#destroyWaiter) {
+        this.#destroyWaiter = new Promise<void>((resolve) => {
+          this.#resolveDestroyWaiter = resolve;
+        });
+      }
+      await Promise.race([Promise.all(Array.from(this.#pendingSpecPromises)), this.#destroyWaiter]);
+      if (this.#destroyed) return;
+    }
+  }
+
   #pipelineFor(
     hasNr: boolean,
     hasDecoded: boolean,
@@ -392,7 +422,7 @@ export class InscriptionPass implements RenderPass {
       this.#specPending[key] = 1;
       const token = this.#initToken;
       try {
-        device
+        const compilePromise = device
           .createRenderPipelineAsync({
             label: `inscriptions.spec(${key})`,
             layout,
@@ -414,16 +444,19 @@ export class InscriptionPass implements RenderPass {
           })
           .then(
             (specPipe) => {
+              this.#pendingSpecPromises.delete(compilePromise);
               if (this.#destroyed || this.#initToken !== token) return;
               this.#specPipes[key] = specPipe;
               this.#specPending[key] = 0;
             },
             () => {
+              this.#pendingSpecPromises.delete(compilePromise);
               if (this.#initToken === token) {
                 this.#specPending[key] = 0;
               }
             },
           );
+        this.#pendingSpecPromises.add(compilePromise);
       } catch {
         this.#specPending[key] = 0;
       }
@@ -435,6 +468,7 @@ export class InscriptionPass implements RenderPass {
     this.stats.lastVisibleCount = 0;
     this.stats.lastDrawCalls = 0;
 
+    const ring = ctx.ring ?? this.#ring;
     if (
       this.#destroyed ||
       !this.#device ||
@@ -445,7 +479,7 @@ export class InscriptionPass implements RenderPass {
       !this.#atlasView ||
       !this.#atlasSampler ||
       !this.#fallbackNrView ||
-      !this.#ring ||
+      !ring ||
       !ctx?.view ||
       !ctx.colorView ||
       !ctx.depthView ||
@@ -454,6 +488,11 @@ export class InscriptionPass implements RenderPass {
       this.#items.length === 0
     ) {
       return;
+    }
+
+    if (ring.seed !== this.#ring?.seed) {
+      this.#ring = ring;
+      this.#atlasDirty = true;
     }
 
     if (
@@ -478,10 +517,12 @@ export class InscriptionPass implements RenderPass {
     const visible = packVisibleInscriptionsInto(
       this.#items,
       this.#camPos,
-      this.#ring.circumferenceM,
+      ring.circumferenceM,
       this.#decodedConcepts,
       this.#scratch,
       motionScale,
+      INSCRIPTION_DRAW_DISTANCE_M,
+      ring,
     );
     if (visible === 0) return;
 
@@ -496,12 +537,11 @@ export class InscriptionPass implements RenderPass {
 
     const rawAbsS = absS(ctx.view);
     const camAbsS = Number.isFinite(rawAbsS) ? rawAbsS : 0;
-    const halfW =
-      Number.isFinite(this.#ring.widthM) && this.#ring.widthM > 0 ? 0.5 * this.#ring.widthM : 0;
+    const halfW = Number.isFinite(ring.widthM) && ring.widthM > 0 ? 0.5 * ring.widthM : 0;
     const camUClamped = Math.min(halfW, Math.max(-halfW, safeU));
     const safeTimeS = Number.isFinite(ctx.timeS) ? ctx.timeS : 0;
     const sunLit =
-      lightAtInto(this.#ring, camAbsS, camUClamped, safeTimeS, this.#lightSample).sunVisible > 1e-4;
+      lightAtInto(ring, camAbsS, camUClamped, safeTimeS, this.#lightSample).sunVisible > 1e-4;
     const pipeline = this.#pipelineFor(hasNr === 1, hasDecoded, this.#reducedMotion, sunLit);
 
     if (
@@ -631,11 +671,16 @@ export class InscriptionPass implements RenderPass {
     this.#pipelineLayout = null;
     this.#specPipes.fill(null);
     this.#specPending.fill(0);
+    this.#pendingSpecPromises.clear();
+    this.#resolveDestroyWaiter?.();
+    this.#resolveDestroyWaiter = null;
+    this.#destroyWaiter = null;
     this.#layout = null;
     this.#device = null;
     this.#lastHasNr = -1;
     this.#lastVisible = -1;
     this.#lastTrigWt = Number.NaN;
+    this.usingF16 = false;
   }
 }
 
