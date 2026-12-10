@@ -144,10 +144,10 @@ fn vs(@builtin(vertex_index) vIdx: u32, @builtin(instance_index) iIdx: u32) -> V
   return out;
 }
 
-fn rockNoise2(p: vec2<f32>) -> f32 {
+fn rockNoise2(p: vec2<f32>) -> wmf16 {
   let i = floor(p);
-  let f = fract(p);
-  let u = f * f * (3.0 - 2.0 * f);
+  let f = wmvec2(fract(p));
+  let u = f * f * (wmvec2(wmf16(3.0)) - wmvec2(wmf16(2.0)) * f);
   let ix = vec4<f32>(i.x, i.x + 1.0, i.x, i.x + 1.0);
   let iy = vec4<f32>(i.y, i.y, i.y + 1.0, i.y + 1.0);
   var qx = fract(ix * 123.34);
@@ -155,7 +155,7 @@ fn rockNoise2(p: vec2<f32>) -> f32 {
   let d = qx * (qx + 45.32) + qy * (qy + 45.32);
   qx += d;
   qy += d;
-  let h = fract(qx * qy);
+  let h = wmvec4(fract(qx * qy));
   return mix(mix(h.x, h.y, u.x), mix(h.z, h.w, u.x), u.y);
 }
 
@@ -258,7 +258,7 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
   }
 
   // Distance fade before draw-distance horizon (avoid sqrt when inside fadeStart).
-  var distFade: f32 = 1.0;
+  var distFade: wmf16 = wmf16(1.0);
   if (WM_HAS_DIST_FADE) {
     let fadeStart = max(passParams.info.z, 0.0);
     let drawDist = max(passParams.info.w, fadeStart + 1.0);
@@ -268,8 +268,8 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
     }
     if (camDistSq > fadeStart * fadeStart) {
       let camDist = sqrt(camDistSq);
-      distFade = 1.0 - smoothstep(fadeStart, drawDist, camDist);
-      if (distFade <= 0.001) {
+      distFade = wmf16(1.0 - smoothstep(fadeStart, drawDist, camDist));
+      if (distFade <= wmf16(0.001)) {
         return vec4<f32>(0.0);
       }
     }
@@ -279,17 +279,17 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
   // background pixels inside each OBB skip normalRoughness / depth-gradient reads completely.
   let localUv = vec2<f32>(lx * 0.5 + 0.5, 0.5 - ly * 0.5);
   let atlasUv = in.seedTile.zw + clamp(localUv, vec2<f32>(0.01), vec2<f32>(0.99)) * 0.25;
-  let mask = textureSampleLevel(stampAtlas, stampSampler, atlasUv, 0.0).r;
-  if (mask <= 0.01) {
+  let mask = wmf16(clamp(textureSampleLevel(stampAtlas, stampSampler, atlasUv, 0.0).r, 0.0, 1.0));
+  if (mask <= wmf16(0.01)) {
     return vec4<f32>(0.0);
   }
 
   // Upper-bound alpha reject BEFORE normalRoughTex load or depth-gradient normal.
-  let absLz = abs(lz);
-  let depthFade = select(1.0, 1.0 - smoothstep(0.72, 1.0, absLz), absLz > 0.72);
-  let weather = clamp(d.normalWeather.w, 0.0, 1.0);
-  let weatherFade = mix(1.0, 0.38, weather);
-  if (mask * weatherFade * depthFade * distFade * 1.08 <= 0.01) {
+  let absLz = wmf16(abs(lz));
+  let depthFade = select(wmf16(1.0), wmf16(1.0) - smoothstep(wmf16(0.72), wmf16(1.0), absLz), absLz > wmf16(0.72));
+  let weather = wmf16(clamp(d.normalWeather.w, 0.0, 1.0));
+  let weatherFade = mix(wmf16(1.0), wmf16(0.38), weather);
+  if (mask * weatherFade * depthFade * distFade * wmf16(1.08) <= wmf16(0.01)) {
     return vec4<f32>(0.0);
   }
 
@@ -312,40 +312,42 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
   }
 
   // Smooth fadeout on grazing surface angles (zero below dot(surfN, decalN) = 0.35).
-  let ndot = dot(surfN, d.normalWeather.xyz);
-  if (ndot <= 0.35) {
+  let ndot = wmf16(clamp(dot(surfN, d.normalWeather.xyz), -1.0, 1.0));
+  if (ndot <= wmf16(0.35)) {
     return vec4<f32>(0.0);
   }
-  let angleFade = smoothstep(0.35, 0.62, ndot);
-  if (angleFade <= 0.001) {
+  let angleFade = smoothstep(wmf16(0.35), wmf16(0.62), ndot);
+  if (angleFade <= wmf16(0.001)) {
     return vec4<f32>(0.0);
   }
 
   // Camera-invariant crevice noise shifted by vertex-hoisted seedShift (#1216).
   let grain = rockNoise2(vec2<f32>(lx, ly) * (d.centerRadius.w * 7.0) + in.seedTile.xy);
   // Weathering erodes pigment out of high spots first while clinging slightly longer in crevices.
-  let erosion = smoothstep(weather * 0.78, weather * 0.78 + 0.24, grain * 0.65 + mask * 0.55);
-  let creviceMod = mix(0.78, 1.08, grain);
-  let alpha = clamp(mask * erosion * weatherFade * angleFade * depthFade * distFade * creviceMod, 0.0, 0.96);
-  if (alpha <= 0.01) {
+  let eLo = weather * wmf16(0.78);
+  let erosion = smoothstep(eLo, eLo + wmf16(0.24), grain * wmf16(0.65) + mask * wmf16(0.55));
+  let creviceMod = mix(wmf16(0.78), wmf16(1.08), grain);
+  let alpha = clamp(mask * erosion * weatherFade * angleFade * depthFade * distFade * creviceMod, wmf16(0.0), wmf16(0.96));
+  if (alpha <= wmf16(0.01)) {
     return vec4<f32>(0.0);
   }
 
-  let sheltered = clamp(d.emissiveShelter.w, 0.0, 1.0);
-  let sunVis = in.lightInvExtent.x * (1.0 - sheltered * 0.92);
+  let sheltered = wmf16(clamp(d.emissiveShelter.w, 0.0, 1.0));
+  let sunVis = wmf16(clamp(in.lightInvExtent.x, 0.0, 1.0)) * (wmf16(1.0) - sheltered * wmf16(0.92));
   let safeSunRgb = select(
     vec3<f32>(0.0),
     min(frame.sunColor.rgb, vec3<f32>(64.0)),
     (frame.sunColor.rgb >= vec3<f32>(0.0)) & (frame.sunColor.rgb <= vec3<f32>(1e20)),
   );
   let sunColH = wmvec3(safeSunRgb);
-  let ndotl = max(dot(surfN, frame.sunDir.xyz), 0.0);
+  let ndotl = wmf16(max(dot(surfN, frame.sunDir.xyz), 0.0));
   var directLight = wmvec3(wmf16(0.0));
   var mineralSheen = wmvec3(wmf16(0.0));
   if (ndotl > 0.0 && sunVis > 0.001) {
     let castShadow = shadowAt(posCam, surfN);
     if (castShadow > 0.0) {
-      let sunEnergy = wmf16(ndotl * sunVis * castShadow);
+      let castShadowH = wmf16(clamp(castShadow, 0.0, 1.0));
+      let sunEnergy = ndotl * sunVis * castShadowH;
       directLight = sunColH * sunEnergy;
       // Power-free directional mineral pigment sheen (fresh ochre/chalk/cinnabar catches crisp starlight;
       // weathered markings flatten toward matte stone).
@@ -362,14 +364,14 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
         let rough = clamp(wmf16(d.albedoRough.w), wmf16(0.05), wmf16(1.0));
         let sheenMask =
           (wmf16(1.0) - rough) *
-          (wmf16(1.0) - wmf16(weather) * wmf16(0.65)) *
-          wmf16(sunVis * castShadow);
+          (wmf16(1.0) - weather * wmf16(0.65)) *
+          (sunVis * castShadowH);
         mineralSheen = sunColH * (s8 * sheenMask * wmf16(0.22));
       }
     }
   }
 
-  let skyFactor = wmf16(in.lightInvExtent.y) * mix(wmf16(1.0), wmf16(0.14), wmf16(sheltered));
+  let skyFactor = wmf16(clamp(in.lightInvExtent.y, 0.0, 16.0)) * mix(wmf16(1.0), wmf16(0.14), sheltered);
   let hemi = wmf16(0.55) + wmf16(0.45) * clamp(wmf16(surfN.z), wmf16(-1.0), wmf16(1.0));
   let sunTint = clamp(sunColH, wmvec3(wmf16(0.45)), wmvec3(wmf16(1.6)));
   let skyTint = mix(
@@ -387,7 +389,7 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
   }
   let ambientLight = rawAmbient * ao;
 
-  let pigmentRelief = mix(wmf16(0.90), wmf16(1.10), wmf16(grain));
+  let pigmentRelief = mix(wmf16(0.90), wmf16(1.10), grain);
   let lit = directLight + ambientLight;
   let safeAlbedo = select(
     vec3<f32>(0.0),
@@ -406,8 +408,8 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
       let darkBoost = mix(wmf16(1.0), wmf16(0.14), smoothstep(wmf16(0.03), wmf16(0.45), brightness));
       let emScale =
         darkBoost *
-        (wmf16(0.75) + wmf16(0.35) * wmf16(sheltered)) *
-        mix(wmf16(1.0), wmf16(0.45), wmf16(weather));
+        (wmf16(0.75) + wmf16(0.35) * sheltered) *
+        mix(wmf16(1.0), wmf16(0.45), weather);
       let safeEmissive = select(
         vec3<f32>(0.0),
         min(d.emissiveShelter.rgb, vec3<f32>(32.0)),
@@ -425,5 +427,5 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
   let rawColor = select(finiteIn, vec3<f32>(3.0), rawIn > vec3<f32>(1e20));
   let peak = max(rawColor.r, max(rawColor.g, rawColor.b));
   let hdrScale = select(1.0, 3.0 / max(peak, 1e-6), peak > 3.0);
-  return vec4<f32>(rawColor * hdrScale, alpha);
+  return vec4<f32>(rawColor * hdrScale, f32(alpha));
 }

@@ -53,6 +53,20 @@ fn clampSystemSpaceHdr(rgb: vec3<f32>, maxHdr: f32) -> vec3<f32> {
   return safe * scale;
 }
 
+// Ordered Metal-3-safe hue-preserving clamp before half-precision shading (maps NaN/neg -> 0, > maxVal -> scaled).
+fn ssSafeF16Vec3(rgb: vec3<f32>, maxVal: f32) -> ssvec3 {
+  let ok = (rgb >= vec3<f32>(0.0)) & (rgb <= vec3<f32>(1e20));
+  let safe = select(
+    select(vec3<f32>(0.0), vec3<f32>(maxVal), rgb > vec3<f32>(1e20)),
+    rgb,
+    ok,
+  );
+  let peak = max(safe.r, max(safe.g, safe.b));
+  let scale = select(1.0, maxVal / max(peak, 1e-6), peak > maxVal);
+  let scaled = safe * scale;
+  return ssvec3(ssf16(scaled.r), ssf16(scaled.g), ssf16(scaled.b));
+}
+
 @vertex
 fn vs(@builtin(vertex_index) idx: u32) -> VsOut {
   let pos = array<vec2<f32>, 3>(
@@ -124,16 +138,16 @@ fn hash21(p: vec2<f32>, hashSeed: f32) -> f32 {
 
 fn valueNoise2(p: vec2<f32>, hashSeed: f32) -> f32 {
   let i = floor(p);
-  let f = fract(p);
-  let u = f * f * (3.0 - 2.0 * f);
-  return mix(
-    mix(hash21(i, hashSeed), hash21(i + vec2<f32>(1.0, 0.0), hashSeed), u.x),
-    mix(hash21(i + vec2<f32>(0.0, 1.0), hashSeed), hash21(i + vec2<f32>(1.0, 1.0), hashSeed), u.x),
-    u.y,
-  );
+  let fH = ssvec2(fract(p));
+  let uH = fH * fH * (ssvec2(ssf16(3.0)) - ssvec2(ssf16(2.0)) * fH);
+  let h00 = ssf16(hash21(i, hashSeed));
+  let h10 = ssf16(hash21(i + vec2<f32>(1.0, 0.0), hashSeed));
+  let h01 = ssf16(hash21(i + vec2<f32>(0.0, 1.0), hashSeed));
+  let h11 = ssf16(hash21(i + vec2<f32>(1.0, 1.0), hashSeed));
+  return f32(mix(mix(h00, h10, uH.x), mix(h01, h11, uH.x), uH.y));
 }
 
-fn starfieldColor(rd: vec3<f32>, hashSeed: f32) -> vec3<f32> {
+fn starfieldColorH(rd: vec3<f32>, hashSeed: f32) -> ssvec3 {
   let ax = abs(rd.x);
   let ay = abs(rd.y);
   let az = abs(rd.z);
@@ -158,17 +172,20 @@ fn starfieldColor(rd: vec3<f32>, hashSeed: f32) -> vec3<f32> {
     ssf16(0.0),
     ssf16(1.0) - abs(ssf16(rd.z) * ssf16(0.85) + ssf16(rd.y) * ssf16(0.45)) * ssf16(4.5),
   );
-  var col = vec3<f32>(
+  var col =
     ssvec3(ssf16(0.002), ssf16(0.003), ssf16(0.006)) +
-    ssvec3(ssf16(0.011), ssf16(0.015), ssf16(0.026)) * (ecliptic * ecliptic),
-  );
+    ssvec3(ssf16(0.011), ssf16(0.015), ssf16(0.026)) * (ecliptic * ecliptic);
 
   if (rnd > 0.968) {
-    let sub = fract(g) - 0.5;
-    let dSq = dot(sub, sub);
-    let core = max(0.0, 1.0 - dSq * 22.0);
-    let tint = mix(vec3<f32>(0.75, 0.85, 1.0), vec3<f32>(1.0, 0.88, 0.68), fract(rnd * 37.0));
-    col += tint * (core * core) * (0.7 + 1.3 * fract(rnd * 91.0));
+    let subH = ssvec2(fract(g) - 0.5);
+    let dSqH = dot(subH, subH);
+    let coreH = max(ssf16(0.0), ssf16(1.0) - dSqH * ssf16(22.0));
+    let tintH = mix(
+      ssvec3(ssf16(0.75), ssf16(0.85), ssf16(1.0)),
+      ssvec3(ssf16(1.0), ssf16(0.88), ssf16(0.68)),
+      ssf16(fract(rnd * 37.0)),
+    );
+    col += tintH * (coreH * coreH) * ssf16(0.7 + 1.3 * fract(rnd * 91.0));
   }
   return col;
 }
@@ -182,15 +199,17 @@ fn isBreached(theta: f32, zNorm: f32, breachThresh: f32, hashSeed: f32) -> bool 
   return h <= breachThresh;
 }
 
-fn shadowOcclusion(theta: f32, countOverTau: f32, duty: f32, phase: f32) -> f32 {
+fn shadowOcclusionH(theta: f32, countOverTau: f32, duty: f32, phase: f32) -> ssf16 {
   if (!SS_HAS_SHADOWS || countOverTau <= 0.0) {
-    return 1.0;
+    return ssf16(1.0);
   }
-  let f = fract((theta - phase) * countOverTau);
-  let clampedDuty = clamp(duty, 0.04, 0.96);
-  let edge = 0.035;
-  let inShadow = smoothstep(0.0, edge, f) * (1.0 - smoothstep(clampedDuty - edge, clampedDuty, f));
-  return mix(1.0, 0.075, inShadow);
+  let fH = ssf16(fract((theta - phase) * countOverTau));
+  let clampedDutyH = clamp(ssf16(duty), ssf16(0.04), ssf16(0.96));
+  let edgeH = ssf16(0.035);
+  let inShadowH =
+    smoothstep(ssf16(0.0), edgeH, fH) *
+    (ssf16(1.0) - smoothstep(clampedDutyH - edgeH, clampedDutyH, fH));
+  return mix(ssf16(1.0), ssf16(0.075), inShadowH);
 }
 
 fn shadeRingHit(
@@ -205,27 +224,30 @@ fn shadeRingHit(
   starCol: vec3<f32>,
   shadowPhase: f32,
   shadowDuty: f32,
-) -> vec4<f32> {
+) -> ssvec4 {
   let p = ro + rd * tHit;
   let feather = max(0.0005, tHit * 0.0022);
   let bandMask = 1.0 - smoothstep(halfW - feather, halfW + feather, abs(p.z));
   if (bandMask <= 0.005) {
-    return vec4<f32>(0.0);
+    return ssvec4(ssf16(0.0));
   }
 
   let theta = safeAtan2(p.y, p.x);
   let zNorm = p.z * invHalfW;
   if (isBreached(theta, zNorm, breachThresh, hashSeed)) {
-    return vec4<f32>(0.0);
+    return ssvec4(ssf16(0.0));
   }
 
+  let bandMaskH = ssf16(bandMask);
+  let safeStarCol = ssSafeF16Vec3(starCol, 64.0);
+  let azn = ssf16(min(abs(zNorm), 2.0));
   let isInner = dot(rd.xy, p.xy) > 0.0;
   if (!isInner) {
     if (SS_IS_ONEILL) {
       let bandPairs = sys.habitatExt.y;
-      let hullRibs = 0.84 + 0.16 * (0.5 + 0.5 * cos(zNorm * 36.0));
-      let rimEdge = smoothstep(0.86, 0.99, abs(zNorm));
-      let sunSide = max(0.0, dot(safeNormalize2(p.xy, vec2<f32>(1.0, 0.0)), vec2<f32>(0.82, 0.57)));
+      let hullRibsH = ssf16(0.84 + 0.16 * (0.5 + 0.5 * cos(zNorm * 36.0)));
+      let rimEdgeH = smoothstep(ssf16(0.86), ssf16(0.99), azn);
+      let sunSideH = ssf16(max(0.0, dot(safeNormalize2(p.xy, vec2<f32>(1.0, 0.0)), vec2<f32>(0.82, 0.57))));
       if (bandPairs >= 0.5) {
         let sNorm = fract(theta * INV_TAU);
         let bandPhase = fract(sNorm * bandPairs);
@@ -234,27 +256,42 @@ fn shadeRingHit(
           // O'Neill Option B translucent exterior glass Window Strip glowing softly with sunlit interior terrain & atmosphere.
           let landVal = valueNoise2(vec2<f32>(theta * 14.0, zNorm * 9.0), hashSeed);
           let isOcean = landVal < shadeMeta.y;
-          let oceanGlow = vec3<f32>(0.09, 0.34, 0.58);
-          let landGlow = mix(vec3<f32>(0.18, 0.40, 0.19), vec3<f32>(0.42, 0.36, 0.22), landVal);
+          let oceanGlow = ssvec3(ssf16(0.09), ssf16(0.34), ssf16(0.58));
+          let landGlow = mix(
+            ssvec3(ssf16(0.18), ssf16(0.40), ssf16(0.19)),
+            ssvec3(ssf16(0.42), ssf16(0.36), ssf16(0.22)),
+            ssf16(landVal),
+          );
           let interior = select(landGlow, oceanGlow, isOcean);
-          let mullion = 0.78 + 0.22 * smoothstep(-0.2, 0.85, cos(zNorm * 52.0));
-          let winEdge = smoothstep(0.5, 0.54, bandPhase) * (1.0 - smoothstep(0.96, 1.0, bandPhase));
-          let glassSpec = starCol * (0.12 + 0.34 * sunSide * sunSide);
-          let winCol = (interior * starCol * 0.72 + vec3<f32>(0.14, 0.24, 0.42) * 0.35 + glassSpec) * mullion;
-          let frameCol = vec3<f32>(0.07, 0.08, 0.10) + starCol * 0.12;
-          return vec4<f32>(mix(frameCol, winCol, winEdge), bandMask);
+          let mullionH = ssf16(0.78 + 0.22 * smoothstep(-0.2, 0.85, cos(zNorm * 52.0)));
+          let bpH = ssf16(bandPhase);
+          let winEdgeH =
+            smoothstep(ssf16(0.5), ssf16(0.54), bpH) *
+            (ssf16(1.0) - smoothstep(ssf16(0.96), ssf16(1.0), bpH));
+          let glassSpec = safeStarCol * (ssf16(0.12) + ssf16(0.34) * sunSideH * sunSideH);
+          let winCol =
+            (interior * safeStarCol * ssf16(0.72) +
+              ssvec3(ssf16(0.14), ssf16(0.24), ssf16(0.42)) * ssf16(0.35) +
+              glassSpec) *
+            mullionH;
+          let frameCol =
+            ssvec3(ssf16(0.07), ssf16(0.08), ssf16(0.10)) + safeStarCol * ssf16(0.12);
+          return ssvec4(mix(frameCol, winCol, winEdgeH), bandMaskH);
         }
       }
       // Solid O'Neill structural Land-Strip / Option A exterior titanium hull with thermal ribs.
-      let hull = vec3<f32>(0.042, 0.048, 0.062) * hullRibs;
-      return vec4<f32>(hull + starCol * (0.055 + 0.18 * sunSide + 0.14 * rimEdge), bandMask);
+      let hull = ssvec3(ssf16(0.042), ssf16(0.048), ssf16(0.062)) * hullRibsH;
+      return ssvec4(
+        hull + safeStarCol * (ssf16(0.055) + ssf16(0.18) * sunSideH + ssf16(0.14) * rimEdgeH),
+        bandMaskH,
+      );
     }
-    let hull = vec3<f32>(0.032, 0.036, 0.046);
-    let rimEdge = smoothstep(0.84, 0.99, abs(zNorm));
-    return vec4<f32>(hull + starCol * (0.045 + 0.16 * rimEdge), bandMask);
+    let hull = ssvec3(ssf16(0.032), ssf16(0.036), ssf16(0.046));
+    let rimEdgeH = smoothstep(ssf16(0.84), ssf16(0.99), azn);
+    return ssvec4(hull + safeStarCol * (ssf16(0.045) + ssf16(0.16) * rimEdgeH), bandMaskH);
   }
 
-  let occ = shadowOcclusion(theta, shadeMeta.z, shadowDuty, shadowPhase);
+  let occH = shadowOcclusionH(theta, shadeMeta.z, shadowDuty, shadowPhase);
   let landVal = valueNoise2(vec2<f32>(theta * 18.0, zNorm * 6.0), hashSeed);
   let isOcean = landVal < shadeMeta.y;
   let oceanCol = ssvec3(ssf16(0.045), ssf16(0.16), ssf16(0.34));
@@ -264,13 +301,7 @@ fn shadeRingHit(
     ssf16(landVal),
   );
   let surf = select(landCol, oceanCol, isOcean);
-  let azn = ssf16(abs(zNorm));
   let rimAtmo = smoothstep(ssf16(0.75), ssf16(0.98), azn);
-  let occH = ssf16(occ);
-  let starR = select(1.0, min(starCol.r, 64.0), starCol.r >= 0.0);
-  let starG = select(1.0, min(starCol.g, 64.0), starCol.g >= 0.0);
-  let starB = select(1.0, min(starCol.b, 64.0), starCol.b >= 0.0);
-  let safeStarCol = ssvec3(ssf16(starR), ssf16(starG), ssf16(starB));
   let dayColor =
     surf * safeStarCol * (ssf16(1.35) * occH) +
     ssvec3(ssf16(0.16), ssf16(0.28), ssf16(0.48)) * (rimAtmo * ssf16(0.42) * occH);
@@ -278,7 +309,7 @@ fn shadeRingHit(
     ssvec3(ssf16(0.008), ssf16(0.012), ssf16(0.022)) +
     ssvec3(ssf16(0.16), ssf16(0.12), ssf16(0.08)) *
       (smoothstep(ssf16(0.92), ssf16(0.99), azn) * ssf16(0.22));
-  return vec4<f32>(vec3<f32>(dayColor + nightColor), bandMask);
+  return ssvec4(dayColor + nightColor, bandMaskH);
 }
 
 // Analytic closed O'Neill cylinder end-cap disc (`z = sideSign * halfW`, `r <= 1.0`).
@@ -305,17 +336,19 @@ fn shadeOneillEndcap(
   }
   let r = sqrt(max(r2, 0.0));
   let theta = safeAtan2(p.y, p.x);
-  let rings = 0.82 + 0.18 * (0.5 + 0.5 * cos(r * 26.0));
-  let spokes = 0.88 + 0.12 * (0.5 + 0.5 * cos(theta * 12.0));
-  let rimGlint = smoothstep(0.86, 0.995, r);
-  let hubBeacon = 1.0 - smoothstep(0.025, 0.11, r);
-  let sunFace = select(0.55, 1.0, sideSign > 0.0);
-  let metal = vec3<f32>(0.058, 0.068, 0.088) * rings * spokes;
-  let col =
-    metal +
-    starCol * (0.11 * sunFace + 0.22 * rimGlint) +
-    vec3<f32>(0.42, 0.84, 1.0) * (hubBeacon * hubBeacon * 0.85);
-  return vec4<f32>(col, t);
+  let rH = ssf16(r);
+  let ringsH = ssf16(0.82 + 0.18 * (0.5 + 0.5 * cos(r * 26.0)));
+  let spokesH = ssf16(0.88 + 0.12 * (0.5 + 0.5 * cos(theta * 12.0)));
+  let rimGlintH = smoothstep(ssf16(0.86), ssf16(0.995), rH);
+  let hubBeaconH = ssf16(1.0) - smoothstep(ssf16(0.025), ssf16(0.11), rH);
+  let sunFaceH = select(ssf16(0.55), ssf16(1.0), sideSign > 0.0);
+  let safeStarCol = ssSafeF16Vec3(starCol, 64.0);
+  let metalH = ssvec3(ssf16(0.058), ssf16(0.068), ssf16(0.088)) * (ringsH * spokesH);
+  let colH =
+    metalH +
+    safeStarCol * (ssf16(0.11) * sunFaceH + ssf16(0.22) * rimGlintH) +
+    ssvec3(ssf16(0.42), ssf16(0.84), ssf16(1.0)) * (hubBeaconH * hubBeaconH * ssf16(0.85));
+  return vec4<f32>(vec3<f32>(colH), t);
 }
 
 // Analytic O'Neill Option B deployed 45-degree exterior solar mirror panels hinged at `z = +halfW`.
@@ -335,9 +368,10 @@ fn traceOneillMirrors(
   let mirrorLen = halfW * 1.15 * mirrorDeploy;
   let halfMirrorW = min(0.52, sin(PI / max(bandPairs * 2.0, 2.0)) * 0.92);
   let invSqrt2: f32 = 0.70710678118;
+  let safeStarCol = ssSafeF16Vec3(starCol, 64.0);
 
   var bestT = tMax;
-  var bestCol = vec3<f32>(0.0);
+  var bestColH = ssvec3(ssf16(0.0));
   var hitAny = false;
 
   for (var k: u32 = 0u; k < 6u; k++) {
@@ -374,22 +408,28 @@ fn traceOneillMirrors(
     hitAny = true;
     let uFrac = uLen / max(mirrorLen, 1e-4);
     let vFrac = vWid / max(halfMirrorW, 1e-4);
-    let edgeBorder = max(smoothstep(0.91, 0.995, vFrac), smoothstep(0.93, 0.995, uFrac));
+    let uFracH = ssf16(uFrac);
+    let vFracH = ssf16(vFrac);
+    let edgeBorderH = max(
+      smoothstep(ssf16(0.91), ssf16(0.995), vFracH),
+      smoothstep(ssf16(0.93), ssf16(0.995), uFracH),
+    );
     let isReflectiveFace = denom < 0.0;
     if (isReflectiveFace) {
-      let rib = 0.88 + 0.12 * (0.5 + 0.5 * cos(vFrac * 24.0));
-      let glint = 0.65 + 0.55 * (1.0 - smoothstep(0.0, 0.85, uFrac));
-      let foil = vec3<f32>(0.76, 0.82, 0.92) * starCol * (0.68 * rib * glint);
-      let frame = vec3<f32>(0.12, 0.14, 0.18) + starCol * 0.22;
-      bestCol = mix(foil, frame, edgeBorder);
+      let ribH = ssf16(0.88 + 0.12 * (0.5 + 0.5 * cos(vFrac * 24.0)));
+      let glintH = ssf16(0.65) + ssf16(0.55) * (ssf16(1.0) - smoothstep(ssf16(0.0), ssf16(0.85), uFracH));
+      let foilH = ssvec3(ssf16(0.76), ssf16(0.82), ssf16(0.92)) * safeStarCol * (ssf16(0.68) * ribH * glintH);
+      let frameH = ssvec3(ssf16(0.12), ssf16(0.14), ssf16(0.18)) + safeStarCol * ssf16(0.22);
+      bestColH = mix(foilH, frameH, edgeBorderH);
     } else {
-      let truss = 0.78 + 0.22 * (0.5 + 0.5 * cos(uFrac * 30.0));
-      let back = vec3<f32>(0.052, 0.058, 0.072) * truss + starCol * (0.04 + 0.12 * edgeBorder);
-      bestCol = back;
+      let trussH = ssf16(0.78 + 0.22 * (0.5 + 0.5 * cos(uFrac * 30.0)));
+      bestColH =
+        ssvec3(ssf16(0.052), ssf16(0.058), ssf16(0.072)) * trussH +
+        safeStarCol * (ssf16(0.04) + ssf16(0.12) * edgeBorderH);
     }
   }
 
-  return select(vec4<f32>(0.0, 0.0, 0.0, -1.0), vec4<f32>(bestCol, bestT), hitAny);
+  return select(vec4<f32>(0.0, 0.0, 0.0, -1.0), vec4<f32>(vec3<f32>(bestColH), bestT), hitAny);
 }
 
 fn shadeShadowPlateHit(
@@ -400,22 +440,24 @@ fn shadeShadowPlateHit(
   countOverTau: f32,
   duty: f32,
   phase: f32,
-) -> vec4<f32> {
+) -> ssvec4 {
   let p = ro + rd * tHit;
   let plateH = halfW * 1.15;
   let feather = max(0.0005, tHit * 0.0025);
   let hMask = 1.0 - smoothstep(plateH - feather, plateH + feather, abs(p.z));
   if (hMask <= 0.01) {
-    return vec4<f32>(0.0);
+    return ssvec4(ssf16(0.0));
   }
   let theta = safeAtan2(p.y, p.x);
-  let f = fract((theta - phase) * countOverTau);
-  let clampedDuty = clamp(duty, 0.04, 0.96);
-  let plateMask = smoothstep(0.0, 0.015, f) * (1.0 - smoothstep(clampedDuty - 0.015, clampedDuty, f));
-  if (plateMask <= 0.01) {
-    return vec4<f32>(0.0);
+  let fH = ssf16(fract((theta - phase) * countOverTau));
+  let clampedDutyH = clamp(ssf16(duty), ssf16(0.04), ssf16(0.96));
+  let plateMaskH =
+    smoothstep(ssf16(0.0), ssf16(0.015), fH) *
+    (ssf16(1.0) - smoothstep(clampedDutyH - ssf16(0.015), clampedDutyH, fH));
+  if (plateMaskH <= ssf16(0.01)) {
+    return ssvec4(ssf16(0.0));
   }
-  return vec4<f32>(vec3<f32>(0.014, 0.016, 0.022), hMask * plateMask);
+  return ssvec4(ssvec3(ssf16(0.014), ssf16(0.016), ssf16(0.022)), ssf16(hMask) * plateMaskH);
 }
 
 fn rayPointGlow(ro: vec3<f32>, rd: vec3<f32>, pt: vec3<f32>, sharp: f32) -> f32 {
@@ -458,7 +500,8 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
 
   var tStar = 1e30;
   var bgOpaque = false;
-  var bgStarCol = vec3<f32>(0.0);
+  var bgStarColH = ssvec3(ssf16(0.0));
+  let safeStarColFs = ssSafeF16Vec3(starCol, 64.0);
 
   if (dStar >= 0.0 && bStar < 0.0) {
     let sqrtD = sqrt(dStar);
@@ -467,7 +510,7 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
       tStar = t;
       let mu = clamp(sqrtD / max(starR, 1e-6), 0.0, 1.0);
       let limb = select(0.0, exp2(log2(max(mu, 1e-6)) * 0.55), mu > 1e-6);
-      bgStarCol = starCol * (2.6 + 1.8 * limb);
+      bgStarColH = safeStarColFs * (ssf16(2.6) + ssf16(1.8) * ssf16(limb));
       bgOpaque = true;
     }
   }
@@ -509,36 +552,36 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
   }
 
   // Front-to-back compositing along tM0 -> tS0 -> tS1 -> tM1, with O'Neill end-caps & 45° solar mirrors when SS_IS_ONEILL.
-  var color = vec3<f32>(0.0);
-  var trans = 1.0;
+  var colorH = ssvec3(ssf16(0.0));
+  var transH = ssf16(1.0);
 
   if (SS_IS_ONEILL) {
     // Find nearest opaque exterior surface among barrel (tM0/tM1), closed end-caps (±halfW), and Option B 45° mirrors.
     var bestT = tStar;
-    var bestRgb = vec3<f32>(0.0);
-    var bestAlpha = 0.0;
+    var bestRgbH = ssvec3(ssf16(0.0));
+    var bestAlphaH = ssf16(0.0);
 
     if (tM0 > 0.0 && tM0 < bestT) {
       let hit = shadeRingHit(
         ro, rd, tM0, effectiveHalfW, invHalfW, breachThresh, hashSeed, in.shadeMeta, in.surfStarCol, shadowPhase, shadowDuty,
       );
-      if (hit.a > 0.01) {
+      if (hit.a > ssf16(0.01)) {
         bestT = tM0;
-        bestRgb = hit.rgb;
-        bestAlpha = hit.a;
+        bestRgbH = hit.rgb;
+        bestAlphaH = hit.a;
       }
     }
     let capPos = shadeOneillEndcap(ro, rd, 1.0, effectiveHalfW, in.surfStarCol, bestT);
     if (capPos.w > 0.0 && capPos.w < bestT) {
       bestT = capPos.w;
-      bestRgb = capPos.rgb;
-      bestAlpha = 1.0;
+      bestRgbH = ssvec3(capPos.rgb);
+      bestAlphaH = ssf16(1.0);
     }
     let capNeg = shadeOneillEndcap(ro, rd, -1.0, effectiveHalfW, in.surfStarCol, bestT);
     if (capNeg.w > 0.0 && capNeg.w < bestT) {
       bestT = capNeg.w;
-      bestRgb = capNeg.rgb;
-      bestAlpha = 1.0;
+      bestRgbH = ssvec3(capNeg.rgb);
+      bestAlphaH = ssf16(1.0);
     }
     let mir = traceOneillMirrors(
       ro,
@@ -551,84 +594,88 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
     );
     if (mir.w > 0.0 && mir.w < bestT) {
       bestT = mir.w;
-      bestRgb = mir.rgb;
-      bestAlpha = 1.0;
+      bestRgbH = ssvec3(mir.rgb);
+      bestAlphaH = ssf16(1.0);
     }
-    if (bestAlpha <= 0.01 && tM1 > 0.0 && tM1 < bestT) {
+    if (bestAlphaH <= ssf16(0.01) && tM1 > 0.0 && tM1 < bestT) {
       let hit = shadeRingHit(
         ro, rd, tM1, effectiveHalfW, invHalfW, breachThresh, hashSeed, in.shadeMeta, in.surfStarCol, shadowPhase, shadowDuty,
       );
-      if (hit.a > 0.01) {
+      if (hit.a > ssf16(0.01)) {
         bestT = tM1;
-        bestRgb = hit.rgb;
-        bestAlpha = hit.a;
+        bestRgbH = hit.rgb;
+        bestAlphaH = hit.a;
       }
     }
-    if (bestAlpha > 0.0) {
-      color += bestRgb * bestAlpha;
-      trans = 1.0 - bestAlpha;
+    if (bestAlphaH > ssf16(0.0)) {
+      colorH += bestRgbH * bestAlphaH;
+      transH = ssf16(1.0) - bestAlphaH;
     }
   } else {
     if (tM0 > 0.0) {
       let hit = shadeRingHit(
         ro, rd, tM0, effectiveHalfW, invHalfW, breachThresh, hashSeed, in.shadeMeta, in.surfStarCol, shadowPhase, shadowDuty,
       );
-      if (hit.a > 0.0) {
-        color += hit.rgb * hit.a;
-        trans = 1.0 - hit.a;
+      if (hit.a > ssf16(0.0)) {
+        colorH += hit.rgb * hit.a;
+        transH = ssf16(1.0) - hit.a;
       }
     }
-    if (SS_HAS_SHADOWS && trans > 1e-4 && tS0 > 0.0) {
+    if (SS_HAS_SHADOWS && transH > ssf16(1e-3) && tS0 > 0.0) {
       let hit = shadeShadowPlateHit(ro, rd, tS0, effectiveHalfW, shadowCountOverTau, shadowDuty, shadowPhase);
-      if (hit.a > 0.0) {
-        color += hit.rgb * (hit.a * trans);
-        trans *= (1.0 - hit.a);
+      if (hit.a > ssf16(0.0)) {
+        colorH += hit.rgb * (hit.a * transH);
+        transH *= (ssf16(1.0) - hit.a);
       }
     }
-    if (SS_HAS_SHADOWS && trans > 1e-4 && tS1 > 0.0) {
+    if (SS_HAS_SHADOWS && transH > ssf16(1e-3) && tS1 > 0.0) {
       let hit = shadeShadowPlateHit(ro, rd, tS1, effectiveHalfW, shadowCountOverTau, shadowDuty, shadowPhase);
-      if (hit.a > 0.0) {
-        color += hit.rgb * (hit.a * trans);
-        trans *= (1.0 - hit.a);
+      if (hit.a > ssf16(0.0)) {
+        colorH += hit.rgb * (hit.a * transH);
+        transH *= (ssf16(1.0) - hit.a);
       }
     }
-    if (trans > 1e-4 && tM1 > 0.0) {
+    if (transH > ssf16(1e-3) && tM1 > 0.0) {
       let hit = shadeRingHit(
         ro, rd, tM1, effectiveHalfW, invHalfW, breachThresh, hashSeed, in.shadeMeta, in.surfStarCol, shadowPhase, shadowDuty,
       );
-      if (hit.a > 0.0) {
-        color += hit.rgb * (hit.a * trans);
-        trans *= (1.0 - hit.a);
+      if (hit.a > ssf16(0.0)) {
+        colorH += hit.rgb * (hit.a * transH);
+        transH *= (ssf16(1.0) - hit.a);
       }
     }
   }
 
-  if (trans > 1e-4) {
+  if (transH > ssf16(1e-3)) {
     if (bgOpaque) {
-      color += bgStarCol * trans;
+      colorH += bgStarColH * transH;
     } else {
-      var bg = starfieldColor(rd, hashSeed);
+      var bgH = starfieldColorH(rd, hashSeed);
       if (bStar < 0.0) {
         let closestSq = max(0.0, in.roConsts.w - bStar * bStar);
         let maxCoronaR = starR + max(starR * 3.5, 0.08);
         if (closestSq < maxCoronaR * maxCoronaR) {
           let closest = sqrt(closestSq);
-          let coronaNorm = max(0.0, 1.0 - (closest - starR) * invCoronaSpan);
-          let streamerScale = sys.habitatExt.w;
-          var streamerMul = 1.0;
+          let coronaNormH = ssf16(max(0.0, 1.0 - (closest - starR) * invCoronaSpan));
+          let streamerScale = clamp(sys.habitatExt.w, 0.0, 2.0);
+          var streamerMulH = ssf16(1.0);
           if (streamerScale > 0.01) {
             let pClose = ro + rd * (-bStar);
             let phi = safeAtan2(pClose.z, pClose.x * -rd.y + pClose.y * rd.x);
             let anim = sys.camFwdTime.w * sys.miscMeta.w * 0.04;
-            let lobe6 = 0.5 + 0.5 * cos(phi * 6.0 + hashSeed + anim);
-            let lobe11 = 0.5 + 0.5 * cos(phi * 11.0 - hashSeed * 1.3 - anim * 0.7);
-            let eqBoost = 0.8 + 0.35 * (0.5 + 0.5 * cos(phi * 2.0));
-            streamerMul = mix(1.0, (0.72 + 0.55 * (lobe6 * 0.62 + lobe11 * 0.38)) * eqBoost, streamerScale);
+            let lobe6H = ssf16(0.5 + 0.5 * cos(phi * 6.0 + hashSeed + anim));
+            let lobe11H = ssf16(0.5 + 0.5 * cos(phi * 11.0 - hashSeed * 1.3 - anim * 0.7));
+            let eqBoostH = ssf16(0.8 + 0.35 * (0.5 + 0.5 * cos(phi * 2.0)));
+            streamerMulH = mix(
+              ssf16(1.0),
+              (ssf16(0.72) + ssf16(0.55) * (lobe6H * ssf16(0.62) + lobe11H * ssf16(0.38))) * eqBoostH,
+              ssf16(streamerScale),
+            );
           }
-          bg += starCol * (coronaNorm * coronaNorm * 0.72 * streamerMul);
+          bgH += safeStarColFs * (coronaNormH * coronaNormH * ssf16(0.72) * streamerMulH);
         }
       }
-      color += bg * trans;
+      colorH += bgH * transH;
     }
   }
 
@@ -640,7 +687,7 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
     if (sys.gatePos[2].w > 0.5) { gateSum += rayPointGlow(ro, rd, sys.gatePos[2].xyz, 1600.0); }
     if (sys.gatePos[3].w > 0.5) { gateSum += rayPointGlow(ro, rd, sys.gatePos[3].xyz, 1600.0); }
     if (gateSum > 0.0) {
-      color += vec3<f32>(1.15, 0.897, 0.391) * gateSum;
+      colorH += ssvec3(ssf16(1.15), ssf16(0.897), ssf16(0.391)) * ssf16(min(gateSum, 64.0));
     }
   }
   if (SS_HAS_ARC) {
@@ -650,11 +697,11 @@ fn fs(in: VsOut) -> @location(0) vec4<f32> {
     if (sys.arcPts[2].w > 0.01) { arcSum += rayPointGlow(ro, rd, sys.arcPts[2].xyz, 2200.0) * sys.arcPts[2].w; }
     if (sys.arcPts[3].w > 0.01) { arcSum += rayPointGlow(ro, rd, sys.arcPts[3].xyz, 2200.0) * sys.arcPts[3].w; }
     if (arcSum > 0.0) {
-      color += vec3<f32>(0.306, 0.663, 0.85) * arcSum;
+      colorH += ssvec3(ssf16(0.306), ssf16(0.663), ssf16(0.85)) * ssf16(min(arcSum, 64.0));
     }
   }
 
-  return vec4<f32>(clampSystemSpaceHdr(color, SS_MAX_HDR), blendAlpha);
+  return vec4<f32>(clampSystemSpaceHdr(vec3<f32>(colorH), SS_MAX_HDR), blendAlpha);
 }
 
 // Instanced additive beacon quad pass (`draw(6, 8)` in the same render pass): projects each active
@@ -759,5 +806,7 @@ fn fsBeacon(in: BeaconVsOut) -> @location(0) vec4<f32> {
   if (g <= 0.0) {
     return vec4<f32>(0.0);
   }
-  return vec4<f32>(clampSystemSpaceHdr(in.colAlpha.xyz * g, SS_MAX_HDR), 0.0);
+  let gH = ssf16(min(g, 64.0));
+  let colH = ssSafeF16Vec3(in.colAlpha.xyz, 64.0) * gH;
+  return vec4<f32>(clampSystemSpaceHdr(vec3<f32>(colH), SS_MAX_HDR), 0.0);
 }
