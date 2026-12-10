@@ -1142,4 +1142,86 @@ describe('sound-mixer (?flags=sound-mixer)', () => {
     expect(silentChips.find((c) => c.id === 'aurora-choir')?.active).toBe(false);
     expect(silentChips.find((c) => c.id === 'aurora-choir')?.detail).toBe('Standby');
   });
+
+  it('Sound Mixer v8: exposes live tidal-estuary & redwood-canopy telemetry chips, vacuum/Option B honesty & generator layer parity', () => {
+    const baseOpen = ringSpecFromName('amber-hollow', { ringClass: 'tuned' }).spec;
+
+    // 1. Generator soundscape layer parity for tidal-estuary & redwood-canopy.
+    expect(
+      resolveSoundMixerGeneratorSoundscape({ ...baseOpen, generator: 'braided-delta-v1' }).layers,
+    ).toContain('tidal-estuary');
+    expect(
+      resolveSoundMixerGeneratorSoundscape({ ...baseOpen, generator: 'limestone-cenotes-v1' })
+        .layers,
+    ).toContain('tidal-estuary');
+    expect(
+      resolveSoundMixerGeneratorSoundscape({ ...baseOpen, generator: 'redwood-calderas-v1' })
+        .layers,
+    ).toContain('redwood-canopy');
+    expect(
+      resolveSoundMixerGeneratorSoundscape({ ...baseOpen, generator: 'cloud-forest-v1' }).layers,
+    ).toContain('redwood-canopy');
+
+    // 2. Live `tidalEstuary` & `redwoodCanopy` AudioDirectorStatus telemetry extraction.
+    const activeChips = extractDirectorTelemetry(
+      {
+        tidalEstuary: {
+          active: true,
+          mode: 'mangrove-delta',
+          wetlandPresence: 0.91,
+          inOptionBWindow: false,
+          vacuumSilent: false,
+          optionBSilent: false,
+        },
+        redwoodCanopy: {
+          active: true,
+          mode: 'cloud-canopy',
+          canopyDensity: 0.84,
+          inOptionBWindow: false,
+          vacuumSilent: false,
+          optionBSilent: false,
+        },
+      },
+      false,
+    );
+    expect(activeChips.find((c) => c.id === 'tidal-estuary')).toEqual({
+      id: 'tidal-estuary',
+      label: 'Tidal Estuary',
+      active: true,
+      detail: 'Mangrove 91%',
+    });
+    expect(activeChips.find((c) => c.id === 'redwood-canopy')).toEqual({
+      id: 'redwood-canopy',
+      label: 'Redwood Canopy',
+      active: true,
+      detail: 'Cloud Canopy 84%',
+    });
+
+    // Vacuum & Option B glass bays keep both terrestrial chips Standby.
+    const silentChips = extractDirectorTelemetry(
+      {
+        tidalEstuary: {
+          active: true,
+          mode: 'cenote-basin',
+          wetlandPresence: 0.9,
+          inOptionBWindow: true,
+          optionBSilent: true,
+          vacuumSilent: false,
+        },
+        redwoodCanopy: {
+          active: true,
+          mode: 'redwood-grove',
+          canopyDensity: 0.9,
+          inOptionBWindow: false,
+          optionBSilent: false,
+          vacuumSilent: true,
+        },
+      },
+      false,
+    );
+    expect(silentChips.find((c) => c.id === 'tidal-estuary')?.active).toBe(false);
+    expect(silentChips.find((c) => c.id === 'tidal-estuary')?.detail).toBe('Standby');
+    expect(silentChips.find((c) => c.id === 'redwood-canopy')?.active).toBe(false);
+    expect(silentChips.find((c) => c.id === 'redwood-canopy')?.detail).toBe('Standby');
+  });
 });
