@@ -31,5 +31,14 @@
 - `--repeats 10` Node tests (`micro-life/{pass,config}.test.ts`, `avatars/pass.test.ts`, `ecology/{pass,workbench}.test.ts`): **`5/5` files, `32/32` tests x10 PASS in `452 ms`** (`[render-ecology] encode CPU: best=0.0041–0.0080 ms`, real budget `0.25 ms`)
 - `pnpm check --browser=none`: **PASS in `24 s`** (`17/17` repo checks incl. `wgsl`; `@arcward/render:lint` `1,136` files clean; `@arcward/render:test:node` **`294/294` files / `2,063/2,063` tests**; `@arcward/web:test:node` **`263/263` files / `1,503/1,503` tests**; `@arcward/web:build` PASS); **`0` `#8544` IP hits**
 
-### Real Apple Metal 3 GPU Verification (`[gpu-lock]` pending)
-- Pending `[gpu-lock]` turn for `micro-life`, `avatars`, and `ecology` Chromium WebGPU `shader-f16` browser suites + full `pnpm install --frozen-lockfile --prefer-offline && pnpm check`.
+### Real Apple Metal 3 GPU Verification (`apple · metal-3`, `shader-f16`, `0` WebGPU errors)
+- Merged latest `origin/main` (`d471ea712`) cleanly (`0` conflicts, `0` `.wgsl`/`.ts`/test edits beyond Part-1 PASS `4b3a746e8`).
+- Targeted 3-file real Metal 3 check (`vitest run --root packages/render --project chromium-isolated` for `micro-life`, `avatars`, `ecology`): **`3/3` files, `7/7` tests PASS**:
+  - `src/micro-life/pass.browser.test.ts` (`3/3`): `f16=true, sw=false`, warm frame CPU `0.045–0.095 ms` (budget `0.5 ms`), `0` WebGPU validation errors.
+  - `src/avatars/pass.browser.test.ts` (`2/2`): `1080p high`, `f16=true, sw=false`, `instances=128`, `gpu.explorer-avatars` **`p50=0.2773 ms, p95=0.2825 ms`** (`n=8`), both `f32` & `f16` WGSL compile `0` errors, `0`-byte/`0`-diff `reducedMotion` freeze.
+  - `src/ecology/pass.browser.test.ts` (`2/2`): `f16=true, sw=false`, frame CPU+submit `best=0.050 ms` (`0.050 ms` norm, factor `1.00`), `0` WebGPU validation errors.
+- Full uncached `pnpm check` (`pnpm install --frozen-lockfile --prefer-offline`) on merge commit **`6d2bc5b44`** (identical `.wgsl`/`.ts`/test files to final pushed SHA):
+  - **`pnpm check passed on 6d2bc5b44 in 36 s`**
+  - `repo checks`: **`17/17` passed in `2.8 s`**
+  - `typecheck, lint, Node tests, and build (affected)`: **passed in `15.5 s`** (`@arcward/render:lint` `1,136` files clean; `@arcward/render:test:node` **`294/294` files / `2,068/2,068` tests**; `@arcward/web:test:node` **`264/264` files / `1,505/1,505` tests**)
+  - `browser tests (@arcward/render)`: **passed in `15.8 s`** (**`177 passed | 1 skipped (178)` files / `526 passed | 1 skipped (527)` tests in `14.11 s`**, `0` skips in `micro-life/`, `avatars/`, or `ecology/`)
