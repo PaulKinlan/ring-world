@@ -55,4 +55,38 @@ describe('apps/web/src/build-info (#5333)', () => {
     );
     expect(dataset.awBuildHealthUrl).toBe('/health');
   });
+
+  it('guards nullish/prototype/array env, strips control chars, pins safe URLs, and isolates read-only dataset writes', () => {
+    const inherited = Object.create({ ARCWARD_BUILD: 'evil', ARCWARD_BUILD_COMMIT: 'abcdef1' });
+    expect(resolveWebBuildInfo(inherited).buildId).toBe('dev');
+    expect(resolveWebBuildInfo(null as unknown as Record<string, string>).buildId).toBe('dev');
+    expect(resolveWebBuildInfo([] as unknown as Record<string, string>).buildId).toBe('dev');
+
+    const sanitized = resolveWebBuildInfo({
+      ARCWARD_BUILD: 'rel\u0000\u001f-1\u007f',
+      ARCWARD_BUILD_TIME: '2026-12-10\u0007Z',
+    });
+    expect(sanitized.buildId).toBe('rel-1');
+    expect(sanitized.builtAt).toBe('2026-12-10Z');
+
+    // Malicious commitUrl/healthUrl passed directly to publishBuildInfoToDocument are sanitized.
+    const dataset: Record<string, string> = {};
+    const fakeDoc = { documentElement: { dataset } } as unknown as Document;
+    publishBuildInfoToDocument(fakeDoc, {
+      buildId: 'dev',
+      commit: 'abcdef1',
+      shortCommit: 'abcdef1',
+      commitUrl: 'javascript:alert(1)',
+      healthUrl: '//evil.example/health',
+      builtAt: '',
+    });
+    expect(dataset.awBuildCommitUrl).toBe(`${GITHUB_COMMIT_BASE_URL}abcdef1`);
+    expect(dataset.awBuildHealthUrl).toBe('/health');
+
+    // Read-only/frozen dataset never throws.
+    const frozenDoc = {
+      documentElement: { dataset: Object.freeze({}) },
+    } as unknown as Document;
+    expect(() => publishBuildInfoToDocument(frozenDoc, sanitized)).not.toThrow();
+  });
 });
