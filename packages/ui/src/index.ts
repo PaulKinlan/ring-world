@@ -17,6 +17,7 @@ export * from './panels/flag-hub/public.ts';
 export * from './panels/flight-overdrive/public.ts';
 export * from './panels/gear/public.ts';
 export * from './panels/help/public.ts';
+export * from './panels/hydro-skimmer/public.ts';
 export * from './panels/inventory/public.ts';
 export * from './panels/options/public.ts';
 export * from './panels/presence/public.ts';
