@@ -29,13 +29,11 @@ export interface AttachThermalPlumesOptions {
 }
 
 const STYLE_ID = 'aw-thermal-plumes-styles';
+const styleRefCounts = new WeakMap<Document, number>();
 
-function ensureStyles(doc: Document): void {
-  if (doc.getElementById(STYLE_ID)) return;
-  const style = doc.createElement('style');
-  style.id = STYLE_ID;
-  style.textContent = `
+export const THERMAL_PLUMES_HUD_CSS = `
 .aw-tp-hud {
+  box-sizing: border-box;
   position: fixed;
   top: 168px;
   left: 50%;
@@ -44,6 +42,7 @@ function ensureStyles(doc: Document): void {
   display: inline-flex;
   align-items: center;
   gap: 10px;
+  max-width: calc(100dvw - 24px);
   padding: 5px 12px;
   border-radius: 999px;
   border: 1px solid rgba(255, 198, 92, 0.38);
@@ -57,6 +56,7 @@ function ensureStyles(doc: Document): void {
   border-color: rgba(114, 246, 210, 0.78);
 }
 .aw-tp-btn {
+  box-sizing: border-box;
   appearance: none;
   border: 1px solid rgba(255, 255, 255, 0.28);
   border-radius: 999px;
@@ -71,8 +71,24 @@ function ensureStyles(doc: Document): void {
   outline-offset: 2px;
 }
 html.aw-clean .aw-tp-hud,
-body:has(.aw-ui.aw-clean) .aw-tp-hud {
+body:has(.aw-ui.aw-clean) .aw-tp-hud,
+html[data-aw-clean] .aw-tp-hud,
+body:has(.aw-clean, [data-aw-clean], .aw-photo-mode, [data-aw-photo-mode], .aw-hud-hidden) .aw-tp-hud,
+.aw-clean .aw-tp-hud {
   display: none;
+}
+@media (max-width: 600px) {
+  .aw-tp-hud {
+    max-width: calc(100dvw - 16px);
+    padding: 4px 10px;
+    gap: 8px;
+    flex-wrap: wrap;
+    justify-content: center;
+  }
+  .aw-tp-btn {
+    min-height: 36px;
+    padding: 6px 10px;
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   .aw-tp-hud {
@@ -81,11 +97,13 @@ body:has(.aw-ui.aw-clean) .aw-tp-hud {
 }
 @media (forced-colors: active) {
   .aw-tp-hud {
+    forced-color-adjust: auto;
     border: 2px solid CanvasText;
     background: Canvas;
     color: CanvasText;
   }
   .aw-tp-btn {
+    forced-color-adjust: auto;
     border: 1px solid ButtonText;
     background: ButtonFace;
     color: ButtonText;
@@ -95,14 +113,55 @@ body:has(.aw-ui.aw-clean) .aw-tp-hud {
   }
 }
 `;
+
+function acquireStyles(doc: Document): void {
+  const prev = styleRefCounts.get(doc) ?? 0;
+  styleRefCounts.set(doc, prev + 1);
+  if (doc.getElementById(STYLE_ID)) return;
+  const style = doc.createElement('style');
+  style.id = STYLE_ID;
+  style.textContent = THERMAL_PLUMES_HUD_CSS;
   (doc.head ?? doc.documentElement)?.appendChild(style);
 }
 
+function releaseStyles(doc: Document): void {
+  const prev = styleRefCounts.get(doc) ?? 0;
+  const next = Math.max(0, prev - 1);
+  if (next === 0) {
+    styleRefCounts.delete(doc);
+    try {
+      doc.getElementById(STYLE_ID)?.remove();
+    } catch {
+      // Ignore detached style errors.
+    }
+  } else {
+    styleRefCounts.set(doc, next);
+  }
+}
+
+function safeRingKey(spec: RingSpec | null | undefined): string {
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return '';
+  try {
+    return ringKey(spec);
+  } catch {
+    return '';
+  }
+}
+
 function isCleanViewActive(doc: Document): boolean {
-  if (doc.documentElement?.classList?.contains('aw-clean')) return true;
+  try {
+    if (doc.documentElement?.classList?.contains('aw-clean')) return true;
+  } catch {
+    // Ignore stub errors.
+  }
   if (typeof doc.querySelector !== 'function') return false;
   try {
-    return doc.querySelector('.aw-ui.aw-clean') != null;
+    if (doc.querySelector('.aw-ui.aw-clean') != null) return true;
+    return (
+      doc.querySelector(
+        '.aw-clean, [data-aw-clean], .aw-photo-mode, [data-aw-photo-mode], .aw-hud-hidden',
+      ) != null
+    );
   } catch {
     return false;
   }
@@ -123,22 +182,27 @@ export function shouldIgnoreThermalPlumesKeyEvent(e: KeyboardEvent, doc: Documen
     }
   }
   const path = typeof e.composedPath === 'function' ? e.composedPath() : undefined;
-  const target = Array.isArray(path) && path.length > 0 ? path[0] : e.target;
-  if (isEditableKeyTarget(target) || (target !== e.target && isEditableKeyTarget(e.target))) {
-    return true;
+  if (Array.isArray(path)) {
+    for (let i = 0; i < path.length; i++) {
+      if (isEditableKeyTarget(path[i] as EventTarget | null | undefined)) return true;
+    }
   }
+  if (isEditableKeyTarget(e.target)) return true;
   if (isEditableKeyTarget(doc.activeElement)) return true;
   return false;
 }
 
 export function attachThermalPlumes(
   app: App,
-  opts: AttachThermalPlumesOptions = {},
+  opts: AttachThermalPlumesOptions | null | undefined = {},
 ): ThermalPlumesController {
-  const doc = opts.doc ?? globalThis.document;
-  const win = opts.win ?? globalThis.window;
+  const safeOpts: AttachThermalPlumesOptions =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
+  const doc = safeOpts.doc ?? globalThis.document;
+  const win = safeOpts.win ?? globalThis.window;
   const sender: ThermalPlumesSender | null =
-    opts.renderSender ?? (opts.renderPort ? createThermalPlumesSender(opts.renderPort) : null);
+    safeOpts.renderSender ??
+    (safeOpts.renderPort ? createThermalPlumesSender(safeOpts.renderPort) : null);
 
   let stopped = false;
   let visible = true;
@@ -152,7 +216,7 @@ export function attachThermalPlumes(
   let unsubRing: (() => void) | undefined;
   let mql: MediaQueryList | null = null;
 
-  ensureStyles(doc);
+  acquireStyles(doc);
   const host = doc.createElement('div');
   host.className = 'aw-tp-hud';
 
@@ -177,27 +241,40 @@ export function attachThermalPlumes(
 
   const refresh = (): void => {
     if (stopped || !activeSpec || !activeKey) return;
-    const view = app.readCurrentView?.();
+    let view: ReturnType<NonNullable<App['readCurrentView']>> | undefined;
+    try {
+      view = app?.readCurrentView?.();
+    } catch {
+      view = undefined;
+    }
     const pos: RingPos = view?.pos ?? { ts0: 0, s: 0, u: 0, h: 45 };
     const sample = sampleNearbyThermalPlumes(
       activeSpec,
       cachedCtx,
       pos,
       undefined,
-      opts.featuresOverride,
+      safeOpts.featuresOverride,
     );
-    sender?.send(activeKey, visible ? sample.plumes : [], {
-      active: visible,
-      reducedMotion,
-    });
+    try {
+      sender?.send(activeKey, visible ? sample.plumes : [], {
+        active: visible,
+        reducedMotion,
+      });
+    } catch {
+      // Isolate render-sender failures.
+    }
 
     if (sample.insideId !== lastInsideId) {
       lastInsideId = sample.insideId;
       if (sample.insideId) {
-        obs.event('render.thermal_plumes.inside', {
-          id: sample.insideId,
-          liftMps: sample.insideLiftMps,
-        });
+        try {
+          obs.event('render.thermal_plumes.inside', {
+            id: sample.insideId,
+            liftMps: sample.insideLiftMps,
+          });
+        } catch {
+          // Isolate telemetry failures.
+        }
       }
     }
 
@@ -216,9 +293,19 @@ export function attachThermalPlumes(
   };
 
   const onRing = (spec: RingSpec): void => {
+    const key = safeRingKey(spec);
+    if (!key) return;
     activeSpec = spec;
-    activeKey = ringKey(spec);
-    cachedCtx = opts.featuresOverride !== undefined ? null : sharedMainRingContext(spec);
+    activeKey = key;
+    if (safeOpts.featuresOverride !== undefined) {
+      cachedCtx = null;
+    } else {
+      try {
+        cachedCtx = sharedMainRingContext(spec);
+      } catch {
+        cachedCtx = null;
+      }
+    }
     lastInsideId = null;
     lastRefreshMs = -1000;
     refresh();
@@ -229,11 +316,16 @@ export function attachThermalPlumes(
     const clean = Boolean(next);
     if (visible === clean) return;
     visible = clean;
-    obs.event('render.thermal_plumes.toggle', { visible });
+    try {
+      obs.event('render.thermal_plumes.toggle', { visible });
+    } catch {
+      // Isolate telemetry failures.
+    }
     refresh();
   };
 
   const toggleVisible = (): void => {
+    if (stopped) return;
     setVisible(!visible);
   };
 
@@ -266,7 +358,11 @@ export function attachThermalPlumes(
     e.preventDefault();
     toggleVisible();
   };
-  win?.addEventListener('keydown', onKeyDown);
+  try {
+    win?.addEventListener?.('keydown', onKeyDown);
+  } catch {
+    // Ignore stubbed window errors.
+  }
 
   if (typeof win?.matchMedia === 'function') {
     try {
@@ -278,36 +374,91 @@ export function attachThermalPlumes(
   }
   const onReducedMotionChange = (ev: MediaQueryListEvent): void => {
     if (stopped) return;
-    reducedMotion = Boolean(ev.matches);
-    sender?.setReducedMotion(reducedMotion);
+    reducedMotion = Boolean(ev?.matches);
+    try {
+      sender?.setReducedMotion(reducedMotion);
+    } catch {
+      // Isolate render-sender failures.
+    }
   };
-  mql?.addEventListener?.('change', onReducedMotionChange);
+  try {
+    mql?.addEventListener?.('change', onReducedMotionChange);
+  } catch {
+    // Ignore stubbed MediaQueryList errors.
+  }
+
+  const isDocHidden = (): boolean => {
+    try {
+      return doc.visibilityState === 'hidden';
+    } catch {
+      return false;
+    }
+  };
+
+  const cancelRaf = (): void => {
+    if (rafId !== null && typeof win?.cancelAnimationFrame === 'function') {
+      try {
+        win.cancelAnimationFrame(rafId);
+      } catch {
+        // Ignore teardown errors.
+      }
+      rafId = null;
+    }
+  };
+
+  const scheduleRaf = (): void => {
+    if (stopped || rafId !== null || isDocHidden()) return;
+    if (typeof win?.requestAnimationFrame === 'function') {
+      try {
+        rafId = win.requestAnimationFrame(tick);
+      } catch {
+        rafId = null;
+      }
+    }
+  };
 
   const tick = (frameMs: number): void => {
-    if (stopped) return;
+    rafId = null;
+    if (stopped || isDocHidden()) return;
     const nowMs = Number.isFinite(frameMs) ? frameMs : 0;
     if (activeSpec && nowMs - lastRefreshMs >= 500) {
       lastRefreshMs = nowMs;
       refresh();
     }
-    if (!stopped && typeof win?.requestAnimationFrame === 'function') {
-      rafId = win.requestAnimationFrame(tick);
-    }
+    scheduleRaf();
   };
 
-  if (app.spec) {
+  const onVisibilityChange = (): void => {
+    if (stopped) return;
+    if (isDocHidden()) {
+      cancelRaf();
+    } else {
+      lastRefreshMs = -1000;
+      refresh();
+      scheduleRaf();
+    }
+  };
+  try {
+    doc.addEventListener?.('visibilitychange', onVisibilityChange);
+  } catch {
+    // Ignore stubbed document errors.
+  }
+
+  if (app?.spec) {
     onRing(app.spec);
   } else {
     renderHud('Scanning thermal plumes...', false);
   }
 
-  unsubRing = app.onRingChange?.((next) => {
-    if (!stopped && next?.spec) onRing(next.spec);
-  });
-
-  if (typeof win?.requestAnimationFrame === 'function') {
-    rafId = win.requestAnimationFrame(tick);
+  try {
+    unsubRing = app?.onRingChange?.((next) => {
+      if (!stopped && next?.spec) onRing(next.spec);
+    });
+  } catch {
+    unsubRing = undefined;
   }
+
+  scheduleRaf();
 
   return {
     get visible() {
@@ -316,38 +467,59 @@ export function attachThermalPlumes(
     setVisible,
     toggleVisible,
     refreshNow() {
+      if (stopped) return;
       refresh();
     },
     stop() {
       if (stopped) return;
       stopped = true;
-      if (rafId !== null && typeof win?.cancelAnimationFrame === 'function') {
-        try {
-          win.cancelAnimationFrame(rafId);
-        } catch {
-          // Ignore teardown errors.
-        }
-        rafId = null;
+      cancelRaf();
+      try {
+        unsubRing?.();
+      } catch {
+        // Ignore teardown errors.
       }
-      unsubRing?.();
-      win?.removeEventListener('keydown', onKeyDown);
-      host.removeEventListener('keydown', onHostKeyDown);
-      mql?.removeEventListener?.('change', onReducedMotionChange);
-      toggleBtn.removeEventListener('click', toggleVisible);
-      sender?.clear(activeKey || undefined);
-      sender?.close();
+      try {
+        win?.removeEventListener?.('keydown', onKeyDown);
+      } catch {
+        // Ignore teardown errors.
+      }
+      try {
+        doc.removeEventListener?.('visibilitychange', onVisibilityChange);
+      } catch {
+        // Ignore teardown errors.
+      }
+      try {
+        host.removeEventListener('keydown', onHostKeyDown);
+      } catch {
+        // Ignore teardown errors.
+      }
+      try {
+        mql?.removeEventListener?.('change', onReducedMotionChange);
+      } catch {
+        // Ignore teardown errors.
+      }
+      try {
+        toggleBtn.removeEventListener('click', toggleVisible);
+      } catch {
+        // Ignore teardown errors.
+      }
+      try {
+        sender?.clear(activeKey || undefined);
+      } catch {
+        // Ignore teardown errors.
+      }
+      try {
+        sender?.close();
+      } catch {
+        // Ignore teardown errors.
+      }
       try {
         host.remove();
       } catch {
         // Ignore detached DOM errors.
       }
-      try {
-        if (typeof doc.querySelector !== 'function' || !doc.querySelector('.aw-tp-hud')) {
-          doc.getElementById(STYLE_ID)?.remove();
-        }
-      } catch {
-        // Ignore detached style errors.
-      }
+      releaseStyles(doc);
       cachedCtx = null;
     },
   };

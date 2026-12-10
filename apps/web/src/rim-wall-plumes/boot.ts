@@ -26,7 +26,7 @@ export interface AttachRimWallPlumesOptions {
 }
 
 function safeRingKey(spec: RingSpec | null | undefined): RingKey {
-  if (!spec || typeof spec !== 'object') return '';
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return '';
   try {
     return ringKey(spec);
   } catch {
@@ -34,22 +34,36 @@ function safeRingKey(spec: RingSpec | null | undefined): RingKey {
   }
 }
 
+function own<T extends object>(obj: T, key: string): unknown {
+  return Object.hasOwn(obj, key) ? (obj as Record<string, unknown>)[key] : undefined;
+}
+
+function pickOwnPatch(raw: object): Partial<RimWallPlumesConfigInput> {
+  const next: Record<string, unknown> = {};
+  if (Object.hasOwn(raw, 'active')) next.active = own(raw, 'active');
+  if (Object.hasOwn(raw, 'reducedMotion')) next.reducedMotion = own(raw, 'reducedMotion');
+  return next as Partial<RimWallPlumesConfigInput>;
+}
+
 export function attachRimWallPlumes(
   app: App,
-  opts: AttachRimWallPlumesOptions = {},
+  opts: AttachRimWallPlumesOptions | null | undefined = {},
 ): RimWallPlumesController {
+  const safeOpts: AttachRimWallPlumesOptions =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
   const win =
-    opts.win ??
+    safeOpts.win ??
     (typeof globalThis.window !== 'undefined'
       ? (globalThis.window as Pick<Window, 'matchMedia'>)
       : undefined);
   const doc =
-    opts.doc ??
+    safeOpts.doc ??
     (typeof globalThis.document !== 'undefined'
       ? (globalThis.document as Pick<Document, 'addEventListener' | 'removeEventListener'>)
       : undefined);
   const sender: RimWallPlumesSender | null =
-    opts.renderSender ?? (opts.renderPort ? createRimWallPlumesSender(opts.renderPort) : null);
+    safeOpts.renderSender ??
+    (safeOpts.renderPort ? createRimWallPlumesSender(safeOpts.renderPort) : null);
 
   let stopped = false;
   let activeKey = safeRingKey(app?.spec);
@@ -59,8 +73,12 @@ export function attachRimWallPlumes(
   let mql: MediaQueryList | null = null;
   const onMqlChange = (ev: MediaQueryListEvent): void => {
     if (stopped) return;
-    reducedMotion = Boolean(ev.matches);
-    sender?.setReducedMotion(reducedMotion);
+    reducedMotion = Boolean(ev?.matches);
+    try {
+      sender?.setReducedMotion(reducedMotion);
+    } catch {
+      // Isolate render-sender failures.
+    }
   };
 
   if (typeof win?.matchMedia === 'function') {
@@ -79,37 +97,53 @@ export function attachRimWallPlumes(
       activeKey = safeRingKey(app.spec);
     }
     if (!activeKey) return;
-    sender.send(activeKey, {
-      ...plumesConfig,
-      reducedMotion,
-    });
+    try {
+      sender.send(activeKey, {
+        ...plumesConfig,
+        reducedMotion,
+      });
+    } catch {
+      // Isolate render-sender failures.
+    }
   };
 
   const onPlumesStateEvent = (ev: Event): void => {
     if (stopped) return;
     const detail = (ev as CustomEvent<Partial<RimWallPlumesConfigInput>>)?.detail;
     if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
-    plumesConfig = sanitizeRimWallPlumesConfig({ ...plumesConfig, ...detail });
-    if (typeof detail.reducedMotion === 'boolean') {
-      reducedMotion = detail.reducedMotion;
+    const cleanPatch = pickOwnPatch(detail);
+    plumesConfig = sanitizeRimWallPlumesConfig({ ...plumesConfig, ...cleanPatch });
+    if (typeof cleanPatch.reducedMotion === 'boolean') {
+      reducedMotion = cleanPatch.reducedMotion;
     }
     pushState();
   };
 
-  doc?.addEventListener(RIM_WALL_PLUMES_STATE_EVENT, onPlumesStateEvent, { passive: true });
+  try {
+    doc?.addEventListener?.(RIM_WALL_PLUMES_STATE_EVENT, onPlumesStateEvent, { passive: true });
+  } catch {
+    // Ignore detached or stubbed document targets.
+  }
 
-  const unsubRing = app?.onRingChange?.((next) => {
-    if (stopped) return;
-    activeKey = safeRingKey(next.spec);
-    pushState();
-  });
-
-  if (!activeKey && app?.started) {
-    void app.started.then((ok) => {
-      if (stopped || !ok || !app.spec) return;
-      activeKey = safeRingKey(app.spec);
+  let unsubRing: (() => void) | undefined;
+  try {
+    unsubRing = app?.onRingChange?.((next) => {
+      if (stopped) return;
+      activeKey = safeRingKey(next?.spec);
       pushState();
     });
+  } catch {
+    unsubRing = undefined;
+  }
+
+  if (!activeKey && app?.started) {
+    void Promise.resolve(app.started)
+      .then((ok) => {
+        if (stopped || !ok || !app?.spec) return;
+        activeKey = safeRingKey(app.spec);
+        pushState();
+      })
+      .catch(() => {});
   }
 
   pushState();
@@ -117,21 +151,42 @@ export function attachRimWallPlumes(
   return {
     refreshNow: pushState,
     setPlumesState(patch) {
-      if (stopped || !patch || typeof patch !== 'object') return;
-      plumesConfig = sanitizeRimWallPlumesConfig({ ...plumesConfig, ...patch });
-      if (typeof patch.reducedMotion === 'boolean') {
-        reducedMotion = patch.reducedMotion;
+      if (stopped || !patch || typeof patch !== 'object' || Array.isArray(patch)) return;
+      const cleanPatch = pickOwnPatch(patch);
+      plumesConfig = sanitizeRimWallPlumesConfig({ ...plumesConfig, ...cleanPatch });
+      if (typeof cleanPatch.reducedMotion === 'boolean') {
+        reducedMotion = cleanPatch.reducedMotion;
       }
       pushState();
     },
     stop() {
       if (stopped) return;
       stopped = true;
-      unsubRing?.();
-      mql?.removeEventListener?.('change', onMqlChange);
-      doc?.removeEventListener(RIM_WALL_PLUMES_STATE_EVENT, onPlumesStateEvent);
-      sender?.clear(activeKey || undefined);
-      sender?.close();
+      try {
+        unsubRing?.();
+      } catch {
+        // Ignore teardown errors.
+      }
+      try {
+        mql?.removeEventListener?.('change', onMqlChange);
+      } catch {
+        // Ignore teardown errors.
+      }
+      try {
+        doc?.removeEventListener?.(RIM_WALL_PLUMES_STATE_EVENT, onPlumesStateEvent);
+      } catch {
+        // Ignore teardown errors.
+      }
+      try {
+        sender?.clear(activeKey || undefined);
+      } catch {
+        // Ignore teardown errors.
+      }
+      try {
+        sender?.close();
+      } catch {
+        // Ignore teardown errors.
+      }
     },
   };
 }
