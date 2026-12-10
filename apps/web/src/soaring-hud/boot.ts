@@ -393,25 +393,38 @@ body:where(:has(.aw-toast.aw-show):has(.aw-p-audio-captions:not([hidden]) .aw-ca
   }
 }
 @media (forced-colors: active) {
-  .aw-sh-pill,
   .aw-sh-panel,
-  .aw-sh-close,
-  .aw-sh-reset,
-  .aw-sh-copy,
   .aw-sh-advisor,
   .aw-sh-cell,
   .aw-sh-envelope,
   .aw-sh-regime-badge,
-  .aw-sh-unit-btn,
   .aw-sh-strip-banner {
     background: Canvas;
     color: CanvasText;
     border-color: CanvasText;
   }
+  .aw-sh-pill,
+  .aw-sh-close,
+  .aw-sh-reset,
+  .aw-sh-copy,
+  .aw-sh-unit-btn,
+  .aw-sh-unit-btn:hover {
+    background: ButtonFace;
+    color: ButtonText;
+    border-color: ButtonText;
+  }
   .aw-sh-unit-btn[aria-pressed="true"] {
     background: Highlight;
     color: HighlightText;
     border-color: Highlight;
+  }
+  .aw-sh-pill:focus-visible,
+  .aw-sh-close:focus-visible,
+  .aw-sh-reset:focus-visible,
+  .aw-sh-copy:focus-visible,
+  .aw-sh-unit-btn:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
   }
 }
 html.aw-clean .aw-sh-root,

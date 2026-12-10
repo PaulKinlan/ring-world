@@ -401,15 +401,34 @@ body:has(.aw-ui.aw-clean) .aw-rf-dock {
   }
 }
 @media (forced-colors: active) {
-  .aw-rf-pill,
   .aw-rf-dialog,
-  .aw-rf-row,
-  .aw-rf-tool-toggle,
-  .aw-rf-btn,
-  .aw-rf-close {
+  .aw-rf-row {
     border: 1px solid CanvasText;
     background: Canvas;
     color: CanvasText;
+  }
+  .aw-rf-pill,
+  .aw-rf-pill:hover,
+  .aw-rf-tool-toggle,
+  .aw-rf-tool-toggle:hover,
+  .aw-rf-btn,
+  .aw-rf-btn:hover,
+  .aw-rf-close {
+    border: 1px solid ButtonText;
+    background: ButtonFace;
+    color: ButtonText;
+  }
+  .aw-rf-tool-toggle[data-active="true"] {
+    border-color: Highlight;
+    background: Highlight;
+    color: HighlightText;
+  }
+  .aw-rf-pill:focus-visible,
+  .aw-rf-btn:focus-visible,
+  .aw-rf-tool-toggle:focus-visible,
+  .aw-rf-close:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
   }
 }
 `;

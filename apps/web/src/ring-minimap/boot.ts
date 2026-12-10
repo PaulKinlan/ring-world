@@ -335,14 +335,28 @@ body:has(.aw-ui.aw-clean) .aw-rm-root,
   display: none;
 }
 @media (forced-colors: active) {
-  .aw-rm-trigger,
   .aw-rm-card,
   .aw-rm-mode-badge,
-  .aw-rm-gen,
-  .aw-rm-zoom-btn,
-  .aw-rm-copy-btn {
+  .aw-rm-gen {
     forced-color-adjust: auto;
+    border: 1px solid CanvasText;
+  }
+  .aw-rm-trigger,
+  .aw-rm-trigger:hover,
+  .aw-rm-zoom-btn,
+  .aw-rm-zoom-btn:hover,
+  .aw-rm-copy-btn,
+  .aw-rm-copy-btn:hover {
+    forced-color-adjust: auto;
+    background: ButtonFace;
+    color: ButtonText;
     border: 1px solid ButtonText;
+  }
+  .aw-rm-trigger:focus-visible,
+  .aw-rm-zoom-btn:focus-visible,
+  .aw-rm-copy-btn:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
   }
   .aw-rm-zoom-btn[aria-pressed="true"] {
     background: Highlight;
