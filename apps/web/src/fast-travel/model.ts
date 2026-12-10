@@ -20,6 +20,79 @@ export const FAST_TRAVEL_SWOOP_DURATION_MS = 1_200;
 export const FAST_TRAVEL_MAX_BOOKMARKS_PER_RING = 24;
 export const FAST_TRAVEL_MAX_NAME_LEN = 48;
 export const FAST_TRAVEL_MAX_HISTORY = 6;
+export const FAST_TRAVEL_MAX_BREADCRUMB = 5;
+
+export type FastTravelCategoryId =
+  | 'all'
+  | 'habitats'
+  | 'oceans-ice'
+  | 'peaks-canyons'
+  | 'arid-volcanic'
+  | 'lush-wetlands';
+
+export interface FastTravelCategoryMeta {
+  readonly id: FastTravelCategoryId;
+  readonly label: string;
+}
+
+export const FAST_TRAVEL_CATEGORIES: readonly FastTravelCategoryMeta[] = Object.freeze([
+  { id: 'all', label: 'All' },
+  { id: 'habitats', label: 'Habitats' },
+  { id: 'oceans-ice', label: 'Oceans & Ice' },
+  { id: 'peaks-canyons', label: 'Peaks & Canyons' },
+  { id: 'arid-volcanic', label: 'Arid & Volcanic' },
+  { id: 'lush-wetlands', label: 'Lush & Wetlands' },
+]);
+
+export interface FastTravelGeneratorMeta {
+  readonly id: string;
+  readonly name: string;
+  readonly category: Exclude<FastTravelCategoryId, 'all'>;
+}
+
+export const FAST_TRAVEL_GENERATOR_CATALOG: readonly FastTravelGeneratorMeta[] = Object.freeze([
+  { id: 'ring-v1', name: 'Classic Ringworld', category: 'habitats' },
+  { id: 'oneill-habitat-v1', name: "O'Neill Cylinder", category: 'habitats' },
+  { id: 'oneill-banded-v1', name: "O'Neill 3+3 Banded", category: 'habitats' },
+  { id: 'archipelago-v1', name: 'Archipelago Sea', category: 'oceans-ice' },
+  { id: 'alpine-fjord-v1', name: 'Alpine Fjords', category: 'oceans-ice' },
+  { id: 'coral-atoll-v1', name: 'Coral Atolls', category: 'oceans-ice' },
+  { id: 'glacial-icecap-v1', name: 'Glacial Icecap', category: 'oceans-ice' },
+  { id: 'glacial-lagoons-v1', name: 'Iceberg Glacial Lagoons', category: 'oceans-ice' },
+  { id: 'canyon-rift-v1', name: 'Canyon Rift', category: 'peaks-canyons' },
+  { id: 'fist-of-god-v1', name: 'Fist-of-God Spire', category: 'peaks-canyons' },
+  { id: 'karst-towers-v1', name: 'Karst Towers', category: 'peaks-canyons' },
+  { id: 'mesa-buttes-v1', name: 'Mesa Buttes', category: 'peaks-canyons' },
+  { id: 'basalt-columns-v1', name: 'Basalt Columns', category: 'peaks-canyons' },
+  { id: 'volcanic-caldera-v1', name: 'Volcanic Calderas', category: 'arid-volcanic' },
+  { id: 'desert-dunes-v1', name: 'Desert Dunes', category: 'arid-volcanic' },
+  { id: 'salt-flats-v1', name: 'Salar Salt Flats', category: 'arid-volcanic' },
+  { id: 'badlands-hoodoos-v1', name: 'Painted Badlands & Hoodoos', category: 'arid-volcanic' },
+  { id: 'terraced-garden-v1', name: 'Terraced Gardens', category: 'lush-wetlands' },
+  { id: 'braided-delta-v1', name: 'Braided Delta', category: 'lush-wetlands' },
+  { id: 'cloud-forest-v1', name: 'Tepui Cloud Forest', category: 'lush-wetlands' },
+]);
+
+const GENERATOR_META_BY_ID = new Map<string, FastTravelGeneratorMeta>(
+  FAST_TRAVEL_GENERATOR_CATALOG.map((entry) => [entry.id, entry]),
+);
+
+function titleCaseGeneratorId(id: string): string {
+  const cleaned = id
+    .replace(/-v\d+$/i, '')
+    .split(/[-_\s]+/)
+    .filter(Boolean);
+  if (cleaned.length === 0) return 'Ringworld';
+  return cleaned.map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(' ');
+}
+
+/** Resolves human-readable name & biome category for any built-in or future (`22+`) generator ID. */
+export function getFastTravelGeneratorMeta(id: string | undefined): FastTravelGeneratorMeta {
+  const key = typeof id === 'string' && id.trim() ? id.trim() : 'ring-v1';
+  const found = GENERATOR_META_BY_ID.get(key);
+  if (found) return found;
+  return { id: key, name: titleCaseGeneratorId(key), category: 'habitats' };
+}
 
 const TWO_PI = 2 * Math.PI;
 const INV_TILE_BASE = 1 / TILE_BASE_M;
@@ -823,6 +896,42 @@ export function buildOneillLandStripShortcuts(
   return out;
 }
 
+/**
+ * Builds a ceiling-safe (`<= 0.85 * R`) O'Neill Cylinder Axis Vista quick-warp shortcut.
+ * Normalizes even `6` & odd `3` Option B bands (`3L+3W`) so the nadir anchor sits on Land Strip 1.
+ * Returns `null` on open rings (`ends !== 'caps'`).
+ */
+export function buildOneillAxisVistaShortcut(
+  spec: RingSpec,
+  origin: RingPos,
+  sampleHeightM: HeightSampler,
+): ScenicDestination | null {
+  if (spec.ends !== 'caps' || !Number.isFinite(spec.radiusM) || spec.radiusM <= 0) return null;
+  const C = Math.max(
+    TILE_BASE_M,
+    Number.isFinite(spec.circumferenceM) ? spec.circumferenceM : 20_480,
+  );
+  const normOrigin = normalisePos(origin, C);
+  const pairs = resolveOneillBandPairs(spec);
+  const targetS = pairs > 0 ? (0.25 / pairs) * C : absS(normOrigin);
+  const targetU = clampUInsideRing(spec, 0);
+  const maxAltM = Math.max(36, Math.floor(spec.radiusM * CYLINDER_ARRIVAL_MAX_ALT_FRAC));
+  const basePos = posFromAbsS(targetS, targetU, 0, C);
+  const groundH = safeSampleH(sampleHeightM, basePos);
+  const dist = dhypot(deltaPosS(normOrigin, basePos, C), basePos.u - normOrigin.u);
+  return {
+    id: 'oneill-axis-vista',
+    kind: 'axial-core',
+    label: 'Axis Vista (0.85 R)',
+    subtitle: `${maxAltM} m ceiling-safe axial overlook · ${formatDistanceM(dist)} away`,
+    pos: { ...basePos, h: maxAltM },
+    look: [Math.PI * 0.5, -0.14],
+    mode: 'fly',
+    groundH,
+    distanceM: dist,
+  };
+}
+
 /** Prepends a departure stop onto session warp history, deduping near-identical stops and capping at 6. */
 export function pushWarpHistory(
   existing: readonly FastTravelHistoryEntry[],
@@ -931,7 +1040,7 @@ export function buildBookmarkShareUrl(
 
 const DEG_TO_RAD = Math.PI / 180;
 
-/** Curated 3-spot generator destinations covering all 18 built-in Arcward world generators. */
+/** Curated 3-spot generator destinations covering all 20+ built-in Arcward world generators. */
 export const GENERATOR_CURATED_SPOTS: Readonly<Record<string, readonly GeneratorCuratedSpot[]>> =
   Object.freeze({
     'ring-v1': [
@@ -1503,17 +1612,77 @@ export const GENERATOR_CURATED_SPOTS: Readonly<Record<string, readonly Generator
         preferFly: true,
       },
     ],
+    'badlands-hoodoos-v1': [
+      {
+        id: 'badlands-hoodoo-amphitheater',
+        label: 'Painted Hoodoo Amphitheater',
+        tagline: 'Fluted terracotta spires and layered sandstone strata',
+        sFrac: 0.12,
+        uFrac: 0.14,
+        preferredAglM: 160,
+        look: [0.3, -0.07],
+        preferFly: true,
+      },
+      {
+        id: 'badlands-ochre-arroyo',
+        label: 'Ochre Arroyo Gorge',
+        tagline: 'Winding red-rock canyon floor beneath towering caprock fins',
+        sFrac: 0.45,
+        uFrac: -0.2,
+        preferredAglM: WALK_EYE_CLEARANCE_M,
+        look: [0.65, -0.03],
+      },
+      {
+        id: 'badlands-stratified-crown',
+        label: 'Stratified Mesa Crown',
+        tagline: 'High glide over painted badland ridges and dry washes',
+        sFrac: 0.78,
+        uFrac: 0.34,
+        preferredAglM: 540,
+        look: [-0.55, -0.12],
+        preferFly: true,
+      },
+    ],
+    'glacial-lagoons-v1': [
+      {
+        id: 'glacial-iceberg-bay',
+        label: 'Jökulsárlón Iceberg Bay',
+        tagline: 'Turquoise proglacial lagoon studded with drifting blue ice',
+        sFrac: 0.11,
+        uFrac: 0.08,
+        preferredAglM: 130,
+        look: [0.25, -0.08],
+        preferFly: true,
+      },
+      {
+        id: 'glacial-terminal-wall',
+        label: 'Terminal Glacier Wall',
+        tagline: 'Sheer crevassed ice front calving into cold meltwater bays',
+        sFrac: 0.44,
+        uFrac: -0.24,
+        preferredAglM: 220,
+        look: [0.95, -0.09],
+        preferFly: true,
+      },
+      {
+        id: 'glacial-moraine-vista',
+        label: 'Moraine Lagoon Panorama',
+        tagline: 'High overlook tracing glacial outwash plains to the sea',
+        sFrac: 0.77,
+        uFrac: 0.36,
+        preferredAglM: 560,
+        look: [-0.65, -0.12],
+        preferFly: true,
+      },
+    ],
   });
 
-/**
- * Builds 3 generator-curated quick destinations matching `spec.generator`, automatically snapping
- * circumferential positions onto habitable Land Strips on O'Neill Option B cylinders (`bands: 6`
- * & `bands: 3`) and clamping altitudes strictly `<= 0.85 * R` on closed cylinders.
- */
-export function buildGeneratorCuratedDestinations(
+function buildCuratedSpotsForGenerator(
+  genId: string,
   spec: RingSpec,
   origin: RingPos,
   sampleHeightM: HeightSampler,
+  includeGeneratorTag = false,
 ): readonly ScenicDestination[] {
   const C = Math.max(
     TILE_BASE_M,
@@ -1521,14 +1690,13 @@ export function buildGeneratorCuratedDestinations(
   );
   const halfW = Math.max(64, (Number.isFinite(spec.widthM) ? spec.widthM : 64_000) * 0.5);
   const normOrigin = normalisePos(origin, C);
-  const genId =
-    typeof spec.generator === 'string' && spec.generator.trim() ? spec.generator.trim() : 'ring-v1';
   const spots = GENERATOR_CURATED_SPOTS[genId] ?? GENERATOR_CURATED_SPOTS['ring-v1'] ?? [];
   const bandPairs = resolveOneillBandPairs(spec);
   const isCylinder = spec.ends === 'caps' && Number.isFinite(spec.radiusM) && spec.radiusM > 0;
   const cylCapM = isCylinder
     ? Math.max(36, Math.floor(spec.radiusM * CYLINDER_ARRIVAL_MAX_ALT_FRAC))
     : Number.POSITIVE_INFINITY;
+  const genMeta = getFastTravelGeneratorMeta(genId);
 
   return spots.map((spot) => {
     const rawS = floorMod(spot.sFrac * C, C);
@@ -1553,7 +1721,9 @@ export function buildGeneratorCuratedDestinations(
       id: `curated-${spot.id}`,
       kind: 'curated',
       label: spot.label,
-      subtitle: `${spot.tagline} · ${formatDistanceM(dist)} away`,
+      subtitle: includeGeneratorTag
+        ? `${genMeta.name} · ${spot.tagline} · ${formatDistanceM(dist)} away`
+        : `${spot.tagline} · ${formatDistanceM(dist)} away`,
       pos: { ...basePos, h: targetH },
       look: [spot.look[0], clamp(spot.look[1], -1.45, 1.45)],
       mode,
@@ -1561,6 +1731,74 @@ export function buildGeneratorCuratedDestinations(
       distanceM: dist,
     };
   });
+}
+
+/**
+ * Builds 3 generator-curated quick destinations matching `spec.generator`, automatically snapping
+ * circumferential positions onto habitable Land Strips on O'Neill Option B cylinders (`bands: 6`
+ * & `bands: 3`) and clamping altitudes strictly `<= 0.85 * R` on closed cylinders.
+ */
+export function buildGeneratorCuratedDestinations(
+  spec: RingSpec,
+  origin: RingPos,
+  sampleHeightM: HeightSampler,
+): readonly ScenicDestination[] {
+  const genId =
+    typeof spec.generator === 'string' && spec.generator.trim() ? spec.generator.trim() : 'ring-v1';
+  return buildCuratedSpotsForGenerator(genId, spec, origin, sampleHeightM, false);
+}
+
+/** Filters destinations by whitespace-separated case-insensitive query tokens. */
+export function filterFastTravelDestinations(
+  destinations: readonly ScenicDestination[],
+  rawQuery: string,
+): readonly ScenicDestination[] {
+  const tokens = rawQuery.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (tokens.length === 0) return destinations;
+  return destinations.filter((dest) => {
+    const hay = `${dest.label} ${dest.subtitle} ${dest.kind} ${dest.mode}`.toLowerCase();
+    return tokens.every((t) => hay.includes(t));
+  });
+}
+
+/**
+ * Filters curated destinations by biome category chip (`all | habitats | oceans-ice | peaks-canyons |
+ * arid-volcanic | lush-wetlands`) and search query. When `category === 'all'` and `rawQuery` is empty,
+ * returns the active world's 3 curated stops; otherwise explores matching curated generators safely
+ * clamped onto `spec` (Option B Land Strips & `<= 0.85 * R`).
+ */
+export function filterCuratedCatalogDestinations(
+  spec: RingSpec,
+  origin: RingPos,
+  sampleHeightM: HeightSampler,
+  category: FastTravelCategoryId,
+  rawQuery: string,
+): readonly ScenicDestination[] {
+  const trimmed = rawQuery.trim();
+  if (category === 'all' && !trimmed) {
+    return buildGeneratorCuratedDestinations(spec, origin, sampleHeightM);
+  }
+  const tokens = trimmed.toLowerCase().split(/\s+/).filter(Boolean);
+  const matchingGens = FAST_TRAVEL_GENERATOR_CATALOG.filter(
+    (entry) => category === 'all' || entry.category === category,
+  );
+  const out: ScenicDestination[] = [];
+  for (const meta of matchingGens) {
+    const spots = buildCuratedSpotsForGenerator(meta.id, spec, origin, sampleHeightM, true);
+    const catLabel = FAST_TRAVEL_CATEGORIES.find((c) => c.id === meta.category)?.label ?? '';
+    for (const dest of spots) {
+      if (tokens.length === 0) {
+        out.push(dest);
+        continue;
+      }
+      const hay =
+        `${dest.label} ${dest.subtitle} ${meta.id} ${meta.name} ${catLabel}`.toLowerCase();
+      if (tokens.every((t) => hay.includes(t))) {
+        out.push(dest);
+      }
+    }
+  }
+  return out;
 }
 
 function parseDistanceToken(raw: string): number {

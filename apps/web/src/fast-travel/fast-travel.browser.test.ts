@@ -1,10 +1,15 @@
 // Real Chromium DOM & accessibility test for `?flags=fast-travel` (#331, #2219).
 import type { RingSpec } from '@arcward/core';
 import { afterEach, describe, expect, it } from 'vitest';
+import { page } from 'vitest/browser';
 import type { App } from '../app.ts';
 import { FAST_TRAVEL_FLAG } from '../flags/fast-travel.ts';
 import { attachFastTravel, type FastTravelController } from './boot.ts';
 import { FAST_TRAVEL_STORAGE_KEY } from './model.ts';
+
+function rectsOverlap(a: DOMRect, b: DOMRect): boolean {
+  return a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+}
 
 function makeSpec(): RingSpec {
   return {
@@ -43,6 +48,7 @@ afterEach(() => {
 
 describe('fast-travel browser DOM, zero-overlap dock, Alt+Shift+2 & Escape (#331)', () => {
   it('mounts left-center trigger pill, opens native dialog via Alt+Shift+2, saves bookmarks & cleans up', async () => {
+    await page.viewport(1440, 900);
     const simSent: unknown[] = [];
     const app = {
       spec: makeSpec(),
@@ -156,5 +162,165 @@ describe('fast-travel browser DOM, zero-overlap dock, Alt+Shift+2 & Escape (#331
     expect(document.querySelector('.aw-ft-host')).toBeNull();
     expect(document.querySelector('dialog.aw-ft-dialog')).toBeNull();
     expect(document.getElementById('aw-fast-travel-styles')).toBeNull();
+  });
+
+  it('supports v4 category chips, searchbox, 5-jump breadcrumb, Option B Axis Vista & 0 px HUD overlap at 1440x900', async () => {
+    await page.viewport(1440, 900);
+    const oneillOdd: RingSpec = {
+      ...makeSpec(),
+      name: 'island-three-banded',
+      generator: 'oneill-banded-v1',
+      ends: 'caps',
+      bands: 3,
+      radiusM: 1_200,
+      widthM: 32_000,
+      circumferenceM: 20_480,
+      rimWallHeightM: 0,
+    };
+
+    let currentPose = {
+      pos: { ts0: 26, s: 44, u: 0, h: 32 },
+      look: [0, 0] as const,
+      timeS: 0,
+      mode: 'walk' as 'walk' | 'fly',
+    };
+    const app = {
+      spec: oneillOdd,
+      address: { ring: oneillOdd.name, overrides: {}, flags: [FAST_TRAVEL_FLAG] },
+      flags: [FAST_TRAVEL_FLAG],
+      sim: {
+        send: (msg: Record<string, unknown>) => {
+          if (msg.type === 'teleport' && msg.pos) {
+            currentPose = { ...currentPose, pos: msg.pos as typeof currentPose.pos };
+          }
+          if (msg.type === 'setMode' && (msg.mode === 'fly' || msg.mode === 'walk')) {
+            currentPose = { ...currentPose, mode: msg.mode };
+          }
+        },
+        on: () => () => {},
+      },
+      readCurrentView: () => currentPose,
+      onRingChange: () => () => {},
+    } as unknown as App;
+
+    activeCtrl = attachFastTravel(app, {
+      reducedMotion: true,
+      sampleHeightM: () => 22,
+    });
+    activeCtrl.setOpen(true);
+    await activeCtrl.refreshDestinations();
+
+    const host = document.querySelector<HTMLElement>('.aw-ft-host');
+    const dialog = document.querySelector<HTMLDialogElement>('dialog.aw-ft-dialog');
+    expect(host).not.toBeNull();
+    expect(dialog?.open).toBe(true);
+
+    // 1. O'Neill Option B odd bands=3 -> 3 Land Strip cards + 1 ceiling-safe Axis Vista (0.85 R) card
+    const stripSection = dialog?.querySelector<HTMLElement>('[data-ft-section="oneill-strips"]');
+    expect(stripSection?.hidden).toBe(false);
+    expect(stripSection?.querySelectorAll('[data-kind="land-strip"]').length).toBe(3);
+    const axisCard = stripSection?.querySelector<HTMLElement>('[data-oneill-axis-vista="true"]');
+    expect(axisCard?.textContent).toContain('Axis Vista (0.85 R)');
+
+    // 2. Category filter chips + searchbox + Clear button + aria-live match count
+    const aridChip = dialog?.querySelector<HTMLButtonElement>(
+      'button[data-ft-category="arid-volcanic"]',
+    );
+    expect(aridChip).not.toBeNull();
+    aridChip?.click();
+    expect(aridChip?.getAttribute('aria-pressed')).toBe('true');
+    expect(dialog?.textContent).toContain('Painted Hoodoo Amphitheater');
+
+    const searchInput = dialog?.querySelector<HTMLInputElement>('[data-ft-search="true"]');
+    const clearBtn = dialog?.querySelector<HTMLButtonElement>('button[data-action="clear-search"]');
+    const countEl = dialog?.querySelector<HTMLElement>('[data-ft-filter-count="true"]');
+    expect(searchInput?.getAttribute('role')).toBe('searchbox');
+    expect(countEl?.getAttribute('aria-live')).toBe('polite');
+    if (searchInput) {
+      searchInput.value = 'hoodoo';
+      searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    expect(clearBtn?.disabled).toBe(false);
+    expect(countEl?.textContent).toContain('hoodoo');
+    clearBtn?.click();
+    expect(searchInput?.value).toBe('');
+    dialog?.querySelector<HTMLButtonElement>('button[data-ft-category="all"]')?.click();
+    expect(activeCtrl.curatedDestinations).toHaveLength(3);
+
+    // 3. Recent Jumps Breadcrumb caps at 5 chips and 1-click Jump Back warps cleanly
+    for (let i = 1; i <= 6; i++) {
+      activeCtrl.warpTo(
+        { pos: { ts0: 26 + i * 10, s: 0, u: 0, h: 120 + i * 10 }, look: [0, 0], mode: 'fly' },
+        `Hop ${i}`,
+      );
+    }
+    activeCtrl.setOpen(true);
+    const breadcrumb = dialog?.querySelector<HTMLElement>('[data-ft-breadcrumb="true"]');
+    expect(breadcrumb?.hidden).toBe(false);
+    const crumbs = breadcrumb?.querySelectorAll<HTMLButtonElement>('button[data-ft-jump-back]');
+    expect(crumbs?.length).toBe(5);
+    crumbs?.[0]?.click();
+    expect(activeCtrl.open).toBe(false);
+
+    // 4. Zero-overlap bounding-box check at 1440x900 against top pills, 2-row captions & toast
+    activeCtrl.setOpen(true);
+    const fixtures: HTMLElement[] = [];
+    const mountFixed = (className: string, css: Partial<CSSStyleDeclaration>): HTMLElement => {
+      const el = document.createElement('div');
+      el.className = className;
+      el.style.position = 'fixed';
+      Object.assign(el.style, css);
+      document.body.appendChild(el);
+      fixtures.push(el);
+      return el;
+    };
+    try {
+      const oneillPill = mountFixed('aw-oneill-pill', {
+        top: '62px',
+        left: '50%',
+        transform: 'translateX(-50%)',
+        width: '260px',
+        height: '32px',
+      });
+      const firstLight = mountFixed('aw-first-light', {
+        top: '104px',
+        left: '50%',
+        transform: 'translateX(-50%)',
+        width: '280px',
+        height: '34px',
+      });
+      const captions = mountFixed('aw-panel aw-p-audio-captions', {
+        bottom: '14px',
+        left: '50%',
+        transform: 'translateX(-50%)',
+        width: '320px',
+        height: '76px',
+      });
+      const cap1 = document.createElement('div');
+      cap1.className = 'aw-cap-pill';
+      cap1.textContent = 'Wind across highland rim';
+      const cap2 = document.createElement('div');
+      cap2.className = 'aw-cap-pill';
+      cap2.textContent = 'Distant surf below';
+      captions.append(cap1, cap2);
+
+      const toast = mountFixed('aw-toast aw-show', {
+        bottom: '110px',
+        left: '50%',
+        transform: 'translateX(-50%)',
+        width: '260px',
+        height: '36px',
+      });
+
+      const hostRect = (host as HTMLElement).getBoundingClientRect();
+      const dialogRect = (dialog as HTMLDialogElement).getBoundingClientRect();
+      for (const hud of [oneillPill, firstLight, captions, toast]) {
+        const hudRect = hud.getBoundingClientRect();
+        expect(rectsOverlap(hostRect, hudRect)).toBe(false);
+        expect(rectsOverlap(dialogRect, hudRect)).toBe(false);
+      }
+    } finally {
+      for (const el of fixtures) el.remove();
+    }
   });
 });

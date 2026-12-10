@@ -17,16 +17,23 @@ import {
   applyArrivalProfile,
   buildBookmarkShareUrl,
   buildGeneratorCuratedDestinations,
+  buildOneillAxisVistaShortcut,
   buildOneillLandStripShortcuts,
   computeSwoopPose,
   FAST_TRAVEL_ARRIVAL_PROFILES,
+  FAST_TRAVEL_CATEGORIES,
+  FAST_TRAVEL_MAX_BREADCRUMB,
   FAST_TRAVEL_SWOOP_DURATION_MS,
   type FastTravelBookmark,
+  type FastTravelCategoryId,
   type FastTravelHistoryEntry,
   type FastTravelMode,
   type FastTravelPose,
+  filterCuratedCatalogDestinations,
+  filterFastTravelDestinations,
   formatDistanceM,
   getArrivalProfile,
+  getFastTravelGeneratorMeta,
   guardOneillWarpTarget,
   type HeightSampler,
   loadFastTravelBookmarks,
@@ -52,17 +59,23 @@ export interface FastTravelController {
   readonly open: boolean;
   readonly swooping: boolean;
   readonly arrivalProfile: ArrivalProfileId;
+  readonly category: FastTravelCategoryId;
+  readonly searchQuery: string;
   readonly destinations: readonly ScenicDestination[];
   readonly curatedDestinations: readonly ScenicDestination[];
   readonly stripShortcuts: readonly ScenicDestination[];
+  readonly axisVistaShortcut: ScenicDestination | null;
   readonly history: readonly FastTravelHistoryEntry[];
   readonly bookmarks: readonly FastTravelBookmark[];
   setOpen(next: boolean): void;
   setArrivalProfile(profile: ArrivalProfileId): void;
+  setCategory(category: FastTravelCategoryId): void;
+  setSearchQuery(query: string): void;
   refreshDestinations(): Promise<readonly ScenicDestination[]>;
   warpTo(target: FastTravelPose, label?: string, opts?: FastTravelWarpOptions): void;
   importAndWarp(rawInput: string): ParsedWarpImport | null;
   warpBack(): boolean;
+  jumpBackTo(historyId: string): boolean;
   cancelWarp(): void;
   copyCurrentCoords(): void;
   saveCurrentBookmark(name?: string): FastTravelBookmark | null;
@@ -81,7 +94,7 @@ export interface AttachFastTravelOptions {
   readonly copyText?: (text: string) => Promise<void> | void;
 }
 
-const FAST_TRAVEL_CSS = `
+export const FAST_TRAVEL_CSS = `
 .aw-ft-host {
   position: fixed;
   left: 14px;
@@ -111,12 +124,16 @@ body:has(.aw-ui.aw-clean) .aw-ft-host {
   transition: background-color 120ms ease, border-color 120ms ease;
 }
 .aw-ft-pill:hover,
-.aw-ft-btn:hover {
+.aw-ft-btn:hover,
+.aw-ft-chip:hover,
+.aw-ft-crumb:hover {
   background: rgba(24, 42, 74, 0.96);
   border-color: rgba(125, 211, 252, 0.82);
 }
 .aw-ft-pill:focus-visible,
 .aw-ft-btn:focus-visible,
+.aw-ft-chip:focus-visible,
+.aw-ft-crumb:focus-visible,
 .aw-ft-input:focus-visible {
   outline: 2px solid #7ee7ff;
   outline-offset: 2px;
@@ -131,7 +148,7 @@ body:has(.aw-ui.aw-clean) .aw-ft-host {
 }
 .aw-ft-dialog {
   width: min(560px, calc(100vw - 28px));
-  max-height: min(680px, calc(100vh - 48px));
+  max-height: min(620px, calc(100vh - 110px));
   margin: auto;
   padding: 0;
   border-radius: 14px;
@@ -141,6 +158,21 @@ body:has(.aw-ui.aw-clean) .aw-ft-host {
   font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65);
   overflow-y: auto;
+}
+:where(body:has(.aw-oneill-pill:not([hidden]))) .aw-ft-dialog,
+:where(body:has(.aw-first-light:not([hidden]))) .aw-ft-dialog {
+  max-height: min(540px, calc(100vh - 240px));
+}
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden]))) .aw-ft-dialog,
+:where(body:has(.aw-p-audio-captions:not([hidden]):not(:empty))) .aw-ft-dialog,
+:where(body:has(.aw-toast.aw-show)) .aw-ft-dialog {
+  max-height: min(500px, calc(100vh - 340px));
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) .aw-ft-dialog {
+  max-height: min(470px, calc(100vh - 380px));
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) .aw-ft-dialog {
+  max-height: min(430px, calc(100vh - 430px));
 }
 .aw-ft-surface {
   padding: 16px;
@@ -296,26 +328,112 @@ body:has(.aw-ui.aw-clean) .aw-ft-host {
 .aw-ft-progress[hidden] {
   display: none;
 }
+.aw-ft-breadcrumb {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+  padding: 7px 10px;
+  border-radius: 9px;
+  border: 1px solid rgba(125, 211, 252, 0.28);
+  background: rgba(15, 24, 42, 0.88);
+}
+.aw-ft-breadcrumb[hidden] {
+  display: none;
+}
+.aw-ft-crumb-label {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #93c5fd;
+}
+.aw-ft-crumb {
+  appearance: none;
+  border: 1px solid rgba(125, 211, 252, 0.42);
+  background: rgba(20, 34, 58, 0.92);
+  color: #f0f6fc;
+  border-radius: 999px;
+  min-height: 26px;
+  padding: 3px 10px;
+  font: 600 11px/1.2 system-ui, -apple-system, sans-serif;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+.aw-ft-filter-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 10px 0 6px;
+}
+.aw-ft-search-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.aw-ft-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.aw-ft-chip {
+  appearance: none;
+  border: 1px solid rgba(125, 211, 252, 0.34);
+  background: rgba(18, 30, 52, 0.92);
+  color: #e2e8f0;
+  border-radius: 999px;
+  min-height: 28px;
+  padding: 4px 10px;
+  font: 600 12px/1.2 system-ui, -apple-system, sans-serif;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+.aw-ft-chip[aria-pressed="true"] {
+  background: #075985;
+  border-color: #7ee7ff;
+  color: #f8fafc;
+}
+.aw-ft-filter-count {
+  font-size: 12px;
+  color: #cbd5e1;
+}
 @media (prefers-reduced-motion: reduce) {
   .aw-ft-pill,
-  .aw-ft-btn {
+  .aw-ft-btn,
+  .aw-ft-chip,
+  .aw-ft-crumb {
     transition: none;
   }
 }
 @media (forced-colors: active) {
-  .aw-ft-pill,
   .aw-ft-dialog,
   .aw-ft-card,
   .aw-ft-bm,
   .aw-ft-input,
   .aw-ft-progress,
+  .aw-ft-breadcrumb,
   .aw-ft-kbd {
     background: Canvas;
     color: CanvasText;
     border-color: CanvasText;
   }
+  .aw-ft-pill,
+  .aw-ft-pill:hover,
+  .aw-ft-pill:focus-visible,
   .aw-ft-btn,
-  .aw-ft-btn-danger {
+  .aw-ft-btn:hover,
+  .aw-ft-btn:focus-visible,
+  .aw-ft-btn:disabled,
+  .aw-ft-btn-danger,
+  .aw-ft-btn-danger:hover,
+  .aw-ft-btn-danger:focus-visible,
+  .aw-ft-chip,
+  .aw-ft-chip:hover,
+  .aw-ft-chip:focus-visible,
+  .aw-ft-crumb,
+  .aw-ft-crumb:hover,
+  .aw-ft-crumb:focus-visible {
     background: ButtonFace;
     color: ButtonText;
     border-color: ButtonText;
@@ -323,19 +441,30 @@ body:has(.aw-ui.aw-clean) .aw-ft-host {
   .aw-ft-title,
   .aw-ft-sub,
   .aw-ft-section-title,
+  .aw-ft-crumb-label,
+  .aw-ft-filter-count,
   .aw-ft-card-label,
   .aw-ft-card-meta,
   .aw-ft-status {
     color: CanvasText;
   }
   .aw-ft-btn-primary,
-  .aw-ft-btn[aria-pressed="true"] {
+  .aw-ft-btn-primary:hover,
+  .aw-ft-btn-primary:focus-visible,
+  .aw-ft-btn[aria-pressed="true"],
+  .aw-ft-btn[aria-pressed="true"]:hover,
+  .aw-ft-btn[aria-pressed="true"]:focus-visible,
+  .aw-ft-chip[aria-pressed="true"],
+  .aw-ft-chip[aria-pressed="true"]:hover,
+  .aw-ft-chip[aria-pressed="true"]:focus-visible {
     background: Highlight;
     color: HighlightText;
     border-color: Highlight;
   }
   .aw-ft-pill:focus-visible,
   .aw-ft-btn:focus-visible,
+  .aw-ft-chip:focus-visible,
+  .aw-ft-crumb:focus-visible,
   .aw-ft-input:focus-visible {
     outline: 2px solid Highlight;
   }
@@ -426,9 +555,12 @@ export function attachFastTravel(
   let swooping = false;
   let swoopRafId: number | null = null;
   let arrivalProfile: ArrivalProfileId = 'walk';
+  let category: FastTravelCategoryId = 'all';
+  let searchQuery = '';
   let destinations: readonly ScenicDestination[] = [];
   let curatedDestinations: readonly ScenicDestination[] = [];
   let stripShortcuts: readonly ScenicDestination[] = [];
+  let axisVistaShortcut: ScenicDestination | null = null;
   let history: readonly FastTravelHistoryEntry[] = [];
   let lastArrivalLabel = 'Starting Spot';
   let bookmarks: readonly FastTravelBookmark[] = loadFastTravelBookmarks(
@@ -489,6 +621,10 @@ export function attachFastTravel(
   let pillBtn: HTMLButtonElement | null = null;
   let dialogEl: HTMLDialogElement | null = null;
   let backBtn: HTMLButtonElement | null = null;
+  let breadcrumbEl: HTMLDivElement | null = null;
+  let searchInputEl: HTMLInputElement | null = null;
+  let clearSearchBtn: HTMLButtonElement | null = null;
+  let filterCountEl: HTMLSpanElement | null = null;
   let stripSectionEl: HTMLDivElement | null = null;
   let stripGrid: HTMLDivElement | null = null;
   let curatedSectionEl: HTMLDivElement | null = null;
@@ -504,6 +640,7 @@ export function attachFastTravel(
   let progressEl: HTMLDivElement | null = null;
   let progressTextEl: HTMLSpanElement | null = null;
   const arrivalButtons = new Map<ArrivalProfileId, HTMLButtonElement>();
+  const categoryButtons = new Map<FastTravelCategoryId, HTMLButtonElement>();
 
   const setStatus = (msg: string): void => {
     if (statusEl) statusEl.textContent = msg;
@@ -578,17 +715,82 @@ export function attachFastTravel(
     setStatus(`Arrival altitude set to ${meta.label}.`);
   };
 
+  const syncCategoryButtons = (): void => {
+    for (const [id, btn] of categoryButtons) {
+      btn.setAttribute('aria-pressed', id === category ? 'true' : 'false');
+    }
+  };
+
+  const syncFilterCount = (shownCurated: number, shownNearby: number): void => {
+    if (!filterCountEl) return;
+    const total = shownCurated + shownNearby;
+    const catLabel = FAST_TRAVEL_CATEGORIES.find((c) => c.id === category)?.label ?? 'All';
+    const q = searchQuery.trim();
+    if (category === 'all' && !q) {
+      filterCountEl.textContent = `${total} destinations ready (${shownCurated} curated · ${shownNearby} nearby)`;
+      return;
+    }
+    filterCountEl.textContent = q
+      ? `${total} matches in ${catLabel} for "${q}"`
+      : `${total} destinations in ${catLabel}`;
+  };
+
+  const recomputeCuratedAndRender = (): void => {
+    const spec = app?.spec;
+    if (spec) {
+      const origin = readOriginPose().pos;
+      const sampler = cachedSampler ?? (() => 0);
+      curatedDestinations =
+        category === 'all' && !searchQuery.trim()
+          ? buildGeneratorCuratedDestinations(spec, origin, sampler)
+          : filterCuratedCatalogDestinations(spec, origin, sampler, category, searchQuery);
+    }
+    renderCuratedDestinations();
+    renderDestinations();
+  };
+
+  const setCategory = (next: FastTravelCategoryId): void => {
+    if (stopped) return;
+    category = next;
+    syncCategoryButtons();
+    recomputeCuratedAndRender();
+  };
+
+  const setSearchQuery = (next: string): void => {
+    if (stopped) return;
+    searchQuery = next;
+    if (searchInputEl && searchInputEl.value !== next) {
+      searchInputEl.value = next;
+    }
+    if (clearSearchBtn) {
+      clearSearchBtn.disabled = next.trim().length === 0;
+    }
+    recomputeCuratedAndRender();
+  };
+
   const renderCuratedDestinations = (): void => {
     if (!curatedSectionEl || !curatedGrid || !doc) return;
     while (curatedGrid.firstChild) curatedGrid.removeChild(curatedGrid.firstChild);
-    if (curatedDestinations.length === 0) {
+    const hasFilter = category !== 'all' || searchQuery.trim().length > 0;
+    if (curatedDestinations.length === 0 && !hasFilter) {
       curatedSectionEl.hidden = true;
       return;
     }
     curatedSectionEl.hidden = false;
     if (curatedHeadingEl) {
       const genId = app?.spec?.generator ?? 'ring-v1';
-      curatedHeadingEl.textContent = `Curated Destinations · ${genId}`;
+      const genMeta = getFastTravelGeneratorMeta(genId);
+      const catLabel = FAST_TRAVEL_CATEGORIES.find((c) => c.id === category)?.label ?? 'All';
+      curatedHeadingEl.textContent = hasFilter
+        ? `Curated Explorer · ${catLabel}`
+        : `Curated Destinations · ${genMeta.name} (${genId})`;
+    }
+    if (curatedDestinations.length === 0) {
+      const empty = doc.createElement('p');
+      empty.className = 'aw-ft-sub';
+      empty.textContent = 'No curated destinations match this filter.';
+      curatedGrid.appendChild(empty);
+      return;
     }
     for (const dest of curatedDestinations) {
       const card = doc.createElement('div');
@@ -626,7 +828,7 @@ export function attachFastTravel(
   const renderStripShortcuts = (): void => {
     if (!stripSectionEl || !stripGrid || !doc) return;
     while (stripGrid.firstChild) stripGrid.removeChild(stripGrid.firstChild);
-    if (stripShortcuts.length === 0) {
+    if (stripShortcuts.length === 0 && !axisVistaShortcut) {
       stripSectionEl.hidden = true;
       return;
     }
@@ -661,12 +863,73 @@ export function attachFastTravel(
       card.append(info, actions);
       stripGrid.appendChild(card);
     }
+    if (axisVistaShortcut) {
+      const vista = axisVistaShortcut;
+      const card = doc.createElement('div');
+      card.className = 'aw-ft-card';
+      card.dataset.kind = vista.kind;
+      card.dataset.oneillAxisVista = 'true';
+
+      const info = doc.createElement('div');
+      const lbl = doc.createElement('div');
+      lbl.className = 'aw-ft-card-label';
+      lbl.textContent = vista.label;
+      const meta = doc.createElement('div');
+      meta.className = 'aw-ft-card-meta';
+      meta.textContent = vista.subtitle;
+      info.append(lbl, meta);
+
+      const actions = doc.createElement('div');
+      actions.className = 'aw-ft-row';
+      const goBtn = doc.createElement('button');
+      goBtn.type = 'button';
+      goBtn.className = 'aw-ft-btn aw-ft-btn-primary';
+      goBtn.dataset.action = 'warp-axis-vista';
+      goBtn.textContent = 'Warp (Fly)';
+      goBtn.addEventListener('click', () => {
+        warpTo({ pos: vista.pos, look: vista.look, mode: vista.mode }, vista.label, {
+          applyProfile: false,
+        });
+      });
+      actions.appendChild(goBtn);
+
+      card.append(info, actions);
+      stripGrid.appendChild(card);
+    }
+  };
+
+  const renderBreadcrumb = (): void => {
+    if (!breadcrumbEl || !doc) return;
+    while (breadcrumbEl.firstChild) breadcrumbEl.removeChild(breadcrumbEl.firstChild);
+    const recent = history.slice(0, FAST_TRAVEL_MAX_BREADCRUMB);
+    if (recent.length === 0) {
+      breadcrumbEl.hidden = true;
+      return;
+    }
+    breadcrumbEl.hidden = false;
+    const lbl = doc.createElement('span');
+    lbl.className = 'aw-ft-crumb-label';
+    lbl.textContent = 'Recent Jumps:';
+    breadcrumbEl.appendChild(lbl);
+    for (const entry of recent) {
+      const crumb = doc.createElement('button');
+      crumb.type = 'button';
+      crumb.className = 'aw-ft-crumb';
+      crumb.dataset.ftJumpBack = entry.id;
+      crumb.setAttribute('aria-label', `Jump back to ${entry.label}`);
+      crumb.textContent = `↩ ${entry.label}`;
+      crumb.addEventListener('click', () => {
+        jumpBackTo(entry.id);
+      });
+      breadcrumbEl.appendChild(crumb);
+    }
   };
 
   const renderHistory = (): void => {
     if (backBtn) {
       backBtn.disabled = history.length === 0;
     }
+    renderBreadcrumb();
     if (!historySectionEl || !historyList || !doc) return;
     while (historyList.firstChild) historyList.removeChild(historyList.firstChild);
     if (history.length === 0) {
@@ -832,17 +1095,38 @@ export function attachFastTravel(
     return true;
   };
 
+  const jumpBackTo = (historyId: string): boolean => {
+    if (stopped || !historyId) return false;
+    const idx = history.findIndex((h) => h.id === historyId);
+    if (idx < 0) return false;
+    const targetEntry = history[idx];
+    if (!targetEntry) return false;
+    history = [...history.slice(0, idx), ...history.slice(idx + 1)];
+    renderHistory();
+    warpTo(
+      { pos: targetEntry.pos, look: targetEntry.look, mode: targetEntry.mode },
+      targetEntry.label,
+      { applyProfile: false, recordHistory: true },
+    );
+    return true;
+  };
+
   const renderDestinations = (): void => {
     if (!scenicGrid || !doc) return;
     while (scenicGrid.firstChild) scenicGrid.removeChild(scenicGrid.firstChild);
-    if (destinations.length === 0) {
+    const visible = filterFastTravelDestinations(destinations, searchQuery);
+    syncFilterCount(curatedDestinations.length, visible.length);
+    if (visible.length === 0) {
       const empty = doc.createElement('p');
       empty.className = 'aw-ft-sub';
-      empty.textContent = 'Scanning nearby terrain...';
+      empty.textContent =
+        destinations.length === 0
+          ? 'Scanning nearby terrain...'
+          : 'No nearby waypoints match your search.';
       scenicGrid.appendChild(empty);
       return;
     }
-    for (const dest of destinations) {
+    for (const dest of visible) {
       const card = doc.createElement('div');
       card.className = 'aw-ft-card';
       card.dataset.kind = dest.kind;
@@ -956,8 +1240,12 @@ export function attachFastTravel(
     const sampler = await resolveHeightSampler(spec);
     if (stopped) return [];
     destinations = scanScenicDestinations(spec, origin, sampler);
-    curatedDestinations = buildGeneratorCuratedDestinations(spec, origin, sampler);
+    curatedDestinations =
+      category === 'all' && !searchQuery.trim()
+        ? buildGeneratorCuratedDestinations(spec, origin, sampler)
+        : filterCuratedCatalogDestinations(spec, origin, sampler, category, searchQuery);
     stripShortcuts = buildOneillLandStripShortcuts(spec, origin, sampler);
+    axisVistaShortcut = buildOneillAxisVistaShortcut(spec, origin, sampler);
     renderStripShortcuts();
     renderCuratedDestinations();
     renderDestinations();
@@ -1198,6 +1486,61 @@ export function attachFastTravel(
     headRight.append(backActionBtn, copyCoordsBtn, rescanBtn, closeBtn);
     head.append(headLeft, headRight);
 
+    const breadcrumb = doc.createElement('div');
+    breadcrumb.className = 'aw-ft-breadcrumb';
+    breadcrumb.dataset.ftBreadcrumb = 'true';
+    breadcrumb.setAttribute('aria-label', 'Recent fast-travel jumps');
+    breadcrumb.hidden = true;
+
+    const filterBar = doc.createElement('div');
+    filterBar.className = 'aw-ft-filter-bar';
+    filterBar.dataset.ftFilterBar = 'true';
+    const searchRow = doc.createElement('div');
+    searchRow.className = 'aw-ft-search-row';
+    const searchInput = doc.createElement('input');
+    searchInput.type = 'search';
+    searchInput.className = 'aw-ft-input';
+    searchInput.setAttribute('role', 'searchbox');
+    searchInput.dataset.ftSearch = 'true';
+    searchInput.placeholder = 'Filter destinations or biomes (e.g. hoodoo, lagoon, peak)';
+    searchInput.setAttribute('aria-label', 'Search fast-travel destinations');
+    searchInput.addEventListener('input', () => {
+      setSearchQuery(searchInput.value);
+    });
+    const clearBtn = doc.createElement('button');
+    clearBtn.type = 'button';
+    clearBtn.className = 'aw-ft-btn';
+    clearBtn.dataset.action = 'clear-search';
+    clearBtn.textContent = 'Clear';
+    clearBtn.disabled = true;
+    clearBtn.addEventListener('click', () => {
+      setSearchQuery('');
+      searchInput.focus?.();
+    });
+    searchRow.append(searchInput, clearBtn);
+
+    const chipsRow = doc.createElement('div');
+    chipsRow.className = 'aw-ft-chips';
+    chipsRow.setAttribute('role', 'group');
+    chipsRow.setAttribute('aria-label', 'Filter destinations by biome category');
+    for (const cat of FAST_TRAVEL_CATEGORIES) {
+      const chip = doc.createElement('button');
+      chip.type = 'button';
+      chip.className = 'aw-ft-chip';
+      chip.dataset.ftCategory = cat.id;
+      chip.setAttribute('aria-pressed', cat.id === category ? 'true' : 'false');
+      chip.textContent = cat.label;
+      chip.addEventListener('click', () => setCategory(cat.id));
+      categoryButtons.set(cat.id, chip);
+      chipsRow.appendChild(chip);
+    }
+
+    const countSpan = doc.createElement('span');
+    countSpan.className = 'aw-ft-filter-count';
+    countSpan.dataset.ftFilterCount = 'true';
+    countSpan.setAttribute('aria-live', 'polite');
+    filterBar.append(searchRow, chipsRow, countSpan);
+
     const arrivalHeading = doc.createElement('h3');
     arrivalHeading.className = 'aw-ft-section-title';
     arrivalHeading.textContent = 'Arrival Altitude';
@@ -1315,8 +1658,10 @@ export function attachFastTravel(
     surface.className = 'aw-ft-surface';
     surface.append(
       head,
+      breadcrumb,
       arrivalHeading,
       arrivalRow,
+      filterBar,
       stripSection,
       curatedSection,
       scenicHeading,
@@ -1338,6 +1683,10 @@ export function attachFastTravel(
     pillBtn = pill;
     dialogEl = dialog;
     backBtn = backActionBtn;
+    breadcrumbEl = breadcrumb;
+    searchInputEl = searchInput;
+    clearSearchBtn = clearBtn;
+    filterCountEl = countSpan;
     stripSectionEl = stripSection;
     stripGrid = stripGridEl;
     curatedSectionEl = curatedSection;
@@ -1381,6 +1730,7 @@ export function attachFastTravel(
     destinations = [];
     curatedDestinations = [];
     stripShortcuts = [];
+    axisVistaShortcut = null;
     history = [];
     lastArrivalLabel = 'Starting Spot';
     renderStripShortcuts();
@@ -1401,6 +1751,12 @@ export function attachFastTravel(
     get arrivalProfile() {
       return arrivalProfile;
     },
+    get category() {
+      return category;
+    },
+    get searchQuery() {
+      return searchQuery;
+    },
     get destinations() {
       return destinations;
     },
@@ -1410,6 +1766,9 @@ export function attachFastTravel(
     get stripShortcuts() {
       return stripShortcuts;
     },
+    get axisVistaShortcut() {
+      return axisVistaShortcut;
+    },
     get history() {
       return history;
     },
@@ -1418,10 +1777,13 @@ export function attachFastTravel(
     },
     setOpen,
     setArrivalProfile,
+    setCategory,
+    setSearchQuery,
     refreshDestinations,
     warpTo,
     importAndWarp,
     warpBack,
+    jumpBackTo,
     cancelWarp,
     copyCurrentCoords,
     saveCurrentBookmark,
@@ -1455,6 +1817,10 @@ export function attachFastTravel(
       hostEl = null;
       pillBtn = null;
       backBtn = null;
+      breadcrumbEl = null;
+      searchInputEl = null;
+      clearSearchBtn = null;
+      filterCountEl = null;
       stripSectionEl = null;
       stripGrid = null;
       curatedSectionEl = null;
@@ -1470,8 +1836,10 @@ export function attachFastTravel(
       progressEl = null;
       progressTextEl = null;
       arrivalButtons.clear();
+      categoryButtons.clear();
       curatedDestinations = [];
       stripShortcuts = [];
+      axisVistaShortcut = null;
       history = [];
       if (doc) releaseStyles(doc);
     },
