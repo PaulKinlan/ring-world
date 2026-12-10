@@ -176,6 +176,15 @@ screen-space reflection already doubles the far shore.
 | Surfaces | 2 layers per pixel, 1K detail maps | 4 layers, 2K detail maps |
 | Ground cover | Plant tasks' low setting | High setting |
 
+### When a tier is too heavy for the machine
+
+Dynamic resolution only moves inside a tier's limits, and a device with a mouse or trackpad
+starts on `high` whatever its GPU is. So the page also watches the frame rate itself (task
+`lighter-graphics-offer`, decision `2026-12-10-lighter-graphics-offer`): on `high`, about
+15 s under 45 frames a second shows a small card that offers the laptop tier. The answer is
+remembered, so later visits start where the player chose. `apps/web/src/perf-offer/` holds
+it; `?flags=no-lighter-graphics-offer` turns it off.
+
 ## GPU budget per frame (proposed)
 
 The 8 ms GPU line in 08 is the laptop budget at 1080p output. The hero tier gets 12 ms at
