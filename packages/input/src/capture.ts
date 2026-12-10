@@ -163,6 +163,7 @@ interface EditableTargetLike {
 
 const EDITABLE_TAGS = new Set(['INPUT', 'TEXTAREA', 'SELECT']);
 const EDITABLE_ROLES = new Set(['textbox', 'searchbox', 'combobox']);
+const MAX_GAMEPADS = 32;
 
 function isEditable(t: EventTarget | null | undefined): boolean {
   if (!t || typeof t !== 'object') return false;
@@ -171,21 +172,29 @@ function isEditable(t: EventTarget | null | undefined): boolean {
   const tag = typeof el.tagName === 'string' ? el.tagName.toUpperCase() : '';
   if (EDITABLE_TAGS.has(tag)) return true;
   if (typeof el.getAttribute === 'function') {
-    const ce = el.getAttribute('contenteditable');
-    if (typeof ce === 'string') {
-      const norm = ce.trim().toLowerCase();
-      if (norm === '' || norm === 'true' || norm === 'plaintext-only') return true;
+    try {
+      const ce = el.getAttribute('contenteditable');
+      if (typeof ce === 'string') {
+        const norm = ce.trim().toLowerCase();
+        if (norm === '' || norm === 'true' || norm === 'plaintext-only') return true;
+      }
+      const role = el.getAttribute('role');
+      if (typeof role === 'string' && EDITABLE_ROLES.has(role.trim().toLowerCase())) return true;
+    } catch {
+      return false;
     }
-    const role = el.getAttribute('role');
-    if (typeof role === 'string' && EDITABLE_ROLES.has(role.trim().toLowerCase())) return true;
   }
   return false;
 }
 
 function eventTarget(e: Event): EventTarget | null {
   if (typeof e.composedPath === 'function') {
-    const path = e.composedPath();
-    if (Array.isArray(path) && path.length > 0) return path[0] ?? e.target ?? null;
+    try {
+      const path = e.composedPath();
+      if (Array.isArray(path) && path.length > 0) return path[0] ?? e.target ?? null;
+    } catch {
+      // Fall through to e.target when composedPath throws on restricted/synthetic events.
+    }
   }
   return e.target ?? null;
 }
@@ -193,10 +202,19 @@ function eventTarget(e: Event): EventTarget | null {
 function targetContains(target: HTMLElement, rawTarget: EventTarget | null): boolean {
   if (rawTarget === target) return true;
   if (typeof target.contains !== 'function' || !rawTarget) return false;
-  if (typeof Node !== 'undefined') {
-    return rawTarget instanceof Node && target.contains(rawTarget);
+  try {
+    if (typeof Node !== 'undefined') {
+      return rawTarget instanceof Node && target.contains(rawTarget);
+    }
+    return typeof rawTarget === 'object' && target.contains(rawTarget as Node);
+  } catch {
+    return false;
   }
-  return typeof rawTarget === 'object' && target.contains(rawTarget as Node);
+}
+
+function padCount(pads: ArrayLike<Gamepad | null> | null | undefined): number {
+  if (!pads || typeof pads.length !== 'number' || !Number.isFinite(pads.length)) return 0;
+  return Math.min(Math.max(0, Math.floor(pads.length)), MAX_GAMEPADS);
 }
 
 function safeCall(fn: () => void): void {
@@ -212,6 +230,9 @@ export function startInput(
   buffer: SharedArrayBuffer | ArrayBuffer,
   opts: InputOptions,
 ): InputHandle {
+  if (!target || typeof target !== 'object') {
+    throw new TypeError('input target must be an element');
+  }
   if (
     !buffer ||
     typeof buffer.byteLength !== 'number' ||
@@ -224,7 +245,7 @@ export function startInput(
   const safeOpts = opts && typeof opts === 'object' ? opts : ({} as InputOptions);
   const views = snapshotViews(buffer);
   const state: InputState = emptyInputState();
-  const onPublish = safeOpts.onPublish;
+  const onPublish = typeof safeOpts.onPublish === 'function' ? safeOpts.onPublish : undefined;
   const lockOnClick = safeOpts.lockOnClick ?? true;
   const lookRequiresLock = safeOpts.lookRequiresLock ?? true;
   const dragOpt = safeOpts.dragLook === false ? null : (safeOpts.dragLook ?? {});
@@ -232,7 +253,7 @@ export function startInput(
   const dragThresholdPx = nonNegFiniteOr(dragOpt?.thresholdPx, 4);
   const dragSensitivity = nonNegFiniteOr(dragOpt?.sensitivity, 1);
   const doc = target.ownerDocument;
-  const win = doc?.defaultView ?? window;
+  const win = doc?.defaultView ?? (typeof window !== 'undefined' ? window : undefined);
   const isTargetLocked = (): boolean => Boolean(doc && doc.pointerLockElement === target);
 
   let map = compileBindings(safeOpts.bindings);
@@ -265,10 +286,11 @@ export function startInput(
       ? pad.triggerThreshold
       : 0.35;
   const PAD_SPRINT_NEUTRAL_RELEASE_MS = 300;
-  const nav = win.navigator;
+  const nav = win?.navigator;
   const getGamepads =
-    pad?.getGamepads ??
-    (() => (typeof nav?.getGamepads === 'function' ? nav.getGamepads() : ([] as Gamepad[])));
+    typeof pad?.getGamepads === 'function'
+      ? pad.getGamepads
+      : () => (typeof nav?.getGamepads === 'function' ? nav.getGamepads() : ([] as Gamepad[]));
   const readGamepads = (): ArrayLike<Gamepad | null> => {
     try {
       return getGamepads() ?? [];
@@ -331,9 +353,28 @@ export function startInput(
   let keyLookLastMs = -1;
 
   const down = (i: number): boolean => (counts[i] ?? 0) > 0;
-  const hasOpenDialog = (): boolean =>
-    typeof doc?.querySelector === 'function' &&
-    doc.querySelector('dialog[open], [aria-modal="true"]:not([hidden])') !== null;
+  const hasOpenDialog = (): boolean => {
+    if (typeof doc?.querySelector !== 'function') return false;
+    try {
+      return doc.querySelector('dialog[open], [aria-modal="true"]:not([hidden])') !== null;
+    } catch {
+      return false;
+    }
+  };
+  const scheduleFrame = (cb: FrameRequestCallback): number => {
+    if (typeof win?.requestAnimationFrame !== 'function') return 0;
+    try {
+      const id = win.requestAnimationFrame(cb);
+      return typeof id === 'number' && Number.isFinite(id) ? id : 0;
+    } catch {
+      return 0;
+    }
+  };
+  const cancelFrame = (id: number): void => {
+    if (id !== 0 && typeof win?.cancelAnimationFrame === 'function') {
+      safeCall(() => win.cancelAnimationFrame(id));
+    }
+  };
 
   function isLookingNow(): boolean {
     return locked || dragging || rightId !== -1;
@@ -364,7 +405,7 @@ export function startInput(
       return;
     }
     if (!Number.isFinite(t)) {
-      keyLookRaf = win.requestAnimationFrame(keyLookFrame);
+      keyLookRaf = scheduleFrame(keyLookFrame);
       return;
     }
     const dt = keyLookLastMs < 0 ? 0 : Math.min(0.1, Math.max(0, (t - keyLookLastMs) / 1000));
@@ -379,7 +420,7 @@ export function startInput(
       }
     }
     if (!stopped && anyKeyLook()) {
-      keyLookRaf = win.requestAnimationFrame(keyLookFrame);
+      keyLookRaf = scheduleFrame(keyLookFrame);
     } else {
       keyLookLastMs = -1;
     }
@@ -388,7 +429,7 @@ export function startInput(
   function startKeyLook(): void {
     if (stopped || keyLookRaf !== 0 || !anyKeyLook()) return;
     keyLookLastMs = -1;
-    keyLookRaf = win.requestAnimationFrame(keyLookFrame);
+    keyLookRaf = scheduleFrame(keyLookFrame);
   }
 
   function publish(timeMs: number): void {
@@ -404,7 +445,7 @@ export function startInput(
     );
     state.timeMs = Number.isFinite(timeMs) ? timeMs : performance.now();
     writeInput(views, state);
-    onPublish?.();
+    if (onPublish) safeCall(onPublish);
   }
 
   function exitLock(): void {
@@ -608,8 +649,9 @@ export function startInput(
     }
     if (changed) {
       if (!anyKeyLook() && keyLookRaf !== 0) {
-        win.cancelAnimationFrame(keyLookRaf);
+        const id = keyLookRaf;
         keyLookRaf = 0;
+        cancelFrame(id);
         keyLookLastMs = -1;
       }
       publish(timeMs);
@@ -620,8 +662,9 @@ export function startInput(
     held.clear();
     counts.fill(0);
     if (keyLookRaf !== 0) {
-      win.cancelAnimationFrame(keyLookRaf);
+      const id = keyLookRaf;
       keyLookRaf = 0;
+      cancelFrame(id);
     }
     keyLookLastMs = -1;
     clearDrag();
@@ -670,20 +713,27 @@ export function startInput(
       return;
     }
     const pads = readGamepads();
+    const numPads = padCount(pads);
     let mask = 0;
     let lx = 0;
     let ly = 0;
     let rx = 0;
     let ry = 0;
     let any = false;
-    for (let i = 0; i < pads.length; i++) {
-      const p = pads[i];
-      // Only the standard mapping has known button and axis positions (26).
-      if (!p?.connected || p.mapping !== 'standard') continue;
+    for (let i = 0; i < numPads; i++) {
+      let p: Gamepad | null | undefined;
+      try {
+        p = pads[i];
+        // Only the standard mapping has known button and axis positions (26).
+        if (!p?.connected || p.mapping !== 'standard') continue;
+      } catch {
+        continue;
+      }
       any = true;
       const b = p.buttons;
-      if (b) {
-        for (let j = 0; j < b.length && j < 32; j++) {
+      if (b && typeof b.length === 'number' && Number.isFinite(b.length)) {
+        const bLen = Math.min(Math.max(0, Math.floor(b.length)), 32);
+        for (let j = 0; j < bLen; j++) {
           const btn = b[j];
           if (!btn) continue;
           const analogTrigger =
@@ -696,7 +746,7 @@ export function startInput(
       }
       // Several pads add up, so a second pad or a handheld's built-in one both work.
       const a = p.axes;
-      if (a) {
+      if (a && typeof a.length === 'number' && Number.isFinite(a.length)) {
         const a0 = a[0];
         const a1 = a[1];
         const a2 = a[2];
@@ -777,16 +827,23 @@ export function startInput(
   const autoPoll = pad !== null && (pad.autoPoll ?? true);
   const anyPad = (): boolean => {
     const pads = readGamepads();
-    for (let i = 0; i < pads.length; i++) if (pads[i]?.connected) return true;
+    const numPads = padCount(pads);
+    for (let i = 0; i < numPads; i++) {
+      try {
+        if (pads[i]?.connected) return true;
+      } catch {
+        // Ignore torn-down Gamepad proxy entries.
+      }
+    }
     return false;
   };
   const frame = (t: number): void => {
     rafId = 0;
     pollGamepads(t);
-    if (!stopped && anyPad()) rafId = win.requestAnimationFrame(frame);
+    if (!stopped && anyPad()) rafId = scheduleFrame(frame);
   };
   const startPolling = (): void => {
-    if (autoPoll && !stopped && rafId === 0) rafId = win.requestAnimationFrame(frame);
+    if (autoPoll && !stopped && rafId === 0) rafId = scheduleFrame(frame);
   };
   const onPadChange = (): void => {
     if (anyPad()) startPolling();
@@ -804,12 +861,15 @@ export function startInput(
       releaseKeyboardKeys(e.timeStamp);
       return;
     }
-    if (e.isComposing || e.defaultPrevented || isEditable(eventTarget(e))) return;
+    if (e.isComposing || e.keyCode === 229 || e.defaultPrevented || isEditable(eventTarget(e))) {
+      return;
+    }
     if (hasOpenDialog()) {
       releaseKeyboardKeys(e.timeStamp);
       clearDrag();
       return;
     }
+    if (typeof e.code !== 'string' || e.code.length === 0) return;
     const suppressToggle = e.ctrlKey || e.altKey || e.shiftKey;
     if (e.repeat) {
       const actions = map.get(e.code);
@@ -878,13 +938,7 @@ export function startInput(
       if (Math.hypot(totalX, totalY) < dragThresholdPx) return;
       dragging = true;
       syncLooking();
-      if (typeof target.setPointerCapture === 'function') {
-        try {
-          target.setPointerCapture(e.pointerId);
-        } catch {
-          // Synthetic PointerEvents carry no active pointer id; window listeners still finish the drag.
-        }
-      }
+      capture(e.pointerId);
       dragLastX = e.clientX;
       dragLastY = e.clientY;
       if (totalX !== 0 || totalY !== 0) {
@@ -931,9 +985,16 @@ export function startInput(
     if (!Number.isFinite(e.clientX) || !Number.isFinite(e.clientY)) return;
     // No compatibility mouse events: a tap must not ask for pointer lock or press Mouse0.
     e.preventDefault();
-    const rect = target.getBoundingClientRect();
-    const rectLeft = Number.isFinite(rect?.left) ? rect.left : 0;
-    const rectWidth = Number.isFinite(rect?.width) ? rect.width : 0;
+    let rect: { left?: number; width?: number } | undefined;
+    if (typeof target.getBoundingClientRect === 'function') {
+      try {
+        rect = target.getBoundingClientRect();
+      } catch {
+        rect = undefined;
+      }
+    }
+    const rectLeft = Number.isFinite(rect?.left) ? (rect?.left ?? 0) : 0;
+    const rectWidth = Number.isFinite(rect?.width) ? (rect?.width ?? 0) : 0;
     const left = e.clientX - rectLeft < rectWidth * 0.5;
     if (left && leftId === -1) {
       leftId = e.pointerId;
@@ -1071,47 +1132,52 @@ export function startInput(
     } catch {
       p = Promise.reject();
     }
-    p?.then(dropIfBlocked, () => {
-      if (stopped || hasOpenDialog()) return;
-      try {
-        (target.requestPointerLock() as Promise<void> | undefined)?.then(dropIfBlocked, () => {});
-      } catch {
-        // Refused: drag-to-look keeps working.
-      }
-    });
+    if (typeof p?.then === 'function') {
+      p.then(dropIfBlocked, () => {
+        if (stopped || hasOpenDialog()) return;
+        try {
+          const fallback = target.requestPointerLock() as Promise<void> | undefined;
+          if (typeof fallback?.then === 'function') {
+            fallback.then(dropIfBlocked, () => {});
+          }
+        } catch {
+          // Refused: drag-to-look keeps working.
+        }
+      });
+    }
   }
 
   // pointerrawupdate fires for every hardware report, before coalescing into pointermove,
   // so look latency is lowest. Chrome-only today; pointermove elsewhere. Never both.
-  const moveEvent = 'onpointerrawupdate' in win ? 'pointerrawupdate' : 'pointermove';
+  const moveEvent = win && 'onpointerrawupdate' in win ? 'pointerrawupdate' : 'pointermove';
 
-  win.addEventListener('keydown', onKeyDown);
-  win.addEventListener('keyup', onKeyUp);
+  win?.addEventListener('keydown', onKeyDown);
+  win?.addEventListener('keyup', onKeyUp);
   if (dragLookEnabled) {
     target.addEventListener('pointerdown', onDragDown);
-    win.addEventListener('pointermove', onDragMove);
-    win.addEventListener('pointerup', onDragUp);
-    win.addEventListener('pointercancel', onDragCancel);
+    win?.addEventListener('pointermove', onDragMove);
+    win?.addEventListener('pointerup', onDragUp);
+    win?.addEventListener('pointercancel', onDragCancel);
     target.addEventListener('lostpointercapture', onLostCapture);
   }
   if (touchOn) {
     target.addEventListener('pointerdown', onTouchDown);
-    win.addEventListener('pointermove', onTouchMove);
-    win.addEventListener('pointerup', onTouchEnd);
-    win.addEventListener('pointercancel', onTouchEnd);
+    win?.addEventListener('pointermove', onTouchMove);
+    win?.addEventListener('pointerup', onTouchEnd);
+    win?.addEventListener('pointercancel', onTouchEnd);
     target.addEventListener('lostpointercapture', onTouchEnd);
   }
   target.addEventListener('mousedown', onMouseDown);
-  win.addEventListener('mouseup', onMouseUp);
+  win?.addEventListener('mouseup', onMouseUp);
   target.addEventListener(moveEvent, onMove as EventListener);
   target.addEventListener('wheel', onWheel, { passive: false });
   target.addEventListener('contextmenu', onContextMenu);
   doc?.addEventListener('pointerlockchange', onLockChange);
-  win.addEventListener('blur', onBlur);
+  win?.addEventListener('blur', onBlur);
   doc?.addEventListener('visibilitychange', onVisibility);
   if (pad) {
-    win.addEventListener('gamepadconnected', onPadChange);
-    win.addEventListener('gamepaddisconnected', onPadChange);
+    win?.addEventListener('gamepadconnected', onPadChange);
+    win?.addEventListener('gamepaddisconnected', onPadChange);
   }
 
   publish(performance.now());
@@ -1148,14 +1214,14 @@ export function startInput(
     },
     isLooking: isLookingNow,
     onLookingChange(listener) {
-      if (stopped) return () => {};
+      if (stopped || typeof listener !== 'function') return () => {};
       lookingListeners.add(listener);
       return () => {
         lookingListeners.delete(listener);
       };
     },
     onTouchStick(listener) {
-      if (stopped) return () => {};
+      if (stopped || typeof listener !== 'function') return () => {};
       stickListeners.add(listener);
       return () => {
         stickListeners.delete(listener);
@@ -1210,7 +1276,7 @@ export function startInput(
       if (rafId !== 0) {
         const id = rafId;
         rafId = 0;
-        safeCall(() => win.cancelAnimationFrame(id));
+        cancelFrame(id);
       }
       if (isTargetLocked()) exitLock();
       locked = false;
