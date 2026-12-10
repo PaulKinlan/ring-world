@@ -28,15 +28,20 @@ const SURFACE_BASE_RGB: Readonly<Record<string, readonly [number, number, number
   B: [42, 34, 52], // rim boundary
 };
 
+const MAX_LENS_GRID_SIZE = 128;
+
 function clampByte(v: number): number {
   if (!Number.isFinite(v)) return 0;
   return Math.max(0, Math.min(255, Math.round(v)));
 }
 
 function cellColor(code: string, elevDeltaDm: number, walkable: boolean): string {
-  const base = SURFACE_BASE_RGB[code] ?? [92, 102, 118];
+  const base = Object.hasOwn(SURFACE_BASE_RGB, code)
+    ? (SURFACE_BASE_RGB[code] as readonly [number, number, number])
+    : ([92, 102, 118] as const);
   // Subtle topographic relief lift from relative decimetres (-300..+300 dm -> -36..+36 RGB).
-  const elevShift = Math.max(-36, Math.min(36, (elevDeltaDm / 250) * 32));
+  const safeDm = Number.isFinite(elevDeltaDm) ? elevDeltaDm : 0;
+  const elevShift = Math.max(-36, Math.min(36, (safeDm / 250) * 32));
   const dim = walkable ? 1 : 0.72;
   const r = clampByte((base[0] + elevShift) * dim);
   const g = clampByte((base[1] + elevShift) * dim);
@@ -54,24 +59,38 @@ export function renderPerceptionGridCanvas(
   height: number,
   grid: AgentLocalGrid | null,
 ): number {
-  const w = Math.max(1, Math.floor(width));
-  const h = Math.max(1, Math.floor(height));
+  if (!ctx || typeof ctx !== 'object') return 0;
+  const w = Number.isFinite(width) ? Math.max(1, Math.floor(width)) : 1;
+  const h = Number.isFinite(height) ? Math.max(1, Math.floor(height)) : 1;
   ctx.clearRect(0, 0, w, h);
   ctx.fillStyle = '#0b1220';
   ctx.fillRect(0, 0, w, h);
 
-  if (!grid || grid.size < 1) return 0;
-  const n = grid.size;
+  if (
+    !grid ||
+    typeof grid !== 'object' ||
+    typeof grid.size !== 'number' ||
+    !Number.isFinite(grid.size) ||
+    grid.size < 1
+  ) {
+    return 0;
+  }
+  const n = Math.min(MAX_LENS_GRID_SIZE, Math.floor(grid.size));
   const cellW = w / n;
   const cellH = h / n;
+  const surface =
+    typeof grid.surface === 'string' || Array.isArray(grid.surface) ? grid.surface : '';
+  const elevDeltaDm = Array.isArray(grid.elevDeltaDm) ? grid.elevDeltaDm : [];
+  const walkableArr =
+    typeof grid.walkable === 'string' || Array.isArray(grid.walkable) ? grid.walkable : '';
   let drawn = 0;
 
   for (let row = 0; row < n; row++) {
     for (let col = 0; col < n; col++) {
       const idx = row * n + col;
-      const code = grid.surface[idx] ?? '?';
-      const dm = grid.elevDeltaDm[idx] ?? 0;
-      const walkable = (grid.walkable[idx] ?? '1') === '1';
+      const code = surface[idx] ?? '?';
+      const dm = elevDeltaDm[idx] ?? 0;
+      const walkable = (walkableArr[idx] ?? '1') === '1';
       ctx.fillStyle = cellColor(code, dm, walkable);
       const x = col * cellW;
       const y = row * cellH;
@@ -91,8 +110,20 @@ export function renderPerceptionGridCanvas(
   }
 
   // Draw radar overlays (landmarks = warm gold, explorers = bright cyan, cairns/other = violet).
-  for (const ov of grid.overlays) {
-    if (ov.row < 0 || ov.row >= n || ov.col < 0 || ov.col >= n) continue;
+  const overlays = Array.isArray(grid.overlays) ? grid.overlays : [];
+  for (const ov of overlays) {
+    if (
+      !ov ||
+      typeof ov !== 'object' ||
+      !Number.isFinite(ov.row) ||
+      !Number.isFinite(ov.col) ||
+      ov.row < 0 ||
+      ov.row >= n ||
+      ov.col < 0 ||
+      ov.col >= n
+    ) {
+      continue;
+    }
     const cx = (ov.col + 0.5) * cellW;
     const cy = (ov.row + 0.5) * cellH;
     ctx.fillStyle =

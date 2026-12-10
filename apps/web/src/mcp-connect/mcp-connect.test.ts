@@ -26,6 +26,7 @@ import {
   parseMcpConnectHealth,
   REMOTE_MCP_TOOL_NAMES,
   SAFE_AGENT_GUARDRAILS,
+  sanitizeOrigin,
   shouldToggleMcpConnectKey,
   WEBMCP_TOOL_NAMES,
 } from './model.ts';
@@ -684,7 +685,7 @@ describe('mcp-connect Alt+Shift+N hotkey guard, CSS compliance & headless lifecy
     handle.stop();
   });
 
-  it('hardens Option B NaN bands, health prototype/control-char safety, relative URL backslashes, extreme prompt coords & nullish guards (v5)', () => {
+  it('hardens Option B NaN bands, health prototype/control-char safety, relative URL backslashes, extreme prompt coords & nullish guards (v5)', async () => {
     // 1. Non-finite bands (NaN/Infinity) on ends:'caps' + oneill-banded-v1 defaults cleanly to 3L+3W.
     const nanOptionB = describeOptionBBands({
       ends: 'caps',
@@ -742,5 +743,68 @@ describe('mcp-connect Alt+Shift+N hotkey guard, CSS compliance & headless lifecy
     expect(detectWebMcpStatus(undefined, null as unknown as string[], '/w/amber').flagEnabled).toBe(
       false,
     );
+
+    // 6. C1 controls rejected in URLs/health, full composedPath walk & .aw-clean guard, WeakMap ref-counted style, and error body cancel.
+    expect(isSafeRelativeNavigationUrl('/w/amber\u0085reach')).toBe(false);
+    expect(sanitizeOrigin('http://evil..com')).toBe('https://arcward.app');
+    const c1Health = parseMcpConnectHealth({ ok: true, status: 'ok', env: 'prod\u009btest' });
+    expect(c1Health?.env).toBe('prod test');
+    expect(
+      shouldToggleMcpConnectKey(
+        {
+          defaultPrevented: false,
+          repeat: false,
+          isComposing: false,
+          keyCode: 0,
+          altKey: true,
+          shiftKey: true,
+          ctrlKey: false,
+          metaKey: false,
+          code: 'KeyN',
+          target: null,
+          composedPath: () =>
+            [{ tagName: 'SPAN' }, { tagName: 'INPUT', type: 'text' }] as unknown as EventTarget[],
+        },
+        null,
+      ),
+    ).toBe(false);
+    expect(
+      shouldToggleMcpConnectKey(
+        {
+          defaultPrevented: false,
+          repeat: false,
+          isComposing: false,
+          keyCode: 0,
+          altKey: true,
+          shiftKey: true,
+          ctrlKey: false,
+          metaKey: false,
+          code: 'KeyN',
+          target: null,
+        },
+        {
+          querySelector: (sel: string) => (sel === '.aw-clean' ? ({} as Element) : null),
+          documentElement: { classList: { contains: () => false } },
+        } as unknown as Document,
+      ),
+    ).toBe(false);
+
+    let cancelled = false;
+    const errHealth = await fetchMcpConnectHealth({
+      origin: 'https://arcward.app',
+      fetchFn: async () =>
+        ({
+          ok: false,
+          status: 503,
+          body: {
+            cancel: async () => {
+              cancelled = true;
+            },
+          },
+        }) as unknown as Response,
+    });
+    expect(errHealth).toBeNull();
+    expect(cancelled).toBe(true);
+    expect(MCP_CONNECT_CSS).toContain('100dvw');
   });
 });

@@ -26,21 +26,37 @@ import type {
 const TWO_PI = Math.PI * 2;
 
 function round1(v: number): number {
-  return Number.isFinite(v) ? Math.round(v * 10) / 10 : 0;
+  if (!Number.isFinite(v)) return 0;
+  const r = Math.round(v * 10) / 10;
+  return r === 0 ? 0 : r;
 }
 
 function round3(v: number): number {
-  return Number.isFinite(v) ? Math.round(v * 1_000) / 1_000 : 0;
+  if (!Number.isFinite(v)) return 0;
+  const r = Math.round(v * 1_000) / 1_000;
+  return r === 0 ? 0 : r;
 }
 
 /** Computes wrapped circumferential coordinate `absS` in `[0, circumferenceM)` safely. */
 export function safeWebMcpAbsS(pos: Readonly<RingPos>, circumferenceM: number): number {
-  if (!Number.isFinite(circumferenceM) || circumferenceM <= 0) return 0;
+  if (
+    !pos ||
+    typeof pos !== 'object' ||
+    Array.isArray(pos) ||
+    !Number.isFinite(circumferenceM) ||
+    circumferenceM <= 0
+  ) {
+    return 0;
+  }
   const tilesPerRing = circumferenceM / TILE_BASE_M;
+  const safeTs0 = typeof pos.ts0 === 'number' && Number.isFinite(pos.ts0) ? pos.ts0 : 0;
+  const safeS = typeof pos.s === 'number' && Number.isFinite(pos.s) ? pos.s : 0;
   const wrappedTs0 =
-    Number.isFinite(tilesPerRing) && tilesPerRing > 0 ? floorMod(pos.ts0, tilesPerRing) : 0;
-  const raw = wrappedTs0 * TILE_BASE_M + (Number.isFinite(pos.s) ? pos.s : 0);
-  return Number.isFinite(raw) ? floorMod(raw, circumferenceM) : 0;
+    Number.isFinite(tilesPerRing) && tilesPerRing > 0 ? floorMod(safeTs0, tilesPerRing) : 0;
+  const wrappedS = floorMod(safeS, circumferenceM);
+  const raw = wrappedTs0 * TILE_BASE_M + wrappedS;
+  const wrapped = Number.isFinite(raw) ? floorMod(raw, circumferenceM) : 0;
+  return wrapped === 0 ? 0 : wrapped;
 }
 
 /**
@@ -51,13 +67,15 @@ export function safeWebMcpAbsS(pos: Readonly<RingPos>, circumferenceM: number): 
 export function resolveWebMcpOptionBBands(
   spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
 ): number {
-  const ends: RingEnds = spec?.ends ?? DEFAULT_RING_ENDS;
-  if (typeof spec?.bands === 'number' && Number.isFinite(spec.bands)) {
-    if (spec.bands < 2) return DEFAULT_RING_BANDS;
-    return Math.min(12, Math.floor(spec.bands));
+  const safeSpec = spec && typeof spec === 'object' && !Array.isArray(spec) ? spec : null;
+  const ends: RingEnds = safeSpec?.ends ?? DEFAULT_RING_ENDS;
+  if (typeof safeSpec?.bands === 'number' && Number.isFinite(safeSpec.bands)) {
+    if (safeSpec.bands < 2) return DEFAULT_RING_BANDS;
+    return Math.min(12, Math.floor(safeSpec.bands));
   }
   if (ends === 'caps') {
-    const gen = typeof spec?.generator === 'string' ? spec.generator.trim().toLowerCase() : '';
+    const gen =
+      typeof safeSpec?.generator === 'string' ? safeSpec.generator.trim().toLowerCase() : '';
     if (gen === 'oneill-banded-v1') return 6;
   }
   return DEFAULT_RING_BANDS;
@@ -72,6 +90,9 @@ export function classifyWebMcpHabitatStrip(
   readonly stripIndex: number;
   readonly windowPairCount: number;
 } {
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) {
+    return { stripStatus: 'continuous', stripIndex: 0, windowPairCount: 0 };
+  }
   const ends: RingEnds = spec.ends ?? DEFAULT_RING_ENDS;
   const rawBands = resolveWebMcpOptionBBands(spec);
   if (ends !== 'caps' || rawBands <= 1) {

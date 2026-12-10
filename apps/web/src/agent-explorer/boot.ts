@@ -118,6 +118,15 @@ export function isSharedWorldPath(pathname: string | null | undefined): boolean 
   return pathname === '/w' || pathname.startsWith('/w/');
 }
 
+function safeCall(fn: (() => void) | null | undefined): void {
+  if (!fn) return;
+  try {
+    fn();
+  } catch {
+    // Isolate hook, DOM, and teardown failures.
+  }
+}
+
 function isCleanViewActive(doc: Document | undefined): boolean {
   if (!doc) return false;
   try {
@@ -128,7 +137,8 @@ function isCleanViewActive(doc: Document | undefined): boolean {
   }
   if (typeof doc.querySelector !== 'function') return false;
   try {
-    return doc.querySelector('.aw-ui.aw-clean') != null;
+    if (doc.querySelector('.aw-ui.aw-clean') != null) return true;
+    return doc.querySelector('.aw-clean') != null;
   } catch {
     return false;
   }
@@ -162,9 +172,16 @@ function isEditableRoleElement(target: EventTarget | null | undefined): boolean 
 function isAnyEditableTarget(e: KeyboardEvent, doc: Document | undefined): boolean {
   if (isEditableKeyTarget(e.target) || isEditableRoleElement(e.target)) return true;
   try {
-    const composed = typeof e.composedPath === 'function' ? e.composedPath()[0] : undefined;
-    if (composed && (isEditableKeyTarget(composed) || isEditableRoleElement(composed))) {
-      return true;
+    if (typeof e.composedPath === 'function') {
+      const path = e.composedPath();
+      if (Array.isArray(path)) {
+        for (let i = 0; i < path.length; i++) {
+          const item = path[i];
+          if (item && (isEditableKeyTarget(item) || isEditableRoleElement(item))) {
+            return true;
+          }
+        }
+      }
     }
   } catch {
     // Ignore errors from synthetic events without full composedPath support.
@@ -180,7 +197,11 @@ function isAnyEditableTarget(e: KeyboardEvent, doc: Document | undefined): boole
   return false;
 }
 
-export function shouldToggleAgentExplorerKey(e: KeyboardEvent, doc?: Document): boolean {
+export function shouldToggleAgentExplorerKey(
+  e: KeyboardEvent | null | undefined,
+  doc?: Document,
+): boolean {
+  if (!e) return false;
   if (e.defaultPrevented || e.repeat || e.isComposing || e.keyCode === 229) return false;
   if (!e.altKey || !e.shiftKey || e.ctrlKey || e.metaKey) return false;
   if (e.code !== AGENT_EXPLORER_HOTKEY_CODE) return false;
@@ -198,10 +219,18 @@ function safeRingKey(spec: RingSpec): string {
 }
 
 function readPlayerPos(app: App): RingPos {
-  const live = app.readLiveView?.();
-  if (live?.pos) return live.pos;
-  const cur = app.readCurrentView?.();
-  if (cur?.pos) return cur.pos;
+  try {
+    const live = app?.readLiveView?.();
+    if (live?.pos && typeof live.pos === 'object' && !Array.isArray(live.pos)) return live.pos;
+  } catch {
+    // Fall back to cached snapshot if readLiveView throws.
+  }
+  try {
+    const cur = app?.readCurrentView?.();
+    if (cur?.pos && typeof cur.pos === 'object' && !Array.isArray(cur.pos)) return cur.pos;
+  } catch {
+    // Fall back to default spawn pose if readCurrentView throws.
+  }
   return { ts0: 0, s: 0, u: 0, h: 1.65 };
 }
 
@@ -243,7 +272,9 @@ export const AGENT_EXPLORER_CSS = `
 }
 html.aw-clean .aw-ae-root,
 body.aw-clean .aw-ae-root,
-body:has(.aw-ui.aw-clean) .aw-ae-root {
+body:has(.aw-ui.aw-clean) .aw-ae-root,
+.aw-ui.aw-clean .aw-ae-root,
+.aw-clean .aw-ae-root {
   display: none;
 }
 .aw-ae-pill,
@@ -284,8 +315,11 @@ body:has(.aw-ui.aw-clean) .aw-ae-root {
   flex: none;
 }
 .aw-ae-drawer {
+  box-sizing: border-box;
   width: min(328px, calc(100vw - 28px));
+  width: min(328px, calc(100dvw - 28px));
   max-height: min(560px, calc(100vh - 82px));
+  max-height: min(560px, calc(100dvh - 82px));
   overflow-y: auto;
   padding: 12px;
   display: flex;
@@ -604,21 +638,33 @@ function createButton(doc: Document, label: string, className: string): HTMLButt
   return btn;
 }
 
+const MAX_AGENT_TICK_MS = 3_600_000;
+
 export function attachAgentExplorer(
   app: App,
   opts: AttachAgentExplorerOptions = {},
 ): AgentExplorerController {
-  const doc = opts.doc ?? (typeof document !== 'undefined' ? document : undefined);
-  const win = opts.win ?? (typeof window !== 'undefined' ? window : undefined);
-  const tickMs = Math.max(40, Math.floor(opts.tickMs ?? AGENT_EXPLORER_TICK_MS));
-  const autoStartLoop = opts.autoStartLoop ?? true;
+  const safeOpts: AttachAgentExplorerOptions =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
+  const doc = safeOpts.doc ?? (typeof document !== 'undefined' ? document : undefined);
+  const win = safeOpts.win ?? (typeof window !== 'undefined' ? window : undefined);
+  const rawTickMs = safeOpts.tickMs;
+  const tickMs =
+    typeof rawTickMs === 'number' && Number.isFinite(rawTickMs)
+      ? Math.max(40, Math.min(MAX_AGENT_TICK_MS, Math.floor(rawTickMs)))
+      : AGENT_EXPLORER_TICK_MS;
+  const autoStartLoop = safeOpts.autoStartLoop ?? true;
 
   const initialPathname =
-    opts.pathname ?? (typeof win?.location?.pathname === 'string' ? win.location.pathname : '/r/');
+    typeof safeOpts.pathname === 'string'
+      ? safeOpts.pathname
+      : typeof win?.location?.pathname === 'string'
+        ? win.location.pathname
+        : '/r/';
   let sharedWorld = isSharedWorldPath(initialPathname);
-  let activeSpec: RingSpec | undefined = app.spec;
+  let activeSpec: RingSpec | undefined = app?.spec;
   let activeRingKey = activeSpec ? safeRingKey(activeSpec) : 'ring-unknown';
-  let open = Boolean(opts.initialOpen);
+  let open = Boolean(safeOpts.initialOpen);
   let activePersonaId: AgentExplorerPersonaId = DEFAULT_AGENT_PERSONA_ID;
   let rideAlongId: string | null = null;
   let lastRideCamPos: RingPos | null = null;
@@ -629,7 +675,7 @@ export function attachAgentExplorer(
   let stopped = false;
 
   const engine: AgentExplorerEngine | null =
-    opts.engine ??
+    safeOpts.engine ??
     (activeSpec
       ? createAgentExplorerEngine({
           spec: activeSpec,
@@ -644,8 +690,10 @@ export function attachAgentExplorer(
     const detail: ExplorerAvatarsBridgeDetail = engine
       ? engine.toAvatarsBridgeDetail(activeRingKey, { hideAgents: false, clear })
       : { ringKey: activeRingKey, hideAgents: false, clear: true, avatars: [] };
-    doc.dispatchEvent(
-      new CustomEvent<ExplorerAvatarsBridgeDetail>(EXPLORER_AVATARS_EVENT, { detail }),
+    safeCall(() =>
+      doc.dispatchEvent(
+        new CustomEvent<ExplorerAvatarsBridgeDetail>(EXPLORER_AVATARS_EVENT, { detail }),
+      ),
     );
   }
 
@@ -1276,39 +1324,46 @@ export function attachAgentExplorer(
     dispatchStatus();
   };
   for (const eventName of AGENT_WORLD_SIGNAL_EVENTS) {
-    doc?.addEventListener?.(eventName, onWorldSignal as EventListener);
-    win?.addEventListener?.(eventName, onWorldSignal as EventListener);
+    safeCall(() => doc?.addEventListener?.(eventName, onWorldSignal as EventListener));
+    safeCall(() => win?.addEventListener?.(eventName, onWorldSignal as EventListener));
   }
 
-  const unsubRing = app.onRingChange?.((next: AppRingUpdate) => {
-    if (stopped) return;
-    activeSpec = next.spec;
-    activeRingKey = safeRingKey(next.spec);
-    sharedWorld = isSharedWorldPath(
-      typeof win?.location?.pathname === 'string' ? win.location.pathname : initialPathname,
-    );
-    rideAlongId = null;
-    lastRideCamPos = null;
-    pointerDragStart = null;
-    fallbackSignals = createEmptyWorldSignalsState();
-    dispatchAvatars(true);
-    engine?.setRing(next.spec, next.spawn);
-    renderHud();
-    dispatchStatus();
-  });
+  let unsubRing: (() => void) | undefined;
+  try {
+    unsubRing = app?.onRingChange?.((next: AppRingUpdate) => {
+      if (stopped) return;
+      activeSpec = next?.spec;
+      activeRingKey = activeSpec ? safeRingKey(activeSpec) : 'ring-unknown';
+      sharedWorld = isSharedWorldPath(
+        typeof win?.location?.pathname === 'string' ? win.location.pathname : initialPathname,
+      );
+      rideAlongId = null;
+      lastRideCamPos = null;
+      pointerDragStart = null;
+      fallbackSignals = createEmptyWorldSignalsState();
+      dispatchAvatars(true);
+      if (activeSpec) {
+        engine?.setRing(activeSpec, next.spawn);
+      }
+      renderHud();
+      dispatchStatus();
+    });
+  } catch {
+    unsubRing = undefined;
+  }
 
   const timerId =
-    autoStartLoop && win
+    autoStartLoop && win && typeof win.setInterval === 'function'
       ? win.setInterval(() => {
-          if (stopped) return;
+          if (stopped || doc?.visibilityState === 'hidden') return;
           controller.step(tickMs / 1000);
         }, tickMs)
       : null;
 
   async function writeClipboardText(text: string): Promise<boolean> {
-    if (opts.copyText) {
+    if (safeOpts.copyText) {
       try {
-        await opts.copyText(text);
+        await safeOpts.copyText(text);
         return true;
       } catch {
         return false;
@@ -1565,25 +1620,25 @@ export function attachAgentExplorer(
       lastRideCamPos = null;
       pointerDragStart = null;
       if (copyResetTimer !== null && typeof win?.clearTimeout === 'function') {
-        win.clearTimeout(copyResetTimer);
+        safeCall(() => win.clearTimeout(copyResetTimer as ReturnType<Window['setTimeout']>));
         copyResetTimer = null;
       }
-      if (timerId !== null && win) {
-        win.clearInterval(timerId);
+      if (timerId !== null && win && typeof win.clearInterval === 'function') {
+        safeCall(() => win.clearInterval(timerId));
       }
-      win?.removeEventListener('keydown', onKeyDown, true);
-      win?.removeEventListener('pointerdown', onPointerDown);
-      win?.removeEventListener('pointermove', onPointerMove);
-      win?.removeEventListener('pointerup', onPointerUp);
+      safeCall(() => win?.removeEventListener('keydown', onKeyDown, true));
+      safeCall(() => win?.removeEventListener('pointerdown', onPointerDown));
+      safeCall(() => win?.removeEventListener('pointermove', onPointerMove));
+      safeCall(() => win?.removeEventListener('pointerup', onPointerUp));
       for (const eventName of AGENT_WORLD_SIGNAL_EVENTS) {
-        doc?.removeEventListener?.(eventName, onWorldSignal as EventListener);
-        win?.removeEventListener?.(eventName, onWorldSignal as EventListener);
+        safeCall(() => doc?.removeEventListener?.(eventName, onWorldSignal as EventListener));
+        safeCall(() => win?.removeEventListener?.(eventName, onWorldSignal as EventListener));
       }
       fallbackSignals = createEmptyWorldSignalsState();
-      unsubRing?.();
-      engine?.dismissAll();
+      safeCall(unsubRing);
+      safeCall(() => engine?.dismissAll());
       dispatchAvatars(true);
-      root?.remove();
+      safeCall(() => root?.remove());
       root = null;
       circuitBtn = null;
       circuitBar = null;
@@ -1591,7 +1646,7 @@ export function attachAgentExplorer(
       copyMcpBtn = null;
       copyLogBtn = null;
       copyStatusEl = null;
-      if (doc) releaseStyles(doc);
+      if (doc) safeCall(() => releaseStyles(doc));
     },
   };
 
