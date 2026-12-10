@@ -28,10 +28,10 @@ import {
   type World,
 } from '@arcward/sim';
 import {
-  baseHeightAt,
   chunkKeyId,
   chunkOriginS,
   fillPaddedChunk,
+  heightAt,
   type PaddedChunkField,
   type RingContext,
   VOLUME_CHUNK_SPAN_M,
@@ -805,7 +805,7 @@ export function attachDiggingBridge(
         const centre = outcome.entry.op.centre;
         let surfaceH = centre.h;
         if (digCtx) {
-          const sampled = baseHeightAt(digCtx, centre.ts0, centre.s, centre.u);
+          const sampled = heightAt(digCtx, centre.ts0, centre.s, centre.u);
           if (Number.isFinite(sampled)) surfaceH = sampled;
         }
         const yieldDetail = evaluateWebDigSalvageYield(
