@@ -16,10 +16,14 @@ import {
   describeOptionBBands,
   describeWorldPreset,
   detectWebMcpStatus,
+  extractSafeWorldCoordinateTail,
+  fetchMcpConnectHealth,
+  isKnownBuiltInWorldGenerator,
   isSafeRelativeNavigationUrl,
   MCP_CONNECT_HOTKEY_CODE,
   MCP_PROMPT_DIRECTORY,
   MCP_RESOURCE_DIRECTORY,
+  parseMcpConnectHealth,
   REMOTE_MCP_TOOL_NAMES,
   SAFE_AGENT_GUARDRAILS,
   shouldToggleMcpConnectKey,
@@ -136,7 +140,7 @@ describe('mcp-connect pure snippet, URL, prompt & status helpers', () => {
     expect(available.flagEnabled).toBe(true);
     expect(available.inSharedWorld).toBe(true);
     expect(available.tools).toEqual(WEBMCP_TOOL_NAMES);
-    expect(WEBMCP_TOOL_NAMES.length).toBe(20);
+    expect(WEBMCP_TOOL_NAMES.length).toBe(21);
     expect(available.tools).toContain('arcward_observe_surroundings');
     expect(available.tools).toContain('arcward_capture_view');
     expect(available.tools).toContain('arcward_list_world_generators');
@@ -542,5 +546,141 @@ describe('mcp-connect Alt+Shift+N hotkey guard, CSS compliance & headless lifecy
     expect(MCP_CONNECT_CSS).toContain('body.aw-clean button.aw-mcpc-trigger');
     expect(MCP_CONNECT_CSS).toContain('color: GrayText;');
     expect(MCP_CONNECT_CSS).toContain('color: CanvasText;');
+  });
+
+  it('v8 covers 26/26 built-in WASM generators, signed-coordinate /w/ URLs, strict /health parsing, lazy zero-network-at-boot health load, and WebMCP v10 tool parity', async () => {
+    // 1. 26/26 built-in WASM generators (Object.hasOwn prototype-safe + 27+ custom fallback).
+    const liveGens = listWorldGenerators();
+    expect(liveGens.length).toBeGreaterThanOrEqual(26);
+    for (const g of liveGens) {
+      expect(isKnownBuiltInWorldGenerator(g.id)).toBe(true);
+    }
+    expect(isKnownBuiltInWorldGenerator('bioluminescent-fjords-v1')).toBe(true);
+    expect(isKnownBuiltInWorldGenerator('redwood-calderas-v1')).toBe(true);
+    expect(isKnownBuiltInWorldGenerator('custom-world-27-v1')).toBe(false);
+    expect(isKnownBuiltInWorldGenerator('toString')).toBe(false);
+    expect(isKnownBuiltInWorldGenerator('__proto__')).toBe(false);
+    expect(WEBMCP_TOOL_NAMES).toContain('arcward_get_session_capabilities');
+
+    // 2. Signed-coordinate `/w/<ring>/<sector>/<x>,<y>` preservation (incl. negative x & x,y) + traversal/`--` rejection.
+    expect(extractSafeWorldCoordinateTail('/r/delvor-furraszen/ba-bil/-2.5,1')).toBe(
+      '/ba-bil/-2.5,1',
+    );
+    expect(extractSafeWorldCoordinateTail('/w/kulnon-berosrus/ba-bil/-127.501,-11.763')).toBe(
+      '/ba-bil/-127.501,-11.763',
+    );
+    expect(extractSafeWorldCoordinateTail('/r/amber-hollow/../admin')).toBe('');
+    expect(extractSafeWorldCoordinateTail('/r/amber-hollow/--flag-inject')).toBe('');
+
+    const sharedSigned = buildSharedWorldRelativeUrl({
+      ringName: 'delvor-furraszen',
+      pathname: '/r/delvor-furraszen/ba-bil/-2.5,1',
+      search: '?gen=bioluminescent-fjords-v1&t=0.38',
+      enableWebMcpSuite: true,
+    });
+    expect(sharedSigned).toMatch(
+      /^\/w\/delvor-furraszen\/ba-bil\/-2\.5,1\?gen=bioluminescent-fjords-v1&t=0\.38&flags=/,
+    );
+
+    // 3. Strict hosted `GET /health` parser + non-throwing offline fallback + Explorer prompt build metadata.
+    const parsedHealth = parseMcpConnectHealth({
+      ok: true,
+      status: 'ok',
+      env: 'prod',
+      commit: 'ecdebb60b86525779050b9d293c031ca3094b61f',
+      shortCommit: 'ecdebb60',
+      commitUrl:
+        'https://github.com/PaulKinlan/ring-world/commit/ecdebb60b86525779050b9d293c031ca3094b61f',
+      branch: 'main',
+      builtAt: '2026-12-10T04:42:00Z',
+    });
+    expect(parsedHealth?.shortCommit).toBe('ecdebb60');
+    expect(
+      parseMcpConnectHealth({ ok: true, status: 'ok', commitUrl: 'javascript:alert(1)' })
+        ?.commitUrl,
+    ).toBeNull();
+    expect(parseMcpConnectHealth({ ok: 'bad' })).toBeNull();
+
+    const offline = await fetchMcpConnectHealth({
+      origin: 'https://arcward.app',
+      fetchFn: (async () => {
+        throw new Error('offline');
+      }) as unknown as typeof fetch,
+    });
+    expect(offline).toBeNull();
+
+    const promptWithHealth = buildExplorerPrompt({
+      origin: 'https://arcward.app',
+      ringName: 'delvor-furraszen',
+      worldSummary: 'Open Ringworld (tuned)',
+      sharedRelativeUrl: sharedSigned,
+      worldGeneratorCount: 26,
+      hostedHealth: parsedHealth,
+    });
+    expect(promptWithHealth).toContain('26 world generators · WASM');
+    expect(promptWithHealth).toContain(
+      'Hosted Build: ecdebb60 · prod (https://arcward.app/health)',
+    );
+    expect(promptWithHealth).toContain('arcward_get_session_capabilities');
+
+    // 4. Controller stays 100% network-free at attach time and fetches `/health` lazily ONLY on `open()`.
+    let fetchCalls = 0;
+    const mockFetch = (async () => {
+      fetchCalls += 1;
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          ok: true,
+          status: 'ok',
+          env: 'prod',
+          commit: 'ecdebb60b86525779050b9d293c031ca3094b61f',
+          shortCommit: 'ecdebb60',
+          branch: 'main',
+          builtAt: '2026-12-10T04:42:00Z',
+        }),
+      };
+    }) as unknown as typeof fetch;
+
+    const app = {
+      spec: {
+        name: 'delvor-furraszen',
+        ringClass: 'tuned',
+        ends: 'rim',
+        bands: 1,
+        generator: 'bioluminescent-fjords-v1',
+      } as RingSpec,
+      flags: ['mcp-connect', 'webmcp'],
+      readLiveView: () => ({
+        tick: 1,
+        pos: { ts0: 0, s: 120, u: 0, h: 15 },
+        look: [0, 0] as const,
+      }),
+    } as unknown as App;
+
+    const handle = attachMcpConnect(app, {
+      win: {
+        location: {
+          origin: 'https://arcward.app',
+          protocol: 'https:',
+          pathname: '/r/delvor-furraszen/ba-bil/-2.5,1',
+          search: '?gen=bioluminescent-fjords-v1',
+          hash: '',
+        },
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      } as unknown as Window & typeof globalThis,
+      fetchFn: mockFetch,
+    });
+    expect(fetchCalls).toBe(0);
+    expect(handle.getHostedHealth()).toBeNull();
+    expect(handle.getSharedWorldUrl()).toContain('/w/delvor-furraszen/ba-bil/-2.5,1?');
+
+    handle.open();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(fetchCalls).toBe(1);
+    expect(handle.getHostedHealth()?.shortCommit).toBe('ecdebb60');
+    expect(handle.getExplorerPrompt()).toContain('Hosted Build: ecdebb60 · prod');
+    handle.stop();
   });
 });

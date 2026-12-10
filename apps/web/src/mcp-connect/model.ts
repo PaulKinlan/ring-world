@@ -43,6 +43,7 @@ export const WEBMCP_TOOL_NAMES = [
   'arcward_get_terrain_profile',
   'arcward_plan_orbital_launch',
   'arcward_get_transit_and_caves',
+  'arcward_get_session_capabilities',
 ] as const;
 
 export const REMOTE_MCP_TOOL_NAMES = [
@@ -86,7 +87,8 @@ export const MCP_RESOURCE_DIRECTORY: readonly McpResourceDirectoryEntry[] = [
     uri: 'arcward://generators',
     kind: 'static',
     mimeType: 'application/json',
-    summary: 'Live catalog of all 24+ registered pluggable world generators & habitat presets.',
+    summary:
+      'Live catalog of all 26+ WASM-accelerated pluggable world generators & habitat presets.',
   },
   {
     uri: 'arcward://guide/navigation',
@@ -465,20 +467,205 @@ export function buildMcpServerConfigJson(
   return JSON.stringify(payload, null, 2);
 }
 
+export const BUILTIN_WASM_WORLD_GENERATORS: Readonly<Record<string, true>> = {
+  'ring-v1': true,
+  'oneill-habitat-v1': true,
+  'oneill-banded-v1': true,
+  'archipelago-v1': true,
+  'canyon-rift-v1': true,
+  'alpine-fjord-v1': true,
+  'terraced-garden-v1': true,
+  'volcanic-caldera-v1': true,
+  'coral-atoll-v1': true,
+  'desert-dunes-v1': true,
+  'glacial-icecap-v1': true,
+  'fist-of-god-v1': true,
+  'karst-towers-v1': true,
+  'braided-delta-v1': true,
+  'mesa-buttes-v1': true,
+  'basalt-columns-v1': true,
+  'salt-flats-v1': true,
+  'cloud-forest-v1': true,
+  'badlands-hoodoos-v1': true,
+  'glacial-lagoons-v1': true,
+  'sea-stacks-v1': true,
+  'limestone-cenotes-v1': true,
+  'mangrove-deltas-v1': true,
+  'obsidian-steppes-v1': true,
+  'bioluminescent-fjords-v1': true,
+  'redwood-calderas-v1': true,
+};
+
+/** Prototype-safe check for whether `id` is one of the 26 built-in WASM world generators. */
+export function isKnownBuiltInWorldGenerator(id: string | null | undefined): boolean {
+  if (typeof id !== 'string') return false;
+  const key = id.trim().toLowerCase();
+  return key.length > 0 && Object.hasOwn(BUILTIN_WASM_WORLD_GENERATORS, key);
+}
+
+export interface McpConnectHealthMetadata {
+  readonly ok: boolean;
+  readonly status: 'ok' | 'degraded';
+  readonly env: string | null;
+  readonly commit: string | null;
+  readonly shortCommit: string | null;
+  readonly commitUrl: string | null;
+  readonly branch: string | null;
+  readonly builtAt: string | null;
+}
+
+const HEALTH_COMMIT_SHA_RE = /^[a-f0-9]{7,40}$/i;
+const HEALTH_COMMIT_URL_RE =
+  /^https:\/\/github\.com\/[a-z0-9_.-]+\/[a-z0-9_.-]+\/commit\/[a-f0-9]{7,40}$/i;
+const SAFE_COORD_SEGMENT_RE = /^(?:-?\d+(?:\.\d+)?,-?\d+(?:\.\d+)?|[a-z0-9][a-z0-9._,-]{0,47})$/i;
+
+function safeHealthStr(v: unknown, maxLen = 128): string | null {
+  if (typeof v !== 'string') return null;
+  const trimmed = v.trim();
+  return trimmed.length > 0 ? trimmed.slice(0, maxLen) : null;
+}
+
+/** Strictly parses hosted `GET /health` JSON metadata (`#3699`); returns `null` on malformed input. */
+export function parseMcpConnectHealth(payload: unknown): McpConnectHealthMetadata | null {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return null;
+  const rec = payload as Record<string, unknown>;
+  if (typeof rec.ok !== 'boolean') return null;
+  const status = safeHealthStr(rec.status, 32);
+  if (status !== 'ok' && status !== 'degraded') return null;
+  const rawCommit = safeHealthStr(rec.commit, 64);
+  const commit = rawCommit && HEALTH_COMMIT_SHA_RE.test(rawCommit) ? rawCommit.toLowerCase() : null;
+  const rawShort = safeHealthStr(rec.shortCommit, 16);
+  const shortCommit =
+    rawShort && HEALTH_COMMIT_SHA_RE.test(rawShort)
+      ? rawShort.toLowerCase()
+      : commit
+        ? commit.slice(0, 8)
+        : null;
+  const rawUrl = safeHealthStr(rec.commitUrl, 200);
+  const commitUrl = rawUrl && HEALTH_COMMIT_URL_RE.test(rawUrl) ? rawUrl : null;
+  return {
+    ok: rec.ok,
+    status,
+    env: safeHealthStr(rec.env, 32),
+    commit,
+    shortCommit,
+    commitUrl,
+    branch: safeHealthStr(rec.branch, 96),
+    builtAt: safeHealthStr(rec.builtAt, 64),
+  };
+}
+
+/**
+ * Lazily fetches same-origin `GET /health` build/commit metadata (bounded timeout, never throws).
+ */
+export async function fetchMcpConnectHealth(
+  opts: {
+    readonly origin?: string | null;
+    readonly fetchFn?: typeof fetch | null;
+    readonly signal?: AbortSignal;
+    readonly timeoutMs?: number;
+  } = {},
+): Promise<McpConnectHealthMetadata | null> {
+  const fetchFn =
+    opts.fetchFn !== undefined
+      ? opts.fetchFn
+      : typeof globalThis.fetch === 'function'
+        ? globalThis.fetch.bind(globalThis)
+        : null;
+  if (!fetchFn) return null;
+
+  let url = '/health';
+  if (typeof opts.origin === 'string' && opts.origin.trim().length > 0) {
+    try {
+      const parsed = new URL(opts.origin.trim());
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+        url = `${parsed.origin}/health`;
+      }
+    } catch {
+      return null;
+    }
+  }
+
+  const timeoutMs =
+    typeof opts.timeoutMs === 'number' && Number.isFinite(opts.timeoutMs)
+      ? Math.max(50, Math.min(5_000, Math.floor(opts.timeoutMs)))
+      : 2_500;
+  const controller = typeof AbortController === 'function' ? new AbortController() : null;
+  const onOuterAbort = () => controller?.abort();
+  opts.signal?.addEventListener?.('abort', onOuterAbort, { once: true });
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+  try {
+    if (opts.signal?.aborted) return null;
+    const res = await fetchFn(url, {
+      method: 'GET',
+      cache: 'no-store',
+      headers: { Accept: 'application/json' },
+      ...(controller ? { signal: controller.signal } : {}),
+    });
+    if (!res.ok) return null;
+    return parseMcpConnectHealth(await res.json());
+  } catch {
+    return null;
+  } finally {
+    if (timer !== null) clearTimeout(timer);
+    opts.signal?.removeEventListener?.('abort', onOuterAbort);
+  }
+}
+
+/**
+ * Extracts up to 2 safe canonical coordinate segments (`/<sector>` or `/<sector>/<x>,<y>`,
+ * including signed negative decimal coordinates like `-2.5,1` and `-127.501,-11.763`) while
+ * strictly blocking `..`, `--`, control characters, or overlong/extra segments.
+ */
+export function extractSafeWorldCoordinateTail(pathname: string | undefined | null): string {
+  if (typeof pathname !== 'string') return '';
+  const cleanPath = pathname.trim().split(/[?#]/, 1)[0] ?? '';
+  const m = /^\/(?:r|w)\/[^/]+(\/.*)$/i.exec(cleanPath);
+  if (!m?.[1]) return '';
+  const rawSegments = m[1].split('/').filter((s) => s.length > 0);
+  if (rawSegments.length === 0 || rawSegments.length > 2) return '';
+  const normalized: string[] = [];
+  for (const seg of rawSegments) {
+    let decoded = seg;
+    try {
+      decoded = decodeURIComponent(seg);
+    } catch {
+      return '';
+    }
+    const trimmed = decoded.trim();
+    if (
+      !trimmed ||
+      trimmed.length > 48 ||
+      trimmed === '.' ||
+      trimmed === '..' ||
+      trimmed.includes('..') ||
+      trimmed.includes('--')
+    ) {
+      return '';
+    }
+    if (!SAFE_COORD_SEGMENT_RE.test(trimmed)) return '';
+    normalized.push(encodeURIComponent(trimmed).replace(/%2C/gi, ','));
+  }
+  return normalized.length > 0 ? `/${normalized.join('/')}` : '';
+}
+
 export interface SharedWorldUrlInput {
   readonly ringName: string;
+  readonly pathname?: string;
   readonly search?: string;
   readonly hash?: string;
   readonly enableWebMcpSuite?: boolean;
 }
 
 /**
- * Builds a safe same-origin relative `/w/<ring>?...` URL preserving world parameters
- * (`ends`, `bands`, `gen`, `radius`, `width`, `q`, `t`) and merging the live shared-world
- * (`shared-edits`, `live-presence`) + WebMCP + Explorer Avatars flag suite.
+ * Builds a safe same-origin relative `/w/<ring>[/<sector>/<x>,<y>]?...` URL preserving
+ * canonical signed coordinates and world parameters (`ends`, `bands`, `gen`, `radius`, `width`,
+ * `q`, `t`) and merging the live shared-world (`shared-edits`, `live-presence`) + WebMCP +
+ * Explorer Avatars flag suite.
  */
 export function buildSharedWorldRelativeUrl(input: SharedWorldUrlInput): string {
   const slug = sanitizeRingSlug(input.ringName);
+  const coordTail = extractSafeWorldCoordinateTail(input.pathname);
   const params = new URLSearchParams(input.search ?? '');
   const existingFlags = (params.get('flags') ?? '')
     .split(',')
@@ -495,7 +682,7 @@ export function buildSharedWorldRelativeUrl(input: SharedWorldUrlInput): string 
   }
   const qs = params.toString();
   const hash = typeof input.hash === 'string' && input.hash.startsWith('#') ? input.hash : '';
-  return `/w/${slug}${qs ? `?${qs}` : ''}${hash}`;
+  return `/w/${slug}${coordTail}${qs ? `?${qs}` : ''}${hash}`;
 }
 
 export function isSafeRelativeNavigationUrl(url: string): boolean {
@@ -530,9 +717,10 @@ export interface ExplorerPromptInput {
   readonly spec?: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null;
   readonly worldGeneratorCount?: number;
   readonly inSharedWorld?: boolean;
+  readonly hostedHealth?: McpConnectHealthMetadata | null;
 }
 
-/** Generates a 1-click prompt pre-filled with active world, `/w/` URL, MCP v9 endpoint, Option B hint, and `(s, u)`. */
+/** Generates a 1-click prompt pre-filled with active world, `/w/` URL, MCP v9 endpoint, `/health`, Option B hint, and `(s, u)`. */
 export function buildExplorerPrompt(input: ExplorerPromptInput): string {
   const origin = sanitizeOrigin(input.origin);
   const slug = sanitizeRingSlug(input.ringName);
@@ -550,7 +738,7 @@ export function buildExplorerPrompt(input: ExplorerPromptInput): string {
       ? Math.floor(input.worldGeneratorCount)
       : null;
   const endpointSuffix = genCount
-    ? ` (Remote MCP v9: ${REMOTE_MCP_TOOL_NAMES.length} tools · ${MCP_RESOURCE_DIRECTORY.length} resources · ${genCount} world generators)`
+    ? ` (Remote MCP v9: ${REMOTE_MCP_TOOL_NAMES.length} tools · ${MCP_RESOURCE_DIRECTORY.length} resources · ${genCount} world generators · WASM)`
     : ` (Remote MCP v9: ${REMOTE_MCP_TOOL_NAMES.length} tools · ${MCP_RESOURCE_DIRECTORY.length} resources)`;
   const optionBHint = buildOptionBPreviewHint(input.spec);
 
@@ -561,6 +749,10 @@ export function buildExplorerPrompt(input: ExplorerPromptInput): string {
     `- MCP Endpoint: ${origin}/mcp${endpointSuffix}`,
     `- Transit & Caves Resource: ${buildTransitCavesUri(slug)}`,
   ];
+  if (input.hostedHealth?.shortCommit) {
+    const envLabel = input.hostedHealth.env ? ` · ${input.hostedHealth.env}` : '';
+    lines.push(`- Hosted Build: ${input.hostedHealth.shortCommit}${envLabel} (${origin}/health)`);
+  }
   if (input.inSharedWorld === true) {
     lines.push('- Session Mode: Live Shared /w/ (co-exploration active)');
   }
@@ -569,7 +761,7 @@ export function buildExplorerPrompt(input: ExplorerPromptInput): string {
   }
   lines.push(
     `- Rendezvous Coordinates: s = ${sM} m, u = ${uM} m, h = ${hM} m`,
-    `Start by calling observe_surroundings (or arcward_observe_surroundings), plan_orbital_launch, and scout nearby landmarks around (s=${sM}, u=${uM}).`,
+    `Start by calling observe_surroundings (or arcward_get_session_capabilities / arcward_observe_surroundings), plan_orbital_launch, and scout nearby landmarks around (s=${sM}, u=${uM}).`,
   );
   return lines.join('\n');
 }
