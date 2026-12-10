@@ -111,45 +111,63 @@ describe('living-explore v7 browser UI', () => {
     const rectsOverlap = (a: DOMRect, b: DOMRect): boolean =>
       a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
 
-    // v9 bare-/ wide-Share clearance: sits at top: 104px; right: 12px; clearing wide 360px Share/Help/Options,
-    // Tools & Compass with 0 px overlap, and yields to top: 148px when .aw-ac-host is visible.
+    // v9 bare-/ full 4-panel .aw-top-right stack clearance: yields cleanly below Share (12..50),
+    // Help (58..96), Options (104..142), Tool Dock (150..190) -> top: 204px with 0 px overlap vs all 4 + Compass,
+    // and yields further to top: 248px when .aw-ac-host is co-mounted.
     if (root) {
       const shareStub = document.createElement('div');
+      shareStub.className = 'aw-panel aw-p-share';
       shareStub.setAttribute('data-test-hud-sibling', 'share');
-      shareStub.style.cssText = 'position:fixed;top:12px;right:12px;width:360px;height:36px;';
+      shareStub.style.cssText = 'position:fixed;top:12px;right:12px;width:360px;height:38px;';
+      const helpStub = document.createElement('div');
+      helpStub.className = 'aw-panel aw-p-help';
+      helpStub.setAttribute('data-test-hud-sibling', 'help');
+      helpStub.style.cssText = 'position:fixed;top:58px;right:12px;width:120px;height:38px;';
+      const optionsStub = document.createElement('div');
+      optionsStub.className = 'aw-panel aw-p-options';
+      optionsStub.setAttribute('data-test-hud-sibling', 'options');
+      optionsStub.style.cssText = 'position:fixed;top:104px;right:12px;width:120px;height:38px;';
       const toolsStub = document.createElement('div');
+      toolsStub.className = 'aw-panel aw-p-tool-dock';
       toolsStub.setAttribute('data-test-hud-sibling', 'tools');
-      toolsStub.style.cssText = 'position:fixed;top:56px;right:12px;width:220px;height:36px;';
+      toolsStub.style.cssText = 'position:fixed;top:150px;right:12px;width:220px;height:40px;';
       const compassStub = document.createElement('div');
+      compassStub.className = 'aw-panel aw-p-compass';
       compassStub.setAttribute('data-test-hud-sibling', 'compass');
       compassStub.style.cssText =
         'position:fixed;top:12px;left:50%;transform:translateX(-50%);width:320px;height:36px;';
-      document.body.append(shareStub, toolsStub, compassStub);
+      document.body.append(shareStub, helpStub, optionsStub, toolsStub, compassStub);
 
       const rootStyle = getComputedStyle(root);
       expect(rootStyle.position).toBe('fixed');
-      expect(rootStyle.top).toBe('104px');
+      expect(rootStyle.top).toBe('204px');
       expect(rootStyle.right).toBe('12px');
       const r1440 = root.getBoundingClientRect();
       expect(rectsOverlap(r1440, shareStub.getBoundingClientRect())).toBe(false);
+      expect(rectsOverlap(r1440, helpStub.getBoundingClientRect())).toBe(false);
+      expect(rectsOverlap(r1440, optionsStub.getBoundingClientRect())).toBe(false);
       expect(rectsOverlap(r1440, toolsStub.getBoundingClientRect())).toBe(false);
       expect(rectsOverlap(r1440, compassStub.getBoundingClientRect())).toBe(false);
 
       const acHost = document.createElement('div');
       acHost.className = 'aw-ac-host';
-      acHost.style.cssText = 'position:fixed;top:104px;right:12px;width:140px;height:36px;';
+      acHost.style.cssText = 'position:fixed;top:204px;right:12px;width:140px;height:36px;';
       document.body.appendChild(acHost);
-      expect(getComputedStyle(root).top).toBe('148px');
+      expect(getComputedStyle(root).top).toBe('248px');
       expect(root.getBoundingClientRect().top).toBeGreaterThanOrEqual(
         acHost.getBoundingClientRect().bottom + 4,
       );
       acHost.remove();
-      expect(getComputedStyle(root).top).toBe('104px');
+      expect(getComputedStyle(root).top).toBe('204px');
 
-      // Mobile 390×844 viewport: pill + open full-width drawer stay strictly on-screen (0 px overflow)
-      // and clear of Share & Tools!
+      // Mobile 390×844 viewport: top-right folds into .aw-sheet, pill + open full-width drawer stay
+      // cleanly at top: 64px strictly on-screen (0 px overflow) and clear of Share/Compass!
+      helpStub.hidden = true;
+      optionsStub.hidden = true;
+      toolsStub.hidden = true;
       trigger?.click();
       await page.viewport(390, 844);
+      expect(getComputedStyle(root).top).toBe('64px');
       const r390 = root.getBoundingClientRect();
       const d390 = drawer?.getBoundingClientRect();
       expect(r390.left).toBeGreaterThanOrEqual(0);
@@ -158,10 +176,12 @@ describe('living-explore v7 browser UI', () => {
       expect(d390?.right ?? 9999).toBeLessThanOrEqual(390.5);
       expect(d390?.width ?? 0).toBeGreaterThan(340);
       expect(rectsOverlap(r390, shareStub.getBoundingClientRect())).toBe(false);
-      expect(rectsOverlap(r390, toolsStub.getBoundingClientRect())).toBe(false);
+      expect(rectsOverlap(r390, compassStub.getBoundingClientRect())).toBe(false);
       await page.viewport(1440, 900);
       trigger?.click();
       shareStub.remove();
+      helpStub.remove();
+      optionsStub.remove();
       toolsStub.remove();
       compassStub.remove();
     }

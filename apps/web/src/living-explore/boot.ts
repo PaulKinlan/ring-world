@@ -41,7 +41,7 @@ const styleRefCounts = new WeakMap<Document, number>();
 export const EXPLORE_MODES_CSS = `
 .${WRAP_CLASS} {
   position: fixed;
-  top: 104px;
+  top: 60px;
   right: 12px;
   z-index: 41;
   display: flex;
@@ -54,13 +54,27 @@ export const EXPLORE_MODES_CSS = `
   color: #edf6ff;
   pointer-events: auto;
 }
-/* Yield cleanly below .aw-ac-host (top: 104px; right: 12px) or .aw-postcard-host when co-mounted. */
-body:has(.aw-ac-host:not([hidden])) .${WRAP_CLASS},
-body:has(.aw-postcard-host:not([hidden])) .${WRAP_CLASS} {
+/* Yield cleanly below the live bare-/ .aw-top-right stack (Share, Help, Options, Tool Dock) + co-mounted overlays. */
+:where(body:has(.aw-p-help:not([hidden]))) .${WRAP_CLASS},
+:where(body:has(.aw-p-options:not([hidden]))) .${WRAP_CLASS},
+:where(body:has(.aw-p-tool-dock:not([hidden]))) .${WRAP_CLASS} {
+  top: 108px;
+}
+:where(body:has(.aw-ac-host:not([hidden]))) .${WRAP_CLASS},
+:where(body:has(.aw-postcard-host:not([hidden]))) .${WRAP_CLASS} {
   top: 148px;
 }
-body:has(.aw-ac-host:not([hidden])):has(.aw-postcard-host:not([hidden])) .${WRAP_CLASS} {
-  top: 192px;
+:where(body:has(.aw-p-help:not([hidden])):has(.aw-p-options:not([hidden]))) .${WRAP_CLASS},
+:where(body:has(.aw-p-help:not([hidden])):has(.aw-p-tool-dock:not([hidden]))) .${WRAP_CLASS},
+:where(body:has(.aw-p-options:not([hidden])):has(.aw-p-tool-dock:not([hidden]))) .${WRAP_CLASS} {
+  top: 156px;
+}
+:where(body:has(.aw-p-help:not([hidden])):has(.aw-p-options:not([hidden])):has(.aw-p-tool-dock:not([hidden]))) .${WRAP_CLASS} {
+  top: 204px;
+}
+:where(body:has(.aw-p-help:not([hidden])):has(.aw-p-options:not([hidden])):has(.aw-p-tool-dock:not([hidden])):has(.aw-ac-host:not([hidden]))) .${WRAP_CLASS},
+:where(body:has(.aw-p-help:not([hidden])):has(.aw-p-options:not([hidden])):has(.aw-p-tool-dock:not([hidden])):has(.aw-postcard-host:not([hidden]))) .${WRAP_CLASS} {
+  top: 248px;
 }
 .${WRAP_CLASS}__trigger {
   appearance: none;
@@ -102,7 +116,7 @@ body:has(.aw-ac-host:not([hidden])):has(.aw-postcard-host:not([hidden])) .${WRAP
 }
 @media (max-width: 600px) {
   .${WRAP_CLASS} {
-    top: 104px;
+    top: 64px;
     right: 12px;
     left: 12px;
     max-width: calc(100vw - 24px);

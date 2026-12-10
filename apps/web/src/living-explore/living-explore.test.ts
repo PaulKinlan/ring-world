@@ -950,15 +950,15 @@ describe('living-explore v7 (?flags=living-explore)', () => {
     ).toBe(false);
     expect(EXPLORE_MODES_CSS).not.toContain('!important');
     expect(ctrl.getHabitatSummary().summaryLabel).toContain('Open Ring');
-    // v9 bare-/ wide-Share clearance (`top: 104px; right: 12px`) + mobile 600px clamp + 4-selector Clean View.
-    expect(styleNode?.textContent).toContain('top: 104px;');
+    // v9 bare-/ full 4-panel .aw-top-right stack clearance (Share, Help, Options, Tool Dock) + mobile 600px clamp + 4-selector Clean View.
+    expect(styleNode?.textContent).toContain('top: 60px;');
     expect(styleNode?.textContent).toContain('right: 12px;');
     expect(styleNode?.textContent).toContain('@media (max-width: 600px)');
     expect(styleNode?.textContent).toContain('.aw-ui.aw-clean .aw-explore-modes');
     expect(styleNode?.textContent).toContain(
-      'body:has(.aw-ac-host:not([hidden])) .aw-explore-modes',
+      ':where(body:has(.aw-p-help:not([hidden])):has(.aw-p-options:not([hidden])):has(.aw-p-tool-dock:not([hidden]))) .aw-explore-modes',
     );
-    expect(styleNode?.textContent).toContain('top: 148px;');
+    expect(styleNode?.textContent).toContain('top: 204px;');
 
     // v6 selectTheme & copyShareUrl controller methods.
     const copiedUrls: string[] = [];
