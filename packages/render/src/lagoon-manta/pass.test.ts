@@ -52,6 +52,8 @@ function createMockDevice(hasF16 = false) {
   const setBindGroup = vi.fn();
   const end = vi.fn();
   const beginRenderPass = vi.fn(() => ({
+    setViewport,
+    setScissorRect,
     setPipeline,
     setBindGroup,
     draw,
@@ -279,6 +281,18 @@ describe('LagoonMantaPass (Node)', () => {
     expect(mock.setScissorRect).toHaveBeenCalledWith(0, 0, 640, 360);
     expect(mock.draw).toHaveBeenCalledWith(6, pass.stats.lastVisibleCount, 0, 0);
     expect(mock.beginRenderPass).not.toHaveBeenCalled();
+
+    // Standalone depthless fallback applies 5-arg applySharedColorViewport and reuses #passDesc.
+    mock.setViewport.mockClear();
+    mock.setScissorRect.mockClear();
+    mock.draw.mockClear();
+    pass.encode({ ...ctx, sharedColorPass: undefined } as HifiFrameContext);
+    expect(pass.stats.lastCoalesced).toBe(false);
+    expect(pass.stats.lastDrawCalls).toBe(1);
+    expect(mock.beginRenderPass).toHaveBeenCalledTimes(1);
+    expect(mock.setViewport).toHaveBeenCalledWith(0, 0, 640, 360, 0, 1);
+    expect(mock.setScissorRect).toHaveBeenCalledWith(0, 0, 640, 360);
+    expect(mock.end).toHaveBeenCalledTimes(1);
 
     // Night -> exact 0 draws, 0 writeBuffer calls!
     mock.draw.mockClear();

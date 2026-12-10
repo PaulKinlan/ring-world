@@ -18,6 +18,7 @@ const NON_ENGINE_DIRS = new Set([
   'bus',
   'core',
   'cylinder-resonance',
+  'desert-canyon',
   'habitat-acoustics',
   'storm-audio',
   'traversal-audio',

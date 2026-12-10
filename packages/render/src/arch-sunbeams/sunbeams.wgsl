@@ -3,6 +3,9 @@
 // + reversed-Z depthTex occlusion and zero depthStencilAttachment for sharedColorPass coalescing.
 
 const SB_TWO_PI: f32 = 6.283185307179586;
+// Compile-time specialization: `true` on read-only-depth sharedColorPass pipelines where hardware
+// reversed-Z `depthCompare: 'greater-equal'` performs Early-Z rejection without per-pixel depth loads.
+override SB_HW_DEPTH: bool = false;
 
 struct SunbeamUniforms {
   // x: active shaft count, y: timeS, z: reducedMotion (0 or 1), w: driftHz (<= 0.25 Hz)
@@ -134,21 +137,24 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     return vec4<f32>(0.0);
   }
 
-  let dims = vec2<i32>(textureDimensions(depthTex, 0));
-  if (dims.x <= 0 || dims.y <= 0) {
-    return vec4<f32>(0.0);
-  }
-  let px = clamp(vec2<i32>(in.pos.xy), vec2<i32>(0), dims - vec2<i32>(1));
-  let sceneDepth = textureLoad(depthTex, px, 0);
-  if (in.pos.z < sceneDepth) {
-    return vec4<f32>(0.0);
+  if (!SB_HW_DEPTH) {
+    let dims = vec2<i32>(textureDimensions(depthTex, 0));
+    if (dims.x <= 0 || dims.y <= 0) {
+      return vec4<f32>(0.0);
+    }
+    let px = clamp(vec2<i32>(in.pos.xy), vec2<i32>(0), dims - vec2<i32>(1));
+    let sceneDepth = textureLoad(depthTex, px, 0);
+    if (in.pos.z < sceneDepth) {
+      return vec4<f32>(0.0);
+    }
   }
 
   let v = clamp(in.uv.y, 0.0, 1.0);
-  let radial = (1.0 - u2) * (1.0 - u2) * (1.0 - u2);
+  let oneMinusU2 = 1.0 - u2;
+  let radial = oneMinusU2 * oneMinusU2 * oneMinusU2;
   let bottomFade = smoothstep(0.0, 0.12, v);
-  let topTaper = (1.0 - smoothstep(0.30, 1.0, v));
-  let beams = 0.72 + 0.28 * sin(in.uv.x * 5.0 * 3.14159265 + in.phase);
+  let topTaper = 1.0 - smoothstep(0.30, 1.0, v);
+  let beams = 0.72 + 0.28 * sin(in.uv.x * 15.70796327 + in.phase);
   let energy = radial * bottomFade * (topTaper * topTaper) * beams;
   return vec4<f32>(in.color * energy, 0.0);
 }

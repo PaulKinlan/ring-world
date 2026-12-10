@@ -12,7 +12,11 @@ import {
   generateProceduralInscriptions,
   packVisibleInscriptionsInto,
 } from './batch.ts';
-import createInscriptionPass, { INSCRIPTIONS_SHADER_WGSL, type InscriptionPass } from './pass.ts';
+import createInscriptionPass, {
+  buildInscriptionsShaderWgsl,
+  INSCRIPTIONS_SHADER_WGSL,
+  type InscriptionPass,
+} from './pass.ts';
 import {
   GLYPH_ATLAS_HEIGHT,
   GLYPH_ATLAS_WIDTH,
@@ -190,10 +194,10 @@ describe('render-inscriptions (#1347, ?flags=lore-decoder)', () => {
   it('guards depth/normalRough dimensions and chisel/sun normalize lengths in WGSL (#1476)', () => {
     expect(INSCRIPTIONS_SHADER_WGSL).toContain('if (dims.x <= 0 || dims.y <= 0)');
     expect(INSCRIPTIONS_SHADER_WGSL).toContain('if (nrDims.x > 0 && nrDims.y > 0)');
-    expect(INSCRIPTIONS_SHADER_WGSL).toContain('inverseSqrt(max(chiselLen2, 1e-8))');
-    expect(INSCRIPTIONS_SHADER_WGSL).toContain('inverseSqrt(max(sunLen2, 1e-8))');
-    expect(INSCRIPTIONS_SHADER_WGSL).toContain('chiselLen2 > 1e-8');
-    expect(INSCRIPTIONS_SHADER_WGSL).toContain('sunLen2 > 1e-8');
+    expect(INSCRIPTIONS_SHADER_WGSL).toContain('inverseSqrt(max(chiselLen2, insf16(1e-4)))');
+    expect(INSCRIPTIONS_SHADER_WGSL).toContain('inverseSqrt(max(sunLen2, insf16(1e-4)))');
+    expect(INSCRIPTIONS_SHADER_WGSL).toContain('chiselLen2 > insf16(1e-4)');
+    expect(INSCRIPTIONS_SHADER_WGSL).toContain('sunLen2 > insf16(1e-4)');
   });
 
   it('supports re-init after destroy, destroys old resources on repeated init, skips stale normalRoughness when prepassRan is false, and clears colorAttachment.view on beginRenderPass throw (#1476)', async () => {
@@ -644,6 +648,130 @@ describe('render-inscriptions (#1347, ?flags=lore-decoder)', () => {
       pass.destroy();
     } finally {
       vi.unstubAllGlobals();
+    }
+  });
+
+  it('gates shader-f16 with pure-f32 fallback, drops TBDR-blocking discards, guards missing frameUniforms, and applies dynres viewport + throw cleanup', async () => {
+    const f32Wgsl = buildInscriptionsShaderWgsl(false);
+    const f16Wgsl = buildInscriptionsShaderWgsl(true);
+    expect(INSCRIPTIONS_SHADER_WGSL).toBe(f32Wgsl);
+    expect(f32Wgsl).not.toContain('enable f16;');
+    expect(f32Wgsl).toContain('alias insf16 = f32;');
+    expect(f32Wgsl).not.toContain('discard;');
+    expect(f16Wgsl).toContain('enable f16;');
+    expect(f16Wgsl).toContain('alias insf16 = f16;');
+    expect(f16Wgsl).toContain('alias insvec3 = vec3<f16>;');
+    expect(f16Wgsl).not.toContain('discard;');
+
+    const prevUsage = (globalThis as { GPUTextureUsage?: unknown }).GPUTextureUsage;
+    const prevBufUsage = (globalThis as { GPUBufferUsage?: unknown }).GPUBufferUsage;
+    const prevStage = (globalThis as { GPUShaderStage?: unknown }).GPUShaderStage;
+    vi.stubGlobal('GPUTextureUsage', { TEXTURE_BINDING: 4, COPY_DST: 2 });
+    vi.stubGlobal('GPUBufferUsage', { STORAGE: 128, UNIFORM: 64, COPY_DST: 8 });
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2 });
+
+    try {
+      const shaderCodes: string[] = [];
+      const mkDevice = (hasF16: boolean) =>
+        ({
+          features: new Set(hasF16 ? ['shader-f16'] : []),
+          createShaderModule: (d: GPUShaderModuleDescriptor) => {
+            shaderCodes.push(d.code);
+            return {};
+          },
+          createBindGroupLayout: () => ({}),
+          createPipelineLayout: () => ({}),
+          createRenderPipelineAsync: async () => ({}),
+          createBuffer: () => ({ destroy: () => {} }),
+          createTexture: () => ({ createView: () => ({}), destroy: () => {} }),
+          createSampler: () => ({}),
+          createBindGroup: () => ({}),
+          queue: { writeBuffer: () => {}, writeTexture: () => {} },
+        }) as unknown as GPUDevice;
+
+      const ring = skyPresetById('orbital').spec;
+      const pNoF16 = createInscriptionPass() as InscriptionPass;
+      await pNoF16.init(mkDevice(false), ring);
+      expect(shaderCodes[0]).not.toContain('enable f16;');
+      pNoF16.destroy();
+
+      const pWithF16 = createInscriptionPass() as InscriptionPass;
+      await pWithF16.init(mkDevice(true), ring);
+      expect(shaderCodes[1]).toContain('enable f16;');
+
+      pWithF16.setInscriptions([
+        { siteId: 'vp', pos: { ts0: 0, s: 6, u: 0, h: 0 }, concepts: ['station'] },
+      ]);
+
+      const viewports: number[][] = [];
+      const scissors: number[][] = [];
+      let lastDesc: GPURenderPassDescriptor | null = null;
+      let throwOnEnd = false;
+      const makeCtx = (withTargets: boolean, withFrameUniforms = true): HifiFrameContext =>
+        ({
+          device: mkDevice(true),
+          encoder: {
+            beginRenderPass: (desc: GPURenderPassDescriptor) => {
+              lastDesc = desc;
+              return {
+                setViewport: (...args: number[]) => viewports.push(args),
+                setScissorRect: (...args: number[]) => scissors.push(args),
+                setPipeline: () => {},
+                setBindGroup: () => {},
+                draw: () => {},
+                end: () => {
+                  if (throwOnEnd) throw new Error('end fail');
+                },
+              } as unknown as GPURenderPassEncoder;
+            },
+          } as unknown as GPUCommandEncoder,
+          colorView: { id: 'c' } as unknown as GPUTextureView,
+          depthView: { id: 'd' } as unknown as GPUTextureView,
+          frameUniforms: withFrameUniforms ? ({} as GPUBuffer) : undefined,
+          view: { ...emptyViewState(), s: 0, u: 0, h: 0 },
+          origin: { absS: 0, u: 0, h: 0 },
+          ring,
+          width: 1280,
+          height: 720,
+          timeS: 1,
+          quality: 'high',
+          ...(withTargets
+            ? { targets: { internalWidth: 960, internalHeight: 540, views: {} } }
+            : {}),
+        }) as unknown as HifiFrameContext;
+
+      // Skips cleanly when frameUniforms is missing.
+      pWithF16.encode(makeCtx(true, false));
+      expect(pWithF16.stats.lastDrawCalls).toBe(0);
+
+      // Uses internal dynres target when present, fallback ctx.width/height when absent.
+      pWithF16.encode(makeCtx(true, true));
+      pWithF16.encode(makeCtx(false, true));
+      expect(viewports).toEqual([
+        [0, 0, 960, 540, 0, 1],
+        [0, 0, 1280, 720, 0, 1],
+      ]);
+      expect(scissors).toEqual([
+        [0, 0, 960, 540],
+        [0, 0, 1280, 720],
+      ]);
+
+      // Resets BOTH colorAttachment.view and depthStencilAttachment.view if end() throws.
+      throwOnEnd = true;
+      expect(() => pWithF16.encode(makeCtx(true, true))).toThrow('end fail');
+      const colorAtt = [
+        ...((lastDesc as GPURenderPassDescriptor | null)?.colorAttachments ?? []),
+      ][0];
+      const depthAtt = (lastDesc as GPURenderPassDescriptor | null)?.depthStencilAttachment;
+      expect(colorAtt?.view).toBeUndefined();
+      expect(depthAtt?.view).toBeUndefined();
+
+      pWithF16.destroy();
+    } finally {
+      vi.unstubAllGlobals();
+      void prevUsage;
+      void prevBufUsage;
+      void prevStage;
     }
   });
 });

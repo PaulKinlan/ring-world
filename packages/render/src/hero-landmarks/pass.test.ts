@@ -216,7 +216,7 @@ describe('HeroLandmarksPass (Node)', () => {
     expect(hasAlloyTrim).toBe(true);
   });
 
-  it('packs deterministic, wrap-safe landmarks across s = 0 on both Ringworlds and O’Neill Cylinders', () => {
+  it('packs deterministic, wrap-safe landmarks across s = 0 on both rings and O’Neill Cylinders', () => {
     const ring = debugRing();
     const flatRidge = () => 42.0;
     const sA = createHeroLandmarkPackScratch();
@@ -376,5 +376,117 @@ describe('HeroLandmarksPass (Node)', () => {
       `[hero-landmarks] CPU pack: ms=${bench.ms.toFixed(4)} normalised=${bench.normalisedMs.toFixed(4)} (factor=${bench.runnerFactor.toFixed(2)})`,
     );
     expect(bench.normalisedMs).toBeLessThan(2.5);
+  });
+
+  it('never falls back to syntheticHeightAt when sampler returns null/NaN and tracks resident heights (#3153)', async () => {
+    const ring = debugRing();
+    const cam: RingPos = { ts0: 0, s: 120, u: 0, h: 60 };
+    const scratch = createHeroLandmarkPackScratch();
+
+    // Unloaded terrain (`null` or `NaN`) produces 0 landmarks (zero mid-air spawns).
+    expect(
+      packHeroLandmarksInto(
+        ring,
+        cam,
+        0.3,
+        1.2,
+        HERO_LANDMARK_DEFAULT_DRAW_DIST_M,
+        scratch,
+        () => null,
+      ),
+    ).toBe(0);
+    expect(
+      packHeroLandmarksInto(
+        ring,
+        cam,
+        0.3,
+        1.2,
+        HERO_LANDMARK_DEFAULT_DRAW_DIST_M,
+        scratch,
+        () => Number.NaN,
+      ),
+    ).toBe(0);
+
+    // End-to-end pass reaction as resident terrain transitions from unloaded (`null`) -> `185.5 m`.
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
+    vi.stubGlobal('GPUBufferUsage', {
+      COPY_DST: 8,
+      INDEX: 16,
+      VERTEX: 32,
+      UNIFORM: 64,
+      STORAGE: 128,
+    });
+    vi.stubGlobal('GPUTextureUsage', {
+      COPY_DST: 2,
+      TEXTURE_BINDING: 4,
+      RENDER_ATTACHMENT: 16,
+    });
+    try {
+      const fake = makeFakeDevice();
+      const pass = new HeroLandmarksPass();
+      let loaded = false;
+      pass.setGroundSampler(() => (loaded ? 185.5 : null));
+      await pass.init(fake.device, ring);
+
+      const view = emptyViewState();
+      view.s = 120;
+      view.yaw = 0.3;
+      view.h = 205;
+      view.fovRad = 1.2;
+      const ctx: HifiFrameContext = {
+        device: fake.device,
+        encoder: fake.encoder,
+        colorView: {} as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        frameUniforms: {} as GPUBuffer,
+        view,
+        origin: { absS: 120, u: 0, h: 0 },
+        ring,
+        timeS: 12.5,
+        dtS: 1 / 60,
+        quality: 'high',
+        width: 1280,
+        height: 720,
+        sharedColorPass: {
+          encoder: fake.makePassEncoder() as unknown as GPURenderPassEncoder,
+          hasDepth: true,
+        },
+        prepassRan: false,
+      };
+
+      // Frame with unloaded tiles: strictly 0 visible instances and 0 draw calls.
+      pass.encode(ctx);
+      expect(pass.stats.lastVisibleCount).toBe(0);
+      expect(pass.stats.lastDrawCalls).toBe(0);
+      expect(fake.drawCalls).toHaveLength(0);
+
+      // Once resident tiles stream in, landmarks ground cleanly onto the 185.5 m elevation.
+      loaded = true;
+      pass.encode(ctx);
+      expect(pass.stats.lastVisibleCount).toBeGreaterThan(0);
+      expect(pass.stats.lastDrawCalls).toBeGreaterThan(0);
+
+      const packedScratch = createHeroLandmarkPackScratch();
+      const packedCount = packHeroLandmarksInto(
+        ring,
+        { ts0: view.ts0, s: view.s, u: view.u, h: view.h },
+        view.yaw,
+        view.fovRad,
+        HERO_LANDMARK_DEFAULT_DRAW_DIST_M,
+        packedScratch,
+        () => 185.5,
+      );
+      expect(packedCount).toBe(pass.stats.lastVisibleCount);
+      for (let i = 0; i < packedCount; i++) {
+        expect(packedScratch.instances[i * HERO_LANDMARK_INSTANCE_FLOATS + 2]).toBeCloseTo(
+          185.5,
+          4,
+        );
+      }
+
+      pass.destroy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

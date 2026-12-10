@@ -13,7 +13,7 @@ import {
   type RenderPassFactory,
   type RingSpec,
 } from '@arcward/core';
-import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
+import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
 import { composeWgsl } from '../wgsl/index.ts';
 import craftBodyWgsl from './craft.wgsl?raw';
@@ -374,6 +374,8 @@ export class CraftPass implements RenderPass {
       !trailPipeline ||
       !paramsBuffer ||
       !trailBuffer ||
+      !ctx.frameUniforms ||
+      !ctx.encoder ||
       !Number.isFinite(ctx.width) ||
       ctx.width <= 0 ||
       !Number.isFinite(ctx.height) ||
@@ -451,27 +453,16 @@ export class CraftPass implements RenderPass {
     const activeTrailPipeline =
       trailCount > 0 ? this.#trailPipelineFor(device, trailCount, trailPipeline) : trailPipeline;
 
+    const targets = (ctx as HifiFrameContext).targets;
     const shared = (ctx as HifiFrameContext).sharedColorPass;
     if (shared && !shared.hasDepth) {
-      const targets = (ctx as HifiFrameContext).targets;
-      const rawW =
-        targets && Number.isFinite(targets.internalWidth) && targets.internalWidth >= 1
-          ? targets.internalWidth
-          : ctx.width;
-      const rawH =
-        targets && Number.isFinite(targets.internalHeight) && targets.internalHeight >= 1
-          ? targets.internalHeight
-          : ctx.height;
-      const w = Number.isFinite(rawW) && rawW >= 1 ? Math.floor(rawW) : 0;
-      const h = Number.isFinite(rawH) && rawH >= 1 ? Math.floor(rawH) : 0;
-      if (w > 0 && h > 0) {
-        if (typeof shared.encoder.setViewport === 'function') {
-          shared.encoder.setViewport(0, 0, w, h, 0, 1);
-        }
-        if (typeof shared.encoder.setScissorRect === 'function') {
-          shared.encoder.setScissorRect(0, 0, w, h);
-        }
-      }
+      applySharedColorViewport(
+        shared.encoder,
+        targets?.internalWidth,
+        targets?.internalHeight,
+        ctx.width,
+        ctx.height,
+      );
       this.#recordDraws(
         shared.encoder,
         activeFramePipeline,
@@ -486,17 +477,32 @@ export class CraftPass implements RenderPass {
       return;
     }
 
+    if (!ctx.colorView || typeof ctx.encoder.beginRenderPass !== 'function') {
+      this.#lastDrawnFrameVerts = 0;
+      this.#lastDrawnTrails = 0;
+      this.#lastCoalesced = false;
+      this.#lastExternalModelReplaced = false;
+      return;
+    }
+
     let rp: GPURenderPassEncoder | null = null;
     try {
       this.#colorAttachment.view = ctx.colorView;
-      rp = ctx.encoder.beginRenderPass(this.#passDesc);
-      this.#recordDraws(rp, activeFramePipeline, activeTrailPipeline, frameVertCount, trailCount);
-    } finally {
       try {
-        rp?.end();
+        rp = ctx.encoder.beginRenderPass(this.#passDesc);
+        applySharedColorViewport(
+          rp,
+          targets?.internalWidth,
+          targets?.internalHeight,
+          ctx.width,
+          ctx.height,
+        );
+        this.#recordDraws(rp, activeFramePipeline, activeTrailPipeline, frameVertCount, trailCount);
       } finally {
-        this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+        rp?.end();
       }
+    } finally {
+      this.#colorAttachment.view = undefined as unknown as GPUTextureView;
     }
     this.#lastDrawnFrameVerts = frameVertCount;
     this.#lastDrawnTrails = trailCount;

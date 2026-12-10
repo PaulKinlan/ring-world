@@ -1,5 +1,5 @@
 // Distant Thunderhead Intra-Cloud Sheet Glow & Soft Anvil Illumination render pass
-// (`?flags=cloud-lightning`, order 363 = PASS_ORDER.clouds + 53).
+// (`?flags=cloud-lightning`, order 426 = PASS_ORDER.clouds + 116).
 // Auto-discovered by `packages/render/src/frame/passes.ts`.
 // Coalesces cleanly into depth-attached `ctx.sharedColorPass` with HiFi-TAA-safe
 // `applySharedColorViewport`, WCAG-calm additive blending (`one`, `one`), `depthWriteEnabled: false`,
@@ -364,7 +364,13 @@ export class CloudLightningPass implements RenderPass {
 
     const shared = hifi.sharedColorPass;
     if (shared && (shared.hasDepth || shared.hasReadOnlyDepth)) {
-      applySharedColorViewport(shared.encoder, drawW, drawH);
+      applySharedColorViewport(
+        shared.encoder,
+        targets?.internalWidth,
+        targets?.internalHeight,
+        ctx.width,
+        ctx.height,
+      );
       shared.encoder.setPipeline(this.#pipeline);
       shared.encoder.setBindGroup(0, bindGroup);
       shared.encoder.draw(6, pack.cellCount, 0, 0);
@@ -375,6 +381,13 @@ export class CloudLightningPass implements RenderPass {
         this.#color.view = ctx.colorView;
         this.#depth.view = ctx.depthView;
         pass = ctx.encoder.beginRenderPass(this.#passDesc);
+        applySharedColorViewport(
+          pass,
+          targets?.internalWidth,
+          targets?.internalHeight,
+          ctx.width,
+          ctx.height,
+        );
         pass.setPipeline(this.#pipeline);
         pass.setBindGroup(0, bindGroup);
         pass.draw(6, pack.cellCount, 0, 0);

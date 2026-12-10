@@ -37,6 +37,8 @@ interface MockDeviceCapture {
   writeCalls: Array<{ buffer: GPUBuffer; offset: number; floats: Float32Array }>;
   drawCalls: Array<{ v: number; i: number; coalesced: boolean }>;
   viewports: Array<[number, number, number, number]>;
+  standaloneViewports: Array<[number, number, number, number]>;
+  standaloneDescs: GPURenderPassDescriptor[];
   standalonePasses: number;
   destroyedBuffers: number;
 }
@@ -45,11 +47,15 @@ function makeMockDevice(hasF16 = false): MockDeviceCapture {
   const writeCalls: MockDeviceCapture['writeCalls'] = [];
   const drawCalls: MockDeviceCapture['drawCalls'] = [];
   const viewports: MockDeviceCapture['viewports'] = [];
+  const standaloneViewports: MockDeviceCapture['standaloneViewports'] = [];
+  const standaloneDescs: GPURenderPassDescriptor[] = [];
   const capture: MockDeviceCapture = {
     device: null as unknown as GPUDevice,
     writeCalls,
     drawCalls,
     viewports,
+    standaloneViewports,
+    standaloneDescs,
     standalonePasses: 0,
     destroyedBuffers: 0,
   };
@@ -135,9 +141,14 @@ function makeFrameCtx(
   } as unknown as GPURenderPassEncoder;
 
   const encoder = {
-    beginRenderPass() {
+    beginRenderPass(desc: GPURenderPassDescriptor) {
       capture.standalonePasses++;
+      capture.standaloneDescs.push(desc);
       return {
+        setViewport(x: number, y: number, w: number, h: number) {
+          capture.standaloneViewports.push([x, y, w, h]);
+        },
+        setScissorRect() {},
         setPipeline() {},
         setBindGroup() {},
         draw(v: number, i = 1) {
@@ -263,6 +274,7 @@ describe('CanyonSwiftsPass (?flags=canyon-swifts, order 376)', () => {
       scratchA,
       countingCliff,
     );
+    expect(warm).toBe(first);
     expect(warm.cacheHit).toBe(true);
     expect(warm.visibleCount).toBe(first.visibleCount);
     expect(probes).toBe(probesBeforeWarm);
@@ -284,6 +296,22 @@ describe('CanyonSwiftsPass (?flags=canyon-swifts, order 376)', () => {
     ).toEqual(
       Array.from(scratchB.packed.subarray(0, second.visibleCount * CANYON_SWIFTS_INSTANCE_FLOATS)),
     );
+
+    // Changing scalar ring properties invalidates both ground and cell caches cleanly with zero string allocs.
+    const nextSeedRing: RingSpec = { ...karstRing, seed: karstRing.seed + 1n };
+    const nextRes = packCanyonSwiftsInto(
+      nextSeedRing,
+      1200,
+      0,
+      48,
+      'high',
+      true,
+      scratchA,
+      countingCliff,
+    );
+    expect(nextRes).toBe(first);
+    expect(nextRes.cacheHit).toBe(false);
+    expect(probes).toBeGreaterThan(probesBeforeWarm);
 
     // Low quality tier strictly caps visible instances at CANYON_SWIFTS_CAPS.low.
     const lowRes = packCanyonSwiftsInto(
@@ -460,15 +488,51 @@ describe('CanyonSwiftsPass (?flags=canyon-swifts, order 376)', () => {
     expect(capture.drawCalls[0]).toEqual({ v: 6, i: pass.stats.lastVisibleCount, coalesced: true });
     expect(capture.standalonePasses).toBe(0);
 
-    // Standalone fallback when sharedColorPass is absent
+    // Standalone fallback when sharedColorPass is absent applies HiFi-TAA viewport and reuses #passDesc.
     pass.encode(
       makeFrameCtx(capture, ring, {
+        width: 1280,
+        height: 720,
+        internalWidth: 640,
+        internalHeight: 360,
         sharedColorPass: false,
         timeS: 44.2,
       }),
     );
     expect(pass.stats.lastCoalesced).toBe(false);
     expect(capture.standalonePasses).toBe(1);
+    expect(capture.standaloneViewports[0]).toEqual([0, 0, 640, 360]);
+
+    pass.encode(
+      makeFrameCtx(capture, ring, {
+        width: 1280,
+        height: 720,
+        internalWidth: 640,
+        internalHeight: 360,
+        sharedColorPass: false,
+        timeS: 44.4,
+      }),
+    );
+    expect(capture.standalonePasses).toBe(2);
+    expect(capture.standaloneDescs[0]).toBe(capture.standaloneDescs[1]);
+
+    // Missing ctx.frameUniforms skips safely without allocating bind groups or drawing.
+    const missingFuCtx = makeFrameCtx(capture, ring, { sharedColorPass: false });
+    (missingFuCtx as { frameUniforms?: unknown }).frameUniforms = undefined;
+    pass.encode(missingFuCtx);
+    expect(pass.stats.lastSkippedReason).toBe('inactive');
+    expect(capture.standalonePasses).toBe(2);
+
+    // Coalesced sharedColorPass succeeds without standalone colorView/depthView/encoder.
+    const coalescedOnlyCtx = makeFrameCtx(capture, ring, { sharedColorPass: true, hasDepth: true });
+    (
+      coalescedOnlyCtx as { colorView?: unknown; depthView?: unknown; encoder?: unknown }
+    ).colorView = undefined;
+    (coalescedOnlyCtx as { depthView?: unknown }).depthView = undefined;
+    (coalescedOnlyCtx as { encoder?: unknown }).encoder = undefined;
+    pass.encode(coalescedOnlyCtx);
+    expect(pass.stats.lastCoalesced).toBe(true);
+    expect(pass.stats.lastDrawCalls).toBe(1);
 
     // Exact reducedMotion freeze writes CANYON_SWIFTS_FROZEN_TIME_S regardless of ctx.timeS
     pass.setReducedMotion(true);
