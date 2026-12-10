@@ -145,6 +145,7 @@ function makeFakeContext(opts: {
   const sharedDraws: [number, number][] = [];
   const sharedViewports: [number, number, number, number][] = [];
   const standaloneDraws: [number, number][] = [];
+  const standaloneViewports: [number, number, number, number][] = [];
 
   const sharedEncoder = {
     setViewport: vi.fn((x: number, y: number, w: number, h: number) => {
@@ -159,7 +160,9 @@ function makeFakeContext(opts: {
   };
 
   const standalonePass = {
-    setViewport: vi.fn(),
+    setViewport: vi.fn((x: number, y: number, w: number, h: number) => {
+      standaloneViewports.push([x, y, w, h]);
+    }),
     setScissorRect: vi.fn(),
     setPipeline: vi.fn(),
     setBindGroup: vi.fn(),
@@ -218,7 +221,14 @@ function makeFakeContext(opts: {
         : undefined,
   } as HifiFrameContext;
 
-  return { ctx: ctx as FrameContext, sharedDraws, sharedViewports, standaloneDraws };
+  return {
+    ctx: ctx as FrameContext,
+    sharedDraws,
+    sharedViewports,
+    standaloneDraws,
+    standaloneViewports,
+    standalonePass,
+  };
 }
 
 describe('DuneSaltationPass', () => {
@@ -651,13 +661,62 @@ describe('DuneSaltationPass', () => {
     const standalone = makeFakeContext({
       width: 1280,
       height: 720,
+      internalWidth: 640,
+      internalHeight: 360,
       sharedDepth: false,
       sharedReadOnlyDepth: false,
     });
     pass.encode(standalone.ctx);
     expect(pass.lastCoalesced).toBe(false);
     expect(pass.lastDrawCalls).toBe(1);
+    expect(standalone.standaloneViewports).toEqual([[0, 0, 640, 360]]);
+    expect(standalone.standalonePass.setScissorRect).toHaveBeenCalledWith(0, 0, 640, 360);
     expect(standalone.standaloneDraws).toEqual([[6, pass.lastStreamerCount]]);
+
+    // Full [0, 1) PRNG spread across streamer attributes (guards against 256x shift collapse, #3037).
+    const spreadScratch = createDuneSaltationScratch();
+    const spreadOut = makePackOut();
+    packDuneSaltationInto(
+      spreadScratch,
+      makeDesertRing(),
+      makeView({ ts0: 120, s: 16, u: 0, h: 62 }),
+      8.0,
+      1280,
+      720,
+      true,
+      false,
+      'high',
+      desertErgSampler,
+      { sunDir: [0.85, 0.2, 0.48], sunVisible: 1.0, skyLight: 0.9 },
+      spreadOut,
+    );
+    expect(spreadOut.streamerCount).toBeGreaterThanOrEqual(24);
+    let minH = Number.POSITIVE_INFINITY;
+    let maxH = Number.NEGATIVE_INFINITY;
+    let minWarmth = Number.POSITIVE_INFINITY;
+    let maxWarmth = Number.NEGATIVE_INFINITY;
+    let minSpeed = Number.POSITIVE_INFINITY;
+    let maxSpeed = Number.NEGATIVE_INFINITY;
+    let minPhase = Number.POSITIVE_INFINITY;
+    let maxPhase = Number.NEGATIVE_INFINITY;
+    for (let i = 0; i < spreadOut.streamerCount; i++) {
+      const s = spreadScratch.streamers[i];
+      if (!s) continue;
+      if (s.heightM < minH) minH = s.heightM;
+      if (s.heightM > maxH) maxH = s.heightM;
+      if (s.warmth < minWarmth) minWarmth = s.warmth;
+      if (s.warmth > maxWarmth) maxWarmth = s.warmth;
+      if (s.speedScale < minSpeed) minSpeed = s.speedScale;
+      if (s.speedScale > maxSpeed) maxSpeed = s.speedScale;
+      if (s.phase01 < minPhase) minPhase = s.phase01;
+      if (s.phase01 > maxPhase) maxPhase = s.phase01;
+    }
+    expect(maxH - minH).toBeGreaterThan(4.5);
+    expect(maxH).toBeGreaterThan(8.5);
+    expect(maxWarmth - minWarmth).toBeGreaterThan(0.45);
+    expect(maxWarmth).toBeGreaterThan(0.85);
+    expect(maxSpeed - minSpeed).toBeGreaterThan(0.4);
+    expect(maxPhase - minPhase).toBeGreaterThan(0.7);
 
     const slow = makeFakeDevice({ delayMs: 25 });
     const pending = pass.init(slow.device, makeDesertRing());

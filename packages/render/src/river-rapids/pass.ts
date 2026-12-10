@@ -472,6 +472,13 @@ export class RiverRapidsPass implements RenderPass {
       this.#colorAttachment.view = ctx.colorView;
       this.#depthAttachment.view = ctx.depthView;
       pass = ctx.encoder.beginRenderPass(this.#passDesc);
+      applySharedColorViewport(
+        pass,
+        ctx.targets?.internalWidth,
+        ctx.targets?.internalHeight,
+        ctx.width,
+        ctx.height,
+      );
       pass.setPipeline(pipeline);
       pass.setBindGroup(0, this.#bindGroup);
       pass.draw(RIVER_RAPIDS_VERTS_PER_INSTANCE, packed.visibleCount, 0, 0);
@@ -525,6 +532,8 @@ export class RiverRapidsPass implements RenderPass {
     this.#instanceBuffer = null;
     this.#bindGroup = null;
     this.#boundFrameBuffer = null;
+    this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+    this.#depthAttachment.view = undefined as unknown as GPUTextureView;
     this.#pipeline = null;
     this.#layout = null;
   }
