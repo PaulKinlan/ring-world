@@ -16,13 +16,16 @@ import {
   computeThermalCenteringHint,
   computeTotalEnergyClimbMps,
   formatCenteringLabel,
+  formatCraftEnvelopeRegimeBadge,
   formatFlightRegimeLabel,
   formatSoaringSpeed,
   formatSoaringTelemetrySnapshot,
   formatSoaringVario,
   formatXcDistanceKm,
+  parseCraftEnvelopeEventDetail,
   resolveSoaringOneillBandPairs,
   resolveSoaringOneillStrip,
+  SOARING_CRAFT_ENVELOPE_EVENT,
   SOARING_CYLINDER_CEILING_FRAC,
   shouldHandleSoaringHudEscape,
   shouldToggleSoaringHud,
@@ -409,5 +412,94 @@ describe('soaring-hud (?flags=soaring-hud)', () => {
     );
     expect(SOARING_HUD_CSS).toContain('bottom: 198px;');
     ctrl.stop();
+  });
+
+  it('tracks passive arcward:craft-flight-envelope signals with doc->win dedup, ring-swap clear & stop teardown', () => {
+    expect(parseCraftEnvelopeEventDetail(null)).toBeNull();
+    expect(parseCraftEnvelopeEventDetail({ regime: 'unknown' })).toBeNull();
+
+    const orbitalSig = parseCraftEnvelopeEventDetail({
+      regime: 'orbital-handoff',
+      aeroAuthority: 0,
+      rcsAuthority: 1,
+      orbitalHandoffReady: true,
+      ceilingExceeded: false,
+      overOptionBWindow: false,
+      landingSafe: true,
+      landingWarning: null,
+      lateralNudgeSM: 0,
+    });
+    expect(orbitalSig).not.toBeNull();
+    if (!orbitalSig) throw new Error('expected orbital signal');
+    const orbitalBadge = formatCraftEnvelopeRegimeBadge(orbitalSig);
+    expect(orbitalBadge.mode).toBe('orbital');
+    expect(orbitalBadge.label).toBe('Orbital Handoff Ready');
+
+    const glassSig = parseCraftEnvelopeEventDetail({
+      regime: 'surface-aero',
+      aeroAuthority: 0.9,
+      rcsAuthority: 0.1,
+      orbitalHandoffReady: false,
+      ceilingExceeded: false,
+      overOptionBWindow: true,
+      landingSafe: false,
+      landingWarning: "Over O'Neill Option B glass bay — shift 1400 m spinward to Land Strip.",
+      lateralNudgeSM: 1400,
+    });
+    expect(glassSig).not.toBeNull();
+    if (!glassSig) throw new Error('expected glass signal');
+    expect(formatCraftEnvelopeRegimeBadge(glassSig).mode).toBe('warn');
+    expect(formatCraftEnvelopeRegimeBadge(glassSig).label).toBe('Glass Bay Warning');
+
+    const ceilingSig = parseCraftEnvelopeEventDetail({
+      regime: 'oneill-axial-lowg',
+      aeroAuthority: 0.2,
+      rcsAuthority: 0.8,
+      orbitalHandoffReady: false,
+      ceilingExceeded: true,
+      overOptionBWindow: false,
+      landingSafe: false,
+      landingWarning: "Above O'Neill 0.85 R interior flight ceiling.",
+      lateralNudgeSM: 0,
+    });
+    expect(ceilingSig).not.toBeNull();
+    if (!ceilingSig) throw new Error('expected ceiling signal');
+    expect(formatCraftEnvelopeRegimeBadge(ceilingSig).label).toBe('0.85 R Ceiling');
+
+    // Live passive doc -> win deduplication + ring swap reset + stop() teardown
+    const spec = ringSpecFromName('amber-hollow', { ringClass: 'bishop' }).spec;
+    let onRing: (() => void) | undefined;
+    const fakeApp = {
+      spec,
+      readLiveView: () => ({ pos: { ts0: 0, s: 0, u: 0, h: 120 }, look: [0, 0] }),
+      sim: { on: () => () => {} },
+      onRingChange: (fn: () => void) => {
+        onRing = fn;
+        return () => {
+          onRing = undefined;
+        };
+      },
+    } as unknown as Parameters<typeof attachSoaringHud>[0];
+    const doc = new EventTarget() as unknown as Document;
+    const win = new EventTarget() as unknown as Window;
+
+    const ctrl = attachSoaringHud(fakeApp, { doc, win, sampleMs: 0, mountHud: false });
+    expect(ctrl.getCraftEnvelope()).toBeNull();
+
+    const sharedEvent = new CustomEvent(SOARING_CRAFT_ENVELOPE_EVENT, { detail: orbitalSig });
+    doc.dispatchEvent(sharedEvent);
+    win.dispatchEvent(sharedEvent); // Deduplicated cleanly via WeakSet<Event>
+    expect(ctrl.getCraftEnvelope()?.orbitalHandoffReady).toBe(true);
+
+    onRing?.();
+    expect(ctrl.getCraftEnvelope()).toBeNull();
+
+    win.dispatchEvent(new CustomEvent(SOARING_CRAFT_ENVELOPE_EVENT, { detail: glassSig }));
+    expect(ctrl.getCraftEnvelope()?.overOptionBWindow).toBe(true);
+
+    ctrl.stop();
+    expect(ctrl.getCraftEnvelope()).toBeNull();
+    doc.dispatchEvent(new CustomEvent(SOARING_CRAFT_ENVELOPE_EVENT, { detail: orbitalSig }));
+    expect(ctrl.getCraftEnvelope()).toBeNull();
   });
 });

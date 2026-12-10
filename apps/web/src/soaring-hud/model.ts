@@ -738,3 +738,134 @@ export function shouldHandleSoaringHudEscape(ev: GuardKeyLike, doc?: GuardDocLik
   if (isSoaringCleanViewActive(doc) || hasSoaringBlockingModal(doc)) return false;
   return true;
 }
+
+/** Passive event name emitted by `?flags=craft` flight-envelope bridge (`#3410`). */
+export const SOARING_CRAFT_ENVELOPE_EVENT = 'arcward:craft-flight-envelope';
+
+export type SoaringCraftRegime =
+  | 'surface-aero'
+  | 'stratosphere-blend'
+  | 'exosphere-rcs'
+  | 'orbital-handoff'
+  | 'oneill-axial-lowg';
+
+export interface SoaringCraftEnvelopeSignal {
+  readonly regime: SoaringCraftRegime;
+  readonly aeroAuthority: number;
+  readonly rcsAuthority: number;
+  readonly orbitalHandoffReady: boolean;
+  readonly ceilingExceeded: boolean;
+  readonly overOptionBWindow: boolean;
+  readonly landingSafe: boolean;
+  readonly landingWarning: string | null;
+  readonly lateralNudgeSM: number;
+}
+
+export interface SoaringCraftEnvelopeBadge {
+  readonly mode: 'aero' | 'blend' | 'rcs' | 'orbital' | 'warn';
+  readonly label: string;
+  readonly detail: string;
+}
+
+function isValidCraftRegime(raw: unknown): raw is SoaringCraftRegime {
+  return (
+    raw === 'surface-aero' ||
+    raw === 'stratosphere-blend' ||
+    raw === 'exosphere-rcs' ||
+    raw === 'orbital-handoff' ||
+    raw === 'oneill-axial-lowg'
+  );
+}
+
+/** Pure sanitizer for passive `arcward:craft-flight-envelope` CustomEvent details. */
+export function parseCraftEnvelopeEventDetail(raw: unknown): SoaringCraftEnvelopeSignal | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const r = raw as Record<string, unknown>;
+  if (!isValidCraftRegime(r.regime)) return null;
+  const aeroAuthority = clamp(typeof r.aeroAuthority === 'number' ? r.aeroAuthority : 1, 0, 1);
+  const rcsAuthority = clamp(
+    typeof r.rcsAuthority === 'number' ? r.rcsAuthority : 1 - aeroAuthority,
+    0,
+    1,
+  );
+  const lateralNudgeSM =
+    typeof r.lateralNudgeSM === 'number' && Number.isFinite(r.lateralNudgeSM)
+      ? r.lateralNudgeSM
+      : 0;
+  const landingWarning =
+    typeof r.landingWarning === 'string' && r.landingWarning.trim().length > 0
+      ? r.landingWarning.trim()
+      : null;
+  return {
+    regime: r.regime,
+    aeroAuthority,
+    rcsAuthority,
+    orbitalHandoffReady: Boolean(r.orbitalHandoffReady),
+    ceilingExceeded: Boolean(r.ceilingExceeded),
+    overOptionBWindow: Boolean(r.overOptionBWindow),
+    landingSafe: r.landingSafe !== false,
+    landingWarning,
+    lateralNudgeSM,
+  };
+}
+
+/** Formats live Aero / Blend / RCS / Orbital Handoff / Option B Warning telemetry for the HUD card. */
+export function formatCraftEnvelopeRegimeBadge(
+  signal: SoaringCraftEnvelopeSignal,
+): SoaringCraftEnvelopeBadge {
+  const aeroPct = Math.round(clamp(signal.aeroAuthority, 0, 1) * 100);
+  const rcsPct = Math.round(clamp(signal.rcsAuthority, 0, 1) * 100);
+
+  if (signal.ceilingExceeded) {
+    return {
+      mode: 'warn',
+      label: '0.85 R Ceiling',
+      detail: signal.landingWarning ?? "Descend below O'Neill 0.85 R ceiling",
+    };
+  }
+  if (signal.overOptionBWindow && !signal.landingSafe) {
+    const dir = signal.lateralNudgeSM >= 0 ? 'spinward' : 'anti-spinward';
+    const fallbackTip =
+      Math.abs(signal.lateralNudgeSM) > 1
+        ? `Shift ${Math.round(Math.abs(signal.lateralNudgeSM))} m ${dir} to Land Strip`
+        : 'Shift to Option B Land Strip';
+    return {
+      mode: 'warn',
+      label: 'Glass Bay Warning',
+      detail: signal.landingWarning ?? fallbackTip,
+    };
+  }
+  if (signal.orbitalHandoffReady || signal.regime === 'orbital-handoff') {
+    return {
+      mode: 'orbital',
+      label: 'Orbital Handoff Ready',
+      detail: `RCS ${rcsPct}% · M6 System Space`,
+    };
+  }
+  if (signal.regime === 'exosphere-rcs') {
+    return {
+      mode: 'rcs',
+      label: 'RCS Exosphere',
+      detail: `Aero ${aeroPct}% · RCS ${rcsPct}%`,
+    };
+  }
+  if (signal.regime === 'stratosphere-blend') {
+    return {
+      mode: 'blend',
+      label: 'Aero/RCS Blend',
+      detail: `Aero ${aeroPct}% · RCS ${rcsPct}%`,
+    };
+  }
+  if (signal.regime === 'oneill-axial-lowg') {
+    return {
+      mode: 'orbital',
+      label: 'Axial Low-G',
+      detail: `Aero ${aeroPct}% · RCS ${rcsPct}%`,
+    };
+  }
+  return {
+    mode: 'aero',
+    label: 'Aero Lift',
+    detail: `Aero ${aeroPct}% · RCS ${rcsPct}%`,
+  };
+}
