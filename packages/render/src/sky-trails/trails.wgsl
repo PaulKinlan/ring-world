@@ -1,9 +1,11 @@
 // High-altitude orbital cargo contrails & stratospheric glider vapor arcs (`?flags=sky-trails`, order 348).
-// Prepended with FRAME_UNIFORMS_WGSL + CYLINDER_MATH_WGSL in pass.ts. Uses deltaPosS-backed
-// coordinates + cylinderCamRelPos + reversed-Z depthTex occlusion and zero depthStencilAttachment.
+// Prepended with `stf16`/`stvec3` aliases + FRAME_UNIFORMS_WGSL + CYLINDER_MATH_WGSL in pass.ts.
+// Uses deltaPosS-backed coordinates + cylinderCamRelPos + reversed-Z depthTex occlusion (or HW ro-depth),
+// shared sunDir/sunColor Mie forward-scatter, hue-preserving HDR cap, polynomial math, and zero derivatives.
 
 const ST_PI: f32 = 3.141592653589793;
 const ST_TWO_PI: f32 = 6.283185307179586;
+const ST_HDR_CAP: f32 = 2.4;
 
 override ST_HW_DEPTH: bool = false;
 
@@ -36,6 +38,14 @@ struct VOut {
   @location(1) color: vec3<f32>,
   @location(2) @interpolate(flat) kind: f32,
 };
+
+fn stClampHdr(rgb: vec3<f32>) -> stvec3 {
+  // Pre-cast clamp to [0, 64] guarantees finite f16 arithmetic even under extreme radiance.
+  let finite = clamp(max(rgb, vec3<f32>(0.0)), vec3<f32>(0.0), vec3<f32>(64.0));
+  let peak = max(finite.x, max(finite.y, finite.z));
+  let scaled = select(finite, finite * (ST_HDR_CAP / max(peak, 1e-5)), peak > ST_HDR_CAP);
+  return stvec3(stf16(scaled.x), stf16(scaled.y), stf16(scaled.z));
+}
 
 fn stPalette(kindId: f32, axialFrac: f32) -> vec3<f32> {
   if (kindId < 0.5) {
@@ -153,9 +163,25 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
   );
   let pulse = select(0.86 + 0.14 * sin(phase), 0.90, reducedMotion);
 
+  // Shared sunlight & polynomial Mie forward-scatter (bounded at solar opposition).
+  let rayDir = -toCam;
+  let sunDir = safeNorm3(frame.sunDir.xyz, vec3<f32>(0.0, 0.0, 1.0));
+  let sunVis = clamp(frame.sunDir.w, 0.0, 1.0);
+  let fwd = max(dot(rayDir, sunDir), 0.0);
+  let fwd2 = fwd * fwd;
+  let fwd4 = fwd2 * fwd2;
+  let sunBoost = 1.0 + sunVis * (0.28 + 0.45 * fwd4);
+  let sunRad = clamp(max(frame.sunColor.rgb, vec3<f32>(0.0)), vec3<f32>(0.0), vec3<f32>(4.0));
+  let sunPeak = max(max(sunRad.x, max(sunRad.y, sunRad.z)), 1e-4);
+  let sunTint = mix(vec3<f32>(1.0), sunRad / sunPeak, 0.35 * sunVis);
+
+  let rawColor =
+    stPalette(n.attrs.x, vCoord) * st.tint.rgb * sunTint * (intensity * pulse * n.attrs.w * sunBoost);
+  let cappedColor = stClampHdr(rawColor);
+
   out.pos = clip;
   out.uv = vec2<f32>(uCoord, vCoord);
-  out.color = stPalette(n.attrs.x, vCoord) * st.tint.rgb * (intensity * pulse * n.attrs.w);
+  out.color = vec3<f32>(f32(cappedColor.x), f32(cappedColor.y), f32(cappedColor.z));
   out.kind = n.attrs.x;
   return out;
 }
@@ -195,5 +221,9 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     crossProfile = (1.0 - u2) * (1.0 - u2);
   }
 
-  return vec4<f32>(in.color * (crossProfile * axialFade * 0.88), 0.0);
+  let weight = stf16(clamp(crossProfile * axialFade * 0.88, 0.0, 4.0));
+  let baseRgb = stClampHdr(in.color);
+  let emissive = baseRgb * weight;
+  let clamped = stClampHdr(vec3<f32>(f32(emissive.x), f32(emissive.y), f32(emissive.z)));
+  return vec4<f32>(f32(clamped.x), f32(clamped.y), f32(clamped.z), 0.0);
 }

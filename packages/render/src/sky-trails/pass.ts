@@ -27,6 +27,7 @@ import {
   SKY_TRAIL_UNIFORM_FLOATS,
   SKY_TRAIL_VERTICES_PER_INSTANCE,
   SKY_TRAILS_FLAG,
+  SKY_TRAILS_HDR_CAP,
   SKY_TRAILS_PASS_ORDER,
   type SkyTrailNodeInput,
   type SkyTrailSkipReason,
@@ -59,9 +60,27 @@ function safeDestroy(resource: { destroy(): void } | null | undefined): void {
 }
 
 export const flag = SKY_TRAILS_FLAG;
-export { SKY_TRAILS_PASS_ORDER };
+export { SKY_TRAILS_HDR_CAP, SKY_TRAILS_PASS_ORDER };
 
-export const SKY_TRAILS_SHADER_WGSL = `${FRAME_UNIFORMS_WGSL}\n${CYLINDER_MATH_WGSL}\n${trailsBodyWgsl}`;
+export function deviceHasShaderF16(device: GPUDevice | null | undefined): boolean {
+  const features = device?.features;
+  return Boolean(features && typeof features.has === 'function' && features.has('shader-f16'));
+}
+
+export function buildSkyTrailsShaderWgsl(useF16: boolean): string {
+  const header = useF16
+    ? 'enable f16;\nalias stf16 = f16;\nalias stvec3 = vec3<f16>;\n'
+    : 'alias stf16 = f32;\nalias stvec3 = vec3<f32>;\n';
+  return `${header}${FRAME_UNIFORMS_WGSL}\n${CYLINDER_MATH_WGSL}\n${trailsBodyWgsl}`;
+}
+
+export const SKY_TRAILS_SHADER_WGSL = buildSkyTrailsShaderWgsl(false);
+export const SKY_TRAILS_SHADER_F16_WGSL = buildSkyTrailsShaderWgsl(true);
+
+export interface SkyTrailsPassOptions {
+  readonly active?: boolean;
+  readonly reducedMotion?: boolean;
+}
 
 export type SkyTrailsPassSkipReason =
   | SkyTrailSkipReason
@@ -87,6 +106,7 @@ export class SkyTrailsPass implements RenderPass {
 
   #active = true;
   #reducedMotion = false;
+  #usingF16 = false;
   #nodes: readonly SkyTrailNodeInput[] = [];
 
   readonly #uniforms = new Float32Array(SKY_TRAIL_UNIFORM_FLOATS);
@@ -101,9 +121,16 @@ export class SkyTrailsPass implements RenderPass {
   lastInstanceCount = 0;
   lastCoalesced = false;
   lastActive = false;
+  lastUsedF16 = false;
   lastSkipReason: SkyTrailsPassSkipReason = 'uninitialized';
 
-  constructor() {
+  constructor(options: SkyTrailsPassOptions = {}) {
+    if (options.active !== undefined) {
+      this.#active = Boolean(options.active);
+    }
+    if (options.reducedMotion !== undefined) {
+      this.#reducedMotion = Boolean(options.reducedMotion);
+    }
     this.#passDesc = {
       label: 'sky-trails',
       colorAttachments: [this.#colorAttachment],
@@ -116,6 +143,10 @@ export class SkyTrailsPass implements RenderPass {
 
   get reducedMotion(): boolean {
     return this.#reducedMotion;
+  }
+
+  get usingF16(): boolean {
+    return this.#usingF16;
   }
 
   setActive(active: boolean): void {
@@ -134,10 +165,11 @@ export class SkyTrailsPass implements RenderPass {
     this.destroy();
     const token = ++this.#initToken;
     this.#ring = ring;
+    const useF16 = deviceHasShaderF16(device);
 
     const module = device.createShaderModule({
-      label: 'sky-trails',
-      code: SKY_TRAILS_SHADER_WGSL,
+      label: useF16 ? 'sky-trails-f16' : 'sky-trails',
+      code: buildSkyTrailsShaderWgsl(useF16),
     });
     const layout = device.createBindGroupLayout({
       label: 'sky-trails',
@@ -212,6 +244,7 @@ export class SkyTrailsPass implements RenderPass {
     this.#storageBuffer = storageBuffer;
     this.#pipeline = depthless;
     this.#readOnlyDepthPipeline = readOnlyDepth;
+    this.#usingF16 = useF16;
   }
 
   setRing(ring: RingSpec): void {
@@ -222,6 +255,7 @@ export class SkyTrailsPass implements RenderPass {
     this.lastInstanceCount = 0;
     this.lastCoalesced = false;
     this.lastActive = false;
+    this.lastUsedF16 = false;
 
     const device = this.#device;
     const pipeline = this.#pipeline;
@@ -322,6 +356,7 @@ export class SkyTrailsPass implements RenderPass {
       this.lastInstanceCount = packed.instances;
       this.lastCoalesced = true;
       this.lastActive = true;
+      this.lastUsedF16 = this.#usingF16;
       this.lastSkipReason = 'ok';
       return;
     }
@@ -343,6 +378,7 @@ export class SkyTrailsPass implements RenderPass {
     }
     this.lastInstanceCount = packed.instances;
     this.lastActive = true;
+    this.lastUsedF16 = this.#usingF16;
     this.lastSkipReason = 'ok';
   }
 
@@ -360,14 +396,20 @@ export class SkyTrailsPass implements RenderPass {
     this.#boundDepthView = null;
     this.#colorAttachment.view = undefined as unknown as GPUTextureView;
     this.#device = null;
+    this.#usingF16 = false;
     this.lastInstanceCount = 0;
     this.lastCoalesced = false;
     this.lastActive = false;
+    this.lastUsedF16 = false;
     this.lastSkipReason = 'uninitialized';
     safeDestroy(uniformBuffer);
     safeDestroy(storageBuffer);
   }
 }
 
-const createSkyTrailsPass: RenderPassFactory = () => new SkyTrailsPass();
-export default createSkyTrailsPass;
+export function createSkyTrailsPass(options?: SkyTrailsPassOptions): SkyTrailsPass {
+  return new SkyTrailsPass(options);
+}
+
+const createDefaultSkyTrailsPass: RenderPassFactory = createSkyTrailsPass;
+export default createDefaultSkyTrailsPass;
