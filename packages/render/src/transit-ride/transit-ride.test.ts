@@ -359,14 +359,14 @@ describe('render-transit-ride CPU packing and pass lifecycle', () => {
     const hashCall = TRANSIT_RIDE_SHADER_WGSL.indexOf('trHash1(sectorId)');
     expect(sectorGate).toBeGreaterThan(-1);
     expect(hashCall).toBeGreaterThan(sectorGate);
-    expect(TRANSIT_RIDE_SHADER_WGSL).toContain('if (periphMask > 0.01 && r > 0.55)');
+    expect(TRANSIT_RIDE_SHADER_WGSL).toContain('if (r2 > 0.3025)');
     expect(TRANSIT_RIDE_SHADER_WGSL).toContain('if (sceneDepth < 0.015)');
     expect(TRANSIT_RIDE_SHADER_WGSL).toContain('override TR_USE_SPEC: bool = false;');
     expect(TRANSIT_RIDE_SHADER_WGSL).toContain('override TR_IS_RIM: bool = false;');
     expect(TRANSIT_RIDE_SHADER_WGSL).toContain('override TR_HAS_STREAKS: bool = true;');
     expect(TRANSIT_RIDE_SHADER_WGSL).toContain('override TR_HAS_RIM_HALO: bool = true;');
     expect(TRANSIT_RIDE_SHADER_WGSL).toContain('override TR_HAS_FLICKER: bool = true;');
-    expect(TRANSIT_RIDE_SHADER_WGSL).toContain('fn trFastAtan2(');
+    expect(TRANSIT_RIDE_SHADER_WGSL).toContain('fn trFastAtan2Turns(');
     expect(TRANSIT_RIDE_SHADER_WGSL).toContain('screenScale: vec4<f32>');
     expect(TRANSIT_RIDE_SHADER_WGSL).toContain('bandCol: vec4<f32>');
     expect(TRANSIT_RIDE_SHADER_WGSL).toContain('rimTubeRgb: vec4<f32>');
@@ -475,11 +475,15 @@ describe('render-transit-ride CPU packing and pass lifecycle', () => {
     pass.destroy();
   });
 
-  it('compiles shader-f16 cleanly, packs v2 tube-rib/skylight/cylinder/reducedMotion uniforms, and guards missing frameUniforms', async () => {
+  it('opts into f16 only when device supports shader-f16, packs v2 tube-rib/skylight/cylinder/reducedMotion uniforms, applies 5-arg standalone viewport, and guards missing frameUniforms', async () => {
     expect(TRANSIT_RIDE_HDR_CAP).toBeLessThanOrEqual(0.42);
     expect(TRANSIT_RIDE_SHADER_WGSL).not.toContain('enable f16;');
-    expect(TRANSIT_RIDE_SHADER_F16_WGSL).toContain('enable f16;');
-    expect(buildTransitRideShaderWgsl(true)).toBe(TRANSIT_RIDE_SHADER_F16_WGSL);
+    expect(buildTransitRideShaderWgsl(false)).not.toContain('enable f16;');
+    const f16Wgsl = buildTransitRideShaderWgsl(true);
+    expect(f16Wgsl).toBe(TRANSIT_RIDE_SHADER_F16_WGSL);
+    expect(f16Wgsl).toContain('enable f16;');
+    expect(f16Wgsl).toContain('alias trf16 = f16;');
+    expect(f16Wgsl).toContain('trFastAtan2Turns');
     for (const wgsl of [TRANSIT_RIDE_SHADER_WGSL, TRANSIT_RIDE_SHADER_F16_WGSL]) {
       expect(wgsl).not.toMatch(/\bpow\s*\(/);
       expect(wgsl).not.toMatch(/\b(fwidth|dpdx|dpdy)\s*\(/);
@@ -497,16 +501,28 @@ describe('render-transit-ride CPU packing and pass lifecycle', () => {
     expect(raw.createShaderModule).toHaveBeenCalledWith(
       expect.objectContaining({ label: 'transit-ride.f16' }),
     );
+    const shaderCode = (
+      (raw.createShaderModule.mock.calls as unknown[][])[0]?.[0] as { code?: string } | undefined
+    )?.code;
+    expect(shaderCode).toContain('enable f16;');
+    const layoutEntries = (
+      (raw.createBindGroupLayout.mock.calls as unknown[][])[0]?.[0] as
+        | { entries?: Array<{ binding: number; visibility: number }> }
+        | undefined
+    )?.entries;
+    expect(layoutEntries?.[1]?.visibility).toBe(3); // VERTEX | FRAGMENT for hoisted p
 
-    const rp = {
-      setViewport: vi.fn(),
-      setScissorRect: vi.fn(),
+    const setViewport = vi.fn();
+    const setScissorRect = vi.fn();
+    const draw = vi.fn();
+    const beginRenderPass = vi.fn(() => ({
+      setViewport,
+      setScissorRect,
       setPipeline: vi.fn(),
       setBindGroup: vi.fn(),
-      draw: vi.fn(),
+      draw,
       end: vi.fn(),
-    };
-    const encoder = { beginRenderPass: vi.fn(() => rp) } as unknown as GPUCommandEncoder;
+    }));
     const cylRing = { ...debugRing(), ends: 'caps' as const, bands: 6 };
     const baseCtx = {
       frame: 1,
@@ -517,20 +533,24 @@ describe('render-transit-ride CPU packing and pass lifecycle', () => {
       ring: cylRing,
       view: { ts0: 0, s: 0, u: 0, h: 10, yaw: 0, pitch: 0, fovRad: 1 },
       flags: new Set([flag]),
-      encoder,
+      encoder: { beginRenderPass } as unknown as GPUCommandEncoder,
       colorView: { label: 'swap' } as unknown as GPUTextureView,
       depthView: { label: 'depth' } as unknown as GPUTextureView,
       frameUniforms: {} as GPUBuffer,
+      targets: { internalWidth: 1280, internalHeight: 720 },
     } as unknown as HifiFrameContext;
 
     pass.setRideTelemetry(sampleRide({ isRimExpress: false }));
 
-    // Missing frameUniforms returns cleanly with 0 draws.
-    pass.encode({ ...baseCtx, frameUniforms: undefined } as unknown as HifiFrameContext);
+    // Missing frameUniforms skips cleanly.
+    pass.encode({
+      ...baseCtx,
+      frameUniforms: undefined as unknown as GPUBuffer,
+    } as HifiFrameContext);
     expect(pass.lastActive).toBe(false);
-    expect(rp.draw).not.toHaveBeenCalled();
+    expect(beginRenderPass).not.toHaveBeenCalled();
 
-    // Under-floor tube on O'Neill cylinder enables skylightGain (u[23]), isCylinder (u[27]), ribGain (u[31]), and live animTimeS (u[35]).
+    // Under-floor tube on O'Neill cylinder enables skylightGain (u[23]), isCylinder (u[27]), ribGain (u[31]), live animTimeS (u[35]), and 5-arg standalone viewport.
     let lastUpload: Float32Array | null = null;
     raw.queue.writeBuffer.mockImplementation((_b: unknown, _o: unknown, data: Float32Array) => {
       lastUpload = new Float32Array(data);
@@ -538,6 +558,9 @@ describe('render-transit-ride CPU packing and pass lifecycle', () => {
     pass.encode(baseCtx);
     expect(pass.lastActive).toBe(true);
     expect(pass.usingF16).toBe(true);
+    expect(beginRenderPass).toHaveBeenCalledTimes(1);
+    expect(setViewport).toHaveBeenCalledWith(0, 0, 1280, 720, 0, 1);
+    expect(setScissorRect).toHaveBeenCalledWith(0, 0, 1280, 720);
     expect(lastUpload?.[23]).toBeGreaterThan(0.1);
     expect(lastUpload?.[27]).toBe(1);
     expect(lastUpload?.[31]).toBeGreaterThan(0.1);

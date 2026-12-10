@@ -342,7 +342,10 @@ describe('AtmospherePass non-finite guards and render-pass cleanup (#995)', () =
     expect(ATMOS_SHADER_WGSL).toContain('textureDimensions(depthTex, 0)');
     expect(ATMOS_SHADER_WGSL).toContain('1.0 / max(airThicknessM, 1e-6)');
     expect(ATMOS_SHADER_WGSL).toContain('wallDist / max(absDy, 1e-12)');
-    expect(ATMOS_SHADER_WGSL).toContain('atan2(phiY, select(1.0, phiX, phiValid))');
+    expect(ATMOS_SHADER_WGSL).toContain('atmosFastAtan2(phiY, select(1.0, phiX, phiValid))');
+    expect(ATMOS_SHADER_WGSL).toContain('override ATMOS_LIGHT_KIND: u32 = 3u;');
+    expect(ATMOS_SHADER_WGSL).toContain('atmosPlateEdgePoly(');
+    expect(ATMOS_SHADER_WGSL).toContain('atmosFarH(');
     expect(ATMOS_SHADER_WGSL).toContain('atmosFastLutUv(');
     expect(ATMOS_SHADER_WGSL).toContain('@location(0) raySun: vec4<f32>');
 
@@ -383,6 +386,42 @@ describe('AtmospherePass non-finite guards and render-pass cleanup (#995)', () =
     capturedCodes.length = 0;
     await pass.init(probeDevice(true), vacuumRing);
     expect(capturedCodes.some((c) => c.startsWith('enable f16;\n'))).toBe(true);
+
+    // Standalone beginRenderPass applies 5-arg viewport/scissor matching internal targets or ctx dims.
+    const viewports: Array<readonly number[]> = [];
+    const scissors: Array<readonly number[]> = [];
+    const vpEncoder = {
+      beginRenderPass: () => ({
+        setViewport: (...args: number[]) => viewports.push(args),
+        setScissorRect: (...args: number[]) => scissors.push(args),
+        setPipeline() {},
+        setBindGroup() {},
+        draw() {},
+        end() {},
+      }),
+      finish: () => ({}),
+    } as unknown as GPUCommandEncoder;
+    const vpDev = {
+      ...probeDevice(true),
+      createCommandEncoder: () => vpEncoder,
+    } as unknown as GPUDevice;
+    await pass.init(vpDev, baseRing);
+    pass.encode({
+      device: vpDev,
+      encoder: vpEncoder,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      width: 1920,
+      height: 1080,
+      quality: 'high',
+      ring: baseRing,
+      view: { ...emptyViewState(), h: 50_000 },
+      origin: { absS: 0, u: 0, h: 50_000 },
+      timeS: 0,
+    });
+    expect(viewports.at(-1)).toEqual([0, 0, 1920, 1080, 0, 1]);
+    expect(scissors.at(-1)).toEqual([0, 0, 1920, 1080]);
 
     pass.destroy();
   });

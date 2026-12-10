@@ -28,16 +28,18 @@ import {
 /** Feature flag gating transit visuals (`?flags=transit`, OFF by default). */
 export const flag = TRANSIT_RIDE_FLAG;
 
-/** Builds composed f32 or shader-f16 WGSL source for static inspection and WebGPU compilation. */
-export function buildTransitRideShaderWgsl(useF16: boolean): string {
-  const f16Header = useF16 ? 'enable f16;\n' : '';
-  const aliases = useF16
-    ? 'alias tr_f = f16;\nalias tr_v2 = vec2<f16>;\nalias tr_v3 = vec3<f16>;\n'
-    : 'alias tr_f = f32;\nalias tr_v2 = vec2<f32>;\nalias tr_v3 = vec3<f32>;\n';
-  return `${f16Header}${FRAME_UNIFORMS_WGSL}\n${aliases}${transitRideBodyWgsl}`;
+const TRANSIT_RIDE_F32_ALIASES = 'alias trf16 = f32;\nalias trvec3 = vec3<f32>;';
+const TRANSIT_RIDE_F16_ALIASES = 'alias trf16 = f16;\nalias trvec3 = vec3<f16>;';
+
+/** Builds the transit-ride WGSL source, opting into `enable f16;` only when `useF16` is true. */
+export function buildTransitRideShaderWgsl(useF16 = false): string {
+  const body = useF16
+    ? transitRideBodyWgsl.replace(TRANSIT_RIDE_F32_ALIASES, TRANSIT_RIDE_F16_ALIASES)
+    : transitRideBodyWgsl;
+  return `${useF16 ? 'enable f16;\n' : ''}${FRAME_UNIFORMS_WGSL}\n${body}`;
 }
 
-/** Full composed f32 WGSL source for static inspection and WebGPU pipeline compilation. */
+/** Pure-f32 composed WGSL source for static inspection and WebGPU pipeline compilation. */
 export const TRANSIT_RIDE_SHADER_WGSL = buildTransitRideShaderWgsl(false);
 
 /** Full composed shader-f16 WGSL source for Apple Metal 3 / f16-capable GPUs. */
@@ -142,16 +144,20 @@ export class TransitRidePass implements RenderPass {
     const gen = ++this.#initGen;
     this.#ring = ring;
 
-    const useF16 = Boolean(device.features?.has?.('shader-f16'));
+    const hasF16 = typeof device.features?.has === 'function' && device.features.has('shader-f16');
     const module = device.createShaderModule({
-      label: useF16 ? 'transit-ride.f16' : 'transit-ride',
-      code: useF16 ? TRANSIT_RIDE_SHADER_F16_WGSL : TRANSIT_RIDE_SHADER_WGSL,
+      label: hasF16 ? 'transit-ride.f16' : 'transit-ride',
+      code: buildTransitRideShaderWgsl(hasF16),
     });
     const layout = device.createBindGroupLayout({
       label: 'transit-ride',
       entries: [
         { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
-        { binding: 1, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+        {
+          binding: 1,
+          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+          buffer: { type: 'uniform' },
+        },
         { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } },
       ],
     });
@@ -195,7 +201,7 @@ export class TransitRidePass implements RenderPass {
     this.#paramsBuffer = paramsBuffer;
     this.#pipeline = pipes.depthless;
     this.#readOnlyDepthPipeline = pipes.readOnlyDepth;
-    this.usingF16 = useF16;
+    this.usingF16 = hasF16;
   }
 
   #warmSpecialized(device: GPUDevice, key: number, gen: number): void {
@@ -240,7 +246,9 @@ export class TransitRidePass implements RenderPass {
     const pipeline = this.#pipeline;
     const paramsBuffer = this.#paramsBuffer;
     const ring = ctx.ring ?? this.#ring;
-    if (!device || !pipeline || !paramsBuffer || !ring || !ctx.frameUniforms) return;
+    if (!device || !pipeline || !paramsBuffer || !ring || !ctx.frameUniforms || !ctx.depthView) {
+      return;
+    }
 
     const hifiCtx = ctx as HifiFrameContext;
     const targets = hifiCtx.targets;
@@ -350,6 +358,7 @@ export class TransitRidePass implements RenderPass {
       return;
     }
 
+    if (!ctx.colorView || !ctx.encoder) return;
     let rp: GPURenderPassEncoder | null = null;
     try {
       this.#colorAttachment.view = ctx.colorView;
