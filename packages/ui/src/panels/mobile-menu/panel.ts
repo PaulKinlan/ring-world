@@ -34,27 +34,10 @@ body:has(.aw-ui.aw-clean) .aw-ui.aw-phone dialog.aw-sheet,
 .aw-clean .aw-ui.aw-phone dialog.aw-sheet {
   display: none;
 }
-:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) .aw-ui.aw-phone dialog.aw-sheet,
-:where(body:has(.aw-toast.aw-show)) .aw-ui.aw-phone dialog.aw-sheet {
-  max-height: calc(100dvh - 196px);
-}
-:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden]))) .aw-ui.aw-phone dialog.aw-sheet,
-:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) .aw-ui.aw-phone dialog.aw-sheet {
-  max-height: calc(100dvh - 248px);
-}
-:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) .aw-ui.aw-phone dialog.aw-sheet {
-  max-height: calc(100dvh - 300px);
-}
-:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden]))) .aw-ui.aw-phone dialog.aw-sheet {
-  max-height: calc(100dvh - 220px);
-}
-:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) .aw-ui.aw-phone dialog.aw-sheet,
-:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-toast.aw-show)) .aw-ui.aw-phone dialog.aw-sheet {
-  max-height: calc(100dvh - 276px);
-}
-:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) .aw-ui.aw-phone dialog.aw-sheet {
-  max-height: calc(100dvh - 328px);
-}
+/* dialog.aw-sheet opens via showModal() in the top layer covering the full viewport
+   (height: 100dvh; max-height: 100dvh; from PHONE_CSS), so it must not shrink for
+   underlying canvas-layer toasts, audio-caption pills, or banner pills — doing so slices
+   196-328px off the bottom of the phone menu (leaving ~1px of body in 844x390 landscape). */
 .aw-ui.aw-phone .aw-menu-btn:focus-visible,
 .aw-ui.aw-phone .aw-sheet-close:focus-visible,
 .aw-ui.aw-phone .aw-sheet button:focus-visible,

@@ -289,7 +289,7 @@ describe('mobile-menu/panel (#1923)', () => {
     vi.unstubAllGlobals();
   });
 
-  it('includes zero-!important focus-visible, Clean View, HUD-yield, prefers-reduced-motion, and complete forced-colors CSS rules', () => {
+  it('includes zero-!important focus-visible, Clean View, full-100dvh modal sheet, prefers-reduced-motion, and complete forced-colors CSS rules', () => {
     expect(MOBILE_MENU_CSS).not.toContain('!important');
     expect(MOBILE_MENU_CSS).toContain(':focus-visible');
     expect(MOBILE_MENU_CSS).toContain('@media (prefers-reduced-motion: reduce)');
@@ -297,7 +297,13 @@ describe('mobile-menu/panel (#1923)', () => {
     expect(MOBILE_MENU_CSS).toContain('body.aw-clean .aw-panel.aw-p-mobile-menu');
     expect(MOBILE_MENU_CSS).toContain('body:has(.aw-ui.aw-clean) .aw-panel.aw-p-mobile-menu');
     expect(MOBILE_MENU_CSS).toContain('.aw-ui.aw-clean .aw-panel.aw-p-mobile-menu');
-    expect(MOBILE_MENU_CSS).toContain('calc(100dvh - 328px)');
+    // Top-layer modal `.aw-sheet` keeps full 100dvh height and never yields to underlying toasts/captions.
+    expect(MOBILE_MENU_CSS).toContain('height: 100dvh;');
+    expect(MOBILE_MENU_CSS).toContain('max-height: 100dvh;');
+    expect(MOBILE_MENU_CSS).not.toContain('calc(100dvh - 196px)');
+    expect(MOBILE_MENU_CSS).not.toContain('calc(100dvh - 248px)');
+    expect(MOBILE_MENU_CSS).not.toContain('calc(100dvh - 300px)');
+    expect(MOBILE_MENU_CSS).not.toContain('calc(100dvh - 328px)');
     expect(MOBILE_MENU_CSS).toContain('@media (forced-colors: active)');
     const fcBlock = MOBILE_MENU_CSS.slice(
       MOBILE_MENU_CSS.indexOf('@media (forced-colors: active)'),
