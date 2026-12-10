@@ -206,7 +206,7 @@ describe('RimLaunchPlumesPass WebGPU hardware verification', () => {
       });
       expect(occluded.litPixels).toBe(0);
 
-      // 4. Accessibility: `reducedMotion: true` yields exact 0-byte diff across +600 s.
+      // 4. Accessibility: `reducedMotion: true` yields exact 0-byte pixel diff & 0-byte upload across +600 s.
       const rmA = await renderFrameRgba16f(device, pass, atmoRing, {
         override: baseOverride,
         timeS: 10,
@@ -219,6 +219,8 @@ describe('RimLaunchPlumesPass WebGPU hardware verification', () => {
       });
       expect(rmA.litPixels).toBeGreaterThan(80);
       expect(countDiffPixels(rmA.data, rmB.data)).toBe(0);
+      expect(pass.lastUploadedBytes).toBe(0);
+      expect(pass.lastUsedF16).toBe(pass.usingF16);
 
       // 5. Real GPU encode+submit budget via `@arcward/perfkit` `measureBudget`.
       const colorTex = device.createTexture({
