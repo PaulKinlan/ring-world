@@ -102,6 +102,13 @@ fn vsMain(
   let forwardScatter = clamp((hg - 0.18) * 0.28, 0.0, 1.0) * params.anim.y;
 
   let gain = inst.style.x * inst.style.z;
+  if (gain <= 0.004) {
+    out.clipPos = vec4<f32>(0.0, 0.0, 2.0, 1.0);
+    out.uvPhaseVar = csvec4(csf16(0.0), csf16(0.0), csf16(0.0), csf16(0.0));
+    out.scatterInfo = csvec4(csf16(0.0), csf16(0.0), csf16(0.0), csf16(0.0));
+    return out;
+  }
+
   out.uvPhaseVar = csvec4(csf16(corner.x), csf16(yFrac), csf16(phase), csf16(inst.style.y));
   out.scatterInfo = csvec4(
     csf16(gain),
@@ -134,7 +141,7 @@ fn fsMain(in: VsOut) -> @location(0) vec4<f32> {
   let envelope = horizFade * horizFade * baseFade * topFade;
 
   if (envelope <= 0.004 || baseGain <= 0.004) {
-    discard;
+    return vec4<f32>(0.0);
   }
 
   // Rising wind-torn spindrift curtain wisps (upward advection along -v)
@@ -152,25 +159,38 @@ fn fsMain(in: VsOut) -> @location(0) vec4<f32> {
 
   let alpha = clamp(density * (0.34 + 0.18 * daylight), 0.0, 0.46);
   if (alpha <= 0.004) {
-    discard;
+    return vec4<f32>(0.0);
   }
 
   // Shaded cool silver-blue sea mist -> sunlit pearl-white -> backlit golden-hour amber-ivory
-  let nightMist = vec3<f32>(0.24, 0.34, 0.44);
-  let shadeSilver = vec3<f32>(0.68, 0.78, 0.88);
-  let sunlitPearl = vec3<f32>(0.94, 0.96, 0.98) * params.starRgb.xyz;
-  let goldenGlow = vec3<f32>(1.00, 0.78, 0.46) * params.starRgb.xyz;
+  let nightMist = csvec3(csf16(0.24), csf16(0.34), csf16(0.44));
+  let shadeSilver = csvec3(csf16(0.68), csf16(0.78), csf16(0.88));
+  let starRgb = csvec3(params.starRgb.xyz);
+  let sunlitPearl = csvec3(csf16(0.94), csf16(0.96), csf16(0.98)) * starRgb;
+  let goldenGlow = csvec3(csf16(1.00), csf16(0.78), csf16(0.46)) * starRgb;
 
-  let ambientMist = mix(nightMist, shadeSilver, daylight);
-  let directLift = clamp(daylight * (0.45 + 0.55 * v), 0.0, 1.0);
-  var sprayRgb = mix(ambientMist, sunlitPearl, directLift * 0.65);
+  let dl = csf16(daylight);
+  let gf = csf16(goldenFactor);
+  let v16 = in.uvPhaseVar.y;
+  let ambientMist = mix(nightMist, shadeSilver, dl);
+  let directLift = clamp(dl * (csf16(0.45) + csf16(0.55) * v16), csf16(0.0), csf16(1.0));
+  var sprayRgb = mix(ambientMist, sunlitPearl, directLift * csf16(0.65));
 
   // Golden-hour & forward Mie scatter gilds the sunlit upper spindrift veil
-  let backLitStrength = forwardScatter * (0.45 + 0.55 * v);
-  let warmTint = mix(sunlitPearl, goldenGlow, clamp(goldenFactor * 0.85 + 0.25, 0.0, 1.0));
-  sprayRgb = mix(sprayRgb, warmTint, clamp(backLitStrength * 0.85 + goldenFactor * daylight * 0.45, 0.0, 0.92));
+  let backLitStrength = in.scatterInfo.y * (csf16(0.45) + csf16(0.55) * v16);
+  let warmTint = mix(
+    sunlitPearl,
+    goldenGlow,
+    clamp(gf * csf16(0.85) + csf16(0.25), csf16(0.0), csf16(1.0)),
+  );
+  sprayRgb = mix(
+    sprayRgb,
+    warmTint,
+    clamp(backLitStrength * csf16(0.85) + gf * dl * csf16(0.45), csf16(0.0), csf16(0.92)),
+  );
 
   // Premultiplied alpha output with WCAG-calm HDR clamp (<= 0.36)
-  let premul = min(sprayRgb * alpha, vec3<f32>(hdrCap, hdrCap, hdrCap));
-  return vec4<f32>(premul, alpha);
+  let a16 = csf16(alpha);
+  let premul = min(sprayRgb * a16, csvec3(csf16(hdrCap), csf16(hdrCap), csf16(hdrCap)));
+  return vec4<f32>(vec3<f32>(premul), f32(a16));
 }

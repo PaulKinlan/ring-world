@@ -272,7 +272,23 @@ export class OceanDolphinsPass implements RenderPass {
       !this.#device ||
       !this.#layout ||
       !this.#paramsBuffer ||
-      !this.#instanceBuffer
+      !this.#instanceBuffer ||
+      !ctx?.view ||
+      !ctx.frameUniforms
+    ) {
+      this.stats.lastSkippedReason = 'inactive';
+      return;
+    }
+
+    const hifiCtx = ctx as HifiFrameContext;
+    const shared = hifiCtx.sharedColorPass;
+    const canCoalesce = Boolean(shared?.hasDepth);
+    if (
+      !canCoalesce &&
+      (!ctx.colorView ||
+        !ctx.depthView ||
+        !ctx.encoder ||
+        typeof ctx.encoder.beginRenderPass !== 'function')
     ) {
       this.stats.lastSkippedReason = 'inactive';
       return;
@@ -391,10 +407,6 @@ export class OceanDolphinsPass implements RenderPass {
       this.#boundFrameUniforms = ctx.frameUniforms;
       this.stats.lastBindGroupRebuilds++;
     }
-
-    const hifiCtx = ctx as HifiFrameContext;
-    const shared = hifiCtx.sharedColorPass;
-    const canCoalesce = Boolean(shared?.hasDepth);
 
     if (canCoalesce && shared) {
       applySharedColorViewport(
