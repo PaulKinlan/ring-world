@@ -15,8 +15,10 @@
 // - Zero instances: no render pass is opened and nothing is uploaded, so the frame is the
 //   same as without this pass. `encode` allocates nothing in steady state.
 import {
+  absS,
   type DecodedModel,
   type FrameContext,
+  floorMod,
   MODEL_INSTANCE_FIELD,
   MODEL_INSTANCE_STRIDE,
   MODEL_LOD_COUNT,
@@ -26,6 +28,7 @@ import {
   RENDER_TARGETS,
   type RenderPass,
   type RenderPassFactory,
+  type RingPos,
   type RingSpec,
 } from '@arcward/core';
 import { AmbientResources } from '../ambient/resources.ts';
@@ -42,6 +45,7 @@ import {
   shadowCasterLayout,
 } from '../shadows/casters.ts';
 import { ShadowResources } from '../shadows/resources.ts';
+import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import {
   createLodPick,
   ditherKeepRange,
@@ -85,6 +89,33 @@ export const MAX_MODELS = 256;
 const ROLE_SEED_MAX = 1 - 2 ** -14;
 /** Most instances `setInstances` takes; more are ignored. Each may be drawn twice. */
 export const MAX_MODEL_INSTANCES = 16384;
+
+/** O'Neill Option B glass-bay seam safety margin (fraction of cylinder circumference). */
+export const MODEL_ONEILL_SEAM_MARGIN = 0.015;
+
+/**
+ * Returns `true` when `pos` falls inside an O'Neill Option B transparent glass window strip
+ * (normalizing even `6` and odd `3` band configurations -> `3L + 3W`, multi-tile `absS(pos)` +
+ * `floorMod` safe, with `MODEL_ONEILL_SEAM_MARGIN` clearance) so hero GLB models never float on glass.
+ */
+export function isModelPlacementInOneillWindow(
+  ring: RingSpec | null | undefined,
+  pos: RingPos,
+): boolean {
+  if (!ring || typeof ring !== 'object') return false;
+  const pairs = windowBandPairCount(ring);
+  if (pairs <= 0) return false;
+  const circ = ring.circumferenceM;
+  if (!Number.isFinite(circ) || circ <= 0) return false;
+  const rawS = absS(pos);
+  if (!Number.isFinite(rawS)) return false;
+  const uNorm = floorMod(rawS, circ) / circ;
+  return (
+    isOneillWindowStrip(ring, uNorm) ||
+    isOneillWindowStrip(ring, floorMod(uNorm - MODEL_ONEILL_SEAM_MARGIN, 1)) ||
+    isOneillWindowStrip(ring, floorMod(uNorm + MODEL_ONEILL_SEAM_MARGIN, 1))
+  );
+}
 
 /**
  * Where an instance's model comes from: the decoded model holding level `lod`, or null when
@@ -275,6 +306,8 @@ export class ModelPass implements FrameHookPass {
 
   readonly #meshes = new Map<DecodedModel, GpuMesh>();
   #meshBytes = 0;
+  #usingF16 = false;
+  readonly #specWaiters = new Set<() => void>();
   readonly #retireBufPrev: GPUBuffer[] = [];
   readonly #retireBufNow: GPUBuffer[] = [];
 
@@ -324,6 +357,30 @@ export class ModelPass implements FrameHookPass {
     this.#thresholds = opts.lodThresholdsPx ?? MODEL_LOD_THRESHOLDS_PX;
     this.#band = opts.lodBandOctaves ?? MODEL_LOD_BAND_OCTAVES;
     this.#materialOverride = opts.material ?? null;
+  }
+
+  /** Whether the active model shader module compiled with hardware `shader-f16`. */
+  get usingF16(): boolean {
+    return this.#usingF16;
+  }
+
+  /** Number of async specialized pipeline masks currently compiling in the background. */
+  get pendingSpecializedPipelineCount(): number {
+    return this.#specPending.size;
+  }
+
+  /** Resolves once all in-flight specialized async pipeline compiles settle (or pass is destroyed). */
+  waitForPendingPipelines(): Promise<void> {
+    if (this.#specPending.size === 0) return Promise.resolve();
+    return new Promise((resolve) => {
+      this.#specWaiters.add(resolve);
+    });
+  }
+
+  #notifySpecWaiters(): void {
+    if (this.#specPending.size !== 0) return;
+    for (const resolve of this.#specWaiters) resolve();
+    this.#specWaiters.clear();
   }
 
   /**
@@ -569,6 +626,7 @@ export class ModelPass implements FrameHookPass {
       });
       this.#shadows = shadows;
       this.#ambient = ambient;
+      this.#usingF16 = hasF16;
       this.#groupLayout = groupLayout;
       this.#rolesBuffer = rolesBuffer;
       this.#rolesDirty = true;
@@ -780,7 +838,10 @@ export class ModelPass implements FrameHookPass {
           pLitMacroEqual,
         ]) => {
           this.#specPending.delete(mask);
-          if (this.#initGen !== gen || this.#device !== device) return;
+          if (this.#initGen !== gen || this.#device !== device) {
+            this.#notifySpecWaiters();
+            return;
+          }
           this.#specPipes.set(mask, {
             pPrepass,
             pPrepassFade,
@@ -791,13 +852,16 @@ export class ModelPass implements FrameHookPass {
             pLitMacroFade,
             pLitMacroEqual,
           });
+          this.#notifySpecWaiters();
         },
         () => {
           this.#specPending.delete(mask);
+          this.#notifySpecWaiters();
         },
       );
     } catch {
       this.#specPending.delete(mask);
+      this.#notifySpecWaiters();
     }
   }
 
@@ -995,6 +1059,8 @@ export class ModelPass implements FrameHookPass {
     this.#specPrimitive = null;
     this.#specPipes.clear();
     this.#specPending.clear();
+    this.#usingF16 = false;
+    this.#notifySpecWaiters();
     this.#materialSpecMask = SPEC_ALL_MASK;
     this.#drawState.vb = null;
     this.#drawState.ib = null;

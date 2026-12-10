@@ -1115,6 +1115,9 @@ describe('ModelPass PBR material realism polish (WebGPU)', () => {
       }
     }
     await device.queue.onSubmittedWorkDone();
+    await pass.waitForPendingPipelines();
+    expect(pass.pendingSpecializedPipelineCount).toBe(0);
+    expect(pass.usingF16).toBe(device.features.has('shader-f16'));
     expect(errors).toEqual([]);
   });
 });
