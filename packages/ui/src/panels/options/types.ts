@@ -1,7 +1,13 @@
 // Pure state, normalization, persistence, runtime syncing, and keyboard guards
 // for the Bare-`/` `⚙` Options & Settings Modal (`packages/ui/src/panels/options/`,
 // Paul's #5323 Item #4). Layer 6 `@arcward/ui` only; zero heavy runtime imports.
-import type { Quality } from '@arcward/core';
+import {
+  isQualityPreset,
+  QUALITY_PRESET_BASE,
+  type Quality,
+  type QualityPreset,
+  resolveQualityPreset,
+} from '@arcward/core';
 import type { UiApi } from '../../types.ts';
 import {
   A11Y_SETTINGS_CHANGE_EVENT,
@@ -30,6 +36,7 @@ export const OPTIONS_UI_SCALE_CHOICES = [0.85, 1, 1.25, 1.5] as const;
 
 export interface OptionsSettings {
   readonly quality: Quality;
+  readonly qualityPreset?: QualityPreset;
   readonly uiScale: number;
   readonly reducedMotion: boolean;
   readonly highContrast: boolean;
@@ -133,6 +140,12 @@ export function normalizeOptionsSettings(
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return base;
   const r = raw as Record<string, unknown>;
   const quality = ownProp(r, 'quality');
+  const qualityPreset = ownProp(r, 'qualityPreset');
+  const validPreset = isQualityPreset(qualityPreset)
+    ? qualityPreset
+    : isQualityPreset(base.qualityPreset)
+      ? base.qualityPreset
+      : undefined;
   const uiScale = ownProp(r, 'uiScale');
   const reducedMotion = ownProp(r, 'reducedMotion');
   const highContrast = ownProp(r, 'highContrast');
@@ -146,7 +159,13 @@ export function normalizeOptionsSettings(
   const holdToToggleInput = ownProp(r, 'holdToToggleInput');
   const oneHandedPreset = ownProp(r, 'oneHandedPreset');
   return {
-    quality: quality === 'low' || quality === 'high' ? quality : base.quality,
+    quality:
+      quality === 'low' || quality === 'high'
+        ? quality
+        : validPreset
+          ? QUALITY_PRESET_BASE[validPreset]
+          : base.quality,
+    ...(validPreset !== undefined ? { qualityPreset: validPreset } : {}),
     uiScale: typeof uiScale === 'number' ? clampA11yScale(uiScale) : base.uiScale,
     reducedMotion: typeof reducedMotion === 'boolean' ? reducedMotion : base.reducedMotion,
     highContrast: typeof highContrast === 'boolean' ? highContrast : base.highContrast,
@@ -296,7 +315,11 @@ export function applyOptionsToRuntime(opts: {
   }
 
   if (applyQuality) {
-    api.setQuality?.(settings.quality);
+    if (typeof api.setQualityPreset === 'function') {
+      api.setQualityPreset(resolveQualityPreset(settings.quality, settings.qualityPreset));
+    } else {
+      api.setQuality?.(settings.quality);
+    }
   }
   api.setCraftReducedMotion?.(settings.reducedMotion);
   api.setPerfHud?.(settings.showPerfHud);

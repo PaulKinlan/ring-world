@@ -274,4 +274,49 @@ describe('options panel pure model & guards', () => {
     expect(gains.length).toBeGreaterThan(0);
     expect(gains.every((g) => Number.isFinite(g) && g >= 0 && g <= 1)).toBe(true);
   });
+
+  it('normalizes optional 4-tier qualityPreset, rejects prototype pollution, and routes setQualityPreset vs setQuality (#4603)', () => {
+    const protoPreset = Object.create({ qualityPreset: 'ultra' });
+    expect(normalizeOptionsSettings(protoPreset).qualityPreset).toBeUndefined();
+    expect(normalizeOptionsSettings({ qualityPreset: 'potato' }).qualityPreset).toBeUndefined();
+
+    const normalizedMedium = normalizeOptionsSettings({ qualityPreset: 'medium' });
+    expect(normalizedMedium.qualityPreset).toBe('medium');
+    expect(normalizedMedium.quality).toBe('low');
+
+    const normalizedUltra = normalizeOptionsSettings({ qualityPreset: 'ultra' });
+    expect(normalizedUltra.qualityPreset).toBe('ultra');
+    expect(normalizedUltra.quality).toBe('high');
+
+    const fakeDocRuntime = {
+      defaultView: null,
+      dispatchEvent: () => true,
+    } as unknown as Document;
+
+    // When setQualityPreset is wired, applyOptionsToRuntime calls setQualityPreset (resolved).
+    const presetCalls: string[] = [];
+    const legacyCalls: string[] = [];
+    applyOptionsToRuntime({
+      settings: { ...DEFAULT_OPTIONS_SETTINGS, quality: 'low', qualityPreset: 'medium' },
+      api: fakeApi({
+        setQualityPreset: (p) => presetCalls.push(p),
+        setQuality: (q) => legacyCalls.push(q),
+      }),
+      doc: fakeDocRuntime,
+      uiRoot: null,
+      storage: null,
+    });
+    expect(presetCalls).toEqual(['medium']);
+    expect(legacyCalls).toEqual([]);
+
+    // When setQualityPreset is omitted (bare / default), applyOptionsToRuntime preserves 2-tier setQuality.
+    applyOptionsToRuntime({
+      settings: { ...DEFAULT_OPTIONS_SETTINGS, quality: 'low' },
+      api: fakeApi({ setQuality: (q) => legacyCalls.push(q) }),
+      doc: fakeDocRuntime,
+      uiRoot: null,
+      storage: null,
+    });
+    expect(legacyCalls).toEqual(['low']);
+  });
 });

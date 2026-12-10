@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { page } from 'vitest/browser';
 import { mountUi } from '../../mount.ts';
-import { fakeApi } from '../../testing.ts';
+import { fakeApi, fakeState } from '../../testing.ts';
 import { OPTIONS_OPEN_EVENT, OPTIONS_STORAGE_KEY, OPTIONS_STYLE_ID } from './public.ts';
 
 function fakeStorage() {
@@ -335,6 +335,88 @@ describe('options panel browser integration', () => {
     } finally {
       ui.destroy();
       root.remove();
+    }
+  });
+
+  it('keeps 2-button Low/High when setQualityPreset is omitted and renders 4-tier Low|Medium|High|Ultra picker with 0 overflow when wired (#4603)', async () => {
+    // 1. Default (setQualityPreset omitted): preserves exact 2-button Low / High layout.
+    const defaultRoot = document.createElement('div');
+    document.body.append(defaultRoot);
+    const defaultMem = new Map<string, string>();
+    const defaultUi = mountUi(
+      defaultRoot,
+      fakeApi({
+        storage: {
+          getItem: (k) => defaultMem.get(k) ?? null,
+          setItem: (k, v) => void defaultMem.set(k, v),
+        },
+      }),
+    );
+    try {
+      defaultRoot.querySelector<HTMLButtonElement>('.aw-opt-trigger')?.click();
+      expect(defaultRoot.querySelectorAll('[data-opt-quality]')).toHaveLength(2);
+      expect(defaultRoot.querySelectorAll('[data-quality-preset]')).toHaveLength(0);
+    } finally {
+      defaultUi.destroy();
+      defaultRoot.remove();
+    }
+
+    // 2. When setQualityPreset is wired: 4-tier Low | Medium | High | Ultra + hint + 390x844 zero overflow.
+    const root = document.createElement('div');
+    root.style.cssText = 'position:fixed;inset:0;pointer-events:none';
+    document.body.append(root);
+    const presetCalls: string[] = [];
+    const mem = new Map<string, string>();
+    const ui = mountUi(
+      root,
+      fakeApi({
+        initial: fakeState({ qualityPreset: 'medium' }),
+        storage: { getItem: (k) => mem.get(k) ?? null, setItem: (k, v) => void mem.set(k, v) },
+        setQualityPreset: (preset) => presetCalls.push(preset),
+      }),
+    );
+    try {
+      await page.viewport(390, 844);
+      ui.flush();
+      root.querySelector<HTMLButtonElement>('.aw-opt-trigger')?.click();
+      const dialog = root.querySelector<HTMLDialogElement>('dialog.aw-opt-dialog');
+      expect(dialog?.open).toBe(true);
+      const btns = [...root.querySelectorAll<HTMLButtonElement>('button[data-quality-preset]')];
+      expect(btns.map((b) => b.dataset.qualityPreset)).toEqual(['low', 'medium', 'high', 'ultra']);
+      expect(btns.map((b) => b.textContent)).toEqual(['Low', 'Medium', 'High', 'Ultra']);
+      expect(root.querySelector('.aw-opt-hint')?.textContent).toContain('Medium');
+      expect(root.querySelector('.aw-opt-hint')?.textContent).toContain('Ultra');
+      expect(btns[1]?.getAttribute('aria-pressed')).toBe('true');
+
+      // Zero horizontal overflow at 390x844 mobile width.
+      expect((dialog as HTMLDialogElement).scrollWidth).toBeLessThanOrEqual(
+        (dialog as HTMLDialogElement).clientWidth + 1,
+      );
+
+      // Click Ultra -> persists qualityPreset: 'ultra', invokes setQualityPreset('ultra').
+      btns[3]?.click();
+      expect(btns[3]?.getAttribute('aria-pressed')).toBe('true');
+      expect(btns[1]?.getAttribute('aria-pressed')).toBe('false');
+      expect(presetCalls).toEqual(['ultra']);
+      expect(JSON.parse(mem.get(OPTIONS_STORAGE_KEY) ?? '{}')).toMatchObject({
+        quality: 'high',
+        qualityPreset: 'ultra',
+      });
+
+      // Live external ui.update({ qualityPreset: 'low' }) syncs button aria-pressed.
+      ui.update({ qualityPreset: 'low' });
+      ui.flush();
+      expect(btns[0]?.getAttribute('aria-pressed')).toBe('true');
+      expect(btns[3]?.getAttribute('aria-pressed')).toBe('false');
+
+      // Reset Defaults resets to High preset.
+      root.querySelector<HTMLButtonElement>('.aw-opt-footer button.aw-opt-btn')?.click();
+      expect(btns[2]?.getAttribute('aria-pressed')).toBe('true');
+      expect(presetCalls).toEqual(['ultra', 'high']);
+    } finally {
+      ui.destroy();
+      root.remove();
+      await page.viewport(1280, 720);
     }
   });
 });
