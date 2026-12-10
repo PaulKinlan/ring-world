@@ -1,3 +1,4 @@
+import { TILE_BASE_M } from '@arcward/core';
 import { presets, ringKey, ringSpecFromName } from '@arcward/ringspec';
 import { computeReconnectDelayMs } from '@arcward/transport';
 import { describe, expect, it } from 'vitest';
@@ -10,6 +11,8 @@ import {
   buildWorldModeToggleUrl,
   COEXPLORER_ACTIVITY_EVENTS,
   CRAFT_FLIGHT_ENVELOPE_EVENT,
+  classifyPresenceOneillStrip,
+  DIG_SALVAGE_YIELD_EVENT,
   EXPLORER_AVATARS_EVENT,
   FAUNA_CALL_EVENT,
   formatCoExplorerRoster,
@@ -17,9 +20,12 @@ import {
   isStrictCliRingKey,
   LIVE_PRESENCE_CSS,
   LIVE_PRESENCE_EVENT,
+  resolvePresenceOptionBPairCount,
   resolveStrictCliRingKey,
+  SYSTEM_SPACE_RENDER_EVENT,
   shouldToggleLivePresencePill,
   TRANSIT_RELAY_REPAIRED_EVENT,
+  TRANSIT_RIDE_EVENT,
 } from './boot.ts';
 import {
   createLivePresenceClient,
@@ -1200,6 +1206,191 @@ describe('web/live-presence — connection health (LinkQualityTracker) & determi
 
     // stop() detaches ALL passive activity listeners from both doc and win.
     ctrl.stop();
+    for (const eventName of COEXPLORER_ACTIVITY_EVENTS) {
+      expect(docListeners.get(eventName)?.size ?? 0).toBe(0);
+      expect(winListeners.get(eventName)?.size ?? 0).toBe(0);
+    }
+  });
+
+  it('tracks live M4/M5/M6 transit-ride, dig-salvage, all 5 craft regimes, system-space, Option B 3L+3W strips, and clean-view/forced-colors CSS', () => {
+    // 1. O'Neill Option B 3L+3W normalization (even 6, odd 3, defaulted oneill-banded-v1) & multi-tile absS wrap.
+    expect(resolvePresenceOptionBPairCount({ ends: 'caps', bands: 6 })).toBe(3);
+    expect(resolvePresenceOptionBPairCount({ ends: 'caps', bands: 3 })).toBe(3);
+    expect(resolvePresenceOptionBPairCount({ ends: 'caps', generator: 'oneill-banded-v1' })).toBe(
+      3,
+    );
+    expect(
+      resolvePresenceOptionBPairCount({ ends: 'caps', bands: 1, generator: 'oneill-banded-v1' }),
+    ).toBe(0);
+    expect(resolvePresenceOptionBPairCount({ ends: 'rim', generator: 'oneill-banded-v1' })).toBe(0);
+
+    const oneillSpec = {
+      ends: 'caps' as const,
+      generator: 'oneill-banded-v1',
+      circumferenceM: 20_480,
+    };
+    const landStrip = classifyPresenceOneillStrip({ ts0: 0, s: 1_000, u: 0, h: 5 }, oneillSpec);
+    expect(landStrip.surface).toBe('land-strip');
+    expect(landStrip.onWindow).toBe(false);
+    expect(landStrip.badgeLabel).toBe('Land Strip 1/3 (3L+3W)');
+
+    const hugeTs0 = Math.floor((6 * 20_480 + 4_500) / TILE_BASE_M);
+    const hugeRem = 6 * 20_480 + 4_500 - hugeTs0 * TILE_BASE_M;
+    const winStrip = classifyPresenceOneillStrip(
+      { ts0: hugeTs0, s: hugeRem, u: 0, h: 5 },
+      oneillSpec,
+    );
+    expect(winStrip.surface).toBe('window-strip');
+    expect(winStrip.onWindow).toBe(true);
+    expect(winStrip.badgeLabel).toBe('Window Strip 1/3 (3L+3W)');
+
+    // 2. Clean View 4-selector & Forced-Colors parity with zero !important.
+    expect(LIVE_PRESENCE_CSS).not.toContain('!important');
+    expect(LIVE_PRESENCE_CSS).toContain('html.aw-clean .aw-live-presence');
+    expect(LIVE_PRESENCE_CSS).toContain('body.aw-clean .aw-live-presence');
+    expect(LIVE_PRESENCE_CSS).toContain('.aw-live-presence__btn:disabled');
+    expect(LIVE_PRESENCE_CSS).toContain('color: GrayText;');
+    expect(LIVE_PRESENCE_CSS).toContain('.aw-live-presence__drawer-meta');
+
+    // 3. Live M4/M5/M6 passive activity signals + ring-swap reset + stop() teardown.
+    const docListeners = new Map<string, Set<(ev: Event) => void>>();
+    const winListeners = new Map<string, Set<(ev: Event) => void>>();
+    const ringChangeCbs: ((next: AppRingUpdate) => void)[] = [];
+    const docStub = {
+      addEventListener(type: string, fn: (ev: Event) => void) {
+        let s = docListeners.get(type);
+        if (!s) {
+          s = new Set();
+          docListeners.set(type, s);
+        }
+        s.add(fn);
+      },
+      removeEventListener(type: string, fn: (ev: Event) => void) {
+        docListeners.get(type)?.delete(fn);
+      },
+      dispatchEvent: () => true,
+    };
+    const winStub = {
+      addEventListener(type: string, fn: (ev: Event) => void) {
+        let s = winListeners.get(type);
+        if (!s) {
+          s = new Set();
+          winListeners.set(type, s);
+        }
+        s.add(fn);
+      },
+      removeEventListener(type: string, fn: (ev: Event) => void) {
+        winListeners.get(type)?.delete(fn);
+      },
+    };
+    const baseSpec = {
+      ...ringSpecFromName('island-three', presets.small).spec,
+      circumferenceM: 20_480,
+      ends: 'caps' as const,
+      bands: 3,
+      generator: 'oneill-banded-v1',
+    };
+    const app = {
+      spec: baseSpec,
+      readLiveView: () => ({ pos: { ts0: 0, s: 4_500, u: 0, h: 10 }, look: [0, 0] as const }),
+      readCurrentView: () => null,
+      onRingChange: (cb: (next: AppRingUpdate) => void) => {
+        ringChangeCbs.push(cb);
+        return () => {};
+      },
+    } as unknown as Pick<App, 'spec' | 'readLiveView' | 'readCurrentView' | 'onRingChange'>;
+
+    const ctrl = attachLivePresence(app, {
+      pathname: '/r/island-three',
+      manualTickOnly: true,
+      doc: docStub as unknown as Document,
+      win: winStub as unknown as Window,
+    });
+    expect(ctrl.getStripClassification().surface).toBe('window-strip');
+
+    // Transit ride (active tube-cruise -> Riding Transit; idle / ride: null -> cleared).
+    const rideEv = new CustomEvent(TRANSIT_RIDE_EVENT, {
+      detail: {
+        active: true,
+        ride: { phase: 'tube-cruise', toName: 'North Hub', speedKms: 4.2 },
+      },
+    });
+    for (const fn of docListeners.get(TRANSIT_RIDE_EVENT) ?? []) fn(rideEv);
+    for (const fn of winListeners.get(TRANSIT_RIDE_EVENT) ?? []) fn(rideEv); // WeakSet dedup
+    expect(ctrl.getActivity().transitRide?.label).toBe('Riding Transit');
+    expect(ctrl.getActivity().transitRide?.detail).toContain('North Hub');
+
+    const idleRideEv = new CustomEvent(TRANSIT_RIDE_EVENT, {
+      detail: { active: true, ride: { phase: 'idle' } },
+    });
+    for (const fn of docListeners.get(TRANSIT_RIDE_EVENT) ?? []) fn(idleRideEv);
+    expect(ctrl.getActivity().transitRide).toBeNull();
+
+    // Dig salvage yield -> Excavating.
+    const digEv = new CustomEvent(DIG_SALVAGE_YIELD_EVENT, {
+      detail: { stratum: 'builder-alloy', excavatedVolumeM3: 1.5, builderAlloy: 2 },
+    });
+    for (const fn of docListeners.get(DIG_SALVAGE_YIELD_EVENT) ?? []) fn(digEv);
+    expect(ctrl.getActivity().excavating?.label).toBe('Excavating');
+    expect(ctrl.getActivity().excavating?.detail).toContain('Builder alloy');
+
+    // All 5 live #3410 flight regimes: oneill-axial-lowg -> Axial Low-G, exosphere-rcs -> Orbital Ascent, surface-aero -> clears.
+    for (const fn of winListeners.get(CRAFT_FLIGHT_ENVELOPE_EVENT) ?? []) {
+      fn(
+        new CustomEvent(CRAFT_FLIGHT_ENVELOPE_EVENT, {
+          detail: { regime: 'oneill-axial-lowg', altitudeM: 2_600, rcsAuthority: 0.2 },
+        }),
+      );
+    }
+    expect(ctrl.getActivity().orbitalAscent?.label).toBe('Axial Low-G');
+
+    for (const fn of winListeners.get(CRAFT_FLIGHT_ENVELOPE_EVENT) ?? []) {
+      fn(
+        new CustomEvent(CRAFT_FLIGHT_ENVELOPE_EVENT, {
+          detail: { regime: 'exosphere-rcs', altitudeM: 42_000, rcsAuthority: 0.3 },
+        }),
+      );
+    }
+    expect(ctrl.getActivity().orbitalAscent?.label).toBe('Orbital Ascent');
+
+    for (const fn of winListeners.get(CRAFT_FLIGHT_ENVELOPE_EVENT) ?? []) {
+      fn(
+        new CustomEvent(CRAFT_FLIGHT_ENVELOPE_EVENT, {
+          detail: {
+            regime: 'surface-aero',
+            orbitalHandoffReady: false,
+            altitudeM: 80,
+            rcsAuthority: 0,
+          },
+        }),
+      );
+    }
+    expect(ctrl.getActivity().orbitalAscent).toBeNull();
+
+    // System Space render -> System Space; active: false -> clears.
+    for (const fn of docListeners.get(SYSTEM_SPACE_RENDER_EVENT) ?? []) {
+      fn(
+        new CustomEvent(SYSTEM_SPACE_RENDER_EVENT, {
+          detail: { active: true, gateApproach01: 0.72 },
+        }),
+      );
+    }
+    expect(ctrl.getActivity().systemSpace?.label).toBe('System Space');
+    expect(ctrl.getActivity().systemSpace?.detail).toContain('Jump gate 72%');
+
+    for (const fn of docListeners.get(SYSTEM_SPACE_RENDER_EVENT) ?? []) {
+      fn(new CustomEvent(SYSTEM_SPACE_RENDER_EVENT, { detail: { active: false } }));
+    }
+    expect(ctrl.getActivity().systemSpace).toBeNull();
+
+    // Ring change resets activity & switches strip classification cleanly.
+    const nextOpenSpec = ringSpecFromName('amber-hollow', presets.small).spec;
+    for (const cb of ringChangeCbs) cb({ spec: nextOpenSpec } as unknown as AppRingUpdate);
+    expect(ctrl.getActivity().badges).toHaveLength(0);
+    expect(ctrl.getStripClassification().surface).toBe('open-ring');
+
+    ctrl.stop();
+    expect(COEXPLORER_ACTIVITY_EVENTS).toHaveLength(7);
     for (const eventName of COEXPLORER_ACTIVITY_EVENTS) {
       expect(docListeners.get(eventName)?.size ?? 0).toBe(0);
       expect(winListeners.get(eventName)?.size ?? 0).toBe(0);
