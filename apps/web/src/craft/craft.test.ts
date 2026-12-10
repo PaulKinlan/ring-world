@@ -480,4 +480,31 @@ describe('craft bridge and controller (#1054)', () => {
     mqlListener?.({ matches: true } as MediaQueryListEvent);
     expect(simSent).toEqual([]);
   });
+
+  it('exposes craftUiApi and queues pre-registration calls when craft is active on app.flags', () => {
+    const staggeredApp = { flags: ['ui-onboarding-and-privacy', 'craft'] } as unknown as App;
+    const uiApi = craftUiApi(staggeredApp);
+    expect(typeof uiApi.setCraftTier).toBe('function');
+    expect(typeof uiApi.setCraftReducedMotion).toBe('function');
+
+    uiApi.setCraftReducedMotion?.(true);
+    uiApi.setCraftTier?.('flycycle');
+
+    const tiers: string[] = [];
+    const reduced: boolean[] = [];
+    const dispose = registerCraftBridge(staggeredApp, {
+      setCraftTier: (tier) => tiers.push(tier),
+      setCraftReducedMotion: (rm) => reduced.push(rm),
+    });
+    expect(reduced).toEqual([true]);
+    expect(tiers).toEqual(['flycycle']);
+
+    uiApi.setCraftTier?.('ship');
+    expect(tiers).toEqual(['flycycle', 'ship']);
+
+    dispose();
+    expect(craftUiApi(staggeredApp)).toEqual({});
+    uiApi.setCraftTier?.('suit');
+    expect(tiers).toEqual(['flycycle', 'ship']);
+  });
 });
