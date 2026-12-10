@@ -16,6 +16,7 @@ import {
   sanitizeAmbientMusicParams,
 } from './types.ts';
 import { renderMusicBloomToBuffers } from './voice.ts';
+import musicWorkletUrl from './worklet.ts?worker&url';
 
 export interface AmbientMusicStats {
   readonly blocks: number;
@@ -242,17 +243,10 @@ export function createAmbientMusicController(
       return;
     }
 
-    let url = safeOpts.workletUrl;
-    if (!url) {
-      try {
-        url = new URL('./worklet.ts', import.meta.url).href;
-      } catch {
-        workletBooting = false;
-        workletFailed = true;
-        flushPendingBloomToFallback(c);
-        return;
-      }
-    }
+    const url =
+      typeof safeOpts.workletUrl === 'string' && safeOpts.workletUrl.length > 0
+        ? safeOpts.workletUrl
+        : musicWorkletUrl;
 
     Promise.resolve(c.audioWorklet.addModule(url))
       .then(() => {
