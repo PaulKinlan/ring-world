@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { page } from 'vitest/browser';
 import type { App } from '../app.ts';
 import { CONTROLS_A11Y_CHANGE_EVENT, CONTROLS_A11Y_STORAGE_KEY } from './bindings.ts';
 import {
@@ -38,6 +39,7 @@ describe('controls-guide Chromium', () => {
     activeHandle = null;
     while (extras.length > 0) extras.pop()?.remove();
     document.documentElement.classList.remove('aw-clean');
+    document.body.classList.remove('aw-clean');
     try {
       window.localStorage.removeItem(CONTROLS_A11Y_STORAGE_KEY);
     } catch {
@@ -304,6 +306,7 @@ describe('controls-guide Chromium', () => {
       expect(getComputedStyle(trigger).display).toBe('none');
     }
     document.documentElement.classList.remove('aw-clean');
+    document.body.classList.remove('aw-clean');
 
     // stop() removes trigger, dialog, and style completely.
     activeHandle.stop();
@@ -311,5 +314,88 @@ describe('controls-guide Chromium', () => {
     expect(document.querySelector(`button.${CONTROLS_GUIDE_TRIGGER_CLASS}`)).toBeNull();
     expect(document.querySelector(`dialog.${CONTROLS_GUIDE_DIALOG_CLASS}`)).toBeNull();
     expect(document.getElementById(CONTROLS_GUIDE_STYLE_ID)).toBeNull();
+  });
+
+  it('clears top-center Compass and yields below top pills on 390x844 mobile, shrinks dialog for captions+toast, and hides both trigger & open dialog under body.aw-clean', async () => {
+    await page.viewport(390, 844);
+    try {
+      const app = { exitPointerLock: vi.fn() } as unknown as App;
+      activeHandle = attachControlsGuide(app, {
+        initialMode: 'touch',
+        storage: null,
+      });
+
+      const trigger = document.querySelector<HTMLButtonElement>(
+        `button.${CONTROLS_GUIDE_TRIGGER_CLASS}`,
+      );
+      const dialog = document.querySelector<HTMLDialogElement>(
+        `dialog.${CONTROLS_GUIDE_DIALOG_CLASS}`,
+      );
+      expect(trigger).toBeTruthy();
+      expect(dialog).toBeTruthy();
+
+      if (trigger) {
+        const baseRect = trigger.getBoundingClientRect();
+        // Clears top-center bare-slash Compass (top: 12px, height: 40px -> bottom: 52px) & meets 44px WCAG tap target.
+        expect(baseRect.top).toBeGreaterThanOrEqual(63);
+        expect(baseRect.height).toBeGreaterThanOrEqual(43.5);
+        expect(baseRect.right).toBeLessThanOrEqual(390.5);
+
+        // Adding an active top-center pill shifts the trigger pill down to >= 108px without overlap.
+        const oneillPill = document.createElement('div');
+        oneillPill.className = 'aw-oneill-pill';
+        oneillPill.textContent = "O'Neill";
+        document.body.appendChild(oneillPill);
+        extras.push(oneillPill);
+
+        const yieldedRect = trigger.getBoundingClientRect();
+        expect(yieldedRect.top).toBeGreaterThanOrEqual(107);
+      }
+
+      // Open dialog on 390x844: fits within viewport width and yields max-height when captions + toast are active.
+      activeHandle.open();
+      expect(dialog?.open).toBe(true);
+      if (dialog) {
+        const dRect = dialog.getBoundingClientRect();
+        expect(dRect.left).toBeGreaterThanOrEqual(0);
+        expect(dRect.right).toBeLessThanOrEqual(390.5);
+
+        const capWrap = document.createElement('div');
+        capWrap.className = 'aw-p-audio-captions';
+        const capPill = document.createElement('div');
+        capPill.className = 'aw-cap-pill';
+        capPill.textContent = 'Wind';
+        capWrap.appendChild(capPill);
+        document.body.appendChild(capWrap);
+        extras.push(capWrap);
+
+        const toast = document.createElement('div');
+        toast.className = 'aw-toast aw-show';
+        toast.textContent = 'Saved';
+        document.body.appendChild(toast);
+        extras.push(toast);
+
+        const maxH1 = Number.parseFloat(getComputedStyle(dialog).maxHeight);
+        // 1 caption pill + toast: 844 - 248 = 596px.
+        expect(maxH1).toBeLessThanOrEqual(600);
+
+        const capPill2 = document.createElement('div');
+        capPill2.className = 'aw-cap-pill';
+        capPill2.textContent = 'River';
+        capWrap.appendChild(capPill2);
+
+        const maxH2 = Number.parseFloat(getComputedStyle(dialog).maxHeight);
+        // 2 caption pills + toast: 844 - 300 = 544px (proving mobile max-width: 600px clamp did NOT override yields).
+        expect(maxH2).toBeLessThanOrEqual(550);
+      }
+
+      // body.aw-clean hides BOTH trigger pill and open modal dialog cleanly.
+      document.body.classList.add('aw-clean');
+      if (trigger) expect(getComputedStyle(trigger).display).toBe('none');
+      if (dialog) expect(getComputedStyle(dialog).display).toBe('none');
+      document.body.classList.remove('aw-clean');
+    } finally {
+      await page.viewport(1440, 900);
+    }
   });
 });

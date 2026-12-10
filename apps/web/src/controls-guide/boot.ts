@@ -59,8 +59,20 @@ button.aw-cg-trigger {
 }
 @media (max-width: 720px) {
   button.aw-cg-trigger {
+    top: max(64px, calc(env(safe-area-inset-top, 0px) + 52px));
     left: 50%;
     transform: translateX(-50%);
+    min-height: 44px;
+    padding: 8px 14px;
+  }
+  :where(body:has(.aw-oneill-pill:not([hidden])), body:has(.aw-first-light:not([hidden])), body:has(.aw-sg-wrap:not([hidden]))) button.aw-cg-trigger {
+    top: max(108px, calc(env(safe-area-inset-top, 0px) + 96px));
+  }
+  :where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])), body:has(.aw-oneill-pill:not([hidden])):has(.aw-sg-wrap:not([hidden])), body:has(.aw-first-light:not([hidden])):has(.aw-sg-wrap:not([hidden]))) button.aw-cg-trigger {
+    top: max(152px, calc(env(safe-area-inset-top, 0px) + 140px));
+  }
+  :where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-sg-wrap:not([hidden]))) button.aw-cg-trigger {
+    top: max(196px, calc(env(safe-area-inset-top, 0px) + 184px));
   }
 }
 button.aw-cg-trigger:hover {
@@ -75,10 +87,18 @@ dialog.aw-cg-dialog input.aw-cg-search-input:focus-visible {
   outline-offset: 2px;
 }
 html.aw-clean button.aw-cg-trigger,
-body:has(.aw-ui.aw-clean) button.aw-cg-trigger {
+body.aw-clean button.aw-cg-trigger,
+.aw-clean button.aw-cg-trigger,
+body:has(.aw-ui.aw-clean) button.aw-cg-trigger,
+html.aw-clean dialog.aw-cg-dialog,
+body.aw-clean dialog.aw-cg-dialog,
+.aw-clean dialog.aw-cg-dialog,
+body:has(.aw-ui.aw-clean) dialog.aw-cg-dialog {
   display: none;
 }
 dialog.aw-cg-dialog {
+  box-sizing: border-box;
+  overscroll-behavior: contain;
   width: min(44rem, calc(100vw - 2rem));
   max-height: calc(100dvh - 2.5rem);
   margin: auto;
@@ -94,6 +114,31 @@ dialog.aw-cg-dialog {
   box-shadow: 0 24px 56px rgba(0, 0, 0, 0.72);
   overflow-y: auto;
 }
+@media (max-width: 600px) {
+  dialog.aw-cg-dialog {
+    width: calc(100dvw - 16px);
+    max-width: calc(100dvw - 16px);
+    padding: 0.78rem 0.85rem;
+  }
+  .aw-cg-close,
+  .aw-cg-mode-btn,
+  dialog.aw-cg-dialog button.aw-cg-device-filter,
+  dialog.aw-cg-dialog button.aw-cg-copy-btn,
+  dialog.aw-cg-dialog button.aw-cg-search-clear {
+    min-height: 44px;
+  }
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) dialog.aw-cg-dialog,
+:where(body:has(.aw-toast.aw-show)) dialog.aw-cg-dialog {
+  max-height: calc(100dvh - 196px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden]))) dialog.aw-cg-dialog,
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) dialog.aw-cg-dialog {
+  max-height: calc(100dvh - 248px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) dialog.aw-cg-dialog {
+  max-height: calc(100dvh - 300px);
+}
 dialog.aw-cg-dialog::backdrop {
   background: rgba(6, 9, 14, 0.68);
 }
@@ -106,11 +151,14 @@ dialog.aw-cg-dialog::backdrop {
 }
 .aw-cg-title {
   margin: 0;
+  min-width: 0;
   font-size: 1.15em;
   font-weight: 700;
   color: #f4f7fc;
 }
 .aw-cg-close {
+  flex-shrink: 0;
+  white-space: nowrap;
   padding: 0.35em 0.75em;
   border-radius: 7px;
   border: 1px solid #5c7094;
