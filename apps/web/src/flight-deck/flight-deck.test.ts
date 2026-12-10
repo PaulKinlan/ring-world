@@ -10,7 +10,7 @@ import {
   formatSigned,
   stepBoostCharge01,
 } from './telemetry.ts';
-import { createFlightDeckUi } from './ui.ts';
+import { createFlightDeckUi, FLIGHT_DECK_CSS } from './ui.ts';
 
 function makeSpec(overrides: Partial<RingSpec> = {}): RingSpec {
   return {
@@ -815,5 +815,17 @@ describe('flight-deck hotkey guards, boot lifecycle & lazy flag (#736, #1844)', 
     expect(ui.root.textContent).toContain('AXIS r 200 m');
     expect(ui.root.textContent).toContain('Microgravity axis corridor');
     ui.destroy();
+  });
+
+  it('yields above bare-/ audio-captions and toasts with 4-selector Clean View parity and zero !important', () => {
+    expect(FLIGHT_DECK_CSS).not.toContain('!important');
+    expect(FLIGHT_DECK_CSS).toContain(
+      ':where(body:has(.aw-toast.aw-show), body:has(.aw-p-audio-captions:not([hidden]):not(:empty))) .aw-flight-deck',
+    );
+    expect(FLIGHT_DECK_CSS).toContain(
+      ':where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) .aw-flight-deck',
+    );
+    expect(FLIGHT_DECK_CSS).toContain('body.aw-clean .aw-flight-deck');
+    expect(FLIGHT_DECK_CSS).toContain('.aw-ui.aw-clean .aw-flight-deck');
   });
 });

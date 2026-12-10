@@ -10,7 +10,7 @@ import {
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const STYLE_ID = 'aw-flight-deck-style';
 
-const FLIGHT_DECK_CSS = `
+export const FLIGHT_DECK_CSS = `
 .aw-flight-deck {
   position: fixed;
   left: 50%;
@@ -32,11 +32,36 @@ const FLIGHT_DECK_CSS = `
   font-variant-numeric: tabular-nums;
   pointer-events: auto;
 }
+:where(body:has(.aw-toast.aw-show), body:has(.aw-p-audio-captions:not([hidden]):not(:empty))) .aw-flight-deck {
+  bottom: 64px;
+  max-height: calc(100vh - 160px);
+}
+:where(body:has(.aw-toast.aw-show):has(.aw-p-audio-captions:not([hidden]):not(:empty))) .aw-flight-deck,
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) .aw-flight-deck {
+  bottom: 116px;
+  max-height: calc(100vh - 212px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden]))) .aw-flight-deck,
+:where(body:has(.aw-toast.aw-show):has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) .aw-flight-deck {
+  bottom: 152px;
+  max-height: calc(100vh - 248px);
+}
+:where(body:has(.aw-toast.aw-show):has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden]))) .aw-flight-deck {
+  bottom: 188px;
+  max-height: calc(100vh - 284px);
+}
+@media (min-width: 720px) and (max-width: 1120px) {
+  .aw-flight-deck {
+    width: min(368px, max(240px, calc(100vw - 676px)));
+  }
+}
 .aw-flight-deck[data-open='false'],
 .aw-flight-deck[hidden] {
   display: none;
 }
 html.aw-clean .aw-flight-deck,
+body.aw-clean .aw-flight-deck,
+.aw-ui.aw-clean .aw-flight-deck,
 body:has(.aw-ui.aw-clean) .aw-flight-deck {
   display: none;
 }
