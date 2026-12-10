@@ -1,6 +1,7 @@
 // Pure terrain-tile settle state machine for shot-only bench/visual captures (#858).
-// Keeps genuine streaming stalls failing at the base timeout while extending up to a hard cap
-// when CPU-bound software WebGPU adapters are actively making forward tile upload progress.
+// Keeps genuine streaming stalls failing at the base timeout while extending for as long as
+// CPU-bound software WebGPU adapters keep making forward tile upload progress, bounded by the
+// work done (tiles uploaded) rather than by elapsed time, which a loaded CI runner stretches.
 import { type ObsRecord, tilesMetric } from '@arcward/core';
 import { isSoftwareAdapterInfo } from './collect.ts';
 import type { BenchAdapterInfo } from './types.ts';
@@ -20,19 +21,30 @@ export const SHOT_SETTLE_BASE_MS = 120_000;
 export const SHOT_SETTLE_FULL_MS = 180_000;
 /** Additional wait granted after recent forward upload progress under SwiftShader contention (ms). */
 export const SHOT_SETTLE_PROGRESS_GRACE_MS = 45_000;
-/** Absolute hard ceiling for tile settle wait even when uploads are still trickling (ms). */
-export const SHOT_SETTLE_HARD_CAP_MS = 240_000;
 /**
  * Minimum highest-priority uploads on software WebGPU adapters before a comparison capture may
  * settle once worldgen is idle (`queued === 0`). Matches hardware baselines within < 0.5%.
  */
 export const SOFTWARE_UPLOADED_FLOOR = 112;
+/**
+ * Work bound for a settle wait that keeps making upload progress: a scene that settles uploads
+ * about `SOFTWARE_UPLOADED_FLOOR` tiles, so uploading this many without settling means the
+ * streamer is churning rather than converging, and the wait gives up whatever the clock says.
+ */
+export const SHOT_SETTLE_MAX_UPLOADS = 4 * SOFTWARE_UPLOADED_FLOOR;
+/**
+ * Stall bound, counted in work: this many consecutive render flushes with no tile uploaded means
+ * streaming has stopped. Counting flushes (not seconds) keeps a CPU-starved runner, which flushes
+ * rarely, from being judged stalled while it is still converging.
+ */
+export const SHOT_SETTLE_STALL_FLUSHES = 8;
 
 export interface ShotSettleOptions {
   readonly fullSettle: boolean;
   readonly baseTimeoutMs?: number;
   readonly progressGraceMs?: number;
-  readonly hardCapMs?: number;
+  readonly maxTotalUploads?: number;
+  readonly stallFlushes?: number;
   readonly softwareUploadedFloor?: number;
 }
 
@@ -117,10 +129,8 @@ export function createShotSettleTracker(opts: ShotSettleOptions): ShotSettleTrac
     fullSettle ? SHOT_SETTLE_FULL_MS : SHOT_SETTLE_BASE_MS,
   );
   const progressGraceMs = positiveOr(safeOpts.progressGraceMs, SHOT_SETTLE_PROGRESS_GRACE_MS);
-  const hardCapMs = Math.max(
-    baseTimeoutMs,
-    positiveOr(safeOpts.hardCapMs, SHOT_SETTLE_HARD_CAP_MS),
-  );
+  const maxTotalUploads = positiveOr(safeOpts.maxTotalUploads, SHOT_SETTLE_MAX_UPLOADS);
+  const stallFlushes = positiveOr(safeOpts.stallFlushes, SHOT_SETTLE_STALL_FLUSHES);
   const softwareUploadedFloor = positiveOr(safeOpts.softwareUploadedFloor, SOFTWARE_UPLOADED_FLOOR);
 
   let adapter: BenchAdapterInfo = { vendor: '', architecture: '', description: '' };
@@ -133,6 +143,8 @@ export function createShotSettleTracker(opts: ShotSettleOptions): ShotSettleTrac
   let lastUploaded = 0;
   let flushes = 0;
   let lastProgressMs: number | null = null;
+  let lastFlushMs: number | null = null;
+  let flushesSinceProgress = 0;
 
   return {
     setAdapter(next: BenchAdapterInfo): void {
@@ -181,8 +193,12 @@ export function createShotSettleTracker(opts: ShotSettleOptions): ShotSettleTrac
       lastQueued = queued;
       lastUploaded = uploaded;
       totalUploaded += uploaded;
-      if (uploaded > 0 && Number.isFinite(nowMs)) {
-        lastProgressMs = nowMs;
+      if (Number.isFinite(nowMs)) lastFlushMs = nowMs;
+      if (uploaded > 0) {
+        flushesSinceProgress = 0;
+        if (Number.isFinite(nowMs)) lastProgressMs = nowMs;
+      } else {
+        flushesSinceProgress++;
       }
 
       const softwareReady =
@@ -207,16 +223,18 @@ export function createShotSettleTracker(opts: ShotSettleOptions): ShotSettleTrac
       const safeStart = Number.isFinite(waitStartMs) ? waitStartMs : 0;
       const safeNow = Number.isFinite(nowMs) ? nowMs : safeStart;
       const elapsedMs = Math.max(0, safeNow - safeStart);
-      const remainingCapMs = hardCapMs - elapsedMs;
+      // Keep waiting while the renderer is alive (it flushed within the base window) and streaming
+      // is making progress: fewer than `stallFlushes` flushes since the last upload, and not so
+      // many uploads that the streamer is churning instead of converging.
+      const alive = lastFlushMs !== null && safeNow - lastFlushMs < baseTimeoutMs;
       if (
-        remainingCapMs > 0 &&
+        alive &&
         lastProgressMs !== null &&
         totalUploaded > 0 &&
-        safeNow - lastProgressMs < progressGraceMs
+        totalUploaded <= maxTotalUploads &&
+        flushesSinceProgress < stallFlushes
       ) {
-        const graceRemainingMs = progressGraceMs - (safeNow - lastProgressMs);
-        const retryInMs = Math.max(1, Math.ceil(Math.min(graceRemainingMs, remainingCapMs)));
-        return { timedOut: false, retryInMs };
+        return { timedOut: false, retryInMs: progressGraceMs };
       }
       const reportedMs = Math.max(baseTimeoutMs, Math.round(elapsedMs));
       return {

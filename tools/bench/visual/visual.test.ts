@@ -1,4 +1,12 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -23,8 +31,10 @@ import {
   VISUAL_HARDWARE_FIRST_FRAME_TIMEOUT_MS,
   VISUAL_SCREENSHOT_OPTIONS,
   VISUAL_SCREENSHOT_TIMEOUT_MS,
+  VISUAL_SETTLE_BUDGET_MS,
   VISUAL_SOFTWARE_FIRST_FRAME_RETRIES,
   VISUAL_SOFTWARE_FIRST_FRAME_TIMEOUT_MS,
+  visualSuiteTimeoutMs,
 } from './runner.ts';
 import { resolveVisualModelAsset, startVisualServer } from './server.ts';
 
@@ -427,40 +437,69 @@ describe('bench visual unit helpers', () => {
   }, 30_000);
 });
 
+/** One scene per committed software baseline: the suite's work, which sets its timeout. */
+const SOFTWARE_BASELINE_COUNT = readdirSync(join(defaultBaselinesDir(), 'software')).filter((f) =>
+  f.endsWith('.png'),
+).length;
+
+const SOFTWARE_SUITE_TIMEOUT_MS = visualSuiteTimeoutMs('software', SOFTWARE_BASELINE_COUNT);
+
+describe('visual suite timeout derives from the work', () => {
+  it('scales with the scene count and concurrency instead of a fixed number', () => {
+    const perSceneMs =
+      VISUAL_SOFTWARE_FIRST_FRAME_TIMEOUT_MS +
+      VISUAL_SETTLE_BUDGET_MS +
+      VISUAL_SCREENSHOT_TIMEOUT_MS;
+    expect(visualSuiteTimeoutMs('software', 1)).toBe(perSceneMs);
+    // Software runs two scenes at a time: 7 scenes take 4 rounds.
+    expect(visualSuiteTimeoutMs('software', 7)).toBe(4 * perSceneMs);
+    expect(visualSuiteTimeoutMs('software', 7, 7)).toBe(perSceneMs);
+    // Hardware captures one scene at a time, so two scenes take two rounds against software's one.
+    expect(visualSuiteTimeoutMs('hardware', 2)).toBeGreaterThan(
+      visualSuiteTimeoutMs('software', 2),
+    );
+    expect(visualSuiteTimeoutMs('software', 0)).toBe(perSceneMs);
+  });
+});
+
 describe('reference view software baseline comparison', () => {
-  it('matches all baselined low-res software views within tolerance and writes comparison HTML', async (t) => {
-    const outDir = mkdtempSync(join(tmpdir(), 'arcward-visual-'));
-    try {
-      const res = await runVisualSuite({
-        mode: 'software',
-        outDir,
-        skipIfNoWebGpu: true,
-        log: (line) => {
-          if (line.trimStart().startsWith('PASS ') || line.trimStart().startsWith('FAIL ')) {
-            console.log(line);
-          }
-        },
-      });
-      if (res.skippedReason) {
-        console.warn(`skipping live reference-view capture: ${res.skippedReason}`);
-        t.skip();
-        return;
+  it(
+    'matches all baselined low-res software views within tolerance and writes comparison HTML',
+    async (t) => {
+      const outDir = mkdtempSync(join(tmpdir(), 'arcward-visual-'));
+      try {
+        const res = await runVisualSuite({
+          mode: 'software',
+          outDir,
+          skipIfNoWebGpu: true,
+          log: (line) => {
+            if (line.trimStart().startsWith('PASS ') || line.trimStart().startsWith('FAIL ')) {
+              console.log(line);
+            }
+          },
+        });
+        if (res.skippedReason) {
+          console.warn(`skipping live reference-view capture: ${res.skippedReason}`);
+          t.skip();
+          return;
+        }
+        expect(res.report.views.length).toBeGreaterThanOrEqual(CORE_REFERENCE_VIEW_IDS.length);
+        for (const coreId of CORE_REFERENCE_VIEW_IDS) {
+          expect(res.report.views.some((v) => v.id === coreId)).toBe(true);
+        }
+        for (const v of res.report.views) {
+          expect(v.error, `error in ${v.id}`).toBeUndefined();
+          expect(v.status, `${v.id} diffRatio=${v.diffRatio}`).toBe('pass');
+        }
+        expect(res.allPassed).toBe(true);
+        const html = readFileSync(res.htmlPath, 'utf8');
+        for (const v of res.report.views) {
+          expect(html).toContain(v.id);
+        }
+      } finally {
+        rmSync(outDir, { recursive: true, force: true });
       }
-      expect(res.report.views.length).toBeGreaterThanOrEqual(CORE_REFERENCE_VIEW_IDS.length);
-      for (const coreId of CORE_REFERENCE_VIEW_IDS) {
-        expect(res.report.views.some((v) => v.id === coreId)).toBe(true);
-      }
-      for (const v of res.report.views) {
-        expect(v.error, `error in ${v.id}`).toBeUndefined();
-        expect(v.status, `${v.id} diffRatio=${v.diffRatio}`).toBe('pass');
-      }
-      expect(res.allPassed).toBe(true);
-      const html = readFileSync(res.htmlPath, 'utf8');
-      for (const v of res.report.views) {
-        expect(html).toContain(v.id);
-      }
-    } finally {
-      rmSync(outDir, { recursive: true, force: true });
-    }
-  }, 600_000);
+    },
+    SOFTWARE_SUITE_TIMEOUT_MS,
+  );
 });

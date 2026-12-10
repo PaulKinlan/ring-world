@@ -71,6 +71,31 @@ export const VISUAL_SCREENSHOT_OPTIONS: { type: 'png'; timeout: number } = {
   timeout: VISUAL_SCREENSHOT_TIMEOUT_MS,
 };
 
+/**
+ * Budget for one scene's terrain settle wait before a stall is judged: the page waits this long
+ * for uploads, then keeps waiting only while uploads progress (`SHOT_SETTLE_BASE_MS` in
+ * `apps/web/src/bench/settle.ts`).
+ */
+export const VISUAL_SETTLE_BUDGET_MS = 120_000;
+
+/**
+ * Work-derived ceiling for a whole visual suite run: scenes are captured `concurrency` at a time,
+ * and one scene takes at most its first-frame wait, its settle budget and its screenshot readback.
+ * A slow runner therefore gets time proportional to the scenes it has to capture, while a genuine
+ * stall still fails inside the page at its own stall window.
+ */
+export function visualSuiteTimeoutMs(
+  mode: VisualMode,
+  sceneCount: number,
+  requestedConcurrency?: number,
+): number {
+  const concurrency = resolveVisualConcurrency(mode, sceneCount, requestedConcurrency);
+  const rounds = Math.ceil(Math.max(1, sceneCount) / concurrency);
+  const perSceneMs =
+    resolveVisualFirstFrameTimeoutMs(mode) + VISUAL_SETTLE_BUDGET_MS + VISUAL_SCREENSHOT_TIMEOUT_MS;
+  return rounds * perSceneMs;
+}
+
 export function defaultBaselinesDir(repoRoot: string = REPO_ROOT): string {
   return resolve(repoRoot, 'tools/bench/visual/baselines');
 }
