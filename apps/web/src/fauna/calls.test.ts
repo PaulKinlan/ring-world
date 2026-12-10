@@ -1,4 +1,5 @@
 import type { FaunaWorldAudioInput } from '@arcward/audio';
+import type { RenderPass, WorkerScope } from '@arcward/core';
 import { type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { ringKey, ringSpecFromName } from '@arcward/ringspec';
@@ -12,6 +13,7 @@ import {
   computeCallEffectiveRadius,
   createMutableSeasonalMigrationState,
   ECOLOGY_MIGRATION_EVENT,
+  evaluateSpatialCallResponse,
   FAUNA_CALL_COOLDOWN_MS,
   FAUNA_CALL_EVENT,
   FAUNA_CALL_REQUEST_EVENT,
@@ -21,7 +23,13 @@ import {
   normalizeRingPosSNorm,
   optionBFaunaWindowPairCount,
 } from './calls.ts';
-import { createFaunaBatchPacker, type FaunaSpeciesRenderSpec } from './render-bridge.ts';
+import {
+  attachFaunaRenderBridge,
+  createFaunaBatchPacker,
+  createFaunaRenderSender,
+  type FaunaSpeciesRenderSpec,
+  isFaunaPortMessage,
+} from './render-bridge.ts';
 
 function makeOptionBSpec(bands: number): RingSpec {
   const base = ringSpecFromName('amber-arc').spec;
@@ -465,5 +473,87 @@ describe('M3 Interactive Wildlife Calls, Option B Grounding & Seasonal Migration
     );
     expect(m.normalisedMs).toBeLessThan(0.5);
     expect(scratch.corridorDirection).toBe('antispinward');
+  });
+
+  it('hardens fauna render-bridge, calls NaN coordinates, and prototype-inherited ecology snapshots', () => {
+    const spec = ringSpecFromName('amber-arc').spec;
+    const rk = ringKey(spec);
+    const scratch = createMutableSeasonalMigrationState();
+
+    // Prototype-inherited ecology detail must be rejected cleanly.
+    const protoDetail = Object.create({ ringKey: rk, seasonKind: 'tilt', seasonPhaseDeg: 90 });
+    expect(ingestEcologySnapshotInto(scratch, protoDetail, rk)).toBe(false);
+    expect(
+      ingestEcologySnapshotInto(scratch, { ringKey: rk, seasonKind: '\x07tilt\x1b' }, rk),
+    ).toBe(true);
+    expect(scratch.seasonKind).toBe('tilt');
+
+    // NaN creature coordinates must never be counted as within call radius.
+    const res = evaluateSpatialCallResponse(
+      spec,
+      { ts0: 0, s: 0, u: 0, h: 0 },
+      0,
+      {
+        ringKey: rk,
+        catalog: {
+          species: [{ id: 0, bodyPlan: 'grazer' }],
+        },
+        creatureCount: 2,
+        creatures: {
+          ts0: new Float64Array([0, 0]),
+          s: new Float32Array([Number.NaN, 10]),
+          u: new Float64Array([0, 0]),
+          h: new Float32Array([0, 0]),
+          speciesId: new Uint16Array([0, 0]),
+        },
+      } as unknown as Parameters<typeof evaluateSpatialCallResponse>[3],
+      50,
+    );
+    expect(res.affectedCount).toBe(1);
+
+    // Fauna render-bridge rejects null/non-array passes, proto port messages, malformed batches, and nullish ports.
+    const scope = new EventTarget();
+    const hooks = attachFaunaRenderBridge(
+      scope as unknown as Pick<WorkerScope, 'addEventListener'>,
+      {
+        onInit() {
+          throw new Error('init boom');
+        },
+        onRing() {
+          throw new Error('ring boom');
+        },
+        onPasses() {
+          throw new Error('passes boom');
+        },
+      },
+    );
+    const channel = new MessageChannel();
+    expect(
+      isFaunaPortMessage(Object.create({ __arcwardFaunaPort: true, port: channel.port2 })),
+    ).toBe(false);
+    expect(isFaunaPortMessage([])).toBe(false);
+    expect(() => hooks.onInit?.({} as never)).not.toThrow();
+    expect(() => hooks.onRing?.(null as unknown as RingSpec)).not.toThrow();
+    expect(() =>
+      hooks.onPasses?.([null as unknown as RenderPass], null as unknown as RingSpec),
+    ).not.toThrow();
+    expect(() => hooks.onPasses?.('bad' as unknown as RenderPass[], spec)).not.toThrow();
+
+    const noopSender = createFaunaRenderSender(null as unknown as MessagePort);
+    expect(() => noopSender.clear()).not.toThrow();
+    expect(() => noopSender.close()).not.toThrow();
+
+    const packer = createFaunaBatchPacker(8);
+    expect(
+      packer.pack(
+        rk,
+        4,
+        null as unknown as Parameters<typeof packer.pack>[2],
+        null as unknown as FaunaSpeciesRenderSpec[],
+      ).count,
+    ).toBe(0);
+
+    channel.port1.close();
+    channel.port2.close();
   });
 });

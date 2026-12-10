@@ -7,6 +7,27 @@ const OPFS_DIR = 'arcward-field-journal';
 const IDB_NAME = 'arcward-field-journal-v1';
 const IDB_STORE = 'journals';
 const DEFAULT_DEBOUNCE_MS = 5_000;
+/** Hard UTF-8 byte cap before `JSON.parse` / persistence for a ring's private field journal. */
+export const MAX_JOURNAL_SAVE_BYTES = 1_048_576;
+/** Maximum accepted `ringKey` length for journal persistence lookups. */
+export const MAX_JOURNAL_RING_KEY_LEN = 256;
+
+const textEncoder = new TextEncoder();
+
+function ownField(obj: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
+
+function isWithinByteBudget(raw: string): boolean {
+  if (raw.length > MAX_JOURNAL_SAVE_BYTES) return false;
+  return textEncoder.encode(raw).byteLength <= MAX_JOURNAL_SAVE_BYTES;
+}
+
+function isValidRingKey(ringKey: unknown): ringKey is RingKey {
+  return (
+    typeof ringKey === 'string' && ringKey.length > 0 && ringKey.length <= MAX_JOURNAL_RING_KEY_LEN
+  );
+}
 
 export type JournalStorageBackend = 'opfs' | 'idb' | 'memory';
 
@@ -27,9 +48,10 @@ export interface FieldJournalStoreOptions {
 }
 
 function hashRingKey(ringKey: string): string {
+  const safeKey = typeof ringKey === 'string' ? ringKey.slice(0, MAX_JOURNAL_RING_KEY_LEN) : '';
   let h = 0x811c9dc5;
-  for (let i = 0; i < ringKey.length; i++) {
-    h ^= ringKey.charCodeAt(i);
+  for (let i = 0; i < safeKey.length; i++) {
+    h ^= safeKey.charCodeAt(i);
     h = Math.imul(h, 0x01000193);
   }
   return (h >>> 0).toString(16).padStart(8, '0');
@@ -42,12 +64,14 @@ function isNotFoundError(err: unknown): boolean {
 }
 
 function parseSnapshotText(raw: string, expectedRingKey: RingKey): FieldJournalSnapshot | null {
+  if (typeof raw !== 'string' || !isWithinByteBudget(raw)) return null;
   try {
-    const parsed = JSON.parse(raw) as Partial<FieldJournalSnapshot>;
+    const parsed = JSON.parse(raw) as unknown;
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
-    if (parsed.version !== FIELD_JOURNAL_SNAPSHOT_VERSION) return null;
-    if (parsed.ringKey !== expectedRingKey) return null;
-    if (!Array.isArray(parsed.entries)) return null;
+    const rec = parsed as Record<string, unknown>;
+    if (ownField(rec, 'version') !== FIELD_JOURNAL_SNAPSHOT_VERSION) return null;
+    if (ownField(rec, 'ringKey') !== expectedRingKey) return null;
+    if (!Array.isArray(ownField(rec, 'entries'))) return null;
     return parsed as FieldJournalSnapshot;
   } catch {
     return null;
@@ -84,6 +108,7 @@ function openIdb(name: string): Promise<IDBDatabase | null> {
       };
       req.onsuccess = () => resolve(req.result);
       req.onerror = () => resolve(null);
+      req.onblocked = () => resolve(null);
     } catch {
       resolve(null);
     }
@@ -97,6 +122,7 @@ function idbGet(db: IDBDatabase, key: string): Promise<string | null> {
       const req = tx.objectStore(IDB_STORE).get(key);
       req.onsuccess = () => resolve(typeof req.result === 'string' ? req.result : null);
       req.onerror = () => resolve(null);
+      tx.onabort = () => resolve(null);
     } catch {
       resolve(null);
     }
@@ -120,22 +146,26 @@ function idbPut(db: IDBDatabase, key: string, value: string): Promise<boolean> {
 export async function createFieldJournalStore(
   opts: FieldJournalStoreOptions = {},
 ): Promise<FieldJournalStore> {
+  const safeOpts: FieldJournalStoreOptions =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
   const debounceMs =
-    opts.debounceMs !== undefined && Number.isFinite(opts.debounceMs) && opts.debounceMs >= 0
-      ? opts.debounceMs
+    safeOpts.debounceMs !== undefined &&
+    Number.isFinite(safeOpts.debounceMs) &&
+    safeOpts.debounceMs >= 0
+      ? Math.min(2_147_483_647, safeOpts.debounceMs)
       : DEFAULT_DEBOUNCE_MS;
   const mem = new Map<string, string>();
   let opfsDir: FileSystemDirectoryHandle | null = null;
   let idb: IDBDatabase | null = null;
   let backend: JournalStorageBackend = 'memory';
 
-  if (opts.forceBackend !== 'memory') {
-    if (opts.forceBackend === undefined || opts.forceBackend === 'opfs') {
-      opfsDir = await resolveOpfsDir(opts.opfsRoot);
+  if (safeOpts.forceBackend !== 'memory') {
+    if (safeOpts.forceBackend === undefined || safeOpts.forceBackend === 'opfs') {
+      opfsDir = await resolveOpfsDir(safeOpts.opfsRoot);
       if (opfsDir) backend = 'opfs';
     }
-    if (!opfsDir && (opts.forceBackend === undefined || opts.forceBackend === 'idb')) {
-      idb = await openIdb(opts.idbName ?? IDB_NAME);
+    if (!opfsDir && (safeOpts.forceBackend === undefined || safeOpts.forceBackend === 'idb')) {
+      idb = await openIdb(safeOpts.idbName ?? IDB_NAME);
       if (idb) backend = 'idb';
     }
   }
@@ -210,7 +240,7 @@ export async function createFieldJournalStore(
           const snap = getter();
           if (!snap || typeof snap !== 'object' || Array.isArray(snap)) continue;
           const serialized = JSON.stringify(snap);
-          if (typeof serialized !== 'string') continue;
+          if (typeof serialized !== 'string' || !isWithinByteBudget(serialized)) continue;
           raw = serialized;
         } catch {
           continue;
@@ -242,7 +272,11 @@ export async function createFieldJournalStore(
     void flush();
   };
   if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
-    window.addEventListener('pagehide', onPageHide);
+    try {
+      window.addEventListener('pagehide', onPageHide);
+    } catch {
+      // Isolate pagehide listener failures on stub host windows.
+    }
   }
 
   return {
@@ -250,7 +284,7 @@ export async function createFieldJournalStore(
       return backend;
     },
     async load(ringKey: RingKey): Promise<FieldJournalSnapshot | null> {
-      if (typeof ringKey !== 'string' || ringKey.length === 0) return null;
+      if (!isValidRingKey(ringKey)) return null;
       const raw = await readRaw(ringKey);
       if (!raw) return null;
       return parseSnapshotText(raw, ringKey);
@@ -258,8 +292,7 @@ export async function createFieldJournalStore(
     async save(ringKey: RingKey, snapshot: FieldJournalSnapshot): Promise<boolean> {
       if (
         disposed ||
-        typeof ringKey !== 'string' ||
-        ringKey.length === 0 ||
+        !isValidRingKey(ringKey) ||
         !snapshot ||
         typeof snapshot !== 'object' ||
         Array.isArray(snapshot)
@@ -268,19 +301,14 @@ export async function createFieldJournalStore(
       }
       try {
         const serialized = JSON.stringify(snapshot);
-        if (typeof serialized !== 'string') return false;
+        if (typeof serialized !== 'string' || !isWithinByteBudget(serialized)) return false;
         return await writeRaw(ringKey, serialized);
       } catch {
         return false;
       }
     },
     scheduleSave(ringKey: RingKey, getSnapshot: () => FieldJournalSnapshot | null): void {
-      if (
-        disposed ||
-        typeof ringKey !== 'string' ||
-        ringKey.length === 0 ||
-        typeof getSnapshot !== 'function'
-      ) {
+      if (disposed || !isValidRingKey(ringKey) || typeof getSnapshot !== 'function') {
         return;
       }
       pending.set(ringKey, getSnapshot);
@@ -300,7 +328,11 @@ export async function createFieldJournalStore(
       }
       pending.clear();
       if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
-        window.removeEventListener('pagehide', onPageHide);
+        try {
+          window.removeEventListener('pagehide', onPageHide);
+        } catch {
+          // Isolate teardown listener errors on stub host windows.
+        }
       }
       if (idb) {
         try {

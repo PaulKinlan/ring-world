@@ -210,6 +210,25 @@ const FAUNA_BIOME_FLAVORS: Readonly<Record<string, FaunaBiomeHabitatFlavor>> = {
   },
 };
 
+const MAX_FAUNA_GENERATOR_LEN = 128;
+
+function stripControlChars(raw: string): string {
+  let out = '';
+  for (let i = 0; i < raw.length; i++) {
+    const code = raw.charCodeAt(i);
+    if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) continue;
+    out += raw[i];
+  }
+  return out;
+}
+
+/** True when `generator` matches an own curated fauna biome habitat flavor entry. */
+export function hasCuratedFaunaBiomeFlavor(generator: string | null | undefined): boolean {
+  if (typeof generator !== 'string') return false;
+  const normalized = stripControlChars(generator).trim().toLowerCase();
+  return normalized.length > 0 && Object.hasOwn(FAUNA_BIOME_FLAVORS, normalized);
+}
+
 function titleCaseGeneratorId(id: string): string {
   const clean = id
     .replace(/-v\d+$/i, '')
@@ -223,10 +242,16 @@ function titleCaseGeneratorId(id: string): string {
 export function resolveFaunaBiomeFlavor(
   spec: RingSpec | null | undefined,
 ): FaunaBiomeHabitatFlavor {
-  const raw = typeof spec?.generator === 'string' ? spec.generator.trim().toLowerCase() : '';
+  const safeSpec = spec && typeof spec === 'object' && !Array.isArray(spec) ? spec : null;
+  const raw =
+    typeof safeSpec?.generator === 'string'
+      ? stripControlChars(safeSpec.generator).trim().slice(0, MAX_FAUNA_GENERATOR_LEN).toLowerCase()
+      : '';
   const id = raw || 'ring-v1';
-  const known = FAUNA_BIOME_FLAVORS[id];
-  if (known) return known;
+  if (Object.hasOwn(FAUNA_BIOME_FLAVORS, id)) {
+    const known = FAUNA_BIOME_FLAVORS[id];
+    if (known) return known;
+  }
   const label = titleCaseGeneratorId(id);
   return {
     ...DEFAULT_FAUNA_FLAVOR,
