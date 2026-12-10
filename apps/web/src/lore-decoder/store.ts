@@ -17,6 +17,34 @@ export interface LoreDecoderStore {
 const VALID_CONCEPTS = new Set<string>(LORE_CONCEPT_IDS);
 const STORAGE_PREFIX = 'arcward:lore-decoder:';
 
+/** Maximum serialized `localStorage` byte size accepted before `JSON.parse`. */
+export const MAX_LORE_STORE_BYTES = 65_536;
+
+/** Maximum distinct rings retained in the in-memory fallback store. */
+export const MAX_LORE_MEMORY_RINGS = 64;
+
+/** Maximum studied site IDs retained per ring. */
+export const MAX_LORE_STUDIED_SITES = 256;
+
+const SHARED_LORE_ENCODER = new TextEncoder();
+
+function exceedsLoreStoreBytes(raw: string): boolean {
+  if (raw.length > MAX_LORE_STORE_BYTES) return true;
+  if (raw.length * 3 <= MAX_LORE_STORE_BYTES) return false;
+  return SHARED_LORE_ENCODER.encode(raw).byteLength > MAX_LORE_STORE_BYTES;
+}
+
+function sanitizeSiteId(raw: unknown): string {
+  if (typeof raw !== 'string' || raw.length === 0) return '';
+  let out = '';
+  for (let i = 0; i < raw.length && out.length < 128; i++) {
+    const code = raw.charCodeAt(i);
+    if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) continue;
+    out += raw[i] ?? '';
+  }
+  return out.trim();
+}
+
 export function emptyLoreProgress(ringKey: string): LoreProgressRecord {
   return {
     version: 1,
@@ -31,10 +59,15 @@ export function sanitizeLoreProgress(raw: unknown, ringKey: string): LoreProgres
   const safeKey = typeof ringKey === 'string' ? ringKey : '';
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return emptyLoreProgress(safeKey);
   const rec = raw as Record<string, unknown>;
-  if (rec.version !== 1) return emptyLoreProgress(safeKey);
+  if (!Object.hasOwn(rec, 'version') || rec.version !== 1) return emptyLoreProgress(safeKey);
 
   const sightings: Record<string, number> = {};
-  if (rec.sightings && typeof rec.sightings === 'object' && !Array.isArray(rec.sightings)) {
+  if (
+    Object.hasOwn(rec, 'sightings') &&
+    rec.sightings &&
+    typeof rec.sightings === 'object' &&
+    !Array.isArray(rec.sightings)
+  ) {
     for (const [k, v] of Object.entries(rec.sightings as Record<string, unknown>)) {
       if (VALID_CONCEPTS.has(k) && typeof v === 'number' && Number.isFinite(v) && v > 0) {
         sightings[k] = Math.min(1000, Math.floor(v));
@@ -43,8 +76,10 @@ export function sanitizeLoreProgress(raw: unknown, ringKey: string): LoreProgres
   }
 
   const decodedSet = new Set<LoreConceptId>();
-  if (Array.isArray(rec.decoded)) {
-    for (const c of rec.decoded) {
+  if (Object.hasOwn(rec, 'decoded') && Array.isArray(rec.decoded)) {
+    const lim = Math.min(rec.decoded.length, 512);
+    for (let i = 0; i < lim && decodedSet.size < VALID_CONCEPTS.size; i++) {
+      const c = rec.decoded[i];
       if (typeof c === 'string' && VALID_CONCEPTS.has(c)) {
         decodedSet.add(c as LoreConceptId);
       }
@@ -52,10 +87,12 @@ export function sanitizeLoreProgress(raw: unknown, ringKey: string): LoreProgres
   }
 
   const sitesSet = new Set<string>();
-  if (Array.isArray(rec.studiedSites)) {
-    for (const id of rec.studiedSites) {
-      if (typeof id === 'string' && id.length > 0 && id.length <= 128) {
-        sitesSet.add(id);
+  if (Object.hasOwn(rec, 'studiedSites') && Array.isArray(rec.studiedSites)) {
+    const lim = Math.min(rec.studiedSites.length, MAX_LORE_STUDIED_SITES * 4);
+    for (let i = 0; i < lim && sitesSet.size < MAX_LORE_STUDIED_SITES; i++) {
+      const cleanId = sanitizeSiteId(rec.studiedSites[i]);
+      if (cleanId.length > 0) {
+        sitesSet.add(cleanId);
       }
     }
   }
@@ -65,7 +102,7 @@ export function sanitizeLoreProgress(raw: unknown, ringKey: string): LoreProgres
     ringKey: safeKey,
     sightings,
     decoded: Array.from(decodedSet).sort(),
-    studiedSites: Array.from(sitesSet).slice(0, 256),
+    studiedSites: Array.from(sitesSet),
   };
 }
 
@@ -91,9 +128,14 @@ export function createMemoryLoreStore(): LoreDecoderStore {
         !record ||
         typeof record !== 'object' ||
         Array.isArray(record) ||
+        !Object.hasOwn(record, 'ringKey') ||
         typeof record.ringKey !== 'string'
       ) {
         return;
+      }
+      if (!byKey.has(record.ringKey) && byKey.size >= MAX_LORE_MEMORY_RINGS) {
+        const oldest = byKey.keys().next().value;
+        if (oldest !== undefined) byKey.delete(oldest);
       }
       byKey.set(record.ringKey, sanitizeLoreProgress(record, record.ringKey));
     },
@@ -118,7 +160,9 @@ export function createBrowserLoreStore(storage?: Storage | null): LoreDecoderSto
       const safeKey = typeof ringKey === 'string' ? ringKey : '';
       try {
         const raw = backing?.getItem(`${STORAGE_PREFIX}${safeKey}`);
-        if (!raw) return mem.load(safeKey);
+        if (typeof raw !== 'string' || raw.length === 0 || exceedsLoreStoreBytes(raw)) {
+          return mem.load(safeKey);
+        }
         return sanitizeLoreProgress(JSON.parse(raw), safeKey);
       } catch {
         return mem.load(safeKey);
@@ -129,6 +173,7 @@ export function createBrowserLoreStore(storage?: Storage | null): LoreDecoderSto
         !record ||
         typeof record !== 'object' ||
         Array.isArray(record) ||
+        !Object.hasOwn(record, 'ringKey') ||
         typeof record.ringKey !== 'string'
       ) {
         return;

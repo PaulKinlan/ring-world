@@ -11,6 +11,9 @@ import {
   type LoreConceptId,
   type LoreInscriptionRenderItem,
   type LoreRingHistoryRenderSpec,
+  MAX_LORE_BRIDGE_CONCEPTS,
+  MAX_LORE_BRIDGE_ITEM_CONCEPTS,
+  MAX_LORE_BRIDGE_ITEMS,
 } from './render-bridge.ts';
 
 const CONCEPTS: readonly LoreConceptId[] = [
@@ -293,6 +296,67 @@ describe('apps/web/lore-decoder/render-bridge', () => {
     ).not.toThrow();
     expect(baseRing).toHaveBeenCalledTimes(1);
     expect(basePasses).toHaveBeenCalledTimes(2);
+
+    sender.close();
+  });
+
+  it('caps oversized MessagePort batches, drops invalid/NaN items, and enforces Object.hasOwn on port payloads (v2)', async () => {
+    expect(MAX_LORE_BRIDGE_ITEMS).toBe(256);
+    expect(MAX_LORE_BRIDGE_CONCEPTS).toBe(24);
+    expect(MAX_LORE_BRIDGE_ITEM_CONCEPTS).toBe(16);
+
+    // Prototype-inherited port flag must be rejected.
+    const ch = new MessageChannel();
+    const inheritedPortMsg = Object.create({
+      [LORE_INSCRIPTIONS_PORT_FLAG]: true,
+      port: ch.port2,
+    });
+    expect(isLoreInscriptionsPortMessage(inheritedPortMsg)).toBe(false);
+
+    const scope = new EventTarget();
+    const hooks = attachLoreInscriptionsRenderBridge(scope as unknown as WorkerScope);
+    const spec = ringSpecFromName('amber-reach', { ringClass: 'ringlet' }).spec;
+    const key = ringKey(spec);
+    const pass = makeFakePass();
+    hooks.onPasses?.([pass], spec);
+
+    const sender = createLoreInscriptionsSender(ch.port1);
+    scope.dispatchEvent(
+      new MessageEvent('message', {
+        data: { [LORE_INSCRIPTIONS_PORT_FLAG]: true, port: ch.port2 },
+      }),
+    );
+
+    const oversized: LoreInscriptionRenderItem[] = [
+      // Malformed item with NaN position -> dropped!
+      {
+        siteId: 'bad-nan',
+        pos: { ts0: Number.NaN, s: 0, u: 0, h: 0 },
+        concepts: ['water'],
+      },
+      // Malformed item with invalid concepts -> dropped!
+      {
+        siteId: 'bad-concepts',
+        pos: { ts0: 1, s: 2, u: 3, h: 4 },
+        concepts: ['not-a-concept' as LoreConceptId],
+      },
+    ];
+    for (let i = 0; i < MAX_LORE_BRIDGE_ITEMS + 30; i++) {
+      oversized.push(makeItem(`site:cap:${i}`));
+    }
+
+    await sendAndWaitPortMessage(ch.port2, () => {
+      sender.send(key, {
+        items: oversized,
+        decodedConcepts: ['water', 'water', 'invalid-concept' as LoreConceptId, 'station'],
+        reducedMotion: false,
+      });
+    });
+
+    const deliveredItems = pass.itemBatches.at(-1) ?? [];
+    expect(deliveredItems).toHaveLength(MAX_LORE_BRIDGE_ITEMS);
+    expect(deliveredItems[0]?.siteId).toBe('site:cap:0');
+    expect(pass.decodedCalls.at(-1)).toEqual(['water', 'station']);
 
     sender.close();
   });
