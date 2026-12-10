@@ -1,3 +1,4 @@
+import type { RingSpec } from '@arcward/core';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { Pcg32, seedFromName } from '@arcward/rng';
 import { describe, expect, it } from 'vitest';
@@ -10,6 +11,7 @@ import {
   type RingContext,
   ringContext,
   SEA_LEVEL_M,
+  sampleProvinceBatch,
   sampleProvinceInto,
 } from './ring-context.ts';
 
@@ -255,5 +257,43 @@ describe('ringContext & provinces', () => {
       3,
     );
     expect(badTileBlend.count).toBe(0);
+
+    // Array/inherited specs, malformed out buffers, and nullish batch buffers guard cleanly.
+    expect(() => ringContext([] as unknown as RingSpec)).toThrow(RangeError);
+    expect(() => ringContext(Object.create(spec) as RingSpec)).toThrow(RangeError);
+    expect(() => ringContext({ ...spec, gen: '1:bad' })).toThrow(RangeError);
+    expect(provincePeriodSOf([] as unknown as RingSpec)).toBe(8);
+    expect(() => evalBuilderRowTerms(0, 0, 0, 0, null as never)).not.toThrow();
+    expect(() => sampleProvinceInto(ctx, 0.25, 0.1, { weights: [] } as never)).not.toThrow();
+    expect(() =>
+      sampleProvinceBatch(
+        ctx,
+        null as never,
+        new Float64Array(2),
+        2,
+        new Int32Array(2),
+        new Int32Array(2),
+        new Int32Array(2),
+        new Float64Array(2),
+        new Float64Array(2),
+      ),
+    ).not.toThrow();
+    const outDom = new Int32Array(2);
+    const outCS = new Int32Array(2);
+    const outCU = new Int32Array(2);
+    const outAmp = new Float64Array(2);
+    const outRidge = new Float64Array(2);
+    sampleProvinceBatch(
+      ctx,
+      new Float64Array([0.1, 0.2]),
+      new Float64Array([0, 0]),
+      Number.POSITIVE_INFINITY,
+      outDom,
+      outCS,
+      outCU,
+      outAmp,
+      outRidge,
+    );
+    expect(outAmp[0]).toBe(0);
   });
 });

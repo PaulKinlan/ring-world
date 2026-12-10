@@ -36,6 +36,10 @@ export interface JobModule {
   default?: WorldgenJobHandler<GenJob, GenResult>;
 }
 
+function isPlainRecord(v: unknown): v is Record<string, unknown> {
+  return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+}
+
 /**
  * Build a deterministic `kind -> handler` registry from discovered job modules.
  * Exported for unit testing.
@@ -43,23 +47,27 @@ export interface JobModule {
 export function registerJobHandlers(
   modules: Record<string, JobModule>,
 ): Map<string, WorldgenJobHandler<GenJob, GenResult>> {
+  if (!isPlainRecord(modules)) {
+    throw new RangeError('registerJobHandlers: modules must be an object');
+  }
   const registry = new Map<string, WorldgenJobHandler<GenJob, GenResult>>();
   // Explicit path sort (plan section 3, rule 4).
   for (const file of Object.keys(modules).sort()) {
     const mod = modules[file];
-    const handler = mod?.jobHandler ?? mod?.default;
+    const handler = isPlainRecord(mod) ? (mod.jobHandler ?? mod.default) : undefined;
     if (
-      !handler ||
+      !isPlainRecord(handler) ||
       typeof handler.kind !== 'string' ||
       handler.kind.trim().length === 0 ||
       typeof handler.handle !== 'function'
     ) {
       throw new Error(`${file} does not export \`jobHandler\` (or default) with kind and handle`);
     }
-    if (registry.has(handler.kind)) {
-      throw new Error(`duplicate worldgen job handler for kind "${handler.kind}" (${file})`);
+    const typedHandler = handler as unknown as WorldgenJobHandler<GenJob, GenResult>;
+    if (registry.has(typedHandler.kind)) {
+      throw new Error(`duplicate worldgen job handler for kind "${typedHandler.kind}" (${file})`);
     }
-    registry.set(handler.kind, handler);
+    registry.set(typedHandler.kind, typedHandler);
   }
   return registry;
 }
@@ -107,6 +115,12 @@ export function startWorldgenWorker(
   scope: WorkerScope,
   handlers: Map<string, WorldgenJobHandler<GenJob, GenResult>> = discoverJobHandlers(),
 ): WorldgenWorkerHandle {
+  if (!isPlainRecord(scope)) {
+    throw new RangeError('startWorldgenWorker: scope must be an object');
+  }
+  if (!(handlers instanceof Map)) {
+    throw new RangeError('startWorldgenWorker: handlers must be a Map');
+  }
   const kinds = [...handlers.keys()].sort();
   // Bounded cache of the most recent rings by RingKey so in-flight jobs during a ring
   // switch resolve cleanly while stale unknown keys fail loudly.
@@ -162,12 +176,21 @@ export function startWorldgenWorker(
   };
 
   const onError = (ev: ErrorEvent): void => {
-    const err = ev.error as Error | undefined;
-    postError(ev.message || String(err), err?.stack, ev.filename || undefined);
+    try {
+      const err = ev?.error as Error | undefined;
+      postError(ev?.message || String(err), err?.stack, ev?.filename || undefined);
+    } catch {
+      postError('worldgen worker error event failed to read');
+    }
   };
   const onRejection = (ev: PromiseRejectionEvent): void => {
-    const err = ev.reason as Error | undefined;
-    postError(err instanceof Error ? err.message : String(ev.reason), err?.stack);
+    try {
+      const reason = ev?.reason;
+      const err = reason as Error | undefined;
+      postError(err instanceof Error ? err.message : String(reason), err?.stack);
+    } catch {
+      postError('worldgen worker rejection event failed to read');
+    }
   };
 
   const setRing = (spec: Parameters<typeof ringContext>[0]): void => {
@@ -195,8 +218,18 @@ export function startWorldgenWorker(
 
   const handleInit = (msg: MainToGen): void => {
     if (initialised || stopped) return;
-    if (!isPortLike(msg.jobs) || !Number.isInteger(msg.index) || msg.index < 0) return;
-    const nextObs = isPostablePort(msg.obs) ? msg.obs : null;
+    if (
+      !isPlainRecord(msg) ||
+      !Object.hasOwn(msg, 'jobs') ||
+      !Object.hasOwn(msg, 'index') ||
+      !isPortLike(msg.jobs) ||
+      !Number.isSafeInteger(msg.index) ||
+      msg.index < 0
+    ) {
+      return;
+    }
+    const rawObs = Object.hasOwn(msg, 'obs') ? msg.obs : null;
+    const nextObs = isPostablePort(rawObs) ? rawObs : null;
     initialised = true;
     threadId = `gen${msg.index}`;
     obsPort = nextObs;
@@ -208,9 +241,13 @@ export function startWorldgenWorker(
       stopJobs = serveJobs<GenJob, GenResult>(
         msg.jobs,
         (job) => {
+          if (stopped) {
+            throw new Error('worldgen worker stopped');
+          }
           if (
-            !job ||
-            typeof job !== 'object' ||
+            !isPlainRecord(job) ||
+            !Object.hasOwn(job, 'kind') ||
+            !Object.hasOwn(job, 'ringKey') ||
             typeof job.kind !== 'string' ||
             typeof job.ringKey !== 'string'
           ) {
@@ -228,8 +265,15 @@ export function startWorldgenWorker(
         },
         {
           onMessage(m) {
-            if (isMessage(m) && m.type === 'setRing' && m.spec && typeof m.spec === 'object') {
-              setRing(m.spec);
+            if (
+              !stopped &&
+              isPlainRecord(m) &&
+              isMessage(m) &&
+              m.type === 'setRing' &&
+              Object.hasOwn(m, 'spec') &&
+              isPlainRecord(m.spec)
+            ) {
+              setRing(m.spec as unknown as Parameters<typeof ringContext>[0]);
             }
           },
         },
@@ -245,9 +289,16 @@ export function startWorldgenWorker(
   };
 
   const unlistenScope = listen(scope as unknown as PortLike, (ev) => {
-    const m = ev.data;
-    if (isMessage(m) && m.type === 'init' && 'jobs' in m && 'index' in m) {
-      handleInit(m as MainToGen);
+    if (stopped) return;
+    const m = ev?.data;
+    if (
+      isPlainRecord(m) &&
+      isMessage(m) &&
+      m.type === 'init' &&
+      Object.hasOwn(m, 'jobs') &&
+      Object.hasOwn(m, 'index')
+    ) {
+      handleInit(m as unknown as MainToGen);
     }
   });
 

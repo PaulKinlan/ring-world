@@ -289,4 +289,93 @@ describe('startWorldgenWorker lifecycle, LRU ring cache, and payload guards (#67
     jobsChannel.port2.close();
     obsChannel.port1.close();
   });
+
+  it('guards non-object registerJobHandlers/startWorldgenWorker args, inherited init/job/setRing keys, and throwing error events', async () => {
+    expect(() => registerJobHandlers(null as unknown as Record<string, never>)).toThrow(RangeError);
+    expect(() => registerJobHandlers([] as unknown as Record<string, never>)).toThrow(RangeError);
+    expect(() => startWorldgenWorker(null as unknown as WorkerScope)).toThrow(RangeError);
+    expect(() => startWorldgenWorker([] as unknown as WorkerScope)).toThrow(RangeError);
+    expect(() =>
+      startWorldgenWorker(
+        makeFakeScope() as unknown as WorkerScope,
+        null as unknown as Map<string, WorldgenJobHandler<GenJob, GenResult>>,
+      ),
+    ).toThrow(RangeError);
+
+    const scope = makeFakeScope();
+    const jobsChannel = new MessageChannel();
+    const obsChannel = new MessageChannel();
+    const handlers = new Map<string, WorldgenJobHandler<GenJob, GenResult>>();
+    handlers.set('ping', {
+      kind: 'ping',
+      handle(ctx: RingContext) {
+        return { result: { ok: ctx.ringKey } as unknown as GenResult };
+      },
+    } as unknown as WorldgenJobHandler<GenJob, GenResult>);
+
+    const handle = startWorldgenWorker(scope as unknown as WorkerScope, handlers);
+
+    // Inherited init keys and non-safe-integer index must be ignored.
+    const inheritedInit = Object.assign(Object.create({ jobs: jobsChannel.port2, index: 0 }), {
+      v: PROTOCOL_VERSION,
+      type: 'init',
+    });
+    scope.dispatch('message', { data: inheritedInit });
+    scope.dispatch('message', {
+      data: {
+        v: PROTOCOL_VERSION,
+        type: 'init',
+        index: Number.MAX_SAFE_INTEGER + 1,
+        jobs: jobsChannel.port2,
+        obs: obsChannel.port2,
+      },
+    });
+    expect(scope.listenerCount('error')).toBe(0);
+
+    // Valid init + throwing ErrorEvent/PromiseRejectionEvent getters must not throw.
+    scope.dispatch('message', {
+      data: {
+        v: PROTOCOL_VERSION,
+        type: 'init',
+        index: 0,
+        jobs: jobsChannel.port2,
+        obs: obsChannel.port2,
+      },
+    });
+    expect(() =>
+      scope.dispatch('error', {
+        get error(): never {
+          throw new Error('restricted');
+        },
+      }),
+    ).not.toThrow();
+    expect(() =>
+      scope.dispatch('unhandledrejection', {
+        get reason(): never {
+          throw new Error('restricted');
+        },
+      }),
+    ).not.toThrow();
+
+    // Array setRing spec and array job payload are rejected cleanly.
+    const pool = new JobPool<GenJob, GenResult>([jobsChannel.port1 as unknown as PortLike], {
+      maxInFlightPerWorker: 2,
+    });
+    pool.broadcast({
+      v: PROTOCOL_VERSION,
+      type: 'setRing',
+      spec: [],
+    } as unknown as Parameters<typeof pool.broadcast>[0]);
+    await expect(pool.submit([] as unknown as GenJob, 0).result).rejects.toThrow(
+      /malformed job payload/,
+    );
+    expect(handle.context).toBeNull();
+
+    pool.close();
+    handle.stop();
+    jobsChannel.port1.close();
+    jobsChannel.port2.close();
+    obsChannel.port1.close();
+    obsChannel.port2.close();
+  });
 });
