@@ -6,10 +6,13 @@ import {
   attachLivePresence,
   BUILDING_ENCLOSURE_EVENT,
   CRAFT_FLIGHT_ENVELOPE_EVENT,
+  DIG_SALVAGE_YIELD_EVENT,
   FAUNA_CALL_EVENT,
   LIVE_PRESENCE_STYLE_ID,
   type LivePresenceController,
+  SYSTEM_SPACE_RENDER_EVENT,
   TRANSIT_RELAY_REPAIRED_EVENT,
+  TRANSIT_RIDE_EVENT,
 } from './boot.ts';
 import { encodePosePacket, type WebSocketLike } from './wire.ts';
 
@@ -235,17 +238,41 @@ describe('live-presence M4 Chromium (1440x900)', () => {
         detail: { orbitalHandoffReady: true, rcsAuthority: 0.88, altitudeM: 28_000 },
       }),
     );
+    document.dispatchEvent(
+      new CustomEvent(TRANSIT_RIDE_EVENT, {
+        bubbles: true,
+        detail: {
+          active: true,
+          ride: { phase: 'rim-cruise', toName: 'Rim Gate', speedKms: 6.4 },
+        },
+      }),
+    );
+    document.dispatchEvent(
+      new CustomEvent(DIG_SALVAGE_YIELD_EVENT, {
+        bubbles: true,
+        detail: { stratum: 'basalt', excavatedVolumeM3: 2.1, basalt: 3 },
+      }),
+    );
+    document.dispatchEvent(
+      new CustomEvent(SYSTEM_SPACE_RENDER_EVENT, {
+        bubbles: true,
+        detail: { active: true, launchArcProgress: 0.5 },
+      }),
+    );
 
     const activityStrip = drawer?.querySelector<HTMLElement>('[data-role="activity-strip"]');
     expect(activityStrip?.hidden).toBe(false);
     const activityChips = activityStrip?.querySelectorAll<HTMLElement>(
       '.aw-live-presence__activity-chip',
     );
-    expect(activityChips?.length).toBe(4);
+    expect(activityChips?.length).toBe(7);
     expect(activityStrip?.textContent).toContain('Sheltered');
     expect(activityStrip?.textContent).toContain('Wildlife Call');
     expect(activityStrip?.textContent).toContain('Transit Relay');
+    expect(activityStrip?.textContent).toContain('Riding Transit');
+    expect(activityStrip?.textContent).toContain('Excavating');
     expect(activityStrip?.textContent).toContain('Orbital Ascent');
+    expect(activityStrip?.textContent).toContain('System Space');
     if (activityChips?.[0]) {
       const st = getComputedStyle(activityChips[0]);
       expect(contrastRatio(st.color, st.backgroundColor)).toBeGreaterThanOrEqual(4.5);
