@@ -10,6 +10,12 @@
 import { floorMod, PASS_ORDER, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightRaw } from '../terrain/synthetic.ts';
+import {
+  getLagoonShaftsWasmKernel,
+  LAGOON_SHAFTS_ANCHOR_F64_STRIDE,
+  LAGOON_SHAFTS_MAX_WASM_CELLS,
+  type LagoonShaftsWasmKernel,
+} from './wasm/index.ts';
 
 /** Feature flag gating sunlit lagoon underwater light shafts (`?flags=lagoon-shafts`). */
 export const LAGOON_SHAFTS_FLAG = 'lagoon-shafts';
@@ -223,6 +229,10 @@ export function lagoonShaftsSkipReason(
   return 'ok';
 }
 
+let activeWasmOwner: LagoonShaftsCellCache | null = null;
+let activeWasmKernel: LagoonShaftsWasmKernel | null = null;
+const SYNC_CACHE_HIT = { cacheHit: true, probes: 0 } as const;
+
 /** Warm-frame 0-probe cache storing discovered sunlit shallow-lagoon underwater shaft anchors. */
 export class LagoonShaftsCellCache {
   #ringRef: RingSpec | null = null;
@@ -232,14 +242,118 @@ export class LagoonShaftsCellCache {
   #cellSizeM = 0;
   #gridRadius = 0;
   #spawnChance = 0;
-  readonly anchors: CachedLagoonShaftAnchor[] = [];
+  #anchorCount = 0;
+  #flatAnchors: Float64Array | null = null;
+  #hasFlatSnapshot = false;
+  #residentKernel: LagoonShaftsWasmKernel | null = null;
+  #anchorsDirty = false;
+  readonly #anchorsList: CachedLagoonShaftAnchor[] = [];
+
+  get anchors(): readonly CachedLagoonShaftAnchor[] {
+    if (this.#anchorsDirty) {
+      this.#rebuildAnchorObjects();
+    }
+    return this.#anchorsList;
+  }
+
+  /** @internal */
+  get _anchorCount(): number {
+    return this.#anchorCount;
+  }
 
   clear(): void {
     this.#ringRef = null;
     this.#samplerRef = null;
     this.#centerCellS = Number.NaN;
     this.#centerCellU = Number.NaN;
-    this.anchors.length = 0;
+    this.#anchorCount = 0;
+    this.#hasFlatSnapshot = false;
+    this.#residentKernel = null;
+    this.#anchorsDirty = false;
+    this.#anchorsList.length = 0;
+    if (activeWasmOwner === this) {
+      activeWasmOwner = null;
+    }
+  }
+
+  #ensureFlatCapacity(neededAnchors: number): Float64Array {
+    const neededFloats = neededAnchors * LAGOON_SHAFTS_ANCHOR_F64_STRIDE;
+    if (this.#flatAnchors === null || this.#flatAnchors.length < neededFloats) {
+      this.#flatAnchors = new Float64Array(neededFloats);
+    }
+    return this.#flatAnchors;
+  }
+
+  #snapshotFromKernel(k: LagoonShaftsWasmKernel): void {
+    if (this.#hasFlatSnapshot || this.#anchorCount === 0) {
+      this.#hasFlatSnapshot = true;
+      return;
+    }
+    const floats = this.#anchorCount * LAGOON_SHAFTS_ANCHOR_F64_STRIDE;
+    const dst = this.#ensureFlatCapacity(this.#anchorCount);
+    dst.set(k.anchorsF64.subarray(0, floats));
+    this.#hasFlatSnapshot = true;
+  }
+
+  /** @internal */
+  _ensureResidentInWasm(k: LagoonShaftsWasmKernel): boolean {
+    if (this.#anchorCount > LAGOON_SHAFTS_MAX_WASM_CELLS) return false;
+    if (activeWasmOwner === this && activeWasmKernel === k) return true;
+    if (activeWasmOwner !== null && activeWasmOwner !== this && activeWasmKernel === k) {
+      activeWasmOwner.#snapshotFromKernel(k);
+    }
+    if (this.#anchorCount > 0) {
+      const floats = this.#anchorCount * LAGOON_SHAFTS_ANCHOR_F64_STRIDE;
+      if (this.#hasFlatSnapshot && this.#flatAnchors !== null) {
+        k.anchorsF64.set(this.#flatAnchors.subarray(0, floats));
+      } else if (this.#residentKernel !== null) {
+        this.#snapshotFromKernel(this.#residentKernel);
+        if (this.#flatAnchors !== null) {
+          k.anchorsF64.set(this.#flatAnchors.subarray(0, floats));
+        }
+      } else {
+        return false;
+      }
+    }
+    this.#residentKernel = k;
+    activeWasmOwner = this;
+    activeWasmKernel = k;
+    return true;
+  }
+
+  #rebuildAnchorObjects(): void {
+    this.#anchorsDirty = false;
+    this.#anchorsList.length = 0;
+    if (this.#anchorCount === 0) return;
+
+    let src: Float64Array | null = null;
+    if (activeWasmOwner === this && activeWasmKernel !== null && !this.#hasFlatSnapshot) {
+      src = activeWasmKernel.anchorsF64;
+    } else if (this.#hasFlatSnapshot && this.#flatAnchors !== null) {
+      src = this.#flatAnchors;
+    } else if (this.#residentKernel !== null) {
+      this.#snapshotFromKernel(this.#residentKernel);
+      src = this.#flatAnchors;
+    }
+    if (src === null) return;
+
+    for (let i = 0; i < this.#anchorCount; i += 1) {
+      const off = i * LAGOON_SHAFTS_ANCHOR_F64_STRIDE;
+      this.#anchorsList.push({
+        absS: src[off + 0] as number,
+        absU: src[off + 1] as number,
+        floorZ: src[off + 2] as number,
+        halfWidthM: src[off + 3] as number,
+        beamDepthM: src[off + 4] as number,
+        spreadFactor: src[off + 5] as number,
+        rippleFreq: src[off + 6] as number,
+        seed01: src[off + 7] as number,
+        intensity: src[off + 8] as number,
+        phase01: src[off + 9] as number,
+        clarityWeight: src[off + 10] as number,
+        bandBias: src[off + 11] as number,
+      });
+    }
   }
 
   sync(
@@ -250,6 +364,7 @@ export class LagoonShaftsCellCache {
     cellSizeM: number,
     gridRadius: number,
     spawnChance: number,
+    forceTs = false,
   ): { cacheHit: boolean; probes: number } {
     if (
       this.#ringRef === ring &&
@@ -260,7 +375,7 @@ export class LagoonShaftsCellCache {
       this.#gridRadius === gridRadius &&
       this.#spawnChance === spawnChance
     ) {
-      return { cacheHit: true, probes: 0 };
+      return SYNC_CACHE_HIT;
     }
 
     this.#ringRef = ring;
@@ -270,7 +385,10 @@ export class LagoonShaftsCellCache {
     this.#cellSizeM = cellSizeM;
     this.#gridRadius = gridRadius;
     this.#spawnChance = spawnChance;
-    this.anchors.length = 0;
+    this.#anchorCount = 0;
+    this.#hasFlatSnapshot = false;
+    this.#anchorsDirty = true;
+    this.#anchorsList.length = 0;
 
     const biomeMode = lagoonShaftsBiomeMode(ring);
     if (biomeMode === 'excluded-biome') {
@@ -282,7 +400,49 @@ export class LagoonShaftsCellCache {
     const totalCellsS = Math.max(1, Math.round(circ / cellSizeM));
     const halfWidth = ring.widthM * 0.5 - cellSizeM;
     const seedLo = seedLowBits(ring.seed);
+    const biomeScale = biomeMode === 'lagoon-rich' ? 1.0 : 0.78;
+    const bands = windowBandPairCount(ring);
+
+    const k = forceTs ? null : getLagoonShaftsWasmKernel();
+    if (
+      k !== null &&
+      gridRadius <= 14 &&
+      Number.isFinite(circ) &&
+      circ > 0 &&
+      circ <= 1e15 &&
+      Number.isFinite(cellSizeM) &&
+      Number.isFinite(halfWidth)
+    ) {
+      if (activeWasmOwner !== null && activeWasmOwner !== this && activeWasmKernel === k) {
+        activeWasmOwner.#snapshotFromKernel(k);
+      }
+      const candCount = k.exports.prepLagoonCells(
+        seedLo,
+        centerCellS,
+        centerCellU,
+        totalCellsS,
+        cellSizeM,
+        circ,
+        halfWidth,
+        gridRadius,
+        effectiveSpawn,
+        bands,
+      );
+      const { candAbsS, candAbsU, candH } = k;
+      for (let idx = 0; idx < candCount; idx += 1) {
+        candH[idx] = sampler(ring, candAbsS[idx] as number, candAbsU[idx] as number);
+      }
+      this.#anchorCount = k.exports.evalLagoonAnchors(candCount, seedLo, biomeScale);
+      this.#residentKernel = k;
+      activeWasmOwner = this;
+      activeWasmKernel = k;
+      return { cacheHit: false, probes: candCount };
+    }
+
     let probes = 0;
+    const maxCells = (gridRadius * 2 + 1) * (gridRadius * 2 + 1);
+    const dst = this.#ensureFlatCapacity(maxCells);
+    let outCount = 0;
 
     // Concentric outward shell traversal ensures 360-degree symmetric underwater shaft placement
     // around the camera even when maxInstances caps over wide clear coral reefs.
@@ -331,23 +491,22 @@ export class LagoonShaftsCellCache {
       const beamDepthM = clamp(-0.05 - floorZ, 1.0, 15.8);
       const spreadFactor = 0.22 + 0.34 * rSpread;
       const rippleFreq = 0.85 + 0.55 * rRipple;
-      const biomeScale = biomeMode === 'lagoon-rich' ? 1.0 : 0.78;
       const intensity = clamp(biomeScale * clarityWeight * (0.72 + 0.28 * rSpan), 0.28, 1.0);
 
-      this.anchors.push({
-        absS,
-        absU,
-        floorZ,
-        halfWidthM,
-        beamDepthM,
-        spreadFactor,
-        rippleFreq,
-        seed01: rSeed,
-        intensity,
-        phase01: rPhase,
-        clarityWeight,
-        bandBias: (rBand - 0.5) * 0.4,
-      });
+      const off = outCount * LAGOON_SHAFTS_ANCHOR_F64_STRIDE;
+      dst[off + 0] = absS;
+      dst[off + 1] = absU;
+      dst[off + 2] = floorZ;
+      dst[off + 3] = halfWidthM;
+      dst[off + 4] = beamDepthM;
+      dst[off + 5] = spreadFactor;
+      dst[off + 6] = rippleFreq;
+      dst[off + 7] = rSeed;
+      dst[off + 8] = intensity;
+      dst[off + 9] = rPhase;
+      dst[off + 10] = clarityWeight;
+      dst[off + 11] = (rBand - 0.5) * 0.4;
+      outCount += 1;
     };
 
     tryCell(0, 0);
@@ -362,8 +521,44 @@ export class LagoonShaftsCellCache {
       }
     }
 
+    this.#anchorCount = outCount;
+    this.#hasFlatSnapshot = true;
+    this.#residentKernel = null;
+    if (activeWasmOwner === this) {
+      activeWasmOwner = null;
+    }
     return { cacheHit: false, probes };
   }
+}
+
+/** Pure TypeScript reference implementation of `packLagoonShaftsInto` (used on fallback/tests). */
+export function packLagoonShaftsIntoTs(
+  out: Float32Array,
+  cache: LagoonShaftsCellCache,
+  ring: RingSpec | null | undefined,
+  camS: number,
+  camU: number,
+  camAltM: number,
+  sunElevRad: number,
+  sunVisible: number,
+  sampler: LagoonShaftsHeightSampler = defaultLagoonShaftsHeightSampler,
+  active = true,
+  options?: PackLagoonShaftsOptions,
+): PackLagoonShaftsResult {
+  return packLagoonShaftsImpl(
+    out,
+    cache,
+    ring,
+    camS,
+    camU,
+    camAltM,
+    sunElevRad,
+    sunVisible,
+    sampler,
+    active,
+    options,
+    true,
+  );
 }
 
 /**
@@ -382,6 +577,36 @@ export function packLagoonShaftsInto(
   sampler: LagoonShaftsHeightSampler = defaultLagoonShaftsHeightSampler,
   active = true,
   options?: PackLagoonShaftsOptions,
+): PackLagoonShaftsResult {
+  return packLagoonShaftsImpl(
+    out,
+    cache,
+    ring,
+    camS,
+    camU,
+    camAltM,
+    sunElevRad,
+    sunVisible,
+    sampler,
+    active,
+    options,
+    false,
+  );
+}
+
+function packLagoonShaftsImpl(
+  out: Float32Array,
+  cache: LagoonShaftsCellCache,
+  ring: RingSpec | null | undefined,
+  camS: number,
+  camU: number,
+  camAltM: number,
+  sunElevRad: number,
+  sunVisible: number,
+  sampler: LagoonShaftsHeightSampler,
+  active: boolean,
+  options: PackLagoonShaftsOptions | undefined,
+  forceTs: boolean,
 ): PackLagoonShaftsResult {
   const skip = lagoonShaftsSkipReason(ring, sunElevRad, sunVisible, camAltM, active);
   if (skip !== 'ok' || !ring) {
@@ -412,17 +637,68 @@ export function packLagoonShaftsInto(
     cellSizeM,
     gridRadius,
     spawnChance,
+    forceTs,
   );
+
+  const anchorCount = cache._anchorCount;
+  if (anchorCount === 0) {
+    return {
+      skipReason: 'no-shallows',
+      visibleCount: 0,
+      cacheHit: syncRes.cacheHit,
+      probesThisFrame: syncRes.probes,
+    };
+  }
 
   const farDistM = Math.max(cellSizeM * gridRadius, LAGOON_SHAFTS_FAR_FADE_M);
   const farDistSq = farDistM * farDistM;
-  const anchors = cache.anchors;
   const sunStrength = clamp(
     sunVisible * smoothstep(LAGOON_SHAFTS_MIN_SUN_ELEV_RAD, 0.36, sunElevRad),
     0.22,
     1.0,
   );
 
+  const k = forceTs ? null : getLagoonShaftsWasmKernel();
+  if (
+    k !== null &&
+    maxInstances <= LAGOON_SHAFTS_MAX_WASM_CELLS &&
+    circ > 0 &&
+    Math.abs(camS) < 4 * circ &&
+    Number.isFinite(camU) &&
+    Number.isFinite(farDistSq) &&
+    cache._ensureResidentInWasm(k)
+  ) {
+    const visible = k.exports.packLagoonShafts(
+      anchorCount,
+      camS,
+      camU,
+      circ,
+      farDistSq,
+      sunStrength,
+      maxInstances,
+    );
+    if (visible > 0) {
+      const slice =
+        visible < k.outSlices.length
+          ? (k.outSlices[visible] as Float32Array)
+          : k.outF32.subarray(0, visible * LAGOON_SHAFTS_INSTANCE_FLOATS);
+      out.set(slice);
+      return {
+        skipReason: 'ok',
+        visibleCount: visible,
+        cacheHit: syncRes.cacheHit,
+        probesThisFrame: syncRes.probes,
+      };
+    }
+    return {
+      skipReason: 'no-shallows',
+      visibleCount: 0,
+      cacheHit: syncRes.cacheHit,
+      probesThisFrame: syncRes.probes,
+    };
+  }
+
+  const anchors = cache.anchors;
   let visible = 0;
   for (let i = 0; i < anchors.length && visible < maxInstances; i += 1) {
     const a = anchors[i];
