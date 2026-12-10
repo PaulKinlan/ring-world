@@ -57,6 +57,7 @@ body:has(.aw-ui.aw-clean) .aw-panel.aw-p-touch-controls,
   color: #ffffff;
   font: 600 13px/1.1 system-ui, -apple-system, "Segoe UI", sans-serif;
   box-shadow: 0 4px 14px rgb(0 0 0 / 0.4);
+  transition: none;
 }
 .aw-ui .aw-p-touch-controls .aw-touch-btn.aw-touch-main {
   width: 76px;
@@ -73,6 +74,7 @@ body:has(.aw-ui.aw-clean) .aw-panel.aw-p-touch-controls,
 .aw-p-touch-controls [data-action="fly"] { grid-area: fly; justify-self: center; }
 .aw-p-touch-controls [data-action="jump"] { grid-area: jump; justify-self: center; }
 .aw-p-touch-controls [data-action="crouch"] { grid-area: down; justify-self: center; }
+.aw-p-touch-controls [data-action="run"] { grid-area: down; justify-self: center; }
 .aw-p-touch-controls [data-action="survey"] { grid-area: survey; }
 .aw-p-touch-controls .aw-touch-stick {
   position: fixed;
@@ -306,6 +308,32 @@ const panel: Panel = {
     const survey = holdButton('Survey', 'survey', 'Survey what you are aiming at', true);
     const jump = holdButton('Jump', 'jump', 'Jump');
     const down = holdButton('Down', 'crouch', 'Fly down');
+    let runLatched = false;
+    const runBtn = h(
+      'button',
+      {
+        type: 'button',
+        class: 'aw-touch-btn',
+        'aria-pressed': 'false',
+        'aria-label': 'Toggle sprint',
+        'data-action': 'run',
+      },
+      'Run',
+    ) as HTMLButtonElement;
+    const setRunLatched = (next: boolean) => {
+      if (runLatched === next) return;
+      runLatched = next;
+      setAttr(runBtn, 'aria-pressed', String(next));
+      runBtn.setAttribute('aria-label', next ? 'Stop sprinting' : 'Toggle sprint');
+      setVirtual('run', next);
+    };
+    const releaseRun = () => setRunLatched(false);
+    releasers.push(releaseRun);
+    runBtn.addEventListener('pointerdown', (e) => e.preventDefault());
+    runBtn.addEventListener('click', () => {
+      if (destroyed || state.mode === 'fly') return;
+      setRunLatched(!runLatched);
+    });
     const fly = h(
       'button',
       { type: 'button', class: 'aw-touch-btn', 'aria-pressed': 'false', 'data-action': 'fly' },
@@ -353,6 +381,7 @@ const panel: Panel = {
       { class: 'aw-touch-pad', role: 'group', 'aria-label': 'Touch controls' },
       fly,
       down,
+      runBtn,
       jump,
       survey,
     );
@@ -383,7 +412,9 @@ const panel: Panel = {
       jump.textContent = flying ? 'Up' : 'Jump';
       jump.setAttribute('aria-label', flying ? 'Fly up' : 'Jump');
       if (!flying) releaseDown?.();
+      else releaseRun();
       down.hidden = !flying;
+      runBtn.hidden = flying;
       syncFlySpeed();
     };
     syncMode();
