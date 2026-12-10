@@ -9,22 +9,25 @@ import {
   CLOUD_GLORY_MIN_DOT_FWD,
   CLOUD_GLORY_MIN_SUN_VIS,
   CLOUD_GLORY_MIN_SUN_Z,
+  CLOUD_GLORY_UNIFORM_BYTES,
   CLOUD_GLORY_UNIFORM_FLOATS,
   type CloudGlorySkipReason,
   computeCloudGloryStrength,
   createCloudGloryPackScratch,
   packCloudGloryUniformsInto,
+  wrapCloudGloryAbsS,
 } from './model.ts';
 import createCloudGloryPass, {
   buildCloudGloryShaderWgsl,
   CLOUD_GLORY_PASS_ORDER,
+  CLOUD_GLORY_SHADER_F16_WGSL,
   CLOUD_GLORY_SHADER_WGSL,
   CLOUD_GLORY_VERTEX_COUNT,
   type CloudGloryPass,
   flag,
 } from './pass.ts';
 
-function makeMockGpuHarness(hasF16 = false) {
+function makeMockGpuHarness(hasF16 = false, failF16Compile = false) {
   let writeBufferCalls = 0;
   let drawCalls = 0;
   let lastDrawVertexCount = 0;
@@ -34,11 +37,18 @@ function makeMockGpuHarness(hasF16 = false) {
   const fakeDevice = {
     features: { has: (f: string) => hasF16 && f === 'shader-f16' },
     createShaderModule: (desc: { code: string }) => {
+      if (failF16Compile && desc.code.includes('enable f16;')) {
+        throw new Error('simulated f16 compile failure');
+      }
       shaderCodes.push(desc.code);
       return {};
     },
     createBindGroupLayout: () => ({}),
     createPipelineLayout: () => ({}),
+    createRenderPipeline: (desc: GPURenderPipelineDescriptor) => {
+      pipelineDescs.push(desc);
+      return {};
+    },
     createRenderPipelineAsync: async (desc: GPURenderPipelineDescriptor) => {
       pipelineDescs.push(desc);
       return {};
@@ -59,6 +69,7 @@ function makeMockGpuHarness(hasF16 = false) {
       pitch?: number;
       timeS?: number;
       sharedMode?: 'none' | 'depthless' | 'readonly-depth';
+      omitStandaloneTargets?: boolean;
     } = {},
   ) =>
     ({
@@ -76,23 +87,25 @@ function makeMockGpuHarness(hasF16 = false) {
       height: 1080,
       frameUniforms: {} as GPUBuffer,
       depthView: {} as GPUTextureView,
-      colorView: {} as GPUTextureView,
-      encoder: {
-        beginRenderPass: () => {
-          beginPassCalls++;
-          return {
-            setViewport: () => {},
-            setScissorRect: () => {},
-            setPipeline: () => {},
-            setBindGroup: () => {},
-            draw: (vCount: number) => {
-              drawCalls++;
-              lastDrawVertexCount = vCount;
+      colorView: opts.omitStandaloneTargets ? undefined : ({} as GPUTextureView),
+      encoder: opts.omitStandaloneTargets
+        ? undefined
+        : {
+            beginRenderPass: () => {
+              beginPassCalls++;
+              return {
+                setViewport: () => {},
+                setScissorRect: () => {},
+                setPipeline: () => {},
+                setBindGroup: () => {},
+                draw: (vCount: number) => {
+                  drawCalls++;
+                  lastDrawVertexCount = vCount;
+                },
+                end: () => {},
+              };
             },
-            end: () => {},
-          };
-        },
-      },
+          },
       sharedColorPass:
         opts.sharedMode && opts.sharedMode !== 'none'
           ? {
@@ -305,11 +318,19 @@ describe('CloudGloryPass (Node unit)', () => {
       res,
     );
     expect(new Uint8Array(uniforms.buffer)).toEqual(snap);
+
+    // 8. Overflow-safe wrapCloudGloryAbsS stays finite at ts0 = 1e305 and normalizes -0 -> 0.
+    const wrappedHuge = wrapCloudGloryAbsS({ ts0: 1e305, s: 250 }, ring.circumferenceM);
+    expect(Number.isFinite(wrappedHuge)).toBe(true);
+    expect(wrappedHuge).toBeGreaterThanOrEqual(0);
+    expect(wrappedHuge).toBeLessThan(ring.circumferenceM);
+    expect(Object.is(wrapCloudGloryAbsS({ ts0: 0, s: -0 }, ring.circumferenceM), 0)).toBe(true);
   });
 
-  it('fast-skips with 0 GPU work, coalesces into depthless/readOnlyDepth sharedColorPass, selects conditional f16, and audits WGSL', async () => {
+  it('fast-skips with 0 GPU work, coalesces into depthless/readOnlyDepth sharedColorPass, selects conditional f16 with fallback, dedups steady-state uploads, and audits WGSL', async () => {
     const f16Wgsl = buildCloudGloryShaderWgsl(true);
     const f32Wgsl = buildCloudGloryShaderWgsl(false);
+    expect(f16Wgsl).toBe(CLOUD_GLORY_SHADER_F16_WGSL);
     expect(f16Wgsl.startsWith('enable f16;\n')).toBe(true);
     expect(f16Wgsl).toContain('alias cg_f = f16;');
     expect(f32Wgsl).not.toContain('enable f16;');
@@ -321,9 +342,11 @@ describe('CloudGloryPass (Node unit)', () => {
       expect(src).toContain('fn fs(');
       expect(src).toContain('override CG_EARLY_Z: bool = false;');
       expect(src).toContain('textureLoad(depthTex');
-      expect(src).toContain('sceneDepth <= 1e-6');
+      expect(src).toContain('!(sceneDepth > 1e-6)');
+      expect(src).toContain('fn clampCloudGloryHdr(');
       expect(src).not.toContain('pow(');
       expect(src).not.toMatch(/\b(dpdx|dpdy|fwidth|discard)\b/);
+      expect(src).not.toMatch(/\b([A-Za-z_]\w*)\s*==\s*\1\b/);
     }
 
     const pass = createCloudGloryPass() as CloudGloryPass;
@@ -360,14 +383,36 @@ describe('CloudGloryPass (Node unit)', () => {
       lastDrawVertexCount: 0,
     });
 
-    // High altitude + readOnlyDepth sharedColorPass -> coalesces cleanly with 0 extra render passes & 36-vertex dodecagon.
-    pass.encode(harness.makeCtx({ h: 550, sharedMode: 'readonly-depth' }));
+    // High altitude + readOnlyDepth sharedColorPass (even without standalone colorView/encoder!) -> coalesces cleanly.
+    pass.encode(
+      harness.makeCtx({ h: 550, sharedMode: 'readonly-depth', omitStandaloneTargets: true }),
+    );
     expect(pass.lastSkipReason).toBe('ok');
     expect(pass.lastDrawCalls).toBe(1);
     expect(pass.lastCoalesced).toBe(true);
+    expect(pass.lastUploadedBytes).toBe(CLOUD_GLORY_UNIFORM_BYTES);
     expect(harness.getCounts().drawCalls).toBe(1);
     expect(harness.getCounts().beginPassCalls).toBe(0);
     expect(harness.getCounts().lastDrawVertexCount).toBe(CLOUD_GLORY_VERTEX_COUNT);
+
+    // Steady-state / reducedMotion frame with identical uniforms uploads 0 bytes.
+    pass.setReducedMotion(true);
+    pass.encode(harness.makeCtx({ h: 550, timeS: 10, sharedMode: 'readonly-depth' }));
+    const writesBeforeDedup = harness.getCounts().writeBufferCalls;
+    pass.encode(harness.makeCtx({ h: 550, timeS: 90, sharedMode: 'readonly-depth' }));
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(harness.getCounts().writeBufferCalls).toBe(writesBeforeDedup);
+    pass.setReducedMotion(false);
+
+    // Missing standalone targets returns cleanly BEFORE writeBuffer.
+    harness.resetCounts();
+    pass.encode(
+      harness.makeCtx({ h: 550, timeS: 33, sharedMode: 'none', omitStandaloneTargets: true }),
+    );
+    expect(pass.lastSkipReason).toBe('uninitialized');
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(harness.getCounts().writeBufferCalls).toBe(0);
 
     // Standalone pass also emits 36-vertex dodecagon.
     harness.resetCounts();
@@ -377,6 +422,13 @@ describe('CloudGloryPass (Node unit)', () => {
     expect(pass.lastCoalesced).toBe(false);
     expect(harness.getCounts().beginPassCalls).toBe(1);
     expect(harness.getCounts().lastDrawVertexCount).toBe(CLOUD_GLORY_VERTEX_COUNT);
+
+    // shader-f16 -> f32 compile fallback degrades cleanly.
+    const fallbackHarness = makeMockGpuHarness(true, true);
+    const fallbackPass = createCloudGloryPass() as CloudGloryPass;
+    await fallbackPass.init(fallbackHarness.fakeDevice, ring);
+    expect(fallbackPass.usesF16).toBe(false);
+    fallbackPass.destroy();
 
     // Inactive -> 0 GPU work.
     harness.resetCounts();
