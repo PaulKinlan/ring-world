@@ -368,4 +368,22 @@ describe('CraftGhostPass (?flags=craft-ghost)', () => {
     expect(attachment?.view).toBeUndefined();
     pass.destroy();
   });
+
+  it('packs GhostVOut varyings & craft/wake fragment shading into shader-f16 with ordered HDR clamp and zero h-suffix literals (#736)', () => {
+    expect(CRAFT_GHOST_SHADER_WGSL).toContain('alias gg_vec2 = vec2<f32>;');
+    expect(CRAFT_GHOST_SHADER_WGSL).toContain('alias gg_vec4 = vec4<f32>;');
+    expect(CRAFT_GHOST_SHADER_F16_WGSL).toContain('alias gg_vec2 = vec2<f16>;');
+    expect(CRAFT_GHOST_SHADER_F16_WGSL).toContain('alias gg_vec4 = vec4<f16>;');
+
+    for (const src of [CRAFT_GHOST_SHADER_WGSL, CRAFT_GHOST_SHADER_F16_WGSL]) {
+      const noComments = src.replace(/\/\/[^\n]*/g, '');
+      expect(noComments).toContain('@location(0) uv: gg_vec2,');
+      expect(noComments).toContain('@location(1) @interpolate(flat) kind: gg_f,');
+      expect(noComments).toContain('@location(2) @interpolate(flat) ageBoost: gg_f,');
+      expect(noComments).toContain('@location(3) @interpolate(flat) mode: gg_f,');
+      expect(noComments).toContain('@location(4) @interpolate(flat) distFade: gg_f,');
+      expect(noComments).toContain('(rgb >= vec3<f32>(0.0)) & (rgb <= vec3<f32>(1e20))');
+      expect(noComments).not.toMatch(/\b\d+(?:\.\d+)?h\b/);
+    }
+  });
 });
