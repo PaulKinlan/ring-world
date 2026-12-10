@@ -47,6 +47,10 @@ export const FLIGHT_AUTOPILOT_CONTOUR_AGL_OPTIONS = Object.freeze([
 export const FLIGHT_AUTOPILOT_DEFAULT_CONTOUR_AGL_M = 140;
 export const FLIGHT_AUTOPILOT_MIN_CONTOUR_AGL_M = 80;
 export const FLIGHT_AUTOPILOT_MAX_CONTOUR_AGL_M = 500;
+/** Minimum vertical clearance (m) maintained above water (h = 0) and terrain/canopy crests. */
+export const FLIGHT_AUTOPILOT_MIN_CLEARANCE_M = 18;
+/** Forward lookahead horizon (s) for terrain-clearance crest clamping during autopilot steps. */
+const TERRAIN_LOOKAHEAD_S = 1.5;
 
 const TWO_PI = 2 * Math.PI;
 const INV_TILE_BASE = 1 / TILE_BASE_M;
@@ -521,11 +525,100 @@ const CIRCUIT_GENERATOR_PROFILES: Readonly<Record<string, CircuitGeneratorProfil
     defaultAglM: 165,
     speedMps: 86,
   },
+  'mangrove-deltas-v1': {
+    title: 'Mangrove Deltas & Tidal Canopy Circuit',
+    stops: [
+      'Tidal Root-Channel Run',
+      'Delta Hammock Ridge',
+      'Sheltered Backwater Lagoon',
+      'Estuary Canopy Return',
+    ],
+    defaultAglM: 135,
+    speedMps: 82,
+  },
+  'obsidian-steppes-v1': {
+    title: 'Obsidian Steppes & Volcanic Rift Circuit',
+    stops: [
+      'Black-Glass Terrace Run',
+      'Basalt Rift Escarpment',
+      'Geothermal Fissure Basin',
+      'Obsidian Plateau Return',
+    ],
+    defaultAglM: 185,
+    speedMps: 92,
+  },
+  'bioluminescent-fjords-v1': {
+    title: 'Bioluminescent Fjords & Sea-Glow Circuit',
+    stops: [
+      'Luminous Fjord Narrows',
+      'Hanging Meltwater Bench',
+      'Phosphor Twilight Cove',
+      'Glacial Sea-Cliff Return',
+    ],
+    defaultAglM: 175,
+    speedMps: 88,
+  },
+  'redwood-calderas-v1': {
+    title: 'Redwood Calderas & Misty Basin Circuit',
+    stops: [
+      'Giant Redwood Canopy Run',
+      'Volcanic Caldera Rim',
+      'Thermal Cedar Ravine',
+      'Misty Crater Lake Return',
+    ],
+    defaultAglM: 195,
+    speedMps: 86,
+  },
 };
 
 export const FLIGHT_AUTOPILOT_CIRCUIT_GENERATORS: readonly string[] = Object.freeze(
   Object.keys(CIRCUIT_GENERATOR_PROFILES),
 );
+
+/** Returns true when `generatorId` has a bespoke curated autopilot cruise & circuit profile. */
+export function hasCuratedAutopilotGenerator(generatorId?: string): boolean {
+  const normalized =
+    typeof generatorId === 'string' && generatorId.trim().length > 0
+      ? generatorId.trim().toLowerCase()
+      : DEFAULT_WORLD_GENERATOR;
+  return Object.hasOwn(CIRCUIT_GENERATOR_PROFILES, normalized);
+}
+
+/** Resolves generator-aware cruise defaults (title, AGL, speed) with deterministic 27+ fallback. */
+export function resolveAutopilotGeneratorDefaults(
+  spec: { readonly generator?: string } | null | undefined,
+): {
+  readonly generatorId: string;
+  readonly curated: boolean;
+  readonly title: string;
+  readonly defaultAglM: number;
+  readonly speedMps: number;
+} {
+  const rawGen = (spec?.generator ?? DEFAULT_WORLD_GENERATOR).trim().toLowerCase();
+  const known = CIRCUIT_GENERATOR_PROFILES[rawGen];
+  if (known) {
+    return {
+      generatorId: rawGen,
+      curated: true,
+      title: known.title,
+      defaultAglM: known.defaultAglM,
+      speedMps: known.speedMps,
+    };
+  }
+  const pretty = rawGen
+    .replace(/-v\d+$/i, '')
+    .split(/[-_]+/)
+    .filter(Boolean)
+    .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+    .join(' ');
+  return {
+    generatorId: rawGen,
+    curated: false,
+    title: `${pretty || 'Ringworld'} Scenic Circuit`,
+    defaultAglM: 180,
+    speedMps: 88,
+  };
+}
 
 export interface FlightAutopilotKeyEvent {
   readonly altKey: boolean;
@@ -610,25 +703,31 @@ export function getFlightAutopilotPreset(id: FlightAutopilotPresetId): FlightAut
 }
 
 /**
- * Normalizes O'Neill Option B cylinder band pairs so both even (`bands: 6` = 6 total strips) and
- * odd (`bands: 3` = 3 land+window pairs) resolve consistently to `3` pairs (`3L+3W`).
+ * Normalizes O'Neill Option B cylinder band pairs so even (`bands: 6`), odd (`bands: 3`),
+ * and defaulted `oneill-banded-v1` (omitted `bands`) all resolve consistently to `3` pairs (`3L+3W`),
+ * while explicit Option A (`bands < 2`) and open rings (`ends !== 'caps'`) resolve to `0`.
  */
 export function resolveOneillBandPairs(
-  spec: Pick<RingSpec, 'ends' | 'bands'> | null | undefined,
+  spec: (Pick<RingSpec, 'ends' | 'bands'> & { readonly generator?: string }) | null | undefined,
 ): number {
   if (spec?.ends !== 'caps') return 0;
-  const raw = spec.bands;
-  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 2) return 0;
+  const fallbackBands =
+    typeof spec.generator === 'string' && spec.generator.trim().toLowerCase() === 'oneill-banded-v1'
+      ? 6
+      : 1;
+  const raw =
+    typeof spec.bands === 'number' && Number.isFinite(spec.bands) ? spec.bands : fallbackBands;
+  if (!Number.isFinite(raw) || raw < 2) return 0;
   const n = Math.floor(raw);
   return n % 2 === 0 ? Math.min(12, Math.floor(n / 2)) : Math.min(12, n);
 }
 
 /**
  * True when the active habitat is a closed O'Neill Option B banded cylinder (`ends === 'caps'` and
- * `bands >= 2`), where the "Stay on Land Strip" corridor guard is meaningful.
+ * effective `bands >= 2`, including defaulted `oneill-banded-v1`), where "Stay on Land Strip" applies.
  */
 export function supportsLandStripGuard(
-  spec: Pick<RingSpec, 'ends' | 'bands'> | null | undefined,
+  spec: (Pick<RingSpec, 'ends' | 'bands'> & { readonly generator?: string }) | null | undefined,
 ): boolean {
   return resolveOneillBandPairs(spec) > 0;
 }
@@ -638,7 +737,10 @@ export function supportsLandStripGuard(
  * strip index, normalized `NL+NW` layout, and corridor-guard status) matching `@arcward/sim`.
  */
 export function resolveOneillStripCorridor(
-  spec: Pick<RingSpec, 'circumferenceM' | 'ends' | 'bands'> | null | undefined,
+  spec:
+    | (Pick<RingSpec, 'circumferenceM' | 'ends' | 'bands'> & { readonly generator?: string })
+    | null
+    | undefined,
   pos: RingPos,
   stayOnLandStrip: boolean,
   guardActive: boolean,
@@ -1291,11 +1393,16 @@ export function stepAutopilotSession(
   const mode: FlightAutopilotMode =
     session.preset === 'orbit' ? 'orbit' : session.preset === 'circuit' ? 'circuit' : 'cruise';
   const stripGuard = session.stayOnLandStrip && supportsLandStripGuard(spec);
+  const effectivePairs = resolveOneillBandPairs(spec);
+  const guidanceSpec =
+    effectivePairs > 0 && !(typeof spec.bands === 'number' && Number.isFinite(spec.bands))
+      ? { ...spec, bands: effectivePairs * 2 }
+      : spec;
 
   const guidance = stepFlightAutopilot(
     session.guidance,
     {
-      spec,
+      spec: guidanceSpec,
       pos: session.pos,
       yawRad: session.yawRad,
       speedMps: Math.max(12, session.speedMps),
@@ -1367,9 +1474,25 @@ export function stepAutopilotSession(
   const safeGroundH = Number.isFinite(groundH) ? groundH : 0;
   session.lastGroundH = safeGroundH;
 
+  let peakGroundH = safeGroundH;
+  if (sampleHeightM) {
+    const lookDistM = Math.max(24, session.speedMps * TERRAIN_LOOKAHEAD_S);
+    const lookRawS = floorMod(rawS + Math.cos(session.yawRad) * lookDistM, spec.circumferenceM);
+    const lookTs0 = Math.floor(lookRawS * INV_TILE_BASE);
+    const lookS = lookRawS - lookTs0 * TILE_BASE_M;
+    const lookU = clamp(u + Math.sin(session.yawRad) * lookDistM, -maxU, maxU);
+    const lookH = sampleHeightM(lookTs0, lookS, lookU);
+    if (Number.isFinite(lookH) && lookH > peakGroundH) {
+      peakGroundH = lookH;
+    }
+  }
+
   let nextH = session.pos.h + session.verticalSpeedMps * safeDt;
-  const minFloorH = Math.max(0, safeGroundH) + 6;
-  if (nextH < minFloorH) nextH = minFloorH;
+  const minFloorH = Math.max(0, peakGroundH) + FLIGHT_AUTOPILOT_MIN_CLEARANCE_M;
+  if (nextH < minFloorH) {
+    nextH = minFloorH;
+    if (session.verticalSpeedMps < 0) session.verticalSpeedMps = 0;
+  }
   if (spec.ends === 'caps' && Number.isFinite(spec.radiusM) && spec.radiusM > 0) {
     const maxCylinderH = Math.floor(spec.radiusM * FLIGHT_AUTOPILOT_CYLINDER_ALT_CAP_FRAC);
     if (nextH > maxCylinderH) {
