@@ -55,7 +55,7 @@ html:not(.aw-photo-hide-hud):has(.aw-ui.aw-clean) .aw-photo-overlay {
   position: absolute;
   left: 0;
   right: 0;
-  height: max(0px, calc((100dvh - (100vw / 2.39)) * 0.5));
+  height: max(0px, calc((100dvh - (100dvw / 2.39)) * 0.5));
   background: rgba(5, 8, 12, 0.88);
 }
 .aw-photo-bar-top {
@@ -69,8 +69,8 @@ html:not(.aw-photo-hide-hud):has(.aw-ui.aw-clean) .aw-photo-overlay {
   left: 50%;
   bottom: 1rem;
   transform: translateX(-50%);
-  width: min(23.5rem, calc(100vw - 24px));
-  max-width: calc(100vw - 24px);
+  width: min(23.5rem, calc(100dvw - 24px));
+  max-width: calc(100dvw - 24px);
   max-height: calc(100dvh - 108px);
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -90,7 +90,7 @@ html:not(.aw-photo-hide-hud):has(.aw-ui.aw-clean) .aw-photo-overlay {
 }
 @media (max-width: 600px) {
   .aw-photo-drawer {
-    width: calc(100vw - 24px);
+    width: calc(100dvw - 24px);
     bottom: 12px;
     padding: 0.7rem 0.8rem;
     max-height: calc(100dvh - 128px);

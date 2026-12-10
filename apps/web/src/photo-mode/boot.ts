@@ -85,7 +85,8 @@ function readViewPose(
 
 /** Attaches Photo Mode hotkey, solar scrubber, timelapse controls, and postcard exporter cleanly to `app`. */
 export function attachPhotoMode(app: App, opts: AttachPhotoModeOptions = {}): PhotoModeController {
-  const safeOpts = opts && typeof opts === 'object' ? opts : {};
+  const safeOpts: AttachPhotoModeOptions =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
   const doc = safeOpts.doc ?? (typeof document !== 'undefined' ? document : undefined);
   const win = safeOpts.win ?? (typeof window !== 'undefined' ? window : undefined);
   const mountUi = safeOpts.mountUi ?? true;
@@ -342,7 +343,15 @@ export function attachPhotoMode(app: App, opts: AttachPhotoModeOptions = {}): Ph
   let offView: (() => void) | undefined;
   try {
     offView = app?.sim?.on?.('view', (m) => {
-      if (stopped || !m || typeof m !== 'object' || !currentSpec || !Number.isFinite(m.timeS)) {
+      if (
+        stopped ||
+        !m ||
+        typeof m !== 'object' ||
+        !m.pos ||
+        typeof m.pos !== 'object' ||
+        !currentSpec ||
+        !Number.isFinite(m.timeS)
+      ) {
         return;
       }
       const nextT = wrapDayFraction(tAt(currentSpec, m.pos, m.timeS));
@@ -360,10 +369,13 @@ export function attachPhotoMode(app: App, opts: AttachPhotoModeOptions = {}): Ph
   let offRing: (() => void) | undefined;
   try {
     offRing = app?.onRingChange?.((next) => {
-      if (stopped || !next || !next.spec) return;
+      if (stopped || !next || typeof next !== 'object' || !next.spec) return;
       currentSpec = next.spec;
-      const tNow = wrapDayFraction(tAt(next.spec, next.spawn, next.timeS));
-      updateState({ dayFraction: tNow, ...scenePatchFor(next.spec, next.spawn) });
+      const spawn =
+        next.spawn && typeof next.spawn === 'object' ? next.spawn : { ts0: 0, s: 0, u: 0, h: 2 };
+      const timeS = Number.isFinite(next.timeS) ? next.timeS : 0;
+      const tNow = wrapDayFraction(tAt(next.spec, spawn, timeS));
+      updateState({ dayFraction: tNow, ...scenePatchFor(next.spec, spawn) });
     });
   } catch {
     offRing = undefined;

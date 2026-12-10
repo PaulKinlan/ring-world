@@ -149,7 +149,7 @@ export const PHOTO_STUDIO_CSS = `
 }
 .aw-ps-panel {
   box-sizing: border-box;
-  width: min(520px, calc(100vw - 24px));
+  width: min(520px, calc(100dvw - 24px));
   max-height: min(62dvh, calc(100dvh - 160px));
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -802,7 +802,8 @@ function triggerCanvasPngDownload(
       a.download = filename;
       a.click();
     } finally {
-      setTimeout(() => safeCall(() => URL.revokeObjectURL(url)), 1500);
+      const revokeTimer = setTimeout(() => safeCall(() => URL.revokeObjectURL(url)), 1500);
+      (revokeTimer as unknown as { unref?: () => void }).unref?.();
     }
   }, 'image/png');
 }
@@ -1165,7 +1166,8 @@ export function attachPhotoStudio(
   app: App,
   opts: AttachPhotoStudioOptions = {},
 ): PhotoStudioController {
-  const safeOpts = opts && typeof opts === 'object' ? opts : {};
+  const safeOpts: AttachPhotoStudioOptions =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
   const doc = safeOpts.doc ?? (typeof document !== 'undefined' ? document : undefined);
   const win = safeOpts.win ?? (typeof window !== 'undefined' ? window : undefined);
   const sharedWorld = isSharedWorldPath(win?.location?.pathname);
@@ -1518,6 +1520,7 @@ export function attachPhotoStudio(
               dom.copyShotBtn.textContent = 'Copy Shot Metadata & Link';
             }
           }, COPY_FEEDBACK_MS);
+          (copyResetTimer as unknown as { unref?: () => void }).unref?.();
         }
       }
       safeCall(() =>

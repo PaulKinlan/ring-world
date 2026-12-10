@@ -17,6 +17,7 @@ import {
   resolvePhotoModeGeneratorId,
   resolvePhotoModeOptionBBandPairs,
   resolvePhotoModeSceneGuide,
+  wrapPhotoModeAbsS,
 } from './flavor.ts';
 import { buildPhotoPostcardCaption } from './postcard.ts';
 import {
@@ -726,5 +727,65 @@ describe('photo-mode state & #5106 keyboard guards', () => {
     expect(forcedIdx).toBeGreaterThan(captionYieldIdx);
     expect(PHOTO_MODE_HUD_CSS).not.toContain('!important');
     expect(PHOTO_MODE_HUD_CSS).toContain('.aw-toast.aw-show');
+  });
+
+  it('v4: exact modular wrap at huge circumferenceM, full composedPath() walk, control-char origin rejection, 100dvw CSS & safe array opts', () => {
+    // 1. Exact modular mulModFinite stays finite when ts0 = 1e305 AND circumferenceM = 1e307.
+    const hugeC = 1e307;
+    const wrapped = wrapPhotoModeAbsS({ ts0: 1e305, s: 17.5 }, hugeC);
+    expect(Number.isFinite(wrapped)).toBe(true);
+    expect(wrapped).toBeGreaterThanOrEqual(0);
+    expect(wrapped).toBeLessThan(hugeC);
+    expect(Object.is(wrapPhotoModeAbsS({ ts0: 0, s: -0 }, 1000), -0)).toBe(false);
+    expect(wrapPhotoModeAbsS([] as unknown as { ts0: number; s: number }, 1000)).toBe(0);
+    expect(resolvePhotoModeGeneratorId([] as unknown as { generator?: string })).toBe('ring-v1');
+    expect(resolvePhotoModeOptionBBandPairs([] as unknown as { ends?: 'rim' | 'caps' })).toBe(0);
+
+    // 2. Full composedPath() walk catches editable ancestor beyond path[0].
+    const doc = new StubDoc();
+    const nestedKey = {
+      code: PHOTO_MODE_TOGGLE_KEY,
+      shiftKey: true,
+      ctrlKey: false,
+      metaKey: false,
+      altKey: false,
+      repeat: false,
+      defaultPrevented: false,
+      target: { tagName: 'SPAN' },
+      composedPath: () => [{ tagName: 'SPAN' }, { tagName: 'INPUT' }],
+    } as unknown as KeyboardEvent;
+    expect(shouldIgnorePhotoModeHotkey(nestedKey, doc as unknown as Document, false)).toBe(true);
+
+    // 3. Control-character origin strings fall back to canonical https://arcward.app.
+    const { spec } = ringSpecFromName('amber-reach', { ringClass: 'small' });
+    const cap = buildPhotoPostcardCaption({
+      spec,
+      baseAddress: { ring: 'amber-reach', overrides: {}, flags: [] },
+      pos: { ts0: 0, s: 0, u: 0, h: 10 },
+      look: [0, 0],
+      timeS: 0,
+      origin: 'https://evil.example\r\nX-Injected: 1',
+    });
+    expect(cap.fullUrl.startsWith('https://arcward.app/')).toBe(true);
+
+    // 4. Dynamic viewport width (100dvw, zero 100vw).
+    expect(PHOTO_MODE_HUD_CSS).toContain('calc(100dvw - 24px)');
+    expect(PHOTO_MODE_HUD_CSS).not.toContain('100vw');
+
+    // 5. Array opts and missing ring-change spawn do not throw.
+    let ringCb: ((next: AppRingUpdate) => void) | undefined;
+    const fakeApp = {
+      spec,
+      address: { ring: 'amber-reach', overrides: {}, flags: [] },
+      onRingChange: (cb: (next: AppRingUpdate) => void) => {
+        ringCb = cb;
+        return () => {};
+      },
+    } as unknown as App;
+    const ctrl = attachPhotoMode(fakeApp, [] as unknown as Parameters<typeof attachPhotoMode>[1]);
+    expect(() =>
+      ringCb?.({ spec, spawn: undefined, timeS: Number.NaN } as unknown as AppRingUpdate),
+    ).not.toThrow();
+    ctrl.stop();
   });
 });

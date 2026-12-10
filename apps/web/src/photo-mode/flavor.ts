@@ -201,7 +201,8 @@ export function hasCuratedPhotoModeGenerator(id: unknown): boolean {
 export function resolvePhotoModeGeneratorId(
   spec: Pick<RingSpec, 'generator'> | null | undefined,
 ): string {
-  if (typeof spec?.generator === 'string') {
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return DEFAULT_WORLD_GENERATOR;
+  if (typeof spec.generator === 'string') {
     const trimmed = spec.generator.trim().toLowerCase();
     if (trimmed.length > 0) return trimmed;
   }
@@ -219,7 +220,7 @@ export const MAX_PHOTO_MODE_OPTION_B_PAIRS = 12;
 export function resolvePhotoModeOptionBBandPairs(
   spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
 ): number {
-  if (spec?.ends !== 'caps') return 0;
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec) || spec.ends !== 'caps') return 0;
   const rawBands = spec.bands;
   if (typeof rawBands === 'number' && Number.isFinite(rawBands)) {
     const n = Math.floor(rawBands);
@@ -230,21 +231,43 @@ export function resolvePhotoModeOptionBBandPairs(
   return resolvePhotoModeGeneratorId(spec) === 'oneill-banded-v1' ? 3 : 0;
 }
 
+function addModFinite(a: number, b: number, mod: number): number {
+  const half = mod - a;
+  return b >= half ? b - half : a + b;
+}
+
+function mulModFinite(a: number, k: number, mod: number): number {
+  let acc = 0;
+  let base = floorMod(a, mod);
+  let rem = Math.trunc(k);
+  while (rem > 0) {
+    if (rem % 2 === 1) acc = addModFinite(acc, base, mod);
+    base = addModFinite(base, base, mod);
+    rem = Math.floor(rem / 2);
+  }
+  return acc;
+}
+
 /** Overflow-safe wrapped along-ring coordinate in `[0, circumferenceM)` using `TILE_BASE_M`. */
-export function wrapPhotoModeAbsS(pos: Pick<RingPos, 'ts0' | 's'>, circumferenceM: number): number {
-  if (!(circumferenceM > 0) || !Number.isFinite(circumferenceM)) return 0;
+export function wrapPhotoModeAbsS(
+  pos: Pick<RingPos, 'ts0' | 's'> | null | undefined,
+  circumferenceM: number,
+): number {
+  if (
+    !pos ||
+    typeof pos !== 'object' ||
+    Array.isArray(pos) ||
+    !(circumferenceM > 0) ||
+    !Number.isFinite(circumferenceM)
+  ) {
+    return 0;
+  }
   const ts0 = Number.isFinite(pos.ts0) ? pos.ts0 : 0;
   const s = Number.isFinite(pos.s) ? pos.s : 0;
-  const tiles = circumferenceM / TILE_BASE_M;
-  if (tiles > 0 && Number.isFinite(tiles)) {
-    const wrapped = floorMod(
-      floorMod(ts0, tiles) * TILE_BASE_M + floorMod(s, circumferenceM),
-      circumferenceM,
-    );
-    if (Number.isFinite(wrapped)) return wrapped;
-  }
-  const raw = ts0 * TILE_BASE_M + s;
-  return Number.isFinite(raw) ? floorMod(raw, circumferenceM) : 0;
+  const tileBaseMod = mulModFinite(ts0, TILE_BASE_M, circumferenceM);
+  const sMod = floorMod(s, circumferenceM);
+  const wrapped = addModFinite(tileBaseMod, sMod, circumferenceM);
+  return wrapped === 0 ? 0 : wrapped;
 }
 
 /** Multi-tile wrap-safe check for whether `pos` lies inside an O'Neill Option B skylight bay. */

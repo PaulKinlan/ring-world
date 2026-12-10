@@ -83,7 +83,7 @@ export const FIELD_GUIDE_CSS = `
 }
 .aw-fg-dialog {
   box-sizing: border-box;
-  width: min(560px, calc(100vw - 28px));
+  width: min(560px, calc(100dvw - 28px));
   max-height: min(82dvh, 680px);
   border: 1px solid rgba(176, 222, 255, 0.36);
   border-radius: 14px;
@@ -643,14 +643,20 @@ export function attachFieldGuide(
   app: App,
   opts: AttachFieldGuideOptions = {},
 ): FieldGuideController {
-  const doc = opts.doc !== undefined ? opts.doc : typeof document !== 'undefined' ? document : null;
-  const win = opts.win !== undefined ? opts.win : typeof window !== 'undefined' ? window : null;
-  const storage = opts.storage !== undefined ? opts.storage : defaultStorage(win);
+  const safeOpts: AttachFieldGuideOptions =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
+  const doc =
+    safeOpts.doc !== undefined ? safeOpts.doc : typeof document !== 'undefined' ? document : null;
+  const win =
+    safeOpts.win !== undefined ? safeOpts.win : typeof window !== 'undefined' ? window : null;
+  const storage = safeOpts.storage !== undefined ? safeOpts.storage : defaultStorage(win);
   const sampleMs =
-    typeof opts.sampleMs === 'number' && Number.isFinite(opts.sampleMs) && opts.sampleMs >= 0
-      ? opts.sampleMs
+    typeof safeOpts.sampleMs === 'number' &&
+    Number.isFinite(safeOpts.sampleMs) &&
+    safeOpts.sampleMs >= 0
+      ? Math.min(3_600_000, safeOpts.sampleMs)
       : DEFAULT_SAMPLE_MS;
-  const shouldMount = opts.mountHud !== false && doc != null;
+  const shouldMount = safeOpts.mountHud !== false && doc != null;
 
   let stopped = false;
   let open = false;
@@ -699,21 +705,21 @@ export function attachFieldGuide(
     }
     const pos: RingPos = live?.pos ?? { ts0: 0, s: 0, u: 0, h: 0 };
     let groundH: number | undefined;
-    if (typeof opts.readGroundH === 'function') {
+    if (typeof safeOpts.readGroundH === 'function') {
       try {
-        groundH = opts.readGroundH(pos);
+        groundH = safeOpts.readGroundH(pos);
       } catch {
         groundH = undefined;
       }
     }
     let daylight: number | undefined;
-    if (typeof opts.readDaylight === 'function') {
+    if (typeof safeOpts.readDaylight === 'function') {
       try {
-        daylight = opts.readDaylight();
+        daylight = safeOpts.readDaylight();
       } catch {
         daylight = undefined;
       }
-    } else if (app.spec) {
+    } else if (app?.spec) {
       try {
         const timeS = app.readCurrentView?.()?.timeS;
         if (typeof timeS === 'number' && Number.isFinite(timeS)) {
@@ -866,9 +872,9 @@ export function attachFieldGuide(
     const setStatus = (msg: string) => {
       if (!stopped && copyStatusEl) copyStatusEl.textContent = msg;
     };
-    if (typeof opts.copyText === 'function') {
+    if (typeof safeOpts.copyText === 'function') {
       try {
-        await opts.copyText(text);
+        await safeOpts.copyText(text);
         setStatus(`Copied field note for ${latest.ringName}.`);
         return true;
       } catch {
@@ -1547,10 +1553,20 @@ export function attachFieldGuide(
   render();
   dispatchDocEvent(doc, FIELD_GUIDE_EVENT, { open, context: latest, discovered });
 
+  const isDocHidden = (): boolean => {
+    if (!doc) return false;
+    try {
+      return doc.hidden === true || doc.visibilityState === 'hidden';
+    } catch {
+      return false;
+    }
+  };
+
   if (sampleMs > 0) {
     timer = setInterval(() => {
-      if (!stopped) sampleNow();
+      if (!stopped && !isDocHidden()) sampleNow();
     }, sampleMs);
+    (timer as unknown as { unref?: () => void }).unref?.();
   }
 
   return {

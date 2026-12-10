@@ -36,11 +36,19 @@ export function sanitizePhotoStudioText(
   return normalized.length > maxLen ? normalized.slice(0, maxLen).trimEnd() : normalized;
 }
 
-/** Validates an origin strictly as `http:` or `https:`, rejecting `javascript:`/`file:`/`data:`. */
+function hasControlChars(s: string): boolean {
+  for (let i = 0; i < s.length; i++) {
+    const code = s.charCodeAt(i);
+    if ((code >= 0 && code <= 0x1f) || (code >= 0x7f && code <= 0x9f)) return true;
+  }
+  return false;
+}
+
+/** Validates an origin strictly as `http:` or `https:`, rejecting `javascript:`/`file:`/`data:` & control chars. */
 export function resolvePhotoStudioOrigin(rawOrigin: unknown): string {
   if (typeof rawOrigin !== 'string') return 'https://arcward.app';
   const trimmed = rawOrigin.trim();
-  if (!trimmed || trimmed === 'null') return 'https://arcward.app';
+  if (!trimmed || trimmed === 'null' || hasControlChars(trimmed)) return 'https://arcward.app';
   try {
     const parsed = new URL(trimmed);
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return 'https://arcward.app';
@@ -50,23 +58,42 @@ export function resolvePhotoStudioOrigin(rawOrigin: unknown): string {
   }
 }
 
+function addModFinite(a: number, b: number, mod: number): number {
+  const half = mod - a;
+  return b >= half ? b - half : a + b;
+}
+
+function mulModFinite(a: number, k: number, mod: number): number {
+  let acc = 0;
+  let base = floorMod(a, mod);
+  let rem = Math.trunc(k);
+  while (rem > 0) {
+    if (rem % 2 === 1) acc = addModFinite(acc, base, mod);
+    base = addModFinite(base, base, mod);
+    rem = Math.floor(rem / 2);
+  }
+  return acc;
+}
+
 /** Wraps `(pos.ts0, pos.s)` into `[0, circumferenceM)` without IEEE-754 overflow on huge `ts0`/`s`. */
 export function wrapPhotoStudioAbsS(
   pos: RingPos | null | undefined,
   circumferenceM: number,
 ): number {
-  if (!pos || !Number.isFinite(circumferenceM) || circumferenceM <= 0) return 0;
-  const tilesPerRing = circumferenceM / TILE_BASE_M;
-  const tilePart =
-    Number.isFinite(pos.ts0) && Number.isFinite(tilesPerRing) && tilesPerRing > 0
-      ? floorMod(pos.ts0, tilesPerRing) * TILE_BASE_M
-      : 0;
-  const tileWrapped = Number.isFinite(tilePart) ? floorMod(tilePart, circumferenceM) : 0;
-  const sWrapped = Number.isFinite(pos.s) ? floorMod(pos.s, circumferenceM) : 0;
-  const sum = tileWrapped + sWrapped;
-  const result = Number.isFinite(sum)
-    ? floorMod(sum, circumferenceM)
-    : floorMod(tileWrapped, circumferenceM);
+  if (
+    !pos ||
+    typeof pos !== 'object' ||
+    Array.isArray(pos) ||
+    !Number.isFinite(circumferenceM) ||
+    circumferenceM <= 0
+  ) {
+    return 0;
+  }
+  const ts0 = Number.isFinite(pos.ts0) ? pos.ts0 : 0;
+  const s = Number.isFinite(pos.s) ? pos.s : 0;
+  const tileWrapped = mulModFinite(ts0, TILE_BASE_M, circumferenceM);
+  const sWrapped = floorMod(s, circumferenceM);
+  const result = addModFinite(tileWrapped, sWrapped, circumferenceM);
   return result === 0 ? 0 : result;
 }
 
@@ -382,7 +409,7 @@ export function formatBearingLabel(yawRad: number | undefined): {
 export function resolvePhotoStudioBandPairs(
   spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
 ): number {
-  if (spec?.ends !== 'caps') return 0;
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec) || spec.ends !== 'caps') return 0;
   const raw = spec.bands;
   if (typeof raw === 'number' && Number.isFinite(raw)) {
     const floored = Math.floor(raw);
@@ -401,7 +428,9 @@ export function resolvePhotoStudioHabitatClass(
     | null
     | undefined,
 ): PhotoStudioHabitatClass {
-  if (spec?.ends !== 'caps') return 'Ringworld';
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec) || spec.ends !== 'caps') {
+    return 'Ringworld';
+  }
   const gen = (spec.generator ?? '').trim().toLowerCase();
   const radiusM = Number.isFinite(spec.radiusM) ? spec.radiusM : 0;
   const circM = Number.isFinite(spec.circumferenceM) ? spec.circumferenceM : 0;
@@ -417,7 +446,7 @@ export function resolvePhotoStudioStripLabel(
   spec: Pick<RingSpec, 'ends' | 'bands' | 'generator' | 'circumferenceM'> | null | undefined,
   pos: RingPos | null | undefined,
 ): string | null {
-  if (spec?.ends !== 'caps') return null;
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec) || spec.ends !== 'caps') return null;
   const pairs = resolvePhotoStudioBandPairs(spec);
   if (pairs === 0) return 'Continuous Land';
   const totalBands = pairs * 2;
@@ -736,13 +765,20 @@ export function shouldIgnorePhotoStudioHotkey(e: KeyboardEvent, doc: Document): 
   if (e.defaultPrevented || e.repeat || e.isComposing || e.keyCode === 229) return true;
   if (!e.altKey || !e.shiftKey || e.ctrlKey || e.metaKey) return true;
   if (e.code !== 'Digit9') return true;
-  const rawTarget =
-    typeof e.composedPath === 'function' ? (e.composedPath()[0] ?? e.target) : e.target;
-  if (
-    isEditableKeyTarget(rawTarget as EventTarget | null | undefined) ||
-    isEditableKeyTarget(doc.activeElement)
-  ) {
+  if (isEditableKeyTarget(e.target) || isEditableKeyTarget(doc.activeElement)) {
     return true;
+  }
+  if (typeof e.composedPath === 'function') {
+    try {
+      const path = e.composedPath();
+      if (Array.isArray(path)) {
+        for (let i = 0; i < path.length; i++) {
+          if (isEditableKeyTarget(path[i] as EventTarget | null | undefined)) return true;
+        }
+      }
+    } catch {
+      // Ignore synthetic event objects with throwing composedPath.
+    }
   }
   if (hasOpenModalDialog(doc)) return true;
   try {
@@ -759,7 +795,8 @@ export function shouldIgnorePhotoStudioHotkey(e: KeyboardEvent, doc: Document): 
     try {
       if (
         doc.querySelector('[aria-modal="true"]:not([hidden])') != null ||
-        doc.querySelector('.aw-ui.aw-clean') != null
+        doc.querySelector('.aw-ui.aw-clean') != null ||
+        doc.querySelector('.aw-clean') != null
       ) {
         return true;
       }

@@ -35,14 +35,22 @@ export interface ExportPhotoPostcardDeps {
   readonly scale?: 1 | 2;
 }
 
+function hasControlChars(s: string): boolean {
+  for (let i = 0; i < s.length; i++) {
+    const code = s.charCodeAt(i);
+    if ((code >= 0 && code <= 0x1f) || (code >= 0x7f && code <= 0x9f)) return true;
+  }
+  return false;
+}
+
 function resolveSafeOrigin(raw: string | undefined): string {
   if (typeof raw !== 'string') return 'https://arcward.app';
   const trimmed = raw.trim();
-  if (!trimmed || trimmed === 'null') return 'https://arcward.app';
+  if (!trimmed || trimmed === 'null' || hasControlChars(trimmed)) return 'https://arcward.app';
   try {
     const parsed = new URL(trimmed);
     if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
-      return parsed.origin;
+      return parsed.origin === 'null' ? 'https://arcward.app' : parsed.origin;
     }
   } catch {
     // Reject non-URL or malformed origins cleanly.
@@ -94,9 +102,10 @@ function triggerBlobDownload(
     } catch {
       // Ignore detached DOM removal issues.
     }
-    setTimeout(() => {
+    const revokeTimer = setTimeout(() => {
       if (typeof URL.revokeObjectURL === 'function') URL.revokeObjectURL(url);
     }, 1000);
+    (revokeTimer as unknown as { unref?: () => void }).unref?.();
   }
 }
 
@@ -108,6 +117,9 @@ function triggerBlobDownload(
 export async function exportPhotoPostcard(
   deps: ExportPhotoPostcardDeps,
 ): Promise<PhotoPostcardExportResult> {
+  if (!deps || typeof deps !== 'object' || Array.isArray(deps)) {
+    throw new TypeError('exportPhotoPostcard requires a deps object');
+  }
   const scale: 1 | 2 = deps.scale === 2 ? 2 : 1;
   const caption = buildPhotoPostcardCaption(deps.meta);
   const frame = await deps.capture.provider({ scale });

@@ -96,8 +96,10 @@ function isEditableEventOrShadowTarget(e: KeyboardEvent, doc: Document): boolean
   if (typeof e.composedPath === 'function') {
     try {
       const path = e.composedPath();
-      if (Array.isArray(path) && path.length > 0 && isEditableKeyTarget(path[0])) {
-        return true;
+      if (Array.isArray(path)) {
+        for (let i = 0; i < path.length; i++) {
+          if (isEditableKeyTarget(path[i])) return true;
+        }
       }
     } catch {
       // Ignore synthetic event objects with throwing composedPath.
@@ -115,7 +117,7 @@ function isUserCleanViewActive(doc: Document): boolean {
     if (doc.documentElement?.classList?.contains?.('aw-clean')) return true;
     if (doc.body?.classList?.contains?.('aw-clean')) return true;
     if (typeof doc.querySelector === 'function') {
-      return doc.querySelector('.aw-ui.aw-clean') != null;
+      return doc.querySelector('.aw-ui.aw-clean') != null || doc.querySelector('.aw-clean') != null;
     }
   } catch {
     return false;

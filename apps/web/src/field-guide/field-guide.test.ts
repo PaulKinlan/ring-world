@@ -3,7 +3,7 @@
 import type { RingPos, RingSpec } from '@arcward/core';
 import { cylinderPresets, ringSpecFromName } from '@arcward/ringspec';
 import { listWorldGenerators } from '@arcward/worldgen';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
 import flag, { FIELD_GUIDE_FLAG } from '../flags/field-guide.ts';
 import { allFlags } from '../skeleton/flags.ts';
@@ -994,5 +994,72 @@ describe('field-guide (?flags=field-guide)', () => {
     expect(FIELD_GUIDE_CSS).toContain('min-height: 36px;');
     expect(FIELD_GUIDE_CSS).toContain('overflow-wrap: anywhere;');
     expect(FIELD_GUIDE_CSS).not.toContain('!important');
+  });
+
+  it('v5: exact modular wrap at huge circumferenceM, array spec guards, 100dvw CSS, safe nullish opts & hidden-tab skip', () => {
+    // 1. Exact modular mulModFinite stays finite when ts0 = 1e305 AND circumferenceM = 1e307.
+    const hugeC = 1e307;
+    const wrapped = wrapFieldGuideAbsS({ ts0: 1e305, s: 25, u: 0, h: 0 }, hugeC);
+    expect(Number.isFinite(wrapped)).toBe(true);
+    expect(wrapped).toBeGreaterThanOrEqual(0);
+    expect(wrapped).toBeLessThan(hugeC);
+    expect(Object.is(wrapFieldGuideAbsS({ ts0: 0, s: -0, u: 0, h: 0 }, 1000), -0)).toBe(false);
+    expect(wrapFieldGuideAbsS([] as unknown as RingPos, 1000)).toBe(0);
+    expect(resolveHabitatGeometryClass([] as unknown as RingSpec)).toBe('Ringworld');
+    expect(
+      resolveFieldGuideStrip([] as unknown as RingSpec, { ts0: 0, s: 0, u: 0, h: 0 }).isOptionB,
+    ).toBe(false);
+
+    // 2. Dynamic viewport width (100dvw, zero 100vw).
+    expect(FIELD_GUIDE_CSS).toContain('calc(100dvw - 28px)');
+    expect(FIELD_GUIDE_CSS).not.toContain('100vw');
+
+    // 3. Safe nullish/array opts & hidden-tab interval skip.
+    let reads = 0;
+    const spec = ringSpecFromName('amber-reach').spec;
+    const app = {
+      spec,
+      readLiveView: () => {
+        reads += 1;
+        return { pos: { ts0: 0, s: 10, u: 0, h: 5 } };
+      },
+    } as unknown as App;
+    expect(() => {
+      const cNull = attachFieldGuide(
+        app,
+        null as unknown as Parameters<typeof attachFieldGuide>[1],
+      );
+      cNull.stop();
+    }).not.toThrow();
+
+    const fakeDoc = {
+      hidden: true,
+      visibilityState: 'hidden',
+      getElementById: () => null,
+      createElement: () => ({}),
+      head: null,
+      body: null,
+    } as unknown as Document;
+    vi.useFakeTimers();
+    try {
+      const ctrl = attachFieldGuide(app, {
+        doc: fakeDoc,
+        win: null,
+        storage: null,
+        sampleMs: 500,
+        mountHud: false,
+      });
+      const readsAfterBoot = reads;
+      vi.advanceTimersByTime(1500);
+      expect(reads).toBe(readsAfterBoot);
+      (fakeDoc as unknown as { hidden: boolean; visibilityState: string }).hidden = false;
+      (fakeDoc as unknown as { hidden: boolean; visibilityState: string }).visibilityState =
+        'visible';
+      vi.advanceTimersByTime(500);
+      expect(reads).toBe(readsAfterBoot + 1);
+      ctrl.stop();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

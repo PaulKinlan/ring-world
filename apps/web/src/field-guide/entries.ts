@@ -471,7 +471,9 @@ export function resolveGeneratorEcologyProfile(rawId: unknown): FieldGuideBiomeP
 export function resolveHabitatGeometryClass(
   spec: Pick<RingSpec, 'ends' | 'radiusM' | 'widthM'> | null | undefined,
 ): FieldGuideHabitatClass {
-  if (spec?.ends !== 'caps') return 'Ringworld';
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec) || spec.ends !== 'caps') {
+    return 'Ringworld';
+  }
   const r =
     typeof spec.radiusM === 'number' && Number.isFinite(spec.radiusM) ? spec.radiusM : 3_200;
   const w = typeof spec.widthM === 'number' && Number.isFinite(spec.widthM) ? spec.widthM : 32_000;
@@ -487,7 +489,7 @@ export function resolveFieldGuideStrip(
   spec: Pick<RingSpec, 'ends' | 'bands' | 'circumferenceM' | 'generator'> | null | undefined,
   pos: Readonly<RingPos>,
 ): FieldGuideStripInfo {
-  if (spec?.ends !== 'caps') {
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec) || spec.ends !== 'caps') {
     return { kind: 'continuous', index: 0, total: 0, label: 'Continuous Land', isOptionB: false };
   }
   const hasExplicitBands = typeof spec.bands === 'number' && Number.isFinite(spec.bands);
@@ -548,23 +550,45 @@ function clamp01(v: number): number {
   return Math.min(1, v);
 }
 
+function addModFinite(a: number, b: number, mod: number): number {
+  const half = mod - a;
+  return b >= half ? b - half : a + b;
+}
+
+function mulModFinite(a: number, k: number, mod: number): number {
+  let acc = 0;
+  let base = floorMod(a, mod);
+  let rem = Math.trunc(k);
+  while (rem > 0) {
+    if (rem % 2 === 1) acc = addModFinite(acc, base, mod);
+    base = addModFinite(base, base, mod);
+    rem = Math.floor(rem / 2);
+  }
+  return acc;
+}
+
 /**
  * Wraps `(pos.ts0, pos.s)` into `[0, circumferenceM)` without IEEE-754 overflow for extreme
  * `ts0` (`1e305`) or `s` (`1e308`) inputs, normalizing `-0` to `0`.
  */
-export function wrapFieldGuideAbsS(pos: Readonly<RingPos>, circumferenceM: number): number {
-  if (!Number.isFinite(circumferenceM) || circumferenceM <= 0) return 0;
-  const tilesPerRing = circumferenceM / TILE_BASE_M;
-  const tileBasePart =
-    Number.isFinite(pos.ts0) && Number.isFinite(tilesPerRing) && tilesPerRing > 0
-      ? floorMod(pos.ts0, tilesPerRing) * TILE_BASE_M
-      : 0;
-  const tileWrapped = Number.isFinite(tileBasePart) ? floorMod(tileBasePart, circumferenceM) : 0;
-  const sWrapped = Number.isFinite(pos.s) ? floorMod(pos.s, circumferenceM) : 0;
-  const sum = tileWrapped + sWrapped;
-  const result = Number.isFinite(sum)
-    ? floorMod(sum, circumferenceM)
-    : floorMod(tileWrapped, circumferenceM);
+export function wrapFieldGuideAbsS(
+  pos: Readonly<RingPos> | null | undefined,
+  circumferenceM: number,
+): number {
+  if (
+    !pos ||
+    typeof pos !== 'object' ||
+    Array.isArray(pos) ||
+    !Number.isFinite(circumferenceM) ||
+    circumferenceM <= 0
+  ) {
+    return 0;
+  }
+  const ts0 = Number.isFinite(pos.ts0) ? pos.ts0 : 0;
+  const s = Number.isFinite(pos.s) ? pos.s : 0;
+  const tileWrapped = mulModFinite(ts0, TILE_BASE_M, circumferenceM);
+  const sWrapped = floorMod(s, circumferenceM);
+  const result = addModFinite(tileWrapped, sWrapped, circumferenceM);
   return result === 0 ? 0 : result;
 }
 

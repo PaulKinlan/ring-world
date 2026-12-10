@@ -1166,4 +1166,85 @@ describe('photo-studio v5 live M3/M5/M6 context stamps, Option B 3L+3W badge, 24
     expect(PHOTO_STUDIO_CSS).toContain('overflow-wrap: anywhere;');
     expect(PHOTO_STUDIO_CSS).not.toContain('!important');
   });
+
+  it('v6: exact modular wrap at huge circumferenceM, full composedPath() walk, control-char origin rejection, 100dvw CSS & safe array opts', () => {
+    const hugeC = 1e307;
+    const wrapped = wrapPhotoStudioAbsS({ ts0: 1e305, s: 99, u: 0, h: 0 }, hugeC);
+    expect(Number.isFinite(wrapped)).toBe(true);
+    expect(wrapped).toBeGreaterThanOrEqual(0);
+    expect(wrapped).toBeLessThan(hugeC);
+    expect(Object.is(wrapPhotoStudioAbsS({ ts0: 0, s: -0, u: 0, h: 0 }, 1000), -0)).toBe(false);
+    expect(
+      wrapPhotoStudioAbsS([] as unknown as Parameters<typeof wrapPhotoStudioAbsS>[0], 1000),
+    ).toBe(0);
+
+    expect(resolvePhotoStudioOrigin('https://evil.example\r\nX:1')).toBe('https://arcward.app');
+    expect(
+      resolvePhotoStudioBandPairs(
+        [] as unknown as Parameters<typeof resolvePhotoStudioBandPairs>[0],
+      ),
+    ).toBe(0);
+    expect(
+      resolvePhotoStudioHabitatClass(
+        [] as unknown as Parameters<typeof resolvePhotoStudioHabitatClass>[0],
+      ),
+    ).toBe('Ringworld');
+    expect(
+      resolvePhotoStudioStripLabel(
+        [] as unknown as Parameters<typeof resolvePhotoStudioStripLabel>[0],
+        { ts0: 0, s: 0, u: 0, h: 0 },
+      ),
+    ).toBeNull();
+
+    // Full composedPath() walk catches nested editable ancestor beyond path[0] and tolerates throwing composedPath().
+    const cleanDoc = {
+      activeElement: null,
+      documentElement: { classList: { contains: () => false } },
+      body: { classList: { contains: () => false } },
+      querySelector: () => null,
+    } as unknown as Document;
+    expect(
+      shouldIgnorePhotoStudioHotkey(
+        {
+          code: 'Digit9',
+          altKey: true,
+          shiftKey: true,
+          ctrlKey: false,
+          metaKey: false,
+          repeat: false,
+          defaultPrevented: false,
+          target: { tagName: 'SPAN' },
+          composedPath: () => [{ tagName: 'SPAN' }, { tagName: 'TEXTAREA' }],
+        } as unknown as KeyboardEvent,
+        cleanDoc,
+      ),
+    ).toBe(true);
+    expect(
+      shouldIgnorePhotoStudioHotkey(
+        {
+          code: 'Digit9',
+          altKey: true,
+          shiftKey: true,
+          ctrlKey: false,
+          metaKey: false,
+          repeat: false,
+          defaultPrevented: false,
+          target: { tagName: 'DIV' },
+          composedPath: () => {
+            throw new Error('synthetic');
+          },
+        } as unknown as KeyboardEvent,
+        cleanDoc,
+      ),
+    ).toBe(false);
+
+    expect(PHOTO_STUDIO_CSS).toContain('calc(100dvw - 24px)');
+    expect(PHOTO_STUDIO_CSS).not.toContain('100vw');
+
+    const { app } = makeFakeApp();
+    expect(() => {
+      const ctrl = attachPhotoStudio(app, [] as unknown as Parameters<typeof attachPhotoStudio>[1]);
+      ctrl.stop();
+    }).not.toThrow();
+  });
 });
