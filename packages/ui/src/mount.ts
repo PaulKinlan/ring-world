@@ -3,6 +3,12 @@
 import { type ObsRecord, UI_UPDATE_METRIC } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { RELEASE_GAME_INPUT_EVENT } from './dom.ts';
+import {
+  DORMANT_PANEL_SPECS,
+  type DormantPanelSpec,
+  EAGER_PANELS,
+  installDormantStub,
+} from './lazy.ts';
 import { craftTierLabel, defaultCraftTelemetry, nextCraftTier } from './panels/craft/format.ts';
 import { orderedTourPresets } from './panels/ring-picker/tour.ts';
 import {
@@ -21,6 +27,8 @@ import type {
   UiHandle,
   UiState,
 } from './types.ts';
+
+export { discoverPanels } from './discover.ts';
 
 /** The DOM is updated at most this often (task: at most 4 times a second). */
 export const UI_UPDATE_MS = 250;
@@ -69,14 +77,6 @@ function readWindowSearch(doc: Document): string {
   } catch {
     return '';
   }
-}
-
-/** Every panel in `panels/<name>/panel.ts`, sorted by area order then id. */
-export function discoverPanels(): Panel[] {
-  const mods = import.meta.glob<{ default: Panel }>('./panels/*/panel.ts', { eager: true });
-  return Object.values(mods)
-    .map((m) => m.default)
-    .sort((a, b) => a.order - b.order || a.id.localeCompare(b.id));
 }
 
 function isTypingTarget(target: EventTarget | null): boolean {
@@ -268,15 +268,59 @@ export function mountUi(root: HTMLElement, api: UiApi, options?: MountOptions | 
     },
   });
 
+  type MountEntry =
+    | { readonly kind: 'eager'; readonly panel: Panel }
+    | {
+        readonly kind: 'dormant';
+        readonly spec: DormantPanelSpec;
+        readonly id: string;
+        readonly area: PanelArea;
+        readonly order: number;
+        readonly devOnly?: boolean;
+        readonly toggled?: boolean;
+      };
+
+  const entries: MountEntry[] = safeOptions.panels
+    ? safeOptions.panels
+        .filter((p) => api.dev || !p.devOnly)
+        .map((panel) => ({ kind: 'eager' as const, panel }))
+    : [
+        ...EAGER_PANELS.filter((p) => api.dev || !p.devOnly).map((panel) => ({
+          kind: 'eager' as const,
+          panel,
+        })),
+        ...DORMANT_PANEL_SPECS.map((spec) => ({
+          kind: 'dormant' as const,
+          spec,
+          id: spec.id,
+          area: spec.area,
+          order: spec.order,
+        })),
+      ].sort((a, b) => {
+        const orderA = a.kind === 'eager' ? a.panel.order : a.order;
+        const orderB = b.kind === 'eager' ? b.panel.order : b.order;
+        const idA = a.kind === 'eager' ? a.panel.id : a.id;
+        const idB = b.kind === 'eager' ? b.panel.id : b.id;
+        return orderA - orderB || idA.localeCompare(idB);
+      });
+
   const mounted: Mounted[] = [];
-  const panels = (safeOptions.panels ?? discoverPanels()).filter((p) => api.dev || !p.devOnly);
-  for (const panel of panels) {
+  for (const entry of entries) {
+    const meta: Panel =
+      entry.kind === 'eager'
+        ? entry.panel
+        : {
+            id: entry.id,
+            area: entry.area,
+            order: entry.order,
+            mount: () => ({}),
+          };
     const el = doc.createElement('section');
-    el.className = `aw-panel aw-p-${panel.id}`;
-    el.dataset.panel = panel.id;
-    if (panel.toggled) el.hidden = true;
-    areas.get(panel.area)?.append(el);
-    const m: Mounted = { panel, el, inst: {}, dirty: true };
+    el.className = `aw-panel aw-p-${meta.id}`;
+    el.dataset.panel = meta.id;
+    if (entry.kind === 'dormant' || meta.toggled) el.hidden = true;
+    areas.get(meta.area)?.append(el);
+    const m: Mounted = { panel: meta, el, inst: {}, dirty: entry.kind === 'eager' };
     const ctx: PanelContext = {
       api: panelApi,
       state,
@@ -288,11 +332,36 @@ export function mountUi(root: HTMLElement, api: UiApi, options?: MountOptions | 
       },
       set: update,
     };
+    if (entry.kind === 'dormant') {
+      m.inst = installDormantStub(entry.spec, ctx, {
+        isDestroyed: () => destroyed,
+        onMounted(panel, inst) {
+          m.panel = panel;
+          m.inst = inst;
+          m.dirty = true;
+          schedule();
+        },
+        onLoadError(err) {
+          el.remove();
+          const idx = mounted.indexOf(m);
+          if (idx >= 0) mounted.splice(idx, 1);
+          obs.error(err, { where: 'ui.panel.load', panel: meta.id });
+        },
+        onMountError(err) {
+          el.remove();
+          const idx = mounted.indexOf(m);
+          if (idx >= 0) mounted.splice(idx, 1);
+          obs.error(err, { where: 'ui.panel.mount', panel: meta.id });
+        },
+      });
+      mounted.push(m);
+      continue;
+    }
     try {
-      m.inst = panel.mount(ctx) ?? {};
+      m.inst = entry.panel.mount(ctx) ?? {};
     } catch (err) {
       el.remove();
-      obs.error(err, { where: 'ui.panel.mount', panel: panel.id });
+      obs.error(err, { where: 'ui.panel.mount', panel: meta.id });
       continue;
     }
     mounted.push(m);

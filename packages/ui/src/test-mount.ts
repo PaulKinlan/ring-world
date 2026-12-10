@@ -1,5 +1,6 @@
 // Shared set-up for the browser tests: mount the overlay with a fake API and clean up.
 import { afterEach } from 'vitest';
+import { discoverPanels } from './discover.ts';
 import { mountUi } from './mount.ts';
 import { type FakeApi, fakeApi } from './testing.ts';
 import type { UiApi, UiHandle } from './types.ts';
@@ -23,7 +24,7 @@ export function mountFake(over: Partial<UiApi> = {}): {
   const root = document.createElement('div');
   root.style.cssText = 'position:relative;width:1280px;height:720px';
   document.body.append(root);
-  const ui = mountUi(root, api);
+  const ui = mountUi(root, api, { panels: discoverPanels() });
   live.push({ ui, root });
   return {
     ui,
