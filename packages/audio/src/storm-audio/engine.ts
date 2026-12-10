@@ -16,54 +16,71 @@ import {
   sanitizeWeatherAudioParams,
   type WeatherAudioParams,
 } from './types.ts';
+import {
+  createStormAudioWasmViews,
+  F64_BED_HP_L,
+  F64_BED_HP_R,
+  F64_BED_LP_L1,
+  F64_BED_LP_L2,
+  F64_BED_LP_R1,
+  F64_BED_LP_R2,
+  F64_BLOCK_PEAK,
+  F64_DROP_DECAY,
+  F64_DROP_ENV_L,
+  F64_DROP_ENV_R,
+  F64_DROP_INC_L,
+  F64_DROP_INC_R,
+  F64_DROP_PHASE_L,
+  F64_DROP_PHASE_R,
+  F64_DROP_RATE,
+  F64_DUST_WEIGHT,
+  F64_GUST_INC,
+  F64_GUST_PHASE,
+  F64_HOWL_BAND_L,
+  F64_HOWL_BAND_R,
+  F64_HOWL_F,
+  F64_HOWL_LOW_L,
+  F64_HOWL_LOW_R,
+  F64_HP_COEFF,
+  F64_INV_SR,
+  F64_LP_COEFF,
+  F64_OUT_SCALE,
+  F64_PRECIP_ENV,
+  F64_RAIN_WEIGHT,
+  F64_SNOW_WEIGHT,
+  I32_ANY_THUNDER,
+  I32_MONO,
+  I32_PRECIP_ACTIVE,
+  I32_RNG,
+  isStormAudioTsFallbackForced,
+  STORM_AUDIO_MAX_THUNDER_SLOTS,
+  STORM_AUDIO_WASM_MAX_FRAMES,
+  type StormAudioKernelViews,
+  TH_F64_BOUNCE_INC,
+  TH_F64_BOUNCE_PHASE,
+  TH_F64_CRACK_DECAY,
+  TH_F64_CRACK_ENV,
+  TH_F64_GAIN_L,
+  TH_F64_GAIN_R,
+  TH_F64_LP_COEFF,
+  TH_F64_LP1,
+  TH_F64_LP2,
+  TH_F64_RUMBLE_AMP,
+  TH_F64_SHIFT,
+  TH_F64_SUB_INC,
+  TH_F64_SUB_PHASE,
+  TH_I32_ACTIVE,
+  TH_I32_AGE,
+  TH_I32_DELAY_SAMPLES,
+  TH_I32_SAMPLES_LEFT,
+  TH_I32_SHIFT,
+  TH_I32_TOTAL_SAMPLES,
+} from './wasm/runtime.ts';
 
-const MAX_THUNDER_SLOTS = 4;
 const TWO_PI = Math.PI * 2;
 const LIMITER_KNEE = 0.68;
 const LIMITER_CEIL = 0.9;
 const LIMITER_HEADROOM = LIMITER_CEIL - LIMITER_KNEE;
-
-interface ThunderSlot {
-  active: boolean;
-  age: number;
-  delaySamples: number;
-  samplesLeft: number;
-  totalSamples: number;
-  gainL: number;
-  gainR: number;
-  crackEnv: number;
-  crackDecay: number;
-  lpCoeff: number;
-  lp1: number;
-  lp2: number;
-  subPhase: number;
-  subInc: number;
-  bouncePhase: number;
-  bounceInc: number;
-  rumbleAmp: number;
-}
-
-function makeThunderSlot(): ThunderSlot {
-  return {
-    active: false,
-    age: 0,
-    delaySamples: 0,
-    samplesLeft: 0,
-    totalSamples: 1,
-    gainL: 0,
-    gainR: 0,
-    crackEnv: 0,
-    crackDecay: 0.99,
-    lpCoeff: 0.02,
-    lp1: 0,
-    lp2: 0,
-    subPhase: 0,
-    subInc: 0,
-    bouncePhase: 0,
-    bounceInc: 0,
-    rumbleAmp: 0,
-  };
-}
 
 function softLimit(x: number): number {
   if (!Number.isFinite(x)) return 0;
@@ -87,12 +104,10 @@ export class WeatherAudioEngine {
   readonly #sampleRate: number;
   readonly #invSampleRate: number;
   readonly #params: WeatherAudioParams;
-  readonly #thunderSlots: ThunderSlot[];
+  readonly #v: StormAudioKernelViews;
 
-  #rngState: number;
   #thunderCounter = 0;
   #blocks = 0;
-  #peakAbs = 0;
 
   // Smoothed continuous bed parameters
   #precipEnv = 0;
@@ -102,27 +117,6 @@ export class WeatherAudioEngine {
   #snowWeight = 0;
   #dustWeight = 0;
 
-  // Stereo precipitation bed filter states
-  #bedLpL1 = 0;
-  #bedLpL2 = 0;
-  #bedHpL = 0;
-  #bedLpR1 = 0;
-  #bedLpR2 = 0;
-  #bedHpR = 0;
-  // Snow squall tonal howl SVF (sub-2 kHz)
-  #howlBandL = 0;
-  #howlLowL = 0;
-  #howlBandR = 0;
-  #howlLowR = 0;
-  // Rain droplet impulse resonator
-  #dropEnvL = 0;
-  #dropEnvR = 0;
-  #dropPhaseL = 0;
-  #dropPhaseR = 0;
-  #dropIncL = 0;
-  #dropIncR = 0;
-  #gustPhase = 0;
-
   constructor(sampleRate = 48_000, initialParams?: Readonly<Partial<WeatherAudioParams>> | null) {
     this.#sampleRate =
       typeof sampleRate === 'number' && Number.isFinite(sampleRate) && sampleRate >= 8_000
@@ -130,16 +124,14 @@ export class WeatherAudioEngine {
         : 48_000;
     this.#invSampleRate = 1 / this.#sampleRate;
     this.#params = sanitizeWeatherAudioParams(initialParams, emptyWeatherAudioParams());
-    this.#rngState = this.#params.seed >>> 0 || DEFAULT_WEATHER_AUDIO_PARAMS.seed;
+    this.#v = createStormAudioWasmViews();
+    this.#v.rngU32[I32_RNG] = this.#params.seed >>> 0 || DEFAULT_WEATHER_AUDIO_PARAMS.seed;
+    this.#v.scalF64[F64_INV_SR] = this.#invSampleRate;
     this.#masterGain = this.#params.gain;
     this.#densityGain = this.#computeDensityGain();
     this.#rainWeight = this.#params.precipitation === 'rain' ? 1 : 0;
     this.#snowWeight = this.#params.precipitation === 'snow' ? 1 : 0;
     this.#dustWeight = this.#params.precipitation === 'dust' ? 1 : 0;
-    this.#thunderSlots = [];
-    for (let i = 0; i < MAX_THUNDER_SLOTS; i++) {
-      this.#thunderSlots.push(makeThunderSlot());
-    }
   }
 
   get sampleRate(): number {
@@ -150,37 +142,28 @@ export class WeatherAudioEngine {
     return this.#params;
   }
 
+  get usesWasm(): boolean {
+    return !isStormAudioTsFallbackForced() && this.#v.renderBlock !== null;
+  }
+
   setParams(patch: Readonly<Partial<WeatherAudioParams>> | null | undefined): void {
     const prevSeed = this.#params.seed;
     mergeWeatherAudioParams(this.#params, patch);
     if (this.#params.seed !== prevSeed) {
-      this.#rngState = this.#params.seed >>> 0 || DEFAULT_WEATHER_AUDIO_PARAMS.seed;
+      this.#v.rngU32[I32_RNG] = this.#params.seed >>> 0 || DEFAULT_WEATHER_AUDIO_PARAMS.seed;
     }
   }
 
   reset(): void {
-    this.#rngState = this.#params.seed >>> 0 || DEFAULT_WEATHER_AUDIO_PARAMS.seed;
+    const v = this.#v;
+    v.scalI32.fill(0);
+    v.scalF64.fill(0, F64_PRECIP_ENV);
+    v.thI32.fill(0);
+    v.thF64.fill(0);
+    v.rngU32[I32_RNG] = this.#params.seed >>> 0 || DEFAULT_WEATHER_AUDIO_PARAMS.seed;
     this.#thunderCounter = 0;
     this.#blocks = 0;
-    this.#peakAbs = 0;
     this.#precipEnv = 0;
-    this.#bedLpL1 = 0;
-    this.#bedLpL2 = 0;
-    this.#bedHpL = 0;
-    this.#bedLpR1 = 0;
-    this.#bedLpR2 = 0;
-    this.#bedHpR = 0;
-    this.#howlBandL = 0;
-    this.#howlLowL = 0;
-    this.#howlBandR = 0;
-    this.#howlLowR = 0;
-    this.#dropEnvL = 0;
-    this.#dropEnvR = 0;
-    this.#gustPhase = 0;
-    for (let i = 0; i < MAX_THUNDER_SLOTS; i++) {
-      const s = this.#thunderSlots[i];
-      if (s) s.active = false;
-    }
   }
 
   /**
@@ -198,15 +181,21 @@ export class WeatherAudioEngine {
     const safeIntensity = Number.isFinite(intensity) ? clamp01(intensity) : 1;
     if (safeIntensity <= 0) return -1;
 
+    const v = this.#v;
     // Select first inactive slot or steal oldest slot.
-    let chosen = this.#thunderSlots[0] as ThunderSlot;
-    for (let i = 0; i < MAX_THUNDER_SLOTS; i++) {
-      const c = this.#thunderSlots[i] as ThunderSlot;
-      if (!c.active) {
-        chosen = c;
+    let chosenSlot = 0;
+    let oldestAge = v.thI32[TH_I32_AGE] ?? 0;
+    for (let i = 0; i < STORM_AUDIO_MAX_THUNDER_SLOTS; i++) {
+      const b32 = i << TH_I32_SHIFT;
+      if ((v.thI32[b32 + TH_I32_ACTIVE] ?? 0) === 0) {
+        chosenSlot = i;
         break;
       }
-      if (c.age < chosen.age) chosen = c;
+      const age = v.thI32[b32 + TH_I32_AGE] ?? 0;
+      if (age < oldestAge) {
+        oldestAge = age;
+        chosenSlot = i;
+      }
     }
 
     const effectivePan = p.mono ? 0 : p.reducedMotion ? model.pan * 0.45 : model.pan;
@@ -216,25 +205,30 @@ export class WeatherAudioEngine {
     const delaySamples = Math.max(0, Math.round(model.delayS * this.#sampleRate));
     const effectiveCutoff = p.reducedMotion ? Math.min(model.cutoffHz, 1_400) : model.cutoffHz;
 
-    chosen.active = true;
-    chosen.age = ++this.#thunderCounter;
-    chosen.delaySamples = delaySamples;
-    chosen.samplesLeft = totalSamples;
-    chosen.totalSamples = totalSamples;
-    chosen.gainL = amp * Math.cos(angle);
-    chosen.gainR = amp * Math.sin(angle);
-    chosen.crackEnv = p.reducedMotion ? model.crackMix * 0.45 : model.crackMix;
-    chosen.crackDecay = Math.exp(-this.#invSampleRate / (distanceM < 400 ? 0.085 : 0.045));
-    chosen.lpCoeff = 1 - Math.exp(-TWO_PI * effectiveCutoff * this.#invSampleRate);
-    chosen.lp1 = 0;
-    chosen.lp2 = 0;
-    chosen.subPhase = 0;
-    chosen.subInc = TWO_PI * (42 + this.#nextUnit() * 18) * this.#invSampleRate;
-    chosen.bouncePhase = this.#nextUnit() * TWO_PI;
+    const b32 = chosenSlot << TH_I32_SHIFT;
+    const b64 = chosenSlot << TH_F64_SHIFT;
+    v.thI32[b32 + TH_I32_ACTIVE] = 1;
+    v.thI32[b32 + TH_I32_AGE] = ++this.#thunderCounter;
+    v.thI32[b32 + TH_I32_DELAY_SAMPLES] = delaySamples;
+    v.thI32[b32 + TH_I32_SAMPLES_LEFT] = totalSamples;
+    v.thI32[b32 + TH_I32_TOTAL_SAMPLES] = totalSamples;
+
+    v.thF64[b64 + TH_F64_GAIN_L] = amp * Math.cos(angle);
+    v.thF64[b64 + TH_F64_GAIN_R] = amp * Math.sin(angle);
+    v.thF64[b64 + TH_F64_CRACK_ENV] = p.reducedMotion ? model.crackMix * 0.45 : model.crackMix;
+    v.thF64[b64 + TH_F64_CRACK_DECAY] = Math.exp(
+      -this.#invSampleRate / (distanceM < 400 ? 0.085 : 0.045),
+    );
+    v.thF64[b64 + TH_F64_LP_COEFF] = 1 - Math.exp(-TWO_PI * effectiveCutoff * this.#invSampleRate);
+    v.thF64[b64 + TH_F64_LP1] = 0;
+    v.thF64[b64 + TH_F64_LP2] = 0;
+    v.thF64[b64 + TH_F64_SUB_PHASE] = 0;
+    v.thF64[b64 + TH_F64_SUB_INC] = TWO_PI * (42 + this.#nextUnit() * 18) * this.#invSampleRate;
+    v.thF64[b64 + TH_F64_BOUNCE_PHASE] = this.#nextUnit() * TWO_PI;
     // Multi-bounce canyon rolling cadence (~1.6..2.8 Hz slow rumble waves)
-    chosen.bounceInc =
+    v.thF64[b64 + TH_F64_BOUNCE_INC] =
       TWO_PI * (p.reducedMotion ? 1.1 : 1.6 + this.#nextUnit() * 1.2) * this.#invSampleRate;
-    chosen.rumbleAmp = 0.85;
+    v.thF64[b64 + TH_F64_RUMBLE_AMP] = 0.85;
 
     return model.delayS;
   }
@@ -245,6 +239,7 @@ export class WeatherAudioEngine {
     if (frames <= 0) return;
     this.#blocks++;
 
+    const v = this.#v;
     const p = this.#params;
     const isVacuum = p.airDensity <= STORM_VACUUM_DENSITY_CUTOFF;
     const isCalm = p.intensity <= STORM_CALM_INTENSITY_CUTOFF;
@@ -256,8 +251,8 @@ export class WeatherAudioEngine {
         : clamp01(p.intensity) * 0.44 * p.precipGain * (1 - p.shelter * 0.52);
 
     let anyThunder = false;
-    for (let i = 0; i < MAX_THUNDER_SLOTS; i++) {
-      if ((this.#thunderSlots[i] as ThunderSlot).active) {
+    for (let i = 0; i < STORM_AUDIO_MAX_THUNDER_SLOTS; i++) {
+      if ((v.thI32[(i << TH_I32_SHIFT) + TH_I32_ACTIVE] ?? 0) === 1) {
         anyThunder = true;
         break;
       }
@@ -328,6 +323,89 @@ export class WeatherAudioEngine {
     const outScale = this.#masterGain * this.#densityGain;
     const mono = p.mono;
 
+    v.scalI32[I32_PRECIP_ACTIVE] = precipActive ? 1 : 0;
+    v.scalI32[I32_ANY_THUNDER] = anyThunder ? 1 : 0;
+    v.scalI32[I32_MONO] = mono ? 1 : 0;
+    v.scalF64[F64_PRECIP_ENV] = this.#precipEnv;
+    v.scalF64[F64_RAIN_WEIGHT] = this.#rainWeight;
+    v.scalF64[F64_SNOW_WEIGHT] = this.#snowWeight;
+    v.scalF64[F64_DUST_WEIGHT] = this.#dustWeight;
+    v.scalF64[F64_LP_COEFF] = lpCoeff;
+    v.scalF64[F64_HP_COEFF] = hpCoeff;
+    v.scalF64[F64_HOWL_F] = howlF;
+    v.scalF64[F64_GUST_INC] = gustInc;
+    v.scalF64[F64_DROP_RATE] = dropRate;
+    v.scalF64[F64_DROP_DECAY] = dropDecay;
+    v.scalF64[F64_OUT_SCALE] = outScale;
+    v.scalF64[F64_BLOCK_PEAK] = 0;
+
+    if (!isStormAudioTsFallbackForced() && v.renderBlock) {
+      for (let offset = 0; offset < frames; offset += STORM_AUDIO_WASM_MAX_FRAMES) {
+        const chunk = Math.min(STORM_AUDIO_WASM_MAX_FRAMES, frames - offset);
+        v.renderBlock(chunk);
+        v.copyOutputs(outL, outR, offset, chunk);
+      }
+      return;
+    }
+
+    this.#processBlockTs(
+      outL,
+      outR,
+      frames,
+      precipActive,
+      anyThunder,
+      lpCoeff,
+      hpCoeff,
+      howlF,
+      gustInc,
+      dropRate,
+      dropDecay,
+      outScale,
+      mono,
+    );
+  }
+
+  /** Pure-TypeScript per-sample fallback used when `WebAssembly` is missing or disallowed. */
+  #processBlockTs(
+    outL: Float32Array,
+    outR: Float32Array,
+    frames: number,
+    precipActive: boolean,
+    anyThunder: boolean,
+    lpCoeff: number,
+    hpCoeff: number,
+    howlF: number,
+    gustInc: number,
+    dropRate: number,
+    dropDecay: number,
+    outScale: number,
+    mono: boolean,
+  ): void {
+    const v = this.#v;
+    const invSr = this.#invSampleRate;
+    const rainW = this.#rainWeight;
+    const snowW = this.#snowWeight;
+    const dustW = this.#dustWeight;
+    const precipEnv = this.#precipEnv;
+
+    let bedLpL1 = v.scalF64[F64_BED_LP_L1] ?? 0;
+    let bedLpL2 = v.scalF64[F64_BED_LP_L2] ?? 0;
+    let bedHpL = v.scalF64[F64_BED_HP_L] ?? 0;
+    let bedLpR1 = v.scalF64[F64_BED_LP_R1] ?? 0;
+    let bedLpR2 = v.scalF64[F64_BED_LP_R2] ?? 0;
+    let bedHpR = v.scalF64[F64_BED_HP_R] ?? 0;
+    let howlBandL = v.scalF64[F64_HOWL_BAND_L] ?? 0;
+    let howlLowL = v.scalF64[F64_HOWL_LOW_L] ?? 0;
+    let howlBandR = v.scalF64[F64_HOWL_BAND_R] ?? 0;
+    let howlLowR = v.scalF64[F64_HOWL_LOW_R] ?? 0;
+    let dropEnvL = v.scalF64[F64_DROP_ENV_L] ?? 0;
+    let dropEnvR = v.scalF64[F64_DROP_ENV_R] ?? 0;
+    let dropPhaseL = v.scalF64[F64_DROP_PHASE_L] ?? 0;
+    let dropPhaseR = v.scalF64[F64_DROP_PHASE_R] ?? 0;
+    let dropIncL = v.scalF64[F64_DROP_INC_L] ?? 0;
+    let dropIncR = v.scalF64[F64_DROP_INC_R] ?? 0;
+    let gustPhase = v.scalF64[F64_GUST_PHASE] ?? 0;
+
     let blockPeak = 0;
 
     for (let i = 0; i < frames; i++) {
@@ -339,116 +417,130 @@ export class WeatherAudioEngine {
         const nL = this.#nextSigned();
         const nR = mono ? nL : this.#nextSigned();
 
-        this.#bedLpL1 += (nL - this.#bedLpL1) * lpCoeff;
-        this.#bedLpL2 += (this.#bedLpL1 - this.#bedLpL2) * lpCoeff;
-        this.#bedHpL += (this.#bedLpL2 - this.#bedHpL) * hpCoeff;
-        const shapedL = this.#bedLpL2 - this.#bedHpL;
+        bedLpL1 += (nL - bedLpL1) * lpCoeff;
+        bedLpL2 += (bedLpL1 - bedLpL2) * lpCoeff;
+        bedHpL += (bedLpL2 - bedHpL) * hpCoeff;
+        const shapedL = bedLpL2 - bedHpL;
 
-        this.#bedLpR1 += (nR - this.#bedLpR1) * lpCoeff;
-        this.#bedLpR2 += (this.#bedLpR1 - this.#bedLpR2) * lpCoeff;
-        this.#bedHpR += (this.#bedLpR2 - this.#bedHpR) * hpCoeff;
-        const shapedR = this.#bedLpR2 - this.#bedHpR;
+        bedLpR1 += (nR - bedLpR1) * lpCoeff;
+        bedLpR2 += (bedLpR1 - bedLpR2) * lpCoeff;
+        bedHpR += (bedLpR2 - bedHpR) * hpCoeff;
+        const shapedR = bedLpR2 - bedHpR;
 
         let gust = 1;
         if (gustInc > 0) {
-          this.#gustPhase += gustInc;
-          if (this.#gustPhase >= TWO_PI) this.#gustPhase -= TWO_PI;
-          gust = 0.88 + 0.12 * Math.sin(this.#gustPhase);
+          gustPhase += gustInc;
+          if (gustPhase >= TWO_PI) gustPhase -= TWO_PI;
+          gust = 0.88 + 0.12 * Math.sin(gustPhase);
         }
 
-        // Dust bed gets extra high-frequency gritty sand sparkle directly from bandpassed raw noise.
-        const gritL = this.#dustWeight > 0.01 ? (nL - this.#bedHpL) * this.#dustWeight * 0.42 : 0;
-        const gritR = this.#dustWeight > 0.01 ? (nR - this.#bedHpR) * this.#dustWeight * 0.42 : 0;
+        const gritL = dustW > 0.01 ? (nL - bedHpL) * dustW * 0.42 : 0;
+        const gritR = dustW > 0.01 ? (nR - bedHpR) * dustW * 0.42 : 0;
 
-        // Snow squall adds muffled sub-2 kHz tonal wind howl.
         let howlL = 0;
         let howlR = 0;
-        if (this.#snowWeight > 0.01) {
-          const hpHL = nL - this.#howlLowL - 0.18 * this.#howlBandL;
-          this.#howlBandL += howlF * hpHL;
-          this.#howlLowL += howlF * this.#howlBandL;
-          howlL = this.#howlBandL * this.#snowWeight * 0.34;
+        if (snowW > 0.01) {
+          const hpHL = nL - howlLowL - 0.18 * howlBandL;
+          howlBandL += howlF * hpHL;
+          howlLowL += howlF * howlBandL;
+          howlL = howlBandL * snowW * 0.34;
 
-          const hpHR = nR - this.#howlLowR - 0.18 * this.#howlBandR;
-          this.#howlBandR += howlF * hpHR;
-          this.#howlLowR += howlF * this.#howlBandR;
-          howlR = this.#howlBandR * this.#snowWeight * 0.34;
+          const hpHR = nR - howlLowR - 0.18 * howlBandR;
+          howlBandR += howlF * hpHR;
+          howlLowR += howlF * howlBandR;
+          howlR = howlBandR * snowW * 0.34;
         }
 
-        // Rain bed adds crisp stochastic droplet micro-transients.
         let dropL = 0;
         let dropR = 0;
         if (dropRate > 0.0001) {
-          if (this.#dropEnvL < 0.02 && this.#nextUnit() < dropRate) {
-            this.#dropEnvL = 0.32 + this.#nextUnit() * 0.45;
-            this.#dropIncL = TWO_PI * (1_500 + this.#nextUnit() * 2_400) * this.#invSampleRate;
+          if (dropEnvL < 0.02 && this.#nextUnit() < dropRate) {
+            dropEnvL = 0.32 + this.#nextUnit() * 0.45;
+            dropIncL = TWO_PI * (1_500 + this.#nextUnit() * 2_400) * invSr;
           }
-          if (this.#dropEnvL > 1e-4) {
-            this.#dropPhaseL += this.#dropIncL;
-            if (this.#dropPhaseL >= TWO_PI) this.#dropPhaseL -= TWO_PI;
-            dropL = Math.sin(this.#dropPhaseL) * this.#dropEnvL * this.#rainWeight * 0.35;
-            this.#dropEnvL *= dropDecay;
+          if (dropEnvL > 1e-4) {
+            dropPhaseL += dropIncL;
+            if (dropPhaseL >= TWO_PI) dropPhaseL -= TWO_PI;
+            dropL = Math.sin(dropPhaseL) * dropEnvL * rainW * 0.35;
+            dropEnvL *= dropDecay;
           }
           if (mono) {
             dropR = dropL;
           } else {
-            if (this.#dropEnvR < 0.02 && this.#nextUnit() < dropRate) {
-              this.#dropEnvR = 0.32 + this.#nextUnit() * 0.45;
-              this.#dropIncR = TWO_PI * (1_500 + this.#nextUnit() * 2_400) * this.#invSampleRate;
+            if (dropEnvR < 0.02 && this.#nextUnit() < dropRate) {
+              dropEnvR = 0.32 + this.#nextUnit() * 0.45;
+              dropIncR = TWO_PI * (1_500 + this.#nextUnit() * 2_400) * invSr;
             }
-            if (this.#dropEnvR > 1e-4) {
-              this.#dropPhaseR += this.#dropIncR;
-              if (this.#dropPhaseR >= TWO_PI) this.#dropPhaseR -= TWO_PI;
-              dropR = Math.sin(this.#dropPhaseR) * this.#dropEnvR * this.#rainWeight * 0.35;
-              this.#dropEnvR *= dropDecay;
+            if (dropEnvR > 1e-4) {
+              dropPhaseR += dropIncR;
+              if (dropPhaseR >= TWO_PI) dropPhaseR -= TWO_PI;
+              dropR = Math.sin(dropPhaseR) * dropEnvR * rainW * 0.35;
+              dropEnvR *= dropDecay;
             }
           }
         }
 
-        sumL += (shapedL + gritL + howlL + dropL) * this.#precipEnv * gust;
-        sumR += (shapedR + gritR + howlR + dropR) * this.#precipEnv * gust;
+        sumL += (shapedL + gritL + howlL + dropL) * precipEnv * gust;
+        sumR += (shapedR + gritR + howlR + dropR) * precipEnv * gust;
       }
 
       // 2. Distance-delayed rolling thunder slots
       if (anyThunder) {
-        for (let tIdx = 0; tIdx < MAX_THUNDER_SLOTS; tIdx++) {
-          const t = this.#thunderSlots[tIdx] as ThunderSlot;
-          if (!t.active) continue;
-          if (t.delaySamples > 0) {
-            t.delaySamples--;
+        for (let tIdx = 0; tIdx < STORM_AUDIO_MAX_THUNDER_SLOTS; tIdx++) {
+          const b32 = tIdx << TH_I32_SHIFT;
+          if ((v.thI32[b32 + TH_I32_ACTIVE] ?? 0) === 0) continue;
+          const delay = v.thI32[b32 + TH_I32_DELAY_SAMPLES] ?? 0;
+          if (delay > 0) {
+            v.thI32[b32 + TH_I32_DELAY_SAMPLES] = delay - 1;
             continue;
           }
 
-          const progress = 1 - t.samplesLeft / t.totalSamples;
-          // Smooth attack + exponential tail modulated by multi-bounce canyon waves.
+          const b64 = tIdx << TH_F64_SHIFT;
+          const samplesLeft = v.thI32[b32 + TH_I32_SAMPLES_LEFT] ?? 0;
+          const totalSamples = v.thI32[b32 + TH_I32_TOTAL_SAMPLES] ?? 1;
+          const progress = 1 - samplesLeft / totalSamples;
           const attack = progress < 0.03 ? progress / 0.03 : 1;
           const tail = (1 - progress) * (1 - progress);
-          t.bouncePhase += t.bounceInc;
-          if (t.bouncePhase >= TWO_PI) t.bouncePhase -= TWO_PI;
-          const bounceMod = 0.62 + 0.38 * Math.sin(t.bouncePhase);
+          let bouncePhase =
+            (v.thF64[b64 + TH_F64_BOUNCE_PHASE] ?? 0) + (v.thF64[b64 + TH_F64_BOUNCE_INC] ?? 0);
+          if (bouncePhase >= TWO_PI) bouncePhase -= TWO_PI;
+          v.thF64[b64 + TH_F64_BOUNCE_PHASE] = bouncePhase;
+          const bounceMod = 0.62 + 0.38 * Math.sin(bouncePhase);
 
           const rawNoise = this.#nextSigned();
-          t.lp1 += (rawNoise - t.lp1) * t.lpCoeff;
-          t.lp2 += (t.lp1 - t.lp2) * t.lpCoeff;
+          const lpCoeffTh = v.thF64[b64 + TH_F64_LP_COEFF] ?? 0;
+          const lp1 =
+            (v.thF64[b64 + TH_F64_LP1] ?? 0) +
+            (rawNoise - (v.thF64[b64 + TH_F64_LP1] ?? 0)) * lpCoeffTh;
+          const lp2 =
+            (v.thF64[b64 + TH_F64_LP2] ?? 0) + (lp1 - (v.thF64[b64 + TH_F64_LP2] ?? 0)) * lpCoeffTh;
+          v.thF64[b64 + TH_F64_LP1] = lp1;
+          v.thF64[b64 + TH_F64_LP2] = lp2;
 
-          t.subPhase += t.subInc;
-          if (t.subPhase >= TWO_PI) t.subPhase -= TWO_PI;
-          const subBody = Math.sin(t.subPhase) * 0.28 * tail * attack;
+          let subPhase =
+            (v.thF64[b64 + TH_F64_SUB_PHASE] ?? 0) + (v.thF64[b64 + TH_F64_SUB_INC] ?? 0);
+          if (subPhase >= TWO_PI) subPhase -= TWO_PI;
+          v.thF64[b64 + TH_F64_SUB_PHASE] = subPhase;
+          const subBody = Math.sin(subPhase) * 0.28 * tail * attack;
 
           let crack = 0;
-          if (t.crackEnv > 1e-4) {
-            crack = rawNoise * t.crackEnv * 0.72;
-            t.crackEnv *= t.crackDecay;
+          const crackEnv = v.thF64[b64 + TH_F64_CRACK_ENV] ?? 0;
+          if (crackEnv > 1e-4) {
+            crack = rawNoise * crackEnv * 0.72;
+            v.thF64[b64 + TH_F64_CRACK_ENV] = crackEnv * (v.thF64[b64 + TH_F64_CRACK_DECAY] ?? 0);
           }
 
           const thunderSample =
-            (t.lp2 * 1.85 * attack * tail * bounceMod + subBody) * t.rumbleAmp + crack;
-          sumL += thunderSample * t.gainL;
-          sumR += thunderSample * t.gainR;
+            (lp2 * 1.85 * attack * tail * bounceMod + subBody) *
+              (v.thF64[b64 + TH_F64_RUMBLE_AMP] ?? 0) +
+            crack;
+          sumL += thunderSample * (v.thF64[b64 + TH_F64_GAIN_L] ?? 0);
+          sumR += thunderSample * (v.thF64[b64 + TH_F64_GAIN_R] ?? 0);
 
-          t.samplesLeft--;
-          if (t.samplesLeft <= 0) {
-            t.active = false;
+          const rem = samplesLeft - 1;
+          v.thI32[b32 + TH_I32_SAMPLES_LEFT] = rem;
+          if (rem <= 0) {
+            v.thI32[b32 + TH_I32_ACTIVE] = 0;
           }
         }
       }
@@ -470,32 +562,40 @@ export class WeatherAudioEngine {
     }
 
     // Flush denormals once per block.
-    this.#bedLpL1 = flushDenormal(this.#bedLpL1);
-    this.#bedLpL2 = flushDenormal(this.#bedLpL2);
-    this.#bedHpL = flushDenormal(this.#bedHpL);
-    this.#bedLpR1 = flushDenormal(this.#bedLpR1);
-    this.#bedLpR2 = flushDenormal(this.#bedLpR2);
-    this.#bedHpR = flushDenormal(this.#bedHpR);
-    this.#howlBandL = flushDenormal(this.#howlBandL);
-    this.#howlLowL = flushDenormal(this.#howlLowL);
-    this.#howlBandR = flushDenormal(this.#howlBandR);
-    this.#howlLowR = flushDenormal(this.#howlLowR);
-    for (let tIdx = 0; tIdx < MAX_THUNDER_SLOTS; tIdx++) {
-      const t = this.#thunderSlots[tIdx] as ThunderSlot;
-      t.lp1 = flushDenormal(t.lp1);
-      t.lp2 = flushDenormal(t.lp2);
-    }
+    v.scalF64[F64_BED_LP_L1] = flushDenormal(bedLpL1);
+    v.scalF64[F64_BED_LP_L2] = flushDenormal(bedLpL2);
+    v.scalF64[F64_BED_HP_L] = flushDenormal(bedHpL);
+    v.scalF64[F64_BED_LP_R1] = flushDenormal(bedLpR1);
+    v.scalF64[F64_BED_LP_R2] = flushDenormal(bedLpR2);
+    v.scalF64[F64_BED_HP_R] = flushDenormal(bedHpR);
+    v.scalF64[F64_HOWL_BAND_L] = flushDenormal(howlBandL);
+    v.scalF64[F64_HOWL_LOW_L] = flushDenormal(howlLowL);
+    v.scalF64[F64_HOWL_BAND_R] = flushDenormal(howlBandR);
+    v.scalF64[F64_HOWL_LOW_R] = flushDenormal(howlLowR);
+    v.scalF64[F64_DROP_ENV_L] = dropEnvL;
+    v.scalF64[F64_DROP_ENV_R] = dropEnvR;
+    v.scalF64[F64_DROP_PHASE_L] = dropPhaseL;
+    v.scalF64[F64_DROP_PHASE_R] = dropPhaseR;
+    v.scalF64[F64_DROP_INC_L] = dropIncL;
+    v.scalF64[F64_DROP_INC_R] = dropIncR;
+    v.scalF64[F64_GUST_PHASE] = gustPhase;
+    v.scalF64[F64_BLOCK_PEAK] = blockPeak;
 
-    this.#peakAbs = blockPeak;
+    for (let tIdx = 0; tIdx < STORM_AUDIO_MAX_THUNDER_SLOTS; tIdx++) {
+      const b64 = tIdx << TH_F64_SHIFT;
+      v.thF64[b64 + TH_F64_LP1] = flushDenormal(v.thF64[b64 + TH_F64_LP1] ?? 0);
+      v.thF64[b64 + TH_F64_LP2] = flushDenormal(v.thF64[b64 + TH_F64_LP2] ?? 0);
+    }
   }
 
   getStats(): StormFrontAudioStats {
+    const v = this.#v;
     let activeThunder = 0;
     let pendingThunder = 0;
-    for (let i = 0; i < MAX_THUNDER_SLOTS; i++) {
-      const t = this.#thunderSlots[i] as ThunderSlot;
-      if (!t.active) continue;
-      if (t.delaySamples > 0) pendingThunder++;
+    for (let i = 0; i < STORM_AUDIO_MAX_THUNDER_SLOTS; i++) {
+      const b32 = i << TH_I32_SHIFT;
+      if ((v.thI32[b32 + TH_I32_ACTIVE] ?? 0) === 0) continue;
+      if ((v.thI32[b32 + TH_I32_DELAY_SAMPLES] ?? 0) > 0) pendingThunder++;
       else activeThunder++;
     }
     return {
@@ -503,7 +603,7 @@ export class WeatherAudioEngine {
       activeThunder,
       pendingThunder,
       precipEnvelope: this.#precipEnv,
-      peakAbs: this.#peakAbs,
+      peakAbs: v.scalF64[F64_BLOCK_PEAK] ?? 0,
     };
   }
 
@@ -514,12 +614,13 @@ export class WeatherAudioEngine {
   }
 
   #nextUint32(): number {
-    let x = this.#rngState >>> 0;
+    let x = (this.#v.rngU32[I32_RNG] ?? 0) >>> 0;
     x ^= (x << 13) >>> 0;
     x ^= x >>> 17;
     x ^= (x << 5) >>> 0;
-    this.#rngState = x >>> 0 || 1;
-    return this.#rngState;
+    const next = x >>> 0 || 1;
+    this.#v.rngU32[I32_RNG] = next;
+    return next;
   }
 
   #nextUnit(): number {
