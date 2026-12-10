@@ -1,8 +1,8 @@
 // Pure types, constants, Option B glass-strip exclusion & vacuum-honesty helpers for
 // M5 Warm Shelter Hearth Embers, Rising Smoke Plumes & Night-Shelter Beacon Glow
 // (`?flags=shelter-hearth`, verified-unused order 311 = PASS_ORDER.clouds + 1).
-import { floorMod, PASS_ORDER, type RingSpec } from '@arcward/core';
-import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
+import { absS, floorMod, PASS_ORDER, type RingPos, type RingSpec } from '@arcward/core';
+import { windowBandPairCount } from '../sky/oneill.ts';
 
 /** Feature flag gating M5 shelter hearth embers, smoke & beacon glow (`?flags=shelter-hearth`). */
 export const SHELTER_HEARTH_FLAG = 'shelter-hearth';
@@ -110,6 +110,7 @@ export interface ShelterHearthPassStats {
   lastCoalesced: boolean;
   lastSkipReason: ShelterHearthSkipReason;
   usingF16: boolean;
+  lastUploadedBytes: number;
 }
 
 export type ShelterHearthHeightSampler = (ring: RingSpec, sM: number, uM: number) => number;
@@ -169,29 +170,86 @@ export function isShelterHearthVacuum(
 }
 
 /**
- * O'Neill Option B glass-strip exclusion (even `6` & odd `3` bands normalized via
- * `windowBandPairCount` -> `3L+3W`, `1.5% + radiusM / circ` margin).
+ * Returns the Option B `(land + window)` strip-pair count for a closed O'Neill cylinder,
+ * normalizing omitted/non-finite `bands` on `ends === 'caps' && generator === 'oneill-banded-v1'`
+ * to `3` pairs (`0` for Option A `bands <= 1` or open rings).
+ */
+export function shelterHearthOneillBandPairCount(
+  ring:
+    | Pick<RingSpec, 'ends' | 'bands' | 'generator'>
+    | { readonly ends?: unknown; readonly bands?: unknown; readonly generator?: unknown }
+    | null
+    | undefined,
+): number {
+  if (ring?.ends !== 'caps') return 0;
+  const explicit = windowBandPairCount(ring);
+  if (explicit > 0) return explicit;
+  const rawBands = 'bands' in ring ? ring.bands : undefined;
+  if (
+    (rawBands === undefined || (typeof rawBands === 'number' && !Number.isFinite(rawBands))) &&
+    ring.generator === 'oneill-banded-v1'
+  ) {
+    return 3;
+  }
+  return 0;
+}
+
+function isOneillWindowNorm(sNorm: number, pairs: number): boolean {
+  return floorMod(floorMod(sNorm, 1) * pairs, 1) >= 0.5;
+}
+
+/**
+ * O'Neill Option B glass-strip exclusion (even `6`, odd `3`, and defaulted omitted/non-finite
+ * `bands` on `oneill-banded-v1` normalized via `shelterHearthOneillBandPairCount` -> `3L+3W`,
+ * `1.5% + radiusM / circ` margin).
  * Always `false` on open rings (`ends === 'rim'`) and Option A continuous-land cylinders.
  */
 export function isShelterHearthInOneillWindow(
   ring:
-    | Pick<RingSpec, 'ends' | 'bands' | 'circumferenceM'>
-    | { readonly ends?: unknown; readonly bands?: unknown; readonly circumferenceM?: number }
+    | Pick<RingSpec, 'ends' | 'bands' | 'generator' | 'circumferenceM'>
+    | {
+        readonly ends?: unknown;
+        readonly bands?: unknown;
+        readonly generator?: unknown;
+        readonly circumferenceM?: number;
+      }
     | null
     | undefined,
-  absS: number,
+  absSM: number,
   radiusM = SHELTER_HEARTH_DEFAULT_RADIUS_M,
 ): boolean {
-  if (!ring || windowBandPairCount(ring) <= 0) return false;
+  const pairs = shelterHearthOneillBandPairCount(ring);
+  if (!ring || pairs <= 0) return false;
   const circ = ring.circumferenceM;
   if (!(typeof circ === 'number' && Number.isFinite(circ) && circ > 0)) return false;
-  const safeS = Number.isFinite(absS) ? absS : 0;
+  const safeS = Number.isFinite(absSM) ? absSM : 0;
   const safeR = Number.isFinite(radiusM) && radiusM > 0 ? radiusM : 0;
   const sNorm = floorMod(safeS / circ, 1);
   const margin = WINDOW_STRIP_MARGIN + Math.min(0.08, safeR / circ);
   return (
-    isOneillWindowStrip(ring, sNorm) ||
-    isOneillWindowStrip(ring, floorMod(sNorm - margin, 1)) ||
-    isOneillWindowStrip(ring, floorMod(sNorm + margin, 1))
+    isOneillWindowNorm(sNorm, pairs) ||
+    isOneillWindowNorm(sNorm - margin, pairs) ||
+    isOneillWindowNorm(sNorm + margin, pairs)
   );
+}
+
+/** Multi-tile wrap-safe Option B glass skylight bay exclusion predicate (`absS(pos)` + radius margin). */
+export function isShelterHearthPosInOneillWindow(
+  ring:
+    | Pick<RingSpec, 'ends' | 'bands' | 'generator' | 'circumferenceM'>
+    | {
+        readonly ends?: unknown;
+        readonly bands?: unknown;
+        readonly generator?: unknown;
+        readonly circumferenceM?: number;
+      }
+    | null
+    | undefined,
+  pos: Readonly<RingPos> | null | undefined,
+  radiusM = SHELTER_HEARTH_DEFAULT_RADIUS_M,
+): boolean {
+  if (!ring || !pos) return false;
+  const totalS = absS(pos);
+  if (!Number.isFinite(totalS)) return false;
+  return isShelterHearthInOneillWindow(ring, totalS, radiusM);
 }
