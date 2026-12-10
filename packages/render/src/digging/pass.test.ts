@@ -890,11 +890,103 @@ describe('DiggingPass Phase 2 WGSL f16 and lazy specialization', () => {
       const pendingAfterDestroy = asyncCalls[4];
       expect(pendingAfterDestroy).toBeDefined();
       pass.destroy();
+      await pass.waitForPendingPipelines();
       expect(() => {
         pendingAfterDestroy?.resolve({
           label: pendingAfterDestroy.label,
         } as unknown as GPURenderPipeline);
       }).not.toThrow();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('applies standalone HiFi-TAA viewport, settles waitForPendingPipelines, and tints excavation fill with star color', async () => {
+    const wgsl = buildDiggingShaderWgsl(true);
+    expect(wgsl).toContain('starTintH');
+    expect(wgsl).toContain('warmCreviceH');
+
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2 });
+    vi.stubGlobal('GPUBufferUsage', {
+      VERTEX: 0x20,
+      INDEX: 0x10,
+      UNIFORM: 0x40,
+      STORAGE: 0x80,
+      COPY_DST: 0x08,
+    });
+    try {
+      const ring = debugRing();
+      const resolvers: Array<() => void> = [];
+      let deferSpec = false;
+      const device = {
+        features: new Set<string>(['shader-f16']),
+        createShaderModule: vi.fn(() => ({})),
+        createBindGroupLayout: vi.fn(() => ({})),
+        createPipelineLayout: vi.fn(() => ({})),
+        createBindGroup: vi.fn(() => ({})),
+        createBuffer: vi.fn(() => ({ destroy: vi.fn() })),
+        queue: { writeBuffer: vi.fn() },
+        createRenderPipelineAsync: vi.fn((desc: GPURenderPipelineDescriptor) => {
+          const pipe = { label: desc.label } as unknown as GPURenderPipeline;
+          if (deferSpec && (desc.vertex.constants || desc.fragment?.constants)) {
+            return new Promise<GPURenderPipeline>((resolve) => {
+              resolvers.push(() => resolve(pipe));
+            });
+          }
+          return Promise.resolve(pipe);
+        }),
+      } as unknown as GPUDevice;
+
+      const pass = new DiggingPass();
+      await pass.init(device, ring);
+      pass.enqueueChunk('c-0', { ts0: 0, s: 12, u: 0, h: 0 }, fakeMesh(0, 16, 0, 16, 0, 8));
+
+      const setViewport = vi.fn();
+      const setScissorRect = vi.fn();
+      const rp = {
+        setViewport,
+        setScissorRect,
+        setPipeline: vi.fn(),
+        setBindGroup: vi.fn(),
+        setVertexBuffer: vi.fn(),
+        setIndexBuffer: vi.fn(),
+        drawIndexed: vi.fn(),
+        end: vi.fn(),
+      };
+      const ctx = {
+        encoder: { beginRenderPass: vi.fn(() => rp) } as unknown as GPUCommandEncoder,
+        frameUniforms: {} as GPUBuffer,
+        colorView: {} as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        width: 1920,
+        height: 1080,
+        targets: { internalWidth: 960, internalHeight: 540 },
+        quality: 'high',
+        timeS: 0,
+        dtS: 1 / 60,
+        frameIndex: 1,
+        frameSeq: 1,
+        prepassRan: false,
+        origin: { absS: 0, ts0: 0, s: 0, u: 0, h: 0 },
+        view: { ts0: 0, s: 0, u: 8, h: 6, yaw: 0, pitch: 0, fovRad: 1.15, timeS: 0 },
+        ring,
+      } as unknown as HifiFrameContext;
+
+      deferSpec = true;
+      pass.encode(ctx);
+      expect(setViewport).toHaveBeenCalledWith(0, 0, 960, 540, 0, 1);
+      expect(setScissorRect).toHaveBeenCalledWith(0, 0, 960, 540);
+
+      let settled = false;
+      const waitP = pass.waitForPendingPipelines().then(() => {
+        settled = true;
+      });
+      await Promise.resolve();
+      expect(settled).toBe(false);
+      for (const r of resolvers.splice(0)) r();
+      await waitP;
+      expect(settled).toBe(true);
+      pass.destroy();
     } finally {
       vi.unstubAllGlobals();
     }

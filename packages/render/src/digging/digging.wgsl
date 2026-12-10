@@ -549,9 +549,13 @@ fn shadeDigFragment(in: VOut) -> vec3<f32> {
   }
 
   let upFactorH = Nh.z * 0.5 + 0.5;
-  let skyFillH = vec3<hf>(0.16, 0.22, 0.32);
-  let groundBounceH = vec3<hf>(0.052, 0.049, 0.045);
-  let hemiH = mix(groundBounceH, skyFillH, upFactorH) * hf(0.35 + 0.65 * frame.sunDir.w);
+  // Star-tinted skylight fill blended with cool night/vacuum baseline, plus warm mineral wall bounce on overhangs.
+  let starTintH = clamp(vec3<hf>(frame.sunColor.rgb), vec3<hf>(0.45), vec3<hf>(1.35));
+  let skyFillH = mix(vec3<hf>(0.14, 0.20, 0.30), vec3<hf>(0.18, 0.22, 0.28) * starTintH, hf(frame.sunDir.w));
+  let groundBounceH = vec3<hf>(0.058, 0.052, 0.044) * mix(vec3<hf>(1.0), starTintH, hf(0.45 * frame.sunDir.w));
+  let overhangMaskH = clamp(hf(1.0) - upFactorH * hf(1.8), hf(0.0), hf(1.0));
+  let warmCreviceH = groundBounceH * (hf(0.35) * overhangMaskH);
+  let hemiH = (mix(groundBounceH, skyFillH, upFactorH) + warmCreviceH) * hf(0.35 + 0.65 * frame.sunDir.w);
 
   var aoH = cavityAoH;
   if (distM < 240.0) {

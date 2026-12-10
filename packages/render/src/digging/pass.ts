@@ -20,7 +20,11 @@ import {
 import { obs } from '@arcward/obs';
 import ambientAtWgsl from '../ambient/ambient-at.wgsl?raw';
 import { NEAR_M } from '../frame/camera.ts';
-import type { FrameHookPass, HifiFrameContext } from '../frame/hifi-hooks.ts';
+import {
+  applySharedColorViewport,
+  type FrameHookPass,
+  type HifiFrameContext,
+} from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import shadowAtWgsl from '../shadows/shadow-at.wgsl?raw';
 import { CYLINDER_MATH_WGSL } from '../wgsl/cylinder.ts';
@@ -269,6 +273,9 @@ export class DiggingPass implements FrameHookPass {
   readonly #litGreaterPending = new Uint8Array(LIT_SPEC_COUNT);
   readonly #litEqualPending = new Uint8Array(LIT_SPEC_COUNT);
   readonly #prepassPending = new Uint8Array(PREPASS_SPEC_COUNT);
+  readonly #pendingSpecPromises = new Set<Promise<void>>();
+  #destroyWaiter: Promise<void> | null = null;
+  #resolveDestroyWaiter: (() => void) | null = null;
   #activeSpecKey = DEFAULT_LIT_SPEC_KEY;
   #activePrepassKey = DEFAULT_PREPASS_SPEC_KEY;
 
@@ -337,6 +344,19 @@ export class DiggingPass implements FrameHookPass {
     this.#uploadSliceMs =
       Number.isFinite(rawSlice) && rawSlice >= 0 ? rawSlice : DIG_UPLOAD_SLICE_MS;
     this.#instanceData = new Float32Array(new ArrayBuffer(this.#maxChunks * INSTANCE_BYTES));
+  }
+
+  /** Waits for any in-flight specialized prepass/lit pipeline compilations to settle cleanly. */
+  async waitForPendingPipelines(): Promise<void> {
+    const token = this.#initToken;
+    while (this.#pendingSpecPromises.size > 0 && token === this.#initToken) {
+      if (!this.#destroyWaiter) {
+        this.#destroyWaiter = new Promise<void>((resolve) => {
+          this.#resolveDestroyWaiter = resolve;
+        });
+      }
+      await Promise.race([Promise.all([...this.#pendingSpecPromises]), this.#destroyWaiter]);
+    }
   }
 
   get stats(): DiggingPassStats {
@@ -430,6 +450,10 @@ export class DiggingPass implements FrameHookPass {
     this.#litGreaterPending.fill(0);
     this.#litEqualPending.fill(0);
     this.#prepassPending.fill(0);
+    this.#pendingSpecPromises.clear();
+    this.#resolveDestroyWaiter?.();
+    this.#resolveDestroyWaiter = null;
+    this.#destroyWaiter = null;
     this.#activeSpecKey = DEFAULT_LIT_SPEC_KEY;
     this.#activePrepassKey = DEFAULT_PREPASS_SPEC_KEY;
     this.#colorAttachment.view = undefined as unknown as GPUTextureView;
@@ -946,7 +970,7 @@ export class DiggingPass implements FrameHookPass {
       const hasRock = (key & 2) !== 0 ? 1 : 0;
       const largeRing = (key & 4) !== 0 ? 1 : 0;
       const token = this.#initToken;
-      void this.#device
+      const specPromise: Promise<void> = this.#device
         .createRenderPipelineAsync({
           label: `digging-prepass-s${key}`,
           layout: this.#pipelineLayout,
@@ -977,14 +1001,17 @@ export class DiggingPass implements FrameHookPass {
         })
         .then(
           (pipeline) => {
+            this.#pendingSpecPromises.delete(specPromise);
             if (!this.#destroyed && this.#initToken === token) {
               this.#prepassSpecs[key] = pipeline;
             }
           },
           () => {
+            this.#pendingSpecPromises.delete(specPromise);
             // Retain pending mark for this init generation so a rejected specialization does not retry every frame.
           },
         );
+      this.#pendingSpecPromises.add(specPromise);
     }
     return fallback;
   }
@@ -1014,7 +1041,7 @@ export class DiggingPass implements FrameHookPass {
       const detailTier = (key >> 2) & 3;
       const largeRing = (key & 16) !== 0 ? 1 : 0;
       const token = this.#initToken;
-      void this.#device
+      const specPromise: Promise<void> = this.#device
         .createRenderPipelineAsync({
           label: useEqual ? `digging-lit-equal-s${key}` : `digging-lit-greater-s${key}`,
           layout: this.#pipelineLayout,
@@ -1043,14 +1070,17 @@ export class DiggingPass implements FrameHookPass {
         })
         .then(
           (pipeline) => {
+            this.#pendingSpecPromises.delete(specPromise);
             if (!this.#destroyed && this.#initToken === token) {
               specs[key] = pipeline;
             }
           },
           () => {
+            this.#pendingSpecPromises.delete(specPromise);
             // Retain pending mark for this init generation so a rejected specialization does not retry every frame.
           },
         );
+      this.#pendingSpecPromises.add(specPromise);
     }
     return fallback;
   }
@@ -1078,28 +1108,20 @@ export class DiggingPass implements FrameHookPass {
     const bg = this.#ensureBindGroup(ctx.frameUniforms);
     if (!bg) return;
 
+    const rawW =
+      ctx.targets && Number.isFinite(ctx.targets.internalWidth) && ctx.targets.internalWidth >= 1
+        ? ctx.targets.internalWidth
+        : ctx.width;
+    const rawH =
+      ctx.targets && Number.isFinite(ctx.targets.internalHeight) && ctx.targets.internalHeight >= 1
+        ? ctx.targets.internalHeight
+        : ctx.height;
+    const fbW = Number.isFinite(rawW) && rawW >= 1 ? Math.floor(rawW) : 0;
+    const fbH = Number.isFinite(rawH) && rawH >= 1 ? Math.floor(rawH) : 0;
+
     const shared = ctx.sharedColorPass;
     if (useEqual && shared?.hasDepth) {
-      const rawW =
-        ctx.targets && Number.isFinite(ctx.targets.internalWidth) && ctx.targets.internalWidth >= 1
-          ? ctx.targets.internalWidth
-          : ctx.width;
-      const rawH =
-        ctx.targets &&
-        Number.isFinite(ctx.targets.internalHeight) &&
-        ctx.targets.internalHeight >= 1
-          ? ctx.targets.internalHeight
-          : ctx.height;
-      const fbW = Number.isFinite(rawW) ? Math.floor(rawW) : 0;
-      const fbH = Number.isFinite(rawH) ? Math.floor(rawH) : 0;
-      if (fbW > 0 && fbH > 0) {
-        if (typeof shared.encoder.setViewport === 'function') {
-          shared.encoder.setViewport(0, 0, fbW, fbH, 0, 1);
-        }
-        if (typeof shared.encoder.setScissorRect === 'function') {
-          shared.encoder.setScissorRect(0, 0, fbW, fbH);
-        }
-      }
+      applySharedColorViewport(shared.encoder, fbW, fbH);
       this.#recordDraws(shared.encoder, pipeline, bg);
       return;
     }
@@ -1113,6 +1135,7 @@ export class DiggingPass implements FrameHookPass {
         this.#depthWriteAttachment.view = ctx.depthView;
       }
       pass = ctx.encoder.beginRenderPass(useEqual ? this.#litEqualDesc : this.#litWriteDesc);
+      applySharedColorViewport(pass, fbW, fbH);
       this.#recordDraws(pass, pipeline, bg);
     } finally {
       try {
