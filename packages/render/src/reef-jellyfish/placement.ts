@@ -15,6 +15,11 @@
 import { floorMod, PASS_ORDER, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightRaw } from '../terrain/synthetic.ts';
+import {
+  beginReefJellyfishColdScanWasm,
+  markReefJellyfishScratchUpdated,
+  packReefJellyfishWasm,
+} from './wasm/runtime.ts';
 
 /** Feature flag gating translucent shallow-lagoon moon-jellyfish blooms. */
 export const REEF_JELLYFISH_FLAG = 'reef-jellyfish';
@@ -357,117 +362,167 @@ export function packReefJellyfishInto(
 
     const halfWidthM = ring.widthM * 0.5;
     const uLimit = Math.max(0, halfWidthM - 40);
-    const seedBig = (BigInt.asUintN(64, ring.seed) * 0x632be59bd9b4e019n) & MASK64;
     const probeStep = 8.0;
     const genId = ring.generator ?? 'ring-v1';
     const isLagoonRich = LAGOON_RICH_GENERATORS.has(genId) || genId === '';
     const spawnThreshold = isLagoonRich ? 0.68 : 0.52;
     const maxPerBloom = isLagoonRich ? 4 : 3;
+    const windowPairs = windowBandPairCount(ring);
 
-    const r = REEF_JELLYFISH_CELL_RADIUS;
-    for (
-      let ringDist = 0;
-      ringDist <= r && scratch.recordCount < MAX_CACHED_JELLYFISH;
-      ringDist++
-    ) {
+    const wasmScan = beginReefJellyfishColdScanWasm(
+      scratch,
+      camCellS,
+      camCellU,
+      cellsAround,
+      actualCellS,
+      circumferenceM,
+      uLimit,
+      spawnThreshold,
+      maxPerBloom,
+      windowPairs,
+      ring.seed,
+    );
+    if (wasmScan) {
+      let accCount = 0;
+      let projectedRecords = 0;
+      for (let k = 0; k < wasmScan.candCount && projectedRecords < MAX_CACHED_JELLYFISH; k++) {
+        const bloomS = wasmScan.candBloomS[k] as number;
+        const bloomU = wasmScan.candBloomU[k] as number;
+        const hC = heightSampler(ring, bloomS, bloomU);
+        if (
+          !Number.isFinite(hC) ||
+          hC < REEF_JELLYFISH_MIN_SEAFLOOR_H_M ||
+          hC > REEF_JELLYFISH_MAX_SEAFLOOR_H_M
+        ) {
+          continue;
+        }
+        const hSP = heightSampler(ring, floorMod(bloomS + probeStep, circumferenceM), bloomU);
+        const hSM = heightSampler(ring, floorMod(bloomS - probeStep, circumferenceM), bloomU);
+        const hUP = heightSampler(ring, bloomS, bloomU + probeStep);
+        const hUM = heightSampler(ring, bloomS, bloomU - probeStep);
+        let waterNeighbors = 0;
+        if (Number.isFinite(hSP) && hSP <= -0.8) waterNeighbors++;
+        if (Number.isFinite(hSM) && hSM <= -0.8) waterNeighbors++;
+        if (Number.isFinite(hUP) && hUP <= -0.8) waterNeighbors++;
+        if (Number.isFinite(hUM) && hUM <= -0.8) waterNeighbors++;
+        if (waterNeighbors < 3) continue;
+
+        wasmScan.accCandIndex[accCount] = k;
+        wasmScan.accHC[accCount] = hC;
+        accCount++;
+        projectedRecords += wasmScan.candChildCount[k] as number;
+      }
+      wasmScan.commit(accCount);
+    } else {
+      const seedBig = (BigInt.asUintN(64, ring.seed) * 0x632be59bd9b4e019n) & MASK64;
+
+      const r = REEF_JELLYFISH_CELL_RADIUS;
       for (
-        let dcu = -ringDist;
-        dcu <= ringDist && scratch.recordCount < MAX_CACHED_JELLYFISH;
-        dcu++
+        let ringDist = 0;
+        ringDist <= r && scratch.recordCount < MAX_CACHED_JELLYFISH;
+        ringDist++
       ) {
         for (
-          let dcs = -ringDist;
-          dcs <= ringDist && scratch.recordCount < MAX_CACHED_JELLYFISH;
-          dcs++
+          let dcu = -ringDist;
+          dcu <= ringDist && scratch.recordCount < MAX_CACHED_JELLYFISH;
+          dcu++
         ) {
-          if (Math.max(Math.abs(dcs), Math.abs(dcu)) !== ringDist) continue;
-          if (dcs * dcs + dcu * dcu > (r + 0.5) * (r + 0.5)) continue;
-
-          const cu = camCellU + dcu;
-          const cellCenterU = (cu + 0.5) * REEF_JELLYFISH_CELL_M;
-          if (Math.abs(cellCenterU) > uLimit) continue;
-
-          const cs = floorMod(camCellS + dcs, cellsAround);
-          const cellCenterS = (cs + 0.5) * actualCellS;
-          // Exclude O'Neill Option B glass window strips BEFORE probing recessed -8 m glass!
-          if (isReefJellyfishInOneillWindow(ring, cellCenterS)) continue;
-
-          const hCell = mix64(
-            seedBig ^
-              (BigInt(cs) * 0x9e3779b185ebca87n) ^
-              (BigInt(cu + 0x400000) * 0xc2b2ae3d27d4eb4fn),
-          );
-          if (u01(hCell) > spawnThreshold) continue;
-
-          const jS = (u01(mix64(hCell ^ 0x11n)) - 0.5) * actualCellS * 0.62;
-          const jU = (u01(mix64(hCell ^ 0x22n)) - 0.5) * REEF_JELLYFISH_CELL_M * 0.62;
-          const bloomS = floorMod(cellCenterS + jS, circumferenceM);
-          const bloomU = cellCenterU + jU;
-          if (Math.abs(bloomU) > uLimit) continue;
-          if (isReefJellyfishInOneillWindow(ring, bloomS)) continue;
-
-          const hC = heightSampler(ring, bloomS, bloomU);
-          if (
-            !Number.isFinite(hC) ||
-            hC < REEF_JELLYFISH_MIN_SEAFLOOR_H_M ||
-            hC > REEF_JELLYFISH_MAX_SEAFLOOR_H_M
+          for (
+            let dcs = -ringDist;
+            dcs <= ringDist && scratch.recordCount < MAX_CACHED_JELLYFISH;
+            dcs++
           ) {
-            continue;
-          }
+            if (Math.max(Math.abs(dcs), Math.abs(dcu)) !== ringDist) continue;
+            if (dcs * dcs + dcu * dcu > (r + 0.5) * (r + 0.5)) continue;
 
-          // Verify surrounding shallow lagoon water so blooms stay inside clear coves/reefs.
-          const hSP = heightSampler(ring, floorMod(bloomS + probeStep, circumferenceM), bloomU);
-          const hSM = heightSampler(ring, floorMod(bloomS - probeStep, circumferenceM), bloomU);
-          const hUP = heightSampler(ring, bloomS, bloomU + probeStep);
-          const hUM = heightSampler(ring, bloomS, bloomU - probeStep);
-          let waterNeighbors = 0;
-          if (Number.isFinite(hSP) && hSP <= -0.8) waterNeighbors++;
-          if (Number.isFinite(hSM) && hSM <= -0.8) waterNeighbors++;
-          if (Number.isFinite(hUP) && hUP <= -0.8) waterNeighbors++;
-          if (Number.isFinite(hUM) && hUM <= -0.8) waterNeighbors++;
-          if (waterNeighbors < 3) continue;
+            const cu = camCellU + dcu;
+            const cellCenterU = (cu + 0.5) * REEF_JELLYFISH_CELL_M;
+            if (Math.abs(cellCenterU) > uLimit) continue;
 
-          const bloomDriftAngle = u01(mix64(hCell ^ 0x33n)) * Math.PI * 2;
-          const bloomCount = 2 + Math.floor(u01(mix64(hCell ^ 0x44n)) * (maxPerBloom - 1));
-          const maxSafeDepth = Math.min(3.05, Math.max(0.45, Math.abs(hC) - 0.5));
+            const cs = floorMod(camCellS + dcs, cellsAround);
+            const cellCenterS = (cs + 0.5) * actualCellS;
+            // Exclude O'Neill Option B glass window strips BEFORE probing recessed -8 m glass!
+            if (isReefJellyfishInOneillWindow(ring, cellCenterS)) continue;
 
-          for (let b = 0; b < bloomCount && scratch.recordCount < MAX_CACHED_JELLYFISH; b++) {
-            const hB = mix64(hCell ^ (BigInt(b + 1) * 0x94d049bb133111ebn));
-            const offS = (u01(mix64(hB ^ 0x01n)) - 0.5) * 14.0;
-            const offU = (u01(mix64(hB ^ 0x02n)) - 0.5) * 14.0;
-            const jellyS = floorMod(bloomS + offS, circumferenceM);
-            const jellyU = bloomU + offU;
-            if (Math.abs(jellyU) > uLimit) continue;
+            const hCell = mix64(
+              seedBig ^
+                (BigInt(cs) * 0x9e3779b185ebca87n) ^
+                (BigInt(cu + 0x400000) * 0xc2b2ae3d27d4eb4fn),
+            );
+            if (u01(hCell) > spawnThreshold) continue;
 
-            const driftSpan = 2.0 + u01(mix64(hB ^ 0x03n)) * 3.0; // 2..5 m gentle current drift
-            // Strictly exclude Option B glass window strips at anchor AND ±driftSpanM.
+            const jS = (u01(mix64(hCell ^ 0x11n)) - 0.5) * actualCellS * 0.62;
+            const jU = (u01(mix64(hCell ^ 0x22n)) - 0.5) * REEF_JELLYFISH_CELL_M * 0.62;
+            const bloomS = floorMod(cellCenterS + jS, circumferenceM);
+            const bloomU = cellCenterU + jU;
+            if (Math.abs(bloomU) > uLimit) continue;
+            if (isReefJellyfishInOneillWindow(ring, bloomS)) continue;
+
+            const hC = heightSampler(ring, bloomS, bloomU);
             if (
-              isReefJellyfishInOneillWindow(ring, jellyS) ||
-              isReefJellyfishInOneillWindow(ring, floorMod(jellyS + driftSpan, circumferenceM)) ||
-              isReefJellyfishInOneillWindow(ring, floorMod(jellyS - driftSpan, circumferenceM))
+              !Number.isFinite(hC) ||
+              hC < REEF_JELLYFISH_MIN_SEAFLOOR_H_M ||
+              hC > REEF_JELLYFISH_MAX_SEAFLOOR_H_M
             ) {
               continue;
             }
 
-            // Subsurface depth strictly 0.45..3.05 m below surface (+-0.14 m bob -> 0.3..3.2 m)
-            const depthBelowSurface = 0.45 + u01(mix64(hB ^ 0x04n)) * (maxSafeDepth - 0.45);
+            // Verify surrounding shallow lagoon water so blooms stay inside clear coves/reefs.
+            const hSP = heightSampler(ring, floorMod(bloomS + probeStep, circumferenceM), bloomU);
+            const hSM = heightSampler(ring, floorMod(bloomS - probeStep, circumferenceM), bloomU);
+            const hUP = heightSampler(ring, bloomS, bloomU + probeStep);
+            const hUM = heightSampler(ring, bloomS, bloomU - probeStep);
+            let waterNeighbors = 0;
+            if (Number.isFinite(hSP) && hSP <= -0.8) waterNeighbors++;
+            if (Number.isFinite(hSM) && hSM <= -0.8) waterNeighbors++;
+            if (Number.isFinite(hUP) && hUP <= -0.8) waterNeighbors++;
+            if (Number.isFinite(hUM) && hUM <= -0.8) waterNeighbors++;
+            if (waterNeighbors < 3) continue;
 
-            const rec = scratch.records[scratch.recordCount++];
-            if (!rec) break;
-            rec.absS = jellyS;
-            rec.u = jellyU;
-            rec.subHM = -depthBelowSurface;
-            rec.driftSpanM = driftSpan;
-            rec.bellSizeM = 0.78 + u01(mix64(hB ^ 0x05n)) * 0.68;
-            rec.phase = u01(mix64(hB ^ 0x06n));
-            rec.pulseFreqHz =
-              REEF_JELLYFISH_MIN_PULSE_HZ +
-              u01(mix64(hB ^ 0x07n)) * (REEF_JELLYFISH_MAX_PULSE_HZ - REEF_JELLYFISH_MIN_PULSE_HZ);
-            rec.driftAngleRad = bloomDriftAngle + (u01(mix64(hB ^ 0x08n)) - 0.5) * 0.55;
-            rec.variant = u01(mix64(hB ^ 0x09n));
+            const bloomDriftAngle = u01(mix64(hCell ^ 0x33n)) * Math.PI * 2;
+            const bloomCount = 2 + Math.floor(u01(mix64(hCell ^ 0x44n)) * (maxPerBloom - 1));
+            const maxSafeDepth = Math.min(3.05, Math.max(0.45, Math.abs(hC) - 0.5));
+
+            for (let b = 0; b < bloomCount && scratch.recordCount < MAX_CACHED_JELLYFISH; b++) {
+              const hB = mix64(hCell ^ (BigInt(b + 1) * 0x94d049bb133111ebn));
+              const offS = (u01(mix64(hB ^ 0x01n)) - 0.5) * 14.0;
+              const offU = (u01(mix64(hB ^ 0x02n)) - 0.5) * 14.0;
+              const jellyS = floorMod(bloomS + offS, circumferenceM);
+              const jellyU = bloomU + offU;
+              if (Math.abs(jellyU) > uLimit) continue;
+
+              const driftSpan = 2.0 + u01(mix64(hB ^ 0x03n)) * 3.0; // 2..5 m gentle current drift
+              // Strictly exclude Option B glass window strips at anchor AND ±driftSpanM.
+              if (
+                isReefJellyfishInOneillWindow(ring, jellyS) ||
+                isReefJellyfishInOneillWindow(ring, floorMod(jellyS + driftSpan, circumferenceM)) ||
+                isReefJellyfishInOneillWindow(ring, floorMod(jellyS - driftSpan, circumferenceM))
+              ) {
+                continue;
+              }
+
+              // Subsurface depth strictly 0.45..3.05 m below surface (+-0.14 m bob -> 0.3..3.2 m)
+              const depthBelowSurface = 0.45 + u01(mix64(hB ^ 0x04n)) * (maxSafeDepth - 0.45);
+
+              const rec = scratch.records[scratch.recordCount++];
+              if (!rec) break;
+              rec.absS = jellyS;
+              rec.u = jellyU;
+              rec.subHM = -depthBelowSurface;
+              rec.driftSpanM = driftSpan;
+              rec.bellSizeM = 0.78 + u01(mix64(hB ^ 0x05n)) * 0.68;
+              rec.phase = u01(mix64(hB ^ 0x06n));
+              rec.pulseFreqHz =
+                REEF_JELLYFISH_MIN_PULSE_HZ +
+                u01(mix64(hB ^ 0x07n)) *
+                  (REEF_JELLYFISH_MAX_PULSE_HZ - REEF_JELLYFISH_MIN_PULSE_HZ);
+              rec.driftAngleRad = bloomDriftAngle + (u01(mix64(hB ^ 0x08n)) - 0.5) * 0.55;
+              rec.variant = u01(mix64(hB ^ 0x09n));
+            }
           }
         }
       }
+      markReefJellyfishScratchUpdated(scratch);
     }
   }
 
@@ -476,6 +531,16 @@ export function packReefJellyfishInto(
   }
 
   const maxR = REEF_JELLYFISH_MAX_RADIUS_M;
+  const cap = REEF_JELLYFISH_CAPS[quality];
+  const wasmVisible = packReefJellyfishWasm(scratch, camAbsS, camU, circumferenceM, maxR, cap);
+  if (wasmVisible >= 0) {
+    return {
+      visibleCount: wasmVisible,
+      cacheHit,
+      skipReason: wasmVisible === 0 ? 'no-shallows' : 'none',
+    };
+  }
+
   const maxRSq = maxR * maxR;
   let candidateCount = 0;
 
@@ -495,7 +560,6 @@ export function packReefJellyfishInto(
     return { visibleCount: 0, cacheHit, skipReason: 'no-shallows' };
   }
 
-  const cap = REEF_JELLYFISH_CAPS[quality];
   const visibleCount = Math.min(candidateCount, cap);
 
   if (candidateCount > cap) {
