@@ -62,6 +62,7 @@ export const FAST_TRAVEL_GENERATOR_CATALOG: readonly FastTravelGeneratorMeta[] =
   { id: 'glacial-icecap-v1', name: 'Glacial Icecap', category: 'oceans-ice' },
   { id: 'glacial-lagoons-v1', name: 'Iceberg Glacial Lagoons', category: 'oceans-ice' },
   { id: 'sea-stacks-v1', name: 'Sea Stacks', category: 'oceans-ice' },
+  { id: 'bioluminescent-fjords-v1', name: 'Bioluminescent Fjords', category: 'oceans-ice' },
   { id: 'canyon-rift-v1', name: 'Canyon Rift', category: 'peaks-canyons' },
   { id: 'fist-of-god-v1', name: 'Fist-of-God Spire', category: 'peaks-canyons' },
   { id: 'karst-towers-v1', name: 'Karst Towers', category: 'peaks-canyons' },
@@ -77,11 +78,18 @@ export const FAST_TRAVEL_GENERATOR_CATALOG: readonly FastTravelGeneratorMeta[] =
   { id: 'cloud-forest-v1', name: 'Tepui Cloud Forest', category: 'lush-wetlands' },
   { id: 'limestone-cenotes-v1', name: 'Limestone Cenotes', category: 'lush-wetlands' },
   { id: 'mangrove-deltas-v1', name: 'Mangrove Deltas', category: 'lush-wetlands' },
+  { id: 'redwood-calderas-v1', name: 'Redwood Calderas', category: 'lush-wetlands' },
 ]);
 
 const GENERATOR_META_BY_ID = new Map<string, FastTravelGeneratorMeta>(
   FAST_TRAVEL_GENERATOR_CATALOG.map((entry) => [entry.id, entry]),
 );
+
+/** True iff `id` matches a curated generator entry in `FAST_TRAVEL_GENERATOR_CATALOG` (case-insensitive). */
+export function hasCuratedFastTravelGenerator(id: string | undefined): boolean {
+  const key = typeof id === 'string' ? id.trim().toLowerCase() : '';
+  return key.length > 0 && GENERATOR_META_BY_ID.has(key);
+}
 
 function titleCaseGeneratorId(id: string): string {
   const cleaned = id
@@ -92,12 +100,13 @@ function titleCaseGeneratorId(id: string): string {
   return cleaned.map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(' ');
 }
 
-/** Resolves human-readable name & biome category for any built-in or future (`22+`) generator ID. */
+/** Resolves human-readable name & biome category for any built-in (26/26) or future (27+) generator ID. */
 export function getFastTravelGeneratorMeta(id: string | undefined): FastTravelGeneratorMeta {
-  const key = typeof id === 'string' && id.trim() ? id.trim() : 'ring-v1';
-  const found = GENERATOR_META_BY_ID.get(key);
+  const raw = typeof id === 'string' && id.trim() ? id.trim() : 'ring-v1';
+  const normalized = raw.toLowerCase();
+  const found = GENERATOR_META_BY_ID.get(normalized);
   if (found) return found;
-  return { id: key, name: titleCaseGeneratorId(key), category: 'habitats' };
+  return { id: raw, name: titleCaseGeneratorId(raw), category: 'habitats' };
 }
 
 const TWO_PI = 2 * Math.PI;
@@ -234,15 +243,23 @@ export function shouldToggleFastTravelKey(e: FastTravelKeyEvent | null | undefin
   return e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey && e.code === 'Digit2';
 }
 
-/** Returns O'Neill Option B land/window pair count (`3` for `bands: 6`), or `0` on open rings / Option A. */
+/**
+ * Returns O'Neill Option B land/window pair count (`3` for `bands: 6`, odd `bands: 3`, or
+ * defaulted/non-finite `bands` on `ends === 'caps'` + `oneill-banded-v1`), or `0` on open rings
+ * and explicit Option A (`bands <= 1`).
+ */
 export function resolveOneillBandPairs(
-  spec: Pick<RingSpec, 'ends' | 'bands'> | null | undefined,
+  spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
 ): number {
   if (spec?.ends !== 'caps') return 0;
   const raw = spec.bands;
-  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 2) return 0;
-  const n = Math.floor(raw);
-  return n % 2 === 0 ? Math.min(12, Math.floor(n / 2)) : Math.min(12, n);
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    if (raw < 2) return 0;
+    const n = Math.floor(raw);
+    return n % 2 === 0 ? Math.min(12, Math.floor(n / 2)) : Math.min(12, n);
+  }
+  const gen = typeof spec.generator === 'string' ? spec.generator.trim().toLowerCase() : '';
+  return gen === 'oneill-banded-v1' ? 3 : 0;
 }
 
 /**
@@ -250,7 +267,7 @@ export function resolveOneillBandPairs(
  * to avoid landing right on the retaining-wall glass seam). Strictly `false` on open rings & Option A.
  */
 export function isWindowStripAt(
-  spec: Pick<RingSpec, 'circumferenceM' | 'ends' | 'bands'>,
+  spec: Pick<RingSpec, 'circumferenceM' | 'ends' | 'bands' | 'generator'>,
   sAbsM: number,
   margin = 0.04,
 ): boolean {
@@ -263,7 +280,7 @@ export function isWindowStripAt(
 
 /** Projects any `sAbsM` onto the nearest safe interior land strip when on an Option B banded cylinder. */
 export function snapToSafeLandStripS(
-  spec: Pick<RingSpec, 'circumferenceM' | 'ends' | 'bands'>,
+  spec: Pick<RingSpec, 'circumferenceM' | 'ends' | 'bands' | 'generator'>,
   sAbsM: number,
 ): number {
   const c = spec.circumferenceM;
@@ -740,9 +757,9 @@ export interface BookmarkShareUrlOptions {
   readonly gen?: string;
 }
 
-/** Returns total alternating Option B strips (`6` for both `bands: 6` and odd `bands: 3` -> `3L+3W`), or `0`. */
+/** Returns total alternating Option B strips (`6` for `bands: 6`, odd `bands: 3`, or defaulted `oneill-banded-v1`), or `0`. */
 export function resolveOptionBStripCount(
-  spec: Pick<RingSpec, 'ends' | 'bands'> | null | undefined,
+  spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
 ): number {
   return resolveOneillBandPairs(spec) * 2;
 }
@@ -815,7 +832,7 @@ export function applyArrivalProfile(
  */
 export function guardOneillWarpTarget(
   target: FastTravelPose,
-  spec: Pick<RingSpec, 'circumferenceM' | 'radiusM' | 'widthM' | 'ends' | 'bands'>,
+  spec: Pick<RingSpec, 'circumferenceM' | 'radiusM' | 'widthM' | 'ends' | 'bands' | 'generator'>,
   sampleHeightM: HeightSampler,
 ): OneillWarpGuardResult {
   const C = Math.max(
@@ -1809,6 +1826,68 @@ export const GENERATOR_CURATED_SPOTS: Readonly<Record<string, readonly Generator
         preferFly: true,
       },
     ],
+    'bioluminescent-fjords-v1': [
+      {
+        id: 'biolum-glow-inlet',
+        label: 'Luminous Fjord Inlet',
+        tagline: 'Twilight tide-pool glow threading sheer glacial basalt walls',
+        sFrac: 0.14,
+        uFrac: 0.16,
+        preferredAglM: 120,
+        look: [0.35, -0.08],
+        preferFly: true,
+      },
+      {
+        id: 'biolum-hanging-bench',
+        label: 'Hanging Glacial Bench',
+        tagline: 'Mossy granite terrace overlooking illuminated tidal sounds',
+        sFrac: 0.48,
+        uFrac: -0.26,
+        preferredAglM: WALK_EYE_CLEARANCE_M,
+        look: [-0.4, -0.04],
+      },
+      {
+        id: 'biolum-aurora-sound',
+        label: 'Phosphor Sound Overlook',
+        tagline: 'High sweep tracing luminous braided sea arms beneath the arch',
+        sFrac: 0.81,
+        uFrac: 0.32,
+        preferredAglM: 540,
+        look: [0.15, -0.12],
+        preferFly: true,
+      },
+    ],
+    'redwood-calderas-v1': [
+      {
+        id: 'redwood-canopy-rim',
+        label: 'Giant Canopy Rim',
+        tagline: 'Mist-draped volcanic crater rim rising above ancient redwoods',
+        sFrac: 0.16,
+        uFrac: 0.18,
+        preferredAglM: 210,
+        look: [0.28, -0.07],
+        preferFly: true,
+      },
+      {
+        id: 'redwood-fern-floor',
+        label: 'Fern Basin Sanctuary',
+        tagline: 'Cathedral grove floor shaded by towering timber columns',
+        sFrac: 0.51,
+        uFrac: -0.22,
+        preferredAglM: WALK_EYE_CLEARANCE_M,
+        look: [0.62, 0.04],
+      },
+      {
+        id: 'redwood-thermal-lake',
+        label: 'Caldera Mist Lake Vista',
+        tagline: 'High thermal-spring panorama inside the sunken timber basin',
+        sFrac: 0.84,
+        uFrac: 0.3,
+        preferredAglM: 620,
+        look: [-0.48, -0.11],
+        preferFly: true,
+      },
+    ],
   });
 
 function buildCuratedSpotsForGenerator(
@@ -1824,7 +1903,13 @@ function buildCuratedSpotsForGenerator(
   );
   const halfW = Math.max(64, (Number.isFinite(spec.widthM) ? spec.widthM : 64_000) * 0.5);
   const normOrigin = normalisePos(origin, C);
-  const spots = GENERATOR_CURATED_SPOTS[genId] ?? GENERATOR_CURATED_SPOTS['ring-v1'] ?? [];
+  const normalizedGenId = genId.trim().toLowerCase();
+  const spots =
+    (Object.hasOwn(GENERATOR_CURATED_SPOTS, normalizedGenId)
+      ? GENERATOR_CURATED_SPOTS[normalizedGenId]
+      : undefined) ??
+    GENERATOR_CURATED_SPOTS['ring-v1'] ??
+    [];
   const bandPairs = resolveOneillBandPairs(spec);
   const isCylinder = spec.ends === 'caps' && Number.isFinite(spec.radiusM) && spec.radiusM > 0;
   const cylCapM = isCylinder
