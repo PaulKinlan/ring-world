@@ -336,5 +336,21 @@ describe('audio/stings — procedural UI cues & ring-seeded earned stings (#1263
     expect(pCap.play('discovery')).toBe(true);
     expect(startedSrc).toHaveBeenCalledTimes(1);
     expect(() => pCap.dispose()).not.toThrow();
+
+    // 6. Nullish options/triggerOpts, extreme sampleRate OOM clamp, closed-context cleanup & obs.error isolation.
+    const extremeBuf = renderStingToBuffers('ui-click', 1e9, null, null);
+    expect(extremeBuf.sampleRate).toBe(192_000);
+    expect(extremeBuf.left.length).toBeGreaterThan(0);
+    expect(extremeBuf.left.length).toBeLessThanOrEqual(Math.round(0.024 * 192_000) + 1);
+
+    const lowRateVoice = new StingVoice(500, 19);
+    expect(lowRateVoice.sampleRate).toBe(8_000);
+    expect(lowRateVoice.trigger('ui-click', null)).toBeGreaterThan(0);
+
+    const pNullOpts = createStingPlayer(mockCtx, null);
+    expect(pNullOpts.play('ui-click', null)).toBe(true);
+    (mockCtx as { state: string }).state = 'closed';
+    expect(pNullOpts.play('ui-click', null)).toBe(false);
+    pNullOpts.dispose();
   });
 });

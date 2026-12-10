@@ -24,6 +24,13 @@ const TWO_PI = Math.PI * 2;
 const MAX_PARTIALS = MAX_STING_PARTIALS;
 const DENORMAL_FLOOR = 1e-20;
 const PEAK_CEILING = 0.5;
+const MIN_STING_SAMPLE_RATE = 8_000;
+const MAX_STING_SAMPLE_RATE = 192_000;
+
+function clampStingSampleRate(sr: number): number {
+  const safe = safeSampleRate(sr);
+  return Math.max(MIN_STING_SAMPLE_RATE, Math.min(MAX_STING_SAMPLE_RATE, safe));
+}
 
 function softLimit(x: number): number {
   const ax = Math.abs(x);
@@ -56,7 +63,7 @@ export class StingVoice {
   #seed: number;
 
   constructor(sampleRate: number, seed: bigint | number = 0x9e37_79b9) {
-    this.#sr = safeSampleRate(sampleRate);
+    this.#sr = clampStingSampleRate(sampleRate);
     this.#seed = ringPaletteFromSeed(seed).seed;
     this.#params = emptyStingParams();
     this.#wasm = createStingWasmInstance();
@@ -126,14 +133,15 @@ export class StingVoice {
   /**
    * Arms a procedural cue into the fixed 6-partial slot pool with zero heap allocations.
    */
-  trigger(kind: StingKind, opts: StingTriggerOptions = {}): number {
+  trigger(kind: StingKind, opts?: StingTriggerOptions | null): number {
     this.reset();
     if (!isStingKind(kind)) return 0;
+    const safeOpts: StingTriggerOptions = opts && typeof opts === 'object' ? opts : {};
     this.#activeCategory = stingCategory(kind);
-    const seed = opts.seed !== undefined ? opts.seed : this.#seed;
+    const seed = safeOpts.seed !== undefined ? safeOpts.seed : this.#seed;
     const palette = ringPaletteFromSeed(seed);
-    const pan = clampFinite(opts.pan, -1, 1, 0);
-    const intensity = sanitizeIntensity(opts.intensity, 0.7);
+    const pan = clampFinite(safeOpts.pan, -1, 1, 0);
+    const intensity = sanitizeIntensity(safeOpts.intensity, 0.7);
     const nyquist = this.#sr * 0.44;
 
     const active = this.#active;
@@ -414,19 +422,20 @@ export class StingVoice {
 export function renderStingToBuffers(
   kind: StingKind,
   sampleRate: number,
-  params: Readonly<Partial<StingParams>> = {},
-  opts: StingTriggerOptions = {},
+  params?: Readonly<Partial<StingParams>> | null,
+  opts?: StingTriggerOptions | null,
 ): { readonly left: Float32Array; readonly right: Float32Array; readonly sampleRate: number } {
-  const sr = safeSampleRate(sampleRate);
-  const voice = new StingVoice(sr, opts.seed);
-  const durationS = voice.trigger(kind, opts);
+  const sr = clampStingSampleRate(sampleRate);
+  const safeOpts: StingTriggerOptions = opts && typeof opts === 'object' ? opts : {};
+  const voice = new StingVoice(sr, safeOpts.seed);
+  const durationS = voice.trigger(kind, safeOpts);
   if (!Number.isFinite(durationS) || durationS <= 0) {
     return { left: new Float32Array(0), right: new Float32Array(0), sampleRate: sr };
   }
   const totalFrames = Math.max(1, Math.round(durationS * sr));
   const left = new Float32Array(totalFrames);
   const right = new Float32Array(totalFrames);
-  const sanitized = sanitizeStingParams(params, emptyStingParams());
+  const sanitized = sanitizeStingParams(params ?? {}, emptyStingParams());
   voice.render(left, right, totalFrames, sanitized);
   return { left, right, sampleRate: sr };
 }
