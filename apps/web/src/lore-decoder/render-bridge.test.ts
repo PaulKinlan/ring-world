@@ -105,8 +105,18 @@ function makeFakePass(): FakeInscriptionPass {
   };
 }
 
-async function flushPort(): Promise<void> {
-  await new Promise((r) => setTimeout(r, 15));
+async function sendAndWaitPortMessage(port: MessagePort, emit: () => void): Promise<void> {
+  let delivered = false;
+  const onMessage = (): void => {
+    delivered = true;
+  };
+  port.addEventListener('message', onMessage, { once: true });
+  try {
+    emit();
+    await vi.waitFor(() => expect(delivered).toBe(true), { interval: 1, timeout: 5_000 });
+  } finally {
+    port.removeEventListener('message', onMessage);
+  }
 }
 
 describe('apps/web/lore-decoder/render-bridge', () => {
@@ -156,13 +166,14 @@ describe('apps/web/lore-decoder/render-bridge', () => {
     const batchA1 = [makeItem('site:0:0:0')];
 
     // Send before `onPasses` arrives -> buffered & replayed once passes mount.
-    sender.send(keyA, {
-      history: historyA,
-      items: batchA1,
-      decodedConcepts: ['station'],
-      reducedMotion: false,
+    await sendAndWaitPortMessage(ch.port2, () => {
+      sender.send(keyA, {
+        history: historyA,
+        items: batchA1,
+        decodedConcepts: ['station'],
+        reducedMotion: false,
+      });
     });
-    await flushPort();
 
     const pass1 = makeFakePass();
     hooks.onInit?.({ ring: specA } as never);
@@ -180,12 +191,13 @@ describe('apps/web/lore-decoder/render-bridge', () => {
 
     // Incremental update on same ring (omitting history) must NOT trigger redundant setRingHistory().
     const batchA2 = [makeItem('site:1:0:0'), makeItem('site:1:0:1')];
-    sender.send(keyA, {
-      items: batchA2,
-      decodedConcepts: ['station', 'spinward'],
-      reducedMotion: true,
+    await sendAndWaitPortMessage(ch.port2, () => {
+      sender.send(keyA, {
+        items: batchA2,
+        decodedConcepts: ['station', 'spinward'],
+        reducedMotion: true,
+      });
     });
-    await flushPort();
     expect(pass1.historyCalls).toHaveLength(1);
     expect(pass1.itemBatches.at(-1)).toEqual(batchA2);
     expect(pass1.decodedCalls.at(-1)).toEqual(['station', 'spinward']);
@@ -210,20 +222,22 @@ describe('apps/web/lore-decoder/render-bridge', () => {
     // State sent for ring B arrives cleanly on ring B.
     const historyB = makeHistory('terraced');
     const batchB = [makeItem('site:b:0')];
-    sender.send(keyB, {
-      history: historyB,
-      items: batchB,
-      decodedConcepts: ['vault'],
-      reducedMotion: false,
+    await sendAndWaitPortMessage(ch.port2, () => {
+      sender.send(keyB, {
+        history: historyB,
+        items: batchB,
+        decodedConcepts: ['vault'],
+        reducedMotion: false,
+      });
     });
-    await flushPort();
     expect(pass2.historyCalls.at(-1)?.styleFamily).toBe('terraced');
     expect(pass2.itemBatches.at(-1)).toEqual(batchB);
     expect(pass2.decodedCalls.at(-1)).toEqual(['vault']);
 
     // Clear resets taker cleanly.
-    sender.clear(keyB);
-    await flushPort();
+    await sendAndWaitPortMessage(ch.port2, () => {
+      sender.clear(keyB);
+    });
     expect(pass2.historyCalls.at(-1)).toBeNull();
     expect(pass2.itemBatches.at(-1)).toEqual([]);
     expect(pass2.decodedCalls.at(-1)).toEqual([]);
@@ -260,13 +274,14 @@ describe('apps/web/lore-decoder/render-bridge', () => {
     );
 
     const batchBefore = pass.itemBatches.length;
-    sender.send(key, {
-      history: 'not-an-object' as unknown as LoreRingHistoryRenderSpec,
-      items: [makeItem('site:dup:0')],
-      decodedConcepts: ['water'],
-      reducedMotion: false,
+    await sendAndWaitPortMessage(ch.port2, () => {
+      sender.send(key, {
+        history: 'not-an-object' as unknown as LoreRingHistoryRenderSpec,
+        items: [makeItem('site:dup:0')],
+        decodedConcepts: ['water'],
+        reducedMotion: false,
+      });
     });
-    await flushPort();
     // Exactly one delivery (no duplicate listener) and invalid primitive history ignored -> null.
     expect(pass.itemBatches.length).toBe(batchBefore + 1);
     expect(pass.historyCalls.at(-1)).toBeNull();

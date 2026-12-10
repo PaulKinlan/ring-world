@@ -41,8 +41,18 @@ function makeFakePass(): RenderPass & {
   };
 }
 
-async function flushPort(): Promise<void> {
-  await new Promise((r) => setTimeout(r, 15));
+async function sendAndWaitPortMessage(port: MessagePort, emit: () => void): Promise<void> {
+  let delivered = false;
+  const onMessage = (): void => {
+    delivered = true;
+  };
+  port.addEventListener('message', onMessage, { once: true });
+  try {
+    emit();
+    await vi.waitFor(() => expect(delivered).toBe(true), { interval: 1, timeout: 5_000 });
+  } finally {
+    port.removeEventListener('message', onMessage);
+  }
 }
 
 describe('apps/web/world-markings/render-bridge', () => {
@@ -87,8 +97,9 @@ describe('apps/web/world-markings/render-bridge', () => {
 
     // Send before `onPasses` arrives -> must buffer and replay once passes mount.
     const batchA = [makeItem('m-1')];
-    sender.send(keyA, batchA);
-    await flushPort();
+    await sendAndWaitPortMessage(ch.port2, () => {
+      sender.send(keyA, batchA);
+    });
 
     const pass1 = makeFakePass();
     hooks.onRing?.(specA);
@@ -99,8 +110,9 @@ describe('apps/web/world-markings/render-bridge', () => {
 
     // Live update arrives on port -> delivered immediately.
     const batchA2 = [makeItem('m-1'), makeItem('m-2')];
-    sender.send(keyA, batchA2);
-    await flushPort();
+    await sendAndWaitPortMessage(ch.port2, () => {
+      sender.send(keyA, batchA2);
+    });
     expect(pass1.batches.at(-1)).toEqual(batchA2);
 
     // Simulated WebGPU device recovery creates a fresh pass -> latest batch replayed immediately!
@@ -112,18 +124,21 @@ describe('apps/web/world-markings/render-bridge', () => {
     hooks.onRing?.(specB);
     expect(passRecovered.batches.at(-1)).toEqual([]);
 
-    sender.send(keyA, [makeItem('stale-a')]);
-    await flushPort();
+    await sendAndWaitPortMessage(ch.port2, () => {
+      sender.send(keyA, [makeItem('stale-a')]);
+    });
     expect(passRecovered.batches.at(-1)).toEqual([]);
 
     const batchB = [makeItem('b-1')];
-    sender.send(keyB, batchB);
-    await flushPort();
+    await sendAndWaitPortMessage(ch.port2, () => {
+      sender.send(keyB, batchB);
+    });
     expect(passRecovered.batches.at(-1)).toEqual(batchB);
 
     // Clear empties pass and cached batch.
-    sender.clear(keyB);
-    await flushPort();
+    await sendAndWaitPortMessage(ch.port2, () => {
+      sender.clear(keyB);
+    });
     expect(passRecovered.batches.at(-1)).toEqual([]);
 
     sender.close();
@@ -161,8 +176,9 @@ describe('apps/web/world-markings/render-bridge', () => {
     hooks.onPasses?.([pass], spec);
     pass.batches.length = 0;
 
-    sender.send(key, [makeItem('only-once')]);
-    await flushPort();
+    await sendAndWaitPortMessage(ch.port2, () => {
+      sender.send(key, [makeItem('only-once')]);
+    });
     expect(pass.batches).toHaveLength(1);
 
     // Malformed spec in onRing/onPasses must not throw and must still invoke base hooks.
@@ -190,8 +206,9 @@ describe('apps/web/world-markings/render-bridge', () => {
       }),
     );
     pass.batches.length = 0;
-    ch.port1.postMessage([]);
-    await flushPort();
+    await sendAndWaitPortMessage(ch.port2, () => {
+      ch.port1.postMessage([]);
+    });
     expect(pass.batches).toEqual([]);
     ch.port1.close();
     ch.port2.close();
