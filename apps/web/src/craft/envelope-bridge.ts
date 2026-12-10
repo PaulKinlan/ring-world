@@ -8,6 +8,26 @@ import type { UiCraftState } from '@arcward/ui';
 /** DOM CustomEvent dispatched on `document` with live atmospheric-to-orbital craft telemetry. */
 export const CRAFT_FLIGHT_ENVELOPE_EVENT = 'arcward:craft-flight-envelope';
 
+/** DOM CustomEvent dispatched when Craft mounts/dismounts so Autopilot hands off cleanly. */
+export const CRAFT_AUTOPILOT_HANDOFF_EVENT = 'arcward:craft-autopilot-handoff';
+
+/** Passive DOM CustomEvent emitted by Autopilot when engaging/disengaging cruise. */
+export const FLIGHT_AUTOPILOT_STATE_EVENT = 'arcward:flight-autopilot-state';
+
+export interface CraftAutopilotHandoffDetail {
+  readonly action: 'yield-autopilot' | 'craft-dismounted';
+  readonly tier: UiCraftState['tier'];
+}
+
+/** Pure sanitizer for passive `arcward:flight-autopilot-state` CustomEvent details. */
+export function parseAutopilotActiveDetail(raw: unknown): boolean | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const r = raw as Record<string, unknown>;
+  if (typeof r.active === 'boolean') return r.active;
+  if (typeof r.engaged === 'boolean') return r.engaged;
+  return null;
+}
+
 /** Maximum safe O'Neill cylinder interior flight altitude fraction (`<= 0.85 * R`). */
 export const WEB_CRAFT_ONEILL_CEILING_FRAC = 0.85;
 
@@ -92,14 +112,18 @@ function sampleAirDensity(
 }
 
 /**
- * Normalizes O'Neill Option B land/window pair count (`3` for both even `bands: 6` and odd
- * `bands: 3`), returning `0` on open Ringworlds and unbanded Option A cylinders.
+ * Normalizes O'Neill Option B land/window pair count (`3` for even `bands: 6`, odd `bands: 3`,
+ * and defaulted/omitted `bands` on `generator === 'oneill-banded-v1'`), returning `0` on open
+ * Ringworlds and unbanded Option A cylinders.
  */
 export function resolveWebCraftOptionBBandPairs(
-  spec: Pick<RingSpec, 'ends' | 'bands'> | null | undefined,
+  spec: (Pick<RingSpec, 'ends' | 'bands'> & { generator?: string }) | null | undefined,
 ): number {
   if (spec?.ends !== 'caps') return 0;
   const raw = spec.bands;
+  if (raw === undefined) {
+    return spec.generator === 'oneill-banded-v1' ? 3 : 0;
+  }
   if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 2) return 0;
   const n = Math.floor(raw);
   return n % 2 === 0 ? Math.min(12, Math.floor(n / 2)) : Math.min(12, n);
@@ -110,7 +134,10 @@ export function resolveWebCraftOptionBBandPairs(
  * `p < 0.04` retaining-wall seam margin). Strictly `false` on open rings and Option A cylinders.
  */
 export function isWebCraftPosOverOptionBWindow(
-  spec: Pick<RingSpec, 'circumferenceM' | 'ends' | 'bands'> | null | undefined,
+  spec:
+    | (Pick<RingSpec, 'circumferenceM' | 'ends' | 'bands'> & { generator?: string })
+    | null
+    | undefined,
   pos: Readonly<RingPos>,
   margin = OPTION_B_WINDOW_MARGIN,
 ): boolean {
@@ -155,7 +182,7 @@ export function createWebCraftEnvelopeDetail(): CraftFlightEnvelopeDetail {
  */
 export function sampleWebCraftEnvelopeInto(
   spec:
-    | Pick<
+    | (Pick<
         RingSpec,
         | 'atmosphere'
         | 'gravityG'
@@ -164,7 +191,7 @@ export function sampleWebCraftEnvelopeInto(
         | 'circumferenceM'
         | 'ends'
         | 'bands'
-      >
+      > & { generator?: string })
     | null
     | undefined,
   pos: Readonly<RingPos> | null | undefined,

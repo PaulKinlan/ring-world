@@ -5,19 +5,27 @@ import { type CraftTier, type MainToSim, PROTOCOL_VERSION, type RingPos } from '
 import type { App } from '../app.ts';
 import { clearCraftTelemetry, publishCraftTelemetry, resetCraftRenderState } from './bridge.ts';
 import {
+  CRAFT_AUTOPILOT_HANDOFF_EVENT,
   CRAFT_FLIGHT_ENVELOPE_EVENT,
+  type CraftAutopilotHandoffDetail,
   type CraftFlightEnvelopeDetail,
   createWebCraftEnvelopeDetail,
+  FLIGHT_AUTOPILOT_STATE_EVENT,
   isWebCraftPosOverOptionBWindow,
+  parseAutopilotActiveDetail,
   resolveWebCraftOptionBBandPairs,
   sampleWebCraftEnvelopeInto,
   type WebCraftFlightRegime,
 } from './envelope-bridge.ts';
 
 export {
+  CRAFT_AUTOPILOT_HANDOFF_EVENT,
   CRAFT_FLIGHT_ENVELOPE_EVENT,
+  type CraftAutopilotHandoffDetail,
   type CraftFlightEnvelopeDetail,
+  FLIGHT_AUTOPILOT_STATE_EVENT,
   isWebCraftPosOverOptionBWindow,
+  parseAutopilotActiveDetail,
   resolveWebCraftOptionBBandPairs,
   type WebCraftFlightRegime,
 };
@@ -63,10 +71,23 @@ export function createCraftController(app: App): CraftController {
   let stopped = false;
   let lastSimMode: 'walk' | 'fly' = 'walk';
   let lastActiveCraft = false;
+  let lastMountedCraft = false;
   let lastPos: RingPos | null = null;
   const envelopeScratch = createWebCraftEnvelopeDetail();
   let hasEnvelope = false;
   const stops: Array<() => void> = [];
+  const doc = typeof document !== 'undefined' ? document : undefined;
+  const win = typeof window !== 'undefined' ? window : undefined;
+
+  const dispatchDocEvent = (name: string, detail: unknown): void => {
+    if (!doc || typeof doc.dispatchEvent !== 'function' || typeof CustomEvent !== 'function')
+      return;
+    try {
+      doc.dispatchEvent(new CustomEvent(name, { detail, bubbles: true }));
+    } catch {
+      // Isolate listener exceptions from live craft telemetry streaming.
+    }
+  };
 
   const offView =
     typeof app.sim?.on === 'function'
@@ -92,8 +113,10 @@ export function createCraftController(app: App): CraftController {
           hasEnvelope = false;
           if (lastActiveCraft) {
             lastActiveCraft = false;
+            lastMountedCraft = false;
             resetCraftRenderState(app);
           } else {
+            lastMountedCraft = false;
             clearCraftTelemetry(app);
           }
         })
@@ -109,6 +132,7 @@ export function createCraftController(app: App): CraftController {
           void _t;
           if (!isValidCraftTier(telemetry.tier)) return;
           lastActiveCraft = Boolean(telemetry.mounted) || telemetry.tier !== 'none';
+          lastMountedCraft = Boolean(telemetry.mounted);
           publishCraftTelemetry(app, telemetry);
 
           const pos =
@@ -117,22 +141,41 @@ export function createCraftController(app: App): CraftController {
             null;
           sampleWebCraftEnvelopeInto(app.spec, pos, telemetry, envelopeScratch);
           hasEnvelope = true;
-          const doc = typeof document !== 'undefined' ? document : undefined;
-          if (doc && typeof doc.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
-            try {
-              doc.dispatchEvent(
-                new CustomEvent(CRAFT_FLIGHT_ENVELOPE_EVENT, { detail: envelopeScratch }),
-              );
-            } catch {
-              // Isolate listener exceptions from live craft telemetry streaming.
-            }
-          }
+          dispatchDocEvent(CRAFT_FLIGHT_ENVELOPE_EVENT, envelopeScratch);
         })
       : undefined;
   if (typeof offCraft === 'function') stops.push(offCraft);
 
+  // Passive WeakSet-deduplicated doc + win listener for Autopilot engagement:
+  // when Autopilot engages while a craft is mounted, yield craft cleanly to avoid mode tug-of-war.
+  const seenAutopilotEvents = new WeakSet<Event>();
+  const onAutopilotState = (ev: Event) => {
+    if (stopped || seenAutopilotEvents.has(ev)) return;
+    seenAutopilotEvents.add(ev);
+    const active = parseAutopilotActiveDetail((ev as CustomEvent).detail);
+    if (active === true && lastMountedCraft) {
+      lastMountedCraft = false;
+      sendSim(app, { v: PROTOCOL_VERSION, type: 'setCraftTier', tier: 'none' });
+    }
+  };
+  if (doc && typeof doc.addEventListener === 'function') {
+    doc.addEventListener(FLIGHT_AUTOPILOT_STATE_EVENT, onAutopilotState, { passive: true });
+    stops.push(() => {
+      if (typeof doc.removeEventListener === 'function') {
+        doc.removeEventListener(FLIGHT_AUTOPILOT_STATE_EVENT, onAutopilotState);
+      }
+    });
+  }
+  if (win && typeof win.addEventListener === 'function') {
+    win.addEventListener(FLIGHT_AUTOPILOT_STATE_EVENT, onAutopilotState, { passive: true });
+    stops.push(() => {
+      if (typeof win.removeEventListener === 'function') {
+        win.removeEventListener(FLIGHT_AUTOPILOT_STATE_EVENT, onAutopilotState);
+      }
+    });
+  }
+
   // Sync system reduced-motion setting on boot and on live OS preference changes.
-  const win = typeof window !== 'undefined' ? window : undefined;
   const mql =
     win && typeof win.matchMedia === 'function'
       ? win.matchMedia('(prefers-reduced-motion: reduce)')
@@ -171,6 +214,16 @@ export function createCraftController(app: App): CraftController {
         lastSimMode = 'walk';
         sendSim(app, { v: PROTOCOL_VERSION, type: 'setMode', mode: 'walk' });
       }
+      if (tier === 'flycycle' || tier === 'ship') {
+        lastMountedCraft = true;
+        const handoff: CraftAutopilotHandoffDetail = { action: 'yield-autopilot', tier };
+        dispatchDocEvent(CRAFT_AUTOPILOT_HANDOFF_EVENT, handoff);
+      } else if (tier === 'none') {
+        lastMountedCraft = false;
+        hasEnvelope = false;
+        const handoff: CraftAutopilotHandoffDetail = { action: 'craft-dismounted', tier: 'none' };
+        dispatchDocEvent(CRAFT_AUTOPILOT_HANDOFF_EVENT, handoff);
+      }
       sendSim(app, { v: PROTOCOL_VERSION, type: 'setCraftTier', tier });
     },
     setCraftReducedMotion(reducedMotion) {
@@ -198,8 +251,10 @@ export function createCraftController(app: App): CraftController {
       }
       if (lastActiveCraft) {
         lastActiveCraft = false;
+        lastMountedCraft = false;
         resetCraftRenderState(app);
       } else {
+        lastMountedCraft = false;
         clearCraftTelemetry(app);
       }
     },
