@@ -319,4 +319,53 @@ describe('options panel pure model & guards', () => {
     });
     expect(legacyCalls).toEqual(['low']);
   });
+
+  it('keeps Options Drawer keys in the shared arcward.options.v1 object and migrates its FPS choice (#4741)', () => {
+    const store = memoryStorage();
+    // What the web Options Drawer writes into the same key.
+    store.setItem(
+      OPTIONS_STORAGE_KEY,
+      JSON.stringify({
+        version: 1,
+        flagOverrides: { 'perf-profiler': true, craft: false },
+        audioMuted: false,
+        qualityPreset: 'ultra',
+      }),
+    );
+    // One-time migration: a Drawer-enabled FPS & Perf HUD shows the chip On.
+    const loaded = loadOptionsSettings(store);
+    expect(loaded.showPerfHud).toBe(true);
+    // An explicit chip choice wins over the Drawer override.
+    expect(
+      normalizeOptionsSettings({ showPerfHud: false, flagOverrides: { 'perf-profiler': true } })
+        .showPerfHud,
+    ).toBe(false);
+    expect(
+      normalizeOptionsSettings({ flagOverrides: { 'perf-profiler': 'yes' } }).showPerfHud,
+    ).toBe(false);
+
+    const next = { ...DEFAULT_OPTIONS_SETTINGS, uiScale: 1.25, showPerfHud: false };
+    saveOptionsSettings(store, next);
+    const raw = JSON.parse(store.getItem(OPTIONS_STORAGE_KEY) ?? '{}') as Record<string, unknown>;
+    // Drawer keys survive; the panel's own keys are replaced (a stale qualityPreset is dropped).
+    expect(raw.version).toBe(1);
+    expect(raw.flagOverrides).toEqual({ 'perf-profiler': true, craft: false });
+    expect(raw.uiScale).toBe(1.25);
+    expect(raw.showPerfHud).toBe(false);
+    expect('qualityPreset' in raw).toBe(false);
+    expect(loadOptionsSettings(store)).toEqual(next);
+
+    // Corrupt or oversized foreign data never blocks the panel's own write.
+    store.setItem(OPTIONS_STORAGE_KEY, '{not json');
+    saveOptionsSettings(store, next);
+    expect(loadOptionsSettings(store)).toEqual(next);
+    store.setItem(OPTIONS_STORAGE_KEY, JSON.stringify({ pad: 'x'.repeat(20_000) }));
+    saveOptionsSettings(store, next);
+    expect(JSON.parse(store.getItem(OPTIONS_STORAGE_KEY) ?? '{}').pad).toBeUndefined();
+
+    // setItem-only storage (no getItem) still writes.
+    const writes: string[] = [];
+    saveOptionsSettings({ setItem: (_k, v) => writes.push(v) }, next);
+    expect(JSON.parse(writes[0] ?? '{}')).toEqual(next);
+  });
 });

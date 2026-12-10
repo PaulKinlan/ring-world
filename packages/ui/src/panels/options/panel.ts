@@ -24,10 +24,12 @@ import {
   OPTIONS_NO_ACTIVE_DOC,
   OPTIONS_OPEN_EVENT,
   OPTIONS_PANEL_ID,
+  OPTIONS_PERF_HUD_EVENT,
   OPTIONS_QUICK_LAUNCHERS,
   OPTIONS_STORAGE_KEY,
   OPTIONS_STYLE_ID,
   OPTIONS_UI_SCALE_CHOICES,
+  type OptionsPerfHudEventDetail,
   type OptionsQuickLauncher,
   type OptionsSettings,
   saveOptionsSettings,
@@ -438,6 +440,7 @@ const optionsPanel: Panel = {
     const masterId = uid('aw-opt-master');
     const effectsId = uid('aw-opt-effects');
     const sensId = uid('aw-opt-sens');
+    const perfHudHintId = uid('aw-opt-fps-hint');
 
     const triggerBtn = h(
       'button',
@@ -532,7 +535,14 @@ const optionsPanel: Panel = {
     );
     const perfHudBtn = h(
       'button',
-      { type: 'button', class: 'aw-opt-chip', 'data-opt-toggle': 'showPerfHud' },
+      {
+        type: 'button',
+        class: 'aw-opt-chip',
+        'data-opt-toggle': 'showPerfHud',
+        'aria-keyshortcuts': 'Alt+Shift+O',
+        'aria-describedby': perfHudHintId,
+        title: 'FPS counter (Alt+Shift+O)',
+      },
       'Off',
     );
     const telemetryBtn = h(
@@ -639,6 +649,18 @@ const optionsPanel: Panel = {
       'section',
       { class: 'aw-opt-section', 'data-opt-section': 'graphics' },
       h('h3', { class: 'aw-opt-section-title' }, 'Graphics & Display'),
+      // FPS counter first: the most-asked-for display toggle (#4741).
+      h(
+        'div',
+        { class: 'aw-opt-row', 'data-opt-row': 'fps' },
+        h('span', { class: 'aw-opt-label' }, 'FPS counter (Alt+Shift+O)'),
+        perfHudBtn,
+        h(
+          'p',
+          { class: 'aw-opt-hint', id: perfHudHintId },
+          'Shows live FPS in the corner; click it for frame times. Press ` (backquote) for the detailed Performance panel.',
+        ),
+      ),
       fourTierEnabled
         ? h(
             'div',
@@ -678,12 +700,6 @@ const optionsPanel: Panel = {
         { class: 'aw-opt-row' },
         h('span', { class: 'aw-opt-label' }, 'High Contrast'),
         highContrastBtn,
-      ),
-      h(
-        'div',
-        { class: 'aw-opt-row' },
-        h('span', { class: 'aw-opt-label' }, 'Show FPS / Perf HUD'),
-        perfHudBtn,
       ),
       ...(api.setTelemetryConsent
         ? [
@@ -1081,9 +1097,26 @@ const optionsPanel: Panel = {
     const onPerfHud = (): void =>
       commitSettings(
         { showPerfHud: !settings.showPerfHud },
-        settings.showPerfHud ? 'FPS / Perf HUD off' : 'FPS / Perf HUD on',
+        settings.showPerfHud ? 'FPS counter off' : 'FPS counter on',
         false,
       );
+    // Mirror FPS counter changes made elsewhere (Options Drawer, `?flags=perf-profiler`) so the
+    // chip and the saved choice never disagree with what is on screen (#4741). Session-only
+    // `Alt+Shift+O` activations are not persisted.
+    const onPerfHudEvent = (e: Event): void => {
+      if (destroyed) return;
+      const detail = (e as CustomEvent<Partial<OptionsPerfHudEventDetail> | null>).detail;
+      if (!detail || typeof detail !== 'object') return;
+      const { active, source } = detail;
+      if (typeof active !== 'boolean') return;
+      if (active === settings.showPerfHud) return;
+      if (active && source !== 'flag') return;
+      settings = { ...settings, showPerfHud: active };
+      saveOptionsSettings(storage, settings);
+      // Adopt the persistent Drawer activation as ours so a later chip Off clears it too.
+      if (active) api.setPerfHud?.(true);
+      syncControls();
+    };
     const onTelemetry = (): void => {
       telemetryOn = !telemetryOn;
       syncControls();
@@ -1268,6 +1301,7 @@ const optionsPanel: Panel = {
     dialog.addEventListener('cancel', onDialogCancel);
     dialog.addEventListener('close', onDialogClose);
     doc.addEventListener(OPTIONS_OPEN_EVENT, onOpenEvent);
+    doc.addEventListener(OPTIONS_PERF_HUD_EVENT, onPerfHudEvent);
     win?.addEventListener('keydown', onWindowKeyDown, true);
 
     el.append(triggerBtn, dialog);
@@ -1347,6 +1381,7 @@ const optionsPanel: Panel = {
         dialog.removeEventListener('cancel', onDialogCancel);
         dialog.removeEventListener('close', onDialogClose);
         doc.removeEventListener(OPTIONS_OPEN_EVENT, onOpenEvent);
+        doc.removeEventListener(OPTIONS_PERF_HUD_EVENT, onPerfHudEvent);
         win?.removeEventListener('keydown', onWindowKeyDown, true);
         releaseStyle?.();
         releaseStyle = null;
