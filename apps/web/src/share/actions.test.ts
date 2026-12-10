@@ -203,4 +203,59 @@ describe('bare-/ Share Screenshot & Live Location actions (#5323 Items #1 & #2)'
     expect(typeof binding.api.shareLiveLocation).toBe('function');
     binding.dispose();
   });
+
+  it('hardens malformed/non-http origins, throwing canShare/downloadBlob, non-finite live views, and flag sanitization', async () => {
+    // 1. Malformed or non-http(s) origin falls back cleanly to https://arcward.app instead of throwing TypeError.
+    const addr = makeAddress({ flags: ['  hud  ', '', '   '] });
+    const badOriginLink = buildLiveLocationLink('javascript:alert(1)', addr);
+    expect(badOriginLink.url.startsWith('https://arcward.app/w/amber-hollow/')).toBe(true);
+    expect(badOriginLink.liveAddress.flags).toEqual(['hud', 'live-presence', 'shared-edits']);
+    const invalidUrlLink = buildLiveLocationLink('not a valid url', addr);
+    expect(invalidUrlLink.url.startsWith('https://arcward.app/w/amber-hollow/')).toBe(true);
+
+    // 2. Non-finite readCurrentView falls back safely to the provided address without throwing.
+    const badViewApp = {
+      address: makeAddress(),
+      spec: { name: 'amber-hollow' },
+      readCurrentView: () => ({
+        pos: { ts0: Number.NaN, s: 0, u: 0, h: 0 },
+        look: [Number.NaN, 0],
+        timeS: Number.NaN,
+      }),
+    } as unknown as App;
+    const pngBlob = new Blob([new Uint8Array([137, 80, 78, 71])], { type: 'image/png' });
+    const writeText = vi.fn(async () => {});
+
+    // 3. Throwing navigator.canShare and throwing downloadBlob never abort clipboard URL fallback.
+    const res = await captureAndShareScreenshot(badViewApp, makeAddress(), {
+      origin: 'not-an-origin',
+      capturePngBlob: async () => ({ blob: pngBlob, filename: 'arcward-amber-hollow.png' }),
+      downloadBlob: () => {
+        throw new Error('download blocked');
+      },
+      navigator: {
+        canShare: () => {
+          throw new TypeError('canShare unsupported');
+        },
+        share: async () => {
+          throw new Error('share unavailable');
+        },
+        clipboard: { writeText },
+      },
+    });
+    expect(res).toEqual({
+      outcome: 'downloaded',
+      filename: 'arcward-amber-hollow.png',
+      url: 'https://arcward.app/r/amber-hollow/kalo/1.5,-2?t=0.38&look=90,5',
+      copiedUrl: true,
+    });
+    expect(writeText).toHaveBeenCalledWith(res.url);
+
+    // 4. Disposed ShareActionsUiBinding never activates live sync on subsequent shareLiveLocation calls.
+    const disposedApp = makeFakeApp(makeAddress());
+    const binding = createShareActionsUiApi(disposedApp);
+    binding.dispose();
+    const afterDispose = await binding.api.shareLiveLocation?.(makeAddress());
+    expect(afterDispose?.url.startsWith('https://arcward.app/w/amber-hollow/')).toBe(true);
+  });
 });
