@@ -1,8 +1,22 @@
-import type { FrameContext } from '@arcward/core';
+import { type FrameContext, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { MICRO_LIFE_SHADER_WGSL, MicroLifePass } from './pass.ts';
+import { ONEILL_CYLINDER_PRESETS } from '../sky/oneill.ts';
+import {
+  isMicroLifeOnOneillWindow,
+  MICRO_LIFE_HDR_CAP,
+  MICRO_LIFE_UNIFORM_FLOATS,
+  microLifeOneillBandPairCount,
+  packMicroLifeUniforms,
+} from './config.ts';
+import {
+  buildMicroLifeShaderWgsl,
+  createMicroLifePass,
+  MICRO_LIFE_SHADER_F16_WGSL,
+  MICRO_LIFE_SHADER_WGSL,
+  MicroLifePass,
+} from './pass.ts';
 
 function makeMockDevice(opts: { throwOnPipeline?: boolean } = {}) {
   const createdBuffers: string[] = [];
@@ -518,5 +532,168 @@ describe('MicroLifePass lifecycle & guards (#709, #736)', () => {
     await pass.init(throwingDestroyDevice, ring);
     expect(() => pass.destroy()).not.toThrow();
     expect(() => pass.destroy()).not.toThrow();
+  });
+
+  it('compiles hardware shader-f16 with hue-preserving HDR cap, freezes reducedMotion 0-byte, applies standalone 5-arg viewport, and skips Option B glass bays', async () => {
+    expect(MICRO_LIFE_SHADER_WGSL).toBe(buildMicroLifeShaderWgsl(false));
+    expect(MICRO_LIFE_SHADER_F16_WGSL).toBe(buildMicroLifeShaderWgsl(true));
+    expect(MICRO_LIFE_SHADER_WGSL).not.toContain('enable f16;');
+    expect(MICRO_LIFE_SHADER_WGSL).toContain('alias mlf16 = f32;');
+    expect(MICRO_LIFE_SHADER_F16_WGSL).toContain('enable f16;');
+    expect(MICRO_LIFE_SHADER_F16_WGSL).toContain('alias mlf16 = f16;');
+    expect(MICRO_LIFE_SHADER_F16_WGSL).toContain('alias mlvec3 = vec3<f16>;');
+    expect(MICRO_LIFE_HDR_CAP).toBeCloseTo(2.4, 5);
+    for (const wgsl of [MICRO_LIFE_SHADER_WGSL, MICRO_LIFE_SHADER_F16_WGSL]) {
+      expect(wgsl).toContain('fn mlClampHdr(');
+      expect(wgsl).not.toContain('pow(');
+      expect(wgsl).not.toMatch(/\b(dpdx|dpdy|fwidth)\b/);
+      expect(wgsl).not.toMatch(/\bmeta\s*:/);
+      for (const m of wgsl.matchAll(
+        /smoothstep\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,/g,
+      )) {
+        expect(Number(m[1])).toBeLessThan(Number(m[2]));
+      }
+    }
+
+    // reducedMotion uniform packing freezes timeS and maxPulseHz to exact 0 bytes across advancing time.
+    const uA = new Float32Array(MICRO_LIFE_UNIFORM_FLOATS);
+    const uB = new Float32Array(MICRO_LIFE_UNIFORM_FLOATS);
+    const wrap = { sFrac: 0.25, uFrac: 0.5, hFrac: 0.1 };
+    const blend = { pollenGain: 0.5, fireflyGain: 0.8, debrisGain: 0.3, coolTint: 0.1 };
+    packMicroLifeUniforms(uA, wrap, 0.2, 0.1, 12.5, 42, blend, [1, 1, 1], [0, 0, 1], true);
+    packMicroLifeUniforms(uB, wrap, 0.2, 0.1, 9876.5, 42, blend, [1, 1, 1], [0, 0, 1], true);
+    expect(uA[3]).toBe(0);
+    expect(uA[7]).toBe(0);
+    expect(new Uint8Array(uA.buffer)).toEqual(new Uint8Array(uB.buffer));
+
+    // O'Neill Option B 3L+3W band normalization & multi-tile absS(pos) glass-bay skip.
+    const base = debugRing();
+    const banded = ONEILL_CYLINDER_PRESETS['island-three-banded'];
+    const optB: RingSpec = {
+      ...base,
+      radiusM: banded.radiusM,
+      widthM: banded.widthM,
+      circumferenceM: banded.circumferenceM,
+      ends: 'caps',
+      bands: 6,
+      generator: 'oneill-banded-v1',
+    };
+    const optBOdd: RingSpec = { ...optB, bands: 3 };
+    const optBDefaulted = { ...optB, bands: undefined } as unknown as RingSpec;
+    const optA: RingSpec = { ...optB, bands: 1, generator: 'oneill-habitat-v1' };
+
+    expect(microLifeOneillBandPairCount(base)).toBe(0);
+    expect(microLifeOneillBandPairCount(optA)).toBe(0);
+    expect(microLifeOneillBandPairCount(optB)).toBe(3);
+    expect(microLifeOneillBandPairCount(optBOdd)).toBe(3);
+    expect(microLifeOneillBandPairCount(optBDefaulted)).toBe(3);
+
+    const posAtNorm = (sNorm: number) => {
+      const absSM = sNorm * optB.circumferenceM;
+      const ts0 = Math.floor(absSM / TILE_BASE_M);
+      return { ts0, s: absSM - ts0 * TILE_BASE_M, u: 0, h: 12 };
+    };
+    const landPos = posAtNorm(0.083);
+    const glassPos = posAtNorm(0.25);
+    expect(glassPos.ts0).toBeGreaterThan(10);
+    expect(isMicroLifeOnOneillWindow(base, glassPos)).toBe(false);
+    expect(isMicroLifeOnOneillWindow(optA, glassPos)).toBe(false);
+    expect(isMicroLifeOnOneillWindow(optB, landPos)).toBe(false);
+    expect(isMicroLifeOnOneillWindow(optB, glassPos)).toBe(true);
+    expect(isMicroLifeOnOneillWindow(optBOdd, glassPos)).toBe(true);
+    expect(isMicroLifeOnOneillWindow(optBDefaulted, glassPos)).toBe(true);
+
+    // Hardware shader-f16 pipeline selection, standalone 5-arg viewport, Option B skip, and destroy() reset.
+    const shaderCodes: string[] = [];
+    const makeF16Device = (hasF16: boolean) =>
+      ({
+        features: { has: (f: string) => hasF16 && f === 'shader-f16' },
+        queue: { writeBuffer() {} },
+        createShaderModule: (d: { code: string }) => {
+          shaderCodes.push(d.code);
+          return {};
+        },
+        createBindGroupLayout: () => ({}),
+        createPipelineLayout: () => ({}),
+        createRenderPipelineAsync: async () => ({}),
+        createBuffer: () => ({ destroy: () => {} }),
+        createBindGroup: () => ({}),
+      }) as unknown as GPUDevice;
+
+    const pass = createMicroLifePass({ reducedMotion: true });
+    expect(pass.reducedMotion).toBe(true);
+    pass.setReducedMotion(false);
+    expect(pass.reducedMotion).toBe(false);
+
+    const f16Device = makeF16Device(true);
+    await pass.init(f16Device, optB);
+    expect(pass.usingF16).toBe(true);
+    expect(shaderCodes.at(-1)).toBe(MICRO_LIFE_SHADER_F16_WGSL);
+    pass.setDebugOverride({ skyLight: 0.02, sunVisible: 0, gustStrength: 0.5 });
+
+    const stdCalls: string[] = [];
+    const stdEncoder = {
+      beginRenderPass: () => ({
+        setViewport: (x: number, y: number, w: number, h: number) =>
+          stdCalls.push(`vp:${x},${y},${w},${h}`),
+        setScissorRect: (x: number, y: number, w: number, h: number) =>
+          stdCalls.push(`sc:${x},${y},${w},${h}`),
+        setPipeline: () => {},
+        setBindGroup: () => {},
+        draw: () => stdCalls.push('draw'),
+        end: () => stdCalls.push('end'),
+      }),
+    } as unknown as GPUCommandEncoder;
+
+    // Glass bay -> 0 GPU draws.
+    pass.encode({
+      device: f16Device,
+      frameUniforms: {} as GPUBuffer,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      ring: optB,
+      origin: { absS: 0, u: 0, h: 12 },
+      quality: 'high',
+      width: 1920,
+      height: 1080,
+      timeS: 10,
+      view: { ...glassPos, yaw: 0, pitch: 0 },
+      encoder: stdEncoder,
+      targets: { internalWidth: 960, internalHeight: 540, outputWidth: 1920, outputHeight: 1080 },
+    } as unknown as HifiFrameContext);
+    expect(pass.lastInstanceCount).toBe(0);
+    expect(pass.lastUsedF16).toBe(false);
+    expect(stdCalls).toEqual([]);
+
+    // Land strip -> active draw on f16 pipeline with 5-arg standalone internal viewport.
+    pass.encode({
+      device: f16Device,
+      frameUniforms: {} as GPUBuffer,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      ring: optB,
+      origin: { absS: 0, u: 0, h: 12 },
+      quality: 'high',
+      width: 1920,
+      height: 1080,
+      timeS: 10,
+      view: { ...landPos, yaw: 0, pitch: 0 },
+      encoder: stdEncoder,
+      targets: { internalWidth: 960, internalHeight: 540, outputWidth: 1920, outputHeight: 1080 },
+    } as unknown as HifiFrameContext);
+    expect(pass.lastInstanceCount).toBeGreaterThan(0);
+    expect(pass.lastUsedF16).toBe(true);
+    expect(stdCalls).toEqual(['vp:0,0,960,540', 'sc:0,0,960,540', 'draw', 'end']);
+
+    // destroy() resets usingF16 and lastUsedF16 cleanly.
+    pass.destroy();
+    expect(pass.usingF16).toBe(false);
+    expect(pass.lastUsedF16).toBe(false);
+
+    // f32 fallback when shader-f16 is unavailable.
+    await pass.init(makeF16Device(false), base);
+    expect(pass.usingF16).toBe(false);
+    expect(shaderCodes.at(-1)).toBe(MICRO_LIFE_SHADER_WGSL);
+    pass.destroy();
   });
 });
