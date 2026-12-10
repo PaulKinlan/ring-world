@@ -97,6 +97,8 @@ export class EclipseCoronaPass implements RenderPass {
   #usingF16 = false;
 
   readonly #uniforms = new Float32Array(ECLIPSE_CORONA_UNIFORM_FLOATS);
+  readonly #lastUploadedUniforms = new Float32Array(ECLIPSE_CORONA_UNIFORM_FLOATS);
+  #hasUploadedUniforms = false;
   readonly #scratch = createEclipseCoronaScratch();
 
   readonly #colorAttachment: GPURenderPassColorAttachment = {
@@ -121,6 +123,8 @@ export class EclipseCoronaPass implements RenderPass {
   lastHabitatMode: EclipseCoronaHabitatMode | null = null;
   lastBandPairs = 0;
   lastDiamondWeight = 0;
+  lastUploadedBytes = 0;
+  lastUsedF16 = false;
 
   constructor(opts: EclipseCoronaOptions = {}) {
     this.#reducedMotion = opts.reducedMotion === true;
@@ -148,16 +152,16 @@ export class EclipseCoronaPass implements RenderPass {
     this.#bindGroup = null;
     this.#boundFrameUniforms = null;
     this.#boundDepthView = null;
+    this.#hasUploadedUniforms = false;
+    this.#usingF16 = false;
+    this.lastUploadedBytes = 0;
+    this.lastUsedF16 = false;
     safeDestroy(this.#paramsBuffer);
     this.#paramsBuffer = null;
 
     let paramsBuffer: GPUBuffer | null = null;
     try {
       const hasF16 = device.features?.has('shader-f16') === true;
-      const module = device.createShaderModule({
-        label: hasF16 ? 'eclipse-corona-f16' : 'eclipse-corona-f32',
-        code: hasF16 ? ECLIPSE_CORONA_SHADER_F16_WGSL : ECLIPSE_CORONA_SHADER_WGSL,
-      });
       const layout = device.createBindGroupLayout({
         label: 'eclipse-corona',
         entries: [
@@ -190,30 +194,58 @@ export class EclipseCoronaPass implements RenderPass {
       ];
       const primitive: GPUPrimitiveState = { topology: 'triangle-list', cullMode: 'none' };
 
-      const depthless = await createRenderPipelineCompat(device, {
-        label: 'eclipse-corona',
-        layout: pipelineLayout,
-        vertex: { module, entryPoint: 'vs_main', constants: { EC_HW_DEPTH: 0 } },
-        fragment: { module, entryPoint: 'fs_main', constants: { EC_HW_DEPTH: 0 }, targets },
-        primitive,
-      });
-      if (this.#initToken !== token || this.#destroyed) {
-        return;
+      const compilePipelines = async (
+        useF16: boolean,
+      ): Promise<{ depthless: GPURenderPipeline; readOnlyDepth: GPURenderPipeline } | null> => {
+        const module = device.createShaderModule({
+          label: useF16 ? 'eclipse-corona-f16' : 'eclipse-corona-f32',
+          code: useF16 ? ECLIPSE_CORONA_SHADER_F16_WGSL : ECLIPSE_CORONA_SHADER_WGSL,
+        });
+        const depthless = await createRenderPipelineCompat(device, {
+          label: 'eclipse-corona',
+          layout: pipelineLayout,
+          vertex: { module, entryPoint: 'vs_main', constants: { EC_HW_DEPTH: 0 } },
+          fragment: { module, entryPoint: 'fs_main', constants: { EC_HW_DEPTH: 0 }, targets },
+          primitive,
+        });
+        if (this.#initToken !== token || this.#destroyed) {
+          return null;
+        }
+        const readOnlyDepth = await createRenderPipelineCompat(device, {
+          label: 'eclipse-corona (ro-depth)',
+          layout: pipelineLayout,
+          vertex: { module, entryPoint: 'vs_main', constants: { EC_HW_DEPTH: 1 } },
+          fragment: { module, entryPoint: 'fs_main', constants: { EC_HW_DEPTH: 1 }, targets },
+          primitive,
+          depthStencil: {
+            format: SCENE_DEPTH_FORMAT,
+            depthWriteEnabled: false,
+            depthCompare: 'greater-equal',
+          },
+        });
+        if (this.#initToken !== token || this.#destroyed) {
+          return null;
+        }
+        return { depthless, readOnlyDepth };
+      };
+
+      let usedF16 = hasF16;
+      let compiled: { depthless: GPURenderPipeline; readOnlyDepth: GPURenderPipeline } | null;
+      if (hasF16) {
+        try {
+          compiled = await compilePipelines(true);
+        } catch {
+          if (this.#initToken !== token || this.#destroyed) {
+            return;
+          }
+          usedF16 = false;
+          compiled = await compilePipelines(false);
+        }
+      } else {
+        compiled = await compilePipelines(false);
       }
 
-      const readOnlyDepth = await createRenderPipelineCompat(device, {
-        label: 'eclipse-corona (ro-depth)',
-        layout: pipelineLayout,
-        vertex: { module, entryPoint: 'vs_main', constants: { EC_HW_DEPTH: 1 } },
-        fragment: { module, entryPoint: 'fs_main', constants: { EC_HW_DEPTH: 1 }, targets },
-        primitive,
-        depthStencil: {
-          format: SCENE_DEPTH_FORMAT,
-          depthWriteEnabled: false,
-          depthCompare: 'greater-equal',
-        },
-      });
-      if (this.#initToken !== token || this.#destroyed) {
+      if (!compiled || this.#initToken !== token || this.#destroyed) {
         return;
       }
 
@@ -222,13 +254,18 @@ export class EclipseCoronaPass implements RenderPass {
         size: ECLIPSE_CORONA_UNIFORM_BYTES,
         usage: BUFFER_USAGE_UNIFORM | BUFFER_USAGE_COPY_DST,
       });
+      if (this.#initToken !== token || this.#destroyed) {
+        safeDestroy(paramsBuffer);
+        return;
+      }
 
       this.#device = device;
       this.#layout = layout;
-      this.#pipeline = depthless;
-      this.#readOnlyDepthPipeline = readOnlyDepth;
+      this.#pipeline = compiled.depthless;
+      this.#readOnlyDepthPipeline = compiled.readOnlyDepth;
       this.#paramsBuffer = paramsBuffer;
-      this.#usingF16 = hasF16;
+      this.#usingF16 = usedF16;
+      this.lastUsedF16 = usedF16;
     } catch (err) {
       safeDestroy(paramsBuffer);
       if (this.#initToken === token) {
@@ -245,9 +282,11 @@ export class EclipseCoronaPass implements RenderPass {
   encode(ctx: FrameContext): void {
     this.lastDrawCalls = 0;
     this.lastCoalesced = false;
+    this.lastUploadedBytes = 0;
 
     const device = this.#device;
     const pipeline = this.#pipeline;
+    const layout = this.#layout;
     const paramsBuffer = this.#paramsBuffer;
     const ring = ctx?.ring ?? this.#ring;
     const hifiCtx = ctx as HifiFrameContext;
@@ -258,6 +297,7 @@ export class EclipseCoronaPass implements RenderPass {
       this.#destroyed ||
       !device ||
       !pipeline ||
+      !layout ||
       !paramsBuffer ||
       !ring ||
       !ctx?.view ||
@@ -293,6 +333,7 @@ export class EclipseCoronaPass implements RenderPass {
       this.#override,
       this.#scratch,
       this.#uniforms,
+      this.#scratch.result,
     );
     this.lastHabitatMode = packed.mode;
     this.lastBandPairs = packed.bandPairs;
@@ -304,25 +345,36 @@ export class EclipseCoronaPass implements RenderPass {
 
     this.lastSkipReason = 'active';
 
-    device.queue.writeBuffer(
-      paramsBuffer,
-      0,
-      this.#uniforms.buffer,
-      this.#uniforms.byteOffset,
-      ECLIPSE_CORONA_UNIFORM_BYTES,
-    );
+    let dirty = !this.#hasUploadedUniforms;
+    if (!dirty) {
+      for (let i = 0; i < ECLIPSE_CORONA_UNIFORM_FLOATS; i++) {
+        if (this.#uniforms[i] !== this.#lastUploadedUniforms[i]) {
+          dirty = true;
+          break;
+        }
+      }
+    }
+    if (dirty) {
+      device.queue.writeBuffer(
+        paramsBuffer,
+        0,
+        this.#uniforms.buffer,
+        this.#uniforms.byteOffset,
+        ECLIPSE_CORONA_UNIFORM_BYTES,
+      );
+      this.#lastUploadedUniforms.set(this.#uniforms);
+      this.#hasUploadedUniforms = true;
+      this.lastUploadedBytes = ECLIPSE_CORONA_UNIFORM_BYTES;
+    }
 
     if (
       !this.#bindGroup ||
       this.#boundFrameUniforms !== ctx.frameUniforms ||
       this.#boundDepthView !== ctx.depthView
     ) {
-      if (!this.#layout) {
-        return;
-      }
       this.#bindGroup = device.createBindGroup({
         label: 'eclipse-corona',
-        layout: this.#layout,
+        layout,
         entries: [
           { binding: 0, resource: { buffer: ctx.frameUniforms } },
           { binding: 1, resource: { buffer: paramsBuffer } },
@@ -379,6 +431,9 @@ export class EclipseCoronaPass implements RenderPass {
     this.#depthAttachment.view = undefined as unknown as GPUTextureView;
     this.#device = null;
     this.#usingF16 = false;
+    this.#hasUploadedUniforms = false;
+    this.lastUploadedBytes = 0;
+    this.lastUsedF16 = false;
   }
 }
 

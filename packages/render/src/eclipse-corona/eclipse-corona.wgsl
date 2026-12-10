@@ -79,6 +79,16 @@ fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
 const EC_INV_TWO_PI: f32 = 0.15915494309;
 const EC_LIMB_RAD: f32 = 0.022;
 
+// Metal-3-fast-math-safe ordered-comparison NaN/Inf stripping + hue-preserving HDR peak cap.
+fn clampEclipseCoronaHdr(rgb: vec3<f32>, maxHdr: f32) -> vec3<f32> {
+  let cap = select(0.0, min(maxHdr, 64.0), maxHdr >= 0.0);
+  let nonNeg = select(vec3<f32>(0.0), rgb, rgb >= vec3<f32>(0.0));
+  let safe = min(nonNeg, vec3<f32>(1e20));
+  let peak = max(safe.r, max(safe.g, safe.b));
+  let scale = select(1.0, cap / max(peak, 1e-6), peak > cap);
+  return safe * scale;
+}
+
 // Analytic O(1) O'Neill Option B barrel Window Strip mask matching `eclipseCoronaWindowMask` in model.ts.
 fn ec_oneill_window_mask(ray: vec3<f32>) -> f32 {
   let u0OverR = ec.cyl.x;
@@ -179,13 +189,14 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
   let animPhase = ec.sunRight.w;
   let beadCos = ec.extra.x;
   let beadSin = ec.extra.y;
-  let diamondWeight = ec.camUp.w;
-  let strength = ec.sunDir.w;
-  let maxHdr = ec.sunUp.w;
+  let diamondWeight = clamp(select(0.0, ec.camUp.w, ec.camUp.w >= 0.0), 0.0, 1.0);
+  let strength = clamp(select(0.0, ec.sunDir.w, ec.sunDir.w >= 0.0), 0.0, 4.0);
+  let maxHdr = select(0.0, min(ec.sunUp.w, 64.0), ec.sunUp.w >= 0.0);
 
   // Angular alignment to the emerging Diamond-Ring contact limb (`-1..+1`).
-  let invR = ec_f(select(0.0, 1.0 / r, r > 1e-5));
-  let limbAlign = (ec_f(u) * ec_f(beadCos) + ec_f(v) * ec_f(beadSin)) * invR;
+  // Compute in f32 before casting to ec_f so `1.0 / r` never overflows f16 (>65504) near solar center.
+  let limbAlignF = clamp(select(0.0, (u * beadCos + v * beadSin) / r, r > 1e-4), -1.0, 1.0);
+  let limbAlign = ec_f(limbAlignF);
 
   // A) Ruby-Rose Chromospheric Prominence Arc hugging the emerging limb (`r ~ EC_LIMB_RAD`).
   let chromoOffset = ec_f(abs(r - EC_LIMB_RAD * 1.15));
@@ -239,7 +250,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     diamondCol * diamondGlow +
     coronaCol * coronaWeight;
 
-  let scale = strength * habitatMask * maxHdr;
-  let rgb = min(vec3<f32>(accum) * scale, vec3<f32>(maxHdr));
+  let scale = strength * clamp(habitatMask, 0.0, 1.0) * maxHdr;
+  let rgb = clampEclipseCoronaHdr(vec3<f32>(accum) * scale, maxHdr);
   return vec4<f32>(rgb, 0.0);
 }
