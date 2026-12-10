@@ -395,12 +395,16 @@ export function parseSharedWorldSyncFeedback(detail: unknown): SharedWorldSyncFe
       ? detail.lastError.trim()
       : null;
 
+  const activeRegions = Array.isArray(detail.activeRegions)
+    ? detail.activeRegions.length
+    : nonNegInt(detail.activeRegions);
+
   return {
     active: detail.active !== false,
     sharedMode: Boolean(detail.sharedMode),
     ringKey: typeof detail.ringKey === 'string' ? detail.ringKey.trim().toLowerCase() : '',
     region,
-    activeRegions: nonNegInt(detail.activeRegions),
+    activeRegions,
     handoffCount: nonNegInt(detail.handoffCount),
     retryCount: nonNegInt(detail.retryCount),
     rejectedCount: nonNegInt(detail.rejectedCount),
@@ -417,7 +421,8 @@ export function formatSharedWorldSyncLine(fb: SharedWorldSyncFeedback): string {
   }
   const regionTag = fb.region ? `Region (${fb.region.rs}, ${fb.region.ru})` : 'Region pending';
   const handoffTag = `${fb.handoffCount} ${fb.handoffCount === 1 ? 'handoff' : 'handoffs'}`;
-  const rollbacks = fb.rejectedCount + fb.evictedCount;
+  // Queue evictions increment both `evictedCount` and `rejectedCount` on the shared-world client.
+  const rollbacks = Math.max(fb.rejectedCount, fb.evictedCount);
   const rollbackTag = `${rollbacks} ${rollbacks === 1 ? 'rollback' : 'rollbacks'}`;
   const parts = [regionTag, `${fb.activeRegions} active`, handoffTag];
   if (fb.retryCount > 0) {

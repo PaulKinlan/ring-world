@@ -6,9 +6,9 @@
 ## What changed
 
 1. **Live `/w/` Region-Handoff & Optimistic Rollback Telemetry inside `.aw-se-drawer` (`apps/web/src/shared-edits/{types.ts,boot.ts}`):**
-   - Added `SHARED_WORLD_SYNC_EVENT_NAME = 'arcward:shared-world-sync'`, `SharedWorldSyncFeedback`, pure `parseSharedWorldSyncFeedback(detail)`, and `formatSharedWorldSyncLine(fb)` in `apps/web/src/shared-edits/types.ts` (strictly decoupled from `apps/web/src/shared-world/`).
+   - Added `SHARED_WORLD_SYNC_EVENT_NAME = 'arcward:shared-world-sync'`, `SharedWorldSyncFeedback`, pure `parseSharedWorldSyncFeedback(detail)` (handling live `SharedWorldSyncStatus.activeRegions` array length as well as numeric fallback), and `formatSharedWorldSyncLine(fb)` in `apps/web/src/shared-edits/types.ts` (strictly decoupled from `apps/web/src/shared-world/`).
    - Mounted a compact `[data-se-sync-status="1"]` (`role="status"`, `aria-live="polite"`, hidden until first sync event) strictly inside `.aw-se-drawer` with zero new floating pills and `#3281`'s `.aw-se-root` top-center stacking (`60 -> 108 -> 152 -> 196 px`) untouched.
-   - Attached passive (`{ passive: true }`) `doc -> win` listeners deduplicated with `WeakSet<Event>` so bubbled sync events never double-apply; surfaces region-handoff (`handoffCount` delta) and optimistic rollback (`rejectedCount + evictedCount` delta) alerts cleanly in `.aw-se-sync-status` & `.aw-se-notice`, resets state cleanly on `app.onRingChange`, detaches both listeners in `stop()`, and exposes additive `getSyncFeedback()` on `SharedEditsController`.
+   - Attached passive (`{ passive: true }`) `doc -> win` listeners deduplicated with `WeakSet<Event>` so bubbled sync events never double-apply; surfaces region-handoff (`handoffCount` delta) and optimistic rollback (`Math.max(rejectedCount, evictedCount)` delta, matching shared-world eviction semantics without double-counting) alerts cleanly in `.aw-se-sync-status` & `.aw-se-notice`, resets state cleanly on `app.onRingChange`, detaches both listeners in `stop()`, and exposes additive `getSyncFeedback()` on `SharedEditsController`.
 
 2. **Hardened O'Neill Option B `3L+3W` Glass-Strip Placement Guard (`apps/web/src/shared-edits/{types.ts,client.ts,boot.ts}`):**
    - Added optional `generator?: string` to `SharedEditHabitatGuardSpec`, `SharedEditsClientOptions`, and `setRing(..., habitat)`.

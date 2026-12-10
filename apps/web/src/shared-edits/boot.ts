@@ -638,7 +638,7 @@ export function attachSharedEdits(
     syncStatusEl.hidden = false;
     syncStatusEl.textContent = formatSharedWorldSyncLine(syncFeedback);
     const hasAlert =
-      syncFeedback.rejectedCount + syncFeedback.evictedCount > 0 ||
+      Math.max(syncFeedback.rejectedCount, syncFeedback.evictedCount) > 0 ||
       !syncFeedback.online ||
       syncFeedback.lastError !== null;
     if (hasAlert) {
@@ -1068,7 +1068,8 @@ export function attachSharedEdits(
     if (!parsed) return;
     const prevHandoffs = lastHandoffCount;
     const prevRollbacks = lastSyncRollbackCount;
-    const nextRollbacks = parsed.rejectedCount + parsed.evictedCount;
+    // Queue evictions increment both `evictedCount` and `rejectedCount` on the shared-world client.
+    const nextRollbacks = Math.max(parsed.rejectedCount, parsed.evictedCount);
     syncFeedback = parsed;
     lastHandoffCount = parsed.handoffCount;
     lastSyncRollbackCount = nextRollbacks;

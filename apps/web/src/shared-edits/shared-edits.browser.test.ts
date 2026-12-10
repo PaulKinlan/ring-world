@@ -353,7 +353,10 @@ describe('shared-edits HUD (browser)', () => {
           sharedMode: true,
           ringKey: 'amber-hollow',
           region: { rs: 3, ru: -1 },
-          activeRegions: 2,
+          activeRegions: [
+            { rs: 2, ru: -1 },
+            { rs: 3, ru: -1 },
+          ],
           handoffCount: 1,
           retryCount: 0,
           rejectedCount: 0,
@@ -365,6 +368,7 @@ describe('shared-edits HUD (browser)', () => {
     );
     expect(syncStatusEl?.hidden).toBe(false);
     expect(syncStatusEl?.textContent).toContain('Region (3, -1)');
+    expect(syncStatusEl?.textContent).toContain('2 active');
     expect(syncStatusEl?.textContent).toContain('1 handoff');
     expect(drawer?.querySelector('.aw-se-notice')?.textContent).toContain(
       'Region handoff #1 -> region (3, -1)',
@@ -382,11 +386,14 @@ describe('shared-edits HUD (browser)', () => {
           sharedMode: true,
           ringKey: 'amber-hollow',
           region: { rs: 3, ru: -1 },
-          activeRegions: 2,
+          activeRegions: [
+            { rs: 2, ru: -1 },
+            { rs: 3, ru: -1 },
+          ],
           handoffCount: 1,
           retryCount: 1,
           rejectedCount: 1,
-          evictedCount: 0,
+          evictedCount: 1,
           online: true,
           lastError: null,
         },
@@ -394,6 +401,7 @@ describe('shared-edits HUD (browser)', () => {
     );
     expect(syncStatusEl?.getAttribute('data-sync-alert')).toBe('1');
     expect(syncStatusEl?.textContent).toContain('1 rollback');
+    expect(syncStatusEl?.textContent).not.toContain('2 rollbacks');
     expect(drawer?.querySelector('.aw-se-notice')?.textContent).toContain(
       'Sync rolled back 1 optimistic edit',
     );

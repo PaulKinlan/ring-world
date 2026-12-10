@@ -589,11 +589,15 @@ describe('shared-edits HUD hotkey, Escape, ARIA modal & Clean View guards (#2654
       sharedMode: true,
       ringKey: 'Island-Three',
       region: { rs: 4, ru: -1 },
-      activeRegions: 3,
+      activeRegions: [
+        { rs: 3, ru: -1 },
+        { rs: 4, ru: -1 },
+        { rs: 5, ru: -1 },
+      ],
       handoffCount: 2,
       retryCount: 1,
       rejectedCount: 1,
-      evictedCount: 0,
+      evictedCount: 1,
       online: true,
       lastError: null,
     });
@@ -606,7 +610,7 @@ describe('shared-edits HUD hotkey, Escape, ARIA modal & Clean View guards (#2654
       handoffCount: 2,
       retryCount: 1,
       rejectedCount: 1,
-      evictedCount: 0,
+      evictedCount: 1,
       online: true,
       lastError: null,
     });
@@ -617,6 +621,7 @@ describe('shared-edits HUD hotkey, Escape, ARIA modal & Clean View guards (#2654
     expect(line).toContain('2 handoffs');
     expect(line).toContain('1 retry');
     expect(line).toContain('1 rollback');
+    expect(line).not.toContain('2 rollbacks');
 
     const docSyncListeners = new Map<(ev: unknown) => void, unknown>();
     const winSyncListeners = new Map<(ev: unknown) => void, unknown>();
@@ -699,7 +704,10 @@ describe('shared-edits HUD hotkey, Escape, ARIA modal & Clean View guards (#2654
           sharedMode: true,
           ringKey: 'island-three',
           region: { rs: 2, ru: 0 },
-          activeRegions: 2,
+          activeRegions: [
+            { rs: 1, ru: 0 },
+            { rs: 2, ru: 0 },
+          ],
           handoffCount: 1,
           retryCount: 0,
           rejectedCount: 0,
@@ -731,7 +739,7 @@ describe('shared-edits HUD hotkey, Escape, ARIA modal & Clean View guards (#2654
       expect(syncEl?.textContent).toContain('1 handoff');
       expect(noticeEl?.textContent).toContain('Region handoff #1 -> region (2, 0)');
 
-      // Rollback telemetry surfaces alert attribute + rollback notice.
+      // Eviction increments both rejectedCount and evictedCount on shared-world client -> single rollback.
       const rollbackEv = {
         type: SHARED_WORLD_SYNC_EVENT_NAME,
         detail: {
@@ -739,11 +747,14 @@ describe('shared-edits HUD hotkey, Escape, ARIA modal & Clean View guards (#2654
           sharedMode: true,
           ringKey: 'island-three',
           region: { rs: 2, ru: 0 },
-          activeRegions: 2,
+          activeRegions: [
+            { rs: 1, ru: 0 },
+            { rs: 2, ru: 0 },
+          ],
           handoffCount: 1,
           retryCount: 0,
           rejectedCount: 1,
-          evictedCount: 0,
+          evictedCount: 1,
           online: true,
           lastError: null,
         },
@@ -751,6 +762,7 @@ describe('shared-edits HUD hotkey, Escape, ARIA modal & Clean View guards (#2654
       for (const fn of docSyncListeners.keys()) fn(rollbackEv);
       expect(syncEl?.getAttribute('data-sync-alert')).toBe('1');
       expect(syncEl?.textContent).toContain('1 rollback');
+      expect(syncEl?.textContent).not.toContain('2 rollbacks');
       expect(noticeEl?.textContent).toContain('Sync rolled back 1 optimistic edit');
 
       // Ring change cleanly resets sync feedback & propagates generator to Option B guard.
