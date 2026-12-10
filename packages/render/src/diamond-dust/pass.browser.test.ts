@@ -138,6 +138,7 @@ describe('DiamondDustPass (WebGPU, ?flags=diamond-dust)', () => {
     const rmA = await captureFrame(r);
     view.set({ timeS: 70.0 }, true);
     const rmB = await captureFrame(r);
+    expect(pass.lastUploadedBytes).toBe(0);
     expect(sumRgb(rmA.rgba).total).toBeGreaterThan(15_000);
     expect(maxByteDiff(rmA.rgba, rmB.rgba)).toBe(0);
     pass.setReducedMotion(false);

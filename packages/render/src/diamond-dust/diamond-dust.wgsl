@@ -39,12 +39,44 @@ struct VOut {
   @location(1) glintMeta: ddvec4,
 };
 
+// Metal-3-fast-math-safe ordered-comparison HDR cap preserving prismatic cyan/gold hue.
+fn clampDiamondDustHdr(rgb: vec3<f32>, maxHdr: f32) -> vec3<f32> {
+  let cap = select(0.38, maxHdr, maxHdr > 0.0 && maxHdr <= 2.0);
+  let r = select(0.0, select(cap, rgb.r, rgb.r <= 1e20), rgb.r > 0.0);
+  let g = select(0.0, select(cap, rgb.g, rgb.g <= 1e20), rgb.g > 0.0);
+  let b = select(0.0, select(cap, rgb.b, rgb.b <= 1e20), rgb.b > 0.0);
+  let clean = vec3<f32>(r, g, b);
+  let peak = max(clean.r, max(clean.g, clean.b));
+  if (peak > cap) {
+    return clean * (cap / peak);
+  }
+  return clean;
+}
+
 @vertex
 fn vs(
   @builtin(vertex_index) vid: u32,
   @builtin(instance_index) iid: u32,
 ) -> VOut {
+  var out: VOut;
+  out.clipPos = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+  out.localUv = ddvec2(ddf16(0.0), ddf16(0.0));
+  out.glintMeta = ddvec4(ddf16(0.0), ddf16(0.0), ddf16(0.0), ddf16(0.0));
+
+  let strength = dd.params.y;
   let inst = ddCrystals[iid];
+  let baseRadius = inst.posSize.w;
+  let weight = inst.sparkle.w;
+  if (
+    !(strength > 0.0005) ||
+    !(strength <= 4.0) ||
+    !(weight > 0.002) ||
+    !(weight <= 4.0) ||
+    !(baseRadius > 0.0) ||
+    !(baseRadius <= 1e6)
+  ) {
+    return out;
+  }
 
   var qx: f32 = -1.0;
   var qy: f32 = -1.0;
@@ -78,7 +110,10 @@ fn vs(
   let t2 = rawTwinkle * rawTwinkle;
   let glint = 0.25 + 0.75 * (t2 * t2);
 
-  let radius = inst.posSize.w * (0.78 + 0.34 * glint);
+  let radius = baseRadius * (0.78 + 0.34 * glint);
+  if (!(radius > 0.0) || !(radius <= 1e6)) {
+    return out;
+  }
   let camRel = centerCamRel
     + dd.camRight.xyz * (qx * radius)
     + dd.camUp.xyz * (qy * radius);
@@ -90,13 +125,12 @@ fn vs(
   let ru = qx * cR - qy * sR;
   let rv = qx * sR + qy * cR;
 
-  var out: VOut;
   out.clipPos = frame.viewProj * vec4<f32>(camRel, 1.0);
   out.localUv = ddvec2(ddf16(ru), ddf16(rv));
   out.glintMeta = ddvec4(
-    ddf16(glint),
-    ddf16(inst.sparkle.z),
-    ddf16(inst.sparkle.w),
+    ddf16(clamp(glint, 0.0, 2.0)),
+    ddf16(clamp(inst.sparkle.z, -1.0, 1.0)),
+    ddf16(weight),
     ddf16(0.0),
   );
   return out;
@@ -131,10 +165,10 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let coreCol = ddvec3(ddf16(1.0), ddf16(0.99), ddf16(1.04)) * ddf16(core * 1.15);
   let flareCol = armCol * ddf16((armH + armV) * 0.58);
 
-  let tint = ddvec3(ddf16(dd.sunTint.r), ddf16(dd.sunTint.g), ddf16(dd.sunTint.b));
-  let env = ddf16(dd.params.y * weight * glint * radialMask);
-  let rawRgb = (coreCol + flareCol) * tint * env;
-  let capped = min(rawRgb, ddvec3(ddf16(dd.params.z)));
+  let tint = vec3<f32>(dd.sunTint.r, dd.sunTint.g, dd.sunTint.b);
+  let env = dd.params.y * weight * glint * radialMask;
+  let rawRgb = vec3<f32>(coreCol + flareCol) * tint * env;
+  let capped = clampDiamondDustHdr(rawRgb, dd.params.z);
 
-  return vec4<f32>(vec3<f32>(capped), 0.0);
+  return vec4<f32>(capped, 0.0);
 }

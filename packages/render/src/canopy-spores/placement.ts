@@ -7,14 +7,7 @@
 // 0-probe cell & AGL cache, strict pre-probe O'Neill Option B glass window-strip exclusion
 // (even `6` & odd `3` bands, 1.5% margin), WCAG-calm 0.38 HDR cap, and exact 0-byte
 // `reducedMotion` freeze.
-import {
-  absS,
-  floorMod,
-  PASS_ORDER,
-  type RingPos,
-  type RingSpec,
-  TILE_BASE_M,
-} from '@arcward/core';
+import { floorMod, PASS_ORDER, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
 import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightAt } from '../terrain/synthetic.ts';
@@ -254,12 +247,36 @@ function wrapDeltaS(fromS: number, toS: number, circM: number): number {
   return d;
 }
 
+/**
+ * Overflow-safe wrapped circumferential position `floorMod(ts0 * TILE_BASE_M + s, circM)`.
+ * Preserves exact IEEE-754 parity on finite ranges (including 1 AU rings) while staying
+ * finite when `ts0 * TILE_BASE_M` would overflow `float64` (e.g. `ts0 = 1e305`).
+ */
+export function wrapCanopySporesAbsS(pos: Pick<RingPos, 'ts0' | 's'>, circM: number): number {
+  if (!Number.isFinite(circM) || !(circM > 0)) return 0;
+  const ts0 = Number.isFinite(pos.ts0) ? pos.ts0 : 0;
+  const s = Number.isFinite(pos.s) ? pos.s : 0;
+  const raw = ts0 * TILE_BASE_M + s;
+  if (Number.isFinite(raw)) {
+    const wrapped = floorMod(raw, circM);
+    return wrapped === 0 ? 0 : wrapped;
+  }
+  const tileRem = floorMod(TILE_BASE_M, circM);
+  const ts0Rem = floorMod(ts0, circM);
+  const sRem = floorMod(s, circM);
+  const wrapped = floorMod(ts0Rem * tileRem + sRem, circM);
+  return Number.isFinite(wrapped) ? (wrapped === 0 ? 0 : wrapped) : 0;
+}
+
 function isWreckedRing(ring: Readonly<RingSpec>): boolean {
   const rec = ring as Readonly<RingSpec> & {
     readonly condition?: unknown;
     readonly wrecked?: unknown;
   };
-  return rec.condition === 'wrecked' || rec.wrecked === true;
+  return (
+    (typeof rec.condition === 'string' && rec.condition.trim().toLowerCase() === 'wrecked') ||
+    rec.wrecked === true
+  );
 }
 
 export function resolveCanopySporesGeneratorId(ring: Readonly<RingSpec>): string {
@@ -267,11 +284,13 @@ export function resolveCanopySporesGeneratorId(ring: Readonly<RingSpec>): string
     readonly generator?: unknown;
     readonly terrain?: { readonly generator?: unknown };
   };
-  if (typeof rec.generator === 'string' && rec.generator.length > 0) {
-    return rec.generator;
+  if (typeof rec.generator === 'string') {
+    const norm = rec.generator.trim().toLowerCase();
+    if (norm.length > 0) return norm;
   }
-  if (typeof rec.terrain?.generator === 'string' && rec.terrain.generator.length > 0) {
-    return rec.terrain.generator;
+  if (typeof rec.terrain?.generator === 'string') {
+    const norm = rec.terrain.generator.trim().toLowerCase();
+    if (norm.length > 0) return norm;
   }
   return 'ring-v1';
 }
@@ -300,10 +319,13 @@ export function isCanopySporesInOneillWindow(
   driftMarginM = 0,
 ): boolean {
   const pairs = windowBandPairCount(ring);
-  if (pairs <= 0 || !(ring.circumferenceM > 0)) return false;
   const circ = ring.circumferenceM;
+  if (pairs <= 0 || !Number.isFinite(circ) || !(circ > 0) || !Number.isFinite(worldSM)) {
+    return false;
+  }
   const marginM = (CANOPY_SPORES_ONEILL_MARGIN_FRAC / pairs) * circ;
-  const padM = Math.max(0, driftMarginM) + marginM;
+  const safeDrift = Number.isFinite(driftMarginM) && driftMarginM > 0 ? driftMarginM : 0;
+  const padM = safeDrift + marginM;
 
   const sCenter = floorMod(worldSM / circ, 1);
   if (isOneillWindowStrip(ring, sCenter)) return true;
@@ -556,7 +578,7 @@ function packCanopySporesImpl(
   }
 
   const safeTime = Number.isFinite(timeS) ? timeS : 0;
-  const camS = floorMod(absS(view), ring.circumferenceM);
+  const camS = wrapCanopySporesAbsS(view, ring.circumferenceM);
 
   // Evaluate solar elevation: deep night (< -0.18 rad) skips cleanly; dusk (-0.18..+0.12)
   // shifts golden sunlit pollen smoothly into luminous emerald-amber forest spores.

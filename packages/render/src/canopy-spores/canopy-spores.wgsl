@@ -42,17 +42,46 @@ struct VOut {
 
 const CS_TWO_PI: f32 = 6.28318530718;
 
+// Metal-3-fast-math-safe ordered-comparison HDR cap preserving pollen/spore hue.
+fn clampCanopySporesHdr(rgb: vec3<f32>, maxHdr: f32) -> vec3<f32> {
+  let cap = select(0.38, maxHdr, maxHdr > 0.0 && maxHdr <= 2.0);
+  let r = select(0.0, select(cap, rgb.r, rgb.r <= 1e20), rgb.r > 0.0);
+  let g = select(0.0, select(cap, rgb.g, rgb.g <= 1e20), rgb.g > 0.0);
+  let b = select(0.0, select(cap, rgb.b, rgb.b <= 1e20), rgb.b > 0.0);
+  let clean = vec3<f32>(r, g, b);
+  let peak = max(clean.r, max(clean.g, clean.b));
+  if (peak > cap) {
+    return clean * (cap / peak);
+  }
+  return clean;
+}
+
 @vertex
 fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOut {
+  var out: VOut;
+  out.pos = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+  out.uv = csvec2(csf16(0.0), csf16(0.0));
+  out.moteData = csvec4(csf16(0.0), csf16(0.0), csf16(0.0), csf16(0.0));
+
+  let glowGain = cs.camUpAndGain.w;
   let inst = spores[iid];
   let ds0 = inst.posAndRadius.x;
   let du0 = inst.posAndRadius.y;
   let baseH = inst.posAndRadius.z;
   let radiusM = inst.posAndRadius.w;
+  if (
+    !(glowGain > 0.0005) ||
+    !(glowGain <= 4.0) ||
+    !(radiusM > 0.0) ||
+    !(radiusM <= 1e6)
+  ) {
+    return out;
+  }
+
   let driftAmp = inst.sporeInfo.x;
   let phase = inst.sporeInfo.y;
   let driftHz = inst.sporeInfo.z;
-  let speciesMix = inst.sporeInfo.w;
+  let speciesMix = clamp(inst.sporeInfo.w, 0.0, 1.0);
 
   // Centered quad corners in [-1, 1] x [-1, 1]
   var sx: f32 = -1.0;
@@ -71,10 +100,14 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
   let duM = du0 + driftAmp * 0.85 * cos(omega * 0.77 - phase * 1.3);
   let hM = baseH + driftAmp * 0.65 * sin(omega * 0.53 + phase * 0.7);
 
-  let distHoriz = sqrt(dsM * dsM + duM * duM);
-  let rangeFade = 1.0 - smoothstep(cs.sporeParams.y * 0.55, cs.sporeParams.y, distHoriz);
+  let maxRange = max(cs.sporeParams.y, 1.0);
+  let distHoriz = sqrt(max(0.0, dsM * dsM + duM * duM));
+  let rangeFade = 1.0 - smoothstep(maxRange * 0.55, maxRange, distHoriz);
   let nearFade = smoothstep(1.5, 5.5, distHoriz);
   let visFade = rangeFade * nearFade;
+  if (!(visFade > 0.002) || !(visFade <= 1.0)) {
+    return out;
+  }
 
   // Soft breathing shimmer (calm <= 0.22 Hz, frozen under reducedMotion).
   let shimmer = 0.78 + 0.22 * sin(omega * 0.9 + phase * 2.1);
@@ -90,19 +123,21 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
   // Subtle distance-scaled bokeh radius so sunlit pollen motes stay visible across the glade.
   let viewScale = 1.0 + smoothstep(20.0, 220.0, distHoriz) * 1.8;
   let rQuad = radiusM * viewScale;
+  if (!(rQuad > 0.0) || !(rQuad <= 1e6)) {
+    return out;
+  }
   let right = vec3<f32>(cs.camRightAndTime.x, cs.camRightAndTime.y, 0.0);
   let up = cs.camUpAndGain.xyz;
 
   let worldPos = centerPos + right * (sx * rQuad) + up * (sy * rQuad);
 
-  var out: VOut;
   out.pos = frame.viewProj * vec4<f32>(worldPos, 1.0);
   out.uv = csvec2(csf16(sx), csf16(sy));
   out.moteData = csvec4(
-    csf16(visFade * shimmer),
+    csf16(clamp(visFade * shimmer, 0.0, 2.0)),
     csf16(speciesMix),
-    csf16(cs.sporeParams.z),
-    csf16(cs.camUpAndGain.w),
+    csf16(clamp(cs.sporeParams.z, 0.0, 1.0)),
+    csf16(glowGain),
   );
   return out;
 }
@@ -140,8 +175,8 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let duskCol = mix(duskEmerald, duskAmber, csf16(speciesMix));
 
   let baseCol = mix(dayCol, duskCol, csf16(duskBlend));
-  let rawRgb = baseCol * csf16(profile * visShimmer * glowGain * 0.44);
-  let capped = min(rawRgb, csvec3(csf16(cs.sporeParams.x)));
+  let rawRgb = vec3<f32>(baseCol) * (profile * visShimmer * glowGain * 0.44);
+  let capped = clampCanopySporesHdr(rawRgb, cs.sporeParams.x);
 
-  return vec4<f32>(vec3<f32>(capped), 0.0);
+  return vec4<f32>(capped, 0.0);
 }

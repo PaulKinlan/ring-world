@@ -27,6 +27,7 @@ import {
   createCanopySporesScratch,
   isCanopySporesInOneillWindow,
   packCanopySporesInto,
+  wrapCanopySporesAbsS,
 } from './placement.ts';
 
 function makeRing(generator: string, overrides: Partial<RingSpec> = {}): RingSpec {
@@ -198,8 +199,10 @@ describe('canopy-spores pass & placement', () => {
     expect(f32).not.toContain('enable f16;');
     expect(buildCanopySporesShaderWgsl(true)).toBe(f16);
     expect(f32).toContain('cylinderCamRelPos(');
+    expect(f32).toContain('clampCanopySporesHdr(');
     expect(f32).not.toMatch(/\bpow\s*\(/);
     expect(f32).not.toMatch(/\b(dpdx|dpdy|fwidth)\s*\(/);
+    expect(f32).not.toMatch(/\bdiscard\s*;/);
   });
 
   it('classifies woodland/lush/barren generators and strictly excludes O’Neill Option B glass window strips (even 6 & odd 3 bands)', () => {
@@ -359,12 +362,12 @@ describe('canopy-spores pass & placement', () => {
     );
     expect(pass.lastCacheHit).toBe(true);
     expect(pass.lastProbes).toBe(0);
+    // Steady-state reducedMotion frame deduplicates both uniform and instance uploads to exact 0 B!
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(gpu.writes.length).toBe(2);
     const u0 = gpu.writes[0];
-    const u1 = gpu.writes[2];
     expect(u0).toBeDefined();
-    expect(u1).toBeDefined();
-    if (!u0 || !u1) return;
-    expect(new Uint8Array(u0.data.buffer)).toEqual(new Uint8Array(u1.data.buffer));
+    if (!u0) return;
     expect(u0.data[2]).toBe(0); // animTimeS === 0
     expect(u0.data[3]).toBe(0); // motionScale === 0
     expect(u0.data[8]).toBeCloseTo(CANOPY_SPORES_MAX_HDR_CAP, 5);
@@ -385,6 +388,128 @@ describe('canopy-spores pass & placement', () => {
     expect(pass.lastDuskBlend).toBeCloseTo(1, 4);
     expect(pass.lastCoalesced).toBe(false);
     expect(pass.lastSporeCount).toBeLessThanOrEqual(CANOPY_SPORES_MAX_LOW);
+
+    pass.destroy();
+  });
+
+  it('handles extreme ts0 overflow, trimmed mixed-case generators/wrecked, f16->f32 compile fallback, and coalesced encode without standalone views', async () => {
+    const ring = makeRing('  Cloud-Forest-V1  ');
+    expect(classifyCanopySporesBiome(ring)).toBe('lush-rich');
+    expect(classifyCanopySporesBiome(makeRing('  DESERT-DUNES-V1 '))).toBe('barren-skip');
+
+    // Extreme ts0 = 1e305 stays finite and wrapped in [0, circ).
+    const wrapped = wrapCanopySporesAbsS({ ts0: 1e305, s: 123.5 }, ring.circumferenceM);
+    expect(Number.isFinite(wrapped)).toBe(true);
+    expect(wrapped).toBeGreaterThanOrEqual(0);
+    expect(wrapped).toBeLessThan(ring.circumferenceM);
+
+    const scratch = createCanopySporesScratch();
+    const extremeRes = packCanopySporesInto(
+      ring,
+      makeView({ ts0: 1e305, s: 123.5 }),
+      10,
+      1280,
+      720,
+      true,
+      true,
+      true,
+      woodlandSampler,
+      { sunElevRad: 0.4 },
+      scratch,
+    );
+    expect(extremeRes.active).toBe(true);
+    expect(extremeRes.sporeCount).toBeGreaterThan(0);
+
+    // Trimmed mixed-case wrecked condition skips cleanly.
+    const wreckedUpper = { ...ring, condition: ' WRECKED ' } as unknown as RingSpec;
+    const wreckedRes = packCanopySporesInto(
+      wreckedUpper,
+      makeView(),
+      10,
+      1280,
+      720,
+      true,
+      false,
+      true,
+      woodlandSampler,
+      { sunElevRad: 0.4 },
+      scratch,
+    );
+    expect(wreckedRes.reason).toBe('wrecked');
+
+    // shader-f16 compilation failure falls back cleanly to f32 pipeline.
+    let compileAttempts = 0;
+    const writeCalls: number[] = [];
+    const fallbackDevice = {
+      features: { has: (feat: string) => feat === 'shader-f16' },
+      createShaderModule: ({ code }: { code: string }) => ({ code }),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createRenderPipelineAsync: async (desc: { vertex: { module: { code: string } } }) => {
+        compileAttempts++;
+        if (desc.vertex.module.code.includes('enable f16;')) {
+          throw new Error('simulated f16 compile rejection');
+        }
+        return { label: 'f32-fallback' };
+      },
+      createBuffer: () => ({ destroy: () => {} }),
+      createBindGroup: () => ({}),
+      queue: {
+        writeBuffer: (_b: unknown, _o: number, _s: unknown, _bo: number, len: number) => {
+          writeCalls.push(len);
+        },
+      },
+    } as unknown as GPUDevice;
+
+    const pass = createCanopySporesPass({ heightSampler: woodlandSampler, reducedMotion: true });
+    await pass.init(fallbackDevice, ring);
+    expect(compileAttempts).toBe(2);
+    expect(pass.usingF16).toBe(false);
+
+    // Coalesced sharedColorPass succeeds without standalone colorView/depthView/encoder and applies 5-arg viewport fallback.
+    pass.setDebugOverride({ sunElevRad: 0.45 });
+    const sharedViewports: Array<readonly number[]> = [];
+    const sharedEnc = {
+      setViewport: (...args: number[]) => sharedViewports.push(args),
+      setScissorRect: () => {},
+      setPipeline: () => {},
+      setBindGroup: () => {},
+      draw: () => {},
+    } as unknown as GPURenderPassEncoder;
+    const coalescedOnlyCtx = {
+      ring,
+      view: { ...makeView(), timeS: 10 },
+      timeS: 10,
+      width: 1280,
+      height: 720,
+      quality: 'high',
+      frameUniforms: {} as GPUBuffer,
+      targets: { internalWidth: Number.NaN, internalHeight: 0 },
+      sharedColorPass: { encoder: sharedEnc, hasDepth: false, hasReadOnlyDepth: true },
+    } as unknown as FrameContext;
+    pass.encode(coalescedOnlyCtx);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastCoalesced).toBe(true);
+    expect(pass.lastUploadedBytes).toBeGreaterThan(0);
+    expect(sharedViewports[0]).toEqual([0, 0, 1280, 720, 0, 1]);
+
+    // Missing beginRenderPass skips cleanly BEFORE writeBuffer.
+    const prevWrites = writeCalls.length;
+    pass.encode({
+      ring,
+      view: { ...makeView(), timeS: 20 },
+      timeS: 20,
+      width: 1280,
+      height: 720,
+      quality: 'high',
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      encoder: {},
+    } as unknown as FrameContext);
+    expect(pass.lastSkipReason).toBe('uninitialized');
+    expect(pass.lastDrawCalls).toBe(0);
+    expect(writeCalls.length).toBe(prevWrites);
 
     pass.destroy();
   });

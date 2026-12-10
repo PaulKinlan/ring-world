@@ -191,6 +191,7 @@ describe('canopy-spores WebGPU browser tests', () => {
     expect(pass.lastProbes).toBe(0);
     view.set({ timeS: 55 }, true);
     const rm1 = await captureFrame(renderer);
+    expect(pass.lastUploadedBytes).toBe(0);
     expect(maxByteDiff(rm0.rgba, rm1.rgba)).toBe(0);
     pass.setReducedMotion(false);
 
