@@ -15,6 +15,15 @@ import { Renderer } from '../frame/renderer.ts';
 import { startRenderWorker } from '../worker.ts';
 import createCraftPass, { CraftPass } from './pass.ts';
 
+vi.mock('../frame/passes.ts', async () => {
+  const filter = await import('../frame/pass-filter.ts');
+  const craftPass = await import('./pass.ts');
+  return {
+    ...filter,
+    discoverPasses: () => [{ id: 'craft', module: craftPass }],
+  };
+});
+
 function stubWebGpuGlobals(): void {
   vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
   vi.stubGlobal('GPUBufferUsage', {
@@ -226,9 +235,6 @@ describe('Renderer.setCraftState & worker craft wiring (#331)', () => {
   });
 
   it('coalesces pre-ready setCraftState in worker early queue and applies live worker updates', async () => {
-    // Pre-warm dynamic pass discovery before asserting worker startup latency so cold
-    // 161-pass module transformation under heavy CPU load cannot starve `vi.waitFor`.
-    await import('../frame/passes.ts');
     let releasePipeline!: () => void;
     const delayPipelineResolve = new Promise<void>((r) => {
       releasePipeline = r;
@@ -331,7 +337,7 @@ describe('Renderer.setCraftState & worker craft wiring (#331)', () => {
       obsCh.port1.close();
       obsCh.port2.close();
     }
-  }, 30_000);
+  });
 
   it('forwards setCraftLookaheadState with enabled=true only when ?flags=craft is active (#1101)', async () => {
     const runWithFlags = async (flags: Set<string>): Promise<boolean[]> => {
