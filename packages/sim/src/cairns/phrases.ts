@@ -101,17 +101,21 @@ const SUBJECT_INDEX = new Map<string, number>(CAIRN_SUBJECTS.map((v, i) => [v, i
 const DISTANCE_INDEX = new Map<string, number>(CAIRN_DISTANCES.map((v, i) => [v, i]));
 const GLYPH_INDEX = new Map<string, number>(CAIRN_GLYPHS.map((v, i) => [v, i]));
 
-/** Strict closed-vocabulary check (immune to prototype-pollution keys and arbitrary strings). */
+/** Strict closed-vocabulary check (immune to prototype-pollution keys, arrays, and inherited fields). */
 export function isValidCairnPhrase(raw: unknown): raw is CairnPhrase {
-  if (typeof raw !== 'object' || raw === null) return false;
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return false;
   const p = raw as Record<string, unknown>;
   return (
+    Object.hasOwn(p, 'direction') &&
     typeof p.direction === 'string' &&
     DIRECTION_INDEX.has(p.direction) &&
+    Object.hasOwn(p, 'subject') &&
     typeof p.subject === 'string' &&
     SUBJECT_INDEX.has(p.subject) &&
+    Object.hasOwn(p, 'distance') &&
     typeof p.distance === 'string' &&
     DISTANCE_INDEX.has(p.distance) &&
+    Object.hasOwn(p, 'glyph') &&
     typeof p.glyph === 'string' &&
     GLYPH_INDEX.has(p.glyph)
   );
@@ -119,11 +123,15 @@ export function isValidCairnPhrase(raw: unknown): raw is CairnPhrase {
 
 /** Deterministic readable Tier 1 phrase string rendered strictly from closed vocabulary IDs. */
 export function formatCairnPhrase(phrase: Readonly<CairnPhrase>): string {
-  return `${DIRECTION_LABELS[phrase.direction]} · ${SUBJECT_LABELS[phrase.subject]} · ${DISTANCE_LABELS[phrase.distance]} · [${GLYPH_LABELS[phrase.glyph]}]`;
+  const safe = isValidCairnPhrase(phrase) ? phrase : DEFAULT_CAIRN_PHRASE;
+  return `${DIRECTION_LABELS[safe.direction]} · ${SUBJECT_LABELS[safe.subject]} · ${DISTANCE_LABELS[safe.distance]} · [${GLYPH_LABELS[safe.glyph]}]`;
 }
 
 /** Encodes a validated `CairnPhrase` into a compact 4-character URL-safe base-36 token. */
 export function encodeCairnPhraseCode(phrase: Readonly<CairnPhrase>): string {
+  if (!isValidCairnPhrase(phrase)) {
+    throw new RangeError('invalid CairnPhrase');
+  }
   const d = DIRECTION_INDEX.get(phrase.direction);
   const s = SUBJECT_INDEX.get(phrase.subject);
   const dist = DISTANCE_INDEX.get(phrase.distance);

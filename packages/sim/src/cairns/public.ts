@@ -10,6 +10,15 @@ export {
   validateCairnPlacement,
 } from './log.ts';
 export {
+  CAIRN_OPTION_B_WINDOW_MARGIN,
+  isCairnPosOnOptionBWindow,
+  normaliseCairnPosSafe,
+  resolveCairnOptionBBandPairs,
+  snapCairnPosToLandStripInto,
+  wrapCairnAbsS,
+  wrapCairnPosInto,
+} from './option-b.ts';
+export {
   CAIRN_DIRECTIONS,
   CAIRN_DISTANCES,
   CAIRN_GLYPHS,

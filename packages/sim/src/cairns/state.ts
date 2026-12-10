@@ -8,6 +8,7 @@ import type { World } from '../core/types.ts';
 import { isFullRingSpec } from '../player/system.ts';
 import { activeWater, sharedRingContext } from '../water/state.ts';
 import { RingCairnLog, validateCairnPlacement } from './log.ts';
+import { normaliseCairnPosSafe, wrapCairnPosInto } from './option-b.ts';
 import {
   CAIRN_AUTO_RECHARGE_MIN_AGE_S,
   CAIRN_RECHARGE_RADIUS_M,
@@ -29,12 +30,18 @@ interface CairnsRuntime {
   lastBeaconTick: number;
 }
 
+const MAX_SPAWN_ANCHOR_COORD = 1e15;
+const stepOriginScratch: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+
 const EMPTY_FEATURES = [] as const;
 const WORLDGEN_SOURCE: FeatureSource = {
   featuresNear(spec, pos, radiusM) {
-    return isFullRingSpec(spec)
-      ? featuresNear(sharedRingContext(spec), pos, radiusM)
-      : EMPTY_FEATURES;
+    if (!isFullRingSpec(spec)) return EMPTY_FEATURES;
+    try {
+      return featuresNear(sharedRingContext(spec), pos, radiusM);
+    } catch {
+      return EMPTY_FEATURES;
+    }
   },
 };
 
@@ -82,14 +89,25 @@ export function setWorldCairnsFeatureSource(world: World, source: FeatureSource 
 export function setWorldCairnSpawnAnchor(world: World, pos: RingPos | null): void {
   const rt = getOrCreateRuntime(world);
   if (world.ring) activeLog(rt, world.ring);
-  rt.spawnAnchor =
+  if (
     pos &&
     Number.isFinite(pos.ts0) &&
+    Math.abs(pos.ts0) <= MAX_SPAWN_ANCHOR_COORD &&
     Number.isFinite(pos.s) &&
+    Math.abs(pos.s) <= MAX_SPAWN_ANCHOR_COORD &&
     Number.isFinite(pos.u) &&
-    Number.isFinite(pos.h)
-      ? { ts0: pos.ts0, s: pos.s, u: pos.u, h: pos.h }
-      : null;
+    Math.abs(pos.u) <= MAX_SPAWN_ANCHOR_COORD &&
+    Number.isFinite(pos.h) &&
+    Math.abs(pos.h) <= MAX_SPAWN_ANCHOR_COORD
+  ) {
+    const C = world.ring?.circumferenceM;
+    rt.spawnAnchor =
+      typeof C === 'number' && Number.isFinite(C) && C > 0
+        ? normaliseCairnPosSafe(pos, C)
+        : { ts0: pos.ts0, s: pos.s, u: pos.u, h: pos.h };
+  } else {
+    rt.spawnAnchor = null;
+  }
 }
 
 /** Returns the active ring's `RingCairnLog`, or `null` when disabled or no ring is loaded. */
@@ -105,6 +123,11 @@ export function placeWorldCairn(world: World, req: PlaceCairnRequest): PlaceCair
   }
   if (!world.ring) {
     return { ok: false, reason: 'no-ring', cairn: null, op: null };
+  }
+  if (!req || typeof req !== 'object') {
+    obs.count('cairns.rejected', 1);
+    obs.event('cairns.rejected', { reason: 'invalid-kind', kind: 'unknown' });
+    return { ok: false, reason: 'invalid-kind', cairn: null, op: null };
   }
   const rt = getOrCreateRuntime(world);
   const log = activeLog(rt, world.ring);
@@ -132,8 +155,10 @@ export function placeWorldCairn(world: World, req: PlaceCairnRequest): PlaceCair
     world.ring.circumferenceM,
     req.author,
   );
-  if (req.kind === 'beacon') rt.lastBeaconTick = world.tick;
-  else rt.lastTrailTick = world.tick;
+  if (Number.isFinite(world.tick)) {
+    if (req.kind === 'beacon') rt.lastBeaconTick = world.tick;
+    else rt.lastTrailTick = world.tick;
+  }
   return { ok: true, cairn, op };
 }
 
@@ -176,7 +201,7 @@ export function importWorldCairnSnapshot(world: World, snapshot: unknown): boole
   if (!world.ring) return false;
   const log = getWorldCairnLog(world);
   if (!log) return false;
-  return log.importSnapshot(snapshot, world.ring.circumferenceM);
+  return log.importSnapshot(snapshot, world.ring.circumferenceM, world.ring);
 }
 
 const RECHARGE_RADIUS_SQ = CAIRN_RECHARGE_RADIUS_M * CAIRN_RECHARGE_RADIUS_M;
@@ -219,11 +244,13 @@ export function stepCairns(world: World): void {
     return;
   }
 
+  const wrappedOrigin = wrapCairnPosInto(pos, C, stepOriginScratch);
   for (const rec of rt.log.valuesUnsafe()) {
     if (simTimeS - rec.lastVisitedSimS < CAIRN_AUTO_RECHARGE_MIN_AGE_S) continue;
-    const ds = deltaPosS(pos, rec.pos, C);
-    const du = rec.pos.u - pos.u;
-    const dh = rec.pos.h - pos.h;
+    const ds = deltaPosS(wrappedOrigin, rec.pos, C);
+    if (!Number.isFinite(ds)) continue;
+    const du = rec.pos.u - wrappedOrigin.u;
+    const dh = rec.pos.h - wrappedOrigin.h;
     if (ds * ds + du * du + dh * dh <= RECHARGE_RADIUS_SQ) {
       rt.log.applyRecharge(rec.id, simTimeS);
     }
