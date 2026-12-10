@@ -18,6 +18,12 @@ import {
 import { createLightSample, lightAtInto } from '@arcward/light';
 import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightAt } from '../terrain/synthetic.ts';
+import {
+  CANOPY_SPORES_F64_STRIDE,
+  CANOPY_SPORES_MAX_WASM_CELLS,
+  type CanopySporesWasmKernel,
+  getCanopySporesWasmKernel,
+} from './wasm/index.ts';
 
 /** Feature flag enabling woodland golden pollen & dusk forest spores (`?flags=canopy-spores`). */
 export const CANOPY_SPORES_FLAG = 'canopy-spores';
@@ -321,6 +327,135 @@ function probeHeight(
   return sampler(ring, ts0, sOffsetM, worldU);
 }
 
+interface SporeWasmBacking {
+  flatSpores: Float64Array | null;
+  hasSnapshot: boolean;
+  residentKernel: CanopySporesWasmKernel | null;
+  sporesDirty: boolean;
+}
+
+const sporeBackings = new WeakMap<CanopySporesScratch, SporeWasmBacking>();
+let activeSporeOwner: CanopySporesScratch | null = null;
+let activeSporeKernel: CanopySporesWasmKernel | null = null;
+
+function getSporeBacking(scratch: CanopySporesScratch): SporeWasmBacking {
+  let b = sporeBackings.get(scratch);
+  if (b === undefined) {
+    b = { flatSpores: null, hasSnapshot: false, residentKernel: null, sporesDirty: false };
+    sporeBackings.set(scratch, b);
+  }
+  return b;
+}
+
+function snapshotSporeBacking(
+  scratch: CanopySporesScratch,
+  b: SporeWasmBacking,
+  k: CanopySporesWasmKernel,
+): void {
+  if (b.hasSnapshot || scratch.sporeCount <= 0) {
+    b.hasSnapshot = true;
+    return;
+  }
+  const len = scratch.sporeCount * CANOPY_SPORES_F64_STRIDE;
+  if (b.flatSpores === null || b.flatSpores.length < len) {
+    b.flatSpores = new Float64Array(CANOPY_SPORES_MAX_WASM_CELLS * CANOPY_SPORES_F64_STRIDE);
+  }
+  b.flatSpores.set(k.sporesF64.subarray(0, len));
+  b.hasSnapshot = true;
+}
+
+function syncSporesObjectsFromFlat(scratch: CanopySporesScratch, src: Float64Array): void {
+  const count = scratch.sporeCount;
+  for (let i = 0; i < count; i++) {
+    const sp = scratch.spores[i];
+    if (!sp) break;
+    const off = i * CANOPY_SPORES_F64_STRIDE;
+    sp.worldS = src[off + 0] as number;
+    sp.worldU = src[off + 1] as number;
+    sp.baseH = src[off + 2] as number;
+    sp.radiusM = src[off + 3] as number;
+    sp.driftAmpM = src[off + 4] as number;
+    sp.phase = src[off + 5] as number;
+    sp.driftHz = src[off + 6] as number;
+    sp.speciesMix = src[off + 7] as number;
+  }
+}
+
+function ensureSporeResidentInWasm(
+  k: CanopySporesWasmKernel,
+  scratch: CanopySporesScratch,
+  b: SporeWasmBacking,
+): boolean {
+  if (scratch.sporeCount > CANOPY_SPORES_MAX_WASM_CELLS) return false;
+  if (activeSporeOwner === scratch && activeSporeKernel === k) return true;
+  if (activeSporeOwner !== null && activeSporeOwner !== scratch && activeSporeKernel === k) {
+    snapshotSporeBacking(activeSporeOwner, getSporeBacking(activeSporeOwner), k);
+  }
+  const count = scratch.sporeCount;
+  if (count > 0) {
+    const len = count * CANOPY_SPORES_F64_STRIDE;
+    if (b.hasSnapshot && b.flatSpores !== null) {
+      k.sporesF64.set(b.flatSpores.subarray(0, len));
+    } else if (b.residentKernel !== null) {
+      snapshotSporeBacking(scratch, b, b.residentKernel);
+      if (b.flatSpores !== null) {
+        k.sporesF64.set(b.flatSpores.subarray(0, len));
+      }
+    } else if (!b.sporesDirty) {
+      const dst = k.sporesF64;
+      for (let i = 0; i < count; i++) {
+        const sp = scratch.spores[i];
+        if (!sp) break;
+        const off = i * CANOPY_SPORES_F64_STRIDE;
+        dst[off + 0] = sp.worldS;
+        dst[off + 1] = sp.worldU;
+        dst[off + 2] = sp.baseH;
+        dst[off + 3] = sp.radiusM;
+        dst[off + 4] = sp.driftAmpM;
+        dst[off + 5] = sp.phase;
+        dst[off + 6] = sp.driftHz;
+        dst[off + 7] = sp.speciesMix;
+      }
+    } else {
+      return false;
+    }
+  }
+  b.residentKernel = k;
+  activeSporeOwner = scratch;
+  activeSporeKernel = k;
+  return true;
+}
+
+/** Pure TypeScript reference implementation of `packCanopySporesInto` (fallback & parity testing). */
+export function packCanopySporesIntoTs(
+  ring: Readonly<RingSpec>,
+  view: CanopySporesViewInput,
+  timeS: number,
+  viewportW: number,
+  viewportH: number,
+  activeFlag: boolean,
+  reducedMotion: boolean,
+  qualityHigh: boolean,
+  heightSampler: CanopySporesHeightSampler | null,
+  override: CanopySporesDebugOverride | null,
+  scratch: CanopySporesScratch,
+): CanopySporesPackResult {
+  return packCanopySporesImpl(
+    ring,
+    view,
+    timeS,
+    viewportW,
+    viewportH,
+    activeFlag,
+    reducedMotion,
+    qualityHigh,
+    heightSampler,
+    override,
+    scratch,
+    true,
+  );
+}
+
 /**
  * Packs sunlit woodland golden pollen & dusk forest spore uniforms + visible mote instances
  * into `scratch.uniforms` and `scratch.instances` with zero per-frame heap allocations.
@@ -337,6 +472,36 @@ export function packCanopySporesInto(
   heightSampler: CanopySporesHeightSampler | null,
   override: CanopySporesDebugOverride | null,
   scratch: CanopySporesScratch,
+): CanopySporesPackResult {
+  return packCanopySporesImpl(
+    ring,
+    view,
+    timeS,
+    viewportW,
+    viewportH,
+    activeFlag,
+    reducedMotion,
+    qualityHigh,
+    heightSampler,
+    override,
+    scratch,
+    false,
+  );
+}
+
+function packCanopySporesImpl(
+  ring: Readonly<RingSpec>,
+  view: CanopySporesViewInput,
+  timeS: number,
+  viewportW: number,
+  viewportH: number,
+  activeFlag: boolean,
+  reducedMotion: boolean,
+  qualityHigh: boolean,
+  heightSampler: CanopySporesHeightSampler | null,
+  override: CanopySporesDebugOverride | null,
+  scratch: CanopySporesScratch,
+  forceTs: boolean,
 ): CanopySporesPackResult {
   const res = scratch.result;
   res.active = false;
@@ -472,73 +637,156 @@ export function packCanopySporesInto(
     return res;
   }
 
+  const k = forceTs ? null : getCanopySporesWasmKernel();
+  const useWasm =
+    k !== null &&
+    circ > 0 &&
+    circ <= 1e15 &&
+    cap <= CANOPY_SPORES_MAX_WASM_CELLS &&
+    CONCENTRIC_OFFSETS.length <= CANOPY_SPORES_MAX_WASM_CELLS;
+
   if (canReuseCache) {
     res.cacheHit = true;
   } else {
-    let count = 0;
     const perCellMax = biomeMode === 'lush-rich' ? 3 : 2;
     const selectChance = biomeMode === 'lush-rich' ? 0.68 : 0.48;
     const mutableRing = ring as RingSpec;
 
-    for (let i = 0; i < CONCENTRIC_OFFSETS.length && count < cap; i++) {
-      const off = CONCENTRIC_OFFSETS[i];
-      if (!off) continue;
-      const gS = floorMod(cellS + off.ds, totalCellsS);
-      const gU = cellU + off.du;
-
-      const uCenter = (gU + 0.5) * CANOPY_SPORES_CELL_M;
-      if (Math.abs(uCenter) > halfW) continue;
-
-      const h0 = hash2u(gS, gU, seedLow);
-      if (h0 > selectChance) continue;
-
-      const cellWorldS = floorMod((gS + 0.5) * CANOPY_SPORES_CELL_M, circ);
-      const driftPadM = 20;
-
-      // Strict pre-probe O'Neill Option B glass window-strip exclusion (even 6 & odd 3 bands, 1.5% margin).
-      if (bands > 0 && isCanopySporesInOneillWindow(ring, cellWorldS, driftPadM)) {
-        continue;
+    if (useWasm && k !== null) {
+      const b = getSporeBacking(scratch);
+      if (activeSporeOwner !== null && activeSporeOwner !== scratch && activeSporeKernel === k) {
+        snapshotSporeBacking(activeSporeOwner, getSporeBacking(activeSporeOwner), k);
       }
-
-      const hC = probeHeight(sampler, mutableRing, cellWorldS, uCenter);
-      probes++;
-      if (
-        !Number.isFinite(hC) ||
-        hC < CANOPY_SPORES_MIN_WOODLAND_H_M ||
-        hC > CANOPY_SPORES_MAX_WOODLAND_H_M
-      ) {
-        continue;
+      if (!k.offsetsLoaded) {
+        const off = k.offsetsI32;
+        for (let i = 0; i < CONCENTRIC_OFFSETS.length; i++) {
+          const cell = CONCENTRIC_OFFSETS[i];
+          if (!cell) continue;
+          off[i * 2] = cell.ds;
+          off[i * 2 + 1] = cell.du;
+        }
+        k.offsetsLoaded = true;
       }
+      const candCount = k.exports.prepCanopyCells(
+        CONCENTRIC_OFFSETS.length,
+        cellS,
+        cellU,
+        totalCellsS,
+        halfW,
+        circ,
+        seedLow,
+        selectChance,
+        perCellMax,
+        bands,
+        TILE_BASE_M,
+      );
+      const { candU, candTs0, candSOff, candH, candMotes } = k;
+      let probedCount = 0;
+      let estSpores = 0;
+      for (let idx = 0; idx < candCount && estSpores < cap; idx++) {
+        const hC = sampler(
+          mutableRing,
+          candTs0[idx] as number,
+          candSOff[idx] as number,
+          candU[idx] as number,
+        );
+        probes++;
+        probedCount++;
+        candH[idx] = hC;
+        if (
+          Number.isFinite(hC) &&
+          hC >= CANOPY_SPORES_MIN_WOODLAND_H_M &&
+          hC <= CANOPY_SPORES_MAX_WOODLAND_H_M
+        ) {
+          estSpores += candMotes[idx] as number;
+        }
+      }
+      const count = k.exports.evalCanopySpores(
+        probedCount,
+        cap,
+        seedLow,
+        perCellMax,
+        halfW,
+        circ,
+        bands,
+      );
+      scratch.sporeCount = count;
+      b.hasSnapshot = false;
+      b.residentKernel = k;
+      b.sporesDirty = true;
+      activeSporeOwner = scratch;
+      activeSporeKernel = k;
+    } else {
+      let count = 0;
+      for (let i = 0; i < CONCENTRIC_OFFSETS.length && count < cap; i++) {
+        const off = CONCENTRIC_OFFSETS[i];
+        if (!off) continue;
+        const gS = floorMod(cellS + off.ds, totalCellsS);
+        const gU = cellU + off.du;
 
-      const nMotes = 1 + Math.floor(hash2u(gS + 13, gU - 27, seedLow ^ 0x9e3779b9) * perCellMax);
-      for (let m = 0; m < nMotes && count < cap; m++) {
-        const jS = (hash2u(gS + m * 31 + 7, gU - m * 17 + 3, seedLow ^ 0x7f4a7c15) - 0.5) * 0.84;
-        const jU = (hash2u(gS - m * 19 + 11, gU + m * 29 + 5, seedLow ^ 0x243f6a88) - 0.5) * 0.84;
-        const worldS = floorMod((gS + 0.5 + jS) * CANOPY_SPORES_CELL_M, circ);
-        const worldU = clamp(uCenter + jU * CANOPY_SPORES_CELL_M, -halfW, halfW);
+        const uCenter = (gU + 0.5) * CANOPY_SPORES_CELL_M;
+        if (Math.abs(uCenter) > halfW) continue;
 
-        if (bands > 0 && isCanopySporesInOneillWindow(ring, worldS, 4)) {
+        const h0 = hash2u(gS, gU, seedLow);
+        if (h0 > selectChance) continue;
+
+        const cellWorldS = floorMod((gS + 0.5) * CANOPY_SPORES_CELL_M, circ);
+        const driftPadM = 20;
+
+        // Strict pre-probe O'Neill Option B glass window-strip exclusion (even 6 & odd 3 bands, 1.5% margin).
+        if (bands > 0 && isCanopySporesInOneillWindow(ring, cellWorldS, driftPadM)) {
           continue;
         }
 
-        const sp = scratch.spores[count];
-        if (!sp) break;
-        const hLift = hash2u(gS + m * 43, gU + m * 61, seedLow ^ 0x85ebca6b);
-        const hSize = hash2u(gS - m * 53, gU - m * 37, seedLow ^ 0xc2b2ae35);
-        sp.worldS = worldS;
-        sp.worldU = worldU;
-        // Hover 0.8..24 m above woodland meadows & forest canopies.
-        sp.baseH = hC + 0.8 + hLift * 23.2;
-        sp.radiusM = 0.28 + hSize * 0.42;
-        sp.driftAmpM = 1.2 + hSize * 2.4;
-        sp.phase = hash2u(gS + m * 79, gU - m * 83, seedLow ^ 0x517cc1b7) * Math.PI * 2;
-        sp.driftHz = 0.08 + hLift * 0.14;
-        sp.speciesMix = hSize;
-        count++;
+        const hC = probeHeight(sampler, mutableRing, cellWorldS, uCenter);
+        probes++;
+        if (
+          !Number.isFinite(hC) ||
+          hC < CANOPY_SPORES_MIN_WOODLAND_H_M ||
+          hC > CANOPY_SPORES_MAX_WOODLAND_H_M
+        ) {
+          continue;
+        }
+
+        const nMotes = 1 + Math.floor(hash2u(gS + 13, gU - 27, seedLow ^ 0x9e3779b9) * perCellMax);
+        for (let m = 0; m < nMotes && count < cap; m++) {
+          const jS = (hash2u(gS + m * 31 + 7, gU - m * 17 + 3, seedLow ^ 0x7f4a7c15) - 0.5) * 0.84;
+          const jU = (hash2u(gS - m * 19 + 11, gU + m * 29 + 5, seedLow ^ 0x243f6a88) - 0.5) * 0.84;
+          const worldS = floorMod((gS + 0.5 + jS) * CANOPY_SPORES_CELL_M, circ);
+          const worldU = clamp(uCenter + jU * CANOPY_SPORES_CELL_M, -halfW, halfW);
+
+          if (bands > 0 && isCanopySporesInOneillWindow(ring, worldS, 4)) {
+            continue;
+          }
+
+          const sp = scratch.spores[count];
+          if (!sp) break;
+          const hLift = hash2u(gS + m * 43, gU + m * 61, seedLow ^ 0x85ebca6b);
+          const hSize = hash2u(gS - m * 53, gU - m * 37, seedLow ^ 0xc2b2ae35);
+          sp.worldS = worldS;
+          sp.worldU = worldU;
+          // Hover 0.8..24 m above woodland meadows & forest canopies.
+          sp.baseH = hC + 0.8 + hLift * 23.2;
+          sp.radiusM = 0.28 + hSize * 0.42;
+          sp.driftAmpM = 1.2 + hSize * 2.4;
+          sp.phase = hash2u(gS + m * 79, gU - m * 83, seedLow ^ 0x517cc1b7) * Math.PI * 2;
+          sp.driftHz = 0.08 + hLift * 0.14;
+          sp.speciesMix = hSize;
+          count++;
+        }
+      }
+      scratch.sporeCount = count;
+      const b = sporeBackings.get(scratch);
+      if (b !== undefined) {
+        b.hasSnapshot = false;
+        b.residentKernel = null;
+        b.sporesDirty = false;
+      }
+      if (activeSporeOwner === scratch) {
+        activeSporeOwner = null;
       }
     }
 
-    scratch.sporeCount = count;
     scratch.cachedRingSeed = ring.seed ?? 0n;
     scratch.cachedRingCirc = circ;
     scratch.cachedRingWidth = ring.widthM;
@@ -614,6 +862,38 @@ export function packCanopySporesInto(
 
   const inst = scratch.instances;
   const count = scratch.sporeCount;
+
+  if (useWasm && k !== null) {
+    const b = getSporeBacking(scratch);
+    if (ensureSporeResidentInWasm(k, scratch, b)) {
+      k.exports.packCanopySpores(count, camS, view.u, circ);
+      inst.set(
+        count < k.outSlices.length
+          ? (k.outSlices[count] as Float32Array)
+          : k.outF32.subarray(0, count * CANOPY_SPORES_F64_STRIDE),
+      );
+      res.active = true;
+      res.reason = 'active';
+      res.sporeCount = count;
+      return res;
+    }
+  }
+
+  const bFallback = sporeBackings.get(scratch);
+  if (bFallback?.sporesDirty) {
+    if (activeSporeOwner === scratch && activeSporeKernel !== null && !bFallback.hasSnapshot) {
+      syncSporesObjectsFromFlat(scratch, activeSporeKernel.sporesF64);
+    } else if (bFallback.hasSnapshot && bFallback.flatSpores !== null) {
+      syncSporesObjectsFromFlat(scratch, bFallback.flatSpores);
+    } else if (bFallback.residentKernel !== null) {
+      snapshotSporeBacking(scratch, bFallback, bFallback.residentKernel);
+      if (bFallback.flatSpores !== null) {
+        syncSporesObjectsFromFlat(scratch, bFallback.flatSpores);
+      }
+    }
+    bFallback.sporesDirty = false;
+  }
+
   for (let i = 0; i < count; i++) {
     const s = scratch.spores[i];
     if (!s) continue;

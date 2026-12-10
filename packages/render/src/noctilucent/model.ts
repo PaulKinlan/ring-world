@@ -2,6 +2,7 @@
 // (`?flags=noctilucent`, order 266). Zero GPU API dependencies; zero per-frame heap allocations.
 import { absS, type RingSpec } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
+import { isCappedCylinder, windowBandPairCount } from '../sky/oneill.ts';
 import { SKY_PASS_ORDER } from '../sky/pass.ts';
 
 export const NOCTILUCENT_FLAG = 'noctilucent';
@@ -164,11 +165,10 @@ export function packNoctilucentUniformsInto(
   const uy = -sp * sy;
   const uz = cp;
 
-  // Closed O'Neill cylinders: skip enclosed Option A (no numeric bands >= 2 or artificial light)
-  // and solid end-cap / downward views; active on Option B windowed cylinders (`bands >= 2`).
-  if (ring.ends === 'caps') {
-    const hasWindowBands =
-      typeof ring.bands === 'number' && Number.isFinite(ring.bands) && ring.bands >= 2;
+  // Closed O'Neill cylinders: skip enclosed Option A (bands <= 1 or artificial light)
+  // and solid end-cap / downward views; active on Option B windowed cylinders (even 6 / odd 3 -> 3L+3W).
+  if (isCappedCylinder(ring)) {
+    const hasWindowBands = windowBandPairCount(ring) > 0;
     if (!hasWindowBands || ring.light?.kind === 'artificial' || Math.abs(fy) > 0.72 || fz < -0.15) {
       resultOut.reason = 'cylinder-enclosed';
       return resultOut;

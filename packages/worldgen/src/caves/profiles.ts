@@ -1,9 +1,10 @@
 // M3-D generator-aware cave & Builders' Undercroft profiles and O'Neill Option B glass-window
 // exclusion (`packages/worldgen/src/caves/profiles.ts`). Pure exact arithmetic only.
-import { floorMod, type RingSpec } from '@arcward/core';
+import { floorMod, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import type { CaveTheme } from './types.ts';
 
-const ONEILL_WINDOW_MARGIN_FRAC = 0.015;
+/** Default normalized circumferential safety margin around Option B mullion seams (`1.5%`). */
+export const ONEILL_CAVE_WINDOW_MARGIN_FRAC = 0.015;
 
 /** Generator-specific cave density, starwell scale, and geological theme profile. */
 export interface GeneratorCaveProfile {
@@ -177,6 +178,26 @@ const GENERATOR_CAVE_PROFILES: Readonly<Record<string, GeneratorCaveProfile>> = 
     verticalStretchScale: 0.78,
     flavor: 'Alluvial Seepage Tunnels & Flooded Delta Channels',
   },
+  'mangrove-deltas-v1': {
+    generatorId: 'mangrove-deltas-v1',
+    themeOverride: 'root-hall',
+    tunnelScale: 0.96,
+    cavernScale: 0.9,
+    sinkholeScale: 1.24,
+    starwellRadiusScale: 0.94,
+    verticalStretchScale: 0.82,
+    flavor: 'Tidal Mangrove Root-Vaults & Brackish Estuary Grottoes',
+  },
+  'obsidian-steppes-v1': {
+    generatorId: 'obsidian-steppes-v1',
+    themeOverride: 'ember-tube',
+    tunnelScale: 1.18,
+    cavernScale: 1.12,
+    sinkholeScale: 1.06,
+    starwellRadiusScale: 1.04,
+    verticalStretchScale: 1.08,
+    flavor: 'Fractured Obsidian Lava-Tubes & Basalt Rift Caverns',
+  },
   'cloud-forest-v1': {
     generatorId: 'cloud-forest-v1',
     themeOverride: 'root-hall',
@@ -265,15 +286,38 @@ export function resolveGeneratorCaveProfile(generatorId?: string): GeneratorCave
 }
 
 /**
- * Normalizes O'Neill Option B band pairs (`even 6 -> 3 pairs`, `odd 3 -> 3 pairs`; `0` for
- * open rings and Option A cylinders).
+ * Resolves the geological cave & undercroft profile for a `RingSpec`, automatically mapping
+ * closed O'Neill cylinders with omitted `generator` to `'oneill-banded-v1'` (`bands >= 2`) or
+ * `'oneill-habitat-v1'` while keeping open `'ring-v1'` strictly neutral (`1.0` multipliers).
  */
-export function optionBCaveWindowPairCount(spec: RingSpec | undefined): number {
+export function resolveCaveProfileForSpec(
+  spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
+): GeneratorCaveProfile {
+  if (!spec) return NEUTRAL_GENERATOR_PROFILE;
+  const explicit = typeof spec.generator === 'string' ? spec.generator.trim() : '';
+  if (explicit) return resolveGeneratorCaveProfile(explicit);
+  if (spec.ends !== 'caps') return NEUTRAL_GENERATOR_PROFILE;
+  if (typeof spec.bands === 'number' && Number.isFinite(spec.bands) && spec.bands >= 2) {
+    return resolveGeneratorCaveProfile('oneill-banded-v1');
+  }
+  return resolveGeneratorCaveProfile('oneill-habitat-v1');
+}
+
+/**
+ * Normalizes O'Neill Option B band pairs (`even 6 -> 3 pairs`, `odd 3 -> 3 pairs`,
+ * defaulted `oneill-banded-v1` -> `3 pairs`; `0` for open rings and Option A cylinders).
+ */
+export function optionBCaveWindowPairCount(
+  spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
+): number {
   if (spec?.ends !== 'caps') return 0;
-  const rawBands = spec.bands ?? 0;
-  if (!Number.isFinite(rawBands) || rawBands < 2) return 0;
-  const b = Math.floor(rawBands);
-  return b % 2 === 0 ? b / 2 : b;
+  const rawBands = spec.bands;
+  if (typeof rawBands === 'number' && Number.isFinite(rawBands) && rawBands >= 2) {
+    const b = Math.floor(rawBands);
+    return b % 2 === 0 ? b / 2 : b;
+  }
+  if (spec.generator === 'oneill-banded-v1') return 3;
+  return 0;
 }
 
 /**
@@ -281,13 +325,34 @@ export function optionBCaveWindowPairCount(spec: RingSpec | undefined): number {
  * to `1.5%`) sits inside an O'Neill Option B recessed `-8 m` glass window strip.
  */
 export function isOneillOptionBCaveWindow(
-  spec: RingSpec | undefined,
+  spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
   sNorm: number,
-  marginFrac = ONEILL_WINDOW_MARGIN_FRAC,
+  marginFrac = ONEILL_CAVE_WINDOW_MARGIN_FRAC,
 ): boolean {
   const pairs = optionBCaveWindowPairCount(spec);
   if (pairs <= 0 || !Number.isFinite(sNorm)) return false;
-  const m = Number.isFinite(marginFrac) && marginFrac > 0 ? Math.min(0.2, marginFrac) : 0;
   const check = (u: number): boolean => floorMod(floorMod(u, 1) * pairs, 1) >= 0.5;
+  if (!(Number.isFinite(marginFrac) && marginFrac > 0)) {
+    return check(sNorm);
+  }
+  const m = Math.min(0.2, marginFrac);
   return check(sNorm) || check(sNorm - m) || check(sNorm + m);
+}
+
+/**
+ * Multi-tile `(ts0, s)` Option B window-bay check using exact `ts0 * TILE_BASE_M + s` and
+ * `floorMod` wrapping around `spec.circumferenceM`.
+ */
+export function isCavePosInOneillWindow(
+  spec: Pick<RingSpec, 'ends' | 'bands' | 'generator' | 'circumferenceM'> | null | undefined,
+  ts0: number,
+  s: number,
+  marginFrac = ONEILL_CAVE_WINDOW_MARGIN_FRAC,
+): boolean {
+  if (!spec || !Number.isFinite(spec.circumferenceM) || spec.circumferenceM <= 0) return false;
+  if (!Number.isFinite(ts0) || !Number.isFinite(s)) return false;
+  const absS = ts0 * TILE_BASE_M + s;
+  if (!Number.isFinite(absS)) return false;
+  const sNorm = floorMod(absS / spec.circumferenceM, 1);
+  return isOneillOptionBCaveWindow(spec, sNorm, marginFrac);
 }

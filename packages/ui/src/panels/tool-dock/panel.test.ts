@@ -56,11 +56,24 @@ describe('tool-dock pure helpers & a11y CSS', () => {
     expect(filterToolDockItems(items, 'missing')).toHaveLength(0);
   });
 
-  it('includes focus-visible, prefers-reduced-motion, Clean View, and forced-colors CSS rules', () => {
+  it('includes zero-!important focus-visible, prefers-reduced-motion, Clean View, HUD-yield, and complete forced-colors CSS rules', () => {
+    expect(TOOL_DOCK_CSS).not.toContain('!important');
     expect(TOOL_DOCK_CSS).toContain(':focus-visible');
     expect(TOOL_DOCK_CSS).toContain('@media (prefers-reduced-motion: reduce)');
-    expect(TOOL_DOCK_CSS).toContain('@media (forced-colors: active)');
+    expect(TOOL_DOCK_CSS).toContain('html.aw-clean .aw-panel.aw-p-tool-dock');
+    expect(TOOL_DOCK_CSS).toContain('body.aw-clean .aw-panel.aw-p-tool-dock');
+    expect(TOOL_DOCK_CSS).toContain('body:has(.aw-ui.aw-clean) .aw-panel.aw-p-tool-dock');
     expect(TOOL_DOCK_CSS).toContain('.aw-ui.aw-clean .aw-panel.aw-p-tool-dock');
-    expect(TOOL_DOCK_CSS).toContain('forced-color-adjust: auto');
+    expect(TOOL_DOCK_CSS).toContain('calc(100dvh - 328px)');
+    expect(TOOL_DOCK_CSS).toContain('@media (forced-colors: active)');
+    const fcBlock = TOOL_DOCK_CSS.slice(TOOL_DOCK_CSS.indexOf('@media (forced-colors: active)'));
+    expect(fcBlock).toContain('forced-color-adjust: auto');
+    expect(fcBlock).toContain('.aw-ui button.aw-tooldock-open:hover:not(:disabled)');
+    expect(fcBlock).toContain(
+      '.aw-ui button.aw-tooldock-item[data-selected="true"]:hover:not(:disabled)',
+    );
+    expect(fcBlock).toContain('color: GrayText;');
+    expect(fcBlock).toContain('.aw-tooldock-search::placeholder');
+    expect(fcBlock).toContain('outline: 2px solid Highlight;');
   });
 });

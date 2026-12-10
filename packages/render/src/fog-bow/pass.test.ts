@@ -353,6 +353,8 @@ describe('FogBowPass (Node unit & contract tests)', () => {
     ] as const) {
       expect(wgsl).toContain('sceneDepth <= 1e-6');
       expect(wgsl).toContain('distM <= minDistM');
+      expect(wgsl).toContain('override FB_HW_DEPTH: bool = false;');
+      expect(wgsl).not.toContain('atan2(');
       expect(wgsl).not.toContain('pow(');
       expect(wgsl).not.toContain('dpdx(');
       expect(wgsl).not.toContain('dpdy(');

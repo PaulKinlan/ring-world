@@ -8,6 +8,7 @@ import {
   effectiveGravityAt,
   isClosedCylinderPhysics,
 } from '../cylinder-physics/physics.ts';
+import { hypot2, wrapDeltaAngle } from './wasm/runtime.ts';
 
 /** Default sailplane nominal lift-to-drag ratio (matches `DEFAULT_THERMAL_TUNING.gliderNominalLD`). */
 export const DEFAULT_GLIDER_NOMINAL_LD = 10;
@@ -142,13 +143,6 @@ function clamp(v: number, lo: number, hi: number): number {
 
 function safeFinite(v: number, fallback = 0): number {
   return Number.isFinite(v) ? v : fallback;
-}
-
-function wrapDeltaAngle(cur: number, prev: number): number {
-  let d = cur - prev;
-  while (d > Math.PI) d -= 2 * Math.PI;
-  while (d < -Math.PI) d += 2 * Math.PI;
-  return d;
 }
 
 /** Creates a fresh reusable `VariometerState`. */
@@ -311,7 +305,7 @@ export function computeGlideReach(
     Number.isFinite(spec.circumferenceM) && spec.circumferenceM > 0 ? spec.circumferenceM : 1;
   const ds = deltaPosS(query.from, query.target, C);
   const du = safeFinite(query.target.u, 0) - safeFinite(query.from.u, 0);
-  const distanceM = Math.hypot(ds, du);
+  const distanceM = hypot2(ds, du);
 
   const nominalLD = Math.max(
     1,
@@ -419,7 +413,7 @@ export function stepCrossCountrySession(
     prevPosScratch.h = h;
     const ds = deltaPosS(prevPosScratch, pos, circumferenceM);
     const du = u - state.lastU;
-    const stepDist = Math.hypot(ds, du);
+    const stepDist = hypot2(ds, du);
     if (Number.isFinite(stepDist) && stepDist <= MAX_STEP_JUMP_M) {
       state.currentFlightDistanceM += stepDist;
       state.totalDistanceM += stepDist;

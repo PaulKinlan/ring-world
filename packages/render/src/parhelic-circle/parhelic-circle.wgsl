@@ -32,6 +32,8 @@ struct ParhelicCircleUniforms {
 @group(0) @binding(0) var<uniform> pc: ParhelicCircleUniforms;
 @group(0) @binding(1) var depthTex: texture_depth_2d;
 
+override PC_HW_DEPTH: bool = false;
+
 struct VOut {
   @builtin(position) pos: vec4<f32>,
   @location(0) ndc: vec2<f32>,
@@ -58,8 +60,10 @@ fn vs(@builtin(vertex_index) vid: u32) -> VOut {
     x = b.x;
     y = b.w;
   }
+  let depthDims = textureDimensions(depthTex, 0);
+  let depthTexMissing = (depthDims.x | depthDims.y) == 0u;
   var out: VOut;
-  out.pos = vec4<f32>(x, y, 0.0, 1.0);
+  out.pos = vec4<f32>(x, y, select(0.0, 2.0, depthTexMissing), 1.0);
   out.ndc = vec2<f32>(x, y);
   return out;
 }
@@ -86,15 +90,17 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     return vec4<f32>(0.0);
   }
 
-  // Strictly open-sky reversed-Z depth gate: any foreground/terrain geometry (depth > 1e-6) -> 0 bleed.
-  let dims = vec2<i32>(textureDimensions(depthTex, 0));
-  if (dims.x <= 0 || dims.y <= 0) {
-    return vec4<f32>(0.0);
-  }
-  let px = clamp(vec2<i32>(in.pos.xy), vec2<i32>(0), dims - vec2<i32>(1));
-  let sceneDepth = textureLoad(depthTex, px, 0);
-  if (sceneDepth > 1e-6) {
-    return vec4<f32>(0.0);
+  // Strictly open-sky reversed-Z depth gate: hardware Early-Z handles ro-depth when PC_HW_DEPTH is true.
+  if (!PC_HW_DEPTH) {
+    let dims = vec2<i32>(textureDimensions(depthTex, 0));
+    if (dims.x <= 0 || dims.y <= 0) {
+      return vec4<f32>(0.0);
+    }
+    let px = clamp(vec2<i32>(in.pos.xy), vec2<i32>(0), dims - vec2<i32>(1));
+    let sceneDepth = textureLoad(depthTex, px, 0);
+    if (sceneDepth > 1e-6) {
+      return vec4<f32>(0.0);
+    }
   }
 
   // Unit horizontal azimuth cosine relative to sun (zero atan2/acos/pow).

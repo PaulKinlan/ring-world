@@ -43,6 +43,12 @@ import {
   type PlaceChimeRequest,
   type VisibleArtifact,
 } from './types.ts';
+import {
+  type ArtifactSpatialBuffer,
+  createArtifactSpatialBuffer,
+  scanCachedAudibleChimes,
+  scanCachedVisibleArtifacts,
+} from './wasm/runtime.ts';
 
 const MAX_SAFE_RING_COORD = 1e15;
 
@@ -333,6 +339,12 @@ export class RingArtifactLog {
   readonly #ops: ArtifactOp[] = [];
   #nextSeq = 1;
   #dirty = false;
+  #visBuf: ArtifactSpatialBuffer | null = null;
+  readonly #visRecords: ArtifactRecord[] = [];
+  #visDirty = true;
+  #chimeBuf: ArtifactSpatialBuffer | null = null;
+  readonly #chimeRecords: ChimeRecord[] = [];
+  #chimeDirty = true;
 
   constructor(ringKey: RingKey) {
     this.ringKey = ringKey;
@@ -446,6 +458,8 @@ export class RingArtifactLog {
     };
     this.#pushOp(op);
     this.#dirty = true;
+    this.#visDirty = true;
+    this.#chimeDirty = true;
     obs.count('artifacts.place', 1);
     obs.event('artifacts.place', { id, kind: 'bottle', seq });
     return { bottle: cloneBottle(record), op: cloneOp(op) };
@@ -494,6 +508,8 @@ export class RingArtifactLog {
     };
     this.#pushOp(op);
     this.#dirty = true;
+    this.#visDirty = true;
+    this.#chimeDirty = true;
     obs.count('artifacts.place', 1);
     obs.event('artifacts.place', { id, kind: 'chime', seq, scale, material });
     return { chime: cloneChime(record), op: cloneOp(op) };
@@ -528,6 +544,8 @@ export class RingArtifactLog {
     };
     this.#pushOp(op);
     this.#dirty = true;
+    this.#visDirty = true;
+    this.#chimeDirty = true;
     obs.count('artifacts.remove', 1);
     obs.event('artifacts.remove', { id, kind, seq });
     return cloneOp(op);
@@ -559,8 +577,83 @@ export class RingArtifactLog {
         });
       }
     }
-    if (changed) this.#dirty = true;
+    if (changed) {
+      this.#dirty = true;
+      this.#visDirty = true;
+    }
     return settled;
+  }
+
+  #syncVisible(): ArtifactSpatialBuffer {
+    const needed = Math.max(
+      this.#bottles.size + this.#chimes.size,
+      MAX_BOTTLES_PER_RING + MAX_CHIMES_PER_RING,
+    );
+    let buf = this.#visBuf;
+    if (!buf || buf.ts0.length < needed) {
+      buf = createArtifactSpatialBuffer(needed);
+      this.#visBuf = buf;
+      this.#visDirty = true;
+    }
+    if (this.#visDirty) {
+      let i = 0;
+      for (const b of this.#bottles.values()) {
+        if (i >= buf.ts0.length) break;
+        this.#visRecords[i] = b;
+        buf.ts0[i] = b.pos.ts0;
+        buf.s[i] = b.pos.s;
+        buf.u[i] = b.pos.u;
+        buf.h[i] = b.pos.h;
+        buf.createdSimS[i] = b.createdSimS;
+        buf.kind[i] = 0;
+        i++;
+      }
+      for (const c of this.#chimes.values()) {
+        if (i >= buf.ts0.length) break;
+        this.#visRecords[i] = c;
+        buf.ts0[i] = c.pos.ts0;
+        buf.s[i] = c.pos.s;
+        buf.u[i] = c.pos.u;
+        buf.h[i] = c.pos.h;
+        buf.createdSimS[i] = c.createdSimS;
+        buf.kind[i] = 1;
+        i++;
+      }
+      this.#visRecords.length = i;
+      buf.count = i;
+      buf.version++;
+      this.#visDirty = false;
+    }
+    return buf;
+  }
+
+  #syncChimes(): ArtifactSpatialBuffer {
+    const needed = Math.max(this.#chimes.size, MAX_CHIMES_PER_RING);
+    let buf = this.#chimeBuf;
+    if (!buf || buf.ts0.length < needed) {
+      buf = createArtifactSpatialBuffer(needed);
+      this.#chimeBuf = buf;
+      this.#chimeDirty = true;
+    }
+    if (this.#chimeDirty) {
+      let i = 0;
+      for (const c of this.#chimes.values()) {
+        if (i >= buf.ts0.length) break;
+        this.#chimeRecords[i] = c;
+        buf.ts0[i] = c.pos.ts0;
+        buf.s[i] = c.pos.s;
+        buf.u[i] = c.pos.u;
+        buf.h[i] = c.pos.h;
+        buf.createdSimS[i] = c.createdSimS;
+        buf.kind[i] = 1;
+        i++;
+      }
+      this.#chimeRecords.length = i;
+      buf.count = i;
+      buf.version++;
+      this.#chimeDirty = false;
+    }
+    return buf;
   }
 
   /**
@@ -575,6 +668,7 @@ export class RingArtifactLog {
   ): VisibleArtifact[] {
     const C = spec.circumferenceM;
     if (
+      this.count === 0 ||
       !Number.isFinite(C) ||
       C <= 0 ||
       !isFinitePos(origin) ||
@@ -584,23 +678,29 @@ export class RingArtifactLog {
       return [];
     }
     const limit = Math.floor(maxCount);
+    const buf = this.#syncVisible();
+    const scan = scanCachedVisibleArtifacts(
+      buf,
+      origin.ts0,
+      origin.s,
+      origin.u,
+      origin.h,
+      C,
+      simTimeS,
+      BOTTLE_VISIBLE_RANGE_M,
+      CHIME_VISIBLE_RANGE_M,
+      ARTIFACT_WEATHERING_WINDOW_S,
+    );
     const out: VisibleArtifact[] = [];
-
-    const consider = (rec: ArtifactRecord, rangeM: number) => {
-      const ds = deltaPosS(origin, rec.pos, C);
-      const du = rec.pos.u - origin.u;
-      const dh = rec.pos.h - origin.h;
-      const distM = Math.hypot(ds, du, dh);
-      if (!Number.isFinite(distM) || distM > rangeM) return;
+    for (let k = 0; k < scan.count; k++) {
+      const rec = this.#visRecords[scan.indices[k] as number];
+      if (!rec) continue;
       out.push({
         artifact: cloneRecord(rec),
-        distanceM: distM,
-        patina: computeArtifactPatina(rec, simTimeS),
+        distanceM: scan.distancesM[k] as number,
+        patina: scan.patinas[k] as number,
       });
-    };
-
-    for (const b of this.#bottles.values()) consider(b, BOTTLE_VISIBLE_RANGE_M);
-    for (const c of this.#chimes.values()) consider(c, CHIME_VISIBLE_RANGE_M);
+    }
 
     out.sort((a, b) => {
       if (a.distanceM !== b.distanceM) return a.distanceM - b.distanceM;
@@ -626,30 +726,27 @@ export class RingArtifactLog {
     const safeYaw = Number.isFinite(listenerYaw) ? listenerYaw : 0;
     const rx = -Math.sin(safeYaw);
     const ry = Math.cos(safeYaw);
+    const buf = this.#syncChimes();
+    const scan = scanCachedAudibleChimes(
+      buf,
+      listenerPos.ts0,
+      listenerPos.s,
+      listenerPos.u,
+      listenerPos.h,
+      C,
+      rx,
+      ry,
+      CHIME_AUDIBLE_RANGE_M,
+    );
     const out: AudibleChime[] = [];
-
-    for (const c of this.#chimes.values()) {
-      const ds = deltaPosS(listenerPos, c.pos, C);
-      const du = c.pos.u - listenerPos.u;
-      const dh = c.pos.h - listenerPos.h;
-      const distM = Math.hypot(ds, du, dh);
-      if (!Number.isFinite(distM) || distM >= CHIME_AUDIBLE_RANGE_M) continue;
-
-      const t = Math.max(0, 1 - distM / CHIME_AUDIBLE_RANGE_M);
-      const gain = t * t;
-      const horiz = Math.hypot(ds, du);
-      let pan = 0;
-      if (horiz > 1e-6) {
-        const raw = (ds * rx + du * ry) / horiz;
-        pan = Math.max(-1, Math.min(1, Number.isFinite(raw) ? raw : 0));
-        if (Object.is(pan, -0)) pan = 0;
-      }
-
+    for (let k = 0; k < scan.count; k++) {
+      const c = this.#chimeRecords[scan.indices[k] as number];
+      if (!c) continue;
       out.push({
         chime: cloneChime(c),
-        distanceM: distM,
-        gain,
-        pan,
+        distanceM: scan.distancesM[k] as number,
+        gain: scan.gains[k] as number,
+        pan: scan.pans[k] as number,
         seed: computeChimeSeed(c),
       });
     }
@@ -910,6 +1007,8 @@ export class RingArtifactLog {
     for (let i = 0; i < nextOps.length; i++) this.#ops.push(nextOps[i] as ArtifactOp);
     this.#nextSeq = maxSeq + 1;
     this.#dirty = false;
+    this.#visDirty = true;
+    this.#chimeDirty = true;
     return true;
   }
 

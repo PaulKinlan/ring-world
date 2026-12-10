@@ -33,19 +33,167 @@ import type { App, AppRingUpdate } from '../app.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import { type CreateSystemSpaceAudioBridgeOptions, createSystemSpaceAudioBridge } from './audio.ts';
 import {
+  evaluateSystemSpaceJumpSequence,
+  normalizeSystemSpaceOptionBBandPairs,
+  SYSTEM_SPACE_CRAFT_ENVELOPE_EVENT,
+  type SystemSpaceCraftEnvelopeSnapshot,
+  type SystemSpaceJumpSequenceStatus,
+  type SystemSpacePlumePhase,
+  sanitizeSystemSpaceCraftEnvelope,
+} from './jump-sequence.ts';
+import {
   createSystemSpaceSender,
   type SystemSpaceRenderSnapshot,
   type SystemSpaceSender,
 } from './render-bridge.ts';
 import { DiscoveredUniverseStore, type UniverseStorage } from './store.ts';
 
-export { SYSTEM_SPACE_FLAG };
+export { SYSTEM_SPACE_CRAFT_ENVELOPE_EVENT, SYSTEM_SPACE_FLAG };
 
 /** Collision-free hotkey toggling the Universe Star Chart modal (`KeyU` belongs to sky-arch beacons). */
 export const SYSTEM_SPACE_TOGGLE_KEY = 'KeyU';
 export const SYSTEM_SPACE_RENDER_EVENT = 'arcward:system-space-render';
 export const SYSTEM_SPACE_POLL_MS = 100;
 export const SYSTEM_SPACE_STEP_S = 1 / 60;
+export const SYSTEM_SPACE_V3_STYLE_ID = 'aw-system-space-v3-styles';
+
+export const SYSTEM_SPACE_V3_CSS = `
+html.aw-clean .aw-ss-v3-strip,
+body.aw-clean .aw-ss-v3-strip,
+body:has(.aw-ui.aw-clean) .aw-ss-v3-strip {
+  display: none;
+}
+.aw-ss-v3-strip {
+  margin-top: 10px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(125, 211, 252, 0.36);
+  background: rgba(12, 22, 42, 0.94);
+  color: #f0f6fc;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+.aw-ss-v3-strip[hidden] {
+  display: none;
+}
+.aw-ss-v3-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.aw-ss-v3-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(125, 211, 252, 0.55);
+  background: #0c4a6e;
+  color: #e0f2fe;
+  font: 700 11px/1.25 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+}
+.aw-ss-v3-badge[data-state="handoff"],
+.aw-ss-v3-badge[data-state="gate"] {
+  background: #065f46;
+  color: #d1fae5;
+  border-color: rgba(52, 211, 153, 0.72);
+}
+.aw-ss-v3-badge[data-state="warn"] {
+  background: #78350f;
+  color: #fef3c7;
+  border-color: rgba(251, 191, 36, 0.72);
+}
+.aw-ss-v3-meta {
+  font: 600 11px/1.25 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  color: #bae6fd;
+  font-variant-numeric: tabular-nums;
+}
+.aw-ss-v3-detail {
+  font-size: 12px;
+  line-height: 1.35;
+  color: #e2e8f0;
+}
+.aw-ss-v3-detail[data-warn="true"] {
+  color: #fde68a;
+  font-weight: 600;
+}
+@media (forced-colors: active) {
+  .aw-ss-v3-strip,
+  .aw-ss-v3-badge,
+  .aw-ss-v3-badge[data-state="handoff"],
+  .aw-ss-v3-badge[data-state="gate"],
+  .aw-ss-v3-badge[data-state="warn"] {
+    background: Canvas;
+    color: CanvasText;
+    border-color: CanvasText;
+  }
+  .aw-ss-v3-meta,
+  .aw-ss-v3-detail,
+  .aw-ss-v3-detail[data-warn="true"] {
+    color: CanvasText;
+  }
+  .aw-ss-v3-strip button,
+  .aw-ss-v3-strip button:hover:not(:disabled) {
+    background: ButtonFace;
+    color: ButtonText;
+    border-color: ButtonText;
+  }
+  .aw-ss-v3-strip button[aria-pressed="true"],
+  .aw-ss-v3-strip button[aria-pressed="true"]:hover:not(:disabled) {
+    background: Highlight;
+    color: HighlightText;
+    border-color: Highlight;
+  }
+  .aw-ss-v3-strip button:disabled {
+    background: ButtonFace;
+    color: GrayText;
+    border-color: GrayText;
+    opacity: 1;
+  }
+  .aw-ss-v3-strip button:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+}
+`;
+
+const v3StyleRefCounts = new WeakMap<Document, number>();
+
+function acquireV3Styles(doc: Document | undefined): boolean {
+  if (!doc || typeof doc.createElement !== 'function') return false;
+  const target = doc.head ?? doc.documentElement;
+  if (!target || typeof target.appendChild !== 'function') return false;
+  const prev = v3StyleRefCounts.get(doc) ?? 0;
+  v3StyleRefCounts.set(doc, prev + 1);
+  if (
+    prev === 0 &&
+    (typeof doc.getElementById !== 'function' || !doc.getElementById(SYSTEM_SPACE_V3_STYLE_ID))
+  ) {
+    const style = doc.createElement('style');
+    style.id = SYSTEM_SPACE_V3_STYLE_ID;
+    style.textContent = SYSTEM_SPACE_V3_CSS;
+    target.appendChild(style);
+  }
+  return true;
+}
+
+function releaseV3Styles(doc: Document | undefined): void {
+  if (!doc) return;
+  const count = v3StyleRefCounts.get(doc) ?? 0;
+  if (count <= 0) return;
+  if (count === 1) {
+    v3StyleRefCounts.delete(doc);
+    if (typeof doc.getElementById === 'function') {
+      doc.getElementById(SYSTEM_SPACE_V3_STYLE_ID)?.remove();
+    }
+  } else {
+    v3StyleRefCounts.set(doc, count - 1);
+  }
+}
 
 const TWO_PI = 2 * Math.PI;
 
@@ -81,6 +229,11 @@ export interface SystemSpaceOrbitalTelemetry {
   readonly spinMatched: boolean;
   readonly speedKms: number;
   readonly mirrorDeploy: number;
+  readonly oneillBandPairs: number;
+  readonly mirrorBankDeg: number;
+  readonly orbitalHandoffReady: boolean;
+  readonly gateApproach01: number;
+  readonly plumePhase: SystemSpacePlumePhase;
   readonly shipStarPosM: readonly [number, number, number];
   readonly shipStarVelMps: readonly [number, number, number];
   readonly camForward: readonly [number, number, number];
@@ -91,12 +244,14 @@ export interface SystemSpaceOrbitalTelemetry {
 export interface SystemSpaceController {
   readonly mode: UniverseFlightMode;
   readonly dialogOpen: boolean;
+  readonly craftEnvelope: SystemSpaceCraftEnvelopeSnapshot | null;
   toggleDialog(open?: boolean): void;
   launchFromRimPort(portId?: string): boolean;
   returnToRimPort(portId?: string): boolean;
   selectPort(portId: string): boolean;
   setOrbitalControls(patch: Partial<SystemSpaceOrbitalInput>): void;
   getOrbitalTelemetry(): SystemSpaceOrbitalTelemetry;
+  getJumpSequenceStatus(): SystemSpaceJumpSequenceStatus;
   jumpToSystem(systemId: string, method?: 'gate' | 'jump-drive'): boolean;
   sampleNow(): UniverseChartPanelDetail | null;
   stepFlight(dtS: number): UniverseChartPanelDetail | null;
@@ -222,12 +377,10 @@ function smootherstep01(t: number): number {
   return x * x * x * (x * (x * 6 - 15) + 10);
 }
 
-function resolveOptionBBandPairs(spec: Pick<RingSpec, 'ends' | 'bands'> | undefined): number {
-  if (spec?.ends !== 'caps') return 0;
-  const raw = spec.bands;
-  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 2) return 0;
-  const n = Math.floor(raw);
-  return n % 2 === 0 ? Math.min(12, Math.floor(n / 2)) : Math.min(12, n);
+function resolveOptionBBandPairs(
+  spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | undefined,
+): number {
+  return normalizeSystemSpaceOptionBBandPairs(spec);
 }
 
 /**
@@ -405,15 +558,18 @@ export function shouldIgnoreSystemSpaceHotkey(
   e: Pick<
     KeyboardEvent,
     'defaultPrevented' | 'repeat' | 'ctrlKey' | 'metaKey' | 'altKey' | 'shiftKey' | 'target'
-  >,
-  doc: Pick<Document, 'activeElement' | 'documentElement' | 'querySelector'>,
+  > & { readonly isComposing?: boolean; readonly keyCode?: number },
+  doc: Pick<Document, 'activeElement' | 'documentElement' | 'querySelector'> & {
+    readonly body?: Pick<HTMLElement, 'classList'> | null;
+  },
 ): boolean {
   if (!e || typeof e !== 'object') return true;
-  if (e.defaultPrevented || e.repeat) return true;
+  if (e.defaultPrevented || e.repeat || e.isComposing || e.keyCode === 229) return true;
   if (!e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return true;
   if (isEditableKeyTarget(e.target) || isEditableKeyTarget(doc?.activeElement)) return true;
   if (hasOpenModalDialog(doc as Document)) return true;
   if (doc?.documentElement?.classList?.contains?.('aw-clean')) return true;
+  if (doc?.body?.classList?.contains?.('aw-clean')) return true;
   if (typeof doc?.querySelector === 'function') {
     try {
       if (
@@ -520,6 +676,76 @@ export function attachSystemSpace(
   let lastDistToPortM = 0;
   let lastRelSpeedMps = 0;
   let lastSpinMatched = true;
+  let lastGateNearby = false;
+  let craftEnvelope: SystemSpaceCraftEnvelopeSnapshot | null = null;
+  let hasV3Style = false;
+  let v3StripEl: HTMLElement | null = null;
+  let v3BadgeEl: HTMLElement | null = null;
+  let v3MetaEl: HTMLElement | null = null;
+  let v3DetailEl: HTMLElement | null = null;
+
+  function computeJumpSequence(): SystemSpaceJumpSequenceStatus {
+    return evaluateSystemSpaceJumpSequence({
+      spec: activeSpec,
+      mode,
+      launchArcProgress,
+      gateNearby: lastGateNearby,
+      nearestPortDistM: lastDistToPortM,
+      spinMatched: lastSpinMatched,
+      envelope: craftEnvelope,
+    });
+  }
+
+  function syncV3DialogStrip(seq: SystemSpaceJumpSequenceStatus): void {
+    if (stopped || !doc || typeof doc.querySelector !== 'function') return;
+    let dialogNode: HTMLElement | null = null;
+    try {
+      dialogNode = doc.querySelector('dialog.aw-uchart-dialog') as HTMLElement | null;
+    } catch {
+      return;
+    }
+    if (!dialogNode || typeof dialogNode.appendChild !== 'function') return;
+    if (!v3StripEl && typeof doc.createElement === 'function') {
+      if (!hasV3Style) hasV3Style = acquireV3Styles(doc);
+      const strip = doc.createElement('section');
+      strip.className = 'aw-ss-v3-strip';
+      strip.dataset.ssTelemetry = 'true';
+      strip.setAttribute('aria-label', 'Orbital Handoff & Exterior Telemetry');
+      const head = doc.createElement('div');
+      head.className = 'aw-ss-v3-head';
+      const badge = doc.createElement('span');
+      badge.className = 'aw-ss-v3-badge';
+      badge.dataset.ssBadge = 'true';
+      const meta = doc.createElement('span');
+      meta.className = 'aw-ss-v3-meta';
+      meta.dataset.ssMeta = 'true';
+      head.append(badge, meta);
+      const detail = doc.createElement('div');
+      detail.className = 'aw-ss-v3-detail';
+      detail.dataset.ssDetail = 'true';
+      strip.append(head, detail);
+      dialogNode.appendChild(strip);
+      v3StripEl = strip;
+      v3BadgeEl = badge;
+      v3MetaEl = meta;
+      v3DetailEl = detail;
+    } else if (v3StripEl && v3StripEl.parentNode !== dialogNode) {
+      dialogNode.appendChild(v3StripEl);
+    }
+    if (!v3StripEl) return;
+    v3StripEl.hidden = !seq.visible;
+    if (v3BadgeEl) {
+      v3BadgeEl.dataset.state = seq.badgeState;
+      v3BadgeEl.textContent = seq.badgeLabel;
+    }
+    if (v3MetaEl) {
+      v3MetaEl.textContent = seq.metaLabel;
+    }
+    if (v3DetailEl) {
+      v3DetailEl.dataset.warn = seq.badgeState === 'warn' ? 'true' : 'false';
+      v3DetailEl.textContent = seq.detailLabel;
+    }
+  }
 
   function clearOrbitalControls(): void {
     orbitalControls.forward = 0;
@@ -639,6 +865,7 @@ export function attachSystemSpace(
     const gateNearby =
       Boolean(nearest?.hasBuildersGate) &&
       (mode !== 'on-ring' || nearestDistM <= 50_000 || activeSpec.condition === 'pristine');
+    lastGateNearby = gateNearby || mode !== 'on-ring';
 
     const gateAngles: number[] = [];
     for (let i = 0; i < ports.length && gateAngles.length < 4; i++) {
@@ -646,7 +873,10 @@ export function attachSystemSpace(
       if (p?.hasBuildersGate) gateAngles.push(p.sNorm * TWO_PI);
     }
 
-    const mirrorDeploy = resolveOptionBBandPairs(activeSpec) > 0 ? 1 : 0;
+    const jumpSeq = computeJumpSequence();
+    syncV3DialogStrip(jumpSeq);
+
+    const mirrorDeploy = jumpSeq.oneill.mirrorDeploy;
     const renderSnap: SystemSpaceRenderSnapshot = {
       active: mode !== 'on-ring',
       blendAlpha,
@@ -659,10 +889,22 @@ export function attachSystemSpace(
       gateAnglesRad: gateAngles,
       shadowPhaseRad,
       mirrorDeploy,
+      orbitalHandoffReady: jumpSeq.orbitalHandoffReady,
+      ...(jumpSeq.craftRegime ? { craftRegime: jumpSeq.craftRegime } : {}),
+      plumeClimbPhase: jumpSeq.plumePhase,
+      gateApproach01: jumpSeq.gateApproach01,
+      oneillBandPairs: jumpSeq.oneill.bandPairs,
+      mirrorBankDeg: jumpSeq.oneill.mirrorBankDeg,
+      axialZeroGRadiusM: jumpSeq.oneill.axialZeroGRadiusM,
     };
     safeCall(() => opts.onRenderSnapshot?.(renderSnap));
     renderSender?.send(activeRingKey, renderSnap, isReducedMotion());
     safeDispatchEvent(doc, SYSTEM_SPACE_RENDER_EVENT, renderSnap);
+
+    const effectiveStatusMessage =
+      mode === 'on-ring' && statusMessage === 'Ready at rim gate' && jumpSeq.orbitalHandoffReady
+        ? 'Orbital Handoff ready — launch from Rim Port for System Space'
+        : statusMessage;
 
     const detail: UniverseChartPanelDetail = {
       active: true,
@@ -674,9 +916,9 @@ export function attachSystemSpace(
       currentSystemId: activeSpec.name,
       currentSystemName: activeSpec.name,
       hasJumpDrive: true,
-      gateNearby: gateNearby || mode !== 'on-ring',
+      gateNearby: lastGateNearby,
       systems: store.list(),
-      statusMessage,
+      statusMessage: effectiveStatusMessage,
     };
     safeDispatchEvent(doc, UNIVERSE_CHART_EVENT, detail);
     return detail;
@@ -1023,6 +1265,7 @@ export function attachSystemSpace(
 
   function getOrbitalTelemetry(): SystemSpaceOrbitalTelemetry {
     const port = activePort ?? ports[0] ?? null;
+    const jumpSeq = computeJumpSequence();
     const speedKms =
       hasOrbitalStarState && mode === 'whole-ring-reveal'
         ? Math.round(
@@ -1039,7 +1282,12 @@ export function attachSystemSpace(
       relativeSpeedMps: lastRelSpeedMps,
       spinMatched: lastSpinMatched,
       speedKms,
-      mirrorDeploy: resolveOptionBBandPairs(activeSpec) > 0 ? 1 : 0,
+      mirrorDeploy: jumpSeq.oneill.mirrorDeploy,
+      oneillBandPairs: jumpSeq.oneill.bandPairs,
+      mirrorBankDeg: jumpSeq.oneill.mirrorBankDeg,
+      orbitalHandoffReady: jumpSeq.orbitalHandoffReady,
+      gateApproach01: jumpSeq.gateApproach01,
+      plumePhase: jumpSeq.plumePhase,
       shipStarPosM: [camStarPosM[0], camStarPosM[1], camStarPosM[2]],
       shipStarVelMps: [orbitalVelMps[0], orbitalVelMps[1], orbitalVelMps[2]],
       camForward: [camForward[0], camForward[1], camForward[2]],
@@ -1098,6 +1346,7 @@ export function attachSystemSpace(
       activeRingKey = safeRingKey(activeSpec);
       ports = safeRimPorts(activeSpec);
       activePort = null;
+      craftEnvelope = null;
       mode = 'on-ring';
       phaseElapsedS = 0;
       blendAlpha = 0;
@@ -1126,6 +1375,46 @@ export function attachSystemSpace(
     'ArrowDown',
   ]);
 
+  const hasOtherOpenDialog = (self: unknown): boolean => {
+    if (!doc || typeof doc.querySelectorAll !== 'function') return false;
+    try {
+      const dialogs = doc.querySelectorAll('dialog[open]');
+      for (let i = 0; i < dialogs.length; i++) {
+        if (dialogs[i] !== self) return true;
+      }
+    } catch {
+      // Ignore stub document querySelectorAll errors.
+    }
+    return false;
+  };
+
+  const onKeyDownCapture = (e: KeyboardEvent): void => {
+    if (stopped || !doc || e.code !== 'Escape') return;
+    if (e.defaultPrevented || e.repeat || e.isComposing || e.keyCode === 229) return;
+    if (isEditableKeyTarget(e.target) || isEditableKeyTarget(doc.activeElement)) return;
+    let domDialog: { open?: boolean; hasAttribute?: (name: string) => boolean } | null = null;
+    try {
+      domDialog =
+        (doc.querySelector?.('dialog.aw-uchart-dialog') as
+          | { open?: boolean; hasAttribute?: (name: string) => boolean }
+          | null
+          | undefined) ?? null;
+    } catch {
+      domDialog = null;
+    }
+    const isChartOpen = domDialog
+      ? typeof domDialog.open === 'boolean'
+        ? domDialog.open
+        : Boolean(domDialog.hasAttribute?.('open'))
+      : dialogOpen;
+    if (!isChartOpen) return;
+    if (hasOtherOpenDialog(domDialog)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    dialogOpen = false;
+    emitUi(false);
+  };
+
   const onKeyDown = (e: KeyboardEvent): void => {
     if (stopped || !doc) return;
     if (e.code === SYSTEM_SPACE_TOGGLE_KEY) {
@@ -1148,11 +1437,24 @@ export function attachSystemSpace(
       return;
     }
     if (mode !== 'whole-ring-reveal' || !ORBITAL_FLIGHT_KEYS.has(e.code)) return;
-    if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (isEditableKeyTarget(e.target) || isEditableKeyTarget(doc.activeElement)) return;
     if (hasOpenModalDialog(doc)) return;
+    if (doc.documentElement?.classList?.contains?.('aw-clean')) return;
+    if (doc.body?.classList?.contains?.('aw-clean')) return;
     heldOrbitalKeys.add(e.code);
     syncKeyboardOrbitalControls();
+  };
+
+  const seenEnvelopeEvents = new WeakSet<Event>();
+  const onCraftEnvelopeEvent = (ev: Event): void => {
+    if (stopped || seenEnvelopeEvents.has(ev)) return;
+    seenEnvelopeEvents.add(ev);
+    const snap = sanitizeSystemSpaceCraftEnvelope((ev as CustomEvent<unknown>).detail);
+    if (!snap) return;
+    craftEnvelope = snap;
+    emitUi();
   };
 
   const onKeyUp = (e: KeyboardEvent): void => {
@@ -1207,6 +1509,7 @@ export function attachSystemSpace(
     hasOrbitalStarState = false;
     clearOrbitalControls();
     activePort = null;
+    craftEnvelope = null;
     if (wasInFlight && next.mode === undefined) {
       restorePreLaunchMode();
     } else {
@@ -1229,11 +1532,14 @@ export function attachSystemSpace(
     emitUi();
   });
 
+  win?.addEventListener('keydown', onKeyDownCapture, true);
   win?.addEventListener('keydown', onKeyDown);
   win?.addEventListener('keyup', onKeyUp);
   win?.addEventListener('blur', onBlur);
   doc?.addEventListener(UNIVERSE_CHART_READY_EVENT, onReady);
   doc?.addEventListener(UNIVERSE_CHART_ACTION_EVENT, onAction);
+  doc?.addEventListener(SYSTEM_SPACE_CRAFT_ENVELOPE_EVENT, onCraftEnvelopeEvent, { passive: true });
+  win?.addEventListener(SYSTEM_SPACE_CRAFT_ENVELOPE_EVENT, onCraftEnvelopeEvent, { passive: true });
 
   const pollMs =
     opts.pollMs === 0
@@ -1262,6 +1568,9 @@ export function attachSystemSpace(
     get dialogOpen() {
       return dialogOpen;
     },
+    get craftEnvelope() {
+      return craftEnvelope;
+    },
     toggleDialog(open?: boolean) {
       if (stopped) return;
       dialogOpen = open ?? !dialogOpen;
@@ -1272,6 +1581,7 @@ export function attachSystemSpace(
     selectPort,
     setOrbitalControls,
     getOrbitalTelemetry,
+    getJumpSequenceStatus: computeJumpSequence,
     jumpToSystem,
     sampleNow: () => emitUi(),
     stepFlight,
@@ -1281,13 +1591,32 @@ export function attachSystemSpace(
       safeCall(stopLoop);
       clearOrbitalControls();
       hasOrbitalStarState = false;
+      craftEnvelope = null;
       if (pollTimer !== null) safeCall(() => clearInterval(pollTimer));
       safeCall(offRingChange);
+      safeCall(() => win?.removeEventListener('keydown', onKeyDownCapture, true));
       safeCall(() => win?.removeEventListener('keydown', onKeyDown));
       safeCall(() => win?.removeEventListener('keyup', onKeyUp));
       safeCall(() => win?.removeEventListener('blur', onBlur));
       safeCall(() => doc?.removeEventListener(UNIVERSE_CHART_READY_EVENT, onReady));
       safeCall(() => doc?.removeEventListener(UNIVERSE_CHART_ACTION_EVENT, onAction));
+      safeCall(() =>
+        doc?.removeEventListener(SYSTEM_SPACE_CRAFT_ENVELOPE_EVENT, onCraftEnvelopeEvent),
+      );
+      safeCall(() =>
+        win?.removeEventListener(SYSTEM_SPACE_CRAFT_ENVELOPE_EVENT, onCraftEnvelopeEvent),
+      );
+      if (v3StripEl) {
+        safeCall(() => v3StripEl?.remove());
+        v3StripEl = null;
+        v3BadgeEl = null;
+        v3MetaEl = null;
+        v3DetailEl = null;
+      }
+      if (hasV3Style) {
+        hasV3Style = false;
+        releaseV3Styles(doc);
+      }
       if (mode !== 'on-ring') {
         safeCall(restorePreLaunchMode);
       } else {

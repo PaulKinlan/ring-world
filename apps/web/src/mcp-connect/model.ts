@@ -86,7 +86,7 @@ export const MCP_RESOURCE_DIRECTORY: readonly McpResourceDirectoryEntry[] = [
     uri: 'arcward://generators',
     kind: 'static',
     mimeType: 'application/json',
-    summary: 'Live catalog of all 22+ registered pluggable world generators & habitat presets.',
+    summary: 'Live catalog of all 24+ registered pluggable world generators & habitat presets.',
   },
   {
     uri: 'arcward://guide/navigation',
@@ -200,17 +200,21 @@ export interface OptionBBandInfo {
 }
 
 /**
- * Normalizes O'Neill cylinder Option B band geometry (handling both even `6` -> `3L+3W`
- * and odd pair-count `3` -> `3L+3W` = 6 total alternating Land/Window strips).
+ * Normalizes O'Neill cylinder Option B band geometry (handling even `6` -> `3L+3W`,
+ * odd pair-count `3` -> `3L+3W`, and defaulted `generator: 'oneill-banded-v1'` when `bands`
+ * is omitted -> `3L+3W` = 6 total alternating Land/Window strips).
  */
 export function describeOptionBBands(
-  spec?: Pick<RingSpec, 'ends' | 'bands'> | null,
+  spec?: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null,
 ): OptionBBandInfo {
   const isCylinder = spec?.ends === 'caps';
+  const gen = sanitizeGeneratorFlag(spec?.generator);
   const rawBands =
     typeof spec?.bands === 'number' && Number.isFinite(spec.bands)
       ? Math.max(1, Math.min(12, Math.floor(spec.bands)))
-      : 1;
+      : isCylinder && spec?.bands === undefined && gen === 'oneill-banded-v1'
+        ? 6
+        : 1;
   if (!isCylinder || rawBands < 2) {
     return {
       isCylinder,
@@ -239,7 +243,7 @@ export function describeOptionBBands(
 
 /** Returns a concise Option B / O'Neill cylinder navigation preview hint, or null on open rings. */
 export function buildOptionBPreviewHint(
-  spec?: Pick<RingSpec, 'ends' | 'bands'> | null,
+  spec?: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null,
 ): string | null {
   const info = describeOptionBBands(spec);
   if (info.isOptionB) {
@@ -279,20 +283,18 @@ export function buildMcpExplorerCliSnippets(input: McpCliSnippetsInput): readonl
   const endpoint = `${sanitizeOrigin(input.origin)}/mcp`;
   const slug = sanitizeRingSlug(input.ringName);
   const gen = sanitizeGeneratorFlag(input.spec?.generator);
-  const isCaps = input.spec?.ends === 'caps';
-  const rawBands =
-    typeof input.spec?.bands === 'number' && Number.isFinite(input.spec.bands)
-      ? Math.max(1, Math.min(12, Math.floor(input.spec.bands)))
-      : 1;
+  const optionB = describeOptionBBands(input.spec);
+  const isCaps = optionB.isCylinder;
+  const cliBands = optionB.isOptionB ? optionB.totalStrips : optionB.rawBands;
 
   const cylinderArgs: string[] = [];
   if (isCaps) {
-    cylinderArgs.push('--ends caps', `--bands ${rawBands}`);
+    cylinderArgs.push('--ends caps', `--bands ${cliBands}`);
   }
   const exploreExtra: string[] = [];
   if (gen) exploreExtra.push(`--generator ${gen}`);
   exploreExtra.push(...cylinderArgs);
-  if (isCaps && rawBands >= 2) {
+  if (optionB.isOptionB) {
     exploreExtra.push('--avoid-windows');
   }
 
@@ -304,7 +306,7 @@ export function buildMcpExplorerCliSnippets(input: McpCliSnippetsInput): readonl
   const circuitSuffix = circuitExtra.length > 0 ? ` ${circuitExtra.join(' ')}` : '';
 
   const promptCmd = isCaps
-    ? `node tools/mcp-explorer/src/cli.ts prompts --url ${endpoint} --get survey-oneill-cylinder --ring ${slug} --bands ${rawBands}`
+    ? `node tools/mcp-explorer/src/cli.ts prompts --url ${endpoint} --get survey-oneill-cylinder --ring ${slug} --bands ${cliBands}`
     : `node tools/mcp-explorer/src/cli.ts prompts --url ${endpoint} --get explore-ringworld --ring ${slug} --goal overlook`;
 
   return [
@@ -527,6 +529,7 @@ export interface ExplorerPromptInput {
   readonly pos?: RingPos | null;
   readonly spec?: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null;
   readonly worldGeneratorCount?: number;
+  readonly inSharedWorld?: boolean;
 }
 
 /** Generates a 1-click prompt pre-filled with active world, `/w/` URL, MCP v9 endpoint, Option B hint, and `(s, u)`. */
@@ -558,6 +561,9 @@ export function buildExplorerPrompt(input: ExplorerPromptInput): string {
     `- MCP Endpoint: ${origin}/mcp${endpointSuffix}`,
     `- Transit & Caves Resource: ${buildTransitCavesUri(slug)}`,
   ];
+  if (input.inSharedWorld === true) {
+    lines.push('- Session Mode: Live Shared /w/ (co-exploration active)');
+  }
   if (optionBHint) {
     lines.push(`- Habitat Guidance: ${optionBHint}`);
   }
@@ -596,6 +602,11 @@ function hasCleanModeActive(doc: Document | null | undefined): boolean {
     if (doc.documentElement?.classList?.contains('aw-clean')) return true;
   } catch {
     // Ignore non-standard document mocks.
+  }
+  try {
+    if (doc.body?.classList?.contains('aw-clean')) return true;
+  } catch {
+    // Ignore non-standard document.body mocks.
   }
   if (typeof doc.querySelector === 'function') {
     try {

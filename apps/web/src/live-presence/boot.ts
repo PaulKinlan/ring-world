@@ -16,8 +16,11 @@ import {
   type CoExplorerActivityState,
   CRAFT_FLIGHT_ENVELOPE_EVENT,
   createCoExplorerActivityTracker,
+  DIG_SALVAGE_YIELD_EVENT,
   FAUNA_CALL_EVENT,
+  SYSTEM_SPACE_RENDER_EVENT,
   TRANSIT_RELAY_REPAIRED_EVENT,
+  TRANSIT_RIDE_EVENT,
 } from './activity.ts';
 import {
   createLivePresenceClient,
@@ -33,9 +36,13 @@ import {
   buildSharedWorldInviteUrl,
   buildWorldModeToggleUrl,
   type CoExplorerRosterEntry,
+  classifyPresenceOneillStrip,
   formatCoExplorerRoster,
   isSafeRelativeWorldUrl,
   isStrictCliRingKey,
+  type PresenceStripClassification,
+  type PresenceStripSurface,
+  resolvePresenceOptionBPairCount,
   resolveStrictCliRingKey,
 } from './coexplore.ts';
 import {
@@ -56,14 +63,21 @@ export {
   type CoExplorerActivityState,
   type CoExplorerRosterEntry,
   CRAFT_FLIGHT_ENVELOPE_EVENT,
+  classifyPresenceOneillStrip,
+  DIG_SALVAGE_YIELD_EVENT,
   FAUNA_CALL_EVENT,
   formatCoExplorerRoster,
   formatLivePresenceHealth,
   isStrictCliRingKey,
   type LivePresenceHealthDisplay,
   type LivePresenceHealthTone,
+  type PresenceStripClassification,
+  type PresenceStripSurface,
+  resolvePresenceOptionBPairCount,
   resolveStrictCliRingKey,
+  SYSTEM_SPACE_RENDER_EVENT,
   TRANSIT_RELAY_REPAIRED_EVENT,
+  TRANSIT_RIDE_EVENT,
 };
 
 /** CustomEvent dispatched on `document` whenever live presence status updates. */
@@ -111,6 +125,7 @@ export const LIVE_PRESENCE_CSS = `
   }
 }
 .aw-live-presence[hidden],
+html.aw-clean .aw-live-presence,
 body.aw-clean .aw-live-presence,
 body:has(.aw-ui.aw-clean) .aw-live-presence,
 .aw-clean .aw-live-presence {
@@ -394,6 +409,14 @@ body:has(.aw-ui.aw-clean) .aw-live-presence,
     border-left-color: ButtonText;
     color: CanvasText;
   }
+  .aw-live-presence__drawer-title,
+  .aw-live-presence__drawer-meta,
+  .aw-live-presence__copy-status,
+  .aw-live-presence__empty,
+  .aw-live-presence__row-name,
+  .aw-live-presence__row-dist {
+    color: CanvasText;
+  }
   .aw-live-presence__btn:focus-visible {
     outline: 2px solid Highlight;
     outline-offset: 2px;
@@ -432,6 +455,7 @@ export interface LivePresenceController {
   getInviteUrl(): string | null;
   getAgentCliJoinCommand(): string | null;
   getActivity(): CoExplorerActivityState;
+  getStripClassification(): PresenceStripClassification;
   getRoster(): readonly CoExplorerRosterEntry[];
   handleWakeup(): void;
   tickNow(): void;
@@ -677,6 +701,14 @@ export function attachLivePresence(
 
   const getActivity = (): CoExplorerActivityState => activityTracker.snapshot();
 
+  const getStripClassification = (): PresenceStripClassification =>
+    classifyPresenceOneillStrip(readSampleFn()?.pos ?? null, {
+      ends: currentSpec?.ends,
+      bands: currentSpec?.bands,
+      generator: currentSpec?.generator,
+      circumferenceM: currentCircumferenceM,
+    });
+
   const getRoster = (): readonly CoExplorerRosterEntry[] => {
     const sample = readSampleFn();
     return formatCoExplorerRoster(
@@ -696,9 +728,11 @@ export function attachLivePresence(
     if (!rosterOpen) return;
 
     const reg = st.activeRegion ? `(${st.activeRegion.rs}, ${st.activeRegion.ru})` : 'offline';
+    const strip = getStripClassification();
+    const stripSuffix = strip.badgeLabel ? ` · ${strip.badgeLabel}` : '';
     const modeSummary = st.sharedMode
-      ? `Shared /w/ · Region ${reg} · ${st.connectedShards} shard(s) · Ring: ${st.ringHumans}H ${st.ringAgents}AI`
-      : 'Solo /r/ (zero network) — switch to Shared /w/ to co-explore with humans & AI agents.';
+      ? `Shared /w/ · Region ${reg} · ${st.connectedShards} shard(s) · Ring: ${st.ringHumans}H ${st.ringAgents}AI${stripSuffix}`
+      : `Solo /r/ (zero network) — switch to Shared /w/ to co-explore with humans & AI agents.${stripSuffix}`;
     drawerMetaEl.textContent = modeSummary;
 
     if (activityStripEl) {
@@ -1006,7 +1040,7 @@ export function attachLivePresence(
     activityStripEl = doc.createElement('div');
     activityStripEl.className = 'aw-live-presence__activity';
     activityStripEl.setAttribute('data-role', 'activity-strip');
-    activityStripEl.setAttribute('aria-label', 'Live M3/M5/M6 co-explorer activity');
+    activityStripEl.setAttribute('aria-label', 'Live M3/M4/M5/M6 co-explorer activity');
     activityStripEl.hidden = true;
 
     rosterListEl = doc.createElement('ul');
@@ -1127,28 +1161,36 @@ export function attachLivePresence(
     renderPill(client.status());
   };
 
-  const onVisibilityChange = (): void => {
-    if (stopped) return;
+  const seenLifecycleEvents = new WeakSet<Event>();
+  const dedupeLifecycle = (ev?: Event): boolean => {
+    if (!ev || typeof ev !== 'object') return false;
+    if (seenLifecycleEvents.has(ev)) return true;
+    seenLifecycleEvents.add(ev);
+    return false;
+  };
+
+  const onVisibilityChange = (ev?: Event): void => {
+    if (stopped || dedupeLifecycle(ev)) return;
     if (doc?.visibilityState === 'visible') {
       client.handleWakeup();
     }
   };
 
-  const onOnline = (): void => {
-    if (stopped) return;
+  const onOnline = (ev?: Event): void => {
+    if (stopped || dedupeLifecycle(ev)) return;
     client.handleWakeup();
   };
 
-  const onOffline = (): void => {
-    if (stopped) return;
+  const onOffline = (ev?: Event): void => {
+    if (stopped || dedupeLifecycle(ev)) return;
     client.handleOffline();
   };
 
   win?.addEventListener?.('keydown', onCaptureKeyDown, true);
   win?.addEventListener?.('keydown', onKeyDown);
-  win?.addEventListener?.('online', onOnline);
-  win?.addEventListener?.('offline', onOffline);
-  doc?.addEventListener?.('visibilitychange', onVisibilityChange);
+  win?.addEventListener?.('online', onOnline, { passive: true });
+  win?.addEventListener?.('offline', onOffline, { passive: true });
+  doc?.addEventListener?.('visibilitychange', onVisibilityChange, { passive: true });
   for (const eventName of COEXPLORER_ACTIVITY_EVENTS) {
     doc?.addEventListener?.(eventName, onActivityEvent, { passive: true });
     win?.addEventListener?.(eventName, onActivityEvent, { passive: true });
@@ -1186,6 +1228,7 @@ export function attachLivePresence(
     getInviteUrl,
     getAgentCliJoinCommand,
     getActivity,
+    getStripClassification,
     getRoster,
     handleWakeup: () => client.handleWakeup(),
     tickNow: () => client.tick(),

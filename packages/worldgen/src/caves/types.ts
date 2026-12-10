@@ -4,7 +4,7 @@
 import { floorMod, type RingPos, TILE_BASE_M } from '@arcward/core';
 import { deriveSeed, seed32 } from '@arcward/rng';
 import type { ProvinceStyleEntry, RingContext } from '../context/ring-context.ts';
-import { type GeneratorCaveProfile, resolveGeneratorCaveProfile } from './profiles.ts';
+import { type GeneratorCaveProfile, resolveCaveProfileForSpec } from './profiles.ts';
 
 /** URL/query opt-in flag (`?flags=natural-caves`) enabling natural caves inside terrain volumes. */
 export const NATURAL_CAVES_FLAG = 'natural-caves';
@@ -218,7 +218,7 @@ export function getCaveContext(ctx: RingContext): CaveContext {
   const provinceProfiles = ctx.provinceStyles.map((entry: ProvinceStyleEntry) =>
     caveProfileForProvinceId(entry.data.id),
   );
-  const generatorProfile = resolveGeneratorCaveProfile(ctx.spec.generator);
+  const generatorProfile = resolveCaveProfileForSpec(ctx.spec);
   // Base 512 m cell probability; max weighted by max(sinkholeBias) * generator sinkholeScale.
   const baseProb = 0.24;
   const maxBias = 1.6 * Math.max(1, generatorProfile.sinkholeScale);

@@ -5,7 +5,11 @@ import { page } from 'vitest/browser';
 import type { App } from '../app.ts';
 import { FAST_TRAVEL_FLAG } from '../flags/fast-travel.ts';
 import { attachFastTravel, type FastTravelController } from './boot.ts';
-import { FAST_TRAVEL_STORAGE_KEY } from './model.ts';
+import {
+  FAST_TRAVEL_BEACON_EVENT,
+  FAST_TRAVEL_RELAY_EVENT,
+  FAST_TRAVEL_STORAGE_KEY,
+} from './model.ts';
 
 function rectsOverlap(a: DOMRect, b: DOMRect): boolean {
   return a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
@@ -43,6 +47,7 @@ afterEach(() => {
   activeCtrl?.stop();
   activeCtrl = null;
   document.documentElement.classList.remove('aw-clean');
+  document.body.classList.remove('aw-clean');
   window.localStorage.removeItem(FAST_TRAVEL_STORAGE_KEY);
 });
 
@@ -78,10 +83,15 @@ describe('fast-travel browser DOM, zero-overlap dock, Alt+Shift+2 & Escape (#331
     expect(cs.position).toBe('fixed');
     expect(cs.left).toBe('14px');
 
-    // Clean View hides the trigger host cleanly
+    // Clean View hides the trigger host cleanly via html.aw-clean and body.aw-clean
     document.documentElement.classList.add('aw-clean');
     expect(getComputedStyle(host as HTMLElement).display).toBe('none');
     document.documentElement.classList.remove('aw-clean');
+    expect(getComputedStyle(host as HTMLElement).display).not.toBe('none');
+
+    document.body.classList.add('aw-clean');
+    expect(getComputedStyle(host as HTMLElement).display).toBe('none');
+    document.body.classList.remove('aw-clean');
     expect(getComputedStyle(host as HTMLElement).display).not.toBe('none');
 
     // Bare Digit2 is ignored; Alt+Shift+2 opens dialog
@@ -322,5 +332,39 @@ describe('fast-travel browser DOM, zero-overlap dock, Alt+Shift+2 & Escape (#331
     } finally {
       for (const el of fixtures) el.remove();
     }
+
+    // 5. v5 Live Shelter Beacon & Online Relay destinations render inside dialog (0 new floating pills)
+    const liveSection = dialog?.querySelector<HTMLElement>('[data-ft-section="live-beacons"]');
+    expect(liveSection?.hidden).toBe(true);
+    document.dispatchEvent(
+      new CustomEvent(FAST_TRAVEL_BEACON_EVENT, {
+        bubbles: true,
+        detail: {
+          pos: { ts0: 26, s: 20, u: 0, h: 30 },
+          label: 'Shelter Beacon',
+        },
+      }),
+    );
+    document.dispatchEvent(
+      new CustomEvent(FAST_TRAVEL_RELAY_EVENT, {
+        bubbles: true,
+        detail: {
+          stationId: 'rim-alpha',
+          stage: 'online',
+          worldPos: { ts0: 30, s: 10, u: 120, h: 45 },
+        },
+      }),
+    );
+    expect(liveSection?.hidden).toBe(false);
+    expect(activeCtrl.liveDestinations).toHaveLength(2);
+    expect(liveSection?.textContent).toContain('Jump to Shelter Beacon');
+    expect(liveSection?.textContent).toContain('Jump to Online Relay · rim-alpha');
+    expect(document.querySelectorAll('.aw-ft-host')).toHaveLength(1);
+
+    const relayWarpBtn = liveSection?.querySelector<HTMLButtonElement>(
+      'button[data-action="warp-online-relay"]',
+    );
+    relayWarpBtn?.click();
+    expect(activeCtrl.open).toBe(false);
   });
 });

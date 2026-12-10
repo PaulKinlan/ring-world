@@ -3,14 +3,17 @@
 // Prepended by `pass.ts` with f16/f32 aliases (`sgf16`, `sgvec3`).
 //
 // Design invariants:
-// - Tight projected screen-space quad (`draw(6)`) around mirrored subsun `(sunDir.x, sunDir.y, -sunDir.z)`
-//   plus fast downward-hemisphere (`rd.z >= 0.02`) & angular early-out (`cosAng < 0.958`) BEFORE
-//   reading `depthTex`.
+// - Tight 16-gon projected cone-cap mesh (`draw(48)`, 17.5 deg radius) around mirrored subsun
+//   `(sunDir.x, sunDir.y, -sunDir.z)` plus hardware read-only reversed-Z depth test (`SG_HW_DEPTH`,
+//   `greater` at `z = (nearM / minDist) * vFwd` rejecting near foreground <= 180 m before FS) and
+//   fast downward-hemisphere (`rd.z >= 0.02`) & angular early-out (`cosAng < 0.9583`) BEFORE reading `depthTex`.
 // - Reversed-Z depth-safe foreground occlusion: close foreground (< 180 m) emits exact 0 radiance;
 //   distant terrain/clouds below (> 180..480 m) and open downward sky reveal the ice-plate column.
 // - Left-handed Arcward camera basis matching `frame/camera.ts`.
 // - Zero power calls, zero atan2/asin, zero fragment derivatives, strict smoothstep(lo < hi),
 //   WCAG-calm HDR cap (`<= 0.36`), and exact 0-byte `reducedMotion` freeze.
+
+override SG_HW_DEPTH: bool = false;
 
 struct SubsunGlintUniforms {
   // xyz: camera forward unit vector, w: tan(fovY / 2)
@@ -36,51 +39,71 @@ struct SubsunGlintUniforms {
 
 struct VOut {
   @builtin(position) pos: vec4<f32>,
-  @location(0) ndc: vec2<f32>,
+  @location(0) rawDir: vec3<f32>,
+  @location(1) @interpolate(flat) pearlGold: vec3<f32>,
+  @location(2) @interpolate(flat) wingIvory: vec3<f32>,
+  @location(3) @interpolate(flat) animPhases: vec2<f32>,
 };
 
 // cos(16.6 deg) ~ 0.9583: fast angular early-out before reading depthTex.
 const SG_OUTER_COS_MIN: f32 = 0.9583;
+const SG_CONE_SEGS: u32 = 16u;
+const SG_TAU: f32 = 6.283185307179586;
 
 @vertex
 fn vs(@builtin(vertex_index) vid: u32) -> VOut {
-  let b = sg.quadBounds;
-  var x = b.x;
-  var y = b.y;
-  if (vid == 1u) {
-    x = b.z;
-    y = b.y;
-  } else if (vid == 2u) {
-    x = b.x;
-    y = b.w;
-  } else if (vid == 3u) {
-    x = b.z;
-    y = b.y;
-  } else if (vid == 4u) {
-    x = b.z;
-    y = b.w;
-  } else if (vid == 5u) {
-    x = b.x;
-    y = b.w;
+  let tri = vid / 3u;
+  let corner = vid % 3u;
+  let sDir = sg.subSunDirAndStrength.xyz;
+  var skyDir = sDir;
+  if (corner > 0u) {
+    let phi = f32(tri + (corner - 1u)) * (SG_TAU / f32(SG_CONE_SEGS));
+    // 17.5 deg cone cap (cos=0.953717, sin=0.300706) safely encloses SG_OUTER_COS_MIN=0.9583
+    // (16.6 deg) across all 16-gon chord sag.
+    skyDir =
+      sDir * 0.953717 +
+      (sg.azRightAndNear.xyz * cos(phi) + sg.colUpAndMinDist.xyz * sin(phi)) * 0.300706;
   }
+
+  let vFwd = dot(skyDir, sg.camForward.xyz);
+  let vRight = dot(skyDir, sg.camRight.xyz);
+  let vUp = dot(skyDir, sg.camUp.xyz);
+  let tanHalf = max(sg.camForward.w, 1e-4);
+  let aspect = max(sg.camRight.w, 1e-4);
+
+  // Reversed-Z HW Early-Z: depthCompare 'greater' (srcZ > dstZ) kills near foreground <= minDist
+  // (dstZ >= nearM / minDist) while passing sky (dstZ = 0) and distant air (> minDist).
+  let minDist = sg.colUpAndMinDist.w;
+  let zNearCut = select(0.9999, min(sg.azRightAndNear.w / max(minDist, 1e-4), 0.9999), minDist > 1e-4);
+  let dDims = textureDimensions(depthTex, 0);
+  let hasDepthTex = dDims.x > 0u && dDims.y > 0u;
+  let hwZ = select(2.0 * max(vFwd, 1.0), zNearCut * vFwd, hasDepthTex);
+  let zClip = select(0.0, hwZ, SG_HW_DEPTH);
+
+  let starTint = sg.starTintAndCap.xyz;
+  let animT = sg.camUp.w;
+  let pA = -animT * 1.15;
+  let pB = animT * 0.82;
+
   var out: VOut;
-  out.pos = vec4<f32>(x, y, 0.0, 1.0);
-  out.ndc = vec2<f32>(x, y);
+  out.pos = vec4<f32>(vRight / (aspect * tanHalf), vUp / tanHalf, zClip, vFwd);
+  out.rawDir = skyDir;
+  out.pearlGold = mix(vec3<f32>(1.0, 0.94, 0.80), starTint, 0.42);
+  out.wingIvory = mix(vec3<f32>(0.94, 0.93, 0.88), starTint, 0.28);
+  out.animPhases = vec2<f32>(
+    pA - floor(pA * (1.0 / SG_TAU) + 0.5) * SG_TAU,
+    pB - floor(pB * (1.0 / SG_TAU) + 0.5) * SG_TAU,
+  );
   return out;
 }
 
 @fragment
 fn fs(in: VOut) -> @location(0) vec4<f32> {
-  let tanHalf = sg.camForward.w;
-  let aspect = sg.camRight.w;
-  let rawDir = sg.camForward.xyz
-    + sg.camRight.xyz * (in.ndc.x * aspect * tanHalf)
-    + sg.camUp.xyz * (in.ndc.y * tanHalf);
-  let len2 = dot(rawDir, rawDir);
+  let len2 = dot(in.rawDir, in.rawDir);
   if (len2 <= 1e-8) {
     return vec4<f32>(0.0);
   }
-  let rd = rawDir * inverseSqrt(len2);
+  let rd = in.rawDir * inverseSqrt(len2);
 
   // Fast downward-hemisphere & outer-column angular early-out BEFORE reading depthTex.
   if (rd.z >= 0.02) {
@@ -99,69 +122,72 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   }
   let px = clamp(vec2<i32>(in.pos.xy), vec2<i32>(0), dims - vec2<i32>(1));
   let sceneDepth = textureLoad(depthTex, px, 0);
-  var depthVis: f32 = 1.0;
+  var depthVis = sgf16(1.0);
   if (sceneDepth > 1e-6) {
     let linearDist = sg.azRightAndNear.w / sceneDepth;
     let minDist = sg.colUpAndMinDist.w;
     if (linearDist <= minDist) {
       return vec4<f32>(0.0);
     }
-    depthVis = smoothstep(minDist, minDist + 300.0, linearDist);
+    depthVis = sgf16(smoothstep(minDist, minDist + 300.0, linearDist));
   }
 
-  // Project onto horizontal subparhelic azimuth axis (dx) and vertical mirror column axis (dy).
-  let delta = rd - subSunDir * cosAng;
-  let dx = dot(delta, sg.azRightAndNear.xyz);
-  let dy = dot(delta, sg.colUpAndMinDist.xyz);
-
   // Smooth fade below horizon line (rd.z <= -0.04 full, tapering cleanly to 0 by +0.02).
-  let belowHorizon = 1.0 - smoothstep(-0.04, 0.02, rd.z);
-  let outerMask = smoothstep(SG_OUTER_COS_MIN, 0.974, cosAng);
-  if (belowHorizon <= 0.002 || outerMask <= 0.002) {
+  let belowHorizon = sgf16(1.0 - smoothstep(-0.04, 0.02, rd.z));
+  let outerMask = sgf16(smoothstep(SG_OUTER_COS_MIN, 0.974, cosAng));
+  if (belowHorizon <= sgf16(0.002) || outerMask <= sgf16(0.002)) {
     return vec4<f32>(0.0);
   }
 
-  let animT = sg.camUp.w;
+  // Project onto horizontal subparhelic azimuth axis (dx) and vertical mirror column axis (dy).
+  // azRight and colUp are strictly orthonormal to subSunDir -> dot(rd - subSunDir*cosAng, axis) == dot(rd, axis).
+  let dxF = dot(rd, sg.azRightAndNear.xyz);
+  let dyF = dot(rd, sg.colUpAndMinDist.xyz);
 
   // Gentle crystal-plate specular facet shimmer (exact 0 motion when animTimeS == 0 under reducedMotion).
-  let shimmerA = 0.88 + 0.12 * sin(dy * 52.0 + dx * 31.0 - animT * 1.15);
-  let shimmerB = 0.91 + 0.09 * cos(dx * 46.0 - dy * 38.0 + animT * 0.82);
+  let shimmerA = sgf16(0.88 + 0.12 * sin(dyF * 52.0 + dxF * 31.0 + in.animPhases.x));
+  let shimmerB = sgf16(0.91 + 0.09 * cos(dxF * 46.0 - dyF * 38.0 + in.animPhases.y));
   let crystalShimmer = shimmerA * shimmerB;
 
+  let dx = sgf16(dxF);
+  let dy = sgf16(dyF);
+
   // 1) Compact pearly-gold specular subsun core (vertically elongated ~2.5x by plate-crystal tilt wobble).
-  let cxCore = dx * 28.0;
-  let cyCore = dy * 11.5;
+  let cxCore = dx * sgf16(28.0);
+  let cyCore = dy * sgf16(11.5);
   let r2Core = cxCore * cxCore + cyCore * cyCore;
-  let coreGlint = 1.0 / (1.0 + 1.45 * r2Core + 0.95 * r2Core * r2Core);
+  let coreGlint = sgf16(1.0) / (sgf16(1.0) + sgf16(1.45) * r2Core + sgf16(0.95) * r2Core * r2Core);
 
   // 2) Elongated vertical subsun mirror column along solar azimuth.
-  let cxCol = dx * 34.0;
-  let cyCol = dy * 6.2;
-  let colHoriz = 1.0 / (1.0 + cxCol * cxCol);
-  let colVert = 1.0 / (1.0 + 0.95 * cyCol * cyCol + 0.35 * cyCol * cyCol * cyCol * cyCol);
-  let mirrorColumn = colHoriz * colVert * 0.68;
+  let cxCol = dx * sgf16(34.0);
+  let cyCol = dy * sgf16(6.2);
+  let cyCol2 = cyCol * cyCol;
+  let colHoriz = sgf16(1.0) / (sgf16(1.0) + cxCol * cxCol);
+  let colVert = sgf16(1.0) / (sgf16(1.0) + sgf16(0.95) * cyCol2 + sgf16(0.35) * cyCol2 * cyCol2);
+  let mirrorColumn = colHoriz * colVert * sgf16(0.68);
 
   // 3) Subtle horizontal subparhelic side-glint wings along the basal-plate reflection arc.
-  let cxWing = dx * 5.8;
-  let cyWing = dy * 42.0;
-  let wingVert = 1.0 / (1.0 + cyWing * cyWing);
-  let wingHoriz = 1.0 / (1.0 + 0.85 * cxWing * cxWing + 0.25 * cxWing * cxWing * cxWing * cxWing);
-  let sideWings = wingVert * wingHoriz * 0.34;
+  let cxWing = dx * sgf16(5.8);
+  let cyWing = dy * sgf16(42.0);
+  let cxWing2 = cxWing * cxWing;
+  let wingVert = sgf16(1.0) / (sgf16(1.0) + cyWing * cyWing);
+  let wingHoriz =
+    sgf16(1.0) / (sgf16(1.0) + sgf16(0.85) * cxWing2 + sgf16(0.25) * cxWing2 * cxWing2);
+  let sideWings = wingVert * wingHoriz * sgf16(0.34);
 
-  let totalGlow = (coreGlint * 0.92 + mirrorColumn + sideWings) * crystalShimmer;
+  let totalGlow = (coreGlint * sgf16(0.92) + mirrorColumn + sideWings) * crystalShimmer;
 
-  // Pearly-gold specular palette blended softly with star color tint.
-  let starTint = sg.starTintAndCap.xyz;
-  let pearlGold = mix(vec3<f32>(1.0, 0.94, 0.80), starTint, 0.42);
-  let wingIvory = mix(vec3<f32>(0.94, 0.93, 0.88), starTint, 0.28);
-  let wingShare = clamp(sideWings / max(coreGlint + mirrorColumn + sideWings + 0.02, 0.02), 0.0, 1.0);
-  let tint = mix(pearlGold, wingIvory, wingShare * 0.65);
+  // Pearly-gold specular palette blended softly with star color tint (hoisted into VS flat outputs).
+  let wingShare = clamp(
+    sideWings / max(coreGlint + mirrorColumn + sideWings + sgf16(0.02), sgf16(0.02)),
+    sgf16(0.0),
+    sgf16(1.0),
+  );
+  let tint = mix(sgvec3(in.pearlGold), sgvec3(in.wingIvory), wingShare * sgf16(0.65));
 
-  let strength = sg.subSunDirAndStrength.w;
-  let rawRgb = tint * totalGlow * strength * depthVis * belowHorizon * outerMask * 0.56;
-
+  let scale =
+    totalGlow * sgf16(sg.subSunDirAndStrength.w * 0.56) * depthVis * belowHorizon * outerMask;
   // Strict WCAG-calm HDR clamp <= 0.36.
-  let hdrCap = sg.starTintAndCap.w;
-  let clamped = sgvec3(min(rawRgb, vec3<f32>(hdrCap)));
+  let clamped = min(tint * scale, sgvec3(sgf16(sg.starTintAndCap.w)));
   return vec4<f32>(vec3<f32>(clamped), 0.0);
 }

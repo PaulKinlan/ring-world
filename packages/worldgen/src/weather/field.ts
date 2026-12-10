@@ -13,6 +13,13 @@ import {
 import type { RingContext } from '../context/ring-context.ts';
 import { deriveSeasonCycle } from '../ecology/season.ts';
 import {
+  type GeneratorWeatherProfile,
+  isOneillOptionBWeatherWindow,
+  ONEILL_WEATHER_WINDOW_CLOUD_DAMP,
+  oneillWeatherBandPairCount,
+  resolveWeatherProfileForSpec,
+} from './profiles.ts';
+import {
   createWeatherSample,
   type PrecipKind,
   type WeatherLightHint,
@@ -69,6 +76,9 @@ interface WeatherRingState {
   readonly stormCellSizeU: number;
   readonly stormRangeM: number;
   readonly stormCoreM: number;
+  readonly profile: GeneratorWeatherProfile;
+  readonly optBPairs: number;
+  readonly isCanonicalRingV1: boolean;
   readonly wasmConfig: WeatherPointWasmRingConfig;
   lastTimeS: number;
   lastSeasonPhase: number;
@@ -134,6 +144,14 @@ function getWeatherState(ctx: RingContext): WeatherRingState {
   const gustSeed = seed32(deriveSeed(ctx.spec.seed, 'worldgen:weather:gust'));
   const stormSeed = seed32(deriveSeed(ctx.spec.seed, 'worldgen:weather:storm'));
   const octStarts = computeWeatherPointOctaveStarts(synopticSeed, gustSeed);
+  const profile = resolveWeatherProfileForSpec(ctx.spec);
+  const optBPairs = oneillWeatherBandPairCount(ctx.spec);
+  const hasCustomProfile =
+    profile.windScale !== 1 ||
+    profile.cloudBias !== 0 ||
+    profile.precipScale !== 1 ||
+    profile.mistScale !== 1;
+  const isCanonicalRingV1 = optBPairs === 0 && !hasCustomProfile;
 
   const state: WeatherRingState = {
     climate,
@@ -175,6 +193,9 @@ function getWeatherState(ctx: RingContext): WeatherRingState {
     stormCellSizeU,
     stormRangeM,
     stormCoreM,
+    profile,
+    optBPairs,
+    isCanonicalRingV1,
     wasmConfig: {
       stateId: nextWeatherStateId++,
       halfWidthM: ctx.halfWidthM,
@@ -533,32 +554,8 @@ export function weatherInto(
   const distToRimM = Math.max(0, ctx.halfWidthM - uAbsM);
   const rimProx = 1 - smoothstep(0, state.rimEffectM, distToRimM);
 
-  if (
-    tryEvalWeatherPointWasm(
-      state.wasmConfig,
-      sNorm,
-      uNorm,
-      safeH,
-      lit,
-      litGradS,
-      state.climateScratch.wetness,
-      state.climateScratch.tempC,
-      seasonPhase,
-      seasonSin,
-      synShiftNorm,
-      gustShiftNorm,
-      stormAdvectNorm,
-      uDrift,
-      rimProx,
-      target,
-    )
-  ) {
-    return target;
-  }
-
-  return evaluateCore(
-    state,
-    ctx.halfWidthM,
+  const wasmUsed = tryEvalWeatherPointWasm(
+    state.wasmConfig,
     sNorm,
     uNorm,
     safeH,
@@ -575,6 +572,94 @@ export function weatherInto(
     rimProx,
     target,
   );
+  if (!wasmUsed) {
+    evaluateCore(
+      state,
+      ctx.halfWidthM,
+      sNorm,
+      uNorm,
+      safeH,
+      lit,
+      litGradS,
+      state.climateScratch.wetness,
+      state.climateScratch.tempC,
+      seasonPhase,
+      seasonSin,
+      synShiftNorm,
+      gustShiftNorm,
+      stormAdvectNorm,
+      uDrift,
+      rimProx,
+      target,
+    );
+  }
+
+  if (!state.isCanonicalRingV1) {
+    applyWeatherProfileAndOptionB(ctx, state, sNorm, safeH, target);
+  }
+  return target;
+}
+
+/**
+ * Applies zero-alloc generator meteorological shaping and O'Neill Option B `3L+3W` skylight
+ * glass-bay honesty identically after both WASM and pure-TS core evaluation (preserving 0-ULP
+ * TS/WASM parity and leaving open `'ring-v1'` 100% untouched).
+ */
+function applyWeatherProfileAndOptionB(
+  ctx: RingContext,
+  state: WeatherRingState,
+  sNorm: number,
+  safeH: number,
+  target: WeatherSample,
+): void {
+  const { profile, optBPairs } = state;
+  // Preserve strict vacuum/space honesty above thinAirHeightM or at zero air density.
+  if (!(target.airDensity > 1e-4) || safeH >= state.thinAirHeightM) {
+    return;
+  }
+
+  const inGlass = optBPairs > 0 && isOneillOptionBWeatherWindow(ctx.spec, sNorm);
+  target.windS_mps *= profile.windScale;
+  target.windU_mps *= profile.windScale;
+
+  if (inGlass) {
+    // Structural Option B skylight bays let sunlight through unimpeded: suppress precipitation
+    // & dense cloud over glazing while keeping visibility crisp.
+    target.precipKind = 'none';
+    target.precipRate = 0;
+    target.cloudCover = clamp(target.cloudCover * ONEILL_WEATHER_WINDOW_CLOUD_DAMP, 0, 1);
+    if (Number.isFinite(target.visibilityM)) {
+      target.visibilityM = clamp(
+        Math.max(target.visibilityM, 60_000),
+        MIN_VISIBILITY_M,
+        MAX_VISIBILITY_M,
+      );
+    }
+    return;
+  }
+
+  const tropFade = 1 - smoothstep(state.rimFadeStartM, state.thinAirHeightM, Math.max(0, safeH));
+  if (profile.cloudBias !== 0) {
+    target.cloudCover = clamp(target.cloudCover + profile.cloudBias * tropFade, 0, 1);
+  }
+  if (target.precipKind !== 'none' && profile.precipScale !== 1) {
+    const scaled = clamp(target.precipRate * profile.precipScale, 0, 1);
+    if (scaled < 1e-4) {
+      target.precipKind = 'none';
+      target.precipRate = 0;
+    } else {
+      target.precipRate = scaled;
+    }
+  }
+  if (profile.mistScale !== 1 && Number.isFinite(target.visibilityM)) {
+    const mistDelta =
+      (profile.mistScale - 1) * (0.14 + 0.36 * target.cloudCover) * target.airDensity;
+    target.visibilityM = clamp(
+      target.visibilityM * dexp(-mistDelta),
+      MIN_VISIBILITY_M,
+      MAX_VISIBILITY_M,
+    );
+  }
 }
 
 /** Allocates and returns a new `WeatherSample` at `(pos, timeS, light?)`. */
@@ -645,46 +730,81 @@ export function sampleWeatherBand(
   const dy = height === 1 ? 0 : (2 * halfAspectU) / (height - 1);
 
   const wasmSyn = tryAcquireWeatherBandSynBuffer(rainGrid, ns, nu, width, height);
+  let bandDone = false;
   if (wasmSyn !== null) {
     fbm2Tile(state.synopticSeed, x0, y0, dx, dy, width, height, state.synopticOctaves, wasmSyn);
-    if (
-      tryEvalWeatherBandWasm(
-        width,
-        height,
-        ns,
-        nu,
-        ctx.halfWidthM,
-        state.rimEffectM,
-        BASE_RAIN_MM,
-        demandBase,
-        seasonWetDelta,
-        outCloud,
-        outPrecip,
-      )
-    ) {
-      return;
-    }
+    bandDone = tryEvalWeatherBandWasm(
+      width,
+      height,
+      ns,
+      nu,
+      ctx.halfWidthM,
+      state.rimEffectM,
+      BASE_RAIN_MM,
+      demandBase,
+      seasonWetDelta,
+      outCloud,
+      outPrecip,
+    );
   }
 
-  sampleWeatherBandTs(
-    ctx,
-    state,
-    rainGrid,
-    ns,
-    nu,
-    width,
-    height,
-    x0,
-    y0,
-    dx,
-    dy,
-    invWidth,
-    demandBase,
-    seasonWetDelta,
-    total,
-    outCloud,
-    outPrecip,
-  );
+  if (!bandDone) {
+    sampleWeatherBandTs(
+      ctx,
+      state,
+      rainGrid,
+      ns,
+      nu,
+      width,
+      height,
+      x0,
+      y0,
+      dx,
+      dy,
+      invWidth,
+      demandBase,
+      seasonWetDelta,
+      total,
+      outCloud,
+      outPrecip,
+    );
+  }
+
+  if (!state.isCanonicalRingV1) {
+    applyWeatherBandProfileAndOptionB(ctx, state, width, height, invWidth, outCloud, outPrecip);
+  }
+}
+
+function applyWeatherBandProfileAndOptionB(
+  ctx: RingContext,
+  state: WeatherRingState,
+  width: number,
+  height: number,
+  invWidth: number,
+  outCloud: Uint8Array,
+  outPrecip: Uint8Array,
+): void {
+  const { profile, optBPairs } = state;
+  const biasByte = profile.cloudBias * 255;
+  for (let x = 0; x < width; x++) {
+    const inGlass = optBPairs > 0 && isOneillOptionBWeatherWindow(ctx.spec, x * invWidth);
+    for (let y = 0; y < height; y++) {
+      const idx = y * width + x;
+      if (inGlass) {
+        outCloud[idx] = Math.round((outCloud[idx] as number) * ONEILL_WEATHER_WINDOW_CLOUD_DAMP);
+        outPrecip[idx] = 0;
+      } else {
+        if (biasByte !== 0) {
+          outCloud[idx] = Math.round(clamp((outCloud[idx] as number) + biasByte, 0, 255));
+        }
+        if (profile.precipScale !== 1) {
+          outPrecip[idx] = Math.round(
+            clamp((outPrecip[idx] as number) * profile.precipScale, 0, 255),
+          );
+        }
+      }
+    }
+  }
 }
 
 function sampleWeatherBandTs(

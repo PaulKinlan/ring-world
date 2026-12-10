@@ -29,6 +29,7 @@ import {
 } from '../context/ring-context.ts';
 import { overviewTexelCoords } from '../overview/overview.ts';
 import { assertTileLevel, octavesForLevel } from '../terrain/layers.ts';
+import { evalLimestoneCenotesTileWasm } from './limestone-cenotes-wasm/runtime.ts';
 import type { WorldGenerator } from './types.ts';
 
 const TWO_PI = 2 * Math.PI;
@@ -251,6 +252,29 @@ function cenoteGenerateTile(ctx: RingContext, key: TileKey): TileData {
   const cenoteScaleU = cenotePeriod * invC;
   const beltCount = beltPeriodS(ctx);
   const baseCenoteBedH = -clamp(amp * 0.032, 6.0, 16.0);
+
+  const wasmTile = evalLimestoneCenotesTileWasm(
+    ctx,
+    step,
+    wrappedTs,
+    tu,
+    safeOct,
+    amp,
+    cenotePeriod,
+    beltCount,
+    baseCenoteBedH,
+  );
+  if (wasmTile !== null) {
+    return {
+      key,
+      ringKey: ctx.ringKey,
+      heights: wasmTile.heights,
+      material: wasmTile.material,
+      minH: wasmTile.minH,
+      maxH: wasmTile.maxH,
+    };
+  }
+
   const cenoteFbmSeed = (ctx.builderSeed + 353) >>> 0;
 
   const localOct =

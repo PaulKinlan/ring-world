@@ -10,10 +10,13 @@ export {
   caveSampleInto,
   createCaveSample,
   type GeneratorCaveProfile,
+  isCavePosInOneillWindow,
   isOneillOptionBCaveWindow,
   NATURAL_CAVES_FLAG,
   type NearbyCaveEntrance,
+  ONEILL_CAVE_WINDOW_MARGIN_FRAC,
   optionBCaveWindowPairCount,
   queryNearbyCaveEntrances,
+  resolveCaveProfileForSpec,
   resolveGeneratorCaveProfile,
 } from './index.ts';

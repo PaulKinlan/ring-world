@@ -20,6 +20,12 @@ import {
   type TransitMaglevStats,
   type TransitMaglevTargets,
 } from './types.ts';
+import {
+  createMaglevTransitWasmRuntime,
+  isMaglevTransitWasmAvailable,
+  MAGLEV_TRANSIT_MAX_WASM_BLOCK,
+  type MaglevTransitWasmRuntime,
+} from './wasm/index.ts';
 
 const SILENT_ENV_EPS = 1e-6;
 const SMOOTH_TAU_S = 0.045;
@@ -78,7 +84,16 @@ export class TransitMaglevEngine {
   #detentCount = 0;
   #peakAbs = 0;
 
-  constructor(sampleRate: number, initialSample?: Readonly<TransitMaglevSampleInput>) {
+  readonly #forceTs: boolean;
+  readonly #wasm: MaglevTransitWasmRuntime | null;
+  #wasmMutated = false;
+  #tsMutated = false;
+
+  constructor(
+    sampleRate: number,
+    initialSample?: Readonly<TransitMaglevSampleInput>,
+    options?: { readonly forceTs?: boolean },
+  ) {
     this.#sr = safeSampleRate(sampleRate);
     this.#dt = 1 / this.#sr;
     this.#smoothAlpha = 1 - Math.exp(-this.#dt / SMOOTH_TAU_S);
@@ -89,6 +104,106 @@ export class TransitMaglevEngine {
     this.#tubeBp.set(220, 1.8, this.#sr);
     this.#rimBpL.set(680, 1.15, this.#sr);
     this.#rimBpR.set(740, 1.15, this.#sr);
+
+    this.#forceTs = options?.forceTs === true;
+    this.#wasm = this.#forceTs ? null : createMaglevTransitWasmRuntime();
+    if (this.#wasm !== null) {
+      this.#pushTsStateToWasm(this.#wasm);
+    }
+  }
+
+  #syncTargetsToWasm(w: MaglevTransitWasmRuntime): void {
+    const t = this.#targets;
+    const tf = w.targetF64;
+    tf[0] = t.active ? t.coilHum : 0;
+    tf[1] = t.coilHz;
+    tf[2] = t.active ? t.tubeWhoosh : 0;
+    tf[3] = t.active ? t.rimWindShear : 0;
+    tf[4] = t.active ? t.brakeWhine : 0;
+    tf[5] = t.active ? t.masterGain : 0;
+    tf[6] = t.masterGain;
+    tf[7] = t.reducedMotion ? t.bulkheadRateHz * 0.45 : t.bulkheadRateHz;
+    w.flagsI32[0] = t.active ? 1 : 0;
+    w.flagsI32[1] = t.canConduct ? 1 : 0;
+  }
+
+  #pushTsStateToWasm(w: MaglevTransitWasmRuntime): void {
+    const sf = w.stateF64;
+    sf[0] = this.#dt;
+    sf[1] = this.#smoothAlpha;
+    sf[2] = this.#coilEnv;
+    sf[3] = this.#coilHzEnv;
+    sf[4] = this.#tubeEnv;
+    sf[5] = this.#rimEnv;
+    sf[6] = this.#brakeEnv;
+    sf[7] = this.#gainEnv;
+    sf[8] = this.#coilPhase;
+    sf[9] = this.#bulkheadPhase;
+    sf[10] = this.#brakePhase;
+    sf[11] = this.#peakAbs;
+
+    sf[12] = this.#tubeBp.ic1;
+    sf[13] = this.#tubeBp.ic2;
+    sf[14] = this.#tubeBp.a1;
+    sf[15] = this.#tubeBp.a2;
+    sf[16] = this.#tubeBp.a3;
+
+    sf[17] = this.#rimBpL.ic1;
+    sf[18] = this.#rimBpL.ic2;
+    sf[19] = this.#rimBpL.a1;
+    sf[20] = this.#rimBpL.a2;
+    sf[21] = this.#rimBpL.a3;
+
+    sf[22] = this.#rimBpR.ic1;
+    sf[23] = this.#rimBpR.ic2;
+    sf[24] = this.#rimBpR.a1;
+    sf[25] = this.#rimBpR.a2;
+    sf[26] = this.#rimBpR.a3;
+
+    w.rngU32[0] = this.#rng.rng;
+
+    w.detentAmp.set(this.#detentAmp);
+    w.detentDecay.set(this.#detentDecay);
+    w.detentPanL.set(this.#detentPanL);
+    w.detentPanR.set(this.#detentPanR);
+    w.detentPhaseA.set(this.#detentPhaseA);
+    w.detentPhaseB.set(this.#detentPhaseB);
+    w.detentFreqA.set(this.#detentFreqA);
+    w.detentFreqB.set(this.#detentFreqB);
+
+    this.#syncTargetsToWasm(w);
+  }
+
+  #pullWasmStateToTs(w: MaglevTransitWasmRuntime): void {
+    const sf = w.stateF64;
+    this.#coilEnv = sf[2] ?? 0;
+    this.#coilHzEnv = sf[3] ?? 48;
+    this.#tubeEnv = sf[4] ?? 0;
+    this.#rimEnv = sf[5] ?? 0;
+    this.#brakeEnv = sf[6] ?? 0;
+    this.#gainEnv = sf[7] ?? 0;
+    this.#coilPhase = sf[8] ?? 0;
+    this.#bulkheadPhase = sf[9] ?? 0;
+    this.#brakePhase = sf[10] ?? 0;
+    this.#peakAbs = sf[11] ?? 0;
+
+    this.#tubeBp.ic1 = sf[12] ?? 0;
+    this.#tubeBp.ic2 = sf[13] ?? 0;
+    this.#rimBpL.ic1 = sf[17] ?? 0;
+    this.#rimBpL.ic2 = sf[18] ?? 0;
+    this.#rimBpR.ic1 = sf[22] ?? 0;
+    this.#rimBpR.ic2 = sf[23] ?? 0;
+
+    this.#rng.rng = w.rngU32[0] ?? 1;
+
+    this.#detentAmp.set(w.detentAmp);
+    this.#detentDecay.set(w.detentDecay);
+    this.#detentPanL.set(w.detentPanL);
+    this.#detentPanR.set(w.detentPanR);
+    this.#detentPhaseA.set(w.detentPhaseA);
+    this.#detentPhaseB.set(w.detentPhaseB);
+    this.#detentFreqA.set(w.detentFreqA);
+    this.#detentFreqB.set(w.detentFreqB);
   }
 
   get sample(): Readonly<TransitMaglevSample> {
@@ -102,6 +217,9 @@ export class TransitMaglevEngine {
   setSample(patch: Readonly<TransitMaglevSampleInput> | null | undefined): TransitMaglevTargets {
     mergeTransitMaglevSample(this.#sample, patch);
     this.#targets = computeTransitMaglevTargets(this.#sample);
+    if (this.#wasm !== null) {
+      this.#syncTargetsToWasm(this.#wasm);
+    }
     return this.#targets;
   }
 
@@ -113,16 +231,34 @@ export class TransitMaglevEngine {
     const slot = this.#nextDetentSlot;
     this.#nextDetentSlot = (slot + 1) % TRANSIT_MAGLEV_MAX_DETENTS;
 
-    this.#detentAmp[slot] = s * 0.24;
-    this.#detentDecay[slot] = Math.exp(-this.#dt / 0.36);
+    const amp = s * 0.24;
+    const decay = Math.exp(-this.#dt / 0.36);
+    writeConstantPowerPan(p, this.#targets.monoAudio, this.#panScratch, 0);
+    const panL = this.#panScratch[0] ?? Math.SQRT1_2;
+    const panR = this.#panScratch[1] ?? Math.SQRT1_2;
+
+    this.#detentAmp[slot] = amp;
+    this.#detentDecay[slot] = decay;
     this.#detentPhaseA[slot] = 0;
     this.#detentPhaseB[slot] = 0;
     // Resolved station chime fifth (D4 -> A4).
     this.#detentFreqA[slot] = 293.66;
     this.#detentFreqB[slot] = 440;
-    writeConstantPowerPan(p, this.#targets.monoAudio, this.#panScratch, 0);
-    this.#detentPanL[slot] = this.#panScratch[0] ?? Math.SQRT1_2;
-    this.#detentPanR[slot] = this.#panScratch[1] ?? Math.SQRT1_2;
+    this.#detentPanL[slot] = panL;
+    this.#detentPanR[slot] = panR;
+
+    if (this.#wasm !== null) {
+      const w = this.#wasm;
+      w.detentAmp[slot] = amp;
+      w.detentDecay[slot] = decay;
+      w.detentPhaseA[slot] = 0;
+      w.detentPhaseB[slot] = 0;
+      w.detentFreqA[slot] = 293.66;
+      w.detentFreqB[slot] = 440;
+      w.detentPanL[slot] = panL;
+      w.detentPanR[slot] = panR;
+    }
+
     this.#detentCount++;
   }
 
@@ -137,9 +273,46 @@ export class TransitMaglevEngine {
     this.#rimBpL.reset();
     this.#rimBpR.reset();
     this.#peakAbs = 0;
+
+    if (this.#wasm !== null) {
+      const sf = this.#wasm.stateF64;
+      sf[2] = 0;
+      sf[4] = 0;
+      sf[5] = 0;
+      sf[6] = 0;
+      sf[7] = 0;
+      sf[11] = 0;
+      sf[12] = 0;
+      sf[13] = 0;
+      sf[17] = 0;
+      sf[18] = 0;
+      sf[22] = 0;
+      sf[23] = 0;
+      this.#wasm.detentAmp.fill(0);
+    }
+    this.#wasmMutated = false;
+    this.#tsMutated = false;
   }
 
   stats(): TransitMaglevStats {
+    if (this.#wasm !== null && this.#wasmMutated) {
+      const w = this.#wasm;
+      const sf = w.stateF64;
+      let activeDetents = 0;
+      for (let i = 0; i < TRANSIT_MAGLEV_MAX_DETENTS; i++) {
+        if ((w.detentAmp[i] ?? 0) > SILENT_ENV_EPS) activeDetents++;
+      }
+      return {
+        blocks: this.#blocks,
+        activeDetents,
+        detentCount: this.#detentCount,
+        coilEnv: sf[2] ?? 0,
+        tubeEnv: sf[4] ?? 0,
+        rimEnv: sf[5] ?? 0,
+        peakAbs: sf[11] ?? 0,
+      };
+    }
+
     let activeDetents = 0;
     for (let i = 0; i < TRANSIT_MAGLEV_MAX_DETENTS; i++) {
       if ((this.#detentAmp[i] ?? 0) > SILENT_ENV_EPS) activeDetents++;
@@ -161,6 +334,59 @@ export class TransitMaglevEngine {
     this.#blocks++;
 
     const t = this.#targets;
+    const w = !this.#forceTs && isMaglevTransitWasmAvailable() ? this.#wasm : null;
+    if (w !== null) {
+      if (this.#tsMutated) {
+        this.#pushTsStateToWasm(w);
+        this.#tsMutated = false;
+      }
+      w.flagsI32[2] = t.monoAudio || !outR ? 1 : 0;
+
+      if (n <= MAGLEV_TRANSIT_MAX_WASM_BLOCK) {
+        const produced = w.exports.renderBlock(n);
+        if (produced === 0) {
+          outL.fill(0, 0, n);
+          if (outR) outR.fill(0, 0, n);
+        } else if (n === 128 && outL.length === 128 && (!outR || outR.length === 128)) {
+          outL.set(w.outL128);
+          if (outR) outR.set(w.outR128);
+        } else {
+          const wL = w.outL;
+          const wR = w.outR;
+          for (let i = 0; i < n; i++) {
+            outL[i] = wL[i] ?? 0;
+            if (outR) outR[i] = wR[i] ?? 0;
+          }
+        }
+      } else {
+        const wL = w.outL;
+        const wR = w.outR;
+        let offset = 0;
+        while (offset < n) {
+          const chunk = Math.min(MAGLEV_TRANSIT_MAX_WASM_BLOCK, n - offset);
+          const produced = w.exports.renderBlock(chunk);
+          if (produced === 0) {
+            outL.fill(0, offset, offset + chunk);
+            if (outR) outR.fill(0, offset, offset + chunk);
+          } else {
+            for (let i = 0; i < chunk; i++) {
+              outL[offset + i] = wL[i] ?? 0;
+              if (outR) outR[offset + i] = wR[i] ?? 0;
+            }
+          }
+          offset += chunk;
+        }
+      }
+
+      this.#wasmMutated = true;
+      return;
+    }
+
+    if (this.#wasm !== null && this.#wasmMutated) {
+      this.#pullWasmStateToTs(this.#wasm);
+      this.#wasmMutated = false;
+    }
+    this.#tsMutated = true;
     if (!t.canConduct) {
       this.#detentAmp.fill(0);
     }

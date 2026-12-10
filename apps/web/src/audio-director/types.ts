@@ -35,6 +35,8 @@ import {
   computeCylinderResonanceTargets,
   computeDesertCanyonTargets,
   computeShelterHearthTargets,
+  computeSoaringWindTargets,
+  computeTransitMaglevTargets,
   computeVolcanicGeothermalTargets,
   computeWaterAcousticsTargets,
   DESERT_CANYON_VACUUM_DENSITY,
@@ -47,6 +49,7 @@ import {
   type HabitatRingInput,
   isBuildersGatePhase,
   isShelterMaterialKind,
+  isTransitMaglevLineMode,
   type MusicBloomKind,
   type PrecipitationKind,
   type RingMusicProfile,
@@ -56,7 +59,16 @@ import {
   type ShelterHearthSample,
   type ShelterHearthTargets,
   type ShelterMaterialKind,
+  SOARING_WIND_VACUUM_DENSITY,
+  type SoaringWindHandle,
+  type SoaringWindSample,
+  type SoaringWindTargets,
   type StormFrontAudioHandle,
+  TRANSIT_MAGLEV_VACUUM_DENSITY,
+  type TransitMaglevHandle,
+  type TransitMaglevLineMode,
+  type TransitMaglevSample,
+  type TransitMaglevTargets,
   type TraversalAudioHandle,
   type TraversalMode,
   type TraversalSurface,
@@ -129,6 +141,12 @@ export const AUDIO_DIRECTOR_SHELTER_BASE_GAIN = 0.72;
 
 /** Default base gain for `builders-gate` (M6 orbital cabin vacuum hush, harmonic choir & rim launch rail). */
 export const AUDIO_DIRECTOR_BUILDERS_GATE_BASE_GAIN = 0.72;
+
+/** Default base gain for `maglev-transit` (M4 maglev coil hum, under-floor tube pass-by & rim wind shear). */
+export const AUDIO_DIRECTOR_MAGLEV_BASE_GAIN = 0.72;
+
+/** Default base gain for `soaring-wind` (M2/M6 airspeed wing-whistle, thermal updraft swell & cloud flutter). */
+export const AUDIO_DIRECTOR_SOARING_WIND_BASE_GAIN = 0.68;
 
 /** Minimum cooldown (ms) between automatic coupled-storm thunder claps. */
 export const AUDIO_DIRECTOR_THUNDER_COOLDOWN_MS = 12_000;
@@ -299,6 +317,39 @@ export interface AudioDirectorBuildersGateStatus {
   readonly exteriorVacuumSilent: boolean;
 }
 
+/** Live status snapshot for the `maglev-transit` M4 maglev & under-floor tube AudioWorklet bridge. */
+export interface AudioDirectorMaglevStatus {
+  readonly active: boolean;
+  readonly lineMode: TransitMaglevLineMode;
+  readonly speedMps: number;
+  readonly braking: number;
+  readonly cabinPressurized: boolean;
+  readonly airDensity: number;
+  readonly coilHum: number;
+  readonly coilHz: number;
+  readonly tubeWhoosh: number;
+  readonly rimWindShear: number;
+  readonly bulkheadRateHz: number;
+  readonly brakeWhine: number;
+}
+
+/** Live status snapshot for the `soaring-wind` M2/M6 atmospheric flight & thermal AudioWorklet bridge. */
+export interface AudioDirectorSoaringWindStatus {
+  readonly active: boolean;
+  readonly airspeedMps: number;
+  readonly altitudeM: number;
+  readonly airDensity: number;
+  readonly effectiveDensity: number;
+  readonly vacuumSilent: boolean;
+  readonly thermalLift: number;
+  readonly cloudMoisture: number;
+  readonly bankRad: number;
+  readonly wingWhistle: number;
+  readonly wingWhistleHz: number;
+  readonly thermalSwell: number;
+  readonly cloudFlutter: number;
+}
+
 /** Read-only status snapshot exposed on `AudioDirectorController.getStatus()` and status events. */
 export interface AudioDirectorStatus {
   readonly active: boolean;
@@ -324,6 +375,8 @@ export interface AudioDirectorStatus {
   readonly desert: AudioDirectorDesertStatus;
   readonly shelter: AudioDirectorShelterStatus;
   readonly buildersGate: AudioDirectorBuildersGateStatus;
+  readonly maglev: AudioDirectorMaglevStatus;
+  readonly soaringWind: AudioDirectorSoaringWindStatus;
 }
 
 /** Public handle returned by `attachAudioDirector()` and registered on `window.__arcwardAudioDirector`. */
@@ -342,6 +395,8 @@ export interface AudioDirectorController {
   readonly desert: DesertCanyonHandle | null;
   readonly shelter: ShelterHearthHandle | null;
   readonly buildersGate: BuildersGateHandle | null;
+  readonly maglev: TransitMaglevHandle | null;
+  readonly soaringWind: SoaringWindHandle | null;
   readonly muted: boolean;
   readonly unlocked: boolean;
   getStatus(): AudioDirectorStatus;
@@ -1688,6 +1743,209 @@ export function resolveAudioDirectorBuildersGateStatus(
     railResonance: t.railResonance,
     railHz: t.railHz,
     exteriorVacuumSilent: t.exteriorVacuumSilent,
+  };
+}
+
+export interface BuildTransitMaglevInput {
+  readonly spec: RingSpec | null | undefined;
+  readonly lineMode?: TransitMaglevLineMode | null;
+  readonly speedMps?: number;
+  readonly braking?: number;
+  readonly bulkheadSpacingM?: number;
+  readonly cabinPressurized?: boolean;
+  readonly pan?: number;
+  readonly gain: number;
+  readonly reducedMotion: boolean;
+  readonly monoAudio: boolean;
+}
+
+/**
+ * Maps live RingSpec & M4 `arcward:transit-ride` telemetry into a `TransitMaglevSample`
+ * (enforcing pressurized interior conduction in vacuum with exact `0` exterior rim wind shear).
+ */
+export function buildTransitMaglevSample(input: BuildTransitMaglevInput): TransitMaglevSample {
+  const spec = input.spec;
+  const rawDensity = spec?.atmosphere?.density;
+  const specDensity =
+    typeof rawDensity === 'number' && Number.isFinite(rawDensity)
+      ? Math.max(0, Math.min(4, rawDensity))
+      : 1;
+  const safeAirDensity = specDensity <= TRANSIT_MAGLEV_VACUUM_DENSITY ? 0 : specDensity;
+
+  return {
+    lineMode: isTransitMaglevLineMode(input.lineMode) ? input.lineMode : 'under-floor-tube',
+    speedMps:
+      typeof input.speedMps === 'number' && Number.isFinite(input.speedMps)
+        ? Math.max(0, Math.min(2_000, input.speedMps))
+        : 0,
+    braking: clamp01(input.braking ?? 0),
+    bulkheadSpacingM:
+      typeof input.bulkheadSpacingM === 'number' && Number.isFinite(input.bulkheadSpacingM)
+        ? Math.max(20, Math.min(1_000, input.bulkheadSpacingM))
+        : 120,
+    cabinPressurized: input.cabinPressurized !== undefined ? Boolean(input.cabinPressurized) : true,
+    airDensity: safeAirDensity,
+    pan:
+      typeof input.pan === 'number' && Number.isFinite(input.pan)
+        ? Math.max(-1, Math.min(1, input.pan))
+        : 0,
+    gain: Number.isFinite(input.gain) ? Math.max(0, Math.min(2, input.gain)) : 0,
+    reducedMotion: Boolean(input.reducedMotion),
+    monoAudio: Boolean(input.monoAudio),
+    seed: ringSpecSeedUint32(spec, 0x4d61_6734),
+  };
+}
+
+/** Resolves live `AudioDirectorMaglevStatus` from a `TransitMaglevSample` and active flag. */
+export function resolveAudioDirectorMaglevStatus(
+  active: boolean,
+  sample: Readonly<TransitMaglevSample>,
+  precomputed?: Readonly<TransitMaglevTargets> | null,
+): AudioDirectorMaglevStatus {
+  const t = precomputed ?? computeTransitMaglevTargets(sample);
+  return {
+    active,
+    lineMode: sample.lineMode,
+    speedMps: sample.speedMps,
+    braking: sample.braking,
+    cabinPressurized: sample.cabinPressurized,
+    airDensity: sample.airDensity,
+    coilHum: t.coilHum,
+    coilHz: t.coilHz,
+    tubeWhoosh: t.tubeWhoosh,
+    rimWindShear: t.rimWindShear,
+    bulkheadRateHz: t.bulkheadRateHz,
+    brakeWhine: t.brakeWhine,
+  };
+}
+
+export interface BuildSoaringWindSampleInput {
+  readonly spec: RingSpec | null | undefined;
+  readonly airborne: boolean;
+  readonly airspeedMps: number;
+  readonly altitudeM: number;
+  readonly craftAirDensity?: number | null;
+  readonly verticalSpeedMps?: number;
+  readonly daylight?: number;
+  readonly stormIntensity?: number;
+  readonly explicitThermalLift?: number | null;
+  readonly explicitCloudMoisture?: number | null;
+  readonly bankRad?: number;
+  readonly gain: number;
+  readonly reducedMotion: boolean;
+  readonly monoAudio: boolean;
+}
+
+/**
+ * Maps live RingSpec, craft flight envelope, altitude, weather humidity & a11y mix into a
+ * vacuum-honest `SoaringWindSample` (strictly `0` on airless rings, above `32 km` exosphere,
+ * or while grounded on foot).
+ */
+export function buildSoaringWindSample(input: BuildSoaringWindSampleInput): SoaringWindSample {
+  const spec = input.spec;
+  const rawSpecDensity = spec?.atmosphere?.density;
+  const specAirDensity =
+    typeof rawSpecDensity === 'number' && Number.isFinite(rawSpecDensity)
+      ? Math.max(0, Math.min(4, rawSpecDensity))
+      : 1;
+  const craftDensity =
+    typeof input.craftAirDensity === 'number' && Number.isFinite(input.craftAirDensity)
+      ? Math.max(0, Math.min(4, input.craftAirDensity))
+      : specAirDensity;
+  const airDensity =
+    specAirDensity <= SOARING_WIND_VACUUM_DENSITY ? 0 : Math.min(specAirDensity, craftDensity);
+  const altitudeM =
+    typeof input.altitudeM === 'number' && Number.isFinite(input.altitudeM)
+      ? Math.max(0, Math.min(60_000, input.altitudeM))
+      : 0;
+  const airborne = Boolean(input.airborne);
+  const airspeedMps =
+    airborne && typeof input.airspeedMps === 'number' && Number.isFinite(input.airspeedMps)
+      ? Math.max(0, Math.min(600, input.airspeedMps))
+      : 0;
+
+  let thermalLift = 0;
+  if (airborne && airDensity > SOARING_WIND_VACUUM_DENSITY) {
+    if (
+      typeof input.explicitThermalLift === 'number' &&
+      Number.isFinite(input.explicitThermalLift)
+    ) {
+      thermalLift = clamp01(input.explicitThermalLift);
+    } else {
+      const climb =
+        typeof input.verticalSpeedMps === 'number' && Number.isFinite(input.verticalSpeedMps)
+          ? Math.max(0, input.verticalSpeedMps - 1.2) / 14
+          : 0;
+      const sunFactor =
+        typeof input.daylight === 'number' && Number.isFinite(input.daylight)
+          ? 0.35 + 0.65 * clamp01(input.daylight)
+          : 0.7;
+      thermalLift = clamp01(climb * sunFactor);
+    }
+  }
+
+  let cloudMoisture = 0;
+  if (airborne && airDensity > SOARING_WIND_VACUUM_DENSITY) {
+    if (
+      typeof input.explicitCloudMoisture === 'number' &&
+      Number.isFinite(input.explicitCloudMoisture)
+    ) {
+      cloudMoisture = clamp01(input.explicitCloudMoisture);
+    } else if (altitudeM >= 750 && altitudeM <= 4_800) {
+      const bandWeight =
+        altitudeM < 1_400
+          ? (altitudeM - 750) / 650
+          : altitudeM > 3_800
+            ? (4_800 - altitudeM) / 1_000
+            : 1;
+      const humid =
+        typeof input.stormIntensity === 'number' && Number.isFinite(input.stormIntensity)
+          ? 0.25 + 0.75 * clamp01(input.stormIntensity)
+          : 0.3;
+      cloudMoisture = clamp01(bandWeight * humid);
+    }
+  }
+
+  const bankRad =
+    airborne && typeof input.bankRad === 'number' && Number.isFinite(input.bankRad)
+      ? Math.max(-1.4, Math.min(1.4, input.bankRad))
+      : 0;
+
+  return {
+    airspeedMps,
+    altitudeM,
+    airDensity,
+    thermalLift,
+    cloudMoisture,
+    bankRad,
+    gain: Number.isFinite(input.gain) ? Math.max(0, Math.min(2, input.gain)) : 0,
+    reducedMotion: Boolean(input.reducedMotion),
+    monoAudio: Boolean(input.monoAudio),
+    seed: ringSpecSeedUint32(spec, 0x5c2b_7a19),
+  };
+}
+
+/** Resolves live `AudioDirectorSoaringWindStatus` from a `SoaringWindSample` and active flag. */
+export function resolveAudioDirectorSoaringWindStatus(
+  active: boolean,
+  sample: Readonly<SoaringWindSample>,
+  precomputed?: Readonly<SoaringWindTargets> | null,
+): AudioDirectorSoaringWindStatus {
+  const t = precomputed ?? computeSoaringWindTargets(sample);
+  return {
+    active,
+    airspeedMps: sample.airspeedMps,
+    altitudeM: sample.altitudeM,
+    airDensity: sample.airDensity,
+    effectiveDensity: t.effectiveDensity,
+    vacuumSilent: t.vacuumSilent,
+    thermalLift: sample.thermalLift,
+    cloudMoisture: sample.cloudMoisture,
+    bankRad: sample.bankRad,
+    wingWhistle: t.wingWhistle,
+    wingWhistleHz: t.wingWhistleHz,
+    thermalSwell: t.thermalSwell,
+    cloudFlutter: t.cloudFlutter,
   };
 }
 
