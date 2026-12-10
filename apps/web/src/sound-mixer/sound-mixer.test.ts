@@ -1039,4 +1039,107 @@ describe('sound-mixer (?flags=sound-mixer)', () => {
     expect(SOUND_MIXER_CSS).toContain('forced-color-adjust: auto');
     expect(SOUND_MIXER_CSS).toContain('GrayText');
   });
+
+  it('Sound Mixer v7: exposes live cave-drip & aurora-choir telemetry chips, vacuum/Option B honesty & generator layer parity', () => {
+    const baseOpen = ringSpecFromName('amber-hollow', { ringClass: 'tuned' }).spec;
+
+    // 1. Generator soundscape layer parity for cave-drip, aurora-choir & tidal-estuary.
+    expect(
+      resolveSoundMixerGeneratorSoundscape({ ...baseOpen, generator: 'limestone-cenotes-v1' })
+        .layers,
+    ).toContain('cave-drip');
+    expect(
+      resolveSoundMixerGeneratorSoundscape({ ...baseOpen, generator: 'karst-towers-v1' }).layers,
+    ).toContain('cave-drip');
+    expect(
+      resolveSoundMixerGeneratorSoundscape({ ...baseOpen, generator: 'bioluminescent-fjords-v1' })
+        .layers,
+    ).toContain('aurora-choir');
+    expect(
+      resolveSoundMixerGeneratorSoundscape({ ...baseOpen, generator: 'glacial-icecap-v1' }).layers,
+    ).toContain('aurora-choir');
+    expect(
+      resolveSoundMixerGeneratorSoundscape({ ...baseOpen, generator: 'mangrove-deltas-v1' }).layers,
+    ).toContain('tidal-estuary');
+
+    // O'Neill Option B glass window preserves skyward `aurora-choir` while muting surface terrestrial layers.
+    const bandedDefaulted = {
+      ...ringSpecFromName('island-three', cylinderPresets.islandThree).spec,
+      ends: 'caps' as const,
+      bands: undefined,
+      circumferenceM: 20_480,
+      generator: 'oneill-banded-v1',
+    };
+    const stripLen = 20_480 / 6;
+    const winStatus = classifySoundMixerHabitatStatus(bandedDefaulted, {
+      ts0: 0,
+      s: stripLen * 1.5,
+    });
+    const winSc = resolveSoundMixerGeneratorSoundscape(bandedDefaulted, winStatus);
+    expect(winSc.layers).toContain('aurora-choir');
+    expect(winSc.layers).toContain('cylinder-resonance');
+    expect(winSc.layers).not.toContain('water-acoustics');
+
+    // 2. Live `caveDrip` & `auroraChoir` AudioDirectorStatus telemetry extraction.
+    const activeChips = extractDirectorTelemetry(
+      {
+        caveDrip: {
+          active: true,
+          theme: 'metal-vault',
+          enclosure: 0.86,
+          undercroft: 0.9,
+          inOptionBWindow: false,
+          vacuumSilent: false,
+        },
+        auroraChoir: {
+          active: true,
+          mode: 'eclipse-corona',
+          auroraIntensity: 0.7,
+          eclipseDepth: 0.85,
+          choirLevel: 0.34,
+          inOptionBWindow: true,
+          vacuumSilent: false,
+        },
+      },
+      false,
+    );
+    expect(activeChips.find((c) => c.id === 'cave-drip')).toEqual({
+      id: 'cave-drip',
+      label: 'Cavern Acoustics',
+      active: true,
+      detail: 'Undercroft 86%',
+    });
+    expect(activeChips.find((c) => c.id === 'aurora-choir')).toEqual({
+      id: 'aurora-choir',
+      label: 'Aurora Choir',
+      active: true,
+      detail: 'Eclipse Corona · Skylight',
+    });
+
+    // Vacuum & Option B glass bay suppress cave-drip; vacuum suppresses aurora-choir.
+    const silentChips = extractDirectorTelemetry(
+      {
+        caveDrip: {
+          active: true,
+          theme: 'karst-cenote',
+          enclosure: 0.9,
+          inOptionBWindow: true,
+          vacuumSilent: false,
+        },
+        auroraChoir: {
+          active: true,
+          mode: 'polar-curtain',
+          auroraIntensity: 0.9,
+          choirLevel: 0.4,
+          inOptionBWindow: false,
+          vacuumSilent: true,
+        },
+      },
+      false,
+    );
+    expect(silentChips.find((c) => c.id === 'cave-drip')?.active).toBe(false);
+    expect(silentChips.find((c) => c.id === 'cave-drip')?.detail).toBe('Standby');
+    expect(silentChips.find((c) => c.id === 'aurora-choir')?.active).toBe(false);
+    expect(silentChips.find((c) => c.id === 'aurora-choir')?.detail).toBe('Standby');
+  });
 });
