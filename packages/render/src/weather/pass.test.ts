@@ -1,0 +1,119 @@
+import type { FrameContext } from '@arcward/core';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { debugRing } from '../debug/ring.ts';
+import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
+import { FakeView } from '../frame/testing.ts';
+import createWeatherPass, { type WeatherPass } from './pass.ts';
+
+function makeMockGpu() {
+  const writeBuffer = vi.fn();
+  const sharedEncoder = {
+    setViewport: vi.fn(),
+    setScissorRect: vi.fn(),
+    setPipeline: vi.fn(),
+    setBindGroup: vi.fn(),
+    draw: vi.fn(),
+  };
+  const rpEncoder = {
+    setViewport: vi.fn(),
+    setScissorRect: vi.fn(),
+    setPipeline: vi.fn(),
+    setBindGroup: vi.fn(),
+    draw: vi.fn(),
+    end: vi.fn(),
+  };
+  const device = {
+    features: new Set<string>(),
+    createShaderModule: vi.fn(() => ({}) as GPUShaderModule),
+    createBindGroupLayout: vi.fn(() => ({}) as GPUBindGroupLayout),
+    createPipelineLayout: vi.fn(() => ({}) as GPUPipelineLayout),
+    createRenderPipeline: vi.fn(() => ({}) as GPURenderPipeline),
+    createRenderPipelineAsync: vi.fn(async () => ({}) as GPURenderPipeline),
+    createBuffer: vi.fn(() => ({ destroy: vi.fn() }) as unknown as GPUBuffer),
+    createBindGroup: vi.fn(() => ({}) as GPUBindGroup),
+    queue: { writeBuffer },
+  } as unknown as GPUDevice;
+  return { device, writeBuffer, sharedEncoder, rpEncoder };
+}
+
+describe('WeatherPass encode pre-writeBuffer & target guards', () => {
+  beforeEach(() => {
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
+    vi.stubGlobal('GPUBufferUsage', { UNIFORM: 64, COPY_DST: 8 });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('coalesces without standalone colorView/encoder and emits 0 writeBuffers on incomplete standalone or viewport frames', async () => {
+    const gpu = makeMockGpu();
+    const pass = createWeatherPass() as WeatherPass;
+    const ring = debugRing();
+    await pass.init(gpu.device, ring);
+    pass.setDebugOverride({
+      precipKind: 'rain',
+      precipRate: 0.8,
+      wetSurface: 0.4,
+      lightningFlash: 0,
+    });
+
+    const baseCtx: HifiFrameContext = {
+      device: gpu.device,
+      encoder: {
+        beginRenderPass: vi.fn(() => gpu.rpEncoder),
+      } as unknown as GPUCommandEncoder,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      view: new FakeView() as unknown as FrameContext['view'],
+      origin: { absS: 0, u: 0, h: 10 },
+      ring,
+      timeS: 5,
+      dtS: 1 / 60,
+      quality: 'high',
+      width: 1280,
+      height: 720,
+    };
+
+    // Missing frameUniforms / depthView / zero viewport -> 0 writeBuffer calls.
+    pass.encode({ ...baseCtx, frameUniforms: undefined as unknown as GPUBuffer });
+    expect(pass.lastDrawn).toBe(false);
+    expect(gpu.writeBuffer).not.toHaveBeenCalled();
+
+    pass.encode({ ...baseCtx, depthView: undefined as unknown as GPUTextureView });
+    expect(pass.lastDrawn).toBe(false);
+    expect(gpu.writeBuffer).not.toHaveBeenCalled();
+
+    pass.encode({ ...baseCtx, width: 0, height: 0 });
+    expect(pass.lastDrawn).toBe(false);
+    expect(gpu.writeBuffer).not.toHaveBeenCalled();
+
+    // Incomplete standalone (missing colorView or beginRenderPass) -> 0 writeBuffer calls.
+    pass.encode({ ...baseCtx, colorView: undefined as unknown as GPUTextureView });
+    expect(pass.lastDrawn).toBe(false);
+    expect(gpu.writeBuffer).not.toHaveBeenCalled();
+
+    pass.encode({ ...baseCtx, encoder: {} as unknown as GPUCommandEncoder });
+    expect(pass.lastDrawn).toBe(false);
+    expect(gpu.writeBuffer).not.toHaveBeenCalled();
+
+    // Coalesced sharedColorPass works even when standalone colorView and encoder are absent.
+    const coalescedCtx: HifiFrameContext = {
+      ...baseCtx,
+      colorView: undefined as unknown as GPUTextureView,
+      encoder: undefined as unknown as GPUCommandEncoder,
+      sharedColorPass: {
+        hasDepth: false,
+        encoder: gpu.sharedEncoder as unknown as GPURenderPassEncoder,
+      },
+    };
+    pass.encode(coalescedCtx);
+    expect(pass.lastDrawn).toBe(true);
+    expect(pass.lastCoalesced).toBe(true);
+    expect(gpu.writeBuffer).toHaveBeenCalledTimes(1);
+    expect(gpu.sharedEncoder.draw).toHaveBeenCalledWith(3, 1);
+
+    pass.destroy();
+  });
+});
