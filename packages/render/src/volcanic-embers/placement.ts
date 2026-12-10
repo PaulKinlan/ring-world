@@ -5,16 +5,9 @@
 // high-relief vents on other rings), strictly excludes glacial/atoll worlds, oceans, flat
 // lowlands, high altitudes (> 1,200 m AGL), and O'Neill Option B glass window strips
 // (both even `6` and odd `3` bands), and fast-skips airless or wrecked worlds with 0 GPU work.
-import {
-  absS,
-  floorMod,
-  PASS_ORDER,
-  type RingPos,
-  type RingSpec,
-  TILE_BASE_M,
-} from '@arcward/core';
+import { floorMod, PASS_ORDER, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
-import { isCappedCylinder, isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
+import { isCappedCylinder, isOneillWindowStrip } from '../sky/oneill.ts';
 import { syntheticHeightAt } from '../terrain/synthetic.ts';
 
 export const VOLCANIC_EMBERS_FLAG = 'volcanic-embers';
@@ -166,9 +159,88 @@ function cellHash(ix: number, iz: number, salt: number): number {
   return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
 }
 
+function unzero(n: number): number {
+  return n === 0 ? 0 : n;
+}
+
+function mulModFinite(a: number, b: number, mod: number): number {
+  if (!Number.isFinite(a) || !Number.isFinite(b) || !Number.isFinite(mod) || !(mod > 0)) return 0;
+  const aInt = Math.trunc(a);
+  const aFrac = a - aInt;
+  let intPart = 0;
+  if (aInt !== 0) {
+    if (
+      Math.abs(aInt) <= 1e15 &&
+      Number.isSafeInteger(b) &&
+      Math.abs(aInt * b) <= Number.MAX_SAFE_INTEGER
+    ) {
+      intPart = floorMod(aInt * b, mod);
+    } else {
+      const sign = aInt < 0 ? -1 : 1;
+      let rem = Math.abs(aInt);
+      let term = floorMod(b, mod);
+      let acc = 0;
+      while (rem > 0) {
+        const half = Math.floor(rem * 0.5);
+        if (rem - half * 2 >= 1) {
+          acc = floorMod(acc + term, mod);
+        }
+        term = floorMod(term + term, mod);
+        rem = half;
+      }
+      intPart = sign < 0 ? floorMod(-acc, mod) : acc;
+    }
+  }
+  const fracPart = aFrac !== 0 ? floorMod(aFrac * b, mod) : 0;
+  return unzero(floorMod(intPart + fracPart, mod));
+}
+
+/**
+ * Overflow-safe wrap of `ts0 * TILE_BASE_M + s` into `[0, circM)` (finite even at `ts0 = 1e305`,
+ * normalizes `-0 -> 0`).
+ */
+export function wrapVolcanicEmbersAbsS(
+  pos: Readonly<Pick<RingPos, 'ts0' | 's'>> | null | undefined,
+  circM: number,
+): number {
+  if (!pos || !Number.isFinite(circM) || !(circM > 0)) return 0;
+  const ts0 = Number.isFinite(pos.ts0) ? pos.ts0 : 0;
+  const s = Number.isFinite(pos.s) ? pos.s : 0;
+  const tsPart = mulModFinite(ts0, TILE_BASE_M, circM);
+  const sPart = floorMod(s, circM);
+  return unzero(floorMod(tsPart + sPart, circM));
+}
+
+/**
+ * Zero-allocation Option B glass window band-pair count (`<= 12`). Always `0` on open rings
+ * (`!isCappedCylinder(ring)`) and when `bands < 2`; defaults to `3` on capped `'oneill-banded-v1'`
+ * cylinders with omitted `bands`.
+ */
+export function volcanicEmbersOneillBandPairCount(
+  ring: Readonly<RingSpec> | null | undefined,
+): number {
+  if (!ring || !isCappedCylinder(ring)) return 0;
+  const rawBands = ring.bands;
+  if (typeof rawBands === 'number') {
+    if (!Number.isFinite(rawBands)) return 0;
+    const b = Math.floor(rawBands);
+    if (b < 2) return 0;
+    const pairs = b % 2 === 0 ? Math.floor(b / 2) : b;
+    return Math.min(12, Math.max(0, pairs));
+  }
+  const gen = typeof ring.generator === 'string' ? ring.generator.trim().toLowerCase() : '';
+  return gen === 'oneill-banded-v1' ? 3 : 0;
+}
+
+function ringSeedBigInt(seed: unknown): bigint {
+  if (typeof seed === 'bigint') return seed;
+  if (typeof seed === 'number' && Number.isFinite(seed)) return BigInt(Math.trunc(seed));
+  return 0n;
+}
+
 /** Returns `true` for explicitly non-volcanic biome generators (glacial icecaps / coral atolls). */
 export function isNonVolcanicGenerator(ring: Readonly<RingSpec>): boolean {
-  const gen = typeof ring.generator === 'string' ? ring.generator : '';
+  const gen = typeof ring.generator === 'string' ? ring.generator.trim().toLowerCase() : '';
   return gen === 'glacial-icecap-v1' || gen === 'coral-atoll-v1';
 }
 
@@ -182,12 +254,13 @@ export function isEmberInOneillWindow(
   worldS: number,
   radiusM = 24,
 ): boolean {
-  const pairs = windowBandPairCount(ring);
+  const pairs = volcanicEmbersOneillBandPairCount(ring);
   if (pairs <= 0) return false;
   const circ = ring.circumferenceM;
-  if (!Number.isFinite(circ) || circ <= 0) return false;
+  if (!Number.isFinite(circ) || circ <= 0 || !Number.isFinite(worldS)) return false;
   const sNorm = floorMod(worldS / circ, 1);
-  const marginNorm = radiusM / circ + 0.015 / (2 * pairs);
+  const safeRadius = Number.isFinite(radiusM) && radiusM > 0 ? radiusM : 0;
+  const marginNorm = safeRadius / circ + 0.015 / (2 * pairs);
   return (
     isOneillWindowStrip(ring, sNorm) ||
     isOneillWindowStrip(ring, sNorm - marginNorm) ||
@@ -220,10 +293,13 @@ function rebuildVentCache(
   const circ = ring.circumferenceM;
   const halfW = ring.widthM * 0.5;
   const maxU = Math.max(0, halfW - 24);
-  const seedLo = Number(BigInt.asUintN(32, ring.seed ?? 0n));
+  const seedBig = ringSeedBigInt(ring.seed);
+  const seedLo = Number(BigInt.asUintN(32, seedBig));
   const totalCellsS = circ > 0 ? Math.max(1, Math.round(circ / VOLCANIC_EMBERS_CELL_M)) : 0;
 
-  const isCaldera = ring.generator === 'volcanic-caldera-v1';
+  const normalizedGen =
+    typeof ring.generator === 'string' ? ring.generator.trim().toLowerCase() : '';
+  const isCaldera = normalizedGen === 'volcanic-caldera-v1';
   const capped = isCappedCylinder(ring);
   const scale = capped ? clamp((ring.radiusM || 3260) / 16_000, 0.35, 1.0) : 1.0;
   const minVentH = (isCaldera ? 36 : 115) * scale;
@@ -318,10 +394,10 @@ function rebuildVentCache(
 
   scratch.emberCount = count;
   scratch.cachedRing = ring;
-  scratch.cachedRingSeed = ring.seed ?? 0n;
+  scratch.cachedRingSeed = seedBig;
   scratch.cachedRingCirc = circ;
-  scratch.cachedRingBands = windowBandPairCount(ring);
-  scratch.cachedGenerator = typeof ring.generator === 'string' ? ring.generator : '';
+  scratch.cachedRingBands = volcanicEmbersOneillBandPairCount(ring);
+  scratch.cachedGenerator = normalizedGen;
   scratch.cachedSampler = sampler;
   scratch.cachedCellS = cellS;
   scratch.cachedCellU = cellU;
@@ -354,7 +430,8 @@ export function packVolcanicEmbersInto(
 
   if (!ring || !view) return resultOut;
 
-  if (ring.condition === 'wrecked') {
+  const cond = typeof ring.condition === 'string' ? ring.condition.trim().toLowerCase() : '';
+  if (cond === 'wrecked') {
     resultOut.reason = 'wrecked';
     return resultOut;
   }
@@ -370,21 +447,31 @@ export function packVolcanicEmbersInto(
     return resultOut;
   }
 
-  const safeTime = Number.isFinite(timeS) ? timeS : 0;
-  const camS = absS(view);
-  const camU = Number.isFinite(view.u) ? view.u : 0;
   const circ = ring.circumferenceM;
-  const wrappedCamS = circ > 0 ? floorMod(camS, circ) : camS;
+  if (
+    !Number.isFinite(circ) ||
+    !(circ > 0) ||
+    !Number.isFinite(ring.widthM) ||
+    !(ring.widthM > 0)
+  ) {
+    resultOut.reason = 'no-vents';
+    return resultOut;
+  }
+
+  const safeTime = Number.isFinite(timeS) ? timeS : 0;
+  const wrappedCamS = wrapVolcanicEmbersAbsS(view, circ);
+  const camU = Number.isFinite(view.u) ? view.u : 0;
   const cellS = Math.floor(wrappedCamS / VOLCANIC_EMBERS_CELL_M);
   const cellU = Math.floor(camU / VOLCANIC_EMBERS_CELL_M);
-  const bands = windowBandPairCount(ring);
-  const gen = typeof ring.generator === 'string' ? ring.generator : '';
+  const bands = volcanicEmbersOneillBandPairCount(ring);
+  const gen = typeof ring.generator === 'string' ? ring.generator.trim().toLowerCase() : '';
+  const seedBig = ringSeedBigInt(ring.seed);
   const activeSampler = sampler ?? syntheticHeightAt;
 
   const cacheHit =
     scratch.hasCache &&
     scratch.cachedRing === ring &&
-    scratch.cachedRingSeed === (ring.seed ?? 0n) &&
+    scratch.cachedRingSeed === seedBig &&
     scratch.cachedRingCirc === circ &&
     scratch.cachedRingBands === bands &&
     scratch.cachedGenerator === gen &&
@@ -429,7 +516,7 @@ export function packVolcanicEmbersInto(
     sz = len > 1e-6 ? override.sunDir[2] / len : 0;
     sunVis = clamp(override.sunVisible ?? 1, 0, 1);
   } else {
-    lightAtInto(ring, camS, camU, safeTime, scratch.light);
+    lightAtInto(ring, wrappedCamS, camU, safeTime, scratch.light);
     const len = Math.hypot(
       scratch.light.sunDirLocal[0],
       scratch.light.sunDirLocal[1],
@@ -504,7 +591,7 @@ export function packVolcanicEmbersInto(
 
   const u = scratch.uniforms;
   // vec4[0]: animTimeS (strictly 0 under reducedMotion), glowGain, maxHdrCap (0.55), motionScale
-  u[0] = reducedMotion ? 0 : safeTime % 3600;
+  u[0] = reducedMotion ? 0 : unzero(floorMod(safeTime, 3600));
   u[1] = glowGain;
   u[2] = VOLCANIC_EMBERS_MAX_HDR_CAP;
   u[3] = reducedMotion ? 0 : 1;

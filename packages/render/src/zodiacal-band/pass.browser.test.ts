@@ -129,6 +129,9 @@ describe('ZodiacalBandPass (WebGPU, ?flags=zodiacal-band)', () => {
     renderers.push(renderer);
     renderer.setRing(ring);
     await renderer.start();
+    const device = renderer.device;
+    expect(device).not.toBeNull();
+    device?.pushErrorScope('validation');
 
     // 1. Zodiacal light pyramid above post-sunset horizon: warm pearly-ivory cone brighter than far corners
     const coneFrame = await captureFrame(renderer);
@@ -166,6 +169,7 @@ describe('ZodiacalBandPass (WebGPU, ?flags=zodiacal-band)', () => {
     pass.setDebugOverride({ sunElevRad: -0.25, sunAzRad: 0, strength: 1.0, timeS: 70 });
     const rmB = await captureFrame(renderer);
     expect(maxByteDiff(rmA.rgba, rmB.rgba)).toBe(0);
+    expect(pass.lastUploadedBytes).toBe(0);
     pass.setReducedMotion(false);
 
     // 5. Daylight fast-skip (> 0.04 rad)
@@ -182,6 +186,7 @@ describe('ZodiacalBandPass (WebGPU, ?flags=zodiacal-band)', () => {
     expect(pass.lastDrawCalls).toBe(0);
     expect(pass.lastSkipReason).toBe('cylinder');
     expect(sumRegion(cylFrame.rgba, 192, 0, 0, 192, 128).lit).toBe(0);
+    expect(await device?.popErrorScope()).toBeNull();
 
     // 7. Opaque terrain silhouette (depth = 0.25): exact 0-pixel bleed
     const occPass = createZodiacalBandPass();
@@ -222,6 +227,9 @@ describe('ZodiacalBandPass (WebGPU, ?flags=zodiacal-band)', () => {
     renderers.push(renderer);
     renderer.setRing(ring);
     await renderer.start();
+    const device = renderer.device;
+    expect(device).not.toBeNull();
+    device?.pushErrorScope('validation');
 
     const adapter = await navigator.gpu?.requestAdapter();
     const isSoftware = isSoftwareWebGpuAdapter(adapter ?? null);
@@ -238,6 +246,8 @@ describe('ZodiacalBandPass (WebGPU, ?flags=zodiacal-band)', () => {
     );
     // Real Metal 3 budget: < 0.5 ms full frame; CI cap 10x = 5.0 ms (50 ms on software WebGPU CI).
     expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastUploadedBytes).toBe(0);
     expect(budget.normalisedMs).toBeLessThan(isSoftware ? 50.0 : 5.0);
+    expect(await device?.popErrorScope()).toBeNull();
   });
 });

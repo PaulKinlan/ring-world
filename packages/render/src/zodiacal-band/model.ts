@@ -1,5 +1,5 @@
 // Pure CPU fast-skip gates, left-handed Arcward camera basis, orthonormal ecliptic basis, and uniform packing.
-import { absS, floorMod, type RingSpec, type ViewState } from '@arcward/core';
+import { floorMod, type RingPos, type RingSpec, TILE_BASE_M, type ViewState } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
 import { isCappedCylinder } from '../sky/oneill.ts';
 import {
@@ -61,13 +61,74 @@ function smoothstepZB(lo: number, hi: number, x: number): number {
   return t * t * (3 - 2 * t);
 }
 
-function isWreckedRing(ring: RingSpec): boolean {
-  const cond = (ring as RingSpec & { condition?: unknown }).condition;
-  return cond === 'wrecked';
+function unzero(n: number): number {
+  return n === 0 ? 0 : n;
 }
 
-function mixSeedPhase(seed: bigint): number {
-  const mixed = BigInt.asUintN(64, (seed ^ 0x9e3779b97f4a7c15n) * 0xbf58476d1ce4e5b9n);
+function mulModFinite(a: number, b: number, mod: number): number {
+  if (!Number.isFinite(a) || !Number.isFinite(b) || !Number.isFinite(mod) || !(mod > 0)) return 0;
+  const aInt = Math.trunc(a);
+  const aFrac = a - aInt;
+  let intPart = 0;
+  if (aInt !== 0) {
+    if (
+      Math.abs(aInt) <= 1e15 &&
+      Number.isSafeInteger(b) &&
+      Math.abs(aInt * b) <= Number.MAX_SAFE_INTEGER
+    ) {
+      intPart = floorMod(aInt * b, mod);
+    } else {
+      const sign = aInt < 0 ? -1 : 1;
+      let rem = Math.abs(aInt);
+      let term = floorMod(b, mod);
+      let acc = 0;
+      while (rem > 0) {
+        const half = Math.floor(rem * 0.5);
+        if (rem - half * 2 >= 1) {
+          acc = floorMod(acc + term, mod);
+        }
+        term = floorMod(term + term, mod);
+        rem = half;
+      }
+      intPart = sign < 0 ? floorMod(-acc, mod) : acc;
+    }
+  }
+  const fracPart = aFrac !== 0 ? floorMod(aFrac * b, mod) : 0;
+  return unzero(floorMod(intPart + fracPart, mod));
+}
+
+/**
+ * Overflow-safe wrap of `ts0 * TILE_BASE_M + s` into `[0, circM)` (finite even at `ts0 = 1e305`,
+ * normalizes `-0 -> 0`).
+ */
+export function wrapZodiacalBandAbsS(
+  pos: Readonly<Pick<RingPos, 'ts0' | 's'>> | null | undefined,
+  circM: number,
+): number {
+  if (!pos || !Number.isFinite(circM) || !(circM > 0)) return 0;
+  const ts0 = Number.isFinite(pos.ts0) ? pos.ts0 : 0;
+  const s = Number.isFinite(pos.s) ? pos.s : 0;
+  const tsPart = mulModFinite(ts0, TILE_BASE_M, circM);
+  const sPart = floorMod(s, circM);
+  return unzero(floorMod(tsPart + sPart, circM));
+}
+
+function isWreckedRing(ring: RingSpec): boolean {
+  const cond = (ring as RingSpec & { condition?: unknown }).condition;
+  return typeof cond === 'string' && cond.trim().toLowerCase() === 'wrecked';
+}
+
+function ringSeedBigInt(seed: unknown): bigint {
+  if (typeof seed === 'bigint') return seed;
+  if (typeof seed === 'number' && Number.isFinite(seed)) return BigInt(Math.trunc(seed));
+  return 0n;
+}
+
+function mixSeedPhase(seed: unknown): number {
+  const mixed = BigInt.asUintN(
+    64,
+    (ringSeedBigInt(seed) ^ 0x9e3779b97f4a7c15n) * 0xbf58476d1ce4e5b9n,
+  );
   return (Number(mixed & 0xffffffn) / 0x1000000) * Math.PI * 2;
 }
 
@@ -119,8 +180,7 @@ export function packZodiacalBandInto(
     return writeZodiacalResult(scratch, false, 'zero-viewport', 0, 0, 0);
   }
 
-  const rawAbsS = absS(view);
-  const camAbsS = Number.isFinite(rawAbsS) ? floorMod(rawAbsS, ring.circumferenceM) : 0;
+  const camAbsS = wrapZodiacalBandAbsS(view, ring.circumferenceM);
   lightAtInto(ring, camAbsS, view.u, timeS, scratch.light);
   const sdx = finiteOr(scratch.light.sunDirLocal[0], 1);
   const sdy = finiteOr(scratch.light.sunDirLocal[1], 0);
@@ -222,7 +282,7 @@ export function packZodiacalBandInto(
 
   const rawAnimTimeS =
     override?.timeS !== undefined && Number.isFinite(override.timeS) ? override.timeS : timeS;
-  const animTimeS = reducedMotion ? 0 : floorMod(rawAnimTimeS, 3_600);
+  const animTimeS = reducedMotion ? 0 : unzero(floorMod(rawAnimTimeS, 3_600));
   const seedPhase = mixSeedPhase(ring.seed);
 
   if (out.length >= ZODIACAL_BAND_UNIFORM_FLOATS) {

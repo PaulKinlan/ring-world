@@ -3,7 +3,14 @@
 // Wrap-safe high-altitude aerial corridors (`600–4,200 m` on open rings; `0.15–0.45 * R` on closed
 // O'Neill cylinders with strict Option B glass window-strip exclusion). Zero GPU API dependencies
 // and zero per-frame heap allocations.
-import { absS, floorMod, PASS_ORDER, type RingSpec, type ViewState } from '@arcward/core';
+import {
+  floorMod,
+  PASS_ORDER,
+  type RingPos,
+  type RingSpec,
+  TILE_BASE_M,
+  type ViewState,
+} from '@arcward/core';
 import { isCappedCylinder, isOneillWindowStrip } from '../sky/oneill.ts';
 
 /** Feature flag gating high-altitude glider & dirigible condensation contrails (`?flags=wingtip-trails`). */
@@ -54,6 +61,80 @@ export interface WingtipTrailsPassStats {
   lastCoalesced: boolean;
   lastSkipReason: WingtipTrailsSkipReason;
   usedF16: boolean;
+  lastUploadedBytes: number;
+}
+
+function unzero(n: number): number {
+  return n === 0 ? 0 : n;
+}
+
+function mulModFinite(a: number, b: number, mod: number): number {
+  if (!Number.isFinite(a) || !Number.isFinite(b) || !Number.isFinite(mod) || !(mod > 0)) return 0;
+  const aInt = Math.trunc(a);
+  const aFrac = a - aInt;
+  let intPart = 0;
+  if (aInt !== 0) {
+    if (
+      Math.abs(aInt) <= 1e15 &&
+      Number.isSafeInteger(b) &&
+      Math.abs(aInt * b) <= Number.MAX_SAFE_INTEGER
+    ) {
+      intPart = floorMod(aInt * b, mod);
+    } else {
+      const sign = aInt < 0 ? -1 : 1;
+      let rem = Math.abs(aInt);
+      let term = floorMod(b, mod);
+      let acc = 0;
+      while (rem > 0) {
+        const half = Math.floor(rem * 0.5);
+        if (rem - half * 2 >= 1) {
+          acc = floorMod(acc + term, mod);
+        }
+        term = floorMod(term + term, mod);
+        rem = half;
+      }
+      intPart = sign < 0 ? floorMod(-acc, mod) : acc;
+    }
+  }
+  const fracPart = aFrac !== 0 ? floorMod(aFrac * b, mod) : 0;
+  return unzero(floorMod(intPart + fracPart, mod));
+}
+
+/**
+ * Overflow-safe wrap of `ts0 * TILE_BASE_M + s` into `[0, circM)` (finite even at `ts0 = 1e305`,
+ * normalizes `-0 -> 0`).
+ */
+export function wrapWingtipTrailsAbsS(
+  pos: Readonly<Pick<RingPos, 'ts0' | 's'>> | null | undefined,
+  circM: number,
+): number {
+  if (!pos || !Number.isFinite(circM) || !(circM > 0)) return 0;
+  const ts0 = Number.isFinite(pos.ts0) ? pos.ts0 : 0;
+  const s = Number.isFinite(pos.s) ? pos.s : 0;
+  const tsPart = mulModFinite(ts0, TILE_BASE_M, circM);
+  const sPart = floorMod(s, circM);
+  return unzero(floorMod(tsPart + sPart, circM));
+}
+
+/**
+ * Zero-allocation Option B glass window band-pair count (`<= 12`). Always `0` on open rings
+ * (`!isCappedCylinder(ring)`) and when `bands < 2`; defaults to `3` on capped `'oneill-banded-v1'`
+ * cylinders with omitted `bands`.
+ */
+export function wingtipTrailsOneillBandPairCount(
+  ring: Readonly<RingSpec> | null | undefined,
+): number {
+  if (!ring || !isCappedCylinder(ring)) return 0;
+  const rawBands = ring.bands;
+  if (typeof rawBands === 'number') {
+    if (!Number.isFinite(rawBands)) return 0;
+    const b = Math.floor(rawBands);
+    if (b < 2) return 0;
+    const pairs = b % 2 === 0 ? Math.floor(b / 2) : b;
+    return Math.min(12, Math.max(0, pairs));
+  }
+  const gen = typeof ring.generator === 'string' ? ring.generator.trim().toLowerCase() : '';
+  return gen === 'oneill-banded-v1' ? 3 : 0;
 }
 
 function clamp(v: number, lo: number, hi: number): number {
@@ -105,14 +186,13 @@ function wrapDeltaS(targetS: number, originS: number, circM: number): number {
  * `bands >= 2`). Always `false` on open rings and Option A continuous cylinders.
  */
 export function isContrailInOneillWindow(ring: RingSpec, absSCoord: number): boolean {
-  if (!isCappedCylinder(ring)) return false;
-  const bands = ring.bands;
-  if (typeof bands !== 'number' || !Number.isFinite(bands) || bands < 2) return false;
+  const pairs = wingtipTrailsOneillBandPairCount(ring);
+  if (pairs <= 0) return false;
   const circM = ring.circumferenceM;
-  if (!Number.isFinite(circM) || circM <= 0) return false;
+  if (!Number.isFinite(circM) || circM <= 0 || !Number.isFinite(absSCoord)) return false;
 
   const sNorm = floorMod(absSCoord, circM) / circM;
-  const margin = 0.015;
+  const margin = 0.015 / pairs;
   if (isOneillWindowStrip(ring, sNorm)) return true;
   if (isOneillWindowStrip(ring, sNorm - margin)) return true;
   if (isOneillWindowStrip(ring, sNorm + margin)) return true;
@@ -128,7 +208,8 @@ export function wingtipTrailsSkipReason(
   active = true,
 ): WingtipTrailsSkipReason {
   if (!active || !ring) return 'inactive';
-  if (ring.condition === 'wrecked') return 'wrecked';
+  const cond = typeof ring.condition === 'string' ? ring.condition.trim().toLowerCase() : '';
+  if (cond === 'wrecked') return 'wrecked';
   const density = ring.atmosphere?.density ?? 0;
   if (!Number.isFinite(density) || density <= WINGTIP_TRAILS_MIN_DENSITY) return 'vacuum';
   return 'ok';
@@ -181,9 +262,10 @@ export function packWingtipTrailsInto(
   }
 
   const capped = isCappedCylinder(ring);
+  const isBandedOneill = wingtipTrailsOneillBandPairCount(ring) > 0;
   const halfW = widthM * 0.5;
   const uLimit = capped ? halfW * 0.82 : halfW * 0.94;
-  const camAbsS = floorMod(absS(view), circM);
+  const camAbsS = wrapWingtipTrailsAbsS(view, circM);
   const camU = Number.isFinite(view.u) ? view.u : 0;
   const safeTime = Number.isFinite(animTimeS) ? animTimeS : 0;
 
@@ -235,11 +317,6 @@ export function packWingtipTrailsInto(
 
         // Heading: inside banded O'Neill cylinders, fly along the cylinder axis (+u / -u) so
         // corridors stay naturally centered over land strips; on open rings sweep all 360 deg.
-        const isBandedOneill =
-          capped &&
-          typeof ring.bands === 'number' &&
-          Number.isFinite(ring.bands) &&
-          ring.bands >= 2;
         const heading = isBandedOneill
           ? (hashUnit(h1) > 0.5 ? Math.PI * 0.5 : -Math.PI * 0.5) +
             (hashUnit(mixHashU32(h1, 101)) - 0.5) * 0.24
