@@ -112,6 +112,44 @@ describe('starship-hangar browser DOM, :has() yield, WCAG AA, forced-colors & gu
     skyPatrolHud.remove();
     expect(host?.getBoundingClientRect().top ?? 0).toBeCloseTo(204, 0);
 
+    // 1b. Bare-`/` top-left rail yield: clears expanded `.aw-p-ring-picker > .aw-body`, `.aw-p-controls-hint`, Tour, Orrery, and `.aw-sky-patrol-hud`.
+    const ringPicker = document.createElement('div');
+    ringPicker.className = 'aw-panel aw-p-ring-picker';
+    const ringBody = document.createElement('div');
+    ringBody.className = 'aw-body';
+    ringPicker.appendChild(ringBody);
+    document.body.appendChild(ringPicker);
+    cleanupEls.push(ringPicker);
+    expect(host?.getBoundingClientRect().top ?? 0).toBeCloseTo(236, 0);
+
+    const controlsHint = document.createElement('div');
+    controlsHint.className = 'aw-panel aw-p-controls-hint';
+    document.body.appendChild(controlsHint);
+    cleanupEls.push(controlsHint);
+    expect(host?.getBoundingClientRect().top ?? 0).toBeCloseTo(344, 0);
+
+    document.body.appendChild(skyPatrolHud);
+    expect(host?.getBoundingClientRect().top ?? 0).toBeCloseTo(364, 0);
+    skyPatrolHud.remove();
+
+    const tourBar = document.createElement('div');
+    tourBar.setAttribute('data-tour', 'bar');
+    ringPicker.appendChild(tourBar);
+    expect(host?.getBoundingClientRect().top ?? 0).toBeCloseTo(464, 0);
+    tourBar.remove();
+
+    const orreryPanel = document.createElement('div');
+    orreryPanel.setAttribute('data-orrery', 'panel');
+    ringPicker.appendChild(orreryPanel);
+    expect(host?.getBoundingClientRect().top ?? 0).toBeCloseTo(462, 0);
+    orreryPanel.remove();
+
+    // Collapsing ring picker body returns to compact 204px dock (clears collapsed ring-picker + controls-hint).
+    ringBody.hidden = true;
+    expect(host?.getBoundingClientRect().top ?? 0).toBeCloseTo(204, 0);
+    ringPicker.remove();
+    controlsHint.remove();
+
     // 2. Collapsible card starts collapsed (`~46px` pill) and toggles cleanly.
     const collapseBtn = host?.querySelector<HTMLButtonElement>('.aw-hangar-btn');
     const openBtn = host?.querySelector<HTMLButtonElement>('.aw-hangar-btn-primary');

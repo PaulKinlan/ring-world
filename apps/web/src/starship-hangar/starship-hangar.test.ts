@@ -318,6 +318,18 @@ describe('starship-hangar (?flags=starship-hangar, #3112)', () => {
     expect(STARSHIP_HANGAR_CSS).toContain(
       'body:has(.aw-sky-patrol-hud:not([hidden])) .aw-hangar-host',
     );
+    expect(STARSHIP_HANGAR_CSS).toContain(
+      'body:has(.aw-p-ring-picker:not([hidden]) > .aw-body:not([hidden])) .aw-hangar-host',
+    );
+    expect(STARSHIP_HANGAR_CSS).toContain(
+      'body:has(.aw-p-controls-hint:not([hidden])) .aw-hangar-host',
+    );
+    expect(STARSHIP_HANGAR_CSS).toContain(
+      'body:has(.aw-p-ring-picker:not([hidden]) [data-tour="bar"]:not([hidden])) .aw-hangar-host',
+    );
+    expect(STARSHIP_HANGAR_CSS).toContain(
+      'body:has(.aw-p-ring-picker:not([hidden]) [data-orrery="panel"]:not([hidden])) .aw-hangar-host',
+    );
     expect(STARSHIP_HANGAR_CSS).toContain('body:has(.aw-ui.aw-clean) .aw-hangar-host');
 
     const fcIdx = STARSHIP_HANGAR_CSS.indexOf('@media (forced-colors: active)');
