@@ -115,9 +115,10 @@ function dispatchDocEvent(
 
 function shouldHandleBeActive(params: Readonly<SurvivalAudioParams>, flagActive: boolean): boolean {
   if (!flagActive) return false;
-  const hasAir = params.airDensity > SURVIVAL_VACUUM_DENSITY;
   if (params.pressurized) return true;
-  if (hasAir && params.shelterEnclosure > 0.05) return true;
+  const hasAir = params.airDensity > SURVIVAL_VACUUM_DENSITY;
+  if (!hasAir) return false;
+  if (params.shelterEnclosure > 0.05) return true;
   const coldStress =
     clamp01((0.45 - params.warmth) * 1.8) * 0.85 + clamp01((0.35 - params.oxygen) * 2.2) * 0.9;
   return coldStress > 0.25;
