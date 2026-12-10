@@ -172,7 +172,23 @@ export class CascadeShadowPart implements ShadowPart {
   encode(ctx: FrameContext, resources: ShadowResources): void {
     const device = this.#device;
     const casterBuffer = this.#casterBuffer;
-    if (!device || !casterBuffer) return;
+    if (
+      !device ||
+      !casterBuffer ||
+      !resources ||
+      resources.destroyed ||
+      !ctx?.encoder ||
+      !ctx.view ||
+      !ctx.ring ||
+      !Number.isFinite(ctx.ring.circumferenceM) ||
+      !(ctx.ring.circumferenceM > 0) ||
+      !Number.isFinite(ctx.view.ts0) ||
+      !Number.isFinite(ctx.view.s) ||
+      !Number.isFinite(ctx.view.u) ||
+      !Number.isFinite(ctx.view.h)
+    ) {
+      return;
+    }
     this.#flushRetired();
     const level = QUALITY_LEVEL_OF[ctx.quality];
     const tier = QUALITY_TIERS[level];

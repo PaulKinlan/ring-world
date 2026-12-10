@@ -238,7 +238,16 @@ export class ContactShadowPass {
     normalRoughnessView?: GPUTextureView | null,
     sameDims = false,
   ): void {
-    if (this.#destroyed) return;
+    if (
+      this.#destroyed ||
+      !encoder ||
+      !resources ||
+      resources.destroyed ||
+      !frameUniforms ||
+      !depthView
+    ) {
+      return;
+    }
     this.#flushRetired();
     const tier = QUALITY_TIERS[QUALITY_LEVEL_OF[quality]];
     if (!tier.contactShadows) {
@@ -309,7 +318,7 @@ export class ContactShadowPass {
     try {
       pass.setPipeline(pipeline);
       pass.setBindGroup(0, this.#bindGroup);
-      pass.dispatchWorkgroups(Math.ceil(w / 16), Math.ceil(h / 16));
+      pass.dispatchWorkgroups(Math.ceil(w / 8), Math.ceil(h / 8));
     } finally {
       pass.end();
     }

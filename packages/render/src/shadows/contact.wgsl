@@ -416,7 +416,7 @@ fn traceContactShadow(
   return select(1.0, clamp(vis, 0.0, 1.0), vis >= 0.0);
 }
 
-@compute @workgroup_size(16, 16)
+@compute @workgroup_size(8, 8)
 fn csContact(@builtin(global_invocation_id) id: vec3<u32>) {
   let outDims = textureDimensions(outContact);
   if (id.x >= outDims.x || id.y >= outDims.y) {
