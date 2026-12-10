@@ -642,7 +642,8 @@ describe('notable features (worldgen)', () => {
     expect(out.result.kind).toBe('sectorFeatures');
     if (out.result.kind !== 'sectorFeatures') throw new Error('unreachable');
     expect(out.result.data).toEqual(sectorFeatures(ctx, 0, 0));
-    expect(out.transfer).toHaveLength(0);
+    expect(out.transfer).toHaveLength(1);
+    expect(out.transfer[0]).toBeInstanceOf(ArrayBuffer);
   });
 
   it('meets 10x sectorFeaturesMs (30 ms budget) and featureLookupUs (20 us budget)', async () => {

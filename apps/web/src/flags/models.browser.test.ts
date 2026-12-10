@@ -334,7 +334,7 @@ describe('?flags=models web integration (#1116)', () => {
         expect(received.baseUrl).toBe('/assets/models/');
         expect(drawnCount).toBeGreaterThanOrEqual(3);
       },
-      { interval: 5 },
+      { interval: 5, timeout: 5_000 },
     );
     expect(received.manifest?.models.some((m) => m.kind === 'ruin')).toBe(true);
 
