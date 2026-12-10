@@ -7,6 +7,7 @@ import { injectOgMeta } from './og/html.ts';
 import { buildOgMeta } from './og/moderate.ts';
 import { handleOgCard, OG_CARD_ENDPOINT } from './og/route.ts';
 import { handleDevRecent } from './routes/dev-recent.ts';
+import { handleEchoStones, isEchoStonesPath } from './routes/echo-stones.ts';
 import { BUILD_META_ASSET_PATH, handleHealth, PUBLIC_HEALTH_ENDPOINT } from './routes/health.ts';
 import { handleObs } from './routes/obs.ts';
 import { handleReports } from './routes/reports.ts';
@@ -238,6 +239,9 @@ export async function route(request: Request, env: Env): Promise<Response> {
     }
     if (isSharedEditsPath(pathname)) {
       return handleSharedEdits(request, env);
+    }
+    if (isEchoStonesPath(pathname)) {
+      return handleEchoStones(request, env);
     }
     if (pathname.startsWith(WORLD_ENDPOINT_PREFIX)) {
       return handleWorld(request, env);
