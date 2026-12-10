@@ -31,7 +31,9 @@ import {
   PHYSICAL_ARTIFACTS_ACTION_EVENT,
   PHYSICAL_ARTIFACTS_EVENT,
   type PhysicalArtifactsPanelDetail,
+  RIM_ASCENDER_EVENT,
   RING_THERMALS_EVENT,
+  type RimAscenderHudDetail,
   type RingThermalsHudDetail,
   SIGNAL_CAIRNS_ACTION_EVENT,
   SIGNAL_CAIRNS_EVENT,
@@ -110,6 +112,7 @@ export type ExtendedPanelId =
   | 'field-journal'
   | 'flight-overdrive'
   | 'presence'
+  | 'rim-ascender'
   | 'survey-callouts'
   | 'thermals'
   | 'tool-dock'
@@ -185,6 +188,12 @@ export const EXTENDED_PANELS: readonly ExtendedPanelMeta[] = [
     eventName: SKY_ARCH_BEACONS_EVENT,
   },
   {
+    id: 'rim-ascender',
+    label: 'Rim Ascender',
+    kind: 'inline',
+    eventName: RIM_ASCENDER_EVENT,
+  },
+  {
     id: 'survey-callouts',
     label: 'Survey Callouts',
     kind: 'inline',
@@ -238,6 +247,7 @@ export interface ExtendedPanelPayloads {
   readonly fieldJournal: FieldJournalPanelDetail;
   readonly flightOverdrive: FlightOverdriveHudDetail;
   readonly presence: SkyArchBeaconsPanelDetail;
+  readonly rimAscender: RimAscenderHudDetail;
   readonly surveyCallouts: SurveyCalloutsDetail;
   readonly thermals: RingThermalsHudDetail;
   readonly toolDock: ToolDockDetail;
@@ -538,6 +548,22 @@ export function createExtendedPanelPayloads(
         },
       ],
     },
+    rimAscender: {
+      active: true,
+      phase: 'vacuum-cruise',
+      altitudeM: 44_200,
+      rimWallHeightM: 60_000,
+      cabinPressurizationAltitudeM: 3_660,
+      vacuumEntryAltitudeM: 39_140,
+      densityRatio: 0.004,
+      skyTrackSpeedMps: 2_400,
+      comfortG: 0.92,
+      coriolisGuidewayG: 0.14,
+      vacuumSavingsPercent: 94.4,
+      rimSide: 'north',
+      direction: 'anti-spin',
+      tripProgress: 0.52,
+    },
     surveyCallouts: {
       enabled: true,
       visible: true,
@@ -778,6 +804,7 @@ export function mountAllPanelsWorkbench(doc: Document = document): void {
       'field-journal': () => dispatch(FIELD_JOURNAL_EVENT, { ...ext.fieldJournal }),
       'flight-overdrive': () => dispatch(FLIGHT_OVERDRIVE_EVENT, { ...ext.flightOverdrive }),
       presence: () => dispatch(SKY_ARCH_BEACONS_EVENT, { ...ext.presence }),
+      'rim-ascender': () => dispatch(RIM_ASCENDER_EVENT, { ...ext.rimAscender }),
       'survey-callouts': () => dispatch(SURVEY_CALLOUTS_EVENT, { ...ext.surveyCallouts }),
       thermals: () => dispatch(RING_THERMALS_EVENT, { ...ext.thermals }),
       'tool-dock': () => dispatch(TOOL_DOCK_EVENT, { ...ext.toolDock }),

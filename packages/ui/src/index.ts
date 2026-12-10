@@ -20,6 +20,7 @@ export * from './panels/help/public.ts';
 export * from './panels/inventory/public.ts';
 export * from './panels/options/public.ts';
 export * from './panels/presence/public.ts';
+export * from './panels/rim-ascender/public.ts';
 export * from './panels/script-decoder/public.ts';
 export * from './panels/survey-callouts/public.ts';
 export * from './panels/survival/public.ts';
