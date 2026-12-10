@@ -10,9 +10,9 @@
 //   excludes O'Neill Option B glass window strips (both even `6` and odd `3` bands).
 // - Strict `0`-draw skips on `vacuum` (`<= 0.02`), `wrecked`, `inactive`, `zero-viewport`,
 //   and `clear-arid` desert midday / zero-storm frames.
-import { absS, floorMod, PASS_ORDER, type RingPos, type RingSpec } from '@arcward/core';
+import { floorMod, PASS_ORDER, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
-import { isCappedCylinder, isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
+import { isCappedCylinder, windowBandPairCount } from '../sky/oneill.ts';
 
 /** Feature flag gating distant thunderhead intra-cloud sheet glow (`?flags=cloud-lightning`). */
 export const CLOUD_LIGHTNING_FLAG = 'cloud-lightning';
@@ -238,28 +238,97 @@ export function createCloudLightningScratch(): CloudLightningScratch {
 }
 
 /**
+ * Returns the O'Neill Option B `(land + window)` band pair count for `ring` (`0` for open rings
+ * and Option A continuous habitats). Matches `windowBandPairCount` for explicit even (`6` -> `3`)
+ * and odd (`3` -> `3`) `bands >= 2` (capped `<= 12`), and normalizes omitted/non-finite `bands`
+ * on capped trimmed lowercase `'oneill-banded-v1'` to `3` pairs (`3L+3W`).
+ */
+export function cloudLightningOneillBandPairCount(
+  ring:
+    | Pick<RingSpec, 'ends' | 'bands' | 'generator'>
+    | { readonly ends?: unknown; readonly bands?: unknown; readonly generator?: unknown }
+    | null
+    | undefined,
+): number {
+  if (ring?.ends !== 'caps') return 0;
+  const pairs = windowBandPairCount(ring);
+  if (pairs > 0) return pairs;
+  const rawBands = 'bands' in ring ? ring.bands : undefined;
+  const gen = typeof ring.generator === 'string' ? ring.generator.trim().toLowerCase() : '';
+  if (
+    gen === 'oneill-banded-v1' &&
+    (rawBands === undefined || typeof rawBands !== 'number' || !Number.isFinite(rawBands))
+  ) {
+    return 3;
+  }
+  return 0;
+}
+
+function isWindowStripPhase(sNorm: number, pairs: number): boolean {
+  if (pairs <= 0 || !Number.isFinite(sNorm)) return false;
+  return floorMod(floorMod(sNorm, 1) * pairs, 1) >= 0.5;
+}
+
+/**
+ * Overflow-safe modular circumferential coordinate for any `RingPos` (`ts0`, `s`) in `[0, circM)`,
+ * remaining finite even at extreme `ts0 = 1e305`.
+ */
+export function wrapCloudLightningAbsS(
+  pos: Pick<RingPos, 'ts0' | 's'> | null | undefined,
+  circM: number,
+): number {
+  if (
+    !pos ||
+    !Number.isFinite(pos.ts0) ||
+    !Number.isFinite(pos.s) ||
+    !Number.isFinite(circM) ||
+    circM <= 0
+  ) {
+    return Number.NaN;
+  }
+  const tiles = circM / TILE_BASE_M;
+  const tileS = floorMod(pos.ts0, tiles) * TILE_BASE_M;
+  return floorMod(tileS + floorMod(pos.s, circM), circM);
+}
+
+/**
  * Returns `true` when `worldS` (or its lateral half-width + 1.5% angular safety margin) lies inside
- * a glass window strip on a banded O'Neill Option B cylinder (`ends === 'caps'`, `bands >= 2`,
- * supporting both even `6` and odd `3` strip counts). Always `false` on open rings and Option A
+ * a glass window strip on a banded O'Neill Option B cylinder (`ends === 'caps'`, explicit
+ * `bands >= 2` or defaulted `oneill-banded-v1`). Always `false` on open rings and Option A
  * continuous habitats.
  */
 export function isCloudLightningInOneillWindow(
-  ring: Pick<RingSpec, 'ends' | 'bands' | 'circumferenceM'>,
+  ring: Pick<RingSpec, 'ends' | 'bands' | 'circumferenceM'> & { readonly generator?: unknown },
   worldS: number,
   halfWidthM = 0,
 ): boolean {
-  const pairs = windowBandPairCount(ring);
-  if (pairs <= 0) return false;
+  const pairs = cloudLightningOneillBandPairCount(ring);
+  if (pairs <= 0 || !Number.isFinite(worldS)) return false;
   const circM = ring.circumferenceM;
   if (!Number.isFinite(circM) || circM <= 0) return false;
-  const sNorm = floorMod(worldS / circM, 1);
-  const lateralNorm = Math.max(0, halfWidthM) / circM;
+  const sNorm = floorMod(worldS, circM) / circM;
+  const lateralNorm = Number.isFinite(halfWidthM) ? Math.max(0, halfWidthM) / circM : 0;
   const marginNorm = lateralNorm + 0.015 / (2 * pairs);
   return (
-    isOneillWindowStrip(ring, sNorm) ||
-    isOneillWindowStrip(ring, sNorm - marginNorm) ||
-    isOneillWindowStrip(ring, sNorm + marginNorm)
+    isWindowStripPhase(sNorm, pairs) ||
+    isWindowStripPhase(sNorm - marginNorm, pairs) ||
+    isWindowStripPhase(sNorm + marginNorm, pairs)
   );
+}
+
+/** Multi-tile overflow-safe O'Neill Option B glass-bay exclusion helper for any `RingPos`. */
+export function isCloudLightningPosInOneillWindow(
+  ring:
+    | (Pick<RingSpec, 'ends' | 'bands' | 'circumferenceM'> & { readonly generator?: unknown })
+    | null
+    | undefined,
+  pos: Pick<RingPos, 'ts0' | 's'> | null | undefined,
+  halfWidthM = 0,
+): boolean {
+  if (!ring || !pos) return false;
+  const absSM = wrapCloudLightningAbsS(pos, ring.circumferenceM);
+  if (!Number.isFinite(absSM)) return false;
+  return isCloudLightningInOneillWindow(ring, absSM, halfWidthM);
 }
 
 /**
@@ -399,9 +468,31 @@ export function packCloudLightningInto(
   const ceilingAltM = cloudLightningCeilingM(ring);
   const stormActivity = computeCloudLightningStormActivity(ring, override);
 
-  const camS = absS(view);
-  const camU = view.u;
   const circM = ring.circumferenceM;
+  const camS = wrapCloudLightningAbsS(view, circM);
+  const camU = view.u;
+  if (
+    !Number.isFinite(camS) ||
+    !Number.isFinite(camU) ||
+    !Number.isFinite(ring.widthM) ||
+    ring.widthM <= 0
+  ) {
+    out.skip = true;
+    out.reason = 'no-cells';
+    out.cellCount = 0;
+    out.cacheHit = false;
+    out.cellsScanned = 0;
+    out.stormActivity = stormActivity;
+    out.visibilityGain = 0;
+    out.ceilingAltM = ceilingAltM;
+    return out;
+  }
+
+  const animTimeS = reducedMotion
+    ? CLOUD_LIGHTNING_REDUCED_MOTION_TIME_S
+    : Number.isFinite(timeS)
+      ? floorMod(timeS, 86_400)
+      : 0;
 
   // Sample ring light for dusk/night vs bright midday visibility scaling (zero allocations).
   let skyLight: number;
@@ -415,7 +506,7 @@ export function packCloudLightningInto(
     skyLight = clamp01(override.skyLight);
     sunVisible = clamp01(override.sunVisible);
   } else {
-    lightAtInto(ring, camS, camU, Number.isFinite(timeS) ? timeS : 0, scratch.light);
+    lightAtInto(ring, camS, camU, animTimeS, scratch.light);
     skyLight =
       override?.skyLight !== undefined && override.skyLight !== null
         ? clamp01(override.skyLight)
@@ -454,7 +545,7 @@ export function packCloudLightningInto(
   const camCellU = Math.floor(camU / cellM);
   const stormBucket = Math.round(stormActivity * 8);
   const ringSeed = ringSeedBigInt(ring);
-  const ringBands = typeof ring.bands === 'number' && Number.isFinite(ring.bands) ? ring.bands : 1;
+  const ringBands = cloudLightningOneillBandPairCount(ring);
   const ringEnds = ring.ends ?? 'rim';
 
   const cacheHit =
@@ -614,11 +705,6 @@ export function packCloudLightningInto(
   }
 
   // Pack uniforms (4 x vec4f = 64 bytes).
-  const animTimeS = reducedMotion
-    ? CLOUD_LIGHTNING_REDUCED_MOTION_TIME_S
-    : Number.isFinite(timeS)
-      ? timeS
-      : 0;
   const glowGain =
     override?.glowGain !== undefined &&
     override.glowGain !== null &&
