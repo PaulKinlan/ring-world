@@ -369,7 +369,7 @@ describe('WeatherVoice rainfall & speed-of-sound delayed thunder (#1189)', () =>
         audioWorklet: { addModule },
       } as unknown as BaseAudioContext;
 
-      const handle = startWeatherAudio(ctx);
+      const handle = startWeatherAudio(ctx, { forceCopyParams: true });
       // Enqueue many params updates, 25 strikes, and a stats request while addModule is pending.
       for (let i = 0; i < 40; i++) handle.setParams({ rainIntensity: i / 40 });
       for (let i = 0; i < 25; i++) handle.scheduleThunder(100 + i * 10, 0, 0.8);

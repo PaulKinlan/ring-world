@@ -399,7 +399,7 @@ describe('FootstepVoice & stride cadence (#1172)', () => {
         audioWorklet: { addModule },
       } as unknown as BaseAudioContext;
 
-      const handle = startFootstepAudio(ctx);
+      const handle = startFootstepAudio(ctx, { forceCopyParams: true });
       handle.setVolume(1.25);
       expect(output.gain.value).toBe(1.25);
 

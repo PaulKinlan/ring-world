@@ -15,6 +15,7 @@ import {
   type FaunaWorkletOut,
   type FaunaWorkletStats,
 } from './protocol.ts';
+import { createFaunaBuffer, type FaunaViews, writeFaunaParams } from './shared.ts';
 import {
   computeFaunaActivityWeights,
   emptyFaunaActivityWeights,
@@ -38,6 +39,8 @@ export interface CreateFaunaAudioControllerOptions {
   readonly createContext?: () => BaseAudioContext | null;
   /** Optional accessibility callback invoked when directional fauna cues trigger. */
   readonly onCue?: (cue: FaunaCueEvent) => void;
+  /** Force the `postMessage` parameter channel even when cross-origin isolated (for tests). */
+  readonly forceCopyParams?: boolean;
 }
 
 export interface FaunaAudioStats extends FaunaWorkletStats {
@@ -176,6 +179,7 @@ export function createFaunaAudioController(
   const optSeed = ownOpt(safeOpts, 'seed');
   const optVolume = ownOpt(safeOpts, 'volume');
   const optOnCue = ownOpt(safeOpts, 'onCue');
+  const optForceCopyParams = ownOpt(safeOpts, 'forceCopyParams');
   const createCtxFn =
     typeof optCreateContext === 'function' ? optCreateContext : defaultCreateContext;
   const seed = ringSeedToAudioSeed(optSeed ?? 0x9e37_79b9);
@@ -212,6 +216,11 @@ export function createFaunaAudioController(
   const pending: FaunaWorkletIn[] = [];
   const current = emptyFaunaAudioParams();
   const lastSent = emptyFaunaAudioParams();
+  const sharedAlloc = optForceCopyParams ? null : createFaunaBuffer();
+  const sharedParamsBuf = sharedAlloc?.shared ? (sharedAlloc.buffer as SharedArrayBuffer) : null;
+  const sharedParamsViews: FaunaViews | null =
+    sharedParamsBuf && sharedAlloc ? sharedAlloc.views : null;
+  if (sharedParamsViews) writeFaunaParams(sharedParamsViews, current);
   const weights = emptyFaunaActivityWeights();
   const cueTracker = createFaunaCueTracker();
   const cueBuffer: FaunaCueEvent[] = [];
@@ -310,6 +319,13 @@ export function createFaunaAudioController(
   };
 
   const pushIfChanged = (): void => {
+    if (sharedParamsViews) {
+      if (hasSent && !paramsDiffer(current, lastSent)) return;
+      Object.assign(lastSent, current);
+      hasSent = true;
+      writeFaunaParams(sharedParamsViews, current);
+      return;
+    }
     if (!node && !workletLoading) return;
     if (hasSent && !paramsDiffer(current, lastSent)) return;
     Object.assign(lastSent, current);
@@ -351,9 +367,11 @@ export function createFaunaAudioController(
         }
         return;
       }
+      if (sharedParamsViews) writeFaunaParams(sharedParamsViews, current);
       const processorOptions: FaunaWorkletOptions = {
         seed,
         initialParams: { ...current },
+        paramsBuffer: sharedParamsBuf,
       };
       const workletNode = new AudioWorkletNode(c, FAUNA_PROCESSOR, {
         numberOfInputs: 0,

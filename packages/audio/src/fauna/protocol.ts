@@ -8,12 +8,15 @@ export type FaunaCallKind = 'bird' | 'glider' | 'herd';
 export interface FaunaWorkletOptions {
   readonly seed: number;
   readonly initialParams: FaunaAudioParams;
+  /** Lock-free seqlock parameter buffer when cross-origin isolated, else `null`. */
+  readonly paramsBuffer?: SharedArrayBuffer | null;
 }
 
 export interface FaunaWorkletStats {
   readonly blocks: number;
   readonly activeVoices: number;
   readonly totalCalls: number;
+  readonly sharedParams?: boolean;
 }
 
 export type FaunaWorkletIn =

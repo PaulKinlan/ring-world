@@ -661,12 +661,23 @@ describe('audio-soundscape flag math and lifecycle', () => {
       0,
       expect.any(Number),
     );
-    expect(footstepNode?.port.postMessage).toHaveBeenCalledWith(
-      expect.objectContaining({
-        type: 'params',
-        params: expect.objectContaining({ mono: false }),
-      }),
-    );
+    const footstepProcOpts = (
+      footstepNode?.options as
+        | { processorOptions?: { paramsBuffer?: SharedArrayBuffer | null } }
+        | undefined
+    )?.processorOptions;
+    if (footstepProcOpts?.paramsBuffer) {
+      const f32 = new Float32Array(footstepProcOpts.paramsBuffer);
+      // Mono slot is FLOAT_BASE + 4 = index 6 (`0` = stereo, `1` = mono).
+      expect(f32[6]).toBe(0);
+    } else {
+      expect(footstepNode?.port.postMessage).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: 'params',
+          params: expect.objectContaining({ mono: false }),
+        }),
+      );
+    }
 
     dispose?.();
     expect(docListeners.get(AUDIO_A11Y_CHANGE_EVENT)?.size ?? 0).toBe(0);

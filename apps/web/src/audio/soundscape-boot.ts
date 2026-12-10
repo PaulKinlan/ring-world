@@ -20,23 +20,10 @@ import type { App, AppRingUpdate } from '../app.ts';
 import { readLatestCraftTelemetry } from '../craft/bridge.ts';
 import { resolveCraftSoundscape } from '../craft/soundscape-bridge.ts';
 import { subscribeAudioA11yPreferences, subscribeAudioMutePreference } from './a11y-bridge.ts';
-import {
-  type BuildersHallQueries,
-  computeBuildersHallResonance,
-  createBuildersHallCache,
-  createWorldgenBuildersHallQueries,
-  type WorldgenBuildersHallModule,
-} from './builders-hall.ts';
 import type { AudioGestureUnlock } from './gesture-unlock.ts';
 import { computeSlabThicknessM, wrapAudioAbsS } from './slab.ts';
 import { computeSoundscapeSnapshotParams } from './soundscape-params.ts';
-import {
-  type AcousticWorldQueries,
-  createWorldgenAcousticQueries,
-  probeWorldAcoustics,
-  type WorldAcousticProbe,
-  type WorldgenAcousticModule,
-} from './world-probe.ts';
+import { createAudioWorldProbeClient } from './world-probe-client.ts';
 
 const POLL_MS = 100;
 const SOUNDSCAPE_BASE_VOLUME = 0.6;
@@ -113,15 +100,11 @@ export function attachAudioSoundscape(
   let audioMod: typeof import('@arcward/audio') | undefined;
   let lightMod: typeof import('@arcward/light') | undefined;
   let uiMod: typeof import('@arcward/ui') | undefined;
-  let worldgenMod: (WorldgenAcousticModule & WorldgenBuildersHallModule) | undefined;
   let lightScratch: LightSample | undefined;
   let cueTracker: SoundscapeCueTracker | undefined;
   let cueScratch: SoundscapeParams | undefined;
   let footstepCadence: FootstepCadenceState | undefined;
-  let cachedSpec: RingSpec | undefined;
-  let cachedQueries: AcousticWorldQueries | null = null;
-  let cachedHallQueries: BuildersHallQueries | null = null;
-  const hallCache = createBuildersHallCache();
+  const probeClient = createAudioWorldProbeClient();
 
   const applyOutputGains = () => {
     const prefs = a11ySub.get();
@@ -203,9 +186,7 @@ export function attachAudioSoundscape(
     lastTimeS = Number.isFinite(next.timeS) ? next.timeS : 0;
     hasSimTime = true;
     repairedMask = 0;
-    cachedSpec = undefined;
-    cachedQueries = null;
-    cachedHallQueries = null;
+    probeClient.setRing(next.spec);
     if (audioMod) {
       cueTracker = audioMod.createSoundscapeCueTracker();
       footstepCadence = audioMod.createFootstepCadence();
@@ -278,47 +259,9 @@ export function attachAudioSoundscape(
 
     const rawYaw = live.look?.[0];
     const yawRad = typeof rawYaw === 'number' && Number.isFinite(rawYaw) ? rawYaw : 0;
-    let probe: WorldAcousticProbe | undefined;
-    if (worldgenMod) {
-      if (cachedSpec !== spec) {
-        cachedSpec = spec;
-        try {
-          cachedQueries = createWorldgenAcousticQueries(worldgenMod, spec);
-        } catch {
-          cachedQueries = null;
-        }
-        try {
-          cachedHallQueries = createWorldgenBuildersHallQueries(worldgenMod, spec);
-        } catch {
-          cachedHallQueries = null;
-        }
-      }
-      if (cachedQueries) {
-        try {
-          probe = probeWorldAcoustics(spec, live.pos, yawRad, cachedQueries);
-        } catch {
-          probe = undefined;
-        }
-      }
-    }
-
     const density = readAtmosphereDensity(spec);
-    let hallResonance = 0;
-    if (cachedHallQueries) {
-      try {
-        hallResonance = computeBuildersHallResonance({
-          spec,
-          pos: live.pos,
-          airDensity: density,
-          airThicknessM,
-          groundH: probe?.groundH,
-          queries: cachedHallQueries,
-          cache: hallCache,
-        });
-      } catch {
-        hallResonance = 0;
-      }
-    }
+    probeClient.requestProbe(spec, live.pos, yawRad, density, airThicknessM);
+    const { probe, hallResonance } = probeClient.getLatest();
     const craft = readLatestCraftTelemetry(app);
     const craftResolved = resolveCraftSoundscape({
       craft,
@@ -431,12 +374,6 @@ export function attachAudioSoundscape(
     if (!disposed) safeObsError(err, 'flag.audio-soundscape.init');
   });
 
-  void import('@arcward/worldgen')
-    .then((w) => {
-      if (!disposed) worldgenMod = w;
-    })
-    .catch(() => {});
-
   gesture.onUnlock(({ resumePromise }) => {
     if (disposed) return;
     const audioCtx = gesture.takeContext();
@@ -525,9 +462,7 @@ export function attachAudioSoundscape(
         clearInterval(timer);
         timer = undefined;
       }
-      cachedSpec = undefined;
-      cachedQueries = null;
-      cachedHallQueries = null;
+      probeClient.dispose();
       a11ySub.stop();
       muteSub.stop();
       releaseAudio();

@@ -6,6 +6,12 @@ import {
   type FootstepOut,
   type FootstepWorkletOptions,
 } from './protocol.ts';
+import {
+  type FootstepViews,
+  footstepViews,
+  readFootstepParams,
+  readFootstepSeq,
+} from './shared.ts';
 import { emptyFootstepParams, mergeFootstepParams, sanitizeFootstepParams } from './types.ts';
 import { FootstepVoice } from './voice.ts';
 
@@ -19,9 +25,13 @@ declare class AudioWorkletProcessor {
   constructor(options?: AudioWorkletNodeOptions);
 }
 
+const READ_EVERY_BLOCKS = 4;
+
 class FootstepProcessor extends AudioWorkletProcessor {
   readonly #voice: FootstepVoice;
+  readonly #paramViews: FootstepViews | null;
   readonly #params = emptyFootstepParams();
+  #lastSeq = 0;
   #stopped = false;
   #blocks = 0;
 
@@ -32,6 +42,17 @@ class FootstepProcessor extends AudioWorkletProcessor {
       rawOpts !== null && rawOpts !== undefined && typeof rawOpts === 'object' ? rawOpts : {}
     ) as Partial<FootstepWorkletOptions>;
     if (opts.initialParams) sanitizeFootstepParams(opts.initialParams, this.#params);
+    let paramViews: FootstepViews | null = null;
+    if (opts.paramsBuffer) {
+      try {
+        paramViews = footstepViews(opts.paramsBuffer);
+        readFootstepParams(paramViews, this.#params);
+        this.#lastSeq = readFootstepSeq(paramViews);
+      } catch {
+        paramViews = null;
+      }
+    }
+    this.#paramViews = paramViews;
     const safeSr =
       typeof sampleRate === 'number' && Number.isFinite(sampleRate) && sampleRate > 0
         ? sampleRate
@@ -57,6 +78,7 @@ class FootstepProcessor extends AudioWorkletProcessor {
           blocks: this.#blocks,
           activeVoices: this.#voice.activeVoices,
           totalTriggered: this.#voice.totalTriggered,
+          sharedParams: this.#paramViews !== null,
         };
         try {
           this.port.postMessage(out);
@@ -82,6 +104,14 @@ class FootstepProcessor extends AudioWorkletProcessor {
     const left = out?.[0];
     if (!left) return true;
     const right = out[1] ?? null;
+    if (this.#paramViews && (this.#blocks & (READ_EVERY_BLOCKS - 1)) === 0) {
+      const seq = readFootstepSeq(this.#paramViews);
+      if (seq !== 0 && (seq & 1) === 0 && seq !== this.#lastSeq) {
+        if (readFootstepParams(this.#paramViews, this.#params)) {
+          this.#lastSeq = seq;
+        }
+      }
+    }
     const n = right ? Math.min(left.length, right.length) : left.length;
     this.#voice.render(left, right, n, this.#params);
     if (left.length > n) left.fill(0, n);

@@ -6,6 +6,7 @@ import {
   type WeatherOut,
   type WeatherWorkletOptions,
 } from './protocol.ts';
+import { readWeatherParams, readWeatherSeq, type WeatherViews, weatherViews } from './shared.ts';
 import { emptyWeatherParams, mergeWeatherParams, sanitizeWeatherParams } from './types.ts';
 import { WeatherVoice } from './voice.ts';
 
@@ -19,9 +20,13 @@ declare class AudioWorkletProcessor {
   constructor(options?: AudioWorkletNodeOptions);
 }
 
+const READ_EVERY_BLOCKS = 4;
+
 class WeatherProcessor extends AudioWorkletProcessor {
   readonly #voice: WeatherVoice;
+  readonly #paramViews: WeatherViews | null;
   readonly #params = emptyWeatherParams();
+  #lastSeq = 0;
   #lastArrivalSeq = 0;
   #stopped = false;
   #blocks = 0;
@@ -32,6 +37,17 @@ class WeatherProcessor extends AudioWorkletProcessor {
     const opts =
       rawOpts && typeof rawOpts === 'object' ? (rawOpts as Partial<WeatherWorkletOptions>) : {};
     if (opts.initialParams) sanitizeWeatherParams(opts.initialParams, this.#params);
+    let paramViews: WeatherViews | null = null;
+    if (opts.paramsBuffer) {
+      try {
+        paramViews = weatherViews(opts.paramsBuffer);
+        readWeatherParams(paramViews, this.#params);
+        this.#lastSeq = readWeatherSeq(paramViews);
+      } catch {
+        paramViews = null;
+      }
+    }
+    this.#paramViews = paramViews;
     const sr =
       typeof sampleRate === 'number' && Number.isFinite(sampleRate) && sampleRate > 0
         ? sampleRate
@@ -61,6 +77,7 @@ class WeatherProcessor extends AudioWorkletProcessor {
           pendingThunder: this.#voice.pendingThunderCount,
           activeThunder: this.#voice.activeThunderVoices,
           totalThunderArrived: this.#voice.totalThunderArrived,
+          sharedParams: this.#paramViews !== null,
         };
         try {
           this.port.postMessage(out);
@@ -86,6 +103,14 @@ class WeatherProcessor extends AudioWorkletProcessor {
     const left = out?.[0];
     if (!left) return true;
     const right = out[1] ?? null;
+    if (this.#paramViews && (this.#blocks & (READ_EVERY_BLOCKS - 1)) === 0) {
+      const seq = readWeatherSeq(this.#paramViews);
+      if (seq !== 0 && (seq & 1) === 0 && seq !== this.#lastSeq) {
+        if (readWeatherParams(this.#paramViews, this.#params)) {
+          this.#lastSeq = seq;
+        }
+      }
+    }
     const n = right ? Math.min(left.length, right.length) : left.length;
     this.#voice.render(left, right, n, this.#params);
     if (left.length > n) left.fill(0, n);

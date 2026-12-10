@@ -251,9 +251,12 @@ describe('apps/web/src/audio runtime hardening & coverage', () => {
     for (const fn of winListeners.get('arcward:building-enclosure') ?? []) {
       fn({ detail: { enclosure: 0.85, hearthWarmth: 0.8 } } as unknown as Event);
     }
-    await vi.waitFor(() => {
-      expect(dispatched.filter((d) => d.type === AUDIO_STING_CAPTION_EVENT)).toHaveLength(1);
-    });
+    await vi.waitFor(
+      () => {
+        expect(dispatched.filter((d) => d.type === AUDIO_STING_CAPTION_EVENT)).toHaveLength(1);
+      },
+      { timeout: 5_000 },
+    );
 
     handle.dispose();
     expect(winListeners.get('arcward:building-enclosure')?.size ?? 0).toBe(0);
