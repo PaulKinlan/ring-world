@@ -48,11 +48,11 @@ struct VIn {
 
 struct VOut {
   @builtin(position) clipPos: vec4<f32>,
-  @location(0) worldNormal: vec3<f32>,
+  @location(0) worldNormal: b_v3,
   @location(1) camRelPos: vec3<f32>,
-  @location(2) albedo: vec3<f32>,
+  @location(2) albedo: b_v3,
   // x: roughness, y: weathering [0..1], z: warm beacon glow, w: sheltered [0..1]
-  @location(3) matMeta: vec4<f32>,
+  @location(3) matMeta: b_v4,
   // xyz: object-space scaled architectural coordinate (m), w: per-instance seedNorm [-1..1]
   @location(4) localMeta: vec4<f32>,
 };
@@ -71,10 +71,10 @@ fn vsBuilding(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   let fadeStart = min(max(40.0, bParams.config.y), drawDist - 1.0);
   var dead: VOut;
   dead.clipPos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
-  dead.worldNormal = vec3<f32>(0.0, 0.0, 1.0);
+  dead.worldNormal = b_v3(0.0, 0.0, 1.0);
   dead.camRelPos = vec3<f32>(0.0);
-  dead.albedo = vec3<f32>(0.0);
-  dead.matMeta = vec4<f32>(0.0);
+  dead.albedo = b_v3(0.0);
+  dead.matMeta = b_v4(0.0);
   dead.localMeta = vec4<f32>(0.0);
   if (!(approxDistSq >= 0.0) || !(approxDistSq < drawDist * drawDist)) {
     return dead;
@@ -176,16 +176,17 @@ fn vsBuilding(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   }
   let accentTint = clamp(inst.tintSheltered.rgb * 0.55 + vec3<f32>(0.08, 0.075, 0.07), vec3<f32>(0.02), vec3<f32>(0.65));
 
+  let safeWeather = select(0.0, clamp(inst.stateMeta.y, 0.0, 1.0), inst.stateMeta.y > 0.0);
   var out: VOut;
   out.clipPos = frame.viewProj * vec4<f32>(camRelPos, 1.0);
-  out.worldNormal = worldNormal;
+  out.worldNormal = b_v3(worldNormal);
   out.camRelPos = camRelPos;
-  out.albedo = mix(inst.tintSheltered.rgb, accentTint, clamp(in.posAccent.w, 0.0, 1.0));
-  out.matMeta = vec4<f32>(
-    clamp(in.normRough.w, 0.15, 0.95),
-    inst.stateMeta.y,
-    beaconGlow,
-    clamp(inst.tintSheltered.w, 0.0, 1.0),
+  out.albedo = b_v3(mix(inst.tintSheltered.rgb, accentTint, clamp(in.posAccent.w, 0.0, 1.0)));
+  out.matMeta = b_v4(
+    b_f(clamp(in.normRough.w, 0.15, 0.95)),
+    b_f(safeWeather),
+    b_f(beaconGlow),
+    b_f(clamp(inst.tintSheltered.w, 0.0, 1.0)),
   );
   out.localMeta = vec4<f32>(sPos, inst.stateMeta.z);
   return out;
@@ -194,7 +195,8 @@ fn vsBuilding(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
 @fragment
 fn fsBuilding(in: VOut) -> @location(0) vec4<f32> {
   // All prism/quad normals are flat per-face unit vectors normalized in vsBuilding.
-  let N = in.worldNormal;
+  let Nh = in.worldNormal;
+  let N = vec3<f32>(Nh);
   let camRel = in.camRelPos;
   let distSq = dot(camRel, camRel);
   let sunVis = select(
@@ -224,26 +226,26 @@ fn fsBuilding(in: VOut) -> @location(0) vec4<f32> {
   var weatherTint = b_v3(b_f(1.0));
   if (BLDG_HAS_WEATHERING) {
     if (in.matMeta.y > 1e-4) {
-      let wAmt = min(in.matMeta.y, 1.0);
+      let wAmt = min(in.matMeta.y, b_f(1.0));
       let seedOff = in.localMeta.w * 19.37;
       let cell = floor(in.localMeta.xyz * 4.5 + vec3<f32>(seedOff, -seedOff * 0.7, seedOff * 0.4));
       let h1 = fract(sin(dot(cell, vec3<f32>(12.9898, 78.233, 37.719))) * 43758.5453);
       let streakCell = floor(vec2<f32>(in.localMeta.x + in.localMeta.y, in.localMeta.z * 0.35) * 3.0 + vec2<f32>(seedOff, 0.0));
       let streak = fract(sin(dot(streakCell, vec2<f32>(27.13, 91.7))) * 28461.23);
-      let baseGround = 1.0 - smoothstep(-1.1, 0.45, in.localMeta.z);
+      let baseGround = b_f(1.0 - smoothstep(-1.1, 0.45, in.localMeta.z));
       let courseFrac = fract(in.localMeta.z * 1.85 + 0.5);
-      let courseSeam = 1.0 - smoothstep(0.0, 0.09, min(courseFrac, 1.0 - courseFrac));
+      let courseSeam = b_f(1.0 - smoothstep(0.0, 0.09, min(courseFrac, 1.0 - courseFrac)));
       let patina =
-        0.16 * smoothstep(0.48, 0.96, h1) +
-        0.11 * smoothstep(0.55, 0.95, streak) +
-        0.18 * baseGround +
-        0.09 * courseSeam;
-      weatherDarken = b_f(max(0.52, 1.0 - wAmt * patina));
+        b_f(0.16) * b_f(smoothstep(0.48, 0.96, h1)) +
+        b_f(0.11) * b_f(smoothstep(0.55, 0.95, streak)) +
+        b_f(0.18) * baseGround +
+        b_f(0.09) * courseSeam;
+      weatherDarken = max(b_f(0.52), b_f(1.0) - wAmt * patina);
       // Subtle mineral/lichen shift near foundation base while staying strictly within PBR albedo bounds.
-      weatherTint = mix(b_v3(b_f(1.0)), b_v3(b_f(0.92), b_f(0.98), b_f(0.88)), b_f(wAmt * baseGround * 0.55));
+      weatherTint = mix(b_v3(b_f(1.0)), b_v3(b_f(0.92), b_f(0.98), b_f(0.88)), wAmt * baseGround * b_f(0.55));
     }
   }
-  let albedo = b_v3(in.albedo) * weatherTint * weatherDarken;
+  let albedo = in.albedo * weatherTint * weatherDarken;
 
   var direct = b_v3(b_f(0.0));
   var specAmt = b_f(0.0);
@@ -273,8 +275,9 @@ fn fsBuilding(in: VOut) -> @location(0) vec4<f32> {
     if (needShadow) {
       let sh = shadowAt(camRel, N);
       if (sh > 0.0) {
-        let sunLit = sunVis * sh;
-        direct = albedo * sunCol * b_f(ndotl * 1.9 * sunLit);
+        let sunLit = b_f(sunVis * sh);
+        let ndotlH = clamp(b_f(ndotl), b_f(0.0), b_f(1.0));
+        direct = albedo * sunCol * (ndotlH * b_f(1.9) * sunLit);
         if (!hasV) {
           let invDist = inverseSqrt(max(distSq, 1e-8));
           cachedV = -camRel * invDist;
@@ -282,45 +285,50 @@ fn fsBuilding(in: VOut) -> @location(0) vec4<f32> {
           let hv = L + cachedV;
           maybeSpecCached = rawNdotL + dot(N, cachedV) > 0.0 || dot(hv, hv) <= 1e-8;
         }
-        let oneMinusRough = clamp(1.0 - in.matMeta.x, 0.0, 1.0);
+        let oneMinusRough = clamp(b_f(1.0) - in.matMeta.x, b_f(0.0), b_f(1.0));
         // Power-free architectural alloy/slate specular glint (stronger on low-roughness struts/collars).
         if (maybeSpecCached) {
           let hv = L + cachedV;
           let hvLen2 = dot(hv, hv);
           let H = select(N, hv * inverseSqrt(max(hvLen2, 1e-8)), hvLen2 > 1e-8);
-          let ndoth = max(dot(N, H), 0.0);
-          if (ndoth > 1e-6) {
+          let ndoth = clamp(dot(Nh, b_v3(H)), b_f(0.0), b_f(1.0));
+          if (ndoth > b_f(1e-3)) {
             let ndh2 = ndoth * ndoth;
             let ndh4 = ndh2 * ndh2;
             let ndh8 = ndh4 * ndh4;
             let ndh16 = ndh8 * ndh8;
             let ndh32 = ndh16 * ndh16;
             let specLobe = mix(ndh8, ndh32, smoothstep(0.2, 0.9, oneMinusRough));
-            specAmt = b_f(specLobe * oneMinusRough * 0.28 * sunLit);
+            specAmt = specLobe * oneMinusRough * b_f(0.28) * sunLit;
           }
         }
         // Power-free sunlit architectural bevel rim highlight (strictly 0 in shadow or at night).
-        let omv = clamp(1.0 - max(dot(N, cachedV), 0.0), 0.0, 1.0);
+        let omv = clamp(b_f(1.0) - max(dot(Nh, b_v3(cachedV)), b_f(0.0)), b_f(0.0), b_f(1.0));
         let omv2 = omv * omv;
         let rimLobe = omv2 * omv2;
-        sunRim = sunCol * b_f(rimLobe * (0.04 + 0.10 * oneMinusRough) * (0.25 + 0.75 * ndotl) * sunLit);
+        sunRim =
+          sunCol *
+          (rimLobe * (b_f(0.04) + b_f(0.10) * oneMinusRough) * (b_f(0.25) + b_f(0.75) * ndotlH) * sunLit);
       }
     }
   }
 
-  let upFactor = 0.5 + 0.5 * N.z;
-  let skyCol = max(sunCol * b_f(0.28 * sunVis), b_v3(b_f(0.035), b_f(0.048), b_f(0.072)));
-  let groundBounce = b_v3(b_f(0.065), b_f(0.058), b_f(0.046)) * b_f(0.3 + 0.7 * sunVis);
-  let hemi = mix(groundBounce, skyCol, b_f(upFactor));
+  let upFactor = b_f(0.5) + b_f(0.5) * Nh.z;
+  let sunVisH = b_f(sunVis);
+  let skyCol = max(sunCol * (b_f(0.28) * sunVisH), b_v3(b_f(0.035), b_f(0.048), b_f(0.072)));
+  let groundBounce = b_v3(b_f(0.065), b_f(0.058), b_f(0.046)) * (b_f(0.3) + b_f(0.7) * sunVisH);
+  let hemi = mix(groundBounce, skyCol, upFactor);
 
   // Calm WCAG-safe warm hearth/beacon glow (freezes bit-exact at motionScale == 0 under reducedMotion).
   var hearth = b_v3(b_f(0.0));
-  if (BLDG_HAS_BEACON && in.matMeta.z > 0.001) {
-    let pulse = 1.0 + 0.07 * sin(frame.time.x * 1.13 + in.localMeta.w * 6.2831853) * bParams.config.z;
-    hearth = b_v3(b_f(1.15), b_f(0.72), b_f(0.28)) * b_f(in.matMeta.z * pulse);
+  if (BLDG_HAS_BEACON && in.matMeta.z > b_f(0.001)) {
+    let pulse = b_f(
+      1.0 + 0.07 * sin(frame.time.x * 1.13 + in.localMeta.w * 6.2831853) * bParams.config.z,
+    );
+    hearth = b_v3(b_f(1.15), b_f(0.72), b_f(0.28)) * (in.matMeta.z * pulse);
   }
   let shelterWarmth =
-    albedo * b_v3(b_f(0.11), b_f(0.072), b_f(0.034)) * b_f(in.matMeta.w * (1.0 - 0.5 * upFactor));
+    albedo * b_v3(b_f(0.11), b_f(0.072), b_f(0.034)) * (in.matMeta.w * (b_f(1.0) - b_f(0.5) * upFactor));
 
   let rawColor = vec3<f32>(
     albedo * hemi * b_f(ao) + direct + sunCol * specAmt + sunRim + hearth + shelterWarmth,

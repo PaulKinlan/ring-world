@@ -1063,4 +1063,67 @@ describe('WorldMarkingsPass CPU & lifecycle invariants (#172)', () => {
       (globalThis as { GPUTextureUsage?: unknown }).GPUTextureUsage = prevTex;
     }
   });
+
+  it('expands shader-f16 wmvec2/wmvec4 rockNoise2 and decal erosion/alpha with 0 h-suffixes and IEEE binary16/FTZ parity (#736)', () => {
+    expect(WORLD_MARKINGS_SHADER_WGSL).toContain('alias wmvec2 = vec2<f32>;');
+    expect(WORLD_MARKINGS_SHADER_WGSL).toContain('alias wmvec4 = vec4<f32>;');
+    expect(WORLD_MARKINGS_SHADER_F16_WGSL).toContain('alias wmvec2 = vec2<f16>;');
+    expect(WORLD_MARKINGS_SHADER_F16_WGSL).toContain('alias wmvec4 = vec4<f16>;');
+    expect(decalBodyWgsl).toContain('fn rockNoise2(p: vec2<f32>) -> wmf16');
+    expect(decalBodyWgsl).toContain('let eLo = weather * wmf16(0.78);');
+    expect(decalBodyWgsl).not.toMatch(/\b\d+(?:\.\d+)?h\b/);
+
+    const quantF16 = (x: number): number => {
+      if (!Number.isFinite(x)) return x;
+      const ax = Math.abs(x);
+      if (ax < 6.103515625e-5) return 0;
+      if (ax > 65504) return Math.sign(x) * Number.POSITIVE_INFINITY;
+      const exp = Math.floor(Math.log2(ax));
+      const scale = 2 ** (10 - exp);
+      return Math.round(x * scale) / scale;
+    };
+    const ss = (e0: number, e1: number, x: number): number => {
+      const t = Math.min(1, Math.max(0, (x - e0) / (e1 - e0)));
+      return t * t * (3 - 2 * t);
+    };
+
+    let maxAlphaDiff = 0;
+    for (let i = 0; i <= 50; i++) {
+      const t = i / 50;
+      const mask = 0.05 + 0.95 * t;
+      const weather = 1 - t;
+      const grain = (i * 0.61803398875) % 1;
+      const ndot = 0.36 + 0.64 * t;
+      const f32Alpha = Math.min(
+        0.96,
+        Math.max(
+          0,
+          mask *
+            ss(weather * 0.78, weather * 0.78 + 0.24, grain * 0.65 + mask * 0.55) *
+            (1 - 0.62 * weather) *
+            ss(0.35, 0.62, ndot) *
+            (0.78 + 0.3 * grain),
+        ),
+      );
+      const mH = quantF16(mask);
+      const wH = quantF16(weather);
+      const gH = quantF16(grain);
+      const eLoH = quantF16(wH * quantF16(0.78));
+      const eHiH = quantF16(eLoH + quantF16(0.24));
+      expect(eHiH).toBeGreaterThan(eLoH);
+      const erH = quantF16(
+        ss(eLoH, eHiH, quantF16(quantF16(gH * quantF16(0.65)) + quantF16(mH * quantF16(0.55)))),
+      );
+      const wfH = quantF16(1 - quantF16(quantF16(0.62) * wH));
+      const afH = quantF16(ss(quantF16(0.35), quantF16(0.62), quantF16(ndot)));
+      const cmH = quantF16(quantF16(0.78) + quantF16(quantF16(0.3) * gH));
+      const f16Alpha = Math.min(
+        quantF16(0.96),
+        quantF16(quantF16(quantF16(quantF16(mH * erH) * wfH) * afH) * cmH),
+      );
+      expect(Number.isFinite(f16Alpha)).toBe(true);
+      maxAlphaDiff = Math.max(maxAlphaDiff, Math.abs(f16Alpha - f32Alpha));
+    }
+    expect(maxAlphaDiff).toBeLessThan(0.005);
+  });
 });
