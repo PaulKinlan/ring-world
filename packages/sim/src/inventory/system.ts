@@ -4,6 +4,7 @@ import type { RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import type { System, World } from '../core/types.ts';
 import { getInventoryItemDef, resolveDugMaterialItemId } from './catalog.ts';
+import { isInventoryPosOnOptionBWindow, isInventoryRingBarren } from './option-b.ts';
 import {
   consumePackItem,
   craftPackRecipe,
@@ -110,10 +111,11 @@ function syncHudDetail(world: World, rt: InventoryRuntime): InventoryHudDetail {
 }
 
 /** True when opt-in survival inventory is active on `world`. */
-export function inventoryEnabled(world: World): boolean {
+export function inventoryEnabled(world: World | null | undefined): boolean {
+  if (!world) return false;
   const rt = runtimes.get(world);
   if (rt && rt.enabledOverride !== undefined) return rt.enabledOverride;
-  return world.flags.has(SIM_SURVIVAL_FLAG);
+  return Boolean(world.flags?.has(SIM_SURVIVAL_FLAG));
 }
 
 /** Programmatically enables or clears override for survival inventory on `world`. */
@@ -159,6 +161,14 @@ export function grantDugMaterial(
     return { granted: 0, remainder: 0, reason: 'invalid-count' };
   }
   const safeCount = Math.min(Number.MAX_SAFE_INTEGER, Math.trunc(count));
+  // O'Neill Option B transparent glass bays are unbreakable structural hull with zero soil yield.
+  if (world.ring && isInventoryPosOnOptionBWindow(world.ring, world.view.pos)) {
+    return {
+      granted: 0,
+      remainder: safeCount,
+      reason: 'foundation-unbreakable',
+    };
+  }
   const itemId = resolveDugMaterialItemId(materialName);
   if (!itemId) {
     const norm = typeof materialName === 'string' ? materialName.trim().toLowerCase() : '';
@@ -191,13 +201,23 @@ export function harvestNativeFlora(world: World, itemId: string, count = 1): Inv
     return { granted: 0, remainder: 0, reason: 'invalid-count' };
   }
   const safeCount = Math.min(Number.MAX_SAFE_INTEGER, Math.trunc(count));
+  // Airless vacuum/wrecked rings and O'Neill Option B glass bays support no living flora.
+  if (
+    world.ring &&
+    (isInventoryRingBarren(world.ring) || isInventoryPosOnOptionBWindow(world.ring, world.view.pos))
+  ) {
+    return { granted: 0, remainder: safeCount, reason: 'unknown-item' };
+  }
   const def = getInventoryItemDef(itemId);
   if (def && def.kind !== 'flora') {
     return { granted: 0, remainder: safeCount, reason: 'unknown-item' };
   }
   const res = grantPackItem(rt.pack, itemId, safeCount, true);
   if (res.granted > 0) {
-    rt.pack.harvestedCount += res.granted;
+    rt.pack.harvestedCount = Math.min(
+      Number.MAX_SAFE_INTEGER,
+      rt.pack.harvestedCount + res.granted,
+    );
     obs.event('inventory.harvest', { itemId, granted: res.granted });
   }
   syncHudDetail(world, rt);
@@ -228,7 +248,7 @@ export function salvageBuildersRuins(
   }
   const res = grantPackItem(rt.pack, itemId, safeCount, true);
   if (res.granted > 0) {
-    rt.pack.salvagedCount += res.granted;
+    rt.pack.salvagedCount = Math.min(Number.MAX_SAFE_INTEGER, rt.pack.salvagedCount + res.granted);
     obs.event('inventory.salvage', { itemId, granted: res.granted });
   }
   syncHudDetail(world, rt);
