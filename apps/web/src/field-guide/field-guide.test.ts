@@ -524,17 +524,59 @@ describe('field-guide (?flags=field-guide)', () => {
       action: 'set',
       highlight: { kind: 'fauna', tier: 'M3', title: 'Wildlife Sighting · Sky Heron' },
     });
+    // Live FaunaCallResult payload (`apps/web/src/fauna/calls.ts:52-62`)
+    expect(
+      parseFieldGuideLiveDiscovery(FIELD_GUIDE_FAUNA_EVENT, {
+        kind: 'beckon',
+        affectedCount: 4,
+        direction: 'spinward',
+        cooledDown: false,
+      }),
+    ).toMatchObject({
+      action: 'set',
+      highlight: {
+        kind: 'fauna',
+        tier: 'M3',
+        title: 'Wildlife Call · Beckon',
+        summary: '4 nearby wildlife responded (spinward).',
+      },
+    });
+    expect(
+      parseFieldGuideLiveDiscovery(FIELD_GUIDE_FAUNA_EVENT, {
+        kind: 'beckon',
+        affectedCount: 0,
+        cooledDown: true,
+      }),
+    ).toBeNull();
+    // Live EcologyHudSnapshot payload (`apps/web/src/ecology/boot.ts:55-82`)
     expect(
       parseFieldGuideLiveDiscovery(FIELD_GUIDE_ECOLOGY_EVENT, {
-        seasonKind: 'monsoon',
-        migrationActive: true,
+        seasonKind: 'orbital',
+        seasonQuarter: 'autumn-drift',
+        seasonPhaseDeg: 215,
+        migrationIntensity: 0.65,
+        migrationHeadingLabel: 'spinward',
       }),
     ).toMatchObject({
       action: 'set',
       highlight: {
         kind: 'ecology',
         tier: 'M3',
-        summary: 'Active phase: Monsoon · Seasonal Migration.',
+        summary: 'Active phase: Autumn Drift · Orbital cycle · Seasonal Migration Spinward.',
+      },
+    });
+    // Phase-degree fallback when seasonQuarter is omitted
+    expect(
+      parseFieldGuideLiveDiscovery(FIELD_GUIDE_ECOLOGY_EVENT, {
+        seasonKind: 'squares',
+        seasonPhaseDeg: 310,
+      }),
+    ).toMatchObject({
+      action: 'set',
+      highlight: {
+        kind: 'ecology',
+        tier: 'M3',
+        summary: 'Active phase: Winter Refuge · Squares cycle.',
       },
     });
     expect(
@@ -552,19 +594,30 @@ describe('field-guide (?flags=field-guide)', () => {
       action: 'set',
       highlight: { kind: 'transit', tier: 'M4', title: 'Transit Relay Online · Rim North' },
     });
+    // Live BuildingEnclosureDetail payload (`apps/web/src/building/enclosure.ts:20-33`)
     expect(
       parseFieldGuideLiveDiscovery(FIELD_GUIDE_SHELTER_EVENT, {
-        enclosureFactor: 0.9,
-        hearthActive: true,
+        active: true,
+        sheltered: true,
+        enclosure: 0.9,
+        hearthWarmth: 0.85,
+        material: 'timber',
       }),
     ).toMatchObject({
       action: 'set',
-      highlight: { kind: 'shelter', tier: 'M5', title: 'Pressurized Hearth Shelter' },
+      highlight: {
+        kind: 'shelter',
+        tier: 'M5',
+        title: 'Pressurized Hearth Shelter',
+        summary: 'Timber Thermal enclosure active (90% sealed · hearth warm).',
+      },
     });
     expect(
       parseFieldGuideLiveDiscovery(FIELD_GUIDE_SHELTER_EVENT, {
-        enclosed: false,
-        enclosureFactor: 0,
+        active: false,
+        sheltered: false,
+        enclosure: 0,
+        hearthWarmth: 0,
       }),
     ).toEqual({ action: 'clear', kind: 'shelter' });
     expect(

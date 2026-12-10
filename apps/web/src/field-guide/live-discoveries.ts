@@ -70,6 +70,14 @@ function formatSlug(slug: string): string {
     .join(' ');
 }
 
+function seasonQuarterFromPhaseDeg(deg: number): string {
+  const norm = ((deg % 360) + 360) % 360;
+  if (norm < 90) return 'spring-bloom';
+  if (norm < 180) return 'summer-peak';
+  if (norm < 270) return 'autumn-drift';
+  return 'winter-refuge';
+}
+
 /**
  * Parses passive M3/M4/M5/M6 live world events aligned 1:1 with production schemas into
  * concise Field Guide discovery highlights (or `clear` / `null`).
@@ -87,32 +95,67 @@ export function parseFieldGuideLiveDiscovery(
       readString(rec.species) ??
       readString(rec.speciesId) ??
       readString(rec.label);
-    const callKind = readString(rec.callKind) ?? readString(rec.vocalisation);
+    const callKind =
+      readString(rec.callKind) ?? readString(rec.kind) ?? readString(rec.vocalisation);
+    const affectedCount = readFinite(rec.affectedCount);
+    const direction = readString(rec.direction);
+    if (rec.cooledDown === true && !rawSpecies) return null;
     if (!rawSpecies && !callKind) return null;
-    const speciesLabel = rawSpecies ? formatSlug(rawSpecies) : 'Wildlife';
+    if (rawSpecies) {
+      const speciesLabel = formatSlug(rawSpecies);
+      return {
+        action: 'set',
+        highlight: {
+          kind: 'fauna',
+          tier: 'M3',
+          title: `Wildlife Sighting · ${speciesLabel}`,
+          summary: callKind
+            ? `Detected live ${speciesLabel} ${callKind} nearby.`
+            : `Detected live ${speciesLabel} vocalisation nearby.`,
+        },
+      };
+    }
+    const callLabel = formatSlug(callKind ?? 'call');
+    const dirNote = direction ? ` (${direction})` : '';
+    const summary =
+      affectedCount !== null && affectedCount > 0
+        ? `${Math.round(affectedCount)} nearby wildlife responded${dirNote}.`
+        : `Wildlife ${callLabel.toLowerCase()} call sounded${dirNote}.`;
     return {
       action: 'set',
       highlight: {
         kind: 'fauna',
         tier: 'M3',
-        title: `Wildlife Sighting · ${speciesLabel}`,
-        summary: callKind
-          ? `Detected live ${speciesLabel} ${callKind} nearby.`
-          : `Detected live ${speciesLabel} vocalisation nearby.`,
+        title: `Wildlife Call · ${callLabel}`,
+        summary,
       },
     };
   }
 
   if (eventType === FIELD_GUIDE_ECOLOGY_EVENT) {
-    const season = readString(rec.seasonKind) ?? readString(rec.season) ?? readString(rec.phase);
+    const phaseDeg = readFinite(rec.seasonPhaseDeg);
+    const quarter =
+      readString(rec.seasonQuarter) ??
+      (phaseDeg !== null ? seasonQuarterFromPhaseDeg(phaseDeg) : null) ??
+      readString(rec.season) ??
+      readString(rec.phase);
+    const cycleKind = readString(rec.seasonKind);
+    const migrationIntensity = readFinite(rec.migrationIntensity) ?? 0;
+    const migrationSpecies = readString(rec.migrationSpeciesId);
+    const migrationHeading = readString(rec.migrationHeadingLabel);
     const migration =
       readString(rec.migrationCorridor) ??
       readString(rec.corridor) ??
-      (rec.migrationActive === true ? 'seasonal migration' : null);
+      (rec.migrationActive === true || migrationIntensity >= 0.15
+        ? migrationSpecies
+          ? `${migrationSpecies} migration${migrationHeading ? ` ${migrationHeading}` : ''}`
+          : `seasonal migration${migrationHeading ? ` ${migrationHeading}` : ''}`
+        : null);
     const biome = readString(rec.biome) ?? readString(rec.zone);
-    if (!season && !migration && !biome) return null;
+    if (!quarter && !cycleKind && !migration && !biome) return null;
     const parts = [
-      season ? formatSlug(season) : null,
+      quarter ? formatSlug(quarter) : null,
+      cycleKind && cycleKind !== quarter ? `${formatSlug(cycleKind)} cycle` : null,
       migration ? formatSlug(migration) : null,
       biome ? formatSlug(biome) : null,
     ].filter(Boolean);
@@ -149,17 +192,28 @@ export function parseFieldGuideLiveDiscovery(
   }
 
   if (eventType === FIELD_GUIDE_SHELTER_EVENT) {
+    if (rec.active === false) {
+      return { action: 'clear', kind: 'shelter' };
+    }
+    const boolSheltered =
+      typeof rec.sheltered === 'boolean'
+        ? rec.sheltered
+        : typeof rec.enclosed === 'boolean'
+          ? rec.enclosed
+          : null;
     const rawFactor =
       readFinite(rec.enclosureFactor) ??
       readFinite(rec.enclosure) ??
-      (typeof rec.enclosed === 'boolean' ? (rec.enclosed ? 1 : 0) : null);
+      (boolSheltered !== null ? (boolSheltered ? 1 : 0) : null);
     const warm = (readFinite(rec.hearthWarmth) ?? 0) >= 0.25 || rec.hearthActive === true;
-    if (rawFactor === null && !warm && typeof rec.enclosed !== 'boolean') return null;
-    const enclosed = rec.enclosed === true || (rawFactor ?? 0) >= 0.4;
+    if (rawFactor === null && !warm && boolSheltered === null) return null;
+    const enclosed = boolSheltered === true || (rawFactor ?? 0) >= 0.4;
     if (!enclosed && !warm) {
       return { action: 'clear', kind: 'shelter' };
     }
     const pct = Math.round(Math.max(0, Math.min(1, rawFactor ?? (enclosed ? 1 : 0))) * 100);
+    const material = readString(rec.material);
+    const matPrefix = material ? `${formatSlug(material)} ` : '';
     return {
       action: 'set',
       highlight: {
@@ -167,8 +221,8 @@ export function parseFieldGuideLiveDiscovery(
         tier: 'M5',
         title: warm ? 'Pressurized Hearth Shelter' : 'Enclosed Field Shelter',
         summary: warm
-          ? `Thermal enclosure active (${pct}% sealed · hearth warm).`
-          : `Wind-shielded enclosure active (${pct}% sealed).`,
+          ? `${matPrefix}Thermal enclosure active (${pct}% sealed · hearth warm).`.trim()
+          : `${matPrefix}Wind-shielded enclosure active (${pct}% sealed).`.trim(),
       },
     };
   }

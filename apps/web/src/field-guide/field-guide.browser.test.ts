@@ -159,11 +159,22 @@ describe('field-guide (Chromium)', () => {
       expect(biomeCount?.textContent).toBe('24 biome profiles');
       expect(biomesPanel?.querySelectorAll('[data-biome-id]').length).toBe(24);
 
-      // v3: Live passive M3/M4/M5/M6 discoveries rendered in Here tab + Solar Mirrors card in Habitat tab.
+      // v3: Live passive M3/M4/M5/M6 discoveries (doc bubbling + window EcologyHudSnapshot) in Here tab.
       document.dispatchEvent(
         new CustomEvent('arcward:fauna-call', {
           bubbles: true,
-          detail: { speciesId: 'sky-heron', callKind: 'chorus' },
+          detail: { kind: 'beckon', affectedCount: 3, direction: 'spinward', cooledDown: false },
+        }),
+      );
+      window.dispatchEvent(
+        new CustomEvent('arcward:ecology', {
+          detail: {
+            seasonKind: 'orbital',
+            seasonQuarter: 'spring-bloom',
+            seasonPhaseDeg: 45,
+            migrationIntensity: 0.5,
+            migrationHeadingLabel: 'spinward',
+          },
         }),
       );
       document.dispatchEvent(
@@ -178,10 +189,10 @@ describe('field-guide (Chromium)', () => {
           detail: { regime: 'orbital-handoff', orbitalHandoffReady: true },
         }),
       );
-      expect(ctrl.getLiveDiscoveries().map((d) => d.kind)).toEqual(['fauna', 'flight']);
+      expect(ctrl.getLiveDiscoveries().map((d) => d.kind)).toEqual(['fauna', 'ecology', 'flight']);
       const liveDisc = herePanel?.querySelector<HTMLElement>('[data-fg-live-discoveries="true"]');
       expect(liveDisc?.hidden).toBe(false);
-      expect(liveDisc?.querySelectorAll('[data-fg-discovery-kind]').length).toBe(2);
+      expect(liveDisc?.querySelectorAll('[data-fg-discovery-kind]').length).toBe(3);
 
       // 1-Click Copy Field Note button meets WCAG AA contrast and copies ecology + Option B strip + live discoveries
       const copyBtn = dialog?.querySelector<HTMLButtonElement>(
