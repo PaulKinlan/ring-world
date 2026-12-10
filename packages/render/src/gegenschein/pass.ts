@@ -108,7 +108,6 @@ export class GegenscheinPass implements RenderPass {
   lastHabitatMode: GegenscheinHabitatMode | null = null;
   lastBandPairs = 0;
   lastClarity = 0;
-  lastEncodeCpuMs = 0;
 
   constructor(opts: GegenscheinOptions = {}) {
     this.#reducedMotion = opts.reducedMotion === true;
@@ -221,7 +220,6 @@ export class GegenscheinPass implements RenderPass {
   }
 
   encode(ctx: FrameContext): void {
-    const t0 = performance.now();
     this.lastDrawCalls = 0;
     this.lastCoalesced = false;
 
@@ -244,7 +242,6 @@ export class GegenscheinPass implements RenderPass {
       this.lastHabitatMode = null;
       this.lastBandPairs = 0;
       this.lastClarity = 0;
-      this.lastEncodeCpuMs = performance.now() - t0;
       return;
     }
 
@@ -275,7 +272,6 @@ export class GegenscheinPass implements RenderPass {
     this.lastClarity = packed.clarity;
     if (!packed.active) {
       this.lastSkipReason = packed.reason;
-      this.lastEncodeCpuMs = performance.now() - t0;
       return;
     }
 
@@ -295,7 +291,6 @@ export class GegenscheinPass implements RenderPass {
       this.#boundDepthView !== ctx.depthView
     ) {
       if (!this.#layout) {
-        this.lastEncodeCpuMs = performance.now() - t0;
         return;
       }
       this.#bindGroup = device.createBindGroup({
@@ -320,7 +315,6 @@ export class GegenscheinPass implements RenderPass {
       shared.encoder.draw(3, 1);
       this.lastDrawCalls = 1;
       this.lastCoalesced = true;
-      this.lastEncodeCpuMs = performance.now() - t0;
       return;
     }
 
@@ -328,6 +322,7 @@ export class GegenscheinPass implements RenderPass {
     try {
       this.#colorAttachment.view = ctx.colorView;
       rp = ctx.encoder.beginRenderPass(this.#passDesc);
+      applySharedColorViewport(rp, w, h);
       rp.setPipeline(pipeline);
       rp.setBindGroup(0, this.#bindGroup);
       rp.draw(3, 1);
@@ -336,7 +331,6 @@ export class GegenscheinPass implements RenderPass {
       rp?.end();
       this.#colorAttachment.view = undefined as unknown as GPUTextureView;
     }
-    this.lastEncodeCpuMs = performance.now() - t0;
   }
 
   destroy(): void {
