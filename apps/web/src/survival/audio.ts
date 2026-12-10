@@ -21,6 +21,7 @@ import {
   readStoredAudioA11yPreferences,
   subscribeAudioA11yPreferences,
 } from '../audio/a11y-bridge.ts';
+import { isAudioContextSettled, unlockAudioContextOnGesture } from '../audio/gesture-unlock.ts';
 
 /** Custom document event dispatched when survival audio fires a suit/shelter/hazard cue. */
 export const SURVIVAL_AUDIO_CUE_EVENT = 'arcward:survival-audio-cue';
@@ -213,7 +214,7 @@ export function createSurvivalAudioBridge(
     if (!forceCueWake && !shouldHandleBeActive(currentParams, flagActive)) return null;
 
     if (audioStarted) {
-      if (ownedCtx?.state === 'suspended') {
+      if (ownedCtx && !isAudioContextSettled(ownedCtx)) {
         const ctx = ownedCtx;
         safePromiseVoid(() => ctx.resume());
       }
@@ -322,21 +323,18 @@ export function createSurvivalAudioBridge(
   };
 
   const gestureTarget = win ?? doc;
-  safeCall(() =>
-    gestureTarget?.addEventListener?.('pointerdown', onUserGesture, {
-      capture: true,
-      passive: true,
-    }),
-  );
-  safeCall(() =>
-    gestureTarget?.addEventListener?.('keydown', onUserGesture, { capture: true, passive: true }),
-  );
+  // Keep retry listeners active across dormant/active transitions and suspended contexts until stop().
+  const gestureUnlock = unlockAudioContextOnGesture(onUserGesture, {
+    target: gestureTarget,
+    capture: true,
+    isSettled: () => false,
+  });
 
   return {
     isStarted: () => audioStarted && handle !== null,
     lastParams: () => ({ ...currentParams }),
     unlock(): void {
-      onUserGesture();
+      gestureUnlock.trigger();
     },
     sync(input: SurvivalAudioSyncInput): SurvivalAudioParams {
       if (stopped || !input || typeof input !== 'object') return { ...currentParams };
@@ -427,8 +425,7 @@ export function createSurvivalAudioBridge(
     stop(): void {
       if (stopped) return;
       stopped = true;
-      safeCall(() => gestureTarget?.removeEventListener?.('pointerdown', onUserGesture, true));
-      safeCall(() => gestureTarget?.removeEventListener?.('keydown', onUserGesture, true));
+      gestureUnlock.dispose();
       safeCall(() => a11ySub.stop());
       teardownAudio();
     },
