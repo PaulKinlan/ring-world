@@ -674,7 +674,7 @@ function scanRenderDirectory(
   if (opts.passOrder) {
     for (const [offset, features] of [...byOffset.entries()].sort((a, b) => a[0] - b[0])) {
       if (features.size <= 1) continue;
-      const allowed = legacyOffsets[offset];
+      const allowed = Object.hasOwn(legacyOffsets, offset) ? legacyOffsets[offset] : undefined;
       const allowedSet = allowed ? new Set(allowed) : null;
       const allAllowed =
         allowedSet !== null && [...features.keys()].every((feat) => allowedSet.has(feat));

@@ -243,5 +243,22 @@ describe('pnpm tasks --claims analyzer (#1119)', () => {
       { body: '[agent-good] Claimed with valid date', createdAt: '2026-12-09T04:50:00Z' },
     ]);
     expect(latest?.claimant).toBe('agent-good');
+
+    // Non-finite nowMs / negative lockWindowMs / repeated ** globs must not throw or stall.
+    const report = analyzeClaims({
+      prs: [makePr({ number: 1, files: ['packages/sim/src/a/b/c.ts'] })],
+      issues: [makeIssue({ number: 5 })],
+      checkPaths: ['packages/**/**/**/**/**/c.ts'],
+      nowMs: Number.NaN,
+      lockWindowMs: -1,
+    });
+    expect(Number.isFinite(Date.parse(report.generatedAt))).toBe(true);
+    expect(report.pathConflicts).toHaveLength(1);
+    expect(
+      pathMatchesPattern(
+        'packages/a/b/c/d/e/f/g/h/i/j/k/l/m/n/o/p/q/r/s/t/miss.ts',
+        'packages/**/**/**/**/**/**/**/**/**/hit.ts',
+      ),
+    ).toBe(false);
   });
 });

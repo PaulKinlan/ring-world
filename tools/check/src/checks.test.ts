@@ -723,4 +723,115 @@ describe('PR quality guards (#3110)', () => {
       rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it('hardens workspace JSON errors, non-integer layers, CRLF tasks/decisions, and prototype-safe lockfile/allowlist lookups', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'arcward-check-hardening-'));
+    try {
+      // 1. Contextual error on malformed package.json in readWorkspace.
+      const badPkgDir = join(tmp, 'packages', 'broken');
+      mkdirSync(badPkgDir, { recursive: true });
+      writeFileSync(join(badPkgDir, 'package.json'), '{ bad json');
+      expect(() => readWorkspace(tmp)).toThrow(/packages\/broken\/package\.json: invalid JSON/);
+      rmSync(badPkgDir, { recursive: true, force: true });
+
+      // 2. Non-integer / negative layer values are rejected by checkLayers.
+      expect(
+        checkLayers([
+          {
+            name: '@arcward/nan-layer',
+            dir: 'packages/nan-layer',
+            layer: Number.NaN,
+            deps: [],
+            exportsEntry: './src/index.ts',
+            exportKeys: ['.'],
+          },
+          {
+            name: '@arcward/neg-layer',
+            dir: 'packages/neg-layer',
+            layer: -1,
+            deps: [],
+            exportsEntry: './src/index.ts',
+            exportKeys: ['.'],
+          },
+          {
+            name: '@arcward/float-layer',
+            dir: 'packages/float-layer',
+            layer: 1.5,
+            deps: [],
+            exportsEntry: './src/index.ts',
+            exportKeys: ['.'],
+          },
+        ]),
+      ).toHaveLength(3);
+
+      // 3. CRLF task front matter parses cleanly while whitespace-only owns/title fail.
+      const tasksDir = join(tmp, 'docs', 'tasks');
+      mkdirSync(tasksDir, { recursive: true });
+      writeFileSync(
+        join(tasksDir, 'crlf-ok.md'),
+        [
+          '---',
+          'id: crlf-ok',
+          'title: CRLF Task',
+          'milestone: M2',
+          'wave: 1',
+          'package: "@arcward/sim"',
+          'owns:',
+          '  - packages/sim/src/foo.ts',
+          'depends_on: []',
+          'critical_path: false',
+          'size: S',
+          'design: []',
+          '---',
+          '## Goal',
+          'Handle CRLF cleanly.',
+        ].join('\r\n'),
+      );
+      writeFileSync(
+        join(tasksDir, 'blank-owns.md'),
+        [
+          '---',
+          'id: blank-owns',
+          'title: "   "',
+          'milestone: M2',
+          'wave: 1',
+          'package: "@arcward/sim"',
+          'owns:',
+          '  - "   "',
+          'depends_on: []',
+          'critical_path: false',
+          'size: S',
+          'design: []',
+          '---',
+          '## Goal',
+          'Reject blank title and owns.',
+        ].join('\n'),
+      );
+      const taskRes = readTasks(tmp);
+      expect(taskRes.errors.some((e) => e.includes('crlf-ok.md'))).toBe(false);
+      expect(
+        taskRes.errors.some((e) => e.includes('blank-owns.md') && e.includes('title is required')),
+      ).toBe(true);
+      expect(
+        taskRes.errors.some((e) => e.includes('blank-owns.md') && e.includes('owns must list')),
+      ).toBe(true);
+
+      // 4. CRLF decision front matter with '---' inside body text does not truncate.
+      const decDir = join(tmp, 'docs', 'decisions');
+      mkdirSync(decDir, { recursive: true });
+      writeFileSync(
+        join(decDir, '2026-12-10-crlf-dec.md'),
+        [
+          '---',
+          'status: accepted',
+          'decided_by: Paul',
+          '---',
+          'Body text with ---inline dashes.',
+        ].join('\r\n'),
+      );
+      expect(checkDecisions(tmp)).toEqual([]);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

@@ -132,14 +132,20 @@ export function pathMatchesPattern(filePath: string, rawPattern: string): boolea
     return file.startsWith(`${pattern}/`);
   }
 
+  // Collapse consecutive `**` / `***` runs and adjacent `/**/**/` segments to avoid ReDoS backtracking.
+  const collapsed = pattern
+    .replace(/\*{3,}/g, '**')
+    .replace(/(\*\*\/)+/g, '**/')
+    .replace(/\/\*\*(\/\*\*)+/g, '/**');
+
   // Convert glob (`**` = any chars, `*` = single path segment) into an anchored RegExp.
   let re = '^';
-  for (let i = 0; i < pattern.length; i++) {
-    const ch = pattern[i];
+  for (let i = 0; i < collapsed.length; i++) {
+    const ch = collapsed[i];
     if (ch === '*') {
-      if (pattern[i + 1] === '*') {
+      if (collapsed[i + 1] === '*') {
         // Handle `/**/` as zero-or-more path segments so `a/**/b.ts` matches `a/b.ts` too.
-        if (pattern[i + 2] === '/') {
+        if (collapsed[i + 2] === '/') {
           re += '(?:.*/)?';
           i += 2;
         } else {
@@ -224,12 +230,27 @@ export interface AnalyzeClaimsInput {
 
 /** Evaluates open PR overlaps, issue lock states, and optional path conflicts. */
 export function analyzeClaims(input: AnalyzeClaimsInput): ClaimsReport {
-  const nowMs = input.nowMs ?? Date.now();
-  const lockWindowMs = input.lockWindowMs ?? CLAIM_LOCK_WINDOW_MS;
+  const safeInput =
+    input && typeof input === 'object' ? input : ({ prs: [], issues: [] } as AnalyzeClaimsInput);
+  const nowMs =
+    typeof safeInput.nowMs === 'number' && Number.isFinite(safeInput.nowMs)
+      ? safeInput.nowMs
+      : Date.now();
+  const lockWindowMs =
+    typeof safeInput.lockWindowMs === 'number' &&
+    Number.isFinite(safeInput.lockWindowMs) &&
+    safeInput.lockWindowMs >= 0
+      ? safeInput.lockWindowMs
+      : CLAIM_LOCK_WINDOW_MS;
+  const rawPrs = Array.isArray(safeInput.prs) ? safeInput.prs : [];
+  const rawIssues = Array.isArray(safeInput.issues) ? safeInput.issues : [];
 
   const prsByIssue = new Map<number, number[]>();
-  for (const pr of input.prs) {
-    const linked = extractLinkedIssues(`${pr.title}\n${pr.body}`);
+  for (const pr of rawPrs) {
+    if (!pr || typeof pr !== 'object') continue;
+    const title = typeof pr.title === 'string' ? pr.title : '';
+    const body = typeof pr.body === 'string' ? pr.body : '';
+    const linked = extractLinkedIssues(`${title}\n${body}`);
     for (const issueNo of linked) {
       let list = prsByIssue.get(issueNo);
       if (!list) {
@@ -240,12 +261,15 @@ export function analyzeClaims(input: AnalyzeClaimsInput): ClaimsReport {
     }
   }
 
-  const issues: IssueClaimStatus[] = input.issues
-    .filter((issue) => !issue.labels.includes('coordination'))
+  const issues: IssueClaimStatus[] = rawIssues
+    .filter((issue) => Boolean(issue && typeof issue === 'object'))
+    .filter((issue) => !(Array.isArray(issue.labels) && issue.labels.includes('coordination')))
     .map((issue) => {
+      const labels = Array.isArray(issue.labels) ? [...issue.labels] : [];
+      const assignees = Array.isArray(issue.assignees) ? [...issue.assignees] : [];
       const linkedPrs = [...(prsByIssue.get(issue.number) ?? [])].sort((a, b) => a - b);
       const latestClaim = parseLatestClaim(issue.comments);
-      const hasAssignee = issue.assignees.length > 0;
+      const hasAssignee = assignees.length > 0;
       const referenceIso = latestClaim?.claimedAt ?? (hasAssignee ? issue.updatedAt : null);
       const refMs = referenceIso ? Date.parse(referenceIso) : Number.NaN;
       const ageMs = Number.isFinite(refMs) ? Math.max(0, nowMs - refMs) : null;
@@ -264,9 +288,9 @@ export function analyzeClaims(input: AnalyzeClaimsInput): ClaimsReport {
 
       return {
         number: issue.number,
-        title: issue.title,
-        labels: [...issue.labels],
-        assignees: [...issue.assignees],
+        title: typeof issue.title === 'string' ? issue.title : '',
+        labels,
+        assignees,
         claimant: latestClaim?.claimant ?? null,
         claimedAt: referenceIso,
         linkedPrs,
@@ -277,11 +301,14 @@ export function analyzeClaims(input: AnalyzeClaimsInput): ClaimsReport {
 
   issues.sort((a, b) => a.number - b.number);
 
-  const openPrs = [...input.prs].sort((a, b) => a.number - b.number);
+  const openPrs = [...rawPrs]
+    .filter((pr): pr is OpenPrInfo => Boolean(pr && typeof pr === 'object'))
+    .sort((a, b) => a.number - b.number);
   const fileOverlaps = findFileOverlaps(openPrs);
-  const pathConflicts = input.checkPaths?.length
-    ? checkPathsAgainstPrs(input.checkPaths, openPrs)
-    : [];
+  const pathConflicts =
+    Array.isArray(safeInput.checkPaths) && safeInput.checkPaths.length > 0
+      ? checkPathsAgainstPrs(safeInput.checkPaths, openPrs)
+      : [];
 
   return {
     generatedAt: new Date(nowMs).toISOString(),
@@ -294,8 +321,13 @@ export function analyzeClaims(input: AnalyzeClaimsInput): ClaimsReport {
 
 /** Summarizes a PR's touched files into compact directory scopes for terminal display. */
 export function summarizePrScopes(files: readonly string[], maxScopes = 3): string {
+  const safeFiles = Array.isArray(files) ? files : [];
+  const cap =
+    typeof maxScopes === 'number' && Number.isFinite(maxScopes) && maxScopes >= 1
+      ? Math.floor(maxScopes)
+      : 3;
   const dirs = new Set<string>();
-  for (const raw of files) {
+  for (const raw of safeFiles) {
     const f = normalizePattern(raw);
     if (!f || f.startsWith('docs/log/')) continue;
     const parts = f.split('/');
@@ -303,9 +335,9 @@ export function summarizePrScopes(files: readonly string[], maxScopes = 3): stri
     dirs.add(scope);
   }
   const sorted = [...dirs].sort();
-  if (sorted.length === 0) return `${files.length} file(s)`;
-  if (sorted.length <= maxScopes) return sorted.join(', ');
-  return `${sorted.slice(0, maxScopes).join(', ')} (+${sorted.length - maxScopes} more)`;
+  if (sorted.length === 0) return `${safeFiles.length} file(s)`;
+  if (sorted.length <= cap) return sorted.join(', ');
+  return `${sorted.slice(0, cap).join(', ')} (+${sorted.length - cap} more)`;
 }
 
 /** Formats a ClaimsReport into a compact, scannable terminal table for agents and humans. */
@@ -422,6 +454,7 @@ export function fetchLiveGitHubState(
   cwd: string,
   limit = 100,
 ): { prs: OpenPrInfo[]; issues: OpenIssueInfo[] } {
+  const safeLimit = Number.isInteger(limit) && limit > 0 ? Math.min(limit, 1000) : 100;
   const runGh = (args: string[]): string => {
     try {
       return execFileSync('gh', args, {
@@ -437,31 +470,48 @@ export function fetchLiveGitHubState(
     }
   };
 
-  const rawPrs = JSON.parse(
+  const parseGhArray = <T>(raw: string, label: string): T[] => {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch (err) {
+      throw new Error(
+        `Failed to parse 'gh ${label}' JSON output: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+    if (!Array.isArray(parsed)) {
+      throw new Error(`Expected JSON array from 'gh ${label}'`);
+    }
+    return parsed as T[];
+  };
+
+  const rawPrs = parseGhArray<RawGhPr>(
     runGh([
       'pr',
       'list',
       '--state',
       'open',
       '--limit',
-      String(limit),
+      String(safeLimit),
       '--json',
       'number,title,headRefName,isDraft,createdAt,updatedAt,body,files',
     ]),
-  ) as RawGhPr[];
+    'pr list',
+  );
 
-  const rawIssues = JSON.parse(
+  const rawIssues = parseGhArray<RawGhIssue>(
     runGh([
       'issue',
       'list',
       '--state',
       'open',
       '--limit',
-      String(limit),
+      String(safeLimit),
       '--json',
       'number,title,assignees,labels,createdAt,updatedAt,comments',
     ]),
-  ) as RawGhIssue[];
+    'issue list',
+  );
 
   const prs: OpenPrInfo[] = rawPrs.map((pr) => ({
     number: pr.number,

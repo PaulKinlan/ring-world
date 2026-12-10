@@ -110,6 +110,12 @@ describe('checkWasmBudget', () => {
       byteLength: bin.byteLength,
       imports: ['env.dsin', 'env.dcos'],
     });
+
+    // Overflowing 5th-byte varuint32 (top 4 bits non-zero) must be rejected cleanly.
+    const badLeb = Uint8Array.from([
+      0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x00, 0x80, 0x80, 0x80, 0x80, 0x10,
+    ]);
+    expect(parseWasmHeaderAndImports(badLeb)).toContain('truncated size');
   });
 });
 
