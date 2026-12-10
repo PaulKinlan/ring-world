@@ -1,4 +1,4 @@
-// Standalone Kzinti Flycycle Garage & Boost-Envelope Wind-Tunnel Demo (Refs #1115, #2329).
+// Standalone Flycycle Garage & Boost-Envelope Wind-Tunnel Demo (Refs #1115, #2329).
 // Uses safe DOM APIs (createElement/createElementNS/textContent) with 0 innerHTML.
 import {
   type GarageCraftId,
@@ -113,7 +113,7 @@ export function renderEnvelopeSvg(doc: Document, ev: GarageEvaluation): SVGEleme
   return svg;
 }
 
-export function mountKzintiGarage(root: HTMLElement, doc: Document = globalThis.document): () => void {
+export function mountFlycycleGarage(root: HTMLElement, doc: Document = globalThis.document): () => void {
   if (!root || !doc) return () => {};
   let ringId: GarageRingId = 'great';
   let craftId: GarageCraftId = 'flycycle';
@@ -134,7 +134,7 @@ export function mountKzintiGarage(root: HTMLElement, doc: Document = globalThis.
 
   const headerPanel = el(doc, 'section', 'garage-panel');
   const head = el(doc, 'div', 'garage-head');
-  const title = el(doc, 'h1', 'garage-title', 'Kzinti Flycycle & Craft Boost-Envelope Garage');
+  const title = el(doc, 'h1', 'garage-title', 'Flycycle & Craft Boost-Envelope Garage');
   const subtitle = el(
     doc,
     'p',
@@ -148,7 +148,7 @@ export function mountKzintiGarage(root: HTMLElement, doc: Document = globalThis.
   const craftRow = el(doc, 'div', 'garage-row');
   const craftBtns = new Map<GarageCraftId, HTMLButtonElement>();
   for (const [id, label] of [
-    ['flycycle', 'Kzinti Flycycle'],
+    ['flycycle', 'Arcward Flycycle'],
     ['shuttle', 'Personal Shuttle'],
     ['skiff', 'Orbital Skiff'],
   ] as const) {
@@ -313,13 +313,13 @@ export function mountKzintiGarage(root: HTMLElement, doc: Document = globalThis.
 if (typeof document !== 'undefined' && typeof window !== 'undefined') {
   const host = document.getElementById('app');
   if (host) {
-    let cleanup = mountKzintiGarage(host, document);
+    let cleanup = mountFlycycleGarage(host, document);
     window.addEventListener('pagehide', () => {
       cleanup();
     });
     window.addEventListener('pageshow', (e) => {
       if (e.persisted && host.children.length === 0) {
-        cleanup = mountKzintiGarage(host, document);
+        cleanup = mountFlycycleGarage(host, document);
       }
     });
   }
