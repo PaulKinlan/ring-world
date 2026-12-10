@@ -42,6 +42,8 @@ export interface CreateSystemSpaceAudioOptions {
   readonly seed?: bigint | number;
   /** Lazy AudioContext factory invoked strictly on `unlock()` when `ctx` is omitted. */
   readonly createContext?: () => BaseAudioContext | null;
+  /** Optional target AudioNode (e.g. `director.categoryInput('soundscape')`); defaults to `ctx.destination`. */
+  readonly destination?: AudioNode | null;
   /** Optional accessibility callback invoked on continuous or triggered spatial/vacuum cues. */
   readonly onCue?: (cue: SystemSpaceCueEvent) => void;
 }
@@ -206,7 +208,7 @@ export function createSystemSpaceAudioController(
     try {
       const g = c.createGain();
       g.gain.value = masterVolume;
-      g.connect(c.destination);
+      g.connect(opts.destination ?? c.destination);
       output = g;
       outputConnected = true;
       return g;

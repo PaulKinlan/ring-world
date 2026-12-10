@@ -34,6 +34,8 @@ export interface StartSurvivalAudioOptions {
   initialParams?: Readonly<Partial<SurvivalAudioParams>>;
   /** When false, stays dormant with 0 AudioWorklet nodes until activated or triggered. */
   active?: boolean;
+  /** Optional target AudioNode (e.g. `director.categoryInput('ambience')`); defaults to `ctx.destination`. */
+  destination?: AudioNode | null;
   /** Optional WCAG directional caption callback for suit/hypothermia/shelter cues. */
   onCue?: (cue: SurvivalAudioCueEvent) => void;
 }
@@ -164,7 +166,7 @@ export function startSurvivalAudio(
     const gen = ++startGen;
     output = ctx.createGain();
     output.gain.value = targetVolume;
-    output.connect(ctx.destination);
+    output.connect(opts.destination ?? ctx.destination);
     outputConnected = true;
 
     const outNode = output;

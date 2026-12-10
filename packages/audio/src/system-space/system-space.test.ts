@@ -594,4 +594,40 @@ describe('audio/system-space DSP & accessibility (#1441)', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('routes createSystemSpaceAudioController into a custom AudioDirector category bus when destination is supplied', async () => {
+    const customBus = { label: 'soundscape-bus' } as unknown as AudioNode;
+    const gainConnect = vi.fn();
+    const fakeCtx = {
+      state: 'running',
+      sampleRate: 48_000,
+      currentTime: 0,
+      destination: { label: 'ctx-dest' },
+      audioWorklet: { addModule: vi.fn(async () => {}) },
+      createGain: vi.fn(() => ({
+        gain: { value: 0.75, setTargetAtTime: vi.fn() },
+        connect: gainConnect,
+        disconnect: vi.fn(),
+      })),
+    } as unknown as BaseAudioContext;
+
+    class FakeNode {
+      connect = vi.fn();
+      disconnect = vi.fn();
+      port = { postMessage: vi.fn(), close: vi.fn(), onmessage: null };
+      onprocessorerror = null;
+    }
+    vi.stubGlobal('AudioWorkletNode', FakeNode);
+    try {
+      const ctrl = createSystemSpaceAudioController(fakeCtx, { destination: customBus });
+      ctrl.update({ active: true, phase: 'orbital', cabinPressurized: true, airDensity: 0 }, 50);
+      ctrl.triggerEvent('gate-jump', 0, 0.9, 100);
+      await ctrl.ready;
+      expect(gainConnect).toHaveBeenCalledWith(customBus);
+      expect(gainConnect).not.toHaveBeenCalledWith(fakeCtx.destination);
+      ctrl.dispose();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
