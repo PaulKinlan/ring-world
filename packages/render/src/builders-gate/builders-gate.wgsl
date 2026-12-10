@@ -7,6 +7,8 @@
 //   photon sphere, and destination-system wormhole horizon mirage tinted by `targetStarRgb`.
 // - Dual `shader-f16` (`bg_f`/`bg_vec3`) + `f32`, power-free math, zero derivatives, all `smoothstep(lo < hi)`.
 
+override BG_HW_DEPTH: bool = false;
+
 struct BuildersGateParams {
   camFwd: vec4<f32>,       // xyz, tanHalfY
   camRight: vec4<f32>,     // xyz, tanHalfX
@@ -30,11 +32,57 @@ struct VsOut {
 
 @vertex
 fn vs_main(@builtin(vertex_index) vid: u32) -> VsOut {
-  let x = f32(i32(vid & 1u) * 4 - 1);
-  let y = f32(i32((vid >> 1u) & 1u) * 4 - 1);
   var out: VsOut;
-  out.pos = vec4<f32>(x, y, 0.0, 1.0);
-  out.uv = vec2<f32>(x * 0.5 + 0.5, 0.5 - y * 0.5);
+  let cosCut = clamp(bg.camUp.w - 0.015, 1e-4, 0.9999);
+  let cos2 = cosCut * cosCut;
+  let s2 = max(1.0 - cos2, 0.0);
+  let sinCut = sqrt(s2);
+  let d = bg.gateDir.xyz;
+  let dx = dot(d, bg.camRight.xyz);
+  let dy = dot(d, bg.camUp.xyz);
+  let dz = dot(d, bg.camFwd.xyz);
+
+  // Conservative back-cone screen cull (|ray| >= 1, so dot <= |dx|*tanX + |dy|*tanY + dz).
+  if (abs(dx) * bg.camRight.w + abs(dy) * bg.camFwd.w + dz < cosCut - 0.02) {
+    out.pos = vec4<f32>(2.0, 2.0, 0.0, 1.0);
+    out.uv = vec2<f32>(0.0, 0.0);
+    return out;
+  }
+
+  var qMin = vec2<f32>(-1.0, -1.0);
+  var qMax = vec2<f32>(1.0, 1.0);
+  let denom = dz * dz - s2;
+  if (dz > sinCut + 0.02 && denom > 1e-4 && cos2 > dx * dx && cos2 > dy * dy) {
+    let invDenom = 1.0 / denom;
+    let rx = sinCut * sqrt(max(cos2 - dy * dy, 0.0));
+    let ry = sinCut * sqrt(max(cos2 - dx * dx, 0.0));
+    let invTanX = 1.0 / max(bg.camRight.w, 1e-4);
+    let invTanY = 1.0 / max(bg.camFwd.w, 1e-4);
+    let minX = (dx * dz - rx) * invDenom * invTanX;
+    let maxX = (dx * dz + rx) * invDenom * invTanX;
+    let minY = (dy * dz - ry) * invDenom * invTanY;
+    let maxY = (dy * dz + ry) * invDenom * invTanY;
+    // Snap outward to 1/16 dyadic grid so barycentric uv matches fullscreen exactly.
+    qMin = clamp(floor(vec2<f32>(minX - 0.015, minY - 0.015) * 16.0) * 0.0625, vec2<f32>(-1.0), vec2<f32>(1.0));
+    qMax = clamp(ceil(vec2<f32>(maxX + 0.015, maxY + 0.015) * 16.0) * 0.0625, vec2<f32>(-1.0), vec2<f32>(1.0));
+    if (qMin.x >= qMax.x || qMin.y >= qMax.y) {
+      out.pos = vec4<f32>(2.0, 2.0, 0.0, 1.0);
+      out.uv = vec2<f32>(0.0, 0.0);
+      return out;
+    }
+  }
+
+  var corners = array<vec2<f32>, 6>(
+    vec2<f32>(qMin.x, qMin.y),
+    vec2<f32>(qMax.x, qMin.y),
+    vec2<f32>(qMin.x, qMax.y),
+    vec2<f32>(qMin.x, qMax.y),
+    vec2<f32>(qMax.x, qMin.y),
+    vec2<f32>(qMax.x, qMax.y),
+  );
+  let ndc = corners[min(vid, 5u)];
+  out.pos = vec4<f32>(ndc, 0.0, 1.0);
+  out.uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
   return out;
 }
 
@@ -112,7 +160,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 
   // 3. Reversed-Z open-sky depth occlusion gate (foreground terrain/structures occlude distant gate).
   let jumpSmooth = bg.gateBitangent.w;
-  if (jumpSmooth < 0.65) {
+  if (!BG_HW_DEPTH && jumpSmooth < 0.65) {
     let dim = textureDimensions(depthTex);
     let px = clamp(vec2<i32>(in.pos.xy), vec2<i32>(0, 0), vec2<i32>(dim) - vec2<i32>(1, 1));
     let sceneDepth = textureLoad(depthTex, px, 0);

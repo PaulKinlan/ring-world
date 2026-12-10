@@ -258,4 +258,107 @@ describe('SkyTrailsPass (Node)', () => {
       else g.GPUBufferUsage = prevBuf;
     }
   });
+
+  it('specializes ST_HW_DEPTH greater-equal ro-depth pipeline and skips bad standalone encoders before writeBuffer', async () => {
+    const g = globalThis as Record<string, unknown>;
+    const prevStage = g.GPUShaderStage;
+    const prevBuf = g.GPUBufferUsage;
+    g.GPUShaderStage = { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 };
+    g.GPUBufferUsage = { UNIFORM: 64, STORAGE: 128, COPY_DST: 8 };
+
+    try {
+      const pipeDescs: GPURenderPipelineDescriptor[] = [];
+      const setPipes: unknown[] = [];
+      let writeCalls = 0;
+      const rpMock = {
+        setViewport: () => {},
+        setScissorRect: () => {},
+        setPipeline: (p: unknown) => setPipes.push(p),
+        setBindGroup: () => {},
+        draw: () => {},
+        end: () => {},
+      };
+      const fakeDevice = {
+        createShaderModule: () => ({}),
+        createBindGroupLayout: () => ({}),
+        createPipelineLayout: () => ({}),
+        createRenderPipelineAsync: async (desc: GPURenderPipelineDescriptor) => {
+          pipeDescs.push(desc);
+          return { label: desc.label };
+        },
+        createBuffer: () => ({ destroy: () => {} }),
+        createBindGroup: () => ({}),
+        queue: {
+          writeBuffer: () => {
+            writeCalls++;
+          },
+        },
+      } as unknown as GPUDevice;
+
+      const pass = new SkyTrailsPass();
+      const ring = debugRing();
+      await pass.init(fakeDevice, ring);
+      expect(pipeDescs.length).toBe(2);
+      expect(pipeDescs[1]?.depthStencil?.depthCompare).toBe('greater-equal');
+      expect(pipeDescs[1]?.depthStencil?.depthWriteEnabled).toBe(false);
+      expect(pipeDescs[1]?.vertex?.constants).toEqual({ ST_HW_DEPTH: 1 });
+      expect(pipeDescs[1]?.fragment?.constants).toEqual({ ST_HW_DEPTH: 1 });
+
+      pass.setNodes([
+        {
+          pos: { ts0: 0, s: 5_000, u: 0, h: 8_000 },
+          tanS: 1,
+          tanU: 0,
+          tanH: 0,
+          lengthM: 8_000,
+          widthM: 60,
+          curveU: 200,
+          intensity: 1,
+          kind: 'cargo',
+        },
+      ]);
+
+      // Invalid standalone encoder skips cleanly before queue.writeBuffer
+      pass.encode({
+        device: fakeDevice,
+        encoder: {} as GPUCommandEncoder,
+        colorView: {} as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        frameUniforms: {} as GPUBuffer,
+        view: { ts0: 0, s: 0, u: 0, h: 40, yaw: 0, pitch: 0.2, fovRad: 1, timeS: 10 } as never,
+        ring,
+        timeS: 10,
+        quality: 'high',
+        width: 1280,
+        height: 720,
+      } as never);
+      expect(pass.lastSkipReason).toBe('uninitialized');
+      expect(writeCalls).toBe(0);
+
+      // Read-only depth shared pass binds the HW-Z ro-depth pipeline
+      pass.encode({
+        device: fakeDevice,
+        encoder: {} as GPUCommandEncoder,
+        colorView: {} as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        frameUniforms: {} as GPUBuffer,
+        view: { ts0: 0, s: 0, u: 0, h: 40, yaw: 0, pitch: 0.2, fovRad: 1, timeS: 10 } as never,
+        ring,
+        timeS: 10,
+        quality: 'high',
+        width: 1280,
+        height: 720,
+        sharedColorPass: { encoder: rpMock, hasDepth: true, hasReadOnlyDepth: true },
+      } as never);
+      expect(pass.lastCoalesced).toBe(true);
+      expect(writeCalls).toBe(2);
+      expect((setPipes[0] as { label?: string })?.label).toBe('sky-trails (ro-depth)');
+      pass.destroy();
+    } finally {
+      if (prevStage === undefined) delete g.GPUShaderStage;
+      else g.GPUShaderStage = prevStage;
+      if (prevBuf === undefined) delete g.GPUBufferUsage;
+      else g.GPUBufferUsage = prevBuf;
+    }
+  });
 });

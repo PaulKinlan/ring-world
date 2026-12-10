@@ -369,4 +369,104 @@ describe('SunPillarsPass (?flags=sun-pillars)', () => {
     expect(pass2.lastDrawCalls).toBe(0);
     expect(pass2.lastSkipReason).toBe('uninitialized');
   });
+
+  it('switches cleanly between SP_HW_DEPTH hw-z (sky-only) and always (subsun) ro-depth pipelines and guards bad standalone encoders', async () => {
+    const pipeDescs: GPURenderPipelineDescriptor[] = [];
+    const setPipes: unknown[] = [];
+    let writeCalls = 0;
+    const sharedEnc = {
+      setViewport: () => {},
+      setScissorRect: () => {},
+      setPipeline: (p: unknown) => setPipes.push(p),
+      setBindGroup: () => {},
+      draw: () => {},
+      end: () => {},
+    } as unknown as GPURenderPassEncoder;
+    const device = {
+      features: new Set<string>(['shader-f16']),
+      createShaderModule: () => ({}),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createRenderPipeline: (d: GPURenderPipelineDescriptor) => ({ label: d.label }),
+      createRenderPipelineAsync: async (d: GPURenderPipelineDescriptor) => {
+        pipeDescs.push(d);
+        return { label: d.label };
+      },
+      createBindGroup: () => ({}),
+      createBuffer: () => ({ destroy: () => {} }),
+      queue: {
+        writeBuffer: () => {
+          writeCalls++;
+        },
+      },
+    } as unknown as GPUDevice;
+
+    const ring = orbitalRing();
+    const pass = new SunPillarsPass();
+    await pass.init(device, ring);
+
+    expect(pipeDescs.length).toBe(3);
+    expect(pipeDescs[1]?.depthStencil?.depthCompare).toBe('always');
+    expect(pipeDescs[2]?.depthStencil?.depthCompare).toBe('greater-equal');
+    expect(pipeDescs[2]?.fragment?.constants).toEqual({ SP_HW_DEPTH: 1 });
+
+    // Invalid standalone encoder skips before queue.writeBuffer
+    pass.setDebugOverride({ sunElevRad: 0.03, aglM: 40 });
+    pass.encode({
+      ring,
+      device,
+      encoder: {} as GPUCommandEncoder,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      width: 1920,
+      height: 1080,
+      timeS: 0,
+      dtS: 1 / 60,
+      quality: 'high',
+      view: defaultView({ h: 40 }),
+    } as never);
+    expect(pass.lastSkipReason).toBe('uninitialized');
+    expect(writeCalls).toBe(0);
+
+    // Ground-level pillar (subsunWeight == 0) uses hw-z Early-Z pipeline
+    pass.encode({
+      ring,
+      device,
+      encoder: {} as GPUCommandEncoder,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      width: 1920,
+      height: 1080,
+      timeS: 0,
+      dtS: 1 / 60,
+      quality: 'high',
+      view: defaultView({ h: 40 }),
+      sharedColorPass: { encoder: sharedEnc, hasDepth: true, hasReadOnlyDepth: true },
+    } as never);
+    expect(pass.lastCoalesced).toBe(true);
+    expect((setPipes[0] as { label?: string })?.label).toBe('sun-pillars (ro-depth hw-z)');
+
+    // Elevated aviation subsun (subsunWeight > 1e-4) switches to always ro-depth so sceneDepth <= 0.02 renders
+    pass.setDebugOverride({ sunElevRad: 0.36, aglM: 600 });
+    pass.encode({
+      ring,
+      device,
+      encoder: {} as GPUCommandEncoder,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      width: 1920,
+      height: 1080,
+      timeS: 0,
+      dtS: 1 / 60,
+      quality: 'high',
+      view: defaultView({ h: 600 }),
+      sharedColorPass: { encoder: sharedEnc, hasDepth: true, hasReadOnlyDepth: true },
+    } as never);
+    expect(pass.lastCoalesced).toBe(true);
+    expect((setPipes[1] as { label?: string })?.label).toBe('sun-pillars (ro-depth)');
+    pass.destroy();
+  });
 });
