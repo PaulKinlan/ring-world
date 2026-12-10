@@ -15,6 +15,12 @@ import {
   type UnifiedQualityTier,
   type UnifiedVoiceTrigger,
 } from './types.ts';
+import {
+  createUnifiedWorkletWasmRuntime,
+  isUnifiedWorkletWasmAvailable,
+  UNIFIED_WORKLET_MAX_WASM_BLOCK,
+  type UnifiedWorkletWasmRuntime,
+} from './wasm/index.ts';
 
 const TWO_PI = Math.PI * 2;
 const MAX_POOL_CAPACITY = UNIFIED_VOICE_BUDGETS.high; // 64
@@ -48,6 +54,7 @@ export interface UnifiedMixerOptions {
   readonly seed?: number;
   readonly tier?: UnifiedQualityTier;
   readonly initialParams?: Readonly<Partial<UnifiedMixerParams>>;
+  readonly forceTs?: boolean;
 }
 
 /**
@@ -112,6 +119,11 @@ export class UnifiedMixerDSP {
   #stolenVoices = 0;
   #peakAbs = 0;
 
+  readonly #forceTs: boolean;
+  readonly #wasm: UnifiedWorkletWasmRuntime | null;
+  #wasmMutated = false;
+  #tsMutated = false;
+
   constructor(opts: UnifiedMixerOptions = {}) {
     const rawSr = opts.sampleRate ?? 48_000;
     this.#sr = Number.isFinite(rawSr) && rawSr >= 8_000 && rawSr <= 192_000 ? rawSr : 48_000;
@@ -141,6 +153,130 @@ export class UnifiedMixerDSP {
     this.#sShelter = this.#params.shelter;
     this.#sSubmerged = this.#params.submerged;
     this.#sDuckScale = 1 - 0.72 * this.#params.duck;
+
+    this.#forceTs = opts.forceTs === true;
+    this.#wasm = this.#forceTs ? null : createUnifiedWorkletWasmRuntime();
+    if (this.#wasm !== null) {
+      this.#pushTsStateToWasm(this.#wasm);
+    }
+  }
+
+  #syncTargetsToWasm(w: UnifiedWorkletWasmRuntime): void {
+    const p = this.#params;
+    const tf = w.targetF64;
+    tf[0] = p.masterGain;
+    tf[1] = p.windStrength;
+    tf[2] = p.windGain;
+    tf[3] = p.ambientGain;
+    tf[4] = p.waterProximity;
+    tf[5] = p.waterFlow;
+    tf[6] = p.waterPan;
+    tf[7] = p.waterGain;
+    tf[8] = this.#targetAirScale();
+    tf[9] = p.shelter;
+    tf[10] = p.submerged;
+    tf[11] = 1 - 0.72 * p.duck;
+    w.ctrlI32[2] = p.mono ? 1 : 0;
+  }
+
+  #pushTsStateToWasm(w: UnifiedWorkletWasmRuntime): void {
+    const sf = w.stateF64;
+    sf[0] = this.#invSr;
+    sf[1] = this.#smoothAlpha;
+    sf[2] = this.#fastReleaseMul;
+    sf[3] = TWO_PI * this.#padRootHz * this.#invSr;
+    sf[4] = TWO_PI * this.#padRootHz * 1.4983 * this.#invSr;
+    sf[5] = TWO_PI * 0.08 * this.#invSr;
+    sf[6] = TWO_PI * 0.14 * this.#invSr;
+
+    sf[7] = this.#sMaster;
+    sf[8] = this.#sWind;
+    sf[9] = this.#sWindGain;
+    sf[10] = this.#sAmbientGain;
+    sf[11] = this.#sWaterProx;
+    sf[12] = this.#sWaterFlow;
+    sf[13] = this.#sWaterPan;
+    sf[14] = this.#sWaterGain;
+    sf[15] = this.#sAirScale;
+    sf[16] = this.#sShelter;
+    sf[17] = this.#sSubmerged;
+    sf[18] = this.#sDuckScale;
+
+    sf[19] = this.#pink0;
+    sf[20] = this.#pink1;
+    sf[21] = this.#pink2;
+    sf[22] = this.#windLpL;
+    sf[23] = this.#windLpR;
+    sf[24] = this.#waterLp;
+    sf[25] = this.#waterBp;
+    sf[26] = this.#gustPhase;
+    sf[27] = this.#padPhaseA;
+    sf[28] = this.#padPhaseB;
+    sf[29] = this.#padBreath;
+    sf[30] = this.#peakAbs;
+
+    w.ctrlU32[0] = this.#rng;
+    w.ctrlI32[1] = this.#activeCount;
+
+    w.vActive.set(this.#vActive);
+    w.vKind.set(this.#vKind);
+    w.vReleasing.set(this.#vReleasing);
+    w.vPhase.set(this.#vPhase);
+    w.vPhase2.set(this.#vPhase2);
+    w.vFreq.set(this.#vFreq);
+    w.vEnv.set(this.#vEnv);
+    w.vDecayMul.set(this.#vDecayMul);
+    w.vGainL.set(this.#vGainL);
+    w.vGainR.set(this.#vGainR);
+    w.vPriority.set(this.#vPriority);
+    w.vAge.set(this.#vAge);
+
+    this.#syncTargetsToWasm(w);
+  }
+
+  #pullWasmStateToTs(w: UnifiedWorkletWasmRuntime): void {
+    const sf = w.stateF64;
+    this.#sMaster = sf[7] ?? 0;
+    this.#sWind = sf[8] ?? 0;
+    this.#sWindGain = sf[9] ?? 0;
+    this.#sAmbientGain = sf[10] ?? 0;
+    this.#sWaterProx = sf[11] ?? 0;
+    this.#sWaterFlow = sf[12] ?? 0;
+    this.#sWaterPan = sf[13] ?? 0;
+    this.#sWaterGain = sf[14] ?? 0;
+    this.#sAirScale = sf[15] ?? 0;
+    this.#sShelter = sf[16] ?? 0;
+    this.#sSubmerged = sf[17] ?? 0;
+    this.#sDuckScale = sf[18] ?? 1;
+
+    this.#pink0 = sf[19] ?? 0;
+    this.#pink1 = sf[20] ?? 0;
+    this.#pink2 = sf[21] ?? 0;
+    this.#windLpL = sf[22] ?? 0;
+    this.#windLpR = sf[23] ?? 0;
+    this.#waterLp = sf[24] ?? 0;
+    this.#waterBp = sf[25] ?? 0;
+    this.#gustPhase = sf[26] ?? 0;
+    this.#padPhaseA = sf[27] ?? 0;
+    this.#padPhaseB = sf[28] ?? 0;
+    this.#padBreath = sf[29] ?? 0;
+    this.#peakAbs = sf[30] ?? 0;
+
+    this.#rng = w.ctrlU32[0] ?? 1;
+    this.#activeCount = w.ctrlI32[1] ?? 0;
+
+    this.#vActive.set(w.vActive);
+    this.#vKind.set(w.vKind);
+    this.#vReleasing.set(w.vReleasing);
+    this.#vPhase.set(w.vPhase);
+    this.#vPhase2.set(w.vPhase2);
+    this.#vFreq.set(w.vFreq);
+    this.#vEnv.set(w.vEnv);
+    this.#vDecayMul.set(w.vDecayMul);
+    this.#vGainL.set(w.vGainL);
+    this.#vGainR.set(w.vGainR);
+    this.#vPriority.set(w.vPriority);
+    this.#vAge.set(w.vAge);
   }
 
   get tier(): UnifiedQualityTier {
@@ -160,6 +296,9 @@ export class UnifiedMixerDSP {
   }
 
   get peakAbs(): number {
+    if (this.#wasm !== null && this.#wasmMutated) {
+      return this.#wasm.stateF64[30] ?? 0;
+    }
     return this.#peakAbs;
   }
 
@@ -169,6 +308,9 @@ export class UnifiedMixerDSP {
 
   setParams(patch: Readonly<Partial<UnifiedMixerParams>> | null | undefined): void {
     this.#params = sanitizeUnifiedMixerParams(patch, this.#params);
+    if (this.#wasm !== null) {
+      this.#syncTargetsToWasm(this.#wasm);
+    }
   }
 
   /** Switches voice budget between `low` (32) and `high` (64), smoothly releasing excess slots. */
@@ -176,11 +318,34 @@ export class UnifiedMixerDSP {
     if (!isUnifiedQualityTier(tier) || tier === this.#tier) return;
     this.#tier = tier;
     this.#maxVoices = UNIFIED_VOICE_BUDGETS[tier];
+
+    const w = !this.#forceTs && isUnifiedWorkletWasmAvailable() ? this.#wasm : null;
+    if (w !== null) {
+      if (this.#tsMutated) {
+        this.#pushTsStateToWasm(w);
+        this.#tsMutated = false;
+      }
+      const vActive = w.vActive;
+      const vReleasing = w.vReleasing;
+      for (let i = this.#maxVoices; i < MAX_POOL_CAPACITY; i++) {
+        if (vActive[i]) {
+          vReleasing[i] = 1;
+        }
+      }
+      this.#wasmMutated = true;
+      return;
+    }
+
+    if (this.#wasm !== null && this.#wasmMutated) {
+      this.#pullWasmStateToTs(this.#wasm);
+      this.#wasmMutated = false;
+    }
     for (let i = this.#maxVoices; i < MAX_POOL_CAPACITY; i++) {
       if (this.#vActive[i]) {
         this.#vReleasing[i] = 1;
       }
     }
+    this.#tsMutated = true;
   }
 
   /** Resets all filter states, voices, and peak telemetry cleanly. */
@@ -196,6 +361,23 @@ export class UnifiedMixerDSP {
     this.#vReleasing.fill(0);
     this.#activeCount = 0;
     this.#peakAbs = 0;
+
+    if (this.#wasm !== null) {
+      const sf = this.#wasm.stateF64;
+      sf[19] = 0;
+      sf[20] = 0;
+      sf[21] = 0;
+      sf[22] = 0;
+      sf[23] = 0;
+      sf[24] = 0;
+      sf[25] = 0;
+      sf[30] = 0;
+      this.#wasm.vActive.fill(0);
+      this.#wasm.vReleasing.fill(0);
+      this.#wasm.ctrlI32[1] = 0;
+    }
+    this.#wasmMutated = false;
+    this.#tsMutated = false;
   }
 
   /**
@@ -206,12 +388,36 @@ export class UnifiedMixerDSP {
     const t = sanitizeUnifiedVoiceTriggerInto(raw, this.#scratchTrigger);
     if (t.gain <= 1e-4) return -1;
 
+    const w = !this.#forceTs && isUnifiedWorkletWasmAvailable() ? this.#wasm : null;
+    if (w !== null) {
+      if (this.#tsMutated) {
+        this.#pushTsStateToWasm(w);
+        this.#tsMutated = false;
+      }
+    } else if (this.#wasm !== null && this.#wasmMutated) {
+      this.#pullWasmStateToTs(this.#wasm);
+      this.#wasmMutated = false;
+    }
+
+    const vActive = w ? w.vActive : this.#vActive;
+    const vKind = w ? w.vKind : this.#vKind;
+    const vPhase = w ? w.vPhase : this.#vPhase;
+    const vPhase2 = w ? w.vPhase2 : this.#vPhase2;
+    const vFreq = w ? w.vFreq : this.#vFreq;
+    const vEnv = w ? w.vEnv : this.#vEnv;
+    const vDecayMul = w ? w.vDecayMul : this.#vDecayMul;
+    const vGainL = w ? w.vGainL : this.#vGainL;
+    const vGainR = w ? w.vGainR : this.#vGainR;
+    const vPriority = w ? w.vPriority : this.#vPriority;
+    const vAge = w ? w.vAge : this.#vAge;
+    const vReleasing = w ? w.vReleasing : this.#vReleasing;
+
     const cap = this.#maxVoices;
     let slot = -1;
 
     // Pass 1: find first free slot in [0, cap).
     for (let i = 0; i < cap; i++) {
-      if (this.#vActive[i] === 0) {
+      if (vActive[i] === 0) {
         slot = i;
         break;
       }
@@ -225,13 +431,12 @@ export class UnifiedMixerDSP {
       let bestScore = Number.POSITIVE_INFINITY;
       let bestAge = -1;
       for (let i = 0; i < cap; i++) {
-        const prio = this.#vPriority[i] ?? 0;
+        const prio = vPriority[i] ?? 0;
         if (prio > t.priority) continue;
-        const energy =
-          (this.#vEnv[i] ?? 0) * (Math.abs(this.#vGainL[i] ?? 0) + Math.abs(this.#vGainR[i] ?? 0));
+        const energy = (vEnv[i] ?? 0) * (Math.abs(vGainL[i] ?? 0) + Math.abs(vGainR[i] ?? 0));
         // Priority dominates energy (weight 100 vs energy in [0, 2]).
         const score = prio * 100 + energy;
-        const age = this.#vAge[i] ?? 0;
+        const age = vAge[i] ?? 0;
         if (score < bestScore - 1e-9 || (Math.abs(score - bestScore) <= 1e-9 && age > bestAge)) {
           bestScore = score;
           bestAge = age;
@@ -246,18 +451,25 @@ export class UnifiedMixerDSP {
     }
 
     const angle = (t.pan + 1) * (Math.PI * 0.25);
-    this.#vActive[slot] = 1;
-    this.#vReleasing[slot] = 0;
-    this.#vKind[slot] = cueVoiceKindToCode(t.kind);
-    this.#vPhase[slot] = 0;
-    this.#vPhase2[slot] = 0;
-    this.#vFreq[slot] = t.freqHz;
-    this.#vEnv[slot] = 1.0;
-    this.#vDecayMul[slot] = Math.exp(-4.6 / (t.decayS * this.#sr));
-    this.#vGainL[slot] = t.gain * Math.cos(angle);
-    this.#vGainR[slot] = t.gain * Math.sin(angle);
-    this.#vPriority[slot] = t.priority;
-    this.#vAge[slot] = 0;
+    vActive[slot] = 1;
+    vReleasing[slot] = 0;
+    vKind[slot] = cueVoiceKindToCode(t.kind);
+    vPhase[slot] = 0;
+    vPhase2[slot] = 0;
+    vFreq[slot] = t.freqHz;
+    vEnv[slot] = 1.0;
+    vDecayMul[slot] = Math.exp(-4.6 / (t.decayS * this.#sr));
+    vGainL[slot] = t.gain * Math.cos(angle);
+    vGainR[slot] = t.gain * Math.sin(angle);
+    vPriority[slot] = t.priority;
+    vAge[slot] = 0;
+
+    if (w !== null) {
+      w.ctrlI32[1] = this.#activeCount;
+      this.#wasmMutated = true;
+    } else {
+      this.#tsMutated = true;
+    }
     return slot;
   }
 
@@ -265,6 +477,39 @@ export class UnifiedMixerDSP {
   processBlock(outL: Float32Array, outR: Float32Array, frames = outL.length): void {
     const n = Math.min(frames, outL.length, outR.length);
     if (n <= 0) return;
+
+    const w =
+      !this.#forceTs && isUnifiedWorkletWasmAvailable() && n <= UNIFIED_WORKLET_MAX_WASM_BLOCK
+        ? this.#wasm
+        : null;
+    if (w !== null) {
+      if (this.#tsMutated) {
+        this.#pushTsStateToWasm(w);
+        this.#tsMutated = false;
+      }
+      w.ctrlI32[1] = this.#activeCount;
+      w.ctrlI32[2] = this.#params.mono ? 1 : 0;
+      this.#activeCount = w.exports.processBlock(n);
+      if (n === 128 && outL.length === 128 && outR.length === 128) {
+        outL.set(w.outL128);
+        outR.set(w.outR128);
+      } else {
+        const wL = w.outL;
+        const wR = w.outR;
+        for (let i = 0; i < n; i++) {
+          outL[i] = wL[i] ?? 0;
+          outR[i] = wR[i] ?? 0;
+        }
+      }
+      this.#wasmMutated = true;
+      return;
+    }
+
+    if (this.#wasm !== null && this.#wasmMutated) {
+      this.#pullWasmStateToTs(this.#wasm);
+      this.#wasmMutated = false;
+    }
+    this.#tsMutated = true;
 
     const alpha = this.#smoothAlpha;
     const invSr = this.#invSr;
