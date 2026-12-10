@@ -1,6 +1,12 @@
 // Public exports for packages/worldgen/src/features (#1495, #2049).
 export {
+  FEATURE_ONEILL_SEAM_MARGIN_PHASE,
   featuresNear,
+  type GeneratorFeatureProfile,
+  getGeneratorFeatureProfile,
+  isFeatureInOneillOptionBWindow,
+  listGeneratorFeatureProfiles,
+  resolveFeatureOptionBBandPairs,
   type SectorBounds,
   sectorBoundsFor,
   sectorFeatures,

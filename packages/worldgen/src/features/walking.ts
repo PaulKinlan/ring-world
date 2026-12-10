@@ -13,6 +13,7 @@ import { clamp } from '@arcward/detmath';
 import { sectorSizeM } from '@arcward/ringspec';
 import { deriveSeed, hash2, seed32 } from '@arcward/rng';
 import type { RingContext } from '../context/ring-context.ts';
+import { resolveNonDefaultGenerator } from '../generators/dispatch.ts';
 import { groundAndWaterAt } from '../terrain/layers.ts';
 import { createCarveSet, emptyWaterInfo, gatherRegion } from '../water/carve/valley.ts';
 import {
@@ -36,6 +37,10 @@ import {
   WALK_ROW_STRIDE,
   type WaterfallCandidate,
 } from './probe.ts';
+import {
+  isFeatureSpanEntirelyInOptionBWindow,
+  resolveFeatureOptionBBandPairs,
+} from './profiles.ts';
 import { sectorBoundsFor, sectorFeatures } from './sector.ts';
 
 const WALK_SCORE_FLOOR = 0.08;
@@ -144,7 +149,10 @@ function pickCellCandidate(
 
   // Quick check if primary point sits over deep abyss far from shore/rim.
   const n0 = makeNormPos(ctx, s0, u0, 0);
-  const hCenter = groundAndWaterAt(ctx, n0.ts0, n0.s, n0.u, walkWaterScratch);
+  const customGen = resolveNonDefaultGenerator(ctx.spec);
+  const hCenter = customGen
+    ? customGen.heightAt(ctx, n0.ts0, n0.s, n0.u)
+    : groundAndWaterAt(ctx, n0.ts0, n0.s, n0.u, walkWaterScratch);
   if (hCenter <= DEEP_SEA_SKIP_M && Math.abs(u0) < ctx.halfWidthM * 0.85) {
     return null;
   }
@@ -192,21 +200,30 @@ function getWalkCellFeature(
   const sEnd = sStart + WALK_CELL_M;
   const C = ctx.spec.circumferenceM;
 
+  const optionBBands = resolveFeatureOptionBBandPairs(ctx.spec);
+  if (optionBBands > 0 && isFeatureSpanEntirelyInOptionBWindow(sStart, sEnd, C, optionBBands)) {
+    storeWalkCell(cache, key, null);
+    return null;
+  }
+
   // Check O(1) CSR water-carve buckets for any steep wet waterfall reach centered in this 256 m cell.
-  gatherRegion(ctx, sStart + WALK_CELL_M * 0.5, WALK_CELL_M * 0.5, uLo, uHi, walkCarveSet);
+  const customGen = resolveNonDefaultGenerator(ctx.spec);
   let wfCand: WaterfallCandidate | null = null;
   let wfMetric = -1;
   let hasInlandWater = false;
-  for (let pIdx = 0; pIdx < walkCarveSet.provinces.length; pIdx++) {
-    const p = walkCarveSet.provinces[pIdx];
-    if (!p) continue;
-    if (p.count > 0 || p.lakeLevel.length > 0) hasInlandWater = true;
-    const hit = findCellWaterfall(p, C, sStart, sEnd, cellUMin, cellUMax);
-    if (hit) {
-      const m = hit.dropM * (1 + hit.dischargeM3s * 0.05);
-      if (m > wfMetric) {
-        wfMetric = m;
-        wfCand = hit;
+  if (customGen === null) {
+    gatherRegion(ctx, sStart + WALK_CELL_M * 0.5, WALK_CELL_M * 0.5, uLo, uHi, walkCarveSet);
+    for (let pIdx = 0; pIdx < walkCarveSet.provinces.length; pIdx++) {
+      const p = walkCarveSet.provinces[pIdx];
+      if (!p) continue;
+      if (p.count > 0 || p.lakeLevel.length > 0) hasInlandWater = true;
+      const hit = findCellWaterfall(p, C, sStart, sEnd, cellUMin, cellUMax);
+      if (hit) {
+        const m = hit.dropM * (1 + hit.dischargeM3s * 0.05);
+        if (m > wfMetric) {
+          wfMetric = m;
+          wfCand = hit;
+        }
       }
     }
   }
@@ -304,7 +321,7 @@ function getWalkCellFeature(
       seaWetCount,
       ctx.waterLevelM,
     );
-  } else if (hasInlandWater) {
+  } else if (hasInlandWater || (customGen !== null && probe.pos.h <= ctx.waterLevelM + 35)) {
     const adjWaterM = probeAdjacentWaterM(ctx, ps, pu, 28);
     if (Number.isFinite(adjWaterM) && probe.pos.h - adjWaterM <= 30) {
       finalKind = 'shore';
