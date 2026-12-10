@@ -27,6 +27,7 @@ import {
   createCanyonShimmerScratch,
   isCanyonShimmerInOneillWindow,
   packCanyonShimmerInto,
+  wrapCanyonShimmerAbsS,
 } from './placement.ts';
 
 function makeRing(generator: string, overrides: Partial<RingSpec> = {}): RingSpec {
@@ -72,7 +73,7 @@ const badlandsSampler: CanyonShimmerHeightSampler = (_ring, ts0, sOffsetM, uM) =
 
 const floodedBasinSampler: CanyonShimmerHeightSampler = () => -10;
 
-function createFakeGpu() {
+function createFakeGpu(opts: { failF16Compile?: boolean } = {}) {
   const writes: Array<{ size: number; data: Float32Array }> = [];
   const draws: Array<{ vertices: number; instances: number; coalesced: boolean }> = [];
   const viewports: Array<{ w: number; h: number }> = [];
@@ -80,7 +81,12 @@ function createFakeGpu() {
 
   const device = {
     features: { has: (feat: string) => feat === 'shader-f16' },
-    createShaderModule: () => ({}),
+    createShaderModule: (desc: { code?: string }) => {
+      if (opts.failF16Compile && desc.code?.includes('enable f16;')) {
+        throw new Error('simulated f16 compile failure');
+      }
+      return {};
+    },
     createBindGroupLayout: () => ({}),
     createPipelineLayout: () => ({}),
     createRenderPipelineAsync: async () => ({}),
@@ -108,17 +114,18 @@ function createFakeGpu() {
   const makeCtx = (
     ring: RingSpec,
     view: CanyonShimmerViewInput,
-    opts: {
+    ctxOpts: {
       width?: number;
       height?: number;
       internalWidth?: number;
       internalHeight?: number;
       quality?: 'low' | 'high';
       shared?: 'none' | 'depth' | 'readonly-depth' | 'depthless';
+      omitStandaloneTargets?: boolean;
       timeS?: number;
     } = {},
   ): FrameContext => {
-    const sharedMode = opts.shared ?? 'none';
+    const sharedMode = ctxOpts.shared ?? 'none';
     const sharedEnc = {
       setViewport: (_x: number, _y: number, w: number, h: number) => {
         viewports.push({ w, h });
@@ -142,28 +149,34 @@ function createFakeGpu() {
 
     return {
       ring,
-      view: { ...view, timeS: opts.timeS ?? 12 },
-      timeS: opts.timeS ?? 12,
-      width: opts.width ?? 1280,
-      height: opts.height ?? 720,
-      quality: opts.quality ?? 'high',
-      colorView: {} as GPUTextureView,
-      depthView: {} as GPUTextureView,
+      view: { ...view, timeS: ctxOpts.timeS ?? 12 },
+      timeS: ctxOpts.timeS ?? 12,
+      width: ctxOpts.width ?? 1280,
+      height: ctxOpts.height ?? 720,
+      quality: ctxOpts.quality ?? 'high',
+      colorView: ctxOpts.omitStandaloneTargets ? undefined : ({} as GPUTextureView),
+      depthView: ctxOpts.omitStandaloneTargets ? undefined : ({} as GPUTextureView),
       frameUniforms: {} as GPUBuffer,
-      encoder: {
-        beginRenderPass: () => ({
-          setPipeline: () => {},
-          setBindGroup: () => {},
-          draw: (vertices: number, instances = 1) => {
-            draws.push({ vertices, instances, coalesced: false });
-          },
-          end: () => {},
-        }),
-      } as unknown as GPUCommandEncoder,
+      encoder: ctxOpts.omitStandaloneTargets
+        ? undefined
+        : ({
+            beginRenderPass: () => ({
+              setViewport: (_x: number, _y: number, w: number, h: number) => {
+                viewports.push({ w, h });
+              },
+              setScissorRect: () => {},
+              setPipeline: () => {},
+              setBindGroup: () => {},
+              draw: (vertices: number, instances = 1) => {
+                draws.push({ vertices, instances, coalesced: false });
+              },
+              end: () => {},
+            }),
+          } as unknown as GPUCommandEncoder),
       sharedColorPass,
       targets:
-        opts.internalWidth !== undefined && opts.internalHeight !== undefined
-          ? { internalWidth: opts.internalWidth, internalHeight: opts.internalHeight }
+        ctxOpts.internalWidth !== undefined && ctxOpts.internalHeight !== undefined
+          ? { internalWidth: ctxOpts.internalWidth, internalHeight: ctxOpts.internalHeight }
           : undefined,
     } as unknown as HifiFrameContext;
   };
@@ -198,8 +211,11 @@ describe('canyon-shimmer pass & placement', () => {
     expect(f32).not.toContain('enable f16;');
     expect(buildCanyonShimmerShaderWgsl(true)).toBe(f16);
     expect(f32).toContain('cylinderCamRelPos(');
+    expect(f32).toContain('fn clampCanyonShimmerHdr(');
     expect(f32).not.toMatch(/\bpow\s*\(/);
     expect(f32).not.toMatch(/\b(dpdx|dpdy|fwidth)\s*\(/);
+    expect(f32).not.toMatch(/\bdiscard\s*;/);
+    expect(f32).not.toMatch(/\b([A-Za-z_]\w*)\s*==\s*\1\b/);
   });
 
   it('classifies arid vs non-arid generators and strictly excludes O’Neill Option B glass window strips (even 6 & odd 3 bands)', () => {
@@ -222,6 +238,21 @@ describe('canyon-shimmer pass & placement', () => {
     ]) {
       expect(classifyCanyonShimmerBiome(makeRing(gen))).toBe('non-arid');
     }
+
+    expect(classifyCanyonShimmerBiome(makeRing(' Badlands-Hoodoos-V1 '))).toBe('arid-rich');
+    const wrappedHuge = wrapCanyonShimmerAbsS(
+      { ts0: 1e305, s: 123.5 },
+      makeRing('badlands-hoodoos-v1').circumferenceM,
+    );
+    expect(Number.isFinite(wrappedHuge)).toBe(true);
+    expect(wrappedHuge).toBeGreaterThanOrEqual(0);
+    expect(wrappedHuge).toBeLessThan(makeRing('badlands-hoodoos-v1').circumferenceM);
+    expect(
+      Object.is(
+        wrapCanyonShimmerAbsS({ ts0: 0, s: -0 }, makeRing('badlands-hoodoos-v1').circumferenceM),
+        0,
+      ),
+    ).toBe(true);
 
     for (const bands of [6, 3]) {
       const cyl = makeOneillRing(bands);
@@ -343,6 +374,8 @@ describe('canyon-shimmer pass & placement', () => {
     expect(pass.lastVeilCount).toBeLessThanOrEqual(CANYON_SHIMMER_MAX_HIGH);
     expect(gpu.viewports[0]).toEqual({ w: 960, h: 540 });
 
+    // 2nd steady-state reducedMotion frame reuses warm cache AND uploads 0 GPU bytes (bit-exact dedup)!
+    const writesAfterFirst = gpu.writes.length;
     pass.encode(
       gpu.makeCtx(ring, view, {
         width: 1920,
@@ -351,22 +384,41 @@ describe('canyon-shimmer pass & placement', () => {
         internalHeight: 540,
         quality: 'high',
         shared: 'readonly-depth',
+        omitStandaloneTargets: true,
         timeS: 510,
       }),
     );
     expect(pass.lastCacheHit).toBe(true);
     expect(pass.lastProbes).toBe(0);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastCoalesced).toBe(true);
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(gpu.writes.length).toBe(writesAfterFirst);
+
     const u0 = gpu.writes[0];
-    const u1 = gpu.writes[2];
     expect(u0).toBeDefined();
-    expect(u1).toBeDefined();
-    if (!u0 || !u1) return;
-    expect(new Uint8Array(u0.data.buffer)).toEqual(new Uint8Array(u1.data.buffer));
+    if (!u0) return;
     expect(u0.data[2]).toBe(0);
     expect(u0.data[3]).toBe(0);
     expect(u0.data[5]).toBeCloseTo(CANYON_SHIMMER_MAX_HDR_CAP, 5);
 
+    // Missing standalone targets skips cleanly BEFORE writeBuffer.
+    const writesBeforeMissing = gpu.writes.length;
     pass.setReducedMotion(false);
+    pass.encode(
+      gpu.makeCtx(ring, view, {
+        width: 1280,
+        height: 720,
+        quality: 'low',
+        shared: 'none',
+        omitStandaloneTargets: true,
+        timeS: 30,
+      }),
+    );
+    expect(pass.lastSkipReason).toBe('uninitialized');
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(gpu.writes.length).toBe(writesBeforeMissing);
+
     pass.encode(
       gpu.makeCtx(ring, view, {
         width: 1280,
@@ -380,7 +432,15 @@ describe('canyon-shimmer pass & placement', () => {
     expect(pass.lastCoalesced).toBe(false);
     expect(pass.lastVeilCount).toBeLessThanOrEqual(CANYON_SHIMMER_MAX_LOW);
 
+    // shader-f16 -> f32 compile fallback degrades cleanly.
+    const fallbackGpu = createFakeGpu({ failF16Compile: true });
+    const fallbackPass = createCanyonShimmerPass({ heightSampler: badlandsSampler });
+    await fallbackPass.init(fallbackGpu.device, ring);
+    expect(fallbackPass.usingF16).toBe(false);
+    fallbackPass.destroy();
+
     pass.destroy();
+    expect(pass.lastUploadedBytes).toBe(0);
   });
 
   it('meets warm CPU veil packing budget (< 0.05 ms target, 0.5 ms Rule-9 10x cap)', async () => {

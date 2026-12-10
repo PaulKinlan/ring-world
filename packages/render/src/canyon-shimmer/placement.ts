@@ -7,14 +7,7 @@
 // (`AGL > 260 m` steady frames take 0 probes), strict pre-probe O'Neill Option B glass
 // window-strip exclusion (even `6` & odd `3` bands, 1.5% + halfWidthM margin), WCAG-calm
 // 0.28 HDR cap, and exact 0-byte `reducedMotion` freeze.
-import {
-  absS,
-  floorMod,
-  PASS_ORDER,
-  type RingPos,
-  type RingSpec,
-  TILE_BASE_M,
-} from '@arcward/core';
+import { floorMod, PASS_ORDER, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
 import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightAt } from '../terrain/synthetic.ts';
@@ -24,6 +17,29 @@ import {
   type CanyonShimmerWasmKernel,
   getCanyonShimmerWasmKernel,
 } from './wasm/index.ts';
+
+/**
+ * Overflow-safe wrapped along-ring coordinate in `[0, circM)` for `CanyonShimmerPass`.
+ * Uses the exact `ts0 * TILE_BASE_M + s` fast path when finite and falls back to modular
+ * `TILE_BASE_M` reduction so extreme tile indices (`ts0 = 1e305`) stay finite without NaN/Inf.
+ */
+export function wrapCanyonShimmerAbsS(pos: Pick<RingPos, 'ts0' | 's'>, circM: number): number {
+  if (!Number.isFinite(circM) || circM <= 0) return 0;
+  const ts0 = Number.isFinite(pos.ts0) ? pos.ts0 : 0;
+  const s = Number.isFinite(pos.s) ? pos.s : 0;
+  const raw = ts0 * TILE_BASE_M + s;
+  if (Number.isFinite(raw)) {
+    const wrapped = floorMod(raw, circM);
+    return wrapped === 0 ? 0 : wrapped;
+  }
+  const tilesPerCirc = circM / TILE_BASE_M;
+  const tilePart =
+    Number.isFinite(tilesPerCirc) && tilesPerCirc > 0
+      ? floorMod(ts0, tilesPerCirc) * TILE_BASE_M
+      : floorMod(ts0, circM) * floorMod(TILE_BASE_M, circM);
+  const wrapped = floorMod(tilePart + floorMod(s, circM), circM);
+  return wrapped === 0 ? 0 : wrapped;
+}
 
 /** Feature flag enabling badlands & desert thermal heat-haze shimmer (`?flags=canyon-shimmer`). */
 export const CANYON_SHIMMER_FLAG = 'canyon-shimmer';
@@ -255,7 +271,10 @@ function isWreckedRing(ring: Readonly<RingSpec>): boolean {
     readonly condition?: unknown;
     readonly wrecked?: unknown;
   };
-  return rec.condition === 'wrecked' || rec.wrecked === true;
+  return (
+    (typeof rec.condition === 'string' && rec.condition.trim().toLowerCase() === 'wrecked') ||
+    rec.wrecked === true
+  );
 }
 
 export function resolveCanyonShimmerGeneratorId(ring: Readonly<RingSpec>): string {
@@ -263,11 +282,13 @@ export function resolveCanyonShimmerGeneratorId(ring: Readonly<RingSpec>): strin
     readonly generator?: unknown;
     readonly terrain?: { readonly generator?: unknown };
   };
-  if (typeof rec.generator === 'string' && rec.generator.length > 0) {
-    return rec.generator;
+  if (typeof rec.generator === 'string') {
+    const trimmed = rec.generator.trim().toLowerCase();
+    if (trimmed.length > 0) return trimmed;
   }
-  if (typeof rec.terrain?.generator === 'string' && rec.terrain.generator.length > 0) {
-    return rec.terrain.generator;
+  if (typeof rec.terrain?.generator === 'string') {
+    const trimmed = rec.terrain.generator.trim().toLowerCase();
+    if (trimmed.length > 0) return trimmed;
   }
   return 'ring-v1';
 }
@@ -538,7 +559,7 @@ function packCanyonShimmerIntoImpl(
   }
 
   const safeTime = Number.isFinite(timeS) ? timeS : 0;
-  const camS = floorMod(absS(view), ring.circumferenceM);
+  const camS = wrapCanyonShimmerAbsS(view, ring.circumferenceM);
 
   // Midday / afternoon solar heating gate: strictly skip below 0.22 rad (~12.6 deg).
   let sunElevRad = 0.55;
@@ -800,7 +821,8 @@ function packCanyonShimmerIntoImpl(
   // Left-handed Arcward camera horizontal right vector: (-sin(yaw), cos(yaw), 0).
   const camRightX = -Math.sin(view.yaw);
   const camRightY = Math.cos(view.yaw);
-  const animTimeS = reducedMotion ? 0 : floorMod(safeTime, 3600);
+  const animTimeRaw = reducedMotion ? 0 : floorMod(safeTime, 3600);
+  const animTimeS = animTimeRaw === 0 ? 0 : animTimeRaw;
   const motionScale = reducedMotion ? 0 : 1;
 
   // Slightly cooler salt-gold tint on salt-flats-v1 vs deep red-rock ochre on badlands/mesas/canyons.
