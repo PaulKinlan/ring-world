@@ -283,8 +283,8 @@ export function marchRow(
   out: Float64Array,
   qIn?: Float64Array,
 ): void {
-  if (!heights || !out) {
-    throw new RangeError('climate: heights and out buffers are required');
+  if (!(heights instanceof Float32Array) || !(out instanceof Float64Array)) {
+    throw new RangeError('climate: heights (Float32Array) and out (Float64Array) are required');
   }
   if (heights.length === 0) return;
   if (!Number.isFinite(waterM)) {
@@ -295,10 +295,8 @@ export function marchRow(
       `climate: out.length (${out.length}) < heights.length (${heights.length})`,
     );
   }
-  if (qIn && qIn.length < heights.length) {
-    throw new RangeError(
-      `climate: qIn.length (${qIn.length}) < heights.length (${heights.length})`,
-    );
+  if (qIn !== undefined && (!(qIn instanceof Float64Array) || qIn.length < heights.length)) {
+    throw new RangeError(`climate: qIn must be a Float64Array with length >= ${heights.length}`);
   }
   const k = stepK(cellM, rainoutM, rechargeM);
   marchRowAt(heights, windSign, waterM, k, out, qIn, 0, heights.length);
@@ -352,8 +350,8 @@ export function marchAcross(
   rechargeM: number,
   out: Float64Array,
 ): void {
-  if (!heights || !out) {
-    throw new RangeError('climate: heights and out buffers are required');
+  if (!(heights instanceof Float32Array) || !(out instanceof Float64Array)) {
+    throw new RangeError('climate: heights (Float32Array) and out (Float64Array) are required');
   }
   const nu = heights.length;
   if (nu === 0) return;
@@ -385,7 +383,14 @@ function blurRowsOnce(src: Float32Array, dst: Float32Array, ns: number, nu: numb
 
 /** Build (or fetch) the climate grid for a ring. Deterministic; about 2 to 20 ms once. */
 export function ringClimate(ctx: RingContext): RingClimate {
-  if (!ctx || typeof ctx !== 'object' || !ctx.spec || typeof ctx.spec !== 'object') {
+  if (
+    !ctx ||
+    typeof ctx !== 'object' ||
+    Array.isArray(ctx) ||
+    !ctx.spec ||
+    typeof ctx.spec !== 'object' ||
+    Array.isArray(ctx.spec)
+  ) {
     throw new RangeError('ringClimate: ctx and ctx.spec are required');
   }
   const hit = climates.get(ctx);
@@ -609,10 +614,17 @@ export function climateInto(
   out: ClimateSample,
   groundM?: number,
 ): ClimateSample {
-  if (!ctx || typeof ctx !== 'object' || !ctx.spec || typeof ctx.spec !== 'object') {
+  if (
+    !ctx ||
+    typeof ctx !== 'object' ||
+    Array.isArray(ctx) ||
+    !ctx.spec ||
+    typeof ctx.spec !== 'object' ||
+    Array.isArray(ctx.spec)
+  ) {
     throw new RangeError('climateInto: ctx and ctx.spec are required');
   }
-  if (!out || typeof out !== 'object') {
+  if (!out || typeof out !== 'object' || Array.isArray(out)) {
     throw new RangeError('climateInto: out sample object is required');
   }
   if (!Number.isFinite(sNorm) || !Number.isFinite(uNorm)) {
