@@ -16,14 +16,25 @@ import {
   type EcologyGrid,
   evalSeasonForcing,
   generateTreeOfLife,
+  type MigrationCorridor,
   ringContext,
   type SeasonCycle,
+  type SeasonQuarter,
   sampleEcologyInto,
   setCellDamage,
   stepEcologyCols,
 } from '@arcward/worldgen';
 import type { App, AppRingUpdate } from '../app.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
+import {
+  computeWebMigrationCorridors,
+  createEcologyMigrationFlow,
+  createWebEcologyMigrationSummary,
+  type EcologyMigrationBearing,
+  formatMigrationHudText,
+  resetWebEcologyMigrationSummary,
+  sampleWebEcologyMigrationInto,
+} from './migration-bridge.ts';
 import { createEcologyRenderSender, type EcologyRenderSender } from './render-bridge.ts';
 
 /** CustomEvent name dispatched whenever the local ecology readout updates. */
@@ -58,6 +69,16 @@ export interface EcologyHudSnapshot {
   readonly cellCol: number;
   readonly cellRow: number;
   readonly visible: boolean;
+  readonly onOptionBGlass?: boolean;
+  readonly seasonQuarter?: SeasonQuarter;
+  readonly migrationHeadingRad?: number;
+  readonly migrationHeadingLabel?: EcologyMigrationBearing;
+  readonly migrationDirS?: number;
+  readonly migrationDirU?: number;
+  readonly migrationIntensity?: number;
+  readonly migrationForageIndex?: number;
+  readonly migrationSpeciesId?: string | null;
+  readonly activeCorridorCount?: number;
 }
 
 export interface EcologyHudController {
@@ -66,6 +87,7 @@ export interface EcologyHudController {
   toggleVisible(): void;
   sampleNow(): EcologyHudSnapshot | null;
   applyLocalDamage(damageQ16: number): boolean;
+  listMigrationCorridors(maxCorridors?: number): readonly MigrationCorridor[];
   stop(): void;
 }
 
@@ -181,6 +203,11 @@ function ensureStyle(doc: Document): HTMLStyleElement | null {
     '}',
     '.aw-eco-btn:hover, .aw-ui button.aw-eco-btn:hover:not(:disabled) { border-color: #34d399; }',
     '.aw-eco-btn:focus-visible, .aw-ui button.aw-eco-btn:focus-visible { outline: 2px solid #34d399; outline-offset: 2px; }',
+    '@media (forced-colors: active) {',
+    '  .aw-eco-btn, .aw-ui button.aw-eco-btn { background: ButtonFace; color: ButtonText; border-color: ButtonText; }',
+    '  .aw-eco-btn:hover, .aw-ui button.aw-eco-btn:hover:not(:disabled) { background: ButtonFace; color: ButtonText; border-color: Highlight; }',
+    '  .aw-eco-btn:focus-visible, .aw-ui button.aw-eco-btn:focus-visible { outline: 2px solid Highlight; outline-offset: 2px; border-color: Highlight; }',
+    '}',
   ].join('\n');
   doc.head.append(style);
   return style;
@@ -244,6 +271,12 @@ export function attachEcologyHud(
   let lastCellRow = 0;
   let densityScratch = new Float32Array(32);
   const seasonScratch = createSeasonForcing();
+  const flowScratch = createEcologyMigrationFlow();
+  const migrationScratch = createWebEcologyMigrationSummary();
+  let cachedCorridors: readonly MigrationCorridor[] = [];
+  let cachedCorridorStep = -1;
+  let cachedCorridorRingKey: string | null = null;
+  let cachedCorridorLimit = 8;
 
   let rootEl: HTMLElement | null = null;
   let shellObserver: MutationObserver | null = null;
@@ -251,7 +284,33 @@ export function attachEcologyHud(
   let seasonValEl: HTMLElement | null = null;
   let domValEl: HTMLElement | null = null;
   let bioValEl: HTMLElement | null = null;
+  let migValEl: HTMLElement | null = null;
   let dmgValEl: HTMLElement | null = null;
+
+  function refreshCorridorsIfStale(maxCorridors = 8): readonly MigrationCorridor[] {
+    if (!grid || !activeSpec) {
+      cachedCorridors = [];
+      cachedCorridorStep = -1;
+      cachedCorridorRingKey = null;
+      return cachedCorridors;
+    }
+    const safeMax = Math.max(
+      1,
+      Math.min(32, Number.isFinite(maxCorridors) ? Math.floor(maxCorridors) : 8),
+    );
+    if (
+      cachedCorridorRingKey === grid.ringKey &&
+      cachedCorridorStep === grid.stepIndex &&
+      cachedCorridorLimit === safeMax
+    ) {
+      return cachedCorridors;
+    }
+    cachedCorridors = computeWebMigrationCorridors(grid, activeSpec, seasonScratch, safeMax);
+    cachedCorridorStep = grid.stepIndex;
+    cachedCorridorRingKey = grid.ringKey;
+    cachedCorridorLimit = safeMax;
+    return cachedCorridors;
+  }
 
   function initGridFor(spec: RingSpec | undefined): void {
     activeSpec = spec;
@@ -260,6 +319,10 @@ export function attachEcologyHud(
     pendingSteps = 0;
     hasClock = false;
     pendingDamage = null;
+    cachedCorridors = [];
+    cachedCorridorStep = -1;
+    cachedCorridorRingKey = null;
+    resetWebEcologyMigrationSummary(migrationScratch);
     if (!spec) return;
     try {
       const ctx = ringContext(spec);
@@ -296,14 +359,19 @@ export function attachEcologyHud(
     }
     if (domValEl) {
       const domDens = Number.isFinite(snap.dominantDensity) ? snap.dominantDensity : 0;
-      domValEl.textContent = snap.dominantSpeciesId
-        ? `${snap.dominantSpeciesId} (${snap.dominantRole}, ${(domDens * 100).toFixed(0)}%)`
-        : 'barren / open sea';
+      domValEl.textContent = snap.onOptionBGlass
+        ? 'Option B glass bay'
+        : snap.dominantSpeciesId
+          ? `${snap.dominantSpeciesId} (${snap.dominantRole}, ${(domDens * 100).toFixed(0)}%)`
+          : 'barren / open sea';
     }
     if (bioValEl) {
       const prod = Number.isFinite(snap.totalProducer) ? snap.totalProducer : 0;
       const cons = Number.isFinite(snap.totalConsumer) ? snap.totalConsumer : 0;
       bioValEl.textContent = `P ${prod.toFixed(2)} · C ${cons.toFixed(2)}`;
+    }
+    if (migValEl) {
+      migValEl.textContent = formatMigrationHudText(migrationScratch);
     }
     if (dmgValEl) {
       const dmg = Number.isFinite(snap.damage) ? snap.damage : 0;
@@ -393,6 +461,23 @@ export function attachEcologyHud(
       }
     }
 
+    const corridors = refreshCorridorsIfStale(cachedCorridorLimit);
+    sampleWebEcologyMigrationInto(
+      grid,
+      activeSpec,
+      sNorm,
+      uNorm,
+      seasonScratch,
+      corridors.length,
+      flowScratch,
+      migrationScratch,
+    );
+
+    const onOptionBGlass = migrationScratch.onOptionBGlass;
+    const effectiveProducer = onOptionBGlass ? 0 : totalProducer;
+    const effectiveConsumer = onOptionBGlass ? 0 : totalConsumer;
+    const effectiveGrowth = onOptionBGlass ? 0 : seasonScratch.growthScaleQ16 * Q16_INV;
+
     const snap: EcologyHudSnapshot = {
       ringKey: grid.ringKey,
       stepIndex: grid.stepIndex,
@@ -400,16 +485,26 @@ export function attachEcologyHud(
       seasonPhaseDeg: seasonScratch.phaseQ16 * Q16_INV * 360,
       tempDeltaC: seasonScratch.tempDeltaC * 0.1,
       wetnessScale: seasonScratch.wetnessScaleQ16 * Q16_INV,
-      growthScale: seasonScratch.growthScaleQ16 * Q16_INV,
-      totalProducer,
-      totalConsumer,
+      growthScale: effectiveGrowth,
+      totalProducer: effectiveProducer,
+      totalConsumer: effectiveConsumer,
       damage: (grid.damageQ16[cell] ?? 0) * DAMAGE_INV,
-      dominantSpeciesId: domId,
-      dominantRole: domRole,
-      dominantDensity: domDensity,
+      dominantSpeciesId: onOptionBGlass ? null : domId,
+      dominantRole: onOptionBGlass ? null : domRole,
+      dominantDensity: onOptionBGlass ? 0 : domDensity,
       cellCol,
       cellRow,
       visible,
+      onOptionBGlass,
+      seasonQuarter: migrationScratch.seasonQuarter,
+      migrationHeadingRad: migrationScratch.headingRad,
+      migrationHeadingLabel: migrationScratch.headingLabel,
+      migrationDirS: migrationScratch.dirS,
+      migrationDirU: migrationScratch.dirU,
+      migrationIntensity: migrationScratch.intensity,
+      migrationForageIndex: migrationScratch.forageIndex,
+      migrationSpeciesId: migrationScratch.dominantSpeciesId,
+      activeCorridorCount: migrationScratch.activeCorridorCount,
     };
 
     updateDom(snap);
@@ -493,6 +588,7 @@ export function attachEcologyHud(
     seasonValEl = addRow('Season');
     domValEl = addRow('Dominant');
     bioValEl = addRow('Biomass');
+    migValEl = addRow('Migration');
     dmgValEl = addRow('Disturbance');
 
     const actions = doc.createElement('div');
@@ -607,6 +703,10 @@ export function attachEcologyHud(
     toggleVisible,
     sampleNow,
     applyLocalDamage,
+    listMigrationCorridors(maxCorridors = 8): readonly MigrationCorridor[] {
+      if (stopped || !grid || !activeSpec) return [];
+      return refreshCorridorsIfStale(maxCorridors);
+    },
     stop() {
       if (stopped) return;
       stopped = true;
@@ -650,9 +750,14 @@ export function attachEcologyHud(
       seasonValEl = null;
       domValEl = null;
       bioValEl = null;
+      migValEl = null;
       dmgValEl = null;
       grid = null;
       pendingDamage = null;
+      cachedCorridors = [];
+      cachedCorridorStep = -1;
+      cachedCorridorRingKey = null;
+      resetWebEcologyMigrationSummary(migrationScratch);
       if (renderSender) {
         try {
           renderSender.clear(undefined, true);

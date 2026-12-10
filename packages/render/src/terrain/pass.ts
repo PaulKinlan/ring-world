@@ -1118,6 +1118,9 @@ export class TerrainPass implements RenderPass {
   readonly #specPrepassPending = new Set<number>();
   readonly #specPrepassFar = new Map<number, GPURenderPipeline>();
   readonly #specPrepassFarPending = new Set<number>();
+  readonly #pendingSpecPromises = new Set<Promise<void>>();
+  #destroyWaiter: Promise<void> | null = null;
+  #resolveDestroyWaiter: (() => void) | null = null;
   #preparedFrameSeq = -1;
   #preparedFineCount = 0;
   #preparedCoarseCount = 0;
@@ -1233,6 +1236,29 @@ export class TerrainPass implements RenderPass {
 
   get shaderF16Enabled(): boolean {
     return this.#useShaderF16;
+  }
+
+  /** Number of specialized render pipelines currently compiling asynchronously. */
+  get pendingSpecializedPipelineCount(): number {
+    return this.#pendingSpecPromises.size;
+  }
+
+  /**
+   * Waits for all in-flight specialized render pipeline compilations triggered by prior
+   * `encode()` / `prepass()` calls to settle so subsequent frames render deterministically
+   * through the compiled specialized pipelines instead of swapping mid-frame (#3014).
+   * Resolves promptly if `destroy()` or re-`init()` invalidates the current device generation.
+   */
+  async waitForPendingPipelines(): Promise<void> {
+    const token = this.#initToken;
+    while (this.#pendingSpecPromises.size > 0 && token === this.#initToken) {
+      if (!this.#destroyWaiter) {
+        this.#destroyWaiter = new Promise<void>((resolve) => {
+          this.#resolveDestroyWaiter = resolve;
+        });
+      }
+      await Promise.race([Promise.all([...this.#pendingSpecPromises]), this.#destroyWaiter]);
+    }
   }
 
   get suppressFlatWaterBeforeM(): number {
@@ -1657,6 +1683,7 @@ export class TerrainPass implements RenderPass {
       this.#specPrepassPending.clear();
       this.#specPrepassFar.clear();
       this.#specPrepassFarPending.clear();
+      this.#pendingSpecPromises.clear();
     } catch (err) {
       if (token === this.#initToken) this.destroy();
       throw err;
@@ -2555,6 +2582,10 @@ export class TerrainPass implements RenderPass {
     this.#specPrepassPending.clear();
     this.#specPrepassFar.clear();
     this.#specPrepassFarPending.clear();
+    this.#pendingSpecPromises.clear();
+    this.#resolveDestroyWaiter?.();
+    this.#resolveDestroyWaiter = null;
+    this.#destroyWaiter = null;
     this.#colorBucketPipes.fill(null);
     this.#fineBucketCounts.fill(0);
     this.#coarseBucketCounts.fill(0);
@@ -2605,7 +2636,7 @@ export class TerrainPass implements RenderPass {
     ) {
       pending.add(key);
       const token = this.#initToken;
-      void device
+      const compilePromise: Promise<void> = device
         .createRenderPipelineAsync({
           label,
           layout,
@@ -2621,14 +2652,17 @@ export class TerrainPass implements RenderPass {
         })
         .then(
           (compiled) => {
+            this.#pendingSpecPromises.delete(compilePromise);
             if (token === this.#initToken) {
               cache.set(key, compiled);
             }
           },
           () => {
+            this.#pendingSpecPromises.delete(compilePromise);
             // Keep baseline pipeline if specialized async compilation fails.
           },
         );
+      this.#pendingSpecPromises.add(compilePromise);
     }
     return fallback;
   }

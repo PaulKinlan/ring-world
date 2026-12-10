@@ -1,12 +1,13 @@
 // Deterministic Node tests for `?flags=expedition-journal` (#3540).
 import type { RingSpec } from '@arcward/core';
 import { ringSpecFromName } from '@arcward/ringspec';
+import { listWorldGenerators } from '@arcward/worldgen';
 import { describe, expect, it } from 'vitest';
 import type { App } from '../app.ts';
 import expeditionJournalFlag, { EXPEDITION_JOURNAL_FLAG } from '../flags/expedition-journal.ts';
 import { allFlags } from '../skeleton/flags.ts';
 import { SKELETON_DEFAULT_FLAGS } from '../skeleton/wire.ts';
-import { attachExpeditionJournal } from './boot.ts';
+import { attachExpeditionJournal, EXPEDITION_JOURNAL_CSS } from './boot.ts';
 import {
   computeCylinderGravityG,
   createEmptyExpeditionRecord,
@@ -19,11 +20,16 @@ import {
   formatDurationMetric,
   formatExpeditionTravelogue,
   formatJournalEntriesMarkdown,
+  formatJournalGeneratorName,
+  isJournalOneillHabitat,
   isTwilightDayFraction,
+  JOURNAL_FILTER_MODES,
+  JOURNAL_GENERATOR_LABELS,
   loadJournalStore,
   MAX_TELEPORT_STEP_M,
   mergeExpeditionRecords,
   mergeJournalEntries,
+  normalizeJournalSearchQuery,
   resolveJournalBandPairs,
   resolveJournalGeneratorId,
   resolveJournalHabitatClass,
@@ -431,5 +437,181 @@ describe('expedition-journal (?flags=expedition-journal, #3540)', () => {
     expect(reloaded.entries?.[0]?.pinned).toBe(true);
 
     ctrl.stop();
+  });
+
+  it('v3: covers all 20 live generators (+ future fallback), Open Ring / O’Neill / Bookmarks filters, live search, Markdown export & #5106-clean CSS guards', async () => {
+    // Live generator registry parity with `@arcward/worldgen` (future-proof for 20+ generators).
+    const liveGens = listWorldGenerators();
+    expect(liveGens.length).toBeGreaterThanOrEqual(18);
+    expect(Object.keys(JOURNAL_GENERATOR_LABELS).length).toBe(20);
+    for (const g of liveGens) {
+      const label = formatJournalGeneratorName(g.id);
+      expect(label.length).toBeGreaterThan(2);
+      expect(label).not.toMatch(/-v\d+$/i);
+    }
+    expect(formatJournalGeneratorName('salt-flats-v1')).toBe('Mirror Salt Flats');
+    expect(formatJournalGeneratorName('cloud-forest-v1')).toBe('Cloud Forest');
+    expect(formatJournalGeneratorName('badlands-hoodoos-v1')).toBe('Painted Badlands & Hoodoos');
+    expect(formatJournalGeneratorName('glacial-lagoons-v1')).toBe('Iceberg Glacial Lagoons');
+    expect(formatJournalGeneratorName('sea-stacks-v1')).toBe('Sea Stacks');
+    expect(normalizeJournalSearchQuery('  Mirror SALT  ')).toBe('mirror salt');
+    expect(isJournalOneillHabitat('Ringworld')).toBe(false);
+    expect(isJournalOneillHabitat('Island Three')).toBe(true);
+    expect(isJournalOneillHabitat('Rama')).toBe(true);
+    expect(JOURNAL_FILTER_MODES).toEqual(['all', 'open-ring', 'oneill', 'pinned', 'this-world']);
+
+    // Multi-habitat entries spanning Open Ring (salt-flats-v1), Island Three (odd 3 bands), and Rama.
+    const saltSpec = makeRingSpec({
+      name: 'salar-mirror',
+      ends: 'rim',
+      generator: 'salt-flats-v1',
+    });
+    const islandOdd = makeRingSpec({
+      name: 'island-three-odd',
+      ends: 'caps',
+      bands: 3,
+      generator: 'oneill-banded-v1',
+      radiusM: 3200,
+      circumferenceM: 20480,
+      widthM: 32000,
+      gravityG: 1,
+    });
+    const ramaSpec = makeRingSpec({
+      name: 'rama-sea',
+      ends: 'caps',
+      bands: 1,
+      generator: 'oneill-habitat-v1',
+      radiusM: 7823,
+      circumferenceM: 49152,
+      widthM: 50000,
+      gravityG: 0.7,
+    });
+
+    const eSalt = createJournalEntry({
+      spec: saltSpec,
+      pos: { ts0: 0, s: 800, u: 10, h: 4 },
+      mode: 'walk',
+      note: 'Hexagonal crust reflection',
+      deepLinkUrl: 'https://arcward.app/r/salar-mirror?generator=salt-flats-v1',
+      nowMs: 1000,
+      id: 'v3-salt',
+    });
+    const eIsland = {
+      ...createJournalEntry({
+        spec: islandOdd,
+        pos: { ts0: 0, s: (20480 * 3) / 12, u: 120, h: 640 },
+        mode: 'fly',
+        note: 'Sky window framing opposite ridge',
+        deepLinkUrl: 'https://arcward.app/r/island-three-odd?ends=caps&bands=3',
+        nowMs: 2000,
+        id: 'v3-island',
+      }),
+      pinned: true,
+    };
+    const eRama = createJournalEntry({
+      spec: ramaSpec,
+      pos: { ts0: 0, s: 2500, u: -400, h: 200 },
+      mode: 'walk',
+      note: 'Cylindrical sea overlook',
+      deepLinkUrl: 'https://arcward.app/r/rama-sea?ends=caps&bands=1',
+      nowMs: 3000,
+      id: 'v3-rama',
+    });
+
+    const all = [eRama, eIsland, eSalt];
+    expect(filterJournalEntries(all, 'open-ring', eSalt.ringKey).map((x) => x.id)).toEqual([
+      'v3-salt',
+    ]);
+    expect(filterJournalEntries(all, 'oneill', eSalt.ringKey).map((x) => x.id)).toEqual([
+      'v3-rama',
+      'v3-island',
+    ]);
+    expect(filterJournalEntries(all, 'pinned', eSalt.ringKey).map((x) => x.id)).toEqual([
+      'v3-island',
+    ]);
+    // Search matches human-readable generator name, strip label, note, and world name.
+    expect(filterJournalEntries(all, 'all', eSalt.ringKey, 'mirror salt').map((x) => x.id)).toEqual(
+      ['v3-salt'],
+    );
+    expect(
+      filterJournalEntries(all, 'oneill', eSalt.ringKey, 'window strip 1/3').map((x) => x.id),
+    ).toEqual(['v3-island']);
+    expect(filterJournalEntries(all, 'open-ring', eSalt.ringKey, 'window strip')).toEqual([]);
+
+    const md = formatJournalEntriesMarkdown({
+      entries: filterJournalEntries(all, 'oneill', eSalt.ringKey, 'window'),
+      filter: 'oneill',
+      worldName: 'island-three-odd',
+      query: 'window',
+    });
+    expect(md).toContain("# Arcward Expedition Log — O'Neill (1)");
+    expect(md).toContain('_Search: "window"_');
+    expect(md).toContain("O'Neill Banded");
+    expect(md).toContain('`oneill-banded-v1`');
+    expect(md).toContain('Window Strip 1/3');
+    expect(md).toContain('https://arcward.app/r/island-three-odd?ends=caps&bands=3');
+
+    // Controller integration: searchQuery + open-ring/oneill filter + getMarkdownLogText + copyMarkdownLog.
+    const storage = makeMemoryStorage();
+    let activeSpec: RingSpec = saltSpec;
+    const ringListeners = new Set<(u: { spec: RingSpec }) => void>();
+    let copied = '';
+    const app = {
+      get spec() {
+        return activeSpec;
+      },
+      address: { ring: 'salar-mirror', overrides: {}, flags: [EXPEDITION_JOURNAL_FLAG] },
+      flags: [EXPEDITION_JOURNAL_FLAG],
+      readLiveView: () => ({
+        tick: 1,
+        pos: { ts0: 0, s: 800, u: 10, h: 4 },
+        look: [0, 0] as const,
+      }),
+      readCurrentView: () => ({
+        pos: { ts0: 0, s: 800, u: 10, h: 4 },
+        look: [0, 0] as const,
+        timeS: 0,
+        mode: 'walk' as const,
+      }),
+      onRingChange(cb: (u: { spec: RingSpec }) => void) {
+        ringListeners.add(cb);
+        return () => ringListeners.delete(cb);
+      },
+    } as unknown as App;
+
+    const ctrl = attachExpeditionJournal(app, {
+      storage,
+      sampleMs: 10000,
+      now: () => 80_000,
+      copyText: async (text) => {
+        copied = text;
+      },
+    });
+    ctrl.addEntry('Mirror flats sunset', 80_000);
+    activeSpec = islandOdd;
+    for (const fn of ringListeners) fn({ spec: activeSpec });
+    ctrl.addEntry('Island band bridge', 90_000);
+
+    ctrl.setFilter('open-ring');
+    ctrl.setSearchQuery('mirror salt');
+    expect(ctrl.filter).toBe('open-ring');
+    expect(ctrl.searchQuery).toBe('mirror salt');
+    const previewMd = ctrl.getMarkdownLogText();
+    expect(previewMd).toContain('# Arcward Expedition Log — Open Ring (1)');
+    expect(previewMd).toContain('Mirror Salt Flats');
+    expect(previewMd).not.toContain('Island band bridge');
+    const copiedMd = await ctrl.copyMarkdownLog();
+    expect(copiedMd).toBe(previewMd);
+    expect(copied).toBe(previewMd);
+    ctrl.stop();
+
+    // `#5106`-clean CSS & HUD-yield guards: zero `!important`, `:where(body:has(...))`, `:not(:empty)`.
+    expect(EXPEDITION_JOURNAL_CSS).not.toContain('!important');
+    expect(EXPEDITION_JOURNAL_CSS).toContain('.aw-p-audio-captions:not([hidden]):not(:empty)');
+    expect(EXPEDITION_JOURNAL_CSS).toContain(
+      ':where(body:has(.aw-oneill-pill:not([hidden]), .aw-first-light:not([hidden])))',
+    );
+    expect(EXPEDITION_JOURNAL_CSS).toContain('#075985');
+    expect(EXPEDITION_JOURNAL_CSS).toContain('#f8fafc');
   });
 });

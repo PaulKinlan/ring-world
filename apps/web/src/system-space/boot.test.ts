@@ -12,7 +12,11 @@ import {
   type UniverseChartPanelDetail,
 } from '@arcward/ui';
 import { describe, expect, it, vi } from 'vitest';
-import { attachSystemSpace, shouldIgnoreSystemSpaceHotkey } from './boot.ts';
+import {
+  attachSystemSpace,
+  computeSafeInterRingSpawn,
+  shouldIgnoreSystemSpaceHotkey,
+} from './boot.ts';
 import {
   attachSystemSpaceRenderBridge,
   createSystemSpaceSender,
@@ -676,5 +680,133 @@ describe('web-system-space-flag boot controller (Wave M6-A/B)', () => {
     expect(Number.isFinite(snap?.shadowPhaseRad)).toBe(true);
     expect(() => ringListener?.(null)).not.toThrow();
     expect(() => ctrl.stop()).not.toThrow();
+  });
+
+  it('supports M6 v2 nearest-port launch, live Float64 orbital flight, camera basis & O’Neill mirrorDeploy streaming, spin-match, and Option B safe inter-ring spawn', () => {
+    const base = ringSpecFromName('island-three', { ringClass: 'bishop' }).spec;
+    const oneillOdd = {
+      ...base,
+      name: 'island-three-banded',
+      ends: 'caps' as const,
+      bands: 3,
+      radiusM: 3_259,
+      widthM: 32_000,
+      circumferenceM: 20_480,
+      rimWallHeightM: 0,
+      spinMps: 180,
+      rotationS: 114,
+      generator: 'oneill-banded-v1' as const,
+    };
+    const oneillEven = { ...oneillOdd, bands: 6 };
+
+    // 1. Option B safe inter-ring spawn lands squarely on Land Strip 1 center (phase 0.25) for both even=6 & odd=3
+    for (const cyl of [oneillEven, oneillOdd]) {
+      const spawn = computeSafeInterRingSpawn(cyl);
+      const absS = spawn.ts0 * 64 + spawn.s;
+      const phase = ((absS / cyl.circumferenceM) * 3) % 1;
+      expect(phase).toBeCloseTo(0.25, 2);
+    }
+
+    const { doc } = fakeDoc();
+    const winListeners = new Map<string, Set<EventListener>>();
+    const win = {
+      addEventListener(type: string, fn: EventListener) {
+        let set = winListeners.get(type);
+        if (!set) {
+          set = new Set();
+          winListeners.set(type, set);
+        }
+        set.add(fn);
+      },
+      removeEventListener(type: string, fn: EventListener) {
+        winListeners.get(type)?.delete(fn);
+      },
+    } as unknown as Window;
+
+    const renderSnaps: SystemSpaceRenderSnapshot[] = [];
+    const ctrl = attachSystemSpace(
+      {
+        spec: oneillOdd,
+        address: {
+          ring: oneillOdd.name,
+          overrides: { ends: 'caps', bands: 3 },
+          flags: [SYSTEM_SPACE_FLAG],
+        },
+        flags: [SYSTEM_SPACE_FLAG],
+        readLiveView: () => ({ tick: 1, pos: { ts0: 26, s: 44, u: 0, h: 10 }, look: [0, 0] }),
+        readCurrentView: () => ({
+          pos: { ts0: 26, s: 44, u: 0, h: 10 },
+          look: [0, 0],
+          timeS: 5,
+          mode: 'walk',
+        }),
+        onRingChange: () => () => {},
+        sim: {
+          send: () => {},
+          on: () => () => {},
+        } as unknown as NonNullable<Parameters<typeof attachSystemSpace>[0]['sim']>,
+      },
+      {
+        doc,
+        win,
+        pollMs: 0,
+        storage: null,
+        onRenderSnapshot: (s) => renderSnaps.push(s),
+      },
+    );
+
+    // 2. Launch into whole-ring-reveal streams unit orthonormal camForward/camRight/camUp + mirrorDeploy = 1
+    expect(ctrl.launchFromRimPort()).toBe(true);
+    for (let i = 0; i < Math.ceil(SYSTEM_SPACE_LAUNCH_DURATION_S / 0.25) + 1; i++) {
+      ctrl.stepFlight(0.25);
+    }
+    expect(ctrl.mode).toBe('whole-ring-reveal');
+
+    const startTelem = ctrl.getOrbitalTelemetry();
+    expect(startTelem.active).toBe(true);
+    expect(startTelem.mirrorDeploy).toBe(1);
+    const snap = renderSnaps[renderSnaps.length - 1];
+    expect(snap?.mirrorDeploy).toBe(1);
+    expect(snap?.camForward?.length).toBe(3);
+    expect(snap?.camRight?.length).toBe(3);
+    expect(snap?.camUp?.length).toBe(3);
+    const fLen = Math.hypot(
+      snap?.camForward?.[0] ?? 0,
+      snap?.camForward?.[1] ?? 0,
+      snap?.camForward?.[2] ?? 0,
+    );
+    expect(fLen).toBeCloseTo(1, 6);
+
+    // 3. Live Float64 orbital flight integrates thrust + boost + camera yaw and moves shipStarPosM
+    ctrl.setOrbitalControls({ forward: 1, strafe: 0.5, boost: true, yawRate: 0.5 });
+    for (let i = 0; i < 8; i++) ctrl.stepFlight(0.25);
+    const movedTelem = ctrl.getOrbitalTelemetry();
+    const movedDist = Math.hypot(
+      movedTelem.shipStarPosM[0] - startTelem.shipStarPosM[0],
+      movedTelem.shipStarPosM[1] - startTelem.shipStarPosM[1],
+      movedTelem.shipStarPosM[2] - startTelem.shipStarPosM[2],
+    );
+    expect(movedDist).toBeGreaterThan(100);
+
+    // 4. Assisted spin-match converges velocity back to target port spin velocity
+    ctrl.setOrbitalControls({
+      forward: 0,
+      strafe: 0,
+      boost: false,
+      matchRingSpin: true,
+    });
+    for (let i = 0; i < 20; i++) ctrl.stepFlight(0.25);
+    expect(ctrl.getOrbitalTelemetry().spinMatched).toBe(true);
+
+    // 5. Return entry glides smoothly back to on-ring dock and cleans up key listeners on stop()
+    expect(ctrl.returnToRimPort()).toBe(true);
+    for (let i = 0; i < Math.ceil(SYSTEM_SPACE_RETURN_DURATION_S / 0.25) + 1; i++) {
+      ctrl.stepFlight(0.25);
+    }
+    expect(ctrl.mode).toBe('on-ring');
+    ctrl.stop();
+    expect(winListeners.get('keydown')?.size ?? 0).toBe(0);
+    expect(winListeners.get('keyup')?.size ?? 0).toBe(0);
+    expect(winListeners.get('blur')?.size ?? 0).toBe(0);
   });
 });

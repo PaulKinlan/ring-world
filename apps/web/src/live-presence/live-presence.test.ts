@@ -4,8 +4,12 @@ import { describe, expect, it } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
 import {
   attachLivePresence,
+  buildSharedWorldInviteUrl,
+  buildWorldModeToggleUrl,
   EXPLORER_AVATARS_EVENT,
+  formatCoExplorerRoster,
   formatLivePresenceHealth,
+  LIVE_PRESENCE_CSS,
   LIVE_PRESENCE_EVENT,
   shouldToggleLivePresencePill,
 } from './boot.ts';
@@ -921,5 +925,109 @@ describe('web/live-presence — connection health (LinkQualityTracker) & determi
     expect(winListeners.get('online')?.size ?? 0).toBe(0);
     expect(winListeners.get('offline')?.size ?? 0).toBe(0);
     expect(winListeners.get('keydown')?.size ?? 0).toBe(0);
+  });
+
+  it('builds safe /r/ <-> /w/ mode toggle & invite URLs, formats nearest-first Human+AI roster, and keeps CSS #5106 compliant', () => {
+    const toShared = buildWorldModeToggleUrl({
+      pathname: '/r/island-three-banded',
+      search: '?ends=caps&bands=6&gen=oneill-banded-v1&flags=oneill-cylinder',
+      hash: '#vista',
+      targetMode: 'shared',
+    });
+    expect(toShared).toMatch(/^\/w\/island-three-banded\?/);
+    expect(toShared).toContain('ends=caps');
+    expect(toShared).toContain('bands=6');
+    expect(toShared).toContain('gen=oneill-banded-v1');
+    expect(toShared).toContain('live-presence');
+    expect(toShared).toContain('explorer-avatars');
+    expect(toShared).toContain('shared-edits');
+    expect(toShared).toContain('shared-world-sync');
+    expect(toShared?.endsWith('#vista')).toBe(true);
+
+    const toSolo = buildWorldModeToggleUrl({
+      pathname: '/w/island-three-banded',
+      search: '?ends=caps&bands=6&flags=oneill-cylinder,live-presence',
+      targetMode: 'solo',
+    });
+    expect(toSolo).toMatch(/^\/r\/island-three-banded\?/);
+    expect(toSolo).toContain('ends=caps');
+    expect(toSolo).toContain('bands=6');
+
+    const invite = buildSharedWorldInviteUrl({
+      origin: 'https://arcward.app/',
+      pathname: '/r/amber-hollow',
+      search: '?gen=volcanic-caldera-v1',
+    });
+    expect(invite).toMatch(/^https:\/\/arcward\.app\/w\/amber-hollow\?/);
+    expect(invite).toContain('gen=volcanic-caldera-v1');
+    expect(invite).toContain('live-presence');
+
+    // Rejects invalid/unsafe slugs cleanly
+    expect(
+      buildWorldModeToggleUrl({
+        pathname: '/r/..%2Fevil',
+        ringKey: 'javascript:alert(1)',
+        targetMode: 'shared',
+      }),
+    ).toBeNull();
+
+    // Nearest-first Human + AI co-explorer roster with wrap-safe distances & bearings
+    const roster = formatCoExplorerRoster(
+      [
+        {
+          entityId: 42,
+          actorKind: 'agent',
+          mode: 'fly',
+          emote: 'none',
+          pos: { ts0: 0, s: 120, u: 0, h: 10 },
+          yaw: 0,
+          pitch: 0,
+          vx: 0,
+          vy: 0,
+          vz: 0,
+          rs: 0,
+          ru: 0,
+          lastSeenMs: 9_800,
+        },
+        {
+          entityId: 7,
+          actorKind: 'human',
+          mode: 'walk',
+          emote: 'wave',
+          pos: { ts0: 0, s: 25, u: 0, h: 10 },
+          yaw: 0,
+          pitch: 0,
+          vx: 0,
+          vy: 0,
+          vz: 0,
+          rs: 0,
+          ru: 0,
+          lastSeenMs: 9_900,
+        },
+      ],
+      { ts0: 0, s: 0, u: 0, h: 10 },
+      65_536,
+      10_000,
+    );
+    expect(roster).toHaveLength(2);
+    expect(roster[0]).toMatchObject({
+      actorKind: 'human',
+      displayName: 'Explorer #7',
+      modeLabel: 'Walking',
+      distanceLabel: '25 m',
+      freshnessLabel: 'live',
+    });
+    expect(roster[1]).toMatchObject({
+      actorKind: 'agent',
+      displayName: 'AI Agent #42',
+      modeLabel: 'Flying',
+      distanceLabel: '120 m',
+    });
+
+    // CSS hygiene checks (#5106 + forced-colors + reduced-motion)
+    expect(LIVE_PRESENCE_CSS).not.toMatch(/\.aw-ui\s*\[hidden\]/);
+    expect(LIVE_PRESENCE_CSS).toContain('body:has(.aw-ui.aw-clean)');
+    expect(LIVE_PRESENCE_CSS).toContain('prefers-reduced-motion: reduce');
+    expect(LIVE_PRESENCE_CSS).toContain('forced-colors: active');
   });
 });

@@ -8,6 +8,32 @@ export {
   sampleShadowFlickerInto,
   transitSpinOmegaRadS,
 } from './kinematics.ts';
+export {
+  advanceTransitRelay,
+  computeCorridorRelayBoost,
+  createTransitTimetableSample,
+  estimateMultiHopCorridorEta,
+  exportTransitRelaySnapshot,
+  getTransitRelayState,
+  importTransitRelaySnapshot,
+  isTransitPosOnOptionBWindow,
+  type MultiHopCorridorEta,
+  type MultiHopCorridorHopEta,
+  resolveTransitOptionBBandPairs,
+  sampleCorridorTimetableInto,
+  snapTransitStopToLandStripInto,
+  TRANSIT_LINE_TIMETABLE,
+  TRANSIT_RELAY_FREQUENCY_BOOST,
+  TRANSIT_RELAY_SPEED_BOOST,
+  type TransitBoardingPhase,
+  type TransitCorridorRelayBoost,
+  type TransitLineClass,
+  type TransitRelayAdvanceResult,
+  type TransitRelaySnapshotEntry,
+  type TransitRelayStage,
+  type TransitRelayState,
+  type TransitTimetableSample,
+} from './relay.ts';
 export { transitSegmentKey, WORLDGEN_TRANSIT_SOURCE } from './source.ts';
 export {
   abortTransitRide,

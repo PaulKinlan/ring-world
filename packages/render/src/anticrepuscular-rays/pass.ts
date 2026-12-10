@@ -113,8 +113,6 @@ export class AnticrepuscularRaysPass implements RenderPass {
   lastSkipReason: AnticrepuscularRaysSkipReason = 'uninitialized';
   /** True when the last active draw coalesced into `ctx.sharedColorPass`. */
   lastCoalesced = false;
-  /** Last CPU encode duration in milliseconds. */
-  lastEncodeCpuMs = 0;
 
   constructor(opts: AnticrepuscularRaysOptions = {}) {
     this.#reducedMotion = Boolean(opts.reducedMotion);
@@ -250,129 +248,124 @@ export class AnticrepuscularRaysPass implements RenderPass {
   }
 
   encode(ctx: FrameContext): void {
-    const t0 = performance.now();
     this.lastDrawCalls = 0;
     this.lastCoalesced = false;
 
+    const device = this.#device;
+    const pipeline = this.#pipeline;
+    const paramsBuffer = this.#paramsBuffer;
+    const ring = ctx?.ring ?? this.#ring;
+    if (
+      this.#destroyed ||
+      !device ||
+      !pipeline ||
+      !paramsBuffer ||
+      !ring ||
+      !ctx?.view ||
+      !ctx.frameUniforms ||
+      !ctx.depthView
+    ) {
+      this.lastSkipReason = 'uninitialized';
+      return;
+    }
+
+    const hifiCtx = ctx as HifiFrameContext;
+    const shared = hifiCtx.sharedColorPass;
+    const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
+    const isCoalesced = Boolean(shared && sharedPipe);
+    if (
+      !isCoalesced &&
+      (!ctx.colorView || !ctx.encoder || typeof ctx.encoder.beginRenderPass !== 'function')
+    ) {
+      this.lastSkipReason = 'uninitialized';
+      return;
+    }
+
+    const targetW = hifiCtx.targets?.internalWidth;
+    const targetH = hifiCtx.targets?.internalHeight;
+    const rawW =
+      targetW !== undefined && Number.isFinite(targetW) && targetW >= 1 ? targetW : ctx.width;
+    const rawH =
+      targetH !== undefined && Number.isFinite(targetH) && targetH >= 1 ? targetH : ctx.height;
+    const w = Number.isFinite(rawW) && rawW >= 1 ? Math.floor(rawW) : 0;
+    const h = Number.isFinite(rawH) && rawH >= 1 ? Math.floor(rawH) : 0;
+
+    const timeS = ctx.timeS ?? ctx.view.timeS;
+    const packed = packAnticrepuscularRaysInto(
+      ring,
+      ctx.view,
+      timeS,
+      w,
+      h,
+      this.#reducedMotion,
+      this.#override,
+      this.#scratch,
+      this.#uniforms,
+    );
+    if (!packed.active) {
+      this.lastSkipReason = packed.reason;
+      return;
+    }
+
+    this.lastSkipReason = 'active';
+
+    device.queue.writeBuffer(
+      paramsBuffer,
+      0,
+      this.#uniforms.buffer,
+      this.#uniforms.byteOffset,
+      ANTICREPUSCULAR_RAYS_UNIFORM_BYTES,
+    );
+
+    if (
+      !this.#bindGroup ||
+      this.#boundFrameUniforms !== ctx.frameUniforms ||
+      this.#boundDepthView !== ctx.depthView
+    ) {
+      if (!this.#layout) {
+        return;
+      }
+      this.#bindGroup = device.createBindGroup({
+        label: 'anticrepuscular-rays',
+        layout: this.#layout,
+        entries: [
+          { binding: 0, resource: { buffer: ctx.frameUniforms } },
+          { binding: 1, resource: { buffer: paramsBuffer } },
+          { binding: 2, resource: ctx.depthView },
+        ],
+      });
+      this.#boundFrameUniforms = ctx.frameUniforms;
+      this.#boundDepthView = ctx.depthView;
+    }
+
+    if (shared && sharedPipe) {
+      applySharedColorViewport(shared.encoder, targetW, targetH, ctx.width, ctx.height);
+      shared.encoder.setPipeline(sharedPipe);
+      shared.encoder.setBindGroup(0, this.#bindGroup);
+      shared.encoder.draw(3, 1);
+      this.lastDrawCalls = 1;
+      this.lastCoalesced = true;
+      return;
+    }
+
+    const standalonePipe = this.#readOnlyDepthPipeline ?? pipeline;
+    let rp: GPURenderPassEncoder | null = null;
     try {
-      const device = this.#device;
-      const pipeline = this.#pipeline;
-      const paramsBuffer = this.#paramsBuffer;
-      const ring = ctx?.ring ?? this.#ring;
-      if (
-        this.#destroyed ||
-        !device ||
-        !pipeline ||
-        !paramsBuffer ||
-        !ring ||
-        !ctx?.view ||
-        !ctx.frameUniforms ||
-        !ctx.depthView
-      ) {
-        this.lastSkipReason = 'uninitialized';
-        return;
-      }
-
-      const hifiCtx = ctx as HifiFrameContext;
-      const shared = hifiCtx.sharedColorPass;
-      const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
-      const isCoalesced = Boolean(shared && sharedPipe);
-      if (
-        !isCoalesced &&
-        (!ctx.colorView || !ctx.encoder || typeof ctx.encoder.beginRenderPass !== 'function')
-      ) {
-        this.lastSkipReason = 'uninitialized';
-        return;
-      }
-
-      const targetW = hifiCtx.targets?.internalWidth;
-      const targetH = hifiCtx.targets?.internalHeight;
-      const rawW =
-        targetW !== undefined && Number.isFinite(targetW) && targetW >= 1 ? targetW : ctx.width;
-      const rawH =
-        targetH !== undefined && Number.isFinite(targetH) && targetH >= 1 ? targetH : ctx.height;
-      const w = Number.isFinite(rawW) && rawW >= 1 ? Math.floor(rawW) : 0;
-      const h = Number.isFinite(rawH) && rawH >= 1 ? Math.floor(rawH) : 0;
-
-      const timeS = ctx.timeS ?? ctx.view.timeS;
-      const packed = packAnticrepuscularRaysInto(
-        ring,
-        ctx.view,
-        timeS,
-        w,
-        h,
-        this.#reducedMotion,
-        this.#override,
-        this.#scratch,
-        this.#uniforms,
-      );
-      if (!packed.active) {
-        this.lastSkipReason = packed.reason;
-        return;
-      }
-
-      this.lastSkipReason = 'active';
-
-      device.queue.writeBuffer(
-        paramsBuffer,
-        0,
-        this.#uniforms.buffer,
-        this.#uniforms.byteOffset,
-        ANTICREPUSCULAR_RAYS_UNIFORM_BYTES,
-      );
-
-      if (
-        !this.#bindGroup ||
-        this.#boundFrameUniforms !== ctx.frameUniforms ||
-        this.#boundDepthView !== ctx.depthView
-      ) {
-        if (!this.#layout) {
-          return;
-        }
-        this.#bindGroup = device.createBindGroup({
-          label: 'anticrepuscular-rays',
-          layout: this.#layout,
-          entries: [
-            { binding: 0, resource: { buffer: ctx.frameUniforms } },
-            { binding: 1, resource: { buffer: paramsBuffer } },
-            { binding: 2, resource: ctx.depthView },
-          ],
-        });
-        this.#boundFrameUniforms = ctx.frameUniforms;
-        this.#boundDepthView = ctx.depthView;
-      }
-
-      if (shared && sharedPipe) {
-        applySharedColorViewport(shared.encoder, targetW, targetH, ctx.width, ctx.height);
-        shared.encoder.setPipeline(sharedPipe);
-        shared.encoder.setBindGroup(0, this.#bindGroup);
-        shared.encoder.draw(3, 1);
-        this.lastDrawCalls = 1;
-        this.lastCoalesced = true;
-        return;
-      }
-
-      const standalonePipe = this.#readOnlyDepthPipeline ?? pipeline;
-      let rp: GPURenderPassEncoder | null = null;
-      try {
-        this.#colorAttachment.view = ctx.colorView;
-        this.#depthAttachment.view = ctx.depthView;
-        rp = ctx.encoder.beginRenderPass(this.#passDesc);
-        applySharedColorViewport(rp, targetW, targetH, ctx.width, ctx.height);
-        rp.setPipeline(standalonePipe);
-        rp.setBindGroup(0, this.#bindGroup);
-        rp.draw(3, 1);
-        this.lastDrawCalls = 1;
-      } finally {
-        try {
-          rp?.end();
-        } finally {
-          this.#colorAttachment.view = undefined as unknown as GPUTextureView;
-          this.#depthAttachment.view = undefined as unknown as GPUTextureView;
-        }
-      }
+      this.#colorAttachment.view = ctx.colorView;
+      this.#depthAttachment.view = ctx.depthView;
+      rp = ctx.encoder.beginRenderPass(this.#passDesc);
+      applySharedColorViewport(rp, targetW, targetH, ctx.width, ctx.height);
+      rp.setPipeline(standalonePipe);
+      rp.setBindGroup(0, this.#bindGroup);
+      rp.draw(3, 1);
+      this.lastDrawCalls = 1;
     } finally {
-      this.lastEncodeCpuMs = performance.now() - t0;
+      try {
+        rp?.end();
+      } finally {
+        this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+        this.#depthAttachment.view = undefined as unknown as GPUTextureView;
+      }
     }
   }
 
