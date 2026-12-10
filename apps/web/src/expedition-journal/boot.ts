@@ -1895,6 +1895,12 @@ export function attachExpeditionJournal(
       safeCall(() => win?.removeEventListener('storage', onStorage as EventListener));
       safeCall(() => win?.removeEventListener('pagehide', onPageHide));
       safeCall(() => win?.removeEventListener('keydown', onKeyDown as EventListener, true));
+      safeCall(() => {
+        const active = doc?.activeElement as HTMLElement | null | undefined;
+        if (active && dom?.host?.contains?.(active)) {
+          active.blur?.();
+        }
+      });
       safeCall(() => dom?.remove());
       dom = null;
       emitEvent();

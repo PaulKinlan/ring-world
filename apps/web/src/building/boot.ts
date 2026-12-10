@@ -1267,6 +1267,7 @@ export function attachBuildingBridge(
     stop() {
       if (stopped) return;
       stopped = true;
+      panelOpen = false;
       removeHintStrip();
       releaseBuildingV3Styles(doc);
       offRing?.();

@@ -1551,4 +1551,137 @@ describe('fast-travel model: scenic scanner, O’Neill window safety, swoop-warp
     expect(FAST_TRAVEL_CSS).toContain('color: FieldText;');
     expect(FAST_TRAVEL_CSS).toContain('min-height: 36px;');
   });
+
+  it('resets open state, aria-expanded, focus, and listeners cleanly across boot -> stop -> boot -> stop cycles (#10443)', () => {
+    const spec = makeSpec({ ends: 'caps', bands: 6 });
+    const docCounts = new Map<string, number>();
+    const winCounts = new Map<string, number>();
+    let blurCalls = 0;
+    const bump = (m: Map<string, number>, k: string, d: number) =>
+      m.set(k, Math.max(0, (m.get(k) ?? 0) + d));
+
+    const makeEl = (tag: string) => {
+      const attrs = new Map<string, string>();
+      const node = {
+        tagName: tag.toUpperCase(),
+        id: '',
+        type: '',
+        className: '',
+        textContent: '',
+        value: '',
+        hidden: false,
+        disabled: false,
+        open: false,
+        placeholder: '',
+        htmlFor: '',
+        dataset: {} as Record<string, string>,
+        children: [] as unknown[],
+        setAttribute(k: string, v: string) {
+          attrs.set(k, v);
+        },
+        getAttribute: (k: string) => attrs.get(k) ?? null,
+        hasAttribute: (k: string) => attrs.has(k),
+        removeAttribute(k: string) {
+          attrs.delete(k);
+        },
+        addEventListener() {},
+        removeEventListener() {},
+        appendChild(c: unknown) {
+          node.children.push(c);
+          return c;
+        },
+        append(...c: unknown[]) {
+          node.children.push(...c);
+        },
+        replaceChildren(...c: unknown[]) {
+          node.children = c;
+        },
+        remove() {},
+        showModal() {
+          node.open = true;
+        },
+        close() {
+          node.open = false;
+        },
+        focus() {},
+        blur() {
+          blurCalls += 1;
+        },
+        contains(other: unknown): boolean {
+          return (
+            other === node ||
+            node.children.some((c) =>
+              (c as { contains?: (x: unknown) => boolean }).contains?.(other),
+            )
+          );
+        },
+        classList: { contains: () => false },
+      };
+      return node;
+    };
+
+    const createdNodes: Array<ReturnType<typeof makeEl>> = [];
+    let activeEl: unknown = null;
+    const doc = {
+      head: makeEl('head'),
+      body: makeEl('body'),
+      documentElement: { classList: { contains: () => false } },
+      get activeElement() {
+        return activeEl;
+      },
+      createElement(t: string) {
+        const el = makeEl(t);
+        createdNodes.push(el);
+        return el;
+      },
+      getElementById: () => null,
+      addEventListener: (t: string) => bump(docCounts, t, 1),
+      removeEventListener: (t: string) => bump(docCounts, t, -1),
+      dispatchEvent: () => true,
+    } as unknown as Document;
+    const win = {
+      location: { origin: 'https://arcward.app', pathname: '/r/amber-hollow', search: '' },
+      addEventListener: (t: string) => bump(winCounts, t, 1),
+      removeEventListener: (t: string) => bump(winCounts, t, -1),
+    } as unknown as Window;
+
+    const app = {
+      spec,
+      address: { ring: spec.name, overrides: {}, flags: [FAST_TRAVEL_FLAG] },
+      flags: [FAST_TRAVEL_FLAG],
+      sim: { send: () => {}, on: () => () => {} },
+      readCurrentView: () => ({
+        pos: { ts0: 0, s: 100, u: 0, h: 10 },
+        look: [0, 0] as const,
+        timeS: 0,
+        mode: 'walk' as const,
+      }),
+      onRingChange: () => () => {},
+    } as unknown as App;
+
+    for (let cycle = 0; cycle < 2; cycle++) {
+      createdNodes.length = 0;
+      const ctrl = attachFastTravel(app, {
+        doc,
+        win,
+        storage: makeMemoryStorage(),
+        reducedMotion: true,
+        sampleHeightM: () => 20,
+      });
+      ctrl.setOpen(true);
+      expect(ctrl.open).toBe(true);
+      const pill = createdNodes.find((n) => n.className === 'aw-ft-pill');
+      expect(pill?.getAttribute('aria-expanded')).toBe('true');
+      activeEl = pill ?? null;
+
+      ctrl.stop();
+      ctrl.stop();
+      ctrl.setOpen(true);
+      expect(ctrl.open).toBe(false);
+      expect(pill?.getAttribute('aria-expanded')).toBe('false');
+      expect(blurCalls).toBe(cycle + 1);
+      for (const c of winCounts.values()) expect(c).toBe(0);
+      for (const c of docCounts.values()) expect(c).toBe(0);
+    }
+  });
 });

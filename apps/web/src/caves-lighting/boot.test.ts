@@ -680,4 +680,49 @@ describe('caves-lighting/boot probe & render-bridge (#1421)', () => {
     expect(CAVES_V3_CSS).toContain('CanvasText');
     expect(CAVES_V3_CSS).toContain('Highlight');
   });
+
+  it('supports repeated boot -> stop -> boot -> stop cycles with zero listener leaks and post-stop point-light guards (#10443)', () => {
+    const { spec } = ringSpecFromName('amber-reach');
+    const docCounts = new Map<string, number>();
+    const winCounts = new Map<string, number>();
+    const doc = {
+      addEventListener(t: string) {
+        docCounts.set(t, (docCounts.get(t) ?? 0) + 1);
+      },
+      removeEventListener(t: string) {
+        docCounts.set(t, Math.max(0, (docCounts.get(t) ?? 0) - 1));
+      },
+      dispatchEvent: () => true,
+      querySelector: () => null,
+    } as unknown as Document;
+    const win = {
+      addEventListener(t: string) {
+        winCounts.set(t, (winCounts.get(t) ?? 0) + 1);
+      },
+      removeEventListener(t: string) {
+        winCounts.set(t, Math.max(0, (winCounts.get(t) ?? 0) - 1));
+      },
+    } as unknown as Window;
+    const app = {
+      spec,
+      readLiveView: () => ({ tick: 1, pos: { ts0: 0, s: 100, u: 0, h: -20 }, look: [0, 0] }),
+      readCurrentView: () => null,
+      onRingChange: () => () => {},
+    } as unknown as App;
+
+    for (let cycle = 0; cycle < 2; cycle++) {
+      const boot = attachCavesLightingBoot(app, { doc, win, intervalMs: 0, entrancesOverride: [] });
+      expect(boot.placeLampAtPlayer()).toBe(true);
+      expect(boot.getSnapshot().pointLights).toHaveLength(1);
+      expect(winCounts.get('keydown')).toBe(1);
+
+      boot.stop();
+      boot.stop();
+      boot.clearPointLights();
+      expect(boot.getSnapshot().pointLights).toHaveLength(1);
+      expect(boot.setHeadlampEnabled(true)).toBe(false);
+      expect(winCounts.get('keydown')).toBe(0);
+      for (const count of docCounts.values()) expect(count).toBe(0);
+    }
+  });
 });

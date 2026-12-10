@@ -1978,6 +1978,7 @@ export function attachFastTravel(
     stop() {
       if (stopped) return;
       stopped = true;
+      open = false;
       cancelWarp();
       win?.removeEventListener?.('keydown', onKeyDown, true);
       doc?.removeEventListener?.(FAST_TRAVEL_BEACON_EVENT, onBeaconDeployed);
@@ -1993,6 +1994,21 @@ export function attachFastTravel(
         offRing?.();
       } catch {
         // Ignore teardown errors.
+      }
+      if (pillBtn) {
+        try {
+          pillBtn.setAttribute('aria-expanded', 'false');
+        } catch {
+          // Ignore stub DOM cleanup errors.
+        }
+      }
+      try {
+        const active = doc?.activeElement as HTMLElement | null | undefined;
+        if (active && (dialogEl?.contains?.(active) || hostEl?.contains?.(active))) {
+          active.blur?.();
+        }
+      } catch {
+        // Ignore focus cleanup errors on stub documents.
       }
       if (dialogEl) {
         dialogEl.removeEventListener('click', onDialogClick);

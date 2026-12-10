@@ -865,7 +865,7 @@ export function attachCavesLightingBoot(
   };
 
   const clearPointLights = (): void => {
-    if (placedLights.length === 0) return;
+    if (stopped || placedLights.length === 0) return;
     placedLights.length = 0;
     sampleNow(false);
   };

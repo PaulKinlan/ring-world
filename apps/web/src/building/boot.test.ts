@@ -809,4 +809,51 @@ describe('building/boot (#1382)', () => {
     expect(ctrl.placePartAt('stone-wall', { ts0: 0, s: 10, u: 0, h: 10 }, 0)).toBe(true);
     ctrl.stop();
   });
+
+  it('supports repeated boot -> stop -> boot -> stop cycles and resets panelOpen cleanly on stop (#10443)', () => {
+    const { app } = makeFakeApp('amber-reach');
+    const docCounts = new Map<string, number>();
+    const winCounts = new Map<string, number>();
+    const doc = {
+      addEventListener(type: string) {
+        docCounts.set(type, (docCounts.get(type) ?? 0) + 1);
+      },
+      removeEventListener(type: string) {
+        docCounts.set(type, Math.max(0, (docCounts.get(type) ?? 0) - 1));
+      },
+      dispatchEvent: () => true,
+      querySelector: () => null,
+    } as unknown as Document;
+    const win = {
+      addEventListener(type: string) {
+        winCounts.set(type, (winCounts.get(type) ?? 0) + 1);
+      },
+      removeEventListener(type: string) {
+        winCounts.set(type, Math.max(0, (winCounts.get(type) ?? 0) - 1));
+      },
+    } as unknown as Window;
+
+    for (let cycle = 0; cycle < 2; cycle++) {
+      const ctrl = attachBuildingBridge(app, {
+        doc,
+        win,
+        enableAudio: false,
+        storage: null,
+        store: createMemoryBuildingStore(),
+      });
+      ctrl.setPanelOpen(true);
+      expect(ctrl.panelOpen).toBe(true);
+      expect(docCounts.get(BUILDING_READY_EVENT)).toBe(1);
+      expect(docCounts.get(BUILDING_ACTION_EVENT)).toBe(1);
+      expect(winCounts.get('keydown')).toBe(2);
+
+      ctrl.stop();
+      ctrl.stop();
+      ctrl.setPanelOpen(true);
+      expect(ctrl.panelOpen).toBe(false);
+      expect(docCounts.get(BUILDING_READY_EVENT)).toBe(0);
+      expect(docCounts.get(BUILDING_ACTION_EVENT)).toBe(0);
+      expect(winCounts.get('keydown')).toBe(0);
+    }
+  });
 });

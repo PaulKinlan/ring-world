@@ -725,4 +725,35 @@ describe('digging flag & boot bridge (#516)', () => {
     expect((await memStore.load(rk))?.version).toBe(DIG_EDIT_LOG_STORE_VERSION);
     memStore.dispose();
   });
+
+  it('detaches owned store pagehide + keydown listeners synchronously and guards setTool after stop across boot -> stop -> boot -> stop cycles (#10443)', async () => {
+    const { spec } = ringSpecFromName('dig-lifecycle', { ringClass: 'small' });
+    const fake = makeFakeApp(spec);
+    const env = makeStubEnv({ withDom: false });
+
+    for (let cycle = 0; cycle < 2; cycle++) {
+      const ctrl = attachDiggingBridge(fake.app, {
+        doc: env.doc as unknown as Document,
+        win: env.win as unknown as Window,
+        eventTarget: env.win as unknown as Pick<
+          EventTarget,
+          'addEventListener' | 'removeEventListener'
+        >,
+        getOpfsRoot: null,
+        indexedDB: null,
+      });
+      await ctrl.ready;
+      expect(env.winListeners.get('pagehide')?.size).toBe(1);
+      expect(env.winListeners.get('keydown')?.size).toBe(2);
+
+      ctrl.stop();
+      ctrl.stop();
+      expect(env.winListeners.get('pagehide')?.size ?? 0).toBe(0);
+      expect(env.winListeners.get('keydown')?.size ?? 0).toBe(0);
+
+      // Post-stop tool mutation stays a strict no-op.
+      const after = ctrl.setTool({ kind: 'fill' });
+      expect(after.kind).toBe('dig');
+    }
+  });
 });

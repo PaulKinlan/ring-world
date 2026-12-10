@@ -944,6 +944,7 @@ export function attachDiggingBridge(
   };
 
   const setTool = (patch: DigBrushPatch): DigBrushTool => {
+    if (stopped) return getDiggingState(world).tool;
     const next = setDigBrush(world, patch);
     if (persistedEntries.length > 0) {
       persistCurrentRing();
@@ -1248,18 +1249,30 @@ export function attachDiggingBridge(
       if (ownsSender) {
         renderSender?.close();
       }
-      void store
-        .flush()
-        .catch(() => {})
-        .finally(() => {
-          if (ownsStore) {
-            try {
-              store.dispose();
-            } catch {
-              // Isolate dispose errors during teardown.
-            }
+      if (ownsStore) {
+        if (!dirtyPersistence) {
+          try {
+            store.dispose();
+          } catch {
+            // Isolate dispose errors during teardown.
           }
-        });
+        } else {
+          dirtyPersistence = false;
+          void store
+            .flush()
+            .catch(() => {})
+            .finally(() => {
+              try {
+                store.dispose();
+              } catch {
+                // Isolate dispose errors during teardown.
+              }
+            });
+        }
+      } else {
+        dirtyPersistence = false;
+        void store.flush().catch(() => {});
+      }
     },
   };
 }

@@ -1537,4 +1537,119 @@ describe('expedition-journal (?flags=expedition-journal, #3540)', () => {
 
     ctrl.stop();
   });
+
+  it('supports multi-cycle boot -> open -> stop -> boot -> stop cleanly with blur and zero listener leaks (#10443)', () => {
+    const spec = makeRingSpec();
+    const winCounts = new Map<string, number>();
+    const docCounts = new Map<string, number>();
+    let blurCalls = 0;
+    const bump = (m: Map<string, number>, k: string, d: number) =>
+      m.set(k, Math.max(0, (m.get(k) ?? 0) + d));
+
+    const makeEl = (tag: string) => {
+      const node = {
+        tagName: tag.toUpperCase(),
+        id: '',
+        type: '',
+        className: '',
+        textContent: '',
+        value: '',
+        hidden: false,
+        disabled: false,
+        open: false,
+        dataset: {} as Record<string, string>,
+        children: [] as unknown[],
+        setAttribute() {},
+        getAttribute: () => null,
+        removeAttribute() {},
+        addEventListener() {},
+        removeEventListener() {},
+        appendChild(c: unknown) {
+          node.children.push(c);
+          return c;
+        },
+        replaceChildren(...c: unknown[]) {
+          node.children = c;
+        },
+        remove() {},
+        showModal() {
+          node.open = true;
+        },
+        close() {
+          node.open = false;
+        },
+        focus() {},
+        blur() {
+          blurCalls += 1;
+        },
+        contains(other: unknown): boolean {
+          return (
+            other === node ||
+            node.children.some((c) =>
+              (c as { contains?: (x: unknown) => boolean }).contains?.(other),
+            )
+          );
+        },
+        closest: () => null,
+        classList: { contains: () => false },
+      };
+      return node;
+    };
+
+    let activeEl: unknown = null;
+    const doc = {
+      head: makeEl('head'),
+      body: makeEl('body'),
+      documentElement: { classList: { contains: () => false } },
+      get activeElement() {
+        return activeEl;
+      },
+      createElement: (t: string) => makeEl(t),
+      getElementById: () => null,
+      addEventListener: (t: string) => bump(docCounts, t, 1),
+      removeEventListener: (t: string) => bump(docCounts, t, -1),
+      dispatchEvent: () => true,
+    } as unknown as Document;
+    const win = {
+      location: { origin: 'https://arcward.app', pathname: '/r/amber-hollow', search: '' },
+      addEventListener: (t: string) => bump(winCounts, t, 1),
+      removeEventListener: (t: string) => bump(winCounts, t, -1),
+    } as unknown as Window;
+
+    const app = {
+      spec,
+      address: { ring: 'amber-hollow', overrides: {}, flags: [EXPEDITION_JOURNAL_FLAG] },
+      flags: [EXPEDITION_JOURNAL_FLAG],
+      readLiveView: () => ({ tick: 1, pos: { ts0: 0, s: 100, u: 0, h: 12 }, look: [0, 0] }),
+      readCurrentView: () => ({
+        pos: { ts0: 0, s: 100, u: 0, h: 12 },
+        look: [0, 0],
+        timeS: 0,
+        mode: 'walk',
+      }),
+      onRingChange: () => () => undefined,
+    } as unknown as App;
+
+    for (let cycle = 0; cycle < 2; cycle++) {
+      const ctrl = attachExpeditionJournal(app, {
+        doc,
+        win,
+        storage: makeMemoryStorage(),
+        sampleMs: 60_000,
+      });
+      ctrl.setOpen(true);
+      expect(ctrl.open).toBe(true);
+      const hostNode = (
+        doc.body as unknown as { children: Array<{ children: unknown[] }> }
+      ).children.at(-1);
+      activeEl = hostNode?.children[0] ?? null;
+
+      ctrl.stop();
+      ctrl.stop();
+      expect(ctrl.open).toBe(false);
+      expect(blurCalls).toBe(cycle + 1);
+      for (const c of winCounts.values()) expect(c).toBe(0);
+      for (const c of docCounts.values()) expect(c).toBe(0);
+    }
+  });
 });
