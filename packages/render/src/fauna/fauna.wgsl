@@ -273,10 +273,14 @@ fn fsFauna(in: VOut) -> @location(0) vec4<f32> {
   }
 
   let rawNdotL = f32(dot(N, L));
+  let sunVisH = ff16(sunVis);
+  let sunColH = fvec3(sunCol);
   var direct = vec3<f32>(0.0);
-  if (sunVis > 1e-5 && rawNdotL > -0.35) {
+  var sunShadeH = ff16(0.0);
+  if (sunVis > 1e-5) {
     let sh = shadowAt(in.camRelPos, vec3<f32>(N));
-    if (sh > 0.0) {
+    sunShadeH = ff16(sh);
+    if (sh > 0.0 && rawNdotL > -0.35) {
       let ndotl = max(rawNdotL, 0.0);
       // Subtle wrap + fresnel scatter so curved carapace/fur silhouettes remain legible in shade.
       let wrap = max(0.0, (rawNdotL + 0.35) * (1.0 / 1.35));
@@ -284,21 +288,43 @@ fn fsFauna(in: VOut) -> @location(0) vec4<f32> {
     }
   }
 
-  let sunVisH = ff16(sunVis);
   let upFactor = ff16(0.5) + ff16(0.5) * N.z;
-  let skyCol = max(fvec3(sunCol) * (ff16(0.28) * sunVisH), fvec3(ff16(0.035), ff16(0.048), ff16(0.072)));
-  let groundBounce = fvec3(ff16(0.06), ff16(0.055), ff16(0.045)) * (ff16(0.3) + ff16(0.7) * sunVisH);
+  let skyCol = max(sunColH * (ff16(0.28) * sunVisH), fvec3(ff16(0.035), ff16(0.048), ff16(0.072)));
+  let sunWarmth = clamp(sunColH, fvec3(ff16(0.4)), fvec3(ff16(1.6)));
+  let groundBounce =
+    fvec3(ff16(0.058), ff16(0.054), ff16(0.044)) *
+    mix(fvec3(ff16(1.0)), sunWarmth, ff16(0.55)) *
+    (ff16(0.3) + ff16(0.7) * sunVisH);
   let hemi = mix(groundBounce, skyCol, upFactor);
 
-  // Subtle view-dependent rim sheen scaled by roughness (sleeker for shoaler/construct).
+  // Subtle view-dependent rim sheen + star-tinted warm subsurface scattering on backlit wings & grazing herds.
   let omv = clamp(ff16(1.0) - max(dot(N, V), ff16(0.0)), ff16(0.0), ff16(1.0));
   let fresnel = omv * omv * omv;
   let rimAmt = (ff16(1.0) - rough) * ff16(0.22) * fresnel;
+  let viewAgainstSun = clamp(dot(V, -L), ff16(0.0), ff16(1.0));
+  let backScatter = viewAgainstSun * viewAgainstSun * viewAgainstSun;
+  let warmTint = mix(albedo, fvec3(ff16(1.0), ff16(0.76), ff16(0.52)), ff16(0.45));
+  let sssAmt =
+    (ff16(0.28) + ff16(0.72) * fresnel) *
+    backScatter *
+    sunVisH *
+    sunShadeH *
+    (ff16(1.0) - glow * ff16(0.8));
+  let subsurface = warmTint * sunColH * (sssAmt * ff16(0.42));
+  let sunRim =
+    sunColH *
+    (fresnel * (ff16(0.28) + ff16(0.72) * max(ff16(rawNdotL), ff16(0.0))) * sunVisH * sunShadeH * ff16(0.26));
+
   let emissive = select(fvec3(ff16(0.0)), albedo * (glow * ff16(1.45)), glow > ff16(0.01));
   // Dusk/night province-tinted bioluminescent markings: 0 in midday sun, blooms softly in twilight/eclipse/night.
   let twilight = clamp(ff16(1.0) - sunVisH * smoothstep(ff16(-0.02), ff16(0.24), L.z), ff16(0.0), ff16(1.0));
   let bioEmissive = in.bioEmit * twilight;
 
-  let color = vec3<f32>(albedo * hemi * ff16(ao) + skyCol * rimAmt + emissive + bioEmissive) + direct;
-  return vec4<f32>(max(color, vec3<f32>(0.0)), 1.0);
+  let color =
+    vec3<f32>(albedo * hemi * ff16(ao) + skyCol * rimAmt + subsurface + sunRim + emissive + bioEmissive) +
+    direct;
+  let rawColor = max(color, vec3<f32>(0.0));
+  let peak = max(rawColor.r, max(rawColor.g, rawColor.b));
+  let hdrScale = select(1.0, 3.0 / peak, peak > 3.0);
+  return vec4<f32>(rawColor * hdrScale, 1.0);
 }
