@@ -4,14 +4,17 @@
 // (airless, wrecked, high-altitude > 140 m, inactive), day vs night crossfade, WGSL structural
 // guards (shader-f16 + f32, zero pow/derivatives), HiFi-TAA dynamic-resolution coalesced viewport,
 // and Rule-9 CPU budget.
-import { emptyViewState, PASS_ORDER, type RingSpec } from '@arcward/core';
+import { emptyViewState, PASS_ORDER, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import createMeadowFirefliesPass, {
   buildMeadowFirefliesShaderWgsl,
+  deviceHasShaderF16,
   flag,
+  MEADOW_FIREFLIES_HDR_CAP,
+  MEADOW_FIREFLIES_SHADER_F16_WGSL,
   MEADOW_FIREFLIES_SHADER_WGSL,
   MeadowFirefliesPass,
 } from './pass.ts';
@@ -22,9 +25,11 @@ import {
   computeMeadowSnowlineM,
   createMeadowFirefliesScratch,
   isMeadowInOneillWindow,
+  isMeadowPosInOneillWindow,
   MEADOW_FIREFLIES_FLAG,
   MEADOW_FIREFLIES_INSTANCE_FLOATS,
   MEADOW_FIREFLIES_PASS_ORDER,
+  meadowFirefliesOneillBandPairCount,
   meadowFirefliesSkipReason,
   packMeadowFirefliesInto,
 } from './placement.ts';
@@ -101,12 +106,31 @@ describe('MeadowFirefliesPass (Node)', () => {
     expect(pass.order).toBe(308);
 
     const f32Wgsl = MEADOW_FIREFLIES_SHADER_WGSL;
-    const f16Wgsl = buildMeadowFirefliesShaderWgsl(true);
+    const f16Wgsl = MEADOW_FIREFLIES_SHADER_F16_WGSL;
+    expect(f16Wgsl).toBe(buildMeadowFirefliesShaderWgsl(true));
     expect(f32Wgsl).not.toContain('enable f16;');
     expect(f16Wgsl).toContain('enable f16;');
-    expect(f32Wgsl).toContain('cylinderCamRelPos(');
-    expect(f32Wgsl).not.toMatch(/\bpow\s*\(/);
-    expect(f32Wgsl).not.toMatch(/\b(dpdx|dpdy|fwidth)\w*\s*\(/);
+    expect(MEADOW_FIREFLIES_HDR_CAP).toBe(2.4);
+
+    for (const src of [f32Wgsl, f16Wgsl]) {
+      const code = src.replace(/\/\/[^\n]*/g, '');
+      expect(code).toContain('cylinderCamRelPos(');
+      expect(code).toContain('const MF_HDR_CAP: f32 = 2.4;');
+      expect(code).toContain('fn mfClampHdr(');
+      expect(code).not.toMatch(/\bpow\s*\(/);
+      expect(code).not.toMatch(/\b(dpdx|dpdy|fwidth)\w*\s*\(/);
+      expect(code).not.toContain('discard;');
+      expect(code).not.toMatch(/\bmeta\s*:/);
+      // Every numeric smoothstep(lo, hi, x) must satisfy lo < hi (no inverted WGSL smoothsteps).
+      const smoothsteps = code.matchAll(
+        /\bsmoothstep\s*\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,/g,
+      );
+      for (const m of smoothsteps) {
+        const lo = Number(m[1]);
+        const hi = Number(m[2]);
+        expect(lo).toBeLessThan(hi);
+      }
+    }
   });
 
   it('fast-skips airless, wrecked, high-altitude (>140 m AGL), and inactive states with 0 draws', () => {
@@ -197,6 +221,56 @@ describe('MeadowFirefliesPass (Node)', () => {
     const landCount = packMeadowFirefliesInto(cyl, landCenterS, 0, 0.0, () => 35, scratch);
     expect(winCount).toBe(0);
     expect(landCount).toBeGreaterThan(20);
+
+    // Defaulted O'Neill Option B (`ends: 'caps'`, `generator: 'oneill-banded-v1'`, omitted/non-finite
+    // `bands`) normalizes to 3 land+window pairs; odd `bands: 3` also normalizes to 3; Option A
+    // (`bands: 1`) and open rings normalize to 0.
+    const defaultedOptionB: RingSpec = {
+      ...cyl,
+      bands: undefined,
+      generator: 'oneill-banded-v1',
+    };
+    const oddOptionB: RingSpec = { ...cyl, bands: 3 };
+    const optionA: RingSpec = { ...cyl, bands: 1, generator: 'oneill-banded-v1' };
+    expect(meadowFirefliesOneillBandPairCount(cyl)).toBe(3);
+    expect(meadowFirefliesOneillBandPairCount(oddOptionB)).toBe(3);
+    expect(meadowFirefliesOneillBandPairCount(defaultedOptionB)).toBe(3);
+    expect(meadowFirefliesOneillBandPairCount(optionA)).toBe(0);
+    expect(meadowFirefliesOneillBandPairCount(ring)).toBe(0);
+    expect(isMeadowInOneillWindow(defaultedOptionB, windowCenterS)).toBe(true);
+    expect(isMeadowInOneillWindow(defaultedOptionB, landCenterS)).toBe(false);
+
+    // Multi-tile `isMeadowPosInOneillWindow` resolves `absS(pos)` across `ts0 * TILE_BASE_M + s`.
+    const tileIdx = Math.floor(windowCenterS / TILE_BASE_M);
+    const tileRem = windowCenterS - tileIdx * TILE_BASE_M;
+    expect(
+      isMeadowPosInOneillWindow(defaultedOptionB, { ts0: tileIdx, s: tileRem, u: 0, h: 30 }),
+    ).toBe(true);
+    expect(isMeadowPosInOneillWindow(optionA, { ts0: tileIdx, s: tileRem, u: 0, h: 30 })).toBe(
+      false,
+    );
+
+    // Cache invalidation when switching Option A -> defaulted Option B at the same coordinates.
+    const cacheScratch = createMeadowFirefliesScratch();
+    const optACount = packMeadowFirefliesInto(
+      optionA,
+      windowCenterS,
+      0,
+      0.0,
+      () => 35,
+      cacheScratch,
+    );
+    expect(optACount).toBeGreaterThan(20);
+    const optBCount = packMeadowFirefliesInto(
+      defaultedOptionB,
+      windowCenterS,
+      0,
+      0.0,
+      () => 35,
+      cacheScratch,
+    );
+    expect(cacheScratch.lastCacheHit).toBe(false);
+    expect(optBCount).toBe(0);
   });
 
   it('coalesces into sharedColorPass with HiFi-TAA internal viewport and meets CPU pack budget', async () => {
@@ -368,5 +442,72 @@ describe('MeadowFirefliesPass (Node)', () => {
     expect(MEADOW_FIREFLIES_SHADER_WGSL).not.toContain('discard;');
     expect(MEADOW_FIREFLIES_SHADER_WGSL).toContain('@interpolate(flat) traits');
     pass.destroy();
+  });
+
+  it('exposes options/f16 getters, resets f16 state on destroy, and clears standalone views even when end() throws', async () => {
+    const ring = debugRing();
+    const mock = makeMockDevice();
+    const f32Device = { ...mock.device, features: new Set<string>() } as unknown as GPUDevice;
+    expect(deviceHasShaderF16(mock.device)).toBe(true);
+    expect(deviceHasShaderF16(f32Device)).toBe(false);
+    expect(deviceHasShaderF16(null)).toBe(false);
+
+    const pass = createMeadowFirefliesPass({
+      enabled: false,
+      reducedMotion: true,
+      heightSampler: () => 30,
+    });
+    expect(pass.enabled).toBe(false);
+    expect(pass.reducedMotion).toBe(true);
+    expect(pass.usingF16).toBe(false);
+    expect(pass.lastUsedF16).toBe(false);
+
+    pass.setEnabled(true);
+    pass.setReducedMotion(false);
+    pass.setDebugOverride({ sunVisible: 0, sunDirZ: -0.2 });
+    await pass.init(mock.device, ring);
+    expect(pass.usingF16).toBe(true);
+
+    const view = emptyViewState();
+    view.s = 1200;
+    view.u = 0;
+    view.h = 32;
+
+    const throwingPassEnc = {
+      ...mock.passEnc,
+      end: () => {
+        throw new Error('simulated rp.end() error');
+      },
+    } as unknown as GPURenderPassEncoder;
+    const throwingEncoder = {
+      beginRenderPass: () => throwingPassEnc,
+    } as unknown as GPUCommandEncoder;
+
+    const ctx: HifiFrameContext = {
+      device: mock.device,
+      encoder: throwingEncoder,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      view,
+      origin: { absS: 1200, u: 0, h: 0 },
+      ring,
+      timeS: 12,
+      quality: 'high',
+      width: 1280,
+      height: 720,
+    };
+
+    expect(() => pass.encode(ctx)).toThrow('simulated rp.end() error');
+
+    // Subsequent clean encode succeeds and sets lastUsedF16 = true.
+    pass.encode({ ...ctx, encoder: mock.encoder });
+    expect(pass.stats.lastDrawCalls).toBe(1);
+    expect(pass.lastUsedF16).toBe(true);
+
+    // Destroy resets both usingF16 and lastUsedF16 cleanly.
+    pass.destroy();
+    expect(pass.usingF16).toBe(false);
+    expect(pass.lastUsedF16).toBe(false);
   });
 });
