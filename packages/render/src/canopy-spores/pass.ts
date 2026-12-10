@@ -137,8 +137,6 @@ export class CanopySporesPass implements RenderPass {
   lastCacheHit = false;
   /** Number of terrain height probes executed on the last frame (`0` on warm cache hit). */
   lastProbes = 0;
-  /** Last CPU encode duration in milliseconds. */
-  lastEncodeCpuMs = 0;
 
   constructor(opts: CanopySporesPassOptions = {}) {
     this.#reducedMotion = Boolean(opts.reducedMotion);
@@ -286,7 +284,6 @@ export class CanopySporesPass implements RenderPass {
   }
 
   encode(ctx: FrameContext): void {
-    const t0 = performance.now();
     this.lastDrawCalls = 0;
     this.lastSporeCount = 0;
     this.lastDuskBlend = 0;
@@ -313,7 +310,6 @@ export class CanopySporesPass implements RenderPass {
       !ctx.encoder
     ) {
       this.lastSkipReason = 'uninitialized';
-      this.lastEncodeCpuMs = performance.now() - t0;
       return;
     }
 
@@ -349,7 +345,6 @@ export class CanopySporesPass implements RenderPass {
 
     if (!packed.active || packed.sporeCount <= 0) {
       this.lastSkipReason = packed.reason;
-      this.lastEncodeCpuMs = performance.now() - t0;
       return;
     }
 
@@ -373,7 +368,6 @@ export class CanopySporesPass implements RenderPass {
 
     if (!this.#bindGroup || this.#boundFrameUniforms !== ctx.frameUniforms) {
       if (!this.#layout) {
-        this.lastEncodeCpuMs = performance.now() - t0;
         return;
       }
       this.#bindGroup = device.createBindGroup({
@@ -396,7 +390,6 @@ export class CanopySporesPass implements RenderPass {
       shared.encoder.draw(6, packed.sporeCount);
       this.lastDrawCalls = 1;
       this.lastCoalesced = true;
-      this.lastEncodeCpuMs = performance.now() - t0;
       return;
     }
 
@@ -405,6 +398,7 @@ export class CanopySporesPass implements RenderPass {
       this.#colorAttachment.view = ctx.colorView;
       this.#depthAttachment.view = ctx.depthView;
       rp = ctx.encoder.beginRenderPass(this.#passDesc);
+      applySharedColorViewport(rp, w, h);
       rp.setPipeline(pipeline);
       rp.setBindGroup(0, this.#bindGroup);
       rp.draw(6, packed.sporeCount);
@@ -414,7 +408,6 @@ export class CanopySporesPass implements RenderPass {
       this.#colorAttachment.view = undefined as unknown as GPUTextureView;
       this.#depthAttachment.view = undefined as unknown as GPUTextureView;
     }
-    this.lastEncodeCpuMs = performance.now() - t0;
   }
 
   destroy(): void {

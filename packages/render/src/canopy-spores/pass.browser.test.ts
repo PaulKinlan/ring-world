@@ -7,6 +7,7 @@
 
 import type { FrameContext, RenderPass, RingSpec } from '@arcward/core';
 import { PASS_ORDER } from '@arcward/core';
+import { measureBudget } from '@arcward/perfkit';
 import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import { discoverPasses, enabledPasses } from '../frame/passes.ts';
@@ -258,23 +259,24 @@ describe('canopy-spores WebGPU browser tests', () => {
     const software = isSoftwareWebGpuAdapter(adapter ?? null);
     pass.setDebugOverride({ sunElevRad: 0.45, glowGain: 1.0 });
 
-    const samples: number[] = [];
-    for (let i = 0; i < 16; i++) {
+    for (let i = 0; i < 4; i++) {
       renderer.frame();
-      if (i >= 4) samples.push(pass.lastEncodeCpuMs);
     }
-    samples.sort((a, b) => a - b);
-    const p50 = samples[Math.floor(samples.length / 2)] ?? 0;
-    const p95 = samples[Math.floor(samples.length * 0.95)] ?? 0;
+    const { normalisedMs } = await measureBudget(() => {
+      for (let i = 0; i < 8; i++) {
+        renderer.frame();
+      }
+    });
+    const perFrameMs = normalisedMs / 8;
 
     // Real budget: <= 0.08 ms warm CPU encode on hardware GPU; Rule-9 cap: 10x = 0.8 ms (25 ms software).
     console.info(
-      `gpu.canopy-spores 1080p high (f16=${pass.usingF16}, coalesced=${pass.lastCoalesced}, spores=${pass.lastSporeCount}, cacheHit=${pass.lastCacheHit}, probes=${pass.lastProbes}, software=${software}): p50=${p50.toFixed(4)} ms, p95=${p95.toFixed(4)} ms`,
+      `gpu.canopy-spores 1080p high (f16=${pass.usingF16}, coalesced=${pass.lastCoalesced}, spores=${pass.lastSporeCount}, cacheHit=${pass.lastCacheHit}, probes=${pass.lastProbes}, software=${software}): normalised=${perFrameMs.toFixed(4)} ms/frame`,
     );
     expect(pass.lastSkipReason).toBe('active');
     expect(pass.lastCoalesced).toBe(true);
     expect(pass.lastCacheHit).toBe(true);
     expect(pass.lastProbes).toBe(0);
-    expect(p50).toBeLessThan(software ? 25.0 : 0.8);
+    expect(perFrameMs).toBeLessThan(software ? 25.0 : 0.8);
   });
 });
