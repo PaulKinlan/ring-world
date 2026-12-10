@@ -49,7 +49,8 @@ class UnifiedMixerProcessor extends AudioWorkletProcessor {
   readonly #shared: UnifiedSharedViews | null;
   readonly #sabParamsScratch: UnifiedMixerParams;
   readonly #triggerScratch: UnifiedVoiceTrigger;
-  readonly #monoScratch = new Float32Array(128);
+  readonly #lastReadSeq = new Int32Array(1);
+  #monoScratch = new Float32Array(128);
   #blocks = 0;
   #seqlockTornReads = 0;
   #lastSeq = 0;
@@ -57,7 +58,9 @@ class UnifiedMixerProcessor extends AudioWorkletProcessor {
 
   constructor(options?: AudioWorkletNodeOptions) {
     super();
-    const rawOpts = (options?.processorOptions ?? {}) as UnifiedProcessorOptions;
+    const raw = options?.processorOptions;
+    const rawOpts: UnifiedProcessorOptions =
+      raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as UnifiedProcessorOptions) : {};
     const sr = typeof sampleRate === 'number' && Number.isFinite(sampleRate) ? sampleRate : 48_000;
     this.#shared = unifiedSharedViews(rawOpts.sharedBuffer);
     this.#dsp = new UnifiedMixerDSP({
@@ -69,68 +72,70 @@ class UnifiedMixerProcessor extends AudioWorkletProcessor {
     this.#sabParamsScratch = emptyUnifiedMixerParams();
     this.#triggerScratch = createScratchVoiceTrigger();
 
-    this.port.onmessage = (ev: MessageEvent<UnifiedWorkletMessage | null>) => {
-      const msg = ev?.data;
-      if (!msg || typeof msg !== 'object') return;
-      switch (msg.type) {
-        case 'params':
-          if (msg.patch && typeof msg.patch === 'object') {
-            this.#dsp.setParams(msg.patch);
-          }
-          break;
-        case 'trigger':
-          if (msg.trigger && typeof msg.trigger === 'object') {
-            this.#dsp.triggerVoice(msg.trigger);
-          }
-          break;
-        case 'triggerBatch':
-          if (Array.isArray(msg.triggers)) {
-            for (let i = 0; i < msg.triggers.length; i++) {
-              const t = msg.triggers[i];
-              if (t && typeof t === 'object') this.#dsp.triggerVoice(t);
+    if (this.port) {
+      this.port.onmessage = (ev: MessageEvent<UnifiedWorkletMessage | null>) => {
+        const msg = ev?.data;
+        if (!msg || typeof msg !== 'object') return;
+        switch (msg.type) {
+          case 'params':
+            if (msg.patch && typeof msg.patch === 'object') {
+              this.#dsp.setParams(msg.patch);
             }
+            break;
+          case 'trigger':
+            if (msg.trigger && typeof msg.trigger === 'object') {
+              this.#dsp.triggerVoice(msg.trigger);
+            }
+            break;
+          case 'triggerBatch':
+            if (Array.isArray(msg.triggers)) {
+              for (let i = 0; i < msg.triggers.length; i++) {
+                const t = msg.triggers[i];
+                if (t && typeof t === 'object') this.#dsp.triggerVoice(t);
+              }
+            }
+            break;
+          case 'tier':
+            if (isUnifiedQualityTier(msg.tier)) {
+              this.#dsp.setTier(msg.tier);
+            }
+            break;
+          case 'reset':
+            this.#dsp.reset();
+            break;
+          case 'stats': {
+            const id = typeof msg.id === 'number' ? msg.id : 0;
+            try {
+              this.port?.postMessage({
+                type: 'stats',
+                id,
+                blocks: this.#blocks,
+                activeVoices: this.#dsp.activeVoices,
+                maxVoices: this.#dsp.maxVoices,
+                stolenVoices: this.#dsp.stolenVoices,
+                droppedTriggers: this.#shared ? readUnifiedDroppedTriggers(this.#shared) : 0,
+                seqlockTornReads: this.#seqlockTornReads,
+                sabActive: Boolean(this.#shared?.isShared),
+                peakAbs: this.#dsp.peakAbs,
+              });
+            } catch {
+              // Ignore closed MessagePort on teardown.
+            }
+            break;
           }
-          break;
-        case 'tier':
-          if (isUnifiedQualityTier(msg.tier)) {
-            this.#dsp.setTier(msg.tier);
-          }
-          break;
-        case 'reset':
-          this.#dsp.reset();
-          break;
-        case 'stats': {
-          const id = typeof msg.id === 'number' ? msg.id : 0;
-          try {
-            this.port.postMessage({
-              type: 'stats',
-              id,
-              blocks: this.#blocks,
-              activeVoices: this.#dsp.activeVoices,
-              maxVoices: this.#dsp.maxVoices,
-              stolenVoices: this.#dsp.stolenVoices,
-              droppedTriggers: this.#shared ? readUnifiedDroppedTriggers(this.#shared) : 0,
-              seqlockTornReads: this.#seqlockTornReads,
-              sabActive: Boolean(this.#shared?.isShared),
-              peakAbs: this.#dsp.peakAbs,
-            });
-          } catch {
-            // Ignore closed MessagePort on teardown.
-          }
-          break;
+          case 'stop':
+            this.#stopped = true;
+            this.#dsp.reset();
+            break;
         }
-        case 'stop':
-          this.#stopped = true;
-          this.#dsp.reset();
-          break;
-      }
-    };
+      };
+    }
   }
 
   override process(_inputs: Float32Array[][], outputs: Float32Array[][]): boolean {
     if (this.#stopped) return false;
-    const out = outputs[0];
-    if (!out || out.length === 0) return true;
+    const out = Array.isArray(outputs) ? outputs[0] : undefined;
+    if (!Array.isArray(out) || out.length === 0) return true;
     const outL = out[0];
     if (!outL || outL.length === 0) return true;
     const n = outL.length;
@@ -139,9 +144,14 @@ class UnifiedMixerProcessor extends AudioWorkletProcessor {
     if (this.#shared) {
       const seq = readUnifiedSeqlockSeq(this.#shared);
       if (seq !== 0 && seq !== this.#lastSeq) {
-        const readRes = readUnifiedParamsInto(this.#shared, this.#sabParamsScratch);
+        const readRes = readUnifiedParamsInto(
+          this.#shared,
+          this.#sabParamsScratch,
+          3,
+          this.#lastReadSeq,
+        );
         if (readRes === 'ok') {
-          this.#lastSeq = readUnifiedSeqlockSeq(this.#shared);
+          this.#lastSeq = this.#lastReadSeq[0] ?? seq;
           this.#dsp.setParams(this.#sabParamsScratch);
         } else if (readRes === 'torn') {
           this.#seqlockTornReads++;
@@ -153,12 +163,15 @@ class UnifiedMixerProcessor extends AudioWorkletProcessor {
     }
 
     // 2. Render stereo quantum (fallback cleanly for 1-channel or 3+-channel layouts).
-    const outR =
-      out.length >= 2 && out[1]
-        ? out[1]
-        : n <= this.#monoScratch.length
-          ? this.#monoScratch
-          : new Float32Array(n);
+    let outR: Float32Array;
+    if (out.length >= 2 && out[1]) {
+      outR = out[1];
+    } else {
+      if (n > this.#monoScratch.length) {
+        this.#monoScratch = new Float32Array(n);
+      }
+      outR = this.#monoScratch;
+    }
     this.#dsp.processBlock(outL, outR, n);
 
     if (out.length === 1) {

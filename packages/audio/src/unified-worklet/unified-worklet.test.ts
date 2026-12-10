@@ -441,4 +441,50 @@ describe('unified-worklet — host controller SAB vs coalesced postMessage fallb
 
     handle.stop();
   });
+
+  it('records exact seqlock seqOut, guards nullish opts & closed contexts, handles onprocessorerror, and cleans up MessagePort on stop', async () => {
+    // 1. readUnifiedParamsInto populates seqOut with the exact sequence number actually read.
+    const views = unifiedSharedViews(createUnifiedSharedBuffer(true));
+    expect(views).not.toBeNull();
+    if (!views) return;
+    const out = emptyUnifiedMixerParams();
+    const seqOut = new Int32Array(1);
+    writeUnifiedParams(views, { windStrength: 0.42 });
+    expect(readUnifiedParamsInto(views, out, 3, seqOut)).toBe('ok');
+    expect(seqOut[0]).toBe(2);
+
+    // 2. Closed AudioContext rejects ready cleanly without calling addModule.
+    const addModuleClosed = vi.fn(() => Promise.resolve());
+    const closedCtx = {
+      state: 'closed',
+      destination: {},
+      audioWorklet: { addModule: addModuleClosed },
+    } as unknown as BaseAudioContext;
+    const closedHandle = startUnifiedAudioWorklet(closedCtx, null, null as never);
+    await expect(closedHandle.ready).rejects.toThrow(/closed/i);
+    expect(addModuleClosed).not.toHaveBeenCalled();
+
+    // 3. Nullish opts, onprocessorerror teardown, and port.close() cleanup on stop.
+    const { ctx, createdNodes } = makeFakeWorkletEnv(0);
+    const closeSpy = vi.fn();
+    const handle = startUnifiedAudioWorklet(ctx, null, null as never);
+    await handle.ready;
+    const node = createdNodes[0] as unknown as {
+      port: { onmessage: unknown; close?: ReturnType<typeof vi.fn> };
+      onprocessorerror: (() => void) | null;
+      disconnect: ReturnType<typeof vi.fn>;
+    };
+    node.port.close = closeSpy;
+    expect(typeof node.onprocessorerror).toBe('function');
+
+    const errorSpy = vi.spyOn(obs, 'error').mockImplementation(() => {
+      throw new Error('obs error down');
+    });
+    expect(() => node.onprocessorerror?.()).not.toThrow();
+    expect(errorSpy).toHaveBeenCalledTimes(1);
+    expect(node.disconnect).toHaveBeenCalledTimes(1);
+    expect(closeSpy).toHaveBeenCalledTimes(1);
+    expect(node.port.onmessage).toBeNull();
+    handle.stop();
+  });
 });

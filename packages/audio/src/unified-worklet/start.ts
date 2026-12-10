@@ -27,7 +27,7 @@ import {
 } from './types.ts';
 
 const WORKLET_URL = new URL('./worklet.ts', import.meta.url).href;
-const loadedContexts = new WeakMap<BaseAudioContext, Promise<void>>();
+const loadedContexts = new WeakMap<BaseAudioContext, Map<string, Promise<void>>>();
 
 interface PlaybackStatsLike {
   readonly fallbackFramesEvents?: number;
@@ -105,19 +105,20 @@ export interface UnifiedAudioWorkletHandle {
 export function startUnifiedAudioWorklet(
   ctx: BaseAudioContext,
   destination?: AudioNode | null,
-  opts: StartUnifiedAudioWorkletOptions = {},
+  opts: StartUnifiedAudioWorkletOptions | null = {},
 ): UnifiedAudioWorkletHandle {
-  let tier: UnifiedQualityTier = isUnifiedQualityTier(opts.tier) ? opts.tier : 'high';
+  const safeOpts: StartUnifiedAudioWorkletOptions = opts && typeof opts === 'object' ? opts : {};
+  let tier: UnifiedQualityTier = isUnifiedQualityTier(safeOpts.tier) ? safeOpts.tier : 'high';
   let params: UnifiedMixerParams = sanitizeUnifiedMixerParams(
-    opts.initialParams,
+    safeOpts.initialParams,
     emptyUnifiedMixerParams(),
   );
 
   // Select lock-free SAB transport when available and not disabled.
   let sharedViews: UnifiedSharedViews | null = null;
-  if (!opts.forcePostMessage) {
-    if (opts.sharedBuffer !== undefined) {
-      sharedViews = unifiedSharedViews(opts.sharedBuffer);
+  if (!safeOpts.forcePostMessage) {
+    if (safeOpts.sharedBuffer !== undefined) {
+      sharedViews = unifiedSharedViews(safeOpts.sharedBuffer);
     } else if (canUseUnifiedSharedBuffer()) {
       sharedViews = unifiedSharedViews(createUnifiedSharedBuffer(true));
     }
@@ -186,25 +187,84 @@ export function startUnifiedAudioWorklet(
     queueMicrotask(flushFallbackMessages);
   };
 
-  const url = opts.workletUrl ?? WORKLET_URL;
+  const url =
+    typeof safeOpts.workletUrl === 'string' && safeOpts.workletUrl
+      ? safeOpts.workletUrl
+      : WORKLET_URL;
   const loadModule = (): Promise<void> => {
+    if (!ctx || ctx.state === 'closed') {
+      return Promise.reject(new Error('AudioContext is closed'));
+    }
     if (!ctx.audioWorklet || typeof ctx.audioWorklet.addModule !== 'function') {
       return Promise.reject(new Error('AudioWorklet unavailable on AudioContext'));
     }
-    let promise = loadedContexts.get(ctx);
+    let byUrl = loadedContexts.get(ctx);
+    if (!byUrl) {
+      byUrl = new Map<string, Promise<void>>();
+      loadedContexts.set(ctx, byUrl);
+    }
+    let promise = byUrl.get(url);
     if (!promise) {
+      const cache = byUrl;
       promise = ctx.audioWorklet.addModule(url).catch((err: unknown) => {
-        loadedContexts.delete(ctx);
+        cache.delete(url);
         throw err;
       });
-      loadedContexts.set(ctx, promise);
+      cache.set(url, promise);
     }
     return promise;
   };
 
+  const teardownNode = (active: AudioWorkletNode | null, sendStop: boolean) => {
+    if (!active) return;
+    if (sendStop) {
+      try {
+        active.port?.postMessage({ type: 'stop' });
+      } catch {
+        // Ignore closed port.
+      }
+    }
+    try {
+      if (active.port) {
+        active.port.onmessage = null;
+        if (typeof active.port.close === 'function') active.port.close();
+      }
+    } catch {
+      // Ignore closed port.
+    }
+    try {
+      active.onprocessorerror = null;
+    } catch {
+      // Ignore readonly handler.
+    }
+    try {
+      active.disconnect();
+    } catch {
+      // Ignore already-disconnected node.
+    }
+  };
+
+  const resolveStatsWaitersFallback = () => {
+    const underruns = pollUnderruns();
+    for (const [, resolve] of statsWaiters) {
+      resolve({
+        blocks: 0,
+        activeVoices: 0,
+        maxVoices: UNIFIED_VOICE_BUDGETS[tier],
+        stolenVoices: 0,
+        droppedTriggers: sharedViews ? readUnifiedDroppedTriggers(sharedViews) : 0,
+        seqlockTornReads: 0,
+        sabActive,
+        underruns,
+        peakAbs: 0,
+      });
+    }
+    statsWaiters.clear();
+  };
+
   const ready = loadModule()
     .then(() => {
-      if (stopped) return;
+      if (stopped || ctx.state === 'closed') return;
       const WorkletCtor = (globalThis as { AudioWorkletNode?: typeof AudioWorkletNode })
         .AudioWorkletNode;
       if (typeof WorkletCtor !== 'function') {
@@ -216,7 +276,7 @@ export function startUnifiedAudioWorklet(
         outputChannelCount: [2],
         processorOptions: {
           sharedBuffer: sabActive ? sharedViews?.buffer : undefined,
-          seed: opts.seed,
+          seed: safeOpts.seed,
           tier,
           initialParams: params,
         },
@@ -242,16 +302,30 @@ export function startUnifiedAudioWorklet(
           peakAbs: typeof msg.peakAbs === 'number' ? msg.peakAbs : 0,
         });
       };
+      created.onprocessorerror = () => {
+        if (stopped || node !== created) return;
+        stopped = true;
+        if (underrunTimer !== undefined) {
+          clearInterval(underrunTimer);
+          underrunTimer = undefined;
+        }
+        node = null;
+        teardownNode(created, true);
+        resolveStatsWaitersFallback();
+        try {
+          obs.error(new Error('unified audio processor error'), {
+            where: 'audio.unified-worklet.processor',
+          });
+        } catch {
+          // Ignore telemetry error.
+        }
+      };
 
       const target = destination ?? ctx.destination;
       try {
         created.connect(target);
       } catch (err: unknown) {
-        try {
-          created.port.postMessage({ type: 'stop' });
-        } catch {
-          // Ignore close error.
-        }
+        teardownNode(created, true);
         throw err;
       }
 
@@ -267,11 +341,12 @@ export function startUnifiedAudioWorklet(
         flushFallbackMessages();
       }
       if (
-        typeof opts.underrunPollMs === 'number' &&
-        Number.isFinite(opts.underrunPollMs) &&
-        opts.underrunPollMs >= 250
+        typeof safeOpts.underrunPollMs === 'number' &&
+        Number.isFinite(safeOpts.underrunPollMs) &&
+        safeOpts.underrunPollMs >= 250
       ) {
-        underrunTimer = setInterval(pollUnderruns, opts.underrunPollMs);
+        underrunTimer = setInterval(pollUnderruns, safeOpts.underrunPollMs);
+        (underrunTimer as { unref?: () => void }).unref?.();
       }
     })
     .catch((err: unknown) => {
@@ -361,6 +436,7 @@ export function startUnifiedAudioWorklet(
             peakAbs: 0,
           });
         }, 500);
+        (timeout as { unref?: () => void }).unref?.();
         statsWaiters.set(id, (res) => {
           clearTimeout(timeout);
           resolve(res);
@@ -393,35 +469,10 @@ export function startUnifiedAudioWorklet(
       }
       pendingParamPatch = null;
       pendingTriggers.length = 0;
-      const underruns = pollUnderruns();
-      for (const [, resolve] of statsWaiters) {
-        resolve({
-          blocks: 0,
-          activeVoices: 0,
-          maxVoices: UNIFIED_VOICE_BUDGETS[tier],
-          stolenVoices: 0,
-          droppedTriggers: sharedViews ? readUnifiedDroppedTriggers(sharedViews) : 0,
-          seqlockTornReads: 0,
-          sabActive,
-          underruns,
-          peakAbs: 0,
-        });
-      }
-      statsWaiters.clear();
+      resolveStatsWaitersFallback();
       const active = node;
       node = null;
-      if (active) {
-        try {
-          active.port.postMessage({ type: 'stop' });
-        } catch {
-          // Ignore closed port.
-        }
-        try {
-          active.disconnect();
-        } catch {
-          // Ignore already-disconnected node.
-        }
-      }
+      teardownNode(active, true);
     },
   };
 }
