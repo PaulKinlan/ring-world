@@ -117,21 +117,38 @@ function isObj(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
 }
 
+const INT32_MIN = -0x80000000;
+const INT32_MAX = 0x7fffffff;
+
+function normZero(n: number): number {
+  return Object.is(n, -0) ? 0 : n;
+}
+
 function parseRingPos(raw: unknown): RingPos | null {
   if (!isObj(raw)) return null;
   if (
     typeof raw.ts0 !== 'number' ||
     !Number.isSafeInteger(raw.ts0) ||
+    raw.ts0 < INT32_MIN ||
+    raw.ts0 > INT32_MAX ||
     typeof raw.s !== 'number' ||
     !Number.isFinite(raw.s) ||
+    Math.abs(raw.s) > 1e6 ||
     typeof raw.u !== 'number' ||
     !Number.isFinite(raw.u) ||
+    Math.abs(raw.u) > 1e10 ||
     typeof raw.h !== 'number' ||
-    !Number.isFinite(raw.h)
+    !Number.isFinite(raw.h) ||
+    Math.abs(raw.h) > 1e7
   ) {
     return null;
   }
-  return { ts0: raw.ts0, s: raw.s, u: raw.u, h: raw.h };
+  return {
+    ts0: normZero(raw.ts0),
+    s: normZero(raw.s),
+    u: normZero(raw.u),
+    h: normZero(raw.h),
+  };
 }
 
 function parseCoordInt(raw: unknown): number | null {
@@ -308,6 +325,15 @@ export function checkSharedEditOpInput(
   let ru: number;
   if (posForProtection && typeof circumferenceM === 'number' && circumferenceM > 0) {
     const derived = chunkAndRegionForPos(posForProtection, circumferenceM);
+    if (
+      parseCoordInt(derived.chunk.chunkX) === null ||
+      parseCoordInt(derived.chunk.chunkY) === null ||
+      parseCoordInt(derived.chunk.chunkZ) === null ||
+      parseCoordInt(derived.rs) === null ||
+      parseCoordInt(derived.ru) === null
+    ) {
+      return { ok: false, error: 'pos resolves outside valid chunk or region integer bounds' };
+    }
     chunk = derived.chunk;
     rs = derived.rs;
     ru = derived.ru;

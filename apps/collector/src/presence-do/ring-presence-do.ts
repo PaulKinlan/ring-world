@@ -10,7 +10,7 @@
 //   3. Closed activity enum + mandatory `agent:` prefix discipline (zero free text, zero spoofing).
 import { json, methodNotAllowed, readLimited, TooLarge } from '../lib/body.ts';
 import { RateLimiter } from '../lib/rate-limit.ts';
-import { parseRingKey } from '../routes/world-validate.ts';
+import { parseAuthorId, parseRingKey } from '../routes/world-validate.ts';
 import {
   type DoStateLike,
   type ExactRallyPos,
@@ -40,10 +40,34 @@ export interface RingPresenceDoOptions {
   readonly limiter?: RateLimiter;
 }
 
+const INT32_MIN = -0x80000000;
+const INT32_MAX = 0x7fffffff;
+
+type OptionalAlarmDeleteStorage = NonNullable<DoStateLike['storage']> & {
+  deleteAlarm?: () => Promise<void>;
+};
+
+function normZero(n: number): number {
+  return Object.is(n, -0) ? 0 : n;
+}
+
 function noStoreJson(body: unknown, status = 200): Response {
   const res = json(body, status);
   res.headers.set('Cache-Control', 'no-store');
+  res.headers.set('X-Content-Type-Options', 'nosniff');
   return res;
+}
+
+function noStoreMethodNotAllowed(allow: string): Response {
+  const res = methodNotAllowed(allow);
+  res.headers.set('Cache-Control', 'no-store');
+  res.headers.set('X-Content-Type-Options', 'nosniff');
+  return res;
+}
+
+function parseBoolParam(raw: string | null): boolean {
+  const v = (raw ?? '').trim().toLowerCase();
+  return v === '1' || v === 'true';
 }
 
 function parseExactRallyPos(raw: unknown): ExactRallyPos | null {
@@ -52,16 +76,52 @@ function parseExactRallyPos(raw: unknown): ExactRallyPos | null {
   if (
     typeof p.ts0 !== 'number' ||
     !Number.isSafeInteger(p.ts0) ||
+    p.ts0 < INT32_MIN ||
+    p.ts0 > INT32_MAX ||
     typeof p.s !== 'number' ||
     !Number.isFinite(p.s) ||
+    Math.abs(p.s) > 1e6 ||
     typeof p.u !== 'number' ||
     !Number.isFinite(p.u) ||
+    Math.abs(p.u) > 1e10 ||
     typeof p.h !== 'number' ||
-    !Number.isFinite(p.h)
+    !Number.isFinite(p.h) ||
+    p.h < -20_000 ||
+    p.h > 500_000
   ) {
     return null;
   }
-  return { ts0: p.ts0, s: p.s, u: p.u, h: p.h };
+  return {
+    ts0: normZero(p.ts0),
+    s: normZero(p.s),
+    u: normZero(p.u),
+    h: normZero(p.h),
+  };
+}
+
+function sanitizeStoredHeartbeat(raw: unknown): RingPresenceHeartbeat | null {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
+  const r = raw as Record<string, unknown>;
+  const author = validatePresenceAuthor(r.authorId, r.actorKind);
+  if (!author) return null;
+  const sectorKey = parseSectorKey(r.sectorKey);
+  if (!sectorKey) return null;
+  if (!isPresenceVisibility(r.visibility)) return null;
+  if (!isPresenceActivity(r.activity)) return null;
+  if (typeof r.updatedAtMs !== 'number' || !Number.isFinite(r.updatedAtMs)) return null;
+  const exactPos =
+    r.visibility === 'rally' && r.exactPos !== undefined
+      ? (parseExactRallyPos(r.exactPos) ?? undefined)
+      : undefined;
+  return {
+    authorId: author.authorId,
+    actorKind: author.actorKind,
+    visibility: r.visibility,
+    sectorKey,
+    activity: r.activity,
+    ...(exactPos ? { exactPos } : {}),
+    updatedAtMs: r.updatedAtMs,
+  };
 }
 
 /**
@@ -101,12 +161,12 @@ export class RingPresenceDO {
     if (url.pathname === '/heartbeat') {
       if (request.method === 'POST') return this.#handleHeartbeatPost(request);
       if (request.method === 'DELETE') return this.#handleHeartbeatDelete(url);
-      return methodNotAllowed('POST, DELETE');
+      return noStoreMethodNotAllowed('POST, DELETE');
     }
 
     if (url.pathname === '/constellations') {
-      if (request.method !== 'GET') return methodNotAllowed('GET');
-      const hideAgents = url.searchParams.get('hideAgents') === '1';
+      if (request.method !== 'GET') return noStoreMethodNotAllowed('GET');
+      const hideAgents = parseBoolParam(url.searchParams.get('hideAgents'));
       return noStoreJson(await this.getConstellations(hideAgents));
     }
 
@@ -204,6 +264,10 @@ export class RingPresenceDO {
   }
 
   async #handleHeartbeatPost(request: Request): Promise<Response> {
+    const ct = (request.headers.get('Content-Type') ?? '').split(';')[0]?.trim().toLowerCase();
+    if (ct !== 'application/json') {
+      return noStoreJson({ error: 'unsupported content type' }, 415);
+    }
     let rawBody: string;
     try {
       rawBody = await readLimited(request, MAX_SHARD_TEXT_BYTES);
@@ -301,10 +365,19 @@ export class RingPresenceDO {
   }
 
   async #handleHeartbeatDelete(url: URL): Promise<Response> {
-    const authorId = url.searchParams.get('authorId')?.trim() ?? '';
-    if (!authorId) return noStoreJson({ error: 'authorId query param required' }, 400);
+    const rawAuthorId = url.searchParams.get('authorId');
+    if (rawAuthorId === null || rawAuthorId.trim() === '') {
+      return noStoreJson({ error: 'authorId query param required' }, 400);
+    }
+    const authorId = parseAuthorId(rawAuthorId);
+    if (!authorId) {
+      return noStoreJson({ error: 'invalid authorId query param' }, 400);
+    }
     const existed = this.#heartbeats.delete(authorId);
-    if (existed) await this.#persist();
+    if (existed) {
+      await this.#persist();
+      await this.#scheduleNextAlarm();
+    }
     return noStoreJson({ ok: true, removed: existed });
   }
 
@@ -312,7 +385,7 @@ export class RingPresenceDO {
     let removed = 0;
     const cutoff = nowMs - this.#ttlMs;
     for (const [k, hb] of this.#heartbeats.entries()) {
-      if (hb.updatedAtMs <= cutoff) {
+      if (!Number.isFinite(hb.updatedAtMs) || hb.updatedAtMs <= cutoff) {
         this.#heartbeats.delete(k);
         removed += 1;
       }
@@ -323,11 +396,12 @@ export class RingPresenceDO {
   async #ensureLoaded(): Promise<void> {
     if (this.#loaded) return;
     this.#loaded = true;
-    const stored = await this.#state.storage?.get<RingPresenceHeartbeat[]>(STORAGE_KEY_HEARTBEATS);
+    const stored = await this.#state.storage?.get<unknown[]>(STORAGE_KEY_HEARTBEATS);
     if (Array.isArray(stored)) {
-      for (const hb of stored) {
-        if (hb && typeof hb.authorId === 'string') {
-          this.#heartbeats.set(hb.authorId, hb);
+      for (const rawHb of stored) {
+        const clean = sanitizeStoredHeartbeat(rawHb);
+        if (clean) {
+          this.#heartbeats.set(clean.authorId, clean);
         }
       }
     }
@@ -339,14 +413,22 @@ export class RingPresenceDO {
   }
 
   async #scheduleNextAlarm(): Promise<void> {
-    if (!this.#state.storage?.setAlarm || this.#heartbeats.size === 0) return;
+    const storage = this.#state.storage as OptionalAlarmDeleteStorage | undefined;
+    if (!storage) return;
+    if (this.#heartbeats.size === 0) {
+      if (typeof storage.deleteAlarm === 'function') {
+        await storage.deleteAlarm();
+      }
+      return;
+    }
+    if (typeof storage.setAlarm !== 'function') return;
     let earliestExpiry = Number.POSITIVE_INFINITY;
     for (const hb of this.#heartbeats.values()) {
       const exp = hb.updatedAtMs + this.#ttlMs;
       if (exp < earliestExpiry) earliestExpiry = exp;
     }
     if (Number.isFinite(earliestExpiry)) {
-      await this.#state.storage.setAlarm(earliestExpiry);
+      await storage.setAlarm(earliestExpiry);
     }
   }
 }
