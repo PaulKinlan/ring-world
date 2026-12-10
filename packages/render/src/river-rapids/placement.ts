@@ -1,11 +1,18 @@
 // Deterministic shallow river-rapids & braided-delta whitewater foam placement
 // (`?flags=river-rapids`, unused order 369 = PASS_ORDER.clouds + 59).
-// Wrap-safe 56 m channel grid with warm-frame 0-probe per-cell cache, zero per-frame allocations,
+// Wrap-safe 36 m channel grid with warm-frame 0-probe per-cell cache, zero per-frame allocations,
 // flanking land-bank channel detection (-4.5 m <= h <= +1.2 m, rejecting wide open oceans and
-// dry uplands), O'Neill Option B glass window-strip exclusion (even 6 & odd 3 bands checked at
-// both cell center and jittered anchor), and strict 0-draw fast-skips.
-import { floorMod, PASS_ORDER, type RingSpec, TILE_BASE_M } from '@arcward/core';
-import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
+// dry uplands), O'Neill Option B glass window-strip exclusion (explicit even/odd `bands >= 2` or
+// defaulted `ends: 'caps'` + `generator: 'oneill-banded-v1'`, checked at both cell center and
+// jittered anchor), and strict 0-draw fast-skips.
+import {
+  absS,
+  floorMod,
+  PASS_ORDER,
+  type RingPos,
+  type RingSpec,
+  TILE_BASE_M,
+} from '@arcward/core';
 import { syntheticHeightRaw } from '../terrain/synthetic.ts';
 
 /** Feature flag gating sunlit whitewater river-rapids foam & braided-delta streaks (`?flags=river-rapids`). */
@@ -64,6 +71,8 @@ export interface RiverRapidsPassStats {
   lastCoalesced: boolean;
   lastSkipReason: RiverRapidsSkipReason;
   usedF16: boolean;
+  lastUsedF16: boolean;
+  lastUploadedBytes: number;
 }
 
 export type RiverRapidsHeightSampler = (ring: RingSpec, sM: number, uM: number) => number;
@@ -137,21 +146,51 @@ export function wrapDeltaS(absS: number, camS: number, circumferenceM: number): 
 }
 
 /**
+ * Returns the number of alternating `(land, window)` band pairs on an O'Neill Option B cylinder:
+ * - Open rings (`ends !== 'caps'`) and Option A (`bands <= 1`) return `0`.
+ * - Explicit even `bands` (`6 -> 3`, `4 -> 2`, `2 -> 1`) and odd `bands` (`3 -> 3`) normalize cleanly.
+ * - Defaulted Option B (`ends === 'caps'` with omitted/non-finite `bands` and
+ *   `generator === 'oneill-banded-v1'`) returns `3` (`3L + 3W`).
+ */
+export function riverRapidsOneillBandPairCount(ring: RingSpec | null | undefined): number {
+  if (ring?.ends !== 'caps') return 0;
+  if (typeof ring.bands === 'number' && Number.isFinite(ring.bands)) {
+    const rounded = Math.round(ring.bands);
+    if (rounded <= 1) return 0;
+    return rounded % 2 === 0 ? rounded / 2 : rounded;
+  }
+  return ring.generator === 'oneill-banded-v1' ? 3 : 0;
+}
+
+/**
  * True when circumferential coordinate `absSM` falls inside (or within `1.5%` margin of) an
- * O'Neill Option B glass window strip. Handles both even (`6`) and odd (`3`) band counts cleanly.
+ * O'Neill Option B glass window strip (`bands >= 2` or defaulted `oneill-banded-v1`).
  */
 export function isRiverRapidsInOneillWindow(
   ring: RingSpec | null | undefined,
   absSM: number,
 ): boolean {
-  if (!ring || windowBandPairCount(ring) <= 0) return false;
+  const pairs = riverRapidsOneillBandPairCount(ring);
+  if (!ring || pairs <= 0) return false;
   const circ = ring.circumferenceM;
-  if (!Number.isFinite(circ) || circ <= 0) return false;
+  if (!Number.isFinite(circ) || circ <= 0 || !Number.isFinite(absSM)) return false;
   const sNorm = floorMod(absSM, circ) / circ;
-  if (isOneillWindowStrip(ring, sNorm)) return true;
-  if (isOneillWindowStrip(ring, floorMod(sNorm + WINDOW_STRIP_MARGIN, 1))) return true;
-  if (isOneillWindowStrip(ring, floorMod(sNorm - WINDOW_STRIP_MARGIN, 1))) return true;
-  return false;
+  const margin = WINDOW_STRIP_MARGIN / pairs;
+  const isStrip = (sn: number): boolean => floorMod(floorMod(sn, 1) * pairs, 1) >= 0.5;
+  return isStrip(sNorm) || isStrip(sNorm + margin) || isStrip(sNorm - margin);
+}
+
+/**
+ * Multi-tile overload checking whether a `RingPos` (`ts0 * TILE_BASE_M + s`) falls in an O'Neill
+ * Option B glass window strip.
+ */
+export function isRiverRapidsPosInOneillWindow(
+  ring: RingSpec | null | undefined,
+  pos: RingPos,
+): boolean {
+  const rawAbsS = absS(pos);
+  if (!Number.isFinite(rawAbsS)) return false;
+  return isRiverRapidsInOneillWindow(ring, rawAbsS);
 }
 
 /**
@@ -174,6 +213,10 @@ export function riverRapidsSkipReason(
 /** Warm-frame 0-probe cache storing discovered river-channel anchors for the active grid window. */
 export class RiverRapidsCellCache {
   #ringRef: RingSpec | null = null;
+  #ringSeed: bigint | number | undefined = undefined;
+  #ringCirc = 0;
+  #ringEnds = '';
+  #ringBands = -1;
   #samplerRef: RiverRapidsHeightSampler | null = null;
   #centerCellS = Number.NaN;
   #centerCellU = Number.NaN;
@@ -192,6 +235,10 @@ export class RiverRapidsCellCache {
 
   clear(): void {
     this.#ringRef = null;
+    this.#ringSeed = undefined;
+    this.#ringCirc = 0;
+    this.#ringEnds = '';
+    this.#ringBands = -1;
     this.#samplerRef = null;
     this.#centerCellS = Number.NaN;
     this.#centerCellU = Number.NaN;
@@ -212,8 +259,14 @@ export class RiverRapidsCellCache {
     probeStepM: number,
     spawnChance: number,
   ): RiverRapidsSyncStats {
+    const ends = ring.ends ?? '';
+    const bands = riverRapidsOneillBandPairCount(ring);
     if (
       this.#ringRef === ring &&
+      this.#ringSeed === ring.seed &&
+      this.#ringCirc === ring.circumferenceM &&
+      this.#ringEnds === ends &&
+      this.#ringBands === bands &&
       this.#samplerRef === sampler &&
       this.#centerCellS === centerCellS &&
       this.#centerCellU === centerCellU &&
@@ -228,6 +281,10 @@ export class RiverRapidsCellCache {
     }
 
     this.#ringRef = ring;
+    this.#ringSeed = ring.seed;
+    this.#ringCirc = ring.circumferenceM;
+    this.#ringEnds = ends;
+    this.#ringBands = bands;
     this.#samplerRef = sampler;
     this.#centerCellS = centerCellS;
     this.#centerCellU = centerCellU;
@@ -401,9 +458,18 @@ export function packRiverRapidsInto(
   }
 
   const circ = ring.circumferenceM;
+  if (!Number.isFinite(circ) || circ <= 0) {
+    outResult.skipReason = 'no-channels';
+    outResult.visibleCount = 0;
+    outResult.cacheHit = false;
+    outResult.probesThisFrame = 0;
+    return outResult;
+  }
+  const safeCamS = Number.isFinite(camS) ? camS : 0;
+  const safeCamU = Number.isFinite(camU) ? camU : 0;
   const totalCellsS = Math.max(1, Math.round(circ / cellSizeM));
-  const centerCellS = floorMod(Math.floor(camS / cellSizeM), totalCellsS);
-  const centerCellU = Math.floor(camU / cellSizeM);
+  const centerCellS = floorMod(Math.floor(safeCamS / cellSizeM), totalCellsS);
+  const centerCellU = Math.floor(safeCamU / cellSizeM);
 
   const synced = cache.sync(
     ring,
@@ -424,8 +490,8 @@ export function packRiverRapidsInto(
   for (let i = 0; i < anchors.length && visible < maxInstances; i++) {
     const a = anchors[i];
     if (!a) continue;
-    const ds = wrapDeltaS(a.absS, camS, circ);
-    const du = a.absU - camU;
+    const ds = wrapDeltaS(a.absS, safeCamS, circ);
+    const du = a.absU - safeCamU;
     const d2 = ds * ds + du * du;
     if (d2 > maxDistSq) continue;
 

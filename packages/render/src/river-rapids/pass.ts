@@ -8,9 +8,11 @@ import {
   absS,
   FRAME_UNIFORMS_WGSL,
   type FrameContext,
+  floorMod,
   type RenderPass,
   type RenderPassFactory,
   type RingSpec,
+  TILE_BASE_M,
 } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
 import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
@@ -40,7 +42,7 @@ import riverRapidsBodyWgsl from './river-rapids.wgsl?raw';
 
 /** Feature flag gating sunlit whitewater river-rapids foam (`?flags=river-rapids`). */
 export const flag = RIVER_RAPIDS_FLAG;
-export { RIVER_RAPIDS_PASS_ORDER };
+export { RIVER_RAPIDS_HDR_CAP, RIVER_RAPIDS_PASS_ORDER };
 
 const GPU_STAGE_VERTEX = 0x1;
 const GPU_STAGE_FRAGMENT = 0x2;
@@ -64,6 +66,20 @@ export function buildRiverRapidsShaderWgsl(useF16 = false): string {
 
 /** Full composed WGSL source (`f32` fallback exported for unit/static checks). */
 export const RIVER_RAPIDS_SHADER_WGSL = buildRiverRapidsShaderWgsl(false);
+
+/** Prebuilt `shader-f16` composed WGSL source (zero string allocation on init). */
+export const RIVER_RAPIDS_SHADER_F16_WGSL = buildRiverRapidsShaderWgsl(true);
+
+/** Returns true when a WebGPU device exposes `shader-f16`. */
+export function deviceHasShaderF16(
+  device: Pick<GPUDevice, 'features'> | null | undefined,
+): boolean {
+  try {
+    return typeof device?.features?.has === 'function' && device.features.has('shader-f16');
+  } catch {
+    return false;
+  }
+}
 
 function safeDestroy(resource: { destroy(): void } | null | undefined): void {
   try {
@@ -117,7 +133,12 @@ export class RiverRapidsPass implements RenderPass {
   readonly #cache = new RiverRapidsCellCache();
   readonly #lightSample = createLightSample();
   readonly #uniforms = new Float32Array(RIVER_RAPIDS_UNIFORM_FLOATS);
+  readonly #uploadedUniforms = new Float32Array(RIVER_RAPIDS_UNIFORM_FLOATS);
   readonly #instances = new Float32Array(RIVER_RAPIDS_MAX_INSTANCES * RIVER_RAPIDS_INSTANCE_FLOATS);
+  readonly #uploadedInstances = new Float32Array(
+    RIVER_RAPIDS_MAX_INSTANCES * RIVER_RAPIDS_INSTANCE_FLOATS,
+  );
+  #uploadedInstanceCount = -1;
   readonly #stats: RiverRapidsPassStats = {
     drawCalls: 0,
     visibleCount: 0,
@@ -126,6 +147,8 @@ export class RiverRapidsPass implements RenderPass {
     lastCoalesced: false,
     lastSkipReason: 'uninitialized',
     usedF16: false,
+    lastUsedF16: false,
+    lastUploadedBytes: 0,
   };
 
   readonly #colorAttachment: GPURenderPassColorAttachment = {
@@ -158,6 +181,7 @@ export class RiverRapidsPass implements RenderPass {
       colorAttachments: [this.#colorAttachment],
       depthStencilAttachment: this.#depthAttachment,
     };
+    this.#uploadedUniforms.fill(Number.NaN);
   }
 
   get stats(): Readonly<RiverRapidsPassStats> {
@@ -166,6 +190,10 @@ export class RiverRapidsPass implements RenderPass {
 
   get active(): boolean {
     return this.#active;
+  }
+
+  get usingF16(): boolean {
+    return this.#usedF16;
   }
 
   setActive(active: boolean): void {
@@ -217,7 +245,7 @@ export class RiverRapidsPass implements RenderPass {
     let uniformBuffer: GPUBuffer | null = null;
     let instanceBuffer: GPUBuffer | null = null;
     try {
-      const useF16 = device.features?.has('shader-f16') === true;
+      const useF16 = deviceHasShaderF16(device);
       const layout = device.createBindGroupLayout({
         label: 'river-rapids.bgl',
         entries: [
@@ -244,7 +272,7 @@ export class RiverRapidsPass implements RenderPass {
       });
       const module = device.createShaderModule({
         label: 'river-rapids.shader',
-        code: buildRiverRapidsShaderWgsl(useF16),
+        code: useF16 ? RIVER_RAPIDS_SHADER_F16_WGSL : RIVER_RAPIDS_SHADER_WGSL,
       });
       const desc: GPURenderPipelineDescriptor = {
         label: 'river-rapids.pipeline',
@@ -281,7 +309,9 @@ export class RiverRapidsPass implements RenderPass {
 
       const pipeline =
         typeof device.createRenderPipelineAsync === 'function'
-          ? await device.createRenderPipelineAsync(desc)
+          ? await device
+              .createRenderPipelineAsync(desc)
+              .catch(() => device.createRenderPipeline(desc))
           : device.createRenderPipeline(desc);
       if (token !== this.#initToken) return;
 
@@ -307,7 +337,11 @@ export class RiverRapidsPass implements RenderPass {
       this.#uniformBuffer = uniformBuffer;
       this.#instanceBuffer = instanceBuffer;
       this.#usedF16 = useF16;
+      this.#uploadedInstanceCount = -1;
+      this.#uploadedUniforms.fill(Number.NaN);
       this.#stats.usedF16 = useF16;
+      this.#stats.lastUsedF16 = false;
+      this.#stats.lastUploadedBytes = 0;
       this.#stats.lastSkipReason = 'ok';
     } catch (err) {
       safeDestroy(uniformBuffer);
@@ -368,7 +402,11 @@ export class RiverRapidsPass implements RenderPass {
     }
 
     const ring = ctx.ring ?? this.#ring;
-    const camS = absS(ctx.view);
+    const rawAbsS = absS(ctx.view);
+    const camS = Number.isFinite(rawAbsS)
+      ? rawAbsS
+      : (Number.isFinite(ctx.view.ts0) ? ctx.view.ts0 : 0) * TILE_BASE_M +
+        (Number.isFinite(ctx.view.s) ? ctx.view.s : 0);
     const camU = Number.isFinite(ctx.view.u) ? ctx.view.u : 0;
     const camH = Number.isFinite(ctx.view.h) ? ctx.view.h : 0;
     const isLow = ctx.quality === 'low';
@@ -389,7 +427,13 @@ export class RiverRapidsPass implements RenderPass {
     }
 
     const safeViewTime = Number.isFinite(ctx.view.timeS) ? ctx.view.timeS : 0;
-    lightAtInto(ring, camS, camU, safeViewTime, this.#lightSample);
+    if (
+      this.#sunDirOverride === null ||
+      this.#sunVisOverride === null ||
+      this.#skyLightOverride === null
+    ) {
+      lightAtInto(ring, camS, camU, safeViewTime, this.#lightSample);
+    }
     const sunDir = this.#sunDirOverride ?? this.#lightSample.sunDirLocal;
     const sunVis =
       this.#sunVisOverride !== null
@@ -404,37 +448,70 @@ export class RiverRapidsPass implements RenderPass {
     const starR = Number.isFinite(starRgb?.[0]) ? clamp(starRgb?.[0] ?? 1, 0.7, 1.3) : 1;
     const starG = Number.isFinite(starRgb?.[1]) ? clamp(starRgb?.[1] ?? 1, 0.7, 1.3) : 1;
     const starB = Number.isFinite(starRgb?.[2]) ? clamp(starRgb?.[2] ?? 1, 0.7, 1.3) : 1;
-    const animTimeS = this.#reducedMotion || !Number.isFinite(ctx.timeS) ? 0 : ctx.timeS % 3600;
+    const animTimeS =
+      this.#reducedMotion || !Number.isFinite(ctx.timeS) ? 0 : floorMod(ctx.timeS, 3600);
 
     // vec4[0]: animTimeS, sunIntensity, skyLight, hdrCap
-    this.#uniforms[0] = animTimeS;
-    this.#uniforms[1] = sunVis;
-    this.#uniforms[2] = skyLight;
-    this.#uniforms[3] = RIVER_RAPIDS_HDR_CAP;
+    this.#uniforms[0] = Math.fround(animTimeS);
+    this.#uniforms[1] = Math.fround(sunVis);
+    this.#uniforms[2] = Math.fround(skyLight);
+    this.#uniforms[3] = Math.fround(RIVER_RAPIDS_HDR_CAP);
     // vec4[1]: sunlit warm ivory-silver foam highlight
-    this.#uniforms[4] = 0.42 * starR;
-    this.#uniforms[5] = 0.43 * starG;
-    this.#uniforms[6] = 0.41 * starB;
+    this.#uniforms[4] = Math.fround(0.42 * starR);
+    this.#uniforms[5] = Math.fround(0.43 * starG);
+    this.#uniforms[6] = Math.fround(0.41 * starB);
     this.#uniforms[7] = 0;
     // vec4[2]: cool aerated blue-white riffle foam base
-    this.#uniforms[8] = 0.22;
-    this.#uniforms[9] = 0.3;
-    this.#uniforms[10] = 0.36;
+    this.#uniforms[8] = Math.fround(0.22);
+    this.#uniforms[9] = Math.fround(0.3);
+    this.#uniforms[10] = Math.fround(0.36);
     this.#uniforms[11] = 0;
     // vec4[3]: unit sunDir
-    this.#uniforms[12] = sunDir[0] ?? 1;
-    this.#uniforms[13] = sunDir[1] ?? 0;
-    this.#uniforms[14] = sunDir[2] ?? 0.4;
+    this.#uniforms[12] = Math.fround(sunDir[0] ?? 1);
+    this.#uniforms[13] = Math.fround(sunDir[1] ?? 0);
+    this.#uniforms[14] = Math.fround(sunDir[2] ?? 0.4);
     this.#uniforms[15] = 0;
 
-    device.queue.writeBuffer(uniformBuf, 0, this.#uniforms);
-    device.queue.writeBuffer(
-      instanceBuf,
-      0,
-      this.#instances.buffer,
-      this.#instances.byteOffset,
-      packed.visibleCount * RIVER_RAPIDS_INSTANCE_BYTES,
-    );
+    let uploadedBytes = 0;
+    let uniformsChanged = false;
+    for (let i = 0; i < RIVER_RAPIDS_UNIFORM_FLOATS; i++) {
+      if (this.#uniforms[i] !== this.#uploadedUniforms[i]) {
+        uniformsChanged = true;
+        break;
+      }
+    }
+    if (uniformsChanged) {
+      for (let i = 0; i < RIVER_RAPIDS_UNIFORM_FLOATS; i++) {
+        this.#uploadedUniforms[i] = this.#uniforms[i] ?? 0;
+      }
+      device.queue.writeBuffer(uniformBuf, 0, this.#uniforms);
+      uploadedBytes += RIVER_RAPIDS_UNIFORM_BYTES;
+    }
+
+    const floatCount = packed.visibleCount * RIVER_RAPIDS_INSTANCE_FLOATS;
+    let instancesChanged = packed.visibleCount !== this.#uploadedInstanceCount;
+    if (!instancesChanged) {
+      for (let i = 0; i < floatCount; i++) {
+        if (this.#instances[i] !== this.#uploadedInstances[i]) {
+          instancesChanged = true;
+          break;
+        }
+      }
+    }
+    if (instancesChanged) {
+      for (let i = 0; i < floatCount; i++) {
+        this.#uploadedInstances[i] = this.#instances[i] ?? 0;
+      }
+      this.#uploadedInstanceCount = packed.visibleCount;
+      device.queue.writeBuffer(
+        instanceBuf,
+        0,
+        this.#instances.buffer,
+        this.#instances.byteOffset,
+        packed.visibleCount * RIVER_RAPIDS_INSTANCE_BYTES,
+      );
+      uploadedBytes += packed.visibleCount * RIVER_RAPIDS_INSTANCE_BYTES;
+    }
 
     if (!this.#bindGroup || this.#boundFrameBuffer !== ctx.frameUniforms) {
       this.#bindGroup = device.createBindGroup({
@@ -467,6 +544,8 @@ export class RiverRapidsPass implements RenderPass {
       this.#stats.lastCoalesced = true;
       this.#stats.lastSkipReason = 'ok';
       this.#stats.usedF16 = this.#usedF16;
+      this.#stats.lastUsedF16 = this.#usedF16;
+      this.#stats.lastUploadedBytes = uploadedBytes;
       return;
     }
 
@@ -505,6 +584,8 @@ export class RiverRapidsPass implements RenderPass {
     this.#stats.lastCoalesced = false;
     this.#stats.lastSkipReason = 'ok';
     this.#stats.usedF16 = this.#usedF16;
+    this.#stats.lastUsedF16 = this.#usedF16;
+    this.#stats.lastUploadedBytes = uploadedBytes;
   }
 
   destroy(): void {
@@ -514,6 +595,8 @@ export class RiverRapidsPass implements RenderPass {
     this.#device = null;
     this.#ring = null;
     this.#usedF16 = false;
+    this.#uploadedInstanceCount = -1;
+    this.#uploadedUniforms.fill(Number.NaN);
     this.#stats.drawCalls = 0;
     this.#stats.visibleCount = 0;
     this.#stats.cacheHit = false;
@@ -521,6 +604,8 @@ export class RiverRapidsPass implements RenderPass {
     this.#stats.lastCoalesced = false;
     this.#stats.lastSkipReason = 'uninitialized';
     this.#stats.usedF16 = false;
+    this.#stats.lastUsedF16 = false;
+    this.#stats.lastUploadedBytes = 0;
   }
 
   #recordSkip(reason: RiverRapidsSkipReason, cacheHit: boolean, probes: number): void {
@@ -530,6 +615,8 @@ export class RiverRapidsPass implements RenderPass {
     this.#stats.probesThisFrame = probes;
     this.#stats.lastCoalesced = false;
     this.#stats.lastSkipReason = reason;
+    this.#stats.lastUsedF16 = false;
+    this.#stats.lastUploadedBytes = 0;
   }
 
   #destroyResources(): void {
