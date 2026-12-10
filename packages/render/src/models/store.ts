@@ -16,6 +16,10 @@ import {
 import { obs } from '@arcward/obs';
 import { readModelGlbWithLayout } from './glb.ts';
 
+const GPU_BUF_COPY_DST = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.COPY_DST : 0x0008;
+const GPU_BUF_INDEX = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.INDEX : 0x0010;
+const GPU_BUF_VERTEX = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.VERTEX : 0x0020;
+
 export type FetchModelBytes = (file: string, entry: ModelEntry) => Promise<ArrayBuffer>;
 
 export interface ModelStoreOptions {
@@ -217,14 +221,14 @@ export function createModelStore(
       vertexBuffer = device.createBuffer({
         label: `models.vertex.${id}`,
         size: vertexBytes,
-        usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+        usage: GPU_BUF_VERTEX | GPU_BUF_COPY_DST,
       });
       device.queue.writeBuffer(vertexBuffer, 0, vertexSrc);
 
       indexBuffer = device.createBuffer({
         label: `models.index.${id}`,
         size: indexBytes,
-        usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
+        usage: GPU_BUF_INDEX | GPU_BUF_COPY_DST,
       });
       device.queue.writeBuffer(indexBuffer, 0, indexSrc);
     } catch (err) {

@@ -30,7 +30,7 @@ import { ShadowResources } from '../shadows/resources.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
 import { octEncode } from '../wgsl/octahedral.ts';
 import { MODEL_MATERIAL_SLOTS } from './material/palette.ts';
-import { MODEL_CASTER_WGSL, MODEL_SHADER_WGSL } from './model.wgsl.ts';
+import { MODEL_CASTER_WGSL, MODEL_HDR_CAP, MODEL_SHADER_WGSL } from './model.wgsl.ts';
 import { MODELS_PASS_ORDER, ModelPass, flag as modelsFlag } from './pass.ts';
 
 const W = 64;
@@ -1118,6 +1118,178 @@ describe('ModelPass PBR material realism polish (WebGPU)', () => {
     await pass.waitForPendingPipelines();
     expect(pass.pendingSpecializedPipelineCount).toBe(0);
     expect(pass.usingF16).toBe(device.features.has('shader-f16'));
+    expect(errors).toEqual([]);
+  });
+
+  it('clamps extreme 1e6 and NaN/+Inf sunColor without f16 overflow or NaN pixels on rgba16float', async () => {
+    const adapter = await navigator.gpu?.requestAdapter();
+    if (!adapter) return;
+    const requiredFeatures: GPUFeatureName[] = [];
+    if (adapter.features.has('shader-f16')) requiredFeatures.push('shader-f16');
+    const device = await adapter.requestDevice({ requiredFeatures });
+    const errors: string[] = [];
+    device.addEventListener('uncapturederror', (e) => errors.push(e.error.message));
+
+    const ring = debugRing();
+    const color = device.createTexture({
+      size: [W, H],
+      format: 'rgba16float',
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC,
+    });
+    const depth = device.createTexture({
+      size: [W, H],
+      format: 'depth32float',
+      usage: GPUTextureUsage.RENDER_ATTACHMENT,
+    });
+    const frameUniforms = device.createBuffer({
+      size: FRAME_UNIFORMS_BYTES,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+    const bytesPerRow = Math.ceil((W * 8) / 256) * 256;
+    const readBuf = device.createBuffer({
+      size: bytesPerRow * H,
+      usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+    });
+
+    const cube = cubeModel([0, 2, 4, 5, 6, 7]);
+    const pass = new ModelPass({ getModel: () => cube });
+    cleanups.push(() => {
+      pass.destroy();
+      readBuf.destroy();
+      frameUniforms.destroy();
+      depth.destroy();
+      color.destroy();
+      device.destroy();
+    });
+    await pass.init(device, ring);
+    await pass.waitForPendingPipelines();
+    expect(pass.usingF16).toBe(device.features.has('shader-f16'));
+    pass.setInstances(instances([5, 0, -0.5, 0.3, 2, 1]), 1);
+
+    const view = emptyViewState();
+    view.s = 100;
+    view.h = CAM_H;
+    view.fovRad = FOV;
+    view.pitch = -0.15;
+    const vp = mat4();
+    const ivp = mat4();
+    viewProjection(view.yaw, view.pitch, FOV, W / H, vp);
+    invert(vp, ivp);
+    const uData = new Float32Array(FRAME_UNIFORM_FLOATS);
+
+    const runWithSun = async (
+      sunColor: [number, number, number, number],
+      sunVis: number,
+      frameSeq: number,
+    ): Promise<Float32Array> => {
+      writeFrameUniforms(
+        {
+          viewProj: vp,
+          invViewProj: ivp,
+          originToCamera: [0, 0, 0, CAM_H],
+          ring: [ring.radiusM, ring.widthM, 0, 1],
+          cameraRing: [0, 0, CAM_H, 0],
+          sunDir: [SUN[0], SUN[1], SUN[2], sunVis],
+          sunColor,
+          light: new Float32Array(16),
+          viewport: [W, H, 1 / W, 1 / H],
+          time: [0, 0.5, 0, 1],
+        },
+        uData,
+      );
+      device.queue.writeBuffer(frameUniforms, 0, uData);
+      const enc = device.createCommandEncoder();
+      enc
+        .beginRenderPass({
+          colorAttachments: [
+            {
+              view: color.createView(),
+              loadOp: 'clear',
+              storeOp: 'store',
+              clearValue: { r: 0, g: 0, b: 0, a: 1 },
+            },
+          ],
+          depthStencilAttachment: {
+            view: depth.createView(),
+            depthClearValue: 0,
+            depthLoadOp: 'clear',
+            depthStoreOp: 'store',
+          },
+        })
+        .end();
+      pass.encode({
+        device,
+        encoder: enc,
+        colorView: color.createView(),
+        depthView: depth.createView(),
+        frameUniforms,
+        view,
+        origin: { absS: 100, u: 0, h: 0 },
+        ring,
+        timeS: 0,
+        quality: 'high',
+        width: W,
+        height: H,
+        frameSeq,
+      } as HifiFrameContext);
+      enc.copyTextureToBuffer(
+        { texture: color },
+        { buffer: readBuf, bytesPerRow },
+        { width: W, height: H },
+      );
+      device.queue.submit([enc.finish()]);
+      await readBuf.mapAsync(GPUMapMode.READ);
+      const src = new Uint8Array(readBuf.getMappedRange());
+      const packed = new Uint8Array(W * H * 8);
+      for (let y = 0; y < H; y++) {
+        packed.set(src.subarray(y * bytesPerRow, y * bytesPerRow + W * 8), y * W * 8);
+      }
+      readBuf.unmap();
+      return Float32Array.from(new Uint16Array(packed.buffer), halfToFloat);
+    };
+
+    // 1. Extreme 1e6 star radiance (>> f16 max 65504) must preserve warm hue and cap <= MODEL_HDR_CAP.
+    const extreme = await runWithSun([1e6, 5e5, 2.5e5, 0.0047], 1, 1);
+    let litCount = 0;
+    let maxChan = 0;
+    let huePreservedCount = 0;
+    for (let i = 0; i < extreme.length; i += 4) {
+      const r = extreme[i] as number;
+      const g = extreme[i + 1] as number;
+      const b = extreme[i + 2] as number;
+      const a = extreme[i + 3] as number;
+      expect(Number.isFinite(r)).toBe(true);
+      expect(Number.isFinite(g)).toBe(true);
+      expect(Number.isFinite(b)).toBe(true);
+      expect(Number.isFinite(a)).toBe(true);
+      expect(r).toBeGreaterThanOrEqual(0);
+      expect(g).toBeGreaterThanOrEqual(0);
+      expect(b).toBeGreaterThanOrEqual(0);
+      expect(Math.max(r, g, b)).toBeLessThanOrEqual(MODEL_HDR_CAP + 0.05);
+      const peak = Math.max(r, g, b);
+      if (peak > maxChan) maxChan = peak;
+      if (peak > 1.0) {
+        litCount++;
+        if (r > g && g > b) huePreservedCount++;
+      }
+    }
+    expect(litCount).toBeGreaterThan(20);
+    expect(huePreservedCount).toBeGreaterThan(10);
+    expect(maxChan).toBeGreaterThan(2.5);
+    expect(maxChan).toBeLessThanOrEqual(MODEL_HDR_CAP + 0.05);
+
+    // 2. Poisoned NaN / +Inf / negative sunColor & NaN sunVis must produce 100% finite output.
+    const poisoned = await runWithSun(
+      [Number.NaN, Number.POSITIVE_INFINITY, -100, 0.0047],
+      Number.NaN,
+      2,
+    );
+    for (let i = 0; i < poisoned.length; i++) {
+      expect(Number.isFinite(poisoned[i])).toBe(true);
+      expect(poisoned[i]).toBeGreaterThanOrEqual(0);
+    }
+
+    await device.queue.onSubmittedWorkDone();
     expect(errors).toEqual([]);
   });
 });

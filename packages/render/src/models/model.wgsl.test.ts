@@ -113,7 +113,12 @@ describe('model.wgsl optimization invariants (#736, #1116)', () => {
 
     for (const src of [MODEL_SHADER_WGSL, MODEL_SHADER_F16_WGSL]) {
       const noComments = src.replace(/\/\/[^\n]*/g, '');
-      expect(noComments).toContain('fn clampModelHdr(');
+      expect(noComments).toContain('fn clampModelHdr(rgb: vec3<f32>) -> vec3<f32>');
+      expect(noComments).toContain('const MODEL_HDR_CAP: f32 = 3.2;');
+      expect(noComments).toContain(
+        'let sunColH = mvec3(clamp(sunCol, vec3<f32>(0.0), vec3<f32>(64.0)));',
+      );
+      expect(noComments).toContain('return vec4<f32>(clampModelHdr(color), 1.0);');
       expect(noComments).toContain('let modelSilhouetteRim =');
       expect(noComments).not.toMatch(/\bpow\s*\(/);
       expect(noComments).not.toMatch(/\b(dpdx|dpdy|fwidth)\w*\s*\(/);

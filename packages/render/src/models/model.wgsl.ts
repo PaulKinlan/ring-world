@@ -527,14 +527,20 @@ fn fsPrepassFade(in: ModelVOut, @builtin(front_facing) ff: bool) -> ModelPrepass
 `;
 
 const LIT_WGSL = /* wgsl */ `
-const MODEL_HDR_CAP: mf16 = mf16(3.2);
+const MODEL_HDR_CAP: f32 = 3.2;
 
-fn clampModelHdr(rgb: mvec3) -> mvec3 {
-  let peak = max(rgb.x, max(rgb.y, rgb.z));
+fn clampModelHdr(rgb: vec3<f32>) -> vec3<f32> {
+  let safe = vec3<f32>(
+    select(0.0, rgb.x, rgb.x == rgb.x),
+    select(0.0, rgb.y, rgb.y == rgb.y),
+    select(0.0, rgb.z, rgb.z == rgb.z),
+  );
+  let clamped = clamp(safe, vec3<f32>(0.0), vec3<f32>(1e20));
+  let peak = max(clamped.x, max(clamped.y, clamped.z));
   if (peak > MODEL_HDR_CAP) {
-    return rgb * (MODEL_HDR_CAP / peak);
+    return clamped * (MODEL_HDR_CAP / peak);
   }
-  return max(rgb, mvec3(mf16(0.0)));
+  return clamped;
 }
 
 // The same light as terrain.wgsl: the star (with cascaded, height-field, cloud and contact
@@ -555,8 +561,14 @@ fn modelLit(in: ModelVOut, frontFacing: bool) -> vec4<f32> {
     frame.sunDir.xyz * inverseSqrt(max(sunLen2, 1e-8)),
     sunLen2 > 1e-8,
   );
-  let sunVis = clamp(frame.sunDir.w, 0.0, 1.0);
-  let sunCol = frame.sunColor.rgb;
+  let sunVisRaw = select(0.0, frame.sunDir.w, frame.sunDir.w == frame.sunDir.w);
+  let sunVis = clamp(sunVisRaw, 0.0, 1.0);
+  let sunColRaw = vec3<f32>(
+    select(0.0, frame.sunColor.r, frame.sunColor.r == frame.sunColor.r),
+    select(0.0, frame.sunColor.g, frame.sunColor.g == frame.sunColor.g),
+    select(0.0, frame.sunColor.b, frame.sunColor.b == frame.sunColor.b),
+  );
+  let sunCol = clamp(sunColRaw, vec3<f32>(0.0), vec3<f32>(1e20));
   let ndotl = max(dot(N, L), 0.0);
 
   var shadow = 1.0;
@@ -572,12 +584,12 @@ fn modelLit(in: ModelVOut, frontFacing: bool) -> vec4<f32> {
   let ao = ambientAt(screenUv, surf.occlusion, distM);
 
   let sunVisH = mf16(sunVis);
-  let sunColH = mvec3(sunCol);
+  let sunColH = mvec3(clamp(sunCol, vec3<f32>(0.0), vec3<f32>(64.0)));
   let ndotlH = mf16(ndotl);
-  let aoH = mf16(ao);
-  let albH = mvec3(surf.albedo);
-  let roughH = mf16(surf.roughness);
-  let metalH = mf16(surf.metallic);
+  let aoH = mf16(clamp(select(1.0, ao, ao == ao), 0.0, 1.0));
+  let albH = mvec3(clamp(surf.albedo, vec3<f32>(0.0), vec3<f32>(4.0)));
+  let roughH = mf16(clamp(surf.roughness, 0.0, 1.0));
+  let metalH = mf16(clamp(surf.metallic, 0.0, 1.0));
   let skyOcc = mf16(0.50) + mf16(0.50) * ndotlH;
   let skyFill = mvec3(mf16(0.15), mf16(0.22), mf16(0.34)) * (mf16(0.12) + mf16(0.88) * sunVisH) * skyOcc;
   let groundFill = mvec3(mf16(0.04), mf16(0.035), mf16(0.03)) * (mf16(0.15) + mf16(0.85) * sunVisH);
@@ -662,7 +674,7 @@ fn modelLit(in: ModelVOut, frontFacing: bool) -> vec4<f32> {
       (fresnel5 * aoH * rimMask * mf16(sunVis * shadow));
     color += direct * shadow + vec3<f32>(modelSilhouetteRim);
   }
-  return vec4<f32>(vec3<f32>(clampModelHdr(mvec3(color))), 1.0);
+  return vec4<f32>(clampModelHdr(color), 1.0);
 }
 
 @fragment
