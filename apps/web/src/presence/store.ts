@@ -51,12 +51,17 @@ function defaultStorage(): Pick<Storage, 'getItem' | 'setItem'> | null {
  * `QuotaExceededError`, or contains corrupt/tampered JSON.
  */
 export function createPresencePrefStore(opts: PresencePrefStoreOptions = {}): PresencePrefStore {
-  const safeOpts = opts && typeof opts === 'object' ? opts : {};
-  const storage = safeOpts.storage === undefined ? defaultStorage() : safeOpts.storage;
-  const key =
-    typeof safeOpts.key === 'string' && safeOpts.key.length > 0
-      ? safeOpts.key
-      : PRESENCE_PREFS_STORAGE_KEY;
+  const safeOpts: Record<string, unknown> =
+    opts && typeof opts === 'object' && !Array.isArray(opts)
+      ? (opts as unknown as Record<string, unknown>)
+      : {};
+  const rawStorage = own(safeOpts, 'storage') as
+    | Pick<Storage, 'getItem' | 'setItem'>
+    | null
+    | undefined;
+  const storage = rawStorage === undefined ? defaultStorage() : rawStorage;
+  const rawKey = own(safeOpts, 'key');
+  const key = typeof rawKey === 'string' && rawKey.length > 0 ? rawKey : PRESENCE_PREFS_STORAGE_KEY;
   let memory: PresencePrefs = { ...DEFAULT_PRESENCE_PREFS };
 
   return {
@@ -68,7 +73,9 @@ export function createPresencePrefStore(opts: PresencePrefStoreOptions = {}): Pr
       } catch {
         return { ...memory };
       }
-      if (!raw || raw.length > MAX_PREFS_BYTES) return { ...DEFAULT_PRESENCE_PREFS };
+      if (typeof raw !== 'string' || !raw || raw.length > MAX_PREFS_BYTES) {
+        return { ...DEFAULT_PRESENCE_PREFS };
+      }
       try {
         const parsed = JSON.parse(raw) as Record<string, unknown> | null;
         if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {

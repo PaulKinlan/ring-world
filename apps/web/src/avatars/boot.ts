@@ -21,6 +21,25 @@ export const EXPLORER_AVATARS_STATUS_EVENT = 'arcward:explorer-avatars-status';
 /** Collision-free hotkey toggling client-side `hideAgents` filtering (`Alt+Shift+V`). */
 export const EXPLORER_AVATARS_HIDE_AGENTS_KEY = 'KeyV';
 export const EXPLORER_AVATARS_TICK_MS = 60;
+const MIN_AVATARS_TICK_MS = 30;
+const MAX_AVATARS_TICK_MS = 3_600_000;
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function own(obj: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
+
+function safeCall(fn: (() => void) | null | undefined): void {
+  if (!fn) return;
+  try {
+    fn();
+  } catch {
+    // Isolate hook/listener teardown errors.
+  }
+}
 
 export interface ExplorerAvatarsEventDetail {
   readonly avatars?: readonly AvatarBridgeItem[];
@@ -57,7 +76,8 @@ export interface AttachExplorerAvatarsOptions {
   readonly nowS?: () => number;
 }
 
-function safeRingKey(spec: RingSpec): RingKey | null {
+function safeRingKey(spec: RingSpec | null | undefined): RingKey | null {
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return null;
   try {
     return ringKey(spec);
   } catch {
@@ -73,21 +93,63 @@ function readReducedMotion(win: Window | undefined): boolean {
   }
 }
 
-export function shouldIgnoreExplorerAvatarsKeyEvent(e: KeyboardEvent, doc: Document): boolean {
-  if (e.repeat || e.isComposing) return true;
-  if (isEditableKeyTarget(e.target)) return true;
-  if (hasOpenModalDialog(doc)) return true;
+export function shouldIgnoreExplorerAvatarsKeyEvent(
+  e: KeyboardEvent | null | undefined,
+  doc: Document | null | undefined,
+): boolean {
+  if (!e) return true;
+  if (e.defaultPrevented || e.repeat || e.isComposing || e.keyCode === 229) return true;
+  if (typeof e.composedPath === 'function') {
+    try {
+      const path = e.composedPath();
+      if (Array.isArray(path)) {
+        for (let i = 0; i < path.length; i++) {
+          if (isEditableKeyTarget(path[i] ?? null)) return true;
+        }
+      }
+    } catch {
+      // Ignore composedPath throws on synthetic keyboard events.
+    }
+  }
+  if (isEditableKeyTarget(e.target) || isEditableKeyTarget(doc?.activeElement ?? null)) {
+    return true;
+  }
+  try {
+    if (hasOpenModalDialog(doc)) return true;
+  } catch {
+    // Ignore modal checks on stub documents.
+  }
+  if (doc?.documentElement?.classList?.contains('aw-clean')) return true;
+  if (doc?.body?.classList?.contains('aw-clean')) return true;
+  if (typeof doc?.querySelector === 'function') {
+    try {
+      if (doc.querySelector('[aria-modal="true"]:not([hidden])') != null) return true;
+      if (doc.querySelector('.aw-ui.aw-clean') != null) return true;
+      if (doc.querySelector('.aw-clean') != null) return true;
+    } catch {
+      // Ignore querySelector errors on stub documents.
+    }
+  }
   return false;
 }
 
 /** Deterministic nearby pair (1 human explorer + 1 clearly badged AI-Agent scout) for previews/tests. */
 export function buildPreviewAvatars(origin: RingPos): AvatarBridgeItem[] {
+  const safeOrigin = isPlainObject(origin) ? origin : {};
+  const rawTs0 = own(safeOrigin, 'ts0');
+  const rawS = own(safeOrigin, 's');
+  const rawU = own(safeOrigin, 'u');
+  const rawH = own(safeOrigin, 'h');
+  const ts0 = typeof rawTs0 === 'number' && Number.isFinite(rawTs0) ? rawTs0 : 0;
+  const s = typeof rawS === 'number' && Number.isFinite(rawS) ? rawS : 0;
+  const u = typeof rawU === 'number' && Number.isFinite(rawU) ? rawU : 0;
+  const h = typeof rawH === 'number' && Number.isFinite(rawH) ? rawH : 0;
   return [
     {
       id: 'human-wayfarer',
       actorKind: 'human',
       form: 'explorer',
-      pos: { ts0: origin.ts0, s: origin.s + 24, u: origin.u - 6, h: origin.h },
+      pos: { ts0, s: s + 24, u: u - 6, h },
       yawRad: Math.PI * 0.85,
       accentHue: 0.25,
     },
@@ -95,7 +157,7 @@ export function buildPreviewAvatars(origin: RingPos): AvatarBridgeItem[] {
       id: 'agent:surveyor-01',
       actorKind: 'agent',
       form: 'flycycle',
-      pos: { ts0: origin.ts0, s: origin.s + 38, u: origin.u + 9, h: origin.h + 4 },
+      pos: { ts0, s: s + 38, u: u + 9, h: h + 4 },
       yawRad: 0.2,
       velS: 18,
       accentHue: 0.65,
@@ -107,17 +169,29 @@ export function attachExplorerAvatars(
   app: App,
   opts: AttachExplorerAvatarsOptions = {},
 ): ExplorerAvatarsController {
-  const doc = opts.doc ?? (typeof document !== 'undefined' ? document : undefined);
-  const win = opts.win ?? (typeof window !== 'undefined' ? window : undefined);
+  const safeOpts: AttachExplorerAvatarsOptions = isPlainObject(opts)
+    ? (opts as AttachExplorerAvatarsOptions)
+    : {};
+  const doc = safeOpts.doc ?? (typeof document !== 'undefined' ? document : undefined);
+  const win = safeOpts.win ?? (typeof window !== 'undefined' ? window : undefined);
   const sender: ExplorerAvatarsSender | null =
-    opts.renderSender ?? (opts.renderPort ? createExplorerAvatarsSender(opts.renderPort) : null);
-  const nowS = opts.nowS ?? (() => Date.now() / 1000);
+    safeOpts.renderSender ??
+    (safeOpts.renderPort ? createExplorerAvatarsSender(safeOpts.renderPort) : null);
+  const nowFn = typeof safeOpts.nowS === 'function' ? safeOpts.nowS : () => Date.now() / 1000;
+  const safeNowS = (): number => {
+    try {
+      const v = nowFn();
+      return typeof v === 'number' && Number.isFinite(v) ? v : Date.now() / 1000;
+    } catch {
+      return Date.now() / 1000;
+    }
+  };
 
   const interpolator = new WebAvatarInterpolator();
   let stopped = false;
   let visible = true;
-  let hideAgents = Boolean(opts.hideAgents);
-  let activeSpec: RingSpec | null = app.spec ?? null;
+  let hideAgents = Boolean(safeOpts.hideAgents);
+  let activeSpec: RingSpec | null = app?.spec ?? null;
   let activeKey: RingKey | null = activeSpec ? safeRingKey(activeSpec) : null;
   let reducedMotion = readReducedMotion(win);
   let lastWasEmpty = true;
@@ -142,7 +216,7 @@ export function attachExplorerAvatars(
 
   const flush = (tS?: number): void => {
     if (stopped || !sender || !activeSpec || !activeKey) return;
-    const t = tS ?? nowS();
+    const t = typeof tS === 'number' && Number.isFinite(tS) ? tS : safeNowS();
     const sampled = interpolator.sample(t, activeSpec, { hideAgents });
     if (sampled.length === 0) {
       if (!lastWasEmpty) {
@@ -163,28 +237,30 @@ export function attachExplorerAvatars(
 
   const ingest = (avatars: readonly AvatarBridgeItem[], tS?: number): void => {
     if (stopped || !activeSpec) return;
-    const t = tS ?? nowS();
+    const t = typeof tS === 'number' && Number.isFinite(tS) ? tS : safeNowS();
     interpolator.ingest(avatars, t, activeSpec);
     flush(t);
   };
 
   const onAvatarsEvent = (ev: Event): void => {
     if (stopped) return;
-    const detail = (ev as CustomEvent<Partial<ExplorerAvatarsEventDetail>>).detail;
-    if (!detail || typeof detail !== 'object') return;
-    if (typeof detail.hideAgents === 'boolean' && detail.hideAgents !== hideAgents) {
-      hideAgents = detail.hideAgents;
+    const detail = (ev as CustomEvent<Partial<ExplorerAvatarsEventDetail>>)?.detail;
+    if (!isPlainObject(detail)) return;
+    const rawHide = own(detail, 'hideAgents');
+    if (typeof rawHide === 'boolean' && rawHide !== hideAgents) {
+      hideAgents = rawHide;
       sender?.setHideAgents(hideAgents);
     }
-    if (detail.clear) {
+    if (own(detail, 'clear') === true) {
       interpolator.clear();
       lastWasEmpty = true;
       sender?.clear(activeKey ?? undefined);
       emitStatus(0);
       return;
     }
-    if (Array.isArray(detail.avatars)) {
-      const clean = sanitizeAvatarBridgeList(detail.avatars);
+    const rawAvatars = own(detail, 'avatars');
+    if (Array.isArray(rawAvatars)) {
+      const clean = sanitizeAvatarBridgeList(rawAvatars);
       ingest(clean);
     } else {
       flush();
@@ -192,7 +268,7 @@ export function attachExplorerAvatars(
   };
 
   const onKeyDown = (e: KeyboardEvent): void => {
-    if (stopped || !doc) return;
+    if (stopped || !doc || !e) return;
     if (
       !e.altKey ||
       !e.shiftKey ||
@@ -203,35 +279,59 @@ export function attachExplorerAvatars(
       return;
     }
     if (shouldIgnoreExplorerAvatarsKeyEvent(e, doc)) return;
-    e.preventDefault();
+    e.preventDefault?.();
     hideAgents = !hideAgents;
     sender?.setHideAgents(hideAgents);
     flush();
   };
 
-  const unsubRing = app.onRingChange?.((update: AppRingUpdate) => {
+  const onVisibilityChange = (): void => {
     if (stopped) return;
-    activeSpec = update.spec;
-    activeKey = safeRingKey(activeSpec);
-    interpolator.clear();
-    lastWasEmpty = true;
-    sender?.clear();
-    emitStatus(0);
-  });
+    if (doc?.visibilityState !== 'hidden' && interpolator.size > 0) {
+      flush();
+    }
+  };
 
-  const mediaQuery = win?.matchMedia?.('(prefers-reduced-motion: reduce)');
+  let unsubRing: (() => void) | undefined;
+  try {
+    unsubRing = app?.onRingChange?.((update: AppRingUpdate) => {
+      if (stopped) return;
+      activeSpec = update?.spec ?? null;
+      activeKey = activeSpec ? safeRingKey(activeSpec) : null;
+      interpolator.clear();
+      lastWasEmpty = true;
+      sender?.clear();
+      emitStatus(0);
+    });
+  } catch {
+    unsubRing = undefined;
+  }
+
+  let mediaQuery: MediaQueryList | undefined;
+  try {
+    mediaQuery = win?.matchMedia?.('(prefers-reduced-motion: reduce)');
+  } catch {
+    mediaQuery = undefined;
+  }
   const onMotionChange = (ev: MediaQueryListEvent): void => {
-    reducedMotion = Boolean(ev.matches);
+    if (stopped) return;
+    reducedMotion = Boolean(ev?.matches);
     sender?.setReducedMotion(reducedMotion);
   };
-  mediaQuery?.addEventListener?.('change', onMotionChange);
-  doc?.addEventListener(EXPLORER_AVATARS_EVENT, onAvatarsEvent);
-  win?.addEventListener('keydown', onKeyDown);
+  safeCall(() => mediaQuery?.addEventListener?.('change', onMotionChange));
+  safeCall(() => doc?.addEventListener?.(EXPLORER_AVATARS_EVENT, onAvatarsEvent));
+  safeCall(() => doc?.addEventListener?.('visibilitychange', onVisibilityChange));
+  safeCall(() => win?.addEventListener?.('keydown', onKeyDown));
 
-  const tickMs = Math.max(30, opts.tickMs ?? EXPLORER_AVATARS_TICK_MS);
+  const rawTickMs = safeOpts.tickMs;
+  const tickMs =
+    typeof rawTickMs === 'number' && Number.isFinite(rawTickMs)
+      ? Math.max(MIN_AVATARS_TICK_MS, Math.min(MAX_AVATARS_TICK_MS, Math.floor(rawTickMs)))
+      : EXPLORER_AVATARS_TICK_MS;
   const timer =
     typeof setInterval === 'function'
       ? setInterval(() => {
+          if (stopped || doc?.visibilityState === 'hidden') return;
           if (interpolator.size > 0) flush();
         }, tickMs)
       : null;
@@ -247,11 +347,13 @@ export function attachExplorerAvatars(
       return interpolator.size;
     },
     setVisible(next: boolean) {
+      if (stopped) return;
       visible = Boolean(next);
       sender?.setActive(visible);
       flush();
     },
     setHideAgents(next: boolean) {
+      if (stopped) return;
       hideAgents = Boolean(next);
       sender?.setHideAgents(hideAgents);
       flush();
@@ -259,6 +361,7 @@ export function attachExplorerAvatars(
     ingest,
     flush,
     clear() {
+      if (stopped) return;
       interpolator.clear();
       lastWasEmpty = true;
       sender?.clear(activeKey ?? undefined);
@@ -268,13 +371,14 @@ export function attachExplorerAvatars(
       if (stopped) return;
       stopped = true;
       if (timer !== null) clearInterval(timer);
-      unsubRing?.();
-      mediaQuery?.removeEventListener?.('change', onMotionChange);
-      doc?.removeEventListener(EXPLORER_AVATARS_EVENT, onAvatarsEvent);
-      win?.removeEventListener('keydown', onKeyDown);
+      safeCall(unsubRing);
+      safeCall(() => mediaQuery?.removeEventListener?.('change', onMotionChange));
+      safeCall(() => doc?.removeEventListener?.(EXPLORER_AVATARS_EVENT, onAvatarsEvent));
+      safeCall(() => doc?.removeEventListener?.('visibilitychange', onVisibilityChange));
+      safeCall(() => win?.removeEventListener?.('keydown', onKeyDown));
       interpolator.clear();
-      sender?.clear(activeKey ?? undefined);
-      sender?.close();
+      safeCall(() => sender?.clear(activeKey ?? undefined));
+      safeCall(() => sender?.close());
     },
   };
 }

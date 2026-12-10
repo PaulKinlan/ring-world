@@ -1,7 +1,7 @@
 // Smooth wrap-safe remote avatar pose interpolator for `?flags=explorer-avatars` (main thread).
 // Handles circumferential `s = 0` wrap seams via `deltaPosS`, snaps teleports, prunes stale
 // peers, and enforces client-side `hideAgents` filtering.
-import { deltaPosS, type RingPos, type RingSpec } from '@arcward/core';
+import { deltaPosS, floorMod, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import {
   type AvatarActorKind,
   type AvatarBridgeItem,
@@ -11,9 +11,22 @@ import {
 
 const TWO_PI = Math.PI * 2;
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function own(obj: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
+
+function unzero(v: number): number {
+  return v === 0 ? 0 : v;
+}
+
 function clamp(v: number, lo: number, hi: number): number {
   if (!Number.isFinite(v)) return lo;
-  return Math.min(Math.max(v, lo), hi);
+  const c = Math.min(Math.max(v, lo), hi);
+  return c === 0 ? 0 : c;
 }
 
 function wrapAngleRad(a: number): number {
@@ -21,12 +34,50 @@ function wrapAngleRad(a: number): number {
   let r = a % TWO_PI;
   if (r > Math.PI) r -= TWO_PI;
   if (r < -Math.PI) r += TWO_PI;
-  return r;
+  return r === 0 ? 0 : r;
 }
 
 function lerpAngleRad(from: number, to: number, t: number): number {
   const diff = wrapAngleRad(to - from);
   return wrapAngleRad(from + diff * t);
+}
+
+function isFiniteRingPos(raw: unknown): raw is RingPos {
+  if (!isPlainObject(raw)) return false;
+  const ts0 = own(raw, 'ts0');
+  const s = own(raw, 's');
+  const u = own(raw, 'u');
+  const h = own(raw, 'h');
+  return (
+    typeof ts0 === 'number' &&
+    Number.isFinite(ts0) &&
+    typeof s === 'number' &&
+    Number.isFinite(s) &&
+    typeof u === 'number' &&
+    Number.isFinite(u) &&
+    typeof h === 'number' &&
+    Number.isFinite(h)
+  );
+}
+
+/** Overflow-safe wrapped circumferential signed arc `from -> to` in `[-C/2, C/2)`. */
+export function safeDeltaAvatarS(from: RingPos, to: RingPos, circumferenceM: number): number {
+  if (!Number.isFinite(circumferenceM) || circumferenceM <= 0) return 0;
+  const direct = deltaPosS(from, to, circumferenceM);
+  if (Number.isFinite(direct)) return unzero(direct);
+  const tilesAround = circumferenceM / TILE_BASE_M;
+  const wrapAbs = (pos: RingPos): number => {
+    const wrappedTs0 =
+      Number.isFinite(tilesAround) && tilesAround > 0 ? floorMod(pos.ts0, tilesAround) : 0;
+    const wrappedS = floorMod(pos.s, circumferenceM);
+    const total = wrappedTs0 * TILE_BASE_M + wrappedS;
+    return Number.isFinite(total) ? floorMod(total, circumferenceM) : 0;
+  };
+  let diff = wrapAbs(to) - wrapAbs(from);
+  const half = circumferenceM * 0.5;
+  if (diff > half) diff -= circumferenceM;
+  if (diff < -half) diff += circumferenceM;
+  return Number.isFinite(diff) ? unzero(diff) : 0;
 }
 
 interface InterpolatedTrack {
@@ -63,16 +114,19 @@ export class WebAvatarInterpolator {
   readonly #maxTracks: number;
 
   constructor(opts: WebAvatarInterpolatorOptions = {}) {
-    this.#interpWindowS = clamp(opts.interpWindowS ?? 0.15, 0.02, 2.0);
-    this.#teleportSnapM = clamp(opts.teleportSnapM ?? 500, 10, 1e6);
-    this.#staleTimeoutS = clamp(opts.staleTimeoutS ?? 10, 0.5, 120);
-    this.#maxTracks = Math.max(
-      1,
-      Math.min(
-        EXPLORER_AVATARS_MAX_BRIDGE_COUNT,
-        Math.floor(opts.maxTracks ?? EXPLORER_AVATARS_MAX_BRIDGE_COUNT),
-      ),
-    );
+    const safeOpts: Record<string, unknown> = isPlainObject(opts) ? opts : {};
+    const rawInterp = own(safeOpts, 'interpWindowS');
+    const rawSnap = own(safeOpts, 'teleportSnapM');
+    const rawStale = own(safeOpts, 'staleTimeoutS');
+    const rawMax = own(safeOpts, 'maxTracks');
+    this.#interpWindowS = clamp(typeof rawInterp === 'number' ? rawInterp : 0.15, 0.02, 2.0);
+    this.#teleportSnapM = clamp(typeof rawSnap === 'number' ? rawSnap : 500, 10, 1e6);
+    this.#staleTimeoutS = clamp(typeof rawStale === 'number' ? rawStale : 10, 0.5, 120);
+    const maxTracksCandidate =
+      typeof rawMax === 'number' && Number.isFinite(rawMax)
+        ? Math.floor(rawMax)
+        : EXPLORER_AVATARS_MAX_BRIDGE_COUNT;
+    this.#maxTracks = Math.max(1, Math.min(EXPLORER_AVATARS_MAX_BRIDGE_COUNT, maxTracksCandidate));
   }
 
   get size(): number {
@@ -91,6 +145,8 @@ export class WebAvatarInterpolator {
     if (
       !Array.isArray(avatars) ||
       !Number.isFinite(nowS) ||
+      !isPlainObject(ring) ||
+      typeof ring.circumferenceM !== 'number' ||
       !Number.isFinite(ring.circumferenceM) ||
       ring.circumferenceM <= 0
     ) {
@@ -99,28 +155,62 @@ export class WebAvatarInterpolator {
     const C = ring.circumferenceM;
 
     for (let i = 0; i < avatars.length; i++) {
-      const item = avatars[i];
-      if (!item || typeof item.id !== 'string' || item.id.length === 0) continue;
-      const yaw = wrapAngleRad(item.yawRad);
-      const pitch = clamp(item.pitchRad ?? 0, -Math.PI * 0.49, Math.PI * 0.49);
-      const existing = this.#tracks.get(item.id);
+      const rawItem = avatars[i];
+      if (!isPlainObject(rawItem)) continue;
+      const rawId = own(rawItem, 'id');
+      if (typeof rawId !== 'string') continue;
+      const id = rawId.trim().slice(0, 64);
+      if (id.length === 0 || id === '__proto__' || id === 'constructor' || id === 'prototype') {
+        continue;
+      }
+      const rawPos = own(rawItem, 'pos');
+      if (!isFiniteRingPos(rawPos)) continue;
+      const pos: RingPos = {
+        ts0: unzero(rawPos.ts0),
+        s: unzero(rawPos.s),
+        u: unzero(rawPos.u),
+        h: unzero(rawPos.h),
+      };
+      const rawActorKind = own(rawItem, 'actorKind');
+      const actorKind: AvatarActorKind = rawActorKind === 'agent' ? 'agent' : 'human';
+      const rawForm = own(rawItem, 'form');
+      const form: AvatarForm = rawForm === 'flycycle' || rawForm === 'ship' ? rawForm : 'explorer';
+      const rawYaw = own(rawItem, 'yawRad');
+      const rawPitch = own(rawItem, 'pitchRad');
+      const rawVelS = own(rawItem, 'velS');
+      const rawVelU = own(rawItem, 'velU');
+      const rawVelH = own(rawItem, 'velH');
+      const rawAccentHue = own(rawItem, 'accentHue');
+      const yaw = wrapAngleRad(typeof rawYaw === 'number' ? rawYaw : 0);
+      const pitch = clamp(
+        typeof rawPitch === 'number' ? rawPitch : 0,
+        -Math.PI * 0.49,
+        Math.PI * 0.49,
+      );
+      const velS = clamp(typeof rawVelS === 'number' ? rawVelS : 0, -2e5, 2e5);
+      const velU = clamp(typeof rawVelU === 'number' ? rawVelU : 0, -2e5, 2e5);
+      const velH = clamp(typeof rawVelH === 'number' ? rawVelH : 0, -2e5, 2e5);
+      const accentHue =
+        typeof rawAccentHue === 'number' && Number.isFinite(rawAccentHue)
+          ? clamp(rawAccentHue, 0, 1)
+          : undefined;
+      const existing = this.#tracks.get(id);
       if (!existing) {
         if (this.#tracks.size >= this.#maxTracks) continue;
-        const p: RingPos = { ts0: item.pos.ts0, s: item.pos.s, u: item.pos.u, h: item.pos.h };
-        this.#tracks.set(item.id, {
-          id: item.id,
-          actorKind: item.actorKind,
-          form: item.form,
-          prevPos: { ...p },
-          targetPos: p,
+        this.#tracks.set(id, {
+          id,
+          actorKind,
+          form,
+          prevPos: { ...pos },
+          targetPos: pos,
           prevYaw: yaw,
           targetYaw: yaw,
           prevPitch: pitch,
           targetPitch: pitch,
-          velS: item.velS ?? 0,
-          velU: item.velU ?? 0,
-          velH: item.velH ?? 0,
-          ...(item.accentHue !== undefined ? { accentHue: item.accentHue } : {}),
+          velS,
+          velU,
+          velH,
+          ...(accentHue !== undefined ? { accentHue } : {}),
           prevTimeS: nowS,
           targetTimeS: nowS,
           lastSeenS: nowS,
@@ -129,22 +219,22 @@ export class WebAvatarInterpolator {
       }
 
       const cur = this.#evalTrack(existing, nowS, C);
-      const ds = deltaPosS(cur.pos, item.pos, C);
-      const du = item.pos.u - cur.pos.u;
-      const dh = item.pos.h - cur.pos.h;
+      const ds = safeDeltaAvatarS(cur.pos, pos, C);
+      const du = pos.u - cur.pos.u;
+      const dh = pos.h - cur.pos.h;
       const jumpDist = Math.hypot(ds, du, dh);
 
-      existing.actorKind = item.actorKind;
-      existing.form = item.form;
-      existing.velS = item.velS ?? 0;
-      existing.velU = item.velU ?? 0;
-      existing.velH = item.velH ?? 0;
-      if (item.accentHue !== undefined) existing.accentHue = item.accentHue;
+      existing.actorKind = actorKind;
+      existing.form = form;
+      existing.velS = velS;
+      existing.velU = velU;
+      existing.velH = velH;
+      if (accentHue !== undefined) existing.accentHue = accentHue;
       existing.lastSeenS = nowS;
 
       if (!Number.isFinite(jumpDist) || jumpDist > this.#teleportSnapM) {
-        existing.prevPos = { ts0: item.pos.ts0, s: item.pos.s, u: item.pos.u, h: item.pos.h };
-        existing.targetPos = { ts0: item.pos.ts0, s: item.pos.s, u: item.pos.u, h: item.pos.h };
+        existing.prevPos = { ...pos };
+        existing.targetPos = { ...pos };
         existing.prevYaw = yaw;
         existing.targetYaw = yaw;
         existing.prevPitch = pitch;
@@ -153,7 +243,7 @@ export class WebAvatarInterpolator {
         existing.targetTimeS = nowS;
       } else {
         existing.prevPos = cur.pos;
-        existing.targetPos = { ts0: item.pos.ts0, s: item.pos.s, u: item.pos.u, h: item.pos.h };
+        existing.targetPos = { ...pos };
         existing.prevYaw = cur.yaw;
         existing.targetYaw = yaw;
         existing.prevPitch = cur.pitch;
@@ -182,13 +272,16 @@ export class WebAvatarInterpolator {
   ): AvatarBridgeItem[] {
     if (
       !Number.isFinite(nowS) ||
+      !isPlainObject(ring) ||
+      typeof ring.circumferenceM !== 'number' ||
       !Number.isFinite(ring.circumferenceM) ||
       ring.circumferenceM <= 0
     ) {
       return [];
     }
     this.prune(nowS);
-    const hideAgents = Boolean(opts.hideAgents);
+    const safeOpts = isPlainObject(opts) ? opts : {};
+    const hideAgents = Boolean(own(safeOpts, 'hideAgents'));
     const C = ring.circumferenceM;
     const out: AvatarBridgeItem[] = [];
     for (const track of this.#tracks.values()) {
@@ -219,16 +312,20 @@ export class WebAvatarInterpolator {
     const span = track.targetTimeS - track.prevTimeS;
     const t = span > 1e-4 ? clamp((nowS - track.prevTimeS) / span, 0, 1) : 1;
     const ease = t * t * (3 - 2 * t);
-    const ds = deltaPosS(track.prevPos, track.targetPos, circumferenceM);
+    const ds = safeDeltaAvatarS(track.prevPos, track.targetPos, circumferenceM);
+    const nextS = track.prevPos.s + ds * ease;
+    const nextU = track.prevPos.u + (track.targetPos.u - track.prevPos.u) * ease;
+    const nextH = track.prevPos.h + (track.targetPos.h - track.prevPos.h) * ease;
+    const nextPitch = track.prevPitch + (track.targetPitch - track.prevPitch) * ease;
     return {
       pos: {
-        ts0: track.prevPos.ts0,
-        s: track.prevPos.s + ds * ease,
-        u: track.prevPos.u + (track.targetPos.u - track.prevPos.u) * ease,
-        h: track.prevPos.h + (track.targetPos.h - track.prevPos.h) * ease,
+        ts0: unzero(track.prevPos.ts0),
+        s: Number.isFinite(nextS) ? unzero(nextS) : unzero(track.targetPos.s),
+        u: Number.isFinite(nextU) ? unzero(nextU) : unzero(track.targetPos.u),
+        h: Number.isFinite(nextH) ? unzero(nextH) : unzero(track.targetPos.h),
       },
       yaw: lerpAngleRad(track.prevYaw, track.targetYaw, ease),
-      pitch: track.prevPitch + (track.targetPitch - track.prevPitch) * ease,
+      pitch: Number.isFinite(nextPitch) ? unzero(nextPitch) : unzero(track.targetPitch),
     };
   }
 }

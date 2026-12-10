@@ -99,7 +99,7 @@ function safeObsEvent(name: string, data: Record<string, unknown>): void {
 export function resolvePresenceOptionBBandPairs(
   spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
 ): number {
-  if (spec?.ends !== 'caps') return 0;
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec) || spec.ends !== 'caps') return 0;
   const raw = spec.bands;
   if (typeof raw === 'number' && Number.isFinite(raw)) {
     if (raw < 2) return 0;
@@ -118,16 +118,30 @@ export function snapPresenceJumpToLandStrip(
   spec: Pick<RingSpec, 'ends' | 'bands' | 'generator' | 'circumferenceM'> | null | undefined,
   pos: Readonly<RingPos>,
 ): RingPos {
+  if (!isFinitePos(pos)) {
+    return { ts0: 0, s: 0, u: 0, h: 0 };
+  }
   const pairs = resolvePresenceOptionBBandPairs(spec);
-  const circ = spec?.circumferenceM ?? 0;
+  const circ =
+    spec && typeof spec === 'object' && !Array.isArray(spec) ? (spec.circumferenceM ?? 0) : 0;
   if (pairs <= 0 || !Number.isFinite(circ) || circ <= 0) {
-    return { ts0: pos.ts0, s: pos.s, u: pos.u, h: pos.h };
+    return {
+      ts0: pos.ts0 === 0 ? 0 : pos.ts0,
+      s: pos.s === 0 ? 0 : pos.s,
+      u: pos.u === 0 ? 0 : pos.u,
+      h: pos.h === 0 ? 0 : pos.h,
+    };
   }
   const stripCount = pairs * 2;
   const sNorm = safeSNorm(pos, circ);
   const stripIdx = floorMod(Math.floor(sNorm * stripCount), stripCount);
   if (stripIdx % 2 === 0) {
-    return { ts0: pos.ts0, s: pos.s, u: pos.u, h: pos.h };
+    return {
+      ts0: pos.ts0 === 0 ? 0 : pos.ts0,
+      s: pos.s === 0 ? 0 : pos.s,
+      u: pos.u === 0 ? 0 : pos.u,
+      h: pos.h === 0 ? 0 : pos.h,
+    };
   }
   // Snap onto the adjacent solid Land Strip center (`stripIdx - 1`, which is even).
   const targetLandIdx = floorMod(stripIdx - 1, stripCount);
@@ -222,28 +236,33 @@ export function shouldIgnorePresenceHotkey(
   if (!e) return true;
   if (e.defaultPrevented || e.repeat || e.isComposing || e.keyCode === 229) return true;
   if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return true;
-  let pathTarget: EventTarget | null = null;
   if (typeof e.composedPath === 'function') {
     try {
-      pathTarget = (e.composedPath()[0] as EventTarget | undefined) ?? null;
+      const path = e.composedPath();
+      if (Array.isArray(path)) {
+        for (let i = 0; i < path.length; i++) {
+          if (isEditableKeyTarget(path[i] ?? null)) return true;
+        }
+      }
     } catch {
-      pathTarget = null;
+      // Ignore composedPath throws on synthetic keyboard events.
     }
   }
-  if (
-    isEditableKeyTarget(pathTarget) ||
-    isEditableKeyTarget(e.target) ||
-    isEditableKeyTarget(doc?.activeElement ?? null)
-  ) {
+  if (isEditableKeyTarget(e.target) || isEditableKeyTarget(doc?.activeElement ?? null)) {
     return true;
   }
-  if (hasOpenModalDialog(doc)) return true;
+  try {
+    if (hasOpenModalDialog(doc)) return true;
+  } catch {
+    // Ignore stub document throws.
+  }
   if (doc?.documentElement?.classList?.contains('aw-clean')) return true;
   if (doc?.body?.classList?.contains('aw-clean')) return true;
   if (typeof doc?.querySelector === 'function') {
     try {
       if (doc.querySelector('[aria-modal="true"]:not([hidden])') != null) return true;
       if (doc.querySelector('.aw-ui.aw-clean') != null) return true;
+      if (doc.querySelector('.aw-clean') != null) return true;
     } catch {
       // Ignore querySelector errors on stub documents.
     }
@@ -260,22 +279,39 @@ export function attachSkyArchBeacons(
   app: Pick<App, 'spec' | 'sim' | 'address' | 'readLiveView' | 'readCurrentView' | 'onRingChange'>,
   opts: AttachSkyArchBeaconsOptions = {},
 ): SkyArchBeaconsController {
-  const doc = opts.doc ?? globalThis.document;
-  const win = opts.win ?? globalThis.window;
-  const prefStore = opts.prefStore ?? createPresencePrefStore(opts);
-  const allowJump = opts.allowJump ?? true;
+  const safeOpts: AttachSkyArchBeaconsOptions =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
+  const doc = safeOpts.doc ?? globalThis.document;
+  const win = safeOpts.win ?? globalThis.window;
+  const prefStore = safeOpts.prefStore ?? createPresencePrefStore(safeOpts);
+  const allowJump = safeOpts.allowJump ?? true;
   const makeFeed =
-    opts.createFeed ??
+    safeOpts.createFeed ??
     ((spec: RingSpec, rk: string, vis: PresenceVisibility) =>
       createDemoPresenceFeed(spec, rk, { initialVisibility: vis, initialSimTimeS: lastSimTimeS }));
 
-  const initialPrefs = prefStore.load();
-  let visibility: PresenceVisibility = initialPrefs.visibility;
-  let filter: PresenceDistanceFilter = initialPrefs.filter;
-  let overlayVisible = initialPrefs.overlayVisible;
+  let initialPrefs = {
+    visibility: 'stealth' as PresenceVisibility,
+    filter: 'all' as PresenceDistanceFilter,
+    overlayVisible: true,
+  };
+  try {
+    const loaded = prefStore.load();
+    if (loaded && typeof loaded === 'object') initialPrefs = loaded;
+  } catch {
+    // Keep stealth defaults when custom prefStore.load() throws.
+  }
+  let visibility: PresenceVisibility = isValidPresenceVisibility(initialPrefs.visibility)
+    ? initialPrefs.visibility
+    : 'stealth';
+  let filter: PresenceDistanceFilter = isValidPresenceDistanceFilter(initialPrefs.filter)
+    ? initialPrefs.filter
+    : 'all';
+  let overlayVisible =
+    typeof initialPrefs.overlayVisible === 'boolean' ? initialPrefs.overlayVisible : true;
 
   let stopped = false;
-  let activeSpec: RingSpec | undefined = app.spec;
+  let activeSpec: RingSpec | undefined = app?.spec;
   let feed: PresenceFeed | null = null;
   let unsubFeed: (() => void) | null = null;
   let heartbeats: readonly PresenceHeartbeat[] = [];
@@ -285,7 +321,7 @@ export function attachSkyArchBeacons(
   let lastSimTimeS = 0;
   let hasRealSimTime = false;
   let lastPublishSimS = -1_000;
-  const usingDemoFeed = opts.createFeed === undefined;
+  const usingDemoFeed = safeOpts.createFeed === undefined;
 
   const currentPose = (): RingPos => {
     try {
@@ -601,15 +637,20 @@ export function attachSkyArchBeacons(
             // Keep caller sector fallback if sectorOf throws.
           }
         }
-        let path = formatAddress({
-          ring: activeSpec.name,
-          overrides: app.address?.overrides ?? {},
-          sector,
-          flags: app.address?.flags ?? [],
-        });
+        let path = '';
+        try {
+          path = formatAddress({
+            ring: activeSpec.name,
+            overrides: app?.address?.overrides ?? {},
+            sector,
+            flags: app?.address?.flags ?? [],
+          });
+        } catch {
+          path = `/r/${encodeURIComponent(activeSpec.name)}`;
+        }
         let currentPathname = '';
-        if (typeof opts.pathname === 'string') {
-          currentPathname = opts.pathname;
+        if (typeof safeOpts.pathname === 'string') {
+          currentPathname = safeOpts.pathname;
         } else {
           try {
             currentPathname = globalThis.location?.pathname ?? '';
@@ -624,8 +665,8 @@ export function attachSkyArchBeacons(
         safeObsCount('presence.jump', 1);
         safeObsEvent('presence.jump', { isArch: Boolean(own(rawDetail, 'isOverheadArch')) });
         lastClusterPos = null;
-        if (opts.onJump) {
-          safeCall(() => opts.onJump?.(path, safePos));
+        if (safeOpts.onJump) {
+          safeCall(() => safeOpts.onJump?.(path, safePos));
         } else {
           safeCall(() =>
             app.sim?.send({
@@ -653,12 +694,12 @@ export function attachSkyArchBeacons(
   const onKeyDown = (e: KeyboardEvent): void => {
     if (stopped || !e || e.code !== 'KeyU') return;
     if (shouldIgnorePresenceHotkey(e, doc)) return;
-    e.preventDefault();
+    e.preventDefault?.();
     setOverlayVisible(!overlayVisible);
   };
 
-  doc?.addEventListener(SKY_ARCH_BEACONS_ACTION_EVENT, onAction);
-  win?.addEventListener('keydown', onKeyDown);
+  safeCall(() => doc?.addEventListener(SKY_ARCH_BEACONS_ACTION_EVENT, onAction));
+  safeCall(() => win?.addEventListener('keydown', onKeyDown));
 
   try {
     const initialView = app.readCurrentView?.();

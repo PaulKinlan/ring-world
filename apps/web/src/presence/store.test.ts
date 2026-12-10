@@ -95,5 +95,16 @@ describe('apps/web/presence/store', () => {
     });
     store1.save(inheritedPrefs);
     expect(store1.load()).toEqual(DEFAULT_PRESENCE_PREFS);
+
+    // Array opts and non-string storage.getItem return fall back cleanly to defaults.
+    const nonStringStore = createPresencePrefStore({
+      storage: {
+        getItem: () => 42 as unknown as string,
+        setItem: () => {},
+      },
+    });
+    expect(nonStringStore.load()).toEqual(DEFAULT_PRESENCE_PREFS);
+    const arrayOptsStore = createPresencePrefStore([] as unknown as Record<string, never>);
+    expect(arrayOptsStore.load()).toEqual(DEFAULT_PRESENCE_PREFS);
   });
 });

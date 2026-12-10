@@ -3,7 +3,15 @@ import { presets, ringKey, ringSpecFromName } from '@arcward/ringspec';
 import { computeReconnectDelayMs } from '@arcward/transport';
 import { describe, expect, it } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
-import { parseDigSalvageYieldActivity, parseTransitRideActivity } from './activity.ts';
+import {
+  parseBuildingEnclosureActivity,
+  parseCraftFlightEnvelopeActivity,
+  parseDigSalvageYieldActivity,
+  parseFaunaCallActivity,
+  parseSystemSpaceActivity,
+  parseTransitRelayActivity,
+  parseTransitRideActivity,
+} from './activity.ts';
 import {
   attachLivePresence,
   BUILDING_ENCLOSURE_EVENT,
@@ -35,6 +43,8 @@ import {
   type LivePresenceStatus,
 } from './client.ts';
 import {
+  buildRegionShardWsUrl,
+  buildRingPresenceWsUrl,
   decodePosePacket,
   encodePosePacket,
   openManagedSocket,
@@ -1823,5 +1833,147 @@ describe('web/live-presence — connection health (LinkQualityTracker) & determi
     }
     expect(client.status().nearbyHumans).toBeLessThanOrEqual(256);
     client.stop();
+  });
+
+  it('hardens prototype-inherited activity/health payloads, C1 controls, NaN strip ts0, WS scheme validation, extreme ringPosToRegionLocal, composedPath hotkeys & copyText rejections', async () => {
+    // 1. Prototype-inherited payloads ignored across health & all activity parsers.
+    const inheritedHealth = Object.create({
+      sharedMode: true,
+      presenceConnected: true,
+      connectedShards: 1,
+      linkQuality: { state: 'excellent', rttMs: 12, sampleCount: 3 },
+    });
+    expect(formatLivePresenceHealth(inheritedHealth).text).toBe('');
+    const bogusStateHealth = formatLivePresenceHealth({
+      sharedMode: true,
+      presenceConnected: true,
+      connectedShards: 1,
+      reconnecting: false,
+      reconnectInMs: null,
+      reconnectAttempt: 0,
+      linkQuality: {
+        state: 'injected' as unknown as 'offline',
+        rttMs: 10,
+        minRttMs: 10,
+        maxRttMs: 10,
+        jitterMs: 1,
+        packetLossPct: 0,
+        sampleCount: 1,
+        windowSamples: 1,
+        consecutiveTimeouts: 0,
+      },
+    });
+    expect(bogusStateHealth.tone).toBe('offline');
+    expect(bogusStateHealth.title).not.toContain('injected');
+
+    expect(parseBuildingEnclosureActivity(Object.create({ enclosed: true }), 100)).toBeNull();
+    expect(parseFaunaCallActivity(Object.create({ species: 'Strider' }), 100)?.detail).toBe(
+      'Nearby fauna call',
+    );
+    expect(parseTransitRelayActivity(Object.create({ hubName: 'North' }), 100)?.detail).toBe(
+      'Relay online',
+    );
+    expect(
+      parseCraftFlightEnvelopeActivity(Object.create({ regime: 'exosphere-rcs' }), 100),
+    ).toBeNull();
+    expect(parseSystemSpaceActivity(Object.create({ active: true }), 100)).toBeNull();
+    // Negative yields cannot cancel or fabricate positive excavation activity; C1 controls stripped.
+    expect(
+      parseDigSalvageYieldActivity({ soil: -5, calcite: -2, excavatedVolumeM3: -1 }, 100),
+    ).toBeNull();
+    const cleanedFauna = parseFaunaCallActivity({ species: 'Ridge\u0085Call\u009bTest' }, 100);
+    expect(cleanedFauna?.detail).toBe('Ridge Call Test');
+
+    // 2. NaN pos.ts0 in classifyPresenceOneillStrip never produces "NaN" strip labels.
+    const oneillSpec = { ends: 'caps' as const, bands: 6, circumferenceM: 20_480 };
+    const nanStrip = classifyPresenceOneillStrip(
+      { ts0: Number.NaN, s: 100, u: 0, h: 0 },
+      oneillSpec,
+    );
+    expect(Number.isFinite(nanStrip.stripIndex)).toBe(true);
+    expect(nanStrip.badgeLabel).not.toContain('NaN');
+
+    // 3. C1 controls rejected in relative world URLs & javascript: origins blocked in WS URLs.
+    expect(isSafeRelativeWorldUrl('/w/amber-hollow?x=1\u0085')).toBe(false);
+    expect(
+      buildSharedWorldInviteUrl({ origin: 'http://evil..com', pathname: '/w/amber-hollow' }),
+    ).toBe(
+      'https://arcward.app/w/amber-hollow?flags=live-presence%2Cexplorer-avatars%2Cshared-edits%2Cshared-world-sync',
+    );
+    expect(buildRegionShardWsUrl('javascript:alert(1)', 'amber-hollow', { rs: 0, ru: 0 })).toBe(
+      'wss://arcward.app/_/w/amber-hollow/shard/0/0/ws',
+    );
+    expect(buildRingPresenceWsUrl('data:text/html,x', 'amber-hollow')).toBe(
+      'wss://arcward.app/_/w/amber-hollow/presence/ws',
+    );
+
+    // 4. Extreme ts0=1e305 & s=1e308 wrap cleanly in ringPosToRegionLocal without NaN/Infinity.
+    const extremeLocal = ringPosToRegionLocal({ ts0: 1e305, s: 1e308, u: 120, h: 5 }, 20_480);
+    expect(Number.isFinite(extremeLocal.rs)).toBe(true);
+    expect(Number.isFinite(extremeLocal.sRegionM)).toBe(true);
+
+    // 5. shouldToggleLivePresencePill walks full composedPath and respects .aw-clean / aria-modal.
+    expect(
+      shouldToggleLivePresencePill(
+        {
+          altKey: true,
+          shiftKey: true,
+          ctrlKey: false,
+          metaKey: false,
+          code: 'KeyP',
+          composedPath: () => [{ tagName: 'SPAN' }, { tagName: 'INPUT', type: 'text' }],
+        } as unknown as KeyboardEvent,
+        null,
+      ),
+    ).toBe(false);
+    expect(
+      shouldToggleLivePresencePill(
+        {
+          altKey: true,
+          shiftKey: true,
+          ctrlKey: false,
+          metaKey: false,
+          code: 'KeyP',
+        } as unknown as KeyboardEvent,
+        {
+          activeElement: null,
+          querySelector: (sel: string) => (sel === '.aw-clean' ? ({} as Element) : null),
+          documentElement: { classList: { contains: () => false } },
+        } as unknown as Document,
+      ),
+    ).toBe(false);
+
+    // 6. Null opts in createLivePresenceClient and throwing readLiveView fallback in attachLivePresence.
+    const nullClient = createLivePresenceClient(
+      null as unknown as Parameters<typeof createLivePresenceClient>[0],
+    );
+    expect(nullClient.status().sharedMode).toBe(false);
+    nullClient.stop();
+
+    const spec = ringSpecFromName('amber-hollow', presets.small).spec;
+    const ctrl = attachLivePresence(
+      {
+        spec,
+        readLiveView: () => {
+          throw new Error('live boom');
+        },
+        readCurrentView: () => ({
+          pos: { ts0: 0, s: 50, u: 0, h: 5 },
+          look: [0, 0] as [number, number],
+        }),
+        onRingChange: () => () => {},
+      } as unknown as Pick<App, 'spec' | 'readLiveView' | 'readCurrentView' | 'onRingChange'>,
+      {
+        pathname: '/r/amber-hollow',
+        doc: null,
+        win: null,
+        manualTickOnly: true,
+        copyText: () => Promise.reject(new Error('clipboard blocked')),
+      },
+    );
+    expect(ctrl.getStripClassification().surface).toBe('open-ring');
+    expect(LIVE_PRESENCE_CSS).toContain('100dvw');
+    expect(LIVE_PRESENCE_CSS).toContain('100dvh');
+    ctrl.stop();
   });
 });

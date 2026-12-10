@@ -537,6 +537,38 @@ describe('apps/web/presence/boot (#1993)', () => {
     expect(jumps[0]?.path.startsWith('/w/')).toBe(true);
     expect(absS(jumps[0]?.pos ?? { ts0: 0, s: 0, u: 0, h: 0 })).toBeCloseTo((0.5 / 6) * circ, 3);
 
+    // 5. Full composedPath walk, .aw-clean selector, null/array opts, and invalid snap pos guards.
+    expect(
+      shouldIgnorePresenceHotkey(
+        {
+          code: 'KeyU',
+          composedPath: () => [{ tagName: 'SPAN' }, { tagName: 'INPUT', type: 'search' }],
+        } as unknown as KeyboardEvent,
+        h.doc,
+      ),
+    ).toBe(true);
+    expect(
+      shouldIgnorePresenceHotkey(
+        { code: 'KeyU' } as unknown as KeyboardEvent,
+        {
+          activeElement: null,
+          querySelector: (sel: string) => (sel === '.aw-clean' ? ({} as Element) : null),
+          documentElement: { classList: { contains: () => false } },
+        } as unknown as Document,
+      ),
+    ).toBe(true);
+    expect(snapPresenceJumpToLandStrip(optionBSpec, null as unknown as RingPos)).toEqual({
+      ts0: 0,
+      s: 0,
+      u: 0,
+      h: 0,
+    });
+    const nullOptsCtrl = attachSkyArchBeacons(
+      h.app,
+      null as unknown as Parameters<typeof attachSkyArchBeacons>[1],
+    );
+    expect(() => nullOptsCtrl.stop()).not.toThrow();
+
     ctrl.stop();
   });
 });
