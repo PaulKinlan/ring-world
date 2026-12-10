@@ -1,11 +1,11 @@
 import { PASS_ORDER, type RingSpec, TILE_BASE_M } from '@arcward/core';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import { discoverPasses, enabledPasses } from '../frame/passes.ts';
 import createAlpineSpindriftPass, {
   ALPINE_SPINDRIFT_PASS_ORDER,
   ALPINE_SPINDRIFT_SHADER_WGSL,
-  type AlpineSpindriftPass,
+  AlpineSpindriftPass,
   composeAlpineSpindriftWgsl,
   flag,
 } from './pass.ts';
@@ -362,5 +362,111 @@ describe('AlpineSpindriftPass (Node unit)', () => {
     pass.encode(harness.makeCtx());
     expect(pass.lastDrawCalls).toBe(0);
     expect(pass.lastSkipReason).toBe('uninitialized');
+  });
+
+  it('falls back to sync createRenderPipeline, coalesces under hasReadOnlyDepth, and guards missing beginRenderPass before writeBuffer', async () => {
+    const ring = debugRing();
+    const alpinePeaks: AlpineHeightSampler = (_r, ts0, s, u) => {
+      const ws = ts0 * TILE_BASE_M + s;
+      return 340 + 180 * Math.cos(ws * 0.018) * Math.cos(u * 0.018);
+    };
+
+    const writeBuffer = vi.fn();
+    const createRenderPipeline = vi.fn(() => ({ label: 'sync-as' }));
+    const syncDevice = {
+      features: { has: () => false },
+      createShaderModule: () => ({}),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createRenderPipeline,
+      createBuffer: () => ({ destroy: () => {} }),
+      createBindGroup: () => ({}),
+      queue: { writeBuffer },
+    } as unknown as GPUDevice;
+
+    const pass = new AlpineSpindriftPass({ heightSampler: alpinePeaks });
+    await pass.init(syncDevice, ring);
+    expect(createRenderPipeline).toHaveBeenCalledTimes(1);
+    expect(pass.useF16).toBe(false);
+    expect(ALPINE_SPINDRIFT_SHADER_WGSL).toContain('asSin2TurnsH(');
+    expect(ALPINE_SPINDRIFT_SHADER_WGSL).toContain('wavePhi: vec2<f32>');
+    expect(composeAlpineSpindriftWgsl(true)).toContain('vec2<f16>');
+
+    // 1. Standalone pass applies 5-arg viewport/scissor fallback on invalid internal extents.
+    const standaloneViewport = vi.fn();
+    const standaloneScissor = vi.fn();
+    const standaloneDraw = vi.fn();
+    pass.encode({
+      view: { ts0: 0, s: 0, u: 0, h: 420, yaw: 0, pitch: 0.05, fovRad: 1.15 },
+      timeS: 12,
+      width: 1280,
+      height: 720,
+      targets: { internalWidth: Number.NaN, internalHeight: 0 },
+      frameUniforms: {} as GPUBuffer,
+      depthView: {} as GPUTextureView,
+      colorView: {} as GPUTextureView,
+      encoder: {
+        beginRenderPass: () => ({
+          setViewport: standaloneViewport,
+          setScissorRect: standaloneScissor,
+          setPipeline: () => {},
+          setBindGroup: () => {},
+          draw: standaloneDraw,
+          end: () => {},
+        }),
+      },
+    } as unknown as Parameters<AlpineSpindriftPass['encode']>[0]);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastCoalesced).toBe(false);
+    expect(standaloneViewport).toHaveBeenCalledWith(0, 0, 1280, 720, 0, 1);
+    expect(standaloneScissor).toHaveBeenCalledWith(0, 0, 1280, 720);
+    expect(standaloneDraw).toHaveBeenCalledTimes(1);
+
+    // 2. hasReadOnlyDepth sharedColorPass coalesces without standalone color/depth views.
+    writeBuffer.mockClear();
+    const sharedViewport = vi.fn();
+    const sharedDraw = vi.fn();
+    pass.encode({
+      view: { ts0: 0, s: 0, u: 0, h: 420, yaw: 0, pitch: 0.05, fovRad: 1.15 },
+      timeS: 13,
+      width: 1280,
+      height: 720,
+      targets: { internalWidth: 640, internalHeight: 360 },
+      frameUniforms: {} as GPUBuffer,
+      sharedColorPass: {
+        hasDepth: false,
+        hasReadOnlyDepth: true,
+        encoder: {
+          setViewport: sharedViewport,
+          setScissorRect: () => {},
+          setPipeline: () => {},
+          setBindGroup: () => {},
+          draw: sharedDraw,
+        },
+      },
+    } as unknown as Parameters<AlpineSpindriftPass['encode']>[0]);
+    expect(pass.lastCoalesced).toBe(true);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(sharedViewport).toHaveBeenCalledWith(0, 0, 640, 360, 0, 1);
+    expect(sharedDraw).toHaveBeenCalledTimes(1);
+    expect(writeBuffer).toHaveBeenCalledTimes(2);
+
+    // 3. Malformed standalone encoder missing beginRenderPass skips before writeBuffer.
+    writeBuffer.mockClear();
+    pass.encode({
+      view: { ts0: 0, s: 0, u: 0, h: 420, yaw: 0, pitch: 0.05, fovRad: 1.15 },
+      timeS: 14,
+      width: 1280,
+      height: 720,
+      frameUniforms: {} as GPUBuffer,
+      depthView: {} as GPUTextureView,
+      colorView: {} as GPUTextureView,
+      encoder: {},
+    } as unknown as Parameters<AlpineSpindriftPass['encode']>[0]);
+    expect(pass.lastDrawCalls).toBe(0);
+    expect(pass.lastSkipReason).toBe('uninitialized');
+    expect(writeBuffer).not.toHaveBeenCalled();
+
+    pass.destroy();
   });
 });

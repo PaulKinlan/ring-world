@@ -725,4 +725,105 @@ describe('DuneSaltationPass', () => {
     expect(pass.lastSkipReason).toBe('uninitialized');
     expect(destroyedBuffers.length).toBeGreaterThanOrEqual(2);
   });
+
+  it('falls back to sync createRenderPipeline, coalesces without standalone views, and guards missing beginRenderPass before writeBuffer', async () => {
+    const writes: number[] = [];
+    const createRenderPipeline = vi.fn(() => ({ id: 'sync-ds' }));
+    const syncDevice = {
+      features: { has: () => false },
+      createShaderModule: () => ({}),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createRenderPipeline,
+      createBuffer: () => ({ destroy: () => {} }),
+      createBindGroup: () => ({}),
+      queue: {
+        writeBuffer: (_b: unknown, _o: number, _d: ArrayBufferLike, _so: number, len?: number) => {
+          writes.push(len ?? 0);
+        },
+      },
+    } as unknown as GPUDevice;
+
+    const pass = new DuneSaltationPass({ heightSampler: desertErgSampler });
+    await pass.init(syncDevice, makeDesertRing());
+    expect(createRenderPipeline).toHaveBeenCalledTimes(1);
+    expect(pass.usedF16).toBe(false);
+    expect(DUNE_SALTATION_SHADER_WGSL).toContain('dsSin4Turns(');
+    expect(DUNE_SALTATION_SHADER_WGSL).toContain('waveTurns: vec4<f32>');
+    expect(DUNE_SALTATION_SHADER_WGSL).not.toContain('discard;');
+    expect(buildDuneSaltationShaderWgsl(true)).toContain('dsvec3');
+
+    // 1. Coalesces into readOnlyDepth sharedColorPass without standalone colorView/depthView/encoder.
+    const sharedViewport = vi.fn();
+    const sharedDraw = vi.fn();
+    pass.encode({
+      width: 1280,
+      height: 720,
+      timeS: 8.0,
+      dtS: 1 / 60,
+      quality: 'high',
+      targets: { internalWidth: 640, internalHeight: 360 },
+      frameUniforms: {} as GPUBuffer,
+      view: {
+        tick: 1,
+        tickTimeMs: 0,
+        timeS: 8.0,
+        ...makeView(),
+        prevTs0: 120,
+        prevS: 16,
+        prevU: 0,
+        prevH: 58,
+        lookConsumedX: 0,
+        lookConsumedY: 0,
+        mode: 1,
+      },
+      sharedColorPass: {
+        hasDepth: false,
+        hasReadOnlyDepth: true,
+        encoder: {
+          setViewport: sharedViewport,
+          setScissorRect: () => {},
+          setPipeline: () => {},
+          setBindGroup: () => {},
+          draw: sharedDraw,
+        },
+      },
+    } as unknown as FrameContext);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastCoalesced).toBe(true);
+    expect(sharedViewport).toHaveBeenCalledWith(0, 0, 640, 360, 0, 1);
+    expect(writes.length).toBe(2);
+
+    // 2. Non-coalesced encoder missing beginRenderPass skips before writeBuffer.
+    writes.length = 0;
+    pass.encode({
+      width: 1280,
+      height: 720,
+      timeS: 9.0,
+      dtS: 1 / 60,
+      quality: 'high',
+      frameUniforms: {} as GPUBuffer,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      encoder: {},
+      view: {
+        tick: 2,
+        tickTimeMs: 0,
+        timeS: 9.0,
+        ...makeView(),
+        prevTs0: 120,
+        prevS: 16,
+        prevU: 0,
+        prevH: 58,
+        lookConsumedX: 0,
+        lookConsumedY: 0,
+        mode: 1,
+      },
+    } as unknown as FrameContext);
+    expect(pass.lastDrawCalls).toBe(0);
+    expect(pass.lastSkipReason).toBe('uninitialized');
+    expect(writes.length).toBe(0);
+
+    pass.destroy();
+  });
 });

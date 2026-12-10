@@ -1,6 +1,6 @@
 import { emptyViewState, floorMod, PASS_ORDER, type RingSpec } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import { discoverPasses, enabledPasses } from '../frame/passes.ts';
 import { isOneillWindowStrip } from '../sky/oneill.ts';
@@ -333,5 +333,84 @@ describe('KelpForestPass (Node unit, ?flags=kelp-forest)', () => {
     pass.encode({} as never);
     expect(pass.stats.lastSkipReason).toBe('uninitialized');
     expect(pass.stats.drawCalls).toBe(0);
+  });
+
+  it('falls back to sync createRenderPipeline, supports hasReadOnlyDepth coalescing, cleans failed init state, and guards invalid encode targets', async () => {
+    const ring = { ...debugRing(), seed: 282901n };
+    const pass = createKelpForestPass({ heightSampler: () => -6.5 });
+
+    // 1. Failed init clears #device and leaves stats uninitialized.
+    const throwingDevice = {
+      features: new Set<string>(),
+      createBindGroupLayout: () => {
+        throw new Error('bgl boom');
+      },
+    } as unknown as GPUDevice;
+    await expect(pass.init(throwingDevice, ring)).rejects.toThrow('bgl boom');
+    expect(pass.stats.lastSkipReason).toBe('uninitialized');
+
+    // 2. Sync createRenderPipeline fallback + hasReadOnlyDepth coalescing without standalone views.
+    const writeBuffer = vi.fn();
+    const createRenderPipeline = vi.fn(() => ({ label: 'sync-kf' }));
+    const syncDevice = {
+      features: new Set<string>(),
+      createShaderModule: () => ({}),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createRenderPipeline,
+      createBuffer: () => ({ destroy: () => {} }),
+      createBindGroup: () => ({}),
+      queue: { writeBuffer },
+    } as unknown as GPUDevice;
+
+    await pass.init(syncDevice, ring);
+    expect(createRenderPipeline).toHaveBeenCalledTimes(1);
+    expect(pass.stats.usedF16).toBe(false);
+
+    const sharedViewport = vi.fn();
+    const sharedDraw = vi.fn();
+    pass.encode({
+      ring,
+      view: { ...emptyViewState(), ts0: 0, s: 0, u: 0, h: 18, timeS: 10 },
+      width: 1280,
+      height: 720,
+      timeS: 10,
+      frameUniforms: {} as GPUBuffer,
+      targets: { internalWidth: 640, internalHeight: 360 },
+      sharedColorPass: {
+        hasDepth: false,
+        hasReadOnlyDepth: true,
+        encoder: {
+          setViewport: sharedViewport,
+          setScissorRect: () => {},
+          setPipeline: () => {},
+          setBindGroup: () => {},
+          draw: sharedDraw,
+        },
+      },
+    } as unknown as Parameters<typeof pass.encode>[0]);
+    expect(pass.stats.drawCalls).toBe(1);
+    expect(pass.stats.lastCoalesced).toBe(true);
+    expect(sharedViewport).toHaveBeenCalledWith(0, 0, 640, 360, 0, 1);
+    expect(writeBuffer).toHaveBeenCalledTimes(2);
+
+    // 3. Missing encoder.beginRenderPass skips cleanly before writeBuffer.
+    writeBuffer.mockClear();
+    pass.encode({
+      ring,
+      view: { ...emptyViewState(), ts0: 0, s: 0, u: 0, h: 18, timeS: 11 },
+      width: 1280,
+      height: 720,
+      timeS: 11,
+      frameUniforms: {} as GPUBuffer,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      encoder: {},
+    } as unknown as Parameters<typeof pass.encode>[0]);
+    expect(pass.stats.drawCalls).toBe(0);
+    expect(pass.stats.lastSkipReason).toBe('uninitialized');
+    expect(writeBuffer).not.toHaveBeenCalled();
+
+    pass.destroy();
   });
 });

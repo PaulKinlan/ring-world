@@ -382,4 +382,108 @@ describe('DiamondDustPass (?flags=diamond-dust)', () => {
     pass.destroy();
     expect(pass.usedF16).toBe(false);
   });
+
+  it('falls back to sync createRenderPipeline, applies 5-arg viewport fallback, coalesces without standalone views, and guards missing beginRenderPass', async () => {
+    const ring = debugRing();
+    const alpineSampler: DiamondDustHeightSampler = () => 420;
+    const writeBuffer = vi.fn();
+    const createRenderPipeline = vi.fn(() => ({ label: 'sync-dd' }));
+    const syncDevice = {
+      features: { has: () => false },
+      createShaderModule: () => ({}),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createRenderPipeline,
+      createBuffer: () => ({ destroy: () => {} }),
+      createBindGroup: () => ({}),
+      queue: { writeBuffer },
+    } as unknown as GPUDevice;
+
+    const pass = new DiamondDustPass({ heightSampler: alpineSampler });
+    pass.setDebugOverride({ sunDir: [0.5, 0.2, 0.84], sunVisible: 1 });
+    await pass.init(syncDevice, ring);
+    expect(createRenderPipeline).toHaveBeenCalledTimes(1);
+    expect(pass.usedF16).toBe(false);
+
+    // 1. Standalone falls back to ctx.width/height when internal extents are invalid.
+    const setViewport = vi.fn();
+    const setScissorRect = vi.fn();
+    const draw = vi.fn();
+    pass.encode({
+      view: makeView(),
+      width: 1920,
+      height: 1080,
+      timeS: 12.0,
+      dtS: 1 / 60,
+      quality: 'high',
+      targets: { internalWidth: Number.NaN, internalHeight: 0 },
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      encoder: {
+        beginRenderPass: () => ({
+          setViewport,
+          setScissorRect,
+          setPipeline: () => {},
+          setBindGroup: () => {},
+          draw,
+          end: () => {},
+        }),
+      },
+      frameUniforms: {} as GPUBuffer,
+    } as unknown as FrameContext);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastCoalesced).toBe(false);
+    expect(setViewport).toHaveBeenCalledWith(0, 0, 1920, 1080, 0, 1);
+    expect(setScissorRect).toHaveBeenCalledWith(0, 0, 1920, 1080);
+
+    // 2. Coalesced sharedColorPass succeeds without standalone colorView/depthView/encoder.
+    writeBuffer.mockClear();
+    const sharedViewport = vi.fn();
+    const sharedDraw = vi.fn();
+    pass.encode({
+      view: makeView(),
+      width: 1280,
+      height: 720,
+      timeS: 12.5,
+      dtS: 1 / 60,
+      quality: 'high',
+      targets: { internalWidth: 640, internalHeight: 360 },
+      frameUniforms: {} as GPUBuffer,
+      sharedColorPass: {
+        hasDepth: false,
+        hasReadOnlyDepth: true,
+        encoder: {
+          setViewport: sharedViewport,
+          setScissorRect: () => {},
+          setPipeline: () => {},
+          setBindGroup: () => {},
+          draw: sharedDraw,
+        },
+      },
+    } as unknown as FrameContext);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastCoalesced).toBe(true);
+    expect(sharedViewport).toHaveBeenCalledWith(0, 0, 640, 360, 0, 1);
+    expect(writeBuffer).toHaveBeenCalledTimes(2);
+
+    // 3. Missing beginRenderPass skips cleanly before writeBuffer.
+    writeBuffer.mockClear();
+    pass.encode({
+      view: makeView(),
+      width: 1280,
+      height: 720,
+      timeS: 13.0,
+      dtS: 1 / 60,
+      quality: 'high',
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      encoder: {},
+      frameUniforms: {} as GPUBuffer,
+    } as unknown as FrameContext);
+    expect(pass.lastDrawCalls).toBe(0);
+    expect(pass.lastSkipReason).toBe('uninitialized');
+    expect(writeBuffer).not.toHaveBeenCalled();
+
+    pass.destroy();
+  });
 });

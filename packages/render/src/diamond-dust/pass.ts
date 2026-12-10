@@ -201,7 +201,7 @@ export class DiamondDustPass implements RenderPass {
       ],
     });
 
-    const pipeline = await device.createRenderPipelineAsync({
+    const pipelineDesc: GPURenderPipelineDescriptor = {
       label: 'diamond-dust',
       layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
       vertex: { module, entryPoint: 'vs' },
@@ -224,7 +224,11 @@ export class DiamondDustPass implements RenderPass {
         depthCompare: 'greater-equal',
       },
       primitive: { topology: 'triangle-list', cullMode: 'none' },
-    });
+    };
+    const pipeline =
+      typeof device.createRenderPipelineAsync === 'function'
+        ? await device.createRenderPipelineAsync(pipelineDesc)
+        : device.createRenderPipeline(pipelineDesc);
 
     if (this.#initToken !== token) return;
 
@@ -274,17 +278,25 @@ export class DiamondDustPass implements RenderPass {
     const uniformBuffer = this.#uniformBuffer;
     const storageBuffer = this.#storageBuffer;
     const ring = this.#ring;
+    const hifiCtx = ctx as HifiFrameContext | undefined;
+    const shared = hifiCtx?.sharedColorPass;
+    const canCoalesce = Boolean(shared?.encoder && (shared.hasDepth || shared.hasReadOnlyDepth));
+    const hasStandalone = Boolean(
+      ctx?.colorView &&
+        ctx.depthView &&
+        ctx.encoder &&
+        typeof ctx.encoder.beginRenderPass === 'function',
+    );
     if (
       !device ||
       !pipeline ||
       !uniformBuffer ||
       !storageBuffer ||
+      !this.#layout ||
       !ring ||
       !ctx?.view ||
-      !ctx.colorView ||
-      !ctx.depthView ||
-      !ctx.encoder ||
-      !ctx.frameUniforms
+      !ctx.frameUniforms ||
+      (!canCoalesce && !hasStandalone)
     ) {
       this.lastSkipReason = 'uninitialized';
       return;
@@ -346,9 +358,8 @@ export class DiamondDustPass implements RenderPass {
       this.#boundFrameUniforms = ctx.frameUniforms;
     }
 
-    const shared = (ctx as HifiFrameContext).sharedColorPass;
-    if (shared && (shared.hasDepth || shared.hasReadOnlyDepth)) {
-      applySharedColorViewport(shared.encoder, w, h);
+    if (canCoalesce && shared) {
+      applySharedColorViewport(shared.encoder, targetW, targetH, ctx.width, ctx.height);
       shared.encoder.setPipeline(pipeline);
       shared.encoder.setBindGroup(0, this.#bindGroup);
       shared.encoder.draw(6, packed.crystalCount);
@@ -365,7 +376,7 @@ export class DiamondDustPass implements RenderPass {
       this.#color.view = ctx.colorView;
       this.#depth.view = ctx.depthView;
       rp = ctx.encoder.beginRenderPass(this.#passDesc);
-      applySharedColorViewport(rp, w, h);
+      applySharedColorViewport(rp, targetW, targetH, ctx.width, ctx.height);
       rp.setPipeline(pipeline);
       rp.setBindGroup(0, this.#bindGroup);
       rp.draw(6, packed.crystalCount);

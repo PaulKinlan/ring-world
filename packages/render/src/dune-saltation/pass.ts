@@ -42,8 +42,9 @@ const GPU_USAGE_COPY_DST = 0x08;
 const GPU_USAGE_UNIFORM = 0x40;
 const GPU_USAGE_STORAGE = 0x80;
 
-const DS_F32_ALIASES = 'alias dsf16 = f32;\nalias dsvec4 = vec4<f32>;';
-const DS_F16_ALIASES = 'enable f16;\nalias dsf16 = f16;\nalias dsvec4 = vec4<f16>;';
+const DS_F32_ALIASES = 'alias dsf16 = f32;\nalias dsvec3 = vec3<f32>;\nalias dsvec4 = vec4<f32>;';
+const DS_F16_ALIASES =
+  'enable f16;\nalias dsf16 = f16;\nalias dsvec3 = vec3<f16>;\nalias dsvec4 = vec4<f16>;';
 
 function safeDestroy(resource: { destroy(): void } | null | undefined): void {
   try {
@@ -202,7 +203,7 @@ export class DuneSaltationPass implements RenderPass {
       ],
     });
 
-    const pipeline = await device.createRenderPipelineAsync({
+    const pipelineDesc: GPURenderPipelineDescriptor = {
       label: 'dune-saltation',
       layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
       vertex: { module, entryPoint: 'vs' },
@@ -233,7 +234,11 @@ export class DuneSaltationPass implements RenderPass {
         depthCompare: 'greater-equal',
       },
       primitive: { topology: 'triangle-list', cullMode: 'none' },
-    });
+    };
+    const pipeline =
+      typeof device.createRenderPipelineAsync === 'function'
+        ? await device.createRenderPipelineAsync(pipelineDesc)
+        : device.createRenderPipeline(pipelineDesc);
 
     if (this.#initToken !== token) return;
 
@@ -301,24 +306,31 @@ export class DuneSaltationPass implements RenderPass {
     this.lastProbes = 0;
     this.lastCamAglM = 0;
 
+    const hifi = ctx as HifiFrameContext | undefined;
+    const shared = hifi?.sharedColorPass;
+    const canCoalesce = Boolean(shared?.encoder && (shared.hasDepth || shared.hasReadOnlyDepth));
+    const hasStandalone = Boolean(
+      ctx?.colorView &&
+        ctx.depthView &&
+        ctx.encoder &&
+        typeof ctx.encoder.beginRenderPass === 'function',
+    );
     if (
       !this.#device ||
       !this.#pipeline ||
       !this.#uniformBuffer ||
       !this.#storageBuffer ||
+      !this.#layout ||
       !this.#ring ||
       !ctx?.view ||
-      !ctx.colorView ||
-      !ctx.depthView ||
       !ctx.frameUniforms ||
-      !ctx.encoder
+      (!canCoalesce && !hasStandalone)
     ) {
       this.lastSkipReason = 'uninitialized';
       return;
     }
 
-    const hifi = ctx as HifiFrameContext;
-    const targets = hifi.targets;
+    const targets = hifi?.targets;
     const targetW = targets?.internalWidth;
     const targetH = targets?.internalHeight;
     const rawW =
@@ -374,8 +386,7 @@ export class DuneSaltationPass implements RenderPass {
       pack.streamerCount * DUNE_SALTATION_INSTANCE_BYTES,
     );
 
-    const shared = hifi.sharedColorPass;
-    if (shared?.encoder && (shared.hasDepth || shared.hasReadOnlyDepth)) {
+    if (canCoalesce && shared) {
       applySharedColorViewport(shared.encoder, targetW, targetH, ctx.width, ctx.height);
       shared.encoder.setPipeline(this.#pipeline);
       shared.encoder.setBindGroup(0, bindGroup);
