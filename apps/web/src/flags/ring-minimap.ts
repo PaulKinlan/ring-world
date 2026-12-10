@@ -1,7 +1,6 @@
 // ?flags=ring-minimap — Live Ringworld Orbital & O'Neill Cross-Section Mini-Map (#3377).
-// Strictly opt-in lazy shell: zero eager heavy workspace imports so bare `/` cold-boot stays untouched.
+// #4765: Explicit `?flags=ring-minimap` loads eagerly; bare `/` mounts lightweight stub until opened.
 import { obs } from '@arcward/obs';
-import type { RingMinimapController } from '../ring-minimap/boot.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
 
 export const RING_MINIMAP_FLAG = 'ring-minimap';
@@ -14,26 +13,36 @@ const flag: FeatureFlag = {
     "Live SVG Ringworld Orbital & O'Neill Cylinder Cross-Section Mini-Map with terminator zones, Option B 3+3 strips, radial 0g altitude & rim/end-cap bar (Alt+Shift+5)",
   apply(app) {
     let stopped = false;
-    let ctrl: RingMinimapController | null = null;
+    let dispose: (() => void) | undefined;
+    const explicit =
+      Array.isArray(app.address?.flags) && app.address.flags.includes(RING_MINIMAP_FLAG);
 
-    void import('../ring-minimap/boot.ts')
-      .then(({ attachRingMinimap }) => {
-        if (stopped) return;
-        ctrl = attachRingMinimap(app);
-      })
-      .catch((err: unknown) => {
-        obs.error(err, { source: 'ring-minimap-flag' });
-      });
+    if (explicit) {
+      void import('../ring-minimap/boot.ts')
+        .then(({ attachRingMinimap }) => {
+          if (stopped) return;
+          const ctrl = attachRingMinimap(app);
+          dispose = () => ctrl.stop();
+        })
+        .catch((err: unknown) => {
+          obs.error(err, { source: 'ring-minimap-flag' });
+        });
+    } else {
+      void import('../ring-minimap/stub.ts')
+        .then(({ attachRingMinimapStub }) => {
+          if (stopped) return;
+          dispose = attachRingMinimapStub(app);
+        })
+        .catch((err: unknown) => {
+          obs.error(err, { source: 'ring-minimap-flag' });
+        });
+    }
 
     return () => {
       if (stopped) return;
       stopped = true;
-      try {
-        ctrl?.stop();
-      } catch (err) {
-        obs.error(err, { source: 'ring-minimap-flag.stop' });
-      }
-      ctrl = null;
+      dispose?.();
+      dispose = undefined;
     };
   },
 };
