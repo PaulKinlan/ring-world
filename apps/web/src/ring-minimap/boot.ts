@@ -579,7 +579,7 @@ function mountMinimapDom(
     const trigger = doc.createElement('button');
     trigger.type = 'button';
     trigger.className = 'aw-rm-trigger';
-    trigger.setAttribute('aria-expanded', 'true');
+    trigger.setAttribute('aria-expanded', 'false');
     trigger.setAttribute('aria-controls', CARD_ID);
     trigger.setAttribute('aria-keyshortcuts', RING_MINIMAP_HOTKEY);
     trigger.textContent = `Ring Map · ${RING_MINIMAP_HOTKEY}`;
@@ -824,7 +824,9 @@ export function attachRingMinimap(
       : REFRESH_MS;
 
   let stopped = false;
-  let open = safeOpts.startOpen ?? true;
+  // Collapsed to the trigger pill by default (#4739): since `ring-minimap` became default-on
+  // (#4637), an open Orbital Map card would cover the canvas on bare `/` and in bench shots.
+  let open = safeOpts.startOpen ?? false;
   let zoom: MinimapZoomScale =
     safeOpts.initialZoom && MINIMAP_ZOOM_SCALES.some((z) => z.id === safeOpts.initialZoom)
       ? safeOpts.initialZoom
