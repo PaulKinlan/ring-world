@@ -82,9 +82,9 @@ function rpcReq(method: string, params?: Record<string, unknown>, id = 1): Reque
 
 describe('Remote MCP v6 — compare_world_generators (16th tool) & expedition-brief (3rd resource template)', () => {
   it('registers 16 tools and 3 resource templates including compare_world_generators and expedition-brief', async () => {
-    expect(MCP_TOOLS).toHaveLength(17);
+    expect(MCP_TOOLS).toHaveLength(18);
     expect(MCP_TOOLS.map((t) => t.name)).toContain('compare_world_generators');
-    expect(MCP_RESOURCE_TEMPLATES).toHaveLength(3);
+    expect(MCP_RESOURCE_TEMPLATES).toHaveLength(4);
     expect(MCP_RESOURCE_TEMPLATES.map((t) => t.uriTemplate)).toContain(
       'arcward://world/{ringKey}/expedition-brief',
     );

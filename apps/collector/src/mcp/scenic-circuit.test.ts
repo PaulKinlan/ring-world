@@ -34,7 +34,7 @@ function rpcReq(method: string, params?: Record<string, unknown>, id = 1): Reque
 
 describe('Remote MCP v7 — plan_scenic_circuit (17th tool), plan_multi_agent_expedition (5th prompt) & 18-generator parity', () => {
   it('exposes 17 tools, 5 prompts, and all 18+ built-in world generators (incl. salt-flats-v1 & cloud-forest-v1)', async () => {
-    expect(MCP_TOOLS).toHaveLength(17);
+    expect(MCP_TOOLS).toHaveLength(18);
     expect(MCP_TOOLS.map((t) => t.name)).toContain('plan_scenic_circuit');
     expect(MCP_PROMPTS).toHaveLength(5);
     expect(MCP_PROMPTS.map((p) => p.name)).toContain('plan_multi_agent_expedition');

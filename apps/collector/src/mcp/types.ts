@@ -84,6 +84,7 @@ export const MCP_TOOL_NAMES = [
   'list_world_activity',
   'compare_world_generators',
   'plan_scenic_circuit',
+  'find_landmark_vista',
 ] as const;
 
 export type McpToolName = (typeof MCP_TOOL_NAMES)[number];
