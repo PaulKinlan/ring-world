@@ -160,6 +160,18 @@ export const ECOLOGY_GENERATOR_FLAVORS: Readonly<
   },
 };
 
+const MAX_ECOLOGY_GENERATOR_LEN = 128;
+
+function stripControlChars(raw: string): string {
+  let out = '';
+  for (let i = 0; i < raw.length; i++) {
+    const code = raw.charCodeAt(i);
+    if (code < 0x20 || (code >= 0x7f && code <= 0x9f)) continue;
+    out += raw[i];
+  }
+  return out;
+}
+
 function humanizeGeneratorSlug(id: string): string {
   return id
     .replace(/-v\d+$/i, '')
@@ -183,7 +195,7 @@ export function listEcologyFlavorGeneratorIds(): readonly string[] {
 
 /** Prototype-safe case-insensitive check for whether `raw` matches a curated Ecology generator. */
 export function hasCuratedEcologyGenerator(raw: string | undefined): boolean {
-  const key = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  const key = typeof raw === 'string' ? stripControlChars(raw).trim().toLowerCase() : '';
   return key.length > 0 && Object.hasOwn(ECOLOGY_GENERATOR_FLAVORS, key);
 }
 
@@ -191,11 +203,15 @@ export function hasCuratedEcologyGenerator(raw: string | undefined): boolean {
 export function resolveEcologyMigrationFlavor(
   spec: (Pick<RingSpec, 'ends' | 'bands'> & { readonly generator?: string }) | null | undefined,
 ): EcologyGeneratorFlavor {
-  const rawGen = typeof spec?.generator === 'string' ? spec.generator.trim() : '';
+  const safeSpec = spec && typeof spec === 'object' && !Array.isArray(spec) ? spec : null;
+  const rawGen =
+    typeof safeSpec?.generator === 'string'
+      ? stripControlChars(safeSpec.generator).trim().slice(0, MAX_ECOLOGY_GENERATOR_LEN)
+      : '';
   const fallbackId =
     rawGen ||
-    (spec?.ends === 'caps'
-      ? typeof spec.bands === 'number' && Number.isFinite(spec.bands) && spec.bands >= 2
+    (safeSpec?.ends === 'caps'
+      ? typeof safeSpec.bands === 'number' && Number.isFinite(safeSpec.bands) && safeSpec.bands >= 2
         ? 'oneill-banded-v1'
         : 'oneill-habitat-v1'
       : 'ring-v1');
@@ -224,7 +240,7 @@ export function resolveEcologyMigrationFlavor(
 export function resolveEcologyOptionBPairCount(
   spec: (Pick<RingSpec, 'ends' | 'bands'> & { readonly generator?: string }) | null | undefined,
 ): number {
-  if (spec?.ends !== 'caps') return 0;
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec) || spec.ends !== 'caps') return 0;
   const raw = spec.bands;
   if (typeof raw === 'number' && Number.isFinite(raw)) {
     if (raw < 2) return 0;
@@ -291,13 +307,19 @@ export function classifyEcologyOptionBStrip(
   pos: Pick<RingPos, 'ts0' | 's'> | null | undefined,
   marginFrac = DEFAULT_MARGIN_FRAC,
 ): EcologyOptionBStripInfo {
-  if (!spec) {
-    return classifyEcologyOptionBStripAtNorm(spec, 0, marginFrac);
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) {
+    return classifyEcologyOptionBStripAtNorm(null, 0, marginFrac);
   }
   const circ =
     Number.isFinite(spec.circumferenceM) && spec.circumferenceM > 0 ? spec.circumferenceM : 0;
   let sNorm = 0;
-  if (pos && circ > 0 && Number.isFinite(pos.ts0) && Number.isFinite(pos.s)) {
+  if (
+    pos &&
+    typeof pos === 'object' &&
+    circ > 0 &&
+    Number.isFinite(pos.ts0) &&
+    Number.isFinite(pos.s)
+  ) {
     const rawS = pos.ts0 * TILE_BASE_M + pos.s;
     let sAbs = 0;
     if (Number.isFinite(rawS)) {
@@ -310,7 +332,8 @@ export function classifyEcologyOptionBStrip(
         sAbs = floorMod(wrappedTs0 * TILE_BASE_M + wrappedS, circ);
       }
     }
-    sNorm = Number.isFinite(sAbs) ? floorMod(sAbs / circ, 1) : 0;
+    const norm = Number.isFinite(sAbs) ? floorMod(sAbs / circ, 1) : 0;
+    sNorm = norm === 0 ? 0 : norm;
   }
   return classifyEcologyOptionBStripAtNorm(spec, sNorm, marginFrac);
 }

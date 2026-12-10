@@ -9,6 +9,10 @@ export const PERF_PROFILER_HOTKEY_CODE = 'KeyO';
 export const PERF_RING_CAPACITY = 300;
 /** Frame duration threshold above which a frame is counted as a hitch (ms). */
 export const PERF_HITCH_THRESHOLD_MS = 20;
+/** Maximum distinct GPU passes tracked in `FrameProfilerRing`. */
+export const MAX_PERF_GPU_PASSES = 64;
+/** Maximum character length for a GPU pass name. */
+export const MAX_PERF_PASS_NAME_CHARS = 64;
 /** Upper sanity clamp ignoring tab-backgrounded rAF pauses (> 1 s). */
 const MAX_PLAUSIBLE_FRAME_MS = 1_000;
 const SPARKLINE_POINTS = 60;
@@ -43,7 +47,13 @@ export interface PerfProfilerSnapshot {
 }
 
 function round2(n: number): number {
-  return Number.isFinite(n) ? Math.round(n * 100) / 100 : 0;
+  if (!Number.isFinite(n)) return 0;
+  const r = Math.round(n * 100) / 100;
+  return r === 0 ? 0 : r;
+}
+
+function ownProp<T>(obj: Record<string, unknown>, key: string): T | undefined {
+  return Object.hasOwn(obj, key) ? (obj[key] as T) : undefined;
 }
 
 function percentileSorted(sorted: readonly number[], p: number): number {
@@ -84,11 +94,17 @@ export class FrameProfilerRing {
 
   /** Ingests an `@arcward/obs` histogram record (`gpu.*` and `render.frame`). */
   recordObsRecord(rec: ObsRecord): void {
-    if (!rec || typeof rec !== 'object' || rec.k !== 'hist') return;
-    const name = rec.n;
+    if (!rec || typeof rec !== 'object' || Array.isArray(rec)) return;
+    const obj = rec as unknown as Record<string, unknown>;
+    if (ownProp<unknown>(obj, 'k') !== 'hist') return;
+    const name = ownProp<unknown>(obj, 'n');
     if (typeof name !== 'string') return;
-    const p50 = Number.isFinite(rec.p50) && rec.p50 >= 0 ? rec.p50 : null;
-    const p95 = Number.isFinite(rec.p95) && rec.p95 >= 0 ? rec.p95 : null;
+    const rawP50 = ownProp<unknown>(obj, 'p50');
+    const rawP95 = ownProp<unknown>(obj, 'p95');
+    const p50 =
+      typeof rawP50 === 'number' && Number.isFinite(rawP50) && rawP50 >= 0 ? rawP50 : null;
+    const p95 =
+      typeof rawP95 === 'number' && Number.isFinite(rawP95) && rawP95 >= 0 ? rawP95 : null;
     if (p50 === null || p95 === null) return;
 
     if (name === 'render.frame') {
@@ -99,12 +115,15 @@ export class FrameProfilerRing {
 
     if (name.startsWith('gpu.')) {
       const pass = name.slice(4);
-      if (!pass) return;
+      if (!pass || pass.length > MAX_PERF_PASS_NAME_CHARS) return;
+      if (!this.#gpuPasses.has(pass) && this.#gpuPasses.size >= MAX_PERF_GPU_PASSES) return;
+      const rawCount = ownProp<unknown>(obj, 'count');
       this.#gpuPasses.set(pass, {
         pass,
         p50Ms: round2(p50),
         p95Ms: round2(p95),
-        count: typeof rec.count === 'number' && Number.isFinite(rec.count) ? rec.count : 0,
+        count:
+          typeof rawCount === 'number' && Number.isFinite(rawCount) && rawCount >= 0 ? rawCount : 0,
       });
     }
   }
@@ -122,6 +141,12 @@ export class FrameProfilerRing {
 
   /** Produces a deterministic snapshot sorted by descending GPU pass p50. */
   snapshot(meta: { readonly ring?: string; readonly tsIso?: string } = {}): PerfProfilerSnapshot {
+    const safeMeta =
+      meta && typeof meta === 'object' && !Array.isArray(meta)
+        ? (meta as Record<string, unknown>)
+        : {};
+    const rawTsIso = ownProp<unknown>(safeMeta, 'tsIso');
+    const rawRing = ownProp<unknown>(safeMeta, 'ring');
     const count = this.#count;
     const sorted = this.#sortScratch;
     sorted.length = count;
@@ -164,8 +189,9 @@ export class FrameProfilerRing {
     }
 
     return {
-      tsIso: meta.tsIso ?? new Date().toISOString(),
-      ring: meta.ring ?? 'unknown',
+      tsIso:
+        typeof rawTsIso === 'string' && rawTsIso.length > 0 ? rawTsIso : new Date().toISOString(),
+      ring: typeof rawRing === 'string' && rawRing.length > 0 ? rawRing : 'unknown',
       sampleCount: count,
       capacity: PERF_RING_CAPACITY,
       fpsEst: round2(fpsEst),
@@ -199,17 +225,33 @@ export function buildSparklinePoints(
   height: number,
   maxMs = 33.4,
 ): string {
+  if (!Array.isArray(samples)) return '';
   const n = samples.length;
-  if (n === 0 || width <= 0 || height <= 0 || maxMs <= 0) return '';
+  if (
+    n === 0 ||
+    !Number.isFinite(width) ||
+    width <= 0 ||
+    !Number.isFinite(height) ||
+    height <= 0 ||
+    !Number.isFinite(maxMs) ||
+    maxMs <= 0
+  ) {
+    return '';
+  }
   if (n === 1) {
-    const y = Math.max(1, Math.min(height - 1, height - ((samples[0] ?? 0) / maxMs) * height));
+    const raw = samples[0];
+    const safeVal =
+      typeof raw === 'number' && Number.isFinite(raw) ? Math.max(0, Math.min(maxMs, raw)) : 0;
+    const y = Math.max(1, Math.min(height - 1, height - (safeVal / maxMs) * height));
     return `0,${y.toFixed(1)} ${width.toFixed(1)},${y.toFixed(1)}`;
   }
   const parts: string[] = new Array(n);
   const stepX = width / (n - 1);
   for (let i = 0; i < n; i++) {
     const x = i * stepX;
-    const clamped = Math.max(0, Math.min(maxMs, samples[i] ?? 0));
+    const raw = samples[i];
+    const clamped =
+      typeof raw === 'number' && Number.isFinite(raw) ? Math.max(0, Math.min(maxMs, raw)) : 0;
     const y = Math.max(1, Math.min(height - 1, height - (clamped / maxMs) * height));
     parts[i] = `${x.toFixed(1)},${y.toFixed(1)}`;
   }

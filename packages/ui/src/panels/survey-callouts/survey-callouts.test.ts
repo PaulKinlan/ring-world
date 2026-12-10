@@ -15,7 +15,12 @@ import {
   shouldUpdateTransform,
 } from './callout.ts';
 import { createCalloutMountAdapter, detectHtmlInCanvasSupport } from './html-in-canvas.ts';
-import { MAX_SURVEY_CALLOUTS } from './types.ts';
+import { SURVEY_CALLOUTS_CSS } from './panel.ts';
+import {
+  MAX_SURVEY_CALLOUT_TEXT_LEN,
+  MAX_SURVEY_CALLOUTS,
+  normalizeSurveyCalloutsDetail,
+} from './types.ts';
 
 const GREAT_RADIUS_M = 1.53e11;
 const GREAT_TILES = Math.round((Math.PI * 2 * GREAT_RADIUS_M) / TILE_BASE_M);
@@ -463,5 +468,69 @@ describe('detectHtmlInCanvasSupport & createCalloutMountAdapter', () => {
 
     adapter.destroy();
     expect(overlayHost.children).toHaveLength(0);
+  });
+
+  it('normalizes untrusted survey-callouts payloads, blocks prototype keys, strips control chars, caps pins & ships all 5 Clean View selectors', () => {
+    expect(normalizeSurveyCalloutsDetail(null)).toBeNull();
+    expect(normalizeSurveyCalloutsDetail([])).toBeNull();
+
+    const proto = Object.create({
+      enabled: true,
+      visible: true,
+      pins: [
+        { id: 'p-proto', title: 'Proto', kindLabel: 'Ground', pos: { ts0: 0, s: 0, u: 0, h: 0 } },
+      ],
+    });
+    expect(normalizeSurveyCalloutsDetail(proto)).toEqual({
+      enabled: false,
+      visible: false,
+      pins: undefined,
+      readView: undefined,
+      canvas: undefined,
+    });
+
+    const overPins = Array.from({ length: MAX_SURVEY_CALLOUTS + 4 }, (_, i) => ({
+      id: `pin\u0007-${i}`,
+      title: `Spire\u0000\u001b ${'T'.repeat(MAX_SURVEY_CALLOUT_TEXT_LEN + 20)}`,
+      kindLabel: 'Peak\u007f',
+      material: 'Rock\u009b',
+      scaleHint: '  \u0000  ',
+      pos: { ts0: -0, s: -0, u: -0, h: -0 },
+      isPrimary: i === 0,
+      isNew: false,
+      isArch: false,
+    }));
+    const clean = normalizeSurveyCalloutsDetail({
+      enabled: true,
+      visible: true,
+      pins: [
+        null,
+        [],
+        {
+          id: 'bad-pos',
+          title: 'NoPos',
+          kindLabel: 'Ground',
+          pos: { ts0: Number.NaN, s: 0, u: 0, h: 0 },
+        },
+        ...overPins,
+      ],
+    });
+    expect(clean?.pins).toHaveLength(MAX_SURVEY_CALLOUTS);
+    expect(clean?.pins?.[0]?.id).toBe('pin-0');
+    expect(clean?.pins?.[0]?.title.length).toBe(MAX_SURVEY_CALLOUT_TEXT_LEN);
+    expect(clean?.pins?.[0]?.title).not.toContain('\u0000');
+    expect(clean?.pins?.[0]?.kindLabel).toBe('Peak');
+    expect(clean?.pins?.[0]?.material).toBe('Rock');
+    expect(clean?.pins?.[0]?.scaleHint).toBeNull();
+    expect(Object.is(clean?.pins?.[0]?.pos.ts0, 0)).toBe(true);
+
+    expect(SURVEY_CALLOUTS_CSS).not.toContain('!important');
+    expect(SURVEY_CALLOUTS_CSS).toContain('.aw-clean .aw-panel.aw-p-survey-callouts');
+    expect(SURVEY_CALLOUTS_CSS).toContain('body.aw-clean .aw-panel.aw-p-survey-callouts');
+    expect(SURVEY_CALLOUTS_CSS).toContain(
+      'body:has(.aw-ui.aw-clean) .aw-panel.aw-p-survey-callouts',
+    );
+    expect(SURVEY_CALLOUTS_CSS).toContain('body.aw-clean .aw-sc-root');
+    expect(SURVEY_CALLOUTS_CSS).toContain('body:has(.aw-ui.aw-clean) .aw-sc-root');
   });
 });

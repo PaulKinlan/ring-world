@@ -157,6 +157,7 @@ describe('LenticularCapsPass (WebGPU, ?flags=lenticular-caps)', () => {
     const rmB = await captureFrame(r);
     expect(sumRgb(rmA.rgba).total).toBeGreaterThan(20_000);
     expect(maxByteDiff(rmA.rgba, rmB.rgba)).toBe(0);
+    expect(pass.lastUploadedBytes).toBe(0);
     pass.setReducedMotion(false);
     view.set({ timeS: 10.0 }, true);
 

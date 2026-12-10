@@ -200,6 +200,7 @@ export class ResolvePass implements RenderPass {
 
   #device: GPUDevice | null = null;
   #useShaderF16 = false;
+  #lastUploadedBytes = 0;
   #layout: GPUBindGroupLayout | null = null;
   #resolve: GPURenderPipeline | null = null;
   #upscale: GPURenderPipeline | null = null;
@@ -309,6 +310,16 @@ export class ResolvePass implements RenderPass {
   /** True when the active device enabled `shader-f16` bounded blend math. */
   get usingF16(): boolean {
     return this.#useShaderF16;
+  }
+
+  /** Mirror of `usingF16` matching other core render passes' diagnostic interface. */
+  get lastUsedF16(): boolean {
+    return this.#useShaderF16;
+  }
+
+  /** Byte count uploaded to the resolve params uniform buffer on the most recent encode (`0` when deduplicated). */
+  get lastUploadedBytes(): number {
+    return this.#lastUploadedBytes;
   }
 
   /** True when WCAG `prefers-reduced-motion` suppresses sub-pixel jitter and extra sharpening. */
@@ -430,35 +441,14 @@ export class ResolvePass implements RenderPass {
         { binding: 6, visibility: stageFragment, sampler: { type: 'filtering' } },
       ],
     });
-    const module = device.createShaderModule({
-      label: 'resolve',
-      code: useShaderF16 ? RESOLVE_F16_WGSL : RESOLVE_WGSL,
-    });
     const pipelineLayout = device.createPipelineLayout({
       label: 'resolve',
       bindGroupLayouts: [layout],
     });
-    const make = (entryPoint: string): Promise<GPURenderPipeline> => {
-      const desc: GPURenderPipelineDescriptor = {
-        label: `resolve ${entryPoint}`,
-        layout: pipelineLayout,
-        vertex: { module, entryPoint: 'vs' },
-        fragment: { module, entryPoint, targets: [{ format: RENDER_TARGETS.history.format }] },
-        primitive: { topology: 'triangle-list' },
-      };
-      return typeof device.createRenderPipelineAsync === 'function'
-        ? device.createRenderPipelineAsync(desc)
-        : Promise.resolve(device.createRenderPipeline(desc));
-    };
-    const [resolve, upscale] = await Promise.all([make('fsResolve'), make('fsUpscale')]);
-    if (gen !== this.#initGen) return;
-    let csLayout: GPUBindGroupLayout | null = null;
-    let csPipelineLayout: GPUPipelineLayout | null = null;
-    let csModule: GPUShaderModule | null = null;
-    let csResolve: GPUComputePipeline | null = null;
-    let csUpscale: GPUComputePipeline | null = null;
     const hasComputeAsync = typeof device.createComputePipelineAsync === 'function';
     const hasComputeSync = typeof device.createComputePipeline === 'function';
+    let csLayout: GPUBindGroupLayout | null = null;
+    let csPipelineLayout: GPUPipelineLayout | null = null;
     if (hasComputeAsync || hasComputeSync) {
       csLayout = device.createBindGroupLayout({
         label: 'resolve compute',
@@ -477,30 +467,74 @@ export class ResolvePass implements RenderPass {
           },
         ],
       });
-      csModule = device.createShaderModule({
-        label: 'resolve compute',
-        code: useShaderF16 ? RESOLVE_COMPUTE_F16_WGSL : RESOLVE_COMPUTE_WGSL,
-      });
       csPipelineLayout = device.createPipelineLayout({
         label: 'resolve compute',
         bindGroupLayouts: [csLayout],
       });
-      const makeCs = (entryPoint: string): Promise<GPUComputePipeline> => {
-        const desc: GPUComputePipelineDescriptor = {
-          label: `resolve ${entryPoint}`,
-          layout: csPipelineLayout as GPUPipelineLayout,
-          compute: { module: csModule as GPUShaderModule, entryPoint },
-        };
-        return hasComputeAsync
-          ? device.createComputePipelineAsync(desc)
-          : Promise.resolve(device.createComputePipeline(desc));
-      };
-      [csResolve, csUpscale] = await Promise.all([makeCs('csResolve'), makeCs('csUpscale')]);
     }
-    if (gen !== this.#initGen) return;
+
+    const compilePipelines = async (useF16: boolean) => {
+      const module = device.createShaderModule({
+        label: 'resolve',
+        code: useF16 ? RESOLVE_F16_WGSL : RESOLVE_WGSL,
+      });
+      const make = (entryPoint: string): Promise<GPURenderPipeline> => {
+        const desc: GPURenderPipelineDescriptor = {
+          label: `resolve ${entryPoint}`,
+          layout: pipelineLayout,
+          vertex: { module, entryPoint: 'vs' },
+          fragment: { module, entryPoint, targets: [{ format: RENDER_TARGETS.history.format }] },
+          primitive: { topology: 'triangle-list' },
+        };
+        return typeof device.createRenderPipelineAsync === 'function'
+          ? device.createRenderPipelineAsync(desc)
+          : Promise.resolve(device.createRenderPipeline(desc));
+      };
+      const [resolve, upscale] = await Promise.all([make('fsResolve'), make('fsUpscale')]);
+      if (gen !== this.#initGen) return null;
+      let csModule: GPUShaderModule | null = null;
+      let csResolve: GPUComputePipeline | null = null;
+      let csUpscale: GPUComputePipeline | null = null;
+      if (csPipelineLayout) {
+        csModule = device.createShaderModule({
+          label: 'resolve compute',
+          code: useF16 ? RESOLVE_COMPUTE_F16_WGSL : RESOLVE_COMPUTE_WGSL,
+        });
+        const makeCs = (entryPoint: string): Promise<GPUComputePipeline> => {
+          const desc: GPUComputePipelineDescriptor = {
+            label: `resolve ${entryPoint}`,
+            layout: csPipelineLayout,
+            compute: { module: csModule as GPUShaderModule, entryPoint },
+          };
+          return hasComputeAsync
+            ? device.createComputePipelineAsync(desc)
+            : Promise.resolve(device.createComputePipeline(desc));
+        };
+        [csResolve, csUpscale] = await Promise.all([makeCs('csResolve'), makeCs('csUpscale')]);
+      }
+      if (gen !== this.#initGen) return null;
+      return { resolve, upscale, csModule, csResolve, csUpscale };
+    };
+
+    let actualUseF16 = useShaderF16;
+    let compiled: Awaited<ReturnType<typeof compilePipelines>>;
+    if (!useShaderF16) {
+      compiled = await compilePipelines(false);
+    } else {
+      try {
+        compiled = await compilePipelines(true);
+      } catch (err) {
+        if (gen !== this.#initGen) throw err;
+        actualUseF16 = false;
+        compiled = await compilePipelines(false);
+      }
+    }
+    if (gen !== this.#initGen || !compiled) return;
+    const { resolve, upscale, csModule, csResolve, csUpscale } = compiled;
     try {
       this.#device = device;
-      this.#useShaderF16 = useShaderF16;
+      this.#useShaderF16 = actualUseF16;
+      this.#lastUploadedBytes = 0;
       this.#layout = layout;
       this.#resolve = resolve;
       this.#upscale = upscale;
@@ -591,6 +625,9 @@ export class ResolvePass implements RenderPass {
     if (dirty) {
       device.queue.writeBuffer(paramsBuffer, 0, p.buffer, p.byteOffset, p.byteLength);
       for (let i = 0; i < PARAM_FLOATS; i++) w[i] = p[i] as number;
+      this.#lastUploadedBytes = p.byteLength;
+    } else {
+      this.#lastUploadedBytes = 0;
     }
 
     const writeTex = (t as { historyWriteTexture?: GPUTexture }).historyWriteTexture;
@@ -695,6 +732,7 @@ export class ResolvePass implements RenderPass {
     this.#sampler = null;
     this.#device = null;
     this.#useShaderF16 = false;
+    this.#lastUploadedBytes = 0;
     this.#reset = true;
     this.#wasTaa = false;
     this.#written.fill(Number.NaN);

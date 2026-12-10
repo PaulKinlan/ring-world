@@ -41,11 +41,35 @@ struct VOut {
 
 const BC_TAU: f32 = 6.28318530718;
 
+fn safeBannerUnit(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
+  let len2 = dot(v, v);
+  if (!(len2 > 1e-8 && len2 <= 1e20)) {
+    return fallback;
+  }
+  return v * inverseSqrt(max(len2, 1e-8));
+}
+
+fn clampBannerHdr(rgb: vec3<f32>, maxHdr: f32) -> vec3<f32> {
+  let clean = max(rgb, vec3<f32>(0.0));
+  let peak = max(clean.r, max(clean.g, clean.b));
+  let cap = select(0.36, maxHdr, maxHdr > 0.0 && maxHdr <= 16.0);
+  if (!(peak >= 0.0 && peak <= 1e6)) {
+    return vec3<f32>(0.0);
+  }
+  let scale = select(1.0, cap / max(peak, 1e-6), peak > cap);
+  return clean * scale;
+}
+
 @vertex
 fn vs(
   @builtin(vertex_index) vid: u32,
   @builtin(instance_index) iid: u32,
 ) -> VOut {
+  var out: VOut;
+  out.pos = vec4<f32>(2.0, 2.0, 0.0, 1.0);
+  out.uvFadePhase = bcvec4(bcf16(0.0));
+  out.lightingInfo = bcvec4(bcf16(0.0));
+
   let inst = banners[iid];
   let ds0 = inst.posAndOpacity.x;
   let du0 = inst.posAndOpacity.y;
@@ -56,11 +80,18 @@ fn vs(
   let windU = inst.windAndSize.y;
   let lengthM = inst.windAndSize.z;
   let halfHeightM = inst.windAndSize.w * 0.5;
+  if (
+    !(opacity > 1e-4 && opacity <= 2.0) ||
+    !(lengthM > 0.0 && lengthM <= 1e5) ||
+    !(halfHeightM > 0.0 && halfHeightM <= 1e4)
+  ) {
+    return out;
+  }
 
-  let windSpeed = inst.motionAndFade.x;
-  let phase01 = inst.motionAndFade.y;
+  let windSpeed = clamp(inst.motionAndFade.x, 0.0, 100.0);
+  let phase01 = clamp(inst.motionAndFade.y, 0.0, 1.0);
   let maxDistM = max(200.0, inst.motionAndFade.z);
-  let curlAmp = inst.motionAndFade.w;
+  let curlAmp = clamp(inst.motionAndFade.w, 0.0, 4.0);
 
   var along = 0.0;
   var across = -1.0;
@@ -94,12 +125,15 @@ fn vs(
 
   // Build hybrid camera-facing ribbon cross-axis perpendicular to wind stream so the banner
   // never collapses edge-on when viewed from overhead flight or from below the ridge.
-  let windVec = normalize(vec3<f32>(windS, windU, 0.0));
+  let windVec = safeBannerUnit(vec3<f32>(windS, windU, 0.0), vec3<f32>(1.0, 0.0, 0.0));
   let camCross = cross(viewDir, windVec);
   let crossLen = length(camCross);
   let billboardUp = select(vec3<f32>(0.0, 0.0, 1.0), camCross / max(crossLen, 1e-4), crossLen > 0.08);
   let orientSign = select(-1.0, 1.0, billboardUp.z >= 0.0);
-  let ribbonUp = normalize(mix(vec3<f32>(0.0, 0.0, 1.0), billboardUp * orientSign, 0.65));
+  let ribbonUp = safeBannerUnit(
+    mix(vec3<f32>(0.0, 0.0, 1.0), billboardUp * orientSign, 0.65),
+    vec3<f32>(0.0, 0.0, 1.0),
+  );
 
   // Taper width gracefully: swells quickly behind the rocky summit, then narrows to wispy filaments.
   let taper = (0.35 + 0.65 * smoothstep(0.0, 0.22, along)) * (1.0 - 0.55 * smoothstep(0.45, 1.0, along));
@@ -108,23 +142,24 @@ fn vs(
   let distFade =
     (1.0 - smoothstep(maxDistM * 0.68, maxDistM, distM)) *
     smoothstep(18.0, 65.0, distM);
+  let alphaOut = clamp(opacity * distFade, 0.0, 1.0);
 
   // Forward-sun silver-lining Mie scatter boost.
-  let sunDot = max(0.0, dot(viewDir, bc.sunDir.xyz));
-  let silverLining = bc.params.y * (0.28 + 0.72 * sunDot * sunDot);
-  let sunLitBias = clamp(0.45 + 0.55 * bc.sunDir.z, 0.15, 1.0);
+  let sunDir = safeBannerUnit(bc.sunDir.xyz, vec3<f32>(0.8, 0.0, 0.6));
+  let sunDot = max(0.0, dot(viewDir, sunDir));
+  let silverLining = clamp(bc.params.y, 0.0, 1.0) * (0.28 + 0.72 * sunDot * sunDot);
+  let sunLitBias = clamp(0.45 + 0.55 * sunDir.z, 0.15, 1.0);
 
-  var out: VOut;
   out.pos = frame.viewProj * vec4<f32>(rel, 1.0);
   out.uvFadePhase = bcvec4(
     bcf16(along),
     bcf16(across),
-    bcf16(opacity * distFade),
+    bcf16(alphaOut),
     bcf16(phase01),
   );
   out.lightingInfo = bcvec4(
     bcf16(windSpeed),
-    bcf16(silverLining),
+    bcf16(clamp(silverLining, 0.0, 2.0)),
     bcf16(curlAmp),
     bcf16(sunLitBias),
   );
@@ -186,12 +221,14 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let rimEdge = (1.0 - smoothstep(0.05, 0.55, density)) * silverLining;
   let sunMix = clamp(topGrad * (0.45 + 0.55 * sunIntensity) * sunLitBias + rimEdge * 0.45, 0.0, 1.0);
 
-  let shade16 = bcvec3(bcf16(bc.shadeColor.x), bcf16(bc.shadeColor.y), bcf16(bc.shadeColor.z));
-  let sun16 = bcvec3(bcf16(bc.sunColor.x), bcf16(bc.sunColor.y), bcf16(bc.sunColor.z));
+  let safeShade = clamp(bc.shadeColor.xyz, vec3<f32>(0.0), vec3<f32>(4.0));
+  let safeSun = clamp(bc.sunColor.xyz, vec3<f32>(0.0), vec3<f32>(4.0));
+  let shade16 = bcvec3(bcf16(safeShade.x), bcf16(safeShade.y), bcf16(safeShade.z));
+  let sun16 = bcvec3(bcf16(safeSun.x), bcf16(safeSun.y), bcf16(safeSun.z));
   let lit16 = mix(shade16, sun16, bcf16(sunMix));
 
-  let ambientFloor = 0.16 + 0.84 * max(sunIntensity, skyLight * 0.85);
+  let ambientFloor = 0.16 + 0.84 * max(clamp(sunIntensity, 0.0, 1.0), clamp(skyLight, 0.0, 1.0) * 0.85);
   let radiance = vec3<f32>(lit16) * (ambientFloor * (0.72 + 0.38 * silverLining));
-  let premul = min(max(radiance * alpha, vec3<f32>(0.0)), vec3<f32>(hdrCap));
+  let premul = clampBannerHdr(radiance * alpha, hdrCap);
   return vec4<f32>(premul, alpha);
 }

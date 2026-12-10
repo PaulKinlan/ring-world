@@ -545,4 +545,40 @@ describe('first-light reactive arrival (docs/design/31-onboarding.md)', () => {
     c2.stop();
     expect(styleEl?.removed).toBe(true);
   });
+
+  it('v5: exact modular wrap at huge circumferenceM, array pos/spec guards, 100dvw CSS & safe nullish opts', () => {
+    const hugeCircumferenceM = 1e307;
+    const wrapped = wrapFirstLightAbsS({ ts0: 1e305, s: 42.5 }, hugeCircumferenceM);
+    expect(Number.isFinite(wrapped)).toBe(true);
+    expect(wrapped).toBeGreaterThanOrEqual(0);
+    expect(wrapped).toBeLessThan(hugeCircumferenceM);
+    expect(Object.is(wrapFirstLightAbsS({ ts0: 0, s: -0 }, 1000), -0)).toBe(false);
+    expect(wrapFirstLightAbsS([] as unknown as RingPos, 1000)).toBe(0);
+    expect(wrapFirstLightAbsS(null as unknown as RingPos, 1000)).toBe(0);
+
+    expect(resolveFirstLightOptionBPairs([] as unknown as RingSpec)).toBe(0);
+    expect(isFirstLightPosInOptionBWindow([] as unknown as RingSpec, { ts0: 0, s: 100 })).toBe(
+      false,
+    );
+    expect(
+      isFirstLightPosInOptionBWindow(
+        ringSpecFromName('amber-reach').spec,
+        [] as unknown as RingPos,
+      ),
+    ).toBe(false);
+
+    expect(FIRST_LIGHT_CSS).toContain('calc(100dvw - 24px)');
+    expect(FIRST_LIGHT_CSS).not.toContain('100vw');
+
+    // Passing null or array options never throws on opts.* access.
+    const { app } = makeFakeApp({ name: 'amber-reach' });
+    expect(() => {
+      const ctrl = attachFirstLight(app, null as unknown as Parameters<typeof attachFirstLight>[1]);
+      ctrl.stop();
+    }).not.toThrow();
+    expect(() => {
+      const ctrl = attachFirstLight(app, [] as unknown as Parameters<typeof attachFirstLight>[1]);
+      ctrl.stop();
+    }).not.toThrow();
+  });
 });

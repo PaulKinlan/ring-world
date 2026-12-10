@@ -5,6 +5,7 @@
 import {
   FRAME_UNIFORMS_WGSL,
   type FrameContext,
+  floorMod,
   type RenderPass,
   type RenderPassFactory,
   type RingPos,
@@ -80,6 +81,51 @@ export interface FaunaPassOptions {
 
 const FAUNA_PARAMS_BYTES = 16;
 
+// Spec-defined WebGPU bitflag fallbacks for headless Node runtimes without browser globals.
+const GPU_SHADER_STAGE_VERTEX = 0x1;
+const GPU_SHADER_STAGE_FRAGMENT = 0x2;
+const GPU_BUFFER_USAGE_COPY_DST = 0x8;
+const GPU_BUFFER_USAGE_INDEX = 0x10;
+const GPU_BUFFER_USAGE_VERTEX = 0x20;
+const GPU_BUFFER_USAGE_UNIFORM = 0x40;
+const GPU_BUFFER_USAGE_STORAGE = 0x80;
+
+function gpuShaderStageBits(): { VERTEX: number; FRAGMENT: number } {
+  const s = (globalThis as { GPUShaderStage?: { VERTEX?: number; FRAGMENT?: number } })
+    .GPUShaderStage;
+  return {
+    VERTEX: s?.VERTEX ?? GPU_SHADER_STAGE_VERTEX,
+    FRAGMENT: s?.FRAGMENT ?? GPU_SHADER_STAGE_FRAGMENT,
+  };
+}
+
+function gpuBufferUsageBits(): {
+  VERTEX: number;
+  INDEX: number;
+  STORAGE: number;
+  UNIFORM: number;
+  COPY_DST: number;
+} {
+  const u = (
+    globalThis as {
+      GPUBufferUsage?: {
+        VERTEX?: number;
+        INDEX?: number;
+        STORAGE?: number;
+        UNIFORM?: number;
+        COPY_DST?: number;
+      };
+    }
+  ).GPUBufferUsage;
+  return {
+    VERTEX: u?.VERTEX ?? GPU_BUFFER_USAGE_VERTEX,
+    INDEX: u?.INDEX ?? GPU_BUFFER_USAGE_INDEX,
+    STORAGE: u?.STORAGE ?? GPU_BUFFER_USAGE_STORAGE,
+    UNIFORM: u?.UNIFORM ?? GPU_BUFFER_USAGE_UNIFORM,
+    COPY_DST: u?.COPY_DST ?? GPU_BUFFER_USAGE_COPY_DST,
+  };
+}
+
 export class FaunaPass implements RenderPass {
   readonly name = 'fauna';
   readonly order = FAUNA_PASS_ORDER;
@@ -89,6 +135,7 @@ export class FaunaPass implements RenderPass {
     lastDrawCalls: 0,
     lastCoalesced: false,
     lastBindGroupRebuilds: 0,
+    lastUploadedBytes: 0,
   };
 
   #initToken = 0;
@@ -115,6 +162,9 @@ export class FaunaPass implements RenderPass {
 
   // Pre-allocated CPU scratch (zero heap allocations in encode()).
   readonly #scratch = createFaunaPackScratch(MAX_VISIBLE_FAUNA);
+  readonly #instanceU32 = new Uint32Array(this.#scratch.outInstances.buffer);
+  readonly #uploadedInstanceU32 = new Uint32Array(MAX_VISIBLE_FAUNA * FAUNA_INSTANCE_FLOATS);
+  #uploadedInstanceCount = -1;
   readonly #paramsData = new Float32Array(4);
   readonly #camPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
   readonly #colorAttachment: GPURenderPassColorAttachment = {
@@ -185,29 +235,26 @@ export class FaunaPass implements RenderPass {
 
     try {
       const atlas = buildAllFaunaMeshes();
-      const hasF16 =
-        typeof device.features?.has === 'function' && device.features.has('shader-f16');
-      const module = device.createShaderModule({
-        label: 'fauna',
-        code: hasF16 ? FAUNA_SHADER_F16_WGSL : FAUNA_SHADER_WGSL,
-      });
+      const stage = gpuShaderStageBits();
+      const bufUsage = gpuBufferUsageBits();
+      const vfStage = stage.VERTEX | stage.FRAGMENT;
 
       const layout = device.createBindGroupLayout({
         label: 'fauna',
         entries: [
           {
             binding: 0,
-            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            visibility: vfStage,
             buffer: { type: 'uniform' },
           },
           {
             binding: 1,
-            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            visibility: vfStage,
             buffer: { type: 'uniform' },
           },
           {
             binding: 2,
-            visibility: GPUShaderStage.VERTEX,
+            visibility: stage.VERTEX,
             buffer: { type: 'read-only-storage' },
           },
         ],
@@ -220,42 +267,57 @@ export class FaunaPass implements RenderPass {
         bindGroupLayouts: [layout, shadows.layout, ambient.layout],
       });
 
-      const pipelineDesc: GPURenderPipelineDescriptor = {
-        label: 'fauna',
-        layout: pipelineLayout,
-        vertex: {
-          module,
-          entryPoint: 'vsFauna',
-          buffers: [
-            {
-              arrayStride: FAUNA_VERTEX_BYTES,
-              attributes: [
-                { shaderLocation: 0, offset: 0, format: 'float32x4' },
-                { shaderLocation: 1, offset: 16, format: 'float32x4' },
-              ],
-            },
-          ],
-        },
-        fragment: {
-          module,
-          entryPoint: 'fsFauna',
-          targets: [{ format: SCENE_COLOR_FORMAT }],
-        },
-        depthStencil: {
-          format: SCENE_DEPTH_FORMAT,
-          depthWriteEnabled: true,
-          depthCompare: 'greater',
-        },
-        primitive: {
-          topology: 'triangle-list',
-          cullMode: 'back',
-          frontFace: 'cw',
-        },
-      };
-      const pipeline =
-        typeof device.createRenderPipelineAsync === 'function'
+      const compilePipeline = async (useF16: boolean): Promise<GPURenderPipeline> => {
+        const module = device.createShaderModule({
+          label: 'fauna',
+          code: useF16 ? FAUNA_SHADER_F16_WGSL : FAUNA_SHADER_WGSL,
+        });
+        const pipelineDesc: GPURenderPipelineDescriptor = {
+          label: 'fauna',
+          layout: pipelineLayout,
+          vertex: {
+            module,
+            entryPoint: 'vsFauna',
+            buffers: [
+              {
+                arrayStride: FAUNA_VERTEX_BYTES,
+                attributes: [
+                  { shaderLocation: 0, offset: 0, format: 'float32x4' },
+                  { shaderLocation: 1, offset: 16, format: 'float32x4' },
+                ],
+              },
+            ],
+          },
+          fragment: {
+            module,
+            entryPoint: 'fsFauna',
+            targets: [{ format: SCENE_COLOR_FORMAT }],
+          },
+          depthStencil: {
+            format: SCENE_DEPTH_FORMAT,
+            depthWriteEnabled: true,
+            depthCompare: 'greater',
+          },
+          primitive: {
+            topology: 'triangle-list',
+            cullMode: 'back',
+            frontFace: 'cw',
+          },
+        };
+        return typeof device.createRenderPipelineAsync === 'function'
           ? await device.createRenderPipelineAsync(pipelineDesc)
           : device.createRenderPipeline(pipelineDesc);
+      };
+
+      let hasF16 = typeof device.features?.has === 'function' && device.features.has('shader-f16');
+      let pipeline: GPURenderPipeline;
+      try {
+        pipeline = await compilePipeline(hasF16);
+      } catch (err) {
+        if (!hasF16 || this.#destroyed || token !== this.#initToken) throw err;
+        hasF16 = false;
+        pipeline = await compilePipeline(false);
+      }
 
       if (this.#destroyed || token !== this.#initToken) {
         shadows.release();
@@ -266,27 +328,27 @@ export class FaunaPass implements RenderPass {
       vertexBuffer = device.createBuffer({
         label: 'fauna-vertices',
         size: atlas.vertices.byteLength,
-        usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+        usage: bufUsage.VERTEX | bufUsage.COPY_DST,
       });
       device.queue.writeBuffer(vertexBuffer, 0, atlas.vertices as Float32Array<ArrayBuffer>);
 
       indexBuffer = device.createBuffer({
         label: 'fauna-indices',
         size: atlas.indices.byteLength,
-        usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
+        usage: bufUsage.INDEX | bufUsage.COPY_DST,
       });
       device.queue.writeBuffer(indexBuffer, 0, atlas.indices as Uint32Array<ArrayBuffer>);
 
       instanceBuffer = device.createBuffer({
         label: 'fauna-instances',
         size: MAX_VISIBLE_FAUNA * FAUNA_INSTANCE_BYTES,
-        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+        usage: bufUsage.STORAGE | bufUsage.COPY_DST,
       });
 
       paramsBuffer = device.createBuffer({
         label: 'fauna-params',
         size: FAUNA_PARAMS_BYTES,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        usage: bufUsage.UNIFORM | bufUsage.COPY_DST,
       });
 
       if (this.#destroyed || token !== this.#initToken) {
@@ -313,6 +375,8 @@ export class FaunaPass implements RenderPass {
       this.#bindGroup = null;
       this.#boundFrameUniforms = null;
       this.#paramsData.fill(Number.NaN);
+      this.#uploadedInstanceCount = -1;
+      this.stats.lastUploadedBytes = 0;
     } catch (err) {
       try {
         vertexBuffer?.destroy();
@@ -347,6 +411,7 @@ export class FaunaPass implements RenderPass {
     this.stats.lastVisibleCount = 0;
     this.stats.lastDrawCalls = 0;
     this.stats.lastCoalesced = false;
+    this.stats.lastUploadedBytes = 0;
 
     if (!ctx) return;
 
@@ -415,11 +480,12 @@ export class FaunaPass implements RenderPass {
     if (visible <= 0) return;
 
     const timeS = Number.isFinite(ctx.timeS) ? ctx.timeS : 0;
-    // `#paramsData` is a Float32Array: compare against the f32-rounded values, or a time or
-    // distance that is not exactly representable in f32 would miss the cache every frame.
-    const animTime = Math.fround(timeS % 1024);
+    // `#paramsData` is a Float32Array: compare against the f32-rounded values, and freeze
+    // `animTime = 0` under `reducedMotion` so stationary frames upload 0 bytes across timeS.
+    const animTime = this.#reducedMotion ? 0 : Math.fround(floorMod(timeS, 1024));
     const motionScale = this.#reducedMotion ? 0 : 1;
     const drawDist = Math.fround(this.#drawDistanceM);
+    let uploadedBytes = 0;
     if (
       this.#paramsData[0] !== animTime ||
       this.#paramsData[1] !== motionScale ||
@@ -431,16 +497,32 @@ export class FaunaPass implements RenderPass {
       this.#paramsData[2] = drawDist;
       this.#paramsData[3] = 0;
       this.#device.queue.writeBuffer(this.#paramsBuffer, 0, this.#paramsData);
+      uploadedBytes += this.#paramsData.byteLength;
     }
 
     const floatCount = visible * FAUNA_INSTANCE_FLOATS;
-    this.#device.queue.writeBuffer(
-      this.#instanceBuffer,
-      0,
-      this.#scratch.outInstances,
-      0,
-      floatCount,
-    );
+    let instancesDirty = this.#uploadedInstanceCount !== visible;
+    if (!instancesDirty) {
+      for (let w = 0; w < floatCount; w++) {
+        if (this.#instanceU32[w] !== this.#uploadedInstanceU32[w]) {
+          instancesDirty = true;
+          break;
+        }
+      }
+    }
+    if (instancesDirty) {
+      this.#device.queue.writeBuffer(
+        this.#instanceBuffer,
+        0,
+        this.#scratch.outInstances,
+        0,
+        floatCount,
+      );
+      this.#uploadedInstanceU32.set(this.#instanceU32.subarray(0, floatCount), 0);
+      this.#uploadedInstanceCount = visible;
+      uploadedBytes += visible * FAUNA_INSTANCE_BYTES;
+    }
+    this.stats.lastUploadedBytes = uploadedBytes;
 
     if (!this.#bindGroup || this.#boundFrameUniforms !== ctx.frameUniforms) {
       this.#bindGroup = this.#device.createBindGroup({
@@ -557,6 +639,8 @@ export class FaunaPass implements RenderPass {
       this.#ambient?.release();
     } catch {}
     this.#ambient = null;
+    this.#uploadedInstanceCount = -1;
+    this.stats.lastUploadedBytes = 0;
     this.#colorAttachment.view = undefined as unknown as GPUTextureView;
     this.#depthAttachment.view = undefined as unknown as GPUTextureView;
   }

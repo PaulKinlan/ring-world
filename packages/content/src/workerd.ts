@@ -93,6 +93,7 @@ export function plantSpecies(): readonly PlantSpecies[] {
  * `provinceStyleId`. Returns an empty list if no species lists that style.
  */
 export function plantSpeciesFor(provinceStyleId: string): readonly number[] {
+  if (typeof provinceStyleId !== 'string') return EMPTY_INDICES;
   return loadedPlantSpecies.byProvinceStyle.get(provinceStyleId) ?? EMPTY_INDICES;
 }
 
@@ -107,24 +108,28 @@ export function assertValid(): void {
   if (issues.length > 0) throw new Error(`invalid content:\n${formatIssues(issues)}`);
 }
 
+function safeKeyText(value: unknown): string {
+  return typeof value === 'string' ? value : typeof value;
+}
+
 /** The ring class with this id. Throws if there is no file for it. */
 export function ringClass(id: RingClass): RingClassData {
-  const rc = ringClasses.find((r) => r.id === id);
-  if (!rc) throw new Error(`no ring class "${id}"`);
+  const rc = typeof id === 'string' ? ringClasses.find((r) => r.id === id) : undefined;
+  if (!rc) throw new Error(`no ring class "${safeKeyText(id)}"`);
   return rc;
 }
 
 /** The star class with this id. Throws if there is no file for it. */
 export function starClass(id: StarClass): StarClassData {
-  const sc = starClasses.find((s) => s.id === id);
-  if (!sc) throw new Error(`no star class "${id}"`);
+  const sc = typeof id === 'string' ? starClasses.find((s) => s.id === id) : undefined;
+  if (!sc) throw new Error(`no star class "${safeKeyText(id)}"`);
   return sc;
 }
 
 /** The material with this key, e.g. 'rock'. Throws if there is none. */
 export function material(key: string): MaterialData {
-  const m = materials.find((x) => x.key === key);
-  if (!m) throw new Error(`no material "${key}"`);
+  const m = typeof key === 'string' ? materials.find((x) => x.key === key) : undefined;
+  if (!m) throw new Error(`no material "${safeKeyText(key)}"`);
   return m;
 }
 

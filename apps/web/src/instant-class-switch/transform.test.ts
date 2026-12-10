@@ -8,6 +8,7 @@ import {
   computeHotSwapTransform,
   formatHotSwapUrl,
   projectRingSpawn,
+  wrapHotSwapAbsS,
 } from './transform.ts';
 
 const ALL_CLASSES: readonly RingClass[] = ['great', 'orbital', 'tuned', 'small', 'bishop'];
@@ -318,5 +319,18 @@ describe('instant-class-switch transform (#179)', () => {
     expect(() =>
       computeHotSwapTransform(null as unknown as Parameters<typeof computeHotSwapTransform>[0]),
     ).not.toThrow();
+
+    // Overflow-safe wrapHotSwapAbsS + own-prop / control-char guards in appendKeptQueryExtras.
+    const w = wrapHotSwapAbsS({ ts0: 1e305, s: 1e308, u: 0, h: 0 }, small.circumferenceM);
+    expect(Number.isFinite(w)).toBe(true);
+    expect(w).toBeGreaterThanOrEqual(0);
+    expect(w).toBeLessThan(small.circumferenceM);
+    expect(wrapHotSwapAbsS([] as never, small.circumferenceM)).toBe(0);
+    expect(Number.isFinite(projectRingSpawn([] as never, bishop, basePos).ts0)).toBe(true);
+    const protoKept = Object.create({ telemetry: 'off', quality: 'low', tour: true, hash: '#bad' });
+    expect(appendKeptQueryExtras('/r/brightwater', protoKept)).toBe('/r/brightwater');
+    expect(appendKeptQueryExtras('/r/brightwater', { hash: '#ok\x00\x1f\x7f1' })).toBe(
+      '/r/brightwater#ok1',
+    );
   });
 });

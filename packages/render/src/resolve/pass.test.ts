@@ -973,7 +973,8 @@ describe('frame hooks', () => {
     expect(RESOLVE_F16_WGSL).toContain('alias hvec3 = vec3<f16>;');
     expect(RESOLVE_F16_WGSL).not.toContain('alias hf = f32;');
     expect(RESOLVE_COMPUTE_F16_WGSL.startsWith('enable f16;\n')).toBe(true);
-    expect(RESOLVE_WGSL).toContain('select(vec3<f32>(0.0), c, c >= vec3<f32>(0.0))');
+    expect(RESOLVE_WGSL).toContain('(c >= vec3<f32>(0.0)) & (c <= vec3<f32>(MAX_RADIANCE))');
+    expect(RESOLVE_WGSL).not.toMatch(/\b([A-Za-z0-9_.]+)\s*==\s*\1\b/);
     expect(RESOLVE_WGSL).toContain('select(0.0, clamp(h.a, 0.0, 1.0), h.a >= 0.0 && h.a <= 1.0)');
 
     for (const src of [
@@ -1170,7 +1171,90 @@ describe('frame hooks', () => {
 
     pass.destroy();
     expect(pass.usingF16).toBe(false);
+    expect(pass.lastUsedF16).toBe(false);
+    expect(pass.lastUploadedBytes).toBe(0);
     expect(pass.pendingSpecializedPipelineCount).toBe(0);
     await pass.waitForPendingPipelines();
+  });
+
+  it('falls back from shader-f16 to f32 if f16 pipeline compilation rejects and reports lastUploadedBytes', async () => {
+    const shaderCodes: string[] = [];
+    const device = {
+      features: { has: (f: string) => f === 'shader-f16' },
+      createBindGroupLayout: () => ({}),
+      createShaderModule: (d: GPUShaderModuleDescriptor) => {
+        shaderCodes.push(d.code);
+        return { isF16: d.code.startsWith('enable f16;\n') };
+      },
+      createPipelineLayout: () => ({}),
+      createRenderPipelineAsync: (d: GPURenderPipelineDescriptor) => {
+        const mod = d.vertex.module as unknown as { isF16?: boolean };
+        if (mod.isF16) return Promise.reject(new Error('simulated f16 compile rejection'));
+        return Promise.resolve({ kind: 'render-f32' } as unknown as GPURenderPipeline);
+      },
+      createComputePipelineAsync: (d: GPUComputePipelineDescriptor) => {
+        const mod = d.compute.module as unknown as { isF16?: boolean };
+        if (mod.isF16) return Promise.reject(new Error('simulated f16 compute rejection'));
+        return Promise.resolve({ kind: 'compute-f32' } as unknown as GPUComputePipeline);
+      },
+      createSampler: () => ({}),
+      createBuffer: () => ({ destroy: vi.fn() }),
+      createTexture: () => ({ createView: () => ({}), destroy: vi.fn() }),
+      createBindGroup: () => ({}),
+      queue: { writeTexture: vi.fn(), writeBuffer: vi.fn() },
+    } as unknown as GPUDevice;
+
+    const pass = new ResolvePass({ taa: true });
+    await pass.init(device, {} as RingSpec);
+    expect(pass.usingF16).toBe(false);
+    expect(pass.lastUsedF16).toBe(false);
+    expect(shaderCodes.some((c) => c.startsWith('enable f16;\n'))).toBe(true);
+    expect(shaderCodes.some((c) => !c.startsWith('enable f16;\n'))).toBe(true);
+
+    const histTex = { usage: 0x08, createView: () => ({}) } as unknown as GPUTexture;
+    const runFrame = () =>
+      pass.encode({
+        device,
+        encoder: {
+          beginComputePass: () => ({
+            setPipeline: () => {},
+            setBindGroup: () => {},
+            dispatchWorkgroups: () => {},
+            end: () => {},
+          }),
+          beginRenderPass: () => ({
+            setPipeline: () => {},
+            setBindGroup: () => {},
+            draw: () => {},
+            end: () => {},
+          }),
+        },
+        colorView: {},
+        depthView: {},
+        frameUniforms: {},
+        quality: 'high',
+        width: 640,
+        height: 360,
+        targets: {
+          historyWrite: {},
+          historyWriteTexture: histTex,
+          views: { history: {}, motion: {} },
+          internalWidth: 640,
+          internalHeight: 360,
+          outputWidth: 640,
+          outputHeight: 360,
+        },
+      } as unknown as FrameContext);
+
+    runFrame();
+    expect(pass.lastUploadedBytes).toBe(48);
+    runFrame();
+    expect(pass.lastUploadedBytes).toBe(48); // reset flag flipped 1 -> 0
+    runFrame();
+    expect(pass.lastUploadedBytes).toBe(0); // steady state deduplicated
+
+    pass.destroy();
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(pass.lastUsedF16).toBe(false);
   });
 });

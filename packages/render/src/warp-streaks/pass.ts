@@ -59,6 +59,8 @@ export function buildWarpStreaksShaderWgsl(useF16 = false): string {
 
 /** Composed `f32` fallback WGSL source exported for inspection & testing. */
 export const WARP_STREAKS_SHADER_WGSL = buildWarpStreaksShaderWgsl(false);
+/** Composed `shader-f16` WGSL source exported for inspection & testing. */
+export const WARP_STREAKS_SHADER_F16_WGSL = buildWarpStreaksShaderWgsl(true);
 
 function safeDestroy(resource: { destroy(): void } | null | undefined): void {
   try {
@@ -92,7 +94,9 @@ export class WarpStreaksPass implements RenderPass {
 
   // Pre-allocated CPU scratch (zero per-frame heap allocations in encode()).
   readonly #uniforms = new Float32Array(WARP_STREAKS_UNIFORM_FLOATS);
-  readonly #uploadedUniforms = new Float32Array(WARP_STREAKS_UNIFORM_FLOATS).fill(Number.NaN);
+  readonly #uniformBits = new Uint32Array(this.#uniforms.buffer);
+  readonly #uploadedUniformBits = new Uint32Array(WARP_STREAKS_UNIFORM_FLOATS);
+  #hasUploadedUniforms = false;
   readonly #packResult = {
     active: false,
     reason: 'uninitialized' as WarpStreaksSkipReason,
@@ -110,6 +114,8 @@ export class WarpStreaksPass implements RenderPass {
   lastCoalesced = false;
   lastSkipReason: WarpStreaksSkipReason = 'uninitialized';
   lastIntensity = 0;
+  lastUploadedBytes = 0;
+  lastUsedF16 = false;
 
   constructor() {
     this.#passDesc = {
@@ -169,12 +175,7 @@ export class WarpStreaksPass implements RenderPass {
 
     let uniformBuffer: GPUBuffer | null = null;
     try {
-      const hasF16 =
-        typeof device.features?.has === 'function' && device.features.has('shader-f16');
-      const module = device.createShaderModule({
-        label: 'warp-streaks',
-        code: hasF16 ? buildWarpStreaksShaderWgsl(true) : WARP_STREAKS_SHADER_WGSL,
-      });
+      let useF16 = typeof device.features?.has === 'function' && device.features.has('shader-f16');
 
       const layout = device.createBindGroupLayout({
         label: 'warp-streaks',
@@ -187,34 +188,52 @@ export class WarpStreaksPass implements RenderPass {
         ],
       });
 
-      const pipelineDesc: GPURenderPipelineDescriptor = {
+      const pipelineLayout = device.createPipelineLayout({
         label: 'warp-streaks',
-        layout: device.createPipelineLayout({
+        bindGroupLayouts: [layout],
+      });
+
+      const buildPipelines = async (f16: boolean) => {
+        const module = device.createShaderModule({
+          label: f16 ? 'warp-streaks-f16' : 'warp-streaks',
+          code: f16 ? WARP_STREAKS_SHADER_F16_WGSL : WARP_STREAKS_SHADER_WGSL,
+        });
+        const pipelineDesc: GPURenderPipelineDescriptor = {
           label: 'warp-streaks',
-          bindGroupLayouts: [layout],
-        }),
-        vertex: { module, entryPoint: 'vsWarpStreaks' },
-        fragment: {
-          module,
-          entryPoint: 'fsWarpStreaks',
-          targets: [
-            {
-              format: SCENE_COLOR_FORMAT,
-              blend: {
-                color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
-                alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+          layout: pipelineLayout,
+          vertex: { module, entryPoint: 'vsWarpStreaks' },
+          fragment: {
+            module,
+            entryPoint: 'fsWarpStreaks',
+            targets: [
+              {
+                format: SCENE_COLOR_FORMAT,
+                blend: {
+                  color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+                  alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+                },
               },
-            },
-          ],
-        },
-        primitive: { topology: 'triangle-strip', cullMode: 'none' },
+            ],
+          },
+          primitive: { topology: 'triangle-strip', cullMode: 'none' },
+        };
+        return createSharedColorPipelines(
+          device,
+          pipelineDesc,
+          () => this.#destroyed || this.#initToken !== token,
+        );
       };
 
-      const pipes = await createSharedColorPipelines(
-        device,
-        pipelineDesc,
-        () => this.#destroyed || this.#initToken !== token,
-      );
+      let pipes: Awaited<ReturnType<typeof createSharedColorPipelines>>;
+      try {
+        pipes = await buildPipelines(useF16);
+      } catch (err) {
+        if (!useF16 || this.#destroyed || this.#initToken !== token) {
+          throw err;
+        }
+        useF16 = false;
+        pipes = await buildPipelines(false);
+      }
       if (!pipes || this.#destroyed || this.#initToken !== token) {
         return;
       }
@@ -241,8 +260,10 @@ export class WarpStreaksPass implements RenderPass {
       this.#depthAwarePipeline = pipes.readOnlyDepth;
       this.#uniformBuffer = uniformBuffer;
       this.#bindGroup = bindGroup;
-      this.#usingF16 = hasF16;
-      this.#uploadedUniforms.fill(Number.NaN);
+      this.#usingF16 = useF16;
+      this.lastUsedF16 = useF16;
+      this.#hasUploadedUniforms = false;
+      this.lastUploadedBytes = 0;
     } catch (err) {
       safeDestroy(uniformBuffer);
       throw err;
@@ -253,6 +274,7 @@ export class WarpStreaksPass implements RenderPass {
     this.lastDrawCalls = 0;
     this.lastCoalesced = false;
     this.lastIntensity = 0;
+    this.lastUploadedBytes = 0;
 
     if (!this.#enabled) {
       this.lastSkipReason = 'disabled';
@@ -268,21 +290,30 @@ export class WarpStreaksPass implements RenderPass {
     const pipeline = this.#pipeline;
     const uniformBuffer = this.#uniformBuffer;
     const bindGroup = this.#bindGroup;
-    if (
-      this.#destroyed ||
-      !device ||
-      !pipeline ||
-      !uniformBuffer ||
-      !bindGroup ||
-      !ctx?.view ||
-      !ctx.colorView ||
-      !ctx.encoder
-    ) {
+    if (this.#destroyed || !device || !pipeline || !uniformBuffer || !bindGroup || !ctx?.view) {
       this.lastSkipReason = 'uninitialized';
       return;
     }
 
     const hifiCtx = ctx as HifiFrameContext;
+    const shared = hifiCtx.sharedColorPass;
+    // Because depthWriteEnabled is false and depthTex is not sampled, `depthAwarePipeline`
+    // coalesces safely into depth-attached shared passes while `pipeline` handles depthless ones.
+    const needsDepthPipe = Boolean(shared?.hasDepth || shared?.hasReadOnlyDepth);
+    const sharedPipe = shared?.encoder
+      ? needsDepthPipe
+        ? this.#depthAwarePipeline
+        : pipeline
+      : null;
+    const coalesced = Boolean(shared && sharedPipe);
+    if (
+      !coalesced &&
+      (!ctx.colorView || !ctx.encoder || typeof ctx.encoder.beginRenderPass !== 'function')
+    ) {
+      this.lastSkipReason = 'uninitialized';
+      return;
+    }
+
     const targets = hifiCtx.targets;
     const rawW =
       targets?.internalWidth !== undefined &&
@@ -318,29 +349,28 @@ export class WarpStreaksPass implements RenderPass {
       return;
     }
 
-    let changed = false;
-    for (let i = 0; i < WARP_STREAKS_UNIFORM_FLOATS; i++) {
-      if (this.#uniforms[i] !== this.#uploadedUniforms[i]) {
-        changed = true;
-        break;
+    let changed = !this.#hasUploadedUniforms;
+    if (!changed) {
+      for (let i = 0; i < WARP_STREAKS_UNIFORM_FLOATS; i++) {
+        if (this.#uniformBits[i] !== this.#uploadedUniformBits[i]) {
+          changed = true;
+          break;
+        }
       }
     }
     if (changed) {
-      for (let i = 0; i < WARP_STREAKS_UNIFORM_FLOATS; i++) {
-        this.#uploadedUniforms[i] = this.#uniforms[i] as number;
-      }
-      device.queue.writeBuffer(uniformBuffer, 0, this.#uniforms);
+      this.#uploadedUniformBits.set(this.#uniformBits);
+      this.#hasUploadedUniforms = true;
+      device.queue.writeBuffer(
+        uniformBuffer,
+        0,
+        this.#uniforms.buffer,
+        this.#uniforms.byteOffset,
+        WARP_STREAKS_UNIFORM_BYTES,
+      );
+      this.lastUploadedBytes = WARP_STREAKS_UNIFORM_BYTES;
     }
 
-    const shared = hifiCtx.sharedColorPass;
-    // Because depthWriteEnabled is false and depthTex is not sampled, `depthAwarePipeline`
-    // coalesces safely into depth-attached shared passes while `pipeline` handles depthless ones.
-    const sharedPipe = shared?.encoder
-      ? shared.hasDepth
-        ? this.#depthAwarePipeline
-        : pipeline
-      : null;
-    const coalesced = Boolean(shared && sharedPipe);
     let rp: GPURenderPassEncoder | null = null;
     try {
       if (coalesced && shared && sharedPipe) {
@@ -356,6 +386,13 @@ export class WarpStreaksPass implements RenderPass {
       } else {
         this.#colorAttachment.view = ctx.colorView;
         rp = ctx.encoder.beginRenderPass(this.#passDesc);
+        applySharedColorViewport(
+          rp,
+          targets?.internalWidth,
+          targets?.internalHeight,
+          ctx.width,
+          ctx.height,
+        );
         rp.setPipeline(pipeline);
       }
 
@@ -387,11 +424,13 @@ export class WarpStreaksPass implements RenderPass {
     this.#uniformBuffer = null;
     this.#bindGroup = null;
     this.#usingF16 = false;
+    this.lastUsedF16 = false;
     this.#colorAttachment.view = undefined as unknown as GPUTextureView;
-    this.#uploadedUniforms.fill(Number.NaN);
+    this.#hasUploadedUniforms = false;
     this.lastDrawCalls = 0;
     this.lastCoalesced = false;
     this.lastIntensity = 0;
+    this.lastUploadedBytes = 0;
     this.lastSkipReason = 'uninitialized';
     safeDestroy(uniformBuffer);
   }

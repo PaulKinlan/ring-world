@@ -34,7 +34,8 @@ export const COMPASS_CSS = `
 html.aw-clean .aw-panel.aw-p-compass,
 body.aw-clean .aw-panel.aw-p-compass,
 body:has(.aw-ui.aw-clean) .aw-panel.aw-p-compass,
-.aw-ui.aw-clean .aw-panel.aw-p-compass { display: none; }
+.aw-ui.aw-clean .aw-panel.aw-p-compass,
+.aw-clean .aw-panel.aw-p-compass { display: none; }
 @media (max-width: 720px) {
   .aw-panel.aw-p-compass { display: none; }
 }
@@ -125,6 +126,11 @@ body:has(.aw-ui.aw-clean) .aw-panel.aw-p-compass,
 }
 `;
 
+function own(obj: unknown, key: string): unknown {
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return undefined;
+  return Object.hasOwn(obj, key) ? (obj as Record<string, unknown>)[key] : undefined;
+}
+
 const styleUsersByDoc = new WeakMap<Document, number>();
 
 function acquireStyle(doc: Document): void {
@@ -184,13 +190,14 @@ const panel: Panel = {
 
     const syncHeading = () => {
       if (destroyed) return;
-      const rawLook = state.address?.look;
-      const rawYaw = Array.isArray(rawLook) ? rawLook[0] : 0;
+      const rawLook = own(state?.address, 'look');
+      const rawYaw = Array.isArray(rawLook) && Object.hasOwn(rawLook, 0) ? rawLook[0] : 0;
       const heading = normaliseHeadingDeg(typeof rawYaw === 'number' ? rawYaw : 0);
       const halfDeg = Math.round(heading * 2);
       if (halfDeg === lastHeadingHalfDeg) return;
       lastHeadingHalfDeg = halfDeg;
-      const offsetPx = compassTapeOffsetPx(heading);
+      const rawOffsetPx = compassTapeOffsetPx(heading);
+      const offsetPx = rawOffsetPx === 0 ? 0 : rawOffsetPx;
       track.style.transform = `translate3d(${offsetPx.toFixed(2)}px, 0, 0)`;
       setText(readout, formatCompassReadout(heading));
     };
@@ -200,7 +207,7 @@ const panel: Panel = {
     return {
       render(changed) {
         if (destroyed) return;
-        if (changed.size > 0 && !changed.has('address')) return;
+        if (changed && changed.size > 0 && !changed.has('address')) return;
         syncHeading();
       },
       destroy() {

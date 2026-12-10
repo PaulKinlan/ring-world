@@ -11,9 +11,11 @@ import {
   isWaterPhaseInOptionBWindow,
   isWaterPosInOneillOptionBWindow,
   listGeneratorHydrologyProfiles,
+  MAX_WATER_OPTION_B_PAIRS,
   resolveGeneratorHydrologyProfile,
   resolveHydrologyProfileForSpec,
   resolveWaterOptionBBandPairs,
+  wrapWaterAbsS,
 } from './profiles.ts';
 import { createWater } from './water-at.ts';
 
@@ -174,5 +176,43 @@ describe("M3 Hydrology 26/26 curated profiles & O'Neill Option B (3L+3W) dry gla
       `[worldgen-water-profiles] optionB(4096)=${m.normalisedMs.toFixed(4)}ms (factor=${m.runnerFactor.toFixed(2)}, real budget 0.5ms, Rule-9 10x cap 5.0ms)`,
     );
     expect(m.normalisedMs).toBeLessThan(5.0);
+  });
+
+  it('guards mixed-case/non-string generators, band-pair caps, ts0=1e305 wrap, and array ctx/spec/pos inputs', () => {
+    const baseCyl = ringSpecFromName('water-guard', cylinderPresets.islandThree).spec;
+    expect(resolveWaterOptionBBandPairs({ ...baseCyl, bands: 1e9 })).toBe(MAX_WATER_OPTION_B_PAIRS);
+    expect(
+      resolveWaterOptionBBandPairs({ ...baseCyl, bands: 1, generator: 'oneill-banded-v1' }),
+    ).toBe(0);
+    expect(
+      resolveWaterOptionBBandPairs({
+        ...baseCyl,
+        bands: undefined,
+        generator: ' ONEILL-BANDED-V1 ',
+      }),
+    ).toBe(3);
+    expect(resolveWaterOptionBBandPairs([] as unknown as typeof baseCyl)).toBe(0);
+    expect(isWaterPhaseInOptionBWindow(0.5, Number.NaN)).toBe(false);
+
+    // Mixed-case & non-string generator IDs normalize/fallback safely without TypeError
+    expect(resolveGeneratorHydrologyProfile('  DESERT-DUNES-V1  ').freshwaterScale).toBeLessThan(
+      0.25,
+    );
+    expect(hasCuratedHydrologyProfile('  DESERT-DUNES-V1  ')).toBe(true);
+    expect(resolveGeneratorHydrologyProfile(42 as unknown as string).generatorId).toBe('ring-v1');
+    expect(hasCuratedHydrologyProfile(42 as unknown as string)).toBe(false);
+    expect(resolveHydrologyProfileForSpec([] as unknown as typeof baseCyl).generatorId).toBe(
+      'ring-v1',
+    );
+
+    // Overflow-safe multi-tile wrap at ts0 = 1e305 & array pos rejection
+    const wrapped = wrapWaterAbsS(1e305, 16, baseCyl.circumferenceM);
+    expect(Number.isFinite(wrapped)).toBe(true);
+    expect(wrapped).toBeGreaterThanOrEqual(0);
+    expect(wrapped).toBeLessThan(baseCyl.circumferenceM);
+    const optB = { ...baseCyl, bands: 6, generator: 'oneill-banded-v1' };
+    expect(typeof isWaterPosInOneillOptionBWindow(optB, { ts0: 1e305, s: 16 })).toBe('boolean');
+    expect(isWaterPosInOneillOptionBWindow(optB, [] as never)).toBe(true);
+    expect(() => createWater([] as never)).toThrow(RangeError);
   });
 });

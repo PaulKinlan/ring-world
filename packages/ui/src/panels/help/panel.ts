@@ -94,27 +94,9 @@ dialog.aw-help-dialog {
 dialog.aw-help-dialog::backdrop {
   background: rgb(4 7 14 / 0.66);
 }
-:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) dialog.aw-help-dialog,
-:where(body:has(.aw-toast.aw-show)) dialog.aw-help-dialog {
-  max-height: calc(100dvh - 196px);
-}
-:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden]))) dialog.aw-help-dialog,
-:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) dialog.aw-help-dialog {
-  max-height: calc(100dvh - 248px);
-}
-:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) dialog.aw-help-dialog {
-  max-height: calc(100dvh - 300px);
-}
-:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden]))) dialog.aw-help-dialog {
-  max-height: calc(100dvh - 220px);
-}
-:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) dialog.aw-help-dialog,
-:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-toast.aw-show)) dialog.aw-help-dialog {
-  max-height: calc(100dvh - 276px);
-}
-:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) dialog.aw-help-dialog {
-  max-height: calc(100dvh - 328px);
-}
+/* dialog.aw-help-dialog opens via showModal() in the top layer with max-height: calc(100dvh - 36px),
+   so it must not shrink by 196-328px for underlying canvas-layer toasts, captions, or banner pills
+   (which would crush the Help modal to ~62px tall on 844x390 landscape phones). */
 .aw-help-head {
   display: flex;
   align-items: center;

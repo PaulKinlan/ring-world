@@ -89,6 +89,13 @@ export class CircumzenithalArcPass implements RenderPass {
   #usingF16 = false;
 
   readonly #uniforms = new Float32Array(CIRCUMZENITHAL_ARC_UNIFORM_FLOATS);
+  readonly #uniformU32 = new Uint32Array(
+    this.#uniforms.buffer,
+    this.#uniforms.byteOffset,
+    CIRCUMZENITHAL_ARC_UNIFORM_FLOATS,
+  );
+  readonly #uploadedUniforms = new Uint32Array(CIRCUMZENITHAL_ARC_UNIFORM_FLOATS);
+  #hasUploadedUniforms = false;
   readonly #scratch = createCircumzenithalArcScratch();
   readonly #colorAttachment: GPURenderPassColorAttachment = {
     view: undefined as unknown as GPUTextureView,
@@ -109,6 +116,8 @@ export class CircumzenithalArcPass implements RenderPass {
   lastCoalesced = false;
   /** Last CPU encode duration in milliseconds. */
   lastEncodeCpuMs = 0;
+  /** Uniform bytes uploaded via `writeBuffer` on the last frame (`0` when deduplicated/skipped). */
+  lastUploadedBytes = 0;
 
   constructor(opts: CircumzenithalArcOptions = {}) {
     this.#reducedMotion = Boolean(opts.reducedMotion);
@@ -144,13 +153,8 @@ export class CircumzenithalArcPass implements RenderPass {
 
     let paramsBuffer: GPUBuffer | null = null;
     try {
-      const hasF16 =
+      const wantsF16 =
         typeof device.features?.has === 'function' && device.features.has('shader-f16');
-      const code = hasF16 ? CIRCUMZENITHAL_ARC_SHADER_F16_WGSL : CIRCUMZENITHAL_ARC_SHADER_WGSL;
-      const module = device.createShaderModule({
-        label: hasF16 ? 'circumzenithal-arc.f16' : 'circumzenithal-arc',
-        code,
-      });
       const layout = device.createBindGroupLayout({
         label: 'circumzenithal-arc',
         entries: [
@@ -181,45 +185,71 @@ export class CircumzenithalArcPass implements RenderPass {
           },
         },
       ];
-      const createPipe = (desc: GPURenderPipelineDescriptor) =>
-        typeof device.createRenderPipelineAsync === 'function'
-          ? device.createRenderPipelineAsync(desc)
-          : Promise.resolve(device.createRenderPipeline(desc));
+      const createPipe = (desc: GPURenderPipelineDescriptor) => {
+        if (typeof device.createRenderPipelineAsync === 'function') {
+          return device.createRenderPipelineAsync(desc).catch((err) => {
+            if (typeof device.createRenderPipeline === 'function') {
+              return device.createRenderPipeline(desc);
+            }
+            throw err;
+          });
+        }
+        return Promise.resolve(device.createRenderPipeline(desc));
+      };
+      const buildPair = async (useF16: boolean) => {
+        const module = device.createShaderModule({
+          label: useF16 ? 'circumzenithal-arc.f16' : 'circumzenithal-arc',
+          code: useF16 ? CIRCUMZENITHAL_ARC_SHADER_F16_WGSL : CIRCUMZENITHAL_ARC_SHADER_WGSL,
+        });
+        const depthless = await createPipe({
+          label: 'circumzenithal-arc',
+          layout: pipelineLayout,
+          vertex: { module, entryPoint: 'vs', constants: { CZA_HW_DEPTH: 0 } },
+          fragment: {
+            module,
+            entryPoint: 'fs',
+            constants: { CZA_HW_DEPTH: 0 },
+            targets: additiveTargets,
+          },
+          primitive: { topology: 'triangle-list', cullMode: 'none' },
+        });
+        if (this.#initToken !== token || this.#destroyed) return null;
 
-      const depthless = await createPipe({
-        label: 'circumzenithal-arc',
-        layout: pipelineLayout,
-        vertex: { module, entryPoint: 'vs', constants: { CZA_HW_DEPTH: 0 } },
-        fragment: {
-          module,
-          entryPoint: 'fs',
-          constants: { CZA_HW_DEPTH: 0 },
-          targets: additiveTargets,
-        },
-        primitive: { topology: 'triangle-list', cullMode: 'none' },
-      });
-      if (this.#initToken !== token || this.#destroyed) {
-        return;
+        const readOnlyDepth = await createPipe({
+          label: 'circumzenithal-arc (ro-depth)',
+          layout: pipelineLayout,
+          vertex: { module, entryPoint: 'vs', constants: { CZA_HW_DEPTH: 1 } },
+          fragment: {
+            module,
+            entryPoint: 'fs',
+            constants: { CZA_HW_DEPTH: 1 },
+            targets: additiveTargets,
+          },
+          primitive: { topology: 'triangle-list', cullMode: 'none' },
+          depthStencil: {
+            format: SCENE_DEPTH_FORMAT,
+            depthWriteEnabled: false,
+            depthCompare: 'greater-equal',
+          },
+        });
+        if (this.#initToken !== token || this.#destroyed) return null;
+        return { depthless, readOnlyDepth };
+      };
+
+      let usedF16 = wantsF16;
+      let pair: { depthless: GPURenderPipeline; readOnlyDepth: GPURenderPipeline } | null;
+      if (wantsF16) {
+        try {
+          pair = await buildPair(true);
+        } catch {
+          if (this.#initToken !== token || this.#destroyed) return;
+          usedF16 = false;
+          pair = await buildPair(false);
+        }
+      } else {
+        pair = await buildPair(false);
       }
-
-      const readOnlyDepth = await createPipe({
-        label: 'circumzenithal-arc (ro-depth)',
-        layout: pipelineLayout,
-        vertex: { module, entryPoint: 'vs', constants: { CZA_HW_DEPTH: 1 } },
-        fragment: {
-          module,
-          entryPoint: 'fs',
-          constants: { CZA_HW_DEPTH: 1 },
-          targets: additiveTargets,
-        },
-        primitive: { topology: 'triangle-list', cullMode: 'none' },
-        depthStencil: {
-          format: SCENE_DEPTH_FORMAT,
-          depthWriteEnabled: false,
-          depthCompare: 'greater-equal',
-        },
-      });
-      if (this.#initToken !== token || this.#destroyed) {
+      if (!pair || this.#initToken !== token || this.#destroyed) {
         return;
       }
 
@@ -228,13 +258,19 @@ export class CircumzenithalArcPass implements RenderPass {
         size: CIRCUMZENITHAL_ARC_UNIFORM_BYTES,
         usage: BUFFER_USAGE_UNIFORM | BUFFER_USAGE_COPY_DST,
       });
+      if (this.#initToken !== token || this.#destroyed) {
+        safeDestroy(paramsBuffer);
+        return;
+      }
 
       this.#device = device;
       this.#layout = layout;
-      this.#pipeline = depthless;
-      this.#readOnlyDepthPipeline = readOnlyDepth;
+      this.#pipeline = pair.depthless;
+      this.#readOnlyDepthPipeline = pair.readOnlyDepth;
       this.#paramsBuffer = paramsBuffer;
-      this.#usingF16 = hasF16;
+      this.#hasUploadedUniforms = false;
+      this.#usingF16 = usedF16;
+      this.lastUploadedBytes = 0;
     } catch (err) {
       safeDestroy(paramsBuffer);
       if (this.#initToken === token) {
@@ -252,6 +288,7 @@ export class CircumzenithalArcPass implements RenderPass {
     const t0 = performance.now();
     this.lastDrawCalls = 0;
     this.lastCoalesced = false;
+    this.lastUploadedBytes = 0;
 
     const device = this.#device;
     const pipeline = this.#pipeline;
@@ -266,6 +303,7 @@ export class CircumzenithalArcPass implements RenderPass {
       !device ||
       !pipeline ||
       !paramsBuffer ||
+      !this.#layout ||
       !ring ||
       !ctx?.view ||
       !ctx.frameUniforms ||
@@ -307,23 +345,33 @@ export class CircumzenithalArcPass implements RenderPass {
 
     this.lastSkipReason = 'active';
 
-    device.queue.writeBuffer(
-      paramsBuffer,
-      0,
-      this.#uniforms.buffer,
-      this.#uniforms.byteOffset,
-      CIRCUMZENITHAL_ARC_UNIFORM_BYTES,
-    );
+    let uniformsDirty = !this.#hasUploadedUniforms;
+    if (!uniformsDirty) {
+      for (let i = 0; i < CIRCUMZENITHAL_ARC_UNIFORM_FLOATS; i++) {
+        if (this.#uniformU32[i] !== this.#uploadedUniforms[i]) {
+          uniformsDirty = true;
+          break;
+        }
+      }
+    }
+    if (uniformsDirty) {
+      device.queue.writeBuffer(
+        paramsBuffer,
+        0,
+        this.#uniforms.buffer,
+        this.#uniforms.byteOffset,
+        CIRCUMZENITHAL_ARC_UNIFORM_BYTES,
+      );
+      this.#uploadedUniforms.set(this.#uniformU32);
+      this.#hasUploadedUniforms = true;
+      this.lastUploadedBytes = CIRCUMZENITHAL_ARC_UNIFORM_BYTES;
+    }
 
     if (
       !this.#bindGroup ||
       this.#boundFrameUniforms !== ctx.frameUniforms ||
       this.#boundDepthView !== ctx.depthView
     ) {
-      if (!this.#layout) {
-        this.lastEncodeCpuMs = performance.now() - t0;
-        return;
-      }
       this.#bindGroup = device.createBindGroup({
         label: 'circumzenithal-arc',
         layout: this.#layout,
@@ -375,6 +423,8 @@ export class CircumzenithalArcPass implements RenderPass {
     this.#destroyed = true;
     safeDestroy(this.#paramsBuffer);
     this.#paramsBuffer = null;
+    this.#hasUploadedUniforms = false;
+    this.lastUploadedBytes = 0;
     this.#pipeline = null;
     this.#readOnlyDepthPipeline = null;
     this.#layout = null;

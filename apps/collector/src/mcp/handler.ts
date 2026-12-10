@@ -50,6 +50,7 @@ function noStoreJson(body: unknown, status = 200): Response {
   const res = json(body, status);
   res.headers.set('Cache-Control', 'no-store');
   res.headers.set('MCP-Protocol-Version', MCP_PROTOCOL_VERSION);
+  res.headers.set('X-Content-Type-Options', 'nosniff');
   return res;
 }
 
@@ -115,16 +116,18 @@ function parseJsonRpcId(raw: unknown): JsonRpcId | undefined {
 }
 
 function constantTimeEqual(a: string, b: string): boolean {
-  if (a.length !== b.length) return false;
-  let diff = 0;
-  for (let i = 0; i < a.length; i++) {
-    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  let diff = a.length ^ b.length;
+  const maxLen = Math.max(a.length, b.length);
+  for (let i = 0; i < maxLen; i++) {
+    const ca = i < a.length ? a.charCodeAt(i) : 0;
+    const cb = i < b.length ? b.charCodeAt(i) : 0;
+    diff |= ca ^ cb;
   }
   return diff === 0;
 }
 
 function authorizeBearer(request: Request, env: Env): boolean {
-  const configured = env.MCP_API_TOKENS?.trim();
+  const configured = typeof env?.MCP_API_TOKENS === 'string' ? env.MCP_API_TOKENS.trim() : '';
   if (!configured) return true;
   const auth = request.headers.get('authorization')?.trim() ?? '';
   if (!auth.toLowerCase().startsWith('bearer ')) return false;
@@ -135,10 +138,11 @@ function authorizeBearer(request: Request, env: Env): boolean {
     .map((t) => t.trim())
     .filter((t) => t.length > 0);
   if (tokens.length === 0) return false;
+  let matched = 0;
   for (const token of tokens) {
-    if (constantTimeEqual(presented, token)) return true;
+    matched |= constantTimeEqual(presented, token) ? 1 : 0;
   }
-  return false;
+  return matched === 1;
 }
 
 function resolveAgentIdentity(request: Request): McpAgentIdentity | null {
@@ -184,7 +188,11 @@ export async function handleMcp(
   }
 
   if (request.method !== 'POST') {
-    return methodNotAllowed('GET, POST');
+    const res = methodNotAllowed('GET, POST');
+    res.headers.set('Cache-Control', 'no-store');
+    res.headers.set('MCP-Protocol-Version', MCP_PROTOCOL_VERSION);
+    res.headers.set('X-Content-Type-Options', 'nosniff');
+    return res;
   }
 
   const mediaType =
@@ -359,7 +367,8 @@ export async function handleMcp(
       }
       return rpcOk(replyId, outcome.result);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'tool execution failed';
+      const rawMsg = err instanceof Error ? err.message : 'tool execution failed';
+      const msg = sanitizeControlText(rawMsg, 256) || 'tool execution failed';
       return rpcErr(replyId, JSONRPC_INTERNAL_ERROR, msg, 500);
     }
   }

@@ -177,19 +177,35 @@ export function sanitizeArtifactRenderItems(raw: unknown): BridgedArtifactRender
   return out;
 }
 
+const MAX_ARTIFACTS_RING_KEY_CHARS = 256;
+
+function safeObsError(err: unknown, context: Record<string, unknown>): void {
+  try {
+    obs.error(err, context);
+  } catch {
+    // Isolate telemetry errors from render-worker bridge dispatch.
+  }
+}
+
+function isValidRingKey(raw: unknown): raw is RingKey {
+  return typeof raw === 'string' && raw.length > 0 && raw.length <= MAX_ARTIFACTS_RING_KEY_CHARS;
+}
+
 export function createPhysicalArtifactsSender(port: MessagePort): PhysicalArtifactsSender {
-  let closed = false;
+  const safePort =
+    port && typeof port === 'object' && typeof port.postMessage === 'function' ? port : null;
+  let closed = !safePort;
   const post = (payload: PhysicalArtifactsPortPayload): void => {
-    if (closed) return;
+    if (closed || !safePort) return;
     try {
-      port.postMessage(payload);
+      safePort.postMessage(payload);
     } catch {
       // Ignore send errors on closed or torn-down ports.
     }
   };
   return {
     send(key, items, reducedMotion) {
-      if (typeof key !== 'string' || key.length === 0) return;
+      if (!isValidRingKey(key)) return;
       const clean = sanitizeArtifactRenderItems(items);
       post({
         type: 'setArtifacts',
@@ -202,13 +218,14 @@ export function createPhysicalArtifactsSender(port: MessagePort): PhysicalArtifa
       post({ type: 'setReducedMotion', reducedMotion: Boolean(reducedMotion) });
     },
     clear(key) {
+      if (key !== undefined && !isValidRingKey(key)) return;
       post({ type: 'clear', ...(key ? { ringKey: key } : {}) });
     },
     close() {
       if (closed) return;
       closed = true;
       try {
-        port.close();
+        safePort?.close?.();
       } catch {
         // Ignore already-closed ports.
       }
@@ -218,12 +235,13 @@ export function createPhysicalArtifactsSender(port: MessagePort): PhysicalArtifa
 
 function isPhysicalArtifactsPortMessage(raw: unknown): raw is PhysicalArtifactsPortMessage {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
-  const candidate = raw as Partial<PhysicalArtifactsPortMessage>;
+  const rec = raw as Record<string, unknown>;
+  if (ownField(rec, PHYSICAL_ARTIFACTS_PORT_KEY) !== true) return false;
+  const port = ownField(rec, 'port');
   return (
-    Object.hasOwn(candidate, PHYSICAL_ARTIFACTS_PORT_KEY) &&
-    candidate.__arcwardPhysicalArtifactsPort === true &&
-    Boolean(candidate.port) &&
-    typeof (candidate.port as MessagePort).addEventListener === 'function'
+    typeof port === 'object' &&
+    port !== null &&
+    typeof (port as Partial<MessagePort>).addEventListener === 'function'
   );
 }
 
@@ -235,6 +253,8 @@ export function attachPhysicalArtifactsRenderBridge(
   scope: Pick<WorkerScope, 'addEventListener'>,
   baseHooks: RenderWorkerHooks = {},
 ): RenderWorkerHooks {
+  const safeHooks: RenderWorkerHooks =
+    baseHooks && typeof baseHooks === 'object' && !Array.isArray(baseHooks) ? baseHooks : {};
   let takers: PhysicalArtifactsPassTaker[] = [];
   let activeRingKey: RingKey | null = null;
   let lastRingKey: RingKey | null = null;
@@ -252,35 +272,42 @@ export function attachPhysicalArtifactsRenderBridge(
           lastRingKey !== null && activeRingKey !== null && lastRingKey !== activeRingKey;
         taker.setArtifacts(mismatched ? [] : lastItems);
       } catch (err) {
-        obs.error(err, { kind: 'render.physical_artifacts.set' });
+        safeObsError(err, { kind: 'render.physical_artifacts.set' });
       }
     }
   };
 
   const onPortMessage = (ev: MessageEvent): void => {
-    const raw = ev?.data as Partial<PhysicalArtifactsPortPayload> | null | undefined;
+    const raw = ev?.data;
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
-    if (raw.type === 'clear') {
-      if (typeof raw.ringKey === 'string' && lastRingKey && raw.ringKey !== lastRingKey) return;
+    const data = raw as Record<string, unknown>;
+    const msgType = ownField(data, 'type');
+    if (msgType === 'clear') {
+      const rk = ownField(data, 'ringKey');
+      if (rk !== undefined && !isValidRingKey(rk)) return;
+      if (typeof rk === 'string' && lastRingKey && rk !== lastRingKey) return;
       lastRingKey = null;
       lastItems = [];
       pushToPass();
       return;
     }
-    if (raw.type === 'setReducedMotion') {
-      if (typeof raw.reducedMotion === 'boolean') {
-        lastReducedMotion = raw.reducedMotion;
+    if (msgType === 'setReducedMotion') {
+      const reduced = ownField(data, 'reducedMotion');
+      if (typeof reduced === 'boolean') {
+        lastReducedMotion = reduced;
         pushToPass();
       }
       return;
     }
-    if (raw.type !== 'setArtifacts') return;
-    if (typeof raw.ringKey !== 'string' || raw.ringKey.length === 0) return;
-    if (activeRingKey !== null && raw.ringKey !== activeRingKey) return;
-    lastRingKey = raw.ringKey;
-    lastItems = sanitizeArtifactRenderItems(raw.items);
-    if (typeof raw.reducedMotion === 'boolean') {
-      lastReducedMotion = raw.reducedMotion;
+    if (msgType !== 'setArtifacts') return;
+    const rk = ownField(data, 'ringKey');
+    if (!isValidRingKey(rk)) return;
+    if (activeRingKey !== null && rk !== activeRingKey) return;
+    lastRingKey = rk;
+    lastItems = sanitizeArtifactRenderItems(ownField(data, 'items'));
+    const reduced = ownField(data, 'reducedMotion');
+    if (typeof reduced === 'boolean') {
+      lastReducedMotion = reduced;
     }
     pushToPass();
   };
@@ -304,19 +331,33 @@ export function attachPhysicalArtifactsRenderBridge(
     }
   };
 
-  scope.addEventListener('message', (ev: MessageEvent) => {
-    if (isPhysicalArtifactsPortMessage(ev?.data)) {
-      bindPort(ev.data.port);
-    }
-  });
+  try {
+    scope?.addEventListener?.('message', (ev: MessageEvent) => {
+      if (isPhysicalArtifactsPortMessage(ev?.data)) {
+        bindPort(ev.data.port);
+      }
+    });
+  } catch {
+    // Isolate worker-scope registration failures.
+  }
 
-  const baseOnInit = baseHooks.onInit;
-  const baseOnRing = baseHooks.onRing;
-  const baseOnPasses = baseHooks.onPasses;
+  const baseOnInit = safeHooks.onInit;
+  const baseOnRing = safeHooks.onRing;
+  const baseOnPasses = safeHooks.onPasses;
 
   return {
-    ...baseHooks,
-    ...(baseOnInit ? { onInit: (init) => baseOnInit(init) } : {}),
+    ...safeHooks,
+    ...(baseOnInit
+      ? {
+          onInit: (init) => {
+            try {
+              baseOnInit(init);
+            } catch (err) {
+              safeObsError(err, { kind: 'render.physical_artifacts.onInit' });
+            }
+          },
+        }
+      : {}),
     onRing(spec: RingSpec) {
       activeRingKey = safeRingKey(spec);
       for (const taker of takers) {
@@ -327,7 +368,11 @@ export function attachPhysicalArtifactsRenderBridge(
         }
       }
       pushToPass();
-      baseOnRing?.(spec);
+      try {
+        baseOnRing?.(spec);
+      } catch (err) {
+        safeObsError(err, { kind: 'render.physical_artifacts.onRing' });
+      }
     },
     onPasses(passes: readonly RenderPass[], spec: RingSpec) {
       activeRingKey = safeRingKey(spec);
@@ -340,7 +385,11 @@ export function attachPhysicalArtifactsRenderBridge(
         }
       }
       pushToPass();
-      baseOnPasses?.(passes, spec);
+      try {
+        baseOnPasses?.(passes, spec);
+      } catch (err) {
+        safeObsError(err, { kind: 'render.physical_artifacts.onPasses' });
+      }
     },
   };
 }

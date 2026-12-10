@@ -58,6 +58,9 @@ const VALID_MODES = new Set<string>(['on-ring', 'rim-launch', 'system-space', 'w
 
 /** Most systems one snapshot may chart, so a corrupt payload cannot build an unbounded DOM. */
 export const MAX_UNIVERSE_SYSTEMS = 512;
+
+/** Hard upper bound on sanitized single-line system labels/identifiers. */
+export const MAX_UNIVERSE_TEXT_LEN = 128;
 /**
  * Upper bound for magnitudes (km/s, AU, ly). Far above any in-game value, but below 1e21,
  * where `toFixed()` switches to exponent notation.
@@ -76,13 +79,26 @@ function own(r: Record<string, unknown>, key: string): unknown {
   return Object.hasOwn(r, key) ? r[key] : undefined;
 }
 
+function stripControlChars(raw: string): string {
+  let out = '';
+  for (let i = 0; i < raw.length; i++) {
+    const code = raw.charCodeAt(i);
+    if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) continue;
+    out += raw[i];
+  }
+  return out;
+}
+
 function finiteNonNeg(raw: unknown, fallback = 0): number {
   if (typeof raw !== 'number' || !Number.isFinite(raw)) return fallback;
   return clamp(raw, 0, MAX_HUD_MAGNITUDE);
 }
 
-function nonEmptyString(raw: unknown): string | undefined {
-  return typeof raw === 'string' && raw.length > 0 ? raw : undefined;
+function nonEmptyString(raw: unknown, maxLen = MAX_UNIVERSE_TEXT_LEN): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const cleaned = stripControlChars(raw).trim();
+  if (cleaned.length === 0) return undefined;
+  return cleaned.length > maxLen ? cleaned.slice(0, maxLen) : cleaned;
 }
 
 export function formatStarRangeAu(au: number): string {
@@ -107,8 +123,8 @@ function sanitizeSystem(raw: unknown): UniverseSystemEntry | null {
   return {
     id,
     name: nonEmptyString(own(s, 'name')) ?? id,
-    starClass: nonEmptyString(own(s, 'starClass')) ?? 'G2V',
-    ringClass: nonEmptyString(own(s, 'ringClass')) ?? 'ringlet',
+    starClass: nonEmptyString(own(s, 'starClass'), 32) ?? 'G2V',
+    ringClass: nonEmptyString(own(s, 'ringClass'), 32) ?? 'ringlet',
     xNorm,
     yNorm,
     distanceLy: finiteNonNeg(own(s, 'distanceLy'), 0),
@@ -140,6 +156,10 @@ export function normalizeUniverseChartDetail(raw: unknown): UniverseChartPanelDe
   }
   const rawOpen = own(d, 'openDialog');
   const rawStatus = own(d, 'statusMessage');
+  const statusMessage =
+    typeof rawStatus === 'string'
+      ? stripControlChars(rawStatus).slice(0, MAX_STATUS_MESSAGE_CHARS)
+      : undefined;
   return {
     active: Boolean(own(d, 'active')),
     openDialog: typeof rawOpen === 'boolean' ? rawOpen : undefined,
@@ -152,7 +172,6 @@ export function normalizeUniverseChartDetail(raw: unknown): UniverseChartPanelDe
     hasJumpDrive: Boolean(own(d, 'hasJumpDrive')),
     gateNearby: Boolean(own(d, 'gateNearby')),
     systems,
-    statusMessage:
-      typeof rawStatus === 'string' ? rawStatus.slice(0, MAX_STATUS_MESSAGE_CHARS) : undefined,
+    statusMessage,
   };
 }

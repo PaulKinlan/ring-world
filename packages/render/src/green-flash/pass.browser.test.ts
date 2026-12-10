@@ -149,6 +149,7 @@ describe('GreenFlashPass (WebGPU, ?flags=green-flash)', () => {
     const rm1 = await captureFrame(renderer);
     pass.setDebugOverride({ sunElevRad: 0.005, sunVisible: 0.9, sunAzimuthRad: 0, timeS: 310 });
     const rm2 = await captureFrame(renderer);
+    expect(pass.lastUploadedBytes).toBe(0);
     expect(maxByteDiff(rm1.rgba, rm2.rgba)).toBe(0);
     pass.setReducedMotion(false);
 

@@ -10,6 +10,19 @@ export const ARTIFACTS_IDB_STORE = 'rings';
 export const DEFAULT_ARTIFACT_SAVE_DEBOUNCE_MS = 5_000;
 /** Maximum accepted persisted OPFS artifact snapshot size before rejecting prior to JSON.parse. */
 export const MAX_ARTIFACT_SNAPSHOT_BYTES = 512 * 1024;
+/** Maximum accepted `ringKey` length for artifact storage lookups. */
+export const MAX_ARTIFACT_RING_KEY_LEN = 256;
+
+const textEncoder = new TextEncoder();
+
+function unrefTimer(handle: ReturnType<typeof setTimeout>): void {
+  (handle as unknown as { unref?: () => void }).unref?.();
+}
+
+function isWithinByteBudget(raw: string): boolean {
+  if (raw.length > MAX_ARTIFACT_SNAPSHOT_BYTES) return false;
+  return textEncoder.encode(raw).byteLength <= MAX_ARTIFACT_SNAPSHOT_BYTES;
+}
 
 export type ArtifactStorageBackend = 'opfs' | 'idb' | 'memory';
 
@@ -54,10 +67,11 @@ export interface ArtifactStoreOptions {
 
 /** Deterministic hex filename hash per `RingKey` (zero path traversal). */
 export function artifactFileNameForRingKey(ringKey: RingKey): string {
+  const safeKey = typeof ringKey === 'string' ? ringKey.slice(0, MAX_ARTIFACT_RING_KEY_LEN) : '';
   let h1 = 0x811c9dc5;
   let h2 = 0x9e3779b9;
-  for (let i = 0; i < ringKey.length; i++) {
-    const ch = ringKey.charCodeAt(i);
+  for (let i = 0; i < safeKey.length; i++) {
+    const ch = safeKey.charCodeAt(i);
     h1 = Math.imul(h1 ^ ch, 0x01000193) >>> 0;
     h2 = Math.imul(h2 ^ (ch + i), 0x85ebca6b) >>> 0;
   }
@@ -114,8 +128,16 @@ function reportRejected(
   info: ArtifactStoreRejectInfo,
   cb: ((ringKey: RingKey, info: ArtifactStoreRejectInfo) => void) | undefined,
 ): void {
-  obs.event('artifacts.store.rejected', { reason: info.reason });
-  cb?.(ringKey, info);
+  try {
+    obs.event('artifacts.store.rejected', { reason: info.reason });
+  } catch {
+    // Isolate telemetry errors cleanly.
+  }
+  try {
+    cb?.(ringKey, info);
+  } catch {
+    // Isolate caller rejection hook errors cleanly.
+  }
 }
 
 /**
@@ -123,14 +145,19 @@ function reportRejected(
  * OPFS (`arcward-artifacts/<hash>.json`) -> IndexedDB (`arcward-artifacts`) -> in-memory map.
  */
 export function createArtifactStore(opts: ArtifactStoreOptions = {}): ArtifactStore {
+  const safeOpts: ArtifactStoreOptions =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
   const debounceMs =
-    opts.debounceMs !== undefined && Number.isFinite(opts.debounceMs)
-      ? Math.max(0, opts.debounceMs)
+    safeOpts.debounceMs !== undefined && Number.isFinite(safeOpts.debounceMs)
+      ? Math.min(2_147_483_647, Math.max(0, safeOpts.debounceMs))
       : DEFAULT_ARTIFACT_SAVE_DEBOUNCE_MS;
-  const getOpfsRoot = opts.getOpfsRoot === undefined ? defaultGetOpfsRoot() : opts.getOpfsRoot;
-  const idb = opts.indexedDB === undefined ? defaultIndexedDb() : opts.indexedDB;
-  const dbName = opts.dbName ?? ARTIFACTS_IDB_NAME;
-  const eventTarget = opts.eventTarget === undefined ? defaultEventTarget() : opts.eventTarget;
+  const getOpfsRoot =
+    safeOpts.getOpfsRoot === undefined ? defaultGetOpfsRoot() : safeOpts.getOpfsRoot;
+  const idb = safeOpts.indexedDB === undefined ? defaultIndexedDb() : safeOpts.indexedDB;
+  const dbName = safeOpts.dbName ?? ARTIFACTS_IDB_NAME;
+  const eventTarget =
+    safeOpts.eventTarget === undefined ? defaultEventTarget() : safeOpts.eventTarget;
+  const onRejected = safeOpts.onRejected;
 
   const memoryFallback = new Map<RingKey, ArtifactSnapshot>();
   const pending = new Map<RingKey, ArtifactSnapshot>();
@@ -336,7 +363,11 @@ export function createArtifactStore(opts: ArtifactStoreOptions = {}): ArtifactSt
   const onPageHide = (): void => {
     void flush();
   };
-  eventTarget?.addEventListener('pagehide', onPageHide);
+  try {
+    eventTarget?.addEventListener?.('pagehide', onPageHide);
+  } catch {
+    // Isolate pagehide listener errors on stub event targets.
+  }
 
   return {
     async load(ringKey: RingKey, circumferenceM: number): Promise<ArtifactSnapshot | null> {
@@ -344,6 +375,7 @@ export function createArtifactStore(opts: ArtifactStoreOptions = {}): ArtifactSt
         disposed ||
         typeof ringKey !== 'string' ||
         ringKey.length === 0 ||
+        ringKey.length > MAX_ARTIFACT_RING_KEY_LEN ||
         !Number.isFinite(circumferenceM) ||
         circumferenceM <= 0
       ) {
@@ -376,20 +408,20 @@ export function createArtifactStore(opts: ArtifactStoreOptions = {}): ArtifactSt
             activeBackend = !idbFailed ? 'idb' : 'memory';
           }
           if (text !== null) {
-            if (text.length > MAX_ARTIFACT_SNAPSHOT_BYTES) {
-              reportRejected(ringKey, { reason: 'parse-error' }, opts.onRejected);
+            if (!isWithinByteBudget(text)) {
+              reportRejected(ringKey, { reason: 'parse-error' }, onRejected);
               return null;
             }
             let parsed: unknown;
             try {
               parsed = JSON.parse(text);
             } catch {
-              reportRejected(ringKey, { reason: 'parse-error' }, opts.onRejected);
+              reportRejected(ringKey, { reason: 'parse-error' }, onRejected);
               return null;
             }
             const valid = validateSnapshotForRing(parsed, ringKey, circumferenceM);
             if (valid === null) {
-              reportRejected(ringKey, { reason: 'invalid-snapshot' }, opts.onRejected);
+              reportRejected(ringKey, { reason: 'invalid-snapshot' }, onRejected);
               return null;
             }
             memoryFallback.set(ringKey, valid);
@@ -424,7 +456,7 @@ export function createArtifactStore(opts: ArtifactStoreOptions = {}): ArtifactSt
                 : raw;
             const valid = validateSnapshotForRing(candidate, ringKey, circumferenceM);
             if (valid === null) {
-              reportRejected(ringKey, { reason: 'invalid-snapshot' }, opts.onRejected);
+              reportRejected(ringKey, { reason: 'invalid-snapshot' }, onRejected);
               return null;
             }
             memoryFallback.set(ringKey, valid);
@@ -441,8 +473,10 @@ export function createArtifactStore(opts: ArtifactStoreOptions = {}): ArtifactSt
         disposed ||
         !snapshot ||
         typeof snapshot !== 'object' ||
+        Array.isArray(snapshot) ||
         typeof snapshot.ringKey !== 'string' ||
-        snapshot.ringKey.length === 0
+        snapshot.ringKey.length === 0 ||
+        snapshot.ringKey.length > MAX_ARTIFACT_RING_KEY_LEN
       ) {
         return;
       }
@@ -458,6 +492,7 @@ export function createArtifactStore(opts: ArtifactStoreOptions = {}): ArtifactSt
           timer = undefined;
           void flush();
         }, debounceMs);
+        unrefTimer(timer);
       }
     },
 
@@ -470,7 +505,11 @@ export function createArtifactStore(opts: ArtifactStoreOptions = {}): ArtifactSt
     dispose(): void {
       if (disposed) return;
       disposed = true;
-      eventTarget?.removeEventListener('pagehide', onPageHide);
+      try {
+        eventTarget?.removeEventListener?.('pagehide', onPageHide);
+      } catch {
+        // Isolate teardown errors on stub event targets.
+      }
       if (timer !== undefined) {
         clearTimeout(timer);
         timer = undefined;

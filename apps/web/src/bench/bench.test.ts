@@ -269,6 +269,42 @@ describe('BenchCollector', () => {
     expect(s.threads['sim.tick']).toEqual({ count: 1, p50: 0.4, p95: 0.4, p99: 0.4, max: 0.4 });
     expect(s.counts['render:render.rebase']).toBe(2);
   });
+
+  it('rejects prototype scene names, guards nullish adapter/collector inputs, and isolates throwing hist listeners', () => {
+    expect(resolveBenchScene('toString')).toBeNull();
+    expect(resolveBenchScene('constructor')).toBeNull();
+    expect(resolveBenchScene('great-noon-walk', '?benchDuration=999999')?.durationS).toBe(3600);
+    expect(scaleKeyframes(null as never, 10)).toEqual([]);
+
+    expect(isSoftwareAdapterInfo(null as never)).toBe(true);
+    expect(isSoftwareAdapterInfo([] as never)).toBe(true);
+
+    const c = new BenchCollector();
+    c.onHistFlush(() => {
+      throw new Error('listener boom');
+    });
+    expect(() => c.recordAdapter(null as never, null as never)).not.toThrow();
+    expect(() => c.write(null as never, ctx)).not.toThrow();
+    expect(() =>
+      c.write(
+        [
+          null as never,
+          {
+            k: 'hist',
+            n: 'gpu.sky',
+            th: 'render',
+            t: 1,
+            count: 5,
+            p50: 1,
+            p95: 2,
+            p99: 3,
+            max: 4,
+          },
+        ],
+        ctx,
+      ),
+    ).not.toThrow();
+  });
 });
 
 describe('runBench cancellation', () => {

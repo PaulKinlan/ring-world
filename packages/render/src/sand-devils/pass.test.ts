@@ -12,6 +12,7 @@ import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import createSandDevilsPass, {
   buildSandDevilsShaderWgsl,
   flag,
+  SAND_DEVILS_SHADER_F16_WGSL,
   SAND_DEVILS_SHADER_WGSL,
   SandDevilsPass,
 } from './pass.ts';
@@ -25,6 +26,7 @@ import {
   SAND_DEVILS_INSTANCE_FLOATS,
   SAND_DEVILS_PASS_ORDER,
   sandDevilsSkipReason,
+  wrapSandDevilsAbsS,
 } from './placement.ts';
 
 function bandedCylinderRing(): RingSpec {
@@ -354,6 +356,119 @@ describe('SandDevilsPass (Node)', () => {
     expect(SAND_DEVILS_SHADER_WGSL).not.toContain('discard;');
     expect(f16Wgsl).toContain('sdWrap2Pi');
     expect(f16Wgsl).toContain('@interpolate(flat) phases');
+    pass.destroy();
+  });
+
+  it('hardens wrapSandDevilsAbsS at ts0=1e305, trimmed wrecked & numeric seed, Metal-3 HDR cap, f16->f32 fallback, and 0-byte steady-state upload dedup', async () => {
+    const ring = debugRing();
+    const circ = ring.circumferenceM;
+
+    const hugeWrapped = wrapSandDevilsAbsS({ ts0: 1e305, s: 88.25 }, circ);
+    expect(Number.isFinite(hugeWrapped)).toBe(true);
+    expect(hugeWrapped).toBeGreaterThanOrEqual(0);
+    expect(hugeWrapped).toBeLessThan(circ);
+    expect(Object.is(wrapSandDevilsAbsS({ ts0: 0, s: -0 }, circ), 0)).toBe(true);
+
+    expect(sandDevilsSkipReason({ ...ring, condition: '  WRecked ' as never }, 0.9, true)).toBe(
+      'wrecked',
+    );
+    expect(sandDevilsSkipReason({ ...ring, wrecked: true } as RingSpec, 0.9, true)).toBe('wrecked');
+    expect(isSandInOneillWindow(ring, Number.NaN)).toBe(false);
+
+    const scratch = createSandDevilsScratch();
+    expect(
+      packSandDevilsInto(
+        { ...ring, seed: 98765 as unknown as bigint },
+        hugeWrapped,
+        0,
+        () => 75,
+        scratch,
+      ),
+    ).toBeGreaterThan(10);
+
+    // Static Metal-3 WGSL safety: offscreen cull, safeSandUnit, clampSandHdr, zero bare normalize/self-equality.
+    expect(SAND_DEVILS_SHADER_F16_WGSL).toBe(buildSandDevilsShaderWgsl(true));
+    for (const src of [SAND_DEVILS_SHADER_WGSL, SAND_DEVILS_SHADER_F16_WGSL]) {
+      expect(src).toContain('vec4<f32>(2.0, 2.0, 0.0, 1.0)');
+      expect(src).toContain('fn safeSandUnit');
+      expect(src).toContain('fn clampSandHdr');
+      expect(src).toContain('cap / max(peak, 1e-6)');
+      expect(src).not.toMatch(/\bnormalize\s*\(/);
+      expect(src).not.toMatch(/\b([A-Za-z_]\w*)\s*==\s*\1\b/);
+    }
+
+    // shader-f16 -> f32 compile fallback & 0-byte steady-state reducedMotion upload dedup.
+    const compiledCodes: string[] = [];
+    let attempt = 0;
+    const writeBuffer = vi.fn();
+    const mock = makeMockDevice();
+    const fallbackDevice = {
+      ...mock.device,
+      createShaderModule: ({ code }: { code: string }) => {
+        compiledCodes.push(code);
+        return {} as GPUShaderModule;
+      },
+      createRenderPipelineAsync: async () => {
+        attempt += 1;
+        if (attempt === 1) throw new Error('simulated-f16-compile-error');
+        return {} as GPURenderPipeline;
+      },
+      createRenderPipeline: () => {
+        if (attempt === 1) throw new Error('simulated-f16-sync-error');
+        return {} as GPURenderPipeline;
+      },
+      queue: { writeBuffer },
+    } as unknown as GPUDevice;
+
+    const pass = new SandDevilsPass();
+    pass.setHeightSampler(() => 75);
+    pass.setDebugOverride({ sunVisible: 1, sunDirLocal: [0.6, 0.2, 0.75] });
+    await pass.init(fallbackDevice, ring);
+    expect(pass.stats.usedF16).toBe(false);
+    expect(compiledCodes.length).toBe(2);
+    expect(compiledCodes[0]).toContain('enable f16;');
+    expect(compiledCodes[1]).not.toContain('enable f16;');
+
+    const view = emptyViewState();
+    view.ts0 = 1e305;
+    view.s = 2000;
+    view.u = 0;
+    view.h = 92;
+    const frameUniforms = {} as GPUBuffer;
+    pass.setReducedMotion(true);
+    pass.encode({
+      device: fallbackDevice,
+      frameUniforms,
+      view,
+      origin: { absS: 2000, u: 0, h: 0 },
+      ring,
+      timeS: 10,
+      quality: 'high',
+      width: 1920,
+      height: 1080,
+      sharedColorPass: { encoder: mock.passEnc, hasDepth: false, hasReadOnlyDepth: true },
+    } as unknown as HifiFrameContext);
+    expect(pass.stats.lastDrawCalls).toBe(1);
+    expect(pass.stats.lastCoalesced).toBe(true);
+    expect(pass.stats.lastUploadedBytes).toBeGreaterThan(0);
+    expect(writeBuffer).toHaveBeenCalledTimes(2);
+
+    writeBuffer.mockClear();
+    pass.encode({
+      device: fallbackDevice,
+      frameUniforms,
+      view,
+      origin: { absS: 2000, u: 0, h: 0 },
+      ring,
+      timeS: 999,
+      quality: 'high',
+      width: 1920,
+      height: 1080,
+      sharedColorPass: { encoder: mock.passEnc, hasDepth: false, hasReadOnlyDepth: true },
+    } as unknown as HifiFrameContext);
+    expect(pass.stats.lastDrawCalls).toBe(1);
+    expect(pass.stats.lastUploadedBytes).toBe(0);
+    expect(writeBuffer).toHaveBeenCalledTimes(0);
     pass.destroy();
   });
 });

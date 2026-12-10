@@ -1160,6 +1160,25 @@ describe('GroundCoverPass (WebGPU)', () => {
     }
     expect(hdrLit).toBeGreaterThan(200);
     expect(sumR / hdrLit).toBeGreaterThan(sumB / hdrLit + 20);
+    expect(cover.lastUsedF16).toBe(cover.usingF16);
+
+    // Non-finite sunColor channels (NaN / +Inf) remain finite under Metal 3 -ffast-math ordered guards.
+    r.uniforms.lightFill = (_ring, v, sunDir, sunColor, light, time) => {
+      const inv = 1 / Math.hypot(0.5, 0.3, 0.8);
+      sunDir[0] = 0.5 * inv;
+      sunDir[1] = 0.3 * inv;
+      sunDir[2] = 0.8 * inv;
+      sunDir[3] = 1;
+      sunColor[0] = Number.NaN;
+      sunColor[1] = 1.0;
+      sunColor[2] = Number.POSITIVE_INFINITY;
+      sunColor[3] = 0.0046;
+      light.fill(0);
+      time[0] = v.timeS;
+      time[1] = 0.5;
+    };
+    const nanShot = await captureFrame(r);
+    expect(countLitHalf(nanShot.rgba, nanShot.width, nanShot.height, 80, 122)).toBeGreaterThan(200);
   });
 });
 

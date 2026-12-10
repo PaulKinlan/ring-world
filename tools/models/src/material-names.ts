@@ -9,16 +9,23 @@ export function materialNameErrors(
   maxMaterialId: number,
 ): string[] {
   const errors: string[] = [];
-  if (maxMaterialId >= materials.length) {
+  if (!Array.isArray(materials)) {
+    return [`${label}: 'materials' must be an array of material names`];
+  }
+  if (!Number.isInteger(maxMaterialId) || maxMaterialId < 0) {
+    errors.push(`${label}: invalid maxMaterialId ${String(maxMaterialId)}`);
+  } else if (maxMaterialId >= materials.length) {
+    const range =
+      materials.length > 0 ? `(ids 0..${materials.length - 1})` : '(no material names listed)';
     errors.push(
-      `${label}: material id ${maxMaterialId} is used but 'materials' names only ${materials.length} (ids 0..${materials.length - 1})`,
+      `${label}: material id ${maxMaterialId} is used but 'materials' names only ${materials.length} ${range}`,
     );
   }
   const firstId = new Map<string, number>();
   materials.forEach((name, id) => {
-    if (!isModelMaterialName(name)) {
+    if (typeof name !== 'string' || !isModelMaterialName(name)) {
       errors.push(
-        `${label}: material name '${name}' (id ${id}) is not valid: use lower-case letters, digits and inner hyphens`,
+        `${label}: material name '${String(name)}' (id ${id}) is not valid: use lower-case letters, digits and inner hyphens`,
       );
       return;
     }

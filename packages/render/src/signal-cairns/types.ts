@@ -1,7 +1,15 @@
 // Constants, toroidal ring seam wrapping, and zero-allocation GPU packing for
 // `SignalCairnsPass` (?flags=signal-cairns, docs/tasks/render-signal-cairns.md).
-import { absS, deltaPosS, floorMod, PASS_ORDER, type RingPos, type RingSpec } from '@arcward/core';
-import { isCappedCylinder, isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
+import {
+  absS,
+  deltaPosS,
+  floorMod,
+  PASS_ORDER,
+  type RingPos,
+  type RingSpec,
+  TILE_BASE_M,
+} from '@arcward/core';
+import { isCappedCylinder, windowBandPairCount } from '../sky/oneill.ts';
 import { cylinderCamRelPos } from '../wgsl/index.ts';
 
 /** Canonical URL flag gating stacked signal cairns & beacons (`?flags=signal-cairns`). */
@@ -26,26 +34,94 @@ export const SIGNAL_CAIRNS_HDR_CAP = 2.2;
 const ONEILL_WINDOW_STRIP_MARGIN = 0.015;
 
 /**
+ * Overflow-safe along-ring arc coordinate wrapped into `[0, circ)` using `TILE_BASE_M` modular
+ * arithmetic so extreme tile indices (`ts0 = 5 * 2 ** 1018`) stay exact without `absS` overflow.
+ */
+export function wrapSignalCairnAbsS(
+  pos: Readonly<Pick<RingPos, 'ts0' | 's'>>,
+  circ: number,
+): number {
+  if (
+    !(circ > 0) ||
+    !Number.isFinite(circ) ||
+    !Number.isFinite(pos.ts0) ||
+    !Number.isFinite(pos.s)
+  ) {
+    return Number.NaN;
+  }
+  const tilesPerCirc = circ / TILE_BASE_M;
+  if (Number.isFinite(tilesPerCirc) && tilesPerCirc > 0 && Number.isInteger(tilesPerCirc)) {
+    const wrappedTiles = floorMod(pos.ts0, tilesPerCirc);
+    const wrapped = floorMod(wrappedTiles * TILE_BASE_M + pos.s, circ);
+    return Number.isFinite(wrapped) ? (wrapped === 0 ? 0 : wrapped) : Number.NaN;
+  }
+  const direct = absS(pos as RingPos);
+  if (Number.isFinite(direct)) {
+    const wrapped = floorMod(direct, circ);
+    return Number.isFinite(wrapped) ? (wrapped === 0 ? 0 : wrapped) : Number.NaN;
+  }
+  const reducedTiles = floorMod(pos.ts0, circ);
+  const wrapped = floorMod(reducedTiles * TILE_BASE_M + pos.s, circ);
+  return Number.isFinite(wrapped) ? (wrapped === 0 ? 0 : wrapped) : Number.NaN;
+}
+
+/**
+ * Overflow-safe shortest signed along-ring delta `to - from` in `[-circ / 2, circ / 2]`.
+ * Falls back to modular wrapped difference when `deltaPosS` overflows at extreme tile indices.
+ */
+export function safeSignalCairnDeltaS(
+  from: Readonly<Pick<RingPos, 'ts0' | 's'>>,
+  to: Readonly<Pick<RingPos, 'ts0' | 's'>>,
+  circ: number,
+): number {
+  if (!(circ > 0) || !Number.isFinite(circ)) return Number.NaN;
+  const direct = deltaPosS(from as RingPos, to as RingPos, circ);
+  if (Number.isFinite(direct)) return direct;
+  const a = wrapSignalCairnAbsS(from, circ);
+  const b = wrapSignalCairnAbsS(to, circ);
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return Number.NaN;
+  let d = b - a;
+  const half = circ * 0.5;
+  if (d > half) d -= circ;
+  else if (d < -half) d += circ;
+  return d;
+}
+
+/**
+ * Resolves O'Neill Option B land/window pair count (`3` for `bands: 6`, `bands: 3`, or defaulted
+ * trimmed lowercase `'oneill-banded-v1'` with omitted `bands`; `0` for Open Rings and Option A).
+ */
+export function signalCairnOneillBandPairCount(
+  ring: Readonly<RingSpec> | null | undefined,
+): number {
+  if (!ring || !isCappedCylinder(ring)) return 0;
+  const direct = windowBandPairCount(ring);
+  if (direct > 0) return direct;
+  const normalizedGen =
+    typeof ring.generator === 'string' ? ring.generator.trim().toLowerCase() : '';
+  if (ring.bands === undefined && normalizedGen === 'oneill-banded-v1') return 3;
+  return 0;
+}
+
+/**
  * Returns `true` when `pos` falls inside (or within a 1.5% seam margin of) a translucent glass
- * Window Strip on an O'Neill Option B cylinder (normalizing even `6` & odd `3` bands via
- * `windowBandPairCount`). Always `false` on open Ringworlds and Option A solid cylinders.
+ * Window Strip on an O'Neill Option B cylinder (normalizing even `6`, odd `3`, and defaulted
+ * `'oneill-banded-v1'` bands). Always `false` on open Ringworlds and Option A solid cylinders.
  */
 export function isSignalCairnInOneillWindow(
   ring: Readonly<RingSpec> | null | undefined,
   pos: Readonly<RingPos> | null | undefined,
 ): boolean {
-  if (!ring || !pos || !isCappedCylinder(ring)) return false;
-  if (windowBandPairCount(ring) <= 0) return false;
+  const pairs = signalCairnOneillBandPairCount(ring);
+  if (pairs <= 0 || !ring || !pos) return false;
   const circM = ring.circumferenceM;
   if (!Number.isFinite(circM) || circM <= 0) return false;
-  const rawS = absS(pos);
-  if (!Number.isFinite(rawS)) return false;
-  const sNorm = floorMod(rawS, circM) / circM;
-  return (
-    isOneillWindowStrip(ring, sNorm) ||
-    isOneillWindowStrip(ring, sNorm - ONEILL_WINDOW_STRIP_MARGIN) ||
-    isOneillWindowStrip(ring, sNorm + ONEILL_WINDOW_STRIP_MARGIN)
-  );
+  const wrappedS = wrapSignalCairnAbsS(pos, circM);
+  if (!Number.isFinite(wrappedS)) return false;
+  const sNorm = wrappedS / circM;
+  const phase = floorMod(sNorm * pairs, 1);
+  const marginPhase = ONEILL_WINDOW_STRIP_MARGIN * pairs;
+  return phase >= 0.5 - marginPhase || phase < marginPhase || phase > 1 - marginPhase;
 }
 
 export const SIGNAL_CAIRNS_HEADER_VEC4S = 4;
@@ -170,7 +246,7 @@ export function packSignalCairnsInto(
     const isBeacon = item.kind === 'beacon';
     const maxDist = isBeacon ? SIGNAL_BEACON_MAX_DISTANCE_M : SIGNAL_CAIRN_MAX_DISTANCE_M;
 
-    const ds = deltaPosS(camPos, item.pos, circM);
+    const ds = safeSignalCairnDeltaS(camPos, item.pos, circM);
     const du =
       (Number.isFinite(item.pos.u) ? item.pos.u : 0) - (Number.isFinite(camPos.u) ? camPos.u : 0);
     if (!Number.isFinite(ds) || !Number.isFinite(du)) continue;

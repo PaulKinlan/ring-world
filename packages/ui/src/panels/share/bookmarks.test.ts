@@ -196,8 +196,32 @@ describe('vista bookmarks (#301)', () => {
     // Non-array inputs degrade safely.
     expect(saveBookmarks(store, null as never)).toBe(false);
     expect(upsertBookmark(null as never, sharedBm)).toEqual([sharedBm]);
+    expect(upsertBookmark([sharedBm], null as never)).toEqual([sharedBm]);
     expect(removeBookmark(null as never, 'x')).toEqual([]);
     expect(formatBookmarksMarkdown('https://arcward.app', null as never)).toBe('');
     expect(formatBookmarksJson('https://arcward.app', null as never)).toBe('[]');
+
+    // Strips C0/DEL/C1 control chars on create/export, rejects C1 paths on reload, and skips malformed export rows.
+    const dirtyBm = createBookmark(
+      sharedState,
+      '  \u0000Sky\u001b\u007f\u0085Bridge\u009f  ',
+      8000,
+    );
+    expect(dirtyBm.label).toBe('Sky Bridge');
+    const c1Path = { ...sharedBm, id: 'c1-path', path: '/r/brightwater/kalo\u0085bad' };
+    const c1Label = { ...sharedBm, id: 'c1-label', label: 'Bad\u009bLabel' };
+    store.data.set(BOOKMARKS_STORAGE_KEY, JSON.stringify([c1Path, c1Label, sharedBm]));
+    expect(loadBookmarks(store)).toEqual([sharedBm]);
+
+    const mdMixed = formatBookmarksMarkdown('https://arcward.app', [
+      null as never,
+      { ...sharedBm, label: 'A\u0000\u007f\u0085B', path: '/r/brightwater/kalo\u0007?t=0.5' },
+    ]);
+    expect(mdMixed).toBe('- [A B](https://arcward.app/r/brightwater/kalo?t=0.5)');
+    expect(
+      JSON.parse(
+        formatBookmarksJson('https://arcward.app', [null as never, [] as never, sharedBm]),
+      ),
+    ).toHaveLength(1);
   });
 });

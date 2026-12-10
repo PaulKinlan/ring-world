@@ -1,6 +1,6 @@
 // Pure deterministic IEEE-754 Total-Energy variometer, thermal-core centering, O'Neill low-g
 // glide-ratio boost, cross-country distance tracking, and hotkey guards for `?flags=soaring-hud`.
-import { absS, deltaPosS, floorMod, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
+import { floorMod, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 
 /** CustomEvent name emitted on `document` whenever the soaring HUD updates. */
 export const SOARING_HUD_EVENT = 'arcward:soaring-hud';
@@ -244,19 +244,101 @@ function ownField(obj: Record<string, unknown>, key: string): unknown {
   return Object.hasOwn(obj, key) ? obj[key] : undefined;
 }
 
-function wrapSoaringAbsS(pos: Readonly<RingPos> | null | undefined, circ: number): number {
-  if (!pos || !Number.isFinite(circ) || circ <= 0) return 0;
-  const safeTs0 = Number.isFinite(pos.ts0) ? pos.ts0 : 0;
-  const safeS = Number.isFinite(pos.s) ? pos.s : 0;
-  const raw = absS({ ts0: safeTs0, s: safeS, u: 0, h: 0 });
-  if (Number.isFinite(raw)) {
-    const wrapped = floorMod(raw, circ);
-    return Number.isFinite(wrapped) ? wrapped : 0;
+function mulModFinite(a: number, b: number, mod: number): number {
+  const m = Math.abs(mod);
+  if (!Number.isFinite(a) || !Number.isFinite(b) || !Number.isFinite(m) || m <= 0) return 0;
+  const sign = a < 0 !== b < 0 ? -1 : 1;
+  const x = Math.abs(a) % m;
+  const y = Math.abs(b) % m;
+  if (x === 0 || y === 0) return 0;
+  if (x * y < 9e15) {
+    const r = (x * y) % m;
+    return r === 0 ? 0 : sign * r;
   }
-  const tiles = circ / TILE_BASE_M;
-  if (!Number.isFinite(tiles) || tiles <= 0) return 0;
-  const candidate = floorMod(floorMod(safeTs0, tiles) * TILE_BASE_M + floorMod(safeS, circ), circ);
-  return Number.isFinite(candidate) ? candidate : 0;
+  let intPart = Math.floor(x);
+  const fracPart = x - intPart;
+  let acc = (fracPart * y) % m;
+  let add = y;
+  while (intPart > 0) {
+    if (intPart % 2 === 1) {
+      acc = (acc + add) % m;
+    }
+    add = (add + add) % m;
+    intPart = Math.floor(intPart / 2);
+  }
+  return acc === 0 ? 0 : sign * acc;
+}
+
+/** Overflow-safe multi-tile wrap of `pos` into `[0, circ)`, finite at `ts0 = 1e305`, `-0 -> 0`. */
+export function wrapSoaringAbsS(pos: Readonly<RingPos> | null | undefined, circ: number): number {
+  if (
+    !pos ||
+    typeof pos !== 'object' ||
+    Array.isArray(pos) ||
+    !Number.isFinite(circ) ||
+    circ <= 0
+  ) {
+    return 0;
+  }
+  const safeTs0 = typeof pos.ts0 === 'number' && Number.isFinite(pos.ts0) ? pos.ts0 : 0;
+  const safeS = typeof pos.s === 'number' && Number.isFinite(pos.s) ? pos.s : 0;
+  let wrapped: number;
+  if (Math.abs(safeTs0) <= 1e10 && Math.abs(safeS) <= 1e12) {
+    wrapped = floorMod(safeTs0 * TILE_BASE_M + safeS, circ);
+  } else {
+    const tileMod = floorMod(TILE_BASE_M, circ);
+    const tsPart = mulModFinite(safeTs0 % circ, tileMod, circ);
+    const sPart = safeS % circ;
+    wrapped = floorMod(tsPart + sPart, circ);
+  }
+  return !Number.isFinite(wrapped) || wrapped === 0 ? 0 : wrapped;
+}
+
+/**
+ * Overflow-safe shortest signed displacement along the ring circumference `(-circ/2, circ/2]`.
+ * Remains finite even at extreme tile indices (`ts0 = 1e305`) where raw `deltaPosS` overflows.
+ */
+export function safeSoaringDeltaS(
+  from: Readonly<RingPos> | null | undefined,
+  to: Readonly<RingPos> | null | undefined,
+  circ: number,
+): number {
+  if (
+    !from ||
+    !to ||
+    typeof from !== 'object' ||
+    typeof to !== 'object' ||
+    Array.isArray(from) ||
+    Array.isArray(to) ||
+    !Number.isFinite(circ) ||
+    circ <= 0
+  ) {
+    return 0;
+  }
+  const fromTs0 = typeof from.ts0 === 'number' && Number.isFinite(from.ts0) ? from.ts0 : 0;
+  const toTs0 = typeof to.ts0 === 'number' && Number.isFinite(to.ts0) ? to.ts0 : 0;
+  const fromS = typeof from.s === 'number' && Number.isFinite(from.s) ? from.s : 0;
+  const toS = typeof to.s === 'number' && Number.isFinite(to.s) ? to.s : 0;
+  const dTs = toTs0 - fromTs0;
+  const dS = toS - fromS;
+  let rem: number;
+  if (
+    Number.isFinite(dTs) &&
+    Number.isFinite(dS) &&
+    Math.abs(dTs) <= 1e10 &&
+    Math.abs(dS) <= 1e12
+  ) {
+    rem = (dTs * TILE_BASE_M + dS) % circ;
+  } else {
+    const tileMod = floorMod(TILE_BASE_M, circ);
+    const fTs = mulModFinite(fromTs0 % circ, tileMod, circ);
+    const tTs = mulModFinite(toTs0 % circ, tileMod, circ);
+    rem = (tTs - fTs + ((toS % circ) - (fromS % circ))) % circ;
+  }
+  const half = circ * 0.5;
+  if (rem > half) rem -= circ;
+  if (rem <= -half) rem += circ;
+  return !Number.isFinite(rem) || rem === 0 ? 0 : rem;
 }
 
 /**
@@ -268,7 +350,7 @@ function wrapSoaringAbsS(pos: Readonly<RingPos> | null | undefined, circ: number
 export function resolveSoaringOneillBandPairs(
   spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
 ): number {
-  if (spec?.ends !== 'caps') return 0;
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec) || spec.ends !== 'caps') return 0;
   const raw = spec.bands;
   if (typeof raw === 'number' && Number.isFinite(raw)) {
     if (raw < 2) return 0;
@@ -525,7 +607,7 @@ export function stepSoaringTracker(
   } else {
     const dtS = (nowMs - state.anchorTimeMs) / 1_000;
     if (dtS >= SOARING_MIN_DT_S && dtS <= SOARING_MAX_DT_S) {
-      const ds = deltaPosS(state.anchorPos, pos, C);
+      const ds = safeSoaringDeltaS(state.anchorPos, pos, C);
       const du = pos.u - state.anchorPos.u;
       const dh = safeH - state.anchorPos.h;
       const horizStepM = Math.hypot(ds, du);

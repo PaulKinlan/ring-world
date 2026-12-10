@@ -60,6 +60,7 @@ export async function handleOgCard(request: Request): Promise<Response> {
     'Content-Type': 'image/png',
     'Content-Length': String(png.byteLength),
     'Cache-Control': CARD_CACHE_CONTROL,
+    'X-Content-Type-Options': 'nosniff',
   };
 
   if (request.method === 'HEAD') {

@@ -90,10 +90,12 @@ body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.
 }
 html.aw-clean .aw-sd-host,
 body.aw-clean .aw-sd-host,
+.aw-ui.aw-clean .aw-sd-host,
 .aw-clean .aw-sd-host,
 body:has(.aw-ui.aw-clean) .aw-sd-host,
 html.aw-clean dialog.aw-sd-dialog,
 body.aw-clean dialog.aw-sd-dialog,
+.aw-ui.aw-clean dialog.aw-sd-dialog,
 .aw-clean dialog.aw-sd-dialog,
 body:has(.aw-ui.aw-clean) dialog.aw-sd-dialog {
   display: none;
@@ -421,12 +423,12 @@ body:has(.aw-ui.aw-clean) dialog.aw-sd-dialog {
 }
 @media (max-width: 600px) {
   .aw-sd-host {
-    max-width: calc(100vw - 20px);
+    max-width: calc(100dvw - 20px);
   }
   dialog.aw-sd-dialog,
   .aw-sd-dialog {
-    width: calc(100vw - 24px);
-    max-width: calc(100vw - 24px);
+    width: calc(100dvw - 24px);
+    max-width: calc(100dvw - 24px);
     padding: 12px;
   }
 }
@@ -534,10 +536,27 @@ function releaseStyles(doc: Document): void {
   const next = (styleRefCounts.get(doc) ?? 0) - 1;
   if (next <= 0) {
     styleRefCounts.delete(doc);
-    doc.getElementById(STYLE_ID)?.remove();
+    try {
+      doc.getElementById?.(STYLE_ID)?.remove?.();
+    } catch {
+      // Ignore already-detached style teardown errors.
+    }
   } else {
     styleRefCounts.set(doc, next);
   }
+}
+
+function safeCall(fn: (() => void) | null | undefined): void {
+  if (typeof fn !== 'function') return;
+  try {
+    fn();
+  } catch {
+    // Isolate listener / teardown throws.
+  }
+}
+
+function isValidDirectoryFilter(v: unknown): v is SharedDirectoryFilterId {
+  return v === 'all' || v === 'open-rings' || v === 'oneill-cylinders' || v === 'with-activity';
 }
 
 function createButton(doc: Document, label: string, className: string): HTMLButtonElement {
@@ -552,14 +571,20 @@ export function attachSharedDirectory(
   app: App,
   opts: AttachSharedDirectoryOptions = {},
 ): SharedDirectoryController {
-  const doc = opts.doc ?? (typeof document !== 'undefined' ? document : undefined);
-  const win = opts.win ?? (typeof window !== 'undefined' ? window : undefined);
-  const nowMs = opts.nowMs ?? (() => Date.now());
-  const endpoint = opts.endpoint ?? SHARED_DIRECTORY_ENDPOINT;
-  const limit = opts.limit ?? DEFAULT_DIRECTORY_LIMIT;
+  const safeOpts: AttachSharedDirectoryOptions =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
+  const doc = safeOpts.doc ?? (typeof document !== 'undefined' ? document : undefined);
+  const win = safeOpts.win ?? (typeof window !== 'undefined' ? window : undefined);
+  const nowMs = typeof safeOpts.nowMs === 'function' ? safeOpts.nowMs : () => Date.now();
+  const endpoint = safeOpts.endpoint ?? SHARED_DIRECTORY_ENDPOINT;
+  const limit = safeOpts.limit ?? DEFAULT_DIRECTORY_LIMIT;
 
   const initialPathname =
-    opts.pathname ?? (typeof win?.location?.pathname === 'string' ? win.location.pathname : '/r/');
+    typeof safeOpts.pathname === 'string'
+      ? safeOpts.pathname
+      : typeof win?.location?.pathname === 'string'
+        ? win.location.pathname
+        : '/r/';
   let sharedWorld = isSharedWorldPath(initialPathname);
   let open = false;
   let loadState: SharedDirectoryLoadState = sharedWorld ? 'idle' : 'consent';
@@ -580,9 +605,9 @@ export function attachSharedDirectory(
   }
 
   async function writeClipboardText(text: string): Promise<boolean> {
-    if (opts.copyText) {
+    if (typeof safeOpts.copyText === 'function') {
       try {
-        await opts.copyText(text);
+        await safeOpts.copyText(text);
         return true;
       } catch {
         return false;
@@ -636,27 +661,36 @@ export function attachSharedDirectory(
   }
 
   const navigateFn =
-    opts.navigate ??
-    ((url: string) => {
-      if (win?.location && typeof win.location.assign === 'function') {
-        win.location.assign(url);
-      }
-    });
+    typeof safeOpts.navigate === 'function'
+      ? safeOpts.navigate
+      : (url: string) => {
+          try {
+            if (win?.location && typeof win.location.assign === 'function') {
+              win.location.assign(url);
+            }
+          } catch {
+            // Isolate navigation errors.
+          }
+        };
 
   function dispatchStatus(): void {
     if (!doc || typeof doc.dispatchEvent !== 'function' || typeof CustomEvent !== 'function') {
       return;
     }
-    doc.dispatchEvent(
-      new CustomEvent(SHARED_DIRECTORY_STATUS_EVENT, {
-        detail: {
-          open,
-          sharedWorld,
-          loadState,
-          count: entries.length,
-        },
-      }),
-    );
+    try {
+      doc.dispatchEvent(
+        new CustomEvent(SHARED_DIRECTORY_STATUS_EVENT, {
+          detail: {
+            open,
+            sharedWorld,
+            loadState,
+            count: entries.length,
+          },
+        }),
+      );
+    } catch {
+      // Isolate synthetic DOM dispatch failures.
+    }
   }
 
   let host: HTMLDivElement | null = null;
@@ -806,7 +840,7 @@ export function attachSharedDirectory(
         link.href = joinUrl;
         link.textContent = 'Join World';
         link.addEventListener('click', (ev) => {
-          if (opts.navigate) {
+          if (typeof safeOpts.navigate === 'function') {
             ev.preventDefault();
             navigateFn(joinUrl);
           }
@@ -1052,18 +1086,23 @@ export function attachSharedDirectory(
       e.stopPropagation();
     }
   };
-  win?.addEventListener('keydown', onKeyDown, true);
+  safeCall(() => win?.addEventListener('keydown', onKeyDown, true));
 
-  const unsubRing = app.onRingChange?.(() => {
-    if (stopped) return;
-    sharedWorld = isSharedWorldPath(
-      typeof win?.location?.pathname === 'string' ? win.location.pathname : initialPathname,
-    );
-    if (!sharedWorld && loadState === 'idle') {
-      loadState = 'consent';
-    }
-    renderDialog();
-  });
+  let unsubRing: (() => void) | undefined;
+  try {
+    unsubRing = app?.onRingChange?.(() => {
+      if (stopped) return;
+      sharedWorld = isSharedWorldPath(
+        typeof win?.location?.pathname === 'string' ? win.location.pathname : initialPathname,
+      );
+      if (!sharedWorld && loadState === 'idle') {
+        loadState = 'consent';
+      }
+      renderDialog();
+    });
+  } catch {
+    unsubRing = undefined;
+  }
 
   const controller: SharedDirectoryController = {
     get open(): boolean {
@@ -1093,7 +1132,7 @@ export function attachSharedDirectory(
 
     setFilter(next: SharedDirectoryFilterId): void {
       if (stopped) return;
-      activeFilter = next;
+      activeFilter = isValidDirectoryFilter(next) ? next : 'all';
       renderDialog();
       dispatchStatus();
     },
@@ -1152,7 +1191,7 @@ export function attachSharedDirectory(
       const res = await fetchSharedDirectory({
         endpoint,
         limit,
-        fetchFn: opts.fetchFn,
+        fetchFn: safeOpts.fetchFn,
         signal: activeAbort?.signal,
       });
       if (stopped || gen !== reqGen) return;
@@ -1182,13 +1221,28 @@ export function attachSharedDirectory(
         win.clearTimeout(copyResetTimer);
         copyResetTimer = null;
       }
-      win?.removeEventListener('keydown', onKeyDown, true);
-      unsubRing?.();
-      closeDialog();
+      safeCall(() => win?.removeEventListener('keydown', onKeyDown, true));
+      safeCall(unsubRing);
+      unsubRing = undefined;
+      safeCall(() => closeDialog());
       if (wasOpen) dispatchStatus();
-      host?.remove();
+      safeCall(() => host?.remove());
       host = null;
+      pillBtn = null;
       dialog = null;
+      refreshBtn = null;
+      statusLine = null;
+      controlsBox = null;
+      searchInput = null;
+      filterCountEl = null;
+      copyStatusEl = null;
+      filterBtns.clear();
+      consentBox = null;
+      errorBox = null;
+      errorText = null;
+      listEl = null;
+      customInput = null;
+      formMsg = null;
       if (doc) releaseStyles(doc);
     },
   };
