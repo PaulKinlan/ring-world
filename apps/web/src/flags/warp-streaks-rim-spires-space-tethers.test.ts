@@ -123,7 +123,10 @@ describe('flags warp-streaks, rim-spires, and space-tethers registration & bare 
         started: Promise.resolve(true),
       } as unknown as App);
       expect(typeof cleanApply).toBe('function');
-      await new Promise((r) => setTimeout(r, 30));
+      await import('../warp-streaks/boot.ts');
+      await import('../rim-spires/boot.ts');
+      await import('../space-tethers/boot.ts');
+      for (let i = 0; i < 6; i++) await Promise.resolve();
       cleanApply?.();
       cleanConfig?.();
     }

@@ -45,7 +45,8 @@ describe('?flags=first-light (docs/design/31-onboarding.md)', () => {
 
     const settledStop = firstLightFlag.apply?.(app);
     expect(typeof settledStop).toBe('function');
-    await new Promise((r) => setTimeout(r, 40));
+    await import('../first-light/boot.ts');
+    for (let i = 0; i < 6; i++) await Promise.resolve();
     settledStop?.();
     settledStop?.();
   });
