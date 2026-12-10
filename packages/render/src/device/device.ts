@@ -1,6 +1,12 @@
 // Adapter and device set-up (plan section 8): high-performance adapter, timestamp queries
 // when the adapter has them, limits recorded, errors watched through obs.
 import { obs, watchDevice } from '@arcward/obs';
+import {
+  buildFeatureRequestAttempts,
+  type GpuCapabilities,
+  probeGpuCapabilities,
+  probeTransientAttachment,
+} from './capabilities.ts';
 import { attachVramTracker, type VramTracker } from './vram.ts';
 
 export interface Gpu {
@@ -10,6 +16,8 @@ export interface Gpu {
   info: Record<string, string>;
   features: string[];
   timestamps: boolean;
+  /** Probed WebGPU extension capabilities (`#4798`: ASTC, transient attachments, immediates, etc.). */
+  capabilities: GpuCapabilities;
   /** Live estimated GPU VRAM tracker attached to `device` (`mem.gpu.est`, #190). */
   vram: VramTracker;
 }
@@ -35,32 +43,25 @@ export async function createGpu(gpu: GPU | undefined = globalThis.navigator?.gpu
   if (!gpu) throw new NoWebGpuError('WebGPU is not available in this worker');
   const adapter = await gpu.requestAdapter({ powerPreference: 'high-performance' });
   if (!adapter) throw new NoWebGpuError('no WebGPU adapter');
-  const adapterTimestamps = Boolean(adapter.features?.has('timestamp-query'));
-  const requiredFeatures: GPUFeatureName[] = [];
-  if (adapterTimestamps) requiredFeatures.push('timestamp-query');
-  if (adapter.features?.has('texture-compression-bc')) {
-    requiredFeatures.push('texture-compression-bc');
-  }
-  const hasShaderF16 = Boolean(adapter.features?.has('shader-f16'));
-  if (hasShaderF16) {
-    requiredFeatures.push('shader-f16');
-  }
+  const attempts = buildFeatureRequestAttempts(adapter.features);
   let device: GPUDevice | null | undefined;
-  try {
-    device = await adapter.requestDevice({ requiredFeatures, label: 'arcward' });
-  } catch (err) {
-    if (requiredFeatures.length === 0) throw err;
-    const baseFeatures = hasShaderF16 ? requiredFeatures.filter((f) => f !== 'shader-f16') : [];
+  let lastErr: unknown;
+  for (let i = 0; i < attempts.length; i++) {
+    const requiredFeatures = attempts[i] as GPUFeatureName[];
     try {
-      device = await adapter.requestDevice({ requiredFeatures: baseFeatures, label: 'arcward' });
-    } catch (baseErr) {
-      if (baseFeatures.length === 0) throw baseErr;
-      device = await adapter.requestDevice({ requiredFeatures: [], label: 'arcward' });
+      device = await adapter.requestDevice({ requiredFeatures, label: 'arcward' });
+      lastErr = undefined;
+      break;
+    } catch (err) {
+      lastErr = err;
     }
   }
+  if (lastErr !== undefined) throw lastErr;
   if (!device) throw new NoWebGpuError('no WebGPU device');
   try {
     const timestamps = Boolean(device.features?.has('timestamp-query'));
+    const transientAttachment = await probeTransientAttachment(device);
+    const capabilities = probeGpuCapabilities(adapter, device, transientAttachment);
     const a = adapter.info;
     const info: Record<string, string> = {
       vendor: a?.vendor ?? '',
@@ -69,11 +70,22 @@ export async function createGpu(gpu: GPU | undefined = globalThis.navigator?.gpu
       description: a?.description ?? '',
     };
     for (const k of RECORDED_LIMITS) info[k] = String(device.limits?.[k] ?? '');
+    if (capabilities.immediates.maxImmediateSize > 0) {
+      info.maxImmediateSize = String(capabilities.immediates.maxImmediateSize);
+    }
     const features = device.features ? [...device.features].map(String).sort() : [];
-    obs.event('gpu', { ...info, features: features.join(','), timestamps });
+    obs.event('gpu', {
+      ...info,
+      features: features.join(','),
+      extensions: capabilities.extensions.join(','),
+      timestamps,
+      transientAttachment: capabilities.transientAttachment,
+      immediates: capabilities.immediates.supported,
+      maxImmediateSize: capabilities.immediates.maxImmediateSize,
+    });
     watchDevice(device);
     const vram = attachVramTracker(device);
-    return { adapter, device, info, features, timestamps, vram };
+    return { adapter, device, info, features, timestamps, capabilities, vram };
   } catch (err) {
     try {
       device.destroy();
