@@ -47,10 +47,46 @@ Edits are only in `packages/render/src/trees/{trees.wgsl,pass.ts,lighting.ts,pas
 - `vitest --project node src/trees/`: `8/8` files, `62/62` tests PASS (`lifecycle.test.ts` `17/17` unchanged).
 - `@arcward/render typecheck`: PASS. `biome check`: clean.
 
-## Pending `[gpu-lock]`
+## `[gpu-lock]` results: correct, but **no measurable perf win** (not proposed for merge)
 
-- Merge latest `origin/main`; run `trees/pass.browser.test.ts` on real Metal 3 (both F16 and F32
-  pipelines must compile with 0 WebGPU validation errors, since inter-stage f16 is new for this pass).
-- Paired ABA `pnpm bench` (`after -> before [origin/main] -> after`) on `great-forest-walk` and
-  `macbook-great-bare-high`, recording `gpu.prepass` and `gpu.terrain` p50/p95.
-- Full `pnpm install --frozen-lockfile --prefer-offline && pnpm check`.
+### Correctness (Apple Metal 3)
+
+- Merged `origin/main` (`9e13ce390`).
+- `vitest --project chromium-isolated src/trees/pass.browser.test.ts`: **`12/12` PASS**, `0` WebGPU
+  validation errors. Both the F16 (`trees mesh.f16`) and F32 pipelines compile with inter-stage f16.
+
+### Paired bench (5 x main / 5 x branch, alternating order B-A, A-B, B-A, A-B, B-A)
+
+`pnpm bench great-forest-walk macbook-great-bare-high --headless --duration 4` with unquantized
+timestamps; only the 3 shader files were swapped between runs (`git checkout origin/main -- ...`).
+`0` errors in all 10 runs; settled internal resolution identical in every run
+(`960x540` forest, `2429x1518` Retina), so dynamic resolution is not the source of variance.
+
+Raw p50 medians (ms, main -> branch, branch wins / 5):
+
+| Scene | `gpu.prepass` | `gpu.terrain` | `gpu.resolve` (untouched) | `gpu.frame` |
+| --- | --- | --- | --- | --- |
+| `great-forest-walk` | 1.148 -> 1.221 (+6.4%, 2/5) | 2.675 -> 2.640 (-1.3%, 4/5) | 0.296 -> 0.281 (-5.1%, 4/5) | 4.684 -> 4.383 (-6.4%, 4/5) |
+| `macbook-great-bare-high` | 1.248 -> 1.461 (+17.1%, 1/5) | 2.472 -> 2.936 (+18.8%, 1/5) | 0.939 -> 1.163 (+23.9%, 1/5) | 6.856 -> 7.819 (+14.0%, 1/5) |
+
+The untouched `gpu.resolve` swings by up to +24%, so raw deltas are dominated by GPU clock /
+thermal state, not the shader change. Normalizing each run by its own `gpu.resolve`
+(same pixel count, no tree work) gives per-pair deltas:
+
+| Scene | `gpu.prepass` / resolve (pair deltas, median, wins) | `gpu.terrain` / resolve (pair deltas, median, wins) |
+| --- | --- | --- |
+| `great-forest-walk` | -26.4, +13.1, +43.1, -38.2, +19.6 -> **+13.1%**, 2/5 | +11.9, -8.8, -10.9, -15.5, -6.0 -> **-8.8%**, 4/5 |
+| `macbook-great-bare-high` | -2.1, +1.7, -7.0, +8.1, -8.6 -> **-2.1%**, 3/5 | -1.2, +4.1, 0.0, -6.8, +4.1 -> **0.0%**, 2/5 |
+
+### Conclusion
+
+- **Neutral within noise.** At Retina `2429x1518` (the scene `#4722` targets) both passes are flat
+  (`-2.1%` / `0.0%` normalized). On the forest scene `gpu.terrain` leans slightly better and
+  `gpu.prepass` slightly worse, both with large spread.
+- This matches `#4726` (groundcover): halving interpolant bytes does not translate into a measurable
+  Apple TBDR win here, likely because the per-vertex narrowing and per-fragment widening into the
+  f32 lighting offset the bandwidth saving, and tree fragments are not interpolant-bound.
+- Caveat: per `#4730`, `gpu.prepass` currently also includes scatter/cull/bake compute work, so
+  prepass deltas are not cleanly attributable until `#4737` lands.
+- **Recommendation:** do not merge as a perf change. Keep this log (docs-only) so the experiment is
+  not repeated, or re-measure once after `#4737` fixes prepass timer attribution.
