@@ -296,10 +296,17 @@ export interface ResidentWaterTile {
 
 const MAX_DRY_WATER_KEYS = 1024;
 
-export function waterCacheCapacity(quality: Quality, maxArrayLayers: number): number {
-  // Match TerrainPass's 256-slot high-quality tile cache so high-altitude archipelago views do
-  // not evict visible wet tiles inside the 4.8 km far-fade radius (#1049).
-  const desired = quality === 'high' ? 256 : 96;
+/** Wet-tile slots on every quality tier (see `waterCacheCapacity`). */
+export const WATER_CACHE_SLOTS = 256;
+
+export function waterCacheCapacity(_quality: Quality, maxArrayLayers: number): number {
+  // 256 slots on every tier. A wide sea or tidal flat in view holds more than 96 wet tiles
+  // (the old `low` size), so the LRU kept evicting visible tiles: whole 64-512 m squares of water
+  // vanished to bare sand or fell back to a coarse parent, the blocky "staircase" shorelines
+  // seen on phones (all coarse-pointer devices start on `low`). 256 matches TerrainPass's `low`
+  // cache, which the wet tiles are a subset of, and still fits the 256-layer WebGPU default.
+  // Cost: ~21 MB of texture memory (rgba32float + rgba8unorm, 65x65 per layer) (#1049).
+  const desired = WATER_CACHE_SLOTS;
   const maxLayers = Number.isFinite(maxArrayLayers)
     ? Math.max(1, Math.floor(maxArrayLayers))
     : desired;

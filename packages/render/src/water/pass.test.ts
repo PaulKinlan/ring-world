@@ -413,7 +413,9 @@ describe('WaterPass lifecycle & non-finite guards (#728)', () => {
 
       const pass = createWaterPass();
       await pass.init(device, ring);
-      expect(pass.stats.capacity).toBe(96);
+      // Low and high share 256 wet-tile slots: a 96-slot low cache left tile-shaped holes in
+      // wide seas on phones. Growth with deferred destruction is covered in tiles.test.ts (#1374).
+      expect(pass.stats.capacity).toBe(256);
 
       // Upload a mixed shoreline level-2 tile (river-bend, wetCount < 4225) and a fully-wet level-2 tile (stormy-sea).
       pass.upsertTile(
@@ -456,16 +458,13 @@ describe('WaterPass lifecycle & non-finite guards (#728)', () => {
       } as unknown as WaterFrameContext;
       pass.encode(ctx);
 
-      // Default quality upgrade resized cache 96 -> 256 (#1049) and defers old 96-layer array
-      // destruction across 2 frames so prior GPU work finishes safely (#1374).
+      // Switching to high keeps the same 256-slot arrays: no reallocation, nothing retired.
       expect(pass.stats.capacity).toBe(256);
-      const oldArrays = textures.filter((t) => t.layers === 96 && t.label.startsWith('water.'));
-      expect(oldArrays.length).toBeGreaterThan(0);
-      expect(oldArrays.every((t) => !t.destroyed)).toBe(true);
+      const waterArrays = textures.filter((t) => t.label.startsWith('water.') && t.layers === 256);
+      expect(waterArrays.length).toBeGreaterThan(0);
       pass.encode(ctx);
-      expect(oldArrays.every((t) => !t.destroyed)).toBe(true);
       pass.encode(ctx);
-      expect(oldArrays.every((t) => t.destroyed)).toBe(true);
+      expect(waterArrays.every((t) => !t.destroyed)).toBe(true);
       // Default far-fade matches TerrainPass WATER_SUPPRESS_FLAT_BEFORE_M = 4800..5520 m.
       const lastParams = writtenParams.at(-1);
       expect(lastParams?.[16]).toBe(4800);
