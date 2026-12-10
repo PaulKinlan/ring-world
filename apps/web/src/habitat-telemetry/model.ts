@@ -49,6 +49,31 @@ function sanitizeHabitatText(
   return trimmed.length > 0 ? trimmed : fallback;
 }
 
+function mulModFinite(a: number, b: number, m: number): number {
+  if (!Number.isFinite(a) || !Number.isFinite(b) || !Number.isFinite(m) || m <= 0) return 0;
+  let x = a % m;
+  const y = b % m;
+  const direct = x * y;
+  if (Number.isFinite(direct)) {
+    const r = direct % m;
+    return r === 0 ? 0 : r;
+  }
+  const sign = x < 0 ? -1 : 1;
+  x = Math.abs(x);
+  let intPart = Math.floor(x);
+  const fracPart = x - intPart;
+  let acc = (fracPart * y) % m;
+  let add = y;
+  while (intPart > 0) {
+    if (intPart % 2 === 1) {
+      acc = (acc + add) % m;
+    }
+    add = (add + add) % m;
+    intPart = Math.floor(intPart / 2);
+  }
+  return acc === 0 ? 0 : sign * acc;
+}
+
 /**
  * Overflow-safe circumferential position wrap in `[0, circumferenceM)` using `TILE_BASE_M`
  * modular tile reduction so extreme `ts0 = 1e305` never overflows `ts0 * TILE_BASE_M` to `NaN`.
@@ -57,16 +82,27 @@ export function wrapHabitatAbsS(
   pos: Readonly<RingPos> | null | undefined,
   circumferenceM: number,
 ): number {
-  if (!pos || typeof pos !== 'object' || !Number.isFinite(circumferenceM) || circumferenceM <= 0) {
+  if (
+    !pos ||
+    typeof pos !== 'object' ||
+    Array.isArray(pos) ||
+    !Number.isFinite(circumferenceM) ||
+    circumferenceM <= 0
+  ) {
     return 0;
   }
-  const tilesPerRing = circumferenceM / TILE_BASE_M;
   const ts0 = Number.isFinite(pos.ts0) ? pos.ts0 : 0;
-  const wrappedTs0 =
-    Number.isFinite(tilesPerRing) && tilesPerRing > 0 ? floorMod(ts0, tilesPerRing) : 0;
-  const s = Number.isFinite(pos.s) ? floorMod(pos.s, circumferenceM) : 0;
-  const wrapped = floorMod(wrappedTs0 * TILE_BASE_M + s, circumferenceM);
-  return wrapped === 0 ? 0 : wrapped;
+  const s = Number.isFinite(pos.s) ? pos.s : 0;
+  const raw = ts0 * TILE_BASE_M + s;
+  if (Number.isFinite(raw)) {
+    const wrapped = floorMod(raw, circumferenceM);
+    return wrapped === 0 ? 0 : wrapped;
+  }
+  const tileMod = floorMod(TILE_BASE_M, circumferenceM);
+  const tsPart = mulModFinite(ts0 % circumferenceM, tileMod, circumferenceM);
+  const sPart = s % circumferenceM;
+  const wrapped = floorMod(tsPart + sPart, circumferenceM);
+  return !Number.isFinite(wrapped) || wrapped === 0 ? 0 : wrapped;
 }
 
 export type MicrogravityZone = 'surface' | 'low-g' | 'micro-g' | 'zero-g';
@@ -139,7 +175,7 @@ function clamp01(v: number): number {
 
 /** True iff `spec` describes a closed O'Neill cylinder (`ends === 'caps'`). */
 export function isCylinderSpec(spec: Pick<RingSpec, 'ends'> | null | undefined): boolean {
-  return spec?.ends === 'caps';
+  return Boolean(spec && typeof spec === 'object' && !Array.isArray(spec) && spec.ends === 'caps');
 }
 
 /** Curated display labels across all 26+ live registered world generators (plus legacy aliases). */
@@ -182,7 +218,8 @@ export function hasCuratedHabitatGenerator(raw: string | undefined): boolean {
 
 /** Resolves the active world generator ID cleanly (`spec.generator ?? 'ring-v1'`). */
 export function resolveGeneratorId(spec: Pick<RingSpec, 'generator'> | null | undefined): string {
-  const raw = spec?.generator;
+  const safeSpec = spec && typeof spec === 'object' && !Array.isArray(spec) ? spec : undefined;
+  const raw = safeSpec?.generator;
   if (typeof raw === 'string') {
     const clean = raw.trim();
     if (clean.length > 0) return clean;
@@ -210,7 +247,8 @@ export function classifyAtmosphereState(spec: Pick<RingSpec, 'atmosphere'> | nul
   readonly density: number;
   readonly state: AtmosphereState;
 } {
-  const raw = spec?.atmosphere?.density;
+  const safeSpec = spec && typeof spec === 'object' && !Array.isArray(spec) ? spec : undefined;
+  const raw = safeSpec?.atmosphere?.density;
   const density =
     typeof raw === 'number' && Number.isFinite(raw) ? Math.max(0, Math.round(raw * 100) / 100) : 1;
   if (density <= 0.02) return { density, state: 'Airless Vacuum' };
@@ -228,7 +266,7 @@ export function classifyAtmosphereState(spec: Pick<RingSpec, 'atmosphere'> | nul
 export function cylinderBandPairs(
   spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
 ): number {
-  if (spec?.ends !== 'caps') return 0;
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec) || spec.ends !== 'caps') return 0;
   const raw = spec.bands;
   if (typeof raw === 'number' && Number.isFinite(raw)) {
     if (raw <= 1) return 0;

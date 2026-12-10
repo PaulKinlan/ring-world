@@ -127,7 +127,7 @@ export function hasCuratedLivingExploreGenerator(id: string | null | undefined):
 export function resolveLivingExploreOptionBPairs(
   spec: (Pick<RingSpec, 'ends' | 'bands'> & { readonly generator?: string }) | null | undefined,
 ): number {
-  if (spec?.ends !== 'caps') return 0;
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec) || spec.ends !== 'caps') return 0;
   if (typeof spec.bands === 'number' && Number.isFinite(spec.bands)) {
     const rawBands = Math.floor(spec.bands);
     if (rawBands < 2) return 0;
@@ -142,14 +142,20 @@ export function resolveLivingExploreOptionBPairs(
 export function classifyLivingExploreHabitat(
   spec: (Pick<RingSpec, 'ends' | 'bands'> & { readonly generator?: string }) | null | undefined,
 ): LivingExploreHabitatSummary {
-  const optionBPairs = resolveLivingExploreOptionBPairs(spec);
+  const safeSpec = spec && typeof spec === 'object' && !Array.isArray(spec) ? spec : undefined;
+  const optionBPairs = resolveLivingExploreOptionBPairs(safeSpec);
   const isOptionB = optionBPairs > 0;
-  const rawGen = typeof spec?.generator === 'string' ? spec.generator.trim() : '';
+  const rawGen = typeof safeSpec?.generator === 'string' ? safeSpec.generator.trim() : '';
   const generatorId =
     rawGen ||
-    (spec?.ends === 'caps' ? (isOptionB ? 'oneill-banded-v1' : 'oneill-habitat-v1') : 'ring-v1');
-  const curated = Object.hasOwn(LIVING_EXPLORE_GENERATOR_PROFILES, generatorId)
-    ? (LIVING_EXPLORE_GENERATOR_PROFILES[generatorId] as Omit<
+    (safeSpec?.ends === 'caps'
+      ? isOptionB
+        ? 'oneill-banded-v1'
+        : 'oneill-habitat-v1'
+      : 'ring-v1');
+  const lookupKey = generatorId.toLowerCase();
+  const curated = Object.hasOwn(LIVING_EXPLORE_GENERATOR_PROFILES, lookupKey)
+    ? (LIVING_EXPLORE_GENERATOR_PROFILES[lookupKey] as Omit<
         LivingExploreGeneratorProfile,
         'generatorId'
       >)
@@ -159,11 +165,11 @@ export function classifyLivingExploreHabitat(
     curated?.recommendedTheme ?? (isOptionB ? 'oneill-solar-optics' : 'all-living');
   const geometryTag = isOptionB
     ? `${optionBPairs}L+${optionBPairs}W`
-    : spec?.ends === 'caps'
+    : safeSpec?.ends === 'caps'
       ? 'Full-Hull'
       : 'Open Ring';
   return {
-    generatorId,
+    generatorId: curated ? lookupKey : generatorId,
     biomeLabel,
     isOptionB,
     optionBPairs,

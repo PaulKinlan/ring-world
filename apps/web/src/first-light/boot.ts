@@ -69,7 +69,7 @@ export const FIRST_LIGHT_CSS = [
   '  position: fixed; top: 64px; left: 50%; transform: translateX(-50%); z-index: 23;',
   '  box-sizing: border-box;',
   '  display: inline-flex; align-items: center; gap: 10px;',
-  '  max-width: min(560px, calc(100vw - 32px)); padding: 7px 12px 7px 14px;',
+  '  max-width: min(560px, calc(100dvw - 32px)); padding: 7px 12px 7px 14px;',
   '  border-radius: 999px; border: 1px solid rgba(148,163,184,0.34);',
   '  background: rgba(11,15,24,0.86); background-color: rgba(11,15,24,0.86); color: #f1f5f9;',
   '  backdrop-filter: blur(8px); font: 500 12.5px/1.35 system-ui, -apple-system, sans-serif;',
@@ -93,7 +93,7 @@ export const FIRST_LIGHT_CSS = [
   '.aw-fl-dismiss:hover { background: rgba(148,163,184,0.2); color: #ffffff; }',
   '.aw-fl-dismiss:focus-visible { outline: 2px solid #38bdf8; outline-offset: 2px; }',
   '@media (max-width: 640px) {',
-  '  .aw-first-light { top: max(64px, calc(env(safe-area-inset-top, 0px) + 52px)); max-width: calc(100vw - 24px); padding: 4px 8px 4px 12px; font-size: 12px; }',
+  '  .aw-first-light { top: max(64px, calc(env(safe-area-inset-top, 0px) + 52px)); max-width: calc(100dvw - 24px); padding: 4px 8px 4px 12px; font-size: 12px; }',
   '  body:has(.aw-oneill-pill:not([hidden])) .aw-first-light { top: max(144px, calc(env(safe-area-inset-top, 0px) + 132px)); }',
   '  .aw-fl-dismiss { min-width: 36px; min-height: 36px; }',
   '}',
@@ -144,20 +144,33 @@ export function attachFirstLight(
   app: App,
   opts: AttachFirstLightOptions = {},
 ): FirstLightController {
-  const doc = opts.doc ?? (typeof document !== 'undefined' ? document : undefined);
-  const win = opts.win ?? (typeof window !== 'undefined' ? window : undefined);
-  const leadS = opts.spectacleLeadS ?? FIRST_LIGHT_SPECTACLE_LEAD_S;
-  const completeHideMs = opts.completeHideMs ?? COMPLETE_AUTO_HIDE_MS;
-  const nowMs = opts.nowMs ?? (() => performance.now());
+  const safeOpts: AttachFirstLightOptions =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
+  const doc = safeOpts.doc ?? (typeof document !== 'undefined' ? document : undefined);
+  const win = safeOpts.win ?? (typeof window !== 'undefined' ? window : undefined);
+  const leadS =
+    typeof safeOpts.spectacleLeadS === 'number' &&
+    Number.isFinite(safeOpts.spectacleLeadS) &&
+    safeOpts.spectacleLeadS >= 0
+      ? safeOpts.spectacleLeadS
+      : FIRST_LIGHT_SPECTACLE_LEAD_S;
+  const completeHideMs =
+    typeof safeOpts.completeHideMs === 'number' &&
+    Number.isFinite(safeOpts.completeHideMs) &&
+    safeOpts.completeHideMs >= 0
+      ? Math.min(60_000, safeOpts.completeHideMs)
+      : COMPLETE_AUTO_HIDE_MS;
+  const nowMs = typeof safeOpts.nowMs === 'function' ? safeOpts.nowMs : () => performance.now();
   const getCtx =
-    opts.getRingContext ??
-    ((spec: RingSpec): RingContext | null => {
-      try {
-        return sharedMainRingContext(spec);
-      } catch {
-        return null;
-      }
-    });
+    typeof safeOpts.getRingContext === 'function'
+      ? safeOpts.getRingContext
+      : (spec: RingSpec): RingContext | null => {
+          try {
+            return sharedMainRingContext(spec);
+          } catch {
+            return null;
+          }
+        };
 
   let stopped = false;
   let activeSpec: RingSpec | undefined = app.spec;
@@ -218,6 +231,7 @@ export function attachFirstLight(
       state = dismissFirstLight(state);
       emitState();
     }, completeHideMs);
+    (hideTimer as unknown as { unref?: () => void }).unref?.();
   }
 
   function recordTransition(

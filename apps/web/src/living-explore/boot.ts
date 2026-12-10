@@ -49,7 +49,7 @@ export const EXPLORE_MODES_CSS = `
   align-items: flex-end;
   gap: 6px;
   box-sizing: border-box;
-  max-width: calc(100vw - 24px);
+  max-width: calc(100dvw - 24px);
   font: 500 12px/1.35 system-ui, -apple-system, sans-serif;
   color: #edf6ff;
   pointer-events: auto;
@@ -99,9 +99,9 @@ export const EXPLORE_MODES_CSS = `
 }
 .${WRAP_CLASS}__drawer {
   box-sizing: border-box;
-  width: min(312px, calc(100vw - 24px));
-  max-width: calc(100vw - 24px);
-  max-height: min(72vh, calc(100vh - 160px));
+  width: min(312px, calc(100dvw - 24px));
+  max-width: calc(100dvw - 24px);
+  max-height: min(72dvh, calc(100dvh - 160px));
   overflow-y: auto;
   overscroll-behavior: contain;
   padding: 10px;
@@ -119,22 +119,22 @@ export const EXPLORE_MODES_CSS = `
     top: 64px;
     right: 12px;
     left: 12px;
-    max-width: calc(100vw - 24px);
+    max-width: calc(100dvw - 24px);
   }
   .${WRAP_CLASS}__drawer {
     width: 100%;
-    max-width: calc(100vw - 24px);
-    max-height: calc(100vh - 180px);
+    max-width: calc(100dvw - 24px);
+    max-height: calc(100dvh - 180px);
   }
 }
 body:has(.aw-toast.aw-show) .${WRAP_CLASS}__drawer {
-  max-height: min(64vh, calc(100vh - 220px));
+  max-height: min(64dvh, calc(100dvh - 220px));
 }
 body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden])) .${WRAP_CLASS}__drawer {
-  max-height: min(62vh, calc(100vh - 240px));
+  max-height: min(62dvh, calc(100dvh - 240px));
 }
 body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show) .${WRAP_CLASS}__drawer {
-  max-height: min(56vh, calc(100vh - 280px));
+  max-height: min(56dvh, calc(100dvh - 280px));
 }
 .${WRAP_CLASS}__drawer[hidden] {
   display: none;
@@ -1009,7 +1009,8 @@ export function attachLivingExploreDrawer(
   plan: LivingExplorePlan,
   opts: AttachLivingExploreOptions = {},
 ): LivingExploreController {
-  const safeOpts = opts && typeof opts === 'object' ? opts : {};
+  const safeOpts: AttachLivingExploreOptions =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
   const doc = safeOpts.doc ?? (typeof document !== 'undefined' ? document : undefined);
   const win = safeOpts.win ?? (typeof window !== 'undefined' ? window : undefined);
   const registeredFlags = safeOpts.registeredFlags ?? discoverSiblingFlags();
@@ -1113,12 +1114,28 @@ export function attachLivingExploreDrawer(
           }
         : undefined,
     );
-    const origin =
-      typeof win?.location?.origin === 'string' &&
-      win.location.origin.length > 0 &&
-      win.location.origin !== 'null'
-        ? win.location.origin
-        : 'https://arcward.app';
+    const parseSafeOrigin = (raw: unknown): string => {
+      if (typeof raw !== 'string') return 'https://arcward.app';
+      const trimmed = raw.trim();
+      for (let i = 0; i < trimmed.length; i++) {
+        const code = trimmed.charCodeAt(i);
+        if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) return 'https://arcward.app';
+      }
+      try {
+        const parsed = new URL(trimmed);
+        if (
+          (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+          parsed.origin &&
+          parsed.origin !== 'null'
+        ) {
+          return parsed.origin;
+        }
+      } catch {
+        // Fall back to canonical https://arcward.app origin.
+      }
+      return 'https://arcward.app';
+    };
+    const origin = parseSafeOrigin(win?.location?.origin);
     const fullUrl =
       rel.startsWith('http://') || rel.startsWith('https://') ? rel : `${origin}${rel}`;
 

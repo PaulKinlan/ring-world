@@ -125,6 +125,8 @@ const LANDMARK_PRIORITY: Readonly<Record<FeatureKind, number>> = {
 function isFinitePos(pos: RingPos | null | undefined): pos is RingPos {
   return (
     pos != null &&
+    typeof pos === 'object' &&
+    !Array.isArray(pos) &&
     Number.isFinite(pos.ts0) &&
     Number.isFinite(pos.s) &&
     Number.isFinite(pos.u) &&
@@ -140,7 +142,7 @@ function isFinitePos(pos: RingPos | null | undefined): pos is RingPos {
 export function resolveFirstLightOptionBPairs(
   spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
 ): number {
-  if (spec?.ends !== 'caps') return 0;
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec) || spec.ends !== 'caps') return 0;
   const raw = spec.bands;
   if (typeof raw === 'number' && Number.isFinite(raw)) {
     if (raw < 2) return 0;
@@ -151,12 +153,45 @@ export function resolveFirstLightOptionBPairs(
   return gen === 'oneill-banded-v1' ? 3 : 0;
 }
 
+function mulModFinite(a: number, b: number, m: number): number {
+  if (!Number.isFinite(a) || !Number.isFinite(b) || !Number.isFinite(m) || m <= 0) return 0;
+  let x = a % m;
+  const y = b % m;
+  const direct = x * y;
+  if (Number.isFinite(direct)) {
+    const r = direct % m;
+    return r === 0 ? 0 : r;
+  }
+  const sign = x < 0 ? -1 : 1;
+  x = Math.abs(x);
+  let intPart = Math.floor(x);
+  const fracPart = x - intPart;
+  let acc = (fracPart * y) % m;
+  let add = y;
+  while (intPart > 0) {
+    if (intPart % 2 === 1) {
+      acc = (acc + add) % m;
+    }
+    add = (add + add) % m;
+    intPart = Math.floor(intPart / 2);
+  }
+  return acc === 0 ? 0 : sign * acc;
+}
+
 /** Overflow-safe multi-tile wrap of `pos` into `[0, circumferenceM)`. */
 export function wrapFirstLightAbsS(
-  pos: Pick<RingPos, 'ts0' | 's'>,
+  pos: Pick<RingPos, 'ts0' | 's'> | null | undefined,
   circumferenceM: number,
 ): number {
-  if (!Number.isFinite(circumferenceM) || circumferenceM <= 0) return 0;
+  if (
+    !pos ||
+    typeof pos !== 'object' ||
+    Array.isArray(pos) ||
+    !Number.isFinite(circumferenceM) ||
+    circumferenceM <= 0
+  ) {
+    return 0;
+  }
   const ts0 = Number.isFinite(pos.ts0) ? pos.ts0 : 0;
   const s = Number.isFinite(pos.s) ? pos.s : 0;
   const raw = ts0 * TILE_BASE_M + s;
@@ -164,12 +199,11 @@ export function wrapFirstLightAbsS(
     const w = floorMod(raw, circumferenceM);
     return w === 0 ? 0 : w;
   }
-  const tilesAround = circumferenceM / TILE_BASE_M;
-  if (!Number.isFinite(tilesAround) || tilesAround <= 0) return 0;
-  const wrappedTs0 = floorMod(ts0, tilesAround);
-  const wrappedS = floorMod(s, circumferenceM);
-  const w = floorMod(wrappedTs0 * TILE_BASE_M + wrappedS, circumferenceM);
-  return w === 0 ? 0 : w;
+  const tileMod = floorMod(TILE_BASE_M, circumferenceM);
+  const tsPart = mulModFinite(ts0 % circumferenceM, tileMod, circumferenceM);
+  const sPart = s % circumferenceM;
+  const w = floorMod(tsPart + sPart, circumferenceM);
+  return !Number.isFinite(w) || w === 0 ? 0 : w;
 }
 
 /** True when `pos` lies inside an O'Neill Option B glass window strip or seam margin. */
@@ -183,6 +217,8 @@ export function isFirstLightPosInOptionBWindow(
     pairs <= 0 ||
     !spec ||
     !pos ||
+    typeof pos !== 'object' ||
+    Array.isArray(pos) ||
     !Number.isFinite(spec.circumferenceM) ||
     spec.circumferenceM <= 0
   ) {

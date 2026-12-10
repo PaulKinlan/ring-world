@@ -38,7 +38,7 @@ export const HABITAT_TELEMETRY_CSS = `
   transform: translateX(-50%);
   z-index: 14;
   box-sizing: border-box;
-  max-width: calc(100vw - 16px);
+  max-width: calc(100dvw - 16px);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -101,8 +101,8 @@ body:has(.aw-ui.aw-clean) .aw-ht-root {
 }
 .aw-ht-strip {
   box-sizing: border-box;
-  width: min(392px, calc(100vw - 28px));
-  max-width: calc(100vw - 16px);
+  width: min(392px, calc(100dvw - 28px));
+  max-width: calc(100dvw - 16px);
   border-radius: 12px;
   border: 1px solid rgba(148, 163, 184, 0.42);
   background: rgba(12, 18, 26, 0.94);
@@ -281,10 +281,10 @@ body:has(.aw-ui.aw-clean) .aw-ht-root {
 }
 @media (max-width: 600px) {
   .aw-ht-root {
-    max-width: calc(100vw - 16px);
+    max-width: calc(100dvw - 16px);
   }
   .aw-ht-pill {
-    max-width: calc(100vw - 16px);
+    max-width: calc(100dvw - 16px);
     white-space: normal;
     text-align: center;
     line-height: 1.25;
@@ -292,8 +292,8 @@ body:has(.aw-ui.aw-clean) .aw-ht-root {
     padding: 6px 10px;
   }
   .aw-ht-strip {
-    width: calc(100vw - 20px);
-    max-width: calc(100vw - 20px);
+    width: calc(100dvw - 20px);
+    max-width: calc(100dvw - 20px);
     max-height: calc(100dvh - 132px);
     overflow-y: auto;
     padding: 10px;
@@ -1072,10 +1072,19 @@ export function attachHabitatTelemetry(
     offRing = undefined;
   }
 
+  const isDocHidden = (): boolean => {
+    if (!doc) return false;
+    try {
+      return doc.hidden === true || doc.visibilityState === 'hidden';
+    } catch {
+      return false;
+    }
+  };
+
   sampleNow();
   if (sampleMs > 0) {
     timer = setInterval(() => {
-      if (!stopped) sampleNow();
+      if (!stopped && !isDocHidden()) sampleNow();
     }, sampleMs);
     (timer as { unref?: () => void }).unref?.();
   }

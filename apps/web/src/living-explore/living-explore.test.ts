@@ -990,6 +990,53 @@ describe('living-explore v7 (?flags=living-explore)', () => {
     expect(copiedUrls[0]).toContain('flags=living-explore');
     copyCtrl.stop();
 
+    // v10: case-insensitive curated generator lookup, array spec/opts guards, 100dvw/100dvh CSS, and safe origin validation.
+    const mixedCaseProfile = classifyLivingExploreHabitat({
+      ...app.spec,
+      generator: '  REDWOOD-CALDERAS-V1  ',
+    } as unknown as RingSpec);
+    expect(mixedCaseProfile.generatorId).toBe('redwood-calderas-v1');
+    expect(mixedCaseProfile.biomeLabel).toBe(
+      LIVING_EXPLORE_GENERATOR_PROFILES['redwood-calderas-v1']?.biomeLabel,
+    );
+    expect(resolveLivingExploreOptionBPairs([] as unknown as RingSpec)).toBe(0);
+    expect(classifyLivingExploreHabitat([] as unknown as RingSpec).generatorId).toBe('ring-v1');
+
+    expect(EXPLORE_MODES_CSS).toContain('calc(100dvw - 24px)');
+    expect(EXPLORE_MODES_CSS).toContain('calc(100dvh - 160px)');
+    expect(EXPLORE_MODES_CSS).not.toContain('100vw');
+    expect(EXPLORE_MODES_CSS).not.toContain('100vh');
+
+    const badOriginUrls: string[] = [];
+    const badOriginCtrl = attachLivingExploreDrawer(app, plan, {
+      doc: dom.doc as unknown as Document,
+      win: {
+        ...dom.win,
+        location: {
+          origin: 'javascript:alert(1)',
+          pathname: '/r/amber-hollow',
+          search: '?flags=living-explore',
+          hash: '',
+        },
+      } as unknown as Window,
+      registeredFlags: allFlags(),
+      copyText: async (text) => {
+        badOriginUrls.push(text);
+      },
+    });
+    expect(await badOriginCtrl.copyShareUrl()).toBe(true);
+    expect(badOriginUrls[0]).toMatch(/^https:\/\/arcward\.app\/r\/amber-hollow/);
+    badOriginCtrl.stop();
+
+    expect(() => {
+      const safeNullCtrl = attachLivingExploreDrawer(
+        app,
+        plan,
+        null as unknown as Parameters<typeof attachLivingExploreDrawer>[2],
+      );
+      safeNullCtrl.stop();
+    }).not.toThrow();
+
     ctrl.stop();
     expect(dom.isRemoved).toBe(true);
     expect(dom.winListeners.get('keydown')?.size).toBe(0);
