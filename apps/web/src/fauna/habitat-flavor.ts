@@ -145,6 +145,12 @@ const FAUNA_BIOME_FLAVORS: Readonly<Record<string, FaunaBiomeHabitatFlavor>> = {
     habitatNoun: 'evaporite pan margins',
     faunaNote: 'Sparse mirage-edge herds gather around seasonal brine-margin freshwater springs',
   },
+  'cloud-forest-v1': {
+    id: 'cloud-forest-v1',
+    label: 'Tepui Cloud Forest',
+    habitatNoun: 'mist-wreathed tepui canopies',
+    faunaNote: 'Canopy gliders thread sheer cloud-draped plateaus above mossy valley browsers',
+  },
   'river-gorges-v1': {
     id: 'river-gorges-v1',
     label: 'River Gorges',
@@ -340,48 +346,53 @@ dialog.aw-fguide-dialog {
   overscroll-behavior: contain;
 }
 @media (forced-colors: active) {
-  .aw-panel.aw-p-fauna-guide,
   dialog.aw-fguide-dialog,
-  .aw-fguide-card {
+  .aw-fguide-dossier {
     forced-color-adjust: auto;
     background: Canvas;
     color: CanvasText;
     border: 1px solid CanvasText;
   }
   .aw-fguide-title,
-  .aw-fguide-meta,
+  .aw-fguide-sub,
   .aw-fguide-status,
-  .aw-fguide-detail {
+  .aw-fguide-card-meta {
     color: CanvasText;
   }
-  .aw-fguide-open,
-  .aw-fguide-species-btn,
-  .aw-fguide-action-btn,
-  .aw-fguide-close-btn {
+  button.aw-fguide-open,
+  button.aw-fguide-close,
+  button.aw-fguide-action,
+  button.aw-fguide-card {
     forced-color-adjust: auto;
     background: ButtonFace;
     color: ButtonText;
     border: 1px solid ButtonText;
   }
-  .aw-fguide-species-btn[aria-pressed="true"],
-  .aw-fguide-action-btn[aria-pressed="true"] {
+  button.aw-fguide-open:hover:not(:disabled),
+  button.aw-fguide-close:hover:not(:disabled),
+  button.aw-fguide-action:hover:not(:disabled),
+  button.aw-fguide-card:hover:not(:disabled) {
+    border-color: Highlight;
+  }
+  button.aw-fguide-card[aria-pressed="true"],
+  button.aw-fguide-action[aria-pressed="true"] {
     background: Highlight;
     color: HighlightText;
     border-color: Highlight;
   }
-  .aw-fguide-open:disabled,
-  .aw-fguide-species-btn:disabled,
-  .aw-fguide-action-btn:disabled,
-  .aw-fguide-close-btn:disabled {
+  button.aw-fguide-open:disabled,
+  button.aw-fguide-close:disabled,
+  button.aw-fguide-action:disabled,
+  button.aw-fguide-card:disabled {
     background: ButtonFace;
     color: GrayText;
     border-color: GrayText;
     opacity: 1;
   }
-  .aw-fguide-open:focus-visible,
-  .aw-fguide-species-btn:focus-visible,
-  .aw-fguide-action-btn:focus-visible,
-  .aw-fguide-close-btn:focus-visible {
+  button.aw-fguide-open:focus-visible,
+  button.aw-fguide-close:focus-visible,
+  button.aw-fguide-action:focus-visible,
+  button.aw-fguide-card:focus-visible {
     outline: 2px solid Highlight;
     outline-offset: 2px;
   }

@@ -618,6 +618,7 @@ export function createFaunaGuideBridge(opts: FaunaGuideBridgeOptions): FaunaGuid
     const dlg = shouldCloseFaunaGuideOnEscape(e, doc, ownerDoc);
     if (!dlg) return;
     e.preventDefault();
+    e.stopPropagation?.();
     openDialog = false;
     pendingDialogState = false;
     try {

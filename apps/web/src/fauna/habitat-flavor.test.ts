@@ -50,16 +50,24 @@ class TrackedTarget extends EventTarget {
 }
 
 describe('apps/web/src/fauna/habitat-flavor (M3/M4 Fauna v3)', () => {
-  it('resolves curated fauna habitat flavor across all 24+ live generators, bioluminescent-fjords-v1, redwood-calderas-v1, and future slugs', () => {
+  it('resolves curated non-fallback fauna habitat flavor across all 24+ live generators, bioluminescent-fjords-v1, redwood-calderas-v1, and future slugs', () => {
     const live = listWorldGenerators();
     expect(live.length).toBeGreaterThanOrEqual(24);
+    const defaultNote = resolveFaunaBiomeFlavor(makeSpec({ generator: 'ring-v1' })).faunaNote;
     for (const g of live) {
       const flavor = resolveFaunaBiomeFlavor(makeSpec({ generator: g.id }));
       expect(flavor.label.length).toBeGreaterThan(2);
       expect(flavor.habitatNoun.length).toBeGreaterThan(4);
+      expect(flavor.habitatNoun.endsWith(' habitats')).toBe(false);
       expect(flavor.faunaNote.length).toBeGreaterThan(10);
+      if (g.id !== 'ring-v1') {
+        expect(flavor.faunaNote).not.toBe(defaultNote);
+      }
     }
 
+    expect(
+      resolveFaunaBiomeFlavor(makeSpec({ generator: 'cloud-forest-v1' })).habitatNoun,
+    ).toContain('tepui');
     expect(
       resolveFaunaBiomeFlavor(makeSpec({ generator: 'bioluminescent-fjords-v1' })).habitatNoun,
     ).toContain('fjord');
@@ -196,6 +204,7 @@ describe('apps/web/src/fauna/habitat-flavor (M3/M4 Fauna v3)', () => {
     expect(FAUNA_GUIDE_HYGIENE_CSS).toContain('body.aw-clean dialog.aw-fguide-dialog');
     expect(FAUNA_GUIDE_HYGIENE_CSS).toContain('overscroll-behavior: contain;');
     expect(FAUNA_GUIDE_HYGIENE_CSS).toContain('@media (forced-colors: active)');
+    expect(FAUNA_GUIDE_HYGIENE_CSS).toContain('button.aw-fguide-card');
     expect(FAUNA_GUIDE_HYGIENE_CSS).toContain('background: ButtonFace;');
     expect(FAUNA_GUIDE_HYGIENE_CSS).toContain('color: GrayText;');
   });
