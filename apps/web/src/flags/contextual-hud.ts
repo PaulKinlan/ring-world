@@ -10,6 +10,7 @@ export const CONTEXTUAL_HUD_FLAG = 'contextual-hud';
 const flag: FeatureFlag = {
   name: CONTEXTUAL_HUD_FLAG,
   task: 'contextual-hud',
+  defaultEnabled: true,
   turnsOn:
     'Contextual auto-show HUD declutter hiding dormant telemetry panels until relevant (Alt+Shift+K peek all)',
   apply(app) {

@@ -39,6 +39,7 @@ import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
 import impostorBakeWgsl from './impostor-bake.wgsl?raw';
 import * as localPassModule from './pass.ts';
 import {
+  TREE_CULL_SHADER_F16_WGSL,
   TREE_CULL_SHADER_WGSL,
   TREE_IMPOSTOR_SHADER_F16_WGSL,
   TREE_IMPOSTOR_SHADER_WGSL,
@@ -48,7 +49,11 @@ import {
   type TreePassOptions,
   flag as treesFlag,
 } from './pass.ts';
-import { TREE_SHADOW_CULL_SHADER_WGSL, TREE_SHADOW_DRAW_SHADER_WGSL } from './shadow-caster.ts';
+import {
+  TREE_SHADOW_CULL_SHADER_F16_WGSL,
+  TREE_SHADOW_CULL_SHADER_WGSL,
+  TREE_SHADOW_DRAW_SHADER_WGSL,
+} from './shadow-caster.ts';
 import { generateSyntheticTreeMesh } from './synthetic.ts';
 
 const W = 128;
@@ -242,6 +247,8 @@ describe('TreePass (WebGPU)', () => {
     await assertCompiles(gpu.device, 'trees-mesh', TREE_MESH_SHADER_WGSL);
     await assertCompiles(gpu.device, 'trees-impostor', TREE_IMPOSTOR_SHADER_WGSL);
     if (gpu.device.features.has('shader-f16')) {
+      await assertCompiles(gpu.device, 'trees-cull.f16', TREE_CULL_SHADER_F16_WGSL);
+      await assertCompiles(gpu.device, 'trees-shadow-cull.f16', TREE_SHADOW_CULL_SHADER_F16_WGSL);
       await assertCompiles(gpu.device, 'trees-mesh.f16', TREE_MESH_SHADER_F16_WGSL);
       await assertCompiles(gpu.device, 'trees-impostor.f16', TREE_IMPOSTOR_SHADER_F16_WGSL);
     }
@@ -393,6 +400,7 @@ describe('TreePass (WebGPU)', () => {
     pass.setReducedMotion(false);
     expect(pass.reducedMotion).toBe(false);
     expect(pass.usingF16).toBe(tier.f16);
+    expect(pass.cullUsingF16).toBe(tier.f16);
 
     // Plate shadow dimming strictly lowers total frame brightness.
     pass.setWindStrength(0);
@@ -1408,6 +1416,7 @@ fn main() {
     await pass.waitForPendingPipelines();
     expect(pass.pendingSpecializedPipelineCount).toBe(0);
     expect(pass.usingF16).toBe(tier.f16);
+    expect(pass.cullUsingF16).toBe(tier.f16);
     expect(pass.lastUsedF16).toBe(tier.f16);
 
     pass.preloadMesh(generateSyntheticTreeMesh(defaultedOptionB.seed, 0, 0));
