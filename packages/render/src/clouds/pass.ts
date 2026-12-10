@@ -26,6 +26,7 @@ import {
   QUALITY_TIERS,
   type Quality,
   type QualityLevel,
+  type QualityPreset,
   type RenderPassFactory,
   type RingSpec,
   renderTargetExtent,
@@ -45,7 +46,6 @@ import {
   resolveSharedColorPipeline,
   type SharedColorPass,
 } from '../frame/hifi-hooks.ts';
-import type { QualityPreset } from '../frame/quality-preset.ts';
 import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
 import type { UniformInputs } from '../frame/uniforms.ts';
 import { ShadowResources } from '../shadows/resources.ts';

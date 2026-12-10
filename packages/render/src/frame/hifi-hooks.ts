@@ -8,6 +8,7 @@ import {
   QUALITY_TIERS,
   type Quality,
   type QualityLevel,
+  type QualityPreset,
   type QualityTierSettings,
   type RenderPass,
   type RenderTargetName,
@@ -15,7 +16,6 @@ import {
   renderTargetExtent,
   type ViewState,
 } from '@arcward/core';
-import type { QualityPreset } from './quality-preset.ts';
 import { SCENE_DEPTH_FORMAT } from './targets.ts';
 import type { PostToneMapHook } from './tonemap.ts';
 import type { UniformInputs } from './uniforms.ts';

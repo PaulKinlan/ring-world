@@ -21,12 +21,15 @@ import {
   type InputState,
   PASS_ORDER,
   QUALITY_LEVEL_OF,
+  QUALITY_PRESET_SETTINGS,
   type Quality,
+  type QualityPreset,
   type RenderPass,
   type RingSpec,
   readInput,
   readView,
   renderPhaseMetric,
+  resolveQualityPreset,
   type ShaderDebugMode,
   type ShaderDebugProbe,
   SIM_TICK_MS,
@@ -63,11 +66,6 @@ import {
 import { HifiTargets } from './hifi-targets.ts';
 import { CanvasOutput, type Output, TextureOutput } from './output.ts';
 import { enabledPasses, type PassEntry } from './pass-filter.ts';
-import {
-  QUALITY_PRESET_SETTINGS,
-  type QualityPreset,
-  resolveQualityPreset,
-} from './quality-preset.ts';
 import { SceneTargets } from './targets.ts';
 import { type PostToneMapHook, ToneMap } from './tonemap.ts';
 import { FrameUniformWriter, type UniformInputs } from './uniforms.ts';

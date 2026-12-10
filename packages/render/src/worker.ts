@@ -7,9 +7,11 @@ import {
   FRAME_BUDGET_MS,
   INPUT_SNAPSHOT_BYTES,
   isMessage,
+  isQualityPreset,
   type MainToRender,
   PROTOCOL_VERSION,
   type Quality,
+  type QualityPreset,
   type RenderInit,
   type RenderPass,
   type RenderToMain,
@@ -26,12 +28,6 @@ import {
   FramePacingController,
   PACING_METRIC_EVENT,
 } from './frame/pacing.ts';
-import {
-  isQualityPreset,
-  type QualityPreset,
-  type RenderInitWithPreset,
-  type SetQualityWithPreset,
-} from './frame/quality-preset.ts';
 import { Renderer } from './frame/renderer.ts';
 import { skyLightFill } from './sky/light-compat.ts';
 
@@ -442,8 +438,7 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
           r.uniforms.artificialRepairs = m.repairedMask >>> 0;
           break;
         case 'setQuality': {
-          const sq = m as SetQualityWithPreset;
-          const nextPreset = isQualityPreset(sq.preset) ? sq.preset : undefined;
+          const nextPreset = isQualityPreset(m.preset) ? m.preset : undefined;
           if (nextPreset !== undefined) {
             r.setQuality(m.quality, nextPreset);
           } else {
@@ -546,8 +541,7 @@ export function startRenderWorker(scope: WorkerScope, hooks: RenderWorkerHooks =
       snapshotPort = m.snapshotPort ?? null;
       initObs({ thread: 'render', port: m.obs, dev: import.meta.env.DEV });
       obsReady = true;
-      const initMsg = m as RenderInitWithPreset;
-      const initPreset = isQualityPreset(initMsg.preset) ? initMsg.preset : undefined;
+      const initPreset = isQualityPreset(m.preset) ? m.preset : undefined;
       activeQuality = m.quality;
       activePreset = initPreset;
       pacing.setTierGpuBudgetMs(baseGpuBudgetForQuality(m.quality, initPreset));

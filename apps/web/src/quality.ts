@@ -2,17 +2,18 @@
 //
 // Keeps HTML/CSS UI crisp at native pixels while bounding the offscreen WebGPU
 // framebuffer size on high-DPR laptops and 3x mobile displays (design 34).
-import { QUALITY_LEVEL_OF, type Quality } from '@arcward/core';
 import {
   isQualityPreset,
+  QUALITY_LEVEL_OF,
   QUALITY_PRESET_BASE,
   QUALITY_PRESET_MAX_DPR,
+  type Quality,
   type QualityPreset,
   qualityPresetFromLegacy,
   stepDownQualityPreset,
-} from './quality-preset-contract.ts';
+} from '@arcward/core';
 
-export type { QualityPreset } from './quality-preset-contract.ts';
+export type { QualityPreset } from '@arcward/core';
 export {
   isQualityPreset,
   QUALITY_PRESET_BASE,
@@ -23,7 +24,7 @@ export {
   resolveQualityPreset,
   stepDownQualityPreset,
   stepUpQualityPreset,
-} from './quality-preset-contract.ts';
+} from '@arcward/core';
 
 /** localStorage key persisting an explicit or auto-downshifted 4-tier quality preset (#4603). */
 export const QUALITY_PRESET_STORAGE_KEY = 'arcward.quality-preset.v1';

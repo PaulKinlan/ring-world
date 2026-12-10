@@ -20,11 +20,14 @@ import {
   FRAME_BUDGET_MS,
   FRAME_UNIFORMS_WGSL,
   type FrameContext,
+  isQualityPreset,
   PASS_ORDER,
   QUALITY_LEVEL_OF,
+  QUALITY_PRESET_SETTINGS,
   QUALITY_TIERS,
   type Quality,
   type QualityLevel,
+  type QualityPreset,
   RENDER_TARGETS,
   type RenderPass,
   type RenderPassFactory,
@@ -32,11 +35,6 @@ import {
 } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { applySharedColorViewport } from '../frame/hifi-hooks.ts';
-import {
-  isQualityPreset,
-  QUALITY_PRESET_SETTINGS,
-  type QualityPreset,
-} from '../frame/quality-preset.ts';
 import { DynamicResolution, type DynResFloorInfo, type DynResStepInfo } from './dynres.ts';
 import { jitterNdc } from './jitter.ts';
 import { MOTION_UNWRITTEN } from './reproject.ts';

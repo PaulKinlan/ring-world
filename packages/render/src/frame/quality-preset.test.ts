@@ -1,16 +1,16 @@
-import { FRAME_BUDGET_MS } from '@arcward/core';
-import { describe, expect, it } from 'vitest';
-import { hifiAtmosSettingsForTier } from '../atmosphere-hifi/tiers.ts';
-import { ResolvePass } from '../resolve/pass.ts';
-import { baseGpuBudgetForQuality } from '../worker.ts';
-import { clampInternalScale, internalPixelBudget, resolveInternalSize } from './hifi-hooks.ts';
 import {
+  FRAME_BUDGET_MS,
   QUALITY_PRESET_SETTINGS,
   QUALITY_PRESETS,
   resolveQualityPreset,
   stepDownQualityPreset,
   stepUpQualityPreset,
-} from './quality-preset.ts';
+} from '@arcward/core';
+import { describe, expect, it } from 'vitest';
+import { hifiAtmosSettingsForTier } from '../atmosphere-hifi/tiers.ts';
+import { ResolvePass } from '../resolve/pass.ts';
+import { baseGpuBudgetForQuality } from '../worker.ts';
+import { clampInternalScale, internalPixelBudget, resolveInternalSize } from './hifi-hooks.ts';
 
 describe('4-tier QualityPreset render engine wiring (#4603)', () => {
   it('resolves pixel budgets, internal sizes, and atmosphere froxel slices cleanly across low/medium/high/ultra', () => {

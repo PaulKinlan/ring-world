@@ -13,6 +13,7 @@ import {
   OBS_ENDPOINT,
   parseFlags,
   type Quality,
+  type RenderInit,
   type RenderToMain,
   type RingClass,
   type RingPos,
@@ -54,7 +55,6 @@ import {
   saveQualityPreset,
   scaledCanvasSizeForPreset,
 } from './quality.ts';
-import type { RenderInitWithPreset, SetQualityWithPreset } from './quality-preset-contract.ts';
 import { type Throttle, throttle } from './url-sync.ts';
 import {
   addressFromView,
@@ -525,7 +525,7 @@ export function startApp(opts: AppOptions): App {
         saveQualityPreset(preset);
       }
       hub.setContext({ quality });
-      const msg: SetQualityWithPreset = { v: 1, type: 'setQuality', quality, preset };
+      const msg: MainToRender = { v: 1, type: 'setQuality', quality, preset };
       app.render?.send(msg);
       if (app.address.ring !== '') {
         safeReplaceState(hist, link(app.address));
@@ -832,7 +832,7 @@ export function startApp(opts: AppOptions): App {
       const offscreen = opts.canvas.transferControlToOffscreen();
       const renderObs = (obsPorts[0] as MessageChannel).port2;
       const genPorts = gens.map((g) => g.port1);
-      const initMsg: RenderInitWithPreset = {
+      const initMsg: RenderInit = {
         v: 1,
         type: 'init',
         canvas: offscreen,

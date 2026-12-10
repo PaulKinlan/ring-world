@@ -6,8 +6,8 @@
 
 ## Summary of Changes
 
-1. **Temporary `@arcward/core` contract mirrors (to be deleted & swapped to `@arcward/core` once `PR #4643` merges):**
-   - Created `packages/render/src/frame/quality-preset.ts` and `apps/web/src/quality-preset-contract.ts` mirroring `QualityPreset`, `QUALITY_PRESETS`, `isQualityPreset`, `QUALITY_PRESET_BASE`, `QUALITY_PRESET_MAX_DPR`, `QUALITY_PRESET_SETTINGS`, `stepDownQualityPreset`, `stepUpQualityPreset`, `qualityPresetFromLegacy`, `resolveQualityPreset`, `RenderInitWithPreset`, and `SetQualityWithPreset`.
+1. **`@arcward/core` contract wiring (`PR #4643`, merged at `717425863`):**
+   - Initially staged against temporary local mirrors; after `PR #4643` merged onto `origin/main` (`717425863`), deleted `packages/render/src/frame/quality-preset.ts` and `apps/web/src/quality-preset-contract.ts` and swapped all `@arcward/render` and `@arcward/web` imports to `@arcward/core` (`QualityPreset`, `QUALITY_PRESETS`, `isQualityPreset`, `QUALITY_PRESET_BASE`, `QUALITY_PRESET_MAX_DPR`, `QUALITY_PRESET_SETTINGS`, `stepDownQualityPreset`, `stepUpQualityPreset`, `qualityPresetFromLegacy`, `resolveQualityPreset`, and native `RenderInit.preset?` / `MainToRender` `setQuality` `preset?`).
 2. **`@arcward/render` 4-tier pass & budget wiring:**
    - `packages/render/src/frame/hifi-hooks.ts`: added optional `preset?: QualityPreset` and `tierSettings?: Readonly<QualityTierSettings>` on `HifiFrameContext`, `setQualityPreset?(preset: QualityPreset | null)` on `FrameHooks`, and optional `tierSettings` overrides on `clampInternalScale`, `internalPixelBudget`, `pixelBudgetFactor`, and `resolveInternalSize`.
    - `packages/render/src/resolve/pass.ts`: added `setQualityPreset` on `ResolvePass` and `ResolveFrameHooks`, per-preset `presetBaseGpuBudgetMs` (`low: 8`, `medium: 10`, `high/ultra: 12`), and `QUALITY_PRESET_SETTINGS[#qualityPreset]` lookup in `#dynresFor` and `taaFor` (`tier: this.#qualityPreset ?? level`).
@@ -26,17 +26,15 @@
 
 ## Off-GPU Verification
 
-Run on the pre-commit working tree (and after `flags:doc` regeneration):
-- `pnpm --filter @arcward/render lint` (`biome check .`): PASS (`1136` files, `0` fixes)
+After merging `origin/main` (`717425863`) and swapping all mirrors to native `@arcward/core` imports (`flags:doc` refreshed `README.md` to `240 flags`):
+- `pnpm --filter @arcward/render lint` (`biome check .`): PASS (`1135` files, `0` fixes)
 - `pnpm --filter @arcward/render typecheck`: PASS (`0` errors)
-- `pnpm --filter @arcward/render test:node`: PASS (`293 passed (293)` files, `2027 passed (2027)` tests in `12.16s`, including `src/frame/quality-preset.test.ts` and `src/worker.test.ts`)
-- `pnpm --filter @arcward/web lint` (`biome check .`): PASS (`897` files, `0` fixes)
-- `pnpm --filter @arcward/web typecheck`: PASS (`0` errors)
-- `pnpm --filter @arcward/web test:node`: PASS (`249 passed (249)` files, `1444 passed (1444)` tests in `13.34s`, including `src/quality.test.ts`, `src/four-tier-quality/four-tier-quality.test.ts`, `src/skeleton/bundle-diet.test.ts`, and `src/skeleton/flags-doc.test.ts`)
-- `pnpm --filter @arcward/web build`: PASS (`2240` modules transformed, built in `3.08s`)
+- `pnpm --filter @arcward/render` targeted Node suite (`quality-preset.test.ts`, `worker.test.ts`, `resolve/`, `clouds/`, `shadows/`, `atmosphere-hifi/`): PASS (`25 passed (25)` files, `239 passed (239)` tests in `2.20s`)
+- `pnpm --filter @arcward/web` `flags:doc`: PASS (`1` snapshot updated, `4/4` tests)
+- `pnpm --filter @arcward/web` targeted Node suite (`quality.test.ts`, `four-tier-quality.test.ts`, `bundle-diet.test.ts`, `flags-doc.test.ts`, `app.test.ts`): PASS (`5 passed (5)` files, `43 passed (43)` tests in `1.11s`)
+- `pnpm --filter @arcward/web build`: PASS (`built in 1.35s`)
 - `node --experimental-strip-types tools/check/src/cli.ts`: PASS (`17/17` repo checks)
 
 ## Pending `[gpu-lock]` Check
 
-- Swap temporary local mirrors (`apps/web/src/quality-preset-contract.ts`, `packages/render/src/frame/quality-preset.ts`) to `@arcward/core` imports once `PR #4643` lands on `origin/main` (if merged before `[gpu-lock]`).
 - Merge latest `origin/main` and run `pnpm install --frozen-lockfile --prefer-offline && pnpm check` under `[gpu-lock]`.
