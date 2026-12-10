@@ -28,7 +28,7 @@ export interface AttachOrbitalRelaysOptions {
 }
 
 function safeRingKey(spec: RingSpec | null | undefined): RingKey {
-  if (!spec || typeof spec !== 'object') return '';
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return '';
   try {
     return ringKey(spec);
   } catch {
@@ -36,22 +36,29 @@ function safeRingKey(spec: RingSpec | null | undefined): RingKey {
   }
 }
 
+function ownProp<T>(obj: Record<string, unknown>, key: string): T | undefined {
+  return Object.hasOwn(obj, key) ? (obj[key] as T) : undefined;
+}
+
 export function attachOrbitalRelays(
   app: App,
   opts: AttachOrbitalRelaysOptions = {},
 ): OrbitalRelaysController {
+  const safeOpts: AttachOrbitalRelaysOptions =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
   const win =
-    opts.win ??
+    safeOpts.win ??
     (typeof globalThis.window !== 'undefined'
       ? (globalThis.window as Pick<Window, 'matchMedia'>)
       : undefined);
   const doc =
-    opts.doc ??
+    safeOpts.doc ??
     (typeof globalThis.document !== 'undefined'
       ? (globalThis.document as Pick<Document, 'addEventListener' | 'removeEventListener'>)
       : undefined);
   const sender: OrbitalRelaysSender | null =
-    opts.renderSender ?? (opts.renderPort ? createOrbitalRelaysSender(opts.renderPort) : null);
+    safeOpts.renderSender ??
+    (safeOpts.renderPort ? createOrbitalRelaysSender(safeOpts.renderPort) : null);
 
   let stopped = false;
   let activeKey = safeRingKey(app?.spec);
@@ -62,8 +69,12 @@ export function attachOrbitalRelays(
   let mql: MediaQueryList | null = null;
   const onMqlChange = (ev: MediaQueryListEvent): void => {
     if (stopped) return;
-    reducedMotion = Boolean(ev.matches);
-    sender?.setReducedMotion(reducedMotion);
+    reducedMotion = Boolean(ev?.matches);
+    try {
+      sender?.setReducedMotion(reducedMotion);
+    } catch {
+      // Isolate sender failures.
+    }
   };
 
   if (typeof win?.matchMedia === 'function') {
@@ -83,22 +94,27 @@ export function attachOrbitalRelays(
     }
     if (!activeKey) return;
     const effectiveIntensity = relaysConfig.intensity ?? spaceIntensityBoost;
-    sender.send(activeKey, {
-      ...relaysConfig,
-      ...(effectiveIntensity !== undefined ? { intensity: effectiveIntensity } : {}),
-      reducedMotion,
-    });
+    try {
+      sender.send(activeKey, {
+        ...relaysConfig,
+        ...(effectiveIntensity !== undefined ? { intensity: effectiveIntensity } : {}),
+        reducedMotion,
+      });
+    } catch {
+      // Isolate sender failures.
+    }
   };
 
   const onSystemSpaceRender = (ev: Event): void => {
     if (stopped) return;
     const detail = (ev as CustomEvent<{ active?: boolean; blendAlpha?: number }>)?.detail;
-    if (!detail || typeof detail !== 'object') return;
+    if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
+    const rec = detail as Record<string, unknown>;
+    const active = ownProp<unknown>(rec, 'active');
+    const blendAlpha = ownProp<unknown>(rec, 'blendAlpha');
     const blend =
-      detail.active === true &&
-      typeof detail.blendAlpha === 'number' &&
-      Number.isFinite(detail.blendAlpha)
-        ? Math.max(0, Math.min(1, detail.blendAlpha))
+      active === true && typeof blendAlpha === 'number' && Number.isFinite(blendAlpha)
+        ? Math.max(0, Math.min(1, blendAlpha))
         : 0;
     const nextBoost = blend > 0.01 ? 0.68 + 0.32 * blend : undefined;
     if (nextBoost !== spaceIntensityBoost) {
@@ -111,29 +127,52 @@ export function attachOrbitalRelays(
     if (stopped) return;
     const detail = (ev as CustomEvent<Partial<OrbitalRelaysConfigInput>>)?.detail;
     if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
-    relaysConfig = sanitizeOrbitalRelaysConfig({ ...relaysConfig, ...detail });
-    if (typeof detail.reducedMotion === 'boolean') {
-      reducedMotion = detail.reducedMotion;
+    const rec = detail as Record<string, unknown>;
+    const cleanPatch = sanitizeOrbitalRelaysConfig(rec);
+    relaysConfig = {
+      ...relaysConfig,
+      ...(Object.hasOwn(rec, 'enabled') ? { enabled: cleanPatch.enabled } : {}),
+      ...(cleanPatch.intensity !== undefined ? { intensity: cleanPatch.intensity } : {}),
+      ...(cleanPatch.laneAzimuthRad !== undefined
+        ? { laneAzimuthRad: cleanPatch.laneAzimuthRad }
+        : {}),
+      ...(cleanPatch.timeS !== undefined ? { timeS: cleanPatch.timeS } : {}),
+    };
+    if (typeof cleanPatch.reducedMotion === 'boolean') {
+      reducedMotion = cleanPatch.reducedMotion;
     }
     pushState();
   };
 
-  doc?.addEventListener(SYSTEM_SPACE_RENDER_EVENT_NAME, onSystemSpaceRender, { passive: true });
-  doc?.addEventListener(ORBITAL_RELAYS_STATE_EVENT, onRelaysStateEvent, { passive: true });
+  try {
+    doc?.addEventListener(SYSTEM_SPACE_RENDER_EVENT_NAME, onSystemSpaceRender, { passive: true });
+    doc?.addEventListener(ORBITAL_RELAYS_STATE_EVENT, onRelaysStateEvent, { passive: true });
+  } catch {
+    // Isolate non-standard document mocks.
+  }
 
-  const unsubRing = app?.onRingChange?.((next) => {
-    if (stopped) return;
-    activeKey = safeRingKey(next.spec);
-    spaceIntensityBoost = undefined;
-    pushState();
-  });
-
-  if (!activeKey && app?.started) {
-    void app.started.then((ok) => {
-      if (stopped || !ok || !app.spec) return;
-      activeKey = safeRingKey(app.spec);
+  let unsubRing: (() => void) | undefined;
+  try {
+    unsubRing = app?.onRingChange?.((next) => {
+      if (stopped || !next) return;
+      activeKey = safeRingKey(next.spec);
+      spaceIntensityBoost = undefined;
       pushState();
     });
+  } catch {
+    unsubRing = undefined;
+  }
+
+  if (!activeKey && app?.started) {
+    void Promise.resolve(app.started)
+      .then((ok) => {
+        if (stopped || !ok || !app.spec) return;
+        activeKey = safeRingKey(app.spec);
+        pushState();
+      })
+      .catch(() => {
+        // Isolate startup rejection.
+      });
   }
 
   pushState();
@@ -141,22 +180,41 @@ export function attachOrbitalRelays(
   return {
     refreshNow: pushState,
     setRelaysState(patch) {
-      if (stopped || !patch || typeof patch !== 'object') return;
-      relaysConfig = sanitizeOrbitalRelaysConfig({ ...relaysConfig, ...patch });
-      if (typeof patch.reducedMotion === 'boolean') {
-        reducedMotion = patch.reducedMotion;
+      if (stopped || !patch || typeof patch !== 'object' || Array.isArray(patch)) return;
+      const rec = patch as Record<string, unknown>;
+      const cleanPatch = sanitizeOrbitalRelaysConfig(rec);
+      relaysConfig = {
+        ...relaysConfig,
+        ...(Object.hasOwn(rec, 'enabled') ? { enabled: cleanPatch.enabled } : {}),
+        ...(cleanPatch.intensity !== undefined ? { intensity: cleanPatch.intensity } : {}),
+        ...(cleanPatch.laneAzimuthRad !== undefined
+          ? { laneAzimuthRad: cleanPatch.laneAzimuthRad }
+          : {}),
+        ...(cleanPatch.timeS !== undefined ? { timeS: cleanPatch.timeS } : {}),
+      };
+      if (typeof cleanPatch.reducedMotion === 'boolean') {
+        reducedMotion = cleanPatch.reducedMotion;
       }
       pushState();
     },
     stop() {
       if (stopped) return;
       stopped = true;
-      unsubRing?.();
-      mql?.removeEventListener?.('change', onMqlChange);
-      doc?.removeEventListener(SYSTEM_SPACE_RENDER_EVENT_NAME, onSystemSpaceRender);
-      doc?.removeEventListener(ORBITAL_RELAYS_STATE_EVENT, onRelaysStateEvent);
-      sender?.clear(activeKey || undefined);
-      sender?.close();
+      for (const cleanup of [
+        () => unsubRing?.(),
+        () => mql?.removeEventListener?.('change', onMqlChange),
+        () => doc?.removeEventListener(SYSTEM_SPACE_RENDER_EVENT_NAME, onSystemSpaceRender),
+        () => doc?.removeEventListener(ORBITAL_RELAYS_STATE_EVENT, onRelaysStateEvent),
+        () => sender?.clear(activeKey || undefined),
+        () => sender?.close(),
+      ]) {
+        try {
+          cleanup();
+        } catch {
+          // Isolate teardown failures.
+        }
+      }
+      unsubRing = undefined;
     },
   };
 }
