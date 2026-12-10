@@ -460,4 +460,98 @@ describe('Phase-3 authoritative shared digging & building edits (D1 migration + 
     expect(nanLimiter.limitFor('agent')).toBeGreaterThan(0);
     expect(nanLimiter.allow('guest:nan-clock', 'human', Number.NaN)).toBe(true);
   });
+
+  it('compacts only every +threshold uncompacted delta ops and guards monotonic snapshot up_to_seq (#4762)', async () => {
+    const { db, close } = createSqliteD1();
+    try {
+      const pos = { ts0: 6, s: 12, u: 180, h: 12 };
+      const submitDig = (i: number) =>
+        submitSharedEditOp(
+          db,
+          'amber-hollow',
+          {
+            kind: 'dig',
+            action: 'carve',
+            entityId: `delta-dig-${i}`,
+            clientOpId: `op-delta-${i}`,
+            authorId: 'guest:delta',
+            authorKind: 'human',
+            simTimeS: i,
+            payload: { pos, radiusM: 1.0, strength: 0.5 },
+          },
+          { circumferenceM: SMALL_CIRC_M, compactionThreshold: 2 },
+        );
+
+      const r1 = await submitDig(1);
+      const r2 = await submitDig(2);
+      const r3 = await submitDig(3);
+      expect(r1.ok && !r1.needsCompaction).toBe(true);
+      expect(r2.ok && !r2.needsCompaction).toBe(true);
+      expect(r3.ok && r3.needsCompaction).toBe(true);
+      if (!r3.ok) return;
+
+      const chunk = r3.op.chunk;
+      const snap3 = await compactChunkSnapshot(db, 'amber-hollow', chunk, { now: () => 1000 });
+      expect(snap3?.upToSeq).toBe(r3.seq);
+      expect(snap3?.opCount).toBe(3);
+
+      // Ops 4 & 5 stay below delta threshold (1, 2 <= 2) so needsCompaction stays false despite chunkOpCount > 2!
+      const r4 = await submitDig(4);
+      const r5 = await submitDig(5);
+      expect(r4.ok && r4.chunkOpCount === 4 && !r4.needsCompaction).toBe(true);
+      expect(r5.ok && r5.chunkOpCount === 5 && !r5.needsCompaction).toBe(true);
+
+      // Op 6 crosses +2 delta threshold (3 uncompacted ops since upToSeq=3) -> needsCompaction = true
+      const r6 = await submitDig(6);
+      expect(r6.ok && r6.chunkOpCount === 6 && r6.needsCompaction).toBe(true);
+      if (!r6.ok) return;
+
+      const snap6 = await compactChunkSnapshot(db, 'amber-hollow', chunk, { now: () => 2000 });
+      expect(snap6?.upToSeq).toBe(r6.seq);
+      expect(snap6?.opCount).toBe(6);
+
+      // Op 7 resets back to delta=1 <= 2 -> needsCompaction = false
+      const r7 = await submitDig(7);
+      expect(r7.ok && !r7.needsCompaction).toBe(true);
+
+      // Simulate a stale compaction attempt trying to regress up_to_seq backward (e.g. concurrent race):
+      // inserting/updating with lower up_to_seq must be rejected by WHERE excluded.up_to_seq >= up_to_seq.
+      await db
+        .prepare(
+          `INSERT INTO shared_chunk_snapshots (
+             ring_key, chunk_x, chunk_y, chunk_z, up_to_seq, op_count,
+             snapshot_hash, r2_key, payload_json, updated_at
+           ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, '{}', ?8)
+           ON CONFLICT (ring_key, chunk_x, chunk_y, chunk_z) DO UPDATE SET
+             up_to_seq = excluded.up_to_seq,
+             op_count = excluded.op_count,
+             snapshot_hash = excluded.snapshot_hash
+           WHERE excluded.up_to_seq >= shared_chunk_snapshots.up_to_seq`,
+        )
+        .bind('amber-hollow', chunk.chunkX, chunk.chunkY, chunk.chunkZ, 2, 2, 'stale000', 500)
+        .run();
+
+      const afterStale = await queryChunkEdits(db, 'amber-hollow', chunk);
+      expect(afterStale.snapshot?.upToSeq).toBe(r6.seq);
+      expect(afterStale.snapshot?.snapshotHash).toBe(snap6?.snapshotHash);
+      expect(afterStale.ops.map((o) => o.entityId)).toEqual(['delta-dig-7']);
+
+      // Verify compactChunkSnapshot() itself preserves a higher concurrent up_to_seq and returns the winning row
+      await db
+        .prepare(
+          `UPDATE shared_chunk_snapshots
+              SET up_to_seq = 9999, op_count = 9999, snapshot_hash = 'winner99'
+            WHERE ring_key = ?1 AND chunk_x = ?2 AND chunk_y = ?3 AND chunk_z = ?4`,
+        )
+        .bind('amber-hollow', chunk.chunkX, chunk.chunkY, chunk.chunkZ)
+        .run();
+      const staleCompact = await compactChunkSnapshot(db, 'amber-hollow', chunk, {
+        now: () => 3000,
+      });
+      expect(staleCompact?.upToSeq).toBe(9999);
+      expect(staleCompact?.snapshotHash).toBe('winner99');
+    } finally {
+      close();
+    }
+  });
 });

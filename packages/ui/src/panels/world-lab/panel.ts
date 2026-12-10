@@ -47,7 +47,12 @@ export const WORLD_LAB_CSS = `
 html.aw-clean .aw-panel.aw-p-world-lab,
 body.aw-clean .aw-panel.aw-p-world-lab,
 body:has(.aw-ui.aw-clean) .aw-panel.aw-p-world-lab,
-.aw-ui.aw-clean .aw-panel.aw-p-world-lab {
+.aw-ui.aw-clean .aw-panel.aw-p-world-lab,
+.aw-clean dialog.aw-worldlab-dialog,
+html.aw-clean dialog.aw-worldlab-dialog,
+body.aw-clean dialog.aw-worldlab-dialog,
+body:has(.aw-ui.aw-clean) dialog.aw-worldlab-dialog,
+.aw-ui.aw-clean dialog.aw-worldlab-dialog {
   display: none;
 }
 .aw-ui button.aw-worldlab-open,
@@ -74,7 +79,7 @@ button.aw-worldlab-open:hover:not(:disabled) {
 dialog.aw-worldlab-dialog {
   box-sizing: border-box;
   width: min(38rem, calc(100dvw - 2rem));
-  max-height: calc(100dvh - 2.5rem);
+  max-height: calc(100dvh - 36px);
   margin: auto;
   padding: 1rem 1.15rem;
   border-radius: 0.85em;
@@ -86,25 +91,8 @@ dialog.aw-worldlab-dialog {
   overscroll-behavior: contain;
   font-size: calc(0.86rem * clamp(0.75, var(--aw-scale, 1), 2));
 }
-/* #3053 / #3088 HUD-yield clearance so open dialog respects active top pills & bottom captions/toast. */
-:where(body:has(.aw-oneill-pill:not([hidden])), body:has(.aw-first-light:not([hidden]))) dialog.aw-worldlab-dialog {
-  max-height: calc(100dvh - 140px);
-}
-:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden]))) dialog.aw-worldlab-dialog {
-  max-height: calc(100dvh - 184px);
-}
-:where(body:has(.aw-toast.aw-show), body:has(.aw-p-audio-captions:not([hidden]):not(:empty))) dialog.aw-worldlab-dialog {
-  max-height: calc(100dvh - 180px);
-}
-:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) dialog.aw-worldlab-dialog {
-  max-height: calc(100dvh - 240px);
-}
-:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden]))) dialog.aw-worldlab-dialog {
-  max-height: calc(100dvh - 280px);
-}
-:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) dialog.aw-worldlab-dialog {
-  max-height: calc(100dvh - 328px);
-}
+/* dialog.aw-worldlab-dialog opens via showModal() in the top layer with max-height: calc(100dvh - 36px),
+   so it must not shrink by 140-328px for underlying canvas-layer toasts, captions, or banner pills. */
 dialog.aw-worldlab-dialog::backdrop {
   background: rgb(6 9 14 / 0.68);
 }

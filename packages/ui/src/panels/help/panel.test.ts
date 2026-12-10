@@ -207,6 +207,9 @@ describe('panels/help (#5323 Item #8 & #5333 hosted commit link)', () => {
     expect(HELP_CSS).toContain('max-height: calc(100dvh - 36px);');
     expect(HELP_CSS).not.toContain('calc(100dvh - 196px)');
     expect(HELP_CSS).not.toContain('calc(100dvh - 328px)');
+    expect(HELP_CSS).toMatch(
+      /\.aw-panel\.aw-p-help\s*\{[^}]*border:\s*0;[^}]*box-shadow:\s*none;/s,
+    );
     expect(HELP_CSS).toContain('overscroll-behavior: contain;');
     expect(HELP_CSS).toContain('@media (forced-colors: active)');
     expect(HELP_CSS).toContain('background: ButtonFace;');
