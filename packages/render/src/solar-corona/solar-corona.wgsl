@@ -1,14 +1,18 @@
-// Ringworld Shadow-Square Eclipse Solar Corona Helmet-Streamers & Diamond-Ring Chromosphere
+// Arcward Shadow-Square Eclipse Solar Corona Helmet-Streamers & Diamond-Ring Chromosphere
 // (`?flags=solar-corona`, order 374 = PASS_ORDER.clouds + 64).
 // Prepended by `pass.ts` with f16/f32 aliases (`scf16`, `scvec3`).
 //
 // Design invariants:
 // - Tight projected screen-space quad (`draw(6)`) around the eclipsed star plus fast angular
 //   early-out (`cosAng < 0.968`) BEFORE `textureLoad(depthTex)`.
-// - Strictly open-sky reversed-Z depth gate (`sceneDepth > 1e-6 -> 0` zero terrain bleed).
+// - Hardware reversed-Z `depthCompare: 'greater-equal'` (`SC_HW_DEPTH = true`) on `ro-depth`
+//   with vertex `textureDimensions(depthTex, 0)` guard and `SC_HW_DEPTH = false` fallback
+//   (`sceneDepth > 1e-6 -> 0` zero terrain bleed).
 // - Left-handed Arcward camera basis matching `frame/camera.ts`.
 // - Zero power calls, zero atan2/asin, zero fragment derivatives, strict smoothstep(lo < hi),
 //   WCAG-calm HDR cap (`<= 0.45`), and exact 0-byte `reducedMotion` freeze.
+
+override SC_HW_DEPTH: bool = false;
 
 struct SolarCoronaUniforms {
   // xyz: camera forward unit vector, w: tan(fovY / 2)
@@ -62,7 +66,10 @@ fn vs(@builtin(vertex_index) vid: u32) -> VOut {
     y = b.w;
   }
   var out: VOut;
-  out.pos = vec4<f32>(x, y, 0.0, 1.0);
+  // Retain vertex depthTex reference to avoid Metal 3 Early-Z scheduling stall on ro-depth.
+  let depthDims = textureDimensions(depthTex, 0);
+  let depthTexMissing = (depthDims.x | depthDims.y) == 0u;
+  out.pos = vec4<f32>(x, y, select(0.0, 2.0, depthTexMissing), 1.0);
   out.ndc = vec2<f32>(x, y);
   return out;
 }
@@ -90,15 +97,17 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     return vec4<f32>(0.0);
   }
 
-  // Strictly open-sky reversed-Z depth gate: any foreground/terrain geometry (depth > 1e-6) -> 0 bleed.
-  let dims = vec2<i32>(textureDimensions(depthTex, 0));
-  if (dims.x <= 0 || dims.y <= 0) {
-    return vec4<f32>(0.0);
-  }
-  let px = clamp(vec2<i32>(in.pos.xy), vec2<i32>(0), dims - vec2<i32>(1));
-  let sceneDepth = textureLoad(depthTex, px, 0);
-  if (sceneDepth > 1e-6) {
-    return vec4<f32>(0.0);
+  // Strictly open-sky reversed-Z depth gate: hardware Early-Z handles readOnlyDepth when SC_HW_DEPTH is true.
+  if (!SC_HW_DEPTH) {
+    let dims = vec2<i32>(textureDimensions(depthTex, 0));
+    if (dims.x <= 0 || dims.y <= 0) {
+      return vec4<f32>(0.0);
+    }
+    let px = clamp(vec2<i32>(in.pos.xy), vec2<i32>(0), dims - vec2<i32>(1));
+    let sceneDepth = textureLoad(depthTex, px, 0);
+    if (sceneDepth > 1e-6) {
+      return vec4<f32>(0.0);
+    }
   }
 
   // Project onto orthonormal solar equatorial/polar frame without atan2/asin.

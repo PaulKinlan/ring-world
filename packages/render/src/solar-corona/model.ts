@@ -1,8 +1,8 @@
-// Physical Ringworld Shadow-Square Eclipse Solar Corona Helmet-Streamers & Diamond-Ring
+// Physical Arcward Shadow-Square Eclipse Solar Corona Helmet-Streamers & Diamond-Ring
 // Chromosphere model (`?flags=solar-corona`, order 374 = PASS_ORDER.clouds + 64).
 //
 // Features:
-// - Active on BOTH atmospheric AND airless vacuum open rings during Ringworld shadow-square
+// - Active on BOTH atmospheric AND airless vacuum open rings during Arcward shadow-square
 //   eclipses (`sunVisible <= 0.38 && sunElevRad > 0.02`).
 // - Strict `0`-draw fast-skips: `disabled`, `zero-viewport`, `cylinder` (`ends === 'caps'`),
 //   `wrecked`, `night` (`sunElevRad <= 0.02`), `un-eclipsed` (`sunVisible > 0.38`), and
@@ -16,7 +16,7 @@ import { absS, PASS_ORDER, type RingPos, type RingSpec } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
 import { isCappedCylinder } from '../sky/oneill.ts';
 
-/** Feature flag gating Ringworld eclipse solar corona (`?flags=solar-corona`). */
+/** Feature flag gating Arcward eclipse solar corona (`?flags=solar-corona`). */
 export const SOLAR_CORONA_FLAG = 'solar-corona';
 
 /**

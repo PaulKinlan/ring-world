@@ -229,6 +229,35 @@ describe('SolarCoronaPass (WebGPU browser, ?flags=solar-corona)', () => {
       const err = await occDev?.popErrorScope();
       expect(err).toBeNull();
     }
+
+    // 9. Coalesced ro-depth hardware reversed-Z (`SC_HW_DEPTH = 1`, `greater-equal`): 0 leak & 0 validation errors.
+    const roOccPass = createSolarCoronaPass() as SolarCoronaPass;
+    roOccPass.setDebugOverride({ sunDir, sunVisible: 0.0, discRadiusRad: 0.018 });
+    const roOccRenderer = new Renderer({
+      size: { width: 256, height: 144 },
+      view,
+      flags: new Set([flag]),
+      passes: [
+        { id: 'sc-test-terrain-depth', module: { default: () => foregroundTerrainDepthPass() } },
+        { id: 'sc-test-shared-host', module: { default: () => sharedReadOnlyHostPass() } },
+        { id: 'solar-corona', module: { default: () => roOccPass, flag } },
+      ],
+      quality: 'high',
+    });
+    renderers.push(roOccRenderer);
+    roOccRenderer.setRing(makeOpenRing());
+    await roOccRenderer.start();
+    const roOccDev = roOccRenderer.device;
+    roOccDev?.pushErrorScope('validation');
+    try {
+      const roOccFrame = await captureFrame(roOccRenderer);
+      expect(roOccPass.lastDrawCalls).toBe(1);
+      expect(roOccPass.lastCoalesced).toBe(true);
+      expect(sumRgb(roOccFrame.rgba).sum).toBe(0);
+    } finally {
+      const err = await roOccDev?.popErrorScope();
+      expect(err).toBeNull();
+    }
   });
 
   it('meets 1080p high real-GPU frame encode budget with 0 validation errors', async () => {

@@ -309,7 +309,10 @@ export class SandDevilsPass implements RenderPass {
       !this.#layout ||
       !this.#instanceBuffer ||
       !this.#paramsBuffer ||
-      !this.#ring
+      !this.#ring ||
+      !ctx?.view ||
+      !ctx.frameUniforms ||
+      !ctx.depthView
     ) {
       this.stats.lastSkippedReason = 'no-basins';
       return;
@@ -446,7 +449,14 @@ export class SandDevilsPass implements RenderPass {
 
     const hifiCtx = ctx as HifiFrameContext;
     const shared = hifiCtx.sharedColorPass;
-    const coalesced = Boolean(shared?.hasDepth);
+    const coalesced = Boolean(shared?.encoder && (shared.hasDepth || shared.hasReadOnlyDepth));
+    if (
+      !coalesced &&
+      (!ctx.colorView || !ctx.encoder || typeof ctx.encoder.beginRenderPass !== 'function')
+    ) {
+      this.stats.lastSkippedReason = 'no-basins';
+      return;
+    }
     let pass: GPURenderPassEncoder | null = null;
     try {
       if (coalesced && shared) {
@@ -462,6 +472,13 @@ export class SandDevilsPass implements RenderPass {
         this.#colorAttachment.view = ctx.colorView;
         this.#depthAttachment.view = ctx.depthView;
         pass = ctx.encoder.beginRenderPass(this.#passDesc);
+        applySharedColorViewport(
+          pass,
+          hifiCtx.targets?.internalWidth,
+          hifiCtx.targets?.internalHeight,
+          ctx.width,
+          ctx.height,
+        );
       }
 
       pass.setPipeline(this.#pipeline);
