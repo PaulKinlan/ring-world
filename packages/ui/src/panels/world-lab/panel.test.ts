@@ -398,7 +398,7 @@ describe('world-lab URL builder, parser, and a11y CSS', () => {
     expect(live?.rotationS).toBeCloseTo(114.5, 2);
   });
 
-  it('includes focus-visible, prefers-reduced-motion without !important, Clean View, and forced-colors CSS rules', () => {
+  it('includes focus-visible, prefers-reduced-motion without !important, Clean View, and complete #3075 forced-colors CSS rules', () => {
     expect(WORLD_LAB_CSS).toContain(':focus-visible');
     expect(WORLD_LAB_CSS).toContain('@media (prefers-reduced-motion: reduce)');
     expect(WORLD_LAB_CSS).not.toContain('!important');
@@ -407,5 +407,23 @@ describe('world-lab URL builder, parser, and a11y CSS', () => {
     expect(WORLD_LAB_CSS).toContain('body:has(.aw-ui.aw-clean) .aw-panel.aw-p-world-lab');
     expect(WORLD_LAB_CSS).toContain('.aw-ui.aw-clean .aw-panel.aw-p-world-lab');
     expect(WORLD_LAB_CSS).toContain('forced-color-adjust: auto');
+
+    const fcStart = WORLD_LAB_CSS.indexOf('@media (forced-colors: active)');
+    const fcBlock = WORLD_LAB_CSS.slice(fcStart);
+    expect(fcBlock).toContain('.aw-ui button.aw-worldlab-open:hover:not(:disabled)');
+    expect(fcBlock).toContain('.aw-ui button.aw-worldlab-showcase-copy:hover');
+    expect(fcBlock).toContain('.aw-ui button.aw-worldlab-search-clear');
+    expect(fcBlock).toContain('.aw-ui button.aw-worldlab-cat-filter');
+    expect(fcBlock).toContain('.aw-ui button.aw-worldlab-secondary');
+    expect(fcBlock).toContain('.aw-ui button.aw-worldlab-switch');
+    expect(fcBlock).toContain('button.aw-worldlab-cat-filter[aria-pressed="true"]');
+    expect(fcBlock).toContain('button.aw-worldlab-primary');
+    expect(fcBlock).toContain('.aw-ui button.aw-worldlab-band:disabled');
+    expect(fcBlock).toContain('color: GrayText;');
+    expect(fcBlock).toContain('.aw-worldlab-search::placeholder');
+    expect(fcBlock).toContain('.aw-worldlab-seed-input::placeholder');
+    expect(fcBlock).toContain('.aw-worldlab-dialog button:focus-visible');
+    expect(fcBlock).toContain('.aw-worldlab-search:focus-visible');
+    expect(fcBlock).toContain('outline: 2px solid Highlight;');
   });
 });
