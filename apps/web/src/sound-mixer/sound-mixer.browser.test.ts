@@ -3,6 +3,7 @@
 // slider + mono + mute persistence, capture-phase Escape, Clean View hiding, and stop() cleanup.
 import { cylinderPresets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
+import { page } from 'vitest/browser';
 import type { App } from '../app.ts';
 import { attachSoundMixer } from './boot.ts';
 import {
@@ -53,6 +54,8 @@ function rectsOverlap(a: DOMRect, b: DOMRect): boolean {
 
 describe('sound-mixer (Chromium)', () => {
   it('mounts WCAG AA mixer, toggles via Alt+Shift+4, updates sliders/mono/mute, yields cleanly across all 8 caption/toast states, copies mix snapshot, and cleans up on stop()', async () => {
+    // Desktop layout: below 720 px the mixer uses its phone offsets (right: 12px).
+    await page.viewport(1440, 900);
     localStorage.removeItem(SOUND_MIXER_STORAGE_KEY);
     const baseSpec = ringSpecFromName('island-three', cylinderPresets.islandThree).spec;
     const circM = 20_480;

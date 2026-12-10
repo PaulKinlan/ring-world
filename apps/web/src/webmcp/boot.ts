@@ -27,10 +27,13 @@ const PILL_CLASS = 'aw-webmcp-pill';
 
 export const WEBMCP_CSS = `
 .${PILL_CLASS} {
+  box-sizing: border-box;
   position: fixed;
   top: 60px;
   left: 50%;
   transform: translateX(-50%);
+  max-width: calc(100vw - 24px);
+  max-width: calc(100dvw - 24px);
   z-index: 42;
   display: inline-flex;
   align-items: center;
@@ -108,6 +111,7 @@ body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.
 html.aw-clean .${PILL_CLASS},
 body.aw-clean .${PILL_CLASS},
 body:has(.aw-ui.aw-clean) .${PILL_CLASS},
+.aw-ui.aw-clean .${PILL_CLASS},
 .aw-clean .${PILL_CLASS} {
   display: none;
 }
@@ -201,27 +205,44 @@ function emitStatus(doc: Pick<Document, 'dispatchEvent'>, detail: WebMcpStatusDe
  * Guards `Alt+Shift+M` (Pause / Take Over WebMCP toggle) against IME, repeat, editable inputs,
  * Shadow DOM targets, open modals, and `.aw-clean` screenshot mode.
  */
-export function shouldIgnoreWebMcpHotkey(e: KeyboardEvent, doc: Document): boolean {
+export function shouldIgnoreWebMcpHotkey(
+  e: KeyboardEvent | null | undefined,
+  doc: Document | null | undefined,
+): boolean {
   if (!e || !doc) return true;
   if (e.defaultPrevented || e.repeat || e.isComposing || e.keyCode === 229) return true;
   if (!e.altKey || !e.shiftKey || e.ctrlKey || e.metaKey) return true;
   if (e.code !== 'KeyM') return true;
-  const rawTarget =
-    typeof e.composedPath === 'function' ? (e.composedPath()[0] ?? e.target) : e.target;
-  if (
-    isEditableKeyTarget(rawTarget as EventTarget | null | undefined) ||
-    isEditableKeyTarget(doc.activeElement)
-  ) {
+  if (typeof e.composedPath === 'function') {
+    try {
+      const path = e.composedPath();
+      if (Array.isArray(path)) {
+        for (let i = 0; i < path.length; i++) {
+          if (isEditableKeyTarget((path[i] as EventTarget | null | undefined) ?? null)) {
+            return true;
+          }
+        }
+      }
+    } catch {
+      // Ignore composedPath failures on synthetic events.
+    }
+  }
+  if (isEditableKeyTarget(e.target) || isEditableKeyTarget(doc.activeElement)) {
     return true;
   }
-  if (hasOpenModalDialog(doc)) return true;
+  try {
+    if (hasOpenModalDialog(doc)) return true;
+  } catch {
+    // Ignore modal checks on minimal stub documents.
+  }
   if (doc.documentElement?.classList?.contains('aw-clean')) return true;
   if (doc.body?.classList?.contains('aw-clean')) return true;
   if (typeof doc.querySelector === 'function') {
     try {
       if (
         doc.querySelector('[aria-modal="true"]:not([hidden])') != null ||
-        doc.querySelector('.aw-ui.aw-clean') != null
+        doc.querySelector('.aw-ui.aw-clean') != null ||
+        doc.querySelector('.aw-clean') != null
       ) {
         return true;
       }
@@ -342,7 +363,8 @@ function mountPill(doc: Document, onTogglePause: () => void): PillDom | null {
  * - Cleans up every tool registration, DOM node, listener, and worker capture handle on `stop()`.
  */
 export function attachWebMcp(app: App, opts: AttachWebMcpOptions = {}): WebMcpController {
-  const safeOpts = opts && typeof opts === 'object' ? opts : {};
+  const safeOpts: AttachWebMcpOptions =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
   const doc = safeOpts.doc ?? (typeof document !== 'undefined' ? document : undefined);
   const win = safeOpts.win ?? (typeof window !== 'undefined' ? window : undefined);
   const now = safeOpts.now ?? (() => performance.now());
@@ -466,10 +488,10 @@ export function attachWebMcp(app: App, opts: AttachWebMcpOptions = {}): WebMcpCo
 
   const onKeyDown = (ev: KeyboardEvent): void => {
     if (stopped || !doc || shouldIgnoreWebMcpHotkey(ev, doc)) return;
-    ev.preventDefault();
+    ev.preventDefault?.();
     setPaused(!paused);
   };
-  win?.addEventListener('keydown', onKeyDown as EventListener);
+  safeCall(() => win?.addEventListener('keydown', onKeyDown as EventListener));
 
   const onWeather = (ev: Event): void => {
     if (stopped || !ev || seenPassiveEvents.has(ev)) return;
@@ -477,8 +499,8 @@ export function attachWebMcp(app: App, opts: AttachWebMcpOptions = {}): WebMcpCo
     const parsed = parseWebMcpWeatherSnapshot((ev as CustomEvent<unknown>).detail);
     if (parsed) latestWeather = parsed;
   };
-  win?.addEventListener?.(WEBMCP_WEATHER_EVENT, onWeather, { passive: true });
-  doc?.addEventListener?.(WEBMCP_WEATHER_EVENT, onWeather, { passive: true });
+  safeCall(() => win?.addEventListener?.(WEBMCP_WEATHER_EVENT, onWeather, { passive: true }));
+  safeCall(() => doc?.addEventListener?.(WEBMCP_WEATHER_EVENT, onWeather, { passive: true }));
 
   const onLiveActivity = (ev: Event): void => {
     if (stopped || !ev || seenPassiveEvents.has(ev)) return;
@@ -486,18 +508,23 @@ export function attachWebMcp(app: App, opts: AttachWebMcpOptions = {}): WebMcpCo
     liveActivityTracker.applyEvent(ev.type, (ev as CustomEvent<unknown>).detail);
   };
   for (const eventName of WEBMCP_LIVE_ACTIVITY_EVENTS) {
-    doc?.addEventListener?.(eventName, onLiveActivity, { passive: true });
-    win?.addEventListener?.(eventName, onLiveActivity, { passive: true });
+    safeCall(() => doc?.addEventListener?.(eventName, onLiveActivity, { passive: true }));
+    safeCall(() => win?.addEventListener?.(eventName, onLiveActivity, { passive: true }));
   }
 
-  const offRing = app?.onRingChange?.(() => {
-    if (stopped) return;
-    latestWeather = null;
-    liveActivityTracker.reset();
-    bundle.abortActiveMove();
-    shadow.invalidate();
-    syncUiAndBroadcast();
-  });
+  let offRing: (() => void) | undefined;
+  try {
+    offRing = app?.onRingChange?.(() => {
+      if (stopped) return;
+      latestWeather = null;
+      liveActivityTracker.reset();
+      bundle.abortActiveMove();
+      shadow.invalidate();
+      syncUiAndBroadcast();
+    });
+  } catch {
+    offRing = undefined;
+  }
 
   safeCall(() =>
     obs.event('webmcp.attach', {
@@ -532,7 +559,9 @@ export function attachWebMcp(app: App, opts: AttachWebMcpOptions = {}): WebMcpCo
           isError: true,
         };
       }
-      return tool.execute(args);
+      const safeArgs: Record<string, unknown> =
+        args && typeof args === 'object' && !Array.isArray(args) ? args : {};
+      return tool.execute(safeArgs);
     },
     status: buildStatus,
     stop() {

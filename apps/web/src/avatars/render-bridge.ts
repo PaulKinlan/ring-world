@@ -79,10 +79,23 @@ export interface ExplorerAvatarsSender {
   close(): void;
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function own(obj: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
+
+function unzero(v: number): number {
+  return v === 0 ? 0 : v;
+}
+
 function takesExplorerAvatars(pass: RenderPass): pass is ExplorerAvatarsPassTaker {
   const candidate = pass as Partial<ExplorerAvatarsPassTaker> | null | undefined;
   return (
     !!candidate &&
+    typeof candidate === 'object' &&
     candidate.name === 'explorer-avatars' &&
     typeof candidate.setAvatars === 'function'
   );
@@ -95,24 +108,28 @@ function clampFinite(value: unknown, lo: number, hi: number, fallback: number): 
 }
 
 function sanitizeRingPos(raw: unknown): RingPos | null {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const p = raw as Partial<RingPos>;
+  if (!isPlainObject(raw)) return null;
+  const ts0 = own(raw, 'ts0');
+  const s = own(raw, 's');
+  const u = own(raw, 'u');
+  const h = own(raw, 'h');
   if (
-    typeof p.ts0 !== 'number' ||
-    typeof p.s !== 'number' ||
-    typeof p.u !== 'number' ||
-    typeof p.h !== 'number' ||
-    !Number.isFinite(p.ts0) ||
-    !Number.isFinite(p.s) ||
-    !Number.isFinite(p.u) ||
-    !Number.isFinite(p.h)
+    typeof ts0 !== 'number' ||
+    typeof s !== 'number' ||
+    typeof u !== 'number' ||
+    typeof h !== 'number' ||
+    !Number.isFinite(ts0) ||
+    !Number.isFinite(s) ||
+    !Number.isFinite(u) ||
+    !Number.isFinite(h)
   ) {
     return null;
   }
-  return { ts0: p.ts0, s: p.s, u: p.u, h: p.h };
+  return { ts0: unzero(ts0), s: unzero(s), u: unzero(u), h: unzero(h) };
 }
 
-function safeRingKey(spec: RingSpec): RingKey | null {
+function safeRingKey(spec: RingSpec | null | undefined): RingKey | null {
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return null;
   try {
     return ringKey(spec);
   } catch {
@@ -121,31 +138,33 @@ function safeRingKey(spec: RingSpec): RingKey | null {
 }
 
 export function sanitizeAvatarBridgeItem(raw: unknown): AvatarBridgeItem | null {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const item = raw as Partial<AvatarBridgeItem>;
-  if (typeof item.id !== 'string') return null;
-  const id = item.id.trim().slice(0, 64);
+  if (!isPlainObject(raw)) return null;
+  const rawId = own(raw, 'id');
+  if (typeof rawId !== 'string') return null;
+  const id = rawId.trim().slice(0, 64);
   if (id.length === 0 || id === '__proto__' || id === 'constructor' || id === 'prototype') {
     return null;
   }
-  const pos = sanitizeRingPos(item.pos);
+  const pos = sanitizeRingPos(own(raw, 'pos'));
   if (!pos) return null;
 
-  const actorKind: AvatarActorKind = item.actorKind === 'agent' ? 'agent' : 'human';
-  const form: AvatarForm =
-    item.form === 'flycycle' || item.form === 'ship' ? item.form : 'explorer';
+  const rawActorKind = own(raw, 'actorKind');
+  const rawForm = own(raw, 'form');
+  const actorKind: AvatarActorKind = rawActorKind === 'agent' ? 'agent' : 'human';
+  const form: AvatarForm = rawForm === 'flycycle' || rawForm === 'ship' ? rawForm : 'explorer';
+  const rawAccentHue = own(raw, 'accentHue');
 
   return {
     id,
     actorKind,
     form,
     pos,
-    yawRad: clampFinite(item.yawRad, -1e6, 1e6, 0),
-    pitchRad: clampFinite(item.pitchRad, -Math.PI * 0.49, Math.PI * 0.49, 0),
-    velS: clampFinite(item.velS, -2e5, 2e5, 0),
-    velU: clampFinite(item.velU, -2e5, 2e5, 0),
-    velH: clampFinite(item.velH, -2e5, 2e5, 0),
-    ...(item.accentHue !== undefined ? { accentHue: clampFinite(item.accentHue, 0, 1, 0.5) } : {}),
+    yawRad: clampFinite(own(raw, 'yawRad'), -1e6, 1e6, 0),
+    pitchRad: clampFinite(own(raw, 'pitchRad'), -Math.PI * 0.49, Math.PI * 0.49, 0),
+    velS: clampFinite(own(raw, 'velS'), -2e5, 2e5, 0),
+    velU: clampFinite(own(raw, 'velU'), -2e5, 2e5, 0),
+    velH: clampFinite(own(raw, 'velH'), -2e5, 2e5, 0),
+    ...(rawAccentHue !== undefined ? { accentHue: clampFinite(rawAccentHue, 0, 1, 0.5) } : {}),
   };
 }
 
@@ -164,6 +183,9 @@ export function attachExplorerAvatarsRenderBridge(
   scope: Pick<WorkerScope, 'addEventListener'>,
   baseHooks: RenderWorkerHooks = {},
 ): RenderWorkerHooks {
+  const safeBaseHooks: RenderWorkerHooks = isPlainObject(baseHooks)
+    ? (baseHooks as RenderWorkerHooks)
+    : {};
   let activePort: MessagePort | null = null;
   let currentRingKey: RingKey | null = null;
   let takers: ExplorerAvatarsPassTaker[] = [];
@@ -189,17 +211,24 @@ export function attachExplorerAvatarsRenderBridge(
           taker.setAvatars([]);
         }
       } catch (err) {
-        obs.error(err, { kind: 'render.explorer-avatars.set' });
+        try {
+          obs.error(err, { kind: 'render.explorer-avatars.set' });
+        } catch {
+          // Ignore telemetry errors.
+        }
       }
     }
   };
 
   const onPortMessage = (ev: MessageEvent): void => {
-    const data = ev?.data as Partial<ExplorerAvatarsPortPayload> | null | undefined;
-    if (!data || typeof data !== 'object') return;
+    const data = ev?.data;
+    if (!isPlainObject(data)) return;
+    const msgType = own(data, 'type');
 
-    if (data.type === 'clear') {
-      if (!data.ringKey || data.ringKey === latestRingKey || data.ringKey === currentRingKey) {
+    if (msgType === 'clear') {
+      const rawRingKey = own(data, 'ringKey');
+      const key = typeof rawRingKey === 'string' && rawRingKey.length > 0 ? rawRingKey : undefined;
+      if (!key || key === latestRingKey || key === currentRingKey) {
         latestAvatars = [];
         latestRingKey = null;
         pushToTakers();
@@ -207,37 +236,46 @@ export function attachExplorerAvatarsRenderBridge(
       return;
     }
 
-    if (data.type === 'setActive') {
-      if (typeof data.active === 'boolean') {
-        latestActive = data.active;
+    if (msgType === 'setActive') {
+      const rawActive = own(data, 'active');
+      if (typeof rawActive === 'boolean') {
+        latestActive = rawActive;
         pushToTakers();
       }
       return;
     }
 
-    if (data.type === 'setHideAgents') {
-      if (typeof data.hideAgents === 'boolean') {
-        latestHideAgents = data.hideAgents;
+    if (msgType === 'setHideAgents') {
+      const rawHide = own(data, 'hideAgents');
+      if (typeof rawHide === 'boolean') {
+        latestHideAgents = rawHide;
         pushToTakers();
       }
       return;
     }
 
-    if (data.type === 'setReducedMotion') {
-      if (typeof data.reducedMotion === 'boolean') {
-        latestReducedMotion = data.reducedMotion;
+    if (msgType === 'setReducedMotion') {
+      const rawReduced = own(data, 'reducedMotion');
+      if (typeof rawReduced === 'boolean') {
+        latestReducedMotion = rawReduced;
         pushToTakers();
       }
       return;
     }
 
-    if (data.type === 'setAvatars') {
-      if (typeof data.ringKey !== 'string' || data.ringKey.length === 0) return;
-      latestRingKey = data.ringKey;
-      latestAvatars = sanitizeAvatarBridgeList(data.avatars);
-      if (typeof data.active === 'boolean') latestActive = data.active;
-      if (typeof data.hideAgents === 'boolean') latestHideAgents = data.hideAgents;
-      if (typeof data.reducedMotion === 'boolean') latestReducedMotion = data.reducedMotion;
+    if (msgType === 'setAvatars') {
+      const rawRingKey = own(data, 'ringKey');
+      if (typeof rawRingKey !== 'string' || rawRingKey.length === 0 || rawRingKey.length > 256) {
+        return;
+      }
+      latestRingKey = rawRingKey;
+      latestAvatars = sanitizeAvatarBridgeList(own(data, 'avatars'));
+      const rawActive = own(data, 'active');
+      const rawHide = own(data, 'hideAgents');
+      const rawReduced = own(data, 'reducedMotion');
+      if (typeof rawActive === 'boolean') latestActive = rawActive;
+      if (typeof rawHide === 'boolean') latestHideAgents = rawHide;
+      if (typeof rawReduced === 'boolean') latestReducedMotion = rawReduced;
       pushToTakers();
     }
   };
@@ -252,33 +290,37 @@ export function attachExplorerAvatarsRenderBridge(
       }
     }
     activePort = port;
-    if (typeof port.addEventListener === 'function') {
-      port.addEventListener('message', onPortMessage);
-      port.start?.();
-    } else {
-      port.onmessage = onPortMessage;
+    try {
+      if (typeof port.addEventListener === 'function') {
+        port.addEventListener('message', onPortMessage);
+        port.start?.();
+      } else {
+        port.onmessage = onPortMessage;
+      }
+    } catch {
+      // Ignore bind errors on torn-down ports.
     }
   };
 
-  scope.addEventListener('message', (ev: MessageEvent) => {
-    const msg = ev?.data as Partial<ExplorerAvatarsPortMessage> | null | undefined;
-    if (
-      msg &&
-      typeof msg === 'object' &&
-      Object.hasOwn(msg, '__arcwardExplorerAvatarsPort') &&
-      msg.__arcwardExplorerAvatarsPort === true &&
-      msg.port
-    ) {
-      bindPort(msg.port);
-    }
-  });
+  try {
+    scope?.addEventListener?.('message', (ev: MessageEvent) => {
+      const msg = ev?.data;
+      if (!isPlainObject(msg) || own(msg, '__arcwardExplorerAvatarsPort') !== true) return;
+      const port = own(msg, 'port');
+      if (port && typeof port === 'object') {
+        bindPort(port as MessagePort);
+      }
+    });
+  } catch {
+    // Ignore scope registration errors in minimal test harnesses.
+  }
 
-  const baseOnInit = baseHooks.onInit;
-  const baseOnRing = baseHooks.onRing;
-  const baseOnPasses = baseHooks.onPasses;
+  const baseOnInit = safeBaseHooks.onInit;
+  const baseOnRing = safeBaseHooks.onRing;
+  const baseOnPasses = safeBaseHooks.onPasses;
 
   return {
-    ...baseHooks,
+    ...safeBaseHooks,
     ...(baseOnInit ? { onInit: (init) => baseOnInit(init) } : {}),
     onRing(spec: RingSpec) {
       const nextKey = safeRingKey(spec);
@@ -307,7 +349,7 @@ export function createExplorerAvatarsSender(
 ): ExplorerAvatarsSender {
   let closed = false;
   const post = (payload: ExplorerAvatarsPortPayload): void => {
-    if (closed) return;
+    if (closed || !port || typeof port.postMessage !== 'function') return;
     try {
       port.postMessage(payload);
     } catch {
@@ -316,13 +358,18 @@ export function createExplorerAvatarsSender(
   };
   return {
     send(key, avatars, opts) {
+      if (typeof key !== 'string' || key.length === 0) return;
+      const safeOpts = isPlainObject(opts) ? opts : undefined;
+      const active = safeOpts ? own(safeOpts, 'active') : undefined;
+      const hideAgents = safeOpts ? own(safeOpts, 'hideAgents') : undefined;
+      const reducedMotion = safeOpts ? own(safeOpts, 'reducedMotion') : undefined;
       post({
         type: 'setAvatars',
         ringKey: key,
-        avatars,
-        ...(opts?.active !== undefined ? { active: opts.active } : {}),
-        ...(opts?.hideAgents !== undefined ? { hideAgents: opts.hideAgents } : {}),
-        ...(opts?.reducedMotion !== undefined ? { reducedMotion: opts.reducedMotion } : {}),
+        avatars: Array.isArray(avatars) ? avatars : [],
+        ...(typeof active === 'boolean' ? { active } : {}),
+        ...(typeof hideAgents === 'boolean' ? { hideAgents } : {}),
+        ...(typeof reducedMotion === 'boolean' ? { reducedMotion } : {}),
       });
     },
     setActive(active) {
@@ -335,13 +382,17 @@ export function createExplorerAvatarsSender(
       post({ type: 'setReducedMotion', reducedMotion: Boolean(reduced) });
     },
     clear(key) {
-      post(key ? { type: 'clear', ringKey: key } : { type: 'clear' });
+      post(
+        typeof key === 'string' && key.length > 0
+          ? { type: 'clear', ringKey: key }
+          : { type: 'clear' },
+      );
     },
     close() {
       if (closed) return;
       closed = true;
       try {
-        port.close();
+        port?.close?.();
       } catch {
         // Ignore already-closed ports.
       }
