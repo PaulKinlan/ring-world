@@ -1,5 +1,20 @@
 // @arcward/render: WebGPU in the render worker: device, frame loop, passes (sky, terrain, atmosphere, debug).
 // Public entry point. Other packages may import only from here.
+export {
+  BUILDERS_GATE_SHADER_F16_WGSL,
+  BUILDERS_GATE_SHADER_WGSL,
+  BuildersGatePass,
+  createBuildersGatePass,
+} from './builders-gate/pass.ts';
+export {
+  BUILDERS_GATE_FLAG,
+  BUILDERS_GATE_MAX_HDR,
+  BUILDERS_GATE_PASS_ORDER,
+  type BuildersGateHabitatMode,
+  type BuildersGateOptions,
+  type BuildersGateSkipReason,
+  type BuildersGateState,
+} from './builders-gate/types.ts';
 export { createGpu, type Gpu, NoWebGpuError } from './device/device.ts';
 export {
   attachVramTracker,
@@ -35,6 +50,21 @@ export { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from './frame/targets.ts';
 export type { PostToneMapHook } from './frame/tonemap.ts';
 export { defaultLight, type LightFill } from './frame/uniforms.ts';
 export { REBASE_M } from './frame/view.ts';
+export {
+  createRimLaunchPlumesPass,
+  RIM_LAUNCH_PLUMES_SHADER_F16_WGSL,
+  RIM_LAUNCH_PLUMES_SHADER_WGSL,
+  RimLaunchPlumesPass,
+} from './rim-launch-plumes/pass.ts';
+export {
+  RIM_LAUNCH_PLUMES_FLAG,
+  RIM_LAUNCH_PLUMES_MAX_HDR,
+  RIM_LAUNCH_PLUMES_PASS_ORDER,
+  type RimLaunchHabitatMode,
+  type RimLaunchOptions,
+  type RimLaunchOverride,
+  type RimLaunchSkipReason,
+} from './rim-launch-plumes/types.ts';
 export * from './shadow-squares/public.ts';
 export {
   type BuildOneillCylinderOptions,
