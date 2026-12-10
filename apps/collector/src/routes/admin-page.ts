@@ -1,10 +1,11 @@
 // The admin page: one HTML document with no build step that reads /admin/api. Every
 // value from the database is put on the page with textContent, never as HTML.
+import { isValidAdminRingKey } from './admin-activity.ts';
+
 export { buildActivityVisitUrl } from './admin-activity.ts';
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
-const VALID_RING_KEY_RE = /^[a-z0-9][a-z0-9._:-]{0,63}$/i;
 const VISIT_WORLD_FLAGS = 'living-explore,live-presence,shared-edits';
 
 /**
@@ -13,7 +14,7 @@ const VISIT_WORLD_FLAGS = 'living-explore,live-presence,shared-edits';
  */
 export function buildVisitWorldUrl(ringKey: string): string | null {
   const k = typeof ringKey === 'string' ? ringKey.trim() : '';
-  if (!VALID_RING_KEY_RE.test(k)) return null;
+  if (!isValidAdminRingKey(k)) return null;
   return `https://arcward.app/w/${encodeURIComponent(k)}?flags=${VISIT_WORLD_FLAGS}`;
 }
 
@@ -59,7 +60,7 @@ export function buildLogsActivityCommand(opts: LogsActivityCommandOptions = {}):
   const parts = ['pnpm', 'logs', 'activity', '--remote'];
   if (opts.db === 'preview') parts.push('--preview');
   const ring = typeof opts.ring === 'string' ? opts.ring.trim() : '';
-  if (ring && VALID_RING_KEY_RE.test(ring)) {
+  if (ring && isValidAdminRingKey(ring)) {
     parts.push('--ring', ring);
   }
   const author = typeof opts.author === 'string' ? opts.author.trim().toLowerCase() : '';
@@ -470,13 +471,13 @@ const views = {
     );
     const ringLink = (r) => {
       const k = String(r.ringKey || '');
-      return /^[a-z0-9][a-z0-9._:-]{0,63}$/i.test(k)
+      return /^[a-z0-9][a-z0-9._-]{0,63}$/i.test(k) && !k.includes('..')
         ? el('a', { href: '/w/' + encodeURIComponent(k), target: '_blank', rel: 'noopener noreferrer' }, '/w/' + k)
         : k;
     };
     const visitLink = (r) => {
       const k = String(r.ringKey || '');
-      if (!/^[a-z0-9][a-z0-9._:-]{0,63}$/i.test(k)) return '';
+      if (!/^[a-z0-9][a-z0-9._-]{0,63}$/i.test(k) || k.includes('..')) return '';
       const href = 'https://arcward.app/w/' + encodeURIComponent(k) + '?flags=living-explore,live-presence,shared-edits';
       return el('a', { href, target: '_blank', rel: 'noopener noreferrer' }, 'Visit World');
     };
@@ -597,7 +598,7 @@ const views = {
       const parts = ['pnpm', 'logs', 'activity', '--remote'];
       if ($('db').value === 'preview') parts.push('--preview');
       const ring = ringFilterInput.value.trim();
-      if (ring && /^[a-z0-9][a-z0-9._:-]{0,63}$/i.test(ring)) parts.push('--ring', ring);
+      if (ring && /^[a-z0-9][a-z0-9._-]{0,63}$/i.test(ring) && !ring.includes('..')) parts.push('--ring', ring);
       if (activeAuthor === 'agent' || activeAuthor === 'human') parts.push('--author', activeAuthor);
       return parts.join(' ');
     };
@@ -666,7 +667,7 @@ const views = {
     }, r.habitatLabel || 'Open Ring');
     const activityVisitLink = (r) => {
       const k = String(r.ringKey || '');
-      if (!/^[a-z0-9][a-z0-9._:-]{0,63}$/i.test(k)) return '';
+      if (!/^[a-z0-9][a-z0-9._-]{0,63}$/i.test(k) || k.includes('..')) return '';
       const href = (typeof r.visitUrl === 'string' && r.visitUrl.startsWith('/w/'))
         ? r.visitUrl
         : '/w/' + encodeURIComponent(k) + '?flags=shared-edits';

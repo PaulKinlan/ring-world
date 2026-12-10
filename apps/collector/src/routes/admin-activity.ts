@@ -25,8 +25,14 @@ const DEFAULT_LIMIT = 50;
 const MAX_LIMIT = 100;
 const MAX_ACTIVE_WORLDS = 25;
 const MAX_TOP_AGENTS = 10;
-const VALID_RING_KEY_RE = /^[a-z0-9][a-z0-9._:-]{0,63}$/i;
+const VALID_RING_KEY_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
 const VALID_GENERATOR_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
+
+/** Validates a canonical shared-world ring key, rejecting path traversal (`..`) and colons (`:`). */
+export function isValidAdminRingKey(raw: string): boolean {
+  const k = typeof raw === 'string' ? raw.trim() : '';
+  return VALID_RING_KEY_RE.test(k) && !k.includes('..');
+}
 
 export interface AdminActivityWorldMetadata {
   readonly generator: string;
@@ -187,7 +193,7 @@ interface PayloadWorldHints {
  */
 export function buildActivityVisitUrl(ringKey: string): string | null {
   const k = typeof ringKey === 'string' ? ringKey.trim() : '';
-  if (!VALID_RING_KEY_RE.test(k)) return null;
+  if (!isValidAdminRingKey(k)) return null;
   return `/w/${encodeURIComponent(k)}?flags=shared-edits`;
 }
 
@@ -400,7 +406,7 @@ function parseAuthorFilter(raw: string | null): AdminActivityAuthorFilter | null
 function parseRingKey(raw: string | null): string | undefined | null {
   if (raw === null || raw.trim() === '') return undefined;
   const trimmed = raw.trim();
-  if (!VALID_RING_KEY_RE.test(trimmed)) return null;
+  if (!isValidAdminRingKey(trimmed)) return null;
   return trimmed;
 }
 

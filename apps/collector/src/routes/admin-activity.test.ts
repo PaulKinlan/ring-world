@@ -11,6 +11,7 @@ import {
   classifyActivityHabitat,
   extractAgentProvider,
   handleAdminActivity,
+  isValidAdminRingKey,
   resolveActivityWorldMetadata,
 } from './admin-activity.ts';
 
@@ -610,5 +611,27 @@ describe('Admin Live AI-Agent & Multiplayer Activity Observatory (/admin/api/act
     expect(extractAgentProvider('agent:claude:scout-1')).toBe('claude');
     expect(extractAgentProvider('agent:mcp-explorer:cli')).toBe('mcp-explorer');
     expect(extractAgentProvider('')).toBe('unknown');
+
+    // Ring-key validation strictly rejects path traversal (`..`) and colons (`:`) (#3023).
+    expect(isValidAdminRingKey('island-three-banded')).toBe(true);
+    expect(isValidAdminRingKey('ring_v1.alpha')).toBe(true);
+    expect(isValidAdminRingKey('ring..escape')).toBe(false);
+    expect(isValidAdminRingKey('ring:colon')).toBe(false);
+    expect(buildActivityVisitUrl('ring..escape')).toBeNull();
+    expect(buildActivityVisitUrl('ring:colon')).toBeNull();
+  });
+
+  it('rejects .. and : ring query parameters with 400 (#3023)', async () => {
+    const { db } = makeSqliteD1();
+    const resDots = await handleAdminActivity(
+      new Request('https://arcward.app/admin/api/activity?ring=ring..escape'),
+      makeEnv(db),
+    );
+    expect(resDots.status).toBe(400);
+    const resColon = await handleAdminActivity(
+      new Request('https://arcward.app/admin/api/activity?ring=ring:colon'),
+      makeEnv(db),
+    );
+    expect(resColon.status).toBe(400);
   });
 });
