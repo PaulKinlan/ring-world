@@ -208,4 +208,45 @@ describe('checkModels repo gate (#1112)', () => {
       rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it('rejects negative/non-integer POSITION accessor indices cleanly without crashing', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'arcward-check-models-pos-'));
+    try {
+      const modelsDir = join(tmp, 'assets', 'models');
+      const dir = join(modelsDir, 'prop', 'bad-pos');
+      mkdirSync(dir, { recursive: true });
+      const gltf = {
+        asset: { version: '2.0' },
+        meshes: [{ primitives: [{ attributes: { POSITION: -1 } }] }],
+        accessors: [{ count: 12, min: [0, 0, 0], max: [1, 1, 1] }],
+      };
+      const jsonBytes = new TextEncoder().encode(JSON.stringify(gltf));
+      const paddedJsonLen = (jsonBytes.byteLength + 3) & ~3;
+      const binLen = 4;
+      const totalLen = 12 + 8 + paddedJsonLen + 8 + binLen;
+      const out = new Uint8Array(totalLen);
+      const dv = new DataView(out.buffer);
+      dv.setUint32(0, 0x46546c67, true);
+      dv.setUint32(4, 2, true);
+      dv.setUint32(8, totalLen, true);
+      dv.setUint32(12, paddedJsonLen, true);
+      dv.setUint32(16, 0x4e4f534a, true);
+      out.set(jsonBytes, 20);
+      for (let i = jsonBytes.byteLength; i < paddedJsonLen; i++) out[20 + i] = 0x20;
+      const binOff = 20 + paddedJsonLen;
+      dv.setUint32(binOff, binLen, true);
+      dv.setUint32(binOff + 4, 0x004e4942, true);
+      const hash = createHash('sha256').update(out).digest('hex').slice(0, 8);
+      writeFileSync(join(dir, `bad-pos.${hash}.glb`), out);
+      writeFileSync(
+        join(dir, 'SOURCE.md'),
+        '- Id: prop/bad-pos\n- Kind: prop\n- Source: gen.ts\n- Licence: MIT\n- Command: pnpm models import\n',
+      );
+      writeFileSync(join(modelsDir, 'manifest.json'), JSON.stringify({ version: 1, models: [] }));
+      const errors = checkModels(tmp);
+      expect(errors.some((e) => e.includes('missing POSITION accessor'))).toBe(true);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

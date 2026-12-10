@@ -65,6 +65,9 @@ function readVarUint(
   while (pos < limit && shift < 35) {
     const byte = bytes[pos] ?? 0;
     pos++;
+    if (shift === 28 && (byte & 0xf0) !== 0) {
+      return null;
+    }
     result |= (byte & 0x7f) << shift;
     if ((byte & 0x80) === 0) {
       return { value: result >>> 0, next: pos };
@@ -168,7 +171,7 @@ export function parseWasmHeaderAndImports(bytes: Uint8Array): ParsedWasmSummary 
     }
     const sectionStart = sizeInfo.next;
     const sectionEnd = sectionStart + sizeInfo.value;
-    if (sectionEnd > bytes.byteLength) {
+    if (sectionEnd < sectionStart || sectionEnd > bytes.byteLength) {
       return `invalid WASM section ${sectionId}: extends past EOF (${sectionEnd} > ${bytes.byteLength})`;
     }
     if (sectionId === 2) {
@@ -218,7 +221,11 @@ export function checkWasmBudget(
         );
       }
 
-      const allowed = new Set(LEGACY_ALLOWED_WASM_IMPORTS[rel] ?? []);
+      const allowed = new Set(
+        Object.hasOwn(LEGACY_ALLOWED_WASM_IMPORTS, rel)
+          ? (LEGACY_ALLOWED_WASM_IMPORTS[rel] ?? [])
+          : [],
+      );
       const unexpected = parsed.imports.filter((imp) => !allowed.has(imp));
       if (unexpected.length > 0) {
         errors.push(
