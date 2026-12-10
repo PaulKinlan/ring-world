@@ -31,6 +31,9 @@ export const SHARED_EDITS_OP_EVENT = 'arcward:shared-edits-op';
 /** CustomEvent dispatched on `document` whenever optimistic/confirmed/rolled-back deltas change. */
 export const SHARED_EDITS_DELTA_EVENT = 'arcward:shared-edits-delta';
 
+/** Passive CustomEvent emitted by `/w/` shared-world sync carrying region-handoff & rollback telemetry. */
+export const SHARED_WORLD_SYNC_EVENT_NAME = 'arcward:shared-world-sync';
+
 /** Collision-free hotkey (`Alt+Shift+X`) toggling the Shared World Edits drawer. */
 export const SHARED_EDITS_TOGGLE_KEY = 'KeyX';
 
@@ -58,7 +61,22 @@ export interface SharedEditAttribution {
 export interface SharedEditHabitatGuardSpec {
   readonly ends?: 'rim' | 'caps';
   readonly bands?: number;
+  readonly generator?: string;
   readonly circumferenceM: number;
+}
+
+export interface SharedWorldSyncFeedback {
+  readonly active: boolean;
+  readonly sharedMode: boolean;
+  readonly ringKey: string;
+  readonly region: { readonly rs: number; readonly ru: number } | null;
+  readonly activeRegions: number;
+  readonly handoffCount: number;
+  readonly retryCount: number;
+  readonly rejectedCount: number;
+  readonly evictedCount: number;
+  readonly online: boolean;
+  readonly lastError: string | null;
 }
 
 export interface OptionBStripCheck {
@@ -321,18 +339,94 @@ export function buildSharedEditsSummaryText(
 
 /**
  * Resolves total alternating Land + Window strip count for O'Neill Option B cylinders,
- * handling both even (`bands: 6` -> 6 strips = 3L+3W) and odd (`bands: 3` -> 6 strips = 3L+3W)
- * conventions cleanly. Returns `0` for Open Rings and Option A continuous cylinders.
+ * handling even (`bands: 6` -> 6 strips = 3L+3W), odd (`bands: 3` -> 6 strips = 3L+3W),
+ * and defaulted `generator: 'oneill-banded-v1'` (when `bands` is omitted -> 6 strips = 3L+3W).
+ * Returns `0` for Open Rings and Option A continuous cylinders.
  */
 export function resolveOptionBStripCount(
-  spec: Pick<SharedEditHabitatGuardSpec, 'ends' | 'bands'> | null | undefined,
+  spec: Pick<SharedEditHabitatGuardSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
 ): number {
   if (spec?.ends !== 'caps') return 0;
   const raw = spec.bands;
+  if (raw === undefined) {
+    return spec.generator === 'oneill-banded-v1' ? 6 : 0;
+  }
   if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 2) return 0;
   const n = Math.floor(raw);
   const pairs = n % 2 === 0 ? Math.min(12, n / 2) : Math.min(12, n);
   return pairs * 2;
+}
+
+function nonNegInt(raw: unknown): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 0) return 0;
+  return Math.floor(raw);
+}
+
+/**
+ * Safely parses passive `arcward:shared-world-sync` event details into a normalized
+ * region-handoff & rollback snapshot. Returns `null` for malformed payloads.
+ */
+export function parseSharedWorldSyncFeedback(detail: unknown): SharedWorldSyncFeedback | null {
+  if (!isRecord(detail)) return null;
+  const hasKnownField =
+    'handoffCount' in detail ||
+    'rejectedCount' in detail ||
+    'evictedCount' in detail ||
+    'retryCount' in detail ||
+    'activeRegions' in detail ||
+    'region' in detail ||
+    'sharedMode' in detail ||
+    'ringKey' in detail;
+  if (!hasKnownField) return null;
+
+  let region: { readonly rs: number; readonly ru: number } | null = null;
+  if (
+    isRecord(detail.region) &&
+    typeof detail.region.rs === 'number' &&
+    Number.isSafeInteger(detail.region.rs) &&
+    typeof detail.region.ru === 'number' &&
+    Number.isSafeInteger(detail.region.ru)
+  ) {
+    region = { rs: detail.region.rs, ru: detail.region.ru };
+  }
+
+  const lastError =
+    typeof detail.lastError === 'string' && detail.lastError.trim().length > 0
+      ? detail.lastError.trim()
+      : null;
+
+  return {
+    active: detail.active !== false,
+    sharedMode: Boolean(detail.sharedMode),
+    ringKey: typeof detail.ringKey === 'string' ? detail.ringKey.trim().toLowerCase() : '',
+    region,
+    activeRegions: nonNegInt(detail.activeRegions),
+    handoffCount: nonNegInt(detail.handoffCount),
+    retryCount: nonNegInt(detail.retryCount),
+    rejectedCount: nonNegInt(detail.rejectedCount),
+    evictedCount: nonNegInt(detail.evictedCount),
+    online: detail.online !== false,
+    lastError,
+  };
+}
+
+/** Formats a compact 1-line region-handoff & rollback status string for the drawer. */
+export function formatSharedWorldSyncLine(fb: SharedWorldSyncFeedback): string {
+  if (!fb.sharedMode) {
+    return 'Region sync: Local /r/ (network silent)';
+  }
+  const regionTag = fb.region ? `Region (${fb.region.rs}, ${fb.region.ru})` : 'Region pending';
+  const handoffTag = `${fb.handoffCount} ${fb.handoffCount === 1 ? 'handoff' : 'handoffs'}`;
+  const rollbacks = fb.rejectedCount + fb.evictedCount;
+  const rollbackTag = `${rollbacks} ${rollbacks === 1 ? 'rollback' : 'rollbacks'}`;
+  const parts = [regionTag, `${fb.activeRegions} active`, handoffTag];
+  if (fb.retryCount > 0) {
+    parts.push(`${fb.retryCount} ${fb.retryCount === 1 ? 'retry' : 'retries'}`);
+  }
+  parts.push(rollbackTag);
+  if (!fb.online) parts.push('offline');
+  if (fb.lastError) parts.push(fb.lastError);
+  return parts.join(' · ');
 }
 
 /**
@@ -615,6 +709,7 @@ interface DocGuardLike {
   readonly documentElement?: {
     readonly classList?: { contains?: (token: string) => boolean };
   } | null;
+  readonly body?: unknown;
   readonly activeElement?: unknown;
 }
 
@@ -668,13 +763,21 @@ function isSharedEditsEditableTarget(ev: KeyLikeEvent, doc?: DocGuardLike | null
   return false;
 }
 
-/** True when Clean View is active via either `html.aw-clean` or `.aw-ui.aw-clean`. */
+/** True when Clean View is active via `html.aw-clean`, `body.aw-clean`, or `.aw-ui.aw-clean`. */
 export function isSharedEditsCleanViewActive(doc?: DocGuardLike | null): boolean {
   if (!doc) return false;
   try {
     if (doc.documentElement?.classList?.contains?.('aw-clean')) return true;
   } catch {
     // Ignore classList errors on minimal stubs.
+  }
+  try {
+    const bodyClassList = (
+      doc.body as { readonly classList?: { contains?: (token: string) => boolean } } | null
+    )?.classList;
+    if (bodyClassList?.contains?.('aw-clean')) return true;
+  } catch {
+    // Ignore body.classList errors on minimal stubs.
   }
   if (typeof doc.querySelector === 'function') {
     try {

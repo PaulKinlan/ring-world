@@ -9,9 +9,12 @@ import {
   classifySharedEditAuthor,
   classifySharedEditCategory,
   filterSharedEditEntries,
+  formatSharedWorldSyncLine,
   isPosOnOneillWindowStrip,
   isSharedEditsCleanViewActive,
+  parseSharedWorldSyncFeedback,
   resolveOptionBStripCount,
+  SHARED_WORLD_SYNC_EVENT_NAME,
   type SharedEditOverlayEntry,
   shouldHandleSharedEditsEscape,
   shouldToggleSharedEditsHud,
@@ -50,6 +53,9 @@ function makeStubDom() {
       children: [] as unknown[],
       setAttribute(k: string, v: string) {
         this.attrs.set(k, v);
+      },
+      removeAttribute(k: string) {
+        this.attrs.delete(k);
       },
       getAttribute(k: string) {
         return this.attrs.get(k) ?? null;
@@ -572,5 +578,240 @@ describe('shared-edits HUD hotkey, Escape, ARIA modal & Clean View guards (#2654
     } finally {
       ctrl.stop();
     }
+  });
+
+  it('parses & formats passive arcward:shared-world-sync feedback, dedups doc->win, resets on ring change, and detaches on stop()', () => {
+    expect(parseSharedWorldSyncFeedback(null)).toBeNull();
+    expect(parseSharedWorldSyncFeedback({ unrelated: true })).toBeNull();
+
+    const parsed = parseSharedWorldSyncFeedback({
+      active: true,
+      sharedMode: true,
+      ringKey: 'Island-Three',
+      region: { rs: 4, ru: -1 },
+      activeRegions: 3,
+      handoffCount: 2,
+      retryCount: 1,
+      rejectedCount: 1,
+      evictedCount: 0,
+      online: true,
+      lastError: null,
+    });
+    expect(parsed).toEqual({
+      active: true,
+      sharedMode: true,
+      ringKey: 'island-three',
+      region: { rs: 4, ru: -1 },
+      activeRegions: 3,
+      handoffCount: 2,
+      retryCount: 1,
+      rejectedCount: 1,
+      evictedCount: 0,
+      online: true,
+      lastError: null,
+    });
+    if (!parsed) throw new Error('expected parsed sync feedback');
+    const line = formatSharedWorldSyncLine(parsed);
+    expect(line).toContain('Region (4, -1)');
+    expect(line).toContain('3 active');
+    expect(line).toContain('2 handoffs');
+    expect(line).toContain('1 retry');
+    expect(line).toContain('1 rollback');
+
+    const docSyncListeners = new Map<(ev: unknown) => void, unknown>();
+    const winSyncListeners = new Map<(ev: unknown) => void, unknown>();
+    const ringChangeCbs: ((next: {
+      spec: {
+        name: string;
+        circumferenceM: number;
+        ends?: 'rim' | 'caps';
+        bands?: number;
+        generator?: string;
+      };
+    }) => void)[] = [];
+    const dom = makeStubDom();
+    const docWithSync = {
+      ...dom.doc,
+      addEventListener(type: string, fn: (ev: unknown) => void, opts?: unknown) {
+        if (type === SHARED_WORLD_SYNC_EVENT_NAME) docSyncListeners.set(fn, opts);
+      },
+      removeEventListener(type: string, fn: (ev: unknown) => void) {
+        if (type === SHARED_WORLD_SYNC_EVENT_NAME) docSyncListeners.delete(fn);
+      },
+    };
+    const origWinAdd = dom.win.addEventListener.bind(dom.win);
+    const origWinRemove = dom.win.removeEventListener.bind(dom.win);
+    const winWithSync = {
+      ...dom.win,
+      location: { pathname: '/w/island-three' },
+      addEventListener(type: string, fn: (ev: unknown) => void, opts?: unknown) {
+        if (type === SHARED_WORLD_SYNC_EVENT_NAME) {
+          winSyncListeners.set(fn, opts);
+          return;
+        }
+        origWinAdd(type, fn, Boolean(opts));
+      },
+      removeEventListener(type: string, fn: (ev: unknown) => void, opts?: unknown) {
+        if (type === SHARED_WORLD_SYNC_EVENT_NAME) {
+          winSyncListeners.delete(fn);
+          return;
+        }
+        origWinRemove(type, fn, Boolean(opts));
+      },
+    };
+
+    const app = {
+      spec: { name: 'island-three', circumferenceM: 20_480, ends: 'caps' as const, bands: 6 },
+      readLiveView: () => ({
+        tick: 1,
+        pos: { ts0: 0, s: 10, u: 0, h: 12 },
+        look: [0, 0] as const,
+      }),
+      onRingChange: (cb: (next: unknown) => void) => {
+        ringChangeCbs.push(cb as (typeof ringChangeCbs)[number]);
+        return () => {};
+      },
+    } as unknown as App;
+
+    const ctrl = attachSharedEdits(app, {
+      doc: docWithSync as unknown as Document,
+      win: winWithSync as unknown as Window,
+      pathname: '/w/island-three',
+      pollIntervalMs: 0,
+      fetchFn: (async () => new Response('{}', { status: 200 })) as typeof fetch,
+    });
+
+    try {
+      expect(docSyncListeners.size).toBe(1);
+      expect(winSyncListeners.size).toBe(1);
+      for (const opts of docSyncListeners.values()) {
+        expect(opts).toEqual({ passive: true });
+      }
+      for (const opts of winSyncListeners.values()) {
+        expect(opts).toEqual({ passive: true });
+      }
+
+      // Same event object bubbling from doc -> win is deduplicated via WeakSet<Event>.
+      const handoffEv = {
+        type: SHARED_WORLD_SYNC_EVENT_NAME,
+        detail: {
+          active: true,
+          sharedMode: true,
+          ringKey: 'island-three',
+          region: { rs: 2, ru: 0 },
+          activeRegions: 2,
+          handoffCount: 1,
+          retryCount: 0,
+          rejectedCount: 0,
+          evictedCount: 0,
+          online: true,
+          lastError: null,
+        },
+      };
+      for (const fn of docSyncListeners.keys()) fn(handoffEv);
+      for (const fn of winSyncListeners.keys()) fn(handoffEv);
+      expect(ctrl.getSyncFeedback()?.handoffCount).toBe(1);
+      expect(ctrl.getSyncFeedback()?.region).toEqual({ rs: 2, ru: 0 });
+
+      const root = dom.doc.body.children[0] as {
+        children: {
+          children: {
+            className: string;
+            textContent: string;
+            hidden: boolean;
+            getAttribute: (k: string) => string | null;
+          }[];
+        }[];
+      };
+      const drawerChildren = root.children[0]?.children ?? [];
+      const syncEl = drawerChildren.find((c) => c.className === 'aw-se-sync-status');
+      const noticeEl = drawerChildren.find((c) => c.className === 'aw-se-notice');
+      expect(syncEl?.hidden).toBe(false);
+      expect(syncEl?.textContent).toContain('Region (2, 0)');
+      expect(syncEl?.textContent).toContain('1 handoff');
+      expect(noticeEl?.textContent).toContain('Region handoff #1 -> region (2, 0)');
+
+      // Rollback telemetry surfaces alert attribute + rollback notice.
+      const rollbackEv = {
+        type: SHARED_WORLD_SYNC_EVENT_NAME,
+        detail: {
+          active: true,
+          sharedMode: true,
+          ringKey: 'island-three',
+          region: { rs: 2, ru: 0 },
+          activeRegions: 2,
+          handoffCount: 1,
+          retryCount: 0,
+          rejectedCount: 1,
+          evictedCount: 0,
+          online: true,
+          lastError: null,
+        },
+      };
+      for (const fn of docSyncListeners.keys()) fn(rollbackEv);
+      expect(syncEl?.getAttribute('data-sync-alert')).toBe('1');
+      expect(syncEl?.textContent).toContain('1 rollback');
+      expect(noticeEl?.textContent).toContain('Sync rolled back 1 optimistic edit');
+
+      // Ring change cleanly resets sync feedback & propagates generator to Option B guard.
+      for (const cb of ringChangeCbs) {
+        cb({
+          spec: {
+            name: 'island-four',
+            circumferenceM: 20_480,
+            ends: 'caps',
+            generator: 'oneill-banded-v1',
+          },
+        });
+      }
+      expect(ctrl.getSyncFeedback()).toBeNull();
+      expect(syncEl?.hidden).toBe(true);
+      const defaultedBlocked = ctrl.submitEdit({
+        kind: 'build',
+        action: 'place',
+        entityId: 'glass-defaulted-oneill',
+        payload: {
+          pos: { ts0: 0, s: 4_500, u: 0, h: 6 },
+          partKind: 'beacon-mount',
+          material: 'stone',
+          yawDeg: 0,
+        },
+      });
+      expect(defaultedBlocked.ok).toBe(false);
+      if (!defaultedBlocked.ok) {
+        expect(defaultedBlocked.error).toContain('Window Strip 1/3');
+      }
+    } finally {
+      ctrl.stop();
+    }
+    expect(docSyncListeners.size).toBe(0);
+    expect(winSyncListeners.size).toBe(0);
+  });
+
+  it('hardens Option B defaulted oneill-banded-v1, body.aw-clean guard, and forced-colors :disabled without !important', () => {
+    expect(resolveOptionBStripCount({ ends: 'caps', generator: 'oneill-banded-v1' })).toBe(6);
+    expect(
+      resolveOptionBStripCount({ ends: 'caps', bands: 1, generator: 'oneill-banded-v1' }),
+    ).toBe(0);
+    expect(resolveOptionBStripCount({ ends: 'rim', generator: 'oneill-banded-v1' })).toBe(0);
+    expect(resolveOptionBStripCount({ ends: 'caps', bands: 3 })).toBe(6);
+
+    const bodyCleanDoc = {
+      documentElement: { classList: { contains: () => false } },
+      body: { classList: { contains: (cls: string) => cls === 'aw-clean' } },
+      querySelector: () => null,
+    };
+    expect(isSharedEditsCleanViewActive(bodyCleanDoc)).toBe(true);
+    expect(
+      shouldToggleSharedEditsHud({ code: 'KeyX', altKey: true, shiftKey: true }, bodyCleanDoc),
+    ).toBe(false);
+    expect(shouldHandleSharedEditsEscape({ code: 'Escape' }, bodyCleanDoc)).toBe(false);
+
+    expect(SHARED_EDITS_HUD_CSS).not.toContain('!important');
+    expect(SHARED_EDITS_HUD_CSS).toContain('body.aw-clean .aw-se-root');
+    expect(SHARED_EDITS_HUD_CSS).toContain('.aw-se-btn:hover:not(:disabled)');
+    expect(SHARED_EDITS_HUD_CSS).toContain('.aw-se-btn:disabled');
+    expect(SHARED_EDITS_HUD_CSS).toContain('color: GrayText;');
+    expect(SHARED_EDITS_HUD_CSS).toContain('.aw-se-sync-status');
   });
 });

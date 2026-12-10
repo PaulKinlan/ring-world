@@ -33,6 +33,7 @@ export interface SharedEditsClientOptions {
   readonly circumferenceM?: number;
   readonly ends?: 'rim' | 'caps';
   readonly bands?: number;
+  readonly generator?: string;
   readonly authorId?: string;
   /** True on `/w/<ring>` shared worlds; false enforces strict `/r/` zero-network silence. */
   readonly sharedMode?: boolean;
@@ -164,7 +165,8 @@ export class SharedEditsClient {
   #ringKey: string;
   #circumferenceM: number;
   #ends: 'rim' | 'caps';
-  #bands: number;
+  #bands: number | undefined;
+  #generator: string | undefined;
   #authorId: string;
   #sharedMode: boolean;
   #hideAgents: boolean;
@@ -219,7 +221,11 @@ export class SharedEditsClient {
     this.#bands =
       typeof opts.bands === 'number' && Number.isFinite(opts.bands) && opts.bands >= 1
         ? Math.floor(opts.bands)
-        : 1;
+        : undefined;
+    this.#generator =
+      typeof opts.generator === 'string' && opts.generator.trim().length > 0
+        ? opts.generator.trim()
+        : undefined;
     this.#authorId =
       typeof opts.authorId === 'string' && opts.authorId.trim().length > 0
         ? opts.authorId.trim()
@@ -305,7 +311,11 @@ export class SharedEditsClient {
     ringKey: string,
     circumferenceM: number,
     sharedMode?: boolean,
-    habitat?: { readonly ends?: 'rim' | 'caps'; readonly bands?: number },
+    habitat?: {
+      readonly ends?: 'rim' | 'caps';
+      readonly bands?: number;
+      readonly generator?: string;
+    },
   ): void {
     if (this.#stopped) return;
     const nextKey = typeof ringKey === 'string' ? ringKey.trim().toLowerCase() : '';
@@ -323,7 +333,11 @@ export class SharedEditsClient {
       this.#bands =
         typeof habitat.bands === 'number' && Number.isFinite(habitat.bands) && habitat.bands >= 1
           ? Math.floor(habitat.bands)
-          : 1;
+          : undefined;
+      this.#generator =
+        typeof habitat.generator === 'string' && habitat.generator.trim().length > 0
+          ? habitat.generator.trim()
+          : undefined;
     }
     if (changed) {
       this.#optimistic.clear();
@@ -396,6 +410,7 @@ export class SharedEditsClient {
       const stripCheck = isPosOnOneillWindowStrip(op.payload.pos, {
         ends: this.#ends,
         bands: this.#bands,
+        generator: this.#generator,
         circumferenceM: this.#circumferenceM,
       });
       if (stripCheck.onWindow) {
