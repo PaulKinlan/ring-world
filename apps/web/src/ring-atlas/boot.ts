@@ -7,7 +7,7 @@
 //   Delete, validated JSON Export/Import, bounded to 50 entries)
 // - Accessible WCAG 2.2 AA (`>= 4.5:1`), zero-`innerHTML`, `#5106`-compliant `<dialog>` toggled
 //   via collision-free `Alt+Shift+Z`, capture-phase `Escape`, Clean View safe, idempotent `stop()`.
-import { absS, floorMod, fromAbsS, PROTOCOL_VERSION, type RingSpec } from '@arcward/core';
+import { floorMod, fromAbsS, PROTOCOL_VERSION, type RingSpec } from '@arcward/core';
 import type { App } from '../app.ts';
 import {
   ATLAS_LANDMARK_FILTERS,
@@ -38,11 +38,13 @@ import {
   readStoredBookmarks,
   resolveAtlasGeneratorId,
   resolveAtlasHabitatBadge,
+  resolveRingAtlasOrigin,
   resolveSafeAtlasTeleport,
   sanitizeBookmark,
   sanitizeRingSlug,
   shouldCloseRingAtlasOnEscape,
   shouldToggleRingAtlas,
+  wrapAtlasAbsS,
   writeStoredBookmarks,
 } from './types.ts';
 
@@ -110,7 +112,7 @@ body:has(.aw-ui.aw-clean) dialog.aw-atlas-dialog {
   box-sizing: border-box;
   width: min(640px, calc(100vw - 24px));
   max-width: calc(100vw - 24px);
-  max-height: calc(100vh - 48px);
+  max-height: calc(100dvh - 48px);
   margin: auto;
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -302,6 +304,7 @@ body:has(.aw-ui.aw-clean) dialog.aw-atlas-dialog {
   font-size: 13px;
   font-weight: 700;
   color: #f8fafc;
+  overflow-wrap: anywhere;
 }
 .aw-atlas-badge {
   font-size: 11px;
@@ -391,21 +394,28 @@ body:has(.aw-ui.aw-clean) dialog.aw-atlas-dialog {
 .aw-atlas-item-meta {
   font-size: 12px;
   color: #cbd5e1;
+  overflow-wrap: anywhere;
 }
 .aw-atlas-status {
   margin-top: 8px;
   min-height: 16px;
   font-size: 12px;
   color: #fde68a;
+  overflow-wrap: anywhere;
 }
 @media (max-width: 600px) {
   .aw-atlas-trigger {
-    max-width: calc(100vw - 20px);
+    max-width: calc(100dvw - 20px);
+    min-height: 36px;
+  }
+  .aw-atlas-btn,
+  .aw-atlas-chip {
+    min-height: 36px;
   }
   dialog.aw-atlas-dialog,
   .aw-atlas-dialog {
-    width: calc(100vw - 24px);
-    max-width: calc(100vw - 24px);
+    width: calc(100dvw - 24px);
+    max-width: calc(100dvw - 24px);
     padding: 12px;
   }
 }
@@ -588,10 +598,9 @@ export function attachRingAtlas(app: App, opts: AttachRingAtlasOptions = {}): Ri
         : '/r/';
 
   const resolveOrigin = (): string => {
-    if (typeof opts.origin === 'string') return opts.origin;
+    if (typeof opts.origin === 'string') return resolveRingAtlasOrigin(opts.origin);
     try {
-      const o = win?.location?.origin;
-      return typeof o === 'string' && o !== 'null' ? o : '';
+      return resolveRingAtlasOrigin(win?.location?.origin);
     } catch {
       return '';
     }
@@ -600,7 +609,11 @@ export function attachRingAtlas(app: App, opts: AttachRingAtlasOptions = {}): Ri
   const navigate = (url: string): void => {
     if (!isSafeRelativeAtlasUrl(url)) return;
     if (typeof opts.navigate === 'function') {
-      opts.navigate(url);
+      try {
+        opts.navigate(url);
+      } catch {
+        // Isolate caller-supplied navigation hook errors.
+      }
       return;
     }
     try {
@@ -682,6 +695,13 @@ export function attachRingAtlas(app: App, opts: AttachRingAtlasOptions = {}): Ri
     return el;
   };
 
+  const activeCircM = (): number =>
+    typeof activeSpec?.circumferenceM === 'number' &&
+    Number.isFinite(activeSpec.circumferenceM) &&
+    activeSpec.circumferenceM > 0
+      ? activeSpec.circumferenceM
+      : 262_144;
+
   const readPose = (): {
     s: number;
     u: number;
@@ -690,13 +710,23 @@ export function attachRingAtlas(app: App, opts: AttachRingAtlasOptions = {}): Ri
     pitch: number;
     mode: 'walk' | 'fly';
   } => {
-    const live = app.readLiveView?.();
-    const cur = app.readCurrentView?.();
+    let live: ReturnType<NonNullable<App['readLiveView']>> | undefined;
+    let cur: ReturnType<NonNullable<App['readCurrentView']>> | undefined;
+    try {
+      live = app.readLiveView?.();
+    } catch {
+      live = undefined;
+    }
+    try {
+      cur = app.readCurrentView?.();
+    } catch {
+      cur = undefined;
+    }
     const pos = live?.pos ?? cur?.pos ?? { ts0: 0, s: 0, u: 0, h: 0 };
     const look = live?.look ?? cur?.look ?? [0, 0];
     const mode = cur?.mode === 'fly' ? 'fly' : 'walk';
     return {
-      s: absS(pos),
+      s: wrapAtlasAbsS(pos, activeCircM()),
       u: Number.isFinite(pos.u) ? pos.u : 0,
       h: Number.isFinite(pos.h) ? pos.h : 0,
       yaw: Number.isFinite(look[0]) ? look[0] : 0,
@@ -963,7 +993,11 @@ export function attachRingAtlas(app: App, opts: AttachRingAtlasOptions = {}): Ri
         // Isolate sim worker errors cleanly.
       }
     }
-    opts.onTeleport?.(res);
+    try {
+      opts.onTeleport?.(res);
+    } catch {
+      // Isolate caller-supplied teleport observer errors.
+    }
     renderMap();
     setNotice(res.reason);
     return res;
@@ -1276,18 +1310,16 @@ export function attachRingAtlas(app: App, opts: AttachRingAtlasOptions = {}): Ri
 
   const saveCurrentBookmark = (label?: string): RingAtlasBookmark | null => {
     if (stopped) return null;
-    const live = app.readLiveView?.();
-    const pos = live?.pos ?? { ts0: 0, s: 0, u: 0, h: 0 };
-    const look = live?.look ?? [0, 0];
+    const pose = readPose();
     const clean = sanitizeBookmark({
       id: `bm-${now().toString(36)}-${seq++}`,
       ringKey,
       pathKind,
-      s: absS(pos),
-      u: pos.u,
-      h: pos.h,
-      yaw: look[0],
-      pitch: look[1],
+      s: pose.s,
+      u: pose.u,
+      h: pose.h,
+      yaw: pose.yaw,
+      pitch: pose.pitch,
       label: label ?? labelInputEl?.value ?? '',
       createdAt: now(),
     });
@@ -1360,7 +1392,7 @@ export function attachRingAtlas(app: App, opts: AttachRingAtlasOptions = {}): Ri
   };
 
   const onDialogClose = (): void => {
-    if (stopped || !dialogOpen) return;
+    if (stopped || !dialogOpen || dialogEl?.open) return;
     dialogOpen = false;
     if (triggerBtn) triggerBtn.setAttribute('aria-expanded', 'false');
     if (!isAtlasCleanView(doc) && triggerBtn && triggerBtn.isConnected !== false) {
@@ -1704,30 +1736,44 @@ export function attachRingAtlas(app: App, opts: AttachRingAtlasOptions = {}): Ri
     toggleOpen();
   };
   // Capture phase ensures Escape closes the dialog before packages/input/capture.ts intercepts it.
-  win?.addEventListener?.('keydown', onWindowKeyDown, true);
+  safeCall(() => win?.addEventListener?.('keydown', onWindowKeyDown, true));
 
   const onStorage = (ev: Event): void => {
     if (stopped) return;
     const se = ev as StorageEvent;
+    let targetStorage = opts.storage;
+    if (targetStorage === undefined) {
+      try {
+        targetStorage = win?.localStorage ?? null;
+      } catch {
+        targetStorage = null;
+      }
+    }
+    if (se.storageArea != null && targetStorage != null && se.storageArea !== targetStorage) return;
     if (se.key !== null && se.key !== RING_ATLAS_STORAGE_KEY) return;
     bookmarks = readStoredBookmarks(opts.storage);
     renderBookmarks();
     emitStatus();
   };
-  win?.addEventListener?.('storage', onStorage);
+  safeCall(() => win?.addEventListener?.('storage', onStorage));
 
-  const offRing = app.onRingChange?.((next) => {
-    if (stopped) return;
-    activeSpec = next.spec ?? activeSpec;
-    ringKey = sanitizeRingSlug(next.spec?.name, ringKey);
-    pathKind = detectAtlasPathKind(resolvePathname());
-    selectedTarget = null;
-    renderHeaderBadges();
-    renderLandmarks();
-    renderMap();
-    renderFeatured();
-    emitStatus();
-  });
+  let offRing: (() => void) | undefined;
+  try {
+    offRing = app.onRingChange?.((next) => {
+      if (stopped) return;
+      activeSpec = next?.spec ?? activeSpec;
+      ringKey = sanitizeRingSlug(next?.spec?.name, ringKey);
+      pathKind = detectAtlasPathKind(resolvePathname());
+      selectedTarget = null;
+      renderHeaderBadges();
+      renderLandmarks();
+      renderMap();
+      renderFeatured();
+      emitStatus();
+    });
+  } catch {
+    offRing = undefined;
+  }
 
   emitStatus();
 
