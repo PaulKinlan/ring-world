@@ -286,6 +286,7 @@ export function createLivePresenceClient(opts: LivePresenceClientOptions): LiveP
   let idling = false;
   let lastLocalSample: { pos: RingPos; yaw: number; pitch: number } | null = null;
   let lastKnownPos: RingPos | null = null;
+  let forceImmediatePose = visibility === 'public';
   let lastCountdownBucket: number | null = null;
   const poseScratch = new Uint8Array(POSE_PACKET_BYTES);
 
@@ -550,98 +551,127 @@ export function createLivePresenceClient(opts: LivePresenceClientOptions): LiveP
       clearPresenceReconnect();
     }
     const url = buildRingPresenceWsUrl(origin, ringKey);
-    presenceSocket = openManagedSocket(url, createSocket, {
-      onOpen: () => {
+    const schedulePresenceBackoff = (): void => {
+      if (stopped || !sharedMode || !ringKey) return;
+      const delayMs = presenceBackoff.nextDelayMs();
+      presenceReconnectAtMs = nowMs() + delayMs;
+      if (presenceReconnectTimer !== null) clearTimeout(presenceReconnectTimer);
+      presenceReconnectTimer = setTimeout(() => {
+        presenceReconnectTimer = null;
+        if (stopped || !sharedMode || !ringKey) return;
+        const currentNow = nowMs();
+        if (presenceReconnectAtMs === null || currentNow < presenceReconnectAtMs) return;
         clearPresenceReconnect();
-        presenceBackoff.reset();
-        syncLinkConnected();
-        presenceSocket?.sendJson({
-          type: 'hello',
-          entityId: localEntityId,
-          actorKind: 'human',
-          visibility,
-          hideAgents,
-        });
+        ensurePresenceSocket(currentNow);
         emitStatus();
-      },
-      onJson: handlePresenceJson,
-      onClose: () => {
-        presenceSocket = null;
-        if (pendingPing?.source === 'presence') pendingPing = null;
-        pendingHeartbeatSentMs = null;
-        syncLinkConnected();
-        if (!stopped && sharedMode && ringKey) {
-          const delayMs = presenceBackoff.nextDelayMs();
-          presenceReconnectAtMs = nowMs() + delayMs;
-          if (presenceReconnectTimer !== null) clearTimeout(presenceReconnectTimer);
-          presenceReconnectTimer = setTimeout(() => {
-            presenceReconnectTimer = null;
-            if (stopped || !sharedMode || !ringKey) return;
-            const currentNow = nowMs();
-            if (presenceReconnectAtMs === null || currentNow < presenceReconnectAtMs) return;
-            clearPresenceReconnect();
-            ensurePresenceSocket(currentNow);
-            emitStatus();
-          }, delayMs);
-        }
-        emitStatus();
-      },
-    });
+      }, delayMs);
+    };
+    try {
+      presenceSocket = openManagedSocket(url, createSocket, {
+        onOpen: () => {
+          clearPresenceReconnect();
+          presenceBackoff.reset();
+          syncLinkConnected();
+          presenceSocket?.sendJson({
+            type: 'hello',
+            entityId: localEntityId,
+            actorKind: 'human',
+            visibility,
+            hideAgents,
+          });
+          emitStatus();
+        },
+        onJson: handlePresenceJson,
+        onClose: () => {
+          presenceSocket = null;
+          if (pendingPing?.source === 'presence') pendingPing = null;
+          pendingHeartbeatSentMs = null;
+          syncLinkConnected();
+          schedulePresenceBackoff();
+          emitStatus();
+        },
+      });
+    } catch {
+      presenceSocket = null;
+      syncLinkConnected();
+      schedulePresenceBackoff();
+      emitStatus();
+    }
   };
 
   const openShard = (coord: SharedWorldRegionCoord, readOnly: boolean): ShardConnection | null => {
     if (stopped || !sharedMode || !ringKey || !createSocket) return null;
     const key = regionKey(coord);
     const url = buildRegionShardWsUrl(origin, ringKey, coord, { readOnly, hideAgents });
-    const socket = openManagedSocket(url, createSocket, {
-      onOpen: () => {
-        clearShardReconnect(key);
-        shardBackoffs.get(key)?.reset();
-        syncLinkConnected();
-        socket.sendJson({
-          type: 'subscribe',
-          entityId: localEntityId,
-          actorKind: 'human',
-          readOnly,
-          visibility,
-          hideAgents,
-        });
+    const scheduleShardBackoff = (): void => {
+      if (stopped || !sharedMode || !ringKey) return;
+      const backoff = getShardBackoff(key);
+      const delayMs = backoff.nextDelayMs();
+      shardReconnectAtMs.set(key, nowMs() + delayMs);
+      const prevTimer = shardReconnectTimers.get(key);
+      if (prevTimer !== undefined) clearTimeout(prevTimer);
+      const timer = setTimeout(() => {
+        shardReconnectTimers.delete(key);
+        if (stopped || !sharedMode || !ringKey || !lastKnownPos) return;
+        const currentNow = nowMs();
+        const deadline = shardReconnectAtMs.get(key);
+        if (deadline === undefined || currentNow < deadline) return;
+        shardReconnectAtMs.delete(key);
+        syncRegionSockets(lastKnownPos, currentNow);
         emitStatus();
-      },
-      onBinary: (bytes) => {
-        ingestRemotePacket(decodePosePacket(bytes));
-      },
-      onJson: handleShardJson,
-      onClose: () => {
-        const current = shards.get(key);
-        if (current?.socket === socket) {
-          shards.delete(key);
-          if (pendingPing?.source === 'shard' && pendingPing.shardKey === key) {
-            pendingPing = null;
-          }
+      }, delayMs);
+      shardReconnectTimers.set(key, timer);
+    };
+    let socket: ManagedSocket;
+    try {
+      socket = openManagedSocket(url, createSocket, {
+        onOpen: () => {
+          clearShardReconnect(key);
+          shardBackoffs.get(key)?.reset();
           syncLinkConnected();
-          if (!stopped && sharedMode && ringKey) {
-            const backoff = getShardBackoff(key);
-            const delayMs = backoff.nextDelayMs();
-            shardReconnectAtMs.set(key, nowMs() + delayMs);
-            const prevTimer = shardReconnectTimers.get(key);
-            if (prevTimer !== undefined) clearTimeout(prevTimer);
-            const timer = setTimeout(() => {
-              shardReconnectTimers.delete(key);
-              if (stopped || !sharedMode || !ringKey || !lastKnownPos) return;
-              const currentNow = nowMs();
-              const deadline = shardReconnectAtMs.get(key);
-              if (deadline === undefined || currentNow < deadline) return;
-              shardReconnectAtMs.delete(key);
-              syncRegionSockets(lastKnownPos, currentNow);
-              emitStatus();
-            }, delayMs);
-            shardReconnectTimers.set(key, timer);
+          socket.sendJson({
+            type: 'subscribe',
+            entityId: localEntityId,
+            actorKind: 'human',
+            readOnly,
+            visibility,
+            hideAgents,
+          });
+          // Re-announce local host pose immediately after a writable shard connects/reconnects in public mode.
+          if (visibility === 'public' && !readOnly) {
+            forceImmediatePose = true;
+            lastPoseSentMs = -1;
+            const latest =
+              lastLocalSample ?? (lastKnownPos ? { pos: lastKnownPos, yaw: 0, pitch: 0 } : null);
+            if (latest) {
+              maybeSendPose(latest, nowMs());
+            }
           }
           emitStatus();
-        }
-      },
-    });
+        },
+        onBinary: (bytes) => {
+          ingestRemotePacket(decodePosePacket(bytes));
+        },
+        onJson: handleShardJson,
+        onClose: () => {
+          const current = shards.get(key);
+          if (current?.socket === socket) {
+            shards.delete(key);
+            if (pendingPing?.source === 'shard' && pendingPing.shardKey === key) {
+              pendingPing = null;
+            }
+            syncLinkConnected();
+            scheduleShardBackoff();
+            emitStatus();
+          }
+        },
+      });
+    } catch {
+      syncLinkConnected();
+      scheduleShardBackoff();
+      emitStatus();
+      return null;
+    }
     const conn: ShardConnection = { key, coord, readOnly, socket };
     shards.set(key, conn);
     return conn;
@@ -817,14 +847,17 @@ export function createLivePresenceClient(opts: LivePresenceClientOptions): LiveP
     // Enforce `'stealth'` privacy default: never transmit live pose until explicitly `'public'`.
     if (visibility !== 'public') {
       idling = true;
+      forceImmediatePose = false;
       return;
     }
     const mode: PresenceMoveMode = sample.mode ?? 'walk';
     const moving = detectMovement(sample, now);
     idling = !moving;
     const intervalMs = poseSendIntervalMs(mode, moving);
-    if (!Number.isFinite(intervalMs)) return;
-    if (lastPoseSentMs >= 0 && now - lastPoseSentMs < intervalMs) return;
+    if (!forceImmediatePose) {
+      if (!Number.isFinite(intervalMs)) return;
+      if (lastPoseSentMs >= 0 && now - lastPoseSentMs < intervalMs) return;
+    }
     if (!activeRegion) return;
     const conn = shards.get(regionKey(activeRegion));
     if (!conn || conn.readOnly || !conn.socket.isOpen()) return;
@@ -852,6 +885,7 @@ export function createLivePresenceClient(opts: LivePresenceClientOptions): LiveP
     );
     conn.socket.sendBinary(poseScratch);
     lastPoseSentMs = now;
+    forceImmediatePose = false;
   };
 
   return {
@@ -865,6 +899,7 @@ export function createLivePresenceClient(opts: LivePresenceClientOptions): LiveP
       visibility = sanitized;
       lastPoseSentMs = -1;
       lastHeartbeatSentMs = -1;
+      forceImmediatePose = visibility === 'public';
       presenceSocket?.sendJson({
         type: 'visibility',
         entityId: localEntityId,
@@ -876,6 +911,13 @@ export function createLivePresenceClient(opts: LivePresenceClientOptions): LiveP
           entityId: localEntityId,
           visibility,
         });
+      }
+      if (visibility === 'public') {
+        const latest =
+          lastLocalSample ?? (lastKnownPos ? { pos: lastKnownPos, yaw: 0, pitch: 0 } : null);
+        if (latest) {
+          maybeSendPose(latest, nowMs());
+        }
       }
       emitStatus();
     },
@@ -925,6 +967,7 @@ export function createLivePresenceClient(opts: LivePresenceClientOptions): LiveP
       pendingPing = null;
       pendingHeartbeatSentMs = null;
       lastPingSentMs = -1;
+      if (visibility === 'public') forceImmediatePose = true;
       ensurePresenceSocket(now);
       if (lastKnownPos) {
         syncRegionSockets(lastKnownPos, now);
