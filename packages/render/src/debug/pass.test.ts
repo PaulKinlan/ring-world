@@ -286,4 +286,116 @@ describe('DebugGridPass ordering (#455)', () => {
       expect(Number.isFinite(ring.rotationS)).toBe(true);
     }
   });
+
+  it('initializes without browser WebGPU globals, deduplicates steady-state uploads, clamps extreme f32 coords, and uses Metal-3 ordered WGSL guards', async () => {
+    const prevStage = globalThis.GPUShaderStage;
+    const prevUsage = globalThis.GPUBufferUsage;
+    (globalThis as { GPUShaderStage?: unknown }).GPUShaderStage = undefined;
+    (globalThis as { GPUBufferUsage?: unknown }).GPUBufferUsage = undefined;
+    try {
+      const layoutEntries: GPUBindGroupLayoutEntry[] = [];
+      const bufferUsages: number[] = [];
+      const writes: Float32Array[] = [];
+      let draws = 0;
+
+      const device = {
+        createBindGroupLayout(desc: GPUBindGroupLayoutDescriptor) {
+          for (const e of desc.entries) layoutEntries.push(e);
+          return {};
+        },
+        createShaderModule: () => ({}),
+        createPipelineLayout: () => ({}),
+        createRenderPipelineAsync: async () => ({}) as GPURenderPipeline,
+        createBuffer(desc: GPUBufferDescriptor) {
+          bufferUsages.push(desc.usage);
+          return { destroy() {} };
+        },
+        createBindGroup: () => ({}),
+        queue: {
+          writeBuffer(_buf: GPUBuffer, _offset: number, data: Float32Array) {
+            writes.push(new Float32Array(data));
+          },
+        },
+      } as unknown as GPUDevice;
+
+      const pass = debugGridFactory() as ReturnType<typeof debugGridFactory> & {
+        readonly lastUploadedBytes: number;
+      };
+      await pass.init(device, debugRing());
+
+      // Spec bitflag fallbacks: FRAGMENT = 0x2, UNIFORM | COPY_DST = 0x48.
+      expect(layoutEntries.map((e) => e.visibility)).toEqual([0x2, 0x2]);
+      expect(bufferUsages).toEqual([0x40 | 0x08]);
+      expect(pass.lastUploadedBytes).toBe(0);
+
+      const frameUniforms = {} as GPUBuffer;
+      const makeCtx = (
+        circumferenceM: number,
+        origin: { absS: number; u: number; h: number },
+      ): FrameContext =>
+        ({
+          ring: { circumferenceM } as RingSpec,
+          origin,
+          frameUniforms,
+          colorView: {} as GPUTextureView,
+          depthView: {} as GPUTextureView,
+          encoder: {
+            beginRenderPass() {
+              return {
+                setPipeline() {},
+                setBindGroup() {},
+                draw() {
+                  draws++;
+                },
+                end() {},
+              } as unknown as GPURenderPassEncoder;
+            },
+          } as unknown as GPUCommandEncoder,
+        }) as unknown as FrameContext;
+
+      // First encode uploads 16 bytes; identical steady-state frames (including -0) upload 0 bytes.
+      pass.encode(makeCtx(1000, { absS: 250, u: 0, h: 12 }));
+      expect(pass.lastUploadedBytes).toBe(16);
+      expect(writes).toHaveLength(1);
+      expect(draws).toBe(1);
+
+      pass.encode(makeCtx(1000, { absS: 250, u: -0, h: 12 }));
+      expect(pass.lastUploadedBytes).toBe(0);
+      expect(writes).toHaveLength(1);
+      expect(draws).toBe(2);
+
+      // Changed origin re-uploads 16 bytes; extreme finite f64 inputs stay finite in f32.
+      pass.encode(makeCtx(1e308, { absS: 1e40, u: 1e50, h: -1e50 }));
+      expect(pass.lastUploadedBytes).toBe(16);
+      expect(writes).toHaveLength(2);
+      expect(Array.from(writes[1] ?? []).every((v) => Number.isFinite(v))).toBe(true);
+
+      // Missing encoder / attachments skips cleanly and resets lastUploadedBytes to 0.
+      pass.encode({
+        ring: { circumferenceM: 1000 } as RingSpec,
+        origin: { absS: 0, u: 0, h: 5 },
+        frameUniforms,
+        colorView: null,
+        depthView: null,
+        encoder: null,
+      } as unknown as FrameContext);
+      expect(pass.lastUploadedBytes).toBe(0);
+
+      pass.destroy();
+      expect(pass.lastUploadedBytes).toBe(0);
+
+      // Metal-3 fast-math ordered NaN/+Inf guards in WGSL (zero self-equality NaN checks).
+      expect(DEBUG_GRID_WGSL).toContain(
+        'let hit = (dir.z < -1e-4) && (camH > 0.0) && (camH <= 1e12);',
+      );
+      expect(DEBUG_GRID_WGSL).toContain('(c >= vec3<f32>(0.0)) & (c <= vec3<f32>(16.0))');
+      expect(DEBUG_GRID_WGSL).toContain(
+        'let depthFinite = (rawDepth >= -1e20) && (rawDepth <= 1e20);',
+      );
+      expect(DEBUG_GRID_WGSL).not.toMatch(/\b([A-Za-z0-9_.]+)\s*==\s*\1\b/);
+    } finally {
+      (globalThis as { GPUShaderStage?: unknown }).GPUShaderStage = prevStage;
+      (globalThis as { GPUBufferUsage?: unknown }).GPUBufferUsage = prevUsage;
+    }
+  });
 });
