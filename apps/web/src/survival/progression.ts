@@ -19,8 +19,54 @@ import {
 export const SURVIVAL_PROGRESSION_EVENT = 'arcward:survival-progression';
 /** CustomEvent requesting a field action (`forage`, `gather`, `salvage`, `deploy-beacon`, `repair-relay`, `light-torch`). */
 export const SURVIVAL_FIELD_ACTION_EVENT = 'arcward:survival-field-action';
+/** Passive M5 modular shelter enclosure & hearth warmth event (`#3334`). */
+export const SURVIVAL_BUILDING_ENCLOSURE_EVENT = 'arcward:building-enclosure';
+/** Passive M3 seasonal ecology forcing event (`?flags=ecology`). */
+export const SURVIVAL_ECOLOGY_EVENT = 'arcward:ecology';
+/** Passive M2/M6 craft flight-envelope event (`#3410`). */
+export const SURVIVAL_CRAFT_ENVELOPE_EVENT = 'arcward:craft-flight-envelope';
 /** Collision-free shortcut (`Alt+Shift+B`) toggling the M5 Field Craft & Camp dialog. */
 export const SURVIVAL_FIELD_TOGGLE_KEY = 'KeyB';
+
+export type SurvivalCraftEnvelopeRegime =
+  | 'surface-aero'
+  | 'stratosphere-blend'
+  | 'exosphere-rcs'
+  | 'orbital-handoff'
+  | 'oneill-axial-lowg';
+
+export interface SurvivalBuildingEnclosureState {
+  readonly active: boolean;
+  readonly sheltered: boolean;
+  readonly enclosure: number;
+  readonly hearthWarmth: number;
+  readonly hasBeacon: boolean;
+  readonly material: string;
+}
+
+export type SurvivalEcologySeasonKind = 'orbital' | 'squares' | 'artificial' | 'none';
+
+export type SurvivalEcologySeasonQuarter =
+  | 'spring-bloom'
+  | 'summer-peak'
+  | 'autumn-drift'
+  | 'winter-refuge';
+
+export interface SurvivalEcologySeasonState {
+  readonly seasonKind: SurvivalEcologySeasonKind;
+  readonly seasonQuarter: SurvivalEcologySeasonQuarter | null;
+  readonly seasonPhaseDeg: number | null;
+  readonly tempDeltaC: number;
+  readonly wetnessScale: number;
+  readonly seasonLabel: string;
+}
+
+export interface SurvivalCraftEnvelopeState {
+  readonly regime: SurvivalCraftEnvelopeRegime;
+  readonly mounted: boolean;
+  readonly shielded: boolean;
+  readonly label: string;
+}
 
 export const SURVIVAL_PROGRESS_STORAGE_PREFIX = 'arcward.survival.progress.v1.';
 export const SURVIVAL_HARVEST_CELL_M = 120;
@@ -110,6 +156,12 @@ export interface SurvivalProgressionSnapshot {
   readonly totalMilestones: number;
   readonly recipes: readonly InventoryRecipeStatus[];
   readonly notice: string;
+  readonly buildingSheltered?: boolean;
+  readonly hearthWarmth?: number;
+  readonly seasonTempDeltaC?: number;
+  readonly seasonLabel?: string;
+  readonly craftEnvelopeRegime?: SurvivalCraftEnvelopeRegime;
+  readonly craftEnvelopeShielded?: boolean;
 }
 
 export interface SurvivalFieldOutcome {
@@ -303,6 +355,42 @@ const BIOME_PROFILES: Readonly<Record<string, SurvivalBiomeProfile>> = {
     salvagePool: ['conduit-cell', 'builder-alloy', 'resonator-shard'],
     climateHint: 'Sub-zero calving lagoons — keep shelter beacons nearby',
   },
+  'sea-stacks-v1': {
+    id: 'sea-stacks-v1',
+    label: 'Sea-Stack Headland Coast',
+    biomeHeatC: 1,
+    floraPool: ['moss-kelp', 'reed-fibre', 'resin-wood'],
+    terrainPool: ['basalt', 'sand', 'stone'],
+    salvagePool: ['builder-alloy', 'conduit-cell', 'resonator-shard'],
+    climateHint: 'Brisk coastal headlands, spray bluffs & sheltered sand coves',
+  },
+  'limestone-cenotes-v1': {
+    id: 'limestone-cenotes-v1',
+    label: 'Turquoise Cenote Karst',
+    biomeHeatC: 6,
+    floraPool: ['native-fruit', 'moss-kelp', 'reed-fibre', 'resin-wood'],
+    terrainPool: ['stone', 'clay', 'soil'],
+    salvagePool: ['resonator-shard', 'builder-alloy', 'conduit-cell'],
+    climateHint: 'Warm sunlit limestone sinkholes & abundant freshwater cenotes',
+  },
+  'mangrove-deltas-v1': {
+    id: 'mangrove-deltas-v1',
+    label: 'Tidal Mangrove Deltas',
+    biomeHeatC: 7,
+    floraPool: ['moss-kelp', 'reed-fibre', 'native-fruit', 'resin-wood'],
+    terrainPool: ['clay', 'soil', 'sand'],
+    salvagePool: ['builder-alloy', 'resonator-shard', 'conduit-cell'],
+    climateHint: 'Humid estuarine delta channels & dense mangrove hummocks',
+  },
+  'obsidian-steppes-v1': {
+    id: 'obsidian-steppes-v1',
+    label: 'Obsidian Basalt Steppes',
+    biomeHeatC: -3,
+    floraPool: ['resin-wood', 'reed-fibre'],
+    terrainPool: ['basalt', 'stone', 'clay'],
+    salvagePool: ['conduit-cell', 'builder-alloy', 'resonator-shard'],
+    climateHint: 'Windswept volcanic tablelands & cold tectonic rift lakes',
+  },
 };
 
 /** Resolves human-readable fallback title for future 22+ world generators cleanly. */
@@ -330,13 +418,172 @@ export function resolveSurvivalBiomeProfile(
   };
 }
 
-/** Normalizes O'Neill Option B strip count (even `bands: 6` & odd `bands: 3` -> `6` strips = 3L+3W). */
+/**
+ * Normalizes O'Neill Option B strip count (even `bands: 6`, odd `bands: 3`, and defaulted
+ * `generator: 'oneill-banded-v1'` with omitted `bands` -> `6` strips = 3L+3W).
+ */
 export function resolveSurvivalOptionBStripCount(spec: RingSpec | null | undefined): number {
   if (spec?.ends !== 'caps') return 0;
-  const raw =
-    typeof spec.bands === 'number' && Number.isFinite(spec.bands) ? Math.floor(spec.bands) : 1;
-  if (raw < 2) return 0;
-  return raw % 2 === 0 ? raw : raw * 2;
+  if (typeof spec.bands === 'number' && Number.isFinite(spec.bands)) {
+    const raw = Math.floor(spec.bands);
+    if (raw < 2) return 0;
+    return raw % 2 === 0 ? raw : raw * 2;
+  }
+  const gen = typeof spec.generator === 'string' ? spec.generator.trim().toLowerCase() : '';
+  return gen === 'oneill-banded-v1' ? 6 : 0;
+}
+
+/** Parses passive `arcward:building-enclosure` detail safely into hearth/shelter state. */
+export function parseSurvivalBuildingEnclosure(
+  raw: unknown,
+): SurvivalBuildingEnclosureState | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const d = raw as Record<string, unknown>;
+  const active = d.active !== false;
+  if (!active) {
+    return {
+      active: false,
+      sheltered: false,
+      enclosure: 0,
+      hearthWarmth: 0,
+      hasBeacon: false,
+      material: 'timber',
+    };
+  }
+  const enclosure =
+    typeof d.enclosure === 'number' && Number.isFinite(d.enclosure)
+      ? Math.max(0, Math.min(1, d.enclosure))
+      : d.sheltered === true
+        ? 1
+        : 0;
+  const hearthWarmth =
+    typeof d.hearthWarmth === 'number' && Number.isFinite(d.hearthWarmth)
+      ? Math.max(0, Math.min(1, d.hearthWarmth))
+      : 0;
+  const sheltered = d.sheltered === true || enclosure >= 0.5;
+  const hasBeacon = d.hasBeacon === true;
+  const material =
+    typeof d.material === 'string' && d.material.trim() ? d.material.trim().slice(0, 24) : 'timber';
+  return { active: true, sheltered, enclosure, hearthWarmth, hasBeacon, material };
+}
+
+const ECOLOGY_QUARTER_LABELS: Record<SurvivalEcologySeasonQuarter, string> = {
+  'spring-bloom': 'Spring Bloom',
+  'summer-peak': 'Summer Peak',
+  'autumn-drift': 'Autumn Drift',
+  'winter-refuge': 'Winter Refuge',
+};
+
+const ECOLOGY_QUARTER_BY_INDEX: readonly SurvivalEcologySeasonQuarter[] = [
+  'spring-bloom',
+  'summer-peak',
+  'autumn-drift',
+  'winter-refuge',
+];
+
+function normalizeEcologySeasonQuarter(
+  rawQuarter: unknown,
+  phaseDeg: number | null,
+): SurvivalEcologySeasonQuarter | null {
+  if (typeof rawQuarter === 'string') {
+    const q = rawQuarter.trim().toLowerCase();
+    if (
+      q === 'spring-bloom' ||
+      q === 'summer-peak' ||
+      q === 'autumn-drift' ||
+      q === 'winter-refuge'
+    ) {
+      return q;
+    }
+    if (q === 'spring') return 'spring-bloom';
+    if (q === 'summer') return 'summer-peak';
+    if (q === 'autumn' || q === 'fall') return 'autumn-drift';
+    if (q === 'winter') return 'winter-refuge';
+  } else if (typeof rawQuarter === 'number' && Number.isFinite(rawQuarter)) {
+    const idx = floorMod(Math.floor(rawQuarter), 4);
+    return ECOLOGY_QUARTER_BY_INDEX[idx] ?? null;
+  }
+  if (phaseDeg !== null) {
+    const idx = floorMod(Math.floor(phaseDeg / 90), 4);
+    return ECOLOGY_QUARTER_BY_INDEX[idx] ?? null;
+  }
+  return null;
+}
+
+/**
+ * Parses passive `arcward:ecology` detail aligned 1:1 with live `EcologyHudSnapshot`
+ * (`seasonKind: 'orbital' | 'squares' | 'artificial'`, `seasonQuarter`, `seasonPhaseDeg`,
+ * `tempDeltaC`, `wetnessScale`).
+ */
+export function parseSurvivalEcologyEvent(raw: unknown): SurvivalEcologySeasonState | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const d = raw as Record<string, unknown>;
+  const rawKind = typeof d.seasonKind === 'string' ? d.seasonKind.trim().toLowerCase() : '';
+  const seasonKind: SurvivalEcologySeasonKind =
+    rawKind === 'orbital' || rawKind === 'squares' || rawKind === 'artificial' ? rawKind : 'none';
+  const seasonPhaseDeg =
+    typeof d.seasonPhaseDeg === 'number' && Number.isFinite(d.seasonPhaseDeg)
+      ? floorMod(d.seasonPhaseDeg, 360)
+      : null;
+  const seasonQuarter = normalizeEcologySeasonQuarter(d.seasonQuarter, seasonPhaseDeg);
+  const tempDeltaC =
+    typeof d.tempDeltaC === 'number' && Number.isFinite(d.tempDeltaC)
+      ? Math.max(-25, Math.min(25, d.tempDeltaC))
+      : 0;
+  const wetnessScale =
+    typeof d.wetnessScale === 'number' && Number.isFinite(d.wetnessScale)
+      ? Math.max(0.25, Math.min(2.5, d.wetnessScale))
+      : 1;
+  const seasonLabel = seasonQuarter
+    ? ECOLOGY_QUARTER_LABELS[seasonQuarter]
+    : seasonKind === 'orbital'
+      ? 'Orbital Season'
+      : seasonKind === 'squares'
+        ? 'Shadow-Square Season'
+        : seasonKind === 'artificial'
+          ? 'Artificial Season'
+          : 'Equinox';
+  return {
+    seasonKind,
+    seasonQuarter,
+    seasonPhaseDeg,
+    tempDeltaC,
+    wetnessScale,
+    seasonLabel,
+  };
+}
+
+const VALID_CRAFT_REGIMES = new Set<SurvivalCraftEnvelopeRegime>([
+  'surface-aero',
+  'stratosphere-blend',
+  'exosphere-rcs',
+  'orbital-handoff',
+  'oneill-axial-lowg',
+]);
+
+const CRAFT_REGIME_LABELS: Record<SurvivalCraftEnvelopeRegime, string> = {
+  'surface-aero': 'Surface Aero',
+  'stratosphere-blend': 'Aero/RCS Blend',
+  'exosphere-rcs': 'RCS Exosphere',
+  'orbital-handoff': 'Orbital Handoff',
+  'oneill-axial-lowg': 'Axial Low-G',
+};
+
+/** Parses passive `arcward:craft-flight-envelope` detail aligned with all 5 live `#3410` regimes. */
+export function parseSurvivalCraftEnvelope(raw: unknown): SurvivalCraftEnvelopeState | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const d = raw as Record<string, unknown>;
+  const rawRegime = typeof d.regime === 'string' ? d.regime.trim().toLowerCase() : '';
+  if (!VALID_CRAFT_REGIMES.has(rawRegime as SurvivalCraftEnvelopeRegime)) return null;
+  const regime = rawRegime as SurvivalCraftEnvelopeRegime;
+  const mounted = d.mounted !== false;
+  const shielded = mounted && regime !== 'surface-aero';
+  return {
+    regime,
+    mounted,
+    shielded,
+    label: CRAFT_REGIME_LABELS[regime],
+  };
 }
 
 /** True when `sAbsM` falls over an O'Neill Option B transparent glass window strip. */

@@ -58,7 +58,11 @@ export const SURVIVAL_FIELD_HUD_CSS = `
 html.aw-clean .aw-sf-trigger,
 body.aw-clean .aw-sf-trigger,
 .aw-clean .aw-sf-trigger,
-body:has(.aw-ui.aw-clean) .aw-sf-trigger {
+body:has(.aw-ui.aw-clean) .aw-sf-trigger,
+html.aw-clean dialog.aw-sf-dialog,
+body.aw-clean dialog.aw-sf-dialog,
+.aw-clean dialog.aw-sf-dialog,
+body:has(.aw-ui.aw-clean) dialog.aw-sf-dialog {
   display: none;
 }
 .aw-sf-trigger:focus-visible,
@@ -70,8 +74,9 @@ body:has(.aw-ui.aw-clean) .aw-sf-trigger {
 }
 dialog.aw-sf-dialog {
   width: min(600px, calc(100vw - 28px));
-  max-height: calc(100vh - 56px);
+  max-height: calc(100dvh - 140px);
   overflow-y: auto;
+  overscroll-behavior: contain;
   border-radius: 14px;
   border: 1px solid rgba(148, 163, 184, 0.45);
   background: #0c121a;
@@ -83,11 +88,26 @@ dialog.aw-sf-dialog {
 dialog.aw-sf-dialog::backdrop {
   background: rgba(2, 6, 14, 0.68);
 }
-:where(body:has(.aw-oneill-pill:not([hidden])), body:has(.aw-first-light:not([hidden]))) dialog.aw-sf-dialog {
-  max-height: calc(100vh - 136px);
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) dialog.aw-sf-dialog,
+:where(body:has(.aw-toast.aw-show)) dialog.aw-sf-dialog {
+  max-height: calc(100dvh - 196px);
 }
-:where(body:has(.aw-p-audio-captions:not([hidden]):not(:empty)), body:has(.aw-toast.aw-show)) dialog.aw-sf-dialog {
-  max-height: calc(100vh - 180px);
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden]))) dialog.aw-sf-dialog,
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) dialog.aw-sf-dialog {
+  max-height: calc(100dvh - 248px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) dialog.aw-sf-dialog {
+  max-height: calc(100dvh - 300px);
+}
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden]))) dialog.aw-sf-dialog {
+  max-height: calc(100dvh - 220px);
+}
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) dialog.aw-sf-dialog,
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-toast.aw-show)) dialog.aw-sf-dialog {
+  max-height: calc(100dvh - 276px);
+}
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) dialog.aw-sf-dialog {
+  max-height: calc(100dvh - 328px);
 }
 .aw-sf-head {
   display: flex;
@@ -274,6 +294,14 @@ dialog.aw-sf-dialog::backdrop {
     color: CanvasText;
     border: 1px solid CanvasText;
   }
+  .aw-sf-title,
+  .aw-sf-meta,
+  .aw-sf-section-title,
+  .aw-sf-row-label,
+  .aw-sf-row-detail,
+  .aw-sf-status {
+    color: CanvasText;
+  }
   .aw-sf-pill-done {
     forced-color-adjust: auto;
     background: Highlight;
@@ -293,12 +321,14 @@ dialog.aw-sf-dialog::backdrop {
     color: ButtonText;
     border: 1px solid ButtonText;
   }
+  .aw-sf-trigger:disabled,
   .aw-sf-btn:disabled,
   .aw-sf-btn-primary:disabled,
   .aw-sf-craft-btn:disabled {
     background: ButtonFace;
     color: GrayText;
     border-color: GrayText;
+    opacity: 1;
   }
   .aw-sf-trigger:hover,
   .aw-sf-btn:hover:not(:disabled),
@@ -463,7 +493,11 @@ export function mountSurvivalFieldHud(
   const relayBadge = doc.createElement('span');
   relayBadge.className = 'aw-sf-badge';
   relayBadge.setAttribute('data-sf-badge', 'relays');
-  badgesEl.append(biomeBadge, habitatBadge, campBadge, relayBadge);
+  const liveEnvBadge = doc.createElement('span');
+  liveEnvBadge.className = 'aw-sf-badge';
+  liveEnvBadge.setAttribute('data-sf-badge', 'live-env');
+  liveEnvBadge.hidden = true;
+  badgesEl.append(biomeBadge, habitatBadge, campBadge, relayBadge, liveEnvBadge);
   headLeft.append(title, badgesEl);
 
   const closeBtn = doc.createElement('button');
@@ -667,9 +701,28 @@ export function mountSurvivalFieldHud(
     biomeBadge.textContent = `${snap.biomeLabel} (${snap.biomeHeatC >= 0 ? '+' : ''}${snap.biomeHeatC}°C)`;
     habitatBadge.textContent = snap.habitatLabel;
     campBadge.textContent = snap.sheltered
-      ? `Sheltered · ${snap.activeCampLabel}`
+      ? snap.buildingSheltered
+        ? (snap.hearthWarmth ?? 0) >= 0.25
+          ? 'Hearth Shelter'
+          : 'Modular Shelter'
+        : `Sheltered · ${snap.activeCampLabel}`
       : `Camp ${snap.shelterDistanceM} m`;
     relayBadge.textContent = `Relays: ${snap.repairedRelayCount}`;
+    const liveParts: string[] = [];
+    if (snap.craftEnvelopeShielded && snap.craftEnvelopeRegime) {
+      liveParts.push(`Cabin Shield · ${snap.craftEnvelopeRegime}`);
+    }
+    if (snap.seasonLabel && snap.seasonTempDeltaC !== undefined) {
+      const sign = snap.seasonTempDeltaC >= 0 ? '+' : '';
+      liveParts.push(`${snap.seasonLabel} ${sign}${Math.round(snap.seasonTempDeltaC)}°C`);
+    }
+    if (liveParts.length > 0) {
+      liveEnvBadge.hidden = false;
+      liveEnvBadge.textContent = liveParts.join(' · ');
+    } else {
+      liveEnvBadge.hidden = true;
+      liveEnvBadge.textContent = '';
+    }
     climateMeta.textContent = `${snap.climateHint}${snap.hasInsulatedCloak ? ' · Insulated Rim Cloak active' : ''}`;
 
     forageBtn.disabled = !snap.active || snap.onOptionBWindow;

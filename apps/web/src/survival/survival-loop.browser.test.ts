@@ -3,7 +3,12 @@ import { describe, expect, it } from 'vitest';
 import { page } from 'vitest/browser';
 import type { App } from '../app.ts';
 import { attachSurvivalBridge } from './boot.ts';
-import { SURVIVAL_PROGRESS_STORAGE_PREFIX } from './progression.ts';
+import {
+  SURVIVAL_BUILDING_ENCLOSURE_EVENT,
+  SURVIVAL_CRAFT_ENVELOPE_EVENT,
+  SURVIVAL_ECOLOGY_EVENT,
+  SURVIVAL_PROGRESS_STORAGE_PREFIX,
+} from './progression.ts';
 
 function parseRgb(color: string): [number, number, number] {
   const m = color.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/);
@@ -177,6 +182,73 @@ describe('survival M5 Field Craft & Progression HUD (browser)', () => {
     window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape', bubbles: true }));
     expect(dialog?.open).toBe(true);
     document.documentElement.classList.remove('aw-clean');
+
+    // Live Hearth Shelter, Ecology Season & Craft Flight Envelope couple into in-dialog badges (zero new floating pills)
+    const liveEnvBadge = dialog?.querySelector<HTMLElement>('[data-sf-badge="live-env"]');
+    const campBadge = dialog?.querySelector<HTMLElement>('[data-sf-badge="camp"]');
+    expect(liveEnvBadge?.hidden).toBe(true);
+
+    document.dispatchEvent(
+      new CustomEvent(SURVIVAL_BUILDING_ENCLOSURE_EVENT, {
+        detail: {
+          active: true,
+          sheltered: true,
+          enclosure: 0.9,
+          hearthWarmth: 0.75,
+          hasBeacon: true,
+          material: 'stone',
+        },
+      }),
+    );
+    expect(campBadge?.textContent).toContain('Hearth Shelter');
+
+    window.dispatchEvent(
+      new CustomEvent(SURVIVAL_ECOLOGY_EVENT, {
+        detail: {
+          seasonKind: 'orbital',
+          seasonQuarter: 'winter-refuge',
+          seasonPhaseDeg: 295,
+          tempDeltaC: -8,
+          wetnessScale: 1.3,
+        },
+      }),
+    );
+    window.dispatchEvent(
+      new CustomEvent(SURVIVAL_CRAFT_ENVELOPE_EVENT, {
+        detail: { regime: 'orbital-handoff', mounted: true, altitudeM: 65_000 },
+      }),
+    );
+    expect(liveEnvBadge?.hidden).toBe(false);
+    expect(liveEnvBadge?.textContent).toContain('Cabin Shield · orbital-handoff');
+    expect(liveEnvBadge?.textContent).toContain('Winter Refuge -8°C');
+    if (liveEnvBadge) {
+      const st = getComputedStyle(liveEnvBadge);
+      expect(contrastRatio(st.color, st.backgroundColor)).toBeGreaterThanOrEqual(4.5);
+    }
+
+    // Returning to surface-aero drops the Cabin Shield prefix cleanly
+    window.dispatchEvent(
+      new CustomEvent(SURVIVAL_CRAFT_ENVELOPE_EVENT, {
+        detail: { regime: 'surface-aero', mounted: true, altitudeM: 40 },
+      }),
+    );
+    expect(liveEnvBadge?.textContent).not.toContain('Cabin Shield');
+    expect(liveEnvBadge?.textContent).toContain('Winter Refuge -8°C');
+
+    // Clean View hides both trigger and open dialog cleanly (all 4 selectors)
+    document.body.classList.add('aw-clean');
+    if (trigger && dialog) {
+      expect(getComputedStyle(trigger).display).toBe('none');
+      expect(getComputedStyle(dialog).display).toBe('none');
+    }
+    document.body.classList.remove('aw-clean');
+
+    // Forced-colors CSSOM parity pinned cleanly
+    const styleSheet = document.querySelector<HTMLStyleElement>(
+      'style[data-aw-survival-field-style]',
+    );
+    expect(styleSheet?.textContent).not.toContain('!important');
+    expect(styleSheet?.textContent).toContain('@media (forced-colors: active)');
 
     // Plain Escape closes cleanly
     window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape', bubbles: true }));
