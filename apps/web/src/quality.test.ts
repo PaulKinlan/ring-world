@@ -6,8 +6,12 @@ import {
   MAX_DPR_LOW,
   nextQualityUrlParam,
   parseQualityParam,
+  parseTierHeavyRecord,
+  RENDER_DYNRES_EVENT,
+  RENDER_TIER_HEAVY_EVENT,
   resolveQuality,
   scaledCanvasSize,
+  shouldEngageLowTierGovernor,
   startQuality,
 } from './quality.ts';
 
@@ -296,5 +300,70 @@ describe('backingCanvasSize and nextQualityUrlParam (#300)', () => {
       height: 0,
       dpr: 2,
     });
+  });
+});
+
+describe('tier-heavy dynres floor signal parsing (#4573)', () => {
+  it('validates render.tier-heavy obs records, guards prototype pollution/NaN, and gates desktop low-tier governor', () => {
+    expect(RENDER_DYNRES_EVENT).toBe('render.dynres');
+    expect(RENDER_TIER_HEAVY_EVENT).toBe('render.tier-heavy');
+
+    const valid = parseTierHeavyRecord({
+      k: 'event',
+      n: 'render.tier-heavy',
+      th: 'render',
+      t: 1000,
+      d: {
+        tier: 'hero',
+        scale: 0.75,
+        gpuMs: 18.4,
+        statMs: 18.4,
+        budgetMs: 12,
+        usesGpuTime: true,
+        streak: 2,
+      },
+    });
+    expect(valid).toEqual({
+      tier: 'hero',
+      scale: 0.75,
+      gpuMs: 18.4,
+      statMs: 18.4,
+      budgetMs: 12,
+      usesGpuTime: true,
+      streak: 2,
+    });
+
+    // Rejects non-render threads, other events, NaN/non-positive numbers, and inherited properties.
+    expect(
+      parseTierHeavyRecord({
+        k: 'event',
+        n: 'render.tier-heavy',
+        th: 'sim',
+        d: valid,
+      }),
+    ).toBeUndefined();
+    expect(
+      parseTierHeavyRecord({
+        k: 'event',
+        n: 'render.tier-heavy',
+        th: 'render',
+        d: { ...valid, scale: Number.NaN },
+      }),
+    ).toBeUndefined();
+    const inheritedD = Object.create(valid as object);
+    expect(
+      parseTierHeavyRecord({
+        k: 'event',
+        n: 'render.tier-heavy',
+        th: 'render',
+        d: inheritedD,
+      }),
+    ).toBeUndefined();
+
+    if (!valid) throw new Error('expected valid signal');
+    expect(shouldEngageLowTierGovernor('high', { ...valid, tier: 'low' })).toBe(false);
+    expect(shouldEngageLowTierGovernor('low', valid)).toBe(false);
+    expect(shouldEngageLowTierGovernor('low', { ...valid, tier: 'low' })).toBe(true);
+    expect(shouldEngageLowTierGovernor('low', { ...valid, tier: 'laptop' })).toBe(true);
   });
 });

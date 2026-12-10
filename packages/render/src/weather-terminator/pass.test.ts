@@ -1,6 +1,6 @@
 import { type FrameContext, type RingSpec, TILE_BASE_M, type ViewState } from '@arcward/core';
 import { ringSpecFromName } from '@arcward/ringspec';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { beforeAll, describe, expect, it } from 'vitest';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { ONEILL_CYLINDER_PRESETS } from '../sky/oneill.ts';
 import {
@@ -21,12 +21,18 @@ import {
 import bodyWgsl from './weather-terminator.wgsl?raw';
 
 beforeAll(() => {
-  vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
-  vi.stubGlobal('GPUBufferUsage', { COPY_DST: 8, UNIFORM: 64 });
-});
-
-afterAll(() => {
-  vi.unstubAllGlobals();
+  const g = globalThis as Record<string, unknown>;
+  g.GPUShaderStage ??= { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 };
+  g.GPUBufferUsage ??= {
+    MAP_READ: 1,
+    COPY_SRC: 4,
+    COPY_DST: 8,
+    INDEX: 16,
+    VERTEX: 32,
+    UNIFORM: 64,
+    STORAGE: 128,
+    QUERY_RESOLVE: 512,
+  };
 });
 
 function testRing(): RingSpec {

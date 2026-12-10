@@ -145,31 +145,33 @@ function fakeApp(spec: RingSpec, getView: () => LiveViewPose | null): App {
 }
 
 describe('audio-soundscape flag math and lifecycle', () => {
-  const activeDisposers: Array<() => void> = [];
-  const applyTracked = (app: App): (() => void) | undefined => {
-    const dispose = flag.apply?.(app);
-    if (typeof dispose === 'function') activeDisposers.push(dispose);
-    return dispose;
-  };
-
-  // Pre-warm lazy modules once before fake-timer tests run so `vi.advanceTimersByTimeAsync()`
-  // never races against first-load Vite disk/transform I/O under parallel load or shuffled order.
+  // Pre-warm lazy runtime modules (including `world-probe-fallback.ts`, split out in #4618)
+  // before fake-timer tests run so `startFallback()`'s dynamic `import()` resolves on microtask
+  // flush instead of racing real Vite module I/O against `vi.advanceTimersByTimeAsync` (#4627).
   beforeAll(async () => {
     await Promise.all([
-      import('../audio/soundscape-boot.ts'),
-      import('../audio/world-probe-fallback.ts'),
       import('@arcward/audio'),
       import('@arcward/light'),
       import('@arcward/ui'),
+      import('@arcward/worldgen'),
+      import('../audio/soundscape-boot.ts'),
+      import('../audio/world-probe-fallback.ts'),
     ]);
   });
+
+  const activeDisposers: Array<() => void> = [];
+  const applyTracked = (app: App): (() => void) | undefined => {
+    const d = flag.apply?.(app);
+    if (d) activeDisposers.push(d);
+    return d;
+  };
 
   afterEach(() => {
     while (activeDisposers.length > 0) {
       try {
         activeDisposers.pop()?.();
       } catch {
-        // Ensure leaked timers/refcounts always clean up even if an assertion failed mid-test.
+        // Ensure a failed assertion never leaks `activeSoundscapeCount` into subsequent tests.
       }
     }
     vi.useRealTimers();

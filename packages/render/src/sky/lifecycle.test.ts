@@ -1,7 +1,7 @@
 // Lifecycle, GPU leak, bind-group invalidation, descriptor reuse, and non-finite input tests
 // (#707) covering SkyPass, SkyDelightersPass, and OverviewSkirtPass.
 import { emptyViewState, type FrameContext, type RingSpec } from '@arcward/core';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { OverviewSkirtPass } from '../horizon-skirt/pass.ts';
@@ -37,16 +37,13 @@ interface MockFailOptions {
   failAsyncPipeline?: boolean;
 }
 
-afterEach(() => {
-  vi.unstubAllGlobals();
-});
-
 function makeMockDevice(optionsOrDefer: boolean | MockFailOptions = false): MockHarness {
   const opts =
     typeof optionsOrDefer === 'boolean' ? { deferAsyncPipelines: optionsOrDefer } : optionsOrDefer;
   const deferAsyncPipelines = opts.deferAsyncPipelines ?? false;
-  vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
-  vi.stubGlobal('GPUBufferUsage', {
+  const g = globalThis as Record<string, unknown>;
+  g.GPUShaderStage ??= { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 };
+  g.GPUBufferUsage ??= {
     MAP_READ: 1,
     MAP_WRITE: 2,
     COPY_SRC: 4,
@@ -57,14 +54,14 @@ function makeMockDevice(optionsOrDefer: boolean | MockFailOptions = false): Mock
     STORAGE: 128,
     INDIRECT: 256,
     QUERY_RESOLVE: 512,
-  });
-  vi.stubGlobal('GPUTextureUsage', {
+  };
+  g.GPUTextureUsage ??= {
     COPY_SRC: 1,
     COPY_DST: 2,
     TEXTURE_BINDING: 4,
     STORAGE_BINDING: 8,
     RENDER_ATTACHMENT: 16,
-  });
+  };
 
   const buffers: TrackedResource[] = [];
   const textures: TrackedResource[] = [];
@@ -529,9 +526,19 @@ describe('sky, sky-delighters, and horizon-skirt lifecycle & NaN guards (#707)',
     const destroyed: string[] = [];
     const writtenUniforms: Float32Array[] = [];
     let syncPipelines = 0;
-    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
-    vi.stubGlobal('GPUBufferUsage', { COPY_DST: 8, UNIFORM: 64 });
-    vi.stubGlobal('GPUTextureUsage', { COPY_DST: 2, TEXTURE_BINDING: 4 });
+    const g = globalThis as Record<string, unknown>;
+    g.GPUShaderStage ??= { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 };
+    g.GPUBufferUsage ??= {
+      MAP_READ: 1,
+      COPY_SRC: 4,
+      COPY_DST: 8,
+      INDEX: 16,
+      VERTEX: 32,
+      UNIFORM: 64,
+      STORAGE: 128,
+      QUERY_RESOLVE: 512,
+    };
+    g.GPUTextureUsage ??= { COPY_DST: 2, TEXTURE_BINDING: 4 };
 
     const syncDevice = {
       limits: { maxTextureDimension2D: 8192 },

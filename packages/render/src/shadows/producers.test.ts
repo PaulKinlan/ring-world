@@ -83,13 +83,15 @@ function createMockDevice() {
 }
 
 describe('Shadow producers contracts & ContactShadowPass dispatch (#736)', () => {
-  it('dispatches workgroups matching @compute @workgroup_size(16, 16) in contact.wgsl', () => {
+  it('dispatches workgroups matching @compute @workgroup_size(8, 8) in contact.wgsl', () => {
     const wgMatch = /@compute\s+@workgroup_size\((\d+),\s*(\d+)\)/.exec(contactBodyWgsl);
     expect(wgMatch).not.toBeNull();
     const wgX = Number(wgMatch?.[1] ?? 0);
     const wgY = Number(wgMatch?.[2] ?? 0);
-    expect([wgX, wgY]).toEqual([16, 16]);
-    expect(wgX * wgY).toBeLessThanOrEqual(256);
+    expect([wgX, wgY]).toEqual([8, 8]);
+    expect(wgX * wgY).toBe(64);
+    expect(CONTACT_SHADER_WGSL).toContain('@compute @workgroup_size(8, 8)');
+    expect(CONTACT_SHADER_F16_WGSL).toContain('@compute @workgroup_size(8, 8)');
 
     const device = createMockDevice();
     const resources = ShadowResources.acquire(device);
@@ -113,9 +115,11 @@ describe('Shadow producers contracts & ContactShadowPass dispatch (#736)', () =>
     try {
       const sizes: Array<[number, number]> = [
         [1, 1],
-        [15, 17],
-        [16, 16],
-        [17, 17],
+        [7, 9],
+        [8, 8],
+        [9, 9],
+        [960, 540],
+        [1366, 768],
         [1920, 1080],
         [2560, 1440],
       ];
