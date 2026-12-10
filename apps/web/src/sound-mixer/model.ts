@@ -258,7 +258,16 @@ export interface AudioDirectorBridgeLike {
   };
 }
 
-export type SoundMixerEngineChipId = 'habitat' | 'traversal' | 'storm' | 'shelter' | 'mute';
+export type SoundMixerEngineChipId =
+  | 'habitat'
+  | 'traversal'
+  | 'storm'
+  | 'shelter'
+  | 'builders-gate'
+  | 'transit'
+  | 'soaring'
+  | 'excavation'
+  | 'mute';
 
 export interface SoundMixerEngineChip {
   readonly id: SoundMixerEngineChipId;
@@ -362,6 +371,20 @@ export function extractDirectorTelemetry(
     s?.storm && typeof s.storm === 'object' ? (s.storm as Record<string, unknown>) : null;
   const shelterObj =
     s?.shelter && typeof s.shelter === 'object' ? (s.shelter as Record<string, unknown>) : null;
+  const gateObj =
+    s?.buildersGate && typeof s.buildersGate === 'object'
+      ? (s.buildersGate as Record<string, unknown>)
+      : null;
+  const maglevObj =
+    s?.maglev && typeof s.maglev === 'object' ? (s.maglev as Record<string, unknown>) : null;
+  const soaringObj =
+    s?.soaringWind && typeof s.soaringWind === 'object'
+      ? (s.soaringWind as Record<string, unknown>)
+      : null;
+  const excavationObj =
+    s?.excavation && typeof s.excavation === 'object'
+      ? (s.excavation as Record<string, unknown>)
+      : null;
 
   const habitatActive = habitatObj?.active === true;
   const rt60 =
@@ -405,6 +428,76 @@ export function extractDirectorTelemetry(
         : `Enclosed ${Math.round(shelterEnc * 100)}%`
     : 'Standby';
 
+  const rawGateProx = gateObj?.gateProximity ?? gateObj?.proximity;
+  const gateProx =
+    typeof rawGateProx === 'number' && Number.isFinite(rawGateProx)
+      ? Math.max(0, Math.min(1, rawGateProx))
+      : 0;
+  const gateHush =
+    typeof gateObj?.orbitalHush === 'number' && Number.isFinite(gateObj.orbitalHush)
+      ? Math.max(0, Math.min(1, gateObj.orbitalHush))
+      : 0;
+  const gateActive = gateObj?.active === true && (gateProx > 0.05 || gateHush > 0.05);
+  const gatePhase = typeof gateObj?.phase === 'string' && gateObj.phase ? gateObj.phase : '';
+  const gateDetail = gateActive
+    ? gatePhase && gatePhase !== 'idle'
+      ? `Gate ${gatePhase}`
+      : gateHush > 0.15
+        ? 'Orbital Hush'
+        : `Gate ${Math.round(gateProx * 100)}%`
+    : 'Standby';
+
+  const maglevSpeed =
+    typeof maglevObj?.speedMps === 'number' && Number.isFinite(maglevObj.speedMps)
+      ? Math.max(0, maglevObj.speedMps)
+      : 0;
+  const maglevActive = maglevObj?.active === true && maglevSpeed > 0.25;
+  const maglevDetail = maglevActive ? `${Math.round(maglevSpeed)} m/s` : 'Standby';
+
+  const rawSoaringSpeed = soaringObj?.airspeedMps ?? soaringObj?.speedMps;
+  const soaringSpeed =
+    typeof rawSoaringSpeed === 'number' && Number.isFinite(rawSoaringSpeed)
+      ? Math.max(0, rawSoaringSpeed)
+      : 0;
+  const soaringThermal =
+    soaringObj?.inThermal === true ||
+    (typeof soaringObj?.thermalLift === 'number' &&
+      Number.isFinite(soaringObj.thermalLift) &&
+      soaringObj.thermalLift >= 0.45);
+  const soaringCloud =
+    soaringObj?.inCloud === true ||
+    (typeof soaringObj?.cloudMoisture === 'number' &&
+      Number.isFinite(soaringObj.cloudMoisture) &&
+      soaringObj.cloudMoisture >= 0.5);
+  const soaringVacuumSilent = soaringObj?.vacuumSilent === true;
+  const soaringActive =
+    soaringObj?.active === true &&
+    !soaringVacuumSilent &&
+    (soaringThermal || soaringCloud || soaringSpeed > 20);
+  const soaringDetail = soaringActive
+    ? soaringThermal
+      ? 'Thermal'
+      : soaringCloud
+        ? 'Cloud'
+        : `${Math.round(soaringSpeed)} m/s`
+    : 'Standby';
+
+  const excIntensity =
+    typeof excavationObj?.digIntensity === 'number' && Number.isFinite(excavationObj.digIntensity)
+      ? Math.max(0, Math.min(1, excavationObj.digIntensity))
+      : 0;
+  const excActive = excavationObj?.active === true && excIntensity > 0.01;
+  const excStratumRaw = typeof excavationObj?.stratum === 'string' ? excavationObj.stratum : 'soil';
+  const excStratumLabel =
+    excStratumRaw === 'builderAlloy' || excStratumRaw === 'builder-alloy'
+      ? 'Alloy'
+      : excStratumRaw === 'basalt'
+        ? 'Basalt'
+        : excStratumRaw === 'calcite'
+          ? 'Calcite'
+          : 'Soil';
+  const excDetail = excActive ? `${excStratumLabel} ${Math.round(excIntensity * 100)}%` : 'Standby';
+
   const isMuted = typeof s?.muted === 'boolean' ? s.muted || mixerMuted : mixerMuted;
 
   return [
@@ -412,6 +505,10 @@ export function extractDirectorTelemetry(
     { id: 'traversal', label: 'Traversal', active: traversalActive, detail: traversalDetail },
     { id: 'storm', label: 'Storm Front', active: stormActive, detail: stormDetail },
     { id: 'shelter', label: 'Shelter Hearth', active: shelterActive, detail: shelterDetail },
+    { id: 'builders-gate', label: 'Builders Gate', active: gateActive, detail: gateDetail },
+    { id: 'transit', label: 'Maglev Transit', active: maglevActive, detail: maglevDetail },
+    { id: 'soaring', label: 'Soaring Wind', active: soaringActive, detail: soaringDetail },
+    { id: 'excavation', label: 'Excavation', active: excActive, detail: excDetail },
     {
       id: 'mute',
       label: isMuted ? 'Master Muted' : 'Master Live',
@@ -450,14 +547,23 @@ export function saveSoundMixerState(
 }
 
 /**
- * Normalizes O'Neill Option B band count so both even (`bands: 6`) and odd (`bands: 3`)
- * specs resolve identically to `3` Land + `3` Window pairs (`6` alternating strips).
+ * Normalizes O'Neill Option B band count so even (`bands: 6`), odd (`bands: 3`), AND
+ * defaulted `oneill-banded-v1` (omitted `bands`) resolve identically to `3` Land + `3` Window
+ * pairs (`6` alternating strips), while explicit `bands: 1` (Option A) and open rings stay `0`.
  */
 export function resolveSoundMixerBandPairs(
-  spec: Pick<RingSpec, 'ends' | 'bands'> | null | undefined,
+  spec:
+    | (Pick<RingSpec, 'ends' | 'bands'> & {
+        readonly generator?: string;
+      })
+    | null
+    | undefined,
 ): number {
   if (spec?.ends !== 'caps') return 0;
   const raw = spec.bands;
+  if (raw === undefined || raw === null) {
+    return spec.generator === 'oneill-banded-v1' ? 3 : 0;
+  }
   if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 2) return 0;
   const n = Math.floor(raw);
   return n % 2 === 0 ? n / 2 : n;
@@ -671,7 +777,20 @@ const GENERATOR_SOUNDSCAPE_PROFILES: Readonly<
     label: 'Obsidian Basalt Steppes',
     layers: ['desert-canyon', 'biome-bed', 'weather', 'beacons'],
   },
+  'bioluminescent-fjords-v1': {
+    label: 'Bioluminescent Fjord Surf',
+    layers: ['alpine-glacier', 'water-acoustics', 'biome-bed', 'weather', 'fauna', 'beacons'],
+  },
+  'redwood-calderas-v1': {
+    label: 'Redwood Caldera Canopy',
+    layers: ['volcanic-geothermal', 'water-acoustics', 'biome-bed', 'weather', 'fauna', 'beacons'],
+  },
 };
+
+/** Returns true when `generatorId` has a curated non-fallback soundscape profile. */
+export function hasCuratedSoundscapeProfile(generatorId: string): boolean {
+  return Object.hasOwn(GENERATOR_SOUNDSCAPE_PROFILES, generatorId);
+}
 
 /**
  * Resolves the active procedural audio layers for all 20 built-in world generators (with graceful
@@ -879,7 +998,12 @@ interface GuardKeyLike {
 interface GuardDocLike {
   readonly activeElement?: unknown;
   readonly documentElement?: { readonly classList?: { contains(c: string): boolean } };
+  readonly body?: { readonly classList?: { contains(c: string): boolean } };
   readonly querySelector?: (selector: string) => unknown;
+}
+
+interface GuardContainerLike {
+  readonly contains?: (node: never) => boolean;
 }
 
 const NON_TEXT_INPUT_TYPES = new Set([
@@ -937,7 +1061,11 @@ function isEditableTarget(el: unknown): boolean {
   }
 }
 
-function isEventFromEditableTarget(ev: GuardKeyLike, doc?: GuardDocLike | null): boolean {
+function isEventFromEditableTarget(
+  ev: GuardKeyLike,
+  doc?: GuardDocLike | null,
+  ownRoot?: GuardContainerLike | null,
+): boolean {
   try {
     if (isEditableTarget(ev.target)) return true;
     if (typeof ev.composedPath === 'function') {
@@ -948,7 +1076,15 @@ function isEventFromEditableTarget(ev: GuardKeyLike, doc?: GuardDocLike | null):
     // Isolate throwing composedPath / target getters on minimal DOM stubs.
   }
   try {
-    if (isEditableTarget(doc?.activeElement)) return true;
+    const active = doc?.activeElement;
+    if (isEditableTarget(active)) {
+      if (!ownRoot || typeof ownRoot.contains !== 'function') return true;
+      try {
+        if ((ownRoot.contains as (n: unknown) => boolean)(active)) return true;
+      } catch {
+        // Isolate throwing contains() on minimal DOM stubs.
+      }
+    }
   } catch {
     // Isolate throwing activeElement getters on minimal DOM stubs.
   }
@@ -968,11 +1104,16 @@ export function isSoundMixerModalOpen(doc?: GuardDocLike | null): boolean {
   }
 }
 
-/** True when Clean View (`html.aw-clean` or `.aw-ui.aw-clean`) is active. */
+/** True when Clean View (`html.aw-clean`, `body.aw-clean`, or `.aw-ui.aw-clean`) is active. */
 export function isSoundMixerCleanViewActive(doc?: GuardDocLike | null): boolean {
   if (!doc) return false;
   try {
     if (doc.documentElement?.classList?.contains('aw-clean')) return true;
+  } catch {
+    // Tolerate stub documents.
+  }
+  try {
+    if (doc.body?.classList?.contains('aw-clean')) return true;
   } catch {
     // Tolerate stub documents.
   }
@@ -1004,18 +1145,19 @@ export function shouldToggleSoundMixer(ev: GuardKeyLike, doc?: GuardDocLike | nu
 
 /**
  * Guards capture-phase `Escape` against `defaultPrevented`, `repeat`, modifiers, IME
- * (`isComposing || keyCode === 229`), editable text controls, open `<dialog>` / ARIA modals,
- * and Clean View (#2707).
+ * (`isComposing || keyCode === 229`), editable text controls (isolated to `ownRoot` when provided
+ * so background inputs never trap Escape), open `<dialog>` / ARIA modals, and Clean View (#2707).
  */
 export function shouldCloseSoundMixerOnEscape(
   ev: GuardKeyLike,
   doc?: GuardDocLike | null,
+  ownRoot?: GuardContainerLike | null,
 ): boolean {
   if (!ev || ev.defaultPrevented || ev.repeat || ev.isComposing || ev.keyCode === 229) return false;
   if (ev.altKey || ev.shiftKey || ev.ctrlKey || ev.metaKey) return false;
   if (ev.code !== 'Escape' && ev.key !== 'Escape') return false;
 
-  if (isEventFromEditableTarget(ev, doc)) return false;
+  if (isEventFromEditableTarget(ev, doc, ownRoot)) return false;
   if (isSoundMixerModalOpen(doc)) return false;
   if (isSoundMixerCleanViewActive(doc)) return false;
   return true;

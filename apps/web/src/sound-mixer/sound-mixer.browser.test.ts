@@ -244,7 +244,11 @@ describe('sound-mixer (Chromium)', () => {
       expect(copied[0]).toContain('Zone: Glass Window · Muted');
       expect(liveRegion?.textContent).toBe('Copied mix preset snapshot to clipboard.');
 
-      // Live engine telemetry chips update on audio-director status event
+      // Live engine telemetry chips update on audio-director status event (incl. optional M4/M5/M6 chips)
+      const excChipBefore = panel?.querySelector(
+        '.aw-sm-chip[data-chip="excavation"]',
+      ) as HTMLElement | null;
+      expect(excChipBefore?.hidden).toBe(true);
       document.dispatchEvent(
         new CustomEvent(AUDIO_DIRECTOR_STATUS_EVENT_NAME, {
           detail: {
@@ -252,6 +256,15 @@ describe('sound-mixer (Chromium)', () => {
             habitat: { active: true, isEnclosedCylinder: true, rt60S: 2.2 },
             traversal: { active: true, mode: 'fly' },
             storm: { active: true, precipitation: 'rain', intensity: 0.8 },
+            maglev: { active: true, speedMps: 120 },
+            soaringWind: {
+              active: true,
+              airspeedMps: 55,
+              thermalLift: 0.7,
+              cloudMoisture: 0.1,
+              vacuumSilent: false,
+            },
+            excavation: { active: true, stratum: 'builderAlloy', digIntensity: 0.72 },
           },
         }),
       );
@@ -264,8 +277,23 @@ describe('sound-mixer (Chromium)', () => {
       expect(contrastRatio(chipStyle.color, panelStyle.backgroundColor)).toBeGreaterThanOrEqual(
         4.5,
       );
+      const transitChip = panel?.querySelector(
+        '.aw-sm-chip[data-chip="transit"]',
+      ) as HTMLElement | null;
+      const soaringChip = panel?.querySelector(
+        '.aw-sm-chip[data-chip="soaring"]',
+      ) as HTMLElement | null;
+      const excChip = panel?.querySelector(
+        '.aw-sm-chip[data-chip="excavation"]',
+      ) as HTMLElement | null;
+      expect(transitChip?.hidden).toBe(false);
+      expect(transitChip?.textContent).toContain('120 m/s');
+      expect(soaringChip?.hidden).toBe(false);
+      expect(soaringChip?.textContent).toContain('Thermal');
+      expect(excChip?.hidden).toBe(false);
+      expect(excChip?.textContent).toContain('Alloy 72%');
 
-      // Clean View hides the HUD and suppresses capture-phase Escape
+      // 4-selector Clean View (`html.aw-clean` + `body.aw-clean`) hides the HUD and suppresses capture-phase Escape
       document.documentElement.classList.add('aw-clean');
       expect(getComputedStyle(root as HTMLElement).display).toBe('none');
       window.dispatchEvent(
@@ -273,6 +301,14 @@ describe('sound-mixer (Chromium)', () => {
       );
       expect(ctrl.expanded).toBe(true);
       document.documentElement.classList.remove('aw-clean');
+
+      document.body.classList.add('aw-clean');
+      expect(getComputedStyle(root as HTMLElement).display).toBe('none');
+      window.dispatchEvent(
+        new KeyboardEvent('keydown', { code: 'Escape', bubbles: true, cancelable: true }),
+      );
+      expect(ctrl.expanded).toBe(true);
+      document.body.classList.remove('aw-clean');
 
       // Progressive #3053-aligned 8-state bottom-center yield + real Chromium bounding-box 0-overlap verification
       const rootStyle = getComputedStyle(root as HTMLElement);
@@ -415,17 +451,23 @@ describe('sound-mixer (Chromium)', () => {
       expect(ctrl.expanded).toBe(true);
       modal.remove();
 
+      // Background input outside .aw-sm-root must NOT trap capture-phase Escape (NO_ACTIVE_DOC isolation).
+      const bgInput = document.createElement('input');
+      bgInput.type = 'text';
+      document.body.appendChild(bgInput);
+      bgInput.focus();
       const escEv = new KeyboardEvent('keydown', {
         code: 'Escape',
         bubbles: true,
         cancelable: true,
       });
       window.dispatchEvent(escEv);
+      bgInput.remove();
       expect(escEv.defaultPrevented).toBe(true);
       expect(ctrl.expanded).toBe(false);
       expect(panel?.hidden).toBe(true);
 
-      // Forced Colors Mode CSSOM covers (0,2,0) :hover/:focus-visible, ButtonFace/ButtonText, and Highlight outline.
+      // Forced Colors Mode CSSOM covers forced-color-adjust, :hover:not(:disabled), :disabled (GrayText), ButtonFace/ButtonText, and Highlight outline.
       const styleEl = document.getElementById('aw-sound-mixer-style') as HTMLStyleElement | null;
       expect(styleEl?.sheet).not.toBeNull();
       const fcRule = Array.from(styleEl?.sheet?.cssRules ?? []).find(
@@ -434,9 +476,12 @@ describe('sound-mixer (Chromium)', () => {
       );
       expect(fcRule).toBeDefined();
       const fcCss = (fcRule?.cssText ?? '').toLowerCase();
+      expect(fcCss).toContain('forced-color-adjust');
       expect(fcCss).toContain('.aw-sm-pill:hover');
       expect(fcCss).toContain('.aw-sm-btn:hover');
       expect(fcCss).toContain('.aw-sm-preset-btn:hover');
+      expect(fcCss).toContain(':disabled');
+      expect(fcCss).toContain('graytext');
       expect(fcCss).toContain(':focus-visible');
       expect(fcCss).toContain('buttonface');
       expect(fcCss).toContain('buttontext');
