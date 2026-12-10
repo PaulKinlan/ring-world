@@ -1,5 +1,6 @@
-import { parseFlags } from '@arcward/core';
+import { parseFlags, type RingSpec } from '@arcward/core';
 import { ringSpecFromName } from '@arcward/ringspec';
+import { listWorldGenerators } from '@arcward/worldgen';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App, AppOptions } from '../app.ts';
 import ringworldFlightFlag, { RINGWORLD_FLIGHT_FLAG } from '../flags/ringworld-flight.ts';
@@ -16,6 +17,17 @@ import {
   RINGWORLD_FLIGHT_WORKER_FLAGS,
   resolveRingworldFlightPlan,
 } from './compose.ts';
+import {
+  formatRingworldFlightRegime,
+  RINGWORLD_FLIGHT_ENVELOPE_EVENT,
+  RINGWORLD_FLIGHT_ONEILL_CEILING_FRAC,
+  RINGWORLD_FLIGHT_READY_GENERATORS,
+  resolveRingworldFlightBandPairs,
+  resolveRingworldFlightCeilingM,
+  resolveRingworldFlightGeneratorReadiness,
+  resolveRingworldFlightHabitatStatus,
+  sanitizeRingworldFlightEnvelope,
+} from './envelope.ts';
 import {
   buildFlightOverlayToggleUrl,
   RINGWORLD_FLIGHT_OPTIONAL_OVERLAY_TOOLS,
@@ -350,5 +362,106 @@ describe('?flags=ringworld-flight composite showcase bundle', () => {
     stopFlag?.();
     await Promise.resolve();
     expect(RINGWORLD_FLIGHT_FLAGS).toHaveLength(24);
+  });
+
+  it('v2 covers all 24 live world generators, normalizes Option B even 6 / odd 3 (3L+3W), enforces <= 0.85 R ceiling, and sanitizes arcward:craft-flight-envelope', () => {
+    expect(RINGWORLD_FLIGHT_ENVELOPE_EVENT).toBe('arcward:craft-flight-envelope');
+    expect(RINGWORLD_FLIGHT_READY_GENERATORS.length).toBeGreaterThanOrEqual(24);
+
+    const { spec: baseOpen } = ringSpecFromName('amber-reach', { ringClass: 'tuned' });
+    const liveIds = listWorldGenerators().map((g) => g.id);
+    expect(liveIds.length).toBeGreaterThanOrEqual(24);
+    for (const id of new Set([...liveIds, 'future-biome-v9'])) {
+      const readiness = resolveRingworldFlightGeneratorReadiness({ ...baseOpen, generator: id });
+      expect(readiness.generatorId).toBe(id);
+      expect(readiness.recommendedAglM).toBeGreaterThanOrEqual(10);
+      expect(readiness.advisory.length).toBeGreaterThan(10);
+    }
+
+    // O'Neill Option B even 6 & odd 3 normalize identically to 3L+3W and clamp <= 0.85 * R
+    const oneillEven: RingSpec = {
+      ...baseOpen,
+      ringClass: 'oneill',
+      radiusM: 3_259,
+      widthM: 32_000,
+      circumferenceM: 20_480,
+      ends: 'caps',
+      bands: 6,
+      generator: 'oneill-banded-v1',
+    };
+    const oneillOdd: RingSpec = { ...oneillEven, bands: 3 };
+    const tinyCyl: RingSpec = { ...oneillEven, radiusM: 200 }; // 0.85 * 200 = 170 m < 180 m base AGL
+
+    expect(resolveRingworldFlightBandPairs(baseOpen)).toBe(0);
+    expect(resolveRingworldFlightBandPairs(oneillEven)).toBe(3);
+    expect(resolveRingworldFlightBandPairs(oneillOdd)).toBe(3);
+    expect(resolveRingworldFlightCeilingM(baseOpen)).toBeNull();
+    expect(resolveRingworldFlightCeilingM(oneillEven)).toBe(
+      Math.floor(oneillEven.radiusM * RINGWORLD_FLIGHT_ONEILL_CEILING_FRAC),
+    );
+    expect(resolveRingworldFlightGeneratorReadiness(tinyCyl).recommendedAglM).toBe(170);
+
+    // Sanitizer rejects malformed details and accepts live #3410 payloads
+    expect(sanitizeRingworldFlightEnvelope(null)).toBeNull();
+    expect(sanitizeRingworldFlightEnvelope({ regime: 'bogus' })).toBeNull();
+    expect(formatRingworldFlightRegime('stratosphere-blend')).toBe('Aero/RCS Blend');
+    expect(formatRingworldFlightRegime('oneill-axial-lowg')).toBe('Axial Low-G');
+
+    const handoffEnv = sanitizeRingworldFlightEnvelope({
+      regime: 'orbital-handoff',
+      altitudeM: 50_200,
+      aeroAuthority: 0,
+      rcsAuthority: 1,
+      localGravityG: 0.95,
+      orbitalHandoffReady: true,
+      isOneillCylinder: false,
+      ceilingExceeded: false,
+      overOptionBWindow: false,
+      landingSafe: true,
+      landingWarning: null,
+    });
+    expect(handoffEnv).not.toBeNull();
+    const openHandoffStatus = resolveRingworldFlightHabitatStatus(baseOpen, handoffEnv);
+    expect(openHandoffStatus.badgeState).toBe('handoff');
+    expect(openHandoffStatus.orbitalHandoffReady).toBe(true);
+
+    // Closed O'Neill cylinder enforces <= 0.85 * R ceiling even if an event claims orbitalHandoffReady
+    const cylCeilingEnv = sanitizeRingworldFlightEnvelope({
+      regime: 'oneill-axial-lowg',
+      altitudeM: 2_900,
+      aeroAuthority: 0.6,
+      rcsAuthority: 0.4,
+      localGravityG: 0.12,
+      orbitalHandoffReady: true,
+      isOneillCylinder: true,
+      ceilingExceeded: false,
+      overOptionBWindow: false,
+      landingSafe: false,
+      landingWarning: null,
+    });
+    const cylCeilingStatus = resolveRingworldFlightHabitatStatus(oneillOdd, cylCeilingEnv);
+    expect(cylCeilingStatus.ceilingClamped).toBe(true);
+    expect(cylCeilingStatus.orbitalHandoffReady).toBe(false);
+    expect(cylCeilingStatus.badgeState).toBe('warn');
+    expect(cylCeilingStatus.badgeLabel).toBe('Ceiling 0.85 R');
+
+    // Option B glass-bay descent warning
+    const glassBayEnv = sanitizeRingworldFlightEnvelope({
+      regime: 'surface-aero',
+      altitudeM: 220,
+      aeroAuthority: 1,
+      rcsAuthority: 0,
+      localGravityG: 0.94,
+      orbitalHandoffReady: false,
+      isOneillCylinder: true,
+      ceilingExceeded: false,
+      overOptionBWindow: true,
+      landingSafe: false,
+      landingWarning: "Over O'Neill Option B glass bay — shift 350 m spinward to Land Strip.",
+    });
+    const glassStatus = resolveRingworldFlightHabitatStatus(oneillEven, glassBayEnv);
+    expect(glassStatus.overOptionBWindow).toBe(true);
+    expect(glassStatus.badgeState).toBe('warn');
+    expect(glassStatus.advisoryLabel).toContain('glass bay');
   });
 });

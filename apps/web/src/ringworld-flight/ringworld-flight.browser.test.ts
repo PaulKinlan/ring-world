@@ -1,10 +1,12 @@
 // Real Chromium layout & zero-overlap verification for `?flags=ringworld-flight` (#3050).
+import type { RingSpec } from '@arcward/core';
 import { ringSpecFromName } from '@arcward/ringspec';
 import { afterEach, describe, expect, it } from 'vitest';
 import { page } from 'vitest/browser';
-import type { App } from '../app.ts';
+import type { App, AppRingUpdate } from '../app.ts';
 import { attachRingworldFlight } from './boot.ts';
 import { RINGWORLD_FLIGHT_FLAG } from './compose.ts';
+import { RINGWORLD_FLIGHT_ENVELOPE_EVENT } from './envelope.ts';
 import {
   RINGWORLD_FLIGHT_OPTIONAL_OVERLAY_TOOLS,
   RINGWORLD_FLIGHT_STYLE_ID,
@@ -246,10 +248,15 @@ describe('?flags=ringworld-flight HUD layout & zero-overlap verification (#3050)
     expect(hud.isOpen()).toBe(false);
     expect(hud.toggleButton.getAttribute('aria-expanded')).toBe('false');
 
-    // Clean View hides the collapsed Flight Tools pill.
+    // Clean View hides the collapsed Flight Tools pill via both html.aw-clean & body.aw-clean.
     document.documentElement.classList.add('aw-clean');
     expect(getComputedStyle(hud.dock).display).toBe('none');
     document.documentElement.classList.remove('aw-clean');
+    expect(getComputedStyle(hud.dock).display).not.toBe('none');
+
+    document.body.classList.add('aw-clean');
+    expect(getComputedStyle(hud.dock).display).toBe('none');
+    document.body.classList.remove('aw-clean');
     expect(getComputedStyle(hud.dock).display).not.toBe('none');
 
     // Idempotent teardown removes dock, dialog, and ref-counted stylesheet.
@@ -258,5 +265,133 @@ describe('?flags=ringworld-flight HUD layout & zero-overlap verification (#3050)
     expect(document.querySelector('.aw-rf-dock')).toBeNull();
     expect(document.querySelector('.aw-rf-dialog')).toBeNull();
     expect(document.getElementById(RINGWORLD_FLIGHT_STYLE_ID)).toBeNull();
+  });
+
+  it('bridges passive WeakSet-deduplicated arcward:craft-flight-envelope telemetry, resets on ring change, and guards IME/modal Escape without adding floating pills', async () => {
+    const { spec: openSpec } = ringSpecFromName('amber-reach', { ringClass: 'tuned' });
+    const oneillSpec: RingSpec = {
+      ...openSpec,
+      name: 'island-three-banded',
+      ringClass: 'oneill',
+      radiusM: 3_259,
+      widthM: 32_000,
+      circumferenceM: 20_480,
+      ends: 'caps',
+      bands: 6,
+      generator: 'oneill-banded-v1',
+    };
+    let currentSpec: RingSpec = openSpec;
+    const ringListeners = new Set<(u: AppRingUpdate) => void>();
+    const app = {
+      get spec() {
+        return currentSpec;
+      },
+      address: { ring: 'amber-reach', overrides: {}, flags: [RINGWORLD_FLIGHT_FLAG] },
+      flags: [RINGWORLD_FLIGHT_FLAG],
+      onRingChange: (fn: (u: AppRingUpdate) => void) => {
+        ringListeners.add(fn);
+        return () => ringListeners.delete(fn);
+      },
+    } as unknown as App;
+
+    const ctrl = attachRingworldFlight(app, {
+      search: '?ring=amber-reach&flags=ringworld-flight',
+      pathname: '/',
+      registeredFlags: [],
+      yieldFrame: async () => {},
+    });
+    cleanups.push(() => ctrl.stop());
+    await ctrl.applied;
+
+    const hud = ctrl.hud;
+    if (!hud) throw new Error('expected ringworld-flight HUD to mount');
+    hud.open();
+
+    const badge = hud.dialog.querySelector<HTMLElement>('[data-rf-envelope-badge="true"]');
+    const meta = hud.dialog.querySelector<HTMLElement>('[data-rf-envelope-meta="true"]');
+    const advisory = hud.dialog.querySelector<HTMLElement>('[data-rf-envelope-advisory="true"]');
+    expect(badge?.dataset.state).toBe('idle');
+
+    // Bubbling document -> window event updates card once cleanly (Orbital Handoff)
+    document.dispatchEvent(
+      new CustomEvent(RINGWORLD_FLIGHT_ENVELOPE_EVENT, {
+        bubbles: true,
+        detail: {
+          regime: 'orbital-handoff',
+          altitudeM: 50_100,
+          aeroAuthority: 0,
+          rcsAuthority: 1,
+          localGravityG: 0.96,
+          orbitalHandoffReady: true,
+          isOneillCylinder: false,
+          ceilingExceeded: false,
+          overOptionBWindow: false,
+          landingSafe: true,
+          landingWarning: null,
+        },
+      }),
+    );
+    expect(hud.envelope?.regime).toBe('orbital-handoff');
+    expect(badge?.dataset.state).toBe('handoff');
+    expect(badge?.textContent).toBe('Orbital Handoff');
+    expect(meta?.textContent).toContain('RCS 100%');
+
+    // Ring change switches to O'Neill Option B cylinder and clears stale envelope telemetry
+    currentSpec = oneillSpec;
+    for (const fn of ringListeners) {
+      fn({
+        spec: oneillSpec,
+        address: { ring: oneillSpec.name, overrides: {}, flags: [RINGWORLD_FLIGHT_FLAG] },
+      } as unknown as AppRingUpdate);
+    }
+    expect(hud.envelope).toBeNull();
+    expect(badge?.dataset.state).toBe('idle');
+    expect(meta?.textContent).toContain('Option B · 3L+3W');
+    expect(advisory?.textContent).toContain('Land Strips');
+
+    // Option B glass bay warning highlights inside drawer with zero extra floating pills
+    document.dispatchEvent(
+      new CustomEvent(RINGWORLD_FLIGHT_ENVELOPE_EVENT, {
+        bubbles: true,
+        detail: {
+          regime: 'surface-aero',
+          altitudeM: 180,
+          aeroAuthority: 1,
+          rcsAuthority: 0,
+          localGravityG: 0.94,
+          orbitalHandoffReady: false,
+          isOneillCylinder: true,
+          ceilingExceeded: false,
+          overOptionBWindow: true,
+          landingSafe: false,
+          landingWarning: "Over O'Neill Option B glass bay — shift 410 m spinward to Land Strip.",
+        },
+      }),
+    );
+    expect(badge?.dataset.state).toBe('warn');
+    expect(advisory?.dataset.warn).toBe('true');
+    expect(advisory?.textContent).toContain('glass bay');
+    expect(document.querySelectorAll('.aw-rf-dock')).toHaveLength(1);
+
+    // Another open modal dialog on top prevents Flight Tools from stealing Escape
+    const otherDialog = document.createElement('dialog');
+    otherDialog.setAttribute('open', '');
+    document.body.appendChild(otherDialog);
+    try {
+      window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape', cancelable: true }));
+      expect(hud.isOpen()).toBe(true);
+    } finally {
+      otherDialog.remove();
+    }
+
+    // IME composing Escape is ignored
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { code: 'Escape', isComposing: true, cancelable: true }),
+    );
+    expect(hud.isOpen()).toBe(true);
+
+    // Clean stop detaches ring & envelope listeners cleanly
+    ctrl.stop();
+    expect(ringListeners.size).toBe(0);
   });
 });
