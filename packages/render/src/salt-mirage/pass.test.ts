@@ -11,6 +11,7 @@ import {
   SALT_MIRAGE_SHADER_WGSL,
 } from './pass.ts';
 import {
+  createPackSaltMirageResult,
   isSaltMirageInOneillWindow,
   packSaltMirageInto,
   SALT_MIRAGE_FLAG,
@@ -112,14 +113,19 @@ describe('SaltMiragePass (?flags=salt-mirage, order 381)', () => {
 
   it('enforces generator gating, detects flat dry basins with warm 0-probe cell & AGL cache, rejects steep hills & oceans, and excludes O’Neill Option B windows (even 6 & odd 3 bands)', () => {
     const base = debugRing();
-    const salarRing: RingSpec = { ...base, gen: 'salt-flats-v1' };
-    const desertRing: RingSpec = { ...base, gen: 'desert-dunes-v1' };
-    const mesaRing: RingSpec = { ...base, gen: 'mesa-buttes-v1' };
-    const glacialRing: RingSpec = { ...base, gen: 'glacial-icecap-v1' };
-    const fjordRing: RingSpec = { ...base, gen: 'alpine-fjord-v1' };
-    const atollRing: RingSpec = { ...base, gen: 'coral-atoll-v1' };
-    const deltaRing: RingSpec = { ...base, gen: 'braided-delta-v1' };
-    const tepuiRing: RingSpec = { ...base, gen: 'cloud-forest-v1' };
+    const salarRing: RingSpec = { ...base, generator: 'salt-flats-v1' };
+    const desertRing: RingSpec = { ...base, generator: 'desert-dunes-v1' };
+    const mesaRing: RingSpec = { ...base, generator: 'mesa-buttes-v1' };
+    const badlandsRing: RingSpec = { ...base, generator: 'badlands-hoodoos-v1' };
+    const glacialRing: RingSpec = { ...base, generator: 'glacial-icecap-v1' };
+    const glacialLagoonRing: RingSpec = { ...base, generator: 'glacial-lagoons-v1' };
+    const fjordRing: RingSpec = { ...base, generator: 'alpine-fjord-v1' };
+    const atollRing: RingSpec = { ...base, generator: 'coral-atoll-v1' };
+    const deltaRing: RingSpec = { ...base, generator: 'braided-delta-v1' };
+    const tepuiRing: RingSpec = { ...base, generator: 'cloud-forest-v1' };
+
+    expect(saltMirageBiomeMode(badlandsRing)).toBe('mirage-rich');
+    expect(saltMirageBiomeMode(glacialLagoonRing)).toBe('non-arid');
     const vacuumRing: RingSpec = {
       ...salarRing,
       atmosphere: { ...salarRing.atmosphere, density: 0 },
@@ -294,7 +300,7 @@ describe('SaltMiragePass (?flags=salt-mirage, order 381)', () => {
   });
 
   it('coalesces into depth-attached sharedColorPass with HiFi-TAA internal viewport, falls back cleanly when depthless, skips with 0 writeBuffer calls, and handles mid-init destroy()', async () => {
-    const ring: RingSpec = { ...debugRing(), gen: 'salt-flats-v1' };
+    const ring: RingSpec = { ...debugRing(), generator: 'salt-flats-v1' };
     const { device, destroyed, writeBuffer } = makeMockDevice(true);
     const pass = createSaltMiragePass({
       heightSampler: flatSalarSampler,
@@ -359,13 +365,52 @@ describe('SaltMiragePass (?flags=salt-mirage, order 381)', () => {
     expect(pass.stats.drawCalls).toBe(1);
     expect(pass.stats.lastCoalesced).toBe(false);
     expect(cmdEnc2.beginRenderPass).toHaveBeenCalledTimes(1);
+    expect(fallbackEnc.setViewport).toHaveBeenCalledWith(0, 0, 640, 360, 0, 1);
+    expect(fallbackEnc.setScissorRect).toHaveBeenCalledWith(0, 0, 640, 360);
     expect(fallbackEnc.end).toHaveBeenCalledTimes(1);
+
+    // Zero-alloc resultOut object reuse across ok and skip paths.
+    const reuseOut = createPackSaltMirageResult();
+    const reuseCache = new SaltMirageCellCache();
+    const reuseBuf = new Float32Array(SALT_MIRAGE_MAX_INSTANCES * SALT_MIRAGE_INSTANCE_FLOATS);
+    const okRes = packSaltMirageInto(
+      ring,
+      0,
+      0,
+      14,
+      0.65,
+      1,
+      true,
+      flatSalarSampler,
+      reuseCache,
+      reuseBuf,
+      { spawnChance: 1 },
+      reuseOut,
+    );
+    expect(okRes).toBe(reuseOut);
+    expect(okRes.skipReason).toBe('ok');
+    const skipRes = packSaltMirageInto(
+      { ...ring, generator: 'glacial-icecap-v1' },
+      0,
+      0,
+      14,
+      0.65,
+      1,
+      true,
+      flatSalarSampler,
+      reuseCache,
+      reuseBuf,
+      { spawnChance: 1 },
+      reuseOut,
+    );
+    expect(skipRes).toBe(reuseOut);
+    expect(skipRes.skipReason).toBe('non-arid');
 
     // 3. Non-arid glacier world & high-altitude (> 160 m AGL) skip with 0 draws and 0 writeBuffer calls.
     writeBuffer.mockClear();
     pass.encode({
       ...ctx1,
-      ring: { ...ring, gen: 'glacial-icecap-v1' },
+      ring: { ...ring, generator: 'glacial-icecap-v1' },
     } as unknown as HifiFrameContext);
     expect(pass.stats.drawCalls).toBe(0);
     expect(pass.stats.lastSkipReason).toBe('non-arid');
