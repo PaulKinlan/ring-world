@@ -57,6 +57,7 @@ import {
   type FaunaGuideBridge,
   type FaunaGuideStorageLike,
 } from './guide.ts';
+import { resolveFaunaHabitatContext } from './habitat-flavor.ts';
 import {
   createFaunaBatchPacker,
   createFaunaRenderSender,
@@ -86,6 +87,10 @@ export interface FaunaStatusSnapshot {
   readonly audioFrame: FaunaAudioFrame;
   readonly seasonalMigration?: FaunaSeasonalMigrationState;
   readonly lastCall?: FaunaCallResponseSummary | null;
+  readonly onOptionBGlass?: boolean;
+  readonly habitatLabel?: string;
+  readonly biomeGeneratorId?: string;
+  readonly biomeFaunaFlavor?: string;
 }
 
 export interface FaunaController {
@@ -398,8 +403,10 @@ export function attachFaunaExperience(
     initRing(next.spec);
   });
 
+  const seenEcologyEvents = new WeakSet<Event>();
   const handleEcologyEvent = (ev: Event): void => {
-    if (stopped) return;
+    if (stopped || !ev || seenEcologyEvents.has(ev)) return;
+    seenEcologyEvents.add(ev);
     const detail = (ev as CustomEvent).detail;
     if (ingestEcologySnapshotInto(migrationState, detail, currentRingKey)) {
       guide?.setSeasonalContext(migrationState.corridorLabel);
@@ -528,10 +535,10 @@ export function attachFaunaExperience(
     return result;
   };
 
-  let lastHandledCallEvent: Event | null = null;
+  const seenCallRequestEvents = new WeakSet<Event>();
   const handleCallRequestEvent = (ev: Event): void => {
-    if (stopped || ev === lastHandledCallEvent) return;
-    lastHandledCallEvent = ev;
+    if (stopped || !ev || seenCallRequestEvents.has(ev)) return;
+    seenCallRequestEvents.add(ev);
     const detail = (ev as CustomEvent<FaunaCallRequestDetail>).detail;
     if (!detail || typeof detail !== 'object') return;
     const validKind = normalizeFaunaCallKind(detail.kind);
@@ -539,9 +546,15 @@ export function attachFaunaExperience(
     triggerCall(validKind, detail.radiusM, { force: detail.force });
   };
 
-  win?.addEventListener?.(ECOLOGY_MIGRATION_EVENT, handleEcologyEvent);
-  win?.addEventListener?.(FAUNA_CALL_REQUEST_EVENT, handleCallRequestEvent);
-  doc?.addEventListener?.(FAUNA_CALL_REQUEST_EVENT, handleCallRequestEvent);
+  const passiveOpts: AddEventListenerOptions = { passive: true };
+  win?.addEventListener?.(ECOLOGY_MIGRATION_EVENT, handleEcologyEvent, passiveOpts);
+  if (doc && (doc as unknown) !== (win as unknown)) {
+    doc.addEventListener?.(ECOLOGY_MIGRATION_EVENT, handleEcologyEvent, passiveOpts);
+  }
+  win?.addEventListener?.(FAUNA_CALL_REQUEST_EVENT, handleCallRequestEvent, passiveOpts);
+  if (doc && (doc as unknown) !== (win as unknown)) {
+    doc.addEventListener?.(FAUNA_CALL_REQUEST_EVENT, handleCallRequestEvent, passiveOpts);
+  }
 
   const stepNow = (): FaunaStatusSnapshot | null => {
     if (stopped) return null;
@@ -672,6 +685,7 @@ export function attachFaunaExperience(
       sender.send(batch);
     }
 
+    const habitatCtx = resolveFaunaHabitatContext(spec, pos);
     const snapshot: FaunaStatusSnapshot = {
       active: true,
       ringKey: rk,
@@ -686,6 +700,10 @@ export function attachFaunaExperience(
       audioFrame,
       seasonalMigration: snapshotSeasonalMigrationState(migrationState),
       lastCall: activeCallSummary,
+      onOptionBGlass: habitatCtx.onOptionBGlass,
+      habitatLabel: habitatCtx.habitatLabel,
+      biomeGeneratorId: habitatCtx.biomeGeneratorId,
+      biomeFaunaFlavor: habitatCtx.biomeFaunaFlavor,
     };
     lastSnapshot = snapshot;
     guide?.sync();
@@ -745,10 +763,22 @@ export function attachFaunaExperience(
       }
       safeCall(() => a11ySub.stop());
       safeCall(removeUnlockListeners);
-      safeCall(() => win?.removeEventListener?.(ECOLOGY_MIGRATION_EVENT, handleEcologyEvent));
-      safeCall(() => win?.removeEventListener?.(FAUNA_CALL_REQUEST_EVENT, handleCallRequestEvent));
-      safeCall(() => doc?.removeEventListener?.(FAUNA_CALL_REQUEST_EVENT, handleCallRequestEvent));
-      lastHandledCallEvent = null;
+      safeCall(() =>
+        win?.removeEventListener?.(ECOLOGY_MIGRATION_EVENT, handleEcologyEvent, passiveOpts),
+      );
+      if (doc && (doc as unknown) !== (win as unknown)) {
+        safeCall(() =>
+          doc.removeEventListener?.(ECOLOGY_MIGRATION_EVENT, handleEcologyEvent, passiveOpts),
+        );
+      }
+      safeCall(() =>
+        win?.removeEventListener?.(FAUNA_CALL_REQUEST_EVENT, handleCallRequestEvent, passiveOpts),
+      );
+      if (doc && (doc as unknown) !== (win as unknown)) {
+        safeCall(() =>
+          doc.removeEventListener?.(FAUNA_CALL_REQUEST_EVENT, handleCallRequestEvent, passiveOpts),
+        );
+      }
       safeCall(unsubRing);
       safeCall(() => guide?.stop());
       guide = null;
