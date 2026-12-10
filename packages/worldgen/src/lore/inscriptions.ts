@@ -6,6 +6,12 @@ import { clamp, dsqrt } from '@arcward/detmath';
 import { sectorSizeM } from '@arcward/ringspec';
 import { deriveSeed, hash2, seed32, toUnit } from '@arcward/rng';
 import type { RingContext } from '../context/ring-context.ts';
+import {
+  groundLoreSitePos,
+  isLorePosInOneillOptionBWindow,
+  resolveLoreOptionBBandPairs,
+  snapLoreAbsSToOneillLandStrip,
+} from './option-b.ts';
 import type {
   BuilderGlyph,
   DecodedInscription,
@@ -163,6 +169,8 @@ function findNearestLandmark(
   let bestDu = 0;
   let bestKind: LoreLandmarkKind = 'vault';
 
+  const optionBBands = resolveLoreOptionBBandPairs(ctx.spec);
+
   if (landmarks && landmarks.length > 0) {
     let validCount = 0;
     for (const f of landmarks) {
@@ -175,6 +183,9 @@ function findNearestLandmark(
         continue;
       }
       const fAbsS = safeAbsS(f.pos.ts0, f.pos.s, C);
+      if (optionBBands > 0 && isLorePosInOneillOptionBWindow(ctx.spec, fAbsS)) {
+        continue;
+      }
       const ds = shortestDeltaS(absS, fAbsS, C);
       const du = f.pos.u - u;
       if (!Number.isFinite(ds) || !Number.isFinite(du)) continue;
@@ -210,7 +221,8 @@ function findNearestLandmark(
     const si = floorMod(baseSi + di, countS);
     for (let dj = -1; dj <= 1; dj++) {
       const uj = baseUj + dj;
-      const cellS = (si + 0.15 + 0.7 * toUnit(hash2(cultureSeed, si, uj))) * stepS;
+      const rawCellS = (si + 0.15 + 0.7 * toUnit(hash2(cultureSeed, si, uj))) * stepS;
+      const cellS = optionBBands > 0 ? snapLoreAbsSToOneillLandStrip(ctx.spec, rawCellS) : rawCellS;
       const rawU =
         (uj + 0.15 + 0.7 * toUnit(hash2(cultureSeed ^ 0x9e3779b9, si, uj))) * stepS - halfW;
       const cellU = clamp(rawU, -halfW * 0.9, halfW * 0.9);
@@ -257,12 +269,24 @@ export function generateSiteInscription(
       : 1;
   const W = Number.isFinite(ctx.spec.widthM) && ctx.spec.widthM > 0 ? ctx.spec.widthM : 1;
   const safeSiteId = typeof siteId === 'string' ? siteId : '';
-  const safeTs0 = pos && Number.isFinite(pos.ts0) ? pos.ts0 : 0;
-  const safeS = pos && Number.isFinite(pos.s) ? pos.s : 0;
-  const safeU = pos && Number.isFinite(pos.u) ? clamp(pos.u, -W * 0.5, W * 0.5) : 0;
-  const safeH = pos && Number.isFinite(pos.h) ? pos.h : 0;
+  let safeTs0 = pos && Number.isFinite(pos.ts0) ? pos.ts0 : 0;
+  let safeS = pos && Number.isFinite(pos.s) ? pos.s : 0;
+  let safeU = pos && Number.isFinite(pos.u) ? clamp(pos.u, -W * 0.5, W * 0.5) : 0;
+  let safeH = pos && Number.isFinite(pos.h) ? pos.h : 0;
 
-  const absS = safeAbsS(safeTs0, safeS, C);
+  let absS = safeAbsS(safeTs0, safeS, C);
+  const optionBBands = resolveLoreOptionBBandPairs(ctx.spec);
+  if (
+    opts?.groundToTerrain === true ||
+    (optionBBands > 0 && isLorePosInOneillOptionBWindow(ctx.spec, absS))
+  ) {
+    const grounded = groundLoreSitePos(ctx, { ts0: safeTs0, s: safeS, u: safeU, h: safeH });
+    safeTs0 = grounded.pos.ts0;
+    safeS = grounded.pos.s;
+    safeU = grounded.pos.u;
+    safeH = grounded.pos.h;
+    absS = grounded.absS;
+  }
   const landmarks = Array.isArray(opts?.landmarks) ? opts.landmarks : undefined;
   const nearest = findNearestLandmark(ctx, history, absS, safeU, C, W, landmarks);
 
