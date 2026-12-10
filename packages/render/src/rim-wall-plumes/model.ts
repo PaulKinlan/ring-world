@@ -1,6 +1,7 @@
 // Zero-allocation placement, Option B Land-Strip condensation gating, vacuum honesty &
 // CPU frustum culling for M4/M6 Rim-Wall Orographic Condensation Plumes & End-Cap Vapor Cascades.
 import { floorMod, type RingSpec } from '@arcward/core';
+import { windowBandPairCount } from '../sky/oneill.ts';
 import {
   isRimWallPlumeInOneillWindow,
   isRimWallPlumesVacuum,
@@ -14,6 +15,15 @@ import {
   type RimWallPlumesScratch,
   resolveRimWallPlumesHabitatMode,
 } from './types.ts';
+import { packRimWallPlumesWasm } from './wasm/runtime.ts';
+
+const wasmMetaScratch = {
+  written: 0,
+  excludedOptionB: 0,
+  frustumCulled: 0,
+  totalCandidates: 0,
+  maxPlumeTopM: 0,
+};
 
 function clamp(v: number, lo: number, hi: number): number {
   return Math.min(hi, Math.max(lo, v));
@@ -176,6 +186,59 @@ export function packRimWallPlumesInto(
   const heightCeilingM = isEndCap
     ? Math.max(220, Math.min(2600, radiusM * RIM_WALL_PLUMES_ONEILL_CEIL_FRAC))
     : 5200;
+
+  const pairs = habitatMode === 'oneill-option-b' ? windowBandPairCount(ring) : 0;
+  const safeCircWasm = Number.isFinite(circM) && circM > 0 ? circM : 0;
+  if (
+    Number.isFinite(baseCellS) &&
+    Number.isFinite(camS) &&
+    Number.isFinite(camU) &&
+    Number.isFinite(camH) &&
+    Number.isFinite(cellSpanS) &&
+    cellSpanS > 0 &&
+    packRimWallPlumesWasm(
+      outInstances,
+      seedLo,
+      maxInstances,
+      isEndCap,
+      pairs,
+      baseCellS,
+      camS,
+      camU,
+      camH,
+      halfWidthM,
+      safeCircWasm,
+      maxWallDistM,
+      cellSpanS,
+      maxAlongDistM,
+      heightCeilingM,
+      tanHalfX,
+      tanHalfY,
+      fx,
+      fy,
+      fz,
+      rx,
+      ry,
+      rz,
+      ux,
+      uy,
+      uz,
+      wasmMetaScratch,
+    )
+  ) {
+    outResult.visibleCount = wasmMetaScratch.written;
+    outResult.excludedOptionB = wasmMetaScratch.excludedOptionB;
+    outResult.frustumCulled = wasmMetaScratch.frustumCulled;
+    outResult.maxPlumeTopM = wasmMetaScratch.maxPlumeTopM;
+    if (wasmMetaScratch.written > 0) {
+      outResult.skipReason = 'ok';
+    } else if (wasmMetaScratch.totalCandidates > 0 && wasmMetaScratch.frustumCulled > 0) {
+      outResult.skipReason = 'frustum-culled';
+    } else {
+      outResult.skipReason = 'far-from-rim';
+    }
+    return outResult;
+  }
 
   let written = 0;
   let totalCandidates = 0;
