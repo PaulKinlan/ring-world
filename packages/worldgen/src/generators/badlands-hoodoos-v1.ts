@@ -29,6 +29,7 @@ import {
 } from '../context/ring-context.ts';
 import { overviewTexelCoords } from '../overview/overview.ts';
 import { assertTileLevel, octavesForLevel } from '../terrain/layers.ts';
+import { evalBadlandsHoodoosTileWasm } from './badlands-hoodoos-wasm/runtime.ts';
 import type { WorldGenerator } from './types.ts';
 
 const TWO_PI = 2 * Math.PI;
@@ -250,6 +251,29 @@ function badlandsGenerateTile(ctx: RingContext, key: TileKey): TileData {
   const hoodooScaleU = hoodooPeriod * invC;
   const gullyCount = gullyPeriodS(ctx);
   const tinajaBedH = -clamp(amp * 0.015, 2.5, 6.0);
+
+  const wasmTile = evalBadlandsHoodoosTileWasm(
+    ctx,
+    step,
+    wrappedTs,
+    tu,
+    safeOct,
+    amp,
+    hoodooPeriod,
+    gullyCount,
+    tinajaBedH,
+  );
+  if (wasmTile !== null) {
+    return {
+      key,
+      ringKey: ctx.ringKey,
+      heights: wasmTile.heights,
+      material: wasmTile.material,
+      minH: wasmTile.minH,
+      maxH: wasmTile.maxH,
+    };
+  }
+
   const badlandsFbmSeed = (ctx.builderSeed + 233) >>> 0;
 
   const localOct =
