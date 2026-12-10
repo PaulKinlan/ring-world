@@ -25,6 +25,7 @@ export * from './markings/public.ts';
 export * from './player/public.ts';
 export * from './presence/public.ts';
 export * from './replay/public.ts';
+export * from './rim-ascender/public.ts';
 export * from './soaring/public.ts';
 export * from './survey/public.ts';
 export * from './survival/public.ts';
