@@ -166,4 +166,108 @@ describe('MeteorShowerPass (Node)', () => {
     pass.destroy();
     expect(pass.lastSkipReason).toBe('uninitialized');
   });
+
+  it('uploads only active instance storage floats and applies 5-arg dynamic resolution viewports', async () => {
+    const g = globalThis as Record<string, unknown>;
+    const prevStage = g.GPUShaderStage;
+    const prevBuf = g.GPUBufferUsage;
+    g.GPUShaderStage = { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 };
+    g.GPUBufferUsage = { UNIFORM: 64, STORAGE: 128, COPY_DST: 8 };
+
+    try {
+      const writeLengths: number[] = [];
+      const viewports: Array<[number, number, number, number]> = [];
+      const rpMock = {
+        setViewport: (x: number, y: number, w: number, h: number) => viewports.push([x, y, w, h]),
+        setScissorRect: () => {},
+        setPipeline: () => {},
+        setBindGroup: () => {},
+        draw: () => {},
+        end: () => {},
+      };
+      const fakeDevice = {
+        createShaderModule: () => ({}),
+        createBindGroupLayout: () => ({}),
+        createPipelineLayout: () => ({}),
+        createRenderPipelineAsync: async () => ({}),
+        createBuffer: () => ({ destroy: () => {} }),
+        createBindGroup: () => ({}),
+        queue: {
+          writeBuffer: (
+            _buf: unknown,
+            _off: number,
+            data: Float32Array,
+            _dOff?: number,
+            size?: number,
+          ) => {
+            writeLengths.push(size ?? data.length);
+          },
+        },
+      } as unknown as GPUDevice;
+
+      const pass = new MeteorShowerPass();
+      const ring = debugRing();
+      await pass.init(fakeDevice, ring);
+      pass.setDaylight(0.05);
+      pass.setNodes([
+        {
+          pos: { ts0: 0, s: 5_000, u: 0, h: 8_000 },
+          dirS: 1,
+          dirU: 0,
+          dirH: -0.3,
+          lengthM: 8_000,
+          widthM: 30,
+          dropM: 300,
+          intensity: 1,
+          palette: 'bolide',
+        },
+      ]);
+
+      const encoder = { beginRenderPass: () => rpMock } as unknown as GPUCommandEncoder;
+      pass.encode({
+        device: fakeDevice,
+        encoder,
+        colorView: {} as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        frameUniforms: {} as GPUBuffer,
+        view: { ts0: 0, s: 0, u: 0, h: 40, yaw: 0, pitch: 0.2, fovRad: 1, timeS: 10 } as never,
+        origin: { absS: 0, u: 0, h: 0 },
+        ring,
+        timeS: 10,
+        quality: 'high',
+        width: 1280,
+        height: 720,
+        targets: { internalWidth: 640, internalHeight: 360 } as never,
+      } as never);
+      expect(pass.lastInstanceCount).toBe(1);
+      expect(writeLengths).toEqual([METEOR_UNIFORM_FLOATS, METEOR_NODE_FLOATS]);
+      expect(viewports.at(-1)).toEqual([0, 0, 640, 360]);
+
+      // Invalid internal dims fall back cleanly to ctx.width/ctx.height inside sharedColorPass.
+      pass.encode({
+        device: fakeDevice,
+        encoder,
+        colorView: {} as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        frameUniforms: {} as GPUBuffer,
+        view: { ts0: 0, s: 0, u: 0, h: 40, yaw: 0, pitch: 0.2, fovRad: 1, timeS: 10 } as never,
+        origin: { absS: 0, u: 0, h: 0 },
+        ring,
+        timeS: 10,
+        quality: 'high',
+        width: 1280,
+        height: 720,
+        targets: { internalWidth: 0, internalHeight: Number.NaN } as never,
+        sharedColorPass: { encoder: rpMock, hasDepth: false, hasReadOnlyDepth: false },
+      } as never);
+      expect(pass.lastCoalesced).toBe(true);
+      expect(viewports.at(-1)).toEqual([0, 0, 1280, 720]);
+      pass.destroy();
+    } finally {
+      if (prevStage === undefined) delete g.GPUShaderStage;
+      else g.GPUShaderStage = prevStage;
+      if (prevBuf === undefined) delete g.GPUBufferUsage;
+      else g.GPUBufferUsage = prevBuf;
+    }
+  });
 });
