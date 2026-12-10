@@ -73,16 +73,26 @@ export function scaledCanvasSize(
 ): { width: number; height: number; dpr: number } {
   const raw = normaliseDpr(rawDpr);
   const dpr = effectiveDpr(raw, quality);
-  const safeW = Number.isFinite(cssWidth) && cssWidth > 0 ? cssWidth : 0;
-  const safeH = Number.isFinite(cssHeight) && cssHeight > 0 ? cssHeight : 0;
+  const safeW =
+    typeof cssWidth === 'number' && Number.isFinite(cssWidth) && cssWidth > 0 ? cssWidth : 0;
+  const safeH =
+    typeof cssHeight === 'number' && Number.isFinite(cssHeight) && cssHeight > 0 ? cssHeight : 0;
+  const expectedInline = safeW * raw;
+  const expectedBlock = safeH * raw;
   if (
     deviceBox &&
+    typeof deviceBox === 'object' &&
+    !Array.isArray(deviceBox) &&
+    Number.isFinite(expectedInline) &&
+    Number.isFinite(expectedBlock) &&
+    typeof deviceBox.inlineSize === 'number' &&
+    typeof deviceBox.blockSize === 'number' &&
     Number.isFinite(deviceBox.inlineSize) &&
     Number.isFinite(deviceBox.blockSize) &&
     deviceBox.inlineSize > 0 &&
     deviceBox.blockSize > 0 &&
-    Math.abs(deviceBox.inlineSize - safeW * raw) <= DEVICE_BOX_TOLERANCE_PX &&
-    Math.abs(deviceBox.blockSize - safeH * raw) <= DEVICE_BOX_TOLERANCE_PX
+    Math.abs(deviceBox.inlineSize - expectedInline) <= DEVICE_BOX_TOLERANCE_PX &&
+    Math.abs(deviceBox.blockSize - expectedBlock) <= DEVICE_BOX_TOLERANCE_PX
   ) {
     const boxW = deviceBox.inlineSize / raw;
     const boxH = deviceBox.blockSize / raw;
@@ -123,7 +133,15 @@ export function startQuality(
   if (isQuality(override)) return { quality: override, reason: 'override' };
   const fromUrl = parseQualityParam(search);
   if (fromUrl !== undefined) return { quality: fromUrl, reason: 'url' };
-  if (env?.coarsePointer === true) return { quality: 'low', reason: 'coarse-pointer' };
+  if (
+    env &&
+    typeof env === 'object' &&
+    !Array.isArray(env) &&
+    Object.hasOwn(env, 'coarsePointer') &&
+    env.coarsePointer === true
+  ) {
+    return { quality: 'low', reason: 'coarse-pointer' };
+  }
   return { quality: 'high', reason: 'default' };
 }
 
@@ -152,8 +170,16 @@ export function backingCanvasSize(
 ): BackingResolution {
   const safeQuality: Quality = quality === 'low' ? 'low' : 'high';
   const safeDpr = normaliseDpr(dpr);
-  const safeMax = Number.isFinite(maxDim) && maxDim >= 1 ? Math.floor(maxDim) : 1;
-  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+  const safeMax =
+    typeof maxDim === 'number' && Number.isFinite(maxDim) && maxDim >= 1 ? Math.floor(maxDim) : 1;
+  if (
+    typeof width !== 'number' ||
+    typeof height !== 'number' ||
+    !Number.isFinite(width) ||
+    !Number.isFinite(height) ||
+    width <= 0 ||
+    height <= 0
+  ) {
     return { quality: safeQuality, width: 0, height: 0, dpr: safeDpr };
   }
   return {

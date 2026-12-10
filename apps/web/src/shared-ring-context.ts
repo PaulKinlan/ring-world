@@ -9,6 +9,9 @@ const mainRingContextCache = new WeakMap<RingSpec, RingContext>();
  * lattices are built once per ring rather than duplicated across concurrent flags.
  */
 export function sharedMainRingContext(spec: RingSpec): RingContext {
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) {
+    throw new RangeError('sharedMainRingContext: spec must be a RingSpec object');
+  }
   let ctx = mainRingContextCache.get(spec);
   if (!ctx) {
     ctx = ringContext(spec);

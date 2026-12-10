@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App } from '../app.ts';
 import {
   attachOfflineCache,
+  OFFLINE_CACHE_CSS,
   OFFLINE_CACHE_GLOBAL_KEY,
   shouldIgnoreOfflineCacheHotkey,
 } from './boot.ts';
@@ -1197,5 +1198,161 @@ describe('offline-cache Escape and modal/IME/clean hygiene', () => {
     });
     expect(tracker.flushNow()).toBeNull();
     expect(() => tracker.stop()).not.toThrow();
+  });
+
+  it('blocks percent-encoded traversal, redirects, stale post-clear writes, C1 controls, and multi-doc style leaks', async () => {
+    // 1. Percent-encoded traversal, backslashes, null bytes, C0/C1 controls, and non-http origin rejected.
+    expect(isCacheableAssetUrl('/assets/%2e%2e/admin/secret.json', 'https://arcward.app')).toBe(
+      false,
+    );
+    expect(isCacheableAssetUrl('/assets/sub%2f..%2fapi.json', 'https://arcward.app')).toBe(false);
+    expect(isCacheableAssetUrl('/assets/a%5cb.js', 'https://arcward.app')).toBe(false);
+    expect(isCacheableAssetUrl('/assets/a%00.js', 'https://arcward.app')).toBe(false);
+    expect(isCacheableAssetUrl('/assets/a\r\n.js', 'https://arcward.app')).toBe(false);
+    expect(isCacheableAssetUrl('/assets/a\u0085.js', 'https://arcward.app')).toBe(false);
+    expect(isCacheableAssetUrl('/assets/main.js', 'javascript:alert(1)')).toBe(false);
+    expect(
+      discoverPrewarmUrls(null, 'https://arcward.app', null as unknown as readonly string[]),
+    ).toEqual([]);
+
+    // 2. Redirect to cross-origin or disallowed path is never cached; clear() invalidates in-flight fetches; prewarm cancels unconsumed bodies.
+    const { api } = createFakeCacheStorage();
+    let resolveInFlight!: (res: Response) => void;
+    const cancelSpy = vi.fn(async () => {});
+    const fetchFn = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.endsWith('/assets/redirect.js')) {
+        const res = new Response(new Uint8Array(16), { status: 200 });
+        Object.defineProperty(res, 'url', { value: 'https://evil.example/assets/steal.js' });
+        return res;
+      }
+      if (url.endsWith('/assets/slow.js')) {
+        return new Promise<Response>((resolve) => {
+          resolveInFlight = resolve;
+        });
+      }
+      const res = new Response(new Uint8Array(16), {
+        status: 200,
+        headers: { 'content-length': '16' },
+      });
+      Object.defineProperty(res, 'body', { value: { cancel: cancelSpy } });
+      return res;
+    }) as unknown as typeof fetch;
+
+    const mgr = createOfflineCacheManager({
+      origin: 'https://arcward.app',
+      caches: api,
+      fetchFn,
+      storage: null,
+    });
+    const redirected = await mgr.getOrFetch('/assets/redirect.js');
+    expect(redirected.status).toBe('bypass');
+    expect(mgr.getStats().entryCount).toBe(0);
+
+    // Clear mid-fetch: slow response must not repopulate cleared cache.
+    const slowPromise = mgr.getOrFetch('/assets/slow.js');
+    await Promise.resolve();
+    await Promise.resolve();
+    await mgr.clear();
+    resolveInFlight(new Response(new Uint8Array(32), { status: 200 }));
+    const slowResult = await slowPromise;
+    expect(slowResult.status).toBe('bypass');
+    expect(mgr.getStats().entryCount).toBe(0);
+
+    // Prewarm cancels unconsumed Response body stream.
+    const prewarmRes = await mgr.prewarm(['/assets/stream.js']);
+    expect(prewarmRes.cached).toBe(1);
+    expect(cancelSpy).toHaveBeenCalledTimes(1);
+
+    // Null/array opts do not crash manager or tracker.
+    expect(() =>
+      createOfflineCacheManager(null as unknown as Parameters<typeof createOfflineCacheManager>[0]),
+    ).not.toThrow();
+    const badTimerTracker = createResumeSessionTracker({
+      readSnapshot: () => null,
+      debounceMs: 1e15,
+      setTimeoutFn: () => 42 as unknown as ReturnType<typeof setTimeout>,
+      clearTimeoutFn: () => {
+        throw new Error('clearTimer boom');
+      },
+      sessionStorage: null,
+      localStorage: null,
+      win: null,
+      doc: null,
+    });
+    badTimerTracker.scheduleSave();
+    expect(() => badTimerTracker.stop()).not.toThrow();
+
+    // 3. sanitizeResumePath rejects /admin?q=1, /r/../admin, /api/x, and C1 control chars.
+    expect(sanitizeResumePath('/admin?tab=errors')).toBe('/');
+    expect(sanitizeResumePath('/admin#top')).toBe('/');
+    expect(sanitizeResumePath('/r/../admin/users')).toBe('/');
+    expect(sanitizeResumePath('/api/secret')).toBe('/');
+    expect(sanitizeResumePath('/r/dawn\u0085arc')).toBe('/');
+
+    // Sparse look array rejected by parseResumeSpot; 1e307 overflow & nullish snapshot handled in serializeResumeSpot.
+    const sparseLookRaw =
+      '{"v":1,"savedAtMs":1000,"ringName":"dawn-arc","ringClass":"great","preset":null,"ends":"rim","path":"/r/dawn-arc","pos":{"ts0":0,"s":1,"u":2,"h":3},"look":[null,null],"mode":"walk"}';
+    expect(parseResumeSpot(sparseLookRaw)).toBeNull();
+    const bigSerialized = serializeResumeSpot({
+      v: 1,
+      savedAtMs: 2_000,
+      ringName: 'dawn\u0085arc',
+      ringClass: 'great',
+      preset: null,
+      ends: 'rim',
+      path: '/r/dawn-arc',
+      pos: { ts0: -0, s: 1e307, u: -0, h: 5 },
+      look: [-0, 0],
+      mode: 'walk',
+    });
+    const bigParsed = parseResumeSpot(bigSerialized);
+    expect(bigParsed?.ringName).toBe('dawnarc');
+    expect(bigParsed?.pos.s).toBe(1e307);
+    expect(Object.is(bigParsed?.pos.ts0, 0)).toBe(true);
+    expect(Object.is(bigParsed?.pos.u, 0)).toBe(true);
+    expect(isMeaningfullyDifferentSpot(null as unknown as ResumeSpotSnapshot, null)).toBe(false);
+
+    // 4. OFFLINE_CACHE_CSS includes all 5 Clean View selectors, 100dvw clamp, forced-colors, and zero !important.
+    expect(OFFLINE_CACHE_CSS).toContain('html.aw-clean .aw-oc-host');
+    expect(OFFLINE_CACHE_CSS).toContain('body.aw-clean .aw-oc-host');
+    expect(OFFLINE_CACHE_CSS).toContain('.aw-ui.aw-clean .aw-oc-host');
+    expect(OFFLINE_CACHE_CSS).toContain('.aw-clean .aw-oc-host');
+    expect(OFFLINE_CACHE_CSS).toContain('body:has(.aw-ui.aw-clean) .aw-oc-host');
+    expect(OFFLINE_CACHE_CSS).toContain('100dvw');
+    expect(OFFLINE_CACHE_CSS).toContain('forced-color-adjust:auto');
+    expect(OFFLINE_CACHE_CSS).not.toContain('!important');
+
+    // 5. Per-document WeakMap style ref-counting isolates two independent documents cleanly.
+    const domA = createFakeDom();
+    const domB = createFakeDom();
+    const appA = createFakeApp({ ringName: 'doc-a' });
+    const appB = createFakeApp({ ringName: 'doc-b' });
+    const ctrlA = attachOfflineCache(appA.app, {
+      win: domA.win as unknown as Window & Record<string, unknown>,
+      doc: domA.doc as unknown as Document,
+      caches: null,
+      fetchFn: null,
+      sessionStorage: null,
+      localStorage: null,
+      autoPrewarm: false,
+    });
+    const ctrlB = attachOfflineCache(appB.app, {
+      win: domB.win as unknown as Window & Record<string, unknown>,
+      doc: domB.doc as unknown as Document,
+      caches: null,
+      fetchFn: null,
+      sessionStorage: null,
+      localStorage: null,
+      autoPrewarm: false,
+    });
+    expect(domA.byId.has('aw-offline-cache-style')).toBe(true);
+    expect(domB.byId.has('aw-offline-cache-style')).toBe(true);
+    // Stopping ctrlA removes docA's style immediately without being held hostage by docB!
+    ctrlA.stop();
+    expect(domA.byId.has('aw-offline-cache-style')).toBe(false);
+    expect(domB.byId.has('aw-offline-cache-style')).toBe(true);
+    ctrlB.stop();
+    expect(domB.byId.has('aw-offline-cache-style')).toBe(false);
   });
 });
