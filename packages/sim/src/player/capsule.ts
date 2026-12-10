@@ -6,8 +6,8 @@
 import {
   type CapsuleHit,
   deltaPosS,
+  floorMod,
   type Ground,
-  normalisePos,
   type RingPos,
   TILE_BASE_M,
 } from '@arcward/core';
@@ -80,6 +80,7 @@ export function isFiniteRingPos(pos: RingPos | null | undefined): boolean {
   return (
     pos != null &&
     typeof pos === 'object' &&
+    !Array.isArray(pos) &&
     Number.isFinite(pos.ts0) &&
     Number.isFinite(pos.s) &&
     Number.isFinite(pos.u) &&
@@ -87,12 +88,68 @@ export function isFiniteRingPos(pos: RingPos | null | undefined): boolean {
   );
 }
 
+/**
+ * Overflow-safe circumferential arc position `[0, circumferenceM)` handling both canonical
+ * coordinates and extreme `ts0`/`s` (e.g. `1e308`) or non-tile-quantised cylinders.
+ */
+export function wrapPlayerAbsS(
+  pos: Readonly<RingPos> | null | undefined,
+  circumferenceM: number,
+): number {
+  if (
+    pos == null ||
+    typeof pos !== 'object' ||
+    Array.isArray(pos) ||
+    !Number.isFinite(pos.ts0) ||
+    !Number.isFinite(pos.s) ||
+    !isValidCircumference(circumferenceM)
+  ) {
+    return Number.NaN;
+  }
+  const direct = pos.ts0 * TILE_BASE_M + pos.s;
+  if (Number.isFinite(direct)) {
+    const wrapped = floorMod(direct, circumferenceM);
+    if (Number.isFinite(wrapped)) return wrapped;
+  }
+  const ts0Mod = floorMod(pos.ts0, circumferenceM);
+  const sMod = floorMod(pos.s, circumferenceM);
+  const tileTerm = floorMod(ts0Mod * TILE_BASE_M, circumferenceM);
+  return floorMod(tileTerm + sMod, circumferenceM);
+}
+
+/**
+ * Overflow-safe shortest signed circumferential delta `[-C/2, C/2)` from `from` to `to`,
+ * preserving exact `deltaPosS` on canonical coordinates while avoiding `ts0 = 1e308` overflow.
+ */
+export function wrapPlayerDeltaS(
+  from: Readonly<RingPos> | null | undefined,
+  to: Readonly<RingPos> | null | undefined,
+  circumferenceM: number,
+): number {
+  if (
+    !isFiniteRingPos(from) ||
+    !isFiniteRingPos(to) ||
+    !isValidCircumference(circumferenceM) ||
+    !from ||
+    !to
+  ) {
+    return Number.NaN;
+  }
+  const direct = deltaPosS(from, to, circumferenceM);
+  if (Number.isFinite(direct)) return direct;
+  const a = wrapPlayerAbsS(from, circumferenceM);
+  const b = wrapPlayerAbsS(to, circumferenceM);
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return Number.NaN;
+  const halfC = circumferenceM * 0.5;
+  return floorMod(b - a + halfC, circumferenceM) - halfC;
+}
+
 function safeFinite(v: number, fallback = 0): number {
   return Number.isFinite(v) ? v : fallback;
 }
 
 function sanitiseRingPos(pos: RingPos | null | undefined): RingPos {
-  if (!pos || typeof pos !== 'object') return { ts0: 0, s: 0, u: 0, h: 0 };
+  if (!pos || typeof pos !== 'object' || Array.isArray(pos)) return { ts0: 0, s: 0, u: 0, h: 0 };
   return {
     ts0: safeFinite(pos.ts0),
     s: safeFinite(pos.s),
@@ -103,7 +160,7 @@ function sanitiseRingPos(pos: RingPos | null | undefined): RingPos {
 
 function wrapOrSanitise(pos: RingPos, circumferenceM: number): RingPos {
   const clean = sanitiseRingPos(pos);
-  return isValidCircumference(circumferenceM) ? normalisePos(clean, circumferenceM) : clean;
+  return isValidCircumference(circumferenceM) ? wrapPos(clean, circumferenceM) : clean;
 }
 
 /** Converts a local-frame offset relative to `origin` into a normalised RingPos. */
@@ -115,49 +172,52 @@ export function localToRingPos(
   circumferenceM: number,
   out: RingPos = { ts0: 0, s: 0, u: 0, h: 0 },
 ): RingPos {
-  const oTs0 = safeFinite(origin.ts0);
-  const oS = safeFinite(origin.s);
-  const oU = safeFinite(origin.u);
-  const oH = safeFinite(origin.h);
+  const target = out && typeof out === 'object' ? out : { ts0: 0, s: 0, u: 0, h: 0 };
+  const safeOrigin = origin && typeof origin === 'object' && !Array.isArray(origin) ? origin : null;
+  const oTs0 = safeOrigin ? safeFinite(safeOrigin.ts0) : 0;
+  const oS = safeOrigin ? safeFinite(safeOrigin.s) : 0;
+  const oU = safeOrigin ? safeFinite(safeOrigin.u) : 0;
+  const oH = safeOrigin ? safeFinite(safeOrigin.h) : 0;
   const sumS = oS + safeFinite(localS);
   const sumU = oU + safeFinite(localU);
   const sumH = oH + safeFinite(localH);
-  out.ts0 = oTs0;
-  out.s = Number.isFinite(sumS) ? sumS : oS;
-  out.u = Number.isFinite(sumU) ? sumU : oU;
-  out.h = Number.isFinite(sumH) ? sumH : oH;
-  wrapPos(out, circumferenceM);
-  if (!isFiniteRingPos(out)) {
-    out.ts0 = 0;
-    out.s = 0;
-    out.u = Number.isFinite(out.u) ? out.u : 0;
-    out.h = Number.isFinite(out.h) ? out.h : 0;
+  target.ts0 = oTs0;
+  target.s = Number.isFinite(sumS) ? sumS : oS;
+  target.u = Number.isFinite(sumU) ? sumU : oU;
+  target.h = Number.isFinite(sumH) ? sumH : oH;
+  wrapPos(target, circumferenceM);
+  if (!isFiniteRingPos(target)) {
+    target.ts0 = 0;
+    target.s = 0;
+    target.u = Number.isFinite(target.u) ? target.u : 0;
+    target.h = Number.isFinite(target.h) ? target.h : 0;
   }
-  return out;
+  return target;
 }
 
-/** Converts a RingPos into a local offset relative to `origin`, using deltaPosS (21 rule 3). */
+/** Converts a RingPos into a local offset relative to `origin`, using wrapPlayerDeltaS (21 rule 3). */
 export function ringPosToLocal(
   origin: RingPos,
   pos: RingPos,
   circumferenceM: number,
   out: [number, number, number],
 ): [number, number, number] {
+  const target: [number, number, number] = Array.isArray(out) ? out : [0, 0, 0];
   if (!isFiniteRingPos(origin) || !isFiniteRingPos(pos)) {
-    out[0] = 0;
-    out[1] = 0;
-    out[2] = 0;
-    return out;
+    target[0] = 0;
+    target[1] = 0;
+    target[2] = 0;
+    return target;
   }
   const ds = isValidCircumference(circumferenceM)
-    ? deltaPosS(origin, pos, circumferenceM)
+    ? wrapPlayerDeltaS(origin, pos, circumferenceM)
     : (pos.ts0 - origin.ts0) * TILE_BASE_M + (pos.s - origin.s);
   const du = pos.u - origin.u;
   const dh = pos.h - origin.h;
-  out[0] = Number.isFinite(ds) ? ds : 0;
-  out[1] = Number.isFinite(du) ? du : 0;
-  out[2] = Number.isFinite(dh) ? dh : 0;
-  return out;
+  target[0] = Number.isFinite(ds) ? ds : 0;
+  target[1] = Number.isFinite(du) ? du : 0;
+  target[2] = Number.isFinite(dh) ? dh : 0;
+  return target;
 }
 
 /** Creates a fresh capsule state anchored at `footPos`. */
@@ -855,7 +915,7 @@ export function createFlatGround(circumferenceM: number, heightM = 0): Ground {
         return { pos: wrapOrSanitise(to, circumferenceM) };
       }
       const ds = hasRing
-        ? deltaPosS(from, to, circumferenceM)
+        ? wrapPlayerDeltaS(from, to, circumferenceM)
         : (to.ts0 - from.ts0) * TILE_BASE_M + (to.s - from.s);
       const du = to.u - from.u;
       const dh = to.h - from.h;
@@ -1181,7 +1241,7 @@ export function createHeightFieldGround(heightFn: HeightFn, circumferenceM: numb
       ) {
         return { pos: wrapOrSanitise(to, circumferenceM) };
       }
-      const ds = deltaPosS(from, to, circumferenceM);
+      const ds = wrapPlayerDeltaS(from, to, circumferenceM);
       const du = to.u - from.u;
       const dh = to.h - from.h;
       const dist = Math.hypot(ds, du, dh);
@@ -1203,7 +1263,7 @@ export function createHeightFieldGround(heightFn: HeightFn, circumferenceM: numb
             ? Math.max(from.h, from.h - clr0.clearance / clr0.nh)
             : from.h;
         return {
-          pos: normalisePos({ ts0: from.ts0, s: from.s, u: from.u, h: resolvedH }, circumferenceM),
+          pos: wrapPos({ ts0: from.ts0, s: from.s, u: from.u, h: resolvedH }, circumferenceM),
           hitNormal: [clr0.ns, clr0.nu, clr0.nh],
         };
       }

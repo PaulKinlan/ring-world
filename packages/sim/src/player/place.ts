@@ -3,7 +3,8 @@
 // If the link gave `alt=` and the air at that height is clear (above ground and water,
 // and free of obstacles), the player arrives there in flight. Otherwise it finds ground
 // near `target` that is not under water and not on a slope too steep to stand on.
-import { type Ground, normalisePos, type RingPos, TILE_BASE_M, type Water } from '@arcward/core';
+import { type Ground, type RingPos, TILE_BASE_M, type Water } from '@arcward/core';
+import { wrapPos } from '../core/pos.ts';
 import type { ViewMode } from '../core/types.ts';
 import { isSurfaceWater } from '../water/state.ts';
 import {
@@ -64,7 +65,7 @@ function shiftPos(base: RingPos, dS: number, dU: number, circumferenceM?: number
   const s = Number.isFinite(rawS) ? rawS : baseS;
   const u = Number.isFinite(rawU) ? rawU : baseU;
   if (circumferenceM !== undefined) {
-    const wrapped = normalisePos({ ts0: baseTs0, s, u, h: baseH }, circumferenceM);
+    const wrapped = wrapPos({ ts0: baseTs0, s, u, h: baseH }, circumferenceM);
     if (isFiniteRingPos(wrapped)) return wrapped;
     return { ts0: 0, s: 0, u, h: baseH };
   }
@@ -211,7 +212,7 @@ export function resolvePlacement(
   target: RingPos,
   opts: SafePlacementOptions = {},
 ): PlacementResult {
-  const safeOpts = opts && typeof opts === 'object' ? opts : {};
+  const safeOpts = opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
   const circumferenceM =
     safeOpts.circumferenceM !== undefined &&
     Number.isFinite(safeOpts.circumferenceM) &&
@@ -257,7 +258,10 @@ export function resolvePlacement(
       ? Math.max(0, safeOpts.widthM * 0.5 - radiusM)
       : Infinity;
 
-  const rawTarget = target && typeof target === 'object' ? target : { ts0: 0, s: 0, u: 0, h: 0 };
+  const rawTarget =
+    target && typeof target === 'object' && !Array.isArray(target)
+      ? target
+      : { ts0: 0, s: 0, u: 0, h: 0 };
   const safeTarget: RingPos = {
     ts0: Number.isFinite(rawTarget.ts0) ? rawTarget.ts0 : 0,
     s: Number.isFinite(rawTarget.s) ? rawTarget.s : 0,
