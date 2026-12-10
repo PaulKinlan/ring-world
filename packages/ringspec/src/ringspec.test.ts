@@ -470,10 +470,18 @@ describe('boundary and non-finite guards (#865)', () => {
     expect(longGen.spec.generator).toBeUndefined();
     expect(longGen.corrected.generator).toBe('ring-v1');
 
-    // ringKey & sectorSizeM reject invalid/colon/inherited gen, seed, and ringClass.
+    // ringKey & sectorSizeM reject invalid/colon/control-char/inherited gen, seed, and ringClass,
+    // while remaining backward-compatible with minimal stubs that omit gen (undefined).
     expect(() => ringKey({ ...spec, gen: '' })).toThrow(RangeError);
     expect(() => ringKey({ ...spec, gen: '1:evil' })).toThrow(RangeError);
+    expect(() => ringKey({ ...spec, gen: '1\nbad' })).toThrow(RangeError);
     expect(() => ringKey(Object.create(spec) as RingSpec)).toThrow(RangeError);
+    const minimalStub = { seed: 42n } as unknown as RingSpec;
+    expect(ringKey(minimalStub)).toMatch(/^undefined:000000000000002a:/);
+    const inheritedGenStub = Object.assign(Object.create({ gen: 'proto-gen' }), {
+      seed: 42n,
+    }) as unknown as RingSpec;
+    expect(ringKey(inheritedGenStub)).toBe(ringKey(minimalStub));
     expect(() => sectorSizeM(Object.create(spec) as RingSpec)).toThrow(RangeError);
     expect(() => sectorSizeM({ ...spec, ringClass: '' })).toThrow(RangeError);
 
