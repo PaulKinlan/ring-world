@@ -31,4 +31,4 @@ A full CPU profile of all `packages/worldgen/src/` jobs on the `great` preset (`
   - `pnpm --filter @arcward/worldgen exec vitest run --project node --repeats 5 src/water/carve/streams.test.ts`: PASS
   - `pnpm --filter @arcward/worldgen exec vitest run --project node src/water/carve/carve.test.ts src/terrain/golden.test.ts`: PASS (`11/11`)
   - `pnpm check --browser=none`: PASS in `46 s` (`14/14` Turbo tasks across `@arcward/worldgen`, `@arcward/sim`, `@arcward/web`, `@arcward/collector`, `17/17` repo checks, `37/37` collector node files / `286/286` tests).
-  - Full `pnpm check` (incl. `@arcward/worldgen:test:browser`): queued for `[chromium-slot]` after `#4739` clears.
+  - Full `pnpm check` on `[chromium-slot]` (latest `origin/main` merged in, `pnpm install --frozen-lockfile --prefer-offline` first): **`pnpm check passed on 502a1c240 in 30 s`** (`17/17` repo checks `2.6 s`, `@arcward/worldgen:test:browser` **`22/22` files / `33/33` tests in `5.9 s`**, `@arcward/web:test:node` `270/270` / `1,536/1,536`, `@arcward/sim:test:node` `83/84` / `633/634`, `@arcward/collector:test:node` `37/37` / `286/286`).
