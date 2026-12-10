@@ -394,21 +394,33 @@ body:where(:has(.aw-toast.aw-show):has(.aw-p-audio-captions:not([hidden]) .aw-ca
 }
 @media (forced-colors: active) {
   .aw-sh-pill,
+  .aw-sh-pill:hover,
+  .aw-sh-pill:focus-visible,
   .aw-sh-panel,
   .aw-sh-close,
+  .aw-sh-close:hover,
+  .aw-sh-close:focus-visible,
   .aw-sh-reset,
+  .aw-sh-reset:hover,
+  .aw-sh-reset:focus-visible,
   .aw-sh-copy,
+  .aw-sh-copy:hover,
+  .aw-sh-copy:focus-visible,
   .aw-sh-advisor,
   .aw-sh-cell,
   .aw-sh-envelope,
   .aw-sh-regime-badge,
   .aw-sh-unit-btn,
+  .aw-sh-unit-btn:hover,
+  .aw-sh-unit-btn:focus-visible,
   .aw-sh-strip-banner {
     background: Canvas;
     color: CanvasText;
     border-color: CanvasText;
   }
-  .aw-sh-unit-btn[aria-pressed="true"] {
+  .aw-sh-unit-btn[aria-pressed="true"],
+  .aw-sh-unit-btn[aria-pressed="true"]:hover,
+  .aw-sh-unit-btn[aria-pressed="true"]:focus-visible {
     background: Highlight;
     color: HighlightText;
     border-color: Highlight;
