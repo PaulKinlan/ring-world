@@ -16,8 +16,10 @@ import {
   packNoctilucentUniformsInto,
 } from './model.ts';
 import createNoctilucentPass, {
+  buildNoctilucentShaderWgsl,
   flag,
   NOCTILUCENT_PASS_ORDER,
+  NOCTILUCENT_SHADER_F16_WGSL,
   NOCTILUCENT_SHADER_WGSL,
   type NoctilucentPass,
 } from './pass.ts';
@@ -343,5 +345,133 @@ describe('NoctilucentPass (Node unit)', () => {
     pass.encode(harness.makeCtx());
     expect(pass.lastDrawCalls).toBe(0);
     expect(pass.lastSkipReason).toBe('uninitialized');
+  });
+
+  it('composes shader-f16 and f32 WGSL with hue-preserving HDR cap and strictly ordered smoothstep bounds, handles Option A/B (bands 1/6/3), applies standalone 5-arg viewport, and tracks usingF16', async () => {
+    const f32Wgsl = buildNoctilucentShaderWgsl(false);
+    const f16Wgsl = buildNoctilucentShaderWgsl(true);
+    expect(f32Wgsl).toBe(NOCTILUCENT_SHADER_WGSL);
+    expect(f16Wgsl).toBe(NOCTILUCENT_SHADER_F16_WGSL);
+    expect(f32Wgsl).toContain('alias nlcf16 = f32;');
+    expect(f32Wgsl).not.toContain('enable f16;');
+    expect(f16Wgsl).toContain('enable f16;');
+    expect(f16Wgsl).toContain('alias nlcf16 = f16;');
+    expect(f16Wgsl).toContain('alias nlcvec3 = vec3<f16>;');
+
+    for (const src of [f32Wgsl, f16Wgsl]) {
+      expect(src).not.toMatch(/\bpow\s*\(/);
+      expect(src).not.toMatch(/\b(dpdx|dpdy|fwidth)\w*\s*\(/);
+      expect(src).not.toMatch(/\bmeta\s*:/);
+      expect(src).toContain('nlcClampHdr(');
+      const smoothsteps = [
+        ...src.matchAll(/smoothstep\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,/g),
+      ];
+      expect(smoothsteps.length).toBeGreaterThanOrEqual(5);
+      for (const m of smoothsteps) {
+        expect(Number(m[1])).toBeLessThan(Number(m[2]));
+      }
+    }
+
+    // O'Neill Option A (bands: 1) skips with cylinder-enclosed, while Option B (even 6 & odd 3) packs cleanly.
+    const ring = debugRing();
+    const uniforms = new Float32Array(NOCTILUCENT_UNIFORM_FLOATS);
+    const scratch = createNoctilucentPackScratch();
+    const res = { skip: false, reason: 'ok' as NoctilucentSkipReason, intensity: 0, sunZ: 0 };
+    const baseView = { ts0: 0, s: 0, u: 0, h: 150, yaw: 0, pitch: 0.22, fovRad: 1.2 };
+    const twilightSun = [Math.cos(-0.07), 0, Math.sin(-0.07)] as const;
+
+    packNoctilucentUniformsInto(
+      uniforms,
+      { ...ring, ends: 'caps', bands: 1 },
+      baseView,
+      1920,
+      1080,
+      10,
+      false,
+      scratch,
+      { sunDir: twilightSun },
+      res,
+    );
+    expect(res.skip).toBe(true);
+    expect(res.reason).toBe('cylinder-enclosed');
+
+    for (const bands of [6, 3]) {
+      packNoctilucentUniformsInto(
+        uniforms,
+        { ...ring, ends: 'caps', bands },
+        baseView,
+        1920,
+        1080,
+        10,
+        false,
+        scratch,
+        { sunDir: twilightSun },
+        res,
+      );
+      expect(res.skip).toBe(false);
+      expect(res.reason).toBe('ok');
+    }
+
+    // Hardware shader-f16 selection, f32 fallback, destroy() reset, and standalone 5-arg dynamic viewport.
+    const codes: string[] = [];
+    const viewports: number[][] = [];
+    const scissors: number[][] = [];
+    const makeDevice = (hasF16: boolean) =>
+      ({
+        features: new Set(hasF16 ? ['shader-f16'] : []),
+        createShaderModule: (d: { code: string }) => {
+          codes.push(d.code);
+          return {};
+        },
+        createBindGroupLayout: () => ({}),
+        createPipelineLayout: () => ({}),
+        createRenderPipelineAsync: async () => ({}),
+        createBuffer: () => ({ destroy: () => {} }),
+        createBindGroup: () => ({}),
+        queue: { writeBuffer: () => {} },
+      }) as unknown as GPUDevice;
+
+    const pass = createNoctilucentPass() as NoctilucentPass;
+    await pass.init(makeDevice(true), ring);
+    expect(pass.usingF16).toBe(true);
+    expect(pass.lastUsedF16).toBe(true);
+    expect(codes[0]).toContain('enable f16;');
+
+    pass.setDebugOverride({ sunDir: twilightSun });
+    pass.encode({
+      view: baseView,
+      timeS: 10,
+      width: 1920,
+      height: 1080,
+      targets: { internalWidth: 960, internalHeight: 540 },
+      frameUniforms: {} as GPUBuffer,
+      depthView: {} as GPUTextureView,
+      colorView: {} as GPUTextureView,
+      encoder: {
+        beginRenderPass: () => ({
+          setViewport: (...args: number[]) => viewports.push(args),
+          setScissorRect: (...args: number[]) => scissors.push(args),
+          setPipeline: () => {},
+          setBindGroup: () => {},
+          draw: () => {},
+          end: () => {},
+        }),
+      },
+    } as never);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastCoalesced).toBe(false);
+    expect(viewports).toEqual([[0, 0, 960, 540, 0, 1]]);
+    expect(scissors).toEqual([[0, 0, 960, 540]]);
+
+    pass.destroy();
+    expect(pass.usingF16).toBe(false);
+    expect(pass.lastUsedF16).toBe(false);
+
+    await pass.init(makeDevice(false), ring);
+    expect(pass.usingF16).toBe(false);
+    expect(pass.lastUsedF16).toBe(false);
+    expect(codes[1]).toContain('alias nlcf16 = f32;');
+    expect(codes[1]).not.toContain('enable f16;');
+    pass.destroy();
   });
 });

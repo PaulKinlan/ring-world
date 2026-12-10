@@ -6,6 +6,7 @@ import { discoverPasses, enabledPasses } from '../frame/passes.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { SKY_PASS_ORDER } from '../sky/pass.ts';
+import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
 import createNoctilucentPass, {
   flag,
   NOCTILUCENT_PASS_ORDER,
@@ -102,6 +103,9 @@ describe('NoctilucentPass (WebGPU, ?flags=noctilucent)', () => {
     renderers.push(r);
     r.setRing(ring);
     await r.start();
+    const device = r.device;
+    if (!device) throw new Error('expected WebGPU device');
+    device.pushErrorScope('validation');
 
     // 1. Blue-hour twilight renders electric-cyan / silver-blue noctilucent bands (B > G > R).
     const twiFrame = await captureFrame(r);
@@ -144,6 +148,25 @@ describe('NoctilucentPass (WebGPU, ?flags=noctilucent)', () => {
     expect(pass.lastSkipReason).toBe('vacuum');
     expect(sumChannels(vacFrame.rgba).total).toBe(0);
 
+    // 5b. O'Neill Option A (bands: 1) skips with cylinder-enclosed, while Option B (bands: 6 & 3) renders through skylights.
+    r.setRing({ ...ring, ends: 'caps', bands: 1 });
+    const optAFrame = await captureFrame(r);
+    expect(pass.lastDrawCalls).toBe(0);
+    expect(pass.lastSkipReason).toBe('cylinder-enclosed');
+    expect(sumChannels(optAFrame.rgba).total).toBe(0);
+
+    for (const bands of [6, 3]) {
+      r.setRing({ ...ring, ends: 'caps', bands });
+      const optBFrame = await captureFrame(r);
+      expect(pass.lastDrawCalls).toBe(1);
+      expect(pass.lastSkipReason).toBe('ok');
+      expect(sumChannels(optBFrame.rgba).total).toBeGreaterThan(5_000);
+    }
+
+    const validationErr = await device.popErrorScope();
+    expect(validationErr).toBeNull();
+    r.setRing(ring);
+
     // 6. Hardware early-Z foreground occlusion (depth = 0.5): 0 pixels leaked over terrain/mountains.
     const occPass = createNoctilucentPass() as NoctilucentPass;
     occPass.setDebugOverride({ sunDir: twilightSun });
@@ -164,7 +187,9 @@ describe('NoctilucentPass (WebGPU, ?flags=noctilucent)', () => {
     expect(occPass.lastDrawCalls).toBe(1);
     expect(sumChannels(occFrame.rgba).total).toBe(0);
 
-    // 7. 1080p high warm frame Metal 3 budget check (real budget < 0.08 ms; CI 10x+ relaxed).
+    // 7. 1080p high warm frame Metal 3 budget check (real budget < 0.08 ms; isSoftwareWebGpuAdapter-guarded).
+    const adapter = await navigator.gpu?.requestAdapter();
+    const isSoftware = isSoftwareWebGpuAdapter(adapter ?? null);
     const perfPass = createNoctilucentPass() as NoctilucentPass;
     perfPass.setDebugOverride({ sunDir: twilightSun });
     const r1080 = new Renderer({
@@ -183,9 +208,9 @@ describe('NoctilucentPass (WebGPU, ?flags=noctilucent)', () => {
       pauseMs: 5,
     });
     console.info(
-      `[noctilucent 1080p high] warm frame CPU=${budget.normalisedMs.toFixed(3)} ms, intensity=${perfPass.lastIntensity.toFixed(2)}, RGB=(${ch.r},${ch.g},${ch.b})`,
+      `[noctilucent 1080p high] warm frame CPU=${budget.normalisedMs.toFixed(4)} ms (raw=${budget.ms.toFixed(4)} ms, factor=${budget.runnerFactor.toFixed(2)}), intensity=${perfPass.lastIntensity.toFixed(2)}, RGB=(${ch.r},${ch.g},${ch.b}), f16=${perfPass.usingF16}, sw=${isSoftware}`,
     );
     expect(perfPass.lastDrawCalls).toBe(1);
-    expect(budget.normalisedMs).toBeLessThan(50);
+    expect(budget.normalisedMs).toBeLessThan(isSoftware ? 250 : 50);
   });
 });
