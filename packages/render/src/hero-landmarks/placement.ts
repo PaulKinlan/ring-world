@@ -1,7 +1,7 @@
 // Deterministic ring-seeded placement & zero-allocation instance packing for HeroLandmarksPass
 // (`?flags=hero-landmarks`, order 234). Places sparse monumental Builder monoliths, transit portal
 // arches, and trailhead beacon spires on dry land ridges & coastal overlooks within 4.5 km around
-// the camera, wrap-safe across s = 0 / C on both open Ringworlds and O'Neill Cylinders.
+// the camera, wrap-safe across s = 0 / C on both open rings and O'Neill Cylinders.
 import { floorMod, PASS_ORDER, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { deltaAlong } from '../frame/view.ts';
 import { syntheticHeightAt } from '../terrain/synthetic.ts';
@@ -30,7 +30,7 @@ export type GroundHeightSampler = (
   ts0: number,
   sOffsetM: number,
   uM: number,
-) => number;
+) => number | null;
 
 export interface HeroLandmarkMeshRange {
   readonly archetype: HeroLandmarkArchetype;
@@ -237,17 +237,30 @@ export function packHeroLandmarksInto(
       }
 
       // Sample ground elevation + local 4-neighbor relief to favor dry ridges & coastal overlooks.
+      // Never fall back to syntheticHeightAt when a live TerrainPass sampler returns null/NaN
+      // for an unloaded tile so monuments never float in mid-air (#3153).
       const groundH = groundSampler(ring, lTs0, lS, worldU);
-      if (!Number.isFinite(groundH) || groundH <= 1.8 || groundH > maxAllowedH) continue;
+      if (
+        groundH === null ||
+        !Number.isFinite(groundH) ||
+        groundH <= 1.8 ||
+        groundH > maxAllowedH
+      ) {
+        continue;
+      }
 
       const dh = groundH - cam.h;
       const dist3dSq = horizSq + dh * dh;
       if (dist3dSq > maxDistSq) continue;
 
-      const hN = groundSampler(ring, lTs0, lS + 32, worldU);
-      const hS = groundSampler(ring, lTs0, lS - 32, worldU);
-      const hE = groundSampler(ring, lTs0, lS, worldU + 32);
-      const hW = groundSampler(ring, lTs0, lS, worldU - 32);
+      const rawN = groundSampler(ring, lTs0, lS + 32, worldU);
+      const rawS = groundSampler(ring, lTs0, lS - 32, worldU);
+      const rawE = groundSampler(ring, lTs0, lS, worldU + 32);
+      const rawW = groundSampler(ring, lTs0, lS, worldU - 32);
+      const hN = rawN !== null && Number.isFinite(rawN) ? rawN : groundH;
+      const hS = rawS !== null && Number.isFinite(rawS) ? rawS : groundH;
+      const hE = rawE !== null && Number.isFinite(rawE) ? rawE : groundH;
+      const hW = rawW !== null && Number.isFinite(rawW) ? rawW : groundH;
       const avgNeighbor = 0.25 * (hN + hS + hE + hW);
       const maxSlope = Math.max(Math.abs(hN - hS) * (1 / 64), Math.abs(hE - hW) * (1 / 64));
       // Skip sheer cliff faces (> 34 deg) so monument plinths sit firmly grounded.

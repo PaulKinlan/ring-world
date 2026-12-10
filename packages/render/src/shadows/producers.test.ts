@@ -397,4 +397,57 @@ describe('Shadow producers contracts & ContactShadowPass dispatch (#736)', () =>
     cF16.encode(enc, resF16, frameBuf, depthView, 640, 360, 'high', null, false);
     resF16.release();
   });
+
+  it('pins 6x2 parallel depth-tap pairs and exact early-out parity in contact.wgsl (#736)', () => {
+    const fnStart = contactBodyWgsl.indexOf('fn traceContactShadow(');
+    expect(fnStart).toBeGreaterThanOrEqual(0);
+    const fnBody = contactBodyWgsl.slice(fnStart);
+    const fastStart = fnBody.indexOf('if (bothInBounds)');
+    const fallbackStart = fnBody.indexOf('} else {', fastStart);
+    expect(fastStart).toBeGreaterThanOrEqual(0);
+    expect(fallbackStart).toBeGreaterThan(fastStart);
+    const fastBlock = fnBody.slice(fastStart, fallbackStart);
+
+    expect(contactBodyWgsl).toContain('fn contactStepCandidate(');
+    expect(contactBodyWgsl).toContain('fn contactEvalPair(');
+    expect([...fastBlock.matchAll(/contactEvalPair\(/g)]).toHaveLength(6);
+    expect(fastBlock).toContain('max(jitter * invSteps, 0.02)');
+    for (let k = 1; k < 12; k++) {
+      expect(fastBlock).toContain(`(${k}.0 + jitter) * invSteps`);
+    }
+
+    // Exact equivalence between serial early-out (step 0..11) and 2-step batched early-out.
+    let seed = 419;
+    const rnd = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+    const cands = new Float64Array(12);
+    for (let trial = 0; trial < 2000; trial++) {
+      const distFade = trial < 20 ? 0.001 : 0.05 + rnd() * 0.95;
+      const stopThresh = distFade - 0.0019;
+      for (let i = 0; i < 12; i++) {
+        cands[i] = rnd() < 0.45 ? 0 : rnd() * distFade;
+      }
+
+      let serialOcc = 0;
+      for (let i = 0; i < 12; i++) {
+        const c = cands[i] ?? 0;
+        if (c > serialOcc) serialOcc = c;
+        if (serialOcc >= stopThresh) break;
+      }
+
+      let batchOcc = 0;
+      for (let i = 0; i < 12; i += 2) {
+        const c0 = cands[i] ?? 0;
+        if (c0 > batchOcc) batchOcc = c0;
+        if (batchOcc < stopThresh) {
+          const c1 = cands[i + 1] ?? 0;
+          if (c1 > batchOcc) batchOcc = c1;
+        }
+        if (batchOcc >= stopThresh) break;
+      }
+      expect(batchOcc).toBe(serialOcc);
+    }
+  });
 });

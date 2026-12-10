@@ -145,10 +145,127 @@ describe('ChordArcPass (Node unit)', () => {
     expect(pass.lastActive).toBe(false);
   });
 
-  it('keeps WGSL smoothstep ordering, depth occlusion, and cylinder curvature invariants intact', () => {
+  it('keeps WGSL smoothstep ordering, CA_HW_DEPTH Early-Z override, zero discard, exp2, and cylinder curvature invariants intact', () => {
     expect(CHORD_ARC_SHADER_WGSL).toContain('cylinderCamRelPos(');
     expect(CHORD_ARC_SHADER_WGSL).toContain('cylinderRotateNormal(');
+    expect(CHORD_ARC_SHADER_WGSL).toContain('override CA_HW_DEPTH: bool = false;');
     expect(CHORD_ARC_SHADER_WGSL).toContain('textureLoad(depthTex, px, 0)');
+    expect(CHORD_ARC_SHADER_WGSL).toContain('exp2(');
+    expect(CHORD_ARC_SHADER_WGSL).not.toMatch(/\bexp\(/);
+    expect(CHORD_ARC_SHADER_WGSL).not.toMatch(/\bdiscard\s*;/);
     expect(CHORD_ARC_SHADER_WGSL).not.toContain('smoothstep(1.0,');
+  });
+
+  it('compiles CA_HW_DEPTH greater-equal readOnlyDepth pipeline, uploads partial storage, and applies 5-arg viewport/scissor on standalone and coalesced passes', async () => {
+    const pipelineDescs: GPURenderPipelineDescriptor[] = [];
+    const writeSizes: number[] = [];
+    const viewports: Array<[number, number, number, number]> = [];
+    const scissors: Array<[number, number, number, number]> = [];
+    const boundPipes: unknown[] = [];
+
+    const device = {
+      createShaderModule: () => ({}),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createRenderPipelineAsync: (desc: GPURenderPipelineDescriptor) => {
+        pipelineDescs.push(desc);
+        return Promise.resolve({ label: desc.label } as unknown as GPURenderPipeline);
+      },
+      createBuffer: () => ({ destroy() {} }),
+      createBindGroup: () => ({}),
+      queue: {
+        writeBuffer: (
+          _buf: GPUBuffer,
+          _off: number,
+          data: ArrayBufferView | ArrayBufferLike,
+          _dataOff?: number,
+          size?: number,
+        ) => {
+          writeSizes.push(size ?? ('byteLength' in data ? data.byteLength : 0));
+        },
+      },
+    } as unknown as GPUDevice;
+
+    const ring = debugRing();
+    const pass = createChordArcPass() as ChordArcPass;
+    await pass.init(device, ring);
+
+    expect(pipelineDescs).toHaveLength(2);
+    expect(pipelineDescs[0]?.vertex.constants).toEqual({ CA_HW_DEPTH: 0 });
+    expect(pipelineDescs[0]?.fragment?.constants).toEqual({ CA_HW_DEPTH: 0 });
+    expect(pipelineDescs[0]?.depthStencil).toBeUndefined();
+    expect(pipelineDescs[1]?.vertex.constants).toEqual({ CA_HW_DEPTH: 1 });
+    expect(pipelineDescs[1]?.fragment?.constants).toEqual({ CA_HW_DEPTH: 1 });
+    expect(pipelineDescs[1]?.depthStencil?.depthCompare).toBe('greater-equal');
+    expect(pipelineDescs[1]?.depthStencil?.depthWriteEnabled).toBe(false);
+
+    pass.setArc({
+      points: [
+        { pos: { ts0: 0, s: 100, u: 0, h: 100 }, tNorm: 0, effectiveG: 0.9 },
+        { pos: { ts0: 0, s: 6000, u: 0, h: 9000 }, tNorm: 0.5, effectiveG: 0.2 },
+        { pos: { ts0: 0, s: 12000, u: 0, h: 100 }, tNorm: 1, effectiveG: 0.9 },
+      ],
+      airTopM: 8000,
+      apexAltM: 9000,
+      phase: 'ballistic-coast',
+      progressNorm: 0.25,
+    });
+
+    let capturedDesc: GPURenderPassDescriptor | undefined;
+    let shouldThrowEnd = false;
+    const encoder = {
+      beginRenderPass: (desc: GPURenderPassDescriptor) => {
+        capturedDesc = desc;
+        return {
+          setViewport: (x: number, y: number, w: number, h: number) => {
+            viewports.push([x, y, w, h]);
+          },
+          setScissorRect: (x: number, y: number, w: number, h: number) => {
+            scissors.push([x, y, w, h]);
+          },
+          setPipeline: (p: unknown) => {
+            boundPipes.push(p);
+          },
+          setBindGroup: () => {},
+          draw: () => {},
+          end: () => {
+            if (shouldThrowEnd) throw new Error('simulated chord-arc end throw');
+          },
+        };
+      },
+    } as unknown as GPUCommandEncoder;
+
+    const baseCtx = {
+      device,
+      encoder,
+      colorView: { id: 'c' } as unknown as GPUTextureView,
+      depthView: { id: 'd' } as unknown as GPUTextureView,
+      frameUniforms: { id: 'f' } as unknown as GPUBuffer,
+      width: 1280,
+      height: 720,
+      timeS: 2.0,
+      quality: 'high' as const,
+      ring,
+      origin: { absS: 0, u: 0, h: 0 },
+      view: { ts0: 0, s: 0, u: 0, h: 100, yaw: 0, pitch: 0.2, fovRad: 1.1, timeS: 2.0 },
+      targets: { internalWidth: 960, internalHeight: 540 },
+    };
+
+    // Standalone uses readOnlyDepth hardware Early-Z pipeline, partial 4-instance upload, and 960x540 viewport.
+    pass.encode(baseCtx as never);
+    expect(pass.lastInstanceCount).toBe(4);
+    expect(writeSizes.at(-1)).toBe(4 * CHORD_ARC_INSTANCE_FLOATS * 4);
+    expect(boundPipes.at(-1)).toEqual({ label: 'chord-arc (ro-depth)' });
+    expect(viewports.at(-1)).toEqual([0, 0, 960, 540]);
+    expect(scissors.at(-1)).toEqual([0, 0, 960, 540]);
+    expect(capturedDesc?.depthStencilAttachment?.depthReadOnly).toBe(true);
+
+    // Throwing rp.end() clears both colorAttachment.view and depthStencilAttachment.view cleanly.
+    shouldThrowEnd = true;
+    expect(() => pass.encode(baseCtx as never)).toThrow(/simulated chord-arc end throw/);
+    expect(Array.from(capturedDesc?.colorAttachments ?? [])[0]?.view).toBeUndefined();
+    expect(capturedDesc?.depthStencilAttachment?.view).toBeUndefined();
+
+    pass.destroy();
   });
 });

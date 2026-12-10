@@ -29,6 +29,7 @@ import {
 } from '../context/ring-context.ts';
 import { overviewTexelCoords } from '../overview/overview.ts';
 import { assertTileLevel, octavesForLevel } from '../terrain/layers.ts';
+import { evalKarstTowersTileWasm } from './karst-towers-wasm/runtime.ts';
 import type { WorldGenerator } from './types.ts';
 
 const TWO_PI = 2 * Math.PI;
@@ -251,6 +252,29 @@ function karstGenerateTile(ctx: RingContext, key: TileKey): TileData {
   const riverCount = karstRiverCountS(ctx);
   const sinkholeFloorH = -clamp(amp * 0.02, 4.0, 9.5);
   const riverBedBase = -clamp(amp * 0.025, 5.5, 13.5);
+
+  const wasmTile = evalKarstTowersTileWasm(
+    ctx,
+    step,
+    wrappedTs,
+    tu,
+    safeOct,
+    amp,
+    clusterPeriod,
+    riverCount,
+    sinkholeFloorH,
+    riverBedBase,
+  );
+  if (wasmTile !== null) {
+    return {
+      key,
+      ringKey: ctx.ringKey,
+      heights: wasmTile.heights,
+      material: wasmTile.material,
+      minH: wasmTile.minH,
+      maxH: wasmTile.maxH,
+    };
+  }
 
   const localOct =
     safeOct === TERRAIN_OCTAVES

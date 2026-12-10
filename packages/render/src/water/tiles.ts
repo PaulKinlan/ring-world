@@ -44,6 +44,7 @@ export interface PackedWaterTile {
   readonly flatSurface: boolean;
   readonly dominantKind: number;
   readonly edgeM: number;
+  readonly allPositiveDepth?: boolean;
 }
 
 const NEIGHBOR_DX = [-1, 0, 1, -1, 1, -1, 0, 1] as const;
@@ -248,7 +249,18 @@ export function packWaterTileData(
     flatSurface,
     dominantKind,
     edgeM,
+    allPositiveDepth: computeAllPositiveDepth(wetCount, surfaceBed),
   };
+}
+
+function computeAllPositiveDepth(wetCount: number, surfaceBed: Float32Array): boolean {
+  if (wetCount < WATER_SAMPLE_COUNT) return false;
+  for (let i = 0; i < surfaceBed.length; i += 4) {
+    if (!((surfaceBed[i] as number) > (surfaceBed[i + 1] as number))) {
+      return false;
+    }
+  }
+  return true;
 }
 
 function isWet(wKind: Uint8Array, wSurf: Float32Array, idx: number): boolean {
@@ -270,6 +282,8 @@ export interface ResidentWaterTile {
   flatSurface: boolean;
   dominantKind: number;
   lastTouched: number;
+  /** True when every 65x65 texel is wet with positive depth (`surfaceM > bedM`), enabling Early-Z prepass. */
+  allPositiveDepth: boolean;
   /** True when all four direct `(level - 1)` child quadrants are resident wet or known dry. */
   coveredByChildren: boolean;
   surfaceBedCpu: Float32Array;
@@ -500,6 +514,8 @@ export class GpuWaterTileCache {
     const stamp = ++this.#stamp;
     this.#dryKeys.delete(packed.keyStr);
     let slot = this.#byKey.get(packed.keyStr);
+    const allPositiveDepth =
+      packed.allPositiveDepth ?? computeAllPositiveDepth(packed.wetCount, packed.surfaceBed);
     if (!slot) {
       let layer = this.#slots.indexOf(null);
       if (layer < 0) {
@@ -535,6 +551,7 @@ export class GpuWaterTileCache {
         flatSurface: packed.flatSurface,
         dominantKind: packed.dominantKind,
         lastTouched: stamp,
+        allPositiveDepth,
         coveredByChildren: false,
         surfaceBedCpu: packed.surfaceBed,
         metaCpu: packed.meta,
@@ -553,6 +570,7 @@ export class GpuWaterTileCache {
       slot.wetU1Frac = packed.wetU1Frac;
       slot.flatSurface = packed.flatSurface;
       slot.dominantKind = packed.dominantKind;
+      slot.allPositiveDepth = allPositiveDepth;
       slot.surfaceBedCpu = packed.surfaceBed;
       slot.metaCpu = packed.meta;
     }

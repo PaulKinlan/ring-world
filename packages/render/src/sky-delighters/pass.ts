@@ -44,8 +44,23 @@ export const flag = 'sky-delighters';
 /** Runs immediately after `SkyPass` (260) and before `scene-copy` (270) / `atmosphere` (300). */
 export const SKY_DELIGHTERS_PASS_ORDER = 265;
 
-/** Full composed WGSL source for the sky delighters pass. */
-export const SKY_DELIGHTERS_SHADER_WGSL = `${FRAME_UNIFORMS_WGSL}\n${delightersBodyWgsl}`;
+const DELIGHTERS_F32_HEADER = ['alias sdf16 = f32;', 'alias sdvec3 = vec3<f32>;'].join('\n');
+const DELIGHTERS_F16_HEADER = [
+  'enable f16;',
+  'alias sdf16 = f16;',
+  'alias sdvec3 = vec3<f16>;',
+].join('\n');
+
+/**
+ * Composes the full WGSL source for `SkyDelightersPass`, enabling `shader-f16` aliases when
+ * supported and falling back to pure `f32` otherwise.
+ */
+export function buildSkyDelightersShaderWgsl(useF16: boolean): string {
+  return `${useF16 ? DELIGHTERS_F16_HEADER : DELIGHTERS_F32_HEADER}\n${FRAME_UNIFORMS_WGSL}\n${delightersBodyWgsl}`;
+}
+
+/** Full composed `f32` WGSL source for the sky delighters pass. */
+export const SKY_DELIGHTERS_SHADER_WGSL = buildSkyDelightersShaderWgsl(false);
 
 const MAX_QUADS = MAX_SISTER_RINGS + MAX_METEOR_SLOTS + MAX_ARCH_STORMS + 1; // 9
 const HEADER_VEC4S = 2;
@@ -185,9 +200,10 @@ export class SkyDelightersPass implements RenderPass {
 
     let paramsBuffer: GPUBuffer | null = null;
     try {
+      const useF16 = Boolean(device.features?.has?.('shader-f16'));
       const module = device.createShaderModule({
         label: 'sky-delighters',
-        code: SKY_DELIGHTERS_SHADER_WGSL,
+        code: buildSkyDelightersShaderWgsl(useF16),
       });
       const layout = device.createBindGroupLayout({
         label: 'sky-delighters',

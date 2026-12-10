@@ -29,6 +29,8 @@ export const WEBMCP_TOOL_NAMES = [
   'arcward_preview_world_generator',
   'arcward_get_world_catalog',
   'arcward_navigate_habitat',
+  'arcward_compare_generators',
+  'arcward_get_expedition_brief',
 ] as const;
 
 export const REMOTE_MCP_TOOL_NAMES = [
@@ -47,6 +49,7 @@ export const REMOTE_MCP_TOOL_NAMES = [
   'preview_world_generator',
   'get_habitat_profile',
   'list_world_activity',
+  'compare_world_generators',
 ] as const;
 
 export interface McpResourceDirectoryEntry {
@@ -87,6 +90,13 @@ export const MCP_RESOURCE_DIRECTORY: readonly McpResourceDirectoryEntry[] = [
     mimeType: 'application/json',
     summary: 'Live shared edits, cairns, agent vs human breakdown & Option B safePos coords.',
   },
+  {
+    uri: 'arcward://world/{ringKey}/expedition-brief',
+    kind: 'template',
+    mimeType: 'text/markdown',
+    summary:
+      '1-page LLM-ready field briefing with habitat class, Option B strips, activity & route params.',
+  },
 ];
 
 export const MCP_PROMPT_DIRECTORY: readonly McpPromptDirectoryEntry[] = [
@@ -117,7 +127,14 @@ export type McpCliSnippetId =
   | 'habitat-profile'
   | 'compare-generators'
   | 'resources-read'
-  | 'prompts-get';
+  | 'prompts-get'
+  | 'brief'
+  | 'compare-live';
+
+/** Builds the canonical MCP v6 expedition-brief resource URI for the active world. */
+export function buildExpeditionBriefUri(ringName: string | undefined | null): string {
+  return `arcward://world/${sanitizeRingSlug(ringName)}/expedition-brief`;
+}
 
 export interface McpCliSnippet {
   readonly id: McpCliSnippetId;
@@ -196,6 +213,16 @@ export function buildMcpExplorerCliSnippets(input: McpCliSnippetsInput): readonl
       id: 'prompts-get',
       label: 'Render Native MCP Mission Prompt',
       command: promptCmd,
+    },
+    {
+      id: 'brief',
+      label: '1-Page LLM Expedition Brief (MCP v6)',
+      command: `node tools/mcp-explorer/src/cli.ts brief --url ${endpoint} --ring ${slug}`,
+    },
+    {
+      id: 'compare-live',
+      label: 'Live Biome Comparison in 1 Call (MCP v6)',
+      command: `node tools/mcp-explorer/src/cli.ts compare-live --url ${endpoint} --ring ${slug}${profileSuffix}`,
     },
   ];
 }

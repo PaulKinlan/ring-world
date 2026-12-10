@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App } from '../app.ts';
 import {
   attachMcpConnect,
+  MCP_CONNECT_CSS,
   MCP_CONNECT_DIALOG_CLASS,
   MCP_CONNECT_STYLE_ID,
   MCP_CONNECT_TRIGGER_CLASS,
@@ -150,7 +151,7 @@ describe('mcp-connect Chromium', () => {
     expect(copied[1]).toContain('amber-reach');
     expect(copied[1]).toContain('s = 106 m, u = -15 m');
 
-    // Remote MCP v5 (15 tools), WebMCP v4 (13 tools) & native MCP 2025-03-26 resources/prompts directories are rendered in full.
+    // Remote MCP v6 (16 tools), WebMCP v5 (15 tools) & native MCP 2025-03-26 resources (5) / prompts (4) directories are rendered in full.
     const remoteChips = dialog?.querySelectorAll('[data-tool-dir="remote-mcp"] .aw-mcpc-tool');
     const webMcpChips = dialog?.querySelectorAll('[data-tool-dir="webmcp"] .aw-mcpc-tool');
     const resCards = dialog?.querySelectorAll('[data-mcp-dir="resources"] .aw-mcpc-rp-card');
@@ -160,8 +161,12 @@ describe('mcp-connect Chromium', () => {
     expect(resCards?.length).toBe(MCP_RESOURCE_DIRECTORY.length);
     expect(promptCards?.length).toBe(MCP_PROMPT_DIRECTORY.length);
     expect(dialog?.textContent).toContain('list_world_activity');
+    expect(dialog?.textContent).toContain('compare_world_generators');
     expect(dialog?.textContent).toContain('arcward_navigate_habitat');
+    expect(dialog?.textContent).toContain('arcward_compare_generators');
+    expect(dialog?.textContent).toContain('arcward_get_expedition_brief');
     expect(dialog?.textContent).toContain('arcward://world/{ringKey}/activity');
+    expect(dialog?.textContent).toContain('arcward://world/{ringKey}/expedition-brief');
     expect(dialog?.textContent).toContain('join-live-expedition');
 
     // WCAG 2.2 AA contrast on Resources & Prompts directory card URI & text.
@@ -220,6 +225,23 @@ describe('mcp-connect Chromium', () => {
     expect(copied[5]).toContain('survey-oneill-cylinder');
     expect(copied[5]).toContain('--bands 6');
 
+    dialog?.querySelector<HTMLButtonElement>('button[data-action="copy-brief-uri"]')?.click();
+    await Promise.resolve();
+    expect(copied[6]).toBe('arcward://world/amber-reach/expedition-brief');
+    expect(dialog?.querySelector('.aw-mcpc-status')?.textContent).toContain('Expedition Brief URI');
+
+    dialog?.querySelector<HTMLButtonElement>('button[data-action="copy-cli-brief"]')?.click();
+    await Promise.resolve();
+    expect(copied[7]).toContain('cli.ts brief --url');
+    expect(copied[7]).toContain('--ring amber-reach');
+
+    dialog
+      ?.querySelector<HTMLButtonElement>('button[data-action="copy-cli-compare-live"]')
+      ?.click();
+    await Promise.resolve();
+    expect(copied[8]).toContain('cli.ts compare-live --url');
+    expect(copied[8]).toContain('--ends caps --bands 6');
+
     // Switch to shared world button emits safe /w/ URL with WebMCP suite.
     dialog?.querySelector<HTMLButtonElement>('button[data-action="switch-shared"]')?.click();
     expect(navigated[0]).toMatch(/^\/w\/amber-reach\?/);
@@ -243,6 +265,58 @@ describe('mcp-connect Chromium', () => {
     expect(dialog?.open).toBe(true);
     dialog?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     expect(dialog?.open).toBe(false);
+
+    // Padding click inside <dialog> rect stays open; native 'close' event syncs aria-expanded & state;
+    // Escape respects IME 229, stacked modals, and Clean View focus guard.
+    expect(MCP_CONNECT_CSS).toContain('ButtonFace');
+    expect(MCP_CONNECT_CSS).toContain('ButtonText');
+    expect(MCP_CONNECT_CSS).toContain('outline: 2px solid Highlight');
+
+    trigger?.focus();
+    trigger?.click();
+    expect(dialog?.open).toBe(true);
+    expect(trigger?.getAttribute('aria-expanded')).toBe('true');
+
+    if (dialog) {
+      const rect = dialog.getBoundingClientRect();
+      dialog.dispatchEvent(
+        new MouseEvent('click', {
+          bubbles: true,
+          clientX: rect.left + 2,
+          clientY: rect.top + 2,
+        }),
+      );
+      expect(dialog.open).toBe(true);
+
+      window.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', keyCode: 229, bubbles: true }),
+      );
+      expect(dialog.open).toBe(true);
+
+      const stacked = document.createElement('dialog');
+      stacked.setAttribute('open', '');
+      document.body.appendChild(stacked);
+      extras.push(stacked);
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      expect(dialog.open).toBe(true);
+      stacked.remove();
+
+      dialog.close();
+      await new Promise((r) => setTimeout(r, 20));
+      expect(dialog.open).toBe(false);
+      expect(activeHandle.isOpen()).toBe(false);
+      expect(trigger?.getAttribute('aria-expanded')).toBe('false');
+    }
+
+    // Clean View skips restoring focus back to hidden trigger pill on close.
+    trigger?.focus();
+    trigger?.click();
+    expect(dialog?.open).toBe(true);
+    (document.activeElement as HTMLElement | null)?.blur?.();
+    document.documentElement.classList.add('aw-clean');
+    activeHandle.close();
+    expect(document.activeElement).not.toBe(trigger);
+    document.documentElement.classList.remove('aw-clean');
 
     // Clean View hides trigger pill cleanly.
     document.documentElement.classList.add('aw-clean');

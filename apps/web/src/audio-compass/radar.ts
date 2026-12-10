@@ -19,9 +19,49 @@ export type AudioCompassCueCategory = (typeof AUDIO_COMPASS_CUE_CATEGORIES)[numb
 
 export type AudioCompassConcreteCategory = Exclude<AudioCompassCueCategory, 'all'>;
 
+/** Human-readable soundscape profile mapped across all 18+ built-in world generators. */
+const GENERATOR_SOUNDSCAPE_CLASSES: Readonly<Record<string, string>> = {
+  'ring-v1': 'Ringworld Temperate',
+  'oneill-habitat-v1': "O'Neill Interior FDN",
+  'oneill-banded-v1': "O'Neill Banded Interior",
+  'volcanic-caldera-v1': 'Volcanic Geothermal',
+  'glacial-icecap-v1': 'Glacial Icecap',
+  'alpine-fjord-v1': 'Alpine Fjord & Calving',
+  'braided-delta-v1': 'Braided Delta Rapids',
+  'coral-atoll-v1': 'Coral Atoll Surf',
+  'archipelago-v1': 'Archipelago Surf',
+  'karst-towers-v1': 'Karst Falls & Echoes',
+  'canyon-rift-v1': 'Canyon Rift Reverb',
+  'cloud-forest-v1': 'Tepui Cloud Forest',
+  'salt-flats-v1': 'Salar Salt-Flat Stillness',
+  'desert-dunes-v1': 'Desert Dune Wind',
+  'mesa-buttes-v1': 'Mesa Canyon Wind',
+  'basalt-columns-v1': 'Basalt Sea-Stack Surf',
+  'terraced-garden-v1': 'Terraced Garden Breeze',
+  'fist-of-god-v1': 'High-Peak Alpine Wind',
+};
+
+/** Resolves a concise acoustic soundscape class label for any pluggable generator ID. */
+export function resolveAudioCompassSoundscapeClass(
+  spec: (Pick<RingSpec, 'ends' | 'bands'> & { readonly generator?: string }) | null | undefined,
+): string {
+  const gen = typeof spec?.generator === 'string' ? spec.generator : '';
+  if (gen && Object.hasOwn(GENERATOR_SOUNDSCAPE_CLASSES, gen)) {
+    return GENERATOR_SOUNDSCAPE_CLASSES[gen] as string;
+  }
+  if (spec?.ends === 'caps') {
+    return typeof spec.bands === 'number' && spec.bands >= 2
+      ? "O'Neill Banded Interior"
+      : "O'Neill Interior FDN";
+  }
+  return 'Ringworld Temperate';
+}
+
 /** Live acoustic habitat classification shown in the Audio Compass status strip. */
 export interface AudioCompassHabitatStatus {
   readonly isAirless: boolean;
+  readonly isWrecked: boolean;
+  readonly isSilent: boolean;
   readonly airDensity: number;
   readonly isOneillOptionB: boolean;
   readonly stripKind: 'land' | 'window' | 'open';
@@ -29,10 +69,14 @@ export interface AudioCompassHabitatStatus {
   readonly stripNumber: number;
   /** Count of strips of this type (e.g. `3` for 3L+3W), or `0` on non-banded worlds. */
   readonly stripTotalOfKind: number;
-  /** Primary acoustic mode label (`Atmospheric` or `Airless Vacuum — Silent`). */
+  /** Primary acoustic mode label (`Atmospheric`, `Airless Vacuum — Silent`, or `Wrecked Hulk — Silent`). */
   readonly modeLabel: string;
   /** Secondary strip/topology label (e.g. `Land Strip 1/3`, `Glass Window Strip 2/3`, `Open Ring`). */
   readonly detailLabel: string;
+  /** Concise Option B acoustic zone tag (`Glass Window · Muted` on window strips, else `detailLabel`). */
+  readonly zoneStatusLabel: string;
+  /** Active generator procedural soundscape class (across all 18 built-in generators). */
+  readonly soundscapeClass: string;
   /** Combined human-readable status text. */
   readonly summaryLabel: string;
 }
@@ -79,7 +123,10 @@ export function isAudioCompassCueCategory(value: unknown): value is AudioCompass
  */
 export function resolveAudioCompassHabitatStatus(
   spec:
-    | Pick<RingSpec, 'ends' | 'bands' | 'circumferenceM' | 'atmosphere' | 'oceanFraction'>
+    | (Pick<RingSpec, 'ends' | 'bands' | 'circumferenceM' | 'atmosphere' | 'oceanFraction'> & {
+        readonly condition?: RingSpec['condition'];
+        readonly generator?: string;
+      })
     | null
     | undefined,
   pos: Pick<RingPos, 'ts0' | 's' | 'u' | 'h'> | null | undefined,
@@ -90,7 +137,14 @@ export function resolveAudioCompassHabitatStatus(
       ? Math.max(0, Math.min(4, rawDensity))
       : 1;
   const isAirless = airDensity <= AUDIO_COMPASS_VACUUM_DENSITY;
-  const modeLabel = isAirless ? 'Airless Vacuum — Silent' : 'Atmospheric';
+  const isWrecked = spec?.condition === 'wrecked';
+  const isSilent = isAirless || isWrecked;
+  const modeLabel = isAirless
+    ? 'Airless Vacuum — Silent'
+    : isWrecked
+      ? 'Wrecked Hulk — Silent'
+      : 'Atmospheric';
+  const soundscapeClass = resolveAudioCompassSoundscapeClass(spec);
 
   const isCaps = spec?.ends === 'caps';
   const hasBands =
@@ -115,8 +169,11 @@ export function resolveAudioCompassHabitatStatus(
     const detailLabel = isWindow
       ? `Glass Window Strip ${stripNumber}/${stripTotalOfKind}`
       : `Land Strip ${stripNumber}/${stripTotalOfKind}`;
+    const zoneStatusLabel = isWindow ? 'Glass Window · Muted' : detailLabel;
     return {
       isAirless,
+      isWrecked,
+      isSilent,
       airDensity,
       isOneillOptionB: true,
       stripKind: isWindow ? 'window' : 'land',
@@ -124,13 +181,17 @@ export function resolveAudioCompassHabitatStatus(
       stripTotalOfKind,
       modeLabel,
       detailLabel,
-      summaryLabel: `${modeLabel} · ${detailLabel}`,
+      zoneStatusLabel,
+      soundscapeClass,
+      summaryLabel: `${modeLabel} · ${detailLabel} · ${soundscapeClass}`,
     };
   }
 
   const detailLabel = isCaps ? 'Enclosed Cylinder' : 'Open Ring';
   return {
     isAirless,
+    isWrecked,
+    isSilent,
     airDensity,
     isOneillOptionB: false,
     stripKind: 'open',
@@ -138,7 +199,9 @@ export function resolveAudioCompassHabitatStatus(
     stripTotalOfKind: 0,
     modeLabel,
     detailLabel,
-    summaryLabel: `${modeLabel} · ${detailLabel}`,
+    zoneStatusLabel: detailLabel,
+    soundscapeClass,
+    summaryLabel: `${modeLabel} · ${detailLabel} · ${soundscapeClass}`,
   };
 }
 
@@ -216,11 +279,11 @@ export function buildSpatialCueRadar(input: BuildSpatialCueRadarInput): SpatialR
   const relAz = normalizeAngleRad(target.bearingRad - input.yawRad);
   const dir = describeRelativeDirection(relAz);
 
-  // 1. Navigation cue: nearest deterministic landmark (available even in vacuum as visual-tactile bearing).
+  // 1. Navigation cue: nearest deterministic landmark (available even in silent vacuum/wrecked worlds as visual bearing).
   cues.push({
     id: 'nav-nearest-landmark',
     category: 'navigation',
-    label: input.habitat.isAirless ? `${target.label} (visual bearing)` : target.label,
+    label: input.habitat.isSilent ? `${target.label} (visual bearing)` : target.label,
     distanceM: Math.round(target.distanceM),
     bearingDeg: yawRadToBearingDeg(target.bearingRad),
     relativePhrase: dir.phrase,
@@ -228,11 +291,16 @@ export function buildSpatialCueRadar(input: BuildSpatialCueRadarInput): SpatialR
     intensity: 0.8,
   });
 
-  if (input.habitat.isAirless) {
+  if (input.habitat.isSilent) {
     return cues;
   }
 
-  // 2. Nature / Habitat cue: reflects O'Neill Option B glass strips, axial zero-G cavern, coast, alpine, or canopy.
+  // 2. Nature / Habitat cue: reflects O'Neill Option B glass strips, axial zero-G cavern,
+  // volcanic geothermal vents, glacial/alpine ice shelves, braided river rapids, coast, or canopy.
+  const genId =
+    typeof (input.spec as { generator?: unknown } | null | undefined)?.generator === 'string'
+      ? ((input.spec as { generator?: string }).generator as string)
+      : '';
   const isCaps = input.spec?.ends === 'caps';
   const radiusM =
     typeof input.spec?.radiusM === 'number' &&
@@ -250,7 +318,7 @@ export function buildSpatialCueRadar(input: BuildSpatialCueRadarInput): SpatialR
     cues.push({
       id: 'nature-optionb-window',
       category: 'nature',
-      label: 'Glass Window Shimmer',
+      label: 'Glass Window Shimmer (Surface Muted)',
       distanceM: null,
       bearingDeg: null,
       relativePhrase: 'overhead',
@@ -279,6 +347,43 @@ export function buildSpatialCueRadar(input: BuildSpatialCueRadarInput): SpatialR
       panDirection: 'center',
       intensity: 0.7,
     });
+  } else if (genId === 'volcanic-caldera-v1' && h <= 320) {
+    cues.push({
+      id: 'nature-volcanic-geothermal',
+      category: 'nature',
+      label: 'Geothermal Steam Vents & Sub-Tremor',
+      distanceM: null,
+      bearingDeg: null,
+      relativePhrase: 'around',
+      panDirection: 'center',
+      intensity: 0.68,
+    });
+  } else if (genId === 'glacial-icecap-v1' || genId === 'alpine-fjord-v1') {
+    cues.push({
+      id: 'nature-glacial-ice',
+      category: 'nature',
+      label: 'Glacial Ice-Shelf & Spindrift',
+      distanceM: null,
+      bearingDeg: null,
+      relativePhrase: 'around',
+      panDirection: 'center',
+      intensity: 0.64,
+    });
+  } else if (
+    genId === 'braided-delta-v1' ||
+    genId === 'karst-towers-v1' ||
+    genId === 'cloud-forest-v1'
+  ) {
+    cues.push({
+      id: 'nature-river-rapids',
+      category: 'nature',
+      label: 'River Rapids & Cascades',
+      distanceM: null,
+      bearingDeg: null,
+      relativePhrase: 'nearby',
+      panDirection: 'center',
+      intensity: 0.6,
+    });
   } else if (oceanFraction > 0.05 && h <= 18) {
     cues.push({
       id: 'nature-coastal-surf',
@@ -290,7 +395,7 @@ export function buildSpatialCueRadar(input: BuildSpatialCueRadarInput): SpatialR
       panDirection: 'center',
       intensity: 0.55,
     });
-  } else if (h >= 450) {
+  } else if (h >= 450 || genId === 'fist-of-god-v1') {
     cues.push({
       id: 'nature-alpine-wind',
       category: 'nature',
@@ -300,6 +405,21 @@ export function buildSpatialCueRadar(input: BuildSpatialCueRadarInput): SpatialR
       relativePhrase: 'around',
       panDirection: 'center',
       intensity: 0.6,
+    });
+  } else if (
+    genId === 'desert-dunes-v1' ||
+    genId === 'mesa-buttes-v1' ||
+    genId === 'salt-flats-v1'
+  ) {
+    cues.push({
+      id: 'nature-arid-basin',
+      category: 'nature',
+      label: 'Arid Basin Wind',
+      distanceM: null,
+      bearingDeg: null,
+      relativePhrase: 'around',
+      panDirection: 'center',
+      intensity: 0.48,
     });
   } else {
     cues.push({
@@ -387,4 +507,36 @@ export function formatSpatialRadarSummary(
   const distPart = first.distanceM !== null ? ` ${formatRadarDistance(first.distanceM)}` : '';
   const extra = filteredCues.length > 1 ? ` (+${filteredCues.length - 1} more)` : '';
   return `${habitat.summaryLabel}. ${catLabel}: ${first.label}${distPart} ${first.relativePhrase}${extra}.`;
+}
+
+export interface AcousticSnapshotInput {
+  readonly habitat: AudioCompassHabitatStatus;
+  readonly bearingDeg: number;
+  readonly cardinal: string;
+  readonly aglM: number;
+  readonly mono: boolean;
+  readonly cues: readonly SpatialRadarCue[];
+}
+
+/** Formats a clean, shareable multi-line Acoustic Snapshot for 1-click clipboard export. */
+export function formatAcousticSnapshotText(input: AcousticSnapshotInput): string {
+  const degStr = String(Math.round(input.bearingDeg)).padStart(3, '0');
+  const lines: string[] = [
+    `Arcward Acoustic Snapshot — ${input.habitat.soundscapeClass}`,
+    `Environment: ${input.habitat.modeLabel} | Zone: ${input.habitat.zoneStatusLabel}`,
+    `Heading: ${input.cardinal} (${degStr}°) | AGL: ${Math.round(input.aglM)} m | Mix: ${input.mono ? 'Mono' : 'Stereo'}`,
+  ];
+  if (input.cues.length === 0) {
+    lines.push('Cues: None active');
+  } else {
+    lines.push('Active Spatial Cues:');
+    for (const cue of input.cues) {
+      const parts: string[] = [];
+      if (cue.distanceM !== null) parts.push(formatRadarDistance(cue.distanceM));
+      if (cue.bearingDeg !== null) parts.push(`${String(cue.bearingDeg).padStart(3, '0')}°`);
+      parts.push(cue.relativePhrase);
+      lines.push(`- [${cue.category}] ${cue.label}: ${parts.join(' · ')}`);
+    }
+  }
+  return lines.join('\n');
 }
