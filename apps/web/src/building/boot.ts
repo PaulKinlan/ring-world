@@ -100,13 +100,19 @@ export function shouldIgnoreBuildingHotkey(e: KeyboardEvent, doc: Document): boo
   return false;
 }
 
-/** Guards capture-phase `Escape` close against IME, modifiers, repeat, foreign modals & Clean View. */
+/** Guards capture-phase `Escape` close against IME, modifiers, repeat, editable targets, foreign modals & Clean View. */
 export function shouldCloseBuildingOnEscape(e: KeyboardEvent, doc: Document): boolean {
   if (!e || e.defaultPrevented || e.repeat || e.isComposing || e.keyCode === 229) return false;
   if (e.code !== 'Escape' && e.key !== 'Escape') return false;
   if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return false;
+  if (isEditableKeyTarget(e, doc)) return false;
   if (hasOpenModalDialog(doc)) return false;
-  if (doc?.documentElement?.classList?.contains?.('aw-clean')) return false;
+  if (
+    doc?.documentElement?.classList?.contains?.('aw-clean') ||
+    doc?.body?.classList?.contains?.('aw-clean')
+  ) {
+    return false;
+  }
   if (typeof doc?.querySelector === 'function') {
     try {
       if (

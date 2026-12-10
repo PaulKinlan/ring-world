@@ -17,7 +17,10 @@ import type { BuildingHudDetail } from './types.ts';
 
 class MockDoc extends EventTarget {
   readonly documentElement = { classList: { contains: () => false } };
-  readonly activeElement = null;
+  body: { classList: { contains: (cls: string) => boolean } } = {
+    classList: { contains: () => false },
+  };
+  activeElement: unknown = null;
   querySelector(): null {
     return null;
   }
@@ -146,6 +149,53 @@ describe('apps/web/src/building/enclosure (M5 Modular Shelter v2)', () => {
     ctrl.stop();
     expect(encEvents.at(-1)?.active).toBe(false);
     expect(encEvents.at(-1)?.enclosure).toBe(0);
+  });
+
+  it('guards capture-phase Escape against editable inputs, body.aw-clean, IME & modifiers', () => {
+    const doc = new MockDoc();
+    const esc = (overrides: Record<string, unknown> = {}) =>
+      ({
+        key: 'Escape',
+        code: 'Escape',
+        defaultPrevented: false,
+        repeat: false,
+        isComposing: false,
+        keyCode: 27,
+        ctrlKey: false,
+        metaKey: false,
+        altKey: false,
+        shiftKey: false,
+        target: null,
+        ...overrides,
+      }) as unknown as KeyboardEvent;
+
+    expect(shouldCloseBuildingOnEscape(esc(), doc as unknown as Document)).toBe(true);
+    expect(
+      shouldCloseBuildingOnEscape(
+        esc({ target: { tagName: 'INPUT' } }),
+        doc as unknown as Document,
+      ),
+    ).toBe(false);
+    expect(
+      shouldCloseBuildingOnEscape(
+        esc({
+          target: {
+            tagName: 'DIV',
+            getAttribute: (name: string) => (name === 'role' ? 'searchbox' : null),
+          },
+        }),
+        doc as unknown as Document,
+      ),
+    ).toBe(false);
+    expect(
+      shouldCloseBuildingOnEscape(esc({ isComposing: true }), doc as unknown as Document),
+    ).toBe(false);
+    expect(shouldCloseBuildingOnEscape(esc({ shiftKey: true }), doc as unknown as Document)).toBe(
+      false,
+    );
+
+    doc.body = { classList: { contains: (cls: string) => cls === 'aw-clean' } };
+    expect(shouldCloseBuildingOnEscape(esc(), doc as unknown as Document)).toBe(false);
   });
 
   it('meets < 0.05 ms real CPU budget for evaluateBuildingEnclosure via measureBudget', async () => {
