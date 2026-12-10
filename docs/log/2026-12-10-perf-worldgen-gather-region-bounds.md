@@ -36,4 +36,4 @@ Profiling `generateTile` on the `small` ring preset (`circ = 31,457 km`, `halfW 
   - `packages/worldgen/src/water/carve/carve.test.ts` (`10/10`) & `water/network/network.test.ts` (`21/21`): PASS.
   - `packages/worldgen/src/water/carve/gather-bounds.test.ts --repeats 5` (`3/3` ×5): PASS.
   - `pnpm check --browser=none`: PASS in `70 s` (`14/14` Turbo tasks across `@arcward/worldgen`, `@arcward/sim`, `@arcward/web`, `@arcward/collector`, `17/17` repo checks, `@arcward/web` `270/270` node files / `1,536/1,536` tests).
-  - Full `pnpm check` (incl. `@arcward/worldgen:test:browser`): queued for `[chromium-slot]`.
+  - Full `pnpm check` on `[chromium-slot]` (latest `origin/main` merged in, `pnpm install --frozen-lockfile --prefer-offline` first): **`pnpm check passed on 7c86ef978 in 29 s`** (`18/18` repo checks `2.3 s`, `@arcward/worldgen:test:browser` **`22/22` files / `33/33` tests in `4.9 s`**, `@arcward/web:test:node` `270/270` / `1,536/1,536`).
