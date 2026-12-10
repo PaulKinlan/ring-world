@@ -295,6 +295,107 @@ describe('canopy-spores zero-import WAT/WASM placement kernel', () => {
     }
   });
 
+  it('matches TS reference at 0-ULP on great 1 AU rings (camS >= 5e11 and seam wrap)', () => {
+    const base = debugRing();
+    const circ = Math.round(2 * Math.PI * 149_597_870_700);
+    const greatRing: RingSpec = {
+      ...base,
+      radiusM: 149_597_870_700,
+      circumferenceM: circ,
+      widthM: 400_000,
+      seed: 0xdeadbeef12345678n,
+      generator: 'cloud-forest-v1',
+    } as RingSpec;
+    const flat: CanopySporesHeightSampler = () => 60;
+
+    for (const targetS of [500_000_000_000, circ - 25]) {
+      const ts0 = Math.floor(targetS / 64);
+      const view: CanopySporesViewInput = {
+        ts0,
+        s: targetS - ts0 * 64,
+        u: 2_500,
+        h: 72,
+        yaw: 0.25,
+        pitch: -0.04,
+        fovRad: 1.0,
+      };
+      const scW = createCanopySporesScratch();
+      const scT = createCanopySporesScratch();
+      const rw = packCanopySporesInto(
+        greatRing,
+        view,
+        15,
+        1920,
+        1080,
+        true,
+        false,
+        true,
+        flat,
+        { sunElevRad: 0.45 },
+        scW,
+      );
+      const rt = packCanopySporesIntoTs(
+        greatRing,
+        view,
+        15,
+        1920,
+        1080,
+        true,
+        false,
+        true,
+        flat,
+        { sunElevRad: 0.45 },
+        scT,
+      );
+      expect(rw.reason).toBe(rt.reason);
+      expect(rw.sporeCount).toBe(rt.sporeCount);
+      expect(rw.sporeCount).toBeGreaterThan(0);
+      expect(rw.probes).toBe(rt.probes);
+      assertF32BitwiseEqual(scW.uniforms, scT.uniforms, scW.uniforms.length);
+      assertF32BitwiseEqual(
+        scW.instances,
+        scT.instances,
+        rt.sporeCount * CANOPY_SPORES_INSTANCE_FLOATS,
+      );
+
+      // Warm tick on same 1 AU sector must also preserve 0-ULP parity.
+      const warmView = { ...view, s: view.s + 0.5, yaw: 0.4 };
+      const wW = packCanopySporesInto(
+        greatRing,
+        warmView,
+        16,
+        1920,
+        1080,
+        true,
+        false,
+        true,
+        flat,
+        { sunElevRad: 0.45 },
+        scW,
+      );
+      const wT = packCanopySporesIntoTs(
+        greatRing,
+        warmView,
+        16,
+        1920,
+        1080,
+        true,
+        false,
+        true,
+        flat,
+        { sunElevRad: 0.45 },
+        scT,
+      );
+      expect(wW.cacheHit).toBe(true);
+      expect(wW.sporeCount).toBe(wT.sporeCount);
+      assertF32BitwiseEqual(
+        scW.instances,
+        scT.instances,
+        wT.sporeCount * CANOPY_SPORES_INSTANCE_FLOATS,
+      );
+    }
+  });
+
   it('meets Rule-9 warm and cold placement budgets via measureBudget', async () => {
     const ring: RingSpec = { ...debugRing(), seed: 42n, generator: 'cloud-forest-v1' };
     const flat: CanopySporesHeightSampler = () => 60;

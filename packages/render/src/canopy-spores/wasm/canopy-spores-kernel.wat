@@ -3,7 +3,7 @@
 ;;
 ;; Memory map (131,072 B):
 ;;   0..2047       offsets[256]    (i32 ds, i32 du pairs, 8 B each)
-;;   2048..4095    candWorldS[256] (f64)
+;;   2048..4095    candGSf[256]    (f64)
 ;;   4096..6143    candU[256]      (f64)
 ;;   6144..8191    candTs0[256]    (f64)
 ;;   8192..10239   candSOff[256]   (f64)
@@ -167,7 +167,7 @@
 
                 (local.set $dst8 (i32.shl (local.get $candCount) (i32.const 3)))
                 (local.set $dst4 (i32.shl (local.get $candCount) (i32.const 2)))
-                (f64.store offset=2048  (local.get $dst8) (local.get $cellWorldS))
+                (f64.store offset=2048  (local.get $dst8) (local.get $gSf))
                 (f64.store offset=4096  (local.get $dst8) (local.get $uCenter))
                 (f64.store offset=6144  (local.get $dst8) (local.get $ts0))
                 (f64.store offset=8192  (local.get $dst8) (f64.sub (local.get $wrappedS) (f64.mul (local.get $ts0) (local.get $tileBaseM))))
@@ -192,7 +192,7 @@
     (param $halfW f64) (param $circ f64) (param $bands i32)
     (result i32)
     (local $idx i32) (local $count i32) (local $off8 i32) (local $off4 i32) (local $dst i32)
-    (local $hC f64) (local $gS i32) (local $gU i32) (local $uCenter f64) (local $nMotes i32) (local $m i32)
+    (local $hC f64) (local $gSf f64) (local $gS i32) (local $gU i32) (local $uCenter f64) (local $nMotes i32) (local $m i32)
     (local $jS f64) (local $jU f64) (local $worldS f64) (local $worldU f64)
     (local $hLift f64) (local $hSize f64)
 
@@ -210,6 +210,7 @@
               (i32.and (f64.ge (local.get $hC) (f64.const 5.0)) (f64.le (local.get $hC) (f64.const 360.0))))
           (then
             (local.set $off4 (i32.shl (local.get $idx) (i32.const 2)))
+            (local.set $gSf (f64.load offset=2048 (local.get $off8)))
             (local.set $gS (i32.load offset=12288 (local.get $off4)))
             (local.set $gU (i32.load offset=13312 (local.get $off4)))
             (local.set $uCenter (f64.load offset=4096 (local.get $off8)))
@@ -242,7 +243,7 @@
                         (i32.xor (local.get $seedLow) (i32.const 0x243f6a88)))
                       (f64.const 0.5))
                     (f64.const 0.84)))
-                (local.set $worldS (call $floor_mod (f64.mul (f64.add (f64.add (f64.convert_i32_s (local.get $gS)) (f64.const 0.5)) (local.get $jS)) (f64.const 48.0)) (local.get $circ)))
+                (local.set $worldS (call $floor_mod (f64.mul (f64.add (f64.add (local.get $gSf) (f64.const 0.5)) (local.get $jS)) (f64.const 48.0)) (local.get $circ)))
                 (local.set $worldU (call $clamp (f64.add (local.get $uCenter) (f64.mul (local.get $jU) (f64.const 48.0))) (f64.neg (local.get $halfW)) (local.get $halfW)))
 
                 (if (i32.eqz (call $is_in_oneill_window (local.get $worldS) (local.get $circ) (f64.const 4.0) (local.get $bands)))
