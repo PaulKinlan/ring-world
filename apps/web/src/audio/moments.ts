@@ -27,8 +27,16 @@ export interface EarnedMomentTracker {
   lastDawnMs: number;
   /** Last timestamp when a `'discovery'` sting fired (`-Infinity` if never). */
   lastDiscoveryMs: number;
+  /** Last timestamp when a `'waypoint-lock'` beacon sting fired (`-Infinity` if never). */
+  lastBeaconMs: number;
+  /** Last timestamp when a transit relay repair sting fired (`-Infinity` if never). */
+  lastRelayMs: number;
+  /** Station IDs whose transit relay repair sting already fired on the current ring. */
+  readonly repairedStations: Set<string>;
   /** Whether `'arch-reveal'` has already fired on the current ring. */
   archRevealed: boolean;
+  /** Whether the first warm M5 shelter hearth arrival sting has fired on the current ring. */
+  shelterHearthEarned: boolean;
 }
 
 export const NIGHT_DAYLIGHT_MAX = 0.2;
@@ -41,6 +49,10 @@ export const ARCH_REVEAL_SUMMIT_GROUND_M = 220;
 export const ARCH_REVEAL_SUMMIT_MAX_AGL_M = 12;
 export const ARCH_REVEAL_MIN_PITCH_RAD = 0.14;
 export const ARCH_REVEAL_MIN_DAYLIGHT = 0.35;
+export const BEACON_STING_COOLDOWN_MS = 4_000;
+export const RELAY_STING_COOLDOWN_MS = 4_000;
+export const SHELTER_WARMTH_MIN_ENCLOSURE = 0.55;
+export const SHELTER_WARMTH_MIN_HEARTH = 0.45;
 
 export function createEarnedMomentTracker(): EarnedMomentTracker {
   return {
@@ -49,7 +61,11 @@ export function createEarnedMomentTracker(): EarnedMomentTracker {
     hasLastSample: false,
     lastDawnMs: Number.NEGATIVE_INFINITY,
     lastDiscoveryMs: Number.NEGATIVE_INFINITY,
+    lastBeaconMs: Number.NEGATIVE_INFINITY,
+    lastRelayMs: Number.NEGATIVE_INFINITY,
+    repairedStations: new Set<string>(),
     archRevealed: false,
+    shelterHearthEarned: false,
   };
 }
 
@@ -131,5 +147,79 @@ export function claimDiscoveryMoment(tracker: EarnedMomentTracker, nowMs: number
   }
   if (now - tracker.lastDiscoveryMs < DISCOVERY_COOLDOWN_MS) return false;
   tracker.lastDiscoveryMs = now;
+  return true;
+}
+
+/**
+ * Guards M5 shelter respawn beacon deployment (`arcward:gear-beacon-deployed`) `'waypoint-lock'`
+ * sting playback with a 4 s cooldown and backward-clock rebase.
+ */
+export function claimBeaconDeployMoment(
+  tracker: EarnedMomentTracker,
+  active: boolean,
+  nowMs: number,
+): boolean {
+  if (!tracker || typeof tracker !== 'object' || Array.isArray(tracker) || !active) return false;
+  const now = Number.isFinite(nowMs) ? (nowMs === 0 ? 0 : nowMs) : 0;
+  if (Number.isFinite(tracker.lastBeaconMs) && now < tracker.lastBeaconMs) {
+    tracker.lastBeaconMs = now - BEACON_STING_COOLDOWN_MS;
+  }
+  if (now - tracker.lastBeaconMs < BEACON_STING_COOLDOWN_MS) return false;
+  tracker.lastBeaconMs = now;
+  return true;
+}
+
+/**
+ * Guards M4/M5 transit relay repair completion (`arcward:transit-relay-repaired` `'online'`)
+ * `'discovery'` sting playback once per station with a 4 s cooldown.
+ */
+export function claimRelayRepairMoment(
+  tracker: EarnedMomentTracker,
+  stationId: string | null | undefined,
+  status: string | null | undefined,
+  nowMs: number,
+): boolean {
+  if (!tracker || typeof tracker !== 'object' || Array.isArray(tracker)) return false;
+  if (status !== 'online') return false;
+  const key = typeof stationId === 'string' && stationId.trim().length > 0 ? stationId.trim() : '';
+  if (key.length > 0 && tracker.repairedStations.has(key)) return false;
+  const now = Number.isFinite(nowMs) ? (nowMs === 0 ? 0 : nowMs) : 0;
+  if (Number.isFinite(tracker.lastRelayMs) && now < tracker.lastRelayMs) {
+    tracker.lastRelayMs = now - RELAY_STING_COOLDOWN_MS;
+  }
+  if (now - tracker.lastRelayMs < RELAY_STING_COOLDOWN_MS) return false;
+  tracker.lastRelayMs = now;
+  if (key.length > 0) tracker.repairedStations.add(key);
+  return true;
+}
+
+/**
+ * Claims the once-per-ring `'arch-reveal'` grand chord when M6 craft flight crosses orbital
+ * handoff (`arcward:craft-flight-envelope` `orbitalHandoffReady === true`).
+ */
+export function claimOrbitalHandoffMoment(
+  tracker: EarnedMomentTracker,
+  orbitalHandoffReady: boolean,
+): boolean {
+  if (!tracker || typeof tracker !== 'object' || Array.isArray(tracker)) return false;
+  if (!orbitalHandoffReady || tracker.archRevealed) return false;
+  tracker.archRevealed = true;
+  return true;
+}
+
+/**
+ * Claims the once-per-ring warm M5 shelter hearth arrival sting (`arcward:building-enclosure`).
+ */
+export function claimShelterWarmthMoment(
+  tracker: EarnedMomentTracker,
+  enclosure: number,
+  hearthWarmth: number,
+): boolean {
+  if (!tracker || typeof tracker !== 'object' || Array.isArray(tracker)) return false;
+  if (tracker.shelterHearthEarned) return false;
+  const enc = Number.isFinite(enclosure) ? enclosure : 0;
+  const warmth = Number.isFinite(hearthWarmth) ? hearthWarmth : 0;
+  if (enc < SHELTER_WARMTH_MIN_ENCLOSURE || warmth < SHELTER_WARMTH_MIN_HEARTH) return false;
+  tracker.shelterHearthEarned = true;
   return true;
 }

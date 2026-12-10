@@ -9,13 +9,22 @@ import type { App, AppRingUpdate } from '../app.ts';
 import { AUDIO_CAPTIONS_CUE_EVENT, subscribeAudioA11yPreferences } from './a11y-bridge.ts';
 import type { AudioGestureUnlock } from './gesture-unlock.ts';
 import {
+  claimBeaconDeployMoment,
   claimDiscoveryMoment,
+  claimOrbitalHandoffMoment,
+  claimRelayRepairMoment,
+  claimShelterWarmthMoment,
   createEarnedMomentTracker,
   evaluateEarnedMoment,
 } from './moments.ts';
 
 /** DOM event dispatched on `document` whenever an earned sting or waypoint lock fires. */
 export const AUDIO_STING_CAPTION_EVENT = 'arcward:audio-sting-caption';
+
+const BUILDING_ENCLOSURE_EVENT_NAME = 'arcward:building-enclosure';
+const GEAR_BEACON_DEPLOYED_EVENT_NAME = 'arcward:gear-beacon-deployed';
+const TRANSIT_RELAY_REPAIRED_EVENT_NAME = 'arcward:transit-relay-repaired';
+const CRAFT_FLIGHT_ENVELOPE_EVENT_NAME = 'arcward:craft-flight-envelope';
 
 const POLL_MS = 500;
 const STING_UI_BASE_GAIN = 0.7;
@@ -65,7 +74,11 @@ export function attachAudioStings(
   let lightScratch: LightSample | undefined;
   let cachedSpec: RingSpec | undefined;
   let cachedWorldCtx: RingContext | null = null;
+  let cachedCustomGen: {
+    heightAt(ctx: RingContext, ts0: number, s: number, u: number): number;
+  } | null = null;
   let tracker = createEarnedMomentTracker();
+  const seenCrossEvents = new WeakSet<Event>();
 
   const a11ySub = subscribeAudioA11yPreferences((prefs) => {
     if (disposed || !player) return;
@@ -144,8 +157,83 @@ export function attachAudioStings(
     repairedMask = 0;
     cachedSpec = undefined;
     cachedWorldCtx = null;
+    cachedCustomGen = null;
     if (next.spec) player?.setSeed(next.spec.seed);
   };
+
+  const onBuildingEnclosure = (ev: Event) => {
+    if (disposed || seenCrossEvents.has(ev)) return;
+    seenCrossEvents.add(ev);
+    const detail = (ev as CustomEvent<Record<string, unknown>> | undefined)?.detail;
+    if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
+    const enc = typeof detail.enclosure === 'number' ? detail.enclosure : 0;
+    const warmth = typeof detail.hearthWarmth === 'number' ? detail.hearthWarmth : 0;
+    if (claimShelterWarmthMoment(tracker, enc, warmth)) {
+      triggerMoment('discovery');
+    }
+  };
+
+  const onGearBeaconDeployed = (ev: Event) => {
+    if (disposed || seenCrossEvents.has(ev)) return;
+    seenCrossEvents.add(ev);
+    const detail = (ev as CustomEvent<Record<string, unknown>> | undefined)?.detail;
+    const active =
+      detail && typeof detail === 'object' && typeof detail.active === 'boolean'
+        ? detail.active
+        : true;
+    if (claimBeaconDeployMoment(tracker, active, performance.now())) {
+      triggerMoment('waypoint-lock');
+    }
+  };
+
+  const onTransitRelayRepaired = (ev: Event) => {
+    if (disposed || seenCrossEvents.has(ev)) return;
+    seenCrossEvents.add(ev);
+    const detail = (ev as CustomEvent<Record<string, unknown>> | undefined)?.detail;
+    if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
+    const stationId = typeof detail.stationId === 'string' ? detail.stationId : undefined;
+    const status = typeof detail.status === 'string' ? detail.status : 'online';
+    if (claimRelayRepairMoment(tracker, stationId, status, performance.now())) {
+      triggerMoment('discovery');
+    }
+  };
+
+  const onCraftFlightEnvelope = (ev: Event) => {
+    if (disposed || seenCrossEvents.has(ev)) return;
+    seenCrossEvents.add(ev);
+    const detail = (ev as CustomEvent<Record<string, unknown>> | undefined)?.detail;
+    if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
+    if (claimOrbitalHandoffMoment(tracker, detail.orbitalHandoffReady === true)) {
+      triggerMoment('arch-reveal');
+    }
+  };
+
+  const crossDoc = typeof document !== 'undefined' ? document : null;
+  const crossWin = typeof window !== 'undefined' ? window : null;
+  const attachCrossListeners = (target: EventTarget | null) => {
+    if (!target) return;
+    target.addEventListener(BUILDING_ENCLOSURE_EVENT_NAME, onBuildingEnclosure, { passive: true });
+    target.addEventListener(GEAR_BEACON_DEPLOYED_EVENT_NAME, onGearBeaconDeployed, {
+      passive: true,
+    });
+    target.addEventListener(TRANSIT_RELAY_REPAIRED_EVENT_NAME, onTransitRelayRepaired, {
+      passive: true,
+    });
+    target.addEventListener(CRAFT_FLIGHT_ENVELOPE_EVENT_NAME, onCraftFlightEnvelope, {
+      passive: true,
+    });
+  };
+  const detachCrossListeners = (target: EventTarget | null) => {
+    if (!target) return;
+    target.removeEventListener(BUILDING_ENCLOSURE_EVENT_NAME, onBuildingEnclosure);
+    target.removeEventListener(GEAR_BEACON_DEPLOYED_EVENT_NAME, onGearBeaconDeployed);
+    target.removeEventListener(TRANSIT_RELAY_REPAIRED_EVENT_NAME, onTransitRelayRepaired);
+    target.removeEventListener(CRAFT_FLIGHT_ENVELOPE_EVENT_NAME, onCraftFlightEnvelope);
+  };
+  attachCrossListeners(crossWin);
+  if ((crossDoc as unknown) !== (crossWin as unknown)) {
+    attachCrossListeners(crossDoc);
+  }
 
   const pollMoments = () => {
     if (disposed || !lightMod || !lightScratch) return;
@@ -173,15 +261,26 @@ export function attachAudioStings(
     if (worldgenMod) {
       if (cachedSpec !== spec) {
         cachedSpec = spec;
+        cachedCustomGen = null;
         try {
           cachedWorldCtx = worldgenMod.ringContext(spec);
         } catch {
           cachedWorldCtx = null;
         }
+        const genId = spec.generator;
+        if (genId && genId !== 'ring-v1' && typeof worldgenMod.getWorldGenerator === 'function') {
+          try {
+            cachedCustomGen = worldgenMod.getWorldGenerator(genId) ?? null;
+          } catch {
+            cachedCustomGen = null;
+          }
+        }
       }
       if (cachedWorldCtx) {
         try {
-          const h = worldgenMod.heightAt(cachedWorldCtx, live.pos.ts0, live.pos.s, live.pos.u);
+          const h = cachedCustomGen
+            ? cachedCustomGen.heightAt(cachedWorldCtx, live.pos.ts0, live.pos.s, live.pos.u)
+            : worldgenMod.heightAt(cachedWorldCtx, live.pos.ts0, live.pos.s, live.pos.u);
           if (Number.isFinite(h)) groundH = h;
         } catch {
           groundH = 0;
@@ -258,8 +357,13 @@ export function attachAudioStings(
         clearInterval(timer);
         timer = undefined;
       }
+      detachCrossListeners(crossWin);
+      if ((crossDoc as unknown) !== (crossWin as unknown)) {
+        detachCrossListeners(crossDoc);
+      }
       cachedSpec = undefined;
       cachedWorldCtx = null;
+      cachedCustomGen = null;
       a11ySub.stop();
       releaseAudio();
     },
