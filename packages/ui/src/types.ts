@@ -87,6 +87,15 @@ export type DebugHopKind =
   | 'fwd-10km'
   | 'fwd-500km';
 
+/** Optional hosted build metadata surfaced in the bare-`/` `?` Help & Controls modal (#5333). */
+export interface UiBuildInfo {
+  readonly commit?: string;
+  readonly shortCommit?: string;
+  readonly commitUrl?: string;
+  readonly healthUrl?: string;
+  readonly builtAt?: string;
+}
+
 /**
  * Everything the overlay needs from the game. The overlay never talks to workers: every
  * action is a callback that `app-shell` turns into a message (sim `setTimeScale`,
@@ -98,6 +107,8 @@ export interface UiApi {
   initial: UiState;
   /** Development build: shows the errors panel and opens the HUD on start. */
   dev: boolean;
+  /** Optional hosted build commit metadata displayed in the `?` Help modal footer. */
+  readonly buildInfo?: UiBuildInfo;
   /** Sim `setTimeScale`. 0 pauses. */
   setTimeScale(x: number): void;
   /** Jump to this fraction of the local day; `app-shell` turns it into sim `setTime`. */
