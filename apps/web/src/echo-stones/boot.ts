@@ -47,6 +47,12 @@ import type { App } from '../app.ts';
 import { subscribeAudioA11yPreferences } from '../audio/a11y-bridge.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import {
+  createSharedEchoStonesClient,
+  detectSharedEchoWorld,
+  type ReportRemoteEchoStoneResult,
+  type SharedEchoStonesClient,
+} from './remote.ts';
+import {
   createEchoStoneStore,
   type EchoStoneStore,
   type EchoStoneStoreOptions,
@@ -59,6 +65,8 @@ export interface EchoStonesController {
   readonly ready: Promise<void>;
   readonly store: EchoStoneStore;
   readonly player: EchoStonePlayer;
+  /** M4 shared-world HTTP sync client (strictly silent / zero network on `/r/` & bare `/`). */
+  readonly remote: SharedEchoStonesClient;
   /** Opens the Echo-Stone composer modal (same path as pressing `KeyN`). */
   openComposer(): void;
   /** Current playback policy (`'manual'` default vs opt-in `'auto'`). */
@@ -69,9 +77,20 @@ export interface EchoStonesController {
   playStone(id: string): boolean;
   /** Stops any active Echo-Stone playback immediately. */
   stopPlayback(): void;
+  /**
+   * Immediately hides an Echo-Stone locally, stops it if playing, and submits an idempotent
+   * moderation report on `/w/` shared worlds (zero network on `/r/`). Never throws.
+   */
+  reportStone(objectId: string, reason?: string): Promise<ReportRemoteEchoStoneResult>;
+  /** Immediately mutes all Echo-Stones by `authorId` from audible playback & visible list. */
+  muteAuthor(authorId: string): boolean;
+  /** Unmutes a previously muted `authorId` and refreshes the visible Echo-Stones list. */
+  unmuteAuthor(authorId: string): boolean;
+  /** Toggles hiding AI-agent Echo-Stones on `/w/` shared worlds and refreshes visible stones. */
+  setHideAgents(hide: boolean): void;
   /** Flushes any queued private persistence writes immediately. */
   flush(): Promise<void>;
-  /** Stops listeners, hides the UI panel, stops audio, flushes, and disposes resources. */
+  /** Stops listeners, hides the UI panel, stops audio, cancels remote requests, flushes, and disposes resources. */
   stop(): void;
 }
 
@@ -83,6 +102,20 @@ export interface AttachEchoStonesOptions extends EchoStoneStoreOptions {
   readonly policyStorage?: StorageLike | null;
   readonly initialSpawnAnchor?: RingPos | null;
   readonly mono?: boolean;
+  /** Override pathname for `/w/` vs `/r/` shared-world detection (tests). */
+  readonly pathname?: string;
+  /** Override collector origin for `/w/` shared-world Echo-Stones sync (tests). */
+  readonly remoteOrigin?: string;
+  /** Author/viewer ID for `/w/` shared Echo-Stones sync. Default `'explorer-local'`. */
+  readonly authorId?: string;
+  /** Hide AI-agent Echo-Stones in `/w/` region sync & visible list. */
+  readonly hideAgents?: boolean;
+  /** Polling interval in ms for `/w/` region sync (default `10_000`, `0` disables timer). */
+  readonly remotePollIntervalMs?: number;
+  /** Override `fetch` implementation for `/w/` shared Echo-Stones sync (tests). */
+  readonly fetchFn?: typeof fetch;
+  /** Inject a custom `SharedEchoStonesClient` (tests). */
+  readonly remote?: SharedEchoStonesClient;
 }
 
 function isFinitePos(pos: RingPos | null | undefined): pos is RingPos {
@@ -258,17 +291,50 @@ function computeSpatialPan(
   return Number.isFinite(pan) ? Math.max(-1, Math.min(1, pan)) : 0;
 }
 
-function stoneAudioSeed(spec: RingSpec, stone: EchoStoneRecord): number {
+const REMOTE_DEFAULT_PHRASE: EchoStoneRecord['phrase'] = Object.freeze({
+  direction: 'here',
+  subject: 'overlook',
+  distance: 'near',
+  glyph: 'compass',
+});
+
+interface ResolvedEchoStone {
+  readonly id: string;
+  readonly pos: RingPos;
+  readonly timbre: EchoStoneRecord['timbre'];
+  readonly cadence: EchoStoneRecord['cadence'];
+  readonly phrase: EchoStoneRecord['phrase'];
+  readonly label: string;
+  readonly author: string;
+  readonly authorKind: 'human' | 'agent';
+  readonly createdSimS: number;
+  readonly seq: number;
+}
+
+interface VisibleEchoStoneHit {
+  readonly stone: ResolvedEchoStone;
+  readonly distanceM: number;
+  readonly patina: number;
+}
+
+function stoneAudioSeed(spec: RingSpec, stone: Pick<EchoStoneRecord, 'seq'>): number {
   const base = ringSeedToAudioSeed(spec.seed);
   return (base ^ Math.imul(stone.seq, 0x9e37_79b1)) >>> 0 || 1;
 }
 
+function buildSharedEchoObjectId(authorId: string, seq: number): string {
+  const safeAuthor = authorId.replace(/[^a-zA-Z0-9._:-]/g, '').slice(0, 42) || 'explorer';
+  const suffix = `:${Math.max(1, Math.floor(seq))}`;
+  return `es:${safeAuthor}${suffix}`.slice(0, 64);
+}
+
 /**
  * Main-thread coordinator for `?flags=echo-stones` (task `audio-echo-stones`, #193):
- * bridges `RingEchoStoneLog`, private per-`RingKey` OPFS/IDB `EchoStoneStore`, spatial
- * `EchoStonePlayer` (strict press-to-play default `'manual'`, opt-in `'auto'`), synchronized
- * `AUDIO_SOUNDSCAPE_CUE_EVENT` directional captions, guarded `KeyN` composer hotkey, and
- * `ECHO_STONES_READY_EVENT` handshake with `@arcward/ui`.
+ * bridges `RingEchoStoneLog`, private per-`RingKey` OPFS/IDB `EchoStoneStore`, optional M4
+ * `/w/` shared-world HTTP sync (`SharedEchoStonesClient`, strictly zero-network on `/r/`),
+ * spatial `EchoStonePlayer` (strict press-to-play default `'manual'`, opt-in `'auto'`),
+ * synchronized `AUDIO_SOUNDSCAPE_CUE_EVENT` directional captions, guarded `KeyN` composer
+ * hotkey, and `ECHO_STONES_READY_EVENT` handshake with `@arcward/ui`.
  */
 export function attachEchoStones(
   app: Pick<
@@ -280,7 +346,7 @@ export function attachEchoStones(
     | 'readCurrentView'
     | 'onRingChange'
     | 'exitPointerLock'
-  >,
+  > & { readonly route?: { readonly kind?: string } | null },
   opts: AttachEchoStonesOptions = {},
 ): EchoStonesController {
   const doc = opts.doc ?? globalThis.document;
@@ -289,7 +355,9 @@ export function attachEchoStones(
   const store = opts.store ?? createEchoStoneStore(opts);
   const ownsPlayer = opts.player === undefined;
   const player = opts.player ?? createEchoStonePlayer();
+  const ownsRemote = opts.remote === undefined;
   const forcedMono = Boolean(opts.mono);
+  const initialSharedMode = detectSharedEchoWorld(app, opts.pathname, win);
 
   let stopped = false;
   const a11ySub = subscribeAudioA11yPreferences(
@@ -330,6 +398,30 @@ export function attachEchoStones(
   let playingStartedMs = 0;
   let lastAutoPlayedId: string | null = null;
   let playbackTimer: ReturnType<typeof setInterval> | undefined;
+
+  const remote: SharedEchoStonesClient =
+    opts.remote ??
+    createSharedEchoStonesClient({
+      origin: opts.remoteOrigin,
+      ringKey: activeRingKey,
+      circumferenceM: activeSpec?.circumferenceM ?? 0,
+      authorId: opts.authorId,
+      sharedMode: initialSharedMode,
+      hideAgents: opts.hideAgents,
+      pollIntervalMs: opts.remotePollIntervalMs,
+      fetchFn: opts.fetchFn,
+      doc: doc ?? null,
+      win: win ?? null,
+      onStonesChange: () => {
+        if (stopped) return;
+        if (playingStoneId && !resolveVisibleStone(playingStoneId)) {
+          clearPlaybackTimer();
+          playingStoneId = null;
+          player.stop();
+        }
+        publish();
+      },
+    });
 
   if (doc?.documentElement?.dataset) {
     doc.documentElement.dataset[ECHO_STONES_DATASET_KEY] = '1';
@@ -402,9 +494,133 @@ export function attachEchoStones(
     }
   };
 
+  const isStoneHidden = (id: string, author: string, authorKind: 'human' | 'agent'): boolean => {
+    if (remote.isStoneReported(id)) return true;
+    if (remote.isAuthorMuted(author)) return true;
+    if (remote.getHideAgents() && (authorKind === 'agent' || author.startsWith('agent:'))) {
+      return true;
+    }
+    return false;
+  };
+
+  const toResolvedLocal = (stone: EchoStoneRecord): ResolvedEchoStone => ({
+    id: stone.id,
+    pos: stone.pos,
+    timbre: stone.timbre,
+    cadence: stone.cadence,
+    phrase: stone.phrase,
+    label: formatCairnPhrase(stone.phrase),
+    author: stone.author,
+    authorKind: stone.author.startsWith('agent:') ? 'agent' : 'human',
+    createdSimS: stone.createdSimS,
+    seq: stone.seq,
+  });
+
+  const resolveVisibleStone = (id: string): ResolvedEchoStone | null => {
+    if (!id) return null;
+    const local = log?.get(id);
+    if (local) {
+      const resolved = toResolvedLocal(local);
+      return isStoneHidden(resolved.id, resolved.author, resolved.authorKind) ? null : resolved;
+    }
+    const rem = remote.getStone(id);
+    if (!rem) return null;
+    return {
+      id: rem.objectId,
+      pos: rem.pos,
+      timbre: rem.timbre,
+      cadence: rem.cadence,
+      phrase: REMOTE_DEFAULT_PHRASE,
+      label: rem.transcript,
+      author: rem.authorId,
+      authorKind: rem.authorKind,
+      createdSimS: rem.createdSimS,
+      seq: rem.seq,
+    };
+  };
+
+  const queryVisibleNearby = (
+    spec: RingSpec,
+    currentLog: RingEchoStoneLog,
+    posePos: RingPos,
+    maxRangeM: number,
+    limit: number,
+    simTimeS: number,
+  ): VisibleEchoStoneHit[] => {
+    const out: VisibleEchoStoneHit[] = [];
+    const seenIds = new Set<string>();
+
+    const localHits = currentLog.queryNearby(
+      spec,
+      posePos,
+      maxRangeM,
+      MAX_ECHO_STONES_PER_RING,
+      simTimeS,
+    );
+    for (const hit of localHits) {
+      seenIds.add(hit.stone.id);
+      const resolved = toResolvedLocal(hit.stone);
+      if (isStoneHidden(resolved.id, resolved.author, resolved.authorKind)) continue;
+      if (isWebEchoStonePosOnOptionBWindow(spec, resolved.pos)) continue;
+      out.push({ stone: resolved, distanceM: hit.distanceM, patina: hit.patina });
+    }
+
+    if (Number.isFinite(spec.circumferenceM) && spec.circumferenceM > 0) {
+      for (const rem of remote.getVisibleStones()) {
+        if (seenIds.has(rem.objectId)) continue;
+        if (!isFinitePos(rem.pos) || isWebEchoStonePosOnOptionBWindow(spec, rem.pos)) continue;
+        const ds = deltaPosS(posePos, rem.pos, spec.circumferenceM);
+        const distM = Math.hypot(ds, rem.pos.u - posePos.u, rem.pos.h - posePos.h);
+        if (!Number.isFinite(distM) || distM > maxRangeM) continue;
+        seenIds.add(rem.objectId);
+        out.push({
+          stone: {
+            id: rem.objectId,
+            pos: rem.pos,
+            timbre: rem.timbre,
+            cadence: rem.cadence,
+            phrase: REMOTE_DEFAULT_PHRASE,
+            label: rem.transcript,
+            author: rem.authorId,
+            authorKind: rem.authorKind,
+            createdSimS: rem.createdSimS,
+            seq: rem.seq,
+          },
+          distanceM: distM,
+          patina: computeEchoPatina(rem, simTimeS),
+        });
+      }
+    }
+
+    out.sort(
+      (a, b) =>
+        a.distanceM - b.distanceM ||
+        (a.stone.id < b.stone.id ? -1 : a.stone.id > b.stone.id ? 1 : 0),
+    );
+    return out.length > limit ? out.slice(0, limit) : out;
+  };
+
+  const countTotalVisible = (currentLog: RingEchoStoneLog): number => {
+    const seen = new Set<string>();
+    let total = 0;
+    for (const stone of currentLog.list()) {
+      seen.add(stone.id);
+      const kind = stone.author.startsWith('agent:') ? 'agent' : 'human';
+      if (!isStoneHidden(stone.id, stone.author, kind)) {
+        total += 1;
+      }
+    }
+    for (const rem of remote.getVisibleStones()) {
+      if (!seen.has(rem.objectId)) {
+        total += 1;
+      }
+    }
+    return total;
+  };
+
   const buildPlaybackState = (): EchoStonesPlaybackState | null => {
     if (!playingStoneId || !activeSpec || !log) return null;
-    const stone = log.get(playingStoneId);
+    const stone = resolveVisibleStone(playingStoneId);
     if (!stone) return null;
     const pose = currentPose();
     const pan = pose ? computeSpatialPan(activeSpec, pose.pos, pose.yaw, stone.pos, mono) : 0;
@@ -416,7 +632,7 @@ export function attachEchoStones(
       progress,
       timbre: stone.timbre,
       cadence: stone.cadence,
-      label: formatCairnPhrase(stone.phrase),
+      label: stone.label,
       direction: cueDirectionFromPan(mono ? 0 : pan),
       patina: computeEchoPatina(stone, lastSimTimeS),
     };
@@ -436,9 +652,14 @@ export function attachEchoStones(
     }
 
     const pose = currentPose() ?? { pos: { ts0: 0, s: 0, u: 0, h: 0 }, yaw: 0 };
-    const nearby = currentLog
-      .queryNearby(spec, pose.pos, ECHO_AUDIBLE_RANGE_M, MAX_VISIBLE_ECHO_MARKERS, lastSimTimeS)
-      .filter((hit) => !isWebEchoStonePosOnOptionBWindow(spec, hit.stone.pos));
+    const nearby = queryVisibleNearby(
+      spec,
+      currentLog,
+      pose.pos,
+      ECHO_AUDIBLE_RANGE_M,
+      MAX_VISIBLE_ECHO_MARKERS,
+      lastSimTimeS,
+    );
 
     const items: UiEchoStoneItem[] = nearby.map((hit) => {
       const pan = computeSpatialPan(spec, pose.pos, pose.yaw, hit.stone.pos, mono);
@@ -448,7 +669,7 @@ export function attachEchoStones(
         timbre: hit.stone.timbre,
         cadence: hit.stone.cadence,
         phrase: hit.stone.phrase,
-        label: formatCairnPhrase(hit.stone.phrase),
+        label: hit.stone.label,
         patina: hit.patina,
         distanceM: hit.distanceM,
         direction: cueDirectionFromPan(mono ? 0 : pan),
@@ -467,7 +688,12 @@ export function attachEchoStones(
         : 1;
 
     // Update spatial player with either active playing stone or nearest proximity hum stone.
-    const activeStone = playingStoneId ? currentLog.get(playingStoneId) : undefined;
+    const activeStone = playingStoneId ? resolveVisibleStone(playingStoneId) : null;
+    if (playingStoneId && !activeStone) {
+      player.stop();
+      playingStoneId = null;
+      clearPlaybackTimer();
+    }
     if (silentRing) {
       if (playingStoneId) {
         player.stop();
@@ -514,7 +740,7 @@ export function attachEchoStones(
         });
       }
     } else if (nearestHit) {
-      const nearestRecord = currentLog.get(nearestHit.id);
+      const nearestRecord = resolveVisibleStone(nearestHit.id);
       const pan = computeSpatialPan(spec, pose.pos, pose.yaw, nearestHit.pos, mono);
       player.updateSpatial({
         active: true,
@@ -541,7 +767,7 @@ export function attachEchoStones(
       active: true,
       stones: items,
       nearest: nearestHit,
-      totalCount: currentLog.count,
+      totalCount: countTotalVisible(currentLog),
       maxCount: MAX_ECHO_STONES_PER_RING,
       playbackPolicy: policy,
       playback: buildPlaybackState(),
@@ -565,7 +791,7 @@ export function attachEchoStones(
     if (stopped || !activeSpec || !log || typeof id !== 'string' || !id) return false;
     if (isEchoStoneRingSilent(activeSpec)) return false;
     if (!Number.isFinite(activeSpec.circumferenceM) || activeSpec.circumferenceM <= 0) return false;
-    const stone = log.get(id);
+    const stone = resolveVisibleStone(id);
     if (!stone) return false;
     if (isWebEchoStonePosOnOptionBWindow(activeSpec, stone.pos)) return false;
     const pose = currentPose() ?? { pos: { ts0: 0, s: 0, u: 0, h: 0 }, yaw: 0 };
@@ -593,9 +819,8 @@ export function attachEchoStones(
       gain: 1,
     });
 
-    const label = formatCairnPhrase(stone.phrase);
     const intensity = Math.max(0.2, 1 - distM / ECHO_AUDIBLE_RANGE_M);
-    emitCaptionCue(label, pan, intensity);
+    emitCaptionCue(stone.label, pan, intensity);
     obs.count('echo_stones.play', 1);
     obs.event('echo_stones.play', { timbre: stone.timbre, cadence: stone.cadence });
 
@@ -618,13 +843,20 @@ export function attachEchoStones(
   };
 
   const maybeAutoPlayNearby = (pos: RingPos): void => {
-    if (!activeSpec || !log || log.count === 0 || isEchoStoneRingSilent(activeSpec)) {
+    if (!activeSpec || !log || isEchoStoneRingSilent(activeSpec)) {
       lastAutoPlayedId = null;
       return;
     }
-    const hits = log.queryNearby(activeSpec, pos, ECHO_PROXIMITY_HUM_RANGE_M, 1, lastSimTimeS);
+    const hits = queryVisibleNearby(
+      activeSpec,
+      log,
+      pos,
+      ECHO_PROXIMITY_HUM_RANGE_M,
+      1,
+      lastSimTimeS,
+    );
     const closest = hits[0];
-    if (!closest || isWebEchoStonePosOnOptionBWindow(activeSpec, closest.stone.pos)) {
+    if (!closest) {
       lastAutoPlayedId = null;
       return;
     }
@@ -677,6 +909,7 @@ export function attachEchoStones(
       lastSimTimeS = m.timeS;
       lastSimTick = Math.max(lastSimTick, Math.floor(m.timeS * TICK_HZ));
     }
+    remote.setPosition(m.pos);
     maybeAutoPlayNearby(m.pos);
     publish();
   });
@@ -694,8 +927,61 @@ export function attachEchoStones(
     lastViewYaw = Number.isFinite(next.look?.[0]) ? next.look[0] : 0;
     lastSimTimeS = Number.isFinite(next.timeS) ? next.timeS : 0;
     lastSimTick = Math.floor(lastSimTimeS * TICK_HZ);
+    const nextShared = detectSharedEchoWorld(app, opts.pathname, win);
+    remote.setRing(ringKey(next.spec), next.spec.circumferenceM, nextShared);
+    if (isFinitePos(next.spawn)) {
+      remote.setPosition(next.spawn);
+    }
     void loadRing(next.spec);
   });
+
+  const reportStone = async (
+    objectId: string,
+    reason?: string,
+  ): Promise<ReportRemoteEchoStoneResult> => {
+    if (playingStoneId === objectId) {
+      clearPlaybackTimer();
+      playingStoneId = null;
+      player.stop();
+    }
+    if (lastAutoPlayedId === objectId) {
+      lastAutoPlayedId = null;
+    }
+    const resultPromise = remote.reportStone(objectId, reason);
+    publish();
+    return resultPromise;
+  };
+
+  const muteAuthor = (authorId: string): boolean => {
+    const ok = remote.muteAuthor(authorId);
+    if (!ok) return false;
+    if (playingStoneId && !resolveVisibleStone(playingStoneId)) {
+      clearPlaybackTimer();
+      playingStoneId = null;
+      player.stop();
+    }
+    if (lastAutoPlayedId && !resolveVisibleStone(lastAutoPlayedId)) {
+      lastAutoPlayedId = null;
+    }
+    publish();
+    return true;
+  };
+
+  const unmuteAuthor = (authorId: string): boolean => {
+    const changed = remote.unmuteAuthor(authorId);
+    if (changed) publish();
+    return changed;
+  };
+
+  const setHideAgents = (hide: boolean): void => {
+    remote.setHideAgents(hide);
+    if (playingStoneId && !resolveVisibleStone(playingStoneId)) {
+      clearPlaybackTimer();
+      playingStoneId = null;
+      player.stop();
+    }
+    publish();
+  };
 
   const setPolicy = (next: UiEchoPlaybackPolicy): void => {
     if (stopped) return;
@@ -788,6 +1074,11 @@ export function attachEchoStones(
           publish();
           return;
         }
+        const isShared = remote.sharedMode;
+        const explicitId = isShared
+          ? buildSharedEchoObjectId(remote.authorId, log.nextSeq)
+          : undefined;
+        const placeAuthor = isShared ? remote.authorId : ECHO_STONE_AUTHOR_LOCAL;
         const { stone } = log.applyPlace(
           pose.pos,
           detail.timbre,
@@ -795,7 +1086,8 @@ export function attachEchoStones(
           detail.phrase,
           lastSimTimeS,
           activeSpec.circumferenceM,
-          ECHO_STONE_AUTHOR_LOCAL,
+          placeAuthor,
+          explicitId,
         );
         if (Number.isFinite(tick)) {
           lastPlaceTick = tick;
@@ -810,6 +1102,48 @@ export function attachEchoStones(
           nonce: ++statusNonce,
         };
         publish();
+        if (isShared) {
+          const genAtPlace = loadGen;
+          const activeLog = log;
+          void remote
+            .placeStone({
+              objectId: stone.id,
+              authorId: remote.authorId,
+              timbre: stone.timbre,
+              cadence: stone.cadence,
+              pos: stone.pos,
+              normal: [0, 0, 1],
+              transcript: formatCairnPhrase(stone.phrase),
+              createdSimS: stone.createdSimS,
+            })
+            .then((res) => {
+              if (stopped || genAtPlace !== loadGen || log !== activeLog || res.ok) return;
+              if (res.status === 403 && res.code === 'protected_zone') {
+                activeLog.applyRemove(stone.id, lastSimTimeS, placeAuthor, undefined, false);
+                store.save(activeLog.exportSnapshot());
+                lastStatus = {
+                  kind: 'error',
+                  text: REJECT_MESSAGES['protected-zone'],
+                  nonce: ++statusNonce,
+                };
+                publish();
+              } else if (res.status === 409) {
+                lastStatus = {
+                  kind: 'error',
+                  text: 'Echo-Stone ID conflicted on shared world.',
+                  nonce: ++statusNonce,
+                };
+                publish();
+              } else if (res.status === 429) {
+                lastStatus = {
+                  kind: 'error',
+                  text: 'Shared Echo-Stone hourly quota reached; kept locally.',
+                  nonce: ++statusNonce,
+                };
+                publish();
+              }
+            });
+        }
         return;
       }
       case 'remove': {
@@ -876,17 +1210,29 @@ export function attachEchoStones(
     }
   }
 
+  if (lastViewPos) {
+    remote.setPosition(lastViewPos);
+  }
+  if (activeSpec) {
+    remote.start();
+  }
+
   const ready = activeSpec ? loadRing(activeSpec) : Promise.resolve();
 
   return {
     ready,
     store,
     player,
+    remote,
     openComposer,
     getPolicy: () => policy,
     setPolicy,
     playStone,
     stopPlayback,
+    reportStone,
+    muteAuthor,
+    unmuteAuthor,
+    setHideAgents,
     flush: () => store.flush(),
     stop() {
       if (stopped) return;
@@ -897,6 +1243,9 @@ export function attachEchoStones(
       playingStoneId = null;
       offView?.();
       offRingChange?.();
+      if (ownsRemote) {
+        remote.stop();
+      }
       doc?.removeEventListener(ECHO_STONES_ACTION_EVENT, onAction);
       doc?.removeEventListener(ECHO_STONES_READY_EVENT, onReady);
       win?.removeEventListener('keydown', onKeyDown);
