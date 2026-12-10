@@ -6,6 +6,7 @@
 
 override CS_HAS_NR: bool = true;
 override CS_SAME_DIMS: bool = false;
+override CS_REDUCED_MOTION: bool = false;
 alias hf = f32;
 
 const CONTACT_STEPS: i32 = 12;
@@ -321,7 +322,8 @@ fn csContact(@builtin(global_invocation_id) id: vec3<u32>) {
   if (CS_SAME_DIMS) {
     uv = (vec2<f32>(id.xy) + 0.5) / vec2<f32>(outDims);
   }
-  let jitter = clamp(contactIgn(vec2<f32>(id.xy), frame.time.z), 0.02, 0.98);
+  let jitterFrame = select(frame.time.z, 0.0, CS_REDUCED_MOTION);
+  let jitter = clamp(contactIgn(vec2<f32>(id.xy), jitterFrame), 0.02, 0.98);
   let vis = traceContactShadow(uv, depth, normal, depthDims, nrDims, receiverIsFoliage, jitter);
   textureStore(outContact, vec2<i32>(id.xy), vec4<f32>(vis, 0.0, 0.0, 1.0));
 }

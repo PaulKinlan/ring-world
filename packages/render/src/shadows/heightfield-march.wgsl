@@ -5,6 +5,8 @@
 // Positions here are metres along s (x) and u (y) from the centre of the level being
 // marched.
 
+alias hf = f32;
+
 const HF_TEXELS: f32 = 256.0;
 const HF_HALF_TEXELS: f32 = 128.0;
 const HF_STEPS: i32 = 96;
@@ -153,8 +155,8 @@ fn marchVisibility(cellF: vec2<f32>, pos: vec2<f32>, h: f32, level: i32, count: 
   var posAt = pos + dir * t;
   let posStep = dir * texel;
   var inOwn = staysInNew || inside(ownAt);
-  var full = 1.0;
-  var far = 1.0;
+  var full = hf(1.0);
+  var far = hf(1.0);
   for (var k = 0; k < HF_STEPS; k++) {
     let w = max(t * soft + minSoft, 1e-5);
     let rayH = h0 + t * tanE;
@@ -194,12 +196,12 @@ fn marchVisibility(cellF: vec2<f32>, pos: vec2<f32>, h: f32, level: i32, count: 
     }
     if (ground > HF_NO_DATA * 0.5) {
       let pen = (rayH - ground) / w;
-      let v = clamp(pen * 0.5 + 0.5, 0.0, 1.0);
+      let v = hf(clamp(pen * 0.5 + 0.5, 0.0, 1.0));
       full = min(full, v);
       if (t >= farFrom) {
         far = min(far, v);
       }
-      if (v < 1.0) {
+      if (v < hf(1.0)) {
         let baseH = ground - t * tanE - penBias;
         let stepDark = baseH - w;
         let stepClear = baseH + w;
@@ -227,8 +229,8 @@ fn marchVisibility(cellF: vec2<f32>, pos: vec2<f32>, h: f32, level: i32, count: 
     ownAt += dir;
     posAt += posStep;
   }
-  r.fullVis = full * full * (3.0 - 2.0 * full);
-  r.farVis = far * far * (3.0 - 2.0 * far);
+  r.fullVis = f32(full * full * (hf(3.0) - hf(2.0) * full));
+  r.farVis = f32(far * far * (hf(3.0) - hf(2.0) * far));
   return r;
 }
 
@@ -254,8 +256,9 @@ fn march(@builtin(global_invocation_id) id: vec3<u32>) {
     if (up.w > 0.5 && inside(at)) {
       let uv = (at + 0.5) / HF_TEXELS;
       let beyond = textureSampleLevel(liveFar, linearSampler, uv, level + 1, 0.0);
-      r.fullVis = r.fullVis * beyond.r;
-      r.farVis = r.farVis * beyond.r;
+      let beyondVis = hf(clamp(beyond.r, 0.0, 1.0));
+      r.fullVis = f32(hf(r.fullVis) * beyondVis);
+      r.farVis = f32(hf(r.farVis) * beyondVis);
       if (beyond.a > 0.01) {
         r.darkFull = select(beyond.g, max(r.darkFull, beyond.g), r.hasFull);
         r.clearFull = select(beyond.b, max(r.clearFull, beyond.b), r.hasFull);

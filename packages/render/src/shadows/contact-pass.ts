@@ -3,11 +3,13 @@
 // contact shadows under grass, rocks, pebbles, and terrain micro-relief on the hero tier (#1056).
 import type { FrameContext, RenderPass, RingSpec } from '@arcward/core';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
-import { ContactShadowPass } from './contact.ts';
+import { ContactShadowPass, type ContactShadowPassOptions } from './contact.ts';
 import { ShadowResources } from './resources.ts';
 
 /** Runs strictly after `PASS_ORDER.prepass` (150) and before `PASS_ORDER.ambient` (160). */
 export const CONTACT_SHADOWS_PASS_ORDER = 155;
+
+export type ContactShadowsRenderPassOptions = ContactShadowPassOptions;
 
 export class ContactShadowsRenderPass implements RenderPass {
   readonly name = 'contact-shadows';
@@ -15,6 +17,11 @@ export class ContactShadowsRenderPass implements RenderPass {
 
   #resources: ShadowResources | null = null;
   #contact: ContactShadowPass | null = null;
+  #reducedMotion = false;
+
+  constructor(options: ContactShadowsRenderPassOptions = {}) {
+    this.#reducedMotion = Boolean(options.reducedMotion);
+  }
 
   /** Shared shadow resources bound for this device, or null before `init` / after `destroy`. */
   get resources(): ShadowResources | null {
@@ -24,6 +31,34 @@ export class ContactShadowsRenderPass implements RenderPass {
   /** Underlying compute stage, or null before `init` / after `destroy`. */
   get contact(): ContactShadowPass | null {
     return this.#contact;
+  }
+
+  /** True when the active contact shadow shader uses WebGPU `shader-f16` attenuation math. */
+  get usingF16(): boolean {
+    return this.#contact?.usingF16 ?? false;
+  }
+
+  /** True when temporal IGN jitter is frozen (`prefers-reduced-motion`). */
+  get reducedMotion(): boolean {
+    return this.#reducedMotion;
+  }
+
+  /** Toggles temporal IGN jitter freeze (`prefers-reduced-motion`). */
+  setReducedMotion(enabled: boolean): void {
+    this.#reducedMotion = Boolean(enabled);
+    this.#contact?.setReducedMotion(this.#reducedMotion);
+  }
+
+  /** Count of specialized compute pipelines currently compiling asynchronously. */
+  get pendingSpecializedPipelineCount(): number {
+    return this.#contact?.pendingSpecializedPipelineCount ?? 0;
+  }
+
+  /** Resolves once all currently queued specialized compute pipelines have settled. */
+  async waitForPendingPipelines(): Promise<void> {
+    if (this.#contact) {
+      await this.#contact.waitForPendingPipelines();
+    }
   }
 
   async init(device: GPUDevice, _ring: RingSpec): Promise<void> {
@@ -41,7 +76,7 @@ export class ContactShadowsRenderPass implements RenderPass {
     const resources = ShadowResources.acquire(device);
     let contact: ContactShadowPass;
     try {
-      contact = new ContactShadowPass(device);
+      contact = new ContactShadowPass(device, { reducedMotion: this.#reducedMotion });
     } catch (err) {
       resources.release();
       throw err;
@@ -110,6 +145,8 @@ export class ContactShadowsRenderPass implements RenderPass {
   }
 }
 
-export function createContactShadowsRenderPass(): ContactShadowsRenderPass {
-  return new ContactShadowsRenderPass();
+export function createContactShadowsRenderPass(
+  options?: ContactShadowsRenderPassOptions,
+): ContactShadowsRenderPass {
+  return new ContactShadowsRenderPass(options);
 }

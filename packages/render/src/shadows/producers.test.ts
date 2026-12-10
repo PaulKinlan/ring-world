@@ -1,6 +1,20 @@
+import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
-import { buildContactShaderWgsl, ContactShadowPass } from './contact.ts';
+import {
+  buildContactShaderWgsl,
+  CONTACT_SHADER_F16_WGSL,
+  CONTACT_SHADER_WGSL,
+  ContactShadowPass,
+} from './contact.ts';
 import contactBodyWgsl from './contact.wgsl?raw';
+import { ContactShadowsRenderPass } from './contact-pass.ts';
+import {
+  buildHeightfieldMarchWgsl,
+  HEIGHTFIELD_MARCH_F16_WGSL,
+  HEIGHTFIELD_MARCH_WGSL,
+  HeightfieldPart,
+} from './heightfield.ts';
+import { ShadowsPass } from './pass.ts';
 import { ShadowResources } from './resources.ts';
 import shadowSampleWgsl from './shadow-sample.wgsl?raw';
 
@@ -449,5 +463,175 @@ describe('Shadow producers contracts & ContactShadowPass dispatch (#736)', () =>
       }
       expect(batchOcc).toBe(serialOcc);
     }
+  });
+
+  it('tracks pendingSpecializedPipelineCount, waitForPendingPipelines, usingF16, and reducedMotion on ContactShadowPass & ContactShadowsRenderPass', async () => {
+    expect(CONTACT_SHADER_WGSL).toBe(buildContactShaderWgsl(false));
+    expect(CONTACT_SHADER_F16_WGSL).toBe(buildContactShaderWgsl(true));
+    expect(CONTACT_SHADER_WGSL).toContain('override CS_REDUCED_MOTION: bool = false;');
+    expect(CONTACT_SHADER_F16_WGSL).toContain('override CS_REDUCED_MOTION: bool = false;');
+    expect(CONTACT_SHADER_WGSL).not.toMatch(/\bpow\s*\(/);
+    expect(CONTACT_SHADER_F16_WGSL).not.toMatch(/\bpow\s*\(/);
+
+    const syncDescs: Array<{ label?: string; constants?: Record<string, number> }> = [];
+    const asyncRequests: Array<{
+      constants?: Record<string, number>;
+      resolve: (p: { id: string }) => void;
+      reject: (e: Error) => void;
+    }> = [];
+    const makeDevice = (hasF16: boolean) =>
+      ({
+        features: { has: (f: string) => hasF16 && f === 'shader-f16' },
+        limits: { maxTextureDimension2D: 8192 },
+        queue: { writeBuffer() {}, writeTexture() {}, submit() {} },
+        createTexture: () => ({ createView: () => ({}), destroy() {} }),
+        createBuffer: () => ({ destroy() {} }),
+        createBindGroupLayout: () => ({}),
+        createPipelineLayout: () => ({}),
+        createSampler: () => ({}),
+        createBindGroup: () => ({}),
+        createShaderModule: () => ({}),
+        createComputePipeline: (desc: {
+          label?: string;
+          compute?: { constants?: Record<string, number> };
+        }) => {
+          syncDescs.push({ label: desc.label, constants: desc.compute?.constants });
+          return { id: desc.label ?? 'sync' };
+        },
+        createComputePipelineAsync: (desc: { compute?: { constants?: Record<string, number> } }) =>
+          new Promise((resolve, reject) => {
+            asyncRequests.push({ constants: desc.compute?.constants, resolve, reject });
+          }),
+      }) as unknown as GPUDevice;
+
+    const usedPipes: Array<{ id: string }> = [];
+    const enc = {
+      beginComputePass() {
+        return {
+          setPipeline(p: { id: string }) {
+            usedPipes.push(p);
+          },
+          setBindGroup() {},
+          dispatchWorkgroups() {},
+          end() {},
+        };
+      },
+    } as unknown as GPUCommandEncoder;
+
+    const devF16 = makeDevice(true);
+    const ring = ringSpecFromName('amber-reach', presets.small).spec;
+    const renderPass = new ContactShadowsRenderPass({ reducedMotion: true });
+    expect(renderPass.usingF16).toBe(false);
+    expect(renderPass.reducedMotion).toBe(true);
+    expect(renderPass.pendingSpecializedPipelineCount).toBe(0);
+    await renderPass.init(devF16, ring);
+    expect(renderPass.usingF16).toBe(true);
+    expect(renderPass.contact?.usingF16).toBe(true);
+    expect(renderPass.contact?.reducedMotion).toBe(true);
+
+    const frameBuf = {} as GPUBuffer;
+    const depthView = {} as GPUTextureView;
+    const nrView = {} as GPUTextureView;
+    const res = renderPass.resources as ShadowResources;
+
+    // reducedMotion + NR + sameDims=false -> slot 6: lazy sync reduced-motion pipeline, zero async compile needed!
+    renderPass.contact?.encode(enc, res, frameBuf, depthView, 128, 72, 'high', nrView, false);
+    expect(syncDescs).toHaveLength(2);
+    expect(syncDescs[1]?.constants).toEqual({ CS_REDUCED_MOTION: 1 });
+    expect(asyncRequests).toHaveLength(0);
+    expect(renderPass.pendingSpecializedPipelineCount).toBe(0);
+
+    // reducedMotion + NR + sameDims=true -> slot 7: runs sync reduced pipeline immediately & specializes CS_REDUCED_MOTION=1.
+    renderPass.contact?.encode(enc, res, frameBuf, depthView, 128, 72, 'high', nrView, true);
+    expect(asyncRequests).toHaveLength(1);
+    expect(asyncRequests[0]?.constants).toEqual({
+      CS_HAS_NR: 1,
+      CS_SAME_DIMS: 1,
+      CS_REDUCED_MOTION: 1,
+    });
+    expect(renderPass.pendingSpecializedPipelineCount).toBe(1);
+
+    let settled = false;
+    const waitP = renderPass.waitForPendingPipelines().then(() => {
+      settled = true;
+    });
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    asyncRequests[0]?.resolve({ id: 'slot-7-rm-nr-same' });
+    await waitP;
+    expect(settled).toBe(true);
+    expect(renderPass.pendingSpecializedPipelineCount).toBe(0);
+
+    renderPass.contact?.encode(enc, res, frameBuf, depthView, 128, 72, 'high', nrView, true);
+    expect(usedPipes[usedPipes.length - 1]?.id).toBe('slot-7-rm-nr-same');
+
+    // Toggle reducedMotion off dynamically.
+    renderPass.setReducedMotion(false);
+    expect(renderPass.reducedMotion).toBe(false);
+    expect(renderPass.contact?.reducedMotion).toBe(false);
+
+    // destroy() resets usingF16 & pendingSpecializedPipelineCount cleanly.
+    renderPass.destroy();
+    expect(renderPass.usingF16).toBe(false);
+    expect(renderPass.pendingSpecializedPipelineCount).toBe(0);
+    await renderPass.waitForPendingPipelines();
+  });
+
+  it('gates shader-f16 visibility math and usingF16 telemetry on HeightfieldPart & ShadowsPass', async () => {
+    expect(HEIGHTFIELD_MARCH_WGSL).toBe(buildHeightfieldMarchWgsl(false));
+    expect(HEIGHTFIELD_MARCH_F16_WGSL).toBe(buildHeightfieldMarchWgsl(true));
+    expect(HEIGHTFIELD_MARCH_WGSL.startsWith('enable f16;')).toBe(false);
+    expect(HEIGHTFIELD_MARCH_WGSL).toContain('alias hf = f32;');
+    expect(HEIGHTFIELD_MARCH_F16_WGSL.startsWith('enable f16;\n')).toBe(true);
+    expect(HEIGHTFIELD_MARCH_F16_WGSL).toContain('alias hf = f16;');
+    expect(HEIGHTFIELD_MARCH_F16_WGSL).not.toContain('alias hf = f32;');
+    expect(HEIGHTFIELD_MARCH_WGSL).not.toMatch(/\bpow\s*\(/);
+    expect(HEIGHTFIELD_MARCH_F16_WGSL).not.toMatch(/\bpow\s*\(/);
+    // Heights, ray positions, and umbra/penumbra ceilings stay strictly f32.
+    expect(HEIGHTFIELD_MARCH_F16_WGSL).toContain('darkFull: f32,');
+    expect(HEIGHTFIELD_MARCH_F16_WGSL).toContain('clearFull: f32,');
+    expect(HEIGHTFIELD_MARCH_F16_WGSL).toContain('let rayH = h0 + t * tanE;');
+
+    const marchCodes: string[] = [];
+    const makeDevice = (hasF16: boolean) =>
+      ({
+        features: { has: (f: string) => hasF16 && f === 'shader-f16' },
+        limits: { minUniformBufferOffsetAlignment: 256, maxTextureDimension2D: 8192 },
+        queue: { writeBuffer() {}, writeTexture() {}, submit() {} },
+        createTexture: () => ({ createView: () => ({}), destroy() {} }),
+        createBuffer: () => ({ destroy() {} }),
+        createBindGroupLayout: () => ({}),
+        createPipelineLayout: () => ({}),
+        createSampler: () => ({}),
+        createBindGroup: () => ({}),
+        createRenderPipeline: () => ({}),
+        createComputePipeline: () => ({}),
+        createShaderModule: (desc: { label?: string; code: string }) => {
+          if (desc.label === 'hf march') marchCodes.push(desc.code);
+          return {};
+        },
+      }) as unknown as GPUDevice;
+
+    const ring = ringSpecFromName('amber-reach', presets.small).spec;
+
+    const devF32 = makeDevice(false);
+    const passF32 = new ShadowsPass();
+    await passF32.init(devF32, ring);
+    expect(passF32.usingF16).toBe(false);
+    expect(passF32.heightfield.usingF16).toBe(false);
+    expect(marchCodes[0]).toBe(HEIGHTFIELD_MARCH_WGSL);
+    passF32.destroy();
+    expect(passF32.usingF16).toBe(false);
+
+    const devF16 = makeDevice(true);
+    const hf = new HeightfieldPart();
+    const passF16 = new ShadowsPass(hf);
+    await passF16.init(devF16, ring);
+    expect(passF16.usingF16).toBe(true);
+    expect(hf.usingF16).toBe(true);
+    expect(marchCodes[1]).toBe(HEIGHTFIELD_MARCH_F16_WGSL);
+    passF16.destroy();
+    expect(passF16.usingF16).toBe(false);
+    expect(hf.usingF16).toBe(false);
   });
 });
