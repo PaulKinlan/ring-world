@@ -80,6 +80,16 @@ describe('MCP Explorer CLI v10 — Option B 3L+3W normalization, 26-generator ca
       formatCliOptionBStripLabel(null as unknown as { ends?: string }),
       'Open Ring (continuous)',
     );
+    // Prototype-inherited fields and arrays must not spoof Option B cylinder specs.
+    const protoSpec = Object.create({
+      ends: 'caps',
+      bands: 6,
+      generator: 'oneill-banded-v1',
+    }) as { ends?: string; bands?: number; generator?: string };
+    assert.equal(resolveCliOptionBBands(protoSpec), 1);
+    assert.equal(resolveCliOptionBPairCount(protoSpec), 0);
+    assert.equal(formatCliOptionBStripLabel(protoSpec), 'Open Ring (continuous)');
+    assert.equal(resolveCliOptionBBands([] as unknown as { ends?: string }), 1);
   });
 
   it('formats Remote MCP v10 activity habitat summary and M3-M6 milestoneBreakdown cleanly', async () => {

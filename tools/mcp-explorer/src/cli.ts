@@ -232,7 +232,24 @@ Options:
   -h, --help            Show this help
 `;
 
+function ownEnvString(
+  env: Record<string, string | undefined> | null | undefined,
+  key: string,
+): string | undefined {
+  if (!env || typeof env !== 'object' || Array.isArray(env) || !Object.hasOwn(env, key)) {
+    return undefined;
+  }
+  const value = env[key];
+  if (typeof value !== 'string') return undefined;
+  return value.trim().length > 0 ? value : undefined;
+}
+
 export function normalizeAgentArg(raw: string): string {
+  if (typeof raw !== 'string') {
+    throw new RangeError(
+      `invalid --agent "${String(raw)}" (use agent:<provider>:<slug> or a simple slug like scout-1)`,
+    );
+  }
   const trimmed = raw.trim();
   if (isValidAgentId(trimmed)) return trimmed;
   if (!trimmed.includes(':') && SHORT_AGENT_SLUG_RE.test(trimmed)) {
@@ -247,6 +264,9 @@ export function parseCliArgs(
   argv: readonly string[],
   env: Record<string, string | undefined> = process.env,
 ): CliConfig {
+  if (!Array.isArray(argv)) {
+    throw new RangeError('argv must be an array of strings');
+  }
   let command: CliCommand = 'explore';
   let startIdx = 0;
   if (
@@ -273,12 +293,13 @@ export function parseCliArgs(
     startIdx = 1;
   }
 
-  let url = env.ARCWARD_MCP_URL ?? DEFAULT_MCP_URL;
+  let url = ownEnvString(env, 'ARCWARD_MCP_URL') ?? DEFAULT_MCP_URL;
   let ringKey = 'amber-hollow';
   let explicitRing = false;
   let seed: string | undefined;
-  let agentId = env.ARCWARD_AGENT_ID ? normalizeAgentArg(env.ARCWARD_AGENT_ID) : DEFAULT_AGENT_ID;
-  let bearerToken = env.ARCWARD_MCP_TOKEN;
+  const envAgentId = ownEnvString(env, 'ARCWARD_AGENT_ID');
+  let agentId = envAgentId ? normalizeAgentArg(envAgentId) : DEFAULT_AGENT_ID;
+  let bearerToken = ownEnvString(env, 'ARCWARD_MCP_TOKEN');
   let steps = 3;
   let bearingDeg = 0;
   let explicitBearing = false;
@@ -317,14 +338,17 @@ export function parseCliArgs(
 
   const takeValue = (flag: string, idx: number): string => {
     const v = argv[idx + 1];
-    if (v === undefined || v.startsWith('--')) {
+    if (typeof v !== 'string' || v.trim().length === 0 || v.startsWith('--')) {
       throw new RangeError(`missing value for ${flag}`);
     }
     return v;
   };
 
   for (let i = startIdx; i < argv.length; i++) {
-    const arg = argv[i] as string;
+    const arg = argv[i];
+    if (typeof arg !== 'string') {
+      throw new RangeError(`unknown argument: ${String(arg)}`);
+    }
     switch (arg) {
       case '-h':
       case '--help':
