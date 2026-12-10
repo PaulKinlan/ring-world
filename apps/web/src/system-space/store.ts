@@ -5,6 +5,7 @@ import type { UniverseSystemEntry } from '@arcward/ui';
 
 export const UNIVERSE_STORE_KEY = 'arcward.universe.v1';
 export const MAX_DISCOVERED_SYSTEMS = 32;
+export const MAX_UNIVERSE_STORAGE_BYTES = 32_768;
 
 const STARTER_SYSTEMS: readonly UniverseSystemEntry[] = [
   {
@@ -90,40 +91,59 @@ function formatRingTitle(slug: string): string {
     .join(' ');
 }
 
+function ownField(obj: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
+
+function isSafeSystemAddress(raw: unknown): raw is string {
+  if (typeof raw !== 'string' || raw.length === 0 || raw.length > 256) return false;
+  if (!raw.startsWith('/r/') && !raw.startsWith('/w/')) return false;
+  for (let i = 0; i < raw.length; i++) {
+    const c = raw.charCodeAt(i);
+    if (c <= 0x20 || c === 0x7f) return false;
+  }
+  return true;
+}
+
 function sanitizeEntry(raw: unknown): UniverseSystemEntry | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const r = raw as Record<string, unknown>;
-  if (typeof r.id !== 'string' || r.id.length > 80) return null;
-  const id = r.id.trim();
+  const rawId = ownField(r, 'id');
+  if (typeof rawId !== 'string' || rawId.length > 80) return null;
+  const id = rawId.trim();
   if (id.length === 0) return null;
-  if (typeof r.name !== 'string' || r.name.length > 80) return null;
-  const name = r.name.trim();
+  const rawName = ownField(r, 'name');
+  if (typeof rawName !== 'string' || rawName.length > 80) return null;
+  const name = rawName.trim();
   if (name.length === 0) return null;
-  const starClass = typeof r.starClass === 'string' ? r.starClass.trim() : '';
-  const ringClass = typeof r.ringClass === 'string' ? r.ringClass.trim() : '';
+  const rawStarClass = ownField(r, 'starClass');
+  const rawRingClass = ownField(r, 'ringClass');
+  const starClass = typeof rawStarClass === 'string' ? rawStarClass.trim() : '';
+  const ringClass = typeof rawRingClass === 'string' ? rawRingClass.trim() : '';
+  const rawXNorm = ownField(r, 'xNorm');
+  const rawYNorm = ownField(r, 'yNorm');
+  const rawDistanceLy = ownField(r, 'distanceLy');
+  const rawAddress = ownField(r, 'address');
   return {
     id,
     name,
     starClass: starClass || 'yellow',
     ringClass: ringClass || 'great',
     xNorm:
-      typeof r.xNorm === 'number' && Number.isFinite(r.xNorm)
-        ? Math.max(0.08, Math.min(0.92, r.xNorm))
+      typeof rawXNorm === 'number' && Number.isFinite(rawXNorm)
+        ? Math.max(0.08, Math.min(0.92, rawXNorm))
         : 0.5,
     yNorm:
-      typeof r.yNorm === 'number' && Number.isFinite(r.yNorm)
-        ? Math.max(0.08, Math.min(0.92, r.yNorm))
+      typeof rawYNorm === 'number' && Number.isFinite(rawYNorm)
+        ? Math.max(0.08, Math.min(0.92, rawYNorm))
         : 0.5,
     distanceLy:
-      typeof r.distanceLy === 'number' && Number.isFinite(r.distanceLy) && r.distanceLy >= 0
-        ? r.distanceLy
+      typeof rawDistanceLy === 'number' && Number.isFinite(rawDistanceLy) && rawDistanceLy >= 0
+        ? rawDistanceLy
         : 0,
-    gateLinked: Boolean(r.gateLinked),
-    discovered: Boolean(r.discovered),
-    address:
-      typeof r.address === 'string' && r.address.startsWith('/r/')
-        ? r.address
-        : `/r/${encodeURIComponent(id)}`,
+    gateLinked: Boolean(ownField(r, 'gateLinked')),
+    discovered: Boolean(ownField(r, 'discovered')),
+    address: isSafeSystemAddress(rawAddress) ? rawAddress : `/r/${encodeURIComponent(id)}`,
   };
 }
 
@@ -143,7 +163,7 @@ export class DiscoveredUniverseStore {
     if (this.#storage) {
       try {
         const raw = this.#storage.getItem(UNIVERSE_STORE_KEY);
-        if (raw) {
+        if (typeof raw === 'string' && raw.length > 0 && raw.length <= MAX_UNIVERSE_STORAGE_BYTES) {
           const parsed = JSON.parse(raw) as unknown;
           if (Array.isArray(parsed)) {
             for (const item of parsed) {
