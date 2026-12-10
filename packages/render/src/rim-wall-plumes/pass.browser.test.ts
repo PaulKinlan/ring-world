@@ -149,6 +149,8 @@ describe('RimWallPlumesPass (WebGPU, ?flags=rim-wall-plumes)', () => {
     view.set({ timeS: 70.0 }, true);
     const rm1 = await captureFrame(r);
     expect(diffRgbPixels(rm0.rgba, rm1.rgba)).toBe(0);
+    expect(pass.getStats().lastUploadedBytes).toBe(0);
+    expect(pass.getStats().lastUsedF16).toBe(pass.usingF16);
     pass.setReducedMotion(false);
 
     // 3. O'Neill Option B cylinder renders Land-Strip end-cap cascades while excluding glass bays & capping <= 0.85 * R.
