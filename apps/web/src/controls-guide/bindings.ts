@@ -364,7 +364,7 @@ export function buildControlGroups(
     {
       action: 'World Lab Switcher',
       keys: 'Alt+Shift+0',
-      note: 'Open Ring · O’Neill 3+3 Banded · Rama · 13+ Generators',
+      note: 'Open Ring · O’Neill 3+3 Banded · Deep Cylinder · 13+ Generators',
       devices: ['keyboard', 'mouse'],
     },
     {

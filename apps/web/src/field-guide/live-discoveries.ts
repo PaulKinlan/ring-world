@@ -378,7 +378,7 @@ export function parseFieldGuideLiveDiscovery(
       readOwnString(rec, 'landmark') ??
       readOwnString(rec, 'target') ??
       readOwnString(rec, 'phase') ??
-      'Ringworld Orbital View';
+      'Open Ring Orbital View';
     return {
       action: 'set',
       highlight: {
