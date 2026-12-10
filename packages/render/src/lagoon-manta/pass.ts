@@ -1,15 +1,17 @@
 // Auto-discovered gliding subsurface shallow-lagoon manta rays & reef schools pass
 // (`?flags=lagoon-manta`, order 368 = PASS_ORDER.clouds + 58).
-// Coalesces directly into depth-attached `ctx.sharedColorPass` with HiFi-TAA-safe
-// `applySharedColorViewport`, reversed-Z `depthCompare: 'greater-equal'` (`depthWriteEnabled: false`,
-// never sampling writable depth), `shader-f16` + `f32`, strict `0`-draw fast-skips on inactive,
-// night, frozen-biome (`glacial-icecap-v1`), airless (`<= 0.02`), wrecked, high-altitude (`> 1200 m`),
-// non-lagoon terrain, or O'Neill Option B glass window strips, zero per-frame heap allocations,
-// and exact `0`-px `prefers-reduced-motion` freeze.
+// Coalesces directly into depth-attached or read-only-depth `ctx.sharedColorPass` with
+// HiFi-TAA-safe `applySharedColorViewport`, reversed-Z `depthCompare: 'greater-equal'`
+// (`depthWriteEnabled: false`, never sampling writable depth), `shader-f16` + `f32`, strict
+// `0`-draw fast-skips on inactive, night, frozen-biome (`glacial-icecap-v1`), airless (`<= 0.02`),
+// wrecked, high-altitude (`> 1200 m`), non-lagoon terrain, or O'Neill Option B glass window strips
+// (including defaulted `oneill-banded-v1`), zero per-frame heap allocations, `0`-byte steady-state
+// `reducedMotion` upload deduplication, and exact `0`-px `prefers-reduced-motion` freeze.
 import {
   absS,
   FRAME_UNIFORMS_WGSL,
   type FrameContext,
+  floorMod,
   type RenderPass,
   type RenderPassFactory,
   type RingSpec,
@@ -28,6 +30,7 @@ import {
   LAGOON_MANTA_CAPS,
   LAGOON_MANTA_FLAG,
   LAGOON_MANTA_FROZEN_TIME_S,
+  LAGOON_MANTA_HDR_CAP,
   LAGOON_MANTA_INSTANCE_BYTES,
   LAGOON_MANTA_INSTANCE_FLOATS,
   LAGOON_MANTA_MAX_INSTANCES,
@@ -37,6 +40,8 @@ import {
   lagoonMantaSkipReason,
   packLagoonMantaInto,
 } from './placement.ts';
+
+export { LAGOON_MANTA_HDR_CAP, LAGOON_MANTA_PASS_ORDER };
 
 /** Feature flag gating gliding subsurface shallow-lagoon manta rays & reef schools. */
 export const flag = LAGOON_MANTA_FLAG;
@@ -72,8 +77,21 @@ export function buildLagoonMantaShaderWgsl(useF16 = false): string {
 /** Full composed WGSL shader source (`f32` fallback exported for unit/browser inspection). */
 export const LAGOON_MANTA_SHADER_WGSL = buildLagoonMantaShaderWgsl(false);
 
+/** Full composed WGSL shader source (`shader-f16` variant prebuilt at module load). */
+export const LAGOON_MANTA_SHADER_F16_WGSL = buildLagoonMantaShaderWgsl(true);
+
+/** Returns true when the WebGPU device exposes `shader-f16`. */
+export function deviceHasShaderF16(device: GPUDevice | null | undefined): boolean {
+  return Boolean(
+    device?.features &&
+      typeof device.features.has === 'function' &&
+      device.features.has('shader-f16'),
+  );
+}
+
 const LM_PARAMS_FLOATS = 8;
 const LM_PARAMS_BYTES = LM_PARAMS_FLOATS * 4;
+const LM_SIM_TIME_WRAP_S = 8192;
 
 // Numeric WebGPU bitflag constants so Node mock-device tests need no WebGPU globals.
 const SHADER_STAGE_VERTEX = 0x1;
@@ -85,6 +103,20 @@ const BUFFER_USAGE_STORAGE = 0x0080;
 export interface LagoonMantaDebugOverride {
   readonly sunVisible?: number;
   readonly sunDirZ?: number;
+}
+
+export interface LagoonMantaPassOptions {
+  readonly enabled?: boolean;
+  readonly reducedMotion?: boolean;
+  readonly heightSampler?: LagoonMantaHeightSampler | null;
+  readonly debugOverride?: LagoonMantaDebugOverride | null;
+}
+
+function floatsEqual(a: Float32Array, b: Float32Array, count: number): boolean {
+  for (let i = 0; i < count; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
 }
 
 export class LagoonMantaPass implements RenderPass {
@@ -99,10 +131,13 @@ export class LagoonMantaPass implements RenderPass {
     lastDaylight: 0,
     lastSkippedReason: 'no-lagoon',
     lastBindGroupRebuilds: 0,
+    lastUsedF16: false,
+    lastUploadedBytes: 0,
   };
 
   #initToken = 0;
   #destroyed = false;
+  #usingF16 = false;
   #device: GPUDevice | null = null;
   #ring: RingSpec | null = null;
   #pipeline: GPURenderPipeline | null = null;
@@ -119,6 +154,12 @@ export class LagoonMantaPass implements RenderPass {
 
   readonly #scratch = createLagoonMantaScratch();
   readonly #paramsData = new Float32Array(LM_PARAMS_FLOATS);
+  readonly #uploadedParams = new Float32Array(LM_PARAMS_FLOATS);
+  #hasUploadedParams = false;
+  readonly #uploadedInstances = new Float32Array(
+    LAGOON_MANTA_MAX_INSTANCES * LAGOON_MANTA_INSTANCE_FLOATS,
+  );
+  #uploadedInstanceCount = -1;
   readonly #lightSample = createLightSample();
   readonly #colorAttachment: GPURenderPassColorAttachment = {
     view: undefined as unknown as GPUTextureView,
@@ -134,6 +175,15 @@ export class LagoonMantaPass implements RenderPass {
     colorAttachments: [this.#colorAttachment],
     depthStencilAttachment: this.#depthAttachment,
   };
+
+  constructor(opts?: LagoonMantaPassOptions) {
+    if (opts?.enabled !== undefined) this.#enabled = Boolean(opts.enabled);
+    if (opts?.reducedMotion !== undefined) this.#reducedMotion = Boolean(opts.reducedMotion);
+    if (opts?.heightSampler !== undefined) {
+      this.#heightSampler = opts.heightSampler ?? defaultLagoonMantaHeightSampler;
+    }
+    if (opts?.debugOverride !== undefined) this.#debugOverride = opts.debugOverride;
+  }
 
   setEnabled(enabled: boolean): void {
     this.#enabled = Boolean(enabled);
@@ -153,16 +203,17 @@ export class LagoonMantaPass implements RenderPass {
   }
 
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
+    this.destroy();
     this.#destroyed = false;
     const token = ++this.#initToken;
     this.#device = device;
     this.#ring = ring;
     this.#scratch.cacheValid = false;
 
-    const useF16 = device.features?.has('shader-f16') ?? false;
+    const useF16 = deviceHasShaderF16(device);
     const module = device.createShaderModule({
       label: 'lagoon-manta-wgsl',
-      code: buildLagoonMantaShaderWgsl(useF16),
+      code: useF16 ? LAGOON_MANTA_SHADER_F16_WGSL : LAGOON_MANTA_SHADER_WGSL,
     });
 
     const layout = device.createBindGroupLayout({
@@ -191,7 +242,7 @@ export class LagoonMantaPass implements RenderPass {
       bindGroupLayouts: [layout],
     });
 
-    const pipeline = await device.createRenderPipelineAsync({
+    const pipelineDesc: GPURenderPipelineDescriptor = {
       label: 'lagoon-manta-pipeline',
       layout: pipelineLayout,
       vertex: { module, entryPoint: 'vsMain' },
@@ -222,26 +273,44 @@ export class LagoonMantaPass implements RenderPass {
         depthWriteEnabled: false,
         depthCompare: 'greater-equal',
       },
-    });
+    };
+
+    const pipeline =
+      typeof device.createRenderPipelineAsync === 'function'
+        ? await device
+            .createRenderPipelineAsync(pipelineDesc)
+            .catch(() => device.createRenderPipeline(pipelineDesc))
+        : device.createRenderPipeline(pipelineDesc);
 
     if (this.#destroyed || token !== this.#initToken) {
       return;
     }
 
-    const paramsBuffer = device.createBuffer({
-      label: 'lagoon-manta-params',
-      size: LM_PARAMS_BYTES,
-      usage: BUFFER_USAGE_UNIFORM | BUFFER_USAGE_COPY_DST,
-    });
+    let paramsBuffer: GPUBuffer | null = null;
+    let instanceBuffer: GPUBuffer | null = null;
+    try {
+      paramsBuffer = device.createBuffer({
+        label: 'lagoon-manta-params',
+        size: LM_PARAMS_BYTES,
+        usage: BUFFER_USAGE_UNIFORM | BUFFER_USAGE_COPY_DST,
+      });
 
-    const instanceBuffer = device.createBuffer({
-      label: 'lagoon-manta-instances',
-      size: LAGOON_MANTA_MAX_INSTANCES * LAGOON_MANTA_INSTANCE_BYTES,
-      usage: BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST,
-    });
+      instanceBuffer = device.createBuffer({
+        label: 'lagoon-manta-instances',
+        size: LAGOON_MANTA_MAX_INSTANCES * LAGOON_MANTA_INSTANCE_BYTES,
+        usage: BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST,
+      });
 
-    this.#paramsBuffer?.destroy();
-    this.#instanceBuffer?.destroy();
+      if (this.#destroyed || token !== this.#initToken) {
+        paramsBuffer.destroy();
+        instanceBuffer.destroy();
+        return;
+      }
+    } catch (err) {
+      paramsBuffer?.destroy();
+      instanceBuffer?.destroy();
+      throw err;
+    }
 
     this.#layout = layout;
     this.#pipeline = pipeline;
@@ -249,6 +318,10 @@ export class LagoonMantaPass implements RenderPass {
     this.#instanceBuffer = instanceBuffer;
     this.#bindGroup = null;
     this.#boundFrameUniforms = null;
+    this.#hasUploadedParams = false;
+    this.#uploadedInstanceCount = -1;
+    this.#usingF16 = useF16;
+    this.stats.lastUsedF16 = useF16;
   }
 
   setRing(ring: RingSpec): void {
@@ -262,6 +335,8 @@ export class LagoonMantaPass implements RenderPass {
     this.stats.lastCoalesced = false;
     this.stats.lastCacheHit = false;
     this.stats.lastDaylight = 0;
+    this.stats.lastUploadedBytes = 0;
+    this.stats.lastUsedF16 = this.#usingF16;
 
     if (
       this.#destroyed ||
@@ -279,7 +354,7 @@ export class LagoonMantaPass implements RenderPass {
 
     const hifiCtx = ctx as HifiFrameContext;
     const shared = hifiCtx.sharedColorPass;
-    const canCoalesce = Boolean(shared?.hasDepth);
+    const canCoalesce = Boolean(shared?.encoder && (shared.hasDepth || shared.hasReadOnlyDepth));
     if (
       !canCoalesce &&
       (!ctx.colorView ||
@@ -360,12 +435,14 @@ export class LagoonMantaPass implements RenderPass {
     const sg = Number.isFinite(starRgb?.[1]) ? (starRgb?.[1] ?? 0.96) : 0.96;
     const sb = Number.isFinite(starRgb?.[2]) ? (starRgb?.[2] ?? 0.9) : 0.9;
 
-    const simT = this.#reducedMotion ? LAGOON_MANTA_FROZEN_TIME_S : safeTimeS;
+    const simT = this.#reducedMotion
+      ? LAGOON_MANTA_FROZEN_TIME_S
+      : floorMod(safeTimeS, LM_SIM_TIME_WRAP_S);
 
     this.#paramsData[0] = simT;
     this.#paramsData[1] = daylight;
     this.#paramsData[2] = this.#reducedMotion ? 1.0 : 0.0;
-    this.#paramsData[3] = 0;
+    this.#paramsData[3] = LAGOON_MANTA_HDR_CAP;
 
     this.#paramsData[4] = sr;
     this.#paramsData[5] = sg;
@@ -375,22 +452,43 @@ export class LagoonMantaPass implements RenderPass {
     this.stats.lastSkippedReason = 'none';
     this.stats.lastVisibleCount = packed.visibleCount;
 
-    this.#device.queue.writeBuffer(
-      this.#paramsBuffer,
-      0,
-      this.#paramsData.buffer,
-      this.#paramsData.byteOffset,
-      LM_PARAMS_BYTES,
-    );
+    let uploadedBytes = 0;
+    if (
+      !this.#hasUploadedParams ||
+      !floatsEqual(this.#paramsData, this.#uploadedParams, LM_PARAMS_FLOATS)
+    ) {
+      this.#device.queue.writeBuffer(
+        this.#paramsBuffer,
+        0,
+        this.#paramsData.buffer,
+        this.#paramsData.byteOffset,
+        LM_PARAMS_BYTES,
+      );
+      this.#uploadedParams.set(this.#paramsData);
+      this.#hasUploadedParams = true;
+      uploadedBytes += LM_PARAMS_BYTES;
+    }
 
     const instanceFloats = packed.visibleCount * LAGOON_MANTA_INSTANCE_FLOATS;
-    this.#device.queue.writeBuffer(
-      this.#instanceBuffer,
-      0,
-      this.#scratch.packed.buffer,
-      this.#scratch.packed.byteOffset,
-      instanceFloats * 4,
-    );
+    if (
+      this.#uploadedInstanceCount !== packed.visibleCount ||
+      !floatsEqual(this.#scratch.packed, this.#uploadedInstances, instanceFloats)
+    ) {
+      const instanceBytes = instanceFloats * 4;
+      this.#device.queue.writeBuffer(
+        this.#instanceBuffer,
+        0,
+        this.#scratch.packed.buffer,
+        this.#scratch.packed.byteOffset,
+        instanceBytes,
+      );
+      for (let i = 0; i < instanceFloats; i++) {
+        this.#uploadedInstances[i] = this.#scratch.packed[i] ?? 0;
+      }
+      this.#uploadedInstanceCount = packed.visibleCount;
+      uploadedBytes += instanceBytes;
+    }
+    this.stats.lastUploadedBytes = uploadedBytes;
 
     if (!this.#bindGroup || this.#boundFrameUniforms !== ctx.frameUniforms) {
       this.#bindGroup = this.#device.createBindGroup({
@@ -451,6 +549,7 @@ export class LagoonMantaPass implements RenderPass {
 
   destroy(): void {
     this.#destroyed = true;
+    this.#usingF16 = false;
     this.#initToken++;
     this.#paramsBuffer?.destroy();
     this.#instanceBuffer?.destroy();
@@ -458,15 +557,23 @@ export class LagoonMantaPass implements RenderPass {
     this.#instanceBuffer = null;
     this.#bindGroup = null;
     this.#boundFrameUniforms = null;
+    this.#hasUploadedParams = false;
+    this.#uploadedInstanceCount = -1;
     this.#colorAttachment.view = undefined as unknown as GPUTextureView;
     this.#depthAttachment.view = undefined as unknown as GPUTextureView;
     this.#pipeline = null;
     this.#layout = null;
     this.#device = null;
     this.#ring = null;
+    this.stats.lastUsedF16 = false;
+    this.stats.lastUploadedBytes = 0;
   }
 }
 
-export const createLagoonMantaPass: RenderPassFactory = () => new LagoonMantaPass();
+export function createLagoonMantaPass(opts?: LagoonMantaPassOptions): LagoonMantaPass {
+  return new LagoonMantaPass(opts);
+}
 
-export default createLagoonMantaPass;
+const lagoonMantaPassFactory: RenderPassFactory = () => createLagoonMantaPass();
+
+export default lagoonMantaPassFactory;
