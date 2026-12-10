@@ -1,7 +1,7 @@
 // Pure zero-allocation CPU fast-skip gates, dual-habitat placement (open-ring & O'Neill Option A/B),
 // analytic O(1) Option B barrel window mask, CPU frustum cull, and 144 B uniform packer for
 // `?flags=builders-gate` (M6 Builders' Inter-Ring Jump Gate & Wormhole Portal).
-import { absS, floorMod, type RingSpec, type ViewState } from '@arcward/core';
+import { absS, floorMod, type RingPos, type RingSpec, type ViewState } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
 import { clampSkyBasinHeightM } from '../sky/geometry.ts';
 import { isCappedCylinder, windowBandPairCount } from '../sky/oneill.ts';
@@ -77,9 +77,58 @@ function hashSeedUnit(seed: bigint, salt: bigint): number {
   return Number(mixed & 0xffffffn) / 0x1000000;
 }
 
+const ONEILL_WINDOW_SEAM_MARGIN = 0.015;
+
 /**
- * Classifies habitat mode for `BuildersGatePass`, normalizing O'Neill Option B even `6` & odd `3`
- * bands via `windowBandPairCount(ring)`.
+ * Returns the Option B `(land + window)` strip-pair count for a closed O'Neill cylinder,
+ * normalizing omitted/non-finite `bands` on `ends === 'caps' && generator === 'oneill-banded-v1'`
+ * to `3` pairs (`0` for Option A `bands <= 1` or open rings).
+ */
+export function buildersGateOneillBandPairCount(
+  ring:
+    | Pick<RingSpec, 'ends' | 'bands' | 'generator'>
+    | { readonly ends?: unknown; readonly bands?: unknown; readonly generator?: unknown }
+    | null
+    | undefined,
+): number {
+  if (ring?.ends !== 'caps') return 0;
+  const explicit = windowBandPairCount(ring);
+  if (explicit > 0) return explicit;
+  const rawBands = 'bands' in ring ? ring.bands : undefined;
+  if (
+    (rawBands === undefined || (typeof rawBands === 'number' && !Number.isFinite(rawBands))) &&
+    ring.generator === 'oneill-banded-v1'
+  ) {
+    return 3;
+  }
+  return 0;
+}
+
+/** Multi-tile wrap-safe Option B glass skylight bay predicate (`absS(pos)` + `0.015` seam margin). */
+export function isBuildersGatePosInOneillWindow(
+  ring: Pick<RingSpec, 'ends' | 'bands' | 'generator' | 'circumferenceM'> | null | undefined,
+  pos: Readonly<RingPos> | null | undefined,
+): boolean {
+  if (!ring || !pos) return false;
+  const pairs = buildersGateOneillBandPairCount(ring);
+  if (pairs <= 0) return false;
+  const circM =
+    Number.isFinite(ring.circumferenceM) && ring.circumferenceM > 0 ? ring.circumferenceM : 0;
+  if (circM <= 0) return false;
+  const totalS = absS(pos);
+  if (!Number.isFinite(totalS)) return false;
+  const sNorm = floorMod(totalS, circM) / circM;
+  const phase = floorMod(sNorm * pairs, 1);
+  return (
+    phase >= 0.5 - ONEILL_WINDOW_SEAM_MARGIN ||
+    phase < ONEILL_WINDOW_SEAM_MARGIN ||
+    phase > 1 - ONEILL_WINDOW_SEAM_MARGIN
+  );
+}
+
+/**
+ * Classifies habitat mode for `BuildersGatePass`, normalizing O'Neill Option B even `6`, odd `3`,
+ * and defaulted omitted/non-finite `bands` on `oneill-banded-v1` via `buildersGateOneillBandPairCount`.
  */
 export function resolveBuildersGateHabitatMode(ring: RingSpec | null | undefined): {
   readonly mode: BuildersGateHabitatMode;
@@ -88,7 +137,7 @@ export function resolveBuildersGateHabitatMode(ring: RingSpec | null | undefined
   if (!ring || !isCappedCylinder(ring)) {
     return { mode: 'open-ring', bandPairs: 0 };
   }
-  const bandPairs = windowBandPairCount(ring);
+  const bandPairs = buildersGateOneillBandPairCount(ring);
   return bandPairs > 0
     ? { mode: 'oneill-option-b', bandPairs }
     : { mode: 'oneill-option-a', bandPairs: 0 };

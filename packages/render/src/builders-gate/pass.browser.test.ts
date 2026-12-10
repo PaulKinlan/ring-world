@@ -9,7 +9,11 @@ import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
-import { BuildersGatePass } from './pass.ts';
+import {
+  BUILDERS_GATE_SHADER_F16_WGSL,
+  BUILDERS_GATE_SHADER_WGSL,
+  BuildersGatePass,
+} from './pass.ts';
 import type { BuildersGateState } from './types.ts';
 
 const W = 256;
@@ -223,7 +227,7 @@ describe('BuildersGatePass WebGPU hardware verification', () => {
       expect(jumping.litPixels).toBeGreaterThan(sky.litPixels);
       expect(countDiffPixels(sky.data, jumping.data)).toBeGreaterThan(200);
 
-      // 4. Accessibility: `reducedMotion: true` yields exact 0-byte pixel diff across +700 s.
+      // 4. Accessibility: `reducedMotion: true` yields exact 0-byte pixel diff & 0-byte uniform upload across +700 s.
       const rmA = await renderFrameRgba16f(device, pass, ring, {
         state: baseState,
         timeS: 10,
@@ -235,25 +239,44 @@ describe('BuildersGatePass WebGPU hardware verification', () => {
         reducedMotion: true,
       });
       expect(rmA.litPixels).toBeGreaterThan(250);
+      expect(pass.lastUploadedBytes).toBe(0);
+      expect(pass.usingF16).toBe(pass.lastUsedF16);
       expect(countDiffPixels(rmA.data, rmB.data)).toBe(0);
 
-      // 5. O'Neill Option B barrel mask vs orbital exterior space.
+      // 5. O'Neill Option B (including defaulted omitted `bands` on `oneill-banded-v1`) barrel mask vs orbital exterior space.
       const optB = makeOneillOptionB();
-      const landBlocked = await renderFrameRgba16f(device, pass, optB, {
-        s: optB.circumferenceM * 0.25,
+      const defaultedOptB: RingSpec = {
+        ...optB,
+        bands: undefined,
+        generator: 'oneill-banded-v1',
+      };
+      const landBlocked = await renderFrameRgba16f(device, pass, defaultedOptB, {
+        s: defaultedOptB.circumferenceM * 0.25,
         h: 10,
         yaw: 0,
         pitch: Math.PI * 0.45,
         state: { gateDir: [0, 0, 1], charge: 0.9, angularRadiusRad: 0.14 },
       });
-      const windowOpen = await renderFrameRgba16f(device, pass, optB, {
-        s: optB.circumferenceM * 0.08,
+      expect(pass.lastHabitatMode).toBe('oneill-option-b');
+      expect(pass.lastBandPairs).toBe(3);
+      const windowOpen = await renderFrameRgba16f(device, pass, defaultedOptB, {
+        s: defaultedOptB.circumferenceM * 0.08,
         h: 10,
         yaw: 0,
         pitch: Math.PI * 0.45,
         state: { gateDir: [0, 0, 1], charge: 0.9, angularRadiusRad: 0.14 },
       });
       expect(windowOpen.litPixels).toBeGreaterThan(landBlocked.litPixels + 150);
+
+      // Verify both f32 & conditional shader-f16 WGSL compile cleanly with 0 errors.
+      const mod32 = device.createShaderModule({ code: BUILDERS_GATE_SHADER_WGSL });
+      const info32 = await mod32.getCompilationInfo();
+      expect(info32.messages.filter((m) => m.type === 'error')).toEqual([]);
+      if (adapter.features.has('shader-f16')) {
+        const mod16 = device.createShaderModule({ code: BUILDERS_GATE_SHADER_F16_WGSL });
+        const info16 = await mod16.getCompilationInfo();
+        expect(info16.messages.filter((m) => m.type === 'error')).toEqual([]);
+      }
 
       // 6. Real GPU encode+submit budget via `@arcward/perfkit` `measureBudget`.
       const colorTex = device.createTexture({

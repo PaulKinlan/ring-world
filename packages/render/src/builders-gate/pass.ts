@@ -31,6 +31,7 @@ import {
 } from './model.ts';
 import {
   BUILDERS_GATE_FLAG,
+  BUILDERS_GATE_MAX_HDR,
   BUILDERS_GATE_PASS_ORDER,
   BUILDERS_GATE_UNIFORM_BYTES,
   BUILDERS_GATE_UNIFORM_FLOATS,
@@ -48,7 +49,7 @@ const BUFFER_USAGE_UNIFORM = 0x40;
 
 /** Feature flag gating this pass (`?flags=builders-gate`). */
 export const flag = BUILDERS_GATE_FLAG;
-export { BUILDERS_GATE_PASS_ORDER };
+export { BUILDERS_GATE_MAX_HDR, BUILDERS_GATE_PASS_ORDER, type BuildersGateOptions };
 
 const F32_ALIAS_WGSL = 'alias bg_f = f32;\nalias bg_vec3 = vec3<f32>;';
 const F16_ALIAS_WGSL = 'enable f16;\nalias bg_f = f16;\nalias bg_vec3 = vec3<f16>;';
@@ -107,6 +108,8 @@ export class BuildersGatePass implements RenderPass {
   #usingF16 = false;
 
   readonly #uniforms = new Float32Array(BUILDERS_GATE_UNIFORM_FLOATS);
+  readonly #lastUploadedUniforms = new Float32Array(BUILDERS_GATE_UNIFORM_FLOATS);
+  #hasUploadedUniforms = false;
   readonly #scratch = createBuildersGateScratch();
   readonly #packResult = createBuildersGatePackResult();
 
@@ -123,6 +126,8 @@ export class BuildersGatePass implements RenderPass {
 
   lastDrawCalls = 0;
   lastCoalesced = false;
+  lastUsedF16 = false;
+  lastUploadedBytes = 0;
   lastSkipReason: BuildersGateSkipReason = 'uninitialized';
   lastHabitatMode: BuildersGateHabitatMode | null = null;
   lastBandPairs = 0;
@@ -136,6 +141,10 @@ export class BuildersGatePass implements RenderPass {
 
   get usingF16(): boolean {
     return this.#usingF16;
+  }
+
+  get reducedMotion(): boolean {
+    return this.#reducedMotion;
   }
 
   setReducedMotion(reduced: boolean): void {
@@ -247,6 +256,8 @@ export class BuildersGatePass implements RenderPass {
       this.#readOnlyHwDepthPipeline = readOnlyHwDepth;
       this.#paramsBuffer = paramsBuffer;
       this.#usingF16 = hasF16;
+      this.lastUsedF16 = hasF16;
+      this.#hasUploadedUniforms = false;
       paramsBuffer = null;
     } finally {
       safeDestroy(paramsBuffer);
@@ -260,6 +271,7 @@ export class BuildersGatePass implements RenderPass {
   encode(ctx: FrameContext): void {
     this.lastDrawCalls = 0;
     this.lastCoalesced = false;
+    this.lastUploadedBytes = 0;
 
     const device = this.#device;
     const layout = this.#layout;
@@ -328,13 +340,29 @@ export class BuildersGatePass implements RenderPass {
       return;
     }
 
-    device.queue.writeBuffer(
-      paramsBuffer,
-      0,
-      this.#uniforms.buffer,
-      this.#uniforms.byteOffset,
-      BUILDERS_GATE_UNIFORM_BYTES,
-    );
+    let uniformChanged = !this.#hasUploadedUniforms;
+    if (!uniformChanged) {
+      for (let i = 0; i < BUILDERS_GATE_UNIFORM_FLOATS; i++) {
+        if (this.#uniforms[i] !== this.#lastUploadedUniforms[i]) {
+          uniformChanged = true;
+          break;
+        }
+      }
+    }
+    if (uniformChanged) {
+      device.queue.writeBuffer(
+        paramsBuffer,
+        0,
+        this.#uniforms.buffer,
+        this.#uniforms.byteOffset,
+        BUILDERS_GATE_UNIFORM_BYTES,
+      );
+      for (let i = 0; i < BUILDERS_GATE_UNIFORM_FLOATS; i++) {
+        this.#lastUploadedUniforms[i] = this.#uniforms[i] as number;
+      }
+      this.#hasUploadedUniforms = true;
+      this.lastUploadedBytes = BUILDERS_GATE_UNIFORM_BYTES;
+    }
 
     if (
       !this.#bindGroup ||
@@ -397,9 +425,18 @@ export class BuildersGatePass implements RenderPass {
     this.#colorAttachment.view = undefined as unknown as GPUTextureView;
     this.#device = null;
     this.#usingF16 = false;
+    this.#hasUploadedUniforms = false;
+    this.lastDrawCalls = 0;
+    this.lastCoalesced = false;
+    this.lastUsedF16 = false;
+    this.lastUploadedBytes = 0;
+    this.lastSkipReason = 'uninitialized';
   }
 }
 
-export const createBuildersGatePass: RenderPassFactory = () => new BuildersGatePass();
+export function createBuildersGatePass(opts?: BuildersGateOptions): BuildersGatePass {
+  return new BuildersGatePass(opts);
+}
 
-export default createBuildersGatePass;
+const buildersGatePassFactory: RenderPassFactory = () => createBuildersGatePass();
+export default buildersGatePassFactory;
