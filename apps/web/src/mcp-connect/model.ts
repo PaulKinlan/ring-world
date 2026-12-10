@@ -31,6 +31,7 @@ export const WEBMCP_TOOL_NAMES = [
   'arcward_navigate_habitat',
   'arcward_compare_generators',
   'arcward_get_expedition_brief',
+  'arcward_plan_scenic_circuit',
 ] as const;
 
 export const REMOTE_MCP_TOOL_NAMES = [
@@ -50,6 +51,7 @@ export const REMOTE_MCP_TOOL_NAMES = [
   'get_habitat_profile',
   'list_world_activity',
   'compare_world_generators',
+  'plan_scenic_circuit',
 ] as const;
 
 export interface McpResourceDirectoryEntry {
@@ -120,6 +122,12 @@ export const MCP_PROMPT_DIRECTORY: readonly McpPromptDirectoryEntry[] = [
     args: '[ringKey] [goal]',
     summary: 'Collaborative shared-world expedition inspecting live activity & safePos coords.',
   },
+  {
+    name: 'plan_multi_agent_expedition',
+    args: '[ringKey] [partySize] [goal]',
+    summary:
+      'Multi-agent rendezvous mission combining live world activity, party roles & Option B safePos coords.',
+  },
 ];
 
 export type McpCliSnippetId =
@@ -129,7 +137,9 @@ export type McpCliSnippetId =
   | 'resources-read'
   | 'prompts-get'
   | 'brief'
-  | 'compare-live';
+  | 'compare-live'
+  | 'circuit'
+  | 'party';
 
 /** Builds the canonical MCP v6 expedition-brief resource URI for the active world. */
 export function buildExpeditionBriefUri(ringName: string | undefined | null): string {
@@ -183,6 +193,10 @@ export function buildMcpExplorerCliSnippets(input: McpCliSnippetsInput): readonl
 
   const exploreSuffix = exploreExtra.length > 0 ? ` ${exploreExtra.join(' ')}` : '';
   const profileSuffix = cylinderArgs.length > 0 ? ` ${cylinderArgs.join(' ')}` : '';
+  const circuitExtra: string[] = [];
+  if (gen) circuitExtra.push(`--generator ${gen}`);
+  circuitExtra.push(...cylinderArgs);
+  const circuitSuffix = circuitExtra.length > 0 ? ` ${circuitExtra.join(' ')}` : '';
 
   const promptCmd = isCaps
     ? `node tools/mcp-explorer/src/cli.ts prompts --url ${endpoint} --get survey-oneill-cylinder --ring ${slug} --bands ${rawBands}`
@@ -223,6 +237,16 @@ export function buildMcpExplorerCliSnippets(input: McpCliSnippetsInput): readonl
       id: 'compare-live',
       label: 'Live Biome Comparison in 1 Call (MCP v6)',
       command: `node tools/mcp-explorer/src/cli.ts compare-live --url ${endpoint} --ring ${slug}${profileSuffix}`,
+    },
+    {
+      id: 'circuit',
+      label: 'Scenic Circuit Planner (MCP v7)',
+      command: `node tools/mcp-explorer/src/cli.ts circuit --url ${endpoint} --ring ${slug}${circuitSuffix}`,
+    },
+    {
+      id: 'party',
+      label: 'Multi-Agent Party Briefing (MCP v7)',
+      command: `node tools/mcp-explorer/src/cli.ts party --url ${endpoint} --ring ${slug} --party-size 3`,
     },
   ];
 }

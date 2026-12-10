@@ -374,6 +374,7 @@ export interface McpConnectHandle {
 
 async function defaultCopyText(
   win: (Window & typeof globalThis) | undefined,
+  doc: Document | undefined,
   text: string,
 ): Promise<boolean> {
   try {
@@ -382,7 +383,30 @@ async function defaultCopyText(
       return true;
     }
   } catch {
-    // Clipboard API denied or unavailable.
+    // Clipboard API denied or unavailable; fall back to execCommand.
+  }
+  if (
+    doc &&
+    typeof doc.createElement === 'function' &&
+    doc.body &&
+    typeof doc.body.appendChild === 'function' &&
+    typeof doc.execCommand === 'function'
+  ) {
+    const ta = doc.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    ta.style.pointerEvents = 'none';
+    doc.body.appendChild(ta);
+    try {
+      ta.select();
+      return Boolean(doc.execCommand('copy'));
+    } catch {
+      return false;
+    } finally {
+      ta.remove();
+    }
   }
   return false;
 }
@@ -462,7 +486,7 @@ export function attachMcpConnect(app: App, opts: AttachMcpConnectOptions = {}): 
     );
     if (webMcpBadgeEl) {
       if (status.apiAvailable && status.flagEnabled) {
-        webMcpBadgeEl.textContent = `WebMCP v4 Active (${status.tools.length} tools)`;
+        webMcpBadgeEl.textContent = `WebMCP v6 Active (${status.tools.length} tools)`;
       } else if (status.apiAvailable) {
         webMcpBadgeEl.textContent = 'navigator.modelContext Ready';
       } else {
@@ -500,7 +524,7 @@ export function attachMcpConnect(app: App, opts: AttachMcpConnectOptions = {}): 
     }
     const ok = opts.copyText
       ? await Promise.resolve(opts.copyText(text))
-      : await defaultCopyText(win, text);
+      : await defaultCopyText(win, doc, text);
     if (stopped || !statusEl) return;
     statusEl.textContent = ok
       ? `Copied ${label} to clipboard.`
@@ -593,7 +617,7 @@ export function attachMcpConnect(app: App, opts: AttachMcpConnectOptions = {}): 
     s1Head.className = 'aw-mcpc-section-head';
     const s1Title = doc.createElement('h3');
     s1Title.className = 'aw-mcpc-section-title';
-    s1Title.textContent = `External MCP v6 Client Setup (POST /mcp · ${REMOTE_MCP_TOOL_NAMES.length} tools)`;
+    s1Title.textContent = `External MCP v7 Client Setup (POST /mcp · ${REMOTE_MCP_TOOL_NAMES.length} tools)`;
     s1Head.appendChild(s1Title);
 
     const pre = doc.createElement('pre');
@@ -638,9 +662,19 @@ export function attachMcpConnect(app: App, opts: AttachMcpConnectOptions = {}): 
       void handleCopy('brief-uri');
     });
 
+    const copyCircuitCmdBtn = doc.createElement('button');
+    copyCircuitCmdBtn.type = 'button';
+    copyCircuitCmdBtn.className = 'aw-mcpc-btn';
+    copyCircuitCmdBtn.setAttribute('data-action', 'copy-circuit-cmd');
+    copyCircuitCmdBtn.textContent = 'Copy Circuit Command';
+    copyCircuitCmdBtn.addEventListener('click', () => {
+      void handleCopy('circuit');
+    });
+
     s1Actions.appendChild(copyConfigBtn);
     s1Actions.appendChild(copyPromptBtn);
     s1Actions.appendChild(copyBriefUriBtn);
+    s1Actions.appendChild(copyCircuitCmdBtn);
 
     const status = doc.createElement('p');
     status.className = 'aw-mcpc-status';
@@ -756,7 +790,7 @@ export function attachMcpConnect(app: App, opts: AttachMcpConnectOptions = {}): 
     sRp.appendChild(resGrid);
     sRp.appendChild(promptGrid);
 
-    // Section 2: Live WebMCP v5 Status Card
+    // Section 2: Live WebMCP v6 Status Card
     const s2 = doc.createElement('section');
     s2.className = 'aw-mcpc-section';
     const s2Head = doc.createElement('div');
@@ -768,7 +802,7 @@ export function attachMcpConnect(app: App, opts: AttachMcpConnectOptions = {}): 
       app.flags ?? [],
       win?.location?.pathname,
     );
-    s2Title.textContent = `Live WebMCP v5 Browser Tools (${initialStatus.tools.length} tools)`;
+    s2Title.textContent = `Live WebMCP v6 Browser Tools (${initialStatus.tools.length} tools)`;
     const badge = doc.createElement('span');
     badge.className = 'aw-mcpc-badge';
     s2Head.appendChild(s2Title);
