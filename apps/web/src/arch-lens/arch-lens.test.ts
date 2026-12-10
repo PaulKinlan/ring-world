@@ -484,10 +484,8 @@ describe('arch-lens #5106 UI, SVG, hotkey guards & lazy flag lifecycle (#2330)',
 
     const fake = createFakeDom();
     const { spec } = ringSpecFromName('amber-hollow', { ringClass: 'great' });
-    const prevDoc = globalThis.document;
-    const prevWin = globalThis.window;
-    Object.defineProperty(globalThis, 'document', { value: fake.doc, configurable: true });
-    Object.defineProperty(globalThis, 'window', { value: fake.win, configurable: true });
+    vi.stubGlobal('document', fake.doc);
+    vi.stubGlobal('window', fake.win);
     try {
       const stop = archLensFlag.apply?.({ spec } as unknown as App);
       stop?.();
@@ -495,8 +493,7 @@ describe('arch-lens #5106 UI, SVG, hotkey guards & lazy flag lifecycle (#2330)',
       expect(fake.body.children.length).toBe(0);
       expect(fake.doc.getElementById('aw-arch-lens-style')).toBeNull();
     } finally {
-      Object.defineProperty(globalThis, 'document', { value: prevDoc, configurable: true });
-      Object.defineProperty(globalThis, 'window', { value: prevWin, configurable: true });
+      vi.unstubAllGlobals();
     }
   });
 });
