@@ -28,6 +28,7 @@ import {
   type World,
 } from '@arcward/sim';
 import {
+  baseHeightAt,
   chunkKeyId,
   chunkOriginS,
   fillPaddedChunk,
@@ -44,10 +45,29 @@ import type { App, AppRingUpdate } from '../app.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import { sharedMainRingContext } from '../shared-ring-context.ts';
 import {
+  DIG_SALVAGE_YIELD_EVENT,
+  type DigSalvageYieldDetail,
+  evaluateWebDigSalvageYield,
+  isWebDigPosOnOptionBWindow,
+  resolveWebDigOptionBBandPairs,
+  shouldCloseDiggingOnEscape,
+  type WebDigStratum,
+} from './excavation-bridge.ts';
+import {
   createDiggingRenderSender,
   type DiggingDensityChunkPayload,
   type DiggingRenderSender,
 } from './render-bridge.ts';
+
+export {
+  DIG_SALVAGE_YIELD_EVENT,
+  type DigSalvageYieldDetail,
+  isWebDigPosOnOptionBWindow,
+  resolveWebDigOptionBBandPairs,
+  shouldCloseDiggingOnEscape,
+  type WebDigStratum,
+};
+
 import {
   createDiggingStore,
   type DiggingPersistedEntry,
@@ -99,6 +119,8 @@ export interface DiggingController {
   undo(): boolean;
   clearAll(): boolean;
   flush(): Promise<void>;
+  /** Returns the most recent M5 excavation salvage yield, or `null` if none yet / after ring swap. */
+  getLastSalvageYield(): DigSalvageYieldDetail | null;
   stop(): void;
 }
 
@@ -143,7 +165,12 @@ export function shouldIgnoreDiggingHotkey(e: KeyboardEvent, doc: Document): bool
     return true;
   }
   if (hasOpenModalDialog(doc)) return true;
-  if (doc?.documentElement?.classList?.contains('aw-clean')) return true;
+  if (
+    doc?.documentElement?.classList?.contains('aw-clean') ||
+    doc?.body?.classList?.contains('aw-clean')
+  ) {
+    return true;
+  }
   if (typeof doc?.querySelector === 'function') {
     try {
       if (
@@ -248,6 +275,7 @@ export function attachDiggingBridge(
   let seamOverlay = false;
   let lastMessage = '';
   let lastReason: string | null = null;
+  let lastSalvageYield: DigSalvageYieldDetail | null = null;
   let persistedEntries: DiggingPersistedEntry[] = [];
   let nextPersistedSeq = 1;
   let dirtyPersistence = false;
@@ -546,6 +574,27 @@ export function attachDiggingBridge(
         editedChunks: vol ? vol.store.editedChunkCount : 0,
         hitFoundation: Boolean(outcome.result?.hitFoundation),
       });
+      if (toolKind === 'dig' && activeSpec) {
+        const digCtx = getContext(activeSpec);
+        const centre = outcome.entry.op.centre;
+        let surfaceH = centre.h;
+        if (digCtx) {
+          const sampled = baseHeightAt(digCtx, centre.ts0, centre.s, centre.u);
+          if (Number.isFinite(sampled)) surfaceH = sampled;
+        }
+        const yieldDetail = evaluateWebDigSalvageYield(
+          activeSpec,
+          activeRingKey,
+          centre,
+          surfaceH,
+          outcome.entry.op.radiusM,
+          outcome.entry.op.strength ?? getDiggingState(world).tool.strength,
+        );
+        lastSalvageYield = yieldDetail;
+        if (doc) {
+          emitEvent(doc, DIG_SALVAGE_YIELD_EVENT, yieldDetail);
+        }
+      }
     } else if (outcome.result?.hitFoundation) {
       obs.count('dig.web.foundation', 1);
     } else {
@@ -567,6 +616,18 @@ export function attachDiggingBridge(
     }
     syncWorldView();
     const rt = getDiggingState(world);
+    if (isWebDigPosOnOptionBWindow(activeSpec, world.view.pos, rt.tool.radiusM)) {
+      lastReason = 'option-b-window';
+      obs.count('dig.web.option_b_blocked', 1);
+      announce("Cannot excavate O'Neill Option B glass window strip.");
+      return {
+        applied: false,
+        reason: 'invalid-op',
+        entry: null,
+        result: null,
+        dirtyChunks: [],
+      };
+    }
     const outcome = applyDigAtView(world, digOpts);
     return applyOutcomeAndSync(outcome, rt.tool.kind);
   };
@@ -582,6 +643,18 @@ export function attachDiggingBridge(
       };
     }
     syncWorldView();
+    if (op?.centre && isWebDigPosOnOptionBWindow(activeSpec, op.centre, op.radiusM)) {
+      lastReason = 'option-b-window';
+      obs.count('dig.web.option_b_blocked', 1);
+      announce("Cannot excavate O'Neill Option B glass window strip.");
+      return {
+        applied: false,
+        reason: 'invalid-op',
+        entry: null,
+        result: null,
+        dirtyChunks: [],
+      };
+    }
     const outcome = applyDigOp(world, op, digOpts);
     return applyOutcomeAndSync(outcome, op.kind);
   };
@@ -816,7 +889,13 @@ export function attachDiggingBridge(
       digAtView();
     }
   };
+  const onEscapeKeyDown = (ev: KeyboardEvent): void => {
+    if (stopped || !shouldCloseDiggingOnEscape(ev, doc, panelOpen)) return;
+    ev.preventDefault();
+    setPanelOpen(false);
+  };
   win?.addEventListener('keydown', onKeyDown as EventListener);
+  win?.addEventListener('keydown', onEscapeKeyDown as EventListener, true);
 
   let readyPromise: Promise<void> = Promise.resolve();
   if (activeSpec) {
@@ -841,6 +920,7 @@ export function attachDiggingBridge(
     nextPersistedSeq = 1;
     dirtyPersistence = false;
     lastReason = null;
+    lastSalvageYield = null;
     if (prevKey) {
       renderSender?.clear(prevKey);
     }
@@ -876,6 +956,7 @@ export function attachDiggingBridge(
     undo,
     clearAll,
     flush: () => store.flush(),
+    getLastSalvageYield: () => lastSalvageYield,
     stop() {
       if (stopped) return;
       if (activeRingKey.length > 0 && dirtyPersistence) {
@@ -883,9 +964,11 @@ export function attachDiggingBridge(
       }
       stopped = true;
       loadGen++;
+      lastSalvageYield = null;
       offRing?.();
       offView?.();
       win?.removeEventListener('keydown', onKeyDown as EventListener);
+      win?.removeEventListener('keydown', onEscapeKeyDown as EventListener, true);
       mountObserver?.disconnect();
       mountObserver = null;
       hudRootEl?.remove();
