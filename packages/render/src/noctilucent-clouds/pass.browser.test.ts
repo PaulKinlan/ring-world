@@ -188,6 +188,7 @@ describe('NoctilucentCloudsPass (WebGPU, ?flags=noctilucent-clouds)', () => {
     view.set({ timeS: 100.0 }, true);
     const rm1 = await captureFrame(r);
     expect(diffRgbPixels(rm0.rgba, rm1.rgba)).toBe(0);
+    expect(pass.stats.lastUploadedBytes).toBe(0);
 
     const validationErr = await device?.popErrorScope();
     expect(validationErr).toBeNull();

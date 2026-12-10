@@ -40,14 +40,14 @@ fn vs(@builtin(vertex_index) vid: u32) -> VOut {
   let depthDims = vec2<i32>(textureDimensions(depthTex, 0));
   let depthMissing = depthDims.x <= 0 || depthDims.y <= 0;
   let strength = ag.params0.x;
-  let inactive = depthMissing || strength <= 1e-4;
-  let outZ = select(select(0.0, 1e-6, AG_HW_DEPTH), 2.0, inactive);
+  let inactive = depthMissing || !(strength > 1e-4) || !(strength <= 1e20);
+  let outZ = select(0.0, 1e-6, AG_HW_DEPTH);
   let pLon = ag.params0.z + ag.params0.y * 0.11;
   var out: VOut;
   out.lonSC = vec4<f32>(cos(pLon), sin(pLon), ag.params0.y * 0.08, 0.0);
   let f = ag.camFwd.xyz;
   if (inactive) {
-    out.pos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+    out.pos = vec4<f32>(2.0, 2.0, 0.0, 1.0);
     out.rawDir = f;
     return out;
   }
@@ -71,7 +71,7 @@ fn vs(@builtin(vertex_index) vid: u32) -> VOut {
     let rawY0 = max(-1.0, min(yA, yB));
     let rawY1 = min(1.0, max(yA, yB));
     if (rawY0 >= rawY1) {
-      out.pos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+      out.pos = vec4<f32>(2.0, 2.0, 0.0, 1.0);
       out.rawDir = f;
       return out;
     }
@@ -93,16 +93,28 @@ fn vs(@builtin(vertex_index) vid: u32) -> VOut {
   return out;
 }
 
+fn clampAirglowLimbHdr(raw: vec3<f32>, maxHdr: f32) -> vec3<f32> {
+  if (!(maxHdr > 0.0) || !(maxHdr <= 1e20)) {
+    return vec3<f32>(0.0);
+  }
+  let safeR = select(0.0, raw.r, raw.r > 0.0 && raw.r <= 1e20);
+  let safeG = select(0.0, raw.g, raw.g > 0.0 && raw.g <= 1e20);
+  let safeB = select(0.0, raw.b, raw.b > 0.0 && raw.b <= 1e20);
+  let safe = vec3<f32>(safeR, safeG, safeB);
+  let peak = max(safe.r, max(safe.g, safe.b));
+  return select(safe, safe * (maxHdr / max(peak, 1e-6)), peak > maxHdr);
+}
+
 @fragment
 fn fs(in: VOut) -> @location(0) vec4<f32> {
   let strength = ag.params0.x;
-  if (strength <= 1e-4) {
+  if (!(strength > 1e-4) || !(strength <= 1e20)) {
     return vec4<f32>(0.0);
   }
 
   // Left-handed Arcward camera ray reconstruction matching frame/camera.ts verbatim.
   let dirLen2 = dot(in.rawDir, in.rawDir);
-  if (dirLen2 <= 1e-12) {
+  if (!(dirLen2 > 1e-12) || !(dirLen2 <= 1e20)) {
     return vec4<f32>(0.0);
   }
   let dir = in.rawDir * inverseSqrt(dirLen2);
@@ -154,11 +166,13 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     smoothstep(ag_f(3.8), ag_f(5.4), elevDeg) *
     (ag_f(1.0) - smoothstep(ag_f(10.5), ag_f(15.5), elevDeg));
 
+  let safeGreen = ag_vec3(clamp(ag.greenCol.rgb, vec3<f32>(0.0), vec3<f32>(2.0)));
+  let safeAmber = ag_vec3(clamp(ag.amberCol.rgb, vec3<f32>(0.0), vec3<f32>(2.0)));
   let rgb =
-    ag_vec3(ag.greenCol.rgb) * (greenBand * ag_f(0.92)) +
-    ag_vec3(ag.amberCol.rgb) * (amberFringe * ag_f(0.68));
+    safeGreen * (greenBand * ag_f(0.92)) +
+    safeAmber * (amberFringe * ag_f(0.68));
 
-  let maxHdr = ag_vec3(ag_f(ag.camUp.w));
-  let scale = ag_f(strength) * horizonMask * gravWave;
-  return vec4<f32>(vec3<f32>(min(rgb * scale, maxHdr)), 0.0);
+  let scale = clamp(strength, 0.0, 2.0) * f32(horizonMask) * f32(gravWave);
+  let capped = clampAirglowLimbHdr(vec3<f32>(rgb) * scale, ag.camUp.w);
+  return vec4<f32>(capped, 0.0);
 }

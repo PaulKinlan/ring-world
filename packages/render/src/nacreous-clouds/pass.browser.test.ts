@@ -130,13 +130,14 @@ describe('NacreousCloudsPass (WebGPU, ?flags=nacreous-clouds)', () => {
     expect(stats.roseMagentaPx).toBeGreaterThan(200);
     expect(stats.mintCyanPx).toBeGreaterThan(200);
 
-    // 2. reducedMotion: exact 0-byte freeze across +60 s
+    // 2. reducedMotion: exact 0-byte freeze across +60 s with 0-byte steady-state upload dedup
     pass.setReducedMotion(true);
     pass.setDebugOverride({ sunElevRad: 0.03, sunAzRad: 0, strength: 1.0, timeS: 10 });
     const rmA = await captureFrame(renderer);
     pass.setDebugOverride({ sunElevRad: 0.03, sunAzRad: 0, strength: 1.0, timeS: 70 });
     const rmB = await captureFrame(renderer);
     expect(maxByteDiff(rmA.rgba, rmB.rgba)).toBe(0);
+    expect(pass.lastUploadedBytes).toBe(0);
     pass.setReducedMotion(false);
 
     // 3. Deep-night fast-skip (< -0.10 rad)
