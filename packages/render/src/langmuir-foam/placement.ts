@@ -3,9 +3,10 @@
 // Wrap-safe 84 m concentric outward open-ocean grid (`h <= -2.5 m`) with warm-frame 0-probe
 // cell cache, zero per-frame allocations, deterministic wind alignment, strict arid-biome
 // skip (`salt-flats-v1`, `desert-dunes-v1`, `mesa-buttes-v1`), strict O'Neill Option B glass
-// window-strip exclusion (even 6 & odd 3 bands, 1.5% + half-span margin pre-probe so recessed
-// `-8 m` Option B structural glass never receives ocean foam), and strict 0-draw skips.
-import { floorMod, PASS_ORDER, type RingSpec, TILE_BASE_M } from '@arcward/core';
+// window-strip exclusion (even 6, odd 3, and defaulted capped `oneill-banded-v1` bands,
+// 1.5% + half-span margin pre-probe so recessed `-8 m` Option B structural glass never receives
+// ocean foam), and strict 0-draw skips.
+import { floorMod, PASS_ORDER, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightRaw } from '../terrain/synthetic.ts';
 
@@ -46,6 +47,7 @@ export const LANGMUIR_FOAM_GRID_RADIUS = 12;
 export const LANGMUIR_FOAM_FAR_FADE_M = 1008;
 
 const WINDOW_STRIP_MARGIN = 0.015;
+const DEFAULT_ONEILL_BAND_PAIRS = 3;
 
 const ARID_NO_OCEAN_GENERATORS = new Set<string>([
   'salt-flats-v1',
@@ -73,6 +75,7 @@ export interface LangmuirFoamPassStats {
   lastCoalesced: boolean;
   lastSkipReason: LangmuirFoamSkipReason;
   usedF16: boolean;
+  lastUploadedBytes: number;
 }
 
 export interface LangmuirWindSample {
@@ -165,9 +168,13 @@ export function wrapDeltaS(absS: number, camS: number, circumferenceM: number): 
   return floorMod(absS - camS + half, circumferenceM) - half;
 }
 
+function normaliseGenerator(generator: string | undefined): string {
+  return typeof generator === 'string' ? generator.trim().toLowerCase() : '';
+}
+
 /** True for arid/salt-flat/desert/mesa generators that do not host open-ocean Langmuir lanes. */
 export function isLangmuirFoamAridBiome(ring: RingSpec | null | undefined): boolean {
-  const gen = ring?.generator ?? '';
+  const gen = normaliseGenerator(ring?.generator);
   return ARID_NO_OCEAN_GENERATORS.has(gen);
 }
 
@@ -184,9 +191,11 @@ export function resolveLangmuirWindInto(
   angleOverrideRad?: number | null,
 ): void {
   const seedLo = seedLowBits(ring.seed);
-  const density = clamp(ring.atmosphere?.density ?? 1, 0, 2);
-  const halfW = Math.max(1000, ring.widthM * 0.5);
-  const latNorm = clamp(camU / halfW, -1, 1);
+  const rawDensity = ring.atmosphere?.density;
+  const density = clamp(Number.isFinite(rawDensity) ? (rawDensity ?? 1) : 1, 0, 2);
+  const halfW = Math.max(1000, Number.isFinite(ring.widthM) ? ring.widthM * 0.5 : 1000);
+  const safeCamU = Number.isFinite(camU) ? camU : 0;
+  const latNorm = clamp(safeCamU / halfW, -1, 1);
 
   const baseAngle =
     angleOverrideRad !== null && angleOverrideRad !== undefined && Number.isFinite(angleOverrideRad)
@@ -205,26 +214,61 @@ export function resolveLangmuirWindInto(
 }
 
 /**
+ * Resolves the effective O'Neill Option B land/window band-pair count for Langmuir foam placement:
+ * - Open rings (`ends !== 'caps'`) -> `0`
+ * - Explicit finite `bands <= 1` (Option A solid cylinder) -> `0`
+ * - Explicit finite `bands >= 2` -> `windowBandPairCount(ring)` (even `6 -> 3`, odd `3 -> 3`)
+ * - Omitted or non-finite `bands` on `ends === 'caps'` + `oneill-banded-v1` -> `3` (`3L+3W`)
+ */
+export function langmuirFoamOneillBandPairCount(ring: RingSpec | null | undefined): number {
+  if (ring?.ends !== 'caps') return 0;
+  const explicit = windowBandPairCount(ring);
+  if (explicit > 0) return explicit;
+  const rawBands = ring.bands;
+  if (typeof rawBands === 'number' && Number.isFinite(rawBands)) {
+    return 0;
+  }
+  return normaliseGenerator(ring.generator) === 'oneill-banded-v1' ? DEFAULT_ONEILL_BAND_PAIRS : 0;
+}
+
+/**
  * True when circumferential coordinate `absSM` (or either windrow span edge `absSM +- halfSpanM`)
  * falls inside (or within `1.5%` margin of) an O'Neill Option B glass window strip.
- * Handles both even (`6`) and odd (`3`) band counts cleanly so recessed `-8 m` Option B structural
- * glass NEVER receives open-ocean foam.
+ * Handles even (`6`), odd (`3`), and defaulted capped `oneill-banded-v1` band counts cleanly so
+ * recessed `-8 m` Option B structural glass NEVER receives open-ocean foam.
  */
 export function isLangmuirFoamInOneillWindow(
   ring: RingSpec | null | undefined,
   absSM: number,
   halfSpanM = 0,
 ): boolean {
-  if (!ring || windowBandPairCount(ring) <= 0) return false;
+  if (!ring) return false;
+  const pairCount = langmuirFoamOneillBandPairCount(ring);
+  if (pairCount <= 0) return false;
   const circ = ring.circumferenceM;
-  if (!Number.isFinite(circ) || circ <= 0) return false;
-  const spanNorm = Math.max(0, halfSpanM) / circ;
+  if (!Number.isFinite(circ) || circ <= 0 || !Number.isFinite(absSM)) return false;
+  const effectiveRing = windowBandPairCount(ring) > 0 ? ring : { ...ring, bands: pairCount * 2 };
+  const spanNorm = Math.max(0, Number.isFinite(halfSpanM) ? halfSpanM : 0) / circ;
   const margin = WINDOW_STRIP_MARGIN + spanNorm;
   const sNorm = floorMod(absSM, circ) / circ;
-  if (isOneillWindowStrip(ring, sNorm)) return true;
-  if (isOneillWindowStrip(ring, floorMod(sNorm + margin, 1))) return true;
-  if (isOneillWindowStrip(ring, floorMod(sNorm - margin, 1))) return true;
+  if (isOneillWindowStrip(effectiveRing, sNorm)) return true;
+  if (isOneillWindowStrip(effectiveRing, floorMod(sNorm + margin, 1))) return true;
+  if (isOneillWindowStrip(effectiveRing, floorMod(sNorm - margin, 1))) return true;
   return false;
+}
+
+/**
+ * Multi-tile-safe helper checking whether a `RingPos` position `(ts0, s)` lies inside an O'Neill
+ * Option B glass window strip.
+ */
+export function isLangmuirFoamPosInOneillWindow(
+  ring: RingSpec | null | undefined,
+  pos: Pick<RingPos, 'ts0' | 's'>,
+  halfSpanM = 0,
+): boolean {
+  const safeTs0 = Number.isFinite(pos.ts0) ? pos.ts0 : 0;
+  const safeS = Number.isFinite(pos.s) ? pos.s : 0;
+  return isLangmuirFoamInOneillWindow(ring, safeTs0 * TILE_BASE_M + safeS, halfSpanM);
 }
 
 /**
@@ -253,6 +297,12 @@ export function langmuirFoamSkipReason(
 /** Warm-frame 0-probe cache storing discovered open-ocean Langmuir foam lane anchors. */
 export class LangmuirFoamCellCache {
   #ringRef: RingSpec | null = null;
+  #ringSeed: bigint | number | undefined = undefined;
+  #ringCircM = 0;
+  #ringWidthM = 0;
+  #ringEnds = '';
+  #ringBandPairs = 0;
+  #ringGen = '';
   #samplerRef: LangmuirFoamHeightSampler | null = null;
   #centerCellS = Number.NaN;
   #centerCellU = Number.NaN;
@@ -270,6 +320,12 @@ export class LangmuirFoamCellCache {
 
   clear(): void {
     this.#ringRef = null;
+    this.#ringSeed = undefined;
+    this.#ringCircM = 0;
+    this.#ringWidthM = 0;
+    this.#ringEnds = '';
+    this.#ringBandPairs = 0;
+    this.#ringGen = '';
     this.#samplerRef = null;
     this.#centerCellS = Number.NaN;
     this.#centerCellU = Number.NaN;
@@ -287,8 +343,17 @@ export class LangmuirFoamCellCache {
     gridRadius: number,
     spawnChance: number,
   ): { cacheHit: boolean; probes: number } {
+    const bandPairs = langmuirFoamOneillBandPairCount(ring);
+    const ends = ring.ends ?? '';
+    const gen = normaliseGenerator(ring.generator);
     if (
       this.#ringRef === ring &&
+      this.#ringSeed === ring.seed &&
+      this.#ringCircM === ring.circumferenceM &&
+      this.#ringWidthM === ring.widthM &&
+      this.#ringEnds === ends &&
+      this.#ringBandPairs === bandPairs &&
+      this.#ringGen === gen &&
       this.#samplerRef === sampler &&
       this.#centerCellS === centerCellS &&
       this.#centerCellU === centerCellU &&
@@ -302,6 +367,12 @@ export class LangmuirFoamCellCache {
     }
 
     this.#ringRef = ring;
+    this.#ringSeed = ring.seed;
+    this.#ringCircM = ring.circumferenceM;
+    this.#ringWidthM = ring.widthM;
+    this.#ringEnds = ends;
+    this.#ringBandPairs = bandPairs;
+    this.#ringGen = gen;
     this.#samplerRef = sampler;
     this.#centerCellS = centerCellS;
     this.#centerCellU = centerCellU;
@@ -429,6 +500,17 @@ export function packLangmuirFoamInto(
   const spawnChance = clamp(options?.spawnChance ?? 0.72, 0.05, 1);
 
   const circ = ring.circumferenceM;
+  const widthM = ring.widthM;
+  if (
+    !Number.isFinite(circ) ||
+    circ <= 0 ||
+    !Number.isFinite(widthM) ||
+    widthM <= 0 ||
+    !Number.isFinite(camS) ||
+    !Number.isFinite(camU)
+  ) {
+    return writeLangmuirFoamResult(cache.result, 'no-open-water', 0, false, 0);
+  }
   const totalCellsS = Math.max(1, Math.round(circ / cellSizeM));
   const centerCellS = floorMod(Math.floor(floorMod(camS, circ) / cellSizeM), totalCellsS);
   const centerCellU = Math.floor(camU / cellSizeM);
