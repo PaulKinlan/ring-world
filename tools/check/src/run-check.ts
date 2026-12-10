@@ -126,7 +126,9 @@ function main() {
   if (!all && !base) console.log('No origin/main to compare with: checking everything.');
   const scope = base ? ['--affected'] : [];
   const turbo = ['exec', 'turbo', 'run'];
-  const quiet = ['--output-logs=new-only'];
+  // --continue: run every package even after one fails, so a failure in one package can
+  // never hide another package's tests (they would otherwise be cancelled, not failed).
+  const quiet = ['--output-logs=new-only', '--continue'];
   // Each package's Vitest already uses every core; running many packages at once on top
   // of that oversubscribes the machine and tests time out. Half the cores is faster.
   const tests = [...quiet, '--concurrency=50%'];
