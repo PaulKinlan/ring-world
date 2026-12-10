@@ -10,6 +10,7 @@ import {
   isEditableKeyTarget,
   shouldHandlePanelEscape,
 } from '../keyboard-guards.ts';
+import { buildPerfDeviceInfo, type PerfDeviceInfo } from './device.ts';
 import {
   buildSparklinePoints,
   FrameProfilerRing,
@@ -401,6 +402,9 @@ export function attachPerfProfiler(
   const statGpu = doc.createElement('span');
   statsGrid.append(statP50, statP95, statP99, statWorst, statHitches, statGpu);
 
+  const deviceLine = doc.createElement('div');
+  deviceLine.className = 'aw-pp-status';
+
   const sparkSvg = doc.createElementNS(SVG_NS, 'svg');
   sparkSvg.setAttribute('class', 'aw-pp-spark');
   sparkSvg.setAttribute('viewBox', `0 0 ${SPARK_W} ${SPARK_H}`);
@@ -438,7 +442,7 @@ export function attachPerfProfiler(
   statusLine.setAttribute('role', 'status');
   statusLine.setAttribute('aria-live', 'polite');
 
-  card.append(head, statsGrid, sparkSvg, passesBox, statusLine);
+  card.append(head, statsGrid, deviceLine, sparkSvg, passesBox, statusLine);
 
   const pill = doc.createElement('button');
   pill.type = 'button';
@@ -449,9 +453,25 @@ export function attachPerfProfiler(
   root.append(card, pill);
   doc.body?.append(root);
 
+  const formatDeviceLine = (dev: PerfDeviceInfo): string => {
+    const back = `${dev.backingSize.width}x${dev.backingSize.height}@${dev.backingSize.dpr}`;
+    const internal = dev.internalSize
+      ? `${dev.internalSize.width}x${dev.internalSize.height}${dev.internalSize.capPixels ? '' : ' (uncapped)'}`
+      : 'auto';
+    const cores = dev.hardwareConcurrency !== null ? ` · ${dev.hardwareConcurrency}c` : '';
+    const mem = dev.deviceMemory !== null ? ` · ${dev.deviceMemory}GB` : '';
+    return `${dev.tier} · ${back} -> ${internal}${cores}${mem}`;
+  };
+
+  const snapshotWithDevice = (): PerfProfilerSnapshot =>
+    ring.snapshot({
+      ring: currentRingName(),
+      device: buildPerfDeviceInfo(app, ring.deviceOverrides()),
+    });
+
   const renderUi = () => {
     if (stopped) return;
-    const snap = ring.snapshot({ ring: currentRingName() });
+    const snap = snapshotWithDevice();
     const fpsTxt = snap.sampleCount > 0 ? `${Math.round(snap.fpsEst)} fps` : '-- fps';
     pill.textContent = `Perf · ${fpsTxt} · Alt+Shift+O`;
     if (!open) return;
@@ -463,6 +483,7 @@ export function attachPerfProfiler(
     statHitches.textContent = `>20ms ${snap.hitchCount}`;
     statGpu.textContent =
       snap.passes.length > 0 ? `gpu ${snap.gpuSumP50Ms.toFixed(2)}ms` : 'gpu n/a';
+    deviceLine.textContent = snap.device ? formatDeviceLine(snap.device) : '';
 
     sparkLine.setAttribute(
       'points',
@@ -517,7 +538,7 @@ export function attachPerfProfiler(
     renderUi();
   });
   copyBtn.addEventListener('click', () => {
-    const json = formatPerfSnapshotJson(ring.snapshot({ ring: currentRingName() }));
+    const json = formatPerfSnapshotJson(snapshotWithDevice());
     void Promise.resolve()
       .then(() => copyText(json))
       .then(
@@ -619,8 +640,8 @@ export function attachPerfProfiler(
   scheduleLoop();
 
   const globalApi: PerfProfilerGlobalApi = {
-    snapshot: () => ring.snapshot({ ring: currentRingName() }),
-    json: () => formatPerfSnapshotJson(ring.snapshot({ ring: currentRingName() })),
+    snapshot: () => snapshotWithDevice(),
+    json: () => formatPerfSnapshotJson(snapshotWithDevice()),
     toggle: (next?: boolean) => {
       setOpen(next === undefined ? !open : next);
       return open;
@@ -639,7 +660,7 @@ export function attachPerfProfiler(
 
   return {
     ring,
-    snapshot: () => ring.snapshot({ ring: currentRingName() }),
+    snapshot: () => snapshotWithDevice(),
     setOpen,
     stop() {
       if (stopped) return;

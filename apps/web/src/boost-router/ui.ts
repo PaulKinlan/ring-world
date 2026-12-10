@@ -277,7 +277,7 @@ export function createBoostRouterUi(opts: BoostRouterUiOptions = {}): BoostRoute
 
   const root = el(doc, 'aside', 'aw-boost-router');
   root.dataset.panel = 'boost-router';
-  root.setAttribute('aria-label', 'Ship & Kzinti Flycycle Power/Boost Pip Router');
+  root.setAttribute('aria-label', 'Pulse-Boost Ship & Arcward Flycycle Power/Boost Pip Router');
   root.dataset.open = 'false';
   root.hidden = true;
 
