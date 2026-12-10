@@ -528,7 +528,7 @@ export const EXPLORE_MODE_CATEGORIES: readonly ExploreModeCategory[] = [
       {
         flag: 'arch-optics',
         label: 'Arch Atmospheric Optics',
-        summary: 'Overhead Ringworld ocean specular glints, twilight terminators & cloud bands.',
+        summary: 'Overhead orbital ring ocean specular glints, twilight terminators & cloud bands.',
         defaultInBundle: true,
         spectacleGroup: 'sky-optics',
       },
@@ -919,8 +919,8 @@ export const EXPLORE_MODE_CATEGORIES: readonly ExploreModeCategory[] = [
       },
       {
         flag: 'arch-earthshine',
-        label: 'Ringworld Arch Earthshine',
-        summary: 'Soft azure-silver reflected glow illuminating the nightside Ringworld arch.',
+        label: 'Orbital Arch Earthshine',
+        summary: 'Soft azure-silver reflected glow illuminating the nightside orbital arch.',
         defaultInBundle: true,
         spectacleGroup: 'habitat',
       },
@@ -1043,7 +1043,7 @@ export const EXPLORE_MODE_CATEGORIES: readonly ExploreModeCategory[] = [
       {
         flag: 'world-lab',
         label: 'World Lab',
-        summary: 'Switch Ringworld, O’Neill Banded, Rama & 18+ world generators.',
+        summary: 'Switch Open Ring, O’Neill Banded, O’Neill Cylinder & 18+ world generators.',
         defaultInBundle: false,
         spectacleGroup: 'habitat',
       },

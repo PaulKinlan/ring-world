@@ -346,7 +346,7 @@ describe('pnpm logs activity (local SQLite & runOnce)', () => {
           ringKey: 'amber-hollow',
           generator: 'ring-v1',
           habitatType: 'open',
-          habitatLabel: 'Open Ringworld',
+          habitatLabel: 'Open Ring',
           totalOps: 2,
           humanOps: 2,
           agentOps: 0,
@@ -392,7 +392,7 @@ describe('pnpm logs activity (local SQLite & runOnce)', () => {
         },
         {
           habitatType: 'open',
-          habitatLabel: 'Open Ringworld',
+          habitatLabel: 'Open Ring',
           worldsCount: 1,
           totalOps: 2,
           humanOps: 2,

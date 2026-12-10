@@ -796,6 +796,15 @@ describe('living-explore v6 (?flags=living-explore)', () => {
     expect(styleNode?.textContent).toContain('html.aw-clean .aw-explore-modes');
     expect(styleNode?.textContent).toContain('body:has(.aw-ui.aw-clean)');
     expect(styleNode?.textContent).toContain('forced-colors: active');
+    expect(styleNode?.textContent).toContain('background: Canvas;');
+    expect(styleNode?.textContent).toContain('background: ButtonFace;');
+    expect(styleNode?.textContent).toContain('outline: 2px solid Highlight;');
+    expect(
+      shouldCloseExploreModesOnEscape(
+        mkKey({ code: '', key: 'Escape', altKey: false, shiftKey: false }),
+        dom.doc as unknown as Document,
+      ),
+    ).toBe(true);
     expect(styleNode?.textContent).toContain('top: 12px;');
     expect(styleNode?.textContent).toContain('right: 168px;');
     expect(styleNode?.textContent).not.toContain('right: 12px;');

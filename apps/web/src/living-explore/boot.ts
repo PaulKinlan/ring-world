@@ -317,16 +317,52 @@ body:has(.aw-ui.aw-clean) .${WRAP_CLASS},
   display: none;
 }
 @media (forced-colors: active) {
+  .${WRAP_CLASS}__drawer {
+    forced-color-adjust: auto;
+    background: Canvas;
+    color: CanvasText;
+    border: 1px solid CanvasText;
+  }
   .${WRAP_CLASS}__trigger,
-  .${WRAP_CLASS}__drawer,
   .${WRAP_CLASS}__item,
+  .${WRAP_CLASS}__item--preset,
+  .${WRAP_CLASS}__item--footer,
   .${WRAP_CLASS}__badge,
   .${WRAP_CLASS}__filter-pill,
   .${WRAP_CLASS}__group-toggle,
   .${WRAP_CLASS}__copy-btn,
   .${WRAP_CLASS}__theme-pill {
     forced-color-adjust: auto;
+    background: ButtonFace;
+    color: ButtonText;
     border: 1px solid ButtonText;
+  }
+  .${WRAP_CLASS}__section-title,
+  .${WRAP_CLASS}__meta,
+  .${WRAP_CLASS}__filter-meta,
+  .${WRAP_CLASS}__copy-status {
+    color: CanvasText;
+  }
+  .${WRAP_CLASS}__item-title,
+  .${WRAP_CLASS}__item-desc {
+    color: inherit;
+  }
+  .${WRAP_CLASS}__trigger:hover,
+  .${WRAP_CLASS}__trigger:focus-visible,
+  .${WRAP_CLASS}__item:hover,
+  .${WRAP_CLASS}__item:focus-visible,
+  .${WRAP_CLASS}__filter-pill:hover,
+  .${WRAP_CLASS}__filter-pill:focus-visible,
+  .${WRAP_CLASS}__group-toggle:hover,
+  .${WRAP_CLASS}__group-toggle:focus-visible,
+  .${WRAP_CLASS}__copy-btn:hover,
+  .${WRAP_CLASS}__copy-btn:focus-visible,
+  .${WRAP_CLASS}__theme-pill:hover,
+  .${WRAP_CLASS}__theme-pill:focus-visible {
+    background: Highlight;
+    color: HighlightText;
+    border-color: Highlight;
+    outline: 2px solid Highlight;
   }
   .${WRAP_CLASS}__filter-pill[aria-pressed="true"],
   .${WRAP_CLASS}__badge--on {
@@ -484,7 +520,7 @@ export function shouldCloseExploreModesOnEscape(e: KeyboardEvent, doc: Document)
   if (!e || !doc) return false;
   if (e.defaultPrevented || e.repeat || e.isComposing || e.keyCode === 229) return false;
   if (e.altKey || e.shiftKey || e.ctrlKey || e.metaKey) return false;
-  if (e.code !== 'Escape') return false;
+  if (e.code !== 'Escape' && e.key !== 'Escape') return false;
   if (isEventFromEditable(e, doc)) return false;
   if (isModalOrCleanViewActive(doc)) return false;
   return true;
@@ -856,6 +892,7 @@ function mountDrawer(
       const ke = ev as KeyboardEvent;
       if (
         ke.code === 'Escape' ||
+        ke.key === 'Escape' ||
         (!ke.altKey && !ke.shiftKey && !ke.ctrlKey && !ke.metaKey && ke.code === 'KeyH') ||
         (ke.altKey && ke.shiftKey && !ke.ctrlKey && !ke.metaKey && ke.code === 'KeyL')
       ) {
@@ -1109,7 +1146,9 @@ export function attachLivingExploreDrawer(
     if (open && shouldCloseExploreModesOnEscape(ev, doc)) {
       ev.preventDefault();
       setOpen(false);
-      safeCall(() => dom?.trigger.focus?.());
+      if (!isModalOrCleanViewActive(doc)) {
+        safeCall(() => dom?.trigger.focus?.());
+      }
       return;
     }
     if (shouldIgnoreExploreModesHotkey(ev, doc)) return;

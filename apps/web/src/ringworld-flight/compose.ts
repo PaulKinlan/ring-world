@@ -1,5 +1,5 @@
 // Curated `?flags=ringworld-flight` showcase composite preset (Paul Requests #1 & #17, Fixes #3050).
-// Strictly opt-in and zero-cost on bare `/`: composes live Niven Ringworld & No Man's Sky
+// Strictly opt-in and zero-cost on bare `/`: composes live orbital-megastructure & high-speed
 // zero-HUD aerial render passes, flight physics/craft tiers, spatial flight audio, and only
 // clean, non-overlapping collapsed flight HUD pills (`flight-autopilot`, `soaring-hud`), while
 // keeping competing optional flight overlays 1 click away via the collapsed `Flight Tools` dock.
@@ -8,7 +8,7 @@ import { obs } from '@arcward/obs';
 import type { AppOptions } from '../app.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
 
-/** Canonical query flag enabling the curated Ringworld & No Man's Sky flight showcase. */
+/** Canonical query flag enabling the curated Arcward orbital-megastructure flight showcase. */
 export const RINGWORLD_FLIGHT_FLAG = 'ringworld-flight';
 
 /** Window CustomEvent dispatched when the `ringworld-flight` bundle finishes applying. */
@@ -38,8 +38,8 @@ export const RINGWORLD_FLIGHT_WORKER_FLAGS: ReadonlySet<string> = new Set([
 
 /**
  * Curated ordered showcase bundle enabled by `?flags=ringworld-flight` (24 zero-overlap flags).
- * Combines 22 zero-HUD / dormant-slot flight physics, 3D craft models, Niven Ringworld &
- * No Man's Sky aerial spectacles, and spatial audio with only 2 clean, collapsed, non-overlapping
+ * Combines 22 zero-HUD / dormant-slot flight physics, 3D craft models, orbital-megastructure &
+ * high-speed aerial spectacles, and spatial audio with only 2 clean, collapsed, non-overlapping
  * flight HUD pills (`flight-autopilot` on the left rail and `soaring-hud` bottom-center).
  */
 export const RINGWORLD_FLIGHT_FLAGS: readonly string[] = [
@@ -55,7 +55,7 @@ export const RINGWORLD_FLIGHT_FLAGS: readonly string[] = [
   // Clean collapsed non-overlapping flight HUD pills
   'flight-autopilot',
   'soaring-hud',
-  // Zero-HUD Niven Ringworld & No Man's Sky aerial render passes & spatial soundscape
+  // Zero-HUD orbital-megastructure & high-speed aerial render passes & spatial soundscape
   'sky-riders',
   'craft-sonic-cone',
   'warp-streaks',

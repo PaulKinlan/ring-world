@@ -220,7 +220,7 @@ function asHabitatType(raw: unknown): ActivityHabitatType | undefined {
 function habitatLabelFor(habitatType: ActivityHabitatType): string {
   if (habitatType === 'oneill-option-b') return "O'Neill Option B";
   if (habitatType === 'oneill-option-a') return "O'Neill Option A";
-  return 'Open Ringworld';
+  return 'Open Ring';
 }
 
 function buildVisitUrl(ringKey: string): string | null {
@@ -284,12 +284,7 @@ function inferWorldMetadata(
     baseGen = 'oneill-banded-v1';
     baseEnds = 'caps';
     baseBands = 6;
-  } else if (
-    lower === 'island-three' ||
-    lower.startsWith('island-three-') ||
-    lower === 'rama' ||
-    lower.startsWith('rama-')
-  ) {
+  } else if (lower === 'island-three' || lower.startsWith('island-three-')) {
     baseGen = 'oneill-habitat-v1';
     baseEnds = 'caps';
     baseBands = 1;
