@@ -76,7 +76,11 @@ describe('living-explore v7 browser UI', () => {
     activeCtrl = null;
     document.documentElement.classList.remove('aw-clean');
     document.body.classList.remove('aw-clean');
-    for (const el of document.querySelectorAll('.aw-ui, .aw-mcpc-trigger, dialog')) el.remove();
+    for (const el of document.querySelectorAll(
+      '.aw-ui, .aw-mcpc-trigger, .aw-ac-host, [data-test-hud-sibling], dialog',
+    )) {
+      el.remove();
+    }
   });
 
   it('renders 4 Preset Packs, 7 Spectacle Themes, 73 zero-HUD spectacles, Copy Link, HUD yield, WCAG 2.2 AA contrast & Escape guard', async () => {
@@ -104,27 +108,62 @@ describe('living-explore v7 browser UI', () => {
     expect(drawer).not.toBeNull();
     expect(drawer?.hidden).toBe(true);
 
-    // #2495 placement preserved: top 12px, right 168px (clears Share/Saved), and yields to top 52px when .aw-mcpc-trigger is visible.
+    const rectsOverlap = (a: DOMRect, b: DOMRect): boolean =>
+      a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+
+    // v9 bare-/ wide-Share clearance: sits at top: 104px; right: 12px; clearing wide 360px Share/Help/Options,
+    // Tools & Compass with 0 px overlap, and yields to top: 148px when .aw-ac-host is visible.
     if (root) {
+      const shareStub = document.createElement('div');
+      shareStub.setAttribute('data-test-hud-sibling', 'share');
+      shareStub.style.cssText = 'position:fixed;top:12px;right:12px;width:360px;height:36px;';
+      const toolsStub = document.createElement('div');
+      toolsStub.setAttribute('data-test-hud-sibling', 'tools');
+      toolsStub.style.cssText = 'position:fixed;top:56px;right:12px;width:220px;height:36px;';
+      const compassStub = document.createElement('div');
+      compassStub.setAttribute('data-test-hud-sibling', 'compass');
+      compassStub.style.cssText =
+        'position:fixed;top:12px;left:50%;transform:translateX(-50%);width:320px;height:36px;';
+      document.body.append(shareStub, toolsStub, compassStub);
+
       const rootStyle = getComputedStyle(root);
       expect(rootStyle.position).toBe('fixed');
-      expect(rootStyle.top).toBe('12px');
-      expect(rootStyle.right).toBe('168px');
+      expect(rootStyle.top).toBe('104px');
+      expect(rootStyle.right).toBe('12px');
+      const r1440 = root.getBoundingClientRect();
+      expect(rectsOverlap(r1440, shareStub.getBoundingClientRect())).toBe(false);
+      expect(rectsOverlap(r1440, toolsStub.getBoundingClientRect())).toBe(false);
+      expect(rectsOverlap(r1440, compassStub.getBoundingClientRect())).toBe(false);
 
-      const mcpc = document.createElement('button');
-      mcpc.className = 'aw-mcpc-trigger';
-      mcpc.style.position = 'fixed';
-      mcpc.style.top = '12px';
-      mcpc.style.right = '176px';
-      mcpc.style.width = '140px';
-      mcpc.style.height = '32px';
-      document.body.appendChild(mcpc);
-      expect(getComputedStyle(root).top).toBe('52px');
+      const acHost = document.createElement('div');
+      acHost.className = 'aw-ac-host';
+      acHost.style.cssText = 'position:fixed;top:104px;right:12px;width:140px;height:36px;';
+      document.body.appendChild(acHost);
+      expect(getComputedStyle(root).top).toBe('148px');
       expect(root.getBoundingClientRect().top).toBeGreaterThanOrEqual(
-        mcpc.getBoundingClientRect().bottom + 4,
+        acHost.getBoundingClientRect().bottom + 4,
       );
-      mcpc.remove();
-      expect(getComputedStyle(root).top).toBe('12px');
+      acHost.remove();
+      expect(getComputedStyle(root).top).toBe('104px');
+
+      // Mobile 390×844 viewport: pill + open full-width drawer stay strictly on-screen (0 px overflow)
+      // and clear of Share & Tools!
+      trigger?.click();
+      await page.viewport(390, 844);
+      const r390 = root.getBoundingClientRect();
+      const d390 = drawer?.getBoundingClientRect();
+      expect(r390.left).toBeGreaterThanOrEqual(0);
+      expect(r390.right).toBeLessThanOrEqual(390.5);
+      expect(d390?.left ?? -1).toBeGreaterThanOrEqual(0);
+      expect(d390?.right ?? 9999).toBeLessThanOrEqual(390.5);
+      expect(d390?.width ?? 0).toBeGreaterThan(340);
+      expect(rectsOverlap(r390, shareStub.getBoundingClientRect())).toBe(false);
+      expect(rectsOverlap(r390, toolsStub.getBoundingClientRect())).toBe(false);
+      await page.viewport(1440, 900);
+      trigger?.click();
+      shareStub.remove();
+      toolsStub.remove();
+      compassStub.remove();
     }
 
     // Open drawer via click.

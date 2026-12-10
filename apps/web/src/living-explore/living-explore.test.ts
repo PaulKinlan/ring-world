@@ -39,6 +39,7 @@ import {
 } from './compose.ts';
 import {
   classifyLivingExploreHabitat,
+  hasCuratedLivingExploreGenerator,
   LIVING_EXPLORE_GENERATOR_PROFILES,
   listLivingExploreGeneratorIds,
   resolveLivingExploreOptionBPairs,
@@ -912,6 +913,22 @@ describe('living-explore v7 (?flags=living-explore)', () => {
     expect(resolveLivingExploreOptionBPairs(banded)).toBe(3);
     expect(resolveLivingExploreOptionBPairs({ ...banded, bands: 3 })).toBe(3);
     expect(resolveLivingExploreOptionBPairs(omittedBands)).toBe(3);
+    // Explicit Option A (bands: 1) or open ring (ends: 'rim') must resolve to 0 pairs even on oneill-banded-v1.
+    expect(
+      resolveLivingExploreOptionBPairs({ ...banded, bands: 1, generator: 'oneill-banded-v1' }),
+    ).toBe(0);
+    expect(
+      resolveLivingExploreOptionBPairs({
+        ...banded,
+        ends: 'rim',
+        bands: 6,
+        generator: 'oneill-banded-v1',
+      }),
+    ).toBe(0);
+    expect(hasCuratedLivingExploreGenerator('bioluminescent-fjords-v1')).toBe(true);
+    expect(hasCuratedLivingExploreGenerator('redwood-calderas-v1')).toBe(true);
+    expect(hasCuratedLivingExploreGenerator('constructor')).toBe(false);
+    expect(hasCuratedLivingExploreGenerator('toString')).toBe(false);
     expect(classifyLivingExploreHabitat(omittedBands)).toMatchObject({
       isOptionB: true,
       optionBPairs: 3,
@@ -933,13 +950,15 @@ describe('living-explore v7 (?flags=living-explore)', () => {
     ).toBe(false);
     expect(EXPLORE_MODES_CSS).not.toContain('!important');
     expect(ctrl.getHabitatSummary().summaryLabel).toContain('Open Ring');
-    expect(styleNode?.textContent).toContain('top: 12px;');
-    expect(styleNode?.textContent).toContain('right: 168px;');
-    expect(styleNode?.textContent).not.toContain('right: 12px;');
+    // v9 bare-/ wide-Share clearance (`top: 104px; right: 12px`) + mobile 600px clamp + 4-selector Clean View.
+    expect(styleNode?.textContent).toContain('top: 104px;');
+    expect(styleNode?.textContent).toContain('right: 12px;');
+    expect(styleNode?.textContent).toContain('@media (max-width: 600px)');
+    expect(styleNode?.textContent).toContain('.aw-ui.aw-clean .aw-explore-modes');
     expect(styleNode?.textContent).toContain(
-      'body:has(.aw-mcpc-trigger:not([hidden])) .aw-explore-modes',
+      'body:has(.aw-ac-host:not([hidden])) .aw-explore-modes',
     );
-    expect(styleNode?.textContent).toContain('top: 52px;');
+    expect(styleNode?.textContent).toContain('top: 148px;');
 
     // v6 selectTheme & copyShareUrl controller methods.
     const copiedUrls: string[] = [];
