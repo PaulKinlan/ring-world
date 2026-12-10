@@ -6,6 +6,7 @@ import type { FeatureFlag } from '../skeleton/flags.ts';
 const flag: FeatureFlag = {
   name: 'world-lab',
   task: 'world-lab',
+  defaultEnabled: true,
   turnsOn:
     'World Lab (Alt+Shift+W): 1-click switcher for Open Ring, Island Three, Rama cylinders & worldgen profiles',
   apply(app) {
