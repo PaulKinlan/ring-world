@@ -231,9 +231,10 @@ const panel: Panel = {
     const speedButtons: { preset: SpeedPreset; btn: HTMLButtonElement }[] = [];
 
     const syncReadout = (): void => {
+      const sector = state.address?.sector;
       const text = formatModeReadout({
         mode: state.mode,
-        ...(state.address.sector ? { sector: state.address.sector } : {}),
+        ...(sector ? { sector } : {}),
         ...(state.altitudeM !== undefined ? { altitudeM: state.altitudeM } : {}),
         ...(state.speedMps !== undefined ? { speedMps: state.speedMps } : {}),
         ...(selectedSpeedLog10 !== null ? { flySpeedLog10: selectedSpeedLog10 } : {}),
@@ -371,12 +372,45 @@ const panel: Panel = {
     const win = el.ownerDocument.defaultView;
     const hasSpeedControls = Boolean(setFlySpeed || adjustDecade);
     const isTyping = (target: EventTarget | null): boolean => {
-      const t = target as HTMLElement | null;
-      if (!t?.tagName) return false;
-      if (t.isContentEditable || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT') return true;
-      if (t.tagName !== 'INPUT') return false;
-      const type = (t as HTMLInputElement).type;
-      return type !== 'range' && type !== 'button' && type !== 'checkbox' && type !== 'radio';
+      const t = target as {
+        tagName?: string;
+        type?: string;
+        isContentEditable?: boolean;
+        getAttribute?: (name: string) => string | null;
+      } | null;
+      if (!t || typeof t !== 'object') return false;
+      if (t.isContentEditable) return true;
+      const tag = typeof t.tagName === 'string' ? t.tagName.toUpperCase() : '';
+      if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
+      if (tag === 'INPUT') {
+        const type = typeof t.type === 'string' ? t.type.toLowerCase() : 'text';
+        return type !== 'range' && type !== 'button' && type !== 'checkbox' && type !== 'radio';
+      }
+      if (typeof t.getAttribute === 'function') {
+        const role = t.getAttribute('role');
+        if (role === 'textbox' || role === 'searchbox' || role === 'combobox') return true;
+      }
+      return false;
+    };
+    const isCleanViewActive = (): boolean => {
+      try {
+        if (doc.documentElement?.classList?.contains?.('aw-clean')) return true;
+        if (doc.body?.classList?.contains?.('aw-clean')) return true;
+        if (typeof doc.querySelector === 'function') {
+          if (doc.querySelector('.aw-ui.aw-clean') !== null) return true;
+        }
+      } catch {
+        // Ignore stub document selector failures.
+      }
+      return false;
+    };
+    const hasOpenModal = (): boolean => {
+      if (typeof doc.querySelector !== 'function') return false;
+      try {
+        return doc.querySelector('dialog[open], [aria-modal="true"]:not([hidden])') !== null;
+      } catch {
+        return false;
+      }
     };
     const clearSelectedSpeed = (): void => {
       if (destroyed || state.mode !== 'fly') return;
@@ -386,13 +420,29 @@ const panel: Panel = {
       syncSpeedButtons();
       syncReadout();
     };
+    const onWheel = (): void => {
+      if (destroyed || isCleanViewActive() || hasOpenModal()) return;
+      clearSelectedSpeed();
+    };
     const onKeyDown = (e: KeyboardEvent): void => {
-      if (destroyed || e.ctrlKey || e.metaKey || e.altKey || isTyping(e.target)) return;
-      if (el.ownerDocument.querySelector('dialog[open]') !== null) return;
+      if (
+        destroyed ||
+        e.defaultPrevented ||
+        e.isComposing ||
+        e.keyCode === 229 ||
+        e.ctrlKey ||
+        e.metaKey ||
+        e.altKey ||
+        isTyping(e.target) ||
+        isCleanViewActive() ||
+        hasOpenModal()
+      ) {
+        return;
+      }
       if (SPEED_KEY_CODES.has(e.code)) clearSelectedSpeed();
     };
     if (hasSpeedControls && win) {
-      win.addEventListener('wheel', clearSelectedSpeed, { passive: true });
+      win.addEventListener('wheel', onWheel, { passive: true });
       win.addEventListener('keydown', onKeyDown, { passive: true });
     }
 
@@ -425,7 +475,7 @@ const panel: Panel = {
         if (destroyed) return;
         destroyed = true;
         if (hasSpeedControls && win) {
-          win.removeEventListener('wheel', clearSelectedSpeed);
+          win.removeEventListener('wheel', onWheel);
           win.removeEventListener('keydown', onKeyDown);
         }
         if (styleAcquired) {

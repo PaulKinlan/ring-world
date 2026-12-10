@@ -58,5 +58,27 @@ describe('mode panel readout formatters (#250)', () => {
     expect(stepFlySpeedLog10(6, 1)).toBe(6);
     expect(stepFlySpeedLog10(2, 1)).toBe(3);
     expect(stepFlySpeedLog10(2, -1)).toBe(1);
+    expect(stepFlySpeedLog10(4, Number.NaN as unknown as 1)).toBe(4);
+    expect(stepFlySpeedLog10(undefined as unknown as null, 1)).toBe(DEFAULT_FLY_SPEED_LOG10 + 1);
+  });
+
+  it('bounds extreme finite speed/altitude formatting and strips control chars / malformed readout inputs', () => {
+    expect(formatModeSpeed(1e308).length).toBeLessThan(24);
+    expect(formatModeAltitude(1e308).length).toBeLessThan(24);
+    expect(formatModeAltitude(-1e308).startsWith('-')).toBe(true);
+    expect(formatModeReadout(null as unknown as Parameters<typeof formatModeReadout>[0])).toBe('');
+    expect(
+      formatModeReadout({
+        mode: 'walk',
+        sector: `bar\u0000\u001b-ba\u007f${'x'.repeat(80)}`,
+      }),
+    ).toBe(`bar-ba${'x'.repeat(42)}`);
+    expect(
+      formatModeReadout({
+        mode: 'walk',
+        sector: 42 as unknown as string,
+        altitudeM: 10,
+      }),
+    ).toBe('h 10 m');
   });
 });
