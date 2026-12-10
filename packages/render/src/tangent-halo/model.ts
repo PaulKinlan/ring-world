@@ -3,7 +3,7 @@
 // for `?flags=tangent-halo`.
 import { absS, floorMod, type RingSpec, type ViewState } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
-import { clampSkyBasinHeightM, makeSkyCameraSetup } from '../sky/geometry.ts';
+import { clampSkyBasinHeightM } from '../sky/geometry.ts';
 import { isCappedCylinder, windowBandPairCount } from '../sky/oneill.ts';
 import {
   TANGENT_HALO_MAX_HDR,
@@ -16,22 +16,54 @@ import {
   type TangentHaloSkipReason,
 } from './types.ts';
 
+export interface TangentHaloPackResult {
+  active: boolean;
+  reason: TangentHaloSkipReason;
+  mode: TangentHaloMode | null;
+  bandPairs: number;
+  sunElevRad: number;
+  circumMorph: number;
+  strength: number;
+}
+
 export interface TangentHaloScratch {
   readonly light: ReturnType<typeof createLightSample>;
+  readonly result: TangentHaloPackResult;
 }
 
 export function createTangentHaloScratch(): TangentHaloScratch {
-  return { light: createLightSample() };
+  return {
+    light: createLightSample(),
+    result: {
+      active: false,
+      reason: 'uninitialized',
+      mode: null,
+      bandPairs: 0,
+      sunElevRad: 0,
+      circumMorph: 0,
+      strength: 0,
+    },
+  };
 }
 
-export interface TangentHaloPackResult {
-  readonly active: boolean;
-  readonly reason: TangentHaloSkipReason;
-  readonly mode: TangentHaloMode | null;
-  readonly bandPairs: number;
-  readonly sunElevRad: number;
-  readonly circumMorph: number;
-  readonly strength: number;
+function writeTangentHaloResult(
+  out: TangentHaloPackResult,
+  active: boolean,
+  reason: TangentHaloSkipReason,
+  mode: TangentHaloMode | null,
+  bandPairs: number,
+  sunElevRad: number,
+  circumMorph: number,
+  strength: number,
+): TangentHaloPackResult {
+  out.active = active;
+  out.reason = reason;
+  out.mode = mode;
+  out.bandPairs = bandPairs;
+  out.sunElevRad = sunElevRad;
+  out.circumMorph = circumMorph;
+  out.strength = strength;
+  return out;
 }
 
 function finiteOr(v: number | undefined, fallback: number): number {
@@ -121,54 +153,22 @@ export function packTangentHaloInto(
   out: Float32Array,
 ): TangentHaloPackResult {
   if (!ring || typeof ring !== 'object') {
-    return {
-      active: false,
-      reason: 'uninitialized',
-      mode: null,
-      bandPairs: 0,
-      sunElevRad: 0,
-      circumMorph: 0,
-      strength: 0,
-    };
+    return writeTangentHaloResult(scratch.result, false, 'uninitialized', null, 0, 0, 0, 0);
   }
   if (isWreckedRing(ring)) {
-    return {
-      active: false,
-      reason: 'wrecked',
-      mode: null,
-      bandPairs: 0,
-      sunElevRad: 0,
-      circumMorph: 0,
-      strength: 0,
-    };
+    return writeTangentHaloResult(scratch.result, false, 'wrecked', null, 0, 0, 0, 0);
   }
 
   const capped = isCappedCylinder(ring);
   const bandPairs = capped ? windowBandPairCount(ring) : 0;
   if (capped && bandPairs < 1) {
-    return {
-      active: false,
-      reason: 'option-a',
-      mode: null,
-      bandPairs: 0,
-      sunElevRad: 0,
-      circumMorph: 0,
-      strength: 0,
-    };
+    return writeTangentHaloResult(scratch.result, false, 'option-a', null, 0, 0, 0, 0);
   }
   const mode: TangentHaloMode = capped ? 'oneill-option-b' : 'open-ring';
 
   const density = finiteOr(ring.atmosphere?.density, 1);
   if (density <= TANGENT_HALO_VACUUM_DENSITY) {
-    return {
-      active: false,
-      reason: 'vacuum',
-      mode,
-      bandPairs,
-      sunElevRad: 0,
-      circumMorph: 0,
-      strength: 0,
-    };
+    return writeTangentHaloResult(scratch.result, false, 'vacuum', mode, bandPairs, 0, 0, 0);
   }
   if (
     !(widthPx > 0) ||
@@ -176,15 +176,7 @@ export function packTangentHaloInto(
     !Number.isFinite(widthPx) ||
     !Number.isFinite(heightPx)
   ) {
-    return {
-      active: false,
-      reason: 'zero-viewport',
-      mode,
-      bandPairs,
-      sunElevRad: 0,
-      circumMorph: 0,
-      strength: 0,
-    };
+    return writeTangentHaloResult(scratch.result, false, 'zero-viewport', mode, bandPairs, 0, 0, 0);
   }
   if (
     !Number.isFinite(view.s) ||
@@ -197,15 +189,7 @@ export function packTangentHaloInto(
     !(ring.widthM > 0) ||
     !(ring.circumferenceM > 0)
   ) {
-    return {
-      active: false,
-      reason: 'invalid-view',
-      mode,
-      bandPairs,
-      sunElevRad: 0,
-      circumMorph: 0,
-      strength: 0,
-    };
+    return writeTangentHaloResult(scratch.result, false, 'invalid-view', mode, bandPairs, 0, 0, 0);
   }
 
   const rawAbsS = absS(view);
@@ -226,15 +210,16 @@ export function packTangentHaloInto(
       : clamp01(finiteOr(scratch.light.sunVisible, 0));
 
   if (sunElevRad <= TANGENT_HALO_MIN_SUN_ELEV_RAD || sunVisible <= TANGENT_HALO_MIN_SUN_VISIBLE) {
-    return {
-      active: false,
-      reason: 'night',
+    return writeTangentHaloResult(
+      scratch.result,
+      false,
+      'night',
       mode,
       bandPairs,
       sunElevRad,
-      circumMorph: 0,
-      strength: 0,
-    };
+      0,
+      0,
+    );
   }
 
   // Build unit sunDir honoring optional `sunAzimuthRad` & `sunElevRad` overrides cleanly.
@@ -280,15 +265,16 @@ export function packTangentHaloInto(
   const strength = clamp01(elevEnv * visEnv * (0.48 + 0.52 * airFactor) * strengthScale);
 
   if (strength <= 1e-4) {
-    return {
-      active: false,
-      reason: 'disabled',
+    return writeTangentHaloResult(
+      scratch.result,
+      false,
+      'disabled',
       mode,
       bandPairs,
       sunElevRad,
-      circumMorph: 0,
-      strength: 0,
-    };
+      0,
+      0,
+    );
   }
 
   // Left-handed Arcward camera basis matching packages/render/src/frame/camera.ts verbatim:
@@ -311,15 +297,7 @@ export function packTangentHaloInto(
   const tanHalfX = tanHalfY * (widthPx / heightPx);
 
   if (!isTangentHaloInFrustum(fx, fy, fz, tanHalfX, tanHalfY, sdx, sdy, sdz)) {
-    return {
-      active: false,
-      reason: 'away',
-      mode,
-      bandPairs,
-      sunElevRad,
-      circumMorph: 0,
-      strength: 0,
-    };
+    return writeTangentHaloResult(scratch.result, false, 'away', mode, bandPairs, sunElevRad, 0, 0);
   }
 
   // Smooth morph from low-sun gull-wing V-cusp (`sunElevRad < 0.50`) to high-sun circumscribed oval (`>= 0.55`).
@@ -338,12 +316,12 @@ export function packTangentHaloInto(
   let camSNorm = 0;
   if (capped) {
     const safeH = clampSkyBasinHeightM(ring, view.u, view.h);
-    const setup = makeSkyCameraSetup(ring, view.ts0, view.s, view.u, safeH, lightTimeS);
-    rc = setup.rc;
-    cCyl = setup.cCyl;
-    u0OverR = setup.u0OverR;
-    halfWOverR = setup.halfWOverR;
-    camSNorm = setup.camSNorm;
+    const eh = safeH / ring.radiusM;
+    rc = 1 - eh;
+    cCyl = eh * (2 - eh);
+    u0OverR = view.u / ring.radiusM;
+    halfWOverR = (0.5 * ring.widthM) / ring.radiusM;
+    camSNorm = camAbsS / ring.circumferenceM;
   }
 
   if (out.length >= TANGENT_HALO_UNIFORM_FLOATS) {
@@ -399,13 +377,14 @@ export function packTangentHaloInto(
     out[39] = 0;
   }
 
-  return {
-    active: true,
-    reason: 'active',
+  return writeTangentHaloResult(
+    scratch.result,
+    true,
+    'active',
     mode,
     bandPairs,
     sunElevRad,
     circumMorph,
     strength,
-  };
+  );
 }

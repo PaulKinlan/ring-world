@@ -9,7 +9,7 @@ import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
 import { createLangmuirFoamPass, flag, LANGMUIR_FOAM_PASS_ORDER } from './pass.ts';
 import { LANGMUIR_FOAM_MAX_ALT_M, type LangmuirFoamHeightSampler } from './placement.ts';
 
-/** Open Ringworld ocean (-24 m depth everywhere). */
+/** Open-ring ocean (-24 m depth everywhere). */
 const openOceanSampler: LangmuirFoamHeightSampler = () => -24;
 /** Dry upland terrain (+22 m everywhere, zero open water). */
 const dryLandSampler: LangmuirFoamHeightSampler = () => 22;
@@ -200,7 +200,7 @@ describe('LangmuirFoamPass (WebGPU, ?flags=langmuir-foam)', () => {
     expect(pass.getStats().visibleCount).toBeGreaterThan(0);
     expect(rgbTotals(landFrame.rgba).lit).toBeGreaterThan(200);
 
-    // 3. Open Ringworld ocean: wind-aligned foam lanes render, 2nd frame hits warm 0-probe cache,
+    // 3. Open-ring ocean: wind-aligned foam lanes render, 2nd frame hits warm 0-probe cache,
     // animated downwind advection changes pixels across time, and reducedMotion freezes to 0 px.
     pass.setHeightSampler(openOceanSampler);
     r.setRing(oceanRing);

@@ -112,9 +112,9 @@ describe('ValleyInversionPass (?flags=valley-inversion, order 378)', () => {
   });
 
   it('enforces all fast-skip gates, detects enclosed inland valley basins with warm 0-probe cache, rejects oceans & flat plains, and excludes O’Neill Option B windows (even 6 & odd 3 bands, center & span edge)', () => {
-    const ring: RingSpec = { ...debugRing(), gen: 'karst-towers-v1' };
-    const desertRing: RingSpec = { ...ring, gen: 'desert-dunes-v1' };
-    const mesaRing: RingSpec = { ...ring, gen: 'mesa-buttes-v1' };
+    const ring: RingSpec = { ...debugRing(), generator: 'karst-towers-v1' };
+    const desertRing: RingSpec = { ...ring, generator: 'desert-dunes-v1' };
+    const mesaRing: RingSpec = { ...ring, generator: 'mesa-buttes-v1' };
     const vacuumRing: RingSpec = { ...ring, atmosphere: { ...ring.atmosphere, density: 0 } };
     const wreckedRing: RingSpec = { ...ring, condition: 'wrecked' };
 
@@ -200,10 +200,17 @@ describe('ValleyInversionPass (?flags=valley-inversion, order 378)', () => {
       out,
       { spawnChance: 1 },
     );
+    expect(warm).toBe(cold);
     expect(warm.skipReason).toBe('ok');
     expect(warm.visibleCount).toBeGreaterThan(8);
     expect(warm.cacheHit).toBe(true);
     expect(warm.probesThisFrame).toBe(0);
+
+    const syncA = cache.sync(ring, inlandValleySampler, 0, 0, 120, 4, 140, 1);
+    const syncB = cache.sync(ring, inlandValleySampler, 0, 0, 120, 4, 140, 1);
+    expect(syncB).toBe(syncA);
+    expect(syncB.cacheHit).toBe(true);
+    expect(syncB.probes).toBe(0);
 
     // 3. O'Neill Option B glass window-strip exclusion for BOTH even (6) and odd (3) bands (center & span edges).
     for (const bands of [6, 3]) {
@@ -273,7 +280,7 @@ describe('ValleyInversionPass (?flags=valley-inversion, order 378)', () => {
   });
 
   it('coalesces into depth-attached sharedColorPass with HiFi-TAA internal viewport, falls back cleanly when depthless, skips with 0 writeBuffer calls, and handles mid-init destroy()', async () => {
-    const ring: RingSpec = { ...debugRing(), gen: 'karst-towers-v1' };
+    const ring: RingSpec = { ...debugRing(), generator: 'karst-towers-v1' };
     const { device, destroyed, writeBuffer } = makeMockDevice(true);
     const pass = createValleyInversionPass({
       heightSampler: inlandValleySampler,
@@ -326,9 +333,15 @@ describe('ValleyInversionPass (?flags=valley-inversion, order 378)', () => {
       0,
     );
 
-    // 2. Depthless sharedColorPass falls back to standalone pass with depthReadOnly: true.
+    // 2. Depthless sharedColorPass falls back to standalone pass with depthReadOnly: true & 5-arg viewport.
     const fallbackEnc = makeMockPassEncoder();
-    const cmdEnc2 = { beginRenderPass: vi.fn(() => fallbackEnc) };
+    const standaloneDescs: GPURenderPassDescriptor[] = [];
+    const cmdEnc2 = {
+      beginRenderPass: vi.fn((desc: GPURenderPassDescriptor) => {
+        standaloneDescs.push(desc);
+        return fallbackEnc;
+      }),
+    };
     const ctx2 = {
       ...ctx1,
       encoder: cmdEnc2 as unknown as GPUCommandEncoder,
@@ -342,13 +355,36 @@ describe('ValleyInversionPass (?flags=valley-inversion, order 378)', () => {
     expect(pass.stats.drawCalls).toBe(1);
     expect(pass.stats.lastCoalesced).toBe(false);
     expect(cmdEnc2.beginRenderPass).toHaveBeenCalledTimes(1);
+    expect(fallbackEnc.setViewport).toHaveBeenCalledWith(0, 0, 640, 360, 0, 1);
+    expect(fallbackEnc.setScissorRect).toHaveBeenCalledWith(0, 0, 640, 360);
     expect(fallbackEnc.end).toHaveBeenCalledTimes(1);
+
+    // Repeat standalone pass & verify descriptor object reuse + nested try/finally cleanup on draw throw.
+    const throwingEnc = makeMockPassEncoder();
+    throwingEnc.draw.mockImplementation(() => {
+      throw new Error('boom');
+    });
+    const cmdEnc3 = {
+      beginRenderPass: vi.fn((desc: GPURenderPassDescriptor) => {
+        standaloneDescs.push(desc);
+        return throwingEnc;
+      }),
+    };
+    expect(() =>
+      pass.encode({ ...ctx2, encoder: cmdEnc3 as unknown as GPUCommandEncoder }),
+    ).toThrow('boom');
+    expect(standaloneDescs[0]).toBe(standaloneDescs[1]);
+    expect(throwingEnc.end).toHaveBeenCalledTimes(1);
+    expect(
+      (standaloneDescs[0]?.colorAttachments as GPURenderPassColorAttachment[])?.[0]?.view,
+    ).toBeUndefined();
+    expect(standaloneDescs[0]?.depthStencilAttachment?.view).toBeUndefined();
 
     // 3. Arid desert world & midday high-sun fast-skip with 0 draws and 0 writeBuffer calls.
     writeBuffer.mockClear();
     pass.encode({
       ...ctx1,
-      ring: { ...ring, gen: 'desert-dunes-v1' },
+      ring: { ...ring, generator: 'desert-dunes-v1' },
     } as unknown as HifiFrameContext);
     expect(pass.stats.drawCalls).toBe(0);
     expect(pass.stats.lastSkipReason).toBe('arid');

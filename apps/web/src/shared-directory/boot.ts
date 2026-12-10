@@ -333,7 +333,7 @@ body:has(.aw-ui.aw-clean) .aw-sd-host {
   font-weight: 600;
 }
 .aw-sd-habitat-badge[data-habitat="Island Three"],
-.aw-sd-habitat-badge[data-habitat="Rama"] {
+.aw-sd-habitat-badge[data-habitat="Deep Cylinder"] {
   border-color: #fbbf24;
   background: #35270b;
   color: #fef3c7;
@@ -414,19 +414,89 @@ body:has(.aw-ui.aw-clean) .aw-sd-host {
   }
 }
 @media (forced-colors: active) {
-  .aw-sd-pill,
   .aw-sd-dialog,
-  .aw-sd-btn,
-  .aw-sd-join,
   .aw-sd-card,
-  .aw-sd-input,
-  .aw-sd-search-input,
-  .aw-sd-filter-chip,
+  .aw-sd-consent,
+  .aw-sd-controls,
+  .aw-sd-error,
+  .aw-sd-empty-filter,
+  .aw-sd-agent-badge,
   .aw-sd-habitat-badge,
+  .aw-sd-habitat-badge[data-habitat="Island Three"],
+  .aw-sd-habitat-badge[data-habitat="Deep Cylinder"],
   .aw-sd-gen-badge {
     border: 1px solid CanvasText;
     background: Canvas;
     color: CanvasText;
+  }
+  .aw-sd-title,
+  .aw-sd-status,
+  .aw-sd-filter-count,
+  .aw-sd-copy-status,
+  .aw-sd-slug,
+  .aw-sd-meta,
+  .aw-sd-form-label,
+  .aw-sd-form-msg {
+    color: CanvasText;
+  }
+  .aw-sd-pill,
+  .aw-sd-pill:hover,
+  .aw-sd-pill:focus-visible,
+  .aw-sd-btn,
+  .aw-sd-btn:hover,
+  .aw-sd-btn:focus-visible,
+  .aw-sd-join,
+  .aw-sd-join:hover,
+  .aw-sd-join:focus-visible,
+  .aw-sd-copy-mcp,
+  .aw-sd-copy-mcp:hover,
+  .aw-sd-copy-mcp:focus-visible,
+  .aw-sd-filter-chip,
+  .aw-sd-filter-chip:hover,
+  .aw-sd-filter-chip:focus-visible {
+    border: 1px solid ButtonText;
+    background: ButtonFace;
+    color: ButtonText;
+  }
+  .aw-sd-primary,
+  .aw-sd-primary:hover,
+  .aw-sd-primary:focus-visible,
+  .aw-sd-filter-chip[aria-pressed="true"],
+  .aw-sd-filter-chip[aria-pressed="true"]:hover,
+  .aw-sd-filter-chip[aria-pressed="true"]:focus-visible {
+    background: Highlight;
+    color: HighlightText;
+    border-color: Highlight;
+  }
+  .aw-sd-btn:disabled,
+  .aw-sd-btn:disabled:hover {
+    background: ButtonFace;
+    color: GrayText;
+    border-color: GrayText;
+    opacity: 1;
+  }
+  .aw-sd-input,
+  .aw-sd-input:focus-visible,
+  .aw-sd-search-input,
+  .aw-sd-search-input:focus-visible {
+    background: Field;
+    color: FieldText;
+    border: 1px solid FieldText;
+  }
+  .aw-sd-input::placeholder,
+  .aw-sd-search-input::placeholder {
+    color: GrayText;
+    opacity: 1;
+  }
+  .aw-sd-pill:focus-visible,
+  .aw-sd-btn:focus-visible,
+  .aw-sd-join:focus-visible,
+  .aw-sd-copy-mcp:focus-visible,
+  .aw-sd-filter-chip:focus-visible,
+  .aw-sd-input:focus-visible,
+  .aw-sd-search-input:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
   }
 }
 `;
@@ -903,17 +973,31 @@ export function attachSharedDirectory(
     });
     form.append(label, formRow, formMsg);
 
-    // Backdrop click closes cleanly.
+    // Backdrop click closes cleanly (ignoring clicks on dialog interior padding).
     dialog.addEventListener('click', (ev) => {
-      if (ev.target === dialog) {
-        controller.setOpen(false);
-        if (!isCleanViewActive(doc)) pillBtn?.focus?.();
+      if (ev.target !== dialog) return;
+      const rect = dialog?.getBoundingClientRect?.();
+      if (rect && rect.width > 0 && rect.height > 0) {
+        const inside =
+          ev.clientX >= rect.left &&
+          ev.clientX <= rect.right &&
+          ev.clientY >= rect.top &&
+          ev.clientY <= rect.bottom;
+        if (inside) return;
       }
+      controller.setOpen(false);
+      if (!isCleanViewActive(doc)) pillBtn?.focus?.();
     });
     dialog.addEventListener('cancel', (ev) => {
       ev.preventDefault();
       controller.setOpen(false);
       if (!isCleanViewActive(doc)) pillBtn?.focus?.();
+    });
+    dialog.addEventListener('close', () => {
+      if (!stopped && open) {
+        controller.setOpen(false);
+        if (!isCleanViewActive(doc)) pillBtn?.focus?.();
+      }
     });
 
     dialog.append(header, statusLine, controlsBox, consentBox, errorBox, listEl, form);

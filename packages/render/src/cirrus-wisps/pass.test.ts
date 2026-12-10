@@ -140,6 +140,7 @@ describe('CirrusWispsPass (Node unit & contract tests)', () => {
       scratch,
       out,
     );
+    expect(twilight).toBe(scratch.result);
     expect(twilight.active).toBe(true);
     expect(twilight.twilightFactor).toBeGreaterThan(0.8);
 
@@ -362,12 +363,36 @@ describe('CirrusWispsPass (Node unit & contract tests)', () => {
     expect(draw).toHaveBeenCalledWith(3, 1);
     expect(writeBuffer).toHaveBeenCalledTimes(1);
 
+    // Standalone fallback path also applies scaled dynres viewport/scissor cleanly
+    const standaloneViewport = vi.fn();
+    const standaloneScissor = vi.fn();
+    const standaloneDraw = vi.fn();
+    pass.encode({
+      ...baseCtx,
+      sharedColorPass: undefined,
+      encoder: {
+        beginRenderPass: vi.fn(() => ({
+          setViewport: standaloneViewport,
+          setScissorRect: standaloneScissor,
+          setPipeline: vi.fn(),
+          setBindGroup: vi.fn(),
+          draw: standaloneDraw,
+          end: vi.fn(),
+        })),
+      } as unknown as GPUCommandEncoder,
+    } as unknown as FrameContext);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastCoalesced).toBe(false);
+    expect(standaloneViewport).toHaveBeenCalledWith(0, 0, 960, 540, 0, 1);
+    expect(standaloneScissor).toHaveBeenCalledWith(0, 0, 960, 540);
+    expect(standaloneDraw).toHaveBeenCalledWith(3, 1);
+
     // Option A skips with 0 draws & 0 extra writeBuffers
     pass.setRing(islandThreeRing(1));
     pass.encode(baseCtx as unknown as FrameContext);
     expect(pass.lastDrawCalls).toBe(0);
     expect(pass.lastSkipReason).toBe('option-a');
-    expect(writeBuffer).toHaveBeenCalledTimes(1);
+    expect(writeBuffer).toHaveBeenCalledTimes(2);
 
     // Destroy cleans buffer and blocks further encodes
     pass.destroy();

@@ -2,7 +2,7 @@
 // Cloudflare Access `/admin`). Queries D1 `shared_edit_ops` + `world_ops` (`hidden = 0`) with
 // clean missing-table and absent-D1 fallback, returning Human vs AI Agent counts, World Generator
 // & Habitat breakdowns, Agent/MCP Explorer summaries, active worlds, and recent activity feed
-// with validated 1-click `/?r=<ringKey>&flags=shared-edits` deep links.
+// with validated 1-click `/w/<ringKey>?flags=shared-edits` deep links.
 import {
   DEFAULT_RING_BANDS,
   DEFAULT_RING_ENDS,
@@ -182,13 +182,13 @@ interface PayloadWorldHints {
 }
 
 /**
- * Builds a validated 1-click Visit World deep link (`/?r=<ringKey>&flags=shared-edits`)
+ * Builds a validated 1-click Visit World deep link (`/w/<ringKey>?flags=shared-edits`)
  * for `/admin#activity`. Returns `null` if `ringKey` fails the canonical ring-key pattern.
  */
 export function buildActivityVisitUrl(ringKey: string): string | null {
   const k = typeof ringKey === 'string' ? ringKey.trim() : '';
   if (!VALID_RING_KEY_RE.test(k)) return null;
-  return `/?r=${encodeURIComponent(k)}&flags=shared-edits`;
+  return `/w/${encodeURIComponent(k)}?flags=shared-edits`;
 }
 
 /** Classifies a habitat (`open` vs `oneill-option-a` vs `oneill-option-b`) from ends/bands/generator. */
@@ -200,7 +200,7 @@ export function classifyActivityHabitat(
   const isCylinder =
     ends === 'caps' || generator === 'oneill-banded-v1' || generator === 'oneill-habitat-v1';
   if (!isCylinder) {
-    return { habitatType: 'open', habitatLabel: 'Open Ringworld' };
+    return { habitatType: 'open', habitatLabel: 'Open Ring' };
   }
   const safeBands = Number.isFinite(bands) ? Math.floor(bands) : DEFAULT_RING_BANDS;
   if (safeBands >= 2 || generator === 'oneill-banded-v1') {
@@ -281,10 +281,10 @@ export function resolveActivityWorldMetadata(
     baseEnds = cylinderPresets.islandThree.ends ?? 'caps';
     baseBands = cylinderPresets.islandThree.bands ?? 1;
     baseGenerator = cylinderPresets.islandThree.generator ?? 'oneill-habitat-v1';
-  } else if (lower === 'rama' || lower.startsWith('rama-')) {
-    baseEnds = cylinderPresets.rama.ends ?? 'caps';
-    baseBands = cylinderPresets.rama.bands ?? 1;
-    baseGenerator = cylinderPresets.rama.generator ?? 'oneill-habitat-v1';
+  } else if (lower === 'deep-cylinder' || lower.startsWith('deep-cylinder-')) {
+    baseEnds = 'caps';
+    baseBands = 1;
+    baseGenerator = 'oneill-habitat-v1';
   } else {
     const matchedGen = getGeneratorSlugs().find(
       (g) => lower === g.id.toLowerCase() || lower === g.prefix || lower.startsWith(`${g.prefix}-`),
@@ -547,6 +547,17 @@ export async function handleAdminActivity(request: Request, env: Env): Promise<R
     SELECT seq, ring_key, rs, ru, kind, action, entity_id, author_id, author_kind,
            sim_time_s, created_at, payload_json`;
 
+  const hintWhereSql = scopeWhere.sql
+    ? `${scopeWhere.sql} AND payload_json IS NOT NULL AND payload_json != '{}'`
+    : `WHERE payload_json IS NOT NULL AND payload_json != '{}'`;
+
+  interface RawHintRow {
+    readonly ring_key: string;
+    readonly payload_json: string;
+    readonly created_at: number;
+    readonly seq: number;
+  }
+
   const [
     editWorldRows,
     opWorldRows,
@@ -554,6 +565,8 @@ export async function handleAdminActivity(request: Request, env: Env): Promise<R
     opAuthors,
     editAgentAggRows,
     opAgentAggRows,
+    editHintRows,
+    opHintRows,
     recentEdits,
     recentWorldOps,
   ] = await Promise.all([
@@ -587,6 +600,16 @@ export async function handleAdminActivity(request: Request, env: Env): Promise<R
       `${agentAggSelect} FROM world_ops ${agentWhere.sql} GROUP BY author_id, ring_key`,
       agentWhere.params,
     ),
+    safeAll<RawHintRow>(
+      db,
+      `SELECT ring_key, payload_json, created_at, seq FROM shared_edit_ops ${hintWhereSql} ORDER BY created_at DESC, seq DESC`,
+      scopeWhere.params,
+    ),
+    safeAll<RawHintRow>(
+      db,
+      `SELECT ring_key, payload_json, created_at, seq FROM world_ops ${hintWhereSql} ORDER BY created_at DESC, seq DESC`,
+      scopeWhere.params,
+    ),
     safeAll<RawOpRow>(
       db,
       `${rowSelect} FROM shared_edit_ops ${feedWhere.sql} ORDER BY created_at DESC, seq DESC LIMIT ?`,
@@ -599,12 +622,12 @@ export async function handleAdminActivity(request: Request, env: Env): Promise<R
     ),
   ]);
 
-  // Harvest optional generator/ends/bands hints from the newest op payloads per ring.
+  // Harvest optional generator/ends/bands hints across the full scope (independent of `?author=` / `?limit=`).
   const worldHints = new Map<string, PayloadWorldHints>();
-  const allRecentRows = [...recentEdits, ...recentWorldOps].sort(
+  const allHintRows = [...editHintRows, ...opHintRows].sort(
     (a, b) => Number(b.created_at) - Number(a.created_at) || Number(b.seq) - Number(a.seq),
   );
-  for (const row of allRecentRows) {
+  for (const row of allHintRows) {
     const k = String(row.ring_key);
     const existing = worldHints.get(k);
     if (existing?.generator && existing.ends && existing.bands !== undefined) continue;

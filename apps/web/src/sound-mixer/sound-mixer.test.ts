@@ -2,6 +2,7 @@
 // acoustic environment badge classification, a11y mono sync, and Alt+Shift+4 hotkey guards).
 import type { RingSpec } from '@arcward/core';
 import { cylinderPresets, ringSpecFromName } from '@arcward/ringspec';
+import { listWorldGenerators } from '@arcward/worldgen';
 import { describe, expect, it } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
 import flag, { SOUND_MIXER_FLAG } from '../flags/sound-mixer.ts';
@@ -51,9 +52,11 @@ describe('sound-mixer (?flags=sound-mixer)', () => {
     expect(allFlags().some((f) => f.name === SOUND_MIXER_FLAG)).toBe(true);
   });
 
-  it("classifies Open Ringworld, O'Neill Enclosed FDN Hall, and Vacuum Silence accurately", () => {
+  it("classifies Open Ring, O'Neill Enclosed FDN Hall, and Vacuum Silence accurately", () => {
     const open = ringSpecFromName('amber-hollow', { ringClass: 'tuned' }).spec;
-    expect(classifyAcousticEnvironment(open).kind).toBe('open-ring');
+    const openEnv = classifyAcousticEnvironment(open);
+    expect(openEnv.kind).toBe('open-ring');
+    expect(openEnv.label).toBe('Open Ring');
 
     const oneill = ringSpecFromName('island-three', cylinderPresets.islandThree).spec;
     expect(classifyAcousticEnvironment(oneill).kind).toBe('oneill-hall');
@@ -732,14 +735,15 @@ describe('sound-mixer (?flags=sound-mixer)', () => {
     expect(viewListeners.size).toBe(0);
   });
 
-  it('inspects procedural audio layers across all 18 built-in generators, handles Wrecked Hulk & Option B window muting, and copies mix snapshots', async () => {
+  it('inspects procedural audio layers across all 20 built-in generators, handles Wrecked Hulk & Option B window muting, and copies mix snapshots', async () => {
     const baseOpen = ringSpecFromName('amber-hollow', { ringClass: 'tuned' }).spec;
-    const all18: ReadonlyArray<readonly [string, string]> = [
+    const all20: ReadonlyArray<readonly [string, string]> = [
       ['ring-v1', 'biome-bed'],
       ['oneill-habitat-v1', 'cylinder-resonance'],
       ['oneill-banded-v1', 'cylinder-resonance'],
       ['volcanic-caldera-v1', 'volcanic-geothermal'],
       ['glacial-icecap-v1', 'alpine-glacier'],
+      ['glacial-lagoons-v1', 'alpine-glacier'],
       ['alpine-fjord-v1', 'alpine-glacier'],
       ['braided-delta-v1', 'water-acoustics'],
       ['coral-atoll-v1', 'water-acoustics'],
@@ -750,16 +754,30 @@ describe('sound-mixer (?flags=sound-mixer)', () => {
       ['salt-flats-v1', 'biome-bed'],
       ['desert-dunes-v1', 'biome-bed'],
       ['mesa-buttes-v1', 'biome-bed'],
+      ['badlands-hoodoos-v1', 'biome-bed'],
       ['basalt-columns-v1', 'water-acoustics'],
       ['terraced-garden-v1', 'water-acoustics'],
       ['fist-of-god-v1', 'alpine-glacier'],
     ];
-    for (const [gen, expectedLayer] of all18) {
+    const liveIds = listWorldGenerators().map((g) => g.id);
+    expect(liveIds.length).toBeGreaterThanOrEqual(20);
+    // Every curated soundscape generator exists in @arcward/worldgen, and future generators fall back cleanly (#3183).
+    for (const [gen, expectedLayer] of all20) {
+      expect(liveIds).toContain(gen);
       const sc = resolveSoundMixerGeneratorSoundscape({ ...baseOpen, generator: gen });
       expect(sc.generatorId).toBe(gen);
       expect(sc.layers).toContain(expectedLayer);
       expect(sc.mutedReason).toBeNull();
     }
+    for (const id of liveIds) {
+      expect(
+        resolveSoundMixerGeneratorSoundscape({ ...baseOpen, generator: id }).profileLabel.length,
+      ).toBeGreaterThan(0);
+    }
+    expect(
+      resolveSoundMixerGeneratorSoundscape({ ...baseOpen, generator: 'ring-v1' }).profileLabel,
+    ).toBe('Open Ring Temperate');
+    expect(shouldCloseSoundMixerOnEscape({ key: 'Escape' })).toBe(true);
 
     // Wrecked Hulk silences all layers cleanly.
     const wreckedSpec = {

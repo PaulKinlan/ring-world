@@ -1278,6 +1278,66 @@ export class TerrainPass implements RenderPass {
   }
 
   /**
+   * Samples resident CPU terrain elevation (metres) at `(ts0, sOffsetM, uM)` using bilinear
+   * interpolation matching `terrain.wgsl`, preferring the finest resident LOD level.
+   * Returns `null` when uninitialized/destroyed, out of bounds across `±widthM/2`, or when no
+   * resident tile (or ancestor) covers the point. Allocates zero heap objects (`#3153`).
+   */
+  sampleResidentHeight(ts0: number, sOffsetM: number, uM: number): number | null {
+    const cache = this.#cache;
+    const ring = this.#ring;
+    if (
+      !cache ||
+      !ring ||
+      !Number.isFinite(ts0) ||
+      !Number.isFinite(sOffsetM) ||
+      !Number.isFinite(uM)
+    ) {
+      return null;
+    }
+    const C = ring.circumferenceM;
+    const W = ring.widthM;
+    if (!Number.isFinite(C) || C <= 0 || !Number.isFinite(W) || W <= 0) {
+      return null;
+    }
+    if (uM < -0.5 * W || uM > 0.5 * W) {
+      return null;
+    }
+    const tilesL0 = C / TILE_BASE_M;
+    if (!Number.isInteger(tilesL0) || tilesL0 <= 0) {
+      return null;
+    }
+    const carry = Math.floor(sOffsetM / TILE_BASE_M);
+    const sInTile0 = sOffsetM - carry * TILE_BASE_M;
+    const wrappedTs0 = floorMod(ts0 + carry, tilesL0);
+    const ringKey = this.#ringKey;
+    const pool = cache.pool;
+    const probe = this.#probeKey;
+    const rootLevel = this.#rootLevel;
+
+    for (let level = 0; level <= rootLevel; level++) {
+      const edge = tileEdgeM(level);
+      const scale = 1 << level;
+      const ts = Math.floor(wrappedTs0 / scale);
+      const tu = Math.floor(uM / edge);
+      probe.level = level;
+      probe.ts = wrapTs(ts, level, C);
+      probe.tu = tu;
+      const slot = pool.get(probe, ringKey);
+      if (!slot) continue;
+
+      const subS = wrappedTs0 - ts * scale;
+      const normS = (subS * TILE_BASE_M + sInTile0) / edge;
+      const normU = (uM - tu * edge) / edge;
+      const h = cache.sampleLayerHeight(slot.layer, normS, normU);
+      if (h !== null) {
+        return h;
+      }
+    }
+    return null;
+  }
+
+  /**
    * Updates the horizontal radius (m) inside which submerged carved seabeds stay unclamped for
    * `WaterPass` (#323, #413). Toggling between `0` and `> 0` clears cached GPU tiles so uploaded
    * layers re-bake with matching height/slope preservation.
@@ -1318,6 +1378,7 @@ export class TerrainPass implements RenderPass {
     try {
       this.#device = device;
       this.#ring = ring;
+      this.#rootLevel = maxTerrainLevelForCircumference(ring.circumferenceM);
       this.#ringKey = this.#explicitRingKey ?? computeRingKey(ring);
       this.#startTimeMs = performance.now();
 

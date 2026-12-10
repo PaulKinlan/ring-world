@@ -6,13 +6,16 @@ import {
   type ViewState,
 } from '@arcward/core';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { AmbientResources } from '../ambient/resources.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { ShadowResources } from '../shadows/resources.ts';
 import decalBodyWgsl from './decal.wgsl?raw';
 import {
+  buildWorldMarkingsShaderWgsl,
   createWorldMarkingsPass,
   flag,
   packVisibleMarkingsInto,
+  WORLD_MARKINGS_SHADER_F16_WGSL,
   WORLD_MARKINGS_SHADER_WGSL,
 } from './pass.ts';
 
@@ -64,6 +67,7 @@ function makeFakeDevice(
     deferAsyncPipeline?: boolean;
     failSpecPipeline?: boolean;
     syncOnly?: boolean;
+    hasF16?: boolean;
   } = {},
 ) {
   let buffersCreated = 0;
@@ -72,6 +76,9 @@ function makeFakeDevice(
   const boundGroups: number[] = [];
   const layoutEntries: GPUBindGroupLayoutDescriptor['entries'][] = [];
   const pipelineCalls: { label?: string; async: boolean }[] = [];
+  const shaderSources: string[] = [];
+  const viewports: Array<[number, number, number, number]> = [];
+  const scissors: Array<[number, number, number, number]> = [];
   const setPipelines: unknown[] = [];
   const pendingResolvers: Array<{ resolve: (p: unknown) => void; reject: (e: unknown) => void }> =
     [];
@@ -81,13 +88,17 @@ function makeFakeDevice(
   let bindGroupCalls = 0;
 
   const device = {
+    features: new Set<string>(opts.hasF16 ? ['shader-f16'] : []),
     queue: {
       writeBuffer: () => {
         writeBufferCalls++;
       },
       writeTexture: () => {},
     },
-    createShaderModule: () => ({}),
+    createShaderModule: (desc: GPUShaderModuleDescriptor) => {
+      shaderSources.push(desc.code);
+      return {};
+    },
     createBindGroupLayout: (desc: GPUBindGroupLayoutDescriptor) => {
       if (desc.label === 'world-markings') {
         layoutEntries.push(desc.entries);
@@ -153,6 +164,12 @@ function makeFakeDevice(
     beginRenderPass: () => {
       beginPassCalls++;
       return {
+        setViewport: (x: number, y: number, w: number, h: number) => {
+          viewports.push([x, y, w, h]);
+        },
+        setScissorRect: (x: number, y: number, w: number, h: number) => {
+          scissors.push([x, y, w, h]);
+        },
         setPipeline: (p: unknown) => {
           setPipelines.push(p);
         },
@@ -174,6 +191,9 @@ function makeFakeDevice(
     boundGroups,
     layoutEntries,
     pipelineCalls,
+    shaderSources,
+    viewports,
+    scissors,
     setPipelines,
     pendingResolvers,
     stats: () => ({ writeBufferCalls, beginPassCalls, drawCalls, bindGroupCalls }),
@@ -203,6 +223,15 @@ describe('WorldMarkingsPass CPU & lifecycle invariants (#172)', () => {
     // Must never pass array<...> by value in decal.wgsl (Metal 3 compiler guard).
     expect(decalBodyWgsl).not.toMatch(/fn\s+\w+\([^)]*array</);
     expect(decalBodyWgsl).not.toContain('lightSampleAtVec4(');
+    // Hardware Early-Z guard (#736): alpha-0 early returns replace `discard;` under src-alpha blend.
+    expect(decalBodyWgsl).not.toMatch(/\bdiscard\s*;/);
+    // Conditional shader-f16 + pure-f32 fallback builder (#736).
+    expect(WORLD_MARKINGS_SHADER_WGSL).not.toContain('enable f16;');
+    expect(WORLD_MARKINGS_SHADER_WGSL).toContain('alias wmf16 = f32;');
+    expect(WORLD_MARKINGS_SHADER_F16_WGSL).toContain('enable f16;');
+    expect(WORLD_MARKINGS_SHADER_F16_WGSL).toContain('alias wmf16 = f16;');
+    expect(buildWorldMarkingsShaderWgsl(false)).toBe(WORLD_MARKINGS_SHADER_WGSL);
+    expect(buildWorldMarkingsShaderWgsl(true)).toBe(WORLD_MARKINGS_SHADER_F16_WGSL);
   });
 
   it('culls to MAX_VISIBLE_DECALS nearest camera across the s = 0 seam and rejects non-finite items', () => {
@@ -622,17 +651,20 @@ describe('WorldMarkingsPass CPU & lifecycle invariants (#172)', () => {
     pass.destroy();
   });
 
-  it('exposes WM_HAS_* overrides, enforces #5060 VERTEX|FRAGMENT visibility, and caches lazy specialized pipelines safely (#736, #5060)', async () => {
+  it('exposes WM_HAS_* overrides, shader-f16 selection, viewport/scissor clamping, #5060 VERTEX|FRAGMENT visibility, and caches lazy specialized pipelines safely (#736, #5060)', async () => {
     expect(decalBodyWgsl).toContain('override WM_HAS_NR: bool = true;');
     expect(decalBodyWgsl).toContain('override WM_HAS_EMISSIVE: bool = true;');
     expect(decalBodyWgsl).toContain('override WM_HAS_DIST_FADE: bool = true;');
+    expect(decalBodyWgsl).toContain('override WM_HAS_AMBIENT: bool = true;');
     expect(decalBodyWgsl).toContain('out.clipPos.z += zFence;');
 
     // 1. Deferred async specialization: draws with default fallback until compiled, deduplicates in-flight warms, and swaps cleanly.
-    const fake = makeFakeDevice({ deferAsyncPipeline: true });
+    const fake = makeFakeDevice({ deferAsyncPipeline: true, hasF16: true });
     const pass = createWorldMarkingsPass();
     const ring = fakeRing();
     await pass.init(fake.device, ring);
+    expect(pass.usingF16).toBe(true);
+    expect(fake.shaderSources[0]).toContain('enable f16;');
 
     // Bindings 2 (depthTex) and 3 (normalRoughTex) include VERTEX visibility for #5060 TBDR fence.
     const entries = [...(fake.layoutEntries[0] ?? [])];
@@ -694,23 +726,31 @@ describe('WorldMarkingsPass CPU & lifecycle invariants (#172)', () => {
     pass.encode(ctx);
     expect(fake.setPipelines[2]).toEqual({ label: 'world-markings.spec.0' });
 
-    // HiFi + spore-ink + horizon distance -> specKey = 1 | 2 | 4 = 7 (already compiled at init!).
+    // HiFi + spore-ink + horizon distance + active GTAO -> specKey = 1 | 2 | 4 | 8 = 15 (already compiled at init!).
+    const ambient = AmbientResources.for(fake.device);
+    ambient.setPacked({ id: 'ao' } as unknown as GPUTextureView, 1.0);
     pass.setMarkings([sporeFarItem]);
     pass.encode({
       ...ctx,
       targets: {
         views: { normalRoughness: {} as GPUTextureView },
         textures: {},
-        internalWidth: 1280,
-        internalHeight: 720,
+        internalWidth: 960,
+        internalHeight: 540,
         outputWidth: 1280,
         outputHeight: 720,
         requestDepthCopy: () => {},
       },
     } as HifiFrameContext);
-    expect(pass.lastSpecKey).toBe(7);
+    expect(pass.lastSpecKey).toBe(15);
     expect(fake.pipelineCalls).toHaveLength(2);
     expect(fake.setPipelines[3]).toEqual({ label: 'world-markings' });
+    // Verify 5-arg applySharedColorViewport uses internalWidth/Height when valid and falls back to ctx dims otherwise.
+    expect(fake.viewports[0]).toEqual([0, 0, 1280, 720]);
+    expect(fake.scissors[0]).toEqual([0, 0, 1280, 720]);
+    expect(fake.viewports[3]).toEqual([0, 0, 960, 540]);
+    expect(fake.scissors[3]).toEqual([0, 0, 960, 540]);
+    ambient.setPacked(null, 0);
 
     // 2. Stale async specialization resolving after destroy() is ignored cleanly.
     pass.setMarkings([ochreItem]);
@@ -728,15 +768,18 @@ describe('WorldMarkingsPass CPU & lifecycle invariants (#172)', () => {
     } as HifiFrameContext); // triggers specKey = 1
     expect(fake.pendingResolvers).toHaveLength(2);
     pass.destroy();
+    expect(pass.usingF16).toBe(false);
     fake.pendingResolvers[1]?.resolve(undefined);
     await Promise.resolve();
     pass.encode(ctx);
     expect(pass.lastDrawCalls).toBe(0);
 
-    // 3. Rejection latches failure without throwing or retrying every frame, and syncOnly compiles synchronously.
+    // 3. Rejection latches failure without throwing or retrying every frame, and syncOnly compiles pure-f32 synchronously.
     const failFake = makeFakeDevice({ failSpecPipeline: true });
     const failPass = createWorldMarkingsPass();
     await failPass.init(failFake.device, ring);
+    expect(failPass.usingF16).toBe(false);
+    expect(failFake.shaderSources[0]).not.toContain('enable f16;');
     failPass.setMarkings([ochreItem]);
     failPass.encode({ ...ctx, device: failFake.device, encoder: failFake.encoder });
     await Promise.resolve();

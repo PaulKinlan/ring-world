@@ -597,6 +597,7 @@ export function validateClientSharedEditOp(
 
 interface KeyLikeEvent {
   readonly code?: string;
+  readonly key?: string;
   readonly altKey?: boolean;
   readonly shiftKey?: boolean;
   readonly ctrlKey?: boolean;
@@ -720,7 +721,7 @@ export function shouldHandleSharedEditsEscape(
   ev: KeyLikeEvent,
   doc?: DocGuardLike | null,
 ): boolean {
-  if (ev?.code !== 'Escape') return false;
+  if (ev?.code !== 'Escape' && ev?.key !== 'Escape') return false;
   if (ev.defaultPrevented || ev.repeat || ev.isComposing || ev.keyCode === 229) return false;
   if (ev.altKey || ev.shiftKey || ev.ctrlKey || ev.metaKey) return false;
   if (isSharedEditsEditableTarget(ev, doc)) return false;

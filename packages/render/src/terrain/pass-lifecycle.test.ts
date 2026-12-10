@@ -993,4 +993,48 @@ describe('TerrainPass GPU lifecycle and init fencing (#710)', () => {
     ).toBe(true);
     pass.destroy();
   });
+
+  it('samples resident CPU tile heights with fine-first LOD lookup, seam wrap, and lifecycle invalidation (#3153)', async () => {
+    const { device } = makeMockDevice();
+    const ring = debugRing();
+    const pass = new TerrainPass({ ringKey: 'terrain-sample-test' });
+
+    // Uninitialized returns null.
+    expect(pass.sampleResidentHeight(0, 10, 10)).toBeNull();
+
+    await pass.init(device, ring);
+    pass.setRing(ring, 'terrain-sample-test');
+    expect(pass.sampleResidentHeight(0, 10, 10)).toBeNull();
+
+    const makeFlatTile = (level: number, ts: number, tu: number, h: number) => ({
+      key: { level, ts, tu },
+      ringKey: 'terrain-sample-test',
+      heights: new Float32Array(TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES).fill(h),
+      material: new Uint8Array(TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES).fill(2),
+      minH: h,
+      maxH: h,
+    });
+
+    // Coarse level 2 tile (256 m edge covering ts0 in 0..3, u in 0..256) at 110 m.
+    expect(pass.preloadTile(makeFlatTile(2, 0, 0, 110))).toBe(true);
+    expect(pass.sampleResidentHeight(1, 32, 128)).toBeCloseTo(110, 4);
+
+    // Finer level 0 tile overriding ts0 = 1, tu = 0 (u in 0..64) at 185.5 m takes priority.
+    expect(pass.preloadTile(makeFlatTile(0, 1, 0, 185.5))).toBe(true);
+    expect(pass.sampleResidentHeight(1, 32, 32)).toBeCloseTo(185.5, 4);
+    // Negative sOffsetM carries into ts0 - 1 (falls back to coarse level 2 tile at 110 m).
+    expect(pass.sampleResidentHeight(1, -16, 32)).toBeCloseTo(110, 4);
+    // Wrapping past ring circumference (ts0 = tilesAround + 1) hits exact same level 0 tile.
+    const tilesL0 = Math.round(ring.circumferenceM / 64);
+    expect(pass.sampleResidentHeight(tilesL0 + 1, 32, 32)).toBeCloseTo(185.5, 4);
+    // Outside +/-widthM/2 returns null cleanly.
+    expect(pass.sampleResidentHeight(1, 32, ring.widthM)).toBeNull();
+
+    // Ring switch invalidates cached CPU heights immediately.
+    pass.setRing({ ...ring, seed: 99n }, 'other-ring');
+    expect(pass.sampleResidentHeight(1, 32, 32)).toBeNull();
+
+    pass.destroy();
+    expect(pass.sampleResidentHeight(1, 32, 32)).toBeNull();
+  });
 });
