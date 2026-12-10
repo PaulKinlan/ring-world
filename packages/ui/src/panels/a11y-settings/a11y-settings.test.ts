@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { A11Y_SETTINGS_CSS } from './panel.ts';
 import {
   A11Y_SETTINGS_STORAGE_KEY,
   A11Y_UI_SCALE_MAX,
@@ -144,5 +145,23 @@ describe('ui/panels/a11y-settings pure helpers', () => {
     expect(attrs.has('data-aw-hold-toggle')).toBe(false);
     expect(attrs.has('data-aw-survey-assist')).toBe(false);
     expect(attrs.has('data-aw-one-handed')).toBe(false);
+  });
+
+  it('ships focus-visible, Clean View, #3053/#3088 HUD-yield & forced-colors hover/pressed specificity CSS', () => {
+    expect(A11Y_SETTINGS_CSS).not.toContain('!important');
+    expect(A11Y_SETTINGS_CSS).toContain('body.aw-clean .aw-panel.aw-p-a11y-settings');
+    expect(A11Y_SETTINGS_CSS).toContain('.aw-a11y-range:focus-visible');
+    expect(A11Y_SETTINGS_CSS).toContain(
+      ':where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden]))) dialog.aw-a11y-dialog',
+    );
+    const fcBlock = A11Y_SETTINGS_CSS.slice(
+      A11Y_SETTINGS_CSS.indexOf('@media (forced-colors: active)'),
+    );
+    expect(fcBlock).toContain('.aw-ui button.aw-a11y-open:hover:not(:disabled)');
+    expect(fcBlock).toContain(
+      '.aw-ui button.aw-a11y-preset[aria-pressed="true"]:hover:not(:disabled)',
+    );
+    expect(fcBlock).toContain('button.aw-a11y-open:focus-visible');
+    expect(fcBlock).toContain('outline: 2px solid Highlight;');
   });
 });

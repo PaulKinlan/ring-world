@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { WORLD_MARKINGS_CSS } from './panel.ts';
 import {
   clampUiMarkingRadiusM,
   formatUiMarkingSummary,
@@ -116,5 +117,23 @@ describe('ui/panels/world-markings helpers', () => {
     expect(clean?.canEraseNearest).toBeUndefined();
     expect(clean?.nearestLabel).toBeUndefined();
     expect(clean?.statusMessage).toEqual({ kind: 'info', text: 'Placed', nonce: undefined });
+  });
+
+  it('ships Clean View, #3053/#3088 HUD-yield & complete forced-colors hover/pressed/disabled CSS', () => {
+    expect(WORLD_MARKINGS_CSS).not.toContain('!important');
+    expect(WORLD_MARKINGS_CSS).toContain('body.aw-clean .aw-panel.aw-p-world-markings');
+    expect(WORLD_MARKINGS_CSS).toContain(
+      ':where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden]))) dialog.aw-markings-dialog',
+    );
+    const fcBlock = WORLD_MARKINGS_CSS.slice(
+      WORLD_MARKINGS_CSS.indexOf('@media (forced-colors: active)'),
+    );
+    expect(fcBlock).toContain('.aw-ui button.aw-markings-stamp-btn:hover:not(:disabled)');
+    expect(fcBlock).toContain(
+      '.aw-ui button.aw-markings-pigment-btn[aria-pressed="true"]:hover:not(:disabled)',
+    );
+    expect(fcBlock).toContain('.aw-ui button.aw-markings-btn-secondary:disabled');
+    expect(fcBlock).toContain('color: GrayText;');
+    expect(fcBlock).toContain('outline: 2px solid Highlight;');
   });
 });

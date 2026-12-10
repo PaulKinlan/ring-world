@@ -28,13 +28,20 @@ const STYLE_ID = 'aw-field-journal-style';
 const GLYPH_DECODE_TARGET = 3;
 const MAX_SELECTED_TAGS = 4;
 
-const CSS = `
+export const FIELD_JOURNAL_CSS = `
 .aw-p-field-journal {
   padding: 0;
   background: transparent;
   border: 0;
   box-shadow: none;
   backdrop-filter: none;
+}
+.aw-p-field-journal[hidden],
+html.aw-clean .aw-p-field-journal,
+body.aw-clean .aw-p-field-journal,
+body:has(.aw-ui.aw-clean) .aw-p-field-journal,
+.aw-ui.aw-clean .aw-p-field-journal {
+  display: none;
 }
 .aw-ui button.aw-journal-open-btn {
   display: inline-flex;
@@ -83,6 +90,25 @@ dialog.aw-journal-dialog {
   font: 400 13px/1.4 var(--aw-font, system-ui, sans-serif);
   pointer-events: auto;
   overflow: auto;
+}
+/* #3053 / #3088 HUD-yield clearance so open dialog respects active top pills & bottom captions/toast. */
+:where(body:has(.aw-oneill-pill:not([hidden])), body:has(.aw-first-light:not([hidden]))) dialog.aw-journal-dialog {
+  max-height: calc(100dvh - 140px);
+}
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden]))) dialog.aw-journal-dialog {
+  max-height: calc(100dvh - 184px);
+}
+:where(body:has(.aw-toast.aw-show), body:has(.aw-p-audio-captions:not([hidden]):not(:empty))) dialog.aw-journal-dialog {
+  max-height: calc(100dvh - 180px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) dialog.aw-journal-dialog {
+  max-height: calc(100dvh - 240px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden]))) dialog.aw-journal-dialog {
+  max-height: calc(100dvh - 280px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) dialog.aw-journal-dialog {
+  max-height: calc(100dvh - 328px);
 }
 dialog.aw-journal-dialog::backdrop {
   background: rgba(2, 6, 23, 0.62);
@@ -178,14 +204,14 @@ dialog.aw-journal-dialog::backdrop {
   padding: 6px 12px;
   border-radius: 6px;
   border: 1px solid #7dd3fc;
-  background: #0369a1;
+  background: #075985;
   color: #ffffff;
   font: 700 12px/1.2 var(--aw-font, system-ui, sans-serif);
   cursor: pointer;
 }
 .aw-ui button.aw-journal-primary:hover,
 .aw-ui button.aw-journal-primary:focus-visible {
-  background: #0284c7;
+  background: #0369a1;
   outline: 2px solid #bae6fd;
   outline-offset: 2px;
 }
@@ -299,31 +325,49 @@ dialog.aw-journal-dialog::backdrop {
   .aw-ui button.aw-journal-open-btn,
   .aw-ui button.aw-journal-btn,
   .aw-ui button.aw-journal-chip {
-    transition: none !important;
-    animation: none !important;
+    transition: none;
+    animation: none;
   }
 }
 @media (forced-colors: active) {
   dialog.aw-journal-dialog,
+  .aw-journal-stat,
+  .aw-journal-section,
+  .aw-journal-glyph-cell,
   .aw-journal-card,
-  .aw-journal-glyph-bar {
+  .aw-journal-glyph-bar,
+  .aw-journal-status,
+  .aw-journal-status[data-kind="error"] {
+    forced-color-adjust: auto;
     background: Canvas;
     color: CanvasText;
-    border: 1px solid ButtonText;
+    border: 1px solid CanvasText;
   }
   .aw-journal-glyph-fill {
     background: Highlight;
     forced-color-adjust: none;
   }
   .aw-ui button.aw-journal-open-btn,
+  .aw-ui button.aw-journal-open-btn:hover,
+  .aw-ui button.aw-journal-open-btn:focus-visible,
   .aw-ui button.aw-journal-btn,
+  .aw-ui button.aw-journal-btn:hover,
+  .aw-ui button.aw-journal-btn:focus-visible,
   .aw-ui button.aw-journal-chip,
-  .aw-ui button.aw-journal-primary {
+  .aw-ui button.aw-journal-chip:hover,
+  .aw-ui button.aw-journal-chip:focus-visible,
+  .aw-ui button.aw-journal-primary,
+  .aw-ui button.aw-journal-primary:hover,
+  .aw-ui button.aw-journal-primary:focus-visible {
+    forced-color-adjust: auto;
     background: ButtonFace;
     color: ButtonText;
     border: 1px solid ButtonText;
   }
-  .aw-ui button.aw-journal-chip[aria-pressed="true"] {
+  .aw-ui button.aw-journal-chip[aria-pressed="true"],
+  .aw-ui button.aw-journal-chip[aria-pressed="true"]:hover,
+  .aw-ui button.aw-journal-chip[aria-pressed="true"]:focus-visible {
+    forced-color-adjust: auto;
     background: Highlight;
     color: HighlightText;
     border-color: Highlight;
@@ -337,6 +381,7 @@ dialog.aw-journal-dialog::backdrop {
   }
 }
 `;
+const CSS = FIELD_JOURNAL_CSS;
 
 function ensureStyles(doc: Document): void {
   if (!doc || typeof doc.getElementById !== 'function' || doc.getElementById(STYLE_ID)) return;
