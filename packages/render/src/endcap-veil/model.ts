@@ -3,7 +3,7 @@
 import { absS, floorMod, type RingSpec, type ViewState } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
 import { NEAR_M } from '../frame/camera.ts';
-import { clampSkyBasinHeightM, makeSkyCameraSetup } from '../sky/geometry.ts';
+import { clampSkyBasinHeightM } from '../sky/geometry.ts';
 import { isCappedCylinder, windowBandPairCount } from '../sky/oneill.ts';
 import {
   ENDCAP_VEIL_MAX_HDR,
@@ -17,19 +17,51 @@ import {
 
 export interface EndcapVeilScratch {
   readonly light: ReturnType<typeof createLightSample>;
-}
-
-export function createEndcapVeilScratch(): EndcapVeilScratch {
-  return { light: createLightSample() };
+  readonly result: EndcapVeilPackResult;
 }
 
 export interface EndcapVeilPackResult {
-  readonly active: boolean;
-  readonly reason: EndcapVeilSkipReason;
-  readonly mode: EndcapVeilMode | null;
-  readonly bandPairs: number;
-  readonly daylight: number;
-  readonly strength: number;
+  active: boolean;
+  reason: EndcapVeilSkipReason;
+  mode: EndcapVeilMode | null;
+  bandPairs: number;
+  daylight: number;
+  strength: number;
+}
+
+export function createEndcapVeilScratch(): EndcapVeilScratch {
+  return {
+    light: createLightSample(),
+    result: {
+      active: false,
+      reason: 'uninitialized',
+      mode: null,
+      bandPairs: 0,
+      daylight: 0,
+      strength: 0,
+    },
+  };
+}
+
+function writeEndcapVeilOut(
+  target: EndcapVeilPackResult | undefined,
+  active: boolean,
+  reason: EndcapVeilSkipReason,
+  mode: EndcapVeilMode | null,
+  bandPairs: number,
+  daylight: number,
+  strength: number,
+): EndcapVeilPackResult {
+  if (!target) {
+    return { active, reason, mode, bandPairs, daylight, strength };
+  }
+  target.active = active;
+  target.reason = reason;
+  target.mode = mode;
+  target.bandPairs = bandPairs;
+  target.daylight = daylight;
+  target.strength = strength;
+  return target;
 }
 
 function finiteOr(v: number | undefined, fallback: number): number {
@@ -122,47 +154,20 @@ export function packEndcapVeilInto(
   override: EndcapVeilDebugOverride | null,
   scratch: EndcapVeilScratch,
   out: Float32Array,
+  resultOut?: EndcapVeilPackResult,
 ): EndcapVeilPackResult {
   if (!ring || typeof ring !== 'object') {
-    return {
-      active: false,
-      reason: 'uninitialized',
-      mode: null,
-      bandPairs: 0,
-      daylight: 0,
-      strength: 0,
-    };
+    return writeEndcapVeilOut(resultOut, false, 'uninitialized', null, 0, 0, 0);
   }
   if (!isCappedCylinder(ring)) {
-    return {
-      active: false,
-      reason: 'open-ring',
-      mode: null,
-      bandPairs: 0,
-      daylight: 0,
-      strength: 0,
-    };
+    return writeEndcapVeilOut(resultOut, false, 'open-ring', null, 0, 0, 0);
   }
   if (isWreckedRing(ring)) {
-    return {
-      active: false,
-      reason: 'wrecked',
-      mode: null,
-      bandPairs: 0,
-      daylight: 0,
-      strength: 0,
-    };
+    return writeEndcapVeilOut(resultOut, false, 'wrecked', null, 0, 0, 0);
   }
   const density = finiteOr(ring.atmosphere?.density, 1);
   if (density <= ENDCAP_VEIL_VACUUM_DENSITY) {
-    return {
-      active: false,
-      reason: 'vacuum',
-      mode: null,
-      bandPairs: 0,
-      daylight: 0,
-      strength: 0,
-    };
+    return writeEndcapVeilOut(resultOut, false, 'vacuum', null, 0, 0, 0);
   }
   if (
     !(widthPx > 0) ||
@@ -170,14 +175,7 @@ export function packEndcapVeilInto(
     !Number.isFinite(widthPx) ||
     !Number.isFinite(heightPx)
   ) {
-    return {
-      active: false,
-      reason: 'zero-viewport',
-      mode: null,
-      bandPairs: 0,
-      daylight: 0,
-      strength: 0,
-    };
+    return writeEndcapVeilOut(resultOut, false, 'zero-viewport', null, 0, 0, 0);
   }
   if (
     !Number.isFinite(view.s) ||
@@ -190,14 +188,7 @@ export function packEndcapVeilInto(
     !(ring.widthM > 0) ||
     !(ring.circumferenceM > 0)
   ) {
-    return {
-      active: false,
-      reason: 'invalid-view',
-      mode: null,
-      bandPairs: 0,
-      daylight: 0,
-      strength: 0,
-    };
+    return writeEndcapVeilOut(resultOut, false, 'invalid-view', null, 0, 0, 0);
   }
 
   const bandPairs = windowBandPairCount(ring);
@@ -215,14 +206,7 @@ export function packEndcapVeilInto(
       : computedDaylight;
 
   if (daylight <= ENDCAP_VEIL_MIN_DAYLIGHT) {
-    return {
-      active: false,
-      reason: 'night',
-      mode,
-      bandPairs,
-      daylight,
-      strength: 0,
-    };
+    return writeEndcapVeilOut(resultOut, false, 'night', mode, bandPairs, daylight, 0);
   }
 
   const strengthScale =
@@ -234,18 +218,19 @@ export function packEndcapVeilInto(
   const strength = clamp01(daylightGain * (0.45 + 0.55 * airFactor) * strengthScale);
 
   if (strength <= 1e-4) {
-    return {
-      active: false,
-      reason: 'disabled',
-      mode,
-      bandPairs,
-      daylight,
-      strength: 0,
-    };
+    return writeEndcapVeilOut(resultOut, false, 'disabled', mode, bandPairs, daylight, 0);
   }
 
   const safeH = clampSkyBasinHeightM(ring, view.u, view.h);
-  const setup = makeSkyCameraSetup(ring, view.ts0, view.s, view.u, safeH, timeS);
+  const R = ring.radiusM;
+  const halfW = 0.5 * ring.widthM;
+  const safeU = finiteOr(view.u, 0);
+  const eh = finiteOr(safeH, 0) / R;
+  const rc = 1 - eh;
+  const cCyl = eh * (2 - eh);
+  const halfWOverR = halfW / R;
+  const u0Norm = safeU / halfW;
+  const u0OverR = safeU / R;
 
   // Left-handed Arcward camera basis matching packages/render/src/frame/camera.ts verbatim:
   const cy = Math.cos(view.yaw);
@@ -266,17 +251,8 @@ export function packEndcapVeilInto(
   const tanHalfY = Math.tan(safeFov * 0.5);
   const tanHalfX = tanHalfY * (widthPx / heightPx);
 
-  if (
-    !isAnyEndcapInFrustum(fx, fy, fz, tanHalfX, tanHalfY, setup.rc, setup.u0OverR, setup.halfWOverR)
-  ) {
-    return {
-      active: false,
-      reason: 'away-from-endcap',
-      mode,
-      bandPairs,
-      daylight,
-      strength: 0,
-    };
+  if (!isAnyEndcapInFrustum(fx, fy, fz, tanHalfX, tanHalfY, rc, u0OverR, halfWOverR)) {
+    return writeEndcapVeilOut(resultOut, false, 'away-from-endcap', mode, bandPairs, daylight, 0);
   }
 
   const sunX = finiteOr(scratch.light.sunDirLocal[0], 0);
@@ -317,10 +293,10 @@ export function packEndcapVeilInto(
     out[10] = uz;
     out[11] = NEAR_M / ring.radiusM;
     // cyl0: rc, cCyl, u0Norm, halfWOverR
-    out[12] = setup.rc;
-    out[13] = setup.cCyl;
-    out[14] = setup.u0Norm;
-    out[15] = setup.halfWOverR;
+    out[12] = rc;
+    out[13] = cCyl;
+    out[14] = u0Norm;
+    out[15] = halfWOverR;
     // cyl1: radiusM, atmoDensity, daylight, goldenFactor
     out[16] = ring.radiusM;
     out[17] = Math.min(2.0, Math.max(0.05, density));
@@ -343,12 +319,5 @@ export function packEndcapVeilInto(
     out[31] = 0;
   }
 
-  return {
-    active: true,
-    reason: 'active',
-    mode,
-    bandPairs,
-    daylight,
-    strength,
-  };
+  return writeEndcapVeilOut(resultOut, true, 'active', mode, bandPairs, daylight, strength);
 }

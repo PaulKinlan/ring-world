@@ -3,6 +3,7 @@ import { page } from 'vitest/browser';
 import type { App } from '../app.ts';
 import {
   attachMcpConnect,
+  MCP_CONNECT_CSS,
   MCP_CONNECT_DIALOG_CLASS,
   MCP_CONNECT_STYLE_ID,
   MCP_CONNECT_TRIGGER_CLASS,
@@ -296,6 +297,58 @@ describe('mcp-connect Chromium', () => {
     expect(dialog?.open).toBe(true);
     dialog?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     expect(dialog?.open).toBe(false);
+
+    // Padding click inside <dialog> rect stays open; native 'close' event syncs aria-expanded & state;
+    // Escape respects IME 229, stacked modals, and Clean View focus guard.
+    expect(MCP_CONNECT_CSS).toContain('ButtonFace');
+    expect(MCP_CONNECT_CSS).toContain('ButtonText');
+    expect(MCP_CONNECT_CSS).toContain('outline: 2px solid Highlight');
+
+    trigger?.focus();
+    trigger?.click();
+    expect(dialog?.open).toBe(true);
+    expect(trigger?.getAttribute('aria-expanded')).toBe('true');
+
+    if (dialog) {
+      const rect = dialog.getBoundingClientRect();
+      dialog.dispatchEvent(
+        new MouseEvent('click', {
+          bubbles: true,
+          clientX: rect.left + 2,
+          clientY: rect.top + 2,
+        }),
+      );
+      expect(dialog.open).toBe(true);
+
+      window.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', keyCode: 229, bubbles: true }),
+      );
+      expect(dialog.open).toBe(true);
+
+      const stacked = document.createElement('dialog');
+      stacked.setAttribute('open', '');
+      document.body.appendChild(stacked);
+      extras.push(stacked);
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      expect(dialog.open).toBe(true);
+      stacked.remove();
+
+      dialog.close();
+      await new Promise((r) => setTimeout(r, 20));
+      expect(dialog.open).toBe(false);
+      expect(activeHandle.isOpen()).toBe(false);
+      expect(trigger?.getAttribute('aria-expanded')).toBe('false');
+    }
+
+    // Clean View skips restoring focus back to hidden trigger pill on close.
+    trigger?.focus();
+    trigger?.click();
+    expect(dialog?.open).toBe(true);
+    (document.activeElement as HTMLElement | null)?.blur?.();
+    document.documentElement.classList.add('aw-clean');
+    activeHandle.close();
+    expect(document.activeElement).not.toBe(trigger);
+    document.documentElement.classList.remove('aw-clean');
 
     // Clean View hides trigger pill cleanly.
     document.documentElement.classList.add('aw-clean');
