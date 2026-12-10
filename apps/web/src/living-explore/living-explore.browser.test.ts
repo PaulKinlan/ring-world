@@ -2,6 +2,7 @@
 import { parseFlags } from '@arcward/core';
 import { ringSpecFromName } from '@arcward/ringspec';
 import { afterEach, describe, expect, it } from 'vitest';
+import { page } from 'vitest/browser';
 import type { App } from '../app.ts';
 import { allFlags } from '../skeleton/flags.ts';
 import { attachLivingExploreDrawer, type LivingExploreController } from './boot.ts';
@@ -74,10 +75,12 @@ describe('living-explore v7 browser UI', () => {
     activeCtrl?.stop();
     activeCtrl = null;
     document.documentElement.classList.remove('aw-clean');
+    document.body.classList.remove('aw-clean');
     for (const el of document.querySelectorAll('.aw-ui, .aw-mcpc-trigger, dialog')) el.remove();
   });
 
-  it('renders 4 Preset Packs, 6 Spectacle Themes, 67 zero-HUD spectacles, Copy Link, HUD yield, WCAG 2.2 AA contrast & Escape guard', async () => {
+  it('renders 4 Preset Packs, 7 Spectacle Themes, 73 zero-HUD spectacles, Copy Link, HUD yield, WCAG 2.2 AA contrast & Escape guard', async () => {
+    await page.viewport(1440, 900);
     const app = makeFakeApp();
     const navigated: string[] = [];
     const copied: string[] = [];
@@ -226,12 +229,18 @@ describe('living-explore v7 browser UI', () => {
       'brash-ice',
       'reef-jellyfish',
       'lagoon-turtles',
+      'builders-gate',
+      'rim-launch-plumes',
+      'orbital-relays',
+      'migration-flocks',
+      'rim-wall-plumes',
+      'cloud-glories',
     ]) {
       const sw = document.querySelector<HTMLButtonElement>(`button[data-flag="${spectacleFlag}"]`);
       expect(sw?.getAttribute('aria-checked')).toBe('true');
     }
 
-    // Verify v7 Spectacle Quick-Themes + 1-click Copy Link button.
+    // Verify v8 Spectacle Quick-Themes (7 themes incl. Orbital & Rim Megastructures) + 1-click Copy Link button.
     const themeBtns = Array.from(
       document.querySelectorAll<HTMLButtonElement>(
         '[data-section="spectacle-themes"] button[data-spectacle-theme]',
@@ -244,6 +253,7 @@ describe('living-explore v7 browser UI', () => {
       'ocean-coastal-life',
       'alpine-glacial-volcanic',
       'coral-lagoon-woodland',
+      'orbital-rim-megastructures',
     ]);
     document
       .querySelector<HTMLButtonElement>('button[data-spectacle-theme="aurora-night-sky"]')
@@ -405,7 +415,7 @@ describe('living-explore v7 browser UI', () => {
     expect(drawer?.hidden).toBe(true);
     expect(document.activeElement).toBe(trigger);
 
-    // Clean View (`body:has(.aw-ui.aw-clean)`) hides widget cleanly without !important.
+    // Clean View (`body:has(.aw-ui.aw-clean)` and `body.aw-clean`) hides widget cleanly without !important.
     const hud = document.createElement('div');
     hud.className = 'aw-ui aw-clean';
     document.body.appendChild(hud);
@@ -413,6 +423,12 @@ describe('living-explore v7 browser UI', () => {
       expect(getComputedStyle(root).display).toBe('none');
     }
     hud.remove();
+
+    document.body.classList.add('aw-clean');
+    if (root) {
+      expect(getComputedStyle(root).display).toBe('none');
+    }
+    document.body.classList.remove('aw-clean');
 
     // Idempotent stop() removes DOM & style tag cleanly.
     activeCtrl.stop();

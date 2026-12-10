@@ -1,0 +1,166 @@
+// Pure 26-generator biome parity & defaulted O'Neill Option B 3L+3W classifier
+// for `?flags=living-explore` (Living Explore v8, zero DOM dependencies).
+import type { RingSpec } from '@arcward/core';
+import type { SpectacleThemeId } from './compose.ts';
+
+export interface LivingExploreGeneratorProfile {
+  readonly generatorId: string;
+  readonly biomeLabel: string;
+  readonly recommendedTheme: SpectacleThemeId;
+}
+
+export interface LivingExploreHabitatSummary {
+  readonly generatorId: string;
+  readonly biomeLabel: string;
+  readonly isOptionB: boolean;
+  readonly optionBPairs: number;
+  readonly recommendedTheme: SpectacleThemeId;
+  readonly summaryLabel: string;
+}
+
+export const LIVING_EXPLORE_GENERATOR_PROFILES: Readonly<
+  Record<string, Omit<LivingExploreGeneratorProfile, 'generatorId'>>
+> = {
+  'ring-v1': { biomeLabel: 'Temperate Ringworld', recommendedTheme: 'all-living' },
+  'oneill-habitat-v1': {
+    biomeLabel: "O'Neill Cylinder",
+    recommendedTheme: 'oneill-solar-optics',
+  },
+  'oneill-banded-v1': {
+    biomeLabel: "O'Neill Banded 3L+3W",
+    recommendedTheme: 'oneill-solar-optics',
+  },
+  'archipelago-v1': { biomeLabel: 'Island Archipelago', recommendedTheme: 'ocean-coastal-life' },
+  'canyon-rift-v1': { biomeLabel: 'Rift Canyonlands', recommendedTheme: 'alpine-glacial-volcanic' },
+  'alpine-fjord-v1': { biomeLabel: 'Alpine Fjords', recommendedTheme: 'alpine-glacial-volcanic' },
+  'terraced-garden-v1': {
+    biomeLabel: 'Terraced Gardens',
+    recommendedTheme: 'coral-lagoon-woodland',
+  },
+  'volcanic-caldera-v1': {
+    biomeLabel: 'Volcanic Calderas',
+    recommendedTheme: 'alpine-glacial-volcanic',
+  },
+  'coral-atoll-v1': { biomeLabel: 'Coral Atolls', recommendedTheme: 'coral-lagoon-woodland' },
+  'desert-dunes-v1': { biomeLabel: 'Erg Dune Seas', recommendedTheme: 'alpine-glacial-volcanic' },
+  'glacial-icecap-v1': {
+    biomeLabel: 'Glacial Icecap',
+    recommendedTheme: 'alpine-glacial-volcanic',
+  },
+  'karst-towers-v1': { biomeLabel: 'Karst Towers', recommendedTheme: 'coral-lagoon-woodland' },
+  'braided-delta-v1': { biomeLabel: 'Braided Deltas', recommendedTheme: 'coral-lagoon-woodland' },
+  'fist-of-god-v1': {
+    biomeLabel: 'Fist-of-God Massif',
+    recommendedTheme: 'orbital-rim-megastructures',
+  },
+  'mesa-buttes-v1': { biomeLabel: 'Mesa & Buttes', recommendedTheme: 'alpine-glacial-volcanic' },
+  'basalt-columns-v1': { biomeLabel: 'Basalt Columns', recommendedTheme: 'ocean-coastal-life' },
+  'salt-flats-v1': { biomeLabel: 'Salar Salt Flats', recommendedTheme: 'alpine-glacial-volcanic' },
+  'cloud-forest-v1': {
+    biomeLabel: 'Tepui Cloud Forest',
+    recommendedTheme: 'coral-lagoon-woodland',
+  },
+  'badlands-hoodoos-v1': {
+    biomeLabel: 'Painted Badlands',
+    recommendedTheme: 'alpine-glacial-volcanic',
+  },
+  'glacial-lagoons-v1': {
+    biomeLabel: 'Proglacial Lagoons',
+    recommendedTheme: 'ocean-coastal-life',
+  },
+  'sea-stacks-v1': { biomeLabel: 'Sea-Stack Coast', recommendedTheme: 'ocean-coastal-life' },
+  'limestone-cenotes-v1': {
+    biomeLabel: 'Limestone Cenotes',
+    recommendedTheme: 'coral-lagoon-woodland',
+  },
+  'mangrove-deltas-v1': {
+    biomeLabel: 'Tidal Mangrove Deltas',
+    recommendedTheme: 'coral-lagoon-woodland',
+  },
+  'obsidian-steppes-v1': {
+    biomeLabel: 'Obsidian Steppes',
+    recommendedTheme: 'alpine-glacial-volcanic',
+  },
+  'bioluminescent-fjords-v1': {
+    biomeLabel: 'Bioluminescent Fjords',
+    recommendedTheme: 'aurora-night-sky',
+  },
+  'redwood-calderas-v1': {
+    biomeLabel: 'Redwood Mist Calderas',
+    recommendedTheme: 'coral-lagoon-woodland',
+  },
+};
+
+function humanizeGeneratorId(id: string): string {
+  return id
+    .replace(/-v\d+$/i, '')
+    .replace(/[-_]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .split(' ')
+    .filter(Boolean)
+    .map((part) =>
+      part.toLowerCase() === 'oneill'
+        ? "O'Neill"
+        : `${part[0]?.toUpperCase() ?? ''}${part.slice(1)}`,
+    )
+    .join(' ');
+}
+
+/** Lists all 26 curated generator IDs in Living Explore's habitat profile table. */
+export function listLivingExploreGeneratorIds(): readonly string[] {
+  return Object.keys(LIVING_EXPLORE_GENERATOR_PROFILES);
+}
+
+/**
+ * Normalizes O'Neill Option B pair count (`even 6 -> 3`, `odd 3 -> 3`, AND defaulted/omitted
+ * `bands` on `oneill-banded-v1 -> 3`; `0` on Option A `bands < 2` and open Ringworlds).
+ */
+export function resolveLivingExploreOptionBPairs(
+  spec: (Pick<RingSpec, 'ends' | 'bands'> & { readonly generator?: string }) | null | undefined,
+): number {
+  if (!spec) return 0;
+  const isOneillCaps = spec.ends === 'caps';
+  const isBandedGen = spec.generator === 'oneill-banded-v1';
+  if (!isOneillCaps && !isBandedGen) return 0;
+  const rawBands =
+    typeof spec.bands === 'number' && Number.isFinite(spec.bands) ? Math.floor(spec.bands) : 0;
+  const effectiveBands = rawBands >= 2 ? rawBands : isBandedGen ? 6 : 0;
+  if (effectiveBands < 2) return 0;
+  const pairs = effectiveBands % 2 === 0 ? Math.floor(effectiveBands / 2) : effectiveBands;
+  return Math.max(1, Math.min(8, pairs));
+}
+
+/** Classifies habitat geometry & generator biome for any built-in (`>= 24`) or future (`27+`) slug. */
+export function classifyLivingExploreHabitat(
+  spec: (Pick<RingSpec, 'ends' | 'bands'> & { readonly generator?: string }) | null | undefined,
+): LivingExploreHabitatSummary {
+  const optionBPairs = resolveLivingExploreOptionBPairs(spec);
+  const isOptionB = optionBPairs > 0;
+  const rawGen = typeof spec?.generator === 'string' ? spec.generator.trim() : '';
+  const generatorId =
+    rawGen ||
+    (spec?.ends === 'caps' ? (isOptionB ? 'oneill-banded-v1' : 'oneill-habitat-v1') : 'ring-v1');
+  const curated = Object.hasOwn(LIVING_EXPLORE_GENERATOR_PROFILES, generatorId)
+    ? (LIVING_EXPLORE_GENERATOR_PROFILES[generatorId] as Omit<
+        LivingExploreGeneratorProfile,
+        'generatorId'
+      >)
+    : null;
+  const biomeLabel = curated?.biomeLabel ?? (humanizeGeneratorId(generatorId) || 'Ring Habitat');
+  const recommendedTheme: SpectacleThemeId =
+    curated?.recommendedTheme ?? (isOptionB ? 'oneill-solar-optics' : 'all-living');
+  const geometryTag = isOptionB
+    ? `${optionBPairs}L+${optionBPairs}W`
+    : spec?.ends === 'caps'
+      ? 'Full-Hull'
+      : 'Open Ring';
+  return {
+    generatorId,
+    biomeLabel,
+    isOptionB,
+    optionBPairs,
+    recommendedTheme,
+    summaryLabel: `${biomeLabel} · ${geometryTag}`,
+  };
+}
