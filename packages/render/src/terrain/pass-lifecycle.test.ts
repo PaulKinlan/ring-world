@@ -798,12 +798,133 @@ describe('TerrainPass GPU lifecycle and init fencing (#710)', () => {
       TER_SURFACES_ACTIVE: 0,
       TER_HAS_WINDOW_CUTOUT: 0,
     });
+    expect(pass.pendingSpecializedPipelineCount).toBe(1);
+
+    // waitForPendingPipelines() stays pending while compilation is in flight and resolves immediately on destroy() (#3014).
+    let settled = false;
+    const waitPromise = pass.waitForPendingPipelines().then(() => {
+      settled = true;
+    });
+    await Promise.resolve();
+    expect(settled).toBe(false);
+
     pass.destroy();
+    await waitPromise;
+    expect(settled).toBe(true);
+    expect(pass.pendingSpecializedPipelineCount).toBe(0);
     for (const r of deferredResolvers.splice(0)) {
       r({} as GPURenderPipeline);
     }
     await Promise.resolve();
     expect(pass.shaderF16Enabled).toBe(false);
+  });
+
+  it('awaits in-flight specialized f16 pipeline compilation deterministically via waitForPendingPipelines (#3014)', async () => {
+    const ring = debugRing();
+    let deferSpec = false;
+    const resolvers: Array<() => void> = [];
+    const device = {
+      features: new Set<string>(['shader-f16']),
+      createShaderModule: () => ({}),
+      createPipelineLayout: () => ({}),
+      createBindGroupLayout: () => ({}),
+      createBindGroup: () => ({}),
+      createSampler: () => ({}),
+      createBuffer: () => ({ destroy() {} }),
+      createTexture: () => ({ createView: () => ({}), destroy() {} }),
+      queue: { writeBuffer() {}, writeTexture() {} },
+      limits: { maxTextureArrayLayers: 256 },
+      createRenderPipelineAsync(desc: GPURenderPipelineDescriptor) {
+        const pipe = {
+          label: desc.label,
+          spec: desc.fragment?.constants,
+        } as unknown as GPURenderPipeline;
+        if (deferSpec) {
+          return new Promise<GPURenderPipeline>((resolve) => {
+            resolvers.push(() => resolve(pipe));
+          });
+        }
+        return Promise.resolve(pipe);
+      },
+    } as unknown as GPUDevice;
+
+    const pass = new TerrainPass({
+      ringKey: 'debug',
+      initialQuality: 'low',
+      detail: false,
+      surfaces: false,
+      suppressFlatWaterBeforeM: 0,
+      frustumCull: false,
+      surfaceAutoStream: false,
+    });
+    await pass.init(device, ring);
+    expect(pass.preloadTile(generateSyntheticTile(ring, 'debug', { level: 0, ts: 0, tu: 0 }))).toBe(
+      true,
+    );
+
+    const usedSpecs: Array<Record<string, number> | undefined> = [];
+    const enc = {
+      setPipeline(p: GPURenderPipeline) {
+        usedSpecs.push((p as unknown as { spec?: Record<string, number> }).spec);
+      },
+      setBindGroup() {},
+      setVertexBuffer() {},
+      setIndexBuffer() {},
+      drawIndexed() {},
+      end() {},
+    } as unknown as GPURenderPassEncoder;
+    const makeCtx = (seq: number): FrameContext =>
+      ({
+        encoder: {
+          beginRenderPass() {
+            return enc;
+          },
+          copyTextureToTexture() {},
+        },
+        colorView: {},
+        depthView: {},
+        frameUniforms: {},
+        view: {
+          ...emptyViewState(),
+          ts0: 0,
+          s: 16,
+          u: 16,
+          h: 12,
+          yaw: 0,
+          pitch: -0.2,
+          fovRad: 1.2,
+        },
+        origin: { absS: 16, u: 16, h: 12 },
+        ring,
+        timeS: 1,
+        quality: 'low',
+        width: 128,
+        height: 72,
+        frameSeq: seq,
+        prepassRan: false,
+      }) as unknown as FrameContext;
+
+    deferSpec = true;
+    pass.encode(makeCtx(1));
+    expect(usedSpecs[0]).toBeUndefined(); // frame 1 uses unspecialized fallback while async compile runs
+    expect(pass.pendingSpecializedPipelineCount).toBe(1);
+
+    let done = false;
+    const settled = pass.waitForPendingPipelines().then(() => {
+      done = true;
+    });
+    await Promise.resolve();
+    expect(done).toBe(false);
+
+    for (const r of resolvers.splice(0)) r();
+    await settled;
+    expect(done).toBe(true);
+    expect(pass.pendingSpecializedPipelineCount).toBe(0);
+
+    usedSpecs.length = 0;
+    pass.encode(makeCtx(2));
+    expect(usedSpecs[0]).toBeDefined(); // frame 2 renders deterministically through compiled specialized pipeline
+    pass.destroy();
   });
 
   it('computes conservative tile specialization metadata and exact Chebyshev strata trig (#2521)', () => {
