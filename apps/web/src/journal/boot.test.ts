@@ -2,7 +2,7 @@ import type { RingPos, RingSpec } from '@arcward/core';
 import { presets, ringSpecFromName } from '@arcward/ringspec';
 import { FieldJournalLog, type FieldJournalSnapshot } from '@arcward/sim';
 import { FIELD_JOURNAL_EVENT, type FieldJournalPanelDetail } from '@arcward/ui';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { App } from '../app.ts';
 import { attachFieldJournal, shouldIgnoreJournalHotkey } from './boot.ts';
 import type { FieldJournalStore } from './store.ts';
@@ -163,11 +163,17 @@ describe('apps/web/src/journal/boot hardening (#1939)', () => {
       simTimeS: 5,
     });
     resolveLoad(persisted.exportSnapshot());
-    await new Promise((r) => setTimeout(r, 15));
+    await vi.waitFor(
+      () => {
+        expect(
+          doc.dispatched[doc.dispatched.length - 1]?.summary?.totalEntries,
+        ).toBeGreaterThanOrEqual(2);
+      },
+      { interval: 1, timeout: 5_000 },
+    );
 
     const latest = doc.dispatched[doc.dispatched.length - 1];
     expect(latest?.summary?.distanceTraveledM).toBeCloseTo(140, 3);
-    expect(latest?.summary?.totalEntries).toBeGreaterThanOrEqual(2);
     expect(scheduledSaves.length).toBeGreaterThanOrEqual(1);
 
     // Backward sim-time rewind must NOT suppress subsequent survey logging.
@@ -236,9 +242,15 @@ describe('apps/web/src/journal/boot hardening (#1939)', () => {
     // After rejected load() (no snapshot imported), hydrating clears without duplicating pre-load entries.
     app.setLiveView({ pos: { ts0: 0, s: 0, u: 0, h: 10 }, look: [0, 0] });
     app.emitSim('survey', { kind: 'ground', distanceM: 25, water: false, artificial: false });
-    await new Promise((r) => setTimeout(r, 15));
-    const afterLoad = doc.dispatched[doc.dispatched.length - 1];
-    expect(afterLoad?.summary?.totalEntries).toBe(1);
+    await Promise.resolve();
+    await new Promise<void>((r) => queueMicrotask(r));
+    await vi.waitFor(
+      () => {
+        const afterLoad = doc.dispatched[doc.dispatched.length - 1];
+        expect(afterLoad?.summary?.totalEntries).toBe(1);
+      },
+      { interval: 1, timeout: 5_000 },
+    );
 
     app.emitSim('view', { pos: { ts0: 0, s: 0, u: 0, h: 10 }, look: [0, 0], timeS: 1 });
     app.emitSim('view', { pos: { ts0: 0, s: 30, u: 0, h: 10 }, look: [0, 0], timeS: 2 });

@@ -14,10 +14,16 @@ import {
   formatSurvivalHabitatLabel,
   isSurvivalOnOptionBWindow,
   loadSurvivalProgressState,
+  parseSurvivalBuildingEnclosure,
+  parseSurvivalCraftEnvelope,
+  parseSurvivalEcologyEvent,
   performFieldHarvest,
   repairTransitRelay,
   resolveSurvivalBiomeProfile,
   resolveSurvivalOptionBStripCount,
+  SURVIVAL_BUILDING_ENCLOSURE_EVENT,
+  SURVIVAL_CRAFT_ENVELOPE_EVENT,
+  SURVIVAL_ECOLOGY_EVENT,
   SURVIVAL_PROGRESSION_EVENT,
   type SurvivalProgressionSnapshot,
   saveSurvivalProgressState,
@@ -57,9 +63,9 @@ function makeSpec(overrides: Partial<RingSpec> = {}): RingSpec {
 }
 
 describe('apps/web/src/survival/progression (M5 Playable Survival Loop)', () => {
-  it('resolves climate & harvest profiles for all 20+ live world generators and future-proof fallbacks', () => {
+  it('resolves climate & harvest profiles for all 24+ live world generators and future-proof fallbacks', () => {
     const live = listWorldGenerators();
-    expect(live.length).toBeGreaterThanOrEqual(20);
+    expect(live.length).toBeGreaterThanOrEqual(24);
     for (const g of live) {
       const profile = resolveSurvivalBiomeProfile(makeSpec({ generator: g.id }));
       expect(profile.label.length).toBeGreaterThan(2);
@@ -70,25 +76,42 @@ describe('apps/web/src/survival/progression (M5 Playable Survival Loop)', () => 
 
     const glacial = resolveSurvivalBiomeProfile(makeSpec({ generator: 'glacial-lagoons-v1' }));
     const badlands = resolveSurvivalBiomeProfile(makeSpec({ generator: 'badlands-hoodoos-v1' }));
+    const seaStacks = resolveSurvivalBiomeProfile(makeSpec({ generator: 'sea-stacks-v1' }));
+    const cenotes = resolveSurvivalBiomeProfile(makeSpec({ generator: 'limestone-cenotes-v1' }));
+    const mangroves = resolveSurvivalBiomeProfile(makeSpec({ generator: 'mangrove-deltas-v1' }));
+    const obsidian = resolveSurvivalBiomeProfile(makeSpec({ generator: 'obsidian-steppes-v1' }));
     expect(glacial.biomeHeatC).toBeLessThan(0);
     expect(badlands.biomeHeatC).toBeGreaterThan(5);
+    expect(seaStacks.label).toBe('Sea-Stack Headland Coast');
+    expect(cenotes.label).toBe('Turquoise Cenote Karst');
+    expect(mangroves.label).toBe('Tidal Mangrove Deltas');
+    expect(obsidian.label).toBe('Obsidian Basalt Steppes');
 
-    const future = resolveSurvivalBiomeProfile(makeSpec({ generator: 'crystal-caverns-v1' }));
-    expect(future.label).toBe('Crystal Caverns');
+    const future = resolveSurvivalBiomeProfile(makeSpec({ generator: 'bioluminescent-fjords-v1' }));
+    expect(future.label).toBe('Bioluminescent Fjords');
   });
 
-  it('normalizes O’Neill Option B even (6) and odd (3) glass strips and blocks harvesting/beacons on glass', () => {
+  it('normalizes O’Neill Option B even (6), odd (3), and defaulted oneill-banded-v1 strips and blocks harvesting/beacons on glass', () => {
     const bandedEven = makeSpec({ ends: 'caps', bands: 6, circumferenceM: 12_000 });
     const bandedOdd = makeSpec({ ends: 'caps', bands: 3, circumferenceM: 12_000 });
+    const bandedDefault = makeSpec({
+      ends: 'caps',
+      bands: undefined,
+      generator: 'oneill-banded-v1',
+      circumferenceM: 12_000,
+    });
     expect(resolveSurvivalOptionBStripCount(bandedEven)).toBe(6);
     expect(resolveSurvivalOptionBStripCount(bandedOdd)).toBe(6);
+    expect(resolveSurvivalOptionBStripCount(bandedDefault)).toBe(6);
 
     // Land strip 1: [0, 2000), Glass strip 1: [2000, 4000)
     expect(isSurvivalOnOptionBWindow(bandedEven, 1_000)).toBe(false);
     expect(isSurvivalOnOptionBWindow(bandedEven, 3_000)).toBe(true);
     expect(isSurvivalOnOptionBWindow(bandedOdd, 3_000)).toBe(true);
+    expect(isSurvivalOnOptionBWindow(bandedDefault, 3_000)).toBe(true);
     expect(formatSurvivalHabitatLabel(bandedEven, 3_000)).toContain('Glass Window');
     expect(formatSurvivalHabitatLabel(bandedEven, 1_000)).toContain('Land Strip');
+    expect(formatSurvivalHabitatLabel(bandedDefault, 3_000)).toBe("O'Neill 3+3 · Glass Window");
 
     const pack = createInventoryPack();
     const prog = createSurvivalProgressState();
@@ -199,11 +222,89 @@ describe('apps/web/src/survival/progression (M5 Playable Survival Loop)', () => 
     expect(out.ok).toBe(true);
     expect(snaps.at(-1)?.harvestedCount).toBeGreaterThanOrEqual(2);
 
-    // pr-quality-guards stylesheet hygiene
+    // pr-quality-guards stylesheet hygiene & forced-colors / Clean View completeness
     expect(SURVIVAL_FIELD_HUD_CSS).not.toContain('!important');
+    expect(SURVIVAL_FIELD_HUD_CSS).not.toContain('.aw-ui[hidden]');
+    expect(SURVIVAL_FIELD_HUD_CSS).toContain('html.aw-clean dialog.aw-sf-dialog');
+    expect(SURVIVAL_FIELD_HUD_CSS).toContain('body.aw-clean dialog.aw-sf-dialog');
+    expect(SURVIVAL_FIELD_HUD_CSS).toContain('.aw-clean dialog.aw-sf-dialog');
+    expect(SURVIVAL_FIELD_HUD_CSS).toContain('body:has(.aw-ui.aw-clean) dialog.aw-sf-dialog');
+    expect(SURVIVAL_FIELD_HUD_CSS).toContain('overscroll-behavior: contain;');
     expect(SURVIVAL_FIELD_HUD_CSS).toContain('background: ButtonFace;');
     expect(SURVIVAL_FIELD_HUD_CSS).toContain('outline: 2px solid Highlight;');
+    expect(SURVIVAL_FIELD_HUD_CSS).toContain('.aw-sf-trigger:disabled');
 
     ctrl.stop();
+  });
+
+  it('parses live building-enclosure, ecology (EcologyHudSnapshot), and all 5 #3410 craft-flight-envelope schemas accurately', () => {
+    expect(SURVIVAL_BUILDING_ENCLOSURE_EVENT).toBe('arcward:building-enclosure');
+    expect(SURVIVAL_ECOLOGY_EVENT).toBe('arcward:ecology');
+    expect(SURVIVAL_CRAFT_ENVELOPE_EVENT).toBe('arcward:craft-flight-envelope');
+
+    const enc = parseSurvivalBuildingEnclosure({
+      active: true,
+      sheltered: true,
+      enclosure: 0.9,
+      hearthWarmth: 0.8,
+      hasBeacon: true,
+      material: 'stone',
+    });
+    expect(enc).toEqual({
+      active: true,
+      sheltered: true,
+      enclosure: 0.9,
+      hearthWarmth: 0.8,
+      hasBeacon: true,
+      material: 'stone',
+    });
+    expect(parseSurvivalBuildingEnclosure({ active: false })?.sheltered).toBe(false);
+    expect(parseSurvivalBuildingEnclosure(null)).toBeNull();
+
+    // Exact live EcologyHudSnapshot shape (`seasonKind: 'orbital'|'squares'|'artificial'`, `seasonQuarter`)
+    const winter = parseSurvivalEcologyEvent({
+      seasonKind: 'orbital',
+      seasonQuarter: 'winter-refuge',
+      seasonPhaseDeg: 295,
+      tempDeltaC: -9.5,
+      wetnessScale: 1.4,
+    });
+    expect(winter).toEqual({
+      seasonKind: 'orbital',
+      seasonQuarter: 'winter-refuge',
+      seasonPhaseDeg: 295,
+      tempDeltaC: -9.5,
+      wetnessScale: 1.4,
+      seasonLabel: 'Winter Refuge',
+    });
+
+    // Phase-degree fallback when seasonQuarter omitted
+    const summerFromPhase = parseSurvivalEcologyEvent({
+      seasonKind: 'squares',
+      seasonPhaseDeg: 135,
+      tempDeltaC: 6,
+      wetnessScale: 0.7,
+    });
+    expect(summerFromPhase?.seasonQuarter).toBe('summer-peak');
+    expect(summerFromPhase?.seasonLabel).toBe('Summer Peak');
+
+    // All 5 live #3410 craft flight envelope regimes
+    expect(parseSurvivalCraftEnvelope({ regime: 'surface-aero', mounted: true })?.shielded).toBe(
+      false,
+    );
+    for (const regime of [
+      'stratosphere-blend',
+      'exosphere-rcs',
+      'orbital-handoff',
+      'oneill-axial-lowg',
+    ] as const) {
+      const env = parseSurvivalCraftEnvelope({ regime, mounted: true });
+      expect(env?.regime).toBe(regime);
+      expect(env?.shielded).toBe(true);
+    }
+    expect(
+      parseSurvivalCraftEnvelope({ regime: 'orbital-handoff', mounted: false })?.shielded,
+    ).toBe(false);
+    expect(parseSurvivalCraftEnvelope({ regime: 'unknown-regime' })).toBeNull();
   });
 });

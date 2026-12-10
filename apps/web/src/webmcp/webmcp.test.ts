@@ -18,8 +18,18 @@ import webMcpFlag, { WEBMCP_FLAG } from '../flags/webmcp.ts';
 import { allFlags } from '../skeleton/flags.ts';
 import { SKELETON_DEFAULT_FLAGS } from '../skeleton/wire.ts';
 import { timeForT } from '../world.ts';
-import { attachWebMcp, shouldIgnoreWebMcpHotkey } from './boot.ts';
-import { WEBMCP_WEATHER_EVENT } from './telemetry.ts';
+import { attachWebMcp, shouldIgnoreWebMcpHotkey, WEBMCP_CSS } from './boot.ts';
+import { classifyWebMcpHabitatStrip, resolveWebMcpOptionBBands } from './habitat.ts';
+import {
+  WEBMCP_BUILDING_ENCLOSURE_EVENT,
+  WEBMCP_CRAFT_ENVELOPE_EVENT,
+  WEBMCP_DIG_SALVAGE_EVENT,
+  WEBMCP_LIVE_ACTIVITY_EVENTS,
+  WEBMCP_SHARED_WORLD_SYNC_EVENT,
+  WEBMCP_SYSTEM_SPACE_EVENT,
+  WEBMCP_TRANSIT_RIDE_EVENT,
+  WEBMCP_WEATHER_EVENT,
+} from './telemetry.ts';
 import {
   type ModelContextLike,
   WEBMCP_CAPTURE_MIN_INTERVAL_MS,
@@ -1321,5 +1331,189 @@ describe('webmcp (?flags=webmcp, Lens 4 Phase 1B)', () => {
     expect(openLaunch.launchAzimuthDeg).toBe(0);
     expect(openLaunch.solarMirrors.mirrorCount).toBe(0);
     openCtrl.stop();
+  });
+
+  it('v9 exposes passive M3-M6 liveActivity telemetry, defaulted oneill-banded-v1 3L+3W strips, >= 24 generators, body.aw-clean & IME 229 guards, and forced-colors :disabled without !important', async () => {
+    // 1. Defaulted oneill-banded-v1 (omitted bands), even 6, and odd 3 all normalize to 3L+3W.
+    expect(resolveWebMcpOptionBBands({ ends: 'caps', generator: 'oneill-banded-v1' })).toBe(6);
+    expect(
+      resolveWebMcpOptionBBands({ ends: 'caps', bands: 1, generator: 'oneill-banded-v1' }),
+    ).toBe(1);
+    expect(resolveWebMcpOptionBBands({ ends: 'rim', generator: 'oneill-banded-v1' })).toBe(1);
+    const defaultedWin = classifyWebMcpHabitatStrip(
+      { ends: 'caps', generator: 'oneill-banded-v1', circumferenceM: 20_480 },
+      { ts0: 0, s: 4_500, u: 0, h: 10 },
+    );
+    expect(defaultedWin.stripStatus).toBe('window');
+    expect(defaultedWin.windowPairCount).toBe(3);
+
+    expect(listWorldGenerators().length).toBeGreaterThanOrEqual(24);
+
+    // 2. Passive doc -> win WeakSet-deduped M3-M6 liveActivity readout via arcward_get_environment_telemetry.
+    const docListeners = new Map<string, Set<(ev: Event) => void>>();
+    const winListeners = new Map<string, Set<(ev: Event) => void>>();
+    const ringChangeCbs: ((u: AppRingUpdate) => void)[] = [];
+    const addL = (m: Map<string, Set<(ev: Event) => void>>, t: string, fn: (ev: Event) => void) => {
+      let s = m.get(t);
+      if (!s) {
+        s = new Set();
+        m.set(t, s);
+      }
+      s.add(fn);
+    };
+    const stubDoc = {
+      documentElement: { classList: { contains: () => false } },
+      body: { classList: { contains: () => false } },
+      activeElement: null,
+      addEventListener: (t: string, fn: (ev: Event) => void) => addL(docListeners, t, fn),
+      removeEventListener: (t: string, fn: (ev: Event) => void) => docListeners.get(t)?.delete(fn),
+      dispatchEvent: () => true,
+      querySelector: () => null,
+    };
+    const stubWin = {
+      addEventListener: (t: string, fn: (ev: Event) => void) => addL(winListeners, t, fn),
+      removeEventListener: (t: string, fn: (ev: Event) => void) => winListeners.get(t)?.delete(fn),
+    };
+    const { app } = makeFakeApp('amber-hollow');
+    (app as { onRingChange?: (cb: (u: AppRingUpdate) => void) => () => void }).onRingChange = (
+      cb,
+    ) => {
+      ringChangeCbs.push(cb);
+      return () => {};
+    };
+
+    let clockMs = 1_000;
+    const ctrl = attachWebMcp(app, {
+      doc: stubDoc as unknown as Document,
+      win: stubWin as unknown as Window,
+      now: () => clockMs,
+    });
+    expect(ctrl.tools.length).toBe(20);
+
+    const emitDoc = (type: string, detail: unknown) => {
+      const ev = { type, detail } as unknown as Event;
+      for (const fn of docListeners.get(type) ?? []) fn(ev);
+      for (const fn of winListeners.get(type) ?? []) fn(ev); // same Event -> WeakSet dedup
+    };
+    emitDoc(WEBMCP_BUILDING_ENCLOSURE_EVENT, {
+      enclosed: true,
+      hearthLit: true,
+      pressurized: false,
+      enclosure: 0.85,
+    });
+    emitDoc(WEBMCP_CRAFT_ENVELOPE_EVENT, {
+      regime: 'orbital-handoff',
+      altitudeM: 48_200,
+      rcsAuthority: 0.95,
+      orbitalHandoffReady: true,
+      overOptionBWindow: false,
+    });
+    emitDoc(WEBMCP_TRANSIT_RIDE_EVENT, {
+      active: true,
+      ride: { phase: 'tube-cruise', toName: 'North Hub', speedKms: 4.5 },
+    });
+    emitDoc(WEBMCP_DIG_SALVAGE_EVENT, {
+      stratum: 'builder-alloy',
+      excavatedVolumeM3: 1.25,
+      depthBelowSurfaceM: 4.2,
+    });
+    emitDoc(WEBMCP_SYSTEM_SPACE_EVENT, {
+      active: true,
+      launchArcProgress: 0.6,
+      gateApproach01: 0.4,
+      mirrorDeploy: 1,
+    });
+    emitDoc(WEBMCP_SHARED_WORLD_SYNC_EVENT, {
+      sharedMode: true,
+      ringKey: 'amber-hollow',
+      activeRegions: [
+        { rs: 0, ru: 0 },
+        { rs: 1, ru: 0 },
+      ],
+      handoffCount: 2,
+      rejectedCount: 1,
+      evictedCount: 1,
+      online: true,
+    });
+
+    clockMs += WEBMCP_OBSERVE_MIN_INTERVAL_MS;
+    const telRes = await ctrl.invoke('arcward_get_environment_telemetry');
+    expect(telRes.isError).toBeUndefined();
+    const tel = telRes.structuredContent as WebMcpEnvironmentTelemetryResponse;
+    expect(tel.liveActivity?.shelter).toEqual({
+      enclosed: true,
+      hearthLit: true,
+      pressurized: false,
+      enclosure: 0.85,
+    });
+    expect(tel.liveActivity?.flight?.regime).toBe('orbital-handoff');
+    expect(tel.liveActivity?.flight?.orbitalHandoffReady).toBe(true);
+    expect(tel.liveActivity?.transit).toEqual({
+      phase: 'tube-cruise',
+      toName: 'North Hub',
+      speedKms: 4.5,
+    });
+    expect(tel.liveActivity?.digging).toEqual({
+      stratum: 'builder-alloy',
+      excavatedVolumeM3: 1.25,
+      depthBelowSurfaceM: 4.2,
+    });
+    expect(tel.liveActivity?.systemSpace?.active).toBe(true);
+    expect(tel.liveActivity?.sharedWorld).toEqual({
+      sharedMode: true,
+      ringKey: 'amber-hollow',
+      activeRegionCount: 2,
+      handoffCount: 2,
+      rollbackCount: 1,
+      online: true,
+    });
+
+    // Ring change clears liveActivity cleanly.
+    for (const cb of ringChangeCbs) cb({ spec: app.spec } as unknown as AppRingUpdate);
+    clockMs += WEBMCP_OBSERVE_MIN_INTERVAL_MS;
+    const afterRing = (await ctrl.invoke('arcward_get_environment_telemetry'))
+      .structuredContent as WebMcpEnvironmentTelemetryResponse;
+    expect(afterRing.liveActivity?.shelter).toBeNull();
+    expect(afterRing.liveActivity?.flight).toBeNull();
+    expect(afterRing.liveActivity?.transit).toBeNull();
+    expect(afterRing.liveActivity?.digging).toBeNull();
+    expect(afterRing.liveActivity?.systemSpace).toBeNull();
+    expect(afterRing.liveActivity?.sharedWorld).toBeNull();
+
+    // 3. Hotkey guard enforces IME 229 & body.aw-clean; CSS enforces 4-selector Clean View + forced-colors :disabled without !important.
+    const bodyCleanDoc = {
+      documentElement: { classList: { contains: () => false } },
+      body: { classList: { contains: (c: string) => c === 'aw-clean' } },
+      activeElement: null,
+      querySelector: () => null,
+    } as unknown as Document;
+    expect(
+      shouldIgnoreWebMcpHotkey(
+        { code: 'KeyM', altKey: true, shiftKey: true, keyCode: 77 } as unknown as KeyboardEvent,
+        bodyCleanDoc,
+      ),
+    ).toBe(true);
+    expect(
+      shouldIgnoreWebMcpHotkey(
+        { code: 'KeyM', altKey: true, shiftKey: true, keyCode: 229 } as unknown as KeyboardEvent,
+        stubDoc as unknown as Document,
+      ),
+    ).toBe(true);
+
+    expect(WEBMCP_CSS).not.toContain('!important');
+    expect(WEBMCP_CSS).toContain('html.aw-clean .aw-webmcp-pill');
+    expect(WEBMCP_CSS).toContain('body.aw-clean .aw-webmcp-pill');
+    expect(WEBMCP_CSS).toContain('.aw-webmcp-pill__btn:hover:not(:disabled)');
+    expect(WEBMCP_CSS).toContain('.aw-webmcp-pill__btn:disabled');
+    expect(WEBMCP_CSS).toContain('color: GrayText;');
+
+    // stop() detaches every passive listener from both doc and win.
+    ctrl.stop();
+    expect(docListeners.get(WEBMCP_WEATHER_EVENT)?.size ?? 0).toBe(0);
+    expect(winListeners.get(WEBMCP_WEATHER_EVENT)?.size ?? 0).toBe(0);
+    for (const evName of WEBMCP_LIVE_ACTIVITY_EVENTS) {
+      expect(docListeners.get(evName)?.size ?? 0).toBe(0);
+      expect(winListeners.get(evName)?.size ?? 0).toBe(0);
+    }
   });
 });

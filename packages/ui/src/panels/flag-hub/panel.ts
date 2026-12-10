@@ -26,7 +26,7 @@ import {
 
 const STYLE_ID = 'aw-flag-hub-style';
 
-const CSS = `
+export const FLAG_HUB_CSS = `
 .aw-panel.aw-p-flag-hub {
   padding: 0;
   background: transparent;
@@ -36,7 +36,13 @@ const CSS = `
 }
 .aw-panel.aw-p-flag-hub[hidden],
 html.aw-clean .aw-panel.aw-p-flag-hub,
-.aw-ui.aw-clean .aw-panel.aw-p-flag-hub {
+body.aw-clean .aw-panel.aw-p-flag-hub,
+body:has(.aw-ui.aw-clean) .aw-panel.aw-p-flag-hub,
+.aw-ui.aw-clean .aw-panel.aw-p-flag-hub,
+html.aw-clean dialog.aw-flaghub-dialog,
+body.aw-clean dialog.aw-flaghub-dialog,
+body:has(.aw-ui.aw-clean) dialog.aw-flaghub-dialog,
+.aw-ui.aw-clean dialog.aw-flaghub-dialog {
   display: none;
 }
 .aw-ui button.aw-flaghub-open,
@@ -64,7 +70,7 @@ button.aw-flaghub-open:hover:not(:disabled) {
 dialog.aw-flaghub-dialog {
   box-sizing: border-box;
   width: min(46rem, calc(100vw - 2rem));
-  max-height: calc(100dvh - 2.5rem);
+  max-height: calc(100dvh - 140px);
   margin: auto;
   padding: 1rem 1.15rem;
   border-radius: 0.85em;
@@ -74,6 +80,27 @@ dialog.aw-flaghub-dialog {
   box-shadow: 0 22px 48px rgb(0 0 0 / 0.72);
   overflow-y: auto;
   font-size: calc(0.84rem * clamp(0.75, var(--aw-scale, 1), 2));
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) dialog.aw-flaghub-dialog,
+:where(body:has(.aw-toast.aw-show)) dialog.aw-flaghub-dialog {
+  max-height: calc(100dvh - 196px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden]))) dialog.aw-flaghub-dialog,
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) dialog.aw-flaghub-dialog {
+  max-height: calc(100dvh - 248px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) dialog.aw-flaghub-dialog {
+  max-height: calc(100dvh - 300px);
+}
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden]))) dialog.aw-flaghub-dialog {
+  max-height: calc(100dvh - 220px);
+}
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) dialog.aw-flaghub-dialog,
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-toast.aw-show)) dialog.aw-flaghub-dialog {
+  max-height: calc(100dvh - 276px);
+}
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) dialog.aw-flaghub-dialog {
+  max-height: calc(100dvh - 328px);
 }
 dialog.aw-flaghub-dialog::backdrop {
   background: rgb(6 9 14 / 0.68);
@@ -453,40 +480,72 @@ button.aw-flaghub-chip:focus-visible {
   outline-offset: 2px;
 }
 @media (forced-colors: active) {
-  dialog.aw-flaghub-dialog {
+  dialog.aw-flaghub-dialog,
+  .aw-flaghub-group,
+  .aw-flaghub-query {
+    forced-color-adjust: auto;
     border: 2px solid CanvasText;
     background: Canvas;
     color: CanvasText;
   }
   .aw-ui button.aw-flaghub-open,
+  .aw-ui button.aw-flaghub-open:hover:not(:disabled),
   .aw-ui button.aw-flaghub-close,
+  .aw-ui button.aw-flaghub-close:hover:not(:disabled),
   .aw-ui button.aw-flaghub-clear,
+  .aw-ui button.aw-flaghub-clear:hover:not(:disabled),
   .aw-ui button.aw-flaghub-keep,
+  .aw-ui button.aw-flaghub-keep:hover:not(:disabled),
   .aw-ui button.aw-flaghub-ctrl-filter,
+  .aw-ui button.aw-flaghub-ctrl-filter:hover:not(:disabled),
   .aw-ui button.aw-flaghub-preset,
+  .aw-ui button.aw-flaghub-preset:hover:not(:disabled),
   .aw-ui button.aw-flaghub-chip,
+  .aw-ui button.aw-flaghub-chip:hover:not(:disabled),
   button.aw-flaghub-open,
+  button.aw-flaghub-open:hover:not(:disabled),
   button.aw-flaghub-close,
+  button.aw-flaghub-close:hover:not(:disabled),
   button.aw-flaghub-clear,
+  button.aw-flaghub-clear:hover:not(:disabled),
   button.aw-flaghub-keep,
+  button.aw-flaghub-keep:hover:not(:disabled),
   button.aw-flaghub-ctrl-filter,
+  button.aw-flaghub-ctrl-filter:hover:not(:disabled),
   button.aw-flaghub-preset,
-  button.aw-flaghub-chip {
+  button.aw-flaghub-preset:hover:not(:disabled),
+  button.aw-flaghub-chip,
+  button.aw-flaghub-chip:hover:not(:disabled) {
     forced-color-adjust: auto;
     border: 2px solid ButtonText;
     background: ButtonFace;
     color: ButtonText;
   }
   .aw-ui a.aw-flaghub-wb,
-  a.aw-flaghub-wb {
+  .aw-ui a.aw-flaghub-wb:hover,
+  a.aw-flaghub-wb,
+  a.aw-flaghub-wb:hover {
     forced-color-adjust: auto;
     border: 2px solid LinkText;
     background: Canvas;
     color: LinkText;
   }
+  .aw-flaghub-wb-name,
+  .aw-flaghub-wb-pkg,
+  .aw-flaghub-wb-desc,
+  .aw-flaghub-preset-desc,
+  .aw-flaghub-chip-desc {
+    color: inherit;
+  }
+  .aw-flaghub-wb-pkg {
+    background: Canvas;
+    border-color: LinkText;
+  }
   .aw-flaghub-ctrl,
   .aw-flaghub-kbd,
-  .aw-flaghub-ctrl-badge {
+  .aw-flaghub-ctrl-badge,
+  .aw-flaghub-ctrl[data-control-kind="core"] .aw-flaghub-ctrl-badge,
+  .aw-flaghub-ctrl[data-active="true"][data-control-kind="flag"] .aw-flaghub-ctrl-badge {
     forced-color-adjust: auto;
     border: 1px solid CanvasText;
     background: Canvas;
@@ -494,18 +553,58 @@ button.aw-flaghub-chip:focus-visible {
   }
   .aw-flaghub-ctrl[data-active="true"] {
     border: 2px solid Highlight;
+    background: Canvas;
+    color: CanvasText;
   }
   .aw-ui button.aw-flaghub-preset[aria-pressed="true"],
+  .aw-ui button.aw-flaghub-preset[aria-pressed="true"]:hover:not(:disabled),
   .aw-ui button.aw-flaghub-chip[aria-pressed="true"],
+  .aw-ui button.aw-flaghub-chip[aria-pressed="true"]:hover:not(:disabled),
   .aw-ui button.aw-flaghub-keep[aria-pressed="true"],
+  .aw-ui button.aw-flaghub-keep[aria-pressed="true"]:hover:not(:disabled),
   .aw-ui button.aw-flaghub-ctrl-filter[aria-pressed="true"],
+  .aw-ui button.aw-flaghub-ctrl-filter[aria-pressed="true"]:hover:not(:disabled),
   button.aw-flaghub-preset[aria-pressed="true"],
+  button.aw-flaghub-preset[aria-pressed="true"]:hover:not(:disabled),
   button.aw-flaghub-chip[aria-pressed="true"],
+  button.aw-flaghub-chip[aria-pressed="true"]:hover:not(:disabled),
   button.aw-flaghub-keep[aria-pressed="true"],
-  button.aw-flaghub-ctrl-filter[aria-pressed="true"] {
+  button.aw-flaghub-keep[aria-pressed="true"]:hover:not(:disabled),
+  button.aw-flaghub-ctrl-filter[aria-pressed="true"],
+  button.aw-flaghub-ctrl-filter[aria-pressed="true"]:hover:not(:disabled) {
     border: 2px solid Highlight;
     background: Highlight;
     color: HighlightText;
+  }
+  .aw-flaghub-chip-state {
+    background: ButtonFace;
+    color: ButtonText;
+    border-color: ButtonText;
+  }
+  .aw-ui button.aw-flaghub-chip[aria-pressed="true"] .aw-flaghub-chip-state,
+  button.aw-flaghub-chip[aria-pressed="true"] .aw-flaghub-chip-state {
+    background: Highlight;
+    color: HighlightText;
+    border-color: HighlightText;
+  }
+  .aw-ui button.aw-flaghub-open:disabled,
+  .aw-ui button.aw-flaghub-close:disabled,
+  .aw-ui button.aw-flaghub-clear:disabled,
+  .aw-ui button.aw-flaghub-keep:disabled,
+  .aw-ui button.aw-flaghub-ctrl-filter:disabled,
+  .aw-ui button.aw-flaghub-preset:disabled,
+  .aw-ui button.aw-flaghub-chip:disabled,
+  button.aw-flaghub-open:disabled,
+  button.aw-flaghub-close:disabled,
+  button.aw-flaghub-clear:disabled,
+  button.aw-flaghub-keep:disabled,
+  button.aw-flaghub-ctrl-filter:disabled,
+  button.aw-flaghub-preset:disabled,
+  button.aw-flaghub-chip:disabled {
+    background: ButtonFace;
+    color: GrayText;
+    border-color: GrayText;
+    opacity: 1;
   }
   .aw-ui button.aw-flaghub-open:focus-visible,
   .aw-ui button.aw-flaghub-close:focus-visible,
@@ -532,12 +631,14 @@ button.aw-flaghub-chip:focus-visible {
   .aw-panel.aw-p-flag-hub *,
   dialog.aw-flaghub-dialog,
   dialog.aw-flaghub-dialog * {
-    transition: none !important;
-    animation: none !important;
-    scroll-behavior: auto !important;
+    transition: none;
+    animation: none;
+    scroll-behavior: auto;
   }
 }
 `;
+
+const CSS = FLAG_HUB_CSS;
 
 export interface FlagHubPanelOptions
   extends FlagHubPanelDetail,

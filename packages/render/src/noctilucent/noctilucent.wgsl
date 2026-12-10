@@ -1,6 +1,7 @@
 // Electric-blue twilight noctilucent mesospheric clouds shader (`?flags=noctilucent`, order 266).
-// Hardware early-Z sky-only fullscreen triangle at z = 0.0 (reversed-Z sky clear depth) coalescing
-// cleanly into sharedColorPass. Zero textures, pure algebraic waves, zero screen-space derivatives.
+// Prepended with f16/f32 aliases in pass.ts. Hardware early-Z sky-only fullscreen triangle at
+// z = 0.0 (reversed-Z sky clear depth) coalescing cleanly into sharedColorPass. Zero textures,
+// pure algebraic waves, hue-preserving HDR cap, zero screen-space derivatives.
 
 struct NoctilucentUniforms {
   // xyz: camera forward unit vector, w: tan(fovY / 2)
@@ -40,6 +41,15 @@ fn nlcWave(p: vec2<f32>, phase: f32) -> f32 {
   let a = sin(p.x + phase) * cos(p.y * 0.72 - phase * 0.45);
   let b = sin(p.x * 1.43 - p.y * 0.91 + phase * 0.63);
   return 0.5 + 0.30 * a + 0.20 * b;
+}
+
+fn nlcClampHdr(rgb: nlcvec3, hdrCap: f32) -> nlcvec3 {
+  let cap = max(hdrCap, 0.05);
+  let peak = f32(max(rgb.r, max(rgb.g, rgb.b)));
+  if (peak > cap) {
+    return rgb * nlcf16(cap / peak);
+  }
+  return rgb;
 }
 
 @fragment
@@ -112,13 +122,13 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     return vec4<f32>(0.0);
   }
 
-  // Signature electric-cyan -> silver-blue noctilucent spectrum (B > G > R).
+  // Signature electric-cyan -> silver-blue noctilucent spectrum (B > G > R) with hue-preserving HDR cap.
   let coreHighlight = smoothstep(0.52, 0.95, filament);
-  let cyanBand = vec3<f32>(0.24, 0.64, 1.00);
-  let silverCore = vec3<f32>(0.72, 0.90, 1.00);
-  let palette = mix(cyanBand, silverCore, coreHighlight * 0.78);
+  let cyanBand = nlcvec3(nlcf16(0.24), nlcf16(0.64), nlcf16(1.00));
+  let silverCore = nlcvec3(nlcf16(0.72), nlcf16(0.90), nlcf16(1.00));
+  let palette = mix(cyanBand, silverCore, nlcf16(coreHighlight * 0.78));
 
   let energy = nlc.twilight.z * elevEnv * azEnv * filament * 0.42;
-  let capped = min(palette * energy, vec3<f32>(nlc.params.y));
-  return vec4<f32>(capped, 0.0);
+  let capped = nlcClampHdr(palette * nlcf16(energy), nlc.params.y);
+  return vec4<f32>(f32(capped.r), f32(capped.g), f32(capped.b), 0.0);
 }

@@ -1,11 +1,14 @@
 // Ring-Arch Opposite-Wall Nocturnal Archlight Sky Bounce (`?flags=arch-earthshine`).
 // Prepended with optional float16 precision alias + FRAME_UNIFORMS_WGSL in pass.ts.
-// When the local Ringworld sector enters twilight, night, or shadow-square eclipse, the sunlit opposite
+// When the local ring sector enters twilight, night, or shadow-square eclipse, the sunlit opposite
 // arch soaring overhead bathes the upper sky along the ring meridian plane (|dir.y| near 0) in serene
 // cerulean-emerald scattered bounce light (archlight).
-// Strictly open-sky reversed-Z depth-gated (sceneDepth <= 1e-6 => exact 0 bleed onto terrain silhouettes),
-// left-handed Arcward camera basis, zero exponential power calls, zero fragment derivatives,
+// Hardware read-only reversed-Z depth test (`AE_HW_DEPTH`, `greater-equal` at `z = 1e-6`) with
+// software `sceneDepth > 1e-6` depthless fallback, left-handed Arcward camera basis, zero-atan2
+// Chebyshev harmonics, zero exponential power calls, zero fragment derivatives,
 // WCAG-calm 0.16 HDR additive cap, and exact 0-byte reducedMotion freeze.
+
+override AE_HW_DEPTH: bool = false;
 
 struct ArchEarthshineUniforms {
   // xyz: camFwd, w: tanHalfY
@@ -28,16 +31,41 @@ struct ArchEarthshineUniforms {
 
 struct VOut {
   @builtin(position) pos: vec4<f32>,
-  @location(0) ndc: vec2<f32>,
+  @location(0) rawDir: vec3<f32>,
+  // xy: (sin(p4), cos(p4)), zw: (sin(p7), cos(p7))
+  @location(1) @interpolate(flat) trig47: vec4<f32>,
+  // xy: (sin(p9), cos(p9)), z: wrapped animT * 0.03
+  @location(2) @interpolate(flat) trig9Y: vec4<f32>,
 };
 
 @vertex
 fn vs(@builtin(vertex_index) vid: u32) -> VOut {
   let p = vec2<f32>(f32((vid << 1u) & 2u), f32(vid & 2u));
   let ndc = p * 2.0 - 1.0;
+
+  // Non-DCE depthTex retention in VS unlocks Metal 3 HW Early-Z (depthCompare: greater-equal at 1e-6).
+  let dDims = textureDimensions(depthTex, 0);
+  let hasDepthTex = dDims.x > 0u && dDims.y > 0u;
+  let hwZ = select(2.0, 1e-6, hasDepthTex);
+  let zClip = select(0.0, hwZ, AE_HW_DEPTH);
+
+  let animT = ae.params0.y;
+  let phase = ae.params0.z;
+  let p4 = phase + animT * 0.025;
+  let p7 = -phase * 0.6;
+  let p9 = -phase * 1.2 + animT * 0.05;
+  let py = animT * 0.03;
+  let pyWrap = py - floor(py * (1.0 / 6.283185307179586) + 0.5) * 6.283185307179586;
+
   var out: VOut;
-  out.pos = vec4<f32>(ndc, 0.0, 1.0);
-  out.ndc = ndc;
+  out.pos = vec4<f32>(ndc, zClip, 1.0);
+  // Left-handed Arcward camera ray reconstruction matching frame/camera.ts verbatim (linear in ndc).
+  out.rawDir =
+    ae.camFwd.xyz +
+    ae.camRight.xyz * (ndc.x * ae.camRight.w) +
+    ae.camUp.xyz * (ndc.y * ae.camFwd.w);
+  out.trig47 = vec4<f32>(sin(p4), cos(p4), sin(p7), cos(p7));
+  out.trig9Y = vec4<f32>(sin(p9), cos(p9), pyWrap, 0.0);
   return out;
 }
 
@@ -48,64 +76,78 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     return vec4<f32>(0.0);
   }
 
-  // Left-handed Arcward camera ray reconstruction matching frame/camera.ts verbatim.
-  let rawDir =
-    ae.camFwd.xyz +
-    ae.camRight.xyz * (in.ndc.x * ae.camRight.w) +
-    ae.camUp.xyz * (in.ndc.y * ae.camFwd.w);
-  let dirLen2 = dot(rawDir, rawDir);
+  let dirLen2 = dot(in.rawDir, in.rawDir);
   if (dirLen2 <= 1e-12) {
     return vec4<f32>(0.0);
   }
-  let dir = rawDir * inverseSqrt(dirLen2);
+  let dir = in.rawDir * inverseSqrt(dirLen2);
 
   // Fast horizon & ring-meridian early-out BEFORE reading depthTex.
-  // The Ringworld arch soars strictly along the spinward/zenith meridian plane (dir.y == 0).
+  // The ring arch soars strictly along the spinward/zenith meridian plane (dir.y == 0).
   let absY = abs(dir.y);
   if (dir.z <= -0.015 || absY >= 0.72) {
     return vec4<f32>(0.0);
   }
 
-  // Strictly open-sky reversed-Z depth gate: terrain silhouettes & peaks keep exact 0 bleed.
-  let depthDimsI = vec2<i32>(textureDimensions(depthTex, 0));
-  if (depthDimsI.x > 0 && depthDimsI.y > 0) {
-    let px = clamp(vec2<i32>(in.pos.xy), vec2<i32>(0), depthDimsI - vec2<i32>(1));
-    let sceneDepth = textureLoad(depthTex, px, 0);
-    if (sceneDepth > 1e-6) {
-      return vec4<f32>(0.0);
+  // Strictly open-sky reversed-Z depth gate (software depthless fallback; bypassed under AE_HW_DEPTH).
+  if (!AE_HW_DEPTH) {
+    let depthDimsI = vec2<i32>(textureDimensions(depthTex, 0));
+    if (depthDimsI.x > 0 && depthDimsI.y > 0) {
+      let px = clamp(vec2<i32>(in.pos.xy), vec2<i32>(0), depthDimsI - vec2<i32>(1));
+      let sceneDepth = textureLoad(depthTex, px, 0);
+      if (sceneDepth > 1e-6) {
+        return vec4<f32>(0.0);
+      }
     }
   }
 
   // Soft Rayleigh arch-meridian halo: crisp luminous core along |dir.y| ~ 0 plus wider atmospheric veil.
-  let meridianCore = exp(-absY * absY * 18.0);
-  let meridianHalo = exp(-absY * absY * 4.2) * (1.0 - smoothstep(0.42, 0.72, absY));
-  let meridianEnvelope = meridianCore * 0.68 + meridianHalo * 0.44;
+  let absYH = ae_f(absY);
+  let y2 = absYH * absYH;
+  let meridianCore = exp2(y2 * ae_f(-25.96851));
+  let meridianHalo =
+    exp2(y2 * ae_f(-6.059319)) * (ae_f(1.0) - smoothstep(ae_f(0.42), ae_f(0.72), absYH));
+  let meridianEnvelope = meridianCore * ae_f(0.68) + meridianHalo * ae_f(0.44);
 
   // Archlight intensifies smoothly toward the soaring overhead arch (dir.z -> 1) and fades gently at the horizon.
-  let horizonFade = smoothstep(-0.01, 0.14, dir.z);
-  let zenithBoost = 0.52 + 0.48 * smoothstep(0.15, 0.88, dir.z);
+  let dirZH = ae_f(dir.z);
+  let horizonFade = smoothstep(ae_f(-0.01), ae_f(0.14), dirZH);
+  let zenithBoost = ae_f(0.52) + ae_f(0.48) * smoothstep(ae_f(0.15), ae_f(0.88), dirZH);
 
-  // Opposite-arch continent vs ocean albedo variation along the arch span (atan2(dir.x, dir.z) in [-pi/2, pi/2]).
-  // Exact 0-byte frozen under reducedMotion (animT == 0).
-  let archSpan = atan2(dir.x, max(dir.z, 0.001));
-  let animT = ae.params0.y;
-  let phase = ae.params0.z;
-  let continentWave =
-    0.5 +
-    0.5 * sin(archSpan * 4.0 + phase + animT * 0.025) * cos(archSpan * 7.0 - phase * 0.6);
+  // Opposite-arch continent vs ocean albedo variation via zero-atan2 Chebyshev harmonics of
+  // the meridian arch span angle in [-pi/2, pi/2]. Exact 0-byte frozen under reducedMotion (animT == 0).
+  let azZ = max(dir.z, 0.001);
+  let invR = inverseSqrt(dir.x * dir.x + azZ * azZ);
+  let s1 = ae_f(dir.x * invR);
+  let c1 = ae_f(azZ * invR);
+  let s2 = ae_f(2.0) * s1 * c1;
+  let c2 = c1 * c1 - s1 * s1;
+  let s4 = ae_f(2.0) * s2 * c2;
+  let c4 = c2 * c2 - s2 * s2;
+  let s8 = ae_f(2.0) * s4 * c4;
+  let c8 = c4 * c4 - s4 * s4;
+  let s7 = s8 * c1 - c8 * s1;
+  let c7 = c8 * c1 + s8 * s1;
+  let s9 = s8 * c1 + c8 * s1;
+  let c9 = c8 * c1 - s8 * s1;
+
+  let sin4 = s4 * ae_f(in.trig47.y) + c4 * ae_f(in.trig47.x);
+  let cos7 = c7 * ae_f(in.trig47.w) - s7 * ae_f(in.trig47.z);
+  let sin9 = s9 * ae_f(in.trig9Y.y) + c9 * ae_f(in.trig9Y.x);
+
+  let continentWave = ae_f(0.5) + ae_f(0.5) * sin4 * cos7;
   let cloudVeil =
-    0.86 +
-    0.14 * sin(archSpan * 9.0 - phase * 1.2 + animT * 0.05) * cos(absY * 6.5 + animT * 0.03);
+    ae_f(0.86) + ae_f(0.14) * sin9 * cos(absYH * ae_f(6.5) + ae_f(in.trig9Y.z));
 
-  let emeraldMix = smoothstep(0.28, 0.78, continentWave);
+  let emeraldMix = smoothstep(ae_f(0.28), ae_f(0.78), continentWave);
   let bounceCol = mix(
     ae_vec3(ae.ceruleanCol.rgb),
     ae_vec3(ae.emeraldCol.rgb),
-    ae_f(emeraldMix * 0.75),
+    emeraldMix * ae_f(0.75),
   );
 
   let maxHdr = ae.camUp.w;
-  let scale = strength * meridianEnvelope * horizonFade * zenithBoost * cloudVeil * 0.21;
-  let finalRgb = min(vec3<f32>(bounceCol) * scale, vec3<f32>(maxHdr));
+  let scale = ae_f(strength * 0.21) * meridianEnvelope * horizonFade * zenithBoost * cloudVeil;
+  let finalRgb = min(vec3<f32>(bounceCol * scale), vec3<f32>(maxHdr));
   return vec4<f32>(finalRgb, 0.0);
 }

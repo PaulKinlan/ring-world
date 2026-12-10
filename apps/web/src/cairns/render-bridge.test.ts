@@ -54,8 +54,18 @@ function makeFakePass(): RenderPass & {
   };
 }
 
-async function flushPort(): Promise<void> {
-  await new Promise((r) => setTimeout(r, 15));
+async function sendAndWaitPortMessage(port: MessagePort, emit: () => void): Promise<void> {
+  let delivered = false;
+  const onMessage = (): void => {
+    delivered = true;
+  };
+  port.addEventListener('message', onMessage, { once: true });
+  try {
+    emit();
+    await vi.waitFor(() => expect(delivered).toBe(true), { interval: 1, timeout: 5_000 });
+  } finally {
+    port.removeEventListener('message', onMessage);
+  }
 }
 
 describe('apps/web/cairns/render-bridge', () => {
@@ -150,8 +160,9 @@ describe('apps/web/cairns/render-bridge', () => {
 
     // Pre-pass send buffers cleanly and replays once `onPasses` mounts `SignalCairnsPass`.
     const batchA = [makeItem('c-1'), makeItem('b-1', 'beacon')];
-    sender.send(keyA, batchA, { active: true, reducedMotion: false });
-    await flushPort();
+    await sendAndWaitPortMessage(ch.port2, () => {
+      sender.send(keyA, batchA, { active: true, reducedMotion: false });
+    });
 
     const pass1 = makeFakePass();
     hooks.onRing?.(specA);
@@ -163,17 +174,19 @@ describe('apps/web/cairns/render-bridge', () => {
     expect(pass1.reducedStates.at(-1)).toBe(false);
 
     // Live reducedMotion toggle updates pass without wiping cairn batch.
-    sender.setReducedMotion(true);
-    await flushPort();
+    await sendAndWaitPortMessage(ch.port2, () => {
+      sender.setReducedMotion(true);
+    });
     expect(pass1.reducedStates.at(-1)).toBe(true);
 
     // Untrusted raw payload over port is sanitized at receiver boundary too.
-    ch.port1.postMessage({
-      type: 'setCairns',
-      ringKey: keyA,
-      items: [{ kind: 'cairn', pos: { ts0: Number.NaN, s: 0, u: 0, h: 0 } }, makeItem('c-2')],
+    await sendAndWaitPortMessage(ch.port2, () => {
+      ch.port1.postMessage({
+        type: 'setCairns',
+        ringKey: keyA,
+        items: [{ kind: 'cairn', pos: { ts0: Number.NaN, s: 0, u: 0, h: 0 } }, makeItem('c-2')],
+      });
     });
-    await flushPort();
     expect(pass1.batches.at(-1)).toEqual([makeItem('c-2')]);
 
     // WebGPU device recovery mounts a fresh pass -> replays latest batch & reducedMotion state!
@@ -186,19 +199,22 @@ describe('apps/web/cairns/render-bridge', () => {
     hooks.onRing?.(specB);
     expect(passRecovered.batches.at(-1)).toEqual([]);
 
-    sender.send(keyA, [makeItem('stale-a')]);
-    await flushPort();
+    await sendAndWaitPortMessage(ch.port2, () => {
+      sender.send(keyA, [makeItem('stale-a')]);
+    });
     expect(passRecovered.batches.at(-1)).toEqual([]);
 
     const batchB = [makeItem('b-ring2', 'beacon')];
-    sender.send(keyB, batchB, { reducedMotion: false });
-    await flushPort();
+    await sendAndWaitPortMessage(ch.port2, () => {
+      sender.send(keyB, batchB, { reducedMotion: false });
+    });
     expect(passRecovered.batches.at(-1)).toEqual(batchB);
     expect(passRecovered.reducedStates.at(-1)).toBe(false);
 
     // Clear empties active batch cleanly.
-    sender.clear(keyB);
-    await flushPort();
+    await sendAndWaitPortMessage(ch.port2, () => {
+      sender.clear(keyB);
+    });
     expect(passRecovered.batches.at(-1)).toEqual([]);
 
     sender.close();
@@ -251,8 +267,9 @@ describe('apps/web/cairns/render-bridge', () => {
     (arrPayload as { type?: string; ringKey?: string; items?: unknown[] }).type = 'setCairns';
     (arrPayload as { ringKey?: string }).ringKey = ringKey(spec);
     (arrPayload as { items?: unknown[] }).items = [makeItem('arr-sneak')];
-    ch.port1.postMessage(arrPayload);
-    await flushPort();
+    await sendAndWaitPortMessage(ch.port2, () => {
+      ch.port1.postMessage(arrPayload);
+    });
     expect(pass.batches.at(-1)).toEqual([]);
 
     // Non-array passes & invalid ring objects do not throw and clear active takers.

@@ -453,4 +453,26 @@ describe('AxialBeamsPass (?flags=axial-beams)', () => {
     expect(pass2.lastDrawCalls).toBe(0);
     expect(pass2.lastSkipReason).toBe('uninitialized');
   });
+
+  it('guards missing frameUniforms and non-callable standalone beginRenderPass before writeBuffer', async () => {
+    const gpu = makeMockGpu({ hasF16: true });
+    const ring = islandThreeRing(6);
+    const pass = createAxialBeamsPass();
+    await pass.init(gpu.device, ring);
+
+    const validCtx = gpu.makeCtx(ring, { sharedMode: 'none' });
+    pass.encode({ ...validCtx, frameUniforms: undefined as unknown as GPUBuffer });
+    expect(pass.lastDrawCalls).toBe(0);
+    expect(pass.lastSkipReason).toBe('uninitialized');
+
+    pass.encode({
+      ...validCtx,
+      encoder: {} as unknown as GPUCommandEncoder,
+    });
+    expect(pass.lastDrawCalls).toBe(0);
+    expect(pass.lastSkipReason).toBe('uninitialized');
+    expect(gpu.device.queue.writeBuffer).not.toHaveBeenCalled();
+
+    pass.destroy();
+  });
 });

@@ -1,5 +1,14 @@
 // Public exports for packages/worldgen/src/models (#1495, #2049).
 export {
+  type GeneratorModelSiteProfile,
+  isModelSitePosInOneillWindow,
+  isOneillOptionBModelWindow,
+  ONEILL_MODEL_SITE_WINDOW_MARGIN_FRAC,
+  oneillModelSiteBandPairCount,
+  resolveGeneratorModelSiteProfile,
+  resolveModelSiteProfileForSpec,
+} from './option-b.ts';
+export {
   type ConditionRule,
   clusterChanceAt,
   MODEL_SITE_BELT_CELL_M,

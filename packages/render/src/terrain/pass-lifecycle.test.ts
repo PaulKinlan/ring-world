@@ -15,7 +15,13 @@ import {
   TILE_LAYER_FLAG_WATER,
   TILE_LAYER_FLAG_WET,
 } from './cache.ts';
-import { buildTerrainShaderWgsl, TerrainPass } from './pass.ts';
+import {
+  buildTerrainShaderWgsl,
+  TERRAIN_HDR_CAP,
+  TERRAIN_SHADER_F16_WGSL,
+  TERRAIN_SHADER_WGSL,
+  TerrainPass,
+} from './pass.ts';
 import { selectTiles } from './select.ts';
 import { generateSyntheticTile } from './synthetic.ts';
 
@@ -1157,5 +1163,99 @@ describe('TerrainPass GPU lifecycle and init fencing (#710)', () => {
 
     pass.destroy();
     expect(pass.sampleResidentHeight(1, 32, 32)).toBeNull();
+  });
+
+  it('exports pow-free TERRAIN_SHADER_WGSL/F16 with finite TERRAIN_HDR_CAP, usingF16 reset, and 5-arg applySharedColorViewport on encode()', async () => {
+    expect(TERRAIN_HDR_CAP).toBe(32);
+    expect(TERRAIN_SHADER_WGSL).toBe(buildTerrainShaderWgsl(false));
+    expect(TERRAIN_SHADER_F16_WGSL).toBe(buildTerrainShaderWgsl(true));
+    const stripComments = (wgsl: string) => wgsl.replace(/\/\/[^\n]*/g, '');
+    expect(stripComments(TERRAIN_SHADER_WGSL)).not.toMatch(/\bpow\s*\(/);
+    expect(stripComments(TERRAIN_SHADER_F16_WGSL)).not.toMatch(/\bpow\s*\(/);
+    expect(TERRAIN_SHADER_WGSL).toContain('const TERRAIN_HDR_CAP: f32 = 32.0;');
+    expect(TERRAIN_SHADER_F16_WGSL).toContain('const TERRAIN_HDR_CAP: f32 = 32.0;');
+    expect(TERRAIN_SHADER_F16_WGSL.startsWith('enable f16;\n')).toBe(true);
+    expect(TERRAIN_SHADER_F16_WGSL).toContain('min(outPeak, TERRAIN_HDR_CAP)');
+
+    const { device } = makeMockDevice();
+    (device as unknown as { features: Set<string> }).features = new Set(['shader-f16']);
+    const ring = debugRing();
+    const pass = new TerrainPass({ ringKey: 'terrain-viewport-test' });
+    expect(pass.usingF16).toBe(false);
+    await pass.init(device, ring);
+    expect(pass.usingF16).toBe(true);
+    expect(pass.usingF16).toBe(pass.shaderF16Enabled);
+    pass.setRing(ring, 'terrain-viewport-test');
+    pass.preloadTile({
+      key: { level: 0, ts: 0, tu: 0 },
+      ringKey: 'terrain-viewport-test',
+      heights: new Float32Array(TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES).fill(10),
+      material: new Uint8Array(TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES).fill(2),
+      minH: 10,
+      maxH: 10,
+    });
+
+    const viewports: Array<readonly [number, number, number, number]> = [];
+    const scissors: Array<readonly [number, number, number, number]> = [];
+    const encoder = {
+      beginRenderPass() {
+        return {
+          setViewport(x: number, y: number, w: number, h: number) {
+            viewports.push([x, y, w, h]);
+          },
+          setScissorRect(x: number, y: number, w: number, h: number) {
+            scissors.push([x, y, w, h]);
+          },
+          setBindGroup() {},
+          setPipeline() {},
+          setVertexBuffer() {},
+          setIndexBuffer() {},
+          drawIndexed() {},
+          end() {},
+        };
+      },
+    } as unknown as GPUCommandEncoder;
+
+    const view = emptyViewState();
+    view.h = 15;
+    const origin = { absS: 0, u: 0, h: 0 };
+    // Dynamic resolution scaling: targets.internalWidth/internalHeight < ctx.width/ctx.height.
+    pass.encode({
+      device,
+      encoder,
+      view,
+      origin,
+      ring,
+      frameUniforms: {} as GPUBuffer,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      quality: 'low',
+      width: 1280,
+      height: 720,
+      targets: { internalWidth: 960, internalHeight: 540 },
+    } as unknown as FrameContext);
+    expect(viewports[0]).toEqual([0, 0, 960, 540]);
+    expect(scissors[0]).toEqual([0, 0, 960, 540]);
+
+    // Fallback to ctx.width/ctx.height when targets is absent.
+    pass.encode({
+      device,
+      encoder,
+      view,
+      origin,
+      ring,
+      frameUniforms: {} as GPUBuffer,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      quality: 'low',
+      width: 800,
+      height: 450,
+    } as unknown as FrameContext);
+    expect(viewports[1]).toEqual([0, 0, 800, 450]);
+    expect(scissors[1]).toEqual([0, 0, 800, 450]);
+
+    pass.destroy();
+    expect(pass.usingF16).toBe(false);
+    expect(pass.shaderF16Enabled).toBe(false);
   });
 });

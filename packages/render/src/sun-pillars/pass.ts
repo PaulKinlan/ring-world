@@ -14,6 +14,7 @@ import {
   applySharedColorViewport,
   createSharedColorPipelines,
   type HifiFrameContext,
+  READ_ONLY_DEPTH_STENCIL,
   resolveSharedColorPipeline,
 } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
@@ -57,6 +58,16 @@ export const SUN_PILLARS_SHADER_F16_WGSL = composeWgsl(
   sunPillarsBodyWgsl,
 );
 
+function createPipeline(
+  device: GPUDevice,
+  desc: GPURenderPipelineDescriptor,
+): Promise<GPURenderPipeline> {
+  if (typeof device.createRenderPipelineAsync === 'function') {
+    return device.createRenderPipelineAsync(desc);
+  }
+  return Promise.resolve(device.createRenderPipeline(desc));
+}
+
 function safeDestroy(resource: { destroy(): void } | null | undefined): void {
   if (!resource) return;
   try {
@@ -74,6 +85,7 @@ export class SunPillarsPass implements RenderPass {
   #device: GPUDevice | null = null;
   #pipeline: GPURenderPipeline | null = null;
   #readOnlyDepthPipeline: GPURenderPipeline | null = null;
+  #readOnlyHwDepthPipeline: GPURenderPipeline | null = null;
   #layout: GPUBindGroupLayout | null = null;
   #paramsBuffer: GPUBuffer | null = null;
   #bindGroup: GPUBindGroup | null = null;
@@ -189,6 +201,17 @@ export class SunPillarsPass implements RenderPass {
       if (!pipelines || this.#initToken !== token || this.#destroyed) {
         return;
       }
+      const readOnlyHwDepth = await createPipeline(device, {
+        ...baseDesc,
+        label: 'sun-pillars (ro-depth hw-z)',
+        fragment: baseDesc.fragment
+          ? { ...baseDesc.fragment, constants: { SP_HW_DEPTH: 1 } }
+          : undefined,
+        depthStencil: { ...READ_ONLY_DEPTH_STENCIL, depthCompare: 'greater-equal' },
+      });
+      if (this.#initToken !== token || this.#destroyed) {
+        return;
+      }
 
       paramsBuffer = device.createBuffer({
         label: 'sun-pillars-uniforms',
@@ -200,6 +223,7 @@ export class SunPillarsPass implements RenderPass {
       this.#layout = layout;
       this.#pipeline = pipelines.depthless;
       this.#readOnlyDepthPipeline = pipelines.readOnlyDepth;
+      this.#readOnlyHwDepthPipeline = readOnlyHwDepth;
       this.#paramsBuffer = paramsBuffer;
       this.#usingF16 = hasF16;
     } catch (err) {
@@ -266,6 +290,17 @@ export class SunPillarsPass implements RenderPass {
       return;
     }
 
+    const shared = hifiCtx.sharedColorPass;
+    const roPipe =
+      packed.subsunWeight <= 1e-4 && this.#readOnlyHwDepthPipeline
+        ? this.#readOnlyHwDepthPipeline
+        : this.#readOnlyDepthPipeline;
+    const sharedPipe = resolveSharedColorPipeline(shared, pipeline, roPipe);
+    if (!(shared && sharedPipe) && typeof ctx.encoder.beginRenderPass !== 'function') {
+      this.lastSkipReason = 'uninitialized';
+      return;
+    }
+
     this.lastSkipReason = 'active';
 
     device.queue.writeBuffer(
@@ -297,8 +332,6 @@ export class SunPillarsPass implements RenderPass {
       this.#boundDepthView = ctx.depthView;
     }
 
-    const shared = hifiCtx.sharedColorPass;
-    const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
     if (shared && sharedPipe) {
       applySharedColorViewport(shared.encoder, targetW, targetH, ctx.width, ctx.height);
       shared.encoder.setPipeline(sharedPipe);
@@ -334,6 +367,7 @@ export class SunPillarsPass implements RenderPass {
     this.#paramsBuffer = null;
     this.#pipeline = null;
     this.#readOnlyDepthPipeline = null;
+    this.#readOnlyHwDepthPipeline = null;
     this.#layout = null;
     this.#bindGroup = null;
     this.#boundFrameUniforms = null;

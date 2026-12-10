@@ -46,8 +46,25 @@ function makeFakePass(): RenderPass & {
   };
 }
 
-async function flushPort(): Promise<void> {
-  await new Promise((r) => setTimeout(r, 15));
+async function sendAndWaitPortMessages(
+  port: MessagePort,
+  expectedCount: number,
+  emit: () => void,
+): Promise<void> {
+  let delivered = 0;
+  const onMessage = (): void => {
+    delivered++;
+  };
+  port.addEventListener('message', onMessage);
+  try {
+    emit();
+    await vi.waitFor(() => expect(delivered).toBeGreaterThanOrEqual(expectedCount), {
+      interval: 1,
+      timeout: 5_000,
+    });
+  } finally {
+    port.removeEventListener('message', onMessage);
+  }
 }
 
 describe('apps/web/weather/render-bridge', () => {
@@ -122,8 +139,9 @@ describe('apps/web/weather/render-bridge', () => {
 
     // Pre-pass sample buffered and replayed on onPasses.
     const sampleA = makeSample();
-    sender.send(keyA, sampleA);
-    await flushPort();
+    await sendAndWaitPortMessages(ch.port2, 1, () => {
+      sender.send(keyA, sampleA);
+    });
 
     const pass1 = makeFakePass();
     hooks.onRing?.(specA);
@@ -134,8 +152,9 @@ describe('apps/web/weather/render-bridge', () => {
 
     // Live update arrives on port -> delivered immediately.
     const sampleA2 = makeSample({ precipKind: 'dust', precipRate: 0.4 });
-    sender.send(keyA, sampleA2);
-    await flushPort();
+    await sendAndWaitPortMessages(ch.port2, 1, () => {
+      sender.send(keyA, sampleA2);
+    });
     expect(pass1.samples.at(-1)).toEqual(sampleA2);
 
     // Device recovery mounts fresh WeatherPass -> replays latest sample immediately.
@@ -147,18 +166,21 @@ describe('apps/web/weather/render-bridge', () => {
     hooks.onRing?.(specB);
     expect(passRecovered.samples.at(-1)).toBeNull();
 
-    sender.send(keyA, makeSample({ precipKind: 'snow' }));
-    await flushPort();
+    await sendAndWaitPortMessages(ch.port2, 1, () => {
+      sender.send(keyA, makeSample({ precipKind: 'snow' }));
+    });
     expect(passRecovered.samples.at(-1)).toBeNull();
 
     // New ringB sample delivers cleanly, then clear() resets back to null.
     const sampleB = makeSample({ precipKind: 'snow', tempC: -4 });
-    sender.send(keyB, sampleB);
-    await flushPort();
+    await sendAndWaitPortMessages(ch.port2, 1, () => {
+      sender.send(keyB, sampleB);
+    });
     expect(passRecovered.samples.at(-1)).toEqual(sampleB);
 
-    sender.clear(keyB);
-    await flushPort();
+    await sendAndWaitPortMessages(ch.port2, 1, () => {
+      sender.clear(keyB);
+    });
     expect(passRecovered.samples.at(-1)).toBeNull();
 
     sender.close();
@@ -196,18 +218,20 @@ describe('apps/web/weather/render-bridge', () => {
     hooks.onPasses?.([pass], spec);
     pass.samples.length = 0;
 
-    sender.send(key, makeSample());
-    await flushPort();
+    await sendAndWaitPortMessages(ch.port2, 1, () => {
+      sender.send(key, makeSample());
+    });
     expect(pass.samples).toHaveLength(1);
 
     // Malformed payloads arriving directly on the port are ignored.
-    ch.port1.postMessage(['bad']);
-    ch.port1.postMessage({
-      type: 'setWeatherSample',
-      ringKey: key,
-      sample: { precipKind: 'evil' },
+    await sendAndWaitPortMessages(ch.port2, 2, () => {
+      ch.port1.postMessage(['bad']);
+      ch.port1.postMessage({
+        type: 'setWeatherSample',
+        ringKey: key,
+        sample: { precipKind: 'evil' },
+      });
     });
-    await flushPort();
     expect(pass.samples).toHaveLength(1);
 
     // Non-array passes & malformed RingSpec must not throw.

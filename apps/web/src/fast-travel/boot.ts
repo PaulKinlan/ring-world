@@ -19,10 +19,14 @@ import {
   buildGeneratorCuratedDestinations,
   buildOneillAxisVistaShortcut,
   buildOneillLandStripShortcuts,
+  buildOnlineRelayDestination,
+  buildShelterBeaconDestination,
   computeSwoopPose,
   FAST_TRAVEL_ARRIVAL_PROFILES,
+  FAST_TRAVEL_BEACON_EVENT,
   FAST_TRAVEL_CATEGORIES,
   FAST_TRAVEL_MAX_BREADCRUMB,
+  FAST_TRAVEL_RELAY_EVENT,
   FAST_TRAVEL_SWOOP_DURATION_MS,
   type FastTravelBookmark,
   type FastTravelCategoryId,
@@ -65,6 +69,7 @@ export interface FastTravelController {
   readonly curatedDestinations: readonly ScenicDestination[];
   readonly stripShortcuts: readonly ScenicDestination[];
   readonly axisVistaShortcut: ScenicDestination | null;
+  readonly liveDestinations: readonly ScenicDestination[];
   readonly history: readonly FastTravelHistoryEntry[];
   readonly bookmarks: readonly FastTravelBookmark[];
   setOpen(next: boolean): void;
@@ -105,6 +110,7 @@ export const FAST_TRAVEL_CSS = `
   color: #f0f6fc;
 }
 html.aw-clean .aw-ft-host,
+body.aw-clean .aw-ft-host,
 body:has(.aw-ui.aw-clean) .aw-ft-host {
   display: none;
 }
@@ -424,7 +430,6 @@ body:has(.aw-ui.aw-clean) .aw-ft-host {
   .aw-ft-btn,
   .aw-ft-btn:hover,
   .aw-ft-btn:focus-visible,
-  .aw-ft-btn:disabled,
   .aw-ft-btn-danger,
   .aw-ft-btn-danger:hover,
   .aw-ft-btn-danger:focus-visible,
@@ -437,6 +442,13 @@ body:has(.aw-ui.aw-clean) .aw-ft-host {
     background: ButtonFace;
     color: ButtonText;
     border-color: ButtonText;
+  }
+  .aw-ft-btn:disabled,
+  .aw-ft-chip:disabled {
+    background: ButtonFace;
+    color: GrayText;
+    border-color: GrayText;
+    opacity: 1;
   }
   .aw-ft-title,
   .aw-ft-sub,
@@ -483,9 +495,12 @@ function ensureStyles(doc: Document): void {
 
 function releaseStyles(doc: Document): void {
   const count = styleRefCounts.get(doc) ?? 0;
-  if (count <= 1) {
+  if (count <= 0) return;
+  if (count === 1) {
     styleRefCounts.delete(doc);
-    doc.getElementById(STYLE_ID)?.remove();
+    if (typeof doc.getElementById === 'function') {
+      doc.getElementById(STYLE_ID)?.remove();
+    }
   } else {
     styleRefCounts.set(doc, count - 1);
   }
@@ -561,6 +576,8 @@ export function attachFastTravel(
   let curatedDestinations: readonly ScenicDestination[] = [];
   let stripShortcuts: readonly ScenicDestination[] = [];
   let axisVistaShortcut: ScenicDestination | null = null;
+  let liveShelterBeacon: ScenicDestination | null = null;
+  const liveOnlineRelays = new Map<string, ScenicDestination>();
   let history: readonly FastTravelHistoryEntry[] = [];
   let lastArrivalLabel = 'Starting Spot';
   let bookmarks: readonly FastTravelBookmark[] = loadFastTravelBookmarks(
@@ -627,6 +644,8 @@ export function attachFastTravel(
   let filterCountEl: HTMLSpanElement | null = null;
   let stripSectionEl: HTMLDivElement | null = null;
   let stripGrid: HTMLDivElement | null = null;
+  let liveSectionEl: HTMLDivElement | null = null;
+  let liveGrid: HTMLDivElement | null = null;
   let curatedSectionEl: HTMLDivElement | null = null;
   let curatedHeadingEl: HTMLHeadingElement | null = null;
   let curatedGrid: HTMLDivElement | null = null;
@@ -822,6 +841,57 @@ export function attachFastTravel(
 
       card.append(info, actions);
       curatedGrid.appendChild(card);
+    }
+  };
+
+  const getLiveDestinations = (): readonly ScenicDestination[] => {
+    const out: ScenicDestination[] = [];
+    if (liveShelterBeacon) out.push(liveShelterBeacon);
+    for (const relay of liveOnlineRelays.values()) out.push(relay);
+    return out;
+  };
+
+  const renderLiveDestinations = (): void => {
+    if (!liveSectionEl || !liveGrid || !doc) return;
+    while (liveGrid.firstChild) liveGrid.removeChild(liveGrid.firstChild);
+    const live = getLiveDestinations();
+    if (live.length === 0) {
+      liveSectionEl.hidden = true;
+      return;
+    }
+    liveSectionEl.hidden = false;
+    for (const dest of live) {
+      const card = doc.createElement('div');
+      card.className = 'aw-ft-card';
+      card.dataset.kind = dest.kind;
+      card.dataset.liveId = dest.id;
+
+      const info = doc.createElement('div');
+      const lbl = doc.createElement('div');
+      lbl.className = 'aw-ft-card-label';
+      lbl.textContent = dest.label;
+      const meta = doc.createElement('div');
+      meta.className = 'aw-ft-card-meta';
+      meta.textContent = dest.subtitle;
+      info.append(lbl, meta);
+
+      const actions = doc.createElement('div');
+      actions.className = 'aw-ft-row';
+      const goBtn = doc.createElement('button');
+      goBtn.type = 'button';
+      goBtn.className = 'aw-ft-btn aw-ft-btn-primary';
+      goBtn.dataset.action =
+        dest.kind === 'shelter-beacon' ? 'warp-shelter-beacon' : 'warp-online-relay';
+      goBtn.textContent = dest.mode === 'fly' ? 'Warp (Fly)' : 'Warp';
+      goBtn.addEventListener('click', () => {
+        warpTo({ pos: dest.pos, look: dest.look, mode: dest.mode }, dest.label, {
+          applyProfile: arrivalProfile !== 'walk',
+        });
+      });
+      actions.appendChild(goBtn);
+
+      card.append(info, actions);
+      liveGrid.appendChild(card);
     }
   };
 
@@ -1560,6 +1630,17 @@ export function attachFastTravel(
       arrivalRow.appendChild(btn);
     }
 
+    const liveSection = doc.createElement('div');
+    liveSection.className = 'aw-ft-section';
+    liveSection.dataset.ftSection = 'live-beacons';
+    liveSection.hidden = true;
+    const liveHeading = doc.createElement('h3');
+    liveHeading.className = 'aw-ft-section-title';
+    liveHeading.textContent = 'Live Beacons & Online Relays';
+    const liveGridEl = doc.createElement('div');
+    liveGridEl.className = 'aw-ft-grid';
+    liveSection.append(liveHeading, liveGridEl);
+
     const stripSection = doc.createElement('div');
     stripSection.className = 'aw-ft-section';
     stripSection.dataset.ftSection = 'oneill-strips';
@@ -1662,6 +1743,7 @@ export function attachFastTravel(
       arrivalHeading,
       arrivalRow,
       filterBar,
+      liveSection,
       stripSection,
       curatedSection,
       scenicHeading,
@@ -1689,6 +1771,8 @@ export function attachFastTravel(
     filterCountEl = countSpan;
     stripSectionEl = stripSection;
     stripGrid = stripGridEl;
+    liveSectionEl = liveSection;
+    liveGrid = liveGridEl;
     curatedSectionEl = curatedSection;
     curatedHeadingEl = curatedHeading;
     curatedGrid = curatedGridEl;
@@ -1701,6 +1785,7 @@ export function attachFastTravel(
     statusEl = status;
     progressEl = progress;
     progressTextEl = pText;
+    renderLiveDestinations();
     renderStripShortcuts();
     renderCuratedDestinations();
     renderDestinations();
@@ -1708,7 +1793,46 @@ export function attachFastTravel(
     renderBookmarks();
   }
 
+  const seenSignalEvents = new WeakSet<Event>();
+  const onBeaconDeployed = (ev: Event): void => {
+    if (stopped || seenSignalEvents.has(ev)) return;
+    seenSignalEvents.add(ev);
+    const spec = app?.spec;
+    if (!spec) return;
+    const dest = buildShelterBeaconDestination(
+      (ev as CustomEvent<unknown>).detail,
+      spec,
+      readOriginPose().pos,
+      cachedSampler ?? (() => 0),
+    );
+    if (!dest) return;
+    liveShelterBeacon = dest;
+    renderLiveDestinations();
+    setStatus(`${dest.label} ready in Fast Travel.`);
+  };
+
+  const onRelayRepaired = (ev: Event): void => {
+    if (stopped || seenSignalEvents.has(ev)) return;
+    seenSignalEvents.add(ev);
+    const spec = app?.spec;
+    if (!spec) return;
+    const dest = buildOnlineRelayDestination(
+      (ev as CustomEvent<unknown>).detail,
+      spec,
+      readOriginPose().pos,
+      cachedSampler ?? (() => 0),
+    );
+    if (!dest) return;
+    liveOnlineRelays.set(dest.id, dest);
+    renderLiveDestinations();
+    setStatus(`${dest.label} ready in Fast Travel.`);
+  };
+
   win?.addEventListener?.('keydown', onKeyDown, true);
+  doc?.addEventListener?.(FAST_TRAVEL_BEACON_EVENT, onBeaconDeployed, { passive: true });
+  win?.addEventListener?.(FAST_TRAVEL_BEACON_EVENT, onBeaconDeployed, { passive: true });
+  doc?.addEventListener?.(FAST_TRAVEL_RELAY_EVENT, onRelayRepaired, { passive: true });
+  win?.addEventListener?.(FAST_TRAVEL_RELAY_EVENT, onRelayRepaired, { passive: true });
 
   const offView = app.sim?.on?.('view', (m) => {
     if (stopped || !m || typeof m !== 'object') return;
@@ -1731,8 +1855,11 @@ export function attachFastTravel(
     curatedDestinations = [];
     stripShortcuts = [];
     axisVistaShortcut = null;
+    liveShelterBeacon = null;
+    liveOnlineRelays.clear();
     history = [];
     lastArrivalLabel = 'Starting Spot';
+    renderLiveDestinations();
     renderStripShortcuts();
     renderCuratedDestinations();
     renderDestinations();
@@ -1769,6 +1896,9 @@ export function attachFastTravel(
     get axisVistaShortcut() {
       return axisVistaShortcut;
     },
+    get liveDestinations() {
+      return getLiveDestinations();
+    },
     get history() {
       return history;
     },
@@ -1793,6 +1923,10 @@ export function attachFastTravel(
       stopped = true;
       cancelWarp();
       win?.removeEventListener?.('keydown', onKeyDown, true);
+      doc?.removeEventListener?.(FAST_TRAVEL_BEACON_EVENT, onBeaconDeployed);
+      win?.removeEventListener?.(FAST_TRAVEL_BEACON_EVENT, onBeaconDeployed);
+      doc?.removeEventListener?.(FAST_TRAVEL_RELAY_EVENT, onRelayRepaired);
+      win?.removeEventListener?.(FAST_TRAVEL_RELAY_EVENT, onRelayRepaired);
       try {
         offView?.();
       } catch {
@@ -1823,6 +1957,8 @@ export function attachFastTravel(
       filterCountEl = null;
       stripSectionEl = null;
       stripGrid = null;
+      liveSectionEl = null;
+      liveGrid = null;
       curatedSectionEl = null;
       curatedHeadingEl = null;
       curatedGrid = null;
@@ -1840,6 +1976,8 @@ export function attachFastTravel(
       curatedDestinations = [];
       stripShortcuts = [];
       axisVistaShortcut = null;
+      liveShelterBeacon = null;
+      liveOnlineRelays.clear();
       history = [];
       if (doc) releaseStyles(doc);
     },

@@ -23,10 +23,13 @@ import {
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
-const CSS = `
+export const CHORD_ARC_CSS = `
 .aw-panel.aw-p-chord-arc {
   min-width: 15.5em;
   max-width: 20em;
+  max-height: calc(100dvh - 140px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 0.56em 0.78em;
   border-radius: var(--aw-radius, 0.8em);
   background: var(--aw-bg, rgb(10 15 26 / var(--aw-bg-alpha, 0.86)));
@@ -36,8 +39,31 @@ const CSS = `
 }
 .aw-panel.aw-p-chord-arc[hidden],
 html.aw-clean .aw-panel.aw-p-chord-arc,
+body.aw-clean .aw-panel.aw-p-chord-arc,
+body:has(.aw-ui.aw-clean) .aw-panel.aw-p-chord-arc,
 .aw-ui.aw-clean .aw-panel.aw-p-chord-arc {
   display: none;
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) .aw-panel.aw-p-chord-arc,
+:where(body:has(.aw-toast.aw-show)) .aw-panel.aw-p-chord-arc {
+  max-height: calc(100dvh - 196px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden]))) .aw-panel.aw-p-chord-arc,
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) .aw-panel.aw-p-chord-arc {
+  max-height: calc(100dvh - 248px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) .aw-panel.aw-p-chord-arc {
+  max-height: calc(100dvh - 300px);
+}
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden]))) .aw-panel.aw-p-chord-arc {
+  max-height: calc(100dvh - 220px);
+}
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) .aw-panel.aw-p-chord-arc,
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-toast.aw-show)) .aw-panel.aw-p-chord-arc {
+  max-height: calc(100dvh - 276px);
+}
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) .aw-panel.aw-p-chord-arc {
+  max-height: calc(100dvh - 328px);
 }
 .aw-p-chord-arc .aw-ca-head {
   display: flex;
@@ -184,6 +210,7 @@ html.aw-clean .aw-panel.aw-p-chord-arc,
 }
 @media (forced-colors: active) {
   .aw-panel.aw-p-chord-arc {
+    forced-color-adjust: auto;
     background: Canvas;
     background-color: Canvas;
     color: CanvasText;
@@ -208,6 +235,7 @@ html.aw-clean .aw-panel.aw-p-chord-arc,
   }
   .aw-ui .aw-p-chord-arc button.aw-ca-btn,
   .aw-p-chord-arc button.aw-ca-btn {
+    forced-color-adjust: auto;
     background: ButtonFace;
     color: ButtonText;
     border-color: ButtonText;
@@ -220,9 +248,19 @@ html.aw-clean .aw-panel.aw-p-chord-arc,
     color: ButtonText;
     border-color: Highlight;
     outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+  .aw-ui .aw-p-chord-arc button.aw-ca-btn:disabled,
+  .aw-p-chord-arc button.aw-ca-btn:disabled {
+    background: ButtonFace;
+    color: GrayText;
+    border-color: GrayText;
+    opacity: 1;
   }
 }
 `;
+
+const CSS = CHORD_ARC_CSS;
 
 export interface ChordArcPanelHandle extends PanelInstance {
   /** Applies a snapshot directly (helpful for unit/workbench tests without DOM event dispatch). */

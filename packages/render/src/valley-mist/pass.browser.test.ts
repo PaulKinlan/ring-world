@@ -20,6 +20,7 @@ import { skyLightFill } from '../sky/light-compat.ts';
 import { createSkyPass } from '../sky/pass.ts';
 import { skyPresetById } from '../sky/presets.ts';
 import { TerrainPass } from '../terrain/pass.ts';
+import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
 import { createValleyMistPass, VALLEY_MIST_PASS_ORDER, flag as valleyMistFlag } from './pass.ts';
 
 const created: Renderer[] = [];
@@ -190,7 +191,8 @@ describe('ValleyMistPass (WebGPU)', () => {
     const valleyOnB = (await captureFrame(r)).rgba;
     expect(maxPixelDiff(valleyOnA, valleyOnB)).toBeGreaterThan(2);
 
-    // 3. Reduced motion -> exact 0-byte pixel freeze across +60 s.
+    // 3. Reduced motion -> exact 0-byte pixel freeze across +60 s (settle TerrainPass specialized pipelines first, #3014).
+    await terrainPass.waitForPendingPipelines();
     mistPass.setReducedMotion(true);
     mistPass.setAnimationTime(5.0);
     const frozenA = (await captureFrame(r)).rgba;
@@ -259,6 +261,11 @@ describe('ValleyMistPass (WebGPU)', () => {
     await r.start();
     r.setRing(ring);
     await waitFor(() => r.stats.passes.length === 2);
+    const device = r.device;
+    if (!device) throw new Error('expected WebGPU device');
+    device.pushErrorScope('validation');
+    const adapter = await navigator.gpu?.requestAdapter();
+    const isSoftware = isSoftwareWebGpuAdapter(adapter ?? null);
 
     const rk = computeRingKey(ring);
     for (let ts = 0; ts <= 2; ts++) {
@@ -289,12 +296,16 @@ describe('ValleyMistPass (WebGPU)', () => {
       if (i >= 3) samples.push(mistPass.lastEncodeCpuMs);
     }
     await r.device?.queue.onSubmittedWorkDone();
+    const validationErr = await device.popErrorScope();
+    expect(validationErr).toBeNull();
     samples.sort((a, b) => a - b);
     const p50Cpu = samples[Math.floor(samples.length / 2)] ?? 0;
-    console.log(`valley-mist 1080p high: cpuP50=${p50Cpu.toFixed(3)} ms`);
+    console.log(
+      `valley-mist 1080p high: cpuP50=${p50Cpu.toFixed(4)} ms f16=${mistPass.usingF16} sw=${isSoftware}`,
+    );
     expect(r.stats.passes).toContain('valley-mist');
     expect(mistPass.lastDrawn).toBe(true);
-    expect(p50Cpu).toBeLessThan(1.8); // 10x CI cap vs 0.18 ms real budget
+    expect(p50Cpu).toBeLessThan(isSoftware ? 18 : 1.8); // 10x CI cap vs 0.18 ms real budget
     expect(fatals).toEqual([]);
   }, 90_000);
 });

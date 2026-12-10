@@ -234,13 +234,24 @@ describe('ring-picker/panel (#1908)', () => {
     vi.unstubAllGlobals();
   });
 
-  it('includes focus-visible, prefers-reduced-motion, and forced-colors CSS coverage', () => {
+  it('includes zero-!important focus-visible, Clean View, prefers-reduced-motion, and forced-colors CSS coverage', () => {
+    expect(RING_PICKER_CSS).not.toContain('!important');
     expect(RING_PICKER_CSS).toContain(':focus-visible');
     expect(RING_PICKER_CSS).toContain('@media (prefers-reduced-motion: reduce)');
+    expect(RING_PICKER_CSS).toContain('html.aw-clean .aw-panel.aw-p-ring-picker');
+    expect(RING_PICKER_CSS).toContain('body.aw-clean .aw-panel.aw-p-ring-picker');
+    expect(RING_PICKER_CSS).toContain('body:has(.aw-ui.aw-clean) .aw-panel.aw-p-ring-picker');
+    expect(RING_PICKER_CSS).toContain('.aw-ui.aw-clean .aw-panel.aw-p-ring-picker');
     expect(RING_PICKER_CSS).toContain('@media (forced-colors: active)');
-    expect(RING_PICKER_CSS).toContain('forced-color-adjust: auto');
-    expect(RING_PICKER_CSS).toContain('ButtonText');
-    expect(RING_PICKER_CSS).toContain('HighlightText');
+    const fcBlock = RING_PICKER_CSS.slice(
+      RING_PICKER_CSS.indexOf('@media (forced-colors: active)'),
+    );
+    expect(fcBlock).toContain('forced-color-adjust: auto');
+    expect(fcBlock).toContain('ButtonText');
+    expect(fcBlock).toContain('Field');
+    expect(fcBlock).toContain('FieldText');
+    expect(fcBlock).toContain('HighlightText');
+    expect(fcBlock).toContain('color: GrayText;');
   });
 
   it('releases pointer lock/input, restores Tour focus on Exit/Escape, and ref-counts styles across mounts', () => {

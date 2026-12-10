@@ -4,7 +4,6 @@
 // capture-phase `Escape`, cross-tab `localStorage` sync, and full idempotent `stop()`.
 import { floorMod, type RingPos } from '@arcward/core';
 import type { App } from '../app.ts';
-import { isCleanViewActive } from '../keyboard-guards.ts';
 import { tAt } from '../world.ts';
 import {
   buildFieldGuideNoteText,
@@ -20,6 +19,7 @@ import {
   type FieldGuideMilestoneId,
   type FieldGuideTabId,
   filterFieldGuideBiomeProfiles,
+  isFieldGuideCleanViewActive,
   loadDiscoveredMilestones,
   normalizeDiscoveredMilestones,
   type StorageLike,
@@ -27,6 +27,12 @@ import {
   shouldCloseFieldGuideOnEscape,
   shouldToggleFieldGuide,
 } from './entries.ts';
+import {
+  applyFieldGuideDiscoveryUpdate,
+  FIELD_GUIDE_LIVE_DISCOVERY_EVENTS,
+  type FieldGuideLiveHighlight,
+  parseFieldGuideLiveDiscovery,
+} from './live-discoveries.ts';
 
 const STYLE_ID = 'aw-field-guide-style';
 const DEFAULT_SAMPLE_MS = 500;
@@ -384,7 +390,23 @@ export const FIELD_GUIDE_CSS = `
     forced-color-adjust: auto;
     background: Canvas;
     color: CanvasText;
-    border: 1px solid ButtonBorder;
+    border: 1px solid CanvasText;
+  }
+  .aw-fg-title,
+  .aw-fg-sub,
+  .aw-fg-copy-status,
+  .aw-fg-search-count,
+  .aw-fg-empty,
+  .aw-fg-sec-title,
+  .aw-fg-card-name,
+  .aw-fg-formula,
+  .aw-fg-note,
+  .aw-fg-body,
+  .aw-fg-ms-title,
+  .aw-fg-ms-hint,
+  .aw-fg-kv-k,
+  .aw-fg-kv-v {
+    color: inherit;
   }
   .aw-fg-badge,
   .aw-fg-chip {
@@ -392,17 +414,36 @@ export const FIELD_GUIDE_CSS = `
     border: 1px solid ButtonText;
   }
   .aw-fg-pill,
-  .aw-fg-pill:hover,
+  .aw-fg-pill:hover:not(:disabled),
   .aw-fg-btn,
-  .aw-fg-btn:hover,
+  .aw-fg-btn:hover:not(:disabled),
   .aw-fg-copy-btn,
-  .aw-fg-copy-btn:hover,
+  .aw-fg-copy-btn:hover:not(:disabled),
   .aw-fg-tab,
-  .aw-fg-tab:hover {
+  .aw-fg-tab:hover:not(:disabled) {
     forced-color-adjust: auto;
     background: ButtonFace;
     color: ButtonText;
     border: 1px solid ButtonText;
+  }
+  .aw-fg-pill:hover:not(:disabled),
+  .aw-fg-btn:hover:not(:disabled),
+  .aw-fg-copy-btn:hover:not(:disabled),
+  .aw-fg-tab:hover:not(:disabled) {
+    border-color: Highlight;
+  }
+  .aw-fg-pill:disabled,
+  .aw-fg-pill:disabled:hover,
+  .aw-fg-btn:disabled,
+  .aw-fg-btn:disabled:hover,
+  .aw-fg-copy-btn:disabled,
+  .aw-fg-copy-btn:disabled:hover,
+  .aw-fg-tab:disabled,
+  .aw-fg-tab:disabled:hover {
+    background: ButtonFace;
+    color: GrayText;
+    border-color: GrayText;
+    opacity: 1;
   }
   .aw-fg-search {
     forced-color-adjust: auto;
@@ -414,7 +455,9 @@ export const FIELD_GUIDE_CSS = `
     color: GrayText;
   }
   .aw-fg-tab[aria-selected="true"],
-  .aw-fg-tab[aria-selected="true"]:hover {
+  .aw-fg-tab[aria-selected="true"]:hover:not(:disabled),
+  .aw-fg-tab[aria-selected="true"]:focus-visible {
+    forced-color-adjust: auto;
     background: Highlight;
     color: HighlightText;
     border-color: Highlight;
@@ -429,6 +472,7 @@ export const FIELD_GUIDE_CSS = `
   }
 }
 html.aw-clean .aw-fg-host,
+body.aw-clean .aw-fg-host,
 body:has(.aw-ui.aw-clean) .aw-fg-host,
 .aw-clean .aw-fg-host {
   display: none;
@@ -458,6 +502,7 @@ export interface FieldGuideController {
   copyFieldNote(): Promise<boolean>;
   sampleNow(): FieldGuideContext;
   getContext(): FieldGuideContext;
+  getLiveDiscoveries(): readonly FieldGuideLiveHighlight[];
   getDiscovered(): readonly FieldGuideMilestoneId[];
   resetDiscoveries(): void;
   stop(): void;
@@ -579,6 +624,8 @@ export function attachFieldGuide(
   let timer: ReturnType<typeof setInterval> | undefined;
   let releaseStyle: (() => void) | null = null;
   let discovered: FieldGuideMilestoneId[] = loadDiscoveredMilestones(storage);
+  let liveDiscoveries: FieldGuideLiveHighlight[] = [];
+  const seenLiveEvents = new WeakSet<Event>();
 
   let hostEl: HTMLDivElement | null = null;
   let pillBtn: HTMLButtonElement | null = null;
@@ -590,6 +637,8 @@ export function attachFieldGuide(
   let bannerStripEl: HTMLSpanElement | null = null;
   let tabButtons: Map<FieldGuideTabId, HTMLButtonElement> = new Map();
   let tabPanels: Map<FieldGuideTabId, HTMLDivElement> = new Map();
+  let liveDiscoveriesTitleEl: HTMLHeadingElement | null = null;
+  let liveDiscoveriesListEl: HTMLDivElement | null = null;
   let liveListEl: HTMLDivElement | null = null;
   let allListEl: HTMLDivElement | null = null;
   let checklistTitleEl: HTMLHeadingElement | null = null;
@@ -767,7 +816,8 @@ export function attachFieldGuide(
     syncTabs();
   };
 
-  const getFieldNoteText = (): string => buildFieldGuideNoteText(latest, discovered);
+  const getFieldNoteText = (): string =>
+    buildFieldGuideNoteText(latest, discovered, liveDiscoveries);
 
   const copyFieldNote = async (): Promise<boolean> => {
     if (stopped) return false;
@@ -905,6 +955,35 @@ export function attachFieldGuide(
       renderCard(liveListEl, id, true);
     }
 
+    if (liveDiscoveriesTitleEl && liveDiscoveriesListEl) {
+      const hasObs = liveDiscoveries.length > 0;
+      liveDiscoveriesTitleEl.hidden = !hasObs;
+      liveDiscoveriesListEl.hidden = !hasObs;
+      clearNode(liveDiscoveriesListEl);
+      for (const h of liveDiscoveries) {
+        const card = doc.createElement('article');
+        card.className = 'aw-fg-card';
+        card.dataset.live = 'true';
+        card.setAttribute('data-fg-discovery-kind', h.kind);
+        const top = doc.createElement('div');
+        top.className = 'aw-fg-card-top';
+        const name = doc.createElement('span');
+        name.className = 'aw-fg-card-name';
+        name.textContent = h.title;
+        const chip = doc.createElement('span');
+        chip.className = 'aw-fg-chip';
+        chip.textContent = h.tier;
+        top.appendChild(name);
+        top.appendChild(chip);
+        const body = doc.createElement('p');
+        body.className = 'aw-fg-body';
+        body.textContent = h.summary;
+        card.appendChild(top);
+        card.appendChild(body);
+        liveDiscoveriesListEl.appendChild(card);
+      }
+    }
+
     checklistTitleEl.textContent = `Auto-Discovery Checklist (${discovered.length}/${FIELD_GUIDE_MILESTONES.length})`;
     clearNode(milestonesEl);
     const doneSet = new Set(discovered);
@@ -935,7 +1014,7 @@ export function attachFieldGuide(
 
     if (habitatMetricsEl && habitatRefsEl) {
       clearNode(habitatMetricsEl);
-      const kvItems: readonly [string, string][] = [
+      const kvItems: [string, string][] = [
         ['Habitat Class', latest.habitatClass],
         ['Strip Sensor', latest.stripInfo.label],
         ['Local Gravity g(h)', `${latest.effectiveGravityG.toFixed(2)} g`],
@@ -943,6 +1022,12 @@ export function attachFieldGuide(
         ['Circumference C', formatMetricKm(latest.circumferenceM)],
         ['Width / Length', formatMetricKm(latest.widthM)],
       ];
+      if (latest.stripInfo.isOptionB) {
+        kvItems.push([
+          'Solar Mirrors',
+          `${latest.stripInfo.total}L+${latest.stripInfo.total}W · 45° mirror banks`,
+        ]);
+      }
       for (const [k, v] of kvItems) {
         const box = doc.createElement('div');
         box.className = 'aw-fg-kv';
@@ -1002,7 +1087,7 @@ export function attachFieldGuide(
         } catch {
           dialogEl.removeAttribute('open');
         }
-        if (!isCleanViewActive(doc)) {
+        if (!isFieldGuideCleanViewActive(doc)) {
           pillBtn?.focus?.();
         }
       }
@@ -1059,7 +1144,7 @@ export function attachFieldGuide(
     open = false;
     render();
     dispatchDocEvent(doc, FIELD_GUIDE_EVENT, { open, context: latest, discovered });
-    if (!isCleanViewActive(doc)) {
+    if (!isFieldGuideCleanViewActive(doc)) {
       pillBtn?.focus?.();
     }
   };
@@ -1207,6 +1292,15 @@ export function attachFieldGuide(
     herePanel.setAttribute('aria-labelledby', 'aw-fg-tab-here');
     herePanel.setAttribute('data-tabpanel', 'here');
 
+    liveDiscoveriesTitleEl = doc.createElement('h3');
+    liveDiscoveriesTitleEl.className = 'aw-fg-sec-title';
+    liveDiscoveriesTitleEl.textContent = 'Live Field Observations (M3–M6)';
+    liveDiscoveriesTitleEl.hidden = true;
+    liveDiscoveriesListEl = doc.createElement('div');
+    liveDiscoveriesListEl.className = 'aw-fg-list';
+    liveDiscoveriesListEl.setAttribute('data-fg-live-discoveries', 'true');
+    liveDiscoveriesListEl.hidden = true;
+
     const liveSecTitle = doc.createElement('h3');
     liveSecTitle.className = 'aw-fg-sec-title';
     liveSecTitle.textContent = 'Live Around You';
@@ -1233,6 +1327,8 @@ export function attachFieldGuide(
     allListEl = doc.createElement('div');
     allListEl.className = 'aw-fg-list';
 
+    herePanel.appendChild(liveDiscoveriesTitleEl);
+    herePanel.appendChild(liveDiscoveriesListEl);
     herePanel.appendChild(liveSecTitle);
     herePanel.appendChild(liveListEl);
     herePanel.appendChild(checkHead);
@@ -1256,7 +1352,8 @@ export function attachFieldGuide(
     biomeSearchInput.className = 'aw-fg-search';
     biomeSearchInput.setAttribute('role', 'searchbox');
     biomeSearchInput.setAttribute('aria-label', 'Search biome ecology profiles');
-    biomeSearchInput.placeholder = 'Search 18 biome profiles (e.g. salt, tepui, basalt, spire)…';
+    biomeSearchInput.placeholder =
+      'Search 24 biome profiles (e.g. mangrove, obsidian, cenote, tepui)…';
     biomeSearchInput.addEventListener('input', () => {
       setBiomeSearch(biomeSearchInput?.value ?? '');
     });
@@ -1375,8 +1472,31 @@ export function attachFieldGuide(
   };
   win?.addEventListener?.('storage', onStorage);
 
+  const onLiveDiscovery = (ev: Event): void => {
+    if (stopped || !ev) return;
+    if (seenLiveEvents.has(ev)) return;
+    seenLiveEvents.add(ev);
+    const parsed = parseFieldGuideLiveDiscovery(ev.type, (ev as CustomEvent<unknown>).detail);
+    if (!parsed) return;
+    liveDiscoveries = applyFieldGuideDiscoveryUpdate(liveDiscoveries, parsed);
+    render();
+    dispatchDocEvent(doc, FIELD_GUIDE_EVENT, {
+      open,
+      context: latest,
+      discovered,
+      liveDiscoveries,
+    });
+  };
+  for (const eventName of FIELD_GUIDE_LIVE_DISCOVERY_EVENTS) {
+    doc?.addEventListener?.(eventName, onLiveDiscovery, { passive: true });
+    win?.addEventListener?.(eventName, onLiveDiscovery, { passive: true });
+  }
+
   const offRing = app.onRingChange?.(() => {
-    if (!stopped) sampleNow();
+    if (!stopped) {
+      liveDiscoveries = [];
+      sampleNow();
+    }
   });
 
   // Initial discovery & render.
@@ -1404,6 +1524,7 @@ export function attachFieldGuide(
     copyFieldNote,
     sampleNow,
     getContext: () => latest,
+    getLiveDiscoveries: () => [...liveDiscoveries],
     getDiscovered: () => [...discovered],
     resetDiscoveries,
     stop(): void {
@@ -1411,11 +1532,16 @@ export function attachFieldGuide(
       stopped = true;
       open = false;
       biomeQuery = '';
+      liveDiscoveries = [];
       if (timer !== undefined) {
         clearInterval(timer);
         timer = undefined;
       }
       safeCall(offRing);
+      for (const eventName of FIELD_GUIDE_LIVE_DISCOVERY_EVENTS) {
+        safeCall(() => doc?.removeEventListener?.(eventName, onLiveDiscovery));
+        safeCall(() => win?.removeEventListener?.(eventName, onLiveDiscovery));
+      }
       safeCall(() => win?.removeEventListener?.('keydown', onWindowKeyDown, true));
       safeCall(() => win?.removeEventListener?.('storage', onStorage));
       safeCall(() => win?.removeEventListener?.(FIELD_GUIDE_WEATHER_EVENT, onWeather));
@@ -1439,6 +1565,8 @@ export function attachFieldGuide(
       bannerStripEl = null;
       tabButtons.clear();
       tabPanels.clear();
+      liveDiscoveriesTitleEl = null;
+      liveDiscoveriesListEl = null;
       liveListEl = null;
       allListEl = null;
       checklistTitleEl = null;

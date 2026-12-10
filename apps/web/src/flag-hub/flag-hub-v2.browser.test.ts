@@ -64,6 +64,8 @@ describe('flag-hub v2 browser UI (#3598)', () => {
     uiUnmount = null;
     container?.remove();
     container = null;
+    document.documentElement.classList.remove('aw-clean');
+    document.body.classList.remove('aw-clean');
   });
 
   it('renders 6 Experience Bundles, 4 M3-M6 Milestone Showcase Bundles, active-count summary, Copy Flags URL, live searchbox filtering, empty-state + Clear, WCAG AA contrast, Escape & clean teardown', async () => {
@@ -173,6 +175,8 @@ describe('flag-hub v2 browser UI (#3598)', () => {
         expectedFlags: [
           'ecology',
           'fauna',
+          'migration-flocks',
+          'cloud-glories',
           'underground-caves',
           'caves-lighting',
           'starwell-beams',
@@ -180,7 +184,15 @@ describe('flag-hub v2 browser UI (#3598)', () => {
       },
       {
         id: 'm4-shared-transit-showcase',
-        expectedFlags: ['shared-edits', 'live-presence', 'transit', 'webmcp', 'agent-explorer'],
+        expectedFlags: [
+          'shared-edits',
+          'live-presence',
+          'transit',
+          'orbital-relays',
+          'physical-artifacts',
+          'webmcp',
+          'agent-explorer',
+        ],
       },
       {
         id: 'm5-survival-shelter-showcase',
@@ -188,7 +200,15 @@ describe('flag-hub v2 browser UI (#3598)', () => {
       },
       {
         id: 'm6-beyond-ring-showcase',
-        expectedFlags: ['system-space', 'ringworld-flight', 'soaring-hud', 'ring-minimap'],
+        expectedFlags: [
+          'system-space',
+          'builders-gate',
+          'rim-launch-plumes',
+          'rim-wall-plumes',
+          'ringworld-flight',
+          'soaring-hud',
+          'ring-minimap',
+        ],
       },
     ];
     const milestoneButtons: Array<{
@@ -362,12 +382,29 @@ describe('flag-hub v2 browser UI (#3598)', () => {
     expect(activeCtrl.open).toBe(true);
     ariaModal.remove();
 
-    // Clean View blocks capture Escape.
+    // Clean View (`html.aw-clean` and `body.aw-clean`) hides dialog and blocks capture Escape.
     document.documentElement.classList.add('aw-clean');
     const cleanEsc = new KeyboardEvent('keydown', { code: 'Escape', cancelable: true });
     window.dispatchEvent(cleanEsc);
     expect(cleanEsc.defaultPrevented).toBe(false);
+    expect(getComputedStyle(dialog as HTMLElement).display).toBe('none');
     document.documentElement.classList.remove('aw-clean');
+
+    document.body.classList.add('aw-clean');
+    const bodyCleanEsc = new KeyboardEvent('keydown', { code: 'Escape', cancelable: true });
+    window.dispatchEvent(bodyCleanEsc);
+    expect(bodyCleanEsc.defaultPrevented).toBe(false);
+    expect(getComputedStyle(dialog as HTMLElement).display).toBe('none');
+    document.body.classList.remove('aw-clean');
+
+    // Background focused <input> outside Flag Hub dialog must NOT block Escape closing the modal (`NO_ACTIVE_DOC` isolation).
+    const bgInput = document.createElement('input');
+    document.body.appendChild(bgInput);
+    bgInput.focus();
+    const bgInputEsc = new KeyboardEvent('keydown', { code: 'Escape', cancelable: true });
+    window.dispatchEvent(bgInputEsc);
+    expect(activeCtrl.open).toBe(false);
+    bgInput.remove();
 
     // Verify @media (forced-colors: active) uses system colors with 0 hex/rgba literals inside block.
     const fcMatch = FLAG_HUB_SEARCH_CSS.match(

@@ -1,7 +1,13 @@
 import { waterLookFor } from '@arcward/content';
 import type { RingSpec } from '@arcward/core';
 import { describe, expect, it, vi } from 'vitest';
-import { createWaterPass, WATER_SHADER_WGSL, type WaterFrameContext } from './pass.ts';
+import {
+  createWaterPass,
+  WATER_HDR_CAP,
+  WATER_SHADER_F16_WGSL,
+  WATER_SHADER_WGSL,
+  type WaterFrameContext,
+} from './pass.ts';
 import { generateSyntheticWaterTile } from './synthetic.ts';
 
 const ring = {
@@ -1939,6 +1945,140 @@ describe('WaterPass coalesced underwater overlay, dynres viewport, clamped depth
       expect(optAP?.[30]).toBe(0);
 
       pass.destroy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('enforces power-free capillary glint + HDR cap, exposes usingF16, freezes waves under reducedMotion, and tracks waitForPendingPipelines', async () => {
+    expect(WATER_HDR_CAP).toBe(6.0);
+    expect(WATER_SHADER_F16_WGSL.startsWith('enable f16;\n')).toBe(true);
+    expect(WATER_SHADER_F16_WGSL).toContain('alias wf16 = f16;');
+    expect(WATER_SHADER_WGSL.startsWith('enable f16;\n')).toBe(false);
+    for (const wgsl of [WATER_SHADER_WGSL, WATER_SHADER_F16_WGSL]) {
+      expect(wgsl).toContain('fn waterHdrClamp(');
+      expect(wgsl).toContain('capGlint');
+      expect(wgsl).not.toMatch(/\bpow\s*\(/);
+      expect(wgsl).not.toMatch(/\b(?:dpdx|dpdy|fwidth)\s*\(/);
+    }
+
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2 });
+    vi.stubGlobal('GPUBufferUsage', {
+      VERTEX: 32,
+      INDEX: 16,
+      UNIFORM: 64,
+      STORAGE: 128,
+      COPY_DST: 8,
+    });
+    vi.stubGlobal('GPUTextureUsage', { TEXTURE_BINDING: 4, COPY_DST: 2 });
+    try {
+      const writtenParams: Float32Array[] = [];
+      let paramsBufTag: unknown = null;
+      const deferredResolves: Array<(p: GPURenderPipeline) => void> = [];
+      let initDone = false;
+      const device = {
+        features: new Set<string>(['shader-f16']),
+        createSampler: vi.fn(() => ({}) as GPUSampler),
+        createBindGroupLayout: vi.fn(() => ({}) as GPUBindGroupLayout),
+        createPipelineLayout: vi.fn(() => ({}) as GPUPipelineLayout),
+        createShaderModule: vi.fn(() => ({}) as GPUShaderModule),
+        createRenderPipelineAsync: vi.fn(() => {
+          if (!initDone) return Promise.resolve({} as GPURenderPipeline);
+          return new Promise<GPURenderPipeline>((resolve) => {
+            deferredResolves.push(resolve);
+          });
+        }),
+        createBindGroup: vi.fn(() => ({}) as GPUBindGroup),
+        createTexture: vi.fn(() => ({
+          createView: () => ({}) as GPUTextureView,
+          destroy: vi.fn(),
+        })),
+        createBuffer: vi.fn((desc: GPUBufferDescriptor) => {
+          const buf = { destroy: vi.fn() } as unknown as GPUBuffer;
+          if (desc.label === 'water.params') paramsBufTag = buf;
+          return buf;
+        }),
+        queue: {
+          writeBuffer: vi.fn((buf: unknown, _off: number, data: ArrayBufferView | ArrayBuffer) => {
+            if (buf === paramsBufTag) {
+              const f32 = ArrayBuffer.isView(data)
+                ? new Float32Array(data.buffer, data.byteOffset, data.byteLength / 4)
+                : new Float32Array(data);
+              writtenParams.push(new Float32Array(f32));
+            }
+          }),
+          writeTexture: vi.fn(),
+        },
+      } as unknown as GPUDevice;
+
+      const pass = createWaterPass({
+        cacheCapacity: 4,
+        windWaveGain: 1.75,
+        reducedMotion: true,
+      });
+      expect(pass.usingF16).toBe(false);
+      expect(pass.reducedMotion).toBe(true);
+      await pass.init(device, ring);
+      initDone = true;
+      expect(pass.usingF16).toBe(true);
+      expect(pass.pendingSpecializedPipelineCount).toBe(0);
+
+      pass.upsertTile(
+        generateSyntheticWaterTile(ring, 'w:rm', { level: 0, ts: 0, tu: 0 }, 'stormy-sea'),
+      );
+      const encoder = {
+        beginRenderPass: vi.fn(() => ({
+          setViewport: vi.fn(),
+          setScissorRect: vi.fn(),
+          setPipeline: vi.fn(),
+          setBindGroup: vi.fn(),
+          setVertexBuffer: vi.fn(),
+          setIndexBuffer: vi.fn(),
+          drawIndexed: vi.fn(),
+          draw: vi.fn(),
+          end: vi.fn(),
+        })),
+      } as unknown as GPUCommandEncoder;
+      const makeCtx = (timeS: number): WaterFrameContext =>
+        ({
+          encoder,
+          frameUniforms: {} as GPUBuffer,
+          colorView: {} as GPUTextureView,
+          depthView: {} as GPUTextureView,
+          width: 1280,
+          height: 720,
+          timeS,
+          quality: 'high',
+          ring,
+          origin: { absS: 0, u: 0 },
+          view: { ts0: 0, s: 10, u: 0, h: 12, yaw: 0, pitch: -0.2, fovRad: 1.2, timeS },
+        }) as unknown as WaterFrameContext;
+
+      // 1. Reduced motion freezes windWaveGain (p[11]) and timeS (p[15]) at 0 across advancing timeS,
+      //    and triggers a tracked specialized async pipeline compilation.
+      pass.encode(makeCtx(18.5));
+      pass.encode(makeCtx(78.5));
+      const frozen = writtenParams.at(-1);
+      expect(frozen?.[11]).toBe(0);
+      expect(frozen?.[15]).toBe(0);
+      expect(pass.pendingSpecializedPipelineCount).toBeGreaterThanOrEqual(1);
+
+      const waitPromise = pass.waitForPendingPipelines();
+      for (const resolve of deferredResolves.splice(0)) resolve({} as GPURenderPipeline);
+      await waitPromise;
+      expect(pass.pendingSpecializedPipelineCount).toBe(0);
+
+      // 2. Disabling reducedMotion restores configured windWaveGain (1.75) and live timeS.
+      pass.setReducedMotion(false);
+      expect(pass.reducedMotion).toBe(false);
+      pass.encode(makeCtx(24.25));
+      const live = writtenParams.at(-1);
+      expect(live?.[11]).toBeCloseTo(1.75, 5);
+      expect(live?.[15]).toBeCloseTo(24.25, 4);
+
+      pass.destroy();
+      expect(pass.usingF16).toBe(false);
+      expect(pass.pendingSpecializedPipelineCount).toBe(0);
     } finally {
       vi.unstubAllGlobals();
     }

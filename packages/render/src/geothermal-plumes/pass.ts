@@ -12,7 +12,7 @@ import {
   type RingPos,
   type RingSpec,
 } from '@arcward/core';
-import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
+import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { syntheticHeightAt } from '../terrain/synthetic.ts';
 import { CYLINDER_MATH_WGSL, composeWgsl } from '../wgsl/index.ts';
@@ -66,6 +66,20 @@ export function buildGeothermalPlumesShaderWgsl(useF16 = false): string {
 export const GEOTHERMAL_PLUMES_SHADER_WGSL = buildGeothermalPlumesShaderWgsl(false);
 
 const GP_PARAMS_BYTES = 16;
+// Numeric WebGPU bitflags so Node tests require no global WebGPU enums.
+const GPU_STAGE_VERTEX = 0x1;
+const GPU_STAGE_FRAGMENT = 0x2;
+const GPU_USAGE_COPY_DST = 0x08;
+const GPU_USAGE_UNIFORM = 0x40;
+const GPU_USAGE_STORAGE = 0x80;
+
+function safeDestroy(resource: { destroy(): void } | null | undefined): void {
+  try {
+    resource?.destroy();
+  } catch {
+    // Ignore device-lost / double-destroy errors during teardown.
+  }
+}
 
 export class GeothermalPlumesPass implements RenderPass {
   readonly name = 'geothermal-plumes';
@@ -166,17 +180,17 @@ export class GeothermalPlumesPass implements RenderPass {
         entries: [
           {
             binding: 0,
-            visibility: GPUShaderStage.VERTEX,
+            visibility: GPU_STAGE_VERTEX,
             buffer: { type: 'uniform' },
           },
           {
             binding: 1,
-            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
             buffer: { type: 'uniform' },
           },
           {
             binding: 2,
-            visibility: GPUShaderStage.VERTEX,
+            visibility: GPU_STAGE_VERTEX,
             buffer: { type: 'read-only-storage' },
           },
         ],
@@ -238,18 +252,18 @@ export class GeothermalPlumesPass implements RenderPass {
       instanceBuffer = device.createBuffer({
         label: 'geothermal-plumes-instances',
         size: GEOTHERMAL_MAX_PUFFS * GEOTHERMAL_PUFF_BYTES,
-        usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+        usage: GPU_USAGE_STORAGE | GPU_USAGE_COPY_DST,
       });
 
       paramsBuffer = device.createBuffer({
         label: 'geothermal-plumes-params',
         size: GP_PARAMS_BYTES,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        usage: GPU_USAGE_UNIFORM | GPU_USAGE_COPY_DST,
       });
 
       if (this.#destroyed || token !== this.#initToken) {
-        instanceBuffer.destroy();
-        paramsBuffer.destroy();
+        safeDestroy(instanceBuffer);
+        safeDestroy(paramsBuffer);
         return;
       }
 
@@ -262,12 +276,8 @@ export class GeothermalPlumesPass implements RenderPass {
       this.#boundFrameUniforms = null;
       this.#paramsData.fill(Number.NaN);
     } catch (err) {
-      try {
-        instanceBuffer?.destroy();
-      } catch {}
-      try {
-        paramsBuffer?.destroy();
-      } catch {}
+      safeDestroy(instanceBuffer);
+      safeDestroy(paramsBuffer);
       throw err;
     }
   }
@@ -282,6 +292,7 @@ export class GeothermalPlumesPass implements RenderPass {
       return;
     }
 
+    const ring = this.#ring ?? ctx?.ring;
     if (
       this.#destroyed ||
       !this.#device ||
@@ -289,8 +300,22 @@ export class GeothermalPlumesPass implements RenderPass {
       !this.#layout ||
       !this.#instanceBuffer ||
       !this.#paramsBuffer ||
-      !this.#ring
+      !ring ||
+      !ctx?.view ||
+      !ctx.colorView ||
+      !ctx.depthView ||
+      !ctx.frameUniforms ||
+      !ctx.encoder
     ) {
+      this.stats.lastSkippedReason = 'empty';
+      return;
+    }
+
+    const hifiCtx = ctx as HifiFrameContext;
+    const shared = hifiCtx.sharedColorPass;
+    // depthWriteEnabled: false -> coalesces safely into ANY depth-attached sharedColorPass!
+    const coalesced = Boolean(shared?.encoder && shared.hasDepth);
+    if (!coalesced && typeof ctx.encoder.beginRenderPass !== 'function') {
       this.stats.lastSkippedReason = 'empty';
       return;
     }
@@ -305,7 +330,7 @@ export class GeothermalPlumesPass implements RenderPass {
       return;
     }
 
-    const skip = geothermalPlumesSkipReason(this.#ring);
+    const skip = geothermalPlumesSkipReason(ring);
     if (skip !== 'none') {
       this.stats.lastSkippedReason = skip;
       return;
@@ -319,7 +344,7 @@ export class GeothermalPlumesPass implements RenderPass {
     const safeTimeS = Number.isFinite(ctx.timeS) ? ctx.timeS : 0;
     const plumeTimeS = this.#reducedMotion ? 0 : safeTimeS;
     const visible = packGeothermalPlumesInto(
-      this.#ring,
+      ring,
       this.#camPos,
       ctx.view.yaw,
       ctx.view.fovRad,
@@ -371,39 +396,22 @@ export class GeothermalPlumesPass implements RenderPass {
       this.stats.lastBindGroupRebuilds++;
     }
 
-    const hifiCtx = ctx as HifiFrameContext;
-    const shared = hifiCtx.sharedColorPass;
-    // depthWriteEnabled: false -> coalesces safely into ANY depth-attached sharedColorPass!
-    const coalesced = Boolean(shared?.hasDepth);
     let pass: GPURenderPassEncoder | null = null;
     try {
       if (coalesced && shared) {
         pass = shared.encoder;
-        const targets = hifiCtx.targets;
-        const rawW =
-          targets && Number.isFinite(targets.internalWidth) && targets.internalWidth >= 1
-            ? targets.internalWidth
-            : ctx.width;
-        const rawH =
-          targets && Number.isFinite(targets.internalHeight) && targets.internalHeight >= 1
-            ? targets.internalHeight
-            : ctx.height;
-        const fbW = Number.isFinite(rawW) && rawW >= 1 ? Math.floor(rawW) : 0;
-        const fbH = Number.isFinite(rawH) && rawH >= 1 ? Math.floor(rawH) : 0;
-        if (fbW > 0 && fbH > 0) {
-          if (typeof pass.setViewport === 'function') {
-            pass.setViewport(0, 0, fbW, fbH, 0, 1);
-          }
-          if (typeof pass.setScissorRect === 'function') {
-            pass.setScissorRect(0, 0, fbW, fbH);
-          }
-        }
       } else {
         this.#colorAttachment.view = ctx.colorView;
         this.#depthAttachment.view = ctx.depthView;
         pass = ctx.encoder.beginRenderPass(this.#passDesc);
       }
-
+      applySharedColorViewport(
+        pass,
+        hifiCtx.targets?.internalWidth,
+        hifiCtx.targets?.internalHeight,
+        ctx.width,
+        ctx.height,
+      );
       pass.setPipeline(this.#pipeline);
       pass.setBindGroup(0, this.#bindGroup);
       pass.draw(6, visible, 0, 0);

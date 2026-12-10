@@ -24,7 +24,13 @@ import { skyLightFill } from '../sky/light-compat.ts';
 import { TerrainPass } from '../terrain/pass.ts';
 import { generateSyntheticTile, syntheticHeightAt } from '../terrain/synthetic.ts';
 import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
-import { buildGroundCoverShaderWgsl, GroundCoverPass, flag as groundCoverFlag } from './pass.ts';
+import {
+  buildGroundCoverShaderWgsl,
+  GROUNDCOVER_ROCK_SHADER_F16_WGSL,
+  GROUNDCOVER_SHADER_F16_WGSL,
+  GroundCoverPass,
+  flag as groundCoverFlag,
+} from './pass.ts';
 import { resolveGroundCoverSpecies } from './species.ts';
 
 const W = 128;
@@ -875,6 +881,7 @@ describe('GroundCoverPass (WebGPU)', () => {
       });
       const benchErrors: string[] = [];
       let timestampsSupported = false;
+      let f16Supported = false;
       const benchR = new Renderer({
         size: { width: 1920, height: 1080 },
         flags: new Set([groundCoverFlag]),
@@ -888,6 +895,20 @@ describe('GroundCoverPass (WebGPU)', () => {
         onFatal: (reason) => benchErrors.push(reason),
         onDevice: (gpu) => {
           timestampsSupported = gpu.timestamps;
+          f16Supported = gpu.device.features.has('shader-f16');
+          if (f16Supported) {
+            for (const [label, code] of [
+              ['groundcover render.f16', GROUNDCOVER_SHADER_F16_WGSL],
+              ['groundcover rock render.f16', GROUNDCOVER_ROCK_SHADER_F16_WGSL],
+            ] as const) {
+              const mod = gpu.device.createShaderModule({ label, code });
+              void mod.getCompilationInfo().then((info) => {
+                for (const m of info.messages) {
+                  if (m.type === 'error') benchErrors.push(`${label}: ${m.message}`);
+                }
+              });
+            }
+          }
         },
       });
       benchR.uniforms.lightFill = skyLightFill;
@@ -895,6 +916,7 @@ describe('GroundCoverPass (WebGPU)', () => {
       await benchR.start();
       benchR.setRing(ring);
       await waitFor(() => benchR.stats.passes.includes('groundcover'));
+      expect(benchCover.usingF16).toBe(f16Supported);
       preloadNeighborhood(benchTerrain, benchCover, grassTiles);
       benchView.set(
         { ts0: 1, s: 32, u: 32, h: 26.8, yaw: 0.12, pitch: -0.25, fovRad: 1.2, timeS: dayS },

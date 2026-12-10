@@ -183,7 +183,7 @@ export class AlpineSpindriftPass implements RenderPass {
         { binding: 2, visibility: GPU_STAGE_VERTEX, buffer: { type: 'read-only-storage' } },
       ],
     });
-    const pipeline = await device.createRenderPipelineAsync({
+    const pipelineDesc: GPURenderPipelineDescriptor = {
       label: 'alpine-spindrift',
       layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
       vertex: { module, entryPoint: 'vs' },
@@ -210,7 +210,11 @@ export class AlpineSpindriftPass implements RenderPass {
         depthWriteEnabled: false,
         depthCompare: 'greater-equal',
       },
-    });
+    };
+    const pipeline =
+      typeof device.createRenderPipelineAsync === 'function'
+        ? await device.createRenderPipelineAsync(pipelineDesc)
+        : device.createRenderPipeline(pipelineDesc);
     if (this.#initToken !== token) return;
 
     let uniformBuffer: GPUBuffer | null = null;
@@ -263,17 +267,25 @@ export class AlpineSpindriftPass implements RenderPass {
     const uniformBuffer = this.#uniformBuffer;
     const storageBuffer = this.#storageBuffer;
     const ring = this.#ring;
+    const hifiCtx = ctx as HifiFrameContext | undefined;
+    const shared = hifiCtx?.sharedColorPass;
+    const canCoalesce = Boolean(shared?.encoder && (shared.hasDepth || shared.hasReadOnlyDepth));
+    const hasStandalone = Boolean(
+      ctx?.colorView &&
+        ctx.depthView &&
+        ctx.encoder &&
+        typeof ctx.encoder.beginRenderPass === 'function',
+    );
     if (
       !device ||
       !pipeline ||
       !uniformBuffer ||
       !storageBuffer ||
+      !this.#layout ||
       !ring ||
       !ctx?.view ||
       !ctx.frameUniforms ||
-      !ctx.colorView ||
-      !ctx.depthView ||
-      !ctx.encoder
+      (!canCoalesce && !hasStandalone)
     ) {
       this.lastSkipReason = 'uninitialized';
       return;
@@ -342,8 +354,7 @@ export class AlpineSpindriftPass implements RenderPass {
       this.#boundFrameUniforms = ctx.frameUniforms;
     }
 
-    const shared = (ctx as HifiFrameContext).sharedColorPass;
-    if (shared?.hasDepth) {
+    if (canCoalesce && shared) {
       applySharedColorViewport(
         shared.encoder,
         targets?.internalWidth,
@@ -366,6 +377,13 @@ export class AlpineSpindriftPass implements RenderPass {
       this.#color.view = ctx.colorView;
       this.#depth.view = ctx.depthView;
       rp = ctx.encoder.beginRenderPass(this.#passDesc);
+      applySharedColorViewport(
+        rp,
+        targets?.internalWidth,
+        targets?.internalHeight,
+        ctx.width,
+        ctx.height,
+      );
       rp.setPipeline(pipeline);
       rp.setBindGroup(0, this.#bindGroup);
       rp.draw(ALPINE_SPINDRIFT_VERTS_PER_BANNER, packed.bannerCount);

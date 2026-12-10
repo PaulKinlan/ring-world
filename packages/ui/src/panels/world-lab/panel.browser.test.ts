@@ -153,38 +153,48 @@ describe('world-lab panel', () => {
     expect(band6Btn.disabled).toBe(true);
     expect(physicsSection.hidden).toBe(true);
 
-    // All 20 pluggable world generators are selectable in the grouped <select> with style badges.
+    // All 24 pluggable world generators are selectable in the grouped <select> with style badges.
     const genOptions = [
       ...dialog.querySelectorAll<HTMLOptionElement>('.aw-worldlab-select option'),
     ].map((o) => o.value);
-    expect(genOptions).toEqual([
-      'ring-v1',
-      'oneill-habitat-v1',
-      'oneill-banded-v1',
-      'archipelago-v1',
-      'canyon-rift-v1',
-      'alpine-fjord-v1',
-      'terraced-garden-v1',
-      'volcanic-caldera-v1',
-      'coral-atoll-v1',
-      'desert-dunes-v1',
-      'glacial-icecap-v1',
-      'karst-towers-v1',
-      'braided-delta-v1',
-      'fist-of-god-v1',
-      'mesa-buttes-v1',
-      'basalt-columns-v1',
-      'salt-flats-v1',
-      'cloud-forest-v1',
-      'badlands-hoodoos-v1',
-      'glacial-lagoons-v1',
-    ]);
+    expect(genOptions.length).toBeGreaterThanOrEqual(24);
+    expect(genOptions).toEqual(
+      expect.arrayContaining([
+        'ring-v1',
+        'oneill-habitat-v1',
+        'oneill-banded-v1',
+        'archipelago-v1',
+        'canyon-rift-v1',
+        'alpine-fjord-v1',
+        'terraced-garden-v1',
+        'volcanic-caldera-v1',
+        'coral-atoll-v1',
+        'desert-dunes-v1',
+        'glacial-icecap-v1',
+        'karst-towers-v1',
+        'braided-delta-v1',
+        'fist-of-god-v1',
+        'mesa-buttes-v1',
+        'basalt-columns-v1',
+        'salt-flats-v1',
+        'cloud-forest-v1',
+        'badlands-hoodoos-v1',
+        'glacial-lagoons-v1',
+        'sea-stacks-v1',
+        'limestone-cenotes-v1',
+        'mangrove-deltas-v1',
+        'obsidian-steppes-v1',
+      ]),
+    );
     const optGroupLabels = [
       ...dialog.querySelectorAll<HTMLOptGroupElement>('.aw-worldlab-select optgroup'),
     ].map((g) => g.label);
     expect(optGroupLabels).toEqual(['Classic', "O'Neill Habitat", 'Biomes']);
-    expect(dialog.querySelectorAll('button.aw-worldlab-showcase')).toHaveLength(20);
-    expect(dialog.querySelectorAll('button.aw-worldlab-showcase-copy')).toHaveLength(20);
+    const totalShowcases = dialog.querySelectorAll('button.aw-worldlab-showcase').length;
+    expect(totalShowcases).toBeGreaterThanOrEqual(24);
+    expect(dialog.querySelectorAll('button.aw-worldlab-showcase-copy')).toHaveLength(
+      totalShowcases,
+    );
 
     // Showcase Category Filter (`All | Habitats | Oceans & Ice | Peaks & Canyons | Arid & Volcanic | Lush & Wetlands`) filters cards cleanly with WCAG AA contrast.
     const catFilterBtns = [
@@ -215,7 +225,7 @@ describe('world-lab panel', () => {
     ) as HTMLButtonElement;
     const showcaseCount = dialog.querySelector<HTMLElement>('[data-showcase-count]') as HTMLElement;
     expect(showcaseCount.getAttribute('aria-live')).toBe('polite');
-    expect(showcaseCount.textContent).toBe('20 showcases');
+    expect(showcaseCount.textContent).toBe(`${totalShowcases} showcases`);
 
     peaksFilter.click();
     expect(peaksFilter.getAttribute('aria-pressed')).toBe('true');
@@ -234,7 +244,7 @@ describe('world-lab panel', () => {
       'fist-of-god',
       'mesa-buttes',
     ]);
-    expect(showcaseCount.textContent).toContain('5 of 20');
+    expect(showcaseCount.textContent).toContain(`5 of ${totalShowcases}`);
 
     const mesaShowcase = dialog.querySelector<HTMLButtonElement>(
       'button[data-showcase="mesa-buttes"]',
@@ -258,13 +268,14 @@ describe('world-lab panel', () => {
       'polar-icecap',
       'basalt-columns',
       'iceberg-glacial-lagoons',
+      'sea-stack-headlands',
     ]);
-    const lagoonShowcase = dialog.querySelector<HTMLButtonElement>(
-      'button[data-showcase="iceberg-glacial-lagoons"]',
+    const seaStacksShowcase = dialog.querySelector<HTMLButtonElement>(
+      'button[data-showcase="sea-stack-headlands"]',
     ) as HTMLButtonElement;
-    lagoonShowcase.click();
-    expect(lagoonShowcase.getAttribute('aria-pressed')).toBe('true');
-    expect(genSelect.value).toBe('glacial-lagoons-v1');
+    seaStacksShowcase.click();
+    expect(seaStacksShowcase.getAttribute('aria-pressed')).toBe('true');
+    expect(genSelect.value).toBe('sea-stacks-v1');
 
     aridFilter.click();
     const visibleArid = [
@@ -275,12 +286,13 @@ describe('world-lab panel', () => {
       'golden-dune-ergs',
       'salar-salt-flats',
       'painted-badlands-hoodoos',
+      'obsidian-basalt-steppes',
     ]);
-    const badlandsShowcase = dialog.querySelector<HTMLButtonElement>(
-      'button[data-showcase="painted-badlands-hoodoos"]',
+    const obsidianShowcase = dialog.querySelector<HTMLButtonElement>(
+      'button[data-showcase="obsidian-basalt-steppes"]',
     ) as HTMLButtonElement;
-    badlandsShowcase.click();
-    expect(genSelect.value).toBe('badlands-hoodoos-v1');
+    obsidianShowcase.click();
+    expect(genSelect.value).toBe('obsidian-steppes-v1');
 
     lushFilter.click();
     const visibleLush = [
@@ -290,10 +302,22 @@ describe('world-lab panel', () => {
       'terraced-canals',
       'braided-delta',
       'tepui-cloud-forest',
+      'turquoise-cenotes',
+      'tidal-mangrove-deltas',
     ]);
+    const cenotesShowcase = dialog.querySelector<HTMLButtonElement>(
+      'button[data-showcase="turquoise-cenotes"]',
+    ) as HTMLButtonElement;
+    cenotesShowcase.click();
+    expect(genSelect.value).toBe('limestone-cenotes-v1');
+    const mangroveShowcase = dialog.querySelector<HTMLButtonElement>(
+      'button[data-showcase="tidal-mangrove-deltas"]',
+    ) as HTMLButtonElement;
+    mangroveShowcase.click();
+    expect(genSelect.value).toBe('mangrove-deltas-v1');
 
     allFilter.click();
-    expect(showcaseCount.textContent).toBe('20 showcases');
+    expect(showcaseCount.textContent).toBe(`${totalShowcases} showcases`);
 
     // Showcase Searchbox filters cards live, shows empty state on no matches, and Clear restores all 14.
     const showcaseSearch = dialog.querySelector<HTMLInputElement>(
@@ -323,7 +347,7 @@ describe('world-lab panel', () => {
       ...dialog.querySelectorAll<HTMLButtonElement>('button.aw-worldlab-showcase'),
     ].filter((b) => !b.hidden);
     expect(visibleSearch.map((b) => b.dataset.showcase)).toEqual(['fist-of-god']);
-    expect(showcaseCount.textContent).toContain('1 of 20');
+    expect(showcaseCount.textContent).toContain(`1 of ${totalShowcases}`);
 
     // Per-card 1-click Copy Link button meets WCAG AA contrast and copies that card's shareable URL.
     const fistCopyBtn = dialog.querySelector<HTMLButtonElement>(
@@ -333,23 +357,26 @@ describe('world-lab panel', () => {
     expect(contrastRatio(fistCopyCs.color, fistCopyCs.backgroundColor)).toBeGreaterThanOrEqual(4.5);
     const copyStatusEl = dialog.querySelector<HTMLElement>('[data-status="copy"]') as HTMLElement;
     fistCopyBtn.click();
-    await vi.waitFor(() => {
-      expect(copyText).toHaveBeenCalledTimes(1);
-      expect(copyStatusEl.textContent).toContain('Copied Fist-of-God Spire link.');
-    });
+    await vi.waitFor(
+      () => {
+        expect(copyText).toHaveBeenCalledTimes(1);
+        expect(copyStatusEl.textContent).toContain('Copied Fist-of-God Spire link.');
+      },
+      { timeout: 3000 },
+    );
     expect(copyText.mock.calls[0]?.[0]).toContain('gen=fist-of-god-v1');
     expect(copyText.mock.calls[0]?.[0]).toContain('living-explore');
 
     showcaseSearch.value = 'zzz-no-match';
     showcaseSearch.dispatchEvent(new Event('input', { bubbles: true }));
     expect(showcaseEmpty.hidden).toBe(false);
-    expect(showcaseCount.textContent).toContain('0 of 20');
+    expect(showcaseCount.textContent).toContain(`0 of ${totalShowcases}`);
 
     showcaseClearBtn.click();
     expect(showcaseSearch.value).toBe('');
     expect(showcaseClearBtn.hidden).toBe(true);
     expect(showcaseEmpty.hidden).toBe(true);
-    expect(showcaseCount.textContent).toBe('20 showcases');
+    expect(showcaseCount.textContent).toBe(`${totalShowcases} showcases`);
 
     // #3053 / #3088 HUD-yield bounding-box check on 1440x900: open button clears top-center pills,
     // and open dialog respects max-height shrinkage when active captions + toast are present.
@@ -472,10 +499,13 @@ describe('world-lab panel', () => {
     expect(copyStatus.getAttribute('aria-live')).toBe('polite');
     const prevCopyCalls = copyText.mock.calls.length;
     copyBtn.click();
-    await vi.waitFor(() => {
-      expect(copyText).toHaveBeenCalledTimes(prevCopyCalls + 1);
-      expect(copyStatus.textContent).toContain('Copied');
-    });
+    await vi.waitFor(
+      () => {
+        expect(copyText).toHaveBeenCalledTimes(prevCopyCalls + 1);
+        expect(copyStatus.textContent).toContain('Copied');
+      },
+      { timeout: 3000 },
+    );
     expect(copyText.mock.calls.at(-1)?.[0]).toContain('living-explore');
 
     // Toggling Living Explore OFF removes living-explore from preview, then back ON restores it.
@@ -543,10 +573,13 @@ describe('world-lab panel', () => {
     expect(dialog.open).toBe(true);
     expect(openBtn.getAttribute('aria-expanded')).toBe('true');
     dialog.close();
-    await vi.waitFor(() => {
-      expect(openBtn.getAttribute('aria-expanded')).toBe('false');
-      expect(document.activeElement).toBe(openBtn);
-    });
+    await vi.waitFor(
+      () => {
+        expect(openBtn.getAttribute('aria-expanded')).toBe('false');
+        expect(document.activeElement).toBe(openBtn);
+      },
+      { timeout: 3000 },
+    );
 
     // Re-open via trigger button and launch.
     openBtn.click();

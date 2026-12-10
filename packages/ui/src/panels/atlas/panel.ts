@@ -32,7 +32,7 @@ import {
 const PAD_VIEW_BUTTON = 8;
 const NAME_CACHE_LIMIT = 512;
 
-const CSS = `
+export const ATLAS_CSS = `
 .aw-panel.aw-p-atlas {
   width: auto;
   max-width: min(26.5em, calc(100dvw - 24px));
@@ -42,11 +42,39 @@ const CSS = `
   right: 12px;
   bottom: 12px;
   width: min(26.5em, calc(100dvw - 24px));
-  max-height: calc(100dvh - 24px);
+  max-height: calc(100dvh - 140px);
   overflow-y: auto;
   overscroll-behavior: contain;
   z-index: 20;
   background: rgb(10 13 20 / 0.94);
+}
+.aw-panel.aw-p-atlas[hidden],
+html.aw-clean .aw-panel.aw-p-atlas,
+body.aw-clean .aw-panel.aw-p-atlas,
+body:has(.aw-ui.aw-clean) .aw-panel.aw-p-atlas,
+.aw-ui.aw-clean .aw-panel.aw-p-atlas {
+  display: none;
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) .aw-panel.aw-p-atlas.aw-atlas-open,
+:where(body:has(.aw-toast.aw-show)) .aw-panel.aw-p-atlas.aw-atlas-open {
+  max-height: calc(100dvh - 196px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden]))) .aw-panel.aw-p-atlas.aw-atlas-open,
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) .aw-panel.aw-p-atlas.aw-atlas-open {
+  max-height: calc(100dvh - 248px);
+}
+:where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) .aw-panel.aw-p-atlas.aw-atlas-open {
+  max-height: calc(100dvh - 300px);
+}
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden]))) .aw-panel.aw-p-atlas.aw-atlas-open {
+  max-height: calc(100dvh - 220px);
+}
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) .aw-panel.aw-p-atlas.aw-atlas-open,
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-toast.aw-show)) .aw-panel.aw-p-atlas.aw-atlas-open {
+  max-height: calc(100dvh - 276px);
+}
+:where(body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]) ~ .aw-cap-pill:not([hidden])):has(.aw-toast.aw-show)) .aw-panel.aw-p-atlas.aw-atlas-open {
+  max-height: calc(100dvh - 328px);
 }
 .aw-atlas-toggle {
   display: inline-flex;
@@ -235,32 +263,80 @@ const CSS = `
   min-height: max(24px, 1.75em);
   font-size: 0.84em;
 }
+.aw-panel.aw-p-atlas button:focus-visible,
+.aw-ui button.aw-atlas-toggle:focus-visible,
+.aw-ui button.aw-atlas-row:focus-visible,
+.aw-ui button.aw-atlas-filter:focus-visible,
+.aw-ui button.aw-atlas-wp-rm:focus-visible {
+  outline: 2px solid #9be6ff;
+  outline-offset: 2px;
+}
 @media (prefers-reduced-motion: reduce) {
-  .aw-p-atlas * { transition: none !important; scroll-behavior: auto !important; }
+  .aw-p-atlas,
+  .aw-p-atlas * {
+    transition: none;
+    animation: none;
+    scroll-behavior: auto;
+  }
 }
 @media (forced-colors: active) {
-  .aw-panel.aw-p-atlas.aw-atlas-open { background: Canvas; color: CanvasText; }
+  .aw-panel.aw-p-atlas,
+  .aw-panel.aw-p-atlas.aw-atlas-open,
+  .aw-atlas-stat,
+  .aw-atlas-viewport,
+  .aw-atlas-empty {
+    forced-color-adjust: auto;
+    background: Canvas;
+    color: CanvasText;
+    border-color: CanvasText;
+  }
+  .aw-panel.aw-p-atlas button,
   .aw-ui button.aw-atlas-toggle,
   .aw-ui button.aw-atlas-row,
+  .aw-ui button.aw-atlas-row:hover:not(:disabled),
   .aw-ui button.aw-atlas-filter,
-  .aw-ui button.aw-atlas-wp-rm {
+  .aw-ui button.aw-atlas-filter:hover:not(:disabled),
+  .aw-ui button.aw-atlas-wp-rm,
+  .aw-ui button.aw-atlas-wp-rm:hover:not(:disabled) {
+    forced-color-adjust: auto;
     background: ButtonFace;
     color: ButtonText;
-    border-color: ButtonText;
+    border: 1px solid ButtonText;
   }
-  .aw-ui button.aw-atlas-filter[aria-pressed="true"] {
+  .aw-ui button.aw-atlas-filter[aria-pressed="true"],
+  .aw-ui button.aw-atlas-filter[aria-pressed="true"]:hover:not(:disabled) {
     background: Highlight;
     color: HighlightText;
-    border-color: HighlightText;
+    border-color: Highlight;
   }
+  .aw-panel.aw-p-atlas button:disabled,
+  .aw-ui button.aw-atlas-toggle:disabled,
+  .aw-ui button.aw-atlas-row:disabled,
+  .aw-ui button.aw-atlas-filter:disabled,
+  .aw-ui button.aw-atlas-wp-rm:disabled {
+    background: ButtonFace;
+    color: GrayText;
+    border-color: GrayText;
+    opacity: 1;
+  }
+  .aw-atlas-toggle-count,
+  .aw-atlas-row-name,
+  .aw-atlas-row-meta,
+  .aw-atlas-row-action {
+    color: inherit;
+  }
+  .aw-panel.aw-p-atlas button:focus-visible,
   .aw-ui button.aw-atlas-toggle:focus-visible,
   .aw-ui button.aw-atlas-row:focus-visible,
   .aw-ui button.aw-atlas-filter:focus-visible,
   .aw-ui button.aw-atlas-wp-rm:focus-visible {
     outline: 2px solid Highlight;
+    outline-offset: 2px;
   }
 }
 `;
+
+const CSS = ATLAS_CSS;
 
 interface RowSlot {
   item: HTMLDivElement;

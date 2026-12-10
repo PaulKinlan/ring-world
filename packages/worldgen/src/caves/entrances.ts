@@ -12,7 +12,7 @@ import {
 } from '../context/ring-context.ts';
 import { heightAt } from '../terrain/layers.ts';
 import { baseFoundationHeightAt, FOUNDATION_SHELL_MARGIN_M } from '../volume/foundation.ts';
-import { isOneillOptionBCaveWindow } from './profiles.ts';
+import { isCavePosInOneillWindow, ONEILL_CAVE_WINDOW_MARGIN_FRAC } from './profiles.ts';
 import {
   type CaveContext,
   type CaveEntrance,
@@ -140,8 +140,9 @@ function evaluateSinkholeCell(
 
   // Never carve sinkholes or cave mouths into O'Neill Option B recessed -8 m glass window strips.
   const winMargin =
-    0.015 + Math.min(0.1, (MAX_ENTRANCE_RADIUS_M + 4) / Math.max(1, ctx.spec.circumferenceM));
-  if (isOneillOptionBCaveWindow(ctx.spec, sNorm, winMargin)) {
+    ONEILL_CAVE_WINDOW_MARGIN_FRAC +
+    Math.min(0.1, (MAX_ENTRANCE_RADIUS_M + 4) / Math.max(1, ctx.spec.circumferenceM));
+  if (isCavePosInOneillWindow(ctx.spec, ts0, localS, winMargin)) {
     cacheSetBounded(cctx.entranceCache, key, null);
     return null;
   }
@@ -230,8 +231,9 @@ function evaluateStarwellCell(
   let sNorm = (ts0 + localS * INV_TILE_BASE) * ctx.invTilesAround0;
   if (sNorm >= 1) sNorm = 0;
   const winMargin =
-    0.015 + Math.min(0.1, (MAX_ENTRANCE_RADIUS_M + 4) / Math.max(1, ctx.spec.circumferenceM));
-  if (isOneillOptionBCaveWindow(ctx.spec, sNorm, winMargin)) {
+    ONEILL_CAVE_WINDOW_MARGIN_FRAC +
+    Math.min(0.1, (MAX_ENTRANCE_RADIUS_M + 4) / Math.max(1, ctx.spec.circumferenceM));
+  if (isCavePosInOneillWindow(ctx.spec, ts0, localS, winMargin)) {
     cacheSetBounded(cctx.starwellCache, key, null);
     return null;
   }

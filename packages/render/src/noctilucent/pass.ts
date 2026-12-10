@@ -7,9 +7,11 @@
 import type { FrameContext, RenderPass, RenderPassFactory, RingSpec } from '@arcward/core';
 import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
+import { composeWgsl } from '../wgsl/index.ts';
 import {
   createNoctilucentPackScratch,
   NOCTILUCENT_FLAG,
+  NOCTILUCENT_MAX_HDR_CAP,
   NOCTILUCENT_PASS_ORDER,
   NOCTILUCENT_UNIFORM_BYTES,
   NOCTILUCENT_UNIFORM_FLOATS,
@@ -25,6 +27,9 @@ const GPU_STAGE_FRAGMENT = 0x2;
 const GPU_USAGE_COPY_DST = 0x08;
 const GPU_USAGE_UNIFORM = 0x40;
 
+const NLC_F32_ALIASES = 'alias nlcf16 = f32;\nalias nlcvec3 = vec3<f32>;';
+const NLC_F16_ALIASES = 'enable f16;\nalias nlcf16 = f16;\nalias nlcvec3 = vec3<f16>;';
+
 function safeDestroy(resource: { destroy(): void } | null | undefined): void {
   try {
     resource?.destroy();
@@ -34,8 +39,15 @@ function safeDestroy(resource: { destroy(): void } | null | undefined): void {
 }
 
 export const flag = NOCTILUCENT_FLAG;
-export { NOCTILUCENT_PASS_ORDER };
-export const NOCTILUCENT_SHADER_WGSL = noctilucentWgsl;
+export { NOCTILUCENT_MAX_HDR_CAP, NOCTILUCENT_PASS_ORDER };
+
+/** Composes WGSL for `NoctilucentPass` (`shader-f16` color math or `f32` fallback). */
+export function buildNoctilucentShaderWgsl(useF16 = false): string {
+  return composeWgsl(useF16 ? NLC_F16_ALIASES : NLC_F32_ALIASES, noctilucentWgsl);
+}
+
+export const NOCTILUCENT_SHADER_WGSL = buildNoctilucentShaderWgsl(false);
+export const NOCTILUCENT_SHADER_F16_WGSL = buildNoctilucentShaderWgsl(true);
 
 export interface NoctilucentPassOptions {
   readonly reducedMotion?: boolean;
@@ -54,6 +66,7 @@ export class NoctilucentPass implements RenderPass {
 
   #active = true;
   #reducedMotion: boolean;
+  #usingF16 = false;
   #override: NoctilucentDebugOverride | null = null;
 
   // Pre-allocated CPU scratch (zero per-frame heap allocations).
@@ -79,6 +92,7 @@ export class NoctilucentPass implements RenderPass {
   lastDrawCalls = 0;
   lastCoalesced = false;
   lastIntensity = 0;
+  lastUsedF16 = false;
   lastSkipReason: NoctilucentSkipReason = 'uninitialized';
 
   constructor(opts: NoctilucentPassOptions = {}) {
@@ -98,6 +112,10 @@ export class NoctilucentPass implements RenderPass {
     return this.#reducedMotion;
   }
 
+  get usingF16(): boolean {
+    return this.#usingF16;
+  }
+
   setActive(active: boolean): void {
     this.#active = Boolean(active);
   }
@@ -115,9 +133,10 @@ export class NoctilucentPass implements RenderPass {
     const token = ++this.#initToken;
     this.#ring = ring;
 
+    const useF16 = device.features?.has('shader-f16') === true;
     const module = device.createShaderModule({
-      label: 'noctilucent',
-      code: NOCTILUCENT_SHADER_WGSL,
+      label: useF16 ? 'noctilucent-f16' : 'noctilucent-f32',
+      code: buildNoctilucentShaderWgsl(useF16),
     });
     const layout = device.createBindGroupLayout({
       label: 'noctilucent',
@@ -179,6 +198,8 @@ export class NoctilucentPass implements RenderPass {
       this.#pipeline = pipeline;
       this.#uniformBuffer = uniformBuffer;
       this.#bindGroup = bindGroup;
+      this.#usingF16 = useF16;
+      this.lastUsedF16 = useF16;
     } catch (err) {
       safeDestroy(uniformBuffer);
       this.destroy();
@@ -199,7 +220,7 @@ export class NoctilucentPass implements RenderPass {
     const pipeline = this.#pipeline;
     const uniformBuffer = this.#uniformBuffer;
     const bindGroup = this.#bindGroup;
-    const ring = this.#ring;
+    const ring = this.#ring ?? ctx?.ring;
     if (
       !device ||
       !pipeline ||
@@ -304,9 +325,11 @@ export class NoctilucentPass implements RenderPass {
     this.#color.view = undefined as unknown as GPUTextureView;
     this.#depth.view = undefined as unknown as GPUTextureView;
     this.#device = null;
+    this.#usingF16 = false;
     this.lastDrawCalls = 0;
     this.lastCoalesced = false;
     this.lastIntensity = 0;
+    this.lastUsedF16 = false;
     this.lastSkipReason = 'uninitialized';
     safeDestroy(uniformBuffer);
   }

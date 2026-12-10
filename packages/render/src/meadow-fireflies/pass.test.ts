@@ -6,7 +6,7 @@
 // and Rule-9 CPU budget.
 import { emptyViewState, PASS_ORDER, type RingSpec } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import createMeadowFirefliesPass, {
@@ -306,6 +306,67 @@ describe('MeadowFirefliesPass (Node)', () => {
     // Real budget < 0.25 ms; 10x CI cap = 2.5 ms.
     expect(bench.normalisedMs).toBeLessThan(2.5);
 
+    pass.destroy();
+  });
+
+  it('skips GPU buffer writes when standalone render targets are incomplete and falls back cleanly on async pipeline failure', async () => {
+    const ring = debugRing();
+    const mock = makeMockDevice();
+    let syncCreated = 0;
+    const asyncFailDevice = {
+      ...mock.device,
+      createRenderPipeline: () => {
+        syncCreated++;
+        return {} as GPURenderPipeline;
+      },
+      createRenderPipelineAsync: async () => {
+        throw new Error('async pipeline unavailable');
+      },
+    } as unknown as GPUDevice;
+
+    const writeSpy = vi.spyOn(asyncFailDevice.queue, 'writeBuffer');
+    const pass = new MeadowFirefliesPass();
+    pass.setHeightSampler(() => 30);
+    pass.setDebugOverride({ sunVisible: 0, sunDirZ: -0.2 });
+    await pass.init(asyncFailDevice, ring);
+    expect(syncCreated).toBe(1);
+
+    const view = emptyViewState();
+    view.s = 1200;
+    view.u = 0;
+    view.h = 32;
+
+    const baseCtx: HifiFrameContext = {
+      device: asyncFailDevice,
+      encoder: { beginRenderPass: undefined } as unknown as GPUCommandEncoder,
+      colorView: undefined as unknown as GPUTextureView,
+      depthView: undefined as unknown as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      view,
+      origin: { absS: 1200, u: 0, h: 0 },
+      ring,
+      timeS: 12,
+      quality: 'high',
+      width: 1920,
+      height: 1080,
+    };
+
+    pass.encode(baseCtx);
+    expect(pass.stats.lastDrawCalls).toBe(0);
+    expect(pass.stats.lastSkippedReason).toBe('no-meadow');
+    expect(writeSpy).not.toHaveBeenCalled();
+
+    pass.encode({
+      ...baseCtx,
+      sharedColorPass: { encoder: mock.passEnc, hasDepth: true, hasReadOnlyDepth: false },
+    } as HifiFrameContext);
+    expect(pass.stats.lastCoalesced).toBe(true);
+    expect(pass.stats.lastDrawCalls).toBe(1);
+    expect(writeSpy).toHaveBeenCalled();
+
+    expect(buildMeadowFirefliesShaderWgsl(true)).not.toContain('discard;');
+    expect(MEADOW_FIREFLIES_SHADER_WGSL).not.toContain('discard;');
+    expect(MEADOW_FIREFLIES_SHADER_WGSL).toContain('@interpolate(flat) traits');
     pass.destroy();
   });
 });

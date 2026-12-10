@@ -74,7 +74,7 @@ export const EXPERIENCE_BUNDLE_PRESETS: readonly FlagHubPreset[] = [
     id: 'oneill-habitat',
     label: "O'Neill Habitat",
     summary:
-      'Closed O’Neill cylinder end-caps & 3+3 windows, 18-generator World Lab switcher & live microgravity g(h) telemetry.',
+      'Closed O’Neill cylinder end-caps & 3+3 windows, 24+-generator World Lab switcher & live microgravity g(h) telemetry.',
     flags: ['oneill-cylinder', 'world-lab', 'habitat-telemetry'],
   },
   {
@@ -122,10 +122,12 @@ export const MILESTONE_SHOWCASE_BUNDLES: readonly FlagHubPreset[] = [
     id: 'm3-living-ring-showcase',
     label: 'M3 Living Ring Showcase',
     summary:
-      'M3 Living Ring expedition: live ecology, interactive fauna, underground caves, focused headlamp lighting, starwell beams & Living Explore spectacles.',
+      'M3 Living Ring expedition: live ecology, interactive fauna, seasonal migration flocks, cloud glories, underground caves, focused headlamp lighting, starwell beams & Living Explore spectacles.',
     flags: [
       'ecology',
       'fauna',
+      'migration-flocks',
+      'cloud-glories',
       'underground-caves',
       'caves-lighting',
       'starwell-beams',
@@ -136,8 +138,16 @@ export const MILESTONE_SHOWCASE_BUNDLES: readonly FlagHubPreset[] = [
     id: 'm4-shared-transit-showcase',
     label: 'M4 Shared Worlds & Transit Showcase',
     summary:
-      'M4 collaborative /w/ exploration: synced shared edits, live multiplayer presence, tube & rim-wall transit, WebMCP agent tools & AI Explorer.',
-    flags: ['shared-edits', 'live-presence', 'transit', 'webmcp', 'agent-explorer'],
+      'M4 collaborative /w/ exploration: synced shared edits, live multiplayer presence, tube & rim-wall transit, orbital relays, 3D physical artifacts, WebMCP agent tools & AI Explorer.',
+    flags: [
+      'shared-edits',
+      'live-presence',
+      'transit',
+      'orbital-relays',
+      'physical-artifacts',
+      'webmcp',
+      'agent-explorer',
+    ],
   },
   {
     id: 'm5-survival-shelter-showcase',
@@ -150,8 +160,16 @@ export const MILESTONE_SHOWCASE_BUNDLES: readonly FlagHubPreset[] = [
     id: 'm6-beyond-ring-showcase',
     label: 'M6 Beyond the Ring Showcase',
     summary:
-      'M6 orbital departure & high-altitude flight: whole-ring System Space, Ringworld Flight megastructures, Soaring HUD & orbital mini-map.',
-    flags: ['system-space', 'ringworld-flight', 'soaring-hud', 'ring-minimap'],
+      'M6 orbital departure & high-altitude flight: whole-ring System Space, Builders’ Jump Gate, rim launch & rim-wall plumes, Ringworld Flight megastructures, Soaring HUD & orbital mini-map.',
+    flags: [
+      'system-space',
+      'builders-gate',
+      'rim-launch-plumes',
+      'rim-wall-plumes',
+      'ringworld-flight',
+      'soaring-hud',
+      'ring-minimap',
+    ],
   },
 ];
 
@@ -262,6 +280,20 @@ const ENTRY_DESCRIPTION_OVERRIDES: Readonly<Record<string, string>> = {
     'High-energy craft overdrive thruster plumes & peak-Mach surge visual feedback.',
   'starship-docks':
     'Illuminated orbital starship dock silhouettes and beacon pylons poised above ring ports.',
+  'builders-gate':
+    'Colossal Builders’ Inter-Ring Jump Gate megastructure & luminous harmonic aperture above rim orbit.',
+  'rim-launch-plumes':
+    'High-altitude magnetic rim-wall launch plume exhaust ribbons & orbital transfer vapour trails.',
+  'orbital-relays':
+    'High-altitude sunlit orbital relay constellation & harmonic inter-ring beacon flashes.',
+  'migration-flocks':
+    'Ecology-coupled seasonal bird & glider migration flocks banking along live wind corridors.',
+  'rim-wall-plumes':
+    'Giant atmospheric rim-wall spill plumes & high-altitude vapour sheets venting along ring walls.',
+  'cloud-glories':
+    'Diffractive Brocken-spectre cloud glory rings & sunlit water-droplet coronas over cloud decks.',
+  'physical-artifacts':
+    '3D WebGPU physical Builders’ relics, cairn prisms & wayfinding artifacts grounded across the habitat.',
 };
 
 /** Verified live Wave 600–700 render-worker spectacle passes on `main` selectable via `?flags=<id>`. */
@@ -369,6 +401,55 @@ export const WAVE_600_700_RENDER_SPECTACLE_ENTRIES: readonly FlagHubEntry[] = [
     milestone: 'm3-living-ring',
     description:
       'Sunlit salar salt-flat & desert inferior heat-mirage sky-reflection pools receding as you approach.',
+  },
+  {
+    id: 'builders-gate',
+    label: 'Builders’ Jump Gate',
+    milestone: 'm6-beyond-ring',
+    description:
+      'Colossal Builders’ Inter-Ring Jump Gate megastructure & luminous harmonic aperture above rim orbit.',
+  },
+  {
+    id: 'rim-launch-plumes',
+    label: 'Rim Launch Plumes',
+    milestone: 'm6-beyond-ring',
+    description:
+      'High-altitude magnetic rim-wall launch plume exhaust ribbons & orbital transfer vapour trails.',
+  },
+  {
+    id: 'orbital-relays',
+    label: 'Orbital Relays',
+    milestone: 'm4-transit-lore-building',
+    description:
+      'High-altitude sunlit orbital relay constellation & harmonic inter-ring beacon flashes.',
+  },
+  {
+    id: 'migration-flocks',
+    label: 'Migration Flocks',
+    milestone: 'm3-living-ring',
+    description:
+      'Ecology-coupled seasonal bird & glider migration flocks banking along live wind corridors.',
+  },
+  {
+    id: 'rim-wall-plumes',
+    label: 'Rim-Wall Spill Plumes',
+    milestone: 'm6-beyond-ring',
+    description:
+      'Giant atmospheric rim-wall spill plumes & high-altitude vapour sheets venting along ring walls.',
+  },
+  {
+    id: 'cloud-glories',
+    label: 'Cloud Glories',
+    milestone: 'm3-living-ring',
+    description:
+      'Diffractive Brocken-spectre cloud glory rings & sunlit water-droplet coronas over cloud decks.',
+  },
+  {
+    id: 'physical-artifacts',
+    label: 'Physical Artifacts',
+    milestone: 'm4-transit-lore-building',
+    description:
+      '3D WebGPU physical Builders’ relics, cairn prisms & wayfinding artifacts grounded across the habitat.',
   },
 ];
 

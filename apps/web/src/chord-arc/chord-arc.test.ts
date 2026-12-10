@@ -54,7 +54,7 @@ describe('chord-arc flag, render bridge, and ballistic projection (Lens 2 #4a)',
     expect(payload?.points[0]?.pos).toEqual(origin);
   });
 
-  it('sanitizes bridge payloads, gates by ringKey, and isolates throwing passes', () => {
+  it('sanitizes bridge payloads, gates by ringKey, and isolates throwing passes', async () => {
     expect(sanitizeChordArcPayload(null)).toBeNull();
     expect(sanitizeChordArcPayload({ points: [] })).toBeNull();
     expect(
@@ -118,26 +118,30 @@ describe('chord-arc flag, render bridge, and ballistic projection (Lens 2 #4a)',
     expect(scenic).not.toBeNull();
     if (!scenic) throw new Error('expected scenic payload');
 
-    return new Promise<void>((resolve, reject) => {
+    let delivered = 0;
+    const onMessage = (): void => {
+      delivered++;
+    };
+    channel.port2.addEventListener('message', onMessage);
+    try {
       // Mismatched ringKey B is ignored on ring A; matching key A delivers cleanly.
       sender.send(keyB, scenic);
       sender.send(keyA, scenic, { active: true });
       sender.setActive(false);
       sender.clear(keyA);
 
-      setTimeout(() => {
-        try {
-          expect(received.some((r) => r !== null && r.points.length >= 32)).toBe(true);
-          expect(received[received.length - 1]).toBeNull();
-          expect(activeFlags).toContain(false);
-          sender.close();
-          channel.port2.close();
-          resolve();
-        } catch (err) {
-          reject(err);
-        }
-      }, 40);
-    });
+      await vi.waitFor(() => expect(delivered).toBeGreaterThanOrEqual(4), {
+        interval: 1,
+        timeout: 5_000,
+      });
+      expect(received.some((r) => r !== null && r.points.length >= 32)).toBe(true);
+      expect(received[received.length - 1]).toBeNull();
+      expect(activeFlags).toContain(false);
+    } finally {
+      channel.port2.removeEventListener('message', onMessage);
+      sender.close();
+      channel.port2.close();
+    }
   });
 
   it('streams scenic arcs, syncs CHORD_DRIVE_EVENT updates, and cleans up on stop()', () => {

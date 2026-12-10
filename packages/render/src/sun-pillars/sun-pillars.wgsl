@@ -5,6 +5,8 @@
 // Left-handed Arcward camera basis, zero exponential power calls, zero fragment derivatives,
 // WCAG-calm 0.28 HDR additive cap, and exact 0-byte reducedMotion freeze.
 
+override SP_HW_DEPTH: bool = false;
+
 struct SunPillarsUniforms {
   // xyz: camFwd, w: tanHalfY
   camFwd: vec4<f32>,
@@ -187,15 +189,17 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     return vec4<f32>(0.0);
   }
 
-  let depthDimsI = vec2<i32>(textureDimensions(depthTex, 0));
   var sceneDepth: f32 = 0.0;
-  if (depthDimsI.x > 0 && depthDimsI.y > 0) {
-    let px = clamp(vec2<i32>(in.pos.xy), vec2<i32>(0), depthDimsI - vec2<i32>(1));
-    sceneDepth = textureLoad(depthTex, px, 0);
+  if (!SP_HW_DEPTH) {
+    let depthDimsI = vec2<i32>(textureDimensions(depthTex, 0));
+    if (depthDimsI.x > 0 && depthDimsI.y > 0) {
+      let px = clamp(vec2<i32>(in.pos.xy), vec2<i32>(0), depthDimsI - vec2<i32>(1));
+      sceneDepth = textureLoad(depthTex, px, 0);
+    }
   }
   let isOpenSky = sceneDepth <= 1e-6;
   // Reject near foreground objects (reversed-Z depth > 0.02 => < ~7.5 m) for all features.
-  if (!isOpenSky && (!hitSub || sceneDepth > 0.02)) {
+  if (!SP_HW_DEPTH && !isOpenSky && (!hitSub || sceneDepth > 0.02)) {
     return vec4<f32>(0.0);
   }
 
@@ -206,9 +210,9 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   // 1. Vertical Sun Pillar (strictly open-sky depth-gated, +-20 deg around solar azimuth).
   if (isOpenSky && hitPillar) {
     let sigmaAz = 0.022 + 0.032 * absDE;
-    let azGauss = exp(-azDiff2 / max(2.0 * sigmaAz * sigmaAz, 1e-5));
+    let azGauss = exp2(-azDiff2 * (1.44269504 / max(2.0 * sigmaAz * sigmaAz, 1e-5)));
     let vertEnv =
-      exp(-dElev * dElev * 15.0) *
+      exp2(-dElev * dElev * (15.0 * 1.44269504)) *
       smoothstep(-0.015, 0.02, viewElev) *
       (1.0 - smoothstep(0.28, 0.40, absDE));
     let shimmer = 0.94 + 0.06 * sin(viewElev * 48.0 - animT * 0.45);
@@ -222,9 +226,9 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     let rD = dCza + 0.022;
     let gD = dCza;
     let bD = dCza - 0.022;
-    let rBand = exp(-rD * rD * 4200.0);
-    let gBand = exp(-gD * gD * 4600.0);
-    let bBand = exp(-bD * bD * 4200.0);
+    let rBand = exp2(-rD * rD * (4200.0 * 1.44269504));
+    let gBand = exp2(-gD * gD * (4600.0 * 1.44269504));
+    let bBand = exp2(-bD * bD * (4200.0 * 1.44269504));
     let specCol = sp_vec3(vec3<f32>(
       rBand * 0.30 + bBand * 0.09,
       gBand * 0.25 + rBand * 0.05,
@@ -235,8 +239,8 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
 
   // 3. Aviation Subsun Glint (flying elevated AGL > 180 m, glancing down toward specular -sunElev).
   if (hitSub && sceneDepth <= 0.02) {
-    let azGauss = exp(-azDiff2 / (2.0 * 0.024 * 0.024));
-    let elevGauss = exp(-dSub * dSub / (2.0 * 0.068 * 0.068));
+    let azGauss = exp2(-azDiff2 * (1.44269504 / (2.0 * 0.024 * 0.024)));
+    let elevGauss = exp2(-dSub * dSub * (1.44269504 / (2.0 * 0.068 * 0.068)));
     let horizonCut = 1.0 - smoothstep(-0.05, -0.01, viewElev);
     let glintSparkle = 0.92 + 0.08 * sin(dSub * 62.0 + animT * 0.55);
     rgb += sp_vec3(sp.subsunCol.rgb) * sp_f(azGauss * elevGauss * horizonCut * glintSparkle * subsunW);

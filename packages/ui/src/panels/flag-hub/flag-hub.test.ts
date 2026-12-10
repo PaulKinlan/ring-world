@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { FLAG_HUB_CSS } from './panel.ts';
 import {
   applyPresetToFlags,
   FLAG_HUB_CATALOG,
@@ -301,5 +302,27 @@ describe('ui-flag-hub types & flag list helpers', () => {
       webDetail.entries.some((e) => e.id === 'custom-runtime-demo' && e.milestone === 'other'),
     ).toBe(true);
     expect(webDetail.urlPreview).toBe('/r/amber-reach?flags=flag-hub,fauna,custom-runtime-demo');
+  });
+
+  it('includes zero-!important reduced-motion, Clean View, #3053/#3088 HUD-yield, and complete forced-colors CSS rules', () => {
+    expect(FLAG_HUB_CSS).not.toContain('!important');
+    expect(FLAG_HUB_CSS).toContain(':focus-visible');
+    expect(FLAG_HUB_CSS).toContain('@media (prefers-reduced-motion: reduce)');
+    expect(FLAG_HUB_CSS).toContain('html.aw-clean .aw-panel.aw-p-flag-hub');
+    expect(FLAG_HUB_CSS).toContain('body.aw-clean .aw-panel.aw-p-flag-hub');
+    expect(FLAG_HUB_CSS).toContain('body:has(.aw-ui.aw-clean) .aw-panel.aw-p-flag-hub');
+    expect(FLAG_HUB_CSS).toContain('.aw-ui.aw-clean .aw-panel.aw-p-flag-hub');
+    expect(FLAG_HUB_CSS).toContain('calc(100dvh - 328px)');
+    const fcBlock = FLAG_HUB_CSS.slice(FLAG_HUB_CSS.indexOf('@media (forced-colors: active)'));
+    expect(fcBlock).toContain('forced-color-adjust: auto');
+    expect(fcBlock).toContain('.aw-ui button.aw-flaghub-open:hover:not(:disabled)');
+    expect(fcBlock).toContain('.aw-ui a.aw-flaghub-wb:hover');
+    expect(fcBlock).toContain(
+      '.aw-ui button.aw-flaghub-chip[aria-pressed="true"]:hover:not(:disabled)',
+    );
+    expect(fcBlock).toContain('color: GrayText;');
+    expect(fcBlock).toContain('.aw-flaghub-chip-desc');
+    expect(fcBlock).toContain('color: inherit;');
+    expect(fcBlock).toContain('outline: 2px solid Highlight;');
   });
 });

@@ -109,7 +109,19 @@ describe('craft-boost-gates session & render-bridge', () => {
 
     // End-to-end async MessageChannel delivery + ring-switch isolation + clear test.
     const ch = new MessageChannel();
-    const waitPortTick = () => new Promise((r) => setTimeout(r, 25));
+    const waitPortMessage = async (emit: () => void): Promise<void> => {
+      let delivered = false;
+      const onMessage = (): void => {
+        delivered = true;
+      };
+      ch.port2.addEventListener('message', onMessage, { once: true });
+      try {
+        emit();
+        await vi.waitFor(() => expect(delivered).toBe(true), { interval: 1, timeout: 5_000 });
+      } finally {
+        ch.port2.removeEventListener('message', onMessage);
+      }
+    };
     try {
       const listeners = new Map<string, Set<(ev: MessageEvent) => void>>();
       const scope = {
@@ -158,17 +170,19 @@ describe('craft-boost-gates session & render-bridge', () => {
       setReducedMotion.mockClear();
 
       const sender = createCraftBoostGatesSender(ch.port1);
-      sender.setReducedMotion(true);
-      await waitPortTick();
+      await waitPortMessage(() => {
+        sender.setReducedMotion(true);
+      });
       expect(setReducedMotion).toHaveBeenCalledWith(true);
 
       const { ringKey } = await import('@arcward/ringspec');
       const keyA = ringKey(spec);
-      sender.send(keyA, [{ id: 1, pos: { ts0: 0, s: 10, u: 0, h: 30 }, state: 'next' }], {
-        active: true,
-        reducedMotion: true,
+      await waitPortMessage(() => {
+        sender.send(keyA, [{ id: 1, pos: { ts0: 0, s: 10, u: 0, h: 30 }, state: 'next' }], {
+          active: true,
+          reducedMotion: true,
+        });
       });
-      await waitPortTick();
       expect(setActive).toHaveBeenLastCalledWith(true);
       expect(setBoostGates).toHaveBeenLastCalledWith([
         {
@@ -191,8 +205,9 @@ describe('craft-boost-gates session & render-bridge', () => {
       expect(setActive).toHaveBeenLastCalledWith(true);
       expect(setBoostGates).toHaveBeenCalled();
 
-      sender.clear(keyA);
-      await waitPortTick();
+      await waitPortMessage(() => {
+        sender.clear(keyA);
+      });
       expect(setActive).toHaveBeenLastCalledWith(false);
       expect(setBoostGates).toHaveBeenLastCalledWith([]);
 

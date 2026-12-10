@@ -250,14 +250,26 @@ describe('presence/panel (#1923)', () => {
     vi.unstubAllGlobals();
   });
 
-  it('includes focus-visible, prefers-reduced-motion, and complete forced-colors CSS rules', () => {
+  it('includes zero-!important focus-visible, Clean View, HUD-yield, prefers-reduced-motion, and complete forced-colors CSS rules', () => {
+    expect(PRESENCE_CSS).not.toContain('!important');
     expect(PRESENCE_CSS).toContain(':focus-visible');
     expect(PRESENCE_CSS).toContain('@media (prefers-reduced-motion: reduce)');
+    expect(PRESENCE_CSS).toContain('html.aw-clean .aw-panel.aw-p-presence');
+    expect(PRESENCE_CSS).toContain('body.aw-clean .aw-panel.aw-p-presence');
+    expect(PRESENCE_CSS).toContain('body:has(.aw-ui.aw-clean) .aw-panel.aw-p-presence');
+    expect(PRESENCE_CSS).toContain('.aw-ui.aw-clean .aw-panel.aw-p-presence');
+    expect(PRESENCE_CSS).toContain('calc(100dvh - 328px)');
     expect(PRESENCE_CSS).toContain('@media (forced-colors: active)');
-    expect(PRESENCE_CSS).toContain('forced-color-adjust: auto');
-    expect(PRESENCE_CSS).toContain('ButtonFace');
-    expect(PRESENCE_CSS).toContain('ButtonText');
-    expect(PRESENCE_CSS).toContain('HighlightText');
+    const fcBlock = PRESENCE_CSS.slice(PRESENCE_CSS.indexOf('@media (forced-colors: active)'));
+    expect(fcBlock).toContain('forced-color-adjust: auto');
+    expect(fcBlock).toContain('ButtonFace');
+    expect(fcBlock).toContain('ButtonText');
+    expect(fcBlock).toContain('HighlightText');
+    expect(fcBlock).toContain('color: GrayText;');
+    expect(fcBlock).toContain(
+      '.aw-ui button.aw-presence-chip[aria-pressed="true"]:hover:not(:disabled)',
+    );
+    expect(fcBlock).toContain('.aw-presence-beacon[data-arch="false"] .aw-presence-glint');
   });
 
   it('injects zero styles while dormant, releases pointer lock on popover/beacon open, restores Close focus, and ref-counts styles', () => {

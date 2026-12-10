@@ -56,15 +56,49 @@ function safeCall(fn: (() => void) | undefined): void {
   }
 }
 
+const NO_ACTIVE_DOC = { activeElement: null } as unknown as Document;
+
+/** True when Clean View is active via `html.aw-clean`, `body.aw-clean`, or `.aw-ui.aw-clean`. */
+export function isFlagHubCleanViewActive(doc: Document | null | undefined): boolean {
+  if (!doc) return false;
+  if (isCleanViewActive(doc)) return true;
+  if (doc.body?.classList?.contains('aw-clean')) return true;
+  return false;
+}
+
+function isEditableTargetIsolated(
+  ev: KeyboardEvent,
+  doc: Document,
+  ownDialog: Element | null = null,
+): boolean {
+  const composedFirst = typeof ev.composedPath === 'function' ? ev.composedPath()[0] : null;
+  if (
+    isEditableKeyTarget(ev.target, NO_ACTIVE_DOC) ||
+    isEditableKeyTarget(composedFirst, NO_ACTIVE_DOC)
+  ) {
+    return true;
+  }
+  const active = doc.activeElement;
+  if (!active) return false;
+  if (ownDialog && typeof ownDialog.contains === 'function') {
+    try {
+      if (!ownDialog.contains(active as Node)) return false;
+    } catch {
+      // Ignore stub Node errors.
+    }
+  }
+  return isEditableKeyTarget(active, NO_ACTIVE_DOC);
+}
+
 /** Guards `Shift+F` against unshifted `KeyF` (Fly mode), IME, modifiers, inputs, Shadow DOM, dialogs, and `.aw-clean`. */
 export function shouldIgnoreFlagHubHotkey(e: KeyboardEvent, doc: Document): boolean {
   if (!e || !doc) return true;
   if (e.defaultPrevented || e.repeat || e.isComposing || e.keyCode === 229) return true;
   if (!e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return true;
   if (e.code !== 'KeyF') return true;
-  if (isEditableKeyTarget(e, doc)) return true;
+  if (isEditableTargetIsolated(e, doc, null)) return true;
   if (hasOpenModalDialog(doc)) return true;
-  if (isCleanViewActive(doc)) return true;
+  if (isFlagHubCleanViewActive(doc)) return true;
   if (typeof doc.querySelector === 'function') {
     try {
       if (doc.querySelector('.aw-ui[hidden]') != null) {
@@ -403,7 +437,7 @@ export function attachFlagHub(app: App, opts: AttachFlagHubOptions = {}): FlagHu
       ) {
         return;
       }
-      if (isCleanViewActive(doc)) return;
+      if (isFlagHubCleanViewActive(doc)) return;
       if (hasHigherOpenModal(doc, observedDialog)) return;
 
       const isSearchTarget = isFlagHubSearchInputTarget(ev, doc);
@@ -418,7 +452,7 @@ export function attachFlagHub(app: App, opts: AttachFlagHubOptions = {}): FlagHu
         return;
       }
 
-      if (isEditableKeyTarget(ev, doc)) return;
+      if (isEditableTargetIsolated(ev, doc, observedDialog)) return;
       ev.preventDefault();
       setOpen(false);
       return;

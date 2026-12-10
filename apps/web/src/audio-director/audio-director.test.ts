@@ -5,14 +5,19 @@ import {
   type BeaconChimesHandle,
   type BiomeAmbienceHandle,
   type BiomeAmbienceSample,
+  type BuildersGateHandle,
+  type BuildersGateSampleInput,
   AUDIO_DIRECTOR_FLAG as CORE_AUDIO_DIRECTOR_FLAG,
   type CylinderResonanceHandle,
   type CylinderResonanceSample,
   computeAlpineGlacierTargets,
   computeBiomeAmbienceTargets,
+  computeBuildersGateTargets,
   computeCylinderResonanceTargets,
   computeDesertCanyonTargets,
   computeShelterHearthTargets,
+  computeSoaringWindTargets,
+  computeTransitMaglevTargets,
   computeVolcanicGeothermalTargets,
   computeWaterAcousticsTargets,
   createAudioDirector,
@@ -21,9 +26,12 @@ import {
   emptyAlpineGlacierSample,
   emptyBeaconChimeParams,
   emptyBiomeAmbienceSample,
+  emptyBuildersGateSample,
   emptyCylinderResonanceSample,
   emptyDesertCanyonSample,
   emptyShelterHearthSample,
+  emptySoaringWindSample,
+  emptyTransitMaglevSample,
   emptyTraversalAudioParams,
   emptyVolcanicGeothermalSample,
   emptyWaterAcousticsSample,
@@ -32,11 +40,18 @@ import {
   type HabitatAcousticsParams,
   habitatProfileFromRing,
   mergeAlpineGlacierSample,
+  mergeBuildersGateSample,
   mergeDesertCanyonSample,
   mergeShelterHearthSample,
+  mergeSoaringWindSample,
+  mergeTransitMaglevSample,
   type ShelterHearthHandle,
   type ShelterHearthSampleInput,
+  type SoaringWindHandle,
+  type SoaringWindSampleInput,
   type StormFrontAudioHandle,
+  type TransitMaglevHandle,
+  type TransitMaglevSampleInput,
   type TraversalAudioHandle,
   type TraversalAudioParams,
   type TraversalCadenceInput,
@@ -47,7 +62,7 @@ import {
   type WeatherAudioParams,
 } from '@arcward/audio';
 import type { LightSample, RingPos, RingSpec, StarClass } from '@arcward/core';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { App, AppRingUpdate, LiveViewPose } from '../app.ts';
 import { AUDIO_A11Y_CHANGE_EVENT, AUDIO_CAPTIONS_CUE_EVENT } from '../audio/a11y-bridge.ts';
 import flag, { AUDIO_DIRECTOR_FLAG } from '../flags/audio-director.ts';
@@ -55,13 +70,16 @@ import { attachAudioDirector, type LightModuleLike } from './boot.ts';
 import {
   AUDIO_DIRECTOR_BEACON_BASE_GAIN,
   AUDIO_DIRECTOR_BIOME_BASE_GAIN,
+  AUDIO_DIRECTOR_BUILDERS_GATE_BASE_GAIN,
   AUDIO_DIRECTOR_CYLINDER_BASE_GAIN,
   AUDIO_DIRECTOR_DESERT_BASE_GAIN,
   AUDIO_DIRECTOR_GLACIER_BASE_GAIN,
   AUDIO_DIRECTOR_GLOBAL_KEY,
   AUDIO_DIRECTOR_HABITAT_BASE_GAIN,
+  AUDIO_DIRECTOR_MAGLEV_BASE_GAIN,
   AUDIO_DIRECTOR_MUSIC_BASE_GAIN,
   AUDIO_DIRECTOR_SHELTER_BASE_GAIN,
+  AUDIO_DIRECTOR_SOARING_WIND_BASE_GAIN,
   AUDIO_DIRECTOR_STATUS_EVENT,
   AUDIO_DIRECTOR_STORM_BASE_GAIN,
   AUDIO_DIRECTOR_THUNDER_COOLDOWN_MS,
@@ -75,9 +93,12 @@ import {
   buildAlpineGlacierSample,
   buildBeaconChimeParams,
   buildBiomeAmbienceSample,
+  buildBuildersGateSample,
   buildCylinderResonanceSample,
   buildDesertCanyonSample,
   buildShelterHearthSample,
+  buildSoaringWindSample,
+  buildTransitMaglevSample,
   buildVolcanicGeothermalSample,
   buildWaterAcousticsSample,
   classifyTraversalMode,
@@ -87,7 +108,10 @@ import {
   extractStormWeatherSample,
   generateDeterministicBeaconCandidates,
   isPoseInOptionBWindow,
+  resolveAudioDirectorBuildersGateStatus,
+  resolveAudioDirectorMaglevStatus,
   resolveAudioDirectorShelterStatus,
+  resolveAudioDirectorSoaringWindStatus,
   resolveGeneratorWaterProfile,
   resolveNearbyBeaconChimeSources,
   resolveTraversalSurfaceForPose,
@@ -694,9 +718,10 @@ describe('apps/web/src/audio-director', () => {
       }),
     });
     fallbackCtrl.unlock();
-    await new Promise((r) => setTimeout(r, 10));
-    expect(fallbackCtrl.habitat).toBeNull();
-    expect(fallbackCtrl.getStatus().habitat.active).toBe(false);
+    await vi.waitFor(() => {
+      expect(fallbackCtrl.habitat).toBeNull();
+      expect(fallbackCtrl.getStatus().habitat.active).toBe(false);
+    });
     fallbackCtrl.stop();
     director.dispose();
   });
@@ -893,9 +918,10 @@ describe('apps/web/src/audio-director', () => {
       }),
     });
     fallbackCtrl.unlock();
-    await new Promise((r) => setTimeout(r, 10));
-    expect(fallbackCtrl.traversal).toBeNull();
-    expect(fallbackCtrl.getStatus().traversal.active).toBe(false);
+    await vi.waitFor(() => {
+      expect(fallbackCtrl.traversal).toBeNull();
+      expect(fallbackCtrl.getStatus().traversal.active).toBe(false);
+    });
     fallbackCtrl.stop();
 
     // 8. Uphill walking on a 10° slope with EYE_HEIGHT_M = 1.65 m stays grounded cleanly without 500 ms polling.
@@ -1205,9 +1231,10 @@ describe('apps/web/src/audio-director', () => {
       }),
     });
     fallbackCtrl.unlock();
-    await new Promise((r) => setTimeout(r, 10));
-    expect(fallbackCtrl.storm).toBeNull();
-    expect(fallbackCtrl.getStatus().storm.active).toBe(false);
+    await vi.waitFor(() => {
+      expect(fallbackCtrl.storm).toBeNull();
+      expect(fallbackCtrl.getStatus().storm.active).toBe(false);
+    });
     fallbackCtrl.stop();
     director.dispose();
   });
@@ -1495,9 +1522,10 @@ describe('apps/web/src/audio-director', () => {
       }),
     });
     fallbackCtrl.unlock();
-    await new Promise((r) => setTimeout(r, 10));
-    expect(fallbackCtrl.biome).toBeNull();
-    expect(fallbackCtrl.getStatus().biome.active).toBe(false);
+    await vi.waitFor(() => {
+      expect(fallbackCtrl.biome).toBeNull();
+      expect(fallbackCtrl.getStatus().biome.active).toBe(false);
+    });
     fallbackCtrl.stop();
     director.dispose();
   });
@@ -1821,9 +1849,10 @@ describe('apps/web/src/audio-director', () => {
       }),
     });
     fallbackCtrl.unlock();
-    await new Promise((r) => setTimeout(r, 10));
-    expect(fallbackCtrl.beacons).toBeNull();
-    expect(fallbackCtrl.getStatus().beacons.active).toBe(false);
+    await vi.waitFor(() => {
+      expect(fallbackCtrl.beacons).toBeNull();
+      expect(fallbackCtrl.getStatus().beacons.active).toBe(false);
+    });
     fallbackCtrl.stop();
     director.dispose();
   });
@@ -2119,9 +2148,10 @@ describe('apps/web/src/audio-director', () => {
       }),
     });
     fallbackCtrl.unlock();
-    await new Promise((r) => setTimeout(r, 10));
-    expect(fallbackCtrl.water).toBeNull();
-    expect(fallbackCtrl.getStatus().water.active).toBe(false);
+    await vi.waitFor(() => {
+      expect(fallbackCtrl.water).toBeNull();
+      expect(fallbackCtrl.getStatus().water.active).toBe(false);
+    });
     fallbackCtrl.stop();
     director.dispose();
   });
@@ -2410,9 +2440,10 @@ describe('apps/web/src/audio-director', () => {
       }),
     });
     fallbackCtrl.unlock();
-    await new Promise((r) => setTimeout(r, 10));
-    expect(fallbackCtrl.cylinder).toBeNull();
-    expect(fallbackCtrl.getStatus().cylinder.active).toBe(false);
+    await vi.waitFor(() => {
+      expect(fallbackCtrl.cylinder).toBeNull();
+      expect(fallbackCtrl.getStatus().cylinder.active).toBe(false);
+    });
     fallbackCtrl.stop();
     director.dispose();
   });
@@ -2761,9 +2792,10 @@ describe('apps/web/src/audio-director', () => {
       }),
     });
     fallbackCtrl.unlock();
-    await new Promise((r) => setTimeout(r, 10));
-    expect(fallbackCtrl.volcanic).toBeNull();
-    expect(fallbackCtrl.getStatus().volcanic.active).toBe(false);
+    await vi.waitFor(() => {
+      expect(fallbackCtrl.volcanic).toBeNull();
+      expect(fallbackCtrl.getStatus().volcanic.active).toBe(false);
+    });
     fallbackCtrl.stop();
     director.dispose();
   });
@@ -3210,11 +3242,12 @@ describe('apps/web/src/audio-director', () => {
       }),
     });
     fallbackCtrl.unlock();
-    await new Promise((r) => setTimeout(r, 10));
-    expect(fallbackCtrl.glacier).toBeNull();
-    expect(fallbackCtrl.desert).toBeNull();
-    expect(fallbackCtrl.getStatus().glacier.active).toBe(false);
-    expect(fallbackCtrl.getStatus().desert.active).toBe(false);
+    await vi.waitFor(() => {
+      expect(fallbackCtrl.glacier).toBeNull();
+      expect(fallbackCtrl.desert).toBeNull();
+      expect(fallbackCtrl.getStatus().glacier.active).toBe(false);
+      expect(fallbackCtrl.getStatus().desert.active).toBe(false);
+    });
     fallbackCtrl.stop();
     director.dispose();
   });
@@ -3445,9 +3478,842 @@ describe('apps/web/src/audio-director', () => {
       }),
     });
     fallbackCtrl.unlock();
-    await new Promise((r) => setTimeout(r, 10));
-    expect(fallbackCtrl.shelter).toBeNull();
-    expect(fallbackCtrl.getStatus().shelter.active).toBe(false);
+    await vi.waitFor(() => {
+      expect(fallbackCtrl.shelter).toBeNull();
+      expect(fallbackCtrl.getStatus().shelter.active).toBe(false);
+    });
+    fallbackCtrl.stop();
+    director.dispose();
+  });
+
+  it('wires live M6 builders-gate AudioWorklet with craft-flight-envelope, system-space & EVA vacuum honesty', async () => {
+    const temperateSpec = makeSpec();
+    const airlessSpec = makeSpec({
+      atmosphere: { density: 0, tintRGB: [0, 0, 0], haze: 0 },
+    });
+    // 1. Pure sample/status mapping: on-ring surface silent, pressurized orbital cabin hush + choir,
+    //    rim launch rail rise, and unmounted EVA exterior vacuum strictly silent.
+    const surfaceSample = buildBuildersGateSample({
+      spec: temperateSpec,
+      altitudeM: 12,
+      gain: AUDIO_DIRECTOR_BUILDERS_GATE_BASE_GAIN,
+      reducedMotion: false,
+      monoAudio: false,
+    });
+    const surfaceStatus = resolveAudioDirectorBuildersGateStatus(true, surfaceSample);
+    expect(surfaceStatus.phase).toBe('on-ring');
+    expect(surfaceStatus.gateChoir).toBe(0);
+    expect(surfaceStatus.orbitalCabinHush).toBe(0);
+    expect(surfaceStatus.railResonance).toBe(0);
+
+    const orbitalSample = buildBuildersGateSample({
+      spec: temperateSpec,
+      altitudeM: 32_000,
+      craftMounted: true,
+      craftRegime: 'orbital-handoff',
+      craftSpeedMps: 640,
+      craftAirDensity: 0,
+      rcsAuthority: 0.95,
+      orbitalHandoffReady: true,
+      gateProximity: 0.72,
+      railCharge: 0.5,
+      gain: AUDIO_DIRECTOR_BUILDERS_GATE_BASE_GAIN,
+      reducedMotion: false,
+      monoAudio: false,
+    });
+    const orbitalStatus = resolveAudioDirectorBuildersGateStatus(true, orbitalSample);
+    expect(orbitalStatus.phase).toBe('orbital');
+    expect(orbitalStatus.cabinPressurized).toBe(true);
+    expect(orbitalStatus.exteriorVacuumSilent).toBe(false);
+    expect(orbitalStatus.orbitalCabinHush).toBeGreaterThan(0.2);
+    expect(orbitalStatus.gateChoir).toBeGreaterThan(0.2);
+
+    const evaVacuumSample = buildBuildersGateSample({
+      spec: airlessSpec,
+      altitudeM: 40_000,
+      craftMounted: false,
+      cabinPressurized: false,
+      craftAirDensity: 0,
+      orbitalHandoffReady: true,
+      gateProximity: 0.9,
+      railCharge: 0.8,
+      gain: AUDIO_DIRECTOR_BUILDERS_GATE_BASE_GAIN,
+      reducedMotion: false,
+      monoAudio: false,
+    });
+    const evaStatus = resolveAudioDirectorBuildersGateStatus(true, evaVacuumSample);
+    expect(evaStatus.exteriorVacuumSilent).toBe(true);
+    expect(evaStatus.gateChoir).toBe(0);
+    expect(evaStatus.orbitalCabinHush).toBe(0);
+    expect(evaStatus.railResonance).toBe(0);
+
+    // 2. Live AudioDirector controller wiring: craft-flight-envelope + system-space-render doc->win dedup,
+    //    harmonic surge on orbital handoff & gate approach, ring-swap reset, teardown & rejected ready.
+    const fakeCtx = {
+      state: 'running',
+      sampleRate: 48_000,
+      currentTime: 0,
+      destination: {},
+      createGain: () => ({
+        gain: { value: 1, setTargetAtTime() {} },
+        connect() {},
+        disconnect() {},
+      }),
+      resume: async () => {},
+      close: () => {},
+    } as unknown as BaseAudioContext;
+    const director = createAudioDirector({ context: fakeCtx });
+    const winTarget = new FakeEventTarget();
+    const docTarget = new FakeEventTarget();
+    const harness = createFakeApp(temperateSpec);
+
+    const gateUpdates: BuildersGateSampleInput[] = [];
+    const surgeCalls: Array<{ strength: number; pan: number }> = [];
+    let gateDest: AudioNode | null = null;
+    let gateResets = 0;
+    let gateStops = 0;
+
+    const ctrl = attachAudioDirector(harness.app, {
+      director,
+      win: winTarget as unknown as Window & Record<string, unknown>,
+      doc: docTarget as unknown as Document,
+      storage: null,
+      pollMs: 0,
+      lightMod: null,
+      worldgenMod: null,
+      startHabitat: null,
+      startTraversal: null,
+      startStorm: null,
+      startBiome: null,
+      startBeacons: null,
+      startWater: null,
+      startCylinder: null,
+      startVolcanic: null,
+      startGlacier: null,
+      startDesert: null,
+      startShelter: null,
+      startBuildersGate: (_ctx, dest, opts): BuildersGateHandle => {
+        gateDest = dest;
+        const cur = mergeBuildersGateSample(emptyBuildersGateSample(), opts.initialSample);
+        let curTargets = computeBuildersGateTargets(cur);
+        return {
+          ready: Promise.resolve(),
+          get sample() {
+            return cur;
+          },
+          get targets() {
+            return curTargets;
+          },
+          setSample(patch) {
+            gateUpdates.push(patch);
+            mergeBuildersGateSample(cur, patch);
+            curTargets = computeBuildersGateTargets(cur);
+            return curTargets;
+          },
+          triggerHarmonicSurge(strength = 0.85, pan = 0) {
+            surgeCalls.push({ strength, pan });
+          },
+          reset() {
+            gateResets++;
+          },
+          stats: async () => ({
+            blocks: 0,
+            activeSurges: 0,
+            surgeCount: surgeCalls.length,
+            choirEnv: 0,
+            hushEnv: 0,
+            railEnv: 0,
+            peakAbs: 0,
+          }),
+          stop() {
+            gateStops++;
+          },
+        };
+      },
+    });
+
+    expect(ctrl.buildersGate).toBeNull();
+    expect(ctrl.getStatus().buildersGate.active).toBe(false);
+
+    ctrl.unlock();
+    expect(ctrl.buildersGate).not.toBeNull();
+    expect(gateDest).toBe(director.categoryInput('ambience'));
+    expect(ctrl.getStatus().buildersGate.active).toBe(true);
+    expect(ctrl.getStatus().buildersGate.phase).toBe('on-ring');
+
+    // Bubble-deduplicated craft-flight-envelope transition into orbital handoff fires 1 harmonic surge.
+    const envEv = {
+      type: 'arcward:craft-flight-envelope',
+      detail: {
+        mounted: true,
+        regime: 'orbital-handoff',
+        altitudeM: 48_000,
+        speedMps: 560,
+        airDensity: 0,
+        rcsAuthority: 0.92,
+        orbitalHandoffReady: true,
+      },
+    } as unknown as Event;
+    docTarget.dispatchEvent(envEv);
+    winTarget.dispatchEvent(envEv);
+    expect(ctrl.getStatus().buildersGate.phase).toBe('orbital');
+    expect(ctrl.getStatus().buildersGate.cabinPressurized).toBe(true);
+    expect(ctrl.getStatus().buildersGate.orbitalCabinHush).toBeGreaterThan(0.2);
+    expect(surgeCalls.length).toBe(1);
+
+    // System-space Builders' Gate approach fires gate choir + 2nd surge with pan.
+    const gateEv = {
+      type: 'arcward:system-space-render',
+      detail: {
+        phase: 'gate-transit',
+        cabinPressurized: true,
+        gateProximity: 0.88,
+        gatePan: -0.35,
+        railCharge: 0.65,
+      },
+    } as unknown as Event;
+    docTarget.dispatchEvent(gateEv);
+    winTarget.dispatchEvent(gateEv);
+    expect(ctrl.getStatus().buildersGate.phase).toBe('gate-transit');
+    expect(ctrl.getStatus().buildersGate.gateChoir).toBeGreaterThan(0.3);
+    expect(ctrl.getStatus().buildersGate.railResonance).toBeGreaterThan(0.1);
+    expect(surgeCalls.length).toBe(2);
+    expect(surgeCalls[1]?.pan).toBeCloseTo(-0.35, 2);
+
+    // Ring swap resets M6 state & buildersGate handle cleanly.
+    harness.swapRing(airlessSpec);
+    expect(gateResets).toBe(1);
+    expect(ctrl.getStatus().buildersGate.phase).toBe('on-ring');
+    expect(ctrl.getStatus().buildersGate.gateProximity).toBe(0);
+    expect(ctrl.getStatus().buildersGate.cabinPressurized).toBe(false);
+
+    ctrl.stop();
+    expect(gateStops).toBe(1);
+    expect(ctrl.buildersGate).toBeNull();
+    expect(ctrl.getStatus().buildersGate.active).toBe(false);
+    expect(gateUpdates.length).toBeGreaterThan(2);
+    expect(docTarget.listeners.get('arcward:craft-flight-envelope')?.size ?? 0).toBe(0);
+    expect(winTarget.listeners.get('arcward:craft-flight-envelope')?.size ?? 0).toBe(0);
+    expect(docTarget.listeners.get('arcward:system-space-render')?.size ?? 0).toBe(0);
+    expect(winTarget.listeners.get('arcward:system-space-render')?.size ?? 0).toBe(0);
+
+    // Rejected `ready` promise degrades gracefully without leaving stale handle.
+    const fallbackCtrl = attachAudioDirector(harness.app, {
+      director,
+      win: winTarget as unknown as Window & Record<string, unknown>,
+      doc: docTarget as unknown as Document,
+      storage: null,
+      pollMs: 0,
+      lightMod: null,
+      worldgenMod: null,
+      startHabitat: null,
+      startTraversal: null,
+      startStorm: null,
+      startBiome: null,
+      startBeacons: null,
+      startWater: null,
+      startCylinder: null,
+      startVolcanic: null,
+      startGlacier: null,
+      startDesert: null,
+      startShelter: null,
+      startBuildersGate: () => ({
+        ready: Promise.reject(new Error('AudioWorklet blocked')),
+        sample: emptyBuildersGateSample(),
+        targets: computeBuildersGateTargets(emptyBuildersGateSample()),
+        setSample: () => computeBuildersGateTargets(emptyBuildersGateSample()),
+        triggerHarmonicSurge() {},
+        reset() {},
+        stats: async () => ({
+          blocks: 0,
+          activeSurges: 0,
+          surgeCount: 0,
+          choirEnv: 0,
+          hushEnv: 0,
+          railEnv: 0,
+          peakAbs: 0,
+        }),
+        stop() {},
+      }),
+    });
+    fallbackCtrl.unlock();
+    await vi.waitFor(() => {
+      expect(fallbackCtrl.buildersGate).toBeNull();
+      expect(fallbackCtrl.getStatus().buildersGate.active).toBe(false);
+    });
+    fallbackCtrl.stop();
+    director.dispose();
+  });
+
+  it('wires live M4 maglev-transit AudioWorklet to arcward:transit-ride, arcward:transit-relay-repaired, vacuum & teardown', async () => {
+    const temperateSpec = makeSpec();
+    const airlessSpec = makeSpec({
+      atmosphere: { density: 0, tintRGB: [0, 0, 0], haze: 0 },
+    });
+
+    // 1. Pure sample/status mapping: idle zero-speed silent, under-floor tube cruising active,
+    //    pressurized rim-wall car in vacuum keeps coil hum with 0 exterior rim wind shear.
+    const idleSample = buildTransitMaglevSample({
+      spec: temperateSpec,
+      speedMps: 0,
+      gain: AUDIO_DIRECTOR_MAGLEV_BASE_GAIN,
+      reducedMotion: false,
+      monoAudio: false,
+    });
+    const idleStatus = resolveAudioDirectorMaglevStatus(true, idleSample);
+    expect(idleStatus.coilHum).toBe(0);
+    expect(idleStatus.tubeWhoosh).toBe(0);
+
+    const vacRimSample = buildTransitMaglevSample({
+      spec: airlessSpec,
+      lineMode: 'rim-wall',
+      speedMps: 450,
+      braking: 0.4,
+      cabinPressurized: true,
+      gain: AUDIO_DIRECTOR_MAGLEV_BASE_GAIN,
+      reducedMotion: false,
+      monoAudio: false,
+    });
+    const vacRimStatus = resolveAudioDirectorMaglevStatus(true, vacRimSample);
+    expect(vacRimStatus.airDensity).toBe(0);
+    expect(vacRimStatus.coilHum).toBeGreaterThan(0.2);
+    expect(vacRimStatus.brakeWhine).toBeGreaterThan(0.05);
+    expect(vacRimStatus.rimWindShear).toBe(0);
+
+    // 2. Live AudioDirector controller wiring: craft bus routing, arcward:transit-ride doc->win dedup,
+    //    station arrival detent, relay-repaired online detent (ignoring damaged), ring swap & teardown.
+    const fakeCtx = {
+      state: 'running',
+      sampleRate: 48_000,
+      currentTime: 0,
+      destination: {},
+      createGain: () => ({
+        gain: { value: 1, setTargetAtTime() {} },
+        connect() {},
+        disconnect() {},
+      }),
+      resume: async () => {},
+      close: () => {},
+    } as unknown as BaseAudioContext;
+    const director = createAudioDirector({ context: fakeCtx });
+    const winTarget = new FakeEventTarget();
+    const docTarget = new FakeEventTarget();
+    const harness = createFakeApp(temperateSpec);
+
+    const maglevUpdates: TransitMaglevSampleInput[] = [];
+    const detentCalls: Array<{ strength: number; pan: number }> = [];
+    let maglevDest: AudioNode | null = null;
+    let maglevResets = 0;
+    let maglevStops = 0;
+
+    const ctrl = attachAudioDirector(harness.app, {
+      director,
+      win: winTarget as unknown as Window & Record<string, unknown>,
+      doc: docTarget as unknown as Document,
+      storage: null,
+      pollMs: 0,
+      lightMod: null,
+      worldgenMod: null,
+      startHabitat: null,
+      startTraversal: null,
+      startStorm: null,
+      startBiome: null,
+      startBeacons: null,
+      startWater: null,
+      startCylinder: null,
+      startVolcanic: null,
+      startGlacier: null,
+      startDesert: null,
+      startShelter: null,
+      startBuildersGate: null,
+      startMaglev: (_ctx, dest, opts): TransitMaglevHandle => {
+        maglevDest = dest;
+        const cur = mergeTransitMaglevSample(emptyTransitMaglevSample(), opts.initialSample);
+        let curTargets = computeTransitMaglevTargets(cur);
+        return {
+          ready: Promise.resolve(),
+          get sample() {
+            return cur;
+          },
+          get targets() {
+            return curTargets;
+          },
+          setSample(patch) {
+            maglevUpdates.push(patch);
+            mergeTransitMaglevSample(cur, patch);
+            curTargets = computeTransitMaglevTargets(cur);
+            return curTargets;
+          },
+          triggerStationDetent(strength = 0.85, pan = 0) {
+            detentCalls.push({ strength, pan });
+          },
+          reset() {
+            maglevResets++;
+          },
+          stats: async () => ({
+            blocks: 0,
+            activeDetents: 0,
+            detentCount: detentCalls.length,
+            coilEnv: 0,
+            tubeEnv: 0,
+            rimEnv: 0,
+            peakAbs: 0,
+          }),
+          stop() {
+            maglevStops++;
+          },
+        };
+      },
+    });
+
+    expect(ctrl.maglev).toBeNull();
+    expect(ctrl.getStatus().maglev.active).toBe(false);
+
+    ctrl.unlock();
+    expect(ctrl.maglev).not.toBeNull();
+    expect(maglevDest).toBe(director.categoryInput('craft'));
+    expect(ctrl.getStatus().maglev.active).toBe(true);
+    expect(ctrl.getStatus().maglev.speedMps).toBe(0);
+
+    // Cruising under-floor tube ride (`phase: 'tube-cruise'`, `speedKms: 0.35 -> 350 m/s`, doc->win deduped).
+    const cruiseEv = {
+      type: 'arcward:transit-ride',
+      detail: {
+        active: true,
+        ride: {
+          phase: 'tube-cruise',
+          speedKms: 0.35,
+          progress: 0.25,
+          rimWeightless: false,
+        },
+      },
+    } as unknown as Event;
+    docTarget.dispatchEvent(cruiseEv);
+    winTarget.dispatchEvent(cruiseEv);
+    expect(ctrl.getStatus().maglev.lineMode).toBe('under-floor-tube');
+    expect(ctrl.getStatus().maglev.speedMps).toBeCloseTo(350, 1);
+    expect(ctrl.getStatus().maglev.coilHum).toBeGreaterThan(0.2);
+    expect(ctrl.getStatus().maglev.tubeWhoosh).toBeGreaterThan(0.1);
+    expect(detentCalls.length).toBe(0);
+
+    // Live `rim-ascend` engages 'rim-wall' mode even before weightless cruise (`rimWeightless: false`).
+    docTarget.emit('arcward:transit-ride', {
+      active: true,
+      ride: {
+        phase: 'rim-ascend',
+        speedKms: 0.42,
+        progress: 0.55,
+        rimWeightless: false,
+      },
+    });
+    expect(ctrl.getStatus().maglev.lineMode).toBe('rim-wall');
+    expect(ctrl.getStatus().maglev.rimWindShear).toBeGreaterThan(0.1);
+    expect(detentCalls.length).toBe(0);
+
+    // Live `rim-cruise` maintains 'rim-wall' mode.
+    docTarget.emit('arcward:transit-ride', {
+      active: true,
+      ride: {
+        phase: 'rim-cruise',
+        speedKms: 0.65,
+        progress: 0.72,
+        rimWeightless: true,
+      },
+    });
+    expect(ctrl.getStatus().maglev.lineMode).toBe('rim-wall');
+    expect(detentCalls.length).toBe(0);
+
+    // Live `arriving` deceleration ramps brake whine AND fires 1 station arrival detent chime (deduped).
+    const arrivingEv = {
+      type: 'arcward:transit-ride',
+      detail: {
+        active: true,
+        ride: {
+          phase: 'arriving',
+          speedKms: 0.18,
+          progress: 0.88,
+          rimWeightless: true,
+        },
+      },
+    } as unknown as Event;
+    docTarget.dispatchEvent(arrivingEv);
+    winTarget.dispatchEvent(arrivingEv);
+    expect(ctrl.getStatus().maglev.brakeWhine).toBeGreaterThan(0.1);
+    expect(detentCalls.length).toBe(1);
+
+    // Subsequent `ride: null` completion settles speed to 0 without double-firing the arrival detent.
+    docTarget.emit('arcward:transit-ride', {
+      active: true,
+      ride: null,
+    });
+    expect(ctrl.getStatus().maglev.speedMps).toBe(0);
+    expect(ctrl.getStatus().maglev.brakeWhine).toBe(0);
+    expect(detentCalls.length).toBe(1);
+
+    // Transit relay repair ignores 'damaged' and fires chime detent on 'online'.
+    docTarget.emit('arcward:transit-relay-repaired', { stationId: 's1', stage: 'damaged' });
+    expect(detentCalls.length).toBe(1);
+    const onlineEv = {
+      type: 'arcward:transit-relay-repaired',
+      detail: { stationId: 's1', status: 'online' },
+    } as unknown as Event;
+    docTarget.dispatchEvent(onlineEv);
+    winTarget.dispatchEvent(onlineEv);
+    expect(detentCalls.length).toBe(2);
+
+    // Ring swap resets maglev state & handle.
+    harness.swapRing(airlessSpec);
+    expect(maglevResets).toBe(1);
+    expect(ctrl.getStatus().maglev.lineMode).toBe('under-floor-tube');
+    expect(ctrl.getStatus().maglev.speedMps).toBe(0);
+
+    ctrl.stop();
+    expect(maglevStops).toBe(1);
+    expect(ctrl.maglev).toBeNull();
+    expect(ctrl.getStatus().maglev.active).toBe(false);
+    expect(maglevUpdates.length).toBeGreaterThan(2);
+    expect(docTarget.listeners.get('arcward:transit-ride')?.size ?? 0).toBe(0);
+    expect(winTarget.listeners.get('arcward:transit-ride')?.size ?? 0).toBe(0);
+    expect(docTarget.listeners.get('arcward:transit-relay-repaired')?.size ?? 0).toBe(0);
+    expect(winTarget.listeners.get('arcward:transit-relay-repaired')?.size ?? 0).toBe(0);
+
+    // Rejected `ready` degrades cleanly.
+    const fallbackCtrl = attachAudioDirector(harness.app, {
+      director,
+      win: winTarget as unknown as Window & Record<string, unknown>,
+      doc: docTarget as unknown as Document,
+      storage: null,
+      pollMs: 0,
+      lightMod: null,
+      worldgenMod: null,
+      startHabitat: null,
+      startTraversal: null,
+      startStorm: null,
+      startBiome: null,
+      startBeacons: null,
+      startWater: null,
+      startCylinder: null,
+      startVolcanic: null,
+      startGlacier: null,
+      startDesert: null,
+      startShelter: null,
+      startBuildersGate: null,
+      startMaglev: () => ({
+        ready: Promise.reject(new Error('AudioWorklet blocked')),
+        sample: emptyTransitMaglevSample(),
+        targets: computeTransitMaglevTargets(emptyTransitMaglevSample()),
+        setSample: () => computeTransitMaglevTargets(emptyTransitMaglevSample()),
+        triggerStationDetent() {},
+        reset() {},
+        stats: async () => ({
+          blocks: 0,
+          activeDetents: 0,
+          detentCount: 0,
+          coilEnv: 0,
+          tubeEnv: 0,
+          rimEnv: 0,
+          peakAbs: 0,
+        }),
+        stop() {},
+      }),
+    });
+    fallbackCtrl.unlock();
+    await vi.waitFor(() => {
+      expect(fallbackCtrl.maglev).toBeNull();
+      expect(fallbackCtrl.getStatus().maglev.active).toBe(false);
+    });
+    fallbackCtrl.stop();
+    director.dispose();
+  });
+
+  it('wires live M2/M6 soaring-wind (14th worklet) with craft-flight-envelope, thermal gusts, stratospheric roll-off & vacuum honesty', async () => {
+    const temperateSpec = makeSpec({
+      atmosphere: { density: 1, tintRGB: [0.6, 0.75, 0.95], haze: 0.2 },
+    });
+    const airlessSpec = makeSpec({
+      atmosphere: { density: 0, tintRGB: [0, 0, 0], haze: 0 },
+    });
+
+    // 1. Pure sample & status mapping: airborne soaring vs grounded walking vs stratospheric & airless vacuum.
+    const soarSample = buildSoaringWindSample({
+      spec: temperateSpec,
+      airborne: true,
+      airspeedMps: 95,
+      altitudeM: 1_800,
+      craftAirDensity: 0.9,
+      daylight: 0.9,
+      stormIntensity: 0.6,
+      explicitThermalLift: 0.72,
+      bankRad: 0.55,
+      gain: AUDIO_DIRECTOR_SOARING_WIND_BASE_GAIN,
+      reducedMotion: false,
+      monoAudio: false,
+    });
+    const soarStatus = resolveAudioDirectorSoaringWindStatus(true, soarSample);
+    expect(soarStatus.active).toBe(true);
+    expect(soarStatus.vacuumSilent).toBe(false);
+    expect(soarStatus.wingWhistle).toBeGreaterThan(0.2);
+    expect(soarStatus.wingWhistleHz).toBeGreaterThan(800);
+    expect(soarStatus.thermalSwell).toBeGreaterThan(0.3);
+    expect(soarStatus.cloudFlutter).toBeGreaterThan(0.2);
+
+    const groundedSample = buildSoaringWindSample({
+      spec: temperateSpec,
+      airborne: false,
+      airspeedMps: 95,
+      altitudeM: 12,
+      gain: AUDIO_DIRECTOR_SOARING_WIND_BASE_GAIN,
+      reducedMotion: false,
+      monoAudio: false,
+    });
+    const groundedStatus = resolveAudioDirectorSoaringWindStatus(true, groundedSample);
+    expect(groundedStatus.airspeedMps).toBe(0);
+    expect(groundedStatus.wingWhistle).toBe(0);
+    expect(groundedStatus.thermalSwell).toBe(0);
+    expect(groundedStatus.cloudFlutter).toBe(0);
+
+    const stratVacuumSample = buildSoaringWindSample({
+      spec: temperateSpec,
+      airborne: true,
+      airspeedMps: 240,
+      altitudeM: 35_000,
+      craftAirDensity: 0.001,
+      explicitThermalLift: 0.9,
+      explicitCloudMoisture: 0.9,
+      gain: AUDIO_DIRECTOR_SOARING_WIND_BASE_GAIN,
+      reducedMotion: false,
+      monoAudio: false,
+    });
+    const stratVacuumStatus = resolveAudioDirectorSoaringWindStatus(true, stratVacuumSample);
+    expect(stratVacuumStatus.vacuumSilent).toBe(true);
+    expect(stratVacuumStatus.wingWhistle).toBe(0);
+    expect(stratVacuumStatus.thermalSwell).toBe(0);
+    expect(stratVacuumStatus.cloudFlutter).toBe(0);
+
+    const airlessSample = buildSoaringWindSample({
+      spec: airlessSpec,
+      airborne: true,
+      airspeedMps: 180,
+      altitudeM: 600,
+      craftAirDensity: 1,
+      explicitThermalLift: 0.8,
+      gain: AUDIO_DIRECTOR_SOARING_WIND_BASE_GAIN,
+      reducedMotion: false,
+      monoAudio: false,
+    });
+    const airlessStatus = resolveAudioDirectorSoaringWindStatus(true, airlessSample);
+    expect(airlessStatus.airDensity).toBe(0);
+    expect(airlessStatus.vacuumSilent).toBe(true);
+    expect(airlessStatus.wingWhistle).toBe(0);
+
+    // 2. Live AudioDirector controller wiring: craft bus routing, craft-flight-envelope doc->win dedup,
+    // thermal/cloud gust trigger, vacuum suppression, mute, ring-swap reset, and clean teardown.
+    const fakeCtx = {
+      state: 'running',
+      sampleRate: 48_000,
+      currentTime: 0,
+      destination: {},
+      createGain: () => ({
+        gain: { value: 1, setTargetAtTime() {} },
+        connect() {},
+        disconnect() {},
+      }),
+      resume: async () => {},
+      close: () => {},
+    } as unknown as AudioContext;
+    const director = createAudioDirector({
+      createContext: () => fakeCtx,
+    });
+    const winTarget = new FakeEventTarget();
+    const docTarget = new FakeEventTarget();
+    const harness = createFakeApp(temperateSpec);
+
+    const soaringUpdates: SoaringWindSampleInput[] = [];
+    const gustCalls: Array<{ strength: number; pan: number }> = [];
+    let soaringDest: AudioNode | null = null;
+    let soaringResets = 0;
+    let soaringStops = 0;
+
+    const ctrl = attachAudioDirector(harness.app, {
+      director,
+      win: winTarget as unknown as Window & Record<string, unknown>,
+      doc: docTarget as unknown as Document,
+      storage: null,
+      pollMs: 0,
+      lightMod: null,
+      worldgenMod: null,
+      startHabitat: null,
+      startTraversal: null,
+      startStorm: null,
+      startBiome: null,
+      startBeacons: null,
+      startWater: null,
+      startCylinder: null,
+      startVolcanic: null,
+      startGlacier: null,
+      startDesert: null,
+      startShelter: null,
+      startBuildersGate: null,
+      startMaglev: null,
+      startSoaringWind: (_ctx, dest, opts): SoaringWindHandle => {
+        soaringDest = dest;
+        const cur = mergeSoaringWindSample(emptySoaringWindSample(), opts.initialSample);
+        let curTargets = computeSoaringWindTargets(cur);
+        return {
+          ready: Promise.resolve(),
+          get sample() {
+            return cur;
+          },
+          get targets() {
+            return curTargets;
+          },
+          setSample(patch) {
+            soaringUpdates.push(patch);
+            mergeSoaringWindSample(cur, patch);
+            curTargets = computeSoaringWindTargets(cur);
+            return curTargets;
+          },
+          triggerThermalGust(strength = 0.72, pan = 0) {
+            gustCalls.push({ strength, pan });
+          },
+          reset() {
+            soaringResets++;
+          },
+          stats: async () => ({
+            blocks: 0,
+            activeGusts: 0,
+            gustCount: gustCalls.length,
+            whistleEnv: 0,
+            thermalEnv: 0,
+            cloudEnv: 0,
+            peakAbs: 0,
+          }),
+          stop() {
+            soaringStops++;
+          },
+        };
+      },
+    });
+
+    expect(ctrl.soaringWind).toBeNull();
+    expect(ctrl.getStatus().soaringWind.active).toBe(false);
+
+    ctrl.unlock();
+    expect(ctrl.soaringWind).not.toBeNull();
+    expect(soaringDest).toBe(director.categoryInput('craft'));
+    expect(ctrl.getStatus().soaringWind.active).toBe(true);
+    expect(ctrl.getStatus().soaringWind.wingWhistle).toBe(0);
+
+    // Bubble-deduplicated craft-flight-envelope into atmospheric soaring + thermal updraft triggers 1 gust.
+    const thermalEv = {
+      type: 'arcward:craft-flight-envelope',
+      detail: {
+        mounted: true,
+        regime: 'surface-aero',
+        speedMps: 110,
+        altitudeM: 1_900,
+        airDensity: 0.85,
+        rcsAuthority: 0,
+        orbitalHandoffReady: false,
+        thermalLift: 0.78,
+        bankRad: 0.45,
+      },
+    } as unknown as Event;
+    docTarget.dispatchEvent(thermalEv);
+    winTarget.dispatchEvent(thermalEv);
+    expect(ctrl.getStatus().soaringWind.airspeedMps).toBeCloseTo(110, 1);
+    expect(ctrl.getStatus().soaringWind.wingWhistle).toBeGreaterThan(0.25);
+    expect(ctrl.getStatus().soaringWind.thermalSwell).toBeGreaterThan(0.35);
+    expect(ctrl.getStatus().soaringWind.vacuumSilent).toBe(false);
+    expect(gustCalls.length).toBe(1);
+
+    // Climbing into exosphere (>= 32 km) forces exact vacuum silence and suppresses gusts.
+    docTarget.emit('arcward:craft-flight-envelope', {
+      mounted: true,
+      regime: 'exosphere-rcs',
+      speedMps: 320,
+      altitudeM: 38_000,
+      airDensity: 0.001,
+      rcsAuthority: 0.95,
+      orbitalHandoffReady: true,
+      thermalLift: 0.9,
+      cloudMoisture: 0.9,
+    });
+    expect(ctrl.getStatus().soaringWind.vacuumSilent).toBe(true);
+    expect(ctrl.getStatus().soaringWind.wingWhistle).toBe(0);
+    expect(gustCalls.length).toBe(1);
+
+    // Mute drops gain to 0; dismount clears flight overrides; ring change resets cleanly.
+    ctrl.setMuted(true);
+    expect(soaringUpdates[soaringUpdates.length - 1]?.gain).toBe(0);
+    ctrl.setMuted(false);
+
+    docTarget.emit('arcward:craft-flight-envelope', {
+      mounted: false,
+      regime: 'surface-aero',
+      speedMps: 0,
+      altitudeM: 14,
+      airDensity: 1,
+    });
+    expect(ctrl.getStatus().soaringWind.airspeedMps).toBe(0);
+    expect(ctrl.getStatus().soaringWind.thermalLift).toBe(0);
+
+    harness.swapRing(airlessSpec);
+    expect(soaringResets).toBe(1);
+    expect(ctrl.getStatus().soaringWind.airDensity).toBe(0);
+    expect(ctrl.getStatus().soaringWind.vacuumSilent).toBe(true);
+
+    ctrl.stop();
+    expect(soaringStops).toBe(1);
+    expect(ctrl.soaringWind).toBeNull();
+    expect(ctrl.getStatus().soaringWind.active).toBe(false);
+
+    // Rejected AudioWorklet ready falls back gracefully.
+    const fallbackCtrl = attachAudioDirector(harness.app, {
+      director,
+      win: winTarget as unknown as Window & Record<string, unknown>,
+      doc: docTarget as unknown as Document,
+      storage: null,
+      pollMs: 0,
+      lightMod: null,
+      worldgenMod: null,
+      startHabitat: null,
+      startTraversal: null,
+      startStorm: null,
+      startBiome: null,
+      startBeacons: null,
+      startWater: null,
+      startCylinder: null,
+      startVolcanic: null,
+      startGlacier: null,
+      startDesert: null,
+      startShelter: null,
+      startBuildersGate: null,
+      startMaglev: null,
+      startSoaringWind: () => ({
+        ready: Promise.reject(new Error('AudioWorklet blocked')),
+        sample: emptySoaringWindSample(),
+        targets: computeSoaringWindTargets(emptySoaringWindSample()),
+        setSample: () => computeSoaringWindTargets(emptySoaringWindSample()),
+        triggerThermalGust() {},
+        reset() {},
+        stats: async () => ({
+          blocks: 0,
+          activeGusts: 0,
+          gustCount: 0,
+          whistleEnv: 0,
+          thermalEnv: 0,
+          cloudEnv: 0,
+          peakAbs: 0,
+        }),
+        stop() {},
+      }),
+    });
+    fallbackCtrl.unlock();
+    await vi.waitFor(() => {
+      expect(fallbackCtrl.soaringWind).toBeNull();
+      expect(fallbackCtrl.getStatus().soaringWind.active).toBe(false);
+    });
     fallbackCtrl.stop();
     director.dispose();
   });

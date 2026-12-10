@@ -32,15 +32,23 @@ struct VOut {
   // x: u (0 = crest lip -> 1 = leeward tail), y: v (0 = lower saltation carpet -> 1 = lofted top veil),
   // z: densityFade, w: mieForward (0..1)
   @location(0) uvDensMie: dsvec4,
-  // x: phase01, y: speedScale, z: warmth, w: distFade
-  @location(1) @interpolate(flat) grainInfo: dsvec4,
+  // Wrapped per-instance turn phases computed cleanly in VS + flat warmth.
+  @location(1) @interpolate(flat) waveTurns: vec4<f32>,
+  @location(2) @interpolate(flat) warmth: dsf16,
 };
 
 @group(0) @binding(0) var<uniform> frame: FrameUniforms;
 @group(0) @binding(1) var<uniform> dsU: DuneSaltationUniforms;
 @group(0) @binding(2) var<storage, read> streamers: array<DuneSaltationStreamer>;
 
-const DS_TAU: f32 = 6.28318530718;
+const DS_INV_TAU: f32 = 0.15915494309189535;
+
+// Quintic minimax sine helper over turns (1.0 turn = 2*pi rad), max err 1.08e-4.
+fn dsSin4Turns(x: vec4<f32>) -> vec4<f32> {
+  let u = vec4<f32>(1.0) - 4.0 * abs(fract(x + 0.25) - 0.5);
+  let u2 = u * u;
+  return u * (vec4<f32>(1.5705) + u2 * (vec4<f32>(-0.6425) + u2 * 0.072));
+}
 
 // Algebraic Henyey-Greenstein forward Mie phase normalized to [0, 1] (zero power calls).
 fn duneHgPhase(cosTheta: f32, g: f32) -> f32 {
@@ -114,12 +122,15 @@ fn vs(
   var out: VOut;
   out.pos = frame.viewProj * vec4<f32>(camRel, 1.0);
   out.uvDensMie = dsvec4(dsf16(u), dsf16(v), dsf16(densFade), dsf16(mie));
-  out.grainInfo = dsvec4(
-    dsf16(st.phaseAndMeta.x),
-    dsf16(st.phaseAndMeta.y),
-    dsf16(st.phaseAndMeta.z),
-    dsf16(st.phaseAndMeta.w),
+  let phase01 = st.phaseAndMeta.x;
+  let drift = dsU.params.x * st.phaseAndMeta.y * 0.48;
+  out.waveTurns = vec4<f32>(
+    fract(phase01 - drift),
+    fract(-phase01 * 1.7 - drift * 1.42),
+    fract(phase01 * 2.3 - drift * 0.35),
+    fract(phase01 * 5.0 - drift * 2.1),
   );
+  out.warmth = dsf16(st.phaseAndMeta.z);
   return out;
 }
 
@@ -129,56 +140,61 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let v = f32(in.uvDensMie.y);
   let densFade = f32(in.uvDensMie.z);
   let mie = f32(in.uvDensMie.w);
-  let phase01 = f32(in.grainInfo.x);
-  let speedScale = f32(in.grainInfo.y);
-  let warmth = f32(in.grainInfo.z);
+  let warmth = f32(in.warmth);
 
   if (densFade <= 0.003) {
-    discard;
+    return vec4<f32>(0.0);
   }
 
   // Soft downwind streamer envelope: crisp pickup right off the dune crest (u ~ 0.12), tapering gently leeward.
-  let uRise = smoothstep(0.0, 0.16, u);
-  let uTail = 1.0 - smoothstep(0.42, 1.0, u);
-  let uEnv = uRise * uTail;
+  let uEnv = smoothstep(0.0, 0.16, u) * (1.0 - smoothstep(0.42, 1.0, u));
   if (uEnv <= 0.004) {
-    discard;
+    return vec4<f32>(0.0);
   }
 
   // Vertical saltation density profile: densest near the dune carpet (low v), thinning cleanly toward lofted top veil.
-  let vBot = smoothstep(0.0, 0.14, v);
   let vTop = 1.0 - smoothstep(0.28, 1.0, v);
-  let vEnv = vBot * vTop * (0.45 + 0.55 * vTop);
+  let vEnv = smoothstep(0.0, 0.14, v) * vTop * (0.45 + 0.55 * vTop);
   if (vEnv <= 0.004) {
-    discard;
+    return vec4<f32>(0.0);
+  }
+
+  let maxBaseAlpha = densFade * uEnv * vEnv * 0.78;
+  if (maxBaseAlpha <= 0.003) {
+    return vec4<f32>(0.0);
   }
 
   // Algebraic wind-blown sand-grain streaks & gusty saltation ribbons (0 motion when animTimeS frozen).
-  let drift = dsU.params.x * speedScale * 0.48;
   let shearV = v - u * 0.24;
-  let ribA = sin((u * 3.6 - drift + phase01) * DS_TAU + shearV * 5.2);
-  let ribB = sin((u * 6.8 - drift * 1.42 - phase01 * 1.7) * DS_TAU - shearV * 8.6);
-  let gust = 0.58 + 0.42 * sin((u * 1.35 - drift * 0.35 + phase01 * 2.3) * DS_TAU);
-  let ribbonMod = clamp(0.50 + 0.28 * ribA + 0.22 * ribB, 0.0, 1.0) * gust;
+  let waves = dsSin4Turns(
+    in.waveTurns + vec4<f32>(
+      u * 3.6 + shearV * (5.2 * DS_INV_TAU),
+      u * 6.8 - shearV * (8.6 * DS_INV_TAU),
+      u * 1.35,
+      u * 14.0 + v * 9.0,
+    ),
+  );
+  let gust = 0.58 + 0.42 * waves.z;
+  let ribbonMod = clamp(0.50 + 0.28 * waves.x + 0.22 * waves.y, 0.0, 1.0) * gust;
 
   // Fine sunlit airborne sand-grain sparkle shimmer along the crest sheet.
-  let grainShimmer = 0.78 + 0.22 * sin((u * 14.0 - drift * 2.1 + v * 9.0 + phase01 * 5.0) * DS_TAU);
+  let grainShimmer = 0.78 + 0.22 * waves.w;
 
-  let rawAlpha = densFade * uEnv * vEnv * (0.42 + 0.58 * ribbonMod) * grainShimmer * 0.78;
-  let alpha = min(rawAlpha, dsU.params.y);
+  let alpha = min(maxBaseAlpha * (0.42 + 0.58 * ribbonMod) * grainShimmer, dsU.params.y);
   if (alpha <= 0.003) {
-    discard;
+    return vec4<f32>(0.0);
   }
 
   // Backlit golden-amber Mie forward scatter vs warm desert-ochre shaded sand.
-  let sunGain = dsU.params.z;
-  let skyGain = dsU.params.w;
-  let forwardWeight = clamp(smoothstep(0.14, 0.72, mie) * sunGain, 0.0, 1.0);
-  let baseSand = mix(dsU.shadeColor.rgb, dsU.litColor.rgb, clamp(0.32 + 0.48 * warmth + 0.45 * forwardWeight, 0.0, 1.0));
-  let litBoost = mix(0.34, 0.96, skyGain) + 0.52 * forwardWeight;
-  let rgb = min(baseSand * litBoost, vec3<f32>(dsU.params.y / max(alpha, 0.05)));
+  let forwardWeight = clamp(smoothstep(0.14, 0.72, mie) * dsU.params.z, 0.0, 1.0);
+  let shadeC = dsvec3(dsf16(dsU.shadeColor.r), dsf16(dsU.shadeColor.g), dsf16(dsU.shadeColor.b));
+  let litC = dsvec3(dsf16(dsU.litColor.r), dsf16(dsU.litColor.g), dsf16(dsU.litColor.b));
+  let baseSand = mix(shadeC, litC, dsf16(clamp(0.32 + 0.48 * warmth + 0.45 * forwardWeight, 0.0, 1.0)));
+  let litBoost = dsf16(mix(0.34, 0.96, dsU.params.w) + 0.52 * forwardWeight);
+  let hdrCap = dsf16(dsU.params.y);
+  let alphaH = dsf16(alpha);
 
   // Premultiplied alpha clamped <= hdrCap (0.34) for WCAG-calm golden translucency.
-  let premul = min(rgb * alpha, vec3<f32>(dsU.params.y));
-  return vec4<f32>(premul, alpha);
+  let premul = min(min(baseSand * litBoost, dsvec3(hdrCap / max(alphaH, dsf16(0.05)))) * alphaH, dsvec3(hdrCap));
+  return vec4<f32>(f32(premul.x), f32(premul.y), f32(premul.z), alpha);
 }

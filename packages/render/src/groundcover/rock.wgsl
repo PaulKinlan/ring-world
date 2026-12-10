@@ -188,6 +188,13 @@ fn rockFacetNormal(camRelPos: vec3<f32>, smoothN: vec3<f32>) -> vec3<f32> {
 }
 
 // @rock-lit-begin
+fn rockHdrClamp(rgb: vec3<f32>) -> vec3<f32> {
+  let clean = max(rgb, vec3<f32>(0.0));
+  let peak = max(clean.r, max(clean.g, clean.b));
+  let scale = select(1.0, 3.2 / peak, peak > 3.2);
+  return clean * scale;
+}
+
 @vertex
 fn vsRock(in: RockVIn, @builtin(instance_index) instIdx: u32) -> RockVOut {
   let inst = rocks[instIdx];
@@ -244,9 +251,15 @@ fn fsRock(in: RockVOut) -> @location(0) vec4<f32> {
   // Grounded contact darkening near base of stone.
   let baseAo = mix(0.46, 1.0, smoothstep(-0.45, 0.55, localZ));
 
-  let skyFill = vec3<f32>(0.15, 0.21, 0.32) * (0.12 + 0.88 * sunVis);
-  let groundFill = vec3<f32>(0.05, 0.052, 0.044) * (0.15 + 0.85 * sunVis);
-  let hemi = mix(groundFill, skyFill, 0.5 + 0.5 * N.z);
+  let sunVisH = gcf16(sunVis);
+  let sunColH = gcvec3(sunCol);
+  let sunWarmth = clamp(sunColH, gcvec3(gcf16(0.5)), gcvec3(gcf16(1.5)));
+  let skyFill = gcvec3(gcf16(0.15), gcf16(0.21), gcf16(0.32)) * (gcf16(0.12) + gcf16(0.88) * sunVisH);
+  let groundFill =
+    gcvec3(gcf16(0.05), gcf16(0.052), gcf16(0.044)) *
+    mix(gcvec3(gcf16(1.0)), sunWarmth, gcf16(0.35)) *
+    (gcf16(0.15) + gcf16(0.85) * sunVisH);
+  let hemi = vec3<f32>(mix(groundFill, skyFill, gcf16(0.5 + 0.5 * N.z)));
 
   let invScreen = select(
     frame.viewport.zw,
@@ -282,7 +295,7 @@ fn fsRock(in: RockVOut) -> @location(0) vec4<f32> {
     }
   }
 
-  let color = (alb * hemi * occ + direct) * baseAo;
+  let color = rockHdrClamp((alb * hemi * occ + direct) * baseAo);
   return vec4<f32>(color, 1.0);
 }
 // @rock-lit-end

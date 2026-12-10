@@ -2,6 +2,7 @@ import { Script } from 'node:vm';
 import { describe, expect, it } from 'vitest';
 import {
   adminPage,
+  buildActivityAgentCliJoinCommand,
   buildActivityVisitUrl,
   buildLogsActivityCommand,
   buildVisitWorldUrl,
@@ -39,6 +40,10 @@ describe('adminPage Shared Worlds & AI Agents dashboard section', () => {
     expect(html).toContain("'AI Agents'");
     expect(html).toContain("'Humans'");
     expect(html).toContain('Filter Live Multiplayer & AI-Agent Activity');
+    expect(html).toContain('M3–M6 Feature Activity Breakdown');
+    expect(html).toContain('data-activity-milestones');
+    expect(html).toContain('Copy AI Agent CLI Join');
+    expect(html).toContain('data-activity-copy-cli-join');
     expect(html).toContain('Agent & MCP Explorer Activity Summary');
     expect(html).toContain('Habitat Breakdown');
     expect(html).toContain('World Generator Breakdown');
@@ -91,6 +96,15 @@ describe('adminPage Shared Worlds & AI Agents dashboard section', () => {
     expect(buildActivityVisitUrl('')).toBeNull();
     expect(buildLogsActivityCommand({ ring: 'ring..escape' })).toBe('pnpm logs activity --remote');
     expect(buildLogsActivityCommand({ ring: 'ring:colon' })).toBe('pnpm logs activity --remote');
+    expect(
+      buildActivityAgentCliJoinCommand({
+        ringKey: 'island-three-banded',
+        generator: 'oneill-banded-v1',
+        habitatType: 'oneill-option-b',
+      }),
+    ).toContain('--ring island-three-banded');
+    expect(buildActivityAgentCliJoinCommand({ ringKey: 'ring..escape' })).toBeNull();
+    expect(buildActivityAgentCliJoinCommand({ ringKey: 'ring:colon' })).toBeNull();
   });
 
   it('filters active shared worlds and AI agents case-insensitively by ringKey, generator, or agentId', () => {

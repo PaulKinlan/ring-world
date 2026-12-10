@@ -413,8 +413,9 @@ describe('atlas-store Node guards', () => {
     );
 
     // Wait for initial load(keyA).
-    await new Promise((r) => setTimeout(r, 10));
-    expect(sent).toEqual([null]);
+    await vi.waitFor(() => {
+      expect(sent).toEqual([null]);
+    });
 
     // Malformed ring-change payload (missing spec) must be ignored cleanly.
     for (const fn of ringListeners) fn({} as { spec: RingSpec });
@@ -422,14 +423,16 @@ describe('atlas-store Node guards', () => {
 
     // Switch A -> B: consumes initialSnapshots.get(keyB) and saves it once load(B) returns null.
     for (const fn of ringListeners) fn({ spec: specB });
-    await new Promise((r) => setTimeout(r, 15));
-    expect(sent).toEqual([null, null]);
+    await vi.waitFor(() => {
+      expect(sent).toEqual([null, null]);
+    });
 
     // Teardown isolates throwing offRing and still closes DB after flush.
     throwOffRing = true;
     expect(() => stop()).not.toThrow();
-    await new Promise((r) => setTimeout(r, 15));
-    expect(fake.closedCount()).toBe(1);
+    await vi.waitFor(() => {
+      expect(fake.closedCount()).toBe(1);
+    });
 
     // Verify bindAtlasChannel never turns throwing sendLoadAtlas / nullish snapshot into unhandled rejection.
     const badBinding = bindAtlasChannel(

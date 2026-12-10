@@ -8,14 +8,17 @@ import {
   MODEL_INSTANCE_FIELD as F,
   MODEL_INSTANCE_STRIDE,
   type ModelManifest,
+  type RingPos,
   type RingSpec,
+  TILE_BASE_M,
 } from '@arcward/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
+import { buildOneillCylinderRingSpec } from '../sky/oneill.ts';
 import { skyPresetById } from '../sky/presets.ts';
 import { MODEL_MATERIAL_UNIFORM_BYTES } from './material/index.ts';
 import { MODEL_MATERIAL_GROUP, MODEL_SHADER_WGSL } from './model.wgsl.ts';
-import { ModelPass } from './pass.ts';
+import { isModelPlacementInOneillWindow, MODEL_ONEILL_SEAM_MARGIN, ModelPass } from './pass.ts';
 
 const RING: RingSpec = skyPresetById('tuned').spec;
 
@@ -591,5 +594,83 @@ describe('ModelPass coalescing, TAA dynres viewport, deferred retirement & lifec
     expect(att0?.view).toBeUndefined();
 
     pass.destroy();
+  });
+
+  it('guards multi-tile O’Neill Option B even 6 & odd 3 glass strips with seam margin via isModelPlacementInOneillWindow', () => {
+    expect(MODEL_ONEILL_SEAM_MARGIN).toBe(0.015);
+    // Open rings never have O'Neill window strips.
+    expect(isModelPlacementInOneillWindow(RING, { ts0: 2, s: 500, u: 0, h: 0 })).toBe(false);
+    expect(isModelPlacementInOneillWindow(null, { ts0: 0, s: 0, u: 0, h: 0 })).toBe(false);
+
+    const cylEven = buildOneillCylinderRingSpec(RING, 'island-three-banded', { bands: 6 });
+    const cylOdd = buildOneillCylinderRingSpec(RING, 'island-three-banded', { bands: 3 });
+    for (const cyl of [cylEven, cylOdd]) {
+      const c = cyl.circumferenceM;
+      const landPos: RingPos = { ts0: 0, s: c * 0.08, u: 0, h: 0 };
+      const glassPos: RingPos = { ts0: 0, s: c * 0.25, u: 0, h: 0 };
+      const seamPos: RingPos = { ts0: 0, s: c * (1 / 6 - 0.005), u: 0, h: 0 };
+      // Multi-tile ts0 > 0 glass strip where bare `pos.s` alone would look like Land Strip.
+      const glassAbsS = c * 0.25;
+      const glassTs0 = Math.floor(glassAbsS / TILE_BASE_M);
+      const multiTileGlass: RingPos = {
+        ts0: glassTs0,
+        s: glassAbsS - glassTs0 * TILE_BASE_M,
+        u: 0,
+        h: 10,
+      };
+      expect(glassTs0).toBeGreaterThan(0);
+      expect(isModelPlacementInOneillWindow(cyl, landPos)).toBe(false);
+      expect(isModelPlacementInOneillWindow(cyl, glassPos)).toBe(true);
+      expect(isModelPlacementInOneillWindow(cyl, seamPos)).toBe(true);
+      expect(isModelPlacementInOneillWindow(cyl, multiTileGlass)).toBe(true);
+    }
+  });
+
+  it('exposes usingF16, pendingSpecializedPipelineCount, and waitForPendingPipelines() including mid-flight destroy()', async () => {
+    const deferred: Array<(p: GPURenderPipeline) => void> = [];
+    const gpu = makeMockGpu();
+    (gpu.device as unknown as { features: Set<string> }).features = new Set(['shader-f16']);
+    const origCreate = gpu.device.createRenderPipelineAsync.bind(gpu.device);
+    let initDone = false;
+    (gpu.device as { createRenderPipelineAsync: typeof origCreate }).createRenderPipelineAsync = (
+      desc: GPURenderPipelineDescriptor,
+    ) => {
+      if (!initDone) return origCreate(desc);
+      return new Promise<GPURenderPipeline>((res) => {
+        deferred.push(res);
+      });
+    };
+
+    const pass = new ModelPass({ getModel: () => makeUnitTriangleModel() });
+    await pass.init(gpu.device, RING);
+    // Let initial background mask prewarm resolve cleanly before intercepting new compiles.
+    await pass.waitForPendingPipelines();
+    initDone = true;
+    expect(pass.usingF16).toBe(true);
+    expect(pass.pendingSpecializedPipelineCount).toBe(0);
+
+    // Trigger a distinct specialized mask compile (`pristine`) that waits on `deferred`.
+    pass.setMaterial({ condition: 'pristine', province: 'amber-hollow' });
+    expect(pass.pendingSpecializedPipelineCount).toBeGreaterThan(0);
+
+    let settled = false;
+    const waitP = pass.waitForPendingPipelines().then(() => {
+      settled = true;
+    });
+    expect(settled).toBe(false);
+    while (deferred.length > 0) deferred.pop()?.({} as GPURenderPipeline);
+    await waitP;
+    expect(settled).toBe(true);
+    expect(pass.pendingSpecializedPipelineCount).toBe(0);
+
+    // Trigger another distinct specialized compile (`wrecked`) and destroy mid-flight -> wakes cleanly.
+    pass.setMaterial({ condition: 'wrecked', province: 'amber-hollow' });
+    expect(pass.pendingSpecializedPipelineCount).toBeGreaterThan(0);
+    const midDestroyWait = pass.waitForPendingPipelines();
+    pass.destroy();
+    await midDestroyWait;
+    expect(pass.pendingSpecializedPipelineCount).toBe(0);
+    expect(pass.usingF16).toBe(false);
+    while (deferred.length > 0) deferred.pop()?.({} as GPURenderPipeline);
   });
 });

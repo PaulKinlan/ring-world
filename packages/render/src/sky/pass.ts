@@ -49,6 +49,9 @@ export const supersededBy: readonly string[] = ['atmo-hifi'];
  */
 export const SKY_PASS_ORDER = 260;
 
+/** Hue-preserving HDR radiance cap enforced on sky disc, corona, glare, and horizon output. */
+export const SKY_HDR_CAP = 42.0;
+
 /** Builds the complete sky WGSL module, optionally enabling hardware `shader-f16` (`enable f16;`). */
 export function buildSkyShaderWgsl(useF16 = false): string {
   const body = useF16 ? skyBodyWgsl.replace('alias hf = f32;', 'alias hf = f16;') : skyBodyWgsl;
@@ -58,6 +61,9 @@ export function buildSkyShaderWgsl(useF16 = false): string {
 
 /** Full composed `f32` WGSL source for the sky pass. */
 export const SKY_SHADER_WGSL = buildSkyShaderWgsl(false);
+
+/** Full composed `shader-f16` WGSL source for the sky pass. */
+export const SKY_SHADER_F16_WGSL = buildSkyShaderWgsl(true);
 
 const SKY_UNIFORM_FLOATS = 76; // 11 vec4s + 4 vec4s fallbackLight + 4 vec4s atmosPre = 304 bytes
 const SKY_UNIFORM_BYTES = SKY_UNIFORM_FLOATS * 4;
@@ -156,10 +162,18 @@ export function skyLightKindForRing(ring: RingSpec): SkyLightKindIndex {
   }
 }
 
+export interface SkyPassOptions {
+  /** Freeze dynamic sky time (plate motion, orbital sun drift, starfield spin, flicker) for `prefers-reduced-motion` (default false). */
+  reducedMotion?: boolean;
+}
+
 export class SkyPass implements RenderPass {
   readonly name = 'sky';
   readonly order = SKY_PASS_ORDER;
 
+  #reducedMotion: boolean;
+  #usingF16 = false;
+  readonly #pendingPrewarm = new Set<Promise<void>>();
   #device: GPUDevice | null = null;
   #shaderModule: GPUShaderModule | null = null;
   #pipelineLayout: GPUPipelineLayout | null = null;
@@ -208,6 +222,37 @@ export class SkyPass implements RenderPass {
   };
   readonly #retireTexPrev: GPUTexture[] = [];
   readonly #retireTexNow: GPUTexture[] = [];
+
+  constructor(opts: SkyPassOptions = {}) {
+    this.#reducedMotion = Boolean(opts.reducedMotion);
+  }
+
+  /** True when the active sky pipeline compiled with hardware `shader-f16`. */
+  get usingF16(): boolean {
+    return this.#usingF16;
+  }
+
+  /** True when `prefers-reduced-motion` freezes sky time-driven drift and shimmer. */
+  get reducedMotion(): boolean {
+    return this.#reducedMotion;
+  }
+
+  /** Enables or disables `prefers-reduced-motion` sky time freeze cleanly. */
+  setReducedMotion(reduced: boolean): void {
+    this.#reducedMotion = Boolean(reduced);
+  }
+
+  /** Number of in-flight async background sky pipeline prewarm compilations currently pending. */
+  get pendingSpecializedPipelineCount(): number {
+    return this.#pendingPrewarm.size;
+  }
+
+  /** Resolves once all currently in-flight background sky pipeline prewarm compilations have settled. */
+  async waitForPendingPipelines(): Promise<void> {
+    while (this.#pendingPrewarm.size > 0) {
+      await Promise.allSettled(Array.from(this.#pendingPrewarm));
+    }
+  }
 
   #flushRetired(): void {
     for (let i = 0; i < this.#retireTexPrev.length; i++) {
@@ -339,10 +384,11 @@ export class SkyPass implements RenderPass {
     this.#hasRealOverview = false;
     this.#pipelines = [null, null, null];
     this.#specPipes.clear();
+    this.#pendingPrewarm.clear();
+    this.#usingF16 = false;
     this.#initHasWall = true;
     this.#initHasAtmos = true;
     this.#initHasPlates = true;
-    this.#initIsCapped = false;
     this.#initIsCapped = false;
     this.#device = device;
     try {
@@ -364,7 +410,7 @@ export class SkyPass implements RenderPass {
         typeof device.features?.has === 'function' && device.features.has('shader-f16');
       this.#shaderModule = device.createShaderModule({
         label: 'sky',
-        code: buildSkyShaderWgsl(useF16),
+        code: useF16 ? SKY_SHADER_F16_WGSL : SKY_SHADER_WGSL,
       });
       this.#pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [this.#layout] });
       this.#paramsBuffer = device.createBuffer({
@@ -410,10 +456,16 @@ export class SkyPass implements RenderPass {
           : device.createRenderPipeline(primaryDesc);
       if (gen !== this.#compileGen || this.#device !== device) return;
       this.#pipelines[primaryKind] = primaryPipeline;
+      this.#usingF16 = useF16;
       this.#pipelineReadyMs = performance.now();
 
       for (const kind of ALL_SKY_LIGHT_KINDS) {
-        if (kind !== primaryKind) void this.#prewarmSecondary(device, kind, gen);
+        if (kind !== primaryKind) {
+          const p = this.#prewarmSecondary(device, kind, gen).finally(() => {
+            this.#pendingPrewarm.delete(p);
+          });
+          this.#pendingPrewarm.add(p);
+        }
       }
     } catch (err) {
       if (gen === this.#compileGen) this.destroy();
@@ -557,7 +609,7 @@ export class SkyPass implements RenderPass {
 
     this.#flushRetired();
     const ring = ctx.ring;
-    const timeS = ctx.timeS ?? ctx.view.timeS;
+    const rawTimeS = ctx.timeS ?? ctx.view.timeS;
     if (
       !ring ||
       !(ring.radiusM > 0) ||
@@ -566,7 +618,7 @@ export class SkyPass implements RenderPass {
       !Number.isFinite(ring.widthM) ||
       !(ring.circumferenceM > 0) ||
       !Number.isFinite(ring.circumferenceM) ||
-      !Number.isFinite(timeS) ||
+      !Number.isFinite(rawTimeS) ||
       !Number.isFinite(ctx.view.ts0) ||
       !Number.isFinite(ctx.view.s) ||
       !Number.isFinite(ctx.view.u) ||
@@ -574,6 +626,7 @@ export class SkyPass implements RenderPass {
     ) {
       return;
     }
+    const timeS = this.#reducedMotion ? 0 : rawTimeS;
 
     if (!this.#bindGroup || this.#boundFrameUniforms !== ctx.frameUniforms) {
       this.#bindGroup = device.createBindGroup({
@@ -739,7 +792,7 @@ export class SkyPass implements RenderPass {
     d[27] = sunVis;
     d[28] = skyLight;
     d[29] = clamp(warmth, 0, 1);
-    d[30] = lightKind;
+    d[30] = this.#reducedMotion ? -1 : lightKind;
     d[31] = starAlpha;
     d[32] = finiteOr(starAxisX, 0);
     d[33] = finiteOr(starAxisY, 0);
@@ -914,6 +967,8 @@ export class SkyPass implements RenderPass {
     this.#pipelineLayout = null;
     this.#pipelines = [null, null, null];
     this.#specPipes.clear();
+    this.#pendingPrewarm.clear();
+    this.#usingF16 = false;
     this.#initHasWall = true;
     this.#initHasAtmos = true;
     this.#initHasPlates = true;
@@ -935,8 +990,8 @@ export class SkyPass implements RenderPass {
   }
 }
 
-export function createSkyPass(): SkyPass {
-  return new SkyPass();
+export function createSkyPass(opts?: SkyPassOptions): SkyPass {
+  return new SkyPass(opts);
 }
 
 const factory: RenderPassFactory = () => createSkyPass();

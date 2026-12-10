@@ -4,7 +4,7 @@ import type { RenderPass, WorkerScope } from '@arcward/core';
 import { measureBudget } from '@arcward/perfkit';
 import { ringSpecFromName } from '@arcward/ringspec';
 import { LORE_CONCEPT_IDS } from '@arcward/worldgen';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
 import { LORE_DECODER_FLAG } from '../flags/lore-decoder.ts';
 import { attachLoreDecoder, shouldIgnoreLoreHotkey } from './boot.ts';
@@ -378,11 +378,16 @@ describe('lore-decoder/boot (#1353)', () => {
     setPos({ ts0: 0, s: 12, u: 0, h: 500 });
 
     const channel = new MessageChannel();
+    let portDeliveries = 0;
+    const onPortMsg = (): void => {
+      portDeliveries++;
+    };
     scope.dispatchEvent(
       new MessageEvent('message', {
         data: { [LORE_INSCRIPTIONS_PORT_FLAG]: true, port: channel.port2 },
       }),
     );
+    channel.port2.addEventListener('message', onPortMsg);
 
     if (!app.spec) throw new Error('expected initial app.spec');
     hooks.onRing?.(app.spec);
@@ -406,56 +411,81 @@ describe('lore-decoder/boot (#1353)', () => {
     };
 
     const store = createMemoryLoreStore();
-    const ctrl = attachLoreDecoder(app, {
-      doc: env.doc as unknown as Document,
-      win: fakeWin as unknown as Window,
-      store,
-      intervalMs: 0,
-      renderPort: channel.port1,
-    });
+    try {
+      const beforeInit = portDeliveries;
+      const ctrl = attachLoreDecoder(app, {
+        doc: env.doc as unknown as Document,
+        win: fakeWin as unknown as Window,
+        store,
+        intervalMs: 0,
+        renderPort: channel.port1,
+      });
 
-    await new Promise((r) => setTimeout(r, 25));
+      await vi.waitFor(() => expect(portDeliveries).toBeGreaterThan(beforeInit), {
+        interval: 1,
+        timeout: 5_000,
+      });
 
-    const initialHistories = historyCalls.filter((h) => h !== null);
-    expect(initialHistories).toHaveLength(1);
-    expect(initialHistories[0]?.styleFamily).toBeDefined();
-    const firstBatch = itemBatches.at(-1) ?? [];
-    expect(firstBatch.length).toBeGreaterThanOrEqual(4);
-    expect(firstBatch[0]?.pos.h).not.toBe(500);
-    expect(firstBatch[0]?.normal).toEqual([0, 0, 1]);
-    expect(decodedCalls.at(-1)).toEqual([]);
-    expect(reducedCalls.at(-1)).toBe(false);
+      const initialHistories = historyCalls.filter((h) => h !== null);
+      expect(initialHistories).toHaveLength(1);
+      expect(initialHistories[0]?.styleFamily).toBeDefined();
+      const firstBatch = itemBatches.at(-1) ?? [];
+      expect(firstBatch.length).toBeGreaterThanOrEqual(4);
+      expect(firstBatch[0]?.pos.h).not.toBe(500);
+      expect(firstBatch[0]?.normal).toEqual([0, 0, 1]);
+      expect(decodedCalls.at(-1)).toEqual([]);
+      expect(reducedCalls.at(-1)).toBe(false);
 
-    // Study first site -> decoded inlay highlights without re-baking atlas!
-    const studied = firstBatch[0];
-    expect(studied).toBeDefined();
-    if (studied) {
-      expect(ctrl.studyInscription(studied.siteId)).toBe(true);
+      // Study first site -> decoded inlay highlights without re-baking atlas!
+      const beforeStudy = portDeliveries;
+      const studied = firstBatch[0];
+      expect(studied).toBeDefined();
+      if (studied) {
+        expect(ctrl.studyInscription(studied.siteId)).toBe(true);
+      }
+      await vi.waitFor(() => expect(portDeliveries).toBeGreaterThan(beforeStudy), {
+        interval: 1,
+        timeout: 5_000,
+      });
+      expect(historyCalls.filter((h) => h !== null)).toHaveLength(1);
+      expect((decodedCalls.at(-1) ?? []).length).toBeGreaterThan(0);
+
+      // Reduced-motion media query toggle relays cleanly without atlas rebuild.
+      expect(mqlHandlers).toHaveLength(1);
+      const beforeMotion = portDeliveries;
+      mqlHandlers[0]?.({ matches: true } as MediaQueryListEvent);
+      await vi.waitFor(() => expect(portDeliveries).toBeGreaterThan(beforeMotion), {
+        interval: 1,
+        timeout: 5_000,
+      });
+      expect(historyCalls.filter((h) => h !== null)).toHaveLength(1);
+      expect(reducedCalls.at(-1)).toBe(true);
+
+      // Ring swap clears & pushes new ring history + empty decoded state.
+      swapRing('amber-reach');
+      if (!app.spec) throw new Error('expected swapped app.spec');
+      hooks.onRing?.(app.spec);
+      await vi.waitFor(
+        () => {
+          expect(historyCalls.filter((h) => h !== null).length).toBeGreaterThanOrEqual(2);
+          expect(decodedCalls.at(-1)).toEqual([]);
+        },
+        { interval: 1, timeout: 5_000 },
+      );
+
+      // Stop clears decals and releases listener cleanly.
+      const beforeStop = portDeliveries;
+      ctrl.stop();
+      await vi.waitFor(() => expect(portDeliveries).toBeGreaterThan(beforeStop), {
+        interval: 1,
+        timeout: 5_000,
+      });
+      expect(itemBatches.at(-1)).toEqual([]);
+      expect(mqlHandlers).toHaveLength(0);
+    } finally {
+      channel.port2.removeEventListener('message', onPortMsg);
+      channel.port2.close();
     }
-    await new Promise((r) => setTimeout(r, 25));
-    expect(historyCalls.filter((h) => h !== null)).toHaveLength(1);
-    expect((decodedCalls.at(-1) ?? []).length).toBeGreaterThan(0);
-
-    // Reduced-motion media query toggle relays cleanly without atlas rebuild.
-    expect(mqlHandlers).toHaveLength(1);
-    mqlHandlers[0]?.({ matches: true } as MediaQueryListEvent);
-    await new Promise((r) => setTimeout(r, 25));
-    expect(historyCalls.filter((h) => h !== null)).toHaveLength(1);
-    expect(reducedCalls.at(-1)).toBe(true);
-
-    // Ring swap clears & pushes new ring history + empty decoded state.
-    swapRing('amber-reach');
-    if (!app.spec) throw new Error('expected swapped app.spec');
-    hooks.onRing?.(app.spec);
-    await new Promise((r) => setTimeout(r, 25));
-    expect(historyCalls.filter((h) => h !== null).length).toBeGreaterThanOrEqual(2);
-    expect(decodedCalls.at(-1)).toEqual([]);
-
-    // Stop clears decals and releases listener cleanly.
-    ctrl.stop();
-    await new Promise((r) => setTimeout(r, 25));
-    expect(itemBatches.at(-1)).toEqual([]);
-    expect(mqlHandlers).toHaveLength(0);
   });
 
   it('guards stub docs, .aw-ui.aw-clean (not .aw-ui[hidden]), extreme ts0, throwing store/teardown, and null storage (#2096)', () => {

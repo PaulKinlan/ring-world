@@ -2,7 +2,7 @@
 // value from the database is put on the page with textContent, never as HTML.
 import { isValidAdminRingKey } from './admin-activity.ts';
 
-export { buildActivityVisitUrl } from './admin-activity.ts';
+export { buildActivityAgentCliJoinCommand, buildActivityVisitUrl } from './admin-activity.ts';
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
@@ -588,6 +588,7 @@ const views = {
     const copyCmdBtn = el('button', { type: 'button', 'data-activity-copy-cmd': '' }, 'Copy pnpm logs activity');
     const copyStatus = el('span', { class: 'note', role: 'status', 'aria-live': 'polite' });
     const tilesBox = el('div', { class: 'tiles' });
+    const milestoneBox = el('div', { 'data-activity-milestones': '' });
     const agentSummaryBox = el('div', {});
     const habitatBox = el('div', {});
     const generatorBox = el('div', {});
@@ -673,6 +674,48 @@ const views = {
         : '/w/' + encodeURIComponent(k) + '?flags=shared-edits';
       return el('a', { href, target: '_blank', rel: 'noopener noreferrer' }, 'Visit World');
     };
+    const buildSafeAgentCliJoin = (r) => {
+      const k = String(r.ringKey || '').trim();
+      if (!/^[a-z0-9][a-z0-9._-]{0,63}$/i.test(k) || k.includes('..') || k.includes(':')) return null;
+      const origin = /^https?:\\/\\/[a-z0-9.-]+(?::\\d+)?$/i.test(location.origin || '')
+        ? location.origin
+        : 'https://arcward.app';
+      const rawGen = typeof r.generator === 'string' ? r.generator.trim().toLowerCase() : '';
+      const safeGen = (rawGen && rawGen !== 'ring-v1' && /^[a-z0-9][a-z0-9._-]{0,63}$/i.test(rawGen)) ? rawGen : '';
+      const parts = [
+        'node tools/mcp-explorer/src/cli.ts explore',
+        '--url ' + origin + '/mcp',
+        '--ring ' + k,
+        '--agent explorer',
+        '--steps 6',
+        '--leave-beacon',
+      ];
+      if (safeGen) parts.push('--generator ' + safeGen);
+      if (r.habitatType === 'oneill-option-b') parts.push('--ends caps', '--bands 6', '--avoid-windows');
+      else if (r.habitatType === 'oneill-option-a') parts.push('--ends caps', '--bands 1');
+      return parts.join(' ');
+    };
+    const activityCliJoinBtn = (r) => {
+      const cmd = buildSafeAgentCliJoin(r);
+      if (!cmd) return '';
+      const k = String(r.ringKey || '').trim();
+      return el('button', {
+        type: 'button',
+        'data-activity-copy-cli-join': k,
+        onclick: async () => {
+          try {
+            await copyTextFallback(cmd);
+            copyStatus.className = 'note ok';
+            copyStatus.textContent = 'Copied AI Agent CLI Join: ' + cmd;
+          } catch {
+            copyStatus.className = 'note bad';
+            copyStatus.textContent = 'Copy failed — select command text manually.';
+          }
+          if (copyResetTimer) clearTimeout(copyResetTimer);
+          copyResetTimer = setTimeout(() => { copyStatus.textContent = ''; }, 3500);
+        },
+      }, 'Copy AI Agent CLI Join');
+    };
 
     const renderFilteredLists = () => {
       if (!lastData) return;
@@ -699,6 +742,7 @@ const views = {
         ['worldOps', 'World ops', 'num'],
         ['lastActivityMs', 'Last activity', 'time'],
         [activityVisitLink, 'Launch'],
+        [activityCliJoinBtn, 'AI CLI Join'],
       ]));
       feedBox.replaceChildren(table(entries, [
         ['createdAt', 'Time', 'time'],
@@ -731,6 +775,16 @@ const views = {
         tile(s.activeWorldsCount ?? 0, 'active worlds'),
         tile(s.sharedEditsCount ?? 0, 'shared edits'),
         tile(s.worldOpsCount ?? 0, 'world ops'),
+      );
+      const milestones = data.milestoneBreakdown || [];
+      milestoneBox.replaceChildren(
+        milestones.length
+          ? el('div', { class: 'tiles' }, ...milestones.map((m) =>
+              el('div', { class: 'tile', 'data-milestone': m.milestone },
+                el('b', {}, fmtNum(m.totalOps ?? 0) + ' (' + String(m.sharePct ?? 0) + '%)'),
+                el('span', {}, String(m.label || m.milestone) + ' · ' + fmtNum(m.humanOps ?? 0) + 'H / ' + fmtNum(m.agentOps ?? 0) + 'AI'),
+              )))
+          : el('p', { class: 'empty' }, 'No M3–M6 feature activity in this window.'),
       );
       agentSummaryBox.replaceChildren(
         el('p', { class: 'note' },
@@ -810,6 +864,8 @@ const views = {
       el('h2', {}, 'Filter Live Multiplayer & AI-Agent Activity'),
       filterBar,
       cliBar,
+      el('h2', {}, 'M3–M6 Feature Activity Breakdown'),
+      milestoneBox,
       el('h2', {}, 'Agent & MCP Explorer Activity Summary'),
       agentSummaryBox,
       el('div', { class: 'split-grid' },

@@ -337,4 +337,110 @@ describe('BuildersGatePass (M6 ?flags=builders-gate)', () => {
     console.info(`packBuildersGateInto normalised = ${m.normalisedMs.toFixed(5)} ms/frame`);
     expect(m.normalisedMs).toBeLessThan(0.5);
   });
+
+  it('draws 6-vert bounding quad with BG_HW_DEPTH hw-z (< 0.65 jump) vs always (>= 0.65), 5-arg viewport fallback, and pre-writeBuffer guards', async () => {
+    const pipeDescs: GPURenderPipelineDescriptor[] = [];
+    const setPipes: unknown[] = [];
+    const viewports: number[][] = [];
+    const drawCalls: number[][] = [];
+    let writeCalls = 0;
+
+    const rpMock = {
+      setViewport: (...a: number[]) => viewports.push(a),
+      setScissorRect: () => {},
+      setPipeline: (p: unknown) => setPipes.push(p),
+      setBindGroup: () => {},
+      draw: (...a: number[]) => drawCalls.push(a),
+      end: () => {},
+    };
+    const fakeDevice = {
+      features: new Set<string>(['shader-f16']),
+      createShaderModule: () => ({}),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createRenderPipeline: (d: GPURenderPipelineDescriptor) => ({ label: d.label }),
+      createRenderPipelineAsync: async (d: GPURenderPipelineDescriptor) => {
+        pipeDescs.push(d);
+        return { label: d.label };
+      },
+      createBuffer: () => ({ destroy: () => {} }),
+      createBindGroup: () => ({}),
+      queue: {
+        writeBuffer: () => {
+          writeCalls++;
+        },
+      },
+    } as unknown as GPUDevice;
+
+    const pass = new BuildersGatePass({ initialState: { gateDir: [1, 0, 0], charge: 0.9 } });
+    const ring = makeOpenRing();
+    await pass.init(fakeDevice, ring);
+
+    expect(pipeDescs.length).toBe(3);
+    expect(pipeDescs[1]?.depthStencil?.depthCompare).toBe('always');
+    expect(pipeDescs[2]?.depthStencil?.depthCompare).toBe('greater-equal');
+    expect(pipeDescs[2]?.fragment?.constants).toEqual({ BG_HW_DEPTH: 1 });
+
+    // Missing ctx.view must skip cleanly without crashing; invalid standalone encoder must skip before writeBuffer
+    pass.encode({} as never);
+    expect(pass.lastSkipReason).toBe('uninitialized');
+    expect(writeCalls).toBe(0);
+
+    pass.encode({
+      device: fakeDevice,
+      encoder: {} as GPUCommandEncoder,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      view: { ...emptyViewState(), h: 120, yaw: 0, pitch: 0, fovRad: 1.1 },
+      ring,
+      timeS: 42,
+      width: 1280,
+      height: 720,
+      quality: 'high',
+    } as unknown as FrameContext);
+    expect(pass.lastSkipReason).toBe('uninitialized');
+    expect(writeCalls).toBe(0);
+
+    // Non-jump coalesced frame picks hw-z Early-Z pipeline, 5-arg viewport falls back from internalWidth=0, and emits 6-vert quad
+    pass.encode({
+      device: fakeDevice,
+      encoder: {} as GPUCommandEncoder,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      view: { ...emptyViewState(), h: 120, yaw: 0, pitch: 0, fovRad: 1.1 },
+      ring,
+      timeS: 42,
+      width: 1280,
+      height: 720,
+      quality: 'high',
+      targets: { internalWidth: 0, internalHeight: Number.NaN },
+      sharedColorPass: { encoder: rpMock, hasDepth: true, hasReadOnlyDepth: true },
+    } as unknown as FrameContext);
+    expect(pass.lastCoalesced).toBe(true);
+    expect(viewports.at(-1)).toEqual([0, 0, 1280, 720, 0, 1]);
+    expect(drawCalls.at(-1)).toEqual([6, 1, 0, 0]);
+    expect((setPipes[0] as { label?: string })?.label).toBe('builders-gate (ro-depth hw-z)');
+
+    // Deep jump (jumpSmooth >= 0.65) falls back to always ro-depth pipeline
+    pass.setGateState({ jumpProgress: 0.9 });
+    pass.encode({
+      device: fakeDevice,
+      encoder: {} as GPUCommandEncoder,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      view: { ...emptyViewState(), h: 120, yaw: 0, pitch: 0, fovRad: 1.1 },
+      ring,
+      timeS: 42,
+      width: 1280,
+      height: 720,
+      quality: 'high',
+      sharedColorPass: { encoder: rpMock, hasDepth: true, hasReadOnlyDepth: true },
+    } as unknown as FrameContext);
+    expect((setPipes[1] as { label?: string })?.label).toBe('builders-gate (ro-depth)');
+    expect(drawCalls.at(-1)).toEqual([6, 1, 0, 0]);
+    pass.destroy();
+  });
 });

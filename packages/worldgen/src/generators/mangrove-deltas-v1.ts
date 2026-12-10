@@ -29,6 +29,7 @@ import {
 } from '../context/ring-context.ts';
 import { overviewTexelCoords } from '../overview/overview.ts';
 import { assertTileLevel, octavesForLevel } from '../terrain/layers.ts';
+import { evalMangroveDeltasTileWasm } from './mangrove-deltas-wasm/runtime.ts';
 import type { WorldGenerator } from './types.ts';
 
 const TWO_PI = 2 * Math.PI;
@@ -250,6 +251,29 @@ function mangroveGenerateTile(ctx: RingContext, key: TileKey): TileData {
   const chanScaleU = chanPeriod * invC;
   const estCount = estuaryPeriodS(ctx);
   const baseBedH = -clamp(amp * 0.028, 4.5, 11.5);
+
+  const wasmTile = evalMangroveDeltasTileWasm(
+    ctx,
+    step,
+    wrappedTs,
+    tu,
+    safeOct,
+    amp,
+    chanPeriod,
+    estCount,
+    baseBedH,
+  );
+  if (wasmTile !== null) {
+    return {
+      key,
+      ringKey: ctx.ringKey,
+      heights: wasmTile.heights,
+      material: wasmTile.material,
+      minH: wasmTile.minH,
+      maxH: wasmTile.maxH,
+    };
+  }
+
   const moundSeed = (ctx.builderSeed + 419) >>> 0;
 
   const localOct =

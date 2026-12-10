@@ -3,6 +3,7 @@ export { alpineFjordV1Generator } from './alpine-fjord-v1.ts';
 export { archipelagoV1Generator } from './archipelago-v1.ts';
 export { badlandsHoodoosV1Generator } from './badlands-hoodoos-v1.ts';
 export { basaltColumnsV1Generator } from './basalt-columns-v1.ts';
+export { bioluminescentFjordsV1Generator } from './bioluminescent-fjords-v1.ts';
 export { braidedDeltaV1Generator } from './braided-delta-v1.ts';
 export { canyonRiftV1Generator } from './canyon-rift-v1.ts';
 export { cloudForestV1Generator } from './cloud-forest-v1.ts';
@@ -28,6 +29,7 @@ export {
   type WindowBandSample,
 } from './oneill-banded-v1.ts';
 export { oneillHabitatV1Generator } from './oneill-habitat-v1.ts';
+export { redwoodCalderasV1Generator } from './redwood-calderas-v1.ts';
 export {
   generatorForSpec,
   getWorldGenerator,

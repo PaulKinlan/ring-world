@@ -12,6 +12,20 @@ import { type BuildingStateSnapshot, createBuildingInstanceBuffer } from './type
 
 class FakeScope extends EventTarget {}
 
+async function sendAndWaitPortMessage(port: MessagePort, emit: () => void): Promise<void> {
+  let delivered = false;
+  const onMessage = (): void => {
+    delivered = true;
+  };
+  port.addEventListener('message', onMessage, { once: true });
+  try {
+    emit();
+    await vi.waitFor(() => expect(delivered).toBe(true), { interval: 1, timeout: 5_000 });
+  } finally {
+    port.removeEventListener('message', onMessage);
+  }
+}
+
 function makeSnapshot(rk: string, count: number): BuildingStateSnapshot {
   const parts = createBuildingInstanceBuffer(Math.max(4, count));
   parts.count = count;
@@ -86,8 +100,9 @@ describe('building render-bridge (#1717)', () => {
     // Buffer batch sent BEFORE onPasses arrives, then replay on registration.
     const sender = createBuildingRenderSender(channel.port1);
     const snap = makeSnapshot(rkA, 3);
-    sender.send(snap, true);
-    await new Promise((r) => setTimeout(r, 5));
+    await sendAndWaitPortMessage(channel.port2, () => {
+      sender.send(snap, true);
+    });
 
     hooks.onPasses?.([mockPass], specA);
     expect(reducedStates.at(-1)).toBe(true);
@@ -97,8 +112,9 @@ describe('building render-bridge (#1717)', () => {
     expect(received.at(-1)?.enclosed[0]).toBe(1);
 
     // Mismatched ring batch is ignored; clear zeros out pass state.
-    sender.send(makeSnapshot(rkB, 2), false);
-    await new Promise((r) => setTimeout(r, 5));
+    await sendAndWaitPortMessage(channel.port2, () => {
+      sender.send(makeSnapshot(rkB, 2), false);
+    });
     expect(received.at(-1)?.ringKey).toBe(rkA);
 
     sender.clear(rkA);

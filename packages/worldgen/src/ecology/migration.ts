@@ -3,12 +3,22 @@
 // Pure @arcward/detmath arithmetic (zero host Math.sin/cos/atan2/sqrt), zero per-call heap
 // allocations on `sampleMigrationFlowInto`, exact toroidal `s = 0 / C` wrap continuity,
 // reflective no-flux rim walls, and O'Neill Option B even/odd glass-window exclusion.
-import { floorMod, type RingSpec } from '@arcward/core';
+import { absS, floorMod, type RingPos, type RingSpec } from '@arcward/core';
 import { clamp, datan2, dcos, dhypot, dsin } from '@arcward/detmath';
 import type { Habitat } from '../life/tree-of-life/index.ts';
 import { ECOLOGY_ROLE_ID, HABITAT_ID } from './food-web.ts';
 import { type EcologyGrid, ecologyCellIndex } from './grid.ts';
 import { ECOLOGY_Q_MAX } from './layout.ts';
+import {
+  evalFlowStencilWasm,
+  prepareScanCorridorsWasm,
+  runScanCorridorsKernel,
+} from './migration-wasm/runtime.ts';
+import {
+  isOneillOptionBWindowAtS,
+  ONEILL_ECOLOGY_WINDOW_MARGIN_FRAC,
+  resolveEcologyProfileForSpec,
+} from './profiles.ts';
 import { createSeasonForcing, evalSeasonForcing, type SeasonForcing } from './season.ts';
 
 const Q16_ONE = 65_536;
@@ -17,7 +27,7 @@ const TWO_PI = 2 * Math.PI;
 const ROLE_PRODUCER = ECOLOGY_ROLE_ID.producer;
 const ROLE_FILTER_FEEDER = ECOLOGY_ROLE_ID['filter-feeder'];
 const HABITAT_LAND = HABITAT_ID.land;
-const ONEILL_WINDOW_MARGIN_FRAC = 0.015;
+const HABITAT_AIR = HABITAT_ID.air;
 
 /** Four canonical seasonal quarters derived from `SeasonForcing.phaseQ16`. */
 export type SeasonQuarter = 'spring-bloom' | 'summer-peak' | 'autumn-drift' | 'winter-refuge';
@@ -85,6 +95,13 @@ export interface ListMigrationCorridorsOptions {
 
 const scratchSeason = createSeasonForcing();
 const scratchCorridorFlow = createEcologyMigrationFlow();
+const scratchWasmFlowVec = {
+  dirS: 1,
+  dirU: 0,
+  intensity: 0,
+  forageIndex: 0,
+  dominantSlot: -1,
+};
 
 /** Allocates a reusable `EcologyMigrationFlow` scratch struct. */
 export function createEcologyMigrationFlow(): EcologyMigrationFlow {
@@ -111,34 +128,16 @@ export function classifySeasonQuarter(phaseQ16: number): SeasonQuarter {
 }
 
 /**
- * Normalizes O'Neill Option B band pairs (`even 6 -> 3 pairs`, `odd 3 -> 3 pairs`; `0` for
- * open rings or Option A cylinders without window bands).
- */
-function optionBWindowPairCount(ring: RingSpec | undefined): number {
-  if (ring?.ends !== 'caps') return 0;
-  const rawBands = ring.bands ?? 0;
-  if (!Number.isFinite(rawBands) || rawBands < 2) return 0;
-  const b = Math.floor(rawBands);
-  return b % 2 === 0 ? b / 2 : b;
-}
-
-/**
  * Returns `true` when circumferential position `sM` (with optional `marginFrac`) sits inside
- * an O'Neill Option B recessed glass window strip (`[0.5, 1.0)` of each alternating Land+Window pair).
+ * an O'Neill Option B recessed glass window strip (`[0.5, 1.0)` of each alternating Land+Window pair),
+ * normalizing even (`6`), odd (`3`), and defaulted (`oneill-banded-v1`) bands.
  */
 export function isOneillOptionBWindowS(
   ring: RingSpec | undefined,
   sM: number,
-  marginFrac = ONEILL_WINDOW_MARGIN_FRAC,
+  marginFrac = ONEILL_ECOLOGY_WINDOW_MARGIN_FRAC,
 ): boolean {
-  const pairs = optionBWindowPairCount(ring);
-  if (pairs <= 0 || !ring) return false;
-  const c = ring.circumferenceM;
-  if (!Number.isFinite(c) || c <= 0 || !Number.isFinite(sM)) return false;
-  const sNorm = floorMod(sM / c, 1);
-  const m = Number.isFinite(marginFrac) && marginFrac > 0 ? Math.min(0.2, marginFrac) : 0;
-  const check = (u: number): boolean => floorMod(floorMod(u, 1) * pairs, 1) >= 0.5;
-  return check(sNorm) || check(sNorm - m) || check(sNorm + m);
+  return isOneillOptionBWindowAtS(ring, sM, marginFrac);
 }
 
 /**
@@ -248,6 +247,65 @@ function evalFlowAtCell(
   const eastInGlass =
     ring !== undefined && isOneillOptionBWindowS(ring, ((colE + 0.5) / cols) * circumferenceM);
 
+  // Explicit non-aerial habitat query inside an O'Neill Option B glass window strip has zero flow.
+  if (inGlassStrip && habitatFilterId >= 0 && habitatFilterId !== HABITAT_AIR) {
+    out.dirS = 1;
+    out.dirU = 0;
+    out.headingRad = 0;
+    out.intensity = 0;
+    out.forageIndex = cellForageIndex(grid, cellIdx);
+    out.dominantSlot = -1;
+    out.dominantSpeciesId = '';
+    return out;
+  }
+
+  // Deterministic seasonal synoptic wave bias: spring/summer drift spinward & away from rim chill,
+  // autumn/winter drift counter-spinward toward equatorial thermal refuge.
+  const seasonAngle = phaseQ16 * INV_Q16 * TWO_PI;
+  const uNorm = rows > 1 ? (row / (rows - 1)) * 2 - 1 : 0; // -1..+1 across ring width
+  const waveS = dcos(seasonAngle) * 0.16;
+  const waveU = -uNorm * dsin(seasonAngle) * 0.12;
+  const wetScale = clamp(season.wetnessScaleQ16 * INV_Q16, 0.25, 1.75);
+  const migScale = ring ? resolveEcologyProfileForSpec(ring).migrationScale : 1;
+
+  if (
+    evalFlowStencilWasm(
+      grid,
+      cellIdx,
+      cellW,
+      cellE,
+      cellS,
+      cellN,
+      row,
+      rows,
+      habitatFilterId,
+      inGlassStrip,
+      westInGlass,
+      eastInGlass,
+      season.tempDeltaC,
+      wetScale,
+      waveS,
+      waveU,
+      scratchWasmFlowVec,
+    )
+  ) {
+    out.forageIndex = scratchWasmFlowVec.forageIndex;
+    out.dirS = scratchWasmFlowVec.dirS;
+    out.dirU = scratchWasmFlowVec.dirU;
+    const rawInt = scratchWasmFlowVec.intensity;
+    out.intensity = migScale === 1 ? rawInt : clamp(rawInt * migScale, 0, 1);
+    const domSlot = scratchWasmFlowVec.dominantSlot;
+    out.dominantSlot = domSlot;
+    if (domSlot >= 0) {
+      out.headingRad = datan2(out.dirU, out.dirS);
+      out.dominantSpeciesId = grid.foodWeb.species[domSlot]?.id ?? '';
+    } else {
+      out.headingRad = 0;
+      out.dominantSpeciesId = '';
+    }
+    return out;
+  }
+
   const forageC = cellForageIndex(grid, cellIdx);
   const forageW = cellForageIndex(grid, cellW);
   const forageE = cellForageIndex(grid, cellE);
@@ -260,13 +318,6 @@ function evalFlowAtCell(
   const habIds = grid.foodWeb.habitatIds;
   const roleIds = grid.foodWeb.roleIds;
   const baseOff = cellIdx * speciesCount;
-
-  // Deterministic seasonal synoptic wave bias: spring/summer drift spinward & away from rim chill,
-  // autumn/winter drift counter-spinward toward equatorial thermal refuge.
-  const seasonAngle = phaseQ16 * INV_Q16 * TWO_PI;
-  const uNorm = rows > 1 ? (row / (rows - 1)) * 2 - 1 : 0; // -1..+1 across ring width
-  const waveS = dcos(seasonAngle) * 0.16;
-  const waveU = -uNorm * dsin(seasonAngle) * 0.12;
 
   let vecS = 0;
   let vecU = 0;
@@ -358,10 +409,28 @@ function evalFlowAtCell(
     out.headingRad = 0;
   }
 
-  out.intensity = clamp(mag * 2.4, 0, 1);
+  const baseIntensity = clamp(mag * 2.4, 0, 1);
+  out.intensity = migScale === 1 ? baseIntensity : clamp(baseIntensity * migScale, 0, 1);
   out.dominantSlot = bestSlot;
   out.dominantSpeciesId = bestSlot >= 0 ? (grid.foodWeb.species[bestSlot]?.id ?? '') : '';
   return out;
+}
+
+/**
+ * Multi-tile precision wrapper around `sampleMigrationFlowInto` accepting a `RingPos`
+ * (`absS(pos)`, `pos.u`) with zero heap allocations.
+ */
+export function sampleMigrationFlowAtPosInto(
+  grid: Readonly<EcologyGrid>,
+  pos: Pick<RingPos, 'ts0' | 's' | 'u'>,
+  out: EcologyMigrationFlow,
+  opts?: SampleMigrationFlowOptions,
+): EcologyMigrationFlow {
+  if (!pos || typeof pos !== 'object') {
+    throw new RangeError('sampleMigrationFlowAtPosInto: invalid RingPos');
+  }
+  const sAbs = Number.isFinite(pos.ts0) && Number.isFinite(pos.s) ? absS(pos as RingPos) : 0;
+  return sampleMigrationFlowInto(grid, sAbs, pos.u, out, opts);
 }
 
 /**
@@ -438,41 +507,105 @@ export function listActiveMigrationCorridors(
   }
 
   const candidates: Candidate[] = [];
-  for (let col = 0; col < cols; col++) {
-    const sM = ((col + 0.5) / cols) * circumferenceM;
-    if (
-      opts.ring &&
-      (opts.habitat === undefined || opts.habitat === 'land') &&
-      isOneillOptionBWindowS(opts.ring, sM)
-    ) {
-      continue;
-    }
-    for (let row = 0; row < rows; row++) {
-      const flow = evalFlowAtCell(
-        grid,
-        col,
-        row,
-        season,
-        habitatFilterId,
-        opts.ring,
-        scratchCorridorFlow,
-      );
-      if (flow.intensity <= 0.01 || flow.dominantSlot < 0) continue;
-      const sp = grid.foodWeb.species[flow.dominantSlot];
+  const ringSpec = opts.ring;
+  const migScale = ringSpec ? resolveEcologyProfileForSpec(ringSpec).migrationScale : 1;
+  const hasRingGlass = ringSpec !== undefined;
+  const skipGlassCols = hasRingGlass && opts.habitat !== 'air';
+  const wasmRt = prepareScanCorridorsWasm(
+    grid,
+    hasRingGlass,
+    hasRingGlass
+      ? (mask, colCount) => {
+          for (let col = 0; col < colCount; col++) {
+            const sM = ((col + 0.5) / colCount) * circumferenceM;
+            mask[col] = isOneillOptionBWindowS(ringSpec, sM) ? 1 : 0;
+          }
+        }
+      : null,
+  );
+  if (wasmRt !== null) {
+    const phaseQ16 = season.phaseQ16 & ECOLOGY_Q_MAX;
+    const quarter = classifySeasonQuarter(phaseQ16);
+    const seasonAngle = phaseQ16 * INV_Q16 * TWO_PI;
+    const waveS = dcos(seasonAngle) * 0.16;
+    const waveUBase = -dsin(seasonAngle);
+    const wetScale = clamp(season.wetnessScaleQ16 * INV_Q16, 0.25, 1.75);
+    const count = runScanCorridorsKernel(
+      wasmRt,
+      cols,
+      rows,
+      grid.layout.speciesCount,
+      habitatFilterId,
+      hasRingGlass,
+      skipGlassCols,
+      season.tempDeltaC,
+      wetScale,
+      waveS,
+      waveUBase,
+    );
+    const bufI = wasmRt.corridorBufI32;
+    const bufF = wasmRt.corridorBufF64;
+    const spList = grid.foodWeb.species;
+    for (let idx = 0; idx < count; idx++) {
+      const iBase = idx * 12;
+      const fBase = idx * 6;
+      const col = bufI[iBase] ?? 0;
+      const row = bufI[iBase + 1] ?? 0;
+      const domSlot = bufI[iBase + 2] ?? -1;
+      const sp = spList[domSlot];
       if (!sp) continue;
-      const uM = ((row + 0.5) / rows) * widthM - halfW;
+      const dirS = bufF[fBase + 2] ?? 1;
+      const dirU = bufF[fBase + 3] ?? 0;
+      const rawIntensity = bufF[fBase + 4] ?? 0;
+      const intensity = migScale === 1 ? rawIntensity : clamp(rawIntensity * migScale, 0, 1);
+      if (intensity <= 0.01) continue;
+      const forageIndex = bufF[fBase + 5] ?? 0;
       candidates.push({
         col,
         row,
-        sM,
-        uM,
-        headingRad: flow.headingRad,
-        intensity: flow.intensity,
-        forageIndex: flow.forageIndex,
-        seasonQuarter: flow.seasonQuarter,
-        dominantSpeciesId: flow.dominantSpeciesId,
+        sM: ((col + 0.5) / cols) * circumferenceM,
+        uM: ((row + 0.5) / rows) * widthM - halfW,
+        headingRad: datan2(dirU, dirS),
+        intensity,
+        forageIndex,
+        seasonQuarter: quarter,
+        dominantSpeciesId: sp.id,
         habitat: sp.habitat,
       });
+    }
+  } else {
+    for (let col = 0; col < cols; col++) {
+      const sM = ((col + 0.5) / cols) * circumferenceM;
+      if (opts.ring && opts.habitat !== 'air' && isOneillOptionBWindowS(opts.ring, sM)) {
+        continue;
+      }
+      for (let row = 0; row < rows; row++) {
+        const flow = evalFlowAtCell(
+          grid,
+          col,
+          row,
+          season,
+          habitatFilterId,
+          opts.ring,
+          scratchCorridorFlow,
+        );
+        if (flow.intensity <= 0.01 || flow.dominantSlot < 0) continue;
+        const sp = grid.foodWeb.species[flow.dominantSlot];
+        if (!sp) continue;
+        const uM = ((row + 0.5) / rows) * widthM - halfW;
+        candidates.push({
+          col,
+          row,
+          sM,
+          uM,
+          headingRad: flow.headingRad,
+          intensity: flow.intensity,
+          forageIndex: flow.forageIndex,
+          seasonQuarter: flow.seasonQuarter,
+          dominantSpeciesId: flow.dominantSpeciesId,
+          habitat: sp.habitat,
+        });
+      }
     }
   }
 

@@ -3,8 +3,8 @@
 // and DEPTH_RECONSTRUCT_WGSL.
 // Analytically integrates height-exponential basin mist from reversed-Z depth with slow
 // 2-octave wind-drifted wisps, golden forward sun scatter, cool blue-hour ambient fill,
-// optional HW Early-Z sky rejection (`VM_HW_DEPTH`), VS unprojection/uniform hoisting,
-// zero extra textures, zero fragment derivatives, and zero sky leakage.
+// hue-preserving HDR cap, optional HW Early-Z sky rejection (`VM_HW_DEPTH`), VS unprojection/uniform
+// hoisting, zero extra textures, zero fragment derivatives, and zero sky leakage.
 
 override VM_HW_DEPTH: bool = false;
 
@@ -29,6 +29,7 @@ struct ValleyMistUniforms {
 
 const VM_INV_FOUR_PI: f32 = 0.07957747;
 const VM_LOG2E: f32 = 1.4426950408889634;
+const VM_HDR_CAP: f32 = 0.92;
 
 struct VOut {
   @builtin(position) pos: vec4<f32>,
@@ -38,6 +39,14 @@ struct VOut {
   @location(3) @interpolate(flat) goldenCool: vec4<f32>, // xyz: goldenTint*sunVis, w: validDims flag
   @location(4) @interpolate(flat) ambientRgb: vec3<f32>,
 };
+
+fn vmClampHdr(rgb: vmvec3) -> vmvec3 {
+  let peak = f32(max(rgb.r, max(rgb.g, rgb.b)));
+  if (peak > VM_HDR_CAP) {
+    return rgb * vmf16(VM_HDR_CAP / peak);
+  }
+  return rgb;
+}
 
 @vertex
 fn vs(@builtin(vertex_index) vid: u32) -> VOut {
@@ -179,7 +188,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let sunCos = vmf16(clamp(dot(rd, vm.sun0.xyz), -1.0, 1.0));
   let fwdPhase = vmf16(0.65) * vmHgPhase(sunCos, vmf16(0.62)) + vmf16(0.35) * vmHgPhase(sunCos, vmf16(0.15));
   let forwardSun = vmvec3(in.goldenCool.xyz) * (vmf16(0.28) + vmf16(1.85) * fwdPhase);
-  let mistRgb = min(forwardSun + vmvec3(in.ambientRgb), vmvec3(vmf16(0.92)));
-  let ah = vmf16(alpha);
-  return vec4<f32>(vec3<f32>(mistRgb * ah), alpha);
+  let mistRgb = vmClampHdr(forwardSun + vmvec3(in.ambientRgb));
+  let premul = mistRgb * vmf16(alpha);
+  return vec4<f32>(f32(premul.r), f32(premul.g), f32(premul.b), alpha);
 }

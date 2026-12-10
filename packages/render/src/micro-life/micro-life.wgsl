@@ -5,6 +5,7 @@
 // Prepended with FRAME_UNIFORMS_WGSL in pass.ts.
 
 const ML_TWO_PI: f32 = 6.283185307179586;
+const ML_HDR_CAP: f32 = 2.4;
 
 struct MicroLifeUniforms {
   // xyz: camera torus wrap fractions in [0, 1), w: timeS
@@ -216,6 +217,11 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
   return out;
 }
 
+fn mlClampHdr(rawCol: mlvec3, cap: mlf16) -> mlvec3 {
+  let peak = max(rawCol.r, max(rawCol.g, rawCol.b));
+  return select(rawCol, rawCol * (cap / max(peak, mlf16(1e-4))), peak > cap);
+}
+
 @fragment
 fn fs(in: VOut) -> @location(0) vec4<f32> {
   let r2 = dot(in.uv, in.uv);
@@ -241,5 +247,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let isWisp = in.shape > 0.5;
   let falloff = select(w4 * w, w4, isWisp);
   let core = (w8 * w4 * w2) * select(0.75, 0.38, isWisp);
-  return vec4<f32>(in.color * (falloff + core), 0.0);
+  let rawRgb = mlvec3(in.color) * mlf16(clamp(falloff + core, 0.0, 2.0));
+  let rgb = mlClampHdr(rawRgb, mlf16(ML_HDR_CAP));
+  return vec4<f32>(vec3<f32>(rgb), 0.0);
 }

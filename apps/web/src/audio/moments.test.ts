@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
+  claimBeaconDeployMoment,
   claimDiscoveryMoment,
+  claimOrbitalHandoffMoment,
+  claimRelayRepairMoment,
+  claimShelterWarmthMoment,
   createEarnedMomentTracker,
   evaluateEarnedMoment,
 } from './moments.ts';
@@ -126,5 +130,75 @@ describe('audio/moments — earned-moment sting detector (#1401)', () => {
       nowMs: -0,
     });
     expect(Object.is(negZeroTracker.lastSampleMs, 0)).toBe(true);
+  });
+
+  it('guards M4/M5/M6 cross-feature earned moments (beacon deploy, relay repair, orbital handoff, shelter hearth)', () => {
+    const t = createEarnedMomentTracker();
+
+    // 1. M5 beacon deploy: ignores inactive, fires once per 4 s cooldown, rebases backward clocks.
+    expect(claimBeaconDeployMoment(t, false, 1_000)).toBe(false);
+    expect(claimBeaconDeployMoment(t, true, 1_000)).toBe(true);
+    expect(claimBeaconDeployMoment(t, true, 3_500)).toBe(false);
+    expect(claimBeaconDeployMoment(t, true, 5_000)).toBe(true);
+    expect(claimBeaconDeployMoment(t, true, 2_000)).toBe(true);
+
+    // 2. M4/M5 transit relay repair: fires only on 'online', once per station, 4 s cooldown.
+    expect(claimRelayRepairMoment(t, 'station-01', 'degraded', 10_000)).toBe(false);
+    expect(claimRelayRepairMoment(t, 'station-01', 'online', 10_000)).toBe(true);
+    // Same station never double-fires even after cooldown expires.
+    expect(claimRelayRepairMoment(t, 'station-01', 'online', 20_000)).toBe(false);
+    // Different station respects 4 s cooldown, then fires cleanly.
+    expect(claimRelayRepairMoment(t, 'station-02', 'online', 12_000)).toBe(false);
+    expect(claimRelayRepairMoment(t, 'station-02', 'online', 14_000)).toBe(true);
+
+    // 3. M6 orbital handoff claims once-per-ring arch-reveal and prevents duplicate surface arch-reveal.
+    expect(claimOrbitalHandoffMoment(t, false)).toBe(false);
+    expect(claimOrbitalHandoffMoment(t, true)).toBe(true);
+    expect(claimOrbitalHandoffMoment(t, true)).toBe(false);
+    expect(
+      evaluateEarnedMoment(t, {
+        daylight: 0.95,
+        aglM: 250,
+        groundH: 300,
+        pitchRad: 0.35,
+        nowMs: 25_000,
+      }),
+    ).toBeNull();
+
+    // 4. M5 warm shelter hearth arrival fires once per ring once enclosure & warmth cross thresholds.
+    expect(claimShelterWarmthMoment(t, 0.3, 0.9)).toBe(false);
+    expect(claimShelterWarmthMoment(t, 0.8, 0.2)).toBe(false);
+    expect(claimShelterWarmthMoment(t, 0.8, 0.75)).toBe(true);
+    expect(claimShelterWarmthMoment(t, 0.95, 0.95)).toBe(false);
+
+    // Invalid array trackers return false safely.
+    expect(
+      claimBeaconDeployMoment(
+        [] as unknown as ReturnType<typeof createEarnedMomentTracker>,
+        true,
+        0,
+      ),
+    ).toBe(false);
+    expect(
+      claimRelayRepairMoment(
+        [] as unknown as ReturnType<typeof createEarnedMomentTracker>,
+        's1',
+        'online',
+        0,
+      ),
+    ).toBe(false);
+    expect(
+      claimOrbitalHandoffMoment(
+        [] as unknown as ReturnType<typeof createEarnedMomentTracker>,
+        true,
+      ),
+    ).toBe(false);
+    expect(
+      claimShelterWarmthMoment(
+        [] as unknown as ReturnType<typeof createEarnedMomentTracker>,
+        0.9,
+        0.9,
+      ),
+    ).toBe(false);
   });
 });

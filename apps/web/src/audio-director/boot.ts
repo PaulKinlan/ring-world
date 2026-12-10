@@ -14,6 +14,10 @@ import {
   type BiomeAmbienceHandle,
   type BiomeAmbienceSample,
   type BiomeAmbienceTargets,
+  type BuildersGateHandle,
+  type BuildersGatePhase,
+  type BuildersGateSample,
+  type BuildersGateTargets,
   type CylinderResonanceHandle,
   type CylinderResonanceSample,
   type CylinderResonanceTargets,
@@ -33,14 +37,20 @@ import {
   type ShelterHearthSample,
   type ShelterHearthTargets,
   type ShelterMaterialKind,
+  type SoaringWindHandle,
+  type SoaringWindSample,
+  type SoaringWindTargets,
   type StartAlpineGlacierOptions,
   type StartBeaconChimesOptions,
   type StartBiomeAmbienceOptions,
+  type StartBuildersGateOptions,
   type StartCylinderResonanceOptions,
   type StartDesertCanyonOptions,
   type StartHabitatAcousticsOptions,
   type StartShelterHearthOptions,
+  type StartSoaringWindOptions,
   type StartStormFrontAudioOptions,
+  type StartTransitMaglevOptions,
   type StartTraversalAudioOptions,
   type StartVolcanicGeothermalOptions,
   type StartWaterAcousticsOptions,
@@ -48,14 +58,21 @@ import {
   startAlpineGlacier,
   startBeaconChimes,
   startBiomeAmbience,
+  startBuildersGate,
   startCylinderResonance,
   startDesertCanyon,
   startHabitatAcoustics,
   startShelterHearth,
+  startSoaringWind,
   startStormFrontAudio,
+  startTransitMaglev,
   startTraversalAudio,
   startVolcanicGeothermal,
   startWaterAcoustics,
+  type TransitMaglevHandle,
+  type TransitMaglevLineMode,
+  type TransitMaglevSample,
+  type TransitMaglevTargets,
   type TraversalAudioHandle,
   type TraversalAudioParams,
   type TraversalMode,
@@ -88,14 +105,17 @@ import {
 import {
   AUDIO_DIRECTOR_BEACON_BASE_GAIN,
   AUDIO_DIRECTOR_BIOME_BASE_GAIN,
+  AUDIO_DIRECTOR_BUILDERS_GATE_BASE_GAIN,
   AUDIO_DIRECTOR_CYLINDER_BASE_GAIN,
   AUDIO_DIRECTOR_DESERT_BASE_GAIN,
   AUDIO_DIRECTOR_GLACIER_BASE_GAIN,
   AUDIO_DIRECTOR_GLOBAL_KEY,
   AUDIO_DIRECTOR_HABITAT_BASE_GAIN,
+  AUDIO_DIRECTOR_MAGLEV_BASE_GAIN,
   AUDIO_DIRECTOR_MUSIC_BASE_GAIN,
   AUDIO_DIRECTOR_POLL_MS,
   AUDIO_DIRECTOR_SHELTER_BASE_GAIN,
+  AUDIO_DIRECTOR_SOARING_WIND_BASE_GAIN,
   AUDIO_DIRECTOR_STATUS_EVENT,
   AUDIO_DIRECTOR_STORM_BASE_GAIN,
   AUDIO_DIRECTOR_THUNDER_COOLDOWN_MS,
@@ -109,9 +129,12 @@ import {
   buildAlpineGlacierSample,
   buildBeaconChimeParams,
   buildBiomeAmbienceSample,
+  buildBuildersGateSample,
   buildCylinderResonanceSample,
   buildDesertCanyonSample,
   buildShelterHearthSample,
+  buildSoaringWindSample,
+  buildTransitMaglevSample,
   buildVolcanicGeothermalSample,
   buildWaterAcousticsSample,
   clamp01,
@@ -123,10 +146,13 @@ import {
   isPoseInOptionBWindow,
   resolveAudioDirectorBeaconStatus,
   resolveAudioDirectorBiomeStatus,
+  resolveAudioDirectorBuildersGateStatus,
   resolveAudioDirectorCylinderStatus,
   resolveAudioDirectorDesertStatus,
   resolveAudioDirectorGlacierStatus,
+  resolveAudioDirectorMaglevStatus,
   resolveAudioDirectorShelterStatus,
+  resolveAudioDirectorSoaringWindStatus,
   resolveAudioDirectorVolcanicStatus,
   resolveAudioDirectorWaterStatus,
   resolveTraversalSurfaceForPose,
@@ -155,6 +181,18 @@ const BUILDING_ENCLOSURE_EVENT_NAME = 'arcward:building-enclosure';
 
 /** Matches `GEAR_BEACON_DEPLOYED_EVENT` in `apps/web/src/gear/survival-bridge.ts`. */
 const GEAR_BEACON_DEPLOYED_EVENT_NAME = 'arcward:gear-beacon-deployed';
+
+/** Matches `CRAFT_FLIGHT_ENVELOPE_EVENT` in `apps/web/src/craft/envelope-bridge.ts`. */
+const CRAFT_FLIGHT_ENVELOPE_EVENT_NAME = 'arcward:craft-flight-envelope';
+
+/** Matches `SYSTEM_SPACE_RENDER_EVENT` in `apps/web/src/system-space/`. */
+const SYSTEM_SPACE_RENDER_EVENT_NAME = 'arcward:system-space-render';
+
+/** Matches `TRANSIT_RIDE_EVENT` in `packages/ui/src/panels/transit-ride/types.ts`. */
+const TRANSIT_RIDE_EVENT_NAME = 'arcward:transit-ride';
+
+/** Matches `TRANSIT_RELAY_REPAIRED_EVENT` in `apps/web/src/transit/relay-bridge.ts`. */
+const TRANSIT_RELAY_REPAIRED_EVENT_NAME = 'arcward:transit-relay-repaired';
 
 export interface LightModuleLike {
   readonly createLightSample: () => LightSample;
@@ -289,6 +327,30 @@ export interface AttachAudioDirectorOptions {
         options: StartShelterHearthOptions,
       ) => ShelterHearthHandle)
     | null;
+  /** Optional injected `startBuildersGate` factory (defaults to `@arcward/audio` `startBuildersGate`). */
+  readonly startBuildersGate?:
+    | ((
+        ctx: BaseAudioContext,
+        destination: AudioNode | null,
+        options: StartBuildersGateOptions,
+      ) => BuildersGateHandle)
+    | null;
+  /** Optional injected `startTransitMaglev` factory (defaults to `@arcward/audio` `startTransitMaglev`). */
+  readonly startMaglev?:
+    | ((
+        ctx: BaseAudioContext,
+        destination: AudioNode | null,
+        options: StartTransitMaglevOptions,
+      ) => TransitMaglevHandle)
+    | null;
+  /** Optional injected `startSoaringWind` factory (defaults to `@arcward/audio` `startSoaringWind`). */
+  readonly startSoaringWind?:
+    | ((
+        ctx: BaseAudioContext,
+        destination: AudioNode | null,
+        options: StartSoaringWindOptions,
+      ) => SoaringWindHandle)
+    | null;
   /** If true, also calls `director.dispose()` on `stop()` (default `false` for shared singleton). */
   readonly disposeDirectorOnStop?: boolean;
   /** Trigger `unlock()` immediately if a user gesture already happened while lazy-loading. */
@@ -369,6 +431,33 @@ export function attachAudioDirector(
   let shelterPressurized = false;
   let lastHandledShelterEv: Event | null = null;
   let lastHandledBeaconEv: Event | null = null;
+  let buildersGatePhase: BuildersGatePhase | null = null;
+  let craftMounted = false;
+  let craftRegime: string | null = null;
+  let craftSpeedMps = 0;
+  let craftAirDensity: number | null = null;
+  let craftRcsAuthority = 0;
+  let craftOrbitalHandoffReady = false;
+  let buildersGateCabinPressurized = false;
+  let buildersGateProximity = 0;
+  let buildersGatePan = 0;
+  let buildersGateRailCharge = 0;
+  let buildersGateOrbitalHush = 0;
+  let lastHandledCraftEnvEv: Event | null = null;
+  let lastHandledSystemSpaceEv: Event | null = null;
+  let maglevLineMode: TransitMaglevLineMode = 'under-floor-tube';
+  let maglevSpeedMps = 0;
+  let maglevBraking = 0;
+  let maglevCabinPressurized = true;
+  let maglevWasArrived = false;
+  let maglevWasMoving = false;
+  let lastHandledTransitRideEv: Event | null = null;
+  let lastHandledTransitRelayEv: Event | null = null;
+  let soaringThermalOverride: number | null = null;
+  let soaringCloudOverride: number | null = null;
+  let soaringBankOverride: number | null = null;
+  let soaringWasInThermal = false;
+  let soaringWasInCloud = false;
   let daylight = 0.85;
   let eclipse = 0;
   let lastAglM = 2;
@@ -444,6 +533,15 @@ export function attachAudioDirector(
   let shelterHandle: ShelterHearthHandle | null = null;
   let shelterActive = false;
   let lastShelterTargets: ShelterHearthTargets | null = null;
+  let buildersGateHandle: BuildersGateHandle | null = null;
+  let buildersGateActive = false;
+  let lastBuildersGateTargets: BuildersGateTargets | null = null;
+  let maglevHandle: TransitMaglevHandle | null = null;
+  let maglevActive = false;
+  let lastMaglevTargets: TransitMaglevTargets | null = null;
+  let soaringWindHandle: SoaringWindHandle | null = null;
+  let soaringWindActive = false;
+  let lastSoaringWindTargets: SoaringWindTargets | null = null;
   let listenerVelS = 0;
   let listenerVelU = 0;
   let listenerVelH = 0;
@@ -1476,6 +1574,261 @@ export function attachAudioDirector(
     }
   };
 
+  const computeCurrentBuildersGateSample = (
+    prefs: AudioA11yPreferences = a11ySub.get(),
+  ): BuildersGateSample => {
+    const mix = director.getMixState();
+    const effectiveGain = mix.muted
+      ? 0
+      : AUDIO_DIRECTOR_BUILDERS_GATE_BASE_GAIN * prefs.ambienceGain * mix.duckFactors.ambience;
+    return buildBuildersGateSample({
+      spec: app.spec,
+      altitudeM: lastHeightM,
+      phase: buildersGatePhase,
+      craftMounted,
+      craftRegime,
+      craftSpeedMps,
+      craftAirDensity,
+      rcsAuthority: craftRcsAuthority,
+      orbitalHandoffReady: craftOrbitalHandoffReady,
+      cabinPressurized: buildersGateCabinPressurized,
+      gateProximity: buildersGateProximity,
+      gatePan: buildersGatePan,
+      railCharge: buildersGateRailCharge,
+      orbitalHush: buildersGateOrbitalHush,
+      gain: effectiveGain,
+      reducedMotion,
+      monoAudio: mix.mono,
+    });
+  };
+
+  const syncBuildersGateParams = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
+    if (disposed || !buildersGateHandle) return;
+    const sample = computeCurrentBuildersGateSample(prefs);
+    try {
+      lastBuildersGateTargets = buildersGateHandle.setSample(sample);
+    } catch {
+      // Isolate worklet param port errors.
+    }
+  };
+
+  const ensureBuildersGateStarted = (): void => {
+    if (disposed || buildersGateHandle || opts.startBuildersGate === null) return;
+    const ctx = director.context;
+    if (!ctx) return;
+    const hasCustomFactory = typeof opts.startBuildersGate === 'function';
+    if (
+      !hasCustomFactory &&
+      (!ctx.audioWorklet ||
+        typeof ctx.audioWorklet.addModule !== 'function' ||
+        typeof (globalThis as { AudioWorkletNode?: unknown }).AudioWorkletNode !== 'function')
+    ) {
+      return;
+    }
+    const factory = opts.startBuildersGate ?? startBuildersGate;
+    const dest = director.categoryInput('ambience') ?? director.masterOutput ?? null;
+    const initialSample = computeCurrentBuildersGateSample();
+    try {
+      const created = factory(ctx, dest, { initialSample });
+      buildersGateHandle = created;
+      buildersGateActive = true;
+      lastBuildersGateTargets = created.targets;
+      void Promise.resolve(created.ready)
+        .then(() => {
+          if (disposed) {
+            safeCall(() => created.stop());
+            return;
+          }
+          if (buildersGateHandle === created) {
+            buildersGateActive = true;
+            syncBuildersGateParams();
+            emitStatus();
+          }
+        })
+        .catch(() => {
+          // Graceful fallback when AudioWorklet fails to load.
+          if (buildersGateHandle === created) {
+            buildersGateHandle = null;
+            buildersGateActive = false;
+            lastBuildersGateTargets = null;
+            emitStatus();
+          }
+          safeCall(() => created.stop());
+        });
+    } catch {
+      buildersGateHandle = null;
+      buildersGateActive = false;
+      lastBuildersGateTargets = null;
+    }
+  };
+
+  const computeCurrentMaglevSample = (
+    prefs: AudioA11yPreferences = a11ySub.get(),
+  ): TransitMaglevSample => {
+    const mix = director.getMixState();
+    const effectiveGain = mix.muted
+      ? 0
+      : AUDIO_DIRECTOR_MAGLEV_BASE_GAIN * prefs.effectsGain * mix.duckFactors.craft;
+    return buildTransitMaglevSample({
+      spec: app.spec,
+      lineMode: maglevLineMode,
+      speedMps: maglevSpeedMps,
+      braking: maglevBraking,
+      cabinPressurized: maglevCabinPressurized,
+      gain: effectiveGain,
+      reducedMotion,
+      monoAudio: mix.mono,
+    });
+  };
+
+  const syncMaglevParams = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
+    if (disposed || !maglevHandle) return;
+    const sample = computeCurrentMaglevSample(prefs);
+    try {
+      lastMaglevTargets = maglevHandle.setSample(sample);
+    } catch {
+      // Isolate worklet param port errors.
+    }
+  };
+
+  const ensureMaglevStarted = (): void => {
+    if (disposed || maglevHandle || opts.startMaglev === null) return;
+    const ctx = director.context;
+    if (!ctx) return;
+    const hasCustomFactory = typeof opts.startMaglev === 'function';
+    if (
+      !hasCustomFactory &&
+      (!ctx.audioWorklet ||
+        typeof ctx.audioWorklet.addModule !== 'function' ||
+        typeof (globalThis as { AudioWorkletNode?: unknown }).AudioWorkletNode !== 'function')
+    ) {
+      return;
+    }
+    const factory = opts.startMaglev ?? startTransitMaglev;
+    const dest = director.categoryInput('craft') ?? director.masterOutput ?? null;
+    const initialSample = computeCurrentMaglevSample();
+    try {
+      const created = factory(ctx, dest, { initialSample });
+      maglevHandle = created;
+      maglevActive = true;
+      lastMaglevTargets = created.targets;
+      void Promise.resolve(created.ready)
+        .then(() => {
+          if (disposed) {
+            safeCall(() => created.stop());
+            return;
+          }
+          if (maglevHandle === created) {
+            maglevActive = true;
+            syncMaglevParams();
+            emitStatus();
+          }
+        })
+        .catch(() => {
+          // Graceful fallback when AudioWorklet fails to load.
+          if (maglevHandle === created) {
+            maglevHandle = null;
+            maglevActive = false;
+            lastMaglevTargets = null;
+            emitStatus();
+          }
+          safeCall(() => created.stop());
+        });
+    } catch {
+      maglevHandle = null;
+      maglevActive = false;
+      lastMaglevTargets = null;
+    }
+  };
+
+  const computeCurrentSoaringWindSample = (
+    prefs: AudioA11yPreferences = a11ySub.get(),
+  ): SoaringWindSample => {
+    const mix = director.getMixState();
+    const effectiveGain = mix.muted
+      ? 0
+      : AUDIO_DIRECTOR_SOARING_WIND_BASE_GAIN * prefs.effectsGain * mix.duckFactors.craft;
+    const airborne = craftMounted || (!traversalGrounded && traversalMode !== 'walk');
+    const airspeedMps = craftMounted ? craftSpeedMps : airborne ? traversalSpeedMps : 0;
+    const bankRad = soaringBankOverride !== null ? soaringBankOverride : traversalBankRad;
+    return buildSoaringWindSample({
+      spec: app.spec,
+      airborne,
+      airspeedMps,
+      altitudeM: lastHeightM,
+      craftAirDensity,
+      verticalSpeedMps: traversalVerticalMps,
+      daylight,
+      stormIntensity,
+      explicitThermalLift: soaringThermalOverride,
+      explicitCloudMoisture: soaringCloudOverride,
+      bankRad,
+      gain: effectiveGain,
+      reducedMotion,
+      monoAudio: mix.mono,
+    });
+  };
+
+  const syncSoaringWindParams = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
+    if (disposed || !soaringWindHandle) return;
+    const sample = computeCurrentSoaringWindSample(prefs);
+    try {
+      lastSoaringWindTargets = soaringWindHandle.setSample(sample);
+    } catch {
+      // Isolate worklet param port errors.
+    }
+  };
+
+  const ensureSoaringWindStarted = (): void => {
+    if (disposed || soaringWindHandle || opts.startSoaringWind === null) return;
+    const ctx = director.context;
+    if (!ctx) return;
+    const hasCustomFactory = typeof opts.startSoaringWind === 'function';
+    if (
+      !hasCustomFactory &&
+      (!ctx.audioWorklet ||
+        typeof ctx.audioWorklet.addModule !== 'function' ||
+        typeof (globalThis as { AudioWorkletNode?: unknown }).AudioWorkletNode !== 'function')
+    ) {
+      return;
+    }
+    const factory = opts.startSoaringWind ?? startSoaringWind;
+    const dest = director.categoryInput('craft') ?? director.masterOutput ?? null;
+    const initialSample = computeCurrentSoaringWindSample();
+    try {
+      const created = factory(ctx, dest, { initialSample });
+      soaringWindHandle = created;
+      soaringWindActive = true;
+      lastSoaringWindTargets = created.targets;
+      void Promise.resolve(created.ready)
+        .then(() => {
+          if (disposed) {
+            safeCall(() => created.stop());
+            return;
+          }
+          if (soaringWindHandle === created) {
+            soaringWindActive = true;
+            syncSoaringWindParams();
+            emitStatus();
+          }
+        })
+        .catch(() => {
+          // Graceful fallback when AudioWorklet fails to load.
+          if (soaringWindHandle === created) {
+            soaringWindHandle = null;
+            soaringWindActive = false;
+            lastSoaringWindTargets = null;
+            emitStatus();
+          }
+          safeCall(() => created.stop());
+        });
+    } catch {
+      soaringWindHandle = null;
+      soaringWindActive = false;
+      lastSoaringWindTargets = null;
+    }
+  };
+
   const syncMusicMix = (prefs: AudioA11yPreferences = a11ySub.get()): void => {
     if (disposed) return;
     const mix = director.getMixState();
@@ -1502,6 +1855,9 @@ export function attachAudioDirector(
     syncGlacierParams(prefs);
     syncDesertParams(prefs);
     syncShelterParams(prefs);
+    syncBuildersGateParams(prefs);
+    syncMaglevParams(prefs);
+    syncSoaringWindParams(prefs);
   };
 
   const getStatus = (): AudioDirectorStatus => {
@@ -1581,6 +1937,21 @@ export function attachAudioDirector(
         computeCurrentShelterSample(),
         lastShelterTargets,
       ),
+      buildersGate: resolveAudioDirectorBuildersGateStatus(
+        buildersGateActive && !disposed,
+        computeCurrentBuildersGateSample(),
+        lastBuildersGateTargets,
+      ),
+      maglev: resolveAudioDirectorMaglevStatus(
+        maglevActive && !disposed,
+        computeCurrentMaglevSample(),
+        lastMaglevTargets,
+      ),
+      soaringWind: resolveAudioDirectorSoaringWindStatus(
+        soaringWindActive && !disposed,
+        computeCurrentSoaringWindSample(),
+        lastSoaringWindTargets,
+      ),
     };
   };
 
@@ -1627,6 +1998,9 @@ export function attachAudioDirector(
     ensureGlacierStarted();
     ensureDesertStarted();
     ensureShelterStarted();
+    ensureBuildersGateStarted();
+    ensureMaglevStarted();
+    ensureSoaringWindStarted();
     syncMusicMix();
     emitStatus();
   };
@@ -1761,6 +2135,9 @@ export function attachAudioDirector(
       syncGlacierParams();
       syncDesertParams();
       syncShelterParams();
+      syncBuildersGateParams();
+      syncMaglevParams();
+      syncSoaringWindParams();
     }
   };
 
@@ -1812,6 +2189,9 @@ export function attachAudioDirector(
       syncGlacierParams();
       syncDesertParams();
       syncShelterParams();
+      syncBuildersGateParams();
+      syncMaglevParams();
+      syncSoaringWindParams();
       emitStatus();
     }
   };
@@ -1839,6 +2219,9 @@ export function attachAudioDirector(
       syncGlacierParams();
       syncDesertParams();
       syncShelterParams();
+      syncBuildersGateParams();
+      syncMaglevParams();
+      syncSoaringWindParams();
       emitStatus();
     }
   };
@@ -1922,11 +2305,236 @@ export function attachAudioDirector(
     }
   };
 
+  const onCraftFlightEnvelope = (ev: Event): void => {
+    if (disposed || ev === lastHandledCraftEnvEv) return;
+    lastHandledCraftEnvEv = ev;
+    const detail = (ev as CustomEvent<Record<string, unknown>> | undefined)?.detail;
+    if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
+    const wasHandoff = craftOrbitalHandoffReady;
+    if (typeof detail.mounted === 'boolean') craftMounted = detail.mounted;
+    if (typeof detail.regime === 'string') craftRegime = detail.regime;
+    if (typeof detail.speedMps === 'number' && Number.isFinite(detail.speedMps)) {
+      craftSpeedMps = Math.max(0, detail.speedMps);
+    }
+    if (typeof detail.airDensity === 'number' && Number.isFinite(detail.airDensity)) {
+      craftAirDensity = Math.max(0, Math.min(4, detail.airDensity));
+    }
+    if (typeof detail.rcsAuthority === 'number' && Number.isFinite(detail.rcsAuthority)) {
+      craftRcsAuthority = clamp01(detail.rcsAuthority);
+    }
+    if (typeof detail.orbitalHandoffReady === 'boolean') {
+      craftOrbitalHandoffReady = detail.orbitalHandoffReady;
+    }
+    if (typeof detail.altitudeM === 'number' && Number.isFinite(detail.altitudeM)) {
+      lastHeightM = detail.altitudeM;
+    }
+    if (detail.mounted === false) {
+      soaringThermalOverride = null;
+      soaringCloudOverride = null;
+      soaringBankOverride = null;
+    } else {
+      if (typeof detail.thermalLift === 'number' && Number.isFinite(detail.thermalLift)) {
+        soaringThermalOverride = clamp01(detail.thermalLift);
+      }
+      if (typeof detail.cloudMoisture === 'number' && Number.isFinite(detail.cloudMoisture)) {
+        soaringCloudOverride = clamp01(detail.cloudMoisture);
+      }
+      if (typeof detail.bankRad === 'number' && Number.isFinite(detail.bankRad)) {
+        soaringBankOverride = Math.max(-1.4, Math.min(1.4, detail.bankRad));
+      }
+    }
+    syncBuildersGateParams();
+    syncSoaringWindParams();
+    const soaringSample = computeCurrentSoaringWindSample();
+    const soaringTargets = lastSoaringWindTargets;
+    const soaringHasAir = !soaringTargets?.vacuumSilent && soaringSample.airDensity > 0.005;
+    const inThermal = soaringHasAir && soaringSample.thermalLift >= 0.45;
+    const inCloud = soaringHasAir && soaringSample.cloudMoisture >= 0.5;
+    if (
+      ((inThermal && !soaringWasInThermal) || (inCloud && !soaringWasInCloud)) &&
+      soaringWindHandle &&
+      !director.getMixState().muted
+    ) {
+      try {
+        const strength = reducedMotion
+          ? 0.5
+          : Math.max(0.65, soaringSample.thermalLift, soaringSample.cloudMoisture);
+        soaringWindHandle.triggerThermalGust(strength, soaringTargets?.bankPan ?? 0);
+      } catch {
+        // Isolate gust port errors.
+      }
+    }
+    soaringWasInThermal = inThermal;
+    soaringWasInCloud = inCloud;
+    if (
+      !wasHandoff &&
+      craftOrbitalHandoffReady &&
+      buildersGateHandle &&
+      !director.getMixState().muted
+    ) {
+      try {
+        buildersGateHandle.triggerHarmonicSurge(reducedMotion ? 0.55 : 0.85, buildersGatePan);
+      } catch {
+        // Isolate surge port errors.
+      }
+    }
+    emitStatus();
+  };
+
+  const onSystemSpaceRender = (ev: Event): void => {
+    if (disposed || ev === lastHandledSystemSpaceEv) return;
+    lastHandledSystemSpaceEv = ev;
+    const detail = (ev as CustomEvent<Record<string, unknown>> | undefined)?.detail;
+    if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
+    const prevProx = buildersGateProximity;
+    if (
+      detail.phase === 'on-ring' ||
+      detail.phase === 'rim-port' ||
+      detail.phase === 'launching' ||
+      detail.phase === 'orbital' ||
+      detail.phase === 'gate-transit'
+    ) {
+      buildersGatePhase = detail.phase;
+    }
+    if (typeof detail.cabinPressurized === 'boolean') {
+      buildersGateCabinPressurized = detail.cabinPressurized;
+    }
+    if (typeof detail.gateProximity === 'number' && Number.isFinite(detail.gateProximity)) {
+      buildersGateProximity = clamp01(detail.gateProximity);
+    }
+    if (typeof detail.gatePan === 'number' && Number.isFinite(detail.gatePan)) {
+      buildersGatePan = Math.max(-1, Math.min(1, detail.gatePan));
+    }
+    if (typeof detail.railCharge === 'number' && Number.isFinite(detail.railCharge)) {
+      buildersGateRailCharge = clamp01(detail.railCharge);
+    }
+    if (typeof detail.orbitalHush === 'number' && Number.isFinite(detail.orbitalHush)) {
+      buildersGateOrbitalHush = clamp01(detail.orbitalHush);
+    }
+    syncBuildersGateParams();
+    if (
+      prevProx < 0.65 &&
+      buildersGateProximity >= 0.65 &&
+      buildersGateHandle &&
+      !director.getMixState().muted
+    ) {
+      try {
+        buildersGateHandle.triggerHarmonicSurge(reducedMotion ? 0.55 : 0.9, buildersGatePan);
+      } catch {
+        // Isolate surge port errors.
+      }
+    }
+    emitStatus();
+  };
+
+  const onTransitRide = (ev: Event): void => {
+    if (disposed || ev === lastHandledTransitRideEv) return;
+    lastHandledTransitRideEv = ev;
+    const detail = (ev as CustomEvent<Record<string, unknown>> | undefined)?.detail;
+    if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
+    const active = Boolean(detail.active);
+    const ride =
+      detail.ride && typeof detail.ride === 'object' && !Array.isArray(detail.ride)
+        ? (detail.ride as Record<string, unknown>)
+        : null;
+    if (!active || !ride) {
+      const fireArrivalOnStop = maglevWasMoving && !maglevWasArrived;
+      maglevSpeedMps = 0;
+      maglevBraking = 0;
+      maglevWasMoving = false;
+      maglevWasArrived = false;
+      syncMaglevParams();
+      if (fireArrivalOnStop && maglevHandle && !director.getMixState().muted) {
+        try {
+          maglevHandle.triggerStationDetent(reducedMotion ? 0.55 : 0.9, 0);
+        } catch {
+          // Isolate detent port errors.
+        }
+      }
+      emitStatus();
+      return;
+    }
+
+    const phase = typeof ride.phase === 'string' ? ride.phase.toLowerCase() : '';
+    const rimWeightless = Boolean(ride.rimWeightless);
+    maglevLineMode =
+      rimWeightless || phase === 'rim-ascend' || phase === 'rim-cruise'
+        ? 'rim-wall'
+        : 'under-floor-tube';
+    const rawSpeedMps =
+      typeof ride.speedMps === 'number' && Number.isFinite(ride.speedMps)
+        ? ride.speedMps
+        : typeof ride.speedKms === 'number' && Number.isFinite(ride.speedKms)
+          ? ride.speedKms * 1_000
+          : 0;
+    const isIdleOrBoarding = phase === 'idle' || phase === 'boarding' || phase === 'arrived';
+    maglevSpeedMps = isIdleOrBoarding ? 0 : Math.max(0, rawSpeedMps);
+    const progress =
+      typeof ride.progress === 'number' && Number.isFinite(ride.progress)
+        ? clamp01(ride.progress)
+        : 0;
+    const isBrakingPhase = phase === 'arriving' || phase === 'braking' || phase === 'decelerating';
+    maglevBraking = isBrakingPhase ? Math.max(0.55, progress) : 0;
+    maglevCabinPressurized =
+      typeof ride.cabinPressurized === 'boolean' ? ride.cabinPressurized : true;
+
+    const isArrivalPhase = phase === 'arriving' || phase === 'arrived';
+    const fireOnIdleStop = phase === 'idle' && maglevWasMoving && !maglevWasArrived;
+    syncMaglevParams();
+    if (
+      ((isArrivalPhase && !maglevWasArrived) || fireOnIdleStop) &&
+      maglevHandle &&
+      !director.getMixState().muted
+    ) {
+      try {
+        maglevHandle.triggerStationDetent(reducedMotion ? 0.55 : 0.9, 0);
+      } catch {
+        // Isolate detent port errors.
+      }
+    }
+    if (isArrivalPhase) {
+      maglevWasArrived = true;
+      maglevWasMoving = false;
+    } else if (phase === 'idle' || phase === 'boarding') {
+      maglevWasArrived = false;
+      maglevWasMoving = false;
+    } else if (maglevSpeedMps > 0.25) {
+      maglevWasArrived = false;
+      maglevWasMoving = true;
+    }
+    emitStatus();
+  };
+
+  const onTransitRelayRepaired = (ev: Event): void => {
+    if (disposed || ev === lastHandledTransitRelayEv) return;
+    lastHandledTransitRelayEv = ev;
+    const detail = (ev as CustomEvent<Record<string, unknown>> | undefined)?.detail;
+    if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return;
+    const status =
+      typeof detail.status === 'string'
+        ? detail.status.toLowerCase()
+        : typeof detail.stage === 'string'
+          ? detail.stage.toLowerCase()
+          : 'online';
+    if (status === 'damaged' || status === 'offline' || status === 'broken') return;
+    if (maglevHandle && !director.getMixState().muted) {
+      try {
+        maglevHandle.triggerStationDetent(reducedMotion ? 0.5 : 0.78, 0);
+      } catch {
+        // Isolate detent port errors.
+      }
+    }
+  };
+
   const attachShelterListeners = (
     target: Pick<EventTarget, 'addEventListener'> | null | undefined,
   ): void => {
     target?.addEventListener?.(BUILDING_ENCLOSURE_EVENT_NAME, onBuildingEnclosure);
     target?.addEventListener?.(GEAR_BEACON_DEPLOYED_EVENT_NAME, onGearBeaconDeployed);
+    target?.addEventListener?.(CRAFT_FLIGHT_ENVELOPE_EVENT_NAME, onCraftFlightEnvelope);
+    target?.addEventListener?.(SYSTEM_SPACE_RENDER_EVENT_NAME, onSystemSpaceRender);
+    target?.addEventListener?.(TRANSIT_RIDE_EVENT_NAME, onTransitRide);
+    target?.addEventListener?.(TRANSIT_RELAY_REPAIRED_EVENT_NAME, onTransitRelayRepaired);
   };
   const detachShelterListeners = (
     target: Pick<EventTarget, 'removeEventListener'> | null | undefined,
@@ -1936,6 +2544,16 @@ export function attachAudioDirector(
     );
     safeCall(() =>
       target?.removeEventListener?.(GEAR_BEACON_DEPLOYED_EVENT_NAME, onGearBeaconDeployed),
+    );
+    safeCall(() =>
+      target?.removeEventListener?.(CRAFT_FLIGHT_ENVELOPE_EVENT_NAME, onCraftFlightEnvelope),
+    );
+    safeCall(() =>
+      target?.removeEventListener?.(SYSTEM_SPACE_RENDER_EVENT_NAME, onSystemSpaceRender),
+    );
+    safeCall(() => target?.removeEventListener?.(TRANSIT_RIDE_EVENT_NAME, onTransitRide));
+    safeCall(() =>
+      target?.removeEventListener?.(TRANSIT_RELAY_REPAIRED_EVENT_NAME, onTransitRelayRepaired),
     );
   };
 
@@ -2016,6 +2634,7 @@ export function attachAudioDirector(
         syncGlacierParams();
         syncDesertParams();
         syncShelterParams();
+        syncBuildersGateParams();
       } else if (nextOptB !== lastBiomeOptionB || nextSubmerged !== lastBiomeSubmerged) {
         lastBiomeOptionB = nextOptB;
         lastBiomeSubmerged = nextSubmerged;
@@ -2026,6 +2645,7 @@ export function attachAudioDirector(
         syncGlacierParams();
         syncDesertParams();
         syncShelterParams();
+        syncBuildersGateParams();
       } else if (Math.abs(m.pos.h - prevHeightM) >= 1) {
         syncWaterParams();
         syncCylinderParams();
@@ -2033,6 +2653,7 @@ export function attachAudioDirector(
         syncGlacierParams();
         syncDesertParams();
         syncShelterParams();
+        syncBuildersGateParams();
       }
 
       // 120 Hz-safe (>= 15 ms window) traversal velocity, surface & stride/impact cadence sync.
@@ -2299,6 +2920,56 @@ export function attachAudioDirector(
       }
       syncShelterParams();
     }
+    buildersGatePhase = null;
+    craftMounted = false;
+    craftRegime = null;
+    craftSpeedMps = 0;
+    craftAirDensity = null;
+    craftRcsAuthority = 0;
+    craftOrbitalHandoffReady = false;
+    buildersGateCabinPressurized = false;
+    buildersGateProximity = 0;
+    buildersGatePan = 0;
+    buildersGateRailCharge = 0;
+    buildersGateOrbitalHush = 0;
+    if (buildersGateHandle) {
+      lastBuildersGateTargets = null;
+      try {
+        buildersGateHandle.reset();
+      } catch {
+        // Isolate reset port errors.
+      }
+      syncBuildersGateParams();
+    }
+    maglevLineMode = 'under-floor-tube';
+    maglevSpeedMps = 0;
+    maglevBraking = 0;
+    maglevCabinPressurized = true;
+    maglevWasArrived = false;
+    maglevWasMoving = false;
+    if (maglevHandle) {
+      lastMaglevTargets = null;
+      try {
+        maglevHandle.reset();
+      } catch {
+        // Isolate reset port errors.
+      }
+      syncMaglevParams();
+    }
+    soaringThermalOverride = null;
+    soaringCloudOverride = null;
+    soaringBankOverride = null;
+    soaringWasInThermal = false;
+    soaringWasInCloud = false;
+    if (soaringWindHandle) {
+      lastSoaringWindTargets = null;
+      try {
+        soaringWindHandle.reset();
+      } catch {
+        // Isolate reset port errors.
+      }
+      syncSoaringWindParams();
+    }
     emitStatus();
   });
 
@@ -2364,6 +3035,9 @@ export function attachAudioDirector(
     syncGlacierParams();
     syncDesertParams();
     syncShelterParams();
+    syncBuildersGateParams();
+    syncMaglevParams();
+    syncSoaringWindParams();
 
     const now = nowMs();
     if (detectEclipseTransition(eclipseTracker, sunVis, skyLit, now)) {
@@ -2450,6 +3124,15 @@ export function attachAudioDirector(
     },
     get shelter(): ShelterHearthHandle | null {
       return disposed ? null : shelterHandle;
+    },
+    get buildersGate(): BuildersGateHandle | null {
+      return disposed ? null : buildersGateHandle;
+    },
+    get maglev(): TransitMaglevHandle | null {
+      return disposed ? null : maglevHandle;
+    },
+    get soaringWind(): SoaringWindHandle | null {
+      return disposed ? null : soaringWindHandle;
     },
     get muted(): boolean {
       return director.getMixState().muted;
@@ -2561,6 +3244,27 @@ export function attachAudioDirector(
         shelterHandle = null;
         shelterActive = false;
         lastShelterTargets = null;
+        safeCall(() => toStop.stop());
+      }
+      if (buildersGateHandle) {
+        const toStop = buildersGateHandle;
+        buildersGateHandle = null;
+        buildersGateActive = false;
+        lastBuildersGateTargets = null;
+        safeCall(() => toStop.stop());
+      }
+      if (maglevHandle) {
+        const toStop = maglevHandle;
+        maglevHandle = null;
+        maglevActive = false;
+        lastMaglevTargets = null;
+        safeCall(() => toStop.stop());
+      }
+      if (soaringWindHandle) {
+        const toStop = soaringWindHandle;
+        soaringWindHandle = null;
+        soaringWindActive = false;
+        lastSoaringWindTargets = null;
         safeCall(() => toStop.stop());
       }
       cachedSpec = undefined;

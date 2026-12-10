@@ -14,11 +14,10 @@ import {
 } from '@arcward/core';
 import {
   applySharedColorViewport,
-  createSharedColorPipelines,
   type HifiFrameContext,
   resolveSharedColorPipeline,
 } from '../frame/hifi-hooks.ts';
-import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
+import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { composeWgsl } from '../wgsl/index.ts';
 import circumzenithalArcBodyWgsl from './circumzenithal-arc.wgsl?raw';
 import { createCircumzenithalArcScratch, packCircumzenithalArcInto } from './model.ts';
@@ -40,6 +39,8 @@ const BUFFER_USAGE_UNIFORM = 0x40;
 
 /** Feature flag gating this pass (`?flags=circumzenithal-arc`). */
 export const flag = CIRCUMZENITHAL_ARC_FLAG;
+/** Tight 16x1 curved sky-ribbon vertex count matching `circumzenithal-arc.wgsl`. */
+export const CIRCUMZENITHAL_ARC_VERTEX_COUNT = 96;
 export { CIRCUMZENITHAL_ARC_PASS_ORDER };
 
 const F32_ALIAS_WGSL = 'alias cza_f = f32;\nalias cza_vec3 = vec3<f32>;';
@@ -94,6 +95,10 @@ export class CircumzenithalArcPass implements RenderPass {
     loadOp: 'load',
     storeOp: 'store',
   };
+  readonly #depthAttachment: GPURenderPassDepthStencilAttachment = {
+    view: undefined as unknown as GPUTextureView,
+    depthReadOnly: true,
+  };
   readonly #passDesc: GPURenderPassDescriptor;
 
   /** Last frame's encoded draw call count (`0` when fast-skipped). */
@@ -110,6 +115,7 @@ export class CircumzenithalArcPass implements RenderPass {
     this.#passDesc = {
       label: 'circumzenithal-arc',
       colorAttachments: [this.#colorAttachment],
+      depthStencilAttachment: this.#depthAttachment,
     };
   }
 
@@ -155,42 +161,65 @@ export class CircumzenithalArcPass implements RenderPass {
           },
           {
             binding: 1,
-            visibility: SHADER_STAGE_FRAGMENT,
+            visibility: SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT,
             buffer: { type: 'uniform' },
           },
           {
             binding: 2,
-            visibility: SHADER_STAGE_FRAGMENT,
+            visibility: SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT,
             texture: { sampleType: 'depth' },
           },
         ],
       });
-      const baseDesc: GPURenderPipelineDescriptor = {
+      const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
+      const additiveTargets: GPUColorTargetState[] = [
+        {
+          format: SCENE_COLOR_FORMAT,
+          blend: {
+            color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+            alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+          },
+        },
+      ];
+      const createPipe = (desc: GPURenderPipelineDescriptor) =>
+        typeof device.createRenderPipelineAsync === 'function'
+          ? device.createRenderPipelineAsync(desc)
+          : Promise.resolve(device.createRenderPipeline(desc));
+
+      const depthless = await createPipe({
         label: 'circumzenithal-arc',
-        layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
-        vertex: { module, entryPoint: 'vs' },
+        layout: pipelineLayout,
+        vertex: { module, entryPoint: 'vs', constants: { CZA_HW_DEPTH: 0 } },
         fragment: {
           module,
           entryPoint: 'fs',
-          targets: [
-            {
-              format: SCENE_COLOR_FORMAT,
-              blend: {
-                color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
-                alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
-              },
-            },
-          ],
+          constants: { CZA_HW_DEPTH: 0 },
+          targets: additiveTargets,
         },
         primitive: { topology: 'triangle-list', cullMode: 'none' },
-      };
+      });
+      if (this.#initToken !== token || this.#destroyed) {
+        return;
+      }
 
-      const pipelines = await createSharedColorPipelines(
-        device,
-        baseDesc,
-        () => this.#initToken !== token || this.#destroyed,
-      );
-      if (!pipelines || this.#initToken !== token || this.#destroyed) {
+      const readOnlyDepth = await createPipe({
+        label: 'circumzenithal-arc (ro-depth)',
+        layout: pipelineLayout,
+        vertex: { module, entryPoint: 'vs', constants: { CZA_HW_DEPTH: 1 } },
+        fragment: {
+          module,
+          entryPoint: 'fs',
+          constants: { CZA_HW_DEPTH: 1 },
+          targets: additiveTargets,
+        },
+        primitive: { topology: 'triangle-list', cullMode: 'none' },
+        depthStencil: {
+          format: SCENE_DEPTH_FORMAT,
+          depthWriteEnabled: false,
+          depthCompare: 'greater-equal',
+        },
+      });
+      if (this.#initToken !== token || this.#destroyed) {
         return;
       }
 
@@ -202,8 +231,8 @@ export class CircumzenithalArcPass implements RenderPass {
 
       this.#device = device;
       this.#layout = layout;
-      this.#pipeline = pipelines.depthless;
-      this.#readOnlyDepthPipeline = pipelines.readOnlyDepth;
+      this.#pipeline = depthless;
+      this.#readOnlyDepthPipeline = readOnlyDepth;
       this.#paramsBuffer = paramsBuffer;
       this.#usingF16 = hasF16;
     } catch (err) {
@@ -228,6 +257,10 @@ export class CircumzenithalArcPass implements RenderPass {
     const pipeline = this.#pipeline;
     const paramsBuffer = this.#paramsBuffer;
     const ring = ctx?.ring ?? this.#ring;
+    const hifiCtx = ctx as HifiFrameContext;
+    const shared = hifiCtx?.sharedColorPass;
+    const sharedPipe =
+      pipeline && resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
     if (
       this.#destroyed ||
       !device ||
@@ -235,16 +268,16 @@ export class CircumzenithalArcPass implements RenderPass {
       !paramsBuffer ||
       !ring ||
       !ctx?.view ||
-      !ctx.colorView ||
+      !ctx.frameUniforms ||
       !ctx.depthView ||
-      !ctx.encoder
+      (!sharedPipe &&
+        (!ctx.colorView || !ctx.encoder || typeof ctx.encoder.beginRenderPass !== 'function'))
     ) {
       this.lastSkipReason = 'uninitialized';
       this.lastEncodeCpuMs = performance.now() - t0;
       return;
     }
 
-    const hifiCtx = ctx as HifiFrameContext;
     const targetW = hifiCtx.targets?.internalWidth;
     const targetH = hifiCtx.targets?.internalHeight;
     const rawW =
@@ -304,30 +337,35 @@ export class CircumzenithalArcPass implements RenderPass {
       this.#boundDepthView = ctx.depthView;
     }
 
-    const shared = hifiCtx.sharedColorPass;
-    const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
     if (shared && sharedPipe) {
-      applySharedColorViewport(shared.encoder, w, h);
+      applySharedColorViewport(shared.encoder, targetW, targetH, ctx.width, ctx.height);
       shared.encoder.setPipeline(sharedPipe);
       shared.encoder.setBindGroup(0, this.#bindGroup);
-      shared.encoder.draw(3, 1);
+      shared.encoder.draw(CIRCUMZENITHAL_ARC_VERTEX_COUNT, 1);
       this.lastDrawCalls = 1;
       this.lastCoalesced = true;
       this.lastEncodeCpuMs = performance.now() - t0;
       return;
     }
 
+    const standalonePipe = this.#readOnlyDepthPipeline ?? pipeline;
     let rp: GPURenderPassEncoder | null = null;
     try {
       this.#colorAttachment.view = ctx.colorView;
+      this.#depthAttachment.view = ctx.depthView;
       rp = ctx.encoder.beginRenderPass(this.#passDesc);
-      rp.setPipeline(pipeline);
+      applySharedColorViewport(rp, targetW, targetH, ctx.width, ctx.height);
+      rp.setPipeline(standalonePipe);
       rp.setBindGroup(0, this.#bindGroup);
-      rp.draw(3, 1);
+      rp.draw(CIRCUMZENITHAL_ARC_VERTEX_COUNT, 1);
       this.lastDrawCalls = 1;
     } finally {
-      rp?.end();
-      this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+      try {
+        rp?.end();
+      } finally {
+        this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+        this.#depthAttachment.view = undefined as unknown as GPUTextureView;
+      }
     }
     this.lastEncodeCpuMs = performance.now() - t0;
   }
@@ -344,6 +382,7 @@ export class CircumzenithalArcPass implements RenderPass {
     this.#boundFrameUniforms = null;
     this.#boundDepthView = null;
     this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+    this.#depthAttachment.view = undefined as unknown as GPUTextureView;
     this.#device = null;
     this.#usingF16 = false;
   }

@@ -8,7 +8,6 @@
 //   - 7th resource: `arcward://world/{ringKey}/transit-and-caves` (deterministic Option B-safe
 //     transit hubs & cave/starwell entrance coordinates over real `@arcward/worldgen`)
 import {
-  DEFAULT_RING_BANDS,
   DEFAULT_RING_ENDS,
   DEFAULT_WORLD_GENERATOR,
   floorMod,
@@ -34,7 +33,12 @@ import {
 import type { Env } from '../env.ts';
 import { parseRingKey } from '../routes/world-validate.ts';
 import { classifyHabitatLabel, normalizeOptionBBandPairs } from './compare-brief.ts';
-import { classifyHabitatStrip, type HabitatStripStatus, safeAbsS } from './habitat.ts';
+import {
+  classifyHabitatStrip,
+  type HabitatStripStatus,
+  resolveHabitatBands,
+  safeAbsS,
+} from './habitat.ts';
 import { queryWorldActivity, resolveOptionBSafePos } from './world-activity.ts';
 import { resolveRingRuntime } from './world-session.ts';
 
@@ -236,8 +240,7 @@ function resolveEffectiveSpec(
       : endsInput === 'rim' || endsInput === 'open'
         ? 'rim'
         : (baseSpec.ends ?? DEFAULT_RING_ENDS);
-  const effectiveBands =
-    bandsInput !== undefined ? bandsInput : (baseSpec.bands ?? DEFAULT_RING_BANDS);
+  const effectiveBands = bandsInput !== undefined ? bandsInput : resolveHabitatBands(baseSpec);
 
   const overrides: RingOverrides = {};
   if (effectiveEnds === 'caps') {
@@ -247,7 +250,7 @@ function resolveEffectiveSpec(
       effectiveBands >= 2 && effectiveBands % 2 === 1
         ? Math.min(12, effectiveBands * 2)
         : effectiveBands;
-    if (baseSpec.ends === 'caps' && (baseSpec.bands ?? DEFAULT_RING_BANDS) === normalizedBands) {
+    if (baseSpec.ends === 'caps' && resolveHabitatBands(baseSpec) === normalizedBands) {
       return baseSpec;
     }
     const presetBase =
@@ -350,7 +353,7 @@ export function planOrbitalLaunch(
 
   const spec = resolveEffectiveSpec(ringKey, input.ends, input.bands);
   const ends: RingEnds = spec.ends ?? DEFAULT_RING_ENDS;
-  const bands = spec.bands ?? DEFAULT_RING_BANDS;
+  const bands = resolveHabitatBands(spec);
   const bandPairs = normalizeOptionBBandPairs(spec);
   const isCylinder = ends === 'caps';
   const catalog = listWorldGenerators();
@@ -440,7 +443,7 @@ function buildActiveWorldItem(
   const runtime = resolveRingRuntime(ringKey);
   const spec = runtime ? runtime.spec : ringSpecFromName(ringKey).spec;
   const ends: RingEnds = spec.ends ?? DEFAULT_RING_ENDS;
-  const bands = spec.bands ?? DEFAULT_RING_BANDS;
+  const bands = resolveHabitatBands(spec);
   const bandPairs = normalizeOptionBBandPairs(spec);
   return {
     ringKey,
@@ -548,7 +551,7 @@ export function buildWorldTransitAndCaves(ringKey: string): WorldTransitAndCaves
 
   const { spec, ctx } = runtime;
   const ends: RingEnds = spec.ends ?? DEFAULT_RING_ENDS;
-  const bands = spec.bands ?? DEFAULT_RING_BANDS;
+  const bands = resolveHabitatBands(spec);
   const bandPairs = normalizeOptionBBandPairs(spec);
   const isOptionB = bandPairs > 0;
   const registeredGeneratorsCount = listWorldGenerators().length;

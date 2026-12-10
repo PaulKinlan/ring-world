@@ -215,8 +215,12 @@ describe('TerrainPass live surface material hook wiring (WebGPU)', () => {
         }
         if (!gpuDevice) throw new Error('device unavailable');
         const dev = gpuDevice as GPUDevice;
+        expect(terrain.usingF16).toBe(dev.features.has('shader-f16'));
+        expect(terrain.usingF16).toBe(terrain.shaderF16Enabled);
         dev.pushErrorScope('validation');
         const img = await captureFrame(r);
+        await terrain.waitForPendingPipelines();
+        expect(terrain.pendingSpecializedPipelineCount).toBe(0);
         await dev.queue.onSubmittedWorkDone();
         expect(await dev.popErrorScope()).toBeNull();
 
@@ -285,8 +289,12 @@ describe('TerrainPass live surface material hook wiring (WebGPU)', () => {
         }
         if (!gpuDevice) throw new Error('device unavailable');
         const dev = gpuDevice as GPUDevice;
+        expect(terrain.usingF16).toBe(dev.features.has('shader-f16'));
+        expect(terrain.usingF16).toBe(terrain.shaderF16Enabled);
         dev.pushErrorScope('validation');
         const img = await captureFrame(r);
+        await terrain.waitForPendingPipelines();
+        expect(terrain.pendingSpecializedPipelineCount).toBe(0);
         await dev.queue.onSubmittedWorkDone();
         expect(await dev.popErrorScope()).toBeNull();
 
