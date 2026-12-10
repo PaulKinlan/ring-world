@@ -7,6 +7,7 @@ import { page } from 'vitest/browser';
 import type { App, AppRingUpdate } from '../app.ts';
 import {
   attachDiggingBridge,
+  DIG_HOW_TO_HINT,
   DIG_SALVAGE_YIELD_EVENT,
   DIGGING_HUD_STYLE_ID,
   type DiggingController,
@@ -100,6 +101,8 @@ describe('M5 digging HUD 24-generator strata, Option B glass-bay guard, 0-overla
       expect(activeCtrl.panelOpen).toBe(true);
       expect(hud?.hidden).toBe(false);
 
+      const hintEl = hud?.querySelector<HTMLElement>('[data-dig-hint="true"]');
+      expect(hintEl?.textContent).toBe(DIG_HOW_TO_HINT);
       const strataEl = hud?.querySelector<HTMLElement>('[data-dig-strata="true"]');
       expect(strataEl?.textContent).toContain('Obsidian Glass & Basalt');
 
@@ -203,6 +206,15 @@ describe('M5 digging HUD 24-generator strata, Option B glass-bay guard, 0-overla
       expect(activeCtrl.getStats().lastMessage).toContain(
         'Hull Glass Protected — Cannot Excavate Window Bay',
       );
+
+      // Mobile viewport (390×844) keeps digging HUD fully on-screen
+      await page.viewport(390, 844);
+      const mobileRect = (hud as HTMLElement).getBoundingClientRect();
+      expect(mobileRect.left).toBeGreaterThanOrEqual(0);
+      expect(mobileRect.right).toBeLessThanOrEqual(390);
+      expect(mobileRect.top).toBeGreaterThanOrEqual(0);
+      expect(mobileRect.bottom).toBeLessThanOrEqual(844);
+      await page.viewport(1440, 900);
 
       // Stacked modal <dialog open> prevents Escape close; plain Escape closes panel cleanly
       const modal = document.createElement('dialog');
