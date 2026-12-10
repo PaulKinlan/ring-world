@@ -11,17 +11,22 @@
 // `@arcward/perfkit`; `@arcward/testkit` itself imports Node modules.
 
 /** Time of the reference loop on an idle desk machine or faster, in milliseconds. */
-export const CPU_REF_BASELINE_MS = 4;
+export const CPU_REF_BASELINE_MS = 1;
 /** The most a slow or busy machine may stretch a limit. */
 export const MAX_RUNNER_FACTOR = 6;
+const DEFAULT_ROUNDS = 3;
+const DEFAULT_WARMUPS = 1;
+const DEFAULT_PAUSE_MS = 10;
+/** Only sleep between rounds locally when the prior round saw contention above this factor. */
+const ADAPTIVE_PAUSE_FACTOR_THRESHOLD = 1.25;
 const MAX_BUDGET_ROUNDS = 10_000;
 const MAX_BUDGET_WARMUPS = 1_000;
 const MAX_BUDGET_PAUSE_MS = 60_000;
 
-const CPU_REF_ITERS = 400_000;
+const CPU_REF_ITERS = 100_000;
 let cpuRefSink = 0;
 
-/** A fixed integer and float workload, about 2.5 ms on a desk machine. */
+/** A fixed integer and float workload, about 0.65 ms on a desk machine. */
 export function runCpuRef(): void {
   let x = 0x12345678 | 0;
   let acc = 1.0;
@@ -32,13 +37,28 @@ export function runCpuRef(): void {
   cpuRefSink += acc + x;
 }
 
+function isCiEnvironment(): boolean {
+  const env = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process
+    ?.env;
+  if (!env || typeof env !== 'object' || Array.isArray(env) || !Object.hasOwn(env, 'CI')) {
+    return false;
+  }
+  const raw = typeof env.CI === 'string' ? env.CI.trim().toLowerCase() : '';
+  return Boolean(raw && raw !== '0' && raw !== 'false');
+}
+
 export interface MeasureBudgetOptions {
-  /** Timed rounds. Default 5. */
+  /** Timed rounds. Default 3. */
   rounds?: number;
   /** Untimed runs first, so the JIT has compiled the work. Default 1. */
   warmups?: number;
-  /** Pause between rounds, so the rounds do not all land in one busy moment. Default 50. */
+  /**
+   * Pause between rounds when host contention is detected (or on CI / when `forcePause` is true),
+   * so contended rounds do not all land in one busy moment. Default 10 ms.
+   */
   pauseMs?: number;
+  /** Always pause `pauseMs` between rounds even when the prior round ran uncontended. */
+  forcePause?: boolean;
   /** Test seams. */
   now?: () => number;
   cpuRef?: () => void;
@@ -71,17 +91,19 @@ export async function measureBudget(
   const rounds =
     typeof rawRounds === 'number' && Number.isFinite(rawRounds)
       ? Math.min(MAX_BUDGET_ROUNDS, Math.max(1, Math.floor(rawRounds)))
-      : 5;
+      : DEFAULT_ROUNDS;
   const rawWarmups = Object.hasOwn(opts, 'warmups') ? opts.warmups : undefined;
   const warmups =
     typeof rawWarmups === 'number' && Number.isFinite(rawWarmups)
       ? Math.min(MAX_BUDGET_WARMUPS, Math.max(0, Math.floor(rawWarmups)))
-      : 1;
+      : DEFAULT_WARMUPS;
   const rawPauseMs = Object.hasOwn(opts, 'pauseMs') ? opts.pauseMs : undefined;
   const pauseMs =
     typeof rawPauseMs === 'number' && Number.isFinite(rawPauseMs) && rawPauseMs >= 0
       ? Math.min(MAX_BUDGET_PAUSE_MS, rawPauseMs)
-      : 50;
+      : DEFAULT_PAUSE_MS;
+  const rawForcePause = Object.hasOwn(opts, 'forcePause') ? opts.forcePause : undefined;
+  const forcePause = rawForcePause === true;
   const rawNow = Object.hasOwn(opts, 'now') ? opts.now : undefined;
   const rawCpuRef = Object.hasOwn(opts, 'cpuRef') ? opts.cpuRef : undefined;
   const rawPause = Object.hasOwn(opts, 'pause') ? opts.pause : undefined;
@@ -91,10 +113,10 @@ export async function measureBudget(
     typeof rawPause === 'function'
       ? rawPause
       : (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+  const ciEnv = isCiEnvironment();
 
   for (let i = 0; i < warmups; i++) {
     await fn();
-    cpuRef();
   }
 
   let best: BudgetMeasurement = {
@@ -103,8 +125,15 @@ export async function measureBudget(
     runnerFactor: 1,
   };
   let bestMs = Number.POSITIVE_INFINITY;
+  let lastRunnerFactor = 1;
   for (let r = 0; r < rounds; r++) {
-    if (r > 0 && pauseMs > 0) await pause(pauseMs);
+    if (
+      r > 0 &&
+      pauseMs > 0 &&
+      (forcePause || ciEnv || lastRunnerFactor > ADAPTIVE_PAUSE_FACTOR_THRESHOLD)
+    ) {
+      await pause(pauseMs);
+    }
     const t0 = now();
     await fn();
     const t1 = now();
@@ -112,12 +141,14 @@ export async function measureBudget(
     const t2 = now();
     const ms = t1 - t0;
     if (!Number.isFinite(t0) || !Number.isFinite(t1) || !Number.isFinite(ms) || ms < 0) {
-      // Skip a glitched round (backward or NaN clock) so a later valid round can win.
+      // Skip a glitched round (backward or NaN clock) and pause before retrying.
+      lastRunnerFactor = MAX_RUNNER_FACTOR;
       continue;
     }
     const rawRefMs = t2 - t1;
     const refMs = Number.isFinite(rawRefMs) && rawRefMs >= 0 ? rawRefMs : 0;
     const runnerFactor = Math.min(MAX_RUNNER_FACTOR, Math.max(1, refMs / CPU_REF_BASELINE_MS));
+    lastRunnerFactor = runnerFactor;
     const normalisedMs = ms / runnerFactor;
     if (ms < bestMs) bestMs = ms;
     if (normalisedMs < best.normalisedMs) best = { ms, normalisedMs, runnerFactor };
