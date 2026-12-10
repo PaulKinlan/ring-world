@@ -1,0 +1,357 @@
+// Auto-discovered M6 Rim-Port Spinward Launch Plumes & Orbital Ascent Contrails render pass
+// (`?flags=rim-launch-plumes`, unused order 339 = PASS_ORDER.clouds + 29,
+// docs/design/29-leaving-the-ring.md, Refs #1394, Refs #2219).
+// Coalesces into `ctx.sharedColorPass` via `createSharedColorPipelines`/`resolveSharedColorPipeline`,
+// pairs standalone `beginRenderPass` with `applySharedColorViewport(rp, w, h)`, uses `shader-f16`
+// + `f32` fallback, fast elevation-band & Option B barrel early-outs strictly before `depthTex` load,
+// zero per-frame allocations, zero raw `performance.now()` in `encode()`, and exact 0-byte `reducedMotion` freeze.
+import {
+  FRAME_UNIFORMS_WGSL,
+  type FrameContext,
+  type RenderPass,
+  type RenderPassFactory,
+  type RingSpec,
+} from '@arcward/core';
+import {
+  applySharedColorViewport,
+  createSharedColorPipelines,
+  type HifiFrameContext,
+  resolveSharedColorPipeline,
+} from '../frame/hifi-hooks.ts';
+import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
+import { composeWgsl } from '../wgsl/index.ts';
+import {
+  createRimLaunchPackResult,
+  createRimLaunchScratch,
+  packRimLaunchPlumesInto,
+} from './model.ts';
+import rimLaunchBodyWgsl from './rim-launch-plumes.wgsl?raw';
+import {
+  RIM_LAUNCH_PLUMES_FLAG,
+  RIM_LAUNCH_PLUMES_PASS_ORDER,
+  RIM_LAUNCH_PLUMES_UNIFORM_BYTES,
+  RIM_LAUNCH_PLUMES_UNIFORM_FLOATS,
+  type RimLaunchHabitatMode,
+  type RimLaunchOptions,
+  type RimLaunchOverride,
+  type RimLaunchSkipReason,
+} from './types.ts';
+
+// Numeric WebGPU bitflags so Node unit tests run cleanly without DOM/WebGPU globals.
+const SHADER_STAGE_VERTEX = 0x1;
+const SHADER_STAGE_FRAGMENT = 0x2;
+const BUFFER_USAGE_COPY_DST = 0x8;
+const BUFFER_USAGE_UNIFORM = 0x40;
+
+/** Feature flag gating this pass (`?flags=rim-launch-plumes`). */
+export const flag = RIM_LAUNCH_PLUMES_FLAG;
+export { RIM_LAUNCH_PLUMES_PASS_ORDER };
+
+const F32_ALIAS_WGSL = 'alias rl_f = f32;\nalias rl_vec3 = vec3<f32>;';
+const F16_ALIAS_WGSL = 'enable f16;\nalias rl_f = f16;\nalias rl_vec3 = vec3<f16>;';
+
+/** Full composed `f32` WGSL source for `RimLaunchPlumesPass`. */
+export const RIM_LAUNCH_PLUMES_SHADER_WGSL = composeWgsl(
+  F32_ALIAS_WGSL,
+  FRAME_UNIFORMS_WGSL,
+  rimLaunchBodyWgsl,
+);
+
+/** Full composed `shader-f16` WGSL source for `RimLaunchPlumesPass`. */
+export const RIM_LAUNCH_PLUMES_SHADER_F16_WGSL = composeWgsl(
+  F16_ALIAS_WGSL,
+  FRAME_UNIFORMS_WGSL,
+  rimLaunchBodyWgsl,
+);
+
+function safeDestroy(resource: { destroy(): void } | null | undefined): void {
+  if (!resource) return;
+  try {
+    resource.destroy();
+  } catch {
+    // Ignore lost-device cleanup errors during teardown.
+  }
+}
+
+export class RimLaunchPlumesPass implements RenderPass {
+  readonly name = 'rim-launch-plumes';
+  readonly order = RIM_LAUNCH_PLUMES_PASS_ORDER;
+
+  #initToken = 0;
+  #device: GPUDevice | null = null;
+  #pipeline: GPURenderPipeline | null = null;
+  #readOnlyDepthPipeline: GPURenderPipeline | null = null;
+  #layout: GPUBindGroupLayout | null = null;
+  #paramsBuffer: GPUBuffer | null = null;
+  #bindGroup: GPUBindGroup | null = null;
+  #boundFrameUniforms: GPUBuffer | null = null;
+  #boundDepthView: GPUTextureView | null = null;
+  #ring: RingSpec | null = null;
+  #reducedMotion: boolean;
+  #override: RimLaunchOverride | null;
+  #destroyed = false;
+  #usingF16 = false;
+
+  readonly #uniforms = new Float32Array(RIM_LAUNCH_PLUMES_UNIFORM_FLOATS);
+  readonly #scratch = createRimLaunchScratch();
+  readonly #packResult = createRimLaunchPackResult();
+
+  readonly #colorAttachment: GPURenderPassColorAttachment = {
+    view: undefined as unknown as GPUTextureView,
+    loadOp: 'load',
+    storeOp: 'store',
+  };
+
+  readonly #passDesc: GPURenderPassDescriptor = {
+    label: 'rim-launch-plumes',
+    colorAttachments: [this.#colorAttachment],
+  };
+
+  lastDrawCalls = 0;
+  lastCoalesced = false;
+  lastSkipReason: RimLaunchSkipReason = 'uninitialized';
+  lastHabitatMode: RimLaunchHabitatMode | null = null;
+  lastBandPairs = 0;
+  lastAirFactor = 0;
+
+  constructor(opts: RimLaunchOptions = {}) {
+    this.#reducedMotion = opts.reducedMotion === true;
+    this.#override = opts.initialOverride ?? null;
+  }
+
+  get usingF16(): boolean {
+    return this.#usingF16;
+  }
+
+  setReducedMotion(reduced: boolean): void {
+    this.#reducedMotion = reduced === true;
+  }
+
+  setOverride(override: RimLaunchOverride | null): void {
+    this.#override = override;
+  }
+
+  async init(device: GPUDevice, ring?: RingSpec): Promise<void> {
+    const token = ++this.#initToken;
+    this.#destroyed = false;
+    if (ring) this.#ring = ring;
+    this.#device = null;
+    this.#pipeline = null;
+    this.#readOnlyDepthPipeline = null;
+    this.#layout = null;
+    this.#bindGroup = null;
+    this.#boundFrameUniforms = null;
+    this.#boundDepthView = null;
+    safeDestroy(this.#paramsBuffer);
+    this.#paramsBuffer = null;
+
+    let paramsBuffer: GPUBuffer | null = null;
+    try {
+      const hasF16 = device.features?.has('shader-f16') === true;
+      const module = device.createShaderModule({
+        label: hasF16 ? 'rim-launch-plumes-f16' : 'rim-launch-plumes-f32',
+        code: hasF16 ? RIM_LAUNCH_PLUMES_SHADER_F16_WGSL : RIM_LAUNCH_PLUMES_SHADER_WGSL,
+      });
+      const layout = device.createBindGroupLayout({
+        label: 'rim-launch-plumes',
+        entries: [
+          {
+            binding: 0,
+            visibility: SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT,
+            buffer: { type: 'uniform' },
+          },
+          {
+            binding: 1,
+            visibility: SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT,
+            buffer: { type: 'uniform' },
+          },
+          {
+            binding: 2,
+            visibility: SHADER_STAGE_FRAGMENT,
+            texture: { sampleType: 'depth', viewDimension: '2d' },
+          },
+        ],
+      });
+      const pipelineLayout = device.createPipelineLayout({
+        label: 'rim-launch-plumes',
+        bindGroupLayouts: [layout],
+      });
+      const baseDesc: GPURenderPipelineDescriptor = {
+        label: 'rim-launch-plumes',
+        layout: pipelineLayout,
+        vertex: { module, entryPoint: 'vs_main' },
+        fragment: {
+          module,
+          entryPoint: 'fs_main',
+          targets: [
+            {
+              format: SCENE_COLOR_FORMAT,
+              blend: {
+                color: { srcFactor: 'one', dstFactor: 'one', operation: 'add' },
+                alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+              },
+            },
+          ],
+        },
+        primitive: { topology: 'triangle-list', cullMode: 'none' },
+      };
+      const pipelines = await createSharedColorPipelines(
+        device,
+        baseDesc,
+        () => this.#destroyed || token !== this.#initToken,
+      );
+
+      if (!pipelines || this.#destroyed || token !== this.#initToken) {
+        return;
+      }
+
+      paramsBuffer = device.createBuffer({
+        label: 'rim-launch-plumes-params',
+        size: RIM_LAUNCH_PLUMES_UNIFORM_BYTES,
+        usage: BUFFER_USAGE_UNIFORM | BUFFER_USAGE_COPY_DST,
+      });
+
+      this.#device = device;
+      this.#layout = layout;
+      this.#pipeline = pipelines.depthless;
+      this.#readOnlyDepthPipeline = pipelines.readOnlyDepth;
+      this.#paramsBuffer = paramsBuffer;
+      this.#usingF16 = hasF16;
+      paramsBuffer = null;
+    } finally {
+      safeDestroy(paramsBuffer);
+    }
+  }
+
+  setRing(ring: RingSpec): void {
+    this.#ring = ring;
+  }
+
+  encode(ctx: FrameContext): void {
+    this.lastDrawCalls = 0;
+    this.lastCoalesced = false;
+
+    const device = this.#device;
+    const layout = this.#layout;
+    const paramsBuffer = this.#paramsBuffer;
+    const pipeline = this.#pipeline;
+    if (!device || !layout || !paramsBuffer || !pipeline) {
+      this.lastSkipReason = 'uninitialized';
+      return;
+    }
+
+    const ring = ctx.ring ?? this.#ring;
+    if (!ring) {
+      this.lastSkipReason = 'uninitialized';
+      return;
+    }
+
+    const hifi = ctx as HifiFrameContext;
+    const w = hifi.targets?.internalWidth ?? ctx.width;
+    const h = hifi.targets?.internalHeight ?? ctx.height;
+    const lightTimeS = Number.isFinite(ctx.view.timeS) ? ctx.view.timeS : ctx.timeS;
+
+    const pack = packRimLaunchPlumesInto(
+      ring,
+      ctx.view,
+      lightTimeS,
+      w,
+      h,
+      this.#reducedMotion,
+      this.#override,
+      this.#scratch,
+      this.#uniforms,
+      this.#packResult,
+    );
+
+    this.lastSkipReason = pack.reason;
+    this.lastHabitatMode = pack.mode;
+    this.lastBandPairs = pack.bandPairs;
+    this.lastAirFactor = pack.airFactor;
+
+    if (!pack.active) {
+      return;
+    }
+
+    const depthView = ctx.depthView;
+    if (!depthView || !ctx.frameUniforms || !ctx.colorView || !ctx.encoder) {
+      this.lastSkipReason = 'uninitialized';
+      return;
+    }
+
+    device.queue.writeBuffer(
+      paramsBuffer,
+      0,
+      this.#uniforms.buffer,
+      this.#uniforms.byteOffset,
+      RIM_LAUNCH_PLUMES_UNIFORM_BYTES,
+    );
+
+    if (
+      !this.#bindGroup ||
+      this.#boundFrameUniforms !== ctx.frameUniforms ||
+      this.#boundDepthView !== depthView
+    ) {
+      this.#bindGroup = device.createBindGroup({
+        label: 'rim-launch-plumes',
+        layout,
+        entries: [
+          { binding: 0, resource: { buffer: ctx.frameUniforms } },
+          { binding: 1, resource: { buffer: paramsBuffer } },
+          { binding: 2, resource: depthView },
+        ],
+      });
+      this.#boundFrameUniforms = ctx.frameUniforms;
+      this.#boundDepthView = depthView;
+    }
+
+    const shared = hifi.sharedColorPass;
+    const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
+    if (shared && sharedPipe) {
+      applySharedColorViewport(shared.encoder, w, h);
+      shared.encoder.setPipeline(sharedPipe);
+      shared.encoder.setBindGroup(0, this.#bindGroup);
+      shared.encoder.draw(3, 1, 0, 0);
+      this.lastCoalesced = true;
+      this.lastDrawCalls = 1;
+      return;
+    }
+
+    let rp: GPURenderPassEncoder | null = null;
+    try {
+      this.#colorAttachment.view = ctx.colorView;
+      rp = ctx.encoder.beginRenderPass(this.#passDesc);
+      applySharedColorViewport(rp, w, h);
+      rp.setPipeline(pipeline);
+      rp.setBindGroup(0, this.#bindGroup);
+      rp.draw(3, 1, 0, 0);
+      this.lastDrawCalls = 1;
+    } finally {
+      try {
+        rp?.end();
+      } finally {
+        this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+      }
+    }
+  }
+
+  destroy(): void {
+    this.#destroyed = true;
+    ++this.#initToken;
+    safeDestroy(this.#paramsBuffer);
+    this.#paramsBuffer = null;
+    this.#pipeline = null;
+    this.#readOnlyDepthPipeline = null;
+    this.#layout = null;
+    this.#bindGroup = null;
+    this.#boundFrameUniforms = null;
+    this.#boundDepthView = null;
+    this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+    this.#device = null;
+    this.#usingF16 = false;
+  }
+}
+
+export const createRimLaunchPlumesPass: RenderPassFactory = () => new RimLaunchPlumesPass();
+
+export default createRimLaunchPlumesPass;
