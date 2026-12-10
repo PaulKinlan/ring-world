@@ -6,11 +6,15 @@ import { ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import {
   CRAFT_ONEILL_INTERIOR_CEILING_FRAC,
+  CRAFT_OPTION_B_WINDOW_FLOOR_SHIP_M,
+  createCraftCruiseSafetySample,
   createCraftFlightEnvelopeSample,
+  evaluateCraftCruiseSafetyInto,
   evaluateCraftFlightEnvelopeInto,
   evaluateCraftLandingZone,
   isCraftPosOverOptionBWindow,
   resolveCraftOptionBBandPairs,
+  SHIP_CRUISE_CLEARANCE_FLOOR_M,
 } from './public.ts';
 
 describe("sim-craft M2/M6 Atmospheric-to-Orbital Flight Envelope & O'Neill Safe Landing (#4849)", () => {
@@ -85,12 +89,14 @@ describe("sim-craft M2/M6 Atmospheric-to-Orbital Flight Envelope & O'Neill Safe 
       generator: 'oneill-banded-v1' as const,
     };
     const oneillOdd = { ...oneillEven, bands: 3 };
+    const oneillDefaulted = { ...oneillEven, bands: undefined };
     const oneillOptionA = { ...oneillEven, bands: 1, generator: 'oneill-habitat-v1' as const };
 
     expect(resolveCraftOptionBBandPairs(base)).toBe(0);
     expect(resolveCraftOptionBBandPairs(oneillOptionA)).toBe(0);
     expect(resolveCraftOptionBBandPairs(oneillEven)).toBe(3);
     expect(resolveCraftOptionBBandPairs(oneillOdd)).toBe(3);
+    expect(resolveCraftOptionBBandPairs(oneillDefaulted)).toBe(3);
 
     // Axial low-g regime & 0.85 * R interior ceiling enforcement
     const env = createCraftFlightEnvelopeSample();
@@ -114,7 +120,7 @@ describe("sim-craft M2/M6 Atmospheric-to-Orbital Flight Envelope & O'Neill Safe 
     const highPos: RingPos = { ...landPos, h: oneillEven.radiusM * 0.92 };
     const scratchOut: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
 
-    for (const cyl of [oneillEven, oneillOdd]) {
+    for (const cyl of [oneillEven, oneillOdd, oneillDefaulted]) {
       expect(isCraftPosOverOptionBWindow(cyl, glassPos)).toBe(true);
       expect(isCraftPosOverOptionBWindow(cyl, landPos)).toBe(false);
 
@@ -145,5 +151,93 @@ describe("sim-craft M2/M6 Atmospheric-to-Orbital Flight Envelope & O'Neill Safe 
     const openAdvice = evaluateCraftLandingZone(base, glassPos);
     expect(openAdvice.safe).toBe(true);
     expect(openAdvice.lateralNudgeSM).toBe(0);
+  });
+
+  it('computes automatic atmospheric terrain-clearance lift, Option B glass-bay avoidance & vacuum purity in evaluateCraftCruiseSafetyInto', async () => {
+    const base = ringSpecFromName('amber-hollow', { ringClass: 'bishop' }).spec;
+    const openRing = { ...base, gravityG: 1.0, rimWallHeightM: 50_000 };
+    const vacuumRing = { ...openRing, atmosphere: { ...openRing.atmosphere, density: 0 } };
+    const oneillDefaulted = {
+      ...base,
+      ends: 'caps' as const,
+      bands: undefined,
+      circumferenceM: 20_480,
+      radiusM: 3_259,
+      widthM: 32_000,
+      gravityG: 1.0,
+      generator: 'oneill-banded-v1' as const,
+    };
+
+    const out = createCraftCruiseSafetySample();
+    const lowPos: RingPos = { ts0: 2, s: 10, u: 0, h: 3.0 };
+
+    // 1. Personal Ship cruising low in atmosphere gets automatic terrain-clearance lift over rising ridge ahead.
+    evaluateCraftCruiseSafetyInto(openRing, lowPos, 60, 0, 0, 'ship', 0, 5.0, false, true, out);
+    expect(out.clearanceFloorM).toBe(SHIP_CRUISE_CLEARANCE_FLOOR_M);
+    expect(out.climbAssistMps2).toBeGreaterThan(5);
+    expect(out.ceilingClampH).toBe(Number.POSITIVE_INFINITY);
+
+    // 2. Holding descend disables clearance lift cleanly so intentional landings work.
+    evaluateCraftCruiseSafetyInto(openRing, lowPos, 60, 0, 0, 'ship', 0, 5.0, true, false, out);
+    expect(out.clearanceFloorM).toBe(0);
+    expect(out.climbAssistMps2).toBe(0);
+
+    // 3. Vacuum ring applies zero atmospheric clearance lift (ballistic arcs stay 100% pure).
+    evaluateCraftCruiseSafetyInto(vacuumRing, lowPos, 200, 0, 0, 'ship', 0, 5.0, false, false, out);
+    expect(out.clearanceFloorM).toBe(0);
+    expect(out.climbAssistMps2).toBe(0);
+
+    // 4. Defaulted O'Neill Option B glass bay enforces elevated safety floor, hands-off lateral nudge, and 0.85 * R ceiling.
+    const glassAbsS = oneillDefaulted.circumferenceM * (0.72 / 3);
+    const glassPos: RingPos = { ts0: Math.floor(glassAbsS / 64), s: glassAbsS % 64, u: 0, h: 4 };
+    evaluateCraftCruiseSafetyInto(
+      oneillDefaulted,
+      glassPos,
+      5,
+      0,
+      0,
+      'ship',
+      0,
+      0,
+      false,
+      false,
+      out,
+    );
+    expect(out.overOptionBWindow).toBe(true);
+    expect(out.clearanceFloorM).toBe(CRAFT_OPTION_B_WINDOW_FLOOR_SHIP_M);
+    expect(out.climbAssistMps2).toBeGreaterThan(5);
+    expect(Math.abs(out.windowAvoidanceAccelS)).toBeGreaterThan(1);
+    expect(out.ceilingClampH).toBeCloseTo(
+      oneillDefaulted.radiusM * CRAFT_ONEILL_INTERIOR_CEILING_FRAC,
+      3,
+    );
+
+    // Rule-9 zero-alloc hot-path budget (< 50 us real / < 500 us 10x CI cap).
+    const n = 2_000;
+    const budget = await measureBudget(
+      () => {
+        for (let i = 0; i < n; i++) {
+          evaluateCraftCruiseSafetyInto(
+            oneillDefaulted,
+            glassPos,
+            10,
+            0,
+            0,
+            'ship',
+            0,
+            4,
+            false,
+            false,
+            out,
+          );
+        }
+      },
+      { rounds: 5, warmups: 1, pauseMs: 5 },
+    );
+    const perCallMs = budget.normalisedMs / n;
+    console.log(
+      `[sim-craft-safety] evaluateCraftCruiseSafetyInto=${(perCallMs * 1000).toFixed(3)}us/call (factor=${budget.runnerFactor.toFixed(2)}, budget=50us)`,
+    );
+    expect(perCallMs).toBeLessThan(0.5);
   });
 });
