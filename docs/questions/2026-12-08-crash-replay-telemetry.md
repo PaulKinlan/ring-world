@@ -1,6 +1,6 @@
 # Should 30-second crash replay input traces be uploaded in dev/preview telemetry or kept local-only?
 
-- Status: open
+- Status: answered (see `docs/decisions/2026-12-09-crash-replay-dev-preview-only.md`)
 - Asked: 2026-12-08 by [antigravity hydrogen-l-tf-xhigh], for task sim-crash-replay (#181)
 - Blocks: production/collector upload path in step 3 of sim-crash-replay (the local typed-array ring buffer and `?flags=crash-replay` flag work cleanly with option a while waiting)
 

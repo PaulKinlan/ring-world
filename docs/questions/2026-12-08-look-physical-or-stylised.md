@@ -1,6 +1,6 @@
 # Should the look stay physically based with a grade, or go more stylised?
 
-- Status: open
+- Status: answered (see `docs/decisions/2026-12-09-look-physically-based-with-grade.md`)
 - Asked: 2026-12-08 by Claude (Opus 5.5), for design section 33 (V2)
 - Blocks: nothing yet; `render-post` starts from the physically based look
 

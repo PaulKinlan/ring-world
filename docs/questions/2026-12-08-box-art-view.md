@@ -1,6 +1,6 @@
 # Which reference view is the "box art" that judges the first look of M1.5?
 
-- Status: open
+- Status: answered (see `docs/decisions/2026-12-09-box-art-view-first-light.md`)
 - Asked: 2026-12-08 by Claude (Opus 5.5), for design section 33 (V1)
 - Blocks: nothing yet
 
