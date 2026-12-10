@@ -13,6 +13,11 @@ import {
   emptyAuroraChoirSample,
   mergeAuroraChoirSample,
 } from './types.ts';
+import {
+  AURORA_CHOIR_WASM_MAX_FRAMES,
+  type AuroraChoirWasmKernel,
+  getAuroraChoirWasmKernel,
+} from './wasm/index.ts';
 
 const TWO_PI = Math.PI * 2;
 const SMOOTH_TAU_S = 0.045;
@@ -91,6 +96,8 @@ export class AuroraChoirEngine {
     this.#smoothWhisperHz = this.#targets.whisperHz;
     this.#smoothWhisperQ = this.#targets.whisperQ;
     this.#glintCooldownSamples = Math.floor(this.sampleRate * 0.25);
+    // Warm static WASM kernel outside the real-time `process()` path so AudioWorklet stays 0-alloc.
+    getAuroraChoirWasmKernel();
   }
 
   get sample(): Readonly<AuroraChoirSample> {
@@ -260,6 +267,161 @@ export class AuroraChoirEngine {
     this.#svfL.set(this.#smoothWhisperHz, this.#smoothWhisperQ, this.sampleRate);
     this.#svfR.set(this.#smoothWhisperHz * 1.03, this.#smoothWhisperQ, this.sampleRate);
 
+    const kernel = getAuroraChoirWasmKernel();
+    if (kernel !== null) {
+      this.#processWasm(
+        kernel,
+        outL,
+        outR,
+        frames,
+        t,
+        alpha,
+        invSr,
+        lfoInc,
+        shimmerDepth,
+        mono,
+        this.#hasActiveVoices(),
+      );
+      return;
+    }
+
+    this.#processTs(outL, outR, frames, t, alpha, invSr, lfoInc, shimmerDepth, mono);
+  }
+
+  #processWasm(
+    kernel: AuroraChoirWasmKernel,
+    outL: Float32Array,
+    outR: Float32Array,
+    frames: number,
+    t: AuroraChoirTargets,
+    alpha: number,
+    invSr: number,
+    lfoInc: number,
+    shimmerDepth: number,
+    mono: boolean,
+    hasVoices: boolean,
+  ): void {
+    const S = kernel.stateF64;
+    const I = kernel.stateI32;
+    const U = kernel.stateU32;
+
+    S[0] = t.choirLevel;
+    S[1] = t.whisperLevel;
+    S[2] = t.masterGain;
+    S[3] = t.rootHz;
+    S[4] = t.secondHz;
+    S[5] = t.thirdHz;
+    S[6] = alpha;
+    S[7] = invSr;
+    S[8] = lfoInc;
+    S[9] = shimmerDepth;
+    S[10] = this.#svfL.a1;
+    S[11] = this.#svfL.a2;
+    S[12] = this.#svfL.a3;
+    S[13] = this.#svfR.a1;
+    S[14] = this.#svfR.a2;
+    S[15] = this.#svfR.a3;
+
+    S[16] = this.#smoothChoir;
+    S[17] = this.#smoothWhisper;
+    S[18] = this.#smoothMaster;
+    S[19] = this.#smoothRootHz;
+    S[20] = this.#smoothSecondHz;
+    S[21] = this.#smoothThirdHz;
+    S[22] = this.#phaseRoot;
+    S[23] = this.#phaseSecond;
+    S[24] = this.#phaseThird;
+    S[25] = this.#phaseDetune;
+    S[26] = this.#phaseLfo;
+    S[27] = this.#svfL.ic1;
+    S[28] = this.#svfL.ic2;
+    S[29] = this.#svfR.ic1;
+    S[30] = this.#svfR.ic2;
+
+    U[0] = this.#rng.rng >>> 0;
+    U[1] = this.#rngR.rng >>> 0;
+    I[2] = mono ? 1 : 0;
+    I[3] = hasVoices ? 1 : 0;
+
+    if (hasVoices) {
+      for (let v = 0; v < AURORA_CHOIR_MAX_VOICES; v++) {
+        const active = this.#vActive[v] ?? 0;
+        I[4 + v] = active;
+        if (active !== 0) {
+          I[10 + v] = this.#vKind[v] ?? 0;
+          kernel.vPhase[v] = this.#vPhase[v] ?? 0;
+          kernel.vPhase2[v] = this.#vPhase2[v] ?? 0;
+          kernel.vFreq[v] = this.#vFreq[v] ?? 1_500;
+          kernel.vEnv[v] = this.#vEnv[v] ?? 0;
+          kernel.vDecay[v] = this.#vDecay[v] ?? 0.999;
+          kernel.vGainL[v] = this.#vGainL[v] ?? Math.SQRT1_2;
+          kernel.vGainR[v] = this.#vGainR[v] ?? Math.SQRT1_2;
+        }
+      }
+    }
+
+    let blockChoirAcc = 0;
+    let blockWhisperAcc = 0;
+    let blockPeak = 0;
+    for (let offset = 0; offset < frames; offset += AURORA_CHOIR_WASM_MAX_FRAMES) {
+      const chunk = Math.min(AURORA_CHOIR_WASM_MAX_FRAMES, frames - offset);
+      const flushEnd = offset + chunk >= frames ? 1 : 0;
+      kernel.renderBlock(chunk, flushEnd);
+      kernel.copyOutputs(outL, outR, offset, chunk);
+      blockChoirAcc += S[31] ?? 0;
+      blockWhisperAcc += S[32] ?? 0;
+      const chunkPeak = S[33] ?? 0;
+      if (chunkPeak > blockPeak) blockPeak = chunkPeak;
+    }
+
+    this.#smoothChoir = S[16] ?? 0;
+    this.#smoothWhisper = S[17] ?? 0;
+    this.#smoothMaster = S[18] ?? 0;
+    this.#smoothRootHz = S[19] ?? this.#smoothRootHz;
+    this.#smoothSecondHz = S[20] ?? this.#smoothSecondHz;
+    this.#smoothThirdHz = S[21] ?? this.#smoothThirdHz;
+    this.#phaseRoot = S[22] ?? 0;
+    this.#phaseSecond = S[23] ?? 0;
+    this.#phaseThird = S[24] ?? 0;
+    this.#phaseDetune = S[25] ?? 0;
+    this.#phaseLfo = S[26] ?? 0;
+    this.#svfL.ic1 = S[27] ?? 0;
+    this.#svfL.ic2 = S[28] ?? 0;
+    this.#svfR.ic1 = S[29] ?? 0;
+    this.#svfR.ic2 = S[30] ?? 0;
+    this.#rng.rng = (U[0] ?? 1) >>> 0;
+    this.#rngR.rng = (U[1] ?? 1) >>> 0;
+
+    if (hasVoices) {
+      for (let v = 0; v < AURORA_CHOIR_MAX_VOICES; v++) {
+        const active = I[4 + v] ?? 0;
+        this.#vActive[v] = active;
+        if (active !== 0) {
+          this.#vPhase[v] = kernel.vPhase[v] ?? 0;
+          this.#vPhase2[v] = kernel.vPhase2[v] ?? 0;
+          this.#vEnv[v] = kernel.vEnv[v] ?? 0;
+        } else {
+          this.#vEnv[v] = 0;
+        }
+      }
+    }
+
+    this.#choirEnv = blockChoirAcc / (frames * 2);
+    this.#whisperEnv = blockWhisperAcc / (frames * 2);
+    if (blockPeak > this.#peakAbs) this.#peakAbs = blockPeak;
+  }
+
+  #processTs(
+    outL: Float32Array,
+    outR: Float32Array,
+    frames: number,
+    t: AuroraChoirTargets,
+    alpha: number,
+    invSr: number,
+    lfoInc: number,
+    shimmerDepth: number,
+    mono: boolean,
+  ): void {
     let blockChoirAcc = 0;
     let blockWhisperAcc = 0;
     let blockPeak = 0;
