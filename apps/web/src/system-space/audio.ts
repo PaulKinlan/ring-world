@@ -19,6 +19,7 @@ import {
   readStoredAudioA11yPreferences,
   subscribeAudioA11yPreferences,
 } from '../audio/a11y-bridge.ts';
+import { unlockAudioContextOnGesture } from '../audio/gesture-unlock.ts';
 
 const DEFAULT_SYSTEM_SPACE_VOLUME = 0.72;
 
@@ -274,23 +275,21 @@ export function createSystemSpaceAudioBridge(
     { doc, storage: opts.storage },
   );
 
-  const onGesture = (): void => {
-    if (stopped) return;
-    unlocked = true;
-    safeCall(() => win?.removeEventListener('pointerdown', onGesture));
-    safeCall(() => win?.removeEventListener('keydown', onGesture));
-    const c = ensureController();
-    if (c) safeCall(() => c.unlock());
-  };
-
-  win?.addEventListener('pointerdown', onGesture, { passive: true });
-  win?.addEventListener('keydown', onGesture, { passive: true });
+  const gestureUnlock = unlockAudioContextOnGesture(
+    () => {
+      if (stopped) return true;
+      unlocked = true;
+      const c = ensureController();
+      if (c) safeCall(() => c.unlock());
+    },
+    { target: win },
+  );
 
   return {
     unlocked: () => unlocked,
     lastFrame: () => lastFrame,
     unlock(): void {
-      onGesture();
+      gestureUnlock.trigger();
     },
     sync: applySync,
     triggerLaunch(pan = 0, intensity = 1): void {
@@ -341,8 +340,7 @@ export function createSystemSpaceAudioBridge(
     stop(): void {
       if (stopped) return;
       stopped = true;
-      safeCall(() => win?.removeEventListener('pointerdown', onGesture));
-      safeCall(() => win?.removeEventListener('keydown', onGesture));
+      gestureUnlock.dispose();
       safeCall(() => a11ySub.stop());
       const activeCtrl = ctrl;
       ctrl = null;

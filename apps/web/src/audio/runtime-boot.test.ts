@@ -11,7 +11,11 @@ import {
   subscribeAudioMutePreference,
 } from './a11y-bridge.ts';
 import { attachAudioAmbience } from './ambience-boot.ts';
-import { createAudioGestureUnlock } from './gesture-unlock.ts';
+import {
+  AUDIO_UNLOCK_GESTURE_EVENTS,
+  createAudioGestureUnlock,
+  unlockAudioContextOnGesture,
+} from './gesture-unlock.ts';
 import { computeSlabThicknessM, wrapAudioAbsS } from './slab.ts';
 import { attachAudioSoundscape } from './soundscape-boot.ts';
 import { AUDIO_STING_CAPTION_EVENT, attachAudioStings } from './stings-boot.ts';
@@ -318,5 +322,125 @@ describe('apps/web/src/audio runtime hardening & coverage', () => {
     expect(() => stopAmbience()).not.toThrow();
     expect(() => soundscape.dispose()).not.toThrow();
     expect(() => soundscape.dispose()).not.toThrow();
+  });
+
+  it('retries WebKit AudioContext unlock across suspended pointerdown -> running touchend/click without duplicating contexts (#4781)', async () => {
+    const listeners = new Map<string, Set<EventListener>>();
+    vi.stubGlobal('window', {
+      addEventListener(type: string, fn: EventListener) {
+        let set = listeners.get(type);
+        if (!set) {
+          set = new Set();
+          listeners.set(type, set);
+        }
+        set.add(fn);
+      },
+      removeEventListener(type: string, fn: EventListener) {
+        listeners.get(type)?.delete(fn);
+      },
+    });
+    const emit = (type: string) => {
+      for (const fn of [...(listeners.get(type) ?? [])]) {
+        fn({ type } as Event);
+      }
+    };
+
+    // Simulate iOS WebKit: pointerdown creates a suspended AudioContext whose resume() stays
+    // suspended, then touchend transitions state -> 'running'.
+    let ctorCalls = 0;
+    let resumeCalls = 0;
+    let allowUnlock = false;
+    class WebKitFakeCtx {
+      state: 'suspended' | 'running' | 'closed' | 'interrupted' = 'suspended';
+      private readonly stateListeners = new Set<EventListener>();
+      constructor() {
+        ctorCalls += 1;
+      }
+      addEventListener(type: string, fn: EventListener) {
+        if (type === 'statechange') this.stateListeners.add(fn);
+      }
+      removeEventListener(type: string, fn: EventListener) {
+        if (type === 'statechange') this.stateListeners.delete(fn);
+      }
+      resume(): Promise<void> {
+        resumeCalls += 1;
+        if (allowUnlock) {
+          this.state = 'running';
+          for (const fn of [...this.stateListeners]) fn({ type: 'statechange' } as Event);
+        }
+        return Promise.resolve();
+      }
+      close(): Promise<void> {
+        this.state = 'closed';
+        return Promise.resolve();
+      }
+    }
+    vi.stubGlobal('AudioContext', WebKitFakeCtx);
+
+    const gesture = createAudioGestureUnlock('test.webkit');
+    let unlockCallbacks = 0;
+    gesture.onUnlock(() => {
+      unlockCallbacks += 1;
+    });
+    for (const type of AUDIO_UNLOCK_GESTURE_EVENTS) {
+      expect(listeners.get(type)?.size).toBe(1);
+    }
+
+    // 1. pointerdown creates the single AudioContext and notifies consumer once, but stays armed
+    // because iOS WebKit left state === 'suspended'.
+    emit('pointerdown');
+    await Promise.resolve();
+    expect(ctorCalls).toBe(1);
+    expect(resumeCalls).toBe(1);
+    expect(unlockCallbacks).toBe(1);
+    for (const type of AUDIO_UNLOCK_GESTURE_EVENTS) {
+      expect(listeners.get(type)?.size).toBe(1);
+    }
+
+    // 2. touchend retries resume() on the SAME AudioContext (0 extra ctors, 0 duplicate callbacks)
+    // and detaches all four gesture listeners once state reaches 'running'.
+    allowUnlock = true;
+    emit('touchend');
+    await Promise.resolve();
+    expect(ctorCalls).toBe(1);
+    expect(resumeCalls).toBe(2);
+    expect(unlockCallbacks).toBe(1);
+    for (const type of AUDIO_UNLOCK_GESTURE_EVENTS) {
+      expect(listeners.get(type)?.size ?? 0).toBe(0);
+    }
+    gesture.dispose();
+
+    // 3. Also falls back to webkitAudioContext and retries from 'interrupted' -> 'running' via click.
+    ctorCalls = 0;
+    resumeCalls = 0;
+    allowUnlock = false;
+    vi.stubGlobal('AudioContext', undefined);
+    vi.stubGlobal('webkitAudioContext', WebKitFakeCtx);
+
+    let lastCtx: WebKitFakeCtx | null = null;
+    const retry = unlockAudioContextOnGesture(
+      () => {
+        if (!lastCtx) {
+          lastCtx = new WebKitFakeCtx();
+          lastCtx.state = 'interrupted';
+        }
+        return lastCtx.resume();
+      },
+      { getContext: () => lastCtx },
+    );
+
+    emit('pointerdown');
+    await Promise.resolve();
+    expect(resumeCalls).toBe(1);
+    expect(listeners.get('click')?.size).toBe(1);
+
+    allowUnlock = true;
+    emit('click');
+    await Promise.resolve();
+    expect(resumeCalls).toBe(2);
+    for (const type of AUDIO_UNLOCK_GESTURE_EVENTS) {
+      expect(listeners.get(type)?.size ?? 0).toBe(0);
+    }
+    retry.dispose();
   });
 });

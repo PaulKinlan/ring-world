@@ -26,6 +26,7 @@ import {
 } from '@arcward/worldgen';
 import type { App, AppRingUpdate } from '../app.ts';
 import { AUDIO_CAPTIONS_CUE_EVENT, subscribeAudioA11yPreferences } from '../audio/a11y-bridge.ts';
+import { isAudioContextSettled, unlockAudioContextOnGesture } from '../audio/gesture-unlock.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import { type SharedRafHandle, subscribeSharedRaf } from '../shared/raf-loop.ts';
 import { sharedMainRingContext } from '../shared-ring-context.ts';
@@ -822,14 +823,16 @@ export function attachWeatherHud(
 
   const onUserGesture = (): void => {
     ensureAudio();
-    if (ownedAudioCtx && ownedAudioCtx.state === 'suspended') {
+    if (ownedAudioCtx && !isAudioContextSettled(ownedAudioCtx)) {
       void ownedAudioCtx.resume().catch(() => {});
     }
   };
-  win?.addEventListener('pointerdown', onUserGesture, { passive: true });
+  const gestureUnlock = unlockAudioContextOnGesture(onUserGesture, {
+    target: win,
+    isSettled: () => false,
+  });
 
   const onKeyDown = (e: KeyboardEvent): void => {
-    onUserGesture();
     if (!doc || shouldIgnoreWeatherHotkey(e, doc)) return;
     e.preventDefault();
     toggleVisible();
@@ -886,7 +889,7 @@ export function attachWeatherHud(
       rafHandle?.dispose();
       if (timer !== null) clearInterval(timer);
       a11ySub.stop();
-      win?.removeEventListener('pointerdown', onUserGesture);
+      gestureUnlock.dispose();
       win?.removeEventListener('keydown', onKeyDown);
       win?.removeEventListener('keydown', onCaptureEscape, true);
       unsubRing?.();

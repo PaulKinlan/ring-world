@@ -6,6 +6,7 @@
 import { type CraftAudioController, createCraftAudioController } from '@arcward/audio';
 import type { App } from '../app.ts';
 import { type AudioA11yEventTarget, subscribeAudioA11yPreferences } from '../audio/a11y-bridge.ts';
+import { getAudioContextCtor, unlockAudioContextOnGesture } from '../audio/gesture-unlock.ts';
 import { subscribeCraftTelemetry } from './bridge.ts';
 
 const CRAFT_AUDIO_BASE_VOLUME = 0.75;
@@ -55,10 +56,24 @@ export function attachCraftAudio(
   }
   const win: CraftAudioEventTarget | null =
     opts.win !== undefined ? opts.win : typeof window !== 'undefined' ? window : null;
-  const ctrl = opts.createController ? opts.createController() : createCraftAudioController();
+  let trackedCtx: AudioContext | null = null;
+  const ctrl = opts.createController
+    ? opts.createController()
+    : createCraftAudioController(null, {
+        createContext: () => {
+          const Ctor = getAudioContextCtor();
+          if (typeof Ctor !== 'function') return null;
+          try {
+            const created = new Ctor();
+            trackedCtx = created;
+            return created;
+          } catch {
+            return null;
+          }
+        },
+      });
 
   let stopped = false;
-  let gestureAttached = false;
 
   const a11ySub = subscribeAudioA11yPreferences(
     (prefs) => {
@@ -76,24 +91,20 @@ export function attachCraftAudio(
     safeCall(() => ctrl.update({ mono: true }));
   }
 
-  const removeGestureListeners = (): void => {
-    if (!gestureAttached || !win) return;
-    gestureAttached = false;
-    safeCall(() => win.removeEventListener('pointerdown', onGesture));
-    safeCall(() => win.removeEventListener('keydown', onGesture));
-  };
-
-  const onGesture: EventListener = () => {
-    removeGestureListeners();
-    if (!stopped) safeCall(() => ctrl.unlock());
-  };
+  const gestureUnlock = unlockAudioContextOnGesture(
+    () => {
+      if (!stopped) safeCall(() => ctrl.unlock());
+    },
+    opts.createController
+      ? { target: win }
+      : {
+          target: win,
+          getContext: () => trackedCtx,
+        },
+  );
 
   if (opts.unlockOnAttach === true) {
-    safeCall(() => ctrl.unlock());
-  } else if (win) {
-    gestureAttached = true;
-    safeCall(() => win.addEventListener('pointerdown', onGesture, { passive: true }));
-    safeCall(() => win.addEventListener('keydown', onGesture, { passive: true }));
+    gestureUnlock.trigger();
   }
 
   const offTelemetry = subscribeCraftTelemetry(app, (telemetry) => {
@@ -121,7 +132,7 @@ export function attachCraftAudio(
       if (stopped) return;
       stopped = true;
       safeCall(() => a11ySub.stop());
-      removeGestureListeners();
+      gestureUnlock.dispose();
       safeCall(offTelemetry);
       safeCall(offRing);
       safeCall(() => ctrl.dispose());

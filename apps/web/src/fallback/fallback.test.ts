@@ -411,8 +411,18 @@ describe('web/fallback — DOM mount, interactive updates, and cleanup (zero inn
           },
           setAttribute() {},
           getAttribute: () => null,
-          addEventListener() {},
-          removeEventListener() {},
+          listeners: new Map<string, Set<() => void>>(),
+          addEventListener(type: string, fn: () => void) {
+            let set = node.listeners.get(type);
+            if (!set) {
+              set = new Set();
+              node.listeners.set(type, set);
+            }
+            set.add(fn);
+          },
+          removeEventListener(type: string, fn: () => void) {
+            node.listeners.get(type)?.delete(fn);
+          },
           getBoundingClientRect: () => ({ width: 640, height: 320 }),
           getContext: () => null,
           remove: vi.fn(function (this: { id: string }) {
@@ -439,7 +449,38 @@ describe('web/fallback — DOM mount, interactive updates, and cleanup (zero inn
       return { doc, body };
     };
     const { body } = makeDoc();
-    const c1 = mountPreviewFallback({ container: body, spec: SMALL_RING });
+    let syncStartCalls = 0;
+    const c1 = mountPreviewFallback({
+      container: body,
+      spec: SMALL_RING,
+      createAcousticPlayer: () => ({
+        playing: false,
+        setDayFraction() {},
+        start() {
+          syncStartCalls += 1;
+          return Promise.resolve(true);
+        },
+        stop() {},
+        dispose() {},
+      }),
+    });
+    // Clicking "Listen to Soundscape" invokes acoustic.start() synchronously inside the click turn (#4781).
+    const findAudioBtn = (
+      el: HTMLElement,
+    ): (HTMLElement & { listeners: Map<string, Set<() => void>> }) | null => {
+      if (el.textContent === 'Listen to Soundscape') {
+        return el as HTMLElement & { listeners: Map<string, Set<() => void>> };
+      }
+      for (const ch of Array.from(el.children) as HTMLElement[]) {
+        const hit = findAudioBtn(ch);
+        if (hit) return hit;
+      }
+      return null;
+    };
+    const audioBtn = findAudioBtn(body);
+    expect(audioBtn).not.toBeNull();
+    for (const fn of audioBtn?.listeners.get('click') ?? []) fn();
+    expect(syncStartCalls).toBe(1);
     const c2 = mountPreviewFallback({ container: body, spec: SMALL_RING });
     expect(byId.has(PREVIEW_FALLBACK_STYLE_ID)).toBe(true);
     c1.stop();

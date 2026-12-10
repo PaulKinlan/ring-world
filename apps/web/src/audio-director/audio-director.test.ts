@@ -6630,4 +6630,96 @@ describe('apps/web/src/audio-director', () => {
     fallbackCtrl.stop();
     director.dispose();
   });
+
+  it('keeps touchend/click/keydown retry listeners active when AudioDirector context stays suspended on iOS WebKit (#4781)', async () => {
+    const winTarget = new FakeEventTarget();
+    const docTarget = new FakeEventTarget();
+    const fake = createFakeApp();
+
+    let state: 'suspended' | 'running' | 'closed' = 'suspended';
+    let allowUnlock = false;
+    let resumeCalls = 0;
+    const fakeCtx = {
+      get state() {
+        return state;
+      },
+      resume() {
+        resumeCalls += 1;
+        if (allowUnlock) state = 'running';
+        return Promise.resolve();
+      },
+      close() {
+        state = 'closed';
+        return Promise.resolve();
+      },
+    } as unknown as BaseAudioContext;
+
+    const director = createAudioDirector({ context: fakeCtx });
+    let musicUnlockCalls = 0;
+    const ctrl = attachAudioDirector(fake.app, {
+      director,
+      win: winTarget as unknown as Window & Record<string, unknown>,
+      doc: docTarget as unknown as Document,
+      storage: null,
+      pollMs: 0,
+      lightMod: null,
+      initialGestureUnlocked: true,
+      createMusic: () =>
+        ({
+          profile: {
+            seed: 1,
+            scale: 'dorian',
+            rootHz: 220,
+            baseIntervalS: 8,
+            padWarmth: 0.5,
+            brightness: 0.5,
+          },
+          params: {},
+          unlocked: false,
+          unlock: () => {
+            musicUnlockCalls += 1;
+          },
+          setRing() {},
+          setParams() {},
+          setSeed() {},
+          setMix() {},
+          setMood() {},
+          triggerBloom() {},
+          setActive() {},
+          stop() {},
+          stats: async () => null,
+        }) as unknown as ReturnType<
+          NonNullable<NonNullable<Parameters<typeof attachAudioDirector>[1]>['createMusic']>
+        >,
+    });
+
+    // Async initialGestureUnlocked outside user activation left context suspended -> retry listeners stay armed.
+    await Promise.resolve();
+    expect(resumeCalls).toBe(1);
+    expect(musicUnlockCalls).toBe(1);
+    expect(winTarget.listeners.get('touchend')?.size).toBe(1);
+    expect(winTarget.listeners.get('click')?.size).toBe(1);
+
+    // Subsequent pointerdown while still suspended retries without detaching.
+    winTarget.emit('pointerdown');
+    await Promise.resolve();
+    expect(resumeCalls).toBe(2);
+    expect(winTarget.listeners.get('touchend')?.size).toBe(1);
+
+    // touchend succeeds -> state becomes 'running' and all four retry listeners detach cleanly.
+    allowUnlock = true;
+    winTarget.emit('touchend');
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(resumeCalls).toBe(3);
+    expect(winTarget.listeners.get('pointerdown')?.size ?? 0).toBe(0);
+    expect(winTarget.listeners.get('touchend')?.size ?? 0).toBe(0);
+    expect(winTarget.listeners.get('click')?.size ?? 0).toBe(0);
+    // Only the Alt+Shift+D hotkey listener remains on keydown.
+    expect(winTarget.listeners.get('keydown')?.size).toBe(1);
+
+    ctrl.stop();
+    expect(winTarget.listeners.get('keydown')?.size ?? 0).toBe(0);
+    director.dispose();
+  });
 });

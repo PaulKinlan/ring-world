@@ -47,6 +47,11 @@ import {
 import { createWater, featuresNear, type RingContext, ringContext } from '@arcward/worldgen';
 import type { App } from '../app.ts';
 import { subscribeAudioA11yPreferences } from '../audio/a11y-bridge.ts';
+import {
+  getAudioContextCtor,
+  isAudioContextSettled,
+  unlockAudioContextOnGesture,
+} from '../audio/gesture-unlock.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import { sectorOf } from '../world.ts';
 import {
@@ -518,16 +523,27 @@ export function attachPhysicalArtifacts(
     publish();
   };
 
-  const startAudioOnce = (): void => {
-    if (stopped || audioStarted || typeof AudioContext === 'undefined') return;
+  const startOrResumeAudio = (): Promise<void> | boolean => {
+    if (stopped) return true;
+    if (audioStarted) {
+      if (ownedAudioCtx && !isAudioContextSettled(ownedAudioCtx)) {
+        return ownedAudioCtx
+          .resume()
+          .then(() => {
+            if (!stopped && ownedAudioCtx) publish();
+          })
+          .catch(() => {});
+      }
+      return true;
+    }
+    const AudioCtxCtor = getAudioContextCtor();
+    if (typeof AudioCtxCtor !== 'function') return false;
     audioStarted = true;
-    removeGestureListeners();
     let ctx: AudioContext | null = null;
     try {
-      ctx = new AudioContext();
+      ctx = new AudioCtxCtor();
       ownedAudioCtx = ctx;
-      void ctx
-        .resume()
+      const resumePromise = Promise.resolve(ctx.resume())
         .then(() => {
           if (!stopped && ownedAudioCtx === ctx) publish();
         })
@@ -535,21 +551,24 @@ export function attachPhysicalArtifacts(
       chimeAudio = opts.startChimeAudioFn ? opts.startChimeAudioFn(ctx) : startChimeAudio(ctx);
       applyAudioA11y(a11y.get());
       publish();
+      return resumePromise;
     } catch (err) {
       if (ctx) {
         void ctx.close().catch(() => {});
         if (ownedAudioCtx === ctx) ownedAudioCtx = null;
       }
       obs.error(err, { where: 'artifacts.audio.start' });
+      return true;
     }
   };
 
+  const gestureUnlock = unlockAudioContextOnGesture(startOrResumeAudio, {
+    target: win,
+    getContext: () => ownedAudioCtx,
+  });
   const removeGestureListeners = (): void => {
-    win?.removeEventListener('pointerdown', startAudioOnce);
-    win?.removeEventListener('keydown', startAudioOnce);
+    gestureUnlock.dispose();
   };
-  win?.addEventListener('pointerdown', startAudioOnce, { passive: true });
-  win?.addEventListener('keydown', startAudioOnce, { passive: true });
 
   const offView = app.sim?.on('view', (m) => {
     if (stopped || !m || !isFinitePos(m.pos)) return;

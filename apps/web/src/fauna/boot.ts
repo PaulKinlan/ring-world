@@ -29,6 +29,7 @@ import {
 import type { FaunaCatalog, RingContext } from '@arcward/worldgen';
 import type { App, AppRingUpdate } from '../app.ts';
 import { AUDIO_CAPTIONS_CUE_EVENT, subscribeAudioA11yPreferences } from '../audio/a11y-bridge.ts';
+import { unlockAudioContextOnGesture } from '../audio/gesture-unlock.ts';
 import { type SharedRafHandle, subscribeSharedRaf } from '../shared/raf-loop.ts';
 import { sharedMainRingContext } from '../shared-ring-context.ts';
 import {
@@ -364,22 +365,15 @@ export function attachFaunaExperience(
     obs.event('web.fauna.ring', { ring: spec.name });
   };
 
+  const gestureUnlock = unlockAudioContextOnGesture(
+    () => {
+      if (!stopped) audio.unlock();
+    },
+    { target: doc, capture: true },
+  );
   const removeUnlockListeners = (): void => {
-    if (!doc) return;
-    doc.removeEventListener('pointerdown', handleUnlock, true);
-    doc.removeEventListener('keydown', handleUnlock, true);
+    gestureUnlock.dispose();
   };
-
-  const handleUnlock = (): void => {
-    if (stopped) return;
-    audio.unlock();
-    removeUnlockListeners();
-  };
-
-  if (doc) {
-    doc.addEventListener('pointerdown', handleUnlock, { capture: true, passive: true });
-    doc.addEventListener('keydown', handleUnlock, { capture: true, passive: true });
-  }
 
   if (app.spec) {
     initRing(app.spec);
@@ -764,7 +758,7 @@ export function attachFaunaExperience(
       return startled;
     },
     unlockAudio(): void {
-      if (!stopped) handleUnlock();
+      if (!stopped) gestureUnlock.trigger();
     },
     stop(): void {
       if (stopped) return;

@@ -3,6 +3,7 @@
 // AcousticCueBus WCAG directional captions bridge (`Alt+Shift+D` mute toggle).
 // Strictly zero eager `@arcward/{audio,light,worldgen,ui,sim}` imports on bare `/`.
 import { obs } from '@arcward/obs';
+import { AUDIO_UNLOCK_GESTURE_EVENTS } from '../audio/gesture-unlock.ts';
 import type { AudioDirectorController } from '../audio-director/types.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
 
@@ -34,27 +35,21 @@ const flag: FeatureFlag = {
       removeEarlyListeners();
     };
     const removeEarlyListeners = () => {
-      try {
-        win?.removeEventListener('pointerdown', onEarlyGesture);
-      } catch {
-        // Ignore teardown errors on synthetic window hosts.
-      }
-      try {
-        win?.removeEventListener('keydown', onEarlyGesture);
-      } catch {
-        // Ignore teardown errors on synthetic window hosts.
+      for (const type of AUDIO_UNLOCK_GESTURE_EVENTS) {
+        try {
+          win?.removeEventListener(type, onEarlyGesture);
+        } catch {
+          // Ignore teardown errors on synthetic window hosts.
+        }
       }
     };
 
-    try {
-      win?.addEventListener('pointerdown', onEarlyGesture, { passive: true });
-    } catch {
-      // Ignore synthetic window host listener errors.
-    }
-    try {
-      win?.addEventListener('keydown', onEarlyGesture, { passive: true });
-    } catch {
-      // Ignore synthetic window host listener errors.
+    for (const type of AUDIO_UNLOCK_GESTURE_EVENTS) {
+      try {
+        win?.addEventListener(type, onEarlyGesture, { passive: true });
+      } catch {
+        // Ignore synthetic window host listener errors.
+      }
     }
 
     void import('../audio-director/boot.ts')
