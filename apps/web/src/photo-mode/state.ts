@@ -111,14 +111,16 @@ function isImeComposingKey(e: KeyboardEvent): boolean {
 }
 
 function isUserCleanViewActive(doc: Document): boolean {
-  if (doc.documentElement?.classList?.contains('aw-clean')) return true;
-  if (doc.body?.classList?.contains('aw-clean')) return true;
-  if (typeof doc.querySelector !== 'function') return false;
   try {
-    return doc.querySelector('.aw-ui.aw-clean') != null;
+    if (doc.documentElement?.classList?.contains?.('aw-clean')) return true;
+    if (doc.body?.classList?.contains?.('aw-clean')) return true;
+    if (typeof doc.querySelector === 'function') {
+      return doc.querySelector('.aw-ui.aw-clean') != null;
+    }
   } catch {
     return false;
   }
+  return false;
 }
 
 /**

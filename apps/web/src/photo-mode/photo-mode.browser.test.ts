@@ -128,15 +128,33 @@ describe('photo-mode real Chromium layout, Clean View, Option B & mobile clamp',
       expect(document.documentElement.classList.contains('aw-photo-hide-hud')).toBe(true);
       expect(getComputedStyle(overlay).display).not.toBe('none');
 
-      // Mobile 390x844 portrait clamp: strictly on-screen with >= 32 px tap targets and 0 overflow.
+      // Mobile 390x844 portrait clamp: even with active bare-/ audio-captions + toast, drawer yields upward
+      // with 0 px overlap, >= 36 px tap targets, and 0 px horizontal overflow.
       await page.viewport(390, 844);
+      ctrl.setHideHud(false);
+      captionsEl.hidden = false;
+      const toastEl = document.createElement('div');
+      toastEl.className = 'aw-toast aw-show';
+      toastEl.style.cssText =
+        'position:fixed;bottom:68px;left:50%;transform:translateX(-50%);width:220px;height:36px;';
+      document.body.append(toastEl);
+      const mobileYieldDr = drawer.getBoundingClientRect();
+      expect(mobileYieldDr.left).toBeGreaterThanOrEqual(8);
+      expect(mobileYieldDr.right).toBeLessThanOrEqual(382);
+      expect(mobileYieldDr.top).toBeGreaterThanOrEqual(8);
+      expect(mobileYieldDr.bottom).toBeLessThanOrEqual(844 - 150);
+      expect(rectsOverlap(mobileYieldDr, captionsEl.getBoundingClientRect())).toBe(false);
+      expect(rectsOverlap(mobileYieldDr, toastEl.getBoundingClientRect())).toBe(false);
+      expect(drawer.scrollWidth).toBeLessThanOrEqual(drawer.clientWidth + 1);
+      expect(bestLightBtn.getBoundingClientRect().height).toBeGreaterThanOrEqual(36);
+      toastEl.remove();
+
       captionsEl.hidden = true;
       const mobileDr = drawer.getBoundingClientRect();
       expect(mobileDr.left).toBeGreaterThanOrEqual(8);
       expect(mobileDr.right).toBeLessThanOrEqual(382);
       expect(mobileDr.top).toBeGreaterThanOrEqual(8);
       expect(mobileDr.bottom).toBeLessThanOrEqual(840);
-      expect(bestLightBtn.getBoundingClientRect().height).toBeGreaterThanOrEqual(31.5);
 
       // Escape closes Photo Mode cleanly; Shift+P ignored when IME keyCode 229.
       window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Escape', bubbles: true }));
