@@ -97,14 +97,28 @@ describe('webmcp pill top-center stacking (Chromium 1440x900)', () => {
         se.getBoundingClientRect().bottom,
       );
 
-      // Verify forced-colors stylesheet rules are present.
+      // Verify Clean View (html.aw-clean + body.aw-clean) hides pill cleanly.
+      document.documentElement.classList.add('aw-clean');
+      expect(getComputedStyle(pill).display).toBe('none');
+      document.documentElement.classList.remove('aw-clean');
+
+      document.body.classList.add('aw-clean');
+      expect(getComputedStyle(pill).display).toBe('none');
+      document.body.classList.remove('aw-clean');
+
+      // Verify forced-colors stylesheet rules are present with :disabled & zero !important.
       const styleEl = document.getElementById('aw-webmcp-style');
+      expect(styleEl?.textContent).not.toContain('!important');
       expect(styleEl?.textContent).toContain('@media (forced-colors: active)');
       expect(styleEl?.textContent).toContain('ButtonFace');
+      expect(styleEl?.textContent).toContain('GrayText');
       expect(styleEl?.textContent).toContain('Highlight');
     } finally {
       for (const el of created) el.remove();
+      document.documentElement.classList.remove('aw-clean');
+      document.body.classList.remove('aw-clean');
       ctrl.stop();
     }
+    expect(document.getElementById('aw-webmcp-style')).toBeNull();
   });
 });

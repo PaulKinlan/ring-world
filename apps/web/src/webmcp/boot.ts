@@ -6,7 +6,12 @@ import type { App } from '../app.ts';
 import { hasOpenModalDialog, isEditableKeyTarget } from '../keyboard-guards.ts';
 import type { WorkerFrameCaptureHandle } from '../postcard/worker-capture.ts';
 import { createShadowWorldCache, type ShadowWorldCache } from './shadow-world.ts';
-import { parseWebMcpWeatherSnapshot, WEBMCP_WEATHER_EVENT } from './telemetry.ts';
+import {
+  createWebMcpLiveActivityTracker,
+  parseWebMcpWeatherSnapshot,
+  WEBMCP_LIVE_ACTIVITY_EVENTS,
+  WEBMCP_WEATHER_EVENT,
+} from './telemetry.ts';
 import { createWebMcpTools } from './tools.ts';
 import {
   type ModelContextLike,
@@ -20,7 +25,7 @@ import {
 const STYLE_ID = 'aw-webmcp-style';
 const PILL_CLASS = 'aw-webmcp-pill';
 
-const WEBMCP_CSS = `
+export const WEBMCP_CSS = `
 .${PILL_CLASS} {
   position: fixed;
   top: 60px;
@@ -90,18 +95,32 @@ body:has(.aw-oneill-pill:not([hidden])):has(.aw-first-light:not([hidden])):has(.
   padding: 3px 9px;
   cursor: pointer;
 }
-.${PILL_CLASS}__btn:hover,
+.${PILL_CLASS}__btn:hover:not(:disabled),
 .${PILL_CLASS}__btn:focus-visible {
   background: rgba(255, 255, 255, 0.2);
   outline: 2px solid rgba(140, 210, 255, 0.75);
   outline-offset: 1px;
 }
+.${PILL_CLASS}__btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+html.aw-clean .${PILL_CLASS},
+body.aw-clean .${PILL_CLASS},
 body:has(.aw-ui.aw-clean) .${PILL_CLASS},
 .aw-clean .${PILL_CLASS} {
   display: none;
 }
+@media (prefers-reduced-motion: reduce) {
+  .${PILL_CLASS},
+  .${PILL_CLASS}__btn {
+    transition: none;
+    animation: none;
+  }
+}
 @media (forced-colors: active) {
   .${PILL_CLASS} {
+    forced-color-adjust: auto;
     background: Canvas;
     color: CanvasText;
     border-color: CanvasText;
@@ -114,17 +133,25 @@ body:has(.aw-ui.aw-clean) .${PILL_CLASS},
   .${PILL_CLASS}[data-state="paused"] .${PILL_CLASS}__dot {
     background: CanvasText;
   }
-  .${PILL_CLASS}__btn {
+  .${PILL_CLASS}__btn,
+  .${PILL_CLASS}__btn:hover:not(:disabled) {
+    forced-color-adjust: auto;
     background: ButtonFace;
     color: ButtonText;
     border-color: ButtonText;
   }
-  .${PILL_CLASS}__btn:hover {
-    background: ButtonFace;
-    color: ButtonText;
+  .${PILL_CLASS}__btn:hover:not(:disabled) {
     border-color: Highlight;
   }
+  .${PILL_CLASS}__btn:disabled {
+    forced-color-adjust: auto;
+    background: ButtonFace;
+    color: GrayText;
+    border-color: GrayText;
+    opacity: 1;
+  }
   .${PILL_CLASS}__btn:focus-visible {
+    forced-color-adjust: auto;
     background: ButtonFace;
     color: ButtonText;
     border-color: Highlight;
@@ -175,7 +202,7 @@ function emitStatus(doc: Pick<Document, 'dispatchEvent'>, detail: WebMcpStatusDe
  */
 export function shouldIgnoreWebMcpHotkey(e: KeyboardEvent, doc: Document): boolean {
   if (!e || !doc) return true;
-  if (e.defaultPrevented || e.repeat || e.isComposing) return true;
+  if (e.defaultPrevented || e.repeat || e.isComposing || e.keyCode === 229) return true;
   if (!e.altKey || !e.shiftKey || e.ctrlKey || e.metaKey) return true;
   if (e.code !== 'KeyM') return true;
   const rawTarget =
@@ -188,6 +215,7 @@ export function shouldIgnoreWebMcpHotkey(e: KeyboardEvent, doc: Document): boole
   }
   if (hasOpenModalDialog(doc)) return true;
   if (doc.documentElement?.classList?.contains('aw-clean')) return true;
+  if (doc.body?.classList?.contains('aw-clean')) return true;
   if (typeof doc.querySelector === 'function') {
     try {
       if (
@@ -211,16 +239,42 @@ function resolveBrowserModelContext(): ModelContextLike | null {
   return mc && typeof mc === 'object' ? (mc as ModelContextLike) : null;
 }
 
-function ensureStyle(doc: Document): void {
-  if (!doc?.head || typeof doc.createElement !== 'function') return;
+const styleRefCounts = new WeakMap<Document, { node: HTMLStyleElement; refs: number }>();
+
+function acquireStyle(doc: Document): () => void {
+  const existing = styleRefCounts.get(doc);
+  if (existing) {
+    existing.refs += 1;
+    return () => releaseStyle(doc);
+  }
+  if (!doc?.head || typeof doc.createElement !== 'function') return () => {};
   try {
-    if (typeof doc.getElementById === 'function' && doc.getElementById(STYLE_ID)) return;
+    const existingEl =
+      typeof doc.getElementById === 'function'
+        ? (doc.getElementById(STYLE_ID) as HTMLStyleElement | null)
+        : null;
+    if (existingEl) {
+      styleRefCounts.set(doc, { node: existingEl, refs: 1 });
+      return () => releaseStyle(doc);
+    }
     const style = doc.createElement('style');
     style.id = STYLE_ID;
     style.textContent = WEBMCP_CSS;
     doc.head.appendChild(style);
+    styleRefCounts.set(doc, { node: style, refs: 1 });
+    return () => releaseStyle(doc);
   } catch {
-    // Ignore style injection errors in minimal DOM stubs.
+    return () => {};
+  }
+}
+
+function releaseStyle(doc: Document): void {
+  const rec = styleRefCounts.get(doc);
+  if (!rec) return;
+  rec.refs -= 1;
+  if (rec.refs <= 0) {
+    styleRefCounts.delete(doc);
+    safeCall(() => rec.node.remove());
   }
 }
 
@@ -234,7 +288,7 @@ interface PillDom {
 function mountPill(doc: Document, onTogglePause: () => void): PillDom | null {
   if (!doc?.body || typeof doc.createElement !== 'function') return null;
   try {
-    ensureStyle(doc);
+    const release = acquireStyle(doc);
     const root = doc.createElement('div');
     root.className = PILL_CLASS;
     root.setAttribute('role', 'status');
@@ -272,6 +326,7 @@ function mountPill(doc: Document, onTogglePause: () => void): PillDom | null {
         safeCall(() => button.removeEventListener('click', onClick));
         safeCall(() => root.removeEventListener('keydown', onKeyStop));
         safeCall(() => root.remove());
+        safeCall(release);
       },
     };
   } catch {
@@ -300,6 +355,8 @@ export function attachWebMcp(app: App, opts: AttachWebMcpOptions = {}): WebMcpCo
   let lastTool: string | null = null;
   let registeredWithBrowser = false;
   let latestWeather: WebMcpWeatherTelemetry | null = null;
+  const liveActivityTracker = createWebMcpLiveActivityTracker();
+  const seenPassiveEvents = new WeakSet<Event>();
 
   const toolAbort = typeof AbortController === 'function' ? new AbortController() : null;
   const unregisterHooks: Array<() => void> = [];
@@ -311,6 +368,7 @@ export function attachWebMcp(app: App, opts: AttachWebMcpOptions = {}): WebMcpCo
     isPaused: () => paused,
     isStopped: () => stopped,
     getLatestWeather: () => latestWeather,
+    getLiveActivity: () => liveActivityTracker.snapshot(),
     ...(safeOpts.capture !== undefined ? { capture: safeOpts.capture } : {}),
     ...(safeOpts.encodeCapture !== undefined ? { encodeCapture: safeOpts.encodeCapture } : {}),
     onActivity(toolName) {
@@ -410,16 +468,28 @@ export function attachWebMcp(app: App, opts: AttachWebMcpOptions = {}): WebMcpCo
   win?.addEventListener('keydown', onKeyDown as EventListener);
 
   const onWeather = (ev: Event): void => {
-    if (stopped) return;
+    if (stopped || !ev || seenPassiveEvents.has(ev)) return;
+    seenPassiveEvents.add(ev);
     const parsed = parseWebMcpWeatherSnapshot((ev as CustomEvent<unknown>).detail);
     if (parsed) latestWeather = parsed;
   };
-  win?.addEventListener?.(WEBMCP_WEATHER_EVENT, onWeather);
-  doc?.addEventListener?.(WEBMCP_WEATHER_EVENT, onWeather);
+  win?.addEventListener?.(WEBMCP_WEATHER_EVENT, onWeather, { passive: true });
+  doc?.addEventListener?.(WEBMCP_WEATHER_EVENT, onWeather, { passive: true });
+
+  const onLiveActivity = (ev: Event): void => {
+    if (stopped || !ev || seenPassiveEvents.has(ev)) return;
+    seenPassiveEvents.add(ev);
+    liveActivityTracker.applyEvent(ev.type, (ev as CustomEvent<unknown>).detail);
+  };
+  for (const eventName of WEBMCP_LIVE_ACTIVITY_EVENTS) {
+    doc?.addEventListener?.(eventName, onLiveActivity, { passive: true });
+    win?.addEventListener?.(eventName, onLiveActivity, { passive: true });
+  }
 
   const offRing = app?.onRingChange?.(() => {
     if (stopped) return;
     latestWeather = null;
+    liveActivityTracker.reset();
     bundle.abortActiveMove();
     shadow.invalidate();
     syncUiAndBroadcast();
@@ -469,7 +539,12 @@ export function attachWebMcp(app: App, opts: AttachWebMcpOptions = {}): WebMcpCo
       safeCall(() => win?.removeEventListener('keydown', onKeyDown as EventListener));
       safeCall(() => win?.removeEventListener?.(WEBMCP_WEATHER_EVENT, onWeather));
       safeCall(() => doc?.removeEventListener?.(WEBMCP_WEATHER_EVENT, onWeather));
+      for (const eventName of WEBMCP_LIVE_ACTIVITY_EVENTS) {
+        safeCall(() => doc?.removeEventListener?.(eventName, onLiveActivity));
+        safeCall(() => win?.removeEventListener?.(eventName, onLiveActivity));
+      }
       latestWeather = null;
+      liveActivityTracker.reset();
       safeCall(() => toolAbort?.abort());
       for (const unregister of unregisterHooks) safeCall(unregister);
       unregisterHooks.length = 0;

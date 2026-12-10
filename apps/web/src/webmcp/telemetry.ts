@@ -16,6 +16,7 @@ import { tAt } from '../world.ts';
 import { describeWebMcpHabitat } from './habitat.ts';
 import type {
   WebMcpEnvironmentTelemetryResponse,
+  WebMcpLiveActivitySnapshot,
   WebMcpPreviewWorldGeneratorResponse,
   WebMcpSolarPhase,
   WebMcpWeatherTelemetry,
@@ -23,6 +24,161 @@ import type {
 
 /** CustomEvent name dispatched on `window` by `?flags=weather` whenever local weather updates. */
 export const WEBMCP_WEATHER_EVENT = 'arcward:weather';
+
+export const WEBMCP_BUILDING_ENCLOSURE_EVENT = 'arcward:building-enclosure';
+export const WEBMCP_CRAFT_ENVELOPE_EVENT = 'arcward:craft-flight-envelope';
+export const WEBMCP_TRANSIT_RIDE_EVENT = 'arcward:transit-ride';
+export const WEBMCP_DIG_SALVAGE_EVENT = 'arcward:dig-salvage-yield';
+export const WEBMCP_SYSTEM_SPACE_EVENT = 'arcward:system-space-render';
+export const WEBMCP_SHARED_WORLD_SYNC_EVENT = 'arcward:shared-world-sync';
+
+export const WEBMCP_LIVE_ACTIVITY_EVENTS = [
+  WEBMCP_BUILDING_ENCLOSURE_EVENT,
+  WEBMCP_CRAFT_ENVELOPE_EVENT,
+  WEBMCP_TRANSIT_RIDE_EVENT,
+  WEBMCP_DIG_SALVAGE_EVENT,
+  WEBMCP_SYSTEM_SPACE_EVENT,
+  WEBMCP_SHARED_WORLD_SYNC_EVENT,
+] as const;
+
+const FLIGHT_REGIMES = new Set([
+  'surface-aero',
+  'stratosphere-blend',
+  'exosphere-rcs',
+  'orbital-handoff',
+  'oneill-axial-lowg',
+]);
+
+const ACTIVE_TRANSIT_PHASES = new Set([
+  'boarding',
+  'tube-cruise',
+  'rim-ascend',
+  'rim-cruise',
+  'arriving',
+]);
+
+export interface WebMcpLiveActivityTracker {
+  applyEvent(eventType: string, detail: unknown): boolean;
+  snapshot(): WebMcpLiveActivitySnapshot;
+  reset(): void;
+}
+
+/** Tracks passive live M3/M4/M5/M6 DOM signals for `arcward_get_environment_telemetry` (v9). */
+export function createWebMcpLiveActivityTracker(): WebMcpLiveActivityTracker {
+  let shelter: WebMcpLiveActivitySnapshot['shelter'] = null;
+  let flight: WebMcpLiveActivitySnapshot['flight'] = null;
+  let transit: WebMcpLiveActivitySnapshot['transit'] = null;
+  let digging: WebMcpLiveActivitySnapshot['digging'] = null;
+  let systemSpace: WebMcpLiveActivitySnapshot['systemSpace'] = null;
+  let sharedWorld: WebMcpLiveActivitySnapshot['sharedWorld'] = null;
+
+  return {
+    applyEvent(eventType: string, detail: unknown): boolean {
+      if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return false;
+      const rec = detail as Record<string, unknown>;
+      if (eventType === WEBMCP_BUILDING_ENCLOSURE_EVENT) {
+        const enclosure = Math.max(0, Math.min(1, finiteOrNull(rec.enclosure) ?? 0));
+        const enclosed = rec.enclosed === true;
+        const hearthLit = rec.hearthLit === true;
+        const pressurized = rec.pressurized === true;
+        shelter =
+          enclosed || hearthLit || pressurized || enclosure >= 0.45
+            ? { enclosed, hearthLit, pressurized, enclosure: round3(enclosure) }
+            : null;
+        return true;
+      }
+      if (eventType === WEBMCP_CRAFT_ENVELOPE_EVENT) {
+        const rawRegime = typeof rec.regime === 'string' ? rec.regime.trim().toLowerCase() : '';
+        if (!FLIGHT_REGIMES.has(rawRegime)) return false;
+        flight = {
+          regime: rawRegime as NonNullable<WebMcpLiveActivitySnapshot['flight']>['regime'],
+          altitudeM: round1(Math.max(0, finiteOrNull(rec.altitudeM) ?? 0)),
+          rcsAuthority: round3(Math.max(0, Math.min(1, finiteOrNull(rec.rcsAuthority) ?? 0))),
+          orbitalHandoffReady: rec.orbitalHandoffReady === true,
+          overOptionBWindow: rec.overOptionBWindow === true,
+        };
+        return true;
+      }
+      if (eventType === WEBMCP_TRANSIT_RIDE_EVENT) {
+        if (rec.active === false) {
+          transit = null;
+          return true;
+        }
+        const ride =
+          rec.ride && typeof rec.ride === 'object' && !Array.isArray(rec.ride)
+            ? (rec.ride as Record<string, unknown>)
+            : null;
+        const phase = typeof ride?.phase === 'string' ? ride.phase.trim().toLowerCase() : '';
+        if (!ride || phase === 'idle' || !ACTIVE_TRANSIT_PHASES.has(phase)) {
+          transit = null;
+          return true;
+        }
+        transit = {
+          phase: phase as NonNullable<WebMcpLiveActivitySnapshot['transit']>['phase'],
+          toName: typeof ride.toName === 'string' ? ride.toName.trim().slice(0, 48) : '',
+          speedKms: round1(Math.max(0, finiteOrNull(ride.speedKms) ?? 0)),
+        };
+        return true;
+      }
+      if (eventType === WEBMCP_DIG_SALVAGE_EVENT) {
+        const vol = finiteOrNull(rec.excavatedVolumeM3) ?? 0;
+        if (rec.active === false || vol <= 0) {
+          digging = null;
+          return true;
+        }
+        digging = {
+          stratum: typeof rec.stratum === 'string' ? rec.stratum.trim().slice(0, 32) : 'terrain',
+          excavatedVolumeM3: round3(vol),
+          depthBelowSurfaceM: round1(Math.max(0, finiteOrNull(rec.depthBelowSurfaceM) ?? 0)),
+        };
+        return true;
+      }
+      if (eventType === WEBMCP_SYSTEM_SPACE_EVENT) {
+        if (rec.active !== true) {
+          systemSpace = null;
+          return true;
+        }
+        systemSpace = {
+          active: true,
+          launchArcProgress: round3(
+            Math.max(0, Math.min(1, finiteOrNull(rec.launchArcProgress) ?? 0)),
+          ),
+          gateApproach01: round3(Math.max(0, Math.min(1, finiteOrNull(rec.gateApproach01) ?? 0))),
+          mirrorDeploy: round3(Math.max(0, Math.min(1, finiteOrNull(rec.mirrorDeploy) ?? 0))),
+        };
+        return true;
+      }
+      if (eventType === WEBMCP_SHARED_WORLD_SYNC_EVENT) {
+        const activeRegionCount = Array.isArray(rec.activeRegions)
+          ? rec.activeRegions.length
+          : Math.max(0, Math.floor(finiteOrNull(rec.activeRegions) ?? 0));
+        const rejectedCount = Math.max(0, Math.floor(finiteOrNull(rec.rejectedCount) ?? 0));
+        const evictedCount = Math.max(0, Math.floor(finiteOrNull(rec.evictedCount) ?? 0));
+        sharedWorld = {
+          sharedMode: Boolean(rec.sharedMode),
+          ringKey: typeof rec.ringKey === 'string' ? rec.ringKey.trim().toLowerCase() : '',
+          activeRegionCount,
+          handoffCount: Math.max(0, Math.floor(finiteOrNull(rec.handoffCount) ?? 0)),
+          rollbackCount: Math.max(rejectedCount, evictedCount),
+          online: rec.online !== false,
+        };
+        return true;
+      }
+      return false;
+    },
+    snapshot(): WebMcpLiveActivitySnapshot {
+      return { shelter, flight, transit, digging, systemSpace, sharedWorld };
+    },
+    reset(): void {
+      shelter = null;
+      flight = null;
+      transit = null;
+      digging = null;
+      systemSpace = null;
+      sharedWorld = null;
+    },
+  };
+}
 
 const MIN_PREVIEW_SAMPLES = 16;
 const MAX_PREVIEW_SAMPLES = 64;
@@ -106,6 +262,7 @@ export function solarPhaseFromDayFraction(dayFraction: number): WebMcpSolarPhase
 export function buildWebMcpEnvironmentTelemetry(
   app: App,
   latestWeather: WebMcpWeatherTelemetry | null,
+  liveActivity?: WebMcpLiveActivitySnapshot | null,
 ): WebMcpEnvironmentTelemetryResponse | null {
   const spec = app?.spec;
   if (!spec) return null;
@@ -145,6 +302,7 @@ export function buildWebMcpEnvironmentTelemetry(
       phase,
     },
     weather: latestWeather,
+    ...(liveActivity ? { liveActivity } : {}),
     activeFlags,
   };
 }
