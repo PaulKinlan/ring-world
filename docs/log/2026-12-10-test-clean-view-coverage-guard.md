@@ -22,4 +22,4 @@ Adds `apps/web/src/flags/clean-view-coverage.test.ts` (pure Node Vitest test) so
 - `pnpm --filter @arcward/web exec biome check src/flags/clean-view-coverage.test.ts`: clean.
 - `pnpm --filter @arcward/web exec tsc --noEmit -p tsconfig.json`: pass.
 - `pnpm --filter @arcward/web exec vitest run --project node src/flags/clean-view-coverage.test.ts`: **1/1 file, 3/3 tests** passed (10 ms test time).
-- Full `pnpm check`: pending `[chromium-slot]`.
+- Uncached full `pnpm check` on `cd169400f` (after merging `origin/main` `d1f7fc9af`): **pass in 73 s** (`18/18` repo checks in `3.2 s`; `@arcward/web` lint `970` files, typecheck, build, `test:node` **271/271 files / 1,541/1,541 tests**, `@arcward/web:test:browser` in `51.4 s`: `chromium-isolated` **96/96 files / 256/256 tests**, `vitest.copy.config.ts` 22/23 files / 72/74 tests with pre-existing `skeleton-shared.browser.test.ts` skip).
