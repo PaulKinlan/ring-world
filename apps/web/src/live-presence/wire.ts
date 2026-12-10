@@ -91,7 +91,7 @@ export function encodePosePacket(
   target?: Uint8Array,
   byteOffset = 0,
 ): Uint8Array {
-  if (!packet || typeof packet !== 'object') {
+  if (!packet || typeof packet !== 'object' || Array.isArray(packet)) {
     throw new RangeError('encodePosePacket: packet is required');
   }
   const ver = packet.version ?? POSE_PACKET_VERSION;
@@ -134,6 +134,7 @@ export function encodePosePacket(
 
   const out = target ?? new Uint8Array(POSE_PACKET_BYTES);
   if (
+    !(out instanceof Uint8Array) ||
     !Number.isInteger(byteOffset) ||
     byteOffset < 0 ||
     byteOffset + POSE_PACKET_BYTES > out.byteLength
@@ -325,19 +326,27 @@ export function posePacketFromJson(raw: unknown): PosePacket | null {
  * with zero float64 precision loss across great-ring circumferences.
  */
 export function posePacketToRingPos(packet: Readonly<PosePacket>, circumferenceM: number): RingPos {
+  if (!packet || typeof packet !== 'object' || Array.isArray(packet)) {
+    return { ts0: 0, s: 0, u: 0, h: 0 };
+  }
   const safeC = Number.isFinite(circumferenceM) && circumferenceM > 0 ? circumferenceM : 0;
   const tilesPerRegion = SHARED_WORLD_REGION_EDGE_M / TILE_BASE_M; // 32 exact
-  const localTileOffset = Math.floor(packet.sRegionM / TILE_BASE_M);
-  const localS = packet.sRegionM - localTileOffset * TILE_BASE_M;
-  const rawTs0 = packet.rs * tilesPerRegion + localTileOffset;
+  const safeSRegion = Number.isFinite(packet.sRegionM) ? packet.sRegionM : 0;
+  const safeURegion = Number.isFinite(packet.uRegionM) ? packet.uRegionM : 0;
+  const safeRs = Number.isFinite(packet.rs) ? Math.trunc(packet.rs) : 0;
+  const safeRu = Number.isFinite(packet.ru) ? Math.trunc(packet.ru) : 0;
+  const safeH = Number.isFinite(packet.h) ? packet.h : 0;
+  const localTileOffset = Math.floor(safeSRegion / TILE_BASE_M);
+  const localS = safeSRegion - localTileOffset * TILE_BASE_M;
   const tilesAround = safeC > 0 ? Math.max(1, Math.round(safeC / TILE_BASE_M)) : 0;
+  const rawTs0 = safeRs * tilesPerRegion + localTileOffset;
   const ts0 = tilesAround > 0 ? floorMod(rawTs0, tilesAround) : rawTs0;
-  const u = packet.ru * SHARED_WORLD_REGION_EDGE_M + packet.uRegionM;
+  const u = safeRu * SHARED_WORLD_REGION_EDGE_M + safeURegion;
   return {
-    ts0: unzero(ts0),
-    s: unzero(localS),
-    u: unzero(u),
-    h: unzero(packet.h),
+    ts0: Number.isFinite(ts0) ? unzero(ts0) : 0,
+    s: Number.isFinite(localS) ? unzero(localS) : 0,
+    u: Number.isFinite(u) ? unzero(u) : 0,
+    h: unzero(safeH),
   };
 }
 
@@ -354,17 +363,31 @@ export function ringPosToRegionLocal(
   readonly sRegionM: number;
   readonly uRegionM: number;
 } {
+  if (!pos || typeof pos !== 'object' || Array.isArray(pos)) {
+    return { rs: 0, ru: 0, sRegionM: 0, uRegionM: 0 };
+  }
   const safeC = Number.isFinite(circumferenceM) && circumferenceM > 0 ? circumferenceM : 0;
   const tilesPerRegion = SHARED_WORLD_REGION_EDGE_M / TILE_BASE_M; // 32 exact
   const ts0 = Number.isFinite(pos.ts0) ? pos.ts0 : 0;
   const s = Number.isFinite(pos.s) ? pos.s : 0;
   const u = Number.isFinite(pos.u) ? pos.u : 0;
 
-  const extraTiles = Math.floor(s / TILE_BASE_M);
-  const remS = s - extraTiles * TILE_BASE_M;
-  const totalTiles = ts0 + extraTiles;
   const regionsPerRing =
     safeC > 0 ? Math.max(1, Math.round(safeC / SHARED_WORLD_REGION_EDGE_M)) : 0;
+  const tilesPerRing = regionsPerRing > 0 ? regionsPerRing * tilesPerRegion : 0;
+
+  let remS = 0;
+  let totalTiles = 0;
+  if (tilesPerRing > 0) {
+    const wrappedS = floorMod(s, safeC);
+    const extraTiles = Math.floor(wrappedS / TILE_BASE_M);
+    remS = wrappedS - extraTiles * TILE_BASE_M;
+    totalTiles = floorMod(floorMod(ts0, tilesPerRing) + extraTiles, tilesPerRing);
+  } else {
+    const extraTiles = Math.floor(s / TILE_BASE_M);
+    remS = s - extraTiles * TILE_BASE_M;
+    totalTiles = ts0 + extraTiles;
+  }
   const rawRs = Math.floor(totalTiles / tilesPerRegion);
   const rs = regionsPerRing > 0 ? floorMod(rawRs, regionsPerRing) : rawRs;
   const tileInRegion = floorMod(totalTiles, tilesPerRegion);
@@ -374,10 +397,10 @@ export function ringPosToRegionLocal(
   const uRegionM = u - ru * SHARED_WORLD_REGION_EDGE_M;
 
   return {
-    rs: unzero(rs),
-    ru: unzero(ru),
-    sRegionM: unzero(sRegionM),
-    uRegionM: unzero(uRegionM),
+    rs: Number.isFinite(rs) ? unzero(rs) : 0,
+    ru: Number.isFinite(ru) ? unzero(ru) : 0,
+    sRegionM: Number.isFinite(sRegionM) ? unzero(sRegionM) : 0,
+    uRegionM: Number.isFinite(uRegionM) ? unzero(uRegionM) : 0,
   };
 }
 
@@ -398,6 +421,23 @@ export function poseSendIntervalMs(mode: PresenceMoveMode, moving: boolean): num
   return hz > 0 ? 1000 / hz : Number.POSITIVE_INFINITY;
 }
 
+function normalizeWsOrigin(origin: string): string {
+  if (typeof origin === 'string') {
+    const trimmed = origin.trim().replace(/\/+$/, '');
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol === 'http:') return `ws://${parsed.host}`;
+      if (parsed.protocol === 'https:') return `wss://${parsed.host}`;
+      if (parsed.protocol === 'ws:' || parsed.protocol === 'wss:') {
+        return `${parsed.protocol}//${parsed.host}`;
+      }
+    } catch {
+      // Fall through to default origin.
+    }
+  }
+  return 'wss://arcward.app';
+}
+
 /** Builds a WebSocket URL (`ws://` or `wss://`) for a `RegionShardDO` endpoint. */
 export function buildRegionShardWsUrl(
   origin: string,
@@ -405,25 +445,24 @@ export function buildRegionShardWsUrl(
   coord: Readonly<SharedWorldRegionCoord>,
   opts: { readonly readOnly?: boolean; readonly hideAgents?: boolean } = {},
 ): string {
-  const wsOrigin = origin
-    .replace(/^http:/i, 'ws:')
-    .replace(/^https:/i, 'wss:')
-    .replace(/\/+$/, '');
-  const rk = encodeURIComponent(ringKey);
+  const wsOrigin = normalizeWsOrigin(origin);
+  const rk = encodeURIComponent(typeof ringKey === 'string' ? ringKey : '');
+  const safeOpts = opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
+  const rs =
+    coord && typeof coord === 'object' && Number.isFinite(coord.rs) ? Math.trunc(coord.rs) : 0;
+  const ru =
+    coord && typeof coord === 'object' && Number.isFinite(coord.ru) ? Math.trunc(coord.ru) : 0;
   const params: string[] = [];
-  if (opts.readOnly) params.push('ro=1');
-  if (opts.hideAgents) params.push('hideAgents=1');
+  if (safeOpts.readOnly) params.push('ro=1');
+  if (safeOpts.hideAgents) params.push('hideAgents=1');
   const query = params.length > 0 ? `?${params.join('&')}` : '';
-  return `${wsOrigin}/_/w/${rk}/shard/${coord.rs}/${coord.ru}/ws${query}`;
+  return `${wsOrigin}/_/w/${rk}/shard/${rs}/${ru}/ws${query}`;
 }
 
 /** Builds a WebSocket URL (`ws://` or `wss://`) for the ring-wide `RingPresenceDO` endpoint. */
 export function buildRingPresenceWsUrl(origin: string, ringKey: string): string {
-  const wsOrigin = origin
-    .replace(/^http:/i, 'ws:')
-    .replace(/^https:/i, 'wss:')
-    .replace(/\/+$/, '');
-  const rk = encodeURIComponent(ringKey);
+  const wsOrigin = normalizeWsOrigin(origin);
+  const rk = encodeURIComponent(typeof ringKey === 'string' ? ringKey : '');
   return `${wsOrigin}/_/w/${rk}/presence/ws`;
 }
 
@@ -469,6 +508,8 @@ export function openManagedSocket(
   createSocket: WebSocketFactory,
   handlers: ManagedSocketHandlers,
 ): ManagedSocket {
+  const safeHandlers: ManagedSocketHandlers =
+    handlers && typeof handlers === 'object' && !Array.isArray(handlers) ? handlers : {};
   const ws = createSocket(url);
   try {
     ws.binaryType = 'arraybuffer';
@@ -496,7 +537,7 @@ export function openManagedSocket(
     if (closed) return;
     flush();
     try {
-      handlers.onOpen?.();
+      safeHandlers.onOpen?.();
     } catch {
       // Isolate callback throws.
     }
@@ -508,7 +549,7 @@ export function openManagedSocket(
     if (data instanceof ArrayBuffer) {
       if (data.byteLength > MAX_WS_PAYLOAD_BYTES) return;
       try {
-        handlers.onBinary?.(new Uint8Array(data));
+        safeHandlers.onBinary?.(new Uint8Array(data));
       } catch {
         // Isolate binary handler throws.
       }
@@ -517,7 +558,7 @@ export function openManagedSocket(
     if (ArrayBuffer.isView(data)) {
       if (data.byteLength > MAX_WS_PAYLOAD_BYTES) return;
       try {
-        handlers.onBinary?.(new Uint8Array(data.buffer, data.byteOffset, data.byteLength));
+        safeHandlers.onBinary?.(new Uint8Array(data.buffer, data.byteOffset, data.byteLength));
       } catch {
         // Isolate binary handler throws.
       }
@@ -532,7 +573,7 @@ export function openManagedSocket(
         return;
       }
       try {
-        handlers.onJson?.(parsed);
+        safeHandlers.onJson?.(parsed);
       } catch {
         // Isolate JSON handler throws.
       }
@@ -545,7 +586,7 @@ export function openManagedSocket(
     queue.length = 0;
     cleanupListeners();
     try {
-      handlers.onClose?.();
+      safeHandlers.onClose?.();
     } catch {
       // Isolate close handler throws.
     }
@@ -566,10 +607,14 @@ export function openManagedSocket(
     }
   };
 
-  ws.addEventListener('open', onOpen);
-  ws.addEventListener('message', onMessage);
-  ws.addEventListener('close', onClose);
-  ws.addEventListener('error', onError);
+  try {
+    ws.addEventListener('open', onOpen);
+    ws.addEventListener('message', onMessage);
+    ws.addEventListener('close', onClose);
+    ws.addEventListener('error', onError);
+  } catch {
+    // Isolate listener attach errors on minimal stubs.
+  }
 
   const enqueue = (frame: string | Uint8Array): void => {
     if (closed) return;
@@ -610,7 +655,9 @@ export function openManagedSocket(
       enqueue(text);
     },
     sendBinary(bytes: Uint8Array): void {
-      if (closed || bytes.byteLength > MAX_WS_PAYLOAD_BYTES) return;
+      if (closed || !(bytes instanceof Uint8Array) || bytes.byteLength > MAX_WS_PAYLOAD_BYTES) {
+        return;
+      }
       // Defensive copy when buffering so callers reusing a scratch Uint8Array never alias queued frames.
       enqueue(ws.readyState === WS_OPEN ? bytes : bytes.slice());
     },
