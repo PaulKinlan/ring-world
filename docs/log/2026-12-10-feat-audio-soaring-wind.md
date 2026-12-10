@@ -4,7 +4,7 @@
 **Branch:** `antigravity/feat-audio-soaring-wind`
 
 ## What changed
-Stages the **26th procedural AudioWorklet** (`arcward-soaring-wind`) strictly inside `packages/audio/src/soaring-wind/{types,engine,worklet,start,public,soaring-wind.test}.ts` (zero edits to `packages/audio/src/{index.ts,worklets.test.ts,workbench.test.ts}` while `#3455` `maglev-transit` is open; will register `25 -> 26` cleanly right after `#3455` merges):
+Registers the **26th procedural AudioWorklet** (`arcward-soaring-wind`) in `packages/audio/src/soaring-wind/{types,engine,worklet,start,public,soaring-wind.test}.ts`, regenerates `packages/audio/src/index.ts`, and registers the processor in `packages/audio/src/{worklets.test.ts,workbench.test.ts}` (`25 -> 26` registered AudioWorklets; zero edits to `packages/core`, `pnpm-lock.yaml`, or existing WASM kernels):
 
 1. **4 Procedural M2/M6 High-Altitude Soaring Layers (`SoaringWindEngine`):**
    - **Airspeed-Coupled Aerodynamic Wing-Whistle:** resonant TPT SVF bandpass (`320 -> 1,950 Hz`) with stereo banking pan (`bankRad`), scaled by dynamic pressure & smooth exponential stratospheric thinning (`H = 12 km`, smooth cutoff above `30 km`).
@@ -15,7 +15,8 @@ Stages the **26th procedural AudioWorklet** (`arcward-soaring-wind`) strictly in
    - Exact `0.0000` silent fast-path in hard vacuum (`airDensity <= 0.005` or `altitudeM >= 32 km`) or when settled, `45 ms` de-zippering, `flushDenormal`, C1 soft-knee limiter, `monoAudio`, WCAG `reducedMotion`, `bigint`-safe seed, `AudioDirector`-compatible `startSoaringWind`.
 
 ## Measurements & Checks
-- `./node_modules/.bin/biome check packages/audio/src/soaring-wind/`: **6 files, 0 issues**
+- `node tools/check/src/cli.ts`: **17/17 PASS**
+- `./node_modules/.bin/biome check packages/audio/src/`: **0 issues**
 - `./node_modules/.bin/tsc -p packages/audio/tsconfig.json --noEmit`: **0 errors**
-- `@arcward/audio` Node Vitest (`src/soaring-wind/soaring-wind.test.ts`): **1/1 file, 3/3 PASS (`97 ms`)**
+- FULL `@arcward/audio` Node Vitest (`--root packages/audio --project node`): **66/66 files PASS (`26/26` AudioWorklets)**
 - **Rule-9 CPU (`measureBudget`):** **`raw = 0.0079 ms, normalised = 0.0079 ms (factor = 1.00)`** (`< 0.04 ms` real budget per 128-frame block — 5x faster than budget).
