@@ -1547,3 +1547,168 @@ describe('GroundCoverPass non-finite timeS, view, and viewport guards (#977)', (
     }
   });
 });
+
+describe('GroundCover Apple Metal 3 shader-f16 varying pack (#4722)', () => {
+  const structBody = (src: string, name: string): string => {
+    const start = src.indexOf(`struct ${name} {`);
+    expect(start).toBeGreaterThanOrEqual(0);
+    const end = src.indexOf('};', start);
+    expect(end).toBeGreaterThan(start);
+    return src.slice(start, end);
+  };
+  const fnBody = (src: string, signature: string): string => {
+    const start = src.indexOf(signature);
+    expect(start).toBeGreaterThanOrEqual(0);
+    const next = src.indexOf('\n@', start + signature.length);
+    return src.slice(start, next < 0 ? undefined : next);
+  };
+  const BARE_H_LITERAL = /(?<![\w.])\d+(?:\.\d*)?(?:e[+-]?\d+)?h\b/i;
+
+  it('packs grass VOut to gcvec3/gcvec4 (40 B -> 20 B) and prepass nrm to gcvec3 (12 B -> 6 B) while keeping clip, camRelPos and prevUvW in f32', () => {
+    const vout = structBody(groundcoverWgsl, 'VOut');
+    expect(vout).toContain('@builtin(position) pos: vec4<f32>,');
+    expect(vout).toContain('@location(0) camRelPos: vec3<f32>,');
+    expect(vout).toContain('@location(1) nrm: gcvec3,');
+    expect(vout).toContain('@location(2) col: gcvec3,');
+    expect(vout).toContain('@location(3) shading: gcvec4,');
+    expect(vout).not.toMatch(/nrm: vec3<f32>|col: vec3<f32>|shading: vec4<f32>/);
+
+    const vs = fnBody(groundcoverWgsl, 'fn vs(');
+    expect(vs).toContain('out.nrm = gcvec3(worldN);');
+    expect(vs).toContain('out.col = gcvec3(bladeCol);');
+    expect(vs).toContain('out.shading = gcvec4(vec4<f32>(lv, ao, bloomAccent, fade));');
+
+    // fs widens each packed varying exactly once; colH clamps the f16 albedo natively (ordered, NaN-safe).
+    const fs = fnBody(groundcoverWgsl, 'fn fs(');
+    expect(fs).toContain('let nrmIn = vec3<f32>(in.nrm);');
+    expect(fs).toContain('let colIn = vec3<f32>(in.col);');
+    expect(fs).toContain('let shadingIn = vec4<f32>(in.shading);');
+    expect(fs.match(/in\.nrm/g)?.length).toBe(1);
+    expect(fs.match(/in\.shading/g)?.length).toBe(1);
+    expect(fs).toContain('(in.col >= gcvec3(gcf16(0.0))) & (in.col <= gcvec3(gcf16(4.0)))');
+    expect(fs).not.toContain('safeCol');
+    expect(fs).not.toMatch(/\b([A-Za-z0-9_.]+)\s*==\s*\1\b/);
+
+    for (const prepass of [GROUNDCOVER_PREPASS_SHADER_WGSL, GROUNDCOVER_PREPASS_SHADER_F16_WGSL]) {
+      const pv = structBody(prepass, 'PrepassVOut');
+      expect(pv).toContain('@invariant @builtin(position) pos: vec4<f32>,');
+      expect(pv).toContain('@location(0) camRelPos: vec3<f32>,');
+      expect(pv).toContain('@location(1) nrm: gcvec3,');
+      expect(pv).toContain('@location(2) prevUvW: vec3<f32>,');
+      expect(prepass).toContain('out.nrm = gcvec3(worldN);');
+      expect(prepass).toContain('var N = in.nrm;');
+    }
+
+    // Both lit + prepass builds (f16 and f32 fallback) carry the aliases and zero bare `h` literals.
+    for (const [wgsl, f16] of [
+      [GROUNDCOVER_SHADER_WGSL, false],
+      [GROUNDCOVER_SHADER_F16_WGSL, true],
+      [GROUNDCOVER_PREPASS_SHADER_WGSL, false],
+      [GROUNDCOVER_PREPASS_SHADER_F16_WGSL, true],
+    ] as const) {
+      expect(wgsl.startsWith('enable f16;\n')).toBe(f16);
+      expect(wgsl).toContain(f16 ? 'alias gcvec3 = vec3<f16>;' : 'alias gcvec3 = vec3<f32>;');
+      expect(wgsl).toContain(f16 ? 'alias gcvec4 = vec4<f16>;' : 'alias gcvec4 = vec4<f32>;');
+      expect(wgsl).not.toMatch(BARE_H_LITERAL);
+    }
+    expect(GROUNDCOVER_SHADER_F16_WGSL).toContain('@invariant @builtin(position) pos: vec4<f32>,');
+  });
+
+  it('keeps f16-interpolated normal, albedo and shading within lighting parity of f32 across 2,000 blade samples', () => {
+    const f32Arr = new Float32Array(1);
+    const u32Arr = new Uint32Array(f32Arr.buffer);
+    // IEEE-754 binary16 round-to-nearest-even with GPU flush-to-zero (|x| < 2^-14 -> 0).
+    const q16 = (x: number): number => {
+      if (!Number.isFinite(x)) return x;
+      const sign = x < 0 ? -1 : 1;
+      const ax = Math.abs(x);
+      if (ax < 6.103515625e-5) return 0;
+      if (ax > 65504) return sign * Number.POSITIVE_INFINITY;
+      f32Arr[0] = ax;
+      const bits = u32Arr[0] ?? 0;
+      let exp = ((bits >>> 23) & 0xff) - 127;
+      const mant = bits & 0x7fffff;
+      const trunc = mant >>> 13;
+      const rem = mant & 0x1fff;
+      let rounded = trunc;
+      if (rem > 0x1000 || (rem === 0x1000 && (trunc & 1) === 1)) rounded++;
+      if (rounded >= 1024) {
+        rounded = 0;
+        exp++;
+      }
+      if (exp > 15) return sign * Number.POSITIVE_INFINITY;
+      return sign * (1 + rounded / 1024) * 2 ** exp;
+    };
+    let seed = 0x47c0_ffee;
+    const rnd = (): number => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+    const norm3 = (v: [number, number, number]): [number, number, number] => {
+      const l = Math.hypot(v[0], v[1], v[2]);
+      return l > 1e-8 ? [v[0] / l, v[1] / l, v[2] / l] : [0, 0, 1];
+    };
+    const smooth = (e0: number, e1: number, x: number): number => {
+      const t = Math.min(1, Math.max(0, (x - e0) / (e1 - e0)));
+      return t * t * (3 - 2 * t);
+    };
+    const L = norm3([0.35, -0.2, 0.9]);
+    // fs front-end: renormalised N, brightTrim albedo, wrap diffuse + hemi fill, scaled by ao.
+    const shade = (nrm: number[], col: number[], sh: number[]): [number, number, number] => {
+      const N = norm3([nrm[0] ?? 0, nrm[1] ?? 0, nrm[2] ?? 1]);
+      const lv = sh[0] ?? 0;
+      const ao = sh[1] ?? 0;
+      const bloom = sh[2] ?? 0;
+      const luma = (col[0] ?? 0) * 0.2126 + (col[1] ?? 0) * 0.7152 + (col[2] ?? 0) * 0.0722;
+      const trim = (1 + (0.85 - 1) * smooth(0.28, 0.58, luma)) * (1 + 0.05 * bloom * lv);
+      const ndl = N[0] * L[0] + N[1] * L[1] + N[2] * L[2];
+      const wrap = Math.max(0, (ndl + 0.65) / 1.65);
+      const hemi = 0.12 + 0.18 * (0.5 + 0.5 * N[2]);
+      const k = (hemi + wrap * 2.15) * Math.max(ao, 0);
+      return [(col[0] ?? 0) * trim * k, (col[1] ?? 0) * trim * k, (col[2] ?? 0) * trim * k];
+    };
+
+    let maxAbs = 0;
+    let maxRel = 0;
+    let maxNormalErr = 0;
+    for (let i = 0; i < 2000; i++) {
+      const nrm = norm3([rnd() * 2 - 1, rnd() * 2 - 1, 0.28 + rnd() * 0.72]);
+      const col = [rnd() * 1.18, rnd() * 1.18, rnd() * 1.18];
+      const isPollen = i % 9 === 0;
+      const lv = rnd();
+      const ao = isPollen ? -Math.max(0.05, rnd()) : 0.55 + rnd() * 0.57;
+      const sh = [lv, ao, rnd(), rnd()];
+
+      const nrmH = nrm.map(q16);
+      const colH = col.map(q16);
+      const shH = sh.map(q16);
+      // Pollen discrimination (ao < 0) and the lv > 1e-4 tip gates survive the f16 pack unchanged.
+      expect((shH[1] ?? 0) < 0).toBe(ao < 0);
+      expect((shH[0] ?? 0) > 1e-4).toBe(lv > 1e-4);
+      for (const c of [...nrmH, ...colH, ...shH]) expect(Number.isFinite(c)).toBe(true);
+
+      const nA = norm3(nrm as [number, number, number]);
+      const nB = norm3(nrmH as [number, number, number]);
+      maxNormalErr = Math.max(
+        maxNormalErr,
+        Math.hypot(nA[0] - nB[0], nA[1] - nB[1], nA[2] - nB[2]),
+      );
+
+      const ref = shade(nrm, col, sh);
+      const got = shade(nrmH, colH, shH);
+      for (let ch = 0; ch < 3; ch++) {
+        const a = ref[ch] ?? 0;
+        const d = Math.abs((got[ch] ?? 0) - a);
+        maxAbs = Math.max(maxAbs, d);
+        if (a > 1e-3) maxRel = Math.max(maxRel, d / a);
+      }
+    }
+    console.info(
+      `[groundcover-f16-varyings] maxNormalErr=${maxNormalErr.toExponential(3)} maxAbs=${maxAbs.toExponential(3)} maxRel=${maxRel.toExponential(3)}`,
+    );
+    // binary16 unit-vector quantisation (10-bit mantissa) stays far under the 8-bit G-buffer step.
+    expect(maxNormalErr).toBeLessThan(2e-3);
+    expect(maxRel).toBeLessThan(3e-3);
+    expect(maxAbs).toBeLessThan(1 / 255);
+  });
+});

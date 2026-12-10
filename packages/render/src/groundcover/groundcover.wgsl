@@ -40,13 +40,16 @@ struct VIn {
   @location(0) bladeVert: vec4<f32>, // bladeIndex, verticalFrac, side, radialScale
 };
 
+// Apple Metal 3 TBDR varying pack (#4722): pos + camRelPos stay f32 (clip / view-vector precision),
+// while the unit normal, albedo (<= 1.18) and shading (|x| <= 1.12) ride as gcvec3/gcvec4, cutting
+// the per-fragment interpolant payload from 40 B to 20 B under shader-f16 (identical f32 fallback).
 struct VOut {
   @builtin(position) pos: vec4<f32>,
   @location(0) camRelPos: vec3<f32>,
-  @location(1) nrm: vec3<f32>,
-  @location(2) col: vec3<f32>,
+  @location(1) nrm: gcvec3,
+  @location(2) col: gcvec3,
   // x: verticalFrac, y: ground ao, z: bloomAccent, w: fade
-  @location(3) shading: vec4<f32>,
+  @location(3) shading: gcvec4,
 };
 
 const TAU: f32 = 6.28318530718;
@@ -242,9 +245,9 @@ fn vs(in: VIn, @builtin(instance_index) instIdx: u32) -> VOut {
   var out: VOut;
   out.pos = frame.viewProj * vec4<f32>(camRelPos, 1.0);
   out.camRelPos = camRelPos;
-  out.nrm = worldN;
-  out.col = bladeCol;
-  out.shading = vec4<f32>(lv, ao, bloomAccent, fade);
+  out.nrm = gcvec3(worldN);
+  out.col = gcvec3(bladeCol);
+  out.shading = gcvec4(vec4<f32>(lv, ao, bloomAccent, fade));
   return out;
 }
 
@@ -267,8 +270,12 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let invVLen = inverseSqrt(max(vLen2, 1e-8));
   let V = select(vec3<f32>(0.0, 0.0, 1.0), -in.camRelPos * invVLen, vLen2 > 1e-8);
   let distM = select(0.0, vLen2 * invVLen, vLen2 > 1e-8);
-  let nLen2 = dot(in.nrm, in.nrm);
-  var N = select(vec3<f32>(0.0, 0.0, 1.0), in.nrm * inverseSqrt(max(nLen2, 1e-8)), nLen2 > 1e-8);
+  // Widen the packed varyings once; lighting math below keeps its f32 / gcf16 split unchanged.
+  let nrmIn = vec3<f32>(in.nrm);
+  let colIn = vec3<f32>(in.col);
+  let shadingIn = vec4<f32>(in.shading);
+  let nLen2 = dot(nrmIn, nrmIn);
+  var N = select(vec3<f32>(0.0, 0.0, 1.0), nrmIn * inverseSqrt(max(nLen2, 1e-8)), nLen2 > 1e-8);
   // Two-sided foliage normal orientation without ever flipping N.z underground.
   let nDotV = dot(N, V);
   var curNdotV = nDotV;
@@ -298,16 +305,16 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     rawSun,
     (rawSun >= vec3<f32>(0.0)) & (rawSun <= vec3<f32>(1e12)),
   );
-  let lv = in.shading.x;
-  let ao = in.shading.y;
-  let bloomAccent = in.shading.z;
+  let lv = shadingIn.x;
+  let ao = shadingIn.y;
+  let bloomAccent = shadingIn.z;
 
   let rawNdotL = dot(N, L);
   let ndotl = max(rawNdotL, 0.0);
 
-  let rawLuma = dot(in.col, vec3<f32>(0.2126, 0.7152, 0.0722));
+  let rawLuma = dot(colIn, vec3<f32>(0.2126, 0.7152, 0.0722));
   let brightTrim = mix(1.0, 0.85, smoothstep(0.28, 0.58, rawLuma)) * (1.0 + 0.05 * bloomAccent * lv);
-  let alb = in.col * brightTrim;
+  let alb = colIn * brightTrim;
   let sunVisH = gcf16(sunVis);
   // Pre-clamp f16 sun copy to <= 16.0 so sunColH * sunColH (<= 256) never overflows f16 (65504 -> +Inf -> NaN).
   let sunColH = gcvec3(min(sunCol, vec3<f32>(16.0)));
@@ -316,13 +323,13 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     alb,
     (alb >= vec3<f32>(0.0)) & (alb <= vec3<f32>(4.0)),
   );
-  let safeCol = select(
-    select(vec3<f32>(0.0), vec3<f32>(4.0), in.col > vec3<f32>(4.0)),
+  // Ordered f16-native clamp of the packed albedo varying (no f32 round-trip for colH).
+  let colH = select(
+    select(gcvec3(gcf16(0.0)), gcvec3(gcf16(4.0)), in.col > gcvec3(gcf16(4.0))),
     in.col,
-    (in.col >= vec3<f32>(0.0)) & (in.col <= vec3<f32>(4.0)),
+    (in.col >= gcvec3(gcf16(0.0))) & (in.col <= gcvec3(gcf16(4.0))),
   );
   let albH = gcvec3(safeAlb);
-  let colH = gcvec3(safeCol);
 
   let skyOcc = gcf16(0.60 + 0.40 * ndotl);
   let skyFill = gcvec3(gcf16(0.15), gcf16(0.22), gcf16(0.34)) * (gcf16(0.12) + gcf16(0.88) * sunVisH) * skyOcc;
@@ -338,7 +345,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     let shimmer = -ao;
     let backDot = max(-dot(V, L), 0.0);
     let forwardMie = backDot * backDot;
-    let pollenLit = in.col * sunCol * (sunVis * (0.95 + 1.45 * forwardMie) * shimmer);
+    let pollenLit = colIn * sunCol * (sunVis * (0.95 + 1.45 * forwardMie) * shimmer);
     return vec4<f32>(gcHdrClamp(pollenLit), 1.0);
   }
   var spec = vec3<f32>(0.0);

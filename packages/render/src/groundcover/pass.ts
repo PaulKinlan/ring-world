@@ -322,10 +322,12 @@ fn gcWindDispDual(
   return mat2x3<f32>(dCur, dPrev);
 }
 
+// pos / camRelPos / prevUvW stay f32 (invariant clip + motion-vector precision); the unit normal
+// rides as gcvec3, halving its interpolant from 12 B to 6 B under shader-f16 (#4722).
 struct PrepassVOut {
   @invariant @builtin(position) pos: vec4<f32>,
   @location(0) camRelPos: vec3<f32>,
-  @location(1) nrm: vec3<f32>,
+  @location(1) nrm: gcvec3,
   // Previous frame UV*w with jitter bias pre-folded so fsPrepass only does 1 divide + sub.
   @location(2) prevUvW: vec3<f32>,
 };
@@ -552,7 +554,7 @@ fn vsPrepass(in: VIn, @builtin(instance_index) instIdx: u32) -> PrepassVOut {
   var out: PrepassVOut;
   out.pos = frame.viewProj * vec4<f32>(camRelPos, 1.0);
   out.camRelPos = camRelPos;
-  out.nrm = worldN;
+  out.nrm = gcvec3(worldN);
   out.prevUvW = vec3<f32>(
     pClip.x * 0.5 + pClip.w * pBias.x,
     -pClip.y * 0.5 + pClip.w * pBias.y,
@@ -570,7 +572,7 @@ struct PrepassOut {
 fn fsPrepass(in: PrepassVOut) -> PrepassOut {
   // octEncode is scale-invariant and worldN is unit at all 3 vertices; defer inverseSqrt to
   // back-facing flips only (N.z >= 0.28 guarantees the n.z < 0 fold branch never triggers).
-  var N = gcvec3(in.nrm);
+  var N = in.nrm;
   let v = gcvec3(-in.camRelPos);
   let nDotV = dot(N, v);
   if (nDotV < gcf16(0.0)) {
