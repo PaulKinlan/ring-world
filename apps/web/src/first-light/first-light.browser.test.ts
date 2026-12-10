@@ -6,7 +6,7 @@ import { ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import { page } from 'vitest/browser';
 import type { App } from '../app.ts';
-import { attachFirstLight } from './boot.ts';
+import { attachFirstLight, FIRST_LIGHT_STYLE_ID } from './boot.ts';
 
 function makeBrowserApp(): App {
   const spec = ringSpecFromName('amber-reach').spec;
@@ -69,13 +69,16 @@ describe('first-light top-center HUD clearance (Chromium, #3088)', () => {
       oneillPill.hidden = true;
       expect(getComputedStyle(fl as HTMLElement).top).toBe('64px');
 
-      // Clean View hides .aw-first-light cleanly.
+      // Clean View hides .aw-first-light cleanly across html.aw-clean and body.aw-clean (zero !important).
       document.documentElement.classList.add('aw-clean');
       expect(getComputedStyle(fl as HTMLElement).display).toBe('none');
       document.documentElement.classList.remove('aw-clean');
+      document.body.classList.add('aw-clean');
+      expect(getComputedStyle(fl as HTMLElement).display).toBe('none');
+      document.body.classList.remove('aw-clean');
 
       // Forced Colors Mode CSSOM covers (0,2,0) :hover/:focus-visible, ButtonFace/ButtonText, and Highlight outline.
-      const styleEl = document.getElementById('aw-first-light-style') as HTMLStyleElement | null;
+      const styleEl = document.getElementById(FIRST_LIGHT_STYLE_ID) as HTMLStyleElement | null;
       expect(styleEl?.sheet).not.toBeNull();
       const fcRule = Array.from(styleEl?.sheet?.cssRules ?? []).find(
         (r): r is CSSMediaRule =>
@@ -94,5 +97,50 @@ describe('first-light top-center HUD clearance (Chromium, #3088)', () => {
     }
 
     expect(document.querySelector('.aw-first-light')).toBeNull();
+    expect(document.getElementById(FIRST_LIGHT_STYLE_ID)).toBeNull();
+  });
+
+  it('fits within 390x844 mobile viewport with >= 36px dismiss tap target and yields below .aw-oneill-pill', async () => {
+    await page.viewport(390, 844);
+    const ctrl = attachFirstLight(makeBrowserApp(), {
+      getRingContext: () => null,
+    });
+    const oneillPill = document.createElement('div');
+    oneillPill.className = 'aw-oneill-pill';
+    oneillPill.style.position = 'fixed';
+    oneillPill.style.top = '64px';
+    oneillPill.style.left = '50%';
+    oneillPill.style.transform = 'translateX(-50%)';
+    oneillPill.style.width = '320px';
+    oneillPill.style.height = '68px';
+    oneillPill.textContent = 'Cylinder · Island Three';
+
+    try {
+      const fl = document.querySelector<HTMLElement>('.aw-first-light');
+      const dismissBtn = fl?.querySelector<HTMLButtonElement>('.aw-fl-dismiss');
+      expect(fl).not.toBeNull();
+      expect(dismissBtn).not.toBeNull();
+
+      const flRect = (fl as HTMLElement).getBoundingClientRect();
+      expect(flRect.left).toBeGreaterThanOrEqual(0);
+      expect(flRect.right).toBeLessThanOrEqual(390.5);
+      expect(flRect.top).toBeGreaterThanOrEqual(63);
+
+      const btnRect = (dismissBtn as HTMLButtonElement).getBoundingClientRect();
+      expect(btnRect.width).toBeGreaterThanOrEqual(35.5);
+      expect(btnRect.height).toBeGreaterThanOrEqual(35.5);
+      expect(btnRect.right).toBeLessThanOrEqual(390.5);
+
+      document.body.appendChild(oneillPill);
+      const yieldedRect = (fl as HTMLElement).getBoundingClientRect();
+      expect(yieldedRect.top).toBeGreaterThanOrEqual(143);
+    } finally {
+      oneillPill.remove();
+      ctrl.stop();
+      await page.viewport(1440, 900);
+    }
+
+    expect(document.querySelector('.aw-first-light')).toBeNull();
+    expect(document.getElementById(FIRST_LIGHT_STYLE_ID)).toBeNull();
   });
 });
