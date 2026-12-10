@@ -114,20 +114,36 @@ fn skirtVertexSlopes(uv: vec2<f32>) -> vec2<f32> {
   );
 }
 
-fn skirtWorldNormalFromSlopes(slopeSU: vec2<f32>, waterWeight: f32, cylCosSin: vec2<f32>) -> vec3<f32> {
-  let reliefScale = 1.0 - waterWeight;
-  let sS = slopeSU.x * reliefScale;
-  let sU = slopeSU.y * reliefScale;
-  let invLenN = inverseSqrt(max(sS * sS + sU * sU + 1.0, 1e-12));
-  let localN = vec3<f32>(sS * invLenN, sU * invLenN, invLenN);
-  let cosTheta = cylCosSin.x;
-  let sinTheta = cylCosSin.y;
-  let rotN = vec3<f32>(
+fn skirtOctEncodeH(n: skvec3) -> vec2<skf16> {
+  let invL1 = skf16(1.0) / max(abs(n.x) + abs(n.y) + abs(n.z), skf16(1e-4));
+  var p = n.xy * invL1;
+  if (n.z < skf16(0.0)) {
+    let sx = select(skf16(-1.0), skf16(1.0), p.x >= skf16(0.0));
+    let sy = select(skf16(-1.0), skf16(1.0), p.y >= skf16(0.0));
+    p = (vec2<skf16>(skf16(1.0)) - abs(p.yx)) * vec2<skf16>(sx, sy);
+  }
+  return clamp(p * skf16(0.5) + skf16(0.5), vec2<skf16>(skf16(0.0)), vec2<skf16>(skf16(1.0)));
+}
+
+fn skirtWorldNormalFromSlopesH(slopeSU: vec2<f32>, waterWeightH: skf16, cylCosSin: vec2<f32>) -> skvec3 {
+  let reliefScale = skf16(1.0) - waterWeightH;
+  let sS = skf16(slopeSU.x) * reliefScale;
+  let sU = skf16(slopeSU.y) * reliefScale;
+  let invLenN = inverseSqrt(sS * sS + sU * sU + skf16(1.0));
+  let localN = skvec3(sS * invLenN, sU * invLenN, invLenN);
+  let cosTheta = skf16(cylCosSin.x);
+  let sinTheta = skf16(cylCosSin.y);
+  let rotN = skvec3(
     localN.x * cosTheta - localN.z * sinTheta,
     localN.y,
     localN.x * sinTheta + localN.z * cosTheta,
   );
-  return skirtSafeNormalize(rotN, vec3<f32>(0.0, 0.0, 1.0));
+  let len2 = dot(rotN, rotN);
+  return select(
+    skvec3(skf16(0.0), skf16(0.0), skf16(1.0)),
+    rotN * inverseSqrt(max(len2, skf16(1e-4))),
+    len2 > skf16(1e-4),
+  );
 }
 
 fn computeSkirtVert(vid: u32) -> VOut {
@@ -242,9 +258,9 @@ fn fsPrepass(in: PrepassVOut) -> SkirtPrepassOut {
   }
   // Horizon skirt sits >= 256 m (well beyond GTAO 220 m and contact-shadow 45 m fades),
   // so cylinder-up normal avoids 4 overviewHeights fetches per fragment (#794); `cylCosSin`
-  // is unit `(cosTheta, sinTheta)` directly.
-  let n = vec3<f32>(-in.cylCosSin.y, 0.0, in.cylCosSin.x);
-  let roughness = mix(0.88, 0.20, waterWeight);
+  // is unit `(cosTheta, sinTheta)` directly, encoded in skf16/skvec3 (#736).
+  let nH = skvec3(skf16(-in.cylCosSin.y), skf16(0.0), skf16(in.cylCosSin.x));
+  let roughnessH = mix(skf16(0.88), skf16(0.20), skf16(waterWeight));
 
   // Unjittered screen UV (jitter bias is baked into prevUvW.xy in vsPrepass).
   var motionUv = vec2<f32>(2.0, 2.0);
@@ -253,7 +269,7 @@ fn fsPrepass(in: PrepassVOut) -> SkirtPrepassOut {
   }
 
   var out: SkirtPrepassOut;
-  out.normalRoughness = vec4<f32>(octEncode(n), roughness, 0.0);
+  out.normalRoughness = vec4<f32>(vec2<f32>(skirtOctEncodeH(nH)), f32(roughnessH), 0.0);
   out.motion = motionUv;
   return out;
 }
@@ -269,16 +285,19 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let maxMip = max(skirt.tex.z, 0.0);
   let lod = clamp(in.distNorm * maxMip * 0.75, 0.0, maxMip);
   let ov = textureSampleLevel(overviewAlbedo, overviewSampler, in.uv, lod);
-  let albedo = ov.rgb;
+  let albedoH = skvec3(clamp(ov.rgb, vec3<f32>(0.0), vec3<f32>(16.0)));
   let waterWeight = select(0.0, skirtWaterWeight(ov.a), !SKIRT_USE_SPEC || SKIRT_HAS_WATER);
+  let waterWeightH = skf16(waterWeight);
 
   let sunDir = frame.sunDir.xyz;
+  let sunDirH = skvec3(clamp(sunDir, vec3<f32>(-1.0), vec3<f32>(1.0)));
   let rawSunVis = frame.sunDir.w;
   let sunVis = select(
     select(0.0, 1.0, rawSunVis > 1.0),
     rawSunVis,
     rawSunVis >= 0.0 && rawSunVis <= 1.0,
   );
+  let sunVisH = skf16(sunVis);
   let rawSun = frame.sunColor.rgb;
   let sunCol = select(
     select(vec3<f32>(0.0), vec3<f32>(1e12), rawSun > vec3<f32>(1e12)),
@@ -286,6 +305,8 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     (rawSun >= vec3<f32>(0.0)) & (rawSun <= vec3<f32>(1e12)),
   );
   let sunColH = skvec3(min(sunCol, vec3<f32>(16.0)));
+  let sunPeak = max(sunCol.r, max(sunCol.g, sunCol.b));
+  let sunColLitH = skvec3(sunCol * select(1.0, 1024.0 / max(sunPeak, 1024.0), sunPeak > 1024.0));
   let rawTint = skirt.tint.xyz;
   let safeTint = select(
     select(vec3<f32>(0.0), vec3<f32>(16.0), rawTint > vec3<f32>(16.0)),
@@ -294,51 +315,55 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   );
   let tintH = skvec3(safeTint);
   let hasAir = select(skirt.tex.w, select(0.0, 1.0, SKIRT_HAS_AIR), SKIRT_USE_SPEC);
-  let nightFill = vec3<f32>(0.008, 0.011, 0.018);
-  var skyLight: f32 = 0.0;
-  var totalLight = nightFill;
+  let hasAirH = skf16(clamp(hasAir, 0.0, 1.0));
+  let nightFillH = skvec3(skf16(0.008), skf16(0.011), skf16(0.018));
+  var skyLightH: skf16 = skf16(0.0);
+  var totalLightH = nightFillH;
   if (sunVis > 0.0) {
-    let n = skirtWorldNormalFromSlopes(in.slopeSU, waterWeight, in.cylCosSin);
-    let ndl = max(dot(n, sunDir), 0.0);
-    skyLight = clamp(sunDir.z * 2.5 + 0.18, 0.0, 1.0) * sunVis;
-    let sunTerm = sunCol * (sunVis * (0.16 + 0.84 * ndl) * 1.1);
-    let skyBounce = vec3<f32>(tintH * skf16(skyLight * 0.14 * hasAir));
-    totalLight = sunTerm + skyBounce + nightFill;
+    let nH = skirtWorldNormalFromSlopesH(in.slopeSU, waterWeightH, in.cylCosSin);
+    let ndlH = max(dot(nH, sunDirH), skf16(0.0));
+    skyLightH = clamp(sunDirH.z * skf16(2.5) + skf16(0.18), skf16(0.0), skf16(1.0)) * sunVisH;
+    let sunTermH = sunColLitH * (sunVisH * (skf16(0.16) + skf16(0.84) * ndlH) * skf16(1.1));
+    let skyBounceH = tintH * (skyLightH * skf16(0.14) * hasAirH);
+    totalLightH = sunTermH + skyBounceH + nightFillH;
   }
 
   // Subtle slope-driven relief boost on far land harmonizes the 24..280 km skirt with
   // TerrainPass's extended macro relief when flying at altitude.
-  let slopeMag = clamp(length(in.slopeSU), 0.0, 0.85);
-  let reliefLift = 1.0 + (slopeMag - 0.12) * 0.24 * (1.0 - waterWeight);
-  let landAlbedo = albedo * clamp(reliefLift, 0.88, 1.18);
+  let slopeMagH = clamp(skf16(length(in.slopeSU)), skf16(0.0), skf16(0.85));
+  let reliefLiftH = skf16(1.0) + (slopeMagH - skf16(0.12)) * skf16(0.24) * (skf16(1.0) - waterWeightH);
+  let landAlbedoH = albedoH * clamp(reliefLiftH, skf16(0.88), skf16(1.18));
 
   // Output un-hazed linear scene radiance matching TerrainPass so AtmospherePass applies haze once.
-  let landColor = landAlbedo * totalLight;
-  var colour = landColor;
+  let landColorH = landAlbedoH * totalLightH;
+  var colourH = landColorH;
 
   // Seamless reflective ocean horizon beyond WaterPass (14-16 km) out to 280 km:
   // grazing Schlick Fresnel sky reflection + horizon lift + distance-broadened GGX sun glint.
   if ((!SKIRT_USE_SPEC || SKIRT_HAS_WATER) && waterWeight > 0.001) {
+    // Keep camera-relative view vector and GGX microfacet denominator in f32 (> 65504 m safe).
     let dist2 = dot(in.camRelPos, in.camRelPos);
     let V = -in.camRelPos * inverseSqrt(max(dist2, 1.0));
+    let Vh = skvec3(V);
     let nw = vec3<f32>(-in.cylCosSin.y, 0.0, in.cylCosSin.x);
-    let rawNdotV = dot(nw, V);
-    let ndotv = clamp(rawNdotV, 0.001, 1.0);
-    let omv = 1.0 - ndotv;
-    let omv2 = omv * omv;
-    let fresnel = 0.02 + 0.98 * (omv2 * omv2 * omv);
+    let nwH = skvec3(nw);
+    let rawNdotVH = dot(nwH, Vh);
+    let ndotvH = clamp(rawNdotVH, skf16(0.001), skf16(1.0));
+    let omvH = skf16(1.0) - ndotvH;
+    let omv2H = omvH * omvH;
+    let fresnelH = skf16(0.02) + skf16(0.98) * (omv2H * omv2H * omvH);
 
-    let skyReflNight = mix(
-      vec3<f32>(0.004, 0.006, 0.011),
-      vec3<f32>(0.008, 0.012, 0.022),
-      hasAir,
+    let skyReflNightH = mix(
+      skvec3(skf16(0.004), skf16(0.006), skf16(0.011)),
+      skvec3(skf16(0.008), skf16(0.012), skf16(0.022)),
+      hasAirH,
     );
-    var skyRefl = skyReflNight;
-    var waterGlint = vec3<f32>(0.0);
+    var skyReflH = skyReflNightH;
+    var waterGlintH = skvec3(skf16(0.0));
     if (sunVis > 0.0) {
       if (!SKIRT_USE_SPEC || SKIRT_HAS_AIR) {
-        let R = (2.0 * rawNdotV) * nw - V;
-        let rUp = clamp(dot(R, nw), 0.0, 1.0);
+        let Rh = (skf16(2.0) * rawNdotVH) * nwH - Vh;
+        let rUp = clamp(f32(dot(Rh, nwH)), 0.0, 1.0);
         let omr = max(1.0 - rUp, 0.0);
         let horizonLift = select(0.0, exp2(log2(max(omr, 1e-6)) * 2.2), omr > 1e-6);
         // Calibrated to match WaterPass sky probe & TerrainPass distant ocean reflection (#1319)
@@ -346,14 +371,14 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
         let skyZenH = tintH * skf16(0.52);
         let skyHorH = mix(skvec3(skf16(0.54), skf16(0.64), skf16(0.80)), tintH * skf16(1.05), skf16(0.50));
         let skyBaseH = mix(skyZenH, skyHorH, skf16(horizonLift));
-        let sunDot = max(dot(R, sunDir), 0.0);
-        let sunDot2 = sunDot * sunDot;
-        let sunFwd = (sunDot2 * sunDot2 * sunDot2) * sunVis;
+        let sunDotH = max(dot(Rh, sunDirH), skf16(0.0));
+        let sunDot2H = sunDotH * sunDotH;
+        let sunFwdH = (sunDot2H * sunDot2H * sunDot2H) * sunVisH;
         let sunTintH = mix(skvec3(skf16(1.0)), sunColH, skf16(0.45));
-        let skyReflDay =
-          (vec3<f32>(skyBaseH * sunTintH * skf16(0.14 + 0.86 * skyLight)) + sunCol * (sunFwd * 0.28)) *
-          hasAir;
-        skyRefl = mix(skyReflNight, skyReflDay, smoothstep(0.0, 0.15, sunVis));
+        let skyReflDayH =
+          (skyBaseH * sunTintH * (skf16(0.14) + skf16(0.86) * skyLightH) + sunColLitH * (sunFwdH * skf16(0.28))) *
+          hasAirH;
+        skyReflH = mix(skyReflNightH, skyReflDayH, smoothstep(skf16(0.0), skf16(0.15), sunVisH));
       }
 
       let ndotlW = max(dot(nw, sunDir), 0.0);
@@ -368,15 +393,15 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
           let a2 = a * a;
           let denom = ndoth * ndoth * (a2 - 1.0) + 1.0;
           let ggxD = a2 / (SKIRT_PI * denom * denom);
-          waterGlint = sunCol * (min(ggxD * fresnel * ndotlW * 0.40, 4.0) * sunVis);
+          waterGlintH = sunColLitH * skf16(min(ggxD * f32(fresnelH) * ndotlW * 0.40, 4.0) * sunVis);
         }
       }
     }
 
-    let waterDiffuse = landColor * 0.72;
-    let waterColor = mix(waterDiffuse, skyRefl, clamp(fresnel * 0.86, 0.0, 0.88)) + waterGlint;
-    colour = mix(landColor, waterColor, waterWeight);
+    let waterDiffuseH = landColorH * skf16(0.72);
+    let waterColorH = mix(waterDiffuseH, skyReflH, clamp(fresnelH * skf16(0.86), skf16(0.0), skf16(0.88))) + waterGlintH;
+    colourH = mix(landColorH, waterColorH, waterWeightH);
   }
 
-  return vec4<f32>(skirtClampHdr(colour), 1.0);
+  return vec4<f32>(skirtClampHdr(vec3<f32>(colourH)), 1.0);
 }

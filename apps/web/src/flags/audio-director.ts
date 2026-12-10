@@ -20,6 +20,7 @@ function safeObsError(err: unknown, source: string): void {
 const flag: FeatureFlag = {
   name: AUDIO_DIRECTOR_FLAG,
   task: 'feat-web-audio-director',
+  defaultEnabled: true,
   turnsOn:
     'Unified shared-context AudioDirector, ring-seeded generative ambient music blooms & WCAG AcousticCueBus captions (Alt+Shift+D mute)',
   apply(app) {
