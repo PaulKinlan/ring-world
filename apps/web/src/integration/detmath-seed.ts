@@ -30,6 +30,28 @@ export const MAX_SEED_BUFFERED_MESSAGES = 256;
 
 let cachedModules: DetmathWasmModules | null = null;
 
+/**
+ * Scopes that already have a bootstrap, kept on `globalThis` under a registry symbol so that a
+ * second copy of this module in the same worker shares it. WebKit (Safari, and every iOS
+ * browser) evaluates a module worker's entry script a second time when a chunk the worker
+ * loads imports the entry's URL, which the production build's lazy chunks do for code they
+ * share with the entry chunk. Without this, that second evaluation calls
+ * `bootstrapSeededWorker` again, intercepts the replayed `init` and starts a second runtime on
+ * the same scope: in the render worker, two renderers with two GPU devices drawing to one
+ * canvas, so WebKit rejects most frames with "device mismatch" validation errors.
+ */
+const BOOTSTRAPPED_SCOPES = Symbol.for('arcward.detmathSeed.bootstrappedScopes');
+
+function bootstrappedScopes(): WeakSet<object> {
+  const registry = globalThis as unknown as Record<symbol, WeakSet<object> | undefined>;
+  let scopes = registry[BOOTSTRAPPED_SCOPES];
+  if (!scopes) {
+    scopes = new WeakSet();
+    registry[BOOTSTRAPPED_SCOPES] = scopes;
+  }
+  return scopes;
+}
+
 function ownProp<T = unknown>(obj: unknown, key: string): T | undefined {
   if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return undefined;
   return Object.hasOwn(obj, key) ? ((obj as Record<string, unknown>)[key] as T) : undefined;
@@ -80,11 +102,17 @@ export function seedWorkerDetmath<W extends Pick<Worker, 'postMessage'>>(worker:
  * the first message when a worker is started without seeding, and any messages delivered
  * while `loadAndStart` is awaiting dynamic imports — is buffered and replayed in FIFO order
  * once `loadAndStart` resolves.
+ *
+ * Runs once per scope: a second call on a scope that already has a live bootstrap, such as
+ * WebKit's second evaluation of the worker entry, does nothing and returns a no-op.
  */
 export function bootstrapSeededWorker(
   loadAndStart: () => Promise<void>,
   scope: BootstrapWorkerScope = self as unknown as BootstrapWorkerScope,
 ): () => void {
+  const scopes = bootstrappedScopes();
+  if (scopes.has(scope)) return () => {};
+  scopes.add(scope);
   const buffered: Array<{ data: unknown; ports: MessagePort[] }> = [];
   let started = false;
   let disposed = false;
@@ -173,6 +201,7 @@ export function bootstrapSeededWorker(
   scope.start?.();
   return () => {
     disposed = true;
+    scopes.delete(scope);
     closeBufferedPorts();
     try {
       scope.removeEventListener('message', onEarlyMessage);
