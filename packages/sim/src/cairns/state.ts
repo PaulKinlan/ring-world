@@ -1,6 +1,6 @@
 // Per-world signal-cairn runtime, proximity recharge step, and imperative placement APIs
 // (docs/tasks/sim-signal-cairns.md). Zero allocations on idle ticks when flag is off or empty.
-import { deltaPosS, type RingPos, type RingSpec } from '@arcward/core';
+import type { RingPos, RingSpec } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import { featuresNear } from '@arcward/worldgen';
 import { type FeatureSource, ringKeyForSpec } from '../atlas/state.ts';
@@ -219,13 +219,5 @@ export function stepCairns(world: World): void {
     return;
   }
 
-  for (const rec of rt.log.valuesUnsafe()) {
-    if (simTimeS - rec.lastVisitedSimS < CAIRN_AUTO_RECHARGE_MIN_AGE_S) continue;
-    const ds = deltaPosS(pos, rec.pos, C);
-    const du = rec.pos.u - pos.u;
-    const dh = rec.pos.h - pos.h;
-    if (ds * ds + du * du + dh * dh <= RECHARGE_RADIUS_SQ) {
-      rt.log.applyRecharge(rec.id, simTimeS);
-    }
-  }
+  rt.log.rechargeNearby(pos, C, simTimeS, CAIRN_AUTO_RECHARGE_MIN_AGE_S, RECHARGE_RADIUS_SQ);
 }

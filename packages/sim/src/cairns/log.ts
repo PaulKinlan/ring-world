@@ -35,6 +35,12 @@ import {
   TRAIL_VISIBLE_RANGE_M,
   type VisibleCairn,
 } from './types.ts';
+import {
+  type CairnSpatialBuffer,
+  createCairnSpatialBuffer,
+  scanCachedRecharge,
+  scanCachedVisible,
+} from './wasm/runtime.ts';
 
 function isValidKind(kind: unknown): kind is CairnKind {
   return kind === 'trail' || kind === 'beacon';
@@ -273,6 +279,9 @@ export class RingCairnLog {
   #trailCount = 0;
   #beaconCount = 0;
   #dirty = false;
+  #spatialBuf: CairnSpatialBuffer | null = null;
+  readonly #spatialRecords: CairnRecord[] = [];
+  #spatialDirty = true;
 
   constructor(ringKey: RingKey) {
     this.ringKey = ringKey;
@@ -393,6 +402,7 @@ export class RingCairnLog {
     };
     this.#pushOp(op);
     this.#dirty = true;
+    this.#spatialDirty = true;
     if (emitObs) {
       obs.count('cairns.place', 1);
       obs.event('cairns.place', { id, kind, seq });
@@ -425,6 +435,7 @@ export class RingCairnLog {
     };
     this.#pushOp(op);
     this.#dirty = true;
+    this.#spatialDirty = true;
     if (emitObs) {
       obs.count('cairns.remove', 1);
       obs.event('cairns.remove', { id, seq });
@@ -455,10 +466,72 @@ export class RingCairnLog {
     };
     this.#pushOp(op);
     this.#dirty = true;
+    this.#spatialDirty = true;
     if (emitObs) {
       obs.count('cairns.recharge', 1);
     }
     return cloneOp(op);
+  }
+
+  #syncSpatial(): CairnSpatialBuffer {
+    let buf = this.#spatialBuf;
+    const needed = Math.max(this.#cairns.size, MAX_TRAIL_CAIRNS_PER_RING + MAX_BEACONS_PER_RING);
+    if (!buf || buf.ts0.length < needed) {
+      buf = createCairnSpatialBuffer(needed);
+      this.#spatialBuf = buf;
+      this.#spatialDirty = true;
+    }
+    if (this.#spatialDirty) {
+      let i = 0;
+      for (const rec of this.#cairns.values()) {
+        if (i >= buf.ts0.length) break;
+        this.#spatialRecords[i] = rec;
+        buf.ts0[i] = rec.pos.ts0;
+        buf.s[i] = rec.pos.s;
+        buf.u[i] = rec.pos.u;
+        buf.h[i] = rec.pos.h;
+        buf.lastVisitedSimS[i] = rec.lastVisitedSimS;
+        buf.kind[i] = rec.kind === 'beacon' ? 1 : 0;
+        i++;
+      }
+      this.#spatialRecords.length = i;
+      buf.count = i;
+      buf.version++;
+      this.#spatialDirty = false;
+    }
+    return buf;
+  }
+
+  /**
+   * Zero-allocation 60 Hz proximity auto-recharge scan backed by the cached WASM spatial kernel
+   * (with bit-exact pure-TS fallback). Recharges any eligible cairn within `radiusSq`.
+   */
+  rechargeNearby(
+    origin: RingPos,
+    circumferenceM: number,
+    simTimeS: number,
+    minAgeS: number,
+    radiusSq: number,
+  ): number {
+    if (this.#cairns.size === 0) return 0;
+    const buf = this.#syncSpatial();
+    const scan = scanCachedRecharge(
+      buf,
+      origin.ts0,
+      origin.s,
+      origin.u,
+      origin.h,
+      circumferenceM,
+      simTimeS,
+      minAgeS,
+      radiusSq,
+    );
+    if (scan.count === 0) return 0;
+    for (let k = 0; k < scan.count; k++) {
+      const rec = this.#spatialRecords[scan.indices[k] as number];
+      if (rec) this.applyRecharge(rec.id, simTimeS);
+    }
+    return scan.count;
   }
 
   /**
@@ -474,6 +547,7 @@ export class RingCairnLog {
   ): VisibleCairn[] {
     const C = spec.circumferenceM;
     if (
+      this.#cairns.size === 0 ||
       !Number.isFinite(C) ||
       C <= 0 ||
       !isFinitePos(origin) ||
@@ -483,18 +557,27 @@ export class RingCairnLog {
       return [];
     }
     const limit = Math.floor(maxCount);
+    const buf = this.#syncSpatial();
+    const scan = scanCachedVisible(
+      buf,
+      origin.ts0,
+      origin.s,
+      origin.u,
+      origin.h,
+      C,
+      simTimeS,
+      TRAIL_VISIBLE_RANGE_M,
+      BEACON_VISIBLE_RANGE_M,
+      CAIRN_WEATHERING_WINDOW_S,
+    );
     const out: VisibleCairn[] = [];
-    for (const rec of this.#cairns.values()) {
-      const ds = deltaPosS(origin, rec.pos, C);
-      const du = rec.pos.u - origin.u;
-      const dh = rec.pos.h - origin.h;
-      const distM = Math.hypot(ds, du, dh);
-      if (!Number.isFinite(distM)) continue;
-      if (distM > cairnVisibleRangeM(rec.kind)) continue;
+    for (let k = 0; k < scan.count; k++) {
+      const rec = this.#spatialRecords[scan.indices[k] as number];
+      if (!rec) continue;
       out.push({
         cairn: cloneRecord(rec),
-        distanceM: distM,
-        patina: computeCairnPatina(rec, simTimeS),
+        distanceM: scan.distancesM[k] as number,
+        patina: scan.patinas[k] as number,
       });
     }
     out.sort((a, b) => {
@@ -671,6 +754,7 @@ export class RingCairnLog {
     this.#beaconCount = nextBeacon;
     this.#nextSeq = maxSeq + 1;
     this.#dirty = false;
+    this.#spatialDirty = true;
     return true;
   }
 }
