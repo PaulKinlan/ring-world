@@ -5,6 +5,7 @@ import { debugRing } from '../debug/ring.ts';
 import { discoverPasses, enabledPasses } from '../frame/passes.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
+import { tierForAdapter } from '../testing/software-adapter.ts';
 import createAlpineSpindriftPass, {
   ALPINE_SPINDRIFT_PASS_ORDER,
   type AlpineSpindriftPass,
@@ -195,12 +196,15 @@ describe('AlpineSpindriftPass (WebGPU, ?flags=alpine-spindrift)', () => {
     expect(occPass.lastDrawCalls).toBe(1);
     expect(sumChannels(occFrame.rgba).total).toBe(0);
 
-    // 7. 1080p high warm frame Metal 3 budget check (real budget < 0.08 ms; isSoftware-guarded).
+    // 7. 1080p high warm frame Metal 3 budget check (real budget < 0.08 ms; tierForAdapter-guarded).
+    const adapter = await navigator.gpu?.requestAdapter();
+    const adapterTier = tierForAdapter(adapter);
+    const isSoftware = adapterTier.software;
     const perfPass = createAlpineSpindriftPass() as AlpineSpindriftPass;
     perfPass.setHeightSampler(alpinePeaks);
     perfPass.setDebugOverride({ sunDir: [0.99, 0, 0.09], sunVisible: 1, skyLight: 0.5 });
     const r1080 = new Renderer({
-      size: { width: 1920, height: 1080 },
+      size: { width: adapterTier.width, height: adapterTier.height },
       view,
       flags: new Set([flag]),
       passes: [{ id: 'alpine-spindrift', module: { default: () => perfPass, flag } }],
@@ -210,15 +214,13 @@ describe('AlpineSpindriftPass (WebGPU, ?flags=alpine-spindrift)', () => {
     r1080.setRing(ring);
     await r1080.start();
 
-    const adapter = await navigator.gpu?.requestAdapter();
-    const isSoftware = Boolean(adapter?.info?.isFallbackAdapter);
     const budget = await measureBudget(() => r1080.frame(), {
-      rounds: 8,
-      warmups: 2,
+      rounds: isSoftware ? adapterTier.frames : 8,
+      warmups: isSoftware ? 1 : 2,
       pauseMs: 5,
     });
     console.info(
-      `[alpine-spindrift 1080p high] warm frame CPU=${budget.normalisedMs.toFixed(3)} ms, f16=${perfPass.useF16}, banners=${perfPass.lastBannerCount}, cacheHit=${perfPass.lastCacheHit}, software=${isSoftware}`,
+      `[alpine-spindrift ${adapterTier.width}x${adapterTier.height} high] warm frame CPU=${budget.normalisedMs.toFixed(3)} ms, f16=${perfPass.useF16}, banners=${perfPass.lastBannerCount}, cacheHit=${perfPass.lastCacheHit}, software=${isSoftware}`,
     );
     expect(perfPass.lastDrawCalls).toBe(1);
     expect(perfPass.lastCacheHit).toBe(true);

@@ -12,6 +12,7 @@ import { Renderer } from '../frame/renderer.ts';
 import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
 import { FrameUniformWriter } from '../frame/uniforms.ts';
+import { tierForAdapter } from '../testing/software-adapter.ts';
 import createSystemSpacePass, {
   flag,
   SYSTEM_SPACE_SHADER_F16_WGSL,
@@ -177,17 +178,8 @@ describe('SystemSpacePass (WebGPU, #1394, ?flags=system-space)', () => {
     const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
     if (!adapter) return t.skip();
 
-    const info = adapter.info;
-    const adapterMeta = [
-      info?.vendor ?? '',
-      info?.architecture ?? '',
-      info?.description ?? '',
-      info?.device ?? '',
-    ].join(' ');
-    const isSoftwareGpu =
-      ('isFallbackAdapter' in adapter &&
-        (adapter as { isFallbackAdapter?: boolean }).isFallbackAdapter === true) ||
-      /swiftshader|llvmpipe|software|microsoft basic render/i.test(adapterMeta);
+    const adapterTier = tierForAdapter(adapter);
+    const isSoftwareGpu = adapterTier.software;
 
     const hasTs = adapter.features.has('timestamp-query');
     const reqFeatures: GPUFeatureName[] = [];
@@ -234,16 +226,11 @@ describe('SystemSpacePass (WebGPU, #1394, ?flags=system-space)', () => {
         launchArcProgress: 0.85,
       });
 
-      const tiers = isSoftwareGpu
-        ? ([
-            { label: 'laptop', width: 320, height: 180 },
-            { label: 'hero', width: 640, height: 360 },
-          ] as const)
-        : ([
-            { label: 'laptop', width: 1920, height: 1080 },
-            { label: 'hero', width: 2560, height: 1440 },
-          ] as const);
-      const totalFrames = isSoftwareGpu ? 4 : 24;
+      const tiers = [
+        { label: 'laptop', ...adapterTier.laptop },
+        { label: 'hero', ...adapterTier.hero },
+      ] as const;
+      const totalFrames = adapterTier.frames;
       const warmupFrames = isSoftwareGpu ? 1 : 8;
 
       for (const tier of tiers) {

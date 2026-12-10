@@ -5,6 +5,7 @@ import { debugRing } from '../debug/ring.ts';
 import { discoverPasses, enabledPasses } from '../frame/passes.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
+import { tierForAdapter } from '../testing/software-adapter.ts';
 import createCloudGloryPass, {
   buildCloudGloryShaderWgsl,
   CLOUD_GLORY_PASS_ORDER,
@@ -235,11 +236,12 @@ describe('CloudGloryPass (WebGPU, ?flags=cloud-glory)', () => {
     expect(pass.lastSkipReason).toBe('vacuum');
     expect(sumRgb(vacFrame.rgba)).toBe(0);
 
-    // 6. 1080p high warm frame Metal 3 budget check (real budget < 0.08 ms; CI 10x+ relaxed).
+    // 6. 1080p high warm frame Metal 3 budget check (real budget < 0.08 ms; tierForAdapter-guarded).
+    const adapterTier = tierForAdapter(await navigator.gpu?.requestAdapter());
     const perfPass = createCloudGloryPass() as CloudGloryPass;
     perfPass.setDebugOverride({ sunDir, sunVisible: 1 });
     const r1080 = new Renderer({
-      size: { width: 1920, height: 1080 },
+      size: { width: adapterTier.width, height: adapterTier.height },
       view,
       flags: new Set([flag]),
       passes: [
@@ -252,12 +254,12 @@ describe('CloudGloryPass (WebGPU, ?flags=cloud-glory)', () => {
     r1080.setRing(ring);
     const gpu1080 = await r1080.start();
     const budget = await measureBudget(() => r1080.frame(), {
-      rounds: 8,
-      warmups: 2,
+      rounds: adapterTier.software ? adapterTier.frames : 8,
+      warmups: adapterTier.software ? 1 : 2,
       pauseMs: 5,
     });
     console.info(
-      `[cloud-glory 1080p high] warm frame CPU=${budget.normalisedMs.toFixed(3)} ms, f16=${perfPass.usesF16}, strength=${perfPass.lastStrength.toFixed(2)}`,
+      `[cloud-glory ${adapterTier.width}x${adapterTier.height} high] warm frame CPU=${budget.normalisedMs.toFixed(3)} ms, f16=${perfPass.usesF16}, strength=${perfPass.lastStrength.toFixed(2)}, sw=${adapterTier.software}`,
     );
     expect(perfPass.lastDrawCalls).toBe(1);
     expect(budget.normalisedMs).toBeLessThan(50);
