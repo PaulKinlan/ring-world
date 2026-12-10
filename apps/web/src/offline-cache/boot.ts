@@ -9,6 +9,7 @@ import type { App } from '../app.ts';
 import {
   createOfflineCacheManager,
   discoverPrewarmUrls,
+  OFFLINE_CACHE_NAME,
   type OfflineCacheManager,
   type OfflineCacheStats,
   type PrewarmResult,
@@ -522,8 +523,15 @@ export function attachOfflineCache(
       drawerEl.hidden = !drawerOpen;
     }
     if (statusLineEl) {
+      let swTag = '';
+      try {
+        const nav = (win as { navigator?: Navigator } | null)?.navigator;
+        if (nav?.serviceWorker?.controller) swTag = ' · SW active';
+      } catch {
+        // Ignore restricted navigator access.
+      }
       statusLineEl.textContent = stats.available
-        ? `arcward-assets-v1 · ${formatBytesMiB(stats.totalBytes)} / ${formatBytesMiB(stats.budgetBytes)} (${pct}%)`
+        ? `${OFFLINE_CACHE_NAME}${swTag} · ${formatBytesMiB(stats.totalBytes)} / ${formatBytesMiB(stats.budgetBytes)} (${pct}%)`
         : 'Cache Storage unavailable (private/sandbox fallback active).';
     }
     if (meterFillEl) {

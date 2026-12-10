@@ -1,13 +1,16 @@
-// Bounded Cache Storage manager (`arcward-assets-v1`) for `?flags=offline-cache`:
-// Strict same-origin static-asset allowlist (GLB models, hashed JS/CSS/WASM chunks, surface
-// manifests — never caching `/admin/`, `/_/w/`, `/api/`, `/mcp`, or `/obs`), 32 MiB LRU byte-budget
-// eviction, graceful fallback when Cache Storage or quota fails, and `@arcward/obs` telemetry.
+// Bounded Cache Storage manager wired to the real Service Worker Tier 1 cache
+// (`arcward-immutable-v1`) for `?flags=offline-cache`:
+// Strict same-origin static-asset allowlist (GLB models, KTX2/PNG surfaces, hashed JS/CSS/WASM
+// chunks, surface/model manifests — never caching `/admin/`, `/_/w/`, `/api/`, `/mcp`, or `/obs`),
+// 32 MiB LRU byte-budget eviction, graceful fallback when Cache Storage or quota fails, and
+// `@arcward/obs` telemetry.
 import { obs } from '@arcward/obs';
+import { SW_IMMUTABLE_CACHE_NAME, SW_LEGACY_CACHE_NAMES, SW_MANIFEST_CACHE_NAME } from '../sw.ts';
 
-/** Cache Storage bucket name for pre-warmed static Arcward assets. */
-export const OFFLINE_CACHE_NAME = 'arcward-assets-v1';
+/** Cache Storage bucket name shared with the COOP/COEP-safe Service Worker Tier 1 cache. */
+export const OFFLINE_CACHE_NAME = SW_IMMUTABLE_CACHE_NAME;
 
-/** Strict byte budget for `arcward-assets-v1` (32 MiB). */
+/** Strict byte budget for `arcward-immutable-v1` managed pre-warm entries (32 MiB). */
 export const OFFLINE_CACHE_BUDGET_BYTES = 32 * 1024 * 1024;
 
 /** Local metadata key persisting LRU byte sizes & access timestamps across reloads. */
@@ -38,6 +41,7 @@ const ALLOWED_EXTENSIONS = new Set([
   '.bin',
   '.json',
   '.woff2',
+  '.ktx2',
   '.png',
   '.webp',
 ]);
@@ -604,6 +608,10 @@ export function createOfflineCacheManager(
     if (!netRes?.ok || netRes.status !== 200 || netRes.type === 'opaque') {
       return { status: 'bypass', response: netRes ?? null, bytes: 0 };
     }
+    const contentType = (netRes.headers?.get?.('content-type') ?? '').trim().toLowerCase();
+    if (contentType.startsWith('text/html')) {
+      return { status: 'bypass', response: netRes, bytes: 0 };
+    }
 
     // Never cache a response redirected to a cross-origin or disallowed path.
     if (typeof netRes.url === 'string' && netRes.url.length > 0) {
@@ -732,6 +740,12 @@ export function createOfflineCacheManager(
     if (cachesApi) {
       try {
         await cachesApi.delete(cacheName);
+        if (cacheName === OFFLINE_CACHE_NAME) {
+          await cachesApi.delete(SW_MANIFEST_CACHE_NAME).catch(() => {});
+          for (const legacy of SW_LEGACY_CACHE_NAMES) {
+            await cachesApi.delete(legacy).catch(() => {});
+          }
+        }
         openPromise = null;
       } catch {
         // Ignore deletion failure in restricted environments.
