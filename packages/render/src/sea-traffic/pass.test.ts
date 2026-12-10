@@ -404,4 +404,110 @@ describe('SeaTrafficPass (Node)', () => {
     );
     expect(bench.normalisedMs).toBeLessThan(2.5);
   });
+
+  it('guards null/partial ctx and missing beginRenderPass before writeBuffer, and applies 5-arg viewports on coalesced and standalone paths', async () => {
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
+    vi.stubGlobal('GPUBufferUsage', {
+      COPY_DST: 8,
+      INDEX: 16,
+      VERTEX: 32,
+      UNIFORM: 64,
+      STORAGE: 128,
+    });
+    try {
+      const ring = debugRing();
+      const fake = makeFakeDevice();
+      const writeSpy = vi.fn();
+      (fake.device.queue as unknown as { writeBuffer: typeof writeSpy }).writeBuffer = writeSpy;
+      const pass = new SeaTrafficPass();
+      pass.setGroundSampler(() => -16.0);
+      await pass.init(fake.device, ring);
+      writeSpy.mockClear();
+
+      // Null/incomplete FrameContext exits cleanly without touching ctx.width / ctx.view.ts0.
+      pass.encode({} as HifiFrameContext);
+      expect(pass.stats.lastDrawCalls).toBe(0);
+      expect(pass.stats.lastSkippedReason).toBe('empty');
+      expect(writeSpy).not.toHaveBeenCalled();
+
+      const view = emptyViewState();
+      view.h = 45;
+      view.fovRad = 1.2;
+
+      // Coalesced with partial dynres targets (internalWidth=960, internalHeight=0 -> 960x1080).
+      const sharedViewport = vi.fn();
+      const sharedScissor = vi.fn();
+      const sharedEnc = {
+        ...fake.makePassEncoder(),
+        setViewport: sharedViewport,
+        setScissorRect: sharedScissor,
+      } as unknown as GPURenderPassEncoder;
+      const validCtx: HifiFrameContext = {
+        device: fake.device,
+        encoder: fake.encoder,
+        colorView: {} as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        frameUniforms: {} as GPUBuffer,
+        view,
+        origin: { absS: 0, u: 0, h: 0 },
+        ring,
+        timeS: 10.0,
+        dtS: 1 / 60,
+        quality: 'high',
+        width: 1920,
+        height: 1080,
+        sharedColorPass: { encoder: sharedEnc, hasDepth: true },
+        prepassRan: false,
+        targets: {
+          internalWidth: 960,
+          internalHeight: 0,
+        } as unknown as HifiFrameContext['targets'],
+      };
+      pass.encode(validCtx);
+      expect(pass.stats.lastCoalesced).toBe(true);
+      expect(pass.stats.lastDrawCalls).toBe(1);
+      expect(sharedViewport).toHaveBeenCalledWith(0, 0, 960, 1080, 0, 1);
+      expect(sharedScissor).toHaveBeenCalledWith(0, 0, 960, 1080);
+
+      // Standalone (e.g., hasReadOnlyDepth: true cannot coalesce) ALSO applies 5-arg viewport.
+      const stViewport = vi.fn();
+      const stScissor = vi.fn();
+      const stDrawIndexed = vi.fn();
+      const stEnd = vi.fn();
+      pass.encode({
+        ...validCtx,
+        sharedColorPass: { encoder: sharedEnc, hasDepth: true, hasReadOnlyDepth: true },
+        encoder: {
+          beginRenderPass: vi.fn(() => ({
+            ...fake.makePassEncoder(),
+            setViewport: stViewport,
+            setScissorRect: stScissor,
+            drawIndexed: stDrawIndexed,
+            end: stEnd,
+          })),
+        } as unknown as GPUCommandEncoder,
+      } as HifiFrameContext);
+      expect(pass.stats.lastCoalesced).toBe(false);
+      expect(pass.stats.lastDrawCalls).toBe(1);
+      expect(stViewport).toHaveBeenCalledWith(0, 0, 960, 1080, 0, 1);
+      expect(stScissor).toHaveBeenCalledWith(0, 0, 960, 1080);
+      expect(stDrawIndexed).toHaveBeenCalledTimes(1);
+      expect(stEnd).toHaveBeenCalledTimes(1);
+
+      // Missing beginRenderPass on non-coalesced path skips before writeBuffer.
+      writeSpy.mockClear();
+      pass.encode({
+        ...validCtx,
+        sharedColorPass: undefined,
+        encoder: {} as unknown as GPUCommandEncoder,
+      } as HifiFrameContext);
+      expect(pass.stats.lastDrawCalls).toBe(0);
+      expect(pass.stats.lastSkippedReason).toBe('empty');
+      expect(writeSpy).not.toHaveBeenCalled();
+
+      pass.destroy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
