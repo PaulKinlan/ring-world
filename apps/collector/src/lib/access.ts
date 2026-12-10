@@ -4,6 +4,8 @@
 // well means the admin cannot be reached on hostnames Access does not cover
 // (workers.dev, preview URLs). No dependency: WebCrypto does RS256.
 
+import { readLimited, TooLarge } from './body.ts';
+
 export const ACCESS_JWT_HEADER = 'Cf-Access-Jwt-Assertion';
 
 /** Clock skew allowed on `exp` and `nbf`, seconds. */
@@ -12,6 +14,11 @@ const SKEW_S = 60;
 const CERTS_TTL_MS = 60 * 60 * 1000;
 const MAX_JWT_BYTES = 8192;
 const MAX_JWKS_KEYS = 64;
+const MAX_JWKS_BYTES = 131_072;
+
+function ownProp(obj: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
 
 export interface Jwk extends JsonWebKey {
   kid?: string;
@@ -47,14 +54,23 @@ const defaultFetchKeys: FetchKeys = async (url) => {
     await res.body?.cancel().catch(() => {});
     throw new AccessDenied(`certs: HTTP ${res.status}`);
   }
+  let text: string;
+  try {
+    text = await readLimited(res as unknown as Request, MAX_JWKS_BYTES);
+  } catch (err) {
+    if (err instanceof TooLarge) throw new AccessDenied('certs: response too large');
+    throw new AccessDenied('certs: fetch failed');
+  }
   let body: unknown;
   try {
-    body = await res.json();
+    body = JSON.parse(text);
   } catch {
     throw new AccessDenied('certs: invalid JSON');
   }
   const keys =
-    typeof body === 'object' && body !== null ? (body as { keys?: unknown }).keys : undefined;
+    typeof body === 'object' && body !== null && !Array.isArray(body)
+      ? ownProp(body as Record<string, unknown>, 'keys')
+      : undefined;
   if (!Array.isArray(keys)) {
     throw new AccessDenied('certs: missing keys array');
   }
@@ -81,19 +97,18 @@ async function importKeys(jwks: Jwk[]): Promise<Map<string, CryptoKey>> {
   const out = new Map<string, CryptoKey>();
   if (!Array.isArray(jwks)) return out;
   for (const jwk of jwks.slice(0, MAX_JWKS_KEYS)) {
-    if (
-      !jwk ||
-      typeof jwk !== 'object' ||
-      jwk.kty !== 'RSA' ||
-      typeof jwk.kid !== 'string' ||
-      !jwk.kid
-    ) {
-      continue;
-    }
-    if (jwk.use !== undefined && jwk.use !== 'sig') continue;
-    if (jwk.alg !== undefined && jwk.alg !== 'RS256') continue;
-    if (Array.isArray(jwk.key_ops) && !jwk.key_ops.includes('verify')) continue;
-    const { kid, ...material } = jwk;
+    if (!jwk || typeof jwk !== 'object' || Array.isArray(jwk)) continue;
+    const rec = jwk as unknown as Record<string, unknown>;
+    const kty = ownProp(rec, 'kty');
+    const kid = ownProp(rec, 'kid');
+    const use = ownProp(rec, 'use');
+    const alg = ownProp(rec, 'alg');
+    const keyOps = ownProp(rec, 'key_ops');
+    if (kty !== 'RSA' || typeof kid !== 'string' || !kid) continue;
+    if (use !== undefined && use !== 'sig') continue;
+    if (alg !== undefined && alg !== 'RS256') continue;
+    if (Array.isArray(keyOps) && !keyOps.includes('verify')) continue;
+    const { kid: _kid, ...material } = jwk;
     try {
       const key = await crypto.subtle.importKey(
         'jwk',
@@ -179,7 +194,8 @@ export async function verifyAccessJwt(
     throw new AccessDenied('misconfigured access');
   }
   const teamDomain = config.teamDomain.trim();
-  if (!teamDomain || /[\s/@?#:]/u.test(teamDomain) || !config.aud.trim()) {
+  const expectedAud = config.aud.trim();
+  if (!teamDomain || /[\s/@?#:]/u.test(teamDomain) || !expectedAud) {
     throw new AccessDenied('misconfigured access');
   }
   const resolvedOpts = opts && typeof opts === 'object' ? opts : {};
@@ -191,11 +207,14 @@ export async function verifyAccessJwt(
   if (parts.length !== 3) throw new AccessDenied('malformed token');
   const [h, p, sig] = parts as [string, string, string];
   const header = b64urlJson(h);
+  const headerAlg = ownProp(header, 'alg');
+  const headerKid = ownProp(header, 'kid');
+  const headerCrit = ownProp(header, 'crit');
   if (
-    header.alg !== 'RS256' ||
-    typeof header.kid !== 'string' ||
-    header.kid.length === 0 ||
-    header.crit !== undefined
+    headerAlg !== 'RS256' ||
+    typeof headerKid !== 'string' ||
+    headerKid.length === 0 ||
+    headerCrit !== undefined
   ) {
     throw new AccessDenied('unsupported token');
   }
@@ -204,27 +223,26 @@ export async function verifyAccessJwt(
   const issuer = `https://${teamDomain}`;
   // Claims first: they are cheap, and a token for another app never costs a key fetch.
   // They count only once the signature below checks out.
-  const auds = Array.isArray(claims.aud) ? claims.aud : [claims.aud];
-  if (!auds.includes(config.aud)) throw new AccessDenied('wrong audience');
-  if (claims.iss !== issuer) throw new AccessDenied('wrong issuer');
+  const rawAud = ownProp(claims, 'aud');
+  const auds = Array.isArray(rawAud) ? rawAud : [rawAud];
+  if (!auds.includes(expectedAud)) throw new AccessDenied('wrong audience');
+  if (ownProp(claims, 'iss') !== issuer) throw new AccessDenied('wrong issuer');
   const nowS = now / 1000;
-  if (
-    typeof claims.exp !== 'number' ||
-    !Number.isFinite(claims.exp) ||
-    claims.exp + SKEW_S < nowS
-  ) {
+  const claimExp = ownProp(claims, 'exp');
+  if (typeof claimExp !== 'number' || !Number.isFinite(claimExp) || claimExp + SKEW_S < nowS) {
     throw new AccessDenied('expired');
   }
-  if (claims.nbf !== undefined) {
-    if (typeof claims.nbf !== 'number' || !Number.isFinite(claims.nbf)) {
+  const claimNbf = ownProp(claims, 'nbf');
+  if (claimNbf !== undefined) {
+    if (typeof claimNbf !== 'number' || !Number.isFinite(claimNbf)) {
       throw new AccessDenied('malformed token');
     }
-    if (claims.nbf - SKEW_S > nowS) {
+    if (claimNbf - SKEW_S > nowS) {
       throw new AccessDenied('not yet valid');
     }
   }
   const key = await keyFor(
-    header.kid,
+    headerKid,
     `${issuer}/cdn-cgi/access/certs`,
     now,
     resolvedOpts.fetchKeys ?? defaultFetchKeys,
@@ -238,9 +256,12 @@ export async function verifyAccessJwt(
   );
   if (!ok) throw new AccessDenied('bad signature');
 
+  const claimEmail = ownProp(claims, 'email');
+  const claimCommonName = ownProp(claims, 'common_name');
+  const claimSub = ownProp(claims, 'sub');
   return {
-    email: typeof claims.email === 'string' ? claims.email : '',
-    serviceToken: typeof claims.common_name === 'string' ? claims.common_name : '',
-    sub: typeof claims.sub === 'string' ? claims.sub : '',
+    email: typeof claimEmail === 'string' ? claimEmail : '',
+    serviceToken: typeof claimCommonName === 'string' ? claimCommonName : '',
+    sub: typeof claimSub === 'string' ? claimSub : '',
   };
 }

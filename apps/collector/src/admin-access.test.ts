@@ -295,5 +295,28 @@ describe('verifyAccessJwt', () => {
         { now: NOW, fetchKeys: async () => null as unknown as Jwk[] },
       ),
     ).rejects.toBeInstanceOf(AccessDenied);
+
+    // Trimmed config.aud secret matches cleanly, and oversized JWKS responses fail closed with AccessDenied.
+    clearAccessKeyCache();
+    const trimmedId = await verifyAccessJwt(
+      await sign(good()),
+      { teamDomain: ` ${TEAM} `, aud: `  ${AUD}\n` },
+      { now: NOW, fetchKeys: async () => jwks },
+    );
+    expect(trimmedId.email).toBe('paul@example.com');
+
+    clearAccessKeyCache();
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = (async () =>
+      new Response(JSON.stringify({ keys: [], pad: 'x'.repeat(200_000) }), {
+        status: 200,
+      })) as typeof fetch;
+    try {
+      await expect(
+        verifyAccessJwt(await sign(good()), { teamDomain: TEAM, aud: AUD }, { now: NOW }),
+      ).rejects.toThrow('certs: response too large');
+    } finally {
+      globalThis.fetch = origFetch;
+    }
   });
 });

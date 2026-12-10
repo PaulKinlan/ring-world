@@ -232,7 +232,10 @@ export function insertStatement(db: D1Database, row: Row): D1PreparedStatement {
   if (!row || typeof row !== 'object' || !ALLOWED_TABLES.has(row.table)) {
     throw new RangeError(`insertStatement: unknown table "${String(row?.table)}"`);
   }
-  const cols = row.values && typeof row.values === 'object' ? Object.keys(row.values) : [];
+  const cols =
+    row.values && typeof row.values === 'object' && !Array.isArray(row.values)
+      ? Object.keys(row.values)
+      : [];
   if (cols.length === 0) {
     throw new RangeError(`insertStatement: row for "${row.table}" has no columns`);
   }
@@ -289,7 +292,7 @@ export async function handleObs(request: Request, env: Env): Promise<Response> {
   if (!check.ok) return json({ error: check.error }, 400);
   const batch = check.value;
   const now = Date.now();
-  if (!limiter.take(batch.ctx.session, now)) return json({ error: 'rate limited' }, 429);
+  if (!limiter.take(batch.ctx.session.trim(), now)) return json({ error: 'rate limited' }, 429);
 
   const hasStackError = batch.records.some((r) => r.k === 'error' && r.stack !== undefined);
   const mapStore =

@@ -45,6 +45,24 @@ describe('hasOptedOut', () => {
     expect(hasOptedOut(req({ Cookie: 'arcward_telemetry=on' }))).toBe(false);
     expect(hasOptedOut(req({ Cookie: 'xarcward_telemetry=off' }))).toBe(false);
     expect(hasOptedOut(req({ 'Sec-GPC': '1' }))).toBe(true);
+    // Multiple cookies or uppercase OFF must fail closed (privacy-safe), and nullish requests must not throw.
+    expect(hasOptedOut(req({ Cookie: 'arcward_telemetry=on; arcward_telemetry=off' }))).toBe(true);
+    expect(hasOptedOut(req({ Cookie: 'arcward_telemetry=OFF' }))).toBe(true);
+    expect(hasOptedOut(null as unknown as Request)).toBe(false);
+  });
+
+  it('sanitizes quotes and control characters out of Reporting-Endpoints origin', () => {
+    const h = new Map(
+      securityHeaders({
+        origin: 'https://a.test"\r\nX-Injected: 1',
+        mode: 'enforce',
+        optedOut: false,
+      }),
+    );
+    const rep = h.get('Reporting-Endpoints') ?? '';
+    expect(rep).toBe('default="https://a.testX-Injected: 1/_/reports"');
+    expect(rep).not.toContain('\r');
+    expect(rep).not.toContain('\n');
   });
 });
 

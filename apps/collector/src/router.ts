@@ -36,6 +36,10 @@ function hasPathTraversal(pathname: string): boolean {
   let current = pathname;
   for (let pass = 0; pass <= 3; pass++) {
     if (current.includes('\\') || current.includes('\0')) return true;
+    for (let i = 0; i < current.length; i++) {
+      const c = current.charCodeAt(i);
+      if (c < 0x20 || c === 0x7f) return true;
+    }
     for (const seg of current.split('/')) {
       if (seg === '.' || seg === '..') return true;
     }
@@ -60,6 +64,7 @@ async function handleModelAsset(request: Request, pathname: string, env: Env): P
   }
   const res = await env.ASSETS.fetch(request);
   if (res.status === 304) {
+    await res.body?.cancel().catch(() => {});
     const out = new Response(null, res);
     if (isGlb) {
       out.headers.set(
@@ -103,6 +108,7 @@ async function handleSurfaceAsset(request: Request, pathname: string, env: Env):
   }
   const res = await env.ASSETS.fetch(request);
   if (res.status === 304) {
+    await res.body?.cancel().catch(() => {});
     const out = new Response(null, res);
     if (pathname.endsWith('.ktx2') || pathname.endsWith('.png')) {
       out.headers.set('Cache-Control', 'public, max-age=31536000, immutable');
@@ -135,7 +141,13 @@ async function handleSurfaceAsset(request: Request, pathname: string, env: Env):
 
 /** Routes a request; the caller adds the headers. */
 export async function route(request: Request, env: Env): Promise<Response> {
-  const { pathname } = new URL(request.url);
+  let parsedUrl: URL;
+  try {
+    parsedUrl = new URL(request.url);
+  } catch {
+    return json({ error: 'invalid url' }, 400);
+  }
+  const { pathname } = parsedUrl;
   // Source maps, private /__sourcemaps__, and internal /__build-meta.json are never served directly.
   if (isBlockedSourceMapPath(pathname) || pathname === BUILD_META_ASSET_PATH) {
     return json({ error: 'not found' }, 404);
@@ -191,12 +203,13 @@ export async function route(request: Request, env: Env): Promise<Response> {
     }
     const res = await env.ASSETS.fetch(new Request(new URL('/', request.url), request));
     if (request.method === 'HEAD') {
+      await res.body?.cancel().catch(() => {});
       const headers = new Headers(res.headers);
       headers.delete('content-length');
       headers.delete('etag');
       return new Response(null, { status: res.status, statusText: res.statusText, headers });
     }
-    return injectOgMeta(res, buildOgMeta(new URL(request.url)));
+    return injectOgMeta(res, buildOgMeta(parsedUrl));
   }
   // Everything else is the game: files from the Vite build, and index.html for
   // / and other SPA fallbacks (not_found_handling: single-page-application).
