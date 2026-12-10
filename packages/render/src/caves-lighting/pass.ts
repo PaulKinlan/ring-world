@@ -4,9 +4,12 @@ import {
   absS,
   FRAME_UNIFORMS_WGSL,
   type FrameContext,
+  floorMod,
   type RenderPass,
   type RenderPassFactory,
+  type RingPos,
   type RingSpec,
+  TILE_BASE_M,
 } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
 import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
@@ -50,6 +53,45 @@ const LOG2_E = Math.LOG2E;
 const TWO_PI = Math.PI * 2;
 const MAX_CAVE_LIGHT_DIST_M = 360;
 const CAVE_SPEC_SLOT_COUNT = 24;
+const CAVE_TIME_WRAP_S = 3600;
+
+// Numeric WebGPU spec bitflags so headless / Node callers without WebGPU globals run cleanly.
+const GPU_STAGE_VERTEX = 0x1;
+const GPU_STAGE_FRAGMENT = 0x2;
+const GPU_USAGE_COPY_DST = 0x8;
+const GPU_USAGE_UNIFORM = 0x40;
+
+/**
+ * Overflow-safe along-ring arc coordinate wrapped into `[0, circ)` using `TILE_BASE_M` modular
+ * arithmetic so extreme tile indices (`ts0 = 5 * 2 ** 1018`) stay exact without `absS` overflow.
+ */
+export function wrapCavesLightingAbsS(
+  pos: Readonly<Pick<RingPos, 'ts0' | 's'>>,
+  circ: number,
+): number {
+  if (
+    !(circ > 0) ||
+    !Number.isFinite(circ) ||
+    !Number.isFinite(pos.ts0) ||
+    !Number.isFinite(pos.s)
+  ) {
+    return 0;
+  }
+  const tilesPerCirc = circ / TILE_BASE_M;
+  if (Number.isFinite(tilesPerCirc) && tilesPerCirc > 0 && Number.isInteger(tilesPerCirc)) {
+    const wrappedTiles = floorMod(pos.ts0, tilesPerCirc);
+    const wrapped = floorMod(wrappedTiles * TILE_BASE_M + pos.s, circ);
+    return Number.isFinite(wrapped) ? (wrapped === 0 ? 0 : wrapped) : 0;
+  }
+  const direct = absS(pos as RingPos);
+  if (Number.isFinite(direct)) {
+    const wrapped = floorMod(direct, circ);
+    return Number.isFinite(wrapped) ? (wrapped === 0 ? 0 : wrapped) : 0;
+  }
+  const reducedTiles = floorMod(pos.ts0, circ);
+  const wrapped = floorMod(reducedTiles * TILE_BASE_M + pos.s, circ);
+  return Number.isFinite(wrapped) ? (wrapped === 0 ? 0 : wrapped) : 0;
+}
 
 const CL_F32_ALIASES = ['alias clf = f32;', 'alias clv3 = vec3<f32>;'].join('\n');
 const CL_F16_ALIASES = ['enable f16;', 'alias clf = f16;', 'alias clv3 = vec3<f16>;'].join('\n');
@@ -134,6 +176,13 @@ export class CavesLightingPass implements RenderPass {
   // Pre-allocated scratch (zero per-frame heap allocations).
   readonly #packScratch = new Float32Array(CAVES_LIGHTING_UNIFORM_FLOATS);
   readonly #uniforms = new Float32Array(SOA_UNIFORM_FLOATS);
+  readonly #uniformWords = new Uint32Array(
+    this.#uniforms.buffer,
+    this.#uniforms.byteOffset,
+    this.#uniforms.length,
+  );
+  readonly #uploadedUniformWords = new Uint32Array(SOA_UNIFORM_FLOATS);
+  #uploadedUniformValid = false;
   readonly #pointScratch = new Float32Array(MAX_CAVE_POINT_LIGHTS * 9);
   readonly #pointDist = new Float32Array(MAX_CAVE_POINT_LIGHTS);
   readonly #shaftScratch = new Float32Array(MAX_CAVE_SHAFTS * 12);
@@ -157,6 +206,7 @@ export class CavesLightingPass implements RenderPass {
   lastActiveShafts = 0;
   lastActivePointLights = 0;
   lastCoalesced = false;
+  lastUploadedBytes = 0;
 
   constructor(opts: CavesLightingPassOptions = {}) {
     this.#reducedMotion = Boolean(opts.reducedMotion);
@@ -243,48 +293,67 @@ export class CavesLightingPass implements RenderPass {
     const gen = ++this.#initGen;
     this.#ring = ring;
 
-    const hasF16 = typeof device.features?.has === 'function' && device.features.has('shader-f16');
-    const module = device.createShaderModule({
-      label: hasF16 ? 'caves-lighting.f16' : 'caves-lighting',
-      code: hasF16 ? CAVES_LIGHTING_SHADER_F16_WGSL : CAVES_LIGHTING_SHADER_WGSL,
-    });
+    const wantsF16 =
+      typeof device.features?.has === 'function' && device.features.has('shader-f16');
     const layout = device.createBindGroupLayout({
       label: 'caves-lighting',
       entries: [
         {
           binding: 0,
-          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+          visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
           buffer: { type: 'uniform' },
         },
-        { binding: 1, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
-        { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } },
+        { binding: 1, visibility: GPU_STAGE_FRAGMENT, buffer: { type: 'uniform' } },
+        { binding: 2, visibility: GPU_STAGE_FRAGMENT, texture: { sampleType: 'depth' } },
       ],
     });
     const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
 
-    const pipelineDesc: GPURenderPipelineDescriptor = {
-      label: 'caves-lighting',
-      layout: pipelineLayout,
-      vertex: { module, entryPoint: 'vs' },
-      fragment: {
-        module,
-        entryPoint: 'fs',
-        targets: [
-          {
-            format: SCENE_COLOR_FORMAT,
-            blend: {
-              color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
-              alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+    const compileMain = async (
+      useF16: boolean,
+    ): Promise<{ module: GPUShaderModule; pipeline: GPURenderPipeline }> => {
+      const nextModule = device.createShaderModule({
+        label: useF16 ? 'caves-lighting.f16' : 'caves-lighting',
+        code: useF16 ? CAVES_LIGHTING_SHADER_F16_WGSL : CAVES_LIGHTING_SHADER_WGSL,
+      });
+      const pipelineDesc: GPURenderPipelineDescriptor = {
+        label: 'caves-lighting',
+        layout: pipelineLayout,
+        vertex: { module: nextModule, entryPoint: 'vs' },
+        fragment: {
+          module: nextModule,
+          entryPoint: 'fs',
+          targets: [
+            {
+              format: SCENE_COLOR_FORMAT,
+              blend: {
+                color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+                alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
+              },
             },
-          },
-        ],
-      },
-      primitive: { topology: 'triangle-list', cullMode: 'none' },
+          ],
+        },
+        primitive: { topology: 'triangle-list', cullMode: 'none' },
+      };
+      const nextPipeline =
+        typeof device.createRenderPipelineAsync === 'function'
+          ? await device.createRenderPipelineAsync(pipelineDesc)
+          : device.createRenderPipeline(pipelineDesc);
+      return { module: nextModule, pipeline: nextPipeline };
     };
-    const pipeline =
-      typeof device.createRenderPipelineAsync === 'function'
-        ? await device.createRenderPipelineAsync(pipelineDesc)
-        : device.createRenderPipeline(pipelineDesc);
+
+    let usingF16 = wantsF16;
+    let compiled: { module: GPUShaderModule; pipeline: GPURenderPipeline };
+    try {
+      compiled = await compileMain(wantsF16);
+    } catch (err) {
+      if (!wantsF16 || gen !== this.#initGen) {
+        throw err;
+      }
+      usingF16 = false;
+      compiled = await compileMain(false);
+    }
+    const { module, pipeline } = compiled;
 
     if (gen !== this.#initGen) return;
 
@@ -293,7 +362,7 @@ export class CavesLightingPass implements RenderPass {
       paramsBuffer = device.createBuffer({
         label: 'caves-lighting-uniforms',
         size: SOA_UNIFORM_BYTES,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        usage: GPU_USAGE_UNIFORM | GPU_USAGE_COPY_DST,
       });
     } catch (err) {
       try {
@@ -305,13 +374,24 @@ export class CavesLightingPass implements RenderPass {
       throw err;
     }
 
+    if (gen !== this.#initGen) {
+      try {
+        paramsBuffer.destroy();
+      } catch {
+        // Ignore lost-device cleanup error.
+      }
+      return;
+    }
+
     this.#device = device;
     this.#layout = layout;
     this.#module = module;
     this.#pipeLayout = pipelineLayout;
     this.#paramsBuffer = paramsBuffer;
     this.#pipeline = pipeline;
-    this.#usingF16 = hasF16;
+    this.#usingF16 = usingF16;
+    this.#uploadedUniformValid = false;
+    this.lastUploadedBytes = 0;
   }
 
   #selectPipeline(
@@ -394,6 +474,7 @@ export class CavesLightingPass implements RenderPass {
     this.lastActiveShafts = 0;
     this.lastActivePointLights = 0;
     this.lastCoalesced = false;
+    this.lastUploadedBytes = 0;
 
     const device = this.#device;
     const pipeline = this.#pipeline;
@@ -404,6 +485,7 @@ export class CavesLightingPass implements RenderPass {
       !pipeline ||
       !paramsBuffer ||
       !ring ||
+      !ctx?.view ||
       !Number.isFinite(ring.circumferenceM) ||
       ring.circumferenceM <= 0 ||
       !Number.isFinite(ring.widthM) ||
@@ -412,11 +494,11 @@ export class CavesLightingPass implements RenderPass {
       return;
     }
 
-    const rawAbsS = absS(ctx.view);
-    const camAbsS = Number.isFinite(rawAbsS) ? rawAbsS : 0;
+    const camAbsS = wrapCavesLightingAbsS(ctx.view, ring.circumferenceM);
     const camU = Number.isFinite(ctx.view.u) ? ctx.view.u : 0;
     const camH = Number.isFinite(ctx.view.h) ? ctx.view.h : 0;
-    const safeTimeS = Number.isFinite(ctx.timeS) ? ctx.timeS : 0;
+    const rawTimeS = Number.isFinite(ctx.timeS) ? ctx.timeS : 0;
+    const safeTimeS = this.#reducedMotion ? 0 : floorMod(rawTimeS, CAVE_TIME_WRAP_S);
 
     const depthBelowM =
       this.#surfaceHeightM !== null ? Math.max(0, this.#surfaceHeightM - camH) : Math.max(0, -camH);
@@ -503,7 +585,21 @@ export class CavesLightingPass implements RenderPass {
         activeStarwells > 0,
       ) ?? pipeline;
 
-    device.queue.writeBuffer(paramsBuffer, 0, this.#uniforms);
+    let uniformDirty = !this.#uploadedUniformValid;
+    if (!uniformDirty) {
+      for (let i = 0; i < SOA_UNIFORM_FLOATS; i++) {
+        if (this.#uniformWords[i] !== this.#uploadedUniformWords[i]) {
+          uniformDirty = true;
+          break;
+        }
+      }
+    }
+    if (uniformDirty) {
+      device.queue.writeBuffer(paramsBuffer, 0, this.#uniforms);
+      this.#uploadedUniformWords.set(this.#uniformWords);
+      this.#uploadedUniformValid = true;
+      this.lastUploadedBytes = SOA_UNIFORM_BYTES;
+    }
 
     if (
       !this.#bindGroup ||
@@ -821,10 +917,12 @@ export class CavesLightingPass implements RenderPass {
     this.#colorAttachment.view = undefined as unknown as GPUTextureView;
     this.#device = null;
     this.#usingF16 = false;
+    this.#uploadedUniformValid = false;
     this.lastActive = false;
     this.lastActiveShafts = 0;
     this.lastActivePointLights = 0;
     this.lastCoalesced = false;
+    this.lastUploadedBytes = 0;
   }
 }
 

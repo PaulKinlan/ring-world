@@ -71,7 +71,32 @@ fn vs(@builtin(vertex_index) vid: u32) -> VOut {
 
 fn safeNormalize(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
   let len2 = dot(v, v);
-  return select(fallback, v * inverseSqrt(max(len2, 1e-8)), len2 > 1e-8);
+  return select(fallback, v * inverseSqrt(max(len2, 1e-8)), len2 > 1e-8 && len2 <= 1e20);
+}
+
+// Metal-3 fast-math-safe ordered finite sanitizers (avoid self-equality idioms).
+fn caveSafeF16Vec3(v: vec3<f32>) -> clv3 {
+  let ok = (v >= vec3<f32>(0.0)) & (v <= vec3<f32>(1024.0));
+  let clamped = select(
+    select(vec3<f32>(0.0), vec3<f32>(1024.0), v > vec3<f32>(1024.0)),
+    v,
+    ok,
+  );
+  return clv3(clamped);
+}
+
+fn clampCaveHdr(rawCol: vec3<f32>, cap: f32) -> vec3<f32> {
+  let inRange = (rawCol >= vec3<f32>(0.0)) & (rawCol <= vec3<f32>(1e20));
+  let safe = select(
+    select(vec3<f32>(0.0), vec3<f32>(cap), rawCol > vec3<f32>(1e20)),
+    rawCol,
+    inRange,
+  );
+  let peak = max(safe.r, max(safe.g, safe.b));
+  if (peak <= cap) {
+    return safe;
+  }
+  return safe * (cap / peak);
 }
 
 fn unprojectSkyRay(clip0: vec4<f32>) -> vec3<f32> {
@@ -258,7 +283,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let dimsM1 = dims - vec2<i32>(1);
   let px = clamp(vec2<i32>(in.pos.xy), vec2<i32>(0), dimsM1);
   let sceneDepth = textureLoad(depthTex, px, 0);
-  let hasSurface = sceneDepth > 1e-6;
+  let hasSurface = sceneDepth > 1e-6 && sceneDepth <= 1e20;
   let runtimeShafts = min(u32(max(cl.counts.x + 0.5, 0.0)), 8u);
   let runtimePoints = min(u32(max(cl.counts.y + 0.5, 0.0)), 4u);
   let hasShafts = select(runtimeShafts > 0u, CL_SHAFT_MODE > 0u, CL_USE_SPEC);
@@ -289,13 +314,13 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
 
   if (hasSurface) {
     let clipC = in.clip0 + frame.invViewProj[2] * sceneDepth;
-    if (abs(clipC.w) <= 1e-6) {
+    if (!(abs(clipC.w) > 1e-6 && abs(clipC.w) <= 1e20)) {
       return vec4<f32>(0.0);
     }
     clipCw = clipC.w;
     pC = clipC.xyz / clipCw;
     let d2 = dot(pC, pC);
-    if (d2 > 129600.0) {
+    if (!(d2 >= 0.0 && d2 <= 129600.0)) {
       return select(vec4<f32>(0.0), vec4<f32>(0.0, 0.0, 0.0, skyVeil), hasVeil);
     }
     let invSurfDist = inverseSqrt(max(d2, 1e-8));
@@ -340,13 +365,14 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
       let tightBeam = smoothstep(0.84, 0.995, viewAlign);
       let cone = wideSpill + cl.ptFocus * (0.55 * tightBeam);
       let w = atten * ndotl * cone;
-      surfRgb += clv3(clf(dot(cl.ptR, w)), clf(dot(cl.ptG, w)), clf(dot(cl.ptB, w)));
+      let ptRgb = vec3<f32>(dot(cl.ptR, w), dot(cl.ptG, w), dot(cl.ptB, w));
+      surfRgb += caveSafeF16Vec3(ptRgb);
     }
   }
 
   // 2. Skylight sinkhole/mouth shafts + cosmic starwell nadir glow + analytic beam scatter.
   if (hasShafts) {
-    let shaftSky = clv3(cl.skyRgb.xyz);
+    let shaftSky = caveSafeF16Vec3(cl.skyRgb.xyz);
     let starwellSky = clv3(clf(0.24), clf(0.58), clf(1.08));
     let invRayXY2 = 1.0 / max(dot(rayDir.xy, rayDir.xy), 1e-5);
     let beamSurfScale = clamp(surfDist * (1.0 / 12.0), 0.15, 1.0);
@@ -403,10 +429,15 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     let upBounce = max(0.0, 0.5 - 0.5 * nC.z);
     let nearFade = exp2(surfDist * (-0.025 * 1.44269504));
     let sealBounceAtten = 1.0 - smoothstep(0.55, 0.96, enclosure) * 0.92;
+    let bounceScale = select(
+      0.0,
+      min(cl.counts.z * upBounce * nearFade * sealBounceAtten, 1024.0),
+      cl.counts.z >= 0.0 && cl.counts.z <= 1e20,
+    );
     surfRgb +=
-      clv3(cl.skyRgb.xyz) *
+      caveSafeF16Vec3(cl.skyRgb.xyz) *
       clv3(clf(1.05), clf(0.88), clf(0.72)) *
-      clf(cl.counts.z * upBounce * nearFade * sealBounceAtten);
+      clf(bounceScale);
   }
 
   var veilAlpha = 0.0;
@@ -424,9 +455,10 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     }
   }
 
-  let totalRgb = min(vec3<f32>(surfRgb) * distFade + vec3<f32>(beamRgb), vec3<f32>(2.4));
-  if (veilAlpha <= 1e-4 && dot(totalRgb, totalRgb) <= 1e-8) {
+  let totalRgb = clampCaveHdr(vec3<f32>(surfRgb) * distFade + vec3<f32>(beamRgb), 2.4);
+  let safeVeil = select(0.0, clamp(veilAlpha, 0.0, 0.99), veilAlpha >= 0.0 && veilAlpha <= 1.0);
+  if (safeVeil <= 1e-4 && dot(totalRgb, totalRgb) <= 1e-8) {
     return vec4<f32>(0.0);
   }
-  return vec4<f32>(totalRgb, veilAlpha);
+  return vec4<f32>(totalRgb, safeVeil);
 }

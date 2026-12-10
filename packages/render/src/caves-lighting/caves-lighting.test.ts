@@ -1,12 +1,15 @@
 // Unit tests for render-caves-lighting CPU packing, seam wrap, fast-path skip, dynres viewport, and cleanup.
+import { TILE_BASE_M } from '@arcward/core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import {
   CAVES_LIGHTING_PASS_ORDER,
+  CAVES_LIGHTING_SHADER_F16_WGSL,
   CAVES_LIGHTING_SHADER_WGSL,
   CavesLightingPass,
   flag,
+  wrapCavesLightingAbsS,
 } from './pass.ts';
 import {
   CAVES_LIGHTING_FLAG,
@@ -254,7 +257,8 @@ describe('render-caves-lighting CPU packing and pass lifecycle', () => {
       sharedColorPass: undefined,
     } as unknown as HifiFrameContext);
     expect(pass.lastActive).toBe(false);
-    expect(raw.queue.writeBuffer).toHaveBeenCalledTimes(2);
+    // Frame 1 uploaded once; frame 2 had bit-identical uniforms (deduped) and frame 3 fast-skipped.
+    expect(raw.queue.writeBuffer).toHaveBeenCalledTimes(1);
 
     pass.destroy();
   });
@@ -859,10 +863,9 @@ describe('render-caves-lighting CPU packing and pass lifecycle', () => {
 
     pass.encode(makeCtx(10));
     pass.encode(makeCtx(610));
-    expect(writes).toHaveLength(2);
-
-    // Exact 0-byte uniform match across +600 s under reducedMotion (torch pulse frozen).
-    expect(Array.from(writes[0] ?? [])).toEqual(Array.from(writes[1] ?? []));
+    // Bit-exact Uint32Array uniform dedup skips the redundant second upload under reducedMotion (+600 s frozen).
+    expect(writes).toHaveLength(1);
+    expect(pass.lastUploadedBytes).toBe(0);
 
     // Standalone beginRenderPass pairs with applySharedColorViewport at scaled internal target dimensions.
     expect(setViewport).toHaveBeenCalledWith(0, 0, 960, 540, 0, 1);
@@ -882,7 +885,8 @@ describe('render-caves-lighting CPU packing and pass lifecycle', () => {
     pass.setReducedMotion(false);
     pass.encode(makeCtx(10));
     pass.encode(makeCtx(11.4));
-    expect(Array.from(writes[2] ?? [])).not.toEqual(Array.from(writes[3] ?? []));
+    expect(writes).toHaveLength(3);
+    expect(Array.from(writes[1] ?? [])).not.toEqual(Array.from(writes[2] ?? []));
 
     await pass.waitForPendingPipelines();
     pass.destroy();
@@ -1072,5 +1076,93 @@ describe('render-caves-lighting CPU packing and pass lifecycle', () => {
     expect(pass.lastActive).toBe(true);
 
     pass.destroy();
+  });
+
+  it('runs without WebGPU globals, falls back shader-f16 -> f32, stays finite at extreme ts0, and enforces Metal-3 ordered HDR clamp', async () => {
+    vi.unstubAllGlobals();
+    // 1. Metal-3 ordered finite WGSL guards across f32 & f16 shaders (zero self-equality).
+    for (const [label, code] of [
+      ['f32', CAVES_LIGHTING_SHADER_WGSL],
+      ['f16', CAVES_LIGHTING_SHADER_F16_WGSL],
+    ] as const) {
+      expect(code, `${label} must not use self-equality NaN check`).not.toMatch(
+        /\b([a-zA-Z_]\w*(?:\.\w+)?)\s*([=!]=)\s*\1\b/,
+      );
+      expect(code, `${label} must include clampCaveHdr`).toContain('fn clampCaveHdr(');
+      expect(code, `${label} must include caveSafeF16Vec3`).toContain('fn caveSafeF16Vec3(');
+    }
+
+    // 2. Overflow-safe wrapCavesLightingAbsS at extreme ts0 = 5 * 2 ** 1018.
+    const circ = 320 * TILE_BASE_M;
+    const hugeTs0 = 5 * 2 ** 1018;
+    expect(wrapCavesLightingAbsS({ ts0: hugeTs0, s: 256.25 }, circ)).toBeCloseTo(256.25, 6);
+    expect(Object.is(wrapCavesLightingAbsS({ ts0: hugeTs0, s: -0 }, circ), -0)).toBe(false);
+    expect(wrapCavesLightingAbsS({ ts0: Number.NaN, s: 12 }, circ)).toBe(0);
+
+    // 3. Init without GPUShaderStage/GPUBufferUsage globals + shader-f16 -> f32 compile fallback.
+    const shaderLabels: string[] = [];
+    const writeBuffer = vi.fn();
+    const rpEncoder = {
+      setViewport: vi.fn(),
+      setScissorRect: vi.fn(),
+      setPipeline: vi.fn(),
+      setBindGroup: vi.fn(),
+      draw: vi.fn(),
+      end: vi.fn(),
+    };
+    const device = {
+      features: new Set(['shader-f16']),
+      createShaderModule: (desc: GPUShaderModuleDescriptor) => {
+        shaderLabels.push(desc.label ?? '');
+        return { label: desc.label };
+      },
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createRenderPipelineAsync: vi.fn(async (desc: GPURenderPipelineDescriptor) => {
+        const modLabel = (desc.vertex.module as unknown as { label?: string }).label;
+        if (modLabel === 'caves-lighting.f16') {
+          throw new Error('simulated f16 compile failure');
+        }
+        return { label: desc.label } as unknown as GPURenderPipeline;
+      }),
+      createBuffer: () => ({ destroy() {} }),
+      createBindGroup: () => ({}),
+      queue: { writeBuffer },
+    } as unknown as GPUDevice;
+
+    const ring = { ...debugRing(), circumferenceM: circ };
+    const pass = new CavesLightingPass({ reducedMotion: true });
+    await pass.init(device, ring);
+    expect(pass.usingF16).toBe(false);
+    expect(shaderLabels).toEqual(['caves-lighting.f16', 'caves-lighting']);
+
+    pass.setCaveContext(0, 1.0);
+    const makeCtx = (timeS: number) =>
+      ({
+        device,
+        timeS,
+        width: 1280,
+        height: 720,
+        quality: 'high',
+        ring,
+        view: { ts0: hugeTs0, s: 100, u: 0, h: -20, yaw: 0, pitch: 0, fovRad: 1.1 },
+        flags: new Set([flag]),
+        encoder: { beginRenderPass: vi.fn(() => rpEncoder) } as unknown as GPUCommandEncoder,
+        colorView: {} as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        frameUniforms: {} as GPUBuffer,
+      }) as unknown as HifiFrameContext;
+
+    pass.encode(makeCtx(10));
+    expect(pass.lastUploadedBytes).toBe(592);
+    expect(writeBuffer).toHaveBeenCalledTimes(1);
+
+    // Steady-state frame with identical reducedMotion frozen uniforms skips writeBuffer.
+    pass.encode(makeCtx(120));
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(writeBuffer).toHaveBeenCalledTimes(1);
+
+    pass.destroy();
+    expect(pass.lastUploadedBytes).toBe(0);
   });
 });

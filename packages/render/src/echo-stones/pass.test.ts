@@ -22,9 +22,12 @@ import {
   ECHO_STONES_PASS_ORDER,
   ECHO_TIMBRES,
   type EchoStoneRenderItem,
+  echoStoneOneillBandPairCount,
   isEchoStoneInOneillWindow,
   MAX_VISIBLE_ECHO_STONES,
   packVisibleEchoStonesInto,
+  safeEchoStoneDeltaS,
+  wrapEchoStoneAbsS,
 } from './types.ts';
 
 beforeAll(() => {
@@ -719,5 +722,139 @@ describe('EchoStonesPass unit & lifecycle contracts (#193)', () => {
     expect(pass.pendingSpecializedPipelineCount).toBe(0);
     pass.destroy();
     expect(pass.usingF16).toBe(false);
+  });
+
+  it('runs without WebGPU globals, falls back shader-f16 -> f32, guards targets pre-write, deduplicates uploads, and stays finite at extreme ts0', async () => {
+    // 1. Metal-3 ordered finite WGSL guards across f32 & f16 shaders (zero self-equality).
+    for (const [label, code] of [
+      ['f32', ECHO_STONES_SHADER_WGSL],
+      ['f16', ECHO_STONES_SHADER_F16_WGSL],
+    ] as const) {
+      expect(code, `${label} must not use self-equality NaN check`).not.toMatch(
+        /\b([a-zA-Z_]\w*(?:\.\w+)?)\s*([=!]=)\s*\1\b/,
+      );
+      expect(code, `${label} must include clampEchoHdr`).toContain('fn clampEchoHdr(');
+      expect(code, `${label} must include echoSafeF16Vec3`).toContain('fn echoSafeF16Vec3(');
+    }
+
+    // 2. Overflow-safe wrapEchoStoneAbsS / safeEchoStoneDeltaS + trimmed lowercase defaulted Option B at extreme ts0.
+    const circ = 320 * TILE_BASE_M;
+    const hugeTs0 = 5 * 2 ** 1018;
+    const optBDefaultTrimmed: RingSpec = {
+      ...fakeRing(circ),
+      ends: 'caps',
+      bands: undefined,
+      generator: '  ONEILL-BANDED-V1  ',
+    };
+    const optBExplicitZero: RingSpec = {
+      ...fakeRing(circ),
+      ends: 'caps',
+      bands: 0,
+      generator: '  ONEILL-BANDED-V1  ',
+    };
+    expect(echoStoneOneillBandPairCount(optBDefaultTrimmed)).toBe(3);
+    expect(echoStoneOneillBandPairCount(optBExplicitZero)).toBe(0);
+
+    const hugeLand = { ts0: hugeTs0, s: 1200, u: 0, h: 0 };
+    const hugeWindow = { ts0: hugeTs0, s: 5000, u: 0, h: 0 };
+    expect(wrapEchoStoneAbsS(hugeLand, circ)).toBeCloseTo(1200, 6);
+    expect(wrapEchoStoneAbsS(hugeWindow, circ)).toBeCloseTo(5000, 6);
+    expect(safeEchoStoneDeltaS(hugeLand, { ts0: hugeTs0, s: 1218 }, circ)).toBeCloseTo(18, 6);
+    expect(isEchoStoneInOneillWindow(optBDefaultTrimmed, hugeLand)).toBe(false);
+    expect(isEchoStoneInOneillWindow(optBDefaultTrimmed, hugeWindow)).toBe(true);
+    expect(isEchoStoneInOneillWindow(optBExplicitZero, hugeWindow)).toBe(false);
+
+    const scratch = createEchoStonePackScratch(8);
+    const items: EchoStoneRenderItem[] = [
+      { pos: { ts0: hugeTs0, s: 1210, u: 0, h: 0 }, timbre: 'crystal', cadence: 'beacon' },
+      { pos: { ts0: hugeTs0, s: 5010, u: 0, h: 0 }, timbre: 'brass', cadence: 'welcome' },
+    ];
+    expect(
+      packVisibleEchoStonesInto(
+        items,
+        hugeLand,
+        circ,
+        scratch.instanceData,
+        scratch.selIdx,
+        scratch.selDistSq,
+        160,
+        8,
+        optBDefaultTrimmed,
+      ),
+    ).toBe(1);
+    expect(
+      packVisibleEchoStonesInto(
+        items,
+        hugeWindow,
+        circ,
+        scratch.instanceData,
+        scratch.selIdx,
+        scratch.selDistSq,
+        160,
+        8,
+        optBDefaultTrimmed,
+      ),
+    ).toBe(0);
+
+    // 3. Headless init without GPUShaderStage/GPUBufferUsage globals + shader-f16 -> f32 fallback.
+    const fake = makeFakeDevice();
+    (fake.device as unknown as { features: Set<string> }).features = new Set(['shader-f16']);
+    const shaderLabels: string[] = [];
+    const origShader = fake.device.createShaderModule.bind(fake.device);
+    (fake.device as unknown as { createShaderModule: unknown }).createShaderModule = vi.fn(
+      (desc: GPUShaderModuleDescriptor) => {
+        shaderLabels.push(desc.label ?? '');
+        const mod = origShader(desc);
+        return Object.assign(mod, { label: desc.label });
+      },
+    );
+    (fake.device as unknown as { createRenderPipelineAsync: unknown }).createRenderPipelineAsync =
+      vi.fn(async (desc: GPURenderPipelineDescriptor) => {
+        const modLabel = (desc.vertex.module as unknown as { label?: string }).label;
+        if (modLabel === 'echo-stones-f16') {
+          throw new Error('simulated f16 compile failure');
+        }
+        return { label: desc.label } as unknown as GPURenderPipeline;
+      });
+    const writeSpy = vi.spyOn(fake.device.queue, 'writeBuffer');
+    const pass = createEchoStonesPass();
+    await pass.init(fake.device, optBDefaultTrimmed);
+    expect(pass.usingF16).toBe(false);
+    expect(shaderLabels).toEqual(['echo-stones-f16', 'echo-stones']);
+
+    pass.setEchoStones(items);
+    pass.setReducedMotion(true);
+
+    // 4. Guards missing colorView / depthView / invalid encoder BEFORE writeBuffer.
+    const writesAfterInit = writeSpy.mock.calls.length;
+    const baseCtx = fake.makeCtx({
+      ring: optBDefaultTrimmed,
+      view: { ts0: hugeTs0, s: 1200, u: 0, h: 0, yaw: 0, pitch: 0, fovRad: 1.1 } as ViewState,
+      timeS: 10,
+    });
+    pass.encode({ ...baseCtx, colorView: undefined as unknown as GPUTextureView });
+    pass.encode({ ...baseCtx, depthView: undefined as unknown as GPUTextureView });
+    pass.encode({ ...baseCtx, encoder: {} as unknown as GPUCommandEncoder });
+    expect(writeSpy.mock.calls.length).toBe(writesAfterInit);
+    expect(pass.stats.lastUploadedBytes).toBe(0);
+
+    // 5. Steady-state bit-exact Uint32Array dedup for both instance and params buffers under reducedMotion.
+    pass.encode(baseCtx);
+    const expectedInstanceBytes = ECHO_STONE_INSTANCE_FLOATS * 4;
+    expect(pass.stats.lastUploadedBytes).toBe(expectedInstanceBytes + 32);
+    const writesAfterFirst = writeSpy.mock.calls.length;
+
+    pass.encode({ ...baseCtx, timeS: 500 });
+    expect(pass.stats.lastUploadedBytes).toBe(0);
+    expect(writeSpy.mock.calls.length).toBe(writesAfterFirst);
+
+    // Disabling reducedMotion uploads only the 32-byte params buffer (instances stay cached).
+    pass.setReducedMotion(false);
+    pass.encode({ ...baseCtx, timeS: 500 });
+    expect(pass.stats.lastUploadedBytes).toBe(32);
+    expect(writeSpy.mock.calls.length).toBe(writesAfterFirst + 1);
+
+    pass.destroy();
+    expect(pass.stats.lastUploadedBytes).toBe(0);
   });
 });

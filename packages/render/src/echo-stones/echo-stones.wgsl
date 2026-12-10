@@ -52,6 +52,36 @@ override ECHO_REDUCED_MOTION: bool = false;
 const ECHO_CULLED_CLIP: vec4<f32> = vec4<f32>(2.0, 2.0, 2.0, 1.0);
 const ECHO_HDR_CAP: f32 = 2.4;
 
+// Metal-3 fast-math-safe ordered finite sanitizers (avoid self-equality idioms).
+fn clampEchoHdr(rawCol: vec3<f32>) -> vec3<f32> {
+  let inRange = (rawCol >= vec3<f32>(0.0)) & (rawCol <= vec3<f32>(1e20));
+  let safe = select(
+    select(vec3<f32>(0.0), vec3<f32>(ECHO_HDR_CAP), rawCol > vec3<f32>(1e20)),
+    rawCol,
+    inRange,
+  );
+  let peak = max(safe.r, max(safe.g, safe.b));
+  if (peak <= ECHO_HDR_CAP) {
+    return safe;
+  }
+  return safe * (ECHO_HDR_CAP / peak);
+}
+
+fn echoSafeF16Vec3(v: vec3<f32>) -> es_v3 {
+  let ok = (v >= vec3<f32>(0.0)) & (v <= vec3<f32>(1024.0));
+  let clamped = select(
+    select(vec3<f32>(0.0), vec3<f32>(1024.0), v > vec3<f32>(1024.0)),
+    v,
+    ok,
+  );
+  return es_v3(es_f(clamped.r), es_f(clamped.g), es_f(clamped.b));
+}
+
+fn echoSafeF16Scalar(v: f32, hi: f32) -> es_f {
+  let ok = v >= 0.0 && v <= 1e20;
+  return es_f(select(select(0.0, hi, v > 1e20), min(v, hi), ok));
+}
+
 struct StoneBasis {
   tangentAxis: vec3<f32>,
   bitangentAxis: vec3<f32>,
@@ -60,11 +90,19 @@ struct StoneBasis {
 
 fn buildStoneBasis(rawUp: vec3<f32>, seedPhase: f32) -> StoneBasis {
   let upLen2 = dot(rawUp, rawUp);
-  let N = select(vec3<f32>(0.0, 0.0, 1.0), rawUp * inverseSqrt(max(upLen2, 1e-8)), upLen2 > 1e-8);
+  let N = select(
+    vec3<f32>(0.0, 0.0, 1.0),
+    rawUp * inverseSqrt(max(upLen2, 1e-8)),
+    upLen2 > 1e-8 && upLen2 <= 1e20,
+  );
   let refAxis = select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), abs(N.x) > 0.9);
   let rawT = cross(refAxis, N);
   let tLen2 = dot(rawT, rawT);
-  let baseT = select(vec3<f32>(1.0, 0.0, 0.0), rawT * inverseSqrt(max(tLen2, 1e-8)), tLen2 > 1e-8);
+  let baseT = select(
+    vec3<f32>(1.0, 0.0, 0.0),
+    rawT * inverseSqrt(max(tLen2, 1e-8)),
+    tLen2 > 1e-8 && tLen2 <= 1e20,
+  );
   let baseB = cross(N, baseT);
   let yaw = seedPhase * 6.2831853;
   let cy = cos(yaw);
@@ -82,11 +120,19 @@ fn vsMonolith(in: MonoVIn, @builtin(instance_index) instIdx: u32) -> MonoVOut {
   let drawDist = max(40.0, echoParams.config.x);
   let fadeStart = min(max(20.0, echoParams.config.y), drawDist - 1.0);
   let distM = inst.baseColorDist.w;
-  let distFade = 1.0 - smoothstep(fadeStart, drawDist, distM);
+  let distOk = distM >= 0.0 && distM <= 1e20;
+  let distFade = select(0.0, 1.0 - smoothstep(fadeStart, drawDist, distM), distOk);
   // Instances faded to 1% or less are culled here rather than discarded per fragment, so fsMonolith
   // contains no `discard` and Apple TBDR hidden-surface removal / early depth stay enabled.
   if (distFade <= 0.01) {
-    var culled: MonoVOut;
+    var culled = MonoVOut(
+      ECHO_CULLED_CLIP,
+      vec3<f32>(0.0, 0.0, 1.0),
+      vec3<f32>(0.0),
+      vec3<f32>(0.0),
+      vec3<f32>(0.0),
+      vec2<f32>(0.0),
+    );
     culled.clipPos = ECHO_CULLED_CLIP;
     return culled;
   }
@@ -158,7 +204,7 @@ fn fsMonolith(in: MonoVOut) -> @location(0) vec4<f32> {
   let N = select(
     vec3<f32>(0.0, 0.0, 1.0),
     in.worldNormal * inverseSqrt(max(nLen2, 1e-8)),
-    nLen2 > 1e-8,
+    nLen2 > 1e-8 && nLen2 <= 1e20,
   );
   let distSq = dot(in.camRelPos, in.camRelPos);
 
@@ -166,13 +212,13 @@ fn fsMonolith(in: MonoVOut) -> @location(0) vec4<f32> {
   let L = select(
     vec3<f32>(0.0, 0.0, 1.0),
     frame.sunDir.xyz * inverseSqrt(max(sunLen2, 1e-8)),
-    sunLen2 > 1e-8,
+    sunLen2 > 1e-8 && sunLen2 <= 1e20,
   );
-  let sunVis = clamp(frame.sunDir.w, 0.0, 1.0);
+  let sunVis = select(0.0, clamp(frame.sunDir.w, 0.0, 1.0), frame.sunDir.w >= 0.0 && frame.sunDir.w <= 1e20);
   let sunCol = frame.sunColor.rgb;
 
   var ao = 1.0;
-  if (ECHO_AMBIENT_SAMPLE && distSq < 32400.0) {
+  if (ECHO_AMBIENT_SAMPLE && distSq >= 0.0 && distSq < 32400.0) {
     let distM = sqrt(distSq);
     let hasInternal = frame.internalSize.x > 0.5 && frame.internalSize.y > 0.5;
     let invSize = select(frame.viewport.zw, frame.internalSize.zw, hasInternal);
@@ -180,20 +226,24 @@ fn fsMonolith(in: MonoVOut) -> @location(0) vec4<f32> {
     ao = ambientAt(screenUv, 1.0, distM);
   }
 
-  let albedo = es_v3(es_f(in.albedo.r), es_f(in.albedo.g), es_f(in.albedo.b));
-  let sunCol16 = es_v3(es_f(sunCol.r), es_f(sunCol.g), es_f(sunCol.b));
+  let albedo = echoSafeF16Vec3(in.albedo);
+  let sunCol16 = echoSafeF16Vec3(sunCol);
   let ndotl = max(dot(N, L), 0.0);
-  let V = -in.camRelPos * inverseSqrt(max(distSq, 1e-8));
+  let V = select(
+    vec3<f32>(0.0, 0.0, 1.0),
+    -in.camRelPos * inverseSqrt(max(distSq, 1e-8)),
+    distSq > 1e-8 && distSq <= 1e20,
+  );
   let ndotv = max(dot(N, V), 0.0);
   var direct = es_v3(es_f(0.0));
   var specAmt: f32 = 0.0;
   var rimAmt: f32 = 0.0;
   if (ndotl > 0.0 && sunVis > 1e-5) {
     let sh = shadowAt(in.camRelPos, N);
-    direct = albedo * sunCol16 * es_f(ndotl * 1.85 * sunVis * sh);
+    direct = albedo * sunCol16 * echoSafeF16Scalar(ndotl * 1.85 * sunVis * sh, 64.0);
     let hv = L + V;
     let hvLen2 = dot(hv, hv);
-    let H = select(N, hv * inverseSqrt(max(hvLen2, 1e-8)), hvLen2 > 1e-8);
+    let H = select(N, hv * inverseSqrt(max(hvLen2, 1e-8)), hvLen2 > 1e-8 && hvLen2 <= 1e20);
     let ndoth = max(dot(N, H), 0.0);
     // Power-free Blinn-Phong lobe matching smooth/rough brass & basalt finishes.
     let ndh2 = ndoth * ndoth;
@@ -213,17 +263,15 @@ fn fsMonolith(in: MonoVOut) -> @location(0) vec4<f32> {
   let skyCol = max(sunCol16 * es_f(0.28 * sunVis), es_v3(es_f(0.035), es_f(0.048), es_f(0.072)));
   let groundBounce = es_v3(es_f(0.06), es_f(0.055), es_f(0.045)) * es_f(0.3 + 0.7 * sunVis);
   let hemi = mix(groundBounce, skyCol, es_f(upFactor));
-  let emissive16 = es_v3(es_f(in.emissive.r), es_f(in.emissive.g), es_f(in.emissive.b));
+  let emissive16 = echoSafeF16Vec3(in.emissive);
 
-  var color = vec3<f32>(
-    albedo * hemi * es_f(ao) + direct + sunCol16 * es_f(specAmt + rimAmt) + emissive16,
+  let rawColor = vec3<f32>(
+    albedo * hemi * echoSafeF16Scalar(ao, 2.0) +
+      direct +
+      sunCol16 * echoSafeF16Scalar(specAmt + rimAmt, 64.0) +
+      emissive16,
   );
-  color = max(color, vec3<f32>(0.0));
-  let peak = max(color.r, max(color.g, color.b));
-  if (peak > ECHO_HDR_CAP) {
-    color = color * (ECHO_HDR_CAP / peak);
-  }
-  return vec4<f32>(color, 1.0);
+  return vec4<f32>(clampEchoHdr(rawColor), 1.0);
 }
 
 struct RingVOut {
@@ -243,10 +291,16 @@ fn vsPulseRing(
   let drawDist = max(40.0, echoParams.config.x);
   let fadeStart = min(max(20.0, echoParams.config.y), drawDist - 1.0);
   let distM = inst.baseColorDist.w;
-  let distFade = 1.0 - smoothstep(fadeStart, drawDist, distM);
+  let distOk = distM >= 0.0 && distM <= 1e20;
+  let distFade = select(0.0, 1.0 - smoothstep(fadeStart, drawDist, distM), distOk);
   // fsPulseRing adds nothing when distFade <= 0.01, so skip rasterizing the quad entirely.
   if (distFade <= 0.01) {
-    var culled: RingVOut;
+    var culled = RingVOut(
+      ECHO_CULLED_CLIP,
+      vec2<f32>(0.0),
+      vec3<f32>(0.0),
+      vec4<f32>(0.0),
+    );
     culled.clipPos = ECHO_CULLED_CLIP;
     return culled;
   }
@@ -295,7 +349,8 @@ fn vsPulseRing(
 
 @fragment
 fn fsPulseRing(in: RingVOut) -> @location(0) vec4<f32> {
-  let r2 = dot(in.localUv, in.localUv);
+  let rawR2 = dot(in.localUv, in.localUv);
+  let r2 = select(2.0, rawR2, rawR2 >= 0.0 && rawR2 <= 1e20);
   if (r2 >= 1.0) {
     return vec4<f32>(0.0);
   }
@@ -308,11 +363,6 @@ fn fsPulseRing(in: RingVOut) -> @location(0) vec4<f32> {
   let baseHalo = exp(r2 * -11.56) * 0.28;
   let edgeFade = 1.0 - smoothstep(0.75, 1.0, r);
   let intensity = (band1 + band2 + baseHalo) * edgeFade;
-  let glow16 = es_v3(es_f(in.preGlow.r), es_f(in.preGlow.g), es_f(in.preGlow.b)) * es_f(intensity);
-  var outRgb = vec3<f32>(glow16);
-  let peak = max(outRgb.r, max(outRgb.g, outRgb.b));
-  if (peak > ECHO_HDR_CAP) {
-    outRgb = outRgb * (ECHO_HDR_CAP / peak);
-  }
-  return vec4<f32>(outRgb, 0.0);
+  let glow16 = echoSafeF16Vec3(in.preGlow) * echoSafeF16Scalar(intensity, 64.0);
+  return vec4<f32>(clampEchoHdr(vec3<f32>(glow16)), 0.0);
 }
