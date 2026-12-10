@@ -1,6 +1,7 @@
 // Deterministic landing-zone beacon layout, slope sampler, and zero-allocation GPU packing
 // for LandingBeaconsPass (`?flags=landing-beacons`, Refs #331, #1115).
-import { deltaPosS, floorMod, PASS_ORDER, type RingPos, type RingSpec } from '@arcward/core';
+import { absS, deltaPosS, floorMod, PASS_ORDER, type RingPos, type RingSpec } from '@arcward/core';
+import { windowBandPairCount } from '../sky/oneill.ts';
 import { cylinderCamRelPos } from '../wgsl/index.ts';
 
 /** Canonical URL flag gating landing-zone beacons & glide-slope HUD (`?flags=landing-beacons`). */
@@ -8,6 +9,64 @@ export const LANDING_BEACONS_FLAG = 'landing-beacons';
 
 /** Runs right after craft-ghost (`334`) and strictly before resolve (`800`). */
 export const LANDING_BEACONS_PASS_ORDER = PASS_ORDER.clouds + 26;
+
+/** Hue-preserving HDR luminance ceiling matching `LANDING_BEACON_HDR_CAP` in `beacons.wgsl`. */
+export const LANDING_BEACONS_HDR_CAP = 2.0;
+
+const ONEILL_WINDOW_SEAM_MARGIN = 0.015;
+
+/**
+ * Returns the Option B `(land + window)` strip-pair count for a closed O'Neill cylinder,
+ * normalizing omitted/non-finite `bands` on `ends === 'caps' && generator === 'oneill-banded-v1'`
+ * to `3` pairs (`0` for Option A `bands <= 1` or open rings).
+ */
+export function landingBeaconsOneillBandPairCount(
+  ring:
+    | Pick<RingSpec, 'ends' | 'bands' | 'generator'>
+    | { readonly ends?: unknown; readonly bands?: unknown; readonly generator?: unknown }
+    | null
+    | undefined,
+): number {
+  if (ring?.ends !== 'caps') return 0;
+  const explicit = windowBandPairCount(ring);
+  if (explicit > 0) return explicit;
+  const rawBands = 'bands' in ring ? ring.bands : undefined;
+  if (
+    (rawBands === undefined || (typeof rawBands === 'number' && !Number.isFinite(rawBands))) &&
+    ring.generator === 'oneill-banded-v1'
+  ) {
+    return 3;
+  }
+  return 0;
+}
+
+function isAbsSInOneillWindow(
+  ring: Pick<RingSpec, 'ends' | 'bands' | 'generator' | 'circumferenceM'> | null | undefined,
+  totalS: number,
+): boolean {
+  if (!ring || !Number.isFinite(totalS)) return false;
+  const pairs = landingBeaconsOneillBandPairCount(ring);
+  if (pairs <= 0) return false;
+  const circM =
+    Number.isFinite(ring.circumferenceM) && ring.circumferenceM > 0 ? ring.circumferenceM : 0;
+  if (circM <= 0) return false;
+  const sNorm = floorMod(totalS, circM) / circM;
+  const phase = floorMod(sNorm * pairs, 1);
+  return (
+    phase >= 0.5 - ONEILL_WINDOW_SEAM_MARGIN ||
+    phase < ONEILL_WINDOW_SEAM_MARGIN ||
+    phase > 1 - ONEILL_WINDOW_SEAM_MARGIN
+  );
+}
+
+/** Multi-tile wrap-safe Option B glass skylight bay exclusion predicate (`absS(pos)` + `0.015` seam margin). */
+export function isLandingBeaconPosInOneillWindow(
+  ring: Pick<RingSpec, 'ends' | 'bands' | 'generator' | 'circumferenceM'> | null | undefined,
+  pos: Readonly<RingPos> | null | undefined,
+): boolean {
+  if (!ring || !pos) return false;
+  return isAbsSInOneillWindow(ring, absS(pos));
+}
 
 /** Maximum landing beacons packed into the uniform block per frame. */
 export const MAX_LANDING_BEACONS = 16;
@@ -95,6 +154,9 @@ export function evaluateLandingSlope(
   const stepM = 8;
   const safeS = Number.isFinite(sM) ? floorMod(sM, circM) : 0;
   const safeU = Number.isFinite(uM) ? uM : 0;
+  if (isAbsSInOneillWindow(spec, safeS)) {
+    return { heightM: 0, slopeDeg: 90, state: 'steep' };
+  }
   let hC = 0;
   let dhS = 0;
   let dhU = 0;
@@ -162,6 +224,7 @@ export function packLandingBeaconsInto(
   for (let i = 0; i < beacons.length && count < MAX_LANDING_BEACONS; i++) {
     const b = beacons[i];
     if (!b?.pos) continue;
+    if (isLandingBeaconPosInOneillWindow(ring, b.pos)) continue;
     const ds = deltaPosS(camPos, b.pos, circM);
     const bU = Number.isFinite(b.pos.u) ? b.pos.u : 0;
     const du = bU - camU;
@@ -209,7 +272,7 @@ export function packLandingBeaconsInto(
   const cosP = Math.cos(safePitch);
   const sinP = Math.sin(safePitch);
 
-  writeNormBasis(-sinY, cosY, 0, 0, 1, 0, outUniforms, 0, safeTime);
+  writeNormBasis(-sinY, cosY, 0, 0, 1, 0, outUniforms, 0, reducedMotion ? 0 : safeTime);
   writeNormBasis(-sinP * cosY, -sinP * sinY, cosP, 0, 0, 1, outUniforms, 4, reducedMotion ? 1 : 0);
   // Header vec4[2]: pulseHz, maxDistM, count, reserved
   outUniforms[8] = LANDING_BEACON_WCAG_PULSE_HZ;

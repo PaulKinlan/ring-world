@@ -18,6 +18,7 @@ import { composeWgsl } from '../wgsl/index.ts';
 import {
   createLandingBeaconPackScratch,
   LANDING_BEACONS_FLAG,
+  LANDING_BEACONS_HDR_CAP,
   LANDING_BEACONS_HEADER_VEC4S,
   LANDING_BEACONS_ITEM_VEC4S,
   LANDING_BEACONS_PASS_ORDER,
@@ -38,7 +39,12 @@ const BUFFER_USAGE_UNIFORM = 0x40;
 /** Feature flag gating landing-zone beacons rendering (`?flags=landing-beacons`). */
 export const flag = LANDING_BEACONS_FLAG;
 
-export { LANDING_BEACONS_PASS_ORDER };
+export { LANDING_BEACONS_HDR_CAP, LANDING_BEACONS_PASS_ORDER };
+
+export interface LandingBeaconsPassOptions {
+  readonly active?: boolean;
+  readonly reducedMotion?: boolean;
+}
 
 const F32_ALIAS_WGSL = 'alias lb_f = f32;\nalias lb_vec3 = vec3<f32>;';
 const F16_ALIAS_WGSL = 'enable f16;\nalias lb_f = f16;\nalias lb_vec3 = vec3<f16>;';
@@ -95,6 +101,8 @@ export class LandingBeaconsPass implements RenderPass {
   #beacons: readonly LandingBeaconRenderInput[] = [];
 
   readonly #uniforms = new Float32Array(LANDING_BEACONS_UNIFORM_FLOATS);
+  readonly #lastUploadedUniforms = new Float32Array(LANDING_BEACONS_UNIFORM_FLOATS);
+  #lastUploadedFloats = 0;
   readonly #scratch: LandingBeaconPackScratch = createLandingBeaconPackScratch();
   readonly #packResult: PackedLandingBeaconsResult = { instanceCount: 0 };
   readonly #camPos: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
@@ -112,9 +120,17 @@ export class LandingBeaconsPass implements RenderPass {
   lastInstanceCount = 0;
   lastCoalesced = false;
   lastActive = false;
+  lastUsedF16 = false;
+  lastUploadedBytes = 0;
   lastSkipReason: LandingBeaconsSkipReason = 'uninitialized';
 
-  constructor() {
+  constructor(options?: LandingBeaconsPassOptions) {
+    if (options?.active !== undefined) {
+      this.#active = Boolean(options.active);
+    }
+    if (options?.reducedMotion !== undefined) {
+      this.#reducedMotion = Boolean(options.reducedMotion);
+    }
     this.#passDesc = {
       label: 'landing-beacons',
       colorAttachments: [this.#colorAttachment],
@@ -225,6 +241,8 @@ export class LandingBeaconsPass implements RenderPass {
       this.#pipeline = depthless;
       this.#readOnlyDepthPipeline = readOnlyDepth;
       this.#usingF16 = hasF16;
+      this.lastUsedF16 = hasF16;
+      this.#lastUploadedFloats = 0;
     } catch (err) {
       try {
         paramsBuffer?.destroy();
@@ -244,6 +262,7 @@ export class LandingBeaconsPass implements RenderPass {
     this.lastInstanceCount = 0;
     this.lastCoalesced = false;
     this.lastActive = false;
+    this.lastUploadedBytes = 0;
 
     if (!ctx || typeof ctx !== 'object') {
       this.lastSkipReason = 'uninitialized';
@@ -253,7 +272,7 @@ export class LandingBeaconsPass implements RenderPass {
     const device = this.#device;
     const pipeline = this.#pipeline;
     const paramsBuffer = this.#paramsBuffer;
-    const ring = this.#ring;
+    const ring = (ctx as { readonly ring?: RingSpec }).ring ?? this.#ring;
     const shared = (ctx as HifiFrameContext).sharedColorPass;
     const sharedPipe =
       pipeline && resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
@@ -322,7 +341,23 @@ export class LandingBeaconsPass implements RenderPass {
 
     const uploadFloats =
       (LANDING_BEACONS_HEADER_VEC4S + packed.instanceCount * LANDING_BEACONS_ITEM_VEC4S) * 4;
-    device.queue.writeBuffer(paramsBuffer, 0, this.#uniforms, 0, uploadFloats);
+    let uniformChanged = uploadFloats !== this.#lastUploadedFloats;
+    if (!uniformChanged) {
+      for (let i = 0; i < uploadFloats; i++) {
+        if (this.#uniforms[i] !== this.#lastUploadedUniforms[i]) {
+          uniformChanged = true;
+          break;
+        }
+      }
+    }
+    if (uniformChanged) {
+      device.queue.writeBuffer(paramsBuffer, 0, this.#uniforms, 0, uploadFloats);
+      for (let i = 0; i < uploadFloats; i++) {
+        this.#lastUploadedUniforms[i] = this.#uniforms[i] as number;
+      }
+      this.#lastUploadedFloats = uploadFloats;
+      this.lastUploadedBytes = uploadFloats * 4;
+    }
 
     if (
       !this.#bindGroup ||
@@ -399,12 +434,19 @@ export class LandingBeaconsPass implements RenderPass {
     this.#depthAttachment.view = undefined as unknown as GPUTextureView;
     this.#device = null;
     this.#usingF16 = false;
+    this.#lastUploadedFloats = 0;
     this.lastInstanceCount = 0;
     this.lastCoalesced = false;
     this.lastActive = false;
+    this.lastUsedF16 = false;
+    this.lastUploadedBytes = 0;
     this.lastSkipReason = 'uninitialized';
   }
 }
 
-const createLandingBeaconsPass: RenderPassFactory = () => new LandingBeaconsPass();
-export default createLandingBeaconsPass;
+export function createLandingBeaconsPass(options?: LandingBeaconsPassOptions): LandingBeaconsPass {
+  return new LandingBeaconsPass(options);
+}
+
+const landingBeaconsPassFactory: RenderPassFactory = () => createLandingBeaconsPass();
+export default landingBeaconsPassFactory;

@@ -3,6 +3,7 @@
 
 override LB_HW_DEPTH: bool = false;
 const BEACON_TWO_PI: f32 = 6.283185307179586;
+const LANDING_BEACON_HDR_CAP: f32 = 2.0;
 
 struct BeaconInstance {
   // xyz: camera-relative pad center (m), w: stateCode (0=clear, 1=steep, 2=locked)
@@ -41,6 +42,15 @@ fn safeBeaconNorm3(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
     return fallback;
   }
   return v * inverseSqrt(l2);
+}
+
+fn clampBeaconHdr(rgb: vec3<f32>) -> vec3<f32> {
+  let clean = select(vec3<f32>(0.0), rgb, rgb >= vec3<f32>(0.0));
+  let peak = max(clean.x, max(clean.y, clean.z));
+  if (peak > LANDING_BEACON_HDR_CAP) {
+    return clean * (LANDING_BEACON_HDR_CAP / peak);
+  }
+  return clean;
 }
 
 fn beaconQuadUv(vid: u32) -> vec2<f32> {
@@ -126,11 +136,14 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> Bea
     isPillar,
   );
 
+  let cappedTint = clamp(clampBeaconHdr(tint * hdrScale), vec3<f32>(0.0), vec3<f32>(64.0));
+  let safeAlpha = clamp(select(0.0, baseAlpha, baseAlpha >= 0.0), 0.0, 64.0);
+
   vres.pos = clip;
   vres.uv = q;
-  vres.tintHdr = lb_vec3(tint * hdrScale);
+  vres.tintHdr = lb_vec3(cappedTint);
   vres.isPillar = select(0.0, 1.0, isPillar);
-  vres.alphaScale = lb_f(baseAlpha);
+  vres.alphaScale = lb_f(safeAlpha);
   vres.phase = phase;
   return vres;
 }
@@ -176,5 +189,6 @@ fn fs(frag: BeaconVOut) -> @location(0) vec4<f32> {
   if (alpha <= 0.002) {
     return vec4<f32>(0.0);
   }
-  return vec4<f32>(vec3<f32>(frag.tintHdr) * alpha, alpha);
+  let outRgb = clampBeaconHdr(vec3<f32>(frag.tintHdr) * alpha);
+  return vec4<f32>(outRgb, alpha);
 }
