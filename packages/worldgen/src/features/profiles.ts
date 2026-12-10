@@ -2,7 +2,13 @@
 // (`packages/worldgen/src/features/profiles.ts`, M3 Living Ring / Multi-Generator Depth).
 // Pure @arcward/detmath + @arcward/core arithmetic, zero per-call heap allocations on hot paths,
 // and 100% identity bypass for `'ring-v1'` so golden/WASM feature parity stays bit-exact.
-import { type FeatureKind, floorMod, type RingSpec } from '@arcward/core';
+import {
+  type FeatureKind,
+  floorMod,
+  type RingPos,
+  type RingSpec,
+  TILE_BASE_M,
+} from '@arcward/core';
 import { clamp } from '@arcward/detmath';
 
 /** Classic Island Three Option B alternating land/window pair count (`6` strips -> `3L+3W`). */
@@ -83,6 +89,22 @@ export function isFeatureInOneillOptionBWindow(
 }
 
 /**
+ * Multi-tile `RingPos` (`ts0 * TILE_BASE_M + s`) Option B window-bay exclusion check,
+ * wrapping around `spec.circumferenceM` via `floorMod`.
+ */
+export function isFeaturePosInOneillOptionBWindow(
+  spec: Pick<RingSpec, 'circumferenceM' | 'ends' | 'bands' | 'generator'> | null | undefined,
+  pos: Pick<RingPos, 'ts0' | 's'> | null | undefined,
+  seamMarginPhase = FEATURE_ONEILL_SEAM_MARGIN_PHASE,
+): boolean {
+  const pairs = resolveFeatureOptionBBandPairs(spec);
+  if (pairs <= 0) return false;
+  if (!pos || !Number.isFinite(pos.ts0) || !Number.isFinite(pos.s)) return true;
+  const absSM = pos.ts0 * TILE_BASE_M + pos.s;
+  return isFeatureInOneillOptionBWindow(spec, absSM, seamMarginPhase);
+}
+
+/**
  * Conservative O(1) cell/span check: true only when the entire circumferential interval
  * `[sStartM, sEndM]` lies strictly inside a single Option B glass+mullion exclusion band.
  */
@@ -114,12 +136,23 @@ export function isFeatureSpanEntirelyInOptionBWindow(
 }
 
 /**
- * Tailored landmark notability profiles for non-`'ring-v1'` pluggable generators.
- * `'ring-v1'` is intentionally omitted (returns `null`) so golden/WASM parity stays 100% bit-exact.
- * Includes forward-compatible entries for `'mangrove-deltas-v1'` and `'obsidian-steppes-v1'`.
+ * Tailored landmark notability profiles across all 25 non-`'ring-v1'` built-in pluggable
+ * world generators (`26/26` full coverage including `'bioluminescent-fjords-v1'` and
+ * `'redwood-calderas-v1'`). `'ring-v1'` is intentionally omitted (returns `null`) so
+ * canonical golden/WASM parity stays 100% bit-exact.
  */
 const GENERATOR_FEATURE_PROFILES: Readonly<Record<string, GeneratorFeatureProfile>> = {
-  // --- Newest pluggable worlds (Wave 600–700 + upcoming #3358) ---
+  // --- Newest pluggable worlds (Wave 600–800, 26/26 full registry coverage) ---
+  'bioluminescent-fjords-v1': {
+    id: 'bioluminescent-fjords-v1',
+    kindBias: { shore: 0.13, vista: 0.09, canyon: 0.08, peak: 0.06 },
+    shoreMaxHeightM: 270,
+  },
+  'redwood-calderas-v1': {
+    id: 'redwood-calderas-v1',
+    kindBias: { basin: 0.12, ridge: 0.1, vista: 0.09, shore: 0.07 },
+    shoreMaxHeightM: 260,
+  },
   'sea-stacks-v1': {
     id: 'sea-stacks-v1',
     kindBias: { shore: 0.12, vista: 0.08, peak: 0.04, ridge: 0.02 },
@@ -151,10 +184,45 @@ const GENERATOR_FEATURE_PROFILES: Readonly<Record<string, GeneratorFeatureProfil
     shoreMaxHeightM: 240,
   },
 
-  // --- Distinctive extreme-biome pluggable worlds ---
+  // --- Distinctive extreme-biome & architectural pluggable worlds ---
+  'alpine-fjord-v1': {
+    id: 'alpine-fjord-v1',
+    kindBias: { peak: 0.12, ridge: 0.1, shore: 0.08, vista: 0.07 },
+    shoreMaxHeightM: 280,
+  },
+  'archipelago-v1': {
+    id: 'archipelago-v1',
+    kindBias: { shore: 0.12, vista: 0.08, peak: 0.06, basin: 0.04 },
+    shoreMaxHeightM: 220,
+  },
+  'basalt-columns-v1': {
+    id: 'basalt-columns-v1',
+    kindBias: { shore: 0.11, ridge: 0.09, vista: 0.08, canyon: 0.05 },
+    shoreMaxHeightM: 270,
+  },
+  'canyon-rift-v1': {
+    id: 'canyon-rift-v1',
+    kindBias: { canyon: 0.14, ridge: 0.09, vista: 0.07, basin: 0.04 },
+    shoreMaxHeightM: 220,
+  },
   'cloud-forest-v1': {
     id: 'cloud-forest-v1',
     kindBias: { peak: 0.09, ridge: 0.08, vista: 0.07, canyon: 0.04 },
+    shoreMaxHeightM: 240,
+  },
+  'fist-of-god-v1': {
+    id: 'fist-of-god-v1',
+    kindBias: { peak: 0.14, ridge: 0.11, vista: 0.09, canyon: 0.05 },
+    shoreMaxHeightM: 300,
+  },
+  'karst-towers-v1': {
+    id: 'karst-towers-v1',
+    kindBias: { peak: 0.12, canyon: 0.09, basin: 0.08, vista: 0.07 },
+    shoreMaxHeightM: 250,
+  },
+  'mesa-buttes-v1': {
+    id: 'mesa-buttes-v1',
+    kindBias: { peak: 0.1, ridge: 0.1, canyon: 0.09, vista: 0.08 },
     shoreMaxHeightM: 240,
   },
   'salt-flats-v1': {
@@ -182,6 +250,11 @@ const GENERATOR_FEATURE_PROFILES: Readonly<Record<string, GeneratorFeatureProfil
     kindBias: { shore: 0.11, basin: 0.09, vista: 0.05 },
     shoreMaxHeightM: 200,
   },
+  'terraced-garden-v1': {
+    id: 'terraced-garden-v1',
+    kindBias: { vista: 0.1, basin: 0.08, ridge: 0.07, shore: 0.05 },
+    shoreMaxHeightM: 210,
+  },
   'volcanic-caldera-v1': {
     id: 'volcanic-caldera-v1',
     kindBias: { peak: 0.11, basin: 0.1, ridge: 0.08, canyon: 0.05 },
@@ -190,6 +263,11 @@ const GENERATOR_FEATURE_PROFILES: Readonly<Record<string, GeneratorFeatureProfil
   'oneill-banded-v1': {
     id: 'oneill-banded-v1',
     kindBias: { vista: 0.08, ridge: 0.06, shore: 0.05, basin: 0.04 },
+    shoreMaxHeightM: 220,
+  },
+  'oneill-habitat-v1': {
+    id: 'oneill-habitat-v1',
+    kindBias: { vista: 0.09, ridge: 0.06, basin: 0.06, shore: 0.05 },
     shoreMaxHeightM: 220,
   },
 };
@@ -214,4 +292,22 @@ export function getGeneratorFeatureProfile(
 /** Lists all registered tailored non-`'ring-v1'` generator feature profiles in sorted id order. */
 export function listGeneratorFeatureProfiles(): readonly GeneratorFeatureProfile[] {
   return FEATURE_PROFILE_LIST;
+}
+
+/**
+ * Resolves the tailored feature profile for a `RingSpec`, inferring `'oneill-banded-v1'` or
+ * `'oneill-habitat-v1'` on closed cylinders with omitted `generator`, while returning `null`
+ * for canonical open `'ring-v1'` and future unknown slugs so golden/WASM parity stays bit-exact.
+ */
+export function resolveFeatureProfileForSpec(
+  spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
+): GeneratorFeatureProfile | null {
+  if (!spec) return null;
+  const explicit = typeof spec.generator === 'string' ? spec.generator.trim() : '';
+  if (explicit.length > 0) return getGeneratorFeatureProfile(explicit);
+  if (spec.ends !== 'caps') return null;
+  if (resolveFeatureOptionBBandPairs(spec) > 0) {
+    return getGeneratorFeatureProfile('oneill-banded-v1');
+  }
+  return getGeneratorFeatureProfile('oneill-habitat-v1');
 }

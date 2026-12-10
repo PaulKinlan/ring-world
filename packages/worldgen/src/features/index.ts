@@ -4,8 +4,10 @@ export {
   type GeneratorFeatureProfile,
   getGeneratorFeatureProfile,
   isFeatureInOneillOptionBWindow,
+  isFeaturePosInOneillOptionBWindow,
   listGeneratorFeatureProfiles,
   resolveFeatureOptionBBandPairs,
+  resolveFeatureProfileForSpec,
 } from './profiles.ts';
 export { type SectorBounds, sectorBoundsFor, sectorFeatures } from './sector.ts';
 export { featuresNear } from './walking.ts';
