@@ -40,6 +40,7 @@ export function attachRingThermalsStub(app: App): () => void {
   const cleanupStub = (): void => {
     win?.removeEventListener?.('keydown', onStubKeyDown);
     offView?.();
+    offRing?.();
   };
 
   const activate = (): void => {
@@ -66,6 +67,10 @@ export function attachRingThermalsStub(app: App): () => void {
     activate();
   };
 
+  const offRing = app.onRingChange?.(() => {
+    spawnH = null;
+  });
+
   const offView = app.sim?.on?.('view', (m) => {
     if (stopped || controller) return;
     if (m?.mode === 'fly') {
@@ -76,7 +81,16 @@ export function attachRingThermalsStub(app: App): () => void {
     if (typeof h === 'number' && Number.isFinite(h)) {
       if (spawnH === null) {
         spawnH = h;
-        if (h >= SKY_SPAWN_H_M) activate();
+        // `m.pos.h` is ring-datum elevation (terrain height + eye height), not AGL.
+        // Only treat initial walk spawn as a sky spawn when the address explicitly set `alt=`.
+        const explicitAlt = app.address?.alt;
+        if (
+          typeof explicitAlt === 'number' &&
+          Number.isFinite(explicitAlt) &&
+          explicitAlt >= SKY_SPAWN_H_M
+        ) {
+          activate();
+        }
         return;
       }
       if (h - spawnH >= ALOFT_CLIMB_M) activate();
