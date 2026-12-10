@@ -14,6 +14,7 @@ export * from './craft/public.ts';
 export * from './cylinder-resonance/public.ts';
 export * from './desert-canyon/public.ts';
 export * from './echo-stones/public.ts';
+export * from './excavation-bed/public.ts';
 export * from './fauna/public.ts';
 export * from './footsteps/public.ts';
 export * from './habitat-acoustics/public.ts';

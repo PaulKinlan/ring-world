@@ -16,7 +16,7 @@ Adds and registers the **27th procedural AudioWorklet** (`arcward-excavation-bed
 
 ## Measurements & Checks
 - `node tools/check/src/cli.ts`: **17/17 PASS**
-- `./node_modules/.bin/biome check packages/audio/src/excavation-bed/`: **6 files, 0 issues**
+- `./node_modules/.bin/biome check packages/audio/src/`: **352 files, 0 issues**
 - `./node_modules/.bin/tsc -p packages/audio/tsconfig.json --noEmit`: **0 errors**
-- `@arcward/audio` Node Vitest (`src/excavation-bed/excavation-bed.test.ts`): **1/1 file, 3/3 PASS (`101 ms`)**
+- FULL `@arcward/audio` Node Vitest (`--root packages/audio --project node`): **72/72 files, 411/411 PASS (`16.64 s`, all `27/27` AudioWorklets registered & verified)**
 - **Rule-9 CPU (`measureBudget`):** **`raw = 0.0138 ms, normalised = 0.0138 ms (factor = 1.00)`** (`< 0.04 ms` real budget per 128-frame block).
