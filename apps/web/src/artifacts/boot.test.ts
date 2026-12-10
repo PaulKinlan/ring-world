@@ -301,8 +301,10 @@ describe('apps/web/artifacts/boot (#1933)', () => {
 
     // Resolve persisted snapshot -> both chimes must survive!
     resolveLoad(persistedSnap);
-    await new Promise((r) => setTimeout(r, 10));
-    expect(state.lastDetail?.counts?.chime).toBe(2);
+    await vi.waitFor(() => expect(state.lastDetail?.counts?.chime).toBe(2), {
+      interval: 1,
+      timeout: 5_000,
+    });
 
     // Non-finite view event must be ignored and never poison readView.
     state.onViewCb?.({
