@@ -25,7 +25,7 @@ export type AudioCompassCueCategory = (typeof AUDIO_COMPASS_CUE_CATEGORIES)[numb
 
 export type AudioCompassConcreteCategory = Exclude<AudioCompassCueCategory, 'all'>;
 
-/** Human-readable soundscape profile mapped across all 20 built-in world generators. */
+/** Human-readable soundscape profile mapped across built-in world generators (24 curated + future-proof fallback). */
 const GENERATOR_SOUNDSCAPE_CLASSES: Readonly<Record<string, string>> = {
   'ring-v1': 'Ring Habitat Temperate',
   'oneill-habitat-v1': "O'Neill Interior FDN",
@@ -47,9 +47,13 @@ const GENERATOR_SOUNDSCAPE_CLASSES: Readonly<Record<string, string>> = {
   'fist-of-god-v1': 'High-Peak Alpine Wind',
   'badlands-hoodoos-v1': 'Painted Badlands · Aeolian Hoodoo Flutes',
   'glacial-lagoons-v1': 'Proglacial Lagoon · Calving Ice & Brash Slush',
+  'sea-stacks-v1': 'Sea-Stack Headland · Booming Surf & Gulls',
+  'limestone-cenotes-v1': 'Turquoise Cenote · Cavern Drip & Echoes',
+  'mangrove-deltas-v1': 'Tidal Mangrove Delta · Estuarine Current & Chorus',
+  'obsidian-steppes-v1': 'Obsidian Basalt Steppes · Scarp Wind & Rift Echo',
 };
 
-/** Returns all built-in generator IDs mapped in Audio Compass soundscape profiles (20/20). */
+/** Returns all curated generator IDs mapped in Audio Compass soundscape profiles. */
 export function listAudioCompassGeneratorIds(): readonly string[] {
   return Object.keys(GENERATOR_SOUNDSCAPE_CLASSES);
 }
@@ -122,6 +126,176 @@ export const EMPTY_AUDIO_COMPASS_WEATHER: Readonly<AudioCompassWeatherSnapshot> 
   stormCellDistM: null,
   stormBearingRad: null,
 };
+
+/** Time-to-live (ms) for transient M3 wildlife call radar blips before auto-clearing. */
+export const AUDIO_COMPASS_FAUNA_CALL_TTL_MS = 15_000;
+
+/** Altitude threshold (m) above which M6 orbital relay & rim launch cues surface on the radar. */
+export const AUDIO_COMPASS_ORBITAL_ALT_M = 20_000;
+
+/** Live M5 modular shelter enclosure & hearth state parsed from `arcward:building-enclosure`. */
+export interface AudioCompassShelterSignal {
+  readonly enclosure: number;
+  readonly hearthWarmth: number;
+  readonly hearthLit: boolean;
+  readonly material: 'timber' | 'stone' | 'composite';
+  readonly pressurized: boolean;
+}
+
+/** Live M5 deployed shelter respawn beacon parsed from `arcward:gear-beacon-deployed`. */
+export interface AudioCompassBeaconSignal {
+  readonly active: boolean;
+  readonly distanceM: number | null;
+  readonly bearingRad: number | null;
+}
+
+/** Live M3 wildlife herd call parsed from `arcward:fauna-call`. */
+export interface AudioCompassFaunaCallSignal {
+  readonly kind: 'beckon' | 'soothe' | 'scatter';
+  readonly responders: number;
+  readonly distanceM: number | null;
+  readonly bearingRad: number | null;
+  readonly tsMs: number;
+}
+
+/** Live M4/M5 transit relay status parsed from `arcward:transit-relay-repaired`. */
+export interface AudioCompassTransitRelaySignal {
+  readonly stage: 'damaged' | 'salvaged' | 'online';
+  readonly corridorKind: 'tube' | 'rim-wall';
+  readonly distanceM: number | null;
+  readonly bearingRad: number | null;
+}
+
+/** Aggregated live M3/M4/M5/M6 cross-feature signals displayed in Audio Compass v5 radar. */
+export interface AudioCompassLiveSignals {
+  readonly shelter: AudioCompassShelterSignal | null;
+  readonly beacon: AudioCompassBeaconSignal | null;
+  readonly faunaCall: AudioCompassFaunaCallSignal | null;
+  readonly transitRelay: AudioCompassTransitRelaySignal | null;
+}
+
+export const EMPTY_AUDIO_COMPASS_LIVE_SIGNALS: Readonly<AudioCompassLiveSignals> = {
+  shelter: null,
+  beacon: null,
+  faunaCall: null,
+  transitRelay: null,
+};
+
+/** Parses `arcward:building-enclosure` detail safely into an `AudioCompassShelterSignal`. */
+export function parseAudioCompassShelterDetail(
+  detail: Record<string, unknown> | null | undefined,
+): AudioCompassShelterSignal | null {
+  if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return null;
+  const enclosure =
+    typeof detail.enclosure === 'number' && Number.isFinite(detail.enclosure)
+      ? Math.max(0, Math.min(1, detail.enclosure))
+      : 0;
+  const hearthWarmth =
+    typeof detail.hearthWarmth === 'number' && Number.isFinite(detail.hearthWarmth)
+      ? Math.max(0, Math.min(1, detail.hearthWarmth))
+      : 0;
+  const hearthLit =
+    typeof detail.hearthLit === 'boolean'
+      ? detail.hearthLit
+      : enclosure > 0.02 && hearthWarmth > 0.05;
+  if (enclosure <= 0.02 && !hearthLit) return null;
+  const rawMat = detail.dominantMaterial ?? detail.material;
+  const material: 'timber' | 'stone' | 'composite' =
+    rawMat === 'stone' || rawMat === 'composite' || rawMat === 'timber' ? rawMat : 'timber';
+  return {
+    enclosure,
+    hearthWarmth,
+    hearthLit,
+    material,
+    pressurized: Boolean(detail.pressurized),
+  };
+}
+
+/** Parses `arcward:gear-beacon-deployed` detail safely into an `AudioCompassBeaconSignal`. */
+export function parseAudioCompassBeaconDetail(
+  detail: Record<string, unknown> | null | undefined,
+): AudioCompassBeaconSignal | null {
+  if (!detail || typeof detail !== 'object' || Array.isArray(detail)) {
+    return { active: true, distanceM: null, bearingRad: null };
+  }
+  const active = typeof detail.active === 'boolean' ? detail.active : true;
+  if (!active) return null;
+  const distanceM =
+    typeof detail.distanceM === 'number' &&
+    Number.isFinite(detail.distanceM) &&
+    detail.distanceM >= 0
+      ? Math.round(detail.distanceM)
+      : null;
+  const bearingRad =
+    typeof detail.bearingRad === 'number' && Number.isFinite(detail.bearingRad)
+      ? normalizeAngleRad(detail.bearingRad)
+      : null;
+  return { active: true, distanceM, bearingRad };
+}
+
+/** Parses `arcward:fauna-call` detail safely into an `AudioCompassFaunaCallSignal`. */
+export function parseAudioCompassFaunaCallDetail(
+  detail: Record<string, unknown> | null | undefined,
+  nowMs = 0,
+): AudioCompassFaunaCallSignal | null {
+  if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return null;
+  const rawKind = detail.kind;
+  const kind: 'beckon' | 'soothe' | 'scatter' | null =
+    rawKind === 'beckon' || rawKind === 'soothe' || rawKind === 'scatter' ? rawKind : null;
+  if (!kind) return null;
+  const responders =
+    typeof detail.responders === 'number' &&
+    Number.isFinite(detail.responders) &&
+    detail.responders >= 0
+      ? Math.floor(detail.responders)
+      : typeof detail.affectedCount === 'number' &&
+          Number.isFinite(detail.affectedCount) &&
+          detail.affectedCount >= 0
+        ? Math.floor(detail.affectedCount)
+        : 0;
+  const distanceM =
+    typeof detail.distanceM === 'number' &&
+    Number.isFinite(detail.distanceM) &&
+    detail.distanceM >= 0
+      ? Math.round(detail.distanceM)
+      : null;
+  const bearingRad =
+    typeof detail.bearingRad === 'number' && Number.isFinite(detail.bearingRad)
+      ? normalizeAngleRad(detail.bearingRad)
+      : null;
+  const tsMs =
+    typeof detail.tsMs === 'number' && Number.isFinite(detail.tsMs)
+      ? detail.tsMs
+      : Number.isFinite(nowMs)
+        ? nowMs
+        : 0;
+  return { kind, responders, distanceM, bearingRad, tsMs };
+}
+
+/** Parses `arcward:transit-relay-repaired` detail safely into an `AudioCompassTransitRelaySignal`. */
+export function parseAudioCompassTransitRelayDetail(
+  detail: Record<string, unknown> | null | undefined,
+): AudioCompassTransitRelaySignal | null {
+  if (!detail || typeof detail !== 'object' || Array.isArray(detail)) return null;
+  const rawStage = detail.stage;
+  const stage: 'damaged' | 'salvaged' | 'online' =
+    rawStage === 'online' || rawStage === 'salvaged' || rawStage === 'damaged'
+      ? rawStage
+      : 'online';
+  const corridorKind: 'tube' | 'rim-wall' =
+    detail.corridorKind === 'rim-wall' ? 'rim-wall' : 'tube';
+  const distanceM =
+    typeof detail.distanceM === 'number' &&
+    Number.isFinite(detail.distanceM) &&
+    detail.distanceM >= 0
+      ? Math.round(detail.distanceM)
+      : null;
+  const bearingRad =
+    typeof detail.bearingRad === 'number' && Number.isFinite(detail.bearingRad)
+      ? normalizeAngleRad(detail.bearingRad)
+      : null;
+  return { stage, corridorKind, distanceM, bearingRad };
+}
 
 export function isAudioCompassCueCategory(value: unknown): value is AudioCompassCueCategory {
   return (
@@ -280,6 +454,10 @@ export interface BuildSpatialCueRadarInput {
   readonly habitat: AudioCompassHabitatStatus;
   readonly weather: Readonly<AudioCompassWeatherSnapshot>;
   readonly landmark?: LandmarkTarget | null;
+  /** Optional live M3/M4/M5/M6 cross-feature signals (shelter, beacon, fauna call, transit relay). */
+  readonly signals?: Readonly<AudioCompassLiveSignals> | null;
+  /** Optional current timestamp (ms) used to expire transient wildlife call blips cleanly. */
+  readonly nowMs?: number;
 }
 
 /**
@@ -304,12 +482,90 @@ export function buildSpatialCueRadar(input: BuildSpatialCueRadarInput): SpatialR
     intensity: 0.8,
   });
 
+  const signals = input.signals ?? null;
+  const h = Number.isFinite(input.pos.h) ? input.pos.h : 0;
+
+  // 1b. M5 Deployed Shelter Respawn Beacon (visual/radio homing bearing even in airless vacuum).
+  if (signals?.beacon?.active) {
+    const b = signals.beacon;
+    const bDir =
+      b.bearingRad !== null
+        ? describeRelativeDirection(normalizeAngleRad(b.bearingRad - input.yawRad))
+        : { phrase: 'nearby', panDirection: 'center' as const };
+    cues.push({
+      id: 'nav-shelter-beacon',
+      category: 'navigation',
+      label: input.habitat.isSilent
+        ? 'Shelter Respawn Beacon (radio bearing)'
+        : 'Shelter Respawn Beacon',
+      distanceM: b.distanceM,
+      bearingDeg: b.bearingRad !== null ? yawRadToBearingDeg(b.bearingRad) : null,
+      relativePhrase: bDir.phrase,
+      panDirection: input.mono ? 'center' : bDir.panDirection,
+      intensity: 0.76,
+    });
+  }
+
+  // 1c. M4/M5 Repaired Transit Relay (tube / rim-wall corridor homing cue).
+  if (signals?.transitRelay && signals.transitRelay.stage !== 'damaged') {
+    const tr = signals.transitRelay;
+    const trDir =
+      tr.bearingRad !== null
+        ? describeRelativeDirection(normalizeAngleRad(tr.bearingRad - input.yawRad))
+        : { phrase: 'corridor', panDirection: 'center' as const };
+    const stageLabel = tr.stage === 'online' ? 'Online' : 'Salvaged';
+    const lineLabel = tr.corridorKind === 'rim-wall' ? 'Rim-Wall' : 'Under-Floor Tube';
+    cues.push({
+      id: 'nav-transit-relay',
+      category: 'navigation',
+      label: `Transit Relay · ${stageLabel} (${lineLabel})`,
+      distanceM: tr.distanceM,
+      bearingDeg: tr.bearingRad !== null ? yawRadToBearingDeg(tr.bearingRad) : null,
+      relativePhrase: trDir.phrase,
+      panDirection: input.mono ? 'center' : trDir.panDirection,
+      intensity: tr.stage === 'online' ? 0.72 : 0.56,
+    });
+  }
+
+  // 1d. M6 Orbital Relay & Rim Launch Corridor cue when flying at orbital / high-rim altitude.
+  if (h >= AUDIO_COMPASS_ORBITAL_ALT_M) {
+    cues.push({
+      id: 'nav-orbital-relay',
+      category: 'navigation',
+      label:
+        input.spec?.ends === 'caps'
+          ? 'Orbital Relay & Axial Docking Corridor'
+          : 'Orbital Relay & Rim Launch Corridor',
+      distanceM: Math.round(h),
+      bearingDeg: null,
+      relativePhrase: 'orbital',
+      panDirection: 'center',
+      intensity: 0.68,
+    });
+  }
+
+  // 1e. M5 Pressurized Shelter Dome hearth cue remains audible inside pressurized vacuum domes.
   if (input.habitat.isSilent) {
+    if (signals?.shelter?.pressurized && signals.shelter.enclosure > 0.02) {
+      const encPct = Math.round(signals.shelter.enclosure * 100);
+      cues.push({
+        id: 'habitat-shelter-hearth',
+        category: 'habitat',
+        label: signals.shelter.hearthLit
+          ? `Pressurized Shelter Dome · Hearth Lit (${encPct}%)`
+          : `Pressurized Shelter Dome (${encPct}%)`,
+        distanceM: null,
+        bearingDeg: null,
+        relativePhrase: 'enclosed',
+        panDirection: 'center',
+        intensity: signals.shelter.hearthLit ? 0.68 : 0.45,
+      });
+    }
     return cues;
   }
 
   // 2. Nature / Habitat cue: reflects O'Neill Option B glass strips, axial zero-G cavern,
-  // volcanic geothermal vents, glacial/alpine ice shelves, braided river rapids, coast, or canopy.
+  // volcanic geothermal vents, glacial/alpine ice shelves, sea stacks, cenotes, deltas, or canopy.
   const genId =
     typeof (input.spec as { generator?: unknown } | null | undefined)?.generator === 'string'
       ? ((input.spec as { generator?: string }).generator as string)
@@ -321,7 +577,6 @@ export function buildSpatialCueRadar(input: BuildSpatialCueRadarInput): SpatialR
     input.spec.radiusM > 0
       ? input.spec.radiusM
       : 3_200;
-  const h = Number.isFinite(input.pos.h) ? input.pos.h : 0;
   const oceanFraction =
     typeof input.spec?.oceanFraction === 'number' && Number.isFinite(input.spec.oceanFraction)
       ? input.spec.oceanFraction
@@ -404,6 +659,50 @@ export function buildSpatialCueRadar(input: BuildSpatialCueRadarInput): SpatialR
       panDirection: 'center',
       intensity: 0.58,
     });
+  } else if (genId === 'sea-stacks-v1') {
+    cues.push({
+      id: 'nature-sea-stacks',
+      category: 'nature',
+      label: 'Sea-Stack Headland Surf & Gulls',
+      distanceM: null,
+      bearingDeg: null,
+      relativePhrase: 'nearby',
+      panDirection: 'center',
+      intensity: 0.62,
+    });
+  } else if (genId === 'limestone-cenotes-v1') {
+    cues.push({
+      id: 'nature-cenote-karst',
+      category: 'nature',
+      label: 'Turquoise Cenote · Cavern Drip & Echoes',
+      distanceM: null,
+      bearingDeg: null,
+      relativePhrase: 'around',
+      panDirection: 'center',
+      intensity: 0.62,
+    });
+  } else if (genId === 'mangrove-deltas-v1') {
+    cues.push({
+      id: 'nature-mangrove-delta',
+      category: 'nature',
+      label: 'Tidal Mangrove Current & Chorus',
+      distanceM: null,
+      bearingDeg: null,
+      relativePhrase: 'around',
+      panDirection: 'center',
+      intensity: 0.6,
+    });
+  } else if (genId === 'obsidian-steppes-v1') {
+    cues.push({
+      id: 'nature-obsidian-steppes',
+      category: 'nature',
+      label: 'Obsidian Scarp Wind & Rift Echo',
+      distanceM: null,
+      bearingDeg: null,
+      relativePhrase: 'around',
+      panDirection: 'center',
+      intensity: 0.58,
+    });
   } else if (
     genId === 'braided-delta-v1' ||
     genId === 'karst-towers-v1' ||
@@ -469,6 +768,33 @@ export function buildSpatialCueRadar(input: BuildSpatialCueRadarInput): SpatialR
     });
   }
 
+  // 2b. Live M3 Wildlife Herd Call cue (active within 15 s TTL, non-combat beckon/soothe/scatter).
+  if (signals?.faunaCall) {
+    const fc = signals.faunaCall;
+    const now =
+      typeof input.nowMs === 'number' && Number.isFinite(input.nowMs) ? input.nowMs : fc.tsMs;
+    const ageMs = now - fc.tsMs;
+    if (ageMs >= 0 && ageMs <= AUDIO_COMPASS_FAUNA_CALL_TTL_MS) {
+      const fcDir =
+        fc.bearingRad !== null
+          ? describeRelativeDirection(normalizeAngleRad(fc.bearingRad - input.yawRad))
+          : { phrase: 'nearby', panDirection: 'center' as const };
+      const kindLabel =
+        fc.kind === 'beckon' ? 'Beckon' : fc.kind === 'soothe' ? 'Soothe' : 'Scatter';
+      const respPart = fc.responders > 0 ? ` (${fc.responders} responding)` : '';
+      cues.push({
+        id: 'nature-fauna-call',
+        category: 'nature',
+        label: `Wildlife Call · ${kindLabel}${respPart}`,
+        distanceM: fc.distanceM,
+        bearingDeg: fc.bearingRad !== null ? yawRadToBearingDeg(fc.bearingRad) : null,
+        relativePhrase: fcDir.phrase,
+        panDirection: input.mono ? 'center' : fcDir.panDirection,
+        intensity: 0.72,
+      });
+    }
+  }
+
   // 3. Weather cue: live storm front / wind direction when active, else calm air readout.
   const w = input.weather;
   if (w.stormIntensity >= 0.25 || w.windSpeedMps >= 12) {
@@ -526,6 +852,26 @@ export function buildSpatialCueRadar(input: BuildSpatialCueRadarInput): SpatialR
     panDirection: 'center',
     intensity: isCaps ? 0.62 : 0.4,
   });
+
+  // 4b. M5 Modular Shelter Hearth cue when inside a player-built shelter (`enclosure > 0.02`).
+  if (signals?.shelter && signals.shelter.enclosure > 0.02) {
+    const sh = signals.shelter;
+    const encPct = Math.round(sh.enclosure * 100);
+    const matLabel =
+      sh.material === 'stone' ? 'Stone' : sh.material === 'composite' ? 'Composite' : 'Timber';
+    cues.push({
+      id: 'habitat-shelter-hearth',
+      category: 'habitat',
+      label: sh.hearthLit
+        ? `Shelter Hearth · ${matLabel} (${encPct}% enclosed)`
+        : `Modular Shelter · ${matLabel} (${encPct}% enclosed)`,
+      distanceM: null,
+      bearingDeg: null,
+      relativePhrase: 'enclosed',
+      panDirection: 'center',
+      intensity: sh.hearthLit ? 0.72 : 0.48,
+    });
+  }
 
   return cues;
 }

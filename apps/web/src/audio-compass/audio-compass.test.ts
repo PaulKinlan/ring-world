@@ -766,17 +766,29 @@ describe('audio-compass — boot HUD, Alt+Shift+8 guards, captions & 120 Hz-safe
       'habitat',
     ]);
     const liveGeneratorIds = new Set(listWorldGenerators().map((g) => g.id));
-    const compassGeneratorIds = listAudioCompassGeneratorIds();
-    expect(liveGeneratorIds.size).toBeGreaterThanOrEqual(20);
-    expect(compassGeneratorIds.length).toBeGreaterThanOrEqual(20);
-    for (const id of compassGeneratorIds) {
-      expect(liveGeneratorIds.has(id)).toBe(true);
-    }
+    const compassGeneratorIds = new Set(listAudioCompassGeneratorIds());
+    expect(liveGeneratorIds.size).toBeGreaterThanOrEqual(22);
+    expect(compassGeneratorIds.size).toBeGreaterThanOrEqual(24);
     for (const id of liveGeneratorIds) {
+      expect(compassGeneratorIds.has(id)).toBe(true);
       expect(
         resolveAudioCompassSoundscapeClass({ ends: 'rim', bands: 0, generator: id }).length,
       ).toBeGreaterThan(0);
     }
+    expect(
+      resolveAudioCompassSoundscapeClass({
+        ends: 'rim',
+        bands: 0,
+        generator: 'future-ring-biome-v99',
+      }),
+    ).toBe('Ring Habitat Temperate');
+    expect(
+      resolveAudioCompassSoundscapeClass({
+        ends: 'caps',
+        bands: 6,
+        generator: 'future-ring-biome-v99',
+      }),
+    ).toBe("O'Neill Banded Interior");
 
     const expectedGenerators: ReadonlyArray<readonly [string, string]> = [
       ['ring-v1', 'Ring Habitat Temperate'],
@@ -799,6 +811,10 @@ describe('audio-compass — boot HUD, Alt+Shift+8 guards, captions & 120 Hz-safe
       ['fist-of-god-v1', 'High-Peak Alpine Wind'],
       ['badlands-hoodoos-v1', 'Painted Badlands · Aeolian Hoodoo Flutes'],
       ['glacial-lagoons-v1', 'Proglacial Lagoon · Calving Ice & Brash Slush'],
+      ['sea-stacks-v1', 'Sea-Stack Headland · Booming Surf & Gulls'],
+      ['limestone-cenotes-v1', 'Turquoise Cenote · Cavern Drip & Echoes'],
+      ['mangrove-deltas-v1', 'Tidal Mangrove Delta · Estuarine Current & Chorus'],
+      ['obsidian-steppes-v1', 'Obsidian Basalt Steppes · Scarp Wind & Rift Echo'],
     ];
     for (const [gen, label] of expectedGenerators) {
       expect(resolveAudioCompassSoundscapeClass({ ends: 'rim', bands: 0, generator: gen })).toBe(
@@ -851,6 +867,10 @@ describe('audio-compass — boot HUD, Alt+Shift+8 guards, captions & 120 Hz-safe
       ['alpine-fjord-v1', 'Glacial Ice-Shelf & Spindrift'],
       ['glacial-lagoons-v1', 'Proglacial Calving Ice & Brash Slush'],
       ['badlands-hoodoos-v1', 'Aeolian Hoodoo Flutes & Arroyos'],
+      ['sea-stacks-v1', 'Sea-Stack Headland Surf & Gulls'],
+      ['limestone-cenotes-v1', 'Turquoise Cenote · Cavern Drip & Echoes'],
+      ['mangrove-deltas-v1', 'Tidal Mangrove Current & Chorus'],
+      ['obsidian-steppes-v1', 'Obsidian Scarp Wind & Rift Echo'],
       ['braided-delta-v1', 'River Rapids & Cascades'],
       ['desert-dunes-v1', 'Arid Basin Wind'],
     ];
@@ -927,5 +947,151 @@ describe('audio-compass — boot HUD, Alt+Shift+8 guards, captions & 120 Hz-safe
     expect(ctrl.getVisibleCues()).toHaveLength(1);
     expect(ctrl.getVisibleCues()[0]?.category).toBe('habitat');
     ctrl.stop();
+  });
+
+  it('surfaces live M5 shelter hearth/beacons, M3 wildlife calls (with TTL expiry), M4/M5 transit relays & M6 orbital relay corridor cues', () => {
+    const dom = createFakeDom();
+    const fake = createFakeAudioContext();
+    let clockMs = 1_000;
+    let currentPos = { ts0: 0, s: 100, u: 0, h: 12 };
+    let currentSpec: Record<string, unknown> = {
+      ends: 'rim',
+      bands: 0,
+      circumferenceM: 20_480,
+      radiusM: 3_200,
+      widthM: 32_000,
+      oceanFraction: 0.3,
+      generator: 'sea-stacks-v1',
+      atmosphere: { density: 1, tintRGB: [0.6, 0.8, 1], haze: 0.2 },
+    };
+    const ringHandlers: Array<
+      (next: { spawn: { ts0: number; s: number; u: number; h: number } }) => void
+    > = [];
+    const viewHandlers: Array<
+      (m: {
+        pos: { ts0: number; s: number; u: number; h: number };
+        look: readonly [number, number];
+      }) => void
+    > = [];
+    const app = {
+      get spec() {
+        return currentSpec;
+      },
+      sim: {
+        on: (
+          ev: string,
+          fn: (m: {
+            pos: { ts0: number; s: number; u: number; h: number };
+            look: readonly [number, number];
+          }) => void,
+        ) => {
+          if (ev === 'view') viewHandlers.push(fn);
+          return () => {};
+        },
+      },
+      readLiveView: () => ({ tick: 1, pos: currentPos, look: [0, 0] as const }),
+      readCurrentView: () => ({
+        pos: currentPos,
+        look: [0, 0] as const,
+        timeS: 0,
+        mode: 'walk' as const,
+      }),
+      onRingChange: (
+        fn: (next: { spawn: { ts0: number; s: number; u: number; h: number } }) => void,
+      ) => {
+        ringHandlers.push(fn);
+        return () => {};
+      },
+    } as unknown as App;
+
+    const ctrl = attachAudioCompass(app, {
+      win: dom.win as unknown as Window & Record<string, unknown>,
+      doc: dom.doc as unknown as Document,
+      storage: null,
+      context: fake.ctx,
+      nowMs: () => clockMs,
+    });
+
+    // 1. Live M5 shelter hearth + deployed respawn beacon cues.
+    dom.emitDoc('arcward:building-enclosure', {
+      enclosure: 0.88,
+      hearthWarmth: 0.9,
+      dominantMaterial: 'timber',
+    });
+    dom.emitDoc('arcward:gear-beacon-deployed', {
+      active: true,
+      distanceM: 64,
+      bearingRad: Math.PI / 2,
+    });
+    expect(ctrl.getVisibleCues().some((c) => c.id === 'habitat-shelter-hearth')).toBe(true);
+    expect(ctrl.getVisibleCues().find((c) => c.id === 'habitat-shelter-hearth')?.label).toContain(
+      'Timber (88% enclosed)',
+    );
+    const beaconCue = ctrl.getVisibleCues().find((c) => c.id === 'nav-shelter-beacon');
+    expect(beaconCue?.label).toBe('Shelter Respawn Beacon');
+    expect(beaconCue?.distanceM).toBe(64);
+    expect(beaconCue?.panDirection).toBe('right');
+
+    // 2. Live M3 wildlife herd call (`arcward:fauna-call`) appears and expires after 15 s TTL.
+    dom.emitDoc('arcward:fauna-call', {
+      kind: 'beckon',
+      responders: 4,
+      distanceM: 90,
+      bearingRad: -Math.PI / 2,
+    });
+    const callCue = ctrl.getVisibleCues().find((c) => c.id === 'nature-fauna-call');
+    expect(callCue?.label).toBe('Wildlife Call · Beckon (4 responding)');
+    expect(callCue?.panDirection).toBe('left');
+
+    clockMs += 16_000;
+    expect(ctrl.getVisibleCues().some((c) => c.id === 'nature-fauna-call')).toBe(false);
+
+    // 3. Live M4/M5 transit relay repair (`arcward:transit-relay-repaired`) + M6 orbital corridor cue.
+    dom.emitDoc('arcward:transit-relay-repaired', {
+      stage: 'online',
+      corridorKind: 'rim-wall',
+      distanceM: 420,
+      bearingRad: 0,
+    });
+    const relayCue = ctrl.getVisibleCues().find((c) => c.id === 'nav-transit-relay');
+    expect(relayCue?.label).toBe('Transit Relay · Online (Rim-Wall)');
+    expect(relayCue?.distanceM).toBe(420);
+
+    currentPos = { ts0: 0, s: 100, u: 0, h: 28_000 };
+    for (const fn of viewHandlers) fn({ pos: currentPos, look: [0, 0] });
+    const orbitalCue = ctrl.getVisibleCues().find((c) => c.id === 'nav-orbital-relay');
+    expect(orbitalCue?.label).toBe('Orbital Relay & Rim Launch Corridor');
+
+    // 4. Airless vacuum keeps pressurized shelter dome hearth + radio beacon homing while silencing nature/weather.
+    currentSpec = {
+      ...currentSpec,
+      atmosphere: { density: 0, tintRGB: [0, 0, 0], haze: 0 },
+    };
+    dom.emitDoc('arcward:building-enclosure', {
+      enclosure: 0.92,
+      hearthWarmth: 0.85,
+      dominantMaterial: 'composite',
+      pressurized: true,
+    });
+    expect(ctrl.getVisibleCues().find((c) => c.id === 'habitat-shelter-hearth')?.label).toContain(
+      'Pressurized Shelter Dome · Hearth Lit',
+    );
+    expect(ctrl.getVisibleCues().find((c) => c.id === 'nav-shelter-beacon')?.label).toContain(
+      'radio bearing',
+    );
+    expect(ctrl.getVisibleCues().some((c) => c.category === 'weather')).toBe(false);
+
+    // 5. Ring swap clears all transient live signals cleanly, and stop() detaches every listener.
+    for (const fn of ringHandlers) fn({ spawn: { ts0: 0, s: 0, u: 0, h: 10 } });
+    expect(ctrl.getVisibleCues().some((c) => c.id === 'habitat-shelter-hearth')).toBe(false);
+    expect(ctrl.getVisibleCues().some((c) => c.id === 'nav-shelter-beacon')).toBe(false);
+    expect(ctrl.getVisibleCues().some((c) => c.id === 'nav-transit-relay')).toBe(false);
+    expect(ctrl.getVisibleCues().some((c) => c.id === 'nav-orbital-relay')).toBe(false);
+
+    ctrl.stop();
+    expect(dom.winListenerCount('arcward:building-enclosure')).toBe(0);
+    expect(dom.winListenerCount('arcward:gear-beacon-deployed')).toBe(0);
+    expect(dom.winListenerCount('arcward:fauna-call')).toBe(0);
+    expect(dom.winListenerCount('arcward:transit-relay-repaired')).toBe(0);
   });
 });

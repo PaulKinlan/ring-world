@@ -17,14 +17,20 @@ import {
   AUDIO_COMPASS_CUE_CATEGORIES,
   type AudioCompassCueCategory,
   type AudioCompassHabitatStatus,
+  type AudioCompassLiveSignals,
   type AudioCompassWeatherSnapshot,
   buildSpatialCueRadar,
+  EMPTY_AUDIO_COMPASS_LIVE_SIGNALS,
   EMPTY_AUDIO_COMPASS_WEATHER,
   filterSpatialCueRadar,
   formatAcousticSnapshotText,
   formatRadarDistance,
   formatSpatialRadarSummary,
   isAudioCompassCueCategory,
+  parseAudioCompassBeaconDetail,
+  parseAudioCompassFaunaCallDetail,
+  parseAudioCompassShelterDetail,
+  parseAudioCompassTransitRelayDetail,
   parseAudioCompassWeatherDetail,
   resolveAudioCompassHabitatStatus,
   type SpatialRadarCue,
@@ -45,6 +51,11 @@ import {
 /** Matches `WEATHER_HUD_EVENT` & `WEATHER_COUPLED_EVENT` without cross-feature imports. */
 const WEATHER_EVENT_NAME = 'arcward:weather';
 const WEATHER_COUPLED_EVENT_NAME = 'arcward:weather-coupled';
+/** Matches M5 Shelter Enclosure, M5 Beacon, M3 Wildlife Call & M4/M5 Transit Relay DOM events. */
+const BUILDING_ENCLOSURE_EVENT_NAME = 'arcward:building-enclosure';
+const GEAR_BEACON_DEPLOYED_EVENT_NAME = 'arcward:gear-beacon-deployed';
+const FAUNA_CALL_EVENT_NAME = 'arcward:fauna-call';
+const TRANSIT_RELAY_REPAIRED_EVENT_NAME = 'arcward:transit-relay-repaired';
 
 const FILTER_LABELS: Readonly<Record<AudioCompassCueCategory, string>> = {
   all: 'All',
@@ -395,6 +406,11 @@ export function attachAudioCompass(
   let lastAnnouncement = '';
   let lastWeather: AudioCompassWeatherSnapshot = { ...EMPTY_AUDIO_COMPASS_WEATHER };
   let lastHandledWeatherEv: Event | null = null;
+  let liveSignals: AudioCompassLiveSignals = { ...EMPTY_AUDIO_COMPASS_LIVE_SIGNALS };
+  let lastHandledShelterEv: Event | null = null;
+  let lastHandledBeaconEv: Event | null = null;
+  let lastHandledFaunaEv: Event | null = null;
+  let lastHandledTransitEv: Event | null = null;
 
   const initLive = app.readLiveView?.() ?? app.readCurrentView?.();
   let lastYawRad =
@@ -464,6 +480,8 @@ export function attachAudioCompass(
       habitat,
       weather: lastWeather,
       landmark,
+      signals: liveSignals,
+      nowMs: nowMs(),
     });
     return {
       habitat,
@@ -940,11 +958,63 @@ export function attachAudioCompass(
     lastWeather = parseAudioCompassWeatherDetail(detail);
     renderUi();
   };
-  win?.addEventListener?.(WEATHER_EVENT_NAME, onWeather);
-  win?.addEventListener?.(WEATHER_COUPLED_EVENT_NAME, onWeather);
+  const onBuildingEnclosure = (ev: Event): void => {
+    if (stopped || ev === lastHandledShelterEv) return;
+    lastHandledShelterEv = ev;
+    const detail = (ev as CustomEvent<Record<string, unknown>> | undefined)?.detail;
+    liveSignals = { ...liveSignals, shelter: parseAudioCompassShelterDetail(detail) };
+    renderUi();
+  };
+  const onGearBeaconDeployed = (ev: Event): void => {
+    if (stopped || ev === lastHandledBeaconEv) return;
+    lastHandledBeaconEv = ev;
+    const detail = (ev as CustomEvent<Record<string, unknown>> | undefined)?.detail;
+    liveSignals = { ...liveSignals, beacon: parseAudioCompassBeaconDetail(detail) };
+    renderUi();
+  };
+  const onFaunaCall = (ev: Event): void => {
+    if (stopped || ev === lastHandledFaunaEv) return;
+    lastHandledFaunaEv = ev;
+    const detail = (ev as CustomEvent<Record<string, unknown>> | undefined)?.detail;
+    liveSignals = { ...liveSignals, faunaCall: parseAudioCompassFaunaCallDetail(detail, nowMs()) };
+    renderUi();
+  };
+  const onTransitRelayRepaired = (ev: Event): void => {
+    if (stopped || ev === lastHandledTransitEv) return;
+    lastHandledTransitEv = ev;
+    const detail = (ev as CustomEvent<Record<string, unknown>> | undefined)?.detail;
+    liveSignals = { ...liveSignals, transitRelay: parseAudioCompassTransitRelayDetail(detail) };
+    renderUi();
+  };
+  const attachSignalListeners = (
+    target: Pick<EventTarget, 'addEventListener'> | null | undefined,
+  ): void => {
+    target?.addEventListener?.(WEATHER_EVENT_NAME, onWeather);
+    target?.addEventListener?.(WEATHER_COUPLED_EVENT_NAME, onWeather);
+    target?.addEventListener?.(BUILDING_ENCLOSURE_EVENT_NAME, onBuildingEnclosure);
+    target?.addEventListener?.(GEAR_BEACON_DEPLOYED_EVENT_NAME, onGearBeaconDeployed);
+    target?.addEventListener?.(FAUNA_CALL_EVENT_NAME, onFaunaCall);
+    target?.addEventListener?.(TRANSIT_RELAY_REPAIRED_EVENT_NAME, onTransitRelayRepaired);
+  };
+  const detachSignalListeners = (
+    target: Pick<EventTarget, 'removeEventListener'> | null | undefined,
+  ): void => {
+    safeCall(() => target?.removeEventListener?.(WEATHER_EVENT_NAME, onWeather));
+    safeCall(() => target?.removeEventListener?.(WEATHER_COUPLED_EVENT_NAME, onWeather));
+    safeCall(() =>
+      target?.removeEventListener?.(BUILDING_ENCLOSURE_EVENT_NAME, onBuildingEnclosure),
+    );
+    safeCall(() =>
+      target?.removeEventListener?.(GEAR_BEACON_DEPLOYED_EVENT_NAME, onGearBeaconDeployed),
+    );
+    safeCall(() => target?.removeEventListener?.(FAUNA_CALL_EVENT_NAME, onFaunaCall));
+    safeCall(() =>
+      target?.removeEventListener?.(TRANSIT_RELAY_REPAIRED_EVENT_NAME, onTransitRelayRepaired),
+    );
+  };
+  attachSignalListeners(win);
   if ((doc as unknown) !== (win as unknown)) {
-    doc?.addEventListener?.(WEATHER_EVENT_NAME, onWeather);
-    doc?.addEventListener?.(WEATHER_COUPLED_EVENT_NAME, onWeather);
+    attachSignalListeners(doc);
   }
 
   const onA11yReducedMotion = (ev: Event): void => {
@@ -1037,6 +1107,7 @@ export function attachAudioCompass(
     lastVarioSampleMs = nowMs();
     climbMps = 0;
     lastWeather = { ...EMPTY_AUDIO_COMPASS_WEATHER };
+    liveSignals = { ...EMPTY_AUDIO_COMPASS_LIVE_SIGNALS };
     lastVarioState = synth.updateVariometer(lastAglM, 0, varioEnabled, getSynthParams());
     renderUi();
   });
@@ -1094,11 +1165,9 @@ export function attachAudioCompass(
       safeCall(() => win?.removeEventListener?.('pointerdown', onGestureUnlock));
       safeCall(() => win?.removeEventListener?.('keydown', onEscapeCapture, true));
       safeCall(() => win?.removeEventListener?.('keydown', onKeyDown));
-      safeCall(() => win?.removeEventListener?.(WEATHER_EVENT_NAME, onWeather));
-      safeCall(() => win?.removeEventListener?.(WEATHER_COUPLED_EVENT_NAME, onWeather));
+      detachSignalListeners(win);
       if ((doc as unknown) !== (win as unknown)) {
-        safeCall(() => doc?.removeEventListener?.(WEATHER_EVENT_NAME, onWeather));
-        safeCall(() => doc?.removeEventListener?.(WEATHER_COUPLED_EVENT_NAME, onWeather));
+        detachSignalListeners(doc);
       }
       safeCall(() => doc?.removeEventListener?.(AUDIO_A11Y_SETTINGS_EVENT, onA11yReducedMotion));
       safeCall(() => doc?.removeEventListener?.(AUDIO_A11Y_CHANGE_EVENT, onA11yReducedMotion));
