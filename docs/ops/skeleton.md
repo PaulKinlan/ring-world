@@ -23,7 +23,10 @@ file: every name in `?flags=` reaches every worker.
 ## Adding your flag
 
 Add one file, `apps/web/src/flags/<your-task-id>.ts`. It is found by `import.meta.glob`;
-there is no list to edit.
+there is no list to edit. Then run `pnpm --filter @arcward/web flags:doc` and commit
+`README.md`: its "All feature flags" table is generated from the flag files and render
+passes, and a web test fails while it is out of date. `turnsOn` is the description shown
+there, so make it one clear sentence.
 
 ```ts
 import type { FeatureFlag } from '../skeleton/flags.ts';
