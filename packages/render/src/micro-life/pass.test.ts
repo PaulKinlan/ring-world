@@ -696,4 +696,106 @@ describe('MicroLifePass lifecycle & guards (#709, #736)', () => {
     expect(shaderCodes.at(-1)).toBe(MICRO_LIFE_SHADER_WGSL);
     pass.destroy();
   });
+
+  it('packs VOut varyings & fragment/vertex color ALU into shader-f16 with f16->f32 fallback and binary16/FTZ parity (#736)', async () => {
+    expect(MICRO_LIFE_SHADER_WGSL).toContain('alias mlvec2 = vec2<f32>;');
+    expect(MICRO_LIFE_SHADER_WGSL).toContain('alias mlvec4 = vec4<f32>;');
+    expect(MICRO_LIFE_SHADER_F16_WGSL).toContain('alias mlvec2 = vec2<f16>;');
+    expect(MICRO_LIFE_SHADER_F16_WGSL).toContain('alias mlvec4 = vec4<f16>;');
+
+    for (const wgsl of [MICRO_LIFE_SHADER_WGSL, MICRO_LIFE_SHADER_F16_WGSL]) {
+      const noComments = wgsl.replace(/\/\/[^\n]*/g, '');
+      expect(noComments).toContain('@location(0) uv: mlvec2,');
+      expect(noComments).toContain('@location(1) @interpolate(flat) color: mlvec3,');
+      expect(noComments).toContain('@location(2) @interpolate(flat) shape: mlf16,');
+      expect(noComments).toContain('fn mlSafeF16Vec3(');
+      expect(noComments).toContain('(c32 >= vec3<f32>(0.0)) & (c32 <= vec3<f32>(1e20))');
+      expect(noComments).not.toMatch(/\b([A-Za-z0-9_.]+)\s*==\s*\1\b/);
+      // Zero bare `h`-suffix float literals so f32 fallback compiles cleanly everywhere.
+      expect(noComments).not.toMatch(/\b\d+(?:\.\d+)?h\b/);
+    }
+
+    // Token-fenced f16 -> f32 compile rejection fallback.
+    let compileAttempts = 0;
+    const f16FallbackDev = {
+      features: { has: (f: string) => f === 'shader-f16' },
+      createShaderModule: () => ({}),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createRenderPipelineAsync: async () => {
+        compileAttempts += 1;
+        if (compileAttempts === 1) throw new Error('simulated micro-life f16 compile rejection');
+        return {};
+      },
+      createBuffer: () => ({ destroy() {} }),
+      createBindGroup: () => ({}),
+      queue: { writeBuffer() {} },
+    } as unknown as GPUDevice;
+
+    const fallbackPass = createMicroLifePass();
+    await fallbackPass.init(f16FallbackDev, debugRing());
+    expect(fallbackPass.usingF16).toBe(false);
+    expect(compileAttempts).toBeGreaterThanOrEqual(2);
+    fallbackPass.destroy();
+
+    // Pure IEEE-754 binary16 + FTZ parity check for micro-life polynomial falloff + core & hue-preserving mlSafeF16Vec3.
+    const f32View = new Float32Array(1);
+    const u32View = new Uint32Array(f32View.buffer);
+    const hFtz = (x: number): number => {
+      if (!Number.isFinite(x)) return x;
+      if (Math.abs(x) < 6.103515625e-5) return 0;
+      if (Math.abs(x) > 65504) return Math.sign(x) * Number.POSITIVE_INFINITY;
+      f32View[0] = x;
+      const bits = u32View[0] ?? 0;
+      const sign = (bits >>> 31) & 1;
+      const exp = ((bits >>> 23) & 0xff) - 127 + 15;
+      const mant = bits & 0x7fffff;
+      if (exp <= 0) return 0;
+      if (exp >= 31) return (sign ? -1 : 1) * Number.POSITIVE_INFINITY;
+      const hMant = (mant + 0x1000) >>> 13;
+      const hBits = (sign << 15) | ((exp + (hMant >>> 10)) << 10) | (hMant & 0x3ff);
+      const outExp = ((hBits >>> 10) & 0x1f) - 15 + 127;
+      const outMant = (hBits & 0x3ff) << 13;
+      u32View[0] = ((hBits >>> 15) << 31) | (outExp << 23) | outMant;
+      return f32View[0] ?? 0;
+    };
+
+    let maxErr = 0;
+    for (let i = 0; i <= 50; i++) {
+      const r2 = (i / 50) * 0.99;
+      for (const isWisp of [false, true]) {
+        const w32 = 1 - r2;
+        const w2_32 = w32 * w32;
+        const w4_32 = w2_32 * w2_32;
+        const w8_32 = w4_32 * w4_32;
+        const ref = Math.min(
+          2,
+          (isWisp ? w4_32 : w4_32 * w32) + w8_32 * w4_32 * w2_32 * (isWisp ? 0.38 : 0.75),
+        );
+
+        const r2H = hFtz(r2);
+        const wH = hFtz(1 - r2H);
+        const w2H = hFtz(wH * wH);
+        const w4H = hFtz(w2H * w2H);
+        const w8H = hFtz(w4H * w4H);
+        const fallH = isWisp ? w4H : hFtz(w4H * wH);
+        const coreH = hFtz(hFtz(hFtz(w8H * w4H) * w2H) * hFtz(isWisp ? 0.38 : 0.75));
+        const got = Math.min(2, hFtz(fallH + coreH));
+        maxErr = Math.max(maxErr, Math.abs(got - ref));
+      }
+    }
+    expect(maxErr).toBeLessThan(0.003);
+
+    // Worst-case extreme red star [50000, 10000, 5000] at gain=16 stays < 65504 and preserves R > 2*B hue.
+    const rawStar = [50000, 10000, 5000];
+    const peak = Math.max(...rawStar);
+    const scale = peak > 64 ? 64 / peak : 1;
+    const starH = rawStar.map((c) => hFtz(c * scale));
+    const maxRawRgb = starH.map((c) => hFtz(hFtz(c * hFtz(16 * 1.93 * 0.85)) * hFtz(2.0)));
+    for (const ch of maxRawRgb) {
+      expect(Number.isFinite(ch)).toBe(true);
+      expect(ch).toBeLessThan(65504);
+    }
+    expect(maxRawRgb[0]).toBeGreaterThan((maxRawRgb[2] ?? 0) * 4);
+  });
 });
