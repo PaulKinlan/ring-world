@@ -151,7 +151,19 @@ describe('render/sky O’Neill cylinder end-cap geometry & presets (#2219)', () 
     // Open ring & Option A continuous land have 0 window pairs.
     expect(windowBandPairCount(baseRing)).toBe(0);
     expect(windowBandPairCount({ ends: 'caps', bands: 1 })).toBe(0);
+    expect(windowBandPairCount({ ends: 'caps', bands: 1, generator: 'oneill-banded-v1' })).toBe(0);
     expect(encodeOneillWallSentinel({ ends: 'caps', bands: 1 })).toBe(SKY_ENDCAP_SENTINEL);
+
+    // Defaulted Option B (`ends: 'caps'` + `oneill-banded-v1` with omitted or NaN `bands`) normalizes to 3 pairs (3L+3W).
+    expect(windowBandPairCount({ ends: 'caps', generator: 'oneill-banded-v1' })).toBe(3);
+    expect(
+      windowBandPairCount({ ends: 'caps', bands: Number.NaN, generator: ' ONeill-Banded-V1 ' }),
+    ).toBe(3);
+    expect(encodeOneillWallSentinel({ ends: 'caps', generator: 'oneill-banded-v1' })).toBe(-4);
+    expect(isOneillWindowStrip({ ends: 'caps', generator: 'oneill-banded-v1' }, 0.25)).toBe(true);
+    expect(isOneillWindowStrip({ ends: 'caps', generator: 'oneill-banded-v1' }, 0.05)).toBe(false);
+    // Open rings never activate Option B window strips even if generator is set.
+    expect(windowBandPairCount({ ends: 'rim', generator: 'oneill-banded-v1' })).toBe(0);
 
     const banded = buildOneillCylinderRingSpec(baseRing, 'island-three-banded');
     expect(banded.ends).toBe('caps');

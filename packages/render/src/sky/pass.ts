@@ -52,6 +52,15 @@ export const SKY_PASS_ORDER = 260;
 /** Hue-preserving HDR radiance cap enforced on sky disc, corona, glare, and horizon output. */
 export const SKY_HDR_CAP = 42.0;
 
+// Numeric WebGPU bitflag fallbacks so headless Node environments without DOM GPU globals work cleanly.
+const GPU_STAGE_VERTEX = typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.VERTEX : 0x01;
+const GPU_STAGE_FRAGMENT = typeof GPUShaderStage !== 'undefined' ? GPUShaderStage.FRAGMENT : 0x02;
+const GPU_BUF_COPY_DST = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.COPY_DST : 0x08;
+const GPU_BUF_UNIFORM = typeof GPUBufferUsage !== 'undefined' ? GPUBufferUsage.UNIFORM : 0x40;
+const GPU_TEX_COPY_DST = typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.COPY_DST : 0x02;
+const GPU_TEX_BINDING =
+  typeof GPUTextureUsage !== 'undefined' ? GPUTextureUsage.TEXTURE_BINDING : 0x04;
+
 /** Builds the complete sky WGSL module, optionally enabling hardware `shader-f16` (`enable f16;`). */
 export function buildSkyShaderWgsl(useF16 = false): string {
   const body = useF16 ? skyBodyWgsl.replace('alias hf = f32;', 'alias hf = f16;') : skyBodyWgsl;
@@ -173,6 +182,9 @@ export class SkyPass implements RenderPass {
 
   #reducedMotion: boolean;
   #usingF16 = false;
+  #lastUploadedBytes = 0;
+  readonly #lastUploadedUniforms = new Float32Array(SKY_UNIFORM_FLOATS);
+  #hasUploadedUniforms = false;
   readonly #pendingPrewarm = new Set<Promise<void>>();
   #device: GPUDevice | null = null;
   #shaderModule: GPUShaderModule | null = null;
@@ -230,6 +242,16 @@ export class SkyPass implements RenderPass {
   /** True when the active sky pipeline compiled with hardware `shader-f16`. */
   get usingF16(): boolean {
     return this.#usingF16;
+  }
+
+  /** Alias of `usingF16` matching the shared render-pass f16 diagnostic contract. */
+  get lastUsedF16(): boolean {
+    return this.#usingF16;
+  }
+
+  /** Bytes uploaded to the sky uniform buffer on the most recent `encode()` (`0` when deduplicated). */
+  get lastUploadedBytes(): number {
+    return this.#lastUploadedBytes;
   }
 
   /** True when `prefers-reduced-motion` freezes sky time-driven drift and shimmer. */
@@ -386,6 +408,8 @@ export class SkyPass implements RenderPass {
     this.#specPipes.clear();
     this.#pendingPrewarm.clear();
     this.#usingF16 = false;
+    this.#lastUploadedBytes = 0;
+    this.#hasUploadedUniforms = false;
     this.#initHasWall = true;
     this.#initHasAtmos = true;
     this.#initHasPlates = true;
@@ -397,26 +421,25 @@ export class SkyPass implements RenderPass {
         entries: [
           {
             binding: 0,
-            visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+            visibility: GPU_STAGE_VERTEX | GPU_STAGE_FRAGMENT,
             buffer: { type: 'uniform' },
           },
-          { binding: 1, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
-          { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
-          { binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
-          { binding: 4, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
+          { binding: 1, visibility: GPU_STAGE_FRAGMENT, buffer: { type: 'uniform' } },
+          { binding: 2, visibility: GPU_STAGE_FRAGMENT, texture: { sampleType: 'float' } },
+          { binding: 3, visibility: GPU_STAGE_FRAGMENT, texture: { sampleType: 'float' } },
+          { binding: 4, visibility: GPU_STAGE_FRAGMENT, sampler: { type: 'filtering' } },
         ],
       });
-      const useF16 =
-        typeof device.features?.has === 'function' && device.features.has('shader-f16');
+      let useF16 = typeof device.features?.has === 'function' && device.features.has('shader-f16');
       this.#shaderModule = device.createShaderModule({
-        label: 'sky',
+        label: useF16 ? 'sky (f16)' : 'sky',
         code: useF16 ? SKY_SHADER_F16_WGSL : SKY_SHADER_WGSL,
       });
       this.#pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [this.#layout] });
       this.#paramsBuffer = device.createBuffer({
         label: 'sky uniforms',
         size: SKY_UNIFORM_BYTES,
-        usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+        usage: GPU_BUF_UNIFORM | GPU_BUF_COPY_DST,
       });
       this.#sampler = device.createSampler({
         label: 'sky overview sampler',
@@ -442,18 +465,31 @@ export class SkyPass implements RenderPass {
         (finiteNonNeg(ring.light.plates.count, 0) > 0 &&
           finiteNonNeg(ring.light.plates.plateRadiusM, 0) > 0);
       this.#initIsCapped = isCappedCylinder(ring);
-      const primaryDesc = this.#pipelineDesc(
-        primaryKind,
-        true,
-        this.#initHasWall,
-        this.#initHasAtmos,
-        primaryKind === 0 ? this.#initHasPlates : false,
-        this.#initIsCapped,
-      );
-      const primaryPipeline =
-        typeof device.createRenderPipelineAsync === 'function'
+      const compilePrimary = async (): Promise<GPURenderPipeline> => {
+        const primaryDesc = this.#pipelineDesc(
+          primaryKind,
+          true,
+          this.#initHasWall,
+          this.#initHasAtmos,
+          primaryKind === 0 ? this.#initHasPlates : false,
+          this.#initIsCapped,
+        );
+        return typeof device.createRenderPipelineAsync === 'function'
           ? await device.createRenderPipelineAsync(primaryDesc)
           : device.createRenderPipeline(primaryDesc);
+      };
+      let primaryPipeline: GPURenderPipeline;
+      try {
+        primaryPipeline = await compilePrimary();
+      } catch (err) {
+        if (!useF16 || gen !== this.#compileGen || this.#device !== device) throw err;
+        useF16 = false;
+        this.#shaderModule = device.createShaderModule({
+          label: 'sky',
+          code: SKY_SHADER_WGSL,
+        });
+        primaryPipeline = await compilePrimary();
+      }
       if (gen !== this.#compileGen || this.#device !== device) return;
       this.#pipelines[primaryKind] = primaryPipeline;
       this.#usingF16 = useF16;
@@ -511,7 +547,7 @@ export class SkyPass implements RenderPass {
         size: { width: band.width, height: band.height },
         mipLevelCount: mips,
         format: 'rgba8unorm',
-        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+        usage: GPU_TEX_BINDING | GPU_TEX_COPY_DST,
       });
       let nextHeightsTex: GPUTexture | undefined;
       let nextAlbedoView: GPUTextureView;
@@ -522,7 +558,7 @@ export class SkyPass implements RenderPass {
           label: 'sky overview heights',
           size: { width: band.width, height: band.height },
           format: 'r16float',
-          usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+          usage: GPU_TEX_BINDING | GPU_TEX_COPY_DST,
         });
         nextAlbedoView = nextAlbedoTex.createView();
         nextHeightsView = nextHeightsTex.createView();
@@ -624,6 +660,7 @@ export class SkyPass implements RenderPass {
       !Number.isFinite(ctx.view.u) ||
       !Number.isFinite(ctx.view.h)
     ) {
+      this.#lastUploadedBytes = 0;
       return;
     }
     const timeS = this.#reducedMotion ? 0 : rawTimeS;
@@ -846,7 +883,24 @@ export class SkyPass implements RenderPass {
     d[74] = tintB * 0.016;
     d[75] = finiteNonNeg(invStarCoreDenom, 1);
 
-    device.queue.writeBuffer(paramsBuffer, 0, d.buffer, d.byteOffset, SKY_UNIFORM_BYTES);
+    const prevU = this.#lastUploadedUniforms;
+    let uniformsDirty = !this.#hasUploadedUniforms;
+    if (!uniformsDirty) {
+      for (let i = 0; i < SKY_UNIFORM_FLOATS; i++) {
+        if (d[i] !== prevU[i]) {
+          uniformsDirty = true;
+          break;
+        }
+      }
+    }
+    if (uniformsDirty) {
+      prevU.set(d);
+      this.#hasUploadedUniforms = true;
+      device.queue.writeBuffer(paramsBuffer, 0, d.buffer, d.byteOffset, SKY_UNIFORM_BYTES);
+      this.#lastUploadedBytes = SKY_UNIFORM_BYTES;
+    } else {
+      this.#lastUploadedBytes = 0;
+    }
 
     const kindIdx: SkyLightKindIndex = lightKind < 0.5 ? 0 : lightKind < 1.5 ? 1 : 2;
     const eh = finiteOr(d[1], 0);
@@ -969,6 +1023,8 @@ export class SkyPass implements RenderPass {
     this.#specPipes.clear();
     this.#pendingPrewarm.clear();
     this.#usingF16 = false;
+    this.#lastUploadedBytes = 0;
+    this.#hasUploadedUniforms = false;
     this.#initHasWall = true;
     this.#initHasAtmos = true;
     this.#initHasPlates = true;

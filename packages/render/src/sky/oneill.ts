@@ -20,6 +20,11 @@ const TWO_PI = 2 * Math.PI;
 const INV_TWO_PI = 1 / TWO_PI;
 const EARTH_G_MPS2 = 9.80665;
 const MAX_WINDOW_BAND_PAIRS = 12;
+const DEFAULT_BANDED_PAIR_COUNT = 3;
+
+function isBandedOneillGenerator(gen: unknown): boolean {
+  return typeof gen === 'string' && gen.trim().toLowerCase() === 'oneill-banded-v1';
+}
 
 /** Returns `'caps'` when `ring` declares closed cylinder end caps, else `'rim'`. */
 export function ringEndsOf(
@@ -44,13 +49,16 @@ export function isCappedCylinder(
 export function windowBandPairCount(
   ring:
     | Pick<RingSpec, 'ends' | 'bands'>
-    | { readonly ends?: unknown; readonly bands?: unknown }
+    | { readonly ends?: unknown; readonly bands?: unknown; readonly generator?: unknown }
     | null
     | undefined,
 ): number {
   if (!isCappedCylinder(ring)) return 0;
   const raw = ring && 'bands' in ring ? ring.bands : undefined;
-  if (typeof raw !== 'number' || !Number.isFinite(raw)) return 0;
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+    const gen = ring && 'generator' in ring ? ring.generator : undefined;
+    return isBandedOneillGenerator(gen) ? DEFAULT_BANDED_PAIR_COUNT : 0;
+  }
   const n = Math.floor(raw);
   if (n < 2) return 0;
   const pairs = n % 2 === 0 ? n / 2 : n;
@@ -61,7 +69,7 @@ export function windowBandPairCount(
 export function encodeOneillWallSentinel(
   ring:
     | Pick<RingSpec, 'ends' | 'bands'>
-    | { readonly ends?: unknown; readonly bands?: unknown }
+    | { readonly ends?: unknown; readonly bands?: unknown; readonly generator?: unknown }
     | null
     | undefined,
 ): number {
@@ -75,7 +83,7 @@ export function encodeOneillWallSentinel(
 export function isOneillWindowStrip(
   ring:
     | Pick<RingSpec, 'ends' | 'bands'>
-    | { readonly ends?: unknown; readonly bands?: unknown }
+    | { readonly ends?: unknown; readonly bands?: unknown; readonly generator?: unknown }
     | null
     | undefined,
   sNorm: number,
