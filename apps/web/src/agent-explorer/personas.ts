@@ -107,6 +107,14 @@ const GENERATOR_COMMENTARY_PROFILES: Readonly<Record<string, GeneratorCommentary
     patrolCue: 'running continuous-cylinder interior rim patrol',
     highVistaCue: 'ascending toward lower-gravity axial vistas',
   },
+  'topopolis-v1': {
+    id: 'topopolis-v1',
+    label: 'Topopolis',
+    scenicCue: 'surveying terraced cylinder valleys and curved endcap slopes',
+    coastalCue: 'following axial canals and basin shorelines',
+    patrolCue: 'running continuous-cylinder interior rim patrol',
+    highVistaCue: 'ascending toward lower-gravity axial vistas',
+  },
   'oneill-banded-v1': {
     id: 'oneill-banded-v1',
     label: "O'Neill Island Three",

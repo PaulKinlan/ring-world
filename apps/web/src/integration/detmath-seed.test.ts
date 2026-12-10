@@ -138,6 +138,59 @@ describe('detmath worker module seeding (#342)', () => {
     }
   });
 
+  it('starts one runtime per scope when the worker entry is evaluated twice', async () => {
+    // WebKit evaluates a module worker's entry a second time when a lazily imported chunk
+    // imports the entry's URL, which happens while the first loadAndStart is awaiting its
+    // dynamic imports. Model that by bootstrapping again on the same scope from inside it.
+    const ch = new MessageChannel();
+    const starts: string[] = [];
+    const received: unknown[] = [];
+    try {
+      const done = new Promise<void>((resolveDone) => {
+        bootstrapSeededWorker(async () => {
+          starts.push('first');
+          bootstrapSeededWorker(async () => {
+            starts.push('second');
+          }, ch.port2);
+          ch.port2.addEventListener('message', (ev) => {
+            received.push(ev.data);
+            resolveDone();
+          });
+        }, ch.port2);
+      });
+      ch.port1.postMessage({ v: 1, type: 'init' });
+      await done;
+      expect(starts).toEqual(['first']);
+      expect(received).toEqual([{ v: 1, type: 'init' }]);
+    } finally {
+      ch.port1.close();
+      ch.port2.close();
+    }
+  });
+
+  it('lets a scope bootstrap again once its earlier bootstrap is disposed', () => {
+    type Listener = (ev: { data: unknown; ports?: readonly MessagePort[] }) => void;
+    const listeners = new Set<Listener>();
+    const fakeScope = {
+      addEventListener(_type: 'message', fn: Listener) {
+        listeners.add(fn);
+      },
+      removeEventListener(_type: 'message', fn: Listener) {
+        listeners.delete(fn);
+      },
+      dispatchEvent() {
+        return true;
+      },
+    };
+    const dispose = bootstrapSeededWorker(async () => {}, fakeScope);
+    bootstrapSeededWorker(async () => {}, fakeScope);
+    expect(listeners.size).toBe(1);
+    dispose();
+    expect(listeners.size).toBe(0);
+    bootstrapSeededWorker(async () => {}, fakeScope);
+    expect(listeners.size).toBe(1);
+  });
+
   it('keeps worker entry modules free of static runtime imports that evaluate noise/detmath before seeding', () => {
     const forbidden =
       /^\s*import\s+(?!type\b)[\s\S]*?from\s+['"](@arcward\/(worldgen|sim|render|noise)|.*(worldgen-link|start-view-worker))/m;

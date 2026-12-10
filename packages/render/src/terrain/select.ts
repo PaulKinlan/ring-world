@@ -133,6 +133,15 @@ export function createSelectScratch(initialCapacity = 512): SelectScratch {
 }
 
 /**
+ * Base CDLOD split-multiplier cap for the `high` tier (#4722).
+ * At the in-game camera FOV (`DEFAULT_FOV_RAD = 0.8820`, 80 deg horizontal), `sseC` reaches 5.59 at
+ * 1080p and 7.85 at MacBook Retina 1518p. Capping base C at 3.85 (extending +14% to 4.389 in flight)
+ * keeps outer-ring quads at 4.64 px (1080p) and 6.52 px (Retina 1518p) — both inside
+ * `targetQuadPx = 8` — while cutting ~26–29% of drawn terrain tiles across prepass, color, and shadows.
+ */
+export const HIGH_LOD_BASE_CAP = 3.85;
+
+/**
  * Computes the CDLOD split multiplier C (so range(L) = C * edge(L)) from screen-space error,
  * quality, and optional camera altitude above ground (`aglM`). Clamped to C >= 3.5 so 2:1 balance
  * (C > 2*sqrt(2)) and clean morph bands hold unconditionally across all viewport sizes and FOVs.
@@ -157,9 +166,9 @@ export function computeLodMultiplier(
   const rawFlyT = safeAgl > 25 ? Math.min(1, (safeAgl - 25) / 325) : 0;
   const flyT = rawFlyT * rawFlyT * (3 - 2 * rawFlyT);
   if (quality === 'high') {
-    // Cap Retina/1440p+ base multiplier at 4.45 (5.0 flying) so high-DPR internal buffers
-    // avoid quadratic C^2 tile/vertex blowups while keeping 1080p (sseC = 3.854) bit-identical.
-    const base = Math.max(3.85, Math.min(4.45, sseC));
+    // Cap high-tier base multiplier at HIGH_LOD_BASE_CAP (3.85; +14% -> 4.389 flying) so 1080p and
+    // Retina internal buffers avoid quadratic C^2 tile/vertex blowups at DEFAULT_FOV_RAD (#4722).
+    const base = Math.max(MIN_LOD_MULTIPLIER, Math.min(HIGH_LOD_BASE_CAP, sseC));
     return Math.min(5.0, base * (1 + 0.14 * flyT));
   }
   const base = Math.max(MIN_LOD_MULTIPLIER, Math.min(4.5, sseC));

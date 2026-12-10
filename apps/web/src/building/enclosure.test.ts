@@ -326,8 +326,8 @@ describe('apps/web/src/building/enclosure (M5 Modular Shelter v2)', () => {
 
   it('provides curated 26/26 architectural biome palettes, prototype safety, omitted-generator O’Neill inference & 27+ fallback (#5185, #5486)', () => {
     const live = listWorldGenerators();
-    expect(live.length).toBe(26);
-    expect(BUILDING_HINT_GENERATORS.length).toBe(26);
+    expect(live.length).toBe(27);
+    expect(BUILDING_HINT_GENERATORS.length).toBe(27);
 
     for (const gen of live) {
       expect(hasCuratedBuildingBiomeHint(gen.id)).toBe(true);

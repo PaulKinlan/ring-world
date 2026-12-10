@@ -1,3 +1,5 @@
+// ?flags=field-journal — Private Expedition Field Journal (#1109, #4765).
+// Explicit `?flags=field-journal` loads eagerly; bare `/` keeps @arcward/{worldgen,sim,address,ui} deferred until opened or traveled.
 import type { App } from '../app.ts';
 import type { FeatureFlag } from '../skeleton/flags.ts';
 
@@ -15,24 +17,40 @@ const flag: FeatureFlag = {
   turnsOn:
     'Private Expedition Field Journal & Ring-Scale Photo-Survey Logbook with OPFS/IDB storage (KeyJ)',
   apply(app: App) {
-    if (!app.spec) return;
+    if (!app.spec) return undefined;
     let stopped = false;
-    let handle: FieldJournalHandle | undefined;
+    let dispose: (() => void) | undefined;
+    const explicit =
+      Array.isArray(app.address?.flags) && app.address.flags.includes(FIELD_JOURNAL_FLAG);
 
-    void import('../journal/boot.ts').then(
-      ({ attachFieldJournal }) => {
-        if (stopped) return;
-        handle = attachFieldJournal(app);
-      },
-      () => {
-        // Optional feature flag: dynamic load failure never blocks the game.
-      },
-    );
+    if (explicit) {
+      void import('../journal/boot.ts').then(
+        ({ attachFieldJournal }) => {
+          if (stopped) return;
+          const handle = attachFieldJournal(app);
+          dispose = () => handle.stop();
+        },
+        () => {
+          // Optional feature flag: dynamic load failure never blocks the game.
+        },
+      );
+    } else {
+      void import('../journal/stub.ts').then(
+        ({ attachFieldJournalStub }) => {
+          if (stopped) return;
+          dispose = attachFieldJournalStub(app);
+        },
+        () => {
+          // Optional feature flag: dynamic load failure never blocks the game.
+        },
+      );
+    }
 
     return () => {
+      if (stopped) return;
       stopped = true;
-      handle?.stop();
-      handle = undefined;
+      dispose?.();
+      dispose = undefined;
     };
   },
 };
