@@ -4,6 +4,14 @@
 // algebraic Henyey-Greenstein forward Mie backlit alpenglow, zero derivatives, reversed-Z depth test.
 
 const AS_TWO_PI: f32 = 6.283185307179586;
+const AS_INV_TAU: f32 = 0.15915494309189535;
+
+// Quintic minimax sine helper over turns (1.0 turn = 2*pi rad), max err 1.08e-4.
+fn asSin2TurnsH(x: asvec2) -> asvec2 {
+  let u = asvec2(asf16(1.0)) - asf16(4.0) * abs(fract(x + asf16(0.25)) - asf16(0.5));
+  let u2 = u * u;
+  return u * (asvec2(asf16(1.5705)) + u2 * (asvec2(asf16(-0.6425)) + u2 * asf16(0.072)));
+}
 
 struct AlpineSpindriftUniforms {
   // x: bannerCount, y: timeS (0 when reducedMotion), z: reducedMotion (0 or 1), w: airDensity
@@ -34,6 +42,7 @@ struct VOut {
   @location(0) uv: asvec2,       // x: downstream t in [0, 1], y: cross-ribbon [-1, 1]
   @location(1) litColor: asvec3,
   @location(2) @interpolate(flat) params: asvec4, // x: phase, y: alphaScale, z: prominence, w: spare
+  @location(3) @interpolate(flat) wavePhi: vec2<f32>,
 };
 
 @vertex
@@ -43,6 +52,7 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
   out.uv = asvec2(asf16(0.0), asf16(0.0));
   out.litColor = asvec3(asf16(0.0), asf16(0.0), asf16(0.0));
   out.params = asvec4(asf16(0.0), asf16(0.0), asf16(0.0), asf16(0.0));
+  out.wavePhi = vec2<f32>(0.0, 0.0);
 
   let activeCount = u32(max(sd.info.x, 0.0) + 0.5);
   if (iid >= activeCount) {
@@ -137,9 +147,14 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
   let alphaScale = distFade * intensity * 0.58;
 
   out.pos = clip;
+  let driftTurnA = fract(select(timeS * 0.85, 0.0, reducedMotion) * AS_INV_TAU - phaseSeed);
+  let driftTurnB = fract(
+    select(timeS * 1.2325, 0.0, reducedMotion) * AS_INV_TAU - phaseSeed * (5.7 * AS_INV_TAU) - 0.25,
+  );
   out.uv = asvec2(asf16(t), asf16(sideCoord));
   out.litColor = asvec3(asf16(lit.x), asf16(lit.y), asf16(lit.z));
   out.params = asvec4(asf16(phaseSeed), asf16(alphaScale), asf16(prominence), asf16(0.0));
+  out.wavePhi = vec2<f32>(driftTurnA * AS_TWO_PI, driftTurnB * AS_TWO_PI);
   return out;
 }
 
@@ -152,21 +167,18 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     return vec4<f32>(0.0);
   }
 
-  let reducedMotion = sd.info.z > 0.5;
-  let timeS = select(sd.info.y, 0.0, reducedMotion);
-  let phaseSeed = f32(in.params.x);
-  let alphaScale = f32(in.params.y);
-
-  // Streaming powder-snow filaments racing downwind along t (frozen cleanly under reducedMotion).
-  let drift = select(timeS * 0.85, 0.0, reducedMotion);
-  let wispA = 0.5 + 0.5 * sin(t * 14.0 - drift + s * 3.4 + phaseSeed * AS_TWO_PI);
-  let wispB = 0.5 + 0.5 * cos(t * 23.0 - drift * 1.45 - s * 5.8 + phaseSeed * 5.7);
-  let streak = (0.38 + 0.42 * wispA + 0.20 * wispB);
+  // Streaming powder-snow filaments racing downwind along t (phase pre-wrapped in VS; 0 when reducedMotion).
+  let turns = asvec2(
+    asf16((t * 14.0 + s * 3.4 - in.wavePhi.x) * AS_INV_TAU),
+    asf16((t * 23.0 - s * 5.8 - in.wavePhi.y) * AS_INV_TAU),
+  );
+  let wisps = asvec2(asf16(0.5)) + asf16(0.5) * asSin2TurnsH(turns);
+  let streak = asf16(0.38) + asf16(0.42) * wisps.x + asf16(0.20) * wisps.y;
 
   // Dense wind-whipped core right off the ridge crest, tapering into gossamer ice-crystal wisps downwind.
   let crossEnv = (1.0 - s2) * (1.0 - s2 * 0.5);
   let longEnv = smoothstep(0.0, 0.14, t) * (1.0 - smoothstep(0.28, 1.0, t));
-  let alpha = crossEnv * longEnv * streak * alphaScale;
+  let alpha = crossEnv * longEnv * f32(streak) * f32(in.params.y);
   if (alpha <= 0.004) {
     return vec4<f32>(0.0);
   }

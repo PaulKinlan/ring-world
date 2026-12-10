@@ -232,7 +232,7 @@ export class KelpForestPass implements RenderPass {
         label: 'kelp-forest.shader',
         code: buildKelpForestShaderWgsl(useF16),
       });
-      const pipeline = await device.createRenderPipelineAsync({
+      const pipelineDesc: GPURenderPipelineDescriptor = {
         label: 'kelp-forest.pipeline',
         layout: pipelineLayout,
         vertex: { module, entryPoint: 'vs' },
@@ -263,7 +263,11 @@ export class KelpForestPass implements RenderPass {
           depthWriteEnabled: false,
           depthCompare: 'greater-equal',
         },
-      });
+      };
+      const pipeline =
+        typeof device.createRenderPipelineAsync === 'function'
+          ? await device.createRenderPipelineAsync(pipelineDesc)
+          : device.createRenderPipeline(pipelineDesc);
 
       uniformBuffer = device.createBuffer({
         label: 'kelp-forest.uniforms',
@@ -292,6 +296,8 @@ export class KelpForestPass implements RenderPass {
     } catch (err) {
       safeDestroy(uniformBuffer);
       safeDestroy(storageBuffer);
+      this.#device = null;
+      this.#destroyResources();
       throw err;
     }
   }
@@ -309,6 +315,14 @@ export class KelpForestPass implements RenderPass {
     const pipeline = this.#pipeline;
     const uniformBuf = this.#uniformBuffer;
     const storageBuf = this.#storageBuffer;
+    const shared = ctx?.sharedColorPass;
+    const canCoalesce = Boolean(shared?.encoder && (shared.hasDepth || shared.hasReadOnlyDepth));
+    const hasStandalone = Boolean(
+      ctx?.colorView &&
+        ctx.depthView &&
+        ctx.encoder &&
+        typeof ctx.encoder.beginRenderPass === 'function',
+    );
     if (
       !device ||
       !pipeline ||
@@ -317,7 +331,7 @@ export class KelpForestPass implements RenderPass {
       !this.#layout ||
       !ctx?.view ||
       !ctx.frameUniforms ||
-      (!ctx.sharedColorPass?.hasDepth && (!ctx.encoder || !ctx.colorView || !ctx.depthView))
+      (!canCoalesce && !hasStandalone)
     ) {
       this.#recordSkip('uninitialized');
       return;
@@ -434,9 +448,8 @@ export class KelpForestPass implements RenderPass {
       this.#boundFrameUniforms = ctx.frameUniforms;
     }
 
-    const shared = ctx.sharedColorPass;
     let coalesced = false;
-    if (shared?.hasDepth) {
+    if (canCoalesce && shared) {
       applySharedColorViewport(
         shared.encoder,
         ctx.targets?.internalWidth,
