@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { measureBudget } from '@arcward/perfkit';
 import { Pcg32 } from '@arcward/rng';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { type Octaves, warp2 } from '../fractal.ts';
 import {
   getNoiseWarpWasmBytes,
@@ -488,5 +488,74 @@ describe('noise-warp zero-import WAT/WASM domain-warp kernel (#1093 / #736)', ()
     // 3. warp2Tile rejects non-safe-integer width/height even when width * height === 0.
     expect(() => warp2Tile(seed, 0, 0, 1, 1, 1e20, 0, O_RING, 1)).toThrow(RangeError);
     expect(() => warp2Tile(seed, 0, 0, 1, 1, 0, 1e20, O_RING, 1)).toThrow(RangeError);
+  });
+
+  it('resumes TS fallback from failing chunk on mid-batch in-place warp2Batch error and scratch-view OOM', async () => {
+    const seed = 0x3579_bdf1;
+    const n = 9000;
+    const origInstance = WebAssembly.Instance;
+    let warpCalls = 0;
+    WebAssembly.Instance = new Proxy(origInstance, {
+      construct(target, args, newTarget) {
+        const inst = Reflect.construct(target, args, newTarget) as WebAssembly.Instance;
+        const rawExports = inst.exports as Record<string, unknown>;
+        const wrappedExports: Record<string, unknown> = { ...rawExports };
+        if (typeof rawExports.eval_warp_batch === 'function') {
+          const origFn = rawExports.eval_warp_batch as (...a: unknown[]) => unknown;
+          wrappedExports.eval_warp_batch = (...callArgs: unknown[]) => {
+            warpCalls++;
+            if (warpCalls === 2) throw new Error('Simulated mid-batch warp WASM trap');
+            return origFn(...callArgs);
+          };
+        }
+        return { exports: wrappedExports } as unknown as WebAssembly.Instance;
+      },
+    });
+    try {
+      vi.resetModules();
+      const fresh = await import('./runtime.ts');
+      const xOrig = Float64Array.from({ length: n }, (_, i) => (i - 4500) * 0.13);
+      const yOrig = Float64Array.from({ length: n }, (_, i) => ((i % 89) - 44) * 0.19);
+      const xInPlace = new Float64Array(xOrig);
+      fresh.warp2Batch(seed, xInPlace, yOrig, O_RING, 1.1, xInPlace);
+      const ref = new Float64Array(3);
+      for (const i of [0, 1, 4096, 8191, 8192, 8193, n - 1]) {
+        warp2(seed, xOrig[i] as number, yOrig[i] as number, O_RING, 1.1, ref);
+        expect(sameBits(xInPlace[i] as number, ref[0] as number), `warp in-place ${i}`).toBe(true);
+      }
+    } finally {
+      WebAssembly.Instance = origInstance;
+      vi.resetModules();
+    }
+
+    // Scratch-view OOM falls back cleanly to bit-identical TS for warp2Batch and warp2Tile.
+    const origFloat64Array = globalThis.Float64Array;
+    globalThis.Float64Array = new Proxy(origFloat64Array, {
+      construct(target, args, newTarget) {
+        if (args.length === 3 && args[1] === 5632 && args[2] === 3) {
+          throw new RangeError('Simulated warp scratch view OOM');
+        }
+        return Reflect.construct(target, args, newTarget);
+      },
+    });
+    try {
+      vi.resetModules();
+      const fresh = await import('./runtime.ts');
+      const ref = new origFloat64Array(3);
+      warp2(seed, 0.5, -1.25, O_TORUS, 0.75, ref);
+      const tile = fresh.warp2Tile(seed, 0.5, -1.25, 0.25, 0.25, 2, 2, O_TORUS, 0.75);
+      expect(sameBits(tile[0] as number, ref[0] as number)).toBe(true);
+      const batch = fresh.warp2Batch(
+        seed,
+        new origFloat64Array([0.5]),
+        new origFloat64Array([-1.25]),
+        O_TORUS,
+        0.75,
+      );
+      expect(sameBits(batch[0] as number, ref[0] as number)).toBe(true);
+    } finally {
+      globalThis.Float64Array = origFloat64Array;
+      vi.resetModules();
+    }
   });
 });

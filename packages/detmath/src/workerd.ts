@@ -31,7 +31,7 @@ export function getDetmathWasmModules(): DetmathWasmModules {
 }
 
 /** No-op in `workerd`, where the pure-TypeScript fdlibm backend needs no Wasm module seeding. */
-export function seedDetmathWasmModules(_modules: DetmathWasmModules): void {}
+export function seedDetmathWasmModules(_modules: Partial<DetmathWasmModules>): void {}
 
 function overlapsForward(src: Float64Array, dst: Float64Array): boolean {
   if (src.buffer !== dst.buffer) return false;
