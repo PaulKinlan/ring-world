@@ -21,9 +21,10 @@ export const worldGeneratorStore = new Map<string, WorldGenerator>();
 export function resolveNonDefaultGenerator(
   spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
 ): WorldGenerator | null {
-  if (!spec) return null;
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return null;
   const explicit = typeof spec.generator === 'string' ? spec.generator.trim() : '';
-  if (explicit === DEFAULT_WORLD_GENERATOR) return null;
+  const lower = explicit.toLowerCase();
+  if (lower === DEFAULT_WORLD_GENERATOR) return null;
   if (!explicit) {
     if (spec.ends !== 'caps') return null;
     if (typeof spec.bands === 'number' && Number.isFinite(spec.bands) && spec.bands >= 2) {
@@ -33,6 +34,6 @@ export function resolveNonDefaultGenerator(
     const habitat = worldGeneratorStore.get('oneill-habitat-v1');
     return habitat && habitat.id !== DEFAULT_WORLD_GENERATOR ? habitat : null;
   }
-  const gen = worldGeneratorStore.get(explicit);
+  const gen = worldGeneratorStore.get(explicit) ?? worldGeneratorStore.get(lower);
   return gen && gen.id !== DEFAULT_WORLD_GENERATOR ? gen : null;
 }

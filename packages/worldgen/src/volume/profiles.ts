@@ -302,6 +302,9 @@ export const VOLUME_PROFILE_GENERATORS: readonly WorldGeneratorId[] = Object.fre
   Object.keys(GENERATOR_SUBSURFACE_PROFILES).sort() as WorldGeneratorId[],
 );
 
+/** Maximum alternating O'Neill Option B land/window pair count honored by volume profiles. */
+export const MAX_VOLUME_OPTION_B_PAIRS = 12;
+
 /**
  * Resolves the active alternating Option B land/window pair count for a `RingSpec`:
  * - Returns `0` for open rings (`ends !== 'caps'`) or nullish specs.
@@ -312,17 +315,47 @@ export const VOLUME_PROFILE_GENERATORS: readonly WorldGeneratorId[] = Object.fre
 export function resolveVolumeOptionBBandPairs(
   spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
 ): number {
-  if (spec?.ends !== 'caps') return 0;
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec) || spec.ends !== 'caps') return 0;
   const isBandedGen =
-    typeof spec.generator === 'string' && spec.generator.trim() === 'oneill-banded-v1';
+    typeof spec.generator === 'string' &&
+    spec.generator.trim().toLowerCase() === 'oneill-banded-v1';
   const raw = spec.bands;
   if (typeof raw === 'number' && Number.isFinite(raw)) {
     const n = Math.floor(raw);
     if (n <= 1) return isBandedGen ? DEFAULT_VOLUME_OPTION_B_BAND_PAIRS : 0;
     const pairs = n % 2 === 0 ? n / 2 : n;
-    return Math.min(12, Math.max(1, pairs));
+    return Math.min(MAX_VOLUME_OPTION_B_PAIRS, Math.max(1, pairs));
   }
   return isBandedGen ? DEFAULT_VOLUME_OPTION_B_BAND_PAIRS : 0;
+}
+
+/**
+ * Overflow- and precision-safe wrap of `(ts0, s)` into `[0, circumferenceM)` using `TILE_BASE_M`,
+ * staying exact at extreme `ts0 = 1e305` and normalizing `-0 -> 0`.
+ */
+export function wrapVolumeAbsS(ts0: number, s: number, circumferenceM: number): number {
+  if (
+    !Number.isFinite(ts0) ||
+    !Number.isFinite(s) ||
+    !Number.isFinite(circumferenceM) ||
+    circumferenceM <= 0
+  ) {
+    return 0;
+  }
+  let wrapped: number;
+  if (Math.abs(ts0) <= 1e13 && Math.abs(s) <= 1e15) {
+    wrapped = floorMod(ts0 * TILE_BASE_M + s, circumferenceM);
+  } else {
+    const tilesPerRing = circumferenceM / TILE_BASE_M;
+    const tsPart =
+      Number.isInteger(tilesPerRing) && tilesPerRing > 0
+        ? floorMod(ts0, tilesPerRing) * TILE_BASE_M
+        : floorMod(floorMod(ts0, circumferenceM) * TILE_BASE_M, circumferenceM);
+    const sPart = floorMod(s, circumferenceM);
+    wrapped = floorMod(tsPart + sPart, circumferenceM);
+  }
+  if (!Number.isFinite(wrapped) || wrapped === 0) return 0;
+  return wrapped;
 }
 
 /**
@@ -337,8 +370,8 @@ export function isVolumePhaseInOptionBWindow(phase: number, marginPhase = 0): bo
 }
 
 /**
- * Multi-tile Option B window-strip test for volume coordinates `{ ts0, s }` (resolving
- * `sAbsM = ts0 * TILE_BASE_M + s`), with optional `marginM` buffer in metres.
+ * Multi-tile Option B window-strip test for volume coordinates `{ ts0, s }` using precision-safe
+ * `wrapVolumeAbsS`, with optional `marginM` buffer in metres.
  * Always returns `false` on open rings (`ends !== 'caps'`) and Option A cylinders.
  */
 export function isVolumePosInOneillOptionBWindow(
@@ -346,25 +379,37 @@ export function isVolumePosInOneillOptionBWindow(
   pos: { readonly ts0: number; readonly s: number } | null | undefined,
   marginM = 0,
 ): boolean {
-  if (!spec || !pos || !Number.isFinite(spec.circumferenceM) || spec.circumferenceM <= 0) {
+  if (
+    !spec ||
+    typeof spec !== 'object' ||
+    Array.isArray(spec) ||
+    !pos ||
+    typeof pos !== 'object' ||
+    Array.isArray(pos) ||
+    !Number.isFinite(spec.circumferenceM) ||
+    spec.circumferenceM <= 0
+  ) {
     return false;
   }
   const bandPairs = resolveVolumeOptionBBandPairs(spec);
   if (bandPairs <= 0) return false;
   if (!Number.isFinite(pos.ts0) || !Number.isFinite(pos.s)) return false;
   const c = spec.circumferenceM;
-  const sAbsM = pos.ts0 * TILE_BASE_M + pos.s;
-  const phase = floorMod((floorMod(sAbsM, c) / c) * bandPairs, 1);
+  const wrappedS = wrapVolumeAbsS(pos.ts0, pos.s, c);
+  const sNorm = wrappedS / c;
+  if (!Number.isFinite(sNorm)) return false;
+  const phase = floorMod(sNorm * bandPairs, 1);
   const safeMarginM = Number.isFinite(marginM) && marginM > 0 ? marginM : 0;
-  const marginPhase = (safeMarginM / c) * bandPairs;
+  const rawMargin = (safeMarginM / c) * bandPairs;
+  const marginPhase = Number.isFinite(rawMargin) ? rawMargin : safeMarginM > 0 ? 0.24 : 0;
   return isVolumePhaseInOptionBWindow(phase, marginPhase);
 }
 
-/** True when `generatorId` has a bespoke curated subsurface profile (prototype-key safe). */
+/** True when `generatorId` has a bespoke curated subsurface profile (prototype-key & case safe). */
 export function hasCuratedSubsurfaceProfile(generatorId: string | null | undefined): boolean {
   if (typeof generatorId !== 'string') return false;
-  const trimmed = generatorId.trim();
-  return trimmed.length > 0 && Object.hasOwn(GENERATOR_SUBSURFACE_PROFILES, trimmed);
+  const lower = generatorId.trim().toLowerCase();
+  return lower.length > 0 && Object.hasOwn(GENERATOR_SUBSURFACE_PROFILES, lower);
 }
 
 /**
@@ -377,8 +422,9 @@ export function resolveSubsurfaceProfile(
   if (typeof generatorId !== 'string') return NEUTRAL_SUBSURFACE_PROFILE;
   const trimmed = generatorId.trim();
   if (trimmed.length === 0) return NEUTRAL_SUBSURFACE_PROFILE;
-  if (Object.hasOwn(GENERATOR_SUBSURFACE_PROFILES, trimmed)) {
-    const found = GENERATOR_SUBSURFACE_PROFILES[trimmed as WorldGeneratorId];
+  const lower = trimmed.toLowerCase();
+  if (Object.hasOwn(GENERATOR_SUBSURFACE_PROFILES, lower)) {
+    const found = GENERATOR_SUBSURFACE_PROFILES[lower as WorldGeneratorId];
     if (found !== undefined) return found;
   }
   return Object.freeze({
@@ -395,7 +441,7 @@ export function resolveSubsurfaceProfile(
 export function resolveSubsurfaceProfileForSpec(
   spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
 ): GeneratorSubsurfaceProfile {
-  if (!spec) return NEUTRAL_SUBSURFACE_PROFILE;
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return NEUTRAL_SUBSURFACE_PROFILE;
   const explicit = typeof spec.generator === 'string' ? spec.generator.trim() : '';
   if (explicit.length > 0) {
     return resolveSubsurfaceProfile(explicit);

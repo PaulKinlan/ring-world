@@ -277,13 +277,15 @@ const TRANSIT_PROFILE_LIST: readonly GeneratorTransitProfile[] = Object.freeze(
  * Returns strictly neutral canonical defaults for `'ring-v1'`, `undefined`, or future `27+` IDs.
  */
 export function resolveGeneratorTransitProfile(generatorId?: string): GeneratorTransitProfile {
-  if (!generatorId || generatorId === 'ring-v1') return NEUTRAL_TRANSIT_PROFILE;
+  if (typeof generatorId !== 'string') return NEUTRAL_TRANSIT_PROFILE;
   const trimmed = generatorId.trim();
-  if (!trimmed || trimmed === 'ring-v1') return NEUTRAL_TRANSIT_PROFILE;
-  const known = Object.hasOwn(GENERATOR_TRANSIT_PROFILES, trimmed)
-    ? GENERATOR_TRANSIT_PROFILES[trimmed]
-    : undefined;
-  if (known) return known;
+  if (trimmed.length === 0) return NEUTRAL_TRANSIT_PROFILE;
+  const lower = trimmed.toLowerCase();
+  if (lower === 'ring-v1') return NEUTRAL_TRANSIT_PROFILE;
+  if (Object.hasOwn(GENERATOR_TRANSIT_PROFILES, lower)) {
+    const known = GENERATOR_TRANSIT_PROFILES[lower];
+    if (known) return known;
+  }
   return Object.freeze({
     ...NEUTRAL_TRANSIT_PROFILE,
     generatorId: trimmed,
@@ -298,7 +300,7 @@ export function resolveGeneratorTransitProfile(generatorId?: string): GeneratorT
 export function resolveTransitProfileForSpec(
   spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
 ): GeneratorTransitProfile {
-  if (!spec) return NEUTRAL_TRANSIT_PROFILE;
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return NEUTRAL_TRANSIT_PROFILE;
   const explicit = typeof spec.generator === 'string' ? spec.generator.trim() : '';
   if (explicit.length > 0) return resolveGeneratorTransitProfile(explicit);
   if (spec.ends !== 'caps') return NEUTRAL_TRANSIT_PROFILE;
@@ -308,10 +310,11 @@ export function resolveTransitProfileForSpec(
   return resolveGeneratorTransitProfile('oneill-habitat-v1');
 }
 
-/** Returns `true` when `generatorId` has an explicit curated transit profile entry. */
+/** Returns `true` when `generatorId` has an explicit curated transit profile entry (prototype-safe). */
 export function hasCuratedTransitProfile(generatorId?: string): boolean {
-  if (!generatorId) return false;
-  return Object.hasOwn(GENERATOR_TRANSIT_PROFILES, generatorId.trim());
+  if (typeof generatorId !== 'string') return false;
+  const lower = generatorId.trim().toLowerCase();
+  return lower.length > 0 && Object.hasOwn(GENERATOR_TRANSIT_PROFILES, lower);
 }
 
 /** Lists all curated generator transit profiles in deterministic sorted ID order. */

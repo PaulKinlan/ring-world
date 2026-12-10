@@ -6,6 +6,9 @@ import { floorMod, type RingSpec, TILE_BASE_M } from '@arcward/core';
 /** Default normalized circumferential safety margin clearing Option B glass + 2.5% mullion beams. */
 export const ONEILL_MODEL_SITE_WINDOW_MARGIN_FRAC = 0.025;
 
+/** Maximum alternating O'Neill Option B land/window pair count honored by model site placement. */
+export const MAX_MODEL_SITE_OPTION_B_PAIRS = 12;
+
 /** Tailored 3D architectural settlement profile for a pluggable world generator. */
 export interface GeneratorModelSiteProfile {
   readonly generatorId: string;
@@ -184,13 +187,19 @@ const GENERATOR_MODEL_SITE_PROFILES: Readonly<Record<string, GeneratorModelSiteP
  * so canonical open `'ring-v1'` site hashes and WASM parity stay 100% bit-exact.
  */
 export function resolveGeneratorModelSiteProfile(generatorId?: string): GeneratorModelSiteProfile {
-  if (!generatorId || generatorId === 'ring-v1') return NEUTRAL_MODEL_SITE_PROFILE;
-  const known = GENERATOR_MODEL_SITE_PROFILES[generatorId];
-  if (known) return known;
-  return {
+  if (typeof generatorId !== 'string') return NEUTRAL_MODEL_SITE_PROFILE;
+  const trimmed = generatorId.trim();
+  if (trimmed.length === 0) return NEUTRAL_MODEL_SITE_PROFILE;
+  const lower = trimmed.toLowerCase();
+  if (lower === 'ring-v1') return NEUTRAL_MODEL_SITE_PROFILE;
+  if (Object.hasOwn(GENERATOR_MODEL_SITE_PROFILES, lower)) {
+    const known = GENERATOR_MODEL_SITE_PROFILES[lower];
+    if (known) return known;
+  }
+  return Object.freeze({
     ...NEUTRAL_MODEL_SITE_PROFILE,
-    generatorId,
-  };
+    generatorId: trimmed,
+  });
 }
 
 /**
@@ -201,7 +210,7 @@ export function resolveGeneratorModelSiteProfile(generatorId?: string): Generato
 export function resolveModelSiteProfileForSpec(
   spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
 ): GeneratorModelSiteProfile {
-  if (!spec) return NEUTRAL_MODEL_SITE_PROFILE;
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return NEUTRAL_MODEL_SITE_PROFILE;
   const explicit = typeof spec.generator === 'string' ? spec.generator.trim() : '';
   if (explicit) return resolveGeneratorModelSiteProfile(explicit);
   if (spec.ends !== 'caps') return NEUTRAL_MODEL_SITE_PROFILE;
@@ -212,20 +221,57 @@ export function resolveModelSiteProfileForSpec(
 }
 
 /**
- * Normalizes O'Neill Option B band-pair count (`even 6 -> 3 pairs`, `odd 3 -> 3 pairs`,
- * defaulted `oneill-banded-v1` -> `3 pairs`; `0` for open rings and Option A cylinders).
+ * Normalizes O'Neill Option B band-pair count (`even 6 -> 3 pairs`, `odd 3 -> 3 pairs`, capped at
+ * `MAX_MODEL_SITE_OPTION_B_PAIRS = 12`; defaulted `oneill-banded-v1` -> `3 pairs`; `0` for open
+ * rings and explicit Option A `bands < 2`).
  */
 export function oneillModelSiteBandPairCount(
   spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
 ): number {
-  if (spec?.ends !== 'caps') return 0;
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec) || spec.ends !== 'caps') return 0;
   const rawBands = spec.bands;
-  if (typeof rawBands === 'number' && Number.isFinite(rawBands) && rawBands >= 2) {
+  if (typeof rawBands === 'number' && Number.isFinite(rawBands)) {
     const b = Math.floor(rawBands);
-    return b % 2 === 0 ? b / 2 : b;
+    if (b < 2) return 0;
+    const pairs = b % 2 === 0 ? b / 2 : b;
+    return Math.min(MAX_MODEL_SITE_OPTION_B_PAIRS, Math.max(1, pairs));
   }
-  if (spec.generator === 'oneill-banded-v1') return 3;
+  if (
+    typeof spec.generator === 'string' &&
+    spec.generator.trim().toLowerCase() === 'oneill-banded-v1'
+  ) {
+    return 3;
+  }
   return 0;
+}
+
+/**
+ * Overflow- and precision-safe wrap of `(ts0, s)` into `[0, circumferenceM)` using `TILE_BASE_M`,
+ * staying exact at extreme `ts0 = 1e305` and normalizing `-0 -> 0`.
+ */
+export function wrapModelSiteAbsS(ts0: number, s: number, circumferenceM: number): number {
+  if (
+    !Number.isFinite(ts0) ||
+    !Number.isFinite(s) ||
+    !Number.isFinite(circumferenceM) ||
+    circumferenceM <= 0
+  ) {
+    return 0;
+  }
+  let wrapped: number;
+  if (Math.abs(ts0) <= 1e13 && Math.abs(s) <= 1e15) {
+    wrapped = floorMod(ts0 * TILE_BASE_M + s, circumferenceM);
+  } else {
+    const tilesPerRing = circumferenceM / TILE_BASE_M;
+    const tsPart =
+      Number.isInteger(tilesPerRing) && tilesPerRing > 0
+        ? floorMod(ts0, tilesPerRing) * TILE_BASE_M
+        : floorMod(floorMod(ts0, circumferenceM) * TILE_BASE_M, circumferenceM);
+    const sPart = floorMod(s, circumferenceM);
+    wrapped = floorMod(tsPart + sPart, circumferenceM);
+  }
+  if (!Number.isFinite(wrapped) || wrapped === 0) return 0;
+  return wrapped;
 }
 
 /**
@@ -248,8 +294,7 @@ export function isOneillOptionBModelWindow(
 }
 
 /**
- * Multi-tile `(ts0, s)` Option B window-bay & mullion check using exact `ts0 * TILE_BASE_M + s`
- * and `floorMod` wrapping around `spec.circumferenceM`.
+ * Multi-tile `(ts0, s)` Option B window-bay & mullion check using precision-safe `wrapModelSiteAbsS`.
  */
 export function isModelSitePosInOneillWindow(
   spec: Pick<RingSpec, 'ends' | 'bands' | 'generator' | 'circumferenceM'> | null | undefined,
@@ -257,10 +302,18 @@ export function isModelSitePosInOneillWindow(
   s: number,
   marginFrac = ONEILL_MODEL_SITE_WINDOW_MARGIN_FRAC,
 ): boolean {
-  if (!spec || !Number.isFinite(spec.circumferenceM) || spec.circumferenceM <= 0) return false;
+  if (
+    !spec ||
+    typeof spec !== 'object' ||
+    Array.isArray(spec) ||
+    !Number.isFinite(spec.circumferenceM) ||
+    spec.circumferenceM <= 0
+  ) {
+    return false;
+  }
   if (!Number.isFinite(ts0) || !Number.isFinite(s)) return false;
-  const absS = ts0 * TILE_BASE_M + s;
-  if (!Number.isFinite(absS)) return false;
-  const sNorm = floorMod(absS / spec.circumferenceM, 1);
+  const wrappedS = wrapModelSiteAbsS(ts0, s, spec.circumferenceM);
+  const sNorm = wrappedS / spec.circumferenceM;
+  if (!Number.isFinite(sNorm)) return false;
   return isOneillOptionBModelWindow(spec, sNorm, marginFrac);
 }
