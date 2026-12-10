@@ -88,6 +88,8 @@ export class CylinderCityglowPass implements RenderPass {
   #usingF16 = false;
 
   readonly #uniforms = new Float32Array(CYLINDER_CITYGLOW_UNIFORM_FLOATS);
+  readonly #lastUploadedUniforms = new Float32Array(CYLINDER_CITYGLOW_UNIFORM_FLOATS);
+  #hasUploadedUniforms = false;
   readonly #scratch = createCylinderCityglowScratch();
   readonly #colorAttachment: GPURenderPassColorAttachment = {
     view: undefined as unknown as GPUTextureView,
@@ -104,6 +106,10 @@ export class CylinderCityglowPass implements RenderPass {
   lastMode: CylinderCityglowMode | null = null;
   /** True when the last active draw coalesced into `ctx.sharedColorPass`. */
   lastCoalesced = false;
+  /** True when the active pipeline uses `shader-f16`. */
+  lastUsedF16 = false;
+  /** Uniform bytes uploaded to the GPU on the last `encode()` (`0` on steady-state dedup). */
+  lastUploadedBytes = 0;
 
   constructor(opts: CylinderCityglowOptions = {}) {
     this.#reducedMotion = Boolean(opts.reducedMotion);
@@ -206,6 +212,8 @@ export class CylinderCityglowPass implements RenderPass {
       this.#readOnlyDepthPipeline = pipelines.readOnlyDepth;
       this.#paramsBuffer = paramsBuffer;
       this.#usingF16 = hasF16;
+      this.lastUsedF16 = hasF16;
+      this.#hasUploadedUniforms = false;
     } catch (err) {
       safeDestroy(paramsBuffer);
       if (this.#initToken === token) {
@@ -223,15 +231,18 @@ export class CylinderCityglowPass implements RenderPass {
     this.lastDrawCalls = 0;
     this.lastCoalesced = false;
     this.lastMode = null;
+    this.lastUploadedBytes = 0;
 
     const device = this.#device;
     const pipeline = this.#pipeline;
+    const layout = this.#layout;
     const paramsBuffer = this.#paramsBuffer;
     const ring = ctx?.ring ?? this.#ring;
     if (
       this.#destroyed ||
       !device ||
       !pipeline ||
+      !layout ||
       !paramsBuffer ||
       !ring ||
       !ctx?.view ||
@@ -243,6 +254,16 @@ export class CylinderCityglowPass implements RenderPass {
     }
 
     const hifiCtx = ctx as HifiFrameContext;
+    const shared = hifiCtx.sharedColorPass;
+    const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
+    if (
+      !sharedPipe &&
+      (!ctx.colorView || !ctx.encoder || typeof ctx.encoder.beginRenderPass !== 'function')
+    ) {
+      this.lastSkipReason = 'uninitialized';
+      return;
+    }
+
     const targetW = hifiCtx.targets?.internalWidth;
     const targetH = hifiCtx.targets?.internalHeight;
     const rawW =
@@ -272,25 +293,36 @@ export class CylinderCityglowPass implements RenderPass {
     this.lastSkipReason = 'active';
     this.lastMode = packed.mode;
 
-    device.queue.writeBuffer(
-      paramsBuffer,
-      0,
-      this.#uniforms.buffer,
-      this.#uniforms.byteOffset,
-      CYLINDER_CITYGLOW_UNIFORM_BYTES,
-    );
+    let uniformsChanged = !this.#hasUploadedUniforms;
+    if (!uniformsChanged) {
+      for (let i = 0; i < CYLINDER_CITYGLOW_UNIFORM_FLOATS; i++) {
+        if (this.#uniforms[i] !== this.#lastUploadedUniforms[i]) {
+          uniformsChanged = true;
+          break;
+        }
+      }
+    }
+    if (uniformsChanged) {
+      device.queue.writeBuffer(
+        paramsBuffer,
+        0,
+        this.#uniforms.buffer,
+        this.#uniforms.byteOffset,
+        CYLINDER_CITYGLOW_UNIFORM_BYTES,
+      );
+      this.#lastUploadedUniforms.set(this.#uniforms);
+      this.#hasUploadedUniforms = true;
+      this.lastUploadedBytes = CYLINDER_CITYGLOW_UNIFORM_BYTES;
+    }
 
     if (
       !this.#bindGroup ||
       this.#boundFrameUniforms !== ctx.frameUniforms ||
       this.#boundDepthView !== ctx.depthView
     ) {
-      if (!this.#layout) {
-        return;
-      }
       this.#bindGroup = device.createBindGroup({
         label: 'cylinder-cityglow',
-        layout: this.#layout,
+        layout,
         entries: [
           { binding: 0, resource: { buffer: ctx.frameUniforms } },
           { binding: 1, resource: { buffer: paramsBuffer } },
@@ -301,10 +333,8 @@ export class CylinderCityglowPass implements RenderPass {
       this.#boundDepthView = ctx.depthView;
     }
 
-    const shared = hifiCtx.sharedColorPass;
-    const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
     if (shared && sharedPipe) {
-      applySharedColorViewport(shared.encoder, w, h, ctx.width, ctx.height);
+      applySharedColorViewport(shared.encoder, targetW, targetH, ctx.width, ctx.height);
       shared.encoder.setPipeline(sharedPipe);
       shared.encoder.setBindGroup(0, this.#bindGroup);
       shared.encoder.draw(3, 1);
@@ -313,16 +343,11 @@ export class CylinderCityglowPass implements RenderPass {
       return;
     }
 
-    if (!ctx.colorView || !ctx.encoder || typeof ctx.encoder.beginRenderPass !== 'function') {
-      this.lastSkipReason = 'uninitialized';
-      return;
-    }
-
     let rp: GPURenderPassEncoder | null = null;
     try {
       this.#colorAttachment.view = ctx.colorView;
       rp = ctx.encoder.beginRenderPass(this.#passDesc);
-      applySharedColorViewport(rp, w, h, ctx.width, ctx.height);
+      applySharedColorViewport(rp, targetW, targetH, ctx.width, ctx.height);
       rp.setPipeline(pipeline);
       rp.setBindGroup(0, this.#bindGroup);
       rp.draw(3, 1);
@@ -350,6 +375,9 @@ export class CylinderCityglowPass implements RenderPass {
     this.#colorAttachment.view = undefined as unknown as GPUTextureView;
     this.#device = null;
     this.#usingF16 = false;
+    this.lastUsedF16 = false;
+    this.lastUploadedBytes = 0;
+    this.#hasUploadedUniforms = false;
   }
 }
 

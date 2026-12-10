@@ -5,6 +5,7 @@ import { debugRing } from '../debug/ring.ts';
 import { discoverPasses, enabledPasses } from '../frame/passes.ts';
 import {
   createCylinderCityglowScratch,
+  cylinderCityglowBandPairCount,
   cylinderCityglowLandMask,
   packCylinderCityglowInto,
 } from './model.ts';
@@ -15,7 +16,11 @@ import {
   createCylinderCityglowPass,
   flag,
 } from './pass.ts';
-import { CYLINDER_CITYGLOW_MAX_HDR, CYLINDER_CITYGLOW_UNIFORM_FLOATS } from './types.ts';
+import {
+  CYLINDER_CITYGLOW_MAX_HDR,
+  CYLINDER_CITYGLOW_UNIFORM_BYTES,
+  CYLINDER_CITYGLOW_UNIFORM_FLOATS,
+} from './types.ts';
 
 function islandThreeRing(bands: 1 | 6, overrides: Partial<RingSpec> = {}): RingSpec {
   const base = debugRing();
@@ -479,5 +484,110 @@ describe('CylinderCityglowPass (Node unit & contract tests)', () => {
       `[cylinder-cityglow] packCylinderCityglowInto normalised=${(perFrameMs * 1e6).toFixed(1)} ns/frame (${perFrameMs.toFixed(5)} ms)`,
     );
     expect(perFrameMs).toBeLessThan(0.5);
+  });
+
+  it('classifies defaulted Option B 3L+3W, avoids f16 exp2 overflow, uses f32 NaN-safe HDR cap, and uploads 0 B on steady-state reducedMotion', async () => {
+    const baseOptB = islandThreeRing(6);
+    const defaultedOptB = {
+      ...baseOptB,
+      ends: 'caps' as const,
+      generator: ' ONEILL-BANDED-V1 ',
+      bands: undefined,
+    } as unknown as RingSpec;
+    const nanBandsOptB = { ...defaultedOptB, bands: Number.NaN } as unknown as RingSpec;
+    const explicitOptA = { ...defaultedOptB, bands: 1 } as unknown as RingSpec;
+
+    expect(cylinderCityglowBandPairCount(defaultedOptB)).toBe(3);
+    expect(cylinderCityglowBandPairCount(nanBandsOptB)).toBe(3);
+    expect(cylinderCityglowBandPairCount(explicitOptA)).toBe(0);
+    expect(cylinderCityglowBandPairCount(debugRing())).toBe(0);
+
+    const scratch = createCylinderCityglowScratch();
+    const out = new Float32Array(CYLINDER_CITYGLOW_UNIFORM_FLOATS);
+    const packed = packCylinderCityglowInto(
+      defaultedOptB,
+      baseView(),
+      42,
+      1920,
+      1080,
+      false,
+      { daylight: 0.05 },
+      scratch,
+      out,
+    );
+    expect(packed.active).toBe(true);
+    expect(packed.mode).toBe('option-b');
+    expect(packed.bandPairs).toBe(3);
+
+    for (const src of [CYLINDER_CITYGLOW_SHADER_WGSL, CYLINDER_CITYGLOW_SHADER_F16_WGSL]) {
+      expect(src).toContain('fn clampCityglowHdr(');
+      expect(src).not.toContain('cg_f(4800.0)');
+      expect(src).toContain('min(d2LogF * 4800.0, 40.0)');
+    }
+
+    let writeCalls = 0;
+    const mock = makeMockDevice({ hasF16: true });
+    const origWrite = mock.device.queue.writeBuffer.bind(mock.device.queue);
+    mock.device.queue.writeBuffer = (...args: Parameters<GPUQueue['writeBuffer']>) => {
+      writeCalls++;
+      return origWrite(...args);
+    };
+
+    const pass = createCylinderCityglowPass({ reducedMotion: true });
+    pass.setDebugOverride({ daylight: 0.05 });
+    await pass.init(mock.device, defaultedOptB);
+    expect(pass.usingF16).toBe(true);
+    expect(pass.lastUsedF16).toBe(true);
+
+    let sharedDraws = 0;
+    const sharedEnc = {
+      setViewport: () => {},
+      setScissorRect: () => {},
+      setPipeline: () => {},
+      setBindGroup: () => {},
+      draw: () => {
+        sharedDraws++;
+      },
+    } as unknown as GPURenderPassEncoder;
+
+    const sharedCtx = {
+      device: mock.device,
+      encoder: undefined as unknown as GPUCommandEncoder,
+      colorView: undefined as unknown as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      view: baseView(),
+      ring: defaultedOptB,
+      timeS: 10,
+      width: 1280,
+      height: 720,
+      quality: 'high',
+      sharedColorPass: { encoder: sharedEnc, hasDepth: true, hasReadOnlyDepth: true },
+    } as unknown as FrameContext;
+
+    pass.encode(sharedCtx);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastCoalesced).toBe(true);
+    expect(pass.lastMode).toBe('option-b');
+    expect(pass.lastUploadedBytes).toBe(CYLINDER_CITYGLOW_UNIFORM_BYTES);
+    expect(writeCalls).toBe(1);
+
+    // Frame 2 under reducedMotion with large advancing timeS draws with 0 bytes uploaded!
+    pass.encode({ ...sharedCtx, timeS: 40_000 } as unknown as FrameContext);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(writeCalls).toBe(1);
+    expect(sharedDraws).toBe(2);
+
+    // Turning reducedMotion off immediately resumes uniform upload.
+    pass.setReducedMotion(false);
+    pass.encode({ ...sharedCtx, timeS: 20 } as unknown as FrameContext);
+    expect(pass.lastUploadedBytes).toBe(CYLINDER_CITYGLOW_UNIFORM_BYTES);
+    expect(writeCalls).toBe(2);
+
+    pass.destroy();
+    expect(pass.usingF16).toBe(false);
+    expect(pass.lastUsedF16).toBe(false);
+    expect(pass.lastUploadedBytes).toBe(0);
   });
 });

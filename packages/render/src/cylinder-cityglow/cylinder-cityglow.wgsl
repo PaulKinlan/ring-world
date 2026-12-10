@@ -110,9 +110,20 @@ fn cgCylinderHit(dir: vec3<f32>) -> CylHit {
   return CylHit(tHull, tCap, tMax, a, b, hitCap);
 }
 
+// IEEE-754 NaN/+Inf-safe hue-preserving f32 HDR cap (avoids Metal 3 f16 min NaN & hue skew).
+fn clampCityglowHdr(rgb: vec3<f32>, maxHdr: f32) -> vec3<f32> {
+  let safeMax = select(0.24, clamp(maxHdr, 0.0, 64.0), maxHdr >= 0.0 && maxHdr <= 1e20);
+  let finite = min(select(vec3<f32>(0.0), rgb, rgb >= vec3<f32>(0.0)), vec3<f32>(1e20));
+  let peak = max(finite.r, max(finite.g, finite.b));
+  if (peak > safeMax && peak > 1e-6) {
+    return finite * (safeMax / peak);
+  }
+  return finite;
+}
+
 @fragment
 fn fs(in: VOut) -> @location(0) vec4<f32> {
-  let strength = cg.cyl1.w;
+  let strength = clamp(select(0.0, cg.cyl1.w, cg.cyl1.w >= 0.0), 0.0, 64.0);
   if (strength <= 1e-4) {
     return vec4<f32>(0.0);
   }
@@ -166,8 +177,18 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let airFactor = cg.beaconCol.a;
 
   var accum = cg_vec3(0.0, 0.0, 0.0);
-  let warmAmber = cg_vec3(cg.cityCol.rgb);
-  let coolCyan = cg_vec3(cg.beaconCol.rgb);
+  let citySafe = clamp(
+    select(vec3<f32>(0.0), cg.cityCol.rgb, cg.cityCol.rgb >= vec3<f32>(0.0)),
+    vec3<f32>(0.0),
+    vec3<f32>(64.0),
+  );
+  let beaconSafe = clamp(
+    select(vec3<f32>(0.0), cg.beaconCol.rgb, cg.beaconCol.rgb >= vec3<f32>(0.0)),
+    vec3<f32>(0.0),
+    vec3<f32>(64.0),
+  );
+  let warmAmber = cg_vec3(cg_f(citySafe.x), cg_f(citySafe.y), cg_f(citySafe.z));
+  let coolCyan = cg_vec3(cg_f(beaconSafe.x), cg_f(beaconSafe.y), cg_f(beaconSafe.z));
 
   // -------------------------------------------------------------------------
   // 1. Warm Amber Opposite-Strip Atmospheric City-Light Glow
@@ -224,12 +245,12 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
           let duR = duNorm * halfWOverR;
           let d2 = dAxis * dAxis + duR * duR;
 
-          // Delicate twinkling point core + atmospheric haze (0-byte frozen under reducedMotion).
+          // Delicate twinkling point core + atmospheric haze (clamp exponents in f32 before cg_f cast to avoid f16 >65504 overflow).
           let pulse = cg_f(0.76 + 0.24 * sin(animT * 1.15 + nodeIdx * 1.73 + phase));
-          let d2Log = cg_f(d2 * CG_LOG2E);
-          let beaconCore = exp2(-min(d2Log * cg_f(4800.0), cg_f(40.0)));
-          let beaconHaze = exp2(-min(d2Log * cg_f(360.0), cg_f(40.0))) * cg_f(0.18 + 0.14 * airFactor);
-          let spineGuide = exp2(-min(cg_f(dAxis * dAxis * (1600.0 * CG_LOG2E)), cg_f(40.0))) * cg_f(0.055);
+          let d2LogF = d2 * CG_LOG2E;
+          let beaconCore = exp2(-cg_f(min(d2LogF * 4800.0, 40.0)));
+          let beaconHaze = exp2(-cg_f(min(d2LogF * 360.0, 40.0))) * cg_f(0.18 + 0.14 * airFactor);
+          let spineGuide = exp2(-cg_f(min(dAxis * dAxis * (1600.0 * CG_LOG2E), 40.0))) * cg_f(0.055);
 
           let isCyan = fract(nodeIdx * 0.5) > 0.25;
           let bCol = select(warmAmber, coolCyan, isCyan);
@@ -251,15 +272,15 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     if (rho2 < 0.09) {
       let rho = sqrt(max(rho2, 1e-8));
       let hubPulse = cg_f(0.80 + 0.20 * sin(animT * 0.95 + phase));
-      // Central zero-G airlock beacon
-      let centerCore = exp2(-min(cg_f(rho2 * (2400.0 * CG_LOG2E)), cg_f(40.0))) * cg_f(0.75);
+      // Central zero-G airlock beacon (clamp exponents in f32 before cg_f cast).
+      let centerCore = exp2(-cg_f(min(rho2 * (2400.0 * CG_LOG2E), 40.0))) * cg_f(0.75);
       // 6 radial docking-ring approach beacons at rho = 0.075 R
       let ringD = rho - 0.075;
       let az = atan2(qz, qx);
       let spoke = cg_f(0.5) + cg_f(0.5) * cos(cg_f(az * 6.0));
       let spokeSharp = smoothstep(cg_f(0.75), cg_f(0.98), spoke);
       let ringBeacons =
-        exp2(-min(cg_f(ringD * ringD * (2200.0 * CG_LOG2E)), cg_f(40.0))) *
+        exp2(-cg_f(min(ringD * ringD * (2200.0 * CG_LOG2E), 40.0))) *
         (cg_f(0.16) + cg_f(0.68) * spokeSharp);
 
       accum += warmAmber * (centerCore * hubPulse);
@@ -267,7 +288,6 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     }
   }
 
-  let maxHdr = cg.cityCol.a;
-  let finalRgb = min(vec3<f32>(accum) * strength, vec3<f32>(maxHdr));
+  let finalRgb = clampCityglowHdr(vec3<f32>(accum) * strength, cg.cityCol.a);
   return vec4<f32>(finalRgb, 0.0);
 }
