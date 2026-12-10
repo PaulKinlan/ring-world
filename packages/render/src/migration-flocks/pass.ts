@@ -9,6 +9,7 @@ import {
   absS,
   FRAME_UNIFORMS_WGSL,
   type FrameContext,
+  floorMod,
   type RenderPass,
   type RenderPassFactory,
   type RingSpec,
@@ -39,6 +40,7 @@ import {
   type MigrationFlocksSkipReason,
   type MigrationFlocksState,
   resolveMigrationFlocksAirDensity,
+  wrapMigrationFlocksAbsS,
 } from './types.ts';
 
 /** Feature flag gating M3 seasonal sky-migration V-formations & thermal flocks (`?flags=migration-flocks`). */
@@ -68,6 +70,15 @@ export function buildMigrationFlocksShaderWgsl(useF16 = false): string {
 /** Full composed WGSL sources (`f32` fallback and `shader-f16` path exported for static/unit checks). */
 export const MIGRATION_FLOCKS_SHADER_WGSL = buildMigrationFlocksShaderWgsl(false);
 export const MIGRATION_FLOCKS_SHADER_F16_WGSL = buildMigrationFlocksShaderWgsl(true);
+
+/** Returns true when `device` advertises `shader-f16` support. */
+export function deviceHasShaderF16(device: GPUDevice | null | undefined): boolean {
+  try {
+    return Boolean(device?.features?.has('shader-f16'));
+  } catch {
+    return false;
+  }
+}
 
 function safeDestroy(resource: { destroy(): void } | null | undefined): void {
   try {
@@ -133,9 +144,15 @@ export class MigrationFlocksPass implements RenderPass {
   readonly #packResult = createMigrationFlocksPackResult();
   readonly #lightSample = createLightSample();
   readonly #uniforms = new Float32Array(MIGRATION_FLOCKS_UNIFORM_FLOATS);
+  readonly #uploadedUniforms = new Float32Array(MIGRATION_FLOCKS_UNIFORM_FLOATS);
+  #uploadedUniformsValid = false;
   readonly #instances = new Float32Array(
     MIGRATION_FLOCKS_MAX_INSTANCES * MIGRATION_FLOCKS_INSTANCE_FLOATS,
   );
+  readonly #uploadedInstances = new Float32Array(
+    MIGRATION_FLOCKS_MAX_INSTANCES * MIGRATION_FLOCKS_INSTANCE_FLOATS,
+  );
+  #uploadedInstancesCount = -1;
 
   readonly #colorAttachment: GPURenderPassColorAttachment = {
     view: undefined as unknown as GPUTextureView,
@@ -159,6 +176,7 @@ export class MigrationFlocksPass implements RenderPass {
     lastCoalesced: false,
     lastSkipReason: 'uninitialized',
     usingF16: false,
+    lastUploadedBytes: 0,
   };
 
   constructor(options: MigrationFlocksPassOptions = {}) {
@@ -258,12 +276,17 @@ export class MigrationFlocksPass implements RenderPass {
     const token = ++this.#initToken;
     this.#ring = ring;
     this.#destroyResources();
-    this.#device = device;
+    this.#device = null;
+    this.#usingF16 = false;
+    this.#stats.usingF16 = false;
+    this.#stats.lastUploadedBytes = 0;
+    this.#uploadedUniformsValid = false;
+    this.#uploadedInstancesCount = -1;
 
     let uniformBuffer: GPUBuffer | null = null;
     let instanceBuffer: GPUBuffer | null = null;
     try {
-      const useF16 = device.features?.has('shader-f16') === true;
+      const wantsF16 = deviceHasShaderF16(device);
       const layout = device.createBindGroupLayout({
         label: 'migration-flocks.bgl',
         entries: [
@@ -288,47 +311,66 @@ export class MigrationFlocksPass implements RenderPass {
         label: 'migration-flocks.layout',
         bindGroupLayouts: [layout],
       });
-      const module = device.createShaderModule({
-        label: 'migration-flocks.shader',
-        code: buildMigrationFlocksShaderWgsl(useF16),
-      });
-      const desc: GPURenderPipelineDescriptor = {
-        label: 'migration-flocks.pipeline',
-        layout: pipelineLayout,
-        vertex: { module, entryPoint: 'vsMain' },
-        fragment: {
-          module,
-          entryPoint: 'fsMain',
-          targets: [
-            {
-              format: SCENE_COLOR_FORMAT,
-              blend: {
-                color: {
-                  operation: 'add',
-                  srcFactor: 'one',
-                  dstFactor: 'one-minus-src-alpha',
-                },
-                alpha: {
-                  operation: 'add',
-                  srcFactor: 'one',
-                  dstFactor: 'one-minus-src-alpha',
+      const buildPipeline = async (useF16: boolean): Promise<GPURenderPipeline> => {
+        const module = device.createShaderModule({
+          label: useF16 ? 'migration-flocks.shader-f16' : 'migration-flocks.shader',
+          code: useF16 ? MIGRATION_FLOCKS_SHADER_F16_WGSL : MIGRATION_FLOCKS_SHADER_WGSL,
+        });
+        const desc: GPURenderPipelineDescriptor = {
+          label: useF16 ? 'migration-flocks.pipeline-f16' : 'migration-flocks.pipeline',
+          layout: pipelineLayout,
+          vertex: { module, entryPoint: 'vsMain' },
+          fragment: {
+            module,
+            entryPoint: 'fsMain',
+            targets: [
+              {
+                format: SCENE_COLOR_FORMAT,
+                blend: {
+                  color: {
+                    operation: 'add',
+                    srcFactor: 'one',
+                    dstFactor: 'one-minus-src-alpha',
+                  },
+                  alpha: {
+                    operation: 'add',
+                    srcFactor: 'one',
+                    dstFactor: 'one-minus-src-alpha',
+                  },
                 },
               },
-            },
-          ],
-        },
-        primitive: { topology: 'triangle-list', cullMode: 'none' },
-        depthStencil: {
-          format: SCENE_DEPTH_FORMAT,
-          depthWriteEnabled: false,
-          depthCompare: 'greater-equal',
-        },
+            ],
+          },
+          primitive: { topology: 'triangle-list', cullMode: 'none' },
+          depthStencil: {
+            format: SCENE_DEPTH_FORMAT,
+            depthWriteEnabled: false,
+            depthCompare: 'greater-equal',
+          },
+        };
+        if (typeof device.createRenderPipelineAsync === 'function') {
+          return device.createRenderPipelineAsync(desc).catch((err) => {
+            if (typeof device.createRenderPipeline === 'function') {
+              return device.createRenderPipeline(desc);
+            }
+            throw err;
+          });
+        }
+        return device.createRenderPipeline(desc);
       };
 
-      const pipeline =
-        typeof device.createRenderPipelineAsync === 'function'
-          ? await device.createRenderPipelineAsync(desc)
-          : device.createRenderPipeline(desc);
+      let useF16 = wantsF16;
+      let pipeline: GPURenderPipeline;
+      try {
+        pipeline = await buildPipeline(wantsF16);
+      } catch (err) {
+        if (!wantsF16 || token !== this.#initToken) {
+          if (token !== this.#initToken) return;
+          throw err;
+        }
+        useF16 = false;
+        pipeline = await buildPipeline(false);
+      }
       if (token !== this.#initToken) return;
 
       uniformBuffer = device.createBuffer({
@@ -348,6 +390,7 @@ export class MigrationFlocksPass implements RenderPass {
         return;
       }
 
+      this.#device = device;
       this.#layout = layout;
       this.#pipeline = pipeline;
       this.#uniformBuffer = uniformBuffer;
@@ -358,6 +401,8 @@ export class MigrationFlocksPass implements RenderPass {
     } catch (err) {
       safeDestroy(uniformBuffer);
       safeDestroy(instanceBuffer);
+      this.#device = null;
+      this.#destroyResources();
       throw err;
     }
   }
@@ -372,6 +417,14 @@ export class MigrationFlocksPass implements RenderPass {
     const pipeline = this.#pipeline;
     const uniformBuf = this.#uniformBuffer;
     const instanceBuf = this.#instanceBuffer;
+    const shared = ctx?.sharedColorPass;
+    const canCoalesce = Boolean(shared?.encoder && (shared.hasDepth || shared.hasReadOnlyDepth));
+    const hasStandalone = Boolean(
+      ctx?.colorView &&
+        ctx.depthView &&
+        ctx.encoder &&
+        typeof ctx.encoder.beginRenderPass === 'function',
+    );
     if (
       !device ||
       !pipeline ||
@@ -379,10 +432,8 @@ export class MigrationFlocksPass implements RenderPass {
       !instanceBuf ||
       !this.#layout ||
       !ctx?.view ||
-      !ctx.colorView ||
-      !ctx.depthView ||
       !ctx.frameUniforms ||
-      !ctx.encoder
+      (!canCoalesce && !hasStandalone)
     ) {
       this.#recordSkip('uninitialized', 0, 0, 2400);
       return;
@@ -412,7 +463,9 @@ export class MigrationFlocksPass implements RenderPass {
       return;
     }
 
-    const camS = absS(ctx.view);
+    const rawAbsS = absS(ctx.view);
+    const wrappedS = wrapMigrationFlocksAbsS(ctx.view, ring.circumferenceM);
+    const camS = Number.isFinite(rawAbsS) ? rawAbsS : wrappedS;
     const camU = Number.isFinite(ctx.view.u) ? ctx.view.u : 0;
     const camH = Number.isFinite(ctx.view.h) ? ctx.view.h : 0;
     const yaw = Number.isFinite(ctx.view.yaw) ? ctx.view.yaw : 0;
@@ -421,7 +474,8 @@ export class MigrationFlocksPass implements RenderPass {
     const aspect = rawW / Math.max(1, rawH);
 
     // Freeze animation time strictly to 0 under reducedMotion for exact 0-byte frame stability.
-    const animTimeS = this.#reducedMotion || !Number.isFinite(ctx.timeS) ? 0 : ctx.timeS % 3600;
+    const animTimeS =
+      this.#reducedMotion || !Number.isFinite(ctx.timeS) ? 0 : floorMod(ctx.timeS, 3600);
     const packOpts = ctx.quality === 'low' ? this.#packOptsLow : this.#packOptsHigh;
     const packed = packMigrationFlocksInto(
       this.#instances,
@@ -450,21 +504,30 @@ export class MigrationFlocksPass implements RenderPass {
       return;
     }
 
-    const safeViewTime = Number.isFinite(ctx.view.timeS) ? ctx.view.timeS : 0;
-    lightAtInto(ring, camS, camU, safeViewTime, this.#lightSample);
+    const safeViewTime = this.#reducedMotion
+      ? 0
+      : Number.isFinite(ctx.view.timeS)
+        ? ctx.view.timeS
+        : 0;
+    const lightS = Number.isFinite(wrappedS) ? wrappedS : Number.isFinite(camS) ? camS : 0;
+    lightAtInto(ring, lightS, camU, safeViewTime, this.#lightSample);
     const sunDir = this.#sunDirOverride ?? this.#lightSample.sunDirLocal;
     const sunVis =
       this.#sunVisOverride !== null
         ? this.#sunVisOverride
-        : clamp(this.#lightSample.sunVisible, 0, 1);
+        : Number.isFinite(this.#lightSample.sunVisible)
+          ? clamp(this.#lightSample.sunVisible, 0, 1)
+          : 0.85;
     const skyLight =
       this.#skyLightOverride !== null
         ? this.#skyLightOverride
-        : clamp(this.#lightSample.skyLight, 0.08, 1.4);
+        : Number.isFinite(this.#lightSample.skyLight)
+          ? clamp(this.#lightSample.skyLight, 0.08, 1.4)
+          : 0.85;
 
-    const sunXRaw = sunDir[0] ?? 0.65;
-    const sunYRaw = sunDir[1] ?? 0.25;
-    const sunZRaw = sunDir[2] ?? 0.48;
+    const sunXRaw = Number.isFinite(sunDir[0]) ? (sunDir[0] ?? 0.65) : 0.65;
+    const sunYRaw = Number.isFinite(sunDir[1]) ? (sunDir[1] ?? 0.25) : 0.25;
+    const sunZRaw = Number.isFinite(sunDir[2]) ? (sunDir[2] ?? 0.48) : 0.48;
     const sunLen = Math.hypot(sunXRaw, sunYRaw, sunZRaw) || 1;
 
     const starRgb = ring.star?.colorRGB;
@@ -499,14 +562,47 @@ export class MigrationFlocksPass implements RenderPass {
     u[18] = 0.84 * starB;
     u[19] = maxDistM;
 
-    device.queue.writeBuffer(uniformBuf, 0, u);
-    device.queue.writeBuffer(
-      instanceBuf,
-      0,
-      this.#instances.buffer,
-      this.#instances.byteOffset,
-      packed.visibleCount * MIGRATION_FLOCKS_INSTANCE_BYTES,
-    );
+    let uploadedBytes = 0;
+    let uniformsDirty = !this.#uploadedUniformsValid;
+    if (!uniformsDirty) {
+      for (let i = 0; i < MIGRATION_FLOCKS_UNIFORM_FLOATS; i++) {
+        if (u[i] !== this.#uploadedUniforms[i]) {
+          uniformsDirty = true;
+          break;
+        }
+      }
+    }
+    if (uniformsDirty) {
+      device.queue.writeBuffer(uniformBuf, 0, u);
+      this.#uploadedUniforms.set(u);
+      this.#uploadedUniformsValid = true;
+      uploadedBytes += MIGRATION_FLOCKS_UNIFORM_BYTES;
+    }
+
+    const floatCount = packed.visibleCount * MIGRATION_FLOCKS_INSTANCE_FLOATS;
+    let instancesDirty = this.#uploadedInstancesCount !== packed.visibleCount;
+    if (!instancesDirty) {
+      for (let i = 0; i < floatCount; i++) {
+        if (this.#instances[i] !== this.#uploadedInstances[i]) {
+          instancesDirty = true;
+          break;
+        }
+      }
+    }
+    if (instancesDirty) {
+      const instanceBytes = packed.visibleCount * MIGRATION_FLOCKS_INSTANCE_BYTES;
+      device.queue.writeBuffer(
+        instanceBuf,
+        0,
+        this.#instances.buffer,
+        this.#instances.byteOffset,
+        instanceBytes,
+      );
+      this.#uploadedInstances.set(this.#instances.subarray(0, floatCount));
+      this.#uploadedInstancesCount = packed.visibleCount;
+      uploadedBytes += instanceBytes;
+    }
+    this.#stats.lastUploadedBytes = uploadedBytes;
 
     if (!this.#bindGroup || this.#boundFrameBuffer !== ctx.frameUniforms) {
       this.#bindGroup = device.createBindGroup({
@@ -521,8 +617,7 @@ export class MigrationFlocksPass implements RenderPass {
       this.#boundFrameBuffer = ctx.frameUniforms;
     }
 
-    const shared = ctx.sharedColorPass;
-    if (shared?.encoder && (shared.hasDepth || shared.hasReadOnlyDepth)) {
+    if (canCoalesce && shared) {
       applySharedColorViewport(
         shared.encoder,
         targets?.internalWidth,
@@ -572,6 +667,8 @@ export class MigrationFlocksPass implements RenderPass {
     this.#device = null;
     this.#ring = null;
     this.#usingF16 = false;
+    this.#uploadedUniformsValid = false;
+    this.#uploadedInstancesCount = -1;
     this.#stats.drawCalls = 0;
     this.#stats.visibleCount = 0;
     this.#stats.skeinCount = 0;
@@ -582,6 +679,7 @@ export class MigrationFlocksPass implements RenderPass {
     this.#stats.lastCoalesced = false;
     this.#stats.lastSkipReason = 'uninitialized';
     this.#stats.usingF16 = false;
+    this.#stats.lastUploadedBytes = 0;
   }
 
   #recordDraw(
@@ -622,6 +720,7 @@ export class MigrationFlocksPass implements RenderPass {
     this.#stats.altitudeCeilingM = altitudeCeilingM;
     this.#stats.lastCoalesced = false;
     this.#stats.lastSkipReason = reason;
+    this.#stats.lastUploadedBytes = 0;
   }
 
   #destroyResources(): void {

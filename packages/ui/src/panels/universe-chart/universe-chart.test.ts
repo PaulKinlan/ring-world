@@ -4,6 +4,7 @@ import {
   formatDistanceLy,
   formatStarRangeAu,
   MAX_UNIVERSE_SYSTEMS,
+  MAX_UNIVERSE_TEXT_LEN,
   normalizeUniverseChartDetail,
   SYSTEM_SPACE_FLAG,
   UNIVERSE_CHART_ACTION_EVENT,
@@ -187,5 +188,38 @@ describe('ui/panels/universe-chart pure helpers (#1393)', () => {
     expect(fcBlock).toContain('button.aw-uchart-jump:disabled');
     expect(fcBlock).toContain('button.aw-uchart-open:focus-visible');
     expect(fcBlock).toContain('outline: 2px solid Highlight;');
+  });
+
+  it('strips control chars & caps system/status text and ships 5th Clean View + 100dvw dialog clamp', () => {
+    const cleaned = normalizeUniverseChartDetail({
+      active: true,
+      currentSystemId: 'sys\u0007-0',
+      currentSystemName: `Amber\u001b ${'N'.repeat(MAX_UNIVERSE_TEXT_LEN + 20)}`,
+      statusMessage: 'Gate\u0000\u009b Ready',
+      systems: [
+        { id: '\u0000\u001b', name: 'Control-only id dropped' },
+        {
+          id: 'sys\u0008-1',
+          name: `Vespera\u0000 ${'S'.repeat(MAX_UNIVERSE_TEXT_LEN + 20)}`,
+          starClass: 'G2V\u007f',
+          ringClass: 'great\u001b',
+          address: '/r/vespera\u0000',
+          discovered: true,
+        },
+      ],
+    });
+    expect(cleaned?.currentSystemId).toBe('sys-0');
+    expect(cleaned?.currentSystemName.length).toBe(MAX_UNIVERSE_TEXT_LEN);
+    expect(cleaned?.currentSystemName).not.toContain('\u001b');
+    expect(cleaned?.statusMessage).toBe('Gate Ready');
+    expect(cleaned?.systems).toHaveLength(1);
+    expect(cleaned?.systems[0]?.id).toBe('sys-1');
+    expect(cleaned?.systems[0]?.name.length).toBe(MAX_UNIVERSE_TEXT_LEN);
+    expect(cleaned?.systems[0]?.starClass).toBe('G2V');
+    expect(cleaned?.systems[0]?.ringClass).toBe('great');
+    expect(cleaned?.systems[0]?.address).toBe('/r/vespera');
+
+    expect(UNIVERSE_CHART_CSS).toContain('.aw-clean .aw-panel.aw-p-universe-chart');
+    expect(UNIVERSE_CHART_CSS).toContain('width: min(44rem, calc(100dvw - 2rem));');
   });
 });

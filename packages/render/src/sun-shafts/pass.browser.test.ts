@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import { Renderer } from '../frame/renderer.ts';
 import { captureFrame, FakeView } from '../frame/testing.ts';
+import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
 import createSunShafts, { flag, type SunShaftsPass } from './pass.ts';
 
 function sumChannels(rgba: Uint8Array) {
@@ -148,7 +149,7 @@ describe('SunShaftsPass (WebGPU, ?flags=sun-shafts)', () => {
     expect(pass.lastSkipReason).toBe('behind-camera');
     expect(sumChannels(behindFrame.rgba).total).toBe(0);
 
-    // 4. reducedMotion freezes temporal IGN dither to exact 0-byte diff across frames.
+    // 4. reducedMotion freezes temporal IGN dither to exact 0-byte diff & 0-byte uniform dedup across frames.
     view.set({ ts0: 0, s: 0, u: 0, h: 12, yaw: 0, pitch: 0.14, fovRad: 1.1, timeS: 100 }, true);
     pass.setReducedMotion(true);
     const rm1 = (await captureFrame(r)).rgba;
@@ -158,8 +159,9 @@ describe('SunShaftsPass (WebGPU, ?flags=sun-shafts)', () => {
       if (rm1[i] !== rm2[i]) rmDiff++;
     }
     expect(rmDiff).toBe(0);
+    expect(pass.lastUploadedBytes).toBe(0);
 
-    // 5. High-resolution 1080p warm frame CPU/GPU encode stays well within budget (10x rule-9 guard).
+    // 5. High-resolution 1080p warm frame CPU/GPU encode stays well within budget with 0 GPU validation errors.
     const r1080 = new Renderer({
       size: { width: 1920, height: 1080 },
       view,
@@ -170,19 +172,29 @@ describe('SunShaftsPass (WebGPU, ?flags=sun-shafts)', () => {
     renderers.push(r1080);
     r1080.setRing(ring);
     await r1080.start();
-    pass.setReducedMotion(false);
-    pass.setDebugOverride({ sunDirLocal: [0.987, 0, 0.16], sunVisible: 0.9 });
-    r1080.frame();
-    await r1080.device?.queue.onSubmittedWorkDone();
-    const n = 4;
-    const m = await measureBudget(() => {
-      for (let i = 0; i < n; i++) r1080.frame();
-    });
-    await r1080.device?.queue.onSubmittedWorkDone();
-    const frameMs = m.normalisedMs / n;
-    console.log(
-      `[sun-shafts] 1080p warm frame CPU ${frameMs.toFixed(3)} ms (raw=${(m.ms / n).toFixed(3)} ms, ridgeRGB=${ridgeSums.r}/${ridgeSums.g}/${ridgeSums.b})`,
-    );
-    expect(frameMs).toBeLessThan(50);
+    const adapter = await navigator.gpu?.requestAdapter();
+    const isSoftware = isSoftwareWebGpuAdapter(adapter ?? null);
+    const dev = r1080.device;
+    dev?.pushErrorScope('validation');
+    try {
+      pass.setReducedMotion(false);
+      pass.setDebugOverride({ sunDirLocal: [0.987, 0, 0.16], sunVisible: 0.9 });
+      r1080.frame();
+      await dev?.queue.onSubmittedWorkDone();
+      const n = 4;
+      const m = await measureBudget(() => {
+        for (let i = 0; i < n; i++) r1080.frame();
+      });
+      await dev?.queue.onSubmittedWorkDone();
+      const frameMs = m.normalisedMs / n;
+      const capMs = isSoftware ? 50 : 5;
+      console.log(
+        `[sun-shafts] 1080p warm frame CPU ${frameMs.toFixed(3)} ms (raw=${(m.ms / n).toFixed(3)} ms, f16=${pass.usingF16}, sw=${isSoftware}, ridgeRGB=${ridgeSums.r}/${ridgeSums.g}/${ridgeSums.b})`,
+      );
+      expect(frameMs).toBeLessThan(capMs);
+    } finally {
+      const err = await dev?.popErrorScope();
+      expect(err).toBeNull();
+    }
   });
 });

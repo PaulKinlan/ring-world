@@ -11,6 +11,7 @@ import { ringKey } from '@arcward/ringspec';
 
 export const ECHO_STONES_FLAG = 'echo-stones';
 export const MAX_VISIBLE_ECHO_STONES = 48;
+export const MAX_ECHO_STONES_RING_KEY_CHARS = 256;
 
 export const ECHO_TIMBRES = ['crystal', 'brass', 'basalt', 'reed'] as const;
 export type EchoTimbre = (typeof ECHO_TIMBRES)[number];
@@ -74,12 +75,34 @@ export interface EchoStonesSender {
   close(): void;
 }
 
+function own<T extends object>(obj: T, key: string): unknown {
+  return Object.hasOwn(obj, key) ? (obj as Record<string, unknown>)[key] : undefined;
+}
+
+function normalizeRingKey(raw: unknown): RingKey | null {
+  if (typeof raw !== 'string') return null;
+  if (raw.length === 0 || raw.length > MAX_ECHO_STONES_RING_KEY_CHARS) return null;
+  return raw;
+}
+
+function safeRingKey(spec: RingSpec | null | undefined): RingKey | null {
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return null;
+  try {
+    return normalizeRingKey(ringKey(spec));
+  } catch {
+    return null;
+  }
+}
+
 const takesEchoStones = (pass: RenderPass): pass is RenderPass & EchoStonesPassTaker =>
+  !!pass &&
+  typeof pass === 'object' &&
   typeof (pass as Partial<EchoStonesPassTaker>).setEchoStones === 'function';
 
 function clamp01(value: number | undefined, fallback: number): number {
   if (value === undefined || !Number.isFinite(value)) return fallback;
-  return Math.max(0, Math.min(1, value));
+  const clamped = Math.max(0, Math.min(1, value));
+  return clamped === 0 ? 0 : clamped;
 }
 
 function clampScale(value: number | undefined): number {
@@ -89,28 +112,28 @@ function clampScale(value: number | undefined): number {
 
 function sanitizeRingPos(raw: unknown): RingPos | null {
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null;
+  const ts0 = own(raw, 'ts0');
+  const s = own(raw, 's');
+  const u = own(raw, 'u');
+  const h = own(raw, 'h');
   if (
-    !Object.hasOwn(raw, 'ts0') ||
-    !Object.hasOwn(raw, 's') ||
-    !Object.hasOwn(raw, 'u') ||
-    !Object.hasOwn(raw, 'h')
+    typeof ts0 !== 'number' ||
+    !Number.isFinite(ts0) ||
+    typeof s !== 'number' ||
+    !Number.isFinite(s) ||
+    typeof u !== 'number' ||
+    !Number.isFinite(u) ||
+    typeof h !== 'number' ||
+    !Number.isFinite(h)
   ) {
     return null;
   }
-  const r = raw as Partial<RingPos>;
-  if (
-    typeof r.ts0 !== 'number' ||
-    !Number.isFinite(r.ts0) ||
-    typeof r.s !== 'number' ||
-    !Number.isFinite(r.s) ||
-    typeof r.u !== 'number' ||
-    !Number.isFinite(r.u) ||
-    typeof r.h !== 'number' ||
-    !Number.isFinite(r.h)
-  ) {
-    return null;
-  }
-  return { ts0: r.ts0, s: r.s, u: r.u, h: r.h };
+  return {
+    ts0: ts0 === 0 ? 0 : ts0,
+    s: s === 0 ? 0 : s,
+    u: u === 0 ? 0 : u,
+    h: h === 0 ? 0 : h,
+  };
 }
 
 function sanitizeNormal(raw: unknown): readonly [number, number, number] | undefined {
@@ -128,7 +151,10 @@ function sanitizeNormal(raw: unknown): readonly [number, number, number] | undef
   }
   const len = Math.hypot(x, y, z);
   if (!(len > 1e-6)) return undefined;
-  return [x / len, y / len, z / len];
+  const nx = x / len;
+  const ny = y / len;
+  const nz = z / len;
+  return [nx === 0 ? 0 : nx, ny === 0 ? 0 : ny, nz === 0 ? 0 : nz];
 }
 
 /** Validates and normalizes Echo-Stone render items crossing the MessagePort boundary. */
@@ -136,17 +162,16 @@ export function sanitizeEchoStoneRenderItems(
   raw: unknown,
   maxItems = MAX_VISIBLE_ECHO_STONES,
 ): EchoStoneRenderItem[] {
-  if (!Array.isArray(raw) || maxItems <= 0) return [];
-  const cap = Math.floor(maxItems);
+  if (!Array.isArray(raw) || !Number.isFinite(maxItems) || maxItems <= 0) return [];
+  const cap = Math.min(Math.floor(maxItems), MAX_VISIBLE_ECHO_STONES);
   const out: EchoStoneRenderItem[] = [];
   for (let i = 0; i < raw.length && out.length < cap; i++) {
     const entry = raw[i];
-    if (typeof entry !== 'object' || entry === null) continue;
-    const rec = entry as Record<string, unknown>;
-    const pos = sanitizeRingPos(rec.pos);
+    if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) continue;
+    const pos = sanitizeRingPos(own(entry, 'pos'));
     if (!pos) continue;
-    const rawTimbre = rec.timbre;
-    const rawCadence = rec.cadence;
+    const rawTimbre = own(entry, 'timbre');
+    const rawCadence = own(entry, 'cadence');
     const timbre: EchoTimbre =
       typeof rawTimbre === 'string' && TIMBRE_SET.has(rawTimbre)
         ? (rawTimbre as EchoTimbre)
@@ -155,14 +180,20 @@ export function sanitizeEchoStoneRenderItems(
       typeof rawCadence === 'string' && CADENCE_SET.has(rawCadence)
         ? (rawCadence as EchoCadence)
         : 'beacon';
-    const patina = clamp01(typeof rec.patina === 'number' ? rec.patina : undefined, 0);
-    const activation = clamp01(
-      typeof rec.activation === 'number' ? rec.activation : undefined,
-      0.25,
-    );
-    const scale = clampScale(typeof rec.scale === 'number' ? rec.scale : undefined);
-    const normal = sanitizeNormal(rec.normal);
-    const seed = typeof rec.seed === 'number' && Number.isFinite(rec.seed) ? rec.seed : undefined;
+    const rawPatina = own(entry, 'patina');
+    const rawActivation = own(entry, 'activation');
+    const rawScale = own(entry, 'scale');
+    const rawSeed = own(entry, 'seed');
+    const patina = clamp01(typeof rawPatina === 'number' ? rawPatina : undefined, 0);
+    const activation = clamp01(typeof rawActivation === 'number' ? rawActivation : undefined, 0.25);
+    const scale = clampScale(typeof rawScale === 'number' ? rawScale : undefined);
+    const normal = sanitizeNormal(own(entry, 'normal'));
+    const seed =
+      typeof rawSeed === 'number' && Number.isFinite(rawSeed)
+        ? rawSeed === 0
+          ? 0
+          : rawSeed
+        : undefined;
 
     out.push({
       pos,
@@ -181,24 +212,21 @@ export function sanitizeEchoStoneRenderItems(
 /** Type guard for the private pre/post-init Echo-Stones MessagePort handoff message. */
 export function isEchoStonesPortMessage(value: unknown): value is EchoStonesPortMessage {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
-  if (!Object.hasOwn(value, '__arcwardEchoStonesPort') || !Object.hasOwn(value, 'port')) {
-    return false;
-  }
-  const rec = value as Record<string, unknown>;
-  if (rec.__arcwardEchoStonesPort !== true) return false;
-  const port = rec.port;
+  if (own(value, '__arcwardEchoStonesPort') !== true) return false;
+  const port = own(value, 'port');
   return (
     typeof port === 'object' &&
     port !== null &&
+    !Array.isArray(port) &&
     typeof (port as Partial<MessagePort>).addEventListener === 'function'
   );
 }
 
 /** Creates a main-thread sender wrapping the transferred `MessagePort` to the render worker. */
-export function createEchoStonesSender(port: MessagePort): EchoStonesSender {
+export function createEchoStonesSender(port: MessagePort | null | undefined): EchoStonesSender {
   let closed = false;
   const post = (payload: EchoStonesPortPayload): void => {
-    if (closed) return;
+    if (closed || !port || typeof port.postMessage !== 'function') return;
     try {
       port.postMessage(payload);
     } catch {
@@ -208,9 +236,11 @@ export function createEchoStonesSender(port: MessagePort): EchoStonesSender {
 
   return {
     sendStones(rk: RingKey, items: readonly EchoStoneRenderItem[]): void {
+      const cleanKey = normalizeRingKey(rk);
+      if (!cleanKey) return;
       post({
         type: 'setStones',
-        ringKey: rk,
+        ringKey: cleanKey,
         items: sanitizeEchoStoneRenderItems(items),
       });
     },
@@ -218,13 +248,14 @@ export function createEchoStonesSender(port: MessagePort): EchoStonesSender {
       post({ type: 'setReducedMotion', reduced: Boolean(reduced) });
     },
     clear(rk?: RingKey): void {
-      post(rk !== undefined ? { type: 'clear', ringKey: rk } : { type: 'clear' });
+      const cleanKey = rk === undefined ? null : normalizeRingKey(rk);
+      post(cleanKey ? { type: 'clear', ringKey: cleanKey } : { type: 'clear' });
     },
     close(): void {
       if (closed) return;
       closed = true;
       try {
-        port.close();
+        port?.close?.();
       } catch {
         // Ignore already-closed ports.
       }
@@ -241,6 +272,8 @@ export function attachEchoStonesRenderBridge(
   scope: Pick<WorkerScope, 'addEventListener'>,
   baseHooks: RenderWorkerHooks = {},
 ): RenderWorkerHooks {
+  const safeBase: RenderWorkerHooks =
+    baseHooks && typeof baseHooks === 'object' && !Array.isArray(baseHooks) ? baseHooks : {};
   let activePort: MessagePort | null = null;
   let activeRingKey: RingKey | null = null;
   let reducedMotion = false;
@@ -257,7 +290,11 @@ export function attachEchoStonesRenderBridge(
       try {
         taker.setEchoStones(items);
       } catch (err) {
-        obs.error(err, { kind: 'render.echo-stones.setEchoStones' });
+        try {
+          obs.error(err, { kind: 'render.echo-stones.setEchoStones' });
+        } catch {
+          // Isolate telemetry failures inside bridge callbacks.
+        }
       }
     }
   };
@@ -269,7 +306,11 @@ export function attachEchoStonesRenderBridge(
       try {
         taker.setReducedMotion(reduced);
       } catch (err) {
-        obs.error(err, { kind: 'render.echo-stones.setReducedMotion' });
+        try {
+          obs.error(err, { kind: 'render.echo-stones.setReducedMotion' });
+        } catch {
+          // Isolate telemetry failures inside bridge callbacks.
+        }
       }
     }
   };
@@ -285,68 +326,107 @@ export function attachEchoStonesRenderBridge(
   };
 
   const onPortMessage = (ev: MessageEvent): void => {
-    const data = ev.data as Partial<EchoStonesPortPayload> | null | undefined;
-    if (!data || typeof data !== 'object') return;
-    if (data.type === 'clear') {
-      if (data.ringKey === undefined || latestBatch?.ringKey === data.ringKey) {
-        latestBatch = null;
+    const data = ev?.data;
+    if (!data || typeof data !== 'object' || Array.isArray(data)) return;
+    const msgType = own(data, 'type');
+    if (msgType === 'clear') {
+      const rawKey = own(data, 'ringKey');
+      if (rawKey !== undefined) {
+        const cleanKey = normalizeRingKey(rawKey);
+        if (!cleanKey) return;
+        if (latestBatch?.ringKey === cleanKey) {
+          latestBatch = null;
+        }
+        if (activeRingKey === null || cleanKey === activeRingKey) {
+          pushStonesToTakers([]);
+        }
+        return;
       }
-      if (data.ringKey === undefined || activeRingKey === null || data.ringKey === activeRingKey) {
-        pushStonesToTakers([]);
+      latestBatch = null;
+      pushStonesToTakers([]);
+      return;
+    }
+    if (msgType === 'setReducedMotion') {
+      const rm = own(data, 'reduced');
+      if (typeof rm === 'boolean') {
+        reducedMotion = rm;
+        pushReducedMotionToTakers(reducedMotion);
       }
       return;
     }
-    if (data.type === 'setReducedMotion') {
-      reducedMotion = Boolean(data.reduced);
-      pushReducedMotionToTakers(reducedMotion);
-      return;
-    }
-    if (data.type === 'setStones' && typeof data.ringKey === 'string') {
-      const sanitized = sanitizeEchoStoneRenderItems(data.items);
-      latestBatch = { ringKey: data.ringKey, items: sanitized };
-      if (activeRingKey === null || data.ringKey === activeRingKey) {
+    if (msgType === 'setStones') {
+      const cleanKey = normalizeRingKey(own(data, 'ringKey'));
+      if (!cleanKey) return;
+      const sanitized = sanitizeEchoStoneRenderItems(own(data, 'items'));
+      latestBatch = { ringKey: cleanKey, items: sanitized };
+      if (activeRingKey === null || cleanKey === activeRingKey) {
         pushStonesToTakers(sanitized);
       }
     }
   };
 
   const bindPort = (port: MessagePort): void => {
-    if (activePort && activePort !== port) {
-      activePort.removeEventListener('message', onPortMessage);
+    if (activePort === port) return;
+    if (activePort) {
       try {
-        activePort.close();
+        activePort.removeEventListener('message', onPortMessage);
+      } catch {
+        // Ignore teardown errors on prior port.
+      }
+      try {
+        activePort.close?.();
       } catch {
         // Ignore close errors on already-closed ports.
       }
     }
     activePort = port;
-    port.addEventListener('message', onPortMessage);
-    port.start?.();
+    try {
+      port.addEventListener('message', onPortMessage);
+      port.start?.();
+    } catch {
+      // Ignore closed/stubbed ports.
+    }
   };
 
-  scope.addEventListener('message', (ev: MessageEvent) => {
-    if (!isEchoStonesPortMessage(ev.data)) return;
-    bindPort(ev.data.port);
-  });
+  try {
+    scope?.addEventListener?.('message', (ev: MessageEvent) => {
+      if (!isEchoStonesPortMessage(ev?.data)) return;
+      bindPort(ev.data.port);
+    });
+  } catch {
+    // Ignore malformed or read-only worker scopes.
+  }
 
   return {
     onInit(init) {
-      baseHooks.onInit?.(init);
+      try {
+        safeBase.onInit?.(init);
+      } catch {
+        // Isolate downstream hook errors.
+      }
     },
     onRing(spec: RingSpec) {
-      const nextKey = ringKey(spec);
+      const nextKey = safeRingKey(spec);
       const changed = activeRingKey !== nextKey;
       activeRingKey = nextKey;
       if (changed) {
         replayActive();
       }
-      baseHooks.onRing?.(spec);
+      try {
+        safeBase.onRing?.(spec);
+      } catch {
+        // Isolate downstream hook errors.
+      }
     },
     onPasses(passes: readonly RenderPass[], ring: RingSpec) {
-      activeRingKey = ringKey(ring);
-      takers = passes.filter(takesEchoStones);
+      activeRingKey = safeRingKey(ring);
+      takers = Array.isArray(passes) ? passes.filter(takesEchoStones) : [];
       replayActive();
-      baseHooks.onPasses?.(passes, ring);
+      try {
+        safeBase.onPasses?.(passes, ring);
+      } catch {
+        // Isolate downstream hook errors.
+      }
     },
   };
 }

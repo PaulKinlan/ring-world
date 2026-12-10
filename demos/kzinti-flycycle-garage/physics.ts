@@ -139,19 +139,44 @@ export function computeEffectiveGravity(
   return { spinVelocityMps, effectiveG };
 }
 
+function isPlainRecord(raw: unknown): raw is Record<string, unknown> {
+  return typeof raw === 'object' && raw !== null && !Array.isArray(raw);
+}
+
+function ownProp(obj: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
+
+function resolveRingPreset(rawId: unknown): RingPresetData {
+  if (typeof rawId === 'string' && Object.hasOwn(GARAGE_RINGS, rawId)) {
+    return GARAGE_RINGS[rawId as GarageRingId];
+  }
+  return GARAGE_RINGS.great;
+}
+
+function resolveCraftPreset(rawId: unknown): CraftPresetData {
+  if (typeof rawId === 'string' && Object.hasOwn(GARAGE_CRAFTS, rawId)) {
+    return GARAGE_CRAFTS[rawId as GarageCraftId];
+  }
+  return GARAGE_CRAFTS.flycycle;
+}
+
 /**
  * Evaluates full flight, aerodynamic drag, Coriolis effective gravity, and
  * boost-burn thermal cadence for Kzinti Flycycle / Shuttle / Skiff envelopes.
  */
 export function evaluateCraftEnvelope(input: GarageInput): GarageEvaluation {
-  const ring = GARAGE_RINGS[input.ringId] ?? GARAGE_RINGS.great;
-  const craft = GARAGE_CRAFTS[input.craftId] ?? GARAGE_CRAFTS.flycycle;
-  const direction: TravelDirection =
-    input.direction === 'antispinward' ? 'antispinward' : 'spinward';
+  const safeInput = isPlainRecord(input) ? input : {};
+  const ring = resolveRingPreset(ownProp(safeInput, 'ringId'));
+  const craft = resolveCraftPreset(ownProp(safeInput, 'craftId'));
+  const rawDir = ownProp(safeInput, 'direction');
+  const direction: TravelDirection = rawDir === 'antispinward' ? 'antispinward' : 'spinward';
   const sign = direction === 'spinward' ? 1 : -1;
 
-  const throttleFrac = clamp(finiteOr(input.throttlePct, 100), 10, 100) / 100;
-  const boostFrac = clamp(finiteOr(input.boostGainPct, 100), 25, 150) / 100;
+  const rawThrottle = ownProp(safeInput, 'throttlePct');
+  const rawBoost = ownProp(safeInput, 'boostGainPct');
+  const throttleFrac = clamp(finiteOr(rawThrottle as number | undefined, 100), 10, 100) / 100;
+  const boostFrac = clamp(finiteOr(rawBoost as number | undefined, 100), 25, 150) / 100;
 
   // Mild harmonic air-wave factor via detmath dsin/dcos so detmath imports remain active & deterministic
   const trimAngleRad = throttleFrac * 0.25;

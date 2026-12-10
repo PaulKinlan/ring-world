@@ -202,6 +202,9 @@ describe('options panel pure model & guards', () => {
 
     expect(OPTIONS_CSS).not.toContain('!important');
     expect(OPTIONS_CSS).toContain('body.aw-clean .aw-panel.aw-p-options');
+    expect(OPTIONS_CSS).toContain('max-height: calc(100dvh - 36px);');
+    expect(OPTIONS_CSS).not.toContain('calc(100dvh - 196px)');
+    expect(OPTIONS_CSS).not.toContain('calc(100dvh - 328px)');
     expect(OPTIONS_CSS).toContain('@media (forced-colors: active)');
     expect(OPTIONS_CSS).toContain('@media (prefers-reduced-motion: reduce)');
   });

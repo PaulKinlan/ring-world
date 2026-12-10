@@ -3,7 +3,7 @@
 // Exact left-handed Arcward camera basis matching `frame/camera.ts` (`camRight = (-sin(yaw), cos(yaw), 0)`,
 // `camUp = cross(camFwd, camRight) = (-sp * cy, -sp * sy, cp)`), strict 0-draw fast-skips outside
 // `sunElevRad in [-0.28, -0.08]`, closed O'Neill cylinder exclusion, and zero per-frame allocations.
-import { PASS_ORDER, type RingSpec, type ViewState } from '@arcward/core';
+import { floorMod, PASS_ORDER, type RingSpec, TILE_BASE_M, type ViewState } from '@arcward/core';
 import { isCappedCylinder } from '../sky/oneill.ts';
 
 /** Feature flag gating deep-twilight mesospheric noctilucent wave clouds (`?flags=noctilucent-clouds`). */
@@ -55,6 +55,7 @@ export interface NoctilucentPassStats {
   lastSkipReason: NoctilucentSkipReason;
   lastStrength: number;
   usedF16: boolean;
+  lastUploadedBytes: number;
 }
 
 export interface NoctilucentPackInput {
@@ -96,6 +97,25 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
   return t * t * (3 - 2 * t);
 }
 
+/**
+ * Overflow-safe wrapped circumferential camera coordinate `s` on `[0, circumferenceM)`.
+ * Avoids `ts0 * TILE_BASE_M` float overflow even at extreme `ts0 = 1e305`.
+ */
+export function wrapNoctilucentCloudsAbsS(
+  pos: { readonly ts0: number; readonly s: number },
+  circumferenceM: number,
+): number {
+  if (!Number.isFinite(circumferenceM) || circumferenceM <= 0) return 0;
+  const ts0 = Number.isFinite(pos.ts0) ? pos.ts0 : 0;
+  const s = Number.isFinite(pos.s) ? pos.s : 0;
+  const tsMod = floorMod(ts0, circumferenceM);
+  const tileMod = floorMod(TILE_BASE_M, circumferenceM);
+  const base = floorMod(tsMod * tileMod, circumferenceM);
+  const sMod = floorMod(s, circumferenceM);
+  const wrapped = floorMod(base + sMod, circumferenceM);
+  return wrapped === 0 ? 0 : wrapped;
+}
+
 /** Deterministic seed phase in `[0, 2*pi)` safe for `bigint` or numeric `RingSpec.seed`. */
 export function noctilucentSeedPhase(seed: bigint | number | undefined): number {
   let lo = 0;
@@ -119,7 +139,9 @@ export function noctilucentSkipReason(
   active = true,
 ): NoctilucentSkipReason {
   if (!active || !ring) return 'inactive';
-  if (ring.condition === 'wrecked') return 'wrecked';
+  if (typeof ring.condition === 'string' && ring.condition.trim().toLowerCase() === 'wrecked') {
+    return 'wrecked';
+  }
   const density = ring.atmosphere?.density ?? 0;
   if (!Number.isFinite(density) || density <= NOCTILUCENT_MIN_DENSITY) return 'vacuum';
   if (isCappedCylinder(ring)) return 'cylinder';
@@ -233,7 +255,8 @@ export function packNoctilucentCloudsInto(
     1,
   );
   const seedPhase = noctilucentSeedPhase(input.ring.seed);
-  const animTimeS = input.reducedMotion || !Number.isFinite(input.timeS) ? 0 : input.timeS % 3600;
+  const animTimeS =
+    input.reducedMotion || !Number.isFinite(input.timeS) ? 0 : floorMod(input.timeS, 3600);
 
   const starRgb = input.ring.star?.colorRGB;
   const starR = Number.isFinite(starRgb?.[0]) ? clamp(starRgb?.[0] ?? 1, 0.7, 1.3) : 1;

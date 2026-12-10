@@ -22,6 +22,23 @@ export {
 
 let activeSoundscapeCount = 0;
 
+function safeCall(fn: (() => void) | undefined): void {
+  if (typeof fn !== 'function') return;
+  try {
+    fn();
+  } catch {
+    // Isolate cleanup failures so all remaining listeners and audio resources release cleanly.
+  }
+}
+
+function safeObsError(err: unknown, where: string): void {
+  try {
+    obs.error(err, { where });
+  } catch {
+    // Telemetry errors must never break flag teardown.
+  }
+}
+
 function publishSoundscapeState(active: boolean): void {
   if (typeof document === 'undefined') return;
   try {
@@ -59,13 +76,13 @@ const flag: FeatureFlag = {
     const gesture = createAudioGestureUnlock('flag.audio-soundscape');
 
     const offView = app.sim?.on('view', (m) => {
-      if (stopped || !Number.isFinite(m.timeS)) return;
+      if (stopped || !m || !Number.isFinite(m.timeS)) return;
       if (boot) boot.onViewTime(m.timeS);
       else bufferedTimeS = m.timeS;
     });
 
     const offRepairs = app.sim?.on('artificialRepairs', (m) => {
-      if (stopped) return;
+      if (stopped || !m) return;
       const mask = m.repairedMask >>> 0;
       if (boot) boot.onRepairs(mask);
       else bufferedRepairedMask = mask;
@@ -92,8 +109,8 @@ const flag: FeatureFlag = {
         }
       })
       .catch((err: unknown) => {
-        if (!stopped) obs.error(err, { where: 'flag.audio-soundscape' });
-        gesture.dispose();
+        if (!stopped) safeObsError(err, 'flag.audio-soundscape');
+        safeCall(() => gesture.dispose());
       });
 
     return () => {
@@ -101,13 +118,13 @@ const flag: FeatureFlag = {
       stopped = true;
       activeSoundscapeCount = Math.max(0, activeSoundscapeCount - 1);
       if (activeSoundscapeCount === 0) publishSoundscapeState(false);
-      offRing?.();
-      offView?.();
-      offRepairs?.();
+      safeCall(offRing);
+      safeCall(offView);
+      safeCall(offRepairs);
       const active = boot;
       boot = undefined;
-      active?.dispose();
-      gesture.dispose();
+      safeCall(() => active?.dispose());
+      safeCall(() => gesture.dispose());
     };
   },
 };

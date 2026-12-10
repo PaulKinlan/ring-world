@@ -13,17 +13,33 @@
 // - Strict `0`-draw / `0`-writeBuffer skips: `inactive`, `midday` (`> 0.18`), `deep-night`
 //   (`< -0.09`), `vacuum` (`<= 0.02`), `wrecked`, `no-summits`, `zero-viewport`.
 // - WCAG-calm additive HDR cap (`<= 0.28`) & exact `0`-byte `reducedMotion` freeze.
-import {
-  absS,
-  floorMod,
-  PASS_ORDER,
-  type RingPos,
-  type RingSpec,
-  TILE_BASE_M,
-} from '@arcward/core';
+import { floorMod, PASS_ORDER, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { createLightSample, lightAtInto } from '@arcward/light';
 import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import { syntheticHeightAt } from '../terrain/synthetic.ts';
+
+/**
+ * Overflow-safe wrapped along-ring coordinate in `[0, circM)` for `SummitAlpenglowPass`.
+ * Uses the exact `ts0 * TILE_BASE_M + s` fast path when finite and falls back to modular
+ * `TILE_BASE_M` reduction so extreme tile indices (`ts0 = 1e305`) stay finite without NaN/Inf.
+ */
+export function wrapSummitAlpenglowAbsS(pos: Pick<RingPos, 'ts0' | 's'>, circM: number): number {
+  if (!Number.isFinite(circM) || circM <= 0) return 0;
+  const ts0 = Number.isFinite(pos.ts0) ? pos.ts0 : 0;
+  const s = Number.isFinite(pos.s) ? pos.s : 0;
+  const raw = ts0 * TILE_BASE_M + s;
+  if (Number.isFinite(raw)) {
+    const wrapped = floorMod(raw, circM);
+    return wrapped === 0 ? 0 : wrapped;
+  }
+  const tilesPerCirc = circM / TILE_BASE_M;
+  const tilePart =
+    Number.isFinite(tilesPerCirc) && tilesPerCirc > 0
+      ? floorMod(ts0, tilesPerCirc) * TILE_BASE_M
+      : floorMod(ts0, circM) * floorMod(TILE_BASE_M, circM);
+  const wrapped = floorMod(tilePart + floorMod(s, circM), circM);
+  return wrapped === 0 ? 0 : wrapped;
+}
 
 /** Feature flag gating high-peak rose-coral alpenglow halos (`?flags=summit-alpenglow`). */
 export const SUMMIT_ALPENGLOW_FLAG = 'summit-alpenglow';
@@ -271,7 +287,9 @@ export function computeSummitAlpenglowTwilightWeight(sunElevRad: number): number
  * `bands >= 2`, supporting both even `6` and odd `3` strip counts).
  */
 export function isSummitAlpenglowInOneillWindow(
-  ring: Pick<RingSpec, 'ends' | 'bands' | 'circumferenceM'>,
+  ring: Pick<RingSpec, 'ends' | 'bands' | 'circumferenceM'> & {
+    readonly generator?: RingSpec['generator'];
+  },
   worldS: number,
   halfWidthM = 0,
 ): boolean {
@@ -324,7 +342,7 @@ export function packSummitAlpenglowInto(
     out.reason = 'zero-viewport';
     return out;
   }
-  if (ring.condition === 'wrecked') {
+  if (typeof ring.condition === 'string' && ring.condition.trim().toLowerCase() === 'wrecked') {
     out.reason = 'wrecked';
     return out;
   }
@@ -334,9 +352,9 @@ export function packSummitAlpenglowInto(
     return out;
   }
 
-  const camS = absS(view);
-  const camU = Number.isFinite(view.u) ? view.u : 0;
   const circM = ring.circumferenceM;
+  const camS = wrapSummitAlpenglowAbsS(view, circM);
+  const camU = Number.isFinite(view.u) ? view.u : 0;
   const safeTime = Number.isFinite(timeS) ? timeS : 0;
 
   // Sample sun elevation & direction for golden/blue-hour alpenglow window.
@@ -560,7 +578,8 @@ export function packSummitAlpenglowInto(
   }
 
   // Pack uniforms (4 x vec4f = 64 bytes).
-  const animTimeS = reducedMotion ? 0.0 : safeTime;
+  const animTimeRaw = reducedMotion ? 0.0 : floorMod(safeTime, 3600);
+  const animTimeS = animTimeRaw === 0 ? 0.0 : animTimeRaw;
   const boost =
     override?.strengthBoost !== undefined &&
     override.strengthBoost !== null &&

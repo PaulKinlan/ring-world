@@ -238,6 +238,8 @@ describe('SkyRidersPass (WebGPU, ?flags=sky-riders)', () => {
     view.set({ timeS: 2.85 }, true);
     const frozenB = (await captureFrame(r)).rgba;
     expect(diffPixels(frozenA, frozenB, 0)).toBe(0);
+    expect(pass.stats.lastUploadedBytes).toBe(0);
+    expect(pass.lastUsedF16).toBe(pass.usesShaderF16);
 
     // 4. O'Neill Cylinder (`ends === 'caps'`, `bands === 6`) renders cleanly.
     const cyl = cylinderRing();
@@ -336,6 +338,8 @@ describe('SkyRidersPass (WebGPU, ?flags=sky-riders)', () => {
       }
 
       await pass.init(device, ring);
+      expect(pass.usesShaderF16).toBe(hasF16);
+      expect(pass.lastUsedF16).toBe(hasF16);
 
       const width = 1920;
       const height = 1080;

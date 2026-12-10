@@ -71,15 +71,69 @@ export interface FaunaRenderSender {
   close(): void;
 }
 
+const MAX_FAUNA_RING_KEY_CHARS = 256;
+const MAX_FAUNA_BATCH_COUNT = 8_192;
+
+function ownField(obj: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
+
+function safeObsError(err: unknown, context: Record<string, unknown>): void {
+  try {
+    obs.error(err, context);
+  } catch {
+    // Isolate telemetry errors from render-worker bridge dispatch.
+  }
+}
+
+function isValidRingKey(raw: unknown): raw is RingKey {
+  return typeof raw === 'string' && raw.length > 0 && raw.length <= MAX_FAUNA_RING_KEY_CHARS;
+}
+
+function isSizedTypedArray(raw: unknown, minLen: number): boolean {
+  return (
+    ArrayBuffer.isView(raw) &&
+    'length' in raw &&
+    typeof (raw as { length: unknown }).length === 'number' &&
+    (raw as { length: number }).length >= minLen
+  );
+}
+
+function isValidFaunaBatch(raw: unknown): raw is FaunaRenderBatch {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+  const b = raw as Record<string, unknown>;
+  if (!isValidRingKey(ownField(b, 'ringKey'))) return false;
+  const count = ownField(b, 'count');
+  if (
+    typeof count !== 'number' ||
+    !Number.isInteger(count) ||
+    count < 0 ||
+    count > MAX_FAUNA_BATCH_COUNT
+  ) {
+    return false;
+  }
+  const species = ownField(b, 'species');
+  if (!Array.isArray(species)) return false;
+  return (
+    isSizedTypedArray(ownField(b, 's'), count) &&
+    isSizedTypedArray(ownField(b, 'u'), count) &&
+    isSizedTypedArray(ownField(b, 'h'), count) &&
+    isSizedTypedArray(ownField(b, 'yawRad'), count) &&
+    isSizedTypedArray(ownField(b, 'speciesId'), count)
+  );
+}
+
 const takesFaunaBatch = (pass: RenderPass): pass is RenderPass & FaunaPassTaker =>
+  pass !== null &&
+  typeof pass === 'object' &&
   typeof (pass as Partial<FaunaPassTaker>).setFaunaBatch === 'function';
 
 /** Type guard for the private pre/post-init fauna MessagePort handoff message. */
 export function isFaunaPortMessage(value: unknown): value is FaunaPortMessage {
-  if (typeof value !== 'object' || value === null) return false;
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
   const rec = value as Record<string, unknown>;
-  if (rec.__arcwardFaunaPort !== true) return false;
-  const port = rec.port;
+  if (ownField(rec, '__arcwardFaunaPort') !== true) return false;
+  const port = ownField(rec, 'port');
   return (
     typeof port === 'object' &&
     port !== null &&
@@ -89,27 +143,31 @@ export function isFaunaPortMessage(value: unknown): value is FaunaPortMessage {
 
 /** Creates a main-thread sender wrapping the transferred `MessagePort` to the render worker. */
 export function createFaunaRenderSender(port: MessagePort): FaunaRenderSender {
-  let closed = false;
+  const safePort =
+    port && typeof port === 'object' && typeof port.postMessage === 'function' ? port : null;
+  let closed = !safePort;
   const post = (payload: FaunaPortPayload): void => {
-    if (closed) return;
+    if (closed || !safePort) return;
     try {
-      port.postMessage(payload);
+      safePort.postMessage(payload);
     } catch {
       // Ignore postMessage failures after worker teardown or port closure.
     }
   };
   return {
     send(batch: FaunaRenderBatch): void {
+      if (!isValidFaunaBatch(batch)) return;
       post({ type: 'setBatch', batch });
     },
     clear(rk?: RingKey): void {
+      if (rk !== undefined && !isValidRingKey(rk)) return;
       post(rk !== undefined ? { type: 'clear', ringKey: rk } : { type: 'clear' });
     },
     close(): void {
       if (closed) return;
       closed = true;
       try {
-        port.close();
+        safePort?.close?.();
       } catch {
         // Ignore already-closed ports.
       }
@@ -144,7 +202,7 @@ export interface FaunaBatchPacker {
 export function createFaunaBatchPacker(maxCapacity: number): FaunaBatchPacker {
   const cap =
     typeof maxCapacity === 'number' && Number.isFinite(maxCapacity) && maxCapacity > 0
-      ? Math.floor(maxCapacity)
+      ? Math.min(MAX_FAUNA_BATCH_COUNT, Math.floor(maxCapacity))
       : 0;
   const ts0 = new Float64Array(cap);
   const s = new Float32Array(cap);
@@ -159,21 +217,36 @@ export function createFaunaBatchPacker(maxCapacity: number): FaunaBatchPacker {
 
   return {
     pack(rk, count, src, species, spec): FaunaRenderBatch {
+      const safeSpecies = Array.isArray(species) ? species : [];
       const requested =
         typeof count === 'number' && Number.isFinite(count) && count > 0 ? Math.floor(count) : 0;
-      const n = Math.min(
-        requested,
-        cap,
-        src.ts0.length,
-        src.s.length,
-        src.u.length,
-        src.h.length,
-        src.yawRad.length,
-        src.velS.length,
-        src.velU.length,
-        src.gaitPhase.length,
-        src.speciesId.length,
-      );
+      const validSrc =
+        src !== null &&
+        typeof src === 'object' &&
+        ArrayBuffer.isView(src.ts0) &&
+        ArrayBuffer.isView(src.s) &&
+        ArrayBuffer.isView(src.u) &&
+        ArrayBuffer.isView(src.h) &&
+        ArrayBuffer.isView(src.yawRad) &&
+        ArrayBuffer.isView(src.velS) &&
+        ArrayBuffer.isView(src.velU) &&
+        ArrayBuffer.isView(src.gaitPhase) &&
+        ArrayBuffer.isView(src.speciesId);
+      const n = validSrc
+        ? Math.min(
+            requested,
+            cap,
+            src.ts0.length,
+            src.s.length,
+            src.u.length,
+            src.h.length,
+            src.yawRad.length,
+            src.velS.length,
+            src.velU.length,
+            src.gaitPhase.length,
+            src.speciesId.length,
+          )
+        : 0;
       if (n > 0) {
         ts0.set(src.ts0.subarray(0, n));
         s.set(src.s.subarray(0, n));
@@ -186,7 +259,7 @@ export function createFaunaBatchPacker(maxCapacity: number): FaunaBatchPacker {
         speciesId.set(src.speciesId.subarray(0, n));
         if (spec && optionBFaunaWindowPairCount(spec) > 0) {
           for (let i = 0; i < n; i++) {
-            const sp = species[speciesId[i] as number];
+            const sp = safeSpecies[speciesId[i] as number];
             if (!sp || !isLandBoundBodyPlan(sp.bodyPlan)) continue;
             tmpPos.ts0 = ts0[i] as number;
             tmpPos.s = s[i] as number;
@@ -210,7 +283,7 @@ export function createFaunaBatchPacker(maxCapacity: number): FaunaBatchPacker {
         velU: velU.subarray(0, n),
         gaitPhase: gaitPhase.subarray(0, n),
         speciesId: speciesId.subarray(0, n),
-        species,
+        species: safeSpecies,
       };
     },
   };
@@ -224,6 +297,8 @@ export function attachFaunaRenderBridge(
   scope: Pick<WorkerScope, 'addEventListener'>,
   baseHooks: RenderWorkerHooks = {},
 ): RenderWorkerHooks {
+  const safeHooks: RenderWorkerHooks =
+    baseHooks && typeof baseHooks === 'object' && !Array.isArray(baseHooks) ? baseHooks : {};
   let activePort: MessagePort | null = null;
   let activeRingKey: RingKey | null = null;
   let latestBatch: FaunaRenderBatch | null = null;
@@ -236,7 +311,7 @@ export function attachFaunaRenderBridge(
       try {
         taker.setFaunaBatch(batch);
       } catch (err) {
-        obs.error(err, { kind: 'render.fauna.setBatch' });
+        safeObsError(err, { kind: 'render.fauna.setBatch' });
       }
     }
   };
@@ -251,26 +326,33 @@ export function attachFaunaRenderBridge(
   };
 
   const onPortMessage = (ev: MessageEvent): void => {
-    const data = ev.data as Partial<FaunaPortPayload> | null | undefined;
-    if (!data || typeof data !== 'object') return;
-    if (data.type === 'clear') {
-      if (data.ringKey === undefined || latestBatch?.ringKey === data.ringKey) {
+    const raw = ev?.data;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
+    const data = raw as Record<string, unknown>;
+    const msgType = ownField(data, 'type');
+    if (msgType === 'clear') {
+      const rk = ownField(data, 'ringKey');
+      if (rk !== undefined && !isValidRingKey(rk)) return;
+      if (rk === undefined || latestBatch?.ringKey === rk) {
         latestBatch = null;
       }
-      if (data.ringKey === undefined || activeRingKey === null || data.ringKey === activeRingKey) {
+      if (rk === undefined || activeRingKey === null || rk === activeRingKey) {
         pushToTakers(null);
       }
       return;
     }
-    if (data.type === 'setBatch' && data.batch && typeof data.batch.ringKey === 'string') {
-      latestBatch = data.batch;
-      if (activeRingKey === null || data.batch.ringKey === activeRingKey) {
-        pushToTakers(data.batch);
+    if (msgType === 'setBatch') {
+      const batch = ownField(data, 'batch');
+      if (!isValidFaunaBatch(batch)) return;
+      latestBatch = batch;
+      if (activeRingKey === null || batch.ringKey === activeRingKey) {
+        pushToTakers(batch);
       }
     }
   };
 
-  const safeRingKey = (spec: RingSpec): RingKey | null => {
+  const safeRingKey = (spec: RingSpec | null | undefined): RingKey | null => {
+    if (!spec || typeof spec !== 'object') return null;
     try {
       return ringKey(spec);
     } catch {
@@ -293,18 +375,30 @@ export function attachFaunaRenderBridge(
       }
     }
     activePort = port;
-    port.addEventListener('message', onPortMessage);
-    port.start?.();
+    try {
+      port.addEventListener('message', onPortMessage);
+      port.start?.();
+    } catch {
+      // Ignore port attachment errors on closed or stubbed ports.
+    }
   };
 
-  scope.addEventListener('message', (ev: MessageEvent) => {
-    if (!isFaunaPortMessage(ev.data)) return;
-    bindPort(ev.data.port);
-  });
+  try {
+    scope?.addEventListener?.('message', (ev: MessageEvent) => {
+      if (!isFaunaPortMessage(ev?.data)) return;
+      bindPort(ev.data.port);
+    });
+  } catch {
+    // Isolate worker-scope registration failures.
+  }
 
   return {
     onInit(init) {
-      baseHooks.onInit?.(init);
+      try {
+        safeHooks.onInit?.(init);
+      } catch (err) {
+        safeObsError(err, { kind: 'render.fauna.onInit' });
+      }
     },
     onRing(spec: RingSpec) {
       const nextKey = safeRingKey(spec);
@@ -313,13 +407,21 @@ export function attachFaunaRenderBridge(
       if (changed) {
         replayActive();
       }
-      baseHooks.onRing?.(spec);
+      try {
+        safeHooks.onRing?.(spec);
+      } catch (err) {
+        safeObsError(err, { kind: 'render.fauna.onRing' });
+      }
     },
     onPasses(passes: readonly RenderPass[], ring: RingSpec) {
       activeRingKey = safeRingKey(ring);
-      takers = passes.filter(takesFaunaBatch);
+      takers = Array.isArray(passes) ? passes.filter(takesFaunaBatch) : [];
       replayActive();
-      baseHooks.onPasses?.(passes, ring);
+      try {
+        safeHooks.onPasses?.(passes, ring);
+      } catch (err) {
+        safeObsError(err, { kind: 'render.fauna.onPasses' });
+      }
     },
   };
 }

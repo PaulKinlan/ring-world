@@ -67,14 +67,17 @@ export const ECHO_STONES_CSS = `
   gap: 0.48em;
   background: var(--aw-bg, rgb(10 13 20 / var(--aw-bg-alpha, 0.78)));
 }
+.aw-panel.aw-p-echo-stones[hidden],
 .aw-ui.aw-clean .aw-p-echo-stones,
 html.aw-clean .aw-p-echo-stones,
 body.aw-clean .aw-p-echo-stones,
 body:has(.aw-ui.aw-clean) .aw-p-echo-stones,
+.aw-clean .aw-p-echo-stones,
 .aw-ui.aw-clean .aw-echo-markers-layer,
 html.aw-clean .aw-echo-markers-layer,
 body.aw-clean .aw-echo-markers-layer,
-body:has(.aw-ui.aw-clean) .aw-echo-markers-layer {
+body:has(.aw-ui.aw-clean) .aw-echo-markers-layer,
+.aw-clean .aw-echo-markers-layer {
   display: none;
 }
 .aw-echo-bar {
@@ -578,8 +581,16 @@ const panel: Panel = {
     let bridgeReadView: ((out: ReturnType<typeof emptyViewState>) => boolean) | undefined;
 
     const readActiveView = (): boolean => {
-      if (api.readViewSnapshot?.(viewScratch)) return true;
-      if (bridgeReadView?.(viewScratch)) return true;
+      try {
+        if (api.readViewSnapshot?.(viewScratch)) return true;
+      } catch {
+        // Fall through to bridge view reader if api snapshot throws.
+      }
+      try {
+        if (bridgeReadView?.(viewScratch)) return true;
+      } catch {
+        // Isolate throwing bridge view reader.
+      }
       return false;
     };
 
@@ -610,9 +621,15 @@ const panel: Panel = {
 
     const dispatchAction = (detail: EchoStonesActionDetail): void => {
       if (destroyed) return;
-      doc.dispatchEvent(
-        new CustomEvent<EchoStonesActionDetail>(ECHO_STONES_ACTION_EVENT, { detail }),
-      );
+      try {
+        if (typeof CustomEvent === 'function') {
+          doc.dispatchEvent(
+            new CustomEvent<EchoStonesActionDetail>(ECHO_STONES_ACTION_EVENT, { detail }),
+          );
+        }
+      } catch {
+        // Isolate throwing host listeners so echo-stone controls stay responsive.
+      }
     };
 
     const updateComposerControls = (): void => {
@@ -902,7 +919,11 @@ const panel: Panel = {
       if (destroyed || !active || stones.length === 0) return;
       projectMarkers();
       if (!destroyed && active && win && stones.length > 0 && hasViewReader()) {
-        rafId = win.requestAnimationFrame(frame);
+        try {
+          rafId = win.requestAnimationFrame(frame);
+        } catch {
+          rafId = 0;
+        }
       }
     };
 
@@ -912,7 +933,11 @@ const panel: Panel = {
         return;
       }
       if (rafId === 0 && win) {
-        rafId = win.requestAnimationFrame(frame);
+        try {
+          rafId = win.requestAnimationFrame(frame);
+        } catch {
+          rafId = 0;
+        }
       }
     };
 
@@ -1380,17 +1405,27 @@ const panel: Panel = {
       }
     };
 
-    doc.addEventListener(ECHO_STONES_EVENT, onEchoStonesEvent);
+    try {
+      doc.addEventListener(ECHO_STONES_EVENT, onEchoStonesEvent);
+    } catch {
+      // Isolate minimal host documents without event listener support.
+    }
 
     // `#959` async startup safety: if `?flags=echo-stones` already marked the document active
     // before `mountUi` ran, activate immediately; always dispatch `ECHO_STONES_READY_EVENT`
     // so the controller replays its latest snapshot.
-    if (doc.documentElement.dataset[ECHO_STONES_DATASET_KEY] === '1') {
+    if (doc.documentElement?.dataset?.[ECHO_STONES_DATASET_KEY] === '1') {
       active = true;
       el.hidden = false;
       ensureDom();
     }
-    doc.dispatchEvent(new CustomEvent(ECHO_STONES_READY_EVENT));
+    try {
+      if (typeof CustomEvent === 'function') {
+        doc.dispatchEvent(new CustomEvent(ECHO_STONES_READY_EVENT));
+      }
+    } catch {
+      // Isolate throwing replay listeners on mount.
+    }
 
     return {
       render(changed) {
@@ -1403,11 +1438,17 @@ const panel: Panel = {
         destroyed = true;
         active = false;
         stopLoop();
-        doc.removeEventListener(ECHO_STONES_EVENT, onEchoStonesEvent);
+        try {
+          doc.removeEventListener(ECHO_STONES_EVENT, onEchoStonesEvent);
+        } catch {
+          // Ignore teardown errors on minimal host documents.
+        }
         closeComposer();
         returnFocusTo = null;
         markersLayer?.remove();
         markersLayer = null;
+        el.replaceChildren();
+        el.hidden = true;
         stones = [];
         nearest = null;
         playback = null;

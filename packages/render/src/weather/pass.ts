@@ -1,7 +1,6 @@
 // Auto-discovered Ringworld weather precipitation, wet-surface sheen, and WCAG-safe
 // lightning sky pass (`?flags=weather-precip`, docs/tasks/render-weather.md, #1298).
 import {
-  absS,
   FRAME_UNIFORMS_WGSL,
   type FrameContext,
   type RenderPass,
@@ -22,6 +21,7 @@ import {
   evaluateWeatherVisualInto,
   packWeatherUniforms,
   weatherSeedUnit,
+  wrapWeatherAbsS,
 } from './model.ts';
 import {
   WEATHER_PASS_ORDER,
@@ -60,6 +60,19 @@ export const WEATHER_SHADER_F16_WGSL = buildWeatherShaderWgsl(true);
 
 export { WEATHER_PASS_ORDER };
 
+const GPU_STAGE_FRAGMENT = 0x2;
+const GPU_USAGE_COPY_DST = 0x08;
+const GPU_USAGE_UNIFORM = 0x40;
+const DEFAULT_STAR_RGB: readonly [number, number, number] = [1, 1, 1];
+
+function safeDestroy(resource: { destroy(): void } | null | undefined): void {
+  try {
+    resource?.destroy();
+  } catch {
+    // Ignore device-lost / double-destroy errors during teardown.
+  }
+}
+
 export interface WeatherPassOptions {
   /** Freeze rain/snow/dust fall & lightning animation for `prefers-reduced-motion: reduce`. */
   readonly reducedMotion?: boolean;
@@ -92,6 +105,13 @@ export class WeatherPass implements RenderPass {
   readonly #specWaiters = new Set<() => void>();
 
   readonly #uniforms = new Float32Array(WEATHER_UNIFORM_FLOATS);
+  readonly #uniformsU32 = new Uint32Array(
+    this.#uniforms.buffer,
+    this.#uniforms.byteOffset,
+    WEATHER_UNIFORM_FLOATS,
+  );
+  readonly #lastUploadedUniforms = new Uint32Array(WEATHER_UNIFORM_FLOATS);
+  #hasUploadedUniforms = false;
   readonly #visual = createWeatherVisualState();
   readonly #colorAttachment: GPURenderPassColorAttachment = {
     view: undefined as unknown as GPUTextureView,
@@ -104,6 +124,8 @@ export class WeatherPass implements RenderPass {
   lastDrawn = false;
   /** True when the last frame coalesced into `ctx.sharedColorPass`. */
   lastCoalesced = false;
+  /** Bytes uploaded via `queue.writeBuffer` on the most recent `encode()` (`0` on dedup hit/skip). */
+  lastUploadedBytes = 0;
 
   constructor(opts: WeatherPassOptions = {}) {
     this.#reducedMotion = opts.reducedMotion === true;
@@ -173,62 +195,89 @@ export class WeatherPass implements RenderPass {
     this.#ring = ring;
     this.#seedUnit = weatherSeedUnit(ring.seed);
 
-    const hasF16 =
-      typeof device.features?.has === 'function' && device.features.has('shader-f16') === true;
-    const module = device.createShaderModule({
-      label: hasF16 ? 'weather-f16' : 'weather',
-      code: hasF16 ? WEATHER_SHADER_F16_WGSL : WEATHER_SHADER_WGSL,
-    });
     const layout = device.createBindGroupLayout({
       label: 'weather',
       entries: [
-        { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
-        { binding: 1, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
-        { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } },
+        { binding: 0, visibility: GPU_STAGE_FRAGMENT, buffer: { type: 'uniform' } },
+        { binding: 1, visibility: GPU_STAGE_FRAGMENT, buffer: { type: 'uniform' } },
+        { binding: 2, visibility: GPU_STAGE_FRAGMENT, texture: { sampleType: 'depth' } },
       ],
     });
-    const desc: GPURenderPipelineDescriptor = {
-      label: 'weather',
-      layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
-      vertex: { module, entryPoint: 'vs' },
-      fragment: {
-        module,
-        entryPoint: 'fs',
-        targets: [
-          {
-            format: SCENE_COLOR_FORMAT,
-            blend: {
-              color: {
-                srcFactor: 'one',
-                dstFactor: 'one-minus-src-alpha',
-                operation: 'add',
+    const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
+
+    const buildDesc = (useF16: boolean): GPURenderPipelineDescriptor => {
+      const module = device.createShaderModule({
+        label: useF16 ? 'weather-f16' : 'weather',
+        code: useF16 ? WEATHER_SHADER_F16_WGSL : WEATHER_SHADER_WGSL,
+      });
+      return {
+        label: 'weather',
+        layout: pipelineLayout,
+        vertex: { module, entryPoint: 'vs' },
+        fragment: {
+          module,
+          entryPoint: 'fs',
+          targets: [
+            {
+              format: SCENE_COLOR_FORMAT,
+              blend: {
+                color: {
+                  srcFactor: 'one',
+                  dstFactor: 'one-minus-src-alpha',
+                  operation: 'add',
+                },
+                alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
               },
-              alpha: { srcFactor: 'zero', dstFactor: 'one', operation: 'add' },
             },
-          },
-        ],
-      },
-      primitive: { topology: 'triangle-list', cullMode: 'none' },
+          ],
+        },
+        primitive: { topology: 'triangle-list', cullMode: 'none' },
+      };
     };
 
-    const pipes = await createSharedColorPipelines(device, desc, () => token !== this.#initToken);
-    if (!pipes) {
+    const wantsF16 =
+      typeof device.features?.has === 'function' && device.features.has('shader-f16') === true;
+    let usedF16 = wantsF16;
+    let desc = buildDesc(wantsF16);
+    let pipes: Awaited<ReturnType<typeof createSharedColorPipelines>>;
+    try {
+      pipes = await createSharedColorPipelines(device, desc, () => token !== this.#initToken);
+    } catch (err) {
+      if (!wantsF16) throw err;
+      if (token !== this.#initToken) return;
+      usedF16 = false;
+      desc = buildDesc(false);
+      pipes = await createSharedColorPipelines(device, desc, () => token !== this.#initToken);
+    }
+    if (!pipes || token !== this.#initToken) {
       return;
     }
 
-    const paramsBuffer = device.createBuffer({
-      label: 'weather-uniforms',
-      size: WEATHER_UNIFORM_BYTES,
-      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
-    });
+    let paramsBuffer: GPUBuffer | null = null;
+    try {
+      paramsBuffer = device.createBuffer({
+        label: 'weather-uniforms',
+        size: WEATHER_UNIFORM_BYTES,
+        usage: GPU_USAGE_UNIFORM | GPU_USAGE_COPY_DST,
+      });
+      if (token !== this.#initToken) {
+        safeDestroy(paramsBuffer);
+        return;
+      }
+    } catch (err) {
+      safeDestroy(paramsBuffer);
+      throw err;
+    }
 
     this.#device = device;
-    this.#usingF16 = hasF16;
+    this.#usingF16 = usedF16;
     this.#layout = layout;
     this.#paramsBuffer = paramsBuffer;
     this.#baseDesc = desc;
     this.#pipeline = pipes.depthless;
     this.#readOnlyDepthPipeline = pipes.readOnlyDepth;
+    this.#hasUploadedUniforms = false;
+    this.lastUploadedBytes = 0;
   }
 
   setRing(ring: RingSpec): void {
@@ -239,6 +288,7 @@ export class WeatherPass implements RenderPass {
   encode(ctx: FrameContext): void {
     this.lastDrawn = false;
     this.lastCoalesced = false;
+    this.lastUploadedBytes = 0;
     const device = this.#device;
     const pipeline = this.#pipeline;
     const paramsBuffer = this.#paramsBuffer;
@@ -284,8 +334,7 @@ export class WeatherPass implements RenderPass {
     const halfW = Number.isFinite(ring.widthM) && ring.widthM > 0 ? 0.5 * ring.widthM : 0;
     const rawU = Number.isFinite(ctx.view.u) ? ctx.view.u : 0;
     const clampedU = Math.min(halfW, Math.max(-halfW, rawU));
-    const rawAbsS = absS(ctx.view);
-    const camAbsS = Number.isFinite(rawAbsS) ? rawAbsS : 0;
+    const camAbsS = wrapWeatherAbsS(ctx.view.ts0, ctx.view.s, ring.circumferenceM);
     const camH = Number.isFinite(ctx.view.h) ? ctx.view.h : 0;
     const safeTimeS = this.#reducedMotion ? 0 : Number.isFinite(ctx.timeS) ? ctx.timeS : 0;
     const yawRad = Number.isFinite(ctx.view.yaw) ? ctx.view.yaw : 0;
@@ -322,9 +371,25 @@ export class WeatherPass implements RenderPass {
       camH,
       safeTimeS,
       this.#seedUnit,
-      ring.star.colorRGB,
+      ring.star?.colorRGB ?? DEFAULT_STAR_RGB,
     );
-    device.queue.writeBuffer(paramsBuffer, 0, this.#uniforms);
+    let uniformsDirty = !this.#hasUploadedUniforms;
+    if (!uniformsDirty) {
+      for (let i = 0; i < WEATHER_UNIFORM_FLOATS; i++) {
+        if (this.#uniformsU32[i] !== this.#lastUploadedUniforms[i]) {
+          uniformsDirty = true;
+          break;
+        }
+      }
+    }
+    if (uniformsDirty) {
+      device.queue.writeBuffer(paramsBuffer, 0, this.#uniforms);
+      for (let i = 0; i < WEATHER_UNIFORM_FLOATS; i++) {
+        this.#lastUploadedUniforms[i] = this.#uniformsU32[i] ?? 0;
+      }
+      this.#hasUploadedUniforms = true;
+      this.lastUploadedBytes = WEATHER_UNIFORM_BYTES;
+    }
 
     if (
       !this.#bindGroup ||
@@ -458,7 +523,7 @@ export class WeatherPass implements RenderPass {
 
   destroy(): void {
     ++this.#initToken;
-    this.#paramsBuffer?.destroy();
+    safeDestroy(this.#paramsBuffer);
     this.#paramsBuffer = null;
     this.#pipeline = null;
     this.#readOnlyDepthPipeline = null;
@@ -467,6 +532,8 @@ export class WeatherPass implements RenderPass {
     this.#specPending.fill(false);
     this.#pendingSpecCount = 0;
     this.#usingF16 = false;
+    this.#hasUploadedUniforms = false;
+    this.lastUploadedBytes = 0;
     this.#layout = null;
     this.#bindGroup = null;
     this.#boundFrameUniforms = null;

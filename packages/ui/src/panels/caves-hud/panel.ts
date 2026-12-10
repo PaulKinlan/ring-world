@@ -21,7 +21,8 @@ import {
 export const CAVES_HUD_CSS = `
 .aw-panel.aw-p-caves-hud {
   min-width: 14.5em;
-  max-width: 19.5em;
+  max-width: min(19.5em, calc(100vw - 24px));
+  max-width: min(19.5em, calc(100dvw - 24px));
   max-height: calc(100dvh - 140px);
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -37,7 +38,8 @@ export const CAVES_HUD_CSS = `
 html.aw-clean .aw-panel.aw-p-caves-hud,
 body.aw-clean .aw-panel.aw-p-caves-hud,
 body:has(.aw-ui.aw-clean) .aw-panel.aw-p-caves-hud,
-.aw-ui.aw-clean .aw-panel.aw-p-caves-hud {
+.aw-ui.aw-clean .aw-panel.aw-p-caves-hud,
+.aw-clean .aw-panel.aw-p-caves-hud {
   display: none;
 }
 :where(body:has(.aw-p-audio-captions:not([hidden]) .aw-cap-pill:not([hidden]))) .aw-panel.aw-p-caves-hud,
@@ -193,6 +195,7 @@ button.aw-ch-btn[aria-pressed="true"] {
     color: CanvasText;
   }
   .aw-p-caves-hud .aw-ch-fill {
+    forced-color-adjust: none;
     background: Highlight;
   }
   .aw-ui button.aw-ch-btn,
@@ -266,11 +269,17 @@ const panel: Panel = {
 
     const emitAction = (action: CavesHudActionDetail['action']): void => {
       if (destroyed) return;
-      doc.dispatchEvent(
-        new CustomEvent<CavesHudActionDetail>(CAVES_HUD_ACTION_EVENT, {
-          detail: { action, headlampOn },
-        }),
-      );
+      try {
+        if (typeof CustomEvent === 'function') {
+          doc.dispatchEvent(
+            new CustomEvent<CavesHudActionDetail>(CAVES_HUD_ACTION_EVENT, {
+              detail: { action, headlampOn },
+            }),
+          );
+        }
+      } catch {
+        // Isolate throwing host listeners so HUD buttons remain responsive.
+      }
     };
 
     const ensureDom = (): void => {
@@ -393,8 +402,18 @@ const panel: Panel = {
       applySnapshot(detail);
     };
 
-    doc.addEventListener(CAVES_HUD_EVENT, onCavesEvent);
-    doc.dispatchEvent(new CustomEvent(CAVES_HUD_READY_EVENT));
+    try {
+      doc.addEventListener(CAVES_HUD_EVENT, onCavesEvent);
+    } catch {
+      // Isolate minimal host documents without event listener support.
+    }
+    try {
+      if (typeof CustomEvent === 'function') {
+        doc.dispatchEvent(new CustomEvent(CAVES_HUD_READY_EVENT));
+      }
+    } catch {
+      // Isolate throwing replay listeners on mount.
+    }
 
     return {
       // Event-driven: render() performs zero work during regular UI flushes.
@@ -403,9 +422,16 @@ const panel: Panel = {
         if (destroyed) return;
         destroyed = true;
         built = false;
-        doc.removeEventListener(CAVES_HUD_EVENT, onCavesEvent);
+        lastScaleTransform = '';
+        lastAnnounceKey = '';
+        try {
+          doc.removeEventListener(CAVES_HUD_EVENT, onCavesEvent);
+        } catch {
+          // Ignore teardown errors on minimal host documents.
+        }
         styleEl?.remove();
         el.replaceChildren();
+        el.removeAttribute('aria-label');
         el.hidden = true;
         styleEl = null;
         depthEl = null;

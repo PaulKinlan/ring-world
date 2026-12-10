@@ -7,12 +7,22 @@ const DEFAULT_OPTION_B_PAIR_COUNT = 3;
 const OPTION_B_MARGIN = 0.04;
 const INV_TILE_BASE = 1 / TILE_BASE_M;
 
+function isOneillBandedGenerator(generator: unknown): boolean {
+  return typeof generator === 'string' && generator.trim().toLowerCase() === 'oneill-banded-v1';
+}
+
 function safeWrappedAbsS(pos: Readonly<RingPos>, circumferenceM: number): number {
   const tilesPerRing = circumferenceM / TILE_BASE_M;
-  if (!Number.isFinite(tilesPerRing) || tilesPerRing <= 0) return Number.NaN;
-  const wrappedTs0 = floorMod(pos.ts0, tilesPerRing);
-  const absSM = wrappedTs0 * TILE_BASE_M + pos.s;
-  return Number.isFinite(absSM) ? floorMod(absSM, circumferenceM) : Number.NaN;
+  if (Number.isInteger(tilesPerRing) && tilesPerRing > 0) {
+    const wrappedTs0 = floorMod(pos.ts0, tilesPerRing);
+    const wrappedS = floorMod(pos.s, circumferenceM);
+    const wrapped = floorMod(wrappedTs0 * TILE_BASE_M + wrappedS, circumferenceM);
+    if (Number.isFinite(wrapped)) return wrapped;
+  }
+  const ts0Mod = floorMod(pos.ts0, circumferenceM);
+  const sMod = floorMod(pos.s, circumferenceM);
+  const tileTerm = floorMod(ts0Mod * TILE_BASE_M, circumferenceM);
+  return floorMod(tileTerm + sMod, circumferenceM);
 }
 
 /**
@@ -29,7 +39,7 @@ export function resolveTransitOptionBBandPairs(
   if (ring?.ends !== 'caps') return 0;
   const raw = ring.bands;
   if (raw === undefined || raw === null || (typeof raw === 'number' && !Number.isFinite(raw))) {
-    return ring.generator === 'oneill-banded-v1' ? DEFAULT_OPTION_B_PAIR_COUNT : 0;
+    return isOneillBandedGenerator(ring.generator) ? DEFAULT_OPTION_B_PAIR_COUNT : 0;
   }
   if (typeof raw !== 'number' || raw < 2) return 0;
   const n = Math.floor(raw);
@@ -56,9 +66,12 @@ export function isTransitPosOnOptionBWindow(
   }
   const wrapped = safeWrappedAbsS(pos, ring.circumferenceM);
   if (!Number.isFinite(wrapped)) return false;
+  const safeMargin = Number.isFinite(margin)
+    ? Math.max(0, Math.min(0.24, margin))
+    : OPTION_B_MARGIN;
   const f = wrapped / ring.circumferenceM;
   const p = floorMod(f * pairs, 1);
-  return p >= 0.5 - margin || p < margin;
+  return p >= 0.5 - safeMargin || p < safeMargin;
 }
 
 /**
@@ -73,6 +86,14 @@ export function snapTransitStopToLandStripInto(
   pos: Readonly<RingPos>,
   out: RingPos,
 ): boolean {
+  if (!out || typeof out !== 'object') return false;
+  if (!pos || typeof pos !== 'object' || Array.isArray(pos)) {
+    out.ts0 = 0;
+    out.s = 0;
+    out.u = 0;
+    out.h = 0;
+    return false;
+  }
   out.ts0 = pos.ts0;
   out.s = pos.s;
   out.u = pos.u;

@@ -62,28 +62,38 @@ export function bindAtlasChannel(
   store: AtlasStore,
   opts: BindAtlasOptions = {},
 ): AtlasBinding {
+  const safeOpts: BindAtlasOptions =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
   let stopped = false;
   let loadSettled = false;
   let rejectedForVisit = false;
-  let earlySnapshot: AtlasSnapshot | null = isSnapshotForRing(opts.initialSnapshot, activeRingKey)
-    ? opts.initialSnapshot
+  let earlySnapshot: AtlasSnapshot | null = isSnapshotForRing(
+    safeOpts.initialSnapshot,
+    activeRingKey,
+  )
+    ? safeOpts.initialSnapshot
     : null;
 
-  const off = link.onAtlas((snapshot) => {
-    if (stopped || !isSnapshotForRing(snapshot, activeRingKey)) {
-      return;
-    }
-    if (!loadSettled) {
-      earlySnapshot = snapshot;
-      return;
-    }
-    if (rejectedForVisit) return;
-    try {
-      store.save(snapshot);
-    } catch {
-      // Storage failure must not throw inside sim listener callbacks.
-    }
-  });
+  let off: (() => void) | undefined;
+  try {
+    off = link.onAtlas((snapshot) => {
+      if (stopped || !isSnapshotForRing(snapshot, activeRingKey)) {
+        return;
+      }
+      if (!loadSettled) {
+        earlySnapshot = snapshot;
+        return;
+      }
+      if (rejectedForVisit) return;
+      try {
+        store.save(snapshot);
+      } catch {
+        // Storage failure must not throw inside sim listener callbacks.
+      }
+    });
+  } catch {
+    off = undefined;
+  }
 
   const deliver = (snapshot: AtlasSnapshot | null): AtlasSnapshot | null => {
     if (stopped) {
@@ -95,7 +105,7 @@ export function bindAtlasChannel(
     earlySnapshot = null;
     if (snapshot === null) {
       try {
-        if (opts.wasRejected?.()) rejectedForVisit = true;
+        if (safeOpts.wasRejected?.()) rejectedForVisit = true;
       } catch {
         // Ignore observer errors so loadAtlas still fires.
       }
@@ -130,7 +140,7 @@ export function bindAtlasChannel(
       stopped = true;
       earlySnapshot = null;
       try {
-        off();
+        off?.();
       } catch {
         // Isolate unsubscribe errors during teardown.
       }
@@ -147,6 +157,8 @@ export function attachAtlasStore(
   app: Pick<App, 'spec' | 'sim' | 'onRingChange'>,
   opts: AttachAtlasStoreOptions = {},
 ): () => void {
+  const safeOpts: AttachAtlasStoreOptions =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
   if (!app?.spec || !app.sim) return () => {};
   let activeKey: RingKey;
   try {
@@ -157,7 +169,8 @@ export function attachAtlasStore(
   const link = channelAtlasLink(app.sim);
   let disposed = false;
   let currentVisit = { key: activeKey, rejected: false };
-  const remainingInitialSnapshots = opts.initialSnapshots ? new Map(opts.initialSnapshots) : null;
+  const remainingInitialSnapshots =
+    safeOpts.initialSnapshots instanceof Map ? new Map(safeOpts.initialSnapshots) : null;
   const consumeInitialSnapshot = (
     key: RingKey,
     fallback: AtlasSnapshot | null,
@@ -170,11 +183,11 @@ export function attachAtlasStore(
     return fallback;
   };
   const store = createAtlasStore({
-    ...opts,
+    ...safeOpts,
     onRejected: (rk, info) => {
       if (rk === currentVisit.key) currentVisit.rejected = true;
       try {
-        opts.onRejected?.(rk, info);
+        safeOpts.onRejected?.(rk, info);
       } catch {
         // Isolate observer callback errors.
       }
@@ -183,7 +196,7 @@ export function attachAtlasStore(
   const firstVisit = currentVisit;
   let binding = bindAtlasChannel(link, activeKey, store, {
     wasRejected: () => firstVisit.rejected,
-    initialSnapshot: consumeInitialSnapshot(activeKey, opts.initialSnapshot ?? null),
+    initialSnapshot: consumeInitialSnapshot(activeKey, safeOpts.initialSnapshot ?? null),
   });
 
   let offRing: (() => void) | undefined;

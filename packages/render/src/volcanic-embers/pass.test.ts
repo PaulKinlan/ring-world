@@ -6,6 +6,7 @@ import createVolcanicEmbersPass, {
   buildVolcanicEmbersShaderWgsl,
   flag,
   VOLCANIC_EMBERS_PASS_ORDER,
+  VOLCANIC_EMBERS_SHADER_F16_WGSL,
   VOLCANIC_EMBERS_SHADER_WGSL,
   VolcanicEmbersPass,
 } from './pass.ts';
@@ -19,6 +20,8 @@ import {
   VOLCANIC_EMBERS_MAX_HDR_CAP,
   type VolcanicEmbersHeightSampler,
   type VolcanicEmbersSkipReason,
+  volcanicEmbersOneillBandPairCount,
+  wrapVolcanicEmbersAbsS,
 } from './placement.ts';
 
 function makeView(overrides: Partial<FrameContext['view']> = {}): FrameContext['view'] {
@@ -446,6 +449,164 @@ describe('VolcanicEmbersPass (?flags=volcanic-embers)', () => {
     expect(pass.lastDrawCalls).toBe(1);
     expect(pass.lastSkipReason).toBe('ok');
     expect(coalescedOnly.sharedDraw).toHaveBeenCalledWith(6, pass.lastEmberCount);
+
+    pass.destroy();
+  });
+
+  it('hardens wrapVolcanicEmbersAbsS, Option B band pairs, trimmed skips, negative timeS, WGSL safety, f16->f32 fallback, standalone viewport, and steady upload dedup', async () => {
+    const calderaRing: RingSpec = { ...debugRing(), generator: 'volcanic-caldera-v1' };
+
+    // Overflow-safe wrap at ts0 = 1e305 and -0 -> 0.
+    const wrappedHuge = wrapVolcanicEmbersAbsS({ ts0: 1e305, s: -80 }, calderaRing.circumferenceM);
+    expect(Number.isFinite(wrappedHuge)).toBe(true);
+    expect(wrappedHuge).toBeGreaterThanOrEqual(0);
+    expect(wrappedHuge).toBeLessThan(calderaRing.circumferenceM);
+    expect(
+      Object.is(wrapVolcanicEmbersAbsS({ ts0: 0, s: -0 }, calderaRing.circumferenceM), 0),
+    ).toBe(true);
+
+    // isCappedCylinder-guarded Option B band pairs.
+    expect(
+      volcanicEmbersOneillBandPairCount({
+        ...calderaRing,
+        ends: 'rim',
+        generator: 'oneill-banded-v1',
+        bands: undefined,
+      }),
+    ).toBe(0);
+    expect(
+      volcanicEmbersOneillBandPairCount({
+        ...calderaRing,
+        ends: 'caps',
+        generator: 'oneill-banded-v1',
+        bands: undefined,
+      }),
+    ).toBe(3);
+    expect(volcanicEmbersOneillBandPairCount({ ...calderaRing, ends: 'caps', bands: 0 })).toBe(0);
+    expect(volcanicEmbersOneillBandPairCount({ ...calderaRing, ends: 'caps', bands: 6 })).toBe(3);
+    expect(volcanicEmbersOneillBandPairCount({ ...calderaRing, ends: 'caps', bands: 3 })).toBe(3);
+    expect(volcanicEmbersOneillBandPairCount({ ...calderaRing, ends: 'caps', bands: 100 })).toBe(
+      12,
+    );
+
+    // Trimmed lowercase wrecked & non-volcanic skips, plus negative timeS wrapped into [0, 3600).
+    expect(isNonVolcanicGenerator({ ...calderaRing, generator: '  GLACIAL-ICECAP-V1  ' })).toBe(
+      true,
+    );
+    const scratch = createVolcanicEmbersScratch();
+    const res = {
+      skip: true,
+      reason: 'uninitialized' as VolcanicEmbersSkipReason,
+      emberCount: 0,
+      glowGain: 0,
+      cacheHit: false,
+      probes: 0,
+    };
+    expect(
+      packVolcanicEmbersInto(
+        scratch,
+        {
+          ...calderaRing,
+          condition: '  WRECKED  ' as unknown as RingSpec['condition'],
+        },
+        makeView(),
+        10,
+        false,
+        calderaRidgeSampler,
+        null,
+        res,
+      ).reason,
+    ).toBe('wrecked');
+
+    const negTimeRes = packVolcanicEmbersInto(
+      scratch,
+      calderaRing,
+      makeView(),
+      -25.5,
+      false,
+      calderaRidgeSampler,
+      { sunDir: [0.99, 0, -0.15], sunVisible: 0 },
+      res,
+    );
+    expect(negTimeRes.skip).toBe(false);
+    expect(scratch.uniforms[0]).toBeGreaterThanOrEqual(0);
+    expect(scratch.uniforms[0]).toBeLessThan(3600);
+
+    // WGSL invariants across f32 & f16.
+    for (const wgsl of [VOLCANIC_EMBERS_SHADER_WGSL, VOLCANIC_EMBERS_SHADER_F16_WGSL]) {
+      expect(wgsl).toContain('clampVolcanicEmberHdr(');
+      expect(wgsl).toContain('veCulledVOut(');
+      expect(wgsl).not.toMatch(/\bnormalize\s*\(/);
+      expect(wgsl).not.toMatch(/\bdiscard\b/);
+    }
+
+    // shader-f16 -> f32 compile fallback, standalone 5-arg viewport, and steady-state upload dedup.
+    let writeCalls = 0;
+    let shaderAttempts = 0;
+    const fallbackDevice = {
+      features: { has: (feat: string) => feat === 'shader-f16' },
+      createShaderModule: (desc: { code: string }) => {
+        shaderAttempts++;
+        if (desc.code.includes('enable f16;')) {
+          throw new Error('synthetic f16 failure');
+        }
+        return {} as GPUShaderModule;
+      },
+      createBindGroupLayout: () => ({}) as GPUBindGroupLayout,
+      createPipelineLayout: () => ({}) as GPUPipelineLayout,
+      createRenderPipelineAsync: async () => ({}) as GPURenderPipeline,
+      createBuffer: () => ({ destroy() {} }) as unknown as GPUBuffer,
+      createBindGroup: () => ({}) as GPUBindGroup,
+      queue: {
+        writeBuffer: () => {
+          writeCalls++;
+        },
+      },
+    } as unknown as GPUDevice;
+
+    const pass = new VolcanicEmbersPass({ heightSampler: calderaRidgeSampler });
+    await pass.init(fallbackDevice, calderaRing);
+    expect(shaderAttempts).toBe(2);
+    expect(pass.usedF16).toBe(false);
+    pass.setDebugOverride({ sunDir: [0.99, 0, -0.1], sunVisible: 0 });
+
+    const standaloneViewports: number[][] = [];
+    const standaloneScissors: number[][] = [];
+    const saCtx = {
+      ring: calderaRing,
+      view: makeView(),
+      width: 1920,
+      height: 1080,
+      timeS: 12.0,
+      dtS: 1 / 60,
+      quality: 'high',
+      colorView: { id: 'c' } as unknown as GPUTextureView,
+      depthView: { id: 'd' } as unknown as GPUTextureView,
+      frameUniforms: { id: 'fu' } as unknown as GPUBuffer,
+      targets: { internalWidth: 960, internalHeight: 540 },
+      encoder: {
+        beginRenderPass: () => ({
+          setViewport: (...args: number[]) => standaloneViewports.push(args),
+          setScissorRect: (...args: number[]) => standaloneScissors.push(args),
+          setPipeline: () => {},
+          setBindGroup: () => {},
+          draw: () => {},
+          end: () => {},
+        }),
+      } as unknown as GPUCommandEncoder,
+    } as unknown as HifiFrameContext;
+
+    pass.encode(saCtx);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastUploadedBytes).toBeGreaterThan(0);
+    expect(standaloneViewports).toEqual([[0, 0, 960, 540, 0, 1]]);
+    expect(standaloneScissors).toEqual([[0, 0, 960, 540]]);
+    const writesAfterFirst = writeCalls;
+
+    pass.encode(saCtx);
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(pass.lastUploadedBytes).toBe(0);
+    expect(writeCalls).toBe(writesAfterFirst);
 
     pass.destroy();
   });

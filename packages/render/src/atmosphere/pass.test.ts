@@ -1,5 +1,5 @@
 // Node lifecycle, non-finite input, LUT rebuild loop, and render-pass cleanup tests for AtmospherePass (#995).
-import { emptyViewState, type FrameContext, type RingSpec } from '@arcward/core';
+import { emptyViewState, type FrameContext, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { presets, ringSpecFromSeed } from '@arcward/ringspec';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
@@ -12,6 +12,7 @@ import {
   AtmospherePass,
   buildAtmosShaderWgsl,
   PRECOMPILED_ATMOS_KEYS,
+  wrapAtmosAbsS,
 } from './pass.ts';
 
 describe('AtmospherePass non-finite guards and render-pass cleanup (#995)', () => {
@@ -583,5 +584,118 @@ describe('AtmospherePass non-finite guards and render-pass cleanup (#995)', () =
 
     pass.destroy();
     expect(pass.usingF16).toBe(false);
+  });
+
+  it('falls back from shader-f16 to f32 on compile failure, guards missing targets before GPU writes, deduplicates steady-state uniform uploads, and stays finite at extreme ts0', async () => {
+    // 1. Metal-3 ordered finite WGSL guards across f32, f16, and LUT shaders (zero x == x).
+    for (const [label, code] of [
+      ['f32', ATMOS_SHADER_WGSL],
+      ['f16', ATMOS_SHADER_F16_WGSL],
+      ['lut', ATMOS_LUT_SHADER_WGSL],
+    ] as const) {
+      expect(code, `${label} must not use self-equality NaN check`).not.toMatch(
+        /\b([a-zA-Z_]\w*(?:\.\w+)?)\s*([=!]=)\s*\1\b/,
+      );
+      expect(code, `${label} must use ordered 1e20 ceiling`).toContain('1e20');
+    }
+    expect(ATMOS_SHADER_F16_WGSL).toContain('fn atmosSafeF16Vec3(');
+
+    // 2. Overflow-safe wrapAtmosAbsS at extreme ts0 = 5 * 2 ** 1018 (exact multiple of 320 tiles).
+    const circ = 320 * TILE_BASE_M;
+    const hugeTs0 = 5 * 2 ** 1018;
+    expect(wrapAtmosAbsS({ ts0: hugeTs0, s: 420.5 }, circ)).toBeCloseTo(420.5, 6);
+    expect(Object.is(wrapAtmosAbsS({ ts0: hugeTs0, s: -0 }, circ), -0)).toBe(false);
+    expect(wrapAtmosAbsS({ ts0: Number.NaN, s: 10 }, circ)).toBe(0);
+
+    // 3. shader-f16 -> f32 compile fallback when screen pipeline compile rejects on f16 module.
+    const shaderLabels: string[] = [];
+    const writeBuffer = vi.fn();
+    const beginRenderPass = vi.fn(() => ({
+      setViewport() {},
+      setScissorRect() {},
+      setPipeline() {},
+      setBindGroup() {},
+      draw() {},
+      end() {},
+    }));
+    const fallbackDevice = {
+      features: new Set(['shader-f16']),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createShaderModule: (desc: GPUShaderModuleDescriptor) => {
+        shaderLabels.push(desc.label ?? '');
+        return { label: desc.label };
+      },
+      createRenderPipelineAsync: vi.fn(async (desc: GPURenderPipelineDescriptor) => {
+        const modLabel = (desc.vertex.module as unknown as { label?: string }).label;
+        if (modLabel === 'atmosphere.f16') {
+          throw new Error('simulated f16 compile failure');
+        }
+        return { label: desc.label } as unknown as GPURenderPipeline;
+      }),
+      createBindGroup: () => ({}),
+      createSampler: () => ({}),
+      createCommandEncoder: () => ({
+        beginRenderPass,
+        finish: () => ({}),
+      }),
+      createBuffer: () => ({ destroy() {} }),
+      createTexture: () => ({ destroy() {}, createView: () => ({}) }),
+      queue: { writeBuffer, submit() {} },
+    } as unknown as GPUDevice;
+
+    const ring = ringSpecFromSeed(11n, 'atmos-milestone-150', presets.orbital).spec;
+    const pass = new AtmospherePass();
+    await pass.init(fallbackDevice, ring);
+    expect(pass.usingF16).toBe(false);
+    expect(shaderLabels).toContain('atmosphere.f16');
+    expect(shaderLabels).toContain('atmosphere');
+
+    // 4. Guards missing frameUniforms / depthView / viewport / standalone targets before writeBuffer or beginRenderPass.
+    const writesAfterInit = writeBuffer.mock.calls.length;
+    const passesAfterInit = beginRenderPass.mock.calls.length;
+    const makeCtx = (overrides: Partial<HifiFrameContext> = {}): HifiFrameContext =>
+      ({
+        device: fallbackDevice,
+        encoder: { beginRenderPass } as unknown as GPUCommandEncoder,
+        colorView: {} as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        frameUniforms: {} as GPUBuffer,
+        width: 1280,
+        height: 720,
+        quality: 'high',
+        ring,
+        view: { ...emptyViewState(), ts0: hugeTs0, s: 120, h: 300 },
+        origin: { absS: 0, u: 0, h: 300 },
+        timeS: 10,
+        ...overrides,
+      }) as unknown as HifiFrameContext;
+
+    pass.encode(makeCtx({ frameUniforms: undefined as unknown as GPUBuffer }));
+    pass.encode(makeCtx({ depthView: undefined as unknown as GPUTextureView }));
+    pass.encode(makeCtx({ colorView: undefined as unknown as GPUTextureView }));
+    pass.encode(makeCtx({ width: 0, height: 720 }));
+    pass.encode(makeCtx({ encoder: {} as unknown as GPUCommandEncoder }));
+    expect(writeBuffer.mock.calls.length).toBe(writesAfterInit);
+    expect(beginRenderPass.mock.calls.length).toBe(passesAfterInit);
+    expect(pass.stats.lastUploadedBytes).toBe(0);
+
+    // 5. Steady-state bit-exact Uint32Array uniform dedup (first frame uploads >= 192 B, identical second frame uploads 0 B).
+    const baseCtx = makeCtx();
+    pass.encode(baseCtx);
+    expect(pass.stats.lastUploadedBytes).toBeGreaterThanOrEqual(192);
+    const writesAfterFrame1 = writeBuffer.mock.calls.length;
+
+    pass.encode(baseCtx);
+    expect(pass.stats.lastUploadedBytes).toBe(0);
+    expect(writeBuffer.mock.calls.length).toBe(writesAfterFrame1);
+
+    // Changing camera altitude re-uploads the 192 B uniform block.
+    pass.encode(makeCtx({ view: { ...emptyViewState(), ts0: hugeTs0, s: 120, h: 305 } }));
+    expect(pass.stats.lastUploadedBytes).toBe(192);
+    expect(writeBuffer.mock.calls.length).toBe(writesAfterFrame1 + 1);
+
+    pass.destroy();
+    expect(pass.stats.lastUploadedBytes).toBe(0);
   });
 });

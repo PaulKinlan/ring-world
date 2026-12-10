@@ -29,20 +29,25 @@ export interface AttachSkyRidersOptions {
   readonly win?: Window;
 }
 
-function isHabitableForSkyRiders(spec: RingSpec | null | undefined): boolean {
-  if (!spec || !Number.isFinite(spec.circumferenceM) || spec.circumferenceM <= 0) return false;
+export function isHabitableForSkyRiders(spec: RingSpec | null | undefined): boolean {
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return false;
+  if (!Number.isFinite(spec.circumferenceM) || spec.circumferenceM <= 0) return false;
   const density = spec.atmosphere?.density;
   if (typeof density !== 'number' || !Number.isFinite(density) || density <= 0.05) {
     return false;
   }
-  if (spec.condition === 'wrecked') return false;
+  const cond = typeof spec.condition === 'string' ? spec.condition.trim().toLowerCase() : '';
+  if (cond === 'wrecked') return false;
   return true;
 }
 
 export function attachSkyRiders(app: App, opts: AttachSkyRidersOptions = {}): SkyRidersController {
-  const win = opts.win ?? globalThis.window;
+  const safeOpts: AttachSkyRidersOptions =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
+  const win = safeOpts.win ?? globalThis.window;
   const sender: SkyRidersSender | null =
-    opts.renderSender ?? (opts.renderPort ? createSkyRidersSender(opts.renderPort) : null);
+    safeOpts.renderSender ??
+    (safeOpts.renderPort ? createSkyRidersSender(safeOpts.renderPort) : null);
 
   let stopped = false;
   let enabled = true;
@@ -62,15 +67,27 @@ export function attachSkyRiders(app: App, opts: AttachSkyRidersOptions = {}): Sk
 
   const pushConfig = (): void => {
     if (stopped) return;
-    sender?.setConfig({ enabled, reducedMotion, drawDistanceM });
+    try {
+      sender?.setConfig({ enabled, reducedMotion, drawDistanceM });
+    } catch {
+      // Isolate sender failures.
+    }
   };
 
   const onReducedMotionChange = (ev: MediaQueryListEvent): void => {
     if (stopped) return;
-    reducedMotion = Boolean(ev.matches);
-    sender?.setReducedMotion(reducedMotion);
+    reducedMotion = Boolean(ev?.matches);
+    try {
+      sender?.setReducedMotion(reducedMotion);
+    } catch {
+      // Isolate sender failures.
+    }
   };
-  mql?.addEventListener?.('change', onReducedMotionChange);
+  try {
+    mql?.addEventListener?.('change', onReducedMotionChange);
+  } catch {
+    // Isolate listener failures.
+  }
 
   const onRing = (spec: RingSpec): void => {
     if (stopped) return;
@@ -81,22 +98,30 @@ export function attachSkyRiders(app: App, opts: AttachSkyRidersOptions = {}): Sk
     } catch {
       key = '';
     }
-    obs.event('render.sky_riders.active', {
-      ring: key,
-      habitable: isHabitableForSkyRiders(spec),
-      reducedMotion,
-    });
+    try {
+      obs.event('render.sky_riders.active', {
+        ring: key,
+        habitable: isHabitableForSkyRiders(spec),
+        reducedMotion,
+      });
+    } catch {
+      // Isolate telemetry failures.
+    }
   };
 
-  if (app.spec) {
+  if (app?.spec) {
     onRing(app.spec);
   } else {
     pushConfig();
   }
 
-  unsubRing = app.onRingChange?.((next) => {
-    if (!stopped && next?.spec) onRing(next.spec);
-  });
+  try {
+    unsubRing = app?.onRingChange?.((next) => {
+      if (!stopped && next?.spec) onRing(next.spec);
+    });
+  } catch {
+    unsubRing = undefined;
+  }
 
   return {
     get enabled() {
@@ -120,7 +145,11 @@ export function attachSkyRiders(app: App, opts: AttachSkyRidersOptions = {}): Sk
       const clean = Boolean(next);
       if (reducedMotion === clean) return;
       reducedMotion = clean;
-      sender?.setReducedMotion(reducedMotion);
+      try {
+        sender?.setReducedMotion(reducedMotion);
+      } catch {
+        // Isolate sender failures.
+      }
     },
     setDrawDistanceM(distM: number) {
       if (stopped || typeof distM !== 'number' || !Number.isFinite(distM)) return;
@@ -135,10 +164,19 @@ export function attachSkyRiders(app: App, opts: AttachSkyRidersOptions = {}): Sk
     stop() {
       if (stopped) return;
       stopped = true;
-      unsubRing?.();
-      mql?.removeEventListener?.('change', onReducedMotionChange);
-      sender?.clear();
-      sender?.close();
+      for (const cleanup of [
+        () => unsubRing?.(),
+        () => mql?.removeEventListener?.('change', onReducedMotionChange),
+        () => sender?.clear(),
+        () => sender?.close(),
+      ]) {
+        try {
+          cleanup();
+        } catch {
+          // Isolate teardown failures.
+        }
+      }
+      unsubRing = undefined;
     },
   };
 }

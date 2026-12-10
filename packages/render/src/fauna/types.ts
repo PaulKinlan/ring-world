@@ -117,4 +117,5 @@ export interface FaunaPassStats {
   lastDrawCalls: number;
   lastCoalesced: boolean;
   lastBindGroupRebuilds: number;
+  lastUploadedBytes: number;
 }

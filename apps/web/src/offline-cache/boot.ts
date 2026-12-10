@@ -33,7 +33,36 @@ export const OFFLINE_CACHE_HOTKEY_CODE = 'KeyQ';
 export const OFFLINE_CACHE_GLOBAL_KEY = '__arcwardOfflineCache';
 
 const STYLE_ID = 'aw-offline-cache-style';
-let activeStyleRefs = 0;
+const MAX_PREWARM_DELAY_MS = 3_600_000;
+const styleRefsByDoc = new WeakMap<Document, number>();
+
+/** Stylesheet injected for `?flags=offline-cache` with all 5 Clean View selectors and mobile viewport clamps. */
+export const OFFLINE_CACHE_CSS = [
+  '.aw-oc-host{position:fixed;left:50%;bottom:14px;transform:translateX(-50%);z-index:26;display:flex;flex-direction:column;align-items:center;gap:8px;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;font-size:12px;line-height:1.4;color:#eef4ff;pointer-events:none;box-sizing:border-box;max-width:calc(100dvw - 16px);}',
+  'html.aw-clean .aw-oc-host,body.aw-clean .aw-oc-host,.aw-ui.aw-clean .aw-oc-host,.aw-clean .aw-oc-host,body:has(.aw-ui.aw-clean) .aw-oc-host{display:none;}',
+  '.aw-oc-row{display:flex;align-items:center;gap:6px;flex-wrap:wrap;pointer-events:auto;}',
+  '.aw-oc-pill,.aw-oc-btn{appearance:none;border:1px solid rgba(158,197,254,0.42);background:rgba(11,16,26,0.92);color:#eef4ff;border-radius:999px;min-height:36px;padding:6px 12px;font-size:12px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;gap:6px;box-shadow:0 4px 16px rgba(0,0,0,0.4);box-sizing:border-box;}',
+  '.aw-oc-pill:hover,.aw-oc-btn:hover{background:rgba(20,30,48,0.96);border-color:#93c5fd;}',
+  '.aw-oc-pill:focus-visible,.aw-oc-btn:focus-visible{outline:2px solid #93c5fd;outline-offset:2px;}',
+  '.aw-oc-btn-primary{background:#1d4ed8;border-color:#93c5fd;color:#ffffff;}',
+  '.aw-oc-btn-primary:hover{background:#2563eb;}',
+  '.aw-oc-btn-danger{background:rgba(127,29,29,0.92);border-color:rgba(252,165,165,0.6);color:#fff5f5;}',
+  '.aw-oc-btn-danger:hover{background:rgba(153,27,27,0.96);}',
+  '.aw-oc-toast{pointer-events:auto;background:rgba(11,16,26,0.95);border:1px solid rgba(147,197,253,0.55);border-radius:12px;padding:10px 12px;max-width:min(300px,calc(100dvw - 24px));display:flex;flex-direction:column;gap:8px;box-shadow:0 10px 28px rgba(0,0,0,0.48);box-sizing:border-box;}',
+  '.aw-oc-drawer{pointer-events:auto;background:rgba(11,16,26,0.95);border:1px solid rgba(158,197,254,0.45);border-radius:12px;padding:12px;width:290px;max-width:min(290px,calc(100dvw - 24px));display:flex;flex-direction:column;gap:10px;box-shadow:0 12px 32px rgba(0,0,0,0.52);box-sizing:border-box;}',
+  '.aw-oc-drawer[hidden],.aw-oc-toast[hidden]{display:none;}',
+  '.aw-oc-hdr{display:flex;align-items:center;justify-content:space-between;gap:8px;}',
+  '.aw-oc-title{font-weight:700;font-size:13px;color:#ffffff;margin:0;}',
+  '.aw-oc-sub{color:#c7d8f7;font-size:11px;margin:0;}',
+  '.aw-oc-bar{width:100%;height:6px;border-radius:999px;background:rgba(148,163,184,0.28);overflow:hidden;}',
+  '.aw-oc-fill{height:100%;background:#60a5fa;border-radius:999px;width:0%;transition:width 140ms ease;}',
+  '.aw-oc-grid{display:grid;grid-template-columns:1fr 1fr;gap:6px 10px;font-size:11px;color:#dbeafe;}',
+  '.aw-oc-actions{display:flex;flex-wrap:wrap;gap:6px;}',
+  '.aw-oc-live{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;}',
+  '@media (max-width: 600px){.aw-oc-host{bottom:max(10px,env(safe-area-inset-bottom,0px));}.aw-oc-drawer,.aw-oc-toast{width:min(290px,calc(100dvw - 20px));max-width:calc(100dvw - 20px);}.aw-oc-pill,.aw-oc-btn{min-height:36px;}}',
+  '@media (prefers-reduced-motion: reduce){.aw-oc-fill{transition:none;}}',
+  '@media (forced-colors: active){.aw-oc-host,.aw-oc-drawer,.aw-oc-toast,.aw-oc-pill,.aw-oc-btn,.aw-oc-pill:hover,.aw-oc-btn:hover,.aw-oc-btn-primary:hover,.aw-oc-btn-danger:hover{forced-color-adjust:auto;}.aw-oc-pill:focus-visible,.aw-oc-btn:focus-visible{outline:2px solid Highlight;outline-offset:2px;}}',
+].join('\n');
 
 export interface AttachOfflineCacheOptions {
   /** Override `window` target (defaults to `globalThis.window`). */
@@ -115,6 +144,8 @@ function isEditableNode(node: EventTarget | null | undefined): boolean {
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
   }
   if (typeof el.getAttribute === 'function') {
+    const ce = el.getAttribute('contenteditable');
+    if (ce === '' || ce === 'true' || ce === 'plaintext-only') return true;
     const role = el.getAttribute('role');
     if (role === 'textbox' || role === 'combobox' || role === 'searchbox') return true;
   }
@@ -146,11 +177,12 @@ function isCleanViewActive(doc: Document | null | undefined): boolean {
   if (!doc) return false;
   try {
     if (doc.documentElement?.classList?.contains?.('aw-clean')) return true;
+    if (doc.body?.classList?.contains?.('aw-clean')) return true;
   } catch {
     // Ignore classList errors.
   }
   try {
-    if (doc.querySelector?.('.aw-ui.aw-clean')) return true;
+    if (doc.querySelector?.('.aw-ui.aw-clean, .aw-clean')) return true;
   } catch {
     // Ignore querySelector errors.
   }
@@ -216,46 +248,57 @@ function formatBytesMiB(bytes: number): string {
 }
 
 function acquireStyle(doc: Document): void {
-  activeStyleRefs++;
+  const prev = styleRefsByDoc.get(doc) ?? 0;
+  styleRefsByDoc.set(doc, prev + 1);
   if (doc.getElementById?.(STYLE_ID)) return;
   const style = doc.createElement('style');
   style.id = STYLE_ID;
-  style.textContent = [
-    '.aw-oc-host{position:fixed;left:50%;bottom:14px;transform:translateX(-50%);z-index:26;display:flex;flex-direction:column;align-items:center;gap:8px;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;font-size:12px;line-height:1.4;color:#eef4ff;pointer-events:none;}',
-    'html.aw-clean .aw-oc-host,body:has(.aw-ui.aw-clean) .aw-oc-host{display:none;}',
-    '.aw-oc-row{display:flex;align-items:center;gap:6px;flex-wrap:wrap;pointer-events:auto;}',
-    '.aw-oc-pill,.aw-oc-btn{appearance:none;border:1px solid rgba(158,197,254,0.42);background:rgba(11,16,26,0.92);color:#eef4ff;border-radius:999px;min-height:36px;padding:6px 12px;font-size:12px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;gap:6px;box-shadow:0 4px 16px rgba(0,0,0,0.4);}',
-    '.aw-oc-pill:hover,.aw-oc-btn:hover{background:rgba(20,30,48,0.96);border-color:#93c5fd;}',
-    '.aw-oc-pill:focus-visible,.aw-oc-btn:focus-visible{outline:2px solid #93c5fd;outline-offset:2px;}',
-    '.aw-oc-btn-primary{background:#1d4ed8;border-color:#93c5fd;color:#ffffff;}',
-    '.aw-oc-btn-primary:hover{background:#2563eb;}',
-    '.aw-oc-btn-danger{background:rgba(127,29,29,0.92);border-color:rgba(252,165,165,0.6);color:#fff5f5;}',
-    '.aw-oc-btn-danger:hover{background:rgba(153,27,27,0.96);}',
-    '.aw-oc-toast{pointer-events:auto;background:rgba(11,16,26,0.95);border:1px solid rgba(147,197,253,0.55);border-radius:12px;padding:10px 12px;max-width:300px;display:flex;flex-direction:column;gap:8px;box-shadow:0 10px 28px rgba(0,0,0,0.48);}',
-    '.aw-oc-drawer{pointer-events:auto;background:rgba(11,16,26,0.95);border:1px solid rgba(158,197,254,0.45);border-radius:12px;padding:12px;width:290px;max-width:calc(100vw - 24px);display:flex;flex-direction:column;gap:10px;box-shadow:0 12px 32px rgba(0,0,0,0.52);}',
-    '.aw-oc-drawer[hidden],.aw-oc-toast[hidden]{display:none;}',
-    '.aw-oc-hdr{display:flex;align-items:center;justify-content:space-between;gap:8px;}',
-    '.aw-oc-title{font-weight:700;font-size:13px;color:#ffffff;margin:0;}',
-    '.aw-oc-sub{color:#c7d8f7;font-size:11px;margin:0;}',
-    '.aw-oc-bar{width:100%;height:6px;border-radius:999px;background:rgba(148,163,184,0.28);overflow:hidden;}',
-    '.aw-oc-fill{height:100%;background:#60a5fa;border-radius:999px;width:0%;transition:width 140ms ease;}',
-    '.aw-oc-grid{display:grid;grid-template-columns:1fr 1fr;gap:6px 10px;font-size:11px;color:#dbeafe;}',
-    '.aw-oc-actions{display:flex;flex-wrap:wrap;gap:6px;}',
-    '.aw-oc-live{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;}',
-    '@media (prefers-reduced-motion: reduce){.aw-oc-fill{transition:none;}}',
-  ].join('\n');
+  style.textContent = OFFLINE_CACHE_CSS;
   (doc.head ?? doc.documentElement)?.appendChild?.(style);
 }
 
 function releaseStyle(doc: Document | null | undefined): void {
-  if (activeStyleRefs > 0) activeStyleRefs--;
-  if (activeStyleRefs === 0 && doc) {
-    try {
-      doc.getElementById?.(STYLE_ID)?.remove?.();
-    } catch {
-      // Ignore teardown errors.
-    }
+  if (!doc) return;
+  const prev = styleRefsByDoc.get(doc) ?? 0;
+  const next = prev > 0 ? prev - 1 : 0;
+  if (next > 0) {
+    styleRefsByDoc.set(doc, next);
+    return;
   }
+  styleRefsByDoc.delete(doc);
+  try {
+    doc.getElementById?.(STYLE_ID)?.remove?.();
+  } catch {
+    // Ignore teardown errors.
+  }
+}
+
+function isFiniteRingPos(
+  pos: unknown,
+): pos is { readonly ts0: number; readonly s: number; readonly u: number; readonly h: number } {
+  if (!pos || typeof pos !== 'object' || Array.isArray(pos)) return false;
+  const p = pos as Record<string, unknown>;
+  return (
+    typeof p.ts0 === 'number' &&
+    typeof p.s === 'number' &&
+    typeof p.u === 'number' &&
+    typeof p.h === 'number' &&
+    Number.isFinite(p.ts0) &&
+    Number.isFinite(p.s) &&
+    Number.isFinite(p.u) &&
+    Number.isFinite(p.h)
+  );
+}
+
+function isFiniteLook(look: unknown): look is readonly [number, number] {
+  return (
+    Array.isArray(look) &&
+    look.length >= 2 &&
+    typeof look[0] === 'number' &&
+    typeof look[1] === 'number' &&
+    Number.isFinite(look[0]) &&
+    Number.isFinite(look[1])
+  );
 }
 
 /**
@@ -266,22 +309,42 @@ export function attachOfflineCache(
   app: App,
   opts: AttachOfflineCacheOptions = {},
 ): OfflineCacheController {
+  const safeOpts: AttachOfflineCacheOptions =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
   const win =
-    opts.win !== undefined
-      ? opts.win
+    safeOpts.win !== undefined
+      ? safeOpts.win
       : typeof window !== 'undefined'
         ? (window as unknown as Window & Record<string, unknown>)
         : null;
-  const doc = opts.doc !== undefined ? opts.doc : typeof document !== 'undefined' ? document : null;
-  const nowMs = typeof opts.nowMs === 'function' ? opts.nowMs : () => Date.now();
+  const doc =
+    safeOpts.doc !== undefined ? safeOpts.doc : typeof document !== 'undefined' ? document : null;
+  const rawNowMs = typeof safeOpts.nowMs === 'function' ? safeOpts.nowMs : () => Date.now();
+  const nowMs = (): number => {
+    try {
+      const t = rawNowMs();
+      if (typeof t === 'number' && Number.isFinite(t) && t >= 0) return Math.floor(t);
+    } catch {
+      // Fall back to wall clock on custom clock failure.
+    }
+    return Date.now();
+  };
   const origin =
-    opts.origin ??
-    (win?.location && typeof win.location.origin === 'string' && win.location.origin !== 'null'
-      ? win.location.origin
-      : 'https://arcward.app');
+    safeOpts.origin ??
+    (() => {
+      try {
+        return win?.location &&
+          typeof win.location.origin === 'string' &&
+          win.location.origin !== 'null'
+          ? win.location.origin
+          : 'https://arcward.app';
+      } catch {
+        return 'https://arcward.app';
+      }
+    })();
 
   const resolveCurrentPath = (): string => {
-    if (typeof opts.currentPath === 'string') return sanitizeResumePath(opts.currentPath);
+    if (typeof safeOpts.currentPath === 'string') return sanitizeResumePath(safeOpts.currentPath);
     try {
       const loc = win?.location;
       if (loc) return sanitizeResumePath(`${loc.pathname ?? '/'}${loc.search ?? ''}`);
@@ -292,9 +355,9 @@ export function attachOfflineCache(
   };
 
   const resolveCurrentSearch = (): string => {
-    if (typeof opts.currentPath === 'string') {
-      const q = opts.currentPath.indexOf('?');
-      return q >= 0 ? opts.currentPath.slice(q) : '';
+    if (typeof safeOpts.currentPath === 'string') {
+      const q = safeOpts.currentPath.indexOf('?');
+      return q >= 0 ? safeOpts.currentPath.slice(q) : '';
     }
     try {
       return win?.location?.search ?? '';
@@ -303,14 +366,30 @@ export function attachOfflineCache(
     }
   };
 
-  const sessionStore = opts.sessionStorage;
-  const localStore = opts.localStorage;
+  const safeReadLiveView = () => {
+    try {
+      return app?.readLiveView?.() ?? null;
+    } catch {
+      return null;
+    }
+  };
+
+  const safeReadCurrentView = () => {
+    try {
+      return app?.readCurrentView?.() ?? null;
+    } catch {
+      return null;
+    }
+  };
+
+  const sessionStore = safeOpts.sessionStorage;
+  const localStore = safeOpts.localStorage;
 
   const cache = createOfflineCacheManager({
     origin,
-    budgetBytes: opts.budgetBytes,
-    caches: opts.caches,
-    fetchFn: opts.fetchFn,
+    budgetBytes: safeOpts.budgetBytes,
+    caches: safeOpts.caches,
+    fetchFn: safeOpts.fetchFn,
     storage: localStore,
     nowMs,
   });
@@ -318,17 +397,27 @@ export function attachOfflineCache(
   // Capture any saved spot from a prior tab-discard/crash BEFORE live saves can overwrite it.
   const initialSaved = readResumeSpot(sessionStore, localStore);
 
-  let currentRingName = app.address?.ring ?? app.spec?.name ?? 'arcward';
-  let currentRingClass = app.spec?.ringClass ?? 'great';
-  let currentEnds = app.spec?.ends ?? 'rim';
+  const initialLive = safeReadLiveView();
+  const initialCur = safeReadCurrentView();
+  let currentRingName = app?.address?.ring ?? app?.spec?.name ?? 'arcward';
+  let currentRingClass = app?.spec?.ringClass ?? 'great';
+  let currentEnds = app?.spec?.ends ?? 'rim';
   let currentPreset = extractPresetFromLocation(
     resolveCurrentSearch(),
-    app.spec?.generator,
+    app?.spec?.generator,
     currentEnds,
   );
-  let currentMode: 'walk' | 'fly' = app.readCurrentView?.()?.mode ?? 'walk';
-  let latestPos = app.readLiveView?.()?.pos ?? app.readCurrentView?.()?.pos ?? null;
-  let latestLook = app.readLiveView?.()?.look ?? app.readCurrentView?.()?.look ?? ([0, 0] as const);
+  let currentMode: 'walk' | 'fly' = initialCur?.mode === 'fly' ? 'fly' : 'walk';
+  let latestPos = isFiniteRingPos(initialLive?.pos)
+    ? initialLive.pos
+    : isFiniteRingPos(initialCur?.pos)
+      ? initialCur.pos
+      : null;
+  let latestLook: readonly [number, number] = isFiniteLook(initialLive?.look)
+    ? initialLive.look
+    : isFiniteLook(initialCur?.look)
+      ? initialCur.look
+      : ([0, 0] as const);
 
   let resumableSpot: ResumeSpotSnapshot | null = initialSaved;
   let showBootToast =
@@ -346,19 +435,19 @@ export function attachOfflineCache(
 
   const buildLiveSnapshot = (): ResumeSpotSnapshot | null => {
     if (!canPersistLiveSpot) return null;
-    const live = app.readLiveView?.();
-    const cur = app.readCurrentView?.();
-    const pos = live?.pos ?? cur?.pos ?? latestPos;
-    const look = live?.look ?? cur?.look ?? latestLook;
-    if (
-      !pos ||
-      !Number.isFinite(pos.ts0) ||
-      !Number.isFinite(pos.s) ||
-      !Number.isFinite(pos.u) ||
-      !Number.isFinite(pos.h) ||
-      !Number.isFinite(look[0]) ||
-      !Number.isFinite(look[1])
-    ) {
+    const live = safeReadLiveView();
+    const cur = safeReadCurrentView();
+    const pos = isFiniteRingPos(live?.pos)
+      ? live.pos
+      : isFiniteRingPos(cur?.pos)
+        ? cur.pos
+        : latestPos;
+    const look = isFiniteLook(live?.look)
+      ? live.look
+      : isFiniteLook(cur?.look)
+        ? cur.look
+        : latestLook;
+    if (!isFiniteRingPos(pos) || !isFiniteLook(look)) {
       return null;
     }
     return {
@@ -369,15 +458,20 @@ export function attachOfflineCache(
       preset: currentPreset,
       ends: currentEnds,
       path: resolveCurrentPath(),
-      pos: { ts0: Math.trunc(pos.ts0), s: pos.s, u: pos.u, h: pos.h },
+      pos: {
+        ts0: Math.trunc(pos.ts0) === 0 ? 0 : Math.trunc(pos.ts0),
+        s: pos.s,
+        u: pos.u,
+        h: pos.h,
+      },
       look: [look[0], look[1]],
-      mode: cur?.mode ?? currentMode,
+      mode: cur?.mode === 'fly' ? 'fly' : cur?.mode === 'walk' ? 'walk' : currentMode,
     };
   };
 
   const tracker = createResumeSessionTracker({
     readSnapshot: buildLiveSnapshot,
-    debounceMs: opts.debounceMs,
+    debounceMs: safeOpts.debounceMs,
     sessionStorage: sessionStore,
     localStorage: localStore,
     win,
@@ -489,17 +583,21 @@ export function attachOfflineCache(
     canPersistLiveSpot = true;
 
     const sameWorld = target.ringName === currentRingName && target.preset === currentPreset;
-    if (sameWorld && app.sim) {
-      if (target.mode !== currentMode) {
-        app.sim.send({ v: PROTOCOL_VERSION, type: 'setMode', mode: target.mode });
-        currentMode = target.mode;
+    if (sameWorld && app?.sim) {
+      try {
+        if (target.mode !== currentMode) {
+          app.sim.send({ v: PROTOCOL_VERSION, type: 'setMode', mode: target.mode });
+          currentMode = target.mode;
+        }
+        app.sim.send({
+          v: PROTOCOL_VERSION,
+          type: 'teleport',
+          pos: target.pos,
+          look: [target.look[0], target.look[1]],
+        });
+      } catch {
+        return false;
       }
-      app.sim.send({
-        v: PROTOCOL_VERSION,
-        type: 'teleport',
-        pos: target.pos,
-        look: [target.look[0], target.look[1]],
-      });
       latestPos = target.pos;
       latestLook = target.look;
       try {
@@ -518,10 +616,14 @@ export function attachOfflineCache(
     } catch {
       // Isolate telemetry errors.
     }
-    if (typeof opts.onNavigate === 'function') {
-      opts.onNavigate(safePath);
-    } else if (win?.location && typeof win.location.assign === 'function') {
-      win.location.assign(safePath);
+    try {
+      if (typeof safeOpts.onNavigate === 'function') {
+        safeOpts.onNavigate(safePath);
+      } else if (win?.location && typeof win.location.assign === 'function') {
+        win.location.assign(safePath);
+      }
+    } catch {
+      return false;
     }
     announce(`Opening saved spot on ${target.ringName}.`);
     renderUi();
@@ -530,7 +632,7 @@ export function attachOfflineCache(
 
   const prewarmNow = async (): Promise<PrewarmResult> => {
     if (stopped) return { attempted: 0, cached: 0, hits: 0, skipped: 0 };
-    const urls = discoverPrewarmUrls(doc, origin, opts.extraPrewarmUrls ?? []);
+    const urls = discoverPrewarmUrls(doc, origin, safeOpts.extraPrewarmUrls ?? []);
     const result = await cache.prewarm(urls);
     if (!stopped) {
       announce(`Cached ${result.cached + result.hits} assets.`);
@@ -551,6 +653,7 @@ export function attachOfflineCache(
 
   const onHostKeyDown = (ev: Event): void => {
     const ke = ev as KeyboardEvent;
+    if (!ke) return;
     if (ke.code === 'Escape') return;
     if (ke.code === 'KeyH' && !ke.altKey && !ke.shiftKey && !ke.ctrlKey && !ke.metaKey) return;
     if (
@@ -767,69 +870,83 @@ export function attachOfflineCache(
     toggleOpen();
   };
 
-  win?.addEventListener?.('keydown', onEscapeCapture, true);
-  win?.addEventListener?.('keydown', onKeyDown);
+  safeCall(() => win?.addEventListener?.('keydown', onEscapeCapture, true));
+  safeCall(() => win?.addEventListener?.('keydown', onKeyDown));
 
-  const offView = app.sim?.on('view', (m) => {
-    if (stopped) return;
-    if (m.mode === 'fly' || m.mode === 'walk') currentMode = m.mode;
-    if (latestPos === null) {
+  let offView: (() => void) | undefined;
+  try {
+    offView = app?.sim?.on('view', (m) => {
+      if (stopped || !m || typeof m !== 'object') return;
+      if (m.mode === 'fly' || m.mode === 'walk') currentMode = m.mode;
+      if (!isFiniteRingPos(m.pos) || !isFiniteLook(m.look)) return;
+      if (latestPos === null) {
+        latestPos = m.pos;
+        latestLook = m.look;
+        if (showBootToast && resumableSpot) {
+          const stillDifferent = isMeaningfullyDifferentSpot(resumableSpot, {
+            ringName: currentRingName,
+            preset: currentPreset,
+            pos: m.pos,
+          });
+          if (!stillDifferent) {
+            showBootToast = false;
+            canPersistLiveSpot = true;
+          }
+          renderUi();
+        }
+        return;
+      }
+      const movedFromInitial =
+        m.pos.ts0 !== latestPos.ts0 ||
+        Math.hypot(m.pos.s - latestPos.s, m.pos.u - latestPos.u, m.pos.h - latestPos.h) >= 2;
       latestPos = m.pos;
       latestLook = m.look;
-      if (showBootToast && resumableSpot) {
-        const stillDifferent = isMeaningfullyDifferentSpot(resumableSpot, {
-          ringName: currentRingName,
-          preset: currentPreset,
-          pos: m.pos,
-        });
-        if (!stillDifferent) {
-          showBootToast = false;
-          canPersistLiveSpot = true;
-        }
-        renderUi();
+      if (movedFromInitial) {
+        canPersistLiveSpot = true;
+        tracker.scheduleSave();
       }
-      return;
-    }
-    const movedFromInitial =
-      m.pos.ts0 !== latestPos.ts0 ||
-      Math.hypot(m.pos.s - latestPos.s, m.pos.u - latestPos.u, m.pos.h - latestPos.h) >= 2;
-    latestPos = m.pos;
-    latestLook = m.look;
-    if (movedFromInitial) {
+    });
+  } catch {
+    offView = undefined;
+  }
+
+  let offRing: (() => void) | undefined;
+  try {
+    offRing = app?.onRingChange?.((next) => {
+      if (stopped || !next || typeof next !== 'object') return;
+      currentRingName = next.address?.ring ?? next.spec?.name ?? currentRingName;
+      currentRingClass = next.spec?.ringClass ?? currentRingClass;
+      currentEnds = next.spec?.ends ?? 'rim';
+      currentPreset = extractPresetFromLocation(
+        resolveCurrentSearch(),
+        next.spec?.generator,
+        currentEnds,
+      );
+      if (next.mode === 'fly' || next.mode === 'walk') currentMode = next.mode;
+      if (isFiniteRingPos(next.spawn)) latestPos = next.spawn;
+      if (isFiniteLook(next.look)) latestLook = next.look;
       canPersistLiveSpot = true;
       tracker.scheduleSave();
-    }
-  });
-
-  const offRing = app.onRingChange?.((next) => {
-    if (stopped) return;
-    currentRingName = next.address?.ring ?? next.spec?.name ?? currentRingName;
-    currentRingClass = next.spec?.ringClass ?? currentRingClass;
-    currentEnds = next.spec?.ends ?? 'rim';
-    currentPreset = extractPresetFromLocation(
-      resolveCurrentSearch(),
-      next.spec?.generator,
-      currentEnds,
-    );
-    currentMode = next.mode;
-    latestPos = next.spawn;
-    latestLook = next.look;
-    canPersistLiveSpot = true;
-    tracker.scheduleSave();
-    renderUi();
-  });
+      renderUi();
+    });
+  } catch {
+    offRing = undefined;
+  }
 
   // Sync existing Cache Storage metadata on boot and optionally run a gentle deferred pre-warm.
-  void cache.sync().then(() => {
-    if (!stopped) renderUi();
-  });
+  void cache
+    .sync()
+    .then(() => {
+      if (!stopped) renderUi();
+    })
+    .catch(() => {});
 
-  if (opts.autoPrewarm !== false) {
+  if (safeOpts.autoPrewarm !== false) {
     const delay =
-      typeof opts.prewarmDelayMs === 'number' &&
-      Number.isFinite(opts.prewarmDelayMs) &&
-      opts.prewarmDelayMs >= 0
-        ? Math.floor(opts.prewarmDelayMs)
+      typeof safeOpts.prewarmDelayMs === 'number' &&
+      Number.isFinite(safeOpts.prewarmDelayMs) &&
+      safeOpts.prewarmDelayMs >= 0
+        ? Math.min(MAX_PREWARM_DELAY_MS, Math.floor(safeOpts.prewarmDelayMs))
         : 250;
     prewarmTimer = setTimeout(() => {
       prewarmTimer = undefined;
@@ -873,6 +990,16 @@ export function attachOfflineCache(
       pillBtn = null;
       drawerEl = null;
       toastEl = null;
+      toastSummaryEl = null;
+      statusLineEl = null;
+      meterFillEl = null;
+      statEntriesEl = null;
+      statBytesEl = null;
+      statHitsEl = null;
+      statEvictsEl = null;
+      drawerResumeBox = null;
+      drawerResumeLabel = null;
+      liveRegionEl = null;
       if (styleAcquired) {
         styleAcquired = false;
         releaseStyle(doc);

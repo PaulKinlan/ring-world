@@ -12,7 +12,8 @@ import {
 } from './types.ts';
 
 const WORKLET_URL = new URL('./worklet.ts', import.meta.url).href;
-const loadedContexts = new WeakMap<BaseAudioContext, Promise<void>>();
+const loadedModules = new WeakMap<BaseAudioContext, Map<string, Promise<void>>>();
+const STATS_TIMEOUT_MS = 500;
 
 export interface StartCylinderResonanceOptions {
   readonly initialSample?: Readonly<Partial<CylinderResonanceSample>>;
@@ -36,10 +37,12 @@ export interface CylinderResonanceHandle {
 export function startCylinderResonance(
   ctx: BaseAudioContext,
   destination?: AudioNode | null,
-  opts: StartCylinderResonanceOptions = {},
+  opts: StartCylinderResonanceOptions | null = {},
 ): CylinderResonanceHandle {
+  const safeOpts: StartCylinderResonanceOptions =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
   const sample: CylinderResonanceSample = sanitizeCylinderResonanceSample(
-    opts.initialSample,
+    safeOpts.initialSample,
     emptyCylinderResonanceSample(),
   );
   let targets: CylinderResonanceTargets = computeCylinderResonanceTargets(sample);
@@ -48,20 +51,70 @@ export function startCylinderResonance(
   let nextStatsId = 1;
   const statsWaiters = new Map<number, (s: CylinderResonanceStats) => void>();
 
-  const url = opts.workletUrl ?? WORKLET_URL;
+  const isClosed = (): boolean => ctx.state === 'closed';
+  const emptyStats = (): CylinderResonanceStats => ({
+    blocks: 0,
+    coriolisEnv: 0,
+    windowEnv: 0,
+    axialEnv: 0,
+    peakAbs: 0,
+  });
+
+  const url =
+    typeof safeOpts.workletUrl === 'string' && safeOpts.workletUrl.length > 0
+      ? safeOpts.workletUrl
+      : WORKLET_URL;
   const loadModule = (): Promise<void> => {
+    if (isClosed()) {
+      return Promise.reject(new Error('AudioContext is closed'));
+    }
     if (!ctx.audioWorklet || typeof ctx.audioWorklet.addModule !== 'function') {
       return Promise.reject(new Error('AudioWorklet unavailable on AudioContext'));
     }
-    let promise = loadedContexts.get(ctx);
+    let byUrl = loadedModules.get(ctx);
+    if (!byUrl) {
+      byUrl = new Map<string, Promise<void>>();
+      loadedModules.set(ctx, byUrl);
+    }
+    let promise = byUrl.get(url);
     if (!promise) {
-      promise = ctx.audioWorklet.addModule(url).catch((err: unknown) => {
-        loadedContexts.delete(ctx);
-        throw err;
-      });
-      loadedContexts.set(ctx, promise);
+      promise = Promise.resolve()
+        .then(() => ctx.audioWorklet.addModule(url))
+        .catch((err: unknown) => {
+          byUrl?.delete(url);
+          throw err;
+        });
+      byUrl.set(url, promise);
     }
     return promise;
+  };
+
+  const teardownNode = (active: AudioWorkletNode): void => {
+    try {
+      active.onprocessorerror = null;
+    } catch {
+      // Ignore handler cleanup error.
+    }
+    try {
+      active.port.onmessage = null;
+    } catch {
+      // Ignore handler cleanup error.
+    }
+    try {
+      active.port.postMessage({ type: 'stop' });
+    } catch {
+      // Ignore already-closed port.
+    }
+    try {
+      active.port.close?.();
+    } catch {
+      // Ignore already-closed port.
+    }
+    try {
+      active.disconnect();
+    } catch {
+      // Ignore already-disconnected node.
+    }
   };
 
   const postQuietly = (msg: Record<string, unknown>): void => {
@@ -75,7 +128,7 @@ export function startCylinderResonance(
 
   const ready = loadModule()
     .then(() => {
-      if (stopped) return;
+      if (stopped || isClosed()) return;
       const WorkletCtor = (globalThis as { AudioWorkletNode?: typeof AudioWorkletNode })
         .AudioWorkletNode;
       if (typeof WorkletCtor !== 'function') {
@@ -89,19 +142,40 @@ export function startCylinderResonance(
           initialSample: { ...sample },
         },
       });
+      created.onprocessorerror = (ev: Event) => {
+        try {
+          obs.error(ev, { where: 'audio.cylinder_resonance.processor' });
+        } catch {
+          // Isolate telemetry errors.
+        }
+        if (node === created) {
+          node = null;
+          for (const resolve of statsWaiters.values()) {
+            resolve(emptyStats());
+          }
+          statsWaiters.clear();
+          teardownNode(created);
+        }
+      };
       created.port.onmessage = (ev: MessageEvent<Record<string, unknown> | null>) => {
         const msg = ev?.data;
         if (!msg || typeof msg !== 'object' || msg.type !== 'stats') return;
-        const id = typeof msg.id === 'number' ? msg.id : 0;
+        const id = typeof msg.id === 'number' && Number.isFinite(msg.id) ? msg.id : 0;
         const resolve = statsWaiters.get(id);
         if (!resolve) return;
         statsWaiters.delete(id);
         resolve({
-          blocks: typeof msg.blocks === 'number' ? msg.blocks : 0,
-          coriolisEnv: typeof msg.coriolisEnv === 'number' ? msg.coriolisEnv : 0,
-          windowEnv: typeof msg.windowEnv === 'number' ? msg.windowEnv : 0,
-          axialEnv: typeof msg.axialEnv === 'number' ? msg.axialEnv : 0,
-          peakAbs: typeof msg.peakAbs === 'number' ? msg.peakAbs : 0,
+          blocks: typeof msg.blocks === 'number' && Number.isFinite(msg.blocks) ? msg.blocks : 0,
+          coriolisEnv:
+            typeof msg.coriolisEnv === 'number' && Number.isFinite(msg.coriolisEnv)
+              ? msg.coriolisEnv
+              : 0,
+          windowEnv:
+            typeof msg.windowEnv === 'number' && Number.isFinite(msg.windowEnv) ? msg.windowEnv : 0,
+          axialEnv:
+            typeof msg.axialEnv === 'number' && Number.isFinite(msg.axialEnv) ? msg.axialEnv : 0,
+          peakAbs:
+            typeof msg.peakAbs === 'number' && Number.isFinite(msg.peakAbs) ? msg.peakAbs : 0,
         });
       };
 
@@ -109,12 +183,13 @@ export function startCylinderResonance(
       try {
         created.connect(target);
       } catch (err: unknown) {
-        try {
-          created.port.postMessage({ type: 'stop' });
-        } catch {
-          // Ignore close error.
-        }
+        teardownNode(created);
         throw err;
+      }
+
+      if (stopped || isClosed()) {
+        teardownNode(created);
+        return;
       }
 
       node = created;
@@ -148,7 +223,7 @@ export function startCylinderResonance(
       return targets;
     },
     setSample(patch): CylinderResonanceTargets {
-      if (stopped) return targets;
+      if (stopped || !patch || typeof patch !== 'object') return targets;
       mergeCylinderResonanceSample(sample, patch);
       targets = computeCylinderResonanceTargets(sample);
       postQuietly({ type: 'sample', patch: { ...sample } });
@@ -160,28 +235,25 @@ export function startCylinderResonance(
     },
     stats(): Promise<CylinderResonanceStats> {
       if (stopped || !node) {
-        return Promise.resolve({
-          blocks: 0,
-          coriolisEnv: 0,
-          windowEnv: 0,
-          axialEnv: 0,
-          peakAbs: 0,
-        });
+        return Promise.resolve(emptyStats());
       }
       const id = nextStatsId++;
       return new Promise<CylinderResonanceStats>((resolve) => {
-        statsWaiters.set(id, resolve);
+        const timeout = setTimeout(() => {
+          if (!statsWaiters.delete(id)) return;
+          resolve(emptyStats());
+        }, STATS_TIMEOUT_MS);
+        (timeout as { unref?: () => void }).unref?.();
+        statsWaiters.set(id, (res) => {
+          clearTimeout(timeout);
+          resolve(res);
+        });
         try {
           node?.port.postMessage({ type: 'stats', id });
         } catch {
+          clearTimeout(timeout);
           statsWaiters.delete(id);
-          resolve({
-            blocks: 0,
-            coriolisEnv: 0,
-            windowEnv: 0,
-            axialEnv: 0,
-            peakAbs: 0,
-          });
+          resolve(emptyStats());
         }
       });
     },
@@ -189,27 +261,13 @@ export function startCylinderResonance(
       if (stopped) return;
       stopped = true;
       for (const resolve of statsWaiters.values()) {
-        resolve({
-          blocks: 0,
-          coriolisEnv: 0,
-          windowEnv: 0,
-          axialEnv: 0,
-          peakAbs: 0,
-        });
+        resolve(emptyStats());
       }
       statsWaiters.clear();
-      if (node) {
-        try {
-          node.port.postMessage({ type: 'stop' });
-        } catch {
-          // Ignore already-closed port.
-        }
-        try {
-          node.disconnect();
-        } catch {
-          // Ignore already-disconnected node.
-        }
-        node = null;
+      const active = node;
+      node = null;
+      if (active) {
+        teardownNode(active);
       }
     },
   };

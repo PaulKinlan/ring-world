@@ -5,6 +5,8 @@ import {
   activateAndShareLiveLocation,
   buildLiveLocationLink,
   captureAndShareScreenshot,
+  MAX_SHARE_FLAG_CHARS,
+  MAX_SHARE_FLAGS,
 } from './actions.ts';
 import { createShareActionsUiApi } from './api.ts';
 
@@ -257,5 +259,72 @@ describe('bare-/ Share Screenshot & Live Location actions (#5323 Items #1 & #2)'
     binding.dispose();
     const afterDispose = await binding.api.shareLiveLocation?.(makeAddress());
     expect(afterDispose?.url.startsWith('https://arcward.app/w/amber-hollow/')).toBe(true);
+  });
+
+  it('enforces v2 flag token/count bounds, prototype-safe views, control-char stripping & nullish deps/state', async () => {
+    // Flag count cap, token length cap, and invalid flag token filtering.
+    const dirtyFlags = [
+      'bad flag\r\n',
+      'a'.repeat(MAX_SHARE_FLAG_CHARS + 1),
+      ...Array.from({ length: MAX_SHARE_FLAGS + 20 }, (_, i) => `Flag-${i}`),
+    ];
+    const bounded = buildLiveLocationLink(
+      'https://arcward.app',
+      makeAddress({ flags: dirtyFlags }),
+    );
+    expect(bounded.liveAddress.flags.length).toBe(MAX_SHARE_FLAGS);
+    expect(bounded.liveAddress.flags).toContain('live-presence');
+    expect(bounded.liveAddress.flags).toContain('shared-edits');
+    expect(bounded.liveAddress.flags.every((f) => /^[a-z0-9-]+$/.test(f))).toBe(true);
+
+    // Prototype-inherited flags or view coordinates are ignored cleanly.
+    const protoAddr = Object.assign(Object.create({ flags: ['evil-proto'] }), {
+      ring: 'amber-hollow',
+      overrides: {},
+    }) as WorldAddress;
+    const protoBuilt = buildLiveLocationLink('https://arcward.app', protoAddr);
+    expect(protoBuilt.liveAddress.flags).toEqual(['live-presence', 'shared-edits']);
+
+    const protoViewApp = {
+      address: makeAddress(),
+      spec: { name: 'amber-hollow' },
+      readCurrentView: () =>
+        Object.create({ pos: { ts0: 0, s: 1, u: 0, h: 1 }, look: [0, 0], timeS: 10 }),
+    } as unknown as App;
+    const shareCalls: ShareData[] = [];
+    const pngBlob = new Blob([new Uint8Array([137, 80, 78, 71])], { type: 'image/png' });
+    const res = await captureAndShareScreenshot(
+      protoViewApp,
+      makeAddress({ ring: 'amber\r\n\u0007-hollow' }),
+      {
+        origin: 'https://arcward.app',
+        capturePngBlob: async () => ({
+          blob: pngBlob,
+          filename: 'shot\r\n\u001b.png',
+        }),
+        downloadBlob: () => {},
+        navigator: {
+          share: async (data) => {
+            shareCalls.push(data);
+          },
+        },
+      },
+    );
+    expect(res.filename).toBe('shot.png');
+    expect(shareCalls[0]?.title).toBe('Arcward — amber-hollow');
+
+    // Nullish state/deps never throw in activateAndShareLiveLocation.
+    const liveRes = await activateAndShareLiveLocation(
+      makeFakeApp(makeAddress()),
+      makeAddress(),
+      null as never,
+      {
+        origin: 'https://arcward.app',
+        activateLiveSync: async () => () => {},
+        navigator: {},
+      },
+    );
+    expect(liveRes.outcome).toBe('fallback');
+    expect(liveRes.liveSyncActivated).toBe(true);
   });
 });

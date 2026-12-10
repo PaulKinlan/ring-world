@@ -122,24 +122,47 @@ export interface KernelSummary {
   readonly allWithinBudget: boolean;
 }
 
+function isPlainRecord(raw: unknown): raw is Record<string, unknown> {
+  return typeof raw === 'object' && raw !== null && !Array.isArray(raw);
+}
+
+function ownProp(obj: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
+
 export function filterKernels(
   pkg: KernelPackage | 'all',
   list: readonly WasmKernelEntry[] = WASM_KERNEL_INVENTORY,
 ): readonly WasmKernelEntry[] {
+  if (!Array.isArray(list)) return [];
   if (pkg === 'all') return list;
-  return list.filter((k) => k.pkg === pkg);
+  return list.filter((k) => isPlainRecord(k) && k.pkg === pkg);
 }
 
 export function summarizeKernels(list: readonly WasmKernelEntry[]): KernelSummary {
+  if (!Array.isArray(list)) {
+    return { count: 0, totalBytes: 0, maxBytes: 0, allWithinBudget: true };
+  }
+  let count = 0;
   let totalBytes = 0;
   let maxBytes = 0;
   let allWithinBudget = true;
   for (const k of list) {
-    totalBytes += k.bytes;
-    if (k.bytes > maxBytes) maxBytes = k.bytes;
-    if (k.bytes > MAX_WASM_BUDGET_BYTES) allWithinBudget = false;
+    if (!isPlainRecord(k)) {
+      allWithinBudget = false;
+      continue;
+    }
+    count += 1;
+    const rawBytes = ownProp(k, 'bytes');
+    if (typeof rawBytes !== 'number' || !Number.isFinite(rawBytes) || rawBytes < 0) {
+      allWithinBudget = false;
+      continue;
+    }
+    totalBytes += rawBytes;
+    if (rawBytes > maxBytes) maxBytes = rawBytes;
+    if (rawBytes > MAX_WASM_BUDGET_BYTES) allWithinBudget = false;
   }
-  return { count: list.length, totalBytes, maxBytes, allWithinBudget };
+  return { count, totalBytes, maxBytes, allWithinBudget };
 }
 
 export interface BenchmarkResult {
@@ -154,8 +177,14 @@ export interface BenchmarkResult {
 export function runWasmBenchmarks(
   opts: { readonly now?: () => number; readonly rounds?: number } = {},
 ): readonly BenchmarkResult[] {
-  const now = opts.now ?? (() => performance.now());
-  const rounds = Math.max(1, opts.rounds ?? 20);
+  const safeOpts = isPlainRecord(opts) ? opts : {};
+  const rawNow = ownProp(safeOpts, 'now');
+  const now = typeof rawNow === 'function' ? (rawNow as () => number) : () => performance.now();
+  const rawRounds = ownProp(safeOpts, 'rounds');
+  const rounds =
+    typeof rawRounds === 'number' && Number.isFinite(rawRounds)
+      ? Math.max(1, Math.min(500, Math.floor(rawRounds)))
+      : 20;
 
   const measure = (fn: () => void, iters: number): number => {
     fn();
@@ -330,6 +359,21 @@ export function createAudioPreviewController(
     readonly AudioCtor?: typeof AudioContext | null;
   } = {},
 ): AudioPreviewController {
+  const safeOpts = isPlainRecord(opts) ? opts : {};
+  const rawOnStateChange = ownProp(safeOpts, 'onStateChange');
+  const onStateChange =
+    typeof rawOnStateChange === 'function'
+      ? (rawOnStateChange as (st: {
+          activeId: string | null;
+          muted: boolean;
+          caption: string;
+        }) => void)
+      : undefined;
+  const hasExplicitAudioCtor = Object.hasOwn(safeOpts, 'AudioCtor');
+  const explicitAudioCtor = hasExplicitAudioCtor
+    ? (safeOpts.AudioCtor as typeof AudioContext | null | undefined)
+    : undefined;
+
   let activeId: string | null = null;
   let muted = false;
   let caption = 'Audio idle. Click any procedural deck button to audition.';
@@ -339,7 +383,23 @@ export function createAudioPreviewController(
   let disposed = false;
 
   const notify = (): void => {
-    opts.onStateChange?.({ activeId, muted, caption });
+    if (!onStateChange) return;
+    try {
+      onStateChange({ activeId, muted, caption });
+    } catch {
+      // Isolate UI state listeners so audio teardown/playback cannot throw.
+    }
+  };
+
+  const closeCtxSafe = (target: AudioContext): void => {
+    try {
+      const result = target.close();
+      if (result && typeof (result as Promise<unknown>).catch === 'function') {
+        void (result as Promise<unknown>).catch(() => {});
+      }
+    } catch {
+      // Ignore close errors.
+    }
   };
 
   const stopVoices = (): void => {
@@ -355,6 +415,7 @@ export function createAudioPreviewController(
   };
 
   const stop = (): void => {
+    if (disposed) return;
     stopVoices();
     activeId = null;
     caption = muted ? 'Muted · Audio stopped.' : 'Audio stopped.';
@@ -362,7 +423,7 @@ export function createAudioPreviewController(
   };
 
   const play = (id: string): boolean => {
-    if (disposed) return false;
+    if (disposed || typeof id !== 'string') return false;
     const preset = AUDIO_PRESETS.find((p) => p.id === id);
     if (!preset) return false;
     stopVoices();
@@ -370,21 +431,28 @@ export function createAudioPreviewController(
     caption = muted ? `Muted · ${preset.caption}` : `Playing: ${preset.caption}`;
 
     const Ctor =
-      opts.AudioCtor === undefined
+      explicitAudioCtor === undefined && !hasExplicitAudioCtor
         ? typeof globalThis !== 'undefined'
           ? (globalThis as { AudioContext?: typeof AudioContext }).AudioContext
           : undefined
-        : opts.AudioCtor;
+        : explicitAudioCtor;
     if (typeof Ctor === 'function') {
+      let createdCtx: AudioContext | null = null;
       try {
         if (!ctx) {
-          ctx = new Ctor();
-          masterGain = ctx.createGain();
-          masterGain.gain.value = muted ? 0 : 0.12;
-          masterGain.connect(ctx.destination);
+          createdCtx = new Ctor();
+          const gainNode = createdCtx.createGain();
+          gainNode.gain.value = muted ? 0 : 0.12;
+          gainNode.connect(createdCtx.destination);
+          ctx = createdCtx;
+          masterGain = gainNode;
+          createdCtx = null;
         }
-        if (ctx.state === 'suspended') {
-          void ctx.resume();
+        if (ctx.state === 'suspended' && typeof ctx.resume === 'function') {
+          const resumed = ctx.resume();
+          if (resumed && typeof (resumed as Promise<unknown>).catch === 'function') {
+            void (resumed as Promise<unknown>).catch(() => {});
+          }
         }
         const oscs: OscillatorNode[] = [];
         for (const mult of preset.harmonics) {
@@ -400,6 +468,9 @@ export function createAudioPreviewController(
         }
         activeOscs = oscs;
       } catch {
+        if (createdCtx) {
+          closeCtxSafe(createdCtx);
+        }
         // Audio hardware absent or blocked; caption state still updates cleanly.
       }
     }
@@ -431,11 +502,7 @@ export function createAudioPreviewController(
     stopVoices();
     activeId = null;
     if (ctx) {
-      try {
-        void ctx.close();
-      } catch {
-        // Ignore close errors.
-      }
+      closeCtxSafe(ctx);
       ctx = null;
       masterGain = null;
     }
@@ -457,6 +524,7 @@ export function renderBudgetChartSvg(
   doc: Document,
   entries: readonly WasmKernelEntry[],
 ): SVGSVGElement {
+  const safeEntries = Array.isArray(entries) ? entries : [];
   const width = 920;
   const height = 220;
   const padL = 44;
@@ -473,7 +541,7 @@ export function renderBudgetChartSvg(
   svg.setAttribute('role', 'img');
   svg.setAttribute(
     'aria-label',
-    `Byte size chart of ${entries.length} WASM kernels relative to ${MAX_WASM_BUDGET_BYTES} byte cap`,
+    `Byte size chart of ${safeEntries.length} WASM kernels relative to ${MAX_WASM_BUDGET_BYTES} byte cap`,
   );
 
   // 4,096 B budget reference line.
@@ -496,13 +564,17 @@ export function renderBudgetChartSvg(
   capLabel.textContent = `Sync limit: ${MAX_WASM_BUDGET_BYTES} B`;
   svg.appendChild(capLabel);
 
-  const n = Math.max(1, entries.length);
+  const n = Math.max(1, safeEntries.length);
   const step = innerW / n;
   const barW = Math.max(2, step - 2);
-  for (let i = 0; i < entries.length; i++) {
-    const k = entries[i];
-    if (!k) continue;
-    const h = Math.max(2, (k.bytes / maxVal) * innerH);
+  for (let i = 0; i < safeEntries.length; i++) {
+    const k = safeEntries[i];
+    if (!isPlainRecord(k)) continue;
+    const rawBytes = ownProp(k, 'bytes');
+    const safeBytes =
+      typeof rawBytes === 'number' && Number.isFinite(rawBytes) && rawBytes >= 0 ? rawBytes : 0;
+    const clampedBytes = Math.min(maxVal, safeBytes);
+    const h = Math.max(2, (clampedBytes / maxVal) * innerH);
     const x = padL + i * step;
     const y = padT + innerH - h;
     const rect = doc.createElementNS(SVG_NS, 'rect');
@@ -511,9 +583,14 @@ export function renderBudgetChartSvg(
     rect.setAttribute('width', barW.toFixed(1));
     rect.setAttribute('height', h.toFixed(1));
     rect.setAttribute('rx', '1');
-    rect.setAttribute('fill', k.bytes <= MAX_WASM_BUDGET_BYTES ? '#4db8a8' : '#e06c75');
+    const within =
+      typeof rawBytes === 'number' &&
+      Number.isFinite(rawBytes) &&
+      rawBytes >= 0 &&
+      rawBytes <= MAX_WASM_BUDGET_BYTES;
+    rect.setAttribute('fill', within ? '#4db8a8' : '#e06c75');
     const title = doc.createElementNS(SVG_NS, 'title');
-    title.textContent = `${k.pkg}/${k.name}: ${k.bytes} B`;
+    title.textContent = `${String(k.pkg)}/${String(k.name)}: ${safeBytes} B`;
     rect.appendChild(title);
     svg.appendChild(rect);
   }
@@ -535,7 +612,19 @@ function el<K extends keyof HTMLElementTagNameMap>(
 
 /** Mounts the interactive lab into `#app` and wires bfcache `pagehide`/`pageshow` teardown. */
 export function mountWasmAudioLab(doc: Document, win: Window, mountEl: HTMLElement): () => void {
+  if (!doc || !win || !mountEl) return () => {};
   let activePkg: KernelPackage | 'all' = 'all';
+  let disposed = false;
+  const cleanups: Array<() => void> = [];
+
+  const listen = (target: EventTarget, type: string, fn: EventListener): void => {
+    target.addEventListener(type, fn);
+    cleanups.push(() => {
+      if (typeof target.removeEventListener === 'function') {
+        target.removeEventListener(type, fn);
+      }
+    });
+  };
 
   const headerPanel = el(doc, 'section', { class: 'lab-panel' });
   const header = el(doc, 'div', { class: 'lab-header' });
@@ -568,6 +657,7 @@ export function mountWasmAudioLab(doc: Document, win: Window, mountEl: HTMLEleme
   const chartWrap = el(doc, 'div', { class: 'lab-chart-wrap' });
 
   const syncChart = (): void => {
+    if (disposed) return;
     const filtered = filterKernels(activePkg);
     const sum = summarizeKernels(filtered);
     chartSummary.textContent = `${sum.count} kernels · ${sum.totalBytes.toLocaleString('en-US')} B total · max ${sum.maxBytes} B (limit ${MAX_WASM_BUDGET_BYTES} B)`;
@@ -584,7 +674,7 @@ export function mountWasmAudioLab(doc: Document, win: Window, mountEl: HTMLEleme
       { type: 'button', class: 'lab-btn', 'aria-pressed': pkg === 'all' ? 'true' : 'false' },
       pkg === 'all' ? 'All (70)' : pkg,
     );
-    btn.addEventListener('click', () => {
+    listen(btn, 'click', () => {
       activePkg = pkg;
       syncChart();
     });
@@ -633,7 +723,8 @@ export function mountWasmAudioLab(doc: Document, win: Window, mountEl: HTMLEleme
     benchGrid.replaceChildren(...cards);
   };
 
-  runBenchBtn.addEventListener('click', () => {
+  listen(runBenchBtn, 'click', () => {
+    if (disposed) return;
     const results = runWasmBenchmarks();
     renderBenchResults(results);
     benchStatus.textContent = `Completed ${results.length} live WASM vs TS benchmarks.`;
@@ -677,12 +768,12 @@ export function mountWasmAudioLab(doc: Document, win: Window, mountEl: HTMLEleme
       { type: 'button', class: 'lab-btn', 'aria-pressed': 'false' },
       preset.label,
     );
-    b.addEventListener('click', () => audioCtrl.play(preset.id));
+    listen(b, 'click', () => audioCtrl.play(preset.id));
     deckBtns.set(preset.id, b);
     audioRow.append(b);
   }
-  muteBtn.addEventListener('click', () => audioCtrl.toggleMute());
-  stopBtn.addEventListener('click', () => audioCtrl.stop());
+  listen(muteBtn, 'click', () => audioCtrl.toggleMute());
+  listen(stopBtn, 'click', () => audioCtrl.stop());
   audioRow.append(muteBtn, stopBtn);
   audioCaption.textContent = audioCtrl.state().caption;
   audioPanel.append(audioRow, audioCaption);
@@ -701,8 +792,12 @@ export function mountWasmAudioLab(doc: Document, win: Window, mountEl: HTMLEleme
   win.addEventListener('pageshow', onPageShow);
 
   return () => {
+    if (disposed) return;
+    disposed = true;
     win.removeEventListener('pagehide', onPageHide);
     win.removeEventListener('pageshow', onPageShow);
+    for (const off of cleanups) off();
+    cleanups.length = 0;
     audioCtrl.dispose();
     mountEl.replaceChildren();
   };

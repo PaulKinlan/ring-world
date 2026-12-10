@@ -75,6 +75,8 @@ export interface CavesLightingSender {
   close(): void;
 }
 
+export const MAX_CAVES_LIGHTING_RING_KEY_CHARS = 256;
+
 const DEFAULT_HEADLAMP_OFF: SuitHeadlampRenderState = {
   enabled: false,
   radiusM: 28,
@@ -83,7 +85,19 @@ const DEFAULT_HEADLAMP_OFF: SuitHeadlampRenderState = {
   focus: 0.4,
 };
 
+function own<T extends object>(obj: T, key: string): unknown {
+  return Object.hasOwn(obj, key) ? (obj as Record<string, unknown>)[key] : undefined;
+}
+
+function normalizeRingKey(raw: unknown): RingKey | null {
+  if (typeof raw !== 'string') return null;
+  if (raw.length === 0 || raw.length > MAX_CAVES_LIGHTING_RING_KEY_CHARS) return null;
+  return raw;
+}
+
 const takesCavesLighting = (pass: RenderPass): pass is RenderPass & CavesLightingPassTaker =>
+  !!pass &&
+  typeof pass === 'object' &&
   typeof (pass as Partial<CavesLightingPassTaker>).setCaveContext === 'function' &&
   typeof (pass as Partial<CavesLightingPassTaker>).setShafts === 'function' &&
   typeof (pass as Partial<CavesLightingPassTaker>).setPointLights === 'function' &&
@@ -91,22 +105,24 @@ const takesCavesLighting = (pass: RenderPass): pass is RenderPass & CavesLightin
 
 /** Type guard for the private pre/post-init caves-lighting MessagePort handoff message. */
 export function isCavesLightingPortMessage(value: unknown): value is CavesLightingPortMessage {
-  if (typeof value !== 'object' || value === null) return false;
-  const rec = value as Record<string, unknown>;
-  if (rec.__arcwardCavesLightingPort !== true) return false;
-  const port = rec.port;
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  if (own(value, '__arcwardCavesLightingPort') !== true) return false;
+  const port = own(value, 'port');
   return (
     typeof port === 'object' &&
     port !== null &&
+    !Array.isArray(port) &&
     typeof (port as Partial<MessagePort>).addEventListener === 'function'
   );
 }
 
 /** Creates a main-thread sender wrapping the transferred `MessagePort` to the render worker. */
-export function createCavesLightingSender(port: MessagePort): CavesLightingSender {
+export function createCavesLightingSender(
+  port: MessagePort | null | undefined,
+): CavesLightingSender {
   let closed = false;
   const post = (payload: CavesLightingPortPayload): void => {
-    if (closed) return;
+    if (closed || !port || typeof port.postMessage !== 'function') return;
     try {
       port.postMessage(payload);
     } catch {
@@ -115,16 +131,19 @@ export function createCavesLightingSender(port: MessagePort): CavesLightingSende
   };
   return {
     send(rk: RingKey, state: CavesLightingRenderState): void {
-      post({ type: 'setState', ringKey: rk, state });
+      const cleanKey = normalizeRingKey(rk);
+      if (!cleanKey) return;
+      post({ type: 'setState', ringKey: cleanKey, state });
     },
     clear(rk?: RingKey): void {
-      post(rk !== undefined ? { type: 'clear', ringKey: rk } : { type: 'clear' });
+      const cleanKey = rk === undefined ? null : normalizeRingKey(rk);
+      post(cleanKey ? { type: 'clear', ringKey: cleanKey } : { type: 'clear' });
     },
     close(): void {
       if (closed) return;
       closed = true;
       try {
-        port.close();
+        port?.close?.();
       } catch {
         // Ignore already-closed ports.
       }
@@ -140,6 +159,8 @@ export function attachCavesLightingRenderBridge(
   scope: Pick<WorkerScope, 'addEventListener'>,
   baseHooks: RenderWorkerHooks = {},
 ): RenderWorkerHooks {
+  const safeBase: RenderWorkerHooks =
+    baseHooks && typeof baseHooks === 'object' && !Array.isArray(baseHooks) ? baseHooks : {};
   let activePort: MessagePort | null = null;
   let activeRingKey: RingKey | null = null;
   let latestState: {
@@ -165,7 +186,11 @@ export function attachCavesLightingRenderBridge(
           taker.setSuitHeadlamp(state.headlamp);
         }
       } catch (err) {
-        obs.error(err, { kind: 'render.caves-lighting.set' });
+        try {
+          obs.error(err, { kind: 'render.caves-lighting.set' });
+        } catch {
+          // Isolate telemetry failures inside bridge callbacks.
+        }
       }
     }
   };
@@ -180,37 +205,54 @@ export function attachCavesLightingRenderBridge(
   };
 
   const onPortMessage = (ev: MessageEvent): void => {
-    const data = ev.data as Partial<CavesLightingPortPayload> | null | undefined;
-    if (!data || typeof data !== 'object') return;
-    if (data.type === 'clear') {
-      if (data.ringKey === undefined || latestState?.ringKey === data.ringKey) {
-        latestState = null;
+    const data = ev?.data;
+    if (!data || typeof data !== 'object' || Array.isArray(data)) return;
+    const msgType = own(data, 'type');
+    if (msgType === 'clear') {
+      const rawKey = own(data, 'ringKey');
+      if (rawKey !== undefined) {
+        const cleanKey = normalizeRingKey(rawKey);
+        if (!cleanKey) return;
+        if (latestState?.ringKey === cleanKey) {
+          latestState = null;
+        }
+        if (activeRingKey === null || cleanKey === activeRingKey) {
+          pushToTakers(null);
+        }
+        return;
       }
-      if (data.ringKey === undefined || activeRingKey === null || data.ringKey === activeRingKey) {
-        pushToTakers(null);
-      }
+      latestState = null;
+      pushToTakers(null);
       return;
     }
-    if (
-      data.type === 'setState' &&
-      typeof data.ringKey === 'string' &&
-      data.state &&
-      typeof data.state === 'object' &&
-      Array.isArray(data.state.shafts) &&
-      Array.isArray(data.state.pointLights) &&
-      data.state.headlamp &&
-      typeof data.state.headlamp === 'object'
-    ) {
-      latestState = { ringKey: data.ringKey, state: data.state };
-      if (activeRingKey === null || data.ringKey === activeRingKey) {
-        pushToTakers(data.state);
+    if (msgType === 'setState') {
+      const cleanKey = normalizeRingKey(own(data, 'ringKey'));
+      const state = own(data, 'state');
+      if (!cleanKey || !state || typeof state !== 'object' || Array.isArray(state)) return;
+      const shafts = own(state, 'shafts');
+      const pointLights = own(state, 'pointLights');
+      const headlamp = own(state, 'headlamp');
+      if (
+        !Array.isArray(shafts) ||
+        !Array.isArray(pointLights) ||
+        !headlamp ||
+        typeof headlamp !== 'object' ||
+        Array.isArray(headlamp)
+      ) {
+        return;
+      }
+      const typedState = state as CavesLightingRenderState;
+      latestState = { ringKey: cleanKey, state: typedState };
+      if (activeRingKey === null || cleanKey === activeRingKey) {
+        pushToTakers(typedState);
       }
     }
   };
 
-  const safeRingKey = (spec: RingSpec): RingKey | null => {
+  const safeRingKey = (spec: RingSpec | null | undefined): RingKey | null => {
+    if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return null;
     try {
-      return ringKey(spec);
+      return normalizeRingKey(ringKey(spec));
     } catch {
       return null;
     }
@@ -225,24 +267,36 @@ export function attachCavesLightingRenderBridge(
         // Ignore teardown errors on prior port.
       }
       try {
-        activePort.close();
+        activePort.close?.();
       } catch {
         // Ignore already-closed ports.
       }
     }
     activePort = port;
-    port.addEventListener('message', onPortMessage);
-    port.start?.();
+    try {
+      port.addEventListener('message', onPortMessage);
+      port.start?.();
+    } catch {
+      // Ignore closed/stubbed ports.
+    }
   };
 
-  scope.addEventListener('message', (ev: MessageEvent) => {
-    if (!isCavesLightingPortMessage(ev.data)) return;
-    bindPort(ev.data.port);
-  });
+  try {
+    scope?.addEventListener?.('message', (ev: MessageEvent) => {
+      if (!isCavesLightingPortMessage(ev?.data)) return;
+      bindPort(ev.data.port);
+    });
+  } catch {
+    // Ignore malformed or read-only worker scopes.
+  }
 
   return {
     onInit(init) {
-      baseHooks.onInit?.(init);
+      try {
+        safeBase.onInit?.(init);
+      } catch {
+        // Isolate downstream hook errors.
+      }
     },
     onRing(spec: RingSpec) {
       const nextKey = safeRingKey(spec);
@@ -252,13 +306,21 @@ export function attachCavesLightingRenderBridge(
         latestState = null;
         pushToTakers(null);
       }
-      baseHooks.onRing?.(spec);
+      try {
+        safeBase.onRing?.(spec);
+      } catch {
+        // Isolate downstream hook errors.
+      }
     },
     onPasses(passes: readonly RenderPass[], ring: RingSpec) {
       activeRingKey = safeRingKey(ring);
-      takers = passes.filter(takesCavesLighting);
+      takers = Array.isArray(passes) ? passes.filter(takesCavesLighting) : [];
       replayActive();
-      baseHooks.onPasses?.(passes, ring);
+      try {
+        safeBase.onPasses?.(passes, ring);
+      } catch {
+        // Isolate downstream hook errors.
+      }
     },
   };
 }

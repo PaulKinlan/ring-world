@@ -7,6 +7,7 @@ import { ringKey } from '@arcward/ringspec';
 
 export const SKY_TRAILS_MAX_BRIDGE_ITEMS = 16;
 export const SKY_TRAILS_PORT_KEY = '__arcwardSkyTrailsPort';
+export const MAX_SKY_TRAILS_RING_KEY_CHARS = 256;
 
 export type SkyTrailKind = 'cargo' | 'glider';
 
@@ -73,7 +74,8 @@ function clampFinite(value: unknown, lo: number, hi: number, fallback: number): 
   return clamped === 0 ? 0 : clamped;
 }
 
-function safeRingKey(spec: RingSpec): RingKey | null {
+function safeRingKey(spec: RingSpec | null | undefined): RingKey | null {
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return null;
   try {
     return ringKey(spec);
   } catch {
@@ -81,42 +83,56 @@ function safeRingKey(spec: RingSpec): RingKey | null {
   }
 }
 
+function ownProp<T>(obj: Record<string, unknown>, key: string): T | undefined {
+  return Object.hasOwn(obj, key) ? (obj[key] as T) : undefined;
+}
+
 export function sanitizeSkyTrailItem(raw: unknown): SkyTrailNodeInput | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const item = raw as Partial<SkyTrailNodeInput>;
-  const p = item.pos;
+  const rec = raw as Record<string, unknown>;
+  const rawPos = ownProp<unknown>(rec, 'pos');
+  if (!rawPos || typeof rawPos !== 'object' || Array.isArray(rawPos)) {
+    return null;
+  }
+  const p = rawPos as Record<string, unknown>;
+  const ts0 = ownProp<unknown>(p, 'ts0');
+  const s = ownProp<unknown>(p, 's');
+  const u = ownProp<unknown>(p, 'u');
+  const h = ownProp<unknown>(p, 'h');
   if (
-    !p ||
-    typeof p !== 'object' ||
-    Array.isArray(p) ||
-    typeof p.ts0 !== 'number' ||
-    typeof p.s !== 'number' ||
-    typeof p.u !== 'number' ||
-    typeof p.h !== 'number' ||
-    !Number.isFinite(p.ts0) ||
-    !Number.isFinite(p.s) ||
-    !Number.isFinite(p.u) ||
-    !Number.isFinite(p.h)
+    typeof ts0 !== 'number' ||
+    typeof s !== 'number' ||
+    typeof u !== 'number' ||
+    typeof h !== 'number' ||
+    !Number.isFinite(ts0) ||
+    !Number.isFinite(s) ||
+    !Number.isFinite(u) ||
+    !Number.isFinite(h)
   ) {
     return null;
   }
 
-  const tanS = clampFinite(item.tanS, -100, 100, 0);
-  const tanU = clampFinite(item.tanU, -100, 100, 0);
-  const tanH = clampFinite(item.tanH, -100, 100, 0);
+  const tanS = clampFinite(ownProp<unknown>(rec, 'tanS'), -100, 100, 0);
+  const tanU = clampFinite(ownProp<unknown>(rec, 'tanU'), -100, 100, 0);
+  const tanH = clampFinite(ownProp<unknown>(rec, 'tanH'), -100, 100, 0);
   if (tanS * tanS + tanU * tanU + tanH * tanH <= 1e-8) return null;
 
   return {
-    pos: { ts0: p.ts0, s: p.s, u: p.u, h: p.h },
+    pos: {
+      ts0: ts0 === 0 ? 0 : ts0,
+      s: s === 0 ? 0 : s,
+      u: u === 0 ? 0 : u,
+      h: h === 0 ? 0 : h,
+    },
     tanS,
     tanU,
     tanH,
-    lengthM: clampFinite(item.lengthM, 10, 60_000, 10_000),
-    widthM: clampFinite(item.widthM, 1.5, 180, 24),
-    curveU: clampFinite(item.curveU, -4_000, 4_000, 0),
-    intensity: clampFinite(item.intensity, 0, 2.0, 1),
-    kind: item.kind === 'glider' ? 'glider' : 'cargo',
-    phaseSeed: clampFinite(item.phaseSeed, -100, 100, 0),
+    lengthM: clampFinite(ownProp<unknown>(rec, 'lengthM'), 10, 60_000, 10_000),
+    widthM: clampFinite(ownProp<unknown>(rec, 'widthM'), 1.5, 180, 24),
+    curveU: clampFinite(ownProp<unknown>(rec, 'curveU'), -4_000, 4_000, 0),
+    intensity: clampFinite(ownProp<unknown>(rec, 'intensity'), 0, 2.0, 1),
+    kind: ownProp<unknown>(rec, 'kind') === 'glider' ? 'glider' : 'cargo',
+    phaseSeed: clampFinite(ownProp<unknown>(rec, 'phaseSeed'), -100, 100, 0),
   };
 }
 
@@ -130,11 +146,19 @@ function sanitizeNodeArray(raw: unknown): SkyTrailNodeInput[] {
   return out;
 }
 
-export function createSkyTrailsSender(port: MessagePort): SkyTrailsSender {
+export function createSkyTrailsSender(port: MessagePort | null | undefined): SkyTrailsSender {
   let closed = false;
   return {
     send(key, nodes, opts) {
-      if (closed || typeof key !== 'string' || !key) return;
+      if (
+        closed ||
+        !port ||
+        typeof key !== 'string' ||
+        key.length === 0 ||
+        key.length > MAX_SKY_TRAILS_RING_KEY_CHARS
+      ) {
+        return;
+      }
       try {
         port.postMessage({
           type: 'setSkyTrails',
@@ -144,36 +168,36 @@ export function createSkyTrailsSender(port: MessagePort): SkyTrailsSender {
           reducedMotion: opts?.reducedMotion,
         } satisfies SkyTrailsPortPayload);
       } catch {
-        // Ignore send errors on closed/torn-down channels.
+        closed = true;
       }
     },
     setReducedMotion(reducedMotion) {
-      if (closed) return;
+      if (closed || !port) return;
       try {
         port.postMessage({
           type: 'setReducedMotion',
           reducedMotion: Boolean(reducedMotion),
         } satisfies SkyTrailsPortPayload);
       } catch {
-        // Ignore send errors on closed/torn-down channels.
+        closed = true;
       }
     },
     clear(key) {
-      if (closed) return;
+      if (closed || !port) return;
       try {
         port.postMessage({
           type: 'clear',
           ...(key ? { ringKey: key } : {}),
         } satisfies SkyTrailsPortPayload);
       } catch {
-        // Ignore send errors on closed/torn-down channels.
+        closed = true;
       }
     },
     close() {
       if (closed) return;
       closed = true;
       try {
-        port.close();
+        port?.close();
       } catch {
         // Ignore double-close.
       }
@@ -181,10 +205,16 @@ export function createSkyTrailsSender(port: MessagePort): SkyTrailsSender {
   };
 }
 
-function isSkyTrailsPortMsg(raw: unknown): raw is SkyTrailsPortMessage {
-  if (!raw || typeof raw !== 'object') return false;
-  const candidate = raw as Partial<SkyTrailsPortMessage>;
-  return candidate.__arcwardSkyTrailsPort === true && !!candidate.port;
+export function isSkyTrailsPortMessage(raw: unknown): raw is SkyTrailsPortMessage {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+  const rec = raw as Record<string, unknown>;
+  const port = ownProp<unknown>(rec, 'port');
+  return (
+    Object.hasOwn(rec, SKY_TRAILS_PORT_KEY) &&
+    rec[SKY_TRAILS_PORT_KEY] === true &&
+    !!port &&
+    typeof (port as Partial<MessagePort>).addEventListener === 'function'
+  );
 }
 
 /**
@@ -222,9 +252,12 @@ export function attachSkyTrailsRenderBridge(
 
   const handlePayload = (raw: unknown): void => {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
-    const msg = raw as Partial<SkyTrailsPortPayload>;
-    if (msg.type === 'setReducedMotion') {
-      lastReducedMotion = Boolean(msg.reducedMotion);
+    const rec = raw as Record<string, unknown>;
+    const msgType = ownProp<unknown>(rec, 'type');
+    if (msgType === 'setReducedMotion') {
+      const nextRm = ownProp<unknown>(rec, 'reducedMotion');
+      if (typeof nextRm !== 'boolean') return;
+      lastReducedMotion = nextRm;
       for (const taker of takers) {
         try {
           taker.setReducedMotion?.(lastReducedMotion);
@@ -234,27 +267,38 @@ export function attachSkyTrailsRenderBridge(
       }
       return;
     }
-    if (msg.type === 'clear') {
-      if (msg.ringKey && lastRingKey && msg.ringKey !== lastRingKey) return;
+    if (msgType === 'clear') {
+      const targetKey = ownProp<unknown>(rec, 'ringKey');
+      if (targetKey !== undefined && typeof targetKey !== 'string') return;
+      if (targetKey && lastRingKey && targetKey !== lastRingKey) return;
       lastNodes = [];
       lastRingKey = null;
       lastActive = false;
       pushToPass();
       return;
     }
-    if (msg.type !== 'setSkyTrails') return;
-    if (typeof msg.ringKey !== 'string' || !msg.ringKey) return;
-    if (activeRingKey !== null && msg.ringKey !== activeRingKey) return;
-    lastRingKey = msg.ringKey;
-    lastNodes = sanitizeNodeArray(msg.nodes);
-    if (typeof msg.active === 'boolean') lastActive = msg.active;
-    if (typeof msg.reducedMotion === 'boolean') lastReducedMotion = msg.reducedMotion;
+    if (msgType !== 'setSkyTrails') return;
+    const nextKey = ownProp<unknown>(rec, 'ringKey');
+    if (
+      typeof nextKey !== 'string' ||
+      nextKey.length === 0 ||
+      nextKey.length > MAX_SKY_TRAILS_RING_KEY_CHARS
+    ) {
+      return;
+    }
+    if (activeRingKey !== null && nextKey !== activeRingKey) return;
+    lastRingKey = nextKey;
+    lastNodes = sanitizeNodeArray(ownProp<unknown>(rec, 'nodes'));
+    const nextActive = ownProp<unknown>(rec, 'active');
+    if (typeof nextActive === 'boolean') lastActive = nextActive;
+    const nextRm = ownProp<unknown>(rec, 'reducedMotion');
+    if (typeof nextRm === 'boolean') lastReducedMotion = nextRm;
     pushToPass();
   };
 
   const onPortMessage = (event: MessageEvent<unknown>): void => {
     try {
-      handlePayload(event.data);
+      handlePayload(event?.data);
     } catch (err) {
       obs.error(err, { kind: 'render.sky_trails.bridge' });
     }
@@ -279,18 +323,24 @@ export function attachSkyTrailsRenderBridge(
     }
   };
 
-  scope.addEventListener('message', (event: MessageEvent<unknown>) => {
-    if (isSkyTrailsPortMsg(event.data)) {
-      bindPort(event.data.port);
-    }
-  });
+  try {
+    scope?.addEventListener?.('message', (event: MessageEvent<unknown>) => {
+      if (isSkyTrailsPortMessage(event?.data)) {
+        bindPort(event.data.port);
+      }
+    });
+  } catch {
+    // Isolate non-standard worker scopes.
+  }
 
-  const baseOnInit = baseHooks.onInit;
-  const baseOnRing = baseHooks.onRing;
-  const baseOnPasses = baseHooks.onPasses;
+  const safeHooks: RenderWorkerHooks =
+    baseHooks && typeof baseHooks === 'object' && !Array.isArray(baseHooks) ? baseHooks : {};
+  const baseOnInit = typeof safeHooks.onInit === 'function' ? safeHooks.onInit : undefined;
+  const baseOnRing = typeof safeHooks.onRing === 'function' ? safeHooks.onRing : undefined;
+  const baseOnPasses = typeof safeHooks.onPasses === 'function' ? safeHooks.onPasses : undefined;
 
   return {
-    ...baseHooks,
+    ...safeHooks,
     ...(baseOnInit ? { onInit: (init) => baseOnInit(init) } : {}),
     onRing(spec: RingSpec) {
       const nextKey = safeRingKey(spec);

@@ -161,6 +161,7 @@ describe('WingtipTrailsPass (WebGPU, ?flags=wingtip-trails)', () => {
     const frozenB = await captureFrame(r);
     expect(rgbTotals(frozenA.rgba).lit).toBeGreaterThan(80);
     expect(diffRgbPixels(frozenA.rgba, frozenB.rgba)).toBe(0);
+    expect(pass.stats.lastUploadedBytes).toBe(0);
     pass.setReducedMotion(false);
 
     // 5. O'Neill Option B cylinder (ends === 'caps', bands === 3): strictly 0 contrails inside Window Strip 1

@@ -156,13 +156,14 @@ export async function emitAgentPresencePose(
   if (ns && typeof ns.idFromName === 'function' && typeof ns.get === 'function') {
     try {
       const stub = ns.get(ns.idFromName(shardId));
-      await stub.fetch(
+      const res = await stub.fetch(
         new Request('https://region-shard.internal/internal/agent-pose', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload),
         }),
       );
+      await res.body?.cancel().catch(() => {});
       emitted = true;
     } catch {
       // Best-effort DO bridge must never fail an MCP tool call.

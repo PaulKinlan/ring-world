@@ -236,6 +236,7 @@ describe('GalacticRiftPass (WebGPU, ?flags=galactic-rift)', () => {
     });
     const rm2 = await captureFrame(renderer);
     expect(maxByteDiff(rm1.rgba, rm2.rgba)).toBe(0);
+    expect(pass.lastUploadedBytes).toBe(0);
     pass.setReducedMotion(false);
 
     // 8. Strict 0-draw skips: Option A solid cylinder & bright daylight

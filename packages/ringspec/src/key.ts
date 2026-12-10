@@ -44,6 +44,18 @@ export function specFingerprint(spec: RingSpec): string {
   return fingerprint64(utf8.encode(canonicalSpec(spec)));
 }
 
+function ownProp<T extends object, K extends keyof T>(obj: T, key: K): T[K] | undefined {
+  return Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
+
+function hasControlChar(s: string): boolean {
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c <= 0x1f || (c >= 0x7f && c <= 0x9f)) return true;
+  }
+  return false;
+}
+
 /**
  * `${gen}:${seed as 16 hex digits}:${hash}`. The hash covers everything the overrides can
  * change. A spec does not record which of its values were overrides, so the hash is taken
@@ -54,12 +66,25 @@ export function ringKey(spec: RingSpec): RingKey {
   if (!spec || typeof spec !== 'object' || Array.isArray(spec)) {
     throw new RangeError('ringKey: spec must be an object');
   }
-  if (typeof spec.seed !== 'bigint') {
-    throw new RangeError(`ringKey: spec.seed must be a bigint, got ${typeof spec.seed}`);
+  const ownSeed = ownProp(spec, 'seed');
+  if (typeof ownSeed !== 'bigint') {
+    throw new RangeError(`ringKey: spec.seed must be a bigint, got ${typeof ownSeed}`);
+  }
+  const ownGen = ownProp(spec, 'gen');
+  if (
+    ownGen !== undefined &&
+    (typeof ownGen !== 'string' ||
+      ownGen.trim() === '' ||
+      ownGen.includes(':') ||
+      hasControlChar(ownGen))
+  ) {
+    throw new RangeError(
+      'ringKey: spec.gen must be a non-empty string without ":" or control characters',
+    );
   }
   const { name: _name, ...built } = spec;
   const h = fingerprint64(utf8.encode(JSON.stringify(canonicalValue(built))));
-  return `${spec.gen}:${hex16(spec.seed)}:${h}`;
+  return `${ownGen}:${hex16(ownSeed)}:${h}`;
 }
 
 /** Edge of a named sector (07), from the spec's ring class. Throws for a class with no content file. */
@@ -67,5 +92,9 @@ export function sectorSizeM(spec: RingSpec): number {
   if (!spec || typeof spec !== 'object' || Array.isArray(spec)) {
     throw new RangeError('sectorSizeM: spec must be an object');
   }
-  return ringClass(spec.ringClass).sectorSizeM;
+  const ownRingClass = ownProp(spec, 'ringClass');
+  if (typeof ownRingClass !== 'string' || ownRingClass.length === 0) {
+    throw new RangeError('sectorSizeM: spec.ringClass must be a non-empty string');
+  }
+  return ringClass(ownRingClass).sectorSizeM;
 }

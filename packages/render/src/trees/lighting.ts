@@ -138,13 +138,13 @@ fn safeNormalizeTree(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
 }
 
 // NaN- and +Inf-safe hue-preserving HDR headroom clamp (TREE_HDR_CAP = 3.2) keeping sunlit crowns crisp without clipping hue.
+// Uses ordered comparisons (>= 0.0 and <= 1e20) rather than self-equality so Apple Metal 3 -ffast-math cannot fold NaN checks away.
 fn treeHdrClamp(rgb: vec3<f32>) -> vec3<f32> {
-  let finite = vec3<f32>(
-    select(0.0, rgb.r, rgb.r == rgb.r),
-    select(0.0, rgb.g, rgb.g == rgb.g),
-    select(0.0, rgb.b, rgb.b == rgb.b),
+  let clean = select(
+    select(vec3<f32>(0.0), vec3<f32>(1e20), rgb > vec3<f32>(1e20)),
+    rgb,
+    (rgb >= vec3<f32>(0.0)) & (rgb <= vec3<f32>(1e20)),
   );
-  let clean = clamp(finite, vec3<f32>(0.0), vec3<f32>(1e20));
   let peak = max(clean.r, max(clean.g, clean.b));
   let scale = select(1.0, 3.2 / max(peak, 3.2), peak > 3.2);
   return clean * scale;
@@ -159,18 +159,27 @@ fn shadeTreeLit(
 ) -> vec3<f32> {
   let N = safeNormalizeTree(worldN, vec3<f32>(0.0, 0.0, 1.0));
   let L = safeNormalizeTree(frame.sunDir.xyz, vec3<f32>(0.0, 0.0, 1.0));
-  let sunVis = clamp(select(0.0, frame.sunDir.w, frame.sunDir.w == frame.sunDir.w), 0.0, 1.0);
-  let rawSun = frame.sunColor.rgb;
-  let finiteSun = vec3<f32>(
-    select(0.0, rawSun.r, rawSun.r == rawSun.r),
-    select(0.0, rawSun.g, rawSun.g == rawSun.g),
-    select(0.0, rawSun.b, rawSun.b == rawSun.b),
+  let rawSunVis = frame.sunDir.w;
+  let sunVis = select(
+    select(0.0, 1.0, rawSunVis > 1.0),
+    rawSunVis,
+    rawSunVis >= 0.0 && rawSunVis <= 1.0,
   );
-  let sunCol = clamp(finiteSun, vec3<f32>(0.0), vec3<f32>(1e12));
+  let rawSun = frame.sunColor.rgb;
+  let sunCol = select(
+    select(vec3<f32>(0.0), vec3<f32>(1e12), rawSun > vec3<f32>(1e12)),
+    rawSun,
+    (rawSun >= vec3<f32>(0.0)) & (rawSun <= vec3<f32>(1e12)),
+  );
   let sunVisH = tf16(sunVis);
   // Clamp f16 sun copy to <= 16.0 so sunColH * sunColH (<= 256) never overflows f16 (65504 -> +Inf -> NaN).
   let sunColH = tvec3(min(sunCol, vec3<f32>(16.0)));
-  let albH = tvec3(clamp(shadedAlbedo, vec3<f32>(0.0), vec3<f32>(4.0)));
+  let safeAlb = select(
+    select(vec3<f32>(0.0), vec3<f32>(4.0), shadedAlbedo > vec3<f32>(4.0)),
+    shadedAlbedo,
+    (shadedAlbedo >= vec3<f32>(0.0)) & (shadedAlbedo <= vec3<f32>(4.0)),
+  );
+  let albH = tvec3(safeAlb);
 
   let rawNdotL = dot(N, L);
   // Subtle wrap diffuse and warm backlit transmission for foliage clusters.

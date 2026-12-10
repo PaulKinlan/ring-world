@@ -77,11 +77,12 @@ export function isCraftMounted(craftTier: CraftTier | null): boolean {
 
 /** True when the explorer is airborne, soaring on a glider, or piloting an aerial craft. */
 export function isAirborneOrGliding(
-  state: Pick<ContextualHudState, 'mode' | 'gliding' | 'craftTier'>,
+  state: Pick<ContextualHudState, 'mode' | 'gliding' | 'craftTier'> | null | undefined,
 ): boolean {
+  if (!state || typeof state !== 'object' || Array.isArray(state)) return false;
   return (
     state.mode === 'fly' ||
-    state.gliding ||
+    state.gliding === true ||
     state.craftTier === 'flycycle' ||
     state.craftTier === 'ship'
   );
@@ -89,10 +90,11 @@ export function isAirborneOrGliding(
 
 /** True when subterranean enclosure crosses the contextual cave HUD threshold (`> 0.25`). */
 export function isSubterraneanEnclosure(
-  state: Pick<ContextualHudState, 'caveActive' | 'caveEnclosure'>,
+  state: Pick<ContextualHudState, 'caveActive' | 'caveEnclosure'> | null | undefined,
 ): boolean {
+  if (!state || typeof state !== 'object' || Array.isArray(state)) return false;
   return (
-    state.caveActive &&
+    state.caveActive === true &&
     Number.isFinite(state.caveEnclosure) &&
     state.caveEnclosure > CAVES_ENCLOSURE_THRESHOLD
   );
@@ -100,16 +102,20 @@ export function isSubterraneanEnclosure(
 
 /** True during active precipitation, approaching/squall fronts, nearby storm cells, or gale winds. */
 export function isActiveWeatherOrStorm(
-  state: Pick<
-    ContextualHudState,
-    | 'weatherActive'
-    | 'weatherPrecipKind'
-    | 'weatherPrecipRate'
-    | 'weatherFrontPhase'
-    | 'weatherStormCellDistM'
-    | 'weatherWindSpeedMps'
-  >,
+  state:
+    | Pick<
+        ContextualHudState,
+        | 'weatherActive'
+        | 'weatherPrecipKind'
+        | 'weatherPrecipRate'
+        | 'weatherFrontPhase'
+        | 'weatherStormCellDistM'
+        | 'weatherWindSpeedMps'
+      >
+    | null
+    | undefined,
 ): boolean {
+  if (!state || typeof state !== 'object' || Array.isArray(state)) return false;
   if (!state.weatherActive) return false;
   if (state.weatherFrontPhase === 'vacuum') return false;
   if (
@@ -142,7 +148,18 @@ export function isActiveWeatherOrStorm(
  * When `state.peekAll` is true (`Alt+Shift+K`), every panel is revealed (while panels whose
  * own feature flag is inactive stay hidden by their own `[hidden]` attribute).
  */
-export function evaluateContextualHud(state: ContextualHudState): ContextualPanelVisibility {
+export function evaluateContextualHud(
+  state: ContextualHudState | null | undefined,
+): ContextualPanelVisibility {
+  if (!state || typeof state !== 'object' || Array.isArray(state)) {
+    return {
+      thermals: false,
+      'caves-hud': false,
+      'weather-hud': false,
+      craft: false,
+      'flight-deck': false,
+    };
+  }
   if (state.peekAll) {
     return {
       thermals: true,
@@ -162,16 +179,23 @@ export function evaluateContextualHud(state: ContextualHudState): ContextualPane
   };
 }
 
-function hasCleanModeActive(doc: Document | null | undefined): boolean {
-  if (!doc) return false;
+/** True when Clean View is active via `html.aw-clean`, `body.aw-clean`, `.aw-ui.aw-clean`, or `.aw-clean`. */
+export function isContextualHudCleanViewActive(doc: Document | null | undefined): boolean {
+  if (!doc || typeof doc !== 'object') return false;
   try {
     if (doc.documentElement?.classList?.contains('aw-clean')) return true;
   } catch {
     // Ignore non-standard document mocks.
   }
+  try {
+    if (doc.body?.classList?.contains('aw-clean')) return true;
+  } catch {
+    // Ignore non-standard body mocks.
+  }
   if (typeof doc.querySelector === 'function') {
     try {
       if (doc.querySelector('.aw-ui.aw-clean') != null) return true;
+      if (doc.querySelector('.aw-clean') != null) return true;
     } catch {
       // Ignore querySelector failures on minimal mocks.
     }
@@ -214,23 +238,28 @@ export function shouldToggleContextualHudPeek(
   e: ContextualHudKeyEvent,
   doc: Document | null | undefined = typeof document !== 'undefined' ? document : undefined,
 ): boolean {
+  if (!e || typeof e !== 'object') return false;
   if (e.defaultPrevented || e.repeat) return false;
   if (e.isComposing || e.keyCode === 229) return false;
   if (!e.altKey || !e.shiftKey || e.ctrlKey || e.metaKey || e.code !== CONTEXTUAL_HUD_PEEK_KEY) {
     return false;
   }
-  if (hasCleanModeActive(doc)) return false;
+  if (isContextualHudCleanViewActive(doc)) return false;
   if (isModalBlocked(doc)) return false;
 
   let pathTarget: EventTarget | null | undefined;
   if (typeof e.composedPath === 'function') {
     try {
-      pathTarget = e.composedPath()[0];
+      const path = e.composedPath();
+      if (Array.isArray(path) && path.length > 0) {
+        pathTarget = path[0];
+      }
     } catch {
       pathTarget = undefined;
     }
   }
   if (isEditableKeyTarget(pathTarget ?? e.target)) return false;
+  if (pathTarget && pathTarget !== e.target && isEditableKeyTarget(e.target)) return false;
   if (doc && isEditableKeyTarget((doc as { activeElement?: EventTarget | null }).activeElement)) {
     return false;
   }

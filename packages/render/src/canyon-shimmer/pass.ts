@@ -20,9 +20,12 @@ import canyonShimmerBodyWgsl from './canyon-shimmer.wgsl?raw';
 import {
   CANYON_SHIMMER_FLAG,
   CANYON_SHIMMER_INSTANCE_BYTES,
+  CANYON_SHIMMER_INSTANCE_FLOATS,
   CANYON_SHIMMER_PASS_ORDER,
   CANYON_SHIMMER_STORAGE_BYTES,
+  CANYON_SHIMMER_STORAGE_FLOATS,
   CANYON_SHIMMER_UNIFORM_BYTES,
+  CANYON_SHIMMER_UNIFORM_FLOATS,
   type CanyonShimmerBiomeMode,
   type CanyonShimmerDebugOverride,
   type CanyonShimmerHeightSampler,
@@ -110,6 +113,12 @@ export class CanyonShimmerPass implements RenderPass {
 
   // Pre-allocated CPU scratch & pass descriptors (zero per-frame allocations).
   readonly #scratch = createCanyonShimmerScratch();
+  readonly #uniformU32 = new Uint32Array(this.#scratch.uniforms.buffer);
+  readonly #uploadedUniformU32 = new Uint32Array(CANYON_SHIMMER_UNIFORM_FLOATS);
+  #hasUploadedUniforms = false;
+  readonly #instancesU32 = new Uint32Array(this.#scratch.instances.buffer);
+  readonly #uploadedInstancesU32 = new Uint32Array(CANYON_SHIMMER_STORAGE_FLOATS);
+  #uploadedVeilCount = -1;
   readonly #colorAttachment: GPURenderPassColorAttachment = {
     view: undefined as unknown as GPUTextureView,
     loadOp: 'load',
@@ -135,6 +144,8 @@ export class CanyonShimmerPass implements RenderPass {
   lastCacheHit = false;
   /** Number of terrain height probes executed on the last frame (`0` on warm cache hit). */
   lastProbes = 0;
+  /** GPU buffer bytes uploaded during the last `encode()` (`0` on steady-state dedup). */
+  lastUploadedBytes = 0;
 
   constructor(opts: CanyonShimmerPassOptions = {}) {
     this.#reducedMotion = Boolean(opts.reducedMotion);
@@ -189,13 +200,6 @@ export class CanyonShimmerPass implements RenderPass {
     let uniformBuffer: GPUBuffer | null = null;
     let storageBuffer: GPUBuffer | null = null;
     try {
-      const hasF16 =
-        typeof device.features?.has === 'function' && device.features.has('shader-f16');
-      const code = hasF16 ? CANYON_SHIMMER_SHADER_F16_WGSL : CANYON_SHIMMER_SHADER_WGSL;
-      const module = device.createShaderModule({
-        label: hasF16 ? 'canyon-shimmer.f16' : 'canyon-shimmer',
-        code,
-      });
       const layout = device.createBindGroupLayout({
         label: 'canyon-shimmer',
         entries: [
@@ -216,44 +220,73 @@ export class CanyonShimmerPass implements RenderPass {
           },
         ],
       });
-      const desc: GPURenderPipelineDescriptor = {
-        label: 'canyon-shimmer',
-        layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
-        vertex: { module, entryPoint: 'vs' },
-        fragment: {
-          module,
-          entryPoint: 'fs',
-          targets: [
-            {
-              format: SCENE_COLOR_FORMAT,
-              blend: {
-                color: {
-                  srcFactor: 'one',
-                  dstFactor: 'one-minus-src-alpha',
-                  operation: 'add',
-                },
-                alpha: {
-                  srcFactor: 'zero',
-                  dstFactor: 'one',
-                  operation: 'add',
+      const pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
+
+      const compileVariant = async (f16: boolean): Promise<GPURenderPipeline | null> => {
+        const module = device.createShaderModule({
+          label: f16 ? 'canyon-shimmer.f16' : 'canyon-shimmer',
+          code: f16 ? CANYON_SHIMMER_SHADER_F16_WGSL : CANYON_SHIMMER_SHADER_WGSL,
+        });
+        const desc: GPURenderPipelineDescriptor = {
+          label: f16 ? 'canyon-shimmer.f16' : 'canyon-shimmer',
+          layout: pipelineLayout,
+          vertex: { module, entryPoint: 'vs' },
+          fragment: {
+            module,
+            entryPoint: 'fs',
+            targets: [
+              {
+                format: SCENE_COLOR_FORMAT,
+                blend: {
+                  color: {
+                    srcFactor: 'one',
+                    dstFactor: 'one-minus-src-alpha',
+                    operation: 'add',
+                  },
+                  alpha: {
+                    srcFactor: 'zero',
+                    dstFactor: 'one',
+                    operation: 'add',
+                  },
                 },
               },
-            },
-          ],
-        },
-        primitive: { topology: 'triangle-list', cullMode: 'none' },
-        depthStencil: {
-          format: SCENE_DEPTH_FORMAT,
-          depthWriteEnabled: false,
-          depthCompare: 'greater-equal',
-        },
+            ],
+          },
+          primitive: { topology: 'triangle-list', cullMode: 'none' },
+          depthStencil: {
+            format: SCENE_DEPTH_FORMAT,
+            depthWriteEnabled: false,
+            depthCompare: 'greater-equal',
+          },
+        };
+        const p =
+          typeof device.createRenderPipelineAsync === 'function'
+            ? await device
+                .createRenderPipelineAsync(desc)
+                .catch(() => device.createRenderPipeline(desc))
+            : device.createRenderPipeline(desc);
+        if (this.#initToken !== token || this.#destroyed) {
+          return null;
+        }
+        return p;
       };
 
-      const pipeline =
-        typeof device.createRenderPipelineAsync === 'function'
-          ? await device.createRenderPipelineAsync(desc)
-          : device.createRenderPipeline(desc);
-      if (this.#initToken !== token || this.#destroyed) {
+      const wantsF16 =
+        typeof device.features?.has === 'function' && device.features.has('shader-f16');
+      let hasF16 = wantsF16;
+      let pipeline: GPURenderPipeline | null = null;
+      if (wantsF16) {
+        try {
+          pipeline = await compileVariant(true);
+        } catch {
+          hasF16 = false;
+        }
+      }
+      if (!pipeline && this.#initToken === token && !this.#destroyed) {
+        hasF16 = false;
+        pipeline = await compileVariant(false);
+      }
+      if (!pipeline || this.#initToken !== token || this.#destroyed) {
         return;
       }
 
@@ -279,6 +312,8 @@ export class CanyonShimmerPass implements RenderPass {
       this.#uniformBuffer = uniformBuffer;
       this.#storageBuffer = storageBuffer;
       this.#usingF16 = hasF16;
+      this.#hasUploadedUniforms = false;
+      this.#uploadedVeilCount = -1;
     } catch (err) {
       safeDestroy(uniformBuffer);
       safeDestroy(storageBuffer);
@@ -289,15 +324,70 @@ export class CanyonShimmerPass implements RenderPass {
     }
   }
 
+  #syncUniformBuffer(device: GPUDevice, uniformBuffer: GPUBuffer): number {
+    let changed = !this.#hasUploadedUniforms;
+    if (!changed) {
+      for (let i = 0; i < CANYON_SHIMMER_UNIFORM_FLOATS; i++) {
+        if (this.#uniformU32[i] !== this.#uploadedUniformU32[i]) {
+          changed = true;
+          break;
+        }
+      }
+    }
+    if (!changed) return 0;
+    device.queue.writeBuffer(
+      uniformBuffer,
+      0,
+      this.#scratch.uniforms.buffer,
+      this.#scratch.uniforms.byteOffset,
+      CANYON_SHIMMER_UNIFORM_BYTES,
+    );
+    this.#uploadedUniformU32.set(this.#uniformU32);
+    this.#hasUploadedUniforms = true;
+    return CANYON_SHIMMER_UNIFORM_BYTES;
+  }
+
+  #syncInstancesBuffer(device: GPUDevice, storageBuffer: GPUBuffer, veilCount: number): number {
+    const floatCount = veilCount * CANYON_SHIMMER_INSTANCE_FLOATS;
+    let changed = veilCount !== this.#uploadedVeilCount;
+    if (!changed) {
+      for (let i = 0; i < floatCount; i++) {
+        if (this.#instancesU32[i] !== this.#uploadedInstancesU32[i]) {
+          changed = true;
+          break;
+        }
+      }
+    }
+    if (!changed) return 0;
+    const byteLen = veilCount * CANYON_SHIMMER_INSTANCE_BYTES;
+    device.queue.writeBuffer(
+      storageBuffer,
+      0,
+      this.#scratch.instances.buffer,
+      this.#scratch.instances.byteOffset,
+      byteLen,
+    );
+    for (let i = 0; i < floatCount; i++) {
+      this.#uploadedInstancesU32[i] = this.#instancesU32[i] ?? 0;
+    }
+    this.#uploadedVeilCount = veilCount;
+    return byteLen;
+  }
+
   encode(ctx: FrameContext): void {
     this.lastDrawCalls = 0;
     this.lastVeilCount = 0;
     this.lastCoalesced = false;
     this.lastCacheHit = false;
     this.lastProbes = 0;
+    this.lastUploadedBytes = 0;
 
+    const hifiCtx = ctx as HifiFrameContext;
+    const shared = hifiCtx?.sharedColorPass;
+    const useShared = Boolean(shared?.encoder && (shared.hasDepth || shared.hasReadOnlyDepth));
     const device = this.#device;
     const pipeline = this.#pipeline;
+    const layout = this.#layout;
     const uniformBuffer = this.#uniformBuffer;
     const storageBuffer = this.#storageBuffer;
     const ring = ctx?.ring ?? this.#ring;
@@ -305,20 +395,19 @@ export class CanyonShimmerPass implements RenderPass {
       this.#destroyed ||
       !device ||
       !pipeline ||
+      !layout ||
       !uniformBuffer ||
       !storageBuffer ||
       !ring ||
       !ctx?.view ||
-      !ctx.colorView ||
-      !ctx.depthView ||
       !ctx.frameUniforms ||
-      !ctx.encoder
+      (!useShared &&
+        (!ctx.colorView || !ctx.depthView || typeof ctx.encoder?.beginRenderPass !== 'function'))
     ) {
       this.lastSkipReason = 'uninitialized';
       return;
     }
 
-    const hifiCtx = ctx as HifiFrameContext;
     const targetW = hifiCtx.targets?.internalWidth;
     const targetH = hifiCtx.targets?.internalHeight;
     const rawW =
@@ -355,28 +444,15 @@ export class CanyonShimmerPass implements RenderPass {
     this.lastSkipReason = 'active';
     this.lastVeilCount = packed.veilCount;
 
-    device.queue.writeBuffer(
-      uniformBuffer,
-      0,
-      this.#scratch.uniforms.buffer,
-      this.#scratch.uniforms.byteOffset,
-      CANYON_SHIMMER_UNIFORM_BYTES,
-    );
-    device.queue.writeBuffer(
-      storageBuffer,
-      0,
-      this.#scratch.instances.buffer,
-      this.#scratch.instances.byteOffset,
-      packed.veilCount * CANYON_SHIMMER_INSTANCE_BYTES,
-    );
+    let uploadedBytes = 0;
+    uploadedBytes += this.#syncUniformBuffer(device, uniformBuffer);
+    uploadedBytes += this.#syncInstancesBuffer(device, storageBuffer, packed.veilCount);
+    this.lastUploadedBytes = uploadedBytes;
 
     if (!this.#bindGroup || this.#boundFrameUniforms !== ctx.frameUniforms) {
-      if (!this.#layout) {
-        return;
-      }
       this.#bindGroup = device.createBindGroup({
         label: 'canyon-shimmer',
-        layout: this.#layout,
+        layout,
         entries: [
           { binding: 0, resource: { buffer: ctx.frameUniforms } },
           { binding: 1, resource: { buffer: uniformBuffer } },
@@ -386,9 +462,8 @@ export class CanyonShimmerPass implements RenderPass {
       this.#boundFrameUniforms = ctx.frameUniforms;
     }
 
-    const shared = hifiCtx.sharedColorPass;
-    if (shared?.encoder && (shared.hasDepth || shared.hasReadOnlyDepth)) {
-      applySharedColorViewport(shared.encoder, w, h);
+    if (useShared && shared) {
+      applySharedColorViewport(shared.encoder, targetW, targetH, ctx.width, ctx.height);
       shared.encoder.setPipeline(pipeline);
       shared.encoder.setBindGroup(0, this.#bindGroup);
       shared.encoder.draw(6, packed.veilCount);
@@ -402,15 +477,18 @@ export class CanyonShimmerPass implements RenderPass {
       this.#colorAttachment.view = ctx.colorView;
       this.#depthAttachment.view = ctx.depthView;
       rp = ctx.encoder.beginRenderPass(this.#passDesc);
-      applySharedColorViewport(rp, w, h);
+      applySharedColorViewport(rp, targetW, targetH, ctx.width, ctx.height);
       rp.setPipeline(pipeline);
       rp.setBindGroup(0, this.#bindGroup);
       rp.draw(6, packed.veilCount);
       this.lastDrawCalls = 1;
     } finally {
-      rp?.end();
-      this.#colorAttachment.view = undefined as unknown as GPUTextureView;
-      this.#depthAttachment.view = undefined as unknown as GPUTextureView;
+      try {
+        rp?.end();
+      } finally {
+        this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+        this.#depthAttachment.view = undefined as unknown as GPUTextureView;
+      }
     }
   }
 
@@ -425,10 +503,18 @@ export class CanyonShimmerPass implements RenderPass {
     this.#layout = null;
     this.#bindGroup = null;
     this.#boundFrameUniforms = null;
+    this.#hasUploadedUniforms = false;
+    this.#uploadedVeilCount = -1;
     this.#colorAttachment.view = undefined as unknown as GPUTextureView;
     this.#depthAttachment.view = undefined as unknown as GPUTextureView;
     this.#device = null;
     this.#usingF16 = false;
+    this.lastDrawCalls = 0;
+    this.lastVeilCount = 0;
+    this.lastCoalesced = false;
+    this.lastCacheHit = false;
+    this.lastProbes = 0;
+    this.lastUploadedBytes = 0;
   }
 }
 

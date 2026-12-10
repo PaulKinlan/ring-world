@@ -12,7 +12,7 @@ import {
   INVENTORY_HUD_EVENT,
 } from '@arcward/sim';
 import { listWorldGenerators } from '@arcward/worldgen';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
 import gearFlag from '../flags/gear.ts';
 import { allFlags } from '../skeleton/flags.ts';
@@ -24,6 +24,7 @@ import {
   GEAR_TUNING_GENERATORS,
   GEAR_V3_CSS,
   GEAR_V3_STYLE_ID,
+  hasCuratedGearBiomeTuning,
   isGearPosOnOptionBWindow,
   resolveGearBiomeTuning,
   resolveGearOptionBPairCount,
@@ -31,12 +32,17 @@ import {
   shouldCloseGearOnEscape,
   shouldIgnoreGearHotkey,
   shouldIgnoreVisorHotkey,
+  wrapGearAbsS,
 } from './bridge.ts';
 import { type GearPortPayload, isGearPortMessage } from './render-bridge.ts';
 import {
   createBrowserGearStorage,
   type GearStorageBackend,
   gearRingKey,
+  gearStorageKey,
+  MAX_GEAR_RING_KEY_LEN,
+  MAX_GEAR_STORAGE_BYTES,
+  MAX_REPAIRED_TRANSIT_SEGMENTS,
   normalizeGearSnapshot,
 } from './storage.ts';
 
@@ -800,5 +806,88 @@ describe('web-gear-flag (#1472)', () => {
     expect(GEAR_V3_CSS).toContain('@media (forced-colors: active)');
     expect(GEAR_V3_CSS).toContain('CanvasText');
     expect(GEAR_V3_CSS).toContain('Highlight');
+  });
+
+  it('blocks prototype-key lookup in resolveGearBiomeTuning, enforces storage caps/Object.hasOwn, and wraps extreme ts0 cleanly', () => {
+    // Prototype keys must never return Object.prototype functions (e.g. toString/constructor/__proto__).
+    for (const key of ['toString', 'constructor', '__proto__', 'valueOf']) {
+      expect(hasCuratedGearBiomeTuning(key)).toBe(false);
+      const tuning = resolveGearBiomeTuning({ generator: key });
+      expect(typeof tuning).toBe('object');
+      expect(tuning.thermalCloakTier).toBe('insulated-cloak');
+      expect(tuning.torchOutputMode).toBe('warm-amber');
+    }
+
+    // Case-insensitive lookup, control-char stripping, and array spec rejection.
+    expect(hasCuratedGearBiomeTuning(' ALPINE-FJORD-V1 ')).toBe(true);
+    expect(resolveGearBiomeTuning({ generator: ' \x07Alpine-Fjord-V1\x1b ' }).biomeName).toBe(
+      'Alpine Fjord',
+    );
+    expect(resolveGearBiomeTuning([] as unknown as Pick<RingSpec, 'generator'>).generator).toBe(
+      'ring-v1',
+    );
+
+    // Overflow-safe Option B wrapping at ts0 = 1e305 and strip cap <= 24 + case-insensitive banded generator.
+    const oneillSpec = {
+      circumferenceM: 2 * Math.PI * 4_000,
+      ends: 'caps' as const,
+      bands: undefined,
+      generator: ' ONEILL-BANDED-V1 ',
+    };
+    expect(resolveGearOptionBStripCount(oneillSpec)).toBe(6);
+    expect(resolveGearOptionBStripCount({ ...oneillSpec, bands: 999 })).toBe(24);
+    expect(resolveGearOptionBStripCount([] as unknown as typeof oneillSpec)).toBe(0);
+    const wrapped = wrapGearAbsS({ ts0: 1e305, s: 12 }, oneillSpec.circumferenceM);
+    expect(wrapped).not.toBeNull();
+    expect(Number.isFinite(wrapped)).toBe(true);
+    expect(wrapped ?? -1).toBeGreaterThanOrEqual(0);
+    expect(wrapped ?? Number.POSITIVE_INFINITY).toBeLessThan(oneillSpec.circumferenceM);
+    expect(
+      classifyGearBeaconAnchor(oneillSpec, { ts0: 1e305, s: 0, u: 0, h: 2 }).optionBPairs,
+    ).toBe(3);
+
+    // Storage guards: non-string ringKey, length cap, array/proto rejection, byte cap before JSON.parse, segment cap.
+    expect(gearStorageKey(null as unknown as string)).toBe('arcward.gear.v1.default');
+    expect(gearStorageKey('a'.repeat(500)).length).toBeLessThanOrEqual(
+      'arcward.gear.v1.'.length + MAX_GEAR_RING_KEY_LEN,
+    );
+    expect(gearRingKey([] as unknown as { ringClass: string; seed: string })).toBe('no-ring');
+
+    const protoSnap = Object.create({
+      version: GEAR_SNAPSHOT_VERSION,
+      ringKey: 'standard:1',
+      activeLens: 'standard',
+      equippedSuit: 'none',
+    });
+    expect(normalizeGearSnapshot(protoSnap)).toBeNull();
+    expect(normalizeGearSnapshot([])).toBeNull();
+
+    const manySegs = Array.from(
+      { length: MAX_REPAIRED_TRANSIT_SEGMENTS + 20 },
+      (_, i) => `seg-${i}|node-${i + 1}`,
+    );
+    const norm = normalizeGearSnapshot({
+      version: GEAR_SNAPSHOT_VERSION,
+      ringKey: 'standard:\x071',
+      activeLens: 'standard',
+      equippedSuit: 'none',
+      repairedTransitSegments: manySegs,
+    });
+    expect(norm?.ringKey).toBe('standard:1');
+    expect(norm?.repairedTransitSegments.length).toBe(MAX_REPAIRED_TRANSIT_SEGMENTS);
+
+    const huge = `{"version":1,"pad":"${'x'.repeat(MAX_GEAR_STORAGE_BYTES + 32)}"}`;
+    const parseSpy = vi.spyOn(JSON, 'parse');
+    try {
+      const store = createBrowserGearStorage({
+        getItem: () => huge,
+        setItem: () => {},
+      });
+      expect(store.read('standard:1')).toBeNull();
+      expect(parseSpy).not.toHaveBeenCalled();
+      expect(() => store.write('standard:1', null as unknown as GearSnapshot)).not.toThrow();
+    } finally {
+      parseSpy.mockRestore();
+    }
   });
 });

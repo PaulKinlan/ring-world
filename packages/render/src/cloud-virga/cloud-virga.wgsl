@@ -38,6 +38,23 @@ struct VOut {
 @group(0) @binding(2) var<storage, read> shafts: array<CloudVirgaShaft>;
 
 const CV_TAU: f32 = 6.28318530718;
+const CV_HDR_CAP: f32 = 2.4;
+
+fn clampCloudVirgaHdr(rgb: vec3<f32>) -> vec3<f32> {
+  // Metal-3-fast-math-safe ordered-comparison guard: maps NaN/negative -> 0, +Inf -> CV_HDR_CAP,
+  // and scales high luminance uniformly to preserve virga curtain hue.
+  let ok = (rgb >= vec3<f32>(0.0)) & (rgb <= vec3<f32>(1e20));
+  let safeRgb = select(
+    select(vec3<f32>(0.0), vec3<f32>(CV_HDR_CAP), rgb > vec3<f32>(1e20)),
+    rgb,
+    ok,
+  );
+  let peak = max(safeRgb.x, max(safeRgb.y, safeRgb.z));
+  if (peak <= CV_HDR_CAP) {
+    return safeRgb;
+  }
+  return safeRgb * (CV_HDR_CAP / max(peak, 1e-5));
+}
 
 // Algebraic Henyey-Greenstein forward scatter phase normalized to [0, 1] (zero power calls).
 fn hgForwardScatter(cosTheta: f32, g: f32) -> f32 {
@@ -110,16 +127,29 @@ fn vs(
   let farFade = 1.0 - smoothstep(10500.0, 14500.0, horizLen);
   let distFade = nearFade * max(farFade, 0.15);
 
+  let densVis = density * distFade;
+  var out: VOut;
+  if (!(densVis > 0.003) || !(densVis <= 1e20)) {
+    out.pos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+    out.uvDensMie = cvvec4(cvf16(0.0), cvf16(0.0), cvf16(0.0), cvf16(0.0));
+    out.streakInfo = cvvec4(cvf16(0.0), cvf16(0.0), cvf16(0.0), cvf16(0.0));
+    return out;
+  }
+
   let cosTheta = clamp(dot(viewDir, cv.sunDir.xyz), -1.0, 1.0);
   let mie = hgForwardScatter(cosTheta, cv.sunDir.w);
 
-  var out: VOut;
   out.pos = frame.viewProj * vec4<f32>(camRel, 1.0);
-  out.uvDensMie = cvvec4(cvf16(u), cvf16(v), cvf16(density * distFade), cvf16(mie));
+  out.uvDensMie = cvvec4(
+    cvf16(u),
+    cvf16(v),
+    cvf16(clamp(densVis, 0.0, 64.0)),
+    cvf16(clamp(mie, 0.0, 1.0)),
+  );
   out.streakInfo = cvvec4(
-    cvf16(s.phaseAndSeed.x),
-    cvf16(s.phaseAndSeed.y),
-    cvf16(s.phaseAndSeed.z),
+    cvf16(clamp(s.phaseAndSeed.x, 0.0, 1.0)),
+    cvf16(clamp(s.phaseAndSeed.y, 0.1, 64.0)),
+    cvf16(clamp(s.phaseAndSeed.z, 0.0, 1.0)),
     cvf16(0.0),
   );
   return out;
@@ -138,7 +168,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   // Soft bell-shaped horizontal curtain profile.
   let hEnv = smoothstep(0.0, 0.32, u) * (1.0 - smoothstep(0.68, 1.0, u));
   if (hEnv <= 0.004) {
-    discard;
+    return vec4<f32>(0.0);
   }
 
   // Vertical virga taper: soft entry beneath cloud base (v near 0), graceful evaporation toward tail (v near 1).
@@ -147,7 +177,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let tailFade = 1.0 - smoothstep(0.24, tailCutoff, v);
   let vEnv = topBlend * tailFade * (0.35 + 0.65 * tailFade);
   if (vEnv <= 0.004) {
-    discard;
+    return vec4<f32>(0.0);
   }
 
   // Multi-harmonic descending rain-streak wisps (0 motion when animTimeS == 0 under reducedMotion).
@@ -160,17 +190,30 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let rawAlpha = density * hEnv * vEnv * streakMod * (0.38 + 0.42 * rainIntensity);
   let alpha = min(rawAlpha, cv.params.y);
   if (alpha <= 0.003) {
-    discard;
+    return vec4<f32>(0.0);
   }
 
   // Silver-gold forward Mie backlight vs cool slate-blue atmospheric shade.
-  let sunGain = cv.params.z;
-  let ambGain = cv.params.w;
+  let sunGain = clamp(cv.params.z, 0.0, 4.0);
+  let ambGain = clamp(cv.params.w, 0.0, 4.0);
   let forwardWeight = clamp(smoothstep(0.18, 0.72, mie) * sunGain, 0.0, 1.0);
-  let baseTint = mix(cv.shadeColor.rgb, cv.litColor.rgb, forwardWeight);
-  let brightness = mix(0.32, 0.96, ambGain) + 0.55 * forwardWeight;
-  let rgb = baseTint * brightness;
+  let shadeOk = (cv.shadeColor.rgb >= vec3<f32>(0.0)) & (cv.shadeColor.rgb <= vec3<f32>(1e20));
+  let litOk = (cv.litColor.rgb >= vec3<f32>(0.0)) & (cv.litColor.rgb <= vec3<f32>(1e20));
+  let safeShade = select(
+    vec3<f32>(0.44, 0.56, 0.78),
+    clamp(cv.shadeColor.rgb, vec3<f32>(0.0), vec3<f32>(16.0)),
+    shadeOk,
+  );
+  let safeLit = select(
+    vec3<f32>(1.06, 0.88, 0.58),
+    clamp(cv.litColor.rgb, vec3<f32>(0.0), vec3<f32>(16.0)),
+    litOk,
+  );
+  let baseTint = mix(safeShade, safeLit, forwardWeight);
+  let brightness = mix(0.32, 0.96, clamp(ambGain, 0.0, 1.0)) + 0.55 * forwardWeight;
+  let cappedRgb = clampCloudVirgaHdr(baseTint * brightness);
+  let safeAlpha = clamp(alpha, 0.0, 1.0);
 
   // Premultiplied alpha output for clean compositing over terrain, sky, and water.
-  return vec4<f32>(rgb * alpha, alpha);
+  return vec4<f32>(cappedRgb * safeAlpha, safeAlpha);
 }

@@ -71,7 +71,7 @@ function own(record: Record<string, unknown>, key: string): unknown {
 function hasControlChar(value: string): boolean {
   for (let i = 0; i < value.length; i++) {
     const code = value.charCodeAt(i);
-    if (code <= 0x1f || code === 0x7f) return true;
+    if (code <= 0x1f || code === 0x7f || (code >= 0x80 && code <= 0x9f)) return true;
   }
   return false;
 }
@@ -214,17 +214,18 @@ export async function validateAtlasRecord(
     return reject('invalid-snapshot');
   }
 
+  const safeOpts: ValidateOptions = isRecord(opts) ? (opts as ValidateOptions) : {};
   const sliceBudgetMs =
-    opts.sliceBudgetMs !== undefined &&
-    Number.isFinite(opts.sliceBudgetMs) &&
-    opts.sliceBudgetMs >= 0
-      ? opts.sliceBudgetMs
+    typeof safeOpts.sliceBudgetMs === 'number' &&
+    Number.isFinite(safeOpts.sliceBudgetMs) &&
+    safeOpts.sliceBudgetMs >= 0
+      ? safeOpts.sliceBudgetMs
       : DEFAULT_SLICE_BUDGET_MS;
   const chunkSize =
-    opts.chunkSize !== undefined && Number.isFinite(opts.chunkSize)
-      ? Math.max(1, Math.floor(opts.chunkSize))
+    typeof safeOpts.chunkSize === 'number' && Number.isFinite(safeOpts.chunkSize)
+      ? Math.max(1, Math.floor(safeOpts.chunkSize))
       : DEFAULT_CHUNK_SIZE;
-  const now = opts.now ?? (() => performance.now());
+  const now = typeof safeOpts.now === 'function' ? safeOpts.now : () => performance.now();
   let sliceStart = safeClock(now);
   const maybeYield = async (): Promise<void> => {
     const t = safeClock(now);
@@ -242,13 +243,15 @@ export async function validateAtlasRecord(
 
   for (let i = 0; i < entries.length; i++) {
     if (i > 0 && i % chunkSize === 0) await maybeYield();
-    if (!isValidEntry(entries[i])) return reject('invalid-entry');
+    if (!Object.hasOwn(entries, i) || !isValidEntry(entries[i])) return reject('invalid-entry');
   }
 
   if (waypoints.length > 0 && entries.length > 0) await maybeYield();
   for (let i = 0; i < waypoints.length; i++) {
     if (i > 0 && i % chunkSize === 0) await maybeYield();
-    if (!isValidWaypoint(waypoints[i])) return reject('invalid-waypoint');
+    if (!Object.hasOwn(waypoints, i) || !isValidWaypoint(waypoints[i])) {
+      return reject('invalid-waypoint');
+    }
   }
 
   if (visitedSectors !== undefined) {
@@ -256,6 +259,7 @@ export async function validateAtlasRecord(
     if (visited.length > 0 && (entries.length > 0 || waypoints.length > 0)) await maybeYield();
     for (let i = 0; i < visited.length; i++) {
       if (i > 0 && i % chunkSize === 0) await maybeYield();
+      if (!Object.hasOwn(visited, i)) return reject('invalid-snapshot');
       const key = visited[i];
       if (typeof key !== 'string' || parseSectorKey(key) === null) {
         return reject('invalid-snapshot');
