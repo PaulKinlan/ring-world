@@ -1,6 +1,10 @@
 // Translucent holographic craft silhouette, beacon column, and ribbon wake trail
 // (`?flags=craft-ghost`, Refs #331, #1115). Prepended with FRAME_UNIFORMS_WGSL in pass.ts.
 
+// Hardware reversed-Z early depth rejection (`greater-equal` on read-only depth attachment) strips
+// per-pixel fragment `textureLoad(depthTex)` work when coalesced (`hasReadOnlyDepth`).
+override GG_HW_DEPTH: bool = false;
+
 struct GhostInstance {
   // xyz: camera-relative position (m), w: kind (0 = ribbon node, 1 = ghost craft + beacon)
   posKind: vec4<f32>,
@@ -61,6 +65,13 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> Gho
     return vres;
   }
 
+  // Retain the vertex-stage depthTex dimensions check on all pipeline variants: on Metal 3 this keeps
+  // vertex/fragment scheduling hazard-free across both depthless and coalesced `readOnlyDepth` draws.
+  let depthDims = vec2<i32>(textureDimensions(depthTex, 0));
+  if (depthDims.x <= 0 || depthDims.y <= 0) {
+    return vres;
+  }
+
   let inst = ghost.items[iid];
   let center = inst.posKind.xyz;
   let kind = inst.posKind.w;
@@ -94,7 +105,9 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> Gho
     worldPos = center + side * (q.x * wHalf) + fwd * (q.y * lHalf);
   }
 
-  vres.pos = frame.viewProj * vec4<f32>(worldPos, 1.0);
+  let clip = frame.viewProj * vec4<f32>(worldPos, 1.0);
+  let outClipZ = select(clip.z, min(clip.z + 0.00015 * max(clip.w, 0.0), clip.w), GG_HW_DEPTH);
+  vres.pos = vec4<f32>(clip.x, clip.y, outClipZ, clip.w);
   vres.uv = q;
   vres.kind = kind;
   vres.ageBoost = inst.attrs.z;
@@ -109,13 +122,15 @@ fn fs(frag: GhostVOut) -> @location(0) vec4<f32> {
     return vec4<f32>(0.0);
   }
 
-  // Reversed-Z occlusion check against opaque terrain depth buffer.
-  let dims = vec2<i32>(textureDimensions(depthTex, 0));
-  if (dims.x > 0 && dims.y > 0) {
-    let px = clamp(vec2<i32>(frag.pos.xy), vec2<i32>(0), dims - vec2<i32>(1));
-    let sceneDepth = textureLoad(depthTex, px, 0);
-    if (frag.pos.z + 0.00015 < sceneDepth) {
-      return vec4<f32>(0.0);
+  if (!GG_HW_DEPTH) {
+    // Reversed-Z occlusion check against opaque terrain depth buffer.
+    let dims = vec2<i32>(textureDimensions(depthTex, 0));
+    if (dims.x > 0 && dims.y > 0) {
+      let px = clamp(vec2<i32>(frag.pos.xy), vec2<i32>(0), dims - vec2<i32>(1));
+      let sceneDepth = textureLoad(depthTex, px, 0);
+      if (frag.pos.z + 0.00015 < sceneDepth) {
+        return vec4<f32>(0.0);
+      }
     }
   }
 

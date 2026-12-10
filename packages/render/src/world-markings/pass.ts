@@ -13,7 +13,7 @@ import {
   type RingSpec,
 } from '@arcward/core';
 import { AMBIENT_BIND_GROUP, AmbientResources, ambientSampleWgsl } from '../ambient/resources.ts';
-import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
+import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { ShadowResources } from '../shadows/resources.ts';
 import { shadowAtWgsl } from '../shadows/shadow-at.ts';
@@ -38,24 +38,44 @@ import {
 /** Feature flag gating this pass (`?flags=world-markings`). */
 export const flag = WORLD_MARKINGS_FLAG;
 
-/** Full composed WGSL source for static lint and pipeline compilation. */
-export const WORLD_MARKINGS_SHADER_WGSL = composeWgsl(
-  FRAME_UNIFORMS_WGSL,
-  DEPTH_RECONSTRUCT_WGSL,
-  OCTAHEDRAL_WGSL,
-  SKY_LIGHT_WGSL,
-  shadowAtWgsl(1),
-  ambientSampleWgsl(AMBIENT_BIND_GROUP),
-  decalBodyWgsl,
-);
+const WM_F32_TYPES_WGSL = /* wgsl */ `
+alias wmf16 = f32;
+alias wmvec3 = vec3<f32>;
+`;
+
+const WM_F16_TYPES_WGSL = /* wgsl */ `
+enable f16;
+alias wmf16 = f16;
+alias wmvec3 = vec3<f16>;
+`;
+
+/** Builds the composed world-markings WGSL source (`useF16 = true` enables half-precision lighting). */
+export function buildWorldMarkingsShaderWgsl(useF16: boolean): string {
+  return composeWgsl(
+    useF16 ? WM_F16_TYPES_WGSL : WM_F32_TYPES_WGSL,
+    FRAME_UNIFORMS_WGSL,
+    DEPTH_RECONSTRUCT_WGSL,
+    OCTAHEDRAL_WGSL,
+    SKY_LIGHT_WGSL,
+    shadowAtWgsl(1),
+    ambientSampleWgsl(AMBIENT_BIND_GROUP),
+    decalBodyWgsl,
+  );
+}
+
+/** Full composed pure-f32 WGSL source for static lint and fallback pipeline compilation. */
+export const WORLD_MARKINGS_SHADER_WGSL = buildWorldMarkingsShaderWgsl(false);
+
+/** Full composed shader-f16 WGSL source for adapters supporting `shader-f16`. */
+export const WORLD_MARKINGS_SHADER_F16_WGSL = buildWorldMarkingsShaderWgsl(true);
 
 const DECAL_STORAGE_BYTES = MAX_VISIBLE_DECALS * DECAL_INSTANCE_BYTES;
 const PASS_PARAMS_BYTES = 16;
 const CUBE_VERTEX_COUNT = 36;
 const MIN_RADIUS_M = 0.05;
 const MAX_RADIUS_M = 4.0;
-const SPEC_SLOT_COUNT = 8;
-const DEFAULT_SPEC_KEY = 7;
+const SPEC_SLOT_COUNT = 16;
+const DEFAULT_SPEC_KEY = 15;
 // Any OBB inside radiusM <= 4.0 has half-diagonal <= sqrt(16 + 16 + 9) = 6.403 m < 7.0 m.
 const FADE_GUARD_DIST_M = Math.max(0, MARKING_FADE_START_M - 7);
 const FADE_GUARD_DIST_SQ = FADE_GUARD_DIST_M * FADE_GUARD_DIST_M;
@@ -97,6 +117,7 @@ const FS_CONSTANTS: readonly Record<string, number>[] = Array.from(
     WM_HAS_NR: key & 1,
     WM_HAS_EMISSIVE: (key >> 1) & 1,
     WM_HAS_DIST_FADE: (key >> 2) & 1,
+    WM_HAS_AMBIENT: (key >> 3) & 1,
   }),
 );
 
@@ -288,6 +309,7 @@ export class WorldMarkingsPass implements RenderPass {
 
   #initToken = 0;
   #destroyed = false;
+  #usingF16 = false;
   #device: GPUDevice | null = null;
   #ring: RingSpec | null = null;
   #module: GPUShaderModule | null = null;
@@ -349,6 +371,11 @@ export class WorldMarkingsPass implements RenderPass {
   lastBindGroupRebuilds = 0;
   lastSpecKey = DEFAULT_SPEC_KEY;
 
+  /** True when the active device enabled `shader-f16` for half-precision lighting math. */
+  get usingF16(): boolean {
+    return this.#usingF16;
+  }
+
   /** Replaces the active marking set for the current ring (replayed across device recovery). */
   setMarkings(items: readonly WorldMarkingRenderItem[]): void {
     this.#items = items;
@@ -375,9 +402,10 @@ export class WorldMarkingsPass implements RenderPass {
     try {
       shadows = ShadowResources.acquire(device);
       ambient = AmbientResources.acquire(device);
+      const useF16 = Boolean(device.features?.has('shader-f16'));
       const module = device.createShaderModule({
         label: 'world-markings',
-        code: WORLD_MARKINGS_SHADER_WGSL,
+        code: useF16 ? WORLD_MARKINGS_SHADER_F16_WGSL : WORLD_MARKINGS_SHADER_WGSL,
       });
 
       const layout = device.createBindGroupLayout({
@@ -516,6 +544,7 @@ export class WorldMarkingsPass implements RenderPass {
       }
 
       this.#device = device;
+      this.#usingF16 = useF16;
       this.#layout = layout;
       this.#module = module;
       this.#pipelineLayout = pipelineLayout;
@@ -636,7 +665,8 @@ export class WorldMarkingsPass implements RenderPass {
       }
       if (hasDistFade && hasEmissive) break;
     }
-    const specKey = hasNr | (hasEmissive ? 2 : 0) | (hasDistFade ? 4 : 0);
+    const hasAmbient = this.#ambient.gtaoStrength > 0 ? 8 : 0;
+    const specKey = hasNr | (hasEmissive ? 2 : 0) | (hasDistFade ? 4 : 0) | hasAmbient;
     this.lastSpecKey = specKey;
     let activePipeline = this.#specPipelines[specKey];
     if (!activePipeline) {
@@ -698,6 +728,13 @@ export class WorldMarkingsPass implements RenderPass {
       this.#colorAttachment.view = ctx.colorView;
       this.#depthAttachment.view = ctx.depthView;
       pass = ctx.encoder.beginRenderPass(this.#passDesc);
+      applySharedColorViewport(
+        pass,
+        hifiCtx.targets?.internalWidth,
+        hifiCtx.targets?.internalHeight,
+        ctx.width,
+        ctx.height,
+      );
       pass.setPipeline(activePipeline);
       pass.setBindGroup(0, this.#bindGroup);
       pass.setBindGroup(1, this.#shadows.bindGroup);
@@ -785,6 +822,7 @@ export class WorldMarkingsPass implements RenderPass {
   destroy(): void {
     this.#initToken++;
     this.#destroyed = true;
+    this.#usingF16 = false;
     try {
       this.#decalBuffer?.destroy();
     } catch {}

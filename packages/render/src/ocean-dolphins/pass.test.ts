@@ -52,7 +52,9 @@ function createMockDevice(hasF16 = false) {
   const setPipeline = vi.fn();
   const setBindGroup = vi.fn();
   const end = vi.fn();
-  const beginRenderPass = vi.fn(() => ({
+  const beginRenderPass = vi.fn((_desc: GPURenderPassDescriptor) => ({
+    setViewport,
+    setScissorRect,
     setPipeline,
     setBindGroup,
     draw,
@@ -275,6 +277,25 @@ describe('OceanDolphinsPass (Node)', () => {
     expect(mock.setScissorRect).toHaveBeenCalledWith(0, 0, 640, 360);
     expect(mock.draw).toHaveBeenCalledWith(6, pass.stats.lastVisibleCount, 0, 0);
     expect(mock.beginRenderPass).not.toHaveBeenCalled();
+
+    // Standalone fallback (no sharedColorPass): applies HiFi-TAA internal viewport & reuses descriptor
+    mock.setViewport.mockClear();
+    mock.setScissorRect.mockClear();
+    mock.draw.mockClear();
+    mock.end.mockClear();
+    const standaloneCtx: HifiFrameContext = {
+      ...ctx,
+      sharedColorPass: undefined,
+    };
+    pass.encode(standaloneCtx);
+    pass.encode(standaloneCtx);
+    expect(pass.stats.lastCoalesced).toBe(false);
+    expect(pass.stats.lastDrawCalls).toBe(1);
+    expect(mock.beginRenderPass).toHaveBeenCalledTimes(2);
+    expect(mock.beginRenderPass.mock.calls[0]?.[0]).toBe(mock.beginRenderPass.mock.calls[1]?.[0]);
+    expect(mock.setViewport).toHaveBeenNthCalledWith(1, 0, 0, 640, 360, 0, 1);
+    expect(mock.setScissorRect).toHaveBeenNthCalledWith(1, 0, 0, 640, 360);
+    expect(mock.end).toHaveBeenCalledTimes(2);
 
     // Night -> exact 0 draws, 0 writeBuffer calls!
     mock.draw.mockClear();

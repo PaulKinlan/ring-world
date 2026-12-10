@@ -206,7 +206,16 @@ export class LandingBeaconsPass implements RenderPass {
     const pipeline = this.#pipeline;
     const paramsBuffer = this.#paramsBuffer;
     const ring = this.#ring;
-    if (!device || !pipeline || !paramsBuffer || !ring || !ctx.encoder || !ctx.view) {
+    if (
+      !device ||
+      !pipeline ||
+      !paramsBuffer ||
+      !ring ||
+      !ctx.encoder ||
+      !ctx.view ||
+      !ctx.frameUniforms ||
+      !ctx.depthView
+    ) {
       this.lastSkipReason = 'uninitialized';
       return;
     }
@@ -286,7 +295,7 @@ export class LandingBeaconsPass implements RenderPass {
     const shared = (ctx as HifiFrameContext).sharedColorPass;
     const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
     if (shared && sharedPipe) {
-      applySharedColorViewport(shared.encoder, w, h);
+      applySharedColorViewport(shared.encoder, w, h, ctx.width, ctx.height);
       shared.encoder.setPipeline(sharedPipe);
       shared.encoder.setBindGroup(0, this.#bindGroup);
       shared.encoder.draw(4, drawInstances);
@@ -307,6 +316,7 @@ export class LandingBeaconsPass implements RenderPass {
       this.#colorAttachment.view = ctx.colorView;
       try {
         rp = ctx.encoder.beginRenderPass(this.#passDesc);
+        applySharedColorViewport(rp, w, h, ctx.width, ctx.height);
         rp.setPipeline(pipeline);
         rp.setBindGroup(0, this.#bindGroup);
         rp.draw(4, drawInstances);

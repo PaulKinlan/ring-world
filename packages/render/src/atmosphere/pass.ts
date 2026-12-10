@@ -16,6 +16,7 @@ import {
   type RingSpec,
 } from '@arcward/core';
 import { createLightSample, lightAtInto, lightUniforms, lightWgsl } from '@arcward/light';
+import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { ringFraction } from '../frame/view.ts';
 import { SKY_ATMOS_WGSL, skyVerticalTau } from '../sky/atmosphere.ts';
@@ -68,7 +69,7 @@ const LUT_FORMAT: GPUTextureFormat = 'rgba16float';
 const ATMOS_LUT_SATURATION_TAU = 20;
 const ATMOS_INSIDE_FAST_MAX_AIR_OVER_R = Math.fround(0.99);
 const ATMOS_SKY_LIGHT_EPS_F32 = Math.fround(1e-5);
-const ATMOS_VARIANT_SLOTS = 24;
+const ATMOS_VARIANT_SLOTS = 128;
 
 const ATMOS_COLOR_TARGETS: GPUColorTargetState[] = [
   {
@@ -91,30 +92,48 @@ const ATMOS_DEPTH_STENCIL: GPUDepthStencilState = {
 
 export type AtmosSlabMode = 0 | 1 | 2;
 export type AtmosSkyMode = 0 | 1 | 2;
+/** Specialized `ATMOS_LIGHT_KIND` override (`0 = squares`, `1 = orbital`, `2 = artificial`, `3 = dynamic`). */
+export type AtmosLightKind = 0 | 1 | 2 | 3;
+
+/** Maps a ring's lighting scheme to its `ATMOS_LIGHT_KIND` specialization index. */
+export function atmosLightKindForRing(ring: Pick<RingSpec, 'light'>): AtmosLightKind {
+  switch (ring.light.kind) {
+    case 'squares':
+      return 0;
+    case 'orbital':
+      return 1;
+    case 'artificial':
+      return 2;
+  }
+}
 
 /** Returns true when `m = ATMOS_LUT_MAX_M` already saturates `skyNearAtmosphere` (`tau >= 20`). */
 export function shouldClampAtmosLut(verticalTau: number): boolean {
   return Math.fround(verticalTau) * ATMOS_LUT_MAX_M >= ATMOS_LUT_SATURATION_TAU;
 }
 
-/** Encodes `(slabMode, skyMode, clampLut)` specialization overrides into a compact cache index. */
+/** Encodes `(slabMode, skyMode, clampLut, lightKind)` specialization overrides into a compact cache index. */
 export function atmosPipelineKey(
   slabMode: AtmosSlabMode,
   skyMode: AtmosSkyMode,
   clampLut: boolean,
+  lightKind: AtmosLightKind = 3,
 ): number {
-  return (slabMode << 3) | (skyMode << 1) | (clampLut ? 1 : 0);
+  return ((lightKind & 3) << 5) | (slabMode << 3) | (skyMode << 1) | (clampLut ? 1 : 0);
 }
 
-const DYNAMIC_ATMOS_KEY = atmosPipelineKey(0, 0, false);
+const DYNAMIC_ATMOS_KEY = atmosPipelineKey(0, 0, false, 3);
 
 /** Every pipeline key `selectAtmosPipelineKey` can return (all precompiled asynchronously in `init`). */
 export const PRECOMPILED_ATMOS_KEYS: readonly number[] = [
-  atmosPipelineKey(1, 1, true),
-  atmosPipelineKey(1, 2, true),
-  atmosPipelineKey(1, 1, false),
-  atmosPipelineKey(1, 2, false),
-  atmosPipelineKey(2, 2, true),
+  atmosPipelineKey(1, 1, true, 3),
+  atmosPipelineKey(1, 2, true, 3),
+  atmosPipelineKey(1, 1, false, 3),
+  atmosPipelineKey(1, 2, false, 3),
+  atmosPipelineKey(2, 2, true, 0),
+  atmosPipelineKey(2, 2, true, 1),
+  atmosPipelineKey(2, 2, true, 2),
+  atmosPipelineKey(2, 2, true, 3),
   DYNAMIC_ATMOS_KEY,
 ];
 
@@ -126,17 +145,19 @@ export function selectAtmosPipelineKey(
   rcF32: number,
   verticalTauF32: number,
   skyLightF32: number,
+  lightKind: AtmosLightKind = 3,
 ): number {
   if (insideNearSlabF32 <= 0.5) {
-    // Above/outside the local slab: m1 is identically 0, so collapse near-slab override axes.
-    return atmosPipelineKey(2, 2, true);
+    // Above/outside the local slab: m1 is identically 0, so collapse near-slab override axes
+    // and specialize the far-shell (m2) lighting branch on `ATMOS_LIGHT_KIND`.
+    return atmosPipelineKey(2, 2, true, lightKind);
   }
   if (!(airOverRF32 < ATMOS_INSIDE_FAST_MAX_AIR_OVER_R && airMinusHF32 >= 0 && rcF32 > 0)) {
     return DYNAMIC_ATMOS_KEY;
   }
   const clampLut = shouldClampAtmosLut(verticalTauF32);
   const skyMode: AtmosSkyMode = skyLightF32 > ATMOS_SKY_LIGHT_EPS_F32 ? 1 : 2;
-  return atmosPipelineKey(1, skyMode, clampLut);
+  return atmosPipelineKey(1, skyMode, clampLut, 3);
 }
 
 const SCATTER_BLEND_WGSL = /* wgsl */ `
@@ -561,11 +582,12 @@ export class AtmospherePass implements RenderPass {
     layout: GPUPipelineLayout,
     key: number,
   ): GPURenderPipelineDescriptor {
+    const lightKind = (key >> 5) & 3;
     const slabMode = (key >> 3) & 3;
     const skyMode = (key >> 1) & 3;
     const clampLut = (key & 1) !== 0 ? 1 : 0;
     return {
-      label: `atmosphere s${slabMode} k${skyMode} c${clampLut}`,
+      label: `atmosphere s${slabMode} k${skyMode} c${clampLut} l${lightKind}`,
       layout,
       vertex: { module, entryPoint: 'vs' },
       fragment: {
@@ -575,6 +597,7 @@ export class AtmospherePass implements RenderPass {
           ATMOS_SLAB_MODE: slabMode,
           ATMOS_SKY_MODE: skyMode,
           ATMOS_CLAMP_LUT: clampLut,
+          ATMOS_LIGHT_KIND: lightKind,
         },
         targets: ATMOS_COLOR_TARGETS,
       },
@@ -857,6 +880,7 @@ export class AtmospherePass implements RenderPass {
       d[2] ?? 0,
       d[7] ?? 0,
       d[24] ?? 0,
+      atmosLightKindForRing(ring),
     );
     const pipeline = this.#pipelines[variantKey] ?? this.#pipelines[DYNAMIC_ATMOS_KEY];
     if (!pipeline) {
@@ -872,18 +896,29 @@ export class AtmospherePass implements RenderPass {
 
     device.queue.writeBuffer(paramsBuffer, 0, d.buffer, d.byteOffset, ATMOS_UNIFORM_BYTES);
 
+    const hifiCtx = ctx as HifiFrameContext;
     let pass: GPURenderPassEncoder | null = null;
     try {
       this.#color.view = ctx.colorView;
       this.#depth.view = ctx.depthView;
       pass = ctx.encoder.beginRenderPass(this.#passDesc);
+      applySharedColorViewport(
+        pass,
+        hifiCtx.targets?.internalWidth,
+        hifiCtx.targets?.internalHeight,
+        ctx.width,
+        ctx.height,
+      );
       pass.setPipeline(pipeline);
       pass.setBindGroup(0, this.#bindGroup);
       pass.draw(3);
     } finally {
-      pass?.end();
-      this.#color.view = undefined as unknown as GPUTextureView;
-      this.#depth.view = undefined as unknown as GPUTextureView;
+      try {
+        pass?.end();
+      } finally {
+        this.#color.view = undefined as unknown as GPUTextureView;
+        this.#depth.view = undefined as unknown as GPUTextureView;
+      }
     }
 
     this.#lastEncodeCpuMs = performance.now() - t0;

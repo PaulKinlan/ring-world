@@ -3,6 +3,7 @@ import { measureBudget } from '@arcward/perfkit';
 import { cylinderPresets, presets, ringSpecFromName } from '@arcward/ringspec';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
+import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { discoverPasses, enabledPasses } from '../frame/passes.ts';
 import { isOneillWindowStrip } from '../sky/oneill.ts';
 import {
@@ -473,6 +474,80 @@ describe('SpaceTethersPass (unit, placement, Option B & lifecycle)', () => {
 
     // Rule-9: real budget is 5.0 ms per 200x encode batch (0.025 ms/frame); CI asserts at 10x (50.0 ms).
     expect(m.normalisedMs).toBeLessThan(50.0);
+    pass.destroy();
+  });
+
+  it('applies 5-arg viewport/scissor on standalone fallback and clears attachment views even if end() throws', async () => {
+    const viewports: Array<[number, number, number, number, number, number]> = [];
+    const scissors: Array<[number, number, number, number]> = [];
+    const capturedDescs: GPURenderPassDescriptor[] = [];
+    const mockBuf = { destroy: () => {} } as unknown as GPUBuffer;
+    const mockDevice = {
+      features: new Set<string>(),
+      createShaderModule: () => ({}),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createBindGroup: () => ({}),
+      createBuffer: () => mockBuf,
+      createRenderPipelineAsync: async () => ({}),
+      queue: { writeBuffer: () => {} },
+    } as unknown as GPUDevice;
+
+    const ring = debugRing();
+    const pass = createSpaceTethersPass();
+    await pass.init(mockDevice, ring);
+
+    let throwEnd = true;
+    const fakeEncoder = {
+      beginRenderPass: (desc: GPURenderPassDescriptor) => {
+        capturedDescs.push(desc);
+        return {
+          setViewport: (x: number, y: number, w: number, h: number, minD: number, maxD: number) =>
+            viewports.push([x, y, w, h, minD, maxD]),
+          setScissorRect: (x: number, y: number, w: number, h: number) =>
+            scissors.push([x, y, w, h]),
+          setPipeline: () => {},
+          setBindGroup: () => {},
+          setVertexBuffer: () => {},
+          setIndexBuffer: () => {},
+          drawIndexed: () => {},
+          end: () => {
+            if (throwEnd) throw new Error('end fail');
+          },
+        };
+      },
+    } as unknown as GPUCommandEncoder;
+
+    const standaloneCtx = {
+      device: mockDevice,
+      encoder: fakeEncoder,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      frameUniforms: mockBuf,
+      view: { ts0: 0, s: 0, u: 0, h: 120, yaw: 0, pitch: 0.4, fovRad: 1.1, timeS: 0 },
+      origin: { absS: 0, u: 0, h: 0 },
+      ring,
+      timeS: 0,
+      dtS: 1 / 60,
+      quality: 'high',
+      width: 1280,
+      height: 720,
+      targets: { internalWidth: 800, internalHeight: 450 },
+    } as unknown as HifiFrameContext;
+
+    expect(() => pass.encode(standaloneCtx)).toThrow('end fail');
+    const ca = [...(capturedDescs[0]?.colorAttachments ?? [])][0] as GPURenderPassColorAttachment;
+    const da = capturedDescs[0]?.depthStencilAttachment as GPURenderPassDepthStencilAttachment;
+    expect(ca.view).toBeUndefined();
+    expect(da.view).toBeUndefined();
+    expect(viewports[0]).toEqual([0, 0, 800, 450, 0, 1]);
+    expect(scissors[0]).toEqual([0, 0, 800, 450]);
+
+    throwEnd = false;
+    delete (standaloneCtx as { targets?: unknown }).targets;
+    pass.encode(standaloneCtx);
+    expect(viewports[1]).toEqual([0, 0, 1280, 720, 0, 1]);
+    expect(scissors[1]).toEqual([0, 0, 1280, 720]);
     pass.destroy();
   });
 });

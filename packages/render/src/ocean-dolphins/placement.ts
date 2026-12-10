@@ -193,9 +193,20 @@ interface CachedDolphinAnchor {
   facing: number;
 }
 
+export interface PackOceanDolphinsResult {
+  readonly visibleCount: number;
+  readonly cacheHit: boolean;
+}
+
+export interface MutablePackOceanDolphinsResult {
+  visibleCount: number;
+  cacheHit: boolean;
+}
+
 export interface OceanDolphinsScratch {
   readonly packed: Float32Array;
   readonly anchors: CachedDolphinAnchor[];
+  readonly result: MutablePackOceanDolphinsResult;
   anchorCount: number;
   cacheValid: boolean;
   cacheRingSeed: bigint;
@@ -229,6 +240,7 @@ export function createOceanDolphinsScratch(): OceanDolphinsScratch {
   return {
     packed: new Float32Array(OCEAN_DOLPHINS_MAX_INSTANCES * OCEAN_DOLPHINS_INSTANCE_FLOATS),
     anchors,
+    result: { visibleCount: 0, cacheHit: false },
     anchorCount: 0,
     cacheValid: false,
     cacheRingSeed: 0n,
@@ -242,11 +254,6 @@ export function createOceanDolphinsScratch(): OceanDolphinsScratch {
     cacheSampler: null,
     cacheMaxInstances: 0,
   };
-}
-
-export interface PackOceanDolphinsResult {
-  readonly visibleCount: number;
-  readonly cacheHit: boolean;
 }
 
 function rebuildOceanDolphinsCache(
@@ -383,10 +390,13 @@ export function packOceanDolphinsInto(
   maxInstances: number,
   heightSampler: OceanDolphinsHeightSampler,
   scratch: OceanDolphinsScratch,
+  resultOut: MutablePackOceanDolphinsResult = scratch.result,
 ): PackOceanDolphinsResult {
   const C = ring.circumferenceM;
   if (!Number.isFinite(C) || C <= 0) {
-    return { visibleCount: 0, cacheHit: false };
+    resultOut.visibleCount = 0;
+    resultOut.cacheHit = false;
+    return resultOut;
   }
 
   const totalCellsS = Math.max(1, Math.floor(C / OCEAN_DOLPHINS_CELL_M));
@@ -464,5 +474,7 @@ export function packOceanDolphinsInto(
     visible++;
   }
 
-  return { visibleCount: visible, cacheHit };
+  resultOut.visibleCount = visible;
+  resultOut.cacheHit = cacheHit;
+  return resultOut;
 }
