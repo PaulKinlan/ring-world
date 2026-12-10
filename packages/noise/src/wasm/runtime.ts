@@ -7,7 +7,15 @@
 // `workerd` in `apps/collector` or strict CSP), initialisation catches the error once and every
 // entry point falls back seamlessly to the bit-identical TypeScript reference (`fbm2` / `ridged2`).
 
-import { fbm2, type Octaves, ridged2, validateOctaves, warp2 } from '../fractal.ts';
+import {
+  fbm2Unchecked,
+  type Octaves,
+  ridged2Unchecked,
+  validateOctaves,
+  warp2SeedX,
+  warp2SeedY,
+  warp2Unchecked,
+} from '../fractal.ts';
 import { GX, GY } from '../lattice.ts';
 import { FRACTAL_WASM_B64, TILE_WASM_B64, WARP_WASM_B64 } from './bytes.ts';
 
@@ -416,11 +424,18 @@ function getViews(exports: NoiseFractalExports): ScratchViews {
   return cachedViews;
 }
 
-const TWO_64 = 0x1_0000_0000 * 0x1_0000_0000;
+/**
+ * Upper bound for WASM `floorMod` periods: the binary shift-subtract loop in
+ * `noise-fractal.wat` / `noise-warp.wat` doubles `$rem < $p` via `i64.shl $rem 1` before
+ * comparing against `$p`, which stays overflow-free in unsigned 64-bit arithmetic iff `$p < 2^63`.
+ */
+const TWO_63 = 0x8000_0000 * 0x1_0000_0000;
+/** Shared scratch triplet for non-reentrant TS fallback loops in `warp2Batch` / `warp2Tile`. */
+const warpTsTmp = new Float64Array(3);
 
 function canRunPeriodsInWasm(o: Octaves, octaveEnd: number): boolean {
   const maxScale = octaveEnd > 0 ? (1 << (octaveEnd - 1)) >>> 0 : 1;
-  return o.firstPeriodX * maxScale < TWO_64 && o.firstPeriodY * maxScale < TWO_64;
+  return o.firstPeriodX * maxScale < TWO_63 && o.firstPeriodY * maxScale < TWO_63;
 }
 
 /** Returns `true` when the hand-written WAT/WASM fractal & tile kernels are active. */
@@ -452,7 +467,7 @@ export function fbm2Wasm(
   validateOctaves(o, octaveStart, end);
   const exports = canRunPeriodsInWasm(o, end) ? getFractalExports() : null;
   if (exports === null) {
-    return fbm2(seed32, x, y, o, octaveStart, end);
+    return fbm2Unchecked(seed32, x, y, o, octaveStart, end);
   }
   try {
     return exports.eval_fractal(
@@ -468,7 +483,7 @@ export function fbm2Wasm(
       0,
     );
   } catch {
-    return fbm2(seed32, x, y, o, octaveStart, end);
+    return fbm2Unchecked(seed32, x, y, o, octaveStart, end);
   }
 }
 
@@ -488,7 +503,7 @@ export function ridged2Wasm(
   validateOctaves(o, octaveStart, end);
   const exports = canRunPeriodsInWasm(o, end) ? getFractalExports() : null;
   if (exports === null) {
-    return ridged2(seed32, x, y, o, octaveStart, end);
+    return ridged2Unchecked(seed32, x, y, o, octaveStart, end);
   }
   try {
     return exports.eval_fractal(
@@ -504,7 +519,7 @@ export function ridged2Wasm(
       1,
     );
   } catch {
-    return ridged2(seed32, x, y, o, octaveStart, end);
+    return ridged2Unchecked(seed32, x, y, o, octaveStart, end);
   }
 }
 
@@ -544,7 +559,7 @@ function fillTileTs(
   octaveStart: number,
   octaveEnd: number,
 ): Float64Array {
-  const fn = ridged ? ridged2 : fbm2;
+  const fn = ridged ? ridged2Unchecked : fbm2Unchecked;
   let idx = 0;
   for (let iy = 0; iy < height; iy++) {
     const y = y0 + iy * dy;
@@ -750,6 +765,20 @@ function overlapsForward(src: Float64Array, dst: Float64Array, chunkSize: number
   return dstStart > srcStart && dstStart < srcEnd;
 }
 
+function anyOverlapsForward(
+  src: Float64Array,
+  chunkSize: number,
+  dst: Float64Array,
+  outWx?: Float64Array,
+  outWy?: Float64Array,
+): boolean {
+  return (
+    overlapsForward(src, dst, chunkSize) ||
+    (outWx !== undefined && overlapsForward(src, outWx, chunkSize)) ||
+    (outWy !== undefined && overlapsForward(src, outWy, chunkSize))
+  );
+}
+
 function evalBatchTs(
   ridged: boolean,
   seed32: number,
@@ -760,7 +789,7 @@ function evalBatchTs(
   octaveStart: number,
   octaveEnd: number,
 ): Float64Array {
-  const fn = ridged ? ridged2 : fbm2;
+  const fn = ridged ? ridged2Unchecked : fbm2Unchecked;
   const safeX = overlapsForward(xs, out, 1) ? new Float64Array(xs) : xs;
   const safeY = overlapsForward(ys, out, 1) ? new Float64Array(ys) : ys;
   const nTotal = xs.length;
@@ -893,7 +922,7 @@ export function warp2Wasm(
   }
   const exports = canRunPeriodsInWasm(o, end) ? getWarpExports() : null;
   if (exports === null) {
-    warp2(seed32, x, y, o, strength, out);
+    warp2Unchecked(seed32, warp2SeedX(seed32), warp2SeedY(seed32), x, y, o, strength, out);
     return;
   }
   try {
@@ -912,7 +941,7 @@ export function warp2Wasm(
     out[1] = scalar[1] as number;
     out[2] = scalar[2] as number;
   } catch {
-    warp2(seed32, x, y, o, strength, out);
+    warp2Unchecked(seed32, warp2SeedX(seed32), warp2SeedY(seed32), x, y, o, strength, out);
   }
 }
 
@@ -963,28 +992,38 @@ export function warp2Batch(
   const dst = out ?? new Float64Array(nTotal);
   if (nTotal === 0) return dst;
 
-  const runTs = (sx: Float64Array, sy: Float64Array): Float64Array => {
-    const tmp = new Float64Array(3);
+  const runTs = (inX: Float64Array, inY: Float64Array): Float64Array => {
+    const sx = anyOverlapsForward(inX, 1, dst, outWx, outWy) ? new Float64Array(inX) : inX;
+    const sy = anyOverlapsForward(inY, 1, dst, outWx, outWy) ? new Float64Array(inY) : inY;
+    const seedX = warp2SeedX(seed32);
+    const seedY = warp2SeedY(seed32);
     for (let i = 0; i < nTotal; i++) {
-      warp2(seed32, sx[i] as number, sy[i] as number, o, strength, tmp);
-      dst[i] = tmp[0] as number;
-      if (outWx) outWx[i] = tmp[1] as number;
-      if (outWy) outWy[i] = tmp[2] as number;
+      warp2Unchecked(
+        seed32,
+        seedX,
+        seedY,
+        sx[i] as number,
+        sy[i] as number,
+        o,
+        strength,
+        warpTsTmp,
+      );
+      dst[i] = warpTsTmp[0] as number;
+      if (outWx) outWx[i] = warpTsTmp[1] as number;
+      if (outWy) outWy[i] = warpTsTmp[2] as number;
     }
     return dst;
   };
 
   const exports = canRunPeriodsInWasm(o, end) ? getWarpExports() : null;
   if (exports === null) {
-    const safeX = overlapsForward(xs, dst, 1) ? new Float64Array(xs) : xs;
-    const safeY = overlapsForward(ys, dst, 1) ? new Float64Array(ys) : ys;
-    return runTs(safeX, safeY);
+    return runTs(xs, ys);
   }
 
   const views = getWarpViews(exports);
   const seed = seed32 | 0;
-  const safeX = overlapsForward(xs, dst, WARP_CHUNK) ? new Float64Array(xs) : xs;
-  const safeY = overlapsForward(ys, dst, WARP_CHUNK) ? new Float64Array(ys) : ys;
+  const safeX = anyOverlapsForward(xs, WARP_CHUNK, dst, outWx, outWy) ? new Float64Array(xs) : xs;
+  const safeY = anyOverlapsForward(ys, WARP_CHUNK, dst, outWx, outWy) ? new Float64Array(ys) : ys;
 
   try {
     for (let offset = 0; offset < nTotal; offset += WARP_CHUNK) {
@@ -1026,10 +1065,10 @@ export function warp2Tile(
   if (!Number.isFinite(strength)) {
     throw new RangeError(`warp2: invalid strength ${strength} (must be finite)`);
   }
-  if (!Number.isInteger(width) || width < 0) {
+  if (!Number.isSafeInteger(width) || width < 0) {
     throw new RangeError(`invalid tile width ${width}`);
   }
-  if (!Number.isInteger(height) || height < 0) {
+  if (!Number.isSafeInteger(height) || height < 0) {
     throw new RangeError(`invalid tile height ${height}`);
   }
   const total = width * height;
@@ -1043,15 +1082,16 @@ export function warp2Tile(
   if (total === 0) return dst;
 
   const runTs = (): Float64Array => {
-    const tmp = new Float64Array(3);
+    const seedX = warp2SeedX(seed32);
+    const seedY = warp2SeedY(seed32);
     let idx = 0;
     for (let iy = 0; iy < height; iy++) {
       const y = y0 + iy * dy;
       for (let ix = 0; ix < width; ix++) {
-        warp2(seed32, x0 + ix * dx, y, o, strength, tmp);
-        dst[idx] = tmp[0] as number;
-        if (outWx) outWx[idx] = tmp[1] as number;
-        if (outWy) outWy[idx] = tmp[2] as number;
+        warp2Unchecked(seed32, seedX, seedY, x0 + ix * dx, y, o, strength, warpTsTmp);
+        dst[idx] = warpTsTmp[0] as number;
+        if (outWx) outWx[idx] = warpTsTmp[1] as number;
+        if (outWy) outWy[idx] = warpTsTmp[2] as number;
         idx++;
       }
     }
