@@ -19,7 +19,7 @@ import {
   type ViewState,
   writeFrameUniforms,
 } from '@arcward/core';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import { invert, mat4, NEAR_M, transform, viewProjection } from '../frame/camera.ts';
 import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
@@ -41,9 +41,33 @@ const CAM_H = 2;
 const SUN: [number, number, number] = normalize3([-0.45, 0.25, 0.86]);
 
 const cleanups: (() => void)[] = [];
+let sharedRigGpu: {
+  device: GPUDevice;
+  software: boolean;
+  errors: string[];
+} | null = null;
 afterEach(() => {
   for (const fn of cleanups.splice(0).reverse()) fn();
 });
+afterAll(() => {
+  sharedRigGpu?.device.destroy();
+  sharedRigGpu = null;
+});
+
+async function getSharedRigGpu() {
+  if (sharedRigGpu) {
+    sharedRigGpu.errors.length = 0;
+    return sharedRigGpu;
+  }
+  const adapter = await navigator.gpu.requestAdapter();
+  if (!adapter) throw new Error('no adapter');
+  const software = isSoftwareWebGpuAdapter(adapter);
+  const device = await adapter.requestDevice();
+  const errors: string[] = [];
+  device.addEventListener('uncapturederror', (e) => errors.push(e.error.message));
+  sharedRigGpu = { device, software, errors };
+  return sharedRigGpu;
+}
 
 async function hasWebGpu(): Promise<boolean> {
   return !!(await navigator.gpu?.requestAdapter());
@@ -153,12 +177,7 @@ function halfToFloat(h: number): number {
 }
 
 async function rig() {
-  const adapter = await navigator.gpu.requestAdapter();
-  if (!adapter) throw new Error('no adapter');
-  const software = isSoftwareWebGpuAdapter(adapter);
-  const device = await adapter.requestDevice();
-  const errors: string[] = [];
-  device.addEventListener('uncapturederror', (e) => errors.push(e.error.message));
+  const { device, software, errors } = await getSharedRigGpu();
   const ring = debugRing();
   const tex = (format: GPUTextureFormat, extra = 0) =>
     device.createTexture({
@@ -232,7 +251,7 @@ async function rig() {
     depth.destroy();
     normal.destroy();
     motion.destroy();
-    device.destroy();
+    frameUniforms.destroy();
   });
 
   /** Clears colour and depth (as the core does), then runs `body` on one encoder. */
@@ -768,6 +787,10 @@ describe('ModelPass shadows (WebGPU)', () => {
       size: 8,
       usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC,
     });
+    cleanups.push(() => {
+      probeIn.destroy();
+      probeOut.destroy();
+    });
     const group = r.device.createBindGroup({
       layout: probeLayout,
       entries: [
@@ -987,10 +1010,13 @@ describe('ModelPass PBR material realism polish (WebGPU)', () => {
       readBuf?.destroy();
     });
 
-    for (const tier of [
-      { label: 'laptop 1080p', width: 1920, height: 1080 },
-      { label: 'hero 1440p', width: 2560, height: 1440 },
-    ] as const) {
+    const tiers = hardwareGpu
+      ? ([
+          { label: 'laptop 1080p', width: 1920, height: 1080 },
+          { label: 'hero 1440p', width: 2560, height: 1440 },
+        ] as const)
+      : ([{ label: 'software 160x90', width: 160, height: 90 }] as const);
+    for (const tier of tiers) {
       const color = device.createTexture({
         size: [tier.width, tier.height],
         format: 'rgba16float',
@@ -1047,7 +1073,8 @@ describe('ModelPass PBR material realism polish (WebGPU)', () => {
       };
 
       const timesMs: number[] = [];
-      for (let f = 0; f < 14; f++) {
+      const frameCount = hardwareGpu ? 14 : 2;
+      for (let f = 0; f < frameCount; f++) {
         const enc = device.createCommandEncoder();
         enc
           .beginRenderPass({

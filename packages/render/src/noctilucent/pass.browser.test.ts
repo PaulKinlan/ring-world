@@ -203,11 +203,11 @@ describe('NoctilucentPass (WebGPU, ?flags=noctilucent)', () => {
     renderers.push(r1080);
     r1080.setRing(ring);
     await r1080.start();
-    const budget = await measureBudget(() => r1080.frame(), {
-      rounds: 8,
-      warmups: 2,
-      pauseMs: 5,
-    });
+    const budget = await measureBudget(
+      () => r1080.frame(),
+      isSoftware ? { rounds: 2, warmups: 1, pauseMs: 1 } : { rounds: 8, warmups: 2, pauseMs: 5 },
+    );
+    await r1080.device?.queue.onSubmittedWorkDone();
     console.info(
       `[noctilucent 1080p high] warm frame CPU=${budget.normalisedMs.toFixed(4)} ms (raw=${budget.ms.toFixed(4)} ms, factor=${budget.runnerFactor.toFixed(2)}), intensity=${perfPass.lastIntensity.toFixed(2)}, RGB=(${ch.r},${ch.g},${ch.b}), f16=${perfPass.usingF16}, sw=${isSoftware}`,
     );

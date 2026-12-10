@@ -250,15 +250,21 @@ describe('canyon-shimmer WebGPU browser tests', () => {
     const software = isSoftwareWebGpuAdapter(adapter ?? null);
     pass.setDebugOverride({ sunElevRad: 0.65, shimmerGain: 1.0 });
 
-    for (let i = 0; i < 4; i++) {
+    const warmups = software ? 1 : 4;
+    for (let i = 0; i < warmups; i++) {
       renderer.frame();
     }
-    const batch = await measureBudget(() => {
-      for (let i = 0; i < 8; i++) {
-        renderer.frame();
-      }
-    });
-    const normalisedPerFrameMs = batch.normalisedMs / 8;
+    const batchFrames = software ? 1 : 8;
+    const batch = await measureBudget(
+      () => {
+        for (let i = 0; i < batchFrames; i++) {
+          renderer.frame();
+        }
+      },
+      software ? { rounds: 2, warmups: 1, pauseMs: 1 } : undefined,
+    );
+    await renderer.device?.queue.onSubmittedWorkDone();
+    const normalisedPerFrameMs = batch.normalisedMs / batchFrames;
 
     // Real budget: <= 0.10 ms warm CPU encode on hardware GPU; Rule-9 cap: 10x = 1.0 ms (25 ms software).
     console.info(

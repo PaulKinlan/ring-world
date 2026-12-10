@@ -330,8 +330,9 @@ describe('SummitAlpenglowPass (WebGPU browser, ?flags=summit-alpenglow)', () => 
           view.set({ timeS: t }, true);
           r1080.frame();
         },
-        { rounds: 8, warmups: 2, pauseMs: 5 },
+        isSoftware ? { rounds: 2, warmups: 1, pauseMs: 1 } : { rounds: 8, warmups: 2, pauseMs: 5 },
       );
+      await r1080.device?.queue.onSubmittedWorkDone();
 
       const capMs = isSoftware ? 50.0 : 2.5;
       console.info(

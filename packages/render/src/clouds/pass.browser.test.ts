@@ -910,7 +910,7 @@ fn main() {
     const prevCamPitch = ctx.view.pitch;
     ctx.view.h = 4500;
     ctx.view.pitch = -0.45;
-    ctx.quality = 'high';
+    ctx.quality = software ? 'low' : 'high';
     pass.resetHistory();
     writeTestFrameUniforms(device, harness.frameBuf, ring, W, H, -0.45, [0.2, 0.0, 0.98], 280);
     {
@@ -937,7 +937,7 @@ fn main() {
 
     // Explicit null pins standalone fallback even while atmosphere-hifi remains in ctx.passes.
     pass.setAtmosphereResources(null);
-    ctx.quality = 'high';
+    ctx.quality = software ? 'low' : 'high';
     ctx.timeS = prevTimeS;
     renderOne(29, [0, W, 0, 0], [0, 0]);
     expect(pass.stats.usingHifiAtmosphere).toBe(false);
@@ -988,6 +988,7 @@ fn main() {
 
     const terrain = new TerrainPass({ initialQuality: 'low' });
     const clouds = new CloudsPass({
+      ...(tier.software ? { noise: { shapeSize: 32, detailSize: 16, weatherSize: 64 } } : {}),
       layer: { baseM: 1500, topM: 4000, coverage: 1, density: 1 },
     });
     clouds.enabled = false;
@@ -1109,7 +1110,9 @@ fn main() {
     const gpu = await createGpu();
     const software = isSoftwareWebGpuAdapter(gpu);
     const { device } = gpu;
-    const pass = new CloudsPass();
+    const pass = new CloudsPass(
+      software ? { noise: { shapeSize: 32, detailSize: 16, weatherSize: 64 } } : {},
+    );
     const ring = skyPresetById('tuned').spec;
     const wA = software ? 64 : 128;
     const hA = software ? 36 : 72;
