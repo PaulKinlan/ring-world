@@ -18,6 +18,7 @@ export function createShareActionsUiApi(app: App): ShareActionsUiBinding {
   let activating: Promise<void> | null = null;
 
   const registerCleanup = (fn: () => void) => {
+    if (typeof fn !== 'function') return;
     if (disposed) {
       try {
         fn();
@@ -36,9 +37,9 @@ export function createShareActionsUiApi(app: App): ShareActionsUiBinding {
         return mod.captureAndShareScreenshot(app, address);
       },
       async shareLiveLocation(address: WorldAddress): Promise<ShareLiveLocationResult> {
-        // Serialize concurrent clicks so double-clicking "Share live location" never spawns
+        // Serialize concurrent clicks so rapid double/triple clicks never spawn
         // duplicate `/w/` shared-world & live-presence WebSocket sessions.
-        if (activating) {
+        while (activating) {
           await activating;
         }
         let releaseActivation: (() => void) | null = null;

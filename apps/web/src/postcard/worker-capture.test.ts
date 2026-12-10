@@ -164,5 +164,38 @@ describe('createWorkerFrameCapture (#251)', () => {
     const p3 = client.requestRaw({ scale: 1 });
     expect(() => client.dispose()).not.toThrow();
     await expect(p3).rejects.toThrow(/disposed/i);
+
+    // Oversized maxDim is capped to MAX_POSTCARD_DIM_PX (4096) and prototype-inherited replies are ignored.
+    const mock2 = makeMockChannel();
+    const client2 = createWorkerFrameCapture(mock2.channel, 5_000);
+    const p4 = client2.requestRaw({ scale: 2, maxDim: 1_000_000 });
+    expect(mock2.posted[0]).toEqual({
+      v: PROTOCOL_VERSION,
+      type: 'captureFrame',
+      id: 1,
+      scale: 2,
+      maxDim: 4096,
+    });
+    mock2.emit(
+      Object.create({
+        v: PROTOCOL_VERSION,
+        type: 'capturedFrame',
+        id: 1,
+        width: 1,
+        height: 1,
+        rgba: new ArrayBuffer(4),
+      }),
+    );
+    mock2.emit({
+      v: PROTOCOL_VERSION,
+      type: 'capturedFrame',
+      id: 1,
+      width: 1,
+      height: 1,
+      rgba: new ArrayBuffer(4),
+    });
+    const res4 = await p4;
+    expect(res4.width).toBe(1);
+    client2.dispose();
   });
 });

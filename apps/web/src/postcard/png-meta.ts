@@ -56,11 +56,15 @@ function readChunkType(bytes: Uint8Array, offset: number): string {
   );
 }
 
+export const MAX_PNG_TEXT_VALUE_CHARS = 2048;
+const MAX_PNG_CHUNKS = 4096;
+const MAX_PNG_TEXT_CHUNK_BYTES = 65_536;
+
 /** Sanitizes text into printable ISO-8859-1 bytes accepted by PNG `tEXt` chunks. */
 function sanitizeLatin1(raw: string): string {
   if (typeof raw !== 'string') return '';
   let out = '';
-  for (let i = 0; i < raw.length; i += 1) {
+  for (let i = 0; i < raw.length && out.length < MAX_PNG_TEXT_VALUE_CHARS; i += 1) {
     const ch = raw[i] ?? '';
     const code = ch.codePointAt(0) ?? 0;
     if (code === 0) continue;
@@ -78,7 +82,7 @@ function sanitizeLatin1(raw: string): string {
       out += ch;
     }
   }
-  return out.trim();
+  return out.trim().slice(0, MAX_PNG_TEXT_VALUE_CHARS);
 }
 
 function encodeLatin1(str: string): Uint8Array {
@@ -136,15 +140,22 @@ export function embedPostcardPngMetadata(
   if (!(pngBytes instanceof Uint8Array) || !hasPngSignature(pngBytes)) {
     throw new RangeError('Expected a valid PNG signature before embedding postcard metadata');
   }
-  if (!meta || typeof meta !== 'object') {
+  if (!meta || typeof meta !== 'object' || Array.isArray(meta)) {
     throw new RangeError('Expected metadata object before embedding postcard metadata');
   }
   const view = new DataView(pngBytes.buffer, pngBytes.byteOffset, pngBytes.byteLength);
   const keptParts: Uint8Array[] = [PNG_SIGNATURE];
   let sawIend = false;
   let offset = PNG_SIGNATURE.length;
+  let chunks = 0;
 
   while (offset + 12 <= pngBytes.length) {
+    chunks += 1;
+    if (chunks > MAX_PNG_CHUNKS) {
+      throw new RangeError(
+        'Excessive PNG chunk count encountered while embedding postcard metadata',
+      );
+    }
     const len = view.getUint32(offset, false);
     const total = 12 + len;
     if (len > 0x7fffffff || offset + total > pngBytes.length) {
@@ -173,11 +184,17 @@ export function embedPostcardPngMetadata(
     throw new RangeError('Missing PNG IEND trailer while embedding postcard metadata');
   }
 
-  const safeUrl = sanitizeLatin1(meta.url);
-  const safeSource = sanitizeLatin1(meta.source ?? meta.url);
-  const safeSoftware = sanitizeLatin1(meta.software ?? 'Arcward');
-  const safeTitle = meta.title ? sanitizeLatin1(meta.title) : '';
-  const safeDescription = meta.description ? sanitizeLatin1(meta.description) : '';
+  const rawUrl = Object.hasOwn(meta, 'url') ? meta.url : '';
+  const rawSource = Object.hasOwn(meta, 'source') ? meta.source : rawUrl;
+  const rawSoftware = Object.hasOwn(meta, 'software') ? meta.software : 'Arcward';
+  const rawTitle = Object.hasOwn(meta, 'title') ? meta.title : '';
+  const rawDescription = Object.hasOwn(meta, 'description') ? meta.description : '';
+
+  const safeUrl = typeof rawUrl === 'string' ? sanitizeLatin1(rawUrl) : '';
+  const safeSource = typeof rawSource === 'string' ? sanitizeLatin1(rawSource) : '';
+  const safeSoftware = typeof rawSoftware === 'string' ? sanitizeLatin1(rawSoftware) : '';
+  const safeTitle = typeof rawTitle === 'string' ? sanitizeLatin1(rawTitle) : '';
+  const safeDescription = typeof rawDescription === 'string' ? sanitizeLatin1(rawDescription) : '';
 
   const textChunks: Uint8Array[] = [];
   if (safeUrl) textChunks.push(buildTextChunk(KEY_URL, safeUrl));
@@ -221,7 +238,10 @@ export function readPostcardPngMetadata(pngBytes: Uint8Array): PostcardPngMetada
   let title: string | undefined;
   let description: string | undefined;
 
+  let chunks = 0;
   while (offset + 12 <= pngBytes.length) {
+    chunks += 1;
+    if (chunks > MAX_PNG_CHUNKS) return null;
     const len = view.getUint32(offset, false);
     const total = 12 + len;
     if (len > 0x7fffffff || offset + total > pngBytes.length) return null;
@@ -229,7 +249,7 @@ export function readPostcardPngMetadata(pngBytes: Uint8Array): PostcardPngMetada
     if (actualCrc !== crc32(pngBytes, offset + 4, offset + 8 + len)) return null;
 
     const type = readChunkType(pngBytes, offset + 4);
-    if (type === 'tEXt') {
+    if (type === 'tEXt' && len <= MAX_PNG_TEXT_CHUNK_BYTES) {
       const parsed = parseTextKeyword(pngBytes.subarray(offset + 8, offset + 8 + len));
       if (parsed) {
         if (parsed.keyword === KEY_URL) url = parsed.value;
