@@ -108,13 +108,59 @@ export function resolveAtlasGeneratorId(spec: RingSpec | null | undefined): stri
   return raw || 'ring-v1';
 }
 
-/** Computes total alternating Option B strip count (handles both even `bands: 6` & odd `bands: 3` -> `6` strips = 3L+3W). */
+/**
+ * Computes total alternating Option B strip count (handles even `bands: 6` & odd `bands: 3` -> `6`
+ * strips = 3L+3W; honors explicit Option A `bands < 2` -> `0`, while defaulting omitted/non-finite
+ * `bands` on `ends === 'caps'` + `oneill-banded-v1` to `6` strips = 3L+3W).
+ */
 export function resolveOptionBStripCount(spec: RingSpec | null | undefined): number {
   if (spec?.ends !== 'caps') return 0;
-  const rawBands =
-    typeof spec.bands === 'number' && Number.isFinite(spec.bands) ? Math.floor(spec.bands) : 1;
-  if (rawBands < 2) return 0;
-  return rawBands % 2 === 0 ? rawBands : rawBands * 2;
+  if (typeof spec.bands === 'number' && Number.isFinite(spec.bands)) {
+    const rawBands = Math.floor(spec.bands);
+    if (rawBands < 2) return 0;
+    return rawBands % 2 === 0 ? rawBands : rawBands * 2;
+  }
+  return resolveAtlasGeneratorId(spec) === 'oneill-banded-v1' ? 6 : 0;
+}
+
+/** Curated peak & coast landmark titles covering all 26 live registered world generators. */
+const ATLAS_GENERATOR_LANDMARK_TITLES: Readonly<
+  Record<string, { readonly peak: string; readonly coast: string }>
+> = {
+  'ring-v1': { peak: 'High Arch Summit', coast: 'Spinward Coastal Bay' },
+  'oneill-habitat-v1': { peak: 'Cylinder Ridge Crest', coast: 'Axial Reservoir Shore' },
+  'oneill-banded-v1': { peak: 'Land-Strip Ridge', coast: 'Mullion Cove Basin' },
+  'archipelago-v1': { peak: 'Volcanic Island Peak', coast: 'Archipelago Reef Sound' },
+  'canyon-rift-v1': { peak: 'Rift Rim Escarpment', coast: 'Sunken Gorge Confluence' },
+  'alpine-fjord-v1': { peak: 'Glacial Horn Summit', coast: 'Deep Fjord Anchorage' },
+  'terraced-garden-v1': { peak: 'Upper Terrace Overlook', coast: 'Irrigated Delta Basin' },
+  'volcanic-caldera-v1': { peak: 'Caldera Rim Overlook', coast: 'Obsidian Thermal Cove' },
+  'coral-atoll-v1': { peak: 'Coral Cay Highpoint', coast: 'Turquoise Lagoon Atoll' },
+  'desert-dunes-v1': { peak: 'Star-Dune Crest', coast: 'Oasis Salt-Pan Edge' },
+  'glacial-icecap-v1': { peak: 'Nunatak Ice Spire', coast: 'Ice-Shelf Calving Bay' },
+  'fist-of-god-v1': { peak: 'Fist-of-God Crown', coast: 'Impact Sea Shoreline' },
+  'karst-towers-v1': { peak: 'Karst Spire Ridge', coast: 'Limestone River Bend' },
+  'braided-delta-v1': { peak: 'Alluvial Bluff Overlook', coast: 'Braided Delta Estuary' },
+  'mesa-buttes-v1': { peak: 'Sunlit Mesa Crown', coast: 'Redrock Wash Basin' },
+  'basalt-columns-v1': { peak: 'Hexagonal Basalt Headland', coast: 'Columnar Sea Terrace' },
+  'salt-flats-v1': { peak: 'Evaporite Rim Ridge', coast: 'Salar Mirror Brine Pan' },
+  'cloud-forest-v1': { peak: 'Tepui Emerald Tableland', coast: 'Misty Waterfall Basin' },
+  'badlands-hoodoos-v1': { peak: 'Hoodoo Amphitheater Crest', coast: 'Ochre Arroyo Wash' },
+  'glacial-lagoons-v1': { peak: 'Moraine Overlook Ridge', coast: 'Iceberg Meltwater Lagoon' },
+  'sea-stacks-v1': { peak: 'Sea-Stack Watch Bluff', coast: 'Surf Needle Inlet' },
+  'limestone-cenotes-v1': { peak: 'Karst Sinkhole Rim', coast: 'Cenote Emerald Pool' },
+  'mangrove-deltas-v1': { peak: 'Tidal Canopy Knoll', coast: 'Mangrove Creek Estuary' },
+  'obsidian-steppes-v1': { peak: 'Obsidian Escarpment Crest', coast: 'Black-Glass Tide Flats' },
+  'bioluminescent-fjords-v1': { peak: 'Auroral Fjord Overlook', coast: 'Luminous Bay Inlet' },
+  'redwood-calderas-v1': { peak: 'Old-Growth Caldera Rim', coast: 'Redwood Mist Tarn' },
+};
+
+/** Prototype-safe check for whether `id` has curated Ring Atlas landmark titles. */
+export function hasCuratedAtlasGenerator(id: unknown): boolean {
+  if (typeof id !== 'string') return false;
+  const clean = id.trim().toLowerCase();
+  if (!clean) return false;
+  return Object.hasOwn(ATLAS_GENERATOR_LANDMARK_TITLES, clean);
 }
 
 /** Formats a concise habitat badge label for the Ring Atlas header. */
@@ -320,24 +366,11 @@ export function buildAtlasLandmarks(spec: RingSpec | null | undefined): AtlasLan
   const landFrac2 = isBanded ? 2.5 / stripCount : 0.42;
   const landFrac3 = isBanded ? 4.5 / stripCount : 0.76;
 
-  const peakTitle =
-    gen === 'cloud-forest-v1'
-      ? 'Tepui Emerald Tableland'
-      : gen === 'volcanic-caldera-v1'
-        ? 'Caldera Rim Overlook'
-        : gen === 'karst-towers-v1'
-          ? 'Karst Spire Ridge'
-          : gen === 'mesa-buttes-v1'
-            ? 'Sunlit Mesa Crown'
-            : 'High Arch Summit';
-  const coastTitle =
-    gen === 'braided-delta-v1'
-      ? 'Braided Delta Estuary'
-      : gen === 'coral-atoll-v1'
-        ? 'Turquoise Lagoon Atoll'
-        : gen === 'salt-flats-v1'
-          ? 'Salar Mirror Brine Pan'
-          : 'Spinward Coastal Bay';
+  const curatedTitles = Object.hasOwn(ATLAS_GENERATOR_LANDMARK_TITLES, gen)
+    ? ATLAS_GENERATOR_LANDMARK_TITLES[gen]
+    : undefined;
+  const peakTitle = curatedTitles?.peak ?? 'High Arch Summit';
+  const coastTitle = curatedTitles?.coast ?? 'Spinward Coastal Bay';
 
   const entries: AtlasLandmarkEntry[] = [
     {

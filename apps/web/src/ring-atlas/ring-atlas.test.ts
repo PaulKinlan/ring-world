@@ -1,4 +1,5 @@
 import type { RingSpec } from '@arcward/core';
+import { listWorldGenerators } from '@arcward/worldgen';
 import { describe, expect, it } from 'vitest';
 import type { App, LiveViewPose } from '../app.ts';
 import flag, { RING_ATLAS_FLAG } from '../flags/ring-atlas.ts';
@@ -14,6 +15,7 @@ import {
   detectAtlasPathKind,
   exportBookmarksJson,
   filterAtlasLandmarks,
+  hasCuratedAtlasGenerator,
   importBookmarksJson,
   isAtlasCleanView,
   isAtlasCoordinateOnWindowStrip,
@@ -666,5 +668,68 @@ describe('apps/web/src/ring-atlas', () => {
     };
     expect(isAtlasCleanView(cleanUiDoc)).toBe(true);
     expect(shouldCloseRingAtlasOnEscape({ code: 'Escape' }, cleanUiDoc, ownDialog)).toBe(false);
+  });
+
+  it('v4: fixes defaulted Option B 3L+3W teleport safety, covers 26/26 live generators (Object.hasOwn-safe + 27+ fallback), and adds 3-tier yield & mobile clamp CSS', () => {
+    const liveIds = listWorldGenerators().map((g) => g.id);
+    expect(liveIds.length).toBeGreaterThanOrEqual(26);
+    for (const id of liveIds) {
+      expect(hasCuratedAtlasGenerator(id), `missing curated atlas landmarks for ${id}`).toBe(true);
+      const lms = buildAtlasLandmarks({
+        name: 'test-ring',
+        ends: 'rim',
+        circumferenceM: 120_000,
+        widthM: 32_000,
+        radiusM: 19_000,
+        generator: id,
+      } as unknown as RingSpec);
+      expect(lms.length).toBeGreaterThanOrEqual(8);
+    }
+
+    // Prototype safety & deterministic 27+ custom generator fallback.
+    expect(hasCuratedAtlasGenerator('toString')).toBe(false);
+    expect(hasCuratedAtlasGenerator('constructor')).toBe(false);
+    expect(hasCuratedAtlasGenerator('__proto__')).toBe(false);
+    expect(hasCuratedAtlasGenerator('future-biome-27-v1')).toBe(false);
+    const customLms = buildAtlasLandmarks({
+      name: 'future-ring',
+      ends: 'rim',
+      circumferenceM: 120_000,
+      widthM: 32_000,
+      radiusM: 19_000,
+      generator: 'future-biome-27-v1',
+    } as unknown as RingSpec);
+    expect(customLms.some((l) => l.title === 'High Arch Summit')).toBe(true);
+
+    // Defaulted Option B (`ends: 'caps'` + `oneill-banded-v1` with omitted or NaN `bands`) -> 6 strips (3L+3W),
+    // explicit Option A (`bands: 1`) -> 0, and walk teleport onto glass window snaps cleanly to solid Land Strip!
+    const defaultedOptB = {
+      name: 'island-three-default',
+      ends: 'caps',
+      generator: 'oneill-banded-v1',
+      circumferenceM: 24_000,
+      widthM: 32_000,
+      radiusM: 3_800,
+    } as unknown as RingSpec;
+    const nanOptB = { ...defaultedOptB, bands: Number.NaN } as unknown as RingSpec;
+    const explicitOptA = { ...defaultedOptB, bands: 1 } as unknown as RingSpec;
+    expect(resolveOptionBStripCount(defaultedOptB)).toBe(6);
+    expect(resolveOptionBStripCount(nanOptB)).toBe(6);
+    expect(resolveOptionBStripCount(explicitOptA)).toBe(0);
+    expect(resolveAtlasHabitatBadge(defaultedOptB)).toBe("O'Neill 3+3 Banded");
+    expect(resolveAtlasHabitatBadge(explicitOptA)).toBe("O'Neill Solid");
+
+    // s = 6000 is inside Window Strip W1 (4000..8000 of 24000) -> walk teleport snaps onto Land Strip.
+    const safeTp = resolveSafeAtlasTeleport(defaultedOptB, 6_000, 0, 'walk');
+    expect(safeTp.adjusted).toBe('snapped-to-land');
+    expect(isAtlasCoordinateOnWindowStrip(defaultedOptB, safeTp.s)).toBe(false);
+
+    // CSS includes 3-tier top-center yield, dialog Clean View, box-sizing & mobile clamp, zero !important.
+    expect(ATLAS_CSS).toContain('top: 152px;');
+    expect(ATLAS_CSS).toContain('top: 196px;');
+    expect(ATLAS_CSS).toContain('body.aw-clean dialog.aw-atlas-dialog');
+    expect(ATLAS_CSS).toContain('box-sizing: border-box;');
+    expect(ATLAS_CSS).toContain('@media (max-width: 600px)');
+    expect(ATLAS_CSS).not.toContain('!important');
   });
 });
