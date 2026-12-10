@@ -14,6 +14,16 @@ import {
   type SeasonQuarter,
   sampleMigrationFlowInto,
 } from '@arcward/worldgen';
+import {
+  classifyEcologyOptionBStrip,
+  classifyEcologyOptionBStripAtNorm,
+  ECOLOGY_GENERATOR_FLAVORS,
+  type EcologyGeneratorFlavor,
+  type EcologyOptionBStripInfo,
+  listEcologyFlavorGeneratorIds,
+  resolveEcologyMigrationFlavor,
+  resolveEcologyOptionBPairCount,
+} from './flavor.ts';
 
 /** Angular clearance margin (fraction of one Option B band pair) along land/glass seams. */
 export const ECOLOGY_OPTION_B_MARGIN_FRAC = 0.015;
@@ -50,16 +60,7 @@ const RAD_TO_DEG = 180 / Math.PI;
  * or Option A cylinders without window bands).
  */
 export function optionBEcologyBandPairs(spec: RingSpec | null | undefined): number {
-  if (!spec) return 0;
-  const isOneillCaps = spec.ends === 'caps';
-  const isBandedGen = spec.generator === 'oneill-banded-v1';
-  if (!isOneillCaps && !isBandedGen) return 0;
-  const rawBands =
-    typeof spec.bands === 'number' && Number.isFinite(spec.bands) ? Math.floor(spec.bands) : 0;
-  const effectiveBands = rawBands >= 2 ? rawBands : isBandedGen ? 6 : 0;
-  if (effectiveBands < 2) return 0;
-  const pairs = effectiveBands % 2 === 0 ? Math.floor(effectiveBands / 2) : effectiveBands;
-  return Math.max(1, Math.min(8, pairs));
+  return resolveEcologyOptionBPairCount(spec);
 }
 
 /**
@@ -233,4 +234,14 @@ export function computeWebMigrationCorridors(
   }
 }
 
-export { createEcologyMigrationFlow };
+export {
+  classifyEcologyOptionBStrip,
+  classifyEcologyOptionBStripAtNorm,
+  createEcologyMigrationFlow,
+  ECOLOGY_GENERATOR_FLAVORS,
+  type EcologyGeneratorFlavor,
+  type EcologyOptionBStripInfo,
+  listEcologyFlavorGeneratorIds,
+  resolveEcologyMigrationFlavor,
+  resolveEcologyOptionBPairCount,
+};

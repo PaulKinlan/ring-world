@@ -3,7 +3,14 @@ import { ringKey, ringSpecFromName } from '@arcward/ringspec';
 import { ECOLOGY_Q_MAX } from '@arcward/worldgen';
 import { describe, expect, it } from 'vitest';
 import type { App, AppRingUpdate } from '../app.ts';
-import { attachEcologyHud, ECOLOGY_HUD_EVENT, shouldIgnoreEcologyHotkey } from './boot.ts';
+import {
+  attachEcologyHud,
+  ECOLOGY_HUD_CSS,
+  ECOLOGY_HUD_EVENT,
+  isEcologyCleanViewActive,
+  shouldCloseEcologyOnEscape,
+  shouldIgnoreEcologyHotkey,
+} from './boot.ts';
 import type { EcologyPortPayload } from './render-bridge.ts';
 
 function makeFakeApp(initialName = 'amber-arc') {
@@ -413,5 +420,59 @@ describe('ecology/boot (#1261)', () => {
         makeDoc(false),
       ),
     ).toBe(false);
+
+    // v3: body.aw-clean, IME keyCode 229, capture-phase Escape & zero-!important forced-colors CSS parity.
+    const bodyCleanDoc = {
+      activeElement: null,
+      documentElement: { classList: { contains: () => false } },
+      body: { classList: { contains: (c: string) => c === 'aw-clean' } },
+      querySelector: () => null,
+    } as unknown as Document;
+    expect(isEcologyCleanViewActive(bodyCleanDoc)).toBe(true);
+    expect(shouldIgnoreEcologyHotkey(ecoKeyEv, bodyCleanDoc)).toBe(true);
+    expect(
+      shouldIgnoreEcologyHotkey(
+        { ...ecoKeyEv, keyCode: 229 } as unknown as KeyboardEvent,
+        makeDoc(false),
+      ),
+    ).toBe(true);
+
+    const escEv = {
+      code: 'Escape',
+      key: 'Escape',
+      shiftKey: false,
+      ctrlKey: false,
+      metaKey: false,
+      altKey: false,
+      repeat: false,
+      defaultPrevented: false,
+      target: null,
+    } as KeyboardEvent;
+    expect(shouldCloseEcologyOnEscape(escEv, makeDoc(false), true)).toBe(true);
+    expect(shouldCloseEcologyOnEscape(escEv, makeDoc(false), false)).toBe(false);
+    expect(shouldCloseEcologyOnEscape(escEv, makeDoc(true), true)).toBe(false);
+    expect(shouldCloseEcologyOnEscape(escEv, bodyCleanDoc, true)).toBe(false);
+    expect(
+      shouldCloseEcologyOnEscape(
+        { ...escEv, keyCode: 229 } as unknown as KeyboardEvent,
+        makeDoc(false),
+        true,
+      ),
+    ).toBe(false);
+    expect(
+      shouldCloseEcologyOnEscape(
+        { ...escEv, target: { tagName: 'INPUT' } as unknown as EventTarget },
+        makeDoc(false),
+        true,
+      ),
+    ).toBe(false);
+
+    expect(ECOLOGY_HUD_CSS).not.toContain('!important');
+    expect(ECOLOGY_HUD_CSS).toContain('html.aw-clean .aw-eco-pill');
+    expect(ECOLOGY_HUD_CSS).toContain('body.aw-clean .aw-eco-pill');
+    expect(ECOLOGY_HUD_CSS).toContain('forced-color-adjust: auto');
+    expect(ECOLOGY_HUD_CSS).toContain('background: Canvas;');
+    expect(ECOLOGY_HUD_CSS).toContain('color: GrayText;');
+    expect(ECOLOGY_HUD_CSS).toContain('opacity: 1;');
   });
 });

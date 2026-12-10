@@ -1,5 +1,7 @@
-import { ringSpecFromName } from '@arcward/ringspec';
-import { afterEach, describe, expect, it } from 'vitest';
+import { type RingSpec, TILE_BASE_M } from '@arcward/core';
+import { cylinderPresets, ringSpecFromName } from '@arcward/ringspec';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { page } from 'vitest/browser';
 import type { App } from '../app.ts';
 import { attachEcologyHud } from './boot.ts';
 
@@ -7,6 +9,8 @@ const cleanups: (() => void)[] = [];
 
 afterEach(() => {
   for (const fn of cleanups.splice(0)) fn();
+  document.documentElement.classList.remove('aw-clean');
+  document.body.classList.remove('aw-clean');
   document.getElementById('aw-ecology-hud-style')?.remove();
 });
 
@@ -31,7 +35,8 @@ function makeBrowserApp(started: Promise<boolean> = Promise.resolve(true)): App 
 }
 
 describe('ecology/boot HUD placement (#1399)', () => {
-  it('mounts inside .aw-area.aw-bottom-left below time panel with zero overlap and respects Clean View', () => {
+  it('mounts inside .aw-area.aw-bottom-left below time panel with zero overlap and respects Clean View', async () => {
+    await page.viewport(1440, 900);
     const ui = document.createElement('div');
     ui.className = 'aw-ui';
     ui.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:10';
@@ -120,7 +125,96 @@ describe('ecology/boot HUD placement (#1399)', () => {
     document.body.append(ui);
     cleanups.push(() => ui.remove());
 
-    await new Promise((r) => setTimeout(r, 20));
-    expect(pill?.parentElement).toBe(area);
+    await vi.waitFor(
+      () => {
+        expect(pill?.parentElement).toBe(area);
+      },
+      { timeout: 3000 },
+    );
+  });
+
+  it('v3: surfaces Option B Land Strip vs Glass Window Bay + 26-gen flavor, hides on body.aw-clean & capture-phase Escape, and removes style on stop()', async () => {
+    await page.viewport(1440, 900);
+    const banded = ringSpecFromName('island-three-banded', cylinderPresets.islandThreeBanded).spec;
+    const omittedSpec: RingSpec = {
+      ...banded,
+      bands: undefined,
+      generator: 'oneill-banded-v1',
+    };
+    const landS = (1 / 12) * omittedSpec.circumferenceM;
+    const glassS = 0.25 * omittedSpec.circumferenceM;
+    let curS = landS;
+    const makePos = () => {
+      const ts0 = Math.floor(curS / TILE_BASE_M);
+      return { ts0, s: curS - ts0 * TILE_BASE_M, u: 0, h: 10 };
+    };
+    const app = {
+      spec: omittedSpec,
+      started: Promise.resolve(true),
+      flags: ['ecology'],
+      readLiveView: () => ({ tick: 1, pos: makePos(), look: [0, 0] as const }),
+      readCurrentView: () => ({
+        pos: makePos(),
+        look: [0, 0] as const,
+        timeS: 0,
+        mode: 'walk' as const,
+      }),
+    } as unknown as App;
+
+    const ctrl = attachEcologyHud(app, { intervalMs: 0, maxCells: 64, warmupSteps: 1 });
+    cleanups.push(() => ctrl.stop());
+
+    const pill = document.querySelector<HTMLElement>('.aw-eco-pill');
+    const habitatEl = pill?.querySelector<HTMLElement>('[data-eco-habitat="true"]');
+    expect(pill).not.toBeNull();
+    expect(habitatEl?.textContent).toContain('Land Strip 1/3');
+    expect(document.getElementById('aw-ecology-hud-style')).not.toBeNull();
+
+    // Moving onto Glass Window Bay updates existing HUD row cleanly with zero new pills.
+    curS = glassS;
+    const glassSnap = ctrl.sampleNow();
+    expect(glassSnap?.stripLabel).toBe('Glass Window Bay 1/3');
+    expect(habitatEl?.textContent).toContain('Glass Window Bay 1/3');
+    expect(document.querySelectorAll('.aw-eco-pill').length).toBe(1);
+
+    // body.aw-clean and html.aw-clean hide pill cleanly without !important.
+    document.body.classList.add('aw-clean');
+    expect(getComputedStyle(pill as HTMLElement).display).toBe('none');
+    document.body.classList.remove('aw-clean');
+    document.documentElement.classList.add('aw-clean');
+    expect(getComputedStyle(pill as HTMLElement).display).toBe('none');
+    document.documentElement.classList.remove('aw-clean');
+
+    // Capture-phase Escape ignores focused input & foreign open dialog, then hides pill when unfocused.
+    const input = document.createElement('input');
+    document.body.append(input);
+    cleanups.push(() => input.remove());
+    input.focus();
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { code: 'Escape', key: 'Escape', bubbles: true }),
+    );
+    expect(ctrl.visible).toBe(true);
+    input.blur();
+
+    const foreignDlg = document.createElement('dialog');
+    document.body.append(foreignDlg);
+    cleanups.push(() => foreignDlg.remove());
+    foreignDlg.showModal();
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { code: 'Escape', key: 'Escape', bubbles: true }),
+    );
+    expect(ctrl.visible).toBe(true);
+    foreignDlg.close();
+
+    window.dispatchEvent(
+      new KeyboardEvent('keydown', { code: 'Escape', key: 'Escape', bubbles: true }),
+    );
+    expect(ctrl.visible).toBe(false);
+    expect(pill?.hidden).toBe(true);
+
+    // Ref-counted style is removed cleanly when the last Ecology HUD stops.
+    ctrl.stop();
+    expect(document.querySelector('.aw-eco-pill')).toBeNull();
+    expect(document.getElementById('aw-ecology-hud-style')).toBeNull();
   });
 });
