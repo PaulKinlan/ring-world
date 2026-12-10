@@ -23,6 +23,9 @@ export { MCP_ENDPOINT, PUBLIC_HEALTH_ENDPOINT, WORLD_ENDPOINT_PREFIX };
 const SURFACES_PREFIX = '/assets/surfaces/';
 const MODELS_PREFIX = '/assets/models/';
 const HASHED_GLB_RE = /\.[0-9a-f]{8}\.glb$/;
+const HASHED_VITE_ASSET_RE = /^\/assets\/.*-[A-Za-z0-9_-]{8,}\.(?:js|css|wasm|png|webp|svg|woff2)$/;
+const SW_PATH = '/sw.js';
+const IMMUTABLE_CACHE_CONTROL = 'public, max-age=31536000, immutable';
 
 function safeDecodeSegment(seg: string): string {
   try {
@@ -139,6 +142,67 @@ async function handleSurfaceAsset(request: Request, pathname: string, env: Env):
   return out;
 }
 
+async function handleHashedViteAsset(
+  request: Request,
+  pathname: string,
+  env: Env,
+): Promise<Response> {
+  if (request.method !== 'GET' && request.method !== 'HEAD') {
+    return methodNotAllowed();
+  }
+  if (hasPathTraversal(pathname)) {
+    return json({ error: 'not found' }, 404);
+  }
+  const res = await env.ASSETS.fetch(request);
+  if (res.status === 304) {
+    await res.body?.cancel().catch(() => {});
+    const out = new Response(null, res);
+    out.headers.set('Cache-Control', IMMUTABLE_CACHE_CONTROL);
+    return out;
+  }
+  const ct = (res.headers.get('content-type') ?? '').toLowerCase();
+  // Missing hashed build chunks must return 404 JSON rather than SPA index.html.
+  if (!res.ok || ct.startsWith('text/html')) {
+    await res.body?.cancel().catch(() => {});
+    return json({ error: 'not found' }, 404);
+  }
+  const out = new Response(res.body, res);
+  out.headers.set('Cache-Control', IMMUTABLE_CACHE_CONTROL);
+  return out;
+}
+
+async function handleServiceWorkerAsset(request: Request, env: Env): Promise<Response> {
+  if (request.method !== 'GET' && request.method !== 'HEAD') {
+    return methodNotAllowed();
+  }
+  const res = await env.ASSETS.fetch(request);
+  if (res.status === 304) {
+    await res.body?.cancel().catch(() => {});
+    const out = new Response(null, res);
+    out.headers.set('Cache-Control', 'no-cache');
+    return out;
+  }
+  const ct = (res.headers.get('content-type') ?? '').toLowerCase();
+  // Never serve SPA index.html fallback as a Service Worker script.
+  if (!res.ok || ct.startsWith('text/html')) {
+    await res.body?.cancel().catch(() => {});
+    return json({ error: 'not found' }, 404);
+  }
+  const out = new Response(res.body, res);
+  if (!ct) out.headers.set('Content-Type', 'application/javascript; charset=utf-8');
+  out.headers.set('Cache-Control', 'no-cache');
+  return out;
+}
+
+function withNoCacheHtml(res: Response): Response {
+  const ct = (res.headers.get('content-type') ?? '').toLowerCase();
+  if (!ct.startsWith('text/html')) return res;
+  if (!res.ok && res.status !== 304) return res;
+  const out = new Response(res.status === 304 ? null : res.body, res);
+  out.headers.set('Cache-Control', 'no-cache');
+  return out;
+}
+
 /** Routes a request; the caller adds the headers. */
 export async function route(request: Request, env: Env): Promise<Response> {
   let parsedUrl: URL;
@@ -194,6 +258,10 @@ export async function route(request: Request, env: Env): Promise<Response> {
   if (pathname.startsWith(SURFACES_PREFIX)) return handleSurfaceAsset(request, pathname, env);
   // Static 3D model library (manifest.json and content-hashed *.glb meshes, #1416).
   if (pathname.startsWith(MODELS_PREFIX)) return handleModelAsset(request, pathname, env);
+  // Content-hashed Vite build assets (/assets/*-<hash>.{js,css,wasm,...}) get immutable caching.
+  if (HASHED_VITE_ASSET_RE.test(pathname)) return handleHashedViteAsset(request, pathname, env);
+  // Service Worker script always revalidates so deploys propagate immediately.
+  if (pathname === SW_PATH) return handleServiceWorkerAsset(request, env);
   // World links (/r/<address>, /w/<ring>) fetch the SPA entry directly so the
   // static-assets layer never redirects characters like commas (1,2 -> 1%2C2),
   // and inject verified Open Graph / Twitter Card metadata (#175).
@@ -207,11 +275,13 @@ export async function route(request: Request, env: Env): Promise<Response> {
       const headers = new Headers(res.headers);
       headers.delete('content-length');
       headers.delete('etag');
+      headers.set('Cache-Control', 'no-cache');
       return new Response(null, { status: res.status, statusText: res.statusText, headers });
     }
-    return injectOgMeta(res, buildOgMeta(parsedUrl));
+    return withNoCacheHtml(await injectOgMeta(res, buildOgMeta(parsedUrl)));
   }
   // Everything else is the game: files from the Vite build, and index.html for
   // / and other SPA fallbacks (not_found_handling: single-page-application).
-  return env.ASSETS.fetch(request);
+  const assetRes = await env.ASSETS.fetch(request);
+  return withNoCacheHtml(assetRes);
 }
