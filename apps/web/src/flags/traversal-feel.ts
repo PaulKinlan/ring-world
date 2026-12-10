@@ -12,7 +12,7 @@ const flag: FeatureFlag = {
   name: TRAVERSAL_FEEL_FLAG,
   task: 'player-controller',
   turnsOn:
-    'Brisk 4 m/s exploration walk, 9.5–15 m/s momentum strider, 120 ms coyote/jump buffer, smooth 25 m/s Free-Fly & reduced-motion-safe dynamic FOV',
+    'Brisk 4 m/s walk, Shift/touch 9.5–15 m/s sprint & strider, crisp braking, 120 ms coyote/jump buffer, variable-height jump arc, curb step-up, damped 25 m/s Free-Fly & reduced-motion-safe FOV',
 };
 
 export default flag;

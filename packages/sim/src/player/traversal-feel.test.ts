@@ -200,32 +200,95 @@ describe('traversal-feel (?flags=traversal-feel)', () => {
     expect(bouncedUp).toBe(true);
   });
 
-  it('reaches springier exploration jump apex (1.35 m walk, 1.65 m sprint) at 1 g', () => {
-    const measureApex = (run: boolean): number => {
+  it('reaches full-hop apex (1.35 m walk, 1.65 m sprint), variable short-hop on early release, and snappy high-gravity descent', () => {
+    const measureJump = (run: boolean, holdJump: boolean) => {
       const w = makeWorld();
       const c = { x: 0, y: 0 };
       stepWorld(w, SYSTEMS, input(), c); // prime input snapshot
       const btn = run ? INPUT_BUTTONS.run | INPUT_BUTTONS.jump : INPUT_BUTTONS.jump;
       stepWorld(w, SYSTEMS, input({ moveY: run ? 1 : 0, buttons: btn, jumpPresses: 1 }), c);
       let peakFootH = 0;
-      for (let i = 0; i < 90; i++) {
-        stepWorld(
-          w,
-          SYSTEMS,
-          input({ moveY: run ? 1 : 0, buttons: run ? INPUT_BUTTONS.run : 0, jumpPresses: 1 }),
-          c,
-        );
-        peakFootH = Math.max(peakFootH, w.view.pos.h - EYE_HEIGHT_M - 5);
-        if (getPlayerState(w)?.grounded) break;
+      let peakTick = 0;
+      let landTick = 0;
+      let sawFallGravity = false;
+      for (let i = 1; i <= 120; i++) {
+        const heldBtn = (run ? INPUT_BUTTONS.run : 0) | (holdJump ? INPUT_BUTTONS.jump : 0);
+        stepWorld(w, SYSTEMS, input({ moveY: run ? 1 : 0, buttons: heldBtn, jumpPresses: 1 }), c);
+        const h = w.view.pos.h - EYE_HEIGHT_M - 5;
+        if (h > peakFootH) {
+          peakFootH = h;
+          peakTick = i;
+        }
+        if ((getPlayerState(w)?.velH ?? 0) < -0.5) {
+          if (getTraversalFeelState(w).gravityMultiplier >= TRAVERSAL_FEEL.fallGravityMult - 1e-6) {
+            sawFallGravity = true;
+          }
+        }
+        if (getPlayerState(w)?.grounded) {
+          landTick = i;
+          break;
+        }
       }
-      return peakFootH;
+      return { peakFootH, peakTick, landTick, sawFallGravity };
     };
 
-    const walkApex = measureApex(false);
-    const sprintApex = measureApex(true);
-    expect(walkApex).toBeCloseTo(TRAVERSAL_FEEL.jumpApexWalkM, 1);
-    expect(sprintApex).toBeCloseTo(TRAVERSAL_FEEL.jumpApexSprintM, 1);
-    expect(sprintApex).toBeGreaterThan(walkApex + 0.2);
+    const walkFull = measureJump(false, true);
+    const sprintFull = measureJump(true, true);
+    const walkShort = measureJump(false, false);
+    const sprintShort = measureJump(true, false);
+
+    // Held full-hop reaches exact crisp 1.35 m walk & 1.65 m sprint apex at 1 g.
+    expect(walkFull.peakFootH).toBeCloseTo(TRAVERSAL_FEEL.jumpApexWalkM, 1);
+    expect(sprintFull.peakFootH).toBeCloseTo(TRAVERSAL_FEEL.jumpApexSprintM, 1);
+    expect(sprintFull.peakFootH).toBeGreaterThan(walkFull.peakFootH + 0.2);
+
+    // Early Space release produces a crisp variable-height short-hop strictly lower than full-hop.
+    expect(walkShort.peakFootH).toBeGreaterThan(0.75);
+    expect(walkShort.peakFootH).toBeLessThan(walkFull.peakFootH - 0.25);
+    expect(sprintShort.peakFootH).toBeGreaterThan(1.1);
+    expect(sprintShort.peakFootH).toBeLessThan(sprintFull.peakFootH - 0.3);
+
+    // Snappy descent gravity: falling half completes faster than rising half (zero floatiness!).
+    expect(walkFull.sawFallGravity).toBe(true);
+    expect(sprintFull.sawFallGravity).toBe(true);
+    expect(walkFull.landTick - walkFull.peakTick).toBeLessThan(walkFull.peakTick);
+    expect(sprintFull.landTick - sprintFull.peakTick).toBeLessThan(sprintFull.peakTick);
+  });
+
+  it('brakes crisply on direction reversal (zero ice-skating) and steps smoothly up curbs with eye easing', () => {
+    // 1. Crisp direction reversal: sprinting forward then reversing flips velocity within ~150 ms.
+    const w = makeWorld();
+    const c = { x: 0, y: 0 };
+    for (let i = 0; i < 60; i++) {
+      stepWorld(w, SYSTEMS, input({ moveY: 1, buttons: INPUT_BUTTONS.run }), c);
+    }
+    expect(getPlayerState(w)?.velS ?? 0).toBeGreaterThan(8.5);
+    // Reverse input (moveY: -1) for 9 ticks (150 ms): must already be moving backward!
+    for (let i = 0; i < 9; i++) {
+      stepWorld(w, SYSTEMS, input({ moveY: -1 }), c);
+    }
+    expect(getPlayerState(w)?.velS ?? 0).toBeLessThan(0);
+
+    // 2. Smooth 0.25 m curb step-up with eye-height easing (and zero eye offset under reducedMotion).
+    const curb = createHeightFieldGround((ts0, s) => (ts0 * 64 + s >= 10 * 64 + 2 ? 5.25 : 5.0), C);
+    const wStep = makeWorld([TRAVERSAL_FEEL_FLAG], curb, 5.0);
+    let sawStepEase = false;
+    for (let i = 0; i < 90; i++) {
+      stepWorld(wStep, SYSTEMS, input({ moveY: 1 }), c);
+      if (getTraversalFeelState(wStep).eyeStepOffsetM < -0.02) sawStepEase = true;
+    }
+    expect(wStep.view.pos.s).toBeGreaterThan(3.0);
+    expect(wStep.view.pos.h - EYE_HEIGHT_M).toBeCloseTo(5.25, 2);
+    expect(sawStepEase).toBe(true);
+    expect(Math.abs(getTraversalFeelState(wStep).eyeStepOffsetM)).toBeLessThan(0.01);
+
+    const wRm = makeWorld([TRAVERSAL_FEEL_FLAG, 'reduced-motion'], curb, 5.0);
+    for (let i = 0; i < 90; i++) {
+      stepWorld(wRm, SYSTEMS, input({ moveY: 1 }), c);
+      expect(getTraversalFeelState(wRm).eyeStepOffsetM).toBe(0);
+    }
+    expect(wRm.view.pos.s).toBeGreaterThan(3.0);
+    expect(wRm.view.pos.h - EYE_HEIGHT_M).toBeCloseTo(5.25, 2);
   });
 
   it('isolates scroll wheel pace in walk mode without polluting fly speed', () => {

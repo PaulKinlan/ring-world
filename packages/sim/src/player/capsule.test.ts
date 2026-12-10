@@ -478,4 +478,48 @@ describe('kinematic capsule controller', () => {
     // Extreme ts0 + s carry overflow in evalHeight stays finite.
     expect(Number.isFinite(hf.heightAt(1e308, 1e308, 0))).toBe(true);
   });
+
+  it('glides up small walkable curbs when maxStepHeightM > 0 while still blocking tall ledges and 60 deg slopes', () => {
+    // 1. 0.25 m curb at s = 3 m: blocked when maxStepHeightM = 0, stepped cleanly when maxStepHeightM = 0.32.
+    const curb25 = createHeightFieldGround(
+      (ts0, s) => (signedS(ts0, s, SMALL_C) >= 3 ? 0.25 : 0),
+      SMALL_C,
+    );
+    const blocked = createCapsuleState({ ts0: 0, s: 1.5, u: 0, h: 0 }, SMALL_C, true);
+    for (let t = 0; t < 120; t++) {
+      stepCapsule(blocked, curb25, SMALL_C, 1, WALK_SPEED_MPS, 0, false, DT);
+    }
+    expect(getFootPos(blocked, SMALL_C).s).toBeLessThan(3);
+    expect(getFootPos(blocked, SMALL_C).h).toBeLessThan(0.05);
+
+    const stepped = createCapsuleState({ ts0: 0, s: 1.5, u: 0, h: 0 }, SMALL_C, true);
+    for (let t = 0; t < 120; t++) {
+      stepCapsule(stepped, curb25, SMALL_C, 1, 4.0, 0, false, DT, undefined, 0.32);
+    }
+    const steppedPos = getFootPos(stepped, SMALL_C);
+    expect(steppedPos.s).toBeGreaterThan(4.5);
+    expect(steppedPos.h).toBeCloseTo(0.25, 2);
+    expect(stepped.grounded).toBe(true);
+
+    // 2. 0.50 m ledge (> maxStepHeightM 0.32 m) must STILL block walking.
+    const ledge50 = createHeightFieldGround(
+      (ts0, s) => (signedS(ts0, s, SMALL_C) >= 3 ? 0.5 : 0),
+      SMALL_C,
+    );
+    const tallSt = createCapsuleState({ ts0: 0, s: 1.5, u: 0, h: 0 }, SMALL_C, true);
+    for (let t = 0; t < 120; t++) {
+      stepCapsule(tallSt, ledge50, SMALL_C, 1, 4.0, 0, false, DT, undefined, 0.32);
+    }
+    expect(getFootPos(tallSt, SMALL_C).s).toBeLessThan(3);
+    expect(getFootPos(tallSt, SMALL_C).h).toBeLessThan(0.05);
+
+    // 3. 60-degree steep cliff ramp must NEVER be climbed even with maxStepHeightM = 0.32.
+    const steep60 = rampGround(3, 60);
+    const steepSt = createCapsuleState({ ts0: 0, s: 1.0, u: 0, h: 0 }, SMALL_C, true);
+    for (let t = 0; t < 120; t++) {
+      stepCapsule(steepSt, steep60, SMALL_C, 1, RUN_SPEED_MPS, 0, false, DT, undefined, 0.32);
+    }
+    expect(getFootPos(steepSt, SMALL_C).s).toBeLessThanOrEqual(3.05);
+    expect(getFootPos(steepSt, SMALL_C).h).toBeLessThan(0.25);
+  });
 });

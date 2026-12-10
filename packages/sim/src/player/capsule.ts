@@ -283,6 +283,12 @@ const flatGroundMeta = new WeakMap<
 const scratchFrom: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
 const scratchTo: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
 const scratchHitLocal: [number, number, number] = [0, 0, 0];
+const scratchStepFrom: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+const scratchStepTo: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+const scratchStepLocal: [number, number, number] = [0, 0, 0];
+
+/** Hard safety ceiling for bounded curb/stair step-up (metres). */
+export const MAX_CAPSULE_STEP_HEIGHT_M = 0.6;
 
 /**
  * Advances the kinematic capsule one fixed tick (`dtS`) against `ground`.
@@ -290,6 +296,8 @@ const scratchHitLocal: [number, number, number] = [0, 0, 0];
  * - Walk / run horizontal speed is supplied via `(moveS, moveU)` in m/s.
  * - Standing still on a walkable slope applies no sliding gravity (zero drift).
  * - Slopes steeper than 45 deg block uphill movement and slide laterally or downhill.
+ * - Optional `maxStepHeightM > 0` lets grounded walking glide smoothly over small curbs/steps
+ *   (strictly requiring a walkable flat top `nh >= cos 45 deg` and clear headroom).
  * - Jump uses constant launch velocity so apex scales with `1 / gravityG`.
  * - Rebases `state.origin` whenever any local axis exceeds REBASE_DISTANCE_M (1 km).
  */
@@ -303,6 +311,7 @@ export function stepCapsule(
   jumpPressed: boolean,
   dtS: number,
   jumpVelocityMps: number = JUMP_VELOCITY_MPS,
+  maxStepHeightM = 0,
 ): void {
   if (
     !state ||
@@ -335,6 +344,10 @@ export function stepCapsule(
 
   const launchVelH =
     Number.isFinite(jumpVelocityMps) && jumpVelocityMps > 0 ? jumpVelocityMps : JUMP_VELOCITY_MPS;
+  const safeMaxStepM =
+    Number.isFinite(maxStepHeightM) && maxStepHeightM > 0
+      ? Math.min(MAX_CAPSULE_STEP_HEIGHT_M, maxStepHeightM)
+      : 0;
   const customJumpLaunch = jumpPressed && state.grounded && launchVelH !== JUMP_VELOCITY_MPS;
 
   const rt = customJumpLaunch ? null : getCapsuleWasmRuntime();
@@ -440,7 +453,9 @@ export function stepCapsule(
   let landNu = 0;
   let landNh = 1;
 
-  if (rt) {
+  const useWasmSlide = rt !== null && !(safeMaxStepM > 0 && state.grounded && !jumpPressed);
+
+  if (useWasmSlide && rt) {
     const f = rt.stF64;
     const i32 = rt.stI32;
     const sl = rt.slideF64;
@@ -554,6 +569,7 @@ export function stepCapsule(
     startU = curU;
 
     // Sweep-and-slide loop against Ground.
+    let steppedUpThisTick = false;
     for (let iter = 0; iter < MAX_SLIDE_ITERS; iter++) {
       if (remS * remS + remU * remU + remH * remH < EPS_SQ) break;
 
@@ -636,6 +652,99 @@ export function stepCapsule(
         if (vDot < 0) state.velH -= vDot * nh;
       } else {
         // Steep slope (> 45 deg) or vertical wall:
+        // Bounded step-up for grounded players over small curbs/terraces (strictly requiring
+        // clear headroom and a walkable flat top <= 45 deg so steep ramps & cliffs never climb).
+        if (startedGrounded && safeMaxStepM > 0 && !steppedUpThisTick) {
+          const preRemH = Math.hypot(remS, remU);
+          if (preRemH > 1e-5) {
+            const dirS = remS / preRemH;
+            const dirU = remU / preRemH;
+            const stepHeadroom = safeMaxStepM + 0.02;
+            localToRingPos(origin, curS, curU, curH, circumferenceM, scratchStepFrom);
+            localToRingPos(origin, curS, curU, curH + stepHeadroom, circumferenceM, scratchStepTo);
+            const upHit = ground.sweepCapsule(
+              scratchStepFrom,
+              scratchStepTo,
+              CAPSULE_RADIUS_M,
+              CAPSULE_HEIGHT_M,
+            );
+            if (upHit && isFiniteRingPos(upHit.pos)) {
+              ringPosToLocal(origin, upHit.pos, circumferenceM, scratchStepLocal);
+              const raisedH = upHit.hitNormal
+                ? scratchStepLocal[2] - SKIN_WIDTH_M
+                : scratchStepLocal[2];
+              const availHeadroom = raisedH - curH;
+              if (availHeadroom > 0.02) {
+                const fwdDist = Math.max(preRemH, CAPSULE_RADIUS_M * 0.45);
+                localToRingPos(origin, curS, curU, raisedH, circumferenceM, scratchStepFrom);
+                localToRingPos(
+                  origin,
+                  curS + dirS * fwdDist,
+                  curU + dirU * fwdDist,
+                  raisedH,
+                  circumferenceM,
+                  scratchStepTo,
+                );
+                const fwdHit = ground.sweepCapsule(
+                  scratchStepFrom,
+                  scratchStepTo,
+                  CAPSULE_RADIUS_M,
+                  CAPSULE_HEIGHT_M,
+                );
+                if (fwdHit && isFiniteRingPos(fwdHit.pos)) {
+                  ringPosToLocal(origin, fwdHit.pos, circumferenceM, scratchStepLocal);
+                  const fwdS = scratchStepLocal[0];
+                  const fwdU = scratchStepLocal[1];
+                  const fwdH = scratchStepLocal[2];
+                  const prog = (fwdS - curS) * dirS + (fwdU - curU) * dirU;
+                  if (prog > 1e-3 && (!fwdHit.hitNormal || prog >= preRemH * 0.5)) {
+                    localToRingPos(origin, fwdS, fwdU, fwdH, circumferenceM, scratchStepFrom);
+                    localToRingPos(
+                      origin,
+                      fwdS,
+                      fwdU,
+                      curH - GROUND_SNAP_EXTRA_M,
+                      circumferenceM,
+                      scratchStepTo,
+                    );
+                    const downHit = ground.sweepCapsule(
+                      scratchStepFrom,
+                      scratchStepTo,
+                      CAPSULE_RADIUS_M,
+                      CAPSULE_HEIGHT_M,
+                    );
+                    if (
+                      downHit?.hitNormal &&
+                      isFiniteRingPos(downHit.pos) &&
+                      isWalkableNormal(downHit.hitNormal)
+                    ) {
+                      ringPosToLocal(origin, downHit.pos, circumferenceM, scratchStepLocal);
+                      const landS = scratchStepLocal[0];
+                      const landU = scratchStepLocal[1];
+                      const landH = scratchStepLocal[2];
+                      const rise = landH - curH;
+                      if (rise > 1e-4 && rise <= safeMaxStepM + 1e-3 && rise <= availHeadroom) {
+                        curS = landS;
+                        curU = landU;
+                        curH = landH + SKIN_WIDTH_M;
+                        landedWalkable = true;
+                        landNs = scratchNormal[0];
+                        landNu = scratchNormal[1];
+                        landNh = scratchNormal[2];
+                        steppedUpThisTick = true;
+                        const leftover = Math.max(0, preRemH - prog);
+                        remS = dirS * leftover;
+                        remU = dirU * leftover;
+                        remH = 0;
+                        continue;
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
         // 1. Remove any horizontal push INTO the steep face so the capsule can never climb it.
         const hLen = Math.hypot(ns, nu);
         if (hLen > 1e-6) {
