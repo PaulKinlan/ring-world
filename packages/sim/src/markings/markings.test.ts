@@ -25,6 +25,13 @@ import {
   validateMarkingPlacement,
 } from './log.ts';
 import {
+  isMarkingPosOnOptionBWindow,
+  normaliseMarkingPosSafe,
+  resolveMarkingOptionBBandPairs,
+  snapMarkingPosToLandStripInto,
+  wrapMarkingAbsS,
+} from './option-b.ts';
+import {
   eraseWorldMarking,
   exportWorldMarkingSnapshot,
   importWorldMarkingSnapshot,
@@ -1038,5 +1045,214 @@ describe('world-markings RingMarkingLog, validation, weathering, and atomic snap
         ` ${'x'.repeat(64)}`,
       ),
     ).toThrow(RangeError);
+  });
+
+  it("enforces O'Neill Option B (3L+3W) glass-bay exclusion, overflow-safe wrapping, prototype-ID rejection, throwing providers & replay cell caps", () => {
+    const base = makeRing('markings-optionb');
+    const oneillDefaulted: RingSpec = {
+      ...base,
+      ends: 'caps',
+      generator: 'oneill-banded-v1',
+      bands: undefined,
+    };
+    const oneillOptionA: RingSpec = {
+      ...base,
+      ends: 'caps',
+      generator: 'oneill-banded-v1',
+      bands: 1,
+    };
+
+    // 1. Canonical Option B band-pair normalization.
+    expect(resolveMarkingOptionBBandPairs(base)).toBe(0);
+    expect(resolveMarkingOptionBBandPairs(oneillOptionA)).toBe(0);
+    expect(resolveMarkingOptionBBandPairs(oneillDefaulted)).toBe(3);
+    expect(resolveMarkingOptionBBandPairs({ ...oneillDefaulted, bands: Number.NaN })).toBe(3);
+    expect(resolveMarkingOptionBBandPairs({ ...oneillDefaulted, bands: 6 })).toBe(3);
+    expect(resolveMarkingOptionBBandPairs({ ...oneillDefaulted, bands: 3 })).toBe(3);
+
+    // 2. Glass bay (p = 0.75) vs land strip (p = 0.25) + zero-alloc land snap.
+    const periodM = oneillDefaulted.circumferenceM / 3;
+    const glassAbsS = periodM * 0.75;
+    const landAbsS = periodM * 0.25;
+    const glassPos: RingPos = {
+      ts0: Math.floor(glassAbsS / TILE_BASE_M),
+      s: glassAbsS - Math.floor(glassAbsS / TILE_BASE_M) * TILE_BASE_M,
+      u: 0,
+      h: 10,
+    };
+    const landPos: RingPos = {
+      ts0: Math.floor(landAbsS / TILE_BASE_M),
+      s: landAbsS - Math.floor(landAbsS / TILE_BASE_M) * TILE_BASE_M,
+      u: 0,
+      h: 10,
+    };
+    expect(isMarkingPosOnOptionBWindow(oneillDefaulted, glassPos)).toBe(true);
+    expect(isMarkingPosOnOptionBWindow(oneillDefaulted, landPos)).toBe(false);
+    expect(isMarkingPosOnOptionBWindow(oneillOptionA, glassPos)).toBe(false);
+
+    const snapped: RingPos = { ts0: 0, s: 0, u: 0, h: 0 };
+    expect(snapMarkingPosToLandStripInto(oneillDefaulted, glassPos, snapped)).toBe(true);
+    expect(isMarkingPosOnOptionBWindow(oneillDefaulted, snapped)).toBe(false);
+    expect(snapMarkingPosToLandStripInto(oneillDefaulted, landPos, snapped)).toBe(false);
+
+    // 3. Rejects stamping on Option B glass bay with 0 featuresNear queries; allows land strip.
+    const world = makeWorld(true, oneillDefaulted);
+    let featureCalls = 0;
+    setWorldMarkingsFeatureSource(world, {
+      featuresNear() {
+        featureCalls++;
+        return [];
+      },
+    });
+    world.view.pos = { ...glassPos };
+    world.tick = 100;
+    const onGlass = stampWorldMarking(world, {
+      pos: glassPos,
+      normal: [0, 0, 1],
+      tangent: [1, 0, 0],
+      stampId: 'handprint',
+      pigment: 'ochre',
+      sheltered: false,
+    });
+    expect(onGlass.ok).toBe(false);
+    expect(onGlass.reason).toBe('out-of-bounds');
+    expect(featureCalls).toBe(0);
+
+    // sampleMarkingSurface also rejects hits on Option B glass skylight bays.
+    const oneillCtx = ringContext(oneillDefaulted);
+    const groundGlass = heightAt(oneillCtx, glassPos.ts0, glassPos.s, glassPos.u);
+    expect(
+      sampleMarkingSurface(oneillCtx, null, {
+        pos: { ...glassPos, h: groundGlass + 2.5 },
+        yaw: 0,
+        pitch: -Math.PI * 0.48,
+      }).hit,
+    ).toBe(false);
+
+    world.view.pos = { ...landPos };
+    const onLand = stampWorldMarking(world, {
+      pos: landPos,
+      normal: [0, 0, 1],
+      tangent: [1, 0, 0],
+      stampId: 'handprint',
+      pigment: 'ochre',
+      sheltered: false,
+    });
+    expect(onLand.ok).toBe(true);
+    expect(featureCalls).toBe(1);
+
+    // 4. queryNearby filters glass-bay markings & importWorldMarkingSnapshot rejects tampered glass-bay snapshots atomically.
+    const validSnap = exportWorldMarkingSnapshot(world);
+    if (!validSnap) throw new Error('expected marking snapshot');
+    const tamperedGlassSnap = {
+      ...validSnap,
+      markings: validSnap.markings.map((m) => ({ ...m, pos: glassPos })),
+    };
+    expect(importWorldMarkingSnapshot(world, tamperedGlassSnap)).toBe(false);
+    expect(listWorldMarkings(world)).toHaveLength(1);
+    expect(listWorldMarkings(world)[0]?.pos.ts0).toBe(landPos.ts0);
+
+    const directLog = new RingMarkingLog(validSnap.ringKey);
+    directLog.applyStamp(
+      glassPos,
+      [0, 0, 1],
+      [1, 0, 0],
+      0.5,
+      'handprint',
+      'ochre',
+      false,
+      100,
+      oneillDefaulted.circumferenceM,
+    );
+    expect(directLog.queryNearby(oneillDefaulted, glassPos, 160, 64, 100)).toHaveLength(0);
+
+    // 5. Overflow-safe wrapping on huge safe-integer ts0 across wrapMarkingAbsS, normalise & queryNearby.
+    const tilesPerRing = oneillDefaulted.circumferenceM / TILE_BASE_M;
+    const hugeTs0Pos: RingPos = {
+      ts0: landPos.ts0 + tilesPerRing * 1_000_000,
+      s: landPos.s,
+      u: 0,
+      h: 10,
+    };
+    expect(wrapMarkingAbsS(hugeTs0Pos, oneillDefaulted.circumferenceM)).toBeCloseTo(landAbsS, 3);
+    const normHuge = normaliseMarkingPosSafe(hugeTs0Pos, oneillDefaulted.circumferenceM);
+    expect(normHuge.ts0).toBe(landPos.ts0);
+    world.view.pos = { ...hugeTs0Pos };
+    expect(queryNearbyWorldMarkings(world, 160, 64)).toHaveLength(1);
+
+    // 6. Throwing featureSource degrades safely without crashing stampWorldMarking.
+    setWorldMarkingsFeatureSource(world, {
+      featuresNear() {
+        throw new Error('worldgen boom');
+      },
+    });
+    world.view.pos = { ...landPos };
+    world.tick = 200;
+    const throwingFeatureRes = stampWorldMarking(world, {
+      pos: { ...landPos, s: landPos.s + 1 },
+      normal: [0, 0, 1],
+      tangent: [1, 0, 0],
+      stampId: 'arrow',
+      pigment: 'chalk',
+      sheltered: false,
+    });
+    expect(throwingFeatureRes.ok).toBe(true);
+
+    // 7. Prototype IDs, array entries, null computeWeathering, and over-cell-cap replays are cleanly guarded.
+    expect(computeWeathering(null, 500)).toBe(0);
+    for (const protoId of ['__proto__', 'constructor', 'prototype']) {
+      expect(() =>
+        directLog.applyStamp(
+          landPos,
+          [0, 0, 1],
+          [1, 0, 0],
+          0.5,
+          'handprint',
+          'ochre',
+          false,
+          0,
+          oneillDefaulted.circumferenceM,
+          'local',
+          protoId,
+        ),
+      ).toThrow(RangeError);
+      expect(
+        directLog.importSnapshot(
+          {
+            ...validSnap,
+            markings: validSnap.markings.map((m) => ({ ...m, id: protoId })),
+          },
+          oneillDefaulted.circumferenceM,
+        ),
+      ).toBe(false);
+    }
+    expect(
+      directLog.importSnapshot({ ...validSnap, markings: [[]] }, oneillDefaulted.circumferenceM),
+    ).toBe(false);
+    expect(
+      directLog.importSnapshot({ ...validSnap, ops: [[]] }, oneillDefaulted.circumferenceM),
+    ).toBe(false);
+
+    // replayMarkingOps enforces MAX_MARKINGS_PER_CELL (32) so replayed snapshots remain importable.
+    const overCellOps = Array.from({ length: MAX_MARKINGS_PER_CELL + 8 }, (_, idx) => ({
+      kind: 'stamp' as const,
+      seq: idx + 1,
+      author: MARKING_AUTHOR_LOCAL,
+      simTimeS: idx,
+      id: `m-cell-${idx + 1}`,
+      pos: { ts0: 0, s: 10 + (idx % 4) * 0.1, u: 0, h: 10 },
+      normal: [0, 0, 1] as const,
+      tangent: [1, 0, 0] as const,
+      radiusM: 0.5,
+      stampId: 'handprint' as const,
+      pigment: 'ochre' as const,
+      sheltered: false,
+    }));
+    const replayedCapped = replayMarkingOps('ring-cap-test', overCellOps, base.circumferenceM);
+    expect(replayedCapped.count).toBe(MAX_MARKINGS_PER_CELL);
+    const verifyImportLog = new RingMarkingLog('ring-cap-test');
+    expect(
+      verifyImportLog.importSnapshot(replayedCapped.exportSnapshot(), base.circumferenceM),
+    ).toBe(true);
   });
 });
