@@ -49,7 +49,18 @@ function safeDestroy(resource: { destroy(): void } | null | undefined): void {
 export const flag = STARWELL_BEAMS_FLAG;
 export { STARWELL_BEAMS_PASS_ORDER };
 
-export const STARWELL_BEAMS_SHADER_WGSL = `${FRAME_UNIFORMS_WGSL}\n${CYLINDER_MATH_WGSL}\n${beamsBodyWgsl}`;
+const SW_F32_ALIASES = 'alias swf16 = f32;\nalias swvec3 = vec3<f32>;';
+const SW_F16_ALIASES = 'alias swf16 = f16;\nalias swvec3 = vec3<f16>;';
+
+/** Composes WGSL for `StarwellBeamsPass` (`shader-f16` fragment ALU or `f32` fallback). */
+export function buildStarwellBeamsShaderWgsl(useF16 = false): string {
+  const body = useF16 ? beamsBodyWgsl.replace(SW_F32_ALIASES, SW_F16_ALIASES) : beamsBodyWgsl;
+  return `${useF16 ? 'enable f16;\n' : ''}${FRAME_UNIFORMS_WGSL}\n${CYLINDER_MATH_WGSL}\n${body}`;
+}
+
+export const STARWELL_BEAMS_SHADER_WGSL = buildStarwellBeamsShaderWgsl(false);
+export const STARWELL_BEAMS_SHADER_F16_WGSL = buildStarwellBeamsShaderWgsl(true);
+export const STARWELL_BEAMS_HDR_CAP = 1.45;
 
 export type StarwellBeamsSkipReason =
   | 'ok'
@@ -95,6 +106,8 @@ export class StarwellBeamsPass implements RenderPass {
   lastSkipReason: StarwellBeamsSkipReason = 'uninitialized';
   lastInstanceCount = 0;
   lastCoalesced = false;
+  /** True when the active pipeline compiled with `shader-f16`. */
+  usingF16 = false;
 
   get isInitialized(): boolean {
     return this.#pipeline !== null && this.#device !== null;
@@ -146,9 +159,10 @@ export class StarwellBeamsPass implements RenderPass {
     safeDestroy(prevUniform);
     safeDestroy(prevStorage);
 
+    const useF16 = typeof device.features?.has === 'function' && device.features.has('shader-f16');
     const module = device.createShaderModule({
-      label: 'starwell-beams-shader',
-      code: STARWELL_BEAMS_SHADER_WGSL,
+      label: useF16 ? 'starwell-beams-shader.f16' : 'starwell-beams-shader',
+      code: buildStarwellBeamsShaderWgsl(useF16),
     });
 
     const layout = device.createBindGroupLayout({
@@ -239,6 +253,7 @@ export class StarwellBeamsPass implements RenderPass {
     this.#storageBuffer = storageBuffer;
     this.#pipeline = pipelines.depthless;
     this.#readOnlyDepthPipeline = pipelines.readOnlyDepth;
+    this.usingF16 = useF16;
   }
 
   #ensureBindGroup(
@@ -276,7 +291,7 @@ export class StarwellBeamsPass implements RenderPass {
     const device = this.#device;
     const uniformBuffer = this.#uniformBuffer;
     const storageBuffer = this.#storageBuffer;
-    const ring = this.#ring;
+    const ring = ctx?.ring ?? this.#ring;
     if (
       !device ||
       !this.#pipeline ||
@@ -331,6 +346,7 @@ export class StarwellBeamsPass implements RenderPass {
       CAM_UP_FALLBACK,
       this.#skyLight,
       airDensity,
+      ring,
     );
 
     if (instanceCount <= 0) {
@@ -422,6 +438,7 @@ export class StarwellBeamsPass implements RenderPass {
     this.lastInstanceCount = 0;
     this.lastCoalesced = false;
     this.lastSkipReason = 'uninitialized';
+    this.usingF16 = false;
   }
 }
 
