@@ -17,23 +17,33 @@ import {
   type VistaBookmark,
 } from './bookmarks.ts';
 
+function resolveShareHref(origin: string, path: string): string {
+  try {
+    const u = new URL(path, origin);
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') return path;
+    return u.href;
+  } catch {
+    return path;
+  }
+}
+
 /** The full share URL for the current state. */
 export function shareUrl(origin: string, address: Parameters<typeof formatAddress>[0]): string {
-  return new URL(formatAddress(address), origin).href;
+  return resolveShareHref(origin, formatAddress(address));
 }
 
 /** The canonical live multiplayer `/w/<ring>/...` join URL at the exact current location and view. */
 export function liveShareUrl(origin: string, address: Parameters<typeof formatAddress>[0]): string {
   const existingFlags = Array.isArray(address.flags) ? address.flags : [];
   const mergedFlags = [...new Set([...existingFlags, 'live-presence', 'shared-edits'])];
-  return new URL(
+  return resolveShareHref(
+    origin,
     formatAddress({
       ...address,
       shared: true,
       flags: mergedFlags,
     }),
-    origin,
-  ).href;
+  );
 }
 
 export const SHARE_STYLE_ID = 'aw-share-style';
@@ -683,9 +693,10 @@ const panel: Panel = {
       if (e.code !== 'KeyB' || e.repeat || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
       if (isEditableTarget(e.target) || isEditableTarget(doc.activeElement)) return;
       if (
-        doc.querySelector('dialog[open]') ||
+        doc.querySelector('dialog[open], [aria-modal="true"]:not([hidden])') ||
         el.closest('.aw-ui.aw-clean') ||
-        doc.documentElement.classList.contains('aw-clean')
+        doc.documentElement.classList.contains('aw-clean') ||
+        doc.body?.classList?.contains('aw-clean')
       ) {
         return;
       }
