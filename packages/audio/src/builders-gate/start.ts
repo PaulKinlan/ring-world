@@ -14,7 +14,8 @@ import {
 } from './types.ts';
 
 const WORKLET_URL = new URL('./worklet.ts', import.meta.url).href;
-const loadedContexts = new WeakMap<BaseAudioContext, Promise<void>>();
+const loadedModules = new WeakMap<BaseAudioContext, Map<string, Promise<void>>>();
+const STATS_TIMEOUT_MS = 500;
 
 export interface StartBuildersGateOptions {
   readonly initialSample?: Readonly<BuildersGateSampleInput>;
@@ -50,10 +51,12 @@ const EMPTY_STATS: BuildersGateStats = {
 export function startBuildersGate(
   ctx: BaseAudioContext,
   destination?: AudioNode | null,
-  opts: StartBuildersGateOptions = {},
+  opts: StartBuildersGateOptions | null = {},
 ): BuildersGateHandle {
+  const safeOpts: StartBuildersGateOptions =
+    opts && typeof opts === 'object' && !Array.isArray(opts) ? opts : {};
   const sample: BuildersGateSample = sanitizeBuildersGateSample(
-    opts.initialSample,
+    safeOpts.initialSample,
     emptyBuildersGateSample(),
   );
   let targets: BuildersGateTargets = computeBuildersGateTargets(sample);
@@ -62,20 +65,62 @@ export function startBuildersGate(
   let nextStatsId = 1;
   const statsWaiters = new Map<number, (s: BuildersGateStats) => void>();
 
-  const url = opts.workletUrl ?? WORKLET_URL;
+  const isClosed = (): boolean => ctx.state === 'closed';
+  const url =
+    typeof safeOpts.workletUrl === 'string' && safeOpts.workletUrl.length > 0
+      ? safeOpts.workletUrl
+      : WORKLET_URL;
   const loadModule = (): Promise<void> => {
+    if (isClosed()) {
+      return Promise.reject(new Error('AudioContext is closed'));
+    }
     if (!ctx.audioWorklet || typeof ctx.audioWorklet.addModule !== 'function') {
       return Promise.reject(new Error('AudioWorklet unavailable on AudioContext'));
     }
-    let promise = loadedContexts.get(ctx);
+    let byUrl = loadedModules.get(ctx);
+    if (!byUrl) {
+      byUrl = new Map<string, Promise<void>>();
+      loadedModules.set(ctx, byUrl);
+    }
+    let promise = byUrl.get(url);
     if (!promise) {
-      promise = ctx.audioWorklet.addModule(url).catch((err: unknown) => {
-        loadedContexts.delete(ctx);
-        throw err;
-      });
-      loadedContexts.set(ctx, promise);
+      promise = Promise.resolve()
+        .then(() => ctx.audioWorklet.addModule(url))
+        .catch((err: unknown) => {
+          byUrl?.delete(url);
+          throw err;
+        });
+      byUrl.set(url, promise);
     }
     return promise;
+  };
+
+  const teardownNode = (active: AudioWorkletNode): void => {
+    try {
+      active.onprocessorerror = null;
+    } catch {
+      // Ignore handler cleanup error.
+    }
+    try {
+      active.port.onmessage = null;
+    } catch {
+      // Ignore handler cleanup error.
+    }
+    try {
+      active.port.postMessage({ type: 'stop' });
+    } catch {
+      // Ignore already-closed port.
+    }
+    try {
+      active.port.close?.();
+    } catch {
+      // Ignore already-closed port.
+    }
+    try {
+      active.disconnect();
+    } catch {
+      // Ignore already-disconnected node.
+    }
   };
 
   const postQuietly = (msg: Record<string, unknown>): void => {
@@ -89,7 +134,7 @@ export function startBuildersGate(
 
   const ready = loadModule()
     .then(() => {
-      if (stopped) return;
+      if (stopped || isClosed()) return;
       const WorkletCtor = (globalThis as { AudioWorkletNode?: typeof AudioWorkletNode })
         .AudioWorkletNode;
       if (typeof WorkletCtor !== 'function') {
@@ -103,21 +148,46 @@ export function startBuildersGate(
           initialSample: { ...sample },
         },
       });
+      created.onprocessorerror = (ev: Event) => {
+        try {
+          obs.error(ev, { where: 'audio.builders_gate.processor' });
+        } catch {
+          // Isolate telemetry errors.
+        }
+        if (node === created) {
+          node = null;
+          for (const resolve of statsWaiters.values()) {
+            resolve({ ...EMPTY_STATS });
+          }
+          statsWaiters.clear();
+          teardownNode(created);
+        }
+      };
       created.port.onmessage = (ev: MessageEvent<Record<string, unknown> | null>) => {
         const msg = ev?.data;
         if (!msg || typeof msg !== 'object' || msg.type !== 'stats') return;
-        const id = typeof msg.id === 'number' ? msg.id : 0;
+        const id = typeof msg.id === 'number' && Number.isFinite(msg.id) ? msg.id : 0;
         const resolve = statsWaiters.get(id);
         if (!resolve) return;
         statsWaiters.delete(id);
         resolve({
-          blocks: typeof msg.blocks === 'number' ? msg.blocks : 0,
-          activeSurges: typeof msg.activeSurges === 'number' ? msg.activeSurges : 0,
-          surgeCount: typeof msg.surgeCount === 'number' ? msg.surgeCount : 0,
-          choirEnv: typeof msg.choirEnv === 'number' ? msg.choirEnv : 0,
-          hushEnv: typeof msg.hushEnv === 'number' ? msg.hushEnv : 0,
-          railEnv: typeof msg.railEnv === 'number' ? msg.railEnv : 0,
-          peakAbs: typeof msg.peakAbs === 'number' ? msg.peakAbs : 0,
+          blocks: typeof msg.blocks === 'number' && Number.isFinite(msg.blocks) ? msg.blocks : 0,
+          activeSurges:
+            typeof msg.activeSurges === 'number' && Number.isFinite(msg.activeSurges)
+              ? msg.activeSurges
+              : 0,
+          surgeCount:
+            typeof msg.surgeCount === 'number' && Number.isFinite(msg.surgeCount)
+              ? msg.surgeCount
+              : 0,
+          choirEnv:
+            typeof msg.choirEnv === 'number' && Number.isFinite(msg.choirEnv) ? msg.choirEnv : 0,
+          hushEnv:
+            typeof msg.hushEnv === 'number' && Number.isFinite(msg.hushEnv) ? msg.hushEnv : 0,
+          railEnv:
+            typeof msg.railEnv === 'number' && Number.isFinite(msg.railEnv) ? msg.railEnv : 0,
+          peakAbs:
+            typeof msg.peakAbs === 'number' && Number.isFinite(msg.peakAbs) ? msg.peakAbs : 0,
         });
       };
 
@@ -125,12 +195,13 @@ export function startBuildersGate(
       try {
         created.connect(target);
       } catch (err: unknown) {
-        try {
-          created.port.postMessage({ type: 'stop' });
-        } catch {
-          // Ignore close error.
-        }
+        teardownNode(created);
         throw err;
+      }
+
+      if (stopped || isClosed()) {
+        teardownNode(created);
+        return;
       }
 
       node = created;
@@ -164,7 +235,7 @@ export function startBuildersGate(
       return targets;
     },
     setSample(patch): BuildersGateTargets {
-      if (stopped) return targets;
+      if (stopped || !patch || typeof patch !== 'object') return targets;
       mergeBuildersGateSample(sample, patch);
       targets = computeBuildersGateTargets(sample);
       postQuietly({ type: 'sample', patch: { ...sample } });
@@ -172,7 +243,9 @@ export function startBuildersGate(
     },
     triggerHarmonicSurge(strength = 0.8, pan = 0): void {
       if (stopped) return;
-      postQuietly({ type: 'surge', strength, pan });
+      const safeStrength = Number.isFinite(strength) ? Math.max(0, Math.min(2, strength)) : 0.8;
+      const safePan = Number.isFinite(pan) ? Math.max(-1, Math.min(1, pan)) : 0;
+      postQuietly({ type: 'surge', strength: safeStrength, pan: safePan });
     },
     reset(): void {
       if (stopped) return;
@@ -184,10 +257,19 @@ export function startBuildersGate(
       }
       const id = nextStatsId++;
       return new Promise<BuildersGateStats>((resolve) => {
-        statsWaiters.set(id, resolve);
+        const timeout = setTimeout(() => {
+          if (!statsWaiters.delete(id)) return;
+          resolve({ ...EMPTY_STATS });
+        }, STATS_TIMEOUT_MS);
+        (timeout as { unref?: () => void }).unref?.();
+        statsWaiters.set(id, (res) => {
+          clearTimeout(timeout);
+          resolve(res);
+        });
         try {
           node?.port.postMessage({ type: 'stats', id });
         } catch {
+          clearTimeout(timeout);
           statsWaiters.delete(id);
           resolve({ ...EMPTY_STATS });
         }
@@ -200,18 +282,10 @@ export function startBuildersGate(
         resolve({ ...EMPTY_STATS });
       }
       statsWaiters.clear();
-      if (node) {
-        try {
-          node.port.postMessage({ type: 'stop' });
-        } catch {
-          // Ignore already-closed port.
-        }
-        try {
-          node.disconnect();
-        } catch {
-          // Ignore already-disconnected node.
-        }
-        node = null;
+      const active = node;
+      node = null;
+      if (active) {
+        teardownNode(active);
       }
     },
   };
