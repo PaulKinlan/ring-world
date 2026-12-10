@@ -354,11 +354,15 @@ function overlayLayout(): Record<string, string> {
     }
     const r = el.getBoundingClientRect();
     const q = (v: number) => Math.round(v / 4) * 4;
-    // The perf HUD grows with what it has measured so far; its place is what counts.
+    // The perf HUD grows downward with what it has measured so far; audio-captions grows upward
+    // from its fixed bottom anchor as async soundscape/audio-director caption pills arrive.
+    // Their anchor position (plus fixed width for audio-captions) is what counts for layout parity.
     out[name] =
       name === 'perf-hud'
         ? `${q(r.left)},${q(r.top)}`
-        : `${q(r.left)},${q(r.top)} ${q(r.width)}x${q(r.height)}`;
+        : name === 'audio-captions'
+          ? `${q(r.left)},${q(r.bottom)} ${q(r.width)}`
+          : `${q(r.left)},${q(r.top)} ${q(r.width)}x${q(r.height)}`;
   }
   return out;
 }
