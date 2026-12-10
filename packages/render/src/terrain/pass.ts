@@ -986,7 +986,7 @@ export function buildTerrainShaderWgsl(useShaderF16 = false): string {
     FRAME_UNIFORMS_WGSL,
     OCTAHEDRAL_WGSL,
     ambientSampleWgsl(AMBIENT_BIND_GROUP),
-    shadowAtWgsl(1),
+    shadowAtWgsl(1, useShaderF16),
     terrainMaterialWgsl(DEFAULT_SURFACE_BIND_GROUP),
     TERRAIN_SURFACE_HELPERS_WGSL,
     hooked,

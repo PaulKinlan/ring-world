@@ -55,7 +55,7 @@ export function buildBuildingShaderWgsl(useF16 = false): string {
     useF16 ? BLDG_F16_ALIASES : BLDG_F32_ALIASES,
     FRAME_UNIFORMS_WGSL,
     CYLINDER_MATH_WGSL,
-    shadowAtWgsl(1),
+    shadowAtWgsl(1, useF16),
     ambientSampleWgsl(2),
     buildingBodyWgsl,
   );
