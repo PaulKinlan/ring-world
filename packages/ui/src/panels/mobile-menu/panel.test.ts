@@ -4,7 +4,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { PanelContext, UiApi, UiState } from '../../types.ts';
 import panel, {
   buildQualityNavigationPath,
+  buildQualityPresetNavigationPath,
   currentQuality,
+  currentQualityPreset,
   MOBILE_MENU_CSS,
   MOBILE_MENU_STYLE_ID,
 } from './panel.ts';
@@ -549,5 +551,66 @@ describe('mobile-menu/panel (#1923)', () => {
     doc.defaultView.location.href = 'https://arcward.test/r/amber-reach';
     lowBtn.click();
     expect(navigate).not.toHaveBeenCalled();
+  });
+
+  it('supports 4-tier qualityPreset selector in mobile-menu when setQualityPreset is wired (#4603)', () => {
+    expect(currentQualityPreset('?q=medium')).toBe('medium');
+    expect(currentQualityPreset('?q=ULTRA')).toBe('ultra');
+    expect(currentQualityPreset('?q=invalid')).toBeNull();
+    expect(buildQualityPresetNavigationPath('https://arcward.test/r/a', 'medium')).toBe(
+      '/r/a?q=medium',
+    );
+    expect(buildQualityPresetNavigationPath('about:srcdoc', 'ultra')).toBeNull();
+
+    const doc = new FakeDocument(true);
+    vi.stubGlobal('document', doc as unknown as Document);
+    const state = { ...makeTestState(), qualityPreset: 'medium' as const };
+    const host = doc.createElement('div');
+    host.className = 'aw-ui';
+    const el = doc.createElement('section');
+    host.append(el);
+    doc.body.append(host);
+
+    const presetCalls: string[] = [];
+    const inst = panel.mount({
+      api: {
+        presets: [],
+        initial: state,
+        dev: false,
+        mobileLayout: true,
+        setTimeScale() {},
+        setTimeOfDay() {},
+        setMode() {},
+        setQualityPreset: (p: string) => presetCalls.push(p),
+      },
+      state,
+      el: el as unknown as HTMLElement,
+      set() {},
+      toast() {},
+    } as unknown as PanelContext);
+    inst.render?.(new Set());
+
+    const sheet = host.querySelector('.aw-sheet') as FakeNode;
+    const presetBtns = sheet.findAll((n) => n.attrs.has('data-quality-preset'));
+    expect(presetBtns.map((b) => b.attrs.get('data-quality-preset'))).toEqual([
+      'low',
+      'medium',
+      'high',
+      'ultra',
+    ]);
+    expect(presetBtns[1]?.getAttribute('aria-pressed')).toBe('true');
+
+    presetBtns[3]?.click();
+    expect(presetCalls).toEqual(['ultra']);
+    expect(presetBtns[3]?.getAttribute('aria-pressed')).toBe('true');
+    expect(presetBtns[1]?.getAttribute('aria-pressed')).toBe('false');
+
+    state.qualityPreset = 'low' as unknown as 'medium';
+    inst.render?.(new Set(['qualityPreset']));
+    expect(presetBtns[0]?.getAttribute('aria-pressed')).toBe('true');
+
+    inst.destroy?.();
+    presetBtns[2]?.click();
+    expect(presetCalls).toEqual(['ultra']);
   });
 });
