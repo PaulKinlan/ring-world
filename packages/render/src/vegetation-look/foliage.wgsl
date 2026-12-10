@@ -20,7 +20,18 @@ struct FoliageClumpSample {
 
 fn foliageSafeNormalize(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
   let len2 = dot(v, v);
-  return select(fallback, v * inverseSqrt(max(len2, 1e-10)), len2 > 1e-10);
+  return select(fallback, v * inverseSqrt(max(len2, 1e-10)), len2 > 1e-10 && len2 <= 1e20);
+}
+
+// Metal-3 fast-math-safe ordered finite sanitizers (avoid self-equality idioms).
+fn foliageSafeNonNeg3(v: vec3<f32>) -> vec3<f32> {
+  let ok = (v >= vec3<f32>(0.0)) & (v <= vec3<f32>(1e20));
+  return select(select(vec3<f32>(0.0), vec3<f32>(1e20), v > vec3<f32>(1e20)), v, ok);
+}
+
+fn foliageSafeUnit(v: f32) -> f32 {
+  let ok = v >= 0.0 && v <= 1e20;
+  return select(select(0.0, 1.0, v > 1e20), min(v, 1.0), ok);
 }
 
 fn foliageHash3Mixed(mixed: u32) -> f32 {
@@ -211,10 +222,12 @@ fn foliageClumpDetail(
   distM: f32,
 ) -> FoliageClumpSample {
   let nBase = foliageSafeNormalize(worldNormal, vec3<f32>(0.0, 0.0, 1.0));
-  let safeAlb = max(baseAlbedo, vec3<f32>(0.0));
-  let clampedThick = clamp(baseThickness, 0.0, 1.0);
-  let detailFade = 1.0 - smoothstep(45.0, 220.0, max(distM, 0.0));
-  let microFade = 1.0 - smoothstep(14.0, 75.0, max(distM, 0.0));
+  let safeAlb = foliageSafeNonNeg3(baseAlbedo);
+  let clampedThick = foliageSafeUnit(baseThickness);
+  let distOk = distM >= 0.0 && distM <= 1e20;
+  let safeDist = select(1e6, distM, distOk);
+  let detailFade = select(0.0, 1.0 - smoothstep(45.0, 220.0, safeDist), distOk);
+  let microFade = select(0.0, 1.0 - smoothstep(14.0, 75.0, safeDist), distOk);
 
   if (detailFade <= 0.001) {
     var farOut: FoliageClumpSample;
@@ -240,7 +253,7 @@ fn foliageClumpDetail(
     microGain = mix(1.0, 0.86 + 0.28 * micro, microFade);
   }
   // Brighten protruding outer lobe tips slightly with a saturated warm-lifted hue shift.
-  let tipMask = smoothstep(0.60, 0.84, clump) * detailFade * (0.24 + 0.14 * clamp(tint, 0.0, 1.0));
+  let tipMask = smoothstep(0.60, 0.84, clump) * detailFade * (0.24 + 0.14 * foliageSafeUnit(tint));
   let tipTint = max(safeAlb * vec3<f32>(1.32, 1.24, 1.08) + vec3<f32>(0.03, 0.02, 0.005), safeAlb);
   let outAlbedo = mix(safeAlb * (macroGain * microGain), tipTint, tipMask);
 
@@ -258,7 +271,7 @@ fn foliageClumpDetail(
 // canopies (crimson -> amber-rose, green -> sunlit chartreuse) and alien palettes (turquoise, violet)
 // glow naturally without crushing any dominant channel.
 fn foliageTransmissionTint(albedo: vec3<f32>) -> vec3<f32> {
-  let safeAlb = max(albedo, vec3<f32>(0.0));
+  let safeAlb = foliageSafeNonNeg3(albedo);
   let invLuma = 1.0 / max(dot(safeAlb, vec3<f32>(0.2126, 0.7152, 0.0722)), 1e-4);
   // Mild chroma enrichment mimics Beer-Lambert double-pass filtering inside thin leaves.
   let filtered = safeAlb * (0.58 + 0.42 * min(safeAlb * invLuma, vec3<f32>(2.1)));
@@ -287,11 +300,13 @@ fn shadeFoliage(
   thickness: f32,
   shadow: f32,
 ) -> vec3<f32> {
-  let safeBase = max(baseLit, vec3<f32>(0.0));
-  let trans = 1.0 - clamp(thickness, 0.0, 1.0);
-  let vis = clamp(shadow, 0.0, 1.0);
-  let safeSun = max(sunColor, vec3<f32>(0.0));
-  if (trans <= 0.0 || vis <= 0.0 || dot(safeSun, safeSun) <= 1e-12) {
+  let safeBase = foliageSafeNonNeg3(baseLit);
+  let thickOk = thickness >= -1e20 && thickness <= 1e20;
+  let trans = select(0.0, 1.0 - clamp(thickness, 0.0, 1.0), thickOk);
+  let vis = foliageSafeUnit(shadow);
+  let safeSun = foliageSafeNonNeg3(sunColor);
+  let sunLen2 = dot(safeSun, safeSun);
+  if (trans <= 0.0 || vis <= 0.0 || !(sunLen2 > 1e-12)) {
     return safeBase;
   }
 
@@ -304,7 +319,7 @@ fn shadeFoliage(
     curNdotv = dot(N, V);
   }
 
-  let safeAlb = max(albedo, vec3<f32>(0.0));
+  let safeAlb = foliageSafeNonNeg3(albedo);
   let ndotl = dot(N, L);
   let clampNdotl = max(ndotl, 0.0);
 
@@ -344,7 +359,9 @@ fn shadeFoliage(
     }
   }
 
-  let added = (safeAlb * wrapLift + scatter + vec3<f32>(sheen)) * (safeSun * (vis * (2.2 * FOLIAGE_INV_PI)));
+  let added = foliageSafeNonNeg3(
+    (safeAlb * wrapLift + scatter + vec3<f32>(sheen)) * (safeSun * (vis * (2.2 * FOLIAGE_INV_PI))),
+  );
   return safeBase + added;
 }
 
@@ -361,11 +378,17 @@ fn farForestTerrainColor(
   worldNormal: vec3<f32>,
   viewDir: vec3<f32>,
 ) -> vec3<f32> {
-  let safeTerrain = max(terrainAlbedo, vec3<f32>(0.0));
-  let cover = clamp(canopyCover, 0.0, 1.0);
+  let safeTerrain = foliageSafeNonNeg3(terrainAlbedo);
+  let cover = foliageSafeUnit(canopyCover);
+  let distOk = distM >= 0.0 && distM <= 1e20;
+  let startOk = impostorFadeStartM >= -1e20 && impostorFadeStartM <= 1e20;
+  let endOk = impostorFadeEndM >= -1e20 && impostorFadeEndM <= 1e20;
+  if (cover <= 0.0 || !distOk || !startOk || !endOk) {
+    return safeTerrain;
+  }
   let span = max(impostorFadeEndM - impostorFadeStartM, 1e-3);
   let fade = smoothstep(impostorFadeStartM, impostorFadeStartM + span, distM);
-  if (cover <= 0.0 || fade <= 0.0) {
+  if (fade <= 0.0) {
     return safeTerrain;
   }
 
@@ -375,7 +398,7 @@ fn farForestTerrainColor(
   let grazing = 1.0 - clamp(dot(N, V), 0.0, 1.0);
   let apparentCover = clamp(cover * (0.86 + 0.28 * grazing), 0.0, 0.94);
 
-  let safeCanopy = max(canopyAlbedo, vec3<f32>(0.0));
+  let safeCanopy = foliageSafeNonNeg3(canopyAlbedo);
   let luma = dot(safeCanopy, vec3<f32>(0.2126, 0.7152, 0.0722));
   // Match trees/lighting.ts chroma calming (> 500 m) and darken gently for trapped inter-crown cavities.
   let distCalm = clamp((distM - 500.0) / 3500.0, 0.0, 0.28);
