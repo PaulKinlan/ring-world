@@ -698,7 +698,38 @@ describe('BuildingPass depthReadOnly safety, TAA dynres viewport, re-init, and W
     await pass.waitForPendingPipelines();
     expect(rp.setViewport).toHaveBeenCalledWith(0, 0, 960, 540, 0, 1);
     expect(rp.setScissorRect).toHaveBeenCalledWith(0, 0, 960, 540);
+
+    // Invalid internalHeight = 0 falls back cleanly per-axis via 5-arg applySharedColorViewport.
+    const rpFallback = makePassEncoder();
+    const encFallback = {
+      beginRenderPass: vi.fn(() => rpFallback),
+    } as unknown as GPUCommandEncoder;
+    pass.encode({
+      ...ctx,
+      encoder: encFallback,
+      targets: { internalWidth: 960, internalHeight: 0 },
+    } as unknown as HifiFrameContext);
+    expect(rpFallback.setViewport).toHaveBeenCalledWith(0, 0, 960, 1080, 0, 1);
+    expect(rpFallback.setScissorRect).toHaveBeenCalledWith(0, 0, 960, 1080);
+
+    // Pre-write guards ignore nullish view/frameUniforms/encoder/views cleanly.
+    const writeMock = devSafeWriteCount(device);
+    const writesBefore = writeMock.mock.calls.length;
+    pass.encode(null as never);
+    pass.encode({ ...ctx, view: undefined } as unknown as HifiFrameContext);
+    pass.encode({ ...ctx, frameUniforms: undefined } as unknown as HifiFrameContext);
+    pass.encode({ ...ctx, encoder: undefined } as unknown as HifiFrameContext);
+    pass.encode({ ...ctx, colorView: undefined } as unknown as HifiFrameContext);
+    pass.encode({ ...ctx, depthView: undefined } as unknown as HifiFrameContext);
+    pass.encode({ ...ctx, encoder: {} as GPUCommandEncoder } as unknown as HifiFrameContext);
+    expect(writeMock.mock.calls.length).toBe(writesBefore);
+    expect(pass.stats.lastDrawCalls).toBe(0);
+
     pass.destroy();
     expect(pass.usingF16).toBe(false);
   });
 });
+
+function devSafeWriteCount(device: GPUDevice): ReturnType<typeof vi.fn> {
+  return device.queue.writeBuffer as ReturnType<typeof vi.fn>;
+}

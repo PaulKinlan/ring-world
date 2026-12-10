@@ -14,7 +14,13 @@ import {
   packArchOpticsUniforms,
   shouldSkipArchOptics,
 } from './model.ts';
-import { ARCH_OPTICS_SHADER_WGSL, ArchOpticsPass, flag } from './pass.ts';
+import {
+  ARCH_OPTICS_SHADER_F16_WGSL,
+  ARCH_OPTICS_SHADER_WGSL,
+  ArchOpticsPass,
+  buildArchOpticsShaderWgsl,
+  flag,
+} from './pass.ts';
 
 const MOCK_GPU_SHADER_STAGE = { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 };
 const MOCK_GPU_BUFFER_USAGE = { UNIFORM: 64, COPY_DST: 8 };
@@ -336,5 +342,52 @@ describe('ArchOpticsPass model, WGSL invariants, and lifecycle (?flags=arch-opti
     scratch[2] = Number.NaN;
     const out = new Float32Array(ARCH_OPTICS_UNIFORM_FLOATS);
     expect(packArchOpticsUniforms(ring, scratch, 10, false, null, out)).toBe(false);
+  });
+
+  it('builds conditional shader-f16/pure-f32 shaders, toggles usingF16 lifecycle, and guards encode before GPU writes', async () => {
+    expect(buildArchOpticsShaderWgsl(false)).toBe(ARCH_OPTICS_SHADER_WGSL);
+    expect(buildArchOpticsShaderWgsl(true)).toBe(ARCH_OPTICS_SHADER_F16_WGSL);
+    expect(ARCH_OPTICS_SHADER_F16_WGSL).toContain('enable f16;');
+    expect(ARCH_OPTICS_SHADER_WGSL).not.toContain('enable f16;');
+    for (const wgsl of [ARCH_OPTICS_SHADER_WGSL, ARCH_OPTICS_SHADER_F16_WGSL]) {
+      expect(wgsl).toContain('ARCH_NEAR_EXP2_K');
+      expect(wgsl).toContain('if (outAtten <= 1e-4)');
+      expect(wgsl).toContain('if (zonalEnv > 0.42)');
+      expect(wgsl).not.toMatch(/\bpow\s*\(/);
+    }
+
+    const gpuF16 = makeMockGpu();
+    (gpuF16.device as unknown as { features: Set<string> }).features = new Set(['shader-f16']);
+    const passF16 = new ArchOpticsPass();
+    await passF16.init(gpuF16.device, squaresRing());
+    expect(passF16.usingF16).toBe(true);
+
+    // Pre-write guards reject missing frameUniforms/encoder/views cleanly with zero buffer writes.
+    const writesBefore = gpuF16.writes.length;
+    const baseCtx = gpuF16.makeCtx({ useShared: false });
+    passF16.encode({ ...baseCtx, frameUniforms: undefined } as unknown as HifiFrameContext);
+    passF16.encode({ ...baseCtx, encoder: undefined } as unknown as HifiFrameContext);
+    passF16.encode({ ...baseCtx, colorView: undefined } as unknown as HifiFrameContext);
+    passF16.encode({ ...baseCtx, depthView: undefined } as unknown as HifiFrameContext);
+    passF16.encode({
+      ...baseCtx,
+      encoder: {} as GPUCommandEncoder,
+    } as unknown as HifiFrameContext);
+    passF16.encode({
+      ...baseCtx,
+      sharedColorPass: { hasDepth: true, encoder: undefined },
+      colorView: undefined,
+    } as unknown as HifiFrameContext);
+    expect(gpuF16.writes.length).toBe(writesBefore);
+    expect(passF16.lastDrawCalls).toBe(0);
+
+    // Standalone pass applies 5-arg viewport/scissor cleanly.
+    passF16.encode(gpuF16.makeCtx({ useShared: false, internalWidth: 960, internalHeight: 540 }));
+    expect(passF16.lastDrawCalls).toBe(1);
+    expect(gpuF16.viewports.at(-1)).toEqual([0, 0, 960, 540, 0, 1]);
+    expect(gpuF16.scissors.at(-1)).toEqual([0, 0, 960, 540]);
+
+    passF16.destroy();
+    expect(passF16.usingF16).toBe(false);
   });
 });

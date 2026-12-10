@@ -318,7 +318,7 @@ export class SkyLivingArtefactPass implements RenderPass {
 
   encode(ctx: FrameContext): void {
     this.lastDrawCalls = 0;
-    if (!ctx?.view) return;
+    if (!ctx?.view || !ctx.frameUniforms || !ctx.encoder) return;
     const device = this.#device;
     const pipeline = this.#pipeline;
     const paramsBuffer = this.#paramsBuffer;
@@ -596,6 +596,15 @@ export class SkyLivingArtefactPass implements RenderPass {
     d[6] = this.#skyCamScratch[6] ?? 0;
     d[7] = quadCount;
 
+    const shared = hifiCtx.sharedColorPass;
+    const useShared = Boolean(shared?.hasDepth && shared.encoder);
+    if (
+      !useShared &&
+      (!ctx.colorView || !ctx.depthView || typeof ctx.encoder.beginRenderPass !== 'function')
+    ) {
+      return;
+    }
+
     const uploadBytes = (HEADER_VEC4S + quadCount * QUAD_VEC4S) * 16;
     device.queue.writeBuffer(paramsBuffer, 0, d.buffer, d.byteOffset, uploadBytes);
 
@@ -612,8 +621,6 @@ export class SkyLivingArtefactPass implements RenderPass {
       this.#boundFrameUniforms = ctx.frameUniforms;
     }
 
-    const shared = hifiCtx.sharedColorPass;
-    const useShared = Boolean(shared?.hasDepth);
     let pass: GPURenderPassEncoder | undefined;
     let scissorApplied = false;
     try {

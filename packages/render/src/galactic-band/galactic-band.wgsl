@@ -53,11 +53,14 @@ fn gbVnoise2(p: vec2<f32>, salt: u32) -> gbh {
   let f = floor(p);
   let ix = bitcast<u32>(i32(f.x));
   let iy = bitcast<u32>(i32(f.y));
-  let u = gbh2(fract(p));
+  let u = gbh2(p - f);
   let s = u * u * (gbh2(gbh(3.0)) - gbh(2.0) * u);
-  let uxs = vec4<u32>(ix, ix + 1u, ix, ix + 1u) * 374761393u;
-  let uys = vec4<u32>(iy, iy, iy + 1u, iy + 1u) * 668265263u;
-  var h = uxs ^ uys ^ vec4<u32>(salt * 2246822519u);
+  let saltK = salt * 2246822519u;
+  let ux0 = (ix * 374761393u) ^ saltK;
+  let ux1 = ((ix + 1u) * 374761393u) ^ saltK;
+  let iy0 = iy * 668265263u;
+  let iy1 = (iy + 1u) * 668265263u;
+  var h = vec4<u32>(ux0 ^ iy0, ux1 ^ iy0, ux0 ^ iy1, ux1 ^ iy1);
   h = (h ^ (h >> vec4<u32>(13u))) * 1274126177u;
   h = h ^ (h >> vec4<u32>(16u));
   let vals = vec4<f32>(h & vec4<u32>(0x00ffffffu)) * (1.0 / 16777216.0);
@@ -257,43 +260,56 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let gn2 = gn * gn;
 
   // 1. Oblique galactic dust-lane band, warm bulge core, absorbing dark dust rifts, and faint nebula wisps.
-  // Analytical gn2 bounds replace 3 exp() calls with native exp2() and skip sub-1e-4 dust/nebula FBM octaves.
+  // Analytical gn2 & weight bounds replace 3 exp() calls with native exp2() and skip sub-1e-3 dust/nebula FBM octaves.
   var bandCol = gbh3(gbh(0.0));
   var denseThresh: f32 = 0.9945;
+  let bandVis = visibility * spaceMask * horizonVis;
   if (gn2 < 1.34120) {
-    let bandCore = select(0.0, exp2(-gn2 * 23.083121), gn2 < 0.65);
+    let bandCore = select(0.0, exp2(-gn2 * 23.083121), gn2 < 0.48);
     denseThresh = mix(0.9945, 0.986, bandCore);
     let bandHalo = gbh(exp2(-gn2 * 5.193702));
     let bc = gbh(bandCore);
-    // Seamless 360-degree periodic band coordinates from unit-sphere (gx, gy, gn) — zero atan2 seam.
-    let pCloud = vec2<f32>(gx * 3.1 + gy * 1.4, gy * 3.1 - gx * 1.4 + gn * 5.2);
-    let cloudFbm = gbFbm2(pCloud, 41u);
-    let coreBias = gbh(0.42 + 0.58 * clamp(gx * 0.5 + 0.5, 0.0, 1.0));
-    // Dark absorbing dust rift carving along the galactic equator (negligible for gn2 >= 0.075).
-    var riftAbsorb = gbh(1.0);
-    if (gn2 < 0.075) {
-      let pDust = vec2<f32>(gx * 5.4 - gy * 2.7 + 4.2, gn * 9.5 + gy * 3.8 - 1.8);
-      let dustFbm = gbFbm2(pDust, 107u);
-      let rExp = gbh(exp2(-gn2 * 209.19078));
-      riftAbsorb = gbh(1.0) - gbh(0.76) * rExp * smoothstep(gbh(0.30), gbh(0.78), dustFbm);
-    }
-    let baseCreamBlue = mix(
-      gbh3(gbh(0.10), gbh(0.14), gbh(0.24)),
-      gbh3(gbh(0.24), gbh(0.21), gbh(0.18)),
-      coreBias * bc,
-    );
-    bandCol = baseCreamBlue * (bc * gbh(0.75) + bandHalo * gbh(0.25)) * (gbh(0.45) + gbh(0.85) * cloudFbm) * riftAbsorb;
+    let bandEnv = bc * gbh(0.75) + bandHalo * gbh(0.25);
+    if (f32(bandEnv) * bandVis > 0.001) {
+      // Seamless 360-degree periodic band coordinates from unit-sphere (gx, gy, gn) — zero atan2 seam.
+      let pCloud = vec2<f32>(gx * 3.1 + gy * 1.4, gy * 3.1 - gx * 1.4 + gn * 5.2);
+      let cloudFbm = gbFbm2(pCloud, 41u);
+      let coreBias = gbh(0.42 + 0.58 * clamp(gx * 0.5 + 0.5, 0.0, 1.0));
+      // Dark absorbing dust rift carving along the galactic equator.
+      var riftAbsorb = gbh(1.0);
+      if (gn2 < 0.038) {
+        let rExp = exp2(-gn2 * 209.19078);
+        if (rExp * f32(bandEnv) * bandVis > 0.0015) {
+          let pDust = vec2<f32>(gx * 5.4 - gy * 2.7 + 4.2, gn * 9.5 + gy * 3.8 - 1.8);
+          let dustFbm = gbFbm2(pDust, 107u);
+          riftAbsorb = gbh(1.0) - gbh(0.76 * rExp) * smoothstep(gbh(0.30), gbh(0.78), dustFbm);
+        }
+      }
+      let baseCreamBlue = mix(
+        gbh3(gbh(0.10), gbh(0.14), gbh(0.24)),
+        gbh3(gbh(0.24), gbh(0.21), gbh(0.18)),
+        coreBias * bc,
+      );
+      bandCol = baseCreamBlue * bandEnv * (gbh(0.45) + gbh(0.85) * cloudFbm) * riftAbsorb;
 
-    // Faint star-forming nebula wisps (ring-seeded rose-magenta <-> deep cyan-teal accent; negligible for gn2 >= 0.42).
-    if (gn2 < 0.42) {
-      let pNeb = vec2<f32>(gx * 4.4 + gy * 4.1 - 6.4, gn * 7.2 - gx * 2.3 + 2.9);
-      let nebFbm = gbFbm2(pNeb, 211u);
-      let nebMask = smoothstep(gbh(0.54), gbh(0.88), nebFbm) * bc * (gbh(0.45) + gbh(0.55) * coreBias);
-      let hueMix = gbh(gb.galN.w);
-      let nebColA = mix(gbh3(gbh(0.26), gbh(0.09), gbh(0.18)), gbh3(gbh(0.07), gbh(0.22), gbh(0.26)), hueMix);
-      let nebColB = mix(gbh3(gbh(0.08), gbh(0.19), gbh(0.25)), gbh3(gbh(0.24), gbh(0.11), gbh(0.20)), hueMix);
-      let nebTint = mix(nebColA, nebColB, smoothstep(gbh(0.35), gbh(0.72), cloudFbm));
-      bandCol += nebTint * (nebMask * gbh(0.42));
+      // Faint star-forming nebula wisps (ring-seeded rose-magenta <-> deep cyan-teal accent).
+      let nebWeight = bandCore * (0.45 + 0.55 * f32(coreBias)) * bandVis;
+      if (gn2 < 0.24 && nebWeight > 0.0035) {
+        let pNeb = vec2<f32>(gx * 4.4 + gy * 4.1 - 6.4, gn * 7.2 - gx * 2.3 + 2.9);
+        let neb0 = gbVnoise2(pNeb, 211u);
+        if (neb0 * gbh(0.64) + gbh(0.36) > gbh(0.54)) {
+          let pNeb1 = vec2<f32>(pNeb.x * 2.07 - pNeb.y * 0.43, pNeb.x * 0.43 + pNeb.y * 2.07) + vec2<f32>(7.1, 13.4);
+          let nebFbm = neb0 * gbh(0.64) + gbVnoise2(pNeb1, 211u ^ 0x517cc1b7u) * gbh(0.36);
+          let nebMask = smoothstep(gbh(0.54), gbh(0.88), nebFbm) * bc * (gbh(0.45) + gbh(0.55) * coreBias);
+          if (nebMask > gbh(1e-4)) {
+            let hueMix = gbh(gb.galN.w);
+            let nebColA = mix(gbh3(gbh(0.26), gbh(0.09), gbh(0.18)), gbh3(gbh(0.07), gbh(0.22), gbh(0.26)), hueMix);
+            let nebColB = mix(gbh3(gbh(0.08), gbh(0.19), gbh(0.25)), gbh3(gbh(0.24), gbh(0.11), gbh(0.20)), hueMix);
+            let nebTint = mix(nebColA, nebColB, smoothstep(gbh(0.35), gbh(0.72), cloudFbm));
+            bandCol += nebTint * (nebMask * gbh(0.42));
+          }
+        }
+      }
     }
   }
 

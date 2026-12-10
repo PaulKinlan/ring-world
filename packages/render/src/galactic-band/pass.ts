@@ -281,6 +281,9 @@ export class GalacticBandPass implements RenderPass {
   encode(ctx: FrameContext): void {
     this.lastDrawn = false;
     this.lastCoalesced = false;
+    if (!ctx?.view || !ctx.frameUniforms || !ctx.encoder) {
+      return;
+    }
     const device = this.#device;
     const paramsBuffer = this.#paramsBuffer;
     const ring = this.#ring ?? ctx.ring;
@@ -361,6 +364,15 @@ export class GalacticBandPass implements RenderPass {
       return;
     }
 
+    const shared = (ctx as HifiFrameContext).sharedColorPass;
+    const useShared = Boolean(shared?.hasDepth && shared.encoder);
+    if (
+      !useShared &&
+      (!ctx.colorView || !ctx.depthView || typeof ctx.encoder.beginRenderPass !== 'function')
+    ) {
+      return;
+    }
+
     packGalacticBandUniforms(this.#uniforms, uIn);
     device.queue.writeBuffer(paramsBuffer, 0, this.#uniforms);
 
@@ -380,8 +392,7 @@ export class GalacticBandPass implements RenderPass {
       this.#boundFrameUniforms = ctx.frameUniforms;
     }
 
-    const shared = (ctx as HifiFrameContext).sharedColorPass;
-    if (shared?.hasDepth) {
+    if (useShared && shared) {
       applySharedColorViewport(
         shared.encoder,
         ctx.targets?.internalWidth,
@@ -414,9 +425,12 @@ export class GalacticBandPass implements RenderPass {
       rp.draw(3, 1);
       this.lastDrawn = true;
     } finally {
-      rp?.end();
-      this.#colorAttachment.view = undefined as unknown as GPUTextureView;
-      this.#depthAttachment.view = undefined as unknown as GPUTextureView;
+      try {
+        rp?.end();
+      } finally {
+        this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+        this.#depthAttachment.view = undefined as unknown as GPUTextureView;
+      }
     }
   }
 

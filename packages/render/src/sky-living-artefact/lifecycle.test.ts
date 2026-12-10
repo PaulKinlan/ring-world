@@ -373,7 +373,7 @@ describe('SkyLivingArtefactPass lifecycle, fast-skip, scissor, and sharedColorPa
     expect(SKY_LIVING_ARTEFACT_SHADER_WGSL).toContain('let kind = u32(max(q.d.x + 0.5, 0.0));');
   });
 
-  it('guards nullish ctx/ctx.view and isolates throwing paramsBuffer.destroy() during teardown', async () => {
+  it('guards nullish ctx/ctx.view/frameUniforms/encoder/views before writeBuffer and isolates throwing paramsBuffer.destroy() during teardown', async () => {
     const gpu = makeMockGpu();
     const throwingDevice = {
       ...gpu.device,
@@ -388,8 +388,22 @@ describe('SkyLivingArtefactPass lifecycle, fast-skip, scissor, and sharedColorPa
     gpu.finishAsyncPipeline();
     await initP;
 
+    const writeSpy = throwingDevice.queue.writeBuffer as ReturnType<typeof vi.fn>;
+    const valid = gpu.makeCtx({ ring: makeSquaresRing('wrecked'), useShared: false }).ctx;
+    const writesBefore = writeSpy.mock.calls.length;
     expect(() => pass.encode(null as never)).not.toThrow();
     expect(() => pass.encode({ view: null } as never)).not.toThrow();
+    pass.encode({ ...valid, frameUniforms: undefined } as unknown as HifiFrameContext);
+    pass.encode({ ...valid, encoder: undefined } as unknown as HifiFrameContext);
+    pass.encode({ ...valid, colorView: undefined } as unknown as HifiFrameContext);
+    pass.encode({ ...valid, depthView: undefined } as unknown as HifiFrameContext);
+    pass.encode({ ...valid, encoder: {} as GPUCommandEncoder } as unknown as HifiFrameContext);
+    pass.encode({
+      ...valid,
+      sharedColorPass: { hasDepth: true, encoder: undefined },
+      colorView: undefined,
+    } as unknown as HifiFrameContext);
+    expect(writeSpy.mock.calls.length).toBe(writesBefore);
     expect(pass.lastDrawCalls).toBe(0);
     expect(() => pass.destroy()).not.toThrow();
     expect(() => pass.encode(gpu.makeCtx({ ring: makeSquaresRing('wrecked') }).ctx)).not.toThrow();

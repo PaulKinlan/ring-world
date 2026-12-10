@@ -372,6 +372,10 @@ describe('GalacticBandPass (?flags=galactic-band)', () => {
       expect(wgsl).toContain('override GB_HAS_AIR: bool');
       // Regression #2681: axial rays (a <= 1e-12) inside capped O'Neill cylinders must occlude before returning 1.0.
       expect(wgsl).toContain('if (isCapped && abs(u0Norm) <= 1.0 && cCyl >= 0.0)');
+      // Factored value-noise hash & tight dust/nebula weight cutoffs.
+      expect(wgsl).toContain('let saltK = salt * 2246822519u;');
+      expect(wgsl).toContain('let bandVis = visibility * spaceMask * horizonVis;');
+      expect(wgsl).toContain('if (gn2 < 0.24 && nebWeight > 0.0035)');
     }
 
     const cappedInterior = {
@@ -451,5 +455,55 @@ describe('GalacticBandPass (?flags=galactic-band)', () => {
     pass2.encode(deferredGpu.makeCtx(ring, { s: halfCirc, timeS: 0, useShared: true }));
     expect(pass2.lastDrawn).toBe(false);
     expect(deferredGpu.draws.length).toBe(0);
+  });
+
+  it('guards nullish ctx/frameUniforms/encoder/views before writeBuffer and clears views when rp.end() throws', async () => {
+    const gpu = makeMockGpu();
+    const ring = nightOrbitalRing();
+    const halfCirc = ring.circumferenceM * 0.5;
+    const pass = createGalacticBandPass();
+    await pass.init(gpu.device, ring);
+
+    const writesBefore = gpu.writes.length;
+    const valid = gpu.makeCtx(ring, { s: halfCirc, timeS: 0, useShared: false });
+    pass.encode(null as never);
+    pass.encode({ ...valid, view: undefined } as unknown as HifiFrameContext);
+    pass.encode({ ...valid, frameUniforms: undefined } as unknown as HifiFrameContext);
+    pass.encode({ ...valid, encoder: undefined } as unknown as HifiFrameContext);
+    pass.encode({ ...valid, colorView: undefined } as unknown as HifiFrameContext);
+    pass.encode({ ...valid, depthView: undefined } as unknown as HifiFrameContext);
+    pass.encode({ ...valid, encoder: {} as GPUCommandEncoder } as unknown as HifiFrameContext);
+    pass.encode({
+      ...valid,
+      sharedColorPass: { hasDepth: true, encoder: undefined },
+      colorView: undefined,
+    } as unknown as HifiFrameContext);
+    expect(gpu.writes.length).toBe(writesBefore);
+    expect(pass.lastDrawn).toBe(false);
+
+    // Even when rp.end() throws in standalone mode, nested try/finally clears attachment views.
+    const throwCtx = gpu.makeCtx(ring, { s: halfCirc, timeS: 0, useShared: false });
+    (
+      throwCtx.encoder as unknown as {
+        beginRenderPass: (desc: GPURenderPassDescriptor) => unknown;
+      }
+    ).beginRenderPass = (desc: GPURenderPassDescriptor) => {
+      gpu.passDescs.push(desc);
+      return {
+        setViewport: vi.fn(),
+        setScissorRect: vi.fn(),
+        setPipeline: vi.fn(),
+        setBindGroup: vi.fn(),
+        draw: vi.fn(),
+        end: () => {
+          throw new Error('mock rp.end failure');
+        },
+      };
+    };
+    expect(() => pass.encode(throwCtx)).toThrow('mock rp.end failure');
+    const lastDesc = gpu.passDescs.at(-1);
+    expect(Array.from(lastDesc?.colorAttachments ?? [])[0]?.view).toBeUndefined();
+    expect(lastDesc?.depthStencilAttachment?.view).toBeUndefined();
+    pass.destroy();
   });
 });

@@ -382,6 +382,8 @@ export class BuildingPass implements RenderPass {
     this.stats.lastVisibleCount = 0;
     this.stats.lastDrawCalls = 0;
     this.stats.lastCoalesced = false;
+    if (!ctx?.view || !ctx.frameUniforms || !ctx.encoder) return;
+    const ring = this.#ring ?? ctx.ring;
 
     if (
       this.#destroyed ||
@@ -394,7 +396,7 @@ export class BuildingPass implements RenderPass {
       !this.#paramsBuffer ||
       !this.#shadows ||
       !this.#ambient ||
-      !this.#ring ||
+      !ring ||
       !this.#batch ||
       this.#batch.count <= 0
     ) {
@@ -410,6 +412,21 @@ export class BuildingPass implements RenderPass {
       return;
     }
 
+    const hifi = ctx as HifiFrameContext;
+    // BuildingPass writes depth (depthWriteEnabled: true) and does not run in PrepassPass, so
+    // it must not coalesce into TerrainPass's depthReadOnly sharedColorPass when prepassRan is
+    // true (WebGPU validation error). Writable non-prepass depth passes still coalesce (#1463).
+    const shared =
+      !hifi.prepassRan && hifi.sharedColorPass?.hasDepth && hifi.sharedColorPass.encoder
+        ? hifi.sharedColorPass
+        : undefined;
+    if (
+      !shared &&
+      (!ctx.colorView || !ctx.depthView || typeof ctx.encoder.beginRenderPass !== 'function')
+    ) {
+      return;
+    }
+
     this.#camPos.ts0 = ctx.view.ts0;
     this.#camPos.s = ctx.view.s;
     this.#camPos.u = ctx.view.u;
@@ -418,7 +435,7 @@ export class BuildingPass implements RenderPass {
     const visible = packBuildingBatchInto(
       this.#batch,
       this.#camPos,
-      this.#ring.circumferenceM,
+      ring.circumferenceM,
       this.#scratch,
       this.#drawDistanceM,
     );
@@ -455,38 +472,24 @@ export class BuildingPass implements RenderPass {
     this.#shadows.flush();
     const activePipeline = this.#resolvePipeline(visible, this.#pipeline);
 
-    const hifi = ctx as HifiFrameContext;
-    const rawW =
-      hifi.targets && Number.isFinite(hifi.targets.internalWidth) && hifi.targets.internalWidth >= 1
-        ? hifi.targets.internalWidth
-        : ctx.width;
-    const rawH =
-      hifi.targets &&
-      Number.isFinite(hifi.targets.internalHeight) &&
-      hifi.targets.internalHeight >= 1
-        ? hifi.targets.internalHeight
-        : ctx.height;
-    const fbW = Number.isFinite(rawW) && rawW >= 1 ? Math.floor(rawW) : 0;
-    const fbH = Number.isFinite(rawH) && rawH >= 1 ? Math.floor(rawH) : 0;
-
-    // BuildingPass writes depth (depthWriteEnabled: true) and does not run in PrepassPass, so
-    // it must not coalesce into TerrainPass's depthReadOnly sharedColorPass when prepassRan is
-    // true (WebGPU validation error). Writable non-prepass depth passes still coalesce (#1463).
-    const shared =
-      !hifi.prepassRan && hifi.sharedColorPass?.hasDepth ? hifi.sharedColorPass : undefined;
     let pass: GPURenderPassEncoder | null = null;
     let drawCalls = 0;
     try {
       if (shared) {
         pass = shared.encoder;
         this.stats.lastCoalesced = true;
-        applySharedColorViewport(pass, fbW, fbH);
       } else {
         this.#colorAttachment.view = ctx.colorView;
         this.#depthAttachment.view = ctx.depthView;
         pass = ctx.encoder.beginRenderPass(this.#passDesc);
-        applySharedColorViewport(pass, fbW, fbH);
       }
+      applySharedColorViewport(
+        pass,
+        hifi.targets?.internalWidth,
+        hifi.targets?.internalHeight,
+        ctx.width,
+        ctx.height,
+      );
 
       pass.setPipeline(activePipeline);
       pass.setBindGroup(0, bg);

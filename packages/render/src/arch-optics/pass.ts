@@ -1,4 +1,4 @@
-// Additive overhead Ringworld Arch atmospheric & optical realism pass (`?flags=arch-optics`).
+// Additive overhead ring arch atmospheric & optical realism pass (`?flags=arch-optics`).
 // Auto-discovered by `packages/render/src/frame/passes.ts` (`src/*/pass.ts`). Runs at order 262
 // right after `SkyPass`/`HifiSkyPass` (260) and before `SkyDelightersPass` (265), `scene-copy`
 // (270), and `atmosphere` (300). Uses hardware early-Z (`depthCompare: 'equal'`, `depthReadOnly:
@@ -12,9 +12,10 @@ import {
   type RingSpec,
 } from '@arcward/core';
 import { lightWgsl } from '@arcward/light';
-import type { HifiFrameContext } from '../frame/hifi-hooks.ts';
+import { applySharedColorViewport, type HifiFrameContext } from '../frame/hifi-hooks.ts';
 import { SCENE_COLOR_FORMAT, SCENE_DEPTH_FORMAT } from '../frame/targets.ts';
 import { clampSkyBasinHeightM, writeSkyCameraUniforms } from '../sky/geometry.ts';
+import { composeWgsl } from '../wgsl/index.ts';
 import archOpticsBodyWgsl from './arch-optics.wgsl?raw';
 import {
   ARCH_OPTICS_FLAG,
@@ -29,8 +30,26 @@ import {
 /** Feature flag gating this pass (`?flags=arch-optics`). */
 export const flag = ARCH_OPTICS_FLAG;
 
-/** Full composed WGSL source for the overhead arch optics pass. */
-export const ARCH_OPTICS_SHADER_WGSL = `${FRAME_UNIFORMS_WGSL}\n${lightWgsl}\n${archOpticsBodyWgsl}`;
+const ARCH_OPTICS_F16_PRELUDE = `enable f16;
+alias ao_f = f16;
+alias ao_v3 = vec3<f16>;`;
+
+const ARCH_OPTICS_F32_PRELUDE = `alias ao_f = f32;
+alias ao_v3 = vec3<f32>;`;
+
+/** Builds the composed WGSL source for `ArchOpticsPass` (`shader-f16` or pure-`f32` fallback). */
+export function buildArchOpticsShaderWgsl(useF16: boolean): string {
+  const prefix = useF16
+    ? `${ARCH_OPTICS_F16_PRELUDE}\n${FRAME_UNIFORMS_WGSL}\n${lightWgsl}`
+    : `${ARCH_OPTICS_F32_PRELUDE}\n${FRAME_UNIFORMS_WGSL}\n${lightWgsl}`;
+  return composeWgsl(prefix, archOpticsBodyWgsl);
+}
+
+/** Pure-`f32` composed WGSL source for the overhead arch optics pass. */
+export const ARCH_OPTICS_SHADER_WGSL = buildArchOpticsShaderWgsl(false);
+
+/** Half-precision `shader-f16` variant used automatically when supported by the adapter. */
+export const ARCH_OPTICS_SHADER_F16_WGSL = buildArchOpticsShaderWgsl(true);
 
 function safeDestroy(resource: { destroy(): void } | null | undefined): void {
   if (!resource) return;
@@ -60,6 +79,7 @@ export class ArchOpticsPass implements RenderPass {
   #ring: RingSpec | null = null;
   #reducedMotion: boolean;
   #override: ArchOpticsDebugOverride | null = null;
+  #usingF16 = false;
   #destroyed = false;
 
   // Pre-allocated CPU scratch (zero per-frame heap allocations).
@@ -84,6 +104,11 @@ export class ArchOpticsPass implements RenderPass {
   /** Last frame's encoded draw count (`0` on O'Neill cylinders or skipped states). */
   lastDrawCalls = 0;
 
+  /** Whether the active pipeline was compiled with `shader-f16` enabled. */
+  get usingF16(): boolean {
+    return this.#usingF16;
+  }
+
   constructor(opts: ArchOpticsPassOptions = {}) {
     this.#reducedMotion = Boolean(opts.reducedMotion);
   }
@@ -107,9 +132,11 @@ export class ArchOpticsPass implements RenderPass {
 
     let paramsBuffer: GPUBuffer | null = null;
     try {
+      const hasF16 =
+        typeof device.features?.has === 'function' && device.features.has('shader-f16');
       const module = device.createShaderModule({
-        label: 'arch-optics',
-        code: ARCH_OPTICS_SHADER_WGSL,
+        label: hasF16 ? 'arch-optics.f16' : 'arch-optics',
+        code: hasF16 ? ARCH_OPTICS_SHADER_F16_WGSL : ARCH_OPTICS_SHADER_WGSL,
       });
       const layout = device.createBindGroupLayout({
         label: 'arch-optics',
@@ -169,6 +196,7 @@ export class ArchOpticsPass implements RenderPass {
       this.#layout = layout;
       this.#pipeline = pipeline;
       this.#paramsBuffer = paramsBuffer;
+      this.#usingF16 = hasF16;
     } catch (err) {
       safeDestroy(paramsBuffer);
       if (this.#initToken === token) {
@@ -184,7 +212,7 @@ export class ArchOpticsPass implements RenderPass {
 
   encode(ctx: FrameContext): void {
     this.lastDrawCalls = 0;
-    if (!ctx?.view) return;
+    if (!ctx?.view || !ctx.frameUniforms || !ctx.encoder) return;
     const device = this.#device;
     const pipeline = this.#pipeline;
     const paramsBuffer = this.#paramsBuffer;
@@ -215,6 +243,14 @@ export class ArchOpticsPass implements RenderPass {
     }
 
     const hifiCtx = ctx as HifiFrameContext;
+    const shared = hifiCtx.sharedColorPass;
+    const useShared = Boolean(shared?.hasDepth && shared.encoder);
+    if (
+      !useShared &&
+      (!ctx.colorView || !ctx.depthView || typeof ctx.encoder.beginRenderPass !== 'function')
+    ) {
+      return;
+    }
     const rawW =
       hifiCtx.targets &&
       Number.isFinite(hifiCtx.targets.internalWidth) &&
@@ -278,31 +314,28 @@ export class ArchOpticsPass implements RenderPass {
       this.#boundFrameUniforms = ctx.frameUniforms;
     }
 
-    const shared = hifiCtx.sharedColorPass;
-    const ownPass = !shared?.hasDepth;
     let pass: GPURenderPassEncoder | null = null;
     try {
-      if (ownPass) {
+      if (useShared && shared) {
+        pass = shared.encoder;
+      } else {
         this.#color.view = ctx.colorView;
         this.#depth.view = ctx.depthView;
         pass = ctx.encoder.beginRenderPass(this.#passDesc);
-      } else {
-        pass = shared.encoder;
       }
-      if (!ownPass) {
-        if (typeof pass.setViewport === 'function') {
-          pass.setViewport(0, 0, fbW, fbH, 0, 1);
-        }
-        if (typeof pass.setScissorRect === 'function') {
-          pass.setScissorRect(0, 0, fbW, fbH);
-        }
-      }
+      applySharedColorViewport(
+        pass,
+        hifiCtx.targets?.internalWidth,
+        hifiCtx.targets?.internalHeight,
+        ctx.width,
+        ctx.height,
+      );
       pass.setPipeline(pipeline);
       pass.setBindGroup(0, this.#bindGroup);
       pass.draw(3);
       this.lastDrawCalls = 1;
     } finally {
-      if (ownPass) {
+      if (!useShared) {
         try {
           pass?.end();
         } finally {
@@ -322,6 +355,7 @@ export class ArchOpticsPass implements RenderPass {
     this.#layout = null;
     this.#bindGroup = null;
     this.#boundFrameUniforms = null;
+    this.#usingF16 = false;
     this.#color.view = undefined as unknown as GPUTextureView;
     this.#depth.view = undefined as unknown as GPUTextureView;
     this.#ring = null;

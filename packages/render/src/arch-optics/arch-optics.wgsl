@@ -1,12 +1,13 @@
-// Additive overhead Ringworld Arch atmospheric & optical realism pass (`?flags=arch-optics`).
+// Additive overhead ring arch atmospheric & optical realism pass (`?flags=arch-optics`).
 // Runs at order 262 right after SkyPass/HifiSkyPass (260) and before SkyDelightersPass (265),
 // scene-copy (270), and atmosphere (300), using hardware early-Z (`depthCompare: 'equal'`,
 // `depthWriteEnabled: false`, `depthReadOnly: true`) against cleared reversed-Z 0.0 so opaque
 // terrain/trees/groundcover skip fragment shading completely.
-// Prepended with FRAME_UNIFORMS_WGSL + @arcward/light lightWgsl in pass.ts.
+// Prepended with shader-f16 / pure-f32 aliases (`ao_f`, `ao_v3`), FRAME_UNIFORMS_WGSL, and @arcward/light lightWgsl in pass.ts.
 
 const ARCH_TWO_PI: f32 = 6.283185307179586;
 const ARCH_INV_TWO_PI: f32 = 0.15915494309189535;
+const ARCH_NEAR_EXP2_K: f32 = 0.6492127684; // 0.45 / ln(2)
 
 struct ArchOpticsUniforms {
   // x: camSNorm, y: eh, z: rc, w: cCyl
@@ -74,28 +75,18 @@ fn aoNoise3(p: vec3<f32>) -> f32 {
   let i = floor(p);
   let f = p - i;
   let u = f * f * (3.0 - 2.0 * f);
-  let n000 = aoHash3(i + vec3<f32>(0.0, 0.0, 0.0));
-  let n100 = aoHash3(i + vec3<f32>(1.0, 0.0, 0.0));
-  let n010 = aoHash3(i + vec3<f32>(0.0, 1.0, 0.0));
-  let n110 = aoHash3(i + vec3<f32>(1.0, 1.0, 0.0));
-  let n001 = aoHash3(i + vec3<f32>(0.0, 0.0, 1.0));
-  let n101 = aoHash3(i + vec3<f32>(1.0, 0.0, 1.0));
-  let n011 = aoHash3(i + vec3<f32>(0.0, 1.0, 1.0));
-  let n111 = aoHash3(i + vec3<f32>(1.0, 1.0, 1.0));
-  let nx00 = mix(n000, n100, u.x);
-  let nx10 = mix(n010, n110, u.x);
-  let nx01 = mix(n001, n101, u.x);
-  let nx11 = mix(n011, n111, u.x);
-  let nxy0 = mix(nx00, nx10, u.y);
-  let nxy1 = mix(nx01, nx11, u.y);
+  // Reduce each z-slice before hashing the next to keep Metal 3 live hash registers low.
+  let nxy0 = mix(
+    mix(aoHash3(i), aoHash3(i + vec3<f32>(1.0, 0.0, 0.0)), u.x),
+    mix(aoHash3(i + vec3<f32>(0.0, 1.0, 0.0)), aoHash3(i + vec3<f32>(1.0, 1.0, 0.0)), u.x),
+    u.y,
+  );
+  let nxy1 = mix(
+    mix(aoHash3(i + vec3<f32>(0.0, 0.0, 1.0)), aoHash3(i + vec3<f32>(1.0, 0.0, 1.0)), u.x),
+    mix(aoHash3(i + vec3<f32>(0.0, 1.0, 1.0)), aoHash3(i + vec3<f32>(1.0, 1.0, 1.0)), u.x),
+    u.y,
+  );
   return mix(nxy0, nxy1, u.z);
-}
-
-fn aoFbm3(p: vec3<f32>) -> f32 {
-  var v = aoNoise3(p) * 0.56;
-  v += aoNoise3(p * 2.03 + vec3<f32>(13.7, -9.2, 5.1)) * 0.28;
-  v += aoNoise3(p * 4.11 + vec3<f32>(-7.3, 17.4, -11.8)) * 0.16;
-  return v;
 }
 
 @fragment
@@ -159,6 +150,16 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   }
 
   let farArchMix = smoothstep(0.06, 0.28, tRing) * bandCov;
+  let atmoDensity = max(ao.atmo.x, 0.0);
+  // Near-slab atmospheric attenuation softens near-horizon arch contrast while preserving zenith clarity.
+  let sinElev = max(dir.z, 0.04);
+  let nearAir = min(atmoDensity * (0.14 + 0.12 * ao.atmo.y) / sinElev, 2.2);
+  let nearTrans = exp2(-nearAir * ARCH_NEAR_EXP2_K);
+  let outAtten = farArchMix * nearTrans;
+  if (outAtten <= 1e-4) {
+    return vec4<f32>(0.0);
+  }
+
   let qx = tRing * dir.x;
   let qz = tRing * dir.z - rc;
   let phi = aoSafeAtan2(qx, -qz);
@@ -177,7 +178,6 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let sL = hitLight.sunDirLocal;
   let starCol = max(frame.sunColor.rgb, vec3<f32>(0.0));
   let oceanFrac = clamp(ao.band.w, 0.0, 1.0);
-  let atmoDensity = max(ao.atmo.x, 0.0);
   let atmoFactor = smoothstep(0.05, 0.65, atmoDensity);
   let seedPhase = ao.atmo.z;
   let driftS = ao.atmo.w;
@@ -185,93 +185,126 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
 
   // Seamless circular cylinder coordinates for planetary basins & weather bands (zero s = 0 seam).
   let theta = sNorm * ARCH_TWO_PI + seedPhase;
-  let cs = cos(theta);
-  let sn = sin(theta);
 
-  // Near-slab atmospheric attenuation softens near-horizon arch contrast while preserving zenith clarity.
-  let sinElev = max(dir.z, 0.04);
-  let nearAir = clamp(atmoDensity * (0.14 + 0.12 * ao.atmo.y) / sinElev, 0.0, 2.2);
-  let nearTrans = exp(-nearAir * 0.45);
-
-  var addCol = vec3<f32>(0.0);
+  var addCol = ao_v3(ao_f(0.0));
 
   // 1. Sub-solar ocean specular glint band sweeping across distant arch oceans.
+  // Evaluate geometric Fresnel + specular lobe first to skip 32 sin()-based basin/swell hashes outside glint lobes.
   let glintGain = ao.gains.x;
   if (glintGain > 0.001 && oceanFrac > 0.005 && hitLight.sunVisible > 0.005 && sL.z > 0.01) {
-    let basinP = vec3<f32>(cs * 3.8, sn * 3.8, uSample * 2.4 + 0.35);
-    let basinNoise = aoFbm3(basinP);
-    let thresh = mix(0.84, 0.16, oceanFrac);
-    let waterMask = smoothstep(thresh - 0.10, thresh + 0.10, basinNoise);
-    if (waterMask > 0.01) {
-      let cylN = aoSafeNormalize(vec3<f32>(-qx, 0.0, -qz), vec3<f32>(0.0, 0.0, 1.0));
-      let sunCam = aoSafeNormalize(
-        vec3<f32>(-qz * sL.x - qx * sL.z, sL.y, qx * sL.x - qz * sL.z),
-        cylN,
-      );
-      let viewCam = -dir;
-      let halfVec = aoSafeNormalize(sunCam + viewCam, cylN);
-      let ndv = max(dot(cylN, viewCam), 0.0);
-      let ndh = max(dot(cylN, halfVec), 0.0);
-      let omv = 1.0 - ndv;
-      let omv2 = omv * omv;
-      let fresnel = 0.02 + 0.98 * (omv2 * omv2 * omv);
-      let h2 = ndh * ndh;
-      let h4 = h2 * h2;
-      let h8 = h4 * h4;
-      let h16 = h8 * h8;
-      let h64 = h16 * h16 * h16 * h16;
-      // Subtle animated swell shimmer (frozen when reducedMotion sets driftS == 0).
-      let swellTheta = theta + driftS * 0.0008;
-      let swellShimm = 0.78 + 0.22 * aoNoise3(vec3<f32>(cos(swellTheta) * 26.0, sin(swellTheta) * 26.0, uSample * 14.0));
-      let glint = waterMask * hitLight.sunVisible * sL.z * (0.08 + 0.92 * fresnel) *
-        (h64 * h8 * 1.45 + h8 * h2 * 0.22) * swellShimm * glintGain;
-      let glintTint = mix(starCol, vec3<f32>(1.0, 0.94, 0.82) * starCol, 0.35);
-      addCol += glintTint * glint;
+    let cylN = aoSafeNormalize(vec3<f32>(-qx, 0.0, -qz), vec3<f32>(0.0, 0.0, 1.0));
+    let sunCam = aoSafeNormalize(
+      vec3<f32>(-qz * sL.x - qx * sL.z, sL.y, qx * sL.x - qz * sL.z),
+      cylN,
+    );
+    let viewCam = -dir;
+    let halfVec = aoSafeNormalize(sunCam + viewCam, cylN);
+    let ndv = max(dot(cylN, viewCam), 0.0);
+    let ndh = max(dot(cylN, halfVec), 0.0);
+    let omv = 1.0 - ndv;
+    let omv2 = omv * omv;
+    let fresnel = 0.02 + 0.98 * (omv2 * omv2 * omv);
+    let h2 = ndh * ndh;
+    let h4 = h2 * h2;
+    let h8 = h4 * h4;
+    let h16 = h8 * h8;
+    let h64 = h16 * h16 * h16 * h16;
+    let glintSpec = hitLight.sunVisible * sL.z * (0.08 + 0.92 * fresnel) * (h64 * h8 * 1.45 + h8 * h2 * 0.22) * glintGain;
+    let glintTint = ao_v3(mix(starCol, vec3<f32>(1.0, 0.94, 0.82) * starCol, 0.35));
+    let maxCol = max(f32(glintTint.x), max(f32(glintTint.y), f32(glintTint.z)));
+    if (glintSpec * outAtten * maxCol > 5e-5) {
+      let cs = cos(theta);
+      let sn = sin(theta);
+      let basinP = vec3<f32>(cs * 3.8, sn * 3.8, uSample * 2.4 + 0.35);
+      let thresh = mix(0.84, 0.16, oceanFrac);
+      let tLo = thresh - 0.10;
+      let tHi = thresh + 0.10;
+      let bn0 = aoNoise3(basinP);
+      let bMin0 = bn0 * 0.56;
+      var waterMask = 0.0;
+      if (bMin0 + 0.44 > tLo) {
+        if (bMin0 >= tHi) {
+          waterMask = 1.0;
+        } else {
+          let bn1 = aoNoise3(basinP * 2.03 + vec3<f32>(13.7, -9.2, 5.1));
+          let bMin1 = bMin0 + bn1 * 0.28;
+          if (bMin1 + 0.16 > tLo) {
+            if (bMin1 >= tHi) {
+              waterMask = 1.0;
+            } else {
+              let basinNoise = bMin1 + aoNoise3(basinP * 4.11 + vec3<f32>(-7.3, 17.4, -11.8)) * 0.16;
+              waterMask = smoothstep(tLo, tHi, basinNoise);
+            }
+          }
+        }
+      }
+      if (waterMask > 0.01) {
+        // Subtle animated swell shimmer (frozen when reducedMotion sets driftS == 0).
+        let swellTheta = theta + driftS * 0.0008;
+        let swellShimm = 0.78 + 0.22 * aoNoise3(vec3<f32>(cos(swellTheta) * 26.0, sin(swellTheta) * 26.0, uSample * 14.0));
+        addCol += glintTint * ao_f(waterMask * glintSpec * swellShimm);
+      }
     }
   }
 
-  // 2. Twilight terminator & shadow-square edge warmth along day/night transitions on the arch.
-  // Combines the sharp geometric disc penumbra (`sunVisible`) with the wider atmospheric twilight
-  // scattering belt (`skyLight`) so shadow-square edges stay anti-aliased and legible across the arch.
+  // 2. Twilight terminator warmth + 3. Planetary weather cloud swirls.
   let termGain = ao.gains.y;
-  let termSun = smoothstep(0.015, 0.22, hitLight.sunVisible) * (1.0 - smoothstep(0.32, 0.88, hitLight.sunVisible));
-  let termSky = smoothstep(0.035, 0.24, hitLight.skyLight) * (1.0 - smoothstep(0.38, 0.94, hitLight.skyLight));
-  let termBand = max(termSun, termSky * 0.85);
-  if (termGain > 0.001 && atmoFactor > 0.005 && termBand > 0.002) {
-    // Gentle atmospheric scattering gradient: richer copper-amber at mid-width, softly framing rim edges.
-    let rimEdgeBoost = 0.72 + 0.28 * smoothstep(0.55, 0.98, abs(uSample));
-    let termWarmCol = starCol * vec3<f32>(1.38, 0.52, 0.16);
-    let termGlow = termBand * atmoFactor * rimEdgeBoost * 0.34 * termGain;
-    addCol += termWarmCol * termGlow;
-  }
-
-  // 3. Planetary-scale weather & cloud swirl bands drifting across the arch continents.
   let cloudGain = ao.gains.z;
-  if (cloudGain > 0.001 && atmoFactor > 0.005 && hitLight.skyLight > 0.015) {
-    // Slow zonal jet drift spinward (strictly 0 when reducedMotion is active).
-    let cloudTheta = theta - driftS * 0.00035;
-    let cc = cos(cloudTheta);
-    let ss = sin(cloudTheta);
-    // Planetary Rossby wave & cyclonic vortex domain warp stretching along circumference `s`.
-    let rossby = sin(cloudTheta * 7.0 + uSample * 3.2) * 0.18 + cos(cloudTheta * 13.0 - uSample * 2.1) * 0.09;
-    let uWarped = uSample + rossby;
-    let warpSample = aoNoise3(vec3<f32>(cc * 5.2, ss * 5.2, uWarped * 3.6 + 2.1));
-    let swirlAngle = cloudTheta + (warpSample - 0.5) * 0.24;
-    let sc = cos(swirlAngle);
-    let ssn = sin(swirlAngle);
-    // Elongated zonal trade-wind cloud bands + finer cyclonic filaments.
-    let bandNoise = aoFbm3(vec3<f32>(sc * 4.5, ssn * 4.5, uWarped * 6.8));
-    let fineSwirl = aoNoise3(vec3<f32>(sc * 11.0 + warpSample * 1.4, ssn * 11.0 - warpSample * 1.4, uWarped * 10.5));
-    let zonalEnv = 0.68 + 0.32 * cos(uWarped * 4.8);
-    let cloudField = (bandNoise * 0.68 + fineSwirl * 0.32) * zonalEnv;
-    let cloudCov = smoothstep(0.42, 0.74, cloudField) * atmoFactor;
-    if (cloudCov > 0.002) {
-      let dayCloudCol = mix(vec3<f32>(0.92, 0.95, 1.0), starCol, 0.55) * (hitLight.sunVisible * 0.42);
-      let termCloudCol = starCol * vec3<f32>(1.45, 0.62, 0.24) * (termBand * 0.38);
-      let ambientCloudCol = mix(vec3<f32>(0.45, 0.62, 0.90), atmoTint, 0.45) * (hitLight.skyLight * 0.06);
-      addCol += (dayCloudCol + termCloudCol + ambientCloudCol) * (cloudCov * cloudGain);
+  if (atmoFactor > 0.005 && (termGain > 0.001 || cloudGain > 0.001)) {
+    let termSun = smoothstep(0.015, 0.22, hitLight.sunVisible) * (1.0 - smoothstep(0.32, 0.88, hitLight.sunVisible));
+    let termSky = smoothstep(0.035, 0.24, hitLight.skyLight) * (1.0 - smoothstep(0.38, 0.94, hitLight.skyLight));
+    let termBand = max(termSun, termSky * 0.85);
+    if (termGain > 0.001 && termBand > 0.002) {
+      let rimEdgeBoost = 0.72 + 0.28 * smoothstep(0.55, 0.98, abs(uSample));
+      let termWarmCol = ao_v3(starCol * vec3<f32>(1.38, 0.52, 0.16));
+      addCol += termWarmCol * ao_f(termBand * atmoFactor * rimEdgeBoost * 0.34 * termGain);
+    }
+
+    if (cloudGain > 0.001 && hitLight.skyLight > 0.015) {
+      let dayCloudRaw = mix(vec3<f32>(0.92, 0.95, 1.0), starCol, 0.55) * (hitLight.sunVisible * 0.42);
+      let termCloudRaw = starCol * vec3<f32>(1.45, 0.62, 0.24) * (termBand * 0.38);
+      let ambCloudRaw = mix(vec3<f32>(0.45, 0.62, 0.90), atmoTint, 0.45) * (hitLight.skyLight * 0.06);
+      let sumCloudCol = dayCloudRaw + termCloudRaw + ambCloudRaw;
+      let peakC = max(sumCloudCol.x, max(sumCloudCol.y, sumCloudCol.z)) * (atmoFactor * cloudGain * outAtten);
+      if (peakC > 5e-5) {
+        // Slow zonal jet drift spinward (strictly 0 when reducedMotion is active).
+        let cloudTheta = theta - driftS * 0.00035;
+        let rossby = sin(cloudTheta * 7.0 + uSample * 3.2) * 0.18 + cos(cloudTheta * 13.0 - uSample * 2.1) * 0.09;
+        let uWarped = uSample + rossby;
+        let zonalEnv = 0.68 + 0.32 * cos(uWarped * 4.8);
+        // When zonalEnv <= 0.42, (bandNoise * 0.68 + fineSwirl * 0.32) * zonalEnv <= 0.42 so cloudCov == 0 exactly.
+        if (zonalEnv > 0.42) {
+          let cc = cos(cloudTheta);
+          let ss = sin(cloudTheta);
+          let warpSample = aoNoise3(vec3<f32>(cc * 5.2, ss * 5.2, uWarped * 3.6 + 2.1));
+          let swirlAngle = cloudTheta + (warpSample - 0.5) * 0.24;
+          let sc = cos(swirlAngle);
+          let ssn = sin(swirlAngle);
+          let bandP = vec3<f32>(sc * 4.5, ssn * 4.5, uWarped * 6.8);
+          let loBand = (0.42 / zonalEnv - 0.32) / 0.68;
+
+          let cn0 = aoNoise3(bandP);
+          let cMin0 = cn0 * 0.56;
+          var cloudCov = 0.0;
+          if (cMin0 + 0.44 > loBand) {
+            let cn1 = aoNoise3(bandP * 2.03 + vec3<f32>(13.7, -9.2, 5.1));
+            let cMin1 = cMin0 + cn1 * 0.28;
+            if (cMin1 + 0.16 > loBand) {
+              let bandNoise = cMin1 + aoNoise3(bandP * 4.11 + vec3<f32>(-7.3, 17.4, -11.8)) * 0.16;
+              if (bandNoise > loBand) {
+                let fineSwirl = aoNoise3(vec3<f32>(sc * 11.0 + warpSample * 1.4, ssn * 11.0 - warpSample * 1.4, uWarped * 10.5));
+                let cloudField = (bandNoise * 0.68 + fineSwirl * 0.32) * zonalEnv;
+                cloudCov = smoothstep(0.42, 0.74, cloudField) * atmoFactor;
+              }
+            }
+          }
+          if (cloudCov > 0.002) {
+            addCol += ao_v3(sumCloudCol) * ao_f(cloudCov * cloudGain);
+          }
+        }
+      }
     }
   }
 
-  return vec4<f32>(addCol * (farArchMix * nearTrans), 0.0);
+  return vec4<f32>(vec3<f32>(addCol) * outAtten, 0.0);
 }
