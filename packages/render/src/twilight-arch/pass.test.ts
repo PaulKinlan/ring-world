@@ -361,4 +361,122 @@ describe('TwilightArchPass (?flags=twilight-arch)', () => {
     expect(pass2.lastDrawCalls).toBe(0);
     expect(pass2.lastSkipReason).toBe('uninitialized');
   });
+
+  it('compiles TA_HW_DEPTH Early-Z pipeline, sets 5-arg 640x360 & fallback viewports on standalone, guards missing inputs, and cleans views on throw', async () => {
+    expect(TWILIGHT_ARCH_SHADER_WGSL).toContain('override TA_HW_DEPTH: bool = false');
+    expect(TWILIGHT_ARCH_SHADER_WGSL).toContain('if (!TA_HW_DEPTH)');
+    expect(TWILIGHT_ARCH_SHADER_F16_WGSL).toContain('textureDimensions(depthTex, 0)');
+    expect(TWILIGHT_ARCH_SHADER_F16_WGSL).not.toContain('discard;');
+
+    const bglVis: number[] = [];
+    const pipeDescs: GPURenderPipelineDescriptor[] = [];
+    let throwInEnd = false;
+    let lastPassDesc: GPURenderPassDescriptor | null = null;
+    const saCalls: string[] = [];
+
+    const dev = {
+      features: new Set(['shader-f16']),
+      createShaderModule: () => ({}) as GPUShaderModule,
+      createBindGroupLayout: (desc: GPUBindGroupLayoutDescriptor) => {
+        for (const entry of desc.entries) bglVis.push(entry.visibility);
+        return {} as GPUBindGroupLayout;
+      },
+      createPipelineLayout: () => ({}) as GPUPipelineLayout,
+      createRenderPipelineAsync: async (desc: GPURenderPipelineDescriptor) => {
+        pipeDescs.push(desc);
+        return { label: desc.label } as unknown as GPURenderPipeline;
+      },
+      createBuffer: () => ({ destroy() {} }) as unknown as GPUBuffer,
+      createBindGroup: () => ({}) as GPUBindGroup,
+      queue: { writeBuffer() {} },
+    } as unknown as GPUDevice;
+
+    const ring = orbitalRing();
+    const pass = createTwilightArchPass();
+    await pass.init(dev, ring);
+    pass.setDebugOverride({ sunElevRad: -0.01 });
+
+    expect(bglVis).toEqual([0x3, 0x3, 0x3]);
+    expect(pipeDescs).toHaveLength(2);
+    expect(pipeDescs[0]?.vertex.constants).toEqual({ TA_HW_DEPTH: 0 });
+    expect(pipeDescs[0]?.fragment?.constants).toEqual({ TA_HW_DEPTH: 0 });
+    expect(pipeDescs[0]?.depthStencil).toBeUndefined();
+    expect(pipeDescs[1]?.vertex.constants).toEqual({ TA_HW_DEPTH: 1 });
+    expect(pipeDescs[1]?.fragment?.constants).toEqual({ TA_HW_DEPTH: 1 });
+    expect(pipeDescs[1]?.depthStencil).toMatchObject({
+      depthWriteEnabled: false,
+      depthCompare: 'greater-equal',
+    });
+
+    const mkSaCtx = (opts: { iw?: number; ih?: number; badEnc?: boolean; noFu?: boolean } = {}) =>
+      ({
+        ring,
+        view: defaultView(),
+        timeS: 0,
+        width: 1280,
+        height: 720,
+        frameUniforms: opts.noFu ? undefined : ({} as GPUBuffer),
+        colorView: { id: 'c' } as unknown as GPUTextureView,
+        depthView: { id: 'd' } as unknown as GPUTextureView,
+        targets:
+          opts.iw !== undefined || opts.ih !== undefined
+            ? { internalWidth: opts.iw, internalHeight: opts.ih }
+            : undefined,
+        encoder: (opts.badEnc
+          ? {}
+          : {
+              beginRenderPass(desc: GPURenderPassDescriptor) {
+                lastPassDesc = desc;
+                return {
+                  setViewport(x: number, y: number, w: number, h: number, mn: number, mx: number) {
+                    saCalls.push(`vp:${x},${y},${w},${h},${mn},${mx}`);
+                  },
+                  setScissorRect(x: number, y: number, w: number, h: number) {
+                    saCalls.push(`sc:${x},${y},${w},${h}`);
+                  },
+                  setPipeline(p: GPURenderPipeline) {
+                    saCalls.push(`pipe:${p.label}`);
+                  },
+                  setBindGroup() {},
+                  draw(vc: number, ic: number) {
+                    saCalls.push(`draw:${vc},${ic}`);
+                  },
+                  end() {
+                    if (throwInEnd) throw new Error('boom');
+                  },
+                };
+              },
+            }) as unknown as GPUCommandEncoder,
+      }) as unknown as HifiFrameContext;
+
+    pass.encode(mkSaCtx({ noFu: true }));
+    expect(pass.lastDrawCalls).toBe(0);
+    expect(pass.lastSkipReason).toBe('uninitialized');
+
+    pass.encode(mkSaCtx({ badEnc: true }));
+    expect(pass.lastDrawCalls).toBe(0);
+    expect(pass.lastSkipReason).toBe('uninitialized');
+
+    pass.encode(mkSaCtx({ iw: 640, ih: 360 }));
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(saCalls).toEqual([
+      'vp:0,0,640,360,0,1',
+      'sc:0,0,640,360',
+      'pipe:twilight-arch (ro-depth)',
+      'draw:3,1',
+    ]);
+    const readPassDesc = () => lastPassDesc as GPURenderPassDescriptor | null;
+    expect(Array.from(readPassDesc()?.colorAttachments ?? [])[0]?.view).toBeUndefined();
+    expect(readPassDesc()?.depthStencilAttachment?.depthReadOnly).toBe(true);
+    expect(readPassDesc()?.depthStencilAttachment?.view).toBeUndefined();
+
+    saCalls.length = 0;
+    pass.encode(mkSaCtx({ iw: Number.NaN, ih: 0 }));
+    expect(saCalls.slice(0, 2)).toEqual(['vp:0,0,1280,720,0,1', 'sc:0,0,1280,720']);
+
+    throwInEnd = true;
+    expect(() => pass.encode(mkSaCtx({ iw: 640, ih: 360 }))).toThrow('boom');
+    expect(Array.from(readPassDesc()?.colorAttachments ?? [])[0]?.view).toBeUndefined();
+    expect(readPassDesc()?.depthStencilAttachment?.view).toBeUndefined();
+  });
 });

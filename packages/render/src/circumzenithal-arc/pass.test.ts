@@ -12,6 +12,7 @@ import {
   CIRCUMZENITHAL_ARC_PASS_ORDER,
   CIRCUMZENITHAL_ARC_SHADER_F16_WGSL,
   CIRCUMZENITHAL_ARC_SHADER_WGSL,
+  CIRCUMZENITHAL_ARC_VERTEX_COUNT,
   createCircumzenithalArcPass,
   flag,
 } from './pass.ts';
@@ -462,5 +463,124 @@ describe('CircumzenithalArcPass (Node unit & contract tests)', () => {
       `[circumzenithal-arc] packCircumzenithalArcInto normalised=${(perFrameMs * 1e6).toFixed(1)} ns/frame (${perFrameMs.toFixed(5)} ms)`,
     );
     expect(perFrameMs).toBeLessThan(0.5);
+  });
+
+  it('compiles CZA_HW_DEPTH Early-Z ribbon pipeline, sets 5-arg 640x360 & fallback viewports on standalone, guards missing inputs, and cleans views on throw', async () => {
+    expect(CIRCUMZENITHAL_ARC_VERTEX_COUNT).toBe(96);
+    expect(CIRCUMZENITHAL_ARC_SHADER_WGSL).toContain('override CZA_HW_DEPTH: bool = false');
+    expect(CIRCUMZENITHAL_ARC_SHADER_WGSL).toContain('if (!CZA_HW_DEPTH)');
+    expect(CIRCUMZENITHAL_ARC_SHADER_F16_WGSL).toContain('textureDimensions(depthTex, 0)');
+    expect(CIRCUMZENITHAL_ARC_SHADER_F16_WGSL).not.toContain('discard;');
+
+    const bglVis: number[] = [];
+    const pipeDescs: GPURenderPipelineDescriptor[] = [];
+    let throwInEnd = false;
+    let lastPassDesc: GPURenderPassDescriptor | null = null;
+    const saCalls: string[] = [];
+
+    const dev = {
+      features: new Set(['shader-f16']),
+      createShaderModule: () => ({}) as GPUShaderModule,
+      createBindGroupLayout: (desc: GPUBindGroupLayoutDescriptor) => {
+        for (const entry of desc.entries) bglVis.push(entry.visibility);
+        return {} as GPUBindGroupLayout;
+      },
+      createPipelineLayout: () => ({}) as GPUPipelineLayout,
+      createRenderPipelineAsync: async (desc: GPURenderPipelineDescriptor) => {
+        pipeDescs.push(desc);
+        return { label: desc.label } as unknown as GPURenderPipeline;
+      },
+      createBuffer: () => ({ destroy() {} }) as unknown as GPUBuffer,
+      createBindGroup: () => ({}) as GPUBindGroup,
+      queue: { writeBuffer() {} },
+    } as unknown as GPUDevice;
+
+    const ring = openDayRing();
+    const pass = createCircumzenithalArcPass();
+    await pass.init(dev, ring);
+    pass.setDebugOverride({ sunElevRad: 0.384, sunAzRad: 0 });
+
+    expect(bglVis).toEqual([0x3, 0x3, 0x3]);
+    expect(pipeDescs).toHaveLength(2);
+    expect(pipeDescs[0]?.vertex.constants).toEqual({ CZA_HW_DEPTH: 0 });
+    expect(pipeDescs[0]?.fragment?.constants).toEqual({ CZA_HW_DEPTH: 0 });
+    expect(pipeDescs[0]?.depthStencil).toBeUndefined();
+    expect(pipeDescs[1]?.vertex.constants).toEqual({ CZA_HW_DEPTH: 1 });
+    expect(pipeDescs[1]?.fragment?.constants).toEqual({ CZA_HW_DEPTH: 1 });
+    expect(pipeDescs[1]?.depthStencil).toMatchObject({
+      depthWriteEnabled: false,
+      depthCompare: 'greater-equal',
+    });
+
+    const mkSaCtx = (opts: { iw?: number; ih?: number; badEnc?: boolean; noFu?: boolean } = {}) =>
+      ({
+        ring,
+        view: baseView(),
+        timeS: 0,
+        width: 1280,
+        height: 720,
+        frameUniforms: opts.noFu ? undefined : ({} as GPUBuffer),
+        colorView: { id: 'c' } as unknown as GPUTextureView,
+        depthView: { id: 'd' } as unknown as GPUTextureView,
+        targets:
+          opts.iw !== undefined || opts.ih !== undefined
+            ? { internalWidth: opts.iw, internalHeight: opts.ih }
+            : undefined,
+        encoder: (opts.badEnc
+          ? {}
+          : {
+              beginRenderPass(desc: GPURenderPassDescriptor) {
+                lastPassDesc = desc;
+                return {
+                  setViewport(x: number, y: number, w: number, h: number, mn: number, mx: number) {
+                    saCalls.push(`vp:${x},${y},${w},${h},${mn},${mx}`);
+                  },
+                  setScissorRect(x: number, y: number, w: number, h: number) {
+                    saCalls.push(`sc:${x},${y},${w},${h}`);
+                  },
+                  setPipeline(p: GPURenderPipeline) {
+                    saCalls.push(`pipe:${p.label}`);
+                  },
+                  setBindGroup() {},
+                  draw(vc: number, ic: number) {
+                    saCalls.push(`draw:${vc},${ic}`);
+                  },
+                  end() {
+                    if (throwInEnd) throw new Error('boom');
+                  },
+                };
+              },
+            }) as unknown as GPUCommandEncoder,
+      }) as unknown as FrameContext;
+
+    pass.encode(mkSaCtx({ noFu: true }));
+    expect(pass.lastDrawCalls).toBe(0);
+    expect(pass.lastSkipReason).toBe('uninitialized');
+
+    pass.encode(mkSaCtx({ badEnc: true }));
+    expect(pass.lastDrawCalls).toBe(0);
+    expect(pass.lastSkipReason).toBe('uninitialized');
+
+    pass.encode(mkSaCtx({ iw: 640, ih: 360 }));
+    expect(pass.lastDrawCalls).toBe(1);
+    expect(saCalls).toEqual([
+      'vp:0,0,640,360,0,1',
+      'sc:0,0,640,360',
+      'pipe:circumzenithal-arc (ro-depth)',
+      'draw:96,1',
+    ]);
+    const readPassDesc = () => lastPassDesc as GPURenderPassDescriptor | null;
+    expect(Array.from(readPassDesc()?.colorAttachments ?? [])[0]?.view).toBeUndefined();
+    expect(readPassDesc()?.depthStencilAttachment?.depthReadOnly).toBe(true);
+    expect(readPassDesc()?.depthStencilAttachment?.view).toBeUndefined();
+
+    saCalls.length = 0;
+    pass.encode(mkSaCtx({ iw: Number.NaN, ih: 0 }));
+    expect(saCalls.slice(0, 2)).toEqual(['vp:0,0,1280,720,0,1', 'sc:0,0,1280,720']);
+
+    throwInEnd = true;
+    expect(() => pass.encode(mkSaCtx({ iw: 640, ih: 360 }))).toThrow('boom');
+    expect(Array.from(readPassDesc()?.colorAttachments ?? [])[0]?.view).toBeUndefined();
+    expect(readPassDesc()?.depthStencilAttachment?.view).toBeUndefined();
   });
 });
