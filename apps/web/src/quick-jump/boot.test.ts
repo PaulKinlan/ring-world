@@ -2,7 +2,12 @@ import type { MainToSim, RingSpec } from '@arcward/core';
 import { ringSpecFromName } from '@arcward/ringspec';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { App } from '../app.ts';
-import { attachQuickJump, resolveQuickJumpKeyAction } from './boot.ts';
+import {
+  attachQuickJump,
+  QUICK_JUMP_CSS,
+  QUICK_JUMP_STYLE_ID,
+  resolveQuickJumpKeyAction,
+} from './boot.ts';
 
 describe('resolveQuickJumpKeyAction', () => {
   const baseEv = (over: Partial<KeyboardEvent> & { composedPath?: () => EventTarget[] } = {}) => ({
@@ -25,6 +30,7 @@ describe('resolveQuickJumpKeyAction', () => {
       modal?: boolean;
       ariaModal?: boolean;
       clean?: boolean;
+      bodyClean?: boolean;
       hidden?: boolean;
       rootClean?: boolean;
     } = {},
@@ -33,10 +39,13 @@ describe('resolveQuickJumpKeyAction', () => {
     documentElement: {
       classList: { contains: (c: string) => Boolean(opts.rootClean && c === 'aw-clean') },
     },
+    body: {
+      classList: { contains: (c: string) => Boolean(opts.bodyClean && c === 'aw-clean') },
+    },
     querySelector(sel: string) {
       if (sel.includes('dialog[open]') && opts.modal) return {} as Element;
       if (sel.includes('[aria-modal="true"]') && opts.ariaModal) return {} as Element;
-      if (sel === '.aw-ui.aw-clean' && opts.clean) return {} as Element;
+      if ((sel === '.aw-ui.aw-clean' || sel === '.aw-clean') && opts.clean) return {} as Element;
       if (sel === '.aw-ui[hidden]' && opts.hidden) return {} as Element;
       return null;
     },
@@ -77,6 +86,14 @@ describe('resolveQuickJumpKeyAction', () => {
     expect(resolveQuickJumpKeyAction(baseEv(), false, makeDoc({ clean: true }))).toBe('ignore');
     expect(resolveQuickJumpKeyAction(baseEv(), false, makeDoc({ hidden: true }))).toBe('toggle');
     expect(resolveQuickJumpKeyAction(baseEv(), false, makeDoc({ rootClean: true }))).toBe('ignore');
+    expect(resolveQuickJumpKeyAction(baseEv(), false, makeDoc({ bodyClean: true }))).toBe('ignore');
+    expect(resolveQuickJumpKeyAction(baseEv({ keyCode: 229 }), false, makeDoc())).toBe('ignore');
+    expect(QUICK_JUMP_STYLE_ID).toBe('aw-quick-jump-style');
+    expect(QUICK_JUMP_CSS).not.toContain('!important');
+    expect(QUICK_JUMP_CSS).not.toContain('.aw-ui[hidden]');
+    expect(QUICK_JUMP_CSS).toContain('@media (forced-colors: active)');
+    expect(QUICK_JUMP_CSS).toContain('@media (prefers-reduced-motion: reduce)');
+    expect(QUICK_JUMP_CSS).toContain('@media (max-width: 600px)');
   });
 
   it('blocks Enter/Space confirm behind open modal, Clean View, or Shadow DOM interactive target', () => {

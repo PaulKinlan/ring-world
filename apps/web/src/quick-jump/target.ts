@@ -1,5 +1,12 @@
 // Pure ray-targeting, arch cylinder intersection, and safe landing math for `?flags=quick-jump` (#169).
-import { floorMod, type MaterialId, type RingPos, type RingSpec, TILE_BASE_M } from '@arcward/core';
+import {
+  floorMod,
+  fromAbsS,
+  type MaterialId,
+  type RingPos,
+  type RingSpec,
+  TILE_BASE_M,
+} from '@arcward/core';
 import { EYE_HEIGHT_M, resolvePlacement } from '@arcward/sim';
 import { groundFor, type RingContext, raycastGround, sampleCoarse } from '@arcward/worldgen';
 import { sectorOf } from '../world.ts';
@@ -12,6 +19,89 @@ export const ARCH_ARRIVAL_ALT_M = 80;
 export const ARCH_ARRIVAL_PITCH_RAD = -0.18;
 /** Slight downward viewing pitch on ground jump arrival, radians (~-5°). */
 export const GROUND_ARRIVAL_PITCH_RAD = -0.08;
+/** Conservative seam margin (fraction of one Option B pair) around recessed glass bays. */
+export const QUICK_JUMP_OPTION_B_SEAM_MARGIN = 0.04;
+
+/**
+ * Resolves O'Neill Option B land/window pair count (`3` for `bands: 6`, odd `bands: 3`, or
+ * omitted/non-finite `bands` on `ends === 'caps'` + trimmed lowercase `oneill-banded-v1`,
+ * capped at `12` pairs). Returns `0` on open rings and explicit Option A (`bands < 2`).
+ */
+export function resolveQuickJumpOptionBPairs(
+  spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
+): number {
+  if (spec?.ends !== 'caps') return 0;
+  if (typeof spec.bands === 'number' && Number.isFinite(spec.bands)) {
+    const raw = Math.floor(spec.bands);
+    if (raw < 2) return 0;
+    return raw % 2 === 0 ? Math.min(12, Math.floor(raw / 2)) : Math.min(12, raw);
+  }
+  const gen = typeof spec.generator === 'string' ? spec.generator.trim().toLowerCase() : '';
+  return gen === 'oneill-banded-v1' ? 3 : 0;
+}
+
+/** Overflow-safe multi-tile wrap of `pos` into `[0, circumferenceM)` avoiding `ts0` overflow. */
+export function wrapQuickJumpAbsS(pos: Pick<RingPos, 'ts0' | 's'>, circumferenceM: number): number {
+  if (!Number.isFinite(circumferenceM) || circumferenceM <= 0) return 0;
+  const ts0 = Number.isFinite(pos.ts0) ? pos.ts0 : 0;
+  const s = Number.isFinite(pos.s) ? pos.s : 0;
+  const raw = ts0 * TILE_BASE_M + s;
+  if (Number.isFinite(raw)) {
+    const w = floorMod(raw, circumferenceM);
+    return w === 0 ? 0 : w;
+  }
+  const tiles = circumferenceM / TILE_BASE_M;
+  if (!Number.isFinite(tiles) || tiles <= 0) return 0;
+  const w = floorMod(
+    floorMod(ts0, tiles) * TILE_BASE_M + floorMod(s, circumferenceM),
+    circumferenceM,
+  );
+  return w === 0 ? 0 : w;
+}
+
+/** True when `pos` lies inside (or within seam margin of) an O'Neill Option B glass window strip. */
+export function isQuickJumpPosOnOptionBWindow(
+  spec: Pick<RingSpec, 'circumferenceM' | 'ends' | 'bands' | 'generator'> | null | undefined,
+  pos: Pick<RingPos, 'ts0' | 's'> | null | undefined,
+  margin = QUICK_JUMP_OPTION_B_SEAM_MARGIN,
+): boolean {
+  const pairs = resolveQuickJumpOptionBPairs(spec);
+  if (
+    pairs <= 0 ||
+    !spec ||
+    !pos ||
+    !Number.isFinite(spec.circumferenceM) ||
+    spec.circumferenceM <= 0
+  ) {
+    return false;
+  }
+  const safeMargin = Number.isFinite(margin) ? Math.max(0, Math.min(0.2, margin)) : 0;
+  const sAbs = wrapQuickJumpAbsS(pos, spec.circumferenceM);
+  const phase = floorMod((sAbs / spec.circumferenceM) * pairs, 1);
+  return phase >= 0.5 - safeMargin || phase < safeMargin;
+}
+
+/**
+ * Snaps an O'Neill Option B glass-bay arrival onto the nearest solid Land Strip center so
+ * walk-mode teleports never drop players onto recessed transparent skylight bays.
+ */
+export function snapQuickJumpPosToLandStrip(
+  spec: Pick<RingSpec, 'circumferenceM' | 'ends' | 'bands' | 'generator'> | null | undefined,
+  pos: RingPos,
+): RingPos {
+  if (!isQuickJumpPosOnOptionBWindow(spec, pos) || !spec) return pos;
+  const pairs = resolveQuickJumpOptionBPairs(spec);
+  const C = spec.circumferenceM;
+  if (pairs <= 0 || !Number.isFinite(C) || C <= 0) return pos;
+  const sAbs = wrapQuickJumpAbsS(pos, C);
+  const scaled = (sAbs / C) * pairs;
+  const pairIdx = Math.floor(scaled) % pairs;
+  const pairPhase = scaled - Math.floor(scaled);
+  // Nearest land-strip center: same pair center (0.25) if before 0.75, else next pair center.
+  const targetPair = pairPhase >= 0.75 ? (pairIdx + 1) % pairs : pairIdx;
+  const targetAbsS = ((targetPair + 0.25) / pairs) * C;
+  return fromAbsS(targetAbsS, C, pos.u, pos.h);
+}
 
 const MATERIAL_NAMES: Readonly<Record<number, string>> = {
   0: 'Water',
@@ -280,9 +370,11 @@ export function planQuickJumpLanding(
   viewerYaw: number,
 ): QuickJumpLanding {
   const yaw = Number.isFinite(viewerYaw) ? viewerYaw : 0;
-  const safeTargetPos = isFiniteRingPos(target.pos)
+  const rawTargetPos = isFiniteRingPos(target.pos)
     ? target.pos
     : { ts0: 0, s: 0, u: 0, h: ARCH_ARRIVAL_ALT_M };
+  const safeTargetPos =
+    target.kind === 'ground' ? snapQuickJumpPosToLandStrip(spec, rawTargetPos) : rawTargetPos;
   const safeWaterM = Number.isFinite(ctx.waterLevelM) ? ctx.waterLevelM : 0;
   if (!isValidRingDimensions(spec)) {
     const pitch = target.kind === 'arch' ? ARCH_ARRIVAL_PITCH_RAD : GROUND_ARRIVAL_PITCH_RAD;
@@ -299,7 +391,9 @@ export function planQuickJumpLanding(
     widthM: spec.widthM,
     waterLevelM: safeWaterM,
   });
-  const basePos = isFiniteRingPos(placed.pos) ? placed.pos : safeTargetPos;
+  const rawBasePos = isFiniteRingPos(placed.pos) ? placed.pos : safeTargetPos;
+  const basePos =
+    target.kind === 'ground' ? snapQuickJumpPosToLandStrip(spec, rawBasePos) : rawBasePos;
   if (target.kind === 'arch') {
     return {
       pos: { ...basePos, h: basePos.h + ARCH_ARRIVAL_ALT_M },
@@ -346,9 +440,12 @@ export function formatQuickJumpBadge(target: QuickJumpTarget): string {
   if (target.kind === 'sky') {
     return 'Open sky — aim at terrain or the overhead arch';
   }
-  const mat = Number.isFinite(target.materialId)
-    ? (MATERIAL_NAMES[target.materialId] ?? `Material #${target.materialId}`)
-    : 'Terrain';
+  const mat =
+    Number.isFinite(target.materialId) && Object.hasOwn(MATERIAL_NAMES, target.materialId)
+      ? (MATERIAL_NAMES[target.materialId] ?? `Material #${target.materialId}`)
+      : Number.isFinite(target.materialId)
+        ? `Material #${target.materialId}`
+        : 'Terrain';
   const sector = target.sector || 'unknown-sector';
   const dist = formatJumpDistance(target.distanceM);
   if (target.kind === 'arch') {
