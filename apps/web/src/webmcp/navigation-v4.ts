@@ -2,7 +2,6 @@
 // (`arcward_navigate_habitat`) in-browser agent tools (`?flags=webmcp`).
 // Zero DOM / WebGPU dependencies; 100% deterministic and Option B even/odd band safe.
 import {
-  DEFAULT_RING_BANDS,
   DEFAULT_RING_ENDS,
   DEFAULT_WORLD_GENERATOR,
   floorMod,
@@ -13,7 +12,11 @@ import {
 } from '@arcward/core';
 import { listWorldGenerators, type WorldGenerator } from '@arcward/worldgen';
 import type { App } from '../app.ts';
-import { classifyWebMcpHabitatStrip, safeWebMcpAbsS } from './habitat.ts';
+import {
+  classifyWebMcpHabitatStrip,
+  resolveWebMcpOptionBBands,
+  safeWebMcpAbsS,
+} from './habitat.ts';
 import type {
   WebMcpHabitatClass,
   WebMcpNavigateHabitatResponse,
@@ -45,19 +48,17 @@ export function resolveWebMcpHabitatClass(spec: Readonly<RingSpec>): WebMcpHabit
 }
 
 /**
- * Normalizes Option B cylinder bands (both even `6` and odd `3` -> `6` alternating `3L+3W` strips).
- * Returns `{ stripCount: 1, landStripCount: 1, windowStripCount: 0 }` on non-banded worlds.
+ * Normalizes Option B cylinder bands (even `6`, odd `3`, and defaulted `oneill-banded-v1` ->
+ * `6` alternating `3L+3W` strips). Returns `{ stripCount: 1, landStripCount: 1, windowStripCount: 0 }`
+ * on non-banded worlds.
  */
-export function normalizeOptionBStrips(spec: Pick<RingSpec, 'ends' | 'bands'>): {
+export function normalizeOptionBStrips(spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'>): {
   readonly stripCount: number;
   readonly landStripCount: number;
   readonly windowStripCount: number;
 } {
   const ends: RingEnds = spec.ends ?? DEFAULT_RING_ENDS;
-  const rawBands =
-    typeof spec.bands === 'number' && Number.isFinite(spec.bands)
-      ? Math.floor(spec.bands)
-      : DEFAULT_RING_BANDS;
+  const rawBands = resolveWebMcpOptionBBands(spec);
   if (ends !== 'caps' || rawBands <= 1) {
     return { stripCount: 1, landStripCount: 1, windowStripCount: 0 };
   }
@@ -94,10 +95,7 @@ export function buildWebMcpDetailedWorldCatalog(
     const view = app?.readLiveView?.() ?? app?.readCurrentView?.() ?? null;
     const pos: RingPos = view?.pos ?? { ts0: 0, s: 0, u: 0, h: 0 };
     const ends: RingEnds = spec.ends ?? DEFAULT_RING_ENDS;
-    const bands =
-      typeof spec.bands === 'number' && Number.isFinite(spec.bands) && spec.bands >= 1
-        ? Math.floor(spec.bands)
-        : DEFAULT_RING_BANDS;
+    const bands = resolveWebMcpOptionBBands(spec);
     const strips = normalizeOptionBStrips(spec);
     const { stripStatus, stripIndex } = classifyWebMcpHabitatStrip(spec, pos);
     activeWorld = {
