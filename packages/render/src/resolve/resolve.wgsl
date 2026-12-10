@@ -39,6 +39,10 @@
 // Output: rgb is the resolved linear HDR colour at the output resolution; a is the
 // accumulated weight of the history, 0..1 (not coverage).
 
+alias res_f = f32;
+alias res_v3 = vec3<f32>;
+alias res_v4 = vec4<f32>;
+
 struct ResolveParams {
   // x: sharpness, 0 to 1: how deep the history filter's negative lobes are
   // y: history length in frames for a still pixel (the new frame is 1/y of the result)
@@ -69,6 +73,7 @@ const MAX_RADIANCE: f32 = 60000.0;
 // Where the blend's tone map levels off, in multiples of the exposed white.
 const TONE_KNEE: f32 = 8.0;
 const INV_TONE_KNEE: f32 = 1.0 / TONE_KNEE;
+const INV_LN2: f32 = 1.4426950408889634;
 
 // Pipeline specialization overrides: when R_USE_SPEC is false (render path and baseline
 // compute fallback), runtime uniforms drive reset and scale; specialized compute variants
@@ -143,8 +148,28 @@ fn fromWork(c: vec3<f32>, invExp: f32) -> vec3<f32> {
   return sane(t * scale);
 }
 
+fn rgbToYCoCgNbr(c: res_v3) -> res_v3 {
+  return res_v3(
+    res_f(0.25) * c.r + res_f(0.5) * c.g + res_f(0.25) * c.b,
+    res_f(0.5) * c.r - res_f(0.5) * c.b,
+    res_f(-0.25) * c.r + res_f(0.5) * c.g - res_f(0.25) * c.b,
+  );
+}
+
+fn saneNbr(c: res_v3) -> res_v3 {
+  return min(max(c, res_v3(res_f(0.0))), res_v3(res_f(MAX_RADIANCE)));
+}
+
+// Neighbor tap conversion in native f16 (when enabled) for the 6 surround samples used to build
+// the shifted variance clamp box; centre, history sample, and final blend remain f32.
+fn toWorkNbr(c: res_v3, expNow: f32, expInvKnee: f32) -> res_v3 {
+  let s = saneNbr(c);
+  let mx = f32(max(s.r, max(s.g, s.b)));
+  return rgbToYCoCgNbr(s * res_f(expNow / (1.0 + mx * expInvKnee)));
+}
+
 fn sampleWeight(distanceOutputPx: vec2<f32>, falloff: f32) -> f32 {
-  return exp(-falloff * dot(distanceOutputPx, distanceOutputPx));
+  return exp2((-falloff * INV_LN2) * dot(distanceOutputPx, distanceOutputPx));
 }
 
 fn reprojectFromClip(uv: vec2<f32>, c: vec4<f32>) -> vec3<f32> {
@@ -200,7 +225,7 @@ fn sampleHistory(uv: vec2<f32>, size: vec2<f32>, inv: vec2<f32>, c: f32) -> vec4
   let tc3 = (tc1 + 2.0) * inv;
   let tc12 = (tc1 + w2 / max(w12, vec2<f32>(1e-5))) * inv;
 
-  let centre = textureSampleLevel(historyTex, linearClamp, tc12, 0.0);
+  let centre = res_v4(textureSampleLevel(historyTex, linearClamp, tc12, 0.0));
   let wc = w12.x * w12.y;
   let wl = w0.x * w12.y;
   let wr = w3.x * w12.y;
@@ -208,13 +233,19 @@ fn sampleHistory(uv: vec2<f32>, size: vec2<f32>, inv: vec2<f32>, c: f32) -> vec4
   let wd = w12.x * w3.y;
   // Issue all four outer-lobe bilinear fetches unconditionally so Metal 3 pipelines the
   // entire burst without branch-mask serialization stalls, matching reproject.ts cubicWeights.
-  let cL = textureSampleLevel(historyTex, linearClamp, vec2<f32>(tc0.x, tc12.y), 0.0).rgb;
-  let cR = textureSampleLevel(historyTex, linearClamp, vec2<f32>(tc3.x, tc12.y), 0.0).rgb;
-  let cU = textureSampleLevel(historyTex, linearClamp, vec2<f32>(tc12.x, tc0.y), 0.0).rgb;
-  let cD = textureSampleLevel(historyTex, linearClamp, vec2<f32>(tc12.x, tc3.y), 0.0).rgb;
-  let sum = centre.rgb * wc + cL * wl + cR * wr + cU * wu + cD * wd;
+  // Hold the 5 rgba16float taps in f16 registers (lossless) and accumulate negative lobes in f32.
+  let cL = res_v3(textureSampleLevel(historyTex, linearClamp, vec2<f32>(tc0.x, tc12.y), 0.0).rgb);
+  let cR = res_v3(textureSampleLevel(historyTex, linearClamp, vec2<f32>(tc3.x, tc12.y), 0.0).rgb);
+  let cU = res_v3(textureSampleLevel(historyTex, linearClamp, vec2<f32>(tc12.x, tc0.y), 0.0).rgb);
+  let cD = res_v3(textureSampleLevel(historyTex, linearClamp, vec2<f32>(tc12.x, tc3.y), 0.0).rgb);
+  let sum =
+    vec3<f32>(centre.rgb) * wc +
+    vec3<f32>(cL) * wl +
+    vec3<f32>(cR) * wr +
+    vec3<f32>(cU) * wu +
+    vec3<f32>(cD) * wd;
   let wsum = wc + wl + wr + wu + wd;
-  return vec4<f32>(sum / max(wsum, 1e-5), centre.a);
+  return vec4<f32>(sum / max(wsum, 1e-5), f32(centre.a));
 }
 
 struct ResolveStep {
@@ -383,6 +414,83 @@ fn resolveFinish(
     );
   }
   return resolveFinalize(step, centre, soft, invExp);
+}
+
+fn resolveFinishShifted(
+  outCoord: vec2<i32>,
+  outSize: vec2<f32>,
+  invOutSize: vec2<f32>,
+  invInSize: vec2<f32>,
+  uv: vec2<f32>,
+  inPos: vec2<f32>,
+  texel: vec2<i32>,
+  expNow: f32,
+  invExp: f32,
+  expInvKnee: f32,
+  motionIn: vec2<f32>,
+  inFront: bool,
+  centre: vec3<f32>,
+  sum1d: res_v3,
+  sum2d: res_v3,
+  loH: res_v3,
+  hiH: res_v3,
+) -> vec4<f32> {
+  let prevUv = uv - motionIn;
+  let onScreen = inFront && all(prevUv >= vec2<f32>(0.0)) && all(prevUv <= vec2<f32>(1.0));
+  let distPx = length(motionIn * outSize);
+  let moving = clamp(distPx, 0.0, 1.0);
+  let wMax = max(mix(params.tune.y, params.mode.w, moving) - 1.0, 1.0);
+  let wStore = max(params.tune.y - 1.0, 1.0);
+  var hist = centre;
+  var weight = 0.0;
+  let resetHistory = select(params.mode.x >= 0.5, R_NEED_RESET, R_USE_SPEC);
+  if (onScreen && !resetHistory) {
+    let meanD = vec3<f32>(sum1d) * (1.0 / 7.0);
+    let mean = centre + meanD;
+    let sigma = sqrt(max(vec3<f32>(sum2d) * (1.0 / 7.0) - meanD * meanD, vec3<f32>(0.0)));
+    var h = vec4<f32>(0.0);
+    if (distPx < 0.01) {
+      let histDim = max(vec2<i32>(textureDimensions(historyTex)), vec2<i32>(1));
+      let histCoord = clamp(outCoord, vec2<i32>(0), histDim - vec2<i32>(1));
+      h = textureLoad(historyTex, histCoord, 0);
+    } else {
+      let spread = hiH - loH;
+      let flatCutoff = max(res_f(0.025), res_f(0.02) * res_f(centre.x));
+      if (max(spread.x, max(spread.y, spread.z)) < flatCutoff) {
+        h = textureSampleLevel(historyTex, linearClamp, prevUv, 0.0);
+      } else {
+        h = sampleHistory(prevUv, outSize, invOutSize, 0.5 + 0.2 * params.tune.x);
+      }
+    }
+    weight = min(clamp(h.a, 0.0, 1.0) * wStore, wMax);
+    let width = mix(params.tune.z, params.tune.w, moving);
+    let boxLo = max(min(centre, vec3<f32>(loH)), mean - sigma * width);
+    let boxHi = min(max(centre, vec3<f32>(hiH)), mean + sigma * width);
+    hist = clamp(toWorkFast(h.rgb, expNow, expInvKnee), boxLo, boxHi);
+  }
+
+  let texelCentre = vec2<f32>(texel) + 0.5;
+  let dist = select(
+    (texelCentre - inPos) * (outSize * invInSize),
+    texelCentre - inPos,
+    R_USE_SPEC && R_SCALE_ONE,
+  );
+  let sampleW = sampleWeight(dist, params.mode.z);
+  let alphaSample = sampleW / max(weight + sampleW, 1e-6);
+  let alpha = max(alphaSample, moving / max(params.mode.w, 1.0));
+  var result = mix(hist, centre, alpha);
+  let trust = clamp(weight, 0.0, 1.0);
+  let fromSample = alphaSample * trust;
+  if (alpha - fromSample > 0.03) {
+    let soft = toWorkFast(
+      textureSampleLevel(sceneColor, linearClamp, inPos * invInSize, 0.0).rgb,
+      expNow,
+      expInvKnee,
+    );
+    result = hist * (1.0 - alpha) + centre * fromSample + soft * (alpha - fromSample);
+  }
+  let newWeight = min(weight + sampleW, wMax);
+  return vec4<f32>(fromWork(result, invExp), newWeight / wStore);
 }
 
 fn resolveSurfaceMotion(

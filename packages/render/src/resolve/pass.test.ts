@@ -12,6 +12,7 @@ import { PrepassPass } from '../prepass/pass.ts';
 import { SceneCopyPass } from '../scene-copy/pass.ts';
 import { JITTER_PHASES, jitterNdc } from './jitter.ts';
 import factory, {
+  buildResolveComputeWgsl,
   flag,
   MOTION_CLEAR_VALUE,
   RESOLVE_COMPUTE_WGSL,
@@ -949,6 +950,164 @@ describe('frame hooks', () => {
       const staleMotion = { kind: 'stale' } as unknown as GPUComputePipeline;
       asyncDescs[1]?.resolve(staleMotion);
       await Promise.resolve();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('gates shader-f16 on compute and motion modules, guards missing frameUniforms, and clears #color.view when end() throws', async () => {
+    const f32Base = buildResolveComputeWgsl(false, false);
+    const f16Base = buildResolveComputeWgsl(true, false);
+    const f16Motion = buildResolveComputeWgsl(true, true);
+    expect(f32Base).toBe(RESOLVE_COMPUTE_WGSL);
+    expect(f32Base).not.toContain('enable f16;');
+    expect(f32Base).toContain('alias res_f = f32;');
+    expect(f16Base.startsWith('enable f16;\n')).toBe(true);
+    expect(f16Base).toContain('alias res_f = f16;');
+    expect(f16Base).toContain('alias res_v3 = vec3<f16>;');
+    expect(f16Base).toContain('alias res_v4 = vec4<f16>;');
+    expect(f16Motion.startsWith('enable f16;\n')).toBe(true);
+    expect(f16Motion.slice(f16Motion.indexOf('fn csResolve'))).toContain('if (true)');
+
+    vi.stubGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
+    vi.stubGlobal('GPUBufferUsage', { UNIFORM: 64, COPY_DST: 8 });
+    vi.stubGlobal('GPUTextureUsage', { TEXTURE_BINDING: 4, COPY_DST: 2, STORAGE_BINDING: 8 });
+    try {
+      const modules: Array<{ label: string; code: string }> = [];
+      const mkDevice = (hasF16: boolean) =>
+        ({
+          features: { has: (f: string) => hasF16 && f === 'shader-f16' },
+          createBindGroupLayout: () => ({}),
+          createShaderModule: (d: GPUShaderModuleDescriptor) => {
+            const mod = { label: d.label ?? '', code: d.code };
+            modules.push(mod);
+            return mod;
+          },
+          createPipelineLayout: () => ({}),
+          createRenderPipelineAsync: () => Promise.resolve({}),
+          createComputePipelineAsync: () => Promise.resolve({}),
+          createSampler: () => ({}),
+          createBuffer: () => ({ destroy: vi.fn() }),
+          createTexture: () => ({ createView: () => ({}), destroy: vi.fn() }),
+          createBindGroup: () => ({}),
+          queue: { writeTexture: vi.fn(), writeBuffer: vi.fn() },
+        }) as unknown as GPUDevice;
+
+      const pass = new ResolvePass();
+      const ring = {} as RingSpec;
+      await pass.init(mkDevice(true), ring);
+      const csBaseMod = modules.find((m) => m.label === 'resolve compute');
+      expect(csBaseMod?.code.startsWith('enable f16;\n')).toBe(true);
+
+      // Missing frameUniforms safely increments skipped without throwing.
+      const beforeSkip = pass.stats.skipped;
+      pass.encode({
+        device: mkDevice(true),
+        encoder: {} as GPUCommandEncoder,
+        colorView: {} as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        frameUniforms: undefined as unknown as GPUBuffer,
+        targets: {
+          outputWidth: 640,
+          outputHeight: 360,
+          internalWidth: 640,
+          internalHeight: 360,
+          historyWrite: {} as GPUTextureView,
+          views: { history: {} as GPUTextureView },
+        } as unknown as FrameContext['targets'],
+        view: {} as FrameContext['view'],
+        origin: { absS: 0, u: 0, h: 10 },
+        ring,
+        timeS: 0,
+        quality: 'high',
+        width: 640,
+        height: 360,
+      });
+      expect(pass.stats.skipped).toBe(beforeSkip + 1);
+
+      // Motion specialization under shader-f16 also emits enable f16;.
+      const writeTex = { usage: 8, createView: () => ({}) } as unknown as GPUTexture;
+      const runMotion = () =>
+        pass.encode({
+          device: mkDevice(true),
+          encoder: {
+            beginComputePass: () => ({
+              setPipeline: () => {},
+              setBindGroup: () => {},
+              dispatchWorkgroups: () => {},
+              end: () => {},
+            }),
+          } as unknown as GPUCommandEncoder,
+          colorView: {} as GPUTextureView,
+          depthView: {} as GPUTextureView,
+          frameUniforms: {} as GPUBuffer,
+          targets: {
+            outputWidth: 640,
+            outputHeight: 360,
+            internalWidth: 640,
+            internalHeight: 360,
+            historyWrite: {} as GPUTextureView,
+            historyWriteTexture: writeTex,
+            views: { history: {} as GPUTextureView, motion: {} as GPUTextureView },
+          } as unknown as FrameContext['targets'],
+          view: {} as FrameContext['view'],
+          origin: { absS: 0, u: 0, h: 10 },
+          ring,
+          timeS: 0,
+          quality: 'high',
+          width: 640,
+          height: 360,
+        });
+      runMotion(); // frame 0 reset
+      runMotion(); // frame 1 steady-state triggers motion module
+      const csMotionMod = modules.find((m) => m.label === 'resolve compute motion');
+      expect(csMotionMod?.code.startsWith('enable f16;\n')).toBe(true);
+
+      // Render fallback clears #color.view even if pass.end() throws.
+      let capturedAtt: GPURenderPassColorAttachment | undefined;
+      expect(() =>
+        pass.encode({
+          device: mkDevice(true),
+          encoder: {
+            beginRenderPass: (desc: GPURenderPassDescriptor) => {
+              capturedAtt = [...desc.colorAttachments][0] ?? undefined;
+              return {
+                setPipeline: () => {},
+                setBindGroup: () => {},
+                draw: () => {},
+                end: () => {
+                  throw new Error('end fail');
+                },
+              };
+            },
+          } as unknown as GPUCommandEncoder,
+          colorView: {} as GPUTextureView,
+          depthView: {} as GPUTextureView,
+          frameUniforms: {} as GPUBuffer,
+          targets: {
+            outputWidth: 640,
+            outputHeight: 360,
+            internalWidth: 640,
+            internalHeight: 360,
+            historyWrite: {} as GPUTextureView,
+            views: { history: {} as GPUTextureView },
+          } as unknown as FrameContext['targets'],
+          view: {} as FrameContext['view'],
+          origin: { absS: 0, u: 0, h: 10 },
+          ring,
+          timeS: 0,
+          quality: 'high',
+          width: 640,
+          height: 360,
+        }),
+      ).toThrow('end fail');
+      expect(capturedAtt?.view).toBeUndefined();
+
+      // Without shader-f16 feature, compute module stays pure f32.
+      modules.length = 0;
+      await pass.init(mkDevice(false), ring);
+      expect(modules.find((m) => m.label === 'resolve compute')?.code).toBe(RESOLVE_COMPUTE_WGSL);
+      pass.destroy();
     } finally {
       vi.unstubAllGlobals();
     }

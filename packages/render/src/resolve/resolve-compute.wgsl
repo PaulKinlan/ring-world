@@ -1,7 +1,9 @@
 // Zero-barrier compute fast path for temporal resolve (order 800), appended after
 // resolve.wgsl by pass.ts. Uses 16x4 (2 SIMD32) workgroups with zero workgroup shared
-// memory, zero workgroupBarrier() stalls, and a checkerboard 7-tap ('+' cross + 2
-// alternating diagonal corners) L1 neighborhood to stay under Metal 3 register/texture pressure.
+// memory, zero workgroupBarrier() stalls, a checkerboard 7-tap ('+' cross + 2
+// alternating diagonal corners) L1 neighborhood, and native f16 surround tap/variance
+// storage (when shader-f16 is active) while keeping centre, cubic history, and final
+// blend in f32.
 
 @group(0) @binding(7) var historyOut: texture_storage_2d<rgba16float, write>;
 
@@ -18,9 +20,13 @@ fn csResolve(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
   let outSize = params.outSize.xy;
   let invOutSize = params.outSize.zw;
-  let inDim = max(vec2<i32>(textureDimensions(sceneColor)), vec2<i32>(1));
-  let inSize = vec2<f32>(inDim);
-  let invInSize = 1.0 / inSize;
+  let inDim = select(
+    max(vec2<i32>(textureDimensions(sceneColor)), vec2<i32>(1)),
+    outDim,
+    R_USE_SPEC && R_SCALE_ONE,
+  );
+  let inSize = select(vec2<f32>(inDim), outSize, R_USE_SPEC && R_SCALE_ONE);
+  let invInSize = select(1.0 / inSize, invOutSize, R_USE_SPEC && R_SCALE_ONE);
   let expNow = max(frame.exposure.x, 1e-6);
   let invExp = 1.0 / expNow;
   let expInvKnee = expNow * INV_TONE_KNEE;
@@ -43,18 +49,19 @@ fn csResolve(@builtin(global_invocation_id) gid: vec3<u32>) {
   let pU = vec2<i32>(texel.x, ym);
   let pD = vec2<i32>(texel.x, yp);
 
-  // Issue raw sceneColor + sceneDepth + motionTex loads before running toWorkFast ALU
+  // Issue raw sceneColor + sceneDepth + motionTex loads before running YCoCg ALU
   // so Metal 3 overlaps texture fetch latency with neighborhood conversion and stats.
+  // sceneColor is rgba16float, so holding raw taps in res_v3 (vec3<f16> when enabled) is lossless.
   let flip = ((outCoord.x ^ outCoord.y) & 1) == 0;
   let pD0 = select(vec2<i32>(xp, ym), vec2<i32>(xm, ym), flip);
   let pD1 = select(vec2<i32>(xm, yp), vec2<i32>(xp, yp), flip);
-  let rawC = textureLoad(sceneColor, texel, 0).rgb;
-  let rawL = textureLoad(sceneColor, pL, 0).rgb;
-  let rawR = textureLoad(sceneColor, pR, 0).rgb;
-  let rawU = textureLoad(sceneColor, pU, 0).rgb;
-  let rawD = textureLoad(sceneColor, pD, 0).rgb;
-  let rawD0 = textureLoad(sceneColor, pD0, 0).rgb;
-  let rawD1 = textureLoad(sceneColor, pD1, 0).rgb;
+  let rawC = res_v3(textureLoad(sceneColor, texel, 0).rgb);
+  let rawL = res_v3(textureLoad(sceneColor, pL, 0).rgb);
+  let rawR = res_v3(textureLoad(sceneColor, pR, 0).rgb);
+  let rawU = res_v3(textureLoad(sceneColor, pU, 0).rgb);
+  let rawD = res_v3(textureLoad(sceneColor, pD, 0).rgb);
+  let rawD0 = res_v3(textureLoad(sceneColor, pD0, 0).rgb);
+  let rawD1 = res_v3(textureLoad(sceneColor, pD1, 0).rgb);
 
   var nearDepth = textureLoad(sceneDepth, texel, 0);
   var nearTexel = texel;
@@ -76,19 +83,21 @@ fn csResolve(@builtin(global_invocation_id) gid: vec3<u32>) {
     hasMotion = abs(motion.x) < MOTION_UNWRITTEN_MIN;
   }
 
-  let centre = toWorkFast(rawC, expNow, expInvKnee);
-  var sum1 = centre;
-  var sum2 = centre * centre;
-  var lo = centre;
-  var hi = centre;
-  { let c = toWorkFast(rawL, expNow, expInvKnee); sum1 += c; sum2 += c * c; lo = min(lo, c); hi = max(hi, c); }
-  { let c = toWorkFast(rawR, expNow, expInvKnee); sum1 += c; sum2 += c * c; lo = min(lo, c); hi = max(hi, c); }
-  { let c = toWorkFast(rawU, expNow, expInvKnee); sum1 += c; sum2 += c * c; lo = min(lo, c); hi = max(hi, c); }
-  { let c = toWorkFast(rawD, expNow, expInvKnee); sum1 += c; sum2 += c * c; lo = min(lo, c); hi = max(hi, c); }
-  { let c = toWorkFast(rawD0, expNow, expInvKnee); sum1 += c; sum2 += c * c; lo = min(lo, c); hi = max(hi, c); }
-  { let c = toWorkFast(rawD1, expNow, expInvKnee); sum1 += c; sum2 += c * c; lo = min(lo, c); hi = max(hi, c); }
-  let m1 = sum1 * (9.0 / 7.0);
-  let m2 = sum2 * (9.0 / 7.0);
+  // Keep centre in f32; compute shifted 6-neighbor variance around centre in res_v3
+  // to avoid catastrophic cancellation in f16 while cutting live register pressure.
+  let centre = toWorkFast(vec3<f32>(rawC), expNow, expInvKnee);
+  let centreH = res_v3(centre);
+  var sum1d = res_v3(res_f(0.0));
+  var sum2d = res_v3(res_f(0.0));
+  var lo = centreH;
+  var hi = centreH;
+  { let c = toWorkNbr(rawL, expNow, expInvKnee); let d = c - centreH; sum1d += d; sum2d += d * d; lo = min(lo, c); hi = max(hi, c); }
+  { let c = toWorkNbr(rawR, expNow, expInvKnee); let d = c - centreH; sum1d += d; sum2d += d * d; lo = min(lo, c); hi = max(hi, c); }
+  { let c = toWorkNbr(rawU, expNow, expInvKnee); let d = c - centreH; sum1d += d; sum2d += d * d; lo = min(lo, c); hi = max(hi, c); }
+  { let c = toWorkNbr(rawD, expNow, expInvKnee); let d = c - centreH; sum1d += d; sum2d += d * d; lo = min(lo, c); hi = max(hi, c); }
+  { let c = toWorkNbr(rawD0, expNow, expInvKnee); let d = c - centreH; sum1d += d; sum2d += d * d; lo = min(lo, c); hi = max(hi, c); }
+  { let c = toWorkNbr(rawD1, expNow, expInvKnee); let d = c - centreH; sum1d += d; sum2d += d * d; lo = min(lo, c); hi = max(hi, c); }
+
   var inFront = true;
   if (!hasMotion) {
     let nearUv = (vec2<f32>(nearTexel) + 0.5 - jitterPx) * invInSize;
@@ -97,13 +106,12 @@ fn csResolve(@builtin(global_invocation_id) gid: vec3<u32>) {
     inFront = was.z > 0.5;
   }
 
-  let resolved = resolveFinish(
+  let resolved = resolveFinishShifted(
     outCoord,
     outSize,
     invOutSize,
     invInSize,
     uv,
-    jitterPx,
     inPos,
     texel,
     expNow,
@@ -112,8 +120,8 @@ fn csResolve(@builtin(global_invocation_id) gid: vec3<u32>) {
     motion,
     inFront,
     centre,
-    m1,
-    m2,
+    sum1d,
+    sum2d,
     lo,
     hi,
   );

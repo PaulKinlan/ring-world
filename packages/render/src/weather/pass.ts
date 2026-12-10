@@ -1,4 +1,4 @@
-// Auto-discovered Ringworld weather precipitation, wet-surface sheen, and WCAG-safe
+// Auto-discovered ring weather precipitation, wet-surface sheen, and WCAG-safe
 // lightning sky pass (`?flags=weather-precip`, docs/tasks/render-weather.md, #1298).
 import {
   absS,
@@ -36,12 +36,18 @@ import weatherBodyWgsl from './weather.wgsl?raw';
 /** Feature flag gating this pass (`?flags=weather-precip`). */
 export const flag = WEATHER_PRECIP_FLAG;
 
-/** Full composed WGSL source for `WeatherPass`. */
-export const WEATHER_SHADER_WGSL = composeWgsl(
-  FRAME_UNIFORMS_WGSL,
-  DEPTH_RECONSTRUCT_WGSL,
-  weatherBodyWgsl,
-);
+/** Builds composed WGSL for `WeatherPass` (`f16` shading when `shader-f16` is enabled, pure-`f32` fallback otherwise). */
+export function buildWeatherShaderWgsl(useF16 = false): string {
+  const body = composeWgsl(FRAME_UNIFORMS_WGSL, DEPTH_RECONSTRUCT_WGSL, weatherBodyWgsl);
+  if (!useF16) return body;
+  return `enable f16;\n${body
+    .replace('alias wx_f = f32;', 'alias wx_f = f16;')
+    .replace('alias wx_v2 = vec2<f32>;', 'alias wx_v2 = vec2<f16>;')
+    .replace('alias wx_v3 = vec3<f32>;', 'alias wx_v3 = vec3<f16>;')}`;
+}
+
+/** Full composed WGSL source for `WeatherPass` (pure-`f32` baseline). */
+export const WEATHER_SHADER_WGSL = buildWeatherShaderWgsl(false);
 
 export { WEATHER_PASS_ORDER };
 
@@ -54,8 +60,8 @@ export class WeatherPass implements RenderPass {
   #pipeline: GPURenderPipeline | null = null;
   #readOnlyDepthPipeline: GPURenderPipeline | null = null;
   #baseDesc: GPURenderPipelineDescriptor | null = null;
-  readonly #specPipes: Array<GPURenderPipeline | null> = new Array(32).fill(null);
-  readonly #specPending: boolean[] = new Array(32).fill(false);
+  readonly #specPipes: Array<GPURenderPipeline | null> = new Array(64).fill(null);
+  readonly #specPending: boolean[] = new Array(64).fill(false);
   #layout: GPUBindGroupLayout | null = null;
   #paramsBuffer: GPUBuffer | null = null;
   #bindGroup: GPUBindGroup | null = null;
@@ -114,15 +120,20 @@ export class WeatherPass implements RenderPass {
     this.#ring = ring;
     this.#seedUnit = weatherSeedUnit(ring.seed);
 
+    const useF16 = typeof device.features?.has === 'function' && device.features.has('shader-f16');
     const module = device.createShaderModule({
       label: 'weather',
-      code: WEATHER_SHADER_WGSL,
+      code: buildWeatherShaderWgsl(useF16),
     });
     const layout = device.createBindGroupLayout({
       label: 'weather',
       entries: [
         { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
-        { binding: 1, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+        {
+          binding: 1,
+          visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+          buffer: { type: 'uniform' },
+        },
         { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'depth' } },
       ],
     });
@@ -181,7 +192,9 @@ export class WeatherPass implements RenderPass {
     const pipeline = this.#pipeline;
     const paramsBuffer = this.#paramsBuffer;
     const ring = this.#ring;
-    if (!device || !pipeline || !paramsBuffer || !ring) return;
+    if (!device || !pipeline || !paramsBuffer || !ring || !ctx.frameUniforms || !ctx.depthView) {
+      return;
+    }
 
     const halfW = Number.isFinite(ring.widthM) && ring.widthM > 0 ? 0.5 * ring.widthM : 0;
     const rawU = Number.isFinite(ctx.view.u) ? ctx.view.u : 0;
@@ -253,6 +266,7 @@ export class WeatherPass implements RenderPass {
     const specKind = rate > 1e-4 ? Math.min(3, Math.max(0, Math.round(rawKind))) : 0;
     const hasWet = (this.#uniforms[2] ?? 0) > 1e-4;
     const hasFlash = (this.#uniforms[3] ?? 0) > 1e-4;
+    const isCoupled = (this.#uniforms[20] ?? 0) > 1e-4;
 
     const shared = (ctx as HifiFrameContext).sharedColorPass;
     const sharedPipe = resolveSharedColorPipeline(shared, pipeline, this.#readOnlyDepthPipeline);
@@ -263,6 +277,7 @@ export class WeatherPass implements RenderPass {
         specKind,
         hasWet,
         hasFlash,
+        isCoupled,
         isRoDepth,
         sharedPipe,
       );
@@ -281,18 +296,39 @@ export class WeatherPass implements RenderPass {
       return;
     }
 
-    const activePipe = this.#pipelineFor(device, specKind, hasWet, hasFlash, false, pipeline);
+    if (!ctx.colorView || !ctx.encoder || typeof ctx.encoder.beginRenderPass !== 'function') {
+      return;
+    }
+    const activePipe = this.#pipelineFor(
+      device,
+      specKind,
+      hasWet,
+      hasFlash,
+      isCoupled,
+      false,
+      pipeline,
+    );
     let rp: GPURenderPassEncoder | null = null;
     try {
       this.#colorAttachment.view = ctx.colorView;
       rp = ctx.encoder.beginRenderPass(this.#passDesc);
+      applySharedColorViewport(
+        rp,
+        ctx.targets?.internalWidth,
+        ctx.targets?.internalHeight,
+        ctx.width,
+        ctx.height,
+      );
       rp.setPipeline(activePipe);
       rp.setBindGroup(0, this.#bindGroup);
       rp.draw(3, 1);
       this.lastDrawn = true;
     } finally {
-      rp?.end();
-      this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+      try {
+        rp?.end();
+      } finally {
+        this.#colorAttachment.view = undefined as unknown as GPUTextureView;
+      }
     }
   }
 
@@ -301,11 +337,16 @@ export class WeatherPass implements RenderPass {
     kind: number,
     hasWet: boolean,
     hasFlash: boolean,
+    isCoupled: boolean,
     isReadOnlyDepth: boolean,
     fallback: GPURenderPipeline,
   ): GPURenderPipeline {
     const key =
-      (isReadOnlyDepth ? 16 : 0) | ((kind & 3) << 2) | (hasWet ? 2 : 0) | (hasFlash ? 1 : 0);
+      (isReadOnlyDepth ? 32 : 0) |
+      (isCoupled ? 16 : 0) |
+      ((kind & 3) << 2) |
+      (hasWet ? 2 : 0) |
+      (hasFlash ? 1 : 0);
     const cached = this.#specPipes[key];
     if (cached) return cached;
     const baseDesc = this.#baseDesc;
@@ -327,6 +368,7 @@ export class WeatherPass implements RenderPass {
             W_KIND: kind,
             W_HAS_WET: hasWet ? 1 : 0,
             W_HAS_FLASH: hasFlash ? 1 : 0,
+            W_IS_COUPLED: isCoupled ? 1 : 0,
           },
         },
       };

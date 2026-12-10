@@ -12,6 +12,7 @@ import {
   packWeatherUniforms,
 } from './model.ts';
 import createWeatherPass, {
+  buildWeatherShaderWgsl,
   flag,
   WEATHER_PASS_ORDER,
   WEATHER_SHADER_WGSL,
@@ -720,6 +721,7 @@ describe('WeatherPass lifecycle & encode safety (Node mock GPU)', () => {
         W_KIND: 1,
         W_HAS_WET: 0,
         W_HAS_FLASH: 0,
+        W_IS_COUPLED: 0,
       });
       expect(pendingSpecs[0]?.desc.depthStencil).toBeUndefined();
 
@@ -765,6 +767,7 @@ describe('WeatherPass lifecycle & encode safety (Node mock GPU)', () => {
         W_KIND: 0,
         W_HAS_WET: 0,
         W_HAS_FLASH: 1,
+        W_IS_COUPLED: 0,
       });
       expect(pendingSpecs[1]?.desc.depthStencil?.depthWriteEnabled).toBe(false);
 
@@ -772,7 +775,26 @@ describe('WeatherPass lifecycle & encode safety (Node mock GPU)', () => {
       pendingSpecs[1]?.reject(new Error('transient compile failure'));
       await Promise.resolve();
 
+      // Coupled storm mode specializes W_IS_COUPLED = 1 into a distinct cache slot.
+      pass.setCoupledStorms(true);
+      pass.setDebugOverride({
+        precipKind: 'rain',
+        precipRate: 0.8,
+        wetSurface: 0,
+        lightningFlash: 0,
+      });
+      encodeStandalone();
+      expect(pendingSpecs).toHaveLength(3);
+      expect(pendingSpecs[2]?.desc.fragment?.constants).toEqual({
+        W_USE_SPEC: 1,
+        W_KIND: 1,
+        W_HAS_WET: 0,
+        W_HAS_FLASH: 0,
+        W_IS_COUPLED: 1,
+      });
+
       // Destroy cancels any stale in-flight specialization.
+      pass.setCoupledStorms(false);
       pass.setDebugOverride({
         precipKind: 'dust',
         precipRate: 0.6,
@@ -780,10 +802,123 @@ describe('WeatherPass lifecycle & encode safety (Node mock GPU)', () => {
         lightningFlash: 0,
       });
       encodeStandalone();
-      expect(pendingSpecs).toHaveLength(3);
+      expect(pendingSpecs).toHaveLength(4);
       pass.destroy();
-      pendingSpecs[2]?.resolve({ kind: 'stale-dust' } as unknown as GPURenderPipeline);
+      pendingSpecs[3]?.resolve({ kind: 'stale-dust' } as unknown as GPURenderPipeline);
       await Promise.resolve();
+    } finally {
+      if (prevStage === undefined) delete g.GPUShaderStage;
+      else g.GPUShaderStage = prevStage;
+      if (prevBuf === undefined) delete g.GPUBufferUsage;
+      else g.GPUBufferUsage = prevBuf;
+    }
+  });
+
+  it('gates shader-f16, hoists flat weather params in vs, and applies standalone viewport/guards', async () => {
+    const f32Code = buildWeatherShaderWgsl(false);
+    const f16Code = buildWeatherShaderWgsl(true);
+    expect(f32Code).toBe(WEATHER_SHADER_WGSL);
+    expect(f32Code).not.toContain('enable f16;');
+    expect(f32Code).toContain('alias wx_f = f32;');
+    expect(f32Code).toContain('override W_IS_COUPLED: bool = false;');
+    expect(f16Code.startsWith('enable f16;\n')).toBe(true);
+    expect(f16Code).toContain('alias wx_f = f16;');
+    expect(f16Code).toContain('alias wx_v3 = vec3<f16>;');
+
+    const g = globalThis as Record<string, unknown>;
+    const prevStage = g.GPUShaderStage;
+    const prevBuf = g.GPUBufferUsage;
+    g.GPUShaderStage = { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 };
+    g.GPUBufferUsage = { UNIFORM: 0x40, COPY_DST: 0x08 };
+    try {
+      const seenCodes: string[] = [];
+      let bglEntries: Array<{ binding: number; visibility: number }> = [];
+      const mkDevice = (hasF16: boolean) =>
+        ({
+          features: { has: (f: string) => hasF16 && f === 'shader-f16' },
+          createShaderModule: (d: { code: string }) => {
+            seenCodes.push(d.code);
+            return {};
+          },
+          createBindGroupLayout: (d: {
+            entries: Array<{ binding: number; visibility: number }>;
+          }) => {
+            bglEntries = d.entries;
+            return {};
+          },
+          createPipelineLayout: () => ({}),
+          createRenderPipeline: () => ({}),
+          createBuffer: () => ({ destroy: () => {} }),
+          createBindGroup: () => ({}),
+          queue: { writeBuffer: () => {} },
+        }) as unknown as GPUDevice;
+
+      const pass = createWeatherPass() as WeatherPass;
+      const ring = debugRing();
+      await pass.init(mkDevice(true), ring);
+      expect(seenCodes.at(-1)?.startsWith('enable f16;\n')).toBe(true);
+      // Binding 1 (WeatherUniforms) must have VERTEX | FRAGMENT visibility for flat VS hoisting.
+      const b1 = bglEntries.find((e) => e.binding === 1);
+      expect(b1?.visibility).toBe(3);
+
+      // Missing frameUniforms or colorView must safely no-op without throwing.
+      pass.setDebugOverride({
+        precipKind: 'rain',
+        precipRate: 0.9,
+        wetSurface: 0,
+        lightningFlash: 0,
+      });
+      pass.encode({
+        device: mkDevice(true),
+        encoder: {} as GPUCommandEncoder,
+        colorView: {} as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        frameUniforms: undefined as unknown as GPUBuffer,
+        view: new FakeView() as unknown as FrameContext['view'],
+        origin: { absS: 0, u: 0, h: 10 },
+        ring,
+        timeS: 1,
+        quality: 'high',
+        width: 1280,
+        height: 720,
+      });
+      expect(pass.lastDrawn).toBe(false);
+
+      // Standalone encode applies 5-arg internal viewport & cleans up color attachment view on throw.
+      const viewports: number[][] = [];
+      let ended = false;
+      pass.encode({
+        device: mkDevice(true),
+        encoder: {
+          beginRenderPass: () => ({
+            setViewport: (...args: number[]) => viewports.push(args),
+            setPipeline: () => {},
+            setBindGroup: () => {},
+            draw: () => {},
+            end: () => {
+              ended = true;
+            },
+          }),
+        } as unknown as GPUCommandEncoder,
+        colorView: {} as GPUTextureView,
+        depthView: {} as GPUTextureView,
+        frameUniforms: {} as GPUBuffer,
+        targets: { internalWidth: 960, internalHeight: 540 } as unknown as FrameContext['targets'],
+        view: new FakeView() as unknown as FrameContext['view'],
+        origin: { absS: 0, u: 0, h: 10 },
+        ring,
+        timeS: 1,
+        quality: 'high',
+        width: 1280,
+        height: 720,
+      });
+      expect(pass.lastDrawn).toBe(true);
+      expect(ended).toBe(true);
+      expect(viewports).toEqual([[0, 0, 960, 540, 0, 1]]);
+
+      await pass.init(mkDevice(false), ring);
+      expect(seenCodes.at(-1)).toBe(WEATHER_SHADER_WGSL);
+      pass.destroy();
     } finally {
       if (prevStage === undefined) delete g.GPUShaderStage;
       else g.GPUShaderStage = prevStage;

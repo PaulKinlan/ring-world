@@ -43,11 +43,21 @@ import resolveComputeBodyWgsl from './resolve-compute.wgsl?raw';
 export const flag = 'taa';
 
 export const RESOLVE_WGSL = `${FRAME_UNIFORMS_WGSL}\n${resolveBodyWgsl}`;
-export const RESOLVE_COMPUTE_WGSL = `${RESOLVE_WGSL}\n${resolveComputeBodyWgsl}`;
-const RESOLVE_COMPUTE_MOTION_WGSL = `${RESOLVE_WGSL}\n${resolveComputeBodyWgsl.replace(
-  'if (params.mode.y <= 0.5)',
-  'if (true)',
-)}`;
+
+/** Builds compute resolve WGSL (`f16` surround taps/variance when `shader-f16` is enabled, pure-`f32` fallback otherwise). */
+export function buildResolveComputeWgsl(useF16 = false, hasMotion = false): string {
+  const computeBody = hasMotion
+    ? resolveComputeBodyWgsl.replace('if (params.mode.y <= 0.5)', 'if (true)')
+    : resolveComputeBodyWgsl;
+  const body = `${RESOLVE_WGSL}\n${computeBody}`;
+  if (!useF16) return body;
+  return `enable f16;\n${body
+    .replace('alias res_f = f32;', 'alias res_f = f16;')
+    .replace('alias res_v3 = vec3<f32>;', 'alias res_v3 = vec3<f16>;')
+    .replace('alias res_v4 = vec4<f32>;', 'alias res_v4 = vec4<f16>;')}`;
+}
+
+export const RESOLVE_COMPUTE_WGSL = buildResolveComputeWgsl(false, false);
 
 /** Floats in the ResolveParams uniform block of resolve.wgsl: three vec4. */
 const PARAM_FLOATS = 12;
@@ -169,6 +179,7 @@ export class ResolvePass implements RenderPass {
   #csPipelineLayout: GPUPipelineLayout | null = null;
   #csModule: GPUShaderModule | null = null;
   #csMotionModule: GPUShaderModule | null = null;
+  #useF16 = false;
   #csResolve: GPUComputePipeline | null = null;
   #csUpscale: GPUComputePipeline | null = null;
   readonly #csSpecs: Array<GPUComputePipeline | null> = [
@@ -351,6 +362,7 @@ export class ResolvePass implements RenderPass {
     let csModule: GPUShaderModule | null = null;
     let csResolve: GPUComputePipeline | null = null;
     let csUpscale: GPUComputePipeline | null = null;
+    const useF16 = typeof device.features?.has === 'function' && device.features.has('shader-f16');
     const hasComputeAsync = typeof device.createComputePipelineAsync === 'function';
     const hasComputeSync = typeof device.createComputePipeline === 'function';
     if (hasComputeAsync || hasComputeSync) {
@@ -373,7 +385,7 @@ export class ResolvePass implements RenderPass {
       });
       csModule = device.createShaderModule({
         label: 'resolve compute',
-        code: RESOLVE_COMPUTE_WGSL,
+        code: buildResolveComputeWgsl(useF16, false),
       });
       csPipelineLayout = device.createPipelineLayout({
         label: 'resolve compute',
@@ -400,6 +412,7 @@ export class ResolvePass implements RenderPass {
       this.#csLayout = csLayout;
       this.#csPipelineLayout = csPipelineLayout;
       this.#csModule = csModule;
+      this.#useF16 = useF16;
       this.#csResolve = csResolve;
       this.#csUpscale = csUpscale;
       this.#sampler = device.createSampler({
@@ -446,7 +459,17 @@ export class ResolvePass implements RenderPass {
     const resolve = this.#resolve;
     const upscale = this.#upscale;
     const paramsBuffer = this.#paramsBuffer;
-    if (!t || !out || !device || !resolve || !upscale || !paramsBuffer) {
+    if (
+      !t ||
+      !out ||
+      !device ||
+      !resolve ||
+      !upscale ||
+      !paramsBuffer ||
+      !ctx.frameUniforms ||
+      !ctx.colorView ||
+      !ctx.depthView
+    ) {
       this.stats.skipped++;
       return;
     }
@@ -540,8 +563,11 @@ export class ResolvePass implements RenderPass {
         pass.setBindGroup(0, group);
         pass.draw(3);
       } finally {
-        pass?.end();
-        this.#color.view = undefined as unknown as GPUTextureView;
+        try {
+          pass?.end();
+        } finally {
+          this.#color.view = undefined as unknown as GPUTextureView;
+        }
       }
     }
     this.#wasTaa = taa;
@@ -578,6 +604,7 @@ export class ResolvePass implements RenderPass {
     this.#csPipelineLayout = null;
     this.#csModule = null;
     this.#csMotionModule = null;
+    this.#useF16 = false;
     this.#csSpecs.fill(null);
     this.#csPending.fill(false);
     this.#sampler = null;
@@ -729,7 +756,7 @@ export class ResolvePass implements RenderPass {
       if (hasMotion && !this.#csMotionModule) {
         this.#csMotionModule = device.createShaderModule({
           label: 'resolve compute motion',
-          code: RESOLVE_COMPUTE_MOTION_WGSL,
+          code: buildResolveComputeWgsl(this.#useF16, true),
         });
       }
       const baseModule = hasMotion ? this.#csMotionModule : this.#csModule;
