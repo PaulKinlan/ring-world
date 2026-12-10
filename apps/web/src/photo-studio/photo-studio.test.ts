@@ -851,6 +851,33 @@ describe('photo-studio v5 live M3/M5/M6 context stamps, Option B 3L+3W badge, 24
     expect(
       parsePhotoStudioContextEvent(
         PHOTO_STUDIO_FLIGHT_ENVELOPE_EVENT,
+        { regime: 'stratosphere-blend', rcsAuthority: 0.25 },
+        2600,
+      ),
+    ).toEqual({
+      action: 'set',
+      tag: { kind: 'flight', badge: 'Aero/RCS Blend', receivedAtMs: 2600, expiresAtMs: null },
+    });
+    expect(
+      parsePhotoStudioContextEvent(
+        PHOTO_STUDIO_FLIGHT_ENVELOPE_EVENT,
+        { regime: 'oneill-axial-lowg' },
+        2700,
+      ),
+    ).toEqual({
+      action: 'set',
+      tag: { kind: 'flight', badge: 'Axial Low-G', receivedAtMs: 2700, expiresAtMs: null },
+    });
+    expect(
+      parsePhotoStudioContextEvent(
+        PHOTO_STUDIO_FLIGHT_ENVELOPE_EVENT,
+        { regime: 'surface-aero' },
+        2900,
+      ),
+    ).toEqual({ action: 'clear', kind: 'flight' });
+    expect(
+      parsePhotoStudioContextEvent(
+        PHOTO_STUDIO_FLIGHT_ENVELOPE_EVENT,
         { regime: 'aero-lift' },
         3000,
       ),
@@ -962,6 +989,23 @@ describe('photo-studio v5 live M3/M5/M6 context stamps, Option B 3L+3W badge, 24
     // Advance past 30 s fauna TTL -> fauna badge expires cleanly while shelter & flight persist.
     nowMs += PHOTO_STUDIO_FAUNA_TTL_MS;
     expect(ctrl.getContextBadges()).toEqual(['Hearth Shelter', 'RCS Exosphere']);
+
+    // Live #3410 regime transition: orbital-handoff -> stratosphere-blend -> oneill-axial-lowg -> surface-aero clears flight badge cleanly.
+    dom.dispatchWinEvent(PHOTO_STUDIO_FLIGHT_ENVELOPE_EVENT, {
+      regime: 'orbital-handoff',
+      orbitalHandoffReady: true,
+    });
+    expect(ctrl.getContextBadges()).toEqual(['Hearth Shelter', 'Orbital Handoff']);
+    dom.dispatchWinEvent(PHOTO_STUDIO_FLIGHT_ENVELOPE_EVENT, {
+      regime: 'stratosphere-blend',
+      rcsAuthority: 0.2,
+    });
+    expect(ctrl.getContextBadges()).toEqual(['Hearth Shelter', 'Aero/RCS Blend']);
+    dom.dispatchWinEvent(PHOTO_STUDIO_FLIGHT_ENVELOPE_EVENT, { regime: 'oneill-axial-lowg' });
+    expect(ctrl.getContextBadges()).toEqual(['Hearth Shelter', 'Axial Low-G']);
+    dom.dispatchWinEvent(PHOTO_STUDIO_FLIGHT_ENVELOPE_EVENT, { regime: 'surface-aero' });
+    expect(ctrl.getContextBadges()).toEqual(['Hearth Shelter']);
+    expect(flightChip?.hidden).toBe(true);
 
     // Ring switch to Open Ring clears all context badges & hides context bar cleanly.
     fake.switchRing({ ...baseSpec, ends: 'rim', generator: 'obsidian-steppes-v1' });

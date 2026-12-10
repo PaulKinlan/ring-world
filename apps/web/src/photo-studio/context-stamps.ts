@@ -132,9 +132,20 @@ export function parsePhotoStudioContextEvent(
       badge = 'Over Glass Bay';
     } else if (regime === 'exosphere-rcs' || regime === 'rcs' || rcsAuthority >= 0.5) {
       badge = 'RCS Exosphere';
-    } else if (regime === 'aero-rcs-blend' || regime === 'blend') {
+    } else if (regime === 'oneill-axial-lowg') {
+      badge = 'Axial Low-G';
+    } else if (
+      regime === 'stratosphere-blend' ||
+      regime === 'aero-rcs-blend' ||
+      regime === 'blend'
+    ) {
       badge = 'Aero/RCS Blend';
-    } else if (regime === 'aero' || regime === 'aero-lift' || regime === 'normal') {
+    } else if (
+      regime === 'surface-aero' ||
+      regime === 'aero' ||
+      regime === 'aero-lift' ||
+      regime === 'normal'
+    ) {
       return { action: 'clear', kind: 'flight' };
     } else {
       return null;
