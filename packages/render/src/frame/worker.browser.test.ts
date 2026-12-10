@@ -10,6 +10,7 @@ import {
 import { createSnapshotBuffer } from '@arcward/transport';
 import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
+import { tierForAdapter } from '../testing/software-adapter.ts';
 import { canPresent, FakeView } from './testing.ts';
 
 // Under concurrent 2-core SwiftShader CI (`pnpm check`), WebGPU worker cold-start and 5 s
@@ -28,6 +29,11 @@ describe('render worker', () => {
         console.warn('skipped: this browser cannot present WebGPU frames to a canvas');
         return t.skip();
       }
+      const adapter = (await navigator.gpu?.requestAdapter()) ?? null;
+      const tier = tierForAdapter(adapter, {
+        software: { width: 96, height: 54 },
+        hardware: { laptop: { width: 160, height: 90 } },
+      });
       const worker = new Worker(new URL('./render.test-worker.ts', import.meta.url), {
         type: 'module',
       });
@@ -59,7 +65,13 @@ describe('render worker', () => {
           },
           [offscreen, snapChannel.port2, obsChannel.port2],
         );
-        worker.postMessage({ v: PROTOCOL_VERSION, type: 'resize', width: 160, height: 90, dpr: 1 });
+        worker.postMessage({
+          v: PROTOCOL_VERSION,
+          type: 'resize',
+          width: tier.width,
+          height: tier.height,
+          dpr: 1,
+        });
         worker.postMessage({ v: PROTOCOL_VERSION, type: 'setRing', spec: debugRing() });
         const until = async (cond: () => boolean, ms: number) => {
           const end = Date.now() + ms;
