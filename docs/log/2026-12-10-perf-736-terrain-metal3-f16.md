@@ -44,6 +44,24 @@
 - `pnpm check --browser=none --no-shared-browser`: PASS in `15 s` (`17/17` repo checks including `wgsl`, `7/7` turbo tasks: `@arcward/render` lint/typecheck/node `294/294` `2042/2042`, `@arcward/web` lint/typecheck/build/node `253/253` `1463/1463`)
 - Hygiene scan: `0` banned test tokens, `0` `/Users/` paths, `0` `#8544` IP hits.
 
-### Pending `[gpu-lock]`
-- Paired real Apple Metal 3 `pnpm bench` comparison (`origin/main` baseline vs this branch on `macbook-great-bare-high`, `macbook-coastal-high`, `macbook-into-the-ground-high`) recording paired `gpu.terrain` & `gpu.frame` p50/p95.
-- Full `pnpm check` including Chromium/WebGPU `@arcward/render:test:browser` on latest `origin/main` merge.
+### Real Apple Metal 3 Verification (`[gpu-lock]`, `apple · metal-3`, Chrome `159.0.8154.6`)
+- Merged latest `origin/main` (`f41db5648`, merge commit `b4cd59396`, `pnpm install --frozen-lockfile --prefer-offline` up to date).
+- **Targeted WebGPU browser tests (`--project chromium-isolated`):**
+  - `src/terrain/materials/materials.browser.test.ts`: `2/2` PASS (`822 ms`)
+  - `src/terrain/pass.browser.test.ts`: `18/18` PASS (`6.01 s`, `terrain golden: 0 of 9216 pixels differ`, `great-ring seam vs far: 2 of 9216 pixels differ`)
+- **Paired ABA Apple Metal 3 `pnpm bench` (`--preset macbook --duration 4`, `after1` -> `before` [exact `origin/main` `f41db5648` WGSL] -> `after2`, settled internal resolution `2429x1518` out of `2880x1800`, `0` WebGPU/console errors across all 3 runs):**
+
+| Scene (`high`, `2429x1518`) | Metric | Before (`f41db5648`) | After 1 | After 2 | Avg After | Raw Delta | `terrain/resolve` p50 Ratio (DVFS-norm) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `macbook-great-bare-high` | `gpu.terrain` p50 / p95 (ms) | `1.883` / `4.076` | `1.754` / `3.234` | `1.985` / `2.582` | `1.869` / `2.908` | `-0.7%` / `-28.7%` | `2.558 -> 2.467` (**`-3.6%`**) |
+| `macbook-great-bare-high` | `gpu.frame` p50 / p95 (ms) | `5.492` / `11.692` | `5.376` / `9.525` | `5.669` / `7.049` | `5.522` / `8.287` | `+0.6%` / `-29.1%` | — |
+| `macbook-coastal-high` | `gpu.terrain` p50 / p95 (ms) | `4.203` / `4.801` | `2.966` / `3.237` | `3.285` / `3.882` | `3.126` / `3.559` | **`-25.6%`** / **`-25.9%`** | `4.665 -> 4.221` (**`-9.5%`**) |
+| `macbook-coastal-high` | `gpu.frame` p50 / p95 (ms) | `7.031` / `10.408` | `6.798` / `7.506` | `7.169` / `8.216` | `6.983` / `7.861` | `-0.7%` / **`-24.5%`** | — |
+| `macbook-into-the-ground-high` | `gpu.terrain` p50 / p95 (ms) | `4.271` / `4.432` | `4.325` / `4.693` | `4.266` / `4.293` | `4.296` / `4.493` | `+0.6%` / `+1.4%` | `terrain/prepass` `2.890 -> 2.885` (`-0.2%`, flat) |
+| `macbook-into-the-ground-high` | `gpu.frame` p50 / p95 (ms) | `7.895` / `8.227` | `8.000` / `8.807` | `7.900` / `8.237` | `7.950` / `8.522` | `+0.7%` / `+3.6%` | — |
+
+- Notes on paired Metal 3 results:
+  - Largest win is on `macbook-coastal-high` (`-25.6%` raw / `-9.5%` DVFS-normalized `gpu.terrain` p50, `-24.5%` `gpu.frame` p95), directly driven by `f16` fragment lighting + distant ocean Schlick Fresnel + water/cliff/canopy call-site gates.
+  - `macbook-great-bare-high` improved `-3.6%` DVFS-normalized `terrain/resolve` p50 and `-28.7%` `gpu.terrain` p95 / `-29.1%` `gpu.frame` p95.
+  - `macbook-into-the-ground-high` (heavily texture-bandwidth-bound on close-range triplanar rock layers) stayed neutral (`gpu.terrain` p50 `4.271` vs `4.266` on `after2`, `terrain/prepass` `2.890 -> 2.885`).
+- Full `pnpm check` run recorded below on the final pushed commit.
