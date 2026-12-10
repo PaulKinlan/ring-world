@@ -17,12 +17,11 @@ Tool: Antigravity (`gemini-flash-next`). Issue: `#4780`. PR: `#4782`.
   - 7 former `defaultWorkletUrl()` modules: `aurora-choir`, `cave-drip`, `coral-lagoon`, `obsidian-steppe`, `redwood-canopy`, `salar-saltflats`, `tidal-estuary`.
   - 1 former inline `try { new URL('./worklet.ts', import.meta.url).href }` module: `music`.
 - Added source invariant guard `apps/web/src/audio/worklet-dist.test.ts` asserting all `37` `audioWorklet.addModule` loaders in `packages/audio/src/` use Vite `?worker&url` and 0 use raw `new URL(..., import.meta.url)`.
-- Added production build guard `apps/web/dev/worklet-dist.test.ts` running an isolated `viteBuild` into `os.tmpdir()` and asserting `0` emitted `.ts` files, `0` `video/mp2t` occurrences across JS chunks, and `37` self-contained `(worklet|wind)-*.js` bundles with `0` cross-chunk static `import` statements.
+- Added production build guard `apps/web/dev/worklet-dist.test.ts` running an isolated `viteBuild` into `os.tmpdir()` and asserting `0` emitted `.ts` files, `0` `video/mp2t` URIs across JS chunks, and `37` self-contained `(worklet|wind)-*.js` bundles with `0` cross-chunk static `import` statements.
 - Added Chromium browser test `packages/audio/src/all-worklets.browser.test.ts` loading all `23` `start*` worklet processors in `OfflineAudioContext` + rendering finite audio, and verifying `createAmbientMusicController` boots `arcward-music` on a live `AudioContext` (`stats.blocks > 0`, `stats.active === true`).
 
 ## Verification
 
 - `pnpm --filter @arcward/web build`: `37` `(worklet|wind)-*.js` self-contained bundles emitted (`0` `.ts` files in `apps/web/dist/`, `0` `video/mp2t` occurrences in `*.js`, `0` cross-chunk imports).
 - `pnpm --filter @arcward/audio lint` (`478` files), `typecheck`, `test:node` (`101/101` files, `581/581` tests): passed.
-- `pnpm --filter @arcward/web lint` (`979` files), `typecheck`, `vitest run --project node src/audio/worklet-dist.test.ts dev/worklet-dist.test.ts` (`2/2` files, `2/2` tests): passed.
-- `pnpm check` (full Chromium run): pending `[chromium-slot]`.
+- Uncached full `pnpm check` on `daedc4cb6`: **`pnpm check passed on daedc4cb6 in 34 s`** (`19/19` repo checks in `8.7 s`; `@arcward/web:lint` `982` files, `typecheck`, `build`, `test:node` `276/276` files / `1,557/1,557` tests; `@arcward/audio:test:browser` **`15/15` files / `34/34` tests** uncached in `7.3 s`, including `src/all-worklets.browser.test.ts` in `840 ms`).
