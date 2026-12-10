@@ -8,6 +8,7 @@ export {
   fbm2Wasm,
   getNoiseFractalWasmBytes,
   getNoiseTileWasmBytes,
+  getNoiseWarpWasmBytes,
   getNoiseWasmModules,
   isNoiseWasmAvailable,
   type NoiseWasmModules,
@@ -15,4 +16,7 @@ export {
   ridged2Tile,
   ridged2Wasm,
   seedNoiseWasmModules,
+  warp2Batch,
+  warp2Tile,
+  warp2Wasm,
 } from './wasm/runtime.ts';

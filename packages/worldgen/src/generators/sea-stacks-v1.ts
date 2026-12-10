@@ -29,6 +29,7 @@ import {
 } from '../context/ring-context.ts';
 import { overviewTexelCoords } from '../overview/overview.ts';
 import { assertTileLevel, octavesForLevel } from '../terrain/layers.ts';
+import { evalSeaStacksTileWasm } from './sea-stacks-wasm/runtime.ts';
 import type { WorldGenerator } from './types.ts';
 
 const TWO_PI = 2 * Math.PI;
@@ -250,6 +251,29 @@ function seaStacksGenerateTile(ctx: RingContext, key: TileKey): TileData {
   const stackScaleU = stackPeriod * invC;
   const coveCount = covePeriodS(ctx);
   const baseBayBedH = -clamp(amp * 0.048, 8.0, 24.0);
+
+  const wasmTile = evalSeaStacksTileWasm(
+    ctx,
+    step,
+    wrappedTs,
+    tu,
+    safeOct,
+    amp,
+    stackPeriod,
+    coveCount,
+    baseBayBedH,
+  );
+  if (wasmTile !== null) {
+    return {
+      key,
+      ringKey: ctx.ringKey,
+      heights: wasmTile.heights,
+      material: wasmTile.material,
+      minH: wasmTile.minH,
+      maxH: wasmTile.maxH,
+    };
+  }
+
   const stackFbmSeed = (ctx.builderSeed + 311) >>> 0;
 
   const localOct =

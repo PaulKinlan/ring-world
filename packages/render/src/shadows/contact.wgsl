@@ -46,7 +46,7 @@ fn octDecodeContact(e: vec2<f32>) -> vec3<f32> {
 const CONTACT_FOLIAGE_CASTER_WEIGHT: f32 = 0.55;
 const CONTACT_FOLIAGE_SELF_WEIGHT: f32 = 0.30;
 
-// Evaluates a single depth-buffer tap and returns updated occlusion in `hf`.
+// General fallback hit test (handles non-standard projection matrices or out-of-bounds rays).
 fn contactStepCandidate(
   tFrac: f32,
   suv: vec2<f32>,
@@ -95,13 +95,54 @@ fn contactStepCandidate(
   return max(occ, candidate * casterWeight);
 }
 
-// Issues two `depthTex` loads back-to-back before evaluating hits so Metal 3 overlaps latency.
-fn contactEvalPair(
-  s0: vec4<f32>,
-  sd: vec4<f32>,
-  tFrac0: f32,
-  tFrac1: f32,
-  fDims: vec2<f32>,
+// Resolves edge fade and foliage caster weighting ONLY after a reversed-Z depth hit,
+// recomputing exact UV from `cXY / clipW` so pixel coords do not occupy live VGPRs
+// across the parallel `depthTex` loads on Apple Metal 3.
+fn contactResolveHit(
+  rayFade: hf,
+  cXY: vec2<f32>,
+  invFDims: vec2<f32>,
+  clipW: f32,
+  coord: vec2<i32>,
+  fNrDims: vec2<f32>,
+  maxNrCoord: vec2<i32>,
+  distFade: hf,
+  hasNr: bool,
+  receiverIsFoliage: bool,
+  occ: hf,
+) -> hf {
+  var candidate = rayFade * distFade;
+  let suv = (cXY * (1.0 / clipW)) * invFDims;
+  let edge = hf(max(abs(suv.x - 0.5), abs(suv.y - 0.5)) * 2.0);
+  if (edge > hf(0.85)) {
+    candidate = candidate * (hf(1.0) - smoothstep(hf(0.85), hf(1.0), edge));
+  }
+  if (candidate <= occ) {
+    return occ;
+  }
+  var casterWeight = hf(1.0);
+  if (hasNr) {
+    var hitNrCoord = coord;
+    if (!CS_SAME_DIMS) {
+      hitNrCoord = min(vec2<i32>(floor(suv * fNrDims)), maxNrCoord);
+    }
+    let hitFlags = u32(round(textureLoad(normalRoughnessTex, hitNrCoord, 0).a * 255.0));
+    if ((hitFlags & 2u) != 0u) {
+      casterWeight = select(hf(CONTACT_FOLIAGE_CASTER_WEIGHT), hf(CONTACT_FOLIAGE_SELF_WEIGHT), receiverIsFoliage);
+    }
+  }
+  return max(occ, candidate * casterWeight);
+}
+
+// Pair 0 (steps 0..1): step 0 clamps `t0 >= 0.02`, step 1 uses `pBase + pStep`. Both steps
+// satisfy `tFrac <= (1 + 0.98) / 12 < 0.85`, so `rayFade` is identically `1.0`.
+fn contactEvalPairFirst(
+  p0: vec3<f32>,
+  pd: vec3<f32>,
+  pBase: vec3<f32>,
+  pStep: vec3<f32>,
+  t0: f32,
+  invFDims: vec2<f32>,
   maxCoord: vec2<i32>,
   fNrDims: vec2<f32>,
   maxNrCoord: vec2<i32>,
@@ -113,51 +154,151 @@ fn contactEvalPair(
   receiverIsFoliage: bool,
   occIn: hf,
 ) -> hf {
-  let clip0 = s0 + sd * tFrac0;
-  let invW0 = 1.0 / clip0.w;
-  let suv0 = clip0.xy * invW0;
-  let coord0 = min(vec2<i32>(floor(suv0 * fDims)), maxCoord);
+  let c0 = p0 + pd * t0;
+  let w0 = c0.z;
+  let coord0 = min(vec2<i32>(c0.xy * (1.0 / w0)), maxCoord);
 
-  let clip1 = s0 + sd * tFrac1;
-  let invW1 = 1.0 / clip1.w;
-  let suv1 = clip1.xy * invW1;
-  let coord1 = min(vec2<i32>(floor(suv1 * fDims)), maxCoord);
+  let c1 = pBase + pStep;
+  let w1 = c1.z;
+  let coord1 = min(vec2<i32>(c1.xy * (1.0 / w1)), maxCoord);
 
-  let sceneDepth0 = textureLoad(depthTex, coord0, 0);
-  let sceneDepth1 = textureLoad(depthTex, coord1, 0);
+  let sd0 = textureLoad(depthTex, coord0, 0);
+  let sd1 = textureLoad(depthTex, coord1, 0);
 
-  var occ = contactStepCandidate(
-    tFrac0, suv0, clip0.z * invW0, coord0, sceneDepth0,
-    fNrDims, maxNrCoord, minDepthBias, thickness, distFade,
-    hasNr, receiverIsFoliage, occIn,
-  );
-  if (occ < stopThresh) {
-    occ = contactStepCandidate(
-      tFrac1, suv1, clip1.z * invW1, coord1, sceneDepth1,
-      fNrDims, maxNrCoord, minDepthBias, thickness, distFade,
-      hasNr, receiverIsFoliage, occ,
+  var occ = occIn;
+  let d0 = w0 * sd0 - REVERSED_Z_NEAR_M;
+  if (d0 > minDepthBias * sd0 && d0 < thickness * sd0) {
+    occ = contactResolveHit(
+      hf(1.0), p0.xy + pd.xy * t0, invFDims, w0, coord0,
+      fNrDims, maxNrCoord, distFade, hasNr, receiverIsFoliage, occ,
     );
+  }
+  if (occ < stopThresh) {
+    let d1 = w1 * sd1 - REVERSED_Z_NEAR_M;
+    if (d1 > minDepthBias * sd1 && d1 < thickness * sd1) {
+      occ = contactResolveHit(
+        hf(1.0), pBase.xy + pStep.xy, invFDims, w1, coord1,
+        fNrDims, maxNrCoord, distFade, hasNr, receiverIsFoliage, occ,
+      );
+    }
+  }
+  return occ;
+}
+
+// Pairs 1..4 (steps 2..9): `tFrac <= (9 + 0.98) / 12 = 0.8317 < 0.85`, so `rayFade` is
+// identically `1.0`. Uses exact reversed-Z hit test `w * sceneDepth - near` in `(bias, thick) * sceneDepth`.
+fn contactEvalPairEarly(
+  pBase: vec3<f32>,
+  pStep: vec3<f32>,
+  k0: f32,
+  k1: f32,
+  invFDims: vec2<f32>,
+  maxCoord: vec2<i32>,
+  fNrDims: vec2<f32>,
+  maxNrCoord: vec2<i32>,
+  minDepthBias: f32,
+  thickness: f32,
+  distFade: hf,
+  stopThresh: hf,
+  hasNr: bool,
+  receiverIsFoliage: bool,
+  occIn: hf,
+) -> hf {
+  let c0 = pBase + pStep * k0;
+  let w0 = c0.z;
+  let coord0 = min(vec2<i32>(c0.xy * (1.0 / w0)), maxCoord);
+
+  let c1 = pBase + pStep * k1;
+  let w1 = c1.z;
+  let coord1 = min(vec2<i32>(c1.xy * (1.0 / w1)), maxCoord);
+
+  let sd0 = textureLoad(depthTex, coord0, 0);
+  let sd1 = textureLoad(depthTex, coord1, 0);
+
+  var occ = occIn;
+  let d0 = w0 * sd0 - REVERSED_Z_NEAR_M;
+  if (d0 > minDepthBias * sd0 && d0 < thickness * sd0) {
+    occ = contactResolveHit(
+      hf(1.0), pBase.xy + pStep.xy * k0, invFDims, w0, coord0,
+      fNrDims, maxNrCoord, distFade, hasNr, receiverIsFoliage, occ,
+    );
+  }
+  if (occ < stopThresh) {
+    let d1 = w1 * sd1 - REVERSED_Z_NEAR_M;
+    if (d1 > minDepthBias * sd1 && d1 < thickness * sd1) {
+      occ = contactResolveHit(
+        hf(1.0), pBase.xy + pStep.xy * k1, invFDims, w1, coord1,
+        fNrDims, maxNrCoord, distFade, hasNr, receiverIsFoliage, occ,
+      );
+    }
+  }
+  return occ;
+}
+
+// Pair 5 (steps 10..11): only steps where `tFrac` can exceed `0.85` and apply `rayFade`.
+fn contactEvalPairTail(
+  pBase: vec3<f32>,
+  pStep: vec3<f32>,
+  jitter: f32,
+  invSteps: f32,
+  invFDims: vec2<f32>,
+  maxCoord: vec2<i32>,
+  fNrDims: vec2<f32>,
+  maxNrCoord: vec2<i32>,
+  minDepthBias: f32,
+  thickness: f32,
+  distFade: hf,
+  stopThresh: hf,
+  hasNr: bool,
+  receiverIsFoliage: bool,
+  occIn: hf,
+) -> hf {
+  let c0 = pBase + pStep * 10.0;
+  let w0 = c0.z;
+  let coord0 = min(vec2<i32>(c0.xy * (1.0 / w0)), maxCoord);
+
+  let c1 = pBase + pStep * 11.0;
+  let w1 = c1.z;
+  let coord1 = min(vec2<i32>(c1.xy * (1.0 / w1)), maxCoord);
+
+  let sd0 = textureLoad(depthTex, coord0, 0);
+  let sd1 = textureLoad(depthTex, coord1, 0);
+
+  var occ = occIn;
+  let d0 = w0 * sd0 - REVERSED_Z_NEAR_M;
+  if (d0 > minDepthBias * sd0 && d0 < thickness * sd0) {
+    let t10 = hf((10.0 + jitter) * invSteps);
+    let rf0 = select(hf(1.0), hf(1.0) - smoothstep(hf(0.85), hf(1.0), t10), t10 > hf(0.85));
+    occ = contactResolveHit(
+      rf0, pBase.xy + pStep.xy * 10.0, invFDims, w0, coord0,
+      fNrDims, maxNrCoord, distFade, hasNr, receiverIsFoliage, occ,
+    );
+  }
+  if (occ < stopThresh) {
+    let d1 = w1 * sd1 - REVERSED_Z_NEAR_M;
+    if (d1 > minDepthBias * sd1 && d1 < thickness * sd1) {
+      let t11 = hf((11.0 + jitter) * invSteps);
+      let rf1 = hf(1.0) - smoothstep(hf(0.85), hf(1.0), t11);
+      occ = contactResolveHit(
+        rf1, pBase.xy + pStep.xy * 11.0, invFDims, w1, coord1,
+        fNrDims, maxNrCoord, distFade, hasNr, receiverIsFoliage, occ,
+      );
+    }
   }
   return occ;
 }
 
 fn traceContactShadow(
   uv: vec2<f32>,
+  pxCoord: vec2<f32>,
   depth: f32,
   normal: vec3<f32>,
   depthDims: vec2<i32>,
   nrDims: vec2<i32>,
+  hasNr: bool,
   receiverIsFoliage: bool,
-  jitter: f32,
 ) -> f32 {
   let sun = frame.sunDir.xyz;
-  if (depth <= 0.0 || sun.z <= 0.0 || frame.sunDir.w <= 0.0 || depthDims.x <= 0 || depthDims.y <= 0) {
-    return 1.0;
-  }
-  if (dot(normal, sun) <= 0.0) {
-    return 1.0;
-  }
-
   let ndc0 = vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
   let pos = unprojectReversedZ(ndc0, depth, frame.invViewProj);
   let dist2 = dot(pos, pos);
@@ -165,6 +306,8 @@ fn traceContactShadow(
     return 1.0;
   }
   let dist = sqrt(dist2);
+  let jitterFrame = select(frame.time.z, 0.0, CS_REDUCED_MOTION);
+  let jitter = clamp(contactIgn(pxCoord, jitterFrame), 0.02, 0.98);
 
   let marchLen = clamp(dist * CONTACT_MARCH_DIST_SCALE, CONTACT_MIN_MARCH_M, CONTACT_MAX_MARCH_M);
   let normalBias = max(0.015, dist * (1.0 / max(1.0, f32(depthDims.y))) * 1.5);
@@ -175,72 +318,73 @@ fn traceContactShadow(
 
   let maxCoord = depthDims - vec2<i32>(1);
   let fDims = vec2<f32>(depthDims);
-  // Project ray endpoints once and fold viewport UV scale/bias into homogeneous coords
-  // so each step avoids repeating `* vec2(0.5, -0.5) + 0.5`.
+  let invFDims = 1.0 / fDims;
+  // Project ray start and hoist uniform `viewProj * vec4(sun, 0)` before scaling by `marchLen`.
   let clipStart = frame.viewProj * vec4<f32>(start, 1.0);
-  let clipDelta = frame.viewProj * vec4<f32>(sun * marchLen, 0.0);
+  let clipSun = frame.viewProj * vec4<f32>(sun, 0.0);
+  let sdSun = vec4<f32>(
+    clipSun.xy * vec2<f32>(0.5, -0.5) + 0.5 * clipSun.w,
+    clipSun.z,
+    clipSun.w,
+  );
   let s0 = vec4<f32>(
     clipStart.xy * vec2<f32>(0.5, -0.5) + 0.5 * clipStart.w,
     clipStart.z,
     clipStart.w,
   );
-  let sd = vec4<f32>(
-    clipDelta.xy * vec2<f32>(0.5, -0.5) + 0.5 * clipDelta.w,
-    clipDelta.z,
-    clipDelta.w,
-  );
+  let sd = vec4<f32>(sdSun * marchLen);
   let invSteps = 1.0 / f32(CONTACT_STEPS);
-  let hasNr = CS_HAS_NR && nrDims.x > 1 && nrDims.y > 1;
   let fNrDims = select(vec2<f32>(1.0), vec2<f32>(nrDims), hasNr && !CS_SAME_DIMS);
   let maxNrCoord = select(vec2<i32>(0), nrDims - vec2<i32>(1), hasNr && !CS_SAME_DIMS);
   // Convexity in homogeneous clip space: when both endpoints have positive w inside (0, w)^2,
-  // every interpolated sample t in [0.02, 1] stays inside (0, 1)^2, so the fast loop omits
-  // per-step clip.w and screen-bounds branches.
+  // every interpolated sample t in [0.02, 1] stays inside (0, 1)^2, so the fast path omits
+  // per-step clip.w and screen-bounds branches. Standard infinite reversed-Z (`viewProjection`)
+  // has `s0.z == REVERSED_Z_NEAR_M` and `sd.z == 0`, collapsing the hit check to `w * d - near`.
   let s1 = s0 + sd;
   let bothInBounds =
     s0.w > 1e-5 && s1.w > 1e-5 &&
     all(s0.xy > vec2<f32>(0.0)) && all(s0.xy < vec2<f32>(s0.w)) &&
     all(s1.xy > vec2<f32>(0.0)) && all(s1.xy < vec2<f32>(s1.w));
+  let stdRevZ = abs(s0.z - REVERSED_Z_NEAR_M) < 1e-6 && abs(sd.z) < 1e-6;
   let stopThresh = distFade - hf(0.0019);
   var occ = hf(0.0);
-  if (bothInBounds) {
-    // Unroll 12 steps into 6 pairs of parallel `textureLoad(depthTex)` taps (measured ~16-17%
-    // faster on Apple Metal 3 than a serial loop or stride-2 for-loop).
+  if (bothInBounds && stdRevZ) {
+    // Fold `fDims` into homogeneous pixel coords (`p0`, `pd`) and precompute uniform step
+    // vector (`pStep`) so each tap drops `* fDims`, `floor()`, `clip.z`, and live `px` VGPRs.
+    let p0 = vec3<f32>(s0.xy * fDims, s0.w);
+    let pd = vec3<f32>(sd.xy * fDims, sd.w);
+    let pStep = pd * invSteps;
+    let pBase = p0 + pStep * jitter;
+    let t0 = max(jitter * invSteps, 0.02);
     loop {
-      occ = contactEvalPair(
-        s0, sd, max(jitter * invSteps, 0.02), (1.0 + jitter) * invSteps,
-        fDims, maxCoord, fNrDims, maxNrCoord, minDepthBias, thickness, distFade, stopThresh,
-        hasNr, receiverIsFoliage, occ,
+      occ = contactEvalPairFirst(
+        p0, pd, pBase, pStep, t0, invFDims, maxCoord, fNrDims, maxNrCoord,
+        minDepthBias, thickness, distFade, stopThresh, hasNr, receiverIsFoliage, occ,
       );
       if (occ >= stopThresh) { break; }
-      occ = contactEvalPair(
-        s0, sd, (2.0 + jitter) * invSteps, (3.0 + jitter) * invSteps,
-        fDims, maxCoord, fNrDims, maxNrCoord, minDepthBias, thickness, distFade, stopThresh,
-        hasNr, receiverIsFoliage, occ,
+      occ = contactEvalPairEarly(
+        pBase, pStep, 2.0, 3.0, invFDims, maxCoord, fNrDims, maxNrCoord,
+        minDepthBias, thickness, distFade, stopThresh, hasNr, receiverIsFoliage, occ,
       );
       if (occ >= stopThresh) { break; }
-      occ = contactEvalPair(
-        s0, sd, (4.0 + jitter) * invSteps, (5.0 + jitter) * invSteps,
-        fDims, maxCoord, fNrDims, maxNrCoord, minDepthBias, thickness, distFade, stopThresh,
-        hasNr, receiverIsFoliage, occ,
+      occ = contactEvalPairEarly(
+        pBase, pStep, 4.0, 5.0, invFDims, maxCoord, fNrDims, maxNrCoord,
+        minDepthBias, thickness, distFade, stopThresh, hasNr, receiverIsFoliage, occ,
       );
       if (occ >= stopThresh) { break; }
-      occ = contactEvalPair(
-        s0, sd, (6.0 + jitter) * invSteps, (7.0 + jitter) * invSteps,
-        fDims, maxCoord, fNrDims, maxNrCoord, minDepthBias, thickness, distFade, stopThresh,
-        hasNr, receiverIsFoliage, occ,
+      occ = contactEvalPairEarly(
+        pBase, pStep, 6.0, 7.0, invFDims, maxCoord, fNrDims, maxNrCoord,
+        minDepthBias, thickness, distFade, stopThresh, hasNr, receiverIsFoliage, occ,
       );
       if (occ >= stopThresh) { break; }
-      occ = contactEvalPair(
-        s0, sd, (8.0 + jitter) * invSteps, (9.0 + jitter) * invSteps,
-        fDims, maxCoord, fNrDims, maxNrCoord, minDepthBias, thickness, distFade, stopThresh,
-        hasNr, receiverIsFoliage, occ,
+      occ = contactEvalPairEarly(
+        pBase, pStep, 8.0, 9.0, invFDims, maxCoord, fNrDims, maxNrCoord,
+        minDepthBias, thickness, distFade, stopThresh, hasNr, receiverIsFoliage, occ,
       );
       if (occ >= stopThresh) { break; }
-      occ = contactEvalPair(
-        s0, sd, (10.0 + jitter) * invSteps, (11.0 + jitter) * invSteps,
-        fDims, maxCoord, fNrDims, maxNrCoord, minDepthBias, thickness, distFade, stopThresh,
-        hasNr, receiverIsFoliage, occ,
+      occ = contactEvalPairTail(
+        pBase, pStep, jitter, invSteps, invFDims, maxCoord, fNrDims, maxNrCoord,
+        minDepthBias, thickness, distFade, stopThresh, hasNr, receiverIsFoliage, occ,
       );
       break;
     }
@@ -299,9 +443,10 @@ fn csContact(@builtin(global_invocation_id) id: vec3<u32>) {
     return;
   }
   let nrDims = vec2<i32>(textureDimensions(normalRoughnessTex));
+  let hasNr = CS_HAS_NR && nrDims.x > 1 && nrDims.y > 1;
   var normal = vec3<f32>(0.0, 0.0, 1.0);
   var receiverIsFoliage = false;
-  if (CS_HAS_NR && nrDims.x > 1 && nrDims.y > 1) {
+  if (hasNr) {
     var nrCoord = vec2<i32>(id.xy);
     if (!CS_SAME_DIMS) {
       nrCoord = clamp(vec2<i32>(floor(uv * vec2<f32>(nrDims))), vec2<i32>(0), nrDims - vec2<i32>(1));
@@ -315,15 +460,12 @@ fn csContact(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     normal = select(vec3<f32>(0.0, 0.0, 1.0), rawN * inverseSqrt(max(len2, 1e-8)), len2 > 1e-8);
     receiverIsFoliage = (u32(round(nr.a * 255.0)) & 2u) != 0u;
-  } else if (dot(normal, frame.sunDir.xyz) <= 0.0) {
-    textureStore(outContact, vec2<i32>(id.xy), vec4<f32>(1.0, 0.0, 0.0, 1.0));
-    return;
   }
   if (CS_SAME_DIMS) {
     uv = (vec2<f32>(id.xy) + 0.5) / vec2<f32>(outDims);
   }
-  let jitterFrame = select(frame.time.z, 0.0, CS_REDUCED_MOTION);
-  let jitter = clamp(contactIgn(vec2<f32>(id.xy), jitterFrame), 0.02, 0.98);
-  let vis = traceContactShadow(uv, depth, normal, depthDims, nrDims, receiverIsFoliage, jitter);
+  let vis = traceContactShadow(
+    uv, vec2<f32>(id.xy), depth, normal, depthDims, nrDims, hasNr, receiverIsFoliage,
+  );
   textureStore(outContact, vec2<i32>(id.xy), vec4<f32>(vis, 0.0, 0.0, 1.0));
 }

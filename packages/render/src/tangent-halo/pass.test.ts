@@ -460,4 +460,95 @@ describe('TangentHaloPass (Node unit & contract tests)', () => {
     // Real budget: 0.05 ms/frame; CI threshold 10x = 0.5 ms/frame per AGENTS.md rule 9.
     expect(sample.normalisedMs).toBeLessThan(0.5);
   });
+
+  it('declares TH_HW_DEPTH override + VS depthTex Early-Z, binds depthTex to VERTEX|FRAGMENT, and switches between ro-depth and depthless pipelines', async () => {
+    for (const src of [TANGENT_HALO_SHADER_WGSL, TANGENT_HALO_SHADER_F16_WGSL]) {
+      expect(src).toContain('override TH_HW_DEPTH: bool = false;');
+      const vsBody = src.slice(src.indexOf('fn vs_main('), src.indexOf('fn fs_main('));
+      expect(vsBody).toContain('textureDimensions(depthTex, 0)');
+      expect(src.slice(src.indexOf('fn fs_main('))).toContain('if (!TH_HW_DEPTH)');
+    }
+
+    const { device } = makeFakeDevice({ hasF16: true });
+    const bglEntries: GPUBindGroupLayoutEntry[][] = [];
+    const origBgl = device.createBindGroupLayout.bind(device);
+    device.createBindGroupLayout = ((desc: GPUBindGroupLayoutDescriptor) => {
+      bglEntries.push([...desc.entries]);
+      return origBgl(desc);
+    }) as GPUDevice['createBindGroupLayout'];
+
+    const pipelineDescs: GPURenderPipelineDescriptor[] = [];
+    const pipelines: GPURenderPipeline[] = [];
+    const origPipe = device.createRenderPipelineAsync.bind(device);
+    device.createRenderPipelineAsync = (async (desc: GPURenderPipelineDescriptor) => {
+      pipelineDescs.push(desc);
+      await origPipe(desc);
+      const pipe = {
+        label: desc.label ?? `th-${pipelineDescs.length}`,
+      } as unknown as GPURenderPipeline;
+      pipelines.push(pipe);
+      return pipe;
+    }) as GPUDevice['createRenderPipelineAsync'];
+
+    const pass = createTangentHaloPass();
+    await pass.init(device);
+
+    expect(bglEntries[0]?.find((e) => e.binding === 2)?.visibility).toBe(0x3);
+    expect(pipelineDescs).toHaveLength(2);
+    expect(pipelineDescs[0]?.depthStencil).toBeUndefined();
+    expect(Boolean(pipelineDescs[0]?.fragment?.constants?.TH_HW_DEPTH)).toBe(false);
+    expect(pipelineDescs[1]?.depthStencil).toMatchObject({
+      format: 'depth32float',
+      depthWriteEnabled: false,
+      depthCompare: 'greater-equal',
+    });
+    expect(pipelineDescs[1]?.fragment?.constants?.TH_HW_DEPTH).toBe(1);
+
+    pass.setRing(islandThreeRing(6));
+    pass.setDebugOverride({ sunElevRad: 0.25, sunAzimuthRad: 0, sunVisible: 0.9 });
+
+    const roUsed: GPURenderPipeline[] = [];
+    const sharedEnc = {
+      setViewport: vi.fn(),
+      setScissorRect: vi.fn(),
+      setPipeline: vi.fn((p: GPURenderPipeline) => roUsed.push(p)),
+      setBindGroup: vi.fn(),
+      draw: vi.fn(),
+    } as unknown as GPURenderPassEncoder;
+
+    const dlUsed: GPURenderPipeline[] = [];
+    const standalonePass = {
+      setViewport: vi.fn(),
+      setScissorRect: vi.fn(),
+      setPipeline: vi.fn((p: GPURenderPipeline) => dlUsed.push(p)),
+      setBindGroup: vi.fn(),
+      draw: vi.fn(),
+      end: vi.fn(),
+    };
+
+    const base = {
+      width: 1920,
+      height: 1080,
+      timeS: 43_200,
+      view: baseView({ yaw: 0, pitch: 0.55 }),
+      frameUniforms: {} as GPUBuffer,
+      depthView: {} as GPUTextureView,
+      colorView: {} as GPUTextureView,
+      encoder: { beginRenderPass: () => standalonePass } as unknown as GPUCommandEncoder,
+      targets: { internalWidth: 960, internalHeight: 540 },
+    };
+
+    pass.encode({
+      ...base,
+      sharedColorPass: { encoder: sharedEnc, hasDepth: true, hasReadOnlyDepth: true },
+    } as unknown as Parameters<typeof pass.encode>[0]);
+    expect(pass.lastCoalesced).toBe(true);
+    expect(roUsed[0]).toBe(pipelines[1]);
+
+    pass.encode(base as unknown as Parameters<typeof pass.encode>[0]);
+    expect(pass.lastCoalesced).toBe(false);
+    expect(dlUsed[0]).toBe(pipelines[0]);
+
+    pass.destroy();
+  });
 });

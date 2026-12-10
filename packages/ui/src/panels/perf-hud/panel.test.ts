@@ -184,16 +184,25 @@ describe('perf-hud/panel (#1955)', () => {
     vi.unstubAllGlobals();
   });
 
-  it('includes focus-visible, prefers-reduced-motion, and complete forced-colors CSS rules', () => {
+  it('includes zero-!important focus-visible, Clean View, prefers-reduced-motion, and complete forced-colors CSS rules', () => {
+    expect(PERF_HUD_CSS).not.toContain('!important');
     expect(PERF_HUD_CSS).toContain(':focus-visible');
     expect(PERF_HUD_CSS).toContain('@media (prefers-reduced-motion: reduce)');
+    expect(PERF_HUD_CSS).toContain('html.aw-clean .aw-panel.aw-p-perf-hud');
+    expect(PERF_HUD_CSS).toContain('body.aw-clean .aw-panel.aw-p-perf-hud');
+    expect(PERF_HUD_CSS).toContain('body:has(.aw-ui.aw-clean) .aw-panel.aw-p-perf-hud');
+    expect(PERF_HUD_CSS).toContain('.aw-ui.aw-clean .aw-panel.aw-p-perf-hud');
     expect(PERF_HUD_CSS).toContain('@media (forced-colors: active)');
-    expect(PERF_HUD_CSS).toContain('forced-color-adjust: auto');
-    expect(PERF_HUD_CSS).toContain('Canvas');
-    expect(PERF_HUD_CSS).toContain('CanvasText');
-    expect(PERF_HUD_CSS).toContain('ButtonFace');
-    expect(PERF_HUD_CSS).toContain('ButtonText');
-    expect(PERF_HUD_CSS).toContain('HighlightText');
+    const fcBlock = PERF_HUD_CSS.slice(PERF_HUD_CSS.indexOf('@media (forced-colors: active)'));
+    expect(fcBlock).toContain('forced-color-adjust: auto');
+    expect(fcBlock).toContain('Canvas');
+    expect(fcBlock).toContain('CanvasText');
+    expect(fcBlock).toContain('Field');
+    expect(fcBlock).toContain('FieldText');
+    expect(fcBlock).toContain('ButtonFace');
+    expect(fcBlock).toContain('ButtonText');
+    expect(fcBlock).toContain('HighlightText');
+    expect(fcBlock).toContain('color: GrayText;');
   });
 
   it('stays zero-style when hidden, releases pointer lock on fallback copyBox open, restores Escape focus, and ref-counts styles', async () => {

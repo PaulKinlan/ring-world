@@ -115,12 +115,20 @@ const WATER_GROUND_FLY_THRESHOLD_M = 38;
 /** Minimum 3D distance above which `distM >= 110 m` on every drawn pixel (`W_HAS_MICRO = false`). */
 const WATER_MICRO_DETAIL_CLEAR_DIST_M = 120;
 
+/** Hue-preserving HDR radiance cap enforced on water surface highlights and glints. */
+export const WATER_HDR_CAP = 6.0;
+
 export const WATER_SHADER_WGSL = composeWgsl(
   FRAME_UNIFORMS_WGSL,
   OCTAHEDRAL_WGSL,
   REFLECTION_AT_WGSL,
   waterBodyWgsl,
 );
+
+export const WATER_SHADER_F16_WGSL = `enable f16;\n${WATER_SHADER_WGSL.replace(
+  'alias wf16 = f32;\nalias wvec2 = vec2<f32>;\nalias wvec3 = vec3<f32>;\nalias wvec4 = vec4<f32>;',
+  'alias wf16 = f16;\nalias wvec2 = vec2<f16>;\nalias wvec3 = vec3<f16>;\nalias wvec4 = vec4<f16>;',
+)}`;
 
 const UNDERWATER_FOG_WGSL = /* wgsl */ `
 struct UnderwaterParams {
@@ -263,6 +271,8 @@ export interface WaterPassOptions {
   flowStrengthM?: number;
   /** Maximum cached wet tiles (defaults to 96 laptop / 192 hero). */
   cacheCapacity?: number;
+  /** Freeze wave phases, capillary ripples, and flow advection for `prefers-reduced-motion` (default false). */
+  reducedMotion?: boolean;
 }
 
 export interface WaterPassStats {
@@ -281,6 +291,9 @@ export class WaterPass implements RenderPass {
   #look: WaterLook;
   #quality: Quality;
   #windWaveGain: number;
+  #reducedMotion: boolean;
+  #usingF16 = false;
+  readonly #pendingSpecialized = new Set<Promise<void>>();
   #farFadeStartM: number;
   #farFadeEndM: number;
   #flowCycleS: number;
@@ -419,6 +432,7 @@ export class WaterPass implements RenderPass {
       opts.windWaveGain !== undefined && Number.isFinite(opts.windWaveGain)
         ? Math.max(0, opts.windWaveGain)
         : 1;
+    this.#reducedMotion = Boolean(opts.reducedMotion);
     this.#farFadeStartM =
       opts.farFadeStartM !== undefined && Number.isFinite(opts.farFadeStartM)
         ? Math.max(10, opts.farFadeStartM)
@@ -449,6 +463,33 @@ export class WaterPass implements RenderPass {
       underwaterDepthM: this.#lastUnderwaterDepthM,
       lookKey: this.#look.key,
     };
+  }
+
+  /** True when active water pipelines compiled with hardware `shader-f16`. */
+  get usingF16(): boolean {
+    return this.#usingF16;
+  }
+
+  /** True when `prefers-reduced-motion` freezes water wave phases and flow advection. */
+  get reducedMotion(): boolean {
+    return this.#reducedMotion;
+  }
+
+  /** Enables or disables `prefers-reduced-motion` wave freeze without overwriting `windWaveGain` or explicit time. */
+  setReducedMotion(reduced: boolean): void {
+    this.#reducedMotion = Boolean(reduced);
+  }
+
+  /** Number of in-flight async specialized pipeline compilations currently pending. */
+  get pendingSpecializedPipelineCount(): number {
+    return this.#pendingSpecialized.size;
+  }
+
+  /** Resolves once all currently in-flight specialized async pipeline compilations have settled. */
+  async waitForPendingPipelines(): Promise<void> {
+    while (this.#pendingSpecialized.size > 0) {
+      await Promise.allSettled(Array.from(this.#pendingSpecialized));
+    }
   }
 
   setLook(look: WaterLook): void {
@@ -603,12 +644,7 @@ export class WaterPass implements RenderPass {
     });
 
     const hasF16 = typeof device.features?.has === 'function' && device.features.has('shader-f16');
-    const waterCode = hasF16
-      ? `enable f16;\n${WATER_SHADER_WGSL.replace(
-          'alias wf16 = f32;\nalias wvec2 = vec2<f32>;\nalias wvec3 = vec3<f32>;\nalias wvec4 = vec4<f32>;',
-          'alias wf16 = f16;\nalias wvec2 = vec2<f16>;\nalias wvec3 = vec3<f16>;\nalias wvec4 = vec4<f16>;',
-        )}`
-      : WATER_SHADER_WGSL;
+    const waterCode = hasF16 ? WATER_SHADER_F16_WGSL : WATER_SHADER_WGSL;
     const waterMod = device.createShaderModule({ label: 'water', code: waterCode });
     const uwMod = device.createShaderModule({
       label: 'water.underwater',
@@ -906,6 +942,7 @@ export class WaterPass implements RenderPass {
       this.#prepassPipeline = prepassPipeline;
       this.#underwaterPipeline = underwaterPipeline;
       this.#underwaterReadOnlyDepthPipeline = underwaterReadOnlyDepthPipeline;
+      this.#usingF16 = hasF16;
     } catch (err) {
       this.destroy();
       throw err;
@@ -1349,17 +1386,23 @@ export class WaterPass implements RenderPass {
     if (typeof device.createRenderPipelineAsync === 'function') {
       pending[key] = 1;
       const gen = this.#initGen;
-      void device.createRenderPipelineAsync(desc).then(
-        (compiled) => {
-          pending[key] = 0;
-          if (this.#initGen === gen && this.#device === device) {
-            cache[key] = compiled;
-          }
-        },
-        () => {
-          pending[key] = 0;
-        },
-      );
+      const p = device
+        .createRenderPipelineAsync(desc)
+        .then(
+          (compiled) => {
+            pending[key] = 0;
+            if (this.#initGen === gen && this.#device === device) {
+              cache[key] = compiled;
+            }
+          },
+          () => {
+            pending[key] = 0;
+          },
+        )
+        .finally(() => {
+          this.#pendingSpecialized.delete(p);
+        });
+      this.#pendingSpecialized.add(p);
       return fallback;
     }
     if (typeof device.createRenderPipeline !== 'function') return fallback;
@@ -1879,10 +1922,10 @@ export class WaterPass implements RenderPass {
 
     const level = QUALITY_LEVEL_OF[ctx.quality];
     const rawTimeS = this.#explicitTimeS ?? ctx.waterTimeS ?? ctx.timeS;
-    const safeTimeS = Number.isFinite(rawTimeS) ? rawTimeS : 0;
+    const safeTimeS = this.#reducedMotion ? 0 : Number.isFinite(rawTimeS) ? rawTimeS : 0;
     const p = this.#paramsData;
     packWaterLook(this.#look, p, 0);
-    p[11] = this.#windWaveGain;
+    p[11] = this.#reducedMotion ? 0 : this.#windWaveGain;
     p[15] = safeTimeS;
     p[16] = this.#farFadeStartM;
     p[17] = this.#farFadeEndM;
@@ -2277,6 +2320,8 @@ export class WaterPass implements RenderPass {
     this.#preparedHasMicro = true;
     this.#underwaterPipeline = null;
     this.#underwaterReadOnlyDepthPipeline = null;
+    this.#usingF16 = false;
+    this.#pendingSpecialized.clear();
     this.#ring = null;
     this.#device = null;
   }

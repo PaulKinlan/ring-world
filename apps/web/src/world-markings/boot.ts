@@ -43,6 +43,18 @@ import {
   type WorldMarkingStore,
   type WorldMarkingStoreOptions,
 } from './store.ts';
+import {
+  classifyMarkingsHabitatStrip,
+  formatMarkingsGlassBayRejectMessage,
+  isMarkingsCleanViewActive,
+  isMarkingsOnOptionBGlassBay,
+  NO_ACTIVE_DOC,
+  resolveMarkingsBiomeFlavor,
+  shouldCloseMarkingsDialogOnEscape,
+  WORLD_MARKINGS_HYGIENE_CSS,
+  WORLD_MARKINGS_WAYFINDING_EVENT,
+  type WorldMarkingsWayfindingSnapshot,
+} from './wayfinding.ts';
 
 type MarkingFeatureSource = NonNullable<MarkingValidationContext['featureSource']>;
 
@@ -58,6 +70,8 @@ const RENDER_WEATHERING_RESYNC_S = 300;
 export interface WorldMarkingsController {
   readonly ready: Promise<void>;
   readonly store: WorldMarkingStore;
+  /** Returns the current habitat strip & biome wayfinding snapshot. */
+  getWayfindingContext(): WorldMarkingsWayfindingSnapshot;
   /** Toggles the Stamp & Stencil Kit modal (same path as pressing `KeyX`). */
   toggleKit(): void;
   /** Flushes any queued private persistence writes immediately. */
@@ -115,13 +129,10 @@ export function shouldIgnoreMarkingsHotkey(e: KeyboardEvent, doc: Document): boo
     return true;
   }
   if (hasOpenModalDialog(doc)) return true;
-  if (doc.documentElement?.classList?.contains('aw-clean')) return true;
+  if (isMarkingsCleanViewActive(doc)) return true;
   if (typeof doc.querySelector === 'function') {
     try {
-      if (
-        doc.querySelector('.aw-ui.aw-clean') !== null ||
-        doc.querySelector('[aria-modal="true"]:not([hidden])') !== null
-      ) {
+      if (doc.querySelector('[aria-modal="true"]:not([hidden])') !== null) {
         return true;
       }
     } catch {
@@ -129,6 +140,38 @@ export function shouldIgnoreMarkingsHotkey(e: KeyboardEvent, doc: Document): boo
     }
   }
   return false;
+}
+
+const HYGIENE_STYLE_ATTR = 'data-aw-world-markings-hygiene';
+const hygieneStyleRefs = new WeakMap<Document, { node: HTMLStyleElement; refs: number }>();
+
+function acquireMarkingsHygieneStyle(doc: Document | null | undefined): () => void {
+  if (!doc || typeof doc.createElement !== 'function') return () => {};
+  const existing = hygieneStyleRefs.get(doc);
+  if (existing) {
+    existing.refs += 1;
+    return () => releaseMarkingsHygieneStyle(doc);
+  }
+  const style = doc.createElement('style');
+  style.setAttribute(HYGIENE_STYLE_ATTR, '1');
+  style.textContent = WORLD_MARKINGS_HYGIENE_CSS;
+  (doc.head ?? doc.documentElement)?.appendChild(style);
+  hygieneStyleRefs.set(doc, { node: style, refs: 1 });
+  return () => releaseMarkingsHygieneStyle(doc);
+}
+
+function releaseMarkingsHygieneStyle(doc: Document): void {
+  const rec = hygieneStyleRefs.get(doc);
+  if (!rec) return;
+  rec.refs -= 1;
+  if (rec.refs <= 0) {
+    hygieneStyleRefs.delete(doc);
+    try {
+      rec.node.remove();
+    } catch {
+      // Ignore already detached style elements.
+    }
+  }
 }
 
 const REJECT_MESSAGES: Readonly<Record<MarkingRejectReason, string>> = {
@@ -210,6 +253,8 @@ export function attachWorldMarkings(
     opts.renderSender ?? (opts.renderPort ? createWorldMarkingsSender(opts.renderPort) : null);
 
   let stopped = false;
+  let ownerDoc: unknown = doc ?? NO_ACTIVE_DOC;
+  let releaseHygieneStyle: (() => void) | null = acquireMarkingsHygieneStyle(doc);
   let loadGen = 0;
   let ringDirty = false;
   let toggleNonce = 0;
@@ -324,18 +369,59 @@ export function attachWorldMarkings(
     }
   };
 
+  const buildWayfindingSnapshot = (
+    isActive: boolean,
+    ringCount = 0,
+    cellCount = 0,
+  ): WorldMarkingsWayfindingSnapshot => {
+    const spec = activeSpec;
+    const view = currentView();
+    const origin = view?.pos ?? { ts0: 0, s: 0, u: 0, h: 0 };
+    const flavor = resolveMarkingsBiomeFlavor(spec);
+    const strip = classifyMarkingsHabitatStrip(spec, origin);
+    return {
+      active: isActive,
+      ringKey: activeRingKey,
+      biomeId: flavor.id,
+      biomeLabel: flavor.label,
+      surfaceNoun: flavor.surfaceNoun,
+      recommendedPigment: flavor.recommendedPigment,
+      recommendedStamp: flavor.recommendedStamp,
+      habitatKind: strip.kind,
+      habitatLabel: strip.label,
+      onOptionBGlassBay: strip.kind === 'oneill-glass',
+      ringCount,
+      cellCount,
+    };
+  };
+
+  const dispatchWayfindingEvent = (detail: WorldMarkingsWayfindingSnapshot): void => {
+    if (!doc || typeof CustomEvent !== 'function') return;
+    try {
+      doc.dispatchEvent(
+        new CustomEvent<WorldMarkingsWayfindingSnapshot>(WORLD_MARKINGS_WAYFINDING_EVENT, {
+          detail,
+        }),
+      );
+    } catch {
+      // Isolate DOM listener errors from world-markings controller state.
+    }
+  };
+
   const publish = (extra?: { readonly toggleDialogNonce?: number }): void => {
     if (stopped || !doc) return;
     const spec = activeSpec;
     const currentLog = log;
     if (!spec || !currentLog) {
       dispatchPanelEvent({ active: false });
+      dispatchWayfindingEvent(buildWayfindingSnapshot(false, 0, 0));
       return;
     }
 
     const view = currentView();
     const origin = view?.pos ?? { ts0: 0, s: 0, u: 0, h: 0 };
     const cellKey = markingCellKey(origin, spec.circumferenceM);
+    const cellCount = currentLog.cellCount(cellKey);
     const nearest = currentLog.queryNearby(spec, origin, MAX_MARKING_REACH_M, 1, lastSimTimeS)[0];
     const nearestLabel = nearest
       ? `${uiMarkingStampMeta(nearest.record.stampId).label} (${uiMarkingPigmentMeta(nearest.record.pigment).label})`
@@ -346,7 +432,7 @@ export function attachWorldMarkings(
       counts: {
         ringCount: currentLog.count,
         maxRing: MAX_MARKINGS_PER_RING,
-        cellCount: currentLog.cellCount(cellKey),
+        cellCount,
         maxCell: MAX_MARKINGS_PER_CELL,
         nearbyCount: nearest ? 1 : 0,
       },
@@ -358,6 +444,7 @@ export function attachWorldMarkings(
         : {}),
     };
     dispatchPanelEvent(detail);
+    dispatchWayfindingEvent(buildWayfindingSnapshot(true, currentLog.count, cellCount));
   };
 
   const loadRing = async (spec: RingSpec): Promise<void> => {
@@ -553,6 +640,21 @@ export function attachWorldMarkings(
         return;
       }
 
+      if (
+        isMarkingsOnOptionBGlassBay(activeSpec, sample.pos) ||
+        isMarkingsOnOptionBGlassBay(activeSpec, view.pos)
+      ) {
+        obs.count('markings.rejected', 1);
+        obs.event('markings.rejected', { reason: 'option-b-glass-bay' });
+        lastStatus = {
+          kind: 'error',
+          text: formatMarkingsGlassBayRejectMessage(activeSpec, sample.pos),
+          nonce: ++statusNonce,
+        };
+        publish();
+        return;
+      }
+
       const reason = validateMarkingPlacement(
         log,
         {
@@ -610,9 +712,10 @@ export function attachWorldMarkings(
       pushRenderDecals(true);
       const stampLabel = uiMarkingStampMeta(marking.stampId).label;
       const pigmentLabel = uiMarkingPigmentMeta(marking.pigment).label;
+      const flavor = resolveMarkingsBiomeFlavor(activeSpec);
       lastStatus = {
         kind: 'info',
-        text: `Stamped ${stampLabel} in ${pigmentLabel}${marking.sheltered ? ' (sheltered)' : ''}`,
+        text: `Stamped ${stampLabel} in ${pigmentLabel}${marking.sheltered ? ' (sheltered)' : ''} on ${flavor.surfaceNoun}`,
         nonce: ++statusNonce,
       };
       publish();
@@ -668,8 +771,25 @@ export function attachWorldMarkings(
     toggleKit();
   };
 
+  const onCaptureEscape = (e: KeyboardEvent): void => {
+    if (stopped) return;
+    const dialog = shouldCloseMarkingsDialogOnEscape(e, doc, ownerDoc);
+    if (!dialog) return;
+    e.preventDefault();
+    try {
+      if (typeof dialog.close === 'function' && dialog.open) {
+        dialog.close();
+      } else {
+        dialog.removeAttribute('open');
+      }
+    } catch {
+      // Isolate dialog close errors.
+    }
+  };
+
   doc?.addEventListener(WORLD_MARKINGS_ACTION_EVENT, onAction);
   win?.addEventListener('keydown', onKeyDown);
+  win?.addEventListener('keydown', onCaptureEscape, true);
 
   const initialView = app.readCurrentView?.();
   if (initialView) {
@@ -705,12 +825,28 @@ export function attachWorldMarkings(
   return {
     ready,
     store,
+    getWayfindingContext: () => {
+      const spec = activeSpec;
+      const currentLog = log;
+      if (stopped || !spec || !currentLog) return buildWayfindingSnapshot(false, 0, 0);
+      const view = currentView();
+      const origin = view?.pos ?? { ts0: 0, s: 0, u: 0, h: 0 };
+      const cellKey = markingCellKey(origin, spec.circumferenceM);
+      return buildWayfindingSnapshot(true, currentLog.count, currentLog.cellCount(cellKey));
+    },
     toggleKit,
     flush: () => store.flush(),
     stop() {
       if (stopped) return;
       stopped = true;
+      ownerDoc = NO_ACTIVE_DOC;
       loadGen++;
+      try {
+        releaseHygieneStyle?.();
+      } catch {
+        // Isolate style cleanup errors.
+      }
+      releaseHygieneStyle = null;
       try {
         offView?.();
       } catch {
@@ -728,6 +864,11 @@ export function attachWorldMarkings(
       }
       try {
         win?.removeEventListener('keydown', onKeyDown);
+      } catch {
+        // Isolate teardown errors so subsequent cleanup always runs.
+      }
+      try {
+        win?.removeEventListener('keydown', onCaptureEscape, true);
       } catch {
         // Isolate teardown errors so subsequent cleanup always runs.
       }
@@ -752,6 +893,7 @@ export function attachWorldMarkings(
       } catch {
         // Isolate teardown errors so subsequent cleanup always runs.
       }
+      dispatchWayfindingEvent(buildWayfindingSnapshot(false, 0, 0));
       if (ownsStore) {
         void store
           .flush()

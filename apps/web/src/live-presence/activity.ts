@@ -1,23 +1,32 @@
-// Pure passive M3/M5/M6 co-explorer activity status parsers & state tracker
+// Pure passive M3/M4/M5/M6 co-explorer activity status parsers & state tracker
 // for `?flags=live-presence` (zero DOM construction, zero heavy package imports).
 
 export const BUILDING_ENCLOSURE_EVENT = 'arcward:building-enclosure';
 export const FAUNA_CALL_EVENT = 'arcward:fauna-call';
 export const TRANSIT_RELAY_REPAIRED_EVENT = 'arcward:transit-relay-repaired';
+export const TRANSIT_RIDE_EVENT = 'arcward:transit-ride';
+export const DIG_SALVAGE_YIELD_EVENT = 'arcward:dig-salvage-yield';
 export const CRAFT_FLIGHT_ENVELOPE_EVENT = 'arcward:craft-flight-envelope';
+export const SYSTEM_SPACE_RENDER_EVENT = 'arcward:system-space-render';
 
 export const COEXPLORER_ACTIVITY_EVENTS = [
   BUILDING_ENCLOSURE_EVENT,
   FAUNA_CALL_EVENT,
   TRANSIT_RELAY_REPAIRED_EVENT,
+  TRANSIT_RIDE_EVENT,
+  DIG_SALVAGE_YIELD_EVENT,
   CRAFT_FLIGHT_ENVELOPE_EVENT,
+  SYSTEM_SPACE_RENDER_EVENT,
 ] as const;
 
 export type CoExplorerActivityKind =
   | 'sheltered'
   | 'wildlife-call'
   | 'transit-relay'
-  | 'orbital-ascent';
+  | 'transit-ride'
+  | 'excavating'
+  | 'orbital-ascent'
+  | 'system-space';
 
 export interface CoExplorerActivityBadge {
   readonly kind: CoExplorerActivityKind;
@@ -30,7 +39,10 @@ export interface CoExplorerActivityState {
   readonly sheltered: CoExplorerActivityBadge | null;
   readonly wildlifeCall: CoExplorerActivityBadge | null;
   readonly transitRelay: CoExplorerActivityBadge | null;
+  readonly transitRide: CoExplorerActivityBadge | null;
+  readonly excavating: CoExplorerActivityBadge | null;
   readonly orbitalAscent: CoExplorerActivityBadge | null;
+  readonly systemSpace: CoExplorerActivityBadge | null;
   readonly badges: readonly CoExplorerActivityBadge[];
   readonly summary: string;
 }
@@ -149,7 +161,90 @@ export function parseTransitRelayActivity(
   };
 }
 
-/** Parses `arcward:craft-flight-envelope` into a live *Orbital Ascent* activity badge or `null`. */
+const ACTIVE_TRANSIT_RIDE_PHASES: Readonly<Record<string, string>> = {
+  boarding: 'Boarding tube',
+  'tube-cruise': 'Tube cruise',
+  'rim-ascend': 'Rim ascent',
+  'rim-cruise': 'Rim transit',
+  arriving: 'Arriving',
+};
+
+/**
+ * Parses live `arcward:transit-ride` (`TransitRidePanelDetail`) into a *Riding Transit*
+ * activity badge, clearing cleanly on `active: false`, `ride: null`, or `phase: 'idle'`.
+ */
+export function parseTransitRideActivity(
+  detail: unknown,
+  nowMs: number,
+): CoExplorerActivityBadge | null {
+  const rec = asRecord(detail);
+  if (!rec || rec.active === false) return null;
+  const ride = asRecord(rec.ride);
+  if (!ride) return null;
+  const phase = cleanLabelText(ride.phase, 24)?.toLowerCase() ?? null;
+  if (!phase || phase === 'idle') return null;
+  const phaseLabel = ACTIVE_TRANSIT_RIDE_PHASES[phase];
+  if (!phaseLabel) return null;
+
+  const toName = cleanLabelText(ride.toName, 24);
+  const speedKms =
+    typeof ride.speedKms === 'number' && Number.isFinite(ride.speedKms) && ride.speedKms > 0
+      ? `${ride.speedKms.toFixed(1)} km/s`
+      : null;
+  let detailText = toName ? `${phaseLabel} -> ${toName}` : phaseLabel;
+  if (speedKms) detailText = `${detailText} · ${speedKms}`;
+
+  return {
+    kind: 'transit-ride',
+    label: 'Riding Transit',
+    detail: detailText,
+    updatedAtMs: Number.isFinite(nowMs) ? nowMs : 0,
+  };
+}
+
+const DIG_STRATUM_LABELS: Readonly<Record<string, string>> = {
+  soil: 'Soil',
+  calcite: 'Calcite',
+  basalt: 'Basalt',
+  'builder-alloy': 'Builder alloy',
+};
+
+/** Parses live `arcward:dig-salvage-yield` (`DigSalvageYieldDetail`) into an *Excavating* badge. */
+export function parseDigSalvageYieldActivity(
+  detail: unknown,
+  nowMs: number,
+): CoExplorerActivityBadge | null {
+  const rec = asRecord(detail);
+  if (!rec || rec.active === false) return null;
+  const vol =
+    typeof rec.excavatedVolumeM3 === 'number' && Number.isFinite(rec.excavatedVolumeM3)
+      ? rec.excavatedVolumeM3
+      : 0;
+  const totalYield =
+    (typeof rec.soil === 'number' && Number.isFinite(rec.soil) ? rec.soil : 0) +
+    (typeof rec.calcite === 'number' && Number.isFinite(rec.calcite) ? rec.calcite : 0) +
+    (typeof rec.basalt === 'number' && Number.isFinite(rec.basalt) ? rec.basalt : 0) +
+    (typeof rec.builderAlloy === 'number' && Number.isFinite(rec.builderAlloy)
+      ? rec.builderAlloy
+      : 0);
+  if (vol <= 0 && totalYield <= 0) return null;
+
+  const rawStratum = cleanLabelText(rec.stratum, 24)?.toLowerCase() ?? '';
+  const stratumLabel = DIG_STRATUM_LABELS[rawStratum] ?? (rawStratum || 'Terrain');
+  const detailText = vol > 0 ? `${stratumLabel} · ${vol.toFixed(1)} m3` : stratumLabel;
+
+  return {
+    kind: 'excavating',
+    label: 'Excavating',
+    detail: detailText,
+    updatedAtMs: Number.isFinite(nowMs) ? nowMs : 0,
+  };
+}
+
+/**
+ * Parses live `arcward:craft-flight-envelope` (`#3410`) across all 5 flight regimes
+ * (`surface-aero`, `stratosphere-blend`, `exosphere-rcs`, `orbital-handoff`, `oneill-axial-lowg`).
+ */
 export function parseCraftFlightEnvelopeActivity(
   detail: unknown,
   nowMs: number,
@@ -160,8 +255,14 @@ export function parseCraftFlightEnvelopeActivity(
   const orbitalHandoffReady = rec.orbitalHandoffReady === true;
   const regime = cleanLabelText(rec.regime, 24)?.toLowerCase() ?? null;
   const rcsAuthority = clampUnit(rec.rcsAuthority);
+  if (regime === 'surface-aero' && !orbitalHandoffReady) return null;
+
+  const isAxialLowG = regime === 'oneill-axial-lowg';
   const active =
     orbitalHandoffReady ||
+    isAxialLowG ||
+    regime === 'orbital-handoff' ||
+    regime === 'exosphere-rcs' ||
     regime === 'orbital' ||
     regime === 'rcs' ||
     (rcsAuthority !== null && rcsAuthority >= 0.5);
@@ -177,18 +278,49 @@ export function parseCraftFlightEnvelopeActivity(
         ? `${Math.round(altM)} m`
         : `${(altM / 1_000).toFixed(1)} km`
       : null;
-  let detailText = orbitalHandoffReady
-    ? 'Handoff ready'
-    : rcsAuthority !== null
-      ? `RCS ${Math.round(rcsAuthority * 100)}%`
-      : 'Orbital climb';
+  let detailText = isAxialLowG
+    ? 'Cylinder axis'
+    : orbitalHandoffReady
+      ? 'Handoff ready'
+      : regime === 'orbital-handoff'
+        ? 'Orbital handoff'
+        : rcsAuthority !== null
+          ? `RCS ${Math.round(rcsAuthority * 100)}%`
+          : 'Orbital climb';
   if (altStr) {
     detailText = `${detailText} · ${altStr}`;
   }
 
   return {
     kind: 'orbital-ascent',
-    label: 'Orbital Ascent',
+    label: isAxialLowG ? 'Axial Low-G' : 'Orbital Ascent',
+    detail: detailText,
+    updatedAtMs: Number.isFinite(nowMs) ? nowMs : 0,
+  };
+}
+
+/** Parses live `arcward:system-space-render` (`SystemSpaceRenderSnapshot`) into a *System Space* badge. */
+export function parseSystemSpaceActivity(
+  detail: unknown,
+  nowMs: number,
+): CoExplorerActivityBadge | null {
+  const rec = asRecord(detail);
+  if (rec?.active !== true) return null;
+
+  const launchProgress = clampUnit(rec.launchArcProgress);
+  const gateApproach = clampUnit(rec.gateApproach01);
+  let detailText = 'Exterior orbit';
+  if (gateApproach !== null && gateApproach >= 0.25) {
+    detailText = `Jump gate ${Math.round(gateApproach * 100)}%`;
+  } else if (launchProgress !== null && launchProgress > 0 && launchProgress < 0.99) {
+    detailText = `Rim launch ${Math.round(launchProgress * 100)}%`;
+  } else if (rec.mirrorDeploy === 1) {
+    detailText = 'O’Neill exterior';
+  }
+
+  return {
+    kind: 'system-space',
+    label: 'System Space',
     detail: detailText,
     updatedAtMs: Number.isFinite(nowMs) ? nowMs : 0,
   };
@@ -203,25 +335,34 @@ function badgesEqual(
   return a.kind === b.kind && a.label === b.label && a.detail === b.detail;
 }
 
-/** Tracks live M3/M5/M6 co-explorer activity signals cleanly across ring swaps and teardown. */
+/** Tracks live M3/M4/M5/M6 co-explorer activity signals cleanly across ring swaps and teardown. */
 export function createCoExplorerActivityTracker(): CoExplorerActivityTracker {
   let sheltered: CoExplorerActivityBadge | null = null;
   let wildlifeCall: CoExplorerActivityBadge | null = null;
   let transitRelay: CoExplorerActivityBadge | null = null;
+  let transitRide: CoExplorerActivityBadge | null = null;
+  let excavating: CoExplorerActivityBadge | null = null;
   let orbitalAscent: CoExplorerActivityBadge | null = null;
+  let systemSpace: CoExplorerActivityBadge | null = null;
 
   const buildSnapshot = (): CoExplorerActivityState => {
     const badges: CoExplorerActivityBadge[] = [];
     if (sheltered) badges.push(sheltered);
     if (wildlifeCall) badges.push(wildlifeCall);
     if (transitRelay) badges.push(transitRelay);
+    if (transitRide) badges.push(transitRide);
+    if (excavating) badges.push(excavating);
     if (orbitalAscent) badges.push(orbitalAscent);
+    if (systemSpace) badges.push(systemSpace);
     const summary = badges.map((b) => b.label).join(' · ');
     return {
       sheltered,
       wildlifeCall,
       transitRelay,
+      transitRide,
+      excavating,
       orbitalAscent,
+      systemSpace,
       badges,
       summary,
     };
@@ -247,10 +388,28 @@ export function createCoExplorerActivityTracker(): CoExplorerActivityTracker {
         transitRelay = next;
         return changed;
       }
+      if (eventType === TRANSIT_RIDE_EVENT) {
+        const next = parseTransitRideActivity(detail, nowMs);
+        const changed = !badgesEqual(transitRide, next);
+        transitRide = next;
+        return changed;
+      }
+      if (eventType === DIG_SALVAGE_YIELD_EVENT) {
+        const next = parseDigSalvageYieldActivity(detail, nowMs);
+        const changed = !badgesEqual(excavating, next);
+        excavating = next;
+        return changed;
+      }
       if (eventType === CRAFT_FLIGHT_ENVELOPE_EVENT) {
         const next = parseCraftFlightEnvelopeActivity(detail, nowMs);
         const changed = !badgesEqual(orbitalAscent, next);
         orbitalAscent = next;
+        return changed;
+      }
+      if (eventType === SYSTEM_SPACE_RENDER_EVENT) {
+        const next = parseSystemSpaceActivity(detail, nowMs);
+        const changed = !badgesEqual(systemSpace, next);
+        systemSpace = next;
         return changed;
       }
       return false;
@@ -260,7 +419,10 @@ export function createCoExplorerActivityTracker(): CoExplorerActivityTracker {
       sheltered = null;
       wildlifeCall = null;
       transitRelay = null;
+      transitRide = null;
+      excavating = null;
       orbitalAscent = null;
+      systemSpace = null;
     },
   };
 }

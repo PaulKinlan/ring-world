@@ -201,7 +201,7 @@ export class SummitAlpenglowPass implements RenderPass {
       ],
     });
 
-    const pipeline = await device.createRenderPipelineAsync({
+    const pipelineDesc: GPURenderPipelineDescriptor = {
       label: 'summit-alpenglow',
       layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
       vertex: { module, entryPoint: 'vs' },
@@ -232,7 +232,16 @@ export class SummitAlpenglowPass implements RenderPass {
         depthCompare: 'greater-equal',
       },
       primitive: { topology: 'triangle-list', cullMode: 'none' },
-    });
+    };
+
+    const pipeline =
+      typeof device.createRenderPipelineAsync === 'function'
+        ? await device.createRenderPipelineAsync(pipelineDesc)
+        : (
+            device as unknown as {
+              createRenderPipeline(desc: GPURenderPipelineDescriptor): GPURenderPipeline;
+            }
+          ).createRenderPipeline(pipelineDesc);
 
     if (this.#initToken !== token) return;
 
@@ -306,13 +315,29 @@ export class SummitAlpenglowPass implements RenderPass {
       !this.#pipeline ||
       !this.#uniformBuffer ||
       !this.#storageBuffer ||
-      !this.#ring
+      !this.#ring ||
+      !ctx?.view ||
+      !ctx.frameUniforms
     ) {
       this.lastSkipReason = 'uninitialized';
       return;
     }
 
     const hifi = ctx as HifiFrameContext;
+    const shared = hifi.sharedColorPass;
+    const canCoalesce = Boolean(
+      shared && (shared.hasDepth || shared.hasReadOnlyDepth) && shared.encoder,
+    );
+    if (
+      !canCoalesce &&
+      (!ctx.colorView ||
+        !ctx.depthView ||
+        !ctx.encoder ||
+        typeof ctx.encoder.beginRenderPass !== 'function')
+    ) {
+      this.lastSkipReason = 'uninitialized';
+      return;
+    }
     const targets = hifi.targets;
     const targetW = targets?.internalWidth;
     const targetH = targets?.internalHeight;
@@ -369,8 +394,7 @@ export class SummitAlpenglowPass implements RenderPass {
       pack.summitCount * SUMMIT_ALPENGLOW_INSTANCE_BYTES,
     );
 
-    const shared = hifi.sharedColorPass;
-    if (shared && (shared.hasDepth || shared.hasReadOnlyDepth)) {
+    if (canCoalesce && shared) {
       applySharedColorViewport(shared.encoder, targetW, targetH, ctx.width, ctx.height);
       shared.encoder.setPipeline(this.#pipeline);
       shared.encoder.setBindGroup(0, bindGroup);
@@ -413,6 +437,8 @@ export class SummitAlpenglowPass implements RenderPass {
     this.#layout = null;
     this.#device = null;
     this.#ring = null;
+    this.#color.view = undefined as unknown as GPUTextureView;
+    this.#depth.view = undefined as unknown as GPUTextureView;
     this.#usedF16 = false;
     this.#scratch.hasCache = false;
     this.lastDrawCalls = 0;

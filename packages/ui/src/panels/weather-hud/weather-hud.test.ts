@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { WEATHER_HUD_CSS } from './panel.ts';
 import {
   BAROMETER_MAX_HPA,
   BAROMETER_MIN_HPA,
@@ -102,5 +103,25 @@ describe('ui-weather-hud sanitization & synoptic formatting', () => {
     expect(formatPressureReadout(poisoned)).toBe('1013 hPa →');
     expect(formatWindReadout(poisoned)).toBe('0 m/s N');
     expect(formatStormProximity(poisoned)).not.toContain('NaN');
+  });
+
+  it('includes zero-!important Clean View, #3053/#3088 HUD-yield, and complete forced-colors hover/disabled CSS rules', () => {
+    expect(WEATHER_HUD_CSS).not.toContain('!important');
+    expect(WEATHER_HUD_CSS).toContain(':focus-visible');
+    expect(WEATHER_HUD_CSS).toContain('@media (prefers-reduced-motion: reduce)');
+    expect(WEATHER_HUD_CSS).toContain('html.aw-clean .aw-panel.aw-p-weather-hud');
+    expect(WEATHER_HUD_CSS).toContain('body.aw-clean .aw-panel.aw-p-weather-hud');
+    expect(WEATHER_HUD_CSS).toContain('body:has(.aw-ui.aw-clean) .aw-panel.aw-p-weather-hud');
+    expect(WEATHER_HUD_CSS).toContain('.aw-ui.aw-clean .aw-panel.aw-p-weather-hud');
+    expect(WEATHER_HUD_CSS).toContain('calc(100dvh - 328px)');
+    const fcBlock = WEATHER_HUD_CSS.slice(
+      WEATHER_HUD_CSS.indexOf('@media (forced-colors: active)'),
+    );
+    expect(fcBlock).toContain('forced-color-adjust: auto');
+    expect(fcBlock).toContain('.aw-ui button.aw-wh-btn:hover:not(:disabled)');
+    expect(fcBlock).toContain('.aw-ui button.aw-wh-btn[aria-pressed="true"]:hover:not(:disabled)');
+    expect(fcBlock).toContain('.aw-ui button.aw-wh-btn:disabled');
+    expect(fcBlock).toContain('color: GrayText;');
+    expect(fcBlock).toContain('outline: 2px solid Highlight;');
   });
 });

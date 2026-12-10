@@ -1,25 +1,31 @@
 // Unit, lifecycle, fast-skip, WGSL contract, and Rule-9 CPU budget tests for ShoreGlowPass (`?flags=shore-glow`).
-import { type FrameContext, PASS_ORDER, type RingSpec } from '@arcward/core';
+import { type FrameContext, PASS_ORDER, type RingSpec, TILE_BASE_M } from '@arcward/core';
 import { timeForDayFraction } from '@arcward/light';
 import { measureBudget } from '@arcward/perfkit';
 import { ringSpecFromName } from '@arcward/ringspec';
 import { describe, expect, it } from 'vitest';
 import { discoverPasses, enabledPasses } from '../frame/passes.ts';
+import { ONEILL_CYLINDER_PRESETS } from '../sky/oneill.ts';
 import {
   computeShoreGlowNightStrength,
+  isShoreGlowOnOneillWindow,
   packShoreGlowUniforms,
   shoreGlowHueAccent,
+  shoreGlowOneillBandPairCount,
   shoreGlowSeedUnit,
   shouldSkipShoreGlow,
 } from './model.ts';
 import createShoreGlowPass, {
+  buildShoreGlowShaderWgsl,
   flag,
   SHORE_GLOW_PASS_ORDER,
+  SHORE_GLOW_SHADER_F16_WGSL,
   SHORE_GLOW_SHADER_WGSL,
   type ShoreGlowPass,
 } from './pass.ts';
 import {
   SHORE_GLOW_FLAG,
+  SHORE_GLOW_HDR_CAP,
   SHORE_GLOW_MAX_ALT_M,
   SHORE_GLOW_MAX_LUMA,
   SHORE_GLOW_MAX_SUN_VIS,
@@ -104,6 +110,7 @@ describe('shore-glow model, fast-skip gates, and WCAG luminance cap', () => {
     }
     expect(buf[3]).toBe(0); // reducedMotion freezes wrapped time to 0
     expect(buf[11]).toBeCloseTo(SHORE_GLOW_MAX_LUMA, 5);
+    expect(buf[11]).toBeCloseTo(SHORE_GLOW_HDR_CAP, 5);
     expect(buf[16]).toBe(1);
 
     const accent: [number, number, number] = [0.06, 0.88, 0.96];
@@ -134,17 +141,86 @@ describe('shore-glow model, fast-skip gates, and WCAG luminance cap', () => {
     console.log(`ShoreGlowPass CPU pack: ${nsPerFrame.toFixed(0)} ns/frame (norm)`);
     expect(nsPerFrame).toBeLessThan(15_000);
   });
+
+  it('honors O-Neill Option B 3L+3W multi-tile glass-bay skip while keeping Option A and land strips active', () => {
+    const base = makeSpec();
+    const banded = ONEILL_CYLINDER_PRESETS['island-three-banded'];
+    const optB: RingSpec = {
+      ...base,
+      radiusM: banded.radiusM,
+      widthM: banded.widthM,
+      circumferenceM: banded.circumferenceM,
+      ends: 'caps',
+      bands: 6,
+      generator: 'oneill-banded-v1',
+    };
+    const optBOdd: RingSpec = { ...optB, bands: 3 };
+    const optBDefaulted = { ...optB, bands: undefined } as unknown as RingSpec;
+    const optA: RingSpec = { ...optB, bands: 1, generator: 'oneill-habitat-v1' };
+
+    expect(shoreGlowOneillBandPairCount(base)).toBe(0);
+    expect(shoreGlowOneillBandPairCount(optA)).toBe(0);
+    expect(shoreGlowOneillBandPairCount(optB)).toBe(3);
+    expect(shoreGlowOneillBandPairCount(optBOdd)).toBe(3);
+    expect(shoreGlowOneillBandPairCount(optBDefaulted)).toBe(3);
+
+    const posAtNorm = (sNorm: number) => {
+      const absSM = sNorm * optB.circumferenceM;
+      const ts0 = Math.floor(absSM / TILE_BASE_M);
+      const s = absSM - ts0 * TILE_BASE_M;
+      return { ts0, s, u: 0, h: 12 };
+    };
+
+    const landPos = posAtNorm(0.083);
+    const windowPos0 = posAtNorm(0.25);
+    const windowPos1 = posAtNorm(0.583);
+    const windowPos2 = posAtNorm(0.917);
+
+    // Multi-tile verification: ts0 spans multiple 64 m tiles across the circumference.
+    expect(windowPos0.ts0).toBeGreaterThan(10);
+    expect(isShoreGlowOnOneillWindow(base, windowPos0)).toBe(false);
+    expect(isShoreGlowOnOneillWindow(optA, windowPos0)).toBe(false);
+    expect(isShoreGlowOnOneillWindow(optB, landPos)).toBe(false);
+    expect(isShoreGlowOnOneillWindow(optB, windowPos0)).toBe(true);
+    expect(isShoreGlowOnOneillWindow(optB, windowPos1)).toBe(true);
+    expect(isShoreGlowOnOneillWindow(optB, windowPos2)).toBe(true);
+    expect(isShoreGlowOnOneillWindow(optBOdd, windowPos0)).toBe(true);
+    expect(isShoreGlowOnOneillWindow(optBDefaulted, windowPos0)).toBe(true);
+
+    // Glass bays fast-skip even when nightStrength override is forced; land strips remain active.
+    expect(shouldSkipShoreGlow(optB, 0.0, 12, { nightStrength: 0.9 }, windowPos0)).toBe(true);
+    expect(shouldSkipShoreGlow(optB, 0.0, 12, { nightStrength: 0.9 }, landPos)).toBe(false);
+    expect(shouldSkipShoreGlow(optA, 0.0, 12, { nightStrength: 0.9 }, windowPos0)).toBe(false);
+  });
 });
 
 describe('ShoreGlowPass lifecycle, coalescing, and WGSL safety (Node mock GPU)', () => {
   it('skips bright daylight with 0 draws, coalesces at night, cancels stale async init, and guards rp.end', async () => {
-    expect(SHORE_GLOW_SHADER_WGSL).toContain('@interpolate(flat) farZ: f32');
-    expect(SHORE_GLOW_SHADER_WGSL).toContain('if (depth <= max(in.farZ, 1e-6))');
-    expect(SHORE_GLOW_SHADER_WGSL).toContain('if (worldH <= minH || worldH >= maxH)');
-    expect(SHORE_GLOW_SHADER_WGSL).toContain('if (dims.x <= 0 || dims.y <= 0)');
-    expect(SHORE_GLOW_SHADER_WGSL).not.toContain('dpdx(');
-    expect(SHORE_GLOW_SHADER_WGSL).not.toContain('dpdy(');
-    expect(SHORE_GLOW_SHADER_WGSL).not.toContain('fwidth(');
+    expect(SHORE_GLOW_SHADER_WGSL).toBe(buildShoreGlowShaderWgsl(false));
+    expect(SHORE_GLOW_SHADER_F16_WGSL).toBe(buildShoreGlowShaderWgsl(true));
+    expect(SHORE_GLOW_SHADER_WGSL).not.toContain('enable f16;');
+    expect(SHORE_GLOW_SHADER_WGSL).toContain('alias sgf16 = f32;');
+    expect(SHORE_GLOW_SHADER_F16_WGSL).toContain('enable f16;');
+    expect(SHORE_GLOW_SHADER_F16_WGSL).toContain('alias sgf16 = f16;');
+    expect(SHORE_GLOW_SHADER_F16_WGSL).toContain('alias sgvec3 = vec3<f16>;');
+    for (const wgsl of [SHORE_GLOW_SHADER_WGSL, SHORE_GLOW_SHADER_F16_WGSL]) {
+      expect(wgsl).toContain('@interpolate(flat) farZ: f32');
+      expect(wgsl).toContain('if (depth <= max(in.farZ, 1e-6))');
+      expect(wgsl).toContain('if (worldH <= minH || worldH >= maxH)');
+      expect(wgsl).toContain('if (dims.x <= 0 || dims.y <= 0)');
+      expect(wgsl).toContain('fn sgClampHdr(');
+      expect(wgsl).not.toContain('pow(');
+      expect(wgsl).not.toContain('dpdx(');
+      expect(wgsl).not.toContain('dpdy(');
+      expect(wgsl).not.toContain('fwidth(');
+      expect(wgsl).not.toMatch(/\bmeta\s*:/);
+      // Every numeric smoothstep(lo, hi, ...) must have strictly ordered lo < hi.
+      for (const m of wgsl.matchAll(
+        /smoothstep\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*,/g,
+      )) {
+        expect(Number(m[1])).toBeLessThan(Number(m[2]));
+      }
+    }
 
     const g = globalThis as Record<string, unknown>;
     const prevStage = g.GPUShaderStage;
@@ -389,5 +465,121 @@ describe('ShoreGlowPass lifecycle, coalescing, and WGSL safety (Node mock GPU)',
       if (prevBuf === undefined) delete g.GPUBufferUsage;
       else g.GPUBufferUsage = prevBuf;
     }
+  });
+
+  it('compiles hardware shader-f16 when supported, resets f16 state on destroy, and skips Option B glass bays in encode', async () => {
+    const shaderCodes: string[] = [];
+    const makeMockDevice = (hasF16: boolean) =>
+      ({
+        features: { has: (f: string) => hasF16 && f === 'shader-f16' },
+        createShaderModule: (d: { code: string }) => {
+          shaderCodes.push(d.code);
+          return {};
+        },
+        createBindGroupLayout: () => ({}),
+        createPipelineLayout: () => ({}),
+        createRenderPipelineAsync: async () => ({}),
+        createBuffer: () => ({ destroy: () => {} }),
+        createBindGroup: () => ({}),
+        queue: { writeBuffer: () => {} },
+      }) as unknown as GPUDevice;
+
+    const ring = makeSpec();
+    const pass = createShoreGlowPass() as ShoreGlowPass;
+    const f16Device = makeMockDevice(true);
+    await pass.init(f16Device, ring);
+    expect(pass.usingF16).toBe(true);
+    expect(shaderCodes.at(-1)).toBe(SHORE_GLOW_SHADER_F16_WGSL);
+
+    const rpMock = {
+      setViewport: () => {},
+      setScissorRect: () => {},
+      setPipeline: () => {},
+      setBindGroup: () => {},
+      draw: () => {},
+      end: () => {},
+    };
+    const encoder = { beginRenderPass: () => rpMock } as unknown as GPUCommandEncoder;
+    const banded = ONEILL_CYLINDER_PRESETS['island-three-banded'];
+    const optB: RingSpec = {
+      ...ring,
+      radiusM: banded.radiusM,
+      widthM: banded.widthM,
+      circumferenceM: banded.circumferenceM,
+      ends: 'caps',
+      bands: 6,
+      generator: 'oneill-banded-v1',
+    };
+    pass.setRing(optB);
+    pass.setDebugOverride({ nightStrength: 0.9 });
+
+    // Multi-tile glass window bay (sNorm = 0.25) -> 0 GPU draws.
+    const glassAbsS = 0.25 * optB.circumferenceM;
+    const glassTs0 = Math.floor(glassAbsS / TILE_BASE_M);
+    pass.encode({
+      device: f16Device,
+      encoder,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      view: {
+        ts0: glassTs0,
+        s: glassAbsS - glassTs0 * TILE_BASE_M,
+        u: 0,
+        h: 12,
+        yaw: 0,
+        pitch: -0.2,
+        fovRad: 1,
+        timeS: 0,
+      } as never,
+      origin: { absS: glassAbsS, u: 0, h: 12 },
+      ring: optB,
+      timeS: 0,
+      quality: 'high',
+      width: 1280,
+      height: 720,
+    });
+    expect(pass.lastDrawn).toBe(false);
+    expect(pass.lastUsedF16).toBe(false);
+
+    // Multi-tile land strip (sNorm = 0.083) -> active draw on f16 pipeline.
+    const landAbsS = 0.083 * optB.circumferenceM;
+    const landTs0 = Math.floor(landAbsS / TILE_BASE_M);
+    pass.encode({
+      device: f16Device,
+      encoder,
+      colorView: {} as GPUTextureView,
+      depthView: {} as GPUTextureView,
+      frameUniforms: {} as GPUBuffer,
+      view: {
+        ts0: landTs0,
+        s: landAbsS - landTs0 * TILE_BASE_M,
+        u: 0,
+        h: 12,
+        yaw: 0,
+        pitch: -0.2,
+        fovRad: 1,
+        timeS: 0,
+      } as never,
+      origin: { absS: landAbsS, u: 0, h: 12 },
+      ring: optB,
+      timeS: 0,
+      quality: 'high',
+      width: 1280,
+      height: 720,
+    });
+    expect(pass.lastDrawn).toBe(true);
+    expect(pass.lastUsedF16).toBe(true);
+
+    // destroy() resets both usingF16 and lastUsedF16 cleanly.
+    pass.destroy();
+    expect(pass.usingF16).toBe(false);
+    expect(pass.lastUsedF16).toBe(false);
+
+    // f32 fallback when device lacks shader-f16.
+    await pass.init(makeMockDevice(false), ring);
+    expect(pass.usingF16).toBe(false);
+    expect(shaderCodes.at(-1)).toBe(SHORE_GLOW_SHADER_WGSL);
+    pass.destroy();
   });
 });

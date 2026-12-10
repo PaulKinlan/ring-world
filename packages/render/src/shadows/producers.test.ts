@@ -14,6 +14,7 @@ import {
   HEIGHTFIELD_MARCH_WGSL,
   HeightfieldPart,
 } from './heightfield.ts';
+import heightfieldMarchWgsl from './heightfield-march.wgsl?raw';
 import { ShadowsPass } from './pass.ts';
 import { ShadowResources } from './resources.ts';
 import shadowSampleWgsl from './shadow-sample.wgsl?raw';
@@ -412,30 +413,59 @@ describe('Shadow producers contracts & ContactShadowPass dispatch (#736)', () =>
     resF16.release();
   });
 
-  it('pins 6x2 parallel depth-tap pairs and exact early-out parity in contact.wgsl (#736)', () => {
+  it('pins 6x2 parallel depth-tap pairs, reversed-Z algebraic hit test, and exact early-out parity in contact.wgsl (#736)', () => {
     const fnStart = contactBodyWgsl.indexOf('fn traceContactShadow(');
     expect(fnStart).toBeGreaterThanOrEqual(0);
     const fnBody = contactBodyWgsl.slice(fnStart);
-    const fastStart = fnBody.indexOf('if (bothInBounds)');
+    const fastStart = fnBody.indexOf('if (bothInBounds && stdRevZ)');
     const fallbackStart = fnBody.indexOf('} else {', fastStart);
     expect(fastStart).toBeGreaterThanOrEqual(0);
     expect(fallbackStart).toBeGreaterThan(fastStart);
     const fastBlock = fnBody.slice(fastStart, fallbackStart);
 
     expect(contactBodyWgsl).toContain('fn contactStepCandidate(');
-    expect(contactBodyWgsl).toContain('fn contactEvalPair(');
-    expect([...fastBlock.matchAll(/contactEvalPair\(/g)]).toHaveLength(6);
-    expect(fastBlock).toContain('max(jitter * invSteps, 0.02)');
-    for (let k = 1; k < 12; k++) {
-      expect(fastBlock).toContain(`(${k}.0 + jitter) * invSteps`);
+    expect(contactBodyWgsl).toContain('fn contactResolveHit(');
+    expect(contactBodyWgsl).toContain('fn contactEvalPairFirst(');
+    expect(contactBodyWgsl).toContain('fn contactEvalPairEarly(');
+    expect(contactBodyWgsl).toContain('fn contactEvalPairTail(');
+    expect([...fastBlock.matchAll(/contactEvalPairFirst\(/g)]).toHaveLength(1);
+    expect([...fastBlock.matchAll(/contactEvalPairEarly\(/g)]).toHaveLength(4);
+    expect([...fastBlock.matchAll(/contactEvalPairTail\(/g)]).toHaveLength(1);
+    expect(fastBlock).toContain('let t0 = max(jitter * invSteps, 0.02);');
+    expect(fastBlock).toContain('let pStep = pd * invSteps;');
+    expect(fastBlock).toContain('let pBase = p0 + pStep * jitter;');
+    // Steps 0..9 stay strictly below the 0.85 rayFade threshold even at max jitter (0.98).
+    for (let k = 0; k <= 9; k++) {
+      expect((k + 0.98) / 12).toBeLessThan(0.85);
     }
 
-    // Exact equivalence between serial early-out (step 0..11) and 2-step batched early-out.
+    // Exact equivalence between general reversed-Z depth test (`near/rayRevZ - near/sceneDepth`)
+    // and standard infinite reversed-Z (`clip.z == near`, `clip.w * sceneDepth - near`).
     let seed = 419;
     const rnd = () => {
       seed = (seed * 1664525 + 1013904223) >>> 0;
       return seed / 4294967296;
     };
+    const nearM = 0.05;
+    for (let trial = 0; trial < 2000; trial++) {
+      const clipW = 0.2 + rnd() * 44.8;
+      const sceneDepth = trial < 40 ? 0 : nearM / (0.1 + rnd() * 55);
+      const minDepthBias = 0.012 + rnd() * 0.08;
+      const thickness = Math.max(0.25, minDepthBias + 0.1 + rnd() * 0.9);
+
+      const rayRevZ = nearM / clipW;
+      const refHit =
+        sceneDepth > 0 &&
+        rayRevZ > 0 &&
+        rayRevZ < sceneDepth &&
+        nearM * (sceneDepth - rayRevZ) > minDepthBias * rayRevZ * sceneDepth &&
+        nearM * (sceneDepth - rayRevZ) < thickness * rayRevZ * sceneDepth;
+      const d = clipW * sceneDepth - nearM;
+      const optHit = d > minDepthBias * sceneDepth && d < thickness * sceneDepth;
+      expect(optHit).toBe(refHit);
+    }
+
+    // Exact equivalence between serial early-out (step 0..11) and 2-step batched early-out.
     const cands = new Float64Array(12);
     for (let trial = 0; trial < 2000; trial++) {
       const distFade = trial < 20 ? 0.001 : 0.05 + rnd() * 0.95;
@@ -633,5 +663,30 @@ describe('Shadow producers contracts & ContactShadowPass dispatch (#736)', () =>
     passF16.destroy();
     expect(passF16.usingF16).toBe(false);
     expect(hf.usingF16).toBe(false);
+  });
+
+  it('pins heightfield-march.wgsl outer staysInNew near/far 4-step batching and skip-div guard (#736)', () => {
+    expect(heightfieldMarchWgsl).toContain('const HF_NEAR_STEPS: i32 = 48;');
+    expect(heightfieldMarchWgsl).toContain('fn applyOccludedStep(');
+    expect(heightfieldMarchWgsl).toContain('if (staysInNew) {');
+    expect(heightfieldMarchWgsl).toContain('for (; k < HF_NEAR_STEPS; k += 4)');
+    expect(heightfieldMarchWgsl).toContain('for (; k < HF_STEPS; k += 4)');
+    expect(heightfieldMarchWgsl).toContain('if (ground > rayLo && ground > HF_NO_DATA * 0.5)');
+
+    // Mathematical pin: skipping `/ w` when `ground <= rayH - w` is exact because
+    // `clamp((rayH - ground) / w * 0.5 + 0.5, 0, 1)` equals `1` iff `ground <= rayH - w`.
+    let seed = 736;
+    const rnd = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+    for (let trial = 0; trial < 2000; trial++) {
+      const rayH = -200 + rnd() * 1200;
+      const w = 1e-4 + rnd() * 120;
+      const ground = rayH - 2 * w + rnd() * 4 * w;
+      const vFull = Math.min(Math.max(((rayH - ground) / w) * 0.5 + 0.5, 0), 1);
+      const isOccluded = ground > rayH - w;
+      expect(vFull < 1).toBe(isOccluded);
+    }
   });
 });

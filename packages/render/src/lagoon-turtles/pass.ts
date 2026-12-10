@@ -51,6 +51,7 @@ export function buildLagoonTurtlesShaderWgsl(useF16: boolean): string {
   const f16Body = rawShaderWgsl
     .replace('alias ltf16 = f32;', 'alias ltf16 = f16;')
     .replace('alias ltvec2 = vec2<f32>;', 'alias ltvec2 = vec2<f16>;')
+    .replace('alias ltvec3 = vec3<f32>;', 'alias ltvec3 = vec3<f16>;')
     .replace('alias ltvec4 = vec4<f32>;', 'alias ltvec4 = vec4<f16>;');
   return `enable f16;\n${FRAME_UNIFORMS_WGSL}\n${CYLINDER_MATH_WGSL}\n${f16Body}`;
 }
@@ -115,6 +116,20 @@ export class LagoonTurtlesPass implements RenderPass {
   readonly #scratch: LagoonTurtlesScratch = createLagoonTurtlesScratch();
   readonly #paramsData = new Float32Array(LT_PARAMS_FLOATS);
   readonly #lightSample = createLightSample();
+  readonly #colorAttachment: GPURenderPassColorAttachment = {
+    view: null as unknown as GPUTextureView,
+    loadOp: 'load',
+    storeOp: 'store',
+  };
+  readonly #depthAttachment: GPURenderPassDepthStencilAttachment = {
+    view: null as unknown as GPUTextureView,
+    depthReadOnly: true,
+  };
+  readonly #passDesc: GPURenderPassDescriptor = {
+    label: 'lagoon-turtles-standalone',
+    colorAttachments: [this.#colorAttachment],
+    depthStencilAttachment: this.#depthAttachment,
+  };
 
   #debugOverride: LagoonTurtlesDebugOverride | null = null;
 
@@ -167,7 +182,7 @@ export class LagoonTurtlesPass implements RenderPass {
       entries: [
         {
           binding: 0,
-          visibility: SHADER_STAGE_VERTEX | SHADER_STAGE_FRAGMENT,
+          visibility: SHADER_STAGE_VERTEX,
           buffer: { type: 'uniform' },
         },
         {
@@ -188,7 +203,7 @@ export class LagoonTurtlesPass implements RenderPass {
       bindGroupLayouts: [layout],
     });
 
-    const pipeline = await device.createRenderPipelineAsync({
+    const pipelineDesc: GPURenderPipelineDescriptor = {
       label: 'lagoon-turtles-pipeline',
       layout: pipelineLayout,
       vertex: {
@@ -225,7 +240,11 @@ export class LagoonTurtlesPass implements RenderPass {
         depthWriteEnabled: false,
         depthCompare: 'greater-equal',
       },
-    });
+    };
+    const pipeline =
+      typeof device.createRenderPipelineAsync === 'function'
+        ? await device.createRenderPipelineAsync(pipelineDesc)
+        : device.createRenderPipeline(pipelineDesc);
 
     if (this.#destroyed || token !== this.#initToken) {
       return;
@@ -264,13 +283,21 @@ export class LagoonTurtlesPass implements RenderPass {
     this.stats.lastCoalesced = false;
     this.stats.lastCacheHit = false;
 
+    const hifiCtx = ctx as HifiFrameContext;
+    const shared = hifiCtx?.sharedColorPass;
+    const canCoalesce = Boolean(shared?.encoder && (shared.hasDepth || shared.hasReadOnlyDepth));
+
     if (
       this.#destroyed ||
       !this.#device ||
       !this.#pipeline ||
       !this.#layout ||
       !this.#instanceBuffer ||
-      !this.#paramsBuffer
+      !this.#paramsBuffer ||
+      !ctx?.view ||
+      !ctx.frameUniforms ||
+      (!canCoalesce &&
+        (!ctx.colorView || !ctx.depthView || typeof ctx.encoder?.beginRenderPass !== 'function'))
     ) {
       this.stats.lastSkippedReason = 'inactive';
       return;
@@ -393,10 +420,7 @@ export class LagoonTurtlesPass implements RenderPass {
       this.stats.lastBindGroupRebuilds++;
     }
 
-    const hifiCtx = ctx as HifiFrameContext;
-    const shared = hifiCtx.sharedColorPass;
-
-    if (shared?.hasDepth) {
+    if (canCoalesce && shared) {
       applySharedColorViewport(
         shared.encoder,
         hifiCtx.targets?.internalWidth,
@@ -409,33 +433,27 @@ export class LagoonTurtlesPass implements RenderPass {
       shared.encoder.draw(6, packed.visibleCount, 0, 0);
       this.stats.lastCoalesced = true;
     } else {
-      const passEnc = ctx.encoder.beginRenderPass({
-        label: 'lagoon-turtles-standalone',
-        colorAttachments: [
-          {
-            view: ctx.colorView,
-            loadOp: 'load',
-            storeOp: 'store',
-          },
-        ],
-        depthStencilAttachment: {
-          view: ctx.depthView,
-          depthReadOnly: true,
-        },
-      });
+      this.#colorAttachment.view = ctx.colorView;
+      this.#depthAttachment.view = ctx.depthView;
       try {
-        applySharedColorViewport(
-          passEnc,
-          hifiCtx.targets?.internalWidth,
-          hifiCtx.targets?.internalHeight,
-          ctx.width,
-          ctx.height,
-        );
-        passEnc.setPipeline(this.#pipeline);
-        passEnc.setBindGroup(0, this.#bindGroup);
-        passEnc.draw(6, packed.visibleCount, 0, 0);
+        const passEnc = ctx.encoder.beginRenderPass(this.#passDesc);
+        try {
+          applySharedColorViewport(
+            passEnc,
+            hifiCtx.targets?.internalWidth,
+            hifiCtx.targets?.internalHeight,
+            ctx.width,
+            ctx.height,
+          );
+          passEnc.setPipeline(this.#pipeline);
+          passEnc.setBindGroup(0, this.#bindGroup);
+          passEnc.draw(6, packed.visibleCount, 0, 0);
+        } finally {
+          passEnc.end();
+        }
       } finally {
-        passEnc.end();
+        this.#colorAttachment.view = null as unknown as GPUTextureView;
+        this.#depthAttachment.view = null as unknown as GPUTextureView;
       }
       this.stats.lastCoalesced = false;
     }
@@ -457,6 +475,8 @@ export class LagoonTurtlesPass implements RenderPass {
     this.#pipeline = null;
     this.#layout = null;
     this.#device = null;
+    this.#colorAttachment.view = null as unknown as GPUTextureView;
+    this.#depthAttachment.view = null as unknown as GPUTextureView;
     this.#scratch.cacheValid = false;
     this.#scratch.cacheCamGroundValid = false;
     this.#scratch.recordCount = 0;

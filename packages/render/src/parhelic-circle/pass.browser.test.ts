@@ -224,6 +224,121 @@ describe('ParhelicCirclePass (WebGPU browser, ?flags=parhelic-circle)', () => {
       const err = await occDev?.popErrorScope();
       expect(err).toBeNull();
     }
+
+    // Reversed-Z HW Early-Z (`greater-equal` on `ro-depth`, `PC_HW_DEPTH = 1`):
+    // unoccluded sky (`depth = 0.0`) still renders the parhelic circle while foreground depth (`0.25`) culls it to 0.
+    const wrapRoDepth = (inner: ParhelicCirclePass) => ({
+      name: inner.name,
+      order: inner.order,
+      init: (device: GPUDevice, ring: RingSpec) => inner.init(device, ring),
+      setRing: (ring: RingSpec) => inner.setRing(ring),
+      encode(ctx: Parameters<RenderPass['encode']>[0]) {
+        const rp = ctx.encoder.beginRenderPass({
+          colorAttachments: [{ view: ctx.colorView, loadOp: 'load', storeOp: 'store' }],
+          depthStencilAttachment: { view: ctx.depthView, depthReadOnly: true },
+        });
+        try {
+          inner.encode({
+            ...ctx,
+            sharedColorPass: { encoder: rp, hasDepth: true, hasReadOnlyDepth: true },
+          } as unknown as Parameters<ParhelicCirclePass['encode']>[0]);
+        } finally {
+          rp.end();
+        }
+      },
+      destroy: () => inner.destroy(),
+    });
+    const nearDepthClearPass: RenderPass = {
+      name: 'pc-test-near-depth',
+      order: 200,
+      async init() {},
+      setRing() {},
+      encode(ctx) {
+        const rp = ctx.encoder.beginRenderPass({
+          colorAttachments: [{ view: ctx.colorView, loadOp: 'load', storeOp: 'store' }],
+          depthStencilAttachment: {
+            view: ctx.depthView,
+            depthClearValue: 0.25,
+            depthLoadOp: 'clear',
+            depthStoreOp: 'store',
+          },
+        });
+        rp.end();
+      },
+      destroy() {},
+    };
+
+    const roView = new FakeView();
+    roView.set(
+      {
+        ts0: 0,
+        s: 20_480 / 12,
+        u: 0,
+        h: 40,
+        yaw: Math.PI,
+        pitch: sunElev,
+        fovRad: 0.7,
+        timeS: 6.0,
+      },
+      true,
+    );
+
+    const roSkyInner = createParhelicCirclePass() as ParhelicCirclePass;
+    roSkyInner.setDebugOverride({ sunDir, sunVisible: 1.0 });
+    const roSkyRenderer = new Renderer({
+      size: { width: 192, height: 128 },
+      view: roView,
+      flags: new Set(['parhelic-circle']),
+      passes: [
+        {
+          id: 'parhelic-circle',
+          module: { default: () => wrapRoDepth(roSkyInner), flag: 'parhelic-circle' },
+        },
+      ],
+      quality: 'high',
+    });
+    try {
+      roSkyRenderer.setRing(makeOpenRing());
+      await roSkyRenderer.start();
+      roSkyRenderer.device?.pushErrorScope('validation');
+      const roSkyFrame = await captureFrame(roSkyRenderer);
+      const skyErr = await roSkyRenderer.device?.popErrorScope();
+      expect(skyErr).toBeNull();
+      expect(roSkyInner.lastCoalesced).toBe(true);
+      expect(roSkyInner.lastDrawCalls).toBe(1);
+      expect(sumRgb(roSkyFrame.rgba).sum).toBeGreaterThan(10_000);
+    } finally {
+      roSkyRenderer.destroy();
+    }
+
+    const roOccInner = createParhelicCirclePass() as ParhelicCirclePass;
+    roOccInner.setDebugOverride({ sunDir, sunVisible: 1.0 });
+    const roOccRenderer = new Renderer({
+      size: { width: 192, height: 128 },
+      view: roView,
+      flags: new Set(['parhelic-circle']),
+      passes: [
+        { id: 'pc-test-near-depth', module: { default: () => nearDepthClearPass } },
+        {
+          id: 'parhelic-circle',
+          module: { default: () => wrapRoDepth(roOccInner), flag: 'parhelic-circle' },
+        },
+      ],
+      quality: 'high',
+    });
+    try {
+      roOccRenderer.setRing(makeOpenRing());
+      await roOccRenderer.start();
+      roOccRenderer.device?.pushErrorScope('validation');
+      const roOccFrame = await captureFrame(roOccRenderer);
+      const occErr = await roOccRenderer.device?.popErrorScope();
+      expect(occErr).toBeNull();
+      expect(roOccInner.lastCoalesced).toBe(true);
+      expect(roOccInner.lastDrawCalls).toBe(1);
+      expect(sumRgb(roOccFrame.rgba).sum).toBe(0);
+    } finally {
+      roOccRenderer.destroy();
+    }
   });
 
   it('meets 1080p high real-GPU frame encode budget with 0 validation errors', async () => {

@@ -377,5 +377,33 @@ describe('GlacierCalvingPass (?flags=glacier-calving, order 373)', () => {
     await initPromise;
     expect(pass2.stats.lastSkipReason).toBe('uninitialized');
     expect(slowDevice.buffers.length).toBe(0);
+
+    // 5. Missing beginRenderPass on non-coalesced encoder skips cleanly before writeBuffer, and sync fallback works.
+    const syncDevice = {
+      features: { has: () => true },
+      createBindGroupLayout: vi.fn(() => ({ label: 'bgl' })),
+      createPipelineLayout: vi.fn(() => ({ label: 'pl' })),
+      createShaderModule: vi.fn(() => ({ label: 'mod' })),
+      createRenderPipeline: vi.fn(() => ({ label: 'sync-pipe' })),
+      createBuffer: slowDevice.device.createBuffer,
+      createBindGroup: vi.fn(() => ({ label: 'bg' })),
+      queue: { writeBuffer: slowDevice.writeBuffer },
+    } as unknown as GPUDevice;
+    const syncPass = createGlacierCalvingPass({
+      heightSampler: fjordIceCliffSampler,
+      packOptions: { spawnChance: 1 },
+    });
+    await syncPass.init(syncDevice, ring);
+    expect(syncPass.stats.usedF16).toBe(true);
+    slowDevice.writeBuffer.mockClear();
+    syncPass.encode({
+      ...ctx1,
+      device: syncDevice,
+      sharedColorPass: undefined,
+      encoder: {} as unknown as GPUCommandEncoder,
+    } as unknown as HifiFrameContext);
+    expect(syncPass.stats.drawCalls).toBe(0);
+    expect(slowDevice.writeBuffer).not.toHaveBeenCalled();
+    syncPass.destroy();
   });
 });

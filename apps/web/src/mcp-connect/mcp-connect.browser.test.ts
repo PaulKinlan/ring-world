@@ -37,6 +37,10 @@ function contrastRatio(fg: string, bg: string): number {
   return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
 }
 
+function rectsOverlap(a: DOMRect, b: DOMRect): boolean {
+  return a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+}
+
 describe('mcp-connect Chromium', () => {
   let activeHandle: McpConnectHandle | null = null;
   const extras: HTMLElement[] = [];
@@ -46,6 +50,7 @@ describe('mcp-connect Chromium', () => {
     activeHandle = null;
     while (extras.length > 0) extras.pop()?.remove();
     document.documentElement.classList.remove('aw-clean');
+    document.body.classList.remove('aw-clean');
   });
 
   it('opens on Alt+Shift+N, copies MCP config, Explorer prompt & v7 Circuit/Party commands, switches to /w/, passes WCAG AA at 1440x900, ignores input focus, closes on Escape/backdrop, and cleans up on stop', async () => {
@@ -89,12 +94,29 @@ describe('mcp-connect Chromium', () => {
     expect(dialog).toBeTruthy();
     expect(dialog?.open).toBe(false);
 
-    // WCAG 2.2 AA contrast & exact top-right slot (`top: 12px; right: 176px`) on trigger pill at 1440x900.
+    // WCAG 2.2 AA contrast, exact top-right slot (`top: 12px; right: 176px`), and 0 px overlap
+    // against Share|Saved & PERFORMANCE landmarks at 1440x900.
+    const shareSaved = document.createElement('div');
+    shareSaved.style.cssText = 'position:fixed;top:12px;right:12px;width:152px;height:32px;';
+    document.body.appendChild(shareSaved);
+    extras.push(shareSaved);
+
+    const perfHud = document.createElement('div');
+    perfHud.style.cssText = 'position:fixed;top:56px;right:12px;width:270px;height:220px;';
+    document.body.appendChild(perfHud);
+    extras.push(perfHud);
+
     if (trigger) {
       const st = getComputedStyle(trigger);
       expect(contrastRatio(st.color, st.backgroundColor)).toBeGreaterThanOrEqual(4.5);
       expect(st.top).toBe('12px');
       expect(st.right).toBe('176px');
+      expect(
+        rectsOverlap(trigger.getBoundingClientRect(), shareSaved.getBoundingClientRect()),
+      ).toBe(false);
+      expect(rectsOverlap(trigger.getBoundingClientRect(), perfHud.getBoundingClientRect())).toBe(
+        false,
+      );
     }
 
     // Focused text input blocks Alt+Shift+N.
@@ -343,9 +365,12 @@ describe('mcp-connect Chromium', () => {
     expect(dialog?.open).toBe(false);
 
     // Padding click inside <dialog> rect stays open; native 'close' event syncs aria-expanded & state;
-    // Escape respects IME 229, stacked modals, and Clean View focus guard.
+    // Escape respects IME 229, stacked modals, and Clean View focus guard; forced-colors CSSOM complete with zero !important.
+    expect(MCP_CONNECT_CSS).not.toContain('!important');
     expect(MCP_CONNECT_CSS).toContain('ButtonFace');
     expect(MCP_CONNECT_CSS).toContain('ButtonText');
+    expect(MCP_CONNECT_CSS).toContain('GrayText');
+    expect(MCP_CONNECT_CSS).toContain('CanvasText');
     expect(MCP_CONNECT_CSS).toContain('outline: 2px solid Highlight');
 
     trigger?.focus();
@@ -378,10 +403,14 @@ describe('mcp-connect Chromium', () => {
       stacked.remove();
 
       dialog.close();
-      await new Promise((r) => setTimeout(r, 20));
-      expect(dialog.open).toBe(false);
-      expect(activeHandle.isOpen()).toBe(false);
-      expect(trigger?.getAttribute('aria-expanded')).toBe('false');
+      await vi.waitFor(
+        () => {
+          expect(dialog.open).toBe(false);
+          expect(activeHandle?.isOpen()).toBe(false);
+          expect(trigger?.getAttribute('aria-expanded')).toBe('false');
+        },
+        { timeout: 3000 },
+      );
     }
 
     // Clean View skips restoring focus back to hidden trigger pill on close.
@@ -394,12 +423,18 @@ describe('mcp-connect Chromium', () => {
     expect(document.activeElement).not.toBe(trigger);
     document.documentElement.classList.remove('aw-clean');
 
-    // Clean View hides trigger pill cleanly.
+    // Both html.aw-clean and body.aw-clean hide trigger pill cleanly.
     document.documentElement.classList.add('aw-clean');
     if (trigger) {
       expect(getComputedStyle(trigger).display).toBe('none');
     }
     document.documentElement.classList.remove('aw-clean');
+
+    document.body.classList.add('aw-clean');
+    if (trigger) {
+      expect(getComputedStyle(trigger).display).toBe('none');
+    }
+    document.body.classList.remove('aw-clean');
 
     // stop() removes every injected DOM node and style.
     activeHandle.stop();

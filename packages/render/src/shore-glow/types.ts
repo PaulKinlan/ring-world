@@ -25,6 +25,8 @@ export const SHORE_GLOW_MIN_H_M = -0.5;
 export const SHORE_GLOW_MAX_H_M = 0.9;
 /** WCAG-calm maximum additive HDR luminance contribution (prevents strobe/glare). */
 export const SHORE_GLOW_MAX_LUMA = 0.42;
+/** Hue-preserving peak HDR cap applied in `sgClampHdr` so bright crests keep cyan-teal chroma. */
+export const SHORE_GLOW_HDR_CAP = SHORE_GLOW_MAX_LUMA;
 
 export interface ShoreGlowOptions {
   /** Freezes wave advection and tide sparkle to exact 0-byte frames. */

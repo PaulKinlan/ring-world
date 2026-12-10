@@ -147,16 +147,25 @@ describe('controls-hint/panel (#1955)', () => {
     vi.unstubAllGlobals();
   });
 
-  it('includes focus-visible, prefers-reduced-motion, and forced-colors CSS rules', () => {
+  it('includes zero-!important focus-visible, Clean View, prefers-reduced-motion, and forced-colors CSS rules', () => {
+    expect(CONTROLS_HINT_CSS).not.toContain('!important');
     expect(CONTROLS_HINT_CSS).toContain(':focus-visible');
     expect(CONTROLS_HINT_CSS).toContain('@media (prefers-reduced-motion: reduce)');
+    expect(CONTROLS_HINT_CSS).toContain('html.aw-clean .aw-panel.aw-p-controls-hint');
+    expect(CONTROLS_HINT_CSS).toContain('body.aw-clean .aw-panel.aw-p-controls-hint');
+    expect(CONTROLS_HINT_CSS).toContain('body:has(.aw-ui.aw-clean) .aw-panel.aw-p-controls-hint');
+    expect(CONTROLS_HINT_CSS).toContain('.aw-ui.aw-clean .aw-panel.aw-p-controls-hint');
     expect(CONTROLS_HINT_CSS).toContain('@media (forced-colors: active)');
-    expect(CONTROLS_HINT_CSS).toContain('forced-color-adjust: auto');
-    expect(CONTROLS_HINT_CSS).toContain('Canvas');
-    expect(CONTROLS_HINT_CSS).toContain('CanvasText');
-    expect(CONTROLS_HINT_CSS).toContain('ButtonFace');
-    expect(CONTROLS_HINT_CSS).toContain('ButtonText');
-    expect(CONTROLS_HINT_CSS).toContain('Highlight');
+    const fcBlock = CONTROLS_HINT_CSS.slice(
+      CONTROLS_HINT_CSS.indexOf('@media (forced-colors: active)'),
+    );
+    expect(fcBlock).toContain('forced-color-adjust: auto');
+    expect(fcBlock).toContain('Canvas');
+    expect(fcBlock).toContain('CanvasText');
+    expect(fcBlock).toContain('ButtonFace');
+    expect(fcBlock).toContain('ButtonText');
+    expect(fcBlock).toContain('Highlight');
+    expect(fcBlock).toContain('color: GrayText;');
   });
 
   it('ref-counts head styles with zero inline <style>, cleans up on dismiss-all and idempotent destroy()', () => {

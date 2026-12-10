@@ -256,11 +256,13 @@ describe('NoctilucentCloudsPass (?flags=noctilucent-clouds, order 366)', () => {
     expect(earlyIdx).toBeGreaterThan(0);
     expect(depthIdx).toBeGreaterThan(earlyIdx);
     expect(f32Wgsl).toContain('sceneDepth > 1e-6');
+    expect(f32Wgsl).toContain('override NC_HW_DEPTH: bool = false;');
+    expect(f32Wgsl).not.toMatch(/\bdiscard\s*;/);
   });
 
   it('coalesces into depthless & read-only-depth sharedColorPass with HiFi-TAA internal viewport, falls back on writable depth, and handles mid-init destroy()', async () => {
     const ring = debugRing();
-    const { device, destroyed } = makeMockDevice(true);
+    const { device, destroyed, createRenderPipelineAsync } = makeMockDevice(true);
     const pass = createNoctilucentCloudsPass();
     pass.setDebugOverride({ sunDir: [Math.cos(-0.175), 0, Math.sin(-0.175)] });
     await pass.init(device, ring);
@@ -332,6 +334,15 @@ describe('NoctilucentCloudsPass (?flags=noctilucent-clouds, order 366)', () => {
     expect(fallbackEnc.setScissorRect).toHaveBeenCalledWith(0, 0, 640, 360);
     expect(fallbackEnc.draw).toHaveBeenCalledWith(NOCTILUCENT_VERTEX_COUNT, 1, 0, 0);
     expect(fallbackEnc.end).toHaveBeenCalledTimes(1);
+    // Verify ro-depth pipeline uses greater-equal HW Early-Z with NC_HW_DEPTH=1.
+    const pipeCalls = createRenderPipelineAsync.mock.calls.map(
+      (c) => c[0] as GPURenderPipelineDescriptor,
+    );
+    expect(pipeCalls).toHaveLength(2);
+    expect(pipeCalls[0]?.depthStencil).toBeUndefined();
+    expect(pipeCalls[1]?.depthStencil?.depthCompare).toBe('greater-equal');
+    expect(pipeCalls[1]?.depthStencil?.depthWriteEnabled).toBe(false);
+    expect(pipeCalls[1]?.fragment?.constants).toEqual({ NC_HW_DEPTH: 1 });
 
     pass.destroy();
     expect(destroyed).toContain('noctilucent-clouds.uniforms');

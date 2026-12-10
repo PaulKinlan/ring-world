@@ -1,8 +1,10 @@
 // Volumetric crepuscular light shafts (`?flags=arch-sunbeams`, order 342).
-// Prepended with FRAME_UNIFORMS_WGSL + CYLINDER_MATH_WGSL in pass.ts. Uses cylinderCamRelPos
-// + reversed-Z depthTex occlusion and zero depthStencilAttachment for sharedColorPass coalescing.
+// Prepended with f16/f32 aliases + FRAME_UNIFORMS_WGSL + CYLINDER_MATH_WGSL in pass.ts.
+// Uses cylinderCamRelPos + reversed-Z depthTex / HW early-Z occlusion, hue-preserving HDR cap,
+// and zero depthStencilAttachment on depthless sharedColorPass hosts.
 
 const SB_TWO_PI: f32 = 6.283185307179586;
+const SB_HDR_CAP: f32 = 1.85;
 // Compile-time specialization: `true` on read-only-depth sharedColorPass pipelines where hardware
 // reversed-Z `depthCompare: 'greater-equal'` performs Early-Z rejection without per-pixel depth loads.
 override SB_HW_DEPTH: bool = false;
@@ -31,21 +33,29 @@ struct SunbeamShaftData {
 struct VOut {
   @builtin(position) pos: vec4<f32>,
   @location(0) uv: vec2<f32>,
-  @location(1) color: vec3<f32>,
+  @location(1) color: sbvec3,
   @location(2) @interpolate(flat) phase: f32,
 };
 
-fn sbShaftPalette(paletteId: f32, vFrac: f32) -> vec3<f32> {
+fn sbShaftPalette(paletteId: f32, vFrac: f32) -> sbvec3 {
   if (paletteId < 0.5) {
     // Warm amber-gold terminator & shadow-square penumbra shaft.
-    let groundCol = vec3<f32>(1.00, 0.76, 0.36);
-    let upperCol = vec3<f32>(1.00, 0.92, 0.68);
-    return mix(groundCol, upperCol, vFrac);
+    let groundCol = sbvec3(sbf16(1.00), sbf16(0.76), sbf16(0.36));
+    let upperCol = sbvec3(sbf16(1.00), sbf16(0.92), sbf16(0.68));
+    return mix(groundCol, upperCol, sbf16(vFrac));
   }
   // Crisp sky-scattered zenith god-ray.
-  let groundCol = vec3<f32>(0.82, 0.94, 1.00);
-  let upperCol = vec3<f32>(0.98, 0.99, 1.00);
-  return mix(groundCol, upperCol, vFrac);
+  let groundCol = sbvec3(sbf16(0.82), sbf16(0.94), sbf16(1.00));
+  let upperCol = sbvec3(sbf16(0.98), sbf16(0.99), sbf16(1.00));
+  return mix(groundCol, upperCol, sbf16(vFrac));
+}
+
+fn sbClampHdr(rgb: sbvec3) -> sbvec3 {
+  let peak = f32(max(rgb.r, max(rgb.g, rgb.b)));
+  if (peak > SB_HDR_CAP) {
+    return rgb * sbf16(SB_HDR_CAP / peak);
+  }
+  return rgb;
 }
 
 @vertex
@@ -53,7 +63,7 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
   var out: VOut;
   out.pos = vec4<f32>(0.0, 0.0, -1.0, 1.0);
   out.uv = vec2<f32>(0.0);
-  out.color = vec3<f32>(0.0);
+  out.color = sbvec3(sbf16(0.0));
   out.phase = 0.0;
 
   let activeCount = u32(max(sb.info.x, 0.0) + 0.5);
@@ -121,7 +131,8 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
   let distFade = 1.0 - smoothstep(4200.0, 8200.0, dist);
   let shimmer = select(0.84 + 0.16 * sin(driftPhase * 0.8), 0.90, reducedMotion);
   let envScale = intensity * clamp(sb.sunDir.w + 0.35, 0.2, 1.5) * clamp(sb.tint.w, 0.1, 1.5);
-  let shaftCol = sbShaftPalette(s.style.z, vFrac) * sb.tint.rgb * (envScale * distFade * shimmer * 0.65);
+  let tintF = sbvec3(sbf16(sb.tint.r), sbf16(sb.tint.g), sbf16(sb.tint.b));
+  let shaftCol = sbShaftPalette(s.style.z, vFrac) * tintF * sbf16(envScale * distFade * shimmer * 0.65);
 
   out.pos = clip;
   out.uv = vec2<f32>(uCoord, vFrac);
@@ -132,7 +143,8 @@ fn vs(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VOu
 
 @fragment
 fn fs(in: VOut) -> @location(0) vec4<f32> {
-  let u2 = in.uv.x * in.uv.x;
+  let absU = abs(in.uv.x);
+  let u2 = absU * absU;
   if (u2 >= 1.0) {
     return vec4<f32>(0.0);
   }
@@ -155,6 +167,9 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
   let bottomFade = smoothstep(0.0, 0.12, v);
   let topTaper = 1.0 - smoothstep(0.30, 1.0, v);
   let beams = 0.72 + 0.28 * sin(in.uv.x * 15.70796327 + in.phase);
-  let energy = radial * bottomFade * (topTaper * topTaper) * beams;
-  return vec4<f32>(in.color * energy, 0.0);
+  // Subtle power-free Tyndall core mist glow along mid-altitude shaft interior.
+  let tyndallCore = (1.0 - smoothstep(0.0, 0.42, absU)) * smoothstep(0.08, 0.42, v) * (1.0 - smoothstep(0.55, 0.98, v)) * 0.16;
+  let energy = radial * bottomFade * (topTaper * topTaper) * beams + tyndallCore * bottomFade;
+  let rgb = sbClampHdr(in.color * sbf16(energy));
+  return vec4<f32>(f32(rgb.r), f32(rgb.g), f32(rgb.b), 0.0);
 }

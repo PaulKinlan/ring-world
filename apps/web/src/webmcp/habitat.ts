@@ -43,9 +43,28 @@ export function safeWebMcpAbsS(pos: Readonly<RingPos>, circumferenceM: number): 
   return Number.isFinite(raw) ? floorMod(raw, circumferenceM) : 0;
 }
 
+/**
+ * Resolves O'Neill band count, defaulting `ends: 'caps'` + `generator: 'oneill-banded-v1'`
+ * (when `bands` is omitted) to `6` alternating strips (`3L+3W`), while honoring explicit
+ * even (`6`), odd (`3`), and Option A (`1`) counts cleanly.
+ */
+export function resolveWebMcpOptionBBands(
+  spec: Pick<RingSpec, 'ends' | 'bands' | 'generator'> | null | undefined,
+): number {
+  const ends: RingEnds = spec?.ends ?? DEFAULT_RING_ENDS;
+  if (typeof spec?.bands === 'number' && Number.isFinite(spec.bands) && spec.bands >= 1) {
+    return Math.max(1, Math.min(12, Math.floor(spec.bands)));
+  }
+  if (ends === 'caps') {
+    const gen = typeof spec?.generator === 'string' ? spec.generator.trim().toLowerCase() : '';
+    if (gen === 'oneill-banded-v1') return 6;
+  }
+  return DEFAULT_RING_BANDS;
+}
+
 /** Computes exact land-vs-window strip classification matching `ring-spec.ts` & `#3109`/`#3112`. */
 export function classifyWebMcpHabitatStrip(
-  spec: Pick<RingSpec, 'circumferenceM' | 'ends' | 'bands'>,
+  spec: Pick<RingSpec, 'circumferenceM' | 'ends' | 'bands' | 'generator'>,
   pos: Readonly<RingPos>,
 ): {
   readonly stripStatus: WebMcpHabitatStripStatus;
@@ -53,10 +72,7 @@ export function classifyWebMcpHabitatStrip(
   readonly windowPairCount: number;
 } {
   const ends: RingEnds = spec.ends ?? DEFAULT_RING_ENDS;
-  const rawBands =
-    typeof spec.bands === 'number' && Number.isFinite(spec.bands)
-      ? Math.floor(spec.bands)
-      : DEFAULT_RING_BANDS;
+  const rawBands = resolveWebMcpOptionBBands(spec);
   if (ends !== 'caps' || rawBands <= 1) {
     return { stripStatus: 'continuous', stripIndex: 0, windowPairCount: 0 };
   }
@@ -78,10 +94,7 @@ export function classifyWebMcpHabitatStrip(
  */
 export function describeWebMcpHabitat(spec: RingSpec, pos: Readonly<RingPos>): WebMcpHabitatInfo {
   const ends: RingEnds = spec.ends ?? DEFAULT_RING_ENDS;
-  const bands =
-    typeof spec.bands === 'number' && Number.isFinite(spec.bands) && spec.bands >= 1
-      ? Math.floor(spec.bands)
-      : DEFAULT_RING_BANDS;
+  const bands = resolveWebMcpOptionBBands(spec);
   const generator = spec.generator ?? DEFAULT_WORLD_GENERATOR;
   const isCylinder = ends === 'caps';
   const halfW = spec.widthM * 0.5;
@@ -206,7 +219,7 @@ export function buildWebMcpWorldCatalog(
   if (activeSpec) {
     activeWorld = {
       ends: activeSpec.ends ?? DEFAULT_RING_ENDS,
-      bands: activeSpec.bands ?? DEFAULT_RING_BANDS,
+      bands: resolveWebMcpOptionBBands(activeSpec),
       generator: activeSpec.generator ?? DEFAULT_WORLD_GENERATOR,
       interiorDiameterM: round1(activeSpec.radiusM * 2),
       widthM: round1(activeSpec.widthM),

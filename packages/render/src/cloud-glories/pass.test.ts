@@ -323,7 +323,7 @@ describe('CloudGloriesPass (?flags=cloud-glories, order 314)', () => {
 
       pass.encode(baseCtx);
       expect(sharedSetViewport).toHaveBeenCalledWith(0, 0, 1280, 720, 0, 1);
-      expect(sharedDraw).toHaveBeenCalledWith(3, 1);
+      expect(sharedDraw).toHaveBeenCalledWith(6, 1);
       expect(pass.getStats().lastCoalesced).toBe(true);
       expect(pass.getLastUniforms()[20]).toBeCloseTo(44.0, 4);
 
@@ -347,7 +347,7 @@ describe('CloudGloriesPass (?flags=cloud-glories, order 314)', () => {
       };
       pass.encode(standaloneCtx);
       expect(standaloneSetViewport).toHaveBeenCalledWith(0, 0, 1280, 720, 0, 1);
-      expect(standaloneDraw).toHaveBeenCalledWith(3, 1);
+      expect(standaloneDraw).toHaveBeenCalledWith(6, 1);
       expect(standaloneEnd).toHaveBeenCalledTimes(1);
       expect(pass.getStats().lastCoalesced).toBe(false);
       expect(pass.getLastUniforms()[20]).toBe(0);
@@ -357,5 +357,62 @@ describe('CloudGloriesPass (?flags=cloud-glories, order 314)', () => {
       expect(pass.usingF16).toBe(false);
       expect(destroyed).toContain('cloud-glories.uniforms');
     }
+  });
+
+  it('compiles CG_EARLY_Z less read-only depth pipeline, eliminates discard, and handles sync fallback & abort', async () => {
+    for (const src of [CLOUD_GLORIES_SHADER_WGSL, CLOUD_GLORIES_SHADER_F16_WGSL]) {
+      expect(src).toContain('override CG_EARLY_Z: bool = false;');
+      expect(src).not.toMatch(/\bdiscard\s*;/);
+      expect(src).toContain('cgIncludeBoundPt');
+    }
+
+    const pipelineDescs: GPURenderPipelineDescriptor[] = [];
+    const syncDevice = {
+      features: new Set<string>(),
+      createBindGroupLayout: () => ({ label: 'bgl' }),
+      createPipelineLayout: () => ({ label: 'pl' }),
+      createShaderModule: () => ({ label: 'sm' }),
+      createRenderPipeline: (desc: GPURenderPipelineDescriptor) => {
+        pipelineDescs.push(desc);
+        return { label: desc.label };
+      },
+      createBuffer: () => ({ destroy: () => {} }),
+      createBindGroup: () => ({ label: 'bg' }),
+      queue: { writeBuffer: () => {} },
+    } as unknown as GPUDevice;
+
+    const ring = debugRing();
+    const pass = createCloudGloriesPass();
+    await pass.init(syncDevice, ring);
+    expect(pipelineDescs).toHaveLength(2);
+    expect(pipelineDescs[0]?.depthStencil).toBeUndefined();
+    expect(pipelineDescs[1]?.depthStencil).toMatchObject({
+      depthWriteEnabled: false,
+      depthCompare: 'less',
+    });
+    expect(pipelineDescs[1]?.vertex.constants).toEqual({ CG_EARLY_Z: 1 });
+    expect(pipelineDescs[1]?.fragment?.constants).toEqual({ CG_EARLY_Z: 1 });
+    pass.destroy();
+
+    let resolvePipe!: (v: unknown) => void;
+    const pendingDevice = {
+      features: new Set<string>(),
+      createBindGroupLayout: () => ({}),
+      createPipelineLayout: () => ({}),
+      createShaderModule: () => ({}),
+      createRenderPipelineAsync: () =>
+        new Promise((r) => {
+          resolvePipe = r;
+        }),
+      createBuffer: () => ({ destroy: () => {} }),
+      createBindGroup: () => ({}),
+      queue: { writeBuffer: () => {} },
+    } as unknown as GPUDevice;
+    const abortedPass = createCloudGloriesPass();
+    const initPromise = abortedPass.init(pendingDevice, ring);
+    abortedPass.destroy();
+    resolvePipe({});
+    await initPromise;
+    expect(abortedPass.getStats().lastSkipReason).toBe('uninitialized');
   });
 });
