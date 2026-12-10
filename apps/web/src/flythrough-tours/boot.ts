@@ -288,6 +288,8 @@ export function attachFlythroughTours(
       ? createFlythroughToursUi({
           doc,
           onToggleOpen(open) {
+            openState = open;
+            if (open) syncUi();
             try {
               obs.event('hud.flythrough_tours.toggle', { open });
             } catch {
@@ -308,7 +310,8 @@ export function attachFlythroughTours(
   const setOpen = (next: boolean): void => {
     if (stopped) return;
     const clean = Boolean(next);
-    if (openState === clean) return;
+    const current = ui ? ui.isOpen() : openState;
+    if (current === clean && openState === clean) return;
     openState = clean;
     ui?.setOpen(openState);
     try {
@@ -326,8 +329,20 @@ export function attachFlythroughTours(
   const onKeydown = (ev: KeyboardEvent): void => {
     if (stopped) return;
 
-    // Auto-yield immediately if the player grabs flight/movement keys during playback.
-    if (state?.playing && MANUAL_TAKEOVER_CODES.has(ev.code) && !isAnyEditableActive(ev, doc)) {
+    // Auto-yield immediately if the player grabs flight/movement keys during playback
+    // (allowing Space to activate focused buttons inside our own tour bar).
+    const insideOwnUi = Boolean(
+      ui &&
+        ev.target &&
+        typeof ui.root.contains === 'function' &&
+        ui.root.contains(ev.target as Node),
+    );
+    if (
+      state?.playing &&
+      MANUAL_TAKEOVER_CODES.has(ev.code) &&
+      !(insideOwnUi && ev.code === 'Space') &&
+      !isAnyEditableActive(ev, doc)
+    ) {
       pause('manual-input');
       return;
     }
@@ -360,7 +375,7 @@ export function attachFlythroughTours(
     ev.preventDefault();
     toggleOpen();
   };
-  win?.addEventListener?.('keydown', onKeydown);
+  win?.addEventListener?.('keydown', onKeydown, true);
 
   const onPointerDown = (ev: PointerEvent): void => {
     if (stopped || !state?.playing) return;
@@ -427,7 +442,7 @@ export function attachFlythroughTours(
         rafId = 0;
       }
       unsubRing?.();
-      win?.removeEventListener?.('keydown', onKeydown);
+      win?.removeEventListener?.('keydown', onKeydown, true);
       win?.removeEventListener?.('pointerdown', onPointerDown);
       doc?.removeEventListener?.('visibilitychange', onVisibilityChange);
       ui?.destroy();

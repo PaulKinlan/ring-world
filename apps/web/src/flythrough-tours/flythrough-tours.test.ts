@@ -449,29 +449,45 @@ describe('flythrough-tours #5106 UI, manual yield, /w/ guard, Shift+Z & lifecycl
       ),
     ).toBe(false);
 
-    // Valid Shift+Z toggles closed & open.
+    // Valid Shift+Z toggles closed & open, and stays synced two-way with header button clicks.
     expect(env.win.dispatchKey({})).toBe(true);
     expect(controller.open).toBe(false);
     expect(env.win.dispatchKey({})).toBe(true);
     expect(controller.open).toBe(true);
+    const toggleBtn = findByClass(env.body, 'aw-ft-toggle')[0];
+    toggleBtn?.dispatchEvent({ type: 'click' });
+    expect(controller.open).toBe(false);
+    expect(env.win.dispatchKey({})).toBe(true);
+    expect(controller.open).toBe(true);
 
-    // Play emits setMode('fly') + teleport, and KeyW yields cleanly to manual controls.
+    // Play emits setMode('fly') + teleport; Space on own button doesn't yield; KeyW yields cleanly.
     expect(controller.play()).toBe(true);
     expect(controller.playing).toBe(true);
     expect(sends.length).toBeGreaterThanOrEqual(2);
+    const skipBtn = findByClass(env.body, 'aw-ft-skip')[0];
+    env.win.dispatchKey({
+      code: 'Space',
+      shiftKey: false,
+      altKey: false,
+      target: skipBtn as unknown as EventTarget,
+    });
+    expect(controller.playing).toBe(true);
     env.win.dispatchKey({ code: 'KeyW', shiftKey: false, altKey: false });
     expect(controller.playing).toBe(false);
     expect(controller.snapshot()?.pauseReason).toBe('manual-input');
 
     // Pointer down outside UI also yields playback cleanly; clicking UI inside does not.
     expect(controller.play()).toBe(true);
-    const toggleBtn = findByClass(env.body, 'aw-ft-toggle')[0];
     env.win.dispatchPointerDown(toggleBtn);
     expect(controller.playing).toBe(true);
     env.win.dispatchPointerDown(env.body);
     expect(controller.playing).toBe(false);
 
-    // Scoped Escape collapses only when focus is inside flythrough-tours root.
+    // Scoped Escape collapses after header-button expand too.
+    toggleBtn?.dispatchEvent({ type: 'click' });
+    expect(controller.open).toBe(false);
+    toggleBtn?.dispatchEvent({ type: 'click' });
+    expect(controller.open).toBe(true);
     env.setActiveElement(env.body);
     expect(env.win.dispatchKey({ code: 'Escape', shiftKey: false })).toBe(false);
     expect(controller.open).toBe(true);
