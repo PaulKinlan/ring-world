@@ -8,19 +8,24 @@ import { measureBudget } from '@arcward/perfkit';
 import { describe, expect, it } from 'vitest';
 import { debugRing } from '../debug/ring.ts';
 import { SCENE_COLOR_FORMAT } from '../frame/targets.ts';
+import { isSoftwareWebGpuAdapter } from '../testing/software-adapter.ts';
 import { BuildersGatePass } from './pass.ts';
 import type { BuildersGateState } from './types.ts';
 
 const W = 256;
 const H = 192;
 
-async function requestGpuDevice(): Promise<GPUDevice | null> {
+async function requestGpuDevice(): Promise<{
+  readonly adapter: GPUAdapter;
+  readonly device: GPUDevice;
+} | null> {
   if (typeof navigator === 'undefined' || !('gpu' in navigator)) return null;
   const adapter = await navigator.gpu.requestAdapter();
   if (!adapter) return null;
   const requiredFeatures: GPUFeatureName[] = [];
   if (adapter.features.has('shader-f16')) requiredFeatures.push('shader-f16');
-  return adapter.requestDevice({ requiredFeatures });
+  const device = await adapter.requestDevice({ requiredFeatures });
+  return { adapter, device };
 }
 
 function makeOpenRing(): RingSpec {
@@ -174,8 +179,10 @@ function countDiffPixels(a: Uint16Array, b: Uint16Array): number {
 
 describe('BuildersGatePass WebGPU hardware verification', () => {
   it('renders Builders’ Jump Gate portal, depth-occludes cleanly, responds to charge/jump, and freezes 0-byte under reducedMotion', async () => {
-    const device = await requestGpuDevice();
-    if (!device) return;
+    const gpu = await requestGpuDevice();
+    if (!gpu) return;
+    const { adapter, device } = gpu;
+    const isSoftware = isSoftwareWebGpuAdapter(adapter);
 
     device.pushErrorScope('validation');
     const pass = new BuildersGatePass();
@@ -290,8 +297,10 @@ describe('BuildersGatePass WebGPU hardware verification', () => {
           device.queue.submit([enc.finish()]);
           await device.queue.onSubmittedWorkDone();
         });
-        console.info(`gpu.builders-gate.encode normalised = ${m.normalisedMs.toFixed(4)} ms/frame`);
-        expect(m.normalisedMs).toBeLessThan(5.0);
+        console.info(
+          `gpu.builders-gate.encode normalised = ${m.normalisedMs.toFixed(4)} ms/frame (sw=${isSoftware})`,
+        );
+        expect(m.normalisedMs).toBeLessThan(isSoftware ? 50.0 : 5.0);
       } finally {
         colorTex.destroy();
         depthTex.destroy();
