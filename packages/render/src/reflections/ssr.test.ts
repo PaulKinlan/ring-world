@@ -3,6 +3,7 @@ import { invert, mat4, viewProjection } from '../frame/camera.ts';
 import { unprojectReversedZ } from '../wgsl/depth.ts';
 import { PROBE_WGSL } from './probe.ts';
 import {
+  buildSsrResolveWgsl,
   buildSsrWgsl,
   computeHiZMips,
   HIZ_WGSL,
@@ -12,6 +13,7 @@ import {
   reflectDirection,
   roughnessFade,
   SSR_CLASSIFY_WGSL,
+  SSR_RESOLVE_F16_WGSL,
   SSR_RESOLVE_WGSL,
   SSR_WGSL,
   screenEdgeFade,
@@ -247,6 +249,31 @@ describe('quarter-trace temporal resolve kernel (#736)', () => {
     );
     expect(f16).toContain(
       'return vec3<f16>(sanitizeSsrRgb(textureSampleLevel(probeTex, probeSampler, uv, lod).rgb));',
+    );
+  });
+
+  it('builds shader-f16 SSR temporal resolve with overflow-safe hole fill and early-outs rough/probe-only rays before unproject (#736)', () => {
+    expect(SSR_RESOLVE_WGSL).toBe(buildSsrResolveWgsl(false));
+    expect(SSR_RESOLVE_F16_WGSL).toBe(buildSsrResolveWgsl(true));
+    expect(SSR_RESOLVE_WGSL).not.toContain('enable f16;');
+    expect(SSR_RESOLVE_WGSL).toContain('alias sr_hf = f32;');
+    expect(SSR_RESOLVE_F16_WGSL.startsWith('enable f16;\n')).toBe(true);
+    expect(SSR_RESOLVE_F16_WGSL).toContain('alias sr_hf = f16;');
+    expect(SSR_RESOLVE_F16_WGSL).toContain('alias sr_hvec3 = vec3<f16>;');
+    expect(SSR_RESOLVE_F16_WGSL).toContain('alias sr_hvec4 = vec4<f16>;');
+    expect(SSR_RESOLVE_F16_WGSL).toContain('if (hasL) { sum += vec4<f32>(rawL); cnt += 1.0; }');
+
+    for (const ssrCode of [SSR_WGSL, buildSsrWgsl(true)]) {
+      const sampleFn = ssrCode.slice(ssrCode.indexOf('fn evalWaterSsrSample('));
+      const earlyIdx = sampleFn.indexOf('if (probeOnlyFlag || roughFade <= 0.002)');
+      const waterDepthIdx = sampleFn.indexOf('textureLoad(waterDepthTex');
+      const intersectIdx = sampleFn.indexOf('intersectWaterDist(');
+      expect(earlyIdx).toBeGreaterThan(-1);
+      expect(waterDepthIdx).toBeGreaterThan(earlyIdx);
+      expect(intersectIdx).toBeGreaterThan(earlyIdx);
+    }
+    expect(buildSsrWgsl(true)).toContain(
+      'textureStore(rawOut, outPx, vec4<f32>(vec3<f32>(probeCol), 0.0));',
     );
   });
 });

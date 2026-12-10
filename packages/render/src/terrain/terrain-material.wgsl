@@ -107,6 +107,30 @@ fn surfaceOctEncode(n: vec3<f32>) -> vec2<f32> {
   return p * 0.5 + 0.5;
 }
 
+fn surfaceOctSignH(v: sm_v2) -> sm_v2 {
+  return sm_v2(
+    select(sm_f(-1.0), sm_f(1.0), v.x >= sm_f(0.0)),
+    select(sm_f(-1.0), sm_f(1.0), v.y >= sm_f(0.0)),
+  );
+}
+
+fn surfaceOctEncodeH(n: sm_v3) -> sm_v2 {
+  let invL1 = sm_f(1.0) / max(abs(n.x) + abs(n.y) + abs(n.z), sm_f(1e-4));
+  var p = n.xy * invL1;
+  if (n.z < sm_f(0.0)) {
+    p = (sm_v2(sm_f(1.0)) - abs(p.yx)) * surfaceOctSignH(p);
+  }
+  return clamp(p * sm_f(0.5) + sm_f(0.5), sm_v2(sm_f(0.0)), sm_v2(sm_f(1.0)));
+}
+
+fn surfaceRotateToWorldH(localN: sm_v3, c: sm_f, s: sm_f) -> sm_v3 {
+  return sm_v3(
+    localN.x * c - localN.z * s,
+    localN.y,
+    localN.x * s + localN.z * c,
+  );
+}
+
 fn surfaceRotateToWorld(localN: vec3<f32>, cylCosSin: vec2<f32>) -> vec3<f32> {
   return surfaceSafeNormalize(
     vec3<f32>(
@@ -1440,7 +1464,7 @@ fn evaluateTerrainSurfaceGrad(
 }
 
 // Single-scale planar fine tap for the lightweight prepass normalRoughness path.
-fn surfaceSampleFinePlanar(
+fn surfaceSampleFineNormalPlanar(
   layerId: u32,
   detailXY: vec2<f32>,
   dxXY: vec2<f32>,
@@ -1448,38 +1472,27 @@ fn surfaceSampleFinePlanar(
   macroN: vec3<f32>,
   fineFade: f32,
   activeWeight: f32,
-) -> SurfaceTap {
+) -> sm_v3 {
   let clampedId = min(layerId, 15u);
   let st = surfaceMat.layerStats[clampedId];
   let invTile = st.x;
-  let meanH = st.y;
-  let meanR = st.z;
   let resident = st.w;
   let macroH = sm_v3(macroN);
 
   if (activeWeight <= 0.03 || resident < 0.5 || fineFade <= 0.005) {
-    var flatTap: SurfaceTap;
-    flatTap.normal = macroH;
-    flatTap.height = sm_f(meanH);
-    flatTap.roughness = sm_f(meanR);
-    return flatTap;
+    return macroH;
   }
 
   let lIdx = i32(clampedId);
   let uv = detailXY * invTile;
   let duvDx = dxXY * invTile;
   let duvDy = dyXY * invTile;
+  // Prepass omits height/roughness texture fetches: GTAO/contact only consume .rg/.a,
+  // and SSR skips terrain (flagByte <= 2/255 <= 0.01) (#736).
   let nRg = textureSampleGrad(surfaceNormalTex, surfaceSampler, uv, lIdx, duvDx, duvDy).rg;
-  let hr = textureSampleGrad(surfaceHrTex, surfaceSampler, uv, lIdx, duvDx, duvDy).rg;
   let tN = sm_v3(surfaceDecodeNormal(nRg, 1.35 * fineFade));
   let nZ = sm_v3(tN.x + macroH.x, tN.y + macroH.y, abs(tN.z) * macroH.z);
-  let ff = sm_f(fineFade);
-
-  var out: SurfaceTap;
-  out.normal = surfaceSafeNormalizeH(nZ, macroH);
-  out.height = mix(sm_f(meanH), sm_f(hr.r), ff);
-  out.roughness = mix(sm_f(meanR), sm_f(hr.g), ff);
-  return out;
+  return surfaceSafeNormalizeH(nZ, macroH);
 }
 
 // Lightweight prepass normalRoughness evaluator (#794): omits discarded albedo/cavity/strata,
@@ -1498,13 +1511,16 @@ fn evaluateTerrainSurfacePrepassGrad(
   cylCosSin: vec2<f32>,
 ) -> vec4<f32> {
   let macroN = surfaceSafeNormalize(macroNormal, vec3<f32>(0.0, 0.0, 1.0));
+  let macroH = sm_v3(macroN);
+  let cylC = sm_f(cylCosSin.x);
+  let cylS = sm_f(cylCosSin.y);
   let isWater = materialId == 0u;
   let flagByte = select(1.0 / 255.0, 2.0 / 255.0, isWater);
   let enabledMix = clamp(surfaceMat.flags.x, 0.0, 1.0);
   if (enabledMix <= 0.0 || isWater) {
-    let worldN = surfaceRotateToWorld(macroN, cylCosSin);
+    let worldNH = surfaceRotateToWorldH(macroH, cylC, cylS);
     let rClamp = clamp(baseRoughness, 0.04, 1.0);
-    return vec4<f32>(surfaceOctEncode(worldN), rClamp, flagByte);
+    return vec4<f32>(vec2<f32>(surfaceOctEncodeH(worldNH)), rClamp, flagByte);
   }
 
   let slope = clamp(1.0 - clamp(macroN.z, 0.0, 1.0), 0.0, 1.0);
@@ -1531,13 +1547,12 @@ fn evaluateTerrainSurfacePrepassGrad(
       }
     }
     let finalRough = clamp(mix(baseRoughness, f32(roughness), enabledMix), 0.04, 1.0);
-    let worldN = surfaceRotateToWorld(macroN, cylCosSin);
-    return vec4<f32>(surfaceOctEncode(worldN), finalRough, flagByte);
+    let worldNH = surfaceRotateToWorldH(macroH, cylC, cylS);
+    return vec4<f32>(vec2<f32>(surfaceOctEncodeH(worldNH)), finalRough, flagByte);
   }
 
   let prepassMaxLayers = min(surfaceMat.flags.y, 2.0);
   var roughness = sm_f(clamp(baseRoughness, 0.04, 1.0));
-  let macroH = sm_v3(macroN);
   var localN = macroH;
 
   if (!snowFull) {
@@ -1584,26 +1599,14 @@ fn evaluateTerrainSurfacePrepassGrad(
       surfaceMat.layerIds.w,
       iB == 3u,
     );
-    let tapA = surfaceSampleFinePlanar(idA, detailPosM.xy, posDx.xy, posDy.xy, macroN, fineFade, vA);
-    let tapB = surfaceSampleFinePlanar(idB, detailPosM.xy, posDx.xy, posDy.xy, macroN, fineFade, vB);
+    let tapNA = surfaceSampleFineNormalPlanar(idA, detailPosM.xy, posDx.xy, posDy.xy, macroN, fineFade, vA);
+    let tapNB = surfaceSampleFineNormalPlanar(idB, detailPosM.xy, posDx.xy, posDy.xy, macroN, fineFade, vB);
 
     let bA = select(select(select(baseW.x, baseW.y, iA == 1u), baseW.z, iA == 2u), baseW.w, iA == 3u);
     let bB = select(select(select(baseW.x, baseW.y, iB == 1u), baseW.z, iB == 2u), baseW.w, iB == 3u);
-    let c = max(surfaceMat.strata.z, 0.02);
-    let scA = bA * (1.0 + clamp(f32(tapA.height), 0.0, 1.0));
-    let scB = bB * (1.0 + clamp(f32(tapB.height), 0.0, 1.0));
-    let top = max(select(-1.0, scA, bA > 0.0), select(-1.0, scB, bB > 0.0));
-    let flr = top - c;
-    let rAraw = select(0.0, max(scA - flr, 0.0), bA > 0.0);
-    let rBraw = select(0.0, max(scB - flr, 0.0), bB > 0.0);
-    let rSum = rAraw + rBraw;
-    let rawA = select(bA, rAraw / max(rSum, 1e-6), rSum > 1e-6);
-    let rawB = select(bB, rBraw / max(rSum, 1e-6), rSum > 1e-6);
-    let wA = sm_f(mix(bA, rawA, fineFade));
-    let wB = sm_f(mix(bB, rawB, fineFade));
-    let ff = sm_f(fineFade);
-    let stA = surfaceMat.layerStats[min(idA, 15u)];
-    let stB = surfaceMat.layerStats[min(idB, 15u)];
+    let wSum = max(bA + bB, 1e-4);
+    let wA = sm_f(bA / wSum);
+    let wB = sm_f(bB / wSum);
     let tA = select(
       select(select(surfaceMat.layerTint0.a, surfaceMat.layerTint1.a, iA == 1u), surfaceMat.layerTint2.a, iA == 2u),
       surfaceMat.layerTint3.a,
@@ -1614,16 +1617,13 @@ fn evaluateTerrainSurfacePrepassGrad(
       surfaceMat.layerTint3.a,
       iB == 3u,
     );
-    let rA = clamp(sm_f(tA) + (tapA.roughness - sm_f(stA.z)) * ff, sm_f(0.06), sm_f(0.98));
-    let rB = clamp(sm_f(tB) + (tapB.roughness - sm_f(stB.z)) * ff, sm_f(0.06), sm_f(0.98));
-    roughness = rA * wA + rB * wB;
-    localN = surfaceSafeNormalizeH(tapA.normal * wA + tapB.normal * wB, macroH);
+    roughness = clamp(sm_f(tA), sm_f(0.06), sm_f(0.98)) * wA + clamp(sm_f(tB), sm_f(0.06), sm_f(0.98)) * wB;
+    localN = surfaceSafeNormalizeH(tapNA * wA + tapNB * wB, macroH);
   }
 
   if (TER_HAS_SNOW && snowMask > 0.005) {
     let snowId = u32(clamp(surfaceMat.snowColor.a, 0.0, 15.0));
-    let snowSt = surfaceMat.layerStats[snowId];
-    let sSnow = surfaceSampleFinePlanar(
+    let snowN = surfaceSampleFineNormalPlanar(
       snowId,
       detailPosM.xy,
       posDx.xy,
@@ -1632,26 +1632,22 @@ fn evaluateTerrainSurfacePrepassGrad(
       fineFade,
       snowMask,
     );
-    let snowR = clamp(sm_f(surfaceMat.strataColorA.a) + (sSnow.roughness - sm_f(snowSt.z)) * sm_f(fineFade), sm_f(0.08), sm_f(0.96));
+    let snowR = clamp(sm_f(surfaceMat.strataColorA.a), sm_f(0.08), sm_f(0.96));
     let smH = sm_f(snowMask);
     if (snowFull) {
       roughness = snowR;
-      localN = sSnow.normal;
+      localN = snowN;
     } else {
       roughness = mix(roughness, snowR, smH);
-      localN = surfaceSafeNormalizeH(mix(localN, sSnow.normal, smH), macroH);
+      localN = surfaceSafeNormalizeH(mix(localN, snowN, smH), macroH);
     }
   }
 
   let finalRough = clamp(mix(baseRoughness, f32(roughness), enabledMix), 0.04, 1.0);
-  let finalLocalN = vec3<f32>(surfaceSafeNormalizeH(mix(macroH, localN, sm_f(enabledMix)), macroH));
-  // finalLocalN is already normalized above; inline cylinder rotation avoids a redundant normalize.
-  let worldN = vec3<f32>(
-    finalLocalN.x * cylCosSin.x - finalLocalN.z * cylCosSin.y,
-    finalLocalN.y,
-    finalLocalN.x * cylCosSin.y + finalLocalN.z * cylCosSin.x,
-  );
-  return vec4<f32>(surfaceOctEncode(worldN), finalRough, flagByte);
+  let finalLocalN = surfaceSafeNormalizeH(mix(macroH, localN, sm_f(enabledMix)), macroH);
+  // finalLocalN is already normalized above; rotate and octEncode in sm_v3/sm_f (f16 on Metal 3).
+  let worldNH = surfaceRotateToWorldH(finalLocalN, cylC, cylS);
+  return vec4<f32>(vec2<f32>(surfaceOctEncodeH(worldNH)), finalRough, flagByte);
 }
 
 // Convenience single-call fragment entry point for `terrain.wgsl`.

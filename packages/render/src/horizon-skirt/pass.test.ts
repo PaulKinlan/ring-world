@@ -977,6 +977,10 @@ describe('OverviewSkirtPass OOM & resize lifecycle (#847)', () => {
     expect(pass.lastUsedF16).toBe(false);
     expect(shaderLabels).toContain('horizon-skirt wgsl.f16');
     expect(shaderLabels).toContain('horizon-skirt wgsl');
+    expect(OVERVIEW_SKIRT_SHADER_WGSL).toContain(
+      'let pBias = vec2<f32>(0.5 + frame.jitter.x * 0.5, 0.5 - frame.jitter.y * 0.5);',
+    );
+    expect(OVERVIEW_SKIRT_SHADER_F16_WGSL).toContain('let pBias = vec2<f32>');
     pass.destroy();
   });
 });

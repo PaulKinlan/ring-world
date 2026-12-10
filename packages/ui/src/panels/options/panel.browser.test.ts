@@ -285,4 +285,56 @@ describe('options panel browser integration', () => {
       root.remove();
     }
   });
+
+  it('toggles Show FPS / Perf HUD in core Options, persists to storage, invokes setPerfHud, and resets cleanly', async () => {
+    const root = document.createElement('div');
+    root.style.cssText = 'position:fixed;inset:0;pointer-events:none';
+    document.body.append(root);
+    const perfHudCalls: boolean[] = [];
+    const mem = new Map<string, string>();
+    const storage = {
+      getItem: (k: string) => mem.get(k) ?? null,
+      setItem: (k: string, v: string) => void mem.set(k, v),
+    };
+    const ui = mountUi(
+      root,
+      fakeApi({
+        storage,
+        setPerfHud: (enabled) => perfHudCalls.push(enabled),
+      }),
+    );
+    try {
+      expect(perfHudCalls).toEqual([]);
+      root.querySelector<HTMLButtonElement>('.aw-opt-trigger')?.click();
+      const btn = root.querySelector<HTMLButtonElement>('button[data-opt-toggle="showPerfHud"]');
+      expect(btn).not.toBeNull();
+      expect(btn?.getAttribute('aria-pressed')).toBe('false');
+      expect(btn?.textContent).toBe('Off');
+
+      btn?.click();
+      expect(btn?.getAttribute('aria-pressed')).toBe('true');
+      expect(btn?.textContent).toBe('On');
+      expect(perfHudCalls).toEqual([true]);
+      expect(JSON.parse(mem.get(OPTIONS_STORAGE_KEY) ?? '{}')).toMatchObject({
+        showPerfHud: true,
+      });
+
+      btn?.click();
+      expect(btn?.getAttribute('aria-pressed')).toBe('false');
+      expect(btn?.textContent).toBe('Off');
+      expect(perfHudCalls).toEqual([true, false]);
+
+      // Turning back ON then hitting Reset Defaults restores Off and invokes setPerfHud(false).
+      btn?.click();
+      expect(perfHudCalls).toEqual([true, false, true]);
+      const resetBtn = root.querySelector<HTMLButtonElement>('.aw-opt-footer button.aw-opt-btn');
+      resetBtn?.click();
+      expect(btn?.getAttribute('aria-pressed')).toBe('false');
+      expect(btn?.textContent).toBe('Off');
+      expect(perfHudCalls).toEqual([true, false, true, false]);
+    } finally {
+      ui.destroy();
+      root.remove();
+    }
+  });
 });

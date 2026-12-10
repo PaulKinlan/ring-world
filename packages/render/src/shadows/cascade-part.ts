@@ -20,6 +20,7 @@ import {
 } from '@arcward/core';
 import { obs } from '@arcward/obs';
 import {
+  CASCADE_FADE_FRACTION,
   type CascadeFrame,
   type CascadeInput,
   computeCascades,
@@ -266,6 +267,23 @@ export class CascadeShadowPart implements ShadowPart {
     for (let j = 0; j < casters.length; j++) {
       const m = (casters[j] as ShadowCaster).activeCascadeMask;
       combinedMask |= m === undefined ? 0xffffffff : m;
+    }
+    // Trim published GPU cascade count to the highest cascade with active casters so lit
+    // shaders skip 4x textureGatherCompare fetches on empty cleared layers (e.g. Cascade 3
+    // when only TreeShadowCaster is active, or all cascades in open treeless landscapes).
+    let activeCount = 0;
+    for (let i = count - 1; i >= 0; i--) {
+      if ((combinedMask & (1 << i)) !== 0) {
+        activeCount = i + 1;
+        break;
+      }
+    }
+    if (activeCount < count) {
+      const O = SHADOW_UNIFORM_OFFSETS;
+      resources.uniformData[O.cascadeInfo] = activeCount;
+      resources.uniformData[O.cascadeInfo + 3] =
+        activeCount > 0 ? (frame.farM[activeCount - 1] ?? 0) * CASCADE_FADE_FRACTION : 0;
+      resources.markDirty();
     }
     const circ = ctx.ring.circumferenceM;
     let drawMask = 0;
@@ -528,7 +546,10 @@ export class CascadeShadowPart implements ShadowPart {
       (frame.mapSize * 0.5);
     const errDepthM =
       Math.abs(tz - (frame.viewProj[mOff + 14] as number)) * (frame.depthRangeM[i] ?? 0);
-    if (errTexels >= 1.5 || errDepthM >= 10) return false;
+    // CASCADE_MARGIN_TEXELS = 4 leaves 2.0 texels beyond 3x3 PCF + half-texel snap; allow an
+    // extra 0.5 texels on Cascade 3 when Cascade 2 already drew this frame to prevent pile-ups.
+    const maxErrTexels = i === 3 && (drewMask & (1 << 2)) !== 0 ? 2.5 : 2.0;
+    if (errTexels >= maxErrTexels || errDepthM >= 20) return false;
 
     const uOff = SHADOW_UNIFORM_OFFSETS.cascadeViewProj + mOff;
     for (let k = 0; k < 12; k++) {

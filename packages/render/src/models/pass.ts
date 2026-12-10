@@ -37,6 +37,7 @@ import {
   type FrameHookPass,
   type HifiFrameContext,
 } from '../frame/hifi-hooks.ts';
+import { CASTER_REACH_M, type CascadeFrame } from '../shadows/cascades.ts';
 import {
   registerShadowCaster,
   SHADOW_DEPTH_STENCIL,
@@ -44,6 +45,7 @@ import {
   type ShadowCaster,
   shadowCasterLayout,
 } from '../shadows/casters.ts';
+import { MAX_CASCADES } from '../shadows/layout.ts';
 import { ShadowResources } from '../shadows/resources.ts';
 import { isOneillWindowStrip, windowBandPairCount } from '../sky/oneill.ts';
 import {
@@ -243,6 +245,107 @@ export function interleaveModelVertices(m: DecodedModel): ArrayBuffer {
   return buf;
 }
 
+/**
+ * Computes the union bitmask (bit `c` = cascade `c`) of shadow cascades that active model
+ * instances can cast into along `cascades.sun`. Allocates nothing per call and stops early
+ * once all valid cascades are active.
+ */
+export function computeModelShadowCascadeMask(
+  instances: Float32Array,
+  instanceCount: number,
+  radii: Float32Array,
+  cascades: CascadeFrame,
+  reachM: number = CASTER_REACH_M,
+  drawableModels?: Uint8Array | null,
+  modelLimit: number = MAX_MODELS,
+): number {
+  const cCount = Math.min(MAX_CASCADES, Math.max(0, cascades.count | 0));
+  if (cCount === 0 || instanceCount <= 0) return 0;
+  const rawSunX = cascades.sun[0] ?? 0;
+  const rawSunY = cascades.sun[1] ?? 0;
+  const rawSunZ = cascades.sun[2] ?? 0;
+  if (!(rawSunZ > 0)) return 0;
+  const sunLen = Math.hypot(rawSunX, rawSunY, rawSunZ);
+  if (!(sunLen > 1e-9) || !Number.isFinite(sunLen)) return 0;
+  const invSunLen = 1 / sunLen;
+  const sunX = rawSunX * invSunLen;
+  const sunY = rawSunY * invSunLen;
+  const sunZ = rawSunZ * invSunLen;
+
+  const safeReach =
+    reachM === Number.POSITIVE_INFINITY
+      ? Number.POSITIVE_INFINITY
+      : Number.isFinite(reachM) && reachM > 0
+        ? reachM
+        : 0;
+  const spheres = cascades.sphere;
+  let validCascadeMask = 0;
+  for (let c = 0; c < cCount; c++) {
+    const so = c * 4;
+    const sx = spheres[so] ?? NaN;
+    const sy = spheres[so + 1] ?? NaN;
+    const sz = spheres[so + 2] ?? NaN;
+    const sr = spheres[so + 3] ?? 0;
+    if (sr > 0 && Number.isFinite(sx + sy + sz + sr)) {
+      validCascadeMask |= 1 << c;
+    }
+  }
+  if (validCascadeMask === 0) return 0;
+
+  const maxInst = Math.min(
+    Math.floor(instanceCount),
+    Math.floor(instances.length / MODEL_INSTANCE_STRIDE),
+  );
+  const maxModels = Math.min(
+    MAX_MODELS,
+    radii.length,
+    Math.max(0, Math.floor(modelLimit)),
+    drawableModels ? drawableModels.length : MAX_MODELS,
+  );
+  if (maxInst <= 0 || maxModels <= 0) return 0;
+
+  let mask = 0;
+  for (let i = 0; i < maxInst; i++) {
+    const o = i * MODEL_INSTANCE_STRIDE;
+    const m = instances[o + F.modelIndex] as number;
+    const fade = instances[o + F.fade] as number;
+    if (!(m >= 0 && m < maxModels) || !(fade > 0)) continue;
+    const mi = m | 0;
+    if (drawableModels && drawableModels[mi] === 0) continue;
+    const baseR = radii[mi] as number;
+    if (!(baseR > 0)) continue;
+    const scale = instances[o + F.scale] as number;
+    const r = baseR * Math.max(scale, 0);
+    if (!(r > 0)) continue;
+    const cx = instances[o + F.x] as number;
+    const cy = instances[o + F.y] as number;
+    const cz = instances[o + F.z] as number;
+    if (!Number.isFinite(cx) || !Number.isFinite(cy) || !Number.isFinite(cz)) continue;
+
+    for (let c = 0; c < cCount; c++) {
+      const bit = 1 << c;
+      if ((mask & bit) !== 0 || (validCascadeMask & bit) === 0) continue;
+      const so = c * 4;
+      const sx = spheres[so] as number;
+      const sy = spheres[so + 1] as number;
+      const sz = spheres[so + 2] as number;
+      const sr = spheres[so + 3] as number;
+      const rx = cx - sx;
+      const ry = cy - sy;
+      const rz = cz - sz;
+      const rSum = sr + r;
+      const proj = rx * sunX + ry * sunY + rz * sunZ;
+      if (proj < -rSum || proj > rSum + safeReach) continue;
+      const perpSq = rx * rx + ry * ry + rz * rz - proj * proj;
+      if (perpSq <= rSum * rSum) {
+        mask |= bit;
+        if (mask === validCascadeMask) return mask;
+      }
+    }
+  }
+  return mask;
+}
+
 export class ModelPass implements FrameHookPass {
   readonly name = 'models';
   readonly order = MODELS_PASS_ORDER;
@@ -376,11 +479,22 @@ export class ModelPass implements FrameHookPass {
     depthStencilAttachment: this.#depthReadOnly,
   };
 
-  readonly #caster: ShadowCaster = {
-    name: 'models',
-    prepareShadow: (ctx) => this.#prepare(ctx),
-    drawShadow: (pass) => this.#drawShadow(pass),
-  };
+  #shadowCascadeMask = 0;
+  readonly #shadowDrawable = new Uint8Array(MAX_MODELS);
+
+  #makeCaster(): ShadowCaster {
+    const self = this;
+    return {
+      name: 'models',
+      get activeCascadeMask(): number {
+        return self.#shadowCascadeMask;
+      },
+      prepareShadow: (ctx, cascades) => self.#prepareShadow(ctx, cascades),
+      drawShadow: (pass, cascade) => self.#drawShadow(pass, cascade),
+    };
+  }
+
+  readonly #caster: ShadowCaster = this.#makeCaster();
 
   constructor(opts: ModelPassOptions = {}) {
     this.#getModel = opts.getModel ?? null;
@@ -489,10 +603,16 @@ export class ModelPass implements FrameHookPass {
     this.#instances.set(packed.subarray(0, floats));
     this.#count = n;
     this.#preparedFor = null;
+    if (n === 0) this.#shadowCascadeMask = 0;
   }
 
   get instanceCount(): number {
     return this.#count;
+  }
+
+  /** Bitmask of shadow cascades this pass will cast into on the current frame. */
+  get shadowCascadeMask(): number {
+    return this.#shadowCascadeMask;
   }
 
   get stats(): Readonly<ModelPassStats> {
@@ -1128,6 +1248,7 @@ export class ModelPass implements FrameHookPass {
     this.#preparedSeq = undefined;
     this.#entries = 0;
     this.#visibleEntries = 0;
+    this.#shadowCascadeMask = 0;
     this.#radiusKnown.fill(0);
     this.#wasmRadii.fill(-1);
     const none = undefined as unknown as GPUTextureView;
@@ -1776,8 +1897,69 @@ export class ModelPass implements FrameHookPass {
     return draws;
   }
 
-  #drawShadow(pass: GPURenderPassEncoder): void {
-    if (this.#entries === 0 || !this.#pShadow || !this.#pShadowFade || !this.#bindGroup) return;
+  #prepareShadow(ctx: FrameContext, cascades: CascadeFrame): void {
+    this.#shadowCascadeMask = 0;
+    this.#prepare(ctx);
+    if (
+      this.#entries === 0 ||
+      this.#maxModel < 0 ||
+      !this.#pShadow ||
+      !this.#pShadowFade ||
+      !this.#bindGroup
+    ) {
+      return;
+    }
+    const lastModel = Math.min(this.#maxModel, MAX_MODELS - 1);
+    let anyDrawable = false;
+    for (let m = 0; m <= lastModel; m++) {
+      const ok = this.#radiusKnown[m] === 1 && this.#hasDrawableShadowMesh(m);
+      this.#shadowDrawable[m] = ok ? 1 : 0;
+      if (ok) anyDrawable = true;
+    }
+    if (!anyDrawable) return;
+    this.#shadowCascadeMask = computeModelShadowCascadeMask(
+      this.#instances,
+      this.#count,
+      this.#radius,
+      cascades,
+      CASTER_REACH_M,
+      this.#shadowDrawable,
+      lastModel + 1,
+    );
+  }
+
+  #hasDrawableShadowMesh(m: number): boolean {
+    if (this.#getModel) {
+      for (let lod = 0; lod < MODEL_LOD_COUNT; lod++) {
+        const model = this.#getModel(m, lod);
+        if (model && resolveLodRange(model, lod)) return true;
+      }
+      return false;
+    }
+    const store = this.#store;
+    const entry = this.#manifest?.models[m];
+    if (!store || !entry) return false;
+    for (let lod = 0; lod < MODEL_LOD_COUNT; lod++) {
+      const buf = store.get(entry.id, lod);
+      if (buf && buf.indexCount > 0) return true;
+    }
+    if (this.#requested[m] === 0) {
+      this.#requested[m] = 1;
+      void store.request(entry.id, 0);
+    }
+    return false;
+  }
+
+  #drawShadow(pass: GPURenderPassEncoder, cascade: number): void {
+    if (
+      this.#entries === 0 ||
+      !this.#pShadow ||
+      !this.#pShadowFade ||
+      !this.#bindGroup ||
+      (this.#shadowCascadeMask & (1 << cascade)) === 0
+    ) {
+      return;
+    }
     this.#drawState.vb = null;
     this.#drawState.ib = null;
     let draws = 0;
