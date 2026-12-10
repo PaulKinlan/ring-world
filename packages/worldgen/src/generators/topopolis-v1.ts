@@ -1,0 +1,171 @@
+// Topopolis cylinder generator (`'topopolis-v1'`, design 36): a very long, narrow closed habitat
+// whose interior is crossed lengthwise by four meandering rivers and closed at both ends by
+// mountain barriers. Pure deterministic math via @arcward/detmath + @arcward/noise.
+// The four river courses stay in fixed circumferential lanes (`1 / 4` of the circumference
+// apart) and swing less than half the lane spacing, so they never cross.
+import {
+  floorMod,
+  type MaterialId,
+  TILE_BASE_M,
+  TILE_HEIGHT_SAMPLES,
+  TILE_MATERIAL_SAMPLES,
+  type TileData,
+  type TileKey,
+} from '@arcward/core';
+import { clamp, dsin, smoothstep } from '@arcward/detmath';
+import { fbm2, ridged2 } from '@arcward/noise';
+import {
+  LOCAL_CELL0_M,
+  type RingContext,
+  SEA_LEVEL_M,
+  TERRAIN_OCTAVES,
+} from '../context/ring-context.ts';
+import { assertTileLevel, octavesForLevel } from '../terrain/layers.ts';
+import { createCylinderGenerator } from './cylinder-generator.ts';
+import type { WorldGenerator } from './types.ts';
+
+const TWO_PI = 2 * Math.PI;
+const INV_LOCAL_CELL0 = 1 / LOCAL_CELL0_M;
+const RIVER_COUNT = 4;
+/** Peak circumferential swing of a river centre line, in circumference fractions. Below `1 / (2 * RIVER_COUNT)` so lanes never meet. */
+const MEANDER_SWING = 0.08;
+/** Axial distance over which a river completes one meander, as a multiple of the circumference. */
+const MEANDER_WAVELENGTHS_PER_CIRC = 1.5;
+/** Fraction of the half length where the end mountain barriers start to rise. */
+const BARRIER_START = 0.9;
+const RIVER_HALF_WIDTH = 0.012;
+const RIVER_BANK = 0.03;
+/** River bed depth below the land surface, in relief amplitudes: deep enough that every bed lies below sea level. */
+const RIVER_DEPTH_AMPS = 2;
+const DEFAULT_RADIUS_M = 88_658;
+
+function reliefAmplitudeM(ctx: RingContext): number {
+  const r =
+    Number.isFinite(ctx.spec.radiusM) && ctx.spec.radiusM > 0 ? ctx.spec.radiusM : DEFAULT_RADIUS_M;
+  return clamp(r * 0.0012, 60, 400);
+}
+
+function barrierPeakM(ctx: RingContext): number {
+  const r =
+    Number.isFinite(ctx.spec.radiusM) && ctx.spec.radiusM > 0 ? ctx.spec.radiusM : DEFAULT_RADIUS_M;
+  return clamp(r * 0.02, 600, 4_000);
+}
+
+/** Circumferential centre (fraction of the circumference, `[0, 1)`) of river `k` at axial offset `uM`. */
+function riverCentre(ctx: RingContext, k: number, uM: number): number {
+  const wavelengthM = ctx.spec.circumferenceM * MEANDER_WAVELENGTHS_PER_CIRC;
+  const phase = (uM / wavelengthM) * TWO_PI + ctx.builderBandPhase + k * 1.7;
+  return (k + 0.5) / RIVER_COUNT + MEANDER_SWING * dsin(phase);
+}
+
+/** Circular distance (circumference fraction) from `sNorm` to the nearest river centre line at `uM`. */
+function nearestRiverDistance(ctx: RingContext, sNorm: number, uM: number): number {
+  let best = 1;
+  for (let k = 0; k < RIVER_COUNT; k++) {
+    const d = Math.abs(floorMod(sNorm - riverCentre(ctx, k, uM) + 0.5, 1) - 0.5);
+    if (d < best) best = d;
+  }
+  return best;
+}
+
+function evalTopopolisHeight(ctx: RingContext, sAbsM: number, uM: number, octaves: number): number {
+  const c = ctx.spec.circumferenceM;
+  const sWrapM = floorMod(sAbsM, c);
+  const sNorm = sWrapM / c;
+  const uNorm = clamp(uM * ctx.invHalfWidthM, -1, 1);
+  const absU = Math.abs(uNorm);
+  const amp = reliefAmplitudeM(ctx);
+
+  // Rolling interior land kept above sea level (the lowest hill still sits above it), with macro
+  // variation periodic around the circumference.
+  const macro = fbm2(ctx.builderSeed, sNorm * ctx.builderPeriodS, uNorm * 6.0, ctx.builderOctaves);
+  let h = (0.75 + macro * 0.3) * amp;
+
+  let localH = 0;
+  const safeOct = Math.max(0, Math.min(TERRAIN_OCTAVES, Math.floor(octaves)));
+  if (safeOct > 0) {
+    const lx = sWrapM * INV_LOCAL_CELL0;
+    const ly = uM * INV_LOCAL_CELL0;
+    const localOct =
+      safeOct === TERRAIN_OCTAVES
+        ? ctx.localOctaves
+        : {
+            octaves: safeOct,
+            lacunarity: ctx.localOctaves.lacunarity,
+            gain: ctx.localOctaves.gain,
+            firstPeriodX: ctx.localOctaves.firstPeriodX,
+            firstPeriodY: 0,
+          };
+    const hills = fbm2(ctx.fbmSeed, lx, ly, localOct);
+    const ridges = ridged2(ctx.ridgedSeed, lx, ly, localOct) - 0.35;
+    localH = (hills * 0.72 + ridges * 0.28) * amp * 0.4;
+  }
+  h += localH;
+
+  // Rivers fade out under the end barriers so every channel ends against the mountains.
+  const barrierT = smoothstep(BARRIER_START, 1.0, absU);
+  const riverD = nearestRiverDistance(ctx, sNorm, uM);
+  const channel = 1 - smoothstep(RIVER_HALF_WIDTH, RIVER_HALF_WIDTH + RIVER_BANK, riverD);
+  h -= channel * (1 - barrierT) * RIVER_DEPTH_AMPS * amp;
+
+  // Mountain barriers closing both ends.
+  h += barrierT * barrierPeakM(ctx) * (0.7 + 0.3 * clamp(macro + 0.5, 0, 1));
+  return h;
+}
+
+function classifyTopopolisMaterial(ctx: RingContext, heightM: number, uNorm: number): MaterialId {
+  const ids = ctx.materialIds;
+  if (heightM <= SEA_LEVEL_M) return ids.water;
+  const amp = reliefAmplitudeM(ctx);
+  if (heightM < 3.5) return ids.sand;
+  const peak = barrierPeakM(ctx);
+  if (Math.abs(uNorm) > BARRIER_START && heightM > peak * 0.85) return ids.snow;
+  if (Math.abs(uNorm) > BARRIER_START || heightM > amp * 1.4) return ids.rock;
+  return ids.grass;
+}
+
+function topopolisGenerateTile(ctx: RingContext, key: TileKey): TileData {
+  const { level, ts, tu } = key;
+  assertTileLevel(level);
+  if (!Number.isSafeInteger(ts) || !Number.isSafeInteger(tu)) {
+    throw new RangeError(`topopolis-v1: tile coordinates (${ts}, ${tu}) must be safe integers`);
+  }
+  const step = 1 << level;
+  const octaves = octavesForLevel(level);
+  // Wrap `ts` only when the circumference holds a whole number of coarse tiles at this level.
+  const wrappedTs = ctx.tilesAround0 % step === 0 ? floorMod(ts, ctx.tilesAround0 / step) : ts;
+  const baseSM = wrappedTs * step * TILE_BASE_M;
+  const baseUM = tu * step * TILE_BASE_M;
+
+  const heights = new Float32Array(TILE_HEIGHT_SAMPLES * TILE_HEIGHT_SAMPLES);
+  const material = new Uint8Array(TILE_MATERIAL_SAMPLES * TILE_MATERIAL_SAMPLES);
+  let minH = Number.POSITIVE_INFINITY;
+  let maxH = Number.NEGATIVE_INFINITY;
+  for (let row = 0; row < TILE_HEIGHT_SAMPLES; row++) {
+    const uM = baseUM + (row - 1) * step;
+    const uNorm = clamp(uM * ctx.invHalfWidthM, -1, 1);
+    const mRow = row - 1;
+    for (let col = 0; col < TILE_HEIGHT_SAMPLES; col++) {
+      const h = evalTopopolisHeight(ctx, baseSM + (col - 1) * step, uM, octaves);
+      heights[row * TILE_HEIGHT_SAMPLES + col] = h;
+      if (h < minH) minH = h;
+      if (h > maxH) maxH = h;
+      const mCol = col - 1;
+      if (mRow >= 0 && mRow < TILE_MATERIAL_SAMPLES && mCol >= 0 && mCol < TILE_MATERIAL_SAMPLES) {
+        material[mRow * TILE_MATERIAL_SAMPLES + mCol] = classifyTopopolisMaterial(ctx, h, uNorm);
+      }
+    }
+  }
+  return { key, ringKey: ctx.ringKey, heights, material, minH, maxH };
+}
+
+export const topopolisV1Generator: WorldGenerator = createCylinderGenerator({
+  id: 'topopolis-v1',
+  label: "Topopolis (Heaven's River)",
+  summary:
+    'Very long closed cylinder with four meandering rivers along its length and mountain barriers at both ends.',
+  supportsEnds: Object.freeze(['caps'] as const),
+  evalHeight: evalTopopolisHeight,
+  classifyMaterial: classifyTopopolisMaterial,
+  generateTile: topopolisGenerateTile,
+});
