@@ -215,6 +215,7 @@ describe('MeadowButterfliesPass (WebGPU, ?flags=meadow-butterflies)', () => {
     const frozenB = (await captureFrame(r)).rgba;
     expect(diffPixels(bare, frozenA, 4)).toBeGreaterThan(30);
     expect(diffPixels(frozenA, frozenB, 0)).toBe(0);
+    expect(pass.stats.lastUploadedBytes).toBe(0);
     expect(fatalErrors).toEqual([]);
   });
 
@@ -269,11 +270,22 @@ describe('MeadowButterfliesPass (WebGPU, ?flags=meadow-butterflies)', () => {
     expect(pass.stats.lastDrawCalls).toBe(1);
     expect(pass.stats.lastVisibleCount).toBeGreaterThan(0);
 
-    // 2. Over O'Neill Option B glass window strip -> strictly 0 draws
+    // 2. Over O'Neill Option B glass window strip -> strictly 0 draws (explicit bands: 6 & defaulted oneill-banded-v1)
     view.set({ s: windowCenterS }, true);
     await captureFrame(r);
     expect(pass.stats.lastDrawCalls).toBe(0);
     expect(pass.stats.lastSkippedReason).toBe('no-meadow');
+
+    const defaultedBandedCyl: RingSpec = {
+      ...cyl,
+      generator: 'oneill-banded-v1',
+      bands: undefined,
+    };
+    r.setRing(defaultedBandedCyl);
+    await captureFrame(r);
+    expect(pass.stats.lastDrawCalls).toBe(0);
+    expect(pass.stats.lastSkippedReason).toBe('no-meadow');
+    r.setRing(cyl);
 
     // 3. High AGL (> 45 m above meadow) -> strictly 0 draws
     view.set({ s: landCenterS, h: 90 }, true);

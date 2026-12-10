@@ -12,8 +12,8 @@ import {
   absS,
   FRAME_UNIFORMS_WGSL,
   type FrameContext,
+  floorMod,
   type RenderPass,
-  type RenderPassFactory,
   type RingSpec,
   TILE_BASE_M,
 } from '@arcward/core';
@@ -29,7 +29,9 @@ import {
   MEADOW_BUTTERFLIES_CAPS,
   MEADOW_BUTTERFLIES_FLAG,
   MEADOW_BUTTERFLIES_FROZEN_TIME_S,
+  MEADOW_BUTTERFLIES_HDR_CAP,
   MEADOW_BUTTERFLIES_INSTANCE_BYTES,
+  MEADOW_BUTTERFLIES_INSTANCE_FLOATS,
   MEADOW_BUTTERFLIES_MAX_INSTANCES,
   MEADOW_BUTTERFLIES_PASS_ORDER,
   type MeadowButterfliesHeightSampler,
@@ -72,10 +74,21 @@ export function buildMeadowButterfliesShaderWgsl(useF16 = false): string {
 /** Full composed WGSL shader source (`f32` fallback exported for unit/browser inspection). */
 export const MEADOW_BUTTERFLIES_SHADER_WGSL = buildMeadowButterfliesShaderWgsl(false);
 
+/** Full composed WGSL shader source with `enable f16;` packed varyings. */
+export const MEADOW_BUTTERFLIES_SHADER_F16_WGSL = buildMeadowButterfliesShaderWgsl(true);
+
+/** Returns true when `device` advertises `shader-f16` support. */
+export function deviceHasShaderF16(device: GPUDevice | null | undefined): boolean {
+  try {
+    return Boolean(device?.features?.has('shader-f16'));
+  } catch {
+    return false;
+  }
+}
+
 const MB_PARAMS_FLOATS = 12;
 const MB_PARAMS_BYTES = MB_PARAMS_FLOATS * 4;
-/** WCAG-calm HDR per-channel ceiling (`<= 0.55`). */
-export const MEADOW_BUTTERFLIES_HDR_CAP = 0.55;
+const MB_TIME_WRAP_S = 8192;
 /** Minimum sun visibility / elevation (`sin(0.08 rad) ~= 0.0799`) for daytime butterflies. */
 export const MEADOW_BUTTERFLIES_MIN_SUN_VISIBLE = 0.06;
 export const MEADOW_BUTTERFLIES_MIN_SUN_ELEV_RAD = 0.08;
@@ -90,6 +103,13 @@ const BUFFER_USAGE_STORAGE = 0x0080;
 export interface MeadowButterfliesDebugOverride {
   readonly sunVisible?: number;
   readonly sunDirLocal?: readonly [number, number, number];
+}
+
+export interface MeadowButterfliesPassOptions {
+  readonly enabled?: boolean;
+  readonly reducedMotion?: boolean;
+  readonly heightSampler?: MeadowButterfliesHeightSampler | null;
+  readonly debugOverride?: MeadowButterfliesDebugOverride | null;
 }
 
 function clamp01(v: number): number {
@@ -112,6 +132,8 @@ export class MeadowButterfliesPass implements RenderPass {
     lastCacheHit: false,
     lastSkippedReason: 'no-meadow',
     lastBindGroupRebuilds: 0,
+    lastUsedF16: false,
+    lastUploadedBytes: 0,
   };
 
   #initToken = 0;
@@ -149,7 +171,24 @@ export class MeadowButterfliesPass implements RenderPass {
 
   readonly #scratch = createMeadowButterfliesScratch();
   readonly #paramsData = new Float32Array(MB_PARAMS_FLOATS);
+  readonly #uploadedParams = new Float32Array(MB_PARAMS_FLOATS);
+  #uploadedParamsValid = false;
+  readonly #uploadedInstances = new Float32Array(
+    MEADOW_BUTTERFLIES_MAX_INSTANCES * MEADOW_BUTTERFLIES_INSTANCE_FLOATS,
+  );
+  #uploadedInstancesCount = -1;
   readonly #lightSample = createLightSample();
+
+  constructor(opts?: MeadowButterfliesPassOptions) {
+    if (opts?.enabled !== undefined) this.#enabled = Boolean(opts.enabled);
+    if (opts?.reducedMotion !== undefined) this.#reducedMotion = Boolean(opts.reducedMotion);
+    if (opts?.heightSampler !== undefined) {
+      this.#heightSampler = opts.heightSampler ?? defaultMeadowButterfliesHeightSampler;
+    }
+    if (opts?.debugOverride !== undefined) {
+      this.#debugOverride = opts.debugOverride;
+    }
+  }
 
   setEnabled(enabled: boolean): void {
     this.#enabled = Boolean(enabled);
@@ -170,18 +209,17 @@ export class MeadowButterfliesPass implements RenderPass {
   }
 
   async init(device: GPUDevice, ring: RingSpec): Promise<void> {
+    this.destroy();
     this.#destroyed = false;
     const token = ++this.#initToken;
     this.#device = device;
     this.#ring = ring;
     this.#scratch.cacheValid = false;
     this.#scratch.cacheCamGroundValid = false;
-
-    const useF16 = device.features?.has('shader-f16') ?? false;
-    const module = device.createShaderModule({
-      label: 'meadow-butterflies-wgsl',
-      code: buildMeadowButterfliesShaderWgsl(useF16),
-    });
+    this.#uploadedParamsValid = false;
+    this.#uploadedInstancesCount = -1;
+    this.stats.lastUsedF16 = false;
+    this.stats.lastUploadedBytes = 0;
 
     const layout = device.createBindGroupLayout({
       label: 'meadow-butterflies-bgl',
@@ -209,69 +247,127 @@ export class MeadowButterfliesPass implements RenderPass {
       bindGroupLayouts: [layout],
     });
 
-    const pipeline = await device.createRenderPipelineAsync({
-      label: 'meadow-butterflies-pipeline',
-      layout: pipelineLayout,
-      vertex: {
-        module,
-        entryPoint: 'vsMain',
-      },
-      fragment: {
-        module,
-        entryPoint: 'fsMain',
-        targets: [
-          {
-            format: SCENE_COLOR_FORMAT,
-            blend: {
-              // Premultiplied alpha composite onto scene color
-              color: {
-                srcFactor: 'one',
-                dstFactor: 'one-minus-src-alpha',
-                operation: 'add',
-              },
-              alpha: {
-                srcFactor: 'one',
-                dstFactor: 'one-minus-src-alpha',
-                operation: 'add',
+    const createPipeline = async (useF16: boolean): Promise<GPURenderPipeline> => {
+      const module = device.createShaderModule({
+        label: useF16 ? 'meadow-butterflies-wgsl-f16' : 'meadow-butterflies-wgsl',
+        code: useF16 ? MEADOW_BUTTERFLIES_SHADER_F16_WGSL : MEADOW_BUTTERFLIES_SHADER_WGSL,
+      });
+      const desc: GPURenderPipelineDescriptor = {
+        label: useF16 ? 'meadow-butterflies-pipeline-f16' : 'meadow-butterflies-pipeline',
+        layout: pipelineLayout,
+        vertex: {
+          module,
+          entryPoint: 'vsMain',
+        },
+        fragment: {
+          module,
+          entryPoint: 'fsMain',
+          targets: [
+            {
+              format: SCENE_COLOR_FORMAT,
+              blend: {
+                // Premultiplied alpha composite onto scene color
+                color: {
+                  srcFactor: 'one',
+                  dstFactor: 'one-minus-src-alpha',
+                  operation: 'add',
+                },
+                alpha: {
+                  srcFactor: 'one',
+                  dstFactor: 'one-minus-src-alpha',
+                  operation: 'add',
+                },
               },
             },
-          },
-        ],
-      },
-      primitive: {
-        topology: 'triangle-list',
-        cullMode: 'none',
-      },
-      depthStencil: {
-        format: SCENE_DEPTH_FORMAT,
-        depthWriteEnabled: false,
-        depthCompare: 'greater-equal',
-      },
-    });
+          ],
+        },
+        primitive: {
+          topology: 'triangle-list',
+          cullMode: 'none',
+        },
+        depthStencil: {
+          format: SCENE_DEPTH_FORMAT,
+          depthWriteEnabled: false,
+          depthCompare: 'greater-equal',
+        },
+      };
+      if (typeof device.createRenderPipelineAsync === 'function') {
+        return device.createRenderPipelineAsync(desc).catch((err) => {
+          if (typeof device.createRenderPipeline === 'function') {
+            return device.createRenderPipeline(desc);
+          }
+          throw err;
+        });
+      }
+      return device.createRenderPipeline(desc);
+    };
+
+    const wantsF16 = deviceHasShaderF16(device);
+    let usedF16 = wantsF16;
+    let pipeline: GPURenderPipeline;
+    try {
+      pipeline = await createPipeline(wantsF16);
+    } catch (err) {
+      if (!wantsF16 || this.#destroyed || token !== this.#initToken) {
+        if (this.#destroyed || token !== this.#initToken) return;
+        throw err;
+      }
+      usedF16 = false;
+      pipeline = await createPipeline(false);
+    }
 
     if (this.#destroyed || token !== this.#initToken) {
       return;
     }
 
-    const instanceBuffer = device.createBuffer({
-      label: 'meadow-butterflies-instances',
-      size: MEADOW_BUTTERFLIES_MAX_INSTANCES * MEADOW_BUTTERFLIES_INSTANCE_BYTES,
-      usage: BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST,
-    });
-    const paramsBuffer = device.createBuffer({
-      label: 'meadow-butterflies-params',
-      size: MB_PARAMS_BYTES,
-      usage: BUFFER_USAGE_UNIFORM | BUFFER_USAGE_COPY_DST,
-    });
+    let instanceBuffer: GPUBuffer | null = null;
+    let paramsBuffer: GPUBuffer | null = null;
+    try {
+      instanceBuffer = device.createBuffer({
+        label: 'meadow-butterflies-instances',
+        size: MEADOW_BUTTERFLIES_MAX_INSTANCES * MEADOW_BUTTERFLIES_INSTANCE_BYTES,
+        usage: BUFFER_USAGE_STORAGE | BUFFER_USAGE_COPY_DST,
+      });
+      paramsBuffer = device.createBuffer({
+        label: 'meadow-butterflies-params',
+        size: MB_PARAMS_BYTES,
+        usage: BUFFER_USAGE_UNIFORM | BUFFER_USAGE_COPY_DST,
+      });
+    } catch (err) {
+      try {
+        instanceBuffer?.destroy();
+      } catch {
+        // Ignore cleanup errors during failed init.
+      }
+      try {
+        paramsBuffer?.destroy();
+      } catch {
+        // Ignore cleanup errors during failed init.
+      }
+      throw err;
+    }
 
-    this.#instanceBuffer?.destroy();
-    this.#paramsBuffer?.destroy();
+    if (this.#destroyed || token !== this.#initToken) {
+      try {
+        instanceBuffer.destroy();
+      } catch {
+        // Ignore stale buffer destroy errors.
+      }
+      try {
+        paramsBuffer.destroy();
+      } catch {
+        // Ignore stale buffer destroy errors.
+      }
+      return;
+    }
+
     this.#layout = layout;
     this.#pipeline = pipeline;
     this.#instanceBuffer = instanceBuffer;
     this.#paramsBuffer = paramsBuffer;
     this.#bindGroup = null;
     this.#boundFrameUniforms = null;
+    this.stats.lastUsedF16 = usedF16;
   }
 
   setRing(ring: RingSpec): void {
@@ -285,6 +381,7 @@ export class MeadowButterfliesPass implements RenderPass {
     this.stats.lastDrawCalls = 0;
     this.stats.lastCoalesced = false;
     this.stats.lastCacheHit = false;
+    this.stats.lastUploadedBytes = 0;
 
     if (
       this.#destroyed ||
@@ -292,18 +389,43 @@ export class MeadowButterfliesPass implements RenderPass {
       !this.#pipeline ||
       !this.#layout ||
       !this.#instanceBuffer ||
-      !this.#paramsBuffer
+      !this.#paramsBuffer ||
+      !ctx?.view ||
+      !ctx.frameUniforms
     ) {
       this.stats.lastSkippedReason = 'inactive';
       return;
     }
 
-    if (ctx.width <= 0 || ctx.height <= 0) {
+    const hifiCtx = ctx as HifiFrameContext;
+    const shared = hifiCtx.sharedColorPass;
+    const canCoalesce = Boolean(shared?.encoder && (shared.hasDepth || shared.hasReadOnlyDepth));
+    if (
+      !canCoalesce &&
+      (!ctx.colorView ||
+        !ctx.depthView ||
+        !ctx.encoder ||
+        typeof ctx.encoder.beginRenderPass !== 'function')
+    ) {
+      this.stats.lastSkippedReason = 'inactive';
+      return;
+    }
+
+    if (
+      !Number.isFinite(ctx.width) ||
+      !Number.isFinite(ctx.height) ||
+      ctx.width <= 0 ||
+      ctx.height <= 0
+    ) {
       this.stats.lastSkippedReason = 'zero-viewport';
       return;
     }
 
     const ring = this.#ring ?? ctx.ring;
+    if (!ring) {
+      this.stats.lastSkippedReason = 'inactive';
+      return;
+    }
     const staticSkip = meadowButterfliesStaticSkipReason(ring, this.#enabled);
     if (staticSkip !== 'none') {
       this.stats.lastSkippedReason = staticSkip;
@@ -314,6 +436,7 @@ export class MeadowButterfliesPass implements RenderPass {
     const camU = ctx.view.u;
     const camH = ctx.view.h;
     const safeTimeS = Number.isFinite(ctx.timeS) ? ctx.timeS : 0;
+    const lightTimeS = this.#reducedMotion ? MEADOW_BUTTERFLIES_FROZEN_TIME_S : safeTimeS;
 
     // Resolve local sunlight before terrain probes so night / pre-dawn frames skip with 0 probes/draws.
     let sunVisible = 1;
@@ -322,17 +445,29 @@ export class MeadowButterfliesPass implements RenderPass {
     let sunDz = 0.91;
     if (this.#debugOverride) {
       if (this.#debugOverride.sunVisible !== undefined) {
-        sunVisible = clamp01(this.#debugOverride.sunVisible);
+        const rawVis = this.#debugOverride.sunVisible;
+        sunVisible = Number.isFinite(rawVis) ? clamp01(rawVis) : 0;
       }
       if (this.#debugOverride.sunDirLocal) {
-        [sunDx, sunDy, sunDz] = this.#debugOverride.sunDirLocal;
+        const [ox, oy, oz] = this.#debugOverride.sunDirLocal;
+        if (Number.isFinite(ox) && Number.isFinite(oy) && Number.isFinite(oz)) {
+          sunDx = ox;
+          sunDy = oy;
+          sunDz = oz;
+        }
       }
     } else {
-      lightAtInto(ring, camAbsS, camU, safeTimeS, this.#lightSample);
-      sunVisible = clamp01(this.#lightSample.sunVisible);
-      sunDx = this.#lightSample.sunDirLocal[0];
-      sunDy = this.#lightSample.sunDirLocal[1];
-      sunDz = this.#lightSample.sunDirLocal[2];
+      lightAtInto(ring, camAbsS, camU, lightTimeS, this.#lightSample);
+      const rawVis = this.#lightSample.sunVisible;
+      sunVisible = Number.isFinite(rawVis) ? clamp01(rawVis) : 0;
+      const lx = this.#lightSample.sunDirLocal[0];
+      const ly = this.#lightSample.sunDirLocal[1];
+      const lz = this.#lightSample.sunDirLocal[2];
+      if (Number.isFinite(lx) && Number.isFinite(ly) && Number.isFinite(lz)) {
+        sunDx = lx;
+        sunDy = ly;
+        sunDz = lz;
+      }
     }
 
     const sLen = Math.hypot(sunDx, sunDy, sunDz);
@@ -369,7 +504,9 @@ export class MeadowButterfliesPass implements RenderPass {
       return;
     }
 
-    const simTimeS = this.#reducedMotion ? MEADOW_BUTTERFLIES_FROZEN_TIME_S : safeTimeS;
+    const simTimeS = this.#reducedMotion
+      ? MEADOW_BUTTERFLIES_FROZEN_TIME_S
+      : floorMod(safeTimeS, MB_TIME_WRAP_S);
     const daylight = smoothstep(0.08, 0.32, sunElevRad) * smoothstep(0.06, 0.28, sunVisible);
     const goldenFactor =
       (1 - smoothstep(0.1, 0.4, sunElevRad)) * smoothstep(0.08, 0.16, sunElevRad);
@@ -393,16 +530,56 @@ export class MeadowButterfliesPass implements RenderPass {
     p[10] = sb;
     p[11] = 0;
 
-    // Upload only packed visible instances + 48 B params uniform.
-    this.#device.queue.writeBuffer(this.#paramsBuffer, 0, p.buffer, p.byteOffset, MB_PARAMS_BYTES);
-    const uploadBytes = packed.visibleCount * MEADOW_BUTTERFLIES_INSTANCE_BYTES;
-    this.#device.queue.writeBuffer(
-      this.#instanceBuffer,
-      0,
-      this.#scratch.packed.buffer,
-      this.#scratch.packed.byteOffset,
-      uploadBytes,
-    );
+    // Upload only changed params (48 B) and changed visible instances (0 B steady-state).
+    let uploadedBytes = 0;
+    let paramsDirty = !this.#uploadedParamsValid;
+    if (!paramsDirty) {
+      for (let i = 0; i < MB_PARAMS_FLOATS; i++) {
+        if (p[i] !== this.#uploadedParams[i]) {
+          paramsDirty = true;
+          break;
+        }
+      }
+    }
+    if (paramsDirty) {
+      this.#device.queue.writeBuffer(
+        this.#paramsBuffer,
+        0,
+        p.buffer,
+        p.byteOffset,
+        MB_PARAMS_BYTES,
+      );
+      this.#uploadedParams.set(p);
+      this.#uploadedParamsValid = true;
+      uploadedBytes += MB_PARAMS_BYTES;
+    }
+
+    const floatCount = packed.visibleCount * MEADOW_BUTTERFLIES_INSTANCE_FLOATS;
+    let instancesDirty = this.#uploadedInstancesCount !== packed.visibleCount;
+    if (!instancesDirty) {
+      const src = this.#scratch.packed;
+      const dst = this.#uploadedInstances;
+      for (let i = 0; i < floatCount; i++) {
+        if (src[i] !== dst[i]) {
+          instancesDirty = true;
+          break;
+        }
+      }
+    }
+    if (instancesDirty) {
+      const uploadBytes = packed.visibleCount * MEADOW_BUTTERFLIES_INSTANCE_BYTES;
+      this.#device.queue.writeBuffer(
+        this.#instanceBuffer,
+        0,
+        this.#scratch.packed.buffer,
+        this.#scratch.packed.byteOffset,
+        uploadBytes,
+      );
+      this.#uploadedInstances.set(this.#scratch.packed.subarray(0, floatCount));
+      this.#uploadedInstancesCount = packed.visibleCount;
+      uploadedBytes += uploadBytes;
+    }
+    this.stats.lastUploadedBytes = uploadedBytes;
 
     if (!this.#bindGroup || this.#boundFrameUniforms !== ctx.frameUniforms) {
       this.#bindGroup = this.#device.createBindGroup({
@@ -418,10 +595,7 @@ export class MeadowButterfliesPass implements RenderPass {
       this.stats.lastBindGroupRebuilds++;
     }
 
-    const hifiCtx = ctx as HifiFrameContext;
-    const shared = hifiCtx.sharedColorPass;
-
-    if (shared?.hasDepth) {
+    if (canCoalesce && shared) {
       applySharedColorViewport(
         shared.encoder,
         hifiCtx.targets?.internalWidth,
@@ -470,8 +644,16 @@ export class MeadowButterfliesPass implements RenderPass {
     this.#initToken++;
     this.#colorAttachment.view = undefined as unknown as GPUTextureView;
     this.#depthAttachment.view = undefined as unknown as GPUTextureView;
-    this.#instanceBuffer?.destroy();
-    this.#paramsBuffer?.destroy();
+    try {
+      this.#instanceBuffer?.destroy();
+    } catch {
+      // Ignore already-destroyed GPU buffers.
+    }
+    try {
+      this.#paramsBuffer?.destroy();
+    } catch {
+      // Ignore already-destroyed GPU buffers.
+    }
     this.#instanceBuffer = null;
     this.#paramsBuffer = null;
     this.#bindGroup = null;
@@ -479,10 +661,26 @@ export class MeadowButterfliesPass implements RenderPass {
     this.#pipeline = null;
     this.#layout = null;
     this.#device = null;
+    this.#ring = null;
+    this.#uploadedParamsValid = false;
+    this.#uploadedInstancesCount = -1;
+    this.#scratch.cacheValid = false;
+    this.#scratch.cacheCamGroundValid = false;
+    this.stats.lastUsedF16 = false;
+    this.stats.lastUploadedBytes = 0;
   }
 }
 
-const createMeadowButterfliesPass: RenderPassFactory = () => new MeadowButterfliesPass();
+export function createMeadowButterfliesPass(
+  opts?: MeadowButterfliesPassOptions,
+): MeadowButterfliesPass {
+  return new MeadowButterfliesPass(opts);
+}
 
 export default createMeadowButterfliesPass;
-export { MEADOW_BUTTERFLIES_CAPS, TILE_BASE_M };
+export {
+  MEADOW_BUTTERFLIES_CAPS,
+  MEADOW_BUTTERFLIES_HDR_CAP,
+  MEADOW_BUTTERFLIES_PASS_ORDER,
+  TILE_BASE_M,
+};
