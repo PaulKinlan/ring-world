@@ -548,6 +548,56 @@ describe('Phase-1 shared-world async persistence routes (/_/w/)', () => {
       expect(
         (await handleWorld(new Request('https://arcward.app/_/w/amber-hollow/other'), env)).status,
       ).toBe(404);
+
+      // Admin world rollback rejects non-JSON Content-Type (415) with no-store + nosniff.
+      const badRb = await handleAdminWorldRollback(
+        new Request('https://arcward.app/admin/api/world/rollback', {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/plain' },
+          body: JSON.stringify({ authorId: 'guest:alice' }),
+        }),
+        env,
+      );
+      expect(badRb.status).toBe(415);
+      expect(badRb.headers.get('Cache-Control')).toBe('no-store');
+      expect(badRb.headers.get('X-Content-Type-Options')).toBe('nosniff');
+
+      // world-validate rejects int32-overflow ts0 and bare 'agent:' missing provider/slug.
+      const overflowPos = checkWorldOpInput({
+        rs: 0,
+        ru: 0,
+        kind: 'cairn',
+        action: 'place',
+        entityId: 'c1',
+        clientOpId: 'op-overflow-ts0',
+        authorId: 'guest:tavu',
+        authorKind: 'human',
+        simTimeS: 10,
+        payload: {
+          cairnKind: 'trail',
+          pos: { ts0: 0x80000000, s: 10, u: 10, h: 5 },
+          phrase: VALID_PHRASE,
+        },
+      });
+      expect(overflowPos.ok).toBe(false);
+
+      const bareAgent = checkWorldOpInput({
+        rs: 0,
+        ru: 0,
+        kind: 'cairn',
+        action: 'place',
+        entityId: 'c2',
+        clientOpId: 'op-bare-agent',
+        authorId: 'agent:',
+        authorKind: 'agent',
+        simTimeS: 10,
+        payload: {
+          cairnKind: 'trail',
+          pos: VALID_POS,
+          phrase: VALID_PHRASE,
+        },
+      });
+      expect(bareAgent.ok).toBe(false);
     } finally {
       raw.close();
     }

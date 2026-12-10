@@ -86,9 +86,22 @@ export async function handleAdmin(request: Request, env: Env): Promise<Response>
   } else if (pathname === ADMIN_PREFIX || pathname === `${ADMIN_PREFIX}/`) {
     if (request.method !== 'GET' && request.method !== 'HEAD') {
       res = methodNotAllowed();
+    } else if (request.method === 'HEAD') {
+      res = new Response(null, {
+        status: 200,
+        headers: {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'no-store',
+          'X-Content-Type-Options': 'nosniff',
+        },
+      });
     } else {
       res = new Response(adminPage(who.email || who.serviceToken, env.ENV), {
-        headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' },
+        headers: {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'no-store',
+          'X-Content-Type-Options': 'nosniff',
+        },
       });
     }
   } else {
@@ -96,5 +109,6 @@ export async function handleAdmin(request: Request, env: Env): Promise<Response>
   }
   res.headers.set('X-Robots-Tag', 'noindex');
   res.headers.set('Cache-Control', 'no-store');
+  res.headers.set('X-Content-Type-Options', 'nosniff');
   return res;
 }

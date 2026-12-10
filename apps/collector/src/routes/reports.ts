@@ -10,6 +10,7 @@ const limiter = new RateLimiter(30, 0.5);
 
 const MAX_BYTES = 65536;
 const MAX_BODY_JSON = 16384;
+const UTF8_ENCODER = new TextEncoder();
 
 /** Content types browsers use for Reporting API deliveries (and tools that post JSON). */
 const ACCEPTED = ['application/reports+json', 'application/json'];
@@ -25,7 +26,7 @@ export async function handleReports(
   env: Env,
   rateLimiter: RateLimiter = limiter,
 ): Promise<Response> {
-  if (request.method === 'OPTIONS') return new Response(null, { status: 204 });
+  if (request.method === 'OPTIONS') return noContent();
   if (request.method !== 'POST') return methodNotAllowed('POST, OPTIONS');
   if (hasOptedOut(request)) return noContent();
   const type = (request.headers.get('Content-Type') ?? '').split(';')[0]?.trim().toLowerCase();
@@ -92,5 +93,7 @@ async function scrubBody(body: BrowserReport['body']): Promise<string> {
     return JSON.stringify({ truncated: true });
   }
   if (text === undefined) return '{}';
-  return text.length > MAX_BODY_JSON ? JSON.stringify({ truncated: true }) : text;
+  return UTF8_ENCODER.encode(text).byteLength > MAX_BODY_JSON
+    ? JSON.stringify({ truncated: true })
+    : text;
 }
