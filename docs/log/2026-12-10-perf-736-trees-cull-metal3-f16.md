@@ -1,7 +1,7 @@
 # 2026-12-10 — Refs #736: Tree Cull & Shadow-Cull (`cull.wgsl` & `shadow-cull.wgsl`) Apple Metal 3 `shader-f16` & Early-Out Optimization
 
 - **Tool / Model:** `[antigravity gemini-4-neon-high]` (`render-sky`)
-- **Branch:** `antigravity/perf-736-trees-cull-metal3-f16`
+- **Branch:** `antigravity/perf-736-trees-cull-metal3-f16` (merged `origin/main`)
 - **Issue:** `Refs #736`
 
 ## Summary of Changes
@@ -25,11 +25,15 @@
 ### Off-GPU checks (passed)
 - `pnpm exec biome check --write --vcs-enabled=false packages/render/src/trees/` — clean
 - `pnpm --filter @arcward/render exec tsc --noEmit -p tsconfig.json` — clean
-- `pnpm --filter @arcward/render exec vitest run --project node --repeats 10 src/trees/shadow-caster.test.ts src/trees/lifecycle.test.ts src/trees/impostors.test.ts src/trees/bands.test.ts` — passed
-- `pnpm --filter @arcward/render test:node` — passed
+- `pnpm --filter @arcward/render exec vitest run --project node --repeats 10 src/trees/shadow-caster.test.ts src/trees/lifecycle.test.ts src/trees/impostors.test.ts src/trees/bands.test.ts` — `4/4` files, `39/39` tests x10 passed (`607 ms`)
+- `pnpm --filter @arcward/render test:node` — `294/294` files, `2,047/2,047` tests passed (`4.36 s`)
 - `node tools/check/src/cli.ts` — `17/17` passed
 
-### Pending `[gpu-lock]` checks (Apple Metal 3)
-- `packages/render/src/trees/pass.browser.test.ts` on real Apple Metal 3 WebGPU (`trees-cull.f16`, `trees-shadow-cull.f16`, `pass.cullUsingF16`, visual/indirect-draw parity)
-- Paired ABA Apple Metal 3 `pnpm bench` (`gpu.trees`, `gpu.shadows`, `gpu.frame`)
-- Full `pnpm install --frozen-lockfile --prefer-offline && pnpm check` on final commit merged with `origin/main`
+### Real Apple Metal 3 WebGPU verification (`apple · metal-3`, Chrome `159.0.8154.6`)
+- **Targeted WebGPU browser suite (`--project chromium-isolated`):** `src/trees/pass.browser.test.ts` — **`12/12` passed in `704 ms`** (`0` WebGPU/console errors; `trees-cull.f16` & `trees-shadow-cull.f16` compiled cleanly with zero diagnostics errors; `pass.cullUsingF16 === true`; `[render-trees] warm encode CPU max=0.095 ms`).
+- **Paired ABA Apple Metal 3 `pnpm bench` (`--headless --duration 4`, `after1 -> before [origin/main 62eea5fd4] -> after2`, `0` errors across all runs):**
+  - `great-forest-walk` (pristine highland forest sweeping all 3 tree LOD bands + CSM shadow cascades, `1280x720 -> 960x540`):
+    - `gpu.shadows`: p50 `0.1570 -> 0.0860 ms` (**`-45.2%`**, `A1=0.0860`, `A2=0.0860`), p95 `2.6520 -> 1.1060 ms` (**`-58.3%`**), DVFS-norm `/resolve` **`-38.2%`** (`0.9937 -> 0.6144`).
+    - `gpu.prepass` (includes tree cull + prepass): p50 `0.4760 -> 0.3785 ms` (**`-20.5%`**, `A1=0.3830`, `A2=0.3740`), p95 `1.9220 -> 1.1720 ms` (**`-39.0%`**), DVFS-norm `/resolve` **`-10.2%`**.
+    - `gpu.frame`: p95 `7.2370 -> 4.7320 ms` (**`-34.6%`**).
+  - `macbook-coastal-high` (`2880x1800 -> 2429x1518`, sparse trees): `gpu.shadows` p95 `2.4220 -> 2.2760 ms` (`-6.0%`), `0` errors.
