@@ -520,6 +520,95 @@ export interface WebMcpTerrainProfileResponse {
   readonly shareUrl: string;
 }
 
+export interface WebMcpOrbitalLaunchPortSummary {
+  readonly id: string;
+  readonly name: string;
+  readonly index: number;
+  readonly rimSide: 'south' | 'north';
+  readonly dockingType: 'axial-endcap-hub' | 'rim-wall-gantry';
+  readonly hasBuildersGate: boolean;
+  readonly pos: RingPos;
+  readonly dockPos: RingPos;
+  readonly sNorm: number;
+  readonly spinSpeedMps: number;
+  readonly conditionFactor: number;
+  readonly distanceFromProbeM: number;
+  readonly stripKind: WebMcpHabitatStripStatus;
+}
+
+export interface WebMcpOrbitalLaunchResponse {
+  readonly ringKey: string;
+  readonly habitatClass: WebMcpHabitatClass;
+  readonly generatorId: string;
+  readonly ends: RingEnds;
+  readonly bands: number;
+  readonly normalizedBandPairs: number;
+  readonly isCylinder: boolean;
+  readonly optionBSafe: boolean;
+  readonly registeredGeneratorsCount: number;
+  readonly port: WebMcpOrbitalLaunchPortSummary;
+  readonly allPortsCount: number;
+  readonly launchAzimuthDeg: number;
+  readonly solarMirrors: {
+    readonly mirrorCount: number;
+    readonly mirrorTiltDeg: number;
+    readonly mirrorDeploy: number;
+  };
+  readonly buildersJumpGate: {
+    readonly bearingDeg: number;
+    readonly elevationDeg: number;
+    readonly targetRingKey: string | null;
+    readonly availableAtNearestPort: boolean;
+  };
+  readonly shareUrl: string;
+}
+
+export interface WebMcpTransitHubDigest {
+  readonly index: number;
+  readonly id: string;
+  readonly kind: string;
+  readonly accessibleFromSurface: boolean;
+  readonly lineIds: readonly number[];
+  readonly pos: RingPos;
+  readonly safeApproachPos: RingPos;
+  readonly stripKind: WebMcpHabitatStripStatus;
+}
+
+export interface WebMcpCaveEntranceDigest {
+  readonly id: number;
+  readonly kind: string;
+  readonly theme: string;
+  readonly pos: RingPos;
+  readonly radiusM: number;
+  readonly depthM: number;
+  readonly stripKind: WebMcpHabitatStripStatus;
+}
+
+export interface WebMcpTransitAndCavesResponse {
+  readonly ringKey: string;
+  readonly habitatClass: WebMcpHabitatClass;
+  readonly generatorId: string;
+  readonly registeredGeneratorsCount: number;
+  readonly ends: RingEnds;
+  readonly bands: number;
+  readonly normalizedBandPairs: number;
+  readonly optionBSafe: boolean;
+  readonly jumpedToHubIndex: number | null;
+  readonly transitSummary: {
+    readonly rowCount: number;
+    readonly hasRimLines: boolean;
+    readonly cellsS: number;
+    readonly hubCount: number;
+    readonly hubs: readonly WebMcpTransitHubDigest[];
+  };
+  readonly caveSummary: {
+    readonly totalDiscovered: number;
+    readonly starwellCount: number;
+    readonly entrances: readonly WebMcpCaveEntranceDigest[];
+  };
+  readonly shareUrl: string;
+}
+
 export interface WebMcpToolOutcomeMap {
   arcward_observe_surroundings: WebMcpObserveSurroundingsResponse;
   arcward_sample_local_grid: AgentLocalGrid;
@@ -539,6 +628,8 @@ export interface WebMcpToolOutcomeMap {
   arcward_plan_scenic_circuit: WebMcpScenicCircuitResponse;
   arcward_find_landmark_vista: WebMcpLandmarkVistaResponse;
   arcward_get_terrain_profile: WebMcpTerrainProfileResponse;
+  arcward_plan_orbital_launch: WebMcpOrbitalLaunchResponse;
+  arcward_get_transit_and_caves: WebMcpTransitAndCavesResponse;
 }
 
 export type WebMcpToolName = keyof WebMcpToolOutcomeMap;

@@ -32,6 +32,7 @@ import {
   type WebMcpMoveResponse,
   type WebMcpNavigateHabitatResponse,
   type WebMcpObserveSurroundingsResponse,
+  type WebMcpOrbitalLaunchResponse,
   type WebMcpPlanRouteResponse,
   type WebMcpPreviewWorldGeneratorResponse,
   type WebMcpProbeResponse,
@@ -39,6 +40,7 @@ import {
   type WebMcpStatusDetail,
   type WebMcpTerrainProfileResponse,
   type WebMcpToolDefinition,
+  type WebMcpTransitAndCavesResponse,
   type WebMcpWorldCatalogResponse,
   type WebMcpWorldGeneratorsResponse,
 } from './types.ts';
@@ -313,8 +315,8 @@ describe('webmcp (?flags=webmcp, Lens 4 Phase 1B)', () => {
     });
 
     expect(ctrl.registeredWithBrowser).toBe(true);
-    expect(ctrl.tools.length).toBe(18);
-    expect(registered.size).toBe(18);
+    expect(ctrl.tools.length).toBe(20);
+    expect(registered.size).toBe(20);
     const webmcpStyle = dom.createdNodes.find((n) => n.tag === 'style');
     expect(webmcpStyle?.textContent).toContain('top: 60px;');
     expect(webmcpStyle?.textContent).toContain('left: 50%;');
@@ -450,10 +452,10 @@ describe('webmcp (?flags=webmcp, Lens 4 Phase 1B)', () => {
     expect(styleNode?.textContent).not.toContain('.aw-ui[hidden]');
     expect(styleNode?.textContent).toContain('body:has(.aw-ui.aw-clean)');
 
-    // stop() aborts signals, calls unregisterTool for all 18 tools, removes pill, and rejects calls.
+    // stop() aborts signals, calls unregisterTool for all 20 tools, removes pill, and rejects calls.
     ctrl.stop();
     expect(signals.every((s) => s.aborted)).toBe(true);
-    expect(unregistered.length).toBe(18);
+    expect(unregistered.length).toBe(20);
     expect(dom.isRemoved).toBe(true);
     expect(dom.win.listenerCount(WEBMCP_WEATHER_EVENT)).toBe(0);
     const afterStop = await ctrl.invoke('arcward_observe_surroundings');
@@ -963,7 +965,7 @@ describe('webmcp (?flags=webmcp, Lens 4 Phase 1B)', () => {
       now: () => clockMs,
     });
 
-    expect(ctrl.status().toolCount).toBe(18);
+    expect(ctrl.status().toolCount).toBe(20);
 
     // 1. Dry-run plan (startNow: false): computes 6 Option B land-strip stops without moving camera
     const dryRes = await ctrl.invoke('arcward_plan_scenic_circuit', {
@@ -1048,7 +1050,7 @@ describe('webmcp (?flags=webmcp, Lens 4 Phase 1B)', () => {
       now: () => clockMs,
     });
 
-    expect(ctrl.status().toolCount).toBe(18);
+    expect(ctrl.status().toolCount).toBe(20);
 
     // 1. 17th tool: arcward_find_landmark_vista (read-only sweep on Option B cylinder)
     const vistaRes = await ctrl.invoke('arcward_find_landmark_vista', {
@@ -1196,5 +1198,128 @@ describe('webmcp (?flags=webmcp, Lens 4 Phase 1B)', () => {
     expect(prof6.optionBStrips.landStrips).toBe(3);
     expect(prof6.optionBStrips.windowStrips).toBe(3);
     ctrl6.stop();
+  });
+
+  it('supports WebMCP v8 arcward_plan_orbital_launch (19th) & arcward_get_transit_and_caves (20th) with Option B parity & Pause sovereignty', async () => {
+    const baseBanded = ringSpecFromName(
+      'island-three-banded',
+      cylinderPresets.islandThreeBanded,
+    ).spec;
+    // Odd `bands: 3` -> normalizes cleanly to 3L+3W (`normalizedBandPairs: 3`).
+    const { app, simSent } = makeFakeApp('island-three-banded', {
+      specOverride: { ...baseBanded, bands: 3 },
+    });
+    const dom = makeStubDom();
+    let clockMs = 1_000;
+    const ctrl = attachWebMcp(app, {
+      doc: dom.doc as unknown as Document,
+      win: dom.win as unknown as Window,
+      now: () => clockMs,
+    });
+
+    expect(ctrl.status().toolCount).toBe(20);
+
+    // 1. 19th tool: arcward_plan_orbital_launch on O'Neill Option B cylinder
+    const launchRes = await ctrl.invoke('arcward_plan_orbital_launch', {
+      targetRingKey: 'amber-hollow',
+    });
+    expect(launchRes.isError).toBeUndefined();
+    const launch = launchRes.structuredContent as WebMcpOrbitalLaunchResponse;
+    expect(launch.habitatClass).toBe('Island Three');
+    expect(launch.isCylinder).toBe(true);
+    expect(launch.normalizedBandPairs).toBe(3);
+    expect(launch.optionBSafe).toBe(true);
+    expect(launch.registeredGeneratorsCount).toBeGreaterThanOrEqual(22);
+    expect(launch.port.dockingType).toBe('axial-endcap-hub');
+    expect(launch.port.stripKind).not.toBe('window');
+    expect(launch.port.pos.h).toBeLessThanOrEqual(baseBanded.radiusM * 0.85 + 0.5);
+    expect(launch.port.dockPos.h).toBeLessThanOrEqual(baseBanded.radiusM * 0.85 + 0.5);
+    expect(launch.solarMirrors.mirrorCount).toBe(3);
+    expect(launch.solarMirrors.mirrorTiltDeg).toBe(45);
+    expect(launch.buildersJumpGate.targetRingKey).toBe('amber-hollow');
+    const launchUrl = new URL(launch.shareUrl);
+    expect(launchUrl.searchParams.get('flags')).toBe(
+      'system-space,builders-gate,rim-launch-plumes,orbital-relays',
+    );
+
+    // Rejects traversal / colon targetRingKey
+    clockMs += WEBMCP_OBSERVE_MIN_INTERVAL_MS;
+    expect(
+      (await ctrl.invoke('arcward_plan_orbital_launch', { targetRingKey: '../evil' })).isError,
+    ).toBe(true);
+    clockMs += WEBMCP_OBSERVE_MIN_INTERVAL_MS;
+    expect(
+      (await ctrl.invoke('arcward_plan_orbital_launch', { targetRingKey: 'bad:colon' })).isError,
+    ).toBe(true);
+
+    // 2. 20th tool: arcward_get_transit_and_caves (read-only query)
+    clockMs += WEBMCP_OBSERVE_MIN_INTERVAL_MS;
+    const tcRes = await ctrl.invoke('arcward_get_transit_and_caves', {
+      radiusM: 40_000,
+      maxHubs: 6,
+      maxCaves: 6,
+    });
+    expect(tcRes.isError).toBeUndefined();
+    const tc = tcRes.structuredContent as WebMcpTransitAndCavesResponse;
+    expect(tc.habitatClass).toBe('Island Three');
+    expect(tc.normalizedBandPairs).toBe(3);
+    expect(tc.optionBSafe).toBe(true);
+    expect(tc.registeredGeneratorsCount).toBeGreaterThanOrEqual(22);
+    expect(tc.jumpedToHubIndex).toBeNull();
+    expect(tc.transitSummary.rowCount).toBeGreaterThan(0);
+    for (const hub of tc.transitSummary.hubs) {
+      expect(hub.stripKind).not.toBe('window');
+    }
+    for (const ent of tc.caveSummary.entrances) {
+      expect(ent.stripKind).not.toBe('window');
+    }
+    expect(simSent.length).toBe(0);
+
+    // 3. Optional jumpToHubIndex: 1 teleports camera straight to Hub #1 (when hubs discovered)
+    if (tc.transitSummary.hubs.length > 0) {
+      clockMs += WEBMCP_OBSERVE_MIN_INTERVAL_MS;
+      const jumpRes = await ctrl.invoke('arcward_get_transit_and_caves', {
+        radiusM: 40_000,
+        jumpToHubIndex: 1,
+      });
+      expect(jumpRes.isError).toBeUndefined();
+      const jumped = jumpRes.structuredContent as WebMcpTransitAndCavesResponse;
+      expect(jumped.jumpedToHubIndex).toBe(1);
+      expect(simSent.some((m) => m.type === 'setMode' && m.mode === 'fly')).toBe(true);
+      expect(simSent.some((m) => m.type === 'teleport')).toBe(true);
+    }
+
+    // 4. Rejects out-of-range args and respects Human Pause / Take Over sovereignty
+    clockMs += WEBMCP_OBSERVE_MIN_INTERVAL_MS;
+    expect((await ctrl.invoke('arcward_get_transit_and_caves', { radiusM: 500 })).isError).toBe(
+      true,
+    );
+    clockMs += WEBMCP_OBSERVE_MIN_INTERVAL_MS;
+    expect((await ctrl.invoke('arcward_get_transit_and_caves', { maxHubs: 9 })).isError).toBe(true);
+
+    ctrl.setPaused(true);
+    clockMs += WEBMCP_OBSERVE_MIN_INTERVAL_MS;
+    expect(
+      (await ctrl.invoke('arcward_get_transit_and_caves', { jumpToHubIndex: 1 })).isError,
+    ).toBe(true);
+
+    ctrl.stop();
+
+    // 5. Classic open Ringworld parity
+    const { app: openApp } = makeFakeApp('amber-hollow');
+    const openDom = makeStubDom();
+    const openCtrl = attachWebMcp(openApp, {
+      doc: openDom.doc as unknown as Document,
+      win: openDom.win as unknown as Window,
+      now: () => 5_000,
+    });
+    const openLaunchRes = await openCtrl.invoke('arcward_plan_orbital_launch');
+    expect(openLaunchRes.isError).toBeUndefined();
+    const openLaunch = openLaunchRes.structuredContent as WebMcpOrbitalLaunchResponse;
+    expect(openLaunch.isCylinder).toBe(false);
+    expect(openLaunch.port.dockingType).toBe('rim-wall-gantry');
+    expect(openLaunch.launchAzimuthDeg).toBe(0);
+    expect(openLaunch.solarMirrors.mirrorCount).toBe(0);
+    openCtrl.stop();
   });
 });

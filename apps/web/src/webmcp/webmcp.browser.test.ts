@@ -14,11 +14,13 @@ import type {
   WebMcpExpeditionBriefResponse,
   WebMcpLandmarkVistaResponse,
   WebMcpObserveSurroundingsResponse,
+  WebMcpOrbitalLaunchResponse,
   WebMcpPlanRouteResponse,
   WebMcpPreviewWorldGeneratorResponse,
   WebMcpScenicCircuitResponse,
   WebMcpTerrainProfileResponse,
   WebMcpToolDefinition,
+  WebMcpTransitAndCavesResponse,
   WebMcpWorldGeneratorsResponse,
 } from './types.ts';
 
@@ -58,7 +60,7 @@ function contrastRatio(fgCss: string, bgCss: string): number {
 }
 
 describe('webmcp v2 (Chromium)', () => {
-  it('mounts WCAG AA pill, registers 18 tools, and runs v2–v7 habitat + catalog + route + vista + terrain-profile tools cleanly at 1440x900', async () => {
+  it('mounts WCAG AA pill, registers 20 tools, and runs v2–v8 habitat + catalog + route + vista + orbital + transit/caves tools cleanly at 1440x900', async () => {
     await page.viewport(1440, 900);
     const spec = ringSpecFromName('island-three-banded', cylinderPresets.islandThreeBanded).spec;
     const registered: WebMcpToolDefinition[] = [];
@@ -92,8 +94,8 @@ describe('webmcp v2 (Chromium)', () => {
     const ctrl = attachWebMcp(app, { modelContext, now: () => clockMs });
 
     try {
-      expect(ctrl.tools.length).toBe(18);
-      expect(registered.length).toBe(18);
+      expect(ctrl.tools.length).toBe(20);
+      expect(registered.length).toBe(20);
 
       const pill = document.querySelector('.aw-webmcp-pill') as HTMLElement | null;
       expect(pill).not.toBeNull();
@@ -220,11 +222,30 @@ describe('webmcp v2 (Chromium)', () => {
       expect(prof.crossSection).toHaveLength(12);
       expect(prof.optionBStrips.landStrips).toBe(3);
       expect(prof.recommendedRenderFlags).toContain('oneill-mirror-glint');
+
+      clockMs += 600;
+      const launchRes = await ctrl.invoke('arcward_plan_orbital_launch', {
+        targetRingKey: 'amber-hollow',
+      });
+      expect(launchRes.isError).toBeUndefined();
+      const launch = launchRes.structuredContent as WebMcpOrbitalLaunchResponse;
+      expect(launch.isCylinder).toBe(true);
+      expect(launch.port.dockingType).toBe('axial-endcap-hub');
+      expect(launch.optionBSafe).toBe(true);
+      expect(launch.solarMirrors.mirrorCount).toBe(3);
+
+      clockMs += 600;
+      const tcRes = await ctrl.invoke('arcward_get_transit_and_caves', { radiusM: 30_000 });
+      expect(tcRes.isError).toBeUndefined();
+      const tc = tcRes.structuredContent as WebMcpTransitAndCavesResponse;
+      expect(tc.optionBSafe).toBe(true);
+      expect(tc.registeredGeneratorsCount).toBeGreaterThanOrEqual(22);
+      expect(tc.transitSummary.rowCount).toBeGreaterThan(0);
     } finally {
       ctrl.stop();
     }
 
-    expect(unregistered.length).toBe(18);
+    expect(unregistered.length).toBe(20);
     expect(document.querySelector('.aw-webmcp-pill')).toBeNull();
   });
 });
